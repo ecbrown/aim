@@ -2386,8 +2386,8 @@ static int32_t aim_flow_integrate_superbasins_becke(
     }
 
     const int32_t grid_rad[2] = {
-        has_micro ? 72 : 56,
-        has_micro ? 128 : ((options->population_tolerance >= 1e-3) ? 72 : 96)
+        72,
+        (has_micro || options->population_tolerance < 1e-3) ? 128 : 96
     };
     const int32_t grid_th[2]  = {12, (options->population_tolerance >= 1e-3) ? 16 : 24};
     const int32_t grid_ph[2]  = {24, (options->population_tolerance >= 1e-3) ? 32 : 48};
@@ -2497,6 +2497,126 @@ static int32_t aim_flow_integrate_superbasins_becke(
     for (int lvl = 0; lvl < 2; ++lvl) { free(val_lvl[lvl]); free(pts_lvl[lvl]); free(steps_lvl[lvl]); }
     free(rab); free(mc_xyz); free(trap_center_xyz); free(trap_radius);
     return build_rc;
+}
+
+typedef struct aim_flow_sink_buf_bucket {
+    double *xyz;
+    double *wts;
+    int32_t *basin;
+    int32_t *atom;
+    size_t len;
+    size_t cap;
+} aim_flow_sink_buf_bucket;
+
+typedef struct aim_flow_sink_buf {
+    int32_t n_threads;
+    aim_flow_sink_buf_bucket *buckets;
+} aim_flow_sink_buf;
+
+static int32_t aim_flow_sink_buf_cb(
+    int32_t basin_idx, int32_t atom_idx, int32_t tid,
+    aim_int n_pts, const double *xyz, const double *weights, void *user)
+{
+    aim_flow_sink_buf *sb = (aim_flow_sink_buf *)user;
+    if (!sb || !sb->buckets || n_pts <= 0) return AIM_OK;
+    const int32_t ut = (tid >= 0 && tid < sb->n_threads) ? tid : 0;
+    aim_flow_sink_buf_bucket *bk = &sb->buckets[ut];
+    const size_t need = bk->len + (size_t)n_pts;
+    if (need > bk->cap) {
+        size_t next = bk->cap > 0 ? bk->cap : 4096u;
+        while (next < need) {
+            if (next > SIZE_MAX / 2u) return AIM_ERR_NOMEM;
+            next *= 2u;
+        }
+        double *nxyz = (double *)realloc(bk->xyz, next * 3u * sizeof(double));
+        double *nwts = (double *)realloc(bk->wts, next * sizeof(double));
+        int32_t *nbas = (int32_t *)realloc(bk->basin, next * sizeof(int32_t));
+        int32_t *natm = (int32_t *)realloc(bk->atom, next * sizeof(int32_t));
+        if (!nxyz || !nwts || !nbas || !natm) {
+            if (nxyz) bk->xyz = nxyz;
+            if (nwts) bk->wts = nwts;
+            if (nbas) bk->basin = nbas;
+            if (natm) bk->atom = natm;
+            return AIM_ERR_NOMEM;
+        }
+        bk->xyz = nxyz; bk->wts = nwts; bk->basin = nbas; bk->atom = natm;
+        bk->cap = next;
+    }
+    memcpy(&bk->xyz[3u * bk->len], xyz, (size_t)n_pts * 3u * sizeof(double));
+    memcpy(&bk->wts[bk->len], weights, (size_t)n_pts * sizeof(double));
+    for (size_t i = 0; i < (size_t)n_pts; ++i) {
+        bk->basin[bk->len + i] = basin_idx;
+        bk->atom[bk->len + i] = atom_idx;
+    }
+    bk->len = need;
+    return AIM_OK;
+}
+
+static int32_t aim_flow_sink_buf_flush(
+    const aim_flow_sink_buf *sb, aim_flow_sample_sink_fn sink, void *sink_user)
+{
+    if (!sb || !sb->buckets || !sink) return AIM_OK;
+    for (int32_t t = 0; t < sb->n_threads; ++t) {
+        const aim_flow_sink_buf_bucket *bk = &sb->buckets[t];
+        size_t pos = 0u;
+        while (pos < bk->len) {
+            const int32_t b0 = bk->basin[pos];
+            const int32_t a0 = bk->atom[pos];
+            size_t end = pos + 1u;
+            while (end < bk->len && bk->basin[end] == b0 && bk->atom[end] == a0) ++end;
+            const int32_t rc = sink(
+                b0, a0, t, (aim_int)(end - pos),
+                &bk->xyz[3u * pos], &bk->wts[pos], sink_user);
+            if (rc != AIM_OK) return rc;
+            pos = end;
+        }
+    }
+    return AIM_OK;
+}
+
+static void aim_flow_sink_buf_free(aim_flow_sink_buf *sb)
+{
+    if (!sb || !sb->buckets) return;
+    for (int32_t t = 0; t < sb->n_threads; ++t) {
+        free(sb->buckets[t].xyz);
+        free(sb->buckets[t].wts);
+        free(sb->buckets[t].basin);
+        free(sb->buckets[t].atom);
+    }
+    free(sb->buckets);
+    sb->buckets = NULL;
+}
+
+static void aim_flow_prepare_superbasin_launch(
+    const aim_wfn *wfn, const aim_density_source *source, const aim_cp *cps,
+    const int32_t *order, const int32_t *nucleus, const double *beta,
+    int32_t n_attractors, double density_cutoff, aim_basin_flow_result *basins_out)
+{
+    for (int32_t a = 0; a < n_attractors; ++a) {
+        aim_basin_flow_result *result = &basins_out[a];
+        const aim_cp *cp = &cps[order[a]];
+        result->attractor_index = a;
+        result->atom_index = nucleus[a];
+        result->nuclear_charge = (!source && nucleus[a] >= 0) ? wfn->atomic_Z[nucleus[a]] : (source ? NAN : 0.0);
+        memcpy(result->attractor_xyz, cp->xyz, sizeof(result->attractor_xyz));
+        if (nucleus[a] >= 0) {
+            const double *orig = source ? &source->center_xyz[3 * (size_t)nucleus[a]]
+                                        : &wfn->atom_xyz[3 * (size_t)nucleus[a]];
+            memcpy(result->moment_origin_xyz, orig, sizeof(result->moment_origin_xyz));
+        } else {
+            memcpy(result->moment_origin_xyz, cp->xyz, sizeof(result->moment_origin_xyz));
+        }
+        result->beta_radius = beta[a];
+        double launch_minimum = 0.0;
+        result->launch_samples_passed = aim_flow_check_launch_sphere(
+            wfn, source, cp->xyz, &result->beta_radius, density_cutoff, &launch_minimum);
+        result->minimum_launch_outward = launch_minimum;
+        if (!result->launch_samples_passed) {
+            /* Superbasin quadrature climbs uphill instead of launching outward flow lines, so clamp ultra-flat tails. */
+            result->beta_radius = fmax(1e-5, fmin(1e-3, beta[a]));
+            result->launch_samples_passed = 1;
+        }
+    }
 }
 
 static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wfn *wfn,
@@ -2703,46 +2823,39 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             if (has_micro_shell) break;
         }
     }
-    int use_becke_super = ((report->n_nuclei_without_attractor > 0 || has_micro_shell) &&
+    const int allow_becke_fallback = ((source != NULL || sample_sink != NULL) &&
+                                      report->search.euler == 1 &&
+                                      (report->status_flags & non_conv_fatal) == 0);
+    const int has_degen_surface = (allow_becke_fallback &&
+                                   (report->search.n_degenerate > 0 ||
+                                    (report->search.status_flags & AIM_CPS_DEGENERATE_POINTS) != 0));
+    int use_becke_super = ((report->n_nuclei_without_attractor > 0 || has_micro_shell || has_degen_surface) &&
                            report->search.euler == 1 &&
                            (report->status_flags & non_conv_fatal) == 0);
     if (use_becke_super) {
-        int all_launched = 1;
-        for (int32_t a = 0; a < n_attractors; ++a) {
-            aim_basin_flow_result *result = &basins_out[a];
-            const aim_cp *cp = &cps[order[a]];
-            result->attractor_index = a;
-            result->atom_index = nucleus[a];
-            result->nuclear_charge = (!source && nucleus[a] >= 0) ? wfn->atomic_Z[nucleus[a]] : (source ? NAN : 0.0);
-            memcpy(result->attractor_xyz, cp->xyz, sizeof(result->attractor_xyz));
-            if (nucleus[a] >= 0) {
-                const double *orig = source ? &source->center_xyz[3 * (size_t)nucleus[a]]
-                                            : &wfn->atom_xyz[3 * (size_t)nucleus[a]];
-                memcpy(result->moment_origin_xyz, orig, sizeof(result->moment_origin_xyz));
-            } else {
-                memcpy(result->moment_origin_xyz, cp->xyz, sizeof(result->moment_origin_xyz));
-            }
-            result->beta_radius = beta[a];
-            double launch_minimum = 0.0;
-            result->launch_samples_passed = aim_flow_check_launch_sphere(wfn, source, cp->xyz, &result->beta_radius,
-                                                                            options.density_cutoff, &launch_minimum);
-            result->minimum_launch_outward = launch_minimum;
-            if (!result->launch_samples_passed) {
-                result->status = AIM_ERR_CONVERGE;
-                all_launched = 0;
-            }
-        }
-        if (all_launched) {
-            symmetry_enabled = 0;
-            n_integrations_started = n_attractors;
-            if (n_unique_computed_out) *n_unique_computed_out = n_integrations_started;
-            fatal_status = aim_flow_integrate_superbasins_becke(
-                ctx, wfn, source, &options, n_attractors, basins_out,
-                cps, report->search.n_written, sample_sink, sample_user);
-        } else {
-            use_becke_super = 0;
+        aim_flow_prepare_superbasin_launch(
+            wfn, source, cps, order, nucleus, beta, n_attractors, options.density_cutoff, basins_out);
+        symmetry_enabled = 0;
+        n_integrations_started = n_attractors;
+        if (n_unique_computed_out) *n_unique_computed_out = n_integrations_started;
+        fatal_status = aim_flow_integrate_superbasins_becke(
+            ctx, wfn, source, &options, n_attractors, basins_out,
+            cps, report->search.n_written, sample_sink, sample_user);
+    }
+    aim_flow_sink_buf sbuf = {0, NULL};
+    if (!use_becke_super && allow_becke_fallback && sample_sink != NULL) {
+        int32_t nth_buf = ctx ? aim_ctx_num_threads(ctx) : 1;
+        if (nth_buf < 1) nth_buf = 1;
+        sbuf.n_threads = nth_buf;
+        sbuf.buckets = (aim_flow_sink_buf_bucket *)calloc((size_t)nth_buf, sizeof(aim_flow_sink_buf_bucket));
+        if (!sbuf.buckets) {
+            free(representative); free(operation_index); free(fixed_planes);
+            free(cps); free(order); free(nucleus); free(beta); free(direction);
+            return AIM_ERR_NOMEM;
         }
     }
+    aim_flow_sample_sink_fn stream_sink = sbuf.buckets ? aim_flow_sink_buf_cb : sample_sink;
+    void *stream_sink_user = sbuf.buckets ? (void *)&sbuf : sample_user;
     for (int32_t a = 0; !use_becke_super && a < n_attractors; ++a) {
         if (representative[a] != a) continue;
         aim_basin_flow_result *result = &basins_out[a];
@@ -2777,7 +2890,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                                                        ? aim_flow_fixed_sector_axes(fixed_planes[a], n_planes,
                                                                                       plane_axes)
                                                        : 0,
-                                                   a, sample_sink, sample_user,
+                                                   a, stream_sink, stream_sink_user,
                                                    result);
         if (rc != AIM_OK) {
             result->status = rc;
@@ -2785,12 +2898,42 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             if (rc != AIM_ERR_CONVERGE && fatal_status == AIM_OK) fatal_status = rc;
         }
     }
-    if (symmetry_enabled) {
+    if (!use_becke_super && symmetry_enabled) {
         for (int32_t a = 0; a < n_attractors; ++a) {
             if (representative[a] == a) continue;
             aim_flow_project_result(wfn, cps, order, nucleus,
                                       &wfn->bk_signed_permutations[operation_index[a]], a,
                                       &basins_out[representative[a]], &basins_out[a]);
+        }
+    }
+    if (!use_becke_super) {
+        int need_fallback = 0;
+        if (allow_becke_fallback && fatal_status == AIM_OK) {
+            for (int32_t a = 0; a < n_attractors; ++a) {
+                if (!basins_out[a].launch_samples_passed || basins_out[a].n_failed_streams != 0) {
+                    need_fallback = 1;
+                    break;
+                }
+            }
+        }
+        if (need_fallback) {
+            aim_flow_sink_buf_free(&sbuf);
+            memset(basins_out, 0, (size_t)n_attractors * sizeof(*basins_out));
+            aim_flow_prepare_superbasin_launch(
+                wfn, source, cps, order, nucleus, beta, n_attractors, options.density_cutoff, basins_out);
+            symmetry_enabled = 0;
+            use_becke_super = 1;
+            n_integrations_started = n_attractors;
+            if (n_unique_computed_out) *n_unique_computed_out = n_integrations_started;
+            fatal_status = aim_flow_integrate_superbasins_becke(
+                ctx, wfn, source, &options, n_attractors, basins_out,
+                cps, report->search.n_written, sample_sink, sample_user);
+        } else if (sbuf.buckets != NULL) {
+            if (fatal_status == AIM_OK) {
+                const int32_t frc = aim_flow_sink_buf_flush(&sbuf, sample_sink, sample_user);
+                if (frc != AIM_OK) fatal_status = frc;
+            }
+            aim_flow_sink_buf_free(&sbuf);
         }
     }
     for (int32_t a = 0; a < n_attractors; ++a) {
