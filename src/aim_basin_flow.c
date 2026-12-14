@@ -3052,25 +3052,31 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             }
         }
     }
-    if (!use_becke_super && wfn != NULL && !source && fatal_status == AIM_OK &&
+    if (!use_becke_super && (wfn != NULL || source != NULL) && fatal_status == AIM_OK &&
         options.max_angular_patches > 0 && options.max_angular_patches < 2048) {
         static const int32_t retry_caps[2] = {1024, 2048};
-        const double tol_sum_N = fmax(
-            5e-3,
-            fmax(2e-4 * fmax(1.0, wfn->nelec), 4.0 * (double)n_attractors * options.population_tolerance));
+        const double tol_err_N = fmax(5e-3, 4.0 * (double)n_attractors * options.population_tolerance);
+        const double tol_sum_N = (wfn != NULL && !source)
+                                     ? fmax(tol_err_N, 2e-4 * fmax(1.0, wfn->nelec))
+                                     : tol_err_N;
         for (int ri = 0; ri < 2; ++ri) {
             const int32_t retry_patches = retry_caps[ri];
             if (retry_patches <= options.max_angular_patches) continue;
             double prelim_sum_N = 0.0;
+            double unconv_err_sum = 0.0;
             int32_t any_unconv_rep = 0;
             for (int32_t a = 0; a < n_attractors; ++a) {
                 prelim_sum_N += basins_out[a].N;
                 if (representative[a] == a && !basins_out[a].converged &&
                     basins_out[a].launch_samples_passed && basins_out[a].n_failed_streams == 0) {
                     any_unconv_rep = 1;
+                    unconv_err_sum += fabs(basins_out[a].estimated_error[0]);
                 }
             }
-            if (!any_unconv_rep || fabs(prelim_sum_N - wfn->nelec) <= tol_sum_N) break;
+            const int need_retry = (wfn != NULL && !source)
+                                       ? (any_unconv_rep && fabs(prelim_sum_N - wfn->nelec) > tol_sum_N)
+                                       : (any_unconv_rep && unconv_err_sum > tol_err_N);
+            if (!need_retry) break;
             for (int32_t a = 0; a < n_attractors; ++a) {
                 if (representative[a] != a || basins_out[a].converged ||
                     !basins_out[a].launch_samples_passed || basins_out[a].n_failed_streams != 0) {
@@ -3125,20 +3131,27 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
         int need_fallback = 0;
         if (allow_becke_fallback && fatal_status == AIM_OK) {
             double retry_sum_N = 0.0;
+            double unconv_est_err = 0.0;
             int any_unconv_post = 0;
             for (int32_t a = 0; a < n_attractors; ++a) {
                 retry_sum_N += basins_out[a].N;
-                if (!basins_out[a].converged) any_unconv_post = 1;
+                if (!basins_out[a].converged) {
+                    any_unconv_post = 1;
+                    unconv_est_err += fabs(basins_out[a].estimated_error[0]);
+                }
                 if (!basins_out[a].launch_samples_passed || basins_out[a].n_failed_streams != 0) {
                     need_fallback = 1;
                     break;
                 }
             }
-            if (!need_fallback && any_unconv_post && wfn != NULL && !source) {
-                const double tol_sum_N = fmax(
-                    5e-3,
-                    fmax(2e-4 * fmax(1.0, wfn->nelec), 4.0 * (double)n_attractors * options.population_tolerance));
-                if (fabs(retry_sum_N - wfn->nelec) > tol_sum_N) need_fallback = 1;
+            if (!need_fallback && any_unconv_post) {
+                const double tol_err_N = fmax(5e-3, 4.0 * (double)n_attractors * options.population_tolerance);
+                if (wfn != NULL && !source) {
+                    const double tol_sum_N = fmax(tol_err_N, 2e-4 * fmax(1.0, wfn->nelec));
+                    if (fabs(retry_sum_N - wfn->nelec) > tol_sum_N) need_fallback = 1;
+                } else if (source != NULL) {
+                    if (unconv_est_err > tol_err_N) need_fallback = 1;
+                }
             }
         }
         if (need_fallback) {
