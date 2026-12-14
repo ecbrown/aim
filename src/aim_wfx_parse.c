@@ -516,9 +516,15 @@ AIM_INTERNAL aim_wfn *aim_finalize_raw_prim_wfn(
         double *C_new = (double *)calloc((size_t)(n_mo * n_prims), sizeof(double));
         double *C_im_new = mo_C_im ? (double *)calloc((size_t)(n_mo * n_prims), sizeof(double)) : NULL;
         if (ev && U && C_new && (!mo_C_im || C_im_new) && aim_dsyev(n_mo, rdm1_mo_override, ev, U) == AIM_OK) {
+            double max_abs_ev = 0.0;
+            for (int32_t j = 0; j < n_mo; ++j) {
+                double a = fabs(ev[j]);
+                if (a > max_abs_ev) max_abs_ev = a;
+            }
+            const double zero_thr = 1e-14 * fmax(1.0, max_abs_ev);
             for (int32_t j = 0; j < n_mo; ++j) {
                 int32_t src = n_mo - 1 - j;
-                occ[j] = ev[src];
+                occ[j] = (fabs(ev[src]) <= zero_thr) ? 0.0 : ev[src];
                 for (int32_t ip = 0; ip < n_prims; ++ip) {
                     double acc = 0.0, acc_im = 0.0;
                     for (int32_t p = 0; p < n_mo; ++p) {

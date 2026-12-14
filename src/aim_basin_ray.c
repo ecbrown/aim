@@ -1604,6 +1604,7 @@ int32_t aim_integrate_basins_tol(
 {
     if (!wfn || !atoms_out || n_theta < 2 || n_phi < 4 || !(tol_N > 0.0) || !(tol_L > 0.0)) return AIM_ERR_ARG;
     int32_t status = AIM_OK;
+    aim_report_progress(ctx, "basins", 0.0, 0, wfn->n_atoms, "starting ray integration");
     for (int32_t a = 0; a < wfn->n_atoms; ++a) {
         aim_basin_report r;
         int32_t rc = aim_integrate_atom_tol(ctx, wfn, a, n_theta, n_phi, tol_N, tol_L, AIM_BASIN_TOL_E,
@@ -1616,6 +1617,13 @@ int32_t aim_integrate_basins_tol(
             errors_out[a].n_unconverged_panels = r.n_unconverged_panels;
         }
         if (!r.converged) status = AIM_ERR_CONVERGE;
+        if (ctx && ctx->progress_fn) {
+            char dbuf[96];
+            (void)snprintf(dbuf, sizeof(dbuf), "atom %d/%d (Z=%.0f)", (int)(a + 1), (int)wfn->n_atoms,
+                           wfn->atomic_Z ? wfn->atomic_Z[a] : 0.0);
+            aim_report_progress(ctx, "basins", (double)(a + 1) / (double)wfn->n_atoms,
+                                a + 1, wfn->n_atoms, dbuf);
+        }
     }
     return status;
 }

@@ -1054,6 +1054,7 @@ int32_t aim_cps_search_ext(
     aim_cps_geometry_seeds(src, &s);
     /* the nuclei and the caller's own seeds name places: the admit function is not asked about them */
     jb.n_exempt = (aim_int)src->n_centers + (aim_int)src->n_extra_seeds;
+    aim_report_progress(ctx, "topology", 0.02, 0, max_rounds + 1, "seeding initial geometry");
     int32_t rc = aim_cps_run(ctx, &jb, &s, &list, scratch, &rep);
     jb.n_exempt = 0;
 
@@ -1081,6 +1082,13 @@ int32_t aim_cps_search_ext(
         if (rc != AIM_OK) break;
         rep.rounds = round;
         aim_cps_count(&list, counts, &n_deg, &n_failed);
+        if (ctx && ctx->progress_fn) {
+            char pbuf[96];
+            (void)snprintf(pbuf, sizeof(pbuf), "round %d/%d (%d CPs)", (int)round, (int)max_rounds, (int)list.n);
+            aim_report_progress(ctx, "topology",
+                                0.08 + 0.72 * ((double)round / (double)(max_rounds > 0 ? max_rounds : 1)),
+                                round, max_rounds, pbuf);
+        }
         if (round == frame_round && n_deg == 0 &&
             (list.n > first_new || counts[0] - counts[1] + counts[2] - counts[3] != 1)) {
             s.n = 0;
@@ -1102,12 +1110,14 @@ int32_t aim_cps_search_ext(
         if (ext && ext->stop_on_sum && round >= AIM_CPS_MIN_ROUNDS && counts[0] - counts[1] + counts[2] - counts[3] != 1) break;
     }
     if (rc == AIM_OK) {
+        aim_report_progress(ctx, "topology", 0.85, max_rounds, max_rounds + 1, "checking box faces");
         rc = aim_cps_box_faces(src, jb.lo, jb.hi, scratch, &rep.box_face_rho_max, ext);
         if (rc != AIM_OK) rc = aim_cps_source_failure(&rep, rc);
     }
     int32_t n_regions = 0;
     aim_cps_count(&list, counts, &n_deg, &n_failed);
     if (rc == AIM_OK && counts[0] > 1) {
+        aim_report_progress(ctx, "topology", 0.92, max_rounds, max_rounds + 1, "checking connectivity");
         double *ball = (double *)malloc((size_t)list.n * sizeof(double));
         int32_t *work = (int32_t *)malloc(4u * (size_t)list.n * sizeof(int32_t)), n_open = 0;
         if (!ball || !work) {

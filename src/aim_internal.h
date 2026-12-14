@@ -82,7 +82,20 @@ struct aim_ctx {
     aim_kinetic_eval_fn kinetic_eval;
     void             *kinetic_user;
     aim_int         kinetic_n_scratch;
+    aim_progress_fn   progress_fn;
+    void             *progress_user;
+    int32_t           progress_phase_idx;
+    int32_t           progress_phase_cnt;
 };
+
+AIM_INTERNAL void aim_ctx_set_progress_phase(aim_ctx *ctx, int32_t phase_index, int32_t phase_count);
+AIM_INTERNAL void aim_report_progress(
+    const aim_ctx *ctx,
+    const char *phase,
+    double fraction,
+    int32_t step_done,
+    int32_t step_total,
+    const char *detail);
 
 /* Replaces malloc for the scratch of the workers of aim_eval_density_batch and aim_eval_maxwell_fields_batch (NULL
  * restores it). What alloc returns is freed with free, so it must be NULL or a block from malloc or calloc. For tests:
@@ -188,6 +201,10 @@ struct aim_wfn {
     int32_t  xc_is_det_exchange;
     int32_t *xc_det_mode_a;
     int32_t *xc_det_mode_b;
+    int32_t  n_xc_r1_vecs;
+    double  *xc_r1_vecs;   /* [n_xc_r1_vecs * nao] */
+    int32_t *xc_r1_mode_a; /* [n_xc_modes], -1 for dense active-active mode */
+    int32_t *xc_r1_mode_b; /* [n_xc_modes], -1 for dense active-active mode */
     int32_t  herm_dirty;
     int32_t  n_hcenters;
     aim_hermite_ctr *hcenters;

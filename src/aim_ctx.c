@@ -142,6 +142,44 @@ int32_t aim_ctx_num_threads(const aim_ctx *ctx)
     return ctx ? ctx->n_threads : AIM_ERR_ARG;
 }
 
+int32_t aim_ctx_set_progress(aim_ctx *ctx, aim_progress_fn fn, void *user_data)
+{
+    if (!ctx) return AIM_ERR_ARG;
+    ctx->progress_fn = fn;
+    ctx->progress_user = fn ? user_data : NULL;
+    return AIM_OK;
+}
+
+AIM_INTERNAL void aim_ctx_set_progress_phase(aim_ctx *ctx, int32_t phase_index, int32_t phase_count)
+{
+    if (!ctx) return;
+    ctx->progress_phase_idx = phase_index;
+    ctx->progress_phase_cnt = phase_count;
+}
+
+AIM_INTERNAL void aim_report_progress(
+    const aim_ctx *ctx,
+    const char *phase,
+    double fraction,
+    int32_t step_done,
+    int32_t step_total,
+    const char *detail)
+{
+    if (!ctx || !ctx->progress_fn || !phase) return;
+    double f = isfinite(fraction) ? fraction : 0.0;
+    if (f < 0.0) f = 0.0;
+    if (f > 1.0) f = 1.0;
+    aim_progress_event ev;
+    ev.phase = phase;
+    ev.detail = detail;
+    ev.phase_index = ctx->progress_phase_idx;
+    ev.phase_count = ctx->progress_phase_cnt;
+    ev.step_done = step_done;
+    ev.step_total = step_total;
+    ev.fraction = f;
+    ctx->progress_fn(&ev, ctx->progress_user);
+}
+
 void aim_ctx_destroy(aim_ctx *ctx)
 {
     if (ctx) aim_pool_destroy(ctx->pool);

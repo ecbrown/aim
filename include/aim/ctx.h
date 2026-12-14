@@ -35,6 +35,21 @@ AIM_API int32_t    aim_ctx_backend(const aim_ctx *ctx);
 AIM_API int32_t    aim_ctx_num_threads(const aim_ctx *ctx);
 AIM_API void       aim_ctx_destroy(aim_ctx *ctx);
 
+/* Reentrant progress observation (silent by default when unset; invoked on the coordinating thread only). */
+typedef struct aim_progress_event {
+    const char *phase;       /* e.g. "topology", "approx", "paths", "graph", "basins", "iqa", "integrals" */
+    const char *detail;      /* nullable human-readable status note */
+    int32_t     phase_index; /* 1-based phase index when inside a multi-phase driver, or 0 */
+    int32_t     phase_count; /* total phases in driver, or 0 */
+    int32_t     step_done;   /* completed sub-units inside current phase */
+    int32_t     step_total;  /* total sub-units inside current phase */
+    double      fraction;    /* phase completion fraction in [0.0, 1.0] */
+} aim_progress_event;
+
+typedef void (*aim_progress_fn)(const aim_progress_event *ev, void *user_data);
+
+AIM_API int32_t aim_ctx_set_progress(aim_ctx *ctx, aim_progress_fn fn, void *user_data);
+
 /* -------------------------------------------------------------------------
  * 2. Three-Tier Linear Algebra (System BLAS/LAPACK -> Fetch -> C17 Mathlib)
  * ------------------------------------------------------------------------- */

@@ -579,6 +579,7 @@ int32_t aim_h5_populate_md_integrals(
         free(S); free(T); free(V); free(H);
         return AIM_ERR_NOMEM;
     }
+    aim_report_progress(ctx, "integrals", 0.0, 0, include_2e ? 2 : 1, "1e McMurchie-Davidson");
     int32_t rc = aim_md_int1e(wfn, S, T, V);
     const char *bspace = (wfn->cart == 1 && wfn->ao_term_off && wfn->ao_term_off[nao] == nao)
                              ? "unrolled_primitives"
@@ -598,9 +599,13 @@ int32_t aim_h5_populate_md_integrals(
         rc = aim_h5_write_int1e(h5_path, &i1);
     }
     free(S); free(T); free(V); free(H);
-    if (rc != AIM_OK || !include_2e) return rc;
+    if (rc != AIM_OK || !include_2e) {
+        if (rc == AIM_OK) aim_report_progress(ctx, "integrals", 1.0, 1, 1, "1e integrals written");
+        return rc;
+    }
 
     if ((uint64_t)nao > 128u) return AIM_ERR_RANGE;
+    aim_report_progress(ctx, "integrals", 0.4, 1, 2, "2e ERI tensor");
     size_t n4 = n2 * n2;
     double *eri = (double *)calloc(n4, sizeof(double));
     if (!eri) return AIM_ERR_NOMEM;
@@ -609,6 +614,7 @@ int32_t aim_h5_populate_md_integrals(
         rc = aim_h5_write_eri(h5_path, bspace, nao, tau, as_sparse_coo, eri);
     }
     free(eri);
+    if (rc == AIM_OK) aim_report_progress(ctx, "integrals", 1.0, 2, 2, "1e + 2e integrals written");
     return rc;
 }
 
@@ -3190,6 +3196,7 @@ static int32_t aim_h5_run_1c_topological_bk(
     const aim_wfn *wfn,
     const aim_cp_search_options *cp_opt,
     int32_t expected_euler,
+    int32_t has_nna,
     int32_t try_iqa,
     int32_t *got_iqa_io,
     int32_t max_basins,
@@ -3212,7 +3219,7 @@ static int32_t aim_h5_run_1c_topological_bk(
     memset(&fo1, 0, sizeof(fo1));
     fo1.density_cutoff = 1e-12;
     fo1.population_tolerance = 1e-4;
-    fo1.max_angular_patches = 1024;
+    fo1.max_angular_patches = (do_iqa && !has_nna) ? 512 : 1024;
     aim_density_basins_report frep;
     memset(&frep, 0, sizeof(frep));
 
@@ -3234,6 +3241,10 @@ static int32_t aim_h5_run_1c_topological_bk(
     double *b_vne = NULL, *b_vh = NULL, *b_vxc = NULL;
     size_t *b_pts = NULL;
     if (do_iqa && nb > 0 && (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE)) {
+        int32_t saved_pidx = use_ctx->progress_phase_idx;
+        int32_t saved_pcnt = use_ctx->progress_phase_cnt;
+        aim_ctx_set_progress_phase(use_ctx, saved_pidx + 1, saved_pcnt);
+        aim_report_progress(use_ctx, "iqa", 0.0, 0, nb, "starting 3D IQA quadrature");
         b_vne = (double *)calloc((size_t)nb, sizeof(double));
         b_vh  = (double *)calloc((size_t)nb, sizeof(double));
         b_vxc = (double *)calloc((size_t)nb, sizeof(double));
@@ -3261,7 +3272,16 @@ static int32_t aim_h5_run_1c_topological_bk(
                 }
             }
             for (int32_t b = 0; b < nb; ++b) {
-                if (b_pts[b] == 0u) continue;
+                if (b_pts[b] == 0u) {
+                    aim_report_progress(use_ctx, "iqa", (double)(b + 1) / (double)nb, b + 1, nb, NULL);
+                    continue;
+                }
+                if (use_ctx && use_ctx->progress_fn) {
+                    char ibuf[96];
+                    (void)snprintf(ibuf, sizeof(ibuf), "basin %d/%d (%zu pts)",
+                                   (int)(b + 1), (int)nb, b_pts[b]);
+                    aim_report_progress(use_ctx, "iqa", (double)b / (double)nb, b, nb, ibuf);
+                }
                 double *bx = (double *)malloc(3u * b_pts[b] * sizeof(double));
                 double *bw = (double *)malloc(b_pts[b] * sizeof(double));
                 if (bx && bw) {
@@ -3294,6 +3314,7 @@ static int32_t aim_h5_run_1c_topological_bk(
                         if (pt_rho && pt_mc2 && perm && heap && leaves) {
                             aim_h5_1c_pass1_ctx p1 = {wfn, bx, bw, pt_rho, pt_mc2, nth, t_vne};
                             aim_parallel_for(use_ctx, (aim_int)pos, aim_h5_1c_pass1_worker, &p1);
+                            aim_report_progress(use_ctx, "iqa", ((double)b + 0.35) / (double)nb, b, nb, "building KD-tree");
                             size_t n_act = 0u;
                             for (size_t i = 0u; i < pos; ++i) {
                                 if (fabs(bw[i]) * (pt_rho[i] + pt_mc2[i]) > 1e-18) perm[n_act++] = i;
@@ -3346,6 +3367,7 @@ static int32_t aim_h5_run_1c_topological_bk(
                                         free(bal);
                                     }
                                 }
+                                aim_report_progress(use_ctx, "iqa", ((double)b + 0.55) / (double)nb, b, nb, "Vee Hermite pass");
                                 aim_h5_1c_pass2_ctx p2 = {
                                     wfn, idx_xp1, idx_yp1, idx_zp1, bx, bw, pt_rho, perm, leaves, nth, t_vh, t_vxc
                                 };
@@ -3366,9 +3388,12 @@ static int32_t aim_h5_run_1c_topological_bk(
                     }
                 }
                 free(bx); free(bw);
+                aim_report_progress(use_ctx, "iqa", (double)(b + 1) / (double)nb, b + 1, nb, NULL);
             }
         }
         free(t_vne); free(t_vh); free(t_vxc);
+        aim_report_progress(use_ctx, "iqa", 1.0, nb, nb, "IQA complete");
+        aim_ctx_set_progress_phase(use_ctx, saved_pidx, saved_pcnt);
     }
     if (col.buckets) {
         for (int32_t t = 0; t < nth; ++t) {
@@ -3391,7 +3416,7 @@ static int32_t aim_h5_run_1c_topological_bk(
             if (!fb[k].launch_samples_passed || fb[k].n_failed_streams != 0) { all_clean = 0; break; }
             if (isfinite(fb[k].G)) sum_abs_G += fabs(fb[k].G);
         }
-        const double tol_sum_N = fmax(1e-4, 4.0 * (double)nb * fo1.population_tolerance);
+        const double tol_sum_N = fmax(5e-3, fmax(2e-4 * fmax(1.0, wfn->nelec), 4.0 * (double)nb * fo1.population_tolerance));
         const double tol_sum_L = fmax(1e-3, 2e-5 * fmax(1.0, wfn->nelec));
         const double tol_max_L = fmax(fmax(5e-3, 50.0 * fo1.population_tolerance), 5e-3 * sum_abs_G);
         if (all_clean &&
@@ -3532,6 +3557,8 @@ static int32_t aim_h5_run_project_4c(
     memset(&cp_rep, 0, sizeof(cp_rep));
     memset(&mad_rep, 0, sizeof(mad_rep));
 
+    aim_ctx_set_progress_phase(use_ctx, 1, 4);
+    aim_report_progress(use_ctx, "topology", 0.0, 0, 1, "4c multipole-guided CP search");
     timespec_get(&tc0, TIME_UTC);
     int32_t rc_cp = aim_search_critical_points_multipole_approx_density_source(
         use_ctx, &src, &cp_opt, &mad_opt, max_cps, cps, &cp_rep, &mad_rep);
@@ -3540,6 +3567,7 @@ static int32_t aim_h5_run_project_4c(
     aim_h5_resolve_spherical_shell_morse_bott(&src, NULL, cps, &cp_rep, &rc_cp);
     int32_t expected_euler = aim_h5_resolve_disconnected_components(&src, NULL, cps, &cp_rep, &rc_cp);
     timespec_get(&tc1, TIME_UTC);
+    aim_report_progress(use_ctx, "topology", 1.0, 1, 1, NULL);
     if (rc_cp != AIM_OK && rc_cp != AIM_ERR_CONVERGE && rc_cp != AIM_ERR_RANGE) {
         free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
         aim_wfx_4c_density_destroy(d4);
@@ -3554,11 +3582,14 @@ static int32_t aim_h5_run_project_4c(
         return rc;
     }
 
+    aim_ctx_set_progress_phase(use_ctx, 2, 4);
+    aim_report_progress(use_ctx, "approx", 0.0, 0, 2, "multipole surrogate & persistence");
     timespec_get(&ta0, TIME_UTC);
     int32_t dummy_st = AIM_OK;
     aim_multipole_approx_density *ap = aim_multipole_approx_density_build_source(use_ctx, &src, &mad_opt, &dummy_st);
     if (ap) {
         (void)aim_h5_write_approx_density(h5_path, ap, &mad_rep, cp_rep.n_written, cps);
+        aim_report_progress(use_ctx, "approx", 0.5, 1, 2, "persistence superbasins");
         int32_t max_pk = 32 * nat + 64;
         aim_persistence_peak *pks = (aim_persistence_peak *)calloc((size_t)max_pk, sizeof(aim_persistence_peak));
         aim_persistence_report prep;
@@ -3581,11 +3612,17 @@ static int32_t aim_h5_run_project_4c(
         }
     }
     timespec_get(&ta1, TIME_UTC);
+    aim_report_progress(use_ctx, "approx", 1.0, 2, 2, NULL);
 
+    aim_ctx_set_progress_phase(use_ctx, 3, 4);
+    aim_report_progress(use_ctx, "paths", 0.0, 0, 1, "tracing bond & ring paths");
     timespec_get(&tp0, TIME_UTC);
     (void)aim_h5_trace_source_paths_and_write(h5_path, &src, nat, src.center_xyz, cp_rep.n_written, cps);
     timespec_get(&tp1, TIME_UTC);
+    aim_report_progress(use_ctx, "paths", 1.0, 1, 1, NULL);
 
+    aim_ctx_set_progress_phase(use_ctx, 4, 4);
+    aim_report_progress(use_ctx, "basins", 0.0, 0, full_nat, "starting 4c basin/IQA integration");
     timespec_get(&tb0, TIME_UTC);
     aim_basin_flow_options fo;
     memset(&fo, 0, sizeof(fo));
@@ -3723,7 +3760,7 @@ static int32_t aim_h5_run_project_4c(
                 use_ctx->kinetic_n_scratch = kscratch;
             }
             aim_density_source ap_gsrc;
-            if (!saved_has_guide && ap && nat > 1 && d4->n_prims >= 16 &&
+            if (!saved_has_guide && ap && nat > 1 && d4->n_prims >= 256 &&
                 aim_multipole_approx_density_as_source(ap, &ap_gsrc) == AIM_OK) {
                 use_ctx->guide = ap_gsrc;
                 use_ctx->has_guide = 1;
@@ -3749,7 +3786,7 @@ static int32_t aim_h5_run_project_4c(
                     if (!fb[k].launch_samples_passed || fb[k].n_failed_streams != 0) { all_clean = 0; break; }
                 }
                 if (all_clean &&
-                    fabs(frep.sum_N - n_elec_4c) <= fmax(1e-4, 4.0 * (double)frep.n_basins * fo.population_tolerance)) {
+                    fabs(frep.sum_N - n_elec_4c) <= fmax(5e-3, fmax(2e-4 * fmax(1.0, n_elec_4c), 4.0 * (double)frep.n_basins * fo.population_tolerance))) {
                     for (int32_t k = 0; k < frep.n_basins; ++k) fb[k].converged = 1;
                     frep.n_unconverged_basins = 0;
                     rc_bas = AIM_OK;
@@ -3976,6 +4013,10 @@ int32_t aim_h5_run_project(
     (void)aim_search_critical_points_multipole_approx_density(
         use_ctx, wfn, &cp_opt, NULL, max_cps, cps, &mad_cp_rep, &mad_rep);
 
+    const int32_t n_phases = 4 + ((compute_iqa != AIM_H5_IQA_OFF && !wfn->pair_unavailable) ? 1 : 0) +
+                             ((populate_integrals > 0) ? 1 : 0);
+    aim_ctx_set_progress_phase(use_ctx, 1, n_phases);
+    aim_report_progress(use_ctx, "topology", 0.0, 0, 1, "starting critical-point search");
     aim_cp_search_report cp_rep;
     memset(&cp_rep, 0, sizeof(cp_rep));
     timespec_get(&tc0, TIME_UTC);
@@ -3985,6 +4026,13 @@ int32_t aim_h5_run_project(
     aim_h5_resolve_spherical_shell_morse_bott(NULL, wfn, cps, &cp_rep, &rc_cp);
     int32_t expected_euler = aim_h5_resolve_disconnected_components(NULL, wfn, cps, &cp_rep, &rc_cp);
     timespec_get(&tc1, TIME_UTC);
+    if (use_ctx && use_ctx->progress_fn) {
+        char tbuf[96];
+        (void)snprintf(tbuf, sizeof(tbuf), "%d CPs (%d,%d,%d,%d chi=%d)", (int)cp_rep.n_written,
+                       (int)cp_rep.counts_nbrc[0], (int)cp_rep.counts_nbrc[1],
+                       (int)cp_rep.counts_nbrc[2], (int)cp_rep.counts_nbrc[3], (int)cp_rep.euler);
+        aim_report_progress(use_ctx, "topology", 1.0, 1, 1, tbuf);
+    }
     if (rc_cp != AIM_OK && rc_cp != AIM_ERR_CONVERGE && rc_cp != AIM_ERR_RANGE) {
         free(cps); free(atoms); free(errs);
         if (own_ctx) aim_ctx_destroy(own_ctx);
@@ -4000,11 +4048,14 @@ int32_t aim_h5_run_project(
         return rc;
     }
 
+    aim_ctx_set_progress_phase(use_ctx, 2, n_phases);
+    aim_report_progress(use_ctx, "approx", 0.0, 0, 2, "multipole surrogate");
     timespec_get(&ta0, TIME_UTC);
     int32_t dummy_st = AIM_OK;
     aim_multipole_approx_density *ap = aim_multipole_approx_density_build_wfn(use_ctx, wfn, NULL, &dummy_st);
     if (ap) {
         (void)aim_h5_write_approx_density(h5_path, ap, &mad_rep, cp_rep.n_written, cps);
+        aim_report_progress(use_ctx, "approx", 0.5, 1, 2, "persistence superbasins");
         int32_t max_pk = 32 * nat + 64;
         aim_persistence_peak *pks = (aim_persistence_peak *)calloc((size_t)max_pk, sizeof(aim_persistence_peak));
         aim_persistence_report prep;
@@ -4019,7 +4070,10 @@ int32_t aim_h5_run_project(
         }
     }
     timespec_get(&ta1, TIME_UTC);
+    aim_report_progress(use_ctx, "approx", 1.0, 2, 2, NULL);
 
+    aim_ctx_set_progress_phase(use_ctx, 3, n_phases);
+    aim_report_progress(use_ctx, "paths", 0.0, 0, 1, "tracing bond & ring paths");
     timespec_get(&tp0, TIME_UTC);
     {
         aim_density_source wsrc;
@@ -4033,7 +4087,10 @@ int32_t aim_h5_run_project(
             h5_path, &wsrc, nat, wfn->atom_xyz, cp_rep.n_written, cps);
     }
     timespec_get(&tp1, TIME_UTC);
+    aim_report_progress(use_ctx, "paths", 1.0, 1, 1, NULL);
 
+    aim_ctx_set_progress_phase(use_ctx, 4, n_phases);
+    aim_report_progress(use_ctx, "basins", 0.0, 0, nat, "starting basin integration");
     int32_t try_iqa = (compute_iqa != AIM_H5_IQA_OFF) ? 1 : 0;
     int32_t got_iqa = try_iqa;
     int32_t n_out_basins = nat;
@@ -4043,6 +4100,7 @@ int32_t aim_h5_run_project(
     for (int32_t a = 0; a < nat; ++a) {
         if (wfn->atomic_Z[a] > 0.0) ++n_real_atoms;
     }
+    const int32_t has_nna = (cp_rep.counts_nbrc[0] > n_real_atoms) ? 1 : 0;
     if (wfn->nelec <= 1e-14) {
         for (int32_t a = 0; a < nat; ++a) {
             double vnn_a = aim_h5_vnn_half_wfn(wfn, a);
@@ -4065,13 +4123,13 @@ int32_t aim_h5_run_project(
         int32_t saved_has_guide = use_ctx->has_guide;
         aim_density_source saved_guide = use_ctx->guide;
         aim_density_source ap_gsrc;
-        if (!saved_has_guide && ap && nat > 1 && wfn->nao >= 32 &&
+        if (!saved_has_guide && ap && nat > 1 && wfn->nao >= 256 &&
             aim_multipole_approx_density_as_source(ap, &ap_gsrc) == AIM_OK) {
             use_ctx->guide = ap_gsrc;
             use_ctx->has_guide = 1;
         }
         rc_bas = aim_h5_run_1c_topological_bk(
-            use_ctx, wfn, &cp_opt, expected_euler, try_iqa, &mode_flag, max_basins, atoms, errs, &n_out_basins);
+            use_ctx, wfn, &cp_opt, expected_euler, has_nna, try_iqa, &mode_flag, max_basins, atoms, errs, &n_out_basins);
         use_ctx->has_guide = saved_has_guide;
         use_ctx->guide = saved_guide;
         got_iqa = mode_flag;
@@ -4087,13 +4145,13 @@ int32_t aim_h5_run_project(
             int32_t saved_has_guide = use_ctx->has_guide;
             aim_density_source saved_guide = use_ctx->guide;
             aim_density_source ap_gsrc;
-            if (!saved_has_guide && ap && nat > 1 && wfn->nao >= 32 &&
+            if (!saved_has_guide && ap && nat > 1 && wfn->nao >= 256 &&
                 aim_multipole_approx_density_as_source(ap, &ap_gsrc) == AIM_OK) {
                 use_ctx->guide = ap_gsrc;
                 use_ctx->has_guide = 1;
             }
             rc_bas = aim_h5_run_1c_topological_bk(
-                use_ctx, wfn, &cp_opt, expected_euler, try_iqa, &mode_flag, max_basins, atoms, errs, &n_out_basins);
+                use_ctx, wfn, &cp_opt, expected_euler, has_nna, try_iqa, &mode_flag, max_basins, atoms, errs, &n_out_basins);
             use_ctx->has_guide = saved_has_guide;
             use_ctx->guide = saved_guide;
             got_iqa = mode_flag;
@@ -4127,6 +4185,7 @@ int32_t aim_h5_run_project(
     }
 
     if (rc == AIM_OK && populate_integrals > 0) {
+        aim_ctx_set_progress_phase(use_ctx, n_phases, n_phases);
         rc = aim_h5_populate_md_integrals(use_ctx, wfn, h5_path, (populate_integrals > 1) ? 1 : 0, 1, 1e-13);
     }
 

@@ -495,9 +495,16 @@ static void aim_wfn_clear_det_exchange(aim_wfn *wfn)
     if (!wfn) return;
     free(wfn->xc_det_mode_a);
     free(wfn->xc_det_mode_b);
+    free(wfn->xc_r1_vecs);
+    free(wfn->xc_r1_mode_a);
+    free(wfn->xc_r1_mode_b);
     wfn->xc_det_mode_a = NULL;
     wfn->xc_det_mode_b = NULL;
     wfn->xc_is_det_exchange = 0;
+    wfn->n_xc_r1_vecs = 0;
+    wfn->xc_r1_vecs = NULL;
+    wfn->xc_r1_mode_a = NULL;
+    wfn->xc_r1_mode_b = NULL;
 }
 
 int32_t aim_wfn_set_cumulant_modes(
@@ -801,13 +808,26 @@ int32_t aim_wfn_set_active_2rdm(
         return aim_wfn_set_cumulant_modes(wfn, 0, NULL, NULL);
     }
 
+    int32_t max_r1_vecs = n_inact + ((n_inact > 0 && n_act > 0) ? n_act : 0);
     double *lams = (double *)calloc((size_t)max_modes, sizeof(double));
     double *mats = (double *)calloc((size_t)max_modes * nao * nao, sizeof(double));
-    if (!lams || !mats) {
-        free(lams); free(mats);
+    double *r1_vecs = max_r1_vecs > 0 ? (double *)calloc((size_t)max_r1_vecs * nao, sizeof(double)) : NULL;
+    int32_t *r1_a = (int32_t *)malloc((size_t)max_modes * sizeof(int32_t));
+    int32_t *r1_b = (int32_t *)malloc((size_t)max_modes * sizeof(int32_t));
+    if (!lams || !mats || (max_r1_vecs > 0 && !r1_vecs) || !r1_a || !r1_b) {
+        free(lams); free(mats); free(r1_vecs); free(r1_a); free(r1_b);
         aim_wfn_mark_pair_unavailable(wfn);
         return AIM_ERR_NOMEM;
     }
+    for (int32_t m = 0; m < max_modes; ++m) {
+        r1_a[m] = -1;
+        r1_b[m] = -1;
+    }
+    for (int32_t a = 0; a < n_inact; ++a) {
+        int32_t pa = inact_mo_idx ? inact_mo_idx[a] : a;
+        memcpy(r1_vecs + (size_t)a * nao, C_mo + (size_t)pa * nao, nao * sizeof(double));
+    }
+    int32_t n_r1 = n_inact;
     int32_t m_cur = 0;
     int32_t part_rc = AIM_OK; /* a missing block of modes is a failure, not a smaller cumulant */
 
@@ -820,6 +840,8 @@ int32_t aim_wfn_set_active_2rdm(
             const double *cb = C_mo + (size_t)pb * nao;
             double fac = (a == b) ? 1.0 : sqrt(2.0);
             lams[m_cur] = -2.0;
+            r1_a[m_cur] = a;
+            r1_b[m_cur] = b;
             double *M = mats + (size_t)m_cur * nao * nao;
             for (size_t mu = 0; mu < nao; ++mu) {
                 for (size_t nu = 0; nu < nao; ++nu) {
@@ -845,10 +867,14 @@ int32_t aim_wfn_set_active_2rdm(
                     const double *cu = C_mo + (size_t)pu * nao;
                     for (size_t mu = 0; mu < nao; ++mu) c_no[mu] += u_uk * cu[mu];
                 }
+                int32_t vk = n_r1++;
+                memcpy(r1_vecs + (size_t)vk * nao, c_no, nao * sizeof(double));
                 for (int32_t a = 0; a < n_inact; ++a) {
                     int32_t pa = inact_mo_idx ? inact_mo_idx[a] : a;
                     const double *ca = C_mo + (size_t)pa * nao;
                     lams[m_cur] = -ev1[k];
+                    r1_a[m_cur] = a;
+                    r1_b[m_cur] = vk;
                     double *M = mats + (size_t)m_cur * nao * nao;
                     double s2_half = 0.5 * sqrt(2.0);
                     for (size_t mu = 0; mu < nao; ++mu) {
@@ -933,7 +959,17 @@ int32_t aim_wfn_set_active_2rdm(
     }
 
     int32_t rc = part_rc == AIM_OK ? aim_wfn_set_cumulant_modes(wfn, m_cur, lams, mats) : part_rc;
-    if (rc != AIM_OK) aim_wfn_mark_pair_unavailable(wfn);
+    if (rc == AIM_OK && m_cur > 0 && n_r1 > 0) {
+        wfn->n_xc_r1_vecs = n_r1;
+        wfn->xc_r1_vecs = r1_vecs;
+        wfn->xc_r1_mode_a = r1_a;
+        wfn->xc_r1_mode_b = r1_b;
+    } else {
+        free(r1_vecs);
+        free(r1_a);
+        free(r1_b);
+        if (rc != AIM_OK) aim_wfn_mark_pair_unavailable(wfn);
+    }
     free(lams);
     free(mats);
     return rc;

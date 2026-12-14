@@ -14,6 +14,10 @@
  * SPDX-License-Identifier: MIT
  */
 
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "aim.h"
 
 #include <ctype.h>
@@ -24,11 +28,20 @@
 #include <time.h>
 
 #if defined(_WIN32)
+#  include <io.h>
 #  include <process.h>
 static int aim_cli_pid(void) { return _getpid(); }
+static int aim_cli_stderr_tty(void) { return _isatty(_fileno(stderr)) != 0; }
 #else
 #  include <unistd.h>
 static int aim_cli_pid(void) { return (int)getpid(); }
+static int aim_cli_stderr_tty(void)
+{
+    if (!isatty(fileno(stderr))) return 0;
+    const char *term = getenv("TERM");
+    if (term && strcmp(term, "dumb") == 0) return 0;
+    return 1;
+}
 #endif
 
 static void print_usage(FILE *fp)
@@ -39,7 +52,8 @@ static void print_usage(FILE *fp)
             "  aim run [<input>] [--in <in.wfx|in.h5>] [--in-wfx <in.wfx>] [--in-h5 <in.h5>]\n"
             "          [--h5 [out.h5]] [--aimh5 [out.aimh5]] [--aim_h5 [out.aimh5]] [--wfx [out.wfx]]\n"
             "          [--out-h5 <out.h5>] [--out-aimh5 <out.aimh5>] [--out-aim_h5 <out.aimh5>] [--out-wfx <out.wfx>]\n"
-            "          [--iqa off|on|auto] [--ints 0|1|2] [--threads N] [--json <summary.json>]\n"
+            "          [--iqa off|on|auto] [--ints 0|1|2] [--threads N]\n"
+            "          [--progress auto|tty|plain|off] [--eta on|off] [-q|--quiet] [--json <summary.json>]\n"
             "  aim bundle <out.h5> <title> <mol_id> <in.wfx> <iqa_0_1_2> <ints_0_1_2> [...]\n"
             "  aim convert <src> <dst>\n"
             "  aim verify <path.h5[#mol]|path.wfx>\n");
@@ -322,6 +336,223 @@ static int write_run_json(
     return AIM_OK;
 }
 
+enum {
+    CLI_PROG_AUTO  = 0,
+    CLI_PROG_TTY   = 1,
+    CLI_PROG_PLAIN = 2,
+    CLI_PROG_OFF   = 3
+};
+
+typedef struct cli_progress_state {
+    int             mode;      /* resolved CLI_PROG_TTY / CLI_PROG_PLAIN / CLI_PROG_OFF */
+    int             show_eta;
+    int             in_line;
+    int             last_pct;
+    char            cur_phase[32];
+    int32_t         cur_phase_idx;
+    int32_t         cur_phase_cnt;
+    struct timespec run_t0;
+    struct timespec phase_t0;
+    struct timespec last_draw;
+} cli_progress_state;
+
+static double cli_elapsed_sec(const struct timespec *a, const struct timespec *b)
+{
+    double dt = (double)(b->tv_sec - a->tv_sec) + 1e-9 * (double)(b->tv_nsec - a->tv_nsec);
+    return dt > 0.0 ? dt : 0.0;
+}
+
+static void cli_fmt_duration(double sec, char *buf, size_t cap)
+{
+    if (!isfinite(sec) || sec < 0.0) {
+        (void)snprintf(buf, cap, "--");
+    } else if (sec < 60.0) {
+        (void)snprintf(buf, cap, "%.1fs", sec);
+    } else if (sec < 3600.0) {
+        int m = (int)(sec / 60.0);
+        int s = (int)(sec - 60.0 * m + 0.5);
+        if (s >= 60) { ++m; s = 0; }
+        (void)snprintf(buf, cap, "%dm%02ds", m, s);
+    } else {
+        int h = (int)(sec / 3600.0);
+        int m = (int)((sec - 3600.0 * h) / 60.0 + 0.5);
+        if (m >= 60) { ++h; m = 0; }
+        (void)snprintf(buf, cap, "%dh%02dm", h, m);
+    }
+}
+
+static int parse_progress_mode(const char *s, int *out)
+{
+    if (!s || !out) return 0;
+    if (strcmp(s, "auto") == 0)  { *out = CLI_PROG_AUTO;  return 1; }
+    if (strcmp(s, "tty") == 0)   { *out = CLI_PROG_TTY;   return 1; }
+    if (strcmp(s, "plain") == 0) { *out = CLI_PROG_PLAIN; return 1; }
+    if (strcmp(s, "off") == 0 || strcmp(s, "none") == 0) { *out = CLI_PROG_OFF; return 1; }
+    return 0;
+}
+
+static int parse_on_off_flag(const char *s, int *out)
+{
+    if (!s || !out) return 0;
+    if (strcmp(s, "on") == 0 || strcmp(s, "1") == 0 || strcmp(s, "true") == 0)  { *out = 1; return 1; }
+    if (strcmp(s, "off") == 0 || strcmp(s, "0") == 0 || strcmp(s, "false") == 0) { *out = 0; return 1; }
+    return 0;
+}
+
+static void cli_progress_init(cli_progress_state *ps, int req_mode, int show_eta)
+{
+    memset(ps, 0, sizeof(*ps));
+    if (req_mode == CLI_PROG_AUTO) {
+        ps->mode = aim_cli_stderr_tty() ? CLI_PROG_TTY : CLI_PROG_PLAIN;
+    } else {
+        ps->mode = req_mode;
+    }
+    ps->show_eta = show_eta;
+    ps->last_pct = -1;
+    timespec_get(&ps->run_t0, TIME_UTC);
+    ps->phase_t0 = ps->run_t0;
+    ps->last_draw.tv_sec = 0;
+    ps->last_draw.tv_nsec = 0;
+}
+
+static void cli_progress_close_phase(cli_progress_state *ps, double elapsed_s, const char *detail)
+{
+    if (!ps || !ps->in_line || ps->mode == CLI_PROG_OFF) return;
+    char ebuf[32];
+    cli_fmt_duration(elapsed_s, ebuf, sizeof(ebuf));
+    if (ps->mode == CLI_PROG_TTY) {
+        char bar[25];
+        memset(bar, '#', 24);
+        bar[24] = '\0';
+        fprintf(stderr, "\r\033[K  [%d/%d] %-9s [%s] 100.0%%  %s%s%s\n",
+                (int)ps->cur_phase_idx, (int)(ps->cur_phase_cnt > 0 ? ps->cur_phase_cnt : 1),
+                ps->cur_phase, bar, ebuf,
+                (detail && *detail) ? " | " : "", (detail && *detail) ? detail : "");
+    } else {
+        if (ps->last_pct < 100) fprintf(stderr, " 100%%");
+        if (detail && *detail) fprintf(stderr, " (%s, %s)\n", ebuf, detail);
+        else fprintf(stderr, " (%s)\n", ebuf);
+    }
+    fflush(stderr);
+    ps->in_line = 0;
+    ps->last_pct = 100;
+}
+
+static void cli_progress_finish(cli_progress_state *ps)
+{
+    if (!ps || !ps->in_line) return;
+    struct timespec now;
+    timespec_get(&now, TIME_UTC);
+    cli_progress_close_phase(ps, cli_elapsed_sec(&ps->phase_t0, &now), NULL);
+}
+
+static void cli_progress_callback(const aim_progress_event *ev, void *user_data)
+{
+    cli_progress_state *ps = (cli_progress_state *)user_data;
+    if (!ps || ps->mode == CLI_PROG_OFF || !ev || !ev->phase) return;
+
+    struct timespec now;
+    timespec_get(&now, TIME_UTC);
+
+    if (ps->cur_phase[0] == '\0' || strcmp(ps->cur_phase, ev->phase) != 0) {
+        if (ps->in_line) {
+            cli_progress_close_phase(ps, cli_elapsed_sec(&ps->phase_t0, &now), NULL);
+        }
+        (void)snprintf(ps->cur_phase, sizeof(ps->cur_phase), "%s", ev->phase);
+        ps->cur_phase_idx = ev->phase_index;
+        ps->cur_phase_cnt = ev->phase_count;
+        ps->phase_t0 = now;
+        ps->last_pct = -1;
+        ps->last_draw.tv_sec = 0;
+        ps->last_draw.tv_nsec = 0;
+    } else {
+        if (ev->phase_index > 0) ps->cur_phase_idx = ev->phase_index;
+        if (ev->phase_count > 0) ps->cur_phase_cnt = ev->phase_count;
+    }
+
+    double f = isfinite(ev->fraction) ? ev->fraction : 0.0;
+    if (f < 0.0) f = 0.0;
+    if (f > 1.0) f = 1.0;
+    double elapsed = cli_elapsed_sec(&ps->phase_t0, &now);
+
+    if (ps->mode == CLI_PROG_TTY) {
+        double since_draw = (ps->last_draw.tv_sec == 0) ? 1.0 : cli_elapsed_sec(&ps->last_draw, &now);
+        if (f >= 1.0) {
+            ps->in_line = 1;
+            cli_progress_close_phase(ps, elapsed, ev->detail);
+            return;
+        }
+        if (since_draw < 0.08 && ps->in_line) return;
+        ps->last_draw = now;
+        ps->in_line = 1;
+        int filled = (int)floor(f * 24.0 + 0.5);
+        if (filled < 0) filled = 0;
+        if (filled > 24) filled = 24;
+        char bar[25];
+        for (int i = 0; i < 24; ++i) bar[i] = (i < filled) ? '#' : '-';
+        bar[24] = '\0';
+        char ebuf[32], etabuf[32];
+        cli_fmt_duration(elapsed, ebuf, sizeof(ebuf));
+        if (ps->show_eta && elapsed >= 0.4 && f >= 0.005) {
+            cli_fmt_duration(elapsed * (1.0 - f) / f, etabuf, sizeof(etabuf));
+        } else {
+            (void)snprintf(etabuf, sizeof(etabuf), "--");
+        }
+        if (ps->show_eta) {
+            fprintf(stderr, "\r\033[K  [%d/%d] %-9s [%s] %5.1f%%  %s  ETA %s%s%s",
+                    (int)ps->cur_phase_idx, (int)(ps->cur_phase_cnt > 0 ? ps->cur_phase_cnt : 1),
+                    ps->cur_phase, bar, 100.0 * f, ebuf, etabuf,
+                    (ev->detail && *ev->detail) ? " | " : "", (ev->detail && *ev->detail) ? ev->detail : "");
+        } else {
+            fprintf(stderr, "\r\033[K  [%d/%d] %-9s [%s] %5.1f%%  %s%s%s",
+                    (int)ps->cur_phase_idx, (int)(ps->cur_phase_cnt > 0 ? ps->cur_phase_cnt : 1),
+                    ps->cur_phase, bar, 100.0 * f, ebuf,
+                    (ev->detail && *ev->detail) ? " | " : "", (ev->detail && *ev->detail) ? ev->detail : "");
+        }
+        fflush(stderr);
+        return;
+    }
+
+    int pct = (int)floor(f * 100.0 + 1e-9);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    if (!ps->in_line) {
+        if (ps->cur_phase_cnt > 0) {
+            fprintf(stderr, "  [%d/%d] %s: 0%%", (int)ps->cur_phase_idx, (int)ps->cur_phase_cnt, ps->cur_phase);
+        } else {
+            fprintf(stderr, "  %s: 0%%", ps->cur_phase);
+        }
+        ps->in_line = 1;
+        ps->last_pct = 0;
+        if (f < 1.0) fflush(stderr);
+    }
+
+    static const int marks[12] = {1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99, 100};
+    for (size_t k = 0; k < sizeof(marks) / sizeof(marks[0]); ++k) {
+        int m = marks[k];
+        if (pct >= m && ps->last_pct < m) {
+            if (m < 100) {
+                fprintf(stderr, " %d%%", m);
+                if (ps->show_eta && (m == 20 || m == 50 || m == 80) && elapsed >= 1.5 && f > 0.005) {
+                    char ebuf[32], etabuf[32];
+                    cli_fmt_duration(elapsed, ebuf, sizeof(ebuf));
+                    cli_fmt_duration(elapsed * (1.0 - f) / f, etabuf, sizeof(etabuf));
+                    fprintf(stderr, "(%s,ETA %s)", ebuf, etabuf);
+                }
+                ps->last_pct = m;
+            } else {
+                cli_progress_close_phase(ps, elapsed, ev->detail);
+                return;
+            }
+        }
+    }
+    if (f >= 1.0 && ps->in_line) {
+        cli_progress_close_phase(ps, elapsed, ev->detail);
+    } else {
+        fflush(stderr);
+    }
+}
+
 static int ends_with_ci(const char *s, const char *suf);
 
 static void strip_mol_fragment(const char *spec, char *file_buf, size_t cap)
@@ -401,6 +632,8 @@ static int cmd_run(int argc, char **argv)
     int32_t iqa_mode = AIM_H5_IQA_AUTO;
     int32_t ints_mode = 1;
     int32_t n_threads = 0;
+    int prog_mode = CLI_PROG_AUTO;
+    int show_eta = 1;
 
     int want_h5 = 0;
     int want_wfx = 0;
@@ -495,6 +728,18 @@ static int cmd_run(int argc, char **argv)
             ints_mode = atoi(argv[++i]);
         } else if (strcmp(arg, "--threads") == 0 && i + 1 < argc) {
             n_threads = atoi(argv[++i]);
+        } else if (strcmp(arg, "--progress") == 0 && i + 1 < argc) {
+            if (!parse_progress_mode(argv[++i], &prog_mode)) {
+                fprintf(stderr, "ERROR: invalid --progress mode (expected auto|tty|plain|off)\n");
+                return 2;
+            }
+        } else if (strcmp(arg, "--eta") == 0 && i + 1 < argc) {
+            if (!parse_on_off_flag(argv[++i], &show_eta)) {
+                fprintf(stderr, "ERROR: invalid --eta flag (expected on|off)\n");
+                return 2;
+            }
+        } else if (strcmp(arg, "-q") == 0 || strcmp(arg, "--quiet") == 0) {
+            prog_mode = CLI_PROG_OFF;
         } else if (arg[0] != '-' && !in_h5 && !in_wfx) {
             if (is_h5_path_like(arg)) in_h5 = arg;
             else in_wfx = arg;
@@ -605,11 +850,25 @@ static int cmd_run(int argc, char **argv)
         return 1;
     }
 
+    cli_progress_state prog;
+    cli_progress_init(&prog, prog_mode, show_eta);
+    if (prog.mode != CLI_PROG_OFF) {
+        const char *iqa_label = (iqa_mode == AIM_H5_IQA_OFF) ? "off"
+                              : (iqa_mode == AIM_H5_IQA_ON) ? "on" : "auto";
+        fprintf(stderr, "aim %d.%d.%d | %s -> %s (threads=%d, iqa=%s, ints=%d)\n",
+                aim_version_major(), aim_version_minor(), aim_version_patch(),
+                in_h5 ? in_h5 : in_wfx, cleanup_temp_h5 ? out_wfx : out_h5,
+                (int)aim_ctx_num_threads(ctx), iqa_label, (int)ints_mode);
+        fflush(stderr);
+        (void)aim_ctx_set_progress(ctx, cli_progress_callback, &prog);
+    }
+
     struct timespec t0, t1;
     timespec_get(&t0, TIME_UTC);
     int32_t ncps = 0, nat = 0;
     int32_t run_rc = aim_h5_run_project(ctx, out_h5, iqa_mode, ints_mode, &ncps, &nat);
     timespec_get(&t1, TIME_UTC);
+    cli_progress_finish(&prog);
     aim_ctx_destroy(ctx);
 
     if (run_rc != AIM_OK && run_rc != AIM_ERR_CONVERGE) {
@@ -684,9 +943,18 @@ static int cmd_bundle(int argc, char **argv)
 
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
     if (!ctx) return 1;
+    cli_progress_state prog;
+    cli_progress_init(&prog, CLI_PROG_AUTO, 1);
+    if (prog.mode != CLI_PROG_OFF) {
+        (void)aim_ctx_set_progress(ctx, cli_progress_callback, &prog);
+    }
     int exit_rc = 0;
     for (int k = 0; k < nmols && exit_rc == 0; ++k) {
         const char *mid = argv[4 + 4 * k + 0];
+        if (prog.mode != CLI_PROG_OFF) {
+            fprintf(stderr, "bundle %s [%d/%d] %s\n", h5, k + 1, nmols, mid);
+            fflush(stderr);
+        }
         int32_t do_iqa = AIM_H5_IQA_AUTO;
         if (!parse_iqa_arg(argv[4 + 4 * k + 2], &do_iqa)) do_iqa = atoi(argv[4 + 4 * k + 2]);
         int32_t do_ints = atoi(argv[4 + 4 * k + 3]);
@@ -697,6 +965,7 @@ static int cmd_bundle(int argc, char **argv)
         }
         int32_t ncps = 0, nat = 0;
         int32_t rrc = aim_h5_run_project(ctx, spec, do_iqa, do_ints, &ncps, &nat);
+        cli_progress_finish(&prog);
         if (rrc != AIM_OK && rrc != AIM_ERR_CONVERGE) {
             fprintf(stderr, "ERROR: aim_h5_run_project(%s) rc=%d\n", spec, (int)rrc);
             exit_rc = 1;

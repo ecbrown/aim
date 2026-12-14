@@ -1329,7 +1329,7 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
                                     const double center[3], const double origin[3], double beta,
                                     const double chart_direction[3], double cutoff, double step_tolerance,
                                     double population_tolerance, int32_t max_patches, int32_t max_radial_panels,
-                                    uint8_t mirror_axes, int32_t basin_idx,
+                                    uint8_t mirror_axes, int32_t basin_idx, int32_t n_attractors,
                                     aim_flow_sample_sink_fn sample_sink, void *sample_user,
                                     aim_basin_flow_result *result)
 {
@@ -1391,7 +1391,16 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
                                    population_tolerance, initial_polar_patches, initial_azimuth_patches,
                                    max_patches, max_radial_panels, mirror_axes, patches, rank, &patch_count);
     }
+    const double b_scale = (n_attractors > 0) ? (double)n_attractors : 1.0;
+    const double b_base = (double)basin_idx / b_scale;
+    const double b_span = 1.0 / b_scale;
     const int32_t do_cache = (sample_sink != NULL && n_mirror == 0);
+    if (ctx && ctx->progress_fn) {
+        char dbuf[96];
+        (void)snprintf(dbuf, sizeof(dbuf), "basin %d/%d (%zu/%d patches)",
+                       (int)(basin_idx + 1), (int)n_attractors, patch_count, (int)max_patches);
+        aim_report_progress(ctx, "basins", b_base + 0.02 * b_span, basin_idx, n_attractors, dbuf);
+    }
     for (size_t i = 0; i < patch_count; ++i) work_indices[i] = i;
     int status = aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, 0.0, chart,
                                                    cutoff, step_tolerance, radial_tolerance, max_radial_panels,
@@ -1409,6 +1418,15 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
         double max_scaled_radial_error = 0.0;
         aim_flow_tally_patches(patches, patch_count, n_props, rank, value, error, angular_error,
                                  radial_error, &failed, &max_scaled_error, &max_scaled_radial_error);
+        if (ctx && ctx->progress_fn) {
+            char dbuf[96];
+            double in_f = 0.08 + 0.88 * ((double)patch_count / (double)max_patches);
+            if (in_f > 0.96) in_f = 0.96;
+            (void)snprintf(dbuf, sizeof(dbuf), "basin %d/%d %zu/%d patches (err %.1e)",
+                           (int)(basin_idx + 1), (int)n_attractors, patch_count, (int)max_patches,
+                           max_scaled_error);
+            aim_report_progress(ctx, "basins", b_base + in_f * b_span, basin_idx, n_attractors, dbuf);
+        }
         const size_t active_streams = patch_count * (size_t)AIM_FLOW_ANGULAR_ORDER *
                                       (size_t)AIM_FLOW_ANGULAR_ORDER;
         /* A broad set of failed trajectories signals that this angular chart is resolving a singular saddle
@@ -2944,8 +2962,10 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                                                        ? aim_flow_fixed_sector_axes(fixed_planes[a], n_planes,
                                                                                       plane_axes)
                                                        : 0,
-                                                   a, stream_sink, stream_sink_user,
+                                                   a, n_attractors, stream_sink, stream_sink_user,
                                                    result);
+        aim_report_progress(ctx, "basins", (double)(a + 1) / (double)(n_attractors > 0 ? n_attractors : 1),
+                            a + 1, n_attractors, "basin finished");
         if (rc != AIM_OK) {
             result->status = rc;
             result->converged = 0;
