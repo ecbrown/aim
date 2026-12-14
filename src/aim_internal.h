@@ -678,6 +678,17 @@ AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled(
     aim_density_basins_report *report,
     aim_flow_sample_sink_fn sample_sink,
     void *sample_user);
+AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_sym(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    const aim_cp_search_options *cp_options,
+    const aim_basin_flow_options *flow_options,
+    int32_t sym_mode,
+    int32_t max_basins,
+    aim_basin_flow_result *basins_out,
+    aim_density_basins_report *report,
+    aim_flow_sample_sink_fn sample_sink,
+    void *sample_user);
 
 struct aim_wfx_4c_density {
     int32_t n_atoms;
