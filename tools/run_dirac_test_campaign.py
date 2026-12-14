@@ -276,6 +276,8 @@ def main():
         fwd_args.append("--aimh5")
 
     env = os.environ.copy()
+    wrapper_dir = os.path.dirname(os.path.abspath(__file__))
+    env["PATH"] = wrapper_dir + os.pathsep + env.get("PATH", "")
     env["DIRAC_PGA_EXPORT_2RDM"] = "1"
     if not has_scratch:
         env["DIRAC_TMPDIR"] = pam_scratch
@@ -400,6 +402,26 @@ def build_wrapper_bin(dirac_root: Path, dirac_build: Path, bin_dir: Path) -> Non
     pam_path = bin_dir / "pam"
     pam_path.write_text(pam_text, encoding="utf-8")
     pam_path.chmod(0o755)
+
+    cp_shim = bin_dir / "cp"
+    cp_shim.write_text(
+        "#!/usr/bin/env bash\n"
+        "/usr/bin/cp \"$@\"\n"
+        "rc=$?\n"
+        "if [ $rc -eq 0 ] && [ $# -ge 2 ]; then\n"
+        "  dst=\"${@: -1}\"\n"
+        "  case \"$dst\" in\n"
+        "    *.h5)\n"
+        "      if [ -f \"$dst\" ] && [ -x /usr/bin/h5clear ]; then\n"
+        "        /usr/bin/h5clear -s \"$dst\" >/dev/null 2>&1 || true\n"
+        "      fi\n"
+        "      ;;\n"
+        "  esac\n"
+        "fi\n"
+        "exit $rc\n",
+        encoding="utf-8",
+    )
+    cp_shim.chmod(0o755)
 
 
 def write_status_markdown(manifest: dict[str, Any]) -> None:
@@ -565,6 +587,7 @@ def run_one_test(
     build_wrapper_bin(dirac_root, dirac_build, wrapper_bin)
 
     env = os.environ.copy()
+    env["PATH"] = f"{wrapper_bin}:{env.get('PATH', '')}"
     env["AIM_CAMPAIGN_CAPTURE_DIR"] = str(capture_dir)
     env["AIM_CAMPAIGN_SCRATCH_DIR"] = str(pam_scr_dir)
     env["DIRAC_TMPDIR"] = str(pam_scr_dir)

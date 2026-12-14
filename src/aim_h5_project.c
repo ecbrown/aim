@@ -3661,7 +3661,7 @@ int32_t aim_h5_run_project(
         }
     } else if (cp_rep.euler == 1 && !aimh5_wfn_is_hollow_ecp(wfn) &&
                (cp_rep.counts_nbrc[0] != nat || n_real_atoms != nat ||
-                (try_iqa && wfn->n_hcenters >= 180))) {
+                (try_iqa && (nat > 2 || wfn->n_hcenters >= 64)))) {
         int32_t mode_flag = (compute_iqa == AIM_H5_IQA_ON) ? -1 : got_iqa;
         int32_t saved_has_guide = use_ctx->has_guide;
         aim_density_source saved_guide = use_ctx->guide;
