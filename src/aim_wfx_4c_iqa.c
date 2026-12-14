@@ -1237,12 +1237,12 @@ static int32_t aim_4c_mol_ref_2e_becke_xc(
         return AIM_ERR_NOMEM;
     }
 
-    static const int32_t grid_nrad[3] = {24, 32, 44};
-    static const int32_t grid_ntheta[3] = {6, 7, 9};
+    static const int32_t grid_nrad[4] = {28, 40, 56, 76};
+    static const int32_t grid_ntheta[4] = {6, 8, 11, 15};
     double prev_c = 0.0, prev_g = 0.0, prev_b = 0.0;
     double best_c = 0.0, best_g = 0.0, best_b = 0.0;
 
-    for (int level = 0; level < 3; ++level) {
+    for (int level = 0; level < 4; ++level) {
         const int32_t nrad = grid_nrad[level];
         const int32_t nt = grid_ntheta[level];
         const int32_t np = 2 * nt;
@@ -1514,6 +1514,9 @@ static int32_t aim_4c_mol_ref_2e(
     const double screen_tol = 1e-13;
     size_t est_quartets = 0;
     const size_t q_budget = 25000000u;
+    const int have_k2 = (eng->n_k2_act > 0 && eng->n_k2_nz > 0 && eng->c_k2_pack != NULL);
+    const size_t k2_c_mul = have_k2 ? (1u + (size_t)eng->n_k2_nz) : 1u;
+    const size_t k2_ls_mul = have_k2 ? (1u + (size_t)eng->n_k2_nz * (eng->need_breit ? 9u : 3u)) : 1u;
     for (size_t i = 0; i < n_sp && est_quartets <= q_budget; ++i) {
         const aim_4c_sp_pair *sp1 = &eng->sp_pairs[i];
         const size_t nc1 = (size_t)sp1->n_pp_ll + (size_t)sp1->n_pp_ss;
@@ -1522,11 +1525,13 @@ static int32_t aim_4c_mol_ref_2e(
             const aim_4c_sp_pair *sp2 = &eng->sp_pairs[j];
             if (eng->need_coul && nc1 > 0u && (sp2->n_pp_ll + sp2->n_pp_ss) > 0u &&
                 (q_sp_c[i] * q_sp_c[j] * p_bound >= screen_tol)) {
-                est_quartets += nc1 * ((size_t)sp2->n_pp_ll + (size_t)sp2->n_pp_ss);
+                const size_t add_c = nc1 * ((size_t)sp2->n_pp_ll + (size_t)sp2->n_pp_ss);
+                est_quartets += (add_c > q_budget / k2_c_mul) ? (q_budget + 1u) : (add_c * k2_c_mul);
             }
             if (eng->need_gaunt && nl1 > 0u && sp2->n_pp_ls > 0u &&
                 (q_sp_ls[i] * q_sp_ls[j] * p_bound >= screen_tol)) {
-                est_quartets += nl1 * (size_t)sp2->n_pp_ls;
+                const size_t add_l = nl1 * (size_t)sp2->n_pp_ls;
+                est_quartets += (add_l > q_budget / k2_ls_mul) ? (q_budget + 1u) : (add_l * k2_ls_mul);
             }
             if (est_quartets > q_budget) break;
         }
