@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import Mathlib.Basic.Real.Basic
 import Mathlib.Basic.Complex.Basic
 import Mathlib.Analysis.InnerProductSpace.PiL2

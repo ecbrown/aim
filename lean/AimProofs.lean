@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import AimProofs.AxiomsCheck
 import AimProofs.BoxFlux
 import AimProofs.BoxVariation

@@ -7,6 +7,7 @@
  * error bounds. An eigenvalue that cannot be told
  * from zero is counted as undetermined, never silently dropped from the rank.
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

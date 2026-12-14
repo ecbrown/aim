@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 A once continuously differentiable, bounded, Lipschitz field on coordinate space has a flow for all positive and
 negative times, and the flow distorts volume by at most `exp (n K |t|)`. No derivative of the flow with respect

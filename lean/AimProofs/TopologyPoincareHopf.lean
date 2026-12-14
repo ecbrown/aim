@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The Poincare-Hopf relation for nondegenerate zeros, in two settings: a field pointing inward at infinity, and a
 field periodic in every coordinate. Specialised to the gradient of a smooth function it gives the counting relation

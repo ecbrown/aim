@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import Mathlib.MeasureTheory.Measure.Hausdorff
 import AimProofs.SurfaceLawTransfer
 import AimProofs.BasinsPartition

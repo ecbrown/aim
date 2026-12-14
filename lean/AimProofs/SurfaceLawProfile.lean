@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import Mathlib.Analysis.InnerProductSpace.Calculus
 import Mathlib.Analysis.InnerProductSpace.Rayleigh
 import Mathlib.Analysis.Calculus.Gradient.Basic

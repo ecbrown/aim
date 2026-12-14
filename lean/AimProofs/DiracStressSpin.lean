@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Spin, the difference between the canonical and the symmetrised tensor, angular momentum split into orbital and spin
 parts, and the virial trace, for one c-number Dirac field in given potentials.

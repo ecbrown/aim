@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The virial balance on a smooth image of a box under zero **net** pulled-back flux of the density gradient: weaker than
 zero flux on every face, found by the independent review of the headline words, added as a new theorem.

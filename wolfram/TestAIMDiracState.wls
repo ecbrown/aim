@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* TestAIMDiracState.wls - the DIRAC state verifiers of AIMDirac.wl on fixtures that the test writes
 
    Usage: TestAIMDiracState.wls <srcDir> <libaim> <case>      <case> is cosci, mp2 or ccsdg

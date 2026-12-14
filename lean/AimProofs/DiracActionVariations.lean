@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import AimProofs.DiracTotalDivergence
 import Mathlib.Analysis.Calculus.IteratedDeriv.Defs
 

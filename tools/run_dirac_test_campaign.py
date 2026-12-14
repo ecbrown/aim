@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Resumable serial DIRAC -> libaim / AIM HDF5 (aim_h5 v1.0) test-suite campaign driver.
 
 Runs selected or all 326 subdirectories of /home/ecbrown/src/dirac/test/ serially

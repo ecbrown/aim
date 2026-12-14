@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 """Compare a selected DIRAC COSCI spinor density against its native checkpoint.
 
 Superseded by wolfram/verifiers/VerifyDiracCOSCIState.wls (package wolfram/AIMDirac.wl), which reads the same

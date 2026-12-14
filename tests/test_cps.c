@@ -8,6 +8,7 @@
  * seed grid it missed both cages of the cluster model, found at 0.35 bohr. Agreement is evidence, not a proof of
  * completeness. Positions in bohr.
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

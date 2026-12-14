@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Gauss' theorem for the density of the hydrogen 1s function on a box containing the nucleus.
 

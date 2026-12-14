@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 One gradient and one Hessian. The certificate checker, the basin theorems and the counting theorems each use their
 own definitions; given closed-form derivatives of a density they all agree with them.

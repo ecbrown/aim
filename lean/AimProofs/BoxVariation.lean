@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 First variation of the real stationary Schroedinger functional on a rectangular box, with its surface term.
 

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The Andreief identity for the squared modulus of a determinant of orbitals, and what follows for the numbers of
 particles in regions. A determinant is the state assumed here (register G1, B3); its squared modulus divided by

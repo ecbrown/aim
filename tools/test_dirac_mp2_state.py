@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 """Synthetic tests for the native DIRAC MP2-to-WFX matrix comparison."""
 
 from pathlib import Path

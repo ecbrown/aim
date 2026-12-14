@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Physical and structural invariant auditor for libaim deliverables (.h5/.wfx/.json)."""
 
 from __future__ import annotations

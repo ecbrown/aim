@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* RunDiracSCFCampaign.wls - run the SCF reference verifier over a manifest of archived cases and compare the receipts
    with those of the Python verifier
 

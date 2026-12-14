@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import Mathlib.MeasureTheory.Constructions.BorelSpace.Metric
 import Mathlib.MeasureTheory.Measure.Continuity
 import AimProofs.BasinIntTransport

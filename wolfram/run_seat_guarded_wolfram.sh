@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Eric Brown
 # Polite 4-seat WolframKernel license guard (wolfram-lualatex.md Section 1, CONVENTIONS.md Section 1)
 # Never kills sibling kernels; waits while >= 4 WolframKernel processes are active and retries rc == 85.
 set -euo pipefail

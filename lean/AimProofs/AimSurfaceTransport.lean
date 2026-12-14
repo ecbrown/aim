@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Zero-flux level-set surface perturbation and tangential transport identities (F1).
 

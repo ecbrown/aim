@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 A worked certificate: the density `exp (-|x - e|^2) + exp (-|x + e|^2)` on `R^3`, `e = (1, 0, 0)`, has exactly three
 critical points, a saddle with one positive and two negative Hessian eigenvalues at the origin and two points with

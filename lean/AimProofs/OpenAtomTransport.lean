@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Reynolds transport for the image of a rectangular box under a one-parameter family of maps, and the balance law
 for a region that moves and deforms in this way.

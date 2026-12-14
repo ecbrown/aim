@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Partial derivatives of complex fields on coordinate space, used by the other files in `AimProofs/Core/`.
 

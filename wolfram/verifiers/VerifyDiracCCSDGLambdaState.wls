@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* VerifyDiracCCSDGLambdaState.wls - compare a DIRAC unrelaxed CCSDG Lambda density with its WFX spinor 1-RDM
 
    Usage: VerifyDiracCCSDGLambdaState.wls <libaim> <checkpoint.h5> <wfx> [<receipt.json>] [--tolerance=<x>]

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import Mathlib.MeasureTheory.Measure.Hausdorff
 import Mathlib.MeasureTheory.Measure.Haar.InnerProductSpace
 import Mathlib.Analysis.SpecialFunctions.Trigonometric.ArctanDeriv

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Explicit examples: that the defects of projected dynamics are really there, and that the hypotheses of the marginal
 laws can be met. Also the box form of the projected many-electron balance.

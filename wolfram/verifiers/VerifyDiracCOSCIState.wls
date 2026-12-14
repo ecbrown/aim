@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* VerifyDiracCOSCIState.wls - compare a selected DIRAC COSCI state with its WFX spinor 1-RDM
 
    Usage: VerifyDiracCOSCIState.wls <libaim> <checkpoint.h5> <wfx> <symmetry> <root> [<receipt.json>] [--controls]

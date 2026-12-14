@@ -1,6 +1,7 @@
 /*
  * aim_ctx.c — Contexts, Thread Pool, Boys Function & McMurchie-Davidson 1D Generators
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

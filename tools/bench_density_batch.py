@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Compare native density batches from a reference and a candidate AIM library."""
 
 import argparse

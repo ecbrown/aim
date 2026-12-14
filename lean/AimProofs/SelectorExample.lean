@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 A selector whose property S3 is proved, so that the general theorems are not empty: a flow with two attractors,
 `V x = (x₀ - x₀³, -x₁, -x₂)`. It is a mathematical example, not built from a quantum state.

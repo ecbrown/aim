@@ -1,4 +1,5 @@
 (* ::Package:: *)
+(* Copyright (C) 2026 Eric Brown *)
 (*
  * AIMDiracSCF.wl - State identification for DIRAC: the native SCF reference against a WFX file
  *

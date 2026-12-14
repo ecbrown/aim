@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* TestAIMInts.wls — integrals: native Wolfram (Stack 2) against the C library through FFI (Stack 3) *)
 
 args = If[Length[$ScriptCommandLine] >= 2, Rest[$ScriptCommandLine], Replace[$CommandLine, {___, "-script", _, rest___} :> {rest}]];

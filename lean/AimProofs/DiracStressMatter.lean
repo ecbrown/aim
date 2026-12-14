@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Local balance laws of one c-number Dirac field in given potentials, electron charge -1, atomic units.
 

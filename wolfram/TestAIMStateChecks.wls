@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* TestAIMStateChecks.wls - the native Wolfram state checks (AIM.wl) against libaim called through AIMC.wl.
 
    aimStateCheckRDM and aimStateCheckSpectral compute the reports of aim_state_check_rdm and

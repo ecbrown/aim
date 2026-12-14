@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 What a Dirac point nucleus does to the smooth-density statements, for the model power `J(r) = r^(-b)`.
 

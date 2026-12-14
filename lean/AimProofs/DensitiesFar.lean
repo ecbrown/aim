@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Register F7 (the gradient points inward outside some ball) and countability of the critical set for Gaussian
 densities: two sufficient conditions for F7, and counterexamples when they fail.

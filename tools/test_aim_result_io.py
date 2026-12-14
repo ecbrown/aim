@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 """Small regression checks for strict JSON and the optional HDF5 array path."""
 
 from __future__ import annotations

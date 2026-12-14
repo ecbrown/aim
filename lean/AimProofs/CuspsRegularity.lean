@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Regularity of one-particle stationary states in a potential given by an integrable Fourier transform: finite
 (smeared) nuclei.

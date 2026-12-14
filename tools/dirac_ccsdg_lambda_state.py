@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Independently verify a selected DIRAC CCSDG Lambda WFX 1-RDM against HDF5.
 
 Superseded by wolfram/verifiers/VerifyDiracCCSDGLambdaState.wls (package wolfram/AIMDirac.wl), which reads the same

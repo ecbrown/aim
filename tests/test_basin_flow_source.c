@@ -1,5 +1,6 @@
 /*
  * test_basin_flow_source.c - verify aim_integrate_density_basins_flow_source against aim_integrate_density_basins_flow.
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Exact basins and their common boundary for the positive, decaying two-centre
 model of BasinsExamples. The model is an explicit scalar density.

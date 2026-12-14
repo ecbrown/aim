@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The no-pair projector of a given Hermitian mean-field matrix in a finite spinor basis (register C2): the projector
 onto the positive eigenvalues. Its laws, its uniqueness, its behaviour under a change of orthonormal basis, the

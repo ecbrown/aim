@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Gauss' theorem on the image of a rectangular box under a twice continuously differentiable map, in coordinates
 pulled back to the box.

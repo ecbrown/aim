@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* TestAIMDiracSCF.wls - the SCF reference verifier of AIMDiracSCF.wl on fixtures that the test writes
 
    Usage: TestAIMDiracSCF.wls <srcDir> <libaim> <case>

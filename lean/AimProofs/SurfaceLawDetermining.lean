@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import AimProofs.SurfaceLawAngle
 import AimProofs.SurfaceLawSpiral
 import AimProofs.SurfaceLawBridge

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The virial balance on smooth images of boxes for one particle obeying the Schroedinger equation. The local virial
 identities are those of `AimProofs/Core/LocalForce.lean` (a parallel proof stream); this file only integrates

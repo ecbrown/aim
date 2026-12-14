@@ -1,6 +1,7 @@
 /*
  * aim_approx_density_persistence.c — Persistence Superbasins & Multipole Pair Operator
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

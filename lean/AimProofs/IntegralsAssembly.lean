@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import AimProofs.IntegralsHermite
 import AimProofs.IntegralsHermiteCoulomb
 import AimProofs.IntegralsSchwarz

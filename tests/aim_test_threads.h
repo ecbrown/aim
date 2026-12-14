@@ -4,6 +4,7 @@
  * CMake sets AIM_TEST_THREAD_COUNT to the processor count, so every threaded test uses the whole machine:
  * oversubscription is acceptable, idle cores are not. AIM_TEST_THREAD_COUNT_ALT is a second, different count
  * of at least two threads, for checks that results do not depend on the thread count.
+ * Copyright (C) 2026 Eric Brown
  */
 #ifndef AIM_TEST_THREADS_H
 #define AIM_TEST_THREADS_H

@@ -11,6 +11,7 @@
  *      with symmetry shortcuts off until they can be proven, both integrate the 2 atoms;
  *   4. Principle 4: 1-thread serial, OpenMP, native OS threads (_WIN32/pthread), and
  *      reverse-order custom-executor runs agree BIT FOR BIT (memcmp == 0).
+ * Copyright (C) 2026 Eric Brown
  */
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)

@@ -21,6 +21,7 @@
  *
  * The test calls an internal function, so it links the static library and has no amalgamated twin.
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

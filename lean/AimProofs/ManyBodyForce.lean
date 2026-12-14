@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Local force balance of projected dynamics, and the two-body force through the two-particle matrix. As in
 `Projected`, the orbitals evolve in a restricted space; `r p` is what the local operator on the orbital `p` has

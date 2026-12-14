@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The squared Dirac operator for a charge -1 particle in static fields: the algebraic core.
 

@@ -1,6 +1,7 @@
 /*
  * aim_basin_ray.c — Adaptive Ray Basin Integrator, Attractors & Global Basin Wrappers
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

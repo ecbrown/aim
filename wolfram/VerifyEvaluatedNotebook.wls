@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (*
  * VerifyEvaluatedNotebook.wls — Independent Disk Audit & Clean-Kernel Replay of Out-of-Source .nb
  *

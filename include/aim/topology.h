@@ -2,6 +2,7 @@
  * aim/topology.h — Critical points, multipole approximate density, persistence & spacetime CPs
  *
  * Part of the libaim public API (umbrella header: aim.h).
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

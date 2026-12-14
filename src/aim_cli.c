@@ -11,6 +11,7 @@
  *   aim convert <src> <dst>
  *   aim verify <path.h5[#mol]|path.wfx>
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

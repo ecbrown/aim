@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 cmake_minimum_required(VERSION 3.20)
 project(aim VERSION 0.0.1 LANGUAGES C)
 

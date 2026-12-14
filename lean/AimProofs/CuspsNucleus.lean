@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 A Gaussian nuclear charge distribution: its potential energy is smooth and satisfies the Poisson equation; it is
 dominated by the point-nucleus potential and tends to it; integrals against it tend to the point-nucleus integrals

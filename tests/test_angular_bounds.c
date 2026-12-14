@@ -6,6 +6,7 @@
  * other number must be finite. Everything else is refused; before 1.7.0 much of it led out of bounds. Run it under
  * AddressSanitizer to check the second statement.
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

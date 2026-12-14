@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Exact population identities for isotope pairs related by reflection.
 

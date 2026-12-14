@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Rational interval arithmetic with outward rounding, and an enclosure of the real exponential at rational points,
 written so that the Lean kernel can run it. Used by the certificate checker.

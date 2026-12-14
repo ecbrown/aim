@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Trace and spectrum facts for overlap matrices: nonnegativity of the trace of a product of positive matrices,
 eigenvalues between zero and one, and the generating function and cumulants of a region's particle number.

@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (*
  * example_h2_wolfram_ffi.wls — Official WL15 Native + WL15 Calling C17 Example
  *

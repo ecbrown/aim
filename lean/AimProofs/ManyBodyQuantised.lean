@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Truncated quantised-field models (register D3): finitely many field states. Every statement is about the truncated
 model. A finite model cannot satisfy the canonical commutation relation; the defect of a cutoff in the photon number

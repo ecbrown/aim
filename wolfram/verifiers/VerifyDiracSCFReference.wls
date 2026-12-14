@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* VerifyDiracSCFReference.wls - verify a native DIRAC SCF reference against its WFX file
 
    Usage: VerifyDiracSCFReference.wls <libaim> --checkpoint <h5> --wfx <wfx> --input <inp> --molecule <mol>

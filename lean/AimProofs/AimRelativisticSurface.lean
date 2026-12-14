@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Relativistic AIM surface properties on curved F4 domains (C1, E2, E6, F1, F4).
 

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The checker for sums of spherical Gaussians with a wider exponential. `Certify.Iv.exp`, used by
 `Certify.Certificate.check`, is sharp only down to `exp (-8)` and gives `[0, 1]` below it, which is too wide once a

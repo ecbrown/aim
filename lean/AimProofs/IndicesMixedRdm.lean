@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import AimProofs.IndicesRdm
 
 open Finset Complex ComplexConjugate Matrix

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Integrating out coordinates. `q : Q` are the coordinates that are kept (time and the position of one particle),
 `y : Y` the coordinates that are integrated over (all other particles). A balance law in `Q × Y` becomes a balance

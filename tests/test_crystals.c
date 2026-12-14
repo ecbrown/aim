@@ -2,6 +2,7 @@
  * test_crystals.c -- Periodic crystals: the automatic k-grid selector (a 2D slab, metallic BCC Li, insulating
  * rock-salt LiH), zero flux through the Wigner-Seitz faces and mirror planes, the critical-point counts and Euler
  * characteristic on the 3-torus, and cell integrations under full symmetry against C1.
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

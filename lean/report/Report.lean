@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Body of the report generator. `Check.lean` puts the imports of Mathlib and of every module found on disk in front
 of this text and runs it; it is not a module of the library.

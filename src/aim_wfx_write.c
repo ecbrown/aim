@@ -1,6 +1,7 @@
 /*
  * aim_wfx_write.c — Raw Primitive Unfolding, Wide-WFN / WFX-3.0 Writers & Auto-SCF Geometry Builder
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

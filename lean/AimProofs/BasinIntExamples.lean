@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The hypotheses of the basin integral theorems are met by the two-centre density of `Basins/Examples`
 (`exp(-((x₀² - 1)² + x₁² + x₂²))`, two atoms of positive volume); and three of the hypotheses cannot be

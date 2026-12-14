@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The measure-theoretic substitute for the stable manifold theorem. Let `V` be once continuously differentiable and
 let its derivative at `p` be a symmetric matrix with a positive direction. A cone estimate shows that the points

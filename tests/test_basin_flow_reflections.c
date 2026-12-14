@@ -1,6 +1,7 @@
 /* Targeted synthetic verification of the BK coordinate-reflection projection.
  * The two-centre fixture is written and reloaded as WFX so it exercises the
  * same exact primitive/channel proof used for imported WFX wavefunctions.
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim_internal.h"

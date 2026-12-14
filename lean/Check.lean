@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 One command for the proof standard (`STANDARD.md`). In `lean/`:
 

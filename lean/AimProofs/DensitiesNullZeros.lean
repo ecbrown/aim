@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The zero set of a real analytic function on `R^n` that is not identically zero has volume zero (induction on the
 dimension: Fubini and isolated zeros on the line). Consequence for Gaussian densities: a nonnegative one that is

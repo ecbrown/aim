@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 Eric Brown
+ */
+
 #include "aim.h"
 
 #include <inttypes.h>

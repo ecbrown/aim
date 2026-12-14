@@ -10,6 +10,7 @@
  *
  * Model density only: none of the numbers is a molecular result.
  * usage: toy_guide [n_rays]
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim_internal.h"

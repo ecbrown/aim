@@ -1,4 +1,5 @@
 (* ::Package:: *)
+(* Copyright (C) 2026 Eric Brown *)
 (*
  * AIMC.wl — Stack 3: Wolfram Language 15 ForeignFunctionLoad C17 Bridge
  *

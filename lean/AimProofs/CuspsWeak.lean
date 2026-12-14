@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Gauss' theorem on a box for fields with finitely many singular points inside, when the field grows more slowly
 than `r^-(d-1)` at each of them (`d` the dimension) and its divergence is integrable. This generalises the bounded

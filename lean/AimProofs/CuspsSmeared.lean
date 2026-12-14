@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Two potentials that meet the hypotheses of `Regularity`: the Gaussian nucleus in three dimensions, whose inverse
 transform is the potential of `Nucleus`; and, in one dimension, a potential with an explicit nonzero state,

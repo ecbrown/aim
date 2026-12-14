@@ -5,6 +5,7 @@
  * coordinate t in atomic units and x0 = c t), one per line: rank, signature, 16 entries. The expected values were
  * obtained independently of libaim (analytically known null directions; numpy eigenvalue signs otherwise).
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

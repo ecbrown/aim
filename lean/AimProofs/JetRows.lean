@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The polymomentum rows of a Lagrangian density, set beside Schroedinger's and Dirac's regional statements.
 

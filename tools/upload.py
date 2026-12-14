@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 """upload.py: publish staged data (upload/<slug>/) to https://ftp.ericcbrown.com/pub/AIM/ and sync built HTML (docs/)
 to https://ericcbrown.com/AIM/, then verify every published data file (including CORS for both origins) and site page
 over HTTPS.

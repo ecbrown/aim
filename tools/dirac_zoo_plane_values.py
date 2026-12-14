@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Sample reproducible analytic density planes from archived DIRAC Zoo WFX files.
 
 This is a data adapter for the optional Zoo 3D viewer.  Values are evaluated

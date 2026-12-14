@@ -1,3 +1,4 @@
+(* Copyright (C) 2026 Eric Brown *)
 (* Checks of two identities in the Lovelock/dyadic derivation (concordance/lovelock-dyadic-selector.md).
    Run through the seat guard: wolfram/run_seat_guarded_wolfram.sh <kernel> this-file <root>
    1. Lemma 4.2: the closed form of the Weingarten dyadic W at a BCP, as pasted and as corrected.

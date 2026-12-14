@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The certificate checker of `AimProofs.Certify.Checker`, over any field with interval enclosures of its value and
 Jacobian. The far field is not part of the checker: that every zero lies in the certificate's domain is a hypothesis

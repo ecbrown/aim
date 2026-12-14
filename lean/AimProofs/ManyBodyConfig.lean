@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Local laws of a wave function on configuration space, written without coordinates: `P` is any real normed space
 (spacetime of all particles), `τ : P` the time direction and `e l : P` the spatial directions.

@@ -2,6 +2,7 @@
  * aim/export.h — Visibility macros, versions, physical constants, enums & status codes
  *
  * Part of the libaim public API (umbrella header: aim.h).
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

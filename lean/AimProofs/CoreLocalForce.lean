@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The local force identity (Ehrenfest) and the local virial identity from the Schroedinger equation, and their
 integrals over a rectangular box with the surface terms.

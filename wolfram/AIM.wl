@@ -1,4 +1,5 @@
 (* ::Package:: *)
+(* Copyright (C) 2026 Eric Brown *)
 (*
  * AIM.wl — Stack 2: Wolfram Language 15 Mathematical Reference & 50-Digit Oracle
  *

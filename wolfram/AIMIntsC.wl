@@ -1,4 +1,5 @@
 (* ::Package:: *)
+(* Copyright (C) 2026 Eric Brown *)
 (*
  * AIMIntsC.wl — Stack 3: ForeignFunctionLoad bridge for the integrals routines of include/aim.h (section 4).
  * Every function takes the wavefunction specification of AIM`aimCreateGTOWfn and creates and releases the C

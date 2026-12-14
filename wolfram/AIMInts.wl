@@ -1,4 +1,5 @@
 (* ::Package:: *)
+(* Copyright (C) 2026 Eric Brown *)
 (*
  * AIMInts.wl — Stack 2: native Wolfram Language 15 McMurchie-Davidson integrals, mirroring section 4 of
  * include/aim.h. Wavefunctions are the Associations of AIM`aimCreateGTOWfn. Everything is unscreened and

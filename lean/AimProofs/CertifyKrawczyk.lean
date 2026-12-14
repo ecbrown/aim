@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Existence and uniqueness of a zero of a vector field in a box of `R^n` from bounds that an interval program can
 supply (a Krawczyk test in radius form), a test that excludes zeros, completeness of a finite covering, and an

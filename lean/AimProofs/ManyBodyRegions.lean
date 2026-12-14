@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Balance laws with a source in rectangular boxes at rest, and the virial form of any vector balance law. `t` is time
 and `x ∈ ℝ^(n+1)` the position of one particle. A box is not an atomic basin.

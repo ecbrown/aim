@@ -13,6 +13,7 @@
  * factor 12 over the sampled box, fails the sampled contraction test at C = 1 and at C = 1e-290, where the reciprocals
  * of the eigenvalues overflow if they are not scaled; and a source that declares a scratch of more doubles than the
  * address space holds is refused with AIM_ERR_NOMEM before it is called.
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

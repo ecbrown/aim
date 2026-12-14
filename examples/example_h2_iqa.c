@@ -4,6 +4,7 @@
  * Demonstrates constructing a Spherical-Harmonic GTO wavefunction in memory,
  * searching for critical points, and integrating zero-flux atomic basins + 3D IQA
  * across native OS threads.
+ * Copyright (C) 2026 Eric Brown
  */
 
 #include "aim.h"

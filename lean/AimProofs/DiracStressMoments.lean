@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Moments of a local momentum balance in three space dimensions: torque and virial identities, pointwise and on a box
 at rest. Nothing here refers to any particular matter or field: `g` is a momentum density, `P i k` the flux of

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Which one-index and two-index families of 4 x 4 matrices transform as Lorentz tensors.
 

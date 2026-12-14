@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 A ball about a rest point of a once continuously differentiable flow into which the flow points strictly: the ball is
 kept by the flow and lies in the basin of its centre. The flow need not be a gradient.

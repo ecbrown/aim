@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (*
  * BuildEvaluatedNotebook.wls — Out-of-Source Evaluated Wolfram Notebook Builder
  *

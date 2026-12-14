@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Multiorbital N-spinor conditional Fubini-Study quantum metric and Berry curvature (B1, C1, E8, F1).
 

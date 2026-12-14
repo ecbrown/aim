@@ -4,6 +4,7 @@
  * below (order 3 on the order-2 code), for contracted shells s to i, spherical and Cartesian, and a wavefunction file;
  * and, for single Cartesian primitives of every power the constructors accept, against derivatives built from the
  * polynomial recursion P' - 2 a x P.
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

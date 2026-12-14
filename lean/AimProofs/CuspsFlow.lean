@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Basins and attractors at point singularities of a density, and the partition of space.
 

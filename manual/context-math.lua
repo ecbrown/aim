@@ -1,3 +1,4 @@
+-- Copyright (C) 2026 Eric Brown
 -- Pandoc passes DocBook math through as TeX. Translate the manual's
 -- two-column display alignments to the native ConTeXt math environment.
 function Math(math)

@@ -7,6 +7,7 @@
  *   - Multi-molecule project containers (/project + /molecules/<mol_id>/...) & "#mol_id" addressing;
  *   - Clean AIM_ERR_UNSUPPORTED stubs when built without libhdf5.
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

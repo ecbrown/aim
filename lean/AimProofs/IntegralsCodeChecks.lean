@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import AimProofs.IntegralsPrimitive
 import Mathlib.Analysis.Complex.Exponential
 

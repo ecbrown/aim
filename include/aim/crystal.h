@@ -2,6 +2,7 @@
  * aim/crystal.h — Periodic Bloch crystals, automatic k-mesh selector & torus topology
  *
  * Part of the libaim public API (umbrella header: aim.h).
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

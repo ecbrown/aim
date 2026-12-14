@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import AimProofs.IntegralsCoulomb
 import Mathlib.Algebra.QuadraticDiscriminant
 import Mathlib.MeasureTheory.Integral.MeanInequalities

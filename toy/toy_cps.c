@@ -5,6 +5,7 @@
  * is a converged Newton solution. Model densities only. Nothing here changes the search.
  *
  * usage: toy_cps [-j threads] [-o reproducer_dir] [n_random [seed]] | repro FILE...
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

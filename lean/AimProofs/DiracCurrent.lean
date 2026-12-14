@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Local conservation of the Dirac current, for actual differentiable spinor fields.
 

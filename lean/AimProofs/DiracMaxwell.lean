@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Maxwell's equations with a charge density and current density as sources: charge continuity, Poynting's theorem,
 the momentum balance with the Maxwell stress, and their forms on a rectangular box.

@@ -2,6 +2,7 @@
  * aim/basin.h — Adaptive ray/BK-flow basin integrators, Zero-ODE IAS & 3D/4c IQA
  *
  * Part of the libaim public API (umbrella header: aim.h).
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

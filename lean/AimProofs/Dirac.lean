@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The first-order Dirac Lagrangian density vanishes pointwise on solutions.
 

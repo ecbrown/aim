@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Package a DIRAC WFX AIM replay as a aim.result.v1 JSON/HDF5 pair."""
 
 from __future__ import annotations

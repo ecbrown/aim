@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Focused tests for the independent CCSDG Lambda native-density verifier."""
 
 from __future__ import annotations

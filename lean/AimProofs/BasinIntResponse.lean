@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Responses over moving regions: the derivative, in a parameter, of the integral of a parameter-dependent function over
 a region carried by a flow is the part from the function with the region held plus the part from the region with the

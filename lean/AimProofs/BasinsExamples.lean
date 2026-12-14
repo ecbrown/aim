@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The hypotheses of the S3 theorems can be met by states of the J0 selector: a spherical Gaussian (one atom) and a
 density with two maxima and a saddle (two atoms). These are mathematical states, not solutions of any field

@@ -1,6 +1,7 @@
 /*
  * aim_4c_internal.h — Shared 4-Component Relativistic Pair-Engine Declarations
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

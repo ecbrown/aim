@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* GchemCore.wls: a symbolic check, in the library's reference algebra (wolfram/AIM.wl), of the identities
    that lean/AimProofs/Gchem.lean proves for Mathlib's Clifford algebra. Run it from the source directory:
 

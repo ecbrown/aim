@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Reynolds transport for a region carried by a given flow. The region is any measurable set: no surface, no
 regularity of its boundary. The flow is that of a bounded Lipschitz field which does not depend on time, and the

@@ -13,6 +13,7 @@
  * Every seed is processed independently and writes only its own record; records are merged serially in seed order,
  * so the result does not depend on the backend or the thread count. No random numbers are used.
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

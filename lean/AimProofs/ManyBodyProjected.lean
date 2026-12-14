@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Local charge balance when the many-electron dynamics runs in a space spanned by a finite or restricted set of
 orbitals (a no-pair projected or basis-set calculation).

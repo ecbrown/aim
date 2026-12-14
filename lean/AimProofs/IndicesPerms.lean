@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Counting lemmas for sums over permutations, used in the determinant statistics.
 -/

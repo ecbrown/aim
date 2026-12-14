@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Abel-Liouville log-Jacobian flow identity along steepest descent V = -∇ρ (F1, F5).
 

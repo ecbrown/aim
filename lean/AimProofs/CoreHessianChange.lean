@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The Hessian at a critical point under a smooth change of coordinates, and the invariance of the type
 (rank, numbers of positive and negative eigenvalues) of the critical point.

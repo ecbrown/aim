@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Maxwell's equations in the coupled balances. With free external sources they restrict nothing; with sources given in
 advance they force continuity of those sources. Then the total force balance for a static external charge given in

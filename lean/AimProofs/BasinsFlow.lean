@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Facts about forward trajectories of a once continuously differentiable flow, used for property S3 of
 `POSTULATES.md` section S: limits are equilibria, trajectories depend on their end points in a Lipschitz way on

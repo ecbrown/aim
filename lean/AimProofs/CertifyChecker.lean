@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 A certificate for the complete set of critical points of a sum of spherical Gaussians with positive weights, a
 checker that the Lean kernel can run, and its soundness. All data are rational; the program that produces a

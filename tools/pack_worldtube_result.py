@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Package molecular-stress and strong-divergence results for one worldtube."""
 
 from datetime import datetime, timezone

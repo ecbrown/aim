@@ -1,6 +1,7 @@
 /*
  * test_toy.c -- the toy density model (toy/aim_toy.h): derivatives against differences, one-centre exact
  * solutions, closed-form integrals against independent quadrature, and known topology.
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim_toy.h"

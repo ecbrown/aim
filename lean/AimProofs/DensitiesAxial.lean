@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Densities of s and p_z functions on the z axis (linear molecules, sigma orbitals): a critical point off the axis
 rotates to a critical point in the half plane `y = 0`, `x ≥ 0`. So a tree over that half plane controls a solid

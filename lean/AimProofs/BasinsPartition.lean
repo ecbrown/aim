@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 **Property S3 for gradient flows** (`POSTULATES.md` section S, register F5 and F6): when do the basins of a
 density's critical points cover space up to measure zero, without overlap?

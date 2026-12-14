@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Rank and signature of a real symmetric matrix, as used for the type (rank, signature) of a critical point of the
 electron density. The matrix `H` stands for the Hessian at the critical point.

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Certifying the numbers of positive and negative eigenvalues of every symmetric matrix in an interval matrix: a
 congruence that makes all of them strictly diagonally dominant fixes the signs.

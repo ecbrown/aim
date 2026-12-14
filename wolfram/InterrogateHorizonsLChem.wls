@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* InterrogateHorizonsLChem.wls — Reproducible Triple-Stack Verification of
  * Candidate Zero-Flux Horizons Across L_BO -> L_chem in {dyadic, G} (CONVENTIONS.md Section 6.6)
  *

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Populations, number covariances and localization and delocalization indices of a single determinant of orthonormal
 spin orbitals (register G1, B3, B2). `α` may be space times spin with the sum over spin in `μ`.

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Build bounded zero-flux IAS mesh patches for the DIRAC Zoo.
 
 The generator consumes frozen WFX objects and existing topology sidecars. It

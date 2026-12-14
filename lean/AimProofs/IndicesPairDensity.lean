@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 One-particle matrices in natural-orbital form and pair densities built from them. With all weights 1 this is the
 exact pair density of a determinant. With occupations `n` and exchange weights `g` it covers the approximations

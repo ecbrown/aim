@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Local 3D punctured-Maxwell and exchange-correlation cumulant Atomic Energy closure (D1, E7, F4, S3).
 

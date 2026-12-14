@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Strict JSON and optional HDF5 I/O for aim.result.v1 envelopes.
 
 The JSON envelope and inline array path use only the Python standard library.

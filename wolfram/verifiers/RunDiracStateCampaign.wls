@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* RunDiracStateCampaign.wls - run the DIRAC state verifiers over a manifest of archived cases
 
    Usage: RunDiracStateCampaign.wls <libaim> <manifest.json> <outdir> [COSCI] [MP2] [CCSDG] [--force]

@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 """Exercise the native COSCI matrix check independently of WFX state labels."""
 
 from pathlib import Path

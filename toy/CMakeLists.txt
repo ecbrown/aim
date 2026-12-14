@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 # Toy model density (TOY_MODEL.md): a few-parameter model, not a molecular calculation, used to exercise topology
 # searches and basin integrators. It is not part of libaim, its public header or the amalgamation.
 set(QTOY_ROOT ${PROJECT_SOURCE_DIR})

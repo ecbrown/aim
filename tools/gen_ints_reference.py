@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Generate tests/data/ints_reference.txt with libcint (through PySCF).
 
 Reference data only: nothing in the library links or imports libcint. The AO map between libcint and libaim is

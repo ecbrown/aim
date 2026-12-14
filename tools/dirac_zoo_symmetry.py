@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Find evidence-backed reflection metadata for recovered DIRAC Zoo geometries.
 
 This module does not infer a molecular point group from a formula, a fitted

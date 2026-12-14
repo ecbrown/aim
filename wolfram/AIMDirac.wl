@@ -1,4 +1,5 @@
 (* ::Package:: *)
+(* Copyright (C) 2026 Eric Brown *)
 (*
  * AIMDirac.wl - State identification for DIRAC: the readers and the verifiers for the selected states
  *

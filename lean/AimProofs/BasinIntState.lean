@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 What the weak zero-flux identity gives for a quantum state on regions that the gradient of its density preserves,
 in particular on basins: equality of the two kinetic energies, the virial balance with the surface virial kept as a

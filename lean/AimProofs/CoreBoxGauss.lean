@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Additivity of box integrals and box fluxes under a cut by a coordinate hyperplane; Gauss' theorem on a box with a
 smaller box removed; and the limit in which the removed box shrinks to a singular point.

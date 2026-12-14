@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The rounded H2 model, end to end, in one statement: positivity, inward gradient at infinity, the complete list of
 critical points by type, and the partition of space into the basins of the two maxima.

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Consistency of the files of `Indices/` with one another and with the selectors of `POSTULATES.md` section S.
 -/

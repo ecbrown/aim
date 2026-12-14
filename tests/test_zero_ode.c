@@ -3,6 +3,7 @@
  * collocation (never the mirror disk), the curved HeH+ surface against the ray reference, and
  * aim_integrate_basins_zero_ode, the same bit for bit on two thread counts, with the H2+ closure and the HeH+
  * charges.
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

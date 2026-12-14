@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The sum of the Jacobian signs of the zeros of a vector field, by an integral formula: the field
 `cramer (DF) F * h(|F|^2)` has divergence `det DF * g(|F|^2)`, with `g` supported near `0`. The box divergence

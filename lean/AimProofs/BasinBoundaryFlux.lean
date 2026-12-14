@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Pointwise zero density-gradient flux on a regular patch of an actual basin
 boundary. The basin is defined by forward attraction. A regular defining

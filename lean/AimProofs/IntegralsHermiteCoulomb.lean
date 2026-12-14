@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import AimProofs.IntegralsBoys
 
 /-! The Hermite Coulomb recursion of the integral code gives the partial derivatives of the Boys function of the

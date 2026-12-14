@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import AimProofs.Inertia
 import Mathlib.Tactic.FinCases
 

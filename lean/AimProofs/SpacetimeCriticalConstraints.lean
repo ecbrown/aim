@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Counting constraints for smooth spacetime scalars. Static lifts give critical
 worldlines. A four-dimensional realization with an inward gradient has a

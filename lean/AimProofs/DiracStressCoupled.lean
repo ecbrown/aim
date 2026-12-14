@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The Dirac field together with the classical Maxwell field it sources, with prescribed external sources `ρx`, `Jx`
 (for example a smooth nuclear charge distribution), and the integrated forms on a rectangular box at rest.

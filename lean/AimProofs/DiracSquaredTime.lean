@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The squared Dirac equation with time-dependent potentials: electron (charge -1), atomic units.
 

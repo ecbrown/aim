@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Recover exact molecular coordinates for the frozen DIRAC Zoo catalogue.
 
 This module deliberately reads source geometry instead of inferring bonds or

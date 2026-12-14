@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Build the local, reviewable DIRAC Zoo index and its WFX/AIM data archive."""
 
 import argparse

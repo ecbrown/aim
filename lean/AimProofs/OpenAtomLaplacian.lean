@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The time-dependent first variation of the action of the Laplacian representative of the Schroedinger Lagrangian
 density, over a family of regions that move and deform.

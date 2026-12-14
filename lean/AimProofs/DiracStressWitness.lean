@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The hypotheses of the coupled statements can be met together by a spinor that is not zero: a Dirac field at rest,
 uniform in space, with no electromagnetic field, its charge cancelled by a uniform external charge. Its spin density

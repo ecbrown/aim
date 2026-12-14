@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 file(READ "${HEADER}" _header)
 set(_entries
   aim_ctx_create aim_ctx_destroy

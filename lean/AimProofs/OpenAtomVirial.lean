@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The virial balance of a smooth image of a box, at rest in a stationary state or moving in a time-dependent one,
 given the local virial identity as a hypothesis, and what zero flux of `grad rho` removes from it.

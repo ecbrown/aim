@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The first variation of the first-order Dirac action over a region.
 

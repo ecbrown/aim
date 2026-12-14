@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 H3+ (equilateral to ten digits, side 1.65 bohr) in RHF/STO-3G: the density of the rounded rational model in `Data/H3.lean` (the certified object, not the
 exact molecule). Complete critical points, basin partition and Poincare-Hopf, every hypothesis discharged.

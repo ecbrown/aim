@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Stronger and weaker-hypothesis forms of the covariant current statements, found by the independent review of the
 headline words and added as new theorems; the originals in `DiracCovariantCurrents` are unchanged.

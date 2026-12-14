@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The regional action identity on a box with the Dirac equation asked on the box only: a weaker hypothesis found by the
 independent review of the headline words, added as a new theorem.

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Square matrices ("dyadics") inside a Clifford algebra of split signature, through a Witt basis.
 

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The chemical geometric algebra: a first formal core. `HANDOFF.md` Part 11 states the aim and the proposals; the
 interpretation is the agent's and unreviewed.

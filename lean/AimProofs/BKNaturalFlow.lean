@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The reverse density-gradient derivative used by BK and the volume factors
 for a star-shaped launch surface. Derivatives here are Euclidean coordinate

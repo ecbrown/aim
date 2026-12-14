@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Affine maps `x ↦ A x + c` of coordinate space that carry a flow to itself, `V (A x + c) = A (V x)`. With `Aᵀ A = 1`
 they are the isometries of Euclidean space (rotations, reflections, translations and their products): they carry

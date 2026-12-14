@@ -2,6 +2,7 @@
  * test_basins_lih.c -- Basin integration of LiH (RHF/6-31G*, PySCF), whose H rays leave and re-enter the basin: the
  * populations, the Li Lagrangian, the summed IQA energy, and the convergence failure reported for a maximum in the
  * tail of the basis.
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

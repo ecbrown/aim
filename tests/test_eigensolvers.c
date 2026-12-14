@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 Eric Brown
+ */
+
 /* aim_hermitian_eig and aim_quat_eig on matrices with repeated eigenvalues: the status, ascending eigenvalues, the
  * trace, the orthonormality of the eigenvectors and the reconstruction of the matrix from them, each to 1e-12 of the
  * largest entry.

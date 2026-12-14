@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 A finite sum of spherical Gaussians on `R^n`: gradient, Hessian, and the far-field exclusion for positive weights,
 which confines every critical point to the convex hull of the centres.

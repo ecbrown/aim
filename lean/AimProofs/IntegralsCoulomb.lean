@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import AimProofs.IntegralsBoys
 import AimProofs.IntegralsGaussian
 import Mathlib.Analysis.SpecialFunctions.Gaussian.FourierTransform

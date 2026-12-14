@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Links between the files in `AimProofs/Core/`, and an instance showing that the hypotheses of the stationary box
 theorems can be met by a function that is not constant (the one-dimensional harmonic oscillator ground state, not

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Several regions at once: the logarithm of `det (1 + sum_a (e^(t_a) - 1) S^a)` as joint cumulant generating
 function of the region counts of a determinant, its partition identity, and the two- and three-centre cumulants.

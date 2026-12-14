@@ -6,6 +6,7 @@
  *
  * Units: hbar = 1, Coulomb constant 1; with m = 1 and |q| = 1 these are Hartree atomic units.
  * See TOY_MODEL.md for what is exact and what is only a model.
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #ifndef AIM_TOY_H

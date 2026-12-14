@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Adding a total divergence to a Lagrangian density.
 

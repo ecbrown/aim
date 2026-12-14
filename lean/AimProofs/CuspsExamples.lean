@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Slater-type functions satisfy the classes of the other files; the dominance condition for a nucleus to attract;
 the hydrogen 1s orbital in the Coulomb potential; and a two-centre Slater sum, whose two nuclear atoms partition

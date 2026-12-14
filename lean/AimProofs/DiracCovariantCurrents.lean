@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Covariant bilinear currents with at most one derivative, for a Dirac field in 3+1 dimensions.
 

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Existence of gradient paths between two critical points joined by a segment along which the gradient is tangent,
 as happens on a symmetry axis.

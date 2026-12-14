@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* TestAIMMultipoleApproxDensity.wls - the native Wolfram multipole approximate density of a density (AIM.wl) against libaim called through AIMC.wl.
 
    aimMultipoleApproxDensityBuild and aimMultipoleApproxDensityEval compute the multipole approximate density from the definitions in include/aim.h: the real solid

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The regional action identity over a time interval, for a moving region, and an instance of the zero-flux condition
 on an exact solution.

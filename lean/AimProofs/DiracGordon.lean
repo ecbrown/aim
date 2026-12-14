@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Gordon decomposition of the Dirac current, and its companion identity.
 

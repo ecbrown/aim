@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Calculus for sesquilinear forms of two spinor fields and for covariant derivatives `∂_w + i a`, and the Dirac
 equation of `OpenRegion.DiracAt` rewritten with covariant derivatives. Three space dimensions, atomic units,

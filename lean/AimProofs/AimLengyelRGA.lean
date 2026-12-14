@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Lengyel's Point-Based 3D RGA (G_{3,0,1}), Cl_{4,4} subalgebra generators, and 0D Dual Numbers G_{0,0,1} (A1).
 

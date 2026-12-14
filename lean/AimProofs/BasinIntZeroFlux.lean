@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Regions that no solution of `x' = V x` enters or leaves, and in particular basins: `∫_Ω div (g V) = 0` with no
 surface, no divergence theorem and no regularity of the boundary. For `V = ∇ρ` this is the condition of zero flux

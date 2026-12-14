@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Layer 0 of `POSTULATES.md` section S: balance laws that hold for any region, with no atom definition.
 

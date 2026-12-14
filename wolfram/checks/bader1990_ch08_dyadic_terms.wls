@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* bader1990_ch08_dyadic_terms.wls
 
    Term-by-term symbolic check of the dyadic expressions in R. F. W. Bader, Atoms in Molecules: A Quantum Theory

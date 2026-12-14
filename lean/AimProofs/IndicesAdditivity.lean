@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Additivity of two-point region integrals (the pair terms of an interacting-quantum-atoms decomposition) over a
 partition and over groups of regions. The kernel is any integrable function of two points; integrability of a

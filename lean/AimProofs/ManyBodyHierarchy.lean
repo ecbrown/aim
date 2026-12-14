@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 N particles in a finite spin-orbital basis `X`. `Ψ x` is the coefficient of the ordered tuple `x : Fin N → X`.
 The Hamiltonian is a one-body matrix `h` for each particle plus a two-body matrix `W` for each pair. In a no-pair

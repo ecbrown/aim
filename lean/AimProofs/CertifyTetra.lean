@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 A certificate for the Gaussian-sum variant of the 1.8.0 toy (`dev/toylc`, `toylc_gsum`, preset `tetra`): four
 spherical Gaussians with positive dyadic weights, exponents and centres. In the default build the Lean kernel accepts

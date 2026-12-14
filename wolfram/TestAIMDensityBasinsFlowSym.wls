@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* Focused FFI test for the additive BK signed-coordinate symmetry wrapper. *)
 
 args = If[Length[$ScriptCommandLine] >= 2, Rest[$ScriptCommandLine],

@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 find_program(AIM_ASCIIDOCTOR asciidoctor REQUIRED)
 find_program(AIM_PANDOC pandoc REQUIRED)
 find_program(AIM_PDFTOCAIRO pdftocairo REQUIRED)

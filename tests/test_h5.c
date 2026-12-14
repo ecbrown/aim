@@ -19,6 +19,7 @@
  *        (e) 4-component spinor <Quaternion Kramers Spinor Basis> + <KRDM Block>
  *            + <K2RDM Block> via aim_wfx_4c_density_load_state (+ pair density)
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

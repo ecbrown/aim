@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Replay the signed balances from a moving H2+ patch archive."""
 
 import argparse

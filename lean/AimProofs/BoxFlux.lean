@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The integral of the Laplacian over a rectangular box, from Mathlib's divergence theorem on boxes
 (`Mathlib/MeasureTheory/Integral/DivergenceTheorem.lean`).

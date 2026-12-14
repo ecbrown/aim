@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Open systems in one dimension: intervals whose two end points move independently as continuously differentiable
 functions of a parameter. Leibniz' rule, continuity, the regional Lagrangian of a solution, the first variation

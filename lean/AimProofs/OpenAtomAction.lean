@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The Schroedinger action over a region that moves and deforms: its value on solutions, equivalent Lagrangians, its
 first variation, and where the condition on the variation of the net flux of `grad rho` comes from.

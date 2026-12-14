@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import AimProofs.SurfaceLaw
 import Mathlib.Analysis.InnerProductSpace.LinearMap
 import Mathlib.Tactic.Linarith

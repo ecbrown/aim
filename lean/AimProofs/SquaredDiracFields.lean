@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The squared Dirac equation for actual fields: electron (charge -1), static smooth potentials, atomic units.
 

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The pointwise identity between the two kinetic energy densities and the Laplacian of the density.
 

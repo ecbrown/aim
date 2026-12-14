@@ -5,6 +5,7 @@
  * and 1.7.0 got wrong (the polarised bond is right in 1.7.0): there a symmetry of the nuclei was accepted after the
  * density agreed at two points near their centre. Two refusals that came with it: the zero-ODE surface solver refuses a pair with a density
  * maximum between its nuclei (Li2), and the crystal models refuse cells whose lattice sums would be cut short.
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

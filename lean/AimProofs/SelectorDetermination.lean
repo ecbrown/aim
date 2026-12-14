@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 A selector determines the atoms under stated hypotheses; the regional-value and flux criteria tested here do not.
 

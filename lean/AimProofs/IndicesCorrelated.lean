@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Two explicit antisymmetric two-particle states on four points. They show that for correlated states the
 delocalization index can be negative and so can the localization index, although the sum rule still holds.

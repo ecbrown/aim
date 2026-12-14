@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 """Selected LUCIAREL state and provenance checks for the DIRAC result packer."""
 
 import copy

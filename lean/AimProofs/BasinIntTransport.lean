@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Derivatives, in time, of integrals along the flow of a bounded Lipschitz field.
 

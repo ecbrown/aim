@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The two kinetic energy densities for complex orbitals in a vector potential, and their gauge invariance.
 

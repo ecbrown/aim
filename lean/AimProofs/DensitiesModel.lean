@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Densities from finite Gaussian bases: Cartesian primitives, orbitals as finite combinations of them (contraction is
 absorbed in the coefficients), and a density `Σ i, n i * (ψ i)^2` with occupation numbers `n`. First and second

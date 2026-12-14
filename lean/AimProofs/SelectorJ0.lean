@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The default instance of `POSTULATES.md` E2: the selector whose flow is the gradient of `J⁰ = ψ†ψ` of a Dirac
 spinor in the nuclear rest frame, at one time.

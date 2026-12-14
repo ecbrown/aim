@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Particle numbers of regions for any probability law of the positions of `N` particles: populations, number
 covariances, localization and delocalization indices, their sum rule and their group (additivity) formulas.

@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* TestAIMCallingCFiles.wls - the bindings of AIMC.wl for wavefunction handles and files, the pair density, bond
    paths and the symmetry and tolerance basin calls, each against a reference that this script derives or that AIM.wl
    computes. Arguments: the source directory and the path of libaim.

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Interval enclosures, computable by the kernel, of Gaussian-basis densities with rational data: polynomial factors of
 either sign, orbital coefficients of either sign.

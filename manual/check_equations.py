@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 """Verify the shared equation source and its MathML rendering."""
 
 from collections import Counter

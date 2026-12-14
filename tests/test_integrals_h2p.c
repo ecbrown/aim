@@ -1,6 +1,7 @@
 /*
  * test_integrals_h2p.c -- McMurchie-Davidson integrals of the minimal-basis H2+ model against closed forms: the
  * overlap S12 and the two-electron integral (AA|AA).
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

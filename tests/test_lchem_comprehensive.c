@@ -6,6 +6,7 @@
  *   3. Finite-nucleus 4c-DCB + external EM fields + London gauge + correlated <K2RDM>
  *      yielding COULOMB|GAUNT|BREIT|AOM IQA closure, 4c pair density, and Zero-ODE 4c IAS flux
  *   4. Non-BO <Non-BO Quantum Species> multicomponent Gamma_MC closure on HD+
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Contraction identities of the one- and two-particle reduced density matrices of a wave function on a finite
 spin-orbital basis (register G1, B3). `X` labels the basis; `Psi x` is the coefficient of the ordered tuple `x`.

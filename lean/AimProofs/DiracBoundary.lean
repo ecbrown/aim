@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 What asking a region for the first-order form of its variation does, and does not, ask of the region, for a Dirac
 field. The first three sections use natural units and the covariant form of `DiracRegionalAction`; the last uses the

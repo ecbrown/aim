@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Gauss flux for a vertical graph slab over a rectangular base, with graph
 cap fluxes and four side fluxes written as parameter integrals.

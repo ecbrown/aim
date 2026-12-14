@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Curved-boundary Gauss-Green closure on regions bounded by the AIM surface (E1, F1, F4).
 

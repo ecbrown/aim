@@ -7,6 +7,7 @@
  * explicit budgets, and reductions are folded in fixed index order after
  * parallel stream evaluation.
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

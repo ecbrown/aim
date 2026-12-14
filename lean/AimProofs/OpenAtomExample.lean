@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 A curved region on which the zero pulled-back flux condition holds for a stated mathematical field: the annular
 sector `1 ≤ r ≤ √2`, `0 ≤ θ ≤ 1` in the plane and the field `cos(π r²)`.

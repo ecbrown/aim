@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import AimProofs.FirstPrinciples
 import AimProofs.KineticIdentity
 import Mathlib.Analysis.InnerProductSpace.Laplacian

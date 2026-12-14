@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 From an accepted certificate to the AIM statements: the complete set of critical points, nondegeneracy, the basin
 partition (property S3) and the Poincare-Hopf relation. Two facts about the far field enter as hypotheses and are

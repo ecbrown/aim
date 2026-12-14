@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 LiH at 3 bohr in RHF/STO-3G (Li at the origin): the density of the rounded rational model in `Data/LiH.lean` (the
 certified object, not the exact molecule). It has orbital coefficients of both signs and p functions.

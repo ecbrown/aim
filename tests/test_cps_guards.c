@@ -12,6 +12,7 @@
  *     scale 1e-300): the inward direction is the sign of a cosine, not of a raw dot product that rounds to zero.
  * With the midpoint check of the eigenvector step removed, the capture ball's sample and gradient checks removed, or
  * the raw dot product of two gradients restored, a case here fails.
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim_internal.h"

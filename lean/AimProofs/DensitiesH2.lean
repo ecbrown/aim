@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 H2 at 1.4 bohr in RHF/STO-3G: the density of the rounded rational model in `Data/H2.lean` (the certified object, not the
 exact molecule). Complete critical points, basin partition and Poincare-Hopf, every hypothesis discharged.

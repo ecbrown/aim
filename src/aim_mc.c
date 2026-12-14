@@ -10,6 +10,7 @@
  * Implements CONVENTIONS.md Section 4 & Section 6 item 6 in pure ISO C17
  * (zero VLAs, zero globals, amalgamation safe).
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

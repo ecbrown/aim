@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Consequences of a symmetry of a function: critical points forced at fixed points, invariance of the type of a
 critical point, and parity of the counts. Also what follows from the counting relation alone.

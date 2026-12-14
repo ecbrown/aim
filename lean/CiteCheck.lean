@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 PROPOSAL, not wired into the site build. In `lean/`:  lake env lean --run CiteCheck.lean
 

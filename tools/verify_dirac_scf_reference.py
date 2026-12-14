@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Verify a native DIRAC SCF reference against WFX using an explicit basis helper.
 
 This optional verifier reconstructs native C1 orbitals on a common unnormalized

@@ -1,6 +1,7 @@
 /*
  * aim_wfx_internal.h — Shared WFN / WFX / 4C-Spinor / EM-Frame Parsing Declarations
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

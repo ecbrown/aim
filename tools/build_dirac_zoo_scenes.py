@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Build a geometry and IAS sidecar for an unchanged DIRAC Zoo catalogue."""
 
 import argparse

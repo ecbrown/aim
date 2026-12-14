@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The cusp condition at a Coulomb centre for a spherically symmetric solution of the radial equation, under an
 assumed bound on its first derivative.

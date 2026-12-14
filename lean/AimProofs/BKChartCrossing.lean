@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import Mathlib.Topology.Order.IntermediateValue
 import AimProofs.Selector
 

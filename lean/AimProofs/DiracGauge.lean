@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Gauge covariance of the Dirac equation, and gauge invariance of the density, the current and the symmetrised
 first-order Lagrangian density.

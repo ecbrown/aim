@@ -1,6 +1,7 @@
 /* Targeted WFX round-trip test for exact signed-axis permutation basin orbits.
  * The symmetric four-centre density admits x/y exchange; changing one occupied
  * channel weight is an asymmetric control that must fail that certificate.
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

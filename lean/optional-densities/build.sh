@@ -1,4 +1,5 @@
 #!/bin/sh
+# Copyright (C) 2026 Eric Brown
 # Builds the optional H3+ and LiH certificates in a scratch copy of lean/, replays them with leanchecker and prints the
 # axioms of their end results. usage: sh optional-densities/build.sh <new scratch directory>
 # Needs lean/.lake already fetched (it is copied, several gigabytes; a copy-on-write disk makes this cheap).

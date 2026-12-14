@@ -1,6 +1,7 @@
 /*
  * test_basins_he.c -- Separated He fragments (RHF/6-31G, PySCF), two atoms at 8 and at 34 bohr and three far apart:
  * each basin holds two electrons, with and without IQA.
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

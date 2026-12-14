@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 A function class for point nuclei, and Gauss, zero-flux, `K - G`, force and virial results for it on boxes that
 may contain nuclei.

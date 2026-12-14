@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 """Regression cases for restoring the time axis, frame, and chart payload."""
 
 from __future__ import annotations

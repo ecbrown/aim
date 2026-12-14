@@ -8,6 +8,7 @@
  * test the integrator, not any physics.
  *
  * usage: toy_testbed [-j threads] [-o reproducer_dir] exact [sections] | random N SEED | repro FILE...
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim_internal.h"

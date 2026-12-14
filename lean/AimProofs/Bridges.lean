@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Bridges between the layers: the Dirac equation in atomic units (`Open.DiracAt`) implies the covariant equation
 used for the Lagrangian (`diracOp`), and the density of the J0 selector is the charge density of layer 0.

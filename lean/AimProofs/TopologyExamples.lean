@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Instances: a density with two maxima and one bond point, which shows that the hypotheses of the counting relation can
 be met and that a list satisfying the relation need not be complete; and a periodic function on any torus.

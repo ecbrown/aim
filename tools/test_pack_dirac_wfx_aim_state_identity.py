@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 """Strict native-state archive checks for the DIRAC result packer."""
 
 import copy

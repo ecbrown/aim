@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Layer 1 of `POSTULATES.md` section S: a selector is a flow built from the state, and its attraction basins are the
 atoms. The required properties S1, S2, S4, S5 and S6 are fields of the structure; S3, that the basins cover space

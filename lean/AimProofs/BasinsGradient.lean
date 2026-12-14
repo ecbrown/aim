@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Gradient flows of a density: the density does not decrease along a trajectory; a bounded trajectory converges to a
 critical point when the critical points it can reach are countable; for a positive density that vanishes at

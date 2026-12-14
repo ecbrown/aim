@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The moving-region probability balance for a three-particle mixed-species joint density in its full
 equal-time Cartesian configuration space. `Vec 8` has nine real coordinates. A local witness at the

@@ -3,6 +3,7 @@
  * multi-molecule, /integrals, /approx_density, /aim & /aim/debug traced paths
  *
  * Part of the libaim public API (umbrella header: aim.h).
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

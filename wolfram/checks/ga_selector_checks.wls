@@ -1,3 +1,4 @@
+(* Copyright (C) 2026 Eric Brown *)
 (* ga_selector_checks.wls: symbolic checks of the identities stated in part 4 of site/articles/selector.html
    ("The selector in dyadic and geometric-algebra form"), 2026-12-11.
    SPDX-License-Identifier: MIT

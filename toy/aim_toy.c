@@ -1,5 +1,6 @@
 /*
  * aim_toy.c -- the toy density model of aim_toy.h. Pure functions of their arguments: no global state.
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim_toy.h"

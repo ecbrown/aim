@@ -10,6 +10,7 @@
  *      "bundle.h5#mol_id" addressing, asserting identical topology, basins, IQA, and integrals
  *      plus aim_h5_extract_molecule_wfx round-trip density parity (< 1e-13).
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

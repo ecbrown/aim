@@ -2,6 +2,7 @@
  * aim/types.h — Fundamental integer, handle, callback, CP & basin result types
  *
  * Part of the libaim public API (umbrella header: aim.h).
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

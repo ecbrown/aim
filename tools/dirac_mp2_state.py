@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Independently compare a selected DIRAC MP2 WFX 1-RDM with native HDF5.
 
 Superseded by wolfram/verifiers/VerifyDiracMP2State.wls (package wolfram/AIMDirac.wl), which reads the same

@@ -1,6 +1,7 @@
 /*
  * aim_h5_internal.h — Shared Private Helpers for aim_h5 v1.0 HDF5 Codec
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

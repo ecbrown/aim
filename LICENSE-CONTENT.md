@@ -1,6 +1,6 @@
 # Licence for text and figures
 
-Copyright (c) 2026 Eric Brown.
+Copyright (C) 2026 Eric Brown
 
 The text, figures and data visualizations on this site and in this repository are licensed under the Creative
 Commons Attribution 4.0 International licence (CC BY 4.0): https://creativecommons.org/licenses/by/4.0/

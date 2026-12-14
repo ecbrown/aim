@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Instances showing that hypotheses of the other files can be met together: zero flux on the faces of a box with a
 cusp inside; a nucleus with a cusp that is not a maximum; and an unconditional finite-to-point nucleus limit.

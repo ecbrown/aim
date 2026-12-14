@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 Inverse-mass weighted kinetic densities on joint configuration space.
 

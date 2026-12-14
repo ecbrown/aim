@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import AimProofs.IntegralsAssembly
 
 /-! The overlap, kinetic, nuclear attraction and two-electron integrals of primitive Cartesian Gaussians, written

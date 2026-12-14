@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Eric Brown
 """Serialize an audited cavity balance in the AIM result envelope."""
 
 import argparse

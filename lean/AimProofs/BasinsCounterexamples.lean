@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 What fails when a hypothesis of the S3 theorems is dropped: a sphere of maxima (smooth, positive, decaying
 density, and a state of the J0 selector), constant fields, a density without decay, a degenerate critical point

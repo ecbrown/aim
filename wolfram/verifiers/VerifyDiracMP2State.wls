@@ -1,4 +1,5 @@
 #!/usr/bin/env wolframscript
+(* Copyright (C) 2026 Eric Brown *)
 (* VerifyDiracMP2State.wls - compare a DIRAC unrelaxed MP2 density with its WFX spinor 1-RDM
 
    Usage: VerifyDiracMP2State.wls <libaim> <checkpoint.h5> <wfx> [<receipt.json>] [--tolerance=<x>]

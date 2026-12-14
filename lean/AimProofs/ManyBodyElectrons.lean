@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 One-particle laws of a many-electron wave function: the configuration-space laws of `Config` with all particles but
 one integrated out (`Marginal`), the pair terms in the force, and the Dirac matrices of `N` electrons with the

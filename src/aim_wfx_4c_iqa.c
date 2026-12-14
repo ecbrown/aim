@@ -1,6 +1,7 @@
 /*
  * aim_wfx_4c_iqa.c — 4-Component Molecular Closure Reference, Sample Compression & Driver
  *
+ * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
 

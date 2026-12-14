@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 """Save and restore sampled natural atoms, IAS patches, and connecting paths."""
 
 from __future__ import annotations

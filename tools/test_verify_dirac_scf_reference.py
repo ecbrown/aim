@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 """Small numerical and provenance regressions for the optional SCF verifier."""
 
 from __future__ import annotations

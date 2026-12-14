@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Eric Brown
 """Opt-in archive transport for root-free native DIRAC SCF references."""
 
 from __future__ import annotations

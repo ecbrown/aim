@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 /-
 The first variation of the time-dependent Schroedinger action over a family of moving, deforming regions.
 

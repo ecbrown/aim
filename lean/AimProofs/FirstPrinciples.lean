@@ -1,3 +1,4 @@
+/- Copyright (C) 2026 Eric Brown -/
 import AimProofs.SurfaceLaw
 import AimProofs.SelectorUniqueness
 import Mathlib.Analysis.Complex.Basic
