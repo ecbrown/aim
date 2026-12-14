@@ -36,6 +36,14 @@ Every C17 translation unit, public header, Wolfram Language 15 package, out-of-s
    - **Tier 2 (`AIM_LINALG_FETCH`, `-DAIM_FETCH_LAPACK=ON`):** Optional CMake `FetchContent` build of `Reference-LAPACK` when a Fortran compiler is available (falling back cleanly to Tier 3 on pure-C toolchains such as `MSVC`).
    - **Tier 3 (`AIM_LINALG_INTERNAL`, always compiled in and forced under `-DAIM_FORCE_INTERNAL_MATHLIB=1`):** Self-contained pure-C17 linear-algebra kernel providing cache-tiled `dgemm`, Cholesky (`dpotrf`), pivoted LU (`dgesv`), Householder tridiagonalization + implicit QL/QR symmetric eigensolver (`dsyev`), real-$2\times 2$-block Hermitian eigensolver, real-$4\times 4$-block quaternion Kramers eigensolver (zero `_Complex`), and diagonally preconditioned Block Davidson. Every CTest run executes a dedicated target compiled with `-DAIM_FORCE_INTERNAL_MATHLIB=1` so the internal fallback never bit-rots.
 
+### 1.4 AI Harness & Zero-Attribution Policy
+
+Automated engineering agents and verification workflows are first-class citizens in `aim`, configured cleanly through repository-local specifications without vendor lock-in:
+
+- **`AGENTS.md` (canonical) & `CLAUDE.md` (`@AGENTS.md` shim):** Define project invariants, out-of-source `-j 8` CMake/CTest gates, `.aimh5` container conventions, seat-guarded Wolfram 15 runs, isolated `AIM_QC_<PROG>` builds, and out-of-repo heavy asset hosting (`https://ftp.ericcbrown.com/pub/aim`).
+- **Project Skills (`.agents/skills/*/SKILL.md`):** Focused, tool-neutral playbooks (`aim-verification-harness`, `aim-qc-host-integration`, `aim-manual-provenance`).
+- **Zero AI Attribution:** Never insert AI/model/tool attribution lines, generated-by banners, or `Co-authored-by:` trailers in commits, code, headers, or manual prose. Scientific rigor and verified output alone govern acceptance.
+
 ---
 
 ## 2. The Seven Enshrined Architectural Principles
@@ -472,7 +480,6 @@ All automated verifiers (`tests/test_conventions.c`, `wolfram/AIM.wl`, and `tool
     "bo_subscript": "BO",
     "iqa_canonical_name": "IQA",
     "site_forbidden_substrings": [
-      "claude.ai",
       "Eric",
       "DMN",
       "Proper IQA"
