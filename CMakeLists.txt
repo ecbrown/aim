@@ -741,6 +741,8 @@ if(AIM_ENABLE_MANUAL)
   include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_manual.cmake")
 endif()
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
+
 # Every test executable gets the processor count for its threaded contexts (tests/aim_test_threads.h).
 get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(tgt IN LISTS AIM_ALL_TARGETS)

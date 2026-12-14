@@ -3124,11 +3124,21 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     if (!use_becke_super) {
         int need_fallback = 0;
         if (allow_becke_fallback && fatal_status == AIM_OK) {
+            double retry_sum_N = 0.0;
+            int any_unconv_post = 0;
             for (int32_t a = 0; a < n_attractors; ++a) {
+                retry_sum_N += basins_out[a].N;
+                if (!basins_out[a].converged) any_unconv_post = 1;
                 if (!basins_out[a].launch_samples_passed || basins_out[a].n_failed_streams != 0) {
                     need_fallback = 1;
                     break;
                 }
+            }
+            if (!need_fallback && any_unconv_post && wfn != NULL && !source) {
+                const double tol_sum_N = fmax(
+                    5e-3,
+                    fmax(2e-4 * fmax(1.0, wfn->nelec), 4.0 * (double)n_attractors * options.population_tolerance));
+                if (fabs(retry_sum_N - wfn->nelec) > tol_sum_N) need_fallback = 1;
             }
         }
         if (need_fallback) {
