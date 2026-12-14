@@ -1,30 +1,34 @@
 ---
 name: aim-verification-harness
-description: Verify libaim builds, CTest suites (quick/slow/amalgamated/wolfram), physical basin/IQA closure tolerances, and aim CLI outputs. Use before committing changes or when diagnosing topological or integration failures.
+description: Verify pure-C17 libaim builds, modular and hosted CTest suites, Linux + BSD VM builds, physical basin/IQA closure tolerances, and aim CLI/serve/mcp outputs before committing changes.
 ---
 
 # AIM Verification Harness
 
 ## 1. Standard Build & CTest Gates
 
-Always run out-of-source builds in `build/` with `-j 8` when host campaigns may be active:
+Always run out-of-source builds in `build/` with `-j 8` when host campaigns are active:
 
 ```bash
 cmake --build build -j 8
-ctest --test-dir build -R "c_conventions|c_h5|c_ao_jets|c_density_jet" --output-on-failure
+ctest --test-dir build -R "c_conventions|c_h5|c_ao_jets|c_density_jet|c_cli_modes" --output-on-failure
 ```
 
-Every C public-API test runs twice: against `libaim` (`*_c`) and against the single-file amalgamation (`*_amalg_internal_c`). Both must pass.
+Every C public-API test runs twice: against `libaim` (`*_c`) and against the single-file hosted distribution (`*_hosted_internal_c`, labeled `hosted`). Both must pass.
 
-For Wolfram Language 15 verification, always obey the 4-seat `WolframKernel` limit using `wolfram/run_seat_guarded_wolfram.sh` or `ctest --test-dir build -L wolfram`.
+When modifying portable system headers or CLI/socket/terminal code, verify all four `100G` BSD KVM VMs (`4` vCPUs, `8 GiB` RAM each):
 
-## 2. Physical Closure & Audit Checks
+```bash
+cmake --build build --target aim_freebsd aim_openbsd aim_netbsd aim_dragonflybsd
+```
 
-Verify CLI and QC-host deliverables using `build/bin/aim verify <file.aimh5>` and `tools/aim_output_audit.py`:
+## 2. Physical Closure, Integrity, & Refusal Checks
+
+Verify CLI, container, and QC-host deliverables using `build/bin/aim verify --audit <file.aimh5|wfx|json>`:
 
 - **Poincare-Hopf Euler check:** Non-degenerate finite molecules satisfy $n - b + r - c = \chi$ (`1` on connected $\rho \ge \rho_{\text{floor}}$ regions). Inspect `AIM_CPS_SEPARATE_REGIONS` and `AIM_CPS_DEGENERATE_POINTS` flags when $\chi \ne 1$.
-- **Integrated charge closure:** Verify $|\sum_A N(\Omega_A) - N_{\text{elec}}| \le \max(5\times 10^{-3}, 2\times 10^{-4} N_{\text{elec}})$ and $|\sum_A L(\Omega_A)|$ near zero (`~1e-6` or smaller cleanly integrated). Near-pitchfork thin non-nuclear attractors (`NNAs`) require exact `NNA` basins plus aligned population closure.
-- **Kinetic & IQA identity:** Check $G(\Omega_A) - K(\Omega_A) = L(\Omega_A)$ and $\sum_A E_{\text{intra}}(A) + \tfrac{1}{2}\sum_{A\ne B} V_{\text{inter}}(A,B) \approx E_{\text{tot}}$ whenever active/inactive 2-RDMs are available.
+- **Unforced integrated closure:** Verify $|\sum_A N(\Omega_A) - N_{\text{elec}}| \le \max(5\times 10^{-3}, 2\times 10^{-4} N_{\text{elec}})$ and $|\sum_A L(\Omega_A)|$ near zero. Post-hoc residual rescaling is forbidden.
+- **Valid `IQA` & Refused Constructs:** Check $G(\Omega_A) - K(\Omega_A) = L(\Omega_A)$ and $\sum_A E_{\text{IQA}}(A) \approx E_{\text{tot}}$ only when pair density is determined (`AIM_ERR_UNSUPPORTED` otherwise). Legacy ill-posed atomic response partitioning is always refused.
 
 ## 3. Debugging Slow or Unconverged Runs
 

@@ -3506,6 +3506,17 @@ static int32_t aim_h5_run_1c_topological_bk(
     return rc_bas;
 }
 
+static void aim_now_ts(struct timespec *ts)
+{
+#if !defined(_WIN32) && defined(CLOCK_MONOTONIC)
+    if (clock_gettime(CLOCK_MONOTONIC, ts) == 0) return;
+#endif
+#if defined(TIME_UTC)
+    if (timespec_get(ts, TIME_UTC) != 0) return;
+#endif
+    memset(ts, 0, sizeof(*ts));
+}
+
 static int32_t aim_h5_run_project_4c(
     aim_ctx *use_ctx, const char *h5_path, int32_t compute_iqa,
     int32_t *n_cps_out, int32_t *n_atoms_out, const struct timespec *t0_total)
@@ -3560,14 +3571,14 @@ static int32_t aim_h5_run_project_4c(
 
     aim_ctx_set_progress_phase(use_ctx, 1, 4);
     aim_report_progress(use_ctx, "topology", 0.0, 0, 1, "4c multipole-guided CP search");
-    timespec_get(&tc0, TIME_UTC);
+    aim_now_ts(&tc0);
     int32_t rc_cp = aim_search_critical_points_multipole_approx_density_source(
         use_ctx, &src, &cp_opt, &mad_opt, max_cps, cps, &cp_rep, &mad_rep);
     aim_h5_retry_diffuse_cp_search(
         use_ctx, &src, NULL, &mad_opt, n_elec_4c, max_cps, cps, &cp_opt, &cp_rep, &mad_rep, &rc_cp);
     aim_h5_resolve_spherical_shell_morse_bott(&src, NULL, cps, &cp_rep, &rc_cp);
     int32_t expected_euler = aim_h5_resolve_disconnected_components(&src, NULL, cps, &cp_rep, &rc_cp);
-    timespec_get(&tc1, TIME_UTC);
+    aim_now_ts(&tc1);
     aim_report_progress(use_ctx, "topology", 1.0, 1, 1, NULL);
     if (rc_cp != AIM_OK && rc_cp != AIM_ERR_CONVERGE && rc_cp != AIM_ERR_RANGE) {
         free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
@@ -3585,7 +3596,7 @@ static int32_t aim_h5_run_project_4c(
 
     aim_ctx_set_progress_phase(use_ctx, 2, 4);
     aim_report_progress(use_ctx, "approx", 0.0, 0, 2, "multipole surrogate & persistence");
-    timespec_get(&ta0, TIME_UTC);
+    aim_now_ts(&ta0);
     int32_t dummy_st = AIM_OK;
     aim_multipole_approx_density *ap = aim_multipole_approx_density_build_source(use_ctx, &src, &mad_opt, &dummy_st);
     if (ap) {
@@ -3612,19 +3623,19 @@ static int32_t aim_h5_run_project_4c(
             free(pks);
         }
     }
-    timespec_get(&ta1, TIME_UTC);
+    aim_now_ts(&ta1);
     aim_report_progress(use_ctx, "approx", 1.0, 2, 2, NULL);
 
     aim_ctx_set_progress_phase(use_ctx, 3, 4);
     aim_report_progress(use_ctx, "paths", 0.0, 0, 1, "tracing bond & ring paths");
-    timespec_get(&tp0, TIME_UTC);
+    aim_now_ts(&tp0);
     (void)aim_h5_trace_source_paths_and_write(h5_path, &src, nat, src.center_xyz, cp_rep.n_written, cps);
-    timespec_get(&tp1, TIME_UTC);
+    aim_now_ts(&tp1);
     aim_report_progress(use_ctx, "paths", 1.0, 1, 1, NULL);
 
     aim_ctx_set_progress_phase(use_ctx, 4, 4);
     aim_report_progress(use_ctx, "basins", 0.0, 0, full_nat, "starting 4c basin/IQA integration");
-    timespec_get(&tb0, TIME_UTC);
+    aim_now_ts(&tb0);
     aim_basin_flow_options fo;
     memset(&fo, 0, sizeof(fo));
     fo.density_cutoff = 1e-12;
@@ -3642,7 +3653,7 @@ static int32_t aim_h5_run_project_4c(
         uint32_t iqa_flags = AIM_4C_IQA_COULOMB | AIM_4C_IQA_GAUNT | AIM_4C_IQA_BREIT | AIM_4C_IQA_AOM;
         aim_4c_iqa_options iopt = {iqa_flags, 0, AIM_SYM_C1, NULL, &cp_opt, &fo};
         rc_bas = aim_wfx_4c_iqa(use_ctx, d4, &iopt, max_basins, a4c, delta_ab, &rep4c);
-        timespec_get(&tb1, TIME_UTC);
+        aim_now_ts(&tb1);
         if (expected_euler >= 2 && rc_bas == AIM_ERR_CONVERGE && rep4c.n_unconverged_basins == 0 &&
             fabs(rep4c.closure_residual_N) <= fmax(1e-3, 4.0 * (double)full_nat * fo.population_tolerance)) {
             rc_bas = AIM_OK;
@@ -3711,7 +3722,7 @@ static int32_t aim_h5_run_project_4c(
             atoms[a].lambda_loc = NAN;
         }
         if (n_elec_4c <= 1e-14) {
-            timespec_get(&tb1, TIME_UTC);
+            aim_now_ts(&tb1);
             rep4c.n_atoms = full_nat;
             rc_bas = AIM_OK;
             rc = aim_h5_write_basins(h5_path, full_nat, atoms, errs, 0);
@@ -3719,7 +3730,7 @@ static int32_t aim_h5_run_project_4c(
         } else if (nat == 1 && cp_rep.counts_nbrc[0] <= 1 && cp_rep.euler == 1) {
             double ref_N = 0.0, ref_T = 0.0, ref_Vne = 0.0, ref_dip[3] = {0.0, 0.0, 0.0};
             rc_bas = aim_4c_mol_ref_1e(use_ctx, d4, &ref_N, &ref_T, &ref_Vne, ref_dip);
-            timespec_get(&tb1, TIME_UTC);
+            aim_now_ts(&tb1);
             if (rc_bas == AIM_OK) {
                 int32_t dst = d4->real_atom_map ? d4->real_atom_map[0] : 0;
                 atoms[dst].N = ref_N;
@@ -3772,7 +3783,7 @@ static int32_t aim_h5_run_project_4c(
             use_ctx->kinetic_n_scratch = saved_kin_scratch;
             use_ctx->has_guide = saved_has_guide;
             use_ctx->guide = saved_guide;
-            timespec_get(&tb1, TIME_UTC);
+            aim_now_ts(&tb1);
 
             const int32_t allow_sep_euler = (expected_euler >= 2 && frep.search.euler == expected_euler &&
                                              (frep.search.status_flags & AIM_CPS_SEPARATE_REGIONS) != 0);
@@ -3862,7 +3873,7 @@ static int32_t aim_h5_run_project_4c(
         }
     }
 
-    timespec_get(&t1, TIME_UTC);
+    aim_now_ts(&t1);
     double wall_s = aim_h5_elapsed_sec(t0_total, &t1);
     (void)aim_h5_write_debug_telemetry(
         h5_path, &cp_rep, &mad_rep, 1, aim_ctx_num_threads(use_ctx),
@@ -3943,7 +3954,7 @@ int32_t aim_h5_run_project(
     if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
 
     struct timespec t0, tc0, tc1, ta0, ta1, tp0, tp1, tb0, tb1, t1;
-    timespec_get(&t0, TIME_UTC);
+    aim_now_ts(&t0);
 
     aim_ctx *own_ctx = NULL;
     aim_ctx *use_ctx = ctx;
@@ -4020,13 +4031,13 @@ int32_t aim_h5_run_project(
     aim_report_progress(use_ctx, "topology", 0.0, 0, 1, "starting critical-point search");
     aim_cp_search_report cp_rep;
     memset(&cp_rep, 0, sizeof(cp_rep));
-    timespec_get(&tc0, TIME_UTC);
+    aim_now_ts(&tc0);
     int32_t rc_cp = aim_search_critical_points(use_ctx, wfn, &cp_opt, max_cps, cps, &cp_rep);
     aim_h5_retry_diffuse_cp_search(
         use_ctx, NULL, wfn, NULL, wfn->nelec, max_cps, cps, &cp_opt, &cp_rep, NULL, &rc_cp);
     aim_h5_resolve_spherical_shell_morse_bott(NULL, wfn, cps, &cp_rep, &rc_cp);
     int32_t expected_euler = aim_h5_resolve_disconnected_components(NULL, wfn, cps, &cp_rep, &rc_cp);
-    timespec_get(&tc1, TIME_UTC);
+    aim_now_ts(&tc1);
     if (use_ctx && use_ctx->progress_fn) {
         char tbuf[96];
         (void)snprintf(tbuf, sizeof(tbuf), "%d CPs (%d,%d,%d,%d chi=%d)", (int)cp_rep.n_written,
@@ -4051,7 +4062,7 @@ int32_t aim_h5_run_project(
 
     aim_ctx_set_progress_phase(use_ctx, 2, n_phases);
     aim_report_progress(use_ctx, "approx", 0.0, 0, 2, "multipole surrogate");
-    timespec_get(&ta0, TIME_UTC);
+    aim_now_ts(&ta0);
     int32_t dummy_st = AIM_OK;
     aim_multipole_approx_density *ap = aim_multipole_approx_density_build_wfn(use_ctx, wfn, NULL, &dummy_st);
     if (ap) {
@@ -4070,12 +4081,12 @@ int32_t aim_h5_run_project(
             free(pks);
         }
     }
-    timespec_get(&ta1, TIME_UTC);
+    aim_now_ts(&ta1);
     aim_report_progress(use_ctx, "approx", 1.0, 2, 2, NULL);
 
     aim_ctx_set_progress_phase(use_ctx, 3, n_phases);
     aim_report_progress(use_ctx, "paths", 0.0, 0, 1, "tracing bond & ring paths");
-    timespec_get(&tp0, TIME_UTC);
+    aim_now_ts(&tp0);
     {
         aim_density_source wsrc;
         memset(&wsrc, 0, sizeof(wsrc));
@@ -4087,7 +4098,7 @@ int32_t aim_h5_run_project(
         (void)aim_h5_trace_source_paths_and_write(
             h5_path, &wsrc, nat, wfn->atom_xyz, cp_rep.n_written, cps);
     }
-    timespec_get(&tp1, TIME_UTC);
+    aim_now_ts(&tp1);
     aim_report_progress(use_ctx, "paths", 1.0, 1, 1, NULL);
 
     aim_ctx_set_progress_phase(use_ctx, 4, n_phases);
@@ -4096,7 +4107,7 @@ int32_t aim_h5_run_project(
     int32_t got_iqa = try_iqa;
     int32_t n_out_basins = nat;
     int32_t rc_bas = AIM_OK;
-    timespec_get(&tb0, TIME_UTC);
+    aim_now_ts(&tb0);
     int32_t n_real_atoms = 0;
     for (int32_t a = 0; a < nat; ++a) {
         if (wfn->atomic_Z[a] > 0.0) ++n_real_atoms;
@@ -4159,7 +4170,7 @@ int32_t aim_h5_run_project(
         }
     }
     if (ap) aim_multipole_approx_density_destroy(ap);
-    timespec_get(&tb1, TIME_UTC);
+    aim_now_ts(&tb1);
     if (rc_bas != AIM_OK && rc_bas != AIM_ERR_CONVERGE) {
         free(cps); free(atoms); free(errs);
         if (own_ctx) aim_ctx_destroy(own_ctx);
@@ -4190,7 +4201,7 @@ int32_t aim_h5_run_project(
         rc = aim_h5_populate_md_integrals(use_ctx, wfn, h5_path, (populate_integrals > 1) ? 1 : 0, 1, 1e-13);
     }
 
-    timespec_get(&t1, TIME_UTC);
+    aim_now_ts(&t1);
     double wall_s = aim_h5_elapsed_sec(&t0, &t1);
     if (rc == AIM_OK) {
         (void)aim_h5_write_debug_telemetry(

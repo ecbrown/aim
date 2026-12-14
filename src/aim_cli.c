@@ -400,6 +400,17 @@ static int parse_on_off_flag(const char *s, int *out)
     return 0;
 }
 
+static void aim_now_ts(struct timespec *ts)
+{
+#if !defined(_WIN32) && defined(CLOCK_MONOTONIC)
+    if (clock_gettime(CLOCK_MONOTONIC, ts) == 0) return;
+#endif
+#if defined(TIME_UTC)
+    if (timespec_get(ts, TIME_UTC) != 0) return;
+#endif
+    memset(ts, 0, sizeof(*ts));
+}
+
 static void cli_progress_init(cli_progress_state *ps, int req_mode, int show_eta)
 {
     memset(ps, 0, sizeof(*ps));
@@ -410,7 +421,7 @@ static void cli_progress_init(cli_progress_state *ps, int req_mode, int show_eta
     }
     ps->show_eta = show_eta;
     ps->last_pct = -1;
-    timespec_get(&ps->run_t0, TIME_UTC);
+    aim_now_ts(&ps->run_t0);
     ps->phase_t0 = ps->run_t0;
     ps->last_draw.tv_sec = 0;
     ps->last_draw.tv_nsec = 0;
@@ -443,7 +454,7 @@ static void cli_progress_finish(cli_progress_state *ps)
 {
     if (!ps || !ps->in_line) return;
     struct timespec now;
-    timespec_get(&now, TIME_UTC);
+    aim_now_ts(&now);
     cli_progress_close_phase(ps, cli_elapsed_sec(&ps->phase_t0, &now), NULL);
 }
 
@@ -453,7 +464,7 @@ static void cli_progress_callback(const aim_progress_event *ev, void *user_data)
     if (!ps || ps->mode == CLI_PROG_OFF || !ev || !ev->phase) return;
 
     struct timespec now;
-    timespec_get(&now, TIME_UTC);
+    aim_now_ts(&now);
 
     if (ps->cur_phase[0] == '\0' || strcmp(ps->cur_phase, ev->phase) != 0) {
         if (ps->in_line) {
@@ -865,10 +876,10 @@ static int cmd_run(int argc, char **argv)
     }
 
     struct timespec t0, t1;
-    timespec_get(&t0, TIME_UTC);
+    aim_now_ts(&t0);
     int32_t ncps = 0, nat = 0;
     int32_t run_rc = aim_h5_run_project(ctx, out_h5, iqa_mode, ints_mode, &ncps, &nat);
-    timespec_get(&t1, TIME_UTC);
+    aim_now_ts(&t1);
     cli_progress_finish(&prog);
     aim_ctx_destroy(ctx);
 

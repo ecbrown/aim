@@ -58,7 +58,7 @@ AIM_API int32_t aim_eval_density_batch(
  * rho_out[comp] for comp < AIM_AO_JET_NCOMP(deriv_order), in the order of AIM_AO_JET_INDEX. Orders 0 to 2 are the
  * bits of aim_eval_density_batch; as there, orbitals of occupation exactly 0 are left out, of rho_out and of
  * bound_out alike. The identity of bits, with the batch and between the orders asked, needs floating point evaluated
- * expression by expression (CONVENTIONS.md Section 4.6): compile the library or its amalgamation with
+ * expression by expression (CONVENTIONS.md Section 4.6): compile the library or its hosted copy with
  * -ffp-contract=off, not as gnu17 with -march=native, which contracts across statements. Under icx the sources set
  * precise floating point themselves.
  *   bound_out (nullable, same size) bounds each |computed - exact|, to first order in DBL_EPSILON / 2, from the basis

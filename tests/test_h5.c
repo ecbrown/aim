@@ -1,7 +1,7 @@
 /*
  * test_h5.c — Verification of AIM HDF5 v1.0 Storage Standard (.h5 / .aimh5)
  *
- * Tests (on both libaim shared library and single-file AIM.c amalgamation):
+ * Tests (on both libaim shared library and single-file hosted aim.c copy):
  *   1. aim_has_hdf5() / aim_is_h5_file() detection and negative checks
  *      (.wfx, .wfn, missing file, non-aim_h5 plain HDF5 file).
  *   2. Explicit 1D lx, ly, lz storage inside /basis/<sector>/unrolled_primitives

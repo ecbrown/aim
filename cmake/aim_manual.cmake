@@ -3,7 +3,6 @@ find_program(AIM_ASCIIDOCTOR asciidoctor REQUIRED)
 find_program(AIM_PANDOC pandoc REQUIRED)
 find_program(AIM_PDFTOCAIRO pdftocairo REQUIRED)
 find_program(AIM_CONTEXT context)
-find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 
 set(AIM_MANUAL_TEX_ENGINE AUTO CACHE STRING "Manual TeX engine (AUTO, lualatex, xelatex, or pdflatex)")
 set_property(CACHE AIM_MANUAL_TEX_ENGINE PROPERTY STRINGS AUTO lualatex xelatex pdflatex)
@@ -56,14 +55,17 @@ aim_manual_figure(moving-surface)
 aim_manual_figure(launch-radii)
 
 set(_api "${_out}/public-api.adoc")
-set(_header "${CMAKE_CURRENT_BINARY_DIR}/amalgamation/aim.h")
+set(_header "${CMAKE_CURRENT_BINARY_DIR}/hosted/aim.h")
 set(_api_script "${CMAKE_CURRENT_LIST_DIR}/aim_manual_api.cmake")
 add_custom_command(
   OUTPUT "${_api}"
   COMMAND "${CMAKE_COMMAND}" "-DHEADER=${_header}" "-DOUTPUT=${_api}" -P "${_api_script}"
-  DEPENDS aim_amalgamation "${_header}" "${_api_script}"
+  DEPENDS aim_hosted "${_header}" "${_api_script}"
   COMMENT "Extracting documented C ABI signatures"
   VERBATIM)
+
+add_executable(aim_check_equations EXCLUDE_FROM_ALL "${_manual}/aim_check_equations.c")
+aim_apply_c_flags(aim_check_equations FALSE)
 
 set(_docbook "${_out}/aim-manual.xml")
 set(_example "${_manual}/examples/critical_points.c")
@@ -74,12 +76,12 @@ add_custom_command(
   COMMAND "${AIM_ASCIIDOCTOR}" --backend docbook5 --failure-level WARN
           --attribute "aim-version=${PROJECT_VERSION}" --attribute "aim-api-reference=${_api}"
           --out-file "${_docbook}.unchecked" "${_manual}/index.adoc"
-  COMMAND "${Python3_EXECUTABLE}" "${_manual}/check_equations.py" "${_docbook}.unchecked"
+  COMMAND "$<TARGET_FILE:aim_check_equations>" "${_docbook}.unchecked"
           ${_manual_sources}
   COMMAND "${CMAKE_COMMAND}" -E rename "${_docbook}.unchecked" "${_docbook}"
   DEPENDS ${_manual_sources} "${_example}" "${_example_jet}"
           "${_api}" "${_version_record}" "${AIM_ASCIIDOCTOR}"
-          "${_manual}/check_equations.py" "${Python3_EXECUTABLE}"
+          aim_check_equations
   COMMENT "Converting the AsciiDoc manual to DocBook"
   VERBATIM)
 
@@ -112,10 +114,10 @@ add_custom_command(
   COMMAND "${AIM_PANDOC}" ${_pandoc_flags} --to=html5 --mathml --embed-resources
           "--resource-path=${_out}" "--css=${_css}" "--lua-filter=${_svg_filter}"
           "--output=${_html}.unchecked" "${_docbook}"
-  COMMAND "${Python3_EXECUTABLE}" "${_manual}/check_equations.py" --html "${_docbook}" "${_html}.unchecked"
+  COMMAND "$<TARGET_FILE:aim_check_equations>" --html "${_docbook}" "${_html}.unchecked"
   COMMAND "${CMAKE_COMMAND}" -E rename "${_html}.unchecked" "${_html}"
   DEPENDS "${_docbook}" ${_figure_svgs} "${_css}" "${_svg_filter}" "${AIM_PANDOC}"
-          "${_manual}/check_equations.py" "${Python3_EXECUTABLE}"
+          aim_check_equations
   COMMENT "Building the standalone HTML edition with MathML and embedded vector figures"
   VERBATIM)
 

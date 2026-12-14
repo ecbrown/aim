@@ -2,7 +2,7 @@
  * aim_internal.h — Shared Private Structures & Cross-Module Declarations
  *
  * Included by all modular src/ C17 files (with hidden symbol visibility) and
- * once at the top of the single-file amalgamated aim.c (with static linkage).
+ * once at the top of the single-file hosted aim.c (with static linkage).
  *
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
@@ -53,7 +53,7 @@
 #  endif
 #endif
 
-#ifdef AIM_AMALGAMATED_TU
+#ifdef AIM_HOSTED_TU
 #  define AIM_INTERNAL static
 #elif (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32) && !defined(__CYGWIN__) /* PE has no visibility */
 #  define AIM_INTERNAL __attribute__((visibility("hidden")))

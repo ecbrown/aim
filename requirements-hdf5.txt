@@ -1,2 +1,0 @@
-# Optional packed-array backend for tools/aim_result_io.py; JSON-only use is stdlib-only.
-h5py>=3.8

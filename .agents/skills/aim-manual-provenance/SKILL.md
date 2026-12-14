@@ -1,19 +1,20 @@
 ---
 name: aim-manual-provenance
-description: Author, verify, and publish the self-contained multiformat AsciiDoc manual and standalone per-program manuals with ISO C17 SHA-256 provenance binding against out-of-repo assets.
+description: Author, verify, and publish the self-contained multiformat AsciiDoc manual, standalone per-program manuals, and GitHub Pages site (docs/) with pure ISO C17 SHA-256 provenance binding against out-of-repo assets.
 ---
 
-# Multiformat Manual & Asset Provenance
+# Multiformat Manual, Webpage, & Asset Provenance
 
-## 1. Self-Contained, Proof-Free Structure
+## 1. Self-Contained, Proof-Free Structure & Webpage (`https://ecbrown.github.com/aim/`)
 
-- The user manual (`manual/index.adoc`) is thin, self-contained, and does not embed heavy Lean/formal proof dumps (`proofs.adoc` and `transferability.adoc` remain out of the manual build). Formal proofs and full derivations are referenced in [ecbrown/QTAIM](https://github.com/ecbrown/QTAIM) and [ericcbrown.com/QTAIM/](https://ericcbrown.com/QTAIM/).
-- Core chapters cover: (1) minimal derivation of $J^0 \cdot \mathbf{n} = 0$ and the four spacetime regimes (*Space*, *Space and Time*, *Spacetime*, *Spacetime and Time*); (2) departures from Bader's improper action declaration; (3) AIM pathologies, library rectifications, and open gaps; (4) CLI, `.aimh5`, postprocessing, CMake toggles, and C ABI; (5) alphabetical appendices `A1..A58` by quantum chemistry program, plus standalone `build/manual/programs/aim-<slug>.{pdf,html}` guides.
+- The user manual (`manual/index.adoc`) is thin, self-contained, and excludes formal proof dumps (`proofs.adoc` and `transferability.adoc` remain out of the manual). Foundational proofs and derivations are referenced in [ecbrown/QTAIM](https://github.com/ecbrown/QTAIM) (`https://ericcbrown.com/QTAIM/`).
+- Core chapters cover: (1) minimal derivation of $\nabla J^0 \cdot \mathbf{n} = 0$ and the four regimes (*Space*, *Space and Time*, *Spacetime*, *Spacetime and Time*); (2) dedicated *"What `aim` Innovates: Science, Fields, QM, Relativity, and Algorithms"* section; (3) canonical *"Statement of the `aim` Definition of `IQA`"* (3D punctured-Maxwell and 4c Dirac–Coulomb–Gaunt–Breit); (4) warm QTAIM heritage & Born–Oppenheimer continuity crediting Bader and the community alongside what `aim` refuses (e.g., atomic response partitioning); (5) AIM pathologies, rectifications, and open gaps; (6) pure-C17 CLI, `hosted/{aim.h,aim.c}`, seed-`.wfx` computation driving (`aim compute`), 3 containers, `Notcurses`/cockpit, BSD VMs, `aim mcp`, `aim serve` (HTTP/CGI), and `AIM_QC_<PROG>`; (7) alphabetical appendices `A1..A58` plus standalone `build/manual/programs/aim-<slug>.{pdf,html}` guides.
+- `cmake --build build --target aim_site` generates static HTML5+MathML+SVG pages into `docs/` for GitHub Pages (`https://ecbrown.github.com/aim/`).
 
-## 2. Multiformat TeX & Equation Discipline
+## 2. Pure ISO C17 Multiformat TeX & Equation Discipline
 
-- Display math uses `[stem]` + `++++` blocks; inline math uses `latexmath:[...]` with **zero literal `]` characters inside** (use `\lbrack` / `\rbrack`). Never wrap equation blocks inside `ifdef::` conditionals.
-- Typeset targets must succeed with `lualatex` (preferred), `xelatex`, and `pdflatex` fallback, as well as HTML5 + MathML + embedded SVG and ConTeXt. Every DocBook/HTML equation must pass `manual/check_equations.py`.
+- Display math uses `[stem]` + `++++` blocks; inline math uses `latexmath:[...]` with zero literal `]` characters inside (`\lbrack` / `\rbrack`). Never wrap equation blocks inside `ifdef::` conditionals.
+- Typeset targets must succeed with `lualatex` (preferred), `xelatex`, and `pdflatex` fallback, as well as HTML5 + MathML + embedded SVG and ConTeXt. Every DocBook/HTML equation must pass pure-C17 `aim_check_equations`.
 
 ## 3. ISO C17 Provenance & Asset Hosting
 

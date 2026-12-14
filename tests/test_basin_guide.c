@@ -5,7 +5,7 @@
  * the wavefunction's density) proposes the interval first; the exact density checks its two ends and the exact
  * bisection resumes inside it. The test integrates one atom of each molecule without and with the guide in a serial
  * context and checks that the results are the same bit for bit, and prints the counts of calls of the exact density and
- * the wall time of both. It links the static library (the counters are internal) and has no amalgamated twin.
+ * the wall time of both. It links the static library (the counters are internal) and has no hosted twin.
  *
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT

@@ -38,7 +38,7 @@ ctest --test-dir build -C Release -L quick --output-on-failure
 |Target |Use
 |`aim` |Shared library. In a CMake superproject, link your caller to `aim` with `target_link_libraries`.
 |`aim_static` |Static library for a caller linking AIM into its executable.
-|`aim_amalgamation` |Generates `amalgamation/aim.h` and `amalgamation/aim.c` under the build directory for embedding in a host.
+|`aim_hosted` |Generates `hosted/aim.h` and `hosted/aim.c` under the build directory for embedding in a host.
 |===
 
 Include `aim.h`. The header is the contract for pointer ownership, array dimensions, allocation responsibilities, and the meaning of each return value. Use `aim_version_major`, `aim_version_minor`, and `aim_version_patch` to identify the library you actually loaded. A host can select its execution backend when it creates the context and query the active backend and thread count. The `aim_ctx_set_custom_executor` hook allows a host to use its own worker pool.
@@ -188,7 +188,7 @@ The return value is `AIM_OK`, or `AIM_ERR_PRECISION` (-9) with every output writ
 
 === Floating point and the limits of the bound
 
-The identities of bits, between this function and the batch and between the orders asked, need floating-point operations evaluated expression by expression. Compile the library or its amalgamation with `-ffp-contract=off`. A build that contracts across statements, such as GCC in its gnu17 mode with `-march=native`, can give values that depend on the order asked. Under icx the library's sources set precise floating point themselves.
+The identities of bits, between this function and the batch and between the orders asked, need floating-point operations evaluated expression by expression. Compile the library or its hosted copy with `-ffp-contract=off`. A build that contracts across statements, such as GCC in its gnu17 mode with `-march=native`, can give values that depend on the order asked. Under icx the library's sources set precise floating point themselves.
 
 The bound takes the stored weights, exponents, coefficients, occupations, centers and coordinates as exact, and it does not include underflow. A term whose exponential underflows is wrong by less than latexmath:[10^{-250}] under the condition stated in CONVENTIONS.md, Section 4.6, and the contraction and the product rule can magnify that error beyond the floor. The bound is conservative, so it can mark an order whose digits are kept. `aim_eval_density_batch` cannot see cancellation among orbital coefficients: a density from a `.wfn` or `.wfx` file can lose every digit there and still return `AIM_OK`.
 

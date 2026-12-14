@@ -641,7 +641,7 @@ static int64_t aim_stats_value[AIM_STAT_COUNT];
 AIM_INTERNAL void aim_basin_stats_enable(int on) { aim_stats_flag = on; }
 AIM_INTERNAL int  aim_basin_stats_on(void)
 {
-    /* the other accessors are for the tests; naming them here keeps the amalgamation, which makes them static, from
+    /* the other accessors are for the tests; naming them here keeps the hosted copy, which makes them static, from
      * reporting them as unused */
     (void)aim_basin_stats_enable;
     (void)aim_basin_stats_reset;

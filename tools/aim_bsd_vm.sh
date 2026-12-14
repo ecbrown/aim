@@ -190,9 +190,9 @@ fi
 # shellcheck disable=SC2086
 cmake --build "${HOME}/aim-build" -j "${JOBS}" --target ${TARGETS}
 
-REGEX="^(c_conventions|c_linalg|c_selector|c_selector_(hosted|amalgamated)|c_wfn_formats)$"
+REGEX="^(c_conventions|c_linalg|c_selector|c_selector_hosted|c_wfn_formats)$"
 if grep -q "AIM_HDF5_FOUND:INTERNAL=ON" "${HOME}/aim-build/CMakeCache.txt" 2>/dev/null; then
-  REGEX="^(c_conventions|c_linalg|c_selector|c_selector_(hosted|amalgamated)|c_wfn_formats|c_h5|c_h5_(hosted|amalgamated))$"
+  REGEX="^(c_conventions|c_linalg|c_selector|c_selector_hosted|c_wfn_formats|c_h5|c_h5_hosted)$"
 fi
 if [ -f "${HOME}/aim-src/tests/test_cli_modes.c" ]; then
   REGEX="${REGEX%$}|c_cli_modes)$"

@@ -574,8 +574,8 @@ static int test_spacetime_cps(aim_ctx *ctx)
 {
     int local_fail = 0;
 #ifdef AIM_FORCE_INTERNAL_MATHLIB
-    const char *wfx_ho = "test_spacetime_ho_amalg.wfx";
-    const char *wfx_bond = "test_spacetime_bond_amalg.wfx";
+    const char *wfx_ho = "test_spacetime_ho_hosted.wfx";
+    const char *wfx_bond = "test_spacetime_bond_hosted.wfx";
 #else
     const char *wfx_ho = "test_spacetime_ho_mod.wfx";
     const char *wfx_bond = "test_spacetime_bond_mod.wfx";

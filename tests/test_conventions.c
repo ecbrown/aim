@@ -4,9 +4,10 @@
  * Parses CONVENTIONS.md directly in portable ISO C17 and asserts:
  *   1. Version, physical constants, signs, Keith 1..84 table, and Spherical/Cartesian
  *      shell sizes (s..i, l = 0..6) in aim.h match aim.conventions.v1;
- *   2. Zero Wolfram Notebook (.nb) files exist anywhere in source directories,
+ *   2. Zero Wolfram Notebook/source (.nb, .wl, .wls) or Lean (.lean) files exist anywhere in source directories,
+ *      zero Python files exist under tools/ outside gen_selector_registry.py and gen_ints_reference.py,
  *      all C/header filenames in include/src/tests/examples are lowercase without case collisions,
- *      and CONVENTIONS.md specifies amalgamation/aim.{h,c};
+ *      CONVENTIONS.md specifies hosted/aim.{h,c} and ISO_C17, and zero qtaim identifiers appear in code/CMake;
  *   3. Principle 1: AIM_SYM_MAXIMAL matches explicit AIM_SYM_C1 ("dumb way") on homonuclear H2+; in 1.7.1,
  *      with symmetry shortcuts off until they can be proven, both integrate the 2 atoms;
  *   4. Principle 4: 1-thread serial, OpenMP, native OS threads (_WIN32/pthread), and
@@ -36,7 +37,29 @@
 #  include <sys/stat.h>
 #endif
 
-static int check_no_nb_recursive(const char *dir_path)
+static int has_ext_ci(const char *name, const char *ext)
+{
+    size_t nlen = strlen(name), elen = strlen(ext);
+    if (nlen < elen) return 0;
+    for (size_t i = 0; i < elen; ++i) {
+        if (tolower((unsigned char)name[nlen - elen + i]) != tolower((unsigned char)ext[i])) return 0;
+    }
+    return 1;
+}
+
+static int contains_word_ci(const char *buf, size_t len, const char *needle)
+{
+    size_t nlen = strlen(needle);
+    if (nlen == 0 || len < nlen) return 0;
+    for (size_t i = 0; i + nlen <= len; ++i) {
+        size_t k = 0;
+        while (k < nlen && tolower((unsigned char)buf[i + k]) == tolower((unsigned char)needle[k])) ++k;
+        if (k == nlen) return 1;
+    }
+    return 0;
+}
+
+static int check_no_forbidden_lang_recursive(const char *dir_path)
 {
 #if defined(_WIN32)
     char pat[1024];
@@ -50,11 +73,11 @@ static int check_no_nb_recursive(const char *dir_path)
         char sub[1024];
         snprintf(sub, sizeof(sub), "%s\\%s", dir_path, fd.cFileName);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            bad += check_no_nb_recursive(sub);
+            bad += check_no_forbidden_lang_recursive(sub);
         } else {
-            size_t len = strlen(fd.cFileName);
-            if (len >= 3 && strcmp(fd.cFileName + len - 3, ".nb") == 0) {
-                fprintf(stderr, "FAIL: forbidden .nb in source directory: %s\n", sub);
+            if (has_ext_ci(fd.cFileName, ".nb") || has_ext_ci(fd.cFileName, ".wl") ||
+                has_ext_ci(fd.cFileName, ".wls") || has_ext_ci(fd.cFileName, ".lean")) {
+                fprintf(stderr, "FAIL: forbidden Wolfram/Lean file in source directory: %s\n", sub);
                 ++bad;
             }
         }
@@ -69,24 +92,102 @@ static int check_no_nb_recursive(const char *dir_path)
     while ((ent = readdir(dp)) != NULL) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
         char sub[1024];
-        int len = snprintf(sub, sizeof(sub), "%s/%s", dir_path, ent->d_name);
-        if (len < 0 || (size_t)len >= sizeof(sub)) {
+        int pn = snprintf(sub, sizeof(sub), "%s/%s", dir_path, ent->d_name);
+        if (pn < 0 || (size_t)pn >= sizeof(sub)) {
             fprintf(stderr, "FAIL: path too long to check: %s/%s\n", dir_path, ent->d_name);
             ++bad;
             continue;
         }
         struct stat st;
         if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
-            bad += check_no_nb_recursive(sub);
+            bad += check_no_forbidden_lang_recursive(sub);
         } else {
-            size_t len = strlen(ent->d_name);
-            if (len >= 3 && strcmp(ent->d_name + len - 3, ".nb") == 0) {
-                fprintf(stderr, "FAIL: forbidden .nb in source directory: %s\n", sub);
+            if (has_ext_ci(ent->d_name, ".nb") || has_ext_ci(ent->d_name, ".wl") ||
+                has_ext_ci(ent->d_name, ".wls") || has_ext_ci(ent->d_name, ".lean")) {
+                fprintf(stderr, "FAIL: forbidden Wolfram/Lean file in source directory: %s\n", sub);
                 ++bad;
             }
         }
     }
     closedir(dp);
+    return bad;
+#endif
+}
+
+static int check_tools_py_gate(const char *tools_dir)
+{
+#if defined(_WIN32)
+    (void)tools_dir;
+    return 0;
+#else
+    DIR *dp = opendir(tools_dir);
+    if (!dp) return 0;
+    int bad = 0;
+    struct dirent *ent;
+    while ((ent = readdir(dp)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        char sub[1024];
+        int pn = snprintf(sub, sizeof(sub), "%s/%s", tools_dir, ent->d_name);
+        if (pn < 0 || (size_t)pn >= sizeof(sub)) { ++bad; continue; }
+        struct stat st;
+        if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
+            if (strcmp(ent->d_name, "__pycache__") != 0) bad += check_tools_py_gate(sub);
+        } else if (has_ext_ci(ent->d_name, ".py")) {
+            if (strcmp(ent->d_name, "gen_selector_registry.py") != 0 &&
+                strcmp(ent->d_name, "gen_ints_reference.py") != 0) {
+                fprintf(stderr, "FAIL: non-codegen python script in tools/: %s\n", sub);
+                ++bad;
+            }
+        }
+    }
+    closedir(dp);
+    return bad;
+#endif
+}
+
+static int check_no_qtaim_file_or_dir(const char *path)
+{
+    if (contains_word_ci(path, strlen(path), "qtaim")) {
+        fprintf(stderr, "FAIL: forbidden 'qtaim' path: %s\n", path);
+        return 1;
+    }
+#if defined(_WIN32)
+    return 0;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *dp = opendir(path);
+        if (!dp) return 0;
+        int bad = 0;
+        struct dirent *ent;
+        while ((ent = readdir(dp)) != NULL) {
+            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+            char sub[1024];
+            if (snprintf(sub, sizeof(sub), "%s/%s", path, ent->d_name) < (int)sizeof(sub)) {
+                bad += check_no_qtaim_file_or_dir(sub);
+            }
+        }
+        closedir(dp);
+        return bad;
+    }
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return 0; }
+    long sz = ftell(fp);
+    if (sz <= 0) { fclose(fp); return 0; }
+    if (fseek(fp, 0, SEEK_SET) != 0) { fclose(fp); return 0; }
+    char *buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) { fclose(fp); return 1; }
+    size_t nr = fread(buf, 1, (size_t)sz, fp);
+    fclose(fp);
+    buf[nr] = '\0';
+    int bad = 0;
+    if (contains_word_ci(buf, nr, "qtaim")) {
+        fprintf(stderr, "FAIL: forbidden 'qtaim' identifier/text in code/CMake: %s\n", path);
+        bad = 1;
+    }
+    free(buf);
     return bad;
 #endif
 }
@@ -250,8 +351,8 @@ int main(void)
     const char *jbeg = strstr(raw, "<!-- AIM_CONVENTIONS_JSON_BEGIN -->");
     const char *jend = strstr(raw, "<!-- AIM_CONVENTIONS_JSON_END -->");
     if (!jbeg || !jend || jend <= jbeg || !strstr(jbeg, "\"aim.conventions.v1\"") ||
-        !strstr(jbeg, "\"AIM-WFX-3.0\"") ||
-        !strstr(jbeg, "\"amalgamation/aim.h\"") || !strstr(jbeg, "\"amalgamation/aim.c\"")) {
+        !strstr(jbeg, "\"AIM-WFX-3.0\"") || !strstr(jbeg, "\"ISO_C17\"") ||
+        !strstr(jbeg, "\"hosted/aim.h\"") || !strstr(jbeg, "\"hosted/aim.c\"")) {
         fprintf(stderr, "FAIL: missing or invalid JSON block in CONVENTIONS.md\n");
         free(raw);
         return 1;
@@ -281,11 +382,24 @@ int main(void)
         }
     }
 
-    static const char *const src_dirs[5] = {"include", "src", "wolfram", "tests", "examples"};
-    for (int i = 0; i < 5; ++i) {
+    static const char *const src_dirs[7] = {"include", "src", "tests", "examples", "tools", "cmake", "manual"};
+    for (int i = 0; i < 7; ++i) {
         char dpath[1024];
         snprintf(dpath, sizeof(dpath), "%s/%s", AIM_SOURCE_DIR, src_dirs[i]);
-        if (check_no_nb_recursive(dpath) != 0) return 1;
+        if (check_no_forbidden_lang_recursive(dpath) != 0) return 1;
+    }
+    {
+        char tpath[1024];
+        snprintf(tpath, sizeof(tpath), "%s/tools", AIM_SOURCE_DIR);
+        if (check_tools_py_gate(tpath) != 0) return 1;
+    }
+    static const char *const no_qtaim_paths[5] = {
+        "include", "src", "tools/bundle_hosted_aim.cmake", "cmake", "CMakeLists.txt"
+    };
+    for (int i = 0; i < 5; ++i) {
+        char ppath[1024];
+        snprintf(ppath, sizeof(ppath), "%s/%s", AIM_SOURCE_DIR, no_qtaim_paths[i]);
+        if (check_no_qtaim_file_or_dir(ppath) != 0) return 1;
     }
     static const char *const c_dirs[4] = {"include", "src", "tests", "examples"};
     for (int i = 0; i < 4; ++i) {

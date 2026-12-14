@@ -2,7 +2,7 @@
  * test_pool.c - the workers of the OS-thread backend (src/AIM.c). A context starts them once and every parallel loop
  * reuses them; a loop nested in a loop of the same context runs on the calling thread, as thread 0, as OpenMP runs a
  * nested region; and a loop that a second host thread asks for while the pool is busy runs on threads of its own.
- * The test calls aim_parallel_for, an internal function, so it links the static library and has no amalgamated twin.
+ * The test calls aim_parallel_for, an internal function, so it links the static library and has no hosted twin.
  * Copyright (C) 2026 Eric Brown
  */
 #include "aim.h"

@@ -17,15 +17,15 @@ SRC=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' CMakeCache.txt)
 grep -q '^AIM_ENABLE_COVERAGE:BOOL=ON' CMakeCache.txt || { echo "$B is not a coverage build" >&2; exit 1; }
 ls coverage/*.profraw >/dev/null 2>&1 || { echo "no profiles in $B/coverage: run ctest first" >&2; exit 1; }
 
-# The library, then every test executable linked against it; the amalgamated twins carry their own copy of the
-# library (build/amalgamation/aim.c), so they are left out of the coverage of src/.
+# The library, then every test executable linked against it; the hosted twins carry their own copy of the
+# library (build/hosted/aim.c), so they are left out of the coverage of src/.
 lib=$(ls libaim.so.*.*.* libaim.*.*.*.dylib 2>/dev/null | head -n 1)
 objects=""
 for f in test_*_c example_*_c; do
-    case "$f" in *_amalg_internal_c) continue ;; esac
+    case "$f" in *_hosted_internal_c) continue ;; esac
     [ -f "$f" ] && [ -x "$f" ] && objects="$objects -object=$f"
 done
-ignore='(/tests/|/examples/|/amalgamation/|/_deps/)'
+ignore='(/tests/|/examples/|/hosted/|/_deps/)'
 
 "$LLVM_PROFDATA" merge -sparse coverage/*.profraw -o coverage/all.profdata
 # shellcheck disable=SC2086
@@ -50,7 +50,7 @@ ignore='(/tests/|/examples/|/amalgamation/|/_deps/)'
 rm -rf coverage/tests
 mkdir -p coverage/tests
 for t in $(ls coverage/*.profraw | sed 's|^coverage/||; s|\.[0-9]*\.profraw$||' | sort -u); do
-    case "$t" in *_amalgamated) continue ;; esac
+    case "$t" in *_hosted) continue ;; esac
     "$LLVM_PROFDATA" merge -sparse coverage/"$t".*.profraw -o coverage/tests/"$t".profdata
     # shellcheck disable=SC2086
     "$LLVM_COV" export -format=lcov "$lib" $objects -instr-profile=coverage/tests/"$t".profdata \

@@ -71,16 +71,3 @@ aim_apply_c_flags(test_ints_provider_c FALSE)
 add_dependencies(test_ints_provider_c aim_provider_libcint)
 add_test(NAME c_integrals_provider_libcint
          COMMAND test_ints_provider_c "$<TARGET_FILE:aim_provider_libcint>")
-if(AIM_ENABLE_WOLFRAM AND WOLFRAM_CLI)
-  add_test(
-    NAME wl_integrals_provider_libcint
-    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/run_seat_guarded_wolfram.sh"
-            "${WOLFRAM_CLI}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/TestAIMInts.wls"
-            "${CMAKE_CURRENT_SOURCE_DIR}"
-            "$<TARGET_FILE:aim>"
-            "$<TARGET_FILE:aim_provider_libcint>"
-  )
-  set_tests_properties(wl_integrals_provider_libcint
-    PROPERTIES RESOURCE_GROUPS "wolfram_seats:1" RESOURCE_LOCK "wolfram_ffi")
-endif()

@@ -19,7 +19,7 @@
  * trials and refreshes of the collocation, where a failed evaluation was taken for a step to be rejected and a
  * refresh that failed left the old Jacobian in place.
  *
- * The test calls an internal function, so it links the static library and has no amalgamated twin.
+ * The test calls an internal function, so it links the static library and has no hosted twin.
  *
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT

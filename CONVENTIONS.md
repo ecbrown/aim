@@ -6,32 +6,19 @@ Every C17 translation unit, public header, Wolfram Language 15 package, out-of-s
 
 ## 1. Triple-Stack Architecture & Three-Tier Linear Algebra
 
-1. **Stack 1 — Portable ISO C17 (`include/aim.h` + `include/aim/*.h`, modular `src/*.c`, and amalgamated `build/amalgamation/{aim.h,aim.c}`):**
-   - Compiled strictly under `-std=c17 -Werror=vla` on `gcc`, `clang`, `AppleClang`, and `icx`, and `/std:c17` on `MSVC` across Windows, Linux, macOS, FreeBSD, OpenBSD, and NetBSD.
+1. **Stack 1 — Portable ISO C17 (`include/aim.h` + `include/aim/*.h`, modular `src/*.c`, and single-file hosted copy `build/hosted/{aim.h,aim.c}`):**
+   - Compiled strictly under `-std=c17 -Werror=vla` on `gcc`, `clang`, `AppleClang`, and `icx`, and `/std:c17` on `MSVC` across Windows, Linux, macOS, FreeBSD, OpenBSD, NetBSD, and DragonFly BSD.
    - Zero variable-length arrays (`VLA`), zero C99 `_Complex` / `<complex.h>`, zero C11 `<threads.h>`, and zero mutable global or file-scope state. Source and header filenames in `include/`, `src/`, `tests/`, and `examples/` are strictly lowercase with zero case-insensitive filename collisions.
-   - Modular source files in `src/` compile into `libaim` (`SHARED`) and `libaim_static` (`STATIC`), while a pure-CMake amalgamation target (`tools/amalgamate_aim.cmake`) emits a single drop-in `aim.h` + `aim.c` pair inside `${CMAKE_BINARY_DIR}/amalgamation/` for one-file embedding into external quantum-chemistry codes.
+   - Modular source files in `src/` compile into `libaim` (`SHARED`) and `libaim_static` (`STATIC`), while a pure-CMake hosted bundle target (`tools/bundle_hosted_aim.cmake`) emits a single drop-in `aim.h` + `aim.c` pair inside `${CMAKE_BINARY_DIR}/hosted/` for one-file embedding into external quantum-chemistry codes.
    - Parallel execution supports four backends via opaque `aim_ctx`: `AIM_EXEC_SERIAL` (`0`), `AIM_EXEC_OPENMP` (`1`), `AIM_EXEC_OSTHREAD` (`2`, `_WIN32` threads on Windows and `pthread` on POSIX), and `AIM_EXEC_CUSTOM` (`3`, caller-provided `aim_executor_fn` callback, which calls the body for disjoint ranges within `[0, n_items)` that together cover every item once and returns after all of them have returned; the library does not check the ranges). A worker of `aim_eval_density_batch` or `aim_eval_maxwell_fields_batch` that cannot allocate its scratch makes the call return `AIM_ERR_NOMEM`, never `AIM_OK` with points left unwritten; `aim_ias_gauss_maxwell_zero_ode` passes that status on from each of its requests.
-2. **Stack 2 — Wolfram Language 15 Native (`wolfram/AIM.wl`):**
-   - Pointer-free mathematical reference implementation and arbitrary-precision (`WorkingPrecision -> 50`) oracle mirroring `aim.h` function for function.
-   - Enforces the 4-seat `WolframKernel` license cap via CTest `RESOURCE_GROUPS` (`wolfram_seats:1`) and `wolfram/run_seat_guarded_wolfram.sh`.
-3. **Stack 3 — Wolfram Language 15 Calling C (`wolfram/AIMC.wl` & Out-of-Source `.nb`):**
-   - Binds `libaim` directly via WL15 `ForeignFunctionLoad` against the public `aim.h` ABI with zero Wolfram SDK headers inside C sources.
-   - Generates, evaluates, and verifies `${CMAKE_BINARY_DIR}/notebooks/AIM_Reference.nb` strictly in the out-of-source CMake build directory (**never** in git source folders).
-4. **Strict Language Gate & Approved Host Adapters:**
-   - Official library code, bindings, tests, and examples inside `AIM` use **only** ISO C17 and Wolfram Language 15 (`C17`, `WL15 Native`, `WL15 Calling C`). No other programming languages may be introduced into `AIM` library implementations, bindings, tests, or examples without explicit maintainer approval.
-   - **All committed general-purpose code (maintainer, 2026-12-11):** commit only C17 and WL15. Python may be used
-     while developing, but none is committed. The website's browser JavaScript and the build's shell scripts and CMake
-     files are outside this rule. The existing Python under `tools/` (site build, upload, packers, verifiers, reference
-     generators) is ported to C17 or WL15 over time and, until then, changed only to keep it working.
-   - **Approved exceptions (maintainer, 2026-12-04):** (a) Lean proofs, in `lean/` only, under `lean/STANDARD.md`; they
-     are never part of the library, its bindings, examples or build. (b) Python scripts under `tools/` that generate
-     reference values for tests; superseded on 2026-12-11 by the rule above, so the existing ones are ported too.
-   - **Approved External Host Quantum-Chemistry Integrations (`sync_host_amalgamation`):** Four external quantum-chemistry packages embed and link the CMake-generated single-file amalgamation (`aim.h` + `aim.c`) directly in-process via thin host input adapters (`aim_wfn_create_raw_prims` / `aim_wfn_create_gto` / `aim_crystal_*`), eliminating mandatory disk I/O while maintaining exact bit-parity with `AIM-WFX-3.0` file interchange:
+2. **Strict Language Gate & Approved Host Adapters (`sync_hosted_library`):**
+   - Official library code, bindings, CLI, tests, and examples inside `AIM` use **only** ISO C17 (plus CMake, POSIX `/bin/sh`, AsciiDoc/TeX/Lua/HTML/CSS, and offline Python strictly limited to `tools/gen_selector_registry.py` and `tools/gen_ints_reference.py`). No Wolfram Language (`.wl`/`.wls`/`.nb`), Lean, or runtime Python belongs inside `AIM`.
+   - External quantum-chemistry packages embed and link the CMake-generated single-file hosted copy (`aim.h` + `aim.c`) directly in-process via thin host input adapters (`aim_wfn_create_raw_prims` / `aim_wfn_create_gto` / `aim_crystal_*`), eliminating mandatory disk I/O while maintaining exact bit-parity with `AIM-WFX-3.0` file interchange:
      1. **`DIRAC`** (`src/aim/{aim.h,aim.c}` + `iso_c_binding` `src/prp/aim_dirac_bridge.F90`, invoked via `.AIM` under `**PROPERTIES` alongside `.WFX`);
      2. **`Dalton`** (`DALTON/aim/{aim.h,aim.c}` + `iso_c_binding` inside `**AIM` via `.AIM` / `.IQA3D` even when `.NOWFX` is active, alongside `.WFX`);
-     3. **`OpenMolcas`** (`src/aim_util/{aim.h,aim.c,aim_molcas_bridge.F90}`, invoked in-memory from `RASSCF` `KR-SA-GASSCF` via `KRQTaim` and `RASSI` via `AIM` / `MOLCAS_AIM`, alongside `KRWFx` / `WFXExport`);
+     3. **`OpenMolcas`** (`src/aim_util/{aim.h,aim.c,aim_molcas_bridge.F90}`, invoked in-memory from `RASSCF` `KR-SA-GASSCF` and `RASSI` alongside `WFXExport`);
      4. **`PySCF`** (`pyscf/lib/aim/{aim.h,aim.c}` built into `libaim.so` + `pyscf.aim` supporting raw `Mole`/`Cell` geometry Auto-mode calls, `SCF`, `FCI`, `CASSCF`/`KRGASSCF`, `X2C`/`4c`, and `pyscf.pbc` solids, alongside `pyscf.tools.wfx_format`).
-5. **Three-Tier BLAS / LAPACK `#ifdef` Contract (`src/aim_linalg.c`):**
+3. **Three-Tier BLAS / LAPACK `#ifdef` Contract (`src/aim_linalg.c`):**
    - **Tier 1 (`AIM_LINALG_SYSTEM`, `-DAIM_USE_SYSTEM_BLAS=ON`):** Links host `OpenBLAS`, `Intel MKL`, `Apple Accelerate`, or system `BLAS`/`LAPACK`, clamping inner BLAS threads to `1` inside outer `AIM` parallel regions so zero oversubscription occurs.
    - **Tier 2 (`AIM_LINALG_FETCH`, `-DAIM_FETCH_LAPACK=ON`):** Optional CMake `FetchContent` build of `Reference-LAPACK` when a Fortran compiler is available (falling back cleanly to Tier 3 on pure-C toolchains such as `MSVC`).
    - **Tier 3 (`AIM_LINALG_INTERNAL`, always compiled in and forced under `-DAIM_FORCE_INTERNAL_MATHLIB=1`):** Self-contained pure-C17 linear-algebra kernel providing cache-tiled `dgemm`, Cholesky (`dpotrf`), pivoted LU (`dgesv`), Householder tridiagonalization + implicit QL/QR symmetric eigensolver (`dsyev`), real-$2\times 2$-block Hermitian eigensolver, real-$4\times 4$-block quaternion Kramers eigensolver (zero `_Complex`), and diagonally preconditioned Block Davidson. Every CTest run executes a dedicated target compiled with `-DAIM_FORCE_INTERNAL_MATHLIB=1` so the internal fallback never bit-rots.
@@ -191,7 +178,7 @@ so that $\partial_x^{l_x} \partial_y^{l_y} \partial_z^{l_z}$ is component `AIM_A
 
 At one point, for a molecular or two-component handle: the density $\rho = \sum_i n_i |\psi_i|^2$ with its `<EDF>` core densities, and its derivatives to order $d = 0 \dots 6$ in the component order of Section 4.5. Orders 0 to 2 are the bits of `aim_eval_density_batch`, which makes no judgment and cannot see cancellation across orbital coefficients (a `.wfn` or `.wfx` density can lose every digit there). Like that function, it leaves out orbitals whose occupation is exactly zero, which add nothing, from the value and from the bound alike. Periodic handles have no such function.
 
-**Floating-point model.** The identities of bits (orders 0 to 2 as the batch; every order, and its bit in `imprecise_out`, the same whatever order is asked) need floating point evaluated expression by expression: ISO mode (`-std=c17`) with contraction off or within expressions, as gcc `-std=c17` and clang do by default. A build that contracts across statements, such as gcc in gnu17 mode with `-march=native` (where `-ffp-contract=fast` is the default), can give values that depend on the order asked for: compile the library or its amalgamation with `-ffp-contract=off`. icx defaults to `-fp-model=fast`, which also reassociates; the library's sources set `#pragma float_control(precise, on)` under icx, so the single-file copy is precise at a host's default flags too, and the CMake build passes `-fp-model=precise` as well.
+**Floating-point model.** The identities of bits (orders 0 to 2 as the batch; every order, and its bit in `imprecise_out`, the same whatever order is asked) need floating point evaluated expression by expression: ISO mode (`-std=c17`) with contraction off or within expressions, as gcc `-std=c17` and clang do by default. A build that contracts across statements, such as gcc in gnu17 mode with `-march=native` (where `-ffp-contract=fast` is the default), can give values that depend on the order asked for: compile the library or its hosted copy with `-ffp-contract=off`. icx defaults to `-fp-model=fast`, which also reassociates; the library's sources set `#pragma float_control(precise, on)` under icx, so the single-file copy is precise at a host's default flags too, and the CMake build passes `-fp-model=precise` as well.
 
 **Bound.** With $u = $ `DBL_EPSILON`$/2$:
 
@@ -388,17 +375,15 @@ All automated verifiers (`tests/test_conventions.c`, `wolfram/AIM.wl`, and `tool
   },
   "triple_stack": {
     "allowed_library_languages": [
-      "C17",
-      "WolframLanguage15",
-      "WolframLanguage15CallingC"
+      "ISO_C17"
     ],
     "c_standard": "c17",
     "forbid_vla": true,
     "forbid_c_complex": true,
     "forbid_c_threads_h": true,
     "forbid_mutable_globals": true,
-    "amalgamation_relpath_h": "amalgamation/aim.h",
-    "amalgamation_relpath_c": "amalgamation/aim.c",
+    "hosted_relpath_h": "hosted/aim.h",
+    "hosted_relpath_c": "hosted/aim.c",
     "parallel_backends": [
       "serial",
       "openmp",

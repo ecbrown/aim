@@ -9,7 +9,7 @@
 #   a header, CMake or build tool   every test
 #   anything else                   no test
 #
-# Each selected test brings its amalgamated twin. Example:
+# Each selected test brings its hosted twin. Example:
 #   ctest --test-dir build/dev -R "$(tools/select_tests.sh build/coverage HEAD)"
 #
 # Usage: tools/select_tests.sh COVERAGE_BUILD_DIR [GIT_REVISION]   (default HEAD)
@@ -33,10 +33,10 @@ all=0
 picked=""
 for f in $(printf '%s\n' "$changed" | cut -d: -f1 | sort -u); do
     case "$f" in
-        include/* | src/*.h | tests/*.h | CMakeLists.txt | cmake/* | tools/amalgamate_aim.cmake) all=1 ;;
+        include/* | src/*.h | tests/*.h | CMakeLists.txt | cmake/* | tools/bundle_hosted_aim.cmake) all=1 ;;
         tests/*.c)
             stem=$(basename "$f" .c)
-            picked="$picked $(ctest --test-dir "$B" -N -V 2>/dev/null | awk -v a="/${stem}_c" -v b="/${stem}_amalg_internal_c" '
+            picked="$picked $(ctest --test-dir "$B" -N -V 2>/dev/null | awk -v a="/${stem}_c" -v b="/${stem}_hosted_internal_c" '
                 /Test command:/ {cmd = $4}
                 /Test +#[0-9]+:/ {if (substr(cmd, length(cmd) - length(a) + 1) == a ||
                                       substr(cmd, length(cmd) - length(b) + 1) == b) print $3}')" ;;
@@ -53,7 +53,7 @@ printf '%s\n' "$changed" | grep '^src/.*\.c:' > "$patterns" || true
 if [ -s "$patterns" ]; then
     picked="$picked $(grep -lxF -f "$patterns" "$B"/coverage/tests/*.lines 2>/dev/null | sed 's|.*/||; s|\.lines$||' || true)"
 fi
-names=$(for t in $picked; do echo "$t"; echo "${t%_amalgamated}_amalgamated"; done | sort -u)
+names=$(for t in $picked; do echo "$t"; echo "${t%_hosted}_hosted"; done | sort -u)
 if [ -z "$names" ]; then
     echo "no test runs the changed lines" >&2
     echo '^$'

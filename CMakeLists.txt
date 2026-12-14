@@ -29,9 +29,12 @@ endif()
 option(AIM_ENABLE_OPENMP "Enable OpenMP parallel backend alongside native OS threads" ON)
 option(AIM_USE_SYSTEM_BLAS "Tier 1: Use system BLAS and LAPACK when available" ON)
 option(AIM_FETCH_LAPACK "Tier 2: Fetch Reference-LAPACK when system BLAS/LAPACK is absent" OFF)
-option(AIM_ENABLE_WOLFRAM "Enable Wolfram Language 15 native, FFI, and out-of-source .nb targets" ON)
 option(AIM_ENABLE_HDF5 "Enable aim_h5 v1.0 HDF5 storage support when libhdf5 is available" ON)
 option(AIM_ENABLE_COVERAGE "Instrument the library and the tests for Clang source-based coverage" OFF)
+
+if(CMAKE_SYSTEM_NAME MATCHES "^(FreeBSD|OpenBSD|NetBSD|DragonFly)$")
+  list(APPEND CMAKE_PREFIX_PATH /usr/local /usr/pkg)
+endif()
 
 # Coverage: every target is instrumented, and each test writes its own profile (see the CTest labels at the end);
 # tools/coverage_report.sh merges them into a report and into the lines each test runs.
@@ -174,7 +177,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_selector.c"
 )
 
-# 1. Shared library (linked by external QC codes AND loaded by WL15 ForeignFunctionLoad)
+# 1. Shared library (linked by external QC codes)
 add_library(aim SHARED ${AIM_MODULE_RELPATHS})
 target_include_directories(aim
   PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -199,33 +202,33 @@ target_include_directories(aim_static
 set_target_properties(aim_static PROPERTIES OUTPUT_NAME aim_static POSITION_INDEPENDENT_CODE ON)
 aim_apply_c_flags(aim_static TRUE)
 
-# 3. Single-File Drop-In Amalgamation Target (build/amalgamation/{aim.h,aim.c})
-set(AIM_AMALG_DIR "${CMAKE_CURRENT_BINARY_DIR}/amalgamation")
-set(AIM_AMALG_H   "${AIM_AMALG_DIR}/aim.h")
-set(AIM_AMALG_C   "${AIM_AMALG_DIR}/aim.c")
+# 3. Single-File Drop-In Hosted Target (build/hosted/{aim.h,aim.c})
+set(AIM_HOSTED_DIR "${CMAKE_CURRENT_BINARY_DIR}/hosted")
+set(AIM_HOSTED_H   "${AIM_HOSTED_DIR}/aim.h")
+set(AIM_HOSTED_C   "${AIM_HOSTED_DIR}/aim.c")
 string(REPLACE ";" "," AIM_MODS_CSV "${AIM_MODULE_RELPATHS}")
 
 file(GLOB AIM_PUBLIC_SUBHEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/*.h")
 
 add_custom_command(
-  OUTPUT "${AIM_AMALG_H}" "${AIM_AMALG_C}"
+  OUTPUT "${AIM_HOSTED_H}" "${AIM_HOSTED_C}"
   COMMAND "${CMAKE_COMMAND}"
           "-DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
-          "-DOUT_DIR=${AIM_AMALG_DIR}"
+          "-DOUT_DIR=${AIM_HOSTED_DIR}"
           "-DMODULE_FILES=${AIM_MODS_CSV}"
-          -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/amalgamate_aim.cmake"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/bundle_hosted_aim.cmake"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim.h"
           ${AIM_PUBLIC_SUBHEADERS}
           "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_internal.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_4c_internal.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_wfx_internal.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_h5_internal.h"
-          "${CMAKE_CURRENT_SOURCE_DIR}/tools/amalgamate_aim.cmake"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/bundle_hosted_aim.cmake"
           ${AIM_MODULE_RELPATHS}
-  COMMENT "Generating single-file ISO C17 amalgamation ${AIM_AMALG_C}"
+  COMMENT "Generating single-file ISO C17 hosted copy ${AIM_HOSTED_C}"
   VERBATIM
 )
-add_custom_target(aim_amalgamation ALL DEPENDS "${AIM_AMALG_H}" "${AIM_AMALG_C}")
+add_custom_target(aim_hosted ALL DEPENDS "${AIM_HOSTED_H}" "${AIM_HOSTED_C}")
 
 # 4. Standalone C17 Example & First-Class CLI Binary (build/bin/aim)
 add_executable(example_h2_iqa_c examples/example_h2_iqa.c)
@@ -240,7 +243,7 @@ set_target_properties(aim_cli PROPERTIES
 )
 aim_apply_c_flags(aim_cli FALSE)
 
-# 5. Triple-Stack CTest Suite (including forced Tier-3 internal mathlib + single-file amalgamation test!)
+# 5. Pure ISO C17 CTest Suite (including forced Tier-3 internal mathlib + single-file hosted copy test)
 enable_testing()
 
 add_executable(test_conventions_c tests/test_conventions.c)
@@ -263,23 +266,23 @@ target_compile_definitions(aim_demo_plugin PRIVATE AIM_BUILD_SHARED=1)
 aim_apply_c_flags(aim_demo_plugin FALSE)
 
 # One test per feature, each built twice: against libaim (with the system linear algebra when CMake finds it) and
-# with the single-file amalgamation and its built-in mathlib, which is compiled once for all of them.
-add_library(aim_amalg_internal OBJECT "${AIM_AMALG_C}")
-target_include_directories(aim_amalg_internal PUBLIC "${AIM_AMALG_DIR}")
-target_compile_definitions(aim_amalg_internal PUBLIC AIM_FORCE_INTERNAL_MATHLIB=1)
-aim_apply_c_flags(aim_amalg_internal FALSE)
+# with the single-file hosted copy and its built-in mathlib, which is compiled once for all of them.
+add_library(aim_hosted_internal OBJECT "${AIM_HOSTED_C}")
+target_include_directories(aim_hosted_internal PUBLIC "${AIM_HOSTED_DIR}")
+target_compile_definitions(aim_hosted_internal PUBLIC AIM_FORCE_INTERNAL_MATHLIB=1)
+aim_apply_c_flags(aim_hosted_internal FALSE)
 
 # aim_add_c_test_pair(<test name> <stem> [PLUGIN] [LOCK <resource>] [CASES <case>...]) builds tests/test_<stem>.c
-# into test_<stem>_c and test_<stem>_amalg_internal_c, run as <test name> and <test name>_amalgamated. PLUGIN passes
-# the demo plugin's path (the amalgamated build skips that check); LOCK names a resource both use, such as a scratch
+# into test_<stem>_c and test_<stem>_hosted_internal_c, run as <test name> and <test name>_hosted. PLUGIN passes
+# the demo plugin's path (the hosted build skips that check); LOCK names a resource both use, such as a scratch
 # file. With CASES, each case is a test of its own, <test name>_<case>, that passes the case's name to the program.
 function(aim_add_c_test_pair name stem)
   cmake_parse_arguments(PARSE_ARGV 2 ARG "PLUGIN" "LOCK" "CASES")
   add_executable(test_${stem}_c tests/test_${stem}.c)
   target_link_libraries(test_${stem}_c PRIVATE aim)
-  add_executable(test_${stem}_amalg_internal_c tests/test_${stem}.c)
-  target_link_libraries(test_${stem}_amalg_internal_c PRIVATE aim_amalg_internal)
-  foreach(tgt test_${stem}_c test_${stem}_amalg_internal_c)
+  add_executable(test_${stem}_hosted_internal_c tests/test_${stem}.c)
+  target_link_libraries(test_${stem}_hosted_internal_c PRIVATE aim_hosted_internal)
+  foreach(tgt test_${stem}_c test_${stem}_hosted_internal_c)
     target_compile_definitions(${tgt} PRIVATE
       AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
       AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
@@ -293,13 +296,13 @@ function(aim_add_c_test_pair name stem)
     set(tests)
     foreach(c IN LISTS ARG_CASES)
       add_test(NAME ${name}_${c} COMMAND test_${stem}_c ${c})
-      add_test(NAME ${name}_${c}_amalgamated COMMAND test_${stem}_amalg_internal_c ${c})
-      list(APPEND tests ${name}_${c} ${name}_${c}_amalgamated)
+      add_test(NAME ${name}_${c}_hosted COMMAND test_${stem}_hosted_internal_c ${c})
+      list(APPEND tests ${name}_${c} ${name}_${c}_hosted)
     endforeach()
   else()
     add_test(NAME ${name} COMMAND test_${stem}_c)
-    add_test(NAME ${name}_amalgamated COMMAND test_${stem}_amalg_internal_c)
-    set(tests ${name} ${name}_amalgamated)
+    add_test(NAME ${name}_hosted COMMAND test_${stem}_hosted_internal_c)
+    set(tests ${name} ${name}_hosted)
   endif()
   if(ARG_LOCK)
     set_tests_properties(${tests} PROPERTIES RESOURCE_LOCK ${ARG_LOCK})
@@ -319,9 +322,6 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
   add_test(NAME py_selector_registry_check
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_selector_registry.py" --check)
-  add_test(NAME py_tools_unittest
-    COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tools" -p "test_*.py")
-  set_tests_properties(py_tools_unittest PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/tools")
 endif()
 aim_add_c_test_pair(c_crystals crystals)
 aim_add_c_test_pair(c_mc_aim mc_aim)
@@ -339,161 +339,26 @@ aim_add_c_test_pair(c_zero_ode_h2co_critic2 zero_ode_h2co_critic2)
 
 add_test(NAME c_example_h2_iqa COMMAND example_h2_iqa_c)
 
-# 6. Wolfram Language 15 Native (Stack 2), WL Calling C (Stack 3), & Out-of-Source Evaluated .nb
-if(AIM_ENABLE_WOLFRAM)
-  find_program(WOLFRAM_CLI NAMES wolfram WolframKernel PATHS /usr/local/bin /opt/Wolfram/WolframEngine/bin)
-  if(WOLFRAM_CLI)
-    set(AIM_NB_OUT "${CMAKE_CURRENT_BINARY_DIR}/notebooks/AIM_Reference.nb")
-
-    add_custom_command(
-      OUTPUT "${AIM_NB_OUT}"
-      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/notebooks"
-      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/run_seat_guarded_wolfram.sh"
-              "${WOLFRAM_CLI}"
-              "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/BuildEvaluatedNotebook.wls"
-              "${CMAKE_CURRENT_SOURCE_DIR}"
-              "$<TARGET_FILE:aim>"
-              "${AIM_NB_OUT}"
-      DEPENDS aim
-              "${CMAKE_CURRENT_SOURCE_DIR}/CONVENTIONS.md"
-              "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/AIM.wl"
-              "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/AIMC.wl"
-              "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/BuildEvaluatedNotebook.wls"
-      COMMENT "Building and evaluating out-of-source Wolfram Notebook ${AIM_NB_OUT}"
-      VERBATIM
-    )
-    add_custom_target(aim_notebook ALL DEPENDS "${AIM_NB_OUT}")
-
-    add_test(
-      NAME wl_native
-      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/run_seat_guarded_wolfram.sh"
-              "${WOLFRAM_CLI}"
-              "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/TestAIMNative.wls"
-              "${CMAKE_CURRENT_SOURCE_DIR}"
-    )
-    set_tests_properties(wl_native PROPERTIES TIMEOUT 5400 RESOURCE_GROUPS "wolfram_seats:1")
-
-    add_test(
-      NAME wl_calling_c
-      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/run_seat_guarded_wolfram.sh"
-              "${WOLFRAM_CLI}"
-              "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/TestAIMCallingC.wls"
-              "${CMAKE_CURRENT_SOURCE_DIR}"
-              "$<TARGET_FILE:aim>"
-    )
-    set_tests_properties(wl_calling_c PROPERTIES TIMEOUT 14400 RESOURCE_GROUPS "wolfram_seats:1" RESOURCE_LOCK "wolfram_ffi")
-
-    add_test(
-      NAME wl_bk_density_flow_symmetry
-      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/run_seat_guarded_wolfram.sh"
-              "${WOLFRAM_CLI}"
-              "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/TestAIMDensityBasinsFlowSym.wls"
-              "${CMAKE_CURRENT_SOURCE_DIR}"
-              "$<TARGET_FILE:aim>"
-    )
-    set_tests_properties(wl_bk_density_flow_symmetry PROPERTIES TIMEOUT 1800 RESOURCE_GROUPS "wolfram_seats:1" RESOURCE_LOCK "wolfram_ffi")
-
-    add_test(
-      NAME wl_state_checks
-      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/run_seat_guarded_wolfram.sh"
-              "${WOLFRAM_CLI}"
-              "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/TestAIMStateChecks.wls"
-              "${CMAKE_CURRENT_SOURCE_DIR}"
-              "$<TARGET_FILE:aim>"
-    )
-    set_tests_properties(wl_state_checks PROPERTIES TIMEOUT 1800 RESOURCE_GROUPS "wolfram_seats:1" RESOURCE_LOCK "wolfram_ffi")
-
-    # The DIRAC state verifiers (wolfram/AIMDirac.wl), one test per route, each on fixtures that the script writes
-    foreach(aim_dirac_case cosci mp2 ccsdg)
-      add_test(
-        NAME wl_dirac_state_${aim_dirac_case}
-        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/run_seat_guarded_wolfram.sh"
-                "${WOLFRAM_CLI}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/TestAIMDiracState.wls"
-                "${CMAKE_CURRENT_SOURCE_DIR}"
-                "$<TARGET_FILE:aim>"
-                "${aim_dirac_case}"
-      )
-      set_tests_properties(wl_dirac_state_${aim_dirac_case} PROPERTIES TIMEOUT 1800 RESOURCE_GROUPS "wolfram_seats:1" RESOURCE_LOCK "wolfram_ffi")
-    endforeach()
-
-    # The DIRAC SCF reference verifier (wolfram/AIMDiracSCF.wl), one test per feature, each on fixtures that the script writes
-    foreach(aim_scf_case unfold typing receipt verify refusals wfxreader ckreader kspbe)
-      add_test(
-        NAME wl_dirac_scf_${aim_scf_case}
-        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/run_seat_guarded_wolfram.sh"
-                "${WOLFRAM_CLI}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/TestAIMDiracSCF.wls"
-                "${CMAKE_CURRENT_SOURCE_DIR}"
-                "$<TARGET_FILE:aim>"
-                "${aim_scf_case}"
-      )
-      set_tests_properties(wl_dirac_scf_${aim_scf_case} PROPERTIES TIMEOUT 1800 RESOURCE_GROUPS "wolfram_seats:1" RESOURCE_LOCK "wolfram_ffi")
-    endforeach()
-
-    add_test(
-      NAME wl_multipole_approx_density
-      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/run_seat_guarded_wolfram.sh"
-              "${WOLFRAM_CLI}"
-              "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/TestAIMMultipoleApproxDensity.wls"
-              "${CMAKE_CURRENT_SOURCE_DIR}"
-              "$<TARGET_FILE:aim>"
-    )
-    set_tests_properties(wl_multipole_approx_density PROPERTIES TIMEOUT 1800 RESOURCE_GROUPS "wolfram_seats:1" RESOURCE_LOCK "wolfram_ffi")
-
-    add_test(
-      NAME wl_files_handles
-      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/run_seat_guarded_wolfram.sh"
-              "${WOLFRAM_CLI}"
-              "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/TestAIMCallingCFiles.wls"
-              "${CMAKE_CURRENT_SOURCE_DIR}"
-              "$<TARGET_FILE:aim>"
-    )
-    set_tests_properties(wl_files_handles PROPERTIES TIMEOUT 3600 RESOURCE_GROUPS "wolfram_seats:1" RESOURCE_LOCK "wolfram_ffi")
-
-    add_test(
-      NAME wl_notebook_replay
-      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/run_seat_guarded_wolfram.sh"
-              "${WOLFRAM_CLI}"
-              "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/VerifyEvaluatedNotebook.wls"
-              "${CMAKE_CURRENT_SOURCE_DIR}"
-              "$<TARGET_FILE:aim>"
-              "${AIM_NB_OUT}"
-    )
-    set_tests_properties(wl_notebook_replay PROPERTIES TIMEOUT 5400 RESOURCE_GROUPS "wolfram_seats:1" RESOURCE_LOCK "wolfram_ffi")
-
-    add_test(
-      NAME wl_example
-      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/run_seat_guarded_wolfram.sh"
-              "${WOLFRAM_CLI}"
-              "${CMAKE_CURRENT_SOURCE_DIR}/examples/example_h2_wolfram_ffi.wls"
-              "${CMAKE_CURRENT_SOURCE_DIR}"
-              "$<TARGET_FILE:aim>"
-    )
-    set_tests_properties(wl_example PROPERTIES TIMEOUT 5400 RESOURCE_GROUPS "wolfram_seats:1" RESOURCE_LOCK "wolfram_ffi")
-  endif()
-endif()
-
-# 7. Cross-Repo Amalgamation Synchronizer (DIRAC, Dalton, OpenMolcas, PySCF, CP2K)
+# 6. Cross-Repo Hosted Synchronizer (DIRAC, Dalton, OpenMolcas, PySCF, CP2K)
 set(AIM_HOST_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
-add_custom_target(sync_host_amalgamation
+add_custom_target(sync_hosted_library
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/dirac/src/aim"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_AMALG_H}" "${AIM_HOST_ROOT}/dirac/src/aim/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_AMALG_C}" "${AIM_HOST_ROOT}/dirac/src/aim/aim.c"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/dirac/src/aim/aim.h"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/dirac/src/aim/aim.c"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/dalton/DALTON/aim"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_AMALG_H}" "${AIM_HOST_ROOT}/dalton/DALTON/aim/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_AMALG_C}" "${AIM_HOST_ROOT}/dalton/DALTON/aim/aim.c"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/dalton/DALTON/aim/aim.h"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/dalton/DALTON/aim/aim.c"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/OpenMolcas/src/aim_util"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_AMALG_H}" "${AIM_HOST_ROOT}/OpenMolcas/src/aim_util/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_AMALG_C}" "${AIM_HOST_ROOT}/OpenMolcas/src/aim_util/aim.c"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/OpenMolcas/src/aim_util/aim.h"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/OpenMolcas/src/aim_util/aim.c"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/pyscf/pyscf/lib/aim"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_AMALG_H}" "${AIM_HOST_ROOT}/pyscf/pyscf/lib/aim/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_AMALG_C}" "${AIM_HOST_ROOT}/pyscf/pyscf/lib/aim/aim.c"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/pyscf/pyscf/lib/aim/aim.h"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/pyscf/pyscf/lib/aim/aim.c"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/cp2k/src/aim"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_AMALG_H}" "${AIM_HOST_ROOT}/cp2k/src/aim/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_AMALG_C}" "${AIM_HOST_ROOT}/cp2k/src/aim/aim.c"
-  DEPENDS aim_amalgamation
-  COMMENT "Synchronizing amalgamated aim.h + aim.c into DIRAC, Dalton, OpenMolcas, PySCF, and CP2K"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/cp2k/src/aim/aim.h"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/cp2k/src/aim/aim.c"
+  DEPENDS aim_hosted
+  COMMENT "Synchronizing hosted aim.h + aim.c into DIRAC, Dalton, OpenMolcas, PySCF, and CP2K"
   VERBATIM
 )
 
@@ -520,20 +385,20 @@ if(AIM_ENABLE_WOLFRAM AND WOLFRAM_CLI)
   set_tests_properties(wl_integrals PROPERTIES RESOURCE_GROUPS "wolfram_seats:1" RESOURCE_LOCK "wolfram_ffi")
 endif()
 
-# 10. Critical-point search against independently computed point sets (C17 modules and the amalgamation)
+# 10. Critical-point search against independently computed point sets (C17 modules and the hosted copy)
 add_executable(test_cps_c tests/test_cps.c)
 target_link_libraries(test_cps_c PRIVATE aim)
 target_compile_definitions(test_cps_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 aim_apply_c_flags(test_cps_c FALSE)
 add_test(NAME c_critical_points COMMAND test_cps_c)
 
-add_executable(test_cps_amalg_internal_c tests/test_cps.c "${AIM_AMALG_C}")
-target_include_directories(test_cps_amalg_internal_c PRIVATE "${AIM_AMALG_DIR}")
-add_dependencies(test_cps_amalg_internal_c aim_amalgamation)
-target_compile_definitions(test_cps_amalg_internal_c PRIVATE
+add_executable(test_cps_hosted_internal_c tests/test_cps.c "${AIM_HOSTED_C}")
+target_include_directories(test_cps_hosted_internal_c PRIVATE "${AIM_HOSTED_DIR}")
+add_dependencies(test_cps_hosted_internal_c aim_hosted)
+target_compile_definitions(test_cps_hosted_internal_c PRIVATE
   AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" AIM_FORCE_INTERNAL_MATHLIB=1)
-aim_apply_c_flags(test_cps_amalg_internal_c FALSE)
-add_test(NAME c_critical_points_amalgamated COMMAND test_cps_amalg_internal_c)
+aim_apply_c_flags(test_cps_hosted_internal_c FALSE)
+add_test(NAME c_critical_points_hosted COMMAND test_cps_hosted_internal_c)
 
 add_executable(test_inertia_c tests/test_inertia.c)
 target_link_libraries(test_inertia_c PRIVATE aim)
@@ -544,12 +409,12 @@ if(UNIX)
 endif()
 add_test(NAME c_symmetric_inertia COMMAND test_inertia_c)
 
-# 11. Basins of the maxima listed by the critical-point search (C17 modules and the amalgamation), one test per case
+# 11. Basins of the maxima listed by the critical-point search (C17 modules and the hosted copy), one test per case
 aim_add_c_test_pair(c_density_basins density_basins CASES
   lih_grazing_ray li2 h2o pitchfork_0.0003 pitchfork_0.002 pitchfork_near tail_lif_631gd tail_lih_631gs tail_lih_def2tzvp
   separated_he2_8bohr separated_he2_34bohr separated_he3_far)
 
-# 11b. The multipole approximate density and the critical-point search it seeds (C17 modules and the amalgamation), one test per
+# 11b. The multipole approximate density and the critical-point search it seeds (C17 modules and the hosted copy), one test per
 #      case: the multipole approximate density against analytic and numerical derivatives, and the seeded search against the exact search on
 #      every wavefunction file of tests/data
 aim_add_c_test_pair(c_multipole_approx_density multipole_approx_density CASES
@@ -589,14 +454,14 @@ target_link_libraries(test_angular_bounds_c PRIVATE aim)
 aim_apply_c_flags(test_angular_bounds_c FALSE)
 add_test(NAME c_angular_bounds COMMAND test_angular_bounds_c)
 
-add_executable(test_angular_bounds_amalg_internal_c tests/test_angular_bounds.c "${AIM_AMALG_C}")
-target_include_directories(test_angular_bounds_amalg_internal_c PRIVATE "${AIM_AMALG_DIR}")
-add_dependencies(test_angular_bounds_amalg_internal_c aim_amalgamation)
-target_compile_definitions(test_angular_bounds_amalg_internal_c PRIVATE AIM_FORCE_INTERNAL_MATHLIB=1)
-aim_apply_c_flags(test_angular_bounds_amalg_internal_c FALSE)
-add_test(NAME c_angular_bounds_amalgamated COMMAND test_angular_bounds_amalg_internal_c)
+add_executable(test_angular_bounds_hosted_internal_c tests/test_angular_bounds.c "${AIM_HOSTED_C}")
+target_include_directories(test_angular_bounds_hosted_internal_c PRIVATE "${AIM_HOSTED_DIR}")
+add_dependencies(test_angular_bounds_hosted_internal_c aim_hosted)
+target_compile_definitions(test_angular_bounds_hosted_internal_c PRIVATE AIM_FORCE_INTERNAL_MATHLIB=1)
+aim_apply_c_flags(test_angular_bounds_hosted_internal_c FALSE)
+add_test(NAME c_angular_bounds_hosted COMMAND test_angular_bounds_hosted_internal_c)
 # both write the same scratch file in the build directory
-set_tests_properties(c_angular_bounds c_angular_bounds_amalgamated PROPERTIES RESOURCE_LOCK angular_bounds_wfx)
+set_tests_properties(c_angular_bounds c_angular_bounds_hosted PROPERTIES RESOURCE_LOCK angular_bounds_wfx)
 
 # 13. No symmetry shortcut in 1.7.1: cases that the two-point symmetry test of 1.6.0 and 1.7.0 got wrong
 add_executable(test_symmetry_c tests/test_symmetry.c)
@@ -616,8 +481,8 @@ endif()
 add_test(NAME c_eigensolvers COMMAND test_eigensolvers_c)
 
 # 15. The toy density model (TOY_MODEL.md), a few-parameter test density with its scan program and the test beds of the
-#     critical-point search and of the basin integrator. It is not part of libaim, its header or the amalgamation, and
-#     the test links no library of the project, so it has no amalgamated twin. The test is registered here, not in toy/,
+#     critical-point search and of the basin integrator. It is not part of libaim, its header or the hosted copy, and
+#     the test links no library of the project, so it has no hosted twin. The test is registered here, not in toy/,
 #     so that the label loop at the end sees it.
 add_subdirectory(toy)
 add_test(NAME c_toy_model COMMAND test_toy_c)
@@ -634,7 +499,7 @@ aim_add_c_test_pair(c_density_jet_occupation density_jet_occupation)
 
 # 19. The region report (aim_cp_regions, AIM_CPS_SEPARATE_REGIONS): the steps that keep a path and a capture ball on the
 #     near side of a zero of the density (they call internal functions, so the test links the static library and has no
-#     amalgamated twin), and the report at density scales down to 1e-300
+#     hosted twin), and the report at density scales down to 1e-300
 add_executable(test_cps_guards_c tests/test_cps_guards.c)
 target_link_libraries(test_cps_guards_c PRIVATE aim_static)
 target_include_directories(test_cps_guards_c PRIVATE src)
@@ -643,7 +508,7 @@ add_test(NAME c_cps_guards COMMAND test_cps_guards_c)
 aim_add_c_test_pair(c_cps_regions_scale cps_regions_scale)
 
 # 20. The public header compiles as C++17. No C++ source is committed: the compiler reads the header, as it is and as the
-#     amalgamation has it, as C++17 with warnings as errors. A GNU build needs g++ beside gcc; with no C++ front end the
+#     hosted copy has it, as C++17 with warnings as errors. A GNU build needs g++ beside gcc; with no C++ front end the
 #     tests are not registered.
 set(AIM_HEADER_CXX_CMD "")
 if(MSVC)
@@ -687,7 +552,7 @@ if(AIM_HEADER_CXX_CMD)
     set(_aim_cxx_inc "-I${CMAKE_CURRENT_SOURCE_DIR}/include")
   endif()
   add_test(NAME c_header_cxx17 COMMAND ${AIM_HEADER_CXX_CMD} "${_aim_cxx_inc}" "${CMAKE_CURRENT_SOURCE_DIR}/include/aim.h")
-  add_test(NAME c_header_cxx17_amalgamated COMMAND ${AIM_HEADER_CXX_CMD} "${AIM_AMALG_H}")
+  add_test(NAME c_header_cxx17_hosted COMMAND ${AIM_HEADER_CXX_CMD} "${AIM_HOSTED_H}")
 else()
   message(STATUS "No C++ front end found: the C++17 header tests are not registered")
 endif()
@@ -701,7 +566,7 @@ aim_add_c_test_pair(c_basin_exact basin_exact CASES
 
 # 22. A worker of a batch evaluator that cannot allocate its scratch is reported (AIM_ERR_NOMEM), on every backend. The
 #     test replaces the context's scratch allocator, an internal function, so it links the static library and has no
-#     amalgamated twin.
+#     hosted twin.
 add_executable(test_batch_alloc_c tests/test_batch_alloc.c)
 target_link_libraries(test_batch_alloc_c PRIVATE aim_static)
 target_include_directories(test_batch_alloc_c PRIVATE src)
@@ -710,7 +575,7 @@ add_test(NAME c_batch_alloc COMMAND test_batch_alloc_c)
 
 # 23. The workers of the OS-thread backend: a context starts them once and every loop reuses them; a loop nested in a
 #     loop of the same context runs on the calling thread, and a loop from a second host thread on threads of its own.
-#     The test calls the internal aim_parallel_for, so it links the static library and has no amalgamated twin.
+#     The test calls the internal aim_parallel_for, so it links the static library and has no hosted twin.
 add_executable(test_basin_flow_source_c tests/test_basin_flow_source.c)
 target_link_libraries(test_basin_flow_source_c PRIVATE aim_static)
 target_include_directories(test_basin_flow_source_c PRIVATE src)
@@ -751,10 +616,9 @@ foreach(tgt IN LISTS AIM_ALL_TARGETS)
   endif()
 endforeach()
 
-# 10. CTest labels (keep last): every test gets exactly one of quick, slow, wolfram. Wolfram tests are those named
-# wl_*. The C tests that take more than 10 s on 32 threads are listed here, and get 3 hours unless
-# they set a timeout; a test of the amalgamation follows its pair, and also gets the label amalgamated. Any other
-# test is quick.
+# 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
+# on 32 threads are listed here, and get 3 hours unless they set a timeout; a test of the hosted copy follows its pair,
+# and also gets the label hosted. Any other test is quick.
 set(AIM_SLOW_TESTS c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o
     c_density_basins_pitchfork_0.0003 c_density_basins_pitchfork_0.002 c_density_basins_pitchfork_near
@@ -764,23 +628,19 @@ set(AIM_SLOW_TESTS c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_o
     c_basin_exact_pitchfork_3e-5 c_basin_exact_pitchfork_3e-6 c_basin_exact_pitchfork_3e-6_x10)
 get_property(AIM_ALL_TESTS DIRECTORY PROPERTY TESTS)
 foreach(t IN LISTS AIM_ALL_TESTS)
-  string(REGEX REPLACE "_amalgamated$" "" t_pair "${t}")
-  if(t MATCHES "^wl_")
-    set_property(TEST ${t} APPEND PROPERTY LABELS wolfram)
-  else()
-    set_tests_properties(${t} PROPERTIES RUN_SERIAL TRUE)
-    if(t_pair IN_LIST AIM_SLOW_TESTS)
-      set_property(TEST ${t} APPEND PROPERTY LABELS slow)
-      get_test_property(${t} TIMEOUT t_timeout)
-      if(NOT t_timeout)
-        set_tests_properties(${t} PROPERTIES TIMEOUT 10800)
-      endif()
-    else()
-      set_property(TEST ${t} APPEND PROPERTY LABELS quick)
+  string(REGEX REPLACE "_hosted$" "" t_pair "${t}")
+  set_tests_properties(${t} PROPERTIES RUN_SERIAL TRUE)
+  if(t_pair IN_LIST AIM_SLOW_TESTS)
+    set_property(TEST ${t} APPEND PROPERTY LABELS slow)
+    get_test_property(${t} TIMEOUT t_timeout)
+    if(NOT t_timeout)
+      set_tests_properties(${t} PROPERTIES TIMEOUT 10800)
     endif()
+  else()
+    set_property(TEST ${t} APPEND PROPERTY LABELS quick)
   endif()
-  if(t MATCHES "_amalgamated$")
-    set_property(TEST ${t} APPEND PROPERTY LABELS amalgamated)
+  if(t MATCHES "_hosted$")
+    set_property(TEST ${t} APPEND PROPERTY LABELS hosted)
   endif()
   if(AIM_ENABLE_COVERAGE)
     set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_CURRENT_BINARY_DIR}/coverage/${t}.%p.profraw")

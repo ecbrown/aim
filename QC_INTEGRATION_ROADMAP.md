@@ -18,7 +18,7 @@ Keep the official Git history so later upstream changes can be merged and checke
   For real-space and plane-wave solvers, preserve the native numerical field with its mesh, units and boundary
   conditions. Report any Gaussian WFX conversion separately with measured representation errors.
 - **In process.** Link the solver to the [C17 ABI](include/AIM.h) through shared or static libaim, or build the
-  generated C17 amalgamation in the host. Gaussian and spinor adapters can pass supported native data directly to
+  generated C17 hosted copy in the host. Gaussian and spinor adapters can pass supported native data directly to
   `aim_wfn_create_gto` or `aim_wfn_create_raw_prims` and run the C analysis without file or Python I/O.
   `aim_wfn_write_wfx3` can serialize a compatible handle. A native numerical density can supply the
   `aim_density_source` callback for molecular critical-point search. Qualify periodic grids, basin integration
@@ -41,19 +41,7 @@ Keep the official Git history so later upstream changes can be merged and checke
 These are qualification targets. Each solver and state class earns coverage when its native-state and AIM evidence
 passes these checks.
 
-The state checks of libaim take arrays, so a verifier for a program reads that program's files and calls the same
-checks. For DIRAC the verifiers are Wolfram Language scripts in `wolfram/verifiers`, on the readers in
-`wolfram/AIMDirac.wl`. Each one reads a checkpoint and the exported WFX, rebuilds the native matrix in the WFX
-spinor order, runs libaim's check and its native Wolfram version, and writes a receipt: the clauses by name with
-their status, the verdict, the SHA-256 of both files, and the version and SHA-256 of libaim. The receipt also gives
-the verdict under the rule of the earlier Python tools. A clause for a record that an older or newer file does not carry
-in the form that those tools read is marked as not recorded or limited; when the matrices agree and every other clause
-holds, the verdict is PASS-LIMITED, which is not PASS: a script exits with status 0 for PASS only. Only six named
-clauses about the provenance and labeling of the files can be limited; the clauses that compare the matrices never are.
-A native SCF reference has its own script, `wolfram/verifiers/VerifyDiracSCFReference.wls` (package
-`wolfram/AIMDiracSCF.wl`): it unfolds the checkpoint's contracted basis onto the primitives of the WFX, runs
-`aim_state_check_scf` and its Wolfram version at fixed probe points, types the reference as Hartree-Fock-type or Kohn-Sham
-PBE, and writes the receipt of the earlier Python tool.
+The state checks of `libaim` take arrays (`aim_state_check_*` in `src/aim_state_check.c`), so host bridges and standalone C17 tools call the same pure-C17 verification routines directly on native checkpoint arrays and WFX/HDF5 exports, emitting machine-readable verification receipts with file SHA-256 digests and library version metadata without Python or Wolfram runtime dependencies.
 
 ## From molecular density to the chemical action
 
@@ -78,23 +66,18 @@ and the normal velocity of the interatomic surface as separate fields when evalu
 CP2K can print co-sampled [positions](https://manual.cp2k.org/trunk/CP2K_INPUT/MOTION/PRINT/TRAJECTORY.html)
 and [velocities](https://manual.cp2k.org/trunk/CP2K_INPUT/MOTION/PRINT/VELOCITIES.html) using the same MD cadence.
 Under `MOTION / PRINT`, enable both print sections, use `FORMAT XYZ`, and give both the same `EACH / MD`
-interval. These files record the completed step, including the final velocity update. Use the same label mode
-for both streams and the mass source. Quickstep's output mass table uses element labels. For a FIST run with
-custom kinds, enable `PRINT_ATOM_KIND T` to retain the names used in its table.
+interval. Record step, time, atom order, velocities, mechanical momenta, and the corresponding AIM frame container in HDF5/WFX/JSON so trajectory integration and moving-surface balances track the time-resolved electron density cleanly.
 
-```sh
-python tools/cp2k_xyz_trajectory.py run-pos-1.xyz run-vel-1.xyz motion.json \
-  --cp2k-input run.inp --mass-map masses.json --hdf5 motion.h5
-python tools/aim_result_io.py validate motion.json
-```
+## Classic Bader, Laidig, Keith, & Oviedo Benchmark Corpus — Done Right
 
-The [trajectory packer](tools/cp2k_xyz_trajectory.py) accepts an atom-ordered mass map checked against explicit
-`&KIND MASS` values. For masses resolved by CP2K, use `--cp2k-output run.out` in place of the input and map.
-The output table reports masses to four decimal places in unified atomic mass units. The packer checks step,
-time and atom order before calculating mechanical momentum. Use
-`--aim-result STEP=PATH` to associate an AIM result with a frame and preserve its digest. Keep the input,
-matching electronic checkpoint and result together for independent state and geometry validation.
+Re-establish the classic QTAIM benchmark molecules and ions on exact physical foundations, comparing canonical `aim` observables side-by-side against quarantined legacy formulations (`--legacy bader-virial,oviedo-iqa,keith-response`):
 
-To estimate a trajectory average of a basin observable, track that basin, compute the observable for each
-frame, then average the resulting time series. An AIM calculation on the averaged density has its own basin
-boundaries and its own observables.
+| Class | Benchmark Molecules & Ions | Canonical `aim` Observable Focus |
+| --- | --- | --- |
+| Closed-shell diatomics & hydrides | `H2`, `N2`, `CO`, `HF`, `HCl`, `LiH`, `BeH2`, `BH3`, `CH4`, `NH3`, `H2O` | Punctured-Maxwell `IQA`, Zero-ODE 2D IAS flux, exact $N(\Omega_A)$ & $L(\Omega_A)$ |
+| Cumulenes, carbonyls, & multiple bonds | `CO2`, `CS2`, `OCS`, `N2O`, `HCN`, `HNC`, `C2H2`, `C2H4`, `C2H6`, `H2CO` | Bond-path ellipticity, ring/cage topology, polarizability & bond-dipole partition |
+| Homologous `CH2` transferability series | `CH4`, `C2H6`, `C3H8`, `n-C4H10`, `C6H6` | Group additivity of $N(\mathrm{CH}_2)$, $G(\mathrm{CH}_2)$, $E_{\mathrm{IQA}}(\mathrm{CH}_2)$, & $\alpha_{ij}(\mathrm{CH}_2)$ |
+| Non-nuclear attractors & ionic/charge-shift classics | `Li2`, `Na2`, `LiF`, `NaCl`, `F2` | Separate NNA basin integration (no forced nuclear assignment) & local Maxwell binding |
+| Charged ions (origin-dependence testbed) | `OH-`, `NH4+`, `H3O+`, `CN-`, `HCO+` | Origin-invariant moving-IAS response vs origin-dependent Keith $\boldsymbol{\mu}_{\mathrm{CT}}$ |
+
+- **Canonical Response & Energy Protocol:** Compute electric-field atomic polarizabilities $\alpha_{ij}(\Omega_A) = \partial\mu_i(\Omega_A)/\partial\mathcal{E}_j$ via exact Leibniz–Reynolds differentiation of the moving zero-flux basin $\Omega_A(\mathcal{E})$ — combining the bulk intra-basin polarization term $-\int_{\Omega_A}(\mathbf{r}-\mathbf{R}_A)(\partial\rho/\partial\mathcal{E}_j)\,dV$, the exact 2D IAS moving-boundary surface term $-\oint_{\partial\Omega_A}(\mathbf{r}-\mathbf{R}_A)\rho(\partial\mathbf{x}_{\mathrm{IAS}}/\partial\mathcal{E}_j\cdot\mathbf{n}_A)\,dS$, and physical 2D IAS charge-flux / conformal Witt bivector pairing (without arbitrary bond-tree heuristics) — together with local 3D Punctured-Maxwell `IQA` curvature $\partial^2 E_{\mathrm{IQA}}(\Omega_A)/\partial\mathcal{E}_i\partial\mathcal{E}_j$. Compare against quarantined `--legacy keith-response,bader-virial,oviedo-iqa` (`examples/example_bader_keith_revisited.c`).

@@ -2,7 +2,7 @@
  * test_ga44.c -- The G(4,4,0) algebra: the metric signature, the null conformal Witt pair and virial bivector, the
  * dyadic to Witt bivector bijection and its commutator, the Faraday stress sandwich, the origin-covariant dipole,
  * the MTH polar spinor at the Klein horizon, the Compton erf-Maxwell potential and the Furry POVM; and a sector
- * plugin loaded at run time (not in the amalgamated build).
+ * plugin loaded at run time (not in the hosted build).
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */

@@ -80,10 +80,10 @@ and merge the new release into `aim` so downstream changes can be compared again
 
 ## Historical host sync notes through 2026-12-05
 
-State 2026-12-04: DIRAC, Dalton, OpenMolcas, PySCF carry amalgamation v1.4.0 (branch ecbrown, clean, level with the
+State 2026-12-04: DIRAC, Dalton, OpenMolcas, PySCF carried hosted v1.4.0 (branch ecbrown, clean, level with the
 maintainer's remotes); CP2K carries v1.5.0, one local commit not pushed.
 Do after fix2 and ints are merged, the version is 1.6.0 and all tests pass:
-1. cmake target sync_host_amalgamation (copies aim.h/aim.c into the five hosts).
+1. cmake target sync_hosted_library (copies hosted aim.h/aim.c into the hosts).
 2. Check each host's bridge against API and behaviour changes (basin integration, IQA, geometry Auto-mode SCF may return NULL,
    new integrals symbols; zero_ode no longer trajectory-free; summit routine outputs NaN for removed terms).
 3. OpenMolcas: src/aim_util/AIM.{h,c} must stay 7-bit ASCII with its 10-line LGPL v2.1 banner (verify after copy);
