@@ -212,7 +212,7 @@ class ResultIOTest(unittest.TestCase):
             with self.assertRaisesRegex(rio.ResultFormatError, "external or soft links"):
                 rio.validate_hdf5(rio.read_json(manifest), manifest)
 
-    def test_pack_into_and_load_from_aimh5_round_trip(self) -> None:
+    def test_pack_into_and_load_from_aim_h5_round_trip(self) -> None:
         try:
             import h5py
         except ImportError:
@@ -220,7 +220,7 @@ class ResultIOTest(unittest.TestCase):
 
         original = sample_document()
         original["metadata"].update({
-            "note": "aimh5 project test",
+            "note": "aim_h5 project test",
             "state_1rdm": {
                 "wfx_state": 1, "root": 1, "symmetry": 17,
                 "kind": "COSCI_GOSCIP_UNRELAXED",
@@ -265,22 +265,22 @@ class ResultIOTest(unittest.TestCase):
         })
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            aimh5_path = root / "project.aimh5"
-            with h5py.File(aimh5_path, "w") as h5:
+            aim_h5_path = root / "project.aimh5"
+            with h5py.File(aim_h5_path, "w") as h5:
                 h5.create_group("geometry")
                 h5.create_group("aim")
-            packed = rio.pack_into_aimh5(original, aimh5_path)
+            packed = rio.pack_into_aim_h5(original, aim_h5_path)
             self.assertEqual(packed["arrays"]["rho"]["storage"], {
                 "format": "hdf5",
                 "file": "project.aimh5",
                 "dataset": "/aim/arrays/rho",
             })
-            restored = rio.load_from_aimh5(aimh5_path)
+            restored = rio.load_from_aim_h5(aim_h5_path)
             self.assertEqual(restored, original)
             with self.assertRaises(FileExistsError):
-                rio.pack_into_aimh5(original, aimh5_path, overwrite=False)
+                rio.pack_into_aim_h5(original, aim_h5_path, overwrite=False)
 
-    def test_pack_hdf5_libver_and_multi_molecule_aimh5_round_trip(self) -> None:
+    def test_pack_hdf5_libver_and_multi_molecule_aim_h5_round_trip(self) -> None:
         try:
             import h5py
         except ImportError:
@@ -309,19 +309,19 @@ class ResultIOTest(unittest.TestCase):
                     gm.create_group("geometry")
                     gm.create_group("aim")
 
-            packed_a = rio.pack_into_aimh5(doc_a, multi, molecule="mol_a")
-            packed_b = rio.pack_into_aimh5(doc_b, f"{multi}#mol_b")
+            packed_a = rio.pack_into_aim_h5(doc_a, multi, molecule="mol_a")
+            packed_b = rio.pack_into_aim_h5(doc_b, f"{multi}#mol_b")
             self.assertEqual(packed_a["arrays"]["rho"]["storage"]["dataset"], "/molecules/mol_a/aim/arrays/rho")
             self.assertEqual(packed_b["arrays"]["rho"]["storage"]["dataset"], "/molecules/mol_b/aim/arrays/rho")
-            self.assertEqual(rio.load_from_aimh5(f"{multi}#mol_a"), doc_a)
-            self.assertEqual(rio.load_from_aimh5(multi, molecule="mol_b"), doc_b)
+            self.assertEqual(rio.load_from_aim_h5(f"{multi}#mol_a"), doc_a)
+            self.assertEqual(rio.load_from_aim_h5(multi, molecule="mol_b"), doc_b)
             # Active molecule resolution without explicit suffix resolves mol_a
-            self.assertEqual(rio.load_from_aimh5(multi), doc_a)
+            self.assertEqual(rio.load_from_aim_h5(multi), doc_a)
 
             # Default .h5 extension for AIM HDF5 multi-molecule container (dirac-tests.h5)
             dirac_h5 = root / "dirac-tests.h5"
             with h5py.File(dirac_h5, "w", libver=("v110", "v110")) as h5:
-                h5.attrs["format"] = "aimh5"
+                h5.attrs["format"] = "aim_h5"
                 h5.attrs["format_name"] = "AIM HDF5"
                 proj = h5.create_group("project")
                 proj.attrs["active_molecule"] = "h2p_asym"
@@ -329,7 +329,7 @@ class ResultIOTest(unittest.TestCase):
                 gm = mols.create_group("h2p_asym")
                 gm.create_group("geometry")
                 gm.create_group("aim")
-            packed_dirac = rio.pack_into_aimh5(doc_a, dirac_h5, molecule="h2p_asym")
+            packed_dirac = rio.pack_into_aim_h5(doc_a, dirac_h5, molecule="h2p_asym")
             self.assertEqual(packed_dirac["arrays"]["rho"]["storage"], {
                 "format": "hdf5",
                 "file": "dirac-tests.h5",
@@ -338,7 +338,48 @@ class ResultIOTest(unittest.TestCase):
             manifest_h5 = root / "dirac_manifest.json"
             rio.write_json(packed_dirac, manifest_h5)
             rio.validate_hdf5(rio.read_json(manifest_h5), manifest_h5)
-            self.assertEqual(rio.load_from_aimh5(f"{dirac_h5}#h2p_asym"), doc_a)
+            self.assertEqual(rio.load_from_aim_h5(f"{dirac_h5}#h2p_asym"), doc_a)
+
+    def test_cli_aim_h5_and_h5_flag_synonyms(self) -> None:
+        try:
+            import h5py
+        except ImportError:
+            self.skipTest("optional h5py dependency is not installed")
+
+        import contextlib
+        import io
+
+        doc = sample_document()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inline_json = root / "inline.json"
+            rio.write_json(doc, inline_json)
+
+            for flag in ("--h5", "--aim_h5", "--aimh5"):
+                manifest = root / f"packed_{flag.lstrip('-')}.json"
+                sibling = f"sibling_{flag.lstrip('-')}.h5"
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = rio.main(["pack", str(inline_json), str(manifest), flag, sibling])
+                self.assertEqual(rc, 0)
+                self.assertTrue((root / sibling).is_file())
+                self.assertEqual(rio.unpack_hdf5(rio.read_json(manifest), manifest), doc)
+
+            for pack_cmd, unpack_cmd, fname in (
+                ("pack-aim_h5", "unpack-aim_h5", "c1.h5"),
+                ("pack-aimh5", "unpack-aimh5", "c2.aimh5"),
+                ("pack-h5", "unpack-h5", "c3.h5"),
+            ):
+                target = root / fname
+                with h5py.File(target, "w", libver=("v110", "v110")) as h5:
+                    h5.create_group("geometry")
+                    h5.create_group("aim")
+                out_json = root / f"out_{fname}.json"
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc_p = rio.main([pack_cmd, str(inline_json), str(target)])
+                    rc_u = rio.main([unpack_cmd, str(target), str(out_json)])
+                self.assertEqual(rc_p, 0)
+                self.assertEqual(rc_u, 0)
+                self.assertEqual(rio.read_json(out_json), doc)
 
 
 if __name__ == "__main__":

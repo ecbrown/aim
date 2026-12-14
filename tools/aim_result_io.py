@@ -633,21 +633,21 @@ def validate_document(document: Any) -> dict[str, Any]:
                 raise ResultFormatError(f"arrays.{name}.storage.file must be a sibling .h5 or .aimh5 filename")
             if not isinstance(storage["dataset"], str) or not HDF5_DATASET_RE.fullmatch(storage["dataset"]):
                 raise ResultFormatError(f"arrays.{name}.storage.dataset is invalid")
-            aimh5_single = f"/aim/arrays/{name}"
-            aimh5_multi_re = rf"/molecules/[A-Za-z0-9_.-]+/aim/arrays/{re.escape(name)}"
+            aim_h5_single = f"/aim/arrays/{name}"
+            aim_h5_multi_re = rf"/molecules/[A-Za-z0-9_.-]+/aim/arrays/{re.escape(name)}"
             sidecar_ds = f"/arrays/{name}"
-            is_aimh5_ds = (
-                storage["dataset"] == aimh5_single or bool(re.fullmatch(aimh5_multi_re, storage["dataset"]))
+            is_aim_h5_ds = (
+                storage["dataset"] == aim_h5_single or bool(re.fullmatch(aim_h5_multi_re, storage["dataset"]))
             )
             if storage["file"].endswith(".aimh5"):
-                if not is_aimh5_ds:
+                if not is_aim_h5_ds:
                     raise ResultFormatError(
-                        f"arrays.{name}.storage.dataset must be {aimh5_single!r} or match {aimh5_multi_re!r}"
+                        f"arrays.{name}.storage.dataset must be {aim_h5_single!r} or match {aim_h5_multi_re!r}"
                     )
             else:
-                if storage["dataset"] != sidecar_ds and not is_aimh5_ds:
+                if storage["dataset"] != sidecar_ds and not is_aim_h5_ds:
                     raise ResultFormatError(
-                        f"arrays.{name}.storage.dataset must be {sidecar_ds!r}, {aimh5_single!r}, or match {aimh5_multi_re!r}"
+                        f"arrays.{name}.storage.dataset must be {sidecar_ds!r}, {aim_h5_single!r}, or match {aim_h5_multi_re!r}"
                     )
         if "description" in arr and not isinstance(arr["description"], str):
             raise ResultFormatError(f"arrays.{name}.description must be a string")
@@ -898,7 +898,7 @@ def unpack_hdf5(document: Any, manifest_path: str | os.PathLike[str]) -> dict[st
     return validate_document(doc)
 
 
-def _check_aimh5_hardlink_chain(h5: Any, dataset_path: str, label: str) -> Any:
+def _check_aim_h5_hardlink_chain(h5: Any, dataset_path: str, label: str) -> Any:
     import h5py
     current = ""
     components = [c for c in dataset_path.strip("/").split("/") if c]
@@ -920,9 +920,9 @@ def _check_aimh5_hardlink_chain(h5: Any, dataset_path: str, label: str) -> Any:
     return dataset
 
 
-def _split_aimh5_target(aimh5_path: str | os.PathLike[str],
+def _split_aim_h5_target(aim_h5_path: str | os.PathLike[str],
                         molecule: str | None = None) -> tuple[Path, str | None]:
-    raw = os.fspath(aimh5_path)
+    raw = os.fspath(aim_h5_path)
     parsed_mol = molecule
     if "#" in raw:
         prefix, suffix = raw.rsplit("#", 1)
@@ -935,11 +935,11 @@ def _split_aimh5_target(aimh5_path: str | os.PathLike[str],
                     f"conflicting molecule identifiers {parsed_mol!r} vs {suffix!r}"
                 )
     if parsed_mol is not None and not re.fullmatch(r"[A-Za-z0-9_.-]+", parsed_mol):
-        raise ResultFormatError(f"invalid aimh5 molecule identifier {parsed_mol!r}")
+        raise ResultFormatError(f"invalid aim_h5 molecule identifier {parsed_mol!r}")
     return Path(raw), parsed_mol
 
 
-def _resolve_aimh5_mol_prefix(h5: Any, target: Path, molecule: str | None) -> str:
+def _resolve_aim_h5_mol_prefix(h5: Any, target: Path, molecule: str | None) -> str:
     if molecule is not None:
         mols = h5.get("molecules")
         if mols is None or molecule not in mols:
@@ -965,24 +965,24 @@ def _resolve_aimh5_mol_prefix(h5: Any, target: Path, molecule: str | None) -> st
         raise ResultFormatError(
             f"{target} is a multi-molecule project container; specify molecule or '#<mol_id>'"
         )
-    raise ResultFormatError(f"{target} is not a valid aimh5 project file (missing /geometry or /molecules)")
+    raise ResultFormatError(f"{target} is not a valid aim_h5 project file (missing /geometry or /molecules)")
 
 
-def pack_into_aimh5(document: Any, aimh5_path: str | os.PathLike[str], *,
+def pack_into_aim_h5(document: Any, aim_h5_path: str | os.PathLike[str], *,
                     molecule: str | None = None,
                     overwrite: bool = True) -> dict[str, Any]:
     """Store a validated ``aim.result.v1`` manifest and its arrays inside ``/aim`` (or ``/molecules/<mol_id>/aim``) of an ``.aimh5`` file."""
     doc = copy.deepcopy(validate_document(document))
     h5py, np = _load_h5py()
-    target, mol_id = _split_aimh5_target(aimh5_path, molecule)
+    target, mol_id = _split_aim_h5_target(aim_h5_path, molecule)
     if not target.is_file():
         raise FileNotFoundError(target)
     if target.is_symlink():
-        raise ResultFormatError(f"aimh5 target must not be a symlink: {target}")
+        raise ResultFormatError(f"aim_h5 target must not be a symlink: {target}")
     filename = target.name
 
     with h5py.File(target, "r+") as h5:
-        mol_prefix = _resolve_aimh5_mol_prefix(h5, target, mol_id)
+        mol_prefix = _resolve_aim_h5_mol_prefix(h5, target, mol_id)
         mol_root = h5 if not mol_prefix else h5[mol_prefix]
         gq = mol_root.require_group("aim")
         if ("result_v1" in gq or "arrays" in gq) and not overwrite:
@@ -998,7 +998,7 @@ def pack_into_aimh5(document: Any, aimh5_path: str | os.PathLike[str], *,
                 values = _float64_values(descriptor["data"], descriptor["shape"], f"arrays.{name}")
                 del descriptor["data"]
             else:
-                raise ResultFormatError(f"arrays.{name} must carry inline 'data' when packing into aimh5")
+                raise ResultFormatError(f"arrays.{name} must carry inline 'data' when packing into aim_h5")
             dataset = g_arrays.create_dataset(
                 name,
                 data=np.asarray(values, dtype=np.dtype("<f8")).reshape(tuple(descriptor["shape"]), order="C"),
@@ -1031,17 +1031,17 @@ def pack_into_aimh5(document: Any, aimh5_path: str | os.PathLike[str], *,
     return doc
 
 
-def load_from_aimh5(aimh5_path: str | os.PathLike[str], *,
+def load_from_aim_h5(aim_h5_path: str | os.PathLike[str], *,
                     molecule: str | None = None) -> dict[str, Any]:
     """Load and verify a ``aim.result.v1`` document packed in ``/aim`` (or ``/molecules/<mol_id>/aim``) of an ``.aimh5`` file."""
     h5py, np = _load_h5py()
-    source, mol_id = _split_aimh5_target(aimh5_path, molecule)
+    source, mol_id = _split_aim_h5_target(aim_h5_path, molecule)
     if not source.is_file():
         raise FileNotFoundError(source)
     with h5py.File(source, "r") as h5:
-        mol_prefix = _resolve_aimh5_mol_prefix(h5, source, mol_id)
+        mol_prefix = _resolve_aim_h5_mol_prefix(h5, source, mol_id)
         rv1_path = f"{mol_prefix}/aim/result_v1"
-        manifest_dset = _check_aimh5_hardlink_chain(h5, f"{rv1_path}/manifest_json", "result_v1.manifest_json")
+        manifest_dset = _check_aim_h5_hardlink_chain(h5, f"{rv1_path}/manifest_json", "result_v1.manifest_json")
         raw = manifest_dset[()]
         if isinstance(raw, bytes):
             raw_text = raw.decode("utf-8")
@@ -1060,7 +1060,7 @@ def load_from_aimh5(aimh5_path: str | os.PathLike[str], *,
             if "storage" not in descriptor:
                 continue
             dataset_path = descriptor["storage"]["dataset"]
-            dataset = _check_aimh5_hardlink_chain(h5, dataset_path, f"arrays.{name}")
+            dataset = _check_aim_h5_hardlink_chain(h5, dataset_path, f"arrays.{name}")
             if dataset.dtype.kind != "f" or dataset.dtype.itemsize != 8:
                 raise ResultFormatError(f"HDF5 arrays.{name} must be a float64 dataset")
             if tuple(dataset.shape) != tuple(descriptor["shape"]):
@@ -1101,17 +1101,17 @@ def _cmd_unpack(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_pack_aimh5(args: argparse.Namespace) -> int:
+def _cmd_pack_aim_h5(args: argparse.Namespace) -> int:
     doc = read_json(args.input)
-    pack_into_aimh5(doc, args.aimh5, molecule=args.molecule, overwrite=args.force)
-    print(f"packed aim.result.v1 from {args.input} into {args.aimh5}")
+    pack_into_aim_h5(doc, args.aim_h5, molecule=args.molecule, overwrite=args.force)
+    print(f"packed aim.result.v1 from {args.input} into {args.aim_h5}")
     return 0
 
 
-def _cmd_unpack_aimh5(args: argparse.Namespace) -> int:
-    doc = load_from_aimh5(args.aimh5, molecule=args.molecule)
+def _cmd_unpack_aim_h5(args: argparse.Namespace) -> int:
+    doc = load_from_aim_h5(args.aim_h5, molecule=args.molecule)
     write_json(doc, args.output, overwrite=args.force)
-    print(f"extracted inline-array aim.result.v1 from {args.aimh5} to {args.output}")
+    print(f"extracted inline-array aim.result.v1 from {args.aim_h5} to {args.output}")
     return 0
 
 
@@ -1124,7 +1124,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("pack", help="move inline arrays into a sibling HDF5 file")
     p.add_argument("input", type=Path, help="input envelope with inline arrays")
     p.add_argument("output", type=Path, help="output HDF5-backed JSON manifest")
-    p.add_argument("--hdf5", required=True, help="sibling .h5 filename")
+    p.add_argument("--hdf5", "--h5", "--aim_h5", "--aim-h5", "--aimh5", dest="hdf5", required=True, help="sibling .h5 / .aimh5 filename")
     p.add_argument("--force", action="store_true", help="replace existing outputs")
     p.set_defaults(func=_cmd_pack)
     p = sub.add_parser("unpack", help="materialize HDF5 arrays into inline JSON")
@@ -1132,18 +1132,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("output", type=Path, help="output inline JSON envelope")
     p.add_argument("--force", action="store_true", help="replace an existing output")
     p.set_defaults(func=_cmd_unpack)
-    p = sub.add_parser("pack-aimh5", help="store a aim.result.v1 envelope inside /aim of an .aimh5 file")
+    p = sub.add_parser("pack-aim-h5", aliases=["pack-aim_h5", "pack-aimh5", "pack-h5"], help="store a aim.result.v1 envelope inside /aim of an .h5/.aimh5 file")
     p.add_argument("input", type=Path, help="input inline JSON envelope")
-    p.add_argument("aimh5", type=str, help="existing .aimh5 file or path.aimh5#mol_id target to update")
+    p.add_argument("aim_h5", type=str, help="existing .h5/.aimh5 file or path#mol_id target to update")
     p.add_argument("--molecule", default=None, help="optional molecule ID inside /molecules/<mol_id>")
     p.add_argument("--force", action="store_true", help="overwrite existing /aim/result_v1")
-    p.set_defaults(func=_cmd_pack_aimh5)
-    p = sub.add_parser("unpack-aimh5", help="extract an inline JSON envelope from /aim/result_v1 of an .aimh5 file")
-    p.add_argument("aimh5", type=str, help="input .aimh5 file or path.aimh5#mol_id target")
+    p.set_defaults(func=_cmd_pack_aim_h5)
+    p = sub.add_parser("unpack-aim-h5", aliases=["unpack-aim_h5", "unpack-aimh5", "unpack-h5"], help="extract an inline JSON envelope from /aim/result_v1 of an .h5/.aimh5 file")
+    p.add_argument("aim_h5", type=str, help="input .h5/.aimh5 file or path#mol_id target")
     p.add_argument("output", type=Path, help="output inline JSON envelope")
     p.add_argument("--molecule", default=None, help="optional molecule ID inside /molecules/<mol_id>")
     p.add_argument("--force", action="store_true", help="replace an existing output")
-    p.set_defaults(func=_cmd_unpack_aimh5)
+    p.set_defaults(func=_cmd_unpack_aim_h5)
     return parser
 
 

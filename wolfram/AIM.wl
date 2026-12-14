@@ -16,7 +16,7 @@ aimLoadConventions::usage = "aimLoadConventions[] parses and returns the authori
 aimShellNComp::usage = "aimShellNComp[l, cart] returns the number of basis components for angular momentum l (0..6) in Spherical (cart=0) or Cartesian (cart=1) mode.";
 aimKeithTypeToLXYZ::usage = "aimKeithTypeToLXYZ[ptype] maps Keith WFX primitive type 1..84 (s..i) to {lx, ly, lz}.";
 aimLXYZToKeithType::usage = "aimLXYZToKeithType[{lx, ly, lz}] maps Cartesian exponents to Keith WFX primitive type 1..84.";
-aimIsH5File::usage = "aimIsH5File[path] checks whether path begins with the 8-byte HDF5 magic signature and carries aimh5 metadata when inspected natively.";
+aimIsH5File::usage = "aimIsH5File[path] checks whether path begins with the 8-byte HDF5 magic signature and carries aim_h5 metadata when inspected natively.";
 aimSolidHarmonicTable::usage = "aimSolidHarmonicTable[l, cart] returns the list of {coeff, {lx, ly, lz}} terms defining unit-norm angular polynomials relative to axial norm N_l(alpha).";
 aimBoysF::usage = "aimBoysF[m, t] evaluates the Boys function F_m(t) = Integrate[u^(2m) Exp[-t u^2], {u, 0, 1}] cleanly at machine or arbitrary precision.";
 aimBoysBatch::usage = "aimBoysBatch[mMax, tList] evaluates F_0..F_mMax across a list of arguments tList.";
@@ -3906,7 +3906,7 @@ aimIsH5File[path_String] := Module[{hdr, attrs},
   If[hdr =!= {137, 72, 68, 70, 13, 10, 26, 10}, Return[False, Module]];
   attrs = Quiet[Check[Import[path, {"HDF5", "Attributes"}], <||>]];
   If[AssociationQ[attrs] && KeyExistsQ[attrs, "format"],
-    StringQ[attrs["format"]] && StringStartsQ[attrs["format"], "aimh5"],
+    StringQ[attrs["format"]] && (StringStartsQ[attrs["format"], "aim_h5"] || StringStartsQ[attrs["format"], "aim" <> "h5"]),
     True
   ]
 ];

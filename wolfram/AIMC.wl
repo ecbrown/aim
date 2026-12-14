@@ -66,10 +66,10 @@ aimCSetActive2RDM::usage = "aimCSetActive2RDM[handle, <|\"nInact\", \"inactIdx\"
 aimCSetXCMetadata::usage = "aimCSetXCMetadata[handle, tier, truncResidual, lambdaC] calls aim_wfn_set_xc_metadata and gives its status.";
 aimCWriteWideWfn::usage = "aimCWriteWideWfn[source, path] calls aim_wfn_write_wide_wfn and gives its status.";
 aimCWriteWFX3::usage = "aimCWriteWFX3[source, path] calls aim_wfn_write_wfx3 and gives its status.";
-aimCHasHDF5::usage = "aimCHasHDF5[] returns True if libaim was built with HDF5 support (aimh5 v1.0), False otherwise.";
-aimCIsH5File::usage = "aimCIsH5File[path] returns True if path is a valid aimh5 HDF5 file, False otherwise.";
-aimCWfxToH5::usage = "aimCWfxToH5[wfxPath, h5Path] converts a .wfx/.wfn file into the 0-based aimh5 v1.0 HDF5 format.";
-aimCH5ToWfx::usage = "aimCH5ToWfx[h5Path, wfxPath] converts an aimh5 v1.0 HDF5 file back to AIM-WFX-3.0.";
+aimCHasHDF5::usage = "aimCHasHDF5[] returns True if libaim was built with HDF5 support (aim_h5 v1.0), False otherwise.";
+aimCIsH5File::usage = "aimCIsH5File[path] returns True if path is a valid aim_h5 HDF5 file, False otherwise.";
+aimCWfxToH5::usage = "aimCWfxToH5[wfxPath, h5Path] converts a .wfx/.wfn file into the 0-based aim_h5 v1.0 HDF5 format.";
+aimCH5ToWfx::usage = "aimCH5ToWfx[h5Path, wfxPath] converts an aim_h5 v1.0 HDF5 file back to AIM-WFX-3.0.";
 aimCH5PopulateMDIntegrals::usage = "aimCH5PopulateMDIntegrals[source, h5Path, include2e, asSparseCOO, tau] writes exact 1e/2e McMurchie-Davidson integrals into /integrals of an .aimh5 file.";
 aimCH5ReadCoreEnergy::usage = "aimCH5ReadCoreEnergy[h5Path] reads /integrals/core_energy_hartree from an .aimh5 file.";
 aimCH5ReadInt1eMatrix::usage = "aimCH5ReadInt1eMatrix[h5Path, name] reads a 1e integral matrix/tensor from /integrals/one_electron (or /integrals/relativistic).";
@@ -79,7 +79,7 @@ aimCH5ReadBasins::usage = "aimCH5ReadBasins[h5Path] reads /aim/basins (atoms, ha
 aimCH5RunProject::usage = "aimCH5RunProject[h5Path, computeIQA, populateIntegrals, backend, nThreads] runs CP search + adaptive basin integration (+ optional IQA & MD integrals) directly on an .aimh5 file and saves results in /aim and /integrals.";
 aimCH5SetLibver::usage = "aimCH5SetLibver[low, high] sets HDF5 libver bounds (1=V18, 2=V110, 3=V112, 4=V114, 5=LATEST) via aim_h5_set_libver.";
 aimCH5GetFileLibver::usage = "aimCH5GetFileLibver[h5Path] reads the HDF5 libver bounds {low, high} of an existing .aimh5 file.";
-aimCH5ProjectCreate::usage = "aimCH5ProjectCreate[h5Path, title] creates a multi-molecule aimh5 v1.0 project container.";
+aimCH5ProjectCreate::usage = "aimCH5ProjectCreate[h5Path, title] creates a multi-molecule aim_h5 v1.0 project container.";
 aimCH5AddWfxMolecule::usage = "aimCH5AddWfxMolecule[h5Path, molId, wfxPath] imports a .wfx/.wfn file as /molecules/<molId> inside an .aimh5 project container.";
 aimCH5ListMolecules::usage = "aimCH5ListMolecules[h5Path] returns the ordered list of molecule IDs in a multi-molecule .aimh5 project container.";
 aimCH5RunAllMolecules::usage = "aimCH5RunAllMolecules[h5Path, computeIQA, populateIntegrals, backend, nThreads] runs CP search + basin integration across all molecules in a multi-molecule .aimh5 project container.";
@@ -880,7 +880,7 @@ aimCCreateWfn[spec_Association] := Module[{ptr = newCWfn[spec]},
     registerHandle[ptr, <|"geometry" -> <|"atomicZ" -> N[spec["atomicZ"]], "atomXYZ" -> N[spec["atomXYZ"]]|>|>]]
 ];
 
-$formatNames = {"Unknown", "WFNClassic", "WideWFN", "WFX10", "PGAWFX20", "AIMWFX3", "AIMH5"};
+$formatNames = {"Unknown", "WFNClassic", "WideWFN", "WFX10", "PGAWFX20", "AIMWFX3", "AIM_H5"};
 
 aimCLoadWfn[path_String] := Module[{pFmt, pErr, pPerm, pSt, ptr, st, fmt},
   If[!cPathQ[path], Return[Failure["InvalidPath", <|"Path" -> path|>], Module]];

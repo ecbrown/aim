@@ -59,10 +59,10 @@ string(REGEX REPLACE "#[ \t]*include[ \t]*\"[Aa][Ii][Mm]\\.h\"[^\n]*\n" "" WFX_I
 string(REGEX REPLACE "#[ \t]*include[ \t]*\"aim/[^\"]+\"[^\n]*\n" "" WFX_INT_HDR "${WFX_INT_HDR}")
 string(REGEX REPLACE "#[ \t]*include[ \t]*\"aim_internal\\.h\"[^\n]*\n" "" WFX_INT_HDR "${WFX_INT_HDR}")
 
-file(READ "${SRC_DIR}/src/aim_h5_internal.h" AIMH5_INT_HDR)
-string(REGEX REPLACE "#[ \t]*include[ \t]*\"[Aa][Ii][Mm]\\.h\"[^\n]*\n" "" AIMH5_INT_HDR "${AIMH5_INT_HDR}")
-string(REGEX REPLACE "#[ \t]*include[ \t]*\"aim/[^\"]+\"[^\n]*\n" "" AIMH5_INT_HDR "${AIMH5_INT_HDR}")
-string(REGEX REPLACE "#[ \t]*include[ \t]*\"aim_internal\\.h\"[^\n]*\n" "" AIMH5_INT_HDR "${AIMH5_INT_HDR}")
+file(READ "${SRC_DIR}/src/aim_h5_internal.h" AIM_H5_INT_HDR)
+string(REGEX REPLACE "#[ \t]*include[ \t]*\"[Aa][Ii][Mm]\\.h\"[^\n]*\n" "" AIM_H5_INT_HDR "${AIM_H5_INT_HDR}")
+string(REGEX REPLACE "#[ \t]*include[ \t]*\"aim/[^\"]+\"[^\n]*\n" "" AIM_H5_INT_HDR "${AIM_H5_INT_HDR}")
+string(REGEX REPLACE "#[ \t]*include[ \t]*\"aim_internal\\.h\"[^\n]*\n" "" AIM_H5_INT_HDR "${AIM_H5_INT_HDR}")
 
 set(AMALG_C "/*\n")
 string(APPEND AMALG_C " * aim.c — Single-File ISO C17 Amalgamation (Generated Out-of-Source by CMake)\n")
@@ -81,7 +81,7 @@ string(APPEND AMALG_C "#include \"aim.h\"\n\n")
 string(APPEND AMALG_C "${INT_HDR}\n\n")
 string(APPEND AMALG_C "${C4_INT_HDR}\n\n")
 string(APPEND AMALG_C "${WFX_INT_HDR}\n\n")
-string(APPEND AMALG_C "${AIMH5_INT_HDR}\n\n")
+string(APPEND AMALG_C "${AIM_H5_INT_HDR}\n\n")
 
 string(REPLACE "," ";" MODULE_LIST "${MODULE_FILES}")
 foreach(MOD_REL IN LISTS MODULE_LIST)

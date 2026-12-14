@@ -223,9 +223,9 @@ to prove exact occupied-density identity for any reused export. A periodic produ
 on Bloch orbitals, plane waves, or an augmented basis can keep the native field or a labeled grid and bind it to
 the same result provenance. Record sampling, k-point weights and core treatment for that field.
 
-### 4.8 AIM HDF5 Format (`aimh5 v1.0`, Default `.h5`, `.aimh5` Permitted)
+### 4.8 AIM HDF5 Format (`aim_h5 v1.0`, Default `.h5`, `.aimh5` Permitted)
 
-The canonical binary storage format of `AIM` is the **AIM HDF5 format** (shortname **`aimh5 v1.0`**; default file extension **`.h5`**, with **`.aimh5`** also permitted and auto-detected; root HDF5 attributes `format="aimh5"`, `format_name="AIM HDF5"`, `format_version="1.0.0"`, `units="hartree_atomic_units"`, `index_base=0`), designed for compact, bit-exact, zero-based hierarchical storage across relativistic, correlated, and multicomponent quantum-chemistry packages while preserving 1-to-1 interoperability with `.wfx` / `AIM-WFX-3.0`:
+The canonical binary storage format of `AIM` is the **AIM HDF5 format** (shortname **`aim_h5 v1.0`**; default file extension **`.h5`**, with **`.aimh5`** also permitted and auto-detected; root HDF5 attributes `format="aim_h5"`, `format_name="AIM HDF5"`, `format_version="1.0.0"`, `units="hartree_atomic_units"`, `index_base=0`), designed for compact, bit-exact, zero-based hierarchical storage across relativistic, correlated, and multicomponent quantum-chemistry packages while preserving 1-to-1 interoperability with `.wfx` / `AIM-WFX-3.0`:
 
 1. **Zero-Based Indexing & Units:** All `center_index`, orbital, spinor, active-space, and frame indices inside AIM HDF5 datasets are **0-based** (`int32` / `int64`), and all physical quantities use Gaussian Hartree atomic units (`CONVENTIONS.md` Section 3).
 2. **Optional-Dependency Binary Codec, `libver` Bounds, & Thread-Safe Serialized HDF5 I/O:** `AIM` enables HDF5 automatically when `libhdf5` is available (`AIM_ENABLE_HDF5=ON`, defining `AIM_HAVE_HDF5=1` privately in library sources). Public headers (`include/aim.h`, `include/aim/*.h`) never include `<hdf5.h>`. All AIM HDF5 file creation/open uses explicit HDF5 format bounds (`H5Pset_libver_bounds`, default `V110..V110`, configurable via `aim_h5_set_libver`), tracked creation-order indices, and a process-wide recursive mutex (`aim_h5_io_lock`/`unlock`, never held across parallel compute kernels) so one thread accesses `libhdf5` at a time. Builds without HDF5 compile identically and return `AIM_ERR_UNSUPPORTED` when attempting to read/write AIM HDF5 files, falling back cleanly to `.wfx`, `.wfn`, or structured text.
@@ -251,6 +251,7 @@ The canonical binary storage format of `AIM` is the **AIM HDF5 format** (shortna
    12. `/response` (optional linear/magnetic response tensors and relativistic density invariants).
    13. `/wfx_passthrough` (optional UTF-8 raw byte preservation for vendor-specific extension tags).
 4. **Magic-Byte Auto-Detection & Lossless Conversion:** Loaders inspect the 8-byte HDF5 signature (`\x89HDF\r\n\x1a\n`); `aim_wfn_load_file` reports `AIM_FMT_H5`, and `aim_wfx_to_h5` / `aim_h5_to_wfx` convert losslessly to IEEE-754 double precision (`max |Δρ| < 1e-13`).
+5. **CLI Flag Synonyms & Extension Dictation:** CLI tools accept `--h5`, `--aim_h5` (and `--aim-h5`), and `--aimh5` as synonyms alongside `--wfx`; when no explicit output path is supplied, the flag dictates the output file extension (`--h5` and `--aim_h5` select `.h5`, `--aimh5` selects `.aimh5`, and `--wfx` selects `.wfx`).
 
 ---
 
@@ -345,7 +346,7 @@ All automated verifiers (`tests/test_conventions.c`, `wolfram/AIM.wl`, and `tool
     "patch": 1
   },
   "wfx_standard_version": "AIM-WFX-3.0",
-  "aimh5_standard_version": "1.0.0",
+  "aim_h5_standard_version": "1.0.0",
   "super_clifford_algebra": {
     "signature": "G_{4+M_F,4+M_F,0|M_B,M_B}",
     "base_algebra": "G_{4,4,0}",
@@ -452,7 +453,7 @@ All automated verifiers (`tests/test_conventions.c`, `wolfram/AIM.wl`, and `tool
       "wfx_keith_1_0",
       "pga_wfx_2_0",
       "aim_wfx_3_0",
-      "aimh5_v1_0"
+      "aim_h5_v1_0"
     ]
   },
   "topology": {

@@ -1,5 +1,5 @@
 /*
- * aim/h5.h — AIM HDF5 Format (aimh5 v1.0, default .h5 / .aimh5) HDF5 container, libver, locking,
+ * aim/h5.h — AIM HDF5 Format (aim_h5 v1.0, default .h5 / .aimh5) HDF5 container, libver, locking,
  * multi-molecule, /integrals, /approx_density, /aim & /aim/debug traced paths
  *
  * Part of the libaim public API (umbrella header: aim.h).
@@ -15,9 +15,9 @@
 extern "C" {
 #endif
 
-/* aimh5 v1.0 HDF5 binary storage standard (CONVENTIONS.md Section 4.8).
+/* aim_h5 v1.0 HDF5 binary storage standard (CONVENTIONS.md Section 4.8).
  * aim_has_hdf5() returns 1 if libaim was compiled with HDF5 support, 0 otherwise.
- * aim_is_h5_file() checks HDF5 magic bytes and, when HDF5 is available, root attribute format="aimh5".
+ * aim_is_h5_file() checks HDF5 magic bytes and, when HDF5 is available, root attribute format="aim_h5".
  * When HDF5 is disabled, aim_wfx_to_h5 / aim_h5_to_wfx return AIM_ERR_UNSUPPORTED. */
 AIM_API int32_t aim_has_hdf5(void);
 AIM_API int32_t aim_is_h5_file(const char *path);
@@ -154,7 +154,7 @@ AIM_API int32_t aim_h5_populate_md_integrals(
     double tau);
 
 /* -------------------------------------------------------------------------
- * 8b. aimh5 v1.0 /aim Calculation Project Persistence & End-to-End Driver
+ * 8b. aim_h5 v1.0 /aim Calculation Project Persistence & End-to-End Driver
  * ------------------------------------------------------------------------- */
 typedef struct aim_h5_iqa_data {
     int32_t n_atoms;

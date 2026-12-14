@@ -171,14 +171,14 @@ If[aimCHasHDF5[],
     assertTrue[aimCWriteWFX3[specOff, wfxTmp] === 0 &&
       aimCWfxToH5[wfxTmp, h5Tmp] === 0 &&
       aimCIsH5File[h5Tmp] && aimIsH5File[h5Tmp],
-      "aimh5 v1.0 write & detection"];
+      "aim_h5 v1.0 write & detection"];
     aimCWithWfn[h5Tmp, Function[{hH5},
       With[{infoH5 = aimCWfnInfo[hH5], dH5 = aimCEvalDensityBatch[hH5, ptsRT, 2, 1, 2, $ProcessorCount]},
-        assertTrue[infoH5["formatName"] === "AIMH5" && infoH5["nAtoms"] == 2 &&
+        assertTrue[infoH5["formatName"] === "AIM_H5" && infoH5["nAtoms"] == 2 &&
           Max[Abs[dH5[[1, "rho"]] - N[refRT[[1, "rho"]]]]] < 1.*^-13,
-          "aimh5 direct load and density match"]
+          "aim_h5 direct load and density match"]
       ];
-      assertTrue[aimCH5PopulateMDIntegrals[hH5, h5Tmp, 1, 1, 1.*^-13] === 0, "aimh5 /integrals populate"];
+      assertTrue[aimCH5PopulateMDIntegrals[hH5, h5Tmp, 1, 1, 1.*^-13] === 0, "aim_h5 /integrals populate"];
       sMat = aimCH5ReadInt1eMatrix[h5Tmp, "overlap"];
       eriT = aimCH5ReadERIDense[h5Tmp];
       md1 = aimCMDInt1e[hH5];
@@ -188,18 +188,18 @@ If[aimCHasHDF5[],
         Abs[eriT[[1, 1, 1, 1]] - N[Pi^(5/2) / (4.0 * al^(5/2))]] < 1.*^-12 &&
         Max[Abs[eriT - Transpose[eriT, {2, 1, 3, 4}]]] < 1.*^-13 &&
         Max[Abs[eriT - Transpose[eriT, {3, 4, 1, 2}]]] < 1.*^-13,
-        "aimh5 /integrals S, Vnn, and 8-fold COO ERI parity"];
+        "aim_h5 /integrals S, Vnn, and 8-fold COO ERI parity"];
     ]];
-    assertTrue[aimCH5GetFileLibver[h5Tmp] === {2, 2}, "aimh5 default libver is V110"];
+    assertTrue[aimCH5GetFileLibver[h5Tmp] === {2, 2}, "aim_h5 default libver is V110"];
     With[{projRes = aimCH5RunProject[h5Tmp, 0, 1]},
       assertTrue[AssociationQ[projRes] && projRes["status"] == 0 && projRes["nCPs"] == 3 && projRes["nAtoms"] == 2,
-        "aimh5 /aim run project"];
+        "aim_h5 /aim run project"];
       With[{top = aimCH5ReadTopology[h5Tmp], bas = aimCH5ReadBasins[h5Tmp], tp = aimCH5ReadTracedPaths[h5Tmp]},
         assertTrue[AssociationQ[top] && top["nCPs"] == 3 && top["poincareHopf"] == 1 &&
           AssociationQ[bas] && bas["nAtoms"] == 2 && Abs[Total[Lookup[bas["atoms"], "N"]] - 1.] < 1.*^-3 &&
           AssociationQ[tp] && tp["nPaths"] >= 2 &&
           AllTrue[Select[tp["paths"], #["pathKind"] == 1 &], #["converged"] == 1 && Length[#["pointsXYZ"]] >= 2 &],
-          "aimh5 /aim topology, debug traced paths, & basins persistence"]
+          "aim_h5 /aim topology, debug traced paths, & basins persistence"]
       ]
     ];
     Module[{projTmp = newTempFile[], projDotH5, evalDirect, evalH5, evalH5Root},
@@ -213,16 +213,16 @@ If[aimCHasHDF5[],
         aimCH5AddWfxMolecule[projDotH5, "h2p_off", wfxTmp] === 0 &&
         aimCH5RunProject[projDotH5 <> "#h2p_off", 0, 0]["nCPs"] == 3 &&
         Length[aimCH5ReadTracedPaths[projDotH5 <> "#h2p_off"]["paths"]] >= 2,
-        "aimh5 multi-molecule container (.h5 & extensionless) + /approx_density + debug traced paths"];
+        "aim_h5 multi-molecule container (.h5 & extensionless) + /approx_density + debug traced paths"];
       evalDirect = aimCMultipoleApproxDensityEval[specOff, 2, ptsRT, 2];
       evalH5 = aimCH5EvalApproxDensity[projTmp <> "#h2p_off", ptsRT, 2];
       evalH5Root = aimCH5EvalApproxDensity[h5Tmp, ptsRT, 2];
       assertTrue[evalH5 === evalH5Root &&
         Max[Abs[Flatten[Values /@ evalDirect] - Flatten[Values /@ evalH5]]] < 1.*^-13,
-        "aimh5 reloaded /approx_density cartoon matches bit-for-bit across containers and <1e-13 vs specOff"];
+        "aim_h5 reloaded /approx_density cartoon matches bit-for-bit across containers and <1e-13 vs specOff"];
       Quiet[DeleteFile[{projTmp, projDotH5}]]
     ];
-    assertTrue[aimCH5ToWfx[h5Tmp, wfxRtTmp] === 0 && !aimCIsH5File[wfxRtTmp], "aimh5 -> wfx"];
+    assertTrue[aimCH5ToWfx[h5Tmp, wfxRtTmp] === 0 && !aimCIsH5File[wfxRtTmp], "aim_h5 -> wfx"];
   ]
 ];
 

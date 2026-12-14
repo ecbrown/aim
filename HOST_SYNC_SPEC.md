@@ -17,7 +17,7 @@
 | Multiwfn | Molecular WFN/WFX topology, bond paths, atomic basins and integrated properties. Match the input field and refine tolerances for timing comparisons. [Multiwfn quick start](https://sobereva.com/multiwfn/misc/Multiwfn%20quick%20start.pdf) |
 | critic2 | Molecular and periodic critical points, basins and integration, with multiple comparison algorithms and native Elk support. [critic2 manual](https://aoterodelaroza.github.io/critic2/manual/) |
 
-For a molecular state, preserve the Hamiltonian, basis, root and symmetry, and archive the verified `.aimh5` (`aimh5 v1.0`, containing geometry, orbitals/spinors, RDMs, `/integrals`, and `/aim` results) alongside its lossless `.wfx` companion.
+For a molecular state, preserve the Hamiltonian, basis, root and symmetry, and archive the verified `.aimh5` (`aim_h5 v1.0`, containing geometry, orbitals/spinors, RDMs, `/integrals`, and `/aim` results) alongside its lossless `.wfx` companion.
 A one-particle density supplies topology and basin populations. Correlated pair observables such as IQA require a matching
 pair density or 2-RDM. A moving boundary or full current balance also needs the relevant time dependence and flux data.
 For a crystal, preserve the cell, boundary conditions, density representation, core treatment and k-point sampling.

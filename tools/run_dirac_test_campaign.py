@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resumable serial DIRAC -> libaim / AIM HDF5 (aimh5 v1.0) test-suite campaign driver.
+"""Resumable serial DIRAC -> libaim / AIM HDF5 (aim_h5 v1.0) test-suite campaign driver.
 
 Runs selected or all 326 subdirectories of /home/ecbrown/src/dirac/test/ serially
 without modifying /home/ecbrown/src/dirac or /home/ecbrown/src/QTAIM.
@@ -252,9 +252,10 @@ def main():
     pam_scratch = os.path.join(scratch_root, f"pam_{seq:03d}")
     os.makedirs(pam_scratch, exist_ok=True)
 
+    aim_h5_flags = {"--h5", "--aim_h5", "--aim-h5", "--aimh5"}
     has_dirac = any(a == "--dirac" or a.startswith("--dirac=") for a in args)
     has_wfx = any(a == "--wfx" for a in args)
-    has_aimh5 = any(a == "--aimh5" for a in args)
+    has_aim_h5 = any(a in aim_h5_flags for a in args)
     has_section = any(a == "--wfx-section" or a.startswith("--wfx-section=") for a in args)
     has_scratch = any(
         a == "--scratch" or a.startswith("--scratch=") or
@@ -266,13 +267,16 @@ def main():
     for a in args:
         if a.startswith("--dirac="):
             fwd_args.append(f"--dirac={DIRAC_EXE}")
+        elif a in aim_h5_flags:
+            if "--aimh5" not in fwd_args:
+                fwd_args.append("--aimh5")
         else:
             fwd_args.append(a)
     if not has_dirac:
         fwd_args.append(f"--dirac={DIRAC_EXE}")
     if not has_section and not has_wfx:
         fwd_args.append("--wfx")
-    if not has_aimh5:
+    if not has_aim_h5:
         fwd_args.append("--aimh5")
 
     env = os.environ.copy()

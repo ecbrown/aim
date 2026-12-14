@@ -14,7 +14,7 @@ Keep the official Git history so later upstream changes can be merged and checke
 
 ## Two ways to run AIM
 
-- **Standalone and archival (`aimh5`-first).** Write [`aimh5 v1.0`](CONVENTIONS.md#48-aimh5-v10-hdf5-storage-standard-aimh5) (`.aimh5`) as the primary single-file binary project container alongside [AIM-WFX-3.0](CONVENTIONS.md) (`.wfx`) as its lossless text companion / non-HDF5 fallback. Store the solver input, native checkpoint, state identity, unfurled basis, `/integrals`, exported field, and `/aim` topology/basins/IQA results together.
+- **Standalone and archival (`aim_h5`-first).** Write [`aim_h5 v1.0`](CONVENTIONS.md#48-aim-hdf5-format-aim_h5-v10-default-h5-aim_h5-permitted) (`.aimh5`) as the primary single-file binary project container alongside [AIM-WFX-3.0](CONVENTIONS.md) (`.wfx`) as its lossless text companion / non-HDF5 fallback. Store the solver input, native checkpoint, state identity, unfurled basis, `/integrals`, exported field, and `/aim` topology/basins/IQA results together.
   For real-space and plane-wave solvers, preserve the native numerical field with its mesh, units and boundary
   conditions. Report any Gaussian WFX conversion separately with measured representation errors.
 - **In process.** Link the solver to the [C17 ABI](include/AIM.h) through shared or static libaim, or build the

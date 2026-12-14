@@ -3,7 +3,7 @@
  *
  * Tests (on both libaim shared library and single-file AIM.c amalgamation):
  *   1. aim_has_hdf5() / aim_is_h5_file() detection and negative checks
- *      (.wfx, .wfn, missing file, non-aimh5 plain HDF5 file).
+ *      (.wfx, .wfn, missing file, non-aim_h5 plain HDF5 file).
  *   2. Explicit 1D lx, ly, lz storage inside /basis/<sector>/unrolled_primitives
  *      with ZERO keith_type or 2D lmn inside .aimh5, including deletion of
  *      /wfx_passthrough to prove structured HDF5 datasets are authoritative.
@@ -92,7 +92,7 @@ static int compare_wfn_density(
 }
 
 #ifdef AIM_HAVE_HDF5
-static int create_plain_non_aimh5_h5(const char *path)
+static int create_plain_non_aim_h5_h5(const char *path)
 {
     hid_t fid = H5Fcreate(path, H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
     if (fid < 0) return 0;
@@ -194,7 +194,7 @@ static void make_scratch_path(char *out, size_t cap, const char *name)
 }
 
 #if defined(AIM_HAVE_HDF5) && !defined(_WIN32)
-typedef struct aimh5_mt_worker_arg {
+typedef struct aim_h5_mt_worker_arg {
     int          tid;
     int          n_iters;
     const char  *shared_proj;
@@ -202,11 +202,11 @@ typedef struct aimh5_mt_worker_arg {
     const char  *ro_file;
     int          failed;
     double       expected_rho0;
-} aimh5_mt_worker_arg;
+} aim_h5_mt_worker_arg;
 
-static void *aimh5_mt_worker(void *arg_p)
+static void *aim_h5_mt_worker(void *arg_p)
 {
-    aimh5_mt_worker_arg *arg = (aimh5_mt_worker_arg *)arg_p;
+    aim_h5_mt_worker_arg *arg = (aim_h5_mt_worker_arg *)arg_p;
     char spec[1400];
     (void)snprintf(spec, sizeof(spec), "%s#%s", arg->shared_proj, arg->mol_id);
     aim_ctx *tctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 1);
@@ -276,7 +276,7 @@ static void *aimh5_mt_worker(void *arg_p)
                 break;
             }
             if (aim_is_h5_file(arg->ro_file) != 1) {
-                fprintf(stderr, "thread %d iter %d: is_aimh5_file(%s) failed\n", arg->tid, it, arg->ro_file);
+                fprintf(stderr, "thread %d iter %d: is_aim_h5_file(%s) failed\n", arg->tid, it, arg->ro_file);
                 arg->failed = 1;
                 break;
             }
@@ -290,19 +290,19 @@ static void *aimh5_mt_worker(void *arg_p)
 int main(void)
 {
     int32_t has_h5 = aim_has_hdf5();
-    printf("aimh5 v1.0 probe: aim_has_hdf5() = %d\n", (int)has_h5);
+    printf("aim_h5 v1.0 probe: aim_has_hdf5() = %d\n", (int)has_h5);
 
     if (aim_is_h5_file(NULL) != 0 ||
         aim_is_h5_file("") != 0 ||
-        aim_is_h5_file("/nonexistent_aimh5_file.aimh5") != 0) {
+        aim_is_h5_file("/nonexistent_aim_h5_file.aimh5") != 0) {
         fprintf(stderr, "FAIL: invalid paths should return 0 from aim_is_h5_file\n");
         return 1;
     }
 
     char wfx_a[1024], h5_a[1024], wfx_a2[1024];
-    make_scratch_path(wfx_a,  sizeof(wfx_a),  "aimh5_test_scalar_hiL.wfx");
-    make_scratch_path(h5_a,   sizeof(h5_a),   "aimh5_test_scalar_hiL.aimh5");
-    make_scratch_path(wfx_a2, sizeof(wfx_a2), "aimh5_test_scalar_hiL_rt.wfx");
+    make_scratch_path(wfx_a,  sizeof(wfx_a),  "aim_h5_test_scalar_hiL.wfx");
+    make_scratch_path(h5_a,   sizeof(h5_a),   "aim_h5_test_scalar_hiL.aimh5");
+    make_scratch_path(wfx_a2, sizeof(wfx_a2), "aim_h5_test_scalar_hiL_rt.wfx");
 
     /* Build a minimal normalized 1-atom high-L test WFX (1s + 1 d-shell + 21-component h-shell l=5 in LEX order!)
      * Deliberately omit <Primitive Exponents Lx Ly Lz> on wfx_a to test 3rd-party lexicographic h-shell auto-repair! */
@@ -376,10 +376,10 @@ int main(void)
     }
 
     char plain_h5[1024];
-    make_scratch_path(plain_h5, sizeof(plain_h5), "aimh5_test_plain.h5");
-    if (!create_plain_non_aimh5_h5(plain_h5)) return 1;
+    make_scratch_path(plain_h5, sizeof(plain_h5), "aim_h5_test_plain.h5");
+    if (!create_plain_non_aim_h5_h5(plain_h5)) return 1;
     if (aim_is_h5_file(plain_h5) != 0) {
-        fprintf(stderr, "FAIL: plain non-aimh5 HDF5 file misidentified as aimh5\n");
+        fprintf(stderr, "FAIL: plain non-aim_h5 HDF5 file misidentified as aim_h5\n");
         return 1;
     }
     (void)remove(plain_h5);
@@ -387,7 +387,7 @@ int main(void)
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
     if (!ctx) return 1;
 
-    /* Test (a): High-L h-shell lexicographic auto-repair -> aimh5 -> strip passthrough -> load & WFX roundtrip */
+    /* Test (a): High-L h-shell lexicographic auto-repair -> aim_h5 -> strip passthrough -> load & WFX roundtrip */
     int32_t fmt_orig = 0, perm_rep = 0, st = 0;
     double ortho_orig = 0.0;
     aim_wfn *wfn_a = aim_wfn_load_file(wfx_a, &fmt_orig, &ortho_orig, &perm_rep, &st);
@@ -406,11 +406,11 @@ int main(void)
     double ortho_h5 = 0.0;
     aim_wfn *wfn_a_h5 = aim_wfn_load_file(h5_a, &fmt_h5, &ortho_h5, &perm_h5, &st);
     if (!wfn_a_h5 || st != AIM_OK || fmt_h5 != AIM_FMT_H5 || perm_h5 != 0 || ortho_h5 > 1e-10) {
-        fprintf(stderr, "FAIL (a): direct aimh5 load failed (fmt=%d perm=%d ortho=%.3e st=%d)\n",
+        fprintf(stderr, "FAIL (a): direct aim_h5 load failed (fmt=%d perm=%d ortho=%.3e st=%d)\n",
                 (int)fmt_h5, (int)perm_h5, ortho_h5, (int)st);
         return 1;
     }
-    if (!compare_wfn_density(ctx, wfn_a, wfn_a_h5, "scalar_hiL_aimh5", 1e-13)) return 1;
+    if (!compare_wfn_density(ctx, wfn_a, wfn_a_h5, "scalar_hiL_aim_h5", 1e-13)) return 1;
 
     if (aim_h5_to_wfx(h5_a, wfx_a2) != AIM_OK) {
         fprintf(stderr, "FAIL (a): aim_h5_to_wfx failed\n");
@@ -430,9 +430,9 @@ int main(void)
 
     /* Test (b): ECP + <EDF> core density round-trip */
     char wfx_b[1024], h5_b[1024], wfx_b2[1024];
-    make_scratch_path(wfx_b,  sizeof(wfx_b),  "aimh5_test_edf.wfx");
-    make_scratch_path(h5_b,   sizeof(h5_b),   "aimh5_test_edf.aimh5");
-    make_scratch_path(wfx_b2, sizeof(wfx_b2), "aimh5_test_edf_rt.wfx");
+    make_scratch_path(wfx_b,  sizeof(wfx_b),  "aim_h5_test_edf.wfx");
+    make_scratch_path(h5_b,   sizeof(h5_b),   "aim_h5_test_edf.aimh5");
+    make_scratch_path(wfx_b2, sizeof(wfx_b2), "aim_h5_test_edf_rt.wfx");
     {
         double ns = pow(2.0 * 0.5 / 3.14159265358979323846, 0.75);
         char txt[4096];
@@ -461,7 +461,7 @@ int main(void)
     if (!strip_wfx_passthrough_and_check_schema(h5_b, 0, 1)) return 1;
     aim_wfn *wfn_b_h5 = aim_wfn_load_file(h5_b, &fmt_h5, NULL, NULL, &st);
     if (!wfn_b_h5 || st != AIM_OK || fmt_h5 != AIM_FMT_H5) return 1;
-    if (!compare_wfn_density(ctx, wfn_b, wfn_b_h5, "edf_aimh5", 1e-13)) return 1;
+    if (!compare_wfn_density(ctx, wfn_b, wfn_b_h5, "edf_aim_h5", 1e-13)) return 1;
     if (aim_h5_to_wfx(h5_b, wfx_b2) != AIM_OK) return 1;
     aim_wfn *wfn_b_rt = aim_wfn_load_file(wfx_b2, NULL, NULL, NULL, &st);
     if (!wfn_b_rt || st != AIM_OK || !compare_wfn_density(ctx, wfn_b, wfn_b_rt, "edf_wfx_rt", 1e-13)) return 1;
@@ -470,9 +470,9 @@ int main(void)
 
     /* Test (c): State-Specific 1-RDM + Active 2-RDM */
     char wfx_c[1024], h5_c[1024], wfx_c2[1024];
-    make_scratch_path(wfx_c,  sizeof(wfx_c),  "aimh5_test_act2.wfx");
-    make_scratch_path(h5_c,   sizeof(h5_c),   "aimh5_test_act2.aimh5");
-    make_scratch_path(wfx_c2, sizeof(wfx_c2), "aimh5_test_act2_rt.wfx");
+    make_scratch_path(wfx_c,  sizeof(wfx_c),  "aim_h5_test_act2.wfx");
+    make_scratch_path(h5_c,   sizeof(h5_c),   "aim_h5_test_act2.aimh5");
+    make_scratch_path(wfx_c2, sizeof(wfx_c2), "aim_h5_test_act2_rt.wfx");
     {
         double a1 = 1.2, a2 = 0.35;
         double n1 = pow(2.0 * a1 / 3.14159265358979323846, 0.75);
@@ -520,17 +520,17 @@ int main(void)
         fprintf(stderr, "FAIL (c): expected AIM_XC_EXACT_2RDM, got %d vs %d\n", (int)tier_c, (int)tier_h5);
         return 1;
     }
-    if (!compare_wfn_density(ctx, wfn_c_ci, wfn_c_h5ci, "ss_ci_aimh5", 1e-13)) return 1;
-    if (!compare_wfn_density(ctx, wfn_c_zv, wfn_c_h5zv, "ss_zv_aimh5", 1e-13)) return 1;
+    if (!compare_wfn_density(ctx, wfn_c_ci, wfn_c_h5ci, "ss_ci_aim_h5", 1e-13)) return 1;
+    if (!compare_wfn_density(ctx, wfn_c_zv, wfn_c_h5zv, "ss_zv_aim_h5", 1e-13)) return 1;
     aim_wfn_destroy(wfn_c_ci); aim_wfn_destroy(wfn_c_h5ci);
     aim_wfn_destroy(wfn_c_zv); aim_wfn_destroy(wfn_c_h5zv);
     (void)remove(wfx_c); (void)remove(h5_c); (void)remove(wfx_c2);
 
     /* Test (d): Multicomponent <Non-BO Quantum Species> round-trip */
     char wfx_d[1024], h5_d[1024], wfx_d2[1024];
-    make_scratch_path(wfx_d,  sizeof(wfx_d),  "aimh5_test_mc.wfx");
-    make_scratch_path(h5_d,   sizeof(h5_d),   "aimh5_test_mc.aimh5");
-    make_scratch_path(wfx_d2, sizeof(wfx_d2), "aimh5_test_mc_rt.wfx");
+    make_scratch_path(wfx_d,  sizeof(wfx_d),  "aim_h5_test_mc.wfx");
+    make_scratch_path(h5_d,   sizeof(h5_d),   "aim_h5_test_mc.aimh5");
+    make_scratch_path(wfx_d2, sizeof(wfx_d2), "aim_h5_test_mc_rt.wfx");
     {
         double a_e = 0.5, a_p = 18.0;
         double ne_s = pow(2.0 * a_e / 3.14159265358979323846, 0.75);
@@ -591,9 +591,9 @@ int main(void)
 
     /* Test (e): 4-component Dirac <Quaternion Kramers Spinor Basis> + <KRDM Block> + <K2RDM Block> */
     char wfx_e[1024], h5_e[1024], wfx_e2[1024];
-    make_scratch_path(wfx_e,  sizeof(wfx_e),  "aimh5_test_4c.wfx");
-    make_scratch_path(h5_e,   sizeof(h5_e),   "aimh5_test_4c.aimh5");
-    make_scratch_path(wfx_e2, sizeof(wfx_e2), "aimh5_test_4c_rt.wfx");
+    make_scratch_path(wfx_e,  sizeof(wfx_e),  "aim_h5_test_4c.wfx");
+    make_scratch_path(h5_e,   sizeof(h5_e),   "aim_h5_test_4c.aimh5");
+    make_scratch_path(wfx_e2, sizeof(wfx_e2), "aim_h5_test_4c_rt.wfx");
     {
         double nl = pow(2.0 * 1.1 / 3.14159265358979323846, 0.75);
         double ns = pow(2.0 * 3.5 / 3.14159265358979323846, 0.75);
@@ -672,8 +672,8 @@ int main(void)
     /* Test (f): /integrals storage (1e S/T/Vne/Hcore/Vnn, dense & 8-fold COO ERI, Cholesky DF, real+complex AOM) */
     {
         char wfx_f[1024], h5_f[1024];
-        make_scratch_path(wfx_f, sizeof(wfx_f), "aimh5_test_ints.wfx");
-        make_scratch_path(h5_f,  sizeof(h5_f),  "aimh5_test_ints.aimh5");
+        make_scratch_path(wfx_f, sizeof(wfx_f), "aim_h5_test_ints.wfx");
+        make_scratch_path(h5_f,  sizeof(h5_f),  "aim_h5_test_ints.aimh5");
         const double Z_h2[2] = {1.0, 1.0};
         const double xyz_h2[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
         const int32_t ctr0[2] = {0, 1}, kt[2] = {1, 1};
@@ -693,7 +693,7 @@ int main(void)
         }
         if (aim_wfn_write_wfx3(wfn_h2, wfx_f) != AIM_OK ||
             aim_wfx_to_h5(wfx_f, h5_f) != AIM_OK) {
-            fprintf(stderr, "FAIL (f): wfx_to_aimh5 failed\n");
+            fprintf(stderr, "FAIL (f): wfx_to_aim_h5 failed\n");
             return 1;
         }
 
@@ -812,8 +812,8 @@ int main(void)
     /* Test (g): /aim calculation project runner + topology, basins, and 4c IQA persistence */
     {
         char wfx_g[1024], h5_g[1024];
-        make_scratch_path(wfx_g, sizeof(wfx_g), "aimh5_test_proj.wfx");
-        make_scratch_path(h5_g,  sizeof(h5_g),  "aimh5_test_proj.aimh5");
+        make_scratch_path(wfx_g, sizeof(wfx_g), "aim_h5_test_proj.wfx");
+        make_scratch_path(h5_g,  sizeof(h5_g),  "aim_h5_test_proj.aimh5");
         const double Z_h2[2] = {1.0, 1.0};
         const double xyz_h2[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
         const int32_t ctr0[2] = {0, 1}, kt[2] = {1, 1};
@@ -911,7 +911,7 @@ int main(void)
             return 1;
         }
         char h5_h[1024];
-        make_scratch_path(h5_h, sizeof(h5_h), "aimh5_test_libver.aimh5");
+        make_scratch_path(h5_h, sizeof(h5_h), "aim_h5_test_libver.aimh5");
         if (aim_h5_project_create(h5_h, "Libver Check") != AIM_OK) {
             fprintf(stderr, "FAIL (h): aim_h5_project_create failed\n");
             return 1;
@@ -945,11 +945,11 @@ int main(void)
     /* Test (i), (j), (k): Multi-molecule project, /approx_density cartoon 0-ULP roundtrip, & MT HDF5 I/O stress */
     {
         char proj_h5[1024], wfx_edf_i[1024], wfx_he_i[1024], wfx_4c_i[1024], wfx_ext_i[1024];
-        make_scratch_path(proj_h5,   sizeof(proj_h5),   "aimh5_test_multi.h5");
-        make_scratch_path(wfx_edf_i, sizeof(wfx_edf_i), "aimh5_test_multi_edf.wfx");
-        make_scratch_path(wfx_he_i,  sizeof(wfx_he_i),  "aimh5_test_multi_he.wfx");
-        make_scratch_path(wfx_4c_i,  sizeof(wfx_4c_i),  "aimh5_test_multi_4c.wfx");
-        make_scratch_path(wfx_ext_i, sizeof(wfx_ext_i), "aimh5_test_multi_ext4c.wfx");
+        make_scratch_path(proj_h5,   sizeof(proj_h5),   "aim_h5_test_multi.h5");
+        make_scratch_path(wfx_edf_i, sizeof(wfx_edf_i), "aim_h5_test_multi_edf.wfx");
+        make_scratch_path(wfx_he_i,  sizeof(wfx_he_i),  "aim_h5_test_multi_he.wfx");
+        make_scratch_path(wfx_4c_i,  sizeof(wfx_4c_i),  "aim_h5_test_multi_4c.wfx");
+        make_scratch_path(wfx_ext_i, sizeof(wfx_ext_i), "aim_h5_test_multi_ext4c.wfx");
 
         const double Z_h2[2] = {1.0, 1.0};
         const double xyz_h2[6] = {0.11, -0.07, -0.7, 0.11, -0.07, 0.7};
@@ -1233,7 +1233,7 @@ int main(void)
                 }
             }
             pthread_t thrs[8];
-            aimh5_mt_worker_arg args[8];
+            aim_h5_mt_worker_arg args[8];
             for (int t = 0; t < 8; ++t) {
                 args[t].tid = t;
                 args[t].n_iters = 16;
@@ -1242,7 +1242,7 @@ int main(void)
                 args[t].ro_file = proj_h5;
                 args[t].failed = 0;
                 args[t].expected_rho0 = rho_ref0;
-                if (pthread_create(&thrs[t], NULL, aimh5_mt_worker, &args[t]) != 0) {
+                if (pthread_create(&thrs[t], NULL, aim_h5_mt_worker, &args[t]) != 0) {
                     for (int k = 0; k < t; ++k) (void)pthread_join(thrs[k], NULL);
                     fprintf(stderr, "FAIL (k): pthread_create failed for thread %d\n", t);
                     return 1;

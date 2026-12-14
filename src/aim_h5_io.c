@@ -1,5 +1,5 @@
 /*
- * aim_h5_io.c — aimh5 v1.0 HDF5 Locking, libver Bounds, Project Containers & Helpers
+ * aim_h5_io.c — aim_h5 v1.0 HDF5 Locking, libver Bounds, Project Containers & Helpers
  *
  * Implements:
  *   - Process-wide recursive mutex serializing all libhdf5 calls ("one thread access at a time");
@@ -17,48 +17,48 @@
  * ------------------------------------------------------------------------- */
 
 #if defined(_WIN32)
-static INIT_ONCE g_aimh5_mu_once = INIT_ONCE_STATIC_INIT;
-static CRITICAL_SECTION g_aimh5_io_cs;
-static BOOL CALLBACK aimh5_init_mu_win(PINIT_ONCE once, PVOID param, PVOID *ctx)
+static INIT_ONCE g_aim_h5_mu_once = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION g_aim_h5_io_cs;
+static BOOL CALLBACK aim_h5_init_mu_win(PINIT_ONCE once, PVOID param, PVOID *ctx)
 {
     (void)once; (void)param; (void)ctx;
-    InitializeCriticalSection(&g_aimh5_io_cs);
+    InitializeCriticalSection(&g_aim_h5_io_cs);
     return TRUE;
 }
 void aim_h5_io_lock(void)
 {
-    InitOnceExecuteOnce(&g_aimh5_mu_once, aimh5_init_mu_win, NULL, NULL);
-    EnterCriticalSection(&g_aimh5_io_cs);
+    InitOnceExecuteOnce(&g_aim_h5_mu_once, aim_h5_init_mu_win, NULL, NULL);
+    EnterCriticalSection(&g_aim_h5_io_cs);
 }
 void aim_h5_io_unlock(void)
 {
-    InitOnceExecuteOnce(&g_aimh5_mu_once, aimh5_init_mu_win, NULL, NULL);
-    LeaveCriticalSection(&g_aimh5_io_cs);
+    InitOnceExecuteOnce(&g_aim_h5_mu_once, aim_h5_init_mu_win, NULL, NULL);
+    LeaveCriticalSection(&g_aim_h5_io_cs);
 }
 #else
-static pthread_once_t g_aimh5_mu_once = PTHREAD_ONCE_INIT;
-static pthread_mutex_t g_aimh5_io_mu;
-static void aimh5_init_mu_posix(void)
+static pthread_once_t g_aim_h5_mu_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t g_aim_h5_io_mu;
+static void aim_h5_init_mu_posix(void)
 {
     pthread_mutexattr_t attr;
     pthread_mutexattr_init(&attr);
     pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
-    pthread_mutex_init(&g_aimh5_io_mu, &attr);
+    pthread_mutex_init(&g_aim_h5_io_mu, &attr);
     pthread_mutexattr_destroy(&attr);
 }
 void aim_h5_io_lock(void)
 {
-    (void)pthread_once(&g_aimh5_mu_once, aimh5_init_mu_posix);
-    (void)pthread_mutex_lock(&g_aimh5_io_mu);
+    (void)pthread_once(&g_aim_h5_mu_once, aim_h5_init_mu_posix);
+    (void)pthread_mutex_lock(&g_aim_h5_io_mu);
 }
 void aim_h5_io_unlock(void)
 {
-    (void)pthread_once(&g_aimh5_mu_once, aimh5_init_mu_posix);
-    (void)pthread_mutex_unlock(&g_aimh5_io_mu);
+    (void)pthread_once(&g_aim_h5_mu_once, aim_h5_init_mu_posix);
+    (void)pthread_mutex_unlock(&g_aim_h5_io_mu);
 }
 #endif
 
-static int aimh5_ends_with_ci(const char *s, size_t n, const char *suf)
+static int aim_h5_ends_with_ci(const char *s, size_t n, const char *suf)
 {
     size_t sn = strlen(suf);
     if (n < sn) return 0;
@@ -68,7 +68,7 @@ static int aimh5_ends_with_ci(const char *s, size_t n, const char *suf)
     return 1;
 }
 
-static int aimh5_valid_mol_id(const char *m)
+static int aim_h5_valid_mol_id(const char *m)
 {
     if (!m || !*m || strlen(m) > 255u) return 0;
     if (strcmp(m, ".") == 0 || strcmp(m, "..") == 0) return 0;
@@ -79,7 +79,7 @@ static int aimh5_valid_mol_id(const char *m)
     return 1;
 }
 
-AIM_INTERNAL int32_t aimh5_split_path_target(
+AIM_INTERNAL int32_t aim_h5_split_path_target(
     const char *spec, char **file_path_out, char **mol_id_out)
 {
     if (file_path_out) *file_path_out = NULL;
@@ -91,8 +91,8 @@ AIM_INTERNAL int32_t aimh5_split_path_target(
     if (hash && hash > spec && hash[1] != '\0') {
         size_t prefix_len = (size_t)(hash - spec);
         const char *mol = hash + 1;
-        int looks_h5 = aimh5_ends_with_ci(spec, prefix_len, ".aimh5") ||
-                       aimh5_ends_with_ci(spec, prefix_len, ".h5");
+        int looks_h5 = aim_h5_ends_with_ci(spec, prefix_len, ".aimh5") ||
+                       aim_h5_ends_with_ci(spec, prefix_len, ".h5");
         if (!looks_h5) {
             char *probe = (char *)malloc(prefix_len + 1u);
             if (probe) {
@@ -109,7 +109,7 @@ AIM_INTERNAL int32_t aimh5_split_path_target(
             }
         }
         if (looks_h5) {
-            if (!aimh5_valid_mol_id(mol)) return AIM_ERR_ARG;
+            if (!aim_h5_valid_mol_id(mol)) return AIM_ERR_ARG;
             char *fp = (char *)malloc(prefix_len + 1u);
             size_t mlen = strlen(mol);
             char *mid = (char *)malloc(mlen + 1u);
@@ -143,7 +143,7 @@ AIM_INTERNAL int aim_h5_file_has_magic(const char *path)
 {
     if (!path || !*path) return 0;
     char *fpath = NULL, *mid = NULL;
-    if (aimh5_split_path_target(path, &fpath, &mid) != AIM_OK || !fpath) {
+    if (aim_h5_split_path_target(path, &fpath, &mid) != AIM_OK || !fpath) {
         free(fpath); free(mid);
         return 0;
     }
@@ -166,8 +166,8 @@ int32_t aim_has_hdf5(void)
 #endif
 }
 
-static int32_t g_aimh5_libver_low  = AIM_H5_LIBVER_V110;
-static int32_t g_aimh5_libver_high = AIM_H5_LIBVER_V110;
+static int32_t g_aim_h5_libver_low  = AIM_H5_LIBVER_V110;
+static int32_t g_aim_h5_libver_high = AIM_H5_LIBVER_V110;
 
 int32_t aim_h5_set_libver(int32_t low_bound, int32_t high_bound)
 {
@@ -177,8 +177,8 @@ int32_t aim_h5_set_libver(int32_t low_bound, int32_t high_bound)
         return AIM_ERR_ARG;
     }
     aim_h5_io_lock();
-    g_aimh5_libver_low = low_bound;
-    g_aimh5_libver_high = high_bound;
+    g_aim_h5_libver_low = low_bound;
+    g_aim_h5_libver_high = high_bound;
     aim_h5_io_unlock();
     return AIM_OK;
 }
@@ -187,8 +187,8 @@ int32_t aim_h5_get_libver(int32_t *low_bound_out, int32_t *high_bound_out)
 {
     if (!low_bound_out || !high_bound_out) return AIM_ERR_ARG;
     aim_h5_io_lock();
-    *low_bound_out = g_aimh5_libver_low;
-    *high_bound_out = g_aimh5_libver_high;
+    *low_bound_out = g_aim_h5_libver_low;
+    *high_bound_out = g_aim_h5_libver_high;
     aim_h5_io_unlock();
     return AIM_OK;
 }
@@ -520,7 +520,7 @@ int32_t aim_h5_read_traced_paths(
 
 #else /* AIM_HAVE_HDF5 */
 
-AIM_INTERNAL int aimh5_pid(void)
+AIM_INTERNAL int aim_h5_pid(void)
 {
 #if defined(_WIN32)
     return (int)_getpid();
@@ -529,7 +529,7 @@ AIM_INTERNAL int aimh5_pid(void)
 #endif
 }
 
-static H5F_libver_t aimh5_map_h5_libver(int32_t lv)
+static H5F_libver_t aim_h5_map_h5_libver(int32_t lv)
 {
     switch (lv) {
     case AIM_H5_LIBVER_V18:
@@ -562,7 +562,7 @@ static H5F_libver_t aimh5_map_h5_libver(int32_t lv)
     }
 }
 
-AIM_INTERNAL const char *aimh5_libver_tag(int32_t lv)
+AIM_INTERNAL const char *aim_h5_libver_tag(int32_t lv)
 {
     switch (lv) {
     case AIM_H5_LIBVER_V18:    return "v18";
@@ -574,7 +574,7 @@ AIM_INTERNAL const char *aimh5_libver_tag(int32_t lv)
     }
 }
 
-static int32_t aimh5_parse_libver_tag(const char *tag)
+static int32_t aim_h5_parse_libver_tag(const char *tag)
 {
     if (!tag) return 0;
     if (strcmp(tag, "v18") == 0)    return AIM_H5_LIBVER_V18;
@@ -585,14 +585,14 @@ static int32_t aimh5_parse_libver_tag(const char *tag)
     return 0;
 }
 
-AIM_INTERNAL hid_t aimh5_make_fapl(int for_write)
+AIM_INTERNAL hid_t aim_h5_make_fapl(int for_write)
 {
     hid_t fapl = H5Pcreate(H5P_FILE_ACCESS);
     if (fapl < 0) return -1;
     (void)H5Pset_fclose_degree(fapl, H5F_CLOSE_STRONG);
     if (for_write) {
-        H5F_libver_t lo = aimh5_map_h5_libver(g_aimh5_libver_low);
-        H5F_libver_t hi = aimh5_map_h5_libver(g_aimh5_libver_high);
+        H5F_libver_t lo = aim_h5_map_h5_libver(g_aim_h5_libver_low);
+        H5F_libver_t hi = aim_h5_map_h5_libver(g_aim_h5_libver_high);
         if (H5Pset_libver_bounds(fapl, lo, hi) < 0) {
             H5Pclose(fapl);
             return -1;
@@ -601,7 +601,7 @@ AIM_INTERNAL hid_t aimh5_make_fapl(int for_write)
     return fapl;
 }
 
-AIM_INTERNAL hid_t aimh5_make_fcpl(void)
+AIM_INTERNAL hid_t aim_h5_make_fcpl(void)
 {
     hid_t fcpl = H5Pcreate(H5P_FILE_CREATE);
     if (fcpl < 0) return -1;
@@ -610,7 +610,7 @@ AIM_INTERNAL hid_t aimh5_make_fcpl(void)
     return fcpl;
 }
 
-AIM_INTERNAL hid_t aimh5_make_gcpl(void)
+AIM_INTERNAL hid_t aim_h5_make_gcpl(void)
 {
     hid_t gcpl = H5Pcreate(H5P_GROUP_CREATE);
     if (gcpl < 0) return -1;
@@ -619,7 +619,7 @@ AIM_INTERNAL hid_t aimh5_make_gcpl(void)
     return gcpl;
 }
 
-AIM_INTERNAL void aimh5_silence_h5_errors_begin(H5E_auto2_t *old_func, void **old_client)
+AIM_INTERNAL void aim_h5_silence_h5_errors_begin(H5E_auto2_t *old_func, void **old_client)
 {
     *old_func = NULL;
     *old_client = NULL;
@@ -627,7 +627,7 @@ AIM_INTERNAL void aimh5_silence_h5_errors_begin(H5E_auto2_t *old_func, void **ol
     (void)H5Eset_auto2(H5E_DEFAULT, NULL, NULL);
 }
 
-AIM_INTERNAL void aimh5_silence_h5_errors_end(H5E_auto2_t old_func, void *old_client)
+AIM_INTERNAL void aim_h5_silence_h5_errors_end(H5E_auto2_t old_func, void *old_client)
 {
     (void)H5Eset_auto2(H5E_DEFAULT, old_func, old_client);
 }
@@ -639,22 +639,22 @@ int32_t aim_h5_get_file_libver(
     *low_bound_out = 0;
     *high_bound_out = 0;
     char *fpath = NULL, *mid = NULL;
-    int32_t src = aimh5_split_path_target(h5_path, &fpath, &mid);
+    int32_t src = aim_h5_split_path_target(h5_path, &fpath, &mid);
     free(mid);
     if (src != AIM_OK) { free(fpath); return src; }
     if (!aim_h5_file_has_magic(fpath)) { free(fpath); return AIM_ERR_IO; }
 
     aim_h5_io_lock();
     H5E_auto2_t old_f; void *old_c;
-    aimh5_silence_h5_errors_begin(&old_f, &old_c);
-    hid_t fapl = aimh5_make_fapl(0);
+    aim_h5_silence_h5_errors_begin(&old_f, &old_c);
+    hid_t fapl = aim_h5_make_fapl(0);
     hid_t fid = (fapl >= 0) ? H5Fopen(fpath, H5F_ACC_RDONLY, fapl) : -1;
     if (fapl >= 0) H5Pclose(fapl);
     int32_t rc = AIM_ERR_IO;
     if (fid >= 0) {
         char tag[32] = {0};
-        if (aimh5_h5_get_str_attr(fid, "hdf5_libver", tag, sizeof(tag))) {
-            int32_t lv = aimh5_parse_libver_tag(tag);
+        if (aim_h5_h5_get_str_attr(fid, "hdf5_libver", tag, sizeof(tag))) {
+            int32_t lv = aim_h5_parse_libver_tag(tag);
             if (lv > 0) {
                 *low_bound_out = lv;
                 *high_bound_out = lv;
@@ -677,7 +677,7 @@ int32_t aim_h5_get_file_libver(
         }
         H5Fclose(fid);
     }
-    aimh5_silence_h5_errors_end(old_f, old_c);
+    aim_h5_silence_h5_errors_end(old_f, old_c);
     aim_h5_io_unlock();
     free(fpath);
     return rc;
@@ -687,7 +687,7 @@ int32_t aim_h5_get_file_libver(
  * Portable Dynamic String Buffer & Tag Helpers (ISO C17)
  * ------------------------------------------------------------------------- */
 
-AIM_INTERNAL void aimh5_sbuf_free(aimh5_sbuf *sb)
+AIM_INTERNAL void aim_h5_sbuf_free(aim_h5_sbuf *sb)
 {
     if (!sb) return;
     free(sb->data);
@@ -696,7 +696,7 @@ AIM_INTERNAL void aimh5_sbuf_free(aimh5_sbuf *sb)
     sb->cap = 0;
 }
 
-static int aimh5_sbuf_reserve(aimh5_sbuf *sb, size_t add)
+static int aim_h5_sbuf_reserve(aim_h5_sbuf *sb, size_t add)
 {
     if (sb->oom) return 0;
     if (add > SIZE_MAX - sb->len - 1u) {
@@ -723,16 +723,16 @@ static int aimh5_sbuf_reserve(aimh5_sbuf *sb, size_t add)
     return 1;
 }
 
-AIM_INTERNAL void aimh5_sbuf_append_n(aimh5_sbuf *sb, const char *s, size_t n)
+AIM_INTERNAL void aim_h5_sbuf_append_n(aim_h5_sbuf *sb, const char *s, size_t n)
 {
     if (!s || n == 0 || sb->oom) return;
-    if (!aimh5_sbuf_reserve(sb, n)) return;
+    if (!aim_h5_sbuf_reserve(sb, n)) return;
     memcpy(sb->data + sb->len, s, n);
     sb->len += n;
     sb->data[sb->len] = '\0';
 }
 
-AIM_INTERNAL void aimh5_sbuf_printf(aimh5_sbuf *sb, const char *fmt, ...)
+AIM_INTERNAL void aim_h5_sbuf_printf(aim_h5_sbuf *sb, const char *fmt, ...)
 {
     if (sb->oom) return;
     va_list ap, ap2;
@@ -748,17 +748,17 @@ AIM_INTERNAL void aimh5_sbuf_printf(aimh5_sbuf *sb, const char *fmt, ...)
     }
     if ((size_t)n < sizeof(stack)) {
         va_end(ap2);
-        aimh5_sbuf_append_n(sb, stack, (size_t)n);
+        aim_h5_sbuf_append_n(sb, stack, (size_t)n);
         return;
     }
-    if (aimh5_sbuf_reserve(sb, (size_t)n)) {
+    if (aim_h5_sbuf_reserve(sb, (size_t)n)) {
         (void)vsnprintf(sb->data + sb->len, (size_t)n + 1u, fmt, ap2);
         sb->len += (size_t)n;
     }
     va_end(ap2);
 }
 
-static const char *aimh5_find_substr_span(const char *buf, const char *end, const char *needle)
+static const char *aim_h5_find_substr_span(const char *buf, const char *end, const char *needle)
 {
     if (!buf || !end || !needle || !*needle || end < buf) return NULL;
     size_t nlen = strlen(needle);
@@ -773,7 +773,7 @@ static const char *aimh5_find_substr_span(const char *buf, const char *end, cons
     return NULL;
 }
 
-AIM_INTERNAL const char *aimh5_find_tag_span(
+AIM_INTERNAL const char *aim_h5_find_tag_span(
     const char *buf, const char *end, const char *tag, const char **end_out)
 {
     if (end_out) *end_out = NULL;
@@ -783,22 +783,22 @@ AIM_INTERNAL const char *aimh5_find_tag_span(
     char open[128], close[128];
     if (snprintf(open, sizeof(open), "<%s>", tag) >= (int)sizeof(open) ||
         snprintf(close, sizeof(close), "</%s>", tag) >= (int)sizeof(close)) return NULL;
-    const char *p = aimh5_find_substr_span(buf, limit, open);
+    const char *p = aim_h5_find_substr_span(buf, limit, open);
     if (!p) return NULL;
     p += strlen(open);
-    const char *q = aimh5_find_substr_span(p, limit, close);
+    const char *q = aim_h5_find_substr_span(p, limit, close);
     if (!q) return NULL;
     if (end_out) *end_out = q;
     return p;
 }
 
-AIM_INTERNAL int aimh5_copy_trimmed_tag(
+AIM_INTERNAL int aim_h5_copy_trimmed_tag(
     const char *buf, const char *end, const char *tag, char *out, size_t cap)
 {
     if (!out || cap == 0) return 0;
     out[0] = '\0';
     const char *tag_end = NULL;
-    const char *p = aimh5_find_tag_span(buf, end, tag, &tag_end);
+    const char *p = aim_h5_find_tag_span(buf, end, tag, &tag_end);
     if (!p || !tag_end) return 0;
     while (p < tag_end && isspace((unsigned char)*p)) ++p;
     while (tag_end > p && isspace((unsigned char)tag_end[-1])) --tag_end;
@@ -809,7 +809,7 @@ AIM_INTERNAL int aimh5_copy_trimmed_tag(
     return 1;
 }
 
-AIM_INTERNAL int aimh5_read_ints_cur(const char **cur, const char *end, size_t n, int32_t *out)
+AIM_INTERNAL int aim_h5_read_ints_cur(const char **cur, const char *end, size_t n, int32_t *out)
 {
     const char *p = *cur;
     for (size_t i = 0; i < n; ++i) {
@@ -826,7 +826,7 @@ AIM_INTERNAL int aimh5_read_ints_cur(const char **cur, const char *end, size_t n
     return 1;
 }
 
-AIM_INTERNAL int aimh5_read_reals_cur(const char **cur, const char *end, size_t n, double *out)
+AIM_INTERNAL int aim_h5_read_reals_cur(const char **cur, const char *end, size_t n, double *out)
 {
     const char *p = *cur;
     for (size_t i = 0; i < n; ++i) {
@@ -842,7 +842,7 @@ AIM_INTERNAL int aimh5_read_reals_cur(const char **cur, const char *end, size_t 
     return 1;
 }
 
-AIM_INTERNAL int aimh5_read_reals_allow_unavail_cur(
+AIM_INTERNAL int aim_h5_read_reals_allow_unavail_cur(
     const char **cur, const char *end, size_t n, double *out)
 {
     const char *p = *cur;
@@ -865,7 +865,7 @@ AIM_INTERNAL int aimh5_read_reals_allow_unavail_cur(
     return 1;
 }
 
-AIM_INTERNAL int aimh5_read_token_cur(const char **cur, const char *end, char *tok, size_t cap)
+AIM_INTERNAL int aim_h5_read_token_cur(const char **cur, const char *end, char *tok, size_t cap)
 {
     if (!cur || !*cur || !end || !tok || cap < 2u) return 0;
     const char *p = *cur;
@@ -880,22 +880,22 @@ AIM_INTERNAL int aimh5_read_token_cur(const char **cur, const char *end, char *t
     return 1;
 }
 
-AIM_INTERNAL int aimh5_block_ints_span(
+AIM_INTERNAL int aim_h5_block_ints_span(
     const char *buf, const char *end, const char *tag, size_t n, int32_t *out)
 {
     const char *tag_end = NULL;
-    const char *p = aimh5_find_tag_span(buf, end, tag, &tag_end);
-    if (!p || !aimh5_read_ints_cur(&p, tag_end, n, out)) return 0;
+    const char *p = aim_h5_find_tag_span(buf, end, tag, &tag_end);
+    if (!p || !aim_h5_read_ints_cur(&p, tag_end, n, out)) return 0;
     while (p < tag_end && isspace((unsigned char)*p)) ++p;
     return p == tag_end;
 }
 
-AIM_INTERNAL int aimh5_block_reals_span(
+AIM_INTERNAL int aim_h5_block_reals_span(
     const char *buf, const char *end, const char *tag, size_t n, double *out)
 {
     const char *tag_end = NULL;
-    const char *p = aimh5_find_tag_span(buf, end, tag, &tag_end);
-    if (!p || !aimh5_read_reals_cur(&p, tag_end, n, out)) return 0;
+    const char *p = aim_h5_find_tag_span(buf, end, tag, &tag_end);
+    if (!p || !aim_h5_read_reals_cur(&p, tag_end, n, out)) return 0;
     while (p < tag_end && isspace((unsigned char)*p)) ++p;
     return p == tag_end;
 }
@@ -904,43 +904,43 @@ AIM_INTERNAL int aimh5_block_reals_span(
  * HDF5 v2 C API Safe Wrappers (Explicit v2 Symbols, Zero Deprecated Macros)
  * ------------------------------------------------------------------------- */
 
-AIM_INTERNAL hid_t aimh5_h5_group_create(hid_t loc, const char *name)
+AIM_INTERNAL hid_t aim_h5_h5_group_create(hid_t loc, const char *name)
 {
-    hid_t gcpl = aimh5_make_gcpl();
+    hid_t gcpl = aim_h5_make_gcpl();
     hid_t g = (gcpl >= 0) ? H5Gcreate2(loc, name, H5P_DEFAULT, gcpl, H5P_DEFAULT)
                           : H5Gcreate2(loc, name, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
     if (gcpl >= 0) H5Pclose(gcpl);
     return g;
 }
 
-AIM_INTERNAL hid_t aimh5_h5_group_open_opt(hid_t loc, const char *name)
+AIM_INTERNAL hid_t aim_h5_h5_group_open_opt(hid_t loc, const char *name)
 {
     htri_t ex = H5Lexists(loc, name, H5P_DEFAULT);
     if (ex <= 0) return -1;
     return H5Gopen2(loc, name, H5P_DEFAULT);
 }
 
-AIM_INTERNAL int aimh5_h5_link_exists(hid_t loc, const char *name)
+AIM_INTERNAL int aim_h5_h5_link_exists(hid_t loc, const char *name)
 {
     return H5Lexists(loc, name, H5P_DEFAULT) > 0;
 }
 
-AIM_INTERNAL hid_t aimh5_h5_ensure_group(hid_t loc, const char *name)
+AIM_INTERNAL hid_t aim_h5_h5_ensure_group(hid_t loc, const char *name)
 {
     if (H5Lexists(loc, name, H5P_DEFAULT) > 0) {
         return H5Gopen2(loc, name, H5P_DEFAULT);
     }
-    return aimh5_h5_group_create(loc, name);
+    return aim_h5_h5_group_create(loc, name);
 }
 
-AIM_INTERNAL void aimh5_h5_delete_if_exists(hid_t loc, const char *name)
+AIM_INTERNAL void aim_h5_h5_delete_if_exists(hid_t loc, const char *name)
 {
     if (H5Lexists(loc, name, H5P_DEFAULT) > 0) {
         (void)H5Ldelete(loc, name, H5P_DEFAULT);
     }
 }
 
-AIM_INTERNAL int aimh5_h5_put_str_attr(hid_t loc, const char *name, const char *val)
+AIM_INTERNAL int aim_h5_h5_put_str_attr(hid_t loc, const char *name, const char *val)
 {
     const char *s = val ? val : "";
     size_t len = strlen(s) + 1u;
@@ -965,13 +965,13 @@ AIM_INTERNAL int aimh5_h5_put_str_attr(hid_t loc, const char *name, const char *
     return st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_replace_str_attr(hid_t loc, const char *name, const char *val)
+AIM_INTERNAL int aim_h5_h5_replace_str_attr(hid_t loc, const char *name, const char *val)
 {
     if (H5Aexists(loc, name) > 0) (void)H5Adelete(loc, name);
-    return aimh5_h5_put_str_attr(loc, name, val);
+    return aim_h5_h5_put_str_attr(loc, name, val);
 }
 
-AIM_INTERNAL int aimh5_h5_put_i32_attr(hid_t loc, const char *name, int32_t val)
+AIM_INTERNAL int aim_h5_h5_put_i32_attr(hid_t loc, const char *name, int32_t val)
 {
     hid_t sid = H5Screate(H5S_SCALAR);
     if (sid < 0) return 0;
@@ -982,13 +982,13 @@ AIM_INTERNAL int aimh5_h5_put_i32_attr(hid_t loc, const char *name, int32_t val)
     return aid >= 0 && st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_replace_i32_attr(hid_t loc, const char *name, int32_t val)
+AIM_INTERNAL int aim_h5_h5_replace_i32_attr(hid_t loc, const char *name, int32_t val)
 {
     if (H5Aexists(loc, name) > 0) (void)H5Adelete(loc, name);
-    return aimh5_h5_put_i32_attr(loc, name, val);
+    return aim_h5_h5_put_i32_attr(loc, name, val);
 }
 
-AIM_INTERNAL int aimh5_h5_put_i64_attr(hid_t loc, const char *name, int64_t val)
+AIM_INTERNAL int aim_h5_h5_put_i64_attr(hid_t loc, const char *name, int64_t val)
 {
     if (H5Aexists(loc, name) > 0) (void)H5Adelete(loc, name);
     hid_t sid = H5Screate(H5S_SCALAR);
@@ -1000,7 +1000,7 @@ AIM_INTERNAL int aimh5_h5_put_i64_attr(hid_t loc, const char *name, int64_t val)
     return aid >= 0 && st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_put_f64_attr(hid_t loc, const char *name, double val)
+AIM_INTERNAL int aim_h5_h5_put_f64_attr(hid_t loc, const char *name, double val)
 {
     if (H5Aexists(loc, name) > 0) (void)H5Adelete(loc, name);
     hid_t sid = H5Screate(H5S_SCALAR);
@@ -1012,7 +1012,7 @@ AIM_INTERNAL int aimh5_h5_put_f64_attr(hid_t loc, const char *name, double val)
     return aid >= 0 && st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_put_i32_scalar(hid_t loc, const char *name, int32_t val)
+AIM_INTERNAL int aim_h5_h5_put_i32_scalar(hid_t loc, const char *name, int32_t val)
 {
     hid_t sid = H5Screate(H5S_SCALAR);
     if (sid < 0) return 0;
@@ -1023,7 +1023,7 @@ AIM_INTERNAL int aimh5_h5_put_i32_scalar(hid_t loc, const char *name, int32_t va
     return did >= 0 && st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_put_f64_scalar(hid_t loc, const char *name, double val)
+AIM_INTERNAL int aim_h5_h5_put_f64_scalar(hid_t loc, const char *name, double val)
 {
     hid_t sid = H5Screate(H5S_SCALAR);
     if (sid < 0) return 0;
@@ -1034,7 +1034,7 @@ AIM_INTERNAL int aimh5_h5_put_f64_scalar(hid_t loc, const char *name, double val
     return did >= 0 && st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_put_str_scalar(hid_t loc, const char *name, const char *val)
+AIM_INTERNAL int aim_h5_h5_put_str_scalar(hid_t loc, const char *name, const char *val)
 {
     const char *s = val ? val : "";
     size_t len = strlen(s) + 1u;
@@ -1059,7 +1059,7 @@ AIM_INTERNAL int aimh5_h5_put_str_scalar(hid_t loc, const char *name, const char
     return st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_put_i32_arr(
+AIM_INTERNAL int aim_h5_h5_put_i32_arr(
     hid_t loc, const char *name, int rank, const hsize_t *dims, const int32_t *buf)
 {
     hid_t sid = H5Screate_simple(rank, dims, NULL);
@@ -1071,7 +1071,7 @@ AIM_INTERNAL int aimh5_h5_put_i32_arr(
     return did >= 0 && st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_put_u8_arr(
+AIM_INTERNAL int aim_h5_h5_put_u8_arr(
     hid_t loc, const char *name, int rank, const hsize_t *dims, const uint8_t *buf)
 {
     hid_t sid = H5Screate_simple(rank, dims, NULL);
@@ -1083,7 +1083,7 @@ AIM_INTERNAL int aimh5_h5_put_u8_arr(
     return did >= 0 && st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_put_f64_arr(
+AIM_INTERNAL int aim_h5_h5_put_f64_arr(
     hid_t loc, const char *name, int rank, const hsize_t *dims, const double *buf)
 {
     hid_t sid = H5Screate_simple(rank, dims, NULL);
@@ -1095,7 +1095,7 @@ AIM_INTERNAL int aimh5_h5_put_f64_arr(
     return did >= 0 && st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_put_str_arr(
+AIM_INTERNAL int aim_h5_h5_put_str_arr(
     hid_t loc, const char *name, size_t n, size_t stride, const char *fixed_buf)
 {
     if (n == 0 || stride == 0 || !fixed_buf) return 0;
@@ -1121,15 +1121,15 @@ AIM_INTERNAL int aimh5_h5_put_str_arr(
     return st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_replace_i32_scalar(hid_t loc, const char *name, int32_t val)
+AIM_INTERNAL int aim_h5_h5_replace_i32_scalar(hid_t loc, const char *name, int32_t val)
 {
-    aimh5_h5_delete_if_exists(loc, name);
-    return aimh5_h5_put_i32_scalar(loc, name, val);
+    aim_h5_h5_delete_if_exists(loc, name);
+    return aim_h5_h5_put_i32_scalar(loc, name, val);
 }
 
-AIM_INTERNAL int aimh5_h5_replace_i64_scalar(hid_t loc, const char *name, int64_t val)
+AIM_INTERNAL int aim_h5_h5_replace_i64_scalar(hid_t loc, const char *name, int64_t val)
 {
-    aimh5_h5_delete_if_exists(loc, name);
+    aim_h5_h5_delete_if_exists(loc, name);
     hid_t sid = H5Screate(H5S_SCALAR);
     if (sid < 0) return 0;
     hid_t did = H5Dcreate2(loc, name, H5T_STD_I64LE, sid, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
@@ -1139,29 +1139,29 @@ AIM_INTERNAL int aimh5_h5_replace_i64_scalar(hid_t loc, const char *name, int64_
     return did >= 0 && st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_replace_f64_scalar(hid_t loc, const char *name, double val)
+AIM_INTERNAL int aim_h5_h5_replace_f64_scalar(hid_t loc, const char *name, double val)
 {
-    aimh5_h5_delete_if_exists(loc, name);
-    return aimh5_h5_put_f64_scalar(loc, name, val);
+    aim_h5_h5_delete_if_exists(loc, name);
+    return aim_h5_h5_put_f64_scalar(loc, name, val);
 }
 
-AIM_INTERNAL int aimh5_h5_replace_str_scalar(hid_t loc, const char *name, const char *val)
+AIM_INTERNAL int aim_h5_h5_replace_str_scalar(hid_t loc, const char *name, const char *val)
 {
-    aimh5_h5_delete_if_exists(loc, name);
-    return aimh5_h5_put_str_scalar(loc, name, val);
+    aim_h5_h5_delete_if_exists(loc, name);
+    return aim_h5_h5_put_str_scalar(loc, name, val);
 }
 
-AIM_INTERNAL int aimh5_h5_replace_i32_arr(
+AIM_INTERNAL int aim_h5_h5_replace_i32_arr(
     hid_t loc, const char *name, int rank, const hsize_t *dims, const int32_t *buf)
 {
-    aimh5_h5_delete_if_exists(loc, name);
-    return aimh5_h5_put_i32_arr(loc, name, rank, dims, buf);
+    aim_h5_h5_delete_if_exists(loc, name);
+    return aim_h5_h5_put_i32_arr(loc, name, rank, dims, buf);
 }
 
-AIM_INTERNAL int aimh5_h5_replace_i64_arr(
+AIM_INTERNAL int aim_h5_h5_replace_i64_arr(
     hid_t loc, const char *name, int rank, const hsize_t *dims, const int64_t *buf)
 {
-    aimh5_h5_delete_if_exists(loc, name);
+    aim_h5_h5_delete_if_exists(loc, name);
     hid_t sid = H5Screate_simple(rank, dims, NULL);
     if (sid < 0) return 0;
     hid_t did = H5Dcreate2(loc, name, H5T_STD_I64LE, sid, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
@@ -1171,14 +1171,14 @@ AIM_INTERNAL int aimh5_h5_replace_i64_arr(
     return did >= 0 && st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_replace_f64_arr(
+AIM_INTERNAL int aim_h5_h5_replace_f64_arr(
     hid_t loc, const char *name, int rank, const hsize_t *dims, const double *buf)
 {
-    aimh5_h5_delete_if_exists(loc, name);
-    return aimh5_h5_put_f64_arr(loc, name, rank, dims, buf);
+    aim_h5_h5_delete_if_exists(loc, name);
+    return aim_h5_h5_put_f64_arr(loc, name, rank, dims, buf);
 }
 
-static int aimh5_h5_get_str_from_obj(hid_t obj, int is_attr, char *out, size_t cap)
+static int aim_h5_h5_get_str_from_obj(hid_t obj, int is_attr, char *out, size_t cap)
 {
     if (!out || cap == 0) return 0;
     out[0] = '\0';
@@ -1233,17 +1233,17 @@ static int aimh5_h5_get_str_from_obj(hid_t obj, int is_attr, char *out, size_t c
     return ok;
 }
 
-AIM_INTERNAL int aimh5_h5_get_str_attr(hid_t loc, const char *name, char *out, size_t cap)
+AIM_INTERNAL int aim_h5_h5_get_str_attr(hid_t loc, const char *name, char *out, size_t cap)
 {
     if (H5Aexists(loc, name) <= 0) return 0;
     hid_t aid = H5Aopen(loc, name, H5P_DEFAULT);
     if (aid < 0) return 0;
-    int ok = aimh5_h5_get_str_from_obj(aid, 1, out, cap);
+    int ok = aim_h5_h5_get_str_from_obj(aid, 1, out, cap);
     H5Aclose(aid);
     return ok;
 }
 
-AIM_INTERNAL int aimh5_h5_get_i32_attr(hid_t loc, const char *name, int32_t *out)
+AIM_INTERNAL int aim_h5_h5_get_i32_attr(hid_t loc, const char *name, int32_t *out)
 {
     if (H5Aexists(loc, name) <= 0) return 0;
     hid_t aid = H5Aopen(loc, name, H5P_DEFAULT);
@@ -1253,7 +1253,7 @@ AIM_INTERNAL int aimh5_h5_get_i32_attr(hid_t loc, const char *name, int32_t *out
     return st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_get_i64_attr(hid_t loc, const char *name, int64_t *out)
+AIM_INTERNAL int aim_h5_h5_get_i64_attr(hid_t loc, const char *name, int64_t *out)
 {
     if (H5Aexists(loc, name) <= 0) return 0;
     hid_t aid = H5Aopen(loc, name, H5P_DEFAULT);
@@ -1263,7 +1263,7 @@ AIM_INTERNAL int aimh5_h5_get_i64_attr(hid_t loc, const char *name, int64_t *out
     return st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_get_f64_attr(hid_t loc, const char *name, double *out)
+AIM_INTERNAL int aim_h5_h5_get_f64_attr(hid_t loc, const char *name, double *out)
 {
     if (H5Aexists(loc, name) <= 0) return 0;
     hid_t aid = H5Aopen(loc, name, H5P_DEFAULT);
@@ -1273,19 +1273,19 @@ AIM_INTERNAL int aimh5_h5_get_f64_attr(hid_t loc, const char *name, double *out)
     return st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_get_str_scalar(hid_t loc, const char *name, char *out, size_t cap)
+AIM_INTERNAL int aim_h5_h5_get_str_scalar(hid_t loc, const char *name, char *out, size_t cap)
 {
-    if (!aimh5_h5_link_exists(loc, name)) return 0;
+    if (!aim_h5_h5_link_exists(loc, name)) return 0;
     hid_t did = H5Dopen2(loc, name, H5P_DEFAULT);
     if (did < 0) return 0;
-    int ok = aimh5_h5_get_str_from_obj(did, 0, out, cap);
+    int ok = aim_h5_h5_get_str_from_obj(did, 0, out, cap);
     H5Dclose(did);
     return ok;
 }
 
-AIM_INTERNAL int aimh5_h5_get_i32_scalar(hid_t loc, const char *name, int32_t *out)
+AIM_INTERNAL int aim_h5_h5_get_i32_scalar(hid_t loc, const char *name, int32_t *out)
 {
-    if (!aimh5_h5_link_exists(loc, name)) return 0;
+    if (!aim_h5_h5_link_exists(loc, name)) return 0;
     hid_t did = H5Dopen2(loc, name, H5P_DEFAULT);
     if (did < 0) return 0;
     herr_t st = H5Dread(did, H5T_NATIVE_INT32, H5S_ALL, H5S_ALL, H5P_DEFAULT, out);
@@ -1293,9 +1293,9 @@ AIM_INTERNAL int aimh5_h5_get_i32_scalar(hid_t loc, const char *name, int32_t *o
     return st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_get_i64_scalar(hid_t loc, const char *name, int64_t *out)
+AIM_INTERNAL int aim_h5_h5_get_i64_scalar(hid_t loc, const char *name, int64_t *out)
 {
-    if (!aimh5_h5_link_exists(loc, name)) return 0;
+    if (!aim_h5_h5_link_exists(loc, name)) return 0;
     hid_t did = H5Dopen2(loc, name, H5P_DEFAULT);
     if (did < 0) return 0;
     herr_t st = H5Dread(did, H5T_NATIVE_INT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, out);
@@ -1303,9 +1303,9 @@ AIM_INTERNAL int aimh5_h5_get_i64_scalar(hid_t loc, const char *name, int64_t *o
     return st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_get_f64_scalar(hid_t loc, const char *name, double *out)
+AIM_INTERNAL int aim_h5_h5_get_f64_scalar(hid_t loc, const char *name, double *out)
 {
-    if (!aimh5_h5_link_exists(loc, name)) return 0;
+    if (!aim_h5_h5_link_exists(loc, name)) return 0;
     hid_t did = H5Dopen2(loc, name, H5P_DEFAULT);
     if (did < 0) return 0;
     herr_t st = H5Dread(did, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, out);
@@ -1313,10 +1313,10 @@ AIM_INTERNAL int aimh5_h5_get_f64_scalar(hid_t loc, const char *name, double *ou
     return st >= 0;
 }
 
-AIM_INTERNAL int aimh5_h5_get_dset_dims(
+AIM_INTERNAL int aim_h5_h5_get_dset_dims(
     hid_t loc, const char *name, int *rank_out, hsize_t dims_out[8], size_t *total_out)
 {
-    if (!aimh5_h5_link_exists(loc, name)) return 0;
+    if (!aim_h5_h5_link_exists(loc, name)) return 0;
     hid_t did = H5Dopen2(loc, name, H5P_DEFAULT);
     if (did < 0) return 0;
     hid_t sid = H5Dget_space(did);
@@ -1342,13 +1342,13 @@ AIM_INTERNAL int aimh5_h5_get_dset_dims(
     return ok;
 }
 
-AIM_INTERNAL int32_t *aimh5_h5_read_i32_all(
+AIM_INTERNAL int32_t *aim_h5_h5_read_i32_all(
     hid_t loc, const char *name, int *rank_out, hsize_t dims_out[8], size_t *n_out)
 {
     int rk = 0;
     hsize_t dm[8] = {0};
     size_t n = 0;
-    if (!aimh5_h5_get_dset_dims(loc, name, &rk, dm, &n)) return NULL;
+    if (!aim_h5_h5_get_dset_dims(loc, name, &rk, dm, &n)) return NULL;
     int32_t *buf = (int32_t *)calloc(n > 0 ? n : 1u, sizeof(int32_t));
     if (!buf) return NULL;
     hid_t did = H5Dopen2(loc, name, H5P_DEFAULT);
@@ -1362,13 +1362,13 @@ AIM_INTERNAL int32_t *aimh5_h5_read_i32_all(
     return buf;
 }
 
-AIM_INTERNAL int64_t *aimh5_h5_read_i64_all(
+AIM_INTERNAL int64_t *aim_h5_h5_read_i64_all(
     hid_t loc, const char *name, int *rank_out, hsize_t dims_out[8], size_t *n_out)
 {
     int rank = 0;
     size_t total = 0;
     hsize_t dims[8] = {0};
-    if (!aimh5_h5_get_dset_dims(loc, name, &rank, dims, &total)) return NULL;
+    if (!aim_h5_h5_get_dset_dims(loc, name, &rank, dims, &total)) return NULL;
     if (rank_out) *rank_out = rank;
     if (dims_out) memcpy(dims_out, dims, sizeof(hsize_t) * 8);
     if (n_out) *n_out = total;
@@ -1387,13 +1387,13 @@ AIM_INTERNAL int64_t *aimh5_h5_read_i64_all(
     return buf;
 }
 
-AIM_INTERNAL double *aimh5_h5_read_f64_all(
+AIM_INTERNAL double *aim_h5_h5_read_f64_all(
     hid_t loc, const char *name, int *rank_out, hsize_t dims_out[8], size_t *n_out)
 {
     int rk = 0;
     hsize_t dm[8] = {0};
     size_t n = 0;
-    if (!aimh5_h5_get_dset_dims(loc, name, &rk, dm, &n)) return NULL;
+    if (!aim_h5_h5_get_dset_dims(loc, name, &rk, dm, &n)) return NULL;
     double *buf = (double *)calloc(n > 0 ? n : 1u, sizeof(double));
     if (!buf) return NULL;
     hid_t did = H5Dopen2(loc, name, H5P_DEFAULT);
@@ -1407,12 +1407,12 @@ AIM_INTERNAL double *aimh5_h5_read_f64_all(
     return buf;
 }
 
-AIM_INTERNAL uint8_t *aimh5_h5_read_u8_all(hid_t loc, const char *name, size_t *n_out)
+AIM_INTERNAL uint8_t *aim_h5_h5_read_u8_all(hid_t loc, const char *name, size_t *n_out)
 {
     int rk = 0;
     hsize_t dm[8] = {0};
     size_t n = 0;
-    if (!aimh5_h5_get_dset_dims(loc, name, &rk, dm, &n)) return NULL;
+    if (!aim_h5_h5_get_dset_dims(loc, name, &rk, dm, &n)) return NULL;
     uint8_t *buf = (uint8_t *)calloc(n + 1u, 1u);
     if (!buf) return NULL;
     hid_t did = H5Dopen2(loc, name, H5P_DEFAULT);
@@ -1425,9 +1425,9 @@ AIM_INTERNAL uint8_t *aimh5_h5_read_u8_all(hid_t loc, const char *name, size_t *
     return buf;
 }
 
-AIM_INTERNAL char *aimh5_h5_read_str_arr(hid_t loc, const char *name, size_t *n_out, size_t *stride_out)
+AIM_INTERNAL char *aim_h5_h5_read_str_arr(hid_t loc, const char *name, size_t *n_out, size_t *stride_out)
 {
-    if (!aimh5_h5_link_exists(loc, name)) return NULL;
+    if (!aim_h5_h5_link_exists(loc, name)) return NULL;
     hid_t did = H5Dopen2(loc, name, H5P_DEFAULT);
     if (did < 0) return NULL;
     hid_t sid = H5Dget_space(did);
@@ -1517,79 +1517,79 @@ int32_t aim_is_h5_file(const char *path)
 {
     if (!aim_h5_file_has_magic(path)) return 0;
     char *fpath = NULL, *mid = NULL;
-    if (aimh5_split_path_target(path, &fpath, &mid) != AIM_OK || !fpath) {
+    if (aim_h5_split_path_target(path, &fpath, &mid) != AIM_OK || !fpath) {
         free(fpath); free(mid);
         return 0;
     }
     aim_h5_io_lock();
     H5E_auto2_t old_func; void *old_client;
-    aimh5_silence_h5_errors_begin(&old_func, &old_client);
-    hid_t fapl = aimh5_make_fapl(0);
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fapl = aim_h5_make_fapl(0);
     hid_t fid = (fapl >= 0) ? H5Fopen(fpath, H5F_ACC_RDONLY, fapl) : -1;
     if (fapl >= 0) H5Pclose(fapl);
     int is_aim = 0;
     if (fid >= 0) {
         char fmt[64];
-        if (aimh5_h5_get_str_attr(fid, "format", fmt, sizeof(fmt)) &&
-            strncmp(fmt, "aimh5", 5) == 0) {
+        if (aim_h5_h5_get_str_attr(fid, "format", fmt, sizeof(fmt)) &&
+            aim_h5_format_attr_ok(fmt)) {
             if (!mid) {
                 is_aim = 1;
-            } else if (aimh5_h5_link_exists(fid, "molecules")) {
-                hid_t gm = aimh5_h5_group_open_opt(fid, "molecules");
+            } else if (aim_h5_h5_link_exists(fid, "molecules")) {
+                hid_t gm = aim_h5_h5_group_open_opt(fid, "molecules");
                 if (gm >= 0) {
-                    is_aim = aimh5_h5_link_exists(gm, mid) ? 1 : 0;
+                    is_aim = aim_h5_h5_link_exists(gm, mid) ? 1 : 0;
                     H5Gclose(gm);
                 }
-            } else if (strcmp(mid, "default") == 0 && aimh5_is_root_single_mol_nolock(fid)) {
+            } else if (strcmp(mid, "default") == 0 && aim_h5_is_root_single_mol_nolock(fid)) {
                 is_aim = 1;
             }
         }
         H5Fclose(fid);
     }
-    aimh5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
     free(fpath);
     free(mid);
     return is_aim;
 }
 
-AIM_INTERNAL int32_t aimh5_is_root_single_mol_nolock(hid_t fid)
+AIM_INTERNAL int32_t aim_h5_is_root_single_mol_nolock(hid_t fid)
 {
-    return aimh5_h5_link_exists(fid, "geometry") || aimh5_h5_link_exists(fid, "multicomponent");
+    return aim_h5_h5_link_exists(fid, "geometry") || aim_h5_h5_link_exists(fid, "multicomponent");
 }
 
-AIM_INTERNAL int32_t aimh5_init_project_root_nolock(hid_t fid, const char *title_opt)
+AIM_INTERNAL int32_t aim_h5_init_project_root_nolock(hid_t fid, const char *title_opt)
 {
-    const char *lv = aimh5_libver_tag(g_aimh5_libver_low);
-    int ok = aimh5_h5_replace_str_attr(fid, "format", "aimh5") &&
-             aimh5_h5_replace_str_attr(fid, "format_name", "AIM HDF5") &&
-             aimh5_h5_replace_str_attr(fid, "format_version", "1.0.0") &&
-             aimh5_h5_replace_str_attr(fid, "container_kind", "project") &&
-             aimh5_h5_replace_str_attr(fid, "units", "hartree_atomic_units") &&
-             aimh5_h5_replace_i32_attr(fid, "index_base", 0) &&
-             aimh5_h5_replace_str_attr(fid, "producer", "libaim") &&
-             aimh5_h5_replace_str_attr(fid, "hdf5_libver", lv);
+    const char *lv = aim_h5_libver_tag(g_aim_h5_libver_low);
+    int ok = aim_h5_h5_replace_str_attr(fid, "format", "aim_h5") &&
+             aim_h5_h5_replace_str_attr(fid, "format_name", "AIM HDF5") &&
+             aim_h5_h5_replace_str_attr(fid, "format_version", "1.0.0") &&
+             aim_h5_h5_replace_str_attr(fid, "container_kind", "project") &&
+             aim_h5_h5_replace_str_attr(fid, "units", "hartree_atomic_units") &&
+             aim_h5_h5_replace_i32_attr(fid, "index_base", 0) &&
+             aim_h5_h5_replace_str_attr(fid, "producer", "libaim") &&
+             aim_h5_h5_replace_str_attr(fid, "hdf5_libver", lv);
     if (!ok) return AIM_ERR_IO;
-    hid_t gp = aimh5_h5_ensure_group(fid, "project");
-    hid_t gm = aimh5_h5_ensure_group(fid, "molecules");
+    hid_t gp = aim_h5_h5_ensure_group(fid, "project");
+    hid_t gm = aim_h5_h5_ensure_group(fid, "molecules");
     if (gp < 0 || gm < 0) {
         if (gp >= 0) H5Gclose(gp);
         if (gm >= 0) H5Gclose(gm);
         return AIM_ERR_IO;
     }
-    ok = aimh5_h5_replace_str_attr(gp, "title", title_opt ? title_opt : "") &&
-         aimh5_h5_replace_str_attr(gp, "active_molecule", "") &&
-         aimh5_h5_replace_i32_attr(gp, "molecule_count", 0);
+    ok = aim_h5_h5_replace_str_attr(gp, "title", title_opt ? title_opt : "") &&
+         aim_h5_h5_replace_str_attr(gp, "active_molecule", "") &&
+         aim_h5_h5_replace_i32_attr(gp, "molecule_count", 0);
     H5Gclose(gp);
     H5Gclose(gm);
     return ok ? AIM_OK : AIM_ERR_IO;
 }
 
-AIM_INTERNAL int32_t aimh5_list_molecules_nolock(hid_t fid, char ***ids_out, int32_t *count_out)
+AIM_INTERNAL int32_t aim_h5_list_molecules_nolock(hid_t fid, char ***ids_out, int32_t *count_out)
 {
     *ids_out = NULL;
     *count_out = 0;
-    if (aimh5_is_root_single_mol_nolock(fid)) {
+    if (aim_h5_is_root_single_mol_nolock(fid)) {
         char **ids = (char **)calloc(1, sizeof(char *));
         if (!ids) return AIM_ERR_NOMEM;
         ids[0] = (char *)malloc(8);
@@ -1599,7 +1599,7 @@ AIM_INTERNAL int32_t aimh5_list_molecules_nolock(hid_t fid, char ***ids_out, int
         *count_out = 1;
         return AIM_OK;
     }
-    hid_t gm = aimh5_h5_group_open_opt(fid, "molecules");
+    hid_t gm = aim_h5_h5_group_open_opt(fid, "molecules");
     if (gm < 0) return AIM_OK;
     H5G_info_t ginfo;
     memset(&ginfo, 0, sizeof(ginfo));
@@ -1634,7 +1634,7 @@ AIM_INTERNAL int32_t aimh5_list_molecules_nolock(hid_t fid, char ***ids_out, int
         if (need <= 0) continue;
         char *buf = (char *)malloc((size_t)need + 1u);
         if (!buf) {
-            aimh5_free_molecule_list(ids, cnt);
+            aim_h5_free_molecule_list(ids, cnt);
             H5Gclose(gm);
             return AIM_ERR_NOMEM;
         }
@@ -1654,25 +1654,25 @@ AIM_INTERNAL int32_t aimh5_list_molecules_nolock(hid_t fid, char ***ids_out, int
     return AIM_OK;
 }
 
-AIM_INTERNAL void aimh5_free_molecule_list(char **ids, int32_t count)
+AIM_INTERNAL void aim_h5_free_molecule_list(char **ids, int32_t count)
 {
     if (!ids) return;
     for (int32_t i = 0; i < count; ++i) free(ids[i]);
     free(ids);
 }
 
-AIM_INTERNAL hid_t aimh5_open_mol_root_ro_nolock(
+AIM_INTERNAL hid_t aim_h5_open_mol_root_ro_nolock(
     hid_t fid, const char *mol_id_opt, int *close_mol_out, int32_t *status_out)
 {
     *close_mol_out = 0;
     if (mol_id_opt && *mol_id_opt) {
-        if (aimh5_h5_link_exists(fid, "molecules")) {
-            hid_t gm = aimh5_h5_group_open_opt(fid, "molecules");
+        if (aim_h5_h5_link_exists(fid, "molecules")) {
+            hid_t gm = aim_h5_h5_group_open_opt(fid, "molecules");
             if (gm < 0) {
                 if (status_out) *status_out = AIM_ERR_IO;
                 return -1;
             }
-            hid_t mol = aimh5_h5_group_open_opt(gm, mol_id_opt);
+            hid_t mol = aim_h5_h5_group_open_opt(gm, mol_id_opt);
             H5Gclose(gm);
             if (mol < 0) {
                 if (status_out) *status_out = AIM_ERR_PARSE;
@@ -1681,46 +1681,46 @@ AIM_INTERNAL hid_t aimh5_open_mol_root_ro_nolock(
             *close_mol_out = 1;
             return mol;
         }
-        if (strcmp(mol_id_opt, "default") == 0 && aimh5_is_root_single_mol_nolock(fid)) {
+        if (strcmp(mol_id_opt, "default") == 0 && aim_h5_is_root_single_mol_nolock(fid)) {
             return fid;
         }
         if (status_out) *status_out = AIM_ERR_PARSE;
         return -1;
     }
-    if (aimh5_is_root_single_mol_nolock(fid)) {
+    if (aim_h5_is_root_single_mol_nolock(fid)) {
         return fid;
     }
-    if (aimh5_h5_link_exists(fid, "molecules")) {
+    if (aim_h5_h5_link_exists(fid, "molecules")) {
         char active[256] = {0};
-        hid_t gp = aimh5_h5_group_open_opt(fid, "project");
+        hid_t gp = aim_h5_h5_group_open_opt(fid, "project");
         if (gp >= 0) {
-            (void)aimh5_h5_get_str_attr(gp, "active_molecule", active, sizeof(active));
+            (void)aim_h5_h5_get_str_attr(gp, "active_molecule", active, sizeof(active));
             H5Gclose(gp);
         }
-        hid_t gm = aimh5_h5_group_open_opt(fid, "molecules");
-        if (gm >= 0 && active[0] && aimh5_h5_link_exists(gm, active)) {
-            hid_t mol = aimh5_h5_group_open_opt(gm, active);
+        hid_t gm = aim_h5_h5_group_open_opt(fid, "molecules");
+        if (gm >= 0 && active[0] && aim_h5_h5_link_exists(gm, active)) {
+            hid_t mol = aim_h5_h5_group_open_opt(gm, active);
             H5Gclose(gm);
             if (mol >= 0) { *close_mol_out = 1; return mol; }
         }
         if (gm >= 0) H5Gclose(gm);
         char **ids = NULL;
         int32_t cnt = 0;
-        if (aimh5_list_molecules_nolock(fid, &ids, &cnt) == AIM_OK && cnt > 0) {
-            gm = aimh5_h5_group_open_opt(fid, "molecules");
-            hid_t mol = (gm >= 0) ? aimh5_h5_group_open_opt(gm, ids[0]) : -1;
+        if (aim_h5_list_molecules_nolock(fid, &ids, &cnt) == AIM_OK && cnt > 0) {
+            gm = aim_h5_h5_group_open_opt(fid, "molecules");
+            hid_t mol = (gm >= 0) ? aim_h5_h5_group_open_opt(gm, ids[0]) : -1;
             if (gm >= 0) H5Gclose(gm);
-            aimh5_free_molecule_list(ids, cnt);
+            aim_h5_free_molecule_list(ids, cnt);
             if (mol >= 0) { *close_mol_out = 1; return mol; }
         } else {
-            aimh5_free_molecule_list(ids, cnt);
+            aim_h5_free_molecule_list(ids, cnt);
         }
     }
     if (status_out) *status_out = AIM_ERR_PARSE;
     return -1;
 }
 
-AIM_INTERNAL hid_t aimh5_open_mol_subgroup_ro_locked(
+AIM_INTERNAL hid_t aim_h5_open_mol_subgroup_ro_locked(
     const char *h5_spec, const char *subgroup,
     hid_t *fid_out, hid_t *mol_out, int *close_mol_out, int32_t *status_out)
 {
@@ -1728,7 +1728,7 @@ AIM_INTERNAL hid_t aimh5_open_mol_subgroup_ro_locked(
     if (mol_out) *mol_out = -1;
     if (close_mol_out) *close_mol_out = 0;
     char *fpath = NULL, *mid = NULL;
-    int32_t rc = aimh5_split_path_target(h5_spec, &fpath, &mid);
+    int32_t rc = aim_h5_split_path_target(h5_spec, &fpath, &mid);
     if (rc != AIM_OK) {
         free(fpath); free(mid);
         if (status_out) *status_out = rc;
@@ -1739,7 +1739,7 @@ AIM_INTERNAL hid_t aimh5_open_mol_subgroup_ro_locked(
         if (status_out) *status_out = AIM_ERR_IO;
         return -1;
     }
-    hid_t fapl = aimh5_make_fapl(0);
+    hid_t fapl = aim_h5_make_fapl(0);
     hid_t fid = (fapl >= 0) ? H5Fopen(fpath, H5F_ACC_RDONLY, fapl) : -1;
     if (fapl >= 0) H5Pclose(fapl);
     free(fpath);
@@ -1749,20 +1749,20 @@ AIM_INTERNAL hid_t aimh5_open_mol_subgroup_ro_locked(
         return -1;
     }
     char fmt[64] = {0};
-    if (!aimh5_h5_get_str_attr(fid, "format", fmt, sizeof(fmt)) || strncmp(fmt, "aimh5", 5) != 0) {
+    if (!aim_h5_h5_get_str_attr(fid, "format", fmt, sizeof(fmt)) || !aim_h5_format_attr_ok(fmt)) {
         H5Fclose(fid);
         free(mid);
         if (status_out) *status_out = AIM_ERR_PARSE;
         return -1;
     }
     int close_mol = 0;
-    hid_t mol = aimh5_open_mol_root_ro_nolock(fid, mid, &close_mol, status_out);
+    hid_t mol = aim_h5_open_mol_root_ro_nolock(fid, mid, &close_mol, status_out);
     free(mid);
     if (mol < 0) {
         H5Fclose(fid);
         return -1;
     }
-    hid_t sub = aimh5_h5_group_open_opt(mol, subgroup);
+    hid_t sub = aim_h5_h5_group_open_opt(mol, subgroup);
     if (sub < 0) {
         if (close_mol) H5Gclose(mol);
         H5Fclose(fid);
@@ -1775,7 +1775,7 @@ AIM_INTERNAL hid_t aimh5_open_mol_subgroup_ro_locked(
     return sub;
 }
 
-AIM_INTERNAL hid_t aimh5_open_mol_subgroup_rw_locked(
+AIM_INTERNAL hid_t aim_h5_open_mol_subgroup_rw_locked(
     const char *h5_spec, const char *subgroup,
     hid_t *fid_out, hid_t *mol_out, int *close_mol_out, int32_t *status_out)
 {
@@ -1783,7 +1783,7 @@ AIM_INTERNAL hid_t aimh5_open_mol_subgroup_rw_locked(
     if (mol_out) *mol_out = -1;
     if (close_mol_out) *close_mol_out = 0;
     char *fpath = NULL, *mid = NULL;
-    int32_t rc = aimh5_split_path_target(h5_spec, &fpath, &mid);
+    int32_t rc = aim_h5_split_path_target(h5_spec, &fpath, &mid);
     if (rc != AIM_OK) {
         free(fpath); free(mid);
         if (status_out) *status_out = rc;
@@ -1794,7 +1794,7 @@ AIM_INTERNAL hid_t aimh5_open_mol_subgroup_rw_locked(
         if (status_out) *status_out = AIM_ERR_IO;
         return -1;
     }
-    hid_t fapl = aimh5_make_fapl(1);
+    hid_t fapl = aim_h5_make_fapl(1);
     hid_t fid = (fapl >= 0) ? H5Fopen(fpath, H5F_ACC_RDWR, fapl) : -1;
     if (fapl >= 0) H5Pclose(fapl);
     free(fpath);
@@ -1804,20 +1804,20 @@ AIM_INTERNAL hid_t aimh5_open_mol_subgroup_rw_locked(
         return -1;
     }
     char fmt[64] = {0};
-    if (!aimh5_h5_get_str_attr(fid, "format", fmt, sizeof(fmt)) || strncmp(fmt, "aimh5", 5) != 0) {
+    if (!aim_h5_h5_get_str_attr(fid, "format", fmt, sizeof(fmt)) || !aim_h5_format_attr_ok(fmt)) {
         H5Fclose(fid);
         free(mid);
         if (status_out) *status_out = AIM_ERR_PARSE;
         return -1;
     }
     int close_mol = 0;
-    hid_t mol = aimh5_open_mol_root_ro_nolock(fid, mid, &close_mol, status_out);
+    hid_t mol = aim_h5_open_mol_root_ro_nolock(fid, mid, &close_mol, status_out);
     free(mid);
     if (mol < 0) {
         H5Fclose(fid);
         return -1;
     }
-    hid_t sub = aimh5_h5_ensure_group(mol, subgroup);
+    hid_t sub = aim_h5_h5_ensure_group(mol, subgroup);
     if (sub < 0) {
         if (close_mol) H5Gclose(mol);
         H5Fclose(fid);
@@ -1830,7 +1830,7 @@ AIM_INTERNAL hid_t aimh5_open_mol_subgroup_rw_locked(
     return sub;
 }
 
-AIM_INTERNAL void aimh5_close_mol_handles(
+AIM_INTERNAL void aim_h5_close_mol_handles(
     hid_t fid, hid_t mol, int close_mol, hid_t sub)
 {
     if (sub >= 0) H5Gclose(sub);
@@ -1842,21 +1842,21 @@ int32_t aim_h5_project_create(const char *h5_path, const char *project_title)
 {
     if (!h5_path || !*h5_path) return AIM_ERR_ARG;
     char *fpath = NULL, *mid = NULL;
-    int32_t src = aimh5_split_path_target(h5_path, &fpath, &mid);
+    int32_t src = aim_h5_split_path_target(h5_path, &fpath, &mid);
     free(mid);
     if (src != AIM_OK) { free(fpath); return src; }
 
     aim_h5_io_lock();
     H5E_auto2_t old_f; void *old_c;
-    aimh5_silence_h5_errors_begin(&old_f, &old_c);
-    hid_t fcpl = aimh5_make_fcpl();
-    hid_t fapl = aimh5_make_fapl(1);
+    aim_h5_silence_h5_errors_begin(&old_f, &old_c);
+    hid_t fcpl = aim_h5_make_fcpl();
+    hid_t fapl = aim_h5_make_fapl(1);
     hid_t fid = (fcpl >= 0 && fapl >= 0) ? H5Fcreate(fpath, H5F_ACC_TRUNC, fcpl, fapl) : -1;
     if (fcpl >= 0) H5Pclose(fcpl);
     if (fapl >= 0) H5Pclose(fapl);
-    int32_t rc = (fid >= 0) ? aimh5_init_project_root_nolock(fid, project_title) : AIM_ERR_IO;
+    int32_t rc = (fid >= 0) ? aim_h5_init_project_root_nolock(fid, project_title) : AIM_ERR_IO;
     if (fid >= 0) H5Fclose(fid);
-    aimh5_silence_h5_errors_end(old_f, old_c);
+    aim_h5_silence_h5_errors_end(old_f, old_c);
     aim_h5_io_unlock();
     free(fpath);
     return rc;
@@ -1867,32 +1867,32 @@ int32_t aim_h5_molecule_count(const char *h5_path, int32_t *count_out)
     if (!h5_path || !*h5_path || !count_out) return AIM_ERR_ARG;
     *count_out = 0;
     char *fpath = NULL, *mid = NULL;
-    int32_t src = aimh5_split_path_target(h5_path, &fpath, &mid);
+    int32_t src = aim_h5_split_path_target(h5_path, &fpath, &mid);
     free(mid);
     if (src != AIM_OK) { free(fpath); return src; }
     if (!aim_h5_file_has_magic(fpath)) { free(fpath); return AIM_ERR_IO; }
 
     aim_h5_io_lock();
     H5E_auto2_t old_f; void *old_c;
-    aimh5_silence_h5_errors_begin(&old_f, &old_c);
-    hid_t fapl = aimh5_make_fapl(0);
+    aim_h5_silence_h5_errors_begin(&old_f, &old_c);
+    hid_t fapl = aim_h5_make_fapl(0);
     hid_t fid = (fapl >= 0) ? H5Fopen(fpath, H5F_ACC_RDONLY, fapl) : -1;
     if (fapl >= 0) H5Pclose(fapl);
     int32_t rc = AIM_ERR_IO;
     if (fid >= 0) {
         char fmt[64] = {0};
-        if (!aimh5_h5_get_str_attr(fid, "format", fmt, sizeof(fmt)) || strncmp(fmt, "aimh5", 5) != 0) {
+        if (!aim_h5_h5_get_str_attr(fid, "format", fmt, sizeof(fmt)) || !aim_h5_format_attr_ok(fmt)) {
             rc = AIM_ERR_PARSE;
         } else {
             char **ids = NULL;
             int32_t cnt = 0;
-            rc = aimh5_list_molecules_nolock(fid, &ids, &cnt);
+            rc = aim_h5_list_molecules_nolock(fid, &ids, &cnt);
             if (rc == AIM_OK) *count_out = cnt;
-            aimh5_free_molecule_list(ids, cnt);
+            aim_h5_free_molecule_list(ids, cnt);
         }
         H5Fclose(fid);
     }
-    aimh5_silence_h5_errors_end(old_f, old_c);
+    aim_h5_silence_h5_errors_end(old_f, old_c);
     aim_h5_io_unlock();
     free(fpath);
     return rc;
@@ -1904,22 +1904,22 @@ int32_t aim_h5_molecule_id(
     if (!h5_path || !*h5_path || mol_index < 0 || id_capacity < 1 || !mol_id_out) return AIM_ERR_ARG;
     mol_id_out[0] = '\0';
     char *fpath = NULL, *mid = NULL;
-    int32_t src = aimh5_split_path_target(h5_path, &fpath, &mid);
+    int32_t src = aim_h5_split_path_target(h5_path, &fpath, &mid);
     free(mid);
     if (src != AIM_OK) { free(fpath); return src; }
     if (!aim_h5_file_has_magic(fpath)) { free(fpath); return AIM_ERR_IO; }
 
     aim_h5_io_lock();
     H5E_auto2_t old_f; void *old_c;
-    aimh5_silence_h5_errors_begin(&old_f, &old_c);
-    hid_t fapl = aimh5_make_fapl(0);
+    aim_h5_silence_h5_errors_begin(&old_f, &old_c);
+    hid_t fapl = aim_h5_make_fapl(0);
     hid_t fid = (fapl >= 0) ? H5Fopen(fpath, H5F_ACC_RDONLY, fapl) : -1;
     if (fapl >= 0) H5Pclose(fapl);
     int32_t rc = AIM_ERR_IO;
     if (fid >= 0) {
         char **ids = NULL;
         int32_t cnt = 0;
-        rc = aimh5_list_molecules_nolock(fid, &ids, &cnt);
+        rc = aim_h5_list_molecules_nolock(fid, &ids, &cnt);
         if (rc == AIM_OK) {
             if (mol_index >= cnt) {
                 rc = AIM_ERR_RANGE;
@@ -1932,10 +1932,10 @@ int32_t aim_h5_molecule_id(
                 }
             }
         }
-        aimh5_free_molecule_list(ids, cnt);
+        aim_h5_free_molecule_list(ids, cnt);
         H5Fclose(fid);
     }
-    aimh5_silence_h5_errors_end(old_f, old_c);
+    aim_h5_silence_h5_errors_end(old_f, old_c);
     aim_h5_io_unlock();
     free(fpath);
     return rc;
@@ -1943,25 +1943,25 @@ int32_t aim_h5_molecule_id(
 
 int32_t aim_h5_set_active_molecule(const char *h5_path, const char *mol_id)
 {
-    if (!h5_path || !*h5_path || !aimh5_valid_mol_id(mol_id)) return AIM_ERR_ARG;
+    if (!h5_path || !*h5_path || !aim_h5_valid_mol_id(mol_id)) return AIM_ERR_ARG;
     char *fpath = NULL, *mid = NULL;
-    int32_t src = aimh5_split_path_target(h5_path, &fpath, &mid);
+    int32_t src = aim_h5_split_path_target(h5_path, &fpath, &mid);
     free(mid);
     if (src != AIM_OK) { free(fpath); return src; }
     if (!aim_h5_file_has_magic(fpath)) { free(fpath); return AIM_ERR_IO; }
 
     aim_h5_io_lock();
     H5E_auto2_t old_f; void *old_c;
-    aimh5_silence_h5_errors_begin(&old_f, &old_c);
-    hid_t fapl = aimh5_make_fapl(1);
+    aim_h5_silence_h5_errors_begin(&old_f, &old_c);
+    hid_t fapl = aim_h5_make_fapl(1);
     hid_t fid = (fapl >= 0) ? H5Fopen(fpath, H5F_ACC_RDWR, fapl) : -1;
     if (fapl >= 0) H5Pclose(fapl);
     int32_t rc = AIM_ERR_IO;
     if (fid >= 0) {
-        hid_t gm = aimh5_h5_group_open_opt(fid, "molecules");
-        if (gm >= 0 && aimh5_h5_link_exists(gm, mol_id)) {
-            hid_t gp = aimh5_h5_ensure_group(fid, "project");
-            rc = (gp >= 0 && aimh5_h5_replace_str_attr(gp, "active_molecule", mol_id)) ? AIM_OK : AIM_ERR_IO;
+        hid_t gm = aim_h5_h5_group_open_opt(fid, "molecules");
+        if (gm >= 0 && aim_h5_h5_link_exists(gm, mol_id)) {
+            hid_t gp = aim_h5_h5_ensure_group(fid, "project");
+            rc = (gp >= 0 && aim_h5_h5_replace_str_attr(gp, "active_molecule", mol_id)) ? AIM_OK : AIM_ERR_IO;
             if (gp >= 0) H5Gclose(gp);
         } else {
             rc = AIM_ERR_PARSE;
@@ -1969,7 +1969,7 @@ int32_t aim_h5_set_active_molecule(const char *h5_path, const char *mol_id)
         if (gm >= 0) H5Gclose(gm);
         H5Fclose(fid);
     }
-    aimh5_silence_h5_errors_end(old_f, old_c);
+    aim_h5_silence_h5_errors_end(old_f, old_c);
     aim_h5_io_unlock();
     free(fpath);
     return rc;
@@ -1981,36 +1981,36 @@ int32_t aim_h5_get_active_molecule(
     if (!h5_path || !*h5_path || id_capacity < 1 || !mol_id_out) return AIM_ERR_ARG;
     mol_id_out[0] = '\0';
     char *fpath = NULL, *mid = NULL;
-    int32_t src = aimh5_split_path_target(h5_path, &fpath, &mid);
+    int32_t src = aim_h5_split_path_target(h5_path, &fpath, &mid);
     free(mid);
     if (src != AIM_OK) { free(fpath); return src; }
     if (!aim_h5_file_has_magic(fpath)) { free(fpath); return AIM_ERR_IO; }
 
     aim_h5_io_lock();
     H5E_auto2_t old_f; void *old_c;
-    aimh5_silence_h5_errors_begin(&old_f, &old_c);
-    hid_t fapl = aimh5_make_fapl(0);
+    aim_h5_silence_h5_errors_begin(&old_f, &old_c);
+    hid_t fapl = aim_h5_make_fapl(0);
     hid_t fid = (fapl >= 0) ? H5Fopen(fpath, H5F_ACC_RDONLY, fapl) : -1;
     if (fapl >= 0) H5Pclose(fapl);
     int32_t rc = AIM_ERR_IO;
     if (fid >= 0) {
-        if (aimh5_is_root_single_mol_nolock(fid)) {
+        if (aim_h5_is_root_single_mol_nolock(fid)) {
             if ((size_t)id_capacity < 8u) rc = AIM_ERR_RANGE;
             else { memcpy(mol_id_out, "default", 8); rc = AIM_OK; }
         } else {
             char active[256] = {0};
-            hid_t gp = aimh5_h5_group_open_opt(fid, "project");
+            hid_t gp = aim_h5_h5_group_open_opt(fid, "project");
             if (gp >= 0) {
-                (void)aimh5_h5_get_str_attr(gp, "active_molecule", active, sizeof(active));
+                (void)aim_h5_h5_get_str_attr(gp, "active_molecule", active, sizeof(active));
                 H5Gclose(gp);
             }
             if (!active[0]) {
                 char **ids = NULL;
                 int32_t cnt = 0;
-                if (aimh5_list_molecules_nolock(fid, &ids, &cnt) == AIM_OK && cnt > 0) {
+                if (aim_h5_list_molecules_nolock(fid, &ids, &cnt) == AIM_OK && cnt > 0) {
                     (void)snprintf(active, sizeof(active), "%s", ids[0]);
                 }
-                aimh5_free_molecule_list(ids, cnt);
+                aim_h5_free_molecule_list(ids, cnt);
             }
             if (!active[0]) {
                 rc = AIM_ERR_PARSE;
@@ -2023,7 +2023,7 @@ int32_t aim_h5_get_active_molecule(
         }
         H5Fclose(fid);
     }
-    aimh5_silence_h5_errors_end(old_f, old_c);
+    aim_h5_silence_h5_errors_end(old_f, old_c);
     aim_h5_io_unlock();
     free(fpath);
     return rc;
@@ -2033,7 +2033,7 @@ int32_t aim_h5_get_active_molecule(
  * Shared /fields & /rdm Scalar Extension Writer
  * ------------------------------------------------------------------------- */
 
-AIM_INTERNAL const char *aimh5_envelope_name(int32_t env)
+AIM_INTERNAL const char *aim_h5_envelope_name(int32_t env)
 {
     switch (env) {
     case AIM_EM_ENV_STATIC:      return "STATIC";
@@ -2045,7 +2045,7 @@ AIM_INTERNAL const char *aimh5_envelope_name(int32_t env)
     }
 }
 
-AIM_INTERNAL int32_t aimh5_parse_envelope_name(const char *s)
+AIM_INTERNAL int32_t aim_h5_parse_envelope_name(const char *s)
 {
     if (!s) return AIM_EM_ENV_STATIC;
     if (strcmp(s, "CW") == 0) return AIM_EM_ENV_CW;
@@ -2055,26 +2055,26 @@ AIM_INTERNAL int32_t aimh5_parse_envelope_name(const char *s)
     return AIM_EM_ENV_STATIC;
 }
 
-AIM_INTERNAL int aimh5_write_wfn_fields(hid_t gf, const aim_wfn *wfn)
+AIM_INTERNAL int aim_h5_write_wfn_fields(hid_t gf, const aim_wfn *wfn)
 {
     if (!wfn) return 1;
     hsize_t d3[1] = {3};
-    if (!aimh5_h5_put_i32_scalar(gf, "has_ext_field_frame", wfn->has_ext_field_frame ? 1 : 0)) return 0;
-    if (!aimh5_h5_put_f64_arr(gf, "ext_efield_au", 1, d3, wfn->ext_efield)) return 0;
-    if (!aimh5_h5_put_f64_arr(gf, "ext_bfield_au", 1, d3, wfn->ext_bfield)) return 0;
+    if (!aim_h5_h5_put_i32_scalar(gf, "has_ext_field_frame", wfn->has_ext_field_frame ? 1 : 0)) return 0;
+    if (!aim_h5_h5_put_f64_arr(gf, "ext_efield_au", 1, d3, wfn->ext_efield)) return 0;
+    if (!aim_h5_h5_put_f64_arr(gf, "ext_bfield_au", 1, d3, wfn->ext_bfield)) return 0;
     if (wfn->em_has_gauge_origin) {
-        if (!aimh5_h5_put_f64_arr(gf, "gauge_origin_bohr", 1, d3, wfn->em_gauge_origin)) return 0;
+        if (!aim_h5_h5_put_f64_arr(gf, "gauge_origin_bohr", 1, d3, wfn->em_gauge_origin)) return 0;
     }
     if (wfn->em_has_vec_potential) {
-        if (!aimh5_h5_put_f64_arr(gf, "vector_potential_au", 1, d3, wfn->em_vec_potential)) return 0;
+        if (!aim_h5_h5_put_f64_arr(gf, "vector_potential_au", 1, d3, wfn->em_vec_potential)) return 0;
     }
-    if (!aimh5_h5_put_i32_scalar(gf, "london_giao", wfn->em_london_giao ? 1 : 0)) return 0;
+    if (!aim_h5_h5_put_i32_scalar(gf, "london_giao", wfn->em_london_giao ? 1 : 0)) return 0;
     if (wfn->has_ext_field_frame || wfn->em_time_step_index != 0 || wfn->em_time_au != 0.0) {
-        if (!aimh5_h5_put_f64_scalar(gf, "time_au", wfn->em_time_au)) return 0;
-        if (!aimh5_h5_put_i32_scalar(gf, "time_step_index", wfn->em_time_step_index)) return 0;
+        if (!aim_h5_h5_put_f64_scalar(gf, "time_au", wfn->em_time_au)) return 0;
+        if (!aim_h5_h5_put_i32_scalar(gf, "time_step_index", wfn->em_time_step_index)) return 0;
     }
     if (wfn->em_n_pulse_modes > 0 && wfn->em_pulse_modes) {
-        hid_t gp = aimh5_h5_group_create(gf, "pulse_modes");
+        hid_t gp = aim_h5_h5_group_create(gf, "pulse_modes");
         if (gp < 0) return 0;
         int32_t m = wfn->em_n_pulse_modes;
         size_t um = (size_t)m;
@@ -2106,15 +2106,15 @@ AIM_INTERNAL int aimh5_write_wfn_fields(hid_t gf, const aim_wfn *wfn)
             hsize_t dm1[1] = {(hsize_t)m};
             hsize_t dm5[2] = {(hsize_t)m, 5};
             hsize_t dm3[2] = {(hsize_t)m, 3};
-            ok = aimh5_h5_put_i32_scalar(gp, "mode_count", m) &&
-                 aimh5_h5_put_i32_arr(gp, "envelope", 1, dm1, env) &&
-                 aimh5_h5_put_f64_arr(gp, "params", 2, dm5, p5) &&
-                 aimh5_h5_put_f64_arr(gp, "e_re", 2, dm3, ere) &&
-                 aimh5_h5_put_f64_arr(gp, "e_im", 2, dm3, eim) &&
-                 aimh5_h5_put_f64_arr(gp, "b_re", 2, dm3, bre) &&
-                 aimh5_h5_put_f64_arr(gp, "b_im", 2, dm3, bim) &&
-                 aimh5_h5_put_f64_arr(gp, "a_re", 2, dm3, are) &&
-                 aimh5_h5_put_f64_arr(gp, "a_im", 2, dm3, aim);
+            ok = aim_h5_h5_put_i32_scalar(gp, "mode_count", m) &&
+                 aim_h5_h5_put_i32_arr(gp, "envelope", 1, dm1, env) &&
+                 aim_h5_h5_put_f64_arr(gp, "params", 2, dm5, p5) &&
+                 aim_h5_h5_put_f64_arr(gp, "e_re", 2, dm3, ere) &&
+                 aim_h5_h5_put_f64_arr(gp, "e_im", 2, dm3, eim) &&
+                 aim_h5_h5_put_f64_arr(gp, "b_re", 2, dm3, bre) &&
+                 aim_h5_h5_put_f64_arr(gp, "b_im", 2, dm3, bim) &&
+                 aim_h5_h5_put_f64_arr(gp, "a_re", 2, dm3, are) &&
+                 aim_h5_h5_put_f64_arr(gp, "a_im", 2, dm3, aim);
         }
         free(env); free(p5); free(ere); free(eim); free(bre); free(bim); free(are); free(aim);
         H5Gclose(gp);
@@ -2124,28 +2124,28 @@ AIM_INTERNAL int aimh5_write_wfn_fields(hid_t gf, const aim_wfn *wfn)
         int32_t cnt = (k == 0) ? wfn->n_freq1 : wfn->n_freq2;
         const aim_freq_rdm_block *blks = (const aim_freq_rdm_block *)((k == 0) ? wfn->freq1_blocks : wfn->freq2_blocks);
         if (cnt > 0 && blks) {
-            hid_t gr = aimh5_h5_group_create(gf, (k == 0) ? "freq_response_1rdm" : "freq_response_2rdm");
+            hid_t gr = aim_h5_h5_group_create(gf, (k == 0) ? "freq_response_1rdm" : "freq_response_2rdm");
             if (gr < 0) return 0;
-            int ok = aimh5_h5_put_i32_scalar(gr, "block_count", cnt);
+            int ok = aim_h5_h5_put_i32_scalar(gr, "block_count", cnt);
             for (int32_t b = 0; ok && b < cnt; ++b) {
                 char bname[32];
                 (void)snprintf(bname, sizeof(bname), "block_%d", (int)b);
-                hid_t gb = aimh5_h5_group_create(gr, bname);
+                hid_t gb = aim_h5_h5_group_create(gr, bname);
                 if (gb < 0) { ok = 0; break; }
                 size_t d = (size_t)blks[b].dim;
                 size_t nvals = (k == 0) ? (d * d) : (d * d * d * d);
                 hsize_t dv[1] = {(hsize_t)nvals};
-                ok = aimh5_h5_put_i32_scalar(gb, "block_index", blks[b].block_index) &&
-                     aimh5_h5_put_str_scalar(gb, "label", blks[b].label) &&
-                     aimh5_h5_put_f64_scalar(gb, "omega_au", blks[b].omega_au) &&
-                     aimh5_h5_put_f64_scalar(gb, "damping_au", blks[b].damping_au) &&
-                     aimh5_h5_put_i32_scalar(gb, "is_4c", blks[b].is_4c) &&
-                     aimh5_h5_put_i32_scalar(gb, "dim", blks[b].dim);
+                ok = aim_h5_h5_put_i32_scalar(gb, "block_index", blks[b].block_index) &&
+                     aim_h5_h5_put_str_scalar(gb, "label", blks[b].label) &&
+                     aim_h5_h5_put_f64_scalar(gb, "omega_au", blks[b].omega_au) &&
+                     aim_h5_h5_put_f64_scalar(gb, "damping_au", blks[b].damping_au) &&
+                     aim_h5_h5_put_i32_scalar(gb, "is_4c", blks[b].is_4c) &&
+                     aim_h5_h5_put_i32_scalar(gb, "dim", blks[b].dim);
                 if (ok && nvals > 0 && blks[b].re) {
-                    ok = aimh5_h5_put_f64_arr(gb, "re", 1, dv, blks[b].re);
+                    ok = aim_h5_h5_put_f64_arr(gb, "re", 1, dv, blks[b].re);
                 }
                 if (ok && nvals > 0 && blks[b].im) {
-                    ok = aimh5_h5_put_f64_arr(gb, "im", 1, dv, blks[b].im);
+                    ok = aim_h5_h5_put_f64_arr(gb, "im", 1, dv, blks[b].im);
                 }
                 H5Gclose(gb);
             }
