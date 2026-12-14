@@ -4,8 +4,8 @@
  * Subcommands:
  *   aim --version
  *   aim run [<input>] [--in <in.wfx|in.h5>] [--in-wfx <in.wfx>] [--in-h5 <in.h5>]
- *           [--h5 [out.h5]] [--aim_h5 [out.h5]] [--aimh5 [out.aimh5]] [--wfx [out.wfx]]
- *           [--out-h5 <out.h5>] [--out-aim_h5 <out.h5>] [--out-aimh5 <out.aimh5>] [--out-wfx <out.wfx>]
+ *           [--h5 [out.h5]] [--aimh5 [out.aimh5]] [--aim_h5 [out.aimh5]] [--wfx [out.wfx]]
+ *           [--out-h5 <out.h5>] [--out-aimh5 <out.aimh5>] [--out-aim_h5 <out.aimh5>] [--out-wfx <out.wfx>]
  *           [--iqa off|on|auto] [--ints 0|1|2] [--threads N] [--json <summary.json>]
  *   aim bundle <out.h5> <title> <mol_id> <in.wfx> <iqa_0_1_2> <ints_0_1_2> [...]
  *   aim convert <src> <dst>
@@ -37,8 +37,8 @@ static void print_usage(FILE *fp)
             "Usage:\n"
             "  aim --version\n"
             "  aim run [<input>] [--in <in.wfx|in.h5>] [--in-wfx <in.wfx>] [--in-h5 <in.h5>]\n"
-            "          [--h5 [out.h5]] [--aim_h5 [out.h5]] [--aimh5 [out.aimh5]] [--wfx [out.wfx]]\n"
-            "          [--out-h5 <out.h5>] [--out-aim_h5 <out.h5>] [--out-aimh5 <out.aimh5>] [--out-wfx <out.wfx>]\n"
+            "          [--h5 [out.h5]] [--aimh5 [out.aimh5]] [--aim_h5 [out.aimh5]] [--wfx [out.wfx]]\n"
+            "          [--out-h5 <out.h5>] [--out-aimh5 <out.aimh5>] [--out-aim_h5 <out.aimh5>] [--out-wfx <out.wfx>]\n"
             "          [--iqa off|on|auto] [--ints 0|1|2] [--threads N] [--json <summary.json>]\n"
             "  aim bundle <out.h5> <title> <mol_id> <in.wfx> <iqa_0_1_2> <ints_0_1_2> [...]\n"
             "  aim convert <src> <dst>\n"
@@ -324,6 +324,27 @@ static int write_run_json(
 
 static int ends_with_ci(const char *s, const char *suf);
 
+static void strip_mol_fragment(const char *spec, char *file_buf, size_t cap)
+{
+    if (!file_buf || cap == 0) return;
+    if (!spec || !*spec) {
+        file_buf[0] = '\0';
+        return;
+    }
+    const char *hash = strrchr(spec, '#');
+    size_t len = (hash && hash > spec && hash[1] != '\0') ? (size_t)(hash - spec) : strlen(spec);
+    if (len >= cap) len = cap - 1u;
+    memcpy(file_buf, spec, len);
+    file_buf[len] = '\0';
+}
+
+static int is_foreign_existing_file(const char *spec)
+{
+    char fbuf[2048];
+    strip_mol_fragment(spec, fbuf, sizeof(fbuf));
+    return fbuf[0] != '\0' && file_exists_nonempty(fbuf) && !aim_is_h5_file(fbuf);
+}
+
 static int is_h5_path_like(const char *p)
 {
     if (!p || !*p) return 0;
@@ -383,6 +404,7 @@ static int cmd_run(int argc, char **argv)
 
     int want_h5 = 0;
     int want_wfx = 0;
+    int explicit_h5_flag = 0;
     const char *h5_ext = ".h5";
     char out_h5_buf[2048] = {0};
     char out_wfx_buf[2048] = {0};
@@ -411,13 +433,15 @@ static int cmd_run(int argc, char **argv)
             const char *p = argv[++i];
             if (is_h5_path_like(p)) in_h5 = p;
             else in_wfx = p;
-        } else if ((strcmp(arg, "--out-h5") == 0 || strcmp(arg, "--out-aim_h5") == 0 ||
-                    strcmp(arg, "--out-aim-h5") == 0) && i + 1 < argc) {
+        } else if (strcmp(arg, "--out-h5") == 0 && i + 1 < argc) {
             want_h5 = 1;
+            explicit_h5_flag = 1;
             h5_ext = ".h5";
             out_h5 = argv[++i];
-        } else if (strcmp(arg, "--out-aimh5") == 0 && i + 1 < argc) {
+        } else if ((strcmp(arg, "--out-aim_h5") == 0 || strcmp(arg, "--out-aim-h5") == 0 ||
+                    strcmp(arg, "--out-aimh5") == 0) && i + 1 < argc) {
             want_h5 = 1;
+            explicit_h5_flag = 1;
             h5_ext = ".aimh5";
             out_h5 = argv[++i];
         } else if (strcmp(arg, "--out-wfx") == 0 && i + 1 < argc) {
@@ -426,12 +450,14 @@ static int cmd_run(int argc, char **argv)
         } else if (strcmp(arg, "--h5") == 0 || strcmp(arg, "--aim_h5") == 0 ||
                    strcmp(arg, "--aim-h5") == 0 || strcmp(arg, "--aimh5") == 0) {
             want_h5 = 1;
-            h5_ext = (strcmp(arg, "--aimh5") == 0) ? ".aimh5" : ".h5";
+            explicit_h5_flag = 1;
+            h5_ext = (strcmp(arg, "--h5") == 0) ? ".h5" : ".aimh5";
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 const char *nxt = argv[i + 1];
                 int nxt_is_in = ends_with_ci(nxt, ".wfx") || ends_with_ci(nxt, ".wfn") ||
                                 (!has_explicit_in && !in_h5 && !in_wfx &&
-                                 (i + 2 == argc || argv[i + 2][0] == '-') && file_exists_nonempty(nxt));
+                                 (i + 2 == argc || argv[i + 2][0] == '-') &&
+                                 file_exists_nonempty(nxt) && aim_is_h5_file(nxt));
                 if (!nxt_is_in) {
                     const char *raw = argv[++i];
                     if (!ensure_output_ext(raw, h5_ext, out_h5_buf, sizeof(out_h5_buf))) {
@@ -447,7 +473,8 @@ static int cmd_run(int argc, char **argv)
                 const char *nxt = argv[i + 1];
                 int nxt_is_in = ends_with_ci(nxt, ".h5") || ends_with_ci(nxt, ".aimh5") ||
                                 (!has_explicit_in && !in_h5 && !in_wfx &&
-                                 (i + 2 == argc || argv[i + 2][0] == '-') && file_exists_nonempty(nxt));
+                                 (i + 2 == argc || argv[i + 2][0] == '-') &&
+                                 file_exists_nonempty(nxt) && aim_is_h5_file(nxt));
                 if (!nxt_is_in) {
                     const char *raw = argv[++i];
                     if (!ensure_output_ext(raw, ".wfx", out_wfx_buf, sizeof(out_wfx_buf))) {
@@ -500,7 +527,17 @@ static int cmd_run(int argc, char **argv)
         out_wfx = out_wfx_buf;
     }
     if (want_h5 && !out_h5) {
-        if (snprintf(out_h5_buf, sizeof(out_h5_buf), "%s%s", stem, h5_ext) >= (int)sizeof(out_h5_buf)) {
+        const char *chosen_ext = h5_ext;
+        if (!explicit_h5_flag) {
+            if (snprintf(out_h5_buf, sizeof(out_h5_buf), "%s.h5", stem) >= (int)sizeof(out_h5_buf)) {
+                fprintf(stderr, "ERROR: output H5 path too long\n");
+                return 2;
+            }
+            if (is_foreign_existing_file(out_h5_buf)) {
+                chosen_ext = ".aimh5";
+            }
+        }
+        if (snprintf(out_h5_buf, sizeof(out_h5_buf), "%s%s", stem, chosen_ext) >= (int)sizeof(out_h5_buf)) {
             fprintf(stderr, "ERROR: output H5 path too long\n");
             return 2;
         }
@@ -514,6 +551,10 @@ static int cmd_run(int argc, char **argv)
         }
         out_h5 = temp_h5_buf;
         cleanup_temp_h5 = 1;
+    }
+    if (!cleanup_temp_h5 && is_foreign_existing_file(out_h5)) {
+        fprintf(stderr, "ERROR: refusing to overwrite existing non-aim_h5 file %s (use --aimh5 to write .aimh5 without colliding with a host .h5)\n", out_h5);
+        return 1;
     }
 
     int32_t rc = AIM_OK;
@@ -540,7 +581,11 @@ static int cmd_run(int argc, char **argv)
             }
         }
     } else {
-        fprintf(stderr, "ERROR: neither --in-h5 nor --in-wfx exists on disk\n");
+        if (in_h5 && file_exists_nonempty(in_h5) && !aim_is_h5_file(in_h5)) {
+            fprintf(stderr, "ERROR: %s is not an aim_h5 container (may be a host program .h5 checkpoint)\n", in_h5);
+        } else {
+            fprintf(stderr, "ERROR: neither --in-h5 nor --in-wfx exists on disk\n");
+        }
         if (cleanup_temp_h5) (void)remove(temp_h5_buf);
         return 1;
     }

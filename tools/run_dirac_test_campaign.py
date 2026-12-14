@@ -11,9 +11,9 @@ upload/zoo/dirac/tests/<test_name>/, and invokes `aim/build/bin/aim run`
 with `--iqa auto --ints 1` to generate all 4 deliverables per molecule:
   <mol_key>.in.wfx
   <mol_key>.out.wfx
-  <mol_key>.in.h5
-  <mol_key>.out.h5
-plus `<mol_key>.aim.json` and `aim verify` verification on both `.out.h5` and
+  <mol_key>.in.aimh5
+  <mol_key>.out.aimh5
+plus `<mol_key>.aim.json` and `aim verify` verification on both `.out.aimh5` and
 `.out.wfx`.
 
 Writes live campaign progress atomically to:
@@ -218,7 +218,7 @@ def snapshot_outputs(cwd):
     for fn in sorted(os.listdir(cwd)):
         if fn.endswith(".tmp") or ".tmp." in fn or ".selected-" in fn:
             continue
-        if fn.endswith(".wfx") or fn.endswith(".aim.h5"):
+        if fn.endswith(".wfx") or fn.endswith(".aim.h5") or fn.endswith(".aimh5"):
             p = os.path.join(cwd, fn)
             if os.path.isfile(p):
                 st = os.stat(p)
@@ -252,7 +252,7 @@ def main():
     pam_scratch = os.path.join(scratch_root, f"pam_{seq:03d}")
     os.makedirs(pam_scratch, exist_ok=True)
 
-    aim_h5_flags = {"--h5", "--aim_h5", "--aim-h5", "--aimh5"}
+    aim_h5_flags = {"--aim_h5", "--aim-h5", "--aimh5"}
     has_dirac = any(a == "--dirac" or a.startswith("--dirac=") for a in args)
     has_wfx = any(a == "--wfx" for a in args)
     has_aim_h5 = any(a in aim_h5_flags for a in args)
@@ -311,17 +311,24 @@ def main():
             wfx_src = os.path.join(cwd, fn)
             if os.path.getsize(wfx_src) <= 0:
                 continue
-            h5_name = stem + ".aim.h5"
-            h5_src = os.path.join(cwd, h5_name)
-            if not os.path.isfile(h5_src) and os.path.isfile(os.path.join(cwd, "DIRAC.aim.h5")):
-                h5_src = os.path.join(cwd, "DIRAC.aim.h5")
+            h5_src = None
+            for cand_h5 in (
+                stem + ".aimh5",
+                stem + ".aim.h5",
+                "DIRAC.aimh5",
+                "DIRAC.aim.h5",
+            ):
+                p_cand = os.path.join(cwd, cand_h5)
+                if os.path.isfile(p_cand):
+                    h5_src = p_cand
+                    break
             base = f"{seq:02d}_{sanitize_stem(stem)}"
             wfx_dst = os.path.join(capture_dir, base + ".in.wfx")
             shutil.copy2(wfx_src, wfx_dst)
             h5_dst = None
             h5_sha = None
-            if os.path.isfile(h5_src) and os.path.getsize(h5_src) > 0:
-                h5_dst = os.path.join(capture_dir, base + ".in.h5")
+            if h5_src and os.path.getsize(h5_src) > 0:
+                h5_dst = os.path.join(capture_dir, base + ".in.aimh5")
                 shutil.copy2(h5_src, h5_dst)
                 h5_sha = sha256(h5_dst)
             captured.append({
@@ -335,22 +342,23 @@ def main():
                 "in_h5_sha256": h5_sha,
             })
 
-        # Handle HDF5-only export fallback if an aim.h5 changed without a .wfx
+        # Handle HDF5-only export fallback if an aimh5 / aim.h5 changed without a .wfx
         if not captured:
             changed_h5 = [
                 fn for fn in sorted(after)
-                if fn.endswith(".aim.h5") and (fn not in before or after[fn] != before[fn])
+                if (fn.endswith(".aim.h5") or fn.endswith(".aimh5"))
+                and (fn not in before or after[fn] != before[fn])
             ]
-            non_gen_h5 = [fn for fn in changed_h5 if fn != "DIRAC.aim.h5"]
+            non_gen_h5 = [fn for fn in changed_h5 if fn not in ("DIRAC.aim.h5", "DIRAC.aimh5")]
             if non_gen_h5:
                 changed_h5 = non_gen_h5
             for fn in changed_h5:
-                stem = fn[:-7]
+                stem = fn[:-7] if fn.endswith(".aim.h5") else fn[:-6]
                 h5_src = os.path.join(cwd, fn)
                 if os.path.getsize(h5_src) <= 0:
                     continue
                 base = f"{seq:02d}_{sanitize_stem(stem)}"
-                h5_dst = os.path.join(capture_dir, base + ".in.h5")
+                h5_dst = os.path.join(capture_dir, base + ".in.aimh5")
                 shutil.copy2(h5_src, h5_dst)
                 captured.append({
                     "seq": seq,
@@ -660,8 +668,8 @@ def run_one_test(
             st = item["stem"]
             mol_key = st if stem_counts[st] == 1 else item["key"]
             in_wfx_out = out_dir / f"{mol_key}.in.wfx"
-            in_h5_out = out_dir / f"{mol_key}.in.h5"
-            out_h5_out = out_dir / f"{mol_key}.out.h5"
+            in_h5_out = out_dir / f"{mol_key}.in.aimh5"
+            out_h5_out = out_dir / f"{mol_key}.out.aimh5"
             out_wfx_out = out_dir / f"{mol_key}.out.wfx"
             aim_json_out = out_dir / f"{mol_key}.aim.json"
 
@@ -673,13 +681,13 @@ def run_one_test(
             run_cmd = [
                 str(aim_cli),
                 "run",
-                "--out-h5", str(out_h5_out),
+                "--out-aimh5", str(out_h5_out),
                 "--out-wfx", str(out_wfx_out),
                 "--iqa", "auto",
                 "--ints", "1",
                 "--json", str(aim_json_out),
                 "--in-wfx", str(in_wfx_out),
-                "--in-h5", str(in_h5_out),
+                "--in-aimh5", str(in_h5_out),
             ]
             aim_log = ""
             try:
