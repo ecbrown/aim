@@ -210,6 +210,57 @@ static int write_polar_hehp_wfx(const char *path)
     return !ferror(fp) && fclose(fp) == 0;
 }
 
+static int write_unavail_pair_hehp_wfx(const char *path)
+{
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return 0;
+    fprintf(fp,
+        "<Title>\n HeH+ Unavailable Pair Density Test\n</Title>\n"
+        "<Keywords>\n GTO\n</Keywords>\n"
+        "<Number of Nuclei>\n 2\n</Number of Nuclei>\n"
+        "<Number of Primitives>\n 2\n</Number of Primitives>\n"
+        "<Number of Occupied Molecular Orbitals>\n 1\n</Number of Occupied Molecular Orbitals>\n"
+        "<Net Charge>\n 1.0\n</Net Charge>\n"
+        "<Number of Electrons>\n 2\n</Number of Electrons>\n"
+        "<Nuclear Charges>\n 2.0 1.0\n</Nuclear Charges>\n"
+        "<Nuclear Cartesian Coordinates>\n 0.0 0.0 0.0\n 0.0 0.0 3.0\n</Nuclear Cartesian Coordinates>\n"
+        "<Primitive Centers>\n 1 2\n</Primitive Centers>\n"
+        "<Primitive Types>\n 1 1\n</Primitive Types>\n"
+        "<Primitive Exponents>\n 1.60 1.20\n</Primitive Exponents>\n"
+        "<Molecular Orbital Occupation Numbers>\n 2.0\n</Molecular Orbital Occupation Numbers>\n"
+        "<Molecular Orbital Primitive Coefficients>\n"
+        "<MO Number>\n 1\n</MO Number>\n 0.65 0.35\n"
+        "</Molecular Orbital Primitive Coefficients>\n"
+        "<AIM Pair Density Unavailable>\n"
+        " 1\n"
+        "</AIM Pair Density Unavailable>\n"
+        "<End of WFX File>\n");
+    return !ferror(fp) && fclose(fp) == 0;
+}
+
+static int file_contains_all_tags(const char *path, const char *const *tags, size_t n_tags)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return 0; }
+    long sz = ftell(fp);
+    if (sz <= 0 || fseek(fp, 0, SEEK_SET) != 0) { fclose(fp); return 0; }
+    char *buf = (char *)malloc((size_t)sz + 1u);
+    if (!buf) { fclose(fp); return 0; }
+    size_t nr = fread(buf, 1, (size_t)sz, fp);
+    fclose(fp);
+    buf[nr] = '\0';
+    int ok = 1;
+    const char *eof_pos = strstr(buf, "<End of WFX File>");
+    if (!eof_pos) ok = 0;
+    for (size_t i = 0; ok && i < n_tags; ++i) {
+        const char *tp = strstr(buf, tags[i]);
+        if (!tp || tp > eof_pos) ok = 0;
+    }
+    free(buf);
+    return ok;
+}
+
 int main(void)
 {
     if (!aim_has_hdf5()) {
@@ -220,24 +271,35 @@ int main(void)
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     CHECK(ctx != NULL, "aim_ctx_create");
 
-    char wfx_he2[1024], wfx_hehp[1024];
+    char wfx_he2[1024], wfx_hehp[1024], wfx_unavail[1024];
     char h5_he2[1024], h5_hehp[1024], h5_bundle[1024], wfx_rt[1024];
+    char aug_wfx_he2[1024], aug_wfx_hehp[1024], reimp_h5[1024], unavail_h5[1024];
     char spec_he2[1088], spec_hehp[1088];
 
     snprintf(wfx_he2, sizeof(wfx_he2), "%s/tests/data/he2_8bohr_631g.wfx", AIM_SOURCE_DIR);
     snprintf(wfx_hehp, sizeof(wfx_hehp), "%s/test_h5wf_hehp_src.wfx", AIM_BINARY_DIR);
+    snprintf(wfx_unavail, sizeof(wfx_unavail), "%s/test_h5wf_unavail.wfx", AIM_BINARY_DIR);
     snprintf(h5_he2, sizeof(h5_he2), "%s/test_h5wf_he2.h5", AIM_BINARY_DIR);
     snprintf(h5_hehp, sizeof(h5_hehp), "%s/test_h5wf_hehp.aimh5", AIM_BINARY_DIR);
     snprintf(h5_bundle, sizeof(h5_bundle), "%s/test_h5wf_bundle.h5", AIM_BINARY_DIR);
     snprintf(wfx_rt, sizeof(wfx_rt), "%s/test_h5wf_he2_rt.wfx", AIM_BINARY_DIR);
+    snprintf(aug_wfx_he2, sizeof(aug_wfx_he2), "%s/test_h5wf_he2_aug.wfx", AIM_BINARY_DIR);
+    snprintf(aug_wfx_hehp, sizeof(aug_wfx_hehp), "%s/test_h5wf_hehp_aug.wfx", AIM_BINARY_DIR);
+    snprintf(reimp_h5, sizeof(reimp_h5), "%s/test_h5wf_reimp.h5", AIM_BINARY_DIR);
+    snprintf(unavail_h5, sizeof(unavail_h5), "%s/test_h5wf_unavail.h5", AIM_BINARY_DIR);
     snprintf(spec_he2, sizeof(spec_he2), "%s#he2", h5_bundle);
     snprintf(spec_hehp, sizeof(spec_hehp), "%s#hehp", h5_bundle);
 
     (void)remove(wfx_hehp);
+    (void)remove(wfx_unavail);
     (void)remove(h5_he2);
     (void)remove(h5_hehp);
     (void)remove(h5_bundle);
     (void)remove(wfx_rt);
+    (void)remove(aug_wfx_he2);
+    (void)remove(aug_wfx_hehp);
+    (void)remove(reimp_h5);
+    (void)remove(unavail_h5);
 
     CHECK(write_polar_hehp_wfx(wfx_hehp), "write_polar_hehp_wfx");
 
@@ -344,13 +406,83 @@ int main(void)
     aim_wfn_destroy(w_orig);
     aim_wfn_destroy(w_rt);
     aim_wfn_destroy(w_frag);
+
+    /* 4. Bidirectional augmented .wfx (<AIM ...> blocks) round-trip */
+    CHECK(aim_wfx_augment_from_h5(wfx_he2, h5_he2, aug_wfx_he2) == AIM_OK, "aim_wfx_augment_from_h5");
+    CHECK(aim_h5_to_wfx(h5_hehp, aug_wfx_hehp) == AIM_OK, "aim_h5_to_wfx with AIM blocks");
+    static const char *const required_aim_tags[5] = {
+        "<AIM Results Summary>", "<AIM Critical Points>", "<AIM Atomic Basins>",
+        "<AIM IQA>", "<AIM Traced Paths>"
+    };
+    CHECK(file_contains_all_tags(aug_wfx_he2, required_aim_tags, 5), "aug_wfx_he2 contains all <AIM ...> blocks");
+    CHECK(file_contains_all_tags(aug_wfx_hehp, required_aim_tags, 5), "aug_wfx_hehp contains all <AIM ...> blocks");
+
+    aim_wfn *w_aug = aim_wfn_load_file(aug_wfx_he2, &fmt, &oerr, &rep_perm, &st);
+    CHECK(w_aug != NULL && st == AIM_OK, "aim_wfn_load_file loads augmented .wfx");
+    aim_wfn_destroy(w_aug);
+
+    CHECK(aim_wfx_to_h5(aug_wfx_hehp, reimp_h5) == AIM_OK, "aim_wfx_to_h5 reimports <AIM ...> blocks");
+    {
+        int32_t rcps = 0, rnat = 0, rhiqa = 0, rnp = 0, rnpts = 0, ri_r = 0, ri_c = 0;
+        aim_cp rcps_arr[16];
+        aim_cp_search_report rcp_rep;
+        aim_atom_result ratoms[4];
+        aim_basin_error rerrs[4];
+        aim_h5_traced_path_meta rpaths[32];
+        double re_intra[4] = {0.0, 0.0, 0.0, 0.0};
+        memset(rcps_arr, 0, sizeof(rcps_arr));
+        memset(&rcp_rep, 0, sizeof(rcp_rep));
+        memset(ratoms, 0, sizeof(ratoms));
+        memset(rerrs, 0, sizeof(rerrs));
+        memset(rpaths, 0, sizeof(rpaths));
+        CHECK(aim_h5_read_topology(reimp_h5, &rcps, 16, rcps_arr, &rcp_rep) == AIM_OK &&
+                  rcps == snap_hehp.n_cps &&
+                  rcp_rep.counts_nbrc[0] == snap_hehp.cp_rep.counts_nbrc[0] &&
+                  rcp_rep.counts_nbrc[1] == snap_hehp.cp_rep.counts_nbrc[1] &&
+                  rcp_rep.euler == snap_hehp.cp_rep.euler,
+              "reimp_h5 topology parity");
+        CHECK(aim_h5_read_basins(reimp_h5, &rnat, &rhiqa, 4, ratoms, rerrs) == AIM_OK &&
+                  rnat == snap_hehp.n_atoms && rhiqa == 1 &&
+                  fabs(ratoms[0].N - snap_hehp.atoms[0].N) < 1e-13 &&
+                  fabs(ratoms[1].N - snap_hehp.atoms[1].N) < 1e-13 &&
+                  fabs(ratoms[0].G - snap_hehp.atoms[0].G) < 1e-13 &&
+                  fabs(ratoms[0].E_IQA - snap_hehp.atoms[0].E_IQA) < 1e-13,
+              "reimp_h5 basins parity < 1e-13");
+        CHECK(aim_h5_read_iqa_matrix(reimp_h5, "e_intra", &ri_r, &ri_c, 4, re_intra) == AIM_OK &&
+                  ri_r == 2 && ri_c == 1 && fabs(re_intra[0] - snap_hehp.e_intra0) < 1e-13,
+              "reimp_h5 e_intra parity < 1e-13");
+        CHECK(aim_h5_read_traced_paths(reimp_h5, &rnp, &rnpts, 32, rpaths, 0, NULL, NULL, NULL) == AIM_OK &&
+                  rnp == snap_hehp.n_paths && rnpts == snap_hehp.total_path_pts,
+              "reimp_h5 traced_paths parity");
+    }
+
+    /* 5. AIM_H5_IQA_AUTO fallback vs AIM_H5_IQA_ON strict refusal */
+    CHECK(write_unavail_pair_hehp_wfx(wfx_unavail), "write_unavail_pair_hehp_wfx");
+    CHECK(aim_wfx_to_h5(wfx_unavail, unavail_h5) == AIM_OK, "wfx_to_h5 unavail pair");
+    CHECK(aim_h5_run_project(ctx, unavail_h5, AIM_H5_IQA_ON, 0, &ncps, &nat) == AIM_ERR_UNSUPPORTED,
+          "AIM_H5_IQA_ON returns AIM_ERR_UNSUPPORTED");
+    CHECK(aim_h5_run_project(ctx, unavail_h5, AIM_H5_IQA_AUTO, 0, &ncps, &nat) == AIM_OK &&
+              ncps > 0 && nat == 2,
+          "AIM_H5_IQA_AUTO succeeds cleanly");
+    {
+        int32_t u_nat = 0, u_iqa = 1;
+        CHECK(aim_h5_read_basins(unavail_h5, &u_nat, &u_iqa, 0, NULL, NULL) == AIM_OK &&
+                  u_nat == 2 && u_iqa == 0,
+              "AIM_H5_IQA_AUTO records has_iqa == 0");
+    }
+
     (void)remove(wfx_hehp);
+    (void)remove(wfx_unavail);
     (void)remove(h5_he2);
     (void)remove(h5_hehp);
     (void)remove(h5_bundle);
     (void)remove(wfx_rt);
+    (void)remove(aug_wfx_he2);
+    (void)remove(aug_wfx_hehp);
+    (void)remove(reimp_h5);
+    (void)remove(unavail_h5);
     aim_ctx_destroy(ctx);
 
-    printf("PASS: test_h5_workflows (standalone .h5/.aimh5 + multi-molecule bundle + WFX round-trip).\n");
+    printf("PASS: test_h5_workflows (standalone .h5/.aimh5 + multi-molecule bundle + WFX<->H5 AIM round-trip + IQA_AUTO).\n");
     return 0;
 }

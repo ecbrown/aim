@@ -219,6 +219,15 @@ int32_t aim_h5_to_wfx(const char *h5_path, const char *wfx_path)
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_wfx_augment_from_h5(
+    const char *in_wfx_path, const char *h5_path, const char *out_wfx_path)
+{
+    if (!in_wfx_path || !*in_wfx_path || !h5_path || !*h5_path || !out_wfx_path || !*out_wfx_path) {
+        return AIM_ERR_ARG;
+    }
+    return AIM_ERR_UNSUPPORTED;
+}
+
 AIM_INTERNAL char *aim_h5_read_as_wfx_buf(const char *h5_path, size_t *len_out, int32_t *status_out)
 {
     (void)h5_path;

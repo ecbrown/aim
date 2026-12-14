@@ -2525,7 +2525,58 @@ static int32_t aimh5_run_project_4c(
     memset(&rep4c, 0, sizeof(rep4c));
     int32_t rc_bas = AIM_OK;
 
-    if (!compute_iqa) {
+    if (compute_iqa != AIM_H5_IQA_OFF) {
+        uint32_t iqa_flags = AIM_4C_IQA_COULOMB | AIM_4C_IQA_GAUNT | AIM_4C_IQA_BREIT | AIM_4C_IQA_AOM;
+        aim_4c_iqa_options iopt = {iqa_flags, 0, AIM_SYM_C1, NULL, NULL, &fo};
+        rc_bas = aim_wfx_4c_iqa(use_ctx, d4, &iopt, nat, a4c, delta_ab, &rep4c);
+        timespec_get(&tb1, TIME_UTC);
+
+        if (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE || rep4c.n_atoms == nat) {
+            double *e_intra = (double *)malloc((size_t)nat * sizeof(double));
+            for (int32_t a = 0; a < nat; ++a) {
+                atoms[a].atom_index = a4c[a].atom_index;
+                atoms[a].nuclear_charge = a4c[a].nuclear_charge;
+                memcpy(atoms[a].center, a4c[a].center, sizeof(atoms[a].center));
+                atoms[a].N = a4c[a].N;
+                atoms[a].q = a4c[a].q;
+                memcpy(atoms[a].dipole, a4c[a].dipole, sizeof(atoms[a].dipole));
+                atoms[a].volume = a4c[a].volume;
+                atoms[a].G = a4c[a].T_dirac;
+                atoms[a].K = a4c[a].T_dirac;
+                atoms[a].L = 0.0;
+                atoms[a].E_virial = -a4c[a].T_dirac;
+                atoms[a].V_IQA = a4c[a].E_dcb - a4c[a].T_dirac;
+                atoms[a].E_IQA = a4c[a].E_dcb;
+                atoms[a].dV_surf = 0.0;
+                atoms[a].lambda_loc = a4c[a].lambda_loc;
+                if (e_intra) e_intra[a] = a4c[a].E_dcb;
+                errs[a].radial_error_N = a4c[a].converged ? 0.0 : fabs(rep4c.closure_residual_N);
+                errs[a].radial_error_L = 0.0;
+                errs[a].n_points = (nat > 0 && rep4c.n_sample_points > 0) ? (rep4c.n_sample_points / nat) : 0;
+                errs[a].n_unconverged_panels = a4c[a].converged ? 0 : 1;
+            }
+            rc = aim_h5_write_basins(h5_path, nat, atoms, errs, 1);
+            if (rc == AIM_OK && n_atoms_out) *n_atoms_out = nat;
+            if (rc == AIM_OK && e_intra) {
+                aim_h5_iqa_data iqa4;
+                memset(&iqa4, 0, sizeof(iqa4));
+                iqa4.n_atoms = nat;
+                iqa4.is_four_component = 1;
+                iqa4.e_intra = e_intra;
+                iqa4.atoms_4c = a4c;
+                iqa4.report_4c = &rep4c;
+                rc = aim_h5_write_iqa(h5_path, &iqa4);
+                if (rc == AIM_OK) aimh5_write_4c_extra_iqa(h5_path, nat, delta_ab, &rep4c);
+            }
+            free(e_intra);
+        } else if (rc_bas == AIM_ERR_UNSUPPORTED && compute_iqa == AIM_H5_IQA_AUTO) {
+            compute_iqa = AIM_H5_IQA_OFF;
+        } else {
+            rc = rc_bas;
+        }
+    }
+
+    if (compute_iqa == AIM_H5_IQA_OFF) {
         int32_t max_fb = nat + 16;
         aim_basin_flow_result *fb = (aim_basin_flow_result *)calloc((size_t)max_fb, sizeof(*fb));
         if (!fb) {
@@ -2581,53 +2632,6 @@ static int32_t aimh5_run_project_4c(
             rc = rc_bas;
         }
         free(fb);
-    } else {
-        uint32_t iqa_flags = AIM_4C_IQA_COULOMB | AIM_4C_IQA_GAUNT | AIM_4C_IQA_BREIT | AIM_4C_IQA_AOM;
-        aim_4c_iqa_options iopt = {iqa_flags, 0, AIM_SYM_C1, NULL, NULL, &fo};
-        rc_bas = aim_wfx_4c_iqa(use_ctx, d4, &iopt, nat, a4c, delta_ab, &rep4c);
-        timespec_get(&tb1, TIME_UTC);
-
-        if (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE || rep4c.n_atoms == nat) {
-            double *e_intra = (double *)malloc((size_t)nat * sizeof(double));
-            for (int32_t a = 0; a < nat; ++a) {
-                atoms[a].atom_index = a4c[a].atom_index;
-                atoms[a].nuclear_charge = a4c[a].nuclear_charge;
-                memcpy(atoms[a].center, a4c[a].center, sizeof(atoms[a].center));
-                atoms[a].N = a4c[a].N;
-                atoms[a].q = a4c[a].q;
-                memcpy(atoms[a].dipole, a4c[a].dipole, sizeof(atoms[a].dipole));
-                atoms[a].volume = a4c[a].volume;
-                atoms[a].G = a4c[a].T_dirac;
-                atoms[a].K = a4c[a].T_dirac;
-                atoms[a].L = 0.0;
-                atoms[a].E_virial = -a4c[a].T_dirac;
-                atoms[a].V_IQA = a4c[a].E_dcb - a4c[a].T_dirac;
-                atoms[a].E_IQA = a4c[a].E_dcb;
-                atoms[a].dV_surf = 0.0;
-                atoms[a].lambda_loc = a4c[a].lambda_loc;
-                if (e_intra) e_intra[a] = a4c[a].E_dcb;
-                errs[a].radial_error_N = a4c[a].converged ? 0.0 : fabs(rep4c.closure_residual_N);
-                errs[a].radial_error_L = 0.0;
-                errs[a].n_points = (nat > 0 && rep4c.n_sample_points > 0) ? (rep4c.n_sample_points / nat) : 0;
-                errs[a].n_unconverged_panels = a4c[a].converged ? 0 : 1;
-            }
-            rc = aim_h5_write_basins(h5_path, nat, atoms, errs, 1);
-            if (rc == AIM_OK && n_atoms_out) *n_atoms_out = nat;
-            if (rc == AIM_OK && e_intra) {
-                aim_h5_iqa_data iqa4;
-                memset(&iqa4, 0, sizeof(iqa4));
-                iqa4.n_atoms = nat;
-                iqa4.is_four_component = 1;
-                iqa4.e_intra = e_intra;
-                iqa4.atoms_4c = a4c;
-                iqa4.report_4c = &rep4c;
-                rc = aim_h5_write_iqa(h5_path, &iqa4);
-                if (rc == AIM_OK) aimh5_write_4c_extra_iqa(h5_path, nat, delta_ab, &rep4c);
-            }
-            free(e_intra);
-        } else {
-            rc = rc_bas;
-        }
     }
 
     timespec_get(&t1, TIME_UTC);
@@ -2782,8 +2786,14 @@ int32_t aim_h5_run_project(
     }
     timespec_get(&tp1, TIME_UTC);
 
+    int32_t try_iqa = (compute_iqa != AIM_H5_IQA_OFF) ? 1 : 0;
+    int32_t got_iqa = try_iqa;
     timespec_get(&tb0, TIME_UTC);
-    int32_t rc_bas = aim_integrate_basins_tol(use_ctx, wfn, 14, 28, 1e-4, 1e-4, compute_iqa ? 1 : 0, atoms, errs);
+    int32_t rc_bas = aim_integrate_basins_tol(use_ctx, wfn, 14, 28, 1e-4, 1e-4, try_iqa, atoms, errs);
+    if (rc_bas == AIM_ERR_UNSUPPORTED && compute_iqa == AIM_H5_IQA_AUTO) {
+        got_iqa = 0;
+        rc_bas = aim_integrate_basins_tol(use_ctx, wfn, 14, 28, 1e-4, 1e-4, 0, atoms, errs);
+    }
     timespec_get(&tb1, TIME_UTC);
     if (rc_bas != AIM_OK && rc_bas != AIM_ERR_CONVERGE) {
         free(cps); free(atoms); free(errs);
@@ -2791,10 +2801,10 @@ int32_t aim_h5_run_project(
         aim_wfn_destroy(wfn);
         return rc_bas;
     }
-    rc = aim_h5_write_basins(h5_path, nat, atoms, errs, compute_iqa ? 1 : 0);
+    rc = aim_h5_write_basins(h5_path, nat, atoms, errs, got_iqa);
     if (rc == AIM_OK && n_atoms_out) *n_atoms_out = nat;
 
-    if (rc == AIM_OK && compute_iqa) {
+    if (rc == AIM_OK && got_iqa) {
         double *e_intra = (double *)malloc((size_t)nat * sizeof(double));
         if (!e_intra) {
             rc = AIM_ERR_NOMEM;

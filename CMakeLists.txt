@@ -226,10 +226,18 @@ add_custom_command(
 )
 add_custom_target(aim_amalgamation ALL DEPENDS "${AIM_AMALG_H}" "${AIM_AMALG_C}")
 
-# 4. Standalone C17 Example
+# 4. Standalone C17 Example & First-Class CLI Binary (build/bin/aim)
 add_executable(example_h2_iqa_c examples/example_h2_iqa.c)
 target_link_libraries(example_h2_iqa_c PRIVATE aim)
 aim_apply_c_flags(example_h2_iqa_c FALSE)
+
+add_executable(aim_cli src/aim_cli.c)
+target_link_libraries(aim_cli PRIVATE aim)
+set_target_properties(aim_cli PROPERTIES
+  OUTPUT_NAME aim
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
+)
+aim_apply_c_flags(aim_cli FALSE)
 
 # 5. Triple-Stack CTest Suite (including forced Tier-3 internal mathlib + single-file amalgamation test!)
 enable_testing()

@@ -239,6 +239,7 @@ $ffiSigs = <|
   "isAimH5"      -> {"aim_is_h5_file", {ptrByteType} -> "CInt"},
   "wfxToAimH5"   -> {"aim_wfx_to_h5", {ptrByteType, ptrByteType} -> "CInt"},
   "aimH5ToWfx"   -> {"aim_h5_to_wfx", {ptrByteType, ptrByteType} -> "CInt"},
+  "wfxAugFromH5" -> {"aim_wfx_augment_from_h5", {ptrByteType, ptrByteType, ptrByteType} -> "CInt"},
   "aimH5PopMD"   -> {"aim_h5_populate_md_integrals", {"OpaqueRawPointer", "OpaqueRawPointer", ptrByteType, "CInt", "CInt", "CDouble"} -> "CInt"},
   "aimH5CoreE"   -> {"aim_h5_read_core_energy", {ptrByteType, ptrDoubleType} -> "CInt"},
   "aimH5Int1e"   -> {"aim_h5_read_int1e_matrix", {ptrByteType, ptrByteType, ptrInt32Type, ptrInt32Type, ptrInt32Type, "Integer64", "OpaqueRawPointer"} -> "CInt"},
@@ -1031,6 +1032,10 @@ aimCWfxToH5[wfxPath_String, h5Path_String] :=
 aimCH5ToWfx[h5Path_String, wfxPath_String] :=
   If[!cPathQ[h5Path] || !cPathQ[wfxPath], Failure["InvalidPath", <|"AimH5Path" -> h5Path, "WfxPath" -> wfxPath|>],
     ffi["aimH5ToWfx"][cStringPtr[expandAimH5Spec[h5Path]], cStringPtr[ExpandFileName[wfxPath]]]];
+aimCWfxAugmentFromH5[inWfxPath_String, h5Path_String, outWfxPath_String] :=
+  If[!cPathQ[inWfxPath] || !cPathQ[h5Path] || !cPathQ[outWfxPath],
+    Failure["InvalidPath", <|"InWfxPath" -> inWfxPath, "AimH5Path" -> h5Path, "OutWfxPath" -> outWfxPath|>],
+    ffi["wfxAugFromH5"][cStringPtr[ExpandFileName[inWfxPath]], cStringPtr[expandAimH5Spec[h5Path]], cStringPtr[ExpandFileName[outWfxPath]]]];
 aimCH5PopulateMDIntegrals[source_, h5Path_String, include2e_Integer: 1, asSparseCOO_Integer: 1, tau_: 1.*^-13,
   backend_Integer: 2, nThreads_Integer: $ProcessorCount] := Module[{nt, ctx, rc},
   If[!cPathQ[h5Path] || !realQ[tau], Return[Failure["InvalidArgument", <|"Function" -> "aimCH5PopulateMDIntegrals"|>], Module]];

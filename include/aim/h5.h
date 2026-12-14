@@ -214,6 +214,22 @@ AIM_API int32_t aim_h5_read_iqa_matrix(
     size_t capacity,
     double *out);
 
+/* IQA mode for aim_h5_run_project / aim_h5_run_all_molecules:
+ *   AIM_H5_IQA_OFF  (0): skip IQA; compute topology, basins, approx_density & traced paths
+ *   AIM_H5_IQA_ON   (1): require IQA; return AIM_ERR_UNSUPPORTED if pair density is unavailable
+ *   AIM_H5_IQA_AUTO (2): compute 3D/4c IQA whenever supported; fall back to has_iqa=0 on AIM_ERR_UNSUPPORTED */
+enum aim_h5_iqa_mode {
+    AIM_H5_IQA_OFF  = 0,
+    AIM_H5_IQA_ON   = 1,
+    AIM_H5_IQA_AUTO = 2
+};
+
+/* Copy raw input WFX `in_wfx_path` (stripping any prior `<AIM ...>` result blocks and `<End of WFX File>`),
+ * append `<AIM ...>` output blocks mirroring `/aim` and `/approx_density` from `h5_path` (supports `#mol_id`),
+ * and terminate with `<End of WFX File>` into `out_wfx_path` (`in_wfx_path` and `out_wfx_path` may alias). */
+AIM_API int32_t aim_wfx_augment_from_h5(
+    const char *in_wfx_path, const char *h5_path, const char *out_wfx_path);
+
 /* Load h5_path, run critical-point search + adaptive basin integration (with optional IQA) + optional
  * McMurchie-Davidson integral population (populate_integrals: 0=none, 1=1e, 2=1e+2e), and store results
  * in /aim and /integrals of h5_path. */

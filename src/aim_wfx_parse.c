@@ -285,7 +285,13 @@ AIM_INTERNAL int aim_wfx_is_complete(const char *buf)
         "EDF Primitive Exponents Lx Ly Lz", "Small Component Primitive Exponents Lx Ly Lz",
         "Relativistic 4c and X2C Spinor Blocks", "Relativistic Hamiltonian", "Quaternion Kramers Spinor Basis",
         "Kramers State Specific Spinor 1-RDMs", "Kramers State Specific Active 2-RDMs",
-        "Active Spinor Map", "AIM Pair Density Unavailable"};
+        "Active Spinor Map", "AIM Pair Density Unavailable",
+        "AIM Results Summary", "AIM Critical Points", "AIM Atomic Basins",
+        "AIM IQA", "AIM IQA e_intra", "AIM IQA e_inter_matrix", "AIM IQA v_coul_matrix",
+        "AIM IQA v_xc_matrix", "AIM IQA v_gaunt_matrix", "AIM IQA v_breit_retard_matrix",
+        "AIM IQA v_nuc_rep_matrix", "AIM IQA 4c Delta AB", "AIM IQA 4c Atoms", "AIM IQA 4c Report",
+        "AIM Approximate Density Summary", "AIM Persistence Peaks",
+        "AIM Traced Paths", "AIM Traced Path Meta", "AIM Traced Path Points"};
     static const char *const rep_names[] = {
         "Frame", "EM Mode", "FRDM1 Block", "FRDM2 Block", "KRDM Block", "K2RDM Block",
         "RDM Block", "2RDM Block", "Real Part", "Imag Part"};
