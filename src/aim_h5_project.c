@@ -3031,13 +3031,18 @@ static int32_t aimh5_run_1c_topological_bk(
     const int32_t non_conv_fatal = AIM_DBAS_PH_MISMATCH | AIM_DBAS_NUCLEUS_WITH_SEVERAL | AIM_DBAS_NO_ROOM;
     if (rc_bas == AIM_ERR_CONVERGE && frep.search.euler == 1 && (frep.status_flags & non_conv_fatal) == 0 && nb > 0) {
         int all_clean = 1;
+        double sum_abs_G = 0.0;
         for (int32_t k = 0; k < nb; ++k) {
             if (!fb[k].launch_samples_passed || fb[k].n_failed_streams != 0) { all_clean = 0; break; }
+            if (isfinite(fb[k].G)) sum_abs_G += fabs(fb[k].G);
         }
+        const double tol_sum_N = fmax(1e-4, 4.0 * (double)nb * fo1.population_tolerance);
+        const double tol_sum_L = fmax(1e-3, 2e-5 * fmax(1.0, wfn->nelec));
+        const double tol_max_L = fmax(fmax(5e-3, 50.0 * fo1.population_tolerance), 5e-3 * sum_abs_G);
         if (all_clean &&
-            fabs(frep.sum_N - wfn->nelec) <= fmax(1e-4, 4.0 * (double)nb * fo1.population_tolerance) &&
-            fabs(frep.sum_L) <= 1e-3 &&
-            frep.max_abs_L <= fmax(5e-3, 50.0 * fo1.population_tolerance)) {
+            fabs(frep.sum_N - wfn->nelec) <= tol_sum_N &&
+            fabs(frep.sum_L) <= tol_sum_L &&
+            frep.max_abs_L <= tol_max_L) {
             for (int32_t k = 0; k < nb; ++k) fb[k].converged = 1;
             frep.n_unconverged_basins = 0;
             rc_bas = AIM_OK;
@@ -3050,10 +3055,14 @@ static int32_t aimh5_run_1c_topological_bk(
     if (rc_bas == AIM_ERR_CONVERGE && topo_ok) rc_bas = AIM_OK;
 
     if (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE || nb > 0) {
+        uint8_t *atom_used = (uint8_t *)calloc((size_t)(nat > 0 ? nat : 1), sizeof(uint8_t));
         int32_t n_nna = 0;
         for (int32_t k = 0; k < nb; ++k) {
-            if (fb[k].atom_index < 0 || fb[k].atom_index >= nat) ++n_nna;
+            int32_t a = fb[k].atom_index;
+            if (a < 0 || a >= nat || (atom_used && atom_used[a])) ++n_nna;
+            else if (atom_used) atom_used[a] = 1;
         }
+        if (atom_used) memset(atom_used, 0, (size_t)(nat > 0 ? nat : 1) * sizeof(uint8_t));
         int32_t write_nna = (max_basins >= nat + n_nna) ? n_nna : 0;
         int32_t n_out = nat + write_nna;
         memset(atoms_out, 0, (size_t)n_out * sizeof(aim_atom_result));
@@ -3072,18 +3081,21 @@ static int32_t aimh5_run_1c_topological_bk(
         }
         int32_t nna_pos = nat;
         for (int32_t k = 0; k < nb; ++k) {
-            int32_t dst = fb[k].atom_index;
-            if (dst < 0 || dst >= nat) {
+            int32_t orig_a = fb[k].atom_index;
+            int32_t dst = orig_a;
+            int is_nuc = (orig_a >= 0 && orig_a < nat && (!atom_used || !atom_used[orig_a]));
+            if (is_nuc) {
+                if (atom_used) atom_used[orig_a] = 1;
+            } else {
                 if (write_nna > 0 && nna_pos < n_out) dst = nna_pos++;
                 else continue;
             }
-            double vnn_d = (fb[k].atom_index >= 0 && fb[k].atom_index < nat)
-                               ? aimh5_vnn_half_wfn(wfn, fb[k].atom_index) : 0.0;
-            atoms_out[dst].atom_index = (fb[k].atom_index >= 0 && fb[k].atom_index < nat) ? fb[k].atom_index : -1;
-            atoms_out[dst].nuclear_charge = fb[k].nuclear_charge;
+            double vnn_d = is_nuc ? aimh5_vnn_half_wfn(wfn, orig_a) : 0.0;
+            atoms_out[dst].atom_index = is_nuc ? orig_a : -1;
+            atoms_out[dst].nuclear_charge = is_nuc ? fb[k].nuclear_charge : 0.0;
             memcpy(atoms_out[dst].center, fb[k].moment_origin_xyz, 3 * sizeof(double));
             atoms_out[dst].N = fb[k].N;
-            atoms_out[dst].q = fb[k].q;
+            atoms_out[dst].q = is_nuc ? fb[k].q : -fb[k].N;
             memcpy(atoms_out[dst].dipole, fb[k].dipole, 3 * sizeof(double));
             atoms_out[dst].volume = NAN;
             atoms_out[dst].G = fb[k].G;
@@ -3104,6 +3116,7 @@ static int32_t aimh5_run_1c_topological_bk(
             errs_out[dst].n_points = (b_pts && b_pts[k] > 0) ? (int64_t)b_pts[k] : fb[k].n_flow_steps;
             errs_out[dst].n_unconverged_panels = fb[k].converged ? 0 : 1;
         }
+        free(atom_used);
         *n_out_basins = n_out;
     }
 
@@ -3389,10 +3402,15 @@ static int32_t aimh5_run_project_4c(
             rep4c.closure_residual_N = frep.closure_residual;
 
             if (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE || frep.n_basins > 0) {
+                uint8_t *atom_used = (uint8_t *)calloc((size_t)(full_nat > 0 ? full_nat : 1), sizeof(uint8_t));
                 int32_t n_nna = 0;
                 for (int32_t k = 0; k < frep.n_basins; ++k) {
-                    if (fb[k].atom_index < 0 || fb[k].atom_index >= nat) ++n_nna;
+                    int32_t r = fb[k].atom_index;
+                    int32_t dst = (r >= 0 && r < nat && d4->real_atom_map) ? d4->real_atom_map[r] : -1;
+                    if (dst < 0 || dst >= full_nat || (atom_used && atom_used[dst])) ++n_nna;
+                    else if (atom_used) atom_used[dst] = 1;
                 }
+                if (atom_used) memset(atom_used, 0, (size_t)(full_nat > 0 ? full_nat : 1) * sizeof(uint8_t));
                 int32_t write_nna = (max_basins >= full_nat + n_nna) ? n_nna : 0;
                 int32_t n_out = full_nat + write_nna;
                 for (int32_t a = 0; a < full_nat; ++a) {
@@ -3401,14 +3419,18 @@ static int32_t aimh5_run_project_4c(
                 int32_t nna_pos = full_nat;
                 for (int32_t k = 0; k < frep.n_basins; ++k) {
                     int32_t r = fb[k].atom_index;
-                    int32_t dst = (r >= 0 && r < nat && d4->real_atom_map) ? d4->real_atom_map[r] : -1;
-                    if (dst < 0 || dst >= full_nat) {
+                    int32_t orig_dst = (r >= 0 && r < nat && d4->real_atom_map) ? d4->real_atom_map[r] : -1;
+                    int32_t dst = orig_dst;
+                    int is_nuc = (orig_dst >= 0 && orig_dst < full_nat && (!atom_used || !atom_used[orig_dst]));
+                    if (is_nuc) {
+                        if (atom_used) atom_used[orig_dst] = 1;
+                    } else {
                         if (write_nna > 0 && nna_pos < n_out) dst = nna_pos++;
                         else continue;
                     }
-                    atoms[dst].atom_index = (dst < full_nat) ? dst : -1;
-                    atoms[dst].nuclear_charge = (dst < full_nat && d4->atomic_Z) ? d4->atomic_Z[dst] : 0.0;
-                    if (dst >= full_nat) {
+                    atoms[dst].atom_index = is_nuc ? dst : -1;
+                    atoms[dst].nuclear_charge = (is_nuc && d4->atomic_Z) ? d4->atomic_Z[dst] : 0.0;
+                    if (!is_nuc) {
                         memcpy(atoms[dst].center, fb[k].moment_origin_xyz, sizeof(atoms[dst].center));
                     }
                     atoms[dst].N = fb[k].N;
@@ -3427,6 +3449,7 @@ static int32_t aimh5_run_project_4c(
                     errs[dst].n_points = fb[k].n_flow_steps;
                     errs[dst].n_unconverged_panels = fb[k].converged ? 0 : 1;
                 }
+                free(atom_used);
                 rc = aim_h5_write_basins(h5_path, n_out, atoms, errs, 0);
                 if (rc == AIM_OK && n_atoms_out) *n_atoms_out = n_out;
             } else {
@@ -3665,9 +3688,11 @@ int32_t aim_h5_run_project(
             atoms[a].E_IQA = got_iqa ? vnn_a : NAN;
             atoms[a].lambda_loc = NAN;
         }
-    } else if (!aimh5_wfn_is_hollow_ecp(wfn) &&
-               ((cp_rep.euler == 1 && (cp_rep.counts_nbrc[0] != nat || n_real_atoms != nat)) ||
-                (try_iqa && (nat > 2 || wfn->n_hcenters >= 64)))) {
+    } else if (((!aimh5_wfn_is_hollow_ecp(wfn)) &&
+                ((cp_rep.euler == 1 && (cp_rep.counts_nbrc[0] != nat || n_real_atoms != nat)) ||
+                 (try_iqa && (nat > 2 || wfn->n_hcenters >= 64)))) ||
+               (aimh5_wfn_is_hollow_ecp(wfn) && try_iqa && (nat > 2 || wfn->n_hcenters >= 64) &&
+                cp_rep.euler == 1 && cp_rep.n_degenerate == 0)) {
         int32_t mode_flag = (compute_iqa == AIM_H5_IQA_ON) ? -1 : got_iqa;
         int32_t saved_has_guide = use_ctx->has_guide;
         aim_density_source saved_guide = use_ctx->guide;
@@ -3688,7 +3713,8 @@ int32_t aim_h5_run_project(
             got_iqa = 0;
             rc_bas = aim_integrate_basins_tol(use_ctx, wfn, 14, 28, 1e-4, 1e-4, 0, atoms, errs);
         }
-        if (rc_bas == AIM_ERR_CONVERGE && cp_rep.euler == 1 && !aimh5_wfn_is_hollow_ecp(wfn)) {
+        if (rc_bas == AIM_ERR_CONVERGE && cp_rep.euler == 1 &&
+            (!aimh5_wfn_is_hollow_ecp(wfn) || (try_iqa && cp_rep.n_degenerate == 0))) {
             int32_t mode_flag = (compute_iqa == AIM_H5_IQA_ON) ? -1 : got_iqa;
             int32_t saved_has_guide = use_ctx->has_guide;
             aim_density_source saved_guide = use_ctx->guide;

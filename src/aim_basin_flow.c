@@ -2294,11 +2294,32 @@ static int32_t aim_flow_integrate_superbasins_becke(
         return AIM_ERR_NOMEM;
     }
     int32_t n_mc = 0;
-    for (int32_t c = 0; c < n_centers; ++c) {
-        if (!source && wfn->atomic_Z && !(wfn->atomic_Z[c] > 0.0)) continue;
-        const double *cxyz = source ? &source->center_xyz[3 * c] : &wfn->atom_xyz[3 * c];
-        memcpy(&mc_xyz[3 * n_mc], cxyz, 3u * sizeof(double));
-        ++n_mc;
+    for (int pass_mc = 0; pass_mc < 2 && n_mc == 0; ++pass_mc) {
+        for (int32_t c = 0; c < n_centers; ++c) {
+            if (!source && wfn->atomic_Z && !(wfn->atomic_Z[c] > 0.0)) continue;
+            const double *cxyz = source ? &source->center_xyz[3 * c] : &wfn->atom_xyz[3 * c];
+            if (pass_mc == 0 && !source && wfn && wfn->ao_term_off && wfn->terms && wfn->nao > 0) {
+                int has_basis = 0;
+                const int32_t n_terms = wfn->ao_term_off[wfn->nao];
+                for (int32_t t = 0; t < n_terms; ++t) {
+                    if (aim_flow_distance(wfn->terms[t].center, cxyz) <= 1e-3) {
+                        has_basis = 1;
+                        break;
+                    }
+                }
+                if (!has_basis && wfn->edf_terms && wfn->n_edf > 0) {
+                    for (int32_t e = 0; e < wfn->n_edf; ++e) {
+                        if (aim_flow_distance(wfn->edf_terms[e].center, cxyz) <= 1e-3) {
+                            has_basis = 1;
+                            break;
+                        }
+                    }
+                }
+                if (!has_basis) continue;
+            }
+            memcpy(&mc_xyz[3 * n_mc], cxyz, 3u * sizeof(double));
+            ++n_mc;
+        }
     }
     for (int32_t a = 0; a < n_attractors; ++a) {
         if (basins_out[a].atom_index >= 0) continue;
@@ -2719,16 +2740,50 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
         return search_status;
     }
     int32_t n_attractors = 0;
+    uint8_t *cp_claimed = (uint8_t *)calloc(
+        (size_t)(report->search.n_written > 0 ? report->search.n_written : 1), sizeof(uint8_t));
+    if (!cp_claimed) {
+        free(cps); free(order); free(nucleus); free(beta); free(direction);
+        return AIM_ERR_NOMEM;
+    }
     for (int32_t atom = 0; atom < n_centers; ++atom) {
-        int32_t count = 0;
+        const double *cxyz = source ? &source->center_xyz[3 * (size_t)atom] : &wfn->atom_xyz[3 * (size_t)atom];
+        int32_t cand_count = 0;
+        int32_t first_i = -1;
+        int32_t best_i = -1;
+        double d_min = DBL_MAX;
         for (int32_t i = 0; i < report->search.n_written; ++i) {
             if (cps[i].type != AIM_CP_ATTRACTOR) continue;
             const int32_t match = source ? aim_flow_center_for_attractor(source, cps[i].xyz)
                                          : aim_flow_nucleus_for_attractor(wfn, cps[i].xyz);
             if (match != atom) continue;
-            order[n_attractors] = i;
+            if (first_i < 0) first_i = i;
+            const double d = aim_flow_distance(cps[i].xyz, cxyz);
+            if (d < d_min) {
+                d_min = d;
+                best_i = i;
+            }
+            ++cand_count;
+        }
+        int32_t count = 0;
+        if (cand_count == 1) {
+            order[n_attractors] = first_i;
             nucleus[n_attractors++] = atom;
-            ++count;
+            cp_claimed[first_i] = 1;
+            count = 1;
+        } else if (cand_count > 1) {
+            double d_nonatt = DBL_MAX;
+            for (int32_t k = 0; k < report->search.n_written; ++k) {
+                if (cps[k].type == AIM_CP_ATTRACTOR) continue;
+                const double dk = aim_flow_distance(cps[k].xyz, cxyz);
+                if (dk < d_nonatt) d_nonatt = dk;
+            }
+            if (best_i >= 0 && d_min < 0.02 && d_min < d_nonatt) {
+                order[n_attractors] = best_i;
+                nucleus[n_attractors++] = atom;
+                cp_claimed[best_i] = 1;
+                count = 1;
+            }
         }
         if (count == 0 && (source || wfn->atomic_Z[atom] > 0.0)) {
             ++report->n_nuclei_without_attractor;
@@ -2741,12 +2796,11 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     }
     report->n_nuclear = n_attractors;
     for (int32_t i = 0; i < report->search.n_written; ++i) {
-        if (cps[i].type != AIM_CP_ATTRACTOR ||
-            (source ? aim_flow_center_for_attractor(source, cps[i].xyz)
-                    : aim_flow_nucleus_for_attractor(wfn, cps[i].xyz)) >= 0) continue;
+        if (cps[i].type != AIM_CP_ATTRACTOR || cp_claimed[i]) continue;
         order[n_attractors] = i;
         nucleus[n_attractors++] = -1;
     }
+    free(cp_claimed);
     report->n_attractors = n_attractors;
     report->n_non_nuclear = n_attractors - report->n_nuclear;
     if (report->search.euler != 1) report->status_flags |= AIM_DBAS_PH_MISMATCH;

@@ -2837,10 +2837,18 @@ int32_t aim_wfx_4c_iqa(
                           (bk_status == AIM_ERR_CONVERGE && (bk_rep.status_flags & fatal_dbas) == 0 &&
                            bk_rep.search.euler == 1));
 
+    uint8_t *nuc_seen = (uint8_t *)calloc((size_t)(n_atoms > 0 ? n_atoms : 1), sizeof(uint8_t));
+    if (!nuc_seen) {
+        free(F_ab); free(basin_iqa); free(basins);
+        status = AIM_ERR_NOMEM; goto cleanup_ctx;
+    }
     int32_t n_nna = 0;
     for (int32_t b = 0; b < n_basins; ++b) {
-        if (basin_iqa[b].atom_index < 0 || basin_iqa[b].atom_index >= n_atoms) ++n_nna;
+        int32_t a = basin_iqa[b].atom_index;
+        if (a < 0 || a >= n_atoms || nuc_seen[a]) ++n_nna;
+        else nuc_seen[a] = 1;
     }
+    free(nuc_seen);
     const int32_t write_nna = (max_atoms >= n_atoms + n_nna) ? n_nna : 0;
     const int32_t n_out = n_atoms + write_nna;
 
@@ -2884,11 +2892,20 @@ int32_t aim_wfx_4c_iqa(
     int32_t nna_pos = n_atoms;
     for (int32_t b = 0; b < n_basins; ++b) {
         int32_t a = basin_iqa[b].atom_index;
-        if (a >= 0 && a < n_atoms) {
+        if (a >= 0 && a < n_atoms && !nuc_has_basin[a]) {
             atoms_out[a] = basin_iqa[b];
             nuc_has_basin[a] = 1;
             basin_slot[b] = a;
         } else if (write_nna > 0 && nna_pos < n_out) {
+            if (a >= 0 && a < n_atoms) {
+                double dvnn = basin_iqa[b].V_nn_half;
+                basin_iqa[b].nuclear_charge = 0.0;
+                basin_iqa[b].q = -basin_iqa[b].N;
+                basin_iqa[b].V_nn_half = 0.0;
+                basin_iqa[b].E_coulomb -= dvnn;
+                basin_iqa[b].E_dcg -= dvnn;
+                basin_iqa[b].E_dcb -= dvnn;
+            }
             basin_iqa[b].atom_index = -1;
             atoms_out[nna_pos] = basin_iqa[b];
             basin_slot[b] = nna_pos++;
