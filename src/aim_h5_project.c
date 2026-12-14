@@ -2545,32 +2545,38 @@ static void aimh5_retry_diffuse_cp_search(
         free(rcps);
     }
     if (*rc_cp_io == AIM_ERR_CONVERGE && (cp_rep_io->status_flags & AIM_CPS_PH_MISMATCH) && n_elec > 1e-14) {
-        int has_tail_cp = 0;
-        for (int32_t i = 0; i < cp_rep_io->n_written; ++i) {
-            if (cps[i].rho < 1e-7) { has_tail_cp = 1; break; }
-        }
-        if (has_tail_cp) {
-            aim_cp_search_options retry_opt = *cp_opt_io;
-            retry_opt.rho_floor = fmax(cp_opt_io->rho_floor, 1e-7);
-            aim_cp *rcps = (aim_cp *)calloc((size_t)max_cps, sizeof(aim_cp));
-            if (rcps) {
-                aim_cp_search_report rrep;
-                memset(&rrep, 0, sizeof(rrep));
-                int32_t rc2 = AIM_ERR_ARG;
-                if (src_opt) {
-                    rc2 = aim_search_critical_points_source(ctx, src_opt, &retry_opt, max_cps, rcps, &rrep);
-                } else if (wfn_opt) {
-                    rc2 = aim_search_critical_points(ctx, wfn_opt, &retry_opt, max_cps, rcps, &rrep);
-                }
-                if (rc2 == AIM_OK || (rrep.euler == 1 && !(rrep.status_flags & AIM_CPS_DENSITY_AT_BOX))) {
-                    int32_t nw = rrep.n_written < max_cps ? rrep.n_written : max_cps;
-                    if (nw > 0) memcpy(cps, rcps, (size_t)nw * sizeof(aim_cp));
-                    *cp_opt_io = retry_opt;
-                    *cp_rep_io = rrep;
-                    *rc_cp_io = AIM_OK;
-                }
-                free(rcps);
+        static const double tail_floors[] = {1e-7, 1e-6, 1e-5, 1e-4};
+        for (size_t fk = 0; fk < sizeof(tail_floors) / sizeof(tail_floors[0]); ++fk) {
+            double fl = tail_floors[fk];
+            if (cp_opt_io->rho_floor >= fl) continue;
+            int has_tail_cp = 0;
+            for (int32_t i = 0; i < cp_rep_io->n_written; ++i) {
+                if (cps[i].rho < fl) { has_tail_cp = 1; break; }
             }
+            if (!has_tail_cp) continue;
+            aim_cp_search_options retry_opt = *cp_opt_io;
+            retry_opt.rho_floor = fl;
+            aim_cp *rcps = (aim_cp *)calloc((size_t)max_cps, sizeof(aim_cp));
+            if (!rcps) break;
+            aim_cp_search_report rrep;
+            memset(&rrep, 0, sizeof(rrep));
+            int32_t rc2 = AIM_ERR_ARG;
+            if (src_opt) {
+                rc2 = aim_search_critical_points_source(ctx, src_opt, &retry_opt, max_cps, rcps, &rrep);
+            } else if (wfn_opt) {
+                rc2 = aim_search_critical_points(ctx, wfn_opt, &retry_opt, max_cps, rcps, &rrep);
+            }
+            if (rrep.counts_nbrc[0] >= 1 &&
+                (rc2 == AIM_OK || (rrep.euler == 1 && !(rrep.status_flags & AIM_CPS_DENSITY_AT_BOX)))) {
+                int32_t nw = rrep.n_written < max_cps ? rrep.n_written : max_cps;
+                if (nw > 0) memcpy(cps, rcps, (size_t)nw * sizeof(aim_cp));
+                *cp_opt_io = retry_opt;
+                *cp_rep_io = rrep;
+                *rc_cp_io = AIM_OK;
+                free(rcps);
+                break;
+            }
+            free(rcps);
         }
     }
 }
@@ -3659,8 +3665,8 @@ int32_t aim_h5_run_project(
             atoms[a].E_IQA = got_iqa ? vnn_a : NAN;
             atoms[a].lambda_loc = NAN;
         }
-    } else if (cp_rep.euler == 1 && !aimh5_wfn_is_hollow_ecp(wfn) &&
-               (cp_rep.counts_nbrc[0] != nat || n_real_atoms != nat ||
+    } else if (!aimh5_wfn_is_hollow_ecp(wfn) &&
+               ((cp_rep.euler == 1 && (cp_rep.counts_nbrc[0] != nat || n_real_atoms != nat)) ||
                 (try_iqa && (nat > 2 || wfn->n_hcenters >= 64)))) {
         int32_t mode_flag = (compute_iqa == AIM_H5_IQA_ON) ? -1 : got_iqa;
         int32_t saved_has_guide = use_ctx->has_guide;
