@@ -1862,7 +1862,7 @@ static int aim_flow_check_launch_sphere(const aim_wfn *wfn, const aim_density_so
                                           const double center[3],
                                           double *beta, double cutoff, double *minimum_outward)
 {
-    enum { N_SAMPLE = 512, MAX_SHRINK = 48 };
+    enum { N_SAMPLE = 512, MAX_SHRINK = 64 };
     if ((!wfn && !source) || !center || !beta || !minimum_outward || !(*beta > 0.0)) return 0;
     const size_t scratch_elems = source
         ? (source->n_scratch > 0 ? (size_t)source->n_scratch : 1u)
@@ -1900,7 +1900,7 @@ static int aim_flow_check_launch_sphere(const aim_wfn *wfn, const aim_density_so
         }
         *minimum_outward = min_out;
         if (!passed) *beta *= 0.8;
-        if (*beta < 1e-6) break;
+        if (*beta < 1e-7) break;
     }
     free(scratch);
     return passed;
@@ -1948,6 +1948,8 @@ typedef struct aim_flow_becke_job {
     aim_int kinetic_n_scratch;
     int32_t n_attractors;
     aim_basin_flow_result *basins;
+    const double *trap_center_xyz;
+    const double *trap_radius;
     const double *pts_xyz;
     const double *pts_w;
     size_t n_pts;
@@ -2045,7 +2047,15 @@ static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void 
                 const double *att = job->basins[a].attractor_xyz;
                 const double dx = pt[0] - att[0], dy = pt[1] - att[1], dz = pt[2] - att[2];
                 const double d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 <= job->basins[a].beta_radius * job->basins[a].beta_radius) {
+                int captured = (d2 <= job->basins[a].beta_radius * job->basins[a].beta_radius);
+                if (!captured && job->trap_radius && job->trap_radius[a] > 0.0) {
+                    const double *tc = &job->trap_center_xyz[3 * (size_t)a];
+                    const double tx = pt[0] - tc[0], ty = pt[1] - tc[1], tz = pt[2] - tc[2];
+                    if (tx * tx + ty * ty + tz * tz <= job->trap_radius[a] * job->trap_radius[a]) {
+                        captured = 1;
+                    }
+                }
+                if (captured) {
                     basin = a;
                     break;
                 }
@@ -2058,14 +2068,23 @@ static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void 
                 double x[3] = {pt[0], pt[1], pt[2]};
                 double r_cur = rho;
                 double g_cur[3] = {g[0], g[1], g[2]};
-                for (int32_t it = 0; it < 256; ++it) {
+                double h_cur = 1.5;
+                for (int32_t it = 0; it < 1024; ++it) {
                     min_d2 = DBL_MAX;
                     best_a = 0;
                     for (int32_t a = 0; a < nb; ++a) {
                         const double *att = job->basins[a].attractor_xyz;
                         const double dx = x[0] - att[0], dy = x[1] - att[1], dz = x[2] - att[2];
                         const double d2 = dx * dx + dy * dy + dz * dz;
-                        if (d2 <= job->basins[a].beta_radius * job->basins[a].beta_radius) {
+                        int captured = (d2 <= job->basins[a].beta_radius * job->basins[a].beta_radius);
+                        if (!captured && job->trap_radius && job->trap_radius[a] > 0.0) {
+                            const double *tc = &job->trap_center_xyz[3 * (size_t)a];
+                            const double tx = x[0] - tc[0], ty = x[1] - tc[1], tz = x[2] - tc[2];
+                            if (tx * tx + ty * ty + tz * tz <= job->trap_radius[a] * job->trap_radius[a]) {
+                                captured = 1;
+                            }
+                        }
+                        if (captured) {
                             basin = a;
                             break;
                         }
@@ -2079,7 +2098,8 @@ static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void 
                     }
                     const double inv_gn = 1.0 / gn;
                     const double u[3] = {g_cur[0] * inv_gn, g_cur[1] * inv_gn, g_cur[2] * inv_gn};
-                    double h = fmax(1e-4, fmin(1.5, 0.32 * sqrt(min_d2)));
+                    const double h_cap = fmax(1e-5, fmin(1.5, 0.32 * sqrt(min_d2)));
+                    double h = fmin(h_cur, h_cap);
                     double xm[3] = {x[0] + 0.5 * h * u[0], x[1] + 0.5 * h * u[1], x[2] + 0.5 * h * u[2]};
                     double rm = 0.0, gm[3] = {0.0, 0.0, 0.0};
                     double um[3] = {u[0], u[1], u[2]};
@@ -2097,7 +2117,7 @@ static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void 
                     int ok_t = aim_flow_becke_eval_rg(job->wfn, job->source, xt, scratch, &rt, gt);
                     steps += 2;
                     if (!ok_t || rt < r_cur) {
-                        for (int32_t hs = 0; hs < 8; ++hs) {
+                        for (int32_t hs = 0; hs < 12; ++hs) {
                             h *= 0.5;
                             xt[0] = x[0] + h * u[0];
                             xt[1] = x[1] + h * u[1];
@@ -2106,6 +2126,9 @@ static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void 
                             ++steps;
                             if (ok_t && rt >= r_cur) break;
                         }
+                        h_cur = fmax(1e-6, h);
+                    } else {
+                        h_cur = fmin(1.5, 1.5 * h);
                     }
                     if (!ok_t) {
                         basin = -1;
@@ -2259,11 +2282,17 @@ static int32_t aim_flow_integrate_superbasins_becke(
     aim_ctx *ctx, const aim_wfn *wfn, const aim_density_source *source,
     const aim_basin_flow_options *options, int32_t n_attractors,
     aim_basin_flow_result *basins_out,
+    const aim_cp *cps, int32_t n_cps,
     aim_flow_sample_sink_fn sample_sink, void *sample_user)
 {
     const int32_t n_centers = source ? source->n_centers : wfn->n_atoms;
     double *mc_xyz = (double *)malloc(3u * (size_t)(n_centers + n_attractors) * sizeof(double));
-    if (!mc_xyz) return AIM_ERR_NOMEM;
+    double *trap_center_xyz = (double *)calloc(3u * (size_t)n_attractors, sizeof(double));
+    double *trap_radius = (double *)calloc((size_t)n_attractors, sizeof(double));
+    if (!mc_xyz || !trap_center_xyz || !trap_radius) {
+        free(mc_xyz); free(trap_center_xyz); free(trap_radius);
+        return AIM_ERR_NOMEM;
+    }
     int32_t n_mc = 0;
     for (int32_t c = 0; c < n_centers; ++c) {
         if (!source && wfn->atomic_Z && !(wfn->atomic_Z[c] > 0.0)) continue;
@@ -2283,10 +2312,56 @@ static int32_t aim_flow_integrate_superbasins_becke(
             ++n_mc;
         }
     }
-    if (n_mc < 1) { free(mc_xyz); return AIM_ERR_ARG; }
+    if (n_mc < 1) { free(mc_xyz); free(trap_center_xyz); free(trap_radius); return AIM_ERR_ARG; }
+
+    int has_micro = 0;
+    for (int32_t a = 0; a < n_attractors; ++a) {
+        if (basins_out[a].beta_radius < 0.05) {
+            has_micro = 1;
+            if (basins_out[a].atom_index >= 0 && cps && n_cps > 0) {
+                const double *orig = basins_out[a].moment_origin_xyz;
+                const double d_att = aim_flow_distance(basins_out[a].attractor_xyz, orig);
+                double max_inner = d_att;
+                double min_forbidden = 1e30;
+                for (int32_t k = 0; k < n_cps; ++k) {
+                    const double dk = aim_flow_distance(cps[k].xyz, orig);
+                    if (cps[k].type == AIM_CP_ATTRACTOR) {
+                        if (aim_flow_distance(cps[k].xyz, basins_out[a].attractor_xyz) > 1e-4) {
+                            min_forbidden = fmin(min_forbidden, dk);
+                        }
+                    } else if (cps[k].type == AIM_CP_BOND) {
+                        min_forbidden = fmin(min_forbidden, dk);
+                    } else {
+                        if (dk < 0.05) {
+                            max_inner = fmax(max_inner, dk);
+                        } else {
+                            min_forbidden = fmin(min_forbidden, dk);
+                        }
+                    }
+                }
+                for (int32_t b = 0; b < n_attractors; ++b) {
+                    if (b == a) continue;
+                    min_forbidden = fmin(min_forbidden, aim_flow_distance(basins_out[b].attractor_xyz, orig));
+                }
+                for (int32_t c = 0; c < n_mc; ++c) {
+                    const double dc = aim_flow_distance(&mc_xyz[3 * c], orig);
+                    if (dc > 1e-4) min_forbidden = fmin(min_forbidden, dc);
+                }
+                if (d_att < 0.05 && max_inner < 0.05 && min_forbidden > 3.0 * fmax(max_inner, 1e-3)) {
+                    double r_try = fmin(0.25, 0.45 * min_forbidden);
+                    double min_out = 0.0;
+                    if (aim_flow_check_launch_sphere(wfn, source, orig, &r_try, options->density_cutoff, &min_out) &&
+                        r_try > 1.35 * max_inner) {
+                        memcpy(&trap_center_xyz[3 * a], orig, 3u * sizeof(double));
+                        trap_radius[a] = r_try;
+                    }
+                }
+            }
+        }
+    }
 
     double *rab = (double *)calloc((size_t)n_mc * (size_t)n_mc, sizeof(double));
-    if (!rab) { free(mc_xyz); return AIM_ERR_NOMEM; }
+    if (!rab) { free(mc_xyz); free(trap_center_xyz); free(trap_radius); return AIM_ERR_NOMEM; }
     for (int32_t i = 0; i < n_mc; ++i) {
         for (int32_t j = 0; j < n_mc; ++j) {
             if (i != j) rab[(size_t)i * (size_t)n_mc + (size_t)j] = aim_flow_distance(&mc_xyz[3 * i], &mc_xyz[3 * j]);
@@ -2305,12 +2380,15 @@ static int32_t aim_flow_integrate_superbasins_becke(
         steps_lvl[lvl] = (int64_t *)calloc((size_t)n_attractors, sizeof(int64_t));
         if (!val_lvl[lvl] || !pts_lvl[lvl] || !steps_lvl[lvl]) {
             for (int k = 0; k <= lvl; ++k) { free(val_lvl[k]); free(pts_lvl[k]); free(steps_lvl[k]); }
-            free(rab); free(mc_xyz);
+            free(rab); free(mc_xyz); free(trap_center_xyz); free(trap_radius);
             return AIM_ERR_NOMEM;
         }
     }
 
-    const int32_t grid_rad[2] = {56, (options->population_tolerance >= 1e-3) ? 72 : 96};
+    const int32_t grid_rad[2] = {
+        has_micro ? 72 : 56,
+        has_micro ? 128 : ((options->population_tolerance >= 1e-3) ? 72 : 96)
+    };
     const int32_t grid_th[2]  = {12, (options->population_tolerance >= 1e-3) ? 16 : 24};
     const int32_t grid_ph[2]  = {24, (options->population_tolerance >= 1e-3) ? 32 : 48};
 
@@ -2345,6 +2423,8 @@ static int32_t aim_flow_integrate_superbasins_becke(
         }
         job.n_attractors = n_attractors;
         job.basins = basins_out;
+        job.trap_center_xyz = trap_center_xyz;
+        job.trap_radius = trap_radius;
         job.pts_xyz = pts_xyz;
         job.pts_w = pts_w;
         job.n_pts = n_pts;
@@ -2415,7 +2495,7 @@ static int32_t aim_flow_integrate_superbasins_becke(
     }
 
     for (int lvl = 0; lvl < 2; ++lvl) { free(val_lvl[lvl]); free(pts_lvl[lvl]); free(steps_lvl[lvl]); }
-    free(rab); free(mc_xyz);
+    free(rab); free(mc_xyz); free(trap_center_xyz); free(trap_radius);
     return build_rc;
 }
 
@@ -2609,7 +2689,22 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     double sum_N = 0.0, sum_L = 0.0, max_abs_L = 0.0;
     report->n_basins = n_attractors;
     const int32_t non_conv_fatal = AIM_DBAS_PH_MISMATCH | AIM_DBAS_NUCLEUS_WITH_SEVERAL | AIM_DBAS_NO_ROOM;
-    int use_becke_super = (report->n_nuclei_without_attractor > 0 && report->search.euler == 1 &&
+    int has_micro_shell = 0;
+    for (int32_t a = 0; a < n_attractors; ++a) {
+        if (beta[a] < 0.05) { has_micro_shell = 1; break; }
+    }
+    if (!has_micro_shell) {
+        for (int32_t i = 0; i < report->search.n_written; ++i) {
+            if (cps[i].type == AIM_CP_ATTRACTOR) continue;
+            for (int32_t c = 0; c < n_centers; ++c) {
+                const double *cxyz = source ? &source->center_xyz[3 * (size_t)c] : &wfn->atom_xyz[3 * (size_t)c];
+                if (aim_flow_distance(cps[i].xyz, cxyz) < 0.05) { has_micro_shell = 1; break; }
+            }
+            if (has_micro_shell) break;
+        }
+    }
+    int use_becke_super = ((report->n_nuclei_without_attractor > 0 || has_micro_shell) &&
+                           report->search.euler == 1 &&
                            (report->status_flags & non_conv_fatal) == 0);
     if (use_becke_super) {
         int all_launched = 1;
@@ -2642,7 +2737,8 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             n_integrations_started = n_attractors;
             if (n_unique_computed_out) *n_unique_computed_out = n_integrations_started;
             fatal_status = aim_flow_integrate_superbasins_becke(
-                ctx, wfn, source, &options, n_attractors, basins_out, sample_sink, sample_user);
+                ctx, wfn, source, &options, n_attractors, basins_out,
+                cps, report->search.n_written, sample_sink, sample_user);
         } else {
             use_becke_super = 0;
         }

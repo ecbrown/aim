@@ -24,7 +24,7 @@
 #define AIM_CPS_MAX_ROUNDS    6      /* default number of refinement rounds after the geometric round */
 #define AIM_CPS_MIN_ROUNDS    3
 #define AIM_CPS_QUIET_ROUNDS  2      /* rounds without a new point before an early stop */
-#define AIM_CPS_NEWTON_ITS    80
+#define AIM_CPS_NEWTON_ITS    140
 #define AIM_CPS_STEP_TOL      1e-8   /* Newton step length in bohr: independent of the density's magnitude */
 #define AIM_CPS_MERGE_DIST    1e-4   /* converged points closer than this are one point */
 #define AIM_CPS_NSHELL_DIR    32
@@ -191,7 +191,7 @@ static void aim_cps_newton(const aim_cps_job *jb, const double seed[3], double *
                             (x[2] - R[2]) * (x[2] - R[2]));
             if (d < dn) dn = d;
         }
-        double trust = fmin(0.3, fmax(0.01, 0.4 * dn));
+        double trust = (dn < 0.025) ? fmax(1e-5, 0.12 * dn) : fmin(0.3, fmax(0.01, 0.4 * dn));
         double sc = (len > trust) ? trust / len : 1.0;
         for (int i = 0; i < 3; ++i) {
             x[i] += sc * s[i];
@@ -617,6 +617,30 @@ static int32_t aim_cps_graph_seeds(const aim_density_source *src, const aim_cps_
                 }
             }
         }
+        int near_center_non_att = 0;
+        if (p->type != AIM_CP_ATTRACTOR) {
+            for (int32_t a = 0; a < src->n_centers; ++a) {
+                const double *R = &src->center_xyz[3 * a];
+                double d2 = (p->xyz[0] - R[0]) * (p->xyz[0] - R[0]) +
+                            (p->xyz[1] - R[1]) * (p->xyz[1] - R[1]) +
+                            (p->xyz[2] - R[2]) * (p->xyz[2] - R[2]);
+                if (d2 <= 0.03 * 0.03) { near_center_non_att = 1; break; }
+            }
+        }
+        if (near_center_non_att) {
+            static const double micro_r[5] = {0.0015, 0.003, 0.0057, 0.010, 0.022};
+            const double ga = AIM_PI * (3.0 - sqrt(5.0));
+            for (int dir = 0; dir < 64; ++dir) {
+                double uz = 1.0 - 2.0 * ((double)dir + 0.5) / 64.0;
+                double ur = sqrt(fmax(0.0, 1.0 - uz * uz));
+                double phi = ga * (double)dir;
+                double ux = ur * cos(phi), uy = ur * sin(phi);
+                for (int mr = 0; mr < 5; ++mr) {
+                    double r = micro_r[mr];
+                    aim_cps_push(s, p->xyz[0] + r * ux, p->xyz[1] + r * uy, p->xyz[2] + r * uz);
+                }
+            }
+        }
         for (int32_t j = 0; j < i; ++j) {
             const aim_cp *q = &list->cp[j];
             double dx = q->xyz[0] - p->xyz[0], dy = q->xyz[1] - p->xyz[1], dz = q->xyz[2] - p->xyz[2];
@@ -831,7 +855,7 @@ static int32_t aim_cps_ascend(const aim_density_source *src, double floor, int32
         /* short next to a center, as in the Newton search, and no longer than half the way to the nearest maximum */
         double dc = 1e30;
         for (int32_t a = 0; a < src->n_centers; ++a) dc = fmin(dc, aim_cps_distance(x, &src->center_xyz[3 * a]));
-        double l = fmin(h, fmin(0.3, fmax(0.01, 0.4 * dc)));
+        double l = fmin(h, (dc < 0.025) ? fmax(1e-5, 0.15 * dc) : fmin(0.3, fmax(0.01, 0.4 * dc)));
         if (d_near < 1e300) l = fmin(l, 0.5 * d_near);
         double m[3], y[3], gm[3], gy[3], rm = 0.0, ry = 0.0;
         for (int i = 0; i < 3; ++i) m[i] = x[i] + 0.5 * l * (g[i] / gn); /* normalize first: l * g[i] can underflow */
