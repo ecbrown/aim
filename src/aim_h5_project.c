@@ -2581,6 +2581,189 @@ static void aimh5_retry_diffuse_cp_search(
     }
 }
 
+static int aimh5_eval_density_rg(
+    const aim_density_source *src_opt,
+    const aim_wfn *wfn_opt,
+    const double pt[3],
+    double *scr,
+    double *rho_out,
+    double grad_out[3])
+{
+    int32_t order = grad_out ? 1 : 0;
+    double r = 0.0;
+    double g[3] = {0.0, 0.0, 0.0};
+    int32_t rc = AIM_ERR_ARG;
+    if (src_opt && src_opt->eval) {
+        rc = src_opt->eval(src_opt->user, pt, order, scr, &r, grad_out ? g : NULL, NULL);
+    } else if (wfn_opt) {
+        aim_eval_density_point_buf(wfn_opt, pt, order, scr, &r, grad_out ? g : NULL, NULL, NULL, NULL, NULL);
+        rc = AIM_OK;
+    }
+    if (rc != AIM_OK || !isfinite(r)) return 0;
+    if (grad_out) {
+        if (!isfinite(g[0]) || !isfinite(g[1]) || !isfinite(g[2])) return 0;
+        grad_out[0] = g[0];
+        grad_out[1] = g[1];
+        grad_out[2] = g[2];
+    }
+    *rho_out = r;
+    return 1;
+}
+
+/* Account for verified SO(3)-isotropic S^2 radial maximum shells enclosing isolated Cage CPs. */
+static void aimh5_resolve_spherical_shell_morse_bott(
+    const aim_density_source *src_opt,
+    const aim_wfn *wfn_opt,
+    const aim_cp *cps,
+    aim_cp_search_report *cp_rep_io,
+    int32_t *rc_cp_io)
+{
+    if (!cps || !cp_rep_io || !rc_cp_io || *rc_cp_io != AIM_ERR_CONVERGE) return;
+    const int32_t bad_flags = AIM_CPS_TRUNCATED | AIM_CPS_LOCAL_TEST_FAILED | AIM_CPS_STILL_FINDING |
+                              AIM_CPS_DENSITY_AT_BOX | AIM_CPS_SEPARATE_REGIONS | AIM_CPS_SOURCE_FAILED;
+    if (cp_rep_io->n_degenerate <= 0 || cp_rep_io->n_written <= 0 ||
+        (cp_rep_io->status_flags & AIM_CPS_PH_MISMATCH) == 0 ||
+        (cp_rep_io->status_flags & bad_flags) != 0 ||
+        cp_rep_io->euler >= 1 || ((1 - cp_rep_io->euler) % 2) != 0) {
+        return;
+    }
+
+    size_t n_scr = 10u;
+    if (src_opt) {
+        n_scr = (src_opt->n_scratch > 0) ? (size_t)src_opt->n_scratch : 1u;
+    } else if (wfn_opt && wfn_opt->nao > 0) {
+        n_scr = 10u * (size_t)wfn_opt->nao;
+    }
+    double *scr = (double *)calloc(n_scr, sizeof(double));
+    if (!scr) return;
+
+    const double inv_s3 = 1.0 / sqrt(3.0);
+    const double dirs14[14][3] = {
+        { 1.0,  0.0,  0.0}, {-1.0,  0.0,  0.0},
+        { 0.0,  1.0,  0.0}, { 0.0, -1.0,  0.0},
+        { 0.0,  0.0,  1.0}, { 0.0,  0.0, -1.0},
+        { inv_s3,  inv_s3,  inv_s3}, { inv_s3,  inv_s3, -inv_s3},
+        { inv_s3, -inv_s3,  inv_s3}, { inv_s3, -inv_s3, -inv_s3},
+        {-inv_s3,  inv_s3,  inv_s3}, {-inv_s3,  inv_s3, -inv_s3},
+        {-inv_s3, -inv_s3,  inv_s3}, {-inv_s3, -inv_s3, -inv_s3}
+    };
+    const double inv_phi = 0.6180339887498948482;
+
+    int32_t euler_mb = cp_rep_io->euler;
+    for (int32_t i = 0; i < cp_rep_io->n_written; ++i) {
+        if (cps[i].type != AIM_CP_CAGE) continue;
+        const double *c = cps[i].xyz;
+        const double rho_c = fmax(0.0, cps[i].rho);
+
+        double r_grid[166];
+        double rho_grid[166];
+        int ok_scan = 1;
+        double r_val = 0.004;
+        for (int m = 0; m <= 165; ++m) {
+            r_grid[m] = r_val;
+            double pt[3] = {c[0], c[1], c[2] + r_val};
+            if (!aimh5_eval_density_rg(src_opt, wfn_opt, pt, scr, &rho_grid[m], NULL)) {
+                ok_scan = 0;
+                break;
+            }
+            r_val *= 1.05;
+        }
+        if (!ok_scan) continue;
+
+        int best_m = -1;
+        double best_rho = fmax(1.02 * rho_c, 10.0 * cp_rep_io->rho_floor);
+        for (int m = 1; m <= 164; ++m) {
+            if (rho_grid[m] >= rho_grid[m - 1] && rho_grid[m] >= rho_grid[m + 1] &&
+                rho_grid[m] > best_rho) {
+                best_rho = rho_grid[m];
+                best_m = m;
+            }
+        }
+        if (best_m < 0) continue;
+
+        double a = r_grid[best_m - 1], b = r_grid[best_m + 1];
+        double x1 = b - inv_phi * (b - a);
+        double x2 = a + inv_phi * (b - a);
+        double f1 = 0.0, f2 = 0.0;
+        double pt1[3] = {c[0], c[1], c[2] + x1};
+        double pt2[3] = {c[0], c[1], c[2] + x2};
+        if (!aimh5_eval_density_rg(src_opt, wfn_opt, pt1, scr, &f1, NULL) ||
+            !aimh5_eval_density_rg(src_opt, wfn_opt, pt2, scr, &f2, NULL)) {
+            continue;
+        }
+        for (int it = 0; it < 36; ++it) {
+            if (f1 < f2) {
+                a = x1; x1 = x2; f1 = f2;
+                x2 = a + inv_phi * (b - a);
+                double pt_n[3] = {c[0], c[1], c[2] + x2};
+                if (!aimh5_eval_density_rg(src_opt, wfn_opt, pt_n, scr, &f2, NULL)) break;
+            } else {
+                b = x2; x2 = x1; f2 = f1;
+                x1 = b - inv_phi * (b - a);
+                double pt_n[3] = {c[0], c[1], c[2] + x1};
+                if (!aimh5_eval_density_rg(src_opt, wfn_opt, pt_n, scr, &f1, NULL)) break;
+            }
+        }
+        const double r_star = 0.5 * (a + b);
+        double rho_star = 0.0, rho_in = 0.0, rho_out = 0.0;
+        double pt_s[3] = {c[0], c[1], c[2] + r_star};
+        double pt_i[3] = {c[0], c[1], c[2] + 0.92 * r_star};
+        double pt_o[3] = {c[0], c[1], c[2] + 1.08 * r_star};
+        if (!aimh5_eval_density_rg(src_opt, wfn_opt, pt_s, scr, &rho_star, NULL) ||
+            !aimh5_eval_density_rg(src_opt, wfn_opt, pt_i, scr, &rho_in, NULL) ||
+            !aimh5_eval_density_rg(src_opt, wfn_opt, pt_o, scr, &rho_out, NULL)) {
+            continue;
+        }
+        if (!(rho_star > 1.02 * rho_c) ||
+            !(rho_in < rho_star - 1e-6 * rho_star) ||
+            !(rho_out < rho_star - 1e-6 * rho_star)) {
+            continue;
+        }
+
+        int has_attr_in_shell = 0;
+        for (int32_t j = 0; j < cp_rep_io->n_written; ++j) {
+            if (cps[j].type != AIM_CP_ATTRACTOR) continue;
+            const double dx = cps[j].xyz[0] - c[0];
+            const double dy = cps[j].xyz[1] - c[1];
+            const double dz = cps[j].xyz[2] - c[2];
+            const double d = sqrt(dx * dx + dy * dy + dz * dz);
+            if (d >= 0.5 * r_star && d <= 1.5 * r_star) {
+                has_attr_in_shell = 1;
+                break;
+            }
+        }
+        if (has_attr_in_shell) continue;
+
+        const double g_tol = 1e-3 * (rho_star / fmax(r_star, 1e-3));
+        int iso_ok = 1;
+        for (int d = 0; d < 14; ++d) {
+            double ptd[3] = {
+                c[0] + r_star * dirs14[d][0],
+                c[1] + r_star * dirs14[d][1],
+                c[2] + r_star * dirs14[d][2]
+            };
+            double rho_d = 0.0, gd[3] = {0.0, 0.0, 0.0};
+            if (!aimh5_eval_density_rg(src_opt, wfn_opt, ptd, scr, &rho_d, gd)) {
+                iso_ok = 0;
+                break;
+            }
+            const double gn_d = hypot(hypot(gd[0], gd[1]), gd[2]);
+            if (fabs(rho_d - rho_star) > 1e-4 * rho_star || gn_d > g_tol) {
+                iso_ok = 0;
+                break;
+            }
+        }
+        if (iso_ok) euler_mb += 2;
+    }
+
+    free(scr);
+    if (euler_mb == 1) {
+        cp_rep_io->euler = 1;
+        cp_rep_io->status_flags &= ~AIM_CPS_PH_MISMATCH;
+        *rc_cp_io = AIM_OK;
+    }
+}
+
 typedef struct aimh5_1c_bucket {
     double *xyz;
     double *wts;
@@ -3182,6 +3365,7 @@ static int32_t aimh5_run_project_4c(
         use_ctx, &src, &cp_opt, &mad_opt, max_cps, cps, &cp_rep, &mad_rep);
     aimh5_retry_diffuse_cp_search(
         use_ctx, &src, NULL, &mad_opt, n_elec_4c, max_cps, cps, &cp_opt, &cp_rep, &mad_rep, &rc_cp);
+    aimh5_resolve_spherical_shell_morse_bott(&src, NULL, cps, &cp_rep, &rc_cp);
     timespec_get(&tc1, TIME_UTC);
     if (rc_cp != AIM_OK && rc_cp != AIM_ERR_CONVERGE && rc_cp != AIM_ERR_RANGE) {
         free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
@@ -3617,6 +3801,7 @@ int32_t aim_h5_run_project(
     int32_t rc_cp = aim_search_critical_points(use_ctx, wfn, &cp_opt, max_cps, cps, &cp_rep);
     aimh5_retry_diffuse_cp_search(
         use_ctx, NULL, wfn, NULL, wfn->nelec, max_cps, cps, &cp_opt, &cp_rep, NULL, &rc_cp);
+    aimh5_resolve_spherical_shell_morse_bott(NULL, wfn, cps, &cp_rep, &rc_cp);
     timespec_get(&tc1, TIME_UTC);
     if (rc_cp != AIM_OK && rc_cp != AIM_ERR_CONVERGE && rc_cp != AIM_ERR_RANGE) {
         free(cps); free(atoms); free(errs);
