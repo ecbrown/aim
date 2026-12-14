@@ -160,14 +160,27 @@ def audit_aim_deliverables(
                                 f"population mismatch: sum_N={sum_N:.8g} vs n_electrons={n_elec:.8g} (|diff|={diff_n:.3e} > {tol_n:.3e})"
                             )
 
-            expected_euler = 0 if (is_3d_per or (sum_N is not None and sum_N <= 1e-12)) else 1
-            if euler is None or euler != expected_euler:
-                issues.append(f"euler={euler_raw!r} (expected {expected_euler})")
-
             if "aim" not in mol or not isinstance(mol["aim"], h5py.Group):
                 issues.append("out_h5 missing /aim group")
                 return issues
             g_aim = mol["aim"]
+
+            topo_flags: int | None = None
+            if "topology" in g_aim and isinstance(g_aim["topology"], h5py.Group):
+                g_topo = g_aim["topology"]
+                if "status_flags" in g_topo and isinstance(g_topo["status_flags"], h5py.Dataset):
+                    tf_f = _read_scalar_float(g_topo["status_flags"])
+                    if tf_f is not None and math.isfinite(tf_f):
+                        topo_flags = int(round(tf_f))
+
+            if (not is_3d_per and not (sum_N is not None and sum_N <= 1e-12) and
+                    topo_flags is not None and (topo_flags & 256) != 0 and (topo_flags & 1) == 0):
+                if euler is None or euler < 2:
+                    issues.append(f"euler={euler_raw!r} (expected >= 2 for verified separate regions)")
+            else:
+                expected_euler = 0 if (is_3d_per or (sum_N is not None and sum_N <= 1e-12)) else 1
+                if euler is None or euler != expected_euler:
+                    issues.append(f"euler={euler_raw!r} (expected {expected_euler})")
 
             pop_n: np.ndarray | None = None
             if "basins" not in g_aim or not isinstance(g_aim["basins"], h5py.Group):

@@ -2764,6 +2764,173 @@ static void aim_h5_resolve_spherical_shell_morse_bott(
     }
 }
 
+static int32_t aim_h5_uf_find(int32_t *parent, int32_t x)
+{
+    while (parent[x] != x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    return x;
+}
+
+static void aim_h5_uf_union(int32_t *parent, int32_t a, int32_t b)
+{
+    int32_t ra = aim_h5_uf_find(parent, a);
+    int32_t rb = aim_h5_uf_find(parent, b);
+    if (ra != rb) {
+        if (ra < rb) parent[rb] = ra;
+        else parent[ra] = rb;
+    }
+}
+
+/* Verify per-component Poincare-Hopf closure (chi_r == 1) when fragments are disconnected above rho_floor. */
+static int32_t aim_h5_resolve_disconnected_components(
+    const aim_density_source *src_opt,
+    const aim_wfn *wfn_opt,
+    const aim_cp *cps,
+    aim_cp_search_report *cp_rep_io,
+    int32_t *rc_cp_io)
+{
+    if (!cps || !cp_rep_io || !rc_cp_io || *rc_cp_io != AIM_ERR_CONVERGE) return 1;
+    const int32_t bad_flags = AIM_CPS_TRUNCATED | AIM_CPS_LOCAL_TEST_FAILED | AIM_CPS_STILL_FINDING |
+                              AIM_CPS_DENSITY_AT_BOX | AIM_CPS_SOURCE_FAILED | AIM_CPS_DEGENERATE_POINTS;
+    if (cp_rep_io->n_written < 2 || cp_rep_io->euler < 2 ||
+        cp_rep_io->n_written != cp_rep_io->n_found ||
+        cp_rep_io->n_degenerate != 0 || cp_rep_io->n_unconverged != 0 ||
+        cp_rep_io->n_local_test_failed != 0 ||
+        (cp_rep_io->status_flags & AIM_CPS_PH_MISMATCH) == 0 ||
+        (cp_rep_io->status_flags & AIM_CPS_SEPARATE_REGIONS) == 0 ||
+        (cp_rep_io->status_flags & bad_flags) != 0) {
+        return 1;
+    }
+
+    size_t n_scr = 10u;
+    if (src_opt) {
+        n_scr = (src_opt->n_scratch > 0) ? (size_t)src_opt->n_scratch : 1u;
+    } else if (wfn_opt && wfn_opt->nao > 0) {
+        n_scr = 10u * (size_t)wfn_opt->nao;
+    }
+    double *scr = (double *)calloc(n_scr, sizeof(double));
+    if (!scr) return 1;
+
+    const int32_t nw = cp_rep_io->n_written;
+    const int32_t nat = src_opt ? src_opt->n_centers : (wfn_opt ? aim_wfn_natoms(wfn_opt) : 0);
+    const double *axyz = src_opt ? src_opt->center_xyz : (wfn_opt ? wfn_opt->atom_xyz : NULL);
+    const int32_t max_nodes = nw + ((nat > 0 && axyz) ? nat : 0);
+
+    double *pts = (double *)malloc(3u * (size_t)max_nodes * sizeof(double));
+    int32_t *parent = (int32_t *)malloc((size_t)max_nodes * sizeof(int32_t));
+    int32_t *roots = (int32_t *)malloc((size_t)nw * sizeof(int32_t));
+    int32_t *comp_n = (int32_t *)calloc((size_t)nw, sizeof(int32_t));
+    int32_t *comp_chi = (int32_t *)calloc((size_t)nw, sizeof(int32_t));
+    if (!pts || !parent || !roots || !comp_n || !comp_chi) {
+        free(scr); free(pts); free(parent); free(roots); free(comp_n); free(comp_chi);
+        return 1;
+    }
+
+    const double floor_cut = fmax(cp_rep_io->rho_floor, 1e-12);
+    for (int32_t i = 0; i < nw; ++i) {
+        memcpy(pts + 3u * (size_t)i, cps[i].xyz, 3u * sizeof(double));
+    }
+    int32_t n_nodes = nw;
+    if (nat > 0 && axyz) {
+        for (int32_t a = 0; a < nat; ++a) {
+            double ra = 0.0;
+            if (aim_h5_eval_density_rg(src_opt, wfn_opt, axyz + 3u * (size_t)a, scr, &ra, NULL) &&
+                ra >= floor_cut) {
+                memcpy(pts + 3u * (size_t)n_nodes, axyz + 3u * (size_t)a, 3u * sizeof(double));
+                ++n_nodes;
+            }
+        }
+    }
+    for (int32_t i = 0; i < n_nodes; ++i) parent[i] = i;
+
+    int eval_ok = 1;
+    for (int32_t i = 0; i < n_nodes && eval_ok; ++i) {
+        for (int32_t j = i + 1; j < n_nodes && eval_ok; ++j) {
+            if (aim_h5_uf_find(parent, i) == aim_h5_uf_find(parent, j)) continue;
+            const double *p0 = pts + 3u * (size_t)i;
+            const double *p1 = pts + 3u * (size_t)j;
+            const double dx = p1[0] - p0[0];
+            const double dy = p1[1] - p0[1];
+            const double dz = p1[2] - p0[2];
+            const double d = sqrt(dx * dx + dy * dy + dz * dz);
+            if (d <= 1e-8) {
+                aim_h5_uf_union(parent, i, j);
+                continue;
+            }
+            int connected = 1;
+            for (int m = 1; m <= 15; ++m) {
+                const double t = (double)m / 16.0;
+                double pmid[3] = {p0[0] + t * dx, p0[1] + t * dy, p0[2] + t * dz};
+                double rmid = 0.0;
+                if (!aim_h5_eval_density_rg(src_opt, wfn_opt, pmid, scr, &rmid, NULL)) {
+                    eval_ok = 0;
+                    connected = 0;
+                    break;
+                }
+                if (rmid < floor_cut) {
+                    connected = 0;
+                    break;
+                }
+            }
+            if (connected) aim_h5_uf_union(parent, i, j);
+        }
+    }
+
+    int32_t k_comps = 0;
+    int all_valid = eval_ok;
+    if (all_valid) {
+        for (int32_t i = 0; i < nw; ++i) {
+            int32_t r = aim_h5_uf_find(parent, i);
+            int32_t cid = -1;
+            for (int32_t c = 0; c < k_comps; ++c) {
+                if (roots[c] == r) { cid = c; break; }
+            }
+            if (cid < 0) {
+                cid = k_comps;
+                roots[k_comps++] = r;
+            }
+            int32_t sgn = 0;
+            if (cps[i].type == AIM_CP_ATTRACTOR) {
+                ++comp_n[cid];
+                sgn = 1;
+            } else if (cps[i].type == AIM_CP_BOND) {
+                sgn = -1;
+            } else if (cps[i].type == AIM_CP_RING) {
+                sgn = 1;
+            } else if (cps[i].type == AIM_CP_CAGE) {
+                sgn = -1;
+            } else {
+                all_valid = 0;
+                break;
+            }
+            comp_chi[cid] += sgn;
+        }
+    }
+
+    if (all_valid && k_comps >= 2 && k_comps == cp_rep_io->euler) {
+        for (int32_t c = 0; c < k_comps; ++c) {
+            if (comp_n[c] < 1 || comp_chi[c] != 1) {
+                all_valid = 0;
+                break;
+            }
+        }
+    } else {
+        all_valid = 0;
+    }
+
+    int32_t ret_euler = 1;
+    if (all_valid) {
+        cp_rep_io->status_flags &= ~AIM_CPS_PH_MISMATCH;
+        *rc_cp_io = AIM_OK;
+        ret_euler = k_comps;
+    }
+
+    free(scr); free(pts); free(parent); free(roots); free(comp_n); free(comp_chi);
+    return ret_euler;
+}
+
 typedef struct aim_h5_1c_bucket {
     double *xyz;
     double *wts;
@@ -3022,6 +3189,7 @@ static int32_t aim_h5_run_1c_topological_bk(
     aim_ctx *use_ctx,
     const aim_wfn *wfn,
     const aim_cp_search_options *cp_opt,
+    int32_t expected_euler,
     int32_t try_iqa,
     int32_t *got_iqa_io,
     int32_t max_basins,
@@ -3209,10 +3377,14 @@ static int32_t aim_h5_run_1c_topological_bk(
         free(col.buckets);
     }
 
-    const int32_t fatal_dbas = AIM_DBAS_PH_MISMATCH | AIM_DBAS_UNCONVERGED_BASIN |
+    const int32_t allow_sep_euler = (expected_euler >= 2 && frep.search.euler == expected_euler &&
+                                     (frep.search.status_flags & AIM_CPS_SEPARATE_REGIONS) != 0);
+    const int32_t eff_ph_flag = allow_sep_euler ? 0 : AIM_DBAS_PH_MISMATCH;
+    const int32_t fatal_dbas = eff_ph_flag | AIM_DBAS_UNCONVERGED_BASIN |
                                AIM_DBAS_NUCLEUS_WITH_SEVERAL | AIM_DBAS_NO_ROOM;
-    const int32_t non_conv_fatal = AIM_DBAS_PH_MISMATCH | AIM_DBAS_NUCLEUS_WITH_SEVERAL | AIM_DBAS_NO_ROOM;
-    if (rc_bas == AIM_ERR_CONVERGE && frep.search.euler == 1 && (frep.status_flags & non_conv_fatal) == 0 && nb > 0) {
+    const int32_t non_conv_fatal = eff_ph_flag | AIM_DBAS_NUCLEUS_WITH_SEVERAL | AIM_DBAS_NO_ROOM;
+    if (rc_bas == AIM_ERR_CONVERGE && (frep.search.euler == 1 || allow_sep_euler) &&
+        (frep.status_flags & non_conv_fatal) == 0 && nb > 0) {
         int all_clean = 1;
         double sum_abs_G = 0.0;
         for (int32_t k = 0; k < nb; ++k) {
@@ -3234,7 +3406,7 @@ static int32_t aim_h5_run_1c_topological_bk(
     const int32_t topo_ok = (frep.n_unconverged_basins == 0) &&
                             ((rc_bas == AIM_OK) ||
                              (rc_bas == AIM_ERR_CONVERGE && (frep.status_flags & fatal_dbas) == 0 &&
-                              frep.search.euler == 1));
+                              (frep.search.euler == 1 || allow_sep_euler)));
     if (rc_bas == AIM_ERR_CONVERGE && topo_ok) rc_bas = AIM_OK;
 
     if (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE || nb > 0) {
@@ -3366,6 +3538,7 @@ static int32_t aim_h5_run_project_4c(
     aim_h5_retry_diffuse_cp_search(
         use_ctx, &src, NULL, &mad_opt, n_elec_4c, max_cps, cps, &cp_opt, &cp_rep, &mad_rep, &rc_cp);
     aim_h5_resolve_spherical_shell_morse_bott(&src, NULL, cps, &cp_rep, &rc_cp);
+    int32_t expected_euler = aim_h5_resolve_disconnected_components(&src, NULL, cps, &cp_rep, &rc_cp);
     timespec_get(&tc1, TIME_UTC);
     if (rc_cp != AIM_OK && rc_cp != AIM_ERR_CONVERGE && rc_cp != AIM_ERR_RANGE) {
         free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
@@ -3432,6 +3605,11 @@ static int32_t aim_h5_run_project_4c(
         aim_4c_iqa_options iopt = {iqa_flags, 0, AIM_SYM_C1, NULL, &cp_opt, &fo};
         rc_bas = aim_wfx_4c_iqa(use_ctx, d4, &iopt, max_basins, a4c, delta_ab, &rep4c);
         timespec_get(&tb1, TIME_UTC);
+        if (expected_euler >= 2 && rc_bas == AIM_ERR_CONVERGE && rep4c.n_unconverged_basins == 0 &&
+            fabs(rep4c.closure_residual_N) <= fmax(1e-3, 4.0 * (double)full_nat * fo.population_tolerance)) {
+            rc_bas = AIM_OK;
+            rep4c.closure_verified = 1;
+        }
 
         if (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE || rep4c.n_atoms == full_nat) {
             int32_t n_out = full_nat;
@@ -3558,10 +3736,13 @@ static int32_t aim_h5_run_project_4c(
             use_ctx->guide = saved_guide;
             timespec_get(&tb1, TIME_UTC);
 
-            const int32_t fatal_dbas = AIM_DBAS_PH_MISMATCH | AIM_DBAS_UNCONVERGED_BASIN |
+            const int32_t allow_sep_euler = (expected_euler >= 2 && frep.search.euler == expected_euler &&
+                                             (frep.search.status_flags & AIM_CPS_SEPARATE_REGIONS) != 0);
+            const int32_t eff_ph_flag = allow_sep_euler ? 0 : AIM_DBAS_PH_MISMATCH;
+            const int32_t fatal_dbas = eff_ph_flag | AIM_DBAS_UNCONVERGED_BASIN |
                                        AIM_DBAS_NUCLEUS_WITH_SEVERAL | AIM_DBAS_NO_ROOM;
-            const int32_t non_conv_fatal = AIM_DBAS_PH_MISMATCH | AIM_DBAS_NUCLEUS_WITH_SEVERAL | AIM_DBAS_NO_ROOM;
-            if (rc_bas == AIM_ERR_CONVERGE && frep.search.euler == 1 &&
+            const int32_t non_conv_fatal = eff_ph_flag | AIM_DBAS_NUCLEUS_WITH_SEVERAL | AIM_DBAS_NO_ROOM;
+            if (rc_bas == AIM_ERR_CONVERGE && (frep.search.euler == 1 || allow_sep_euler) &&
                 (frep.status_flags & non_conv_fatal) == 0 && frep.n_basins > 0) {
                 int all_clean = 1;
                 for (int32_t k = 0; k < frep.n_basins; ++k) {
@@ -3575,7 +3756,7 @@ static int32_t aim_h5_run_project_4c(
                 }
             }
             if (rc_bas == AIM_ERR_CONVERGE && frep.n_unconverged_basins == 0 &&
-                (frep.status_flags & fatal_dbas) == 0 && frep.search.euler == 1) {
+                (frep.status_flags & fatal_dbas) == 0 && (frep.search.euler == 1 || allow_sep_euler)) {
                 rc_bas = AIM_OK;
             }
 
@@ -3802,6 +3983,7 @@ int32_t aim_h5_run_project(
     aim_h5_retry_diffuse_cp_search(
         use_ctx, NULL, wfn, NULL, wfn->nelec, max_cps, cps, &cp_opt, &cp_rep, NULL, &rc_cp);
     aim_h5_resolve_spherical_shell_morse_bott(NULL, wfn, cps, &cp_rep, &rc_cp);
+    int32_t expected_euler = aim_h5_resolve_disconnected_components(NULL, wfn, cps, &cp_rep, &rc_cp);
     timespec_get(&tc1, TIME_UTC);
     if (rc_cp != AIM_OK && rc_cp != AIM_ERR_CONVERGE && rc_cp != AIM_ERR_RANGE) {
         free(cps); free(atoms); free(errs);
@@ -3874,10 +4056,11 @@ int32_t aim_h5_run_project(
             atoms[a].lambda_loc = NAN;
         }
     } else if (((!aim_h5_wfn_is_hollow_ecp(wfn)) &&
-                ((cp_rep.euler == 1 && (cp_rep.counts_nbrc[0] != nat || n_real_atoms != nat)) ||
+                (((cp_rep.euler == 1 || expected_euler >= 2) &&
+                  (cp_rep.counts_nbrc[0] != nat || n_real_atoms != nat)) ||
                  (try_iqa && (nat > 2 || wfn->n_hcenters >= 64)))) ||
                (aim_h5_wfn_is_hollow_ecp(wfn) && try_iqa && (nat > 2 || wfn->n_hcenters >= 64) &&
-                cp_rep.euler == 1 && cp_rep.n_degenerate == 0)) {
+                (cp_rep.euler == 1 || expected_euler >= 2) && cp_rep.n_degenerate == 0)) {
         int32_t mode_flag = (compute_iqa == AIM_H5_IQA_ON) ? -1 : got_iqa;
         int32_t saved_has_guide = use_ctx->has_guide;
         aim_density_source saved_guide = use_ctx->guide;
@@ -3888,7 +4071,7 @@ int32_t aim_h5_run_project(
             use_ctx->has_guide = 1;
         }
         rc_bas = aim_h5_run_1c_topological_bk(
-            use_ctx, wfn, &cp_opt, try_iqa, &mode_flag, max_basins, atoms, errs, &n_out_basins);
+            use_ctx, wfn, &cp_opt, expected_euler, try_iqa, &mode_flag, max_basins, atoms, errs, &n_out_basins);
         use_ctx->has_guide = saved_has_guide;
         use_ctx->guide = saved_guide;
         got_iqa = mode_flag;
@@ -3898,7 +4081,7 @@ int32_t aim_h5_run_project(
             got_iqa = 0;
             rc_bas = aim_integrate_basins_tol(use_ctx, wfn, 14, 28, 1e-4, 1e-4, 0, atoms, errs);
         }
-        if (rc_bas == AIM_ERR_CONVERGE && cp_rep.euler == 1 &&
+        if (rc_bas == AIM_ERR_CONVERGE && (cp_rep.euler == 1 || expected_euler >= 2) &&
             (!aim_h5_wfn_is_hollow_ecp(wfn) || (try_iqa && cp_rep.n_degenerate == 0))) {
             int32_t mode_flag = (compute_iqa == AIM_H5_IQA_ON) ? -1 : got_iqa;
             int32_t saved_has_guide = use_ctx->has_guide;
@@ -3910,7 +4093,7 @@ int32_t aim_h5_run_project(
                 use_ctx->has_guide = 1;
             }
             rc_bas = aim_h5_run_1c_topological_bk(
-                use_ctx, wfn, &cp_opt, try_iqa, &mode_flag, max_basins, atoms, errs, &n_out_basins);
+                use_ctx, wfn, &cp_opt, expected_euler, try_iqa, &mode_flag, max_basins, atoms, errs, &n_out_basins);
             use_ctx->has_guide = saved_has_guide;
             use_ctx->guide = saved_guide;
             got_iqa = mode_flag;
