@@ -185,6 +185,9 @@ struct aim_wfn {
     int32_t  n_xc_modes;
     double  *xc_lambdas;
     double  *xc_ao_mats;
+    int32_t  xc_is_det_exchange;
+    int32_t *xc_det_mode_a;
+    int32_t *xc_det_mode_b;
     int32_t  herm_dirty;
     int32_t  n_hcenters;
     aim_hermite_ctr *hcenters;
@@ -647,6 +650,16 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled(
     aim_density_basins_report *report,
     aim_flow_sample_sink_fn sample_sink,
     void *sample_user);
+AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    const aim_cp_search_options *cp_options,
+    const aim_basin_flow_options *flow_options,
+    int32_t max_basins,
+    aim_basin_flow_result *basins_out,
+    aim_density_basins_report *report,
+    aim_flow_sample_sink_fn sample_sink,
+    void *sample_user);
 
 struct aim_wfx_4c_density {
     int32_t n_atoms;
@@ -680,6 +693,7 @@ struct aim_wfx_4c_density {
     double total_energy;
     double *atom_xyz;
     double *real_atom_xyz;
+    int32_t *real_atom_map;
     aim_prim_term *terms;
     double *l_re, *l_im;
     double *s_re, *s_im;
@@ -746,6 +760,12 @@ AIM_INTERNAL int32_t aim_wfx_4c_eval_amplitudes(
     double *psi_re_out,
     double *psi_im_out,
     double *chi_buf);
+
+AIM_INTERNAL double aim_wfx_4c_density_min_alpha(const aim_wfx_4c_density *density);
+
+AIM_INTERNAL int32_t aim_4c_mol_ref_1e(
+    aim_ctx *ctx, const aim_wfx_4c_density *d,
+    double *ref_N_out, double *ref_T_out, double *ref_Vne_out, double ref_dipole_out[3]);
 
 /* Combined 4c/2c source + T_Dirac kinetic fast path sharing one jet pass when both match aim_wfx_4c_density.
  * Returns 1 if handled (with status in *rc_out), 0 if caller should use generic source->eval + kinetic_eval. */
@@ -833,6 +853,40 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     double *phi_e_p,
     double *E_e_p,
     double *u_iqa_p);
+AIM_INTERNAL void aim_eval_wfn_iqa_potentials_point(
+    const aim_wfn *wfn,
+    const double *pt,
+    const int idx_xp1[560],
+    const int idx_yp1[560],
+    const int idx_zp1[560],
+    double *ao_and_mode_scratch,
+    double *rho_out,
+    double *vne_out,
+    double *vh_out,
+    double *vxc_out);
+AIM_INTERNAL void aim_eval_wfn_iqa_rho_vne_point(
+    const aim_wfn *wfn,
+    const double pt[3],
+    double *ao_scratch,
+    double *rho_out,
+    double *vne_out,
+    double *max_chi2_out);
+AIM_INTERNAL void aim_eval_wfn_hermite_potentials_jet1(
+    const aim_wfn *wfn,
+    const double pt[3],
+    const int idx_xp1[560],
+    const int idx_yp1[560],
+    const int idx_zp1[560],
+    double *mode_pot_and_field4);
+AIM_INTERNAL void aim_eval_wfn_iqa_vee_from_jet1_point(
+    const aim_wfn *wfn,
+    const double pt[3],
+    const double center[3],
+    const double *mode_pot_and_field4,
+    double rho_pt,
+    double *ao_scratch,
+    double *vh_out,
+    double *vxc_out);
 
 #define AIM_MAD_LMAX_MAX    8
 #define AIM_MAD_EXPS        9     /* exponents 0..8 of a monomial */

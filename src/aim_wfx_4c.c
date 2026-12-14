@@ -44,6 +44,7 @@ static void aim_wfx_4c_destroy_members(aim_wfx_4c_density *density)
     free(density->real_atomic_Z);
     free(density->atom_xyz);
     free(density->real_atom_xyz);
+    free(density->real_atom_map);
     free(density->terms);
     free(density->l_re); free(density->l_im); free(density->s_re); free(density->s_im);
     free(density->d_re); free(density->d_im);
@@ -343,7 +344,7 @@ static int32_t aim_wfx_4c_parse_dhf_rdm(const char *buf, int32_t want_state, con
         }
         cursor = line_end < end ? line_end + 1 : end;
     }
-    if (electron_count > 0.0 && fabs(trace - electron_count) > 1e-2 * fmax(1.0, electron_count)) {
+    if (electron_count >= 0.0 && fabs(trace - electron_count) > 1e-2 * fmax(1.0, electron_count)) {
         free(d_re); free(d_im); return AIM_ERR_PARSE;
     }
     *d_re_out = d_re;
@@ -846,10 +847,11 @@ static int32_t aim_wfx_4c_classify_pair(const char *buf, int32_t wfx_state, cons
             if (e > max_idem) max_idem = e;
         }
     }
-    if (fabs(density->rdm_trace - floor(density->rdm_trace + 0.5)) <= 1e-3 &&
-        max_idem <= 1e-4 * fmax(1.0, density->rdm_trace)) {
+    if (density->rdm_trace <= 1e-12 ||
+        (fabs(density->rdm_trace - floor(density->rdm_trace + 0.5)) <= 1e-3 &&
+         max_idem <= 1e-4 * fmax(1.0, density->rdm_trace))) {
         density->pair_unavailable = 0;
-        density->xc_tier = (fabs(density->rdm_trace - 1.0) <= 1e-3) ? AIM_XC_NONE : AIM_XC_HF_EXCHANGE;
+        density->xc_tier = (density->rdm_trace <= 1.0 + 1e-3) ? AIM_XC_NONE : AIM_XC_HF_EXCHANGE;
     } else {
         density->pair_unavailable = 1;
         density->xc_tier = AIM_XC_UNAVAILABLE;
@@ -872,7 +874,9 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
     double trace = 0.0;
     int32_t source_root = 0, source_symmetry = 0;
 
-    if (!aim_wfx_is_four_component(buf)) {
+    if (!aim_wfx_is_four_component(buf) &&
+        !(strstr(buf, "<Quaternion Kramers Spinor Basis>") != NULL &&
+          strstr(buf, "<Small Component Primitive Count>") != NULL)) {
         status = AIM_ERR_UNSUPPORTED;
         goto cleanup;
     }
@@ -885,7 +889,7 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
         !aim_wfx_4c_read_int_tag(buf, "<Number of Electrons>", "</Number of Electrons>", &n_electrons) ||
         !aim_wfx_4c_read_int_tag(buf, "<Small Component Primitive Count>",
                                    "</Small Component Primitive Count>", &n_prim_s) ||
-        n_atoms < 1 || n_prim_l < 1 || n_prim_s < 0 || n_electrons < 1 ||
+        n_atoms < 1 || n_prim_l < 1 || n_prim_s < 0 || n_electrons < 0 ||
         (size_t)n_atoms > len || (size_t)n_prim_l > len || (size_t)n_prim_s > len ||
         (int64_t)n_prim_l + (int64_t)n_prim_s > INT32_MAX) {
         status = AIM_ERR_PARSE;
@@ -968,8 +972,8 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
     density->terms = (aim_prim_term *)calloc(n_basis, sizeof(aim_prim_term));
     density->l_re = (double *)calloc(n_lcoef, sizeof(double));
     density->l_im = (double *)calloc(n_lcoef, sizeof(double));
-    density->s_re = (double *)calloc(n_scoef, sizeof(double));
-    density->s_im = (double *)calloc(n_scoef, sizeof(double));
+    density->s_re = (double *)calloc(n_scoef > 0 ? n_scoef : 1u, sizeof(double));
+    density->s_im = (double *)calloc(n_scoef > 0 ? n_scoef : 1u, sizeof(double));
     if (!charges || !density->atom_xyz || !l_center || !l_type || !l_exp || !s_center || !s_type || !s_exp ||
         !density->terms || !density->l_re || !density->l_im || !density->s_re || !density->s_im) {
         status = AIM_ERR_NOMEM;
@@ -1081,16 +1085,22 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
     density->real_n_atoms = real_n;
     density->real_atomic_Z = (double *)calloc((size_t)real_n, sizeof(double));
     density->real_atom_xyz = (double *)calloc(3u * (size_t)real_n, sizeof(double));
-    if (!density->real_atomic_Z || !density->real_atom_xyz) { status = AIM_ERR_NOMEM; goto cleanup; }
+    density->real_atom_map = (int32_t *)calloc((size_t)real_n, sizeof(int32_t));
+    if (!density->real_atomic_Z || !density->real_atom_xyz || !density->real_atom_map) {
+        status = AIM_ERR_NOMEM;
+        goto cleanup;
+    }
     if (real_n == n_atoms) {
         memcpy(density->real_atomic_Z, charges, (size_t)n_atoms * sizeof(double));
         memcpy(density->real_atom_xyz, density->atom_xyz, 3u * (size_t)n_atoms * sizeof(double));
+        for (int32_t a = 0; a < n_atoms; ++a) density->real_atom_map[a] = a;
     } else {
         int32_t dst = 0;
         for (int32_t a = 0; a < n_atoms; ++a) {
             if (charges[a] > 0.0) {
                 density->real_atomic_Z[dst] = charges[a];
                 memcpy(&density->real_atom_xyz[3 * dst], &density->atom_xyz[3 * a], 3 * sizeof(double));
+                density->real_atom_map[dst] = a;
                 ++dst;
             }
         }
@@ -1451,7 +1461,9 @@ AIM_INTERNAL aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame(
     int32_t wfx_state, const char *density_kind, aim_wfx_frame_meta *meta_out, int32_t *status_out)
 {
     if (status_out) *status_out = AIM_OK;
-    if (!aim_wfx_is_four_component(raw_buf)) {
+    if (!aim_wfx_is_four_component(raw_buf) &&
+        !(strstr(raw_buf, "<Quaternion Kramers Spinor Basis>") != NULL &&
+          strstr(raw_buf, "<Small Component Primitive Count>") != NULL)) {
         if (status_out) *status_out = AIM_ERR_UNSUPPORTED;
         return NULL;
     }
@@ -1560,6 +1572,18 @@ int32_t aim_wfx_4c_density_xc_info(
     if (trunc_residual_out) *trunc_residual_out = density->pair_unavailable ? NAN : 0.0;
     if (lambda_c_out) *lambda_c_out = 0.0;
     return AIM_OK;
+}
+
+AIM_INTERNAL double aim_wfx_4c_density_min_alpha(const aim_wfx_4c_density *density)
+{
+    if (!density || !density->terms || density->n_prims <= 0) return 0.0;
+    double min_a = 0.0;
+    for (int32_t i = 0; i < density->n_prims; ++i) {
+        if (density->prim_comp_base && density->prim_comp_base[i] != 0u) continue;
+        double a = density->terms[i].alpha;
+        if (a > 0.0 && (min_a == 0.0 || a < min_a)) min_a = a;
+    }
+    return min_a;
 }
 
 static void aim_wfx_4c_monom_poly1d(int k, double alpha, double x, int32_t deriv_order, double out[3])

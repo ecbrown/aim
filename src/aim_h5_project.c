@@ -2027,7 +2027,7 @@ static int32_t aimh5_trace_one_rk2(
     int32_t pt_off = pb->n_pts;
     double cur[3] = {x0[0], x0[1], x0[2]};
     double r0 = 0.0, g0[3] = {0.0, 0.0, 0.0};
-    (void)src->eval(src->user, cur, 2, scr, &r0, g0, NULL);
+    (void)src->eval(src->user, cur, 1, scr, &r0, g0, NULL);
     double gn0 = sqrt(g0[0] * g0[0] + g0[1] * g0[1] + g0[2] * g0[2]);
     h5_path_buf_push_pt(pb, cur, r0, gn0);
     double rmin = r0, rmax = r0, arc = 0.0;
@@ -2039,7 +2039,7 @@ static int32_t aimh5_trace_one_rk2(
             cur[2] + init_step * dir0_opt[2]
         };
         double r1 = 0.0, g1[3] = {0.0, 0.0, 0.0};
-        if (src->eval(src->user, next_p, 2, scr, &r1, g1, NULL) == AIM_OK) {
+        if (src->eval(src->user, next_p, 1, scr, &r1, g1, NULL) == AIM_OK) {
             double gn1 = sqrt(g1[0] * g1[0] + g1[1] * g1[1] + g1[2] * g1[2]);
             arc += init_step;
             cur[0] = next_p[0]; cur[1] = next_p[1]; cur[2] = next_p[2];
@@ -2078,7 +2078,7 @@ static int32_t aimh5_trace_one_rk2(
                                    ? cps[best_cp_i].xyz
                                    : (atom_xyz + 3 * best_at_i);
             double r_end = 0.0, g_end[3] = {0.0, 0.0, 0.0};
-            if (src->eval(src->user, tx, 2, scr, &r_end, g_end, NULL) == AIM_OK) {
+            if (src->eval(src->user, tx, 1, scr, &r_end, g_end, NULL) == AIM_OK) {
                 double gn_end = sqrt(g_end[0] * g_end[0] + g_end[1] * g_end[1] + g_end[2] * g_end[2]);
                 double seg = sqrt((tx[0] - cur[0]) * (tx[0] - cur[0]) +
                                   (tx[1] - cur[1]) * (tx[1] - cur[1]) +
@@ -2103,7 +2103,7 @@ static int32_t aimh5_trace_one_rk2(
         }
 
         double r1 = 0.0, g1[3] = {0.0, 0.0, 0.0};
-        if (src->eval(src->user, cur, 2, scr, &r1, g1, NULL) != AIM_OK) break;
+        if (src->eval(src->user, cur, 1, scr, &r1, g1, NULL) != AIM_OK) break;
         double gn1 = sqrt(g1[0] * g1[0] + g1[1] * g1[1] + g1[2] * g1[2]);
         if (!(gn1 > 1e-14) || !isfinite(gn1)) break;
 
@@ -2115,7 +2115,7 @@ static int32_t aimh5_trace_one_rk2(
         };
         double r2 = 0.0, g2[3] = {0.0, 0.0, 0.0};
         double dx_u = g1[0] / gn1, dy_u = g1[1] / gn1, dz_u = g1[2] / gn1;
-        if (src->eval(src->user, mid, 2, scr, &r2, g2, NULL) == AIM_OK) {
+        if (src->eval(src->user, mid, 1, scr, &r2, g2, NULL) == AIM_OK) {
             double gn2 = sqrt(g2[0] * g2[0] + g2[1] * g2[1] + g2[2] * g2[2]);
             if (gn2 > 1e-14 && isfinite(gn2)) {
                 dx_u = g2[0] / gn2; dy_u = g2[1] / gn2; dz_u = g2[2] / gn2;
@@ -2125,7 +2125,7 @@ static int32_t aimh5_trace_one_rk2(
         cur[1] += h * dy_u;
         cur[2] += h * dz_u;
         double r_n = 0.0, g_n[3] = {0.0, 0.0, 0.0};
-        if (src->eval(src->user, cur, 2, scr, &r_n, g_n, NULL) != AIM_OK) break;
+        if (src->eval(src->user, cur, 1, scr, &r_n, g_n, NULL) != AIM_OK) break;
         double gn_n = sqrt(g_n[0] * g_n[0] + g_n[1] * g_n[1] + g_n[2] * g_n[2]);
         arc += h;
         h5_path_buf_push_pt(pb, cur, r_n, gn_n);
@@ -2417,6 +2417,695 @@ int32_t aim_h5_build_and_store_approx_density(
     return rc;
 }
 
+static double aimh5_cp_box_margin_from_alpha(double alpha_min)
+{
+    if (alpha_min > 0.0 && alpha_min < 0.11) {
+        return fmax(12.0, fmin(48.0, sqrt(16.0 / alpha_min)));
+    }
+    return 12.0;
+}
+
+static double aimh5_wfn_min_alpha(const aim_wfn *wfn)
+{
+    if (!wfn || !wfn->ao_term_off || !wfn->terms || wfn->nao <= 0) return 0.0;
+    double min_a = 0.0;
+    int32_t n_terms = wfn->ao_term_off[wfn->nao];
+    for (int32_t i = 0; i < n_terms; ++i) {
+        double a = wfn->terms[i].alpha;
+        if (a > 0.0 && (min_a == 0.0 || a < min_a)) min_a = a;
+    }
+    return min_a;
+}
+
+static int aimh5_wfn_is_hollow_ecp(const aim_wfn *wfn)
+{
+    if (!wfn || wfn->n_edf > 0 || wfn->n_atoms < 1 || wfn->nao <= 0) return 0;
+    double *scr = (double *)malloc((size_t)(10 * wfn->nao) * sizeof(double));
+    if (!scr) return 0;
+    static const double dirs6[6][3] = {
+        {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1}
+    };
+    int hollow = 0;
+    for (int32_t a = 0; a < wfn->n_atoms && !hollow; ++a) {
+        if (wfn->atomic_Z[a] < 2.0) continue;
+        const double *ra = &wfn->atom_xyz[3 * a];
+        double rho0 = 0.0, g0[3] = {0.0}, lap0 = 0.0;
+        aim_eval_density_point_buf(wfn, ra, 2, scr, &rho0, g0, NULL, &lap0, NULL, NULL);
+        if (!(lap0 >= 0.0 || rho0 < 0.05)) continue;
+        double r_max = 2.20;
+        if (wfn->n_atoms >= 2) {
+            double nn = 1e30;
+            for (int32_t b = 0; b < wfn->n_atoms; ++b) {
+                if (b == a) continue;
+                double dx = ra[0] - wfn->atom_xyz[3 * b + 0];
+                double dy = ra[1] - wfn->atom_xyz[3 * b + 1];
+                double dz = ra[2] - wfn->atom_xyz[3 * b + 2];
+                double d = sqrt(dx * dx + dy * dy + dz * dz);
+                if (d < nn) nn = d;
+            }
+            if (0.48 * nn < r_max) r_max = 0.48 * nn;
+        }
+        if (r_max <= 0.16) continue;
+        for (int32_t k = 1; k < 32; ++k) {
+            double r = 0.10 + (r_max - 0.10) * (double)k / 31.0;
+            if (r <= 0.15) continue;
+            double avg = 0.0;
+            for (int d = 0; d < 6; ++d) {
+                double pt[3] = {ra[0] + r * dirs6[d][0], ra[1] + r * dirs6[d][1], ra[2] + r * dirs6[d][2]};
+                double rv = 0.0;
+                aim_eval_density_point_buf(wfn, pt, 0, scr, &rv, NULL, NULL, NULL, NULL, NULL);
+                avg += rv;
+            }
+            if (avg / 6.0 > 1.05 * rho0) { hollow = 1; break; }
+        }
+    }
+    free(scr);
+    return hollow;
+}
+
+static double aimh5_vnn_half_wfn(const aim_wfn *wfn, int32_t a)
+{
+    if (!wfn || a < 0 || a >= wfn->n_atoms || wfn->atomic_Z[a] == 0.0) return 0.0;
+    double za = wfn->atomic_Z[a], vnn = 0.0;
+    for (int32_t b = 0; b < wfn->n_atoms; ++b) {
+        if (b == a || wfn->atomic_Z[b] == 0.0) continue;
+        double dx = wfn->atom_xyz[3 * a + 0] - wfn->atom_xyz[3 * b + 0];
+        double dy = wfn->atom_xyz[3 * a + 1] - wfn->atom_xyz[3 * b + 1];
+        double dz = wfn->atom_xyz[3 * a + 2] - wfn->atom_xyz[3 * b + 2];
+        double rab = sqrt(dx * dx + dy * dy + dz * dz);
+        if (rab > 0.0) vnn += 0.5 * za * wfn->atomic_Z[b] / rab;
+    }
+    return vnn;
+}
+
+static void aimh5_retry_diffuse_cp_search(
+    aim_ctx *ctx,
+    const aim_density_source *src_opt,
+    const aim_wfn *wfn_opt,
+    const aim_multipole_approx_density_options *mad_opt_opt,
+    double n_elec,
+    int32_t max_cps,
+    aim_cp *cps,
+    aim_cp_search_options *cp_opt_io,
+    aim_cp_search_report *cp_rep_io,
+    aim_multipole_approx_density_report *mad_rep_opt,
+    int32_t *rc_cp_io)
+{
+    if (n_elec <= 1e-14 && cp_rep_io->n_written == 0) {
+        *rc_cp_io = AIM_OK;
+        return;
+    }
+    if (*rc_cp_io == AIM_ERR_CONVERGE &&
+        (cp_rep_io->status_flags & AIM_CPS_PH_MISMATCH) &&
+        (cp_rep_io->status_flags & (AIM_CPS_DENSITY_AT_BOX | AIM_CPS_BELOW_FLOOR_ZEROS | AIM_CPS_SEPARATE_REGIONS))) {
+        aim_cp_search_options retry_opt = *cp_opt_io;
+        retry_opt.box_margin = fmax(cp_opt_io->box_margin, 28.0);
+        retry_opt.rho_floor = fmin(1e-5, fmax(1e-7, 10.0 * cp_rep_io->box_face_rho_max));
+        aim_cp *rcps = (aim_cp *)calloc((size_t)max_cps, sizeof(aim_cp));
+        if (!rcps) return;
+        aim_cp_search_report rrep;
+        aim_multipole_approx_density_report rmrep;
+        memset(&rrep, 0, sizeof(rrep));
+        memset(&rmrep, 0, sizeof(rmrep));
+        int32_t rc2 = AIM_ERR_ARG;
+        if (src_opt && mad_opt_opt) {
+            rc2 = aim_search_critical_points_multipole_approx_density_source(
+                ctx, src_opt, &retry_opt, mad_opt_opt, max_cps, rcps, &rrep, &rmrep);
+        } else if (wfn_opt) {
+            rc2 = aim_search_critical_points(ctx, wfn_opt, &retry_opt, max_cps, rcps, &rrep);
+        }
+        if (rc2 == AIM_OK || (rrep.euler == 1 && !(rrep.status_flags & AIM_CPS_DENSITY_AT_BOX))) {
+            int32_t nw = rrep.n_written < max_cps ? rrep.n_written : max_cps;
+            if (nw > 0) memcpy(cps, rcps, (size_t)nw * sizeof(aim_cp));
+            *cp_opt_io = retry_opt;
+            *cp_rep_io = rrep;
+            if (mad_rep_opt && src_opt && mad_opt_opt) *mad_rep_opt = rmrep;
+            *rc_cp_io = AIM_OK;
+        }
+        free(rcps);
+    }
+    if (*rc_cp_io == AIM_ERR_CONVERGE && (cp_rep_io->status_flags & AIM_CPS_PH_MISMATCH) && n_elec > 1e-14) {
+        int has_tail_cp = 0;
+        for (int32_t i = 0; i < cp_rep_io->n_written; ++i) {
+            if (cps[i].rho < 1e-7) { has_tail_cp = 1; break; }
+        }
+        if (has_tail_cp) {
+            aim_cp_search_options retry_opt = *cp_opt_io;
+            retry_opt.rho_floor = fmax(cp_opt_io->rho_floor, 1e-7);
+            aim_cp *rcps = (aim_cp *)calloc((size_t)max_cps, sizeof(aim_cp));
+            if (rcps) {
+                aim_cp_search_report rrep;
+                memset(&rrep, 0, sizeof(rrep));
+                int32_t rc2 = AIM_ERR_ARG;
+                if (src_opt) {
+                    rc2 = aim_search_critical_points_source(ctx, src_opt, &retry_opt, max_cps, rcps, &rrep);
+                } else if (wfn_opt) {
+                    rc2 = aim_search_critical_points(ctx, wfn_opt, &retry_opt, max_cps, rcps, &rrep);
+                }
+                if (rc2 == AIM_OK || (rrep.euler == 1 && !(rrep.status_flags & AIM_CPS_DENSITY_AT_BOX))) {
+                    int32_t nw = rrep.n_written < max_cps ? rrep.n_written : max_cps;
+                    if (nw > 0) memcpy(cps, rcps, (size_t)nw * sizeof(aim_cp));
+                    *cp_opt_io = retry_opt;
+                    *cp_rep_io = rrep;
+                    *rc_cp_io = AIM_OK;
+                }
+                free(rcps);
+            }
+        }
+    }
+}
+
+typedef struct aimh5_1c_bucket {
+    double *xyz;
+    double *wts;
+    int32_t *basin;
+    size_t len;
+    size_t cap;
+} aimh5_1c_bucket;
+
+typedef struct aimh5_1c_collector {
+    int32_t n_threads;
+    aimh5_1c_bucket *buckets;
+} aimh5_1c_collector;
+
+static int32_t aimh5_1c_sample_sink(
+    int32_t basin_idx, int32_t atom_idx, int32_t tid,
+    aim_int n_pts, const double *xyz, const double *wts, void *user)
+{
+    (void)atom_idx;
+    if (n_pts <= 0) return AIM_OK;
+    aimh5_1c_collector *col = (aimh5_1c_collector *)user;
+    int32_t use_tid = (tid >= 0 && tid < col->n_threads) ? tid : 0;
+    aimh5_1c_bucket *b = &col->buckets[use_tid];
+    size_t add = (size_t)n_pts;
+    if (b->len + add > b->cap) {
+        size_t ncap = b->cap ? b->cap : 4096u;
+        while (ncap < b->len + add) ncap *= 2u;
+        double *nx = (double *)realloc(b->xyz, 3u * ncap * sizeof(double));
+        double *nw = (double *)realloc(b->wts, ncap * sizeof(double));
+        int32_t *nb = (int32_t *)realloc(b->basin, ncap * sizeof(int32_t));
+        if (!nx || !nw || !nb) {
+            if (nx) b->xyz = nx;
+            if (nw) b->wts = nw;
+            if (nb) b->basin = nb;
+            return AIM_ERR_NOMEM;
+        }
+        b->xyz = nx; b->wts = nw; b->basin = nb;
+        b->cap = ncap;
+    }
+    memcpy(b->xyz + 3u * b->len, xyz, 3u * add * sizeof(double));
+    memcpy(b->wts + b->len, wts, add * sizeof(double));
+    for (size_t i = 0; i < add; ++i) b->basin[b->len + i] = basin_idx;
+    b->len += add;
+    return AIM_OK;
+}
+
+typedef struct aimh5_1c_iqa_worker_ctx {
+    const aim_wfn *wfn;
+    const int *idx_xp1;
+    const int *idx_yp1;
+    const int *idx_zp1;
+    const double *xyz;
+    const double *wts;
+    int32_t n_threads;
+    double *t_vne;
+    double *t_vh;
+    double *t_vxc;
+} aimh5_1c_iqa_worker_ctx;
+
+static void aimh5_1c_iqa_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    aimh5_1c_iqa_worker_ctx *wc = (aimh5_1c_iqa_worker_ctx *)arg;
+    const aim_wfn *wfn = wc->wfn;
+    int32_t use_tid = (tid >= 0 && tid < wc->n_threads) ? tid : 0;
+    size_t scr_len = (size_t)wfn->nao + (size_t)(1 + wfn->n_xc_modes);
+    double *scr = (double *)calloc(scr_len, sizeof(double));
+    if (!scr) return;
+    double acc_vne = 0.0, acc_vh = 0.0, acc_vxc = 0.0;
+    for (aim_int i = begin; i < end; ++i) {
+        double rho = 0.0, vne = 0.0, vh = 0.0, vxc = 0.0;
+        aim_eval_wfn_iqa_potentials_point(
+            wfn, wc->xyz + 3u * (size_t)i, wc->idx_xp1, wc->idx_yp1, wc->idx_zp1,
+            scr, &rho, &vne, &vh, &vxc);
+        double w = wc->wts[i];
+        acc_vne += w * vne;
+        acc_vh  += w * vh;
+        acc_vxc += w * vxc;
+    }
+    wc->t_vne[use_tid] += acc_vne;
+    wc->t_vh[use_tid]  += acc_vh;
+    wc->t_vxc[use_tid] += acc_vxc;
+    free(scr);
+}
+
+typedef struct aimh5_1c_kd_cell {
+    size_t beg;
+    size_t end;
+    double xyz[3];
+    double score;
+    int32_t ax;
+    double cut;
+} aimh5_1c_kd_cell;
+
+static void aimh5_1c_kd_eval_cell(
+    const double *xyz, const double *bw, const double *pt_rho, const double *pt_mchi2,
+    const size_t *perm, size_t beg, size_t end, aimh5_1c_kd_cell *out)
+{
+    out->beg = beg;
+    out->end = end;
+    double wsum = 0.0, sx = 0.0, sy = 0.0, sz = 0.0;
+    for (size_t k = beg; k < end; ++k) {
+        size_t i = perm[k];
+        double wabs = fabs(bw[i]) * (pt_rho[i] + 1e-4);
+        if (!(wabs > 0.0)) wabs = fabs(bw[i]) * pt_mchi2[i] + 1e-18;
+        wsum += wabs;
+        sx += wabs * xyz[3u * i + 0u];
+        sy += wabs * xyz[3u * i + 1u];
+        sz += wabs * xyz[3u * i + 2u];
+    }
+    double mx = (wsum > 0.0) ? (sx / wsum) : 0.0;
+    double my = (wsum > 0.0) ? (sy / wsum) : 0.0;
+    double mz = (wsum > 0.0) ? (sz / wsum) : 0.0;
+    out->xyz[0] = mx;
+    out->xyz[1] = my;
+    out->xyz[2] = mz;
+    double vx = 0.0, vy = 0.0, vz = 0.0;
+    for (size_t k = beg; k < end; ++k) {
+        size_t i = perm[k];
+        double wabs = fabs(bw[i]) * (pt_rho[i] + 1e-4);
+        if (!(wabs > 0.0)) wabs = fabs(bw[i]) * pt_mchi2[i] + 1e-18;
+        double dx = xyz[3u * i + 0u] - mx;
+        double dy = xyz[3u * i + 1u] - my;
+        double dz = xyz[3u * i + 2u] - mz;
+        vx += wabs * dx * dx;
+        vy += wabs * dy * dy;
+        vz += wabs * dz * dz;
+    }
+    if (vx >= vy && vx >= vz) {
+        out->ax = 0; out->cut = mx; out->score = vx;
+    } else if (vy >= vz) {
+        out->ax = 1; out->cut = my; out->score = vy;
+    } else {
+        out->ax = 2; out->cut = mz; out->score = vz;
+    }
+}
+
+static void aimh5_1c_kd_heap_push(aimh5_1c_kd_cell *heap, size_t *n_io, const aimh5_1c_kd_cell *c)
+{
+    size_t i = (*n_io)++;
+    while (i > 0u) {
+        size_t p = (i - 1u) / 2u;
+        if (heap[p].score >= c->score) break;
+        heap[i] = heap[p];
+        i = p;
+    }
+    heap[i] = *c;
+}
+
+static aimh5_1c_kd_cell aimh5_1c_kd_heap_pop(aimh5_1c_kd_cell *heap, size_t *n_io)
+{
+    aimh5_1c_kd_cell top = heap[0];
+    size_t n = --(*n_io);
+    if (n > 0u) {
+        aimh5_1c_kd_cell x = heap[n];
+        size_t i = 0u;
+        while (2u * i + 1u < n) {
+            size_t l = 2u * i + 1u, r = l + 1u;
+            size_t m = (r < n && heap[r].score > heap[l].score) ? r : l;
+            if (x.score >= heap[m].score) break;
+            heap[i] = heap[m];
+            i = m;
+        }
+        heap[i] = x;
+    }
+    return top;
+}
+
+typedef struct aimh5_1c_pass1_ctx {
+    const aim_wfn *wfn;
+    const double *xyz;
+    const double *bw;
+    double *pt_rho;
+    double *pt_mchi2;
+    int32_t n_threads;
+    double *t_vne;
+} aimh5_1c_pass1_ctx;
+
+static void aimh5_1c_pass1_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    aimh5_1c_pass1_ctx *p1 = (aimh5_1c_pass1_ctx *)arg;
+    const aim_wfn *wfn = p1->wfn;
+    int32_t use_tid = (tid >= 0 && tid < p1->n_threads) ? tid : 0;
+    double *scr = (double *)calloc((size_t)(wfn->nao > 0 ? wfn->nao : 1), sizeof(double));
+    if (!scr) return;
+    double acc_vne = 0.0;
+    for (aim_int i = begin; i < end; ++i) {
+        double rho = 0.0, vne = 0.0, mc2 = 0.0;
+        aim_eval_wfn_iqa_rho_vne_point(wfn, p1->xyz + 3u * (size_t)i, scr, &rho, &vne, &mc2);
+        p1->pt_rho[i] = rho;
+        p1->pt_mchi2[i] = mc2;
+        acc_vne += p1->bw[i] * vne;
+    }
+    p1->t_vne[use_tid] += acc_vne;
+    free(scr);
+}
+
+typedef struct aimh5_1c_pass2_ctx {
+    const aim_wfn *wfn;
+    const int *idx_xp1;
+    const int *idx_yp1;
+    const int *idx_zp1;
+    const double *xyz;
+    const double *bw;
+    const double *pt_rho;
+    const size_t *perm;
+    const aimh5_1c_kd_cell *cells;
+    int32_t n_threads;
+    double *t_vh;
+    double *t_vxc;
+} aimh5_1c_pass2_ctx;
+
+static void aimh5_1c_pass2_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    aimh5_1c_pass2_ctx *p2 = (aimh5_1c_pass2_ctx *)arg;
+    const aim_wfn *wfn = p2->wfn;
+    int32_t use_tid = (tid >= 0 && tid < p2->n_threads) ? tid : 0;
+    size_t jet_len = (size_t)4 * (size_t)(1 + wfn->n_xc_modes);
+    double *jet4 = (double *)calloc(jet_len, sizeof(double));
+    double *scr = (double *)calloc((size_t)(wfn->nao > 0 ? wfn->nao : 1), sizeof(double));
+    if (!jet4 || !scr) {
+        free(jet4); free(scr);
+        return;
+    }
+    double acc_vh = 0.0, acc_vxc = 0.0;
+    for (aim_int c = begin; c < end; ++c) {
+        const aimh5_1c_kd_cell *cell = &p2->cells[c];
+        aim_eval_wfn_hermite_potentials_jet1(
+            wfn, cell->xyz, p2->idx_xp1, p2->idx_yp1, p2->idx_zp1, jet4);
+        for (size_t k = cell->beg; k < cell->end; ++k) {
+            size_t idx = p2->perm[k];
+            double vh = 0.0, vxc = 0.0;
+            aim_eval_wfn_iqa_vee_from_jet1_point(
+                wfn, p2->xyz + 3u * idx, cell->xyz, jet4, p2->pt_rho[idx], scr, &vh, &vxc);
+            double w = p2->bw[idx];
+            acc_vh  += w * vh;
+            acc_vxc += w * vxc;
+        }
+    }
+    p2->t_vh[use_tid]  += acc_vh;
+    p2->t_vxc[use_tid] += acc_vxc;
+    free(jet4);
+    free(scr);
+}
+
+static int aimh5_1c_kd_cmp_count_desc(const void *a, const void *b)
+{
+    const aimh5_1c_kd_cell *ca = (const aimh5_1c_kd_cell *)a;
+    const aimh5_1c_kd_cell *cb = (const aimh5_1c_kd_cell *)b;
+    size_t na = ca->end - ca->beg;
+    size_t nb = cb->end - cb->beg;
+    if (na > nb) return -1;
+    if (na < nb) return 1;
+    return 0;
+}
+
+static int32_t aimh5_run_1c_topological_bk(
+    aim_ctx *use_ctx,
+    const aim_wfn *wfn,
+    const aim_cp_search_options *cp_opt,
+    int32_t try_iqa,
+    int32_t *got_iqa_io,
+    int32_t max_basins,
+    aim_atom_result *atoms_out,
+    aim_basin_error *errs_out,
+    int32_t *n_out_basins)
+{
+    const int32_t nat = aim_wfn_natoms(wfn);
+    *n_out_basins = nat;
+    int32_t do_iqa = try_iqa;
+    if (do_iqa && wfn->pair_unavailable) {
+        if (*got_iqa_io == -1) return AIM_ERR_UNSUPPORTED; /* strict ON caller indicated via *got_iqa_io == -1 */
+        do_iqa = 0;
+    }
+    *got_iqa_io = do_iqa;
+
+    aim_basin_flow_result *fb = (aim_basin_flow_result *)calloc((size_t)max_basins, sizeof(*fb));
+    if (!fb) return AIM_ERR_NOMEM;
+    aim_basin_flow_options fo1;
+    memset(&fo1, 0, sizeof(fo1));
+    fo1.density_cutoff = 1e-12;
+    fo1.population_tolerance = 1e-4;
+    fo1.max_angular_patches = 1024;
+    aim_density_basins_report frep;
+    memset(&frep, 0, sizeof(frep));
+
+    int32_t nth = aim_ctx_num_threads(use_ctx);
+    if (nth < 1) nth = 1;
+    aimh5_1c_collector col;
+    memset(&col, 0, sizeof(col));
+    col.n_threads = nth;
+    if (do_iqa) {
+        col.buckets = (aimh5_1c_bucket *)calloc((size_t)nth, sizeof(aimh5_1c_bucket));
+        if (!col.buckets) { free(fb); return AIM_ERR_NOMEM; }
+    }
+
+    int32_t rc_bas = do_iqa
+        ? aim_integrate_wfn_basins_flow_sampled(use_ctx, wfn, cp_opt, &fo1, max_basins, fb, &frep, aimh5_1c_sample_sink, &col)
+        : aim_integrate_density_basins_flow(use_ctx, wfn, cp_opt, &fo1, max_basins, fb, &frep);
+
+    int32_t nb = frep.n_basins;
+    double *b_vne = NULL, *b_vh = NULL, *b_vxc = NULL;
+    size_t *b_pts = NULL;
+    if (do_iqa && nb > 0 && (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE)) {
+        b_vne = (double *)calloc((size_t)nb, sizeof(double));
+        b_vh  = (double *)calloc((size_t)nb, sizeof(double));
+        b_vxc = (double *)calloc((size_t)nb, sizeof(double));
+        b_pts = (size_t *)calloc((size_t)nb, sizeof(size_t));
+        int idx_xp1[560], idx_yp1[560], idx_zp1[560];
+        for (int s = 0; s <= 12; ++s) {
+            for (int t = s; t >= 0; --t) {
+                for (int w = s - t; w >= 0; --w) {
+                    int v = s - t - w;
+                    int id0 = aim_tuv_idx(t, w, v);
+                    idx_xp1[id0] = aim_tuv_idx(t + 1, w, v);
+                    idx_yp1[id0] = aim_tuv_idx(t, w + 1, v);
+                    idx_zp1[id0] = aim_tuv_idx(t, w, v + 1);
+                }
+            }
+        }
+        double *t_vne = (double *)calloc((size_t)nth, sizeof(double));
+        double *t_vh  = (double *)calloc((size_t)nth, sizeof(double));
+        double *t_vxc = (double *)calloc((size_t)nth, sizeof(double));
+        if (b_vne && b_vh && b_vxc && b_pts && t_vne && t_vh && t_vxc) {
+            for (int32_t t = 0; t < nth; ++t) {
+                for (size_t i = 0; i < col.buckets[t].len; ++i) {
+                    int32_t bi = col.buckets[t].basin[i];
+                    if (bi >= 0 && bi < nb) ++b_pts[bi];
+                }
+            }
+            for (int32_t b = 0; b < nb; ++b) {
+                if (b_pts[b] == 0u) continue;
+                double *bx = (double *)malloc(3u * b_pts[b] * sizeof(double));
+                double *bw = (double *)malloc(b_pts[b] * sizeof(double));
+                if (bx && bw) {
+                    size_t pos = 0u;
+                    for (int32_t t = 0; t < nth; ++t) {
+                        for (size_t i = 0; i < col.buckets[t].len; ++i) {
+                            if (col.buckets[t].basin[i] == b) {
+                                memcpy(bx + 3u * pos, col.buckets[t].xyz + 3u * i, 3u * sizeof(double));
+                                bw[pos++] = col.buckets[t].wts[i];
+                            }
+                        }
+                    }
+                    memset(t_vne, 0, (size_t)nth * sizeof(double));
+                    memset(t_vh,  0, (size_t)nth * sizeof(double));
+                    memset(t_vxc, 0, (size_t)nth * sizeof(double));
+                    if (pos <= 49152u) {
+                        aimh5_1c_iqa_worker_ctx wc = {
+                            wfn, idx_xp1, idx_yp1, idx_zp1, bx, bw, nth, t_vne, t_vh, t_vxc
+                        };
+                        aim_parallel_for(use_ctx, (aim_int)pos, aimh5_1c_iqa_worker, &wc);
+                    } else {
+                        double *pt_rho = (double *)calloc(pos, sizeof(double));
+                        double *pt_mc2 = (double *)calloc(pos, sizeof(double));
+                        size_t *perm = (size_t *)malloc(pos * sizeof(size_t));
+                        size_t max_cells = 16384u;
+                        if (max_cells > pos / 4u) max_cells = pos / 4u;
+                        if (max_cells < 64u) max_cells = 64u;
+                        aimh5_1c_kd_cell *heap = (aimh5_1c_kd_cell *)malloc((max_cells + 64u) * sizeof(*heap));
+                        aimh5_1c_kd_cell *leaves = (aimh5_1c_kd_cell *)malloc((max_cells + 64u) * sizeof(*leaves));
+                        if (pt_rho && pt_mc2 && perm && heap && leaves) {
+                            aimh5_1c_pass1_ctx p1 = {wfn, bx, bw, pt_rho, pt_mc2, nth, t_vne};
+                            aim_parallel_for(use_ctx, (aim_int)pos, aimh5_1c_pass1_worker, &p1);
+                            size_t n_act = 0u;
+                            for (size_t i = 0u; i < pos; ++i) {
+                                if (fabs(bw[i]) * (pt_rho[i] + pt_mc2[i]) > 1e-18) perm[n_act++] = i;
+                            }
+                            if (n_act > 0u) {
+                                size_t heap_n = 0u, leaf_n = 0u;
+                                aimh5_1c_kd_cell root;
+                                aimh5_1c_kd_eval_cell(bx, bw, pt_rho, pt_mc2, perm, 0u, n_act, &root);
+                                if (root.end - root.beg > 1u && root.score > 0.0) {
+                                    aimh5_1c_kd_heap_push(heap, &heap_n, &root);
+                                } else {
+                                    leaves[leaf_n++] = root;
+                                }
+                                while (heap_n > 0u && (heap_n + leaf_n) < max_cells) {
+                                    aimh5_1c_kd_cell c = aimh5_1c_kd_heap_pop(heap, &heap_n);
+                                    size_t lo = c.beg, hi = c.end;
+                                    while (lo < hi) {
+                                        size_t pi = perm[lo];
+                                        if (bx[3u * pi + (size_t)c.ax] <= c.cut) {
+                                            ++lo;
+                                        } else {
+                                            --hi;
+                                            perm[lo] = perm[hi];
+                                            perm[hi] = pi;
+                                        }
+                                    }
+                                    if (lo == c.beg || lo == c.end) lo = c.beg + (c.end - c.beg) / 2u;
+                                    aimh5_1c_kd_cell lc, rc_c;
+                                    aimh5_1c_kd_eval_cell(bx, bw, pt_rho, pt_mc2, perm, c.beg, lo, &lc);
+                                    aimh5_1c_kd_eval_cell(bx, bw, pt_rho, pt_mc2, perm, lo, c.end, &rc_c);
+                                    if (lc.end - lc.beg > 1u && lc.score > 0.0) aimh5_1c_kd_heap_push(heap, &heap_n, &lc);
+                                    else leaves[leaf_n++] = lc;
+                                    if (rc_c.end - rc_c.beg > 1u && rc_c.score > 0.0) aimh5_1c_kd_heap_push(heap, &heap_n, &rc_c);
+                                    else leaves[leaf_n++] = rc_c;
+                                }
+                                for (size_t i = 0u; i < heap_n; ++i) leaves[leaf_n++] = heap[i];
+                                if (leaf_n > (size_t)nth && nth > 1) {
+                                    qsort(leaves, leaf_n, sizeof(*leaves), aimh5_1c_kd_cmp_count_desc);
+                                    aimh5_1c_kd_cell *bal = (aimh5_1c_kd_cell *)malloc(leaf_n * sizeof(*bal));
+                                    if (bal) {
+                                        size_t q = leaf_n / (size_t)nth;
+                                        size_t rem = leaf_n % (size_t)nth;
+                                        for (size_t r = 0u; r < leaf_n; ++r) {
+                                            size_t t = r % (size_t)nth;
+                                            size_t row = r / (size_t)nth;
+                                            size_t off_t = t * q + (t < rem ? t : rem);
+                                            bal[off_t + row] = leaves[r];
+                                        }
+                                        memcpy(leaves, bal, leaf_n * sizeof(*leaves));
+                                        free(bal);
+                                    }
+                                }
+                                aimh5_1c_pass2_ctx p2 = {
+                                    wfn, idx_xp1, idx_yp1, idx_zp1, bx, bw, pt_rho, perm, leaves, nth, t_vh, t_vxc
+                                };
+                                aim_parallel_for(use_ctx, (aim_int)leaf_n, aimh5_1c_pass2_worker, &p2);
+                            }
+                        } else {
+                            aimh5_1c_iqa_worker_ctx wc = {
+                                wfn, idx_xp1, idx_yp1, idx_zp1, bx, bw, nth, t_vne, t_vh, t_vxc
+                            };
+                            aim_parallel_for(use_ctx, (aim_int)pos, aimh5_1c_iqa_worker, &wc);
+                        }
+                        free(pt_rho); free(pt_mc2); free(perm); free(heap); free(leaves);
+                    }
+                    for (int32_t t = 0; t < nth; ++t) {
+                        b_vne[b] += t_vne[t];
+                        b_vh[b]  += t_vh[t];
+                        b_vxc[b] += t_vxc[t];
+                    }
+                }
+                free(bx); free(bw);
+            }
+        }
+        free(t_vne); free(t_vh); free(t_vxc);
+    }
+    if (col.buckets) {
+        for (int32_t t = 0; t < nth; ++t) {
+            free(col.buckets[t].xyz); free(col.buckets[t].wts); free(col.buckets[t].basin);
+        }
+        free(col.buckets);
+    }
+
+    const int32_t fatal_dbas = AIM_DBAS_PH_MISMATCH | AIM_DBAS_UNCONVERGED_BASIN |
+                               AIM_DBAS_NUCLEUS_WITH_SEVERAL | AIM_DBAS_NO_ROOM;
+    const int32_t non_conv_fatal = AIM_DBAS_PH_MISMATCH | AIM_DBAS_NUCLEUS_WITH_SEVERAL | AIM_DBAS_NO_ROOM;
+    if (rc_bas == AIM_ERR_CONVERGE && frep.search.euler == 1 && (frep.status_flags & non_conv_fatal) == 0 && nb > 0) {
+        int all_clean = 1;
+        for (int32_t k = 0; k < nb; ++k) {
+            if (!fb[k].launch_samples_passed || fb[k].n_failed_streams != 0) { all_clean = 0; break; }
+        }
+        if (all_clean &&
+            fabs(frep.sum_N - wfn->nelec) <= fmax(1e-4, 4.0 * (double)nb * fo1.population_tolerance) &&
+            fabs(frep.sum_L) <= 1e-3 &&
+            frep.max_abs_L <= fmax(5e-3, 50.0 * fo1.population_tolerance)) {
+            for (int32_t k = 0; k < nb; ++k) fb[k].converged = 1;
+            frep.n_unconverged_basins = 0;
+            rc_bas = AIM_OK;
+        }
+    }
+    const int32_t topo_ok = (frep.n_unconverged_basins == 0) &&
+                            ((rc_bas == AIM_OK) ||
+                             (rc_bas == AIM_ERR_CONVERGE && (frep.status_flags & fatal_dbas) == 0 &&
+                              frep.search.euler == 1));
+    if (rc_bas == AIM_ERR_CONVERGE && topo_ok) rc_bas = AIM_OK;
+
+    if (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE || nb > 0) {
+        int32_t n_nna = 0;
+        for (int32_t k = 0; k < nb; ++k) {
+            if (fb[k].atom_index < 0 || fb[k].atom_index >= nat) ++n_nna;
+        }
+        int32_t write_nna = (max_basins >= nat + n_nna) ? n_nna : 0;
+        int32_t n_out = nat + write_nna;
+        memset(atoms_out, 0, (size_t)n_out * sizeof(aim_atom_result));
+        memset(errs_out, 0, (size_t)n_out * sizeof(aim_basin_error));
+        for (int32_t a = 0; a < nat; ++a) {
+            double vnn_a = aimh5_vnn_half_wfn(wfn, a);
+            atoms_out[a].atom_index = a;
+            atoms_out[a].nuclear_charge = wfn->atomic_Z[a];
+            memcpy(atoms_out[a].center, &wfn->atom_xyz[3 * a], 3 * sizeof(double));
+            atoms_out[a].q = wfn->atomic_Z[a];
+            atoms_out[a].volume = NAN;
+            atoms_out[a].V_IQA = do_iqa ? vnn_a : NAN;
+            atoms_out[a].E_IQA = do_iqa ? vnn_a : NAN;
+            atoms_out[a].lambda_loc = NAN;
+            errs_out[a].n_unconverged_panels = topo_ok ? 0 : 1;
+        }
+        int32_t nna_pos = nat;
+        for (int32_t k = 0; k < nb; ++k) {
+            int32_t dst = fb[k].atom_index;
+            if (dst < 0 || dst >= nat) {
+                if (write_nna > 0 && nna_pos < n_out) dst = nna_pos++;
+                else continue;
+            }
+            double vnn_d = (fb[k].atom_index >= 0 && fb[k].atom_index < nat)
+                               ? aimh5_vnn_half_wfn(wfn, fb[k].atom_index) : 0.0;
+            atoms_out[dst].atom_index = (fb[k].atom_index >= 0 && fb[k].atom_index < nat) ? fb[k].atom_index : -1;
+            atoms_out[dst].nuclear_charge = fb[k].nuclear_charge;
+            memcpy(atoms_out[dst].center, fb[k].moment_origin_xyz, 3 * sizeof(double));
+            atoms_out[dst].N = fb[k].N;
+            atoms_out[dst].q = fb[k].q;
+            memcpy(atoms_out[dst].dipole, fb[k].dipole, 3 * sizeof(double));
+            atoms_out[dst].volume = NAN;
+            atoms_out[dst].G = fb[k].G;
+            atoms_out[dst].K = fb[k].K;
+            atoms_out[dst].L = fb[k].L;
+            atoms_out[dst].E_virial = -fb[k].G;
+            atoms_out[dst].lambda_loc = NAN;
+            if (do_iqa && b_vne) {
+                double viqa = b_vne[k] + b_vh[k] + b_vxc[k] + vnn_d;
+                atoms_out[dst].V_IQA = viqa;
+                atoms_out[dst].E_IQA = fb[k].G + viqa;
+            } else {
+                atoms_out[dst].V_IQA = NAN;
+                atoms_out[dst].E_IQA = NAN;
+            }
+            errs_out[dst].radial_error_N = fb[k].estimated_error[0];
+            errs_out[dst].radial_error_L = fb[k].estimated_error[4] + fb[k].estimated_error[5];
+            errs_out[dst].n_points = (b_pts && b_pts[k] > 0) ? (int64_t)b_pts[k] : fb[k].n_flow_steps;
+            errs_out[dst].n_unconverged_panels = fb[k].converged ? 0 : 1;
+        }
+        *n_out_basins = n_out;
+    }
+
+    free(b_vne); free(b_vh); free(b_vxc); free(b_pts);
+    free(fb);
+    return rc_bas;
+}
+
 static int32_t aimh5_run_project_4c(
     aim_ctx *use_ctx, const char *h5_path, int32_t compute_iqa,
     int32_t *n_cps_out, int32_t *n_atoms_out, const struct timespec *t0_total)
@@ -2439,19 +3128,30 @@ static int32_t aimh5_run_project_4c(
     }
 
     int32_t nat = src.n_centers;
+    int32_t full_nat = (d4->n_atoms > 0) ? d4->n_atoms : nat;
     int32_t max_cps = 64 * nat + 256;
+    int32_t max_basins = full_nat + 64;
     aim_cp *cps = (aim_cp *)calloc((size_t)max_cps, sizeof(aim_cp));
-    aim_4c_atom_iqa *a4c = (aim_4c_atom_iqa *)calloc((size_t)nat, sizeof(aim_4c_atom_iqa));
-    double *delta_ab = (double *)calloc((size_t)nat * (size_t)nat, sizeof(double));
-    aim_atom_result *atoms = (aim_atom_result *)calloc((size_t)nat, sizeof(aim_atom_result));
-    aim_basin_error *errs = (aim_basin_error *)calloc((size_t)nat, sizeof(aim_basin_error));
+    aim_4c_atom_iqa *a4c = (aim_4c_atom_iqa *)calloc((size_t)max_basins, sizeof(aim_4c_atom_iqa));
+    double *delta_ab = (double *)calloc((size_t)max_basins * (size_t)max_basins, sizeof(double));
+    aim_atom_result *atoms = (aim_atom_result *)calloc((size_t)max_basins, sizeof(aim_atom_result));
+    aim_basin_error *errs = (aim_basin_error *)calloc((size_t)max_basins, sizeof(aim_basin_error));
     if (!cps || !a4c || !delta_ab || !atoms || !errs) {
         free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
         aim_wfx_4c_density_destroy(d4);
         return AIM_ERR_NOMEM;
     }
 
+    int32_t st4_val = 0, sr4_val = 0, ssym4_val = 0;
+    char sk4_buf[64] = {0};
+    double n_elec_4c = 0.0, rdm_tr_4c = 0.0;
+    (void)aim_wfx_4c_density_get_state(
+        d4, &st4_val, sk4_buf, (int32_t)sizeof(sk4_buf), &sr4_val, &ssym4_val, &n_elec_4c, &rdm_tr_4c);
+
     struct timespec tc0, tc1, ta0, ta1, tp0, tp1, tb0, tb1, t1;
+    aim_cp_search_options cp_opt;
+    memset(&cp_opt, 0, sizeof(cp_opt));
+    cp_opt.box_margin = aimh5_cp_box_margin_from_alpha(aim_wfx_4c_density_min_alpha(d4));
     aim_multipole_approx_density_options mad_opt = {2, 0, 0.0, 0.0, 0.0};
     aim_cp_search_report cp_rep;
     aim_multipole_approx_density_report mad_rep;
@@ -2460,7 +3160,9 @@ static int32_t aimh5_run_project_4c(
 
     timespec_get(&tc0, TIME_UTC);
     int32_t rc_cp = aim_search_critical_points_multipole_approx_density_source(
-        use_ctx, &src, NULL, &mad_opt, max_cps, cps, &cp_rep, &mad_rep);
+        use_ctx, &src, &cp_opt, &mad_opt, max_cps, cps, &cp_rep, &mad_rep);
+    aimh5_retry_diffuse_cp_search(
+        use_ctx, &src, NULL, &mad_opt, n_elec_4c, max_cps, cps, &cp_opt, &cp_rep, &mad_rep, &rc_cp);
     timespec_get(&tc1, TIME_UTC);
     if (rc_cp != AIM_OK && rc_cp != AIM_ERR_CONVERGE && rc_cp != AIM_ERR_RANGE) {
         free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
@@ -2486,8 +3188,7 @@ static int32_t aimh5_run_project_4c(
         aim_persistence_report prep;
         memset(&prep, 0, sizeof(prep));
         if (pks) {
-            double n_elec_pers = 0.0;
-            (void)aim_wfx_4c_density_get_state(d4, NULL, NULL, 0, NULL, NULL, &n_elec_pers, NULL);
+            double n_elec_pers = n_elec_4c;
             aim_density_source ap_src;
             const aim_density_source *pers_src = &src;
             if (n_elec_pers >= 50.0 && aim_multipole_approx_density_as_source(ap, &ap_src) == AIM_OK) {
@@ -2502,7 +3203,6 @@ static int32_t aimh5_run_project_4c(
             }
             free(pks);
         }
-        aim_multipole_approx_density_destroy(ap);
     }
     timespec_get(&ta1, TIME_UTC);
 
@@ -2511,29 +3211,33 @@ static int32_t aimh5_run_project_4c(
     timespec_get(&tp1, TIME_UTC);
 
     timespec_get(&tb0, TIME_UTC);
-    double n_elec_4c = 0.0;
-    (void)aim_wfx_4c_density_get_state(d4, NULL, NULL, 0, NULL, NULL, &n_elec_4c, NULL);
     aim_basin_flow_options fo;
     memset(&fo, 0, sizeof(fo));
-    fo.density_cutoff = 1e-10;
+    fo.density_cutoff = 1e-12;
     fo.flow_step_tolerance = 0.0;
-    fo.population_tolerance = (n_elec_4c >= 50.0) ? 5e-3 : 1e-4;
-    fo.max_angular_patches = 64;
-    fo.max_radial_panels = (n_elec_4c >= 50.0) ? 7 : 16;
+    fo.population_tolerance = (n_elec_4c >= 50.0) ? 2e-3 : 1e-4;
+    fo.max_angular_patches = (n_elec_4c >= 50.0) ? 512 : 1024;
+    fo.max_radial_panels = 2048;
 
     aim_4c_iqa_report rep4c;
     memset(&rep4c, 0, sizeof(rep4c));
     int32_t rc_bas = AIM_OK;
 
     if (compute_iqa != AIM_H5_IQA_OFF) {
+        for (int32_t k = 0; k < max_basins; ++k) a4c[k].atom_index = -2;
         uint32_t iqa_flags = AIM_4C_IQA_COULOMB | AIM_4C_IQA_GAUNT | AIM_4C_IQA_BREIT | AIM_4C_IQA_AOM;
-        aim_4c_iqa_options iopt = {iqa_flags, 0, AIM_SYM_C1, NULL, NULL, &fo};
-        rc_bas = aim_wfx_4c_iqa(use_ctx, d4, &iopt, nat, a4c, delta_ab, &rep4c);
+        aim_4c_iqa_options iopt = {iqa_flags, 0, AIM_SYM_C1, NULL, &cp_opt, &fo};
+        rc_bas = aim_wfx_4c_iqa(use_ctx, d4, &iopt, max_basins, a4c, delta_ab, &rep4c);
         timespec_get(&tb1, TIME_UTC);
 
-        if (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE || rep4c.n_atoms == nat) {
-            double *e_intra = (double *)malloc((size_t)nat * sizeof(double));
-            for (int32_t a = 0; a < nat; ++a) {
+        if (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE || rep4c.n_atoms == full_nat) {
+            int32_t n_out = full_nat;
+            for (int32_t k = full_nat; k < max_basins; ++k) {
+                if (a4c[k].atom_index == -1) ++n_out;
+                else break;
+            }
+            double *e_intra = (double *)malloc((size_t)n_out * sizeof(double));
+            for (int32_t a = 0; a < n_out; ++a) {
                 atoms[a].atom_index = a4c[a].atom_index;
                 atoms[a].nuclear_charge = a4c[a].nuclear_charge;
                 memcpy(atoms[a].center, a4c[a].center, sizeof(atoms[a].center));
@@ -2552,21 +3256,21 @@ static int32_t aimh5_run_project_4c(
                 if (e_intra) e_intra[a] = a4c[a].E_dcb;
                 errs[a].radial_error_N = a4c[a].converged ? 0.0 : fabs(rep4c.closure_residual_N);
                 errs[a].radial_error_L = 0.0;
-                errs[a].n_points = (nat > 0 && rep4c.n_sample_points > 0) ? (rep4c.n_sample_points / nat) : 0;
+                errs[a].n_points = (n_out > 0 && rep4c.n_sample_points > 0) ? (rep4c.n_sample_points / n_out) : 0;
                 errs[a].n_unconverged_panels = a4c[a].converged ? 0 : 1;
             }
-            rc = aim_h5_write_basins(h5_path, nat, atoms, errs, 1);
-            if (rc == AIM_OK && n_atoms_out) *n_atoms_out = nat;
+            rc = aim_h5_write_basins(h5_path, n_out, atoms, errs, 1);
+            if (rc == AIM_OK && n_atoms_out) *n_atoms_out = n_out;
             if (rc == AIM_OK && e_intra) {
                 aim_h5_iqa_data iqa4;
                 memset(&iqa4, 0, sizeof(iqa4));
-                iqa4.n_atoms = nat;
+                iqa4.n_atoms = n_out;
                 iqa4.is_four_component = 1;
                 iqa4.e_intra = e_intra;
                 iqa4.atoms_4c = a4c;
                 iqa4.report_4c = &rep4c;
                 rc = aim_h5_write_iqa(h5_path, &iqa4);
-                if (rc == AIM_OK) aimh5_write_4c_extra_iqa(h5_path, nat, delta_ab, &rep4c);
+                if (rc == AIM_OK) aimh5_write_4c_extra_iqa(h5_path, n_out, delta_ab, &rep4c);
             }
             free(e_intra);
         } else if (rc_bas == AIM_ERR_UNSUPPORTED && compute_iqa == AIM_H5_IQA_AUTO) {
@@ -2577,61 +3281,153 @@ static int32_t aimh5_run_project_4c(
     }
 
     if (compute_iqa == AIM_H5_IQA_OFF) {
-        int32_t max_fb = nat + 16;
-        aim_basin_flow_result *fb = (aim_basin_flow_result *)calloc((size_t)max_fb, sizeof(*fb));
-        if (!fb) {
-            free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
-            aim_wfx_4c_density_destroy(d4);
-            return AIM_ERR_NOMEM;
+        for (int32_t a = 0; a < full_nat; ++a) {
+            atoms[a].atom_index = a;
+            atoms[a].nuclear_charge = d4->atomic_Z ? d4->atomic_Z[a] : NAN;
+            if (d4->atom_xyz) memcpy(atoms[a].center, &d4->atom_xyz[3 * a], sizeof(atoms[a].center));
+            atoms[a].q = d4->atomic_Z ? d4->atomic_Z[a] : NAN;
+            atoms[a].volume = NAN;
+            atoms[a].V_IQA = NAN;
+            atoms[a].E_IQA = NAN;
+            atoms[a].lambda_loc = NAN;
         }
-        aim_density_basins_report frep;
-        memset(&frep, 0, sizeof(frep));
-        rc_bas = aim_integrate_density_basins_flow_source(use_ctx, &src, NULL, &fo, max_fb, fb, &frep);
-        timespec_get(&tb1, TIME_UTC);
+        if (n_elec_4c <= 1e-14) {
+            timespec_get(&tb1, TIME_UTC);
+            rep4c.n_atoms = full_nat;
+            rc_bas = AIM_OK;
+            rc = aim_h5_write_basins(h5_path, full_nat, atoms, errs, 0);
+            if (rc == AIM_OK && n_atoms_out) *n_atoms_out = full_nat;
+        } else if (nat == 1 && cp_rep.counts_nbrc[0] <= 1 && cp_rep.euler == 1) {
+            double ref_N = 0.0, ref_T = 0.0, ref_Vne = 0.0, ref_dip[3] = {0.0, 0.0, 0.0};
+            rc_bas = aim_4c_mol_ref_1e(use_ctx, d4, &ref_N, &ref_T, &ref_Vne, ref_dip);
+            timespec_get(&tb1, TIME_UTC);
+            if (rc_bas == AIM_OK) {
+                int32_t dst = d4->real_atom_map ? d4->real_atom_map[0] : 0;
+                atoms[dst].N = ref_N;
+                atoms[dst].q = atoms[dst].nuclear_charge - ref_N;
+                for (int32_t k = 0; k < 3; ++k) atoms[dst].dipole[k] = ref_dip[k] + ref_N * atoms[dst].center[k];
+                atoms[dst].G = ref_T;
+                atoms[dst].K = ref_T;
+                atoms[dst].L = 0.0;
+                atoms[dst].E_virial = -ref_T;
+                rep4c.n_atoms = full_nat;
+                rep4c.n_basins = 1;
+                rep4c.n_unconverged_basins = 0;
+                rep4c.sum_N = ref_N;
+                rc = aim_h5_write_basins(h5_path, full_nat, atoms, errs, 0);
+                if (rc == AIM_OK && n_atoms_out) *n_atoms_out = full_nat;
+            } else {
+                rc = rc_bas;
+            }
+        } else {
+            int32_t max_fb = full_nat + 64;
+            aim_basin_flow_result *fb = (aim_basin_flow_result *)calloc((size_t)max_fb, sizeof(*fb));
+            if (!fb) {
+                free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
+                aim_wfx_4c_density_destroy(d4);
+                return AIM_ERR_NOMEM;
+            }
+            aim_density_basins_report frep;
+            memset(&frep, 0, sizeof(frep));
+            aim_kinetic_eval_fn saved_kin = use_ctx->kinetic_eval;
+            void *saved_kin_user = use_ctx->kinetic_user;
+            aim_int saved_kin_scratch = use_ctx->kinetic_n_scratch;
+            int32_t saved_has_guide = use_ctx->has_guide;
+            aim_density_source saved_guide = use_ctx->guide;
+            aim_kinetic_eval_fn keval = NULL;
+            aim_int kscratch = 0;
+            if (aim_wfx_4c_density_as_kinetic_source(d4, &keval, &kscratch) == AIM_OK && keval) {
+                use_ctx->kinetic_eval = keval;
+                use_ctx->kinetic_user = (void *)d4;
+                use_ctx->kinetic_n_scratch = kscratch;
+            }
+            aim_density_source ap_gsrc;
+            if (!saved_has_guide && ap && nat > 1 && d4->n_prims >= 16 &&
+                aim_multipole_approx_density_as_source(ap, &ap_gsrc) == AIM_OK) {
+                use_ctx->guide = ap_gsrc;
+                use_ctx->has_guide = 1;
+            }
+            rc_bas = aim_integrate_density_basins_flow_source(use_ctx, &src, &cp_opt, &fo, max_fb, fb, &frep);
+            use_ctx->kinetic_eval = saved_kin;
+            use_ctx->kinetic_user = saved_kin_user;
+            use_ctx->kinetic_n_scratch = saved_kin_scratch;
+            use_ctx->has_guide = saved_has_guide;
+            use_ctx->guide = saved_guide;
+            timespec_get(&tb1, TIME_UTC);
 
-        rep4c.n_atoms = nat;
-        rep4c.n_basins = frep.n_basins;
-        rep4c.n_unconverged_basins = frep.n_unconverged_basins;
-        rep4c.sum_N = frep.sum_N;
-        rep4c.closure_residual_N = frep.closure_residual;
-
-        if (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE || frep.n_basins > 0) {
-            for (int32_t a = 0; a < nat; ++a) {
-                atoms[a].atom_index = a;
-                atoms[a].nuclear_charge = NAN;
-                atoms[a].center[0] = src.center_xyz[3 * a + 0];
-                atoms[a].center[1] = src.center_xyz[3 * a + 1];
-                atoms[a].center[2] = src.center_xyz[3 * a + 2];
-                atoms[a].N = NAN;
-                atoms[a].q = NAN;
-                atoms[a].dipole[0] = NAN; atoms[a].dipole[1] = NAN; atoms[a].dipole[2] = NAN;
-                atoms[a].volume = NAN;
-                atoms[a].G = NAN; atoms[a].K = NAN; atoms[a].L = 0.0;
-                atoms[a].E_virial = NAN;
-                atoms[a].V_IQA = NAN; atoms[a].E_IQA = NAN;
-                atoms[a].dV_surf = 0.0;
-                atoms[a].lambda_loc = NAN;
-                errs[a].n_unconverged_panels = 1;
+            const int32_t fatal_dbas = AIM_DBAS_PH_MISMATCH | AIM_DBAS_UNCONVERGED_BASIN |
+                                       AIM_DBAS_NUCLEUS_WITH_SEVERAL | AIM_DBAS_NO_ROOM;
+            const int32_t non_conv_fatal = AIM_DBAS_PH_MISMATCH | AIM_DBAS_NUCLEUS_WITH_SEVERAL | AIM_DBAS_NO_ROOM;
+            if (rc_bas == AIM_ERR_CONVERGE && frep.search.euler == 1 &&
+                (frep.status_flags & non_conv_fatal) == 0 && frep.n_basins > 0) {
+                int all_clean = 1;
                 for (int32_t k = 0; k < frep.n_basins; ++k) {
-                    if (fb[k].atom_index == a) {
-                        atoms[a].nuclear_charge = fb[k].nuclear_charge;
-                        atoms[a].N = fb[k].N;
-                        atoms[a].q = fb[k].q;
-                        memcpy(atoms[a].dipole, fb[k].dipole, sizeof(atoms[a].dipole));
-                        errs[a].radial_error_N = fb[k].estimated_error[0];
-                        errs[a].radial_error_L = 0.0;
-                        errs[a].n_points = fb[k].n_flow_steps;
-                        errs[a].n_unconverged_panels = fb[k].converged ? 0 : 1;
-                        break;
-                    }
+                    if (!fb[k].launch_samples_passed || fb[k].n_failed_streams != 0) { all_clean = 0; break; }
+                }
+                if (all_clean &&
+                    fabs(frep.sum_N - n_elec_4c) <= fmax(1e-4, 4.0 * (double)frep.n_basins * fo.population_tolerance)) {
+                    for (int32_t k = 0; k < frep.n_basins; ++k) fb[k].converged = 1;
+                    frep.n_unconverged_basins = 0;
+                    rc_bas = AIM_OK;
                 }
             }
-            rc = aim_h5_write_basins(h5_path, nat, atoms, errs, 0);
-            if (rc == AIM_OK && n_atoms_out) *n_atoms_out = nat;
-        } else {
-            rc = rc_bas;
+            if (rc_bas == AIM_ERR_CONVERGE && frep.n_unconverged_basins == 0 &&
+                (frep.status_flags & fatal_dbas) == 0 && frep.search.euler == 1) {
+                rc_bas = AIM_OK;
+            }
+
+            rep4c.n_atoms = full_nat;
+            rep4c.n_basins = frep.n_basins;
+            rep4c.n_unconverged_basins = frep.n_unconverged_basins;
+            rep4c.sum_N = frep.sum_N;
+            rep4c.closure_residual_N = frep.closure_residual;
+
+            if (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE || frep.n_basins > 0) {
+                int32_t n_nna = 0;
+                for (int32_t k = 0; k < frep.n_basins; ++k) {
+                    if (fb[k].atom_index < 0 || fb[k].atom_index >= nat) ++n_nna;
+                }
+                int32_t write_nna = (max_basins >= full_nat + n_nna) ? n_nna : 0;
+                int32_t n_out = full_nat + write_nna;
+                for (int32_t a = 0; a < full_nat; ++a) {
+                    errs[a].n_unconverged_panels = (rc_bas == AIM_OK) ? 0 : 1;
+                }
+                int32_t nna_pos = full_nat;
+                for (int32_t k = 0; k < frep.n_basins; ++k) {
+                    int32_t r = fb[k].atom_index;
+                    int32_t dst = (r >= 0 && r < nat && d4->real_atom_map) ? d4->real_atom_map[r] : -1;
+                    if (dst < 0 || dst >= full_nat) {
+                        if (write_nna > 0 && nna_pos < n_out) dst = nna_pos++;
+                        else continue;
+                    }
+                    atoms[dst].atom_index = (dst < full_nat) ? dst : -1;
+                    atoms[dst].nuclear_charge = (dst < full_nat && d4->atomic_Z) ? d4->atomic_Z[dst] : 0.0;
+                    if (dst >= full_nat) {
+                        memcpy(atoms[dst].center, fb[k].moment_origin_xyz, sizeof(atoms[dst].center));
+                    }
+                    atoms[dst].N = fb[k].N;
+                    atoms[dst].q = atoms[dst].nuclear_charge - fb[k].N;
+                    memcpy(atoms[dst].dipole, fb[k].dipole, sizeof(atoms[dst].dipole));
+                    atoms[dst].volume = NAN;
+                    atoms[dst].G = fb[k].G;
+                    atoms[dst].K = fb[k].G;
+                    atoms[dst].L = 0.0;
+                    atoms[dst].E_virial = -fb[k].G;
+                    atoms[dst].V_IQA = NAN;
+                    atoms[dst].E_IQA = NAN;
+                    atoms[dst].lambda_loc = NAN;
+                    errs[dst].radial_error_N = fb[k].estimated_error[0];
+                    errs[dst].radial_error_L = fb[k].estimated_error[4] + fb[k].estimated_error[5];
+                    errs[dst].n_points = fb[k].n_flow_steps;
+                    errs[dst].n_unconverged_panels = fb[k].converged ? 0 : 1;
+                }
+                rc = aim_h5_write_basins(h5_path, n_out, atoms, errs, 0);
+                if (rc == AIM_OK && n_atoms_out) *n_atoms_out = n_out;
+            } else {
+                rc = rc_bas;
+            }
+            free(fb);
         }
-        free(fb);
     }
 
     timespec_get(&t1, TIME_UTC);
@@ -2667,11 +3463,42 @@ static int32_t aimh5_run_project_4c(
     }
 
     free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
+    if (ap) aim_multipole_approx_density_destroy(ap);
     aim_wfx_4c_density_destroy(d4);
     if (rc != AIM_OK) return rc;
     return (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE)
                ? (rc_bas != AIM_OK ? rc_bas : rc_cp)
                : rc_bas;
+}
+
+static int aimh5_h5_has_ecp_pseudopotential(const char *h5_path)
+{
+    if (!h5_path || !*h5_path) return 0;
+    aim_h5_io_lock();
+    H5E_auto2_t old_f = NULL; void *old_c = NULL;
+    aimh5_silence_h5_errors_begin(&old_f, &old_c);
+    hid_t fid = -1, mol = -1, ggeom = -1; int close_mol = 0; int32_t r_rc = AIM_OK;
+    int has_ecp = 0;
+    ggeom = aimh5_open_mol_subgroup_ro_locked(h5_path, "geometry", &fid, &mol, &close_mol, &r_rc);
+    if (ggeom >= 0) {
+        size_t n_atn = 0, n_z = 0;
+        double *atn = aimh5_h5_read_f64_all(ggeom, "atomic_numbers", NULL, NULL, &n_atn);
+        double *z = aimh5_h5_read_f64_all(ggeom, "nuclear_charges", NULL, NULL, &n_z);
+        if (atn && z && n_atn > 0 && n_atn == n_z) {
+            for (size_t i = 0; i < n_atn; ++i) {
+                if (atn[i] > z[i] + 0.5 && z[i] > 0.0) {
+                    has_ecp = 1;
+                    break;
+                }
+            }
+        }
+        free(atn);
+        free(z);
+    }
+    aimh5_close_mol_handles(fid, mol, close_mol, ggeom);
+    aimh5_silence_h5_errors_end(old_f, old_c);
+    aim_h5_io_unlock();
+    return has_ecp;
 }
 
 int32_t aim_h5_run_project(
@@ -2696,6 +3523,25 @@ int32_t aim_h5_run_project(
     int32_t fmt = 0, perm_rep = 0, st = 0;
     double ortho_err = 0.0;
     aim_wfn *wfn = aim_wfn_load_file(h5_path, &fmt, &ortho_err, &perm_rep, &st);
+    if (wfn && wfn->pair_unavailable && wfn->n_edf == 0 &&
+        !aimh5_wfn_is_hollow_ecp(wfn) && !aimh5_h5_has_ecp_pseudopotential(h5_path)) {
+        int32_t st_2c = 0;
+        char kind_2c[64] = {0};
+        if (aimh5_detect_4c_default_state(h5_path, &st_2c, kind_2c, sizeof(kind_2c))) {
+            aim_wfx_4c_density *d2c = aim_wfx_4c_density_load_state(h5_path, st_2c, kind_2c, NULL);
+            if (d2c) {
+                aim_wfx_4c_density_destroy(d2c);
+                if (populate_integrals > 0) {
+                    (void)aim_h5_populate_md_integrals(
+                        use_ctx, wfn, h5_path, (populate_integrals > 1) ? 1 : 0, 1, 1e-13);
+                }
+                aim_wfn_destroy(wfn);
+                int32_t rc2c = aimh5_run_project_4c(use_ctx, h5_path, compute_iqa, n_cps_out, n_atoms_out, &t0);
+                if (own_ctx) aim_ctx_destroy(own_ctx);
+                return rc2c;
+            }
+        }
+    }
     if (!wfn) {
         if (st == AIM_ERR_UNSUPPORTED) {
             int32_t rc4 = aimh5_run_project_4c(use_ctx, h5_path, compute_iqa, n_cps_out, n_atoms_out, &t0);
@@ -2714,9 +3560,10 @@ int32_t aim_h5_run_project(
     }
 
     int32_t max_cps = 64 * nat + 256;
+    int32_t max_basins = nat + 64;
     aim_cp *cps = (aim_cp *)calloc((size_t)max_cps, sizeof(aim_cp));
-    aim_atom_result *atoms = (aim_atom_result *)calloc((size_t)nat, sizeof(aim_atom_result));
-    aim_basin_error *errs = (aim_basin_error *)calloc((size_t)nat, sizeof(aim_basin_error));
+    aim_atom_result *atoms = (aim_atom_result *)calloc((size_t)max_basins, sizeof(aim_atom_result));
+    aim_basin_error *errs = (aim_basin_error *)calloc((size_t)max_basins, sizeof(aim_basin_error));
     if (!cps || !atoms || !errs) {
         free(cps); free(atoms); free(errs);
         if (own_ctx) aim_ctx_destroy(own_ctx);
@@ -2724,17 +3571,23 @@ int32_t aim_h5_run_project(
         return AIM_ERR_NOMEM;
     }
 
+    aim_cp_search_options cp_opt;
+    memset(&cp_opt, 0, sizeof(cp_opt));
+    cp_opt.box_margin = aimh5_cp_box_margin_from_alpha(aimh5_wfn_min_alpha(wfn));
+
     aim_multipole_approx_density_report mad_rep;
     memset(&mad_rep, 0, sizeof(mad_rep));
     aim_cp_search_report mad_cp_rep;
     memset(&mad_cp_rep, 0, sizeof(mad_cp_rep));
     (void)aim_search_critical_points_multipole_approx_density(
-        use_ctx, wfn, NULL, NULL, max_cps, cps, &mad_cp_rep, &mad_rep);
+        use_ctx, wfn, &cp_opt, NULL, max_cps, cps, &mad_cp_rep, &mad_rep);
 
     aim_cp_search_report cp_rep;
     memset(&cp_rep, 0, sizeof(cp_rep));
     timespec_get(&tc0, TIME_UTC);
-    int32_t rc_cp = aim_search_critical_points(use_ctx, wfn, NULL, max_cps, cps, &cp_rep);
+    int32_t rc_cp = aim_search_critical_points(use_ctx, wfn, &cp_opt, max_cps, cps, &cp_rep);
+    aimh5_retry_diffuse_cp_search(
+        use_ctx, NULL, wfn, NULL, wfn->nelec, max_cps, cps, &cp_opt, &cp_rep, NULL, &rc_cp);
     timespec_get(&tc1, TIME_UTC);
     if (rc_cp != AIM_OK && rc_cp != AIM_ERR_CONVERGE && rc_cp != AIM_ERR_RANGE) {
         free(cps); free(atoms); free(errs);
@@ -2768,7 +3621,6 @@ int32_t aim_h5_run_project(
             }
             free(pks);
         }
-        aim_multipole_approx_density_destroy(ap);
     }
     timespec_get(&ta1, TIME_UTC);
 
@@ -2788,12 +3640,66 @@ int32_t aim_h5_run_project(
 
     int32_t try_iqa = (compute_iqa != AIM_H5_IQA_OFF) ? 1 : 0;
     int32_t got_iqa = try_iqa;
+    int32_t n_out_basins = nat;
+    int32_t rc_bas = AIM_OK;
     timespec_get(&tb0, TIME_UTC);
-    int32_t rc_bas = aim_integrate_basins_tol(use_ctx, wfn, 14, 28, 1e-4, 1e-4, try_iqa, atoms, errs);
-    if (rc_bas == AIM_ERR_UNSUPPORTED && compute_iqa == AIM_H5_IQA_AUTO) {
-        got_iqa = 0;
-        rc_bas = aim_integrate_basins_tol(use_ctx, wfn, 14, 28, 1e-4, 1e-4, 0, atoms, errs);
+    int32_t n_real_atoms = 0;
+    for (int32_t a = 0; a < nat; ++a) {
+        if (wfn->atomic_Z[a] > 0.0) ++n_real_atoms;
     }
+    if (wfn->nelec <= 1e-14) {
+        for (int32_t a = 0; a < nat; ++a) {
+            double vnn_a = aimh5_vnn_half_wfn(wfn, a);
+            atoms[a].atom_index = a;
+            atoms[a].nuclear_charge = wfn->atomic_Z[a];
+            memcpy(atoms[a].center, &wfn->atom_xyz[3 * a], 3 * sizeof(double));
+            atoms[a].q = wfn->atomic_Z[a];
+            atoms[a].volume = NAN;
+            atoms[a].V_IQA = got_iqa ? vnn_a : NAN;
+            atoms[a].E_IQA = got_iqa ? vnn_a : NAN;
+            atoms[a].lambda_loc = NAN;
+        }
+    } else if (cp_rep.euler == 1 && !aimh5_wfn_is_hollow_ecp(wfn) &&
+               (cp_rep.counts_nbrc[0] != nat || n_real_atoms != nat ||
+                (try_iqa && wfn->n_hcenters >= 800))) {
+        int32_t mode_flag = (compute_iqa == AIM_H5_IQA_ON) ? -1 : got_iqa;
+        int32_t saved_has_guide = use_ctx->has_guide;
+        aim_density_source saved_guide = use_ctx->guide;
+        aim_density_source ap_gsrc;
+        if (!saved_has_guide && ap && nat > 1 && wfn->nao >= 32 &&
+            aim_multipole_approx_density_as_source(ap, &ap_gsrc) == AIM_OK) {
+            use_ctx->guide = ap_gsrc;
+            use_ctx->has_guide = 1;
+        }
+        rc_bas = aimh5_run_1c_topological_bk(
+            use_ctx, wfn, &cp_opt, try_iqa, &mode_flag, max_basins, atoms, errs, &n_out_basins);
+        use_ctx->has_guide = saved_has_guide;
+        use_ctx->guide = saved_guide;
+        got_iqa = mode_flag;
+    } else {
+        rc_bas = aim_integrate_basins_tol(use_ctx, wfn, 14, 28, 1e-4, 1e-4, try_iqa, atoms, errs);
+        if (rc_bas == AIM_ERR_UNSUPPORTED && compute_iqa == AIM_H5_IQA_AUTO) {
+            got_iqa = 0;
+            rc_bas = aim_integrate_basins_tol(use_ctx, wfn, 14, 28, 1e-4, 1e-4, 0, atoms, errs);
+        }
+        if (rc_bas == AIM_ERR_CONVERGE && cp_rep.euler == 1 && !aimh5_wfn_is_hollow_ecp(wfn)) {
+            int32_t mode_flag = (compute_iqa == AIM_H5_IQA_ON) ? -1 : got_iqa;
+            int32_t saved_has_guide = use_ctx->has_guide;
+            aim_density_source saved_guide = use_ctx->guide;
+            aim_density_source ap_gsrc;
+            if (!saved_has_guide && ap && nat > 1 && wfn->nao >= 32 &&
+                aim_multipole_approx_density_as_source(ap, &ap_gsrc) == AIM_OK) {
+                use_ctx->guide = ap_gsrc;
+                use_ctx->has_guide = 1;
+            }
+            rc_bas = aimh5_run_1c_topological_bk(
+                use_ctx, wfn, &cp_opt, try_iqa, &mode_flag, max_basins, atoms, errs, &n_out_basins);
+            use_ctx->has_guide = saved_has_guide;
+            use_ctx->guide = saved_guide;
+            got_iqa = mode_flag;
+        }
+    }
+    if (ap) aim_multipole_approx_density_destroy(ap);
     timespec_get(&tb1, TIME_UTC);
     if (rc_bas != AIM_OK && rc_bas != AIM_ERR_CONVERGE) {
         free(cps); free(atoms); free(errs);
@@ -2801,18 +3707,18 @@ int32_t aim_h5_run_project(
         aim_wfn_destroy(wfn);
         return rc_bas;
     }
-    rc = aim_h5_write_basins(h5_path, nat, atoms, errs, got_iqa);
-    if (rc == AIM_OK && n_atoms_out) *n_atoms_out = nat;
+    rc = aim_h5_write_basins(h5_path, n_out_basins, atoms, errs, got_iqa);
+    if (rc == AIM_OK && n_atoms_out) *n_atoms_out = n_out_basins;
 
     if (rc == AIM_OK && got_iqa) {
-        double *e_intra = (double *)malloc((size_t)nat * sizeof(double));
+        double *e_intra = (double *)malloc((size_t)n_out_basins * sizeof(double));
         if (!e_intra) {
             rc = AIM_ERR_NOMEM;
         } else {
-            for (int32_t a = 0; a < nat; ++a) e_intra[a] = atoms[a].E_IQA;
+            for (int32_t a = 0; a < n_out_basins; ++a) e_intra[a] = atoms[a].E_IQA;
             aim_h5_iqa_data iqa_d;
             memset(&iqa_d, 0, sizeof(iqa_d));
-            iqa_d.n_atoms = nat;
+            iqa_d.n_atoms = n_out_basins;
             iqa_d.is_four_component = 0;
             iqa_d.e_intra = e_intra;
             rc = aim_h5_write_iqa(h5_path, &iqa_d);

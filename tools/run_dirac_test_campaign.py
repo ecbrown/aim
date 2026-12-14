@@ -712,6 +712,17 @@ def run_one_test(
                     "out_h5": out_h5_out.name,
                     "json": aim_json_out.name,
                 }
+                _tools_dir = str(Path(__file__).resolve().parent)
+                if _tools_dir not in sys.path:
+                    sys.path.insert(0, _tools_dir)
+                from aim_output_audit import audit_aim_deliverables
+
+                audit_issues = audit_aim_deliverables(
+                    in_wfx_out, in_h5_out, out_h5_out, out_wfx_out, aim_json_out
+                )
+                if audit_issues:
+                    mdata["audit_issues"] = audit_issues
+                    any_warning = True
                 if mdata.get("run_rc") != 0 or mdata.get("n_unconverged_basins", 0) > 0:
                     any_warning = True
                 molecules.append(mdata)
@@ -752,6 +763,9 @@ def run_one_test(
                     reasons.append(f"dirac_rc={dirac_rc}")
                 if any_warning:
                     reasons.append("AIM_ERR_CONVERGE_or_unconverged_basin")
+                    first_audit = next((m.get("audit_issues") for m in molecules if m.get("audit_issues")), None)
+                    if first_audit:
+                        reasons.append("AIM_OUTPUT_AUDIT: " + "; ".join(first_audit[:2]))
                 reason = "; ".join(reasons)
         elif dirac_timed_out:
             status = "dirac_failed"
@@ -797,6 +811,11 @@ def main() -> int:
     )
     parser.add_argument("--resume", action="store_true", help="Skip tests already recorded in campaign_manifest.json")
     parser.add_argument("--force", action="store_true", help="Re-run even if already present")
+    parser.add_argument(
+        "--stop-on-problem",
+        action="store_true",
+        help="Exit immediately with code 3 on any test failure or output audit warning",
+    )
     parser.add_argument("--max-tests", type=int, default=0, help="Optional cap on number of tests executed in this invocation")
     parser.add_argument("--dirac-timeout", type=int, default=1800, help="Per-test DIRAC timeout in seconds")
     parser.add_argument("--aim-timeout", type=int, default=3600, help="Per-molecule AIM timeout in seconds")
@@ -855,6 +874,12 @@ def main() -> int:
             flush=True,
         )
         executed += 1
+        if args.stop_on_problem and res["status"] in ("aim_failed", "completed_with_warning", "dirac_failed"):
+            print(f"STOPPING ON PROBLEM: {nm} ({tr}) -> {res['status']}: {res['reason']}", flush=True)
+            for m in res.get("molecules", []):
+                if m.get("error") or m.get("audit_issues"):
+                    print(f"  mol={m.get('key')}: {m.get('audit_issues') or m.get('error')}", flush=True)
+            return 3
 
     dirac_dirty_after = git_dirty_porcelain(DIRAC_ROOT)
     if dirac_dirty_before != dirac_dirty_after:

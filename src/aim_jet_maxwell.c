@@ -1050,6 +1050,73 @@ int32_t aim_trace_bond_path(
  * 6. Analytical Boys-Hermite Punctured-Maxwell Fields & Basin Integrator
  * ------------------------------------------------------------------------- */
 
+static void aim_eval_hermite_potentials_core(
+    const aim_wfn *wfn,
+    const double *pt,
+    const int idx_xp1[560],
+    const int idx_yp1[560],
+    const int idx_zp1[560],
+    int need_field,
+    double *mode_scratch)
+{
+    int32_t n_tot = 1 + wfn->n_xc_modes;
+    memset(mode_scratch, 0, (size_t)((need_field ? 4 : 1) * n_tot) * sizeof(double));
+    double *p_loc  = mode_scratch + 0 * n_tot;
+    double *ex_loc = need_field ? (mode_scratch + 1 * n_tot) : NULL;
+    double *ey_loc = need_field ? (mode_scratch + 2 * n_tot) : NULL;
+    double *ez_loc = need_field ? (mode_scratch + 3 * n_tot) : NULL;
+
+    double R0[AIM_NTUV_MAX];
+    for (int32_t ic = 0; ic < wfn->n_hcenters; ++ic) {
+        const aim_hermite_ctr *ctr = &wfn->hcenters[ic];
+        int Lc = ctr->L_max;
+        double X_PC = ctr->P[0] - pt[0];
+        double Y_PC = ctr->P[1] - pt[1];
+        double Z_PC = ctr->P[2] - pt[2];
+        const double *hc = wfn->herm_coeffs + ctr->coeff_off;
+
+        if (Lc == 0) {
+            double F01[3];
+            aim_boys_vec(need_field ? 1 : 0, ctr->p * (X_PC * X_PC + Y_PC * Y_PC + Z_PC * Z_PC), F01);
+            double rp = (AIM_TWO_PI / ctr->p) * F01[0];
+            if (need_field) {
+                double m4pi_f1 = -2.0 * AIM_TWO_PI * F01[1];
+                double rex = m4pi_f1 * X_PC, rey = m4pi_f1 * Y_PC, rez = m4pi_f1 * Z_PC;
+                for (int32_t im = 0; im < n_tot; ++im) {
+                    double w = hc[im];
+                    p_loc[im]  += w * rp;
+                    ex_loc[im] += w * rex;
+                    ey_loc[im] += w * rey;
+                    ez_loc[im] += w * rez;
+                }
+            } else {
+                for (int32_t im = 0; im < n_tot; ++im) p_loc[im] += hc[im] * rp;
+            }
+            continue;
+        }
+
+        aim_hermite_coulomb_R0(Lc + (need_field ? 1 : 0), ctr->p, X_PC, Y_PC, Z_PC, R0);
+        for (int id0 = 0; id0 < ctr->n_tuv; ++id0) {
+            double rp = R0[id0];
+            const double *row = hc + (aim_int)id0 * n_tot;
+            if (need_field) {
+                double rex = R0[idx_xp1[id0]];
+                double rey = R0[idx_yp1[id0]];
+                double rez = R0[idx_zp1[id0]];
+                for (int32_t im = 0; im < n_tot; ++im) {
+                    double w = row[im];
+                    p_loc[im]  += w * rp;
+                    ex_loc[im] += w * rex;
+                    ey_loc[im] += w * rey;
+                    ez_loc[im] += w * rez;
+                }
+            } else {
+                for (int32_t im = 0; im < n_tot; ++im) p_loc[im] += row[im] * rp;
+            }
+        }
+    }
+}
+
 AIM_INTERNAL void aim_eval_maxwell_point(
     const aim_wfn *wfn,
     const double *pt,
@@ -1065,53 +1132,11 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     double *u_iqa_p)
 {
     int32_t n_tot = 1 + wfn->n_xc_modes;
-    memset(mode_scratch, 0, (size_t)(4 * n_tot) * sizeof(double));
+    aim_eval_hermite_potentials_core(wfn, pt, idx_xp1, idx_yp1, idx_zp1, 1, mode_scratch);
     double *p_loc  = mode_scratch + 0 * n_tot;
     double *ex_loc = mode_scratch + 1 * n_tot;
     double *ey_loc = mode_scratch + 2 * n_tot;
     double *ez_loc = mode_scratch + 3 * n_tot;
-
-    double R0[AIM_NTUV_MAX];
-    for (int32_t ic = 0; ic < wfn->n_hcenters; ++ic) {
-        const aim_hermite_ctr *ctr = &wfn->hcenters[ic];
-        int Lc = ctr->L_max;
-        double X_PC = ctr->P[0] - pt[0];
-        double Y_PC = ctr->P[1] - pt[1];
-        double Z_PC = ctr->P[2] - pt[2];
-        const double *hc = wfn->herm_coeffs + ctr->coeff_off;
-
-        if (Lc == 0) {
-            double F01[3];
-            aim_boys_vec(1, ctr->p * (X_PC * X_PC + Y_PC * Y_PC + Z_PC * Z_PC), F01);
-            double rp = (AIM_TWO_PI / ctr->p) * F01[0];
-            double m4pi_f1 = -2.0 * AIM_TWO_PI * F01[1];
-            double rex = m4pi_f1 * X_PC, rey = m4pi_f1 * Y_PC, rez = m4pi_f1 * Z_PC;
-            for (int32_t im = 0; im < n_tot; ++im) {
-                double w = hc[im];
-                p_loc[im]  += w * rp;
-                ex_loc[im] += w * rex;
-                ey_loc[im] += w * rey;
-                ez_loc[im] += w * rez;
-            }
-            continue;
-        }
-
-        aim_hermite_coulomb_R0(Lc + 1, ctr->p, X_PC, Y_PC, Z_PC, R0);
-        for (int id0 = 0; id0 < ctr->n_tuv; ++id0) {
-            double rp  = R0[id0];
-            double rex = R0[idx_xp1[id0]];
-            double rey = R0[idx_yp1[id0]];
-            double rez = R0[idx_zp1[id0]];
-            const double *row = hc + (aim_int)id0 * n_tot;
-            for (int32_t im = 0; im < n_tot; ++im) {
-                double w = row[im];
-                p_loc[im]  += w * rp;
-                ex_loc[im] += w * rex;
-                ey_loc[im] += w * rey;
-                ez_loc[im] += w * rez;
-            }
-        }
-    }
 
     double phi_e = -p_loc[0];
     double Ee_x = -ex_loc[0], Ee_y = -ey_loc[0], Ee_z = -ez_loc[0];
@@ -1157,6 +1182,358 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     } else if (u_iqa_p) {
         *u_iqa_p = 0.0;
     }
+}
+
+static int32_t aim_collect_nz_ao(
+    const double *chi, int32_t nao, int32_t stack_buf[512], int32_t **heap_out, double *max_chi2_out)
+{
+    int32_t *nz = stack_buf;
+    int32_t *heap = NULL;
+    if (nao > 512) {
+        heap = (int32_t *)malloc((size_t)nao * sizeof(int32_t));
+        if (heap) nz = heap;
+    }
+    int32_t nnz = 0;
+    double mc2 = 0.0;
+    if (nz) {
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            double c = chi[mu];
+            double ac = fabs(c);
+            if (ac > 1e-18) {
+                if (nnz < nao && (heap || nnz < 512)) nz[nnz++] = mu;
+                double c2 = c * c;
+                if (c2 > mc2) mc2 = c2;
+            }
+        }
+    }
+    if (max_chi2_out) *max_chi2_out = mc2;
+    *heap_out = heap;
+    return nnz;
+}
+
+static double aim_eval_rho_from_chi_nz(
+    const aim_wfn *wfn, const double *chi, const int32_t *nz, int32_t nnz)
+{
+    const int32_t nao = wfn->nao;
+    double rho = 0.0;
+    for (int32_t i = 0; i < wfn->n_no; ++i) {
+        const double occ = wfn->no_occ[i];
+        if (occ == 0.0) continue;
+        const double *cr = wfn->no_C + (size_t)i * (size_t)nao;
+        double psi_r = 0.0;
+        for (int32_t k = 0; k < nnz; ++k) {
+            int32_t mu = nz[k];
+            psi_r += cr[mu] * chi[mu];
+        }
+        double d2 = psi_r * psi_r;
+        if (wfn->mo_C_im) {
+            const double *ci = wfn->mo_C_im + (size_t)i * (size_t)nao;
+            double psi_i = 0.0;
+            for (int32_t k = 0; k < nnz; ++k) {
+                int32_t mu = nz[k];
+                psi_i += ci[mu] * chi[mu];
+            }
+            d2 += psi_i * psi_i;
+        }
+        rho += occ * d2;
+    }
+    return rho;
+}
+
+AIM_INTERNAL void aim_eval_wfn_iqa_potentials_point(
+    const aim_wfn *wfn,
+    const double *pt,
+    const int idx_xp1[560],
+    const int idx_yp1[560],
+    const int idx_zp1[560],
+    double *ao_and_mode_scratch,
+    double *rho_out,
+    double *vne_out,
+    double *vh_out,
+    double *vxc_out)
+{
+    const int32_t nao = wfn->nao;
+    double *chi = ao_and_mode_scratch;
+    double *p_loc = ao_and_mode_scratch + (size_t)nao;
+    aim_eval_ao_jet(wfn, pt, 0, chi);
+
+    int32_t nz_stack[512];
+    int32_t *nz_heap = NULL;
+    int32_t nnz = aim_collect_nz_ao(chi, nao, nz_stack, &nz_heap, NULL);
+    const int32_t *nz = nz_heap ? nz_heap : nz_stack;
+    if (nnz == 0) {
+        free(nz_heap);
+        if (rho_out) *rho_out = 0.0;
+        if (vne_out) *vne_out = 0.0;
+        if (vh_out)  *vh_out  = 0.0;
+        if (vxc_out) *vxc_out = 0.0;
+        return;
+    }
+
+    aim_eval_hermite_potentials_core(wfn, pt, idx_xp1, idx_yp1, idx_zp1, 0, p_loc);
+    double rho = 0.0;
+    double phi_nuc = 0.0;
+    for (int32_t c = 0; c < wfn->n_atoms; ++c) {
+        double dx = pt[0] - wfn->atom_xyz[3 * c + 0];
+        double dy = pt[1] - wfn->atom_xyz[3 * c + 1];
+        double dz = pt[2] - wfn->atom_xyz[3 * c + 2];
+        double r = sqrt(dx * dx + dy * dy + dz * dz);
+        if (r > 1e-15) phi_nuc += wfn->atomic_Z[c] / r;
+    }
+
+    double v_xc = 0.0;
+    if (wfn->xc_is_det_exchange && wfn->xc_det_mode_a && wfn->xc_det_mode_b && wfn->n_no > 0) {
+        double pr_stack[256], pi_stack[256];
+        double *pr_heap = (wfn->n_no > 256) ? (double *)calloc((size_t)wfn->n_no, sizeof(double)) : NULL;
+        double *pi_heap = (wfn->mo_C_im && wfn->n_no > 256)
+            ? (double *)calloc((size_t)wfn->n_no, sizeof(double)) : NULL;
+        double *pr = pr_heap ? pr_heap : pr_stack;
+        double *pi = pi_heap ? pi_heap : pi_stack;
+        if (wfn->n_no <= 256 || (pr_heap && (!wfn->mo_C_im || pi_heap))) {
+            for (int32_t i = 0; i < wfn->n_no; ++i) {
+                const double occ = wfn->no_occ[i];
+                if (occ == 0.0) {
+                    pr[i] = 0.0;
+                    if (wfn->mo_C_im) pi[i] = 0.0;
+                    continue;
+                }
+                const double *cr = wfn->no_C + (size_t)i * (size_t)nao;
+                double psi_r = 0.0;
+                for (int32_t k = 0; k < nnz; ++k) {
+                    int32_t mu = nz[k];
+                    psi_r += cr[mu] * chi[mu];
+                }
+                pr[i] = psi_r;
+                double d2 = psi_r * psi_r;
+                if (wfn->mo_C_im) {
+                    const double *ci = wfn->mo_C_im + (size_t)i * (size_t)nao;
+                    double psi_i = 0.0;
+                    for (int32_t k = 0; k < nnz; ++k) {
+                        int32_t mu = nz[k];
+                        psi_i += ci[mu] * chi[mu];
+                    }
+                    pi[i] = psi_i;
+                    d2 += psi_i * psi_i;
+                }
+                rho += occ * d2;
+            }
+            for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
+                int32_t ia = wfn->xc_det_mode_a[im];
+                int32_t ib = wfn->xc_det_mode_b[im];
+                if (ia < 0 || ib < 0) continue;
+                double fac = (ia == ib) ? 1.0 : 1.41421356237309504880;
+                double rho_m = fac * (pr[ia] * pr[ib] + (wfn->mo_C_im ? pi[ia] * pi[ib] : 0.0));
+                v_xc += 0.5 * wfn->xc_lambdas[im] * rho_m * p_loc[1 + im];
+            }
+        } else {
+            rho = aim_eval_rho_from_chi_nz(wfn, chi, nz, nnz);
+            for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
+                const double *M = wfn->xc_ao_mats + (size_t)im * (size_t)nao * (size_t)nao;
+                double rho_m = 0.0;
+                for (int32_t a = 0; a < nnz; ++a) {
+                    int32_t mu = nz[a];
+                    double tmp = 0.0;
+                    const double *row = M + (size_t)mu * (size_t)nao;
+                    for (int32_t b = 0; b < nnz; ++b) {
+                        int32_t nu = nz[b];
+                        tmp += row[nu] * chi[nu];
+                    }
+                    rho_m += chi[mu] * tmp;
+                }
+                v_xc += 0.5 * wfn->xc_lambdas[im] * rho_m * p_loc[1 + im];
+            }
+        }
+        free(pr_heap);
+        free(pi_heap);
+    } else {
+        rho = aim_eval_rho_from_chi_nz(wfn, chi, nz, nnz);
+        for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
+            const double *M = wfn->xc_ao_mats + (size_t)im * (size_t)nao * (size_t)nao;
+            double rho_m = 0.0;
+            for (int32_t a = 0; a < nnz; ++a) {
+                int32_t mu = nz[a];
+                double tmp = 0.0;
+                const double *row = M + (size_t)mu * (size_t)nao;
+                for (int32_t b = 0; b < nnz; ++b) {
+                    int32_t nu = nz[b];
+                    tmp += row[nu] * chi[nu];
+                }
+                rho_m += chi[mu] * tmp;
+            }
+            v_xc += 0.5 * wfn->xc_lambdas[im] * rho_m * p_loc[1 + im];
+        }
+    }
+
+    free(nz_heap);
+    if (rho_out) *rho_out = rho;
+    if (vne_out) *vne_out = -rho * phi_nuc;
+    if (vh_out)  *vh_out  = 0.5 * rho * p_loc[0];
+    if (vxc_out) *vxc_out = v_xc;
+}
+
+AIM_INTERNAL void aim_eval_wfn_iqa_rho_vne_point(
+    const aim_wfn *wfn,
+    const double pt[3],
+    double *ao_scratch,
+    double *rho_out,
+    double *vne_out,
+    double *max_chi2_out)
+{
+    const int32_t nao = wfn->nao;
+    aim_eval_ao_jet(wfn, pt, 0, ao_scratch);
+    int32_t nz_stack[512];
+    int32_t *nz_heap = NULL;
+    double mc2 = 0.0;
+    int32_t nnz = aim_collect_nz_ao(ao_scratch, nao, nz_stack, &nz_heap, &mc2);
+    const int32_t *nz = nz_heap ? nz_heap : nz_stack;
+    if (nnz == 0) {
+        free(nz_heap);
+        if (rho_out) *rho_out = 0.0;
+        if (vne_out) *vne_out = 0.0;
+        if (max_chi2_out) *max_chi2_out = 0.0;
+        return;
+    }
+    double rho = aim_eval_rho_from_chi_nz(wfn, ao_scratch, nz, nnz);
+    free(nz_heap);
+    double phi_nuc = 0.0;
+    for (int32_t c = 0; c < wfn->n_atoms; ++c) {
+        double dx = pt[0] - wfn->atom_xyz[3 * c + 0];
+        double dy = pt[1] - wfn->atom_xyz[3 * c + 1];
+        double dz = pt[2] - wfn->atom_xyz[3 * c + 2];
+        double r = sqrt(dx * dx + dy * dy + dz * dz);
+        if (r > 1e-15) phi_nuc += wfn->atomic_Z[c] / r;
+    }
+    if (rho_out) *rho_out = rho;
+    if (vne_out) *vne_out = -rho * phi_nuc;
+    if (max_chi2_out) *max_chi2_out = mc2;
+}
+
+AIM_INTERNAL void aim_eval_wfn_hermite_potentials_jet1(
+    const aim_wfn *wfn,
+    const double pt[3],
+    const int idx_xp1[560],
+    const int idx_yp1[560],
+    const int idx_zp1[560],
+    double *mode_pot_and_field4)
+{
+    aim_eval_hermite_potentials_core(wfn, pt, idx_xp1, idx_yp1, idx_zp1, 1, mode_pot_and_field4);
+}
+
+AIM_INTERNAL void aim_eval_wfn_iqa_vee_from_jet1_point(
+    const aim_wfn *wfn,
+    const double pt[3],
+    const double center[3],
+    const double *mode_pot_and_field4,
+    double rho_pt,
+    double *ao_scratch,
+    double *vh_out,
+    double *vxc_out)
+{
+    const int32_t n_tot = 1 + wfn->n_xc_modes;
+    const double *p_loc  = mode_pot_and_field4 + 0 * n_tot;
+    const double *ex_loc = mode_pot_and_field4 + 1 * n_tot;
+    const double *ey_loc = mode_pot_and_field4 + 2 * n_tot;
+    const double *ez_loc = mode_pot_and_field4 + 3 * n_tot;
+    const double dx = pt[0] - center[0];
+    const double dy = pt[1] - center[1];
+    const double dz = pt[2] - center[2];
+    const double phi_0 = p_loc[0] - (ex_loc[0] * dx + ey_loc[0] * dy + ez_loc[0] * dz);
+    if (vh_out) *vh_out = 0.5 * rho_pt * phi_0;
+
+    double v_xc = 0.0;
+    if (wfn->n_xc_modes > 0) {
+        const int32_t nao = wfn->nao;
+        aim_eval_ao_jet(wfn, pt, 0, ao_scratch);
+        int32_t nz_stack[512];
+        int32_t *nz_heap = NULL;
+        int32_t nnz = aim_collect_nz_ao(ao_scratch, nao, nz_stack, &nz_heap, NULL);
+        const int32_t *nz = nz_heap ? nz_heap : nz_stack;
+        if (nnz > 0) {
+            if (wfn->xc_is_det_exchange && wfn->xc_det_mode_a && wfn->xc_det_mode_b && wfn->n_no > 0) {
+                double pr_stack[256], pi_stack[256];
+                double *pr_heap = (wfn->n_no > 256) ? (double *)calloc((size_t)wfn->n_no, sizeof(double)) : NULL;
+                double *pi_heap = (wfn->mo_C_im && wfn->n_no > 256)
+                    ? (double *)calloc((size_t)wfn->n_no, sizeof(double)) : NULL;
+                double *pr = pr_heap ? pr_heap : pr_stack;
+                double *pi = pi_heap ? pi_heap : pi_stack;
+                if (wfn->n_no <= 256 || (pr_heap && (!wfn->mo_C_im || pi_heap))) {
+                    for (int32_t i = 0; i < wfn->n_no; ++i) {
+                        if (wfn->no_occ[i] == 0.0) {
+                            pr[i] = 0.0;
+                            if (wfn->mo_C_im) pi[i] = 0.0;
+                            continue;
+                        }
+                        const double *cr = wfn->no_C + (size_t)i * (size_t)nao;
+                        double psi_r = 0.0;
+                        for (int32_t k = 0; k < nnz; ++k) {
+                            int32_t mu = nz[k];
+                            psi_r += cr[mu] * ao_scratch[mu];
+                        }
+                        pr[i] = psi_r;
+                        if (wfn->mo_C_im) {
+                            const double *ci = wfn->mo_C_im + (size_t)i * (size_t)nao;
+                            double psi_i = 0.0;
+                            for (int32_t k = 0; k < nnz; ++k) {
+                                int32_t mu = nz[k];
+                                psi_i += ci[mu] * ao_scratch[mu];
+                            }
+                            pi[i] = psi_i;
+                        }
+                    }
+                    for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
+                        int32_t ia = wfn->xc_det_mode_a[im];
+                        int32_t ib = wfn->xc_det_mode_b[im];
+                        if (ia < 0 || ib < 0) continue;
+                        double fac = (ia == ib) ? 1.0 : 1.41421356237309504880;
+                        double rho_m = fac * (pr[ia] * pr[ib] + (wfn->mo_C_im ? pi[ia] * pi[ib] : 0.0));
+                        const double phi_m = p_loc[1 + im] -
+                            (ex_loc[1 + im] * dx + ey_loc[1 + im] * dy + ez_loc[1 + im] * dz);
+                        v_xc += 0.5 * wfn->xc_lambdas[im] * rho_m * phi_m;
+                    }
+                } else {
+                    for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
+                        const double *M = wfn->xc_ao_mats + (size_t)im * (size_t)nao * (size_t)nao;
+                        double rho_m = 0.0;
+                        for (int32_t a = 0; a < nnz; ++a) {
+                            int32_t mu = nz[a];
+                            double tmp = 0.0;
+                            const double *row = M + (size_t)mu * (size_t)nao;
+                            for (int32_t b = 0; b < nnz; ++b) {
+                                int32_t nu = nz[b];
+                                tmp += row[nu] * ao_scratch[nu];
+                            }
+                            rho_m += ao_scratch[mu] * tmp;
+                        }
+                        const double phi_m = p_loc[1 + im] -
+                            (ex_loc[1 + im] * dx + ey_loc[1 + im] * dy + ez_loc[1 + im] * dz);
+                        v_xc += 0.5 * wfn->xc_lambdas[im] * rho_m * phi_m;
+                    }
+                }
+                free(pr_heap);
+                free(pi_heap);
+            } else {
+                for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
+                    const double *M = wfn->xc_ao_mats + (size_t)im * (size_t)nao * (size_t)nao;
+                    double rho_m = 0.0;
+                    for (int32_t a = 0; a < nnz; ++a) {
+                        int32_t mu = nz[a];
+                        double tmp = 0.0;
+                        const double *row = M + (size_t)mu * (size_t)nao;
+                        for (int32_t b = 0; b < nnz; ++b) {
+                            int32_t nu = nz[b];
+                            tmp += row[nu] * ao_scratch[nu];
+                        }
+                        rho_m += ao_scratch[mu] * tmp;
+                    }
+                    const double phi_m = p_loc[1 + im] -
+                        (ex_loc[1 + im] * dx + ey_loc[1 + im] * dy + ez_loc[1 + im] * dz);
+                    v_xc += 0.5 * wfn->xc_lambdas[im] * rho_m * phi_m;
+                }
+            }
+        }
+        free(nz_heap);
+    }
+    if (vxc_out) *vxc_out = v_xc;
 }
 
 typedef struct aim_maxwell_job {

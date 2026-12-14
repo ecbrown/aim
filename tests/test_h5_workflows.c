@@ -261,6 +261,86 @@ static int file_contains_all_tags(const char *path, const char *const *tags, siz
     return ok;
 }
 
+static int write_zero_elec_4c_wfx(const char *path)
+{
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return 0;
+    fprintf(fp,
+        "<Title>\n Zero-Electron 4c Test\n</Title>\n"
+        "<Keywords>\n GTO\n</Keywords>\n"
+        "<Number of Nuclei>\n 2\n</Number of Nuclei>\n"
+        "<Number of Primitives>\n 2\n</Number of Primitives>\n"
+        "<Number of Occupied Molecular Orbitals>\n 1\n</Number of Occupied Molecular Orbitals>\n"
+        "<Net Charge>\n 2.0\n</Net Charge>\n"
+        "<Number of Electrons>\n 0\n</Number of Electrons>\n"
+        "<Nuclear Charges>\n 1.0 1.0\n</Nuclear Charges>\n"
+        "<Nuclear Cartesian Coordinates>\n 0.0 0.0 -0.7\n 0.0 0.0 0.7\n</Nuclear Cartesian Coordinates>\n"
+        "<Primitive Centers>\n 1 2\n</Primitive Centers>\n"
+        "<Primitive Types>\n 1 1\n</Primitive Types>\n"
+        "<Primitive Exponents>\n 1.1 1.1\n</Primitive Exponents>\n"
+        "<Molecular Orbital Occupation Numbers>\n 0.0\n</Molecular Orbital Occupation Numbers>\n"
+        "<Molecular Orbital Primitive Coefficients>\n"
+        "<MO Number>\n 1\n</MO Number>\n 0.0 0.0\n"
+        "</Molecular Orbital Primitive Coefficients>\n"
+        "<PGA Extended WFX Version>\n PGA-WFX-2.0  test\n</PGA Extended WFX Version>\n"
+        "<Relativistic 4c and X2C Spinor Blocks>\n"
+        "<Relativistic Hamiltonian>\n DIRAC-COULOMB\n</Relativistic Hamiltonian>\n"
+        "<Speed of Light au>\n 137.035999084\n</Speed of Light au>\n"
+        "<Small Component Primitive Count>\n 2\n</Small Component Primitive Count>\n"
+        "<Small Component Primitive Centers>\n 1 2\n</Small Component Primitive Centers>\n"
+        "<Small Component Primitive Types>\n 2 2\n</Small Component Primitive Types>\n"
+        "<Small Component Primitive Exponents>\n 3.5 3.5\n</Small Component Primitive Exponents>\n"
+        "<Small Component Primitive Exponents Lx Ly Lz>\n 1 0 0\n 1 0 0\n</Small Component Primitive Exponents Lx Ly Lz>\n"
+        "<Kramers Spinor Count>\n 2\n</Kramers Spinor Count>\n"
+        "<Kramers Pair Spinor Count>\n 1\n</Kramers Pair Spinor Count>\n"
+        "<Quaternion Kramers Spinor Basis>\n"
+        "<Spinor Number>\n 1\n</Spinor Number>\n 1 1 -0.5 0.0 1\n"
+        "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n 0.0 0 0 0\n 0.0 0 0 0\n</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+        "<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n 0.0 0 0 0\n 0.0 0 0 0\n</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+        "<Spinor Number>\n 2\n</Spinor Number>\n 1 -1 -0.5 0.0 1\n"
+        "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n 0 0 0.0 0\n 0 0 0.0 0\n</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+        "<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n 0 0 0.0 0\n 0 0 0.0 0\n</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+        "</Quaternion Kramers Spinor Basis>\n"
+        "<Kramers State Specific Spinor 1-RDMs>\n<KRDM Block>\n 1 CI_UNRELAXED 2\n"
+        "<Real Part>\n 0 0 0 0\n</Real Part>\n<Imag Part>\n 0 0 0 0\n</Imag Part>\n</KRDM Block>\n"
+        "</Kramers State Specific Spinor 1-RDMs>\n"
+        "</Relativistic 4c and X2C Spinor Blocks>\n"
+        "<End of WFX File>\n");
+    return !ferror(fp) && fclose(fp) == 0;
+}
+
+static int write_ecp_hollow_core_wfx(const char *path)
+{
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return 0;
+    double cp = pow(2.0 * 1.2 / 3.14159265358979323846, 0.75) * 2.0 * sqrt(1.2);
+    double cs = pow(2.0 * 1.1 / 3.14159265358979323846, 0.75);
+    fprintf(fp,
+        "<Title>\n Hollow-Core ECP Valence Test\n</Title>\n"
+        "<Keywords>\n GTO\n</Keywords>\n"
+        "<Number of Nuclei>\n 2\n</Number of Nuclei>\n"
+        "<Number of Primitives>\n 4\n</Number of Primitives>\n"
+        "<Number of Occupied Molecular Orbitals>\n 4\n</Number of Occupied Molecular Orbitals>\n"
+        "<Net Charge>\n 0.0\n</Net Charge>\n"
+        "<Number of Electrons>\n 8\n</Number of Electrons>\n"
+        "<Atomic Numbers>\n 53 1\n</Atomic Numbers>\n"
+        "<Nuclear Charges>\n 7.0 1.0\n</Nuclear Charges>\n"
+        "<Nuclear Cartesian Coordinates>\n 0.0 0.0 0.0\n 0.0 0.0 3.5\n</Nuclear Cartesian Coordinates>\n"
+        "<Primitive Centers>\n 1 1 1 2\n</Primitive Centers>\n"
+        "<Primitive Types>\n 2 3 4 1\n</Primitive Types>\n"
+        "<Primitive Exponents>\n 1.2 1.2 1.2 1.1\n</Primitive Exponents>\n"
+        "<Molecular Orbital Occupation Numbers>\n 2.0 2.0 2.0 2.0\n</Molecular Orbital Occupation Numbers>\n"
+        "<Molecular Orbital Primitive Coefficients>\n"
+        "<MO Number>\n 1\n</MO Number>\n %.17g 0.0 0.0 0.0\n"
+        "<MO Number>\n 2\n</MO Number>\n 0.0 %.17g 0.0 0.0\n"
+        "<MO Number>\n 3\n</MO Number>\n 0.0 0.0 %.17g 0.0\n"
+        "<MO Number>\n 4\n</MO Number>\n 0.0 0.0 0.0 %.17g\n"
+        "</Molecular Orbital Primitive Coefficients>\n"
+        "<End of WFX File>\n",
+        cp, cp, cp, cs);
+    return !ferror(fp) && fclose(fp) == 0;
+}
+
 int main(void)
 {
     if (!aim_has_hdf5()) {
@@ -469,6 +549,44 @@ int main(void)
         CHECK(aim_h5_read_basins(unavail_h5, &u_nat, &u_iqa, 0, NULL, NULL) == AIM_OK &&
                   u_nat == 2 && u_iqa == 0,
               "AIM_H5_IQA_AUTO records has_iqa == 0");
+    }
+
+    /* 6. Zero-electron 4c WFX -> H5 run & hollow-core ECP 1c convergence */
+    {
+        const char *wfx_z4c = "test_h5wf_zero4c.wfx";
+        const char *h5_z4c  = "test_h5wf_zero4c.h5";
+        const char *wfx_ecp = "test_h5wf_ecp_hollow.wfx";
+        const char *h5_ecp  = "test_h5wf_ecp_hollow.h5";
+        int32_t z_ncps = -1, z_nat = 0, zb_nat = 0, zb_iqa = 0;
+        int32_t e_ncps = -1, e_nat = 0, eb_nat = 0, eb_iqa = 1;
+        aim_atom_result zatoms[2], eatoms[2];
+        aim_basin_error zerrs[2], eerrs[2];
+
+        CHECK(write_zero_elec_4c_wfx(wfx_z4c), "write_zero_elec_4c_wfx");
+        CHECK(aim_wfx_to_h5(wfx_z4c, h5_z4c) == AIM_OK, "wfx_to_h5 zero4c");
+        CHECK(aim_h5_run_project(ctx, h5_z4c, AIM_H5_IQA_AUTO, 0, &z_ncps, &z_nat) == AIM_OK &&
+                  z_ncps == 0 && z_nat == 2,
+              "zero-electron 4c project run succeeds cleanly");
+        CHECK(aim_h5_read_basins(h5_z4c, &zb_nat, &zb_iqa, 2, zatoms, zerrs) == AIM_OK &&
+                  zb_nat == 2 && zb_iqa == 1 &&
+                  fabs(zatoms[0].N) < 1e-14 && fabs(zatoms[1].N) < 1e-14 &&
+                  fabs((zatoms[0].E_IQA + zatoms[1].E_IQA) - (1.0 / 1.4)) < 1e-10,
+              "zero-electron 4c basins preserve exact nuclear V_nn");
+
+        CHECK(write_ecp_hollow_core_wfx(wfx_ecp), "write_ecp_hollow_core_wfx");
+        CHECK(aim_wfx_to_h5(wfx_ecp, h5_ecp) == AIM_OK, "wfx_to_h5 ecp_hollow");
+        CHECK(aim_h5_run_project(ctx, h5_ecp, 0, 0, &e_ncps, &e_nat) == AIM_OK && e_nat == 2,
+              "hollow-core ECP project run succeeds cleanly");
+        CHECK(aim_h5_read_basins(h5_ecp, &eb_nat, &eb_iqa, 2, eatoms, eerrs) == AIM_OK &&
+                  eb_nat == 2 &&
+                  eerrs[0].n_unconverged_panels == 0 && eerrs[1].n_unconverged_panels == 0 &&
+                  fabs((eatoms[0].N + eatoms[1].N) - 8.0) < 2e-3,
+              "hollow-core ECP basins converge with full electron count");
+
+        (void)remove(wfx_z4c);
+        (void)remove(h5_z4c);
+        (void)remove(wfx_ecp);
+        (void)remove(h5_ecp);
     }
 
     (void)remove(wfx_hehp);

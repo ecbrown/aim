@@ -2000,7 +2000,7 @@ static int32_t aimh5_parse_wfx_aim_results_into_target(
                     ok = 0;
                     break;
                 }
-                atoms[i].atom_index = (idx1 > 0) ? (idx1 - 1) : i;
+                atoms[i].atom_index = (idx1 > 0) ? (idx1 - 1) : -1;
                 atoms[i].nuclear_charge = vals[0];
                 atoms[i].center[0] = vals[1];
                 atoms[i].center[1] = vals[2];

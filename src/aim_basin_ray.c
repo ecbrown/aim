@@ -57,10 +57,30 @@ static double aim_basin_unit(const aim_wfn *wfn, int32_t n_attr, const double *a
     return d2_min < 1.0 ? sqrt(d2_min) : 1.0;
 }
 
+static void aim_eval_extra_edf_pt(
+    int32_t n_extra, const aim_edf_term *extra, const double x[3],
+    double *rho_io, double g_io[3])
+{
+    for (int32_t k = 0; k < n_extra; ++k) {
+        const aim_edf_term *et = &extra[k];
+        double dx = x[0] - et->center[0], dy = x[1] - et->center[1], dz = x[2] - et->center[2];
+        double val = et->coeff * exp(-et->alpha * (dx * dx + dy * dy + dz * dz));
+        *rho_io += val;
+        if (g_io) {
+            double c2 = -2.0 * et->alpha * val;
+            g_io[0] += c2 * dx;
+            g_io[1] += c2 * dy;
+            g_io[2] += c2 * dz;
+        }
+    }
+}
+
 /* Locate true (3,-3) electron-density attractors (accounting for inward proton shifts in X-H bonds)
- * with mirror-plane symmetrization (no planes are recorded in 1.7.1) and bond-adaptive capture radii. */
-AIM_INTERNAL void aim_find_basin_attractors(
+ * with optional ownership-only ECP core guidance and bond-adaptive capture radii. */
+static void aim_find_basin_attractors_ext(
     const aim_wfn *wfn,
+    int32_t n_extra_edf,
+    const aim_edf_term *extra_edf,
     double *att_xyz,
     double *att_cap)
 {
@@ -78,10 +98,14 @@ AIM_INTERNAL void aim_find_basin_attractors(
     double u = aim_basin_unit(wfn, 0, NULL);
 
     for (int32_t a = 0; a < nat; ++a) {
+        if (wfn->atomic_Z[a] <= 0.0) {
+            att_cap[a] = 0.0;
+            continue;
+        }
         const double *nuc = &wfn->atom_xyz[3 * a];
         double min_nn = 1e30;
         for (int32_t b = 0; b < nat; ++b) {
-            if (a == b) continue;
+            if (a == b || wfn->atomic_Z[b] <= 0.0) continue;
             double dx = nuc[0] - wfn->atom_xyz[3 * b + 0];
             double dy = nuc[1] - wfn->atom_xyz[3 * b + 1];
             double dz = nuc[2] - wfn->atom_xyz[3 * b + 2];
@@ -95,6 +119,7 @@ AIM_INTERNAL void aim_find_basin_attractors(
         double cur[3] = {nuc[0], nuc[1], nuc[2]};
         double rho_c = 0.0, g[3] = {0.0};
         aim_eval_density_point_buf(wfn, cur, 1, scratch, &rho_c, g, NULL, NULL, NULL, NULL);
+        if (n_extra_edf > 0 && extra_edf) aim_eval_extra_edf_pt(n_extra_edf, extra_edf, cur, &rho_c, g);
         double h = (0.25 * leash < 0.015 * u) ? (0.25 * leash) : 0.015 * u;
         for (int it = 0; it < 120; ++it) {
             double gn = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
@@ -107,6 +132,7 @@ AIM_INTERNAL void aim_find_basin_attractors(
             }
             double rc = 0.0, gc[3] = {0.0};
             aim_eval_density_point_buf(wfn, cand, 1, scratch, &rc, gc, NULL, NULL, NULL, NULL);
+            if (n_extra_edf > 0 && extra_edf) aim_eval_extra_edf_pt(n_extra_edf, extra_edf, cand, &rc, gc);
             if (rc > rho_c) {
                 cur[0] = cand[0]; cur[1] = cand[1]; cur[2] = cand[2];
                 rho_c = rc;
@@ -162,9 +188,10 @@ AIM_INTERNAL void aim_find_basin_attractors(
     }
 
     for (int32_t a = 0; a < nat; ++a) {
+        if (wfn->atomic_Z[a] <= 0.0) continue;
         double min_nn = 1e30;
         for (int32_t b = 0; b < nat; ++b) {
-            if (a == b) continue;
+            if (a == b || wfn->atomic_Z[b] <= 0.0) continue;
             double dx = att_xyz[3 * a + 0] - att_xyz[3 * b + 0];
             double dy = att_xyz[3 * a + 1] - att_xyz[3 * b + 1];
             double dz = att_xyz[3 * a + 2] - att_xyz[3 * b + 2];
@@ -178,6 +205,14 @@ AIM_INTERNAL void aim_find_basin_attractors(
     }
 
     free(scratch);
+}
+
+AIM_INTERNAL void aim_find_basin_attractors(
+    const aim_wfn *wfn,
+    double *att_xyz,
+    double *att_cap)
+{
+    aim_find_basin_attractors_ext(wfn, 0, NULL, att_xyz, att_cap);
 }
 
 /* ln(rho) and grad(rho)/rho, finite far into the vacuum where rho itself underflows: every Gaussian is
@@ -201,10 +236,11 @@ static inline void aim_cartesian_factor(int n, double alpha, double d, double *v
     *dv = (double)n * pm - 2.0 * alpha * d * *v;
 }
 
-AIM_INTERNAL int32_t aim_eval_logdensity(const aim_wfn *wfn, const int32_t *group, const int32_t *lead,
-                                             int32_t n_group, const int32_t *orbital_offsets,
-                                             const aim_logdensity_term *orbital_terms, const double *x,
-                                             double *scratch, double *ln_rho, double g[3])
+static int32_t aim_eval_logdensity_ext(const aim_wfn *wfn, const int32_t *group, const int32_t *lead,
+                                       int32_t n_group, const int32_t *orbital_offsets,
+                                       const aim_logdensity_term *orbital_terms,
+                                       int32_t n_extra_edf, const aim_edf_term *extra_edf,
+                                       const double *x, double *scratch, double *ln_rho, double g[3])
 {
     int32_t nao = wfn->nao;
     double shift = 1e300;
@@ -299,6 +335,18 @@ AIM_INTERNAL int32_t aim_eval_logdensity(const aim_wfn *wfn, const int32_t *grou
         gy += e * v[0] * dv[1] * v[2];
         gz += e * v[0] * v[1] * dv[2];
     }
+    for (int32_t k = 0; k < n_extra_edf; ++k) {
+        const aim_edf_term *et = &extra_edf[k];
+        double d[3] = {x[0] - et->center[0], x[1] - et->center[1], x[2] - et->center[2]};
+        double ex = et->alpha * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - 2.0 * shift;
+        if (ex > 700.0) continue;
+        double e = et->coeff * exp(-ex);
+        double f2a = -2.0 * et->alpha * e;
+        rho += e;
+        gx += f2a * d[0];
+        gy += f2a * d[1];
+        gz += f2a * d[2];
+    }
     if (!(rho > 0.0)) {
         *ln_rho = -1e300;
         g[0] = g[1] = g[2] = 0.0;
@@ -307,6 +355,15 @@ AIM_INTERNAL int32_t aim_eval_logdensity(const aim_wfn *wfn, const int32_t *grou
     *ln_rho = log(rho) - 2.0 * shift;
     g[0] = gx / rho; g[1] = gy / rho; g[2] = gz / rho;
     return 1;
+}
+
+AIM_INTERNAL int32_t aim_eval_logdensity(const aim_wfn *wfn, const int32_t *group, const int32_t *lead,
+                                         int32_t n_group, const int32_t *orbital_offsets,
+                                         const aim_logdensity_term *orbital_terms, const double *x,
+                                         double *scratch, double *ln_rho, double g[3])
+{
+    return aim_eval_logdensity_ext(wfn, group, lead, n_group, orbital_offsets, orbital_terms,
+                                   0, NULL, x, scratch, ln_rho, g);
 }
 
 /* default tolerances per atom of the entry points that take none */
@@ -325,6 +382,8 @@ typedef struct aim_wfn_field {
     int32_t          n_group;
     int32_t         *orbital_offsets;
     aim_logdensity_term *orbital_terms;
+    aim_edf_term    *ecp_core_terms;
+    int32_t          n_ecp_core;
     int              idx_xp1[560];
     int              idx_yp1[560];
     int              idx_zp1[560];
@@ -333,8 +392,13 @@ typedef struct aim_wfn_field {
 static void aim_wfn_log_density(const void *user, const double x[3], double *scratch, double *ln_rho, double g[3])
 {
     const aim_wfn_field *u = (const aim_wfn_field *)user;
-    aim_eval_logdensity(u->wfn, u->group, u->lead, u->n_group, u->orbital_offsets, u->orbital_terms,
-                          x, scratch, ln_rho, g);
+    if (u->n_ecp_core == 0) {
+        (void)aim_eval_logdensity(u->wfn, u->group, u->lead, u->n_group, u->orbital_offsets, u->orbital_terms,
+                                  x, scratch, ln_rho, g);
+        return;
+    }
+    aim_eval_logdensity_ext(u->wfn, u->group, u->lead, u->n_group, u->orbital_offsets, u->orbital_terms,
+                              u->n_ecp_core, u->ecp_core_terms, x, scratch, ln_rho, g);
 }
 
 static double aim_wfn_density(const void *user, const double x[3], double *scratch)
@@ -362,8 +426,81 @@ static void aim_wfn_field_free(aim_wfn_field *u)
         free(u->group);
         free(u->orbital_offsets);
         free(u->orbital_terms);
+        free(u->ecp_core_terms);
     }
     free(u);
+}
+
+/* Ownership-only synthetic Gaussian core guide for hollow ECP valence densities missing <EDF>. */
+static void aim_wfn_field_detect_ecp_core(aim_wfn_field *u)
+{
+    const aim_wfn *wfn = u->wfn;
+    if (!wfn || wfn->n_edf > 0 || wfn->n_atoms < 2 || wfn->nao <= 0) return;
+    double *scr = (double *)malloc((size_t)(10 * wfn->nao) * sizeof(double));
+    if (!scr) return;
+    static const double dirs6[6][3] = {
+        {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1}
+    };
+    aim_edf_term *terms = (aim_edf_term *)calloc((size_t)wfn->n_atoms * 3u, sizeof(aim_edf_term));
+    if (!terms) { free(scr); return; }
+    int32_t n_terms = 0;
+    for (int32_t a = 0; a < wfn->n_atoms; ++a) {
+        if (wfn->atomic_Z[a] < 2.0) continue;
+        const double *ra = &wfn->atom_xyz[3 * a];
+        double rho0 = 0.0, g0[3] = {0.0}, lap0 = 0.0;
+        aim_eval_density_point_buf(wfn, ra, 2, scr, &rho0, g0, NULL, &lap0, NULL, NULL);
+        if (!(lap0 >= 0.0 || rho0 < 0.05)) continue;
+        double r_max = 2.20;
+        if (wfn->n_atoms >= 2) {
+            double nn = 1e30;
+            for (int32_t b = 0; b < wfn->n_atoms; ++b) {
+                if (b == a) continue;
+                double dx = ra[0] - wfn->atom_xyz[3 * b + 0];
+                double dy = ra[1] - wfn->atom_xyz[3 * b + 1];
+                double dz = ra[2] - wfn->atom_xyz[3 * b + 2];
+                double d = sqrt(dx * dx + dy * dy + dz * dz);
+                if (d < nn) nn = d;
+            }
+            if (0.48 * nn < r_max) r_max = 0.48 * nn;
+        }
+        if (r_max <= 0.16) continue;
+        double best_rho = rho0, best_r = 0.0;
+        for (int32_t k = 0; k < 32; ++k) {
+            double r = 0.10 + (r_max - 0.10) * (double)k / 31.0;
+            double avg = 0.0;
+            for (int d = 0; d < 6; ++d) {
+                double pt[3] = {ra[0] + r * dirs6[d][0], ra[1] + r * dirs6[d][1], ra[2] + r * dirs6[d][2]};
+                double rv = 0.0;
+                aim_eval_density_point_buf(wfn, pt, 0, scr, &rv, NULL, NULL, NULL, NULL, NULL);
+                avg += rv;
+            }
+            avg /= 6.0;
+            if (avg > best_rho) {
+                best_rho = avg;
+                best_r = r;
+            }
+        }
+        if (best_r > 0.15 && best_rho > 1.05 * rho0) {
+            static const double a_scale[3] = {16.0, 4.5, 1.65};
+            static const double c_scale[3] = {20.0, 6.0, 2.2};
+            double inv_r2 = 1.0 / (best_r * best_r);
+            for (int m = 0; m < 3; ++m) {
+                aim_edf_term *et = &terms[n_terms++];
+                et->center[0] = ra[0];
+                et->center[1] = ra[1];
+                et->center[2] = ra[2];
+                et->alpha = a_scale[m] * inv_r2;
+                et->coeff = c_scale[m] * best_rho;
+            }
+        }
+    }
+    if (n_terms > 0) {
+        u->ecp_core_terms = terms;
+        u->n_ecp_core = n_terms;
+    } else {
+        free(terms);
+    }
+    free(scr);
 }
 
 /* Real spinor channels and symmetry blocks can hold many exact zeros. Pack
@@ -436,8 +573,11 @@ static int32_t aim_wfn_basin_field(const aim_wfn *wfn, int32_t a_idx, int32_t co
             }
         }
     }
+    u->ecp_core_terms = NULL;
+    u->n_ecp_core = 0;
+    aim_wfn_field_detect_ecp_core(u);
     double *att_cap = att + 3 * wfn->n_atoms;
-    aim_find_basin_attractors(wfn, att, att_cap);
+    aim_find_basin_attractors_ext(wfn, u->n_ecp_core, u->ecp_core_terms, att, att_cap);
     memset(fd, 0, sizeof(*fd));
     fd->user = u;
     aim_int jet = (aim_int)10 * wfn->nao + 4 * (1 + wfn->n_xc_modes);

@@ -451,7 +451,9 @@ static void aim_cps_geometry_seeds(const aim_density_source *src, aim_cps_seeds 
         aim_cps_push(s, p[0], p[1], p[2]);
     }
 
-    static const double fracs[7] = {0.10, 0.25, 0.38, 0.50, 0.62, 0.75, 0.90};
+    static const double fracs[13] = {
+        0.05, 0.10, 0.15, 0.20, 0.25, 0.38, 0.50, 0.62, 0.75, 0.80, 0.85, 0.90, 0.95
+    };
     for (int32_t a = 0; a < nat; ++a) {
         int32_t nb[AIM_CPS_NEIGHBOURS];
         double  nd[AIM_CPS_NEIGHBOURS];
@@ -460,7 +462,7 @@ static void aim_cps_geometry_seeds(const aim_density_source *src, aim_cps_seeds 
             double dx = R[3 * b] - R[3 * a], dy = R[3 * b + 1] - R[3 * a + 1], dz = R[3 * b + 2] - R[3 * a + 2];
             double d = sqrt(dx * dx + dy * dy + dz * dz);
             if (d > AIM_CPS_PAIR_CUT) continue;
-            for (int f = 0; f < 7; ++f) {
+            for (int f = 0; f < 13; ++f) {
                 aim_cps_push(s, R[3 * a] + fracs[f] * dx, R[3 * a + 1] + fracs[f] * dy, R[3 * a + 2] + fracs[f] * dz);
             }
             if (d > AIM_CPS_CLUSTER_CUT) continue;

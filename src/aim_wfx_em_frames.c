@@ -1081,7 +1081,9 @@ int32_t aim_wfx_4c_frame_count(const char *wfx_path, int32_t *status_out)
     char *buf = aim_wfx_read_entire_file(wfx_path, &len, status_out);
     if (!buf) return -1;
     (void)len;
-    if (!aim_wfx_is_four_component(buf)) {
+    if (!aim_wfx_is_four_component(buf) &&
+        !(strstr(buf, "<Quaternion Kramers Spinor Basis>") != NULL &&
+          strstr(buf, "<Small Component Primitive Count>") != NULL)) {
         free(buf);
         if (status_out) *status_out = AIM_ERR_UNSUPPORTED;
         return -1;

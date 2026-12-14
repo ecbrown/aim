@@ -304,7 +304,48 @@ AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn)
     }
 
     free(mvals);
-    wfn->n_hcenters = n_ctrs;
+
+    /* Prune empty Hermite centers and trim each L_max to its actual populated shell. */
+    int32_t dst_ctr = 0;
+    aim_int kept_tuv = 0;
+    for (int32_t ic = 0; ic < n_ctrs; ++ic) {
+        const double *hc = hcoeffs + ctrs[ic].coeff_off;
+        int best_L = -1;
+        for (int L = ctrs[ic].L_max; L >= 0; --L) {
+            int i0 = (L * (L + 1) * (L + 2)) / 6;
+            int i1 = ((L + 1) * (L + 2) * (L + 3)) / 6;
+            int nz = 0;
+            for (int id0 = i0; id0 < i1 && !nz; ++id0) {
+                const double *row = hc + (aim_int)id0 * n_tot_modes;
+                for (int32_t im = 0; im < n_tot_modes; ++im) {
+                    if (fabs(row[im]) > 1e-18) { nz = 1; break; }
+                }
+            }
+            if (nz) { best_L = L; break; }
+        }
+        if (best_L < 0) continue;
+        int32_t ntuv = ((best_L + 1) * (best_L + 2) * (best_L + 3)) / 6;
+        aim_int new_off = kept_tuv * (aim_int)n_tot_modes;
+        if (new_off != ctrs[ic].coeff_off) {
+            memmove(hcoeffs + new_off, hc, (size_t)ntuv * (size_t)n_tot_modes * sizeof(double));
+        }
+        ctrs[dst_ctr] = ctrs[ic];
+        ctrs[dst_ctr].L_max = best_L;
+        ctrs[dst_ctr].n_tuv = ntuv;
+        ctrs[dst_ctr].coeff_off = new_off;
+        kept_tuv += ntuv;
+        ++dst_ctr;
+    }
+    if (dst_ctr > 0 && dst_ctr < n_ctrs) {
+        aim_hermite_ctr *shrunk = (aim_hermite_ctr *)realloc(ctrs, (size_t)dst_ctr * sizeof(aim_hermite_ctr));
+        if (shrunk) ctrs = shrunk;
+    }
+    if (kept_tuv < total_tuv) {
+        double *hc_shrunk = (double *)realloc(hcoeffs, (size_t)(kept_tuv * (aim_int)n_tot_modes + 1) * sizeof(double));
+        if (hc_shrunk) hcoeffs = hc_shrunk;
+    }
+
+    wfn->n_hcenters = dst_ctr;
     wfn->hcenters = ctrs;
     wfn->herm_coeffs = hcoeffs;
     wfn->herm_dirty = 0;
@@ -449,6 +490,16 @@ aim_wfn *aim_wfn_create_gto(
     return wfn;
 }
 
+static void aim_wfn_clear_det_exchange(aim_wfn *wfn)
+{
+    if (!wfn) return;
+    free(wfn->xc_det_mode_a);
+    free(wfn->xc_det_mode_b);
+    wfn->xc_det_mode_a = NULL;
+    wfn->xc_det_mode_b = NULL;
+    wfn->xc_is_det_exchange = 0;
+}
+
 int32_t aim_wfn_set_cumulant_modes(
     aim_wfn *wfn, int32_t n_modes, const double *mode_lambdas, const double *mode_ao_mats)
 {
@@ -464,6 +515,7 @@ int32_t aim_wfn_set_cumulant_modes(
             return AIM_ERR_UNSUPPORTED;
         }
     }
+    aim_wfn_clear_det_exchange(wfn);
     free(wfn->xc_lambdas);
     free(wfn->xc_ao_mats);
     wfn->xc_lambdas = NULL;
@@ -488,6 +540,7 @@ int32_t aim_wfn_set_cumulant_modes(
 
 AIM_INTERNAL void aim_wfn_mark_pair_unavailable(aim_wfn *wfn)
 {
+    aim_wfn_clear_det_exchange(wfn);
     free(wfn->xc_lambdas);
     free(wfn->xc_ao_mats);
     wfn->xc_lambdas = NULL;
@@ -565,8 +618,10 @@ int32_t aim_wfn_set_rhf_exchange_cumulant(aim_wfn *wfn)
     double *lams = (double *)calloc(max_modes, sizeof(double));
     double *mats = (double *)calloc(max_modes * nao * nao, sizeof(double));
     int32_t *occ_ids = (int32_t *)malloc((size_t)n_occ * sizeof(int32_t));
-    if (!lams || !mats || !occ_ids) {
-        free(lams); free(mats); free(occ_ids);
+    int32_t *mode_a = (int32_t *)malloc(max_modes * sizeof(int32_t));
+    int32_t *mode_b = (int32_t *)malloc(max_modes * sizeof(int32_t));
+    if (!lams || !mats || !occ_ids || !mode_a || !mode_b) {
+        free(lams); free(mats); free(occ_ids); free(mode_a); free(mode_b);
         return aim_setter_failed(wfn, AIM_ERR_NOMEM);
     }
     int32_t k = 0, m_idx = 0;
@@ -590,6 +645,8 @@ int32_t aim_wfn_set_rhf_exchange_cumulant(aim_wfn *wfn)
             const double *cr_b = wfn->no_C + (size_t)ib * nao;
             const double *ci_a = wfn->mo_C_im ? wfn->mo_C_im + (size_t)ia * nao : NULL;
             const double *ci_b = wfn->mo_C_im ? wfn->mo_C_im + (size_t)ib * nao : NULL;
+            mode_a[m_idx] = ia;
+            mode_b[m_idx] = ib;
             lams[m_idx] = -(double)shared;
             double *M = mats + (size_t)m_idx * nao * nao;
             for (size_t mu = 0; mu < nao; ++mu) {
@@ -601,6 +658,8 @@ int32_t aim_wfn_set_rhf_exchange_cumulant(aim_wfn *wfn)
             }
             ++m_idx;
             if (ci_a && ci_b && a < b) {
+                mode_a[m_idx] = -1;
+                mode_b[m_idx] = -1;
                 lams[m_idx] = -(double)shared;
                 double *Mim = mats + (size_t)m_idx * nao * nao;
                 for (size_t mu = 0; mu < nao; ++mu) {
@@ -618,7 +677,15 @@ int32_t aim_wfn_set_rhf_exchange_cumulant(aim_wfn *wfn)
     wfn->xc_tier = AIM_XC_HF_EXCHANGE;
     wfn->xc_trunc_residual = 0.0;
     int32_t rc = aim_wfn_set_cumulant_modes(wfn, m_idx, lams, mats);
-    if (rc != AIM_OK) aim_wfn_mark_pair_unavailable(wfn);
+    if (rc == AIM_OK && m_idx > 0) {
+        wfn->xc_is_det_exchange = 1;
+        wfn->xc_det_mode_a = mode_a;
+        wfn->xc_det_mode_b = mode_b;
+    } else {
+        free(mode_a);
+        free(mode_b);
+        if (rc != AIM_OK) aim_wfn_mark_pair_unavailable(wfn);
+    }
     free(lams);
     free(mats);
     return rc;
@@ -889,6 +956,7 @@ void aim_wfn_destroy(aim_wfn *wfn)
     free(wfn->edf_terms);
     free(wfn->xc_lambdas);
     free(wfn->xc_ao_mats);
+    aim_wfn_clear_det_exchange(wfn);
     free(wfn->no_spin);
     free(wfn->hcenters);
     free(wfn->herm_coeffs);
