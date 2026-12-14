@@ -1,0 +1,3 @@
+# AIM site generation, text export, and Gemini/Gopher serving use Python 3.10+
+# and its standard library. This file intentionally has no PyPI dependencies.
+# Build the C17 library separately if you need to compute AIM quantities.

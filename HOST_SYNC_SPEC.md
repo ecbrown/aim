@@ -1,0 +1,158 @@
+# Quantum chemistry programs and AIM
+
+## Features and data handoffs, 2026-12-10
+
+| Program | Electronic-structure role | What it supplies to AIM | Verified scope and open work |
+| --- | --- | --- | --- |
+| DIRAC | Molecular four-component relativistic and X2C calculations, with correlated methods including CI and coupled cluster | Spinor checkpoints and WFX for mapping the electron density $J_e^0$. Selected correlated states need their native spinor 1-RDM or natural spinors. | SCF and selected correlated-root WFX-to-AIM HDF5 are verified. Export and analysis coverage vary by method and state. [DIRAC program paper](https://arxiv.org/abs/2002.06121) |
+| OpenMolcas | CAS/RAS/GAS multiconfigurational orbitals, CASPT2 and RASSI state interaction including spin–orbit coupling | Restricted SCF WFX from a native checkpoint. The fork also exposes RASSI WFX and an in-process AIM bridge. | Restricted SCF export is verified. A fresh RASSI control recovers the expected asymmetric H₂⁺ basin populations and retains a convergence warning. Each correlated or spin–orbit root needs explicit export and density verification. [RASSCF manual](https://molcas.gitlab.io/OpenMolcas/sphinx/users.guide/programs/rasscf.html), [RASSI manual](https://molcas.gitlab.io/OpenMolcas/sphinx/users.guide/programs/rassi.html) |
+| Dalton | Molecular linear, quadratic and cubic response at supported theory levels, plus field and multiconfigurational calculations | Expanded WFX for supported state densities. A field-response map requires a field-dressed density or the corresponding response 1-RDM with its perturbation metadata. | Molecular WFX and AIM replays exist, with separate B₂⁻ fixtures for active-space 2-RDM and IQA. Validate each exported response-density order against its intended perturbation. [Dalton features](https://dalton.gitlab.io/daltonprogram.org/features/) |
+| COLUMBUS | MRCI, MR-AQCC and spin–orbit CI for multireference states and dissociation | Root-specific natural orbitals and occupations, or a native density cube for an independent check. | Two water MRCI root WFX densities agree with native cubes to their printed precision on 729 points per root. Root 1 has three converged AIM basins. The validation data are in `~/src/columbus-aim-water-control/`. Dissociation state tracking and transition densities remain open. [COLUMBUS](https://columbus-program-system.gitlab.io/columbus/columbus_main.html) |
+| PySCF | Programmable molecular and periodic electronic structure, with convenient molecular 1-RDM and 2-RDM controls | Expanded Gaussian WFX or direct data for the C17 bridge, including active-space RDMs on supported paths. Periodic density can be sampled into a CHGCAR grid. | Molecular WFX round trips and asymmetric topology checks pass on the current branch. The fork's two built-in crystal models use their own densities. [PySCF user guide](https://pyscf.org/user/index.html) |
+| CP2K | Large molecules, condensed phases and molecular dynamics using GPW or GAPW | Molecular WFX when k-point sampling is disabled. General periodic analysis can use cell and density grids, with the core treatment recorded. | The fork has an AIM bridge. The special Li and LiH branches use the library's model densities. General k-point WFX export is absent. [CP2K density output](https://manual.cp2k.org/trunk/CP2K_INPUT/FORCE_EVAL/DFT/PRINT/E_DENSITY_CUBE.html) |
+| Elk | All-electron FP-LAPW crystals, including spin–orbit coupling and noncollinear magnetism | Native `STATE.OUT` plus `GEOMETRY.OUT` for analytic density evaluation, or sampled `RHO3D.OUT` for grid analysis. | Current source is mirrored. Critic2 documents native reader tests through Elk 5.2.14. Check compatibility with 11.2.3 and validate the planned fcc Au AIM replay. [Elk](https://elk.sourceforge.io/), [critic2 field formats](https://aoterodelaroza.github.io/critic2/manual/fields/) |
+
+| Independent analysis program | What it checks |
+| --- | --- |
+| Multiwfn | Molecular WFN/WFX topology, bond paths, atomic basins and integrated properties. Match the input field and refine tolerances for timing comparisons. [Multiwfn quick start](https://sobereva.com/multiwfn/misc/Multiwfn%20quick%20start.pdf) |
+| critic2 | Molecular and periodic critical points, basins and integration, with multiple comparison algorithms and native Elk support. [critic2 manual](https://aoterodelaroza.github.io/critic2/manual/) |
+
+For a molecular state, preserve the Hamiltonian, basis, root and symmetry, and archive the verified `.aimh5` (`aimh5 v1.0`, containing geometry, orbitals/spinors, RDMs, `/integrals`, and `/aim` results) alongside its lossless `.wfx` companion.
+A one-particle density supplies topology and basin populations. Correlated pair observables such as IQA require a matching
+pair density or 2-RDM. A moving boundary or full current balance also needs the relevant time dependence and flux data.
+For a crystal, preserve the cell, boundary conditions, density representation, core treatment and k-point sampling.
+
+## Acceptance for an electronic state exported to AIM
+
+A verified AIM result must bind to the density of the intended native state. Keep the original input and geometry,
+the solver version and checkpoint, the method and Hamiltonian, and the state selection with each exported field.
+For a correlated calculation, preserve the solver's root and symmetry, the electron count and spin convention,
+the state-specific or ensemble weights, and whether the density is relaxed. Keep transition densities and response
+derivatives explicitly labeled with their states or perturbations. Follow a dissociating state by overlaps between
+geometries. For a degenerate block, preserve the block and record the state, projector, or ensemble used in AIM.
+
+1. Identify the native density dataset and its basis and orbital ordering. Preserve the matching native state 1-RDM
+   or natural orbitals and occupations. For spinor states keep the component convention and the property-operator
+   picture-change convention, when applicable. For periodic states keep the cell, k-point weights, occupations and core treatment.
+2. Reconstruct the field from the native data and check it against the AIM loader's field at off-nucleus points in
+   several directions. Record the native electron count and the 1-RDM trace in its metric, component contributions,
+   and the density discrepancies with their tolerances. Check phases, cross terms or spin components when the requested
+   observable depends on them. For a proven import alias, record the occupied-field identity without claiming virtual-orbital identity.
+3. Preserve a matching pair density or 2-RDM for correlated pair properties. Preserve time dependence and current
+   or stress data when the result requires a moving-surface balance. Report which observables the supplied data determine.
+4. Store the `.aimh5` project container and/or validated field representation with `aim.result.v1` JSON and HDF5 (including `/aim/result_v1` + `/aim/arrays`). Bind the solver
+   checkpoint, state identity, exported field, AIM library, and raw numerical evidence by digest. Archive AIM's
+   topology and integration diagnostics separately from the state-export checks.
+5. A successful solver run and agreement with an energy reference prove that the requested calculation ran.
+   Leave the state export unresolved if the corresponding density is absent or its representation cannot be verified.
+
+## Common WFX writer adoption
+
+The molecular target is [AIM-WFX-3.0](CONVENTIONS.md#44-aim-wfx-30-extended-tags). Assess each native and
+checkpoint writer separately. A version header identifies the interchange layout. The state evidence above
+establishes what the output represents.
+
+| Producer route | Current interchange |
+| --- | --- |
+| DIRAC native Fortran | Writes both `AIM-WFX-3.0` and `PGA-WFX-2.0` headers. |
+| DIRAC checkpoint converter | Writes the legacy header and appends typed provenance for supported selected spinor densities. Harmonize with the native writer after checking the selected-state replay. |
+| Dalton native AIM writer | Writes both headers. Qualify supported response and correlated-state data separately. |
+| OpenMolcas RASSI native writer | Writes both headers and explicit primitive powers. |
+| OpenMolcas checkpoint converter | Writes the legacy header. Compare primitive and selected-state payloads with the native route before qualifying the current header. |
+| PySCF writer and CP2K molecular bridge | Write `AIM-WFX-3.0`. Use matched native density controls for each supported solver path. |
+| COLUMBUS proof of concept | Ordinary WFX from root-specific natural orbitals with a digest-bound native state and density validation. A native common-format exporter remains open. |
+| Elk and general periodic CP2K | Preserve the native periodic density or a qualified grid with cell, k-point and core metadata. Use the same provenance and result checks. |
+
+## New integrations on `aim` branches
+
+NWChem, Octopus, ChronusQ, CNEO PySCF, Quantum ESPRESSO and Psi4 each have a first native-state qualification target.
+The [integration roadmap](https://github.com/ecbrown/AIM/blob/aim/QC_INTEGRATION_ROADMAP.md) covers both
+faithful WFX export and direct calls to libaim. Numerical grid fields retain their native representation and
+boundary metadata. Verify the two routes against the same native density wherever both are available.
+
+## Elk branch and mirrors
+
+The checkout is `~/src/elk`, on `aim`. GitHub, GitLab and the local Gitea mirror all carry `aim` and
+`upstream-release` at signed commit `5c9d3b20b5bb28c2deb777bcd9621c000159a593`. The [official Elk 11.2.3 source release](https://sourceforge.net/projects/elk/files/elk-11.2.3.tgz/download)
+has SHA-256 `7bd2c32d59ac6b2e6a1d605e6800f45fe0c505e3263e1f90fa2463c7c972421b`. All 1,620 release files match the
+imported Git tree by file content and executable mode. Import future verified official archives into `upstream-release`
+and merge the new release into `aim` so downstream changes can be compared against each upstream snapshot.
+
+## Historical host sync notes through 2026-12-05
+
+State 2026-12-04: DIRAC, Dalton, OpenMolcas, PySCF carry amalgamation v1.4.0 (branch ecbrown, clean, level with the
+maintainer's remotes); CP2K carries v1.5.0, one local commit not pushed.
+Do after fix2 and ints are merged, the version is 1.6.0 and all tests pass:
+1. cmake target sync_host_amalgamation (copies aim.h/aim.c into the five hosts).
+2. Check each host's bridge against API and behaviour changes (basin integration, IQA, geometry Auto-mode SCF may return NULL,
+   new integrals symbols; zero_ode no longer trajectory-free; summit routine outputs NaN for removed terms).
+3. OpenMolcas: src/aim_util/AIM.{h,c} must stay 7-bit ASCII with its 10-line LGPL v2.1 banner (verify after copy);
+   Dalton, PySCF, DIRAC: keep any host banners the same way.
+4. Build each host's AIM bridge and run its AIM tests; say what was not built.
+5. Commit locally in each host, signed, no attribution. Push only when the maintainer says so.
+
+## Push authorisation (2026-12-04)
+
+Asked "Push the updated DIRAC, Dalton, OpenMolcas, PySCF and CP2K copies?", the maintainer answered yes. This covers
+pushing branch `ecbrown` to the maintainer's own fork remotes (`github`; `gitlab` for DIRAC) after each host is updated,
+built and tested. It replaces the earlier "CP2K stays local". Never push to `origin`. Skip and report any host whose
+build or tests fail.
+
+## 1.7.0 sync (2026-12-04)
+
+Maintainer: "yes sync them again". After 1.7.0 is released, sync all five hosts as for 1.6.0 (update, build, test, push
+branch `ecbrown` to the maintainer's forks only; skip and report any host that fails). Handle the new status codes:
+PySCF's refine_cp must not raise on a non-converged refinement without saying why; allow for the slower critical-point
+search in test timeouts. Report the 1.6.0 sync's open items first (PySCF long test and the test that already failed).
+
+## 1.6.0 sync result (reported 2026-12-04)
+
+- Pushed, signed: CP2K 0187cfc18f (github), OpenMolcas 2b5f81271 (github), DIRAC f050c35a1 (gitlab; the github fork is
+  one commit behind), Dalton d7402df17 (github; aim_aim_iqa3d references updated, closer to exact conditions).
+- PySCF: not committed or pushed. Baseline before any change: a stale version assertion (fixed) and
+  test_krgasscf_scf_fci_relativistic_and_ecp_edf (density symmetry 1.26e-11 against 1e-12), which fails the same way
+  with the new library. Full 4-thread run and a 1-thread rerun were unfinished.
+- Slowdown to investigate (loaded machine): CP2K water AIM 14 s (1.5.0) to 913 s; sum E_IQA moved -74.944 to -76.006
+  hartree. Dalton B2- 9-21 s to 6-25 min (against 1.4.0).
+- Each host gained aim_host_basins.c to report convergence; it duplicates the library symmetry test.
+- 2026-12-04, maintainer: "wait for the 1.7.0 sync". PySCF changes stay uncommitted in its working tree until then.
+- Later report: the KRGASSCF symmetry test passes single-threaded with 1.6.0 (3790 s) and fails at 4 threads before and
+  after, so it depends on thread count (old library not run single-threaded). The first test of the full 4-thread run,
+  test_b2_anion_sacasscf_dissociation_benchmark, took 451 s before the update and had not finished after hours.
+- 1.7.0 behaviour change: aim_integrate_basins and its _sym/_flat/_tol/_zero_ode variants now return -6 (outputs
+  written) when an atom is unconverged; hosts that treat any non-zero status as fatal must handle it.
+- Full PySCF run finished: 3 passed, 1 failed (the thread-dependent KRGASSCF symmetry test), 8525 s;
+  test_b2_anion_sacasscf_dissociation_benchmark passes but takes 8399 s against 451 s (about 19 times). Not pushed.
+- 1.7.0 loader changes (0b769af): aim_wfn_set_active_2rdm rejects non-finite matrices, wrong trace, bad indices or a
+  differing electron count. Dalton quits if it fails; DIRAC ignores the return and would then get -8 from IQA. DIRAC's
+  in-memory four-component path may now be rejected (large-component matrices only; inferred, not run): test it.
+- 2026-12-04, maintainer: push PySCF at the 1.7.0 sync if everything else passes, stating the old thread-dependent
+  test_krgasscf_scf_fci_relativistic_and_ecp_edf failure in the commit message; do not change its tolerance.
+- 2026-12-04, maintainer: hosts converge with 1.7.1: sync all five again after it is released.
+
+## 1.7.1 sync (maintainer, 2026-12-05, "all default")
+After the 1.7.1 release, push the PySCF update to the maintainer's fork with the old thread-dependent KRGASSCF symmetry
+test failure stated (it fails before and after the change); do not change its tolerance.
+Maintainer ("default", 2026-12-05): one new job syncs the five hosts and updates the site pages, one after another, as
+soon as the 1.7.1 release is out.
+
+## Prep notes for the post-release sync job (main, 2026-12-05, read-only checks)
+- CP2K, `src/aim_cp2k_bridge.F` (branch ecbrown, 539e7c8a00): the native crystal block runs only inside
+  `IF (C_ASSOCIATED(cr_ptr))`, with no ELSE. libaim 1.7.1 returns NULL for compressed BCC Li and rock-salt LiH cells,
+  so CP2K would then print no crystal analysis and say nothing. Add a message naming the refusal.
+- PySCF `pyscf/aim/bridge.py` raises RuntimeError on a NULL crystal handle; extend the message to name the 1.7.1
+  compressed-cell refusal.
+- CP2K's crystal line "Maximal Wedge & C1 Verified" (bridge lines 555-582) stays meaningful in 1.7.1:
+  aim_crystal_integrate_cell_flat still uses the cubic octants for AIM_SYM_MAXIMAL when
+  aim_crystal_keeps_cubic_group passes, and the full sphere for C1 (read at 361c56c). No change. The molecular
+  symmetric call ignores the mode in 1.7.1; CP2K prints no molecular symmetry claim.
+- Site: `atlas-tetrahedrane.html` describes the projected symmetric mode (computed with an earlier version); check its
+  wording against 1.7.1.
+- `aim_host_basins.c` in cp2k, dalton, dirac and OpenMolcas: the header comment says the two-point mirror test stays
+  exposed until libaim 1.7.1. After the release, update the comment and re-check whether the per-atom workaround is
+  still needed.
+- Site: `conventions.html` states symmetry reuse by default (AIM_SYM_MAXIMAL, "do not compute what you can project");
+  1.7.1 turns the shortcuts off. Check `qa-h2o-lcao-zero-ode.html` ("exact mirror planes as a special case") against
+  1.7.1. Pages stating results from earlier library versions keep their provenance.
+- H2+ reruns: find the library-based H2+/HD+ numbers that used symmetric integration on asymmetric densities
+  (`research-bader-keith.html` uses aim_integrate_basins; its finite-mass rows come from aim_h2p_lchem_max).

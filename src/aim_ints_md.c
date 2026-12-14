@@ -1,0 +1,1771 @@
+/*
+ * aim_ints_md.c — Native Analytical McMurchie-Davidson 1e & 2e GTO Integrals
+ *
+ * Shell-based evaluation of overlap S, kinetic T, nuclear attraction V_ne and electron repulsion integrals
+ * (mu nu | kappa lambda) in Spherical Harmonic (cart = 0) and Cartesian (cart = 1) GTO bases.
+ *
+ * AOs sharing a centre, an angular momentum and an exponent list form a shell. Each primitive pair of a shell pair
+ * is expanded once in Hermite Gaussians already transformed to the contracted AO pair; a quartet is then a sum over
+ * primitive quartets of two matrix products with the Hermite Coulomb tensor R_{t+tau,u+nu,v+phi}.
+ *
+ * Implements CONVENTIONS.md Principle 2 in pure ISO C17 (zero VLAs, zero globals).
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_internal.h"
+
+#define QINTS_LMAX 8                    /* per shell */
+#define QINTS_LTOT (4 * QINTS_LMAX)     /* per quartet */
+#define QINTS_NF_MAX 64                 /* AOs merged into one shell */
+#define QINTS_PAIR_EXP_MAX 120.0        /* primitive pairs with exp(-more) vanish in double precision */
+#define QINTS_BOYS_STEP 0.1             /* grid of the tabulated Boys function */
+#define QINTS_BOYS_TAYLOR 8             /* terms: remainder <= (STEP/2)^8 / 8! = 9.7e-16 relative */
+#define QINTS_BOYS_SWITCH 36.0
+#define QINTS_BOYS_POINTS 361
+#define QINTS_NH(L) ((((L) + 1) * ((L) + 2) * ((L) + 3)) / 6)
+
+typedef struct qints_shell {
+    double   center[3];
+    int32_t  l, ncart, nfunc, nprim;
+    int32_t *ao;        /* [nfunc] */
+    double  *alpha;     /* [nprim] */
+    double  *W;         /* [nprim * nfunc * ncart] */
+} qints_shell;
+
+typedef struct qints_pair {
+    int32_t A, B;       /* B = -1: single auxiliary shell A (density fitting) */
+    int32_t L, nh, na, nb, nab, npp;
+    double *p;          /* [npp] */
+    double *P;          /* [npp * 3] */
+    double *H;          /* [npp * nh * nab] */
+    double *qp;         /* [npp] sqrt(max over AO pairs |(ab|ab)|) of each primitive pair */
+    double  Q;          /* the same for the contracted pair: |(ab|cd)| <= Q_ab Q_cd */
+} qints_pair;
+
+struct aim_ints {
+    int32_t      nao, nsh, natom, lmax;
+    double      *Z, *xyz;
+    qints_shell *sh;
+    int32_t      npair;      /* nsh (nsh + 1) / 2, pair (A >= B) at A (A + 1) / 2 + B */
+    qints_pair  *pair;
+    /* Hermite Coulomb recursion up to total order 4 lmax */
+    int32_t      Ltab;
+    int32_t     *rec_i1, *rec_i2;
+    int8_t      *rec_axis;
+    double      *rec_c;
+    /* index of h1 + h2 for Hermite orders up to 2 lmax */
+    int32_t      nhp;
+    int32_t     *sumidx;     /* [nhp * nhp] */
+    double      *sgn;        /* (-1)^(t+u+v) [nhp] */
+    double      *boys;       /* [QINTS_BOYS_POINTS * (Ltab + QINTS_BOYS_TAYLOR)] F_m at the grid points */
+    /* external provider of the shell integrals; pstate == NULL: the internal engine */
+    aim_ints_provider prov;
+    void        *pstate;
+    char         provider[40];
+};
+
+/* -------------------------------------------------------------------------
+ * Boys function and Hermite Coulomb tensor
+ * ------------------------------------------------------------------------- */
+
+/* The all-positive series F_m = exp(-T) sum_k (2T)^k / ((2m+1)(2m+3)...(2m+2k+1)), summed until its terms drop
+ * below one ulp (adaptive: the number of terms follows T). Used to tabulate. */
+static double qints_boys_series(int m, double T)
+{
+    double two_T = 2.0 * T, denom = (double)(2 * m + 1);
+    double term = 1.0 / denom, sum = term;
+    for (int k = 1; k < 600; ++k) {
+        denom += 2.0;
+        term *= two_T / denom;
+        sum += term;
+        if (term <= 1e-17 * sum && denom > two_T) break;
+    }
+    return exp(-T) * sum;
+}
+
+static int qints_boys_table(aim_ints *in)
+{
+    int nm = in->Ltab + QINTS_BOYS_TAYLOR;
+    in->boys = (double *)malloc((size_t)QINTS_BOYS_POINTS * (size_t)nm * sizeof(double));
+    if (!in->boys) return 0;
+    for (int i = 0; i < QINTS_BOYS_POINTS; ++i) {
+        double T = QINTS_BOYS_STEP * (double)i, ex = exp(-T);
+        double *F = in->boys + (size_t)i * nm;
+        F[nm - 1] = qints_boys_series(nm - 1, T);
+        for (int m = nm - 2; m >= 0; --m) F[m] = (2.0 * T * F[m + 1] + ex) / (double)(2 * m + 1);
+    }
+    return 1;
+}
+
+/* F_0..F_mmax(T), T >= 0, mmax <= in->Ltab, to a few 1e-15 relative: below T = 36 an eight-term Taylor expansion of
+ * F_mmax about the nearest grid point (dF_m/dT = -F_{m+1}) followed by downward recursion; above, F_0 from erf and
+ * upward recursion, which damps errors because T > mmax. */
+static void qints_boys(const aim_ints *in, int mmax, double T, double *F)
+{
+    if (T < QINTS_BOYS_SWITCH) {
+        int i = (int)(T / QINTS_BOYS_STEP + 0.5);
+        double h = QINTS_BOYS_STEP * (double)i - T;
+        const double *g = in->boys + (size_t)i * (in->Ltab + QINTS_BOYS_TAYLOR) + mmax;
+        double v = g[7];
+        v = g[6] + v * h * (1.0 / 7.0);
+        v = g[5] + v * h * (1.0 / 6.0);
+        v = g[4] + v * h * (1.0 / 5.0);
+        v = g[3] + v * h * 0.25;
+        v = g[2] + v * h * (1.0 / 3.0);
+        v = g[1] + v * h * 0.5;
+        v = g[0] + v * h;
+        F[mmax] = v;
+        if (mmax > 0) {
+            double ex = exp(-T), two_T = 2.0 * T;
+            for (int m = mmax - 1; m >= 0; --m) F[m] = (two_T * F[m + 1] + ex) / (double)(2 * m + 1);
+        }
+    } else {
+        double sT = sqrt(T), inv_2T = 0.5 / T, ex = exp(-T);
+        F[0] = (0.5 * AIM_SQRT_PI / sT) * erf(sT);
+        for (int m = 0; m < mmax; ++m) F[m + 1] = ((double)(2 * m + 1) * F[m] - ex) * inv_2T;
+    }
+}
+
+/* R[h] = pref R^0_{tuv}(theta, X) for t+u+v <= L, h = aim_tuv_idx(t,u,v). The buffer is updated in place from
+ * order n+1 to order n, highest index first, because every entry depends only on lower indices. */
+static void qints_hermite_R(const aim_ints *in, int L, double theta, const double X[3], double pref, double *R)
+{
+    double F[QINTS_LTOT + 1], seed[QINTS_LTOT + 1] = {0.0};
+    qints_boys(in, L, theta * (X[0] * X[0] + X[1] * X[1] + X[2] * X[2]), F);
+    double f = pref;
+    for (int n = 0; n <= L; ++n) {
+        seed[n] = f * F[n];
+        f *= -2.0 * theta;
+    }
+    R[0] = seed[L];
+    for (int n = L - 1; n >= 0; --n) {
+        for (int h = QINTS_NH(L - n) - 1; h > 0; --h) {
+            R[h] = X[in->rec_axis[h]] * R[in->rec_i1[h]] + in->rec_c[h] * R[in->rec_i2[h]];
+        }
+        R[0] = seed[n];
+    }
+}
+
+/* Hermite expansion E[i][j][t] of one Cartesian direction, stored as E[(i * (lb+1) + j) * nt + t] */
+static void qints_e1d(int la, int lb, double p, double PA, double PB, double k0, double *E)
+{
+    int nj = lb + 1, nt = la + lb + 2;
+    memset(E, 0, (size_t)(la + 1) * (size_t)nj * (size_t)nt * sizeof(double));
+    double inv_2p = 0.5 / p;
+    E[0] = k0;
+    for (int i = 0; i < la; ++i) {
+        const double *s = E + (size_t)i * nj * nt;
+        double *d = E + (size_t)(i + 1) * nj * nt;
+        for (int t = 0; t <= i + 1; ++t) {
+            double v = PA * s[t] + (double)(t + 1) * s[t + 1];
+            if (t > 0) v += inv_2p * s[t - 1];
+            d[t] = v;
+        }
+    }
+    for (int i = 0; i <= la; ++i) {
+        for (int j = 0; j < lb; ++j) {
+            const double *s = E + (size_t)(i * nj + j) * nt;
+            double *d = E + (size_t)(i * nj + j + 1) * nt;
+            for (int t = 0; t <= i + j + 1; ++t) {
+                double v = PB * s[t] + (double)(t + 1) * s[t + 1];
+                if (t > 0) v += inv_2p * s[t - 1];
+                d[t] = v;
+            }
+        }
+    }
+}
+
+static void qints_cart_exps(int l, int c, int e[3])
+{
+    int k = 0;
+    e[0] = e[1] = e[2] = 0;
+    for (int ix = l; ix >= 0; --ix) {
+        for (int iy = l - ix; iy >= 0; --iy, ++k) {
+            if (k == c) {
+                e[0] = ix; e[1] = iy; e[2] = l - ix - iy;
+                return;
+            }
+        }
+    }
+}
+
+static int qints_cart_index(int l, const int32_t e[3])
+{
+    int rem = l - e[0];
+    return rem * (rem + 1) / 2 + (rem - e[1]);
+}
+
+/* -------------------------------------------------------------------------
+ * Shells from the AO term table
+ * ------------------------------------------------------------------------- */
+
+typedef struct qints_aoinfo {
+    int32_t l, nalpha;
+    double  alpha[64];
+} qints_aoinfo;
+
+static int qints_ao_info(const aim_wfn *w, int32_t mu, qints_aoinfo *info)
+{
+    int32_t i0 = w->ao_term_off[mu], i1 = w->ao_term_off[mu + 1];
+    if (i1 <= i0) return 0;
+    const aim_prim_term *t0 = &w->terms[i0];
+    info->l = t0->exp_xyz[0] + t0->exp_xyz[1] + t0->exp_xyz[2];
+    info->nalpha = 0;
+    if (info->l > QINTS_LMAX) return 0;
+    for (int32_t i = i0; i < i1; ++i) {
+        const aim_prim_term *t = &w->terms[i];
+        if (t->exp_xyz[0] + t->exp_xyz[1] + t->exp_xyz[2] != info->l || t->center[0] != t0->center[0] ||
+            t->center[1] != t0->center[1] || t->center[2] != t0->center[2]) {
+            return 0;
+        }
+        int k = 0;
+        while (k < info->nalpha && info->alpha[k] != t->alpha) ++k;
+        if (k == info->nalpha) {
+            if (k == 64) return 0;
+            info->alpha[info->nalpha++] = t->alpha;
+        }
+    }
+    return 1;
+}
+
+static void qints_free_shells(aim_ints *in)
+{
+    if (in->sh) {
+        for (int32_t s = 0; s < in->nsh; ++s) {
+            free(in->sh[s].ao);
+            free(in->sh[s].alpha);
+            free(in->sh[s].W);
+        }
+    }
+    free(in->sh);
+}
+
+static void qints_pair_free(qints_pair *pr)
+{
+    free(pr->p);
+    free(pr->P);
+    free(pr->H);
+    free(pr->qp);
+}
+
+void aim_ints_destroy(aim_ints *in)
+{
+    if (!in) return;
+    if (in->pair) {
+        for (int32_t k = 0; k < in->npair; ++k) qints_pair_free(&in->pair[k]);
+    }
+    free(in->pair);
+    if (in->pstate) in->prov.destroy(in->pstate);
+    qints_free_shells(in);
+    free(in->Z); free(in->xyz);
+    free(in->rec_i1); free(in->rec_i2); free(in->rec_axis); free(in->rec_c);
+    free(in->sumidx); free(in->sgn); free(in->boys);
+    free(in);
+}
+
+/* Shells only (enough for one-electron integrals) */
+static aim_ints *qints_create_shells(const aim_wfn *w)
+{
+    if (!w || w->nao <= 0) return NULL;
+    aim_ints *in = (aim_ints *)calloc(1, sizeof(aim_ints));
+    int32_t nao = w->nao;
+    int32_t *owner = (int32_t *)malloc((size_t)nao * sizeof(int32_t));
+    int32_t *first = (int32_t *)malloc((size_t)nao * sizeof(int32_t));
+    int32_t *count = (int32_t *)calloc((size_t)nao, sizeof(int32_t));
+    qints_aoinfo a, b;
+    if (!in || !owner || !first || !count) goto fail;
+    in->nao = nao;
+    in->natom = w->n_atoms;
+    snprintf(in->provider, sizeof(in->provider), "internal");
+    for (int32_t mu = 0; mu < nao; ++mu) {
+        if (!qints_ao_info(w, mu, &a)) goto fail;
+        const aim_prim_term *ta = &w->terms[w->ao_term_off[mu]];
+        int32_t found = -1;
+        for (int32_t s = in->nsh - 1; s >= 0 && found < 0; --s) {
+            const aim_prim_term *tb = &w->terms[w->ao_term_off[first[s]]];
+            if (count[s] >= QINTS_NF_MAX || tb->center[0] != ta->center[0] || tb->center[1] != ta->center[1] ||
+                tb->center[2] != ta->center[2]) {
+                continue;
+            }
+            if (!qints_ao_info(w, first[s], &b) || b.l != a.l || b.nalpha != a.nalpha) continue;
+            int same = 1;
+            for (int i = 0; i < a.nalpha && same; ++i) {
+                int k = 0;
+                while (k < b.nalpha && b.alpha[k] != a.alpha[i]) ++k;
+                same = (k < b.nalpha);
+            }
+            if (same) found = s;
+        }
+        if (found < 0) {
+            found = in->nsh++;
+            first[found] = mu;
+        }
+        owner[mu] = found;
+        ++count[found];
+    }
+    in->sh = (qints_shell *)calloc((size_t)in->nsh, sizeof(qints_shell));
+    if (!in->sh) goto fail;
+    for (int32_t s = 0; s < in->nsh; ++s) {
+        qints_shell *sh = &in->sh[s];
+        if (!qints_ao_info(w, first[s], &a)) goto fail;
+        sh->l = a.l;
+        sh->ncart = (a.l + 1) * (a.l + 2) / 2;
+        sh->nprim = a.nalpha;
+        memcpy(sh->center, w->terms[w->ao_term_off[first[s]]].center, sizeof(sh->center));
+        sh->ao = (int32_t *)malloc((size_t)count[s] * sizeof(int32_t));
+        sh->alpha = (double *)malloc((size_t)a.nalpha * sizeof(double));
+        sh->W = (double *)calloc((size_t)a.nalpha * (size_t)count[s] * (size_t)sh->ncart, sizeof(double));
+        if (!sh->ao || !sh->alpha || !sh->W) goto fail;
+        memcpy(sh->alpha, a.alpha, (size_t)a.nalpha * sizeof(double));
+        if (a.l > in->lmax) in->lmax = a.l;
+    }
+    for (int32_t mu = 0; mu < nao; ++mu) {
+        qints_shell *sh = &in->sh[owner[mu]];
+        int32_t f = sh->nfunc++;
+        sh->ao[f] = mu;
+    }
+    for (int32_t s = 0; s < in->nsh; ++s) {
+        qints_shell *sh = &in->sh[s];
+        for (int32_t f = 0; f < sh->nfunc; ++f) {
+            int32_t mu = sh->ao[f];
+            for (int32_t i = w->ao_term_off[mu]; i < w->ao_term_off[mu + 1]; ++i) {
+                const aim_prim_term *t = &w->terms[i];
+                int k = 0;
+                while (sh->alpha[k] != t->alpha) ++k;
+                sh->W[((size_t)k * sh->nfunc + f) * sh->ncart + qints_cart_index(sh->l, t->exp_xyz)] += t->weight;
+            }
+        }
+    }
+    in->Z = (double *)malloc((size_t)w->n_atoms * sizeof(double));
+    in->xyz = (double *)malloc((size_t)w->n_atoms * 3 * sizeof(double));
+    if (!in->Z || !in->xyz) goto fail;
+    memcpy(in->Z, w->atomic_Z, (size_t)w->n_atoms * sizeof(double));
+    memcpy(in->xyz, w->atom_xyz, (size_t)w->n_atoms * 3 * sizeof(double));
+    free(owner); free(first); free(count);
+    return in;
+fail:
+    free(owner); free(first); free(count);
+    aim_ints_destroy(in);
+    return NULL;
+}
+
+static int qints_build_tables(aim_ints *in, int Ltab, int Lpair)
+{
+    in->Ltab = Ltab;
+    int n = QINTS_NH(Ltab);
+    in->nhp = QINTS_NH(Lpair);
+    in->rec_i1 = (int32_t *)calloc((size_t)n, sizeof(int32_t));
+    in->rec_i2 = (int32_t *)calloc((size_t)n, sizeof(int32_t));
+    in->rec_axis = (int8_t *)calloc((size_t)n, sizeof(int8_t));
+    in->rec_c = (double *)calloc((size_t)n, sizeof(double));
+    in->sumidx = (int32_t *)malloc((size_t)in->nhp * (size_t)in->nhp * sizeof(int32_t));
+    in->sgn = (double *)malloc((size_t)in->nhp * sizeof(double));
+    int32_t *tuv = (int32_t *)malloc((size_t)n * 3 * sizeof(int32_t));
+    if (!in->rec_i1 || !in->rec_i2 || !in->rec_axis || !in->rec_c || !in->sumidx || !in->sgn || !tuv) {
+        free(tuv);
+        return 0;
+    }
+    for (int t = 0; t <= Ltab; ++t) {
+        for (int u = 0; u <= Ltab - t; ++u) {
+            for (int v = 0; v <= Ltab - t - u; ++v) {
+                int h = aim_tuv_idx(t, u, v);
+                int e[3] = {t, u, v};
+                tuv[3 * h] = t; tuv[3 * h + 1] = u; tuv[3 * h + 2] = v;
+                if (h == 0) continue;
+                int ax = (t > 0) ? 0 : ((u > 0) ? 1 : 2);
+                int k = e[ax];
+                e[ax] = k - 1;
+                in->rec_axis[h] = (int8_t)ax;
+                in->rec_i1[h] = aim_tuv_idx(e[0], e[1], e[2]);
+                if (k > 1) {
+                    e[ax] = k - 2;
+                    in->rec_i2[h] = aim_tuv_idx(e[0], e[1], e[2]);
+                    in->rec_c[h] = (double)(k - 1);
+                }
+            }
+        }
+    }
+    for (int a = 0; a < in->nhp; ++a) {
+        in->sgn[a] = ((tuv[3 * a] + tuv[3 * a + 1] + tuv[3 * a + 2]) & 1) ? -1.0 : 1.0;
+        for (int b = 0; b < in->nhp; ++b) {
+            in->sumidx[(size_t)a * in->nhp + b] = aim_tuv_idx(
+                tuv[3 * a] + tuv[3 * b], tuv[3 * a + 1] + tuv[3 * b + 1], tuv[3 * a + 2] + tuv[3 * b + 2]);
+        }
+    }
+    free(tuv);
+    return qints_boys_table(in);
+}
+
+/* -------------------------------------------------------------------------
+ * Primitive-pair data
+ * ------------------------------------------------------------------------- */
+
+#define QINTS_E_DOUBLES ((QINTS_LMAX + 1) * (QINTS_LMAX + 3) * (2 * QINTS_LMAX + 4))
+
+/* sb == NULL builds the one-centre "pair" of sa with the constant function 1 */
+static int qints_pair_build(const qints_shell *sa, const qints_shell *sb, qints_pair *pr)
+{
+    static const double unit_w = 1.0, unit_alpha = 0.0;
+    qints_shell unit;
+    if (!sb) {
+        memset(&unit, 0, sizeof(unit));
+        memcpy(unit.center, sa->center, sizeof(unit.center));
+        unit.ncart = unit.nfunc = unit.nprim = 1;
+        unit.alpha = (double *)&unit_alpha;
+        unit.W = (double *)&unit_w;
+        sb = &unit;
+    }
+    int la = sa->l, lb = sb->l, L = la + lb;
+    pr->L = L;
+    pr->nh = QINTS_NH(L);
+    pr->na = sa->nfunc;
+    pr->nb = sb->nfunc;
+    pr->nab = sa->nfunc * sb->nfunc;
+    pr->npp = 0;
+    int nmax = sa->nprim * sb->nprim;
+    size_t blk = (size_t)pr->nh * (size_t)pr->nab;
+    pr->p = (double *)malloc((size_t)nmax * sizeof(double));
+    pr->P = (double *)malloc((size_t)nmax * 3 * sizeof(double));
+    pr->H = (double *)calloc((size_t)nmax * blk, sizeof(double));
+    double *E = (double *)malloc(3 * QINTS_E_DOUBLES * sizeof(double));
+    double *g = (double *)malloc((size_t)pr->nh * (size_t)sb->nfunc * sizeof(double));
+    if (!pr->p || !pr->P || !pr->H || !E || !g) {
+        free(E); free(g);
+        return 0;
+    }
+    double *Ex = E, *Ey = E + QINTS_E_DOUBLES, *Ez = E + 2 * QINTS_E_DOUBLES;
+    double AB[3] = {sa->center[0] - sb->center[0], sa->center[1] - sb->center[1], sa->center[2] - sb->center[2]};
+    double R2 = AB[0] * AB[0] + AB[1] * AB[1] + AB[2] * AB[2];
+    int nt = L + 2;
+    for (int a = 0; a < sa->nprim; ++a) {
+        for (int b = 0; b < sb->nprim; ++b) {
+            double al = sa->alpha[a], be = sb->alpha[b], p = al + be;
+            double arg = al * be / p * R2;
+            if (arg > QINTS_PAIR_EXP_MAX) continue;
+            int k = pr->npp++;
+            double *P = pr->P + 3 * k, *H = pr->H + (size_t)k * blk;
+            pr->p[k] = p;
+            for (int ax = 0; ax < 3; ++ax) P[ax] = (al * sa->center[ax] + be * sb->center[ax]) / p;
+            qints_e1d(la, lb, p, P[0] - sa->center[0], P[0] - sb->center[0], exp(-arg), Ex);
+            qints_e1d(la, lb, p, P[1] - sa->center[1], P[1] - sb->center[1], 1.0, Ey);
+            qints_e1d(la, lb, p, P[2] - sa->center[2], P[2] - sb->center[2], 1.0, Ez);
+            for (int ca = 0; ca < sa->ncart; ++ca) {
+                const double *Wa = sa->W + (size_t)a * sa->nfunc * sa->ncart;
+                int used = 0;
+                for (int i = 0; i < sa->nfunc; ++i) used |= (Wa[i * sa->ncart + ca] != 0.0);
+                if (!used) continue;
+                int ea[3];
+                qints_cart_exps(la, ca, ea);
+                memset(g, 0, (size_t)pr->nh * (size_t)sb->nfunc * sizeof(double));
+                for (int cb = 0; cb < sb->ncart; ++cb) {
+                    const double *Wb = sb->W + (size_t)b * sb->nfunc * sb->ncart;
+                    int eb[3];
+                    qints_cart_exps(lb, cb, eb);
+                    for (int j = 0; j < sb->nfunc; ++j) {
+                        double wb = Wb[j * sb->ncart + cb];
+                        if (wb == 0.0) continue;
+                        const double *x = Ex + (size_t)(ea[0] * (lb + 1) + eb[0]) * nt;
+                        const double *y = Ey + (size_t)(ea[1] * (lb + 1) + eb[1]) * nt;
+                        const double *z = Ez + (size_t)(ea[2] * (lb + 1) + eb[2]) * nt;
+                        for (int t = 0; t <= ea[0] + eb[0]; ++t) {
+                            for (int u = 0; u <= ea[1] + eb[1]; ++u) {
+                                double xy = wb * x[t] * y[u];
+                                for (int v = 0; v <= ea[2] + eb[2]; ++v) {
+                                    g[(size_t)aim_tuv_idx(t, u, v) * sb->nfunc + j] += xy * z[v];
+                                }
+                            }
+                        }
+                    }
+                }
+                for (int i = 0; i < sa->nfunc; ++i) {
+                    double wa = Wa[i * sa->ncart + ca];
+                    if (wa == 0.0) continue;
+                    for (int h = 0; h < pr->nh; ++h) {
+                        double *d = H + (size_t)h * pr->nab + (size_t)i * sb->nfunc;
+                        for (int j = 0; j < sb->nfunc; ++j) d[j] += wa * g[(size_t)h * sb->nfunc + j];
+                    }
+                }
+            }
+        }
+    }
+    free(E); free(g);
+    return 1;
+}
+
+/* -------------------------------------------------------------------------
+ * Shell-quartet kernel
+ * ------------------------------------------------------------------------- */
+
+typedef struct qints_work {
+    double *R, *I, *out, *tmp;
+    int64_t n_prim_skipped;
+    int32_t err;                /* first failure reported by a provider */
+} qints_work;
+
+static void qints_work_free(qints_work *w)
+{
+    free(w->R); free(w->I); free(w->out); free(w->tmp);
+}
+
+/* nab_max: largest AO-pair count of a shell pair */
+static int qints_work_alloc(const aim_ints *in, size_t nab_max, qints_work *w)
+{
+    w->R = (double *)malloc((size_t)QINTS_NH(in->Ltab) * sizeof(double));
+    w->I = (double *)malloc((size_t)in->nhp * nab_max * sizeof(double));
+    w->out = (double *)malloc(nab_max * nab_max * sizeof(double));
+    w->tmp = (double *)malloc(nab_max * nab_max * sizeof(double));
+    return w->R && w->I && w->out && w->tmp;
+}
+
+static size_t qints_nab_max(const aim_ints *in)
+{
+    size_t m = 1;
+    for (int32_t s = 0; s < in->nsh; ++s) {
+        if ((size_t)in->sh[s].nfunc > m) m = (size_t)in->sh[s].nfunc;
+    }
+    return m * m;
+}
+
+/* Primitive quartets with qp_bra qp_ket < tau_prim are skipped (tau_prim <= 0: none) */
+static void qints_quartet_oriented(
+    const aim_ints *in, const qints_pair *bra, const qints_pair *ket, double tau_prim, qints_work *w, double *out)
+{
+    int nh1 = bra->nh, nh2 = ket->nh, nab = bra->nab, ncd = ket->nab, L = bra->L + ket->L;
+    double *R = w->R, *I = w->I;
+    memset(out, 0, (size_t)nab * (size_t)ncd * sizeof(double));
+    for (int i = 0; i < bra->npp; ++i) {
+        double p = bra->p[i];
+        const double *P = bra->P + 3 * i;
+        const double *H1 = bra->H + (size_t)i * nh1 * nab;
+        memset(I, 0, (size_t)nh1 * (size_t)ncd * sizeof(double));
+        int used = 0;
+        for (int k = 0; k < ket->npp; ++k) {
+            if (tau_prim > 0.0 && bra->qp[i] * ket->qp[k] < tau_prim) {
+                ++w->n_prim_skipped;
+                continue;
+            }
+            used = 1;
+            double q = ket->p[k];
+            const double *Q = ket->P + 3 * k;
+            const double *H2 = ket->H + (size_t)k * nh2 * ncd;
+            double X[3] = {P[0] - Q[0], P[1] - Q[1], P[2] - Q[2]};
+            double pref = 2.0 * AIM_PI * AIM_PI * AIM_SQRT_PI / (p * q * sqrt(p + q));
+            qints_hermite_R(in, L, p * q / (p + q), X, pref, R);
+            for (int a = 0; a < nh1; ++a) {
+                const int32_t *idx = in->sumidx + (size_t)a * in->nhp;
+                double *restrict d = I + (size_t)a * ncd;
+                if (ncd == 1) {
+                    double s = 0.0;
+                    for (int b = 0; b < nh2; ++b) s += in->sgn[b] * R[idx[b]] * H2[b];
+                    d[0] += s;
+                    continue;
+                }
+                int b = 0;
+                for (; b + 4 <= nh2; b += 4) {
+                    double r0 = in->sgn[b] * R[idx[b]], r1 = in->sgn[b + 1] * R[idx[b + 1]];
+                    double r2 = in->sgn[b + 2] * R[idx[b + 2]], r3 = in->sgn[b + 3] * R[idx[b + 3]];
+                    const double *restrict s0 = H2 + (size_t)b * ncd, *restrict s1 = s0 + ncd;
+                    const double *restrict s2 = s1 + ncd, *restrict s3 = s2 + ncd;
+                    for (int c = 0; c < ncd; ++c) d[c] += r0 * s0[c] + r1 * s1[c] + r2 * s2[c] + r3 * s3[c];
+                }
+                for (; b < nh2; ++b) {
+                    double r = in->sgn[b] * R[idx[b]];
+                    const double *restrict s = H2 + (size_t)b * ncd;
+                    for (int c = 0; c < ncd; ++c) d[c] += r * s[c];
+                }
+            }
+        }
+        if (!used) continue;
+        for (int a = 0; a < nh1; ++a) {
+            const double *s = I + (size_t)a * ncd;
+            for (int m = 0; m < nab; ++m) {
+                double h = H1[(size_t)a * nab + m];
+                if (h == 0.0) continue;
+                double *restrict d = out + (size_t)m * ncd;
+                for (int c = 0; c < ncd; ++c) d[c] += h * s[c];
+            }
+        }
+    }
+}
+
+static double qints_quartet_cost(const qints_pair *bra, const qints_pair *ket)
+{
+    return (double)bra->npp * (double)bra->nh * (double)ket->nab *
+           ((double)ket->npp * (double)ket->nh + (double)bra->nab);
+}
+
+/* (ab|cd) into out[nab * ncd]; evaluates the cheaper of the two bra/ket orientations. With tau > 0 primitive
+ * quartets are dropped whose Cauchy-Schwarz bounds sum to less than tau per integral. */
+static void qints_quartet(
+    const aim_ints *in, const qints_pair *bra, const qints_pair *ket, double tau, qints_work *w, double *out)
+{
+    if (in->pstate) {
+        /* shell-level screening only: a provider applies its own primitive cutoffs */
+        int32_t rc = in->prov.eri_shells(in->pstate, bra->A, bra->B, ket->A, ket->B, out);
+        if (rc != AIM_OK) {
+            if (w->err == AIM_OK) w->err = rc;
+            memset(out, 0, (size_t)bra->nab * (size_t)ket->nab * sizeof(double));
+        }
+        return;
+    }
+    double tau_prim = (tau > 0.0 && bra->npp && ket->npp) ? tau / ((double)bra->npp * (double)ket->npp) : 0.0;
+    if (qints_quartet_cost(ket, bra) < qints_quartet_cost(bra, ket)) {
+        qints_quartet_oriented(in, ket, bra, tau_prim, w, w->tmp);
+        for (int m = 0; m < bra->nab; ++m) {
+            for (int c = 0; c < ket->nab; ++c) {
+                out[(size_t)m * ket->nab + c] = w->tmp[(size_t)c * bra->nab + m];
+            }
+        }
+    } else {
+        qints_quartet_oriented(in, bra, ket, tau_prim, w, out);
+    }
+}
+
+/* -------------------------------------------------------------------------
+ * Cauchy-Schwarz factors
+ * ------------------------------------------------------------------------- */
+
+static double qints_diag_max(const aim_ints *in, const qints_pair *pr, qints_work *w)
+{
+    double m = 0.0;
+    qints_quartet(in, pr, pr, 0.0, w, w->out);
+    for (int i = 0; i < pr->nab; ++i) {
+        double v = fabs(w->out[(size_t)i * pr->nab + i]);
+        if (v > m) m = v;
+    }
+    return m;
+}
+
+static int qints_pair_schwarz(const aim_ints *in, qints_pair *pr, qints_work *w)
+{
+    pr->qp = (double *)malloc((size_t)(pr->npp ? pr->npp : 1) * sizeof(double));
+    if (!pr->qp) return 0;
+    for (int k = 0; k < pr->npp; ++k) {
+        qints_pair one = *pr;
+        one.npp = 1;
+        one.p = pr->p + k;
+        one.P = pr->P + 3 * k;
+        one.H = pr->H + (size_t)k * pr->nh * pr->nab;
+        pr->qp[k] = sqrt(qints_diag_max(in, &one, w));
+    }
+    pr->Q = (pr->npp == 1) ? pr->qp[0] : sqrt(qints_diag_max(in, pr, w));
+    return 1;
+}
+
+/* -------------------------------------------------------------------------
+ * Public handle
+ * ------------------------------------------------------------------------- */
+
+static int32_t qints_pair_id(int32_t A, int32_t B)
+{
+    return A * (A + 1) / 2 + B;
+}
+
+/* Completes a shell-only handle: tables, shell pairs and Schwarz factors */
+static int32_t qints_finish(aim_ints *in)
+{
+    in->npair = in->nsh * (in->nsh + 1) / 2;
+    in->pair = (qints_pair *)calloc((size_t)in->npair, sizeof(qints_pair));
+    if (!in->pair || !qints_build_tables(in, 4 * in->lmax, 2 * in->lmax)) return AIM_ERR_NOMEM;
+    qints_work w = {0};
+    int32_t rc = qints_work_alloc(in, qints_nab_max(in), &w) ? AIM_OK : AIM_ERR_NOMEM;
+    for (int32_t A = 0; A < in->nsh && rc == AIM_OK; ++A) {
+        for (int32_t B = 0; B <= A && rc == AIM_OK; ++B) {
+            qints_pair *pr = &in->pair[qints_pair_id(A, B)];
+            pr->A = A;
+            pr->B = B;
+            if (in->pstate) {
+                pr->L = in->sh[A].l + in->sh[B].l;
+                pr->na = in->sh[A].nfunc;
+                pr->nb = in->sh[B].nfunc;
+                pr->nab = pr->na * pr->nb;
+            } else if (!qints_pair_build(&in->sh[A], &in->sh[B], pr)) {
+                rc = AIM_ERR_NOMEM;
+                break;
+            }
+            if (!qints_pair_schwarz(in, pr, &w)) rc = AIM_ERR_NOMEM;
+            if (w.err != AIM_OK) rc = w.err;
+        }
+    }
+    qints_work_free(&w);
+    return rc;
+}
+
+aim_ints *aim_ints_create(const aim_wfn *wfn)
+{
+    aim_ints *in = qints_create_shells(wfn);
+    if (in && qints_finish(in) != AIM_OK) {
+        aim_ints_destroy(in);
+        return NULL;
+    }
+    return in;
+}
+
+aim_ints *aim_ints_create_with_provider(
+    const aim_wfn *wfn, const aim_ints_provider *provider, int32_t *status_out)
+{
+    int32_t rc = AIM_ERR_ARG;
+    aim_ints *in = NULL;
+    if (wfn && provider && provider->abi_version == AIM_INTS_PROVIDER_ABI && provider->name && provider->version &&
+        provider->create && provider->destroy && provider->pair_1e && provider->eri_shells) {
+        in = qints_create_shells(wfn);
+    }
+    if (in) {
+        aim_ints_shell_view *view = (aim_ints_shell_view *)calloc((size_t)in->nsh, sizeof(*view));
+        rc = AIM_ERR_NOMEM;
+        if (view) {
+            for (int32_t i = 0; i < in->nsh; ++i) {
+                const qints_shell *sh = &in->sh[i];
+                view[i].l = sh->l;
+                view[i].nfunc = sh->nfunc;
+                view[i].nprim = sh->nprim;
+                memcpy(view[i].center, sh->center, sizeof(view[i].center));
+                view[i].exponents = sh->alpha;
+                view[i].weights = sh->W;
+            }
+            in->prov = *provider;
+            snprintf(in->provider, sizeof(in->provider), "%s %s", provider->name, provider->version);
+            rc = AIM_OK;
+            in->pstate = provider->create(in->nsh, view, in->natom, in->Z, in->xyz, &rc);
+            if (!in->pstate && rc == AIM_OK) rc = AIM_ERR_ARG;
+            if (in->pstate) rc = qints_finish(in);
+        }
+        free(view);
+        if (rc != AIM_OK) {
+            aim_ints_destroy(in);
+            in = NULL;
+        }
+    }
+    if (status_out) *status_out = rc;
+    return in;
+}
+
+const char *aim_ints_provider_name(const aim_ints *in)
+{
+    return in ? in->provider : "";
+}
+
+int32_t aim_ints_nao(const aim_ints *in)
+{
+    return in ? in->nao : 0;
+}
+
+int32_t aim_ints_nshells(const aim_ints *in)
+{
+    return in ? in->nsh : 0;
+}
+
+int32_t aim_ints_shell(
+    const aim_ints *in, int32_t ish, int32_t *l_out, int32_t *nfunc_out, int32_t *nprim_out, int32_t *ao_out)
+{
+    if (!in || ish < 0 || ish >= in->nsh) return AIM_ERR_ARG;
+    const qints_shell *sh = &in->sh[ish];
+    if (l_out) *l_out = sh->l;
+    if (nfunc_out) *nfunc_out = sh->nfunc;
+    if (nprim_out) *nprim_out = sh->nprim;
+    if (ao_out) memcpy(ao_out, sh->ao, (size_t)sh->nfunc * sizeof(int32_t));
+    return AIM_OK;
+}
+
+int32_t aim_ints_schwarz(const aim_ints *in, double *Q_out)
+{
+    if (!in || !Q_out) return AIM_ERR_ARG;
+    for (int32_t k = 0; k < in->npair; ++k) {
+        const qints_pair *pr = &in->pair[k];
+        Q_out[(size_t)pr->A * in->nsh + pr->B] = pr->Q;
+        Q_out[(size_t)pr->B * in->nsh + pr->A] = pr->Q;
+    }
+    return AIM_OK;
+}
+
+int32_t aim_ints_boys(const aim_ints *in, int32_t m_max, double T, double *F_out)
+{
+    if (!in || !F_out || m_max < 0 || m_max > in->Ltab || !(T >= 0.0) || !isfinite(T)) return AIM_ERR_ARG;
+    qints_boys(in, m_max, T, F_out);
+    return AIM_OK;
+}
+
+int32_t aim_ints_eri_shells(
+    const aim_ints *in, int32_t a, int32_t b, int32_t c, int32_t d, double *out)
+{
+    if (!in || !out || a < 0 || b < 0 || c < 0 || d < 0 || a >= in->nsh || b >= in->nsh || c >= in->nsh ||
+        d >= in->nsh) {
+        return AIM_ERR_ARG;
+    }
+    const qints_pair *bra = &in->pair[a >= b ? qints_pair_id(a, b) : qints_pair_id(b, a)];
+    const qints_pair *ket = &in->pair[c >= d ? qints_pair_id(c, d) : qints_pair_id(d, c)];
+    int na = in->sh[a].nfunc, nb = in->sh[b].nfunc, nc = in->sh[c].nfunc, nd = in->sh[d].nfunc;
+    qints_work w = {0};
+    if (!qints_work_alloc(in, qints_nab_max(in), &w)) {
+        qints_work_free(&w);
+        return AIM_ERR_NOMEM;
+    }
+    qints_quartet(in, bra, ket, 0.0, &w, w.out);
+    int32_t rc = w.err;
+    for (int i = 0; i < na; ++i) {
+        for (int j = 0; j < nb; ++j) {
+            int ij = (a >= b) ? i * nb + j : j * na + i;
+            for (int k = 0; k < nc; ++k) {
+                for (int l = 0; l < nd; ++l) {
+                    int kl = (c >= d) ? k * nd + l : l * nc + k;
+                    out[(((size_t)i * nb + j) * nc + k) * nd + l] = w.out[(size_t)ij * ket->nab + kl];
+                }
+            }
+        }
+    }
+    qints_work_free(&w);
+    return rc;
+}
+
+/* -------------------------------------------------------------------------
+ * One-electron integrals
+ * ------------------------------------------------------------------------- */
+
+/* S, T, V of one shell pair, each [nfunc_a * nfunc_b] and zeroed by the caller */
+static int qints_pair_1e(
+    const aim_ints *in, const qints_shell *sa, const qints_shell *sb, double *S, double *T, double *V)
+{
+    qints_pair pr;
+    memset(&pr, 0, sizeof(pr));
+    if (!qints_pair_build(sa, sb, &pr)) {
+        qints_pair_free(&pr);
+        return 0;
+    }
+    int la = sa->l, lb = sb->l, nab = pr.nab, k = 0;
+    double *R = (double *)malloc((size_t)pr.nh * sizeof(double));
+    double *E = (double *)malloc(3 * QINTS_E_DOUBLES * sizeof(double));
+    double *g = (double *)malloc((size_t)sb->nfunc * sizeof(double));
+    if (!R || !E || !g) {
+        free(R); free(E); free(g);
+        qints_pair_free(&pr);
+        return 0;
+    }
+    double R2 = 0.0;
+    for (int ax = 0; ax < 3; ++ax) R2 += (sa->center[ax] - sb->center[ax]) * (sa->center[ax] - sb->center[ax]);
+    for (int a = 0; a < sa->nprim; ++a) {
+        for (int b = 0; b < sb->nprim; ++b) {
+            double al = sa->alpha[a], be = sb->alpha[b], p = al + be;
+            double arg = al * be / p * R2;
+            if (arg > QINTS_PAIR_EXP_MAX) continue;
+            const double *H = pr.H + (size_t)k * pr.nh * nab;
+            const double *P = pr.P + 3 * k;
+            ++k;
+            double sp = sqrt(AIM_PI / p), sp3 = sp * sp * sp;
+            if (S) {
+                for (int m = 0; m < nab; ++m) S[m] += sp3 * H[m];
+            }
+            if (V) {
+                for (int c = 0; c < in->natom; ++c) {
+                    if (in->Z[c] == 0.0) continue;
+                    double X[3] = {P[0] - in->xyz[3 * c], P[1] - in->xyz[3 * c + 1], P[2] - in->xyz[3 * c + 2]};
+                    qints_hermite_R(in, pr.L, p, X, -in->Z[c] * AIM_TWO_PI / p, R);
+                    for (int h = 0; h < pr.nh; ++h) {
+                        for (int m = 0; m < nab; ++m) V[m] += R[h] * H[(size_t)h * nab + m];
+                    }
+                }
+            }
+            if (T) {
+                double *Ex = E, *Ey = E + QINTS_E_DOUBLES, *Ez = E + 2 * QINTS_E_DOUBLES;
+                for (int ax = 0; ax < 3; ++ax) {
+                    qints_e1d(la, lb + 2, p, P[ax] - sa->center[ax], P[ax] - sb->center[ax],
+                              ax == 0 ? exp(-arg) : 1.0, E + ax * QINTS_E_DOUBLES);
+                }
+                int nj = lb + 3, nt = la + lb + 4;
+                for (int ca = 0; ca < sa->ncart; ++ca) {
+                    int ea[3];
+                    qints_cart_exps(la, ca, ea);
+                    memset(g, 0, (size_t)sb->nfunc * sizeof(double));
+                    for (int cb = 0; cb < sb->ncart; ++cb) {
+                        int eb[3];
+                        qints_cart_exps(lb, cb, eb);
+                        const double *line[3] = {Ex + (size_t)ea[0] * nj * nt, Ey + (size_t)ea[1] * nj * nt,
+                                                 Ez + (size_t)ea[2] * nj * nt};
+                        double s1[3], t1[3];
+                        for (int ax = 0; ax < 3; ++ax) {
+                            int j = eb[ax];
+                            s1[ax] = line[ax][(size_t)j * nt];
+                            t1[ax] = be * (double)(2 * j + 1) * s1[ax] -
+                                     2.0 * be * be * line[ax][(size_t)(j + 2) * nt] -
+                                     ((j >= 2) ? 0.5 * (double)(j * (j - 1)) * line[ax][(size_t)(j - 2) * nt] : 0.0);
+                        }
+                        double kin = sp3 * (t1[0] * s1[1] * s1[2] + s1[0] * t1[1] * s1[2] + s1[0] * s1[1] * t1[2]);
+                        for (int j = 0; j < sb->nfunc; ++j) {
+                            g[j] += sb->W[((size_t)b * sb->nfunc + j) * sb->ncart + cb] * kin;
+                        }
+                    }
+                    for (int i = 0; i < sa->nfunc; ++i) {
+                        double wa = sa->W[((size_t)a * sa->nfunc + i) * sa->ncart + ca];
+                        for (int j = 0; j < sb->nfunc; ++j) T[i * sb->nfunc + j] += wa * g[j];
+                    }
+                }
+            }
+        }
+    }
+    free(R); free(E); free(g);
+    qints_pair_free(&pr);
+    return 1;
+}
+
+/* S, T, V (nullable) of all shell pairs of a handle, internal or provider */
+static int32_t qints_int1e(const aim_ints *in, double *S_out, double *T_out, double *Vnuc_out)
+{
+    size_t nao = (size_t)in->nao, nab = qints_nab_max(in);
+    double *blk = (double *)malloc(3 * nab * sizeof(double));
+    if (!blk) return AIM_ERR_NOMEM;
+    double *out[3] = {S_out, T_out, Vnuc_out};
+    int32_t rc = AIM_OK;
+    for (int32_t A = 0; A < in->nsh && rc == AIM_OK; ++A) {
+        for (int32_t B = 0; B <= A; ++B) {
+            const qints_shell *sa = &in->sh[A], *sb = &in->sh[B];
+            double *S = S_out ? blk : NULL, *T = T_out ? blk + nab : NULL, *V = Vnuc_out ? blk + 2 * nab : NULL;
+            memset(blk, 0, 3 * nab * sizeof(double));
+            if (in->pstate) {
+                rc = in->prov.pair_1e(in->pstate, A, B, S, T, V);
+            } else if (!qints_pair_1e(in, sa, sb, S, T, V)) {
+                rc = AIM_ERR_NOMEM;
+            }
+            if (rc != AIM_OK) break;
+            for (int m = 0; m < 3; ++m) {
+                if (!out[m]) continue;
+                for (int i = 0; i < sa->nfunc; ++i) {
+                    for (int j = 0; j < sb->nfunc; ++j) {
+                        size_t mu = (size_t)sa->ao[i], nu = (size_t)sb->ao[j];
+                        if (A == B && mu < nu) continue;
+                        double v = blk[(size_t)m * nab + (size_t)i * sb->nfunc + j];
+                        out[m][mu * nao + nu] = v;
+                        out[m][nu * nao + mu] = v;
+                    }
+                }
+            }
+        }
+    }
+    free(blk);
+    return rc;
+}
+
+int32_t aim_ints_int1e(const aim_ints *in, double *S_out, double *T_out, double *Vnuc_out)
+{
+    return in ? qints_int1e(in, S_out, T_out, Vnuc_out) : AIM_ERR_ARG;
+}
+
+int32_t aim_md_int1e(
+    const aim_wfn *wfn,
+    double *S_out,
+    double *T_out,
+    double *Vnuc_out)
+{
+    if (!wfn) return AIM_ERR_ARG;
+    aim_ints *in = qints_create_shells(wfn);
+    if (!in) return AIM_ERR_ARG;
+    int32_t rc = qints_build_tables(in, 2 * in->lmax, 0) ? qints_int1e(in, S_out, T_out, Vnuc_out) : AIM_ERR_NOMEM;
+    aim_ints_destroy(in);
+    return rc;
+}
+
+/* -------------------------------------------------------------------------
+ * Dense electron repulsion integrals
+ * ------------------------------------------------------------------------- */
+
+typedef struct qints_tally {
+    aim_ints_stats st;
+    int32_t          fail;      /* AIM_OK or the first error */
+} qints_tally;
+
+static void qints_tally_sum(const qints_tally *t, int32_t n, aim_ints_stats *out)
+{
+    memset(out, 0, sizeof(*out));
+    for (int32_t i = 0; i < n; ++i) {
+        out->n_quartets += t[i].st.n_quartets;
+        out->n_screened += t[i].st.n_screened;
+        out->n_prim_screened += t[i].st.n_prim_screened;
+        out->screened_bound = fmax(out->screened_bound, t[i].st.screened_bound);
+    }
+}
+
+typedef struct qints_dense_job {
+    const aim_ints *in;
+    double           *eri;
+    double            tau;
+    int32_t           nbin;
+    qints_tally      *tally;    /* [nbin] */
+} qints_dense_job;
+
+/* Writes the symmetry orbit of every unique AO quartet of a canonical shell quartet exactly once */
+static void qints_scatter_dense(const aim_ints *in, const qints_pair *bra, const qints_pair *ket,
+                                const double *blk, double *eri)
+{
+    const qints_shell *sa = &in->sh[bra->A], *sb = &in->sh[bra->B];
+    const qints_shell *sc = &in->sh[ket->A], *sd = &in->sh[ket->B];
+    size_t n = (size_t)in->nao;
+    for (int ij = 0; ij < bra->nab; ++ij) {
+        int i = ij / sb->nfunc, j = ij % sb->nfunc;
+        if (bra->A == bra->B && i < j) continue;
+        for (int kl = 0; kl < ket->nab; ++kl) {
+            int k = kl / sd->nfunc, l = kl % sd->nfunc;
+            if (ket->A == ket->B && k < l) continue;
+            if (bra == ket && ij < kl) continue;
+            size_t m = (size_t)sa->ao[i], q = (size_t)sb->ao[j], r = (size_t)sc->ao[k], s = (size_t)sd->ao[l];
+            double v = blk ? blk[(size_t)ij * ket->nab + kl] : 0.0;
+            eri[((m * n + q) * n + r) * n + s] = v;
+            eri[((q * n + m) * n + r) * n + s] = v;
+            eri[((m * n + q) * n + s) * n + r] = v;
+            eri[((q * n + m) * n + s) * n + r] = v;
+            eri[((r * n + s) * n + m) * n + q] = v;
+            eri[((s * n + r) * n + m) * n + q] = v;
+            eri[((r * n + s) * n + q) * n + m] = v;
+            eri[((s * n + r) * n + q) * n + m] = v;
+        }
+    }
+}
+
+/* every quartet has one owner, so any distribution of bins over threads gives identical results */
+static void qints_dense_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    qints_dense_job *jb = (qints_dense_job *)arg;
+    const aim_ints *in = jb->in;
+    for (aim_int bin = begin; bin < end; ++bin) {
+        qints_tally *t = &jb->tally[bin];
+        qints_work w = {0};
+        if (!qints_work_alloc(in, qints_nab_max(in), &w)) {
+            t->fail = AIM_ERR_NOMEM;
+            qints_work_free(&w);
+            continue;
+        }
+        int64_t count = 0;
+        for (int32_t pb = 0; pb < in->npair; ++pb) {
+            for (int32_t pk = 0; pk <= pb; ++pk, ++count) {
+                if (count % jb->nbin != bin) continue;
+                const qints_pair *bra = &in->pair[pb], *ket = &in->pair[pk];
+                ++t->st.n_quartets;
+                double bound = bra->Q * ket->Q;
+                if (jb->tau > 0.0 && bound < jb->tau) {
+                    ++t->st.n_screened;
+                    t->st.screened_bound = fmax(t->st.screened_bound, bound);
+                    qints_scatter_dense(in, bra, ket, NULL, jb->eri);
+                    continue;
+                }
+                qints_quartet(in, bra, ket, jb->tau, &w, w.out);
+                qints_scatter_dense(in, bra, ket, w.out, jb->eri);
+            }
+        }
+        t->st.n_prim_screened = w.n_prim_skipped;
+        t->fail = w.err;
+        qints_work_free(&w);
+    }
+}
+
+int32_t aim_ints_eri_dense(
+    aim_ctx *ctx, const aim_ints *in, double tau, double *eri_out, aim_ints_stats *stats_out)
+{
+    if (!in || !eri_out || !(tau >= 0.0)) return AIM_ERR_ARG;
+    int32_t nbin = (ctx && ctx->n_threads > 1) ? ctx->n_threads : 1;
+    qints_tally *tally = (qints_tally *)calloc((size_t)nbin, sizeof(qints_tally));
+    if (!tally) return AIM_ERR_NOMEM;
+    qints_dense_job jb = {in, eri_out, tau, nbin, tally};
+    aim_parallel_for(ctx, (aim_int)nbin, qints_dense_worker, &jb);
+    int32_t rc = AIM_OK;
+    for (int32_t i = 0; i < nbin; ++i) {
+        if (tally[i].fail != AIM_OK) rc = tally[i].fail;
+    }
+    if (stats_out) {
+        qints_tally_sum(tally, nbin, stats_out);
+        memcpy(stats_out->provider, in->provider, sizeof(stats_out->provider));
+    }
+    free(tally);
+    return rc;
+}
+
+int32_t aim_md_int2e_full(aim_ctx *ctx, const aim_wfn *wfn, double *eri_out)
+{
+    if (!wfn || !eri_out) return AIM_ERR_ARG;
+    aim_ints *in = aim_ints_create(wfn);
+    if (!in) return AIM_ERR_ARG;
+    int32_t rc = aim_ints_eri_dense(ctx, in, 0.0, eri_out, NULL);
+    aim_ints_destroy(in);
+    return rc;
+}
+
+/* -------------------------------------------------------------------------
+ * Direct Coulomb and exchange builds
+ * ------------------------------------------------------------------------- */
+
+/* Quartets are dealt into this fixed number of batches, whatever the thread count. Each batch sums into its own
+ * J and K; the batches of one wave (one per thread) run concurrently and are then added in batch order, so the
+ * result does not depend on the number of threads. Memory: threads x (2 n_dm nao^2 + one quartet workspace). */
+#define QINTS_NBATCH 61
+
+typedef struct qints_jk_slot {
+    qints_work  w;
+    double     *J, *K;
+    qints_tally t;
+} qints_jk_slot;
+
+typedef struct qints_jk_job {
+    const aim_ints *in;
+    int32_t           n_dm, want_j, want_k, batch0;
+    int32_t           symmetric;
+    const double     *D;       /* [n_dm * nao * nao] */
+    const double     *Ds;      /* [nsh * nsh] largest |D| of a shell block, both triangles, all densities */
+    double            tau;
+    qints_jk_slot    *slot;
+} qints_jk_job;
+
+static void qints_digest(const qints_jk_job *jb, const qints_pair *bra, const qints_pair *ket, qints_jk_slot *sl)
+{
+    const aim_ints *in = jb->in;
+    const qints_shell *sa = &in->sh[bra->A], *sb = &in->sh[bra->B];
+    const qints_shell *sc = &in->sh[ket->A], *sd = &in->sh[ket->B];
+    size_t n = (size_t)in->nao;
+    for (int ij = 0; ij < bra->nab; ++ij) {
+        int i = ij / sb->nfunc, j = ij % sb->nfunc;
+        if (bra->A == bra->B && i < j) continue;
+        for (int kl = 0; kl < ket->nab; ++kl) {
+            int k = kl / sd->nfunc, l = kl % sd->nfunc;
+            if (ket->A == ket->B && k < l) continue;
+            if (bra == ket && ij < kl) continue;
+            size_t m = (size_t)sa->ao[i], q = (size_t)sb->ao[j], r = (size_t)sc->ao[k], s = (size_t)sd->ao[l];
+            double v = sl->w.out[(size_t)ij * ket->nab + kl];
+            if (m == q) v *= 0.5;
+            if (r == s) v *= 0.5;
+            if (bra == ket && ij == kl) v *= 0.5;
+            for (int32_t d = 0; d < jb->n_dm; ++d) {
+                const double *D = jb->D + (size_t)d * n * n;
+                if (jb->symmetric) {
+                    /* half of the images; the caller adds the transpose */
+                    if (jb->want_j) {
+                        double *J = sl->J + (size_t)d * n * n;
+                        J[m * n + q] += 2.0 * v * D[r * n + s];
+                        J[r * n + s] += 2.0 * v * D[m * n + q];
+                    }
+                    if (jb->want_k) {
+                        double *K = sl->K + (size_t)d * n * n;
+                        K[m * n + r] += v * D[q * n + s];
+                        K[q * n + r] += v * D[m * n + s];
+                        K[m * n + s] += v * D[q * n + r];
+                        K[q * n + s] += v * D[m * n + r];
+                    }
+                    continue;
+                }
+                if (jb->want_j) {
+                    double *J = sl->J + (size_t)d * n * n;
+                    double jab = v * (D[r * n + s] + D[s * n + r]), jcd = v * (D[m * n + q] + D[q * n + m]);
+                    J[m * n + q] += jab;
+                    J[q * n + m] += jab;
+                    J[r * n + s] += jcd;
+                    J[s * n + r] += jcd;
+                }
+                if (jb->want_k) {
+                    double *K = sl->K + (size_t)d * n * n;
+                    K[m * n + r] += v * D[q * n + s];
+                    K[q * n + r] += v * D[m * n + s];
+                    K[m * n + s] += v * D[q * n + r];
+                    K[q * n + s] += v * D[m * n + r];
+                    K[r * n + m] += v * D[s * n + q];
+                    K[s * n + m] += v * D[r * n + q];
+                    K[r * n + q] += v * D[s * n + m];
+                    K[s * n + q] += v * D[r * n + m];
+                }
+            }
+        }
+    }
+}
+
+static void qints_jk_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    qints_jk_job *jb = (qints_jk_job *)arg;
+    const aim_ints *in = jb->in;
+    size_t ns = (size_t)in->nsh;
+    for (aim_int is = begin; is < end; ++is) {
+        qints_jk_slot *sl = &jb->slot[is];
+        int64_t batch = jb->batch0 + is, count = 0;
+        for (int32_t pb = 0; pb < in->npair; ++pb) {
+            for (int32_t pk = 0; pk <= pb; ++pk, ++count) {
+                if (count % QINTS_NBATCH != batch) continue;
+                const qints_pair *bra = &in->pair[pb], *ket = &in->pair[pk];
+                ++sl->t.st.n_quartets;
+                double tau = 0.0;
+                if (jb->tau > 0.0) {
+                    size_t A = (size_t)bra->A, B = (size_t)bra->B, C = (size_t)ket->A, E = (size_t)ket->B;
+                    double dm = 0.0;
+                    if (jb->want_j) dm = fmax(jb->Ds[A * ns + B], jb->Ds[C * ns + E]);
+                    if (jb->want_k) {
+                        dm = fmax(dm, fmax(fmax(jb->Ds[A * ns + C], jb->Ds[A * ns + E]),
+                                           fmax(jb->Ds[B * ns + C], jb->Ds[B * ns + E])));
+                    }
+                    double bound = bra->Q * ket->Q * dm;
+                    if (bound < jb->tau) {
+                        ++sl->t.st.n_screened;
+                        sl->t.st.screened_bound = fmax(sl->t.st.screened_bound, bound);
+                        continue;
+                    }
+                    tau = jb->tau / dm;
+                }
+                qints_quartet(in, bra, ket, tau, &sl->w, sl->w.out);
+                qints_digest(jb, bra, ket, sl);
+            }
+        }
+    }
+}
+
+/* M <- M + M^T for each of n_dm square matrices */
+static void qints_add_transpose(double *M, int32_t n_dm, size_t n)
+{
+    for (int32_t d = 0; d < n_dm; ++d) {
+        double *A = M + (size_t)d * n * n;
+        for (size_t i = 0; i < n; ++i) {
+            for (size_t j = 0; j <= i; ++j) {
+                double v = A[i * n + j] + A[j * n + i];
+                A[i * n + j] = v;
+                A[j * n + i] = v;
+            }
+        }
+    }
+}
+
+int32_t aim_ints_jk(
+    aim_ctx *ctx,
+    const aim_ints *in,
+    int32_t n_dm,
+    const double *D,
+    double tau,
+    double *J_out,
+    double *K_out,
+    aim_ints_stats *stats_out)
+{
+    if (!in || n_dm < 1 || !D || !(tau >= 0.0) || (!J_out && !K_out)) return AIM_ERR_ARG;
+    size_t n = (size_t)in->nao, ns = (size_t)in->nsh, len = (size_t)n_dm * n * n;
+    for (size_t i = 0; i < len; ++i) {
+        if (!isfinite(D[i])) return AIM_ERR_ARG;
+    }
+    /* exactly symmetric densities need half of the updates */
+    int32_t symmetric = 1;
+    for (int32_t d = 0; d < n_dm && symmetric; ++d) {
+        const double *Dd = D + (size_t)d * n * n;
+        for (size_t i = 0; i < n && symmetric; ++i) {
+            for (size_t j = 0; j < i; ++j) {
+                if (Dd[i * n + j] != Dd[j * n + i]) {
+                    symmetric = 0;
+                    break;
+                }
+            }
+        }
+    }
+    int32_t nslot = (ctx && ctx->n_threads > 1) ? ctx->n_threads : 1;
+    if (nslot > QINTS_NBATCH) nslot = QINTS_NBATCH;
+    double *Ds = (double *)calloc(ns * ns, sizeof(double));
+    qints_jk_slot *slot = (qints_jk_slot *)calloc((size_t)nslot, sizeof(qints_jk_slot));
+    qints_tally *tally = (qints_tally *)calloc(QINTS_NBATCH, sizeof(qints_tally));
+    int32_t rc = (Ds && slot && tally) ? AIM_OK : AIM_ERR_NOMEM;
+    for (int32_t s = 0; s < nslot && rc == AIM_OK; ++s) {
+        if (!qints_work_alloc(in, qints_nab_max(in), &slot[s].w)) rc = AIM_ERR_NOMEM;
+        if (J_out && !(slot[s].J = (double *)malloc(len * sizeof(double)))) rc = AIM_ERR_NOMEM;
+        if (K_out && !(slot[s].K = (double *)malloc(len * sizeof(double)))) rc = AIM_ERR_NOMEM;
+    }
+    if (rc == AIM_OK) {
+        for (size_t A = 0; A < ns; ++A) {
+            for (size_t B = 0; B < ns; ++B) {
+                const qints_shell *sa = &in->sh[A], *sb = &in->sh[B];
+                double m = 0.0;
+                for (int32_t d = 0; d < n_dm; ++d) {
+                    const double *Dd = D + (size_t)d * n * n;
+                    for (int i = 0; i < sa->nfunc; ++i) {
+                        for (int j = 0; j < sb->nfunc; ++j) {
+                            size_t mu = (size_t)sa->ao[i], nu = (size_t)sb->ao[j];
+                            m = fmax(m, fmax(fabs(Dd[mu * n + nu]), fabs(Dd[nu * n + mu])));
+                        }
+                    }
+                }
+                Ds[A * ns + B] = m;
+            }
+        }
+        if (J_out) memset(J_out, 0, len * sizeof(double));
+        if (K_out) memset(K_out, 0, len * sizeof(double));
+        for (int32_t b0 = 0; b0 < QINTS_NBATCH; b0 += nslot) {
+            int32_t nw = (QINTS_NBATCH - b0 < nslot) ? QINTS_NBATCH - b0 : nslot;
+            for (int32_t s = 0; s < nw; ++s) {
+                if (J_out) memset(slot[s].J, 0, len * sizeof(double));
+                if (K_out) memset(slot[s].K, 0, len * sizeof(double));
+                memset(&slot[s].t, 0, sizeof(slot[s].t));
+                slot[s].w.n_prim_skipped = 0;
+            }
+            qints_jk_job jb = {in, n_dm, J_out != NULL, K_out != NULL, b0, symmetric, D, Ds, tau, slot};
+            aim_parallel_for(ctx, (aim_int)nw, qints_jk_worker, &jb);
+            for (int32_t s = 0; s < nw; ++s) {
+                if (J_out) {
+                    for (size_t i = 0; i < len; ++i) J_out[i] += slot[s].J[i];
+                }
+                if (K_out) {
+                    for (size_t i = 0; i < len; ++i) K_out[i] += slot[s].K[i];
+                }
+                tally[b0 + s] = slot[s].t;
+                tally[b0 + s].st.n_prim_screened = slot[s].w.n_prim_skipped;
+                if (slot[s].w.err != AIM_OK) rc = slot[s].w.err;
+            }
+        }
+        if (symmetric) {
+            if (J_out) qints_add_transpose(J_out, n_dm, n);
+            if (K_out) qints_add_transpose(K_out, n_dm, n);
+        }
+        if (stats_out) {
+            qints_tally_sum(tally, QINTS_NBATCH, stats_out);
+            memcpy(stats_out->provider, in->provider, sizeof(stats_out->provider));
+        }
+    }
+    for (int32_t s = 0; slot && s < nslot; ++s) {
+        qints_work_free(&slot[s].w);
+        free(slot[s].J);
+        free(slot[s].K);
+    }
+    free(Ds); free(slot); free(tally);
+    return rc;
+}
+
+/* -------------------------------------------------------------------------
+ * Two- and three-centre integrals and density fitting
+ * ------------------------------------------------------------------------- */
+
+/* Tables large enough for (mu nu | P) and (P | Q), and one single-shell pair per auxiliary shell */
+typedef struct qints_aux {
+    aim_ints  tab;
+    qints_pair *pair;     /* [aux->nsh] */
+    int32_t     n;
+    size_t      nab_max;
+} qints_aux;
+
+static void qints_aux_free(qints_aux *x)
+{
+    if (x->pair) {
+        for (int32_t s = 0; s < x->n; ++s) qints_pair_free(&x->pair[s]);
+    }
+    free(x->pair);
+    free(x->tab.rec_i1); free(x->tab.rec_i2); free(x->tab.rec_axis); free(x->tab.rec_c);
+    free(x->tab.sumidx); free(x->tab.sgn); free(x->tab.boys);
+}
+
+static int qints_aux_init(const aim_ints *orb, const aim_ints *aux, qints_aux *x)
+{
+    memset(x, 0, sizeof(*x));
+    int lo = orb ? orb->lmax : 0, la = aux->lmax;
+    int Lpair = (2 * lo > la) ? 2 * lo : la;
+    int Ltab = (2 * lo + la > 2 * la) ? 2 * lo + la : 2 * la;
+    x->n = aux->nsh;
+    x->nab_max = orb ? qints_nab_max(orb) : 1;
+    for (int32_t s = 0; s < aux->nsh; ++s) {
+        if ((size_t)aux->sh[s].nfunc > x->nab_max) x->nab_max = (size_t)aux->sh[s].nfunc;
+    }
+    x->pair = (qints_pair *)calloc((size_t)aux->nsh, sizeof(qints_pair));
+    if (!x->pair || !qints_build_tables(&x->tab, Ltab, Lpair)) return 0;
+    qints_work w = {0};
+    int ok = qints_work_alloc(&x->tab, x->nab_max, &w);
+    for (int32_t s = 0; s < aux->nsh && ok; ++s) {
+        x->pair[s].A = s;
+        x->pair[s].B = -1;
+        ok = qints_pair_build(&aux->sh[s], NULL, &x->pair[s]) && qints_pair_schwarz(&x->tab, &x->pair[s], &w);
+    }
+    qints_work_free(&w);
+    return ok;
+}
+
+int32_t aim_ints_2c(const aim_ints *aux, double *V_out)
+{
+    if (!aux || !V_out || aux->pstate) return AIM_ERR_ARG;
+    qints_aux x;
+    qints_work w = {0};
+    if (!qints_aux_init(NULL, aux, &x) || !qints_work_alloc(&x.tab, x.nab_max, &w)) {
+        qints_work_free(&w);
+        qints_aux_free(&x);
+        return AIM_ERR_NOMEM;
+    }
+    size_t n = (size_t)aux->nao;
+    for (int32_t A = 0; A < aux->nsh; ++A) {
+        for (int32_t B = 0; B <= A; ++B) {
+            qints_quartet(&x.tab, &x.pair[A], &x.pair[B], 0.0, &w, w.out);
+            for (int i = 0; i < aux->sh[A].nfunc; ++i) {
+                for (int j = 0; j < aux->sh[B].nfunc; ++j) {
+                    size_t p = (size_t)aux->sh[A].ao[i], q = (size_t)aux->sh[B].ao[j];
+                    if (A == B && p < q) continue;
+                    double v = w.out[(size_t)i * aux->sh[B].nfunc + j];
+                    V_out[p * n + q] = v;
+                    V_out[q * n + p] = v;
+                }
+            }
+        }
+    }
+    qints_work_free(&w);
+    qints_aux_free(&x);
+    return AIM_OK;
+}
+
+typedef struct qints_3c_job {
+    const aim_ints *orb, *aux;
+    const qints_aux  *x;
+    double           *out;      /* [nao * nao * naux] */
+    double           *diag;     /* nullable [nao * nao]: (mu nu | mu nu) */
+    int32_t           nbin;
+    int              *fail;
+} qints_3c_job;
+
+/* orbital shell pairs are owned by one bin each */
+static void qints_3c_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    qints_3c_job *jb = (qints_3c_job *)arg;
+    const aim_ints *orb = jb->orb, *aux = jb->aux;
+    size_t n = (size_t)orb->nao, naux = (size_t)aux->nao;
+    for (aim_int bin = begin; bin < end; ++bin) {
+        qints_work w = {0}, wd = {0};
+        if (!qints_work_alloc(&jb->x->tab, jb->x->nab_max, &w) ||
+            !qints_work_alloc(orb, qints_nab_max(orb), &wd)) {
+            jb->fail[bin] = 1;
+            qints_work_free(&w);
+            qints_work_free(&wd);
+            continue;
+        }
+        for (int32_t pb = (int32_t)bin; pb < orb->npair; pb += jb->nbin) {
+            const qints_pair *bra = &orb->pair[pb];
+            const qints_shell *sa = &orb->sh[bra->A], *sb = &orb->sh[bra->B];
+            for (int32_t P = 0; P < aux->nsh; ++P) {
+                qints_quartet(&jb->x->tab, bra, &jb->x->pair[P], 0.0, &w, w.out);
+                const qints_shell *sp = &aux->sh[P];
+                for (int ij = 0; ij < bra->nab; ++ij) {
+                    size_t m = (size_t)sa->ao[ij / sb->nfunc], q = (size_t)sb->ao[ij % sb->nfunc];
+                    if (bra->A == bra->B && m < q) continue;
+                    for (int k = 0; k < sp->nfunc; ++k) {
+                        double v = w.out[(size_t)ij * sp->nfunc + k];
+                        jb->out[(m * n + q) * naux + (size_t)sp->ao[k]] = v;
+                        jb->out[(q * n + m) * naux + (size_t)sp->ao[k]] = v;
+                    }
+                }
+            }
+            if (jb->diag) {
+                qints_quartet(orb, bra, bra, 0.0, &wd, wd.out);
+                for (int ij = 0; ij < bra->nab; ++ij) {
+                    size_t m = (size_t)sa->ao[ij / sb->nfunc], q = (size_t)sb->ao[ij % sb->nfunc];
+                    if (bra->A == bra->B && m < q) continue;
+                    jb->diag[m * n + q] = jb->diag[q * n + m] = wd.out[(size_t)ij * bra->nab + ij];
+                }
+            }
+        }
+        qints_work_free(&w);
+        qints_work_free(&wd);
+    }
+}
+
+static int32_t qints_3c(aim_ctx *ctx, const aim_ints *orb, const aim_ints *aux, double *out, double *diag)
+{
+    qints_aux x;
+    int32_t nbin = (ctx && ctx->n_threads > 1) ? ctx->n_threads : 1;
+    int *fail = (int *)calloc((size_t)nbin, sizeof(int));
+    int32_t rc = AIM_ERR_NOMEM;
+    if (qints_aux_init(orb, aux, &x) && fail) {
+        qints_3c_job jb = {orb, aux, &x, out, diag, nbin, fail};
+        aim_parallel_for(ctx, (aim_int)nbin, qints_3c_worker, &jb);
+        rc = AIM_OK;
+        for (int32_t i = 0; i < nbin; ++i) {
+            if (fail[i]) rc = AIM_ERR_NOMEM;
+        }
+    }
+    free(fail);
+    qints_aux_free(&x);
+    return rc;
+}
+
+int32_t aim_ints_3c(aim_ctx *ctx, const aim_ints *orb, const aim_ints *aux, double *out)
+{
+    if (!orb || !aux || !out || orb->pstate || aux->pstate) return AIM_ERR_ARG;
+    return qints_3c(ctx, orb, aux, out, NULL);
+}
+
+struct aim_df {
+    int32_t nao, nfit;
+    double *B;          /* [nao * nao * nfit]: (mu nu | kl) ~ sum_Q B[mu nu Q] B[kl Q] */
+    double *residual;   /* [nao * nao] */
+};
+
+void aim_df_destroy(aim_df *df)
+{
+    if (!df) return;
+    free(df->B);
+    free(df->residual);
+    free(df);
+}
+
+typedef struct qints_fit_job {
+    int32_t        nao, naux, nfit;
+    const double  *T;        /* [nao * nao * naux] */
+    const double  *L;        /* [naux * nfit], rows in auxiliary order, of the diagonally scaled metric */
+    const int32_t *piv;      /* [nfit] */
+    const double  *scale;    /* [naux] */
+    const double  *diag;
+    aim_df      *df;
+} qints_fit_job;
+
+static void qints_fit_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    qints_fit_job *jb = (qints_fit_job *)arg;
+    size_t n = (size_t)jb->nao, na = (size_t)jb->naux, r = (size_t)jb->nfit;
+    for (aim_int m = begin; m < end; ++m) {
+        for (size_t q = 0; q < n; ++q) {
+            const double *t = jb->T + ((size_t)m * n + q) * na;
+            double *b = jb->df->B + ((size_t)m * n + q) * r;
+            double sum = 0.0;
+            for (size_t k = 0; k < r; ++k) {
+                size_t p = (size_t)jb->piv[k];
+                const double *row = jb->L + p * r;
+                double v = t[p] * jb->scale[p];
+                for (size_t j = 0; j < k; ++j) v -= row[j] * b[j];
+                b[k] = v / row[k];
+                sum += b[k] * b[k];
+            }
+            jb->df->residual[(size_t)m * n + q] = jb->diag[(size_t)m * n + q] - sum;
+        }
+    }
+}
+
+aim_df *aim_df_create(
+    aim_ctx *ctx, const aim_ints *orb, const aim_ints *aux, double lindep, aim_df_report *report)
+{
+    if (!orb || !aux || !(lindep > 0.0) || orb->pstate || aux->pstate) return NULL;
+    size_t n = (size_t)orb->nao, na = (size_t)aux->nao;
+    aim_df *df = (aim_df *)calloc(1, sizeof(aim_df));
+    double *V = (double *)malloc(na * na * sizeof(double));
+    double *L = (double *)calloc(na * na, sizeof(double));
+    double *scale = (double *)malloc(na * sizeof(double));
+    double *d = (double *)malloc(na * sizeof(double));
+    int32_t *piv = (int32_t *)malloc(na * sizeof(int32_t));
+    char *used = (char *)calloc(na, 1);
+    double *T = (double *)malloc(n * n * na * sizeof(double));
+    double *diag = (double *)malloc(n * n * sizeof(double));
+    int ok = df && V && L && scale && d && piv && used && T && diag && aim_ints_2c(aux, V) == AIM_OK &&
+             qints_3c(ctx, orb, aux, T, diag) == AIM_OK;
+    size_t r = 0;
+    double smallest = 0.0, dropped = 0.0;
+    if (ok) {
+        for (size_t p = 0; p < na && ok; ++p) {
+            ok = V[p * na + p] > 0.0;
+            if (ok) scale[p] = 1.0 / sqrt(V[p * na + p]);
+            d[p] = 1.0;
+        }
+    }
+    if (ok) {
+        /* pivoted Cholesky of the metric scaled to unit diagonal; a pivot is the squared Coulomb norm of what a
+         * function adds to the span of those already taken */
+        while (r < na) {
+            size_t best = na;
+            for (size_t p = 0; p < na; ++p) {
+                if (!used[p] && (best == na || d[p] > d[best])) best = p;
+            }
+            if (!(d[best] > lindep)) {
+                dropped = d[best];
+                break;
+            }
+            double piv_root = sqrt(d[best]);
+            smallest = d[best];
+            used[best] = 1;
+            piv[r] = (int32_t)best;
+            L[best * na + r] = piv_root;
+            for (size_t p = 0; p < na; ++p) {
+                if (used[p]) continue;
+                double v = V[p * na + best] * scale[p] * scale[best];
+                for (size_t j = 0; j < r; ++j) v -= L[p * na + j] * L[best * na + j];
+                L[p * na + r] = v / piv_root;
+                d[p] -= L[p * na + r] * L[p * na + r];
+            }
+            ++r;
+        }
+        ok = r > 0;
+    }
+    if (ok) {
+        /* compact L to r columns */
+        for (size_t p = 0; p < na; ++p) memmove(L + p * r, L + p * na, r * sizeof(double));
+        df->nao = orb->nao;
+        df->nfit = (int32_t)r;
+        df->B = (double *)malloc(n * n * r * sizeof(double));
+        df->residual = (double *)malloc(n * n * sizeof(double));
+        ok = df->B && df->residual;
+    }
+    if (ok) {
+        qints_fit_job jb = {orb->nao, aux->nao, (int32_t)r, T, L, piv, scale, diag, df};
+        aim_parallel_for(ctx, (aim_int)n, qints_fit_worker, &jb);
+        if (report) {
+            report->n_aux = aux->nao;
+            report->n_fit = (int32_t)r;
+            report->smallest_pivot = smallest;
+            report->largest_dropped_pivot = dropped;
+            report->max_residual = df->residual[0];
+            report->min_residual = df->residual[0];
+            for (size_t i = 1; i < n * n; ++i) {
+                report->max_residual = fmax(report->max_residual, df->residual[i]);
+                report->min_residual = fmin(report->min_residual, df->residual[i]);
+            }
+        }
+    }
+    free(V); free(L); free(scale); free(d); free(piv); free(used); free(T); free(diag);
+    if (!ok) {
+        aim_df_destroy(df);
+        return NULL;
+    }
+    return df;
+}
+
+int32_t aim_df_residual(const aim_df *df, double *residual_out)
+{
+    if (!df || !residual_out) return AIM_ERR_ARG;
+    memcpy(residual_out, df->residual, (size_t)df->nao * (size_t)df->nao * sizeof(double));
+    return AIM_OK;
+}
+
+typedef struct qints_dfjk_job {
+    const aim_df *df;
+    const double   *D, *gamma;     /* gamma[n_dm * nfit] */
+    double         *J, *K;
+    int32_t         n_dm;
+    int            *fail;          /* [nao] */
+} qints_dfjk_job;
+
+/* each row of J and K has one owner */
+static void qints_dfjk_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    qints_dfjk_job *jb = (qints_dfjk_job *)arg;
+    size_t n = (size_t)jb->df->nao, r = (size_t)jb->df->nfit;
+    const double *B = jb->df->B;
+    double *half = (double *)malloc(n * r * sizeof(double));
+    if (!half) {
+        for (aim_int m = begin; m < end; ++m) jb->fail[m] = 1;
+        return;
+    }
+    for (aim_int m = begin; m < end; ++m) {
+        for (int32_t d = 0; d < jb->n_dm; ++d) {
+            const double *D = jb->D + (size_t)d * n * n;
+            if (jb->J) {
+                double *J = jb->J + (size_t)d * n * n + (size_t)m * n;
+                for (size_t q = 0; q < n; ++q) {
+                    double v = 0.0;
+                    for (size_t Q = 0; Q < r; ++Q) v += B[((size_t)m * n + q) * r + Q] * jb->gamma[(size_t)d * r + Q];
+                    J[q] = v;
+                }
+            }
+            if (jb->K) {
+                /* half[l Q] = sum_k B[m k Q] D[k l];  K[m q] = sum_{l Q} half[l Q] B[q l Q] */
+                memset(half, 0, n * r * sizeof(double));
+                for (size_t k = 0; k < n; ++k) {
+                    const double *b = B + ((size_t)m * n + k) * r;
+                    for (size_t l = 0; l < n; ++l) {
+                        double v = D[k * n + l];
+                        for (size_t Q = 0; Q < r; ++Q) half[l * r + Q] += v * b[Q];
+                    }
+                }
+                double *K = jb->K + (size_t)d * n * n + (size_t)m * n;
+                for (size_t q = 0; q < n; ++q) {
+                    const double *b = B + q * n * r;
+                    double v = 0.0;
+                    for (size_t i = 0; i < n * r; ++i) v += half[i] * b[i];
+                    K[q] = v;
+                }
+            }
+        }
+    }
+    free(half);
+}
+
+int32_t aim_df_jk(aim_ctx *ctx, const aim_df *df, int32_t n_dm, const double *D, double *J_out, double *K_out)
+{
+    if (!df || n_dm < 1 || !D || (!J_out && !K_out)) return AIM_ERR_ARG;
+    size_t n = (size_t)df->nao, r = (size_t)df->nfit;
+    double *gamma = (double *)calloc((size_t)n_dm * r, sizeof(double));
+    int *fail = (int *)calloc(n, sizeof(int));
+    if (!gamma || !fail) {
+        free(gamma); free(fail);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t d = 0; d < n_dm; ++d) {
+        for (size_t k = 0; k < n * n; ++k) {
+            double v = D[(size_t)d * n * n + k];
+            for (size_t Q = 0; Q < r; ++Q) gamma[(size_t)d * r + Q] += v * df->B[k * r + Q];
+        }
+    }
+    qints_dfjk_job jb = {df, D, gamma, J_out, K_out, n_dm, fail};
+    aim_parallel_for(ctx, (aim_int)n, qints_dfjk_worker, &jb);
+    int32_t rc = AIM_OK;
+    for (size_t m = 0; m < n; ++m) {
+        if (fail[m]) rc = AIM_ERR_NOMEM;
+    }
+    free(gamma);
+    free(fail);
+    return rc;
+}
+
+/* -------------------------------------------------------------------------
+ * External integral providers loaded at run time (never used unless the caller passes the table to
+ * aim_ints_create_with_provider)
+ * ------------------------------------------------------------------------- */
+
+struct aim_ints_provider_dso {
+    void *handle;
+};
+
+aim_ints_provider_dso *aim_ints_provider_load(
+    const char *dso_path, const char *init_symbol, aim_ints_provider *provider_out, int32_t *status_out)
+{
+    int32_t rc = AIM_ERR_ARG;
+    aim_ints_provider_dso *dso = NULL;
+    if (dso_path && provider_out) {
+        const char *sym = init_symbol ? init_symbol : "aim_ints_provider_init";
+        aim_ints_provider_init_fn init = NULL;
+        void *h = NULL;
+        memset(provider_out, 0, sizeof(*provider_out));
+        rc = AIM_ERR_IO;
+#if defined(_WIN32)
+        HMODULE m = LoadLibraryA(dso_path);
+        h = (void *)m;
+        if (m) {
+            FARPROC f = GetProcAddress(m, sym);
+            memcpy(&init, &f, sizeof(init));
+        }
+#elif !defined(AIM_DISABLE_DLOPEN)
+        h = dlopen(dso_path, RTLD_NOW | RTLD_LOCAL);
+        if (h) {
+            void *f = dlsym(h, sym);
+            memcpy(&init, &f, sizeof(init));
+        }
+#else
+        (void)sym;
+#endif
+        if (h && !init) rc = AIM_ERR_PARSE;
+        if (init) {
+            rc = init(provider_out);
+            if (rc == AIM_OK && provider_out->abi_version != AIM_INTS_PROVIDER_ABI) rc = AIM_ERR_ARG;
+        }
+        if (rc == AIM_OK) {
+            dso = (aim_ints_provider_dso *)malloc(sizeof(*dso));
+            if (dso) dso->handle = h;
+            else rc = AIM_ERR_NOMEM;
+        }
+        if (!dso) {
+            memset(provider_out, 0, sizeof(*provider_out));
+#if defined(_WIN32)
+            if (h) FreeLibrary((HMODULE)h);
+#elif !defined(AIM_DISABLE_DLOPEN)
+            if (h) dlclose(h);
+#endif
+        }
+    }
+    if (status_out) *status_out = rc;
+    return dso;
+}
+
+void aim_ints_provider_unload(aim_ints_provider_dso *dso)
+{
+    if (!dso) return;
+#if defined(_WIN32)
+    if (dso->handle) FreeLibrary((HMODULE)dso->handle);
+#elif !defined(AIM_DISABLE_DLOPEN)
+    if (dso->handle) dlclose(dso->handle);
+#endif
+    free(dso);
+}

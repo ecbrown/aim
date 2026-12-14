@@ -1,0 +1,28 @@
+\documentclass[tikz,border=8pt]{standalone}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\input{../fonts.tex}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{copper}{HTML}{A55427}
+\begin{document}
+\begin{tikzpicture}[
+  text=ink, font=\small, >=Latex,
+  stage/.style={draw=teal, rounded corners=3pt, very thick, fill=teal!7,
+    align=center, minimum width=24mm, minimum height=15mm, inner sep=4pt},
+  arrow/.style={very thick, -Latex, draw=blue}]
+  \node[stage] (state) at (0,0) {\textbf{Host state}\\Method and root};
+  \node[stage,right=5mm of state] (field) {\textbf{Scalar field}\\Density and jets};
+  \node[stage,right=5mm of field] (abi) {\textbf{C17 caller}\\AIM handle};
+  \node[stage,right=5mm of abi] (result) {\textbf{Raw result}\\Flags and values};
+  \node[stage,right=5mm of result] (view) {\textbf{Declared view}\\Slice and frame};
+  \draw[arrow] (state) -- (field);
+  \draw[arrow] (field) -- (abi);
+  \draw[arrow] (abi) -- (result);
+  \draw[arrow] (result) -- (view);
+  \coordinate (bridge) at ($(abi.south)+(0,-1.1)$);
+  \draw[very thick,-Latex,dashed,copper] (view.south)
+      |- (bridge) -| (state.south);
+  \node[below=1pt of bridge,align=center] {Audit the view against the archived result, field and state};
+\end{tikzpicture}
+\end{document}

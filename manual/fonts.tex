@@ -1,0 +1,13 @@
+\usepackage{iftex}
+\ifPDFTeX
+  \IfFileExists{stix2.sty}{\usepackage[notextcomp]{stix2}}{\usepackage{lmodern}}
+\else
+  \usepackage{fontspec}
+  \IfFontExistsTF{STIXTwoText-Regular.otf}{%
+    \setmainfont{STIXTwoText-Regular.otf}[
+      BoldFont=STIXTwoText-Bold.otf,
+      ItalicFont=STIXTwoText-Italic.otf,
+      BoldItalicFont=STIXTwoText-BoldItalic.otf]}{}
+  \usepackage{unicode-math}
+  \IfFontExistsTF{STIXTwoMath-Regular.otf}{\setmathfont{STIXTwoMath-Regular.otf}}{}
+\fi

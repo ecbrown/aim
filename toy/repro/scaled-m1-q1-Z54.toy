@@ -1,0 +1,16 @@
+# reproducer: scaled-m1-q1-Z54
+# SILENT-BEYOND-TOL closure err 6.27e-01 est 8.52e-06 (ref unc);G closure 2.14e+03 of 5.190e+03;L basin 0 4.20e+02 (radial est 4.62e-07);
+# t 0 tol 1e-05 max_rays 100000 nearest_origin 0
+qtoy 1
+particle 1 -1
+center 0 0 0 54 -1 0 0 0 0 0 0
+center 0 0 0.044444444444444439 86.400000000000006 -1 0 0 0 0 0 0
+orbital 0 0 0 1
+orbital 1 0 0 1
+weight 0 1
+weight 1 1
+mode 0 0
+coef 0 0 1 0
+mode 1 0
+coef 1 1 1 0
+end

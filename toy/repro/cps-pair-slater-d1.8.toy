@@ -1,0 +1,16 @@
+# reproducer for aim_search_critical_points_source: pair-slater-d1.8
+# t 0 rho_floor 1e-08
+# missed (3,-3) cusp at 0.0000 0.0000 -0.9000 rho 3.27e-01; missed (3,-3) cusp at 0.0000 0.0000 0.9000 rho 3.27e-01;
+qtoy 1
+particle 1 -1
+center 0 0 -0.90000000000000002 1 -1 0 0 0 0 0 0
+center 0 0 0.90000000000000002 1 -1 0 0 0 0 0 0
+orbital 0 0 0 1
+orbital 1 0 0 1
+weight 0 1
+weight 1 1
+mode 0 0
+coef 0 0 1 0
+mode 1 0
+coef 1 1 1 0
+end

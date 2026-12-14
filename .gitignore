@@ -1,0 +1,12 @@
+build/
+build-*/
+*.nb
+preview/
+upload/
+__pycache__/
+*.pyc
+# one machine's values (see site.local.example.json) and personal agent notes
+site.local.json
+CLAUDE.local.md
+# tracked here even where a global ignore excludes it
+!AGENTS.md

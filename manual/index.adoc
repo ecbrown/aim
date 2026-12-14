@@ -1,0 +1,266 @@
+= AIM Library Manual
+:toc:
+:toclevels: 2
+:sectnums:
+:stem: latexmath
+:icons: text
+ifndef::aim-version[:aim-version: source checkout]
+:figure-format: pdf
+
+C17 library, version {aim-version}
+
+== From a quantum state to a figure
+
+AIM analyzes the scalar field supplied by a caller. A host program chooses the state, constructs the field or wavefunction handle, and calls the C library. It can retain the state, numerical result, and the view used to show that result. Start with the state when interpreting any result in this manual.
+
+[[fig-workflow]]
+.The calling and verification sequence. The arrows identify the objects needed to reproduce a figure from a selected state.
+image::figures/library-workflow.{figure-format}[Selected state, field, library call, result and view]
+
+For a nonrelativistic electronic state, the spin-summed diagonal of the one-particle density matrix gives the electron density. For a single occupied spin-orbital it reduces to the square modulus of that orbital. For a four-component Dirac spinor, the electron-sector time component is latexmath:[J^0=\psi^\dagger\psi]. The large and small components contribute to the same scalar density. The state record must identify the Hamiltonian, method, state or ensemble, geometry, coordinate frame and units. A density specifies one-particle observables. Pair observables require the corresponding pair-density information.
+
+The spatial Clifford derivative is latexmath:[\nabla=\sum_i\mathbf e_i\partial_i] in an orthonormal Euclidean frame. For a scalar field latexmath:[f], the derivative latexmath:[\nabla f] is a vector. Its scalar product with an oriented unit normal is latexmath:[\langle(\nabla f)\mathbf n\rangle_0]. The same operation in component form is latexmath:[\sum_i(\partial_i f)n_i]. Use this equality to check that a displayed normal and a displayed flux refer to the same field and orientation.
+
+[[sec-build]]
+== Build and call the library
+
+Build out of source using a C17 compiler, CMake 3.20 or newer, and the platform's native threads. CMake detects OpenMP and system BLAS/LAPACK by default. The built-in C linear algebra supports builds without an external BLAS. The optional Wolfram targets use Wolfram Language 15 when it is available.
+
+[source,sh]
+----
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release -L quick --output-on-failure
+----
+
+[cols="1,2",options="header"]
+|===
+|Target |Use
+|`aim` |Shared library. In a CMake superproject, link your caller to `aim` with `target_link_libraries`.
+|`aim_static` |Static library for a caller linking AIM into its executable.
+|`aim_amalgamation` |Generates `amalgamation/aim.h` and `amalgamation/aim.c` under the build directory for embedding in a host.
+|===
+
+Include `aim.h`. The header is the contract for pointer ownership, array dimensions, allocation responsibilities, and the meaning of each return value. Use `aim_version_major`, `aim_version_minor`, and `aim_version_patch` to identify the library you actually loaded. A host can select its execution backend when it creates the context and query the active backend and thread count. The `aim_ctx_set_custom_executor` hook allows a host to use its own worker pool.
+
+For a library-only baseline, configure a fresh build using `cmake/aim_c_only.cmake` with `cmake -C cmake/aim_c_only.cmake -S . -B build-c`. The normal build keeps the available OpenMP and BLAS libraries enabled.
+
+=== Core calling signatures
+
+The build takes these declarations from `include/aim.h`.
+
+ifdef::aim-api-reference[]
+include::{aim-api-reference}[]
+endif::[]
+
+[[sec-input]]
+== Supply a wavefunction or a density
+
+`aim_wfn_load_file` recognizes classic WFN, Wide-WFN, and supported WFX files. Its output arguments can report the format, the orbital orthogonality error, a repaired ordering, and the load status. Use `aim_wfn_create_gto` for Gaussian shells or `aim_wfn_create_raw_prims` for a Cartesian primitive expansion supplied in memory. Each handle is destroyed with `aim_wfn_destroy`. Create and destroy the execution context separately with `aim_ctx_create` and `aim_ctx_destroy`.
+
+At this interface the scalar loader returns `AIM_ERR_UNSUPPORTED` for a WFX with explicit four-component small-component blocks. A host that supports four-component analysis must construct and verify the full scalar field, including both components, before handing off a density for analysis. Two-component WFX can carry enough information for density and kinetic properties while leaving IQA unavailable. A selected correlated root needs the matching RDM or equivalent natural orbitals and occupations. Always preserve state labels and density conventions alongside the field.
+
+`aim_wfn_from_geometry` is an RHF/ROHF convenience method with a built-in basis recipe. Its outputs are identified by that model. `aim_density_source` accepts a caller's density and analytic Cartesian derivatives for critical-point search. The callback can run on concurrent workers. It must fill the requested jet consistently, and the caller supplies the center coordinates that define the search region. This callback is a topology entry point.
+
+=== Check the selected state
+
+A four-component WFX can carry several state-specific 1-RDMs. `aim_wfx_4c_density_load_state` loads one of them by its file-local ordinal and its exact density-kind token, and `aim_wfx_4c_density_get_rdm` returns that matrix as the loader read it, row-major in the file's spinor order. Two functions test the exported state against the source program's own data, which the caller reads. `aim_state_check_rdm` compares the matrix with the program's matrix, given in spinor order or as a real Kramers-pair matrix that it expands, and reports the largest elementwise difference, both Hermiticity errors and both traces; an optional control, a deliberately wrong matrix, must be rejected. `aim_state_check_spectral` tests that recorded natural occupations and natural spinors rebuild the source matrix within a bound of 100 machine epsilons times the dimension times the larger of 1 and the largest element modulus, and it counts the negative occupations and channel weights. Both functions return `AIM_OK` for valid input and put the verdict in their report, so a failed comparison is a result, not an error.
+
+A third function, `aim_state_check_scf`, tests a Kramers-restricted four-component SCF reference, which a WFX stores as Kramers pairs and not as one selected matrix. The caller first expresses the source program's contracted orbitals on the WFX primitives, so that both sides share one primitive basis; the function does no unfolding and reads no files. For each side it takes the pair occupations and energies and the quaternion coefficients of the large and small components, and for the shared basis the values of the primitives at fixed probe points. It builds the spin-summed primitive 1-RDM of each side, which does not change when the quaternion components of a pair are rotated by a Kramers phase, and compares the occupations, the energies, the two 1-RDMs and the density at the probe points. A null tolerance argument selects the published bounds of the DIRAC SCF verifier (`tools/verify_dirac_scf_reference.py`): 1e-13 absolute and 1e-13 relative for the occupations, 1e-10 and 1e-12 for the energies, 1e-12 for the relative Frobenius difference of each 1-RDM, and 2e-10 and 2e-11 for the density. The report holds the four verdicts and the numbers behind them, so a failed comparison is a result here too.
+
+The checks read no files, so each program needs a reader of its own. The Wolfram Language scripts in `wolfram/verifiers` are the readers for DIRAC. A script takes a native checkpoint (HDF5) and the exported WFX, rebuilds the program's matrix in the WFX spinor order, calls the check through the bridge and through the native Wolfram version of the check, and writes a receipt: each acceptance clause by name with its status, the verdict that follows from the clauses, the SHA-256 of both files, and the version and SHA-256 of the library. The receipt also gives the verdict under the rule of the earlier Python tools. A clause that needs a record which an older or newer file does not carry in the form those tools read is marked as not recorded or limited. When the matrices agree and every other clause holds, the verdict is PASS-LIMITED, which is not PASS, and a script exits with status 0 for PASS only. Only six named clauses about the provenance and labeling of the files can be limited; the clauses that compare the matrices cannot. The rule is stated at the head of `wolfram/AIMDirac.wl`. For a Kramers-restricted four-component SCF reference, `VerifyDiracSCFReference.wls` (package `wolfram/AIMDiracSCF.wl`) first unfolds the contracted, symmetry-folded basis of the checkpoint onto the primitives of the WFX, as `aim_state_check_scf` requires. It uses fixed probe points and phases, types the reference as a Hartree-Fock-type or a Kohn-Sham PBE reference, writes its receipt in the schema of `tools/verify_dirac_scf_reference.py`, and gives the verdict NOT-RUN, UNSUPPORTED, FAIL or PASS.
+
+[[sec-example]]
+== Worked C caller
+
+The example uses a normalized, one-electron s-Gaussian orbital centered at the origin. In bohr and atomic units its value and density are
+
+[stem]
+++++
+\phi(\mathbf r)=\left(\frac{2}{\pi}\right)^{3/4}e^{-\mathbf r\cdot\mathbf r},\qquad
+\rho(\mathbf r)=\left(\frac{2}{\pi}\right)^{3/2}e^{-2\mathbf r\cdot\mathbf r}.
+++++
+
+Differentiate the exponent first. This gives latexmath:[\partial_i\rho=-4r_i\rho]. Apply the product rule once more:
+
+[stem]
+++++
+H_{ij}=\partial_j(-4r_i\rho)=-4\delta_{ij}\rho-4r_i\partial_j\rho
+      =\rho(16r_ir_j-4\delta_{ij}).
+++++
+
+The gradient vanishes at the origin and the Hessian there is latexmath:[-4\rho(\mathbf 0)I]. All three eigenvalues are negative, so the model predicts one attractor of rank 3 and signature latexmath:[-3]. The C code reports its own result and local test. The analytic calculation gives an independent check. This state is a Gaussian model of one electron.
+
+[source,c]
+----
+include::examples/critical_points.c[]
+----
+
+Enable the manual and run its reproducibility target as described in <<sec-manual-build>>. The sample keeps the returned status, flags and Euler sum. A caller should set its own policy for consuming diagnostics and for retries with a different search region or density floor.
+
+[[sec-topology]]
+== Read topology and basin results
+
+`aim_eval_density_batch` evaluates density and analytic Cartesian derivatives on interleaved point coordinates in bohr. Derivative orders 0, 1 and 2 request density, the gradient and the Hessian. The Hessian is row-major for each point. `aim_search_critical_points` also takes the density floor, box margin and refinement options. Retain those settings, the box-face density diagnostic, and the flags for truncation, failed local tests and degeneracy.
+
+The rank counts nonzero Hessian eigenvalues and the signature is the positive count minus the negative count. Attractors, bond, ring and cage critical points have signatures latexmath:[-3,-1,+1,+3] at full rank in three dimensions. Under the isolated-molecule hypotheses the index sum latexmath:[n-b+r-c] is 1. Equality is an index check. The local flag `local_test_passed` records a sampled contraction test. Whole-domain completeness and interval proof require stronger evidence.
+
+A density with zero surfaces can split the region latexmath:[\rho\ge\rho_{\mathrm{floor}}]. When that region is compact and every critical point in it is listed and nondegenerate, the index sum is the Euler characteristic of the region, 1 for a ball. One orbital that a diffuse basis makes change sign far out can leave maxima beyond a closed zero surface: latexmath:[\mathrm{H}_2^{+}] in aug-cc-pVQZ has two maxima of latexmath:[5.5\times10^{-10}] there, so the region latexmath:[\rho\ge10^{-10}] is three balls and the sum is 3 (CONVENTIONS.md, Principle 5). The flag `AIM_CPS_SEPARATE_REGIONS` says that no listed bond point joins all the listed maxima into one region. `aim_cp_regions` numbers the regions for the critical points of one density: it follows the rising paths from each listed bond point at or above the floor, and it returns `AIM_ERR_CONVERGE`, with its output written, when a path ends on no listed maximum. A path is followed for at most 4000 steps of at most 0.3 bohr and leaves at most eight saddles along an ascending eigenvector, so a maximum more than about 1200 bohr along a path, or beyond a ninth saddle, is not joined. The density is sampled at the start, the middle and the end of each step and on 26 directions about each maximum, so a zero of the density between samples is not detected.
+
+[[fig-point-types]]
+.A reading guide for the three-dimensional critical-point signatures. The symbols mark the Hessian class and are kept distinct from the colors of the drawing.
+image::figures/point-types.{figure-format}[Rank and signature of attractor, bond, ring, and cage critical points]
+
+[[fig-density-floor]]
+.PGFPlots profile of two squared Gaussian channels along a line. A density floor above the central saddle loses the connecting region in this analytic control. The plotted density and floors are dimensionless.
+image::figures/density-floor.{figure-format}[Two Gaussian peaks and two search density floors on a logarithmic axis]
+
+An attractor basin contains the points whose ascent paths converge to that attractor. On a smooth patch of an interatomic surface the ascent is tangent, giving latexmath:[\nabla f\cdot\mathbf n=0]. A bond critical point has two negative Hessian directions in its local stable plane and a positive direction along the emerging bond path. A local saddle test and the terminal attractors of its two traced branches are separate pieces of evidence.
+
+[[fig-basin-flow]]
+.A planar section of a two-center flow. Arrows mark ascent, the shaded interface marks a section of the interatomic surface, and its local orientation is supplied by the marked normal. The surface and bond-path properties can be checked in the archived three-dimensional field.
+image::figures/basin-flow.{figure-format}[Ascent paths near two attractors and their common interatomic surface]
+
+`aim_integrate_density_basins` integrates the discovered maxima, including nonnuclear attractors. Check `report.search`, `report.n_basins`, `report.n_unconverged_basins`, and `report.status_flags` with the return status. `AIM_ERR_CONVERGE` can carry diagnostic rows. The reported electron closure is
+
+[stem]
+++++
+\Delta N=\sum_A N(\Omega_A)-N_{\mathrm{state}},\qquad
+N(\Omega_A)=\int_{\Omega_A}\rho\,dV.
+++++
+
+Keep the raw residual and each basin's estimate and flag. The spatial kinetic integrals `G` and `K` and the integrated basin value latexmath:[L(\Omega)=K(\Omega)-G(\Omega)] have the meanings stated in the header. These are regional quantities for the supplied field and operator. In this manual latexmath:[\mathcal L_{\mathrm{chem}}] denotes a Lagrangian density and latexmath:[\mathcal G_{\mathrm{chem}}] its research geometric-algebra representation. Record the model and operator whenever using one of these names. Callers that request IQA where the pair density is undetermined get the unsupported status for that quantity.
+
+[[sec-multipole-approx-density]]
+=== Seed the search with a multipole approximate density
+
+The multipole approximate density is a sum over the centers of each center's share of the density, taken with Becke's partition of unity, and expanded about the center in real solid harmonics up to degree `lmax`. Its radial functions are cubic splines in latexmath:[r^2]: the logarithm of the l = 0 function, and the ratios to it for the others, with an exponential tail past the last node. It is built from values of the density alone, on spheres about each center, and `aim_multipole_approx_density_eval` returns it and its first and second derivatives in closed form. The cost of an evaluation does not depend on the size of the density's own basis, so it is a small fraction of the cost of the density for a wavefunction of ordinary size, and need not be for a density that is cheap itself. Beyond the last radial node the multipole approximate density is continuous, but its gradient and Hessian are not in general. The construction needs the density to be positive at every center, and a box that reaches twice the innermost radius of each center; otherwise `aim_multipole_approx_density_build_wfn` returns null with `AIM_ERR_RANGE`, and the search falls back. `aim_multipole_approx_density_build_wfn` and `aim_multipole_approx_density_build_source` build it, `aim_multipole_approx_density_as_source` presents it as a density source, and `aim_multipole_approx_density_destroy` releases it. With `lmax` 0 each piece is the spherical average of the atom's share; each further degree adds the harmonics of that degree.
+
+`aim_search_critical_points_multipole_approx_density` and `aim_search_critical_points_multipole_approx_density_source` search a density with the multipole approximate density as a guide. They are opt-in: a null `aim_multipole_approx_density_options` runs the exact search alone, and `aim_multipole_approx_density_report` then only counts its density calls. The multipole approximate density is built, its error is sampled at points the build did not use, and a search of the multipole approximate density finds its critical points, which costs no call of the density. Newton's method on the density itself refines each of them, and the sampled local test judges the result. Every point returned was reached by Newton's method on the density and went through the sampled local test, whose result it carries in `local_test_passed`; none comes from the multipole approximate density. The multistart search then runs on the density over the danger zone alone: the points where the multipole approximate density cannot rule out a zero of the gradient, where latexmath:[|\nabla\tilde\rho|\le L\,\lVert\nabla\nabla\tilde\rho\rVert_F] with a length latexmath:[L] set, for each decade of the multipole approximate density's density, by the largest error of its gradient relative to its curvature in the sample. A seed outside the zone does not start. The nuclei and the refined points always do, and the box-face mesh is evaluated only where the multipole approximate density is not far below the density floor. The error sample cannot see a feature of the density that no center expands, such as a narrow bump away from every center, so every center of the density must be listed; the tests include such a density, in which the search finds the bump only when its center is listed.
+
+If the multipole approximate density latexmath:[\tilde\rho] and the density differ by at most latexmath:[\epsilon] over the box, the stability theorem of persistence diagrams (Cohen-Steiner, Edelsbrunner and Harer, Discrete Comput. Geom. 37, 103 (2007)) gives every persistence pair of the multipole approximate density of persistence above latexmath:[2\epsilon] a pair of the density with both critical values within latexmath:[\epsilon]. The search pairs a maximum with the bond point at which it joins a higher one (dimension 0), and a ring point with the cage or the outside that it joins (dimension 2), by following gradient paths of the multipole approximate density; bond points that join nothing close cycles (dimension 1) and are counted, not paired. It takes latexmath:[\epsilon] for each pair in the window of the pair, which leaves out the cores, and reports how many pairs exceed it and how many of those have a counterpart among the points found. The theorem controls critical values, not positions: that a counterpart also lies within 0.5 bohr of the multipole approximate density's point or of its refinement is a check of this library, and a pair that fails it sends the search back to the exact one. The error estimates are sampled, not bounds, and the search of the zone is a sampled search like the exact one. A pair below latexmath:[2\epsilon] need not be in the multipole approximate density, so the zone search is what looks for it: the two three-Gaussian models in `tests/data` have a pair of non-nuclear points with persistence of 4e-10 and 2e-8 that the multipole approximate density at `lmax` 0 does not contain, and the zone search finds both.
+
+Two checks can send the search back to the exact one: a Poincare-Hopf sum other than 1 among the points found, and a guaranteed pair without a counterpart. The full search of `aim_search_critical_points_source` then runs and its result is returned, as the report's `fallback_reason` says. The failed attempt stops after its third round when the sum is not 1, and its calls stay in the count; when the pair check fails the attempt has run to its end, and the fallback costs the exact search plus the whole attempt, so the cost of a seeded search is not bounded by that of the exact one. `test_multipole_approx_density_c random 600` searches 600 random sums of up to eight anisotropic Gaussians with both searches: at `lmax` 0 the seeded search used 1.24 times fewer density calls in all, fell back 29 times (6 for the sum, 23 for a pair), and in the worst case used 1.88 times as many calls as the exact search; at `lmax` 1 the figures are 1.09, 45 and 2.00. In no model did a seeded search that did not fall back miss a point of the exact search, and every fallback returned the exact search's result. Read `used` and `fallback` first, then `n_eval_total` against the exact search's count from a call without options, and the sampled errors (`error_rho`, `error_grad`, `error_length`) and `zone_length`. Where the error sample shows the multipole approximate density to be poor the zone grows, and the saving is then only the box-face mesh and the seeds below the floor; the tests print the counts for every wavefunction file of `tests/data`, at `lmax` 0, and the largest savings are for atoms that are far apart. A higher `lmax` costs more to build and sample, and helps only where the density's angular structure is what limits the multipole approximate density.
+
+`wolfram/AIM.wl` has an independent construction of the multipole approximate density (`aimMultipoleApproxDensityBuild`, `aimMultipoleApproxDensityEval`), `wolfram/AIMC.wl` calls the C code (`aimCMultipoleApproxDensityEval`, and `aimCSearchCriticalPointsMultipoleApproxDensity` for the seeded search, which has no native mirror, as the exact search has none), and `wolfram/TestAIMMultipoleApproxDensity.wls` compares the two multipole approximate densities on a water-like density and checks the bridge of the seeded search against that of the exact search.
+
+include::transferability.adoc[]
+
+[[sec-jets]]
+== Derivatives to sixth order at one point
+
+`aim_eval_density_batch` gives the density and its derivatives of orders 0 to 2 at many points and judges nothing. Two other functions give derivatives to order 6 at one point. `aim_eval_ao_jet` returns every basis function and its derivatives. `aim_eval_density_jet` returns the density and its derivatives with a bound of their rounding error and a judgment of the orders that keep their digits.
+
+=== Basis-function jets
+
+`aim_eval_ao_jet` takes the order `deriv_order` from 0 to `AIM_AO_JET_MAX_ORDER`, which is 6, and writes the jet to `ao_out`. A jet of order latexmath:[d] has latexmath:[N_d=(d+1)(d+2)(d+3)/6] components, the value of `AIM_AO_JET_NCOMP(d)`. The output is `ao_out[comp * nao + mu]` for `comp` below latexmath:[N_d], where `nao` comes from `aim_wfn_nao`. The components run by total order, then by the power of latexmath:[\partial/\partial x] falling, then by the power of latexmath:[\partial/\partial y] falling: the value; x, y, z; xx, xy, xz, yy, yz, zz; xxx, xxy, and so on. The macro `AIM_AO_JET_INDEX(lx, ly, lz)` gives the component of latexmath:[\partial_x^{l_x}\partial_y^{l_y}\partial_z^{l_z}]:
+
+[stem]
+++++
+\mathrm{index}(l_x,l_y,l_z)=\frac{n(n+1)(n+2)}{6}+\frac{(l_y+l_z)(l_y+l_z+1)}{2}+l_z,\qquad n=l_x+l_y+l_z.
+++++
+
+The components of orders 0 to 2 are computed as for order 2 whatever order is asked, so they do not depend on it. Orders 3 to 6, new in 1.11.0, apply Leibniz's rule to each Cartesian factor latexmath:[x^k e^{-\alpha x^2}] with the derivatives of the exponential, latexmath:[g_0=e^{-\alpha x^2}], latexmath:[g_1=-2\alpha x\,g_0] and latexmath:[g_{m+1}=-2\alpha\,(x\,g_m+m\,g_{m-1})]. The function judges no precision: `AIM_OK` does not say how many digits survive where terms cancel. A null pointer or an order outside 0 to 6 returns `AIM_ERR_ARG` and writes nothing.
+
+=== The density and a bound of its error
+
+`aim_eval_density_jet` evaluates, at the point `xyz` of the handle `wfn`, the density latexmath:[\rho=\sum_i n_i|\psi_i|^2] with any `<EDF>` core densities and its derivatives to `deriv_order`, in the component order above. Orbitals of occupation exactly zero are left out, and orders 0 to 2 are the bits of `aim_eval_density_batch`. The function serves molecular and two-component handles. Periodic handles have none.
+
+The derivatives of the density follow from those of the orbitals by the product rule,
+
+[stem]
+++++
+\partial^{\mathbf a}\rho=\sum_i n_i\sum_{\mathbf b\le\mathbf a}\binom{\mathbf a}{\mathbf b}\,\partial^{\mathbf b}\psi_i\,\partial^{\mathbf a-\mathbf b}\psi_i,
+++++
+
+which loses digits where terms cancel: among the orbital coefficients, at a critical point, at a node. `bound_out`, when not null, holds for each component a bound of latexmath:[|\text{computed}-\text{exact}|] to first order in latexmath:[u=\mathrm{DBL\_EPSILON}/2]. It charges the basis functions, the orbital contraction and the product rule, and CONVENTIONS.md, Section 4.6, gives it term by term. `estimate_out`, also optional, charges less to each term. It is not a bound, and errors exceed it.
+
+`imprecise_out`, when not null, receives a mask with bit latexmath:[n] set when order latexmath:[n] is imprecise. The size latexmath:[T_n] of an order is the Frobenius norm of the tensor of its derivatives at the point. Order latexmath:[n] is imprecise when some derivative of the order or its bound is not finite, or when some bound latexmath:[E_a] of the order exceeds
+
+[stem]
+++++
+\max\left(\sqrt{\mathrm{DBL\_EPSILON}}\,J_n,\;10^{-250}\right),
+++++
+
+where the second number is `AIM_DENSITY_JET_FLOOR` and latexmath:[J_n] is the size judged against. It equals latexmath:[T_n] except for an order that vanishes as a whole, whose size is not above the size of its own bounds, as at a critical point, an inversion center or a node. That order is judged against latexmath:[T_m\ell^{\,m-n}] of the higher orders latexmath:[m] that keep their digits, with latexmath:[\ell=10^{-3}] bohr, `AIM_DENSITY_JET_LENGTH`. The exact zeros there are not imprecise. An order that is resolvably not zero is judged against itself, so the gradient beside a critical point can be imprecise.
+
+The return value is `AIM_OK`, or `AIM_ERR_PRECISION` (-9) with every output written when some order up to `deriv_order` is imprecise. `AIM_ERR_ARG`, with nothing written, means a null `wfn`, `xyz` or `rho_out`, an order outside 0 to 6, or a coordinate that is not finite. `AIM_ERR_NOMEM` reports a failed allocation.
+
+=== Floating point and the limits of the bound
+
+The identities of bits, between this function and the batch and between the orders asked, need floating-point operations evaluated expression by expression. Compile the library or its amalgamation with `-ffp-contract=off`. A build that contracts across statements, such as GCC in its gnu17 mode with `-march=native`, can give values that depend on the order asked. Under icx the library's sources set precise floating point themselves.
+
+The bound takes the stored weights, exponents, coefficients, occupations, centers and coordinates as exact, and it does not include underflow. A term whose exponential underflows is wrong by less than latexmath:[10^{-250}] under the condition stated in CONVENTIONS.md, Section 4.6, and the contraction and the product rule can magnify that error beyond the floor. The bound is conservative, so it can mark an order whose digits are kept. `aim_eval_density_batch` cannot see cancellation among orbital coefficients: a density from a `.wfn` or `.wfx` file can lose every digit there and still return `AIM_OK`.
+
+The program below evaluates the density of the worked example, the one-electron s-Gaussian latexmath:[\rho=(2/\pi)^{3/2}e^{-2\mathbf r\cdot\mathbf r}], to order 4 at one point. It compares every component with the closed form built from
+
+[stem]
+++++
+\frac{d^n}{dx^n}e^{-2x^2}=(-\sqrt2)^n H_n(\sqrt2\,x)\,e^{-2x^2},
+++++
+
+where latexmath:[H_n] is the Hermite polynomial. It passes when the return value is `AIM_OK`, the mask is zero and every component lies within its bound.
+
+[source,c]
+----
+include::examples/density_jet.c[]
+----
+
+[[sec-render]]
+== Construct and check a view
+
+Use Lengyel's point-based rigid projective geometric algebra for the spatial drawings. In latexmath:[\mathcal G_{3,0,1}] the normalized point is latexmath:[\mathbf p=x\mathbf e_1+y\mathbf e_2+z\mathbf e_3+\mathbf e_4]. The wedge latexmath:[\mathbf p\wedge\mathbf q] joins two distinct points into a line. Three independent points join to a plane. The regressive product with a plane locates the intersection of a transverse line. A tangent plane represents the local first-order geometry of a curved IAS. The stored sampled mesh or field specifies its curvature. See https://projectivegeometricalgebra.org/[Lengyel's PGA reference] and https://terathon.com/blog/dual-pga.html[his point-based join and meet conventions].
+
+[[fig-projective-primitives]]
+.Join and meet in point-based PGA. The displayed spatial objects are a local plane, lines and labeled points. Changing the camera preserves the incidences in the stored geometry.
+image::figures/projective-primitives.{figure-format}[Point-based projective join and line-plane intersection]
+
+Use the East Coast convention for the spacetime drawing. Lengyel's spacetime picture assigns square latexmath:[-1] to latexmath:[\mathbf e_0], square latexmath:[+1] to each spatial basis vector, and square zero to the projective basis vector latexmath:[\mathbf e_4]. The plot shows a selected plane with latexmath:[x] horizontal and latexmath:[ct] vertical. Label the slice and the normal convention in any moving-basin result. See https://terathon.com/blog/relativistic-inertia.html[Lengyel's spacetime basis and point representation].
+
+[[fig-moving-surface]]
+.PGFPlots section of a prescribed moving surface with equal-time cuts. This geometric model illustrates how successive surface positions appear on a spacetime diagram.
+image::figures/moving-surface.{figure-format}[Spacetime slice showing a moving interface and equal-time cuts]
+
+For a printed section, retain the origin, basis vectors, units and slice coordinate. For a screen or video, retain the same geometry and add the camera or time map. To audit a plotted point, apply the declared view to its source coordinates and compare both plotted coordinates in graph units. A full-rank coordinate chart on a selected plane recovers points in that plane. An orthogonal projection from three dimensions has a nonzero kernel, so the archived coordinates carry the displacement along the viewing direction. For a field plot, also record the field selector, value range, interpolation and contour levels. A view can be compared across media when those conventions and the state identity agree.
+
+[[fig-launch-radii]]
+.PGFPlots angular section of an analytic sphere and a cubic radius with tetrahedral symmetry. The plotted direction and formula define the curve. A numerical basin launch also needs whole-surface inward flow and a check that the core belongs to the intended basin.
+image::figures/launch-radii.{figure-format}[Angular variation of sphere and tetrahedral cubic launch radii]
+
+include::proofs.adoc[]
+
+include::first-principles.adoc[]
+
+== Archive the result
+
+Keep the host deck or driver revision, solver state selection, native checkpoint, and WFN/WFX or other field representation. Store the AIM library identity, source digest, settings, topology report, convergence and raw closure with the result. Use `aim_wfn_write_wfx3` or `aim_wfn_write_wide_wfn` where the native field fits that representation. Result serialization is handled by tooling alongside the C library. `schemas/aim-result-v1.schema.json` defines the manifest. It records units, array shape and order, and where the bytes are stored.
+
+[source,sh]
+----
+python tools/aim_result_io.py validate result.json
+python -m pip install -r requirements-hdf5.txt
+python tools/aim_result_io.py pack result.json packed.json --hdf5 arrays.h5
+python tools/aim_result_io.py validate packed.json
+python tools/aim_result_io.py unpack packed.json restored.json
+----
+
+JSON can store small arrays directly. Keep an optional HDF5 sidecar with its manifest. An independent reconstruction can validate the digest and read the same numerical values before generating a new view.
+
+[[sec-manual-build]]
+== Build and maintain this manual
+
+The AsciiDoc text and TikZ, PGFPlots and MetaPost figures are the sources. Enable the manual using CMake. This registers an example that links the library just built. The manual toolchain uses Asciidoctor, Pandoc 3, a TeX engine with the TeX Live `standalone`, `pgf` and `pgfplots` packages, and `pdftocairo` from Poppler. LuaLaTeX is preferred, followed by XeLaTeX and pdfLaTeX. Use `AIM_MANUAL_TEX_ENGINE` to select an engine explicitly. LuaLaTeX and XeLaTeX use STIX Two Text and Math when installed. pdfLaTeX uses the Type 1 `stix2` package when installed.
+
+[source,sh]
+----
+cmake -S . -B build-manual -DAIM_ENABLE_MANUAL=ON
+cmake --build build-manual --target aim_manual_check --parallel
+----
+
+Read `build-manual/manual/index.html` or `build-manual/manual/aim-manual.pdf`. The HTML edition embeds the SVGs and uses MathML. The SVGs come from the vector PDFs used for print. Use `aim_manual_html` or `aim_manual_pdf` to build one format and `aim_manual_check` to build the editions and run the two C examples.
+
+Use `aim_manual_latex` to obtain `aim-manual.tex` and its `figures/*.pdf` assets. Keep them together for a direct LaTeX build and run the selected TeX engine twice in the directory containing the source.
+
+The `aim_manual_context_source` target emits `aim-manual-context.tex` and its vector assets from the same DocBook intermediate, with a native MetaPost proof plate. When CMake finds ConTeXt, `aim_manual_context` builds the PDF as well. You can set `AIM_CONTEXT` to a private ConTeXt executable.
+
+Refresh the affected manual section, example or drawing when the documented interface, field convention, file layout or diagnostic changes. Use `include/aim.h` to resolve any API ambiguity. Keep the derivation, source record and rendering parameters alongside new illustrations so readers can reconstruct the view from the numerical or analytic object.

@@ -1,0 +1,356 @@
+/*
+ * test_h5_workflows.c -- End-to-End Standalone (.h5 / .aimh5) & Multi-Molecule Bundle Workflows
+ *
+ * Verifies:
+ *   1. Standalone per-test files (test_h5wf_he2.h5 and test_h5wf_lih.aimh5) with aim_is_h5_file,
+ *      AIM_FMT_H5 detection, default libver (V110, V110), aim_h5_run_project(..., iqa=1, ints=2),
+ *      /aim/{topology,basins,iqa,debug/traced_paths}, /approx_density(+/persistence), and /integrals.
+ *   2. Multi-molecule .h5 library bundle (test_h5wf_bundle.h5 containing #he2 and #lih) via
+ *      aim_h5_project_create, aim_h5_add_wfx_molecule, aim_h5_run_all_molecules, and
+ *      "bundle.h5#mol_id" addressing, asserting identical topology, basins, IQA, and integrals
+ *      plus aim_h5_extract_molecule_wfx round-trip density parity (< 1e-13).
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim.h"
+#include "aim_test_threads.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(cond, msg)                                                                           \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            fprintf(stderr, "FAIL: %s (line %d)\n", (msg), __LINE__);                              \
+            return 1;                                                                              \
+        }                                                                                          \
+    } while (0)
+
+typedef struct h5_mol_snapshot {
+    int32_t n_cps;
+    aim_cp  cps[16];
+    aim_cp_search_report cp_rep;
+
+    int32_t         n_atoms;
+    int32_t         has_iqa;
+    aim_atom_result atoms[4];
+    aim_basin_error errors[4];
+
+    int32_t         n_paths;
+    int32_t         total_path_pts;
+    aim_h5_traced_path_meta paths[32];
+
+    double core_energy;
+    int32_t n_basis;
+    double overlap_diag0;
+    double overlap_diag1;
+    double e_intra0;
+    int32_t n_peaks;
+    double cartoon_rho_probe;
+} h5_mol_snapshot;
+
+static int capture_snapshot(const char *spec, h5_mol_snapshot *out, double expected_nelec)
+{
+    memset(out, 0, sizeof(*out));
+    if (aim_h5_read_topology(spec, &out->n_cps, 16, out->cps, &out->cp_rep) != AIM_OK) {
+        fprintf(stderr, "FAIL: aim_h5_read_topology failed for %s\n", spec);
+        return 0;
+    }
+    if (out->n_cps < 3 || out->cp_rep.euler != 1) {
+        fprintf(stderr, "FAIL: unexpected topology for %s (n_cps=%d euler=%d)\n",
+                spec, (int)out->n_cps, (int)out->cp_rep.euler);
+        return 0;
+    }
+    for (int32_t i = 0; i < out->n_cps; ++i) {
+        if (out->cps[i].local_test_passed != 1) {
+            fprintf(stderr, "FAIL: CP %d failed local test for %s\n", (int)i, spec);
+            return 0;
+        }
+    }
+
+    if (aim_h5_read_basins(spec, &out->n_atoms, &out->has_iqa, 4, out->atoms, out->errors) != AIM_OK) {
+        fprintf(stderr, "FAIL: aim_h5_read_basins failed for %s\n", spec);
+        return 0;
+    }
+    if (out->n_atoms != 2 || out->has_iqa != 1) {
+        fprintf(stderr, "FAIL: expected 2 atoms with IQA for %s\n", spec);
+        return 0;
+    }
+    double sum_n = 0.0;
+    for (int32_t a = 0; a < out->n_atoms; ++a) {
+        sum_n += out->atoms[a].N;
+        if (!isfinite(out->atoms[a].E_IQA) || !isfinite(out->atoms[a].V_IQA)) {
+            fprintf(stderr, "FAIL: non-finite IQA for atom %d in %s\n", (int)a, spec);
+            return 0;
+        }
+    }
+    if (fabs(sum_n - expected_nelec) > 1e-3) {
+        fprintf(stderr, "FAIL: closure |sum_N - %.1f| = %.3e for %s\n",
+                expected_nelec, fabs(sum_n - expected_nelec), spec);
+        return 0;
+    }
+
+    int32_t iqa_r = 0, iqa_c = 0;
+    double e_intra[4] = {0.0, 0.0, 0.0, 0.0};
+    if (aim_h5_read_iqa_matrix(spec, "e_intra", &iqa_r, &iqa_c, 4, e_intra) != AIM_OK ||
+        iqa_r != 2 || iqa_c != 1 || !isfinite(e_intra[0]) || !isfinite(e_intra[1])) {
+        fprintf(stderr, "FAIL: e_intra invalid for %s\n", spec);
+        return 0;
+    }
+    out->e_intra0 = e_intra[0];
+
+    double *pts_xyz = (double *)calloc(16384u * 3u, sizeof(double));
+    if (!pts_xyz) return 0;
+    int32_t prc = aim_h5_read_traced_paths(
+        spec, &out->n_paths, &out->total_path_pts, 32, out->paths, 16384u, pts_xyz, NULL, NULL);
+    free(pts_xyz);
+    if (prc != AIM_OK || out->n_paths < 2 || out->total_path_pts < 4) {
+        fprintf(stderr, "FAIL: traced_paths invalid for %s (rc=%d, n_paths=%d, n_pts=%d)\n",
+                spec, (int)prc, (int)out->n_paths, (int)out->total_path_pts);
+        return 0;
+    }
+
+    if (aim_h5_read_core_energy(spec, &out->core_energy) != AIM_OK || !isfinite(out->core_energy)) {
+        fprintf(stderr, "FAIL: core_energy invalid for %s\n", spec);
+        return 0;
+    }
+
+    int32_t ncomp = 0, nr = 0, nc = 0;
+    if (aim_h5_read_int1e_matrix(spec, "overlap", &ncomp, &nr, &nc, 0u, NULL) != AIM_OK ||
+        ncomp != 1 || nr <= 0 || nr != nc || nr > 64) {
+        fprintf(stderr, "FAIL: overlap shape invalid for %s\n", spec);
+        return 0;
+    }
+    out->n_basis = nr;
+    double ovlp[4096];
+    if (aim_h5_read_int1e_matrix(spec, "overlap", &ncomp, &nr, &nc, 4096u, ovlp) != AIM_OK) {
+        fprintf(stderr, "FAIL: overlap read failed for %s\n", spec);
+        return 0;
+    }
+    out->overlap_diag0 = ovlp[0];
+    out->overlap_diag1 = ovlp[nr + 1];
+
+    int32_t nb_eri = 0;
+    if (aim_h5_read_eri_dense(spec, &nb_eri, 0u, NULL) != AIM_OK || nb_eri != out->n_basis) {
+        fprintf(stderr, "FAIL: ERI query invalid for %s (nb=%d vs %d)\n",
+                spec, (int)nb_eri, (int)out->n_basis);
+        return 0;
+    }
+
+    int32_t mad_st = AIM_OK;
+    aim_multipole_approx_density_report mrep;
+    memset(&mrep, 0, sizeof(mrep));
+    aim_multipole_approx_density *mad = aim_h5_load_approx_density(spec, &mrep, &mad_st);
+    if (!mad || mad_st != AIM_OK) {
+        fprintf(stderr, "FAIL: approx_density load failed for %s\n", spec);
+        return 0;
+    }
+    const double probe[3] = {0.2, -0.1, 0.5};
+    double rho_p = 0.0;
+    int32_t ev_rc = aim_multipole_approx_density_eval(mad, 1, probe, 0, &rho_p, NULL, NULL);
+    aim_multipole_approx_density_destroy(mad);
+    if (ev_rc != AIM_OK || !isfinite(rho_p) || rho_p <= 0.0) {
+        fprintf(stderr, "FAIL: approx_density eval failed for %s\n", spec);
+        return 0;
+    }
+    out->cartoon_rho_probe = rho_p;
+
+    aim_persistence_peak pks[16];
+    aim_persistence_report prep;
+    memset(pks, 0, sizeof(pks));
+    memset(&prep, 0, sizeof(prep));
+    if (aim_h5_read_persistence_tree(spec, &out->n_peaks, 16, pks, &prep) != AIM_OK ||
+        out->n_peaks < 2) {
+        fprintf(stderr, "FAIL: persistence tree invalid for %s (n_peaks=%d)\n",
+                spec, (int)out->n_peaks);
+        return 0;
+    }
+    return 1;
+}
+
+static int write_polar_hehp_wfx(const char *path)
+{
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return 0;
+    const double pi = 3.14159265358979323846;
+    const double a1 = 1.60, a2 = 1.20, r = 3.00;
+    const double n1 = pow(2.0 * a1 / pi, 0.75);
+    const double n2 = pow(2.0 * a2 / pi, 0.75);
+    const double s12 = pow(4.0 * a1 * a2 / ((a1 + a2) * (a1 + a2)), 0.75) *
+                       exp(-(a1 * a2 / (a1 + a2)) * r * r);
+    const double u1 = 0.72, u2 = 0.68;
+    const double norm = 1.0 / sqrt(u1 * u1 + u2 * u2 + 2.0 * u1 * u2 * s12);
+    const double c1 = u1 * norm * n1;
+    const double c2 = u2 * norm * n2;
+    fprintf(fp,
+        "<Title>\n HeH+ Polar 1-RDM + 2-RDM RHF Test\n</Title>\n"
+        "<Keywords>\n GTO\n</Keywords>\n"
+        "<Number of Nuclei>\n 2\n</Number of Nuclei>\n"
+        "<Number of Primitives>\n 2\n</Number of Primitives>\n"
+        "<Number of Occupied Molecular Orbitals>\n 1\n</Number of Occupied Molecular Orbitals>\n"
+        "<Net Charge>\n 1.0\n</Net Charge>\n"
+        "<Number of Electrons>\n 2\n</Number of Electrons>\n"
+        "<Number of Alpha Electrons>\n 1\n</Number of Alpha Electrons>\n"
+        "<Number of Beta Electrons>\n 1\n</Number of Beta Electrons>\n"
+        "<Nuclear Charges>\n 2.0 1.0\n</Nuclear Charges>\n"
+        "<Nuclear Cartesian Coordinates>\n 0.0 0.0 0.0\n 0.0 0.0 %.17g\n</Nuclear Cartesian Coordinates>\n"
+        "<Primitive Centers>\n 1 2\n</Primitive Centers>\n"
+        "<Primitive Types>\n 1 1\n</Primitive Types>\n"
+        "<Primitive Exponents>\n %.17g %.17g\n</Primitive Exponents>\n"
+        "<Molecular Orbital Occupation Numbers>\n 2.0\n</Molecular Orbital Occupation Numbers>\n"
+        "<Molecular Orbital Spin Types>\n Alpha and Beta\n</Molecular Orbital Spin Types>\n"
+        "<Molecular Orbital Primitive Coefficients>\n"
+        "<MO Number>\n 1\n</MO Number>\n %.17g %.17g\n"
+        "</Molecular Orbital Primitive Coefficients>\n"
+        "<End of WFX File>\n",
+        r, a1, a2, c1, c2);
+    return !ferror(fp) && fclose(fp) == 0;
+}
+
+int main(void)
+{
+    if (!aim_has_hdf5()) {
+        printf("SKIP: test_h5_workflows (libaim built without HDF5).\n");
+        return 0;
+    }
+
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx != NULL, "aim_ctx_create");
+
+    char wfx_he2[1024], wfx_hehp[1024];
+    char h5_he2[1024], h5_hehp[1024], h5_bundle[1024], wfx_rt[1024];
+    char spec_he2[1088], spec_hehp[1088];
+
+    snprintf(wfx_he2, sizeof(wfx_he2), "%s/tests/data/he2_8bohr_631g.wfx", AIM_SOURCE_DIR);
+    snprintf(wfx_hehp, sizeof(wfx_hehp), "%s/test_h5wf_hehp_src.wfx", AIM_BINARY_DIR);
+    snprintf(h5_he2, sizeof(h5_he2), "%s/test_h5wf_he2.h5", AIM_BINARY_DIR);
+    snprintf(h5_hehp, sizeof(h5_hehp), "%s/test_h5wf_hehp.aimh5", AIM_BINARY_DIR);
+    snprintf(h5_bundle, sizeof(h5_bundle), "%s/test_h5wf_bundle.h5", AIM_BINARY_DIR);
+    snprintf(wfx_rt, sizeof(wfx_rt), "%s/test_h5wf_he2_rt.wfx", AIM_BINARY_DIR);
+    snprintf(spec_he2, sizeof(spec_he2), "%s#he2", h5_bundle);
+    snprintf(spec_hehp, sizeof(spec_hehp), "%s#hehp", h5_bundle);
+
+    (void)remove(wfx_hehp);
+    (void)remove(h5_he2);
+    (void)remove(h5_hehp);
+    (void)remove(h5_bundle);
+    (void)remove(wfx_rt);
+
+    CHECK(write_polar_hehp_wfx(wfx_hehp), "write_polar_hehp_wfx");
+
+    /* 1. Standalone per-test .h5 and .aimh5 workflows */
+    CHECK(aim_wfx_to_h5(wfx_he2, h5_he2) == AIM_OK, "wfx_to_h5 standalone .h5");
+    CHECK(aim_wfx_to_h5(wfx_hehp, h5_hehp) == AIM_OK, "wfx_to_h5 standalone .aimh5");
+    CHECK(aim_is_h5_file(h5_he2) == 1 && aim_is_h5_file(h5_hehp) == 1, "aim_is_h5_file on both extensions");
+
+    int32_t lv_lo = 0, lv_hi = 0;
+    CHECK(aim_h5_get_file_libver(h5_he2, &lv_lo, &lv_hi) == AIM_OK &&
+              lv_lo == AIM_H5_LIBVER_V110 && lv_hi == AIM_H5_LIBVER_V110,
+          "default standalone libver is V110");
+
+    int32_t fmt = 0, rep_perm = 0, st = 0;
+    double oerr = 1.0;
+    aim_wfn *w_he2_direct = aim_wfn_load_file(h5_he2, &fmt, &oerr, &rep_perm, &st);
+    CHECK(w_he2_direct != NULL && st == AIM_OK && fmt == AIM_FMT_H5, "detect AIM_FMT_H5");
+    aim_wfn_destroy(w_he2_direct);
+
+    int32_t ncps = 0, nat = 0;
+    CHECK(aim_h5_run_project(ctx, h5_he2, 1, 2, &ncps, &nat) == AIM_OK && ncps >= 3 && nat == 2,
+          "run standalone .h5 project");
+    CHECK(aim_h5_run_project(ctx, h5_hehp, 1, 2, &ncps, &nat) == AIM_OK && ncps >= 3 && nat == 2,
+          "run standalone .aimh5 project");
+
+    h5_mol_snapshot snap_he2, snap_hehp;
+    CHECK(capture_snapshot(h5_he2, &snap_he2, 4.0), "capture standalone He2 snapshot");
+    CHECK(capture_snapshot(h5_hehp, &snap_hehp, 2.0), "capture standalone HeH+ snapshot");
+
+    /* 2. Multi-molecule .h5 library bundle (#he2 + #hehp) */
+    CHECK(aim_h5_project_create(h5_bundle, "AIM DIRAC Test Workflow Bundle") == AIM_OK,
+          "aim_h5_project_create");
+    CHECK(aim_h5_add_wfx_molecule(h5_bundle, "he2", wfx_he2) == AIM_OK, "add #he2");
+    CHECK(aim_h5_add_wfx_molecule(h5_bundle, "hehp", wfx_hehp) == AIM_OK, "add #hehp");
+
+    int32_t mcnt = 0;
+    char mid0[64], mid1[64];
+    CHECK(aim_h5_molecule_count(h5_bundle, &mcnt) == AIM_OK && mcnt == 2, "molecule_count == 2");
+    CHECK(aim_h5_molecule_id(h5_bundle, 0, (int32_t)sizeof(mid0), mid0) == AIM_OK && strcmp(mid0, "he2") == 0,
+          "molecule_id[0] == he2");
+    CHECK(aim_h5_molecule_id(h5_bundle, 1, (int32_t)sizeof(mid1), mid1) == AIM_OK && strcmp(mid1, "hehp") == 0,
+          "molecule_id[1] == hehp");
+    CHECK(aim_h5_get_file_libver(h5_bundle, &lv_lo, &lv_hi) == AIM_OK &&
+              lv_lo == AIM_H5_LIBVER_V110 && lv_hi == AIM_H5_LIBVER_V110,
+          "bundle libver is V110");
+
+    int32_t n_done = 0;
+    CHECK(aim_h5_run_all_molecules(ctx, h5_bundle, 1, 2, &n_done) == AIM_OK && n_done == 2,
+          "run_all_molecules completed 2 molecules");
+
+    h5_mol_snapshot bundle_he2, bundle_hehp;
+    CHECK(capture_snapshot(spec_he2, &bundle_he2, 4.0), "capture bundle#he2 snapshot");
+    CHECK(capture_snapshot(spec_hehp, &bundle_hehp, 2.0), "capture bundle#hehp snapshot");
+
+    CHECK(snap_he2.n_cps == bundle_he2.n_cps &&
+              snap_he2.n_paths == bundle_he2.n_paths &&
+              snap_he2.n_basis == bundle_he2.n_basis &&
+              snap_he2.n_peaks == bundle_he2.n_peaks &&
+              fabs(snap_he2.atoms[0].N - bundle_he2.atoms[0].N) < 1e-12 &&
+              fabs(snap_he2.atoms[0].E_IQA - bundle_he2.atoms[0].E_IQA) < 1e-12 &&
+              fabs(snap_he2.e_intra0 - bundle_he2.e_intra0) < 1e-12 &&
+              fabs(snap_he2.core_energy - bundle_he2.core_energy) < 1e-13 &&
+              fabs(snap_he2.overlap_diag0 - bundle_he2.overlap_diag0) < 1e-14 &&
+              fabs(snap_he2.cartoon_rho_probe - bundle_he2.cartoon_rho_probe) < 1e-14,
+          "standalone .h5 vs bundle#he2 exact parity");
+
+    CHECK(snap_hehp.n_cps == bundle_hehp.n_cps &&
+              snap_hehp.n_paths == bundle_hehp.n_paths &&
+              snap_hehp.n_basis == bundle_hehp.n_basis &&
+              snap_hehp.n_peaks == bundle_hehp.n_peaks &&
+              fabs(snap_hehp.atoms[0].N - bundle_hehp.atoms[0].N) < 1e-12 &&
+              fabs(snap_hehp.atoms[1].N - bundle_hehp.atoms[1].N) < 1e-12 &&
+              fabs(snap_hehp.atoms[0].E_IQA - bundle_hehp.atoms[0].E_IQA) < 1e-12 &&
+              fabs(snap_hehp.e_intra0 - bundle_hehp.e_intra0) < 1e-12 &&
+              fabs(snap_hehp.core_energy - bundle_hehp.core_energy) < 1e-13 &&
+              fabs(snap_hehp.overlap_diag1 - bundle_hehp.overlap_diag1) < 1e-14 &&
+              fabs(snap_hehp.cartoon_rho_probe - bundle_hehp.cartoon_rho_probe) < 1e-14,
+          "standalone .aimh5 vs bundle#hehp exact parity");
+
+    /* 3. Extract molecule back to .wfx and verify < 1e-13 density parity */
+    CHECK(aim_h5_extract_molecule_wfx(h5_bundle, "he2", wfx_rt) == AIM_OK,
+          "aim_h5_extract_molecule_wfx");
+    aim_wfn *w_orig = aim_wfn_load_wfx(wfx_he2, &st);
+    aim_wfn *w_rt = aim_wfn_load_wfx(wfx_rt, &st);
+    aim_wfn *w_frag = aim_wfn_load_file(spec_he2, &fmt, &oerr, &rep_perm, &st);
+    CHECK(w_orig != NULL && w_rt != NULL && w_frag != NULL && fmt == AIM_FMT_H5,
+          "load original, extracted wfx, and bundle#he2");
+
+    const double probes[3][3] = {
+        {0.0, 0.0, -3.5},
+        {0.15, -0.22, 0.0},
+        {-0.3, 0.4, 3.8}
+    };
+    double rho_orig[3] = {0}, rho_rt[3] = {0}, rho_frag[3] = {0};
+    CHECK(aim_eval_density_batch(ctx, w_orig, 3, &probes[0][0], 0, 0, rho_orig, NULL, NULL, NULL, NULL, NULL) == AIM_OK &&
+              aim_eval_density_batch(ctx, w_rt, 3, &probes[0][0], 0, 0, rho_rt, NULL, NULL, NULL, NULL, NULL) == AIM_OK &&
+              aim_eval_density_batch(ctx, w_frag, 3, &probes[0][0], 0, 0, rho_frag, NULL, NULL, NULL, NULL, NULL) == AIM_OK,
+          "evaluate densities for round-trip comparison");
+    for (int i = 0; i < 3; ++i) {
+        CHECK(fabs(rho_orig[i] - rho_rt[i]) < 1e-13, "wfx <-> h5 extracted density parity < 1e-13");
+        CHECK(fabs(rho_orig[i] - rho_frag[i]) < 1e-13, "wfx vs bundle#he2 density parity < 1e-13");
+    }
+
+    aim_wfn_destroy(w_orig);
+    aim_wfn_destroy(w_rt);
+    aim_wfn_destroy(w_frag);
+    (void)remove(wfx_hehp);
+    (void)remove(h5_he2);
+    (void)remove(h5_hehp);
+    (void)remove(h5_bundle);
+    (void)remove(wfx_rt);
+    aim_ctx_destroy(ctx);
+
+    printf("PASS: test_h5_workflows (standalone .h5/.aimh5 + multi-molecule bundle + WFX round-trip).\n");
+    return 0;
+}

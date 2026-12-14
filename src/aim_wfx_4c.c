@@ -1,0 +1,2521 @@
+/*
+ * aim_wfx_4c.c — 4-Component Relativistic Spinor Basis, <KRDM>/<K2RDM> & Evaluators
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_wfx_internal.h"
+#include <errno.h>
+
+
+static int aim_wfx_4c_prim_sort_cmp(const void *pa, const void *pb)
+{
+    const aim_wfx_4c_prim_sort *a = (const aim_wfx_4c_prim_sort *)pa;
+    const aim_wfx_4c_prim_sort *b = (const aim_wfx_4c_prim_sort *)pb;
+    for (int k = 0; k < 3; ++k) {
+        if (a->center[k] < b->center[k]) return -1;
+        if (a->center[k] > b->center[k]) return 1;
+    }
+    if (a->alpha > b->alpha) return -1;
+    if (a->alpha < b->alpha) return 1;
+    if (a->small != b->small) return (a->small < b->small) ? -1 : 1;
+    return (a->orig_idx < b->orig_idx) ? -1 : (a->orig_idx > b->orig_idx ? 1 : 0);
+}
+
+static int aim_wfx_4c_cmp_i32(const void *pa, const void *pb)
+{
+    int32_t a = *(const int32_t *)pa;
+    int32_t b = *(const int32_t *)pb;
+    return (a < b) ? -1 : (a > b ? 1 : 0);
+}
+
+AIM_INTERNAL int aim_wfx_4c_mul_size(size_t a, size_t b, size_t *out)
+{
+    if (!out || (a != 0 && b > SIZE_MAX / a)) return 0;
+    *out = a * b;
+    return 1;
+}
+
+static void aim_wfx_4c_destroy_members(aim_wfx_4c_density *density)
+{
+    if (!density) return;
+    free(density->atomic_Z);
+    free(density->nuclear_zeta);
+    free(density->real_atomic_Z);
+    free(density->atom_xyz);
+    free(density->real_atom_xyz);
+    free(density->terms);
+    free(density->l_re); free(density->l_im); free(density->s_re); free(density->s_im);
+    free(density->d_re); free(density->d_im);
+    free(density->k2_act_spinors);
+    free(density->k2_re); free(density->k2_im);
+    free(density->k2_cum_re); free(density->k2_cum_im);
+    free(density->active_spinors);
+    free(density->nz_ai_p); free(density->nz_ai_q);
+    free(density->nz_c_off);
+    free(density->nz_c_ai);
+    free(density->nz_c_re); free(density->nz_c_im);
+    free(density->nz_p); free(density->nz_q);
+    free(density->nz_re); free(density->nz_im);
+    free(density->prim_comp_base);
+    free(density->shell_off);
+    free(density->prim_cmax);
+    free(density->sh_chunk_off);
+    free(density->chunk_prim_off);
+    free(density->chunk_comp_base);
+    free(density->chunk_act_off);
+    free(density->chunk_data_off);
+    free(density->chunk_ai);
+    free(density->chunk_c_re);
+    free(density->chunk_c_im);
+    free(density->chunk_row_re_max);
+    free(density->chunk_row_im_max);
+    free(density->em_pulse_modes);
+    free(density->nuclear_vel);
+    aim_freq_rdm_blocks_free(density->freq1_blocks, density->n_freq1);
+    aim_freq_rdm_blocks_free(density->freq2_blocks, density->n_freq2);
+    free(density);
+}
+
+static int aim_wfx_4c_read_int_tag(const char *buf, const char *open, const char *close, int32_t *value)
+{
+    const char *p = aim_find_xml_tag(buf, open);
+    if (!p || !value) return 0;
+    while (*p && isspace((unsigned char)*p)) ++p;
+    errno = 0;
+    char *end = NULL;
+    long n = strtol(p, &end, 10);
+    const char *cursor = end;
+    if (end == p || errno == ERANGE || n < INT32_MIN || n > INT32_MAX || !aim_expect(&cursor, close)) {
+        return 0;
+    }
+    const char *again = strstr(cursor, open);
+    if (again) return 0;
+    *value = (int32_t)n;
+    return 1;
+}
+
+static int aim_wfx_4c_skip_reals(const char **pp, size_t n)
+{
+    const char *p = pp ? *pp : NULL;
+    if (!p) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        while (*p && isspace((unsigned char)*p)) ++p;
+        if (!*p || *p == '<') return 0;
+        char *e = NULL;
+        double v = aim_strtod_fortran(p, &e);
+        if (e == p || !isfinite(v) || (*e && !isspace((unsigned char)*e) && *e != '<' && *e != '+' && *e != '-')) {
+            return 0;
+        }
+        p = e;
+    }
+    *pp = p;
+    return 1;
+}
+
+static int aim_wfx_4c_skip_ints(const char **pp, size_t n)
+{
+    const char *p = pp ? *pp : NULL;
+    if (!p) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        while (*p && isspace((unsigned char)*p)) ++p;
+        if (!*p || *p == '<') return 0;
+        errno = 0;
+        char *e = NULL;
+        long v = strtol(p, &e, 10);
+        if (e == p || errno == ERANGE || (*e && !isspace((unsigned char)*e) && *e != '<') ||
+            v < -2000000000L || v > 2000000000L) return 0;
+        p = e;
+    }
+    *pp = p;
+    return 1;
+}
+
+AIM_INTERNAL int aim_wfx_4c_read_span_reals(const char *begin, const char *end, const char *tag, size_t n, double *out)
+{
+    char open[96], close[96];
+    if (!begin || !end || !tag || snprintf(open, sizeof(open), "<%s>", tag) >= (int)sizeof(open) ||
+        snprintf(close, sizeof(close), "</%s>", tag) >= (int)sizeof(close)) return 0;
+    const char *p = strstr(begin, open);
+    if (!p || p >= end) return 0;
+    p += strlen(open);
+    const char *stop = strstr(p, close);
+    if (!stop || stop >= end) return 0;
+    const char *duplicate = strstr(stop + strlen(close), open);
+    if (duplicate && duplicate < end) return 0;
+    int ok = out ? aim_read_reals(&p, n, out) : aim_wfx_4c_skip_reals(&p, n);
+    return ok && aim_expect(&p, close) && p <= end;
+}
+
+static int aim_wfx_4c_validate_block(const char *buf, const char *open, const char *close,
+                                       size_t n, int real_values)
+{
+    const char *p = aim_find_xml_tag(buf, open);
+    if (!p) return 0;
+    const char *end = strstr(p, close);
+    if (!end || strstr(end + strlen(close), open)) return 0;
+    int ok = real_values ? aim_wfx_4c_skip_reals(&p, n) : aim_wfx_4c_skip_ints(&p, n);
+    return ok && aim_expect(&p, close);
+}
+
+AIM_INTERNAL int aim_wfx_4c_read_token(const char **pp, const char *end, char *out, size_t cap)
+{
+    if (!pp || !*pp || !end || !out || cap < 2) return 0;
+    const char *p = *pp;
+    while (p < end && isspace((unsigned char)*p)) ++p;
+    const char *first = p;
+    while (p < end && !isspace((unsigned char)*p)) ++p;
+    size_t n = (size_t)(p - first);
+    if (n == 0 || n >= cap) return 0;
+    memcpy(out, first, n);
+    out[n] = '\0';
+    *pp = p;
+    return 1;
+}
+
+static int aim_wfx_4c_parse_positive_token(const char *token, int32_t *out)
+{
+    if (!token || !*token || !out) return 0;
+    errno = 0;
+    char *end = NULL;
+    long value = strtol(token, &end, 10);
+    if (end == token || *end || errno == ERANGE || value < 1 || value > INT32_MAX) return 0;
+    *out = (int32_t)value;
+    return 1;
+}
+
+static int32_t aim_wfx_4c_find_selected_rdm(const char *buf, int32_t want_state, const char *want_kind,
+                                               int32_t n_spinors, const char **body_out, const char **close_out)
+{
+    const char section_open[] = "<Kramers State Specific Spinor 1-RDMs>";
+    const char section_close[] = "</Kramers State Specific Spinor 1-RDMs>";
+    const char block_open[] = "<KRDM Block>";
+    const char block_close[] = "</KRDM Block>";
+    const char *section = strstr(buf, section_open);
+    if (!section) return AIM_ERR_UNSUPPORTED;
+    const char *end = strstr(section + sizeof(section_open) - 1, section_close);
+    if (!end || strstr(end + sizeof(section_close) - 1, section_open)) return AIM_ERR_PARSE;
+
+    size_t n_matrix = 0;
+    if (!aim_wfx_4c_mul_size((size_t)n_spinors, (size_t)n_spinors, &n_matrix)) return AIM_ERR_RANGE;
+    size_t required_values = 0;
+    size_t text_len = strlen(buf);
+    if (!aim_wfx_4c_mul_size(n_matrix, 2, &required_values) || required_values > text_len) return AIM_ERR_PARSE;
+
+    int selected = 0;
+    const char *selected_body = NULL, *selected_close = NULL;
+    const char *open = strstr(section, block_open);
+    while (open && open < end) {
+        const char *header = open + sizeof(block_open) - 1;
+        const char *close = strstr(header, block_close);
+        const char *next = strstr(header, block_open);
+        if (!close || close >= end || (next && next < close)) return AIM_ERR_PARSE;
+        while (header < close && isspace((unsigned char)*header)) ++header;
+        const char *line_end = memchr(header, '\n', (size_t)(close - header));
+        if (!line_end) return AIM_ERR_PARSE;
+        char state_token[32], kind_token[64], dimension_token[32], extra[2];
+        const char *cursor = header;
+        if (!aim_wfx_4c_read_token(&cursor, line_end, state_token, sizeof(state_token)) ||
+            !aim_wfx_4c_read_token(&cursor, line_end, kind_token, sizeof(kind_token)) ||
+            !aim_wfx_4c_read_token(&cursor, line_end, dimension_token, sizeof(dimension_token))) return AIM_ERR_PARSE;
+        while (cursor < line_end && isspace((unsigned char)*cursor)) ++cursor;
+        if (cursor != line_end) {
+            (void)aim_wfx_4c_read_token(&cursor, line_end, extra, sizeof(extra));
+            return AIM_ERR_PARSE;
+        }
+        int32_t state = 0, dimension = 0;
+        if (!aim_wfx_4c_parse_positive_token(state_token, &state) ||
+            !aim_wfx_4c_parse_positive_token(dimension_token, &dimension)) return AIM_ERR_PARSE;
+        if (state == want_state && strcmp(kind_token, want_kind) == 0) {
+            if (selected || dimension != n_spinors) return AIM_ERR_PARSE;
+            const char *body = line_end + 1;
+            if (!aim_wfx_4c_read_span_reals(body, close, "Real Part", n_matrix, NULL) ||
+                !aim_wfx_4c_read_span_reals(body, close, "Imag Part", n_matrix, NULL)) return AIM_ERR_PARSE;
+            selected = 1;
+            selected_body = body;
+            selected_close = close;
+        }
+        open = next;
+    }
+    if (!selected) return AIM_ERR_UNSUPPORTED;
+    *body_out = selected_body;
+    *close_out = selected_close;
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_4c_parse_selected_rdm(const char *buf, int32_t want_state, const char *want_kind,
+                                               int32_t n_spinors, double electron_count,
+                                               double **d_re_out, double **d_im_out, double *trace_out)
+{
+    const char *body = NULL, *close = NULL;
+    int32_t status = aim_wfx_4c_find_selected_rdm(buf, want_state, want_kind, n_spinors, &body, &close);
+    if (status != AIM_OK) return status;
+    size_t n_matrix = 0;
+    if (!aim_wfx_4c_mul_size((size_t)n_spinors, (size_t)n_spinors, &n_matrix) ||
+        n_matrix > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *d_re = (double *)calloc(n_matrix, sizeof(double));
+    double *d_im = (double *)calloc(n_matrix, sizeof(double));
+    if (!d_re || !d_im) { free(d_re); free(d_im); return AIM_ERR_NOMEM; }
+    if (!aim_wfx_4c_read_span_reals(body, close, "Real Part", n_matrix, d_re) ||
+        !aim_wfx_4c_read_span_reals(body, close, "Imag Part", n_matrix, d_im)) {
+        free(d_re); free(d_im);
+        return AIM_ERR_PARSE;
+    }
+
+    double scale = 1.0, hermiticity = 0.0, trace = 0.0, trace_im = 0.0;
+    for (int32_t i = 0; i < n_spinors; ++i) {
+        size_t ii = (size_t)i * (size_t)n_spinors + (size_t)i;
+        trace += d_re[ii];
+        trace_im += d_im[ii];
+        for (int32_t j = 0; j < n_spinors; ++j) {
+            size_t ij = (size_t)i * (size_t)n_spinors + (size_t)j;
+            size_t ji = (size_t)j * (size_t)n_spinors + (size_t)i;
+            double magnitude = hypot(d_re[ij], d_im[ij]);
+            if (magnitude > scale) scale = magnitude;
+            double delta = hypot(d_re[ij] - d_re[ji], d_im[ij] + d_im[ji]);
+            if (delta > hermiticity) hermiticity = delta;
+        }
+    }
+    if (hermiticity > 1.0e-12 * scale || fabs(trace_im) > 1.0e-12 * scale ||
+        fabs(trace - electron_count) > 1.0e-8 * fmax(1.0, electron_count)) {
+        free(d_re); free(d_im);
+        return AIM_ERR_PARSE;
+    }
+    *d_re_out = d_re;
+    *d_im_out = d_im;
+    *trace_out = trace;
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_4c_parse_dhf_rdm(const char *buf, int32_t want_state, const char *want_kind,
+                                          int32_t n_spinors, double electron_count,
+                                          double **d_re_out, double **d_im_out, double *trace_out)
+{
+    if (want_state != 1 || (strcmp(want_kind, "DHF") != 0 && strcmp(want_kind, "SCF") != 0)) {
+        return AIM_ERR_UNSUPPORTED;
+    }
+    const char outer_open[] = "<Quaternion Kramers Spinor Basis>";
+    const char outer_close[] = "</Quaternion Kramers Spinor Basis>";
+    const char number_open[] = "<Spinor Number>";
+    const char number_close[] = "</Spinor Number>";
+    const char *outer = strstr(buf, outer_open);
+    if (!outer) return AIM_ERR_UNSUPPORTED;
+    const char *begin = outer + sizeof(outer_open) - 1;
+    const char *end = strstr(begin, outer_close);
+    if (!end) return AIM_ERR_PARSE;
+
+    size_t n_matrix = 0;
+    if (!aim_wfx_4c_mul_size((size_t)n_spinors, (size_t)n_spinors, &n_matrix) ||
+        n_matrix > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *d_re = (double *)calloc(n_matrix, sizeof(double));
+    double *d_im = (double *)calloc(n_matrix, sizeof(double));
+    if (!d_re || !d_im) { free(d_re); free(d_im); return AIM_ERR_NOMEM; }
+
+    double trace = 0.0;
+    const char *cursor = begin;
+    for (int32_t s = 0; s < n_spinors; ++s) {
+        const char *num = strstr(cursor, number_open);
+        if (!num || num >= end) { free(d_re); free(d_im); return AIM_ERR_PARSE; }
+        const char *num_end = strstr(num + sizeof(number_open) - 1, number_close);
+        if (!num_end || num_end >= end) { free(d_re); free(d_im); return AIM_ERR_PARSE; }
+        const char *p = num_end + sizeof(number_close) - 1;
+        while (p < end && isspace((unsigned char)*p)) ++p;
+        const char *line_end = memchr(p, '\n', (size_t)(end - p));
+        if (!line_end) line_end = end;
+        char tok[64];
+        const char *lp = p;
+        for (int k = 0; k < 3; ++k) {
+            if (!aim_wfx_4c_read_token(&lp, line_end, tok, sizeof(tok))) {
+                free(d_re); free(d_im); return AIM_ERR_PARSE;
+            }
+        }
+        if (!aim_wfx_4c_read_token(&lp, line_end, tok, sizeof(tok))) {
+            free(d_re); free(d_im); return AIM_ERR_PARSE;
+        }
+        char *eptr = NULL;
+        double occ = strtod(tok, &eptr);
+        if (eptr == tok || !isfinite(occ) || occ < -1e-12) {
+            free(d_re); free(d_im); return AIM_ERR_PARSE;
+        }
+        if (fabs(occ) > 0.0) {
+            d_re[(size_t)s * (size_t)n_spinors + (size_t)s] = occ;
+            trace += occ;
+        }
+        cursor = line_end < end ? line_end + 1 : end;
+    }
+    if (electron_count > 0.0 && fabs(trace - electron_count) > 1e-2 * fmax(1.0, electron_count)) {
+        free(d_re); free(d_im); return AIM_ERR_PARSE;
+    }
+    *d_re_out = d_re;
+    *d_im_out = d_im;
+    *trace_out = trace;
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_4c_parse_cosci_identity(const char *buf, int32_t wfx_state, const char *kind,
+                                                 int32_t *root_out, int32_t *symmetry_out)
+{
+    const char *open = "<COSCI TRDM Density Provenance>";
+    const char *close = "</COSCI TRDM Density Provenance>";
+    const char *section = strstr(buf, open);
+    *root_out = 0;
+    *symmetry_out = 0;
+    if (!section) return AIM_OK;
+    const char *end = strstr(section + strlen(open), close);
+    if (!end || strstr(end + strlen(close), open)) return AIM_ERR_PARSE;
+
+    int32_t stored_state = 0, root = 0, symmetry = 0;
+    int have_kind = 0, have_state = 0, have_root = 0, have_symmetry = 0, matched_kind = 0;
+    const char *p = section + strlen(open);
+    while (p < end) {
+        while (p < end && isspace((unsigned char)*p)) ++p;
+        if (p >= end) break;
+        const char *line_end = memchr(p, '\n', (size_t)(end - p));
+        if (!line_end) line_end = end;
+        char key[64], value[128];
+        const char *cursor = p;
+        if (!aim_wfx_4c_read_token(&cursor, line_end, key, sizeof(key))) return AIM_ERR_PARSE;
+        if (strcmp(key, "density_kind") == 0 || strcmp(key, "wfx_state") == 0 ||
+            strcmp(key, "state_root") == 0 || strcmp(key, "state_symmetry") == 0) {
+            if (!aim_wfx_4c_read_token(&cursor, line_end, value, sizeof(value))) return AIM_ERR_PARSE;
+        } else {
+            p = line_end < end ? line_end + 1 : end;
+            continue;
+        }
+        while (cursor < line_end && isspace((unsigned char)*cursor)) ++cursor;
+        if (cursor < line_end) return AIM_ERR_PARSE;
+        if (strcmp(key, "density_kind") == 0) {
+            if (have_kind++) return AIM_ERR_PARSE;
+            matched_kind = (strcmp(value, kind) == 0);
+        } else if (strcmp(key, "wfx_state") == 0) {
+            if (have_state++ || !aim_wfx_4c_parse_positive_token(value, &stored_state)) return AIM_ERR_PARSE;
+        } else if (strcmp(key, "state_root") == 0) {
+            if (have_root++ || !aim_wfx_4c_parse_positive_token(value, &root)) return AIM_ERR_PARSE;
+        } else if (strcmp(key, "state_symmetry") == 0) {
+            if (have_symmetry++ || !aim_wfx_4c_parse_positive_token(value, &symmetry)) return AIM_ERR_PARSE;
+        }
+        p = line_end < end ? line_end + 1 : end;
+    }
+    if (matched_kind) {
+        if (!have_state || !have_root || !have_symmetry || stored_state != wfx_state) return AIM_ERR_PARSE;
+        *root_out = root;
+        *symmetry_out = symmetry;
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_4c_parse_nuclear_and_energies(const char *buf, aim_wfx_4c_density *density)
+{
+    if (!buf || !density || density->n_atoms < 1) return AIM_ERR_PARSE;
+    density->state_energy = NAN;
+    density->total_energy = NAN;
+    density->nuclear_zeta = (double *)calloc((size_t)density->n_atoms, sizeof(double));
+    if (!density->nuclear_zeta) return AIM_ERR_NOMEM;
+
+    int has_dist = 0, dist_gaussian = 0;
+    const char *d_open = "<Nuclear Charge Distribution>";
+    const char *d_close = "</Nuclear Charge Distribution>";
+    const char *dp = strstr(buf, d_open);
+    if (dp) {
+        const char *p = dp + strlen(d_open);
+        const char *dend = strstr(p, d_close);
+        if (!dend || strstr(dend + strlen(d_close), d_open)) return AIM_ERR_PARSE;
+        char tok[32], extra[8];
+        if (!aim_wfx_4c_read_token(&p, dend, tok, sizeof(tok)) ||
+            aim_wfx_4c_read_token(&p, dend, extra, sizeof(extra))) {
+            return AIM_ERR_PARSE;
+        }
+        if (strcmp(tok, "GAUSSIAN") == 0) {
+            dist_gaussian = 1;
+        } else if (strcmp(tok, "POINT") == 0) {
+            dist_gaussian = 0;
+        } else {
+            return AIM_ERR_PARSE;
+        }
+        has_dist = 1;
+    }
+
+    const char *z_open = "<Nuclear Gaussian Exponents>";
+    const char *z_close = "</Nuclear Gaussian Exponents>";
+    if (strstr(buf, z_open)) {
+        if (!aim_wfx_4c_validate_block(buf, z_open, z_close, (size_t)density->n_atoms, 1) ||
+            !aim_block_reals(buf, z_open, z_close, (size_t)density->n_atoms, density->nuclear_zeta) ||
+            !aim_all_finite(density->nuclear_zeta, (size_t)density->n_atoms)) {
+            return AIM_ERR_PARSE;
+        }
+        for (int32_t a = 0; a < density->n_atoms; ++a) {
+            if (density->nuclear_zeta[a] < 0.0) return AIM_ERR_PARSE;
+            if (has_dist && !dist_gaussian && density->nuclear_zeta[a] > 0.0) return AIM_ERR_PARSE;
+        }
+    } else if (has_dist && dist_gaussian) {
+        return AIM_ERR_PARSE;
+    }
+
+    const char *e_open = "<Energy = T + Vne + Vee + Vnn>";
+    const char *e_close = "</Energy = T + Vne + Vee + Vnn>";
+    if (strstr(buf, e_open)) {
+        double etot = NAN;
+        if (!aim_wfx_4c_validate_block(buf, e_open, e_close, 1u, 1) ||
+            !aim_block_reals(buf, e_open, e_close, 1u, &etot) ||
+            !isfinite(etot)) {
+            return AIM_ERR_PARSE;
+        }
+        density->total_energy = etot;
+    }
+
+    const char *s_open = "<State Ensemble Metadata>";
+    const char *s_close = "</State Ensemble Metadata>";
+    const char *sp = strstr(buf, s_open);
+    if (sp) {
+        const char *p = sp + strlen(s_open);
+        const char *send = strstr(p, s_close);
+        if (!send || strstr(send + strlen(s_close), s_open)) return AIM_ERR_PARSE;
+        char tok[64];
+        int32_t n_roots = 0;
+        if (!aim_wfx_4c_read_token(&p, send, tok, sizeof(tok)) ||
+            !aim_wfx_4c_parse_positive_token(tok, &n_roots)) {
+            return AIM_ERR_PARSE;
+        }
+        int32_t want_state = (density->source_root > 0) ? density->source_root : density->wfx_state;
+        for (int32_t r = 0; r < n_roots; ++r) {
+            while (p < send && isspace((unsigned char)*p)) ++p;
+            if (p >= send) return AIM_ERR_PARSE;
+            const char *line_end = (const char *)memchr(p, '\n', (size_t)(send - p));
+            if (!line_end) line_end = send;
+            const char *c = p;
+            int32_t row_idx = 0;
+            char mult_tok[64], irr_tok[64], wt_tok[64], en_tok[64];
+            if (!aim_wfx_4c_read_token(&c, line_end, tok, sizeof(tok)) ||
+                !aim_wfx_4c_parse_positive_token(tok, &row_idx) ||
+                !aim_wfx_4c_read_token(&c, line_end, mult_tok, sizeof(mult_tok)) ||
+                !aim_wfx_4c_read_token(&c, line_end, irr_tok, sizeof(irr_tok)) ||
+                !aim_wfx_4c_read_token(&c, line_end, wt_tok, sizeof(wt_tok)) ||
+                !aim_wfx_4c_read_token(&c, line_end, en_tok, sizeof(en_tok))) {
+                return AIM_ERR_PARSE;
+            }
+            char *em = NULL, *ei = NULL, *ew = NULL, *ee = NULL;
+            long mult_v = strtol(mult_tok, &em, 10);
+            long irr_v = strtol(irr_tok, &ei, 10);
+            double weight = aim_strtod_fortran(wt_tok, &ew);
+            double energy = aim_strtod_fortran(en_tok, &ee);
+            if (em == mult_tok || *em || mult_v < 0 || mult_v > INT32_MAX ||
+                ei == irr_tok || *ei || irr_v < 0 || irr_v > INT32_MAX ||
+                ew == wt_tok || *ew || !isfinite(weight) ||
+                ee == en_tok || *ee || !isfinite(energy)) {
+                return AIM_ERR_PARSE;
+            }
+            if (row_idx == want_state && !isfinite(density->state_energy)) {
+                density->state_energy = energy;
+            }
+            p = line_end < send ? line_end + 1 : send;
+        }
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_4c_parse_spinor_count(const char *buf, int32_t *n_spinors_out)
+{
+    int32_t n_spinors = 0;
+    int has_count = strstr(buf, "<Kramers Spinor Count>") != NULL;
+    int has_pair_count = strstr(buf, "<Kramers Pair Spinor Count>") != NULL;
+    if (has_count && has_pair_count) {
+        int32_t n_pairs = 0;
+        if (!aim_wfx_4c_read_int_tag(buf, "<Kramers Spinor Count>", "</Kramers Spinor Count>", &n_spinors) ||
+            !aim_wfx_4c_read_int_tag(buf, "<Kramers Pair Spinor Count>",
+                                       "</Kramers Pair Spinor Count>", &n_pairs) ||
+            n_spinors < 1 || n_pairs < 1 || n_pairs > INT32_MAX / 2 || n_spinors != 2 * n_pairs) {
+            return AIM_ERR_PARSE;
+        }
+        *n_spinors_out = n_spinors;
+        return AIM_OK;
+    }
+    if (has_count) {
+        if (!aim_wfx_4c_read_int_tag(buf, "<Kramers Spinor Count>", "</Kramers Spinor Count>", &n_spinors)) {
+            return AIM_ERR_PARSE;
+        }
+        if (n_spinors < 1) return AIM_ERR_PARSE;
+        *n_spinors_out = n_spinors;
+        return AIM_OK;
+    }
+    int32_t n_pairs = 0;
+    if (!aim_wfx_4c_read_int_tag(buf, "<Kramers Pair Spinor Count>", "</Kramers Pair Spinor Count>", &n_pairs) ||
+        n_pairs < 1 || n_pairs > INT32_MAX / 2) return AIM_ERR_PARSE;
+    *n_spinors_out = 2 * n_pairs;
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_4c_parse_spinor_basis(const char *buf, int32_t n_spinors, int32_t n_prim_l,
+                                               int32_t n_prim_s, double *l_re, double *l_im,
+                                               double *s_re, double *s_im)
+{
+    const char outer_open[] = "<Quaternion Kramers Spinor Basis>";
+    const char outer_close[] = "</Quaternion Kramers Spinor Basis>";
+    const char number_open[] = "<Spinor Number>";
+    const char number_close[] = "</Spinor Number>";
+    int collect = l_re || l_im || s_re || s_im;
+    if (collect && (!l_re || !l_im || !s_re || !s_im)) return AIM_ERR_ARG;
+    const char *outer = strstr(buf, outer_open);
+    if (!outer) return AIM_ERR_UNSUPPORTED;
+    const char *begin = outer + sizeof(outer_open) - 1;
+    const char *end = strstr(begin, outer_close);
+    if (!end || strstr(end + sizeof(outer_close) - 1, outer_open)) return AIM_ERR_PARSE;
+
+    int32_t n_max = (n_prim_l > n_prim_s) ? n_prim_l : n_prim_s;
+    size_t temp_n = 0;
+    if (!aim_wfx_4c_mul_size((size_t)n_max, 4, &temp_n) || temp_n > SIZE_MAX / sizeof(double)) {
+        return AIM_ERR_RANGE;
+    }
+    double *temp = collect ? (double *)calloc(temp_n, sizeof(double)) : NULL;
+    if (collect && !temp) return AIM_ERR_NOMEM;
+
+    const char *cursor = begin;
+    int32_t status = AIM_OK;
+    for (int32_t spinor = 0; spinor < n_spinors; ++spinor) {
+        const char *number = strstr(cursor, number_open);
+        if (!number || number >= end) { status = AIM_ERR_PARSE; break; }
+        const char *number_value = number + sizeof(number_open) - 1;
+        const char *number_end = strstr(number_value, number_close);
+        if (!number_end || number_end >= end) { status = AIM_ERR_PARSE; break; }
+        int32_t ordinal = 0;
+        if (!aim_read_ints(&number_value, 1, &ordinal) || !aim_expect(&number_value, number_close) ||
+            ordinal != spinor + 1) {
+            status = AIM_ERR_PARSE;
+            break;
+        }
+        const char *body = number_end + sizeof(number_close) - 1;
+        const char *next = strstr(body, number_open);
+        const char *block_end = (next && next < end) ? next : end;
+        if (!aim_wfx_4c_read_span_reals(body, block_end, "Large Spinor AlphaRe AlphaIm BetaRe BetaIm",
+                                         (size_t)4 * (size_t)n_prim_l, collect ? temp : NULL)) {
+            status = AIM_ERR_PARSE;
+            break;
+        }
+        if (collect) {
+            size_t l_base = (size_t)spinor * (size_t)n_prim_l * 2;
+            for (int32_t ip = 0; ip < n_prim_l; ++ip) {
+                for (int32_t component = 0; component < 2; ++component) {
+                    size_t src = (size_t)ip * 4 + (size_t)component * 2;
+                    size_t dst = l_base + (size_t)ip * 2 + (size_t)component;
+                    l_re[dst] = temp[src];
+                    l_im[dst] = temp[src + 1];
+                }
+            }
+        }
+        if (n_prim_s > 0) {
+            if (!aim_wfx_4c_read_span_reals(body, block_end, "Small Spinor AlphaRe AlphaIm BetaRe BetaIm",
+                                             (size_t)4 * (size_t)n_prim_s, collect ? temp : NULL)) {
+                status = AIM_ERR_PARSE;
+                break;
+            }
+            if (collect) {
+                size_t s_base = (size_t)spinor * (size_t)n_prim_s * 2;
+                for (int32_t ip = 0; ip < n_prim_s; ++ip) {
+                    for (int32_t component = 0; component < 2; ++component) {
+                        size_t src = (size_t)ip * 4 + (size_t)component * 2;
+                        size_t dst = s_base + (size_t)ip * 2 + (size_t)component;
+                        s_re[dst] = temp[src];
+                        s_im[dst] = temp[src + 1];
+                    }
+                }
+            }
+        }
+        cursor = block_end;
+    }
+    if (status == AIM_OK) {
+        const char *extra = strstr(cursor, number_open);
+        if (extra && extra < end) status = AIM_ERR_PARSE;
+    }
+    free(temp);
+    return status;
+}
+
+static int32_t aim_wfx_4c_classify_pair(const char *buf, int32_t wfx_state, const char *density_kind,
+                                          size_t len, aim_wfx_4c_density *density)
+{
+    if (!buf || !density) return AIM_ERR_ARG;
+    const int32_t n_sp = density->n_spinors;
+    const double *d_re = density->d_re, *d_im = density->d_im;
+    if (strstr(buf, "<AIM Pair Density Unavailable>") != NULL) {
+        density->pair_unavailable = 1;
+        density->xc_tier = AIM_XC_UNAVAILABLE;
+        return AIM_OK;
+    }
+
+    const char *sec = aim_find_xml_tag(buf, "<Kramers State Specific Active 2-RDMs>");
+    if (sec) {
+        const char *sec_end = strstr(sec, "</Kramers State Specific Active 2-RDMs>");
+        if (!sec_end || strstr(sec_end, "<Kramers State Specific Active 2-RDMs>")) return AIM_ERR_PARSE;
+        int32_t hdr[3] = {0, 0, 0};
+        const char *cur = sec;
+        if (!aim_read_ints(&cur, 3, hdr)) return AIM_ERR_PARSE;
+        int32_t n_roots = hdr[0], n_act = hdr[1], n_sp_hdr = hdr[2];
+        if (n_roots < 1 || n_act < 0 || n_act > n_sp || n_act > 128 || n_sp_hdr != n_sp) return AIM_ERR_PARSE;
+        const char *map_open = aim_find_xml_tag(cur, "<Active Spinor Map>");
+        if (!map_open || map_open >= sec_end) return AIM_ERR_PARSE;
+        const char *map_close = strstr(map_open, "</Active Spinor Map>");
+        if (!map_close || map_close >= sec_end) return AIM_ERR_PARSE;
+        if (n_act > 0) {
+            int32_t *act_raw = (int32_t *)calloc((size_t)n_act, sizeof(int32_t));
+            char *is_k2 = (char *)calloc((size_t)n_sp, 1);
+            if (!act_raw || !is_k2) { free(act_raw); free(is_k2); return AIM_ERR_NOMEM; }
+            const char *mcur = map_open;
+            if (!aim_read_ints(&mcur, (size_t)n_act, act_raw) || mcur > map_close) {
+                free(act_raw); free(is_k2); return AIM_ERR_PARSE;
+            }
+            for (int32_t u = 0; u < n_act; ++u) {
+                int32_t id = --act_raw[u];
+                if (id < 0 || id >= n_sp || is_k2[id]) {
+                    free(act_raw); free(is_k2); return AIM_ERR_PARSE;
+                }
+                is_k2[id] = 1;
+            }
+            size_t n2 = (size_t)n_act * (size_t)n_act;
+            size_t n4 = n2 * n2;
+            if (n4 > len || n4 > SIZE_MAX / sizeof(double)) {
+                free(act_raw); free(is_k2); return AIM_ERR_PARSE;
+            }
+            const char block_open[] = "<K2RDM Block>", block_close[] = "</K2RDM Block>";
+            int want_relaxed = density_kind && strstr(density_kind, "RELAXED") != NULL &&
+                               strstr(density_kind, "UNRELAXED") == NULL;
+            const char *open = strstr(map_close, block_open);
+            const char *sel_body = NULL, *sel_close = NULL;
+            int selected = 0;
+            while (open && open < sec_end) {
+                const char *header = open + sizeof(block_open) - 1;
+                const char *close = strstr(header, block_close);
+                const char *next = strstr(header, block_open);
+                if (!close || close >= sec_end || (next && next < close)) {
+                    free(act_raw); free(is_k2); return AIM_ERR_PARSE;
+                }
+                while (header < close && isspace((unsigned char)*header)) ++header;
+                const char *line_end = memchr(header, '\n', (size_t)(close - header));
+                if (!line_end) { free(act_raw); free(is_k2); return AIM_ERR_PARSE; }
+                char st_tok[32], kd_tok[64], dim_tok[32], extra[2];
+                const char *bcur = header;
+                if (!aim_wfx_4c_read_token(&bcur, line_end, st_tok, sizeof(st_tok)) ||
+                    !aim_wfx_4c_read_token(&bcur, line_end, kd_tok, sizeof(kd_tok)) ||
+                    !aim_wfx_4c_read_token(&bcur, line_end, dim_tok, sizeof(dim_tok))) {
+                    free(act_raw); free(is_k2); return AIM_ERR_PARSE;
+                }
+                while (bcur < line_end && isspace((unsigned char)*bcur)) ++bcur;
+                if (bcur != line_end) {
+                    (void)aim_wfx_4c_read_token(&bcur, line_end, extra, sizeof(extra));
+                    free(act_raw); free(is_k2); return AIM_ERR_PARSE;
+                }
+                int32_t st_val = 0, dim_val = 0;
+                if (!aim_wfx_4c_parse_positive_token(st_tok, &st_val) ||
+                    !aim_wfx_4c_parse_positive_token(dim_tok, &dim_val) ||
+                    dim_val != n_act) {
+                    free(act_raw); free(is_k2); return AIM_ERR_PARSE;
+                }
+                const char *body = line_end + 1;
+                if (!aim_wfx_4c_read_span_reals(body, close, "Real Part", n4, NULL) ||
+                    !aim_wfx_4c_read_span_reals(body, close, "Imag Part", n4, NULL)) {
+                    free(act_raw); free(is_k2); return AIM_ERR_PARSE;
+                }
+                int kind_ok = !(want_relaxed && strstr(kd_tok, "UNRELAXED") != NULL) &&
+                              (strcmp(kd_tok, density_kind) == 0 ||
+                               strstr(kd_tok, density_kind) != NULL ||
+                               (strstr(kd_tok, "UNRELAXED") != NULL &&
+                                (strstr(density_kind, "UNRELAXED") != NULL || strcmp(density_kind, "MCSCF") == 0)));
+                if (st_val == wfx_state && kind_ok) {
+                    if (selected) { free(act_raw); free(is_k2); return AIM_ERR_PARSE; }
+                    selected = 1;
+                    sel_body = body;
+                    sel_close = close;
+                }
+                open = next;
+            }
+            if (selected) {
+                double *k2_re = (double *)calloc(n4, sizeof(double));
+                double *k2_im = (double *)calloc(n4, sizeof(double));
+                double *cum_re = (double *)calloc(n4, sizeof(double));
+                double *cum_im = (double *)calloc(n4, sizeof(double));
+                if (!k2_re || !k2_im || !cum_re || !cum_im) {
+                    free(k2_re); free(k2_im); free(cum_re); free(cum_im);
+                    free(act_raw); free(is_k2); return AIM_ERR_NOMEM;
+                }
+                if (!aim_wfx_4c_read_span_reals(sel_body, sel_close, "Real Part", n4, k2_re) ||
+                    !aim_wfx_4c_read_span_reals(sel_body, sel_close, "Imag Part", n4, k2_im)) {
+                    free(k2_re); free(k2_im); free(cum_re); free(cum_im);
+                    free(act_raw); free(is_k2); return AIM_ERR_PARSE;
+                }
+                double n_act_e = 0.0, n_inact_e = 0.0;
+                for (int32_t u = 0; u < n_act; ++u) n_act_e += d_re[(size_t)act_raw[u] * n_sp + act_raw[u]];
+                for (int32_t p = 0; p < n_sp; ++p) if (!is_k2[p]) n_inact_e += d_re[(size_t)p * n_sp + p];
+                double cross_err = 0.0, inact_err = 0.0;
+                for (int32_t p = 0; p < n_sp; ++p) {
+                    for (int32_t q = 0; q < n_sp; ++q) {
+                        if (is_k2[p] != is_k2[q]) {
+                            double m = hypot(d_re[(size_t)p * n_sp + q], d_im[(size_t)p * n_sp + q]);
+                            if (m > cross_err) cross_err = m;
+                        } else if (!is_k2[p]) {
+                            double d2r = 0.0, d2i = 0.0;
+                            for (int32_t r = 0; r < n_sp; ++r) {
+                                if (is_k2[r]) continue;
+                                double ar = d_re[(size_t)p * n_sp + r], ai = d_im[(size_t)p * n_sp + r];
+                                double br = d_re[(size_t)r * n_sp + q], bi = d_im[(size_t)r * n_sp + q];
+                                d2r += ar * br - ai * bi;
+                                d2i += ar * bi + ai * br;
+                            }
+                            double e = hypot(d2r - d_re[(size_t)p * n_sp + q], d2i - d_im[(size_t)p * n_sp + q]);
+                            if (e > inact_err) inact_err = e;
+                        }
+                    }
+                }
+                double g_trace_re = 0.0, g_trace_im = 0.0, ptrace_err = 0.0, sym_err = 0.0;
+                size_t s1 = (size_t)n_act;
+                for (int32_t p = 0; p < n_act; ++p) {
+                    for (int32_t q = 0; q < n_act; ++q) {
+                        double ptr = 0.0, pti = 0.0;
+                        size_t d_pq = (size_t)act_raw[p] * n_sp + act_raw[q];
+                        for (int32_t r = 0; r < n_act; ++r) {
+                            size_t idx = (((size_t)p * s1 + q) * s1 + r) * s1 + r;
+                            ptr += k2_re[idx];
+                            pti += k2_im[idx];
+                            for (int32_t s = 0; s < n_act; ++s) {
+                                size_t i_pqrs = (((size_t)p * s1 + q) * s1 + r) * s1 + s;
+                                size_t i_rspq = (((size_t)r * s1 + s) * s1 + p) * s1 + q;
+                                size_t i_qpsr = (((size_t)q * s1 + p) * s1 + s) * s1 + r;
+                                double e1 = hypot(k2_re[i_pqrs] - k2_re[i_rspq], k2_im[i_pqrs] - k2_im[i_rspq]);
+                                double e2 = hypot(k2_re[i_pqrs] - k2_re[i_qpsr], k2_im[i_pqrs] + k2_im[i_qpsr]);
+                                if (e1 > sym_err) sym_err = e1;
+                                if (e2 > sym_err) sym_err = e2;
+                                size_t d_rs = (size_t)act_raw[r] * n_sp + act_raw[s];
+                                size_t d_ps = (size_t)act_raw[p] * n_sp + act_raw[s];
+                                size_t d_rq = (size_t)act_raw[r] * n_sp + act_raw[q];
+                                double h_re = d_re[d_pq] * d_re[d_rs] - d_im[d_pq] * d_im[d_rs];
+                                double h_im = d_re[d_pq] * d_im[d_rs] + d_im[d_pq] * d_re[d_rs];
+                                double x_re = d_re[d_ps] * d_re[d_rq] - d_im[d_ps] * d_im[d_rq];
+                                double x_im = d_re[d_ps] * d_im[d_rq] + d_im[d_ps] * d_re[d_rq];
+                                cum_re[i_pqrs] = k2_re[i_pqrs] - (h_re - x_re);
+                                cum_im[i_pqrs] = k2_im[i_pqrs] - (h_im - x_im);
+                            }
+                        }
+                        if (p == q) { g_trace_re += ptr; g_trace_im += pti; }
+                        double exp_r = (n_act_e - 1.0) * d_re[d_pq];
+                        double exp_i = (n_act_e - 1.0) * d_im[d_pq];
+                        double pe = hypot(ptr - exp_r, pti - exp_i);
+                        if (pe > ptrace_err) ptrace_err = pe;
+                    }
+                }
+                double sc = fmax(1.0, n_act_e);
+                double exp_tr = n_act_e * (n_act_e - 1.0);
+                double tr_err = hypot(g_trace_re - exp_tr, g_trace_im);
+                if (cross_err <= 1e-3 && inact_err <= 1e-3 * fmax(1.0, n_inact_e) &&
+                    fabs(n_inact_e - floor(n_inact_e + 0.5)) <= 1e-3 &&
+                    sym_err <= 1e-3 * fmax(1.0, exp_tr) &&
+                    ptrace_err <= 1e-3 * sc &&
+                    tr_err <= 1e-3 * fmax(1.0, exp_tr)) {
+                    density->has_active_2rdm = 1;
+                    density->n_k2_act = n_act;
+                    density->rdm2_trace = g_trace_re;
+                    density->k2_act_spinors = act_raw;
+                    density->k2_re = k2_re;
+                    density->k2_im = k2_im;
+                    density->k2_cum_re = cum_re;
+                    density->k2_cum_im = cum_im;
+                    density->xc_tier = AIM_XC_EXACT_2RDM;
+                    density->pair_unavailable = 0;
+                    free(is_k2);
+                    return AIM_OK;
+                }
+                free(k2_re); free(k2_im); free(cum_re); free(cum_im);
+                free(act_raw); free(is_k2);
+                density->pair_unavailable = 1;
+                density->xc_tier = AIM_XC_UNAVAILABLE;
+                return AIM_OK;
+            }
+            free(act_raw); free(is_k2);
+        }
+    }
+
+    double max_idem = 0.0;
+    for (int32_t p = 0; p < n_sp; ++p) {
+        for (int32_t q = 0; q < n_sp; ++q) {
+            size_t pq = (size_t)p * n_sp + q;
+            double d2r = 0.0, d2i = 0.0;
+            for (int32_t r = 0; r < n_sp; ++r) {
+                double ar = d_re[(size_t)p * n_sp + r], ai = d_im[(size_t)p * n_sp + r];
+                if (ar == 0.0 && ai == 0.0) continue;
+                double br = d_re[(size_t)r * n_sp + q], bi = d_im[(size_t)r * n_sp + q];
+                d2r += ar * br - ai * bi;
+                d2i += ar * bi + ai * br;
+            }
+            double e = hypot(d2r - d_re[pq], d2i - d_im[pq]);
+            if (e > max_idem) max_idem = e;
+        }
+    }
+    if (fabs(density->rdm_trace - floor(density->rdm_trace + 0.5)) <= 1e-3 &&
+        max_idem <= 1e-4 * fmax(1.0, density->rdm_trace)) {
+        density->pair_unavailable = 0;
+        density->xc_tier = (fabs(density->rdm_trace - 1.0) <= 1e-3) ? AIM_XC_NONE : AIM_XC_HF_EXCHANGE;
+    } else {
+        density->pair_unavailable = 1;
+        density->xc_tier = AIM_XC_UNAVAILABLE;
+    }
+    return AIM_OK;
+}
+
+static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, int32_t wfx_state,
+                                                      const char *density_kind, int32_t *status_out)
+{
+    aim_wfx_4c_density *density = NULL;
+    double *charges = NULL, *l_exp = NULL, *s_exp = NULL;
+    int32_t *l_center = NULL, *s_center = NULL, *l_type = NULL, *s_type = NULL;
+    int32_t *l_lxyz = NULL, *s_lxyz = NULL;
+    double *d_re = NULL, *d_im = NULL;
+    int32_t n_atoms = 0, n_prim_l = 0, n_prim_s = 0, n_spinors = 0, n_electrons = 0;
+    int32_t status = AIM_ERR_PARSE;
+    size_t n_basis = 0, n_lc = 0, n_sc = 0, n_lcoef = 0, n_scoef = 0, n_matrix = 0;
+    size_t n_xyz = 0, n_basis_values = 0, n_rdm_values = 0;
+    double trace = 0.0;
+    int32_t source_root = 0, source_symmetry = 0;
+
+    if (!aim_wfx_is_four_component(buf)) {
+        status = AIM_ERR_UNSUPPORTED;
+        goto cleanup;
+    }
+    if (!aim_wfx_is_complete(buf)) {
+        status = AIM_ERR_PARSE;
+        goto cleanup;
+    }
+    if (!aim_wfx_4c_read_int_tag(buf, "<Number of Nuclei>", "</Number of Nuclei>", &n_atoms) ||
+        !aim_wfx_4c_read_int_tag(buf, "<Number of Primitives>", "</Number of Primitives>", &n_prim_l) ||
+        !aim_wfx_4c_read_int_tag(buf, "<Number of Electrons>", "</Number of Electrons>", &n_electrons) ||
+        !aim_wfx_4c_read_int_tag(buf, "<Small Component Primitive Count>",
+                                   "</Small Component Primitive Count>", &n_prim_s) ||
+        n_atoms < 1 || n_prim_l < 1 || n_prim_s < 0 || n_electrons < 1 ||
+        (size_t)n_atoms > len || (size_t)n_prim_l > len || (size_t)n_prim_s > len ||
+        (int64_t)n_prim_l + (int64_t)n_prim_s > INT32_MAX) {
+        status = AIM_ERR_PARSE;
+        goto cleanup;
+    }
+    n_basis = (size_t)n_prim_l + (size_t)n_prim_s;
+    if (!aim_wfx_4c_mul_size((size_t)n_atoms, 3, &n_xyz) ||
+        !aim_wfx_4c_mul_size((size_t)n_prim_l, 2, &n_lc) ||
+        !aim_wfx_4c_mul_size((size_t)n_prim_s, 2, &n_sc)) {
+        status = AIM_ERR_RANGE;
+        goto cleanup;
+    }
+    status = aim_wfx_4c_parse_spinor_count(buf, &n_spinors);
+    if (status != AIM_OK) goto cleanup;
+    if ((size_t)n_spinors > len || !aim_wfx_4c_mul_size(n_basis, (size_t)n_spinors, &n_basis_values) ||
+        !aim_wfx_4c_mul_size(n_basis_values, 4, &n_basis_values) || n_basis_values > len ||
+        !aim_wfx_4c_mul_size((size_t)n_spinors, (size_t)n_spinors, &n_matrix) ||
+        !aim_wfx_4c_mul_size(n_matrix, 2, &n_rdm_values) || n_rdm_values > len ||
+        !aim_wfx_4c_mul_size((size_t)n_spinors, n_lc, &n_lcoef) ||
+        !aim_wfx_4c_mul_size((size_t)n_spinors, n_sc, &n_scoef) ||
+        n_lcoef > SIZE_MAX / sizeof(double) || n_scoef > SIZE_MAX / sizeof(double) ||
+        n_matrix > SIZE_MAX / sizeof(double)) {
+        status = AIM_ERR_PARSE;
+        goto cleanup;
+    }
+
+    /* Validate every count-sized textual block and the selected state before any allocation driven by those counts. */
+    if (!aim_wfx_4c_validate_block(buf, "<Nuclear Charges>", "</Nuclear Charges>", (size_t)n_atoms, 1) ||
+        !aim_wfx_4c_validate_block(buf, "<Nuclear Cartesian Coordinates>",
+                                     "</Nuclear Cartesian Coordinates>", n_xyz, 1) ||
+        !aim_wfx_4c_validate_block(buf, "<Primitive Centers>", "</Primitive Centers>", (size_t)n_prim_l, 0) ||
+        !aim_wfx_4c_validate_block(buf, "<Primitive Types>", "</Primitive Types>", (size_t)n_prim_l, 0) ||
+        !aim_wfx_4c_validate_block(buf, "<Primitive Exponents>", "</Primitive Exponents>", (size_t)n_prim_l, 1)) {
+        status = AIM_ERR_PARSE;
+        goto cleanup;
+    }
+    if (n_prim_s > 0 &&
+        (!aim_wfx_4c_validate_block(buf, "<Small Component Primitive Centers>",
+                                      "</Small Component Primitive Centers>", (size_t)n_prim_s, 0) ||
+         !aim_wfx_4c_validate_block(buf, "<Small Component Primitive Types>",
+                                      "</Small Component Primitive Types>", (size_t)n_prim_s, 0) ||
+         !aim_wfx_4c_validate_block(buf, "<Small Component Primitive Exponents>",
+                                      "</Small Component Primitive Exponents>", (size_t)n_prim_s, 1))) {
+        status = AIM_ERR_PARSE;
+        goto cleanup;
+    }
+    int has_l_lxyz = (strstr(buf, "<Primitive Exponents Lx Ly Lz>") != NULL);
+    int has_s_lxyz = (n_prim_s > 0 && strstr(buf, "<Small Component Primitive Exponents Lx Ly Lz>") != NULL);
+    if ((has_l_lxyz &&
+         !aim_wfx_4c_validate_block(buf, "<Primitive Exponents Lx Ly Lz>",
+                                      "</Primitive Exponents Lx Ly Lz>", 3u * (size_t)n_prim_l, 0)) ||
+        (has_s_lxyz &&
+         !aim_wfx_4c_validate_block(buf, "<Small Component Primitive Exponents Lx Ly Lz>",
+                                      "</Small Component Primitive Exponents Lx Ly Lz>", 3u * (size_t)n_prim_s, 0))) {
+        status = AIM_ERR_PARSE;
+        goto cleanup;
+    }
+    status = aim_wfx_4c_parse_spinor_basis(buf, n_spinors, n_prim_l, n_prim_s, NULL, NULL, NULL, NULL);
+    if (status != AIM_OK) goto cleanup;
+    status = aim_wfx_4c_parse_selected_rdm(buf, wfx_state, density_kind, n_spinors, (double)n_electrons,
+                                              &d_re, &d_im, &trace);
+    if (status == AIM_ERR_UNSUPPORTED && !strstr(buf, "<Kramers State Specific Spinor 1-RDMs>")) {
+        status = aim_wfx_4c_parse_dhf_rdm(buf, wfx_state, density_kind, n_spinors, (double)n_electrons,
+                                            &d_re, &d_im, &trace);
+    }
+    if (status != AIM_OK) goto cleanup;
+    status = aim_wfx_4c_parse_cosci_identity(buf, wfx_state, density_kind, &source_root, &source_symmetry);
+    if (status != AIM_OK) goto cleanup;
+
+    density = (aim_wfx_4c_density *)calloc(1, sizeof(*density));
+    if (!density) { status = AIM_ERR_NOMEM; goto cleanup; }
+    charges = (double *)calloc((size_t)n_atoms, sizeof(double));
+    density->atom_xyz = (double *)calloc(n_xyz, sizeof(double));
+    l_center = (int32_t *)calloc((size_t)n_prim_l, sizeof(int32_t));
+    l_type = (int32_t *)calloc((size_t)n_prim_l, sizeof(int32_t));
+    l_exp = (double *)calloc((size_t)n_prim_l, sizeof(double));
+    s_center = (int32_t *)calloc(n_prim_s > 0 ? (size_t)n_prim_s : 1u, sizeof(int32_t));
+    s_type = (int32_t *)calloc(n_prim_s > 0 ? (size_t)n_prim_s : 1u, sizeof(int32_t));
+    s_exp = (double *)calloc(n_prim_s > 0 ? (size_t)n_prim_s : 1u, sizeof(double));
+    density->terms = (aim_prim_term *)calloc(n_basis, sizeof(aim_prim_term));
+    density->l_re = (double *)calloc(n_lcoef, sizeof(double));
+    density->l_im = (double *)calloc(n_lcoef, sizeof(double));
+    density->s_re = (double *)calloc(n_scoef, sizeof(double));
+    density->s_im = (double *)calloc(n_scoef, sizeof(double));
+    if (!charges || !density->atom_xyz || !l_center || !l_type || !l_exp || !s_center || !s_type || !s_exp ||
+        !density->terms || !density->l_re || !density->l_im || !density->s_re || !density->s_im) {
+        status = AIM_ERR_NOMEM;
+        goto cleanup;
+    }
+    if (has_l_lxyz) {
+        l_lxyz = (int32_t *)calloc(3u * (size_t)n_prim_l, sizeof(int32_t));
+        if (!l_lxyz) { status = AIM_ERR_NOMEM; goto cleanup; }
+    }
+    if (has_s_lxyz) {
+        s_lxyz = (int32_t *)calloc(3u * (size_t)n_prim_s, sizeof(int32_t));
+        if (!s_lxyz) { status = AIM_ERR_NOMEM; goto cleanup; }
+    }
+
+    if (!aim_block_reals(buf, "<Nuclear Charges>", "</Nuclear Charges>", (size_t)n_atoms, charges) ||
+        !aim_block_reals(buf, "<Nuclear Cartesian Coordinates>", "</Nuclear Cartesian Coordinates>",
+                           n_xyz, density->atom_xyz) ||
+        !aim_block_ints(buf, "<Primitive Centers>", "</Primitive Centers>", (size_t)n_prim_l, l_center) ||
+        !aim_block_ints(buf, "<Primitive Types>", "</Primitive Types>", (size_t)n_prim_l, l_type) ||
+        !aim_block_reals(buf, "<Primitive Exponents>", "</Primitive Exponents>", (size_t)n_prim_l, l_exp) ||
+        (has_l_lxyz &&
+         !aim_block_ints(buf, "<Primitive Exponents Lx Ly Lz>", "</Primitive Exponents Lx Ly Lz>",
+                           3u * (size_t)n_prim_l, l_lxyz)) ||
+        (n_prim_s > 0 &&
+         (!aim_block_ints(buf, "<Small Component Primitive Centers>", "</Small Component Primitive Centers>",
+                            (size_t)n_prim_s, s_center) ||
+          !aim_block_ints(buf, "<Small Component Primitive Types>", "</Small Component Primitive Types>",
+                            (size_t)n_prim_s, s_type) ||
+          !aim_block_reals(buf, "<Small Component Primitive Exponents>", "</Small Component Primitive Exponents>",
+                             (size_t)n_prim_s, s_exp) ||
+          (has_s_lxyz &&
+           !aim_block_ints(buf, "<Small Component Primitive Exponents Lx Ly Lz>",
+                             "</Small Component Primitive Exponents Lx Ly Lz>",
+                             3u * (size_t)n_prim_s, s_lxyz)))) ||
+        !aim_all_finite(charges, (size_t)n_atoms) || !aim_coords_ok(density->atom_xyz, n_xyz) ||
+        !aim_alphas_ok(l_exp, (size_t)n_prim_l) ||
+        (n_prim_s > 0 && !aim_alphas_ok(s_exp, (size_t)n_prim_s))) {
+        status = AIM_ERR_PARSE;
+        goto cleanup;
+    }
+
+    for (int32_t part = 0; part < 2; ++part) {
+        int32_t n_prim = (part == 0) ? n_prim_l : n_prim_s;
+        const int32_t *center = (part == 0) ? l_center : s_center;
+        const int32_t *type = (part == 0) ? l_type : s_type;
+        const int32_t *lxyz_ovr = (part == 0) ? l_lxyz : s_lxyz;
+        const double *exponent = (part == 0) ? l_exp : s_exp;
+        int32_t offset = (part == 0) ? 0 : n_prim_l;
+        for (int32_t ip = 0; ip < n_prim; ++ip) {
+            int32_t atom = center[ip] - 1;
+            aim_prim_term *term = &density->terms[offset + ip];
+            int lxyz_ok = 0;
+            if (atom >= 0 && atom < n_atoms) {
+                if (lxyz_ovr) {
+                    term->exp_xyz[0] = lxyz_ovr[3 * ip + 0];
+                    term->exp_xyz[1] = lxyz_ovr[3 * ip + 1];
+                    term->exp_xyz[2] = lxyz_ovr[3 * ip + 2];
+                    lxyz_ok = term->exp_xyz[0] >= 0 && term->exp_xyz[1] >= 0 && term->exp_xyz[2] >= 0;
+                } else {
+                    lxyz_ok = (aim_keith_type_to_lxyz(type[ip], term->exp_xyz) == AIM_OK);
+                }
+            }
+            if (!lxyz_ok ||
+                term->exp_xyz[0] + term->exp_xyz[1] + term->exp_xyz[2] > AIM_MAX_ANGULAR_MOMENTUM) {
+                status = AIM_ERR_PARSE;
+                goto cleanup;
+            }
+            term->center[0] = density->atom_xyz[3 * atom + 0];
+            term->center[1] = density->atom_xyz[3 * atom + 1];
+            term->center[2] = density->atom_xyz[3 * atom + 2];
+            term->alpha = exponent[ip];
+            term->weight = 1.0;
+        }
+    }
+
+    status = aim_wfx_4c_parse_spinor_basis(buf, n_spinors, n_prim_l, n_prim_s,
+                                              density->l_re, density->l_im, density->s_re, density->s_im);
+    if (status != AIM_OK) goto cleanup;
+    if (!aim_all_finite(density->l_re, n_lcoef) || !aim_all_finite(density->l_im, n_lcoef) ||
+        !aim_all_finite(density->s_re, n_scoef) || !aim_all_finite(density->s_im, n_scoef)) {
+        status = AIM_ERR_PARSE;
+        goto cleanup;
+    }
+
+    density->n_atoms = n_atoms;
+    density->n_prims = (int32_t)n_basis;
+    density->n_prim_l = n_prim_l;
+    density->n_prim_s = n_prim_s;
+    density->n_spinors = n_spinors;
+    density->wfx_state = wfx_state;
+    density->electron_count = (double)n_electrons;
+    density->rdm_trace = trace;
+    density->c_light = aim_wfx_hamiltonian_c_light(buf);
+    density->source_root = source_root;
+    density->source_symmetry = source_symmetry;
+    (void)snprintf(density->density_kind, sizeof(density->density_kind), "%s", density_kind);
+    density->d_re = d_re; d_re = NULL;
+    density->d_im = d_im; d_im = NULL;
+
+    density->atomic_Z = (double *)calloc((size_t)n_atoms, sizeof(double));
+    if (!density->atomic_Z) { status = AIM_ERR_NOMEM; goto cleanup; }
+    memcpy(density->atomic_Z, charges, (size_t)n_atoms * sizeof(double));
+    status = aim_wfx_4c_parse_nuclear_and_energies(buf, density);
+    if (status != AIM_OK) goto cleanup;
+
+    int32_t real_n = 0;
+    for (int32_t a = 0; a < n_atoms; ++a) if (charges[a] > 0.0) ++real_n;
+    if (real_n == 0) real_n = n_atoms;
+    density->real_n_atoms = real_n;
+    density->real_atomic_Z = (double *)calloc((size_t)real_n, sizeof(double));
+    density->real_atom_xyz = (double *)calloc(3u * (size_t)real_n, sizeof(double));
+    if (!density->real_atomic_Z || !density->real_atom_xyz) { status = AIM_ERR_NOMEM; goto cleanup; }
+    if (real_n == n_atoms) {
+        memcpy(density->real_atomic_Z, charges, (size_t)n_atoms * sizeof(double));
+        memcpy(density->real_atom_xyz, density->atom_xyz, 3u * (size_t)n_atoms * sizeof(double));
+    } else {
+        int32_t dst = 0;
+        for (int32_t a = 0; a < n_atoms; ++a) {
+            if (charges[a] > 0.0) {
+                density->real_atomic_Z[dst] = charges[a];
+                memcpy(&density->real_atom_xyz[3 * dst], &density->atom_xyz[3 * a], 3 * sizeof(double));
+                ++dst;
+            }
+        }
+    }
+
+    char *is_active = (char *)calloc((size_t)n_spinors, 1);
+    size_t n_nz = 0;
+    if (!is_active) { status = AIM_ERR_NOMEM; goto cleanup; }
+    status = aim_wfx_4c_classify_pair(buf, wfx_state, density_kind, len, density);
+    if (status != AIM_OK) { free(is_active); goto cleanup; }
+    if (density->has_active_2rdm && density->k2_act_spinors) {
+        for (int32_t u = 0; u < density->n_k2_act; ++u) is_active[density->k2_act_spinors[u]] = 1;
+    }
+    for (int32_t p = 0; p < n_spinors; ++p) {
+        for (int32_t q = 0; q < n_spinors; ++q) {
+            size_t d = (size_t)p * (size_t)n_spinors + (size_t)q;
+            if (density->d_re[d] != 0.0 || density->d_im[d] != 0.0) {
+                is_active[p] = 1;
+                is_active[q] = 1;
+                ++n_nz;
+            }
+        }
+    }
+    int32_t n_act = 0;
+    for (int32_t p = 0; p < n_spinors; ++p) if (is_active[p]) ++n_act;
+    density->n_active_spinors = n_act;
+    density->n_nz = n_nz;
+    density->active_spinors = (int32_t *)malloc((n_act > 0 ? (size_t)n_act : 1u) * sizeof(int32_t));
+    density->nz_p = (int32_t *)malloc((n_nz > 0 ? n_nz : 1u) * sizeof(int32_t));
+    density->nz_q = (int32_t *)malloc((n_nz > 0 ? n_nz : 1u) * sizeof(int32_t));
+    density->nz_ai_p = (int32_t *)malloc((n_nz > 0 ? n_nz : 1u) * sizeof(int32_t));
+    density->nz_ai_q = (int32_t *)malloc((n_nz > 0 ? n_nz : 1u) * sizeof(int32_t));
+    density->nz_re = (double *)malloc((n_nz > 0 ? n_nz : 1u) * sizeof(double));
+    density->nz_im = (double *)malloc((n_nz > 0 ? n_nz : 1u) * sizeof(double));
+    const size_t n_ch = n_basis * 2u;
+    density->nz_c_off = (size_t *)calloc(n_ch + 1u, sizeof(size_t));
+    density->prim_comp_base = (uint8_t *)malloc(n_basis * sizeof(uint8_t));
+    aim_prim_term *sorted_terms = (aim_prim_term *)malloc(n_basis * sizeof(aim_prim_term));
+    aim_wfx_4c_prim_sort *prim_sort = (aim_wfx_4c_prim_sort *)malloc(n_basis * sizeof(aim_wfx_4c_prim_sort));
+    int32_t *spinor_to_act = (int32_t *)malloc((size_t)n_spinors * sizeof(int32_t));
+    if (!density->active_spinors || !density->nz_p || !density->nz_q || !density->nz_ai_p || !density->nz_ai_q ||
+        !density->nz_re || !density->nz_im || !density->nz_c_off || !density->prim_comp_base ||
+        !sorted_terms || !prim_sort || !spinor_to_act) {
+        free(sorted_terms);
+        free(prim_sort);
+        free(is_active);
+        free(spinor_to_act);
+        status = AIM_ERR_NOMEM;
+        goto cleanup;
+    }
+    for (int32_t p = 0, ai = 0; p < n_spinors; ++p) {
+        if (is_active[p]) {
+            spinor_to_act[p] = ai;
+            density->active_spinors[ai++] = p;
+        } else {
+            spinor_to_act[p] = -1;
+        }
+    }
+    for (int32_t mu = 0; mu < density->n_prims; ++mu) {
+        prim_sort[mu].center[0] = density->terms[mu].center[0];
+        prim_sort[mu].center[1] = density->terms[mu].center[1];
+        prim_sort[mu].center[2] = density->terms[mu].center[2];
+        prim_sort[mu].alpha = density->terms[mu].alpha;
+        prim_sort[mu].small = (mu >= n_prim_l) ? 1u : 0u;
+        prim_sort[mu].orig_idx = mu;
+    }
+    qsort(prim_sort, n_basis, sizeof(prim_sort[0]), aim_wfx_4c_prim_sort_cmp);
+    int32_t n_shells = 0;
+    for (int32_t mu = 0; mu < density->n_prims; ++mu) {
+        int32_t orig = prim_sort[mu].orig_idx;
+        sorted_terms[mu] = density->terms[orig];
+        density->prim_comp_base[mu] = (orig >= n_prim_l) ? 2u : 0u;
+        if (mu == 0 || sorted_terms[mu].alpha != sorted_terms[mu - 1].alpha ||
+            sorted_terms[mu].center[0] != sorted_terms[mu - 1].center[0] ||
+            sorted_terms[mu].center[1] != sorted_terms[mu - 1].center[1] ||
+            sorted_terms[mu].center[2] != sorted_terms[mu - 1].center[2]) {
+            ++n_shells;
+        }
+    }
+    free(density->terms);
+    density->terms = sorted_terms;
+    sorted_terms = NULL;
+    density->n_shells = n_shells;
+    density->shell_off = (size_t *)malloc(((size_t)n_shells + 1u) * sizeof(size_t));
+    if (!density->shell_off) {
+        free(prim_sort);
+        free(is_active);
+        free(spinor_to_act);
+        status = AIM_ERR_NOMEM;
+        goto cleanup;
+    }
+    {
+        int32_t sh = 0;
+        for (int32_t mu = 0; mu < density->n_prims; ++mu) {
+            if (mu == 0 || density->terms[mu].alpha != density->terms[mu - 1].alpha ||
+                density->terms[mu].center[0] != density->terms[mu - 1].center[0] ||
+                density->terms[mu].center[1] != density->terms[mu - 1].center[1] ||
+                density->terms[mu].center[2] != density->terms[mu - 1].center[2]) {
+                density->shell_off[sh++] = (size_t)mu;
+            }
+        }
+        density->shell_off[n_shells] = (size_t)density->n_prims;
+    }
+    size_t total_nz_c = 0;
+    for (int32_t mu = 0; mu < density->n_prims; ++mu) {
+        const int32_t orig = prim_sort[mu].orig_idx;
+        const int32_t small = orig >= n_prim_l;
+        const int32_t local_mu = small ? (orig - n_prim_l) : orig;
+        const double *src_re = small ? density->s_re : density->l_re;
+        const double *src_im = small ? density->s_im : density->l_im;
+        const size_t spinor_span = (size_t)(small ? n_prim_s : n_prim_l) * 2u;
+        for (int32_t sp = 0; sp < 2; ++sp) {
+            const size_t ch = (size_t)mu * 2u + (size_t)sp;
+            density->nz_c_off[ch] = total_nz_c;
+            for (int32_t ai = 0; ai < n_act; ++ai) {
+                int32_t p = density->active_spinors[ai];
+                size_t src = (size_t)p * spinor_span + (size_t)local_mu * 2u + (size_t)sp;
+                if (src_re[src] != 0.0 || src_im[src] != 0.0) ++total_nz_c;
+            }
+        }
+    }
+    density->nz_c_off[n_ch] = total_nz_c;
+    density->nz_c_ai = (int32_t *)malloc((total_nz_c > 0 ? total_nz_c : 1u) * sizeof(int32_t));
+    density->nz_c_re = (double *)malloc((total_nz_c > 0 ? total_nz_c : 1u) * sizeof(double));
+    density->nz_c_im = (double *)malloc((total_nz_c > 0 ? total_nz_c : 1u) * sizeof(double));
+    if (!density->nz_c_ai || !density->nz_c_re || !density->nz_c_im) {
+        free(prim_sort);
+        free(is_active);
+        free(spinor_to_act);
+        status = AIM_ERR_NOMEM;
+        goto cleanup;
+    }
+    size_t c_pos = 0;
+    for (int32_t mu = 0; mu < density->n_prims; ++mu) {
+        const int32_t orig = prim_sort[mu].orig_idx;
+        const int32_t small = orig >= n_prim_l;
+        const int32_t local_mu = small ? (orig - n_prim_l) : orig;
+        const double *src_re = small ? density->s_re : density->l_re;
+        const double *src_im = small ? density->s_im : density->l_im;
+        const size_t spinor_span = (size_t)(small ? n_prim_s : n_prim_l) * 2u;
+        for (int32_t sp = 0; sp < 2; ++sp) {
+            for (int32_t ai = 0; ai < n_act; ++ai) {
+                int32_t p = density->active_spinors[ai];
+                size_t src = (size_t)p * spinor_span + (size_t)local_mu * 2u + (size_t)sp;
+                if (src_re[src] != 0.0 || src_im[src] != 0.0) {
+                    density->nz_c_ai[c_pos] = ai;
+                    density->nz_c_re[c_pos] = src_re[src];
+                    density->nz_c_im[c_pos] = src_im[src];
+                    ++c_pos;
+                }
+            }
+        }
+    }
+    free(prim_sort);
+    free(is_active);
+    density->prim_cmax = (double *)calloc(n_basis > 0 ? n_basis : 1u, sizeof(double));
+    if (!density->prim_cmax) {
+        free(spinor_to_act);
+        status = AIM_ERR_NOMEM;
+        goto cleanup;
+    }
+    for (int32_t mu = 0; mu < density->n_prims; ++mu) {
+        double pmax = 0.0;
+        for (int32_t sp = 0; sp < 2; ++sp) {
+            const size_t ch = (size_t)mu * 2u + (size_t)sp;
+            for (size_t m = density->nz_c_off[ch]; m < density->nz_c_off[ch + 1u]; ++m) {
+                double v = fabs(density->nz_c_re[m]) + fabs(density->nz_c_im[m]);
+                if (v > pmax) pmax = v;
+            }
+        }
+        density->prim_cmax[mu] = pmax;
+    }
+    {
+        enum { AIM_ACC_CHUNK_MAX = 32 };
+        int32_t n_chunks = 0;
+        for (int32_t sh = 0; sh < n_shells; ++sh) {
+            size_t mu = density->shell_off[sh];
+            const size_t se = density->shell_off[sh + 1];
+            while (mu < se) {
+                size_t ce = mu + 1u;
+                while (ce < se && density->prim_comp_base[ce] == density->prim_comp_base[mu] &&
+                       (ce - mu) < (size_t)AIM_ACC_CHUNK_MAX) {
+                    ++ce;
+                }
+                ++n_chunks;
+                mu = ce;
+            }
+        }
+        density->n_acc_chunks = n_chunks;
+        density->sh_chunk_off = (size_t *)calloc((size_t)n_shells + 1u, sizeof(size_t));
+        density->chunk_prim_off = (size_t *)calloc((size_t)n_chunks + 1u, sizeof(size_t));
+        density->chunk_comp_base = (uint8_t *)calloc((n_chunks > 0 ? (size_t)n_chunks : 1u), sizeof(uint8_t));
+        density->chunk_act_off = (size_t *)calloc((size_t)n_chunks * 2u + 1u, sizeof(size_t));
+        density->chunk_data_off = (size_t *)calloc((size_t)n_chunks * 2u + 1u, sizeof(size_t));
+        int32_t *seen_ai = (int32_t *)calloc(n_act > 0 ? (size_t)n_act : 1u, sizeof(int32_t));
+        int32_t *ai_to_row = (int32_t *)malloc((n_act > 0 ? (size_t)n_act : 1u) * sizeof(int32_t));
+        if (!density->sh_chunk_off || !density->chunk_prim_off || !density->chunk_comp_base ||
+            !density->chunk_act_off || !density->chunk_data_off || !seen_ai || !ai_to_row) {
+            free(seen_ai); free(ai_to_row); free(spinor_to_act);
+            status = AIM_ERR_NOMEM; goto cleanup;
+        }
+        for (int32_t ai = 0; ai < n_act; ++ai) ai_to_row[ai] = -1;
+        int32_t c_idx = 0;
+        for (int32_t sh = 0; sh < n_shells; ++sh) {
+            density->sh_chunk_off[sh] = (size_t)c_idx;
+            size_t mu = density->shell_off[sh];
+            const size_t se = density->shell_off[sh + 1];
+            while (mu < se) {
+                size_t ce = mu + 1u;
+                while (ce < se && density->prim_comp_base[ce] == density->prim_comp_base[mu] &&
+                       (ce - mu) < (size_t)AIM_ACC_CHUNK_MAX) {
+                    ++ce;
+                }
+                density->chunk_prim_off[c_idx] = mu;
+                density->chunk_comp_base[c_idx] = density->prim_comp_base[mu];
+                ++c_idx;
+                mu = ce;
+            }
+        }
+        density->sh_chunk_off[n_shells] = (size_t)c_idx;
+        density->chunk_prim_off[n_chunks] = density->shell_off[n_shells];
+
+        int32_t stamp = 1;
+        size_t total_rows = 0, total_data = 0;
+        for (int32_t c = 0; c < n_chunks; ++c) {
+            const size_t pb = density->chunk_prim_off[c], pe = density->chunk_prim_off[c + 1];
+            const size_t k = pe - pb;
+            for (int32_t sp = 0; sp < 2; ++sp) {
+                const size_t cs = (size_t)c * 2u + (size_t)sp;
+                density->chunk_act_off[cs] = total_rows;
+                density->chunk_data_off[cs] = total_data;
+                size_t n_rows = 0;
+                for (size_t mu = pb; mu < pe; ++mu) {
+                    const size_t ch = mu * 2u + (size_t)sp;
+                    for (size_t m = density->nz_c_off[ch]; m < density->nz_c_off[ch + 1u]; ++m) {
+                        int32_t ai = density->nz_c_ai[m];
+                        if (seen_ai[ai] != stamp) {
+                            seen_ai[ai] = stamp;
+                            ++n_rows;
+                        }
+                    }
+                }
+                ++stamp;
+                total_rows += n_rows;
+                total_data += n_rows * k;
+            }
+        }
+        density->chunk_act_off[(size_t)n_chunks * 2u] = total_rows;
+        density->chunk_data_off[(size_t)n_chunks * 2u] = total_data;
+        density->chunk_ai = (int32_t *)malloc((total_rows > 0 ? total_rows : 1u) * sizeof(int32_t));
+        density->chunk_c_re = (double *)calloc((total_data > 0 ? total_data : 1u), sizeof(double));
+        density->chunk_c_im = (double *)calloc((total_data > 0 ? total_data : 1u), sizeof(double));
+        density->chunk_row_re_max = (double *)calloc((total_rows > 0 ? total_rows : 1u), sizeof(double));
+        density->chunk_row_im_max = (double *)calloc((total_rows > 0 ? total_rows : 1u), sizeof(double));
+        if (!density->chunk_ai || !density->chunk_c_re || !density->chunk_c_im ||
+            !density->chunk_row_re_max || !density->chunk_row_im_max) {
+            free(seen_ai); free(ai_to_row); free(spinor_to_act);
+            status = AIM_ERR_NOMEM; goto cleanup;
+        }
+        for (int32_t c = 0; c < n_chunks; ++c) {
+            const size_t pb = density->chunk_prim_off[c], pe = density->chunk_prim_off[c + 1];
+            const size_t k = pe - pb;
+            for (int32_t sp = 0; sp < 2; ++sp) {
+                const size_t cs = (size_t)c * 2u + (size_t)sp;
+                const size_t row_beg = density->chunk_act_off[cs];
+                const size_t row_end = density->chunk_act_off[cs + 1u];
+                const size_t n_rows = row_end - row_beg;
+                if (n_rows == 0) continue;
+                const size_t data_beg = density->chunk_data_off[cs];
+                size_t pos = 0;
+                for (size_t mu = pb; mu < pe; ++mu) {
+                    const size_t ch = mu * 2u + (size_t)sp;
+                    for (size_t m = density->nz_c_off[ch]; m < density->nz_c_off[ch + 1u]; ++m) {
+                        int32_t ai = density->nz_c_ai[m];
+                        if (seen_ai[ai] != stamp) {
+                            seen_ai[ai] = stamp;
+                            density->chunk_ai[row_beg + pos++] = ai;
+                        }
+                    }
+                }
+                ++stamp;
+                if (n_rows > 1u) {
+                    qsort(&density->chunk_ai[row_beg], n_rows, sizeof(int32_t), aim_wfx_4c_cmp_i32);
+                }
+                for (size_t r = 0; r < n_rows; ++r) ai_to_row[density->chunk_ai[row_beg + r]] = (int32_t)r;
+                for (size_t mu = pb; mu < pe; ++mu) {
+                    const size_t j = mu - pb;
+                    const size_t ch = mu * 2u + (size_t)sp;
+                    for (size_t m = density->nz_c_off[ch]; m < density->nz_c_off[ch + 1u]; ++m) {
+                        int32_t r = ai_to_row[density->nz_c_ai[m]];
+                        density->chunk_c_re[data_beg + (size_t)r * k + j] = density->nz_c_re[m];
+                        density->chunk_c_im[data_beg + (size_t)r * k + j] = density->nz_c_im[m];
+                    }
+                }
+                for (size_t r = 0; r < n_rows; ++r) ai_to_row[density->chunk_ai[row_beg + r]] = -1;
+                for (size_t r = 0; r < n_rows; ++r) {
+                    double rm = 0.0, im = 0.0;
+                    const double *rr = &density->chunk_c_re[data_beg + r * k];
+                    const double *ri = &density->chunk_c_im[data_beg + r * k];
+                    for (size_t j = 0; j < k; ++j) {
+                        double ar = fabs(rr[j]), ai = fabs(ri[j]);
+                        if (ar > rm) rm = ar;
+                        if (ai > im) im = ai;
+                    }
+                    density->chunk_row_re_max[row_beg + r] = rm;
+                    density->chunk_row_im_max[row_beg + r] = im;
+                }
+            }
+        }
+        free(seen_ai);
+        free(ai_to_row);
+    }
+    size_t nk = 0;
+    for (int32_t p = 0; p < n_spinors; ++p) {
+        for (int32_t q = 0; q < n_spinors; ++q) {
+            size_t d = (size_t)p * (size_t)n_spinors + (size_t)q;
+            if (density->d_re[d] != 0.0 || density->d_im[d] != 0.0) {
+                density->nz_p[nk] = p;
+                density->nz_q[nk] = q;
+                density->nz_ai_p[nk] = spinor_to_act[p];
+                density->nz_ai_q[nk] = spinor_to_act[q];
+                density->nz_re[nk] = density->d_re[d];
+                density->nz_im[nk] = density->d_im[d];
+                ++nk;
+            }
+        }
+    }
+    if (density->has_active_2rdm && density->k2_act_spinors) {
+        for (int32_t u = 0; u < density->n_k2_act; ++u) {
+            density->k2_act_spinors[u] = spinor_to_act[density->k2_act_spinors[u]];
+        }
+    }
+    free(spinor_to_act);
+    {
+        aim_em_target em = aim_wfx_bind_4c_em(density);
+        int32_t em_rc = aim_wfx_parse_em_extensions(buf, len, &em);
+        if (em_rc != AIM_OK) {
+            status = em_rc;
+            goto cleanup;
+        }
+    }
+
+cleanup:
+    free(charges); free(l_exp); free(s_exp);
+    free(l_lxyz); free(s_lxyz);
+    free(l_center); free(s_center); free(l_type); free(s_type);
+    free(d_re); free(d_im);
+    if (status != AIM_OK) {
+        aim_wfx_4c_destroy_members(density);
+        density = NULL;
+    }
+    if (status_out) *status_out = status;
+    return density;
+}
+
+AIM_INTERNAL aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame(
+    const char *raw_buf, size_t raw_len, int32_t frame_index,
+    int32_t wfx_state, const char *density_kind, aim_wfx_frame_meta *meta_out, int32_t *status_out)
+{
+    if (status_out) *status_out = AIM_OK;
+    if (!aim_wfx_is_four_component(raw_buf)) {
+        if (status_out) *status_out = AIM_ERR_UNSUPPORTED;
+        return NULL;
+    }
+    if (!aim_wfx_is_complete(raw_buf)) {
+        if (status_out) *status_out = AIM_ERR_PARSE;
+        return NULL;
+    }
+    char *mat_buf = NULL;
+    size_t mat_len = 0;
+    const char *buf = raw_buf;
+    size_t len = raw_len;
+    aim_wfx_frame_meta local_meta = {0};
+    int has_frames = aim_wfx_has_frames(raw_buf);
+    if (has_frames) {
+        int32_t frc = aim_wfx_materialize_frame(raw_buf, raw_len, frame_index, &mat_buf, &mat_len,
+                                                  &local_meta, status_out);
+        if (frc != AIM_OK) return NULL;
+        buf = mat_buf;
+        len = mat_len;
+    } else if (frame_index != 0) {
+        if (status_out) *status_out = AIM_ERR_RANGE;
+        return NULL;
+    }
+    aim_wfx_4c_density *density = aim_wfx_4c_parse_file(buf, len, wfx_state, density_kind, status_out);
+    if (density) {
+        density->em_frame_index = has_frames ? frame_index : 0;
+        if (has_frames && !strstr(buf, "<Time Step Index>")) {
+            density->em_time_step_index = local_meta.time_step_index;
+        }
+        if (meta_out) {
+            meta_out->frame_index = density->em_frame_index;
+            meta_out->time_step_index = density->em_time_step_index;
+            meta_out->time_au = density->em_time_au;
+            meta_out->has_nuclear_velocities = density->nuclear_vel != NULL;
+            meta_out->has_external_field = density->em_has_field_frame;
+        }
+    }
+    free(mat_buf);
+    return density;
+}
+
+aim_wfx_4c_density *aim_wfx_4c_density_load_state(
+    const char *wfx_path, int32_t wfx_state, const char *density_kind, int32_t *status_out)
+{
+    if (status_out) *status_out = AIM_OK;
+    if (!wfx_path || wfx_state < 1 || !density_kind || !*density_kind || strlen(density_kind) >= 64) {
+        if (status_out) *status_out = AIM_ERR_ARG;
+        return NULL;
+    }
+    for (const char *p = density_kind; *p; ++p) {
+        if (isspace((unsigned char)*p) || *p == '<' || *p == '>') {
+            if (status_out) *status_out = AIM_ERR_ARG;
+            return NULL;
+        }
+    }
+    size_t len = 0;
+    char *buf = aim_wfx_read_entire_file(wfx_path, &len, status_out);
+    if (!buf) return NULL;
+    aim_wfx_4c_density *density = aim_wfx_4c_load_buffer_frame(
+        buf, len, 0, wfx_state, density_kind, NULL, status_out);
+    free(buf);
+    return density;
+}
+
+void aim_wfx_4c_density_destroy(aim_wfx_4c_density *density)
+{
+    aim_wfx_4c_destroy_members(density);
+}
+
+int32_t aim_wfx_4c_density_get_state(
+    const aim_wfx_4c_density *density, int32_t *wfx_state_out, char *density_kind_out,
+    int32_t density_kind_capacity, int32_t *source_root_out, int32_t *source_symmetry_out,
+    double *electron_count_out, double *rdm_trace_out)
+{
+    if (!density || !wfx_state_out || !density_kind_out || density_kind_capacity < 1 || !source_root_out ||
+        !source_symmetry_out || !electron_count_out || !rdm_trace_out) return AIM_ERR_ARG;
+    size_t kind_len = strlen(density->density_kind) + 1;
+    if (kind_len > (size_t)density_kind_capacity) return AIM_ERR_RANGE;
+    *wfx_state_out = density->wfx_state;
+    memcpy(density_kind_out, density->density_kind, kind_len);
+    *source_root_out = density->source_root;
+    *source_symmetry_out = density->source_symmetry;
+    *electron_count_out = density->electron_count;
+    *rdm_trace_out = density->rdm_trace;
+    return AIM_OK;
+}
+
+int32_t aim_wfx_4c_density_get_rdm(const aim_wfx_4c_density *density, int32_t *n_spinors_out, int32_t capacity,
+                                     double *re_out, double *im_out)
+{
+    if (!density || !n_spinors_out || (!re_out != !im_out)) return AIM_ERR_ARG;
+    *n_spinors_out = density->n_spinors;
+    if (!re_out) return AIM_OK;
+    size_t nn = (size_t)density->n_spinors * (size_t)density->n_spinors;
+    if (capacity < 0 || (size_t)capacity < nn) return AIM_ERR_RANGE;
+    memcpy(re_out, density->d_re, nn * sizeof(double));
+    memcpy(im_out, density->d_im, nn * sizeof(double));
+    return AIM_OK;
+}
+
+int32_t aim_wfx_4c_density_xc_info(
+    const aim_wfx_4c_density *density, int32_t *xc_tier_out, double *trunc_residual_out, double *lambda_c_out)
+{
+    if (!density) return AIM_ERR_ARG;
+    if (xc_tier_out) *xc_tier_out = density->pair_unavailable ? AIM_XC_UNAVAILABLE : density->xc_tier;
+    if (trunc_residual_out) *trunc_residual_out = density->pair_unavailable ? NAN : 0.0;
+    if (lambda_c_out) *lambda_c_out = 0.0;
+    return AIM_OK;
+}
+
+static void aim_wfx_4c_monom_poly1d(int k, double alpha, double x, int32_t deriv_order, double out[3])
+{
+    double xp = 1.0, xm1 = 0.0, xm2 = 0.0;
+    for (int i = 0; i < k; ++i) {
+        xm2 = xm1;
+        xm1 = xp;
+        xp *= x;
+    }
+    out[0] = xp;
+    if (deriv_order >= 1) {
+        out[1] = (k > 0 ? (double)k * xm1 : 0.0) - 2.0 * alpha * x * xp;
+    }
+    if (deriv_order >= 2) {
+        out[2] = (k > 1 ? (double)(k * (k - 1)) * xm2 : 0.0)
+                 - 2.0 * alpha * (double)(2 * k + 1) * xp
+                 + 4.0 * alpha * alpha * x * x * xp;
+    }
+}
+
+static void aim_wfx_4c_fill_poly1d(double x, double alpha, int32_t deriv_order,
+                                      double tab[AIM_MAX_PRIM_L + 1][3])
+{
+    const double a2 = 2.0 * alpha;
+    const double a4x2 = 4.0 * alpha * alpha * x * x;
+    double xm2 = 0.0, xm1 = 0.0, xp = 1.0;
+    for (int k = 0; k <= AIM_MAX_PRIM_L; ++k) {
+        tab[k][0] = xp;
+        if (deriv_order >= 1) {
+            tab[k][1] = (k > 0 ? (double)k * xm1 : 0.0) - a2 * x * xp;
+        }
+        if (deriv_order >= 2) {
+            tab[k][2] = (k > 1 ? (double)(k * (k - 1)) * xm2 : 0.0)
+                        - a2 * (double)(2 * k + 1) * xp
+                        + a4x2 * xp;
+        }
+        xm2 = xm1;
+        xm1 = xp;
+        xp *= x;
+    }
+}
+
+static inline size_t aim_wfx_4c_act_jet_index(int32_t act_idx, int32_t component, int32_t jet, int32_t n_jets)
+{
+    return (((size_t)act_idx * 4u + (size_t)component) * (size_t)n_jets + (size_t)jet);
+}
+
+/* Return Re[D * conjugate(A) * B] using paired real and imaginary components. */
+static inline double aim_wfx_4c_density_product(double d_re, double d_im,
+                                                    double a_re, double a_im, double b_re, double b_im)
+{
+    double ab_re = a_re * b_re + a_im * b_im;
+    double ab_im = a_re * b_im - a_im * b_re;
+    return d_re * ab_re - d_im * ab_im;
+}
+
+static int aim_wfx_4c_scratch_doubles(const aim_wfx_4c_density *density, size_t *scratch_out)
+{
+    size_t active = 0;
+    if (!density || !scratch_out) return 0;
+    int32_t n_act = density->n_active_spinors > 0 ? density->n_active_spinors : 1;
+    if (!aim_wfx_4c_mul_size((size_t)n_act, 80, &active)) return 0;
+    *scratch_out = active;
+    return 1;
+}
+
+static void aim_wfx_4c_accum_jets(
+    const aim_wfx_4c_density *density, const double xyz[3], int32_t deriv_order,
+    double *psi_re, double *psi_im)
+{
+    const int32_t n_shells = density->n_shells;
+    const int32_t n_act = density->n_active_spinors;
+    const int32_t n_jets = deriv_order == 0 ? 1 : (deriv_order == 1 ? 4 : 10);
+    const size_t spinor_stride = (size_t)n_act * 4u * (size_t)n_jets;
+    memset(psi_re, 0, spinor_stride * sizeof(double));
+    memset(psi_im, 0, spinor_stride * sizeof(double));
+
+    double tx[AIM_MAX_PRIM_L + 1][3], ty[AIM_MAX_PRIM_L + 1][3], tz[AIM_MAX_PRIM_L + 1][3];
+    double b_mat[32][10];
+    for (int32_t sh = 0; sh < n_shells; ++sh) {
+        const size_t sb = density->shell_off[sh];
+        const aim_prim_term *rep = &density->terms[sb];
+        const double last_a = rep->alpha;
+        const double dx = xyz[0] - rep->center[0];
+        const double dy = xyz[1] - rep->center[1];
+        const double dz = xyz[2] - rep->center[2];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        if (isfinite(r2) && last_a * r2 > 80.0) continue;
+        const double e_env = exp(-last_a * r2);
+        if (e_env == 0.0) continue;
+        int poly_ready = 0;
+
+        const size_t ch_beg = density->sh_chunk_off[sh];
+        const size_t ch_end = density->sh_chunk_off[sh + 1];
+        for (size_t c = ch_beg; c < ch_end; ++c) {
+            const size_t pb = density->chunk_prim_off[c];
+            const size_t pe = density->chunk_prim_off[c + 1];
+            const size_t k = pe - pb;
+            double bmax_c = 0.0;
+            double chunk_bm = 0.0;
+            for (size_t j = 0; j < k; ++j) {
+                const size_t mu = pb + j;
+                const aim_prim_term *term = &density->terms[mu];
+                const double *px, *py, *pz;
+                double jx[3], jy[3], jz[3];
+                int32_t lx = term->exp_xyz[0], ly = term->exp_xyz[1], lz = term->exp_xyz[2];
+                if (lx <= AIM_MAX_PRIM_L && ly <= AIM_MAX_PRIM_L && lz <= AIM_MAX_PRIM_L) {
+                    if (!poly_ready) {
+                        aim_wfx_4c_fill_poly1d(dx, last_a, deriv_order, tx);
+                        aim_wfx_4c_fill_poly1d(dy, last_a, deriv_order, ty);
+                        aim_wfx_4c_fill_poly1d(dz, last_a, deriv_order, tz);
+                        poly_ready = 1;
+                    }
+                    px = tx[lx]; py = ty[ly]; pz = tz[lz];
+                } else {
+                    aim_wfx_4c_monom_poly1d(lx, last_a, dx, deriv_order, jx);
+                    aim_wfx_4c_monom_poly1d(ly, last_a, dy, deriv_order, jy);
+                    aim_wfx_4c_monom_poly1d(lz, last_a, dz, deriv_order, jz);
+                    px = jx; py = jy; pz = jz;
+                }
+                double * restrict bv = b_mat[j];
+                double bm = 0.0;
+                bv[0] = (px[0] * py[0] * pz[0]) * e_env;
+                if (fabs(bv[0]) > bm) bm = fabs(bv[0]);
+                if (deriv_order >= 1) {
+                    bv[1] = (px[1] * py[0] * pz[0]) * e_env;
+                    bv[2] = (px[0] * py[1] * pz[0]) * e_env;
+                    bv[3] = (px[0] * py[0] * pz[1]) * e_env;
+                    for (int q = 1; q < 4; ++q) { double av = fabs(bv[q]); if (av > bm) bm = av; }
+                }
+                if (deriv_order >= 2) {
+                    bv[4] = (px[2] * py[0] * pz[0]) * e_env;
+                    bv[5] = (px[1] * py[1] * pz[0]) * e_env;
+                    bv[6] = (px[1] * py[0] * pz[1]) * e_env;
+                    bv[7] = (px[0] * py[2] * pz[0]) * e_env;
+                    bv[8] = (px[0] * py[1] * pz[1]) * e_env;
+                    bv[9] = (px[0] * py[0] * pz[2]) * e_env;
+                    for (int q = 4; q < 10; ++q) { double av = fabs(bv[q]); if (av > bm) bm = av; }
+                }
+                if (bm > chunk_bm) chunk_bm = bm;
+                const double w = bm * density->prim_cmax[mu];
+                if (w > bmax_c) bmax_c = w;
+            }
+            if (bmax_c <= 1e-18) continue;
+
+            const int32_t comp_base = (int32_t)density->chunk_comp_base[c];
+            if (deriv_order == 2) {
+                for (int32_t sp = 0; sp < 2; ++sp) {
+                    const size_t cs = c * 2u + (size_t)sp;
+                    const size_t rb = density->chunk_act_off[cs];
+                    const size_t re_idx = density->chunk_act_off[cs + 1u];
+                    if (rb == re_idx) continue;
+                    const size_t db = density->chunk_data_off[cs];
+                    const size_t comp_off = (size_t)(comp_base + sp) * 10u;
+                    const double * restrict cr_base = density->chunk_c_re + db;
+                    const double * restrict ci_base = density->chunk_c_im + db;
+                    const double * restrict rmax_re = density->chunk_row_re_max;
+                    const double * restrict rmax_im = density->chunk_row_im_max;
+                    if (k == 1u) {
+                        const double * restrict bv = b_mat[0];
+                        for (size_t r = rb; r < re_idx; ++r) {
+                            const int do_re = (chunk_bm * rmax_re[r]) > 1e-19;
+                            const int do_im = (chunk_bm * rmax_im[r]) > 1e-19;
+                            if (!do_re && !do_im) continue;
+                            const size_t base = (size_t)density->chunk_ai[r] * 40u + comp_off;
+                            if (do_re) {
+                                const double cr0 = cr_base[r - rb];
+                                double * restrict dst_re = psi_re + base;
+                                for (int32_t q = 0; q < 10; ++q) dst_re[q] += cr0 * bv[q];
+                            }
+                            if (do_im) {
+                                const double ci0 = ci_base[r - rb];
+                                double * restrict dst_im = psi_im + base;
+                                for (int32_t q = 0; q < 10; ++q) dst_im[q] += ci0 * bv[q];
+                            }
+                        }
+                    } else {
+                        for (size_t r = rb; r < re_idx; ++r) {
+                            const int do_re = (chunk_bm * rmax_re[r]) > 1e-19;
+                            const int do_im = (chunk_bm * rmax_im[r]) > 1e-19;
+                            if (!do_re && !do_im) continue;
+                            const size_t base = (size_t)density->chunk_ai[r] * 40u + comp_off;
+                            if (do_re) {
+                                const double * restrict cr = cr_base + (r - rb) * k;
+                                double ar0 = 0.0, ar1 = 0.0, ar2 = 0.0, ar3 = 0.0, ar4 = 0.0;
+                                double ar5 = 0.0, ar6 = 0.0, ar7 = 0.0, ar8 = 0.0, ar9 = 0.0;
+                                for (size_t j = 0; j < k; ++j) {
+                                    const double crj = cr[j];
+                                    const double * restrict bv = b_mat[j];
+                                    ar0 += crj * bv[0]; ar1 += crj * bv[1]; ar2 += crj * bv[2];
+                                    ar3 += crj * bv[3]; ar4 += crj * bv[4]; ar5 += crj * bv[5];
+                                    ar6 += crj * bv[6]; ar7 += crj * bv[7]; ar8 += crj * bv[8];
+                                    ar9 += crj * bv[9];
+                                }
+                                double * restrict dst_re = psi_re + base;
+                                dst_re[0] += ar0; dst_re[1] += ar1; dst_re[2] += ar2; dst_re[3] += ar3; dst_re[4] += ar4;
+                                dst_re[5] += ar5; dst_re[6] += ar6; dst_re[7] += ar7; dst_re[8] += ar8; dst_re[9] += ar9;
+                            }
+                            if (do_im) {
+                                const double * restrict ci = ci_base + (r - rb) * k;
+                                double ai0 = 0.0, ai1 = 0.0, ai2 = 0.0, ai3 = 0.0, ai4 = 0.0;
+                                double ai5 = 0.0, ai6 = 0.0, ai7 = 0.0, ai8 = 0.0, ai9 = 0.0;
+                                for (size_t j = 0; j < k; ++j) {
+                                    const double cij = ci[j];
+                                    const double * restrict bv = b_mat[j];
+                                    ai0 += cij * bv[0]; ai1 += cij * bv[1]; ai2 += cij * bv[2];
+                                    ai3 += cij * bv[3]; ai4 += cij * bv[4]; ai5 += cij * bv[5];
+                                    ai6 += cij * bv[6]; ai7 += cij * bv[7]; ai8 += cij * bv[8];
+                                    ai9 += cij * bv[9];
+                                }
+                                double * restrict dst_im = psi_im + base;
+                                dst_im[0] += ai0; dst_im[1] += ai1; dst_im[2] += ai2; dst_im[3] += ai3; dst_im[4] += ai4;
+                                dst_im[5] += ai5; dst_im[6] += ai6; dst_im[7] += ai7; dst_im[8] += ai8; dst_im[9] += ai9;
+                            }
+                        }
+                    }
+                }
+            } else if (deriv_order == 1) {
+                for (int32_t sp = 0; sp < 2; ++sp) {
+                    const size_t cs = c * 2u + (size_t)sp;
+                    const size_t rb = density->chunk_act_off[cs];
+                    const size_t re_idx = density->chunk_act_off[cs + 1u];
+                    if (rb == re_idx) continue;
+                    const size_t db = density->chunk_data_off[cs];
+                    const size_t comp_off = (size_t)(comp_base + sp) * 4u;
+                    const double * restrict cr_base = density->chunk_c_re + db;
+                    const double * restrict ci_base = density->chunk_c_im + db;
+                    const double * restrict rmax_re = density->chunk_row_re_max;
+                    const double * restrict rmax_im = density->chunk_row_im_max;
+                    for (size_t r = rb; r < re_idx; ++r) {
+                        const int do_re = (chunk_bm * rmax_re[r]) > 1e-19;
+                        const int do_im = (chunk_bm * rmax_im[r]) > 1e-19;
+                        if (!do_re && !do_im) continue;
+                        const size_t base = (size_t)density->chunk_ai[r] * 16u + comp_off;
+                        if (do_re) {
+                            const double * restrict cr = cr_base + (r - rb) * k;
+                            double ar0 = 0.0, ar1 = 0.0, ar2 = 0.0, ar3 = 0.0;
+                            for (size_t j = 0; j < k; ++j) {
+                                const double crj = cr[j];
+                                const double * restrict bv = b_mat[j];
+                                ar0 += crj * bv[0]; ar1 += crj * bv[1];
+                                ar2 += crj * bv[2]; ar3 += crj * bv[3];
+                            }
+                            double * restrict dst_re = psi_re + base;
+                            dst_re[0] += ar0; dst_re[1] += ar1; dst_re[2] += ar2; dst_re[3] += ar3;
+                        }
+                        if (do_im) {
+                            const double * restrict ci = ci_base + (r - rb) * k;
+                            double ai0 = 0.0, ai1 = 0.0, ai2 = 0.0, ai3 = 0.0;
+                            for (size_t j = 0; j < k; ++j) {
+                                const double cij = ci[j];
+                                const double * restrict bv = b_mat[j];
+                                ai0 += cij * bv[0]; ai1 += cij * bv[1];
+                                ai2 += cij * bv[2]; ai3 += cij * bv[3];
+                            }
+                            double * restrict dst_im = psi_im + base;
+                            dst_im[0] += ai0; dst_im[1] += ai1; dst_im[2] += ai2; dst_im[3] += ai3;
+                        }
+                    }
+                }
+            } else {
+                for (int32_t sp = 0; sp < 2; ++sp) {
+                    const size_t cs = c * 2u + (size_t)sp;
+                    const size_t rb = density->chunk_act_off[cs];
+                    const size_t re_idx = density->chunk_act_off[cs + 1u];
+                    if (rb == re_idx) continue;
+                    const size_t db = density->chunk_data_off[cs];
+                    const size_t comp_off = (size_t)(comp_base + sp);
+                    const double * restrict cr_base = density->chunk_c_re + db;
+                    const double * restrict ci_base = density->chunk_c_im + db;
+                    const double * restrict rmax_re = density->chunk_row_re_max;
+                    const double * restrict rmax_im = density->chunk_row_im_max;
+                    for (size_t r = rb; r < re_idx; ++r) {
+                        const int do_re = (chunk_bm * rmax_re[r]) > 1e-19;
+                        const int do_im = (chunk_bm * rmax_im[r]) > 1e-19;
+                        if (!do_re && !do_im) continue;
+                        const size_t base = (size_t)density->chunk_ai[r] * 4u + comp_off;
+                        if (do_re) {
+                            const double * restrict cr = cr_base + (r - rb) * k;
+                            double ar0 = 0.0;
+                            for (size_t j = 0; j < k; ++j) ar0 += cr[j] * b_mat[j][0];
+                            psi_re[base] += ar0;
+                        }
+                        if (do_im) {
+                            const double * restrict ci = ci_base + (r - rb) * k;
+                            double ai0 = 0.0;
+                            for (size_t j = 0; j < k; ++j) ai0 += ci[j] * b_mat[j][0];
+                            psi_im[base] += ai0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+AIM_INTERNAL int32_t aim_wfx_4c_eval_amplitudes(
+    const aim_wfx_4c_density *density, const double xyz[3],
+    double *psi_re_out, double *psi_im_out, double *chi_buf)
+{
+    (void)chi_buf;
+    if (!density || !xyz || !psi_re_out || !psi_im_out) return AIM_ERR_ARG;
+    if (!aim_coords_ok(xyz, 3)) return AIM_ERR_RANGE;
+    if (density->n_active_spinors <= 0) return AIM_OK;
+    aim_wfx_4c_accum_jets(density, xyz, 0, psi_re_out, psi_im_out);
+    return AIM_OK;
+}
+
+int32_t aim_wfx_4c_density_eval_pair_density(
+    const aim_wfx_4c_density *density, aim_int n_pts,
+    const double *r1_xyz_bohr, const double *r2_xyz_bohr,
+    double *rho2_out, double *rho2_hartree_out, double *rho2_xc_out)
+{
+    if (!density || n_pts < 0 || (n_pts > 0 && (!r1_xyz_bohr || !r2_xyz_bohr))) return AIM_ERR_ARG;
+    if (density->pair_unavailable || density->xc_tier == AIM_XC_UNAVAILABLE) return AIM_ERR_UNSUPPORTED;
+    if (n_pts == 0) return AIM_OK;
+    for (aim_int i = 0; i < n_pts; ++i) {
+        if (!aim_coords_ok(&r1_xyz_bohr[3 * i], 3) || !aim_coords_ok(&r2_xyz_bohr[3 * i], 3)) {
+            return AIM_ERR_RANGE;
+        }
+    }
+    const int32_t n_act = density->n_active_spinors;
+    if (n_act <= 0) {
+        for (aim_int i = 0; i < n_pts; ++i) {
+            if (rho2_out) rho2_out[i] = 0.0;
+            if (rho2_hartree_out) rho2_hartree_out[i] = 0.0;
+            if (rho2_xc_out) rho2_xc_out[i] = 0.0;
+        }
+        return AIM_OK;
+    }
+    const size_t stride = (size_t)n_act * 4u;
+    const size_t nk = density->has_active_2rdm ? (size_t)density->n_k2_act : 0u;
+    double *psi1_r = (double *)malloc(stride * sizeof(double));
+    double *psi1_i = (double *)malloc(stride * sizeof(double));
+    double *psi2_r = (double *)malloc(stride * sizeof(double));
+    double *psi2_i = (double *)malloc(stride * sizeof(double));
+    double *A_re = nk ? (double *)calloc(nk * nk, sizeof(double)) : NULL;
+    double *A_im = nk ? (double *)calloc(nk * nk, sizeof(double)) : NULL;
+    double *B_re = nk ? (double *)calloc(nk * nk, sizeof(double)) : NULL;
+    double *B_im = nk ? (double *)calloc(nk * nk, sizeof(double)) : NULL;
+    if (!psi1_r || !psi1_i || !psi2_r || !psi2_i || (nk && (!A_re || !A_im || !B_re || !B_im))) {
+        free(psi1_r); free(psi1_i); free(psi2_r); free(psi2_i);
+        free(A_re); free(A_im); free(B_re); free(B_im);
+        return AIM_ERR_NOMEM;
+    }
+
+    for (aim_int idx = 0; idx < n_pts; ++idx) {
+        aim_wfx_4c_accum_jets(density, &r1_xyz_bohr[3 * idx], 0, psi1_r, psi1_i);
+        aim_wfx_4c_accum_jets(density, &r2_xyz_bohr[3 * idx], 0, psi2_r, psi2_i);
+        double rho1 = 0.0, rho2 = 0.0;
+        double M_re[4][4] = {{0.0}}, M_im[4][4] = {{0.0}};
+        for (size_t k = 0; k < density->n_nz; ++k) {
+            int32_t p = density->nz_ai_p[k], q = density->nz_ai_q[k];
+            double dr = density->nz_re[k], di = density->nz_im[k];
+            const size_t pb = (size_t)p * 4u, qb = (size_t)q * 4u, sb = qb;
+            for (int32_t c1 = 0; c1 < 4; ++c1) {
+                double p1r = psi1_r[pb + c1], p1i = psi1_i[pb + c1];
+                double q1r = psi1_r[qb + c1], q1i = psi1_i[qb + c1];
+                double p2r = psi2_r[pb + c1], p2i = psi2_i[pb + c1];
+                double q2r = psi2_r[qb + c1], q2i = psi2_i[qb + c1];
+                rho1 += aim_wfx_4c_density_product(dr, di, p1r, p1i, q1r, q1i);
+                rho2 += aim_wfx_4c_density_product(dr, di, p2r, p2i, q2r, q2i);
+                /* M[c1][c2] += D_{ps} * conj(psi1[p,c1]) * psi2[s,c2] */
+                double dp1r = dr * p1r + di * p1i;
+                double dp1i = di * p1r - dr * p1i;
+                for (int32_t c2 = 0; c2 < 4; ++c2) {
+                    double s2r = psi2_r[sb + c2], s2i = psi2_i[sb + c2];
+                    M_re[c1][c2] += dp1r * s2r - dp1i * s2i;
+                    M_im[c1][c2] += dp1r * s2i + dp1i * s2r;
+                }
+            }
+        }
+        double hartree = rho1 * rho2;
+        double x_term = 0.0;
+        for (int32_t c1 = 0; c1 < 4; ++c1) {
+            for (int32_t c2 = 0; c2 < 4; ++c2) {
+                x_term -= M_re[c1][c2] * M_re[c1][c2] + M_im[c1][c2] * M_im[c1][c2];
+            }
+        }
+        double cum = 0.0;
+        if (nk > 0) {
+            for (size_t u = 0; u < nk; ++u) {
+                int32_t pu = density->k2_act_spinors[u];
+                const double *p1r = psi1_r + (size_t)pu * 4u, *p1i = psi1_i + (size_t)pu * 4u;
+                const double *p2r = psi2_r + (size_t)pu * 4u, *p2i = psi2_i + (size_t)pu * 4u;
+                for (size_t v = 0; v < nk; ++v) {
+                    int32_t pv = density->k2_act_spinors[v];
+                    const double *q1r = psi1_r + (size_t)pv * 4u, *q1i = psi1_i + (size_t)pv * 4u;
+                    const double *q2r = psi2_r + (size_t)pv * 4u, *q2i = psi2_i + (size_t)pv * 4u;
+                    double a_r = 0.0, a_i = 0.0, b_r = 0.0, b_i = 0.0;
+                    for (int32_t c = 0; c < 4; ++c) {
+                        a_r += p1r[c] * q1r[c] + p1i[c] * q1i[c];
+                        a_i += p1r[c] * q1i[c] - p1i[c] * q1r[c];
+                        b_r += p2r[c] * q2r[c] + p2i[c] * q2i[c];
+                        b_i += p2r[c] * q2i[c] - p2i[c] * q2r[c];
+                    }
+                    A_re[u * nk + v] = a_r; A_im[u * nk + v] = a_i;
+                    B_re[u * nk + v] = b_r; B_im[u * nk + v] = b_i;
+                }
+            }
+            for (size_t x = 0; x < nk; ++x) {
+                for (size_t y = 0; y < nk; ++y) {
+                    double t_r = 0.0, t_i = 0.0;
+                    for (size_t u = 0; u < nk; ++u) {
+                        for (size_t v = 0; v < nk; ++v) {
+                            size_t uv = u * nk + v;
+                            size_t i4 = (uv * nk + x) * nk + y;
+                            double lr = density->k2_cum_re[i4], li = density->k2_cum_im[i4];
+                            if (lr == 0.0 && li == 0.0) continue;
+                            double ar = A_re[uv], ai = A_im[uv];
+                            t_r += lr * ar - li * ai;
+                            t_i += lr * ai + li * ar;
+                        }
+                    }
+                    size_t xy = x * nk + y;
+                    cum += t_r * B_re[xy] - t_i * B_im[xy];
+                }
+            }
+        }
+        double xc = x_term + cum;
+        if (rho2_hartree_out) rho2_hartree_out[idx] = hartree;
+        if (rho2_xc_out) rho2_xc_out[idx] = xc;
+        if (rho2_out) rho2_out[idx] = hartree + xc;
+    }
+
+    free(psi1_r); free(psi1_i); free(psi2_r); free(psi2_i);
+    free(A_re); free(A_im); free(B_re); free(B_im);
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_4c_density_eval_internal(
+    const aim_wfx_4c_density *density, const double xyz[3], int32_t deriv_order, double *scratch,
+    double *rho_out, double grad_out[3], double hess_out[9])
+{
+    if (!density || !xyz || !scratch || !rho_out || deriv_order < 0 || deriv_order > 2 ||
+        (deriv_order >= 1 && !grad_out) || (deriv_order >= 2 && !hess_out)) return AIM_ERR_ARG;
+    if (!aim_coords_ok(xyz, 3)) return AIM_ERR_RANGE;
+    const int32_t n_act = density->n_active_spinors;
+    if (n_act <= 0) {
+        *rho_out = 0.0;
+        if (grad_out && deriv_order >= 1) memset(grad_out, 0, 3 * sizeof(double));
+        if (hess_out && deriv_order >= 2) memset(hess_out, 0, 9 * sizeof(double));
+        return AIM_OK;
+    }
+
+    const int32_t n_jets = deriv_order == 0 ? 1 : (deriv_order == 1 ? 4 : 10);
+    const size_t spinor_stride = (size_t)n_act * 4u * (size_t)n_jets;
+    double *psi_re = scratch;
+    double *psi_im = scratch + spinor_stride;
+    aim_wfx_4c_accum_jets(density, xyz, deriv_order, psi_re, psi_im);
+
+    static const int32_t second_comp[3][3] = {{4, 5, 6}, {5, 7, 8}, {6, 8, 9}};
+    double rho = 0.0, gradient[3] = {0.0, 0.0, 0.0}, hessian[9] = {0.0};
+    for (size_t k = 0; k < density->n_nz; ++k) {
+        int32_t p = density->nz_ai_p[k];
+        int32_t q = density->nz_ai_q[k];
+        double d_re = density->nz_re[k];
+        double d_im = density->nz_im[k];
+        if (p == q && d_im == 0.0) {
+            for (int32_t component = 0; component < 4; ++component) {
+                size_t p_base = ((size_t)p * 4u + (size_t)component) * (size_t)n_jets;
+                const double *pr = psi_re + p_base;
+                const double *pi = psi_im + p_base;
+                rho += d_re * (pr[0] * pr[0] + pi[0] * pi[0]);
+                if (deriv_order >= 1) {
+                    const double two_d = 2.0 * d_re;
+                    for (int32_t axis = 0; axis < 3; ++axis) {
+                        gradient[axis] += two_d * (pr[axis + 1] * pr[0] + pi[axis + 1] * pi[0]);
+                    }
+                    if (deriv_order >= 2) {
+                        for (int32_t i = 0; i < 3; ++i) {
+                            for (int32_t j = i; j < 3; ++j) {
+                                int32_t s = second_comp[i][j];
+                                double contribution = two_d * (pr[s] * pr[0] + pi[s] * pi[0] +
+                                                               pr[i + 1] * pr[j + 1] + pi[i + 1] * pi[j + 1]);
+                                hessian[3 * i + j] += contribution;
+                                if (i != j) hessian[3 * j + i] += contribution;
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        for (int32_t component = 0; component < 4; ++component) {
+            size_t p0 = aim_wfx_4c_act_jet_index(p, component, 0, n_jets);
+            size_t q0 = aim_wfx_4c_act_jet_index(q, component, 0, n_jets);
+            rho += aim_wfx_4c_density_product(d_re, d_im, psi_re[p0], psi_im[p0], psi_re[q0], psi_im[q0]);
+            if (deriv_order >= 1) {
+                for (int32_t axis = 0; axis < 3; ++axis) {
+                    size_t pi = aim_wfx_4c_act_jet_index(p, component, axis + 1, n_jets);
+                    size_t qi = aim_wfx_4c_act_jet_index(q, component, axis + 1, n_jets);
+                    gradient[axis] += aim_wfx_4c_density_product(d_re, d_im,
+                                                                   psi_re[pi], psi_im[pi], psi_re[q0], psi_im[q0]) +
+                                      aim_wfx_4c_density_product(d_re, d_im,
+                                                                   psi_re[p0], psi_im[p0], psi_re[qi], psi_im[qi]);
+                }
+            }
+            if (deriv_order >= 2) {
+                for (int32_t i = 0; i < 3; ++i) {
+                    for (int32_t j = i; j < 3; ++j) {
+                        size_t pij = aim_wfx_4c_act_jet_index(p, component, second_comp[i][j], n_jets);
+                        size_t qij = aim_wfx_4c_act_jet_index(q, component, second_comp[i][j], n_jets);
+                        size_t pi = aim_wfx_4c_act_jet_index(p, component, i + 1, n_jets);
+                        size_t qi = aim_wfx_4c_act_jet_index(q, component, i + 1, n_jets);
+                        size_t pj = aim_wfx_4c_act_jet_index(p, component, j + 1, n_jets);
+                        size_t qj = aim_wfx_4c_act_jet_index(q, component, j + 1, n_jets);
+                        double contribution =
+                            aim_wfx_4c_density_product(d_re, d_im,
+                                                         psi_re[pij], psi_im[pij], psi_re[q0], psi_im[q0]) +
+                            aim_wfx_4c_density_product(d_re, d_im,
+                                                         psi_re[pi], psi_im[pi], psi_re[qj], psi_im[qj]) +
+                            aim_wfx_4c_density_product(d_re, d_im,
+                                                         psi_re[pj], psi_im[pj], psi_re[qi], psi_im[qi]) +
+                            aim_wfx_4c_density_product(d_re, d_im,
+                                                         psi_re[p0], psi_im[p0], psi_re[qij], psi_im[qij]);
+                        hessian[3 * i + j] += contribution;
+                        if (i != j) hessian[3 * j + i] += contribution;
+                    }
+                }
+            }
+        }
+    }
+    if (!isfinite(rho) || (deriv_order >= 1 && !aim_all_finite(gradient, 3)) ||
+        (deriv_order >= 2 && !aim_all_finite(hessian, 9))) return AIM_ERR_RANGE;
+    *rho_out = rho;
+    if (grad_out && deriv_order >= 1) memcpy(grad_out, gradient, sizeof(gradient));
+    if (hess_out && deriv_order >= 2) memcpy(hess_out, hessian, sizeof(hessian));
+    return AIM_OK;
+}
+
+int32_t aim_wfx_4c_density_eval_point(
+    const aim_wfx_4c_density *density, const double xyz_bohr[3], int32_t deriv_order,
+    double *rho_out, double grad_out[3], double hess_out[9])
+{
+    if (!density || !xyz_bohr || !rho_out || deriv_order < 0 || deriv_order > 2) return AIM_ERR_ARG;
+    if (deriv_order >= 1 && !grad_out) return AIM_ERR_ARG;
+    if (deriv_order >= 2 && !hess_out) return AIM_ERR_ARG;
+    size_t n_scratch = 0;
+    if (!aim_wfx_4c_scratch_doubles(density, &n_scratch) || n_scratch > SIZE_MAX / sizeof(double)) {
+        return AIM_ERR_RANGE;
+    }
+    double *scratch = (double *)malloc(n_scratch * sizeof(double));
+    if (!scratch) return AIM_ERR_NOMEM;
+    int32_t status = aim_wfx_4c_density_eval_internal(
+        density, xyz_bohr, deriv_order, scratch, rho_out, grad_out, hess_out);
+    free(scratch);
+    return status;
+}
+
+static int32_t aim_wfx_4c_density_source_eval(
+    void *user, const double xyz[3], int32_t deriv_order, double *scratch,
+    double *rho_out, double grad_out[3], double hess_out[9])
+{
+    return aim_wfx_4c_density_eval_internal(
+        (const aim_wfx_4c_density *)user, xyz, deriv_order, scratch, rho_out, grad_out, hess_out);
+}
+
+int32_t aim_wfx_4c_density_as_source(
+    const aim_wfx_4c_density *density, aim_density_source *source_out)
+{
+    if (!density || !source_out) return AIM_ERR_ARG;
+    size_t scratch = 0;
+    if (!aim_wfx_4c_scratch_doubles(density, &scratch) || scratch > INT64_MAX) {
+        return AIM_ERR_RANGE;
+    }
+    memset(source_out, 0, sizeof(*source_out));
+    source_out->eval = aim_wfx_4c_density_source_eval;
+    source_out->user = (void *)density;
+    source_out->n_scratch = (aim_int)scratch;
+    source_out->n_centers = density->real_n_atoms;
+    source_out->center_xyz = density->real_atom_xyz;
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_4c_kinetic_from_scratch(
+    const aim_wfx_4c_density *density, const double *scratch, int32_t n_jets, double *G_out, double *K_out)
+{
+    const int32_t n_act = density->n_active_spinors;
+    const double *psi_re = scratch;
+    const double *psi_im = psi_re + (size_t)n_act * 4u * (size_t)n_jets;
+    const double c = (density->c_light > 0.0) ? density->c_light : AIM_C_AU;
+    double t_dirac = 0.0;
+
+    if (density->n_prim_s == 0) {
+        /* 2-component X2C: gradient kinetic density G_2c = 1/2 sum D_{pq} (grad psi_p^* . grad psi_q) */
+        for (size_t k = 0; k < density->n_nz; ++k) {
+            int32_t p = density->nz_ai_p[k], q = density->nz_ai_q[k];
+            double d_re = density->nz_re[k], d_im = density->nz_im[k];
+            for (int32_t a = 0; a < 2; ++a) {
+                for (int32_t axis = 1; axis <= 3; ++axis) {
+                    size_t pa = aim_wfx_4c_act_jet_index(p, a, axis, n_jets);
+                    size_t qa = aim_wfx_4c_act_jet_index(q, a, axis, n_jets);
+                    t_dirac += 0.5 * aim_wfx_4c_density_product(
+                        d_re, d_im, psi_re[pa], psi_im[pa], psi_re[qa], psi_im[qa]);
+                }
+            }
+        }
+        *G_out = t_dirac;
+        *K_out = t_dirac;
+        return AIM_OK;
+    }
+
+    for (size_t k = 0; k < density->n_nz; ++k) {
+        int32_t p = density->nz_ai_p[k], q = density->nz_ai_q[k];
+        double d_re = density->nz_re[k], d_im = density->nz_im[k];
+
+        /* -2 c^2 (psi_{p,S}^dagger psi_{q,S}) */
+        for (int32_t sc = 2; sc < 4; ++sc) {
+            size_t p0 = aim_wfx_4c_act_jet_index(p, sc, 0, n_jets);
+            size_t q0 = aim_wfx_4c_act_jet_index(q, sc, 0, n_jets);
+            t_dirac -= 2.0 * c * c * aim_wfx_4c_density_product(
+                d_re, d_im, psi_re[p0], psi_im[p0], psi_re[q0], psi_im[q0]);
+        }
+
+        /* Re( -i c D_{pq} psi_p^dagger (alpha . grad psi_q) ) = c Im( D_{pq} psi_p^dagger (alpha . grad psi_q) ) */
+        for (int32_t half = 0; half < 2; ++half) {
+            int32_t bra_off = half * 2;
+            int32_t ket_off = (1 - half) * 2;
+            for (int32_t a = 0; a < 2; ++a) {
+                size_t pa = aim_wfx_4c_act_jet_index(p, bra_off + a, 0, n_jets);
+                double p_re = psi_re[pa], p_im = psi_im[pa];
+                /* (sigma . grad) psi_q component a:
+                 * a=0: (dx - i dy) psi_1 + dz psi_0
+                 * a=1: (dx + i dy) psi_0 - dz psi_1 */
+                int32_t b_other = 1 - a;
+                size_t qx = aim_wfx_4c_act_jet_index(q, ket_off + b_other, 1, n_jets);
+                size_t qy = aim_wfx_4c_act_jet_index(q, ket_off + b_other, 2, n_jets);
+                size_t qz = aim_wfx_4c_act_jet_index(q, ket_off + a, 3, n_jets);
+                double sgn_y = (a == 0) ? 1.0 : -1.0;
+                double sgn_z = (a == 0) ? 1.0 : -1.0;
+                double k_re = psi_re[qx] + sgn_y * psi_im[qy] + sgn_z * psi_re[qz];
+                double k_im = psi_im[qx] - sgn_y * psi_re[qy] + sgn_z * psi_im[qz];
+                /* psi_p^dagger * k = (p_re - i p_im)(k_re + i k_im) */
+                double pk_re = p_re * k_re + p_im * k_im;
+                double pk_im = p_re * k_im - p_im * k_re;
+                /* Im( D_{pq} * pk ) = d_re * pk_im + d_im * pk_re */
+                t_dirac += c * (d_re * pk_im + d_im * pk_re);
+            }
+        }
+    }
+    *G_out = t_dirac;
+    *K_out = t_dirac;
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_4c_density_kinetic_eval(
+    void *user, const double xyz[3], double *scratch, double *G_out, double *K_out)
+{
+    const aim_wfx_4c_density *density = (const aim_wfx_4c_density *)user;
+    if (!density || !xyz || !scratch || !G_out || !K_out) return AIM_ERR_ARG;
+    double rho = 0.0, grad[3] = {0.0, 0.0, 0.0};
+    int32_t status = aim_wfx_4c_density_eval_internal(density, xyz, 1, scratch, &rho, grad, NULL);
+    if (status != AIM_OK) return status;
+    return aim_wfx_4c_kinetic_from_scratch(density, scratch, 4, G_out, K_out);
+}
+
+int32_t aim_wfx_4c_density_as_kinetic_source(
+    const aim_wfx_4c_density *density, aim_kinetic_eval_fn *eval_out, aim_int *n_scratch_out)
+{
+    if (!density || !eval_out || !n_scratch_out) return AIM_ERR_ARG;
+    size_t scratch = 0;
+    if (!aim_wfx_4c_scratch_doubles(density, &scratch) || scratch > INT64_MAX) {
+        return AIM_ERR_RANGE;
+    }
+    *eval_out = aim_wfx_4c_density_kinetic_eval;
+    *n_scratch_out = (aim_int)scratch;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int aim_wfx_4c_try_eval_with_kinetic(
+    const aim_density_source *source, aim_kinetic_eval_fn kinetic_eval, void *kinetic_user,
+    const double xyz[3], int32_t deriv_order, double *scratch,
+    double *rho_out, double grad_out[3], double hess_out[9], double *G_out, double *K_out, int32_t *rc_out)
+{
+    if (!source || source->eval != aim_wfx_4c_density_source_eval ||
+        kinetic_eval != aim_wfx_4c_density_kinetic_eval ||
+        !source->user || source->user != kinetic_user || !scratch || !rho_out) {
+        return 0;
+    }
+    const aim_wfx_4c_density *density = (const aim_wfx_4c_density *)source->user;
+    int32_t need = (deriv_order < 1) ? 1 : deriv_order;
+    int32_t n_jets = need == 1 ? 4 : 10;
+    double g_tmp[3] = {0.0, 0.0, 0.0};
+    double h_tmp[9] = {0.0};
+    int32_t rc = aim_wfx_4c_density_eval_internal(
+        density, xyz, need, scratch, rho_out, grad_out ? grad_out : g_tmp,
+        need >= 2 ? (hess_out ? hess_out : h_tmp) : NULL);
+    if (rc == AIM_OK && (G_out || K_out)) {
+        double g_val = 0.0, k_val = 0.0;
+        rc = aim_wfx_4c_kinetic_from_scratch(density, scratch, n_jets, &g_val, &k_val);
+        if (G_out) *G_out = (rc == AIM_OK) ? g_val : NAN;
+        if (K_out) *K_out = (rc == AIM_OK) ? k_val : NAN;
+    } else {
+        if (G_out) *G_out = NAN;
+        if (K_out) *K_out = NAN;
+    }
+    if (rc_out) *rc_out = rc;
+    return 1;
+}
+
+static void aim_wfx_4c_sigma_dot(
+    const double *psi_re, const double *psi_im,
+    double d_re, double d_im,
+    int32_t p, int32_t q, int32_t bra_off, int32_t ket_off,
+    int32_t p_jet, int32_t q_jet, int32_t n_jets, double c,
+    double *jx, double *jy, double *jz)
+{
+    size_t p0 = aim_wfx_4c_act_jet_index(p, bra_off + 0, p_jet, n_jets);
+    size_t p1 = aim_wfx_4c_act_jet_index(p, bra_off + 1, p_jet, n_jets);
+    size_t q0 = aim_wfx_4c_act_jet_index(q, ket_off + 0, q_jet, n_jets);
+    size_t q1 = aim_wfx_4c_act_jet_index(q, ket_off + 1, q_jet, n_jets);
+    if (jx) {
+        *jx += c * (aim_wfx_4c_density_product(d_re, d_im, psi_re[p0], psi_im[p0], psi_re[q1], psi_im[q1]) +
+                    aim_wfx_4c_density_product(d_re, d_im, psi_re[p1], psi_im[p1], psi_re[q0], psi_im[q0]));
+    }
+    if (jy) {
+        *jy += c * (aim_wfx_4c_density_product(d_re, d_im, psi_re[p0], psi_im[p0], psi_im[q1], -psi_re[q1]) +
+                    aim_wfx_4c_density_product(d_re, d_im, psi_re[p1], psi_im[p1], -psi_im[q0], psi_re[q0]));
+    }
+    if (jz) {
+        *jz += c * (aim_wfx_4c_density_product(d_re, d_im, psi_re[p0], psi_im[p0], psi_re[q0], psi_im[q0]) -
+                    aim_wfx_4c_density_product(d_re, d_im, psi_re[p1], psi_im[p1], psi_re[q1], psi_im[q1]));
+    }
+}
+
+static void aim_wfx_4c_current_from_scratch(
+    const aim_wfx_4c_density *density, const double *scratch, int32_t n_jets, double j_out[3])
+{
+    const int32_t n_act = density->n_active_spinors;
+    const double *psi_re = scratch;
+    const double *psi_im = psi_re + (size_t)n_act * 4u * (size_t)n_jets;
+    const double c = (density->c_light > 0.0) ? density->c_light : AIM_C_AU;
+    double j[3] = {0.0, 0.0, 0.0};
+
+    for (size_t k = 0; k < density->n_nz; ++k) {
+        int32_t p = density->nz_ai_p[k], q = density->nz_ai_q[k];
+        double d_re = density->nz_re[k], d_im = density->nz_im[k];
+        for (int32_t half = 0; half < 2; ++half) {
+            aim_wfx_4c_sigma_dot(
+                psi_re, psi_im, d_re, d_im, p, q, half * 2, (1 - half) * 2,
+                0, 0, n_jets, c, &j[0], &j[1], &j[2]);
+        }
+    }
+    j_out[0] = j[0];
+    j_out[1] = j[1];
+    j_out[2] = j[2];
+}
+
+int32_t aim_wfx_4c_density_eval_current_div(
+    const aim_wfx_4c_density *density, const double xyz_bohr[3], double j_out[3], double *div_j_out)
+{
+    if (!density || !xyz_bohr || (!j_out && !div_j_out)) return AIM_ERR_ARG;
+    size_t n_scratch = 0;
+    if (!aim_wfx_4c_scratch_doubles(density, &n_scratch) || n_scratch > SIZE_MAX / sizeof(double)) {
+        return AIM_ERR_RANGE;
+    }
+    double *scratch = (double *)malloc(n_scratch * sizeof(double));
+    if (!scratch) return AIM_ERR_NOMEM;
+
+    const int32_t order = div_j_out ? 1 : 0;
+    const int32_t n_jets = div_j_out ? 4 : 1;
+    double rho = 0.0, g_tmp[3] = {0.0, 0.0, 0.0};
+    int32_t status = aim_wfx_4c_density_eval_internal(
+        density, xyz_bohr, order, scratch, &rho, div_j_out ? g_tmp : NULL, NULL);
+    if (status == AIM_OK) {
+        if (j_out) aim_wfx_4c_current_from_scratch(density, scratch, n_jets, j_out);
+        if (div_j_out) {
+            const int32_t n_act = density->n_active_spinors;
+            const double *psi_re = scratch;
+            const double *psi_im = psi_re + (size_t)n_act * 4u * (size_t)n_jets;
+            const double c = (density->c_light > 0.0) ? density->c_light : AIM_C_AU;
+            double dj = 0.0;
+            for (size_t k = 0; k < density->n_nz; ++k) {
+                int32_t p = density->nz_ai_p[k], q = density->nz_ai_q[k];
+                double d_re = density->nz_re[k], d_im = density->nz_im[k];
+                for (int32_t half = 0; half < 2; ++half) {
+                    int32_t bra_off = half * 2, ket_off = (1 - half) * 2;
+                    aim_wfx_4c_sigma_dot(psi_re, psi_im, d_re, d_im, p, q, bra_off, ket_off, 1, 0, n_jets, c, &dj, NULL, NULL);
+                    aim_wfx_4c_sigma_dot(psi_re, psi_im, d_re, d_im, p, q, bra_off, ket_off, 0, 1, n_jets, c, &dj, NULL, NULL);
+                    aim_wfx_4c_sigma_dot(psi_re, psi_im, d_re, d_im, p, q, bra_off, ket_off, 2, 0, n_jets, c, NULL, &dj, NULL);
+                    aim_wfx_4c_sigma_dot(psi_re, psi_im, d_re, d_im, p, q, bra_off, ket_off, 0, 2, n_jets, c, NULL, &dj, NULL);
+                    aim_wfx_4c_sigma_dot(psi_re, psi_im, d_re, d_im, p, q, bra_off, ket_off, 3, 0, n_jets, c, NULL, NULL, &dj);
+                    aim_wfx_4c_sigma_dot(psi_re, psi_im, d_re, d_im, p, q, bra_off, ket_off, 0, 3, n_jets, c, NULL, NULL, &dj);
+                }
+            }
+            *div_j_out = dj;
+        }
+    }
+    free(scratch);
+    return status;
+}
+
+int32_t aim_wfx_4c_density_eval_current(
+    const aim_wfx_4c_density *density, const double xyz_bohr[3], double j_out[3])
+{
+    if (!density || !xyz_bohr || !j_out) return AIM_ERR_ARG;
+    return aim_wfx_4c_density_eval_current_div(density, xyz_bohr, j_out, NULL);
+}
+
+typedef struct aim_wfx_4c_current_job {
+    const aim_wfx_4c_density *density;
+    const double *xyz_bohr;
+    size_t n_scratch;
+    double *j_out3;
+    double *grad_out3;
+    void *(*alloc_fn)(size_t);
+    int32_t *pt_status;
+} aim_wfx_4c_current_job;
+
+static void aim_wfx_4c_current_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    const aim_wfx_4c_current_job *jb = (const aim_wfx_4c_current_job *)arg;
+    double *scratch = jb->alloc_fn ? (double *)jb->alloc_fn(jb->n_scratch * sizeof(double))
+                                   : (double *)malloc(jb->n_scratch * sizeof(double));
+    if (!scratch) {
+        for (aim_int i = begin; i < end; ++i) jb->pt_status[i] = AIM_ERR_NOMEM;
+        return;
+    }
+    const int32_t order = jb->grad_out3 ? 1 : 0;
+    const int32_t n_jets = jb->grad_out3 ? 4 : 1;
+    for (aim_int i = begin; i < end; ++i) {
+        double rho = 0.0;
+        double *g_dst = jb->grad_out3 ? (jb->grad_out3 + 3 * i) : NULL;
+        int32_t rc = aim_wfx_4c_density_eval_internal(
+            jb->density, jb->xyz_bohr + 3 * i, order, scratch, &rho, g_dst, NULL);
+        if (rc == AIM_OK) {
+            aim_wfx_4c_current_from_scratch(jb->density, scratch, n_jets, jb->j_out3 + 3 * i);
+        }
+        jb->pt_status[i] = rc;
+    }
+    free(scratch);
+}
+
+static int32_t aim_wfx_4c_current_batch_impl(
+    aim_ctx *ctx, const aim_wfx_4c_density *density, aim_int n_pts,
+    const double *xyz_bohr, double *j_out3, double *grad_out3)
+{
+    if (!density || !j_out3 || n_pts < 0 || (n_pts > 0 && !xyz_bohr)) return AIM_ERR_ARG;
+    if (n_pts == 0) return AIM_OK;
+    size_t n_scratch = 0;
+    if (!aim_wfx_4c_scratch_doubles(density, &n_scratch) || n_scratch > SIZE_MAX / sizeof(double)) {
+        return AIM_ERR_RANGE;
+    }
+    int32_t *pt_status = (int32_t *)malloc((size_t)n_pts * sizeof(int32_t));
+    if (!pt_status) return AIM_ERR_NOMEM;
+    for (aim_int i = 0; i < n_pts; ++i) pt_status[i] = AIM_OK;
+    aim_wfx_4c_current_job jb = {
+        density, xyz_bohr, n_scratch, j_out3, grad_out3, ctx ? ctx->scratch_alloc : NULL, pt_status
+    };
+    aim_parallel_for(ctx, n_pts, aim_wfx_4c_current_worker, &jb);
+    int32_t status = AIM_OK;
+    for (aim_int i = 0; i < n_pts; ++i) {
+        if (pt_status[i] != AIM_OK) {
+            status = pt_status[i];
+            break;
+        }
+    }
+    free(pt_status);
+    return status;
+}
+
+int32_t aim_wfx_4c_density_eval_current_batch(
+    aim_ctx *ctx, const aim_wfx_4c_density *density, aim_int n_pts,
+    const double *xyz_bohr, double *j_out3)
+{
+    return aim_wfx_4c_current_batch_impl(ctx, density, n_pts, xyz_bohr, j_out3, NULL);
+}
+
+int32_t aim_wfx_4c_ias_current_flux(
+    aim_ctx *ctx,
+    const aim_wfx_4c_density *density,
+    int32_t center_cup,
+    int32_t center_other,
+    double r_ball_bohr,
+    int32_t n_cheb,
+    int32_t m_fourier,
+    aim_4c_ias_flux_result *res_out)
+{
+    if (!density || !res_out) return AIM_ERR_ARG;
+    memset(res_out, 0, sizeof(*res_out));
+
+    aim_density_source src;
+    int32_t status = aim_wfx_4c_density_as_source(density, &src);
+    if (status != AIM_OK) return status;
+    if (center_cup < 0 || center_cup >= src.n_centers || center_other < 0 ||
+        center_other >= src.n_centers || center_cup == center_other) {
+        return AIM_ERR_ARG;
+    }
+
+    aim_ias_patch_geometry geom;
+    status = aim_ias_solve_patch_source(
+        ctx, &src, center_cup, center_other, r_ball_bohr, n_cheb, m_fourier, &geom);
+    if (status != AIM_OK) return status;
+
+    const int32_t nq_tot = geom.nq_tot;
+    double *Jq = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
+    double *Gq = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
+    if (!Jq || !Gq) {
+        free(Jq);
+        free(Gq);
+        aim_ias_patch_geometry_free(&geom);
+        return AIM_ERR_NOMEM;
+    }
+
+    double j_flux_ias = 0.0, j_abs_flux_ias = 0.0, grad_flux_ias = 0.0;
+    double j_flux_cap = 0.0, grad_flux_cap = 0.0;
+
+    status = aim_wfx_4c_current_batch_impl(ctx, density, (aim_int)nq_tot, geom.Pq_ias, Jq, Gq);
+    if (status == AIM_OK) {
+        for (int32_t q = 0; q < nq_tot; ++q) {
+            const double *nq = &geom.Nq_ias[3 * q];
+            const double *jq = &Jq[3 * q];
+            const double *gq = &Gq[3 * q];
+            double jn = jq[0] * nq[0] + jq[1] * nq[1] + jq[2] * nq[2];
+            double gn = gq[0] * nq[0] + gq[1] * nq[1] + gq[2] * nq[2];
+            j_flux_ias += jn;
+            j_abs_flux_ias += fabs(jn);
+            grad_flux_ias += gn;
+        }
+        status = aim_wfx_4c_current_batch_impl(ctx, density, (aim_int)nq_tot, geom.Pq_cap, Jq, Gq);
+    }
+    if (status == AIM_OK) {
+        for (int32_t q = 0; q < nq_tot; ++q) {
+            const double *nq = &geom.Nq_cap[3 * q];
+            const double *jq = &Jq[3 * q];
+            const double *gq = &Gq[3 * q];
+            j_flux_cap += jq[0] * nq[0] + jq[1] * nq[1] + jq[2] * nq[2];
+            grad_flux_cap += gq[0] * nq[0] + gq[1] * nq[1] + gq[2] * nq[2];
+        }
+        res_out->geom.bcp_xyz[0]        = geom.bcp_xyz[0];
+        res_out->geom.bcp_xyz[1]        = geom.bcp_xyz[1];
+        res_out->geom.bcp_xyz[2]        = geom.bcp_xyz[2];
+        res_out->geom.bcp_rho           = geom.bcp_rho;
+        res_out->geom.r0_bcp            = geom.r0_bcp;
+        res_out->geom.r_ball            = geom.r_ball;
+        res_out->geom.rms_zero_flux_cos = geom.rms_zero_flux_cos;
+        res_out->geom.flux_ias          = NAN;
+        res_out->geom.flux_cap          = NAN;
+        res_out->geom.Q_net             = NAN;
+        res_out->geom.N_elec            = NAN;
+        res_out->geom.L_defect_2d       = -0.25 * (grad_flux_ias + grad_flux_cap);
+        res_out->geom.ias_area          = geom.ias_area;
+        res_out->geom.n_iters           = geom.n_iters;
+        res_out->geom.mirror_exact      = geom.mirror_exact;
+        res_out->j_flux_ias             = j_flux_ias;
+        res_out->j_flux_cap             = j_flux_cap;
+        res_out->j_flux_total           = j_flux_ias + j_flux_cap;
+        res_out->j_abs_flux_ias         = j_abs_flux_ias;
+    }
+
+    free(Jq);
+    free(Gq);
+    aim_ias_patch_geometry_free(&geom);
+    return status;
+}
+

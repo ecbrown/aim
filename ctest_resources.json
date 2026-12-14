@@ -1,0 +1,14 @@
+{
+  "version": {
+    "major": 1,
+    "minor": 0
+  },
+  "local": [
+    {
+      "wolfram_seats": [
+        { "id": "seat0", "slots": 1 },
+        { "id": "seat1", "slots": 1 }
+      ]
+    }
+  ]
+}

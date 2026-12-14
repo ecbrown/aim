@@ -1,0 +1,21 @@
+# reproducer: capture radius claims more than the non-nuclear basin (pitchfork, delta 0.0003)
+# library rule: N(central basin) 0.0338698, converged 1, estimate 3.8e-06; with capture radius 1.14e-3: 0.0100620
+# t 0 tol 1e-05 max_rays 100000 nearest_origin 0 cap_max 0
+qtoy 1
+particle 1 -1
+center 0 0 -2 1 -1 0 0 0 0 0 0
+center 0 0 2 1 -1 0 0 0 0 0 0
+center 0 0 0 1 -1 0 0 0 0 0 0
+orbital 0 3 0 0.9
+orbital 1 3 0 0.9
+orbital 2 3 0 0.45
+weight 0 1
+weight 1 1
+weight 2 1
+mode 0 0
+coef 0 0 0.7 0
+mode 1 0
+coef 1 1 0.7 0
+mode 2 0
+coef 2 2 0.75869944133092837 0
+end

@@ -1,0 +1,27 @@
+\documentclass[tikz,border=8pt]{standalone}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\input{../fonts.tex}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\begin{document}
+\begin{tikzpicture}
+  \begin{axis}[
+    width=13.4cm,height=6.2cm, xmin=0,xmax=180,ymin=0.94,ymax=1.07,
+    xtick={0,30,60,90,120,150,180},ytick={0.96,0.98,1,1.02,1.04,1.06},
+    xlabel={Polar angle $\theta$ in degrees, with $\phi=45^\circ$},
+    ylabel={Relative launch radius $R/\beta$},
+    grid=major,grid style={ink!12},axis line style={ink},tick label style={font=\small,text=ink},
+    legend style={draw=none,fill=white,font=\small,at={(0.98,0.98)},anchor=north east}]
+    \addplot[blue,thick,dashed,no marks,domain=0:180] {1};
+    \addlegendentry{Sphere}
+    \addplot[teal,very thick,no marks,domain=0:180,samples=181]
+       {1+0.04*(3*sqrt(3)/2)*sin(x)^2*cos(x)};
+    \addlegendentry{Cubic radius}
+    \addplot[teal,only marks,mark=*] coordinates {(54.7356,1.04) (125.2644,0.96)};
+    \node[font=\small,anchor=south,inner sep=3pt] at (axis cs:54.7356,1.04) {Bond direction};
+    \node[font=\small,anchor=north,inner sep=2pt] at (axis cs:125.2644,0.96) {Opposite direction};
+  \end{axis}
+\end{tikzpicture}
+\end{document}

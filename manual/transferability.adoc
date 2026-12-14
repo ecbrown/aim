@@ -1,0 +1,729 @@
+[[sec-basin-response]]
+=== Relaxation and transferability of a natural atom
+
+*Working definition.* Register the same AIM subsystem across specified comparator environments and follow its relaxed state and boundary. For three quantum particles the foundational comparison follows the joint region over one common time, including the regional action and the corresponding operators in latexmath:[\mathcal G_{\mathrm{chem}}]. A named regional observable or action response is transferable to a stated tolerance when its registered change lies within that tolerance. See <<sec-joint-transfer-foundation>>.
+
+For a regional integral, transport the reference region into the receiving frame using the declared registration. Evaluate the change of the integrand on that region and the contribution from the region swept by the change of surface. On a smooth branch, resolve their response order by order in the perturbation. The conditional spatial benchmark is the tagged hydrogen basin with a light or heavy neighbor. The surface accounts for slightly more than half of its isotope response. See <<sec-fixed-separation-transfer-result>>.
+
+A natural atom is defined by the gradient paths in the assembled molecule. Bader observes near-transferability of methyl and methylene groups in normal alkanes and measurable changes in strained rings. A related density-response result addresses the locality of distant perturbations at constant chemical potential. See Bader, _Atoms in Molecules_ (1990), §§6.4.2–6.4.3 and §§8.3.2–8.3.3, https://doi.org/10.1351/pac198860020145[his 1988 transferability discussion], and https://doi.org/10.1073/pnas.1615053114[Fias and coauthors on locality].
+
+For a small perturbation, let latexmath:[\rho_\lambda] be the state-relaxed density and latexmath:[\Omega_\lambda] its basin. For example, change the applied electric field at fixed nuclear geometry and solve for the same state at each field. If the geometry is also allowed to relax, its response enters latexmath:[\rho_\lambda] and the basin. The parameter latexmath:[\lambda] labels stationary calculations along this path. The same spatial derivation applies to an electron basin of latexmath:[J^0_\lambda] on a common time slice in a specified observer frame.
+
+On a smooth boundary patch latexmath:[S] of latexmath:[\Omega_0], write a point of the displaced surface as latexmath:[X_\lambda(x)=x+a_\lambda(x)\mathbf n(x)], with outward unit normal latexmath:[\mathbf n] and latexmath:[a_0=0]. Put latexmath:[h=\partial_\lambda a_\lambda|_0], latexmath:[k=\partial_\lambda^2a_\lambda|_0], and latexmath:[\rho_j=\partial_\lambda^j\rho_\lambda|_0] at fixed spatial coordinates. The curvature operator latexmath:[W=D_S\mathbf n] is the tangential derivative of the outward normal. It is positive on a sphere with this orientation.
+
+==== Boundary response
+
+For a tangent vector latexmath:[\tau], differentiation along the patch gives
+
+[stem]
+++++
+dX_\lambda(\tau)=(I+a_\lambda W)\tau+
+       (\nabla_S a_\lambda\cdot\tau)\mathbf n .
+++++
+
+The two terms give an unnormalized normal whose scalar product with every latexmath:[dX_\lambda(\tau)] vanishes. Its expansion through second order is
+
+[stem]
+++++
+\begin{aligned}
+\boldsymbol\nu_\lambda
+ &=\mathbf n-(I+a_\lambda W)^{-1}\nabla_S a_\lambda\\
+ &=\mathbf n-\lambda\nabla_S h
+   +\tfrac{\lambda^2}{2}(2hW\nabla_S h-\nabla_S k)+o(\lambda^2).
+\end{aligned}
+++++
+
+At the displaced point, the first and second derivatives of the density gradient are the vectors
+
+[stem]
+++++
+\begin{aligned}
+\mathbf g_1&=\nabla\rho_1+h\,\partial_n\nabla\rho_0,\\
+\mathbf g_2&=\nabla\rho_2+2h\,\partial_n\nabla\rho_1
+            +k\,\partial_n\nabla\rho_0+h^2\partial_n^2\nabla\rho_0 .
+\end{aligned}
+++++
+
+Here the normal derivatives follow the straight normal line with latexmath:[\mathbf n(x)] held fixed. Multiply the gradient and normal expansions. The coefficients of latexmath:[\lambda] and latexmath:[\lambda^2/2] in the zero-flux condition are
+
+[stem]
+++++
+\begin{aligned}
+0&=\mathbf n\cdot\mathbf g_1-\nabla_S h\cdot\nabla\rho_0,\\
+0&=\mathbf n\cdot\mathbf g_2-2\nabla_S h\cdot\mathbf g_1
+  +(2hW\nabla_S h-\nabla_S k)\cdot\nabla\rho_0 .
+\end{aligned}
+++++
+
+The first equation contains density response, normal displacement and tilt of the surface. The second uses the same linear surface operator on latexmath:[k], with a source determined by second-order density response and products of the first-order changes. These are local equations on regular patches. The basin flow and adjoining patches fix the global continuation. Applying the new density to the old surface gives latexmath:[\nabla\rho_\lambda\cdot\mathbf n=\lambda\,\partial_n\rho_1+o(\lambda)] there. A nonzero value detects failure of a rigidly carried boundary even when the resulting population changes little.
+
+==== Population response
+
+For a smooth moving region, use the normal coordinate latexmath:[u] between the old and new surfaces. The local volume factor is latexmath:[\det(I+uW)=1+u\,\operatorname{tr}W+O(u^2)]. Adding the signed layer to the integral over the old region gives
+
+[stem]
+++++
+N(\lambda)
+=\int_{\Omega_0}\rho_\lambda\,dV+
+  \int_S\int_0^{a_\lambda}\rho_\lambda(x+u\mathbf n)\det(I+uW)\,du\,dS .
+++++
+
+The first two derivatives follow by retaining powers through latexmath:[\lambda^2] in the integrands and the upper limit:
+
+[stem]
+++++
+\begin{aligned}
+N'(0)&=\int_{\Omega_0}\rho_1\,dV+\int_S h\rho_0\,dS,\\
+N''(0)&=\int_{\Omega_0}\rho_2\,dV+
+  \int_S\left(2h\rho_1+k\rho_0+
+  h^2(\partial_n\rho_0+\rho_0\operatorname{tr}W)\right)dS .
+\end{aligned}
+++++
+
+For the zero-flux surface latexmath:[\partial_n\rho_0=0]. The curvature term remains. On another integrable property density, the same calculus applies and its normal derivative generally remains as well. In an unbounded basin, apply the calculation with an outer cap and control the cap contribution as it is taken to infinity. Whole-basin use requires that smooth pieces and any junctions or caps account for the swept volume.
+
+An analytic check uses the radial profile latexmath:[F(r)=e^{-r^2}(1+4r^4/3)] and its dilations latexmath:[\rho_\lambda(r)=s_\lambda^{-3}F(r/s_\lambda)] with latexmath:[s_\lambda=1+0.37\lambda+0.115\lambda^2]. A common normalization constant can be applied to all fields. The radial derivative of latexmath:[F] is negative for latexmath:[0<r<1/\sqrt{2}] and vanishes at latexmath:[r=1/\sqrt{2}]. The inner basin therefore has radius latexmath:[s_\lambda/\sqrt{2}]. Changing variables to latexmath:[r/s_\lambda] makes its population independent of latexmath:[\lambda]. The fixed-region and moving-surface terms cancel in both derivatives.
+
+For a finite comparison in a registered coordinate frame, integrate each relaxed density over its own basin and the target density over the reference basin. The difference of the fixed-region integrals measures redistribution. The difference between the two target-density integrals measures the effect of moving the boundary. Compare the population, multipoles or other named observables against separate tolerances. Check derivatives using matched positive and negative perturbations, a smaller step, and consistent topology and integration tolerances. A state crossing, a degenerate critical point or a basin connectivity change calls for a new branch analysis before extending the expansion.
+
+==== Least relaxation as a transferability criterion
+
+For a specified target molecule and mapping of the reference atom, one can rank source atoms by how much adjustment they require. Where feasible, construct an admissible trial state of the target that matches selected reference basin moments in a registered frame. Relax the state in the same target Hamiltonian and recompute the basin. Measure the local density change, the surface displacement, and the loss of agreement in the chosen moments. Keep the alignment, constraints, and tolerances fixed across the comparisons.
+
+An energy measure illustrates what this criterion probes. Let latexmath:[q=0] denote the constrained trial state and latexmath:[q] the admissible electronic variations at fixed target geometry. Let latexmath:[g] and latexmath:[H] be the energy gradient and Hessian in those coordinates at the trial state. For a positive definite Hessian, completing the square in the quadratic energy model gives
+
+[stem]
+++++
+\begin{aligned}
+E_2(q)&=E_2(0)+g^{\mathrm T}q+\tfrac12q^{\mathrm T}Hq\\
+ &=E_2(0)-\tfrac12g^{\mathrm T}H^{-1}g
+   +\tfrac12(q+H^{-1}g)^{\mathrm T}H(q+H^{-1}g).
+\end{aligned}
+++++
+
+The minimum in this model is at latexmath:[q=-H^{-1}g] and releases latexmath:[\tfrac12g^{\mathrm T}H^{-1}g] in energy. Positive definiteness is a local stability assumption on the allowed variations. A soft mode can give a small energy release with substantial motion of the density or basin boundary. Report the energy and the change in the chosen local observables together.
+
+==== A conjecture at the level of the action
+
+Schwinger's principle relates a variation of a quantum transition amplitude to the matrix element of the action variation. With the convention latexmath:[\exp(iS/\hbar)], write
+
+[stem]
+++++
+\delta\langle b\mid a\rangle
+=\frac{i}{\hbar}\langle b\mid\delta\hat S\mid a\rangle .
+++++
+
+Bader's subsystem application retains the action's boundary variation. For a spacetime region containing a candidate atom, vary the assembled system while keeping track of its cap data, interface motion, and matter and field exchange. For a selected family of environment perturbations, this supplies a route to the response of local observables. See https://doi.org/10.1103/PhysRev.82.914[Schwinger on the action principle] and https://doi.org/10.1351/pac198860020145[Bader on the subsystem action].
+
+To propose a selection rule, take latexmath:[\mathcal A] to be a class of trial regions with the same reference nuclear content, comparable reference populations, and specified admissible boundary histories. Take environment perturbations indexed by latexmath:[a], each normalized to a declared dimensionless parameter latexmath:[s]. Let latexmath:[O_j] be gauge-invariant measurements of the selected regional observables and, when desired, of surface motion in the registered comparison. With positive weights latexmath:[w_a] and scales latexmath:[\sigma_j], one candidate rule is
+
+[stem]
+++++
+\mathcal R(\Omega)=
+  \sum_{a,j} w_a
+  \left(\frac{1}{\sigma_j}
+  \left.\frac{d}{ds}\langle O_j(\Omega_{a,s})\rangle_{a,s}\right|_{s=0}\right)^2,
+\qquad
+\Omega_\star\in\operatorname{arg\,min}_{\Omega\in\mathcal A}\mathcal R(\Omega).
+++++
+
+The derivative includes state response and surface variation. The choice of perturbations, scales, and admissible regions gives the rule its empirical content. Comparable reference populations exclude the limit in which a vanishing region wins by carrying a vanishing signal. A rigid translation of the whole state and each trial region gives zero response for every translation-covariant measurement, whatever region one starts with. A test therefore needs genuine changes of environment. If a symmetry makes all the first derivatives vanish for a given change, further perturbations or second-order response can distinguish the regions.
+
+To recover the ordinary AIM atom from this proposal, derive the zero-flux surface of the selected density from the admissibility and selection conditions, and verify existence and uniqueness on the state branch. For the relativistic electron density, state the observer frame and time slice on which latexmath:[\nabla J^0\cdot\mathbf n=0] is to hold. If the AIM boundary is specified in advance, the rule instead compares transfers of that basin. The equivalence of the two constructions is open.
+
+[[sec-minimum-particle-counts]]
+==== Particle counts for AIM topology and transferability
+
+Count matter constituents in each state, including clamped nuclei when present. An electronic AIM basin can exist for one proton and one electron. The hydrogen ground state has a single basin at the proton. A molecular AIM graph with two *nucleus-centered* basins requires two nuclei and an electron. At fixed internuclear separation, the ground-state dihydrogen ion realizes this minimum. Reflection makes the gradient normal to the midpoint plane vanish, and the bond critical point lies in that plane. The count assumes a graph with two nuclear attractors. The same count allows additional topologies if other fields or states are chosen.
+
+===== Two-body hydrogen with additional basins
+
+Remove the center of mass of the finite-mass, nonrelativistic Coulomb problem. Set latexmath:[a=\hbar^2/(\mu e^2/(4\pi\varepsilon_0))] with reduced mass latexmath:[\mu], and measure the electron–proton relative coordinate latexmath:[(x,y,z)] in units of latexmath:[a]. Write latexmath:[r=(x^2+y^2+z^2)^{1/2}]. Electron density in this chart is probability per physical volume in the proton-relative frame. Choose a normalized coherent superposition with weights latexmath:[1/33] in latexmath:[1s] and latexmath:[32/33] in latexmath:[2p_z]. The normalizations of the orbitals make the two spatial amplitudes have the same coefficient. With latexmath:[\theta=(E_2-E_1)t/\hbar] and latexmath:[C=(33\pi a^3)^{-1}],
+
+[stem]
+++++
+\frac{\rho}{C}=e^{-2r}+z^2 e^{-r}+2z e^{-3r/2}\cos\theta .
+++++
+
+See the https://duncan.cbe.cornell.edu/cheme2200/QUANTUMLECTURES/ChemE_2200_lecture_Q1.pdf#page=24[normalized hydrogen orbitals].
+
+At quadrature, the transverse derivatives are latexmath:[-x(2e^{-2r}+z^2e^{-r})/r] and the same with latexmath:[y] replacing latexmath:[x]. Thus every smooth critical point lies on the axis and has two negative transverse curvatures. On the positive axis the remaining derivative is
+
+[stem]
+++++
+\frac{d(\rho/C)}{dz}
+  =-2 e^{-2z}+z(2-z)e^{-z}
+  =e^{-2z}\left[z(2-z)e^z-2\right].
+++++
+
+The derivative of latexmath:[z(2-z)e^z] is latexmath:[(2-z^2)e^z]. The function vanishes at zero and two, and exceeds two at one. There are exactly two positive roots. The inner one at latexmath:[z\simeq 0.7550] has positive axial curvature and the outer one at latexmath:[z\simeq 1.8227] has negative axial curvature. Reflection gives the other two smooth critical points. The nucleus remains a cusp maximum since latexmath:[\rho/C=1-2r+O(r^2)]. The inner saddles have axial ascent branches to the cusp and to the outer maxima, respectively. Their two-dimensional stable surfaces are tangent to the gradient and have zero normal gradient flux. The two outer basins have nonnuclear attractors.
+
+===== A four-dimensional critical point in the same state
+
+At phase zero on the negative axis, write latexmath:[u=-z>0] and latexmath:[b(u)=e^{-u}-u e^{-u/2}], so latexmath:[\rho/C=b^2]. A stationary point with latexmath:[b\ne 0] obeys
+
+[stem]
+++++
+b'(u)=e^{-u/2}\left[u/2-1-e^{-u/2}\right]=0 .
+++++
+
+The bracket increases through zero at latexmath:[u\simeq 2.5569]. There latexmath:[b<0] and latexmath:[b''>0], giving negative axial curvature. At fixed latexmath:[z=-u], the radial derivative of the amplitude is latexmath:[-e^{-u}+(u/2)e^{-u/2}=e^{-u/2}>0]. Hence both transverse curvatures of the density are negative as well. The phase derivative vanishes and the phase curvature is latexmath:[2u e^{-3u/2}>0]. Mixed derivatives vanish by axial symmetry and the phase condition. The full Hessian has three negative directions and one positive direction, with rank four and signature minus two. This is a critical event of the specified relative-coordinate density and time. The density in a relativistic observer frame and the spacetime gradient or current used for its regional balance require their own definitions.
+
+===== Transferability with three particles
+
+Keep the left proton and replace the right proton by a deuteron. The compared basins refer to the same tagged species. In the body-fixed conditional electron density at two bohr, retrace the zero-flux surface separately for each ion. In the clamped-nucleus model the charges and electronic Hamiltonian are identical, so the compared populations agree exactly. In the three-body model the isotope enters through the nuclear kinetic operator. See the https://ecbrown.github.io/AIM/hdp-mass-ramp/[fixed-separation study and baseline data].
+
+Use atomic units and the mass-independent internal coordinates latexmath:[\mathbf r=\mathbf r_e-(\mathbf R_L+\mathbf R_R)/2] and latexmath:[\mathbf R=\mathbf R_R-\mathbf R_L]. After removing the translational motion, the nuclear derivatives in the internal kinetic operator are latexmath:[-\tfrac12\nabla_{\mathbf r}-\nabla_{\mathbf R}] and latexmath:[-\tfrac12\nabla_{\mathbf r}+\nabla_{\mathbf R}]. Define the mean and half-difference of the inverse nuclear masses by latexmath:[s=(M_L^{-1}+M_R^{-1})/2] and latexmath:[d=(M_L^{-1}-M_R^{-1})/2]. Expanding the squares gives
+
+[stem]
+++++
+\begin{aligned}
+T
+ &=-\tfrac12\Delta_{\mathbf r}
+   -\frac{1}{2M_L}\bigl(\tfrac14\Delta_{\mathbf r}+\Delta_{\mathbf R}
+                         +\nabla_{\mathbf r}\cdot\nabla_{\mathbf R}\bigr)
+   -\frac{1}{2M_R}\bigl(\tfrac14\Delta_{\mathbf r}+\Delta_{\mathbf R}
+                         -\nabla_{\mathbf r}\cdot\nabla_{\mathbf R}\bigr)\\
+ &=-\tfrac12(1+s/2)\Delta_{\mathbf r}-s\Delta_{\mathbf R}
+   +dW,\qquad W=-\nabla_{\mathbf r}\cdot\nabla_{\mathbf R}.
+\end{aligned}
+++++
+
+Midpoint reflection reverses latexmath:[W] and preserves the remaining kinetic terms and Coulomb potential. At equal masses the positive ground state is reflection even. The zero-flux midpoint plane divides its conditional population into exactly one half on each side. At unequal masses a parity eigenstate of the full Hamiltonian would have latexmath:[W\Psi=0], by taking the opposite-parity part of its eigenvalue equation. The Fourier transform of such a square-integrable state would be supported on latexmath:[\mathbf k\cdot\mathbf K=0], a set of measure zero. Thus unequal masses necessarily break the full ground-state midpoint density symmetry. The tagged population still needs a regional calculation, since its integral can cancel even for an asymmetric density.
+
+===== Orders of the isotope correction
+
+For the normalized conditional density at a fixed separation, let latexmath:[F(s,d)=N_L(s,d)-1/2]. Reflecting the wavefunction and its IAS interchanges the two basin populations. Hence latexmath:[F(s,-d)=-F(s,d)]. On a smooth two-basin branch its expansion at fixed mean inverse mass has the form
+
+[stem]
+++++
+F(s,d)=c_1(s)d+c_3(s)d^3+O(d^5).
+++++
+
+The reflection-invariant ground energy is even along the same path. In particular, on an isolated ground branch its leading shift at fixed mean inverse mass is
+
+[stem]
+++++
+E(s,d)-E(s,0)
+  =-d^2\big\langle W\Psi_0,(H_0-E_0)^{-1}_{\perp}W\Psi_0\big\rangle
+    +O(d^4),
+++++
+
+where the inverse acts on the orthogonal complement of the ground state. Its quadratic coefficient is strictly negative because latexmath:[W\Psi_0] has opposite parity, has nonzero norm, and the shifted Hamiltonian is positive on that subspace.
+
+For the actual substitution, set latexmath:[a=M_H^{-1}] and latexmath:[d=t(M_H^{-1}-M_D^{-1})/2] where latexmath:[t=0] is the homonuclear ion and latexmath:[t=1] is the mixed-isotope ion. The left mass stays fixed and latexmath:[s=a-d]. Expanding both the odd response and its dependence on the mean mass gives
+
+[stem]
+++++
+F(a-d,d)=c_1(a)d-c_1'(a)d^2+
+           \left(c_3(a)+\tfrac12c_1''(a)\right)d^3+O(d^4).
+++++
+
+Thus the actual tagged response permits a linear, quadratic and cubic correction. The series uses inverse mass to keep the Hamiltonian affine along the path. An alternative path holds the mean at the value of the mixed-isotope ion. Both paths end at the same state and start at a symmetric ion with population one half, so they give the same finite difference with different Taylor coefficients.
+
+For a smooth IAS written in prolate coordinates as latexmath:[\eta=\eta_{\mathrm{IAS}}(\xi)], the exact finite difference also separates into a fixed-midplane population response and a surface displacement term. If latexmath:[w(\xi,\eta)] is the normalized conditional density times the prolate volume Jacobian with the azimuth integrated, then
+
+[stem]
+++++
+N_L(\mathrm{HD}^+)-\tfrac12
+  =\tfrac12\left[\int_{\eta<0}w\,d\xi\,d\eta
+                     -\int_{\eta>0}w\,d\xi\,d\eta\right]
+    +\int_1^\infty d\xi\int_0^{\eta_{\mathrm{IAS}}(\xi)}
+       w(\xi,\eta)\,d\eta .
+++++
+
+[[sec-fixed-separation-transfer-result]]
+===== The fixed-separation numerical result
+
+Solve the full three-body Coulomb eigenproblem in a sequence of perimetric Sturmian bases and condition its ground state on two bohr. In the homonuclear ion the tagged left basin contains one half by symmetry. In the mixed-isotope ion the largest basis gives latexmath:[N_L=0.49965912799] and a bond critical point displaced toward H by latexmath:[4.1310623\times10^{-4}] bohr. The fixed-plane density change contributes latexmath:[-1.4847049\times10^{-4}e] and IAS motion contributes latexmath:[-1.9240152\times10^{-4}e] to the tagged population change. The surface therefore accounts for about 56.4 percent of the change. The total is latexmath:[-3.4087201\times10^{-4}e] and differs by about latexmath:[2\times10^{-11}e] across the last two basis sizes. This convergence measures numerical stability. A rigorous error interval would also require a bound on the continuum state and its conditional density.
+
+The IAS is traced to 20 bohr in cylindrical coordinates. Gaussian quadratures in prolate coordinates integrate each basin directly, with the new surface as the limit. A cylindrical integral of the signed region between the plane and the IAS independently checks the surface contribution. In the largest basis, the squared wavefunction is an exponential in the radial prolate coordinate times a polynomial in both coordinates. The half-space normalization rule is Gaussian-exact in exact arithmetic when its order covers that polynomial. The calculation keeps the raw basin sum and the tail probability beyond the traced chart.
+
+Hold the perimetric basis fixed for the mass series. Solve the coefficient equations order by order using the orthogonal complement of the reference vector in the overlap metric. Recompute the conditional density and the IAS for both signs of several small changes of latexmath:[t], and extract its local first, second and third order coefficients. For the actual fixed-left-proton path, their contributions at latexmath:[t=1] are approximately
+
+[cols="2,2",options="header"]
+|===
+|Order in the right inverse mass |Tagged population contribution
+
+|First
+|latexmath:[-3.3986\times10^{-4}e]
+
+|Second
+|latexmath:[-8.37\times10^{-7}e]
+
+|Third
+|latexmath:[-1.41\times10^{-7}e]
+|===
+
+The first term supplies about 99.7 percent of the finite change. The direct endpoint differs from the sum through third order by about latexmath:[-3.7\times10^{-8}e]. With the mean inverse mass fixed at the value of the mixed-isotope ion, the second-order term vanishes by symmetry. The cubic correction along that path is about latexmath:[10^{-10}e] in magnitude. These are conditional electronic basin responses. The full action comparison uses the state, surface and cap conditions in <<sec-action-transfer-existence>>.
+
+[[sec-isotope-matrix-holdout]]
+===== Isotope matrix and independent holdouts
+
+Let both ordered sites take the labels H, D, T, or empty. Three distinct occupied labels are the minimum for a mass response calibrated with two labels and tested on a third. Including absence at either site makes four possibilities per site, giving sixteen ordered cases. Reflection reduces these to ten orbits. This is the minimal full two-site factorial design for the calibrated mass response, its held-out test, and the empty-site controls. A single tagged comparison with two distinct masses already suffices to test a named property to a specified tolerance.
+
+For the occupied two-site ions, use one mass-independent Galerkin basis and overlap latexmath:[B]. If latexmath:[\kappa_X=1/M_X] and latexmath:[t_X=(\kappa_X-\kappa_H)/(\kappa_D-\kappa_H)], the Hamiltonian matrices obey
+
+[stem]
+++++
+H_{XY}=H_{HH}+t_X D_L+t_Y D_R,\qquad
+D_R=H_{HD}-H_{HH},\qquad D_L=U D_R U^\dagger .
+++++
+
+The unitary latexmath:[U] exchanges the two nuclear labels and reflects the midpoint frame. The conditional densities transform under this reflection as well. On a normalized two-basin partition, the two reversed left-basin entries sum to one and each homonuclear entry is one half. Raw numerical left and right populations are integrated separately. The full ordered result uses the right integral as the reversed left integral. This retains the raw closure residual. The six independent ion states were solved directly and checked again in the shared affine matrix family.
+
+The pre-registered H-to-T fixed-separation prediction was evaluated without adjusting the H-to-D coefficients. The direct HT conditional basin change is latexmath:[-4.54840239\times10^{-4}e]. Its refined-basis spread is about latexmath:[2.2\times10^{-11}e]. The first-order prediction misses by latexmath:[1.95\times10^{-6}e] and the cubic prediction misses by latexmath:[1.27\times10^{-7}e]. The full joint electron-nearness probability gives a separate held-out test with its divider fixed. The joint saddle and its local tangent likewise have their own isotope response.
+
+For each held-out isotope use each of the two remaining homonuclear states as a reference. Apply the inverse-mass derivative on the right and evaluate the transported conditional basin observable through first and third order. Compare those forecasts with the two withheld mixed-pair populations. For both predictions the held isotope occupies the right site. A second baseline uses the single mixed pair formed by the two retained isotopes to calibrate a linear law in their inverse-mass difference. The cubic result improves on both baselines in all six forecasts. The largest cubic error is latexmath:[2.27\times10^{-6}e] for the T-tagged case with H held out. These tests probe the population response in the specified conditional density and test a joint fixed-region probability separately. The joint moving-region action remains the target of <<sec-joint-transfer-foundation>>.
+
+At each fixed left isotope, the measured right-neighbor ordering is H, D, T in decreasing tagged-left population. The three lighter-left cases have the same sign and give surface contributions of 56.44, 56.43 and 56.35 percent for HD, HT and DT, respectively. The signed regional changes around the isotope triangle differ from an additive response by latexmath:[2.22\times10^{-7}e]. The exactly affine Hamiltonian has state and surface responses that depend on both inverse masses. This distinction gives a quantitative holdout test.
+
+The ground energy has an exact ordering. At fixed left mass, increasing the right inverse mass by latexmath:[\delta>0] adds latexmath:[\delta T_R^\ast], with latexmath:[T_R^\ast=\mathbf p_R^2/2] the right nuclear kinetic quadratic form before multiplying by its inverse mass. Evaluating the old and new variational problems on the new normalized ground state gives
+
+[stem]
+++++
+E(\kappa_R+\delta)
+=\langle H(\kappa_R)\rangle_{\kappa_R+\delta}
+ +\delta\langle T_R^\ast\rangle_{\kappa_R+\delta}
+\ge E(\kappa_R)+\delta\langle T_R^\ast\rangle_{\kappa_R+\delta}.
+++++
+
+The kinetic form has positive expectation in a localized internal ground state. Thus a heavier right nucleus lowers the ground energy at fixed left mass. The measured AIM population ordering uses separate density and surface calculations. Its magnitude comes from both parts of the conditional observable derivative.
+
+===== Empty-site control and cap insertions
+
+Keep one electron in the extended matrix. A one-site cell is a neutral finite-mass hydrogenic atom, with reduced mass latexmath:[\mu_X=M_X/(M_X+1)], energy latexmath:[-\mu_X/2] hartree, and one electronic basin of population one. Its exact mean electron--nucleus distance is latexmath:[3/(2\mu_X)] bohr, which decreases from H to T. The empty position has no nuclear basin. Independent radial diagonalization with a shared basis recovers the three exact atomic energies. Both sites empty give the free-electron continuum with threshold zero. At fixed total charge latexmath:[+1], the occupied-pair dissociation channel consists of one neutral atom and one bare nucleus. An isolated one-site cation is the bare nucleus and carries no electronic basin.
+
+For charge-conserving exchange with a reservoir, the occupation change of a selected nuclear site can be represented by an insertion latexmath:[a^\dagger_{X,\mathrm{site}}a_{X,\mathrm{res}}] or its adjoint. This uses declared site and reservoir modes of the isotope field. The reduced subsystem changes occupation while the complete process conserves species number. The regional transfer comparison then relates action amplitudes with different occupation data on the time caps. This gives an operator formulation of the vacancy control in the Schwinger action framework, with the reservoir and cap contributions retained. See https://doi.org/10.1103/PhysRev.82.914[Schwinger on the quantum action principle].
+
+===== Minimal two-orbital explanation
+
+For an exactly diagonalizable comparison, give each occupied site one electron orbital. Use as the diagonal entries the two exact atomic ground energies plus their field offsets, and let latexmath:[J] be the magnitude of one real hopping amplitude. Define latexmath:[\Delta=\epsilon_R-\epsilon_L]. Direct diagonalization gives
+
+[stem]
+++++
+H_{LL}=\epsilon_L,\qquad H_{RR}=\epsilon_R,\qquad H_{LR}=H_{RL}=-J,
+\qquad
+P_L=\frac12\left(1+\frac{\Delta}{\sqrt{\Delta^2+4J^2}}\right).
+++++
+
+The heavier isotope has the lower isolated-atom energy. A heavier right site therefore gives negative latexmath:[\Delta] at zero field and reduces the left occupation. In the sharing regime latexmath:[|\Delta|\ll 2J], the leading shift is latexmath:[\Delta/(4J)]. Fitting the hopping to the single retained mixed pair in each isotope holdout predicts the sign in all six withheld cells. The maximum difference between this model's site occupation and the full Coulomb AIM population is about latexmath:[2.56\times10^{-6}e] at two bohr. Removing the right site leaves one left orbital with occupation one. The difference between that endpoint and the nearly half-populated left site gives a vacancy control with a much larger change than any isotope substitution.
+
+An axial field adds a physical right-minus-left energy shift, with the sign convention set by the field direction. The two-state energy gap is latexmath:[\sqrt{\Delta^2+4J^2}]. This is a model gap. Use the retained Coulomb states and their field couplings to calculate the molecular response spectrum. For the full calculation the population response also includes the displacement of the state-selected surface.
+
+The ionic isotope square also closes with three constituents per ion. The published nonrelativistic, nonadiabatic ground-state energies give
+
+[stem]
+++++
+2E_0(\mathrm{HD}^+)-E_0(\mathrm H_2^+)-E_0(\mathrm D_2^+)
+  \simeq 1.31910\times10^{-4}\,E_h ,
+++++
+
+or about latexmath:[28.95\,\mathrm{cm}^{-1}]. This is a molecular energy double difference. The tagged population change independently supplies the regional comparison. See https://arxiv.org/pdf/1407.1973#page=23[Tang and coauthors, Table I].
+
+Four constituents are the minimum for the *neutral* two-center electronic isotope pair and first permit electron–electron correlation in this molecular-ion-to-neutral ladder. The transferability condition itself requires a registered comparator, a quantity or action to compare, and a tolerance. For the action comparison, the regularity and boundary hypotheses in <<sec-action-transfer-existence>> still apply.
+
+[[sec-joint-transfer-foundation]]
+==== Joint configuration and common-time action
+
+In a chosen foliation, the three-body ion has configuration latexmath:[X=(\mathbf r_e,\mathbf R_L,\mathbf R_R)] and one shared time. Let latexmath:[P(X,t)=\Psi^\dagger(X,t)\Psi(X,t)] be the unit-normalized probability per Cartesian configuration volume in a normalized state. The diagonal of a particle-counting 3-RDM uses its declared trace. The nuclear marginal, the conditional electron slice, and the topology of the joint distribution are individually defined operations on that state. A conditional electron IAS at fixed internuclear distance can differ from a slice of the dividing surface selected jointly with both nuclear coordinates free to vary.
+
+===== The point-Coulomb starting model
+
+The first quantum system is the field-free, point-Coulomb ion with one electron and two quantum nuclei with charge latexmath:[+1]. Use the internal ground state with latexmath:[J=0,\ v=0] at physical finite masses. Use the exchange-even spatial state with the proton spin singlet for the homonuclear ion and distinguishable H and D labels for the mixed ion. In atomic units the relative Coulomb potential is latexmath:[1/R-1/r_L-1/r_R]. The state calculation uses the full kinetic energy of all three particles.
+
+In Cartesian configuration coordinates the kinetic coefficient matrix is latexmath:[A=\operatorname{diag}(I_3/m_e,I_3/M_L,I_3/M_R)]. In internal coordinates latexmath:[q^a(X)] its contravariant components are latexmath:[g^{ab}=(\nabla_X q^a)^T A\nabla_X q^b]. The matrix that governs the kinetic form gives a specific selector to test. In the ordered distance chart latexmath:[q=(R,r_L,r_R)], removing translations and integrating rotations of a scalar state gives the relative volume measure
+
+[stem]
+++++
+d\mu=8\pi^2 Rr_Lr_R\,dR\,dr_L\,dr_R .
+++++
+
+To obtain it, take the molecular axis along the internuclear vector, integrate its orientation and the electron azimuth, and substitute latexmath:[r_R\,dr_R=-Rr_L\,d(\cos\theta)] at fixed latexmath:[R,r_L]. The allowed distances satisfy the triangle inequalities. Collinear configurations and coalescences require their own boundary treatment. The shape density used for the gradient is the scalar state density relative to this measure. The volume factor belongs in the integrals and divergence. Apply proton exchange to the homonuclear state and retain distinguishable labels in the mixed ion.
+
+On a regular Cartesian joint region latexmath:[\Omega(t)], set
+
+[stem]
+++++
+\begin{aligned}
+G_X&=\frac{\hbar^2}{2}(\nabla_X\Psi)^\dagger A\nabla_X\Psi,\\
+K_X&=-\frac{\hbar^2}{2}\operatorname{Re}
+          \bigl[\Psi^\dagger\nabla_X\cdot(A\nabla_X\Psi)\bigr],\\
+\nabla_X\cdot(A\nabla_X P)
+   &=2\operatorname{Re}\bigl[\Psi^\dagger\nabla_X\cdot(A\nabla_X\Psi)\bigr]
+     +2(\nabla_X\Psi)^\dagger A\nabla_X\Psi,\\
+\int_{\Omega(t)}(K_X-G_X)\,dX
+   &=-\frac{\hbar^2}{4}\int_{\partial\Omega(t)}
+             n\cdot A\nabla_X P\,dS .
+\end{aligned}
+++++
+
+The third line differentiates the two factors of latexmath:[P]. The last line applies Gauss' theorem, with any collision and exterior faces retained until their fluxes are controlled. This identifies exactly the kinetic boundary term canceled by the mass-conormal selector. Changing the isotope changes both the state and latexmath:[A]. The rest of the action variation must also be evaluated.
+
+The initial joint calculation uses the converged perimetric Coulomb states. Independent quadrature checks the raw wavefunction norm and its potential energy, and the Hamiltonian energies give a separate virial check. At sampled electron–nucleus coalescences, the refined finite bases reproduce the Coulomb cusp slope to within latexmath:[10^{-9}] inverse bohr. In the collinear stratum the stationary internuclear configuration gives latexmath:[R\simeq1.936124] bohr for the homonuclear ion and latexmath:[R\simeq1.944226] bohr for the mixed ion. The mixed ion places its electron coordinate about latexmath:[3.03149\times10^{-4}] bohr toward H from the midpoint. At the prescribed two-bohr slice the coordinate shift is about latexmath:[4.13106\times10^{-4}] bohr. The Cartesian Hessian of the log probability has five symmetry directions from translations and rotations of the collinear axis. Its normal directions have signs latexmath:[(-,-,-,+)] in both cases. The stable directions of the mass-conormal flow give a local tangent to the joint surface, tilted in the separation coordinate for the mixed ion. These are local results for the numerical states.
+
+The actual joint probability current in this model is latexmath:[\mathbf j_X=\hbar\operatorname{Im}(\Psi^\dagger A\nabla_X\Psi)]. Integrating its continuity equation over a moving region gives
+
+[stem]
+++++
+\int_{\Omega(t_1)}P\,dX-\int_{\Omega(t_0)}P\,dX+
+\int_{t_0}^{t_1}\!\!\int_{\partial\Omega(t)}
+       \left(\mathbf j_X\cdot n-u_n P\right)\,dS\,dt=0 .
+++++
+
+Here latexmath:[u_n] is the outward normal velocity. The joint density selector cancels a normal gradient term. The current and surface velocity enter the transport equation independently. An effective sector equation with sources also carries the integrated source in this balance.
+
+===== Relativistic and operator forms
+
+Derive the regional joint matter functional from the specified Dirac–Maxwell action and its common-foliation matter and field dynamics. The local field action uses physical spacetime and the joint region restricts configurations of the retained matter state. Keep the field degrees of freedom in the calculation, or derive the induced interactions, sources and boundary data for the degrees traced out. With a compatible relativistic tensor current, contraction with each of the three slice normals defines the joint probability for that foliation. State the conservation law for the chosen model. See https://arxiv.org/abs/1702.05282[Lienert, Petrat and Tumulka on multi-time wavefunctions].
+
+Match the side and cap terms by using the same registered state, regional operators and boundary data for the dyadic and latexmath:[\mathcal G_{\mathrm{chem}}] evaluations. Compare the isolated Coulomb model first, and then add the relativistic matter and electromagnetic terms in a declared approximation. Report separately the moving-side action response, the cap variations, and the matter and field transport balances. Testing transferability requires the two relaxed joint histories and their action response in the same convention.
+
+[[sec-action-transfer-existence]]
+==== Existence of action transferability
+
+Compare two registered AIM regions, each followed over a finite time interval. Let latexmath:[\lambda=\ln(m/m_{\mathrm H})] label the mass of the tagged nucleus, and let latexmath:[\epsilon] label an environmental deformation. Use one action convention, observer frame, cap prescription, and gauge or gauge-equivalent boundary data for both regions. Include any surface and endpoint terms required by that action convention. Take the fields latexmath:[\phi^a] to solve the assembled equations on a common regular branch. When the model has singular interactions, apply the calculation on regular patches with puncture faces and include their limits in the boundary integrals.
+
+===== First variation on the worldtube
+
+Write the bulk regional action as latexmath:[S_X=\int_{\mathcal W_X}\mathcal L_{\mathrm{chem}}\,d^4x], with latexmath:[X=A,B]. For the first-derivative form of the Lagrangian, define latexmath:[\pi_a^\mu=\partial\mathcal L_{\mathrm{chem}}/\partial(\partial_\mu\phi^a)]. Let latexmath:[\xi^\mu] be the displacement of the regional worldtube per unit isotope parameter and latexmath:[\dot\phi^a] the field derivative at fixed spacetime coordinates. A dot here differentiates in latexmath:[\lambda]. The transported integral gives
+
+[stem]
+++++
+\frac{dS_X}{d\lambda}
+ =\int_{\mathcal W_X}\left(
+     \partial_\lambda\mathcal L_{\mathrm{chem}}
+     +\frac{\partial\mathcal L_{\mathrm{chem}}}{\partial\phi^a}\dot\phi^a
+     +\pi_a^\mu\partial_\mu\dot\phi^a\right)d^4x
+   +\int_{\partial\mathcal W_X}\mathcal L_{\mathrm{chem}}\xi^\mu d\Sigma_\mu .
+++++
+
+Here latexmath:[\partial_\lambda\mathcal L_{\mathrm{chem}}] holds the fields and their jets fixed. To integrate the differentiated field term by parts, take latexmath:[u=\pi_a^\mu] and latexmath:[\partial_\mu v=\partial_\mu\dot\phi^a], so latexmath:[v=\dot\phi^a]. The product rule gives
+
+[stem]
+++++
+\pi_a^\mu\partial_\mu\dot\phi^a
+ =\partial_\mu(\pi_a^\mu\dot\phi^a)-(\partial_\mu\pi_a^\mu)\dot\phi^a .
+++++
+
+The assembled Euler–Lagrange equations cancel the interior field variation. The divergence gives a term on every face. In terms of the material variation latexmath:[\Delta\phi^a=\dot\phi^a+\xi^\nu\partial_\nu\phi^a], this yields
+
+[stem]
+++++
+\begin{aligned}
+\frac{dS_X}{d\lambda}
+ &=\int_{\mathcal W_X}\partial_\lambda\mathcal L_{\mathrm{chem}}\,d^4x
+   +\int_{\partial\mathcal W_X}
+       (\pi_a^\mu\dot\phi^a+\mathcal L_{\mathrm{chem}}\xi^\mu)\,d\Sigma_\mu\\
+ &=\int_{\mathcal W_X}\partial_\lambda\mathcal L_{\mathrm{chem}}\,d^4x
+   +\int_{\partial\mathcal W_X}
+       (\pi_a^\mu\Delta\phi^a-T^\mu{}_\nu\xi^\nu)\,d\Sigma_\mu,\\
+T^\mu{}_\nu&=\pi_a^\mu\partial_\nu\phi^a-\delta^\mu{}_\nu\mathcal L_{\mathrm{chem}} .
+\end{aligned}
+++++
+
+The second line uses the canonical tensor for the stated bulk representative. Add the derivative of the explicit boundary functional if one is used. An improvement of the bulk representative must carry its compensating surface term. Split the boundary into the interatomic surface, the two time caps, and any exterior or puncture faces. Fixed cap positions remove their displacement term. The field term there still depends on the prescribed variation. On a zero-flux AIM surface the density condition fixes a normal density derivative. The action formula retains traction and field momentum at that surface.
+
+===== Exact and approximate existence
+
+An exact transferable pair exists whenever an action symmetry carries the entire problem for region A to that for region B. Require the map to carry the full field configuration, tagged mass variation, sources, IAS, caps, and admissible boundary data together. In particular, an operation exchanging two sites compares the experiment with isotope substitution at the first site to the correspondingly permuted experiment at the second. The active isotope perturbation need not leave either experiment individually invariant.
+
+Under this hypothesis, change variables in the action integral. The pullback makes the action densities and boundary terms identical for every admissible history. Hence variations of all admissible histories agree under the same map. A stationary history is carried to a corresponding stationary history, and their actions agree for every latexmath:[\lambda] in the comparison. Their isotope response and every existing parameter derivative agree. The result applies to the full action wherever all its terms and the boundary conditions are covariant under the map. A fixed point-charge clamped-nuclei BO model gives an additional exact isotope control. Within that model, changing a tagged mass leaves the electronic action, state branch and associated density surface identical at matched external data.
+
+For nearby inequivalent environments, let latexmath:[\mathscr D(\lambda,\epsilon)=S_A(\lambda,\epsilon)-S_B(\lambda,\epsilon)] on the paired stationary branches including boundary terms. Suppose the branches are regular and latexmath:[\mathscr D] is twice continuously differentiable in the parameter rectangle. Suppose symmetry gives latexmath:[\mathscr D(\lambda,0)=0]. Integrate first along the isotope leg and then along the deformation:
+
+[stem]
+++++
+\begin{aligned}
+\Delta_{\mathrm{iso}}\mathscr D(\epsilon)
+ &=\mathscr D(\lambda_2,\epsilon)-\mathscr D(\lambda_1,\epsilon)\\
+ &=\int_{\lambda_1}^{\lambda_2}\partial_\lambda\mathscr D(\lambda,\epsilon)\,d\lambda\\
+ &=\int_{\lambda_1}^{\lambda_2}\int_0^\epsilon
+       \partial_s\partial_\lambda\mathscr D(\lambda,s)\,ds\,d\lambda .
+\end{aligned}
+++++
+
+The last line uses latexmath:[\partial_\lambda\mathscr D(\lambda,0)=0]. If the mixed derivative has absolute value at most latexmath:[M], then
+
+[stem]
+++++
+|\Delta_{\mathrm{iso}}\mathscr D(\epsilon)|
+ \le M|\epsilon|\,|\lambda_2-\lambda_1| .
+++++
+
+This proves transferability to any prescribed positive tolerance for sufficiently small symmetry-breaking deformations on a regular branch. It also identifies what to bound for a finite comparison. An isolated, gauge-fixed stationary problem can be continued by the implicit function theorem if the linearized equations, including the constraints fixing the state and IAS, have a bounded inverse in the chosen spaces. In a finite Galerkin model this amounts to invertibility of its constrained linearization. For a molecular continuum branch the required regularity and inverse estimate are additional hypotheses to verify. A state crossing or change of basin connectivity can invalidate the estimate. There is no stationarity or positivity requirement on the mixed derivative itself.
+
+===== Mass response and the equilibrium measurement
+
+In the point-Coulomb nonrelativistic reduction, use a common canonical coordinate representation in which a tagged nucleus enters the Hamiltonian through latexmath:[T_I=\mathbf p_I^2/(2m)]. For a fixed all-particle wavefunction the mass-dependent real-time Lagrangian term is minus its kinetic-energy quadratic form, so its explicit latexmath:[\ln m] derivative is the positive tagged kinetic-energy form. The thermal derivative of the Gibbs or Helmholtz quantity appropriate to the prescribed ensemble follows instead from the partition function. At fixed volume and on a fixed statistical state space, latexmath:[\partial F/\partial\ln m=-\langle T_I\rangle], as derived in <<sec-transferability-cycles>>. Include the appropriate standard-state, symmetry and spin weights when connecting the tagged calculation to the physical equilibrium. Real-time cap data determine the on-shell action variation, while equilibrium data determine the isotope exchange free energy.
+
+For latexmath:[\mathrm{H}\to\mathrm{D}], latexmath:[\mathrm{D}\to\mathrm{T}] and latexmath:[\mathrm{H}\to\mathrm{T}], compare the two isotope legs at the same temperature and state convention. Compute signed exchange free energies, and carry the local bulk, IAS and cap responses as independently evaluated parts of the action test. An agreement of signed isotope legs can occur alongside substantial local rearrangement. The exact symmetry control and the nearby-environment bound provide existence statements at the action level. The isotope experiment asks how far that transferability persists under a measured deformation or in a genuinely different chemical environment.
+
+[[sec-coupled-perturbed-isotope]]
+===== Coupled-perturbed isotope response
+
+Differentiate the stationary equation on a fixed, registered coordinate space. For a normalized isolated ground state latexmath:[\psi_0] of latexmath:[H(\lambda)], choose its phase so latexmath:[\langle\psi_0,\dot\psi_0\rangle=0]. Put latexmath:[Q=I-|\psi_0\rangle\langle\psi_0|]. Differentiating both sides of the eigenvalue equation gives
+
+[stem]
+++++
+\begin{aligned}
+\dot H\psi_0+H\dot\psi_0 &= \dot E_0\psi_0+E_0\dot\psi_0,\\
+\dot E_0&=\langle\psi_0,\dot H\psi_0\rangle,\\
+(H-E_0)\dot\psi_0&=-Q\dot H\psi_0 .
+\end{aligned}
+++++
+
+If the tagged mass enters only through latexmath:[T_I=\mathbf p_I^2/(2m)], then latexmath:[\dot H=-T_I] for latexmath:[\lambda=\ln(m/m_{\mathrm H})]. Use the derivative of the actual operator if the representation or action has other mass-dependent terms. The last line is a Sternheimer equation on the orthogonal complement. In a discrete eigenbasis, projection onto each excited eigenstate gives latexmath:[\langle\psi_n,\dot\psi_0\rangle=\langle\psi_n,\dot H\psi_0\rangle/(E_0-E_n)]. Substituting into the derivative for a registered self-adjoint basin observable gives
+
+[stem]
+++++
+\frac{d}{d\lambda}\langle O_\Omega\rangle
+ =\langle\dot O_\Omega\rangle
+  +2\operatorname{Re}\sum_{n\ne0}
+      \frac{\langle\psi_0,O_\Omega\psi_n\rangle
+            \langle\psi_n,\dot H\psi_0\rangle}{E_0-E_n}.
+++++
+
+Use the reduced resolvent in a problem with continuous spectrum. The linear solve evaluates the same response with one source vector. It can also be evaluated once for the mass perturbation and contracted with several observable operators. For basin population, the explicit derivative supplies the swept-surface integral in <<sec-basin-response>>. The isotope derivative of a population in a frozen region and that in the retraced AIM region can therefore differ. See https://doi.org/10.1103/RevModPhys.73.515[Baroni and coauthors on Sternheimer response].
+
+In a finite ECG basis with overlap latexmath:[S] and Hamiltonian matrix latexmath:[\mathbf H], normalize latexmath:[\mathbf c^\dagger S\mathbf c=1]. Direct differentiation gives
+
+[stem]
+++++
+\begin{aligned}
+(\mathbf H-ES)\dot{\mathbf c}
+ &=-(\dot{\mathbf H}-E\dot S-\dot E S)\mathbf c,\\
+\dot E&=\mathbf c^\dagger(\dot{\mathbf H}-E\dot S)\mathbf c,\\
+2\operatorname{Re}(\mathbf c^\dagger S\dot{\mathbf c})
+ &=-\mathbf c^\dagger\dot S\mathbf c.
+\end{aligned}
+++++
+
+Here the matrix derivatives include movement of the basis. The explicit mass dependence of the cusp factor contributes to both derivatives. If ECG widths are reoptimized, couple the linear equations to the width-stationarity conditions or verify the resulting response with independently reoptimized finite differences.
+
+The corresponding full-action equation follows by pulling the moving worldtube back to fixed coordinates. Let latexmath:[z] collect the independent field and boundary variables after gauge fixing and constraint reduction, with latexmath:[\widehat S_z=0] on the stationary branch. Keep the pulled-back side and cap terms in latexmath:[\widehat S]. Differentiating stationarity in an environment parameter latexmath:[\epsilon] gives the response and its contribution to the mixed derivative:
+
+[stem]
+++++
+\begin{aligned}
+\widehat S_{zz}z_\epsilon&=-\widehat S_{z\epsilon},\\
+\partial_\lambda\partial_\epsilon S_{\mathrm{on}}
+ &=\widehat S_{\lambda\epsilon}
+   -\widehat S_{\lambda z}(\widehat S_{zz})^{-1}\widehat S_{z\epsilon}.
+\end{aligned}
+++++
+
+The second line uses invertibility on the constrained subspace and follows by differentiating latexmath:[\partial_\lambda S_{\mathrm{on}}=\widehat S_\lambda] along the branch. This is the coupled-perturbed form of the mixed action response used in the transferability bound. For a prescribed transported boundary, carry its known motion in the explicit derivatives. For a selector-defined IAS, append the linearized surface equation and solve for its displacement.
+
+At equilibrium a separate sum over physically populated states gives the thermal partition function. The mixed thermal response can also be written as a connected imaginary-time correlation. Both calculations must use the declared state space and spin convention. For finite latexmath:[\mathrm{H}\to\mathrm{D}] or latexmath:[\mathrm{H}\to\mathrm{T}], integrate the local derivative along the mass path or compare the endpoints directly. A single linearization controls only the neighborhood where its remainder is bounded. See https://doi.org/10.1143/JPSJ.12.570[Kubo on equilibrium response].
+
+[[sec-isotope-ecg-cusps]]
+==== Cusp-conditioned ECG states for isotope comparisons
+
+In the nonrelativistic point-Coulomb rung, remove the center of mass and expand the internal four-particle state in symmetry-projected ECGs with explicit pair cusp factors. Use the EPR-II/III design idea of extra tight, independently adjustable radial flexibility around the coalescences. A smooth finite Gaussian expansion has zero first radial derivative after spherical averaging at a nonnodal coalescence. The linear factor in the pair separation supplies the Coulomb cusp. Use the correct masses for every H, D, and T state. See https://orca-manual.mpi-muelheim.mpg.de/contents/spectroscopyproperties/epr.html[the discussion of core flexibility in EPR bases] and https://ntrs.nasa.gov/api/citations/19660026442/downloads/19660026442.pdf[Pack and Byers Brown on molecular cusp conditions].
+
+For a single pair, fix its center of mass and all spectator coordinates, with the spectators separated from the pair. In atomic units let latexmath:[r] be the pair distance, latexmath:[\mu_{ij}=m_i m_j/(m_i+m_j)] its reduced mass, and latexmath:[q_iq_j] its charge product. Near coalescence the singular operator is
+
+[stem]
+++++
+-\frac{1}{2\mu_{ij}}\nabla_{\mathbf r}^2+\frac{q_iq_j}{r}.
+++++
+
+In a pair angular channel of degree latexmath:[\ell], write its local coefficient as latexmath:[r^\ell Y_{\ell m}(\hat{\mathbf r})(a+b r+o(r))]. The constant coefficient of the solid harmonic has zero Laplacian. Applying the Laplacian to the next term gives
+
+[stem]
+++++
+\nabla_{\mathbf r}^2\!\left(r^{\ell+1}Y_{\ell m}\right)
+=\left((\ell+1)(\ell+2)-\ell(\ell+1)\right)r^{\ell-1}Y_{\ell m}
+=2(\ell+1)r^{\ell-1}Y_{\ell m}.
+++++
+
+Cancellation of the coefficient of latexmath:[r^{\ell-1}Y_{\ell m}] gives
+
+[stem]
+++++
+-\frac{\ell+1}{\mu_{ij}}\,b+q_iq_j a=0,
+\qquad
+\kappa_{ij,\ell}=\frac{b}{a}=\frac{\mu_{ij}q_iq_j}{\ell+1}
+\quad (a\ne0).
+++++
+
+For a nonnodal pair the spherical average is the relevant first test. Multiplying its smooth ECG envelope by latexmath:[\exp(\kappa_{ij,0}r/(1+\beta_{ij}r))], with latexmath:[\beta_{ij}>0], contributes exactly latexmath:[\kappa_{ij,0}] to the derivative of the spherical average divided by its value at the origin. Smooth factors from other separated pairs have only a Cartesian linear correction there, whose spherical average vanishes. The multiplicative factors respect particle exchange when the parameters and pair channels are permuted with the identical particles. For nodal sectors enforce the cusp of the first nonzero angular channel; in particular a lone scalar cusp factor cannot generally impose different coefficients on different channels.
+
+As acceptance evidence, keep converged energies, the pair coalescence values and slopes, and the residual of the singular kinetic-plus-potential coefficient for every required pair channel. Refine tight radial functions independently of the imposed slope. In the nonnodal channels the electron–nucleus slope is latexmath:[-\mu_{eN}] for the hydrogen isotopes, the singlet electron–electron slope is latexmath:[1/2], and the positive nucleus–nucleus slope is latexmath:[\mu_{NN'}]. The cusp factor also changes with mass. If differentiating a finite ECG variational space along the mass path, account for this explicit basis response or check the derivative with independently converged finite differences. Re-derive the coalescence condition for finite-size or relativistic operators used on later rungs.
+
+==== The three-well transfer tester
+
+Use one electron on a line with a central well and two identical end wells. Change the depth of the two end wells together to define the receiver Hamiltonian. The central well term and the distances between the wells stay fixed. Use the two neighboring minima of the donor's density to define the central AIM interval. Choose competing intervals that enclose the center and the same donor population. Hold each cut fixed while preparing its corresponding receiver state.
+
+For a given interval latexmath:[\Omega], let latexmath:[P_\Omega] denote multiplication by its indicator and let latexmath:[q_A] be its donor population. Solve the receiver ground state of latexmath:[H_B+\eta P_\Omega]. Choose the multiplier latexmath:[\eta_\star] so its population equals latexmath:[q_A]. For every normalized receiver state latexmath:[\varphi] with that population, the variational ground-state inequality gives
+
+[stem]
+++++
+\begin{aligned}
+\langle\varphi,H_B\varphi\rangle
+ &=\langle\varphi,(H_B+\eta_\star P_\Omega)\varphi\rangle-\eta_\star q_A\\
+ &\ge E_B(\eta_\star)-\eta_\star q_A .
+\end{aligned}
+++++
+
+The ground state at latexmath:[\eta_\star] attains the bound. Thus latexmath:[E_B(\eta_\star)-\eta_\star q_A-E_B(0)] is the minimum energy recovered on release of the population constraint. The subtraction removes the energy of the applied multiplier. On the same smooth ground-state branch, the Hellmann–Feynman derivative is latexmath:[E_B'(\eta)=q_B(\eta)]. Integrating it gives an equivalent expression for the release energy,
+
+[stem]
+++++
+\Delta E_\Omega=\int_0^{\eta_\star}\bigl(q_B(\eta)-q_A\bigr)\,d\eta .
+++++
+
+Compare that release energy for the central AIM interval and the competing cuts. Refine the grid and multiplier solve until numerical changes are smaller than the observed energy differences. One reproducibly lower cost at a competing cut falsifies the least-relaxation claim for this fixed-cut population test. A lower AIM cost among the sampled intervals gives evidence within that family. The tester holds the electron number fixed and represents the exchange as a change of the end-well potential.
+
+For an equal-energy control, deepen one end well by 3 percent and tune the symmetric change until both receivers have the same uncorrected ground-state energy. Use the same potential zero and the same donor interval in both. On the finest of three grids the tuned symmetric deepening is about 1.832 percent per end, with an energy mismatch below latexmath:[10^{-12}] hartree. The one-sided receiver has about 0.0122 fewer electrons in the central donor interval and releases about latexmath:[7.59\times10^{-4}] hartree more energy when the common population constraint is removed. Using the donor's left and right intervals, the net population shifts relative to the equal-energy symmetric receiver are about latexmath:[-0.0997] and latexmath:[0.1119] electron, respectively. These values refer to the one-dimensional model. Each interval population is evaluated on the same frozen donor cuts.
+
+The local receiving potential is the correction for the mismatch. It also appears directly in a constrained action. With the time caps fixed, take
+
+[stem]
+++++
+S[\psi,\eta]=\int dt\,\left[
+ \frac{i\hbar}{2}\bigl(\langle\psi,\partial_t\psi\rangle-
+                         \langle\partial_t\psi,\psi\rangle\bigr)
+ -\langle\psi,H_B\psi\rangle
+ -\eta(t)\bigl(\langle\psi,P_\Omega\psi\rangle-q_A\bigr)
+\right].
+++++
+
+Varying the multiplier enforces the donor population. Varying the state gives the receiving Hamiltonian with the extra potential latexmath:[\eta(t)P_\Omega]. In the stationary tester this supplies the constrained state used in the energy comparison. The release energy measures how much lower the energy can go when the receiver relaxes to its ground state. A time-resolved relaxation requires a specified dynamical protocol or environment.
+
+For a set of comparators, record the uncorrected population difference, the local compensating potential, and the release energy for each direction of each exchange. Also record changes in quantities excluded from the fit, such as density on the neighboring wells. If several potential shapes or interface motions are permitted, specify their allowed support and cost, and minimize the residual mismatch together with that control cost. The action supplies the evolution and matching equations. The comparison specifies which disturbances count and how much adjustment is permitted.
+
+==== Where the relaxation energy goes
+
+The static fixed-nuclei calculation measures the energy available after constraint release. Clamped-nuclei electronic dynamics can redistribute that energy through electronic excitation and flow. Nuclear motion adds other degrees of freedom. A Dirac–Maxwell model changes the electronic density and current and permits energy transport by electromagnetic fields. Compare these models using the same exchange and the same measurable constraint wherever the model spaces admit it.
+
+For an actual time-dependent release, keep the work of the compensating potential and record the energy balance across the moving interface. With energy density latexmath:[\varepsilon], energy flux latexmath:[\mathbf j_E], external power density latexmath:[p_{\mathrm{ext}}], and boundary velocity latexmath:[\mathbf v_\Sigma], use
+
+[stem]
+++++
+\frac{d}{dt}\int_{\Omega(t)}\varepsilon\,dV
+ =\int_{\Omega(t)}p_{\mathrm{ext}}\,dV
+ -\int_{\partial\Omega(t)}
+      (\mathbf j_E-\varepsilon\mathbf v_\Sigma)\cdot\mathbf n\,dS .
+++++
+
+For the coupled matter and field action, include both in the energy density and flux, and retain the work of any external source in the power term. This balance relates the change inside the region to energy that crosses its boundary. It gives a second experiment alongside the static comparison, with a specified release protocol and time caps.
+
+==== A test with a clamped-nuclei molecular ion
+
+Compare the even ground state of the dihydrogen ion at a fixed separation of two bohr with its small-perturbation continuation. The reference cut is the symmetry plane, oriented out of the left region along positive latexmath:[z]. The two-center Coulomb solution in prolate coordinates provides a field-free benchmark. Solve the perturbed problem in a converged representation. A bounded odd probe such as latexmath:[V_1(\mathbf r)=z\exp(-|\mathbf r|^2/a^2)] gives a bound-state perturbation at sufficiently small amplitude for a fixed positive length latexmath:[a]. See https://www.sciencedirect.com/science/article/abs/pii/S0003491616301191[the two-center benchmarks of Olivares-Pilón and Turbiner].
+
+Compare candidate cuts of the form latexmath:[z=t h(x,y)+b(t)k(x,y)], with smooth compactly supported shapes and both nuclei staying on their original sides. Choose latexmath:[h] with zero reference-density weighted mean on the plane. Choose a positive compensating bump latexmath:[k] and determine latexmath:[b(t)] so all left regions have exactly half the reference electron population. For the first test, evaluate the response in each fixed cut in the same nuclear frame. This assigns the same transport rule to every candidate. Compare the motion of the recomputed AIM surface in an additional calculation.
+
+===== A population-only negative control
+
+Let latexmath:[\psi_0] be the real positive reference ground state and latexmath:[\psi_1] its first response to the probe. The probe is odd and the ground state even, so the first energy shift vanishes. The state derivative is odd and obeys
+
+[stem]
+++++
+(H_0-E_0)\psi_1=-V_1\psi_0,\qquad
+\chi=\left.\frac{d\rho}{d\lambda}\right|_0=2\psi_0\psi_1 .
+++++
+
+On the right half-space, the odd response obeys zero Dirichlet boundary data and the right-hand side is negative. The Dirichlet operator shifted by latexmath:[E_0] has a positive gap, and its inverse preserves positivity. This gives latexmath:[\psi_1<0] on the right. To check the sign at the plane, write latexmath:[u=-\psi_1/\psi_0] and use the ground-state equation. The terms with zero derivatives of latexmath:[u] cancel, leaving
+
+[stem]
+++++
+-\nabla\cdot(\rho_0\nabla u)=2V_1\rho_0 .
+++++
+
+The positive function latexmath:[u] vanishes on the plane. The boundary point lemma gives a positive inward derivative there, away from the nuclei. Consequently latexmath:[\chi] is positive in the left region, zero on the plane, and has latexmath:[\partial_z\chi<0] there. See https://doi.org/10.1090/S0273-0979-1982-15041-8[Simon's review of Schrödinger semigroups] for the positivity property.
+
+Let latexmath:[r(t)=\int_{\Omega_t}\chi\,dV] and take the population-only cost latexmath:[C(t)=r(t)^2]. Differentiating the reference-population constraint gives latexmath:[b'(0)=0] by the choice of latexmath:[h], and latexmath:[b''(0)=0] because the reference density has zero normal derivative on the symmetry plane. Integrating the response over the signed layer between the cuts then gives
+
+[stem]
+++++
+\begin{aligned}
+r'(0)&=\int_{z=0}\chi h\,dS=0,\\
+r''(0)&=\int_{z=0}(\partial_z\chi)h^2\,dS<0,\\
+C''(0)&=2r(0)r''(0)<0.
+\end{aligned}
+++++
+
+The zero-flux plane is stationary and has negative second variation in every nonzero direction of this class. A numerical experiment should reproduce that sign by halving the environmental perturbation and the surface displacement independently. The sign is a control for the frozen population-only cost. Changes in density shape, other observables, and boundary motion give different costs.
+
+===== Extending the test to the action
+
+Choose the perturbation families, local observables, and dimensionless weights before comparing regions. Compare the variational state derivative with symmetric finite differences for each probe. Then introduce a common transport rule for the moving trial cuts and use the boundary derivative in <<sec-basin-response>>. Compare local density, moments, and surface displacement so compensating changes across the same region remain visible. Use held-out probes to test whether a favored cut generalizes.
+
+For any surviving cost, derive its constrained boundary stationarity equation by varying independent local surface patches. Derive the observable responses from the subsystem action with its interface and cap terms retained. The equivalence test is whether the resulting boundary equation selects the AIM zero-flux surface and gives a nonnegative second variation for allowed cuts. Comparing the dihydrogen ion with its singly deuterated isotopologue comes after the electronic control and uses a model with quantum nuclei.
+
+==== A chemical benchmark along the odd alkane series
+
+Track the central methylene from propane C2 to pentane C3, heptane C4, and nonane C5 in extended conformers. Each step adds one methylene at each end. The terminal methyl groups lie one, two, three, and four carbon–carbon bonds from the central carbon, respectively. Propane begins with two methyl neighbors. Every later central carbon has two methylene neighbors. The first step changes the immediate environment, and the later steps move the end groups farther from an unchanged nearest-neighbor pattern.
+
+Bader's pentane–hexane comparison gives a reference check for the density sections through the central carbon and its two hydrogens. Figure 6.9 shows the selected sections, and Table 6.2 includes propane and the longer alkanes. See https://academic.oup.com/book/53229[_Atoms in Molecules_, §6.4.2] and https://doi.org/10.1063/1.453294[the hydrocarbon transferability calculations].
+
+Take each methylene region to be the union of its carbon basin and two attached hydrogen basins. Register the carbon, its two neighboring carbons, and its hydrogens. First match the central local geometry, solve each neutral electronic state with a common method, and compare the region populations, density contours, local-frame multipoles, and exterior surfaces. Then relax each geometry within the chosen conformer and repeat. Report the carbon and hydrogen contributions individually as well as the group total to expose compensating differences. Plot the change between consecutive central groups against the distance of the terminal methyl groups. Compare it with the uncertainty from basis, geometry and basin integration, and retain response components that symmetry permits to vary.
+
+The homologues have different total electron counts. Each pair gives a finite transfer comparison, and the same bounded probes applied separately in each molecule give response derivatives. To measure the energetic cost in a longer target chain, prepare an admissible constrained target state with selected donor moments and release those constraints in the fixed target Hamiltonian. Compare the energy release and local changes for the AIM cut and nearby cuts, with the same reference population and transport rule. Convergence of the central methylene properties measures transferability along the series. Selection by least relaxation requires the comparison across competing cuts.
+
+For a heterogeneous comparator, change one outer well in the 1D model and retain the central reference group. In a chemical chain, replace a remote methylene by ether oxygen at a specified distance from the measured central methylene. The neutral ether substitution preserves the total electron count. Keep the matched local geometry and the geometry-relaxed comparison as separate measurements. The position of the substitution and the set of permitted corrections belong in the comparator record.
+
+[[sec-transferability-cycles]]
+==== Separated atoms, thermochemical cycles, and isotope exchange
+
+For each member of a comparator set, follow the chosen state toward its specified separated-atom or fragment channel. Record the charge, isotope, spin or resolved term, and electronic state of each asymptotic product. Compare registered basin densities and regional responses along the separation coordinate as well as at equilibrium. The energy reference at infinite separation and the limit of a finite-separation basin are two distinct calculations. The latter can require care when symmetry-related channels become degenerate. For the singly deuterated dihydrogen ion, the lower threshold leaves the electron on D and the upper threshold leaves it on H. Follow the channels separately. See https://doi.org/10.1080/00268976.2022.2048108[the resolved molecular-ion thresholds].
+
+The odd alkane comparisons admit a balanced energy check. Propane plus heptane gives two pentanes as a formal reaction, with equal counts of carbon–hydrogen bonds, carbon–carbon single bonds, methyl and methylene sites, and the two carbon–carbon link types. Pentane plus nonane gives two heptanes by the same count. Canceling the common separated atoms gives the energy double differences
+
+[stem]
+++++
+2E_5-E_3-E_7,\qquad 2E_7-E_5-E_9 ,
+++++
+
+where latexmath:[E_n] refers to the same geometry protocol and energy model for every chain. These compare adjacent two-carbon increments. A small double difference establishes cancellation at the molecular level. Locally different basin responses can cancel in the same reaction. Use _isoenergetic_ only for a specified energy whose reaction difference is zero by construction, or zero within a stated tolerance. Report electronic energy, ground-state energy, and finite-temperature standard Gibbs energy separately. See https://doi.org/10.1021/ja805843n[Wheeler and coauthors' hydrocarbon reaction hierarchy].
+
+For a direct isotope test, let latexmath:[A_{\mathrm H}] and latexmath:[B_{\mathrm H}] denote two environments with a designated hydrogen site, and let latexmath:[A_{\mathrm D}] and latexmath:[B_{\mathrm D}] be their deuterated counterparts. Use the same standard state and define the molar dissociation free energy for isotope latexmath:[I] by latexmath:[\mathcal D_X(I)=G^\circ(X_{\mathrm{frag}})+G^\circ(I)-G^\circ(X_I)]. The fragment for a given environment is held fixed. Sum the two dissociation and two association legs for exchange from latexmath:[A_{\mathrm H}+B_{\mathrm D}] to latexmath:[A_{\mathrm D}+B_{\mathrm H}]. The atomic and fragment terms cancel, giving
+
+[stem]
+++++
+\begin{aligned}
+\Delta G^\circ_{\mathrm{ex}}
+  &=G^\circ(A_{\mathrm D})+G^\circ(B_{\mathrm H})
+     -G^\circ(A_{\mathrm H})-G^\circ(B_{\mathrm D})\\
+  &=\bigl[\mathcal D_A(\mathrm H)-\mathcal D_A(\mathrm D)\bigr]
+     -\bigl[\mathcal D_B(\mathrm H)-\mathcal D_B(\mathrm D)\bigr],\\
+\ln K_{\mathrm{ex}}&=-\frac{\Delta G^\circ_{\mathrm{ex}}}{RT}.
+\end{aligned}
+++++
+
+The same cycle holds for energies at zero temperature with each ground-state energy on the same channel reference. For a finite-temperature calculation, use the isotopologue partition functions and specify the treatment of nuclear-spin populations, symmetry, and labeled-site multiplicity. If comparing two chain environments, use matched site definitions and account for equivalent positions when converting site selectivity to a bulk equilibrium constant. See https://doi.org/10.1063/1.1746492[Bigeleisen and Mayer on isotope equilibrium constants].
+
+The smallest neutral reference reaction is latexmath:[\mathrm H_2+\mathrm D_2\rightleftharpoons 2\mathrm{HD}]. Its common atomic reference is two neutral H and two neutral D atoms. The forward zero-temperature energy is
+
+[stem]
+++++
+\Delta E_{\mathrm{ex},0}
+  =D_0(\mathrm H_2)+D_0(\mathrm D_2)-2D_0(\mathrm{HD}).
+++++
+
+The published adiabatic thresholds give a positive difference of about 55 inverse centimetres. At finite temperature, use dissociation equilibrium constants in the same standard state to get latexmath:[K_{\mathrm{ex}}=K_{\mathrm{diss}}(\mathrm H_2)K_{\mathrm{diss}}(\mathrm D_2)/K_{\mathrm{diss}}(\mathrm{HD})^2], then test it against a direct partition-function calculation. This compares the energetic and entropic consequences of the same exchange. Quantum nuclear motion produces an isotope effect on the common clamped-nuclei BO electronic potential. Add adiabatic, nonadiabatic, relativistic and other isotope-sensitive terms as separately resolved increments. See https://doi.org/10.1021/acs.jpca.1c06468[the adiabatic thresholds and partition functions] and https://nvlpubs.nist.gov/nistpubs/jres/041/5/v41.n05.a03.pdf#page=17[the hydrogen exchange benchmark].
+
+With each added term, repeat both isotope legs and their exchange. If the standard Gibbs energy of species latexmath:[i] changes by latexmath:[\delta G_i^\circ] at fixed temperature, the exchange gives
+
+[stem]
+++++
+RT\ln\frac{K_{\mathrm{old}}}{K_{\mathrm{new}}}
+   =\sum_i\nu_i\,\delta G_i^\circ ,
+++++
+
+with positive coefficients latexmath:[\nu_i] for products and negative ones for reactants. A term can shift both isotope legs substantially and nearly cancel in the exchange. Compare its isotope legs and its accompanying basin changes individually.
+
+To connect the cycle to a local AIM test, change the mass latexmath:[m] of a tagged nucleus on a fixed statistical state space. In a nonrelativistic Hamiltonian in which that mass enters through latexmath:[T_I=\mathbf p_I^2/(2m)], the canonical free energy obeys latexmath:[\partial F/\partial\ln m=-\langle T_I\rangle]. Indeed, for latexmath:[Z=\operatorname{Tr}\exp(-\beta H)] one differentiates the exponential inside the trace. Cyclicity makes each of the resulting insertions give the same trace, yielding
+
+[stem]
+++++
+\frac{\partial F}{\partial\ln m}
+ =-\frac{1}{\beta Z}\frac{\partial Z}{\partial\ln m}
+ =\left\langle\frac{\partial H}{\partial\ln m}\right\rangle
+ =-\langle T_I\rangle .
+++++
+
+The mass integral of the difference between the two environments gives their tagged isotope free-energy difference of differences. Account for standard-state and isotope-dependent state counting when mapping the tagged calculation to the physical exchange. Include derivatives of any added mass-dependent Hamiltonian terms. One candidate local account integrates the tagged nuclear kinetic density over registered AIM regions, including the complement. Specify whether the partition uses a registered electron density or a multicomponent density, and follow any changes in its basin topology. Use the same kinetic-density convention and state ensemble throughout, and check that the regional sum recovers the global derivative. Separately compare the registered density, regional response, and constrained release cost across candidate cuts. Closing the cycle checks the states and numerical integration, and the measured equilibrium constant checks the molecular free-energy difference. Selecting a regional boundary or establishing least relaxation requires the local comparison. See https://arxiv.org/abs/1211.1475[Ceriotti and Markland on mass integration and isotope exchange].

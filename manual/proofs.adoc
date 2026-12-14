@@ -1,0 +1,131 @@
+[[sec-proofs]]
+== Verify the field, algebra and projection
+
+=== The Dirac-Maxwell block
+
+In this section use units with latexmath:[\hbar=c=1], rationalized electromagnetic units, and the West Coast metric latexmath:[\eta=\operatorname{diag}(1,-1,-1,-1)]. These conventions fix the signs in the following variation. The East Coast convention in the Lengyel drawing is an explicitly named change of metric convention for the same physical event or hypersurface.
+
+With electron charge latexmath:[q], let latexmath:[D_\mu\psi=(\partial_\mu+iqA_\mu)\psi], latexmath:[D_\mu\bar\psi=(\partial_\mu-iqA_\mu)\bar\psi], and latexmath:[F_{\mu\nu}=\partial_\mu A_\nu-\partial_\nu A_\mu]. The symmetric electron matter term and Maxwell term are
+
+[stem]
+++++
+\begin{aligned}
+\mathcal L_{\mathrm{D}}
+ &= \tfrac i2\bigl(\bar\psi\gamma^\mu D_\mu\psi
+     -(D_\mu\bar\psi)\gamma^\mu\psi\bigr)-m\bar\psi\psi,\\
+\mathcal L_{\mathrm{M}}&=-\tfrac14 F_{\mu\nu}F^{\mu\nu}.
+\end{aligned}
+++++
+
+Vary the potential while holding the matter field fixed. Antisymmetry of latexmath:[F] makes the two terms in latexmath:[F^{\mu\nu}\delta F_{\mu\nu}] equal after relabeling their indices. Define latexmath:[j^\nu=\bar\psi\gamma^\nu\psi]. The product rule gives the integration by parts:
+
+[stem]
+++++
+\begin{aligned}
+\delta_A(\mathcal L_{\mathrm{D}}+\mathcal L_{\mathrm{M}})
+ &=-qj^\nu\delta A_\nu-F^{\mu\nu}\partial_\mu\delta A_\nu\\
+ &=(\partial_\mu F^{\mu\nu}-qj^\nu)\delta A_\nu
+   -\partial_\mu(F^{\mu\nu}\delta A_\nu).
+\end{aligned}
+++++
+
+For a variation that vanishes on the integration boundary the last integral vanishes. The Maxwell equation is latexmath:[\partial_\mu F^{\mu\nu}=qj^\nu] for this block. Other charged species and moments contribute to the source when their action terms are varied. Keep the boundary term for a regional variation that changes the boundary data.
+
+The Clifford bivector is latexmath:[\mathsf F=\tfrac12 F_{\mu\nu}\gamma^\mu\wedge\gamma^\nu]. A basis bivector contracts with a second basis bivector as latexmath:[\langle (a\wedge b)(c\wedge d)\rangle_0=(a\cdot d)(b\cdot c)-(a\cdot c)(b\cdot d)]. Substitution and antisymmetry give
+
+[stem]
+++++
+\begin{aligned}
+\langle\mathsf F\mathsf F\rangle_0
+ &= \tfrac14 F_{\mu\nu} F_{\alpha\beta}
+    (\eta^{\mu\beta}\eta^{\nu\alpha}-\eta^{\mu\alpha}\eta^{\nu\beta})\\
+ &= -\tfrac12 F_{\mu\nu}F^{\mu\nu},\qquad
+ \mathcal L_{\mathrm{M}}=\tfrac12\langle\mathsf F\mathsf F\rangle_0 .
+\end{aligned}
+++++
+
+The same field gives a spatial action on a vector. With latexmath:[F_{0i}=E_i] and latexmath:[F_{ij}=-\epsilon_{ijk}B_k], contracting the spatial pairs in the energy-momentum tensor gives
+
+[stem]
+++++
+\begin{aligned}
+T_{\mathrm{EM}}^{\mu\nu}&=-F^{\mu\lambda}F^\nu{}_{\lambda}
+                      +\tfrac14\eta^{\mu\nu}F_{\alpha\beta}F^{\alpha\beta},\\
+T_{\mathrm{EM}}^{ij}&=-E_iE_j-B_iB_j+\tfrac12(E^2+B^2)\delta_{ij}.
+\end{aligned}
+++++
+
+In an oriented orthonormal spatial frame the corresponding mechanical Maxwell stress is
+
+[stem]
+++++
+\sigma(\mathbf n)=\mathbf E(\mathbf E\cdot\mathbf n)+\mathbf B(\mathbf B\cdot\mathbf n)
+                  -\tfrac12(E^2+B^2)\mathbf n.
+++++
+
+Writing each scalar product as a grade-zero Clifford contraction reproduces the dyadic
+
+[stem]
+++++
+\boldsymbol\sigma=\mathbf E\otimes\mathbf E+\mathbf B\otimes\mathbf B-\tfrac12(E^2+B^2)I.
+++++
+
+The spatial components of the electromagnetic energy-momentum tensor in the West Coast convention are latexmath:[T^{ij}_{\mathrm{EM}}=-\sigma_{ij}]. A traction arrow encoded this way depends on latexmath:[\mathbf E], latexmath:[\mathbf B], and the stated unit normal, all in one frame.
+
+For a general spatial dyadic latexmath:[M], choose two null families in a split Clifford algebra with latexmath:[w_i\cdot w^j=\delta_i^j] and latexmath:[w_i\cdot w_j=w^i\cdot w^j=0]. Set
+
+[stem]
+++++
+B_M=\tfrac12\sum_{ij}M_{ij}(w_i\wedge w^j).
+++++
+
+The Clifford commutator with a vector obeys latexmath:[\lbrack a\wedge b,x\rbrack=2((b\cdot x)a-(a\cdot x)b)]. On this mixed subspace it gives the explicit inverse:
+
+[stem]
+++++
+\lbrack B_M,w_j\rbrack=\sum_iM_{ij}w_i,\qquad
+M_{ij}=w^i\cdot\lbrack B_M,w_j\rbrack.
+++++
+
+Call `aim_dyadic3x3_to_witt44` to encode the spatial dyadic. The inverse function is `aim_witt44_to_dyadic3x3`. The two identities verify this particular dyadic and bivector encoding in both directions. For a figure, retain the basis and components used in that encoding.
+
+The full research definition of latexmath:[\mathcal L_{\mathrm{chem}}] also specifies the no-pair electron sector, species-resolved quantum nuclear fields, their electromagnetic couplings and moment terms. Variation of a field-dependent projector requires its own source proof. The representation target latexmath:[\mathcal G_{\mathrm{chem}}] includes those sectors. The component identities above cover the local electron-Maxwell block and its dyadic traction. A full molecular claim also requires the corresponding nuclear, field and state equations or residuals, including the terms that couple the sectors. The deployed examples in this manual exercise the reported model fields and topology calls.
+
+In the clamped, nonrelativistic stationary limit, the symmetric Schrödinger representative yields latexmath:[\mathcal L_{\mathrm{BO}}=-\tfrac14\nabla^2\rho]. The divergence theorem gives
+
+[stem]
+++++
+L(\Omega)=-\tfrac14\int_\Omega\partial_i\partial_i\rho\,dV
+          =-\tfrac14\oint_{\partial\Omega}n_i\partial_i\rho\,dS.
+++++
+
+A regular pointwise zero-flux boundary makes this regional integral vanish. For the local first-order Dirac representative, the field equation makes the matter Lagrangian density vanish on shell pointwise. A relativistic partition based on latexmath:[\nabla J^0\cdot\mathbf n=0] therefore states which scalar field and foliation the graphics use. The full regional Dirac-Maxwell variational calculation requires its own boundary terms and source conventions.
+
+=== Project a symmetry representative
+
+Let latexmath:[S(\mathbf r)=Q\mathbf r+\mathbf a] with latexmath:[Q^TQ=I], and suppose the supplied scalar is invariant, latexmath:[f(S(\mathbf r))=f(\mathbf r)]. Differentiation once and twice gives
+
+[stem]
+++++
+Q^T\nabla f(S(\mathbf r))=\nabla f(\mathbf r),\qquad
+Q^TH_f(S(\mathbf r))Q=H_f(\mathbf r).
+++++
+
+The ordinary chain rule also shows that if latexmath:[\dot{\mathbf r}=\nabla f(\mathbf r)], its image follows
+latexmath:[\frac{d}{d\tau}S(\mathbf r)=Q\dot{\mathbf r}=\nabla f(S(\mathbf r))].
+Thus the map carries each basin and its surface to those of the image attractor. The image normal is latexmath:[Q\mathbf n] with the corresponding outward orientation, and latexmath:[|\det Q|=1]. Changing variables in the basin integral proves equality of scalar populations. A vector moment in a transported frame maps by latexmath:[Q]; a rank-two spatial dyadic maps by latexmath:[T\mapsto QTQ^T]. This gives the rules for calculating one representative per certified orbit and projecting its partners.
+
+Verify the symmetry of the state or the requested field before applying the rule. A field's reflection certificate supports only quantities whose transformation has been established. For example, the electric field is polar and the magnetic field is axial under a spatial reflection, so the latter uses an additional latexmath:[\det Q] factor. An emitted result should identify the operation and its representative so the receiver can reproduce each projected row.
+
+=== Check the projection on paper
+
+For a section with origin latexmath:[\mathbf r_0] and orthonormal in-plane axes latexmath:[\mathbf u,\mathbf v], the picture coordinates of an in-plane point are
+
+[stem]
+++++
+s=\mathbf u\cdot(\mathbf r-\mathbf r_0),\qquad
+t=\mathbf v\cdot(\mathbf r-\mathbf r_0),\qquad
+\mathbf r=\mathbf r_0+s\mathbf u+t\mathbf v.
+++++
+
+The inverse follows by expanding in the declared basis. It provides a direct check from a labeled point on paper back to its stored coordinates. For a section of an IAS, verify the same slice equation on every displayed point and the same orientation on any displayed vector. A projection from all of space has a one-dimensional kernel and requires the stored depth or a second view to recover a general spatial point. A spacetime section additionally records the chosen time coordinate, its metric convention, and its scale. The rendered object is the specified view of the preserved mathematical data.

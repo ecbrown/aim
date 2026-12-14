@@ -1,0 +1,88 @@
+\documentclass[tikz,border=5pt]{standalone}
+\usepackage{xcolor}
+\usetikzlibrary{arrows.meta}
+
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{rust}{HTML}{A55427}
+
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}[
+  x={(1cm,0cm)}, y={(0cm,1cm)}, z={(0.52cm,0.35cm)},
+  line cap=round, line join=round,
+  every node/.style={text=ink},
+  point/.style={circle,fill=blue,draw=white,line width=.5pt,inner sep=1.65pt},
+  smallpoint/.style={circle,fill=ink,draw=white,line width=.45pt,inner sep=1.25pt}
+]
+  % An oblique view of a local affine construction in three dimensions.
+  \coordinate (a) at (-0.2,-0.4,-0.2);
+  \coordinate (b) at ( 2.4,-0.4,-0.2);
+  \coordinate (c) at (-0.2, 2.2, 1.1);
+  \coordinate (p) at ( 0.4, 0.2, 0.2);
+  \coordinate (q) at ( 1.2, 1.2, 0.5);
+  \coordinate (m) at ( 0.8, 0.7, 0.35);
+  \coordinate (lstart) at ( 0.16,-0.10,0.11);
+  \coordinate (lend) at ( 1.44, 1.50,0.59);
+
+  \node[font=\large\bfseries,anchor=west] at (-0.30,3.70,0)
+    {Point-based PGA: joins and meets};
+  \node[font=\small,anchor=west,text=ink!78] at (-0.30,3.40,0)
+    {Affine spatial chart $w=1$; an oblique view of $\mathbb{R}^3$.};
+
+  % The plane patch is the join of three point vectors.
+  \fill[blue!10] (a)--(b)--(c)--cycle;
+  \draw[blue,line width=.85pt] (a)--(b)--(c)--cycle;
+
+  % A smooth local trace and the chord through its two nearby samples.
+  \draw[ink!70,line width=1.0pt]
+    plot[smooth,tension=.72] coordinates {
+      (0.05,-0.02,0.08)
+      (0.23, 0.10,0.14)
+      (p)
+      (0.50,0.80,0.35)
+      (q)
+      (1.36,1.37,0.53)
+      (1.55,1.45,0.55)
+    };
+  \draw[teal,line width=1.55pt,-{Stealth[length=2.2mm]}] (lstart)--(lend);
+
+  % The point where the line meets the plane is emphasized above both.
+  \node[point] at (a) {};
+  \node[smallpoint] at (b) {};
+  \node[smallpoint] at (c) {};
+  \node[point] at (p) {};
+  \node[point] at (q) {};
+  \node[circle,fill=rust,draw=white,line width=.65pt,inner sep=2.0pt] at (m) {};
+
+  \node[font=\small,anchor=north east] at (a) {$a$};
+  \node[font=\small,anchor=north west] at (b) {$b$};
+  \node[font=\small,anchor=west] at (c) {$c$};
+  \node[font=\small,anchor=south east] at (p) {$p$};
+  \node[font=\small,anchor=north west] at (q) {$q$};
+  \node[font=\small,text=rust!90!black,fill=white,inner sep=1.5pt,
+        anchor=south west] at (1.02,0.91,0) {$m$};
+
+  \node[font=\small,text=blue,fill=white,fill opacity=.88,text opacity=1,
+        inner sep=2pt,anchor=west] at (1.43,2.02,0)
+    {$g=a\wedge b\wedge c$};
+  \node[font=\small,text=teal!80!black,fill=white,fill opacity=.92,text opacity=1,
+        inner sep=2pt,anchor=west] at (-0.24,0.76,0)
+    {$\ell=p\wedge q$};
+  \node[font=\small,text=rust!90!black,fill=white,fill opacity=.92,text opacity=1,
+        inner sep=2pt,anchor=west] at (1.22,0.15,0)
+    {$m=\ell\vee g$};
+
+  % Compact serif legend.
+  \draw[ink!70,line width=1pt] (-0.28,-0.83)--(0.08,-0.83);
+  \node[font=\scriptsize,anchor=west] at (0.15,-0.83) {local trace};
+  \draw[teal,line width=1.45pt] (2.15,-0.83)--(2.51,-0.83);
+  \node[font=\scriptsize,anchor=west] at (2.58,-0.83) {two-point tangent estimate};
+  \fill[blue!15] (-0.28,-1.18) rectangle (0.08,-1.02);
+  \draw[blue,line width=.65pt] (-0.28,-1.18) rectangle (0.08,-1.02);
+  \node[font=\scriptsize,anchor=west] at (0.15,-1.10) {plane from three points};
+  \node[circle,fill=rust,inner sep=1.55pt] at (2.62,-1.10) {};
+  \node[font=\scriptsize,anchor=west] at (2.74,-1.10) {line-plane meet};
+\end{tikzpicture}
+\end{document}

@@ -1,0 +1,70 @@
+\documentclass[border=5pt,tikz]{standalone}
+\usepackage{amsmath,amssymb}
+\usetikzlibrary{arrows.meta,calc,positioning}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{orange}{HTML}{A55427}
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}[
+  font=\small,
+  >=Stealth,
+  every node/.style={text=ink},
+  cp/.style={circle,draw=ink,fill=white,line width=1pt,minimum size=7mm,inner sep=0pt},
+  attractor/.style={circle,draw=ink,fill=ink,line width=1pt,minimum size=8mm,inner sep=0pt,text=white,font=\bfseries\small},
+  flow/.style={-{Stealth[length=2.2mm,width=1.6mm]},line width=1.25pt},
+  bond/.style={ink,line width=1.15pt}
+]
+% Two adjoining basins in a planar section. The solid curve is the IAS;
+% its dashed tails only indicate that the same boundary continues beyond the crop.
+\path[fill=blue!7] (-6.0,-3.15) -- (0,-3.15) -- (0,-0.05)
+  .. controls (0.02,0.75) and (0.08,1.95) .. (0.18,3.15)
+  -- (-6.0,3.15) -- cycle;
+\path[fill=orange!8] (0,-3.15) -- (6.0,-3.15) -- (6.0,3.15)
+  -- (0.18,3.15) .. controls (0.08,1.95) and (0.02,0.75) .. (0,-0.05) -- cycle;
+
+% Basin labels
+\node[font=\bfseries\large,blue] at (-4.55,2.35) {Basin $\Omega_1$};
+\node[font=\bfseries\large,orange] at (4.90,2.05) {Basin $\Omega_2$};
+
+% Shared interatomic surface and its conceptual continuation.
+\draw[teal,line width=1.7pt] (0,-2.6) -- (0,-0.05)
+  .. controls (0.02,0.75) and (0.08,1.95) .. (0.15,2.6);
+\draw[teal,dashed,line width=1.3pt] (0,-2.6) -- (0,-3.05);
+\draw[teal,dashed,line width=1.3pt] (0.15,2.6) -- (0.18,3.05);
+\node[teal,font=\bfseries,align=left,anchor=west,fill=white,inner sep=1.6pt,text width=2.8cm] at (1.05,2.72) {shared IAS\\[-1pt]\scriptsize dashed: conceptual continuation};
+\draw[-{Stealth[length=1.6mm]},teal,line width=.7pt] (1.05,2.55) -- (0.20,2.64);
+
+% The molecular graph edge in this section. Its two ascent branches leave the
+% BCP and terminate at distinct attractors.
+\draw[bond] (-3.76,0) -- (3.76,0);
+\draw[flow,blue] (-0.43,0) -- (-3.45,0);
+\draw[flow,orange] (0.43,0) -- (3.45,0);
+\node[font=\scriptsize,anchor=south,fill=white,inner sep=1.4pt] at (2.25,0.42) {bond path; $\nabla\rho$ ascent};
+
+% Attractors and BCP
+\node[attractor] (Aleft) at (-3.8,0) {A};
+\node[attractor] (Aright) at (3.8,0) {A};
+\node[font=\scriptsize,anchor=north] at (-3.8,-0.46) {attractor $a_1$};
+\node[font=\scriptsize,anchor=north] at (3.8,-0.46) {attractor $a_2$};
+\node[cp] (bcp) at (0,0) {B};
+\node[font=\bfseries,anchor=south east] at (-0.13,0.18) {BCP};
+
+% Ascent restricted to the IAS approaches the saddle from both directions.
+\draw[flow,teal] (0,1.55) -- (0,0.55);
+\draw[flow,teal] (0,-1.55) -- (0,-0.55);
+\node[teal,align=left,font=\scriptsize,fill=white,inner sep=1.6pt,text width=3.0cm,anchor=west]
+  at (1.05,1.35) {$\nabla\rho$ is tangent to IAS; ascent along the IAS converges to the BCP.};
+\draw[-{Stealth[length=1.6mm]},teal,line width=.7pt] (1.05,1.16) -- (0.12,1.48);
+
+% The arrows on the bond path mark the positive-curvature direction at the BCP.
+\node[draw=teal!75!ink,rounded corners=1.5pt,fill=white,align=left,text width=3.9cm,inner sep=4pt,anchor=north west]
+  at (-5.8,-1.05) {Regular IAS patch: $\nabla\rho\cdot\mathbf n=0$.\\[2pt]
+  {\scriptsize At the BCP, $\nabla\rho=0$; its 3D signature is $(3,-1)$.}};
+\draw[-{Stealth[length=1.7mm]},teal!75!ink,line width=.8pt] (-1.83,-1.52) -- (-0.12,-1.9);
+\node[draw=teal!75!ink,rounded corners=1.5pt,fill=white,align=left,text width=4.3cm,inner sep=4pt,anchor=north west]
+  at (0.60,-1.05) {At the BCP: $\lambda_3>0$ along the bond path; $\lambda_1<0$ along the shown IAS tangent; $\lambda_2<0$ out of plane.};
+
+\end{tikzpicture}
+\end{document}

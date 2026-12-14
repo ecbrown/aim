@@ -1,0 +1,90 @@
+\documentclass[border=5pt,tikz]{standalone}
+\usepackage{amsmath,amssymb}
+\usetikzlibrary{arrows.meta,calc,positioning,shapes.geometric}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{orange}{HTML}{A55427}
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}[
+  font=\small,
+  every node/.style={text=ink},
+  >=Stealth,
+  nmark/.style={circle,draw=ink,fill=ink,text=white,font=\bfseries\small,minimum size=7mm,inner sep=0pt},
+  bmark/.style={rectangle,rounded corners=.5pt,draw=orange,fill=orange,text=white,font=\bfseries\small,minimum size=7mm,inner sep=0pt},
+  rmark/.style={diamond,aspect=1,draw=blue,fill=blue,text=white,font=\bfseries\small,minimum size=7mm,inner sep=0pt},
+  cmark/.style={regular polygon,regular polygon sides=3,shape border rotate=0,draw=teal,fill=teal,text=white,font=\bfseries\small,minimum size=8mm,inner sep=0pt},
+  grid/.style={draw=ink!30,line width=.45pt},
+  heading/.style={font=\bfseries}
+]
+% Title and governing convention
+\node[anchor=west,font=\Large\bfseries] at (0,5.95) {Three-dimensional critical points};
+\node[anchor=west,align=left,font=\small] at (0,5.48)
+  {Rank counts nonzero Hessian eigenvalues; signature is $n_+-n_-$.\\The sign tuples are ordered $\lambda_1\le\lambda_2\le\lambda_3$; nondegenerate 3D points have rank 3.};
+
+% Rank/signature reference table
+\node[heading,anchor=west] at (0,4.65) {CP reference};
+\def\yHead{4.10}\def\yOne{3.45}\def\yTwo{2.78}\def\yThree{2.11}\def\yFour{1.44}
+\draw[grid] (-0.08,4.45) rectangle (8.55,1.12);
+\draw[grid] (0.90,4.45) -- (0.90,1.12);
+\draw[grid] (4.55,4.45) -- (4.55,1.12);
+\draw[grid] (5.55,4.45) -- (5.55,1.12);
+\draw[grid] (6.75,4.45) -- (6.75,1.12);
+\foreach \y in {4.45,3.80,3.13,2.46,1.79,1.12} {\draw[grid] (-0.08,\y) -- (8.55,\y);}
+\node[heading,font=\scriptsize,align=center] at (0.41,\yHead) {symbol};
+\node[heading,font=\scriptsize,align=center] at (2.725,\yHead) {critical-point kind};
+\node[heading,font=\scriptsize,align=center] at (5.05,\yHead) {rank};
+\node[heading,font=\scriptsize,align=center] at (6.15,\yHead) {signature};
+\node[heading,font=\scriptsize,align=center] at (7.65,\yHead) {Hessian signs};
+
+\node[nmark] at (0.41,\yOne) {N};
+\node[anchor=west] at (1.08,\yOne) {nuclear attractor};
+\node[anchor=west] at (5.05,\yOne) {3};
+\node[anchor=west] at (6.15,\yOne) {$-3$};
+\node[anchor=west] at (7.65,\yOne) {$\mathord{-}\mathord{-}\mathord{-}$};
+
+\node[bmark] at (0.41,\yTwo) {B};
+\node[anchor=west] at (1.08,\yTwo) {bond critical point};
+\node[anchor=west] at (5.05,\yTwo) {3};
+\node[anchor=west] at (6.15,\yTwo) {$-1$};
+\node[anchor=west] at (7.65,\yTwo) {$\mathord{-}\mathord{-}\mathord{+}$};
+
+\node[rmark] at (0.41,\yThree) {R};
+\node[anchor=west] at (1.08,\yThree) {ring critical point};
+\node[anchor=west] at (5.05,\yThree) {3};
+\node[anchor=west] at (6.15,\yThree) {$+1$};
+\node[anchor=west] at (7.65,\yThree) {$\mathord{-}\mathord{+}\mathord{+}$};
+
+\node[cmark] at (0.41,\yFour) {C};
+\node[anchor=west] at (1.08,\yFour) {cage critical point};
+\node[anchor=west] at (5.05,\yFour) {3};
+\node[anchor=west] at (6.15,\yFour) {$+3$};
+\node[anchor=west] at (7.65,\yFour) {$\mathord{+}\mathord{+}\mathord{+}$};
+
+% A separate, deliberately sparse two-center molecular graph.
+\node[heading,anchor=west] at (9.10,4.65) {Two-center graph};
+\node[align=left,anchor=west,font=\scriptsize] at (9.10,4.24) {one bond path, one BCP};
+\draw[ink,line width=1.2pt] (9.65,3.02) -- (13.35,3.02);
+\node[nmark] at (9.65,3.02) {N};
+\node[bmark] at (11.50,3.02) {B};
+\node[nmark] at (13.35,3.02) {N};
+\node[anchor=north,font=\scriptsize,align=center] at (9.65,2.56) {nuclear\\attractor};
+\node[anchor=north,font=\scriptsize,align=center] at (11.50,2.56) {bond\\critical point};
+\node[anchor=north,font=\scriptsize,align=center] at (13.35,2.56) {nuclear\\attractor};
+\node[align=left,anchor=west,font=\scriptsize,text width=4.35cm] at (9.10,1.05)
+  {This example contains only N and B points. R and C are reference classes, not points in this graph.};
+
+% Separate shape-and-letter legend; color is supplementary, never the only cue.
+\draw[ink!40,line width=.6pt,rounded corners=1.5pt] (-0.08,0.55) rectangle (13.90,-0.50);
+\node[heading,anchor=west] at (0.12,0.18) {Symbol key};
+\node[nmark] at (2.55,0.02) {N};
+\node[anchor=west,font=\scriptsize] at (2.87,0.02) {nuclear attractor};
+\node[bmark] at (5.35,0.02) {B};
+\node[anchor=west,font=\scriptsize] at (5.67,0.02) {bond CP};
+\node[rmark] at (7.75,0.02) {R};
+\node[anchor=west,font=\scriptsize] at (8.08,0.02) {ring CP};
+\node[cmark] at (10.35,0.02) {C};
+\node[anchor=west,font=\scriptsize] at (10.70,0.02) {cage CP};
+\end{tikzpicture}
+\end{document}

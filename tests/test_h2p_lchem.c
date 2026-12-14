@@ -1,0 +1,138 @@
+/*
+ * test_h2p_lchem.c -- The H2+ and HD+ L_chem summit model (aim_h2p_lchem_max): the H2+ energy, polarizabilities
+ * and Dirac shift at R = 2 bohr; OpenMP against serial bit for bit; NaN for the HD+ terms it does not compute; the
+ * zero-flux field response against an independent variational finite-field calculation; the HD+ rungs it supports;
+ * the flat interface; and refusal of a QED Bethe-log request outside the published range.
+ * SPDX-License-Identifier: MIT
+ */
+#include "aim.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+int main(void)
+{
+    /* 10. v1.5.0 15-Rung L_chem Summit Model (H2+ & HD+) */
+    {
+        aim_h2p_lchem_params ph2 = {0}, phd = {0};
+        aim_h2p_lchem_result rh2, rhd;
+        ph2.is_hd_plus = 0;
+        ph2.rung_flags = AIM_LCHEM_ALL_MAX;
+        ph2.J_rot      = 0;
+        ph2.R_bohr     = 2.0;
+
+        phd.is_hd_plus    = 1;
+        phd.rung_flags    = AIM_LCHEM_ALL_MAX;
+        phd.J_rot         = 1;
+        phd.R_bohr        = 2.0;
+        phd.F_z_au        = 0.01;
+        phd.F_x_au        = 0.01;
+        phd.B_z_au        = 0.01;
+        phd.omega_au      = 0.20;
+        phd.gamma_damp_au = 0.01;
+        phd.lambda_cav_au = 0.05;
+        phd.omega_cav_au  = 0.435;
+
+        if (aim_h2p_lchem_max(&ph2, &rh2) != AIM_OK ||
+            aim_h2p_lchem_max(&phd, &rhd) != AIM_OK) {
+            fprintf(stderr, "FAIL: aim_h2p_lchem_max returned error\n");
+            return 1;
+        }
+        if (fabs(rh2.E_BO - (-0.6026342144949)) > 1e-9 ||
+            fabs(rh2.alpha_par - 5.0776490) > 1e-5 ||
+            fabs(rh2.alpha_perp - 1.7576486) > 1e-5 ||
+            fabs(rh2.E_Dirac_shift - (-7.3678e-6)) > 5e-9 ||
+            fabs(rh2.beta_zzz) > 1e-15 ||
+            fabs(rh2.NQCC_D_kHz) > 1e-15) {
+            fprintf(stderr, "FAIL: H2+ L_chem summit accuracy gate E_BO=%.12f a_par=%.7f E_Dirac=%.8e\n",
+                    rh2.E_BO, rh2.alpha_par, rh2.E_Dirac_shift);
+            return 1;
+        }
+#ifdef _OPENMP
+        {
+            aim_h2p_lchem_result rh2_serial;
+            int n_threads = omp_get_max_threads();
+            int was_dynamic = omp_get_dynamic();
+            if (n_threads > 1) {
+                omp_set_dynamic(0);
+                omp_set_num_threads(1);
+                if (aim_h2p_lchem_max(&ph2, &rh2_serial) != AIM_OK) {
+                    fprintf(stderr, "FAIL: serial H2+ summit solve returned error\n");
+                    return 1;
+                }
+                omp_set_num_threads(n_threads);
+                omp_set_dynamic(was_dynamic);
+                if (memcmp(&rh2, &rh2_serial, sizeof(rh2)) != 0) {
+                    fprintf(stderr, "FAIL: H2+ OpenMP and serial summit results differ\n");
+                    return 1;
+                }
+            }
+        }
+#endif
+        if (!isnan(rhd.N_atom1) || !isnan(rhd.E_DBOC) || !isnan(rhd.E_nonBO_shift) || !isnan(rhd.E_total_max) ||
+            !isnan(rhd.E_IQA_atom1) || !isnan(rhd.n_photon)) {
+            fprintf(stderr, "FAIL: HD+ all-rungs unsupported terms must be NaN\n");
+            return 1;
+        }
+        {
+            /* independent variational finite-field H2+ at R = 2 bohr: dN/dF = 3.874138, dz_BCP/dF = 3.66190 */
+            aim_h2p_lchem_params pf = {0};
+            aim_h2p_lchem_result rp, rm, r0;
+            aim_h2p_lchem_diag dp;
+            pf.R_bohr = 2.0;
+            pf.rung_flags = AIM_LCHEM_E_PAR;
+            pf.F_z_au = 0.0005;
+            if (aim_h2p_lchem_max_diag(&pf, &rp, &dp) != AIM_OK) return 1;
+            pf.F_z_au = -0.0005;
+            if (aim_h2p_lchem_max(&pf, &rm) != AIM_OK) return 1;
+            pf.F_z_au = 0.0;
+            if (aim_h2p_lchem_max(&pf, &r0) != AIM_OK) return 1;
+            double dNdF = (rp.N_atom2 - rm.N_atom2) / 0.001;
+            double dzdF = (rp.z_bcp - rm.z_bcp) / 0.001;
+            double stark = rp.E_total_max - r0.E_total_max + 0.5 * r0.alpha_par * 0.0005 * 0.0005;
+            printf("H2+ summit: dN/dF=%.7f dz/dF=%.6f Nres=%.2e IQAres=%.2e\n", dNdF, dzdF, dp.N_residual,
+                   dp.E_IQA_residual);
+            if (fabs(dNdF - 3.874138) > 2e-5 || fabs(fabs(dzdF) - 3.66190) > 2e-5 || fabs(dp.N_residual) > 1e-10 ||
+                fabs(dp.E_IQA_residual) > 1e-10 || fabs(stark) > 1e-14 || dp.unsupported_flags != 0u ||
+                fabs(r0.N_atom1 - 0.5) > 1e-10) {
+                fprintf(stderr, "FAIL: H2+ summit zero-flux gates\n");
+                return 1;
+            }
+        }
+        phd.rung_flags = AIM_LCHEM_ALL_MAX & ~(uint32_t)(AIM_LCHEM_MASS_DBOC | AIM_LCHEM_NUCLEI_3B |
+                                                           AIM_LCHEM_E_PERP);
+        {
+            aim_h2p_lchem_diag dh;
+            if (aim_h2p_lchem_max_diag(&phd, &rhd, &dh) != AIM_OK || !(fabs(dh.N_residual) < 1e-10) ||
+                !(rhd.NQCC_D_kHz > 55.0 && rhd.NQCC_D_kHz < 62.0) || !isfinite(rhd.E_total_max) ||
+                !isnan(rhd.E_IQA_atom1) || !(rhd.n_photon > 1e-4) || dh.unsupported_flags != 0u || dh.empirical_flags == 0u) {
+                fprintf(stderr, "FAIL: HD+ summit gate N res=%.3e NQCC=%.3f\n", dh.N_residual, rhd.NQCC_D_kHz);
+                return 1;
+            }
+        }
+        phd.rung_flags = AIM_LCHEM_ALL_MAX;
+        double dials9[9] = {2.0, 0.01, 0.01, 0.01, 0.20, 0.01, 0.05, 0.435, 0.0};
+        double buf30[30] = {0.0};
+        if (aim_h2p_lchem_max_flat(1, AIM_LCHEM_ALL_MAX, 1, dials9, buf30) != AIM_OK ||
+            !isnan(buf30[15]) || fabs(buf30[0] - rhd.E_BO) > 1e-15) {
+            fprintf(stderr, "FAIL: aim_h2p_lchem_max_flat mismatch\n");
+            return 1;
+        }
+
+        aim_h2p_lchem_params p_out_of_range = {0};
+        aim_h2p_lchem_result r_out_of_range;
+        p_out_of_range.rung_flags = AIM_LCHEM_QED_LAMB;
+        p_out_of_range.R_bohr = 7.01;
+        if (aim_h2p_lchem_max(&p_out_of_range, &r_out_of_range) != AIM_ERR_ARG) {
+            fprintf(stderr, "FAIL: QED Bethe-log request outside published R range was accepted\n");
+            return 1;
+        }
+    }
+
+    printf("PASS: H2+ and HD+ L_chem summit model\n");
+    return 0;
+}

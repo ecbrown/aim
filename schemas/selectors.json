@@ -1,0 +1,225 @@
+{
+  "page": "first-principles",
+  "note": "Registry of candidate selectors against the five marks of section 9 of the First Principles page. M1 variational origin, M2 regional closure, M3 nonnegative, M4 partition, M5 open. Values: yes, no, na (not applicable), open (not established). 'tier' is computed from the marks by tier_rule. Claim ids refer to site/first-principles/claims.json. This file is the data source for the code's selector registry (planned: concordance/admissible-selectors.md); it must agree with section 9 of the page.",
+  "marks": {
+    "M1": "boundary term produced by a deformation class of K3",
+    "M2": "regional kinetic and virial energies close without anomaly",
+    "M3": "nonnegative density",
+    "M4": "basins partition space and are fixed by their peaks",
+    "M5": "charge may cross the boundary"
+  },
+  "selectors": [
+    {
+      "id": "rho",
+      "field": "rho = psi^dagger psi (nonrelativistic, spin and other particles summed)",
+      "slice": "none",
+      "M1": "yes",
+      "M2": "yes",
+      "M3": "yes",
+      "M4": "yes",
+      "M5": "yes",
+      "verdict": "admissible",
+      "claims": [
+        "FP-08",
+        "FP-18",
+        "FP-19"
+      ],
+      "marks_met": 5,
+      "tier": "green",
+      "best_case_tier": "green",
+      "alias": "rho"
+    },
+    {
+      "id": "J0_space",
+      "field": "J^0 = psi^dagger psi = u_mu J^mu / c on a named slice (Dirac), at one instant or in a stationary state; default u = nuclear rest frame. Atoms are the basins of J^0 on the slice, boundary condition n . (h_u grad J^0) = 0",
+      "slice": "named u",
+      "M1": "open",
+      "M2": "yes",
+      "M3": "yes",
+      "M4": "yes",
+      "M5": "yes",
+      "verdict": "yellow",
+      "claims": [
+        "FP-39",
+        "FP-28",
+        "FP-18"
+      ],
+      "marks_met": 4,
+      "tier": "yellow",
+      "best_case_tier": "green",
+      "alias": "rho_u; Gamma_e = J_e^0 when u is the nuclear rest frame",
+      "note": "Four-component Dirac J^0 on a named slice: M1 is open (FP-26 cancels at first order; FP-39 is argued via Pauli slice reduction, not an all-orders four-component slice variation). Two-component Pauli-Schrodinger rho remains Green."
+    },
+    {
+      "id": "J0_spacetime",
+      "alias": "worldtube form of J0_space",
+      "field": "J^0 as a field on spacetime: the atoms are the worldtubes swept by the basins of J^0 on the slices of a foliation by the slice vector u, with the zero-flux condition on the timelike boundary, the moving-boundary balance dN/dt = -oint (j . n - J^0 v_n) dS, and the events of the full time-space Hessian",
+      "slice": "named u, foliation",
+      "M1": "yes",
+      "M2": "open",
+      "M3": "yes",
+      "M4": "yes",
+      "M5": "yes",
+      "claims": [
+        "FP-40",
+        "FP-41",
+        "FP-42",
+        "FP-43"
+      ],
+      "note": "M2 is open for the Dirac field with a dynamical Maxwell field: the moving boundary carries the field density (E^2-B^2)/8pi times the normal velocity (FP-32, FP-43); for the matter action alone the boundary motion adds no term (FP-41)",
+      "marks_met": 4,
+      "tier": "yellow",
+      "best_case_tier": "green",
+      "verdict": "provisional"
+    },
+    {
+      "id": "f_of_rho",
+      "field": "f(rho) with f' nonzero",
+      "slice": "as rho",
+      "M1": "yes",
+      "M2": "yes",
+      "M3": "yes",
+      "M4": "yes",
+      "M5": "yes",
+      "verdict": "admissible",
+      "note": "same gradient lines and the same atoms as rho; not a different selector",
+      "claims": [
+        "FP-12"
+      ],
+      "marks_met": 5,
+      "tier": "green",
+      "best_case_tier": "green",
+      "alias": ""
+    },
+    {
+      "id": "rho_S",
+      "field": "psi-bar psi, the Lorentz scalar density",
+      "slice": "none",
+      "M1": "yes",
+      "M2": "yes",
+      "M3": "no",
+      "M4": "open",
+      "M5": "yes",
+      "verdict": "diagnostic",
+      "claims": [
+        "FP-28"
+      ],
+      "marks_met": 3,
+      "tier": "red",
+      "best_case_tier": "yellow",
+      "alias": ""
+    },
+    {
+      "id": "rho_prop",
+      "field": "sqrt(rho_S^2 + rho_P^2) = (1/c) sqrt(J.J), the Takabayasi-Eckart proper density",
+      "slice": "none",
+      "M1": "open",
+      "M2": "open",
+      "M3": "yes",
+      "M4": "yes",
+      "M5": "yes",
+      "verdict": "open",
+      "note": "coincides with rho_u where the spatial current vanishes in the slice frame (FP-29)",
+      "claims": [
+        "FP-25",
+        "FP-28",
+        "FP-29"
+      ],
+      "marks_met": 3,
+      "tier": "red",
+      "best_case_tier": "green",
+      "alias": ""
+    },
+    {
+      "id": "gamma_MC",
+      "field": "Gamma_MC = sum_s (m_e/m_s) rho_s^(1), the mass-weighted multicomponent density of a non-Born-Oppenheimer state of several particle species (earlier formulation; not Gamma_e)",
+      "slice": "body frame",
+      "M1": "open",
+      "M2": "open",
+      "M3": "yes",
+      "M4": "open",
+      "M5": "yes",
+      "verdict": "open",
+      "note": "not assessed against the marks on the page; CONVENTIONS.md section 6 item 6",
+      "claims": [],
+      "marks_met": 2,
+      "tier": "red",
+      "best_case_tier": "green",
+      "alias": "Gamma_MC"
+    },
+    {
+      "id": "noether_current",
+      "field": "the Dirac or probability current J",
+      "slice": "none",
+      "M1": "yes",
+      "M2": "no",
+      "M3": "no",
+      "M4": "no",
+      "M5": "no",
+      "verdict": "diagnostic",
+      "claims": [
+        "FP-15",
+        "FP-27"
+      ],
+      "marks_met": 1,
+      "tier": "red",
+      "best_case_tier": "red",
+      "alias": ""
+    },
+    {
+      "id": "elf",
+      "field": "electron localization function",
+      "slice": "none",
+      "M1": "no",
+      "M2": "no",
+      "M3": "yes",
+      "M4": "yes",
+      "M5": "yes",
+      "verdict": "diagnostic",
+      "claims": [
+        "FP-25"
+      ],
+      "marks_met": 3,
+      "tier": "red",
+      "best_case_tier": "red",
+      "alias": "ELF"
+    },
+    {
+      "id": "mep",
+      "field": "electrostatic potential (field -grad phi_es)",
+      "slice": "none",
+      "M1": "no",
+      "M2": "no",
+      "M3": "na",
+      "M4": "yes",
+      "M5": "no",
+      "verdict": "diagnostic",
+      "claims": [
+        "FP-25"
+      ],
+      "marks_met": 2,
+      "tier": "red",
+      "best_case_tier": "red",
+      "alias": ""
+    },
+    {
+      "id": "ehrenfest_force",
+      "field": "the Ehrenfest force density -div sigma",
+      "slice": "none",
+      "M1": "no",
+      "M2": "no",
+      "M3": "na",
+      "M4": "no",
+      "M5": "yes",
+      "verdict": "diagnostic",
+      "claims": [
+        "FP-25"
+      ],
+      "marks_met": 2,
+      "tier": "red",
+      "best_case_tier": "red",
+      "alias": ""
+    }
+  ],
+  "tier_rule": "Count the marks with value yes or na (a mark that does not apply to the field counts as met; no and open do not count). Five: green. Four: yellow. Three or fewer: red. best_case_tier also counts open marks. Verdict: green is admissible, yellow is provisional (usable only with the failed mark reported on every result), red is diagnostic; a red field whose best_case_tier is green and whose failing marks are all open has verdict open."
+}

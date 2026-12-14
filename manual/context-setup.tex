@@ -1,0 +1,18 @@
+\setuppapersize[A4]
+\setuplayout[width=fit,height=fit,backspace=25mm,cutspace=25mm,topspace=19mm]
+\def\aimsetupstix{%
+  \definefontfamily[aim][rm][STIX Two Text]%
+  \definefontfamily[aim][mm][STIX Two Math]%
+  \definefontfamily[aim][tt][Latin Modern Mono][features=none]%
+  \setupbodyfont[aim,11pt]}
+\doifelsefontpresent{STIXTwoText-Regular.ttf}
+  {\aimsetupstix}
+  {\doifelsefontpresent{STIXTwoText-Regular.otf}
+     {\aimsetupstix}
+     {\setupbodyfont[pagella,11pt]}}
+\definecolor[aimInk][h=172B3B]
+\definecolor[aimTeal][h=0B6B67]
+\setuphead[chapter,section][color=aimInk]
+\setupinteractionscreen[option=fit]
+\setuptolerance[horizontal,tolerant,stretch]
+\setuptyping[highlighting][bodyfont=9pt]

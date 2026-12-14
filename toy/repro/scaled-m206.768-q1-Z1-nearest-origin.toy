@@ -1,0 +1,16 @@
+# reproducer: scaled-m206.768-q1-Z1-nearest-origin
+# the pair 0.0116 bohr apart with the rays started on the nearest nucleus
+# t 0 tol 1e-05 max_rays 100000 nearest_origin 1
+qtoy 1
+particle 206.768283 -1
+center 0 0 0 1 -1 0 0 0 0 0 0
+center 0 0 0.011607196061109623 1.6000000000000001 -1 0 0 0 0 0 0
+orbital 0 0 0 1
+orbital 1 0 0 1
+weight 0 1
+weight 1 1
+mode 0 0
+coef 0 0 1 0
+mode 1 0
+coef 1 1 1 0
+end
