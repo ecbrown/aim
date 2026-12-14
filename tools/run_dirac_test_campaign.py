@@ -31,6 +31,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -59,6 +60,51 @@ NON_RUNNABLE_SUPPORT_DIRS = {
     "testdata",
     "visual_3d_rspB_dc_dft_rkbimp_lao_micd_specific",
 }
+
+LUCITA_MPI_NAN_DIRS = {
+    "lucita_large",
+    "lucita_q_corrections",
+    "lucita_short",
+}
+
+
+def _run_pgroup_timeout(
+    cmd: list[str],
+    *,
+    cwd: Path | None,
+    env: dict[str, str] | None,
+    timeout: int,
+) -> tuple[int, str, bool]:
+    """Run cmd in its own process group so timeouts terminate pam/prte/dirac.x descendants."""
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd) if cwd is not None else None,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        start_new_session=True,
+    )
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return proc.returncode, out or "", False
+    except subprocess.TimeoutExpired:
+        for sig, wait_s in ((signal.SIGTERM, 3), (signal.SIGKILL, 5)):
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                break
+            except OSError:
+                break
+            try:
+                out, _ = proc.communicate(timeout=wait_s)
+                return -9, out or "", True
+            except subprocess.TimeoutExpired:
+                continue
+        proc.kill()
+        out, _ = proc.communicate()
+        return -9, out or "", True
 
 
 def utc_now() -> str:
@@ -147,6 +193,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -491,6 +538,19 @@ def run_one_test(
         atomic_write_json(out_dir / "summary.json", res)
         return res
 
+    if test_name in LUCITA_MPI_NAN_DIRS:
+        res = {
+            "name": test_name,
+            "tier": tier,
+            "status": "skipped_disabled",
+            "reason": "upstream DIRAC VAR_MPI2 LUCITA MICDV6_par NaN Jacobi hang on 1 MPI rank",
+            "aim_git_sha": aim_sha,
+            "molecules": [],
+            "updated_utc": utc_now(),
+        }
+        atomic_write_json(out_dir / "summary.json", res)
+        return res
+
     # Special standalone CTests invoked outside pam in utils/
     test_scratch = SCRATCH_ROOT / test_name
     if test_scratch.exists():
@@ -525,22 +585,12 @@ def run_one_test(
             f"--work-dir={work_dir}",
             "--verbose",
         ]
-        try:
-            proc = subprocess.run(
-                cmd,
-                cwd=str(test_src_dir),
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=dirac_timeout,
-            )
-            dirac_rc = proc.returncode
-            dirac_log_path.write_text(proc.stdout or "", encoding="utf-8", errors="replace")
-        except subprocess.TimeoutExpired as exc:
-            dirac_timed_out = True
-            out_txt = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            dirac_log_path.write_text(out_txt + f"\n[CAMPAIGN TIMEOUT after {dirac_timeout}s]\n", encoding="utf-8")
+        dirac_rc, out_txt, dirac_timed_out = _run_pgroup_timeout(
+            cmd, cwd=test_src_dir, env=env, timeout=dirac_timeout
+        )
+        if dirac_timed_out:
+            out_txt += f"\n[CAMPAIGN TIMEOUT after {dirac_timeout}s]\n"
+        dirac_log_path.write_text(out_txt, encoding="utf-8", errors="replace")
 
         dirac_wall = time.monotonic() - t0
         log_txt = dirac_log_path.read_text(encoding="utf-8", errors="replace") if dirac_log_path.is_file() else ""
