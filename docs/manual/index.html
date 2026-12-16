@@ -236,7 +236,9 @@ Role of AI Tooling</a>
 <li><a href="#_choose_a_format_for_your_data" id="toc-_choose_a_format_for_your_data"><span class="toc-section-number">4.9.1</span> Choose a format for your
 data</a></li>
 <li><a href="#sec-cli" id="toc-sec-cli"><span class="toc-section-number">4.9.2</span> Command-line interface</a></li>
-<li><a href="#_selector_and_surface_diagnostics" id="toc-_selector_and_surface_diagnostics"><span class="toc-section-number">4.9.3</span> Selector and surface
+<li><a href="#_agent_workflows_over_mcp" id="toc-_agent_workflows_over_mcp"><span class="toc-section-number">4.9.3</span> Agent workflows over
+MCP</a></li>
+<li><a href="#_selector_and_surface_diagnostics" id="toc-_selector_and_surface_diagnostics"><span class="toc-section-number">4.9.4</span> Selector and surface
 diagnostics</a></li>
 </ul></li>
 <li><a href="#sec-manual-build" id="toc-sec-manual-build"><span class="toc-section-number">4.10</span> Build, Provenance Gate, &amp;
@@ -2195,14 +2197,34 @@ fields.</p>
 <code>aim_scene_export_svg</code> for a vector drawing.
 <code>aim serve --port 8765 --file mol.aimh5</code> provides a loopback
 HTTP summary.</p>
-<p>An MCP client can launch <code>aim mcp</code> over standard input and
-output. The agent can use <code>aim_inspect</code> to inspect a local
-export, <code>aim_selectors</code> to list the field choices, and
-<code>aim_gasscf</code> to get the orbital and electron counts for a
-default AIM-guided active space. Use the <code>aim gasscf</code> CLI to
-choose basins and calculation options, and the corresponding CLI
-commands for full basin analysis, IQA, and closure audits.</p>
-<h3 data-number="4.9.3" id="_selector_and_surface_diagnostics"><span class="header-section-number">4.9.3</span> Selector and surface
+<h3 data-number="4.9.3" id="_agent_workflows_over_mcp"><span class="header-section-number">4.9.3</span> Agent workflows over MCP</h3>
+<p>An MCP client launches <code>aim mcp</code> over standard input and
+output. Use <code>aim_inspect</code> for an export summary and
+<code>aim_selectors</code> for the available fields and their evidence
+marks. <code>aim_gasscf</code> summarizes the orbital and electron
+counts for a default AIM-guided active space. The
+<code>aim gasscf</code> CLI also accepts explicit basins and calculation
+options.</p>
+<p>Use <code>aim_list_states</code> to discover the state identities,
+spin and symmetry labels, ensemble weights, and available RDM ranks in a
+WFX or AIM-H5 archive. Resolve the density with
+<code>aim_select_state</code> by passing a file-local
+<code>state_id</code> or the combination of native root, its index base,
+and exact symmetry. The WFX ordinal is reported separately. The
+selection fails if multiple states match or the requested density record
+is unavailable.</p>
+<p><code>aim_run</code> analyzes an exactly identified scalar state and
+writes an AIM-H5 result and a JSON receipt. The receipt identifies the
+input and output files by SHA-256, records the population and topology
+checks, and reports the independent molecular and summed regional
+energies when the state supplies them. A scalar Coulomb comparison
+reports three residuals against the recorded native energy and between
+the two AIM results. The scientific verdict requires matching state and
+operator evidence and records unavailable terms and incomplete runs. The
+<a href="https://ftp.ericcbrown.com/pub/aim/latest/zoo/aim/tests/manifest.json">test
+zoo manifest</a> names the public inputs and receipts that can be used
+to reproduce AIM tests.</p>
+<h3 data-number="4.9.4" id="_selector_and_surface_diagnostics"><span class="header-section-number">4.9.4</span> Selector and surface
 diagnostics</h3>
 <p>Use <code>aim run --selector f_of_rho</code> to export the increasing
 scalar density descriptor while retaining the raw-density gradient
@@ -2675,7 +2697,7 @@ lambda)</p></td>
 and manual C sources, public headers, schemas, scientific conventions,
 host specifications, manual formatting inputs and build scripts used by
 this build. Its SHA-256 is
-<code>46916e590c36539b2b7bcc83533f8cd4b2bdd9d0cf755350d61f964bd6e31430</code>.</p>
+<code>3040011c3589edb84ea85ed819d8271b46021cce6e2880654c416cbb8230b572</code>.</p>
 <h2 class="unnumbered" id="_molecular_ion_comparison"><span class="header-section-number">A.2</span> Molecular-ion comparison</h2>
 <p>Calculations use the same axial field step (0.002 a.u.) and classical
 comparison geometry (2 bohr) for both ions. A dash marks an unavailable
@@ -3812,10 +3834,10 @@ platform-specific checks have their own evidence.</p>
 result receipts</h2>
 <p>This inventory is generated from CTest’s current
 <code>--show-only=json-v1</code> output. Inventory SHA-256:
-<code>d78fd5d57ab8e86a496225c3df509a7714543a263247dcc28c9bcb8ed6b505aa</code>.
+<code>79e4e17061939140d235cc932076aab652555f7c9a3a3278e1859ce856574984</code>.
 Source-manifest SHA-256:
-<code>46916e590c36539b2b7bcc83533f8cd4b2bdd9d0cf755350d61f964bd6e31430</code>.</p>
-<p>Registered cases: 271 (154 modular, 117 hosted-bundle, 117 hosted
+<code>f73f1eee6757d44cc0d641a6bf32b96fa00517953ceb861aab4b7758036400c9</code>.</p>
+<p>Registered cases: 273 (156 modular, 117 hosted-bundle, 117 hosted
 cases with a modular name pair). The generator does not execute tests;
 per-case reproduction uses serial <code>ctest -j1</code>.</p>
 <p>The local case Zoo is at <code>zoo/aim/tests/</code> in the build
@@ -4868,6 +4890,20 @@ marginal, and joint-field behavior</p></td>
 <td style="text-align: left;"><p><code>hosted;slow</code></p></td>
 </tr>
 <tr>
+<td style="text-align: left;"><p><code>c_mcp_run</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mcp_state</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
 <td style="text-align: left;"><p><code>c_multipole_approx_density_analytic</code></p></td>
 <td style="text-align: left;"><p>the named CTest case; consult its test
 source and command arguments below</p></td>
@@ -5769,7 +5805,7 @@ but does not make them release evidence.</p>
 <code>57e5ef040be087a5c16a014d92ece7479b17642625364054916157e59817420b</code>;
 timestamp <code>2026-12-16T11:33:22</code>; 224 cases reported: 224
 passed, 0 failed, 0 errors, 0 skipped, 0 explicitly not run, 0 IDs
-absent from this inventory. 47 currently registered IDs are not present
+absent from this inventory. 49 currently registered IDs are not present
 in this receipt.</p>
 <p><strong>Diagnostic only.</strong> No valid sidecar binds this receipt
 to the current source and inventory.</p>
@@ -6505,6 +6541,16 @@ to the current source and inventory.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><p><code>c_mc_aim_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mcp_run</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mcp_state</code></p></td>
 <td style="text-align: left;"><p>not reported</p></td>
 <td style="text-align: left;"><p>—</p></td>
 </tr>
