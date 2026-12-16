@@ -1374,6 +1374,8 @@ static int32_t aim_4c_mol_ref_2e(
     if (!d || !eng || d->n_active_spinors <= 0 || eng->n_act_prims <= 0 || eng->n_sp_pairs == 0u) {
         return AIM_OK;
     }
+    if (d->fixed_number_zero_pair && !hc_out && !xcc_out && !hg_out && !xcg_out && !hb_out && !xcb_out)
+        return AIM_OK;
     if (!allow_quadrature && eng->n_act_prims > 512) return AIM_ERR_UNSUPPORTED;
 
     int32_t max_L_top = 0;
@@ -1522,7 +1524,11 @@ static int32_t aim_4c_mol_ref_2e(
         return status;
     }
     double xc_c = 0.0, xc_g = 0.0, xc_b = 0.0;
-    if (est_quartets <= q_budget && eng->n_act_prims <= 512) {
+    if (d->fixed_number_zero_pair) {
+        xc_c = -h_c;
+        xc_g = -h_g;
+        xc_b = -h_b;
+    } else if (est_quartets <= q_budget && eng->n_act_prims <= 512) {
         *exact_analytical_out = 1;
         const int32_t n_ap = eng->n_act_prims;
         const int32_t n_act = d->n_active_spinors;
@@ -2191,7 +2197,9 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
 
             const int32_t n_act = density->n_active_spinors;
             double single_lambda = eng.need_aom ? 0.0 : NAN;
-            if (eng.need_aom && n_act > 0 && density->n_shells > 0) {
+            if (eng.need_aom && density->fixed_number_zero_pair) {
+                single_lambda = ref_N * ref_N;
+            } else if (eng.need_aom && n_act > 0 && density->n_shells > 0) {
                 const size_t aom_len = (size_t)n_act * (size_t)n_act;
                 double *sr = (double *)calloc(aom_len, sizeof(double));
                 double *si = (double *)calloc(aom_len, sizeof(double));
@@ -2750,7 +2758,19 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
     /* Compute AOM localization & delocalization indices lambda(A), delta(A,B) */
     double sum_lam_half_del = 0.0;
     double *F_ab = NULL;
-    if (eng.need_aom) {
+    if (eng.need_aom && density->fixed_number_zero_pair) {
+        F_ab = calloc((size_t)n_basins * (size_t)n_basins, sizeof(double));
+        if (!F_ab) {
+            free(basin_aom_re); free(basin_aom_im); free(basin_iqa); free(basins);
+            aim_4c_iqa_engine_free(&eng);
+            status = AIM_ERR_NOMEM; goto cleanup_ctx;
+        }
+        /* No basin pair contains two electrons. The negative pair covariance
+         * for distinct basins and the localization contribution both use N_A N_B. */
+        for (int32_t a = 0; a < n_basins; ++a)
+            for (int32_t b = 0; b < n_basins; ++b)
+                F_ab[(size_t)a * (size_t)n_basins + (size_t)b] = basin_iqa[a].N * basin_iqa[b].N;
+    } else if (eng.need_aom) {
         F_ab = (double *)calloc((size_t)n_basins * (size_t)n_basins, sizeof(double));
         double *MA_re = n_act > 0 ? (double *)calloc((size_t)n_basins * aom_mat_len, sizeof(double)) : NULL;
         double *MA_im = n_act > 0 ? (double *)calloc((size_t)n_basins * aom_mat_len, sizeof(double)) : NULL;
@@ -2829,13 +2849,15 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
                 }
             }
         }
+        free(MA_re); free(MA_im); free(CA_re); free(CA_im);
+    }
+    if (F_ab) {
         for (int32_t a = 0; a < n_basins; ++a) {
             basin_iqa[a].lambda_loc = F_ab[(size_t)a * (size_t)n_basins + (size_t)a];
             for (int32_t b = 0; b < n_basins; ++b) {
                 sum_lam_half_del += F_ab[(size_t)a * (size_t)n_basins + (size_t)b];
             }
         }
-        free(MA_re); free(MA_im); free(CA_re); free(CA_im);
     } else {
         for (int32_t b = 0; b < n_basins; ++b) basin_iqa[b].lambda_loc = NAN;
         sum_lam_half_del = NAN;

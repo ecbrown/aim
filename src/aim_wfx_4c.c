@@ -1622,6 +1622,55 @@ static int aim_wfx_4c_tensor_entry_matches(const aim_rdm_record *record, size_t 
     return hypot(rr - re, ri - im) <= 5e-13 * fmax(1.0, fmax(hypot(rr, ri), hypot(re, im)));
 }
 
+static int32_t aim_wfx_4c_bind_fixed_number_zero_pair(
+    const aim_rdm_archive *archive, const aim_rdm_wfx_link *one, aim_wfx_4c_density *d)
+{
+    for (size_t i = 0u; i < aim_rdm_archive_coverage_count(archive); ++i) {
+        aim_rdm_coverage coverage;
+        int32_t rc = aim_rdm_archive_coverage_info(archive, i, &coverage);
+        if (rc != AIM_OK) return rc;
+        if (coverage.state_id != one->state_id || coverage.rank != 2u || coverage.species_count != 2u ||
+            strcmp(coverage.density_kind, one->density_kind) != 0 ||
+            strcmp(coverage.species_by_leg[0], "electron") != 0 ||
+            strcmp(coverage.species_by_leg[1], "electron") != 0 ||
+            strcmp(coverage.status, AIM_RDM_COVERAGE_NOT_APPLICABLE) != 0) continue;
+
+        /* Trace and Hermiticity were checked on input. A fixed-number ensemble
+         * also needs a positive one-particle density in its orthonormal basis. */
+        int diagonal = 1;
+        for (size_t k = 0; k < d->n_nz; ++k) {
+            if (d->nz_p[k] != d->nz_q[k]) diagonal = 0;
+            else if (d->nz_re[k] < -1e-12 || d->nz_re[k] > 1.0 + 1e-8) return AIM_ERR_PARSE;
+        }
+        if (!diagonal) {
+            const int32_t n = d->n_active_spinors;
+            size_t count = 0;
+            if (!aim_wfx_4c_mul_size((size_t)n, (size_t)n, &count) || count > SIZE_MAX / sizeof(double))
+                return AIM_ERR_RANGE;
+            double *re = calloc(count, sizeof(double));
+            double *im = calloc(count, sizeof(double));
+            double *evals = calloc((size_t)n, sizeof(double));
+            if (!re || !im || !evals) { free(re); free(im); free(evals); return AIM_ERR_NOMEM; }
+            for (size_t k = 0; k < d->n_nz; ++k) {
+                size_t entry = (size_t)d->nz_ai_p[k] * (size_t)n + (size_t)d->nz_ai_q[k];
+                re[entry] = d->nz_re[k];
+                im[entry] = d->nz_im[k];
+            }
+            rc = aim_hermitian_eig(n, re, im, evals, NULL, NULL);
+            for (int32_t k = 0; rc == AIM_OK && k < n; ++k) {
+                if (!isfinite(evals[k]) || evals[k] < -1e-12 || evals[k] > 1.0 + 1e-8) rc = AIM_ERR_PARSE;
+            }
+            free(re); free(im); free(evals);
+            if (rc != AIM_OK) return rc;
+        }
+        d->fixed_number_zero_pair = 1;
+        d->pair_unavailable = 0;
+        d->xc_tier = AIM_XC_NONE;
+        return AIM_OK;
+    }
+    return AIM_OK;
+}
+
 static int32_t aim_wfx_4c_check_catalog_binding(
     const aim_rdm_archive *archive, const aim_rdm_wfx_link *one, const aim_rdm_wfx_link *pair,
     aim_wfx_4c_density *d)
@@ -1738,6 +1787,12 @@ static aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame_pair(
         if (status == AIM_OK) status = aim_rdm_archive_select_state(archive, one.state_id);
         if (status == AIM_OK) status = aim_wfx_identity_from_archive(
             archive, one.wfx_ordinal, aim_wfx_4c_kind(one.density_kind), &identity);
+        if (status == AIM_OK && !pair.wfx_ordinal && density->electron_count == 1.0 &&
+            identity.solved && identity.converged &&
+            (identity.density_kind == AIM_WFX_DEFAULT_ORBITALS || identity.density_kind == AIM_WFX_CI_UNRELAXED) &&
+            !strstr(buf, "<AIM Pair Density Unavailable>") &&
+            !strstr(buf, "<AIM Exchange-Correlation Functional>"))
+            status = aim_wfx_4c_bind_fixed_number_zero_pair(archive, &one, density);
         if (status == AIM_OK) {
             density->state_identity = identity;
             density->state_energy = identity.has_energy ? identity.energy_hartree : NAN;
@@ -2354,7 +2409,7 @@ int32_t aim_wfx_4c_density_eval_pair_density(
                 }
             }
         }
-        double xc = x_term + cum;
+        double xc = density->fixed_number_zero_pair ? -hartree : x_term + cum;
         if (rho2_hartree_out) rho2_hartree_out[idx] = hartree;
         if (rho2_xc_out) rho2_xc_out[idx] = xc;
         if (rho2_out) rho2_out[idx] = hartree + xc;

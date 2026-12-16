@@ -768,6 +768,7 @@ struct aim_wfx_4c_density {
     double c_light;
     int32_t xc_tier;
     int32_t pair_unavailable;
+    int32_t fixed_number_zero_pair;
     int32_t has_active_2rdm;
     int32_t n_k2_act;
     double  rdm2_trace;

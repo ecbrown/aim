@@ -2327,18 +2327,19 @@ AIM_INTERNAL void aim_4c_iqa_worker(aim_int begin, aim_int end, int32_t tid, voi
 
         const double h5 = 0.5 * w1;
         if (eng->need_coul) {
-            acc->V_ee_coulomb_hartree += h5 * (rho1 * phi_H_c);
-            acc->V_ee_coulomb_xc      += h5 * u_c_xc;
+            const double hartree = rho1 * phi_H_c;
+            acc->V_ee_coulomb_hartree += h5 * hartree;
+            acc->V_ee_coulomb_xc      += h5 * (d->fixed_number_zero_pair ? -hartree : u_c_xc);
         }
         if (eng->need_gaunt) {
             double ug_H = -(a1_H[0] * pot_H_g[0] + a1_H[1] * pot_H_g[1] + a1_H[2] * pot_H_g[2]);
             acc->V_ee_gaunt_hartree += h5 * ug_H;
-            acc->V_ee_gaunt_xc      += h5 * u_g_xc;
+            acc->V_ee_gaunt_xc      += h5 * (d->fixed_number_zero_pair ? -ug_H : u_g_xc);
         }
         if (eng->need_breit) {
             double ubr_H = 0.5 * (a1_H[0] * bk_H[0] + a1_H[1] * bk_H[1] + a1_H[2] * bk_H[2]);
             acc->V_ee_breit_retard_hartree += h5 * ubr_H;
-            acc->V_ee_breit_retard_xc      += h5 * u_b_ret_xc;
+            acc->V_ee_breit_retard_xc      += h5 * (d->fixed_number_zero_pair ? -ubr_H : u_b_ret_xc);
         }
     }
 

@@ -1739,6 +1739,8 @@ static void test_4c_iqa_closed_shell_2e_analytical_breit(aim_ctx *ctx)
 
 static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch)
 {
+    const int n_spinors = gam ? 4 : 2;
+    const int n_ranks = gam ? 2 : 1;
     const char *identity = "<AIM RDM State Catalog>\n<AIM State Identity Record>\n"
         "<AIM State ID>\n 42\n</AIM State ID>\n"
         "<AIM Has Native Root>\n 1\n</AIM Has Native Root>\n"
@@ -1760,7 +1762,7 @@ static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch)
         "<AIM State Converged>\n 1\n</AIM State Converged>\n"
         "<AIM State Selected>\n 1\n</AIM State Selected>\n";
     if (fputs(identity, fp) == EOF) return 0;
-    for (int rank = 1; rank <= 2; ++rank) {
+    for (int rank = 1; rank <= n_ranks; ++rank) {
         if (fprintf(fp,
             "<AIM RDM Block Link>\n<AIM RDM Record ID>\n %d\n</AIM RDM Record ID>\n"
             "<AIM RDM Rank>\n %d\n</AIM RDM Rank>\n"
@@ -1769,23 +1771,23 @@ static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch)
             "<AIM RDM Storage>\n RDM_BLOCK\n</AIM RDM Storage>\n</AIM RDM Block Link>\n",
             rank, rank, rank == 1 ? 2 : 1) < 0) return 0;
     }
-    if (fputs("</AIM State Identity Record>\n</AIM RDM State Catalog>\n"
+    if (fprintf(fp, "</AIM State Identity Record>\n</AIM RDM State Catalog>\n"
               "<AIM RDM Basis Maps>\n<AIM RDM Basis Root>\n"
               "<AIM RDM Basis ID>\n test_spinors\n</AIM RDM Basis ID>\n"
-              "<AIM RDM Basis Function Count>\n 4\n</AIM RDM Basis Function Count>\n"
-              "</AIM RDM Basis Root>\n</AIM RDM Basis Maps>\n<AIM RDM Tensor Blocks>\n", fp) == EOF)
+              "<AIM RDM Basis Function Count>\n %d\n</AIM RDM Basis Function Count>\n"
+              "</AIM RDM Basis Root>\n</AIM RDM Basis Maps>\n<AIM RDM Tensor Blocks>\n", n_spinors) < 0)
         return 0;
     const double occupations[] = {0.9, 0.9, 0.1, 0.1};
-    for (int rank = 1; rank <= 2; ++rank) {
+    for (int rank = 1; rank <= n_ranks; ++rank) {
         if (fprintf(fp,
             "<AIM RDM Tensor Block>\n<AIM RDM Record ID>\n %d\n</AIM RDM Record ID>\n"
             "<AIM Bra State ID>\n 42\n</AIM Bra State ID>\n"
             "<AIM Ket State ID>\n 42\n</AIM Ket State ID>\n"
             "<AIM RDM Rank>\n %d\n</AIM RDM Rank>\n", rank, rank) < 0) return 0;
         for (int axis = 0; axis < 2 * rank; ++axis) {
-            if (fputs("<AIM RDM Species Axis>\n electron\n</AIM RDM Species Axis>\n"
+            if (fprintf(fp, "<AIM RDM Species Axis>\n electron\n</AIM RDM Species Axis>\n"
                       "<AIM RDM Basis Axis>\n test_spinors\n</AIM RDM Basis Axis>\n"
-                      "<AIM RDM Axis Dimension>\n 4\n</AIM RDM Axis Dimension>\n", fp) == EOF) return 0;
+                      "<AIM RDM Axis Dimension>\n %d\n</AIM RDM Axis Dimension>\n", n_spinors) < 0) return 0;
         }
         if (fputs(
             "<AIM RDM Density Kind>\n CI_UNRELAXED\n</AIM RDM Density Kind>\n"
@@ -1800,10 +1802,10 @@ static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch)
             "<AIM RDM Trace Verified>\n 0\n</AIM RDM Trace Verified>\n"
             "<AIM RDM Real Values>\n", fp) == EOF) return 0;
         if (rank == 1) {
-            for (int p = 0; p < 4; ++p)
-                for (int q = 0; q < 4; ++q) {
-                    double rho = p == q ? occupations[p] : 0.0;
-                    if (p == q && mismatch) rho = occupations[(p + 2) % 4];
+            for (int p = 0; p < n_spinors; ++p)
+                for (int q = 0; q < n_spinors; ++q) {
+                    double rho = p == q ? (gam ? occupations[p] : 0.5) : 0.0;
+                    if (gam && p == q && mismatch) rho = occupations[(p + 2) % 4];
                     if (fprintf(fp, " %.17g", rho) < 0) return 0;
                 }
         } else {
@@ -1815,7 +1817,15 @@ static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch)
         }
         if (fputs("\n</AIM RDM Real Values>\n</AIM RDM Tensor Block>\n", fp) == EOF) return 0;
     }
-    return fputs("</AIM RDM Tensor Blocks>\n<End of WFX File>\n", fp) != EOF;
+    if (fputs("</AIM RDM Tensor Blocks>\n", fp) == EOF) return 0;
+    if (!gam && fputs("<AIM RDM Coverage>\n<AIM RDM Coverage Record>\n"
+        "<AIM State ID>\n 42\n</AIM State ID>\n<AIM RDM Rank>\n 2\n</AIM RDM Rank>\n"
+        "<AIM Density Kind>\n CI_UNRELAXED\n</AIM Density Kind>\n"
+        "<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n"
+        "<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n"
+        "<AIM RDM Coverage Status>\n NOT_APPLICABLE\n</AIM RDM Coverage Status>\n"
+        "</AIM RDM Coverage Record>\n</AIM RDM Coverage>\n", fp) == EOF) return 0;
+    return fputs("<End of WFX File>\n", fp) != EOF;
 }
 
 static void test_4c_catalog_selection(const char *base, const double gam[256])
@@ -1883,6 +1893,86 @@ static void test_4c_catalog_selection(const char *base, const double gam[256])
     CHECK(!d && rc == AIM_ERR_PARSE, "spinor tensor/compatibility block mismatch refuses project selection, rc=%d", (int)rc);
     aim_wfx_4c_density_destroy(d);
     for (int i = 0; i < 2; ++i) remove(paths[i]);
+}
+
+static void test_4c_fixed_number_ensemble(aim_ctx *ctx)
+{
+    const char *path = AIM_BINARY_DIR "/test_loader_fixed_number_kramers.wfx";
+    const char *h5 = AIM_BINARY_DIR "/test_loader_fixed_number_kramers.aimh5";
+    const double alpha = 1.25, small_weight = 0.0025, pi = 3.14159265358979323846;
+    const double norm = pow(2.0 * alpha / pi, 0.75);
+    const double large = norm * sqrt(1.0 - small_weight), small = norm * sqrt(small_weight);
+    /* Both partners have the same charge density. Their s-type small
+     * component makes the momentum cross term odd in the molecular trace. */
+    const double reference = -2.0 * 100.0 * small_weight - 2.0 * sqrt(2.0 * alpha / pi);
+    FILE *fp = fopen(path, "wb");
+    CHECK(fp != NULL, "open fixed-N Kramers fixture");
+    if (!fp) return;
+    int wrote = fprintf(fp,
+        "<Number of Nuclei>\n 1\n</Number of Nuclei>\n<Number of Electrons>\n 1\n</Number of Electrons>\n"
+        "<Number of Primitives>\n 1\n</Number of Primitives>\n<Nuclear Charges>\n 1\n</Nuclear Charges>\n"
+        "<Nuclear Cartesian Coordinates>\n 0 0 0\n</Nuclear Cartesian Coordinates>\n"
+        "<Primitive Centers>\n 1\n</Primitive Centers>\n<Primitive Types>\n 1\n</Primitive Types>\n"
+        "<Primitive Exponents>\n %.17g\n</Primitive Exponents>\n"
+        "<Relativistic Hamiltonian>\n 4C-DC 10\n</Relativistic Hamiltonian>\n"
+        "<Small Component Primitive Count>\n 1\n</Small Component Primitive Count>\n"
+        "<Small Component Primitive Centers>\n 1\n</Small Component Primitive Centers>\n"
+        "<Small Component Primitive Types>\n 1\n</Small Component Primitive Types>\n"
+        "<Small Component Primitive Exponents>\n %.17g\n</Small Component Primitive Exponents>\n"
+        "<Kramers Spinor Count>\n 2\n</Kramers Spinor Count>\n<Quaternion Kramers Spinor Basis>\n"
+        "<Spinor Number>\n 1\n</Spinor Number>\n 1 1 -0.5 0.5 -1\n"
+        "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n %.17g 0 0 0\n</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+        "<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n 0 0 %.17g 0\n</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+        "<Spinor Number>\n 2\n</Spinor Number>\n 1 -1 -0.5 0.5 -1\n"
+        "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n 0 0 %.17g 0\n</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+        "<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n %.17g 0 0 0\n</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+        "</Quaternion Kramers Spinor Basis>\n<Kramers State Specific Spinor 1-RDMs>\n"
+        "<KRDM Block>\n 2 CI_UNRELAXED 2\n<Real Part>\n 0.5 0 0 0.5\n</Real Part>\n"
+        "<Imag Part>\n 0 0 0 0\n</Imag Part>\n</KRDM Block>\n</Kramers State Specific Spinor 1-RDMs>\n",
+        alpha, alpha, large, small, large, -small) > 0 && write_4c_state_catalog(fp, NULL, 0);
+    int closed = fclose(fp) == 0;
+    CHECK(wrote && closed, "write fixed-N Kramers fixture");
+    if (!wrote || !closed) return;
+    int have_h5 = aim_has_hdf5();
+    if (have_h5) {
+        int32_t rc = aim_wfx_to_h5(path, h5);
+        CHECK(rc == AIM_OK, "convert fixed-N Kramers fixture (%d)", (int)rc);
+        have_h5 = rc == AIM_OK;
+    }
+
+    const char *paths[] = {path, h5};
+    for (int i = 0; i <= have_h5; ++i) {
+        int32_t rc = AIM_OK;
+        aim_wfx_4c_density *d = aim_wfx_4c_density_load_project_state(paths[i], &rc);
+        CHECK(d && rc == AIM_OK, "load Kramers ensemble (%d)", (int)rc);
+        if (!d) continue;
+        const double p[3] = {0.1, -0.2, 0.3}, q[3] = {-0.5, 0.2, -0.1};
+        double pair = NAN, hartree = NAN, xc = NAN, energy = NAN;
+        CHECK(aim_wfx_4c_density_eval_pair_density(d, 1, p, q, &pair, &hartree, &xc) == AIM_OK &&
+              pair == 0.0 && hartree > 0.0 && xc == -hartree, "fixed-N point pair %.9g, H %.9g, XC %.9g", pair, hartree, xc);
+        for (unsigned op = AIM_4C_IQA_COULOMB; op <= AIM_4C_IQA_BREIT; op *= 2u) {
+            CHECK(aim_4c_mol_ref_energy(ctx, d, op, &energy) == AIM_OK && fabs(energy - reference) < 1e-11,
+                  "fixed-N spinor molecular energy %.15g vs %.15g", energy, reference);
+        }
+        if (i == 0) {
+            aim_4c_atom_iqa atom;
+            aim_4c_iqa_report report;
+            memset(&atom, 0, sizeof(atom));
+            CHECK(aim_wfx_4c_iqa(ctx, d, NULL, 1, &atom, NULL, &report) == AIM_OK &&
+                  fabs(atom.N - 1.0) < 1e-12 && fabs(atom.lambda_loc - 1.0) < 1e-12 &&
+                  atom.V_ee_coulomb_hartree > 0.0 && atom.V_ee_coulomb_xc == -atom.V_ee_coulomb_hartree &&
+                  atom.E_coulomb == atom.E_dcg && atom.E_dcg == atom.E_dcb && fabs(atom.E_dcb - reference) < 1e-11,
+                  "fixed-N regional energy %.15g, population %.15g, localization %.15g", atom.E_dcb, atom.N, atom.lambda_loc);
+        }
+        aim_wfx_4c_density_destroy(d);
+    }
+    aim_wfx_4c_density *legacy = aim_wfx_4c_density_load_state(path, 2, "CI_UNRELAXED", NULL);
+    double energy = NAN;
+    CHECK(legacy && aim_4c_mol_ref_energy(ctx, legacy, AIM_4C_IQA_COULOMB, &energy) == AIM_ERR_UNSUPPORTED,
+          "legacy ordinal selection leaves an unqualified fractional pair unavailable");
+    aim_wfx_4c_density_destroy(legacy);
+    remove(path);
+    if (have_h5) remove(h5);
 }
 
 static void test_project_state_with_second_state_pair(const char *one_state_wfx, const double gam[256])
@@ -2494,6 +2584,7 @@ int main(void)
     test_4c_dhf_and_ghost();
     test_4c_dhf_flow_and_guide(ctx);
     test_4c_iqa_1e_self_interaction_and_complex(ctx);
+    test_4c_fixed_number_ensemble(ctx);
     test_4c_iqa_closed_shell_2e_analytical_breit(ctx);
     test_4c_iqa_correlated_k2rdm_and_unavailable(ctx);
     test_4c_iqa_finite_nucleus_and_closure(ctx);
