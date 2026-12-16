@@ -7,6 +7,10 @@
 
 #include "aim_internal.h"
 
+#if defined(AIM_HAVE_GCD)
+#  include <dispatch/dispatch.h>
+#endif
+
 /* -------------------------------------------------------------------------
  * 1. Version, Conventions Metadata, & Reentrant Parallel Executor Pool
  * ------------------------------------------------------------------------- */
@@ -18,6 +22,15 @@ int32_t aim_version_patch(void) { return AIM_VERSION_PATCH; }
 int32_t aim_has_openmp(void)
 {
 #ifdef _OPENMP
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+int32_t aim_has_legacy_literature(void)
+{
+#ifdef AIM_ENABLE_LEGACY_LITERATURE
     return 1;
 #else
     return 0;
@@ -62,21 +75,40 @@ static int32_t aim_available_processors(void)
     return 4;
 }
 
-/* The workers of the OS-thread backend (below): started with a context and stopped with it */
+int32_t aim_available_cpus(void)
+{
+    return aim_available_processors();
+}
+
+#if defined(__wasm__) || defined(AIM_DISABLE_PTHREADS)
+struct aim_pool { int dummy; };
+static struct aim_pool *aim_pool_create(int32_t n_workers) { (void)n_workers; return NULL; }
+static void aim_pool_destroy(struct aim_pool *pool) { (void)pool; }
+#else
 struct aim_pool;
 static struct aim_pool *aim_pool_create(int32_t n_workers);
 static void aim_pool_destroy(struct aim_pool *pool);
+#endif
 
 aim_ctx *aim_ctx_create(int32_t backend, int32_t n_threads)
 {
-    if (backend < AIM_EXEC_SERIAL || backend > AIM_EXEC_CUSTOM) {
+    if (backend < AIM_EXEC_SERIAL || backend > AIM_EXEC_GCD) {
         return NULL;
     }
+#if !defined(AIM_HAVE_GCD)
+    if (backend == AIM_EXEC_GCD) backend = AIM_EXEC_OSTHREAD;
+#endif
     aim_ctx *ctx = (aim_ctx *)calloc(1, sizeof(aim_ctx));
     if (!ctx) {
         return NULL;
     }
     int32_t nt = (n_threads <= 0) ? aim_available_processors() : n_threads;
+#if defined(__wasm__) || defined(AIM_DISABLE_PTHREADS)
+    if (backend != AIM_EXEC_CUSTOM) {
+        nt = 1;
+        backend = AIM_EXEC_SERIAL;
+    }
+#endif
 #ifndef _OPENMP
     if (backend == AIM_EXEC_OPENMP) {
         backend = AIM_EXEC_OSTHREAD;
@@ -113,6 +145,7 @@ int32_t aim_ctx_set_custom_executor(aim_ctx *ctx, aim_executor_fn exec_fn, void 
 int32_t aim_ctx_set_basin_kinetic(aim_ctx *ctx, aim_kinetic_eval_fn eval, void *user, aim_int n_scratch)
 {
     if (!ctx || n_scratch < 0) return AIM_ERR_ARG;
+    if (eval && (uint64_t)n_scratch > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
     ctx->kinetic_eval = eval;
     ctx->kinetic_user = eval ? user : NULL;
     ctx->kinetic_n_scratch = eval ? n_scratch : 0;
@@ -128,6 +161,7 @@ int32_t aim_ctx_set_basin_guide(aim_ctx *ctx, const aim_density_source *guide)
         return AIM_OK;
     }
     if (!guide->eval || guide->n_scratch < 0) return AIM_ERR_ARG;
+    if ((uint64_t)guide->n_scratch > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
     ctx->guide = *guide;
     ctx->has_guide = 1;
     return AIM_OK;
@@ -151,12 +185,14 @@ int32_t aim_ctx_set_progress(aim_ctx *ctx, aim_progress_fn fn, void *user_data)
     return AIM_OK;
 }
 
+#ifdef AIM_HAVE_HDF5
 AIM_INTERNAL void aim_ctx_set_progress_phase(aim_ctx *ctx, int32_t phase_index, int32_t phase_count)
 {
     if (!ctx) return;
     ctx->progress_phase_idx = phase_index;
     ctx->progress_phase_cnt = phase_count;
 }
+#endif
 
 AIM_INTERNAL void aim_report_progress(
     const aim_ctx *ctx,
@@ -187,10 +223,8 @@ void aim_ctx_destroy(aim_ctx *ctx)
     free(ctx);
 }
 
-/* The items of one parallel loop, claimed in order from a counter under a lock, in guided chunks: about half an equal
- * share of what is left, never fewer than min_grain items. Early chunks are large, which keeps neighbouring items
- * together and claims few; the last are small, so threads finish together on uneven work and on fast and slow cores.
- * Which thread runs an item varies from run to run, but every worker writes its results per item, so they do not. */
+/* The guided chunk scheduler (POSIX/Win32 OS-thread workers; compiled out under wasm32 / AIM_DISABLE_PTHREADS). */
+#if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
 typedef struct aim_osqueue {
     aim_int      next;
     aim_int      n_items;
@@ -499,6 +533,30 @@ static int aim_pool_run(aim_pool *pool, aim_osqueue *q)
     aim_pool_unlock(pool);
     return 0;
 }
+#endif /* !__wasm__ && !AIM_DISABLE_PTHREADS */
+
+#if defined(AIM_HAVE_GCD)
+typedef struct aim_gcd_queue {
+    aim_int n_items;
+    int32_t n_workers;
+    aim_range_fn fn;
+    void *arg;
+} aim_gcd_queue;
+
+/* Each dispatch iteration owns one stable, contiguous range and worker id.
+ * GCD can schedule those partitions concurrently without moving reductions or
+ * per-worker scratch between logical workers. */
+static void aim_gcd_worker(void *opaque, size_t worker_id)
+{
+    aim_gcd_queue *q = (aim_gcd_queue *)opaque;
+    aim_int tid = (aim_int)worker_id;
+    aim_int width = q->n_items / (aim_int)q->n_workers;
+    aim_int extra = q->n_items % (aim_int)q->n_workers;
+    aim_int begin = tid * width + ((tid < extra) ? tid : extra);
+    aim_int end = begin + width + ((tid < extra) ? 1 : 0);
+    if (begin < end) q->fn(begin, end, (int32_t)worker_id, q->arg);
+}
+#endif
 
 AIM_INTERNAL void aim_parallel_for(const aim_ctx *ctx, aim_int n_items, aim_range_fn fn, void *arg)
 {
@@ -520,6 +578,20 @@ AIM_INTERNAL void aim_parallel_for(const aim_ctx *ctx, aim_int n_items, aim_rang
         return;
     }
 
+#if defined(AIM_HAVE_GCD)
+    if (backend == AIM_EXEC_GCD) {
+        aim_gcd_queue q;
+        q.n_items = n_items;
+        q.n_workers = nt;
+        q.fn = fn;
+        q.arg = arg;
+        dispatch_apply_f((size_t)nt, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+                         &q, aim_gcd_worker);
+        return;
+    }
+#endif
+
+#if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
 #ifdef _OPENMP
     if (backend == AIM_EXEC_OPENMP) {
         /* the guided claims of the OS-thread queue, under a named critical section (OpenMP 2.0, so MSVC builds it) */
@@ -619,6 +691,7 @@ AIM_INTERNAL void aim_parallel_for(const aim_ctx *ctx, aim_int n_items, aim_rang
         free(tasks);
         return;
     }
+#endif
 
     fn(0, n_items, 0, arg);
 }

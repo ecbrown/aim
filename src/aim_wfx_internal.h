@@ -55,8 +55,10 @@ AIM_INTERNAL aim_wfn *aim_finalize_raw_prim_wfn(
     int32_t n_mo, double *occ, double *mo_C, double *mo_C_im, const double *rdm1_mo_override,
     int32_t check_unit_mos, uint8_t *mo_spin,
     double *ortho_err_out, int32_t *perm_repaired_out, int32_t *status_out);
-AIM_INTERNAL double aim_wfx_hamiltonian_c_light(const char *buf);
+AIM_INTERNAL int32_t aim_wfx_hamiltonian_c_light(const char *buf, double *c_out);
+AIM_INTERNAL void aim_wfx_hamiltonian(const char *buf, char *word, size_t cap);
 AIM_INTERNAL int aim_wfx_is_four_component(const char *buf);
+AIM_INTERNAL aim_em_target aim_wfx_bind_wfn_em(aim_wfn *wfn);
 AIM_INTERNAL aim_em_target aim_wfx_bind_4c_em(aim_wfx_4c_density *density);
 AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
     const char *raw_buf, size_t raw_len, int32_t *format_out, double *ortho_err_out,
@@ -71,15 +73,26 @@ AIM_INTERNAL aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame(
     const char *raw_buf, size_t raw_len, int32_t frame_index,
     int32_t wfx_state, const char *density_kind, aim_wfx_frame_meta *meta_out, int32_t *status_out);
 
+AIM_INTERNAL int32_t aim_wfx_center_index(const aim_wfn *wfn, const double center[3]);
 AIM_INTERNAL int32_t aim_unfold_raw_primitives_ex(
     const aim_wfn *wfn, int32_t **ctr_out, int32_t **typ_out, int32_t **lxyz_out,
     double **exp_out, double **mo_prim_out, double **mo_prim_im_out);
 
+AIM_INTERNAL int aim_json_is_path(const char *path);
+AIM_INTERNAL char *aim_json_read_as_wfx(const char *path, size_t *len, int32_t *status);
 AIM_INTERNAL char *aim_wfx_read_entire_file(const char *path, size_t *len_out, int32_t *status_out);
 AIM_INTERNAL int aim_wfx_has_frames(const char *buf);
+/* Count explicit <Frame> records (zero for a standalone WFX). Requested arrays
+ * contain pointers into buf; the caller frees the arrays, never their elements. */
+AIM_INTERNAL int32_t aim_wfx_collect_frames(
+    const char *buf, const char ***opens_out, const char ***closes_out,
+    const char **sec_open_out, const char **sec_close_end_out, int32_t *count_out);
 AIM_INTERNAL int32_t aim_wfx_materialize_frame(
     const char *buf, size_t len, int32_t frame_index,
     char **mat_buf_out, size_t *mat_len_out, aim_wfx_frame_meta *meta_out, int32_t *status_out);
 AIM_INTERNAL int32_t aim_wfx_parse_em_extensions(const char *buf, size_t len, aim_em_target *tgt);
+#if defined(AIM_HAVE_HDF5)
+AIM_INTERNAL int32_t aim_wfx_parse_rdm_archive_buffer(const char *buf, aim_rdm_archive **archive_out);
+#endif
 
 #endif /* AIM_WFX_INTERNAL_H */

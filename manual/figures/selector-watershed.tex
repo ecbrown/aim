@@ -1,0 +1,47 @@
+% Copyright (C) 2026 Eric Brown
+\documentclass[border=5pt,tikz]{standalone}
+\usepackage{amsmath,amssymb}
+\usetikzlibrary{arrows.meta,calc,positioning}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{orange}{HTML}{A55427}
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}[
+  font=\small,
+  >=Stealth,
+  every node/.style={text=ink},
+  flow/.style={-{Stealth[length=2.1mm,width=1.5mm]},line width=1.15pt}
+]
+% Chalkboard watershed analogy (Calculus I level)
+\path[fill=blue!7]   (-5.8,-2.8) rectangle (0.0,3.0);
+\path[fill=orange!7] (0.0,-2.8)  rectangle (5.8,3.0);
+
+% Watershed divide / IAS ridge
+\draw[teal,line width=2.0pt] (0.0,-2.55) .. controls (0.12,-1.1) and (-0.12,1.1) .. (0.0,2.55);
+\node[teal,font=\bfseries,fill=white,inner sep=2pt,anchor=north] at (0.0,2.92)
+  {Watershed Divide ($\partial\Omega$: $\nabla f \cdot \mathbf{n} = 0$)};
+
+% Peaks (attractors)
+\fill[blue] (-3.1,0.15) circle (3.2pt);
+\node[font=\bfseries,blue,anchor=north] at (-3.1,-0.10) {Peak $A$ ($r_A$)};
+\fill[orange] (3.1,0.15) circle (3.2pt);
+\node[font=\bfseries,orange,anchor=north] at (3.1,-0.10) {Peak $B$ ($r_B$)};
+
+% Uphill trajectories converging to peaks (no streamline crosses ridge)
+\foreach \y in {-2.0,-1.0,1.0,2.0} {
+  \draw[flow,blue] (-0.35,\y) .. controls (-1.4,\y*0.65) and (-2.3,\y*0.25) .. (-2.95,0.15+\y*0.04);
+  \draw[flow,orange] (0.35,\y) .. controls (1.4,\y*0.65) and (2.3,\y*0.25) .. (2.95,0.15+\y*0.04);
+}
+
+% Tangent + normal vectors on ridge
+\fill[teal] (0.02,0.0) circle (2.8pt);
+\draw[-{Stealth},ink,line width=1.2pt] (0.02,0.0) -- (1.15,0.0) node[right,font=\scriptsize] {$\mathbf{n}$ (normal)};
+\draw[-{Stealth},teal,line width=1.2pt] (0.02,0.0) -- (-0.08,1.25) node[left,font=\scriptsize,fill=white,inner sep=1pt] {$\nabla f \parallel$ surface};
+
+% Callout box
+\node[draw=ink!35,fill=white,rounded corners=2pt,align=center,font=\scriptsize,inner sep=4pt] at (0.0,-2.15)
+  {Every starting marble rolls \emph{uphill} along $+\nabla f$ inside one basin; none cross the ridge because $\nabla f \cdot \mathbf{n} = 0$.};
+\end{tikzpicture}
+\end{document}

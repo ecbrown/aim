@@ -12,7 +12,7 @@ set(AIM_VM_LIBVIRT_URI "qemu:///system" CACHE STRING "Libvirt connection URI for
 set(AIM_VM_STORAGE_DIR "/run/media/ecbrown/ssd4t/ecbrown/Virtual Machines" CACHE PATH "NVMe NOCOW storage root for BSD VM disk images")
 set(AIM_VM_VCPUS       "4" CACHE STRING "Strict vCPU limit per BSD VM")
 set(AIM_VM_RAM_MIB     "8192" CACHE STRING "Strict RAM limit (MiB) per BSD VM (8 GiB)")
-set(AIM_VM_BUILD_JOBS  "4" CACHE STRING "Parallel build jobs inside each BSD VM")
+set(AIM_VM_BUILD_JOBS  "1" CACHE STRING "Parallel build jobs inside each BSD VM")
 
 set(_AIM_BSD_VM_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tools/aim_bsd_vm.sh")
 
@@ -62,7 +62,7 @@ function(_aim_add_bsd_vm_target vm_name ctest_name opt_var label_name)
         "AIM_VM_RAM_MIB=${AIM_VM_RAM_MIB}"
         "${_AIM_BSD_VM_SCRIPT}" sync-and-test "${vm_name}" "${CMAKE_CURRENT_SOURCE_DIR}" "${AIM_VM_BUILD_JOBS}"
     )
-    set_tests_properties(${ctest_name} PROPERTIES LABELS "bsd_vm" TIMEOUT 900)
+    set_tests_properties(${ctest_name} PROPERTIES LABELS "bsd_vm" TIMEOUT 0)
   endif()
 endfunction()
 

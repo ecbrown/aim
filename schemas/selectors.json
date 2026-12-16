@@ -38,7 +38,7 @@
       "M3": "yes",
       "M4": "yes",
       "M5": "yes",
-      "verdict": "yellow",
+      "verdict": "provisional",
       "claims": [
         "FP-39",
         "FP-28",
@@ -74,7 +74,7 @@
     },
     {
       "id": "f_of_rho",
-      "field": "f(rho) with f' nonzero",
+      "field": "f(rho) with f' positive over the density range",
       "slice": "as rho",
       "M1": "yes",
       "M2": "yes",
@@ -82,7 +82,7 @@
       "M4": "yes",
       "M5": "yes",
       "verdict": "admissible",
-      "note": "same gradient lines and the same atoms as rho; not a different selector",
+      "note": "The positive derivative preserves oriented gradient lines, critical points and basins. The transform supplies a descriptor of the rho partition.",
       "claims": [
         "FP-12"
       ],

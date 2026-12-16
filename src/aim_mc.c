@@ -110,6 +110,20 @@ static int32_t aim_mc_total_species_count(const aim_mc_state *mc)
     return ((mc->e_wfn || mc->e_has_source) ? 1 : 0) + mc->n_species;
 }
 
+/* A callback has no overlap matrix to contract; its declared normalization
+ * supplies the analytic reference against which the raw quadrature is checked. */
+static double aim_mc_callback_trace(const aim_mc_state *mc, double n_particles)
+{
+    return mc->rdm_norm == AIM_MC_NORM_UNIT && n_particles > 0.0 ? 1.0 : n_particles;
+}
+
+static int aim_mc_callback_scratch_fits(aim_int density, aim_int kinetic)
+{
+    uint64_t max = SIZE_MAX / sizeof(double) - 16u;
+    uint64_t d = density > 0 ? (uint64_t)density : 1u;
+    return d <= max && (uint64_t)kinetic <= max - d;
+}
+
 static void aim_mc_update_scratch_size(aim_mc_state *mc)
 {
     if (!mc) return;
@@ -139,7 +153,7 @@ static void aim_mc_update_scratch_size(aim_mc_state *mc)
 static int32_t aim_mc_rebuild_centers(aim_mc_state *mc)
 {
     if (!mc) return AIM_ERR_ARG;
-    size_t cap = 0;
+    uint64_t cap = 0;
     if (mc->e_wfn && mc->e_wfn->n_atoms > 0) cap += (size_t)mc->e_wfn->n_atoms;
     else if (mc->e_has_source && mc->e_src.n_centers > 0) cap += (size_t)mc->e_src.n_centers;
     for (int32_t i = 0; i < mc->n_species; ++i) {
@@ -153,7 +167,7 @@ static int32_t aim_mc_rebuild_centers(aim_mc_state *mc)
         mc->n_centers = 0;
         return AIM_OK;
     }
-    if (cap > SIZE_MAX / (3u * sizeof(double))) return AIM_ERR_RANGE;
+    if (cap > INT32_MAX / 3 || cap > SIZE_MAX / (3u * sizeof(double))) return AIM_ERR_RANGE;
     double *buf = (double *)malloc(3u * cap * sizeof(double));
     if (!buf) return AIM_ERR_NOMEM;
     int32_t nc = 0;
@@ -263,6 +277,229 @@ static double aim_mc_gto_overlap_trace(
     return tr;
 }
 
+static int32_t aim_mc_gto_overlap_matrix(
+    int32_t n_prims, const double *center_xyz, const int32_t *prim_lxyz,
+    const double *prim_exp, double *overlap_out)
+{
+    if (n_prims <= 0 || !center_xyz || !prim_lxyz || !prim_exp || !overlap_out) return AIM_ERR_ARG;
+    size_t n2 = 0;
+    if (!aim_mc_mul_size((size_t)n_prims, (size_t)n_prims, &n2) || n2 > SIZE_MAX / sizeof(double)) {
+        return AIM_ERR_RANGE;
+    }
+    memset(overlap_out, 0, n2 * sizeof(double));
+    double Ex[7][7][14], Ey[7][7][14], Ez[7][7][14];
+    for (int32_t mu = 0; mu < n_prims; ++mu) {
+        const double *A = center_xyz + (size_t)3 * (size_t)mu;
+        const int32_t *la = prim_lxyz + (size_t)3 * (size_t)mu;
+        double aa = prim_exp[mu];
+        for (int32_t nu = mu; nu < n_prims; ++nu) {
+            const double *B = center_xyz + (size_t)3 * (size_t)nu;
+            const int32_t *lb = prim_lxyz + (size_t)3 * (size_t)nu;
+            double ab = prim_exp[nu];
+            double p = aa + ab;
+            if (!isfinite(p) || !(p > 0.0)) return AIM_ERR_RANGE;
+            double inv_p = 1.0 / p;
+            double mu_ab = aa * (ab * inv_p);
+            double dx = A[0] - B[0], dy = A[1] - B[1], dz = A[2] - B[2];
+            double r2 = dx * dx + dy * dy + dz * dz;
+            double ov = 0.0;
+            if (isfinite(r2) && isfinite(mu_ab) && !(mu_ab * r2 > 140.0)) {
+                double kab = exp(-mu_ab * r2);
+                double Px = A[0] + (ab * inv_p) * (B[0] - A[0]);
+                double Py = A[1] + (ab * inv_p) * (B[1] - A[1]);
+                double Pz = A[2] + (ab * inv_p) * (B[2] - A[2]);
+                if (!isfinite(kab) || !isfinite(Px) || !isfinite(Py) || !isfinite(Pz)) return AIM_ERR_RANGE;
+                aim_md_1d_gen(la[0], lb[0], p, Px - A[0], Px - B[0], kab, Ex);
+                aim_md_1d_gen(la[1], lb[1], p, Py - A[1], Py - B[1], 1.0, Ey);
+                aim_md_1d_gen(la[2], lb[2], p, Pz - A[2], Pz - B[2], 1.0, Ez);
+                ov = (AIM_MC_SQRT_PI * sqrt(inv_p)) * (AIM_MC_PI * inv_p) *
+                     Ex[la[0]][lb[0]][0] * Ey[la[1]][lb[1]][0] * Ez[la[2]][lb[2]][0];
+                if (!isfinite(ov)) return AIM_ERR_RANGE;
+            }
+            overlap_out[(size_t)mu * (size_t)n_prims + (size_t)nu] = ov;
+            overlap_out[(size_t)nu * (size_t)n_prims + (size_t)mu] = ov;
+        }
+    }
+    return AIM_OK;
+}
+
+/* Transform a stored AO 1-RDM P to C S P S C^T, while verifying that C is
+ * orthonormal in the same metric. The pair-tensor API has no room for a
+ * nonorthogonal metric, so accepting such an orbital basis would make its
+ * contraction test mathematically ambiguous. */
+static int32_t aim_mc_build_orbital_rdm(
+    int32_t n_ao, int32_t n_orb, const double *C, const double *P,
+    const double *S, double *rdm_out)
+{
+    if (n_ao <= 0 || n_orb <= 0 || !C || !P || !S || !rdm_out) return AIM_ERR_ARG;
+    size_t nao2 = 0, nao_norb = 0, norb2 = 0;
+    if (!aim_mc_mul_size((size_t)n_ao, (size_t)n_ao, &nao2) ||
+        !aim_mc_mul_size((size_t)n_ao, (size_t)n_orb, &nao_norb) ||
+        !aim_mc_mul_size((size_t)n_orb, (size_t)n_orb, &norb2) ||
+        nao2 > SIZE_MAX / sizeof(double) || nao_norb > SIZE_MAX / sizeof(double) ||
+        norb2 > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    if (!aim_mc_coords_ok(C, nao_norb) || !aim_mc_coords_ok(P, nao2) ||
+        !aim_mc_coords_ok(S, nao2)) return AIM_ERR_UNSUPPORTED;
+
+    double *sp = (double *)malloc(nao2 * sizeof(double));
+    double *sps = (double *)malloc(nao2 * sizeof(double));
+    double *cs = (double *)malloc(nao_norb * sizeof(double));
+    double *csp = (double *)malloc(nao_norb * sizeof(double));
+    double *metric = (double *)malloc(norb2 * sizeof(double));
+    if (!sp || !sps || !cs || !csp || !metric) {
+        free(sp); free(sps); free(cs); free(csp); free(metric);
+        return AIM_ERR_NOMEM;
+    }
+
+    int32_t rc = aim_dgemm(0, 0, n_ao, n_ao, n_ao, 1.0, S, P, 0.0, sp);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_ao, n_ao, n_ao, 1.0, sp, S, 0.0, sps);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_orb, n_ao, n_ao, 1.0, C, S, 0.0, cs);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_orb, n_orb, n_ao, 1.0, cs, C, 0.0, metric);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_orb, n_ao, n_ao, 1.0, C, sps, 0.0, csp);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_orb, n_orb, n_ao, 1.0, csp, C, 0.0, rdm_out);
+    if (rc == AIM_OK) {
+        for (int32_t p = 0; p < n_orb; ++p) {
+            for (int32_t q = 0; q < n_orb; ++q) {
+                double metric_pq = metric[(size_t)p * (size_t)n_orb + (size_t)q];
+                double rdm_pq = rdm_out[(size_t)p * (size_t)n_orb + (size_t)q];
+                if (!isfinite(metric_pq) || !isfinite(rdm_pq)) {
+                    rc = AIM_ERR_UNSUPPORTED;
+                    break;
+                }
+                double target = (p == q) ? 1.0 : 0.0;
+                if (fabs(metric_pq - target) > AIM_RDM2_TRACE_TOL ||
+                    fabs(rdm_pq - rdm_out[(size_t)q * (size_t)n_orb + (size_t)p]) >
+                        AIM_RDM2_TRACE_TOL * fmax(1.0, fmax(fabs(rdm_pq),
+                            fabs(rdm_out[(size_t)q * (size_t)n_orb + (size_t)p])))) {
+                    rc = AIM_ERR_UNSUPPORTED;
+                    break;
+                }
+            }
+            if (rc != AIM_OK) break;
+        }
+    }
+    free(sp); free(sps); free(cs); free(csp); free(metric);
+    return rc;
+}
+
+static int aim_mc_integer_particle_count(double n)
+{
+    return isfinite(n) && n >= 0.0 && fabs(n - nearbyint(n)) <= AIM_NELEC_TOL;
+}
+
+static int aim_mc_rdm_close(double actual, double expected)
+{
+    return isfinite(actual) && isfinite(expected) &&
+           fabs(actual - expected) <= AIM_RDM2_TRACE_TOL * fmax(1.0, fmax(fabs(actual), fabs(expected)));
+}
+
+static int32_t aim_mc_validate_ea_2rdm(
+    const aim_mc_state *mc, const aim_mc_species *sp,
+    int32_t n_e_orb, int32_t n_sp_orb, const double *gamma_ea)
+{
+    if (!mc || !sp || !gamma_ea || n_e_orb <= 0 || n_sp_orb <= 0) return AIM_ERR_ARG;
+    const aim_wfn *ew = mc->e_wfn;
+    if (mc->rdm_norm != AIM_MC_NORM_PARTICLE_COUNTING || !ew || mc->e_has_source ||
+        ew->mo_C_im || ew->n_no <= 0 || ew->nao <= 0 || !ew->no_C || !ew->dm1_ao ||
+        sp->is_callback || sp->n_orb <= 0 || !sp->mo_C || !sp->gamma_prim ||
+        n_e_orb != ew->n_no || n_sp_orb != sp->n_orb ||
+        !aim_mc_integer_particle_count(mc->e_n_electrons) ||
+        !aim_mc_integer_particle_count(sp->n_particles) ||
+        !aim_mc_rdm_close(ew->nelec, mc->e_n_electrons) ||
+        !aim_mc_rdm_close(sp->tr_rdm1, sp->n_particles)) return AIM_ERR_UNSUPPORTED;
+
+    size_t ne2 = 0, ns2 = 0, pair_dim = 0, total = 0;
+    if (!aim_mc_mul_size((size_t)n_e_orb, (size_t)n_e_orb, &ne2) ||
+        !aim_mc_mul_size((size_t)n_sp_orb, (size_t)n_sp_orb, &ns2) ||
+        !aim_mc_mul_size((size_t)n_e_orb, (size_t)n_sp_orb, &pair_dim) ||
+        !aim_mc_mul_size(pair_dim, pair_dim, &total) ||
+        ne2 > SIZE_MAX / sizeof(double) || ns2 > SIZE_MAX / sizeof(double) ||
+        total > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    if (!aim_mc_coords_ok(gamma_ea, total)) return AIM_ERR_PARSE;
+
+    size_t eao2 = 0, spao2 = 0;
+    if (!aim_mc_mul_size((size_t)ew->nao, (size_t)ew->nao, &eao2) ||
+        !aim_mc_mul_size((size_t)sp->n_prims, (size_t)sp->n_prims, &spao2) ||
+        eao2 > SIZE_MAX / sizeof(double) || spao2 > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *Se = (double *)malloc(eao2 * sizeof(double));
+    double *Ss = (double *)malloc(spao2 * sizeof(double));
+    double *De = (double *)malloc(ne2 * sizeof(double));
+    double *Ds = (double *)malloc(ns2 * sizeof(double));
+    if (!Se || !Ss || !De || !Ds) {
+        free(Se); free(Ss); free(De); free(Ds);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t rc = aim_md_int1e(ew, Se, NULL, NULL);
+    if (rc == AIM_OK) rc = aim_mc_gto_overlap_matrix(
+        sp->n_prims, sp->center_xyz, sp->prim_lxyz, sp->prim_exp, Ss);
+    if (rc == AIM_OK) rc = aim_mc_build_orbital_rdm(
+        ew->nao, ew->n_no, ew->no_C, ew->dm1_ao, Se, De);
+    if (rc == AIM_OK) rc = aim_mc_build_orbital_rdm(
+        sp->n_prims, sp->n_orb, sp->mo_C, sp->gamma_prim, Ss, Ds);
+    if (rc != AIM_OK) {
+        free(Se); free(Ss); free(De); free(Ds);
+        return rc;
+    }
+
+    double tr_e = 0.0, tr_s = 0.0;
+    for (int32_t i = 0; i < n_e_orb; ++i) tr_e += De[(size_t)i * (size_t)n_e_orb + (size_t)i];
+    for (int32_t a = 0; a < n_sp_orb; ++a) tr_s += Ds[(size_t)a * (size_t)n_sp_orb + (size_t)a];
+    if (!aim_mc_rdm_close(tr_e, mc->e_n_electrons) || !aim_mc_rdm_close(tr_s, sp->n_particles)) {
+        free(Se); free(Ss); free(De); free(Ds);
+        return AIM_ERR_UNSUPPORTED;
+    }
+
+    double tr_ea = 0.0;
+    for (size_t row = 0; row < pair_dim; ++row) {
+        for (size_t col = 0; col < pair_dim; ++col) {
+            double value = gamma_ea[row * pair_dim + col];
+            if (!aim_mc_rdm_close(value, gamma_ea[col * pair_dim + row])) {
+                free(Se); free(Ss); free(De); free(Ds);
+                return AIM_ERR_UNSUPPORTED;
+            }
+            if (row == col) tr_ea += value;
+        }
+    }
+    double expected_trace = mc->e_n_electrons * sp->n_particles;
+    if (!aim_mc_rdm_close(tr_ea, expected_trace)) {
+        free(Se); free(Ss); free(De); free(Ds);
+        return AIM_ERR_UNSUPPORTED;
+    }
+
+    for (int32_t i = 0; i < n_e_orb; ++i) {
+        for (int32_t j = 0; j < n_e_orb; ++j) {
+            double contracted = 0.0;
+            for (int32_t a = 0; a < n_sp_orb; ++a) {
+                size_t row = (size_t)i * (size_t)n_sp_orb + (size_t)a;
+                size_t col = (size_t)j * (size_t)n_sp_orb + (size_t)a;
+                contracted += gamma_ea[row * pair_dim + col];
+            }
+            double expected = sp->n_particles * De[(size_t)i * (size_t)n_e_orb + (size_t)j];
+            if (!aim_mc_rdm_close(contracted, expected)) {
+                free(Se); free(Ss); free(De); free(Ds);
+                return AIM_ERR_UNSUPPORTED;
+            }
+        }
+    }
+    for (int32_t a = 0; a < n_sp_orb; ++a) {
+        for (int32_t b = 0; b < n_sp_orb; ++b) {
+            double contracted = 0.0;
+            for (int32_t i = 0; i < n_e_orb; ++i) {
+                size_t row = (size_t)i * (size_t)n_sp_orb + (size_t)a;
+                size_t col = (size_t)i * (size_t)n_sp_orb + (size_t)b;
+                contracted += gamma_ea[row * pair_dim + col];
+            }
+            double expected = mc->e_n_electrons * Ds[(size_t)a * (size_t)n_sp_orb + (size_t)b];
+            if (!aim_mc_rdm_close(contracted, expected)) {
+                free(Se); free(Ss); free(De); free(Ds);
+                return AIM_ERR_UNSUPPORTED;
+            }
+        }
+    }
+    free(Se); free(Ss); free(De); free(Ds);
+    return AIM_OK;
+}
+
 static void aim_mc_monom_jet(int32_t k, double a, double x, int32_t order, double out[3])
 {
     double e = exp(-a * x * x);
@@ -283,10 +520,10 @@ static void aim_mc_eval_species_gto(
     const aim_mc_species *sp, const double xyz[3], int32_t deriv_order, double *prim_buf10,
     double *rho_out, double grad_out[3], double hess_out[9], double *G_out, double *K_out)
 {
-    const int32_t np = sp->n_prims;
+    const size_t np = (size_t)sp->n_prims;
     const int32_t jet_order = (deriv_order >= 2 || G_out || K_out) ? 2 : (deriv_order >= 1 ? 1 : 0);
     double jx[3] = {0.0}, jy[3] = {0.0}, jz[3] = {0.0};
-    for (int32_t mu = 0; mu < np; ++mu) {
+    for (size_t mu = 0; mu < np; ++mu) {
         const double *C = sp->center_xyz + 3 * mu;
         const int32_t *l = sp->prim_lxyz + 3 * mu;
         double a = sp->prim_exp[mu];
@@ -320,11 +557,11 @@ static void aim_mc_eval_species_gto(
             if (occ == 0.0) continue;
             const double *ci = sp->mo_C + (size_t)i * (size_t)np;
             double p0 = 0.0;
-            for (int32_t mu = 0; mu < np; ++mu) p0 += ci[mu] * prim_buf10[0 * np + mu];
+            for (size_t mu = 0; mu < np; ++mu) p0 += ci[mu] * prim_buf10[0 * np + mu];
             rho += occ * p0 * p0;
             if (jet_order >= 1) {
                 double px = 0.0, py = 0.0, pz = 0.0;
-                for (int32_t mu = 0; mu < np; ++mu) {
+                for (size_t mu = 0; mu < np; ++mu) {
                     px += ci[mu] * prim_buf10[1 * np + mu];
                     py += ci[mu] * prim_buf10[2 * np + mu];
                     pz += ci[mu] * prim_buf10[3 * np + mu];
@@ -334,7 +571,7 @@ static void aim_mc_eval_species_gto(
                 gz += 2.0 * occ * p0 * pz;
                 if (jet_order >= 2) {
                     double pxx = 0.0, pxy = 0.0, pxz = 0.0, pyy = 0.0, pyz = 0.0, pzz = 0.0;
-                    for (int32_t mu = 0; mu < np; ++mu) {
+                    for (size_t mu = 0; mu < np; ++mu) {
                         pxx += ci[mu] * prim_buf10[4 * np + mu];
                         pxy += ci[mu] * prim_buf10[5 * np + mu];
                         pxz += ci[mu] * prim_buf10[6 * np + mu];
@@ -354,7 +591,7 @@ static void aim_mc_eval_species_gto(
             }
         }
     } else {
-        for (int32_t mu = 0; mu < np; ++mu) {
+        for (size_t mu = 0; mu < np; ++mu) {
             double m0 = prim_buf10[0 * np + mu];
             double mx = jet_order >= 1 ? prim_buf10[1 * np + mu] : 0.0;
             double my = jet_order >= 1 ? prim_buf10[2 * np + mu] : 0.0;
@@ -365,7 +602,7 @@ static void aim_mc_eval_species_gto(
             double myy = jet_order >= 2 ? prim_buf10[7 * np + mu] : 0.0;
             double myz = jet_order >= 2 ? prim_buf10[8 * np + mu] : 0.0;
             double mzz = jet_order >= 2 ? prim_buf10[9 * np + mu] : 0.0;
-            for (int32_t nu = mu; nu < np; ++nu) {
+            for (size_t nu = mu; nu < np; ++nu) {
                 double gmn = sp->gamma_prim[(size_t)mu * (size_t)np + (size_t)nu];
                 if (gmn == 0.0) continue;
                 double w = (mu == nu) ? gmn : 2.0 * gmn;
@@ -586,24 +823,43 @@ void aim_mc_state_destroy(aim_mc_state *mc)
     free(mc);
 }
 
+/* Publish a replacement electron source only after its centers are ready. */
+static int32_t aim_mc_replace_electrons(aim_mc_state *mc, aim_mc_state *next)
+{
+    next->center_xyz = NULL;
+    int32_t rc = aim_mc_rebuild_centers(next);
+    if (rc != AIM_OK) return rc;
+    aim_mc_update_scratch_size(next);
+    free(mc->center_xyz);
+    if (mc->e_owned_wfn != next->e_owned_wfn) aim_wfn_destroy(mc->e_owned_wfn);
+    *mc = *next;
+    return AIM_OK;
+}
+
 int32_t aim_mc_state_attach_electrons_wfn(aim_mc_state *mc, const aim_wfn *wfn_borrowed)
 {
     if (!mc || !wfn_borrowed || wfn_borrowed->n_atoms <= 0 || wfn_borrowed->nao <= 0) {
         return AIM_ERR_ARG;
     }
-    if (mc->e_owned_wfn && mc->e_owned_wfn != wfn_borrowed) {
-        aim_wfn_destroy(mc->e_owned_wfn);
-        mc->e_owned_wfn = NULL;
+    if (mc->n_species >= AIM_MC_MAX_SPECIES) return AIM_ERR_RANGE;
+    aim_mc_state next = *mc;
+    if (wfn_borrowed != next.e_owned_wfn) next.e_owned_wfn = NULL;
+    next.e_wfn = wfn_borrowed;
+    next.e_has_source = 0;
+    memset(&next.e_src, 0, sizeof(next.e_src));
+    next.e_kin = NULL;
+    next.e_kin_user = NULL;
+    next.e_kin_n_scratch = 0;
+    next.e_n_electrons = wfn_borrowed->nelec;
+    for (int32_t i = 0; i < next.n_species; ++i) {
+        const aim_mc_species *sp = &next.species[i];
+        if (sp->has_ea_2rdm) {
+            int32_t rdm_rc = aim_mc_validate_ea_2rdm(
+                &next, sp, sp->ea_n_e_orb, sp->ea_n_sp_orb, sp->gamma_ea);
+            if (rdm_rc != AIM_OK) return rdm_rc;
+        }
     }
-    mc->e_wfn = wfn_borrowed;
-    mc->e_has_source = 0;
-    memset(&mc->e_src, 0, sizeof(mc->e_src));
-    mc->e_kin = NULL;
-    mc->e_kin_user = NULL;
-    mc->e_kin_n_scratch = 0;
-    mc->e_n_electrons = wfn_borrowed->nelec;
-    aim_mc_update_scratch_size(mc);
-    return aim_mc_rebuild_centers(mc);
+    return aim_mc_replace_electrons(mc, &next);
 }
 
 int32_t aim_mc_state_attach_electrons_source(
@@ -616,19 +872,40 @@ int32_t aim_mc_state_attach_electrons_source(
         (kinetic_eval && kinetic_n_scratch < 0)) {
         return AIM_ERR_ARG;
     }
-    if (mc->e_owned_wfn) {
-        aim_wfn_destroy(mc->e_owned_wfn);
-        mc->e_owned_wfn = NULL;
+    for (int32_t i = 0; i < mc->n_species; ++i) {
+        if (mc->species[i].has_ea_2rdm) return AIM_ERR_UNSUPPORTED;
     }
-    mc->e_wfn = NULL;
-    mc->e_has_source = 1;
-    mc->e_src = *source;
-    mc->e_kin = kinetic_eval;
-    mc->e_kin_user = kinetic_eval ? kinetic_user : NULL;
-    mc->e_kin_n_scratch = kinetic_eval ? kinetic_n_scratch : 0;
-    mc->e_n_electrons = n_electrons;
+    if (mc->n_species >= AIM_MC_MAX_SPECIES ||
+        !aim_mc_callback_scratch_fits(source->n_scratch, kinetic_eval ? kinetic_n_scratch : 0)) return AIM_ERR_RANGE;
+    aim_mc_state next = *mc;
+    next.e_owned_wfn = NULL;
+    next.e_wfn = NULL;
+    next.e_has_source = 1;
+    next.e_src = *source;
+    next.e_kin = kinetic_eval;
+    next.e_kin_user = kinetic_eval ? kinetic_user : NULL;
+    next.e_kin_n_scratch = kinetic_eval ? kinetic_n_scratch : 0;
+    next.e_n_electrons = n_electrons;
+    return aim_mc_replace_electrons(mc, &next);
+}
+
+static int32_t aim_mc_append_species(aim_mc_state *mc, aim_mc_species *sp)
+{
+    aim_mc_species *species = (aim_mc_species *)realloc(mc->species,
+        (size_t)(mc->n_species + 1) * sizeof(*species));
+    if (!species) {
+        aim_mc_species_free(sp);
+        return AIM_ERR_NOMEM;
+    }
+    mc->species = species;
+    species[mc->n_species++] = *sp;
+    int32_t rc = aim_mc_rebuild_centers(mc);
+    if (rc != AIM_OK) {
+        aim_mc_species_free(&species[--mc->n_species]);
+        return rc;
+    }
     aim_mc_update_scratch_size(mc);
-    return aim_mc_rebuild_centers(mc);
+    return AIM_OK;
 }
 
 static int32_t aim_mc_add_species_gto_ex(
@@ -656,6 +933,8 @@ static int32_t aim_mc_add_species_gto_ex(
         (have_mo && !aim_mc_mul_size((size_t)n_orb, np, &norb_np))) {
         return AIM_ERR_RANGE;
     }
+    if (n_prims > INT32_MAX / 3 || np2 > SIZE_MAX / sizeof(double) ||
+        norb_np > SIZE_MAX / sizeof(double) || np > (SIZE_MAX / sizeof(double) - 16u) / 10u) return AIM_ERR_RANGE;
     if (!aim_mc_coords_ok(center_xyz, n_ctr3) || !aim_mc_coords_ok(prim_exp, np)) {
         return AIM_ERR_PARSE;
     }
@@ -705,6 +984,10 @@ static int32_t aim_mc_add_species_gto_ex(
                 aim_mc_species_free(&sp);
                 return AIM_ERR_PARSE;
             }
+            if ((int64_t)lx + ly + lz > AIM_MAX_ANGULAR_MOMENTUM) {
+                aim_mc_species_free(&sp);
+                return AIM_ERR_UNSUPPORTED;
+            }
             sp.prim_lxyz[3 * mu + 0] = lx;
             sp.prim_lxyz[3 * mu + 1] = ly;
             sp.prim_lxyz[3 * mu + 2] = lz;
@@ -722,14 +1005,27 @@ static int32_t aim_mc_add_species_gto_ex(
     if (have_mo) {
         memcpy(sp.mo_occ, mo_occ, (size_t)n_orb * sizeof(double));
         memcpy(sp.mo_C, mo_C, norb_np * sizeof(double));
+        double *weighted = (double *)malloc(norb_np * sizeof(double));
+        if (!weighted) {
+            aim_mc_species_free(&sp);
+            return AIM_ERR_NOMEM;
+        }
         for (int32_t i = 0; i < n_orb; ++i) {
-            double occ = mo_occ[i];
-            const double *ci = mo_C + (size_t)i * np;
-            for (int32_t mu = 0; mu < n_prims; ++mu) {
-                for (int32_t nu = 0; nu < n_prims; ++nu) {
-                    sp.gamma_prim[(size_t)mu * np + (size_t)nu] += occ * ci[mu] * ci[nu];
-                }
+            double *row = weighted + (size_t)i * np;
+            int32_t rc = aim_dcopy(n_prims, sp.mo_C + (size_t)i * np, row);
+            if (rc == AIM_OK) rc = aim_dscal(n_prims, sp.mo_occ[i], row);
+            if (rc != AIM_OK) {
+                free(weighted);
+                aim_mc_species_free(&sp);
+                return rc;
             }
+        }
+        int32_t rc = aim_dgemm(1, 0, n_prims, n_prims, n_orb, 1.0,
+                               sp.mo_C, weighted, 0.0, sp.gamma_prim);
+        free(weighted);
+        if (rc != AIM_OK) {
+            aim_mc_species_free(&sp);
+            return rc;
         }
     } else {
         for (int32_t mu = 0; mu < n_prims; ++mu) {
@@ -749,16 +1045,11 @@ static int32_t aim_mc_add_species_gto_ex(
 
     sp.tr_rdm1 = aim_mc_gto_overlap_trace(sp.n_prims, sp.center_xyz, sp.prim_lxyz, sp.prim_exp, sp.gamma_prim);
 
-    aim_mc_species *narr = (aim_mc_species *)realloc(
-        mc->species, (size_t)(mc->n_species + 1) * sizeof(aim_mc_species));
-    if (!narr) {
+    if (!isfinite(sp.tr_rdm1)) {
         aim_mc_species_free(&sp);
-        return AIM_ERR_NOMEM;
+        return AIM_ERR_RANGE;
     }
-    mc->species = narr;
-    mc->species[mc->n_species++] = sp;
-    aim_mc_update_scratch_size(mc);
-    return aim_mc_rebuild_centers(mc);
+    return aim_mc_append_species(mc, &sp);
 }
 
 int32_t aim_mc_state_add_species_gto(
@@ -786,6 +1077,8 @@ int32_t aim_mc_state_add_species_source(
         (kinetic_eval && kinetic_n_scratch < 0)) {
         return AIM_ERR_ARG;
     }
+    if (source->n_centers < 0 || (source->n_centers && !source->center_xyz)) return AIM_ERR_ARG;
+    if (!aim_mc_callback_scratch_fits(source->n_scratch, kinetic_eval ? kinetic_n_scratch : 0)) return AIM_ERR_RANGE;
     if (aim_mc_total_species_count(mc) >= AIM_MC_MAX_SPECIES) return AIM_ERR_RANGE;
 
     aim_mc_species sp;
@@ -797,19 +1090,13 @@ int32_t aim_mc_state_add_species_source(
     sp.statistics = statistics;
     sp.is_callback = 1;
     sp.n_particles = n_particles;
-    sp.tr_rdm1 = n_particles;
+    sp.tr_rdm1 = aim_mc_callback_trace(mc, n_particles);
     sp.cb_src = *source;
     sp.cb_kin = kinetic_eval;
     sp.cb_kin_user = kinetic_eval ? kinetic_user : NULL;
     sp.cb_kin_n_scratch = kinetic_eval ? kinetic_n_scratch : 0;
 
-    aim_mc_species *narr = (aim_mc_species *)realloc(
-        mc->species, (size_t)(mc->n_species + 1) * sizeof(aim_mc_species));
-    if (!narr) return AIM_ERR_NOMEM;
-    mc->species = narr;
-    mc->species[mc->n_species++] = sp;
-    aim_mc_update_scratch_size(mc);
-    return aim_mc_rebuild_centers(mc);
+    return aim_mc_append_species(mc, &sp);
 }
 
 int32_t aim_mc_state_set_species_ea_2rdm(
@@ -826,7 +1113,9 @@ int32_t aim_mc_state_set_species_ea_2rdm(
         total > SIZE_MAX / sizeof(double)) {
         return AIM_ERR_RANGE;
     }
-    if (!aim_mc_coords_ok(gamma_ea, total)) return AIM_ERR_PARSE;
+    aim_mc_species *sp = &mc->species[quantum_species_idx];
+    int32_t rdm_rc = aim_mc_validate_ea_2rdm(mc, sp, n_e_orb, n_sp_orb, gamma_ea);
+    if (rdm_rc != AIM_OK) return rdm_rc;
 
     double *copy = (double *)malloc(total * sizeof(double));
     if (!copy) return AIM_ERR_NOMEM;
@@ -841,7 +1130,6 @@ int32_t aim_mc_state_set_species_ea_2rdm(
         }
     }
 
-    aim_mc_species *sp = &mc->species[quantum_species_idx];
     free(sp->gamma_ea);
     sp->gamma_ea = copy;
     sp->has_ea_2rdm = 1;
@@ -856,10 +1144,9 @@ static const char *aim_mc_find_tag_in_span(const char *start, const char *end, c
 {
     if (!start || !end || !tag || end <= start) return NULL;
     size_t tlen = strlen(tag);
-    for (const char *p = start; p + tlen <= end; ++p) {
+    for (const char *p = start; (size_t)(end - p) >= tlen; ++p) {
         if (*p == '<' && strncmp(p, tag, tlen) == 0) {
-            const char *gt = strchr(p, '>');
-            if (gt && gt < end) return gt + 1;
+            return p + tlen;
         }
     }
     return NULL;
@@ -869,7 +1156,7 @@ static const char *aim_mc_find_literal_in_span(const char *start, const char *en
 {
     if (!start || !end || !lit || end <= start) return NULL;
     size_t llen = strlen(lit);
-    for (const char *p = start; p + llen <= end; ++p) {
+    for (const char *p = start; (size_t)(end - p) >= llen; ++p) {
         if (strncmp(p, lit, llen) == 0) return p;
     }
     return NULL;
@@ -880,7 +1167,7 @@ static int aim_mc_expect_lit(const char **pp, const char *end, const char *lit)
     const char *p = *pp;
     size_t n = strlen(lit);
     while (p < end && isspace((unsigned char)*p)) ++p;
-    if (p + n > end || strncmp(p, lit, n) != 0) return 0;
+    if ((size_t)(end - p) < n || strncmp(p, lit, n) != 0) return 0;
     *pp = p + n;
     return 1;
 }
@@ -984,7 +1271,7 @@ aim_mc_state *aim_mc_state_load_buffer(const char *buf, size_t len, int32_t *sta
     if (!aim_mc_block_ints_span(sec_body, sec_close,
                                   "<Number of Quantum Species>", "</Number of Quantum Species>",
                                   1, &n_sp) ||
-        n_sp <= 0 || n_sp >= AIM_MC_MAX_SPECIES) {
+        n_sp <= 0 || n_sp > AIM_MC_MAX_SPECIES) {
         if (status_out) *status_out = AIM_ERR_PARSE;
         return NULL;
     }
@@ -1074,7 +1361,8 @@ aim_mc_state *aim_mc_state_load_buffer(const char *buf, size_t len, int32_t *sta
         }
 
         size_t np = (size_t)n_prims, n_ctr3 = 0, np2 = 0;
-        if (!aim_mc_mul_size(np, 3u, &n_ctr3) || !aim_mc_mul_size(np, np, &np2)) {
+        if (!aim_mc_mul_size(np, 3u, &n_ctr3) || !aim_mc_mul_size(np, np, &np2) ||
+            n_ctr3 > SIZE_MAX / sizeof(double) || np2 > SIZE_MAX / sizeof(double)) {
             aim_mc_state_destroy(mc);
             if (status_out) *status_out = AIM_ERR_RANGE;
             return NULL;
@@ -1117,7 +1405,7 @@ aim_mc_state *aim_mc_state_load_buffer(const char *buf, size_t len, int32_t *sta
             if (aim_mc_block_ints_span(sp_body, sp_close, "<Species Natural Orbitals Count>", "</Species Natural Orbitals Count>", 1, &n_orb) &&
                 n_orb > 0) {
                 size_t norb_np = 0;
-                if (!aim_mc_mul_size((size_t)n_orb, np, &norb_np)) {
+                if (!aim_mc_mul_size((size_t)n_orb, np, &norb_np) || norb_np > SIZE_MAX / sizeof(double)) {
                     add_rc = AIM_ERR_RANGE;
                 } else {
                     double *occ = (double *)malloc((size_t)n_orb * sizeof(double));
@@ -1161,9 +1449,14 @@ aim_mc_state *aim_mc_state_load_buffer(const char *buf, size_t len, int32_t *sta
             }
             size_t pd = 0, tot_ea = 0;
             if (!aim_mc_mul_size((size_t)dims[0], (size_t)dims[1], &pd) ||
-                !aim_mc_mul_size(pd, pd, &tot_ea)) {
+                !aim_mc_mul_size(pd, pd, &tot_ea) || tot_ea > SIZE_MAX / sizeof(double)) {
                 aim_mc_state_destroy(mc);
                 if (status_out) *status_out = AIM_ERR_RANGE;
+                return NULL;
+            }
+            if (tot_ea > (size_t)(sp_close - p_ea)) {
+                aim_mc_state_destroy(mc);
+                if (status_out) *status_out = AIM_ERR_PARSE;
                 return NULL;
             }
             double *g_ea = (double *)malloc(tot_ea * sizeof(double));
@@ -1216,7 +1509,7 @@ int32_t aim_mc_state_get_info(const aim_mc_state *mc, aim_mc_state_info *info_ou
     info_out->n_quantum_species = mc->n_species;
     info_out->total_species = aim_mc_total_species_count(mc);
     info_out->n_electrons = mc->e_n_electrons;
-    double tr_g = info_out->has_electrons ? mc->e_n_electrons : 0.0;
+    double tr_g = mc->e_has_source ? aim_mc_callback_trace(mc, mc->e_n_electrons) : mc->e_n_electrons;
     for (int32_t s = 0; s < mc->n_species; ++s) {
         tr_g += mc->species[s].tr_rdm1 / mc->species[s].mass_me;
     }
@@ -1242,7 +1535,7 @@ int32_t aim_mc_state_get_species_info(
         info_out->n_prims = mc->e_wfn ? mc->e_wfn->nao : 0;
         info_out->n_orb = mc->e_wfn ? mc->e_wfn->n_no : 0;
         info_out->n_particles = mc->e_n_electrons;
-        info_out->tr_rdm1 = mc->e_n_electrons;
+        info_out->tr_rdm1 = mc->e_has_source ? aim_mc_callback_trace(mc, mc->e_n_electrons) : mc->e_n_electrons;
         return AIM_OK;
     }
     const aim_mc_species *sp = &mc->species[total_species_idx - has_e];
@@ -1263,10 +1556,392 @@ int32_t aim_mc_state_get_species_info(
     return AIM_OK;
 }
 
+int32_t aim_mc_state_get_species_ea_2rdm(
+    const aim_mc_state *mc, int32_t quantum_species_idx,
+    aim_mc_species_info *species_info_out, size_t capacity,
+    double *gamma_ea_out, size_t *n_values_out)
+{
+    if (!mc || quantum_species_idx < 0 || quantum_species_idx >= mc->n_species ||
+        !species_info_out || !n_values_out || (!gamma_ea_out && capacity != 0u)) {
+        return AIM_ERR_ARG;
+    }
+    const aim_mc_species *sp = &mc->species[quantum_species_idx];
+    int32_t has_e = (mc->e_wfn || mc->e_has_source) ? 1 : 0;
+    int32_t info_rc = aim_mc_state_get_species_info(
+        mc, quantum_species_idx + has_e, species_info_out);
+    if (info_rc != AIM_OK) return info_rc;
+    if (!sp->has_ea_2rdm || !sp->gamma_ea) {
+        *n_values_out = 0u;
+        return AIM_ERR_UNSUPPORTED;
+    }
+    size_t pair_dim = 0, total = 0;
+    if (sp->ea_n_e_orb <= 0 || sp->ea_n_sp_orb <= 0 ||
+        !aim_mc_mul_size((size_t)sp->ea_n_e_orb, (size_t)sp->ea_n_sp_orb, &pair_dim) ||
+        !aim_mc_mul_size(pair_dim, pair_dim, &total) || total > SIZE_MAX / sizeof(double)) {
+        *n_values_out = 0u;
+        return AIM_ERR_RANGE;
+    }
+    *n_values_out = total;
+    if (!gamma_ea_out) return AIM_OK;
+    if (capacity < total) return AIM_ERR_RANGE;
+    memcpy(gamma_ea_out, sp->gamma_ea, total * sizeof(double));
+    return AIM_OK;
+}
+
+typedef struct aim_mc_ea_shell {
+    int32_t nfunc;
+    int32_t *ao;
+    int32_t has_electron_basis;
+    int32_t has_species_basis;
+} aim_mc_ea_shell;
+
+/* Make a temporary AO view containing the electronic AO functions followed by
+ * the species primitive functions. The integral handle copies the primitive
+ * descriptors during construction, so the view owns only these two arrays. */
+static int32_t aim_mc_ea_composite_basis(
+    const aim_wfn *ew, const aim_mc_species *sp, aim_wfn *basis,
+    int32_t **offsets_out, aim_prim_term **terms_out)
+{
+    if (!ew || !sp || !basis || !offsets_out || !terms_out || ew->nao <= 0 ||
+        ew->n_atoms <= 0 || !ew->ao_term_off || !ew->terms || !ew->atomic_Z || !ew->atom_xyz ||
+        sp->n_prims <= 0 || !sp->center_xyz || !sp->prim_lxyz || !sp->prim_exp) return AIM_ERR_UNSUPPORTED;
+
+    size_t n_ao = (size_t)ew->nao + (size_t)sp->n_prims;
+    if (n_ao > (size_t)AIM_MAX_SQUARE || n_ao > (size_t)INT32_MAX) return AIM_ERR_RANGE;
+    int32_t n_e_terms = ew->ao_term_off[ew->nao];
+    if (n_e_terms <= 0) return AIM_ERR_UNSUPPORTED;
+    for (int32_t i = 0; i < ew->nao; ++i) {
+        if (ew->ao_term_off[i] < 0 || ew->ao_term_off[i + 1] <= ew->ao_term_off[i] ||
+            ew->ao_term_off[i + 1] > n_e_terms) return AIM_ERR_UNSUPPORTED;
+    }
+    size_t n_terms = (size_t)n_e_terms + (size_t)sp->n_prims;
+    if (n_terms > (size_t)INT32_MAX || n_ao + 1u > SIZE_MAX / sizeof(int32_t) ||
+        n_terms > SIZE_MAX / sizeof(aim_prim_term)) return AIM_ERR_RANGE;
+
+    int32_t *offsets = (int32_t *)malloc((n_ao + 1u) * sizeof(*offsets));
+    aim_prim_term *terms = (aim_prim_term *)malloc(n_terms * sizeof(*terms));
+    if (!offsets || !terms) {
+        free(offsets);
+        free(terms);
+        return AIM_ERR_NOMEM;
+    }
+    memcpy(offsets, ew->ao_term_off, (size_t)(ew->nao + 1) * sizeof(*offsets));
+    memcpy(terms, ew->terms, (size_t)n_e_terms * sizeof(*terms));
+    for (int32_t mu = 0; mu < sp->n_prims; ++mu) {
+        size_t idx = (size_t)ew->nao + (size_t)mu;
+        offsets[idx] = n_e_terms + mu;
+        aim_prim_term *term = &terms[(size_t)n_e_terms + (size_t)mu];
+        term->center[0] = sp->center_xyz[(size_t)3 * (size_t)mu + 0u];
+        term->center[1] = sp->center_xyz[(size_t)3 * (size_t)mu + 1u];
+        term->center[2] = sp->center_xyz[(size_t)3 * (size_t)mu + 2u];
+        term->alpha = sp->prim_exp[mu];
+        term->weight = 1.0;
+        term->exp_xyz[0] = sp->prim_lxyz[(size_t)3 * (size_t)mu + 0u];
+        term->exp_xyz[1] = sp->prim_lxyz[(size_t)3 * (size_t)mu + 1u];
+        term->exp_xyz[2] = sp->prim_lxyz[(size_t)3 * (size_t)mu + 2u];
+    }
+    offsets[n_ao] = (int32_t)n_terms;
+
+    memset(basis, 0, sizeof(*basis));
+    basis->n_atoms = ew->n_atoms;
+    basis->atomic_Z = ew->atomic_Z;
+    basis->atom_xyz = ew->atom_xyz;
+    basis->nao = (int32_t)n_ao;
+    basis->ao_term_off = offsets;
+    basis->terms = terms;
+    *offsets_out = offsets;
+    *terms_out = terms;
+    return AIM_OK;
+}
+
+static int aim_mc_ea_tensor_extent(const size_t dims[4], size_t *extent_out)
+{
+    size_t n01 = 0, n23 = 0;
+    return dims && extent_out && aim_mc_mul_size(dims[0], dims[1], &n01) &&
+           aim_mc_mul_size(dims[2], dims[3], &n23) && aim_mc_mul_size(n01, n23, extent_out);
+}
+
+/* Contract the first species MO axis of canonical Gamma[i,a,j,b], while
+ * writing [i,j,k,b] for only one requested species shell k. This avoids a
+ * full Gamma-to-AO 4-tensor and lets the later electron transforms stay in a
+ * single species shell-pair block. */
+static int32_t aim_mc_ea_project_first_species_axis(
+    const double *gamma_ea, double *output, int32_t n_e_orb, int32_t n_sp_orb,
+    const aim_mc_ea_shell *shell, const aim_wfn *ew, const aim_mc_species *sp)
+{
+    if (!gamma_ea || !output || n_e_orb <= 0 || n_sp_orb <= 0 || !shell || !shell->ao || !ew || !sp) {
+        return AIM_ERR_ARG;
+    }
+    size_t dims[4] = {(size_t)n_e_orb, (size_t)n_e_orb,
+                      (size_t)shell->nfunc, (size_t)n_sp_orb};
+    size_t extent = 0;
+    if (!aim_mc_ea_tensor_extent(dims, &extent) || extent > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    for (int32_t i = 0; i < n_e_orb; ++i) {
+        for (int32_t j = 0; j < n_e_orb; ++j) {
+            for (int32_t k = 0; k < shell->nfunc; ++k) {
+                int32_t ao = shell->ao[k];
+                for (int32_t b = 0; b < n_sp_orb; ++b) {
+                    double sum = 0.0, correction = 0.0;
+                    for (int32_t a = 0; a < n_sp_orb; ++a) {
+                        double c = 0.0;
+                        if (ao >= ew->nao && ao < ew->nao + sp->n_prims) {
+                            c = sp->mo_C[(size_t)a * (size_t)sp->n_prims + (size_t)(ao - ew->nao)];
+                        }
+                        size_t src = (((size_t)i * (size_t)n_sp_orb + (size_t)a) *
+                                      (size_t)n_e_orb + (size_t)j) * (size_t)n_sp_orb + (size_t)b;
+                        double term = c * gamma_ea[src];
+                        if (!isfinite(term)) return AIM_ERR_RANGE;
+                        double y = term - correction;
+                        double next = sum + y;
+                        correction = (next - sum) - y;
+                        sum = next;
+                    }
+                    if (!isfinite(sum)) return AIM_ERR_RANGE;
+                    size_t dst = (((size_t)i * (size_t)n_e_orb + (size_t)j) *
+                                  (size_t)shell->nfunc + (size_t)k) * (size_t)n_sp_orb + (size_t)b;
+                    output[dst] = sum;
+                }
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+/* Transform one remaining MO axis into one shell's local AO functions. The
+ * input and output retain the axis order; indices from the other particle
+ * basis have zero coefficients in this role, even when aim_ints groups both
+ * species into the same integral shell. */
+static int32_t aim_mc_ea_project_axis_to_shell(
+    const double *input, double *output, const size_t dims[4], int32_t axis,
+    int32_t n_shell_func, int32_t electron_axis, const int32_t *ao_indices,
+    const aim_wfn *ew, const aim_mc_species *sp)
+{
+    if (!input || !output || !dims || axis < 0 || axis > 3 || n_shell_func <= 0 ||
+        !ao_indices || !ew || !sp) return AIM_ERR_ARG;
+    size_t outer = 1u, inner = 1u;
+    for (int32_t k = 0; k < axis; ++k) {
+        if (!aim_mc_mul_size(outer, dims[k], &outer)) return AIM_ERR_RANGE;
+    }
+    for (int32_t k = axis + 1; k < 4; ++k) {
+        if (!aim_mc_mul_size(inner, dims[k], &inner)) return AIM_ERR_RANGE;
+    }
+    size_t count = 0;
+    if (!aim_mc_mul_size(outer, (size_t)n_shell_func, &count) ||
+        !aim_mc_mul_size(count, inner, &count) || count > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+
+    size_t n_mo = dims[axis];
+    for (size_t o = 0; o < outer; ++o) {
+        for (int32_t f = 0; f < n_shell_func; ++f) {
+            int32_t ao = ao_indices[f];
+            for (size_t q = 0; q < inner; ++q) {
+                double sum = 0.0, correction = 0.0;
+                for (size_t m = 0; m < n_mo; ++m) {
+                    double coeff = 0.0;
+                    if (electron_axis) {
+                        if (ao >= 0 && ao < ew->nao) {
+                            coeff = ew->no_C[m * (size_t)ew->nao + (size_t)ao];
+                        }
+                    } else if (ao >= ew->nao && ao < ew->nao + sp->n_prims) {
+                        coeff = sp->mo_C[m * (size_t)sp->n_prims + (size_t)(ao - ew->nao)];
+                    }
+                    double term = coeff * input[(o * n_mo + m) * inner + q];
+                    if (!isfinite(term)) return AIM_ERR_RANGE;
+                    double y = term - correction;
+                    double next = sum + y;
+                    correction = (next - sum) - y;
+                    sum = next;
+                }
+                if (!isfinite(sum)) return AIM_ERR_RANGE;
+                output[(o * (size_t)n_shell_func + (size_t)f) * inner + q] = sum;
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+int32_t aim_mc_state_eval_species_ea_coulomb(
+    const aim_mc_state *mc, int32_t quantum_species_idx, double *energy_out)
+{
+    if (!mc || !energy_out || quantum_species_idx < 0 || quantum_species_idx >= mc->n_species) {
+        return AIM_ERR_ARG;
+    }
+    const aim_mc_species *sp = &mc->species[quantum_species_idx];
+    const aim_wfn *ew = mc->e_wfn;
+    if (!sp->has_ea_2rdm || !sp->gamma_ea || !ew || sp->is_callback || sp->n_orb <= 0 || !sp->mo_C ||
+        ew->mo_C_im) return AIM_ERR_UNSUPPORTED;
+    int32_t rc = aim_mc_validate_ea_2rdm(mc, sp, sp->ea_n_e_orb, sp->ea_n_sp_orb, sp->gamma_ea);
+    if (rc != AIM_OK) return rc;
+    if (sp->charge == 0.0) {
+        *energy_out = 0.0;
+        return AIM_OK;
+    }
+
+    aim_wfn composite;
+    int32_t *offsets = NULL;
+    aim_prim_term *terms = NULL;
+    rc = aim_mc_ea_composite_basis(ew, sp, &composite, &offsets, &terms);
+    if (rc != AIM_OK) return rc;
+    aim_ints *ints = aim_ints_create(&composite);
+    free(offsets);
+    free(terms);
+    if (!ints) return AIM_ERR_NOMEM;
+
+    int32_t n_shells = aim_ints_nshells(ints);
+    if (n_shells <= 0 || (size_t)n_shells > SIZE_MAX / sizeof(aim_mc_ea_shell) ||
+        (size_t)n_shells > SIZE_MAX / sizeof(int32_t)) {
+        aim_ints_destroy(ints);
+        return AIM_ERR_RANGE;
+    }
+    aim_mc_ea_shell *shells = (aim_mc_ea_shell *)calloc((size_t)n_shells, sizeof(*shells));
+    int32_t *e_shell_ids = (int32_t *)malloc((size_t)n_shells * sizeof(*e_shell_ids));
+    int32_t *s_shell_ids = (int32_t *)malloc((size_t)n_shells * sizeof(*s_shell_ids));
+    if (!shells || !e_shell_ids || !s_shell_ids) {
+        free(shells); free(e_shell_ids); free(s_shell_ids);
+        aim_ints_destroy(ints);
+        return AIM_ERR_NOMEM;
+    }
+
+    int32_t n_e_shells = 0, n_s_shells = 0, max_e_func = 0, max_s_func = 0;
+    for (int32_t ish = 0; ish < n_shells && rc == AIM_OK; ++ish) {
+        rc = aim_ints_shell(ints, ish, NULL, &shells[ish].nfunc, NULL, NULL);
+        if (rc != AIM_OK) break;
+        if (shells[ish].nfunc <= 0 || (size_t)shells[ish].nfunc > SIZE_MAX / sizeof(int32_t)) {
+            rc = AIM_ERR_RANGE;
+            break;
+        }
+        shells[ish].ao = (int32_t *)malloc((size_t)shells[ish].nfunc * sizeof(*shells[ish].ao));
+        if (!shells[ish].ao) {
+            rc = AIM_ERR_NOMEM;
+            break;
+        }
+        rc = aim_ints_shell(ints, ish, NULL, NULL, NULL, shells[ish].ao);
+        if (rc != AIM_OK) break;
+        for (int32_t f = 0; f < shells[ish].nfunc; ++f) {
+            int32_t ao = shells[ish].ao[f];
+            if (ao < 0 || ao >= composite.nao) {
+                rc = AIM_ERR_RANGE;
+                break;
+            }
+            if (ao < ew->nao) shells[ish].has_electron_basis = 1;
+            else shells[ish].has_species_basis = 1;
+        }
+        if (rc != AIM_OK) break;
+        if (shells[ish].has_electron_basis) {
+            e_shell_ids[n_e_shells++] = ish;
+            if (shells[ish].nfunc > max_e_func) max_e_func = shells[ish].nfunc;
+        }
+        if (shells[ish].has_species_basis) {
+            s_shell_ids[n_s_shells++] = ish;
+            if (shells[ish].nfunc > max_s_func) max_s_func = shells[ish].nfunc;
+        }
+    }
+    if (rc == AIM_OK && (n_e_shells == 0 || n_s_shells == 0)) rc = AIM_ERR_UNSUPPORTED;
+
+    size_t max_count = 0;
+    if (rc == AIM_OK) {
+        size_t dims[4] = {(size_t)ew->n_no, (size_t)ew->n_no,
+                          (size_t)max_s_func, (size_t)sp->n_orb};
+        for (int32_t stage = 0; stage < 4; ++stage) {
+            size_t extent = 0;
+            if (!aim_mc_ea_tensor_extent(dims, &extent)) {
+                rc = AIM_ERR_RANGE;
+                break;
+            }
+            if (extent > max_count) max_count = extent;
+            if (stage == 0) dims[3] = (size_t)max_s_func;
+            else if (stage == 1) dims[0] = (size_t)max_e_func;
+            else if (stage == 2) dims[1] = (size_t)max_e_func;
+        }
+        if (rc == AIM_OK && (!max_count || max_count > SIZE_MAX / sizeof(double))) rc = AIM_ERR_RANGE;
+    }
+
+    double *eri_block = NULL, *species_axis = NULL, *species_pair = NULL, *pair_block = NULL;
+    if (rc == AIM_OK) {
+        eri_block = (double *)malloc(max_count * sizeof(double));
+        species_axis = (double *)malloc(max_count * sizeof(double));
+        species_pair = (double *)malloc(max_count * sizeof(double));
+        pair_block = (double *)malloc(max_count * sizeof(double));
+        if (!eri_block || !species_axis || !species_pair || !pair_block) rc = AIM_ERR_NOMEM;
+    }
+
+    double sum = 0.0, correction = 0.0;
+    for (int32_t ic = 0; ic < n_s_shells && rc == AIM_OK; ++ic) {
+        const aim_mc_ea_shell *c = &shells[s_shell_ids[ic]];
+        rc = aim_mc_ea_project_first_species_axis(
+            sp->gamma_ea, species_axis, ew->n_no, sp->n_orb, c, ew, sp);
+        if (rc != AIM_OK) break;
+        for (int32_t id = 0; id < n_s_shells && rc == AIM_OK; ++id) {
+            const aim_mc_ea_shell *d = &shells[s_shell_ids[id]];
+            size_t dims[4] = {(size_t)ew->n_no, (size_t)ew->n_no,
+                              (size_t)c->nfunc, (size_t)sp->n_orb};
+            rc = aim_mc_ea_project_axis_to_shell(
+                species_axis, species_pair, dims, 3, d->nfunc, 0, d->ao, ew, sp);
+            if (rc != AIM_OK) break;
+            dims[3] = (size_t)d->nfunc;
+
+            for (int32_t ia = 0; ia < n_e_shells && rc == AIM_OK; ++ia) {
+                const aim_mc_ea_shell *a = &shells[e_shell_ids[ia]];
+                for (int32_t ib = 0; ib < n_e_shells && rc == AIM_OK; ++ib) {
+                    const aim_mc_ea_shell *b = &shells[e_shell_ids[ib]];
+                    size_t quartet_dims[4] = {(size_t)a->nfunc, (size_t)b->nfunc,
+                                              (size_t)c->nfunc, (size_t)d->nfunc};
+                    size_t extent = 0;
+                    if (!aim_mc_ea_tensor_extent(quartet_dims, &extent) || extent > max_count) {
+                        rc = AIM_ERR_RANGE;
+                        break;
+                    }
+
+                    size_t e_a_dims[4] = {(size_t)ew->n_no, dims[1], dims[2], dims[3]};
+                    /* Keep the species projections for the enclosing shell loops.
+                     * The integral buffer is scratch until the RDM block is ready. */
+                    rc = aim_mc_ea_project_axis_to_shell(
+                        species_pair, eri_block, e_a_dims, 0, a->nfunc, 1, a->ao, ew, sp);
+                    if (rc != AIM_OK) break;
+                    e_a_dims[0] = (size_t)a->nfunc;
+                    rc = aim_mc_ea_project_axis_to_shell(
+                        eri_block, pair_block, e_a_dims, 1, b->nfunc, 1, b->ao, ew, sp);
+                    if (rc != AIM_OK) break;
+
+                    rc = aim_ints_eri_shells(ints, e_shell_ids[ia], e_shell_ids[ib],
+                                             s_shell_ids[ic], s_shell_ids[id], eri_block);
+                    if (rc != AIM_OK) break;
+                    for (size_t k = 0; k < extent; ++k) {
+                        double term = pair_block[k] * eri_block[k];
+                        if (!isfinite(term)) {
+                            rc = AIM_ERR_RANGE;
+                            break;
+                        }
+                        double y = term - correction;
+                        double next_sum = sum + y;
+                        correction = (next_sum - sum) - y;
+                        sum = next_sum;
+                    }
+                }
+            }
+        }
+    }
+
+    if (rc == AIM_OK) {
+        double energy = -sp->charge * sum;
+        if (!isfinite(energy)) rc = AIM_ERR_RANGE;
+        else *energy_out = energy;
+    }
+    free(eri_block);
+    free(species_axis);
+    free(species_pair);
+    free(pair_block);
+    for (int32_t ish = 0; ish < n_shells; ++ish) free(shells[ish].ao);
+    free(shells);
+    free(e_shell_ids);
+    free(s_shell_ids);
+    aim_ints_destroy(ints);
+    return rc;
+}
+
 int32_t aim_mc_state_as_density_source(const aim_mc_state *mc, aim_density_source *source_out)
 {
     if (!mc || !source_out || aim_mc_total_species_count(mc) <= 0 ||
-        mc->n_centers <= 0 || !mc->center_xyz || mc->scratch_doubles > (size_t)INT64_MAX) {
+        mc->n_centers <= 0 || !mc->center_xyz || (uint64_t)mc->scratch_doubles > (uint64_t)INT64_MAX) {
         return AIM_ERR_ARG;
     }
     memset(source_out, 0, sizeof(*source_out));
@@ -1282,7 +1957,7 @@ int32_t aim_mc_state_as_kinetic_source(
     const aim_mc_state *mc, aim_kinetic_eval_fn *eval_out, aim_int *n_scratch_out)
 {
     if (!mc || !eval_out || !n_scratch_out || aim_mc_total_species_count(mc) <= 0 ||
-        mc->scratch_doubles > (size_t)INT64_MAX) {
+        (uint64_t)mc->scratch_doubles > (uint64_t)INT64_MAX) {
         return AIM_ERR_ARG;
     }
     *eval_out = aim_mc_kinetic_eval_cb;
@@ -1335,12 +2010,13 @@ static int32_t aim_mc_sample_sink(
     if (n_pts == 0) return AIM_OK;
     if (!xyz_pts || !weights) return AIM_ERR_ARG;
     aim_mc_sample_bucket *bk = &col->buckets[tid];
+    const size_t limit = SIZE_MAX / (3u * sizeof(double));
+    if ((uint64_t)n_pts > limit - bk->len) return AIM_ERR_RANGE;
     size_t add = (size_t)n_pts;
-    if (add > SIZE_MAX / 3u) return AIM_ERR_NOMEM;
     if (bk->len + add > bk->cap) {
         size_t ncap = bk->cap ? bk->cap : 1024u;
         while (ncap < bk->len + add) {
-            if (ncap > SIZE_MAX / 2u) { ncap = bk->len + add; break; }
+            if (ncap > limit / 2u) { ncap = bk->len + add; break; }
             ncap *= 2u;
         }
         double *nxyz = (double *)realloc(bk->xyz, ncap * 3u * sizeof(double));
@@ -1496,7 +2172,21 @@ int32_t aim_mc_integrate_basins(
     }
 
     const int32_t nb = bk_rep.n_basins;
-    if (nb <= 0 || nb > max_basins) {
+    const size_t acc_stride = (size_t)tot_sp * 3u;
+    size_t thread_rows = 0;
+    size_t n_points = 0;
+    const size_t max_points = SIZE_MAX / (3u * sizeof(double));
+    for (int32_t t = 0; t < n_threads; ++t) {
+        if (col.buckets[t].len > max_points - n_points) {
+            status = AIM_ERR_RANGE;
+            break;
+        }
+        n_points += col.buckets[t].len;
+    }
+    if (status != AIM_OK || nb <= 0 || nb > max_basins ||
+        !aim_mc_mul_size((size_t)n_threads, (size_t)nb, &thread_rows) ||
+        thread_rows > SIZE_MAX / sizeof(double) / acc_stride ||
+        (size_t)nb > SIZE_MAX / sizeof(*basins_out)) {
         for (int32_t t = 0; t < n_threads; ++t) {
             free(col.buckets[t].xyz); free(col.buckets[t].wts); free(col.buckets[t].basin);
         }
@@ -1505,14 +2195,13 @@ int32_t aim_mc_integrate_basins(
         return AIM_ERR_RANGE;
     }
 
-    aim_int total_pts = 0;
-    for (int32_t t = 0; t < n_threads; ++t) total_pts += (aim_int)col.buckets[t].len;
+    const aim_int total_pts = (aim_int)n_points;
 
     double *flat_xyz = total_pts > 0 ? (double *)malloc((size_t)total_pts * 3u * sizeof(double)) : NULL;
     double *flat_wts = total_pts > 0 ? (double *)malloc((size_t)total_pts * sizeof(double)) : NULL;
     int32_t *flat_bas = total_pts > 0 ? (int32_t *)malloc((size_t)total_pts * sizeof(int32_t)) : NULL;
-    double *thread_acc = (double *)calloc((size_t)n_threads * (size_t)nb * (size_t)tot_sp * 3u, sizeof(double));
-    double *thread_vol = (double *)calloc((size_t)n_threads * (size_t)nb, sizeof(double));
+    double *thread_acc = (double *)calloc(thread_rows * acc_stride, sizeof(double));
+    double *thread_vol = (double *)calloc(thread_rows, sizeof(double));
     int32_t *thread_err = (int32_t *)calloc((size_t)n_threads, sizeof(int32_t));
     if ((total_pts > 0 && (!flat_xyz || !flat_wts || !flat_bas)) || !thread_acc || !thread_vol || !thread_err) {
         free(flat_xyz); free(flat_wts); free(flat_bas); free(thread_acc); free(thread_vol); free(thread_err);

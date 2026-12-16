@@ -5,10 +5,13 @@
 | Program | Electronic-structure role | What it supplies to AIM | Verified scope and open work |
 | --- | --- | --- | --- |
 | DIRAC | Molecular four-component relativistic and X2C calculations, with correlated methods including CI and coupled cluster | Spinor checkpoints and WFX for mapping the electron density $J_e^0$. Selected correlated states need their native spinor 1-RDM or natural spinors. | SCF and selected correlated-root WFX-to-AIM HDF5 are verified. Export and analysis coverage vary by method and state. [DIRAC program paper](https://arxiv.org/abs/2002.06121) |
+| BAGEL | Four-component Dirac–Hartree–Fock and relativistic multireference wavefunctions, including CASSCF with Gaunt or Breit terms | Large and small spinor components and selected active-space RDMs from the `aim` branch | For 0.0.1, qualify a correlated four-component root by matching the native and exported state, verifying the active/inactive pair reconstruction, and checking molecular and regional AIM expectations against the native operator. [BAGEL reference](https://doi.org/10.1002/wcms.1331) · [Four-component CASSCF](https://doi.org/10.1063/1.5036594) |
+| PyBERTHA | Four-component Dirac–Kohn–Sham and real-time propagation | Large and small spinor components, density matrices, and time-resolved export on supported paths | For 0.0.1, compare native and reconstructed density and current in a named frame. Qualify matching molecular and regional observables separately. A moving worldtube requires boundary geometry and time dependence. A Kohn–Sham export does not supply a correlated physical pair density. [PyBERTHART](https://doi.org/10.1021/acs.jctc.0c00053) |
 | OpenMolcas | CAS/RAS/GAS multiconfigurational orbitals, CASPT2 and RASSI state interaction including spin–orbit coupling | Restricted SCF WFX from a native checkpoint. The fork also exposes RASSI WFX and an in-process AIM bridge. | Restricted SCF export is verified. A fresh RASSI control recovers the expected asymmetric H₂⁺ basin populations and retains a convergence warning. Each correlated or spin–orbit root needs explicit export and density verification. [RASSCF manual](https://molcas.gitlab.io/OpenMolcas/sphinx/users.guide/programs/rasscf.html), [RASSI manual](https://molcas.gitlab.io/OpenMolcas/sphinx/users.guide/programs/rassi.html) |
 | Dalton | Molecular linear, quadratic and cubic response at supported theory levels, plus field and multiconfigurational calculations | Expanded WFX for supported state densities. A field-response map requires a field-dressed density or the corresponding response 1-RDM with its perturbation metadata. | Molecular WFX and AIM replays exist, with separate B₂⁻ fixtures for active-space 2-RDM and IQA. Validate each exported response-density order against its intended perturbation. [Dalton features](https://dalton.gitlab.io/daltonprogram.org/features/) |
 | COLUMBUS | MRCI, MR-AQCC and spin–orbit CI for multireference states and dissociation | Root-specific natural orbitals and occupations, or a native density cube for an independent check. | Two water MRCI root WFX densities agree with native cubes to their printed precision on 729 points per root. Root 1 has three converged AIM basins. The validation data are in `~/src/columbus-aim-water-control/`. Dissociation state tracking and transition densities remain open. [COLUMBUS](https://columbus-program-system.gitlab.io/columbus/columbus_main.html) |
-| PySCF | Programmable molecular and periodic electronic structure, with convenient molecular 1-RDM and 2-RDM controls | Expanded Gaussian WFX or direct data for the C17 bridge, including active-space RDMs on supported paths. Periodic density can be sampled into a CHGCAR grid. | Molecular WFX round trips and asymmetric topology checks pass on the current branch. The fork's two built-in crystal models use their own densities. [PySCF user guide](https://pyscf.org/user/index.html) |
+| PySCF | Programmable molecular and periodic electronic structure with four-component Dirac–Hartree–Fock and molecular RDM controls | Expanded Gaussian WFX, AIM-H5, or direct C17 bridge data. The fork also exports spinors and selected active-space RDMs on supported multiconfigurational paths. Periodic density can be sampled into a CHGCAR grid. | Prior molecular WFX round trips and asymmetric topology checks passed. For 0.0.1, qualify a four-component reference and selected correlated pairs against native densities and the matching molecular and regional operator expectation. The fork's two built-in crystal models use their own densities. [PySCF user guide](https://pyscf.org/user/index.html) |
+| MADNESS | Molecular electronic structure using adaptive real-space multiwavelets | Native density and spatial derivatives on the declared molecular domain. Pass the field directly to `aim_density_source` and archive the native state and resolution parameters. | For 0.0.1, qualify AIM topology and basin population closure on the converged native field. Compare Mulliken, Löwdin and IAO populations from the same state with AIM basin populations. Record projection bases and spilling. Each energy or response comparison requires the matching operator and sufficient native state data. [MADNESS methods](https://doi.org/10.1137/15M1026171) |
 | CP2K | Large molecules, condensed phases and molecular dynamics using GPW or GAPW | Molecular WFX when k-point sampling is disabled. General periodic analysis can use cell and density grids, with the core treatment recorded. | The fork has an AIM bridge. The special Li and LiH branches use the library's model densities. General k-point WFX export is absent. [CP2K density output](https://manual.cp2k.org/trunk/CP2K_INPUT/FORCE_EVAL/DFT/PRINT/E_DENSITY_CUBE.html) |
 | Elk | All-electron FP-LAPW crystals, including spin–orbit coupling and noncollinear magnetism | Native `STATE.OUT` plus `GEOMETRY.OUT` for analytic density evaluation, or sampled `RHO3D.OUT` for grid analysis. | Current source is mirrored. Critic2 documents native reader tests through Elk 5.2.14. Check compatibility with 11.2.3 and validate the planned fcc Au AIM replay. [Elk](https://elk.sourceforge.io/), [critic2 field formats](https://aoterodelaroza.github.io/critic2/manual/fields/) |
 
@@ -38,19 +41,54 @@ geometries. For a degenerate block, preserve the block and record the state, pro
    several directions. Record the native electron count and the 1-RDM trace in its metric, component contributions,
    and the density discrepancies with their tolerances. Check phases, cross terms or spin components when the requested
    observable depends on them. For a proven import alias, record the occupied-field identity without claiming virtual-orbital identity.
-3. Preserve a matching pair density or 2-RDM for correlated pair properties. Preserve time dependence and current
-   or stress data when the result requires a moving-surface balance. Report which observables the supplied data determine.
+3. Preserve the complete RDM hierarchy the host can provide, with a record for every rank and species tuple. For rank
+   $k$, identify all $k$ particle legs, the basis and component on each leg, the exact bra/ket state, normalization,
+   index ordering, trace and contraction checks. Preserve full 1-RDMs and matching same-species and mixed-species
+   2-RDMs for IQA. Higher-rank joint RDMs are retained when available; never infer them from products of lower ranks.
+   An active-space 2-RDM qualifies for full-space IQA only when inactive-space occupations and the exact reconstruction
+   are carried and checked. Otherwise mark it active-only and report full pair IQA unavailable. Determinant-derived
+   pair densities and density-functional reference densities carry explicit model/approximation labels and cannot be
+   reported as exact correlated 2-RDMs. Preserve time dependence and current or stress data when the result requires a
+   moving-surface balance. Report which observables the supplied data determine.
 4. Store the `.aimh5` project container and/or validated field representation with `aim.result.v1` JSON and HDF5 (including `/aim/result_v1` + `/aim/arrays`). Bind the solver
    checkpoint, state identity, exported field, AIM library, and raw numerical evidence by digest. Archive AIM's
    topology and integration diagnostics separately from the state-export checks.
 5. A successful solver run and agreement with an energy reference prove that the requested calculation ran.
    Leave the state export unresolved if the corresponding density is absent or its representation cannot be verified.
+6. Qualify the requested observable against the RDM ranks and species sectors it uses. Record whether AIM evaluated
+   an instantaneous 3D field, a stationary spacetime ridge, a time-dependent 4D event, or a joint configuration-space
+   density. A relativistic input alone supplies no time derivatives. A trajectory event alone supplies no worldtube
+   balance. Report any missing RDM, derivative, current, or flux and the resulting limit on the AIM result.
+7. For each observable under test, archive the native value with the exact state, Hamiltonian, operator, units,
+   and relevant conventions. Recompute the molecular value in AIM from the state and operator independently of both
+   the native number and the AIM partition. Compute and sum the AIM regional terms, including the applicable pair,
+   interbasin, and moving-boundary terms. Record all three signed residuals: AIM molecular minus native, regional sum
+   minus AIM molecular, and regional sum minus native. Specify the tolerance for each residual before running the
+   case, with the reference precision and regional integration error estimate or convergence evidence. All three
+   checks must pass. Agreement with the native value through cancellation, copying a native number into an AIM
+   result, or normalizing a regional sum to a target does not qualify. Report a missing independent AIM evaluator,
+   missing regional term, or unmatched operator or convention as an unresolved observable.
+
+For every `AIM_QC_<PROG>` integration, the qualification record enumerates native RDM ranks and species sectors as
+`exact full`, `exact with explicit reconstruction`, `active-space only`, `model-derived`, or `unavailable`. Bind each
+record to a stable file-local state ID and the native solver root, symmetry/irrep, spin sector, energy and ensemble
+weight where supplied. Keep the WFX block ordinal as a separate file-local selector. A missing root-to-block map,
+1-RDM/2-RDM state mismatch, unsupported species-pair sector, or unchecked contraction marks that observable
+unresolved; it must not silently fall back to another root, state average, determinant exchange, or product of
+marginals.
 
 ## Common WFX writer adoption
 
 The molecular target is [AIM-WFX-3.0](CONVENTIONS.md#44-aim-wfx-30-extended-tags). Assess each native and
 checkpoint writer separately. A version header identifies the interchange layout. The state evidence above
 establishes what the output represents.
+
+When a host has its native contracted or uncontracted shell scheme, preserve it beside the required unrolled WFX
+primitive arrays using the AIM Basis Shell Archive tags in CONVENTIONS.md. A direct in-memory bridge attaches the
+same data with `aim_wfn_set_basis_shells`; the archive is descriptive and must not alter the density or MO coefficients.
+Do not reconstruct a source contraction scheme from flattened WFX primitives when the host did not supply it. Each
+host route that exports the archive must compare its shell metadata and reconstructed AO/MO density against that
+host's native basis and state.
 
 | Producer route | Current interchange |
 | --- | --- |

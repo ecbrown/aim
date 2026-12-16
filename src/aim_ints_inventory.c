@@ -1,0 +1,445 @@
+/*
+ * aim_ints_inventory.c — Scoured Operator Inventory (MD / libcint / libint2 / gen1int),
+ *                        Higher 1e McMurchie-Davidson Moments & Momentum, Scalar Relativistic MVD,
+ *                        and Total Molecular Energy Recomputation.
+ *
+ * Copyright (C) 2026 Eric Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_internal.h"
+#include "aim/ints.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const aim_int_operator_info aim_operator_catalog[] = {
+    {"overlap",              "1e_core",     1,  "<mu | nu>",                                          1, 1, 1, 1},
+    {"kinetic",              "1e_core",     1,  "-1/2 <mu | nabla^2 | nu>",                           1, 1, 1, 1},
+    {"nuclear_attraction",   "1e_core",     1,  "<mu | -sum_A Z_A / |r - R_A| | nu>",                 1, 1, 1, 1},
+    {"multipole_dipole",     "1e_moment",   3,  "<mu | (r - O)_i | nu>",                              1, 1, 1, 1},
+    {"multipole_quadrupole", "1e_moment",   6,  "<mu | (r - O)_i (r - O)_j | nu>",                    1, 1, 1, 1},
+    {"multipole_octupole",   "1e_moment",  10,  "<mu | (r-O)_i (r-O)_j (r-O)_k | nu>",                0, 1, 1, 1},
+    {"multipole_hexadec",    "1e_moment",  15,  "<mu | (r-O)^4 | nu>",                                0, 1, 1, 1},
+    {"linear_momentum",      "1e_current",  3,  "<mu | d/dr_i | nu>",                                 1, 1, 1, 1},
+    {"angular_momentum",     "1e_magnetic", 3,  "<mu | ((r - O) x nabla)_i | nu>",                    1, 1, 1, 1},
+    {"electric_field_nuc",   "1e_property", 3,  "<mu | (r - R_A)_i / |r - R_A|^3 | nu>",              0, 1, 1, 1},
+    {"efg_nuc",              "1e_property", 6,  "<mu | (3 r_i r_j - r^2 d_ij) / r^5 | nu>",           0, 1, 1, 1},
+    {"mass_velocity_1e",     "1e_rel",      1,  "-1/(8 c^2) <nabla^2 mu | nabla^2 nu>",               1, 1, 0, 1},
+    {"darwin_1e",            "1e_rel",      1,  "pi/(2 c^2) sum_A Z_A mu(R_A) nu(R_A)",               1, 1, 0, 1},
+    {"pauli_spin_orbit_1e",  "1e_rel",      3,  "<mu | sum_A Z_A ((r-R_A)/r^3 x nabla) | nu>",        0, 1, 0, 1},
+    {"giao_overlap_1e",      "1e_magnetic", 3,  "dS/dB_k = (i/2) <mu | (R_A-R_B) x r | nu>",          0, 1, 1, 1},
+    {"giao_kinetic_1e",      "1e_magnetic", 3,  "dT/dB_k gauge-including kinetic derivatives",        0, 1, 1, 1},
+    {"eri_coulomb_2e",       "2e_coulomb",  1,  "(mu nu | 1/r12 | kappa lambda)",                     1, 1, 1, 0},
+    {"eri_erf_2e",           "2e_range",    1,  "(mu nu | erf(omega r12)/r12 | kappa lambda)",        0, 1, 1, 0},
+    {"eri_erfc_2e",          "2e_range",    1,  "(mu nu | erfc(omega r12)/r12 | kappa lambda)",       0, 1, 1, 0},
+    {"eri_3c2e",             "2e_df",       1,  "(mu nu | P)",                                        1, 1, 1, 0},
+    {"eri_2c2e",             "2e_df",       1,  "(P | Q)",                                            1, 1, 1, 0},
+    {"gaunt_2e",             "2e_rel",      1,  "(mu nu | (alpha1 . alpha2)/r12 | kappa lambda)",     0, 1, 0, 0},
+    {"breit_2e",             "2e_rel",      1,  "(mu nu | -1/2[(a1.a2)/r12 + ...] | kappa lambda)",   0, 1, 0, 0}
+};
+
+#define AIM_INT_OP_COUNT ((int32_t)(sizeof(aim_operator_catalog) / sizeof(aim_operator_catalog[0])))
+
+static int32_t aim_md_dot_span(size_t n, const double *x, const double *y, double *out)
+{
+    if (!out || (n > 0 && (!x || !y))) return AIM_ERR_ARG;
+    double sum = 0.0;
+    size_t offset = 0;
+    while (offset < n) {
+        size_t chunk = n - offset;
+        if (chunk > (size_t)INT32_MAX) chunk = (size_t)INT32_MAX;
+        double part = 0.0;
+        int32_t rc = aim_ddot((int32_t)chunk, x + offset, y + offset, &part);
+        if (rc != AIM_OK) return rc;
+        sum += part;
+        offset += chunk;
+    }
+    *out = sum;
+    return AIM_OK;
+}
+
+int32_t aim_ints_operator_count(void)
+{
+    return AIM_INT_OP_COUNT;
+}
+
+int32_t aim_ints_operator_get(int32_t index, aim_int_operator_info *out)
+{
+    if (!out || index < 0 || index >= AIM_INT_OP_COUNT) return AIM_ERR_ARG;
+    *out = aim_operator_catalog[index];
+    return AIM_OK;
+}
+
+static void aim_md_build_pair_1d(
+    double a, const double A[3], int la_max,
+    double b, const double B[3], int lb_max,
+    double E[3][7][7][14], double *sqrt_pi_p_out)
+{
+    double p = a + b;
+    double mu = (a * b) / p;
+    for (int d = 0; d < 3; ++d) {
+        double P = (a * A[d] + b * B[d]) / p;
+        double AB = A[d] - B[d];
+        double kab = exp(-mu * AB * AB);
+        aim_md_1d_gen(la_max, lb_max, p, P - A[d], P - B[d], kab, E[d]);
+    }
+    const double pi = 3.14159265358979323846;
+    *sqrt_pi_p_out = sqrt(pi / p);
+}
+
+static double aim_md_ov1d(double E[7][7][14], int i, int j, double sp)
+{
+    if (i < 0 || j < 0 || i > 6 || j > 6) return 0.0;
+    return sp * E[i][j][0];
+}
+
+int32_t aim_md_int1e_multipole(
+    const aim_wfn *wfn, const double origin[3], int32_t max_order,
+    double *dipole3_out, double *quad6_out)
+{
+    if (!wfn || max_order < 1 || max_order > 2) return AIM_ERR_ARG;
+    if (!wfn->ao_term_off || !wfn->terms || wfn->nao <= 0) return AIM_ERR_ARG;
+    if (origin && !aim_coords_ok(origin, 3)) return AIM_ERR_ARG;
+    const double O[3] = {origin ? origin[0] : 0.0, origin ? origin[1] : 0.0, origin ? origin[2] : 0.0};
+    int32_t nao = wfn->nao;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao / (6u*sizeof(double))) return AIM_ERR_RANGE;
+    size_t n2 = (size_t)nao * (size_t)nao;
+    if (dipole3_out) memset(dipole3_out, 0, 3u * n2 * sizeof(double));
+    if (max_order >= 2 && quad6_out) memset(quad6_out, 0, 6u * n2 * sizeof(double));
+
+    for (int32_t mu = 0; mu < nao; ++mu) {
+        for (int32_t nu = mu; nu < nao; ++nu) {
+            double d3[3] = {0.0, 0.0, 0.0};
+            double q6[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            for (int32_t ta = wfn->ao_term_off[mu]; ta < wfn->ao_term_off[mu + 1]; ++ta) {
+                const aim_prim_term *pa = &wfn->terms[ta];
+                int la[3] = {pa->exp_xyz[0], pa->exp_xyz[1], pa->exp_xyz[2]};
+                if (la[0] > 4 || la[1] > 4 || la[2] > 4) return AIM_ERR_RANGE;
+                for (int32_t tb = wfn->ao_term_off[nu]; tb < wfn->ao_term_off[nu + 1]; ++tb) {
+                    const aim_prim_term *pb = &wfn->terms[tb];
+                    int lb[3] = {pb->exp_xyz[0], pb->exp_xyz[1], pb->exp_xyz[2]};
+                    if (lb[0] > 4 || lb[1] > 4 || lb[2] > 4) return AIM_ERR_RANGE;
+                    double w = pa->weight * pb->weight;
+                    double E[3][7][7][14], sp = 0.0;
+                    aim_md_build_pair_1d(pa->alpha, pa->center, 4, pb->alpha, pb->center, 6, E, &sp);
+
+                    double s0[3], m1[3], m2[3];
+                    for (int d = 0; d < 3; ++d) {
+                        double BO = pb->center[d] - O[d];
+                        double i0 = aim_md_ov1d(E[d], la[d], lb[d], sp);
+                        double i1 = aim_md_ov1d(E[d], la[d], lb[d] + 1, sp);
+                        double i2 = (max_order >= 2) ? aim_md_ov1d(E[d], la[d], lb[d] + 2, sp) : 0.0;
+                        s0[d] = i0;
+                        m1[d] = i1 + BO * i0;
+                        m2[d] = i2 + 2.0 * BO * i1 + BO * BO * i0;
+                    }
+                    if (dipole3_out) {
+                        d3[0] += w * m1[0] * s0[1] * s0[2];
+                        d3[1] += w * s0[0] * m1[1] * s0[2];
+                        d3[2] += w * s0[0] * s0[1] * m1[2];
+                    }
+                    if (max_order >= 2 && quad6_out) {
+                        q6[0] += w * m2[0] * s0[1] * s0[2];
+                        q6[1] += w * m1[0] * m1[1] * s0[2];
+                        q6[2] += w * m1[0] * s0[1] * m1[2];
+                        q6[3] += w * s0[0] * m2[1] * s0[2];
+                        q6[4] += w * s0[0] * m1[1] * m1[2];
+                        q6[5] += w * s0[0] * s0[1] * m2[2];
+                    }
+                }
+            }
+            size_t ij = (size_t)mu * (size_t)nao + (size_t)nu;
+            size_t ji = (size_t)nu * (size_t)nao + (size_t)mu;
+            if (dipole3_out) {
+                for (int k = 0; k < 3; ++k) {
+                    dipole3_out[(size_t)k * n2 + ij] = d3[k];
+                    dipole3_out[(size_t)k * n2 + ji] = d3[k];
+                }
+            }
+            if (max_order >= 2 && quad6_out) {
+                for (int k = 0; k < 6; ++k) {
+                    quad6_out[(size_t)k * n2 + ij] = q6[k];
+                    quad6_out[(size_t)k * n2 + ji] = q6[k];
+                }
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+int32_t aim_md_int1e_momentum(
+    const aim_wfn *wfn, const double origin[3],
+    double *lin_mom3_out, double *ang_mom3_out)
+{
+    if (!wfn || !wfn->ao_term_off || !wfn->terms || wfn->nao <= 0) return AIM_ERR_ARG;
+    if (origin && !aim_coords_ok(origin, 3)) return AIM_ERR_ARG;
+    const double O[3] = {origin ? origin[0] : 0.0, origin ? origin[1] : 0.0, origin ? origin[2] : 0.0};
+    int32_t nao = wfn->nao;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao / (3u*sizeof(double))) return AIM_ERR_RANGE;
+    size_t n2 = (size_t)nao * (size_t)nao;
+    if (lin_mom3_out) memset(lin_mom3_out, 0, 3u * n2 * sizeof(double));
+    if (ang_mom3_out) memset(ang_mom3_out, 0, 3u * n2 * sizeof(double));
+
+    for (int32_t mu = 0; mu < nao; ++mu) {
+        for (int32_t nu = 0; nu < nao; ++nu) {
+            double p3[3] = {0.0, 0.0, 0.0};
+            double l3[3] = {0.0, 0.0, 0.0};
+            for (int32_t ta = wfn->ao_term_off[mu]; ta < wfn->ao_term_off[mu + 1]; ++ta) {
+                const aim_prim_term *pa = &wfn->terms[ta];
+                int la[3] = {pa->exp_xyz[0], pa->exp_xyz[1], pa->exp_xyz[2]};
+                if (la[0] > 4 || la[1] > 4 || la[2] > 4) return AIM_ERR_RANGE;
+                for (int32_t tb = wfn->ao_term_off[nu]; tb < wfn->ao_term_off[nu + 1]; ++tb) {
+                    const aim_prim_term *pb = &wfn->terms[tb];
+                    int lb[3] = {pb->exp_xyz[0], pb->exp_xyz[1], pb->exp_xyz[2]};
+                    if (lb[0] > 4 || lb[1] > 4 || lb[2] > 4) return AIM_ERR_RANGE;
+                    double w = pa->weight * pb->weight;
+                    double E[3][7][7][14], sp = 0.0;
+                    aim_md_build_pair_1d(pa->alpha, pa->center, 4, pb->alpha, pb->center, 6, E, &sp);
+
+                    double s0[3], d1[3], r1[3];
+                    for (int d = 0; d < 3; ++d) {
+                        double BO = pb->center[d] - O[d];
+                        double i0 = aim_md_ov1d(E[d], la[d], lb[d], sp);
+                        double im1 = (lb[d] > 0) ? aim_md_ov1d(E[d], la[d], lb[d] - 1, sp) : 0.0;
+                        double ip1 = aim_md_ov1d(E[d], la[d], lb[d] + 1, sp);
+                        s0[d] = i0;
+                        d1[d] = (double)lb[d] * im1 - 2.0 * pb->alpha * ip1;
+                        r1[d] = ip1 + BO * i0;
+                    }
+                    if (lin_mom3_out) {
+                        p3[0] += w * d1[0] * s0[1] * s0[2];
+                        p3[1] += w * s0[0] * d1[1] * s0[2];
+                        p3[2] += w * s0[0] * s0[1] * d1[2];
+                    }
+                    if (ang_mom3_out) {
+                        l3[0] += w * s0[0] * (r1[1] * d1[2] - r1[2] * d1[1]);
+                        l3[1] += w * s0[1] * (r1[2] * d1[0] - r1[0] * d1[2]);
+                        l3[2] += w * s0[2] * (r1[0] * d1[1] - r1[1] * d1[0]);
+                    }
+                }
+            }
+            size_t ij = (size_t)mu * (size_t)nao + (size_t)nu;
+            if (lin_mom3_out) for (int k = 0; k < 3; ++k) lin_mom3_out[(size_t)k * n2 + ij] = p3[k];
+            if (ang_mom3_out) for (int k = 0; k < 3; ++k) ang_mom3_out[(size_t)k * n2 + ij] = l3[k];
+        }
+    }
+    return AIM_OK;
+}
+
+int32_t aim_md_int1e_rel_scalar(
+    const aim_wfn *wfn, double *mass_vel_out, double *darwin_out)
+{
+    if (!wfn || !wfn->ao_term_off || !wfn->terms || wfn->nao <= 0) return AIM_ERR_ARG;
+    int32_t nao = wfn->nao;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao / sizeof(double)) return AIM_ERR_RANGE;
+    size_t n2 = (size_t)nao * (size_t)nao;
+    const double c2 = AIM_C_AU * AIM_C_AU;
+    const double pi = 3.14159265358979323846;
+
+    if (mass_vel_out) {
+        const double mv_pref = -1.0 / (8.0 * c2);
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            for (int32_t nu = mu; nu < nao; ++nu) {
+                double sum = 0.0;
+                for (int32_t ta = wfn->ao_term_off[mu]; ta < wfn->ao_term_off[mu + 1]; ++ta) {
+                    const aim_prim_term *pa = &wfn->terms[ta];
+                    int la[3] = {pa->exp_xyz[0], pa->exp_xyz[1], pa->exp_xyz[2]};
+                    if (la[0] > 4 || la[1] > 4 || la[2] > 4) return AIM_ERR_RANGE;
+                    for (int32_t tb = wfn->ao_term_off[nu]; tb < wfn->ao_term_off[nu + 1]; ++tb) {
+                        const aim_prim_term *pb = &wfn->terms[tb];
+                        int lb[3] = {pb->exp_xyz[0], pb->exp_xyz[1], pb->exp_xyz[2]};
+                        if (lb[0] > 4 || lb[1] > 4 || lb[2] > 4) return AIM_ERR_RANGE;
+                        double E[3][7][7][14], sp = 0.0;
+                        aim_md_build_pair_1d(pa->alpha, pa->center, 6, pb->alpha, pb->center, 6, E, &sp);
+
+                        double s00[3], d2a[3], d2b[3], d2ab[3];
+                        for (int d = 0; d < 3; ++d) {
+                            int i = la[d], j = lb[d];
+                            double a = pa->alpha, b = pb->alpha;
+                            s00[d] = aim_md_ov1d(E[d], i, j, sp);
+                            d2a[d] = (double)(i * (i - 1)) * aim_md_ov1d(E[d], i - 2, j, sp)
+                                   - 2.0 * a * (double)(2 * i + 1) * s00[d]
+                                   + 4.0 * a * a * aim_md_ov1d(E[d], i + 2, j, sp);
+                            d2b[d] = (double)(j * (j - 1)) * aim_md_ov1d(E[d], i, j - 2, sp)
+                                   - 2.0 * b * (double)(2 * j + 1) * s00[d]
+                                   + 4.0 * b * b * aim_md_ov1d(E[d], i, j + 2, sp);
+
+                            double t1 = (double)(i * (i - 1)) * (
+                                (double)(j * (j - 1)) * aim_md_ov1d(E[d], i - 2, j - 2, sp)
+                                - 2.0 * b * (double)(2 * j + 1) * aim_md_ov1d(E[d], i - 2, j, sp)
+                                + 4.0 * b * b * aim_md_ov1d(E[d], i - 2, j + 2, sp));
+                            double t2 = -2.0 * a * (double)(2 * i + 1) * d2b[d];
+                            double t3 = 4.0 * a * a * (
+                                (double)(j * (j - 1)) * aim_md_ov1d(E[d], i + 2, j - 2, sp)
+                                - 2.0 * b * (double)(2 * j + 1) * aim_md_ov1d(E[d], i + 2, j, sp)
+                                + 4.0 * b * b * aim_md_ov1d(E[d], i + 2, j + 2, sp));
+                            d2ab[d] = t1 + t2 + t3;
+                        }
+                        double lap_lap =
+                            d2ab[0] * s00[1] * s00[2] +
+                            s00[0] * d2ab[1] * s00[2] +
+                            s00[0] * s00[1] * d2ab[2] +
+                            2.0 * (d2a[0] * d2b[1] * s00[2] +
+                                   d2a[0] * s00[1] * d2b[2] +
+                                   s00[0] * d2a[1] * d2b[2]);
+                        sum += pa->weight * pb->weight * lap_lap;
+                    }
+                }
+                double val = mv_pref * sum;
+                mass_vel_out[(size_t)mu * (size_t)nao + (size_t)nu] = val;
+                mass_vel_out[(size_t)nu * (size_t)nao + (size_t)mu] = val;
+            }
+        }
+    }
+
+    if (darwin_out) {
+        memset(darwin_out, 0, n2 * sizeof(double));
+        double *ao = (double *)malloc((size_t)nao * sizeof(double));
+        if (!ao) return AIM_ERR_NOMEM;
+        const double d_pref = pi / (2.0 * c2);
+        for (int32_t a = 0; a < wfn->n_atoms; ++a) {
+            if (wfn->atomic_Z[a] == 0.0) continue;
+            if (aim_eval_ao_jet(wfn, wfn->atom_xyz + 3 * a, 0, ao) != AIM_OK) {
+                free(ao);
+                return AIM_ERR_RANGE;
+            }
+            double za = d_pref * wfn->atomic_Z[a];
+            int32_t rc = aim_dger(nao, nao, za, ao, ao, darwin_out, nao);
+            if (rc != AIM_OK) { free(ao); return rc; }
+        }
+        free(ao);
+    }
+    return AIM_OK;
+}
+
+int32_t aim_recompute_total_energy(
+    aim_ctx *ctx, const aim_wfn *wfn, const aim_ints *ints_opt,
+    aim_energy_breakdown *out)
+{
+    if (!wfn || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    int32_t nao = wfn->nao;
+    int32_t nat = wfn->n_atoms;
+    if (nao <= 0 || nat <= 0 || !wfn->no_C || !wfn->no_occ) return AIM_ERR_ARG;
+
+    if (ints_opt && !aim_ints_matches_wfn(ints_opt, wfn)) return AIM_ERR_ARG;
+    if (wfn->em_has_vec_potential || wfn->em_n_pulse_modes || wfn->em_london_giao ||
+        wfn->ext_bfield[0] || wfn->ext_bfield[1] || wfn->ext_bfield[2]) return AIM_ERR_UNSUPPORTED;
+    if (wfn->pair_unavailable || wfn->n_edf || !wfn->dm1_ao) return AIM_ERR_UNSUPPORTED;
+    aim_ints *own_ints = NULL;
+    const aim_ints *use_ints = ints_opt;
+    if (!use_ints) {
+        own_ints = aim_ints_create(wfn);
+        if (!own_ints) return AIM_ERR_ARG;
+        use_ints = own_ints;
+    }
+
+    const char *pname = aim_ints_provider_name(use_ints);
+    snprintf(out->provider, sizeof(out->provider), "%s", pname ? pname : "internal");
+
+    if ((size_t)nao > SIZE_MAX / sizeof(double) / (size_t)nao) {
+        if (own_ints) aim_ints_destroy(own_ints);
+        return AIM_ERR_RANGE;
+    }
+    size_t n2 = (size_t)nao * (size_t)nao;
+    double *S = (double *)calloc(n2, sizeof(double));
+    double *T = (double *)calloc(n2, sizeof(double));
+    double *V = (double *)calloc(n2, sizeof(double));
+    const double *P = wfn->dm1_ao;
+    double *J = (double *)calloc(n2, sizeof(double));
+    double *MV = (double *)calloc(n2, sizeof(double));
+    double *DW = (double *)calloc(n2, sizeof(double));
+    if (!S || !T || !V || !P || !J || !MV || !DW) {
+        free(S); free(T); free(V); free(J); free(MV); free(DW);
+        if (own_ints) aim_ints_destroy(own_ints);
+        return AIM_ERR_NOMEM;
+    }
+
+    int32_t rc = aim_ints_int1e(use_ints, S, T, V);
+    if (rc == AIM_OK) {
+        rc = aim_md_dot_span(n2, P, T, &out->e_kinetic);
+        if (rc == AIM_OK) rc = aim_md_dot_span(n2, P, V, &out->e_Vnuc);
+        out->e_1e = out->e_kinetic + out->e_Vnuc;
+
+        /* Each signed pair mode contributes lambda/2 times its Coulomb self integral.
+         * The determinant and active 2-RDM constructors both use this representation. */
+        for (int32_t m = -1; m < wfn->n_xc_modes && rc == AIM_OK; ++m) {
+            const double *mode = m < 0 ? P : wfn->xc_ao_mats + (size_t)m * n2;
+            rc = aim_ints_jk(ctx, use_ints, 1, mode, AIM_INTS_TAU_DEFAULT, J, NULL, NULL);
+            if (rc != AIM_OK) break;
+            double self = 0.0;
+            rc = aim_md_dot_span(n2, mode, J, &self);
+            if (rc != AIM_OK) break;
+            if (m < 0) out->e_coulomb_J = 0.5 * self;
+            else out->e_xc_or_K += 0.5 * wfn->xc_lambdas[m] * self;
+        }
+        out->e_2e = out->e_coulomb_J + out->e_xc_or_K;
+    }
+
+    if (rc == AIM_OK) {
+        for (int32_t a = 0; a < nat; ++a) {
+            for (int32_t b = a + 1; b < nat; ++b) {
+                double dx = wfn->atom_xyz[3 * a + 0] - wfn->atom_xyz[3 * b + 0];
+                double dy = wfn->atom_xyz[3 * a + 1] - wfn->atom_xyz[3 * b + 1];
+                double dz = wfn->atom_xyz[3 * a + 2] - wfn->atom_xyz[3 * b + 2];
+                double r = sqrt(dx * dx + dy * dy + dz * dz);
+                double zz = wfn->atomic_Z[a] * wfn->atomic_Z[b];
+                if (zz != 0.0 && r == 0.0) rc = AIM_ERR_RANGE;
+                else if (zz != 0.0) out->e_Vnn += zz / r;
+            }
+        }
+        if (rc == AIM_OK && (wfn->ext_efield[0] || wfn->ext_efield[1] || wfn->ext_efield[2])) {
+            double dipole[3];
+            rc = aim_md_molecular_dipole(wfn, NULL, dipole);
+            if (rc == AIM_OK) for (int d = 0; d < 3; ++d)
+                out->e_uniform_electric -= wfn->ext_efield[d] * dipole[d];
+        }
+        out->e_total = out->e_1e + out->e_2e + out->e_Vnn + out->e_uniform_electric;
+        out->e_mvd_rel_corr = NAN;
+        if (aim_md_int1e_rel_scalar(wfn, MV, DW) == AIM_OK) {
+            double emv = 0.0, edw = 0.0;
+            rc = aim_md_dot_span(n2, P, MV, &emv);
+            if (rc == AIM_OK) rc = aim_md_dot_span(n2, P, DW, &edw);
+            if (rc == AIM_OK) out->e_mvd_rel_corr = emv + edw;
+        }
+    }
+
+    free(S); free(T); free(V); free(J); free(MV); free(DW);
+    if (own_ints) aim_ints_destroy(own_ints);
+    return rc;
+}
+
+int32_t aim_md_molecular_dipole(
+    const aim_wfn *wfn, const double origin[3], double dipole_out[3])
+{
+    if (!wfn || !dipole_out || wfn->nao <= 0) return AIM_ERR_ARG;
+    if (!wfn->dm1_ao || wfn->n_edf || wfn->em_london_giao) return AIM_ERR_UNSUPPORTED;
+    if (origin && (!isfinite(origin[0]) || !isfinite(origin[1]) || !isfinite(origin[2]))) {
+        return AIM_ERR_ARG;
+    }
+    const size_t n = (size_t)wfn->nao;
+    if (n > (SIZE_MAX / (3u * sizeof(double))) / n) return AIM_ERR_RANGE;
+    const size_t nn = n * n;
+    double *moments = malloc(3u * nn * sizeof(double));
+    if (!moments) return AIM_ERR_NOMEM;
+    int32_t status = aim_md_int1e_multipole(wfn, origin, 1, moments, NULL);
+    if (status == AIM_OK) {
+        for (size_t axis = 0; axis < 3 && status == AIM_OK; ++axis) {
+            double mu = 0.0;
+            const double offset = origin ? origin[axis] : 0.0;
+            for (int32_t a = 0; a < wfn->n_atoms; ++a) {
+                mu += wfn->atomic_Z[a] * (wfn->atom_xyz[3u * (size_t)a + axis] - offset);
+            }
+            double electronic = 0.0;
+            status = aim_md_dot_span(nn, wfn->dm1_ao, moments + axis * nn, &electronic);
+            if (status != AIM_OK) break;
+            mu -= electronic;
+            dipole_out[axis] = mu;
+        }
+    }
+    free(moments);
+    return status;
+}

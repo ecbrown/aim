@@ -1,23 +1,26 @@
-# aim (0.0.1) — Atoms in Molecules
+# aim (0.0.1-dev) — Atoms in Molecules
 
-Portable **ISO C17 (`libaim`, `hosted/{aim.h,aim.c}`)** library, CLI (`aim`), and binary **AIM HDF5 (`aim_h5 v1.0`, `.h5` / `.aimh5`)**, **AIM-WFX-3.0 (`.wfx`)**, and streaming **JSON (`aim.container.v1` / `aim.result.v1`)** toolchain for real-space atomic partitioning across molecular and periodic quantum chemistry.
+Portable **ISO C17 (`libaim`, `hosted/{aim.h,aim.c}`)** library, CLI (`aim`), and binary **AIM HDF5 (`aim_h5 v1.0`, `.h5` / `.aimh5`)**, **AIM-WFX-3.0 (`.wfx`)**, **flexible `.xyz`**, and streaming **JSON (`aim.container.v1` / `aim.result.v1`)** toolchain for real-space atomic partitioning across molecular and periodic quantum chemistry.
 
 ## Scientific Scope
 
-Legacy QTAIM established the clamped-nucleus, non-relativistic Born–Oppenheimer scalar density zero-flux condition $\nabla\rho\cdot\mathbf{n}=0$. `aim` places regional stationary partitioning on field-variational footing across four-component relativistic Dirac–Maxwell densities ($J^0 = \psi^\dagger\psi$, Coulomb/Gaunt/Breit `IQA`), non-Born–Oppenheimer multicomponent systems (`MC-AIM`), persistent-homology superbasins (`/approx_density/persistence`), external and time-dependent electromagnetic fields, and periodic solids—treating the stationary Born–Oppenheimer limit as one well-verified limit within a unified variational formulation.
+Legacy QTAIM established the clamped-nucleus, non-relativistic Born–Oppenheimer scalar density zero-flux condition $\nabla\rho\cdot\mathbf{n}=0$. `aim` places regional stationary partitioning on field-variational footing across four-component relativistic Dirac–Maxwell densities ($J^0 = \psi^\dagger\psi$, Coulomb/Gaunt/Breit `IQA`), non-Born–Oppenheimer multicomponent systems (`MC-AIM` via $\Gamma_{\mathrm{MC}}$), persistent-homology superbasins (`/approx_density/persistence`), external and time-dependent electromagnetic fields, AIM-guided GASSCF active-space selection (`aim gasscf`), and periodic solids—treating the stationary Born–Oppenheimer limit as one well-verified limit within a unified variational formulation.
 
-- Dedicated manual, benchmark provenance, and documentation live at **https://ecbrown.github.com/aim/** (`https://ecbrown.github.io/aim/`), with out-of-repo campaign archives hosted at `https://ftp.ericcbrown.com/pub/aim/`.
-- Foundational derivations, proofs, and theoretical discussions are maintained in [ecbrown/QTAIM](https://github.com/ecbrown/QTAIM) (`https://ericcbrown.com/QTAIM/`).
+- Dedicated manual, 59 standalone QC program guides, live WASM playground, and benchmark provenance live at **https://ecbrown.github.com/aim/** (`https://ecbrown.github.io/aim/`), with out-of-repo campaign archives hosted at `https://ftp.ericcbrown.com/pub/aim/`.
+- Foundational derivations, proofs, and theoretical discussions are maintained at [ecbrown/QTAIM](https://github.com/ecbrown/QTAIM) (`https://ericcbrown.com/QTAIM/`), with the full historical `QTAIM` source tree preserved on Gitea (`omarchy.tailbb2783.ts.net:ecbrown/QTAIM.git`) while GitHub and GitLab mirror the webpage edition cleanly.
 
 ## Quick Build & Verification
 
 ```bash
-cmake -S . -B build -G Ninja
+cmake -S . -B build -G Ninja -DAIM_ENABLE_MANUAL=ON
 cmake --build build -j 8
 ctest --test-dir build -L quick --output-on-failure
 ```
 
 - Single-file drop-in ISO C17/C++17 hosted distribution generated out-of-source at `build/hosted/{aim.h,aim.c}` (`tools/bundle_hosted_aim.cmake`).
-- Renameable CLI/library targets (`-DAIM_CLI_NAME=<name>`, `-DAIM_LIB_NAME=<name>`), all-CPU default execution with explicit `--cpus` controls, WFX seed-input QC computation driving (`aim compute`), optional pure-C `Notcurses` terminal cockpit with SSH/Mosh/locale/ASCII smarts, ISO C17 `aim mcp`, and `aim serve` (HTTP & RFC 3875 CGI property server).
+- The 59 alphabetical `AIM_QC_<PROGRAM>` CMake toggles are in `cmake/aim_qc_programs.cmake`. For `v0.0.1`, `tools/run_qc_cmake_queue.sh` targets **DIRAC**, **ChronusQ**, **openLOWDIN**, **BAGEL**, **PyBERTHA**, **PySCF**, and **MADNESS** by default. The queue runs one native test case at a time. `--jobs` sets build parallelism, and `AIM_CTEST_JOBS` can override the CTest and Meson case count. The remaining 52 entries are on the `v0.0.2+` roadmap. `--all-programs` includes every source-based host. ReSpect is registered for future local-output qualification.
+- The CLI exposes magnetic response, state interaction, McMurchie–Davidson one-electron integrals, and regional active-space selection through `aim magnetic`, `aim transition`, `aim integrals`, and `aim gasscf`. The integral inventory distinguishes implemented operations from provider capabilities.
+- MIT-licensed ISO C17 static linter (`aim_lint`, `ctest -R c_lint`), `.clang-tidy`, native MIT Emacs `etags` (`aim_etags` -> `TAGS`, `ctest -R c_etags`), and `.dir-locals.el` (`compile_commands.json` + `clangd`/`eglot`).
+- Renameable CLI/library targets (`-DAIM_CLI_NAME=<name>`, `-DAIM_LIB_NAME=<name>`), all-CPU default execution with explicit `--cpus`/`-j` controls, `.wfx`/`.xyz` QC driving (`aim compute`), stdio `aim mcp`, and the loopback HTTP summary server `aim serve`.
 - Continuous cross-BSD verification across `aim_freebsd`, `aim_openbsd`, `aim_netbsd`, and `aim_dragonflybsd` KVM virtual machines via `cmake/aim_bsd_vms.cmake`.
-- See [CONVENTIONS.md](./CONVENTIONS.md) for mathematical conventions, sign/unit definitions, and host sync contracts.
+- See [CONVENTIONS.md](./CONVENTIONS.md) for mathematical conventions, sign/unit definitions, exceptions ledger, and host sync contracts.

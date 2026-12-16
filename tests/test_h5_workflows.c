@@ -22,6 +22,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef AIM_HAVE_HDF5
+#include <hdf5.h>
+#endif
+
 #define CHECK(cond, msg)                                                                           \
     do {                                                                                           \
         if (!(cond)) {                                                                             \
@@ -239,6 +243,42 @@ static int write_unavail_pair_hehp_wfx(const char *path)
     return !ferror(fp) && fclose(fp) == 0;
 }
 
+static int write_unassigned_centers_wfx(const char *path)
+{
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return 0;
+    const double alpha = 2.0;
+    const double coeff = pow(2.0 * alpha / 3.14159265358979323846, 0.75);
+    fprintf(fp,
+        "<Title>\n HeH+ With an Unassigned Zero-Charge Center\n</Title>\n"
+        "<Keywords>\n GTO\n</Keywords>\n"
+        "<Number of Nuclei>\n 3\n</Number of Nuclei>\n"
+        "<Number of Primitives>\n 1\n</Number of Primitives>\n"
+        "<Number of Occupied Molecular Orbitals>\n 1\n</Number of Occupied Molecular Orbitals>\n"
+        "<Net Charge>\n 1.0\n</Net Charge>\n"
+        "<Number of Electrons>\n 2\n</Number of Electrons>\n"
+        "<Number of Alpha Electrons>\n 1\n</Number of Alpha Electrons>\n"
+        "<Number of Beta Electrons>\n 1\n</Number of Beta Electrons>\n"
+        "<Electronic Spin Multiplicity>\n 1\n</Electronic Spin Multiplicity>\n"
+        "<Nuclear Names>\n He1 H2 X3\n</Nuclear Names>\n"
+        "<Atomic Numbers>\n 2 1 0\n</Atomic Numbers>\n"
+        "<Nuclear Charges>\n 2.0 1.0 0.0\n</Nuclear Charges>\n"
+        "<Nuclear Cartesian Coordinates>\n"
+        " 0.0 0.0 0.0\n 0.0 0.0 0.8\n 0.0 0.0 5.0\n"
+        "</Nuclear Cartesian Coordinates>\n"
+        "<Primitive Centers>\n 1\n</Primitive Centers>\n"
+        "<Primitive Types>\n 1\n</Primitive Types>\n"
+        "<Primitive Exponents>\n %.17g\n</Primitive Exponents>\n"
+        "<Molecular Orbital Occupation Numbers>\n 2.0\n</Molecular Orbital Occupation Numbers>\n"
+        "<Molecular Orbital Spin Types>\n Alpha and Beta\n</Molecular Orbital Spin Types>\n"
+        "<Molecular Orbital Primitive Coefficients>\n"
+        "<MO Number>\n 1\n</MO Number>\n %.17g\n"
+        "</Molecular Orbital Primitive Coefficients>\n"
+        "<End of WFX File>\n",
+        alpha, coeff);
+    return !ferror(fp) && fclose(fp) == 0;
+}
+
 static int file_contains_all_tags(const char *path, const char *const *tags, size_t n_tags)
 {
     FILE *fp = fopen(path, "rb");
@@ -310,6 +350,54 @@ static int write_zero_elec_4c_wfx(const char *path)
     return !ferror(fp) && fclose(fp) == 0;
 }
 
+static int scale_4c_h5_spinors(const char *path, double factor)
+{
+#ifdef AIM_HAVE_HDF5
+    static const char *const datasets[] = {
+        "/orbitals/spinor_basis/large_alpha_beta_re_im",
+        "/orbitals/spinor_basis/small_alpha_beta_re_im"
+    };
+    hid_t file = H5Fopen(path, H5F_ACC_RDWR, H5P_DEFAULT);
+    if (file < 0) return 0;
+    int ok = 1;
+    int found_large = 0;
+    for (size_t i = 0; ok && i < sizeof(datasets) / sizeof(datasets[0]); ++i) {
+        htri_t exists = H5Lexists(file, datasets[i], H5P_DEFAULT);
+        if (exists < 0) { ok = 0; break; }
+        if (exists == 0) continue;
+        hid_t dataset = H5Dopen2(file, datasets[i], H5P_DEFAULT);
+        hid_t space = (dataset >= 0) ? H5Dget_space(dataset) : -1;
+        hssize_t count = (space >= 0) ? H5Sget_simple_extent_npoints(space) : -1;
+        if (count <= 0 || (uintmax_t)count > (uintmax_t)(SIZE_MAX / sizeof(double))) {
+            ok = 0;
+        } else {
+            size_t n = (size_t)count;
+            double *values = (double *)malloc(n * sizeof(double));
+            if (!values) {
+                ok = 0;
+            } else {
+                if (H5Dread(dataset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, values) < 0) {
+                    ok = 0;
+                } else {
+                    for (size_t j = 0; j < n; ++j) values[j] *= factor;
+                    if (H5Dwrite(dataset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, values) < 0) ok = 0;
+                }
+                free(values);
+            }
+        }
+        if (i == 0 && ok) found_large = 1;
+        if (space >= 0 && H5Sclose(space) < 0) ok = 0;
+        if (dataset >= 0 && H5Dclose(dataset) < 0) ok = 0;
+    }
+    if (H5Fclose(file) < 0) ok = 0;
+    return ok && found_large;
+#else
+    (void)path;
+    (void)factor;
+    return 0;
+#endif
+}
+
 static int write_ecp_hollow_core_wfx(const char *path)
 {
     FILE *fp = fopen(path, "wb");
@@ -352,14 +440,15 @@ int main(void)
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     CHECK(ctx != NULL, "aim_ctx_create");
 
-    char wfx_he2[1024], wfx_hehp[1024], wfx_unavail[1024];
+    char wfx_he2[1024], wfx_hehp[1024], wfx_unavail[1024], wfx_unassigned[1024];
     char h5_he2[1024], h5_hehp[1024], h5_bundle[1024], wfx_rt[1024];
-    char aug_wfx_he2[1024], aug_wfx_hehp[1024], reimp_h5[1024], unavail_h5[1024];
+    char aug_wfx_he2[1024], aug_wfx_hehp[1024], reimp_h5[1024], unavail_h5[1024], unassigned_h5[1024];
     char spec_he2[1088], spec_hehp[1088];
 
     snprintf(wfx_he2, sizeof(wfx_he2), "%s/tests/data/he2_8bohr_631g.wfx", AIM_SOURCE_DIR);
     snprintf(wfx_hehp, sizeof(wfx_hehp), "%s/test_h5wf_hehp_src.wfx", AIM_BINARY_DIR);
     snprintf(wfx_unavail, sizeof(wfx_unavail), "%s/test_h5wf_unavail.wfx", AIM_BINARY_DIR);
+    snprintf(wfx_unassigned, sizeof(wfx_unassigned), "%s/test_h5wf_unassigned.wfx", AIM_BINARY_DIR);
     snprintf(h5_he2, sizeof(h5_he2), "%s/test_h5wf_he2.h5", AIM_BINARY_DIR);
     snprintf(h5_hehp, sizeof(h5_hehp), "%s/test_h5wf_hehp.aimh5", AIM_BINARY_DIR);
     snprintf(h5_bundle, sizeof(h5_bundle), "%s/test_h5wf_bundle.h5", AIM_BINARY_DIR);
@@ -368,11 +457,13 @@ int main(void)
     snprintf(aug_wfx_hehp, sizeof(aug_wfx_hehp), "%s/test_h5wf_hehp_aug.wfx", AIM_BINARY_DIR);
     snprintf(reimp_h5, sizeof(reimp_h5), "%s/test_h5wf_reimp.h5", AIM_BINARY_DIR);
     snprintf(unavail_h5, sizeof(unavail_h5), "%s/test_h5wf_unavail.h5", AIM_BINARY_DIR);
+    snprintf(unassigned_h5, sizeof(unassigned_h5), "%s/test_h5wf_unassigned.h5", AIM_BINARY_DIR);
     snprintf(spec_he2, sizeof(spec_he2), "%s#he2", h5_bundle);
     snprintf(spec_hehp, sizeof(spec_hehp), "%s#hehp", h5_bundle);
 
     (void)remove(wfx_hehp);
     (void)remove(wfx_unavail);
+    (void)remove(wfx_unassigned);
     (void)remove(h5_he2);
     (void)remove(h5_hehp);
     (void)remove(h5_bundle);
@@ -381,6 +472,7 @@ int main(void)
     (void)remove(aug_wfx_hehp);
     (void)remove(reimp_h5);
     (void)remove(unavail_h5);
+    (void)remove(unassigned_h5);
 
     CHECK(write_polar_hehp_wfx(wfx_hehp), "write_polar_hehp_wfx");
 
@@ -552,6 +644,42 @@ int main(void)
               "AIM_H5_IQA_AUTO records has_iqa == 0");
     }
 
+    /* Missing attractors and zero-charge centers do not have basin panels. */
+    CHECK(write_unassigned_centers_wfx(wfx_unassigned), "write_unassigned_centers_wfx");
+    CHECK(aim_wfx_to_h5(wfx_unassigned, unassigned_h5) == AIM_OK,
+          "wfx_to_h5 unassigned centers");
+    CHECK(aim_h5_run_project(ctx, unassigned_h5, AIM_H5_IQA_OFF, 0, &ncps, &nat) == AIM_ERR_CONVERGE &&
+              ncps == 1 && nat == 3,
+          "unassigned positive nucleus remains a project convergence warning");
+    {
+        int32_t unassigned_nat = 0, unassigned_iqa = 1;
+        aim_atom_result unassigned_atoms[3];
+        aim_basin_error unassigned_errors[3];
+        CHECK(aim_h5_read_basins(unassigned_h5, &unassigned_nat, &unassigned_iqa, 3,
+                                 unassigned_atoms, unassigned_errors) == AIM_OK &&
+                  unassigned_nat == 3 && unassigned_iqa == 0 &&
+                  fabs(unassigned_atoms[0].N - 2.0) < 1e-8 &&
+                  fabs(unassigned_atoms[1].N) < 1e-12 &&
+                  fabs(unassigned_atoms[2].N) < 1e-12 &&
+                  unassigned_errors[1].n_unconverged_panels == 0 &&
+                  unassigned_errors[2].n_unconverged_panels == 0,
+              "non-basin center rows do not inherit a basin integration failure");
+        const int64_t base_points = unassigned_errors[0].n_points;
+        aim_h5_project_options scaled_options = {0};
+        scaled_options.compute_iqa = AIM_H5_IQA_OFF;
+        scaled_options.scale_factor = 1.5;
+        CHECK(aim_h5_run_project_ext(ctx, unassigned_h5, &scaled_options, &ncps, &nat) == AIM_ERR_CONVERGE &&
+                  ncps == 1 && nat == 3,
+              "scaled Becke refinement preserves the topology warning");
+        CHECK(aim_h5_read_basins(unassigned_h5, &unassigned_nat, &unassigned_iqa, 3,
+                                 unassigned_atoms, unassigned_errors) == AIM_OK &&
+                  unassigned_nat == 3 && unassigned_iqa == 0 && base_points > 0 &&
+                  unassigned_errors[0].n_points > base_points &&
+                  unassigned_errors[1].n_unconverged_panels == 0 &&
+                  unassigned_errors[2].n_unconverged_panels == 0,
+              "scale_factor increases the fallback Becke grid without adding placeholder basin panels");
+    }
+
     /* 6. Zero-electron 4c WFX -> H5 run & hollow-core ECP 1c convergence */
     {
         const char *wfx_z4c = "test_h5wf_zero4c.wfx";
@@ -565,6 +693,14 @@ int main(void)
 
         CHECK(write_zero_elec_4c_wfx(wfx_z4c), "write_zero_elec_4c_wfx");
         CHECK(aim_wfx_to_h5(wfx_z4c, h5_z4c) == AIM_OK, "wfx_to_h5 zero4c");
+        aim_h5_project_options graph = {0};
+        graph.graph_only = 1;
+        graph.store_cartesian_ias = 1;
+        CHECK(aim_h5_run_project_ext(ctx, h5_z4c, &graph, &z_ncps, &z_nat) == AIM_OK &&
+                  z_ncps == 0 && z_nat == 0, "4c graph-only run stops before basin integration");
+        int32_t graph_cps = -1, graph_bonds = -1;
+        CHECK(aim_h5_read_molecular_graph(h5_z4c, &graph_cps, &graph_bonds, 0, NULL, NULL) == AIM_OK &&
+                  graph_cps == 0 && graph_bonds == 0, "zero-electron 4c graph records zero edges");
         CHECK(aim_h5_run_project(ctx, h5_z4c, AIM_H5_IQA_AUTO, 0, &z_ncps, &z_nat) == AIM_OK &&
                   z_ncps == 0 && z_nat == 2,
               "zero-electron 4c project run succeeds cleanly");
@@ -576,13 +712,22 @@ int main(void)
 
         CHECK(write_ecp_hollow_core_wfx(wfx_ecp), "write_ecp_hollow_core_wfx");
         CHECK(aim_wfx_to_h5(wfx_ecp, h5_ecp) == AIM_OK, "wfx_to_h5 ecp_hollow");
-        CHECK(aim_h5_run_project(ctx, h5_ecp, 0, 0, &e_ncps, &e_nat) == AIM_OK && e_nat == 2,
-              "hollow-core ECP project run succeeds cleanly");
+        int32_t ecp_rc = aim_h5_run_project(ctx, h5_ecp, 0, 0, &e_ncps, &e_nat);
+        CHECK(ecp_rc == AIM_ERR_CONVERGE && e_nat == 2,
+              "hollow-core ECP project reports unresolved topology/basin warning");
+        aim_cp ecp_cps[16];
+        aim_cp_search_report ecp_rep;
+        CHECK(aim_h5_read_topology(h5_ecp, &e_ncps, 16, ecp_cps, &ecp_rep) == AIM_OK &&
+                  ecp_rep.euler == 1 &&
+                  (ecp_rep.status_flags & (AIM_CPS_DEGENERATE_POINTS | AIM_CPS_BELOW_FLOOR_ZEROS)) ==
+                      (AIM_CPS_DEGENERATE_POINTS | AIM_CPS_BELOW_FLOOR_ZEROS) &&
+                  (ecp_rep.status_flags & AIM_CPS_LOCAL_TEST_FAILED) == 0,
+              "hollow-core ECP topology records the degeneracy without a false local-test failure");
         CHECK(aim_h5_read_basins(h5_ecp, &eb_nat, &eb_iqa, 2, eatoms, eerrs) == AIM_OK &&
-                  eb_nat == 2 &&
+                  eb_nat == 2 && eb_iqa == 0 &&
                   eerrs[0].n_unconverged_panels == 0 && eerrs[1].n_unconverged_panels == 0 &&
                   fabs((eatoms[0].N + eatoms[1].N) - 8.0) < 2e-3,
-              "hollow-core ECP basins converge with full electron count");
+              "hollow-core ECP retains full-electron basin estimates with no unconverged panels");
 
         (void)remove(wfx_z4c);
         (void)remove(h5_z4c);
@@ -590,8 +735,35 @@ int main(void)
         (void)remove(h5_ecp);
     }
 
+    /* Spinor RDM trace alone cannot detect coefficients with the wrong norm. */
+    {
+        char wfx_spinor[1024];
+        const char *h5_spinor = "test_h5wf_spinor_population.h5";
+        snprintf(wfx_spinor, sizeof(wfx_spinor), "%s/tests/data/tilted_gaussian_pair_4c.wfx", AIM_SOURCE_DIR);
+        CHECK(aim_wfx_to_h5(wfx_spinor, h5_spinor) == AIM_OK, "wfx_to_h5 normalized 4c spinor fixture");
+        CHECK(scale_4c_h5_spinors(h5_spinor, 0.5), "scale both 4c spinor components");
+        aim_h5_project_options spinor_options = {0};
+        spinor_options.compute_iqa = AIM_H5_IQA_OFF;
+        int32_t spinor_ncps = 0, spinor_nat = 0;
+        CHECK(aim_h5_run_project_ext(ctx, h5_spinor, &spinor_options, &spinor_ncps, &spinor_nat) ==
+                  AIM_ERR_CONVERGE && spinor_ncps > 0 && spinor_nat > 0,
+              "4c project reports electron-count closure failure for under-normalized spinors");
+        int32_t spinor_rows = 0, spinor_iqa = 1;
+        aim_atom_result spinor_atoms[64];
+        aim_basin_error spinor_errors[64];
+        CHECK(aim_h5_read_basins(h5_spinor, &spinor_rows, &spinor_iqa, 64,
+                                 spinor_atoms, spinor_errors) == AIM_OK && spinor_rows > 0 && spinor_iqa == 0,
+              "4c population closure failure preserves the unscaled basin results");
+        double spinor_sum_N = 0.0;
+        for (int32_t i = 0; i < spinor_rows; ++i) spinor_sum_N += spinor_atoms[i].N;
+        CHECK(spinor_sum_N > 0.01 && spinor_sum_N < 1.0,
+              "4c basin populations remain the raw integral of the supplied spinor field");
+        (void)remove(h5_spinor);
+    }
+
     (void)remove(wfx_hehp);
     (void)remove(wfx_unavail);
+    (void)remove(wfx_unassigned);
     (void)remove(h5_he2);
     (void)remove(h5_hehp);
     (void)remove(h5_bundle);
@@ -600,6 +772,7 @@ int main(void)
     (void)remove(aug_wfx_hehp);
     (void)remove(reimp_h5);
     (void)remove(unavail_h5);
+    (void)remove(unassigned_h5);
     aim_ctx_destroy(ctx);
 
     printf("PASS: test_h5_workflows (standalone .h5/.aimh5 + multi-molecule bundle + WFX<->H5 AIM round-trip + IQA_AUTO).\n");

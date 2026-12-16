@@ -3,6 +3,14 @@ find_program(AIM_ASCIIDOCTOR asciidoctor REQUIRED)
 find_program(AIM_PANDOC pandoc REQUIRED)
 find_program(AIM_PDFTOCAIRO pdftocairo REQUIRED)
 find_program(AIM_CONTEXT context)
+find_program(AIM_RSVG_CONVERT rsvg-convert)
+execute_process(COMMAND "${AIM_PANDOC}" --help OUTPUT_VARIABLE _pandoc_options
+                COMMAND_ERROR_IS_FATAL ANY)
+if(_pandoc_options MATCHES "--math-method=")
+  set(_mathml_flag --math-method=mathml)
+else()
+  set(_mathml_flag --mathml)
+endif()
 
 set(AIM_MANUAL_TEX_ENGINE AUTO CACHE STRING "Manual TeX engine (AUTO, lualatex, xelatex, or pdflatex)")
 set_property(CACHE AIM_MANUAL_TEX_ENGINE PROPERTY STRINGS AUTO lualatex xelatex pdflatex)
@@ -19,6 +27,7 @@ set(_manual "${CMAKE_CURRENT_SOURCE_DIR}/manual")
 set(_out "${CMAKE_CURRENT_BINARY_DIR}/manual")
 set(_figures "${_out}/figures")
 set(_font_setup "${_manual}/fonts.tex")
+set(_latex_code "${_manual}/latex-code.lua")
 set(_engine_record "${_out}/tex-engine.txt")
 set(_version_record "${_out}/version.txt")
 file(MAKE_DIRECTORY "${_figures}")
@@ -53,16 +62,177 @@ aim_manual_figure(basin-flow)
 aim_manual_figure(projective-primitives)
 aim_manual_figure(moving-surface)
 aim_manual_figure(launch-radii)
+aim_manual_figure(selector-watershed)
+aim_manual_figure(three-fields)
+aim_manual_figure(lchem-regime-grid)
+aim_manual_figure(schrodinger-vs-dirac-h2p-hdp)
+aim_manual_figure(gasscf-basin-projection)
+aim_manual_figure(ias-side-on-situations)
 
+# Pure C17 provenance & QC appendix/guide generator (no stale values policy)
+# Match CTest replay: manual calculations own the configured OpenMP pool while
+# nested BLAS stays serial, avoiding a second thread pool and fixing reduction order.
+set(_manual_math_env "OPENBLAS_NUM_THREADS=1" "OMP_NUM_THREADS=${AIM_TEST_THREAD_COUNT}"
+                     "MKL_NUM_THREADS=1" "BLIS_NUM_THREADS=1" "VECLIB_MAXIMUM_THREADS=1")
+set(_prov_dir "${_out}/generated")
+set(_guides_dir "${_out}/programs")
+set(_prov_json "${_prov_dir}/provenance.json")
+set(_prov_tables "${_prov_dir}/provenance-tables.adoc")
+set(_qc_appendices "${_prov_dir}/qc-appendices.adoc")
+add_executable(aim_manual_gen EXCLUDE_FROM_ALL "${_manual}/aim_manual_gen.c")
+target_link_libraries(aim_manual_gen PRIVATE aim)
+target_include_directories(aim_manual_gen PRIVATE "${_manual}")
+aim_apply_c_flags(aim_manual_gen FALSE)
+
+set(_qc_programs_file "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_qc_programs.cmake")
+file(STRINGS "${_qc_programs_file}" _registrations REGEX "^aim_register_qc_program[(]")
+foreach(_line IN LISTS _registrations)
+  if(NOT _line MATCHES "^aim_register_qc_program[(]AIM_QC_[A-Z0-9_]+[ 	]+\"([a-z0-9_]+)\"")
+    message(FATAL_ERROR "Cannot identify program guide for ${_line}")
+  endif()
+  list(APPEND _guide_sources "${_guides_dir}/aim-${CMAKE_MATCH_1}.adoc")
+  list(APPEND _guide_drafts "${_out}/draft/programs/aim-${CMAKE_MATCH_1}.adoc")
+endforeach()
+set(_scenes "${_prov_dir}/h2-scene.svg" "${_prov_dir}/h2o-scene.svg"
+            "${_prov_dir}/h2o-scene.u3d" "${_prov_dir}/scenes.js")
+
+foreach(_artifact IN ITEMS provenance.json provenance-tables.adoc qc-appendices.adoc h2-scene.svg
+                           h2o-scene.svg h2o-scene.u3d scenes.js)
+  list(APPEND _draft_artifacts "${_out}/draft/generated/${_artifact}")
+endforeach()
+add_custom_command(
+  OUTPUT "${_prov_json}" "${_prov_tables}" "${_qc_appendices}"
+         ${_guide_sources} ${_scenes}
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${_guides_dir}" "${_prov_dir}"
+          "${_out}/draft/programs" "${_out}/draft/generated"
+  COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_manual_gen>" "${CMAKE_CURRENT_SOURCE_DIR}" "${_out}/draft"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_draft_artifacts} "${_prov_dir}/"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_guide_drafts} "${_guides_dir}/"
+  DEPENDS aim aim_manual_gen "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_qc_programs.cmake"
+          "${CMAKE_CURRENT_SOURCE_DIR}/schemas/selectors.json"
+          "${CMAKE_CURRENT_SOURCE_DIR}/include/aim.h"
+  COMMENT "Computing live C17 benchmarks, scenes, provenance, & QC appendices/guides"
+  VERBATIM)
+add_custom_target(aim_manual_provenance_gen DEPENDS "${_prov_json}" "${_prov_tables}" "${_qc_appendices}")
+set(_source_manifest "${_prov_dir}/source-sha256.txt")
+set(_source_note "${_prov_dir}/source-provenance.adoc")
+set(_artifact_script "${CMAKE_CURRENT_LIST_DIR}/aim_manual_artifacts.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/aim_manual_source_paths.cmake")
+aim_manual_source_paths(_locked_sources "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS)
+list(TRANSFORM _locked_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+file(GLOB_RECURSE _locked_test_sources CONFIGURE_DEPENDS LIST_DIRECTORIES FALSE
+     "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.c"
+     "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.h"
+     "${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/*.cmake"
+     "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/*"
+     "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.c"
+     "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.h")
+set(_source_args "-DGEN=$<TARGET_FILE:aim_manual_gen>" "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                 "-DOUTPUT=${_prov_dir}" -DSOURCE_LOCK=ON)
+add_custom_command(OUTPUT "${_source_manifest}" "${_source_note}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${_prov_dir}"
+  COMMAND "${CMAKE_COMMAND}" ${_source_args} -P "${_artifact_script}"
+  DEPENDS aim_manual_gen ${_locked_sources} VERBATIM)
+add_custom_target(aim_manual_source_lock DEPENDS "${_source_manifest}" "${_source_note}")
+add_dependencies(aim_manual_provenance_gen aim_manual_source_lock)
+add_test(NAME manual_source_lock_verify COMMAND "${CMAKE_COMMAND}" ${_source_args}
+         -DVERIFY=ON -P "${_artifact_script}")
+
+set(_series_table "${_prov_dir}/series-tables.adoc")
+set(_series_data "${_prov_dir}/series-data.tsv")
+set(AIM_EXTERNAL_STORE_DIR "$ENV{AIM_EXTERNAL_STORE_DIR}" CACHE PATH "Archive containing native QC inputs and outputs")
+set(_default_neo "")
+if(AIM_EXTERNAL_STORE_DIR AND EXISTS "${AIM_EXTERNAL_STORE_DIR}/zoo/neo_compare/results.json")
+  set(_default_neo "${AIM_EXTERNAL_STORE_DIR}/zoo/neo_compare/results.json")
+endif()
+set(AIM_MANUAL_NEO_RESULTS "${_default_neo}" CACHE FILEPATH "Native four-code comparison receipt")
+set(_neo_table "${_prov_dir}/neo-comparison.adoc")
+set(_neo_script "${CMAKE_CURRENT_LIST_DIR}/aim_manual_neo.cmake")
+set(_neo_args "-DGEN=$<TARGET_FILE:aim_manual_gen>" "-DRESULTS=${AIM_MANUAL_NEO_RESULTS}" "-DOUTPUT=${_neo_table}")
+add_custom_command(OUTPUT "${_neo_table}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${_prov_dir}"
+  COMMAND "${CMAKE_COMMAND}" ${_neo_args} -P "${_neo_script}"
+  DEPENDS aim_manual_gen "${_neo_script}" ${AIM_MANUAL_NEO_RESULTS} VERBATIM)
+add_custom_command(OUTPUT "${_series_table}" "${_series_data}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${_prov_dir}"
+  COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_manual_gen>" --series "${_prov_dir}"
+  DEPENDS aim aim_manual_gen
+  COMMENT "Computing H2+ and HD+ series records" VERBATIM)
 set(_api "${_out}/public-api.adoc")
 set(_header "${CMAKE_CURRENT_BINARY_DIR}/hosted/aim.h")
-set(_api_script "${CMAKE_CURRENT_LIST_DIR}/aim_manual_api.cmake")
 add_custom_command(
   OUTPUT "${_api}"
-  COMMAND "${CMAKE_COMMAND}" "-DHEADER=${_header}" "-DOUTPUT=${_api}" -P "${_api_script}"
-  DEPENDS aim_hosted "${_header}" "${_api_script}"
+  COMMAND "$<TARGET_FILE:aim_manual_gen>" --api-excerpt "${_header}" "${_api}"
+  DEPENDS aim_manual_gen aim_hosted_bundle "${_header}"
   COMMENT "Extracting documented C ABI signatures"
   VERBATIM)
+
+set(AIM_MANUAL_CTEST_RECEIPTS "" CACHE STRING
+    "Semicolon-separated optional CTest JUnit receipts (diagnostic unless source-bound)")
+set(AIM_MANUAL_CTEST_SIGNOFF_RECEIPTS "" CACHE STRING
+    "Semicolon-separated source-bound CTest signoff sidecars matching the supplied JUnit receipts")
+option(AIM_MANUAL_REQUIRE_CTEST_SIGNOFF
+       "Require a complete, passing, current, serial all-tests CTest receipt for the manual target" OFF)
+if(AIM_MANUAL_REQUIRE_CTEST_SIGNOFF)
+  if(NOT AIM_MANUAL_CTEST_RECEIPTS OR NOT AIM_MANUAL_CTEST_SIGNOFF_RECEIPTS)
+    message(FATAL_ERROR
+      "AIM_MANUAL_REQUIRE_CTEST_SIGNOFF needs explicit AIM_MANUAL_CTEST_RECEIPTS and AIM_MANUAL_CTEST_SIGNOFF_RECEIPTS")
+  endif()
+  foreach(_receipt IN LISTS AIM_MANUAL_CTEST_RECEIPTS AIM_MANUAL_CTEST_SIGNOFF_RECEIPTS)
+    if(NOT EXISTS "${_receipt}")
+      message(FATAL_ERROR "AIM manual CTest signoff input does not exist: ${_receipt}")
+    endif()
+  endforeach()
+endif()
+set(_test_zoo_root "${CMAKE_CURRENT_BINARY_DIR}/zoo/aim/tests")
+set(_test_inventory_json "${_test_zoo_root}/ctest-inventory.json")
+set(_test_inventory_adoc "${_prov_dir}/test-inventory.adoc")
+set(_test_zoo_index_adoc "${_test_zoo_root}/index.adoc")
+set(_test_zoo_index "${_test_zoo_root}/index.html")
+set(_test_zoo_manifest "${_test_zoo_root}/manifest.json")
+set(_test_zoo_sums "${_test_zoo_root}/SHA256SUMS")
+set(_test_zoo_script "${CMAKE_CURRENT_LIST_DIR}/aim_manual_ctest.cmake")
+set(_test_zoo_args
+    "-DGEN=$<TARGET_FILE:aim_manual_gen>"
+    "-DCTEST=${CMAKE_CTEST_COMMAND}"
+    "-DCTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DSOURCE_MANIFEST=${_source_manifest}"
+    "-DOUTPUT_ADOC=${_test_inventory_adoc}"
+    "-DOUTPUT_DIR=${_prov_dir}"
+    "-DZOO_ROOT=${_test_zoo_root}"
+    "-DASCIIDOCTOR=${AIM_ASCIIDOCTOR}")
+set(_receipt_index 0)
+foreach(_receipt IN LISTS AIM_MANUAL_CTEST_RECEIPTS)
+  list(APPEND _test_zoo_args "-DRECEIPT_${_receipt_index}=${_receipt}")
+  math(EXPR _receipt_index "${_receipt_index} + 1")
+endforeach()
+list(APPEND _test_zoo_args "-DRECEIPT_COUNT=${_receipt_index}")
+set(_signoff_index 0)
+foreach(_signoff IN LISTS AIM_MANUAL_CTEST_SIGNOFF_RECEIPTS)
+  list(APPEND _test_zoo_args "-DSIGNOFF_${_signoff_index}=${_signoff}")
+  math(EXPR _signoff_index "${_signoff_index} + 1")
+endforeach()
+list(APPEND _test_zoo_args "-DSIGNOFF_COUNT=${_signoff_index}")
+if(AIM_MANUAL_REQUIRE_CTEST_SIGNOFF)
+  list(APPEND _test_zoo_args -DREQUIRE_SIGNOFF=ON)
+endif()
+set(_test_zoo_fixture_dependency)
+if(TARGET aim_test_zoo_fixtures)
+  list(APPEND _test_zoo_fixture_dependency aim_test_zoo_fixtures)
+endif()
+add_custom_command(
+  OUTPUT "${_test_inventory_json}" "${_test_inventory_adoc}" "${_test_zoo_index_adoc}" "${_test_zoo_index}"
+         "${_test_zoo_manifest}" "${_test_zoo_sums}"
+  COMMAND "${CMAKE_COMMAND}" ${_test_zoo_args} -P "${_test_zoo_script}"
+  DEPENDS aim_manual_gen aim_manual_source_lock "${_source_manifest}"
+          "${_test_zoo_script}" "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+          "${CMAKE_CURRENT_BINARY_DIR}/CTestTestfile.cmake"
+          ${_locked_test_sources} ${AIM_MANUAL_CTEST_RECEIPTS} ${AIM_MANUAL_CTEST_SIGNOFF_RECEIPTS}
+          ${_test_zoo_fixture_dependency}
+  COMMENT "Generating source-bound CTest inventory and local AIM test Zoo"
+  VERBATIM)
+add_custom_target(aim_manual_test_zoo DEPENDS "${_test_inventory_json}" "${_test_inventory_adoc}"
+                  "${_test_zoo_index_adoc}" "${_test_zoo_index}" "${_test_zoo_manifest}" "${_test_zoo_sums}")
 
 add_executable(aim_check_equations EXCLUDE_FROM_ALL "${_manual}/aim_check_equations.c")
 aim_apply_c_flags(aim_check_equations FALSE)
@@ -70,18 +240,45 @@ aim_apply_c_flags(aim_check_equations FALSE)
 set(_docbook "${_out}/aim-manual.xml")
 set(_example "${_manual}/examples/critical_points.c")
 set(_example_jet "${_manual}/examples/density_jet.c")
-set(_manual_sources "${_manual}/index.adoc" "${_manual}/proofs.adoc" "${_manual}/transferability.adoc" "${_manual}/first-principles.adoc")
+set(_manual_sources "${_manual}/index.adoc" "${_manual}/first-principles.adoc"
+    "${_manual}/aim-tests.adoc" "${_test_inventory_adoc}" "${_neo_table}" "${_series_table}"
+    "${_prov_tables}" "${_qc_appendices}")
+set(_test_graph_attribute)
+if(TARGET aim_test_zoo_fixtures AND AIM_RSVG_CONVERT)
+  set(_test_graph_source "${_test_zoo_root}/c_basins_h2o/molecular-graph.svg")
+  set(_test_graph_svg "${_figures}/h2o-test-graph.svg")
+  set(_test_graph_pdf "${_figures}/h2o-test-graph.pdf")
+  add_custom_command(
+    OUTPUT "${_test_graph_svg}" "${_test_graph_pdf}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_test_graph_source}" "${_test_graph_svg}"
+    COMMAND "${AIM_RSVG_CONVERT}" -f pdf -o "${_test_graph_pdf}" "${_test_graph_source}"
+    DEPENDS aim_test_zoo_fixtures "${_test_graph_source}" "${AIM_RSVG_CONVERT}"
+    COMMENT "Preparing the C-generated water molecular graph for manual PDF and HTML"
+    VERBATIM)
+  list(APPEND _figure_svgs "${_test_graph_svg}")
+  list(APPEND _figure_pdfs "${_test_graph_pdf}")
+  list(APPEND _test_graph_dependencies "${_test_graph_svg}" "${_test_graph_pdf}")
+  set(_test_graph_attribute "figures/h2o-test-graph.pdf")
+  set(_test_graph_attribute_option --attribute "aim-test-graph=${_test_graph_attribute}")
+endif()
 add_custom_command(
   OUTPUT "${_docbook}"
   COMMAND "${AIM_ASCIIDOCTOR}" --backend docbook5 --failure-level WARN
           --attribute "aim-version=${PROJECT_VERSION}" --attribute "aim-api-reference=${_api}"
+          --attribute "aim-test-inventory=${_test_inventory_adoc}"
+          --attribute "aim-generated-tables=${_prov_tables}"
+          --attribute "aim-source-provenance=${_source_note}"
+          --attribute "aim-neo-comparison=${_neo_table}"
+          --attribute "aim-series-table=${_series_table}"
+          --attribute "aim-qc-appendices=${_qc_appendices}"
+          ${_test_graph_attribute_option}
           --out-file "${_docbook}.unchecked" "${_manual}/index.adoc"
   COMMAND "$<TARGET_FILE:aim_check_equations>" "${_docbook}.unchecked"
           ${_manual_sources}
   COMMAND "${CMAKE_COMMAND}" -E rename "${_docbook}.unchecked" "${_docbook}"
-  DEPENDS ${_manual_sources} "${_example}" "${_example_jet}"
-          "${_api}" "${_version_record}" "${AIM_ASCIIDOCTOR}"
-          aim_check_equations
+  DEPENDS ${_manual_sources} "${_source_note}" "${_example}" "${_example_jet}"
+          "${_api}" "${_version_record}" "${_prov_json}" "${AIM_ASCIIDOCTOR}"
+          ${_test_graph_dependencies} aim_check_equations
   COMMENT "Converting the AsciiDoc manual to DocBook"
   VERBATIM)
 
@@ -96,8 +293,9 @@ add_custom_command(
   OUTPUT "${_latex}"
   COMMAND "${AIM_PANDOC}" ${_pandoc_flags} --to=latex --top-level-division=chapter
           --variable=documentclass=report --variable=geometry:margin=25mm --variable=fontsize=11pt
+          "--lua-filter=${_latex_code}"
           "--include-in-header=${_font_setup}" "--output=${_latex}" "${_docbook}"
-  DEPENDS "${_docbook}" "${_font_setup}" "${AIM_PANDOC}"
+  DEPENDS "${_docbook}" "${_font_setup}" "${_latex_code}" "${AIM_PANDOC}"
   COMMENT "Generating the LaTeX edition"
   VERBATIM)
 add_custom_command(
@@ -111,7 +309,7 @@ add_custom_command(
 
 add_custom_command(
   OUTPUT "${_html}"
-  COMMAND "${AIM_PANDOC}" ${_pandoc_flags} --to=html5 --mathml --embed-resources
+  COMMAND "${AIM_PANDOC}" ${_pandoc_flags} --to=html5 "${_mathml_flag}" --embed-resources
           "--resource-path=${_out}" "--css=${_css}" "--lua-filter=${_svg_filter}"
           "--output=${_html}.unchecked" "${_docbook}"
   COMMAND "$<TARGET_FILE:aim_check_equations>" --html "${_docbook}" "${_html}.unchecked"
@@ -147,6 +345,21 @@ if(AIM_CONTEXT)
   add_custom_target(aim_manual_context DEPENDS "${_context_pdf}")
 endif()
 
+foreach(_guide IN LISTS _guide_sources)
+  string(REGEX REPLACE "[.]adoc$" "" _guide_base "${_guide}")
+  add_custom_command(
+    OUTPUT "${_guide_base}.html" "${_guide_base}.pdf"
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tools/build_manual_guides.sh"
+            "${_guide}" "${_css}" "${_font_setup}" "${AIM_MANUAL_LATEX}" "${AIM_ASCIIDOCTOR}" "${AIM_PANDOC}"
+            "${_mathml_flag}"
+    DEPENDS "${_guide}" "${_css}" "${_font_setup}" "${_latex_code}" "${_engine_record}" "${AIM_MANUAL_LATEX}"
+            "${AIM_ASCIIDOCTOR}" "${AIM_PANDOC}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/build_manual_guides.sh"
+    VERBATIM)
+  list(APPEND _guide_html "${_guide_base}.html")
+  list(APPEND _guide_pdfs "${_guide_base}.pdf")
+endforeach()
+add_custom_target(aim_manual_guides DEPENDS ${_guide_html} ${_guide_pdfs})
+
 add_custom_target(aim_manual_html DEPENDS "${_html}")
 add_custom_target(aim_manual_latex DEPENDS "${_latex}" ${_figure_pdfs})
 add_custom_target(aim_manual_pdf DEPENDS "${_pdf}")
@@ -180,3 +393,78 @@ add_custom_target(aim_manual_check
   DEPENDS aim_manual aim_manual_example aim_manual_example_jet
   COMMENT "Checking the C callers documented in the manual"
   VERBATIM)
+
+add_executable(test_manual_provenance_c "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual_provenance.c")
+target_link_libraries(test_manual_provenance_c PRIVATE aim)
+target_include_directories(test_manual_provenance_c PRIVATE "${_manual}")
+aim_apply_c_flags(test_manual_provenance_c FALSE)
+add_dependencies(test_manual_provenance_c aim_manual_provenance_gen)
+file(GENERATE OUTPUT "${_out}/sha256-abc.txt" CONTENT "abc")
+add_test(NAME c_manual_provenance COMMAND test_manual_provenance_c "${CMAKE_CURRENT_SOURCE_DIR}" "${_prov_json}" "${_out}/sha256-abc.txt")
+
+set(_replay "${_out}/replay")
+file(MAKE_DIRECTORY "${_replay}/generated" "${_replay}/programs")
+add_test(NAME manual_native_comparison_verify COMMAND "${CMAKE_COMMAND}"
+         ${_neo_args} -DVERIFY=ON -P "${_neo_script}")
+add_custom_target(aim_manual_series_data DEPENDS "${_neo_table}" "${_series_table}" "${_series_data}")
+add_dependencies(test_manual_provenance_c aim_manual_series_data)
+add_test(NAME manual_series_verify COMMAND aim_manual_gen --verify-series "${_replay}/generated" "${_prov_dir}")
+add_test(NAME manual_provenance_verify COMMAND aim_manual_gen --verify
+         "${CMAKE_CURRENT_SOURCE_DIR}" "${_replay}" "${_out}")
+set_tests_properties(c_manual_provenance manual_series_verify manual_provenance_verify
+                     PROPERTIES ENVIRONMENT "${_manual_math_env}")
+
+add_custom_target(aim_manual_native_check
+  COMMAND "${CMAKE_COMMAND}" ${_neo_args} -DVERIFY=ON -P "${_neo_script}"
+  DEPENDS "${_neo_table}" VERBATIM)
+add_dependencies(aim_manual aim_manual_native_check)
+
+# Assemble a publishable mirror in the build tree. The target never writes to Caddy.
+set(_mirror "${_out}/mirror")
+add_custom_target(aim_manual_assets
+  COMMAND "${CMAKE_COMMAND}" -E rm -rf "${_mirror}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${_mirror}/manual/programs" "${_mirror}/assets"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_pdf}" "${_html}" ${_context_pdf} "${_mirror}/manual/"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_guide_pdfs} ${_guide_html} "${_mirror}/manual/programs/"
+  COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_test_zoo_root}" "${_mirror}/zoo/aim/tests"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_scenes} "${_prov_json}" "${_series_data}" "${_source_manifest}" "${_mirror}/assets/"
+  DEPENDS aim_manual aim_manual_guides aim_manual_native_check aim_manual_test_zoo VERBATIM)
+if(AIM_MANUAL_NEO_RESULTS)
+  add_custom_command(TARGET aim_manual_assets POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" ${_neo_args} -DVERIFY=ON "-DARCHIVE=${_mirror}/zoo/neo_compare"
+            -P "${_neo_script}" VERBATIM)
+endif()
+if(TARGET aim_wasm)
+  add_dependencies(aim_manual_assets aim_wasm)
+  add_custom_command(TARGET aim_manual_assets POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${_mirror}/wasm"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_WASM_MODULE}" "${_mirror}/wasm/aim.wasm" VERBATIM)
+endif()
+add_custom_command(TARGET aim_manual_assets POST_BUILD
+  COMMAND "${CMAKE_COMMAND}" "-DROOT=${_mirror}" "-DGEN=$<TARGET_FILE:aim_manual_gen>"
+          -P "${CMAKE_CURRENT_LIST_DIR}/aim_manual_artifacts.cmake" VERBATIM)
+
+set(AIM_SITE_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/docs" CACHE PATH "Destination for the generated site")
+add_custom_target(aim_site
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_SITE_OUTPUT_DIR}/manual"
+          "${AIM_SITE_OUTPUT_DIR}/programs" "${AIM_SITE_OUTPUT_DIR}/assets"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_html}" "${AIM_SITE_OUTPUT_DIR}/manual/index.html"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_prov_json}" "${_series_data}" "${_source_manifest}" "${_mirror}/SHA256SUMS"
+          "${_prov_dir}/h2-scene.svg" "${_prov_dir}/h2o-scene.svg" "${AIM_SITE_OUTPUT_DIR}/assets/"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_guide_html} "${AIM_SITE_OUTPUT_DIR}/programs/"
+  DEPENDS aim_manual_assets aim_manual_provenance_gen
+  COMMENT "Staging the HTML manual, program guides, provenance and scenes"
+  VERBATIM)
+if(NOT AIM_SITE_OUTPUT_DIR STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/docs")
+  add_custom_command(TARGET aim_site POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_prov_dir}/scenes.js" "${AIM_SITE_OUTPUT_DIR}/assets/"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/docs/index.html"
+            "${CMAKE_CURRENT_SOURCE_DIR}/docs/playground.html" "${AIM_SITE_OUTPUT_DIR}/" VERBATIM)
+endif()
+if(TARGET aim_wasm AND NOT AIM_SITE_OUTPUT_DIR STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/docs")
+  add_dependencies(aim_site aim_wasm)
+  add_custom_command(TARGET aim_site POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_SITE_OUTPUT_DIR}/wasm"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_WASM_MODULE}" "${AIM_SITE_OUTPUT_DIR}/wasm/aim.wasm"
+    VERBATIM)
+endif()

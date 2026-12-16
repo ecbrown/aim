@@ -1,5 +1,9 @@
 % Copyright (C) 2026 Eric Brown
 \usepackage{iftex}
+\usepackage{amsmath}
+\ifdefined\Highlighting
+  \IfFileExists{fvextra.sty}{\usepackage{fvextra}\fvset{breaklines,breakanywhere}}{}
+\fi
 \ifPDFTeX
   \IfFileExists{stix2.sty}{\usepackage[notextcomp]{stix2}}{\usepackage{lmodern}}
 \else

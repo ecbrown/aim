@@ -393,9 +393,10 @@ static void refine_checks(const aim_wfn *h2o)
     check(rc == AIM_OK && cp.type == AIM_CP_BOND && cp.local_test_passed == 1 &&
               cp.krawczyk_radius >= 0.0 && cp.krawczyk_radius < 1e-4,
           "converged bond point", name);
-    /* converged, but a box too large for the sampled test: no radius */
+    /* a large initial box is reduced until the local sampled test passes */
     rc = aim_refine_and_certify_cp(h2o, near, 2.0, &cp);
-    check(rc == AIM_OK && cp.local_test_passed == 0 && cp.krawczyk_radius == -1.0, "failed local test", name);
+    check(rc == AIM_OK && cp.local_test_passed == 1 && cp.krawczyk_radius >= 0.0 && cp.krawczyk_radius < 2.0,
+          "adaptive local test", name);
     /* far in the tail Newton does not get anywhere in its iteration budget */
     const double far[3] = {0.0, 6.0, 6.0};
     rc = aim_refine_and_certify_cp(h2o, far, 1e-4, &cp);
@@ -570,6 +571,97 @@ static void nodal_checks(aim_ctx *ctx)
     aim_wfn_destroy(w);
 }
 
+static int test_stationary_spacetime(aim_ctx *ctx)
+{
+    int failed = 0;
+    const double origin[3] = {0.0, 0.0, 0.0};
+    const double alpha[1] = {0.5}, occ[1] = {1.0};
+    const double tx[4] = {0.75, 0.0, 0.0, 0.0};
+    aim_wfn *w = s_model(1, origin, alpha, occ);
+    aim_spacetime_cp cp;
+    double rho = 0.0, grad[3] = {0.0}, hess[9] = {0.0};
+    int32_t rc = aim_eval_density_batch(ctx, w, 1, tx + 1, 2, 0, &rho, grad, hess, NULL, NULL, NULL);
+    check(rc == AIM_OK, "scalar spatial jet", "stationary spacetime");
+    rc = aim_spacetime_eval_stationary(w, tx, 1e-10, &cp);
+    check(rc == AIM_OK, "explicit stationary scalar evaluation", "stationary spacetime");
+    const aim_wfn *one_frame[1] = {w};
+    check(aim_spacetime_eval_frames(ctx, 1, one_frame, NULL, tx, 1e-10, &cp) == AIM_ERR_ARG,
+          "one isolated WFX is not inferred to be stationary", "stationary spacetime");
+    if (rc == AIM_OK) {
+        check(cp.type == AIM_STCP_STATIONARY_RIDGE && cp.rank == 3 && cp.signature == -3,
+              "rank-three maximum ridge classification", "stationary scalar");
+        check(cp.tx[0] == tx[0] && fabs(cp.rho - rho) < 1e-14 && cp.grad4[0] == 0.0,
+              "stationary value and exact temporal derivative", "stationary scalar");
+        for (int i = 0; i < 3; ++i) {
+            check(fabs(cp.grad4[i + 1] - grad[i]) < 1e-14, "embedded spatial gradient", "stationary scalar");
+            for (int j = 0; j < 3; ++j) {
+                check(fabs(cp.hess4[4 * (i + 1) + (j + 1)] - hess[3 * i + j]) < 1e-14,
+                      "embedded spatial Hessian", "stationary scalar");
+            }
+        }
+        int n_zero_eig = 0, n_spatial_eig = 0;
+        for (int i = 0; i < 4; ++i) {
+            check(cp.hess4[i] == 0.0 && cp.hess4[4 * i] == 0.0,
+                  "exact zero time/mixed Hessian block", "stationary scalar");
+            if (fabs(cp.eig4[i]) < 1e-12) ++n_zero_eig;
+            else if (fabs(cp.eig4[i] - hess[0]) < 1e-12) ++n_spatial_eig;
+        }
+        check(n_zero_eig == 1 && n_spatial_eig == 3,
+              "one temporal zero and three spatial eigenvalues", "stationary scalar");
+        check(cp.current3[0] == 0.0 && cp.current3[1] == 0.0 && cp.current3[2] == 0.0 &&
+                  cp.div_current == 0.0 && cp.continuity_residual == 0.0,
+              "zero probability current and stationary continuity residual", "stationary scalar");
+    }
+    double bad_tx[4] = {NAN, 0.0, 0.0, 0.0};
+    check(aim_spacetime_eval_stationary(w, bad_tx, 1e-10, &cp) == AIM_ERR_ARG,
+          "reject non-finite spacetime coordinates", "stationary scalar");
+    aim_wfn_destroy(w);
+
+    int32_t status = AIM_OK;
+    aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(
+        AIM_SOURCE_DIR "/tests/data/tilted_gaussian_pair_4c.wfx", 1, "CI_UNRELAXED", &status);
+    check(d != NULL && status == AIM_OK, "load stationary 4c control density", "stationary 4c");
+    if (d) {
+        double rho4 = 0.0, grad4[3] = {0.0}, hess4[9] = {0.0}, current[3] = {0.0};
+        const double tx4[4] = {-1.25, 0.0, 0.0, 0.0};
+        int32_t jet_rc = aim_wfx_4c_density_eval_point(d, tx4 + 1, 2, &rho4, grad4, hess4);
+        int32_t cur_rc = aim_wfx_4c_density_eval_current(d, tx4 + 1, current);
+        int32_t st_rc = aim_spacetime_eval_4c_stationary(d, tx4, 1e-10, &cp);
+        check(jet_rc == AIM_OK && cur_rc == AIM_OK && st_rc == AIM_OK,
+              "evaluate stationary 4c density, current, and spacetime jet", "stationary 4c");
+        if (jet_rc == AIM_OK && cur_rc == AIM_OK && st_rc == AIM_OK) {
+            int32_t inertia[4] = {0, 0, 0, 0};
+            int32_t irc = aim_symmetric_inertia(3, hess4, NULL, 1e-10, inertia);
+            int32_t rank = inertia[0] + inertia[1], signature = inertia[0] - inertia[1];
+            check(irc == AIM_OK && cp.rank == rank && cp.signature == signature,
+                  "4d inertia matches the analytic 3d Hessian inertia", "stationary 4c");
+            check(cp.type == ((irc == AIM_OK && rank == 3) ? AIM_STCP_STATIONARY_RIDGE : AIM_STCP_DEGENERATE),
+                  "4c ridge label follows the spatial Hessian rank", "stationary 4c");
+            check(cp.tx[0] == tx4[0] && fabs(cp.rho - rho4) < 1e-14 && cp.grad4[0] == 0.0,
+                  "4c value and exact temporal derivative", "stationary 4c");
+            for (int i = 0; i < 3; ++i) {
+                check(fabs(cp.grad4[i + 1] - grad4[i]) < 1e-14 &&
+                          fabs(cp.current3[i] - current[i]) < 1e-14,
+                      "4c spatial gradient and Dirac probability current", "stationary 4c");
+                for (int j = 0; j < 3; ++j) {
+                    check(fabs(cp.hess4[4 * (i + 1) + (j + 1)] - hess4[3 * i + j]) < 1e-14,
+                          "embedded 4c spatial Hessian", "stationary 4c");
+                }
+            }
+            for (int i = 0; i < 4; ++i) {
+                check(cp.hess4[i] == 0.0 && cp.hess4[4 * i] == 0.0,
+                      "exact 4c zero time/mixed Hessian block", "stationary 4c");
+            }
+            check(cp.continuity_residual == cp.div_current,
+                  "stationary continuity residual equals div j", "stationary 4c");
+        }
+        aim_wfx_4c_density_destroy(d);
+    } else {
+        ++failed;
+    }
+    return failed;
+}
+
 static int test_spacetime_cps(aim_ctx *ctx)
 {
     int local_fail = 0;
@@ -652,6 +744,7 @@ static int test_spacetime_cps(aim_ctx *ctx)
     const double z_star = 1.0 / sqrt(2.0);
     for (int32_t i = 0; i < n_found; ++i) {
         if (st_cps[i].type == AIM_STCP_MAXIMUM &&
+            st_cps[i].rank == 4 && st_cps[i].signature == -4 &&
             fabs(st_cps[i].tx[0]) < 1e-3 &&
             fabs(st_cps[i].tx[1]) < 1e-4 && fabs(st_cps[i].tx[2]) < 1e-4 &&
             fabs(st_cps[i].tx[3] - z_star) < 1e-3 &&
@@ -659,6 +752,7 @@ static int test_spacetime_cps(aim_ctx *ctx)
             found_max0 = 1;
         }
         if (st_cps[i].type == AIM_STCP_MAXIMUM &&
+            st_cps[i].rank == 4 && st_cps[i].signature == -4 &&
             fabs(st_cps[i].tx[0] - pi) < 1e-3 &&
             fabs(st_cps[i].tx[1]) < 1e-4 && fabs(st_cps[i].tx[2]) < 1e-4 &&
             fabs(st_cps[i].tx[3] + z_star) < 1e-3 &&
@@ -726,11 +820,13 @@ static int test_spacetime_cps(aim_ctx *ctx)
     int found_s1 = 0, found_s2 = 0, found_m = 0;
     for (int32_t i = 0; i < n_found; ++i) {
         double rxy = hypot(st_cps[i].tx[1], st_cps[i].tx[2]);
-        if (st_cps[i].type == AIM_STCP_SADDLE_1 && rxy < 1e-4 && fabs(st_cps[i].tx[3]) < 1e-4 &&
+        if (st_cps[i].type == AIM_STCP_SADDLE_1 && st_cps[i].rank == 4 && st_cps[i].signature == -2 &&
+            rxy < 1e-4 && fabs(st_cps[i].tx[3]) < 1e-4 &&
             fabs(st_cps[i].tx[0]) < 1e-3) {
             found_s1 = 1;
         }
-        if (st_cps[i].type == AIM_STCP_SADDLE_2 && rxy < 1e-4 && fabs(st_cps[i].tx[3]) < 1e-4 &&
+        if (st_cps[i].type == AIM_STCP_SADDLE_2 && st_cps[i].rank == 4 && st_cps[i].signature == 0 &&
+            rxy < 1e-4 && fabs(st_cps[i].tx[3]) < 1e-4 &&
             fabs(st_cps[i].tx[0] - pi) < 1e-3) {
             found_s2 = 1;
         }
@@ -861,6 +957,7 @@ int main(void)
     aim_wfn_destroy(h2o);
     aim_wfn_destroy(lih);
     aim_wfn_destroy(tet);
+    (void)test_stationary_spacetime(ctx);
     (void)test_spacetime_cps(ctx);
     aim_ctx_destroy(ctx);
     if (failures) {

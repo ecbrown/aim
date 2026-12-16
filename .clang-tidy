@@ -1,0 +1,14 @@
+# Copyright (C) 2026 Eric Brown
+---
+Checks: >
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  cert-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -cert-err33-c,
+  -cert-err34-c
+WarningsAsErrors: ''
+HeaderFilterRegex: '(^|[/\\])(include[/\\]aim(\.h$|[/\\])|src[/\\]aim_)'
+FormatStyle: none

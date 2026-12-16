@@ -1,0 +1,48 @@
+# Copyright (C) 2026 Eric Brown
+
+set(_aim_test_zoo_cases "${CMAKE_CURRENT_BINARY_DIR}/zoo/aim/tests")
+set(_aim_test_zoo_h2 "${_aim_test_zoo_cases}/c_example_h2_iqa")
+set(_aim_test_zoo_water "${_aim_test_zoo_cases}/c_basins_h2o")
+set(_aim_test_zoo_response "${_aim_test_zoo_cases}/c_response_si")
+set(_aim_test_zoo_water_input "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfx")
+
+add_custom_command(OUTPUT "${_aim_test_zoo_h2}/input.wfx"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${_aim_test_zoo_h2}"
+  COMMAND $<TARGET_FILE:example_h2_iqa_c> --fixture-wfx "${_aim_test_zoo_h2}/input.wfx"
+  DEPENDS example_h2_iqa_c
+  VERBATIM)
+
+add_custom_command(OUTPUT "${_aim_test_zoo_water}/input.wfx"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${_aim_test_zoo_water}"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_aim_test_zoo_water_input}" "${_aim_test_zoo_water}/input.wfx"
+  DEPENDS "${_aim_test_zoo_water_input}"
+  VERBATIM)
+
+add_custom_command(OUTPUT "${_aim_test_zoo_response}/input.wfx"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${_aim_test_zoo_response}"
+  COMMAND $<TARGET_FILE:test_response_si_c> --fixture-wfx "${_aim_test_zoo_response}/input.wfx"
+  DEPENDS test_response_si_c
+  VERBATIM)
+
+set(_aim_test_zoo_fixture_outputs)
+set(_aim_test_zoo_title_c_example_h2_iqa "H2+ two-Gaussian trial state")
+set(_aim_test_zoo_title_c_basins_h2o "Water RHF/6-31G*")
+set(_aim_test_zoo_title_c_response_si "Water RHF GIAO current-response reference")
+foreach(_case_dir IN ITEMS "${_aim_test_zoo_h2}" "${_aim_test_zoo_water}" "${_aim_test_zoo_response}")
+  get_filename_component(_case_name "${_case_dir}" NAME)
+  set(_scene_title "${_aim_test_zoo_title_${_case_name}}")
+  set(_topology "${_case_dir}/topology.aimh5")
+  set(_graph "${_case_dir}/molecular-graph.svg")
+  set(_scene "${_case_dir}/scene.json")
+  add_custom_command(OUTPUT "${_topology}" "${_graph}" "${_scene}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f "${_topology}"
+    COMMAND $<TARGET_FILE:aim_cli> convert "${_case_dir}/input.wfx" "${_topology}"
+    COMMAND $<TARGET_FILE:aim_cli> graph "${_topology}" --cpus "${AIM_TEST_THREAD_COUNT}"
+    COMMAND $<TARGET_FILE:aim_cli> scene "${_topology}" --format svg --out "${_graph}" --title "${_scene_title}"
+    COMMAND $<TARGET_FILE:aim_cli> scene "${_topology}" --format json --out "${_scene}" --title "${_scene_title}"
+    DEPENDS aim_cli "${_case_dir}/input.wfx"
+    VERBATIM)
+  list(APPEND _aim_test_zoo_fixture_outputs "${_topology}" "${_graph}" "${_scene}" "${_case_dir}/input.wfx")
+endforeach()
+
+add_custom_target(aim_test_zoo_fixtures DEPENDS ${_aim_test_zoo_fixture_outputs})

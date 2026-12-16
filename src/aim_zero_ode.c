@@ -33,6 +33,248 @@ static inline double aim_v3_dot(const double a[3], const double b[3])
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
+static int32_t aim_topology_eval_rhs(
+    const aim_density_source *src, double *scratch, const double xyz[3], int32_t direction_sign,
+    double rho_out[1], double gradient[3], double derivative[3])
+{
+    double rho = NAN, g[3] = {NAN, NAN, NAN};
+    int32_t rc = src->eval(src->user, xyz, 1, scratch, &rho, g, NULL);
+    if (rc != AIM_OK) return rc < 0 ? rc : AIM_ERR_ARG;
+    const double norm = hypot(hypot(g[0], g[1]), g[2]);
+    if (!(rho > 0.0) || !isfinite(rho) || !(norm > 1e-14) || !isfinite(norm)) return AIM_ERR_CONVERGE;
+    for (int32_t d = 0; d < 3; ++d) {
+        if (!isfinite(g[d])) return AIM_ERR_RANGE;
+        if (gradient) gradient[d] = g[d];
+        derivative[d] = (double)direction_sign * g[d] / norm;
+    }
+    if (rho_out) rho_out[0] = rho;
+    return AIM_OK;
+}
+
+static int32_t aim_topology_rhs_jacobian(
+    const aim_density_source *src, double *scratch, const double xyz[3], int32_t direction_sign,
+    double jacobian[3][3], double *norm_inf_out)
+{
+    double rho = NAN, g[3] = {NAN, NAN, NAN}, hess[9] = {0.0};
+    int32_t rc = src->eval(src->user, xyz, 2, scratch, &rho, g, hess);
+    if (rc != AIM_OK) return rc < 0 ? rc : AIM_ERR_ARG;
+    const double norm = hypot(hypot(g[0], g[1]), g[2]);
+    if (!(rho > 0.0) || !isfinite(rho) || !(norm > 1e-14) || !isfinite(norm)) return AIM_ERR_CONVERGE;
+    double gth[3];
+    for (int32_t col = 0; col < 3; ++col) {
+        gth[col] = 0.0;
+        for (int32_t row = 0; row < 3; ++row) gth[col] += g[row] * hess[3 * row + col];
+    }
+    double norm_inf = 0.0;
+    for (int32_t row = 0; row < 3; ++row) {
+        double row_sum = 0.0;
+        for (int32_t col = 0; col < 3; ++col) {
+            const double value = (double)direction_sign *
+                                 (hess[3 * row + col] / norm - g[row] * gth[col] / (norm * norm * norm));
+            if (!isfinite(value)) return AIM_ERR_RANGE;
+            jacobian[row][col] = value;
+            row_sum += fabs(value);
+        }
+        norm_inf = fmax(norm_inf, row_sum);
+    }
+    if (norm_inf_out) *norm_inf_out = norm_inf;
+    return isfinite(norm_inf) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+static int32_t aim_topology_tsit5_step(
+    const aim_density_source *src, double *scratch, const double xyz[3], int32_t direction_sign,
+    const double start_rhs[3], double h, double next[3], double error_vec[3])
+{
+    static const double A[6][6] = {
+        {0.161},
+        {-0.008480655492356989, 0.335480655492357},
+        {2.8971530571054935, -6.359448489975075, 4.3622954328695815},
+        {5.325864828439257, -11.748883564062828, 7.4955393428898365, -0.09249506636175525},
+        {5.86145544294642, -12.92096931784711, 8.159367898576159, -0.071584973281401,
+         -0.028269050394068383},
+        {0.09646076681806523, 0.01, 0.4798896504144996, 1.379008574103742,
+         -3.290069515436081, 2.324710524099774}
+    };
+    static const double btilde[7] = {
+        -0.0017800110522257714, -0.0008164344596567469, 0.007880878010261995,
+        -0.1447110071732629, 0.5823571654525552, -0.45808210592918697, 1.0 / 66.0
+    };
+    double k[7][3], stage[3];
+    memcpy(k[0], start_rhs, sizeof(k[0]));
+    for (int32_t i = 1; i <= 6; ++i) {
+        for (int32_t d = 0; d < 3; ++d) {
+            double sum = 0.0;
+            for (int32_t j = 0; j < i; ++j) sum += A[i - 1][j] * k[j][d];
+            stage[d] = xyz[d] + h * sum;
+        }
+        int32_t rc = aim_topology_eval_rhs(src, scratch, stage, direction_sign, NULL, NULL, k[i]);
+        if (rc != AIM_OK) return rc;
+    }
+    memcpy(next, stage, sizeof(stage));
+    for (int32_t d = 0; d < 3; ++d) {
+        double e = 0.0;
+        for (int32_t i = 0; i < 7; ++i) e += btilde[i] * k[i][d];
+        error_vec[d] = h * e;
+    }
+    return AIM_OK;
+}
+
+static int aim_topology_lu3_factor(double a[3][3], int32_t piv[3])
+{
+    return aim_dgetrf(3, &a[0][0], piv, NULL) == AIM_OK;
+}
+
+static int aim_topology_lu3_solve(double a[3][3], const int32_t piv[3],
+                                 const double rhs[3], double x[3])
+{
+    if (aim_dgetrs(3, 1, &a[0][0], piv, rhs, x) != AIM_OK) return 0;
+    return isfinite(x[0]) && isfinite(x[1]) && isfinite(x[2]);
+}
+
+static int32_t aim_topology_rodas5p_step(
+    const aim_density_source *src, double *scratch, const double xyz[3], int32_t direction_sign,
+    const double start_rhs[3], double jacobian[3][3], double h,
+    double next[3], double error_vec[3])
+{
+    static const double gamma = 0.21193756319429014;
+    static const double A[8][8] = {
+        {0.0},
+        {3.0},
+        {2.849394379747939, 0.45842242204463923},
+        {-6.954028509809101, 2.489845061869568, -10.358996098473584},
+        {2.8029986275628964, 0.5072464736228206, -0.3988312541770524, -0.04721187230404641},
+        {-7.502846399306121, 2.561846144803919, -11.627539656261098, -0.18268767659942256,
+         0.030198172008377946},
+        {-7.502846399306121, 2.561846144803919, -11.627539656261098, -0.18268767659942256,
+         0.030198172008377946, 1.0},
+        {-7.502846399306121, 2.561846144803919, -11.627539656261098, -0.18268767659942256,
+         0.030198172008377946, 1.0, 1.0}
+    };
+    static const double C[8][8] = {
+        {0.0},
+        {-14.155112264123755},
+        {-17.97296035885952, -2.859693295451294},
+        {147.12150275711716, -1.41221402718213, 71.68940251302358},
+        {165.43517024871676, -0.4592823456491126, 42.90938336958603, -5.961986721573306},
+        {24.854864614690072, -3.0009227002832186, 47.4931110020768, 5.5814197821558125,
+         -0.6610691825249471},
+        {30.91273214028599, -3.1208243349937974, 77.79954646070892, 34.28646028294783,
+         -19.097331116725623, -28.087943162872662},
+        {37.80277123390563, -3.2571969029072276, 112.26918849496327, 66.9347231244047,
+         -40.06618937091002, -54.66780262877968, -9.48861652309627}
+    };
+    double lu[3][3], k[8][3], stage[3], rhs[3];
+    int32_t piv[3];
+    for (int32_t r = 0; r < 3; ++r) {
+        for (int32_t c = 0; c < 3; ++c) lu[r][c] = (r == c ? 1.0 : 0.0) - gamma * h * jacobian[r][c];
+    }
+    if (!aim_topology_lu3_factor(lu, piv)) return AIM_ERR_CONVERGE;
+    for (int32_t d = 0; d < 3; ++d) rhs[d] = gamma * h * start_rhs[d];
+    if (!aim_topology_lu3_solve(lu, piv, rhs, k[0])) return AIM_ERR_CONVERGE;
+    for (int32_t i = 1; i < 8; ++i) {
+        for (int32_t d = 0; d < 3; ++d) {
+            double sum = 0.0;
+            for (int32_t j = 0; j < i; ++j) sum += A[i][j] * k[j][d];
+            stage[d] = xyz[d] + sum;
+        }
+        double deriv[3];
+        int32_t rc = aim_topology_eval_rhs(src, scratch, stage, direction_sign, NULL, NULL, deriv);
+        if (rc != AIM_OK) return rc;
+        for (int32_t d = 0; d < 3; ++d) {
+            double sum = gamma * h * deriv[d];
+            for (int32_t j = 0; j < i; ++j) sum += gamma * C[i][j] * k[j][d];
+            rhs[d] = sum;
+        }
+        if (!aim_topology_lu3_solve(lu, piv, rhs, k[i])) return AIM_ERR_CONVERGE;
+    }
+    for (int32_t d = 0; d < 3; ++d) {
+        double sum = k[7][d];
+        for (int32_t i = 0; i < 7; ++i) sum += A[7][i] * k[i][d];
+        next[d] = xyz[d] + sum;
+        error_vec[d] = k[7][d];
+        if (!isfinite(next[d]) || !isfinite(error_vec[d])) return AIM_ERR_CONVERGE;
+    }
+    return AIM_OK;
+}
+
+static double aim_topology_error_norm(const double xyz[3], const double next[3],
+                                      const double error_vec[3], double h)
+{
+    double sum2 = 0.0;
+    for (int32_t d = 0; d < 3; ++d) {
+        const double scale = 1e-10 + 1e-6 * fmax(h, fabs(next[d] - xyz[d]));
+        const double e = error_vec[d] / scale;
+        sum2 += e * e;
+    }
+    return sqrt(sum2 / 3.0);
+}
+
+int32_t aim_topology_flow_advance(
+    const aim_density_source *src, double *scratch, const double xyz[3], int32_t direction_sign,
+    double max_step, double *step_size_io, int32_t *explicit_rejections_io,
+    double xyz_next[3], double *accepted_step_out)
+{
+    if (!src || !src->eval || !scratch || !xyz || !xyz_next || !step_size_io ||
+        direction_sign == 0 || !(max_step > 0.0) || !isfinite(max_step) ||
+        !isfinite(*step_size_io)) return AIM_ERR_ARG;
+    if (accepted_step_out) *accepted_step_out = 0.0;
+    double h = *step_size_io > 0.0 ? fmin(*step_size_io, max_step) : max_step;
+    int32_t explicit_rejections = explicit_rejections_io ? *explicit_rejections_io : 0;
+    double start_rhs[3];
+    int32_t rc = aim_topology_eval_rhs(src, scratch, xyz, direction_sign, NULL, NULL, start_rhs);
+    if (rc != AIM_OK) return rc;
+
+    for (int32_t attempt = 0; attempt < 40; ++attempt) {
+        double fine[3], err[3];
+        rc = aim_topology_tsit5_step(src, scratch, xyz, direction_sign, start_rhs, h, fine, err);
+        if (rc != AIM_OK) return rc;
+        double error = aim_topology_error_norm(xyz, fine, err, h);
+        if (!isfinite(error)) error = INFINITY;
+        if (error <= 1.0) {
+            memcpy(xyz_next, fine, sizeof(fine));
+            const double factor = error > 1e-14 ? 0.9 * pow(error, -0.2) : 2.0;
+            *step_size_io = fmin(max_step, h * fmax(0.2, fmin(2.0, factor)));
+            if (explicit_rejections_io) *explicit_rejections_io = 0;
+            if (accepted_step_out) *accepted_step_out = h;
+            return AIM_OK;
+        }
+
+        if (explicit_rejections < INT32_MAX) ++explicit_rejections;
+        if (explicit_rejections >= 4) {
+            double jacobian[3][3], jacobian_norm = 0.0;
+            rc = aim_topology_rhs_jacobian(src, scratch, xyz, direction_sign, jacobian, &jacobian_norm);
+            if (rc != AIM_OK) return rc;
+            if (h * jacobian_norm >= 3.0) {
+                rc = aim_topology_rodas5p_step(src, scratch, xyz, direction_sign, start_rhs,
+                                               jacobian, h, fine, err);
+                if (rc == AIM_OK) {
+                    error = aim_topology_error_norm(xyz, fine, err, h);
+                    if (isfinite(error) && error <= 1.0) {
+                        memcpy(xyz_next, fine, sizeof(fine));
+                        const double factor = error > 1e-14 ? 0.9 * pow(error, -0.2) : 2.0;
+                        *step_size_io = fmin(max_step, h * fmax(0.2, fmin(2.0, factor)));
+                        if (explicit_rejections_io) *explicit_rejections_io = 0;
+                        if (accepted_step_out) *accepted_step_out = h;
+                        return AIM_OK;
+                    }
+                } else if (rc != AIM_ERR_CONVERGE) {
+                    return rc;
+                }
+            }
+        }
+
+        double factor = isfinite(error) && error > 0.0 ? 0.9 * pow(error, -0.2) : 0.2;
+        factor = fmax(0.1, fmin(0.5, factor));
+        h *= factor;
+        if (!(h > fmax(1e-12, max_step * 1e-9))) {
+            if (explicit_rejections_io) *explicit_rejections_io = explicit_rejections;
+            return AIM_ERR_CONVERGE;
+        }
+    }
+    if (explicit_rejections_io) *explicit_rejections_io = explicit_rejections;
+    return AIM_ERR_CONVERGE;
+}
+
 /* Evaluate Chebyshev T_0..T_{nt-1}(x) and dT_n/dtau = 2 * dT_n/dx for x = 2*tau - 1 */
 static void aim_cheb_tau(int32_t nt, double tau, double *T_out, double *dT_dtau_out)
 {
@@ -739,30 +981,29 @@ static int32_t aim_ias_solve_patch_impl(
             status = (ws.status != AIM_OK) ? ws.status : AIM_ERR_CONVERGE;
         } else {
             double cost = 0.0;
-            for (int32_t r = 0; r < n_rows; ++r) cost += 0.5 * f_vec[r] * f_vec[r];
+            status = aim_ddot(n_rows, f_vec, f_vec, &cost);
+            if (status == AIM_OK) cost *= 0.5;
 
-            for (int32_t iter = 1; iter <= 35; ++iter) {
+            for (int32_t iter = 1; iter <= 35 && status == AIM_OK; ++iter) {
                 n_iters = iter;
-                aim_dgemm(1, 0, n_par, n_par, n_rows, 1.0, J_mat, J_mat, 0.0, A_spd);
+                status = aim_dgemm(1, 0, n_par, n_par, n_rows, 1.0, J_mat, J_mat, 0.0, A_spd);
+                if (status != AIM_OK) break;
                 for (int32_t k = 0; k < n_par; ++k) {
                     A_spd[(size_t)k * (size_t)n_par + (size_t)k] += lam + 1e-12;
-                    double acc = 0.0;
-                    for (int32_t r = 0; r < n_rows; ++r) {
-                        acc -= J_mat[(size_t)r * (size_t)n_par + (size_t)k] * f_vec[r];
-                    }
-                    rhs[k] = acc;
                 }
+                status = aim_dgemv(1, n_rows, n_par, -1.0, J_mat, f_vec, 0.0, rhs);
+                if (status != AIM_OK) break;
                 if (aim_cholesky_solve(n_par, 1, A_spd, rhs, dc) != AIM_OK) {
                     lam *= 10.0;
                     if (lam > 1e8) break;
                     continue;
                 }
                 double dc_norm = 0.0;
-                for (int32_t k = 0; k < n_par; ++k) {
-                    dc_norm += dc[k] * dc[k];
-                    c_try[k] = c_vec[k] + dc[k];
-                }
-                if (sqrt(dc_norm) < 1e-10) break;
+                status = aim_dnrm2(n_par, dc, &dc_norm);
+                if (status == AIM_OK) status = aim_dcopy(n_par, c_vec, c_try);
+                if (status == AIM_OK) status = aim_daxpy(n_par, 1.0, dc, c_try);
+                if (status != AIM_OK) break;
+                if (dc_norm < 1e-10) break;
 
                 double rms_try = 0.0;
                 const int try_ok = aim_ias_eval_res_jac(ctx, source, wfn_opt, &ws, c_try, 0, f_try, NULL, &rms_try);
@@ -772,9 +1013,12 @@ static int32_t aim_ias_solve_patch_impl(
                 }
                 if (try_ok) {
                     double cost_try = 0.0;
-                    for (int32_t r = 0; r < n_rows; ++r) cost_try += 0.5 * f_try[r] * f_try[r];
+                    status = aim_ddot(n_rows, f_try, f_try, &cost_try);
+                    if (status != AIM_OK) break;
+                    cost_try *= 0.5;
                     if (cost_try < cost) {
-                        memcpy(c_vec, c_try, (size_t)n_par * sizeof(double));
+                        status = aim_dcopy(n_par, c_try, c_vec);
+                        if (status != AIM_OK) break;
                         lam = (lam * 0.35 > 1e-8) ? (lam * 0.35) : 1e-8;
                         if (!aim_ias_eval_res_jac(ctx, source, wfn_opt, &ws, c_vec, 1, f_vec, J_mat, &rms_cos)) {
                             status = (ws.status != AIM_OK) ? ws.status : AIM_ERR_CONVERGE;
@@ -1119,7 +1363,7 @@ int32_t aim_integrate_basins_zero_ode_flat(
             row[6]  = ar[a].G;
             row[7]  = ar[a].K;
             row[8]  = ar[a].L;
-            row[9]  = ar[a].E_virial;
+            row[9]  = NAN; /* slot reserved; regional virial estimate quarantined to AIM_ENABLE_LEGACY_LITERATURE */
             row[10] = ar[a].V_IQA;
             row[11] = ar[a].E_IQA;
             row[12] = ar[a].dV_surf;

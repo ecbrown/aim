@@ -14,20 +14,26 @@
 #include <stdarg.h>
 #include <time.h>
 
+AIM_INTERNAL int32_t aim_h5_reserve_sibling(const char *dst, const char *suffix, char **path);
+AIM_INTERNAL int32_t aim_h5_replace_file(const char *stage, const char *dst);
+
 /* Split "path/to/file.aimh5#mol_id" -> file_path_out + nullable mol_id_out (caller frees both).
  * Only splits on '#' when mol_id is a valid non-empty identifier without '/' or '\\' and the prefix
  * ends with .aimh5 / .h5 (case-insensitive) or names an existing HDF5 file on disk. */
 AIM_INTERNAL int32_t aim_h5_split_path_target(
     const char *spec, char **file_path_out, char **mol_id_out);
 
+#ifdef AIM_HAVE_HDF5
+AIM_INTERNAL int32_t aim_h5_run_periodic_project(
+    aim_ctx *ctx, const char *h5_path, int32_t *n_cps_out, int32_t *n_atoms_out);
+
 static inline int aim_h5_format_attr_ok(const char *fmt)
 {
     static const char legacy_tag[6] = {'a', 'i', 'm', 'h', '5', '\0'};
     if (!fmt) return 0;
-    return strncmp(fmt, "aim_h5", 6) == 0 || strncmp(fmt, legacy_tag, 5) == 0;
+    return strcmp(fmt, "aim_h5") == 0 || strcmp(fmt, legacy_tag) == 0;
 }
 
-#ifdef AIM_HAVE_HDF5
 #  include <hdf5.h>
 #  if defined(H5_VERS_MAJOR) && defined(H5_VERS_MINOR)
 #    if (H5_VERS_MAJOR > 1) || (H5_VERS_MAJOR == 1 && H5_VERS_MINOR >= 12)
@@ -46,7 +52,6 @@ typedef struct aim_h5_sbuf {
     int    oom;
 } aim_h5_sbuf;
 
-AIM_INTERNAL int aim_h5_pid(void);
 AIM_INTERNAL void aim_h5_sbuf_free(aim_h5_sbuf *sb);
 AIM_INTERNAL void aim_h5_sbuf_append_n(aim_h5_sbuf *sb, const char *s, size_t n);
 AIM_INTERNAL void aim_h5_sbuf_printf(aim_h5_sbuf *sb, const char *fmt, ...);
@@ -54,6 +59,7 @@ AIM_INTERNAL const char *aim_h5_find_tag_span(
     const char *buf, const char *end, const char *tag, const char **end_out);
 AIM_INTERNAL int aim_h5_copy_trimmed_tag(
     const char *buf, const char *end, const char *tag, char *out, size_t cap);
+AIM_INTERNAL uint32_t aim_h5_4c_operator_flag(const char *label);
 AIM_INTERNAL int aim_h5_read_ints_cur(const char **cur, const char *end, size_t n, int32_t *out);
 AIM_INTERNAL int aim_h5_read_reals_cur(const char **cur, const char *end, size_t n, double *out);
 AIM_INTERNAL int aim_h5_read_reals_allow_unavail_cur(
@@ -87,6 +93,7 @@ AIM_INTERNAL int aim_h5_h5_put_i32_scalar(hid_t loc, const char *name, int32_t v
 AIM_INTERNAL int aim_h5_h5_put_f64_scalar(hid_t loc, const char *name, double val);
 AIM_INTERNAL int aim_h5_h5_put_str_scalar(hid_t loc, const char *name, const char *val);
 AIM_INTERNAL int aim_h5_h5_put_i32_arr(hid_t loc, const char *name, int rank, const hsize_t *dims, const int32_t *buf);
+AIM_INTERNAL int aim_h5_h5_put_i64_arr(hid_t loc, const char *name, int rank, const hsize_t *dims, const int64_t *buf);
 AIM_INTERNAL int aim_h5_h5_put_u8_arr(hid_t loc, const char *name, int rank, const hsize_t *dims, const uint8_t *buf);
 AIM_INTERNAL int aim_h5_h5_put_f64_arr(hid_t loc, const char *name, int rank, const hsize_t *dims, const double *buf);
 AIM_INTERNAL int aim_h5_h5_put_str_arr(hid_t loc, const char *name, size_t n, size_t stride, const char *fixed_buf);

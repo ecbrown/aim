@@ -1,0 +1,32 @@
+# Copyright (C) 2026 Eric Brown
+# CMake enumerates inputs; the C17 generator hashes them and assembles artifact text.
+cmake_minimum_required(VERSION 3.20)
+if(NOT IS_DIRECTORY "${ROOT}" OR NOT IS_ABSOLUTE "${ROOT}" OR NOT EXISTS "${GEN}")
+  message(FATAL_ERROR "Set ROOT to the absolute input directory and GEN to the checksum executable")
+endif()
+
+if(SOURCE_LOCK)
+  if(NOT IS_DIRECTORY "${OUTPUT}")
+    message(FATAL_ERROR "Set OUTPUT to the source-lock output directory")
+  endif()
+  include("${CMAKE_CURRENT_LIST_DIR}/aim_manual_source_paths.cmake")
+  aim_manual_source_paths(artifacts "${ROOT}")
+  if(VERIFY)
+    set(mode --verify-source-lock)
+  else()
+    set(mode --source-lock)
+  endif()
+  execute_process(COMMAND "${GEN}" "${mode}" "${ROOT}" "${OUTPUT}" ${artifacts}
+                  COMMAND_ERROR_IS_FATAL ANY)
+else()
+  file(GLOB_RECURSE artifacts LIST_DIRECTORIES FALSE RELATIVE "${ROOT}" "${ROOT}/*")
+  list(REMOVE_ITEM artifacts SHA256SUMS SHA256SUMS.new)
+  list(SORT artifacts)
+  if(VERIFY)
+    set(mode --verify-manifest)
+  else()
+    set(mode --manifest)
+  endif()
+  execute_process(COMMAND "${GEN}" "${mode}" "${ROOT}" "${ROOT}/SHA256SUMS" ${artifacts}
+                  COMMAND_ERROR_IS_FATAL ANY)
+endif()

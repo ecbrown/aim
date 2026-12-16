@@ -23,8 +23,10 @@ extern "C" {
  * at positive density (rank zero, which does not pass the local test). Returns
  * AIM_ERR_CONVERGE when it did not; cp_out then holds the last iterate, with local_test_passed = 0 and
  * krawczyk_radius = -1, and its type does not describe a critical point. Other negative values leave cp_out
- * untouched. krawczyk_box_halfwidth <= 0 selects 1e-4 bohr. No threshold is absolute in the density: convergence is
- * judged on the step, rank relative to the largest Hessian eigenvalue (1e-10). */
+ * untouched. A positive krawczyk_box_halfwidth is the initial trial halfwidth; the sampled box is halved until the
+ * contraction test passes or reaches the coordinate-resolution floor. A value <= 0 selects an initial 1e-4 bohr.
+ * The initial halfwidth is raised to the resolution floor when necessary. No threshold is absolute in the density:
+ * convergence is judged on the step, rank relative to the largest Hessian eigenvalue (1e-10). */
 AIM_API int32_t aim_refine_and_certify_cp(
     const aim_wfn *wfn,
     const double *seed_xyz,
@@ -53,7 +55,8 @@ AIM_API int32_t aim_certify_cp_flat(
  * search box or reaches no listed maximum joins nothing), and aim_cp_regions numbers the regions. So a sum other
  * than 1 means points are missing (or lie outside the box or are degenerate), the superlevel set is not compact, or
  * rho >= rho_floor is not a ball; a sum of 1 does not show that none are missing. The local_test_passed member of
- * aim_cp is a contraction test sampled at 27 points of a small box, not an interval proof. The result is the same
+ * aim_cp is a contraction test sampled at 27 points of a box. Its initial halfwidth is reduced until the test passes
+ * or reaches coordinate resolution; it is not an interval proof. The result is the same
  * for every backend and thread count.
  * ------------------------------------------------------------------------- */
 enum aim_cp_search_flag {
@@ -533,11 +536,12 @@ AIM_API int32_t aim_spacetime_sylvester_4d(
  * and continuity residual d_t rho + div j = 0) over a multi-frame trajectory. */
 enum aim_spacetime_cp_type {
     AIM_STCP_DEGENERATE = 0,
-    AIM_STCP_MAXIMUM    = 1, /* rank=4, sig=-4 (4 negative eigenvalues) */
-    AIM_STCP_SADDLE_1   = 2, /* rank=4, sig=-2 (3 neg, 1 pos) */
-    AIM_STCP_SADDLE_2   = 3, /* rank=4, sig= 0 (2 neg, 2 pos) */
-    AIM_STCP_SADDLE_3   = 4, /* rank=4, sig=+2 (1 neg, 3 pos) */
-    AIM_STCP_MINIMUM    = 5  /* rank=4, sig=+4 (4 positive eigenvalues) */
+    AIM_STCP_MAXIMUM    = 1, /* spacetime event: rank=4, sig=-4 (4 negative eigenvalues) */
+    AIM_STCP_SADDLE_1   = 2, /* spacetime event: rank=4, sig=-2 (3 neg, 1 pos) */
+    AIM_STCP_SADDLE_2   = 3, /* spacetime event: rank=4, sig= 0 (2 neg, 2 pos) */
+    AIM_STCP_SADDLE_3   = 4, /* spacetime event: rank=4, sig=+2 (1 neg, 3 pos) */
+    AIM_STCP_MINIMUM    = 5, /* spacetime event: rank=4, sig=+4 (4 positive eigenvalues) */
+    AIM_STCP_STATIONARY_RIDGE = 6 /* rank=3: exact time tangent with a nondegenerate spatial jet */
 };
 
 typedef struct aim_spacetime_cp {
@@ -548,7 +552,7 @@ typedef struct aim_spacetime_cp {
     double  eig4[4];             /* ascending eigenvalues of H_(4) */
     double  current3[3];         /* probability current j at (t, x) */
     double  div_current;         /* nabla . j at (t, x) */
-    double  continuity_residual; /* grad4[0] + div_current */
+    double  continuity_residual; /* d_t rho + div j; stationary API sets d_t rho exactly to zero */
     int32_t rank;
     int32_t signature;
     int32_t type;                /* enum aim_spacetime_cp_type */
@@ -602,6 +606,71 @@ AIM_API int32_t aim_search_spacetime_4c_critical_points(
     int32_t max_cps,
     aim_spacetime_cp *cps_out,
     int32_t *n_found_out);
+
+/* Explicit stationary-model evaluations of one scalar density or 4c J^0 field. The caller asserts that the supplied
+ * state/density is stationary; these routines do not infer stationarity from a single WFX or validate that it is an
+ * eigenstate. They set d_t rho and the time/mixed Hessian block exactly to zero, then embed the analytic spatial jet in
+ * coordinates (t,x,y,z). Rank and signature are taken from the spatial Hessian. For a nondegenerate spatial critical
+ * point, output has rank=3 and type=AIM_STCP_STATIONARY_RIDGE (one exact time tangent), not a rank-4 spacetime event.
+ * The returned grad4 lets the caller check that the supplied location is in fact spatially critical.
+ *
+ * current3 uses the probability-current convention of the selected field. For a scalar electron density it is
+ * j = Im sum_i n_i psi_i^* grad(psi_i) + rho A/c, with the Gaussian vector potential A and electron charge -1; for
+ * 4c J^0 it is the Dirac current c psi^dagger alpha psi. In the scalar call tx[0] samples any external field used by
+ * the current; it does not estimate d_t rho. continuity_residual is d_t rho + div j, with d_t rho set to zero by the
+ * explicit stationary model. It is a control value, not proof of stationarity or a worldtube balance.
+ * The 4c call returns AIM_ERR_UNSUPPORTED when the stored components do not determine the spatial current. Both calls
+ * return AIM_ERR_CONVERGE with output written when the Hessian inertia is undetermined at eig_tol. */
+AIM_API int32_t aim_spacetime_eval_stationary(
+    const aim_wfn *wfn,
+    const double tx[4],
+    double eig_tol,
+    aim_spacetime_cp *out);
+
+AIM_API int32_t aim_spacetime_eval_4c_stationary(
+    const aim_wfx_4c_density *density,
+    const double tx[4],
+    double eig_tol,
+    aim_spacetime_cp *out);
+
+/* -------------------------------------------------------------------------
+ * 7c. Live Candidate Selector Evaluators (All Green & Best-Case-Green Fields)
+ * ------------------------------------------------------------------------- */
+typedef struct aim_selector_eval_options {
+    const char *selector_id;            /* "rho", "f_of_rho", "J0_space", "J0_spacetime", "rho_prop", "gamma_MC", "rho_S", "rho_L" */
+    double      frame_velocity_au[3];   /* Boost velocity v (|v| < c) defining slice 4-velocity u^mu = Lambda(c, v) */
+    int32_t     f_transform_kind;       /* 0: rho^gamma, 1: ln(rho + eps), 2: rho / (1 + alpha * rho) */
+    double      f_param;                /* Parameter gamma / eps / alpha (default 1.0 or 1e-14 if <= 0) */
+    int32_t     n_species;              /* Multicomponent species count for gamma_MC (default 1) */
+    const double *species_masses_au;    /* Nullable [n_species] masses in m_e = 1 a.u. (electron = 1.0) */
+    const aim_wfn *const *species_wfns; /* Nullable [n_species] species wavefunctions */
+    const aim_wfn *small_wfn;           /* Nullable 4c small-component companion wavefunction */
+    double      current_velocity_au[3]; /* Spinor/flow drift velocity v_j for synthetic/model 4c checks */
+    double      time_au;                /* Coordinate time t for J0_spacetime slice */
+    double      omega_drive_au;         /* Drive frequency omega for time-modulated density */
+    double      drive_amp_au;           /* Relative modulation amplitude A for J0_spacetime */
+} aim_selector_eval_options;
+
+typedef struct aim_selector_eval_handle aim_selector_eval_handle;
+
+AIM_API int32_t aim_selector_source_create(
+    const aim_wfn *primary_wfn,
+    const aim_selector_eval_options *opt,
+    aim_selector_eval_handle **handle_out,
+    aim_density_source *src_out,
+    aim_selector_info *meta_out);
+
+AIM_API void aim_selector_source_destroy(aim_selector_eval_handle *h);
+
+AIM_API int32_t aim_selector_eval_spacetime_hessian4(
+    const aim_selector_eval_handle *h,
+    double t_au,
+    const double xyz[3],
+    double *val_out,
+    double grad4_out[4],
+    double hess16_out[16],
+    int32_t *rank4_out,
+    int32_t *sig4_out);
 
 #ifdef __cplusplus
 }

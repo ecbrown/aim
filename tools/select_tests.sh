@@ -36,7 +36,7 @@ for f in $(printf '%s\n' "$changed" | cut -d: -f1 | sort -u); do
         include/* | src/*.h | tests/*.h | CMakeLists.txt | cmake/* | tools/bundle_hosted_aim.cmake) all=1 ;;
         tests/*.c)
             stem=$(basename "$f" .c)
-            picked="$picked $(ctest --test-dir "$B" -N -V 2>/dev/null | awk -v a="/${stem}_c" -v b="/${stem}_hosted_internal_c" '
+            picked="$picked $(ctest --test-dir "$B" -N -V 2>/dev/null | awk -v a="/${stem}_c" -v b="/${stem}_hosted_c" '
                 /Test command:/ {cmd = $4}
                 /Test +#[0-9]+:/ {if (substr(cmd, length(cmd) - length(a) + 1) == a ||
                                       substr(cmd, length(cmd) - length(b) + 1) == b) print $3}')" ;;

@@ -253,6 +253,23 @@ static int32_t aim_eval_logdensity_ext(const aim_wfn *wfn, const int32_t *group,
         if (e < shift) shift = e;
         gauss[k] = e;
     }
+    /* EDFs are added to rho after the AO contraction, so a more diffuse EDF must also
+     * participate in the common density scale. Keeping every EDF exponent nonnegative
+     * here prevents exp(-ex) from overflowing while retaining signed EDF cancellation. */
+    if (wfn->n_edf > 0 || n_extra_edf > 0) {
+        for (int32_t k = 0; k < wfn->n_edf; ++k) {
+            const aim_edf_term *et = &wfn->edf_terms[k];
+            double dx = x[0] - et->center[0], dy = x[1] - et->center[1], dz = x[2] - et->center[2];
+            double e = et->alpha * (dx * dx + dy * dy + dz * dz);
+            if (0.5 * e < shift) shift = 0.5 * e;
+        }
+        for (int32_t k = 0; k < n_extra_edf; ++k) {
+            const aim_edf_term *et = &extra_edf[k];
+            double dx = x[0] - et->center[0], dy = x[1] - et->center[1], dz = x[2] - et->center[2];
+            double e = et->alpha * (dx * dx + dy * dy + dz * dz);
+            if (0.5 * e < shift) shift = 0.5 * e;
+        }
+    }
     for (int32_t k = 0; k < n_group; ++k) {
         double ex = gauss[k] - shift;
         /* A term below e^-60 (9e-27) of the nearest primitive's factor is dropped: with polynomial factors and
@@ -261,7 +278,7 @@ static int32_t aim_eval_logdensity_ext(const aim_wfn *wfn, const int32_t *group,
         gauss[k] = ex > 60.0 ? 0.0 : exp(-ex);
     }
     for (int32_t mu = 0; mu < nao; ++mu) {
-        /* The sums stay in registers: stores to the AO block might alias gauss[], so the compiler would reload them. */
+        /* Keep the four component sums in registers until the AO row is complete. */
         double a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
         for (int32_t it = wfn->ao_term_off[mu]; it < wfn->ao_term_off[mu + 1]; ++it) {
             const aim_prim_term *t = &wfn->terms[it];
@@ -275,47 +292,71 @@ static int32_t aim_eval_logdensity_ext(const aim_wfn *wfn, const int32_t *group,
             a2 += e * v[0] * dv[1] * v[2];
             a3 += e * v[0] * v[1] * dv[2];
         }
-        double *ao = scratch + 4 * (size_t)mu;
-        ao[0] = a0;
-        ao[1] = a1;
-        ao[2] = a2;
-        ao[3] = a3;
+        scratch[0u * (size_t)nao + (size_t)mu] = a0;
+        scratch[1u * (size_t)nao + (size_t)mu] = a1;
+        scratch[2u * (size_t)nao + (size_t)mu] = a2;
+        scratch[3u * (size_t)nao + (size_t)mu] = a3;
     }
     double rho = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
-    for (int32_t i = 0; i < wfn->n_no; ++i) {
-        double occ = wfn->no_occ[i];
-        if (occ == 0.0) continue;
-        const double *ci = wfn->no_C + (size_t)i * (size_t)nao;
-        /* Keep each quantity's AO order while contracting adjacent components. */
-        double p[4] = {0.0};
-        if (orbital_offsets) {
+    if (orbital_offsets) {
+        for (int32_t i = 0; i < wfn->n_no; ++i) {
+            double occ = wfn->no_occ[i];
+            if (occ == 0.0) continue;
+            double p[4] = {0.0};
             for (int32_t k = orbital_offsets[i]; k < orbital_offsets[i + 1]; ++k) {
                 const aim_logdensity_term *term = &orbital_terms[k];
-                const double *ao = scratch + 4 * (size_t)term->ao_index;
                 const double coefficient = term->coefficient;
-                for (int q = 0; q < 4; ++q) p[q] += coefficient * ao[q];
+                for (int q = 0; q < 4; ++q)
+                    p[q] += coefficient * scratch[(size_t)q * (size_t)nao + (size_t)term->ao_index];
             }
-        } else {
-            for (int32_t mu = 0; mu < nao; ++mu) {
-                const double *ao = scratch + 4 * (size_t)mu;
-                for (int q = 0; q < 4; ++q) p[q] += ci[mu] * ao[q];
+            rho += occ * p[0] * p[0];
+            gx += 2.0 * occ * p[0] * p[1];
+            gy += 2.0 * occ * p[0] * p[2];
+            gz += 2.0 * occ * p[0] * p[3];
+            if (wfn->mo_C_im) {
+                const double *cim = wfn->mo_C_im + (size_t)i * (size_t)nao;
+                double pi[4] = {0.0};
+                for (int32_t mu = 0; mu < nao; ++mu)
+                    for (int q = 0; q < 4; ++q)
+                        pi[q] += cim[mu] * scratch[(size_t)q * (size_t)nao + (size_t)mu];
+                rho += occ * pi[0] * pi[0];
+                gx += 2.0 * occ * pi[0] * pi[1];
+                gy += 2.0 * occ * pi[0] * pi[2];
+                gz += 2.0 * occ * pi[0] * pi[3];
             }
         }
-        rho += occ * p[0] * p[0];
-        gx += 2.0 * occ * p[0] * p[1];
-        gy += 2.0 * occ * p[0] * p[2];
-        gz += 2.0 * occ * p[0] * p[3];
-        if (wfn->mo_C_im) {
-            const double *cim = wfn->mo_C_im + (size_t)i * (size_t)nao;
-            double pi[4] = {0.0};
-            for (int32_t mu = 0; mu < nao; ++mu) {
-                const double *ao = scratch + 4 * (size_t)mu;
-                for (int q = 0; q < 4; ++q) pi[q] += cim[mu] * ao[q];
+    } else {
+        enum { AIM_BASIN_MO_BATCH = 32, AIM_BASIN_JET_COMPONENTS = 4 };
+        double mo_jet[AIM_BASIN_MO_BATCH * AIM_BASIN_JET_COMPONENTS];
+        for (int32_t first = 0; first < wfn->n_no; first += AIM_BASIN_MO_BATCH) {
+            int32_t count = wfn->n_no - first;
+            if (count > AIM_BASIN_MO_BATCH) count = AIM_BASIN_MO_BATCH;
+            aim_density_contract_mo_batch(count, nao, AIM_BASIN_JET_COMPONENTS,
+                                          wfn->no_C + (size_t)first * (size_t)nao,
+                                          scratch, mo_jet);
+            for (int32_t i = 0; i < count; ++i) {
+                double occ = wfn->no_occ[first + i];
+                if (occ == 0.0) continue;
+                const double *p = mo_jet + (size_t)i * AIM_BASIN_JET_COMPONENTS;
+                rho += occ * p[0] * p[0];
+                gx += 2.0 * occ * p[0] * p[1];
+                gy += 2.0 * occ * p[0] * p[2];
+                gz += 2.0 * occ * p[0] * p[3];
             }
-            rho += occ * pi[0] * pi[0];
-            gx += 2.0 * occ * pi[0] * pi[1];
-            gy += 2.0 * occ * pi[0] * pi[2];
-            gz += 2.0 * occ * pi[0] * pi[3];
+            if (wfn->mo_C_im) {
+                aim_density_contract_mo_batch(count, nao, AIM_BASIN_JET_COMPONENTS,
+                                              wfn->mo_C_im + (size_t)first * (size_t)nao,
+                                              scratch, mo_jet);
+                for (int32_t i = 0; i < count; ++i) {
+                    double occ = wfn->no_occ[first + i];
+                    if (occ == 0.0) continue;
+                    const double *p = mo_jet + (size_t)i * AIM_BASIN_JET_COMPONENTS;
+                    rho += occ * p[0] * p[0];
+                    gx += 2.0 * occ * p[0] * p[1];
+                    gy += 2.0 * occ * p[0] * p[2];
+                    gz += 2.0 * occ * p[0] * p[3];
+                }
+            }
         }
     }
     for (int32_t k = 0; k < wfn->n_edf; ++k) {
@@ -385,9 +426,6 @@ typedef struct aim_wfn_field {
     aim_logdensity_term *orbital_terms;
     aim_edf_term    *ecp_core_terms;
     int32_t          n_ecp_core;
-    int              idx_xp1[560];
-    int              idx_yp1[560];
-    int              idx_zp1[560];
 } aim_wfn_field;
 
 static void aim_wfn_log_density(const void *user, const double x[3], double *scratch, double *ln_rho, double g[3])
@@ -400,6 +438,19 @@ static void aim_wfn_log_density(const void *user, const double x[3], double *scr
     }
     aim_eval_logdensity_ext(u->wfn, u->group, u->lead, u->n_group, u->orbital_offsets, u->orbital_terms,
                               u->n_ecp_core, u->ecp_core_terms, x, scratch, ln_rho, g);
+}
+
+static int32_t aim_wfn_log_hessian(const void *user, const double x[3], double *scratch, double H[9])
+{
+    const aim_wfn_field *u = (const aim_wfn_field *)user;
+    double rho = 0.0, grad[3], hess[9];
+    aim_eval_density_point_buf(u->wfn, x, 2, scratch, &rho, grad, hess, NULL, NULL, NULL);
+    if (!(rho > 1e-300) || !isfinite(rho)) return AIM_ERR_RANGE;
+    for (int i = 0; i < 3; ++i) {
+        const double gi = grad[i] / rho;
+        for (int j = 0; j < 3; ++j) H[3 * i + j] = hess[3 * i + j] / rho - gi * (grad[j] / rho);
+    }
+    return aim_all_finite(H, 9) ? AIM_OK : AIM_ERR_RANGE;
 }
 
 static double aim_wfn_density(const void *user, const double x[3], double *scratch)
@@ -416,7 +467,7 @@ static void aim_wfn_sample(const void *user, const double x[3], double *scratch,
     out4[0] = out4[1] = out4[2] = out4[3] = 0.0;
     aim_eval_density_point_buf(u->wfn, x, 2, scratch, &out4[0], NULL, NULL, NULL, &out4[1], &out4[2]);
     if (u->compute_iqa) {
-        aim_eval_maxwell_point(u->wfn, x, u->a_idx, u->idx_xp1, u->idx_yp1, u->idx_zp1, scratch + 10 * u->wfn->nao,
+        aim_eval_maxwell_point(u->wfn, x, u->a_idx, scratch + 10 * u->wfn->nao,
                                  NULL, NULL, NULL, NULL, &out4[3]);
     }
 }
@@ -563,17 +614,6 @@ static int32_t aim_wfn_basin_field(const aim_wfn *wfn, int32_t a_idx, int32_t co
     aim_wfn_field_pack_orbitals(u);
     u->a_idx = a_idx;
     u->compute_iqa = compute_iqa;
-    for (int s = 0; s <= 12; ++s) {
-        for (int t = s; t >= 0; --t) {
-            for (int w = s - t; w >= 0; --w) {
-                int v = s - t - w;
-                int id0 = aim_tuv_idx(t, w, v);
-                u->idx_xp1[id0] = aim_tuv_idx(t + 1, w, v);
-                u->idx_yp1[id0] = aim_tuv_idx(t, w + 1, v);
-                u->idx_zp1[id0] = aim_tuv_idx(t, w, v + 1);
-            }
-        }
-    }
     u->ecp_core_terms = NULL;
     u->n_ecp_core = 0;
     aim_wfn_field_detect_ecp_core(u);
@@ -585,6 +625,7 @@ static int32_t aim_wfn_basin_field(const aim_wfn *wfn, int32_t a_idx, int32_t co
     aim_int lnr = (aim_int)4 * wfn->nao + u->n_group;
     fd->n_scratch = jet > lnr ? jet : lnr;
     fd->log_density = aim_wfn_log_density;
+    fd->log_hessian = aim_wfn_log_hessian;
     fd->density = aim_wfn_density;
     fd->sample = aim_wfn_sample;
     fd->n_attr = wfn->n_atoms;
@@ -646,6 +687,21 @@ static void aim_source_log_density(const void *user, const double x[3], double *
     for (int q = 0; q < 3; ++q) g[q] = grad[q] / rho;
 }
 
+static int32_t aim_source_log_hessian(const void *user, const double x[3], double *scratch, double H[9])
+{
+    const aim_guide_user *u = (const aim_guide_user *)user;
+    double rho = 0.0, grad[3], hess[9];
+    int32_t rc = u->src->eval(u->src->user, x, 2, scratch, &rho, grad, hess);
+    if (rc != AIM_OK) return rc;
+    if (!(rho > 1e-300) || !isfinite(rho) || !aim_all_finite(grad, 3) || !aim_all_finite(hess, 9))
+        return AIM_ERR_RANGE;
+    for (int i = 0; i < 3; ++i) {
+        const double gi = grad[i] / rho;
+        for (int j = 0; j < 3; ++j) H[3 * i + j] = hess[3 * i + j] / rho - gi * (grad[j] / rho);
+    }
+    return aim_all_finite(H, 9) ? AIM_OK : AIM_ERR_RANGE;
+}
+
 static double aim_source_density(const void *user, const double x[3], double *scratch)
 {
     const aim_guide_user *u = (const aim_guide_user *)user;
@@ -666,6 +722,12 @@ static void aim_guide_log_density(const void *user, const double x[3], double *s
     aim_source_log_density(user, x, scratch, ln_rho, g);
 }
 
+static int32_t aim_guide_log_hessian(const void *user, const double x[3], double *scratch, double H[9])
+{
+    aim_basin_stats_add(AIM_STAT_GUIDE_CALLS, 1);
+    return aim_source_log_hessian(user, x, scratch, H);
+}
+
 static double aim_guide_density(const void *user, const double x[3], double *scratch)
 {
     return aim_source_density(user, x, scratch);
@@ -681,6 +743,13 @@ static void aim_counted_log_density(const void *user, const double x[3], double 
     const aim_counted_field *c = (const aim_counted_field *)user;
     aim_basin_stats_add(AIM_STAT_EXACT_LOGRHO, 1);
     c->base.log_density(c->base.user, x, scratch, ln_rho, g);
+}
+
+static int32_t aim_counted_log_hessian(const void *user, const double x[3], double *scratch, double H[9])
+{
+    const aim_counted_field *c = (const aim_counted_field *)user;
+    aim_basin_stats_add(AIM_STAT_EXACT_LOGRHO, 1);
+    return c->base.log_hessian(c->base.user, x, scratch, H);
 }
 
 static double aim_counted_density(const void *user, const double x[3], double *scratch)
@@ -715,6 +784,7 @@ static int32_t aim_basin_integrate(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_f
         guide_field.guide = NULL;
         guide_field.user = &guide_user;
         guide_field.log_density = aim_guide_log_density;
+        guide_field.log_hessian = aim_guide_log_hessian;
         guide_field.density = aim_guide_density;
         guide_field.sample = NULL;
         fd->guide = &guide_field;
@@ -751,6 +821,7 @@ static int32_t aim_basin_integrate(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_f
         counted.base = in_unit;
         in_unit.user = &counted;
         in_unit.log_density = aim_counted_log_density;
+        in_unit.log_hessian = counted.base.log_hessian ? aim_counted_log_hessian : NULL;
         in_unit.density = aim_counted_density;
         in_unit.sample = aim_counted_sample;
     }
@@ -782,9 +853,9 @@ static void aim_atom_from_accum(int32_t index, const double center[3], double Z,
     ar_out->G = tot->G;
     ar_out->K = tot->K;
     ar_out->L = tot->K - tot->G;
-    ar_out->E_virial = -tot->G;
-    /* values that were not computed are NaN, never a stand-in: the IQA energies need compute_iqa, and the
-     * localization index needs the pair density, which no integrator of this version contracts */
+    ar_out->reserved_energy = NAN;
+    /* values that were not computed are NaN, never a stand-in: the IQA energies need compute_iqa, and AOM
+     * localization is populated when aim_compute_aom_localization runs on orbitals */
     ar_out->V_IQA = compute_iqa ? tot->V_IQA : NAN;
     ar_out->E_IQA = compute_iqa ? tot->G + tot->V_IQA : NAN;
     ar_out->dV_surf = 0.0;
@@ -819,7 +890,7 @@ static int32_t aim_integrate_atom_tol(
         if (bad_balls < 0) status = bad_balls;
     }
     if (status == AIM_OK) {
-        status = aim_basin_integrate(ctx, wfn, &fd, NULL, 0.0, &tol, (n_theta + 3) / 4, (n_phi + 31) / 32, max_rays,
+        status = aim_basin_integrate(ctx, wfn, &fd, NULL, 0.0, &tol, 1 + (n_theta - 1) / 4, 1 + (n_phi - 1) / 32, max_rays,
                                        NULL, &tot, rep_out);
     }
     if (status == AIM_OK && bad_balls > 0 && rep_out) rep_out->converged = 0;
@@ -842,7 +913,7 @@ static void aim_atom_flat(const aim_atom_result *ar, double *row)
     row[6]  = ar->G;
     row[7]  = ar->K;
     row[8]  = ar->L;
-    row[9]  = ar->E_virial;
+    row[9]  = NAN; /* slot reserved; regional virial estimate quarantined to AIM_ENABLE_LEGACY_LITERATURE */
     row[10] = ar->V_IQA;
     row[11] = ar->E_IQA;
     row[12] = ar->dV_surf;
@@ -996,8 +1067,8 @@ static int32_t aim_integrate_prepared_attractor(
     aim_ray_tol tol = {tol_N, tol_N < AIM_BASIN_TOL_L ? tol_N : AIM_BASIN_TOL_L, AIM_BASIN_TOL_E};
     aim_ray_accum tot;
     int32_t status = aim_basin_integrate(ctx, wfn, &fd, nucleus >= 0 ? &wfn->atom_xyz[3 * nucleus] : NULL,
-                                           nucleus >= 0 ? wfn->atomic_Z[nucleus] : 0.0, &tol, (n_theta + 3) / 4,
-                                           (n_phi + 31) / 32, max_rays, NULL, &tot, report_out);
+                                           nucleus >= 0 ? wfn->atomic_Z[nucleus] : 0.0, &tol, 1 + (n_theta - 1) / 4,
+                                           1 + (n_phi - 1) / 32, max_rays, NULL, &tot, report_out);
     if (status == AIM_OK) aim_atom_from_accum(target, fd.origin, fd.origin_Z, &tot, 0, atom_out);
     if (status == AIM_OK && partition->unverified_balls > 0 && report_out) report_out->converged = 0;
     return status;
@@ -1177,8 +1248,8 @@ static void aim_flow_result_to_atom(const aim_basin_flow_result *flow, aim_atom_
     atom->G = flow->G;
     atom->K = flow->K;
     atom->L = flow->L;
+    atom->reserved_energy = NAN;
     atom->volume = NAN;
-    atom->E_virial = NAN;
     atom->V_IQA = NAN;
     atom->E_IQA = NAN;
     atom->dV_surf = NAN;
@@ -1541,6 +1612,7 @@ int32_t aim_ray_basin_source(
     fd.user = &su;
     fd.n_scratch = source->n_scratch > 0 ? source->n_scratch : 1;
     fd.log_density = aim_source_log_density;
+    fd.log_hessian = aim_source_log_hessian;
     fd.density = aim_source_density;
     fd.sample = aim_source_sample;
     fd.n_attr = n_attractors;

@@ -11,6 +11,7 @@
 #define AIM_H5_H
 
 #include "aim/basin.h"
+#include "aim/diagnostics.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -84,6 +85,9 @@ typedef struct aim_h5_int1e {
 
 AIM_API int32_t aim_h5_write_int1e(const char *h5_path, const aim_h5_int1e *ints1e);
 AIM_API int32_t aim_h5_read_core_energy(const char *h5_path, double *core_energy_out);
+/* Optional producer total in /system/energy_hartree. This value alone does
+ * not identify the Hamiltonian or selected state of an AIM decomposition. */
+AIM_API int32_t aim_h5_read_source_energy(const char *h5_path, double *energy_out);
 /* Query (out == NULL) or read a 1e integral tensor from /integrals/one_electron (or /integrals/relativistic
  * when matrix_name is "overlap_large", "overlap_small", or "linear_momentum_ls").
  * For 2D [N, N] matrices, *n_comp_out = 1, *n_row_out = N, *n_col_out = N; for 3D [C, R, K], *n_comp_out = C. */
@@ -192,7 +196,8 @@ AIM_API int32_t aim_h5_write_basins(
     const aim_basin_error *errors_opt,
     int32_t has_iqa);
 
-/* Pass atoms_out == NULL to query *n_atoms_out (and optionally *has_iqa_out). */
+/* Pass NULL for both arrays to query *n_atoms_out (and optionally *has_iqa_out).
+ * Each requested array must have at least max_atoms entries. */
 AIM_API int32_t aim_h5_read_basins(
     const char *h5_path,
     int32_t *n_atoms_out,
@@ -200,6 +205,17 @@ AIM_API int32_t aim_h5_read_basins(
     int32_t max_atoms,
     aim_atom_result *atoms_out,
     aim_basin_error *errors_out);
+/* Integration telemetry for the stored basin table: 1 for the spinor
+ * integrator, 0 for scalar. AIM_ERR_UNSUPPORTED when no flag was recorded. */
+AIM_API int32_t aim_h5_read_spinor_basin_flag(const char *h5_path, int32_t *spinor_out);
+/* Read the basin table's errors_present flag. An unmarked older table
+ * returns AIM_ERR_UNSUPPORTED. */
+AIM_API int32_t aim_h5_read_basin_errors_present(const char *h5_path, int32_t *present_out);
+
+/* Source operator selected for the stored four-component basin energy.
+ * Returns exactly one of AIM_4C_IQA_COULOMB, AIM_4C_IQA_GAUNT, AIM_4C_IQA_BREIT.
+ * AIM_ERR_UNSUPPORTED indicates that no operator was recorded. */
+AIM_API int32_t aim_h5_read_4c_energy_operator(const char *h5_path, uint32_t *operator_out);
 
 AIM_API int32_t aim_h5_write_iqa(
     const char *h5_path,
@@ -315,6 +331,204 @@ AIM_API int32_t aim_h5_read_traced_paths(
     double *points_xyz_out,
     double *points_rho_out_opt,
     double *points_grad_norm_out_opt);
+
+/* -------------------------------------------------------------------------
+ * 8c. Solid-State Open-Standard HDF5 Bridge (ESHDF, QEH5, TREXIO) & T^3 Field
+ * ------------------------------------------------------------------------- */
+enum aim_h5_schema {
+    AIM_H5_SCHEMA_UNKNOWN = 0,
+    AIM_H5_SCHEMA_AIMH5   = 1,
+    AIM_H5_SCHEMA_ESHDF   = 2,
+    AIM_H5_SCHEMA_QEH5    = 3,
+    AIM_H5_SCHEMA_TREXIO  = 4
+};
+
+AIM_API int32_t aim_h5_detect_schema(const char *path, int32_t *schema_out);
+AIM_API int32_t aim_h5_import_eshdf(
+    aim_ctx *ctx, const char *eshdf_path, const char *aimh5_out_path);
+AIM_API int32_t aim_h5_export_eshdf(
+    aim_ctx *ctx, const char *aimh5_path, const char *eshdf_out_path, const int32_t mesh_opt3[3]);
+AIM_API int32_t aim_h5_import_qeh5(
+    aim_ctx *ctx, const char *qe_path_or_savedir, const char *aimh5_out_path);
+AIM_API int32_t aim_h5_export_qeh5(
+    aim_ctx *ctx, const char *aimh5_path, const char *qe_out_path, const int32_t mesh_opt3[3]);
+AIM_API int32_t aim_h5_import_trexio(
+    aim_ctx *ctx, const char *trexio_path, const char *aimh5_out_path);
+AIM_API int32_t aim_h5_export_trexio(
+    aim_ctx *ctx, const char *aimh5_path, const char *trexio_out_path);
+AIM_API int32_t aim_h5_periodic_grid_info(
+    const char *aimh5_path, int32_t mesh_out3[3], double lattice_bohr_out9[9]);
+/* Read the stored electron count of the selected periodic system. The flag
+ * is one for a producer-reported count and zero for a Fourier-derived count
+ * or an older file without count provenance. Both outputs are required. */
+AIM_API int32_t aim_h5_read_periodic_electron_count(
+    const char *aimh5_path, double *nelec_out, int32_t *source_reported_out);
+/* Evaluate the C2 periodic cubic B-spline with the density-grid samples as
+ * control coefficients. This approximation preserves the cell integral and
+ * positivity of nonnegative samples but smooths values at individual knots. */
+AIM_API int32_t aim_h5_eval_periodic_density(
+    const char *aimh5_path, aim_int n_pts, const double *xyz_bohr,
+    int32_t deriv_order, double *rho_out, double *grad_out, double *hess_out);
+
+/* -------------------------------------------------------------------------
+ * 8d. Molecular Graph, Subset Refine, Cartesian NO/Field Grids, 3-Way Codec & Seed Driver
+ * ------------------------------------------------------------------------- */
+typedef struct aim_h5_project_options {
+    int32_t        compute_iqa;          /* enum aim_h5_iqa_mode */
+    int32_t        populate_integrals;   /* 0=none, 1=1e, 2=1e+2e */
+    int32_t        graph_only;           /* 1 = stop after topology, traced paths & /aim/molecular_graph */
+    int32_t        force_c1_symmetry;    /* 1 = explicit C1 evaluation */
+    int32_t        n_selected_basins;    /* 0 = all atoms; >0 = 1-based subset in selected_basins[] */
+    const int32_t *selected_basins;      /* nullable [n_selected_basins], 1-based atom indices */
+    double         scale_factor;         /* <= 0 selects 1.0; >1.0 finer, <1.0 coarser */
+    int32_t        store_cartesian_ias;  /* 1 = persist angular + Cartesian IAS surface rays in /aim/ias */
+} aim_h5_project_options;
+
+AIM_API int32_t aim_h5_write_molecular_graph(
+    const char *h5_path,
+    int32_t n_cps,
+    const aim_cp *cps,
+    int32_t n_bonds,
+    const int32_t *bond_pairs2,
+    const int32_t *bcp_indices_opt);
+
+AIM_API int32_t aim_h5_read_molecular_graph(
+    const char *h5_path,
+    int32_t *n_cps_out,
+    int32_t *n_bonds_out,
+    int32_t max_bonds,
+    int32_t *bond_pairs2_out,
+    int32_t *bcp_indices_out_opt);
+
+/* Graph-only molecular runs leave n_atoms_out at zero. A requested IAS export
+ * stores converged patches and their angular and Cartesian coordinates. Missing
+ * patches are counted in /aim/ias/n_unconverged and return AIM_ERR_CONVERGE.
+ * Periodic-grid input supports a full density-only project with default options. */
+AIM_API int32_t aim_h5_run_project_ext(
+    aim_ctx *ctx,
+    const char *h5_path,
+    const aim_h5_project_options *options_opt,
+    int32_t *n_cps_out,
+    int32_t *n_atoms_out);
+
+/* The selector report describes the scalar field actually used by an end-to-end
+ * project run. requested_id is "auto" when requested_selector_opt is NULL or
+ * empty. effective_id is the registry field that defines the partition; a
+ * monotone descriptor, when explicitly requested, is recorded separately and
+ * does not replace raw-density basin populations. Marks use AIM_MARK_* and
+ * tiers use AIM_TIER_* from aim/wfn.h. A zero n_selected_basins means all
+ * basins; explicit 1-based basin IDs remain in /aim/selector in the file. */
+enum {
+    AIM_H5_SELECTOR_ID_CAP = 32,
+    AIM_H5_SELECTOR_TRANSFORM_CAP = 32,
+    AIM_H5_SELECTOR_FRAME_CAP = 32,
+    AIM_H5_SELECTOR_REPRESENTATION_CAP = 32
+};
+
+typedef struct aim_h5_selector_report {
+    char requested_id[AIM_H5_SELECTOR_ID_CAP];
+    char effective_id[AIM_H5_SELECTOR_ID_CAP];
+    char descriptor_id[AIM_H5_SELECTOR_ID_CAP];
+    char transform_id[AIM_H5_SELECTOR_TRANSFORM_CAP];
+    char slice_frame[AIM_H5_SELECTOR_FRAME_CAP];
+    char representation_id[AIM_H5_SELECTOR_REPRESENTATION_CAP];
+    int32_t registry_marks[5]; /* M1..M5: AIM_MARK_* */
+    int32_t marks_met;
+    int32_t tier;              /* AIM_TIER_* */
+    int32_t best_case_tier;    /* AIM_TIER_* */
+    int32_t rho_alias_to_J0_space;
+    int32_t n_selected_basins; /* 0 means all basins */
+    int32_t populate_integrals; /* resolved value actually requested from the core */
+} aim_h5_selector_report;
+
+/* Select a registry-backed field while running the same project pipeline as
+ * aim_h5_run_project_ext. NULL/empty selection chooses rho for scalar, Pauli
+ * and periodic representations, and J0_space on the nuclear-rest slice for a
+ * Dirac four-component spinor. "f_of_rho" is an explicit ln(1+rho) descriptor
+ * of the same raw-rho partition. Existing "rho" requests remain an alias for
+ * J0_space on four-component input. Diagnostic/red registry entries cannot
+ * define basins. A populate_integrals value of -1 requests representation-
+ * dependent automatic selection on this API; older entry points retain their
+ * original option range. */
+AIM_API int32_t aim_h5_run_project_selected(
+    aim_ctx *ctx,
+    const char *h5_path,
+    const aim_h5_project_options *options_opt,
+    const char *requested_selector_opt,
+    aim_h5_selector_report *selector_report_opt,
+    int32_t *n_cps_out,
+    int32_t *n_atoms_out);
+
+/* Generate/update the Cartesian IAS samples from the already stored molecular
+ * graph. This does not rerun topology, basin populations or project status. */
+AIM_API int32_t aim_h5_generate_cartesian_ias(aim_ctx *ctx, const char *h5_path);
+
+AIM_API int32_t aim_h5_generate_grid(
+    aim_ctx *ctx,
+    const char *h5_path,
+    const char *grid_name,
+    const char *field_name,
+    double spacing_bohr,
+    const char *cube_out_path_opt);
+
+/* aim.container.v1 exports include a human-readable preview of available
+ * geometry, scalar orbitals, topology and basin observables. source_hex,
+ * source_size and source_format carry the authoritative native file, preserving
+ * spinors, additional molecules and analysis groups on same-format restoration.
+ * Without all three file-image members, a structured document describes a scalar
+ * primitive orbital model (optional imaginary coefficients in mo_prim_coeffs_im) with optional topology and basin data. */
+AIM_API int32_t aim_json_export_file(const char *src_path, const char *json_out_path);
+AIM_API int32_t aim_json_import_to_h5(const char *json_path, const char *h5_out_path);
+AIM_API int32_t aim_convert_container(const char *src_path, const char *dst_path);
+
+typedef struct aim_qc_driver_info {
+    char    slug[32];
+    char    executable[256];
+    int32_t available;
+    int32_t supports_pbc;
+    int32_t supports_4c;
+} aim_qc_driver_info;
+
+AIM_API int32_t aim_qc_discover_drivers(
+    int32_t capacity, aim_qc_driver_info *out, int32_t *n_found_out);
+
+AIM_API int32_t aim_qc_compute_from_seed_wfx(
+    aim_ctx *ctx,
+    const char *seed_wfx_path,
+    const char *driver_opt,
+    const char *out_path,
+    int32_t compute_iqa,
+    int32_t run_aim);
+
+/* Opt-in diagnostics persisted below /aim/diagnostics. A request replaces the
+ * complete diagnostics group atomically; passing components == 0 clears any
+ * previous result. An empty explicit basin list uses /aim/selector's stored
+ * effective 1-based subset when present, or all stored basins otherwise.
+ * surface is an optional caller-owned mesh for noether_current. IAS current
+ * flux uses stored/generated Cartesian IAS patches when surface is NULL and
+ * the IAS component is requested. stored_boundary_motion applies only to
+ * those stored patches. A moving request is retained as unavailable for the
+ * relative-flux component because these stored patches carry no velocity data;
+ * the laboratory-frame flux is still reported. */
+enum aim_h5_diagnostic_component {
+    AIM_H5_DIAG_NOETHER_CURRENT = 1u << 0,
+    AIM_H5_DIAG_EHRENFEST_FORCE = 1u << 1,
+    AIM_H5_DIAG_IAS_CURRENT_FLUX = 1u << 2
+};
+
+typedef struct aim_h5_diagnostics_options {
+    uint32_t components;
+    int32_t n_selected_basins;
+    const int32_t *selected_basins; /* optional [n_selected_basins], 1-based */
+    const aim_diagnostic_surface *surface; /* optional caller-supplied Noether-current mesh */
+    const aim_diagnostic_current_options *current_options;
+    int32_t stored_boundary_motion; /* enum aim_diagnostic_boundary_motion */
+} aim_h5_diagnostics_options;
+
+AIM_API int32_t aim_h5_run_project_diagnostics(
+    aim_ctx *ctx,
+    const char *h5_path,
+    const aim_h5_diagnostics_options *options_opt);
 
 #ifdef __cplusplus
 }

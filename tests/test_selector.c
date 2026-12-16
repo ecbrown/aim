@@ -55,6 +55,7 @@ int main(void)
     aim_selector_info s;
     CHECK(aim_selector_get(i_j0, &s) == AIM_OK);
     CHECK(s.tier == AIM_TIER_YELLOW && s.best_case_tier == AIM_TIER_GREEN && strstr(s.alias, "Gamma_e") != NULL);
+    CHECK(s.marks[0] == AIM_MARK_OPEN && s.marks[1] == AIM_MARK_YES && strcmp(s.verdict, "provisional") == 0);
     int32_t i_st = aim_selector_find("J0_spacetime");
     CHECK(i_st >= 0);
     CHECK(aim_selector_get(i_st, &s) == AIM_OK);

@@ -6,13 +6,90 @@
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
-#include "aim.h"
+#include "../src/aim_internal.h"
 #include "aim_test_threads.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Both writers must check representability before touching the destination. */
+static int refused_without_overwrite(const aim_wfn *wfn, const char *path,
+                                     int32_t (*writer)(const aim_wfn *, const char *))
+{
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return 0;
+    int ok = fputc('Q', fp) != EOF;
+    if (fclose(fp) != 0) ok = 0;
+    if (ok) ok = writer(wfn, path) == AIM_ERR_UNSUPPORTED;
+    fp = fopen(path, "rb");
+    if (!fp) return 0;
+    if (fgetc(fp) != 'Q' || fgetc(fp) != EOF || ferror(fp)) ok = 0;
+    fclose(fp);
+    remove(path);
+    return ok;
+}
+
+static int test_primitive_identity(void)
+{
+    const char *wfx = AIM_BINARY_DIR "/test_primitive_identity.wfx";
+    const char *wide = AIM_BINARY_DIR "/test_primitive_identity.wwfn";
+    const double z = 1.0, origin[3] = {0.0, 0.0, 0.0}, occ[2] = {1.0, 0.0};
+    const int32_t center[5] = {0}, lxyz[15] = {0,0,0, 0,0,0, 7,0,0, 0,7,0, 0,0,8};
+    const double exps[5] = {1.0, nextafter(1.0, 2.0), 0.8, 0.8, 0.8};
+    const double norm = pow(2.0 / AIM_PI, 0.75);
+    const double coeff[10] = {0.25*norm, 0.75*norm, 0.0, 0.0, 0.0,
+                              0.0, 0.0, 0.25, -0.5, 0.125};
+    int32_t status = AIM_OK;
+    aim_wfn *source = aim_wfn_create_raw_prims(1, &z, origin, 5, center, NULL, lxyz, exps,
+                                               2, occ, coeff, NULL, 0, NULL, NULL, &status);
+    int ok = source && status == AIM_OK && aim_wfn_write_wfx3(source, wfx) == AIM_OK;
+    aim_wfn *copy = ok ? aim_wfn_load_wfx(wfx, &status) : NULL;
+    ok = copy && status == AIM_OK && copy->nao == 5 && copy->n_no == 2 && copy->no_occ[1] == 0.0;
+    for (int k = 0; ok && k < 5; ++k) {
+        int j = 0;
+        while (j < 5 && (copy->terms[j].alpha != exps[k] ||
+                         memcmp(copy->terms[j].exp_xyz, lxyz + 3*k, 3*sizeof(*lxyz)) != 0)) ++j;
+        ok = j < 5 && fabs(copy->no_C[j] - coeff[k]) < 1e-15 && copy->no_C[5+j] == coeff[5+k];
+    }
+    if (ok) ok = refused_without_overwrite(source, wide, aim_wfn_write_wide_wfn);
+    aim_wfn_destroy(source);
+    aim_wfn_destroy(copy);
+    remove(wfx);
+    return ok;
+}
+
+static int test_sparse_complex_frames(const char *base_path)
+{
+    const char *path = AIM_BINARY_DIR "/test_sparse_complex_frames.wfx";
+    FILE *in = fopen(base_path, "rb");
+    if (!in) return 0;
+    FILE *out = fopen(path, "wb");
+    if (!out) { fclose(in); return 0; }
+    char line[256];
+    int found_end = 0;
+    while (fgets(line, sizeof(line), in)) {
+        if (strstr(line, "<End of WFX File>")) { found_end = 1; break; }
+        fputs(line, out);
+    }
+    fclose(in);
+    fputs("<Time-Dependent Wavefunction Frames>\n"
+          "<Frame>\n<Time>\n 0.0\n</Time>\n</Frame>\n"
+          "<Frame>\n<Molecular Orbital Primitive Coefficients>\n<MO Number>\n 1\n</MO Number>\n"
+          " 0.3 -0.4\n</Molecular Orbital Primitive Coefficients>\n</Frame>\n"
+          "</Time-Dependent Wavefunction Frames>\n<End of WFX File>\n", out);
+    int ok = found_end && !ferror(out);
+    if (fclose(out) != 0) ok = 0;
+    aim_wfn *first = ok ? aim_wfx_load_frame(path, 0, NULL, NULL) : NULL;
+    aim_wfn *second = ok ? aim_wfx_load_frame(path, 1, NULL, NULL) : NULL;
+    ok = first && first->mo_C_im && second && !second->mo_C_im && second->nao == 2 &&
+         second->no_C[0] == 0.3 && second->no_C[1] == -0.4;
+    aim_wfn_destroy(first);
+    aim_wfn_destroy(second);
+    remove(path);
+    return ok;
+}
 
 int main(void)
 {
@@ -32,6 +109,10 @@ int main(void)
     aim_keith_type_to_lxyz(84, i_last);
     if (h_first[2] != 5 || h_last[0] != 5 || i_first[2] != 6 || i_last[0] != 6) {
         fprintf(stderr, "FAIL: Keith reverse-lexicographic h/i boundary check failed\n");
+        return 1;
+    }
+    if (!test_primitive_identity()) {
+        fprintf(stderr, "FAIL: adjacent Gaussian exponents or unoccupied high-l primitives lost in export\n");
         return 1;
     }
 
@@ -159,6 +240,16 @@ int main(void)
         aim_wfn_destroy(w_mem);
     }
 
+    /* The public raw/GTO constructors attach every primitive to a nucleus. Move one term to
+     * form a floating AO, both between the nuclei and just off a nuclear coordinate. */
+    for (int i = 0; i < 2; ++i) {
+        wfn_h->terms[0].center[2] = i ? 1e-10 : 0.5 * R;
+        if (!refused_without_overwrite(wfn_h, AIM_BINARY_DIR "/test_floating_center.wfx", aim_wfn_write_wfx3) ||
+            !refused_without_overwrite(wfn_h, AIM_BINARY_DIR "/test_floating_center.wwfn", aim_wfn_write_wide_wfn)) {
+            fprintf(stderr, "FAIL: export of a floating AO at z=%.16g\n", wfn_h->terms[0].center[2]);
+            return 1;
+        }
+    }
     aim_wfn_destroy(wfn_h);
 
     /* 5. Expanded AIM-WFX-3.0: static EM (6/9/12), gauge/A/London, pulse envelopes,
@@ -369,6 +460,10 @@ int main(void)
             fprintf(stderr, "FAIL: complex MO load failed st=%d oerr=%.3e\n", (int)st_cx, oerr_cx);
             return 1;
         }
+        if (!test_sparse_complex_frames(cx_path)) {
+            fprintf(stderr, "FAIL: partial WFX frames inherited incorrect imaginary coefficients\n");
+            return 1;
+        }
         double r_cx = 0.0;
         aim_eval_density_batch(ctx, w_cx, 1, probe, 0, 0, &r_cx, NULL, NULL, NULL, NULL, NULL);
         if (fabs(r_cx - r_orig) > 1e-12) {
@@ -385,8 +480,12 @@ int main(void)
         const double xyz_f1[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 2.2};
         const double xyz_f2[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 2.5};
         aim_wfn *wf1 = aim_wfn_create_gto(2, Z_h2p, xyz_f1, 2, sh_a, sh_l, sh_n, exps_h, cfs_h, 0, 1, 1, occ1, C_h2p);
-        aim_wfn *wf2 = aim_wfn_create_gto(2, Z_h2p, xyz_f2, 2, sh_a, sh_l, sh_n, exps_h, cfs_h, 0, 1, 1, occ1, C_h2p);
-        aim_wfx_frame_meta m0 = {0, 0, 0.0, 0, 0};
+        const double s_f2 = exp(-0.5 * al * 2.5 * 2.5);
+        const double g_f2 = 1.0 / sqrt(2.0 * (1.0 + s_f2)), u_f2 = 1.0 / sqrt(2.0 * (1.0 - s_f2));
+        const double occ_f2[2] = {2.0, 1.0}, c_f2[4] = {g_f2, g_f2, u_f2, -u_f2};
+        aim_wfn *wf2 = aim_wfn_create_gto(2, Z_h2p, xyz_f2, 2, sh_a, sh_l, sh_n, exps_h, cfs_h,
+                                          0, 1, 2, occ_f2, c_f2);
+        if (!wf1 || !wf2) return 1;
         aim_wfx_frame_meta m1 = {1, 10, 2.5, 1, 1};
         aim_wfx_frame_meta m2 = {2, 20, 5.0, 0, 1};
         aim_em_field_spec sf1 = {0}; sf1.efield[2] = 0.02;
@@ -396,7 +495,19 @@ int main(void)
         aim_em_field_spec sf2 = {0}; sf2.efield[2] = 0.04;
         aim_wfn_set_em_field(wf2, &sf2);
         if (aim_wfn_write_wfx3(w_cx, traj_path) != AIM_OK) return 1;
-        (void)m0;
+        aim_wfn *cx_copy = aim_wfn_load_wfx(traj_path, &st_cx);
+        int cx_ok = cx_copy && st_cx == AIM_OK && cx_copy->nao == 2 && cx_copy->n_no == 1 &&
+                    cx_copy->mo_C_im && w_cx->mo_C_im;
+        for (int k = 0; cx_ok && k < 2; ++k) {
+            cx_ok = w_cx->mo_C_im[k] != 0.0 && fabs(cx_copy->mo_C_im[k] - w_cx->mo_C_im[k]) < 1e-15 &&
+                    fabs(cx_copy->no_C[k] - w_cx->no_C[k]) < 1e-15;
+        }
+        aim_wfn_destroy(cx_copy);
+        if (!cx_ok || !refused_without_overwrite(w_cx, AIM_BINARY_DIR "/test_complex_export.wwfn",
+                                                  aim_wfn_write_wide_wfn)) {
+            fprintf(stderr, "FAIL: complex MO primitive coefficients lost in export\n");
+            return 1;
+        }
         if (aim_wfx_append_frame(traj_path, wf1, &m1) != AIM_OK ||
             aim_wfx_append_frame(traj_path, wf2, &m2) != AIM_OK) {
             fprintf(stderr, "FAIL: aim_wfx_append_frame failed\n");
@@ -411,9 +522,50 @@ int main(void)
         double v_chk[6] = {0.0};
         aim_wfn *lf0 = aim_wfx_load_frame(traj_path, 0, &gm, &st_fc);
         aim_wfn *lf1 = aim_wfx_load_frame(traj_path, 1, &gm, &st_fc);
-        if (!lf0 || !lf1 || st_fc != AIM_OK) {
-            fprintf(stderr, "FAIL: loading frames 0/1 failed\n");
+        aim_wfn *lf2 = aim_wfx_load_frame(traj_path, 2, &gm, &st_fc);
+        if (!lf0 || !lf1 || !lf2 || st_fc != AIM_OK || !lf0->mo_C_im || lf1->mo_C_im || lf2->mo_C_im ||
+            lf2->n_no != 2 || lf2->nelec != 3.0 || lf2->nuclear_vel ||
+            gm.frame_index != 2 || gm.time_step_index != 20 || gm.time_au != 5.0) {
+            fprintf(stderr, "FAIL: trajectory frame occupations, imaginary MOs or metadata\n");
             return 1;
+        }
+        const aim_wfn *before[3] = {w_cx, wf1, wf2}, *after[3] = {lf0, lf1, lf2};
+        for (int k = 0; k < 3; ++k) {
+            double a = 0.0, b = 0.0;
+            if (aim_eval_density_batch(ctx, before[k], 1, probe, 0, 0, &a, NULL, NULL, NULL, NULL, NULL) != AIM_OK ||
+                aim_eval_density_batch(ctx, after[k], 1, probe, 0, 0, &b, NULL, NULL, NULL, NULL, NULL) != AIM_OK ||
+                fabs(a - b) > 1e-14) {
+                fprintf(stderr, "FAIL: frame %d density changed from %.16g to %.16g\n", k, a, b);
+                return 1;
+            }
+        }
+        if (aim_has_hdf5()) {
+            const char *h5 = AIM_BINARY_DIR "/test_frame_series.aimh5";
+            const char *wfx = AIM_BINARY_DIR "/test_frame_series_restored.wfx";
+            if (aim_wfx_to_h5(traj_path, h5) != AIM_OK || aim_h5_to_wfx(h5, wfx) != AIM_OK) return 1;
+            const char *paths[] = {h5, wfx};
+            for (size_t p = 0; p < sizeof(paths) / sizeof(paths[0]); ++p) {
+                if (aim_wfx_frame_count(paths[p], &st_fc) != 3 || st_fc != AIM_OK) return 1;
+                for (int k = 0; k < 3; ++k) {
+                    aim_wfn *rec = aim_wfx_load_frame(paths[p], k, &gm, &st_fc);
+                    int ok = rec && st_fc == AIM_OK && gm.frame_index == k && rec->nao == 2 &&
+                             rec->n_no == after[k]->n_no && rec->nelec == after[k]->nelec &&
+                             (rec->mo_C_im != NULL) == (after[k]->mo_C_im != NULL);
+                    for (int mo = 0; ok && mo < rec->n_no; ++mo) {
+                        ok = rec->no_occ[mo] == after[k]->no_occ[mo];
+                        for (int i = 2 * mo; ok && i < 2 * (mo + 1); ++i)
+                            ok = rec->no_C[i] == after[k]->no_C[i] &&
+                                 (!rec->mo_C_im || rec->mo_C_im[i] == after[k]->mo_C_im[i]);
+                    }
+                    aim_wfn_destroy(rec);
+                    if (!ok) {
+                        fprintf(stderr, "FAIL: HDF5 trajectory round trip of frame %d from %s\n", k, paths[p]);
+                        return 1;
+                    }
+                }
+            }
+            remove(wfx);
+            remove(h5);
         }
         aim_wfn_get_frame_meta(lf1, &gm, v_chk);
         aim_wfn_get_em_field(lf1, &spec_out);
@@ -427,6 +579,14 @@ int main(void)
             fprintf(stderr, "FAIL: out-of-range frame index should fail with AIM_ERR_RANGE\n");
             return 1;
         }
+        const char *one_path = AIM_BINARY_DIR "/test_frame_from_scratch.wfx";
+        remove(one_path);
+        if (aim_wfx_append_frame(one_path, wf2, &m2) != AIM_OK ||
+            aim_wfx_frame_count(one_path, &st_fc) != 1) return 1;
+        aim_wfn *one = aim_wfx_load_frame(one_path, 0, &gm, &st_fc);
+        if (!one || st_fc != AIM_OK || gm.time_step_index != 20 || gm.time_au != 5.0 || one->n_no != 2) return 1;
+        aim_wfn_destroy(one);
+        remove(one_path);
         /* Truncated multi-frame file check */
         {
             FILE *fp_r = fopen(traj_path, "rb");
@@ -436,6 +596,26 @@ int main(void)
             fseek(fp_r, 0, SEEK_SET);
             char *fbuf = (char *)malloc((size_t)sz + 1);
             if (!fbuf || fread(fbuf, 1, (size_t)sz, fp_r) != (size_t)sz) return 1;
+            fclose(fp_r);
+            wf1->terms[0].alpha = nextafter(al, 2.0);
+            int32_t bad_exponent = aim_wfx_append_frame(traj_path, wf1, NULL);
+            wf1->terms[0].alpha = al;
+            wf1->terms[0].exp_xyz[0] = 1;
+            int32_t bad_power = aim_wfx_append_frame(traj_path, wf1, NULL);
+            wf1->terms[0].exp_xyz[0] = 0;
+            wf1->terms[0].center[2] = xyz_f1[5];
+            wf1->terms[1].center[2] = xyz_f1[2];
+            int32_t bad_atoms = aim_wfx_append_frame(traj_path, wf1, NULL);
+            wf1->terms[0].center[2] = xyz_f1[2];
+            wf1->terms[1].center[2] = xyz_f1[5];
+            if (bad_exponent != AIM_ERR_ARG || bad_power != AIM_ERR_ARG || bad_atoms != AIM_ERR_ARG) {
+                fprintf(stderr, "FAIL: incompatible trajectory primitive basis accepted\n");
+                return 1;
+            }
+            fp_r = fopen(traj_path, "rb");
+            if (!fp_r) return 1;
+            for (long i = 0; i < sz; ++i) if (fgetc(fp_r) != (unsigned char)fbuf[i]) return 1;
+            if (fgetc(fp_r) != EOF || ferror(fp_r)) return 1;
             fclose(fp_r);
             FILE *fp_w = fopen(trunc_path, "wb");
             if (!fp_w) return 1;
@@ -449,6 +629,7 @@ int main(void)
         }
         aim_wfn_destroy(lf0);
         aim_wfn_destroy(lf1);
+        aim_wfn_destroy(lf2);
         aim_wfn_destroy(wf1);
         aim_wfn_destroy(wf2);
         aim_wfn_destroy(w_cx);

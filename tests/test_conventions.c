@@ -59,90 +59,74 @@ static int contains_word_ci(const char *buf, size_t len, const char *needle)
     return 0;
 }
 
-static int check_no_forbidden_lang_recursive(const char *dir_path)
+enum lang_dir { LANG_ROOT, LANG_TOOLS, LANG_OTHER };
+
+static int check_language_entry(const char *name, const char *path, int directory, enum lang_dir parent);
+
+static int check_languages(const char *dir, enum lang_dir kind)
 {
+    int bad = 0;
 #if defined(_WIN32)
-    char pat[1024];
-    snprintf(pat, sizeof(pat), "%s\\*", dir_path);
     WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    int bad = 0;
+    char pattern[1024];
+    int n = snprintf(pattern, sizeof(pattern), "%s/*", dir);
+    if (n < 0 || (size_t)n >= sizeof(pattern)) return 1;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND ? 0 : 1;
     do {
-        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
-        char sub[1024];
-        snprintf(sub, sizeof(sub), "%s\\%s", dir_path, fd.cFileName);
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            bad += check_no_forbidden_lang_recursive(sub);
-        } else {
-            if (has_ext_ci(fd.cFileName, ".nb") || has_ext_ci(fd.cFileName, ".wl") ||
-                has_ext_ci(fd.cFileName, ".wls") || has_ext_ci(fd.cFileName, ".lean")) {
-                fprintf(stderr, "FAIL: forbidden Wolfram/Lean file in source directory: %s\n", sub);
-                ++bad;
-            }
-        }
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
-    return bad;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
+        const char *name = fd.cFileName;
+        int directory = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 #else
-    DIR *dp = opendir(dir_path);
-    if (!dp) return 0;
-    int bad = 0;
+    DIR *dp = opendir(dir);
+    if (!dp) return 1;
     struct dirent *ent;
     while ((ent = readdir(dp)) != NULL) {
-        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
-        char sub[1024];
-        int pn = snprintf(sub, sizeof(sub), "%s/%s", dir_path, ent->d_name);
-        if (pn < 0 || (size_t)pn >= sizeof(sub)) {
-            fprintf(stderr, "FAIL: path too long to check: %s/%s\n", dir_path, ent->d_name);
-            ++bad;
-            continue;
-        }
+        const char *name = ent->d_name;
+#endif
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        char path[1024];
+        int len = snprintf(path, sizeof(path), "%s/%s", dir, name);
+        if (len < 0 || (size_t)len >= sizeof(path)) { ++bad; continue; }
+#if !defined(_WIN32)
         struct stat st;
-        if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
-            bad += check_no_forbidden_lang_recursive(sub);
-        } else {
-            if (has_ext_ci(ent->d_name, ".nb") || has_ext_ci(ent->d_name, ".wl") ||
-                has_ext_ci(ent->d_name, ".wls") || has_ext_ci(ent->d_name, ".lean")) {
-                fprintf(stderr, "FAIL: forbidden Wolfram/Lean file in source directory: %s\n", sub);
-                ++bad;
-            }
-        }
+        if (lstat(path, &st) != 0) { ++bad; continue; }
+        if (S_ISLNK(st.st_mode)) continue;
+        int directory = S_ISDIR(st.st_mode);
+#endif
+        bad += check_language_entry(name, path, directory, kind);
+#if defined(_WIN32)
+    } while (FindNextFileA(h, &fd));
+    if (GetLastError() != ERROR_NO_MORE_FILES) ++bad;
+    FindClose(h);
+#else
     }
     closedir(dp);
-    return bad;
 #endif
+    return bad;
 }
 
-static int check_tools_py_gate(const char *tools_dir)
+static int check_language_entry(const char *name, const char *path, int directory, enum lang_dir parent)
 {
-#if defined(_WIN32)
-    (void)tools_dir;
-    return 0;
-#else
-    DIR *dp = opendir(tools_dir);
-    if (!dp) return 0;
-    int bad = 0;
-    struct dirent *ent;
-    while ((ent = readdir(dp)) != NULL) {
-        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
-        char sub[1024];
-        int pn = snprintf(sub, sizeof(sub), "%s/%s", tools_dir, ent->d_name);
-        if (pn < 0 || (size_t)pn >= sizeof(sub)) { ++bad; continue; }
-        struct stat st;
-        if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
-            if (strcmp(ent->d_name, "__pycache__") != 0) bad += check_tools_py_gate(sub);
-        } else if (has_ext_ci(ent->d_name, ".py")) {
-            if (strcmp(ent->d_name, "gen_selector_registry.py") != 0 &&
-                strcmp(ent->d_name, "gen_ints_reference.py") != 0) {
-                fprintf(stderr, "FAIL: non-codegen python script in tools/: %s\n", sub);
-                ++bad;
-            }
+    if (directory) {
+        if (parent == LANG_ROOT && (strcmp(name, ".git") == 0 || strcmp(name, "upload") == 0 ||
+                                    strcmp(name, "build") == 0 || strncmp(name, "build-", 6) == 0))
+            return 0;
+        if (strcmp(name, "lean") == 0) {
+            fprintf(stderr, "FAIL: forbidden Lean source directory: %s\n", path);
+            return 1;
         }
+        return check_languages(path, parent == LANG_ROOT && strcmp(name, "tools") == 0 ? LANG_TOOLS : LANG_OTHER);
     }
-    closedir(dp);
-    return bad;
-#endif
+    if (has_ext_ci(name, ".py")) {
+        if (parent == LANG_TOOLS && (strcmp(name, "gen_selector_registry.py") == 0 ||
+                                    strcmp(name, "gen_ints_reference.py") == 0)) return 0;
+    } else if (!has_ext_ci(name, ".wl") && !has_ext_ci(name, ".wls") &&
+               !has_ext_ci(name, ".nb") && !has_ext_ci(name, ".lean")) {
+        return 0;
+    }
+    fprintf(stderr, "FAIL: forbidden source file: %s\n", path);
+    return 1;
 }
 
 static int check_no_qtaim_file_or_dir(const char *path)
@@ -202,7 +186,8 @@ static int check_lowercase_c_headers_and_collisions(const char *dir_path)
     if (!dp) return 0;
     int bad = 0;
     size_t cap = 64, n_names = 0;
-    char **names = (char **)calloc(cap, sizeof(char *));
+    char **names = calloc(cap, sizeof(*names));
+    if (!names) { closedir(dp); return 1; }
     struct dirent *ent;
     while ((ent = readdir(dp)) != NULL) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
@@ -224,12 +209,12 @@ static int check_lowercase_c_headers_and_collisions(const char *dir_path)
             }
         }
         if (n_names == cap) {
+            char **nn = cap <= SIZE_MAX / (2u * sizeof(*names)) ? realloc(names, 2u * cap * sizeof(*names)) : NULL;
+            if (!nn) { free(lower); ++bad; break; }
+            names = nn;
             cap *= 2u;
-            char **nn = (char **)realloc(names, cap * sizeof(char *));
-            if (nn) names = nn;
         }
-        if (n_names < cap) names[n_names++] = lower;
-        else free(lower);
+        names[n_names++] = lower;
 
         struct stat st;
         if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
@@ -278,6 +263,101 @@ static void custom_test_executor(aim_int n_items, int32_t n_threads, aim_range_f
         if (e > n_items) e = n_items;
         if (b < e) body(b, e, t, arg);
     }
+}
+
+static int check_public_headers_fixed_width_abi(const char *path)
+{
+#if defined(_WIN32)
+    (void)path;
+    return 0;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *dp = opendir(path);
+        if (!dp) return 0;
+        int bad = 0;
+        struct dirent *ent;
+        while ((ent = readdir(dp)) != NULL) {
+            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+            char sub[1024];
+            if (snprintf(sub, sizeof(sub), "%s/%s", path, ent->d_name) < (int)sizeof(sub)) {
+                bad += check_public_headers_fixed_width_abi(sub);
+            }
+        }
+        closedir(dp);
+        return bad;
+    }
+    if (!has_ext_ci(path, ".h")) return 0;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 1;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return 1; }
+    long sz = ftell(fp);
+    if (sz < 0) { fclose(fp); return 1; }
+    if (fseek(fp, 0, SEEK_SET) != 0) { fclose(fp); return 1; }
+    char *buf = (char *)malloc((size_t)sz + 1u);
+    if (!buf) { fclose(fp); return 1; }
+    size_t nr = fread(buf, 1, (size_t)sz, fp);
+    fclose(fp);
+    buf[nr] = '\0';
+
+    int bad = 0;
+    int in_block = 0, in_line = 0, in_str = 0, in_chr = 0, line_start = 1, in_pp = 0;
+    char prev_tok[64] = "";
+    for (size_t i = 0; i < nr; ++i) {
+        char c = buf[i];
+        char nxt = (i + 1u < nr) ? buf[i + 1u] : '\0';
+        if (in_block) {
+            if (c == '*' && nxt == '/') { in_block = 0; ++i; }
+            if (c == '\n') line_start = 1;
+            continue;
+        }
+        if (in_line) {
+            if (c == '\n') { in_line = 0; line_start = 1; in_pp = 0; }
+            continue;
+        }
+        if (in_str) {
+            if (c == '\\' && nxt) ++i;
+            else if (c == '"') in_str = 0;
+            continue;
+        }
+        if (in_chr) {
+            if (c == '\\' && nxt) ++i;
+            else if (c == '\'') in_chr = 0;
+            continue;
+        }
+        if (c == '/' && nxt == '*') { in_block = 1; ++i; continue; }
+        if (c == '/' && nxt == '/') { in_line = 1; ++i; continue; }
+        if (c == '"') { in_str = 1; continue; }
+        if (c == '\'') { in_chr = 1; continue; }
+        if (line_start && c == '#') { in_pp = 1; line_start = 0; continue; }
+        if (c == '\n') { line_start = 1; in_pp = 0; continue; }
+        if (in_pp) continue;
+        if (!isspace((unsigned char)c)) line_start = 0;
+
+        if (isalpha((unsigned char)c) || c == '_') {
+            size_t j = i;
+            while (j < nr && (isalnum((unsigned char)buf[j]) || buf[j] == '_')) ++j;
+            size_t tlen = j - i;
+            char tok[64];
+            if (tlen >= sizeof(tok)) tlen = sizeof(tok) - 1u;
+            memcpy(tok, buf + i, tlen);
+            tok[tlen] = '\0';
+            if (strcmp(tok, "long") == 0 || strcmp(tok, "short") == 0 ||
+                (strcmp(tok, "int") == 0 && strcmp(prev_tok, "unsigned") == 0)) {
+                fprintf(stderr, "FAIL: non-fixed-width C type '%s' in public header %s\n", tok, path);
+                bad = 1;
+                break;
+            }
+            snprintf(prev_tok, sizeof(prev_tok), "%s", tok);
+            i = j - 1u;
+        } else if (!isspace((unsigned char)c)) {
+            prev_tok[0] = '\0';
+        }
+    }
+    free(buf);
+    return bad;
+#endif
 }
 
 static int check_ai_harness_files(const char *root)
@@ -382,17 +462,7 @@ int main(void)
         }
     }
 
-    static const char *const src_dirs[7] = {"include", "src", "tests", "examples", "tools", "cmake", "manual"};
-    for (int i = 0; i < 7; ++i) {
-        char dpath[1024];
-        snprintf(dpath, sizeof(dpath), "%s/%s", AIM_SOURCE_DIR, src_dirs[i]);
-        if (check_no_forbidden_lang_recursive(dpath) != 0) return 1;
-    }
-    {
-        char tpath[1024];
-        snprintf(tpath, sizeof(tpath), "%s/tools", AIM_SOURCE_DIR);
-        if (check_tools_py_gate(tpath) != 0) return 1;
-    }
+    if (check_languages(AIM_SOURCE_DIR, LANG_ROOT) != 0) return 1;
     static const char *const no_qtaim_paths[5] = {
         "include", "src", "tools/bundle_hosted_aim.cmake", "cmake", "CMakeLists.txt"
     };
@@ -401,6 +471,11 @@ int main(void)
         snprintf(ppath, sizeof(ppath), "%s/%s", AIM_SOURCE_DIR, no_qtaim_paths[i]);
         if (check_no_qtaim_file_or_dir(ppath) != 0) return 1;
     }
+    {
+        char incdir[1024];
+        snprintf(incdir, sizeof(incdir), "%s/include", AIM_SOURCE_DIR);
+        if (check_public_headers_fixed_width_abi(incdir) != 0) return 1;
+    }
     static const char *const c_dirs[4] = {"include", "src", "tests", "examples"};
     for (int i = 0; i < 4; ++i) {
         char dpath[1024];
@@ -408,6 +483,82 @@ int main(void)
         if (check_lowercase_c_headers_and_collisions(dpath) != 0) return 1;
     }
     if (check_ai_harness_files(AIM_SOURCE_DIR) != 0) return 1;
+
+    /* Verify all 59 AIM_QC_* entries follow strict ASCII alphabetical order. */
+    {
+        char qc_path[1024];
+        snprintf(qc_path, sizeof(qc_path), "%s/cmake/aim_qc_programs.cmake", AIM_SOURCE_DIR);
+        FILE *qf = fopen(qc_path, "rb");
+        if (!qf) {
+            fprintf(stderr, "FAIL: missing %s\n", qc_path);
+            return 1;
+        }
+        char line[512], prev[128] = "";
+        int qc_cnt = 0;
+        while (fgets(line, sizeof(line), qf)) {
+            if (strncmp(line, "option(AIM_QC_", 14) == 0) {
+                char cur[128];
+                size_t j = 0;
+                const char *p = line + 7;
+                while (*p && !isspace((unsigned char)*p) && j + 1u < sizeof(cur)) cur[j++] = *p++;
+                cur[j] = '\0';
+                if (strcmp(cur, "AIM_QC_ALL") == 0 || strcmp(cur, "AIM_QC_STAGE_ONLY") == 0)
+                    continue;
+                if (prev[0] != '\0' && strcmp(prev, cur) >= 0) {
+                    fprintf(stderr, "FAIL: non-ASCII-alphabetical AIM_QC toggle order: '%s' >= '%s'\n", prev, cur);
+                    fclose(qf);
+                    return 1;
+                }
+                snprintf(prev, sizeof(prev), "%s", cur);
+                ++qc_cnt;
+            }
+        }
+        fclose(qf);
+        if (qc_cnt != 59) {
+            fprintf(stderr, "FAIL: expected 59 AIM_QC_* entries in cmake/aim_qc_programs.cmake, got %d\n", qc_cnt);
+            return 1;
+        }
+    }
+
+    /* Verify tight .gitignore rules and absence of private handoff/note files in source tree */
+    {
+        char gipath[1024];
+        snprintf(gipath, sizeof(gipath), "%s/.gitignore", AIM_SOURCE_DIR);
+        FILE *gf = fopen(gipath, "rb");
+        if (!gf) {
+            fprintf(stderr, "FAIL: missing .gitignore at %s\n", gipath);
+            return 1;
+        }
+        fseek(gf, 0, SEEK_END);
+        long gsz = ftell(gf);
+        fseek(gf, 0, SEEK_SET);
+        char *gbuf = (gsz > 0) ? (char *)malloc((size_t)gsz + 1u) : NULL;
+        if (!gbuf) { fclose(gf); return 1; }
+        size_t gn = fread(gbuf, 1, (size_t)gsz, gf);
+        fclose(gf);
+        gbuf[gn] = '\0';
+        static const char *const must_ignore[5] = {"build/", "upload/", "HANDOFF.md", "*HANDOFF*.md", "PRIVATE*"};
+        for (int i = 0; i < 5; ++i) {
+            if (!strstr(gbuf, must_ignore[i])) {
+                fprintf(stderr, "FAIL: .gitignore missing tight exclusion pattern '%s'\n", must_ignore[i]);
+                free(gbuf);
+                return 1;
+            }
+        }
+        free(gbuf);
+
+        static const char *const forbid_root[4] = {"HANDOFF.md", "PRIVATE.md", "NOTES.md", "STATE.md"};
+        for (int i = 0; i < 4; ++i) {
+            char fpath[1024];
+            snprintf(fpath, sizeof(fpath), "%s/%s", AIM_SOURCE_DIR, forbid_root[i]);
+            FILE *ff = fopen(fpath, "rb");
+            if (ff) {
+                fclose(ff);
+                fprintf(stderr, "FAIL: forbidden private/handoff file in root: %s\n", fpath);
+                return 1;
+            }
+        }
+    }
 
     /* Verify Principle 1 (Maximal Symmetry vs C1) and Principle 4 (4-backend bit-determinism) */
     const double Z[2] = {1.0, 1.0};
@@ -434,11 +585,11 @@ int main(void)
     double s_ser[4], s_omp[4], s_ost[4], s_cus[4], s_c1[4];
     int32_t n_uniq_sym = 0, n_uniq_c1 = 0;
 
-    aim_integrate_basins_sym(ctx_ser, wfn, 10, 16, 18, 1, AIM_SYM_MAXIMAL, 1, r_ser, &n_uniq_sym, NULL, s_ser);
-    aim_integrate_basins_sym(ctx_omp, wfn, 10, 16, 18, 1, AIM_SYM_MAXIMAL, 1, r_omp, NULL, NULL, s_omp);
-    aim_integrate_basins_sym(ctx_ost, wfn, 10, 16, 18, 1, AIM_SYM_MAXIMAL, 1, r_ost, NULL, NULL, s_ost);
-    aim_integrate_basins_sym(ctx_cus, wfn, 10, 16, 18, 1, AIM_SYM_MAXIMAL, 1, r_cus, NULL, NULL, s_cus);
-    aim_integrate_basins_sym(ctx_ser, wfn, 10, 16, 18, 1, AIM_SYM_C1,      1, r_c1,  &n_uniq_c1,  NULL, s_c1);
+    aim_integrate_basins_sym(ctx_ser, wfn, 6, 8, 12, 1, AIM_SYM_MAXIMAL, 1, r_ser, &n_uniq_sym, NULL, s_ser);
+    aim_integrate_basins_sym(ctx_omp, wfn, 6, 8, 12, 1, AIM_SYM_MAXIMAL, 1, r_omp, NULL, NULL, s_omp);
+    aim_integrate_basins_sym(ctx_ost, wfn, 6, 8, 12, 1, AIM_SYM_MAXIMAL, 1, r_ost, NULL, NULL, s_ost);
+    aim_integrate_basins_sym(ctx_cus, wfn, 6, 8, 12, 1, AIM_SYM_MAXIMAL, 1, r_cus, NULL, NULL, s_cus);
+    aim_integrate_basins_sym(ctx_ser, wfn, 6, 8, 12, 1, AIM_SYM_C1,      1, r_c1,  &n_uniq_c1,  NULL, s_c1);
 
     /* 1.7.1: no symmetry shortcut, so AIM_SYM_MAXIMAL integrates both atoms (one parallel call each) */
     if (n_uniq_sym != 2 || n_uniq_c1 != 2 || custom_calls != 2) {

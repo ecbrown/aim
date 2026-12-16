@@ -20,6 +20,8 @@
 #include "aim.h"
 #include "aim_internal.h"
 
+#include <float.h>
+
 #define AIM_CPS_RHO_FLOOR     1e-10  /* default density below which no point is reported */
 #define AIM_CPS_BOX_MARGIN    12.0   /* default margin of the search box beyond the nuclei, bohr */
 #define AIM_CPS_MAX_ROUNDS    6      /* default number of refinement rounds after the geometric round */
@@ -218,10 +220,10 @@ static void aim_cps_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
     free(scratch);
 }
 
-/* Record of a point: signature from the Hessian, and a contraction test sampled at 27 points of a box of half width
- * box_halfwidth, or, if that is <= 0, min(1e-4 bohr, 0.01 sqrt(rho / |largest eigenvalue|)), which stays inside the
- * local length scale at heavy nuclei. No threshold is absolute in the density: rank is relative to the largest
- * eigenvalue (CONVENTIONS.md Principle 6) */
+/* Record of a point: signature from the Hessian, and a contraction test sampled at 27 points of a box with the given
+ * halfwidth, or, if that is <= 0, min(1e-4 bohr, 0.01 sqrt(rho / |largest eigenvalue|)). The box is halved when the
+ * contraction estimate fails, down to a coordinate-resolution floor. No threshold is absolute in the density: rank is
+ * relative to the largest eigenvalue (CONVENTIONS.md Principle 6). */
 static int32_t aim_cps_describe(const aim_density_source *src, const double x[3], double box_halfwidth,
                                   double *scratch, aim_cp *cp)
 {
@@ -241,13 +243,18 @@ static int32_t aim_cps_describe(const aim_density_source *src, const double x[3]
     double k_rad = -1.0;
     int32_t passed = 0;
     if (rank == 3 && rho > 0.0) {
-        const double rad = (box_halfwidth > 0.0) ? box_halfwidth : fmin(1e-4, 0.01 * sqrt(rho / big));
+        const double requested_rad =
+            (box_halfwidth > 0.0) ? box_halfwidth : fmin(1e-4, 0.01 * sqrt(rho / big));
+        double coord_scale = 1.0;
+        for (int i = 0; i < 3; ++i) coord_scale = fmax(coord_scale, fabs(x[i]));
+        const double rad_floor = 32.0 * DBL_EPSILON * coord_scale;
+        double rad = fmax(requested_rad, rad_floor);
         /* Every quantity is divided by big, the largest eigenvalue in magnitude: the inverse is then of a matrix whose
          * eigenvalues lie between 1e-10 and 1 in magnitude, whatever the scale of the density. At a density of 1e-290
          * the eigenvalues themselves are near the bottom of the double range and their reciprocals overflow. A bound
          * that is not finite fails the test; fmax would discard a NaN and let it pass. */
-        double inv[9], y_inf = 0.0, max_norm = 0.0;
-        int finite = 1;
+        double inv[9], y_inf = 0.0;
+        int inverse_finite = 1;
         for (int i = 0; i < 3; ++i) {
             for (int j = 0; j < 3; ++j) {
                 inv[3 * i + j] = V[3 * i] * V[3 * j] / (e[0] / big) + V[3 * i + 1] * V[3 * j + 1] / (e[1] / big) +
@@ -255,29 +262,42 @@ static int32_t aim_cps_describe(const aim_density_source *src, const double x[3]
             }
             double yi = fabs(inv[3 * i] * (g[0] / big) + inv[3 * i + 1] * (g[1] / big) +
                              inv[3 * i + 2] * (g[2] / big));
-            finite = finite && isfinite(yi);
+            inverse_finite = inverse_finite && isfinite(yi);
             y_inf = fmax(y_inf, yi);
         }
-        for (int m = 0; m < 27; ++m) {
-            double pt[3] = {x[0] + (m / 9 - 1) * rad, x[1] + (m / 3 % 3 - 1) * rad, x[2] + (m % 3 - 1) * rad};
-            double rc0 = 0.0, gc[3], Hc[9];
-            rc = aim_cps_jet(src, pt, 2, scratch, &rc0, gc, Hc);
-            if (rc != AIM_OK) return rc;
-            for (int r = 0; r < 3; ++r) {
-                double rsum = 0.0;
-                for (int c = 0; c < 3; ++c) {
-                    double v = 0.0;
-                    for (int q = 0; q < 3; ++q) v += inv[3 * r + q] * ((Hc[3 * q + c] - H[3 * q + c]) / big);
-                    rsum += fabs(v);
+        if (inverse_finite && isfinite(y_inf) && y_inf < rad) {
+            for (;;) {
+                double max_norm = 0.0;
+                int finite = 1;
+                for (int m = 0; m < 27; ++m) {
+                    double pt[3] = {
+                        x[0] + (m / 9 - 1) * rad,
+                        x[1] + (m / 3 % 3 - 1) * rad,
+                        x[2] + (m % 3 - 1) * rad};
+                    double rc0 = 0.0, gc[3], Hc[9];
+                    rc = aim_cps_jet(src, pt, 2, scratch, &rc0, gc, Hc);
+                    if (rc != AIM_OK) return rc;
+                    for (int r = 0; r < 3; ++r) {
+                        double rsum = 0.0;
+                        for (int c = 0; c < 3; ++c) {
+                            double v = 0.0;
+                            for (int q = 0; q < 3; ++q)
+                                v += inv[3 * r + q] * ((Hc[3 * q + c] - H[3 * q + c]) / big);
+                            rsum += fabs(v);
+                        }
+                        finite = finite && isfinite(rsum);
+                        max_norm = fmax(max_norm, rsum);
+                    }
                 }
-                finite = finite && isfinite(rsum);
-                max_norm = fmax(max_norm, rsum);
+                double bound = y_inf + 1.25 * max_norm * rad;
+                if (finite && isfinite(bound) && bound < rad && 1.25 * max_norm < 1.0) {
+                    passed = 1;
+                    k_rad = bound;
+                    break;
+                }
+                if (rad <= rad_floor) break;
+                rad = fmax(rad_floor, 0.5 * rad);
             }
-        }
-        double bound = y_inf + 1.25 * max_norm * rad;
-        if (finite && isfinite(bound) && bound < rad && 1.25 * max_norm < 1.0) {
-            passed = 1;
-            k_rad = bound;
         }
     }
     for (int i = 0; i < 3; ++i) { cp->xyz[i] = x[i]; cp->hess_eig[i] = e[i]; }
@@ -1960,4 +1980,83 @@ int32_t aim_search_spacetime_4c_critical_points(
     rc = aim_st_search_traj(ctx, &tr, options, max_cps, cps_out, n_found_out);
     aim_st_traj_free(&tr);
     return rc;
+}
+
+static int32_t aim_st_eval_stationary(
+    const aim_wfn *wfn,
+    const aim_wfx_4c_density *density4,
+    const double tx[4],
+    double eig_tol,
+    aim_spacetime_cp *out)
+{
+    if ((!wfn && !density4) || (wfn && density4) || !tx || !out || !isfinite(eig_tol) ||
+        !aim_all_finite(tx, 4) || !aim_coords_ok(tx + 1, 3)) {
+        return AIM_ERR_ARG;
+    }
+
+    const double *xyz = tx + 1;
+    double rho = 0.0, grad[3] = {0.0, 0.0, 0.0}, hess[9] = {0.0};
+    double current[3] = {0.0, 0.0, 0.0}, div_current = 0.0;
+    int32_t rc = AIM_OK;
+    if (wfn) {
+        if (wfn->nao < 1 || (uint64_t)wfn->nao > (uint64_t)SIZE_MAX / (10u * sizeof(double))) {
+            return AIM_ERR_RANGE;
+        }
+        size_t n_scratch = 10u * (size_t)wfn->nao;
+        double *scratch = (double *)malloc(n_scratch * sizeof(double));
+        if (!scratch) return AIM_ERR_NOMEM;
+        aim_eval_density_point_buf(wfn, xyz, 2, scratch, &rho, grad, hess, NULL, NULL, NULL);
+        rc = aim_eval_wfn_current_point(wfn, tx[0], xyz, scratch, NULL, NULL, current, &div_current);
+        free(scratch);
+    } else {
+        rc = aim_wfx_4c_density_eval_point(density4, xyz, 2, &rho, grad, hess);
+        if (rc == AIM_OK) rc = aim_wfx_4c_density_eval_current_div(density4, xyz, current, &div_current);
+    }
+    if (rc != AIM_OK) return rc;
+    if (!isfinite(rho) || !aim_all_finite(grad, 3) || !aim_all_finite(hess, 9) ||
+        !aim_all_finite(current, 3) || !isfinite(div_current)) {
+        return AIM_ERR_RANGE;
+    }
+
+    aim_spacetime_cp value;
+    memset(&value, 0, sizeof(value));
+    memcpy(value.tx, tx, sizeof(value.tx));
+    value.rho = rho;
+    value.grad4[0] = 0.0;
+    for (int i = 0; i < 3; ++i) value.grad4[i + 1] = grad[i];
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) value.hess4[4 * (i + 1) + (j + 1)] = hess[3 * i + j];
+    }
+    memcpy(value.current3, current, sizeof(value.current3));
+    value.div_current = div_current;
+    value.continuity_residual = value.grad4[0] + div_current;
+
+    aim_jacobi_sym(4, value.hess4, value.eig4, NULL);
+    if (!aim_all_finite(value.eig4, 4)) return AIM_ERR_RANGE;
+    int32_t inertia[4] = {0, 0, 0, 0};
+    int32_t inertia_rc = aim_symmetric_inertia(3, hess, NULL, eig_tol, inertia);
+    if (inertia_rc != AIM_OK && inertia_rc != AIM_ERR_CONVERGE) return inertia_rc;
+    value.rank = inertia[0] + inertia[1];
+    value.signature = inertia[0] - inertia[1];
+    value.type = (inertia_rc == AIM_OK && value.rank == 3) ? AIM_STCP_STATIONARY_RIDGE : AIM_STCP_DEGENERATE;
+    *out = value;
+    return inertia_rc;
+}
+
+int32_t aim_spacetime_eval_stationary(
+    const aim_wfn *wfn,
+    const double tx[4],
+    double eig_tol,
+    aim_spacetime_cp *out)
+{
+    return aim_st_eval_stationary(wfn, NULL, tx, eig_tol, out);
+}
+
+int32_t aim_spacetime_eval_4c_stationary(
+    const aim_wfx_4c_density *density,
+    const double tx[4],
+    double eig_tol,
+    aim_spacetime_cp *out)
+{
+    return aim_st_eval_stationary(NULL, density, tx, eig_tol, out);
 }

@@ -19,6 +19,12 @@ static inline double aim_pow_int_exact(double x, int n)
 static inline void aim_monom_jet1d(int k, double a, double x, int32_t order, double out[3])
 {
     double e = exp(-a * x * x);
+    if (e == 0.0) {
+        out[0] = 0.0;
+        if (order >= 1) out[1] = 0.0;
+        if (order >= 2) out[2] = 0.0;
+        return;
+    }
     double xk = aim_pow_int_exact(x, k);
     out[0] = xk * e;
     if (order >= 1) {
@@ -31,7 +37,7 @@ static inline void aim_monom_jet1d(int k, double a, double x, int32_t order, dou
     }
 }
 
-#define AIM_JET_SHARED_KMAX 15 /* highest Cartesian exponent whose powers a shell shares; higher ones are recomputed */
+#define AIM_JET_SHARED_KMAX 15 /* highest Cartesian exponent whose powers are kept in the small local cache */
 
 /* aim_monom_jet1d from the shell's exponential e = exp(-a x x) and powers pw[j] = pow(x, j): the same arithmetic on
  * the same values, so the same results bit for bit. */
@@ -55,7 +61,17 @@ static inline void aim_shell_factor_jet(int k, double a, int32_t order, double x
                                           double out[3])
 {
     if (k > AIM_JET_SHARED_KMAX) {
-        aim_monom_jet1d(k, a, xs, order, out);
+        double xk = aim_pow_int_exact(xs, k);
+        out[0] = xk * ex;
+        if (order >= 1) {
+            double km1 = (double)k * aim_pow_int_exact(xs, k - 1);
+            out[1] = (km1 - 2.0 * a * xs * xk) * ex;
+        }
+        if (order >= 2) {
+            double km2 = (double)(k * (k - 1)) * aim_pow_int_exact(xs, k - 2);
+            out[2] = (km2 - 2.0 * a * (double)(2 * k + 1) * xk +
+                      4.0 * a * a * xs * xs * xk) * ex;
+        }
         return;
     }
     while (*npw < k) {
@@ -65,24 +81,59 @@ static inline void aim_shell_factor_jet(int k, double a, int32_t order, double x
     aim_monom_jet1d_shared(k, a, xs, ex, pw, order, out);
 }
 
+static void aim_gaussian_jetn(double a, double x, int order, double *g);
+
+static int aim_gaussian_cache_fill(const aim_wfn *wfn, const double *xyz, int order, double *cache)
+{
+    if (!wfn || !xyz || !wfn->jet_group_rep || !wfn->jet_term_group || wfn->jet_group_count <= 0 ||
+        !cache || order < 0 || order > AIM_AO_JET_MAX_ORDER) return 0;
+    size_t ng = (size_t)wfn->jet_group_count, stride = (size_t)order + 1u;
+    if (ng > SIZE_MAX / 3u / stride) return 0;
+    size_t count = ng * 3u * stride;
+    if (count > SIZE_MAX / sizeof(double)) return 0;
+    for (int32_t group = 0; group < wfn->jet_group_count; ++group) {
+        int32_t it = wfn->jet_group_rep[group];
+        const aim_prim_term *term = &wfn->terms[it];
+        for (int axis = 0; axis < 3; ++axis) {
+            double x = xyz[axis] - term->center[axis];
+            double *g = cache + ((size_t)group * 3u + (size_t)axis) * stride;
+            aim_gaussian_jetn(term->alpha, x, order, g);
+        }
+    }
+    return 1;
+}
+
 static inline void aim_eval_ao_jet_order(
-    const aim_wfn *wfn, const double *xyz, int32_t deriv_order, double *ao_out)
+    const aim_wfn *wfn, const double *xyz, int32_t deriv_order, double *ao_out,
+    const double *gaussian_cache, int cache_order)
 {
     int32_t nao = wfn->nao;
     int n_comp = (deriv_order == 0) ? 1 : ((deriv_order == 1) ? 4 : 10);
-    memset(ao_out, 0, (size_t)(n_comp * nao) * sizeof(double));
+    memset(ao_out, 0, (size_t)n_comp * (size_t)nao * sizeof(double));
 
     double jx[3] = {0.0}, jy[3] = {0.0}, jz[3] = {0.0};
-    /* Consecutive primitives with the bit-identical centre and exponent (the components of a shell) share the
-     * exponentials and powers that aim_monom_jet1d would compute for each of them. */
+    /* With a group cache, reuse each Gaussian jet while preserving canonical
+     * term order inside every AO. If allocation failed, the direct path below
+     * remains the allocation-free reference. */
     double key[4] = {0.0}, xs[3] = {0.0}, ex[3] = {0.0}, pw[3][AIM_JET_SHARED_KMAX + 1];
     int npw[3] = {0, 0, 0}, have_key = 0;
+    int32_t last_group = -1;
+    size_t stride = (size_t)cache_order + 1u;
     for (int32_t mu = 0; mu < nao; ++mu) {
         double acc[10] = {0.0};
         for (int32_t it = wfn->ao_term_off[mu]; it < wfn->ao_term_off[mu + 1]; ++it) {
             const aim_prim_term *trm = &wfn->terms[it];
-            if (!have_key || memcmp(key, trm->center, sizeof(trm->center)) != 0 ||
-                memcmp(&key[3], &trm->alpha, sizeof(trm->alpha)) != 0) {
+            if (gaussian_cache) {
+                int32_t group = wfn->jet_term_group[it];
+                for (int q = 0; q < 3; ++q) xs[q] = xyz[q] - trm->center[q];
+                const double *g = gaussian_cache + (size_t)group * 3u * stride;
+                ex[0] = g[0]; ex[1] = g[stride]; ex[2] = g[2u * stride];
+                if (group != last_group) {
+                    npw[0] = npw[1] = npw[2] = 0;
+                    last_group = group;
+                }
+            } else if (!have_key || memcmp(key, trm->center, sizeof(trm->center)) != 0 ||
+                       memcmp(&key[3], &trm->alpha, sizeof(trm->alpha)) != 0) {
                 memcpy(key, trm->center, sizeof(trm->center));
                 memcpy(&key[3], &trm->alpha, sizeof(trm->alpha));
                 for (int q = 0; q < 3; ++q) {
@@ -120,14 +171,21 @@ static inline void aim_eval_ao_jet_order(
     }
 }
 
-/* d^n/dx^n [x^k exp(-a x^2)], n = 0 .. order, for 3 <= order <= AIM_AO_JET_MAX_ORDER: Leibniz over x^k and the
- * derivatives of the exponential, g_0 = exp(-a x^2), g_1 = -2 a x g_0, g_(m+1) = -2 a (x g_m + m g_(m-1)) */
-static void aim_monom_jetn(int k, double a, double x, int order, double *out)
+/* g_m = d^m/dx^m exp(-a x^2), shared by every Cartesian component with the same center and exponent. */
+static void aim_gaussian_jetn(double a, double x, int order, double *g)
 {
-    double g[AIM_AO_JET_MAX_ORDER + 1];
     g[0] = exp(-a * x * x);
+    if (g[0] == 0.0) {
+        for (int m = 1; m <= order; ++m) g[m] = 0.0;
+        return;
+    }
     g[1] = -2.0 * a * x * g[0];
     for (int m = 1; m < order; ++m) g[m + 1] = -2.0 * a * (x * g[m] + (double)m * g[m - 1]);
+}
+
+/* d^n/dx^n [x^k exp(-a x^2)] from the already-computed Gaussian jet. */
+static void aim_monom_jetn_from_gaussian(int k, double x, int order, const double *g, double *out)
+{
     for (int n = 0; n <= order; ++n) {
         double s = 0.0, binom = 1.0, falling = 1.0; /* C(n, j) and k (k - 1) .. (k - j + 1) */
         for (int j = 0; j <= n && j <= k; ++j) {
@@ -141,19 +199,39 @@ static void aim_monom_jetn(int k, double a, double x, int order, double *out)
     }
 }
 
+static void aim_monom_jetn(int k, double a, double x, int order, double *out)
+{
+    double g[AIM_AO_JET_MAX_ORDER + 1];
+    aim_gaussian_jetn(a, x, order, g);
+    aim_monom_jetn_from_gaussian(k, x, order, g, out);
+}
+
 /* the components of orders 3 to order, in the order of AIM_AO_JET_INDEX */
-static void aim_ao_jet_higher(const aim_wfn *wfn, const double *xyz, int order, double *ao_out)
+static void aim_ao_jet_higher(const aim_wfn *wfn, const double *xyz, int order, double *ao_out,
+                              const double *gaussian_cache, int cache_order)
 {
     int32_t nao = wfn->nao;
     int n_comp = AIM_AO_JET_NCOMP(order);
     double fx[AIM_AO_JET_MAX_ORDER + 1], fy[AIM_AO_JET_MAX_ORDER + 1], fz[AIM_AO_JET_MAX_ORDER + 1];
+    size_t stride = (size_t)cache_order + 1u;
     for (int32_t mu = 0; mu < nao; ++mu) {
         double acc[AIM_AO_JET_NCOMP(AIM_AO_JET_MAX_ORDER)] = {0.0};
         for (int32_t it = wfn->ao_term_off[mu]; it < wfn->ao_term_off[mu + 1]; ++it) {
             const aim_prim_term *trm = &wfn->terms[it];
-            aim_monom_jetn(trm->exp_xyz[0], trm->alpha, xyz[0] - trm->center[0], order, fx);
-            aim_monom_jetn(trm->exp_xyz[1], trm->alpha, xyz[1] - trm->center[1], order, fy);
-            aim_monom_jetn(trm->exp_xyz[2], trm->alpha, xyz[2] - trm->center[2], order, fz);
+            if (gaussian_cache) {
+                int32_t group = wfn->jet_term_group[it];
+                const double *g = gaussian_cache + (size_t)group * 3u * stride;
+                double xs = xyz[0] - trm->center[0];
+                aim_monom_jetn_from_gaussian(trm->exp_xyz[0], xs, order, g, fx);
+                xs = xyz[1] - trm->center[1];
+                aim_monom_jetn_from_gaussian(trm->exp_xyz[1], xs, order, g + stride, fy);
+                xs = xyz[2] - trm->center[2];
+                aim_monom_jetn_from_gaussian(trm->exp_xyz[2], xs, order, g + 2u * stride, fz);
+            } else {
+                aim_monom_jetn(trm->exp_xyz[0], trm->alpha, xyz[0] - trm->center[0], order, fx);
+                aim_monom_jetn(trm->exp_xyz[1], trm->alpha, xyz[1] - trm->center[1], order, fy);
+                aim_monom_jetn(trm->exp_xyz[2], trm->alpha, xyz[2] - trm->center[2], order, fz);
+            }
             double wt = trm->weight;
             int c = AIM_AO_JET_NCOMP(2);
             for (int n = 3; n <= order; ++n)
@@ -171,13 +249,70 @@ int32_t aim_eval_ao_jet(const aim_wfn *wfn, const double *xyz, int32_t deriv_ord
     }
     /* Dispatch once so the compiler can specialize the inner loops by order. Above order 2 the components of orders 0
      * to 2 are those of order 2, and aim_ao_jet_higher adds the others. */
-    switch (deriv_order) {
-    case 0: aim_eval_ao_jet_order(wfn, xyz, 0, ao_out); break;
-    case 1: aim_eval_ao_jet_order(wfn, xyz, 1, ao_out); break;
-    default: aim_eval_ao_jet_order(wfn, xyz, 2, ao_out); break;
+    double cache_stack[3u * (AIM_AO_JET_MAX_ORDER + 1u) * 64u];
+    double *gaussian_cache = NULL;
+    int cache_owned = 0;
+    if (wfn->jet_group_rep && wfn->jet_term_group && wfn->jet_group_count > 0) {
+        size_t ng = (size_t)wfn->jet_group_count, stride = (size_t)deriv_order + 1u;
+        if (ng <= SIZE_MAX / 3u / stride) {
+            size_t cache_count = ng * 3u * stride;
+            if (cache_count <= sizeof(cache_stack) / sizeof(cache_stack[0])) {
+                gaussian_cache = cache_stack;
+            } else if (cache_count <= SIZE_MAX / sizeof(double)) {
+                gaussian_cache = (double *)malloc(cache_count * sizeof(*gaussian_cache));
+                cache_owned = gaussian_cache != NULL;
+            }
+            if (gaussian_cache && !aim_gaussian_cache_fill(wfn, xyz, deriv_order, gaussian_cache)) {
+                if (cache_owned) free(gaussian_cache);
+                gaussian_cache = NULL;
+                cache_owned = 0;
+            }
+        }
     }
-    if (deriv_order > 2) aim_ao_jet_higher(wfn, xyz, deriv_order, ao_out);
+    switch (deriv_order) {
+    case 0: aim_eval_ao_jet_order(wfn, xyz, 0, ao_out, gaussian_cache, deriv_order); break;
+    case 1: aim_eval_ao_jet_order(wfn, xyz, 1, ao_out, gaussian_cache, deriv_order); break;
+    default: aim_eval_ao_jet_order(wfn, xyz, 2, ao_out, gaussian_cache, deriv_order); break;
+    }
+    if (deriv_order > 2) aim_ao_jet_higher(wfn, xyz, deriv_order, ao_out, gaussian_cache, deriv_order);
+    if (cache_owned) free(gaussian_cache);
     return AIM_OK;
+}
+
+AIM_INTERNAL void aim_density_contract_mo_batch(int32_t n_mo, int32_t n_ao, int32_t n_comp,
+                                                const double *coeff, const double *ao,
+                                                double *mo_jet)
+{
+    /* This contraction is repeated at every density-grid point. For a small
+     * point-local workload, direct row dot products avoid a provider call per
+     * point; threaded OpenBLAS builds may serialize those calls in their
+     * shared workspace allocator even with one BLAS thread. Keep larger
+     * contractions on the tuned GEMM provider. */
+    const uint64_t work = (uint64_t)n_mo * (uint64_t)n_ao * (uint64_t)n_comp;
+    if (work <= 4096u) {
+        for (int32_t i = 0; i < n_mo; ++i) {
+            const double *ci = coeff + (size_t)i * (size_t)n_ao;
+            for (int32_t c = 0; c < n_comp; ++c) {
+                const double *chi = ao + (size_t)c * (size_t)n_ao;
+                double sum = 0.0;
+                for (int32_t mu = 0; mu < n_ao; ++mu) sum += ci[mu] * chi[mu];
+                mo_jet[(size_t)i * (size_t)n_comp + (size_t)c] = sum;
+            }
+        }
+        return;
+    }
+    if (aim_dgemm(0, 1, n_mo, n_comp, n_ao, 1.0, coeff, ao, 0.0, mo_jet) == AIM_OK) return;
+    /* The dimensions and buffers are validated by the caller. Keep a C17 recovery
+     * path for a facade error so this internal void evaluator remains total. */
+    for (int32_t i = 0; i < n_mo; ++i) {
+        const double *ci = coeff + (size_t)i * (size_t)n_ao;
+        for (int32_t c = 0; c < n_comp; ++c) {
+            const double *chi = ao + (size_t)c * (size_t)n_ao;
+            double sum = 0.0;
+            for (int32_t mu = 0; mu < n_ao; ++mu) sum += ci[mu] * chi[mu];
+            mo_jet[(size_t)i * (size_t)n_comp + (size_t)c] = sum;
+        }
+    }
 }
 
 AIM_INTERNAL void aim_eval_density_point_buf(
@@ -194,50 +329,97 @@ AIM_INTERNAL void aim_eval_density_point_buf(
 {
     int32_t nao = wfn->nao;
     int32_t n_no = wfn->n_no;
-    aim_eval_ao_jet(wfn, xyz, req_order, ao_scratch);
+    int32_t order = req_order < 0 ? 0 : (req_order > 2 ? 2 : req_order);
+    int need_hess = order >= 2 && hess_p;
+    int need_lap = order >= 2 && lap_p;
+    int need_gkin = order >= 1 && (G_p || lap_p);
+    int need_kkin = order >= 2 && (K_p || lap_p);
+    int need_grad = order >= 1 && (grad_p || need_hess || need_gkin || need_lap);
+    int need_second = order >= 2 && (need_hess || need_lap || need_kkin);
+    int32_t ao_order = need_second ? 2 : (need_grad ? 1 : 0);
+    (void)aim_eval_ao_jet(wfn, xyz, ao_order, ao_scratch);
 
     double rho = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
     double hxx = 0.0, hxy = 0.0, hxz = 0.0, hyy = 0.0, hyz = 0.0, hzz = 0.0;
     double g_kin = 0.0, k_kin = 0.0;
-
-    for (int32_t i = 0; i < n_no; ++i) {
-        double occ = wfn->no_occ[i];
-        if (occ == 0.0) continue;
-        for (int comp = 0; comp < (wfn->mo_C_im ? 2 : 1); ++comp) {
-            const double *ci = (comp == 0 ? wfn->no_C : wfn->mo_C_im) + (size_t)i * (size_t)nao;
-            double p0 = 0.0;
-            for (int32_t mu = 0; mu < nao; ++mu) p0 += ci[mu] * ao_scratch[mu];
-            rho += occ * p0 * p0;
-
-            if (req_order >= 1) {
-                double px = 0.0, py = 0.0, pz = 0.0;
-                for (int32_t mu = 0; mu < nao; ++mu) {
-                    px += ci[mu] * ao_scratch[1 * nao + mu];
-                    py += ci[mu] * ao_scratch[2 * nao + mu];
-                    pz += ci[mu] * ao_scratch[3 * nao + mu];
+    enum { AIM_MO_BATCH = 32 };
+    double mo_value[AIM_MO_BATCH], mo_value_im[AIM_MO_BATCH];
+    double mo_grad[3 * AIM_MO_BATCH], mo_grad_im[3 * AIM_MO_BATCH];
+    double mo_hess[6 * AIM_MO_BATCH];
+    for (int32_t first = 0; first < n_no; first += AIM_MO_BATCH) {
+        int32_t count = n_no - first;
+        if (count > AIM_MO_BATCH) count = AIM_MO_BATCH;
+        const double *coeff = wfn->no_C + (size_t)first * (size_t)nao;
+        /* Keep the shared value and gradient contractions at fixed matrix shapes across requested derivative orders.
+         * Provider GEMM kernels may round differently when the number of contracted components changes. */
+        aim_density_contract_mo_batch(count, nao, 1, coeff, ao_scratch, mo_value);
+        const double *coeff_im = NULL;
+        if (wfn->mo_C_im) {
+            coeff_im = wfn->mo_C_im + (size_t)first * (size_t)nao;
+            aim_density_contract_mo_batch(count, nao, 1, coeff_im, ao_scratch, mo_value_im);
+        }
+        if (need_grad) {
+            /* Pack the three first-derivative AO planes into the front of the scratch buffer. The value has already
+             * been contracted, and the second-derivative planes (if present) begin at component four. */
+            memmove(ao_scratch, ao_scratch + nao, 3u * (size_t)nao * sizeof(double));
+            aim_density_contract_mo_batch(count, nao, 3, coeff, ao_scratch, mo_grad);
+            if (coeff_im) aim_density_contract_mo_batch(count, nao, 3, coeff_im, ao_scratch, mo_grad_im);
+        }
+        if (need_second) aim_density_contract_mo_batch(count, nao, 6, coeff, ao_scratch + 4u * (size_t)nao, mo_hess);
+        for (int32_t i = 0; i < count; ++i) {
+            double occ = wfn->no_occ[first + i];
+            if (occ == 0.0) continue;
+            double p0 = mo_value[i], px = 0.0, py = 0.0, pz = 0.0;
+            if (need_grad) {
+                px = mo_grad[3 * i]; py = mo_grad[3 * i + 1]; pz = mo_grad[3 * i + 2];
+                if (grad_p) {
+                    gx += 2.0 * occ * p0 * px;
+                    gy += 2.0 * occ * p0 * py;
+                    gz += 2.0 * occ * p0 * pz;
                 }
-                gx += 2.0 * occ * p0 * px;
-                gy += 2.0 * occ * p0 * py;
-                gz += 2.0 * occ * p0 * pz;
-
-                if (req_order >= 2) {
-                    double pxx = 0.0, pxy = 0.0, pxz = 0.0, pyy = 0.0, pyz = 0.0, pzz = 0.0;
-                    for (int32_t mu = 0; mu < nao; ++mu) {
-                        pxx += ci[mu] * ao_scratch[4 * nao + mu];
-                        pxy += ci[mu] * ao_scratch[5 * nao + mu];
-                        pxz += ci[mu] * ao_scratch[6 * nao + mu];
-                        pyy += ci[mu] * ao_scratch[7 * nao + mu];
-                        pyz += ci[mu] * ao_scratch[8 * nao + mu];
-                        pzz += ci[mu] * ao_scratch[9 * nao + mu];
-                    }
-                    g_kin += 0.5 * occ * (px * px + py * py + pz * pz);
-                    k_kin += -0.5 * occ * p0 * (pxx + pyy + pzz);
+            }
+            if (rho_p) rho += occ * p0 * p0;
+            if (need_gkin) g_kin += 0.5 * occ * (px * px + py * py + pz * pz);
+            if (need_second) {
+                double pxx = mo_hess[6 * i], pxy = mo_hess[6 * i + 1], pxz = mo_hess[6 * i + 2];
+                double pyy = mo_hess[6 * i + 3], pyz = mo_hess[6 * i + 4], pzz = mo_hess[6 * i + 5];
+                if (need_kkin) k_kin += -0.5 * occ * p0 * (pxx + pyy + pzz);
+                if (need_hess) {
                     hxx += 2.0 * occ * (px * px + p0 * pxx);
                     hxy += 2.0 * occ * (px * py + p0 * pxy);
                     hxz += 2.0 * occ * (px * pz + p0 * pxz);
                     hyy += 2.0 * occ * (py * py + p0 * pyy);
                     hyz += 2.0 * occ * (py * pz + p0 * pyz);
                     hzz += 2.0 * occ * (pz * pz + p0 * pzz);
+                }
+            }
+        }
+        if (coeff_im) {
+            if (need_second) aim_density_contract_mo_batch(count, nao, 6, coeff_im, ao_scratch + 4u * (size_t)nao, mo_hess);
+            for (int32_t i = 0; i < count; ++i) {
+                double occ = wfn->no_occ[first + i];
+                if (occ == 0.0) continue;
+                double p0 = mo_value_im[i], px = 0.0, py = 0.0, pz = 0.0;
+                if (need_grad) { px = mo_grad_im[3 * i]; py = mo_grad_im[3 * i + 1]; pz = mo_grad_im[3 * i + 2]; }
+                if (rho_p) rho += occ * p0 * p0;
+                if (grad_p) {
+                    gx += 2.0 * occ * p0 * px;
+                    gy += 2.0 * occ * p0 * py;
+                    gz += 2.0 * occ * p0 * pz;
+                }
+                if (need_gkin) g_kin += 0.5 * occ * (px * px + py * py + pz * pz);
+                if (need_second) {
+                    double pxx = mo_hess[6 * i], pxy = mo_hess[6 * i + 1], pxz = mo_hess[6 * i + 2];
+                    double pyy = mo_hess[6 * i + 3], pyz = mo_hess[6 * i + 4], pzz = mo_hess[6 * i + 5];
+                    if (need_kkin) k_kin += -0.5 * occ * p0 * (pxx + pyy + pzz);
+                    if (need_hess) {
+                        hxx += 2.0 * occ * (px * px + p0 * pxx);
+                        hxy += 2.0 * occ * (px * py + p0 * pxy);
+                        hxz += 2.0 * occ * (px * pz + p0 * pxz);
+                        hyy += 2.0 * occ * (py * py + p0 * pyy);
+                        hyz += 2.0 * occ * (py * pz + p0 * pyz);
+                        hzz += 2.0 * occ * (pz * pz + p0 * pzz);
+                    }
                 }
             }
         }
@@ -248,28 +430,30 @@ AIM_INTERNAL void aim_eval_density_point_buf(
         double jx[3] = {0.0}, jy[3] = {0.0}, jz[3] = {0.0};
         for (int32_t k = 0; k < wfn->n_edf; ++k) {
             const aim_edf_term *et = &wfn->edf_terms[k];
-            aim_monom_jet1d(et->exp_xyz[0], et->alpha, xyz[0] - et->center[0], req_order, jx);
-            aim_monom_jet1d(et->exp_xyz[1], et->alpha, xyz[1] - et->center[1], req_order, jy);
-            aim_monom_jet1d(et->exp_xyz[2], et->alpha, xyz[2] - et->center[2], req_order, jz);
+            aim_monom_jet1d(et->exp_xyz[0], et->alpha, xyz[0] - et->center[0], ao_order, jx);
+            aim_monom_jet1d(et->exp_xyz[1], et->alpha, xyz[1] - et->center[1], ao_order, jy);
+            aim_monom_jet1d(et->exp_xyz[2], et->alpha, xyz[2] - et->center[2], ao_order, jz);
             double cf = et->coeff;
-            rho += cf * jx[0] * jy[0] * jz[0];
-            if (req_order >= 1) {
+            if (rho_p) rho += cf * jx[0] * jy[0] * jz[0];
+            if (grad_p) {
                 gx += cf * jx[1] * jy[0] * jz[0];
                 gy += cf * jx[0] * jy[1] * jz[0];
                 gz += cf * jx[0] * jy[0] * jz[1];
-                if (req_order >= 2) {
-                    double exx = cf * jx[2] * jy[0] * jz[0];
-                    double eyy = cf * jx[0] * jy[2] * jz[0];
-                    double ezz = cf * jx[0] * jy[0] * jz[2];
+            }
+            if (ao_order >= 2) {
+                double exx = cf * jx[2] * jy[0] * jz[0];
+                double eyy = cf * jx[0] * jy[2] * jz[0];
+                double ezz = cf * jx[0] * jy[0] * jz[2];
+                if (need_hess) {
                     hxx += exx;
                     hxy += cf * jx[1] * jy[1] * jz[0];
                     hxz += cf * jx[1] * jy[0] * jz[1];
                     hyy += eyy;
                     hyz += cf * jx[0] * jy[1] * jz[1];
                     hzz += ezz;
-                    /* Maintain Bader identity -(1/4) lap(rho_EDF) = K_EDF - G_EDF */
-                    k_kin += -0.25 * (exx + eyy + ezz);
                 }
+                /* Maintain Bader identity -(1/4) lap(rho_EDF) = K_EDF - G_EDF. */
+                if (need_kkin) k_kin += -0.25 * (exx + eyy + ezz);
             }
         }
     }
@@ -646,120 +830,36 @@ int32_t aim_eval_density_jet(const aim_wfn *wfn, const double *xyz, int32_t deri
 
 AIM_INTERNAL void aim_jacobi_sym(int n, const double *A_in, double *evals, double *evecs)
 {
-    double A[16] = {0.0};
-    double V[16] = {0.0};
-    double big = 0.0;
-    for (int i = 0; i < n; ++i) {
-        for (int j = 0; j < n; ++j) {
-            A[i * n + j] = 0.5 * A_in[i * n + j] + 0.5 * A_in[j * n + i];
-            V[i * n + j] = (i == j) ? 1.0 : 0.0;
-            if (fabs(A[i * n + j]) > big) big = fabs(A[i * n + j]);
-        }
-    }
-    /* work on the matrix scaled exactly (by a power of two) to unit magnitude, so that the stopping test below does
-     * not depend on the units of A */
-    int scale = 0;
-    if (big > 0.0 && isfinite(big)) (void)frexp(big, &scale);
-    for (int i = 0; i < n * n; ++i) A[i] = ldexp(A[i], -scale);
-    for (int sweep = 0; sweep < 60; ++sweep) {
-        double max_off = 0.0;
-        int p = 0, q = 1;
-        for (int i = 0; i < n; ++i) {
-            for (int j = i + 1; j < n; ++j) {
-                double v = fabs(A[i * n + j]);
-                if (v > max_off) { max_off = v; p = i; q = j; }
-            }
-        }
-        if (max_off < 1e-15) break;
-        double app = A[p * n + p], aqq = A[q * n + q], apq = A[p * n + q];
-        double tau = (aqq - app) / (2.0 * apq);
-        double t = (tau >= 0.0) ? (1.0 / (tau + hypot(1.0, tau))) : (-1.0 / (-tau + hypot(1.0, tau)));
-        double c = 1.0 / hypot(1.0, t);
-        double s = t * c;
-
-        A[p * n + p] = app - t * apq;
-        A[q * n + q] = aqq + t * apq;
-        A[p * n + q] = A[q * n + p] = 0.0;
-        for (int r = 0; r < n; ++r) {
-            if (r != p && r != q) {
-                double arp = A[r * n + p], arq = A[r * n + q];
-                A[r * n + p] = A[p * n + r] = c * arp - s * arq;
-                A[r * n + q] = A[q * n + r] = s * arp + c * arq;
-            }
-            double vrp = V[r * n + p], vrq = V[r * n + q];
-            V[r * n + p] = c * vrp - s * vrq;
-            V[r * n + q] = s * vrp + c * vrq;
-        }
-    }
-    for (int i = 0; i < n; ++i) evals[i] = ldexp(A[i * n + i], scale);
-    for (int i = 0; i < n - 1; ++i) {
-        int m = i;
-        for (int j = i + 1; j < n; ++j) if (evals[j] < evals[m]) m = j;
-        if (m != i) {
-            double tmp = evals[i]; evals[i] = evals[m]; evals[m] = tmp;
-            for (int r = 0; r < n; ++r) {
-                double tv = V[r * n + i]; V[r * n + i] = V[r * n + m]; V[r * n + m] = tv;
-            }
-        }
-    }
-    if (evecs) memcpy(evecs, V, (size_t)(n * n) * sizeof(double));
+    if (n <= 0 || !A_in || !evals) return;
+    if (aim_dsyev(n, A_in, evals, evecs) == AIM_OK) return;
+    for (int i = 0; i < n; ++i) evals[i] = NAN;
+    if (evecs) for (size_t i = 0; i < (size_t)n * (size_t)n; ++i) evecs[i] = NAN;
 }
 
 AIM_INTERNAL int aim_inv3x3(const double M[9], double inv[9])
 {
-    double c00 = M[4] * M[8] - M[5] * M[7];
-    double c01 = M[5] * M[6] - M[3] * M[8];
-    double c02 = M[3] * M[7] - M[4] * M[6];
-    double det = M[0] * c00 + M[1] * c01 + M[2] * c02;
-    if (fabs(det) < 1e-24) return -1;
-    double id = 1.0 / det;
-    inv[0] = c00 * id;
-    inv[1] = (M[2] * M[7] - M[1] * M[8]) * id;
-    inv[2] = (M[1] * M[5] - M[2] * M[4]) * id;
-    inv[3] = c01 * id;
-    inv[4] = (M[0] * M[8] - M[2] * M[6]) * id;
-    inv[5] = (M[2] * M[3] - M[0] * M[5]) * id;
-    inv[6] = c02 * id;
-    inv[7] = (M[1] * M[6] - M[0] * M[7]) * id;
-    inv[8] = (M[0] * M[4] - M[1] * M[3]) * id;
-    return 0;
+    double lu[9], identity[9] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+    int32_t piv[3];
+    memcpy(lu, M, sizeof(lu));
+    if (aim_dgetrf(3, lu, piv, NULL) != AIM_OK) return -1;
+    double det = 1.0;
+    for (int i = 0; i < 3; ++i) {
+        det *= lu[4 * i];
+        if (piv[i] != i + 1) det = -det;
+    }
+    if (!isfinite(det) || fabs(det) < 1e-24) return -1;
+    return aim_dgetrs(3, 3, lu, piv, identity, inv) == AIM_OK ? 0 : -1;
 }
 
 AIM_INTERNAL int aim_solve_linear4x4(const double A_in[16], const double b_in[4], double x_out[4])
 {
-    double M[4][5];
-    for (int i = 0; i < 4; ++i) {
-        for (int j = 0; j < 4; ++j) M[i][j] = A_in[4 * i + j];
-        M[i][4] = b_in[i];
-    }
-    for (int col = 0; col < 4; ++col) {
-        int piv = col;
-        double best = fabs(M[col][col]);
-        for (int row = col + 1; row < 4; ++row) {
-            double v = fabs(M[row][col]);
-            if (v > best) { best = v; piv = row; }
-        }
-        if (!(best > 1e-30) || !isfinite(best)) return 0;
-        if (piv != col) {
-            for (int j = col; j < 5; ++j) {
-                double tmp = M[col][j];
-                M[col][j] = M[piv][j];
-                M[piv][j] = tmp;
-            }
-        }
-        double inv_p = 1.0 / M[col][col];
-        for (int row = col + 1; row < 4; ++row) {
-            double fac = M[row][col] * inv_p;
-            M[row][col] = 0.0;
-            for (int j = col + 1; j < 5; ++j) M[row][j] -= fac * M[col][j];
-        }
-    }
-    for (int i = 3; i >= 0; --i) {
-        double s = M[i][4];
-        for (int j = i + 1; j < 4; ++j) s -= M[i][j] * x_out[j];
-        if (M[i][i] == 0.0 || !isfinite(s / M[i][i])) return 0;
-        x_out[i] = s / M[i][i];
-    }
+    double lu[16];
+    int32_t piv[4];
+    memcpy(lu, A_in, sizeof(lu));
+    if (aim_dgetrf(4, lu, piv, NULL) != AIM_OK) return 0;
+    for (int i = 0; i < 4; ++i) if (!(fabs(lu[5 * i]) > 1e-30)) return 0;
+    if (aim_dgetrs(4, 1, lu, piv, b_in, x_out) != AIM_OK) return 0;
+    for (int i = 0; i < 4; ++i) if (!isfinite(x_out[i])) return 0;
     return 1;
 }
 
@@ -975,7 +1075,10 @@ int32_t aim_trace_bond_path(
     double *path_xyz_out,
     int32_t *termi_atom_out)
 {
-    if (!wfn || !bcp_xyz || !path_xyz_out || max_steps < 2 || step_bohr <= 0.0) {
+    if (!wfn || !bcp_xyz || !path_xyz_out || max_steps < 2 || !(step_bohr > 0.0) ||
+        !isfinite(step_bohr) || wfn->nao <= 0 || wfn->n_atoms <= 0 ||
+        (size_t)wfn->nao > SIZE_MAX / (10u * sizeof(double)) ||
+        (size_t)wfn->n_atoms > SIZE_MAX / (3u * sizeof(double))) {
         return AIM_ERR_ARG;
     }
     double *scratch = (double *)malloc((size_t)(10 * wfn->nao) * sizeof(double));
@@ -987,6 +1090,13 @@ int32_t aim_trace_bond_path(
     }
     /* a path ends at an atom's density maximum, which need not lie on its nucleus (hydrogen) */
     aim_find_basin_attractors(wfn, att_xyz, att_cap);
+    aim_density_source path_source;
+    memset(&path_source, 0, sizeof(path_source));
+    path_source.eval = aim_mad_wfn_eval;
+    path_source.user = (void *)wfn;
+    path_source.n_scratch = 10 * (aim_int)wfn->nao;
+    path_source.n_centers = wfn->n_atoms;
+    path_source.center_xyz = wfn->atom_xyz;
 
     double H[9], eigs[3], V[9];
     aim_eval_density_point_buf(wfn, bcp_xyz, 2, scratch, NULL, NULL, H, NULL, NULL, NULL);
@@ -1007,6 +1117,8 @@ int32_t aim_trace_bond_path(
     };
     path_xyz_out[3] = cur[0]; path_xyz_out[4] = cur[1]; path_xyz_out[5] = cur[2];
     int32_t n_pts = 2, term_atom = -1;
+    double adaptive_step = step_bohr;
+    int32_t explicit_rejections = 0;
 
     for (int32_t st = 2; st < max_steps; ++st) {
         double best_d = 1e30;
@@ -1026,21 +1138,18 @@ int32_t aim_trace_bond_path(
             ++n_pts;
             break;
         }
-        double g1[3], g2[3];
-        aim_eval_density_point_buf(wfn, cur, 1, scratch, NULL, g1, NULL, NULL, NULL, NULL);
-        double gn1 = sqrt(g1[0] * g1[0] + g1[1] * g1[1] + g1[2] * g1[2]);
-        if (gn1 < 1e-12) break;
-        double mid[3] = {
-            cur[0] + 0.5 * step_bohr * (g1[0] / gn1),
-            cur[1] + 0.5 * step_bohr * (g1[1] / gn1),
-            cur[2] + 0.5 * step_bohr * (g1[2] / gn1)
-        };
-        aim_eval_density_point_buf(wfn, mid, 1, scratch, NULL, g2, NULL, NULL, NULL, NULL);
-        double gn2 = sqrt(g2[0] * g2[0] + g2[1] * g2[1] + g2[2] * g2[2]);
-        if (gn2 < 1e-12) break;
-        cur[0] += step_bohr * (g2[0] / gn2);
-        cur[1] += step_bohr * (g2[1] / gn2);
-        cur[2] += step_bohr * (g2[2] / gn2);
+        double next[3], accepted_step = 0.0;
+        const int32_t rc = aim_topology_flow_advance(
+            &path_source, scratch, cur, 1, step_bohr, &adaptive_step,
+            &explicit_rejections, next, &accepted_step);
+        if (rc == AIM_ERR_CONVERGE) break;
+        if (rc != AIM_OK) {
+            free(scratch); free(att_xyz); free(att_cap);
+            if (termi_atom_out) *termi_atom_out = -1;
+            return rc;
+        }
+        (void)accepted_step;
+        memcpy(cur, next, sizeof(cur));
         path_xyz_out[3 * n_pts + 0] = cur[0];
         path_xyz_out[3 * n_pts + 1] = cur[1];
         path_xyz_out[3 * n_pts + 2] = cur[2];
@@ -1056,44 +1165,85 @@ int32_t aim_trace_bond_path(
  * 6. Analytical Boys-Hermite Punctured-Maxwell Fields & Basin Integrator
  * ------------------------------------------------------------------------- */
 
-static void aim_eval_hermite_potentials_core(
+static void aim_tuv_decode(int index, int *t_out, int *u_out, int *v_out)
+{
+    int degree = 0;
+    while (degree < AIM_MAX_LPAIR + 2 &&
+           index >= (degree + 1) * (degree + 2) * (degree + 3) / 6) ++degree;
+    int rem_index = index - degree * (degree + 1) * (degree + 2) / 6;
+    int rem = 0;
+    while (rem < degree && rem_index >= (rem + 1) * (rem + 2) / 2) ++rem;
+    int v = rem_index - rem * (rem + 1) / 2;
+    *t_out = degree - rem;
+    *u_out = rem - v;
+    *v_out = v;
+}
+
+static int32_t aim_eval_hermite_potentials_core(
     const aim_wfn *wfn,
     const double *pt,
-    const int idx_xp1[560],
-    const int idx_yp1[560],
-    const int idx_zp1[560],
-    int need_field,
+    int derivative_order,
     double *mode_scratch)
 {
+    if (!wfn || !pt || !mode_scratch || derivative_order < 0 || derivative_order > 2 ||
+        wfn->n_xc_modes < 0 || wfn->n_hcenters < 0) return AIM_ERR_ARG;
     int32_t n_tot = 1 + wfn->n_xc_modes;
-    memset(mode_scratch, 0, (size_t)((need_field ? 4 : 1) * n_tot) * sizeof(double));
+    const int n_planes = derivative_order >= 2 ? 10 : (derivative_order == 1 ? 4 : 1);
+    memset(mode_scratch, 0, (size_t)n_planes * (size_t)n_tot * sizeof(double));
     double *p_loc  = mode_scratch + 0 * n_tot;
-    double *ex_loc = need_field ? (mode_scratch + 1 * n_tot) : NULL;
-    double *ey_loc = need_field ? (mode_scratch + 2 * n_tot) : NULL;
-    double *ez_loc = need_field ? (mode_scratch + 3 * n_tot) : NULL;
+    double *ex_loc = derivative_order >= 1 ? (mode_scratch + 1 * n_tot) : NULL;
+    double *ey_loc = derivative_order >= 1 ? (mode_scratch + 2 * n_tot) : NULL;
+    double *ez_loc = derivative_order >= 1 ? (mode_scratch + 3 * n_tot) : NULL;
+    double *hxx_loc = derivative_order >= 2 ? (mode_scratch + 4 * n_tot) : NULL;
+    double *hxy_loc = derivative_order >= 2 ? (mode_scratch + 5 * n_tot) : NULL;
+    double *hxz_loc = derivative_order >= 2 ? (mode_scratch + 6 * n_tot) : NULL;
+    double *hyy_loc = derivative_order >= 2 ? (mode_scratch + 7 * n_tot) : NULL;
+    double *hyz_loc = derivative_order >= 2 ? (mode_scratch + 8 * n_tot) : NULL;
+    double *hzz_loc = derivative_order >= 2 ? (mode_scratch + 9 * n_tot) : NULL;
 
     double R0[AIM_NTUV_MAX];
     for (int32_t ic = 0; ic < wfn->n_hcenters; ++ic) {
         const aim_hermite_ctr *ctr = &wfn->hcenters[ic];
         int Lc = ctr->L_max;
+        if (Lc < 0 || Lc > AIM_MAX_LPAIR ||
+            Lc + derivative_order > AIM_MAX_LPAIR + 1) return AIM_ERR_UNSUPPORTED;
         double X_PC = ctr->P[0] - pt[0];
         double Y_PC = ctr->P[1] - pt[1];
         double Z_PC = ctr->P[2] - pt[2];
         const double *hc = wfn->herm_coeffs + ctr->coeff_off;
 
         if (Lc == 0) {
-            double F01[3];
-            aim_boys_vec(need_field ? 1 : 0, ctr->p * (X_PC * X_PC + Y_PC * Y_PC + Z_PC * Z_PC), F01);
-            double rp = (AIM_TWO_PI / ctr->p) * F01[0];
-            if (need_field) {
-                double m4pi_f1 = -2.0 * AIM_TWO_PI * F01[1];
+            double F0to2[3];
+            aim_boys_vec(derivative_order >= 2 ? 2 : (derivative_order == 1 ? 1 : 0),
+                         ctr->p * (X_PC * X_PC + Y_PC * Y_PC + Z_PC * Z_PC), F0to2);
+            double rp = (AIM_TWO_PI / ctr->p) * F0to2[0];
+            if (derivative_order >= 1) {
+                double m4pi_f1 = -2.0 * AIM_TWO_PI * F0to2[1];
                 double rex = m4pi_f1 * X_PC, rey = m4pi_f1 * Y_PC, rez = m4pi_f1 * Z_PC;
+                double hxx = 0.0, hxy = 0.0, hxz = 0.0, hyy = 0.0, hyz = 0.0, hzz = 0.0;
+                if (derivative_order >= 2) {
+                    const double m4pi_f2 = -2.0 * AIM_TWO_PI * (-2.0 * ctr->p) * F0to2[2];
+                    hxx = m4pi_f1 + m4pi_f2 * X_PC * X_PC;
+                    hxy = m4pi_f2 * X_PC * Y_PC;
+                    hxz = m4pi_f2 * X_PC * Z_PC;
+                    hyy = m4pi_f1 + m4pi_f2 * Y_PC * Y_PC;
+                    hyz = m4pi_f2 * Y_PC * Z_PC;
+                    hzz = m4pi_f1 + m4pi_f2 * Z_PC * Z_PC;
+                }
                 for (int32_t im = 0; im < n_tot; ++im) {
                     double w = hc[im];
                     p_loc[im]  += w * rp;
                     ex_loc[im] += w * rex;
                     ey_loc[im] += w * rey;
                     ez_loc[im] += w * rez;
+                    if (derivative_order >= 2) {
+                        hxx_loc[im] += w * hxx;
+                        hxy_loc[im] += w * hxy;
+                        hxz_loc[im] += w * hxz;
+                        hyy_loc[im] += w * hyy;
+                        hyz_loc[im] += w * hyz;
+                        hzz_loc[im] += w * hzz;
+                    }
                 }
             } else {
                 for (int32_t im = 0; im < n_tot; ++im) p_loc[im] += hc[im] * rp;
@@ -1101,35 +1251,53 @@ static void aim_eval_hermite_potentials_core(
             continue;
         }
 
-        aim_hermite_coulomb_R0(Lc + (need_field ? 1 : 0), ctr->p, X_PC, Y_PC, Z_PC, R0);
+        aim_hermite_coulomb_R0(Lc + (derivative_order >= 2 ? 2 : (derivative_order == 1 ? 1 : 0)),
+                               ctr->p, X_PC, Y_PC, Z_PC, R0);
         for (int id0 = 0; id0 < ctr->n_tuv; ++id0) {
             double rp = R0[id0];
             const double *row = hc + (aim_int)id0 * n_tot;
-            if (need_field) {
-                double rex = R0[idx_xp1[id0]];
-                double rey = R0[idx_yp1[id0]];
-                double rez = R0[idx_zp1[id0]];
+            if (derivative_order >= 1) {
+                int t = 0, u = 0, v = 0;
+                aim_tuv_decode(id0, &t, &u, &v);
+                double rex = R0[aim_tuv_idx(t + 1, u, v)];
+                double rey = R0[aim_tuv_idx(t, u + 1, v)];
+                double rez = R0[aim_tuv_idx(t, u, v + 1)];
+                double hxx = 0.0, hxy = 0.0, hxz = 0.0, hyy = 0.0, hyz = 0.0, hzz = 0.0;
+                if (derivative_order >= 2) {
+                    hxx = R0[aim_tuv_idx(t + 2, u, v)];
+                    hxy = R0[aim_tuv_idx(t + 1, u + 1, v)];
+                    hxz = R0[aim_tuv_idx(t + 1, u, v + 1)];
+                    hyy = R0[aim_tuv_idx(t, u + 2, v)];
+                    hyz = R0[aim_tuv_idx(t, u + 1, v + 1)];
+                    hzz = R0[aim_tuv_idx(t, u, v + 2)];
+                }
                 for (int32_t im = 0; im < n_tot; ++im) {
                     double w = row[im];
                     p_loc[im]  += w * rp;
                     ex_loc[im] += w * rex;
                     ey_loc[im] += w * rey;
                     ez_loc[im] += w * rez;
+                    if (derivative_order >= 2) {
+                        hxx_loc[im] += w * hxx;
+                        hxy_loc[im] += w * hxy;
+                        hxz_loc[im] += w * hxz;
+                        hyy_loc[im] += w * hyy;
+                        hyz_loc[im] += w * hyz;
+                        hzz_loc[im] += w * hzz;
+                    }
                 }
             } else {
                 for (int32_t im = 0; im < n_tot; ++im) p_loc[im] += row[im] * rp;
             }
         }
     }
+    return AIM_OK;
 }
 
 AIM_INTERNAL void aim_eval_maxwell_point(
     const aim_wfn *wfn,
     const double *pt,
     int32_t punctured_atom_A,
-    const int idx_xp1[560],
-    const int idx_yp1[560],
-    const int idx_zp1[560],
     double *mode_scratch,
     double *phi_tot_p,
     double *E_tot_p,
@@ -1138,7 +1306,7 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     double *u_iqa_p)
 {
     int32_t n_tot = 1 + wfn->n_xc_modes;
-    aim_eval_hermite_potentials_core(wfn, pt, idx_xp1, idx_yp1, idx_zp1, 1, mode_scratch);
+    aim_eval_hermite_potentials_core(wfn, pt, 1, mode_scratch);
     double *p_loc  = mode_scratch + 0 * n_tot;
     double *ex_loc = mode_scratch + 1 * n_tot;
     double *ey_loc = mode_scratch + 2 * n_tot;
@@ -1190,6 +1358,7 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     }
 }
 
+#ifdef AIM_HAVE_HDF5
 static int32_t aim_collect_nz_ao(
     const double *chi, int32_t nao, int32_t stack_buf[512], int32_t **heap_out, double *max_chi2_out)
 {
@@ -1319,9 +1488,6 @@ static double aim_eval_xc_r1_or_dense_vxc(
 AIM_INTERNAL void aim_eval_wfn_iqa_potentials_point(
     const aim_wfn *wfn,
     const double *pt,
-    const int idx_xp1[560],
-    const int idx_yp1[560],
-    const int idx_zp1[560],
     double *ao_and_mode_scratch,
     double *rho_out,
     double *vne_out,
@@ -1346,7 +1512,7 @@ AIM_INTERNAL void aim_eval_wfn_iqa_potentials_point(
         return;
     }
 
-    aim_eval_hermite_potentials_core(wfn, pt, idx_xp1, idx_yp1, idx_zp1, 0, p_loc);
+    (void)aim_eval_hermite_potentials_core(wfn, pt, 0, p_loc);
     double rho = 0.0;
     double phi_nuc = 0.0;
     for (int32_t c = 0; c < wfn->n_atoms; ++c) {
@@ -1456,111 +1622,123 @@ AIM_INTERNAL void aim_eval_wfn_iqa_rho_vne_point(
     if (max_chi2_out) *max_chi2_out = mc2;
 }
 
-AIM_INTERNAL void aim_eval_wfn_hermite_potentials_jet1(
-    const aim_wfn *wfn,
-    const double pt[3],
-    const int idx_xp1[560],
-    const int idx_yp1[560],
-    const int idx_zp1[560],
-    double *mode_pot_and_field4)
+AIM_INTERNAL int32_t aim_eval_wfn_hermite_potentials_jet2(
+    const aim_wfn *wfn, const double pt[3], double *mode_pot_field_hessian10)
 {
-    aim_eval_hermite_potentials_core(wfn, pt, idx_xp1, idx_yp1, idx_zp1, 1, mode_pot_and_field4);
+    return aim_eval_hermite_potentials_core(wfn, pt, 2, mode_pot_field_hessian10);
 }
 
-AIM_INTERNAL void aim_eval_wfn_iqa_vee_from_jet1_point(
-    const aim_wfn *wfn,
-    const double pt[3],
-    const double center[3],
-    const double *mode_pot_and_field4,
-    double rho_pt,
-    double *ao_scratch,
-    double *vh_out,
-    double *vxc_out)
+static double aim_eval_jet2_scalar(const double *jet, int32_t n_tot, int32_t mode,
+                                   double dx, double dy, double dz)
 {
-    const int32_t n_tot = 1 + wfn->n_xc_modes;
-    const double *p_loc  = mode_pot_and_field4 + 0 * n_tot;
-    const double *ex_loc = mode_pot_and_field4 + 1 * n_tot;
-    const double *ey_loc = mode_pot_and_field4 + 2 * n_tot;
-    const double *ez_loc = mode_pot_and_field4 + 3 * n_tot;
-    const double dx = pt[0] - center[0];
-    const double dy = pt[1] - center[1];
-    const double dz = pt[2] - center[2];
-    const double phi_0 = p_loc[0] - (ex_loc[0] * dx + ey_loc[0] * dy + ez_loc[0] * dz);
-    if (vh_out) *vh_out = 0.5 * rho_pt * phi_0;
+    const double *p = jet;
+    const double *ex = jet + n_tot;
+    const double *ey = jet + 2 * n_tot;
+    const double *ez = jet + 3 * n_tot;
+    const double *hxx = jet + 4 * n_tot;
+    const double *hxy = jet + 5 * n_tot;
+    const double *hxz = jet + 6 * n_tot;
+    const double *hyy = jet + 7 * n_tot;
+    const double *hyz = jet + 8 * n_tot;
+    const double *hzz = jet + 9 * n_tot;
+    return p[mode] - ex[mode] * dx - ey[mode] * dy - ez[mode] * dz +
+           0.5 * (hxx[mode] * dx * dx + 2.0 * hxy[mode] * dx * dy +
+                  2.0 * hxz[mode] * dx * dz + hyy[mode] * dy * dy +
+                  2.0 * hyz[mode] * dy * dz + hzz[mode] * dz * dz);
+}
 
-    double v_xc = 0.0;
-    if (wfn->n_xc_modes > 0) {
-        const int32_t nao = wfn->nao;
-        aim_eval_ao_jet(wfn, pt, 0, ao_scratch);
-        int32_t nz_stack[512];
-        int32_t *nz_heap = NULL;
-        int32_t nnz = aim_collect_nz_ao(ao_scratch, nao, nz_stack, &nz_heap, NULL);
-        const int32_t *nz = nz_heap ? nz_heap : nz_stack;
-        if (nnz > 0) {
-            if (wfn->xc_is_det_exchange && wfn->xc_det_mode_a && wfn->xc_det_mode_b && wfn->n_no > 0) {
-                double pr_stack[256], pi_stack[256];
-                double *pr_heap = (wfn->n_no > 256) ? (double *)calloc((size_t)wfn->n_no, sizeof(double)) : NULL;
-                double *pi_heap = (wfn->mo_C_im && wfn->n_no > 256)
-                    ? (double *)calloc((size_t)wfn->n_no, sizeof(double)) : NULL;
-                double *pr = pr_heap ? pr_heap : pr_stack;
-                double *pi = pi_heap ? pi_heap : pi_stack;
-                if (wfn->n_no <= 256 || (pr_heap && (!wfn->mo_C_im || pi_heap))) {
-                    for (int32_t i = 0; i < wfn->n_no; ++i) {
-                        if (wfn->no_occ[i] == 0.0) {
-                            pr[i] = 0.0;
-                            if (wfn->mo_C_im) pi[i] = 0.0;
-                            continue;
-                        }
-                        const double *cr = wfn->no_C + (size_t)i * (size_t)nao;
-                        double psi_r = 0.0;
-                        for (int32_t k = 0; k < nnz; ++k) {
-                            int32_t mu = nz[k];
-                            psi_r += cr[mu] * ao_scratch[mu];
-                        }
-                        pr[i] = psi_r;
-                        if (wfn->mo_C_im) {
-                            const double *ci = wfn->mo_C_im + (size_t)i * (size_t)nao;
-                            double psi_i = 0.0;
-                            for (int32_t k = 0; k < nnz; ++k) {
-                                int32_t mu = nz[k];
-                                psi_i += ci[mu] * ao_scratch[mu];
-                            }
-                            pi[i] = psi_i;
-                        }
-                    }
-                    for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
-                        int32_t ia = wfn->xc_det_mode_a[im];
-                        int32_t ib = wfn->xc_det_mode_b[im];
-                        if (ia < 0 || ib < 0) continue;
-                        double fac = (ia == ib) ? 1.0 : 1.41421356237309504880;
-                        double rho_m = fac * (pr[ia] * pr[ib] + (wfn->mo_C_im ? pi[ia] * pi[ib] : 0.0));
-                        const double phi_m = p_loc[1 + im] -
-                            (ex_loc[1 + im] * dx + ey_loc[1 + im] * dy + ez_loc[1 + im] * dz);
-                        v_xc += 0.5 * wfn->xc_lambdas[im] * rho_m * phi_m;
-                    }
-                } else {
-                    v_xc = aim_eval_xc_r1_or_dense_vxc(
-                        wfn, ao_scratch, nz, nnz, p_loc, ex_loc, ey_loc, ez_loc, dx, dy, dz);
+/* The quadratic large-grid contraction supplies an index buffer so this
+ * point kernel has no per-sample allocation and cannot silently truncate a
+ * large AO list after an allocation failure. */
+AIM_INTERNAL int32_t aim_eval_wfn_iqa_vee_from_jet2_pair_point(
+    const aim_wfn *wfn, const double pt[3],
+    const double coarse_center[3], const double *coarse_jet,
+    const double fine_center[3], const double *fine_jet,
+    double rho_pt, double *ao_mode_scratch, int32_t *ao_indices_scratch,
+    double *vh_coarse_out, double *vxc_coarse_out,
+    double *vh_fine_out, double *vxc_fine_out)
+{
+    if (!wfn || !pt || !coarse_center || !coarse_jet || !fine_center || !fine_jet ||
+        !ao_mode_scratch || !ao_indices_scratch || wfn->nao <= 0 || wfn->n_xc_modes < 0 ||
+        !isfinite(rho_pt)) return AIM_ERR_ARG;
+    const int32_t nao = wfn->nao;
+    const int32_t n_modes = wfn->n_xc_modes;
+    if (n_modes > INT32_MAX - 1 || (n_modes > 0 && !wfn->xc_lambdas)) return AIM_ERR_PARSE;
+    const int32_t n_tot = 1 + n_modes;
+    double *chi = ao_mode_scratch;
+    double *rho_modes = ao_mode_scratch + nao;
+    double *mo_re = rho_modes + n_modes;
+    double *mo_im = mo_re + wfn->n_no;
+    double dc[3] = {pt[0] - coarse_center[0], pt[1] - coarse_center[1], pt[2] - coarse_center[2]};
+    double df[3] = {pt[0] - fine_center[0], pt[1] - fine_center[1], pt[2] - fine_center[2]};
+    double vh_c = 0.5 * rho_pt * aim_eval_jet2_scalar(coarse_jet, n_tot, 0, dc[0], dc[1], dc[2]);
+    double vh_f = 0.5 * rho_pt * aim_eval_jet2_scalar(fine_jet, n_tot, 0, df[0], df[1], df[2]);
+    double vxc_c = 0.0, vxc_f = 0.0;
+
+    if (n_modes > 0) {
+        int32_t rc = aim_eval_ao_jet(wfn, pt, 0, chi);
+        if (rc != AIM_OK) return rc;
+        int32_t nnz = 0;
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            if (fabs(chi[mu]) > 1e-18) ao_indices_scratch[nnz++] = mu;
+        }
+        memset(rho_modes, 0, (size_t)n_modes * sizeof(double));
+        if (nnz > 0 && wfn->xc_is_det_exchange && wfn->xc_det_mode_a &&
+            wfn->xc_det_mode_b && wfn->n_no > 0 && wfn->no_C) {
+            for (int32_t i = 0; i < wfn->n_no; ++i) {
+                double re = 0.0, im = 0.0;
+                const double *cr = wfn->no_C + (size_t)i * (size_t)nao;
+                for (int32_t k = 0; k < nnz; ++k) re += cr[ao_indices_scratch[k]] * chi[ao_indices_scratch[k]];
+                mo_re[i] = re;
+                if (wfn->mo_C_im) {
+                    const double *ci = wfn->mo_C_im + (size_t)i * (size_t)nao;
+                    for (int32_t k = 0; k < nnz; ++k) im += ci[ao_indices_scratch[k]] * chi[ao_indices_scratch[k]];
                 }
-                free(pr_heap);
-                free(pi_heap);
-            } else {
-                v_xc = aim_eval_xc_r1_or_dense_vxc(
-                    wfn, ao_scratch, nz, nnz, p_loc, ex_loc, ey_loc, ez_loc, dx, dy, dz);
+                mo_im[i] = im;
+            }
+            for (int32_t imode = 0; imode < n_modes; ++imode) {
+                int32_t ia = wfn->xc_det_mode_a[imode], ib = wfn->xc_det_mode_b[imode];
+                if (ia < 0 || ib < 0 || ia >= wfn->n_no || ib >= wfn->n_no) return AIM_ERR_PARSE;
+                double fac = (ia == ib) ? 1.0 : 1.41421356237309504880;
+                rho_modes[imode] = fac * (mo_re[ia] * mo_re[ib] + mo_im[ia] * mo_im[ib]);
+            }
+        } else if (nnz > 0) {
+            if (!wfn->xc_ao_mats) return AIM_ERR_UNSUPPORTED;
+            for (int32_t imode = 0; imode < n_modes; ++imode) {
+                const double *M = wfn->xc_ao_mats + (size_t)imode * (size_t)nao * (size_t)nao;
+                double value = 0.0;
+                for (int32_t a = 0; a < nnz; ++a) {
+                    int32_t mu = ao_indices_scratch[a];
+                    const double *row = M + (size_t)mu * (size_t)nao;
+                    double tmp = 0.0;
+                    for (int32_t b = 0; b < nnz; ++b) {
+                        int32_t nu = ao_indices_scratch[b];
+                        tmp += row[nu] * chi[nu];
+                    }
+                    value += chi[mu] * tmp;
+                }
+                rho_modes[imode] = value;
             }
         }
-        free(nz_heap);
+        for (int32_t imode = 0; imode < n_modes; ++imode) {
+            double factor = 0.5 * wfn->xc_lambdas[imode] * rho_modes[imode];
+            vxc_c += factor * aim_eval_jet2_scalar(coarse_jet, n_tot, 1 + imode, dc[0], dc[1], dc[2]);
+            vxc_f += factor * aim_eval_jet2_scalar(fine_jet, n_tot, 1 + imode, df[0], df[1], df[2]);
+        }
     }
-    if (vxc_out) *vxc_out = v_xc;
+    if (vh_coarse_out) *vh_coarse_out = vh_c;
+    if (vxc_coarse_out) *vxc_coarse_out = vxc_c;
+    if (vh_fine_out) *vh_fine_out = vh_f;
+    if (vxc_fine_out) *vxc_fine_out = vxc_f;
+    if (!isfinite(vh_c) || !isfinite(vh_f) || !isfinite(vxc_c) || !isfinite(vxc_f)) return AIM_ERR_RANGE;
+    return AIM_OK;
 }
+#endif
 
 typedef struct aim_maxwell_job {
     const aim_wfn *wfn;
     const double    *xyz_pts;
     int32_t          atom_A;
-    int              idx_xp1[560];
-    int              idx_yp1[560];
-    int              idx_zp1[560];
     double          *phi_tot_out;
     double          *E_tot_out;
     double          *phi_e_out;
@@ -1583,7 +1761,7 @@ static void aim_maxwell_worker(aim_int begin, aim_int end, int32_t tid, void *ar
     for (aim_int i = begin; i < end; ++i) {
         aim_eval_maxwell_point(
             jb->wfn, jb->xyz_pts + 3 * i, jb->atom_A,
-            jb->idx_xp1, jb->idx_yp1, jb->idx_zp1, mscratch,
+            mscratch,
             jb->phi_tot_out ? &jb->phi_tot_out[i] : NULL,
             jb->E_tot_out   ? &jb->E_tot_out[3 * i] : NULL,
             jb->phi_e_out   ? &jb->phi_e_out[i] : NULL,
@@ -1625,17 +1803,6 @@ int32_t aim_eval_maxwell_fields_batch(
     jb.alloc = ctx ? ctx->scratch_alloc : NULL;
     jb.failed = failed;
 
-    for (int s = 0; s <= 12; ++s) {
-        for (int t = s; t >= 0; --t) {
-            for (int u = s - t; u >= 0; --u) {
-                int v = s - t - u;
-                int id0 = aim_tuv_idx(t, u, v);
-                jb.idx_xp1[id0] = aim_tuv_idx(t + 1, u, v);
-                jb.idx_yp1[id0] = aim_tuv_idx(t, u + 1, v);
-                jb.idx_zp1[id0] = aim_tuv_idx(t, u, v + 1);
-            }
-        }
-    }
     aim_parallel_for(ctx, n_pts, aim_maxwell_worker, &jb);
     return aim_batch_failed_status(failed, n_pts);
 }

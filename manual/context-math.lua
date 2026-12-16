@@ -1,6 +1,20 @@
 -- Copyright (C) 2026 Eric Brown
 -- Pandoc passes DocBook math through as TeX. Translate the manual's
 -- two-column display alignments to the native ConTeXt math environment.
+function Code(code)
+  if #code.text < 20 or not code.text:match('^[-%w_./()"+]+$') then return nil end
+  local digest = #code.text == 64 and code.text:match("^%x+$")
+  local chunks, start = {}, 1
+  for i = 1, #code.text do
+    local c = code.text:sub(i, i)
+    if i == #code.text or c == "_" or c == "/" or c == "-" or (digest and i % 8 == 0) then
+      table.insert(chunks, "\\type{" .. code.text:sub(start, i) .. "}")
+      start = i + 1
+    end
+  end
+  return pandoc.RawInline("context", table.concat(chunks, "\\penalty0\\relax"))
+end
+
 function Math(math)
   math.text = math.text:gsub("\\operatorname{([^{}]+)}", "\\mathop{\\mathrm{%1}}\\nolimits ")
   math.text = math.text:gsub("\\mathsf%f[^%a]", "\\mathss")

@@ -186,7 +186,61 @@ static int aim_wfx_4c_parse_positive_token(const char *token, int32_t *out)
     return 1;
 }
 
-static int32_t aim_wfx_4c_find_selected_rdm(const char *buf, int32_t want_state, const char *want_kind,
+static int aim_wfx_4c_rdm_header(const char *header, const char *close, int32_t *state,
+                                 char kind[64], int32_t *dimension, const char **body)
+{
+    while (header < close && isspace((unsigned char)*header)) ++header;
+    const char *line_end = memchr(header, '\n', (size_t)(close - header));
+    char state_token[32], dimension_token[32];
+    if (!line_end || !aim_wfx_4c_read_token(&header, line_end, state_token, sizeof(state_token)) ||
+        !aim_wfx_4c_read_token(&header, line_end, kind, 64) ||
+        !aim_wfx_4c_read_token(&header, line_end, dimension_token, sizeof(dimension_token))) return 0;
+    while (header < line_end && isspace((unsigned char)*header)) ++header;
+    *body = line_end + 1;
+    return header == line_end && aim_wfx_4c_parse_positive_token(state_token, state) &&
+           aim_wfx_4c_parse_positive_token(dimension_token, dimension);
+}
+
+static int aim_wfx_4c_pair_kind_matches(const char *pair_kind, const char *density_kind)
+{
+    const int unrelaxed = strstr(density_kind, "UNRELAXED") != NULL;
+    const int relaxed = !unrelaxed && strstr(density_kind, "RELAXED") != NULL;
+    const int pair_unrelaxed = strstr(pair_kind, "UNRELAXED") != NULL;
+    return !(relaxed && pair_unrelaxed) &&
+           (strstr(pair_kind, density_kind) || (pair_unrelaxed && (unrelaxed || !strcmp(density_kind, "MCSCF"))));
+}
+
+static int aim_wfx_4c_density_kind_is_relaxed(const char *density_kind)
+{
+    if (!density_kind) return 0;
+    /* UNRELAXED expectation kinds contain the substring RELAXED. Classify the
+     * semantic suffix only after excluding those kinds, so CI pair densities
+     * remain eligible for exact K2RDM handling. */
+    return strstr(density_kind, "UNRELAXED") == NULL && strstr(density_kind, "RELAXED") != NULL;
+}
+
+static int aim_wfx_4c_has_root_one_ci_pair(const char *buf)
+{
+    const char *section = aim_find_xml_tag(buf, "<Kramers State Specific Active 2-RDMs>");
+    if (!section) return 0;
+    const char *end = strstr(section, "</Kramers State Specific Active 2-RDMs>");
+    const char open[] = "<K2RDM Block>";
+    if (!end) return 0;
+    const char *p = strstr(section, open);
+    while (p && p < end) {
+        const char *close = strstr(p + sizeof(open) - 1, "</K2RDM Block>");
+        int32_t state, dimension;
+        char kind[64];
+        const char *body;
+        if (!close || close >= end || !aim_wfx_4c_rdm_header(p + sizeof(open) - 1, close, &state,
+                                                              kind, &dimension, &body)) return 0;
+        if (state == 1 && aim_wfx_4c_pair_kind_matches(kind, "CI_UNRELAXED")) return 1;
+        p = strstr(close, open);
+    }
+    return 0;
+}
+
+static int32_t aim_wfx_4c_find_selected_rdm(const char *buf, int32_t *state_io, char kind_io[64],
                                                int32_t n_spinors, const char **body_out, const char **close_out)
 {
     const char section_open[] = "<Kramers State Specific Spinor 1-RDMs>";
@@ -204,7 +258,11 @@ static int32_t aim_wfx_4c_find_selected_rdm(const char *buf, int32_t want_state,
     size_t text_len = strlen(buf);
     if (!aim_wfx_4c_mul_size(n_matrix, 2, &required_values) || required_values > text_len) return AIM_ERR_PARSE;
 
-    int selected = 0;
+    const int automatic = (*state_io == 0);
+    const int has_pair = automatic && aim_wfx_4c_has_root_one_ci_pair(buf);
+    int best = 4, duplicate = 0;
+    int32_t selected_state = 0, selected_dimension = 0;
+    char selected_kind[64] = "";
     const char *selected_body = NULL, *selected_close = NULL;
     const char *open = strstr(section, block_open);
     while (open && open < end) {
@@ -212,45 +270,46 @@ static int32_t aim_wfx_4c_find_selected_rdm(const char *buf, int32_t want_state,
         const char *close = strstr(header, block_close);
         const char *next = strstr(header, block_open);
         if (!close || close >= end || (next && next < close)) return AIM_ERR_PARSE;
-        while (header < close && isspace((unsigned char)*header)) ++header;
-        const char *line_end = memchr(header, '\n', (size_t)(close - header));
-        if (!line_end) return AIM_ERR_PARSE;
-        char state_token[32], kind_token[64], dimension_token[32], extra[2];
-        const char *cursor = header;
-        if (!aim_wfx_4c_read_token(&cursor, line_end, state_token, sizeof(state_token)) ||
-            !aim_wfx_4c_read_token(&cursor, line_end, kind_token, sizeof(kind_token)) ||
-            !aim_wfx_4c_read_token(&cursor, line_end, dimension_token, sizeof(dimension_token))) return AIM_ERR_PARSE;
-        while (cursor < line_end && isspace((unsigned char)*cursor)) ++cursor;
-        if (cursor != line_end) {
-            (void)aim_wfx_4c_read_token(&cursor, line_end, extra, sizeof(extra));
+        const char *body;
+        char kind_token[64];
+        int32_t state, dimension;
+        if (!aim_wfx_4c_rdm_header(header, close, &state, kind_token, &dimension, &body))
             return AIM_ERR_PARSE;
-        }
-        int32_t state = 0, dimension = 0;
-        if (!aim_wfx_4c_parse_positive_token(state_token, &state) ||
-            !aim_wfx_4c_parse_positive_token(dimension_token, &dimension)) return AIM_ERR_PARSE;
-        if (state == want_state && strcmp(kind_token, want_kind) == 0) {
-            if (selected || dimension != n_spinors) return AIM_ERR_PARSE;
-            const char *body = line_end + 1;
-            if (!aim_wfx_4c_read_span_reals(body, close, "Real Part", n_matrix, NULL) ||
-                !aim_wfx_4c_read_span_reals(body, close, "Imag Part", n_matrix, NULL)) return AIM_ERR_PARSE;
-            selected = 1;
-            selected_body = body;
-            selected_close = close;
+        int rank = 3;
+        if (state == 1 && strcmp(kind_token, "CI_UNRELAXED") == 0) rank = has_pair ? 0 : 2;
+        if (state == 1 && strcmp(kind_token, "ZVEC_RELAXED") == 0) rank = 1;
+        if (automatic || (state == *state_io && strcmp(kind_token, kind_io) == 0)) {
+            if (rank < best) {
+                best = rank;
+                selected_state = state;
+                selected_dimension = dimension;
+                strcpy(selected_kind, kind_token);
+                selected_body = body;
+                selected_close = close;
+                duplicate = 0;
+            } else if (state == selected_state && strcmp(kind_token, selected_kind) == 0) {
+                duplicate = 1;
+            }
         }
         open = next;
     }
-    if (!selected) return AIM_ERR_UNSUPPORTED;
+    if (!selected_body) return AIM_ERR_UNSUPPORTED;
+    if (duplicate || selected_dimension != n_spinors ||
+        !aim_wfx_4c_read_span_reals(selected_body, selected_close, "Real Part", n_matrix, NULL) ||
+        !aim_wfx_4c_read_span_reals(selected_body, selected_close, "Imag Part", n_matrix, NULL)) return AIM_ERR_PARSE;
+    *state_io = selected_state;
+    strcpy(kind_io, selected_kind);
     *body_out = selected_body;
     *close_out = selected_close;
     return AIM_OK;
 }
 
-static int32_t aim_wfx_4c_parse_selected_rdm(const char *buf, int32_t want_state, const char *want_kind,
+static int32_t aim_wfx_4c_parse_selected_rdm(const char *buf, int32_t *state_io, char kind_io[64],
                                                int32_t n_spinors, double electron_count,
                                                double **d_re_out, double **d_im_out, double *trace_out)
 {
     const char *body = NULL, *close = NULL;
-    int32_t status = aim_wfx_4c_find_selected_rdm(buf, want_state, want_kind, n_spinors, &body, &close);
+    int32_t status = aim_wfx_4c_find_selected_rdm(buf, state_io, kind_io, n_spinors, &body, &close);
     if (status != AIM_OK) return status;
     size_t n_matrix = 0;
     if (!aim_wfx_4c_mul_size((size_t)n_spinors, (size_t)n_spinors, &n_matrix) ||
@@ -278,7 +337,8 @@ static int32_t aim_wfx_4c_parse_selected_rdm(const char *buf, int32_t want_state
             if (delta > hermiticity) hermiticity = delta;
         }
     }
-    if (hermiticity > 1.0e-12 * scale || fabs(trace_im) > 1.0e-12 * scale ||
+    if (!isfinite(scale) || !isfinite(hermiticity) || !isfinite(trace) || !isfinite(trace_im) ||
+        hermiticity > 1.0e-12 * scale || fabs(trace_im) > 1.0e-12 * scale ||
         fabs(trace - electron_count) > 1.0e-8 * fmax(1.0, electron_count)) {
         free(d_re); free(d_im);
         return AIM_ERR_PARSE;
@@ -335,8 +395,8 @@ static int32_t aim_wfx_4c_parse_dhf_rdm(const char *buf, int32_t want_state, con
             free(d_re); free(d_im); return AIM_ERR_PARSE;
         }
         char *eptr = NULL;
-        double occ = strtod(tok, &eptr);
-        if (eptr == tok || !isfinite(occ) || occ < -1e-12) {
+        double occ = aim_strtod_fortran(tok, &eptr);
+        if (eptr == tok || *eptr || !isfinite(occ) || occ < 0.0 || occ > 1.0) {
             free(d_re); free(d_im); return AIM_ERR_PARSE;
         }
         if (fabs(occ) > 0.0) {
@@ -345,7 +405,7 @@ static int32_t aim_wfx_4c_parse_dhf_rdm(const char *buf, int32_t want_state, con
         }
         cursor = line_end < end ? line_end + 1 : end;
     }
-    if (electron_count >= 0.0 && fabs(trace - electron_count) > 1e-2 * fmax(1.0, electron_count)) {
+    if (fabs(trace - electron_count) > 1e-8 * fmax(1.0, electron_count)) {
         free(d_re); free(d_im); return AIM_ERR_PARSE;
     }
     *d_re_out = d_re;
@@ -546,6 +606,17 @@ static int32_t aim_wfx_4c_parse_spinor_count(const char *buf, int32_t *n_spinors
     return AIM_OK;
 }
 
+#ifdef AIM_HAVE_HDF5
+AIM_INTERNAL uint32_t aim_wfx_4c_operator(const char *h)
+{
+    if (!h) return 0u;
+    if (!strcmp(h, "4C-DC") || !strcmp(h, "4C_DC") || !strcmp(h, "DIRAC-COULOMB")) return AIM_4C_IQA_COULOMB;
+    if (!strcmp(h, "4C-DCG") || !strcmp(h, "4C_DCG") || !strcmp(h, "DIRAC-COULOMB-GAUNT")) return AIM_4C_IQA_GAUNT;
+    if (!strcmp(h, "4C-DCB") || !strcmp(h, "4C_DCB") || !strcmp(h, "DIRAC-COULOMB-BREIT")) return AIM_4C_IQA_BREIT;
+    return 0u;
+}
+#endif
+
 static int32_t aim_wfx_4c_parse_spinor_basis(const char *buf, int32_t n_spinors, int32_t n_prim_l,
                                                int32_t n_prim_s, double *l_re, double *l_im,
                                                double *s_re, double *s_im)
@@ -631,13 +702,25 @@ static int32_t aim_wfx_4c_parse_spinor_basis(const char *buf, int32_t n_spinors,
     return status;
 }
 
-static int32_t aim_wfx_4c_classify_pair(const char *buf, int32_t wfx_state, const char *density_kind,
+static int32_t aim_wfx_4c_classify_pair(const char *buf, int32_t wfx_state, int32_t pair_wfx_state,
+                                          const char *density_kind,
                                           size_t len, aim_wfx_4c_density *density)
 {
     if (!buf || !density) return AIM_ERR_ARG;
     const int32_t n_sp = density->n_spinors;
+    const int32_t selected_pair_state = pair_wfx_state < 0 ? wfx_state : pair_wfx_state;
     const double *d_re = density->d_re, *d_im = density->d_im;
     if (strstr(buf, "<AIM Pair Density Unavailable>") != NULL) {
+        density->pair_unavailable = 1;
+        density->xc_tier = AIM_XC_UNAVAILABLE;
+        return AIM_OK;
+    }
+
+    /* A relaxed response 1-RDM is not an expectation-value density. Even when it is idempotent,
+     * D^2 = D does not justify constructing an expectation-value pair density from it. No current
+     * scalar K2RDM representation here declares the additional response-pair semantics needed to
+     * make that construction valid, so keep all response-density pair properties unavailable. */
+    if (aim_wfx_4c_density_kind_is_relaxed(density_kind)) {
         density->pair_unavailable = 1;
         density->xc_tier = AIM_XC_UNAVAILABLE;
         return AIM_OK;
@@ -665,8 +748,11 @@ static int32_t aim_wfx_4c_classify_pair(const char *buf, int32_t wfx_state, cons
                 free(act_raw); free(is_k2); return AIM_ERR_PARSE;
             }
             for (int32_t u = 0; u < n_act; ++u) {
+                if (act_raw[u] < 1 || act_raw[u] > n_sp) {
+                    free(act_raw); free(is_k2); return AIM_ERR_PARSE;
+                }
                 int32_t id = --act_raw[u];
-                if (id < 0 || id >= n_sp || is_k2[id]) {
+                if (is_k2[id]) {
                     free(act_raw); free(is_k2); return AIM_ERR_PARSE;
                 }
                 is_k2[id] = 1;
@@ -677,8 +763,6 @@ static int32_t aim_wfx_4c_classify_pair(const char *buf, int32_t wfx_state, cons
                 free(act_raw); free(is_k2); return AIM_ERR_PARSE;
             }
             const char block_open[] = "<K2RDM Block>", block_close[] = "</K2RDM Block>";
-            int want_relaxed = density_kind && strstr(density_kind, "RELAXED") != NULL &&
-                               strstr(density_kind, "UNRELAXED") == NULL;
             const char *open = strstr(map_close, block_open);
             const char *sel_body = NULL, *sel_close = NULL;
             int selected = 0;
@@ -689,38 +773,18 @@ static int32_t aim_wfx_4c_classify_pair(const char *buf, int32_t wfx_state, cons
                 if (!close || close >= sec_end || (next && next < close)) {
                     free(act_raw); free(is_k2); return AIM_ERR_PARSE;
                 }
-                while (header < close && isspace((unsigned char)*header)) ++header;
-                const char *line_end = memchr(header, '\n', (size_t)(close - header));
-                if (!line_end) { free(act_raw); free(is_k2); return AIM_ERR_PARSE; }
-                char st_tok[32], kd_tok[64], dim_tok[32], extra[2];
-                const char *bcur = header;
-                if (!aim_wfx_4c_read_token(&bcur, line_end, st_tok, sizeof(st_tok)) ||
-                    !aim_wfx_4c_read_token(&bcur, line_end, kd_tok, sizeof(kd_tok)) ||
-                    !aim_wfx_4c_read_token(&bcur, line_end, dim_tok, sizeof(dim_tok))) {
+                int32_t st_val, dim_val;
+                char kd_tok[64];
+                const char *body;
+                if (!aim_wfx_4c_rdm_header(header, close, &st_val, kd_tok, &dim_val, &body) || dim_val != n_act) {
                     free(act_raw); free(is_k2); return AIM_ERR_PARSE;
                 }
-                while (bcur < line_end && isspace((unsigned char)*bcur)) ++bcur;
-                if (bcur != line_end) {
-                    (void)aim_wfx_4c_read_token(&bcur, line_end, extra, sizeof(extra));
-                    free(act_raw); free(is_k2); return AIM_ERR_PARSE;
-                }
-                int32_t st_val = 0, dim_val = 0;
-                if (!aim_wfx_4c_parse_positive_token(st_tok, &st_val) ||
-                    !aim_wfx_4c_parse_positive_token(dim_tok, &dim_val) ||
-                    dim_val != n_act) {
-                    free(act_raw); free(is_k2); return AIM_ERR_PARSE;
-                }
-                const char *body = line_end + 1;
                 if (!aim_wfx_4c_read_span_reals(body, close, "Real Part", n4, NULL) ||
                     !aim_wfx_4c_read_span_reals(body, close, "Imag Part", n4, NULL)) {
                     free(act_raw); free(is_k2); return AIM_ERR_PARSE;
                 }
-                int kind_ok = !(want_relaxed && strstr(kd_tok, "UNRELAXED") != NULL) &&
-                              (strcmp(kd_tok, density_kind) == 0 ||
-                               strstr(kd_tok, density_kind) != NULL ||
-                               (strstr(kd_tok, "UNRELAXED") != NULL &&
-                                (strstr(density_kind, "UNRELAXED") != NULL || strcmp(density_kind, "MCSCF") == 0)));
-                if (st_val == wfx_state && kind_ok) {
+                if (st_val == selected_pair_state &&
+                    aim_wfx_4c_pair_kind_matches(kd_tok, density_kind)) {
                     if (selected) { free(act_raw); free(is_k2); return AIM_ERR_PARSE; }
                     selected = 1;
                     sel_body = body;
@@ -829,39 +893,54 @@ static int32_t aim_wfx_4c_classify_pair(const char *buf, int32_t wfx_state, cons
                 return AIM_OK;
             }
             free(act_raw); free(is_k2);
+            /* A nonempty state-specific active space declares that the pair expectation
+             * comes from its matching 2-RDM. Another state's 2-RDM cannot be replaced by
+             * the determinant formula, even if this state's 1-RDM happens to be idempotent. */
+            density->pair_unavailable = 1;
+            density->xc_tier = AIM_XC_UNAVAILABLE;
+            return AIM_OK;
         }
     }
 
-    double max_idem = 0.0;
+    if (strstr(buf, "<AIM Exchange-Correlation Functional>")) {
+        density->pair_unavailable = 1;
+        density->xc_tier = AIM_XC_UNAVAILABLE;
+        return AIM_OK;
+    }
+    /* A Hermitian one-particle matrix fixes a determinant's pair density when
+     * D² = D. Bound rounding in each complex dot product separately. */
     for (int32_t p = 0; p < n_sp; ++p) {
         for (int32_t q = 0; q < n_sp; ++q) {
             size_t pq = (size_t)p * n_sp + q;
-            double d2r = 0.0, d2i = 0.0;
+            double d2r = 0.0, d2i = 0.0, product_sum = 0.0;
+            int32_t terms = 0;
             for (int32_t r = 0; r < n_sp; ++r) {
                 double ar = d_re[(size_t)p * n_sp + r], ai = d_im[(size_t)p * n_sp + r];
                 if (ar == 0.0 && ai == 0.0) continue;
                 double br = d_re[(size_t)r * n_sp + q], bi = d_im[(size_t)r * n_sp + q];
+                if (br == 0.0 && bi == 0.0) continue;
+                ++terms;
+                product_sum += (fabs(ar) + fabs(ai)) * (fabs(br) + fabs(bi));
                 d2r += ar * br - ai * bi;
                 d2i += ar * bi + ai * br;
             }
             double e = hypot(d2r - d_re[pq], d2i - d_im[pq]);
-            if (e > max_idem) max_idem = e;
+            double tolerance = 8.0 * DBL_EPSILON * (1.0 + terms) * fmax(1.0, product_sum);
+            if (!isfinite(e) || !isfinite(product_sum) || e > tolerance) {
+                density->pair_unavailable = 1;
+                density->xc_tier = AIM_XC_UNAVAILABLE;
+                return AIM_OK;
+            }
         }
     }
-    if (density->rdm_trace <= 1e-12 ||
-        (fabs(density->rdm_trace - floor(density->rdm_trace + 0.5)) <= 1e-3 &&
-         max_idem <= 1e-4 * fmax(1.0, density->rdm_trace))) {
-        density->pair_unavailable = 0;
-        density->xc_tier = (density->rdm_trace <= 1.0 + 1e-3) ? AIM_XC_NONE : AIM_XC_HF_EXCHANGE;
-    } else {
-        density->pair_unavailable = 1;
-        density->xc_tier = AIM_XC_UNAVAILABLE;
-    }
+    density->pair_unavailable = 0;
+    density->xc_tier = density->electron_count <= 1.0 ? AIM_XC_NONE : AIM_XC_HF_EXCHANGE;
     return AIM_OK;
 }
 
 static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, int32_t wfx_state,
-                                                      const char *density_kind, int32_t *status_out)
+                                                  int32_t pair_wfx_state,
+                                                  const char *density_kind, int32_t *status_out)
 {
     aim_wfx_4c_density *density = NULL;
     double *charges = NULL, *l_exp = NULL, *s_exp = NULL;
@@ -950,9 +1029,13 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
     }
     status = aim_wfx_4c_parse_spinor_basis(buf, n_spinors, n_prim_l, n_prim_s, NULL, NULL, NULL, NULL);
     if (status != AIM_OK) goto cleanup;
-    status = aim_wfx_4c_parse_selected_rdm(buf, wfx_state, density_kind, n_spinors, (double)n_electrons,
+    char selected_kind[64] = "";
+    if (density_kind) snprintf(selected_kind, sizeof(selected_kind), "%s", density_kind);
+    density_kind = selected_kind;
+    status = aim_wfx_4c_parse_selected_rdm(buf, &wfx_state, selected_kind, n_spinors, (double)n_electrons,
                                               &d_re, &d_im, &trace);
     if (status == AIM_ERR_UNSUPPORTED && !strstr(buf, "<Kramers State Specific Spinor 1-RDMs>")) {
+        if (wfx_state == 0) { wfx_state = 1; strcpy(selected_kind, "DHF"); }
         status = aim_wfx_4c_parse_dhf_rdm(buf, wfx_state, density_kind, n_spinors, (double)n_electrons,
                                             &d_re, &d_im, &trace);
     }
@@ -1024,27 +1107,22 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
         const double *exponent = (part == 0) ? l_exp : s_exp;
         int32_t offset = (part == 0) ? 0 : n_prim_l;
         for (int32_t ip = 0; ip < n_prim; ++ip) {
+            if (center[ip] < 1 || center[ip] > n_atoms) { status = AIM_ERR_PARSE; goto cleanup; }
             int32_t atom = center[ip] - 1;
             aim_prim_term *term = &density->terms[offset + ip];
             int lxyz_ok = 0;
-            if (atom >= 0 && atom < n_atoms) {
-                if (lxyz_ovr) {
-                    term->exp_xyz[0] = lxyz_ovr[3 * ip + 0];
-                    term->exp_xyz[1] = lxyz_ovr[3 * ip + 1];
-                    term->exp_xyz[2] = lxyz_ovr[3 * ip + 2];
-                    lxyz_ok = term->exp_xyz[0] >= 0 && term->exp_xyz[1] >= 0 && term->exp_xyz[2] >= 0;
-                } else {
-                    lxyz_ok = (aim_keith_type_to_lxyz(type[ip], term->exp_xyz) == AIM_OK);
-                }
+            if (lxyz_ovr) {
+                memcpy(term->exp_xyz, &lxyz_ovr[3u * (size_t)ip], sizeof(term->exp_xyz));
+                lxyz_ok = term->exp_xyz[0] >= 0 && term->exp_xyz[1] >= 0 && term->exp_xyz[2] >= 0;
+            } else {
+                lxyz_ok = (aim_keith_type_to_lxyz(type[ip], term->exp_xyz) == AIM_OK);
             }
             if (!lxyz_ok ||
-                term->exp_xyz[0] + term->exp_xyz[1] + term->exp_xyz[2] > AIM_MAX_ANGULAR_MOMENTUM) {
+                (int64_t)term->exp_xyz[0] + term->exp_xyz[1] + term->exp_xyz[2] > AIM_MAX_ANGULAR_MOMENTUM) {
                 status = AIM_ERR_PARSE;
                 goto cleanup;
             }
-            term->center[0] = density->atom_xyz[3 * atom + 0];
-            term->center[1] = density->atom_xyz[3 * atom + 1];
-            term->center[2] = density->atom_xyz[3 * atom + 2];
+            memcpy(term->center, &density->atom_xyz[3u * (size_t)atom], sizeof(term->center));
             term->alpha = exponent[ip];
             term->weight = 1.0;
         }
@@ -1067,7 +1145,9 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
     density->wfx_state = wfx_state;
     density->electron_count = (double)n_electrons;
     density->rdm_trace = trace;
-    density->c_light = aim_wfx_hamiltonian_c_light(buf);
+    status = aim_wfx_hamiltonian_c_light(buf, &density->c_light);
+    if (status != AIM_OK) goto cleanup;
+    aim_wfx_hamiltonian(buf, density->hamiltonian, sizeof(density->hamiltonian));
     density->source_root = source_root;
     density->source_symmetry = source_symmetry;
     (void)snprintf(density->density_kind, sizeof(density->density_kind), "%s", density_kind);
@@ -1110,7 +1190,7 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
     char *is_active = (char *)calloc((size_t)n_spinors, 1);
     size_t n_nz = 0;
     if (!is_active) { status = AIM_ERR_NOMEM; goto cleanup; }
-    status = aim_wfx_4c_classify_pair(buf, wfx_state, density_kind, len, density);
+    status = aim_wfx_4c_classify_pair(buf, wfx_state, pair_wfx_state, density_kind, len, density);
     if (status != AIM_OK) { free(is_active); goto cleanup; }
     if (density->has_active_2rdm && density->k2_act_spinors) {
         for (int32_t u = 0; u < density->n_k2_act; ++u) is_active[density->k2_act_spinors[u]] = 1;
@@ -1457,9 +1537,10 @@ cleanup:
     return density;
 }
 
-AIM_INTERNAL aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame(
+static aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame_pair(
     const char *raw_buf, size_t raw_len, int32_t frame_index,
-    int32_t wfx_state, const char *density_kind, aim_wfx_frame_meta *meta_out, int32_t *status_out)
+    int32_t wfx_state, int32_t pair_wfx_state, const char *density_kind,
+    aim_wfx_frame_meta *meta_out, int32_t *status_out)
 {
     if (status_out) *status_out = AIM_OK;
     if (!aim_wfx_is_four_component(raw_buf) &&
@@ -1488,7 +1569,8 @@ AIM_INTERNAL aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame(
         if (status_out) *status_out = AIM_ERR_RANGE;
         return NULL;
     }
-    aim_wfx_4c_density *density = aim_wfx_4c_parse_file(buf, len, wfx_state, density_kind, status_out);
+    aim_wfx_4c_density *density = aim_wfx_4c_parse_file(
+        buf, len, wfx_state, pair_wfx_state, density_kind, status_out);
     if (density) {
         density->em_frame_index = has_frames ? frame_index : 0;
         if (has_frames && !strstr(buf, "<Time Step Index>")) {
@@ -1504,6 +1586,15 @@ AIM_INTERNAL aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame(
     }
     free(mat_buf);
     return density;
+}
+
+AIM_INTERNAL aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame(
+    const char *raw_buf, size_t raw_len, int32_t frame_index,
+    int32_t wfx_state, const char *density_kind, aim_wfx_frame_meta *meta_out, int32_t *status_out)
+{
+    /* -1 preserves the legacy behavior: pair ordinal follows the selected 1-RDM ordinal. */
+    return aim_wfx_4c_load_buffer_frame_pair(
+        raw_buf, raw_len, frame_index, wfx_state, -1, density_kind, meta_out, status_out);
 }
 
 aim_wfx_4c_density *aim_wfx_4c_density_load_state(
@@ -1525,6 +1616,42 @@ aim_wfx_4c_density *aim_wfx_4c_density_load_state(
     if (!buf) return NULL;
     aim_wfx_4c_density *density = aim_wfx_4c_load_buffer_frame(
         buf, len, 0, wfx_state, density_kind, NULL, status_out);
+    free(buf);
+    return density;
+}
+
+aim_wfx_4c_density *aim_wfx_4c_density_load_state_pair(
+    const char *wfx_path, int32_t wfx_state, const char *density_kind,
+    int32_t pair_wfx_state, int32_t *status_out)
+{
+    if (status_out) *status_out = AIM_OK;
+    if (!wfx_path || wfx_state < 1 || pair_wfx_state < 0 || !density_kind || !*density_kind ||
+        strlen(density_kind) >= 64) {
+        if (status_out) *status_out = AIM_ERR_ARG;
+        return NULL;
+    }
+    for (const char *p = density_kind; *p; ++p) {
+        if (isspace((unsigned char)*p) || *p == '<' || *p == '>') {
+            if (status_out) *status_out = AIM_ERR_ARG;
+            return NULL;
+        }
+    }
+    size_t len = 0;
+    char *buf = aim_wfx_read_entire_file(wfx_path, &len, status_out);
+    if (!buf) return NULL;
+    aim_wfx_4c_density *density = aim_wfx_4c_load_buffer_frame_pair(
+        buf, len, 0, wfx_state, pair_wfx_state, density_kind, NULL, status_out);
+    free(buf);
+    return density;
+}
+
+aim_wfx_4c_density *aim_wfx_4c_density_load_project_state(const char *path, int32_t *status_out)
+{
+    if (!path || !*path) { if (status_out) *status_out = AIM_ERR_ARG; return NULL; }
+    size_t len = 0;
+    char *buf = aim_wfx_read_entire_file(path, &len, status_out);
+    if (!buf) return NULL;
+    aim_wfx_4c_density *density = aim_wfx_4c_load_buffer_frame(buf, len, 0, 0, NULL, NULL, status_out);
     free(buf);
     return density;
 }
@@ -1575,6 +1702,7 @@ int32_t aim_wfx_4c_density_xc_info(
     return AIM_OK;
 }
 
+#ifdef AIM_HAVE_HDF5
 AIM_INTERNAL double aim_wfx_4c_density_min_alpha(const aim_wfx_4c_density *density)
 {
     if (!density || !density->terms || density->n_prims <= 0) return 0.0;
@@ -1586,6 +1714,7 @@ AIM_INTERNAL double aim_wfx_4c_density_min_alpha(const aim_wfx_4c_density *densi
     }
     return min_a;
 }
+#endif
 
 static void aim_wfx_4c_monom_poly1d(int k, double alpha, double x, int32_t deriv_order, double out[3])
 {
@@ -1647,7 +1776,7 @@ static int aim_wfx_4c_scratch_doubles(const aim_wfx_4c_density *density, size_t 
     size_t active = 0;
     if (!density || !scratch_out) return 0;
     int32_t n_act = density->n_active_spinors > 0 ? density->n_active_spinors : 1;
-    if (!aim_wfx_4c_mul_size((size_t)n_act, 80, &active)) return 0;
+    if (!aim_wfx_4c_mul_size((size_t)n_act, 80, &active) || active > SIZE_MAX / sizeof(double)) return 0;
     *scratch_out = active;
     return 1;
 }
@@ -1902,6 +2031,7 @@ int32_t aim_wfx_4c_density_eval_pair_density(
     if (!density || n_pts < 0 || (n_pts > 0 && (!r1_xyz_bohr || !r2_xyz_bohr))) return AIM_ERR_ARG;
     if (density->pair_unavailable || density->xc_tier == AIM_XC_UNAVAILABLE) return AIM_ERR_UNSUPPORTED;
     if (n_pts == 0) return AIM_OK;
+    if ((uint64_t)n_pts > SIZE_MAX / (3u * sizeof(double))) return AIM_ERR_RANGE;
     for (aim_int i = 0; i < n_pts; ++i) {
         if (!aim_coords_ok(&r1_xyz_bohr[3 * i], 3) || !aim_coords_ok(&r2_xyz_bohr[3 * i], 3)) {
             return AIM_ERR_RANGE;
@@ -2149,7 +2279,7 @@ int32_t aim_wfx_4c_density_as_source(
 {
     if (!density || !source_out) return AIM_ERR_ARG;
     size_t scratch = 0;
-    if (!aim_wfx_4c_scratch_doubles(density, &scratch) || scratch > INT64_MAX) {
+    if (!aim_wfx_4c_scratch_doubles(density, &scratch) || (uint64_t)scratch > (uint64_t)INT64_MAX) {
         return AIM_ERR_RANGE;
     }
     memset(source_out, 0, sizeof(*source_out));
@@ -2170,24 +2300,7 @@ static int32_t aim_wfx_4c_kinetic_from_scratch(
     const double c = (density->c_light > 0.0) ? density->c_light : AIM_C_AU;
     double t_dirac = 0.0;
 
-    if (density->n_prim_s == 0) {
-        /* 2-component X2C: gradient kinetic density G_2c = 1/2 sum D_{pq} (grad psi_p^* . grad psi_q) */
-        for (size_t k = 0; k < density->n_nz; ++k) {
-            int32_t p = density->nz_ai_p[k], q = density->nz_ai_q[k];
-            double d_re = density->nz_re[k], d_im = density->nz_im[k];
-            for (int32_t a = 0; a < 2; ++a) {
-                for (int32_t axis = 1; axis <= 3; ++axis) {
-                    size_t pa = aim_wfx_4c_act_jet_index(p, a, axis, n_jets);
-                    size_t qa = aim_wfx_4c_act_jet_index(q, a, axis, n_jets);
-                    t_dirac += 0.5 * aim_wfx_4c_density_product(
-                        d_re, d_im, psi_re[pa], psi_im[pa], psi_re[qa], psi_im[qa]);
-                }
-            }
-        }
-        *G_out = t_dirac;
-        *K_out = t_dirac;
-        return AIM_OK;
-    }
+    if (density->n_prim_s == 0) return AIM_ERR_UNSUPPORTED;
 
     for (size_t k = 0; k < density->n_nz; ++k) {
         int32_t p = density->nz_ai_p[k], q = density->nz_ai_q[k];
@@ -2247,8 +2360,11 @@ int32_t aim_wfx_4c_density_as_kinetic_source(
     const aim_wfx_4c_density *density, aim_kinetic_eval_fn *eval_out, aim_int *n_scratch_out)
 {
     if (!density || !eval_out || !n_scratch_out) return AIM_ERR_ARG;
+    *eval_out = NULL;
+    *n_scratch_out = 0;
+    if (density->n_prim_s == 0) return AIM_ERR_UNSUPPORTED;
     size_t scratch = 0;
-    if (!aim_wfx_4c_scratch_doubles(density, &scratch) || scratch > INT64_MAX) {
+    if (!aim_wfx_4c_scratch_doubles(density, &scratch) || (uint64_t)scratch > (uint64_t)INT64_MAX) {
         return AIM_ERR_RANGE;
     }
     *eval_out = aim_wfx_4c_density_kinetic_eval;
@@ -2339,6 +2455,7 @@ int32_t aim_wfx_4c_density_eval_current_div(
     const aim_wfx_4c_density *density, const double xyz_bohr[3], double j_out[3], double *div_j_out)
 {
     if (!density || !xyz_bohr || (!j_out && !div_j_out)) return AIM_ERR_ARG;
+    if (!density->n_prim_s) return AIM_ERR_UNSUPPORTED;
     size_t n_scratch = 0;
     if (!aim_wfx_4c_scratch_doubles(density, &n_scratch) || n_scratch > SIZE_MAX / sizeof(double)) {
         return AIM_ERR_RANGE;
@@ -2427,6 +2544,8 @@ static int32_t aim_wfx_4c_current_batch_impl(
 {
     if (!density || !j_out3 || n_pts < 0 || (n_pts > 0 && !xyz_bohr)) return AIM_ERR_ARG;
     if (n_pts == 0) return AIM_OK;
+    if (!density->n_prim_s) return AIM_ERR_UNSUPPORTED;
+    if ((uint64_t)n_pts > SIZE_MAX / (3u * sizeof(double))) return AIM_ERR_RANGE;
     size_t n_scratch = 0;
     if (!aim_wfx_4c_scratch_doubles(density, &n_scratch) || n_scratch > SIZE_MAX / sizeof(double)) {
         return AIM_ERR_RANGE;
@@ -2467,6 +2586,7 @@ int32_t aim_wfx_4c_ias_current_flux(
     aim_4c_ias_flux_result *res_out)
 {
     if (!density || !res_out) return AIM_ERR_ARG;
+    if (!density->n_prim_s) return AIM_ERR_UNSUPPORTED;
     memset(res_out, 0, sizeof(*res_out));
 
     aim_density_source src;

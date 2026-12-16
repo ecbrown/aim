@@ -1,15 +1,9 @@
 /*
- * aim_cli.c — Command-line driver for libaim & AIM HDF5 (aim_h5 v1.0)
+ * aim_cli.c — Command-line, Rich Terminal / Notcurses, MCP JSON-RPC 2.0, & HTTP Property Server
  *
- * Subcommands:
- *   aim --version
- *   aim run [<input>] [--in <in.wfx|in.h5>] [--in-wfx <in.wfx>] [--in-h5 <in.h5>]
- *           [--h5 [out.h5]] [--aimh5 [out.aimh5]] [--aim_h5 [out.aimh5]] [--wfx [out.wfx]]
- *           [--out-h5 <out.h5>] [--out-aimh5 <out.aimh5>] [--out-aim_h5 <out.aimh5>] [--out-wfx <out.wfx>]
- *           [--iqa off|on|auto] [--ints 0|1|2] [--threads N] [--json <summary.json>]
- *   aim bundle <out.h5> <title> <mol_id> <in.wfx> <iqa_0_1_2> <ints_0_1_2> [...]
- *   aim convert <src> <dst>
- *   aim verify <path.h5[#mol]|path.wfx>
+ * Implements: aim run, bundle, compute, inspect, graph, refine, grid, scene, convert, verify,
+ *             drivers, selectors, integrals, energy, gasscf, mcp, serve
+ * Formats:    .aimh5 / .h5, .wfx / .wfn, .json (AIM container v1), .xyz (0/1/2/N comment lines)
  *
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
@@ -20,20 +14,37 @@
 #endif
 
 #include "aim.h"
+#define AIM_JSON_DECODE_STRING
+#include "aim_json_internal.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
+#if defined(AIM_HAVE_NOTCURSES) && AIM_HAVE_NOTCURSES
+#  include <notcurses/notcurses.h>
+#endif
+
 #if defined(_WIN32)
 #  include <io.h>
 #  include <process.h>
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
 static int aim_cli_pid(void) { return _getpid(); }
 static int aim_cli_stderr_tty(void) { return _isatty(_fileno(stderr)) != 0; }
 #else
+#  include <arpa/inet.h>
+#  include <signal.h>
+#  include <sys/time.h>
+#  include <netinet/in.h>
+#  include <sys/socket.h>
 #  include <unistd.h>
 static int aim_cli_pid(void) { return (int)getpid(); }
 static int aim_cli_stderr_tty(void)
@@ -45,19 +56,198 @@ static int aim_cli_stderr_tty(void)
 }
 #endif
 
+static int32_t aim_cli_reserve_sibling(const char *dst, const char *suffix, char **path_out)
+{
+    if (!dst || !*dst || !suffix || !path_out) return AIM_ERR_ARG;
+    *path_out = NULL;
+    size_t n = strlen(dst), sn = strlen(suffix);
+    if (n > SIZE_MAX - 96u - sn) return AIM_ERR_RANGE;
+    size_t cap = n + sn + 96u;
+    char *path = (char *)malloc(cap);
+    if (!path) return AIM_ERR_NOMEM;
+    for (unsigned i = 0; i < 1024; ++i) {
+        int written = snprintf(path, cap, "%s.tmp.%d.%u%s", dst, aim_cli_pid(), i, suffix);
+        if (written < 0 || (size_t)written >= cap) {
+            free(path);
+            return AIM_ERR_RANGE;
+        }
+        FILE *fp = fopen(path, "wbx");
+        if (fp) {
+            if (fclose(fp) == 0) {
+                *path_out = path;
+                return AIM_OK;
+            }
+            (void)remove(path);
+            break;
+        }
+        if (errno != EEXIST) break;
+    }
+    free(path);
+    return AIM_ERR_IO;
+}
+
+static int32_t aim_cli_replace_file(const char *stage, const char *dst)
+{
+#if defined(_WIN32)
+    return MoveFileExA(stage, dst, MOVEFILE_REPLACE_EXISTING) ? AIM_OK : AIM_ERR_IO;
+#else
+    return rename(stage, dst) == 0 ? AIM_OK : AIM_ERR_IO;
+#endif
+}
+
+#ifndef AIM_CLI_NAME
+#  define AIM_CLI_NAME "aim"
+#endif
+
+typedef struct aim_cli_env_caps {
+    int  is_tty;
+    int  is_ssh_or_mosh;
+    int  utf8_ok;
+    int  color_ok;
+    int  quiet;
+    int  default_cpus;
+    int  default_eta;
+    char charset[16]; /* "utf8" or "ascii" */
+} aim_cli_env_caps;
+
+static int ci_contains(const char *hay, const char *needle)
+{
+    if (!hay || !needle || !*needle) return 0;
+    size_t n = strlen(needle);
+    for (const char *p = hay; *p; ++p) {
+        size_t k = 0;
+        while (k < n && p[k] && tolower((unsigned char)p[k]) == tolower((unsigned char)needle[k])) ++k;
+        if (k == n) return 1;
+    }
+    return 0;
+}
+
+static int cli_parse_real(const char *arg, double *value)
+{
+    char *end;
+    errno = 0;
+    *value = strtod(arg, &end);
+    return end != arg && *end == '\0' && errno != ERANGE && isfinite(*value);
+}
+
+static int cli_parse_vector(const char *arg, double value[3])
+{
+    const char *p = arg;
+    for (int i = 0; i < 3; ++i) {
+        char *end;
+        errno = 0;
+        value[i] = strtod(p, &end);
+        if (p == end || errno == ERANGE || !isfinite(value[i]) ||
+            *end != (i < 2 ? ',' : '\0')) return 0;
+        if (i < 2) p = end + 1;
+    }
+    return 1;
+}
+
+static int cli_parse_count(const char *arg, int32_t *out)
+{
+    char *end;
+    errno = 0;
+    long value = strtol(arg, &end, 10);
+    if (errno == ERANGE || end == arg || *end || value < 0 || value > INT32_MAX) return 0;
+    *out = (int32_t)value;
+    return 1;
+}
+
+static char *cli_trim(char *text)
+{
+    while (isspace((unsigned char)*text)) ++text;
+    char *end = text + strlen(text);
+    while (end > text && isspace((unsigned char)end[-1])) --end;
+    *end = '\0';
+    return text;
+}
+
+static void aim_cli_probe_env(aim_cli_env_caps *caps)
+{
+    memset(caps, 0, sizeof(*caps));
+    caps->is_tty = aim_cli_stderr_tty();
+    caps->is_ssh_or_mosh = (getenv("SSH_CONNECTION") || getenv("SSH_TTY") ||
+                            getenv("MOSH_KEY") || ci_contains(getenv("TERM"), "mosh"));
+    const char *lc = getenv("LC_ALL");
+    if (!lc || !*lc) lc = getenv("LC_CTYPE");
+    if (!lc || !*lc) lc = getenv("LANG");
+    caps->utf8_ok = (ci_contains(lc, "utf-8") || ci_contains(lc, "utf8")) ? 1 : 0;
+    caps->color_ok = (caps->is_tty && getenv("NO_COLOR") == NULL) ? 1 : 0;
+    caps->default_eta = 1;
+    const char *env_cpus = getenv("AIM_CPUS");
+    if (env_cpus) (void)cli_parse_count(env_cpus, &caps->default_cpus);
+    snprintf(caps->charset, sizeof(caps->charset), "%s", caps->utf8_ok ? "utf8" : "ascii");
+
+    const char *home = getenv("HOME");
+    if (home && *home) {
+        char cfg_path[1024];
+        int n = snprintf(cfg_path, sizeof(cfg_path), "%s/.config/%s/config.toml", home, AIM_CLI_NAME);
+        FILE *cf = n >= 0 && (size_t)n < sizeof(cfg_path) ? fopen(cfg_path, "rb") : NULL;
+        if (cf) {
+            char line[512];
+            while (fgets(line, sizeof(line), cf)) {
+                /* Only these top-level scalar settings apply to the CLI. */
+                line[strcspn(line, "#")] = '\0';
+                char *key = cli_trim(line);
+                if (*key == '[') break;
+                char *eq = strchr(key, '=');
+                if (!eq) continue;
+                *eq = '\0';
+                key = cli_trim(key);
+                const char *value = cli_trim(eq + 1);
+                if (strcmp(key, "quiet") == 0 && (!strcmp(value, "true") || !strcmp(value, "false")))
+                    caps->quiet = !strcmp(value, "true");
+                if (strcmp(key, "eta") == 0 && (!strcmp(value, "true") || !strcmp(value, "false")))
+                    caps->default_eta = !strcmp(value, "true");
+                if (strcmp(key, "charset") == 0 && !strcmp(value, "\"ascii\"")) {
+                    caps->utf8_ok = 0;
+                    snprintf(caps->charset, sizeof(caps->charset), "ascii");
+                }
+                if (strcmp(key, "cpus") == 0) (void)cli_parse_count(value, &caps->default_cpus);
+            }
+            fclose(cf);
+        }
+    }
+}
+
+static void print_cost_notice(const aim_cli_env_caps *caps, int suppress)
+{
+    if (suppress || (caps && caps->quiet)) return;
+    fprintf(stderr,
+            "NOTICE [COMPUTATIONAL COST]: Full 3D AIM basin integration and IQA decomposition can be\n"
+            "  orders of magnitude more expensive than the underlying SCF step. Use --graph-only\n"
+            "  first or --basins 1,2 --coarser for selective refinement; pass -q/--quiet to silence.\n");
+    fflush(stderr);
+}
+
 static void print_usage(FILE *fp)
 {
     fprintf(fp,
             "Usage:\n"
-            "  aim --version\n"
-            "  aim run [<input>] [--in <in.wfx|in.h5>] [--in-wfx <in.wfx>] [--in-h5 <in.h5>]\n"
-            "          [--h5 [out.h5]] [--aimh5 [out.aimh5]] [--aim_h5 [out.aimh5]] [--wfx [out.wfx]]\n"
-            "          [--out-h5 <out.h5>] [--out-aimh5 <out.aimh5>] [--out-aim_h5 <out.aimh5>] [--out-wfx <out.wfx>]\n"
-            "          [--iqa off|on|auto] [--ints 0|1|2] [--threads N]\n"
-            "          [--progress auto|tty|plain|off] [--eta on|off] [-q|--quiet] [--json <summary.json>]\n"
-            "  aim bundle <out.h5> <title> <mol_id> <in.wfx> <iqa_0_1_2> <ints_0_1_2> [...]\n"
-            "  aim convert <src> <dst>\n"
-            "  aim verify <path.h5[#mol]|path.wfx>\n");
+            "  %s --version\n"
+            "  %s run [<input.wfx|input.h5|mol.xyz>] [--in ...] [--h5|--aimh5|--aim_h5|--wfx [out]]\n"
+            "     [--selector <rho|f_of_rho|J0_space>]\n"
+            "     [--diagnostic <noether_current|ehrenfest_force|ias_current_flux>] [--diagnostic-boundary <stationary|moving>]\n"
+            "     [--iqa off|on|auto] [--ints 0|1|2] [--cpus N|--threads N|-j N] [-q|--quiet] [--json <summary.json>]\n"
+            "  %s compute <seed.wfx|mol.xyz> [--driver internal] [--cpus N] [--graph-only] [--aimh5|--h5|--wfx|--json <out>]\n"
+            "  %s inspect <path.aimh5|path.wfx|path.json|mol.xyz>\n"
+            "  %s graph <path.aimh5|path.h5> [--cpus N]\n"
+            "  %s refine <path.aimh5|path.h5> [--basins 1,2] [--finer|--coarser|--scale S] [--c1] [--iqa off|on|auto] [--cpus N]\n"
+            "  %s grid <path.aimh5|path.h5> --field <rho|laplacian|grad_norm|elf|dori|esp|no_1> [--spacing h] [--name g] [--cube out.cube]\n"
+            "  %s scene <path> --format <js|json|svg|u3d> --out <file> [--title <title>]\n"
+            "  %s convert <src> <dst>\n"
+            "  %s bundle <out.h5> <title> <mol_id> <in.wfx> <iqa_0_1_2> <ints_0_1_2> [...]\n"
+            "  %s verify [--audit] <path.aimh5[#mol]|path.wfx|container.json>\n"
+            "  %s verify --qc-energy <nonrelativistic_coulomb|DC|DCG|DCB> <native_Ha> <tol_mol> <tol_reg> <tol_end> <path.aimh5[#mol]>\n"
+            "  %s drivers | selectors | integrals\n"
+            "  %s energy <path> | gasscf <path> [--basins 1,2] [--max-active N] [--host dirac|pyscf|openmolcas]\n"
+            "  %s magnetic [--qc-current-moment <iso|zz> <native_field_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
+            "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--rel] [--series] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
+            "  %s mcp | serve --port <PORT> [--once] [--file <path>]\n",
+            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
+            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
+            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME);
 }
 
 static int file_exists_nonempty(const char *path)
@@ -80,15 +270,17 @@ static int copy_file_bytes(const char *src, const char *dst)
     if (strcmp(src, dst) == 0) return AIM_OK;
     FILE *in = fopen(src, "rb");
     if (!in) return AIM_ERR_IO;
-    char tmp[2048];
-    int pn = snprintf(tmp, sizeof(tmp), "%s.tmp.%d", dst, aim_cli_pid());
-    if (pn < 0 || (size_t)pn >= sizeof(tmp)) {
+    char *tmp = NULL;
+    int32_t rc = aim_cli_reserve_sibling(dst, ".copy", &tmp);
+    if (rc != AIM_OK) {
         fclose(in);
-        return AIM_ERR_RANGE;
+        return rc;
     }
     FILE *out = fopen(tmp, "wb");
     if (!out) {
         fclose(in);
+        (void)remove(tmp);
+        free(tmp);
         return AIM_ERR_IO;
     }
     char buf[65536];
@@ -107,12 +299,14 @@ static int copy_file_bytes(const char *src, const char *dst)
         }
     }
     if (ferror(out)) err = 1;
-    fclose(in);
-    fclose(out);
-    if (err || rename(tmp, dst) != 0) {
+    if (fclose(in) != 0) err = 1;
+    if (fclose(out) != 0) err = 1;
+    if (err || aim_cli_replace_file(tmp, dst) != AIM_OK) {
         (void)remove(tmp);
+        free(tmp);
         return AIM_ERR_IO;
     }
+    free(tmp);
     return AIM_OK;
 }
 
@@ -168,11 +362,22 @@ typedef struct aim_cli_summary {
     int32_t nat;
     int32_t has_iqa;
     int32_t is_4c;
+    int32_t periodic_count_reported;
+    int     periodic;
+    double  periodic_electrons;
     int32_t n_paths;
     int32_t n_path_points;
     int32_t has_approx_density;
     int32_t has_integrals;
     int32_t n_unconverged_basins;
+    int32_t cp_flags;
+    int     topology_consistent;
+    int     invalid_population;
+    int32_t n_kinetic;
+    int     invalid_kinetic;
+    int     invalid_iqa_components;
+    double  max_kinetic_residual;
+    double  max_abs_basin_L;
     double  sum_N;
     double  sum_L;
     double  sum_G;
@@ -213,27 +418,53 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
     if (rc == AIM_OK) {
         memcpy(sum->counts_nbrc, rep.counts_nbrc, sizeof(sum->counts_nbrc));
         sum->euler = rep.euler;
+        sum->cp_flags = rep.status_flags;
+        int32_t observed[4] = {0, 0, 0, 0};
+        for (int32_t i = 0; i < sum->ncps; ++i) {
+            int32_t sig = cps[i].signature;
+            if (cps[i].rank == 3 && (sig == -3 || sig == -1 || sig == 1 || sig == 3))
+                ++observed[(sig + 3) / 2];
+        }
+        sum->topology_consistent = (int64_t)observed[0] + observed[1] + observed[2] + observed[3] == sum->ncps &&
+            (int64_t)observed[0] - observed[1] + observed[2] - observed[3] == sum->euler &&
+            memcmp(observed, rep.counts_nbrc, sizeof(observed)) == 0;
         rc = aim_h5_read_basins(spec, &sum->nat, &sum->has_iqa, nat_q, atoms, errs);
     }
     if (rc == AIM_OK) {
         double sum_n = 0.0, sum_l = 0.0, sum_g = 0.0, sum_k = 0.0, sum_ei = 0.0;
         int32_t n_e_finite = 0, n_unc = 0;
         for (int32_t i = 0; i < sum->nat; ++i) {
-            if (isfinite(atoms[i].N)) sum_n += atoms[i].N;
-            if (isfinite(atoms[i].L)) sum_l += atoms[i].L;
-            if (isfinite(atoms[i].G)) sum_g += atoms[i].G;
-            if (isfinite(atoms[i].K)) sum_k += atoms[i].K;
+            sum_n += atoms[i].N;
+            sum_l += atoms[i].L;
+            sum_g += atoms[i].G;
+            sum_k += atoms[i].K;
+            if (!isfinite(atoms[i].N) || atoms[i].N < 0.0) sum->invalid_population = 1;
+            double k = atoms[i].K, g = atoms[i].G, l = atoms[i].L;
+            if (isfinite(k) && isfinite(g) && isfinite(l)) {
+                double residual = fabs((k - g) - l);
+                double scale = fmax(fabs(k), fmax(fabs(g), fabs(l)));
+                ++sum->n_kinetic;
+                sum->max_kinetic_residual = fmax(sum->max_kinetic_residual, residual);
+                sum->max_abs_basin_L = fmax(sum->max_abs_basin_L, fabs(l));
+                if (!isfinite(residual) || residual > 1e-10 + 64.0 * DBL_EPSILON * scale)
+                    sum->invalid_kinetic = 1;
+            } else if (!(isnan(k) && isnan(g) && isnan(l))) sum->invalid_kinetic = 1;
             if (sum->has_iqa && isfinite(atoms[i].E_IQA)) {
                 sum_ei += atoms[i].E_IQA;
                 ++n_e_finite;
+                double v = atoms[i].V_IQA, e = atoms[i].E_IQA;
+                double de = (atoms[i].G + v) - e;
+                double scale = fmax(fabs(v), fmax(fabs(atoms[i].G), fabs(e)));
+                if (!isfinite(de) || fabs(de) > 1e-10 + 64.0 * DBL_EPSILON * scale)
+                    sum->invalid_iqa_components = 1;
             }
-            if (errs[i].n_unconverged_panels > 0) ++n_unc;
+            if (errs[i].n_unconverged_panels != 0) ++n_unc;
         }
         sum->sum_N = sum_n;
         sum->sum_L = sum_l;
         sum->sum_G = sum_g;
         sum->sum_K = sum_k;
-        sum->sum_E_IQA = (sum->has_iqa && n_e_finite > 0) ? sum_ei : NAN;
+        sum->sum_E_IQA = (sum->has_iqa && n_e_finite == sum->nat) ? sum_ei : NAN;
         sum->n_unconverged_basins = n_unc;
     }
 
@@ -258,9 +489,21 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
     if (aim_h5_read_core_energy(spec, &ecore) == AIM_OK) sum->has_integrals = 1;
 
     int32_t nr = 0, nc = 0;
-    if (aim_h5_read_iqa_matrix(spec, "4c_delta_ab", &nr, &nc, 0, NULL) == AIM_OK ||
-        aim_h5_read_iqa_matrix(spec, "4c_T_dirac", &nr, &nc, 0, NULL) == AIM_OK) {
-        sum->is_4c = 1;
+    int32_t spin_rc = aim_h5_read_spinor_basin_flag(spec, &sum->is_4c);
+    if (spin_rc == AIM_ERR_UNSUPPORTED) {
+        sum->is_4c = aim_h5_read_iqa_matrix(spec, "4c_delta_ab", &nr, &nc, 0, NULL) == AIM_OK;
+        if (!sum->is_4c && aim_h5_periodic_grid_info(spec, NULL, NULL) == AIM_OK) {
+            sum->periodic = 1;
+            if (aim_h5_read_periodic_electron_count(spec, &sum->periodic_electrons,
+                                                    &sum->periodic_count_reported) != AIM_OK) {
+                sum->periodic_electrons = NAN;
+                sum->periodic_count_reported = 0;
+            }
+            /* Older density-grid reports stored zeros for unavailable operators. */
+            sum->sum_L = sum->sum_G = sum->sum_K = NAN;
+        }
+    } else if (spin_rc != AIM_OK) {
+        return spin_rc;
     }
     return AIM_OK;
 }
@@ -278,16 +521,35 @@ static void print_mol_line(const char *label, const aim_cli_summary *s)
            (int)s->has_approx_density, (int)s->has_integrals);
 }
 
+static const char *cli_selector_mark_name(int32_t mark)
+{
+    if (mark == AIM_MARK_YES) return "yes";
+    if (mark == AIM_MARK_NO) return "no";
+    if (mark == AIM_MARK_NA) return "na";
+    return "open";
+}
+
+static const char *cli_selector_tier_name(int32_t tier)
+{
+    if (tier == AIM_TIER_GREEN) return "green";
+    if (tier == AIM_TIER_YELLOW) return "yellow";
+    return "red";
+}
+
 static int write_run_json(
     const char *json_path, const char *in_wfx, const char *in_h5,
     const char *out_h5, const char *out_wfx, int32_t iqa_req, int32_t ints_req,
-    const aim_cli_summary *s)
+    const aim_cli_summary *s, const aim_h5_selector_report *selector, uint32_t diagnostics)
 {
-    char tmp[2048];
-    int pn = snprintf(tmp, sizeof(tmp), "%s.tmp.%d", json_path, aim_cli_pid());
-    if (pn < 0 || (size_t)pn >= sizeof(tmp)) return AIM_ERR_RANGE;
+    char *tmp = NULL;
+    int32_t rc = aim_cli_reserve_sibling(json_path, ".json", &tmp);
+    if (rc != AIM_OK) return rc;
     FILE *fp = fopen(tmp, "wb");
-    if (!fp) return AIM_ERR_IO;
+    if (!fp) {
+        (void)remove(tmp);
+        free(tmp);
+        return AIM_ERR_IO;
+    }
 
     const char *status_str = (s->run_rc == AIM_OK && s->n_unconverged_basins == 0)
                                  ? "completed"
@@ -302,10 +564,30 @@ static int write_run_json(
     fprintf(fp, "  \"run_rc\": %d,\n", (int)s->run_rc);
     fprintf(fp, "  \"iqa_requested\": %d,\n", (int)iqa_req);
     fprintf(fp, "  \"ints_requested\": %d,\n", (int)ints_req);
+    fprintf(fp, "  \"ints_effective\": %d,\n", (int)selector->populate_integrals);
     fputs("  \"in_wfx\": ", fp); write_json_str(fp, in_wfx); fputs(",\n", fp);
     fputs("  \"in_h5\": ", fp); write_json_str(fp, in_h5); fputs(",\n", fp);
     fputs("  \"out_h5\": ", fp); write_json_str(fp, out_h5); fputs(",\n", fp);
     fputs("  \"out_wfx\": ", fp); write_json_str(fp, out_wfx); fputs(",\n", fp);
+    fputs("  \"selector\": {\"requested\": ", fp); write_json_str(fp, selector->requested_id);
+    fputs(", \"effective\": ", fp); write_json_str(fp, selector->effective_id);
+    fputs(", \"descriptor\": ", fp);
+    write_json_str(fp, selector->descriptor_id[0] ? selector->descriptor_id : NULL);
+    fputs(", \"transform\": ", fp); write_json_str(fp, selector->transform_id[0] ? selector->transform_id : NULL);
+    fputs(", \"frame\": ", fp); write_json_str(fp, selector->slice_frame);
+    fputs(", \"representation\": ", fp); write_json_str(fp, selector->representation_id);
+    fputs(", \"tier\": ", fp); write_json_str(fp, cli_selector_tier_name(selector->tier));
+    fputs(", \"best_case_tier\": ", fp); write_json_str(fp, cli_selector_tier_name(selector->best_case_tier));
+    fprintf(fp, ", \"marks_met\": %d, \"rho_alias_to_J0_space\": %s, \"marks\": {",
+            (int)selector->marks_met, selector->rho_alias_to_J0_space ? "true" : "false");
+    for (int k = 0; k < 5; ++k) {
+        fprintf(fp, "%s\"M%d\": ", k ? ", " : "", k + 1);
+        write_json_str(fp, cli_selector_mark_name(selector->registry_marks[k]));
+    }
+    fputs("}},\n", fp);
+    fprintf(fp, "  \"diagnostics_requested\": %u,\n", (unsigned)diagnostics);
+    fputs("  \"diagnostics_h5_group\": ", fp); write_json_str(fp, diagnostics ? "/aim/diagnostics" : NULL);
+    fputs(",\n", fp);
     fprintf(fp, "  \"libver\": [%d, %d],\n", (int)s->lv_lo, (int)s->lv_hi);
     fprintf(fp, "  \"n_cps\": %d,\n", (int)s->ncps);
     fprintf(fp, "  \"counts_nbrc\": [%d, %d, %d, %d],\n",
@@ -329,11 +611,13 @@ static int write_run_json(
     fputs("}\n", fp);
 
     int err = ferror(fp);
-    fclose(fp);
-    if (err || rename(tmp, json_path) != 0) {
+    if (fclose(fp) != 0) err = 1;
+    if (err || aim_cli_replace_file(tmp, json_path) != AIM_OK) {
         (void)remove(tmp);
+        free(tmp);
         return AIM_ERR_IO;
     }
+    free(tmp);
     return AIM_OK;
 }
 
@@ -634,6 +918,15 @@ static int ensure_output_ext(const char *raw, const char *ext, char *buf, size_t
     return snprintf(buf, cap, "%s%s", raw, ext) < (int)cap;
 }
 
+static int cli_reserve_file(const char *path)
+{
+    FILE *fp = fopen(path, "wbx");
+    if (!fp) return 0;
+    if (fclose(fp) == 0) return 1;
+    (void)remove(path);
+    return 0;
+}
+
 static int cmd_run(int argc, char **argv)
 {
     const char *in_wfx = NULL;
@@ -642,10 +935,19 @@ static int cmd_run(int argc, char **argv)
     const char *out_wfx = NULL;
     const char *json_path = NULL;
     int32_t iqa_mode = AIM_H5_IQA_AUTO;
-    int32_t ints_mode = 1;
+    int32_t ints_mode = -1;
     int32_t n_threads = 0;
     int prog_mode = CLI_PROG_AUTO;
     int show_eta = 1;
+    aim_cli_env_caps env_caps;
+    aim_cli_probe_env(&env_caps);
+    n_threads = env_caps.default_cpus;
+    show_eta = env_caps.default_eta;
+    if (env_caps.quiet) prog_mode = CLI_PROG_OFF;
+    const char *selector_id = NULL;
+    uint32_t diagnostics = 0;
+    int32_t diagnostic_boundary = AIM_DIAGNOSTIC_BOUNDARY_UNSPECIFIED;
+    int suppress_cost = env_caps.quiet;
 
     int want_h5 = 0;
     int want_wfx = 0;
@@ -737,9 +1039,30 @@ static int cmd_run(int argc, char **argv)
                 return 2;
             }
         } else if (strcmp(arg, "--ints") == 0 && i + 1 < argc) {
-            ints_mode = atoi(argv[++i]);
-        } else if (strcmp(arg, "--threads") == 0 && i + 1 < argc) {
-            n_threads = atoi(argv[++i]);
+            if (!cli_parse_count(argv[++i], &ints_mode) || ints_mode > 2) return 2;
+        } else if ((strcmp(arg, "--threads") == 0 || strcmp(arg, "--cpus") == 0 || strcmp(arg, "-j") == 0) &&
+                   i + 1 < argc) {
+            if (!cli_parse_count(argv[++i], &n_threads)) return 2;
+        } else if (strcmp(arg, "--selector") == 0 && i + 1 < argc) {
+            selector_id = argv[++i];
+        } else if (strcmp(arg, "--diagnostic") == 0 && i + 1 < argc) {
+            const char *kind = argv[++i];
+            if (strcmp(kind, "noether_current") == 0)
+                diagnostics |= AIM_H5_DIAG_NOETHER_CURRENT | AIM_H5_DIAG_IAS_CURRENT_FLUX;
+            else if (strcmp(kind, "ehrenfest_force") == 0) diagnostics |= AIM_H5_DIAG_EHRENFEST_FORCE;
+            else if (strcmp(kind, "ias_current_flux") == 0) diagnostics |= AIM_H5_DIAG_IAS_CURRENT_FLUX;
+            else {
+                fprintf(stderr, "ERROR: unknown run diagnostic %s\n", kind);
+                return 2;
+            }
+        } else if (strcmp(arg, "--diagnostic-boundary") == 0 && i + 1 < argc) {
+            const char *motion = argv[++i];
+            if (strcmp(motion, "stationary") == 0) diagnostic_boundary = AIM_DIAGNOSTIC_BOUNDARY_STATIONARY;
+            else if (strcmp(motion, "moving") == 0) diagnostic_boundary = AIM_DIAGNOSTIC_BOUNDARY_VERTEX_VELOCITY;
+            else {
+                fprintf(stderr, "ERROR: --diagnostic-boundary requires stationary or moving\n");
+                return 2;
+            }
         } else if (strcmp(arg, "--progress") == 0 && i + 1 < argc) {
             if (!parse_progress_mode(argv[++i], &prog_mode)) {
                 fprintf(stderr, "ERROR: invalid --progress mode (expected auto|tty|plain|off)\n");
@@ -752,6 +1075,7 @@ static int cmd_run(int argc, char **argv)
             }
         } else if (strcmp(arg, "-q") == 0 || strcmp(arg, "--quiet") == 0) {
             prog_mode = CLI_PROG_OFF;
+            suppress_cost = 1;
         } else if (arg[0] != '-' && !in_h5 && !in_wfx) {
             if (is_h5_path_like(arg)) in_h5 = arg;
             else in_wfx = arg;
@@ -761,6 +1085,18 @@ static int cmd_run(int argc, char **argv)
         }
     }
 
+    if (selector_id) {
+        aim_selector_info selector;
+        if (aim_selector_get(aim_selector_find(selector_id), &selector) != AIM_OK) {
+            fprintf(stderr, "ERROR: unknown basin selector %s\n", selector_id);
+            return 2;
+        }
+        if (selector.tier != AIM_TIER_GREEN && strcmp(selector_id, "J0_space") != 0) {
+            fprintf(stderr, "ERROR: %s has tier %s (verdict %s) and is unavailable for this basin run\n",
+                    selector_id, cli_selector_tier_name(selector.tier), selector.verdict);
+            return 2;
+        }
+    }
     if (!in_wfx && !in_h5) {
         fprintf(stderr, "ERROR: aim run requires an input (--in-wfx, --in-h5, --in, or positional path)\n");
         return 2;
@@ -800,6 +1136,14 @@ static int cmd_run(int argc, char **argv)
         }
         out_h5 = out_h5_buf;
     }
+    if (!out_h5 && diagnostics) {
+        int n = snprintf(out_h5_buf, sizeof(out_h5_buf), "%s.diagnostics.aimh5", out_wfx);
+        if (n < 0 || (size_t)n >= sizeof(out_h5_buf)) {
+            fprintf(stderr, "ERROR: diagnostic AIM-H5 output path is too long\n");
+            return 2;
+        }
+        out_h5 = out_h5_buf;
+    }
     if (!out_h5) {
         if (!out_wfx ||
             snprintf(temp_h5_buf, sizeof(temp_h5_buf), "%s.aim_work.%d.h5", out_wfx, aim_cli_pid()) >= (int)sizeof(temp_h5_buf)) {
@@ -814,11 +1158,39 @@ static int cmd_run(int argc, char **argv)
         return 1;
     }
 
+    if (!aim_has_hdf5()) {
+        fprintf(stderr, "ERROR: aim run requires HDF5 support (use aim compute/convert/scene for WFX/JSON/XYZ on non-HDF5 hosts)\n");
+        return 1;
+    }
+
+    if (cleanup_temp_h5 && !cli_reserve_file(temp_h5_buf)) return 1;
+    char xyz_wfx_buf[2048] = {0};
+    int cleanup_xyz_wfx = 0;
+    if (in_wfx && ends_with_ci(in_wfx, ".xyz")) {
+        int n = snprintf(xyz_wfx_buf, sizeof(xyz_wfx_buf), "%s.xyz_seed.%d.wfx", out_h5, aim_cli_pid());
+        if (n < 0 || (size_t)n >= sizeof(xyz_wfx_buf) || !cli_reserve_file(xyz_wfx_buf)) {
+            if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+            return 1;
+        }
+        aim_wfn *wx = aim_wfn_from_xyz_file(NULL, in_wfx, 0, 0, 0, NULL, NULL);
+        if (!wx || aim_wfn_write_wfx3(wx, xyz_wfx_buf) != AIM_OK) {
+            if (wx) aim_wfn_destroy(wx);
+            (void)remove(xyz_wfx_buf);
+            if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+            fprintf(stderr, "ERROR: failed to build wavefunction from .xyz file %s\n", in_wfx);
+            return 1;
+        }
+        aim_wfn_destroy(wx);
+        in_wfx = xyz_wfx_buf;
+        cleanup_xyz_wfx = 1;
+    }
+
     int32_t rc = AIM_OK;
     if (in_h5 && file_exists_nonempty(in_h5) && aim_is_h5_file(in_h5)) {
         rc = copy_file_bytes(in_h5, out_h5);
         if (rc != AIM_OK) {
             fprintf(stderr, "ERROR: failed to copy %s -> %s (rc=%d)\n", in_h5, out_h5, (int)rc);
+            if (cleanup_xyz_wfx) (void)remove(xyz_wfx_buf);
             if (cleanup_temp_h5) (void)remove(temp_h5_buf);
             return 1;
         }
@@ -826,6 +1198,7 @@ static int cmd_run(int argc, char **argv)
         rc = aim_wfx_to_h5(in_wfx, out_h5);
         if (rc != AIM_OK) {
             fprintf(stderr, "ERROR: aim_wfx_to_h5(%s -> %s) failed (rc=%d)\n", in_wfx, out_h5, (int)rc);
+            if (cleanup_xyz_wfx) (void)remove(xyz_wfx_buf);
             if (cleanup_temp_h5) (void)remove(temp_h5_buf);
             return 1;
         }
@@ -833,6 +1206,7 @@ static int cmd_run(int argc, char **argv)
             rc = copy_file_bytes(out_h5, in_h5);
             if (rc != AIM_OK) {
                 fprintf(stderr, "ERROR: failed to populate %s (rc=%d)\n", in_h5, (int)rc);
+                if (cleanup_xyz_wfx) (void)remove(xyz_wfx_buf);
                 if (cleanup_temp_h5) (void)remove(temp_h5_buf);
                 return 1;
             }
@@ -843,8 +1217,13 @@ static int cmd_run(int argc, char **argv)
         } else {
             fprintf(stderr, "ERROR: neither --in-h5 nor --in-wfx exists on disk\n");
         }
+        if (cleanup_xyz_wfx) (void)remove(xyz_wfx_buf);
         if (cleanup_temp_h5) (void)remove(temp_h5_buf);
         return 1;
+    }
+    if (cleanup_xyz_wfx) {
+        (void)remove(xyz_wfx_buf);
+        in_wfx = NULL;
     }
 
     if (in_wfx && !file_exists_nonempty(in_wfx)) {
@@ -856,6 +1235,7 @@ static int cmd_run(int argc, char **argv)
         }
     }
 
+    print_cost_notice(&env_caps, suppress_cost);
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, n_threads);
     if (!ctx) {
         if (cleanup_temp_h5) (void)remove(temp_h5_buf);
@@ -867,10 +1247,13 @@ static int cmd_run(int argc, char **argv)
     if (prog.mode != CLI_PROG_OFF) {
         const char *iqa_label = (iqa_mode == AIM_H5_IQA_OFF) ? "off"
                               : (iqa_mode == AIM_H5_IQA_ON) ? "on" : "auto";
-        fprintf(stderr, "aim %d.%d.%d | %s -> %s (threads=%d, iqa=%s, ints=%d)\n",
+        char ints_label[12];
+        if (ints_mode < 0) snprintf(ints_label, sizeof(ints_label), "auto");
+        else snprintf(ints_label, sizeof(ints_label), "%d", (int)ints_mode);
+        fprintf(stderr, "aim %d.%d.%d | %s -> %s (threads=%d, iqa=%s, ints=%s)\n",
                 aim_version_major(), aim_version_minor(), aim_version_patch(),
                 in_h5 ? in_h5 : in_wfx, cleanup_temp_h5 ? out_wfx : out_h5,
-                (int)aim_ctx_num_threads(ctx), iqa_label, (int)ints_mode);
+                (int)aim_ctx_num_threads(ctx), iqa_label, ints_label);
         fflush(stderr);
         (void)aim_ctx_set_progress(ctx, cli_progress_callback, &prog);
     }
@@ -878,16 +1261,35 @@ static int cmd_run(int argc, char **argv)
     struct timespec t0, t1;
     aim_now_ts(&t0);
     int32_t ncps = 0, nat = 0;
-    int32_t run_rc = aim_h5_run_project(ctx, out_h5, iqa_mode, ints_mode, &ncps, &nat);
+    aim_h5_project_options options = {0};
+    options.compute_iqa = iqa_mode;
+    options.populate_integrals = ints_mode;
+    options.scale_factor = 1.0;
+    aim_h5_selector_report selector = {0};
+    int32_t run_rc = aim_h5_run_project_selected(ctx, out_h5, &options, selector_id, &selector, &ncps, &nat);
     aim_now_ts(&t1);
     cli_progress_finish(&prog);
-    aim_ctx_destroy(ctx);
 
     if (run_rc != AIM_OK && run_rc != AIM_ERR_CONVERGE) {
-        fprintf(stderr, "ERROR: aim_h5_run_project(%s) failed (rc=%d)\n", out_h5, (int)run_rc);
+        fprintf(stderr, "ERROR: basin run with selector %s failed for %s (rc=%d)\n",
+                selector_id ? selector_id : "auto", out_h5, (int)run_rc);
         if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+        aim_ctx_destroy(ctx);
         return 1;
     }
+    if (diagnostics) {
+        (void)aim_ctx_set_progress(ctx, NULL, NULL);
+        aim_h5_diagnostics_options diagnostic_options = {0};
+        diagnostic_options.components = diagnostics;
+        diagnostic_options.stored_boundary_motion = diagnostic_boundary;
+        rc = aim_h5_run_project_diagnostics(ctx, out_h5, &diagnostic_options);
+        if (rc != AIM_OK) {
+            fprintf(stderr, "ERROR: writing the requested diagnostics to %s failed (rc=%d)\n", out_h5, (int)rc);
+            aim_ctx_destroy(ctx);
+            return 1;
+        }
+    }
+    aim_ctx_destroy(ctx);
 
     if (out_wfx && *out_wfx) {
         if (in_wfx && file_exists_nonempty(in_wfx)) {
@@ -913,10 +1315,19 @@ static int cmd_run(int argc, char **argv)
 
     printf("FILE %s (run_rc=%d libver=(%d,%d) wall=%.2fs)\n",
            cleanup_temp_h5 ? out_wfx : out_h5, (int)run_rc, (int)sum.lv_lo, (int)sum.lv_hi, sum.wall_sec);
+    printf("SELECTOR requested=%s effective=%s frame=%s tier=%s representation=%s",
+           selector.requested_id, selector.effective_id, selector.slice_frame,
+           cli_selector_tier_name(selector.tier), selector.representation_id);
+    for (int k = 0; k < 5; ++k) printf(" M%d=%s", k + 1, cli_selector_mark_name(selector.registry_marks[k]));
+    if (selector.descriptor_id[0]) printf(" descriptor=%s", selector.descriptor_id);
+    if (selector.rho_alias_to_J0_space) printf(" rho_alias_to_J0_space=true");
+    putchar('\n');
+    if (diagnostics) printf("DIAGNOSTICS %s group=/aim/diagnostics components=%u\n", out_h5, (unsigned)diagnostics);
     print_mol_line("root", &sum);
 
     if (json_path && *json_path) {
-        rc = write_run_json(json_path, in_wfx, in_h5, cleanup_temp_h5 ? NULL : out_h5, out_wfx, iqa_mode, ints_mode, &sum);
+        rc = write_run_json(json_path, in_wfx, in_h5, cleanup_temp_h5 ? NULL : out_h5, out_wfx,
+                            iqa_mode, ints_mode, &sum, &selector, diagnostics);
         if (rc != AIM_OK) {
             fprintf(stderr, "ERROR: failed to write %s (rc=%d)\n", json_path, (int)rc);
             return 1;
@@ -1008,100 +1419,1603 @@ static int ends_with_ci(const char *s, const char *suf)
 static int cmd_convert(int argc, char **argv)
 {
     if (argc != 4) {
-        fprintf(stderr, "ERROR: usage: aim convert <src> <dst>\n");
+        fprintf(stderr, "ERROR: usage: %s convert <src> <dst>\n", AIM_CLI_NAME);
         return 2;
     }
     const char *src = argv[2], *dst = argv[3];
-    if (aim_is_h5_file(src) || ends_with_ci(dst, ".wfx")) {
-        int32_t rc = aim_h5_to_wfx(src, dst);
-        if (rc != AIM_OK) {
-            fprintf(stderr, "ERROR: aim_h5_to_wfx(%s -> %s) rc=%d\n", src, dst, (int)rc);
+    if (ends_with_ci(src, ".xyz")) {
+        aim_wfn *wx = aim_wfn_from_xyz_file(NULL, src, 0, 0, 0, NULL, NULL);
+        if (!wx) {
+            fprintf(stderr, "ERROR: failed to build wavefunction from %s\n", src);
             return 1;
         }
-    } else {
-        int32_t rc = aim_wfx_to_h5(src, dst);
-        if (rc != AIM_OK) {
-            fprintf(stderr, "ERROR: aim_wfx_to_h5(%s -> %s) rc=%d\n", src, dst, (int)rc);
+        char tmp_wfx[2048];
+        int n = snprintf(tmp_wfx, sizeof(tmp_wfx), "%s.xyz_conv.%d.wfx", dst, aim_cli_pid());
+        if (n < 0 || (size_t)n >= sizeof(tmp_wfx) || !cli_reserve_file(tmp_wfx)) {
+            aim_wfn_destroy(wx);
             return 1;
         }
+        int32_t rc = aim_wfn_write_wfx3(wx, tmp_wfx);
+        aim_wfn_destroy(wx);
+        if (rc == AIM_OK) rc = aim_convert_container(tmp_wfx, dst);
+        (void)remove(tmp_wfx);
+        if (rc != AIM_OK) {
+            fprintf(stderr, "ERROR: aim_convert_container(%s -> %s) rc=%d\n", src, dst, (int)rc);
+            return 1;
+        }
+        printf("CONVERTED %s -> %s\n", src, dst);
+        return 0;
+    }
+
+    int32_t rc = aim_convert_container(src, dst);
+    if (rc != AIM_OK) {
+        fprintf(stderr, "ERROR: aim_convert_container(%s -> %s) rc=%d\n", src, dst, (int)rc);
+        return 1;
     }
     printf("CONVERTED %s -> %s\n", src, dst);
     return 0;
 }
 
+typedef struct cli_spinor_state {
+    int32_t state, n_spinors, n_centers;
+    char kind[64];
+    double electrons, trace;
+} cli_spinor_state;
+
+static int32_t cli_spinor_state_info(const aim_wfx_4c_density *d, cli_spinor_state *info)
+{
+    int32_t root = 0, symmetry = 0;
+    aim_density_source source;
+    int32_t rc = aim_wfx_4c_density_get_state(d, &info->state, info->kind, sizeof(info->kind),
+                                               &root, &symmetry, &info->electrons, &info->trace);
+    if (rc == AIM_OK) rc = aim_wfx_4c_density_get_rdm(d, &info->n_spinors, 0, NULL, NULL);
+    if (rc == AIM_OK) rc = aim_wfx_4c_density_as_source(d, &source);
+    if (rc == AIM_OK) info->n_centers = source.n_centers;
+    return rc;
+}
+
+static int cli_audit_energy(double basin_energy, double ref_energy, int32_t nat, const char *reference)
+{
+    /* The adaptive basin integration requests a 0.003 hartree absolute energy tolerance per basin. */
+    double delta = basin_energy - ref_energy;
+    double tolerance = 0.003 * nat;
+    int ok = isfinite(delta) && fabs(delta) <= tolerance;
+    printf(" energy_closure=%s energy_operator=%s E_ref=%.12g dE=%+.6g tol_E=%.6g",
+           ok ? "passed" : "failed", reference, ref_energy, delta, tolerance);
+    return ok;
+}
+
+typedef struct cli_qc_reference {
+    double native;
+    double molecular_tolerance;
+    double regional_tolerance;
+    double end_to_end_tolerance;
+} cli_qc_reference;
+
+typedef struct cli_qc_energy {
+    const char *operator_name;
+    uint32_t spinor_operator;  /* zero for the nonrelativistic Coulomb Hamiltonian */
+    cli_qc_reference ref;
+} cli_qc_energy;
+
+static int cli_parse_qc_reference(char **args, cli_qc_reference *ref)
+{
+    return cli_parse_real(args[0], &ref->native) &&
+           cli_parse_real(args[1], &ref->molecular_tolerance) && ref->molecular_tolerance > 0.0 &&
+           cli_parse_real(args[2], &ref->regional_tolerance) && ref->regional_tolerance > 0.0 &&
+           cli_parse_real(args[3], &ref->end_to_end_tolerance) && ref->end_to_end_tolerance > 0.0;
+}
+
+static int cli_qc_residuals(const cli_qc_reference *ref, double molecular, double regional, double residuals[3])
+{
+    residuals[0] = molecular - ref->native;
+    residuals[1] = regional - molecular;
+    residuals[2] = regional - ref->native;
+    return isfinite(residuals[0]) && fabs(residuals[0]) <= ref->molecular_tolerance &&
+           isfinite(residuals[1]) && fabs(residuals[1]) <= ref->regional_tolerance &&
+           isfinite(residuals[2]) && fabs(residuals[2]) <= ref->end_to_end_tolerance;
+}
+
+static const char *cli_spinor_energy_operator_name(uint32_t op)
+{
+    if (op == AIM_4C_IQA_COULOMB) return "DC";
+    if (op == AIM_4C_IQA_GAUNT) return "DCG";
+    if (op == AIM_4C_IQA_BREIT) return "DCB";
+    return NULL;
+}
+
+static int cli_energy_field_free(const aim_wfn *wfn, const aim_wfx_4c_density *d)
+{
+    aim_em_field_spec em;
+    int32_t rc = wfn ? aim_wfn_get_em_field(wfn, &em) : aim_wfx_4c_density_get_em_field(d, &em);
+    if (rc != AIM_OK || em.has_vec_potential || em.london_giao || em.n_pulse_modes) return 0;
+    for (int i = 0; i < 3; ++i) if (em.efield[i] != 0.0 || em.bfield[i] != 0.0) return 0;
+    return 1;
+}
+
+static const char *cli_qc_energy_state_error(const cli_qc_energy *qc, const aim_wfn *wfn,
+                                           const aim_wfx_4c_density *d)
+{
+    if (wfn) {
+        aim_wfx_state_identity state;
+        if (aim_wfn_get_wfx_state_identity(wfn, &state) != AIM_OK) return "state_read_failed";
+        if (state.density_kind == AIM_WFX_ZVEC_RELAXED) return "relaxed_response_density";
+        if (state.identity_record_present) {
+            if (!state.selected || !state.solved || !state.converged) return "state_not_selected_and_converged";
+            if (state.has_energy && (!isfinite(state.energy_hartree) ||
+                fabs(state.energy_hartree - qc->ref.native) > qc->ref.molecular_tolerance))
+                return "selected_state_energy_mismatch";
+        }
+    } else {
+        cli_spinor_state state;
+        if (cli_spinor_state_info(d, &state) != AIM_OK) return "state_read_failed";
+        if (strcmp(state.kind, "ZVEC_RELAXED") == 0) return "relaxed_response_density";
+    }
+    return NULL;
+}
+
+static int cli_qc_energy_closure(const cli_qc_energy *qc, double molecular, double regional)
+{
+    const cli_qc_reference *ref = &qc->ref;
+    double residuals[3];
+    int pass = cli_qc_residuals(ref, molecular, regional, residuals);
+    printf(" qc_energy=%s qc_operator=%s units=Ha E_native=%.17g E_AIM_molecular=%.17g E_AIM_regional=%.17g"
+           " dE_mol_native=%+.9g tol_mol=%.9g dE_reg_mol=%+.9g tol_reg=%.9g"
+           " dE_reg_native=%+.9g tol_end=%.9g native_reference=caller_supplied",
+           pass ? "passed" : "failed", qc->operator_name, ref->native, molecular, regional,
+           residuals[0], ref->molecular_tolerance, residuals[1], ref->regional_tolerance,
+           residuals[2], ref->end_to_end_tolerance);
+    return pass;
+}
+
+static int cli_verify_one(const char *spec, const char *label, int audit, const cli_qc_energy *qc)
+{
+    aim_cli_summary sum;
+    if (collect_summary(spec, AIM_OK, &sum) != AIM_OK) {
+        fprintf(stderr, "ERROR: failed to read topology and basin results for %s\n", label);
+        return 1;
+    }
+    print_mol_line(label, &sum);
+    if (!audit) return 0;
+
+    aim_wfn *wfn = NULL;
+    aim_wfx_4c_density *d = NULL;
+    double electrons = NAN, trace = NAN;
+    int independent_count = 0;
+    int32_t errors_present = 0;
+    int have_errors = aim_h5_read_basin_errors_present(spec, &errors_present) == AIM_OK && errors_present;
+    int ok = sum.topology_consistent && !sum.invalid_population && have_errors && !sum.n_unconverged_basins;
+    int fail_flags = AIM_CPS_TRUNCATED | AIM_CPS_SOURCE_FAILED | AIM_CPS_LOCAL_TEST_FAILED |
+                     AIM_CPS_STILL_FINDING | AIM_CPS_DENSITY_AT_BOX;
+    if (sum.cp_flags & fail_flags) ok = 0;
+    printf("  AUDIT %s", label);
+
+    if (sum.periodic) {
+        electrons = sum.periodic_electrons;
+        independent_count = sum.periodic_count_reported;
+        printf(" domain=periodic reference=%s", independent_count ? "producer" : "unavailable");
+        if (!independent_count && isfinite(electrons)) printf(" grid_electrons=%.9g", electrons);
+        if (sum.euler != 0 || sum.ncps == 0 || (sum.cp_flags & AIM_CPS_PH_MISMATCH)) ok = 0;
+    } else {
+        int separate = (sum.cp_flags & AIM_CPS_SEPARATE_REGIONS) && sum.euler >= 2 && sum.euler <= sum.counts_nbrc[0];
+        if ((sum.euler != 1 || (sum.cp_flags & AIM_CPS_PH_MISMATCH)) && !separate) ok = 0;
+        if (!sum.is_4c) wfn = aim_wfn_load_file(spec, NULL, NULL, NULL, NULL);
+        if (wfn) {
+            electrons = aim_wfn_nelec(wfn);
+            independent_count = 1;
+            printf(" domain=molecular reference=wavefunction");
+        } else {
+            d = aim_wfx_4c_density_load_project_state(spec, NULL);
+            cli_spinor_state info;
+            if (d && cli_spinor_state_info(d, &info) == AIM_OK) {
+                electrons = info.electrons;
+                trace = info.trace;
+                independent_count = 1;
+                printf(" domain=spinor state=%d kind=%s rdm_trace=%.9g",
+                       (int)info.state, info.kind, trace);
+            } else {
+                printf(" domain=molecular reference=unavailable");
+                ok = 0;
+            }
+        }
+    }
+    double residual = sum.sum_N - electrons;
+    double tol_n = fmax(0.005, 0.0002 * electrons);
+    if (independent_count) printf(" electrons=%.9g dN=%+.6g tol_N=%.6g", electrons, residual, tol_n);
+    else printf(" electrons=unavailable dN=unavailable");
+    printf(" chi=%d cp_flags=%d", (int)sum.euler, (int)sum.cp_flags);
+    if (!sum.topology_consistent) printf(" topology_counts=failed");
+    if (sum.invalid_population) printf(" basin_population=invalid");
+    if (have_errors) printf(" unconverged=%d", (int)sum.n_unconverged_basins);
+    else printf(" unconverged=unavailable");
+    if (!independent_count || !isfinite(electrons) || electrons < 0.0 ||
+        !isfinite(residual) || fabs(residual) > tol_n) ok = 0;
+    if (!sum.periodic && (sum.invalid_kinetic || (sum.n_kinetic != 0 && sum.n_kinetic != sum.nat))) {
+        printf(" basin_kinetic_components=failed");
+        ok = 0;
+    }
+    if (d) {
+        double n_ref = NAN, t_ref = NAN, vne = NAN, dip[3];
+        int32_t rc = aim_4c_mol_ref_1e(NULL, d, &n_ref, &t_ref, &vne, dip);
+        if (rc != AIM_OK || !isfinite(n_ref) || !isfinite(trace) ||
+            fabs(n_ref - electrons) > tol_n || fabs(trace - electrons) > tol_n) ok = 0;
+        if (rc == AIM_OK && isfinite(t_ref)) {
+            double tol_t = fmax(1e-4, 8e-4 * fabs(t_ref));
+            double dt = fmax(fabs(sum.sum_G - t_ref), fabs(sum.sum_K - t_ref));
+            printf(" T_dirac_ref=%.12g max_dT=%.6g tol_T=%.6g max_basin_K_minus_G_minus_L=%.6g",
+                   t_ref, dt, tol_t, sum.max_kinetic_residual);
+            if (sum.n_kinetic != sum.nat || sum.max_abs_basin_L > 1e-10 || !isfinite(dt) || dt > tol_t) ok = 0;
+        } else {
+            printf(" T_dirac=unavailable");
+            if (sum.n_kinetic != 0) ok = 0;
+        }
+        printf(" density_laplacian=unavailable");
+    } else if (wfn && sum.n_kinetic == sum.nat) {
+        double tol_l = fmax(1e-3, 2e-5 * fmax(1.0, electrons));
+        printf(" sum_L=%+.6g tol_L=%.6g max_basin_K_minus_G_minus_L=%.6g",
+               sum.sum_L, tol_l, sum.max_kinetic_residual);
+        if (!isfinite(sum.sum_L) || fabs(sum.sum_L) > tol_l) ok = 0;
+    } else {
+        printf(" sum_L=unavailable");
+    }
+
+    double source_energy = NAN;
+    if (!sum.periodic && aim_h5_read_source_energy(spec, &source_energy) == AIM_OK)
+        printf(" source_energy=%.12g source_energy_comparison=unqualified", source_energy);
+    if (sum.has_iqa && sum.invalid_iqa_components) {
+        printf(" basin_energy_components=failed");
+        ok = 0;
+    }
+    double molecular = NAN;
+    const char *qc_issue = "molecular_energy_unavailable";
+    if (!sum.has_iqa) {
+        printf(" energy_closure=unavailable");
+        qc_issue = "regional_energy_unavailable";
+    } else if (wfn) {
+        aim_energy_breakdown energy;
+        if (aim_recompute_total_energy(NULL, wfn, NULL, &energy) == AIM_OK) {
+            molecular = energy.e_total - energy.e_uniform_electric;
+            if (!qc && !cli_audit_energy(sum.sum_E_IQA, molecular, sum.nat, "nonrelativistic_coulomb")) ok = 0;
+            qc_issue = qc && qc->spinor_operator ? "operator_mismatch" : NULL;
+        } else {
+            printf(" energy_closure=unverified energy_reference=unavailable");
+            ok = 0;
+        }
+    } else if (d) {
+        uint32_t op = 0;
+        double ref = NAN;
+        int32_t op_rc = aim_h5_read_4c_energy_operator(spec, &op);
+        const char *name = op_rc == AIM_OK ? cli_spinor_energy_operator_name(op) : NULL;
+        if (qc && name && op != qc->spinor_operator) {
+            qc_issue = "operator_mismatch";
+        } else if (name && aim_4c_mol_ref_energy(NULL, d, op, &ref) == AIM_OK) {
+            molecular = ref;
+            if (!qc && !cli_audit_energy(sum.sum_E_IQA, ref, sum.nat, name)) ok = 0;
+            qc_issue = NULL;
+        } else {
+            printf(" energy_closure=unverified energy_reference=%s",
+                   op_rc == AIM_OK ? "analytic_contraction_unavailable" : "operator_metadata_unavailable");
+            ok = 0;
+        }
+    } else {
+        printf(" energy_closure=unverified");
+        ok = 0;
+    }
+    if (qc) {
+        if (!qc_issue) qc_issue = cli_qc_energy_state_error(qc, wfn, d);
+        if (!qc_issue && !cli_energy_field_free(wfn, d)) qc_issue = "external_field_operator_unsupported";
+        if (!qc_issue && !isfinite(molecular)) qc_issue = "molecular_energy_unavailable";
+        if (!qc_issue && (!isfinite(sum.sum_E_IQA) || sum.invalid_iqa_components))
+            qc_issue = "regional_energy_unavailable_or_invalid";
+        if (qc_issue) {
+            printf(" qc_energy=unresolved qc_operator=%s units=Ha E_native=%.17g reason=%s",
+                   qc->operator_name, qc->ref.native, qc_issue);
+            ok = 0;
+        } else if (!cli_qc_energy_closure(qc, molecular, sum.sum_E_IQA)) ok = 0;
+    }
+    printf(" status=%s\n", ok ? "passed" : "failed");
+    aim_wfn_destroy(wfn);
+    aim_wfx_4c_density_destroy(d);
+    return !ok;
+}
+
+static int cli_verify_container(const char *target, const char *label, int audit, const cli_qc_energy *qc)
+{
+    if (strchr(target, '#')) return cli_verify_one(target, label, audit, qc);
+    int32_t count = 0;
+    if (aim_h5_molecule_count(target, &count) != AIM_OK) return 1;
+    if (count == 0) return cli_verify_one(target, label, audit, qc);
+    if (qc && count != 1) {
+        fprintf(stderr, "ERROR: --qc-energy requires a single molecule. Select it with #id.\n");
+        return 1;
+    }
+    int failed = 0;
+    for (int32_t i = 0; i < count; ++i) {
+        char id[256], spec[2048];
+        if (aim_h5_molecule_id(target, i, sizeof(id), id) != AIM_OK) return 1;
+        int n = snprintf(spec, sizeof(spec), "%s#%s", target, id);
+        if (n < 0 || (size_t)n >= sizeof(spec)) return 1;
+        if (cli_verify_one(spec, id, audit, qc)) failed = 1;
+    }
+    return failed;
+}
+
 static int cmd_verify(int argc, char **argv)
 {
-    if (argc < 3) {
-        fprintf(stderr, "ERROR: usage: aim verify <path.h5[#mol]|path.wfx>\n");
+    int audit = argc == 4 && strcmp(argv[2], "--audit") == 0;
+    cli_qc_energy energy = {0};
+    int compare_energy = argc == 9 && strcmp(argv[2], "--qc-energy") == 0;
+    if ((!audit && !compare_energy && argc != 3) || !aim_has_hdf5()) {
+        fprintf(stderr, "Usage: %s verify [--audit] <path.aimh5[#mol]|path.wfx|container.json>\n"
+                        "       %s verify --qc-energy <nonrelativistic_coulomb|DC|DCG|DCB>"
+                        " <native_Ha> <tol_mol> <tol_reg> <tol_end> <path.aimh5[#mol]>\n",
+                AIM_CLI_NAME, AIM_CLI_NAME);
         return 2;
     }
-    const char *target = argv[2];
-    if (!aim_is_h5_file(target) && (ends_with_ci(target, ".wfx") || ends_with_ci(target, ".wfn"))) {
+    if (compare_energy) {
+        energy.operator_name = argv[3];
+        if (strcmp(argv[3], "DC") == 0) energy.spinor_operator = AIM_4C_IQA_COULOMB;
+        else if (strcmp(argv[3], "DCG") == 0) energy.spinor_operator = AIM_4C_IQA_GAUNT;
+        else if (strcmp(argv[3], "DCB") == 0) energy.spinor_operator = AIM_4C_IQA_BREIT;
+        else if (strcmp(argv[3], "nonrelativistic_coulomb") != 0) {
+            fprintf(stderr, "ERROR: unknown energy operator %s\n", argv[3]);
+            return 2;
+        }
+        if (!cli_parse_qc_reference(argv + 4, &energy.ref)) {
+            fprintf(stderr, "ERROR: --qc-energy requires a finite native energy and three positive tolerances in hartree\n");
+            return 2;
+        }
+        audit = 1;
+    }
+    const cli_qc_energy *qc = compare_energy ? &energy : NULL;
+    const char *target = argv[compare_energy ? 8 : audit ? 3 : 2];
+    int json = ends_with_ci(target, ".json");
+    if (json || ends_with_ci(target, ".wfx") || ends_with_ci(target, ".wfn")) {
+        if (qc) {
+            fprintf(stderr, "ERROR: --qc-energy requires an AIM-H5 project with an integrated basin table\n");
+            return 2;
+        }
         char tmp_h5[2048];
-        int pn = snprintf(tmp_h5, sizeof(tmp_h5), "/tmp/aim_cli_verify_%d.h5", aim_cli_pid());
-        if (pn < 0 || (size_t)pn >= sizeof(tmp_h5)) return 1;
-        int32_t rc = aim_wfx_to_h5(target, tmp_h5);
-        if (rc != AIM_OK) {
-            (void)remove(tmp_h5);
-            fprintf(stderr, "ERROR: aim_wfx_to_h5(%s) failed (rc=%d)\n", target, (int)rc);
-            return 1;
-        }
-        aim_cli_summary sum;
-        rc = collect_summary(tmp_h5, AIM_OK, &sum);
+        int n = snprintf(tmp_h5, sizeof(tmp_h5), "%s.verify.%d.aimh5", target, aim_cli_pid());
+        if (n < 0 || (size_t)n >= sizeof(tmp_h5)) return 1;
+        if (!cli_reserve_file(tmp_h5)) return 1;
+        int32_t rc = json ? aim_json_import_to_h5(target, tmp_h5) : aim_wfx_to_h5(target, tmp_h5);
+        int failed = rc != AIM_OK || cli_verify_container(tmp_h5, target, audit, NULL);
         (void)remove(tmp_h5);
-        if (rc != AIM_OK) {
-            fprintf(stderr, "ERROR: WFX results verification failed for %s (rc=%d)\n", target, (int)rc);
-            return 1;
-        }
-        print_mol_line(target, &sum);
-        return 0;
+        return failed;
     }
-
     if (!aim_is_h5_file(target)) {
-        fprintf(stderr, "ERROR: %s is not a valid aim_h5 file\n", target);
+        fprintf(stderr, "ERROR: %s is not an AIM HDF5 container\n", target);
         return 1;
     }
+    return cli_verify_container(target, target, audit, qc);
+}
 
-    if (strrchr(target, '#') != NULL) {
-        aim_cli_summary sum;
-        if (collect_summary(target, AIM_OK, &sum) != AIM_OK) {
-            fprintf(stderr, "ERROR: verification failed for %s\n", target);
+static aim_wfn *cli_load_any_wfn(aim_ctx *ctx, const char *path)
+{
+    if (!path || !*path) return NULL;
+    if (ends_with_ci(path, ".xyz")) {
+        return aim_wfn_from_xyz_file(ctx, path, 0, 0, 0, NULL, NULL);
+    }
+    int32_t fmt = 0, pr = 0, st = AIM_OK;
+    double oe = 0.0;
+    return aim_wfn_load_file(path, &fmt, &oe, &pr, &st);
+}
+
+static int cmd_drivers(void)
+{
+    aim_qc_driver_info info[32];
+    int32_t nf = 0;
+    if (aim_qc_discover_drivers(32, info, &nf) != AIM_OK) return 1;
+    printf("%-14s %-9s %-4s %-4s %s\n", "Driver", "Available", "PBC", "4c", "Executable / Backend");
+    for (int32_t i = 0; i < nf && i < 32; ++i) {
+        printf("%-14s %-9s %-4s %-4s %s\n",
+               info[i].slug,
+               info[i].available ? "yes" : "no",
+               info[i].supports_pbc ? "yes" : "no",
+               info[i].supports_4c ? "yes" : "no",
+               info[i].executable[0] ? info[i].executable : "(not found on PATH)");
+    }
+    return 0;
+}
+
+static int cmd_selectors(void)
+{
+    int32_t n = aim_selector_count();
+    printf("%-14s %-16s %-6s %-10s %s\n", "Selector", "Marks(M1..M5)", "Tier", "BestCase", "Verdict");
+    for (int32_t i = 0; i < n; ++i) {
+        aim_selector_info s;
+        if (aim_selector_get(i, &s) != AIM_OK) continue;
+        char mb[6];
+        for (int k = 0; k < 5; ++k) {
+            mb[k] = (s.marks[k] == AIM_MARK_YES) ? 'Y'
+                  : (s.marks[k] == AIM_MARK_NA) ? '-'
+                  : (s.marks[k] == AIM_MARK_OPEN) ? '?' : 'N';
+        }
+        mb[5] = '\0';
+        const char *tl = (s.tier == AIM_TIER_GREEN) ? "GREEN" : ((s.tier == AIM_TIER_YELLOW) ? "YELLOW" : "RED");
+        const char *bl = (s.best_case_tier == AIM_TIER_GREEN) ? "GREEN"
+                       : ((s.best_case_tier == AIM_TIER_YELLOW) ? "YELLOW" : "RED");
+        printf("%-14s %-16s %-6s %-10s %-11s (%s)\n", s.id, mb, tl, bl, s.verdict, s.slice);
+    }
+    return 0;
+}
+
+static int cmd_integrals(void)
+{
+    int32_t n = aim_ints_operator_count();
+    printf("%-22s %-11s %-4s %-3s %-6s %-7s %-7s %s\n",
+           "Operator", "Category", "Comp", "MD", "libcint", "libint2", "gen1int", "Formula");
+    for (int32_t i = 0; i < n; ++i) {
+        aim_int_operator_info op;
+        if (aim_ints_operator_get(i, &op) != AIM_OK) continue;
+        printf("%-22s %-11s %4d  %-3s %-7s %-7s %-7s %s\n",
+               op.id, op.category, (int)op.components,
+               op.in_internal_md ? "Y" : ".",
+               op.in_libcint ? "Y" : ".",
+               op.in_libint2 ? "Y" : ".",
+               op.in_gen1int ? "Y" : ".",
+               op.formula);
+    }
+    return 0;
+}
+
+static int cmd_energy(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "ERROR: usage: %s energy <in.wfx|.aimh5|.xyz> [--cpus N]\n", AIM_CLI_NAME);
+        return 2;
+    }
+    aim_cli_env_caps caps;
+    aim_cli_probe_env(&caps);
+    int32_t cpus = caps.default_cpus;
+    for (int i = 3; i < argc; ++i) {
+        if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "--threads") == 0 || strcmp(argv[i], "-j") == 0) &&
+            i + 1 < argc) {
+            if (!cli_parse_count(argv[++i], &cpus)) return 2;
+        } else return 2;
+    }
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    aim_wfn *wfn = cli_load_any_wfn(ctx, argv[2]);
+    if (!ctx || !wfn) {
+        if (wfn) aim_wfn_destroy(wfn);
+        if (ctx) aim_ctx_destroy(ctx);
+        fprintf(stderr, "ERROR: failed to load wavefunction from %s\n", argv[2]);
+        return 1;
+    }
+    aim_energy_breakdown eb;
+    int32_t rc = aim_recompute_total_energy(ctx, wfn, NULL, &eb);
+    aim_wfn_destroy(wfn);
+    aim_ctx_destroy(ctx);
+    if (rc != AIM_OK) {
+        fprintf(stderr, "ERROR: aim_recompute_total_energy rc=%d\n", (int)rc);
+        return 1;
+    }
+    printf("ENERGY %s (provider=%s)\n"
+           "  T_e=%.10f  V_ne=%.10f  E_1e=%.10f\n"
+           "  J=%.10f  K=%.10f  V_nn=%.10f  E_uniform_electric=%.10f\n"
+           "  E_total=%.10f  E_MVD_rel=%.10f\n",
+           argv[2], eb.provider, eb.e_kinetic, eb.e_Vnuc, eb.e_1e,
+           eb.e_coulomb_J, eb.e_xc_or_K, eb.e_Vnn, eb.e_uniform_electric, eb.e_total, eb.e_mvd_rel_corr);
+    return 0;
+}
+
+static int parse_basin_csv(const char *csv, int32_t cap, int32_t *out)
+{
+    int32_t n = 0;
+    const char *p = csv;
+    for (;;) {
+        char *end;
+        errno = 0;
+        long id = strtol(p, &end, 10);
+        if (errno == ERANGE || end == p || n == cap || id < 1 || id > INT32_MAX) return -1;
+        for (int32_t j = 0; j < n; ++j) if (out[j] == id) return -1;
+        out[n++] = (int32_t)id;
+        while (isspace((unsigned char)*end)) ++end;
+        if (!*end) return n;
+        if (*end != ',') return -1;
+        p = end + 1;
+    }
+}
+
+static int cmd_gasscf(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "ERROR: usage: %s gasscf <in> [--basins 1,2] [--max-active N] [--host dirac|pyscf|openmolcas]\n",
+                AIM_CLI_NAME);
+        return 2;
+    }
+    aim_cli_env_caps caps;
+    aim_cli_probe_env(&caps);
+    int32_t cpus = caps.default_cpus;
+    int32_t sel[64] = {0}, n_sel = 0, max_act = 6;
+    const char *host = "dirac";
+    int suppress_cost = caps.quiet;
+    for (int i = 3; i < argc; ++i) {
+        if (strcmp(argv[i], "--basins") == 0 && i + 1 < argc) {
+            n_sel = parse_basin_csv(argv[++i], 64, sel);
+            if (n_sel < 1) return 2;
+        } else if (strcmp(argv[i], "--max-active") == 0 && i + 1 < argc) {
+            if (!cli_parse_count(argv[++i], &max_act) || !max_act) return 2;
+        } else if (strcmp(argv[i], "--host") == 0 && i + 1 < argc) {
+            host = argv[++i];
+        } else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "--threads") == 0 || strcmp(argv[i], "-j") == 0) &&
+                   i + 1 < argc) {
+            if (!cli_parse_count(argv[++i], &cpus)) return 2;
+        } else if (strcmp(argv[i], "-q") == 0 || strcmp(argv[i], "--quiet") == 0) {
+            suppress_cost = 1;
+        } else return 2;
+    }
+    print_cost_notice(&caps, suppress_cost);
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    aim_wfn *wfn = cli_load_any_wfn(ctx, argv[2]);
+    if (!ctx || !wfn) {
+        if (wfn) aim_wfn_destroy(wfn);
+        if (ctx) aim_ctx_destroy(ctx);
+        fprintf(stderr, "ERROR: failed to load %s\n", argv[2]);
+        return 1;
+    }
+    aim_gasscf_plan plan;
+    aim_gasscf_orbital_entry orbs[64];
+    int32_t rc = aim_select_gasscf_active_space(ctx, wfn, n_sel, sel, max_act, host, &plan, 64, orbs);
+    aim_wfn_destroy(wfn);
+    aim_ctx_destroy(ctx);
+    if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
+        fprintf(stderr, "ERROR: aim_select_gasscf_active_space rc=%d\n", (int)rc);
+        return 1;
+    }
+    printf("GASSCF host=%s n_orb=%d active=(%de,%do) GAS1=%d GAS2=%d inactive=%d target_N=%.4f deloc=%.4f\n%s\n",
+           host, (int)plan.n_orb, (int)plan.n_active_elec, (int)plan.n_active_orb,
+           (int)plan.n_gas1_orb, (int)plan.n_gas2_orb, (int)plan.n_inactive_orb,
+           plan.target_electron_sum, plan.inter_region_deloc, plan.deck_snippet);
+    return 0;
+}
+
+static int cmd_compute(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "ERROR: usage: %s compute <seed.wfx|mol.xyz> [--driver internal] [--cpus N] [--graph-only] [--aimh5|--h5|--wfx|--json <out>]\n",
+                AIM_CLI_NAME);
+        return 2;
+    }
+    aim_cli_env_caps caps;
+    aim_cli_probe_env(&caps);
+    const char *seed_in = argv[2];
+    const char *driver = "internal";
+    const char *out_path = NULL;
+    char out_buf[2048] = {0};
+    int32_t cpus = caps.default_cpus;
+    int32_t iqa_mode = AIM_H5_IQA_AUTO;
+    int graph_only = 0;
+    int suppress_cost = caps.quiet;
+
+    for (int i = 3; i < argc; ++i) {
+        int has_value = i + 1 < argc && argv[i + 1][0] && argv[i + 1][0] != '-';
+        if (strcmp(argv[i], "--driver") == 0 && has_value) {
+            driver = argv[++i];
+        } else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "--threads") == 0 || strcmp(argv[i], "-j") == 0) &&
+                   has_value) {
+            if (!cli_parse_count(argv[++i], &cpus)) return 2;
+        } else if (strcmp(argv[i], "--iqa") == 0 && has_value) {
+            if (!parse_iqa_arg(argv[++i], &iqa_mode)) return 2;
+        } else if (strcmp(argv[i], "--graph-only") == 0) {
+            graph_only = 1;
+        } else if ((strcmp(argv[i], "--aimh5") == 0 || strcmp(argv[i], "--aim_h5") == 0 ||
+                    strcmp(argv[i], "--h5") == 0 || strcmp(argv[i], "--wfx") == 0 ||
+                    strcmp(argv[i], "--json") == 0 || strcmp(argv[i], "--out") == 0) && has_value) {
+            out_path = argv[++i];
+        } else if (strcmp(argv[i], "-q") == 0 || strcmp(argv[i], "--quiet") == 0) {
+            suppress_cost = 1;
+        } else {
+            fprintf(stderr, "ERROR: unknown or incomplete compute option %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!out_path) {
+        char stem[1900];
+        if (!derive_input_stem(seed_in, stem, sizeof(stem))) snprintf(stem, sizeof(stem), "aim_out");
+        snprintf(out_buf, sizeof(out_buf), "%.1900s%s", stem, aim_has_hdf5() ? ".aimh5" : ".wfx");
+        out_path = out_buf;
+    }
+    if (graph_only && (!aim_has_hdf5() || !(ends_with_ci(out_path, ".aimh5") || ends_with_ci(out_path, ".h5")))) {
+        fprintf(stderr, "ERROR: --graph-only requires an HDF5 output\n");
+        return 2;
+    }
+    if (!graph_only) print_cost_notice(&caps, suppress_cost);
+
+    char seed_wfx[2048];
+    int cleanup_seed = 0;
+    if (ends_with_ci(seed_in, ".xyz")) {
+        aim_xyz_geometry geo;
+        if (aim_xyz_parse_file(seed_in, 0, &geo) != AIM_OK) {
+            fprintf(stderr, "ERROR: failed to parse .xyz geometry %s\n", seed_in);
             return 1;
         }
-        print_mol_line(target, &sum);
-        return 0;
-    }
-
-    int32_t mcnt = 0;
-    if (aim_h5_molecule_count(target, &mcnt) == AIM_OK && mcnt > 0) {
-        for (int32_t i = 0; i < mcnt; ++i) {
-            char mid[256] = {0}, spec[2048];
-            if (aim_h5_molecule_id(target, i, (int32_t)sizeof(mid), mid) != AIM_OK) return 1;
-            if (snprintf(spec, sizeof(spec), "%s#%s", target, mid) >= (int)sizeof(spec)) return 1;
-            aim_cli_summary sum;
-            if (collect_summary(spec, AIM_OK, &sum) != AIM_OK) {
-                fprintf(stderr, "ERROR: verification failed for %s\n", spec);
-                return 1;
-            }
-            print_mol_line(mid, &sum);
+        if (snprintf(seed_wfx, sizeof(seed_wfx), "%s.xyz_seed.%d.wfx", out_path, aim_cli_pid()) >= (int)sizeof(seed_wfx)) {
+            aim_xyz_geometry_free(&geo);
+            return 2;
         }
-        return 0;
+        FILE *fw = fopen(seed_wfx, "wbx");
+        if (!fw) { aim_xyz_geometry_free(&geo); return 1; }
+        fprintf(fw, "<Title>\n  %s\n</Title>\n<Number of Nuclei>\n  %d\n</Number of Nuclei>\n"
+                    "<Net Charge>\n  %d\n</Net Charge>\n<Electronic Spin Multiplicity>\n  %d\n</Electronic Spin Multiplicity>\n"
+                    "<Atomic Numbers>\n", geo.title, (int)geo.n_atoms, (int)geo.net_charge, (int)geo.multiplicity);
+        for (int32_t a = 0; a < geo.n_atoms; ++a) fprintf(fw, "  %d\n", (int)llround(geo.atomic_Z[a]));
+        fputs("</Atomic Numbers>\n<Nuclear Cartesian Coordinates>\n", fw);
+        for (int32_t a = 0; a < geo.n_atoms; ++a) {
+            fprintf(fw, "  %.12f %.12f %.12f\n",
+                    geo.atom_xyz_bohr[3 * a + 0], geo.atom_xyz_bohr[3 * a + 1], geo.atom_xyz_bohr[3 * a + 2]);
+        }
+        fputs("</Nuclear Cartesian Coordinates>\n", fw);
+        int write_error = ferror(fw);
+        if (fclose(fw) != 0) write_error = 1;
+        aim_xyz_geometry_free(&geo);
+        if (write_error) { remove(seed_wfx); return 1; }
+        cleanup_seed = 1;
+    } else {
+        if (snprintf(seed_wfx, sizeof(seed_wfx), "%s", seed_in) >= (int)sizeof(seed_wfx)) return 2;
     }
 
-    aim_cli_summary sum;
-    if (collect_summary(target, AIM_OK, &sum) != AIM_OK) {
-        fprintf(stderr, "ERROR: verification failed for %s\n", target);
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    if (!ctx) {
+        if (cleanup_seed) (void)remove(seed_wfx);
         return 1;
     }
-    print_mol_line("root", &sum);
+    int32_t run_aim = !graph_only && aim_has_hdf5();
+    int32_t rc = aim_qc_compute_from_seed_wfx(ctx, seed_wfx, driver, out_path, iqa_mode, run_aim);
+    if (cleanup_seed) (void)remove(seed_wfx);
+
+    if (rc == AIM_OK && graph_only && aim_has_hdf5() && aim_is_h5_file(out_path)) {
+        aim_h5_project_options opt;
+        memset(&opt, 0, sizeof(opt));
+        opt.compute_iqa = AIM_H5_IQA_OFF;
+        opt.graph_only = 1;
+        opt.store_cartesian_ias = 1;
+        opt.scale_factor = 1.0;
+        int32_t ncps = 0, nat = 0;
+        rc = aim_h5_run_project_ext(ctx, out_path, &opt, &ncps, &nat);
+        aim_ctx_destroy(ctx);
+        if (rc != AIM_OK) {
+            fprintf(stderr, "ERROR: graph_only compute failed (rc=%d)\n", (int)rc);
+            return 1;
+        }
+        printf("GRAPH %s (driver=%s, cpus=%d, cps=%d, nat=%d)\n",
+               out_path, driver, (int)cpus, (int)ncps, (int)nat);
+        return 0;
+    }
+    aim_ctx_destroy(ctx);
+    if (rc != AIM_OK) {
+        fprintf(stderr, "ERROR: compute %s -> %s failed (rc=%d)\n", seed_in, out_path, (int)rc);
+        return 1;
+    }
+    printf("COMPUTED %s -> %s (driver=%s)\n", seed_in, out_path, driver);
     return 0;
+}
+
+static int cmd_inspect(int argc, char **argv)
+{
+    if (argc != 3) {
+        fprintf(stderr, "ERROR: usage: %s inspect <path>\n", AIM_CLI_NAME);
+        return 2;
+    }
+    const char *path = argv[2];
+    if (aim_has_hdf5() && aim_is_h5_file(path)) {
+        aim_cli_summary sum;
+        if (collect_summary(path, AIM_OK, &sum) == AIM_OK) {
+            print_mol_line(path, &sum);
+            return 0;
+        }
+        int32_t g_cps = 0, g_bonds = 0;
+        if (aim_h5_read_molecular_graph(path, &g_cps, &g_bonds, 0, NULL, NULL) == AIM_OK) {
+            printf("GRAPH-ONLY %s (cps=%d, bonds=%d)\n", path, (int)g_cps, (int)g_bonds);
+            return 0;
+        }
+    }
+    aim_wfx_4c_density *d = aim_wfx_4c_density_load_project_state(path, NULL);
+    if (d) {
+        cli_spinor_state info;
+        int32_t rc = cli_spinor_state_info(d, &info);
+        aim_wfx_4c_density_destroy(d);
+        if (rc != AIM_OK) return 1;
+        printf("INSPECT %s (centers=%d, spinors=%d, nelec=%.4f, state=%d, kind=%s, rdm_trace=%.9g)\n",
+               path, (int)info.n_centers, (int)info.n_spinors, info.electrons,
+               (int)info.state, info.kind, info.trace);
+        return 0;
+    }
+    aim_wfn *w = cli_load_any_wfn(NULL, path);
+    if (!w) {
+        fprintf(stderr, "ERROR: failed to load %s\n", path);
+        return 1;
+    }
+    printf("INSPECT %s (atoms=%d, nao=%d, nelec=%.4f)\n",
+           path, (int)aim_wfn_natoms(w), (int)aim_wfn_nao(w), aim_wfn_nelec(w));
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+static int cmd_graph(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "ERROR: usage: %s graph <path.aimh5> [--cpus N]\n", AIM_CLI_NAME);
+        return 2;
+    }
+    if (!aim_has_hdf5()) {
+        fprintf(stderr, "ERROR: aim graph requires HDF5 support\n");
+        return 1;
+    }
+    aim_cli_env_caps caps;
+    aim_cli_probe_env(&caps);
+    int32_t cpus = caps.default_cpus;
+    for (int i = 3; i < argc; ++i) {
+        if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "-j") == 0 || strcmp(argv[i], "--threads") == 0) &&
+            i + 1 < argc) {
+            if (!cli_parse_count(argv[++i], &cpus)) return 2;
+        } else return 2;
+    }
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    aim_h5_project_options opt;
+    memset(&opt, 0, sizeof(opt));
+    opt.compute_iqa = AIM_H5_IQA_OFF;
+    opt.graph_only = 1;
+    opt.store_cartesian_ias = 1;
+    opt.scale_factor = 1.0;
+    int32_t ncps = 0, nat = 0;
+    int32_t rc = aim_h5_run_project_ext(ctx, argv[2], &opt, &ncps, &nat);
+    aim_ctx_destroy(ctx);
+    if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
+        fprintf(stderr, "ERROR: aim graph failed (rc=%d)\n", (int)rc);
+        return 1;
+    }
+    int32_t gc = 0, gb = 0;
+    (void)aim_h5_read_molecular_graph(argv[2], &gc, &gb, 0, NULL, NULL);
+    printf("GRAPH %s (cps=%d, bonds=%d, nat=%d)\n", argv[2], (int)ncps, (int)gb, (int)nat);
+    return 0;
+}
+
+static int cmd_refine(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "ERROR: usage: %s refine <path.aimh5> [--basins 1,2] [--finer|--coarser|--scale S] [--c1] [--cpus N]\n",
+                AIM_CLI_NAME);
+        return 2;
+    }
+    if (!aim_has_hdf5()) {
+        fprintf(stderr, "ERROR: aim refine requires HDF5 support\n");
+        return 1;
+    }
+    aim_cli_env_caps caps;
+    aim_cli_probe_env(&caps);
+    int32_t cpus = caps.default_cpus;
+    int32_t sel[64] = {0};
+    aim_h5_project_options opt;
+    memset(&opt, 0, sizeof(opt));
+    opt.compute_iqa = AIM_H5_IQA_AUTO;
+    opt.scale_factor = 1.0;
+    opt.store_cartesian_ias = 1;
+    int suppress_cost = caps.quiet;
+
+    for (int i = 3; i < argc; ++i) {
+        if (strcmp(argv[i], "--basins") == 0 && i + 1 < argc) {
+            opt.n_selected_basins = parse_basin_csv(argv[++i], 64, sel);
+            if (opt.n_selected_basins < 1) return 2;
+            opt.selected_basins = sel;
+        } else if (strcmp(argv[i], "--finer") == 0) {
+            opt.scale_factor = 1.5;
+        } else if (strcmp(argv[i], "--coarser") == 0) {
+            opt.scale_factor = 0.6;
+        } else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
+            if (!cli_parse_real(argv[++i], &opt.scale_factor) || opt.scale_factor <= 0.0) return 2;
+        } else if (strcmp(argv[i], "--c1") == 0) {
+            opt.force_c1_symmetry = 1;
+        } else if (strcmp(argv[i], "--iqa") == 0 && i + 1 < argc) {
+            if (!parse_iqa_arg(argv[++i], &opt.compute_iqa)) return 2;
+        } else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "-j") == 0 || strcmp(argv[i], "--threads") == 0) &&
+                   i + 1 < argc) {
+            if (!cli_parse_count(argv[++i], &cpus)) return 2;
+        } else if (strcmp(argv[i], "-q") == 0 || strcmp(argv[i], "--quiet") == 0) {
+            suppress_cost = 1;
+        } else return 2;
+    }
+    print_cost_notice(&caps, suppress_cost);
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    int32_t ncps = 0, nat = 0;
+    int32_t rc = aim_h5_run_project_ext(ctx, argv[2], &opt, &ncps, &nat);
+    aim_ctx_destroy(ctx);
+    if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
+        fprintf(stderr, "ERROR: aim refine failed (rc=%d)\n", (int)rc);
+        return 1;
+    }
+    printf("REFINED %s (cps=%d, basins=%d, scale=%.2f, c1=%d)\n",
+           argv[2], (int)ncps, (int)nat, opt.scale_factor, (int)opt.force_c1_symmetry);
+    return 0;
+}
+
+static int cmd_grid(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "ERROR: usage: %s grid <path.aimh5> --field <f> [--spacing h] [--name g] [--cube out.cube]\n",
+                AIM_CLI_NAME);
+        return 2;
+    }
+    if (!aim_has_hdf5()) {
+        fprintf(stderr, "ERROR: aim grid requires HDF5 support\n");
+        return 1;
+    }
+    const char *field = "rho";
+    const char *gname = "default_grid";
+    const char *cube = NULL;
+    double spacing = 0.5;
+    int32_t cpus = 0;
+    for (int i = 3; i < argc; ++i) {
+        if (strcmp(argv[i], "--field") == 0 && i + 1 < argc) field = argv[++i];
+        else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) gname = argv[++i];
+        else if (strcmp(argv[i], "--cube") == 0 && i + 1 < argc) cube = argv[++i];
+        else if (strcmp(argv[i], "--spacing") == 0 && i + 1 < argc) {
+            if (!cli_parse_real(argv[++i], &spacing) || spacing <= 0.0) return 2;
+        }
+        else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "-j") == 0) && i + 1 < argc) { if (!cli_parse_count(argv[++i], &cpus)) return 2; }
+        else return 2;
+    }
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    int32_t rc = aim_h5_generate_grid(ctx, argv[2], gname, field, spacing, cube);
+    aim_ctx_destroy(ctx);
+    if (rc != AIM_OK) {
+        fprintf(stderr, "ERROR: aim_h5_generate_grid rc=%d\n", (int)rc);
+        return 1;
+    }
+    printf("GRID %s name=%s field=%s spacing=%.4f cube=%s\n",
+           argv[2], gname, field, spacing, cube ? cube : "none");
+    return 0;
+}
+
+static int cmd_transition(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "ERROR: usage: %s transition <wfn0.{wfx,xyz}> [<wfn1.{wfx,xyz}>] [--de AU]\n", AIM_CLI_NAME);
+        return 2;
+    }
+    const char *p0 = argv[2];
+    const char *p1 = NULL;
+    double de = 0.0;
+    for (int i = 3; i < argc; ++i) {
+        if (strcmp(argv[i], "--de") == 0 && i + 1 < argc) {
+            if (!cli_parse_real(argv[++i], &de)) return 2;
+        }
+        else if (!p1 && argv[i][0] != '-') p1 = argv[i];
+        else return 2;
+    }
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
+    aim_wfn *w0 = cli_load_any_wfn(ctx, p0);
+    aim_wfn *w1 = p1 ? cli_load_any_wfn(ctx, p1) : NULL;
+    if (!ctx || !w0 || (p1 && !w1)) {
+        if (w1) aim_wfn_destroy(w1);
+        if (w0) aim_wfn_destroy(w0);
+        if (ctx) aim_ctx_destroy(ctx);
+        return 1;
+    }
+    int32_t nat = aim_wfn_natoms(w0);
+    aim_state_interaction_atom *ats = (aim_state_interaction_atom *)calloc((size_t)(nat > 0 ? nat : 1), sizeof(*ats));
+    aim_state_interaction_report rep;
+    int32_t rc = ats ? aim_eval_state_interaction(ctx, w0, w1, NULL, de, 14, 38, ats, &rep) : AIM_ERR_NOMEM;
+    if (rc == AIM_OK) {
+        printf("TRANSITION <Psi0|Op|Psi1> dE=%.6f Ha ov=%.2e sum_q=%.2e f=%.6f R=%.6e closure_mu=%.2e closure_mag=%.2e\n",
+               rep.delta_E_au, rep.overlap_01, rep.sum_q_trans, rep.oscillator_strength_len,
+               rep.rotatory_strength_cgs_au, rep.closure_error_mu, rep.closure_error_mag);
+        for (int32_t a = 0; a < nat; ++a) {
+            printf("  atom %d: q=%.5f mu_loc=(%.4f,%.4f,%.4f) mu_ct=(%.4f,%.4f,%.4f)\n",
+                   (int)(a + 1), ats[a].q_trans,
+                   ats[a].dipole_local[0], ats[a].dipole_local[1], ats[a].dipole_local[2],
+                   ats[a].dipole_flux_ct[0], ats[a].dipole_flux_ct[1], ats[a].dipole_flux_ct[2]);
+        }
+    }
+    free(ats);
+    if (w1) aim_wfn_destroy(w1);
+    aim_wfn_destroy(w0);
+    aim_ctx_destroy(ctx);
+    return (rc == AIM_OK) ? 0 : 1;
+}
+
+static int cmd_fci(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "ERROR: usage: %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [options]\n", AIM_CLI_NAME);
+        return 2;
+    }
+    const char *spec = argv[2];
+    const char *basis = NULL;
+    const char *neo_basis = "prot-sp-iso";
+    const char *out_path = NULL;
+    int use_eto = 0, use_neo = 0, use_rel = 0, do_series = 0, clamped = 1, clamped_set = 0;
+    double c_au = 137.035999084;
+    double ef[3] = {0.0, 0.0, 0.0}, bf[3] = {0.0, 0.0, 0.0};
+    double R = 2.0;
+    int r_set = 0, c_set = 0;
+
+    for (int i = 3; i < argc; ++i) {
+        if (strcmp(argv[i], "--basis") == 0 && i + 1 < argc) basis = argv[++i];
+        else if (strcmp(argv[i], "--neo-basis") == 0 && i + 1 < argc) { neo_basis = argv[++i]; use_neo = 1; }
+        else if (strcmp(argv[i], "--eto") == 0) use_eto = 1;
+        else if (strcmp(argv[i], "--neo") == 0) use_neo = 1;
+        else if (strcmp(argv[i], "--rel") == 0) use_rel = 1;
+        else if (strcmp(argv[i], "--series") == 0) do_series = 1;
+        else if (strcmp(argv[i], "--clamped") == 0) { clamped = 1; clamped_set = 1; }
+        else if (strcmp(argv[i], "--cm") == 0) { clamped = 0; clamped_set = 1; }
+        else if (strcmp(argv[i], "--c") == 0 && i + 1 < argc) {
+            if (!cli_parse_real(argv[++i], &c_au) || c_au <= 0.0) return 2;
+            c_set = 1;
+        }
+        else if (strcmp(argv[i], "--R") == 0 && i + 1 < argc) {
+            if (!cli_parse_real(argv[++i], &R) || R <= 0.0) return 2;
+            r_set = 1;
+        }
+        else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out_path = argv[++i];
+        else if (strcmp(argv[i], "--field") == 0 && i + 1 < argc) {
+            if (!cli_parse_vector(argv[++i], ef)) return 2;
+        } else if (strcmp(argv[i], "--bfield") == 0 && i + 1 < argc) {
+            if (!cli_parse_vector(argv[++i], bf)) return 2;
+        } else {
+            fprintf(stderr, "ERROR: unknown or incomplete fci option %s\n", argv[i]);
+            return 2;
+        }
+    }
+
+    if (!basis) basis = do_series ? "cc-pvdz" : "epr-iii";
+    if (do_series && (out_path || c_set || use_rel || use_eto || clamped_set ||
+                      ef[0] || ef[1] || ef[2] || bf[0] || bf[1] || bf[2])) {
+        fprintf(stderr, "ERROR: --series runs all four rungs at prescribed fields and c\n");
+        return 2;
+    }
+    if (do_series && (strcmp(spec, "h2+") == 0 || strcmp(spec, "H2+") == 0 ||
+                      strcmp(spec, "hd+") == 0 || strcmp(spec, "HD+") == 0)) {
+        int is_hd = (strcmp(spec, "hd+") == 0 || strcmp(spec, "HD+") == 0) ? 1 : 0;
+        aim_ctx *sctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
+        if (!sctx) return 1;
+        aim_h2p_series_report rep;
+        int32_t rc_s = aim_eval_h2p_hd_series(sctx, is_hd, R, basis, neo_basis, 0.002, &rep);
+        if (rc_s == AIM_OK) {
+            printf("H2+/HD+ 4-Rung Series (%s) | Classical Comparator Line R_cl=%.4f (z_A=%.4f, z_B=%.4f) | E0 (spectroscopic threshold)=%.8f Ha <R> (variational reference)=%.5f bohr nu01 (measured)=%.4f cm^-1\n",
+                   is_hd ? "HD+" : "H2+", rep.classical_R_bohr,
+                   rep.classical_nuclei_z_bohr[0], rep.classical_nuclei_z_bohr[1],
+                   rep.E_exp_ha, rep.R_exp_bohr, rep.nu01_exp_cm1);
+            printf("  Unavailable observables are printed as nan, unavailable CP counts and ranks as -1.\n");
+            printf("  Lab-Pinned GTO NEO-FCI (%s / %s): NR E0=%.8f Ha | positive-energy Dirac-Coulomb-Gaunt E0=%.8f Ha\n",
+                   basis, neo_basis, rep.gto_neo_fci_nr_E0_ha, rep.gto_neo_fci_4c_E0_ha);
+            printf("  Independent spin-averaged three-body Pauli benchmark, order alpha^2\n"
+                   "    Lowest J=0 energy %.10f Ha | %d nuclear sine modes | %d xi x %d eta electronic functions\n"
+                   "    Isotropic shielding from the direct spin-field term and J=1 current response\n"
+                   "    H(A) %.6f ppm | %s(B) %.6f ppm | electron 1-|g_bound|/2 %.6f ppm\n",
+                   rep.sigma_pauli_ground_energy_ha, rep.sigma_pauli_modes_radial,
+                   rep.sigma_pauli_nxi, rep.sigma_pauli_neta, rep.sigma_pauli_ppm[0],
+                   is_hd ? "D" : "H", rep.sigma_pauli_ppm[1], rep.sigma_pauli_electron_ppm);
+            for (int r = 0; r < 4; ++r) {
+                const aim_h2p_series_rung *rg = &rep.rungs[r];
+                printf("  [%d] %-34s | Joint=%d | E0=%.8f Ha (|dE_exp|=%.2e Ha, %.3f cm^-1) | <R>=%.5f <1/R>=%.5f\n"
+                       "      Expectation: %s\n"
+                       "      JointCP(R*=%.5f, ze*=%.5f, rank=%d, sig=%d) joint(NA=%.6f NB=%.6f dN=%.3e) | CompLine(NA=%.6f NB=%.6f zBCP=%.5f)\n"
+                       "      SpaceCP={%d,%d,%d,%d} | Spacetime(statRank=%d, evtRank=%d, evtSig=%d) | Stark c2_ex=%.4f c2_mod=%.4f shiftErr=%.2e | NMR(%.3f, %.3f) ppm\n",
+                       r, rg->label, rg->is_joint_manifold, rg->E0_ha, rg->abs_err_vs_exp_ha, rg->abs_err_vs_exp_cm1,
+                       rg->exp_R_bohr, rg->exp_inv_R_au, rg->expectation_definition,
+                       rg->joint_R_star_bohr, rg->joint_ze_rel_star_bohr, rg->joint_hess_rank, rg->joint_hess_sig,
+                       rg->joint_N_A, rg->joint_N_B, rg->joint_delta_N_BA,
+                       rg->comp_line_N_A, rg->comp_line_N_B, rg->comp_line_z_bcp_bohr,
+                       rg->space_cp_nbrc[0], rg->space_cp_nbrc[1], rg->space_cp_nbrc[2], rg->space_cp_nbrc[3],
+                       rg->spacetime_stationary_rank4, rg->spacetime_event_rank4, rg->spacetime_event_sig4,
+                       rg->stark_c2_exact_par, rg->stark_c2_model_par, rg->origin_shift_10bohr_err,
+                       rg->nmr_sigma_A_ppm, rg->nmr_sigma_B_ppm);
+                printf("      nu01=%.4f cm^-1 | coherent event time=%.8g au, midpoint z=%.8g bohr, gap=%.8g Ha\n"
+                       "      Shielding contributions (ppm): diamagnetic=(%.6f, %.6f), clamped electronic=(%.6f, %.6f)\n",
+                       rg->nu01_cm1, rg->spacetime_event_txyz[0], rg->spacetime_event_txyz[3], rg->spacetime_gap_ha,
+                       rg->nmr_sigma_dia_A_ppm, rg->nmr_sigma_dia_B_ppm, rg->nmr_sigma_clamped_A_ppm,
+                       rg->nmr_sigma_clamped_B_ppm);
+            }
+        }
+        if (rc_s != AIM_OK) fprintf(stderr, "ERROR: %s series failed (rc=%d)\n", spec, (int)rc_s);
+        aim_ctx_destroy(sctx);
+        return (rc_s == AIM_OK) ? 0 : 1;
+    }
+
+    if (do_series) {
+        fprintf(stderr, "ERROR: --series supports h2+ and hd+\n");
+        return 2;
+    }
+    int32_t nat = 2, net_chg = 0, mult = 2;
+    double Z[16] = {1.0, 1.0};
+    double mass[16] = {1836.15267343, 1836.15267343};
+    double xyz[48] = {0.0, 0.0, -0.5 * R, 0.0, 0.0, 0.5 * R};
+    int preset = 0;
+
+    if (strcmp(spec, "h") == 0 || strcmp(spec, "H") == 0) {
+        preset = 1; nat = 1; Z[0] = 1.0; Z[1] = 0.0; net_chg = 0; mult = 2;
+        xyz[0] = xyz[1] = xyz[2] = 0.0;
+    } else if (strcmp(spec, "h2+") == 0 || strcmp(spec, "H2+") == 0) {
+        preset = 1; nat = 2; Z[0] = 1.0; Z[1] = 1.0; net_chg = 1; mult = 2;
+    } else if (strcmp(spec, "d2+") == 0 || strcmp(spec, "D2+") == 0) {
+        preset = 1; nat = 2; Z[0] = 1.0; Z[1] = 1.0;
+        mass[0] = mass[1] = 3670.48296788; net_chg = 1; mult = 2;
+        if (!clamped_set) clamped = 0;
+    } else if (strcmp(spec, "hd+") == 0 || strcmp(spec, "HD+") == 0) {
+        preset = 1; nat = 2; Z[0] = 1.0; Z[1] = 1.0;
+        mass[0] = 1836.15267343; mass[1] = 3670.48296788; net_chg = 1; mult = 2;
+        if (!clamped_set) clamped = 0;
+    } else if (strcmp(spec, "h2") == 0 || strcmp(spec, "H2") == 0) {
+        preset = 1; nat = 2; Z[0] = 1.0; Z[1] = 1.0; net_chg = 0; mult = 1;
+        if (!r_set) R = 1.4;
+        xyz[2] = -0.5 * R; xyz[5] = 0.5 * R;
+    }
+
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
+    if (!ctx) return 1;
+
+    if (!preset) {
+        aim_xyz_geometry geo = {0};
+        if (aim_xyz_parse_file(spec, 0, &geo) != AIM_OK || geo.n_atoms <= 0 || geo.n_atoms > 16) {
+            aim_xyz_geometry_free(&geo);
+            aim_ctx_destroy(ctx);
+            fprintf(stderr, "ERROR: cannot parse XYZ file %s\n", spec);
+            return 1;
+        }
+        nat = geo.n_atoms;
+        net_chg = geo.net_charge;
+        mult = geo.multiplicity;
+        for (int32_t a = 0; a < nat; ++a) {
+            Z[a] = geo.atomic_Z[a];
+            mass[a] = geo.nuclear_mass_au[a];
+            xyz[3 * a + 0] = geo.atom_xyz_bohr[3 * a + 0];
+            xyz[3 * a + 1] = geo.atom_xyz_bohr[3 * a + 1];
+            xyz[3 * a + 2] = geo.atom_xyz_bohr[3 * a + 2];
+        }
+        aim_xyz_geometry_free(&geo);
+    }
+
+    if (use_eto) {
+        int64_t nelec = -(int64_t)net_chg;
+        for (int32_t a = 0; a < nat; ++a) nelec += (int)Z[a];
+        if (nat > 2 || use_neo || out_path || (nelec != 1 && nelec != 2)) {
+            fprintf(stderr, "ERROR: unsupported ETO geometry, sector, or output request\n");
+            aim_ctx_destroy(ctx);
+            return 2;
+        }
+        if (mult && mult != (nelec == 1 ? 2 : 1)) {
+            fprintf(stderr, "ERROR: ETO requires a one-electron doublet or two-electron singlet\n");
+            aim_ctx_destroy(ctx);
+            return 2;
+        }
+        if (!preset && nat == 2) {
+            /* The ETO interface places the two foci on z about the origin. */
+            double dz = xyz[5] - xyz[2];
+            double dx = xyz[3] - xyz[0], dy = xyz[4] - xyz[1];
+            R = hypot(hypot(dx, dy), dz);
+            if ((ef[0] || ef[1] || ef[2] || bf[0] || bf[1] || bf[2]) &&
+                (dx || dy || dz < 0.0 || xyz[0] || xyz[1] || xyz[2] != -0.5 * dz)) {
+                fprintf(stderr, "ERROR: ETO field calculations require centered axial XYZ coordinates\n");
+                aim_ctx_destroy(ctx);
+                return 2;
+            }
+        }
+        if (nelec == 2) {
+            if (use_rel || !clamped || c_set || ef[0] || ef[1] || bf[0] || bf[1] || bf[2]) {
+                fprintf(stderr, "ERROR: two-electron ETO supports the clamped axial NR singlet only\n");
+                aim_ctx_destroy(ctx);
+                return 2;
+            }
+            double energy = 0.0, cusp = 0.0;
+            int32_t status = aim_run_eto_2e_fci(ctx, R, Z[0], nat == 2 ? Z[1] : 0.0, ef[2], 0, 0, &energy, &cusp);
+            if (status == AIM_OK) printf("ETO_2E_FCI E=%.10f Ha | cusp=%.4f\n", energy, cusp);
+            aim_ctx_destroy(ctx);
+            return status == AIM_OK ? 0 : 1;
+        }
+        aim_eto_dm_config ecfg;
+        aim_eto_dm_config_default(&ecfg);
+        ecfg.R_bohr = (nat == 1) ? 2.0 : R;
+        ecfg.Z_A = Z[0];
+        ecfg.Z_B = (nat == 1) ? 0.0 : Z[1];
+        ecfg.mass_A_me = mass[0];
+        ecfg.mass_B_me = (nat == 2) ? mass[1] : 0.0;
+        ecfg.c_au = use_rel || c_set ? c_au : 1e8;
+        ecfg.clamped_bo = clamped;
+        ecfg.m_max = 1;
+        memcpy(ecfg.e_field_au, ef, sizeof(ef));
+        memcpy(ecfg.b_field_au, bf, sizeof(bf));
+
+        aim_eto_dm_result eres;
+        if (aim_run_eto_dirac_maxwell(ctx, &ecfg, &eres) != AIM_OK) {
+            aim_ctx_destroy(ctx);
+            return 1;
+        }
+        printf("ETO_DIRAC_MAXWELL E=%.10f Ha | T_beta=%.8f | N_A=%.6f N_B=%.6f | sigma_A=%.4f ppm sigma_B=%.4f ppm | cusp=%.4f\n",
+               eres.E_total_ha, eres.T_beta_ha, eres.N_A, eres.N_B,
+               eres.sigma_iso_A_ppm, eres.sigma_iso_B_ppm, eres.cusp_slope_ratio_A);
+        aim_ctx_destroy(ctx);
+        return 0;
+    }
+
+    aim_fci_config fcfg;
+    aim_fci_config_default(&fcfg);
+    fcfg.basis_name = basis;
+    fcfg.neo_basis_name = neo_basis;
+    fcfg.net_charge = net_chg;
+    fcfg.multiplicity = mult;
+    fcfg.c_au = c_au;
+    fcfg.clamped_bo = clamped;
+    fcfg.enable_neo_fci = use_neo;
+    fcfg.enable_relativistic = use_rel;
+    memcpy(fcfg.e_field_au, ef, sizeof(ef));
+    memcpy(fcfg.b_field_au, bf, sizeof(bf));
+
+    aim_fci_result fres = {0};
+    int32_t rc = aim_run_fci(ctx, nat, Z, mass, xyz, &fcfg, &fres);
+    if (rc == AIM_OK) {
+        printf("AIM_FCI basis=%s neo=%d rel=%d ndet=%d E0=%.10f Ha | mu_z=%.6f | alpha_zz_sos=%.5f | cusp=%.4f | sigma=(%.3f,%.3f) ppm\n",
+               basis, use_neo, use_rel, (int)fres.n_det, fres.energies_ha[0],
+               fres.dipole_au[2], fres.alpha_sos_au[8], fres.cusp_slope_ratio,
+               fres.nmr_sigma_iso_ppm[0], fres.nmr_sigma_iso_ppm[1]);
+        if (out_path && !fres.root_wfn[0]) rc = AIM_ERR_UNSUPPORTED;
+        if (out_path && fres.root_wfn[0]) {
+            size_t olen = strlen(out_path);
+            if (olen >= 4 && strcmp(out_path + olen - 4, ".wfx") == 0) {
+                rc = aim_wfn_write_wfx3(fres.root_wfn[0], out_path);
+            } else {
+                rc = is_foreign_existing_file(out_path) ? AIM_ERR_ARG : aim_h5_project_create(out_path, "AIM Full CI");
+                if (rc == AIM_OK) rc = aim_h5_add_wfn_molecule(out_path, "aim_fci", fres.root_wfn[0], "AIM Full CI");
+            }
+        }
+    }
+    if (rc != AIM_OK) fprintf(stderr, "ERROR: FCI calculation or export failed (rc=%d)\n", (int)rc);
+    aim_fci_result_free(&fres);
+    aim_ctx_destroy(ctx);
+    return (rc == AIM_OK) ? 0 : 1;
+}
+
+static int cmd_magnetic(int argc, char **argv)
+{
+    int qc = argc == 9 && strcmp(argv[2], "--qc-current-moment") == 0;
+    if (argc != 3 && !qc) {
+        fprintf(stderr, "Usage: %s magnetic [--qc-current-moment <iso|zz> <native_field_au>"
+                        " <tol_mol> <tol_reg> <tol_end>] <path>\n", AIM_CLI_NAME);
+        return 2;
+    }
+    cli_qc_reference ref;
+    int zz = qc && strcmp(argv[3], "zz") == 0;
+    if (qc && ((!zz && strcmp(argv[3], "iso") != 0) || !cli_parse_qc_reference(argv + 4, &ref))) {
+        fprintf(stderr, "ERROR: --qc-current-moment requires iso or zz, a finite reference, and three positive tolerances\n");
+        return 2;
+    }
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
+    aim_wfn *w = cli_load_any_wfn(ctx, argv[qc ? 8 : 2]);
+    if (!ctx || !w) {
+        if (w) aim_wfn_destroy(w);
+        if (ctx) aim_ctx_destroy(ctx);
+        return 1;
+    }
+    int32_t nat = aim_wfn_natoms(w);
+    aim_magnetic_atom_result *ats = (aim_magnetic_atom_result *)calloc((size_t)(nat > 0 ? nat : 1), sizeof(*ats));
+    aim_magnetic_response_report rep;
+    int32_t rc = ats ? aim_eval_magnetic_response(ctx, w, qc ? 42 : 14, qc ? 242 : 38, ats, NULL, &rep) : AIM_ERR_NOMEM;
+    if (rc == AIM_OK) {
+        printf("GIAO_CPHF_CURRENT_MOMENT chi_iso=%.9g Gaussian_au (local=%.9g + flux=%.9g) keith_frac=%.3f closure=%.2e n_negative_rotation_curvatures=%d\n",
+               rep.chi_iso_mol_au, rep.chi_iso_keith_local_sum_au, rep.chi_iso_flux_corr_sum_au,
+               rep.keith_local_fraction, rep.closure_error_chi, (int)rep.n_negative_rotation_curvatures);
+        for (int32_t a = 0; a < nat; ++a) {
+            printf("  atom %d: chi_iso=%.6f nmr_sigma_iso=%.4f ppm (intra=%.4f + neigh_flux=%.4f)\n",
+                   (int)(a + 1), ats[a].chi_iso_total_au, ats[a].nmr_sigma_iso_ppm,
+                   ats[a].nmr_sigma_intra_basin_ppm, ats[a].nmr_sigma_neighbor_flux_ppm);
+        }
+        if (qc) {
+            double regional = 0.0;
+            for (int32_t a = 0; a < nat; ++a)
+                regional += zz ? ats[a].chi_zz_total_au : ats[a].chi_iso_total_au;
+            double c2 = AIM_C_AU * AIM_C_AU;
+            double molecular = c2 * (zz ? rep.chi_zz_mol_au : rep.chi_iso_mol_au);
+            regional *= c2;
+            double residuals[3];
+            int pass = cli_qc_residuals(&ref, molecular, regional, residuals);
+            int stable = rep.n_negative_rotation_curvatures == 0 &&
+                         (isnan(rep.smallest_rotation_curvature_ha) || rep.smallest_rotation_curvature_ha > 0.0);
+            printf("QC_CURRENT_MOMENT status=%s component=%s units=field_au native_reference=caller_supplied"
+                   " native=%.17g AIM_molecular=%.17g AIM_regional=%.17g"
+                   " d_mol_native=%+.9g tol_mol=%.9g d_reg_mol=%+.9g tol_reg=%.9g"
+                   " d_reg_native=%+.9g tol_end=%.9g min_magnetic_rotation_curvature_Ha=%.9g\n",
+                   !stable ? "unresolved_magnetic_instability" : pass ? "passed" : "failed",
+                   argv[3], ref.native, molecular, regional, residuals[0], ref.molecular_tolerance,
+                   residuals[1], ref.regional_tolerance, residuals[2], ref.end_to_end_tolerance,
+                   rep.smallest_rotation_curvature_ha);
+            if (!stable || !pass) rc = AIM_ERR_CONVERGE;
+        }
+    }
+    free(ats);
+    aim_wfn_destroy(w);
+    aim_ctx_destroy(ctx);
+    return (rc == AIM_OK) ? 0 : 1;
+}
+
+static int cmd_scene(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "Usage: %s scene <path> [--format js|json|svg|u3d] [--out file] [--title title]\n", AIM_CLI_NAME);
+        return 2;
+    }
+    const char *in_path = argv[2];
+    const char *fmt = "json";
+    const char *out_path = NULL;
+    const char *title = NULL;
+    char out_buf[2048];
+    for (int i = 3; i < argc; ++i) {
+        if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) fmt = argv[++i];
+        else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out_path = argv[++i];
+        else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) title = argv[++i];
+        else return 2;
+    }
+    if (strcmp(fmt, "json") && strcmp(fmt, "js") && strcmp(fmt, "svg") && strcmp(fmt, "u3d")) return 2;
+    if (!out_path) {
+        int n = snprintf(out_buf, sizeof(out_buf), "%s.%s", in_path, fmt);
+        if (n < 0 || (size_t)n >= sizeof(out_buf)) return 2;
+        out_path = out_buf;
+    }
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
+    aim_wfn *wfn = cli_load_any_wfn(ctx, in_path);
+    if (!ctx || !wfn) {
+        if (wfn) aim_wfn_destroy(wfn);
+        if (ctx) aim_ctx_destroy(ctx);
+        fprintf(stderr, "ERROR: failed to load %s for scene export\n", in_path);
+        return 1;
+    }
+    aim_scene sc;
+    int32_t rc = aim_scene_build(ctx, wfn, in_path, AIM_SCENE_ALL, &sc);
+    aim_wfn_destroy(wfn);
+    aim_ctx_destroy(ctx);
+    if (rc == AIM_OK && title) {
+        size_t length = strlen(title);
+        if (length >= sizeof(sc.title)) rc = AIM_ERR_RANGE;
+        else memcpy(sc.title, title, length + 1);
+    }
+    if (rc == AIM_OK) {
+        if (strcmp(fmt, "js") == 0) rc = aim_scene_export_web_js(&sc, "mol", 0, out_path);
+        else if (strcmp(fmt, "svg") == 0) rc = aim_scene_export_svg(&sc, out_path);
+        else if (strcmp(fmt, "u3d") == 0) rc = aim_scene_export_u3d(&sc, out_path);
+        else rc = aim_scene_export_json(&sc, out_path);
+    }
+    int32_t ncps = sc.n_cps, nlines = sc.n_lines;
+    aim_scene_free(&sc);
+    if (rc != AIM_OK) {
+        fprintf(stderr, "ERROR: scene export failed (rc=%d)\n", (int)rc);
+        return 1;
+    }
+    printf("SCENE %s -> %s (format=%s, cps=%d, lines=%d)\n", in_path, out_path, fmt, (int)ncps, (int)nlines);
+    return 0;
+}
+
+/* JSON-RPC IDs are echoed as complete validated tokens, preserving escaped
+ * strings and numeric IDs without converting through floating point. */
+static void mcp_begin(const char *id)
+{
+    fputs("{\"jsonrpc\":\"2.0\",\"id\":", stdout);
+    if (id) fwrite(id, 1, (size_t)(aim_json_value_end(id, 0) - id), stdout);
+    else fputs("null", stdout);
+}
+
+static void mcp_error(const char *id, int code, const char *message)
+{
+    mcp_begin(id);
+    printf(",\"error\":{\"code\":%d,\"message\":", code);
+    write_json_str(stdout, message);
+    fputs("}}\n", stdout);
+}
+
+static void mcp_tool_result(const char *id, const char *text, int is_error)
+{
+    mcp_begin(id);
+    fputs(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":", stdout);
+    write_json_str(stdout, text);
+    fputs("}]", stdout);
+    if (is_error) fputs(",\"isError\":true", stdout);
+    else { fputs(",\"structuredContent\":", stdout); fputs(text, stdout); }
+    fputs("}}\n", stdout);
+}
+
+static const char *mcp_member(const char *obj, const char *key)
+{
+    if (!obj || *obj != '{') return NULL;
+    return aim_json_find_key_in_section(obj, aim_json_value_end(obj, 0), key);
+}
+
+static void cli_json_number(char buf[32], double value)
+{
+    if (isfinite(value)) snprintf(buf, 32, "%.17g", value);
+    else strcpy(buf, "null");
+}
+
+/* A graph-only file or raw wavefunction may have no integrated populations. */
+static int cli_summary_json(const char *path, char *buf, size_t cap)
+{
+    aim_cli_summary s;
+    if (aim_has_hdf5() && aim_is_h5_file(path) && collect_summary(path, AIM_OK, &s) == AIM_OK) {
+        char pop[32], lap[32];
+        cli_json_number(pop, s.sum_N);
+        cli_json_number(lap, s.sum_L);
+        snprintf(buf, cap, "{\"status\":\"ok\",\"n_atoms\":%d,\"n_cps\":%d,\"euler\":%d,\"sum_N\":%s,\"sum_L\":%s}",
+                 (int)s.nat, (int)s.ncps, (int)s.euler, pop, lap);
+        return 1;
+    }
+    aim_wfn *w = cli_load_any_wfn(NULL, path);
+    if (!w) return 0;
+    snprintf(buf, cap, "{\"status\":\"ok\",\"n_atoms\":%d}", (int)aim_wfn_natoms(w));
+    aim_wfn_destroy(w);
+    return 1;
+}
+
+static void mcp_list_selectors(const char *id)
+{
+    mcp_begin(id);
+    fputs(",\"result\":{\"content\":[", stdout);
+    int first = 1;
+    for (int32_t i = 0; i < aim_selector_count(); ++i) {
+        aim_selector_info s;
+        if (aim_selector_get(i, &s) != AIM_OK) continue;
+        if (!first) putchar(',');
+        first = 0;
+        char desc[512];
+        snprintf(desc, sizeof(desc), "%s (tier %d): %s", s.id, (int)s.tier, s.verdict);
+        fputs("{\"type\":\"text\",\"text\":", stdout);
+        write_json_str(stdout, desc);
+        putchar('}');
+    }
+    printf("],\"structuredContent\":{\"n_selectors\":%d}}}\n", (int)aim_selector_count());
+}
+
+static void mcp_call(const char *id, const char *params)
+{
+    const char *name = mcp_member(params, "name");
+    const char *args = mcp_member(params, "arguments");
+    if (!name || *name != '"' || (args && *args != '{')) {
+        mcp_error(id, -32602, "Expected a tool name and an arguments object");
+        return;
+    }
+    if (aim_json_string_equal(name, "aim_selectors")) {
+        mcp_list_selectors(id);
+        return;
+    }
+    int inspect = aim_json_string_equal(name, "aim_inspect");
+    if (!inspect && !aim_json_string_equal(name, "aim_gasscf")) {
+        mcp_error(id, -32602, "Unknown tool");
+        return;
+    }
+    char path[16384], body[512];
+    if (!aim_json_decode_string(mcp_member(args, "path"), path, sizeof(path)) || !path[0]) {
+        mcp_error(id, -32602, "Expected a nonempty path in arguments");
+        return;
+    }
+    if (inspect) {
+        if (cli_summary_json(path, body, sizeof(body))) mcp_tool_result(id, body, 0);
+        else mcp_tool_result(id, "Unable to read wavefunction or AIM summary", 1);
+        return;
+    }
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    aim_wfn *wfn = ctx ? cli_load_any_wfn(ctx, path) : NULL;
+    aim_gasscf_plan plan;
+    int32_t rc = wfn ? aim_select_gasscf_active_space(ctx, wfn, 0, NULL, 6, "dirac", &plan, 0, NULL)
+                     : AIM_ERR_IO;
+    if (wfn) aim_wfn_destroy(wfn);
+    if (ctx) aim_ctx_destroy(ctx);
+    if (rc != AIM_OK) {
+        mcp_tool_result(id, "Could not compute an active-space plan from this wavefunction", 1);
+        return;
+    }
+    snprintf(body, sizeof(body), "{\"n_orb\":%d,\"n_active_orb\":%d,\"n_active_elec\":%d}",
+             (int)plan.n_orb, (int)plan.n_active_orb, (int)plan.n_active_elec);
+    mcp_tool_result(id, body, 0);
+}
+
+static void mcp_dispatch(const char *line)
+{
+    const char *obj = aim_json_ws(line);
+    const char *end = aim_json_value_end(obj, 0);
+    if (!end || *aim_json_ws(end)) { mcp_error(NULL, -32700, "Parse error"); return; }
+    const char *id = mcp_member(obj, "id");
+    const char *method = mcp_member(obj, "method");
+    const char *params = mcp_member(obj, "params");
+    if (!aim_json_string_equal(mcp_member(obj, "jsonrpc"), "2.0") || !method || *method != '"' ||
+        (id && *id != '"' && *id != '-' && !isdigit((unsigned char)*id))) {
+        mcp_error(NULL, -32600, "Invalid Request");
+        return;
+    }
+    if (!id) return; /* Notifications never receive a response on stdio. */
+    if (params && *params != '{') {
+        mcp_error(id, -32602, "Expected an object for params");
+    } else if (aim_json_string_equal(method, "initialize")) {
+        mcp_begin(id);
+        printf(",\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},"
+               "\"serverInfo\":{\"name\":");
+        write_json_str(stdout, AIM_CLI_NAME);
+        printf(",\"version\":\"%d.%d.%d\"}}}\n", aim_version_major(), aim_version_minor(), aim_version_patch());
+    } else if (aim_json_string_equal(method, "ping")) {
+        mcp_begin(id); fputs(",\"result\":{}}\n", stdout);
+    } else if (aim_json_string_equal(method, "tools/list")) {
+        mcp_begin(id);
+        fputs(",\"result\":{\"tools\":["
+              "{\"name\":\"aim_inspect\",\"description\":\"Inspect AIM HDF5/WFX/XYZ summary\","
+              "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},"
+              "{\"name\":\"aim_selectors\",\"description\":\"List selector fields and tiers\","
+              "\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+              "{\"name\":\"aim_gasscf\",\"description\":\"Compute an AIM active-space plan\","
+              "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}}\n", stdout);
+    } else if (aim_json_string_equal(method, "tools/call")) {
+        mcp_call(id, params);
+    } else {
+        mcp_error(id, -32601, "Method not found");
+    }
+}
+
+static int cmd_mcp(void)
+{
+    char line[16384];
+    for (;;) {
+        size_t len = 0;
+        int c, invalid = 0;
+        while ((c = fgetc(stdin)) != EOF && c != '\n') {
+            if (c == 0 || len + 1 >= sizeof(line)) invalid = 1;
+            else line[len++] = (char)c;
+        }
+        if (ferror(stdin)) return 1;
+        line[len] = '\0';
+        if (invalid) mcp_error(NULL, -32700, "Invalid or oversized message");
+        else if (*aim_json_ws(line)) mcp_dispatch(line);
+        if (fflush(stdout) == EOF || ferror(stdout)) return 1;
+        if (c == EOF) return 0;
+    }
+}
+
+#ifndef _WIN32
+static int http_send_all(int fd, const char *p, size_t len)
+{
+    while (len) {
+        ssize_t n = send(fd, p, len, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return 0;
+        p += n;
+        len -= (size_t)n;
+    }
+    return 1;
+}
+
+static int http_token_char(unsigned char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+           (c >= 'a' && c <= 'z') || (c && strchr("!#$%&'*+-.^_`|~", c));
+}
+
+static int http_headers_ok(const char *p, int need_host)
+{
+    int has_host = 0;
+    while (*p != '\r') {
+        const char *name = p;
+        while (http_token_char((unsigned char)*p)) ++p;
+        if (p == name || *p != ':') return 0;
+        int host = p - name == 4 && tolower((unsigned char)name[0]) == 'h' &&
+                   tolower((unsigned char)name[1]) == 'o' && tolower((unsigned char)name[2]) == 's' &&
+                   tolower((unsigned char)name[3]) == 't';
+        ++p;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (host && (has_host || *p == '\r')) return 0;
+        if (host) has_host = 1;
+        while (*p != '\r') {
+            unsigned char c = (unsigned char)*p++;
+            if ((c < 0x20 && c != '\t') || c == 0x7f) return 0;
+        }
+        if (*++p != '\n') return 0;
+        ++p;
+    }
+    return p[1] == '\n' && (has_host || !need_host);
+}
+
+static const char *http_route(char *request, const char *path, char *body, size_t cap)
+{
+    char *eol = strstr(request, "\r\n");
+    if (!eol) return "400 Bad Request";
+    *eol = '\0';
+    char *target = strchr(request, ' ');
+    if (!target) return "400 Bad Request";
+    *target++ = '\0';
+    if (!*request) return "400 Bad Request";
+    for (const char *p = request; *p; ++p)
+        if (!http_token_char((unsigned char)*p)) return "400 Bad Request";
+    char *version = strchr(target, ' ');
+    if (!version || *target != '/') return "400 Bad Request";
+    *version++ = '\0';
+    if (strcmp(version, "HTTP/1.0") && strcmp(version, "HTTP/1.1")) return "400 Bad Request";
+    for (const char *p = target; *p; ++p)
+        if ((unsigned char)*p < 0x21 || (unsigned char)*p > 0x7e) return "400 Bad Request";
+    if (!http_headers_ok(eol + 2, strcmp(version, "HTTP/1.1") == 0)) return "400 Bad Request";
+    if (strcmp(request, "GET")) return "405 Method Not Allowed";
+    if (strcmp(target, "/selectors") == 0) {
+        snprintf(body, cap, "{\"n_selectors\":%d,\"primary\":\"J0_space\"}", (int)aim_selector_count());
+    } else if (strcmp(target, "/summary") == 0 && path) {
+        if (!cli_summary_json(path, body, cap)) return "422 Unprocessable Content";
+    } else if (strcmp(target, "/") == 0 || strcmp(target, "/summary") == 0) {
+        snprintf(body, cap, "{\"status\":\"ok\",\"version\":\"%d.%d.%d\"}", aim_version_major(), aim_version_minor(), aim_version_patch());
+    } else return "404 Not Found";
+    return "200 OK";
+}
+
+static int http_respond(int fd, const char *path)
+{
+    char req[8192], body[512], head[256];
+    size_t used = 0;
+    const char *status = "431 Request Header Fields Too Large";
+    while (used + 1 < sizeof(req)) {
+        ssize_t n = recv(fd, req + used, sizeof(req) - 1 - used, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return 0;
+        if (n == 0 || memchr(req + used, '\0', (size_t)n)) {
+            status = "400 Bad Request";
+            break;
+        }
+        used += (size_t)n;
+        req[used] = '\0';
+        if (strstr(req, "\r\n\r\n")) {
+            status = http_route(req, path, body, sizeof(body));
+            break;
+        }
+    }
+    if (status[0] != '2') snprintf(body, sizeof(body), "{\"error\":\"%s\"}", status);
+    int len = snprintf(head, sizeof(head), "HTTP/1.1 %s\r\nContent-Type: application/json\r\n"
+                       "Content-Length: %zu\r\n%sConnection: close\r\n\r\n", status, strlen(body),
+                       strncmp(status, "405", 3) == 0 ? "Allow: GET\r\n" : "");
+    return len > 0 && (size_t)len < sizeof(head) && http_send_all(fd, head, (size_t)len) &&
+           http_send_all(fd, body, strlen(body));
+}
+#endif
+
+static int cmd_serve(int argc, char **argv)
+{
+#if defined(_WIN32)
+    (void)argc; (void)argv;
+    fprintf(stderr, "ERROR: aim serve POSIX socket server not built on Windows\n");
+    return 1;
+#else
+    int32_t port = 8765;
+    int once = 0;
+    const char *path = NULL;
+    for (int i = 2; i < argc; ++i) {
+        if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
+            if (!cli_parse_count(argv[++i], &port) || port < 1 || port > 65535) return 2;
+        } else if (strcmp(argv[i], "--once") == 0) once = 1;
+        else if (strcmp(argv[i], "--file") == 0 && i + 1 < argc) path = argv[++i];
+        else return 2;
+    }
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    if (srv < 0) { perror("serve socket"); return 1; }
+    int yes = 1;
+    (void)setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    if (inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) != 1) { close(srv); return 1; }
+    addr.sin_port = htons((uint16_t)port);
+    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(srv, 16) != 0) {
+        perror("serve listen"); close(srv); return 1;
+    }
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) { close(srv); return 1; }
+    int rc = 0;
+    for (;;) {
+        int cli = accept(srv, NULL, NULL);
+        if (cli < 0 && errno == EINTR) continue;
+        if (cli < 0) { perror("serve accept"); rc = 1; break; }
+        struct timeval timeout = {10, 0};
+        int ready = setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0 &&
+                    setsockopt(cli, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0;
+        int ok = ready && http_respond(cli, path);
+        close(cli);
+        if (once) { rc = ok ? 0 : 1; break; }
+    }
+    close(srv);
+    return rc;
+#endif
 }
 
 int main(int argc, char **argv)
 {
     if (argc >= 2 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0)) {
-        printf("aim %d.%d.%d (hdf5=%d)\n",
-               aim_version_major(), aim_version_minor(), aim_version_patch(),
+        printf("%s %d.%d.%d (hdf5=%d)\n",
+               AIM_CLI_NAME, aim_version_major(), aim_version_minor(), aim_version_patch(),
                (int)aim_has_hdf5());
         return 0;
     }
@@ -1113,15 +3027,27 @@ int main(int argc, char **argv)
         print_usage(stderr);
         return 2;
     }
-    if (!aim_has_hdf5()) {
-        fprintf(stderr, "FATAL: libaim built without HDF5\n");
-        return 1;
-    }
 
     if (strcmp(argv[1], "run") == 0) return cmd_run(argc, argv);
     if (strcmp(argv[1], "bundle") == 0) return cmd_bundle(argc, argv);
     if (strcmp(argv[1], "convert") == 0) return cmd_convert(argc, argv);
     if (strcmp(argv[1], "verify") == 0) return cmd_verify(argc, argv);
+    if (strcmp(argv[1], "drivers") == 0) return cmd_drivers();
+    if (strcmp(argv[1], "selectors") == 0) return cmd_selectors();
+    if (strcmp(argv[1], "integrals") == 0) return cmd_integrals();
+    if (strcmp(argv[1], "energy") == 0) return cmd_energy(argc, argv);
+    if (strcmp(argv[1], "gasscf") == 0) return cmd_gasscf(argc, argv);
+    if (strcmp(argv[1], "fci") == 0) return cmd_fci(argc, argv);
+    if (strcmp(argv[1], "transition") == 0) return cmd_transition(argc, argv);
+    if (strcmp(argv[1], "magnetic") == 0) return cmd_magnetic(argc, argv);
+    if (strcmp(argv[1], "compute") == 0) return cmd_compute(argc, argv);
+    if (strcmp(argv[1], "inspect") == 0) return cmd_inspect(argc, argv);
+    if (strcmp(argv[1], "graph") == 0) return cmd_graph(argc, argv);
+    if (strcmp(argv[1], "refine") == 0) return cmd_refine(argc, argv);
+    if (strcmp(argv[1], "grid") == 0) return cmd_grid(argc, argv);
+    if (strcmp(argv[1], "scene") == 0) return cmd_scene(argc, argv);
+    if (strcmp(argv[1], "mcp") == 0) return cmd_mcp();
+    if (strcmp(argv[1], "serve") == 0) return cmd_serve(argc, argv);
 
     fprintf(stderr, "ERROR: unknown subcommand %s\n", argv[1]);
     print_usage(stderr);

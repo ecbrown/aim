@@ -13,6 +13,8 @@
 
 #include <errno.h>
 
+#define AIM_WFX_RDM_TEXT_CAP 1024u
+
 int32_t aim_keith_type_to_lxyz(int32_t ptype, int32_t *lxyz_out3)
 {
     static const int32_t tab35[35][3] = {
@@ -78,7 +80,7 @@ int32_t aim_lxyz_to_keith_type(int32_t lx, int32_t ly, int32_t lz)
     if (lx < 0 || ly < 0 || lz < 0) {
         return AIM_ERR_RANGE;
     }
-    int32_t ltot = lx + ly + lz;
+    int64_t ltot = (int64_t)lx + ly + lz;
     if (ltot <= 4) {
         for (int32_t t = 1; t <= 35; ++t) {
             int32_t e[3];
@@ -95,7 +97,10 @@ int32_t aim_lxyz_to_keith_type(int32_t lx, int32_t ly, int32_t lz)
     if (ltot == 6) {
         return 57 + (lx * (15 - lx)) / 2 + ly;
     }
-    return 1 + (ltot * (ltot + 1) * (ltot + 2)) / 6 + (lx * (2 * ltot + 3 - lx)) / 2 + ly;
+    /* The first index for ltot >= 3000 already exceeds INT32_MAX. */
+    if (ltot >= 3000) return AIM_ERR_RANGE;
+    int64_t index = 1 + ltot * (ltot + 1) * (ltot + 2) / 6 + lx * (2 * ltot + 3 - lx) / 2 + ly;
+    return index <= INT32_MAX ? (int32_t)index : AIM_ERR_RANGE;
 }
 
 int32_t aim_wfn_set_edf_primitives(
@@ -112,10 +117,10 @@ int32_t aim_wfn_set_edf_primitives(
     if (n_edf > 0 && (!aim_alphas_ok(edf_exp, (size_t)n_edf) || !aim_all_finite(edf_coeff, (size_t)n_edf))) {
         return AIM_ERR_ARG; /* the primitives already attached stay */
     }
-    free(wfn->edf_terms);
-    wfn->edf_terms = NULL;
-    wfn->n_edf = 0;
     if (n_edf == 0) {
+        free(wfn->edf_terms);
+        wfn->edf_terms = NULL;
+        wfn->n_edf = 0;
         aim_wfn_detect_mirror_planes(wfn);
         return AIM_OK;
     }
@@ -137,6 +142,7 @@ int32_t aim_wfn_set_edf_primitives(
         et[k].alpha = edf_exp[k];
         et[k].coeff = edf_coeff[k];
     }
+    free(wfn->edf_terms);
     wfn->edf_terms = et;
     wfn->n_edf = n_edf;
     aim_wfn_detect_mirror_planes(wfn);
@@ -281,12 +287,41 @@ AIM_INTERNAL int aim_wfx_is_complete(const char *buf)
         "Frequency Dependent Electromagnetic Fields", "Frequency Response 1-RDMs", "Frequency Response 2-RDMs",
         "Time-Dependent Wavefunction Frames", "Number of Frames", "Time", "Time Step Index", "Time Units",
         "Nuclear Velocities",
+        "AIM Basis Shell Record Count", "AIM Basis Shell Records", "AIM Basis Shell Primitive Offsets",
+        "AIM Basis Shell Primitive Exponents", "AIM Basis Shell Contraction Coefficients",
+        "AIM RDM State Catalog", "AIM State Identity Record", "AIM RDM Block Link", "AIM WFX State Ordinal",
+        "AIM Density Kind", "AIM State ID", "AIM Producer", "AIM Method", "AIM Has Native Root",
+        "AIM Native Root", "AIM Native Root Index Base", "AIM Native Root Resolved",
+        "AIM Has State Multiplicity", "AIM State Multiplicity", "AIM Has State Spin Projection",
+        "AIM State Spin Projection", "AIM Has State Energy", "AIM State Symmetry", "AIM State Spin Sector",
+        "AIM State Label", "AIM State Energy Hartree", "AIM Has Ensemble ID", "AIM Ensemble ID",
+        "AIM Ensemble Label", "AIM Has Ensemble Member", "AIM Ensemble Member", "AIM Has Ensemble Weight",
+        "AIM Ensemble Weight", "AIM State Solved", "AIM State Converged", "AIM State Selected",
+        "AIM State Data Status", "AIM RDM Basis Maps", "AIM RDM Basis Root", "AIM RDM Basis ID",
+        "AIM RDM Basis Function Count", "AIM RDM Basis Map", "AIM RDM Parent Basis ID",
+        "AIM RDM Parent Function Count", "AIM RDM Function Count", "AIM RDM Coefficients Real",
+        "AIM RDM Coefficients Imag", "AIM Active-to-Parent Map", "AIM RDM Tensor Blocks",
+        "AIM RDM Tensor Block", "AIM RDM Record ID", "AIM Bra State ID", "AIM Ket State ID",
+        "AIM RDM Rank", "AIM RDM Species Axis", "AIM RDM Basis Axis", "AIM RDM Spin Component Axis",
+        "AIM RDM Axis Dimension", "AIM RDM Normalization", "AIM RDM Basis Scope", "AIM RDM Representation",
+        "AIM RDM Index Convention", "AIM RDM Source Index Convention", "AIM RDM Source Axis Permutation",
+        "AIM RDM Metric Convention", "AIM RDM Label", "AIM RDM Has Trace", "AIM RDM Trace",
+        "AIM RDM Has Expected Trace", "AIM RDM Expected Trace", "AIM RDM Trace Tolerance",
+        "AIM RDM Trace Verified", "AIM RDM Real Values", "AIM RDM Imag Values", "AIM RDM Storage",
+        "AIM RDM Coverage", "AIM RDM Coverage Record", "AIM RDM Species Leg", "AIM RDM Coverage Status",
+        "AIM RDM Coverage Reason", "AIM RDM WFX Orbital Basis ID",
+        "AIM Large Basis Shell Record Count", "AIM Large Basis Shell Records",
+        "AIM Large Basis Shell Primitive Offsets", "AIM Large Basis Shell Primitive Exponents",
+        "AIM Large Basis Shell Contraction Coefficients",
+        "AIM Small Basis Shell Record Count", "AIM Small Basis Shell Records",
+        "AIM Small Basis Shell Primitive Offsets", "AIM Small Basis Shell Primitive Exponents",
+        "AIM Small Basis Shell Contraction Coefficients",
         "Number of EDF Primitives", "EDF Primitive Centers",
         "EDF Primitive Types", "EDF Primitive Exponents", "EDF Primitive Coefficients",
         "EDF Primitive Exponents Lx Ly Lz", "Small Component Primitive Exponents Lx Ly Lz",
         "Relativistic 4c and X2C Spinor Blocks", "Relativistic Hamiltonian", "Quaternion Kramers Spinor Basis",
         "Kramers State Specific Spinor 1-RDMs", "Kramers State Specific Active 2-RDMs",
-        "Active Spinor Map", "AIM Pair Density Unavailable",
+        "Active Spinor Map", "AIM Pair Density Unavailable", "AIM Exchange-Correlation Functional",
         "AIM Results Summary", "AIM Critical Points", "AIM Atomic Basins",
         "AIM IQA", "AIM IQA e_intra", "AIM IQA e_inter_matrix", "AIM IQA v_coul_matrix",
         "AIM IQA v_xc_matrix", "AIM IQA v_gaunt_matrix", "AIM IQA v_breit_retard_matrix",
@@ -295,7 +330,8 @@ AIM_INTERNAL int aim_wfx_is_complete(const char *buf)
         "AIM Traced Paths", "AIM Traced Path Meta", "AIM Traced Path Points"};
     static const char *const rep_names[] = {
         "Frame", "EM Mode", "FRDM1 Block", "FRDM2 Block", "KRDM Block", "K2RDM Block",
-        "RDM Block", "2RDM Block", "Real Part", "Imag Part"};
+        "RDM Block", "2RDM Block", "AIM State Identity Record", "AIM RDM Block Link", "AIM RDM Basis Root",
+        "AIM RDM Basis Map", "AIM RDM Tensor Block", "AIM RDM Coverage Record", "Real Part", "Imag Part"};
     char open[96], close[96];
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         if (snprintf(open, sizeof(open), "<%s>", names[i]) >= (int)sizeof(open) ||
@@ -317,7 +353,9 @@ AIM_INTERNAL int aim_wfx_is_complete(const char *buf)
 static int aim_counts_ok(int32_t n_atoms, int32_t n_prims, int32_t n_mo, size_t len)
 {
     return n_atoms > 0 && n_prims > 0 && n_mo > 0 && (size_t)n_atoms <= len && (size_t)n_prims <= len &&
-           (size_t)n_mo <= len && n_prims <= 46340 && (uint64_t)n_mo * (uint64_t)n_prims <= (uint64_t)len;
+           (size_t)n_mo <= len && n_atoms <= (INT32_MAX - 1) / 3 && (uint64_t)n_atoms * 3 <= SIZE_MAX / sizeof(double) &&
+           n_prims <= AIM_MAX_SQUARE && n_mo <= AIM_MAX_SQUARE &&
+           (uint64_t)n_prims * n_prims <= SIZE_MAX / sizeof(double) && (uint64_t)n_mo * n_mo <= SIZE_MAX / sizeof(double) && (uint64_t)n_mo * (uint64_t)n_prims <= (uint64_t)len;
 }
 
 /* Analytic MO overlap check max_{p,q} |(C S C^T)_{pq} - delta_{pq}| + third-party f/g permutation repair */
@@ -325,51 +363,62 @@ static double aim_check_mo_orthonormality(const aim_wfn *wfn)
 {
     int32_t nao = wfn->nao;
     int32_t nmo = wfn->n_no;
-    double *S = (double *)calloc((size_t)(nao * nao), sizeof(double));
-    if (!S) return 0.0;
+    size_t nao2 = (size_t)nao * (size_t)nao;
+    size_t nmon = (size_t)nmo * (size_t)nao;
+    size_t nmo2 = (size_t)nmo * (size_t)nmo;
+    double *S = (double *)calloc(nao2, sizeof(double));
+    double *SC_re = (double *)malloc(nmon * sizeof(double));
+    double *SC_im = wfn->mo_C_im ? (double *)malloc(nmon * sizeof(double)) : NULL;
+    double *ov_re = (double *)malloc(nmo2 * sizeof(double));
+    double *ov_im = wfn->mo_C_im ? (double *)malloc(nmo2 * sizeof(double)) : NULL;
+    if (!S || !SC_re || (wfn->mo_C_im && !SC_im) || !ov_re || (wfn->mo_C_im && !ov_im)) {
+        free(S); free(SC_re); free(SC_im); free(ov_re); free(ov_im);
+        return NAN;
+    }
     if (aim_md_int1e(wfn, S, NULL, NULL) != AIM_OK) {
-        free(S);
-        return 0.0;
+        free(S); free(SC_re); free(SC_im); free(ov_re); free(ov_im);
+        return NAN;
+    }
+    int32_t rc = aim_dgemm(0, 1, nmo, nao, nao, 1.0, wfn->no_C, S, 0.0, SC_re);
+    if (rc == AIM_OK && SC_im)
+        rc = aim_dgemm(0, 1, nmo, nao, nao, 1.0, wfn->mo_C_im, S, 0.0, SC_im);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, nmo, nmo, nao, 1.0, wfn->no_C, SC_re, 0.0, ov_re);
+    if (rc == AIM_OK && SC_im)
+        rc = aim_dgemm(0, 1, nmo, nmo, nao, 1.0, wfn->mo_C_im, SC_im, 1.0, ov_re);
+    if (rc == AIM_OK && SC_im) rc = aim_dgemm(0, 1, nmo, nmo, nao, 1.0, wfn->no_C, SC_im, 0.0, ov_im);
+    if (rc == AIM_OK && SC_im)
+        rc = aim_dgemm(0, 1, nmo, nmo, nao, -1.0, wfn->mo_C_im, SC_re, 1.0, ov_im);
+    if (rc != AIM_OK) {
+        free(S); free(SC_re); free(SC_im); free(ov_re); free(ov_im);
+        return NAN;
     }
     double max_err = 0.0;
     for (int32_t p = 0; p < nmo; ++p) {
-        const double *cp = wfn->no_C + (size_t)p * (size_t)nao;
-        const double *cp_im = wfn->mo_C_im ? wfn->mo_C_im + (size_t)p * (size_t)nao : NULL;
         for (int32_t q = 0; q <= p; ++q) {
-            const double *cq = wfn->no_C + (size_t)q * (size_t)nao;
-            const double *cq_im = wfn->mo_C_im ? wfn->mo_C_im + (size_t)q * (size_t)nao : NULL;
-            double ov = 0.0, ov_im = 0.0;
-            for (int32_t mu = 0; mu < nao; ++mu) {
-                double row_s = 0.0, row_s_im = 0.0;
-                const double *s_row = S + (size_t)mu * (size_t)nao;
-                for (int32_t nu = 0; nu < nao; ++nu) {
-                    row_s += s_row[nu] * cq[nu];
-                    if (cq_im) row_s_im += s_row[nu] * cq_im[nu];
-                }
-                ov += cp[mu] * row_s;
-                if (cp_im && cq_im) {
-                    ov += cp_im[mu] * row_s_im;
-                    ov_im += cp[mu] * row_s_im - cp_im[mu] * row_s;
-                }
-            }
             /* Note: for fractional natural orbitals, <phi_p | phi_q> = delta_{pq} (unit-norm orbitals) */
             if (wfn->no_spin && wfn->no_spin[p] != AIM_SPIN_ANY && wfn->no_spin[q] != AIM_SPIN_ANY &&
                 wfn->no_spin[p] != wfn->no_spin[q]) {
                 continue; /* alpha and beta spatial orbitals need not be orthogonal */
             }
             double target = (p == q) ? 1.0 : 0.0;
-            double err = cp_im ? hypot(ov - target, ov_im) : fabs(ov - target);
+            double ov = ov_re[(size_t)p * (size_t)nmo + (size_t)q];
+            double ov_imag = ov_im ? ov_im[(size_t)p * (size_t)nmo + (size_t)q] : 0.0;
+            double err = ov_im ? hypot(ov - target, ov_imag) : fabs(ov - target);
+            if (!isfinite(err)) {
+                free(S); free(SC_re); free(SC_im); free(ov_re); free(ov_im);
+                return NAN;
+            }
             if (err > max_err) max_err = err;
         }
     }
-    free(S);
+    free(S); free(SC_re); free(SC_im); free(ov_re); free(ov_im);
     return max_err;
 }
 
 /* Attempt lexicographic shell permutation repair across d, f, g, h, i (l = 2..6) if ortho_err > 1e-6 */
 static int32_t aim_try_third_party_shell_repair(aim_wfn *wfn, double *ortho_err_inout)
 {
-    if (*ortho_err_inout <= 1e-6) {
+    if (!isfinite(*ortho_err_inout) || *ortho_err_inout <= 1e-6) {
         return 0;
     }
 
@@ -447,8 +496,15 @@ AIM_INTERNAL aim_wfn *aim_finalize_raw_prim_wfn(
     int32_t *perm_repaired_out,
     int32_t *status_out)
 {
+    if (n_atoms <= 0 || n_prims <= 0 || n_mo <= 0 || !Z || !xyz || !p_ctr || !p_exp ||
+        (!p_lxyz_explicit && !p_typ) || !occ || !mo_C) {
+        free(Z); free(xyz); free(occ); free(mo_C); free(mo_C_im); free(mo_spin);
+        if (status_out) *status_out = AIM_ERR_ARG;
+        return NULL;
+    }
     aim_wfn *wfn = (aim_wfn *)calloc(1, sizeof(aim_wfn));
     if (!wfn) {
+        free(Z); free(xyz); free(occ); free(mo_C);
         free(mo_C_im);
         free(mo_spin);
         if (status_out) *status_out = AIM_ERR_NOMEM;
@@ -514,9 +570,12 @@ AIM_INTERNAL aim_wfn *aim_finalize_raw_prim_wfn(
     if (rdm1_mo_override) {
         double *ev = (double *)calloc((size_t)n_mo, sizeof(double));
         double *U  = (double *)calloc((size_t)(n_mo * n_mo), sizeof(double));
+        double *U_rev = (double *)malloc((size_t)(n_mo * n_mo) * sizeof(double));
         double *C_new = (double *)calloc((size_t)(n_mo * n_prims), sizeof(double));
         double *C_im_new = mo_C_im ? (double *)calloc((size_t)(n_mo * n_prims), sizeof(double)) : NULL;
-        if (ev && U && C_new && (!mo_C_im || C_im_new) && aim_dsyev(n_mo, rdm1_mo_override, ev, U) == AIM_OK) {
+        int32_t rc = (!ev || !U || !U_rev || !C_new || (mo_C_im && !C_im_new)) ? AIM_ERR_NOMEM :
+                     aim_dsyev(n_mo, rdm1_mo_override, ev, U);
+        if (rc == AIM_OK) {
             double max_abs_ev = 0.0;
             for (int32_t j = 0; j < n_mo; ++j) {
                 double a = fabs(ev[j]);
@@ -526,26 +585,23 @@ AIM_INTERNAL aim_wfn *aim_finalize_raw_prim_wfn(
             for (int32_t j = 0; j < n_mo; ++j) {
                 int32_t src = n_mo - 1 - j;
                 occ[j] = (fabs(ev[src]) <= zero_thr) ? 0.0 : ev[src];
-                for (int32_t ip = 0; ip < n_prims; ++ip) {
-                    double acc = 0.0, acc_im = 0.0;
-                    for (int32_t p = 0; p < n_mo; ++p) {
-                        acc += U[p * n_mo + src] * mo_C[p * n_prims + ip];
-                        if (mo_C_im) acc_im += U[p * n_mo + src] * mo_C_im[p * n_prims + ip];
-                    }
-                    C_new[j * n_prims + ip] = acc;
-                    if (C_im_new) C_im_new[j * n_prims + ip] = acc_im;
-                }
+                for (int32_t p = 0; p < n_mo; ++p)
+                    U_rev[(size_t)j * (size_t)n_mo + (size_t)p] = U[(size_t)p * (size_t)n_mo + (size_t)src];
             }
+            rc = aim_dgemm(0, 0, n_mo, n_prims, n_mo, 1.0, U_rev, mo_C, 0.0, C_new);
+            if (rc == AIM_OK && mo_C_im)
+                rc = aim_dgemm(0, 0, n_mo, n_prims, n_mo, 1.0, U_rev, mo_C_im, 0.0, C_im_new);
+        }
+        if (rc == AIM_OK) {
             memcpy(mo_C, C_new, (size_t)(n_mo * n_prims) * sizeof(double));
             if (mo_C_im && C_im_new) memcpy(mo_C_im, C_im_new, (size_t)(n_mo * n_prims) * sizeof(double));
         } else {
-            int32_t rc = (ev && U && C_new && (!mo_C_im || C_im_new)) ? AIM_ERR_CONVERGE : AIM_ERR_NOMEM;
-            free(ev); free(U); free(C_new); free(C_im_new);
+            free(ev); free(U); free(U_rev); free(C_new); free(C_im_new);
             aim_wfn_destroy(wfn);
             if (status_out) *status_out = rc;
             return NULL;
         }
-        free(ev); free(U); free(C_new); free(C_im_new);
+        free(ev); free(U); free(U_rev); free(C_new); free(C_im_new);
     }
 
     double nelec = 0.0;
@@ -567,22 +623,39 @@ AIM_INTERNAL aim_wfn *aim_finalize_raw_prim_wfn(
     int32_t repaired = 0;
     if (check_unit_mos) {
         o_err = aim_check_mo_orthonormality(wfn);
-        repaired = aim_try_third_party_shell_repair(wfn, &o_err);
+        if (!p_lxyz_explicit) repaired = aim_try_third_party_shell_repair(wfn, &o_err);
     }
     if (ortho_err_out) *ortho_err_out = o_err;
     if (perm_repaired_out) *perm_repaired_out = repaired;
 
-    for (int32_t mu = 0; mu < n_prims; ++mu) {
-        for (int32_t nu = 0; nu < n_prims; ++nu) {
-            double s = 0.0;
-            for (int32_t im = 0; im < n_mo; ++im) {
-                s += occ[im] * mo_C[(size_t)im * n_prims + mu] * mo_C[(size_t)im * n_prims + nu];
-                if (mo_C_im) {
-                    s += occ[im] * mo_C_im[(size_t)im * n_prims + mu] * mo_C_im[(size_t)im * n_prims + nu];
-                }
-            }
-            wfn->dm1_ao[(size_t)mu * n_prims + nu] = s;
+    double *weighted = (double *)malloc((size_t)n_mo * (size_t)n_prims * sizeof(double));
+    if (!weighted) {
+        aim_wfn_destroy(wfn);
+        if (status_out) *status_out = AIM_ERR_NOMEM;
+        return NULL;
+    }
+    int32_t dm_rc = AIM_OK;
+    for (int32_t im = 0; im < n_mo && dm_rc == AIM_OK; ++im) {
+        double *row = weighted + (size_t)im * (size_t)n_prims;
+        memcpy(row, mo_C + (size_t)im * (size_t)n_prims, (size_t)n_prims * sizeof(double));
+        for (int32_t ip = 0; ip < n_prims; ++ip) row[ip] *= occ[im];
+    }
+    if (dm_rc == AIM_OK)
+        dm_rc = aim_dgemm(1, 0, n_prims, n_prims, n_mo, 1.0, mo_C, weighted, 0.0, wfn->dm1_ao);
+    if (dm_rc == AIM_OK && mo_C_im) {
+        for (int32_t im = 0; im < n_mo && dm_rc == AIM_OK; ++im) {
+            double *row = weighted + (size_t)im * (size_t)n_prims;
+            memcpy(row, mo_C_im + (size_t)im * (size_t)n_prims, (size_t)n_prims * sizeof(double));
+            for (int32_t ip = 0; ip < n_prims; ++ip) row[ip] *= occ[im];
         }
+        if (dm_rc == AIM_OK)
+            dm_rc = aim_dgemm(1, 0, n_prims, n_prims, n_mo, 1.0, mo_C_im, weighted, 1.0, wfn->dm1_ao);
+    }
+    free(weighted);
+    if (dm_rc != AIM_OK) {
+        aim_wfn_destroy(wfn);
+        if (status_out) *status_out = dm_rc;
+        return NULL;
     }
 
     /* a setter that fails (no determinant, or no memory for the modes) leaves the handle unavailable */
@@ -595,6 +668,7 @@ AIM_INTERNAL aim_wfn *aim_finalize_raw_prim_wfn(
         wfn->no_exchange = 1;
         aim_wfn_mark_pair_unavailable(wfn);
     }
+    (void)aim_wfn_build_jet_plan(wfn);
     if (status_out) *status_out = AIM_OK;
     return wfn;
 }
@@ -615,7 +689,7 @@ static int aim_wfx_is_spinor(const char *buf)
 }
 
 /* First word of <Relativistic Hamiltonian>, in upper case; empty without the tag */
-static void aim_wfx_hamiltonian(const char *buf, char *word, size_t cap)
+AIM_INTERNAL void aim_wfx_hamiltonian(const char *buf, char *word, size_t cap)
 {
     const char *h = aim_find_xml_tag(buf, "<Relativistic Hamiltonian>");
     size_t k = 0;
@@ -624,21 +698,34 @@ static void aim_wfx_hamiltonian(const char *buf, char *word, size_t cap)
     word[k] = '\0';
 }
 
-/* Optional speed of light (second token) in <Relativistic Hamiltonian>; falls back to AIM_C_AU. */
-AIM_INTERNAL double aim_wfx_hamiltonian_c_light(const char *buf)
+/* DIRAC can put c in the Hamiltonian header; structured HDF5 exports put it in its own tag. */
+AIM_INTERNAL int32_t aim_wfx_hamiltonian_c_light(const char *buf, double *c_out)
 {
-    const char *h = aim_find_xml_tag(buf, "<Relativistic Hamiltonian>");
-    if (!h) return AIM_C_AU;
-    while (*h && isspace((unsigned char)*h)) ++h;
-    while (*h && !isspace((unsigned char)*h) && *h != '<') ++h;
-    while (*h && isspace((unsigned char)*h)) ++h;
-    if (*h && *h != '<') {
-        errno = 0;
-        char *end = NULL;
-        double c = strtod(h, &end);
-        if (end != h && errno != ERANGE && isfinite(c) && c > 0.0) return c;
+    if (!buf || !c_out) return AIM_ERR_ARG;
+    double c = 0.0;
+    const char *h = buf;
+    while ((h = aim_find_xml_tag(h, "<Relativistic Hamiltonian>")) != NULL) {
+        while (isspace((unsigned char)*h)) ++h;
+        if (!*h || *h == '<') return AIM_ERR_PARSE;
+        while (*h && !isspace((unsigned char)*h) && *h != '<') ++h;
+        while (isspace((unsigned char)*h)) ++h;
+        if (*h != '<') {
+            double v;
+            if (!aim_read_reals(&h, 1, &v) || v <= 0.0 || (c > 0.0 && c != v)) return AIM_ERR_PARSE;
+            c = v;
+        }
+        if (!aim_expect(&h, "</Relativistic Hamiltonian>")) return AIM_ERR_PARSE;
     }
-    return AIM_C_AU;
+    /* Earlier structured writers emitted the standalone tag twice. */
+    const char *p = buf;
+    while ((p = aim_find_xml_tag(p, "<Speed of Light au>")) != NULL) {
+        double v;
+        if (!aim_read_reals(&p, 1, &v) || v <= 0.0 || !aim_expect(&p, "</Speed of Light au>") ||
+            (c > 0.0 && c != v)) return AIM_ERR_PARSE;
+        c = v;
+    }
+    *c_out = c > 0.0 ? c : AIM_C_AU;
+    return AIM_OK;
 }
 
 /* Four-component data, labelled or present. A 4C label without small-component functions still holds the large
@@ -715,6 +802,1248 @@ static int32_t aim_wfx_select_rdm(const char *section, int32_t want_state, int32
     return want_state && !*data ? AIM_ERR_UNSUPPORTED : AIM_OK;
 }
 
+static int aim_wfx_identity_read_i64(const char *begin, const char *end, const char *tag,
+                                     int required, int64_t *value, int *present)
+{
+    char open[96], close[100];
+    int nopen = snprintf(open, sizeof(open), "<%s>", tag);
+    int nclose = snprintf(close, sizeof(close), "</%s>", tag);
+    if (nopen < 0 || nclose < 0 || (size_t)nopen >= sizeof(open) || (size_t)nclose >= sizeof(close)) return 0;
+    const char *p = strstr(begin, open);
+    if (!p || p >= end) {
+        *present = 0;
+        return !required;
+    }
+    const char *after_open = p + (size_t)nopen;
+    const char *q = strstr(after_open, close);
+    if (!q || q >= end || (strstr(q + (size_t)nclose, open) && strstr(q + (size_t)nclose, open) < end)) return 0;
+    while (after_open < q && isspace((unsigned char)*after_open)) ++after_open;
+    errno = 0;
+    char *parsed_end = NULL;
+    long long parsed = strtoll(after_open, &parsed_end, 10);
+    if (parsed_end == after_open || errno == ERANGE || parsed_end > q) return 0;
+    while (parsed_end < q && isspace((unsigned char)*parsed_end)) ++parsed_end;
+    if (parsed_end != q) return 0;
+    *value = (int64_t)parsed;
+    *present = 1;
+    return 1;
+}
+
+static int aim_wfx_identity_read_text(const char *begin, const char *end, const char *tag,
+                                      char *value, size_t capacity, int *present)
+{
+    char open[96], close[100];
+    int nopen = snprintf(open, sizeof(open), "<%s>", tag);
+    int nclose = snprintf(close, sizeof(close), "</%s>", tag);
+    if (nopen < 0 || nclose < 0 || (size_t)nopen >= sizeof(open) || (size_t)nclose >= sizeof(close) || capacity == 0) return 0;
+    const char *p = strstr(begin, open);
+    if (!p || p >= end) {
+        value[0] = '\0';
+        *present = 0;
+        return 1;
+    }
+    const char *text = p + (size_t)nopen;
+    const char *q = strstr(text, close);
+    if (!q || q >= end || (strstr(q + (size_t)nclose, open) && strstr(q + (size_t)nclose, open) < end)) return 0;
+    while (text < q && isspace((unsigned char)*text)) ++text;
+    while (q > text && isspace((unsigned char)q[-1])) --q;
+    size_t used = 0;
+    while (text < q) {
+        unsigned char ch = (unsigned char)*text++;
+        if (ch == '&') {
+            static const struct { const char *entity; char ch; } entities[] = {
+                {"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&apos;", '\''}
+            };
+            int found = 0;
+            for (size_t i = 0; i < sizeof(entities) / sizeof(entities[0]); ++i) {
+                size_t n = strlen(entities[i].entity);
+                if ((size_t)(q - (text - 1)) >= n && memcmp(text - 1, entities[i].entity, n) == 0) {
+                    ch = (unsigned char)entities[i].ch;
+                    text = (text - 1) + n;
+                    found = 1;
+                    break;
+                }
+            }
+            if (!found) return 0;
+        } else if (ch == '<' || ch < 0x20U) {
+            return 0;
+        }
+        if (used + 1 >= capacity) return 0;
+        value[used++] = (char)ch;
+    }
+    value[used] = '\0';
+    *present = 1;
+    return 1;
+}
+
+static int aim_wfx_tag_bounds(const char *begin, const char *end, const char *tag, size_t ordinal,
+                              const char **value_begin, const char **value_end, const char **after_close)
+{
+    char open[112], close[116];
+    int no = snprintf(open, sizeof(open), "<%s>", tag);
+    int nc = snprintf(close, sizeof(close), "</%s>", tag);
+    if (no < 0 || nc < 0 || (size_t)no >= sizeof(open) || (size_t)nc >= sizeof(close)) return 0;
+    const char *scan = begin;
+    for (size_t i = 0u; i <= ordinal; ++i) {
+        const char *found = strstr(scan, open);
+        if (!found || found >= end) return 0;
+        const char *body = found + (size_t)no;
+        const char *finish = strstr(body, close);
+        if (!finish || finish >= end) return 0;
+        const char *nested = strstr(body, open);
+        if (nested && nested < finish) return 0;
+        if (i == ordinal) {
+            if (value_begin) *value_begin = body;
+            if (value_end) *value_end = finish;
+            if (after_close) *after_close = finish + (size_t)nc;
+            return 1;
+        }
+        scan = finish + (size_t)nc;
+    }
+    return 0;
+}
+
+static size_t aim_wfx_tag_count(const char *begin, const char *end, const char *tag, int *valid)
+{
+    size_t count = 0u;
+    const char *scan = begin;
+    const char *value_begin, *value_end, *after;
+    *valid = 1;
+    while (aim_wfx_tag_bounds(scan, end, tag, 0u, &value_begin, &value_end, &after)) {
+        (void)value_begin;
+        (void)value_end;
+        if (count == SIZE_MAX) { *valid = 0; return 0u; }
+        ++count;
+        scan = after;
+    }
+    char open[112];
+    int no = snprintf(open, sizeof(open), "<%s>", tag);
+    if (no < 0 || (size_t)no >= sizeof(open)) { *valid = 0; return 0u; }
+    const char *unclosed = strstr(scan, open);
+    if (unclosed && unclosed < end) *valid = 0;
+    return count;
+}
+
+static int aim_wfx_read_tag_i64(const char *begin, const char *end, const char *tag, size_t ordinal,
+                                int64_t *value)
+{
+    const char *body, *finish, *after;
+    if (!aim_wfx_tag_bounds(begin, end, tag, ordinal, &body, &finish, &after)) return 0;
+    (void)finish;
+    (void)after;
+    return aim_wfx_identity_read_i64(body - (strlen(tag) + 2u), after, tag, 1, value, &(int){0});
+}
+
+static int aim_wfx_read_tag_u64(const char *begin, const char *end, const char *tag, size_t ordinal,
+                                uint64_t *value)
+{
+    const char *body, *finish, *after;
+    if (!aim_wfx_tag_bounds(begin, end, tag, ordinal, &body, &finish, &after)) return 0;
+    while (body < finish && isspace((unsigned char)*body)) ++body;
+    if (body == finish || *body == '-') return 0;
+    errno = 0;
+    char *parsed_end = NULL;
+    unsigned long long parsed = strtoull(body, &parsed_end, 10);
+    if (parsed_end == body || errno == ERANGE || parsed_end > finish) return 0;
+    while (parsed_end < finish && isspace((unsigned char)*parsed_end)) ++parsed_end;
+    if (parsed_end != finish || (unsigned long long)(uint64_t)parsed != parsed) return 0;
+    *value = (uint64_t)parsed;
+    return 1;
+}
+
+static int aim_wfx_read_tag_double(const char *begin, const char *end, const char *tag, size_t ordinal,
+                                   double *value)
+{
+    const char *body, *finish, *after;
+    if (!aim_wfx_tag_bounds(begin, end, tag, ordinal, &body, &finish, &after)) return 0;
+    (void)after;
+    while (body < finish && isspace((unsigned char)*body)) ++body;
+    errno = 0;
+    char *parsed_end = NULL;
+    double parsed = aim_strtod_fortran(body, &parsed_end);
+    if (parsed_end == body || errno == ERANGE || parsed_end > finish || !isfinite(parsed)) return 0;
+    while (parsed_end < finish && isspace((unsigned char)*parsed_end)) ++parsed_end;
+    if (parsed_end != finish) return 0;
+    *value = parsed;
+    return 1;
+}
+
+static int aim_wfx_read_tag_text(const char *begin, const char *end, const char *tag, size_t ordinal,
+                                 char *value, size_t capacity)
+{
+    const char *body, *finish, *after;
+    if (capacity == 0u || !aim_wfx_tag_bounds(begin, end, tag, ordinal, &body, &finish, &after)) return 0;
+    (void)finish;
+    /* Bound the legacy decoder to this one tag so repeated axis fields remain distinct. */
+    const char *open = body - (strlen(tag) + 2u);
+    int present = 0;
+    if (!aim_wfx_identity_read_text(open, after, tag, value, capacity, &present)) return 0;
+    return present;
+}
+
+static int aim_wfx_read_tag_reals(const char *begin, const char *end, const char *tag,
+                                  size_t count, double *values, int required, int *present)
+{
+    const char *body, *finish, *after;
+    int valid;
+    size_t n = aim_wfx_tag_count(begin, end, tag, &valid);
+    if (!valid || n > 1u || (required && n != 1u)) return 0;
+    *present = n == 1u;
+    if (n == 0u) return 1;
+    if (!aim_wfx_tag_bounds(begin, end, tag, 0u, &body, &finish, &after)) return 0;
+    (void)after;
+    const char *cursor = body;
+    if (count > 0u && !aim_read_reals(&cursor, count, values)) return 0;
+    while (cursor < finish && isspace((unsigned char)*cursor)) ++cursor;
+    return cursor == finish;
+}
+
+static int aim_wfx_read_tag_u64s(const char *begin, const char *end, const char *tag,
+                                 size_t count, uint64_t *values)
+{
+    const char *body, *finish, *after;
+    if (!aim_wfx_tag_bounds(begin, end, tag, 0u, &body, &finish, &after)) return 0;
+    (void)after;
+    const char *cursor = body;
+    for (size_t i = 0u; i < count; ++i) {
+        while (cursor < finish && isspace((unsigned char)*cursor)) ++cursor;
+        if (cursor == finish || *cursor == '-') return 0;
+        errno = 0;
+        char *parsed_end = NULL;
+        unsigned long long parsed = strtoull(cursor, &parsed_end, 10);
+        if (parsed_end == cursor || errno == ERANGE || parsed_end > finish ||
+            (unsigned long long)(uint64_t)parsed != parsed) return 0;
+        values[i] = (uint64_t)parsed;
+        cursor = parsed_end;
+    }
+    while (cursor < finish && isspace((unsigned char)*cursor)) ++cursor;
+    return cursor == finish;
+}
+
+static int aim_wfx_single_i64(const char *begin, const char *end, const char *tag, int required,
+                              int64_t *value, int *present)
+{
+    int valid;
+    size_t count = aim_wfx_tag_count(begin, end, tag, &valid);
+    if (!valid || count > 1u || (required && count != 1u)) return 0;
+    *present = count == 1u;
+    return !*present || aim_wfx_read_tag_i64(begin, end, tag, 0u, value);
+}
+
+static int aim_wfx_single_u64(const char *begin, const char *end, const char *tag, int required,
+                              uint64_t *value, int *present)
+{
+    int valid;
+    size_t count = aim_wfx_tag_count(begin, end, tag, &valid);
+    if (!valid || count > 1u || (required && count != 1u)) return 0;
+    *present = count == 1u;
+    return !*present || aim_wfx_read_tag_u64(begin, end, tag, 0u, value);
+}
+
+static int aim_wfx_single_double(const char *begin, const char *end, const char *tag, int required,
+                                 double *value, int *present)
+{
+    int valid;
+    size_t count = aim_wfx_tag_count(begin, end, tag, &valid);
+    if (!valid || count > 1u || (required && count != 1u)) return 0;
+    *present = count == 1u;
+    return !*present || aim_wfx_read_tag_double(begin, end, tag, 0u, value);
+}
+
+static int aim_wfx_single_text(const char *begin, const char *end, const char *tag, int required,
+                               char *value, size_t capacity, int *present)
+{
+    int valid;
+    size_t count = aim_wfx_tag_count(begin, end, tag, &valid);
+    if (!valid || count > 1u || (required && count != 1u)) return 0;
+    *present = count == 1u;
+    if (!*present) {
+        if (capacity) value[0] = '\0';
+        return 1;
+    }
+    return aim_wfx_read_tag_text(begin, end, tag, 0u, value, capacity);
+}
+
+static int aim_wfx_single_bool(const char *begin, const char *end, const char *tag, int required,
+                               int32_t *value, int *present)
+{
+    int64_t integer = 0;
+    if (!aim_wfx_single_i64(begin, end, tag, required, &integer, present) ||
+        (*present && integer != 0 && integer != 1)) return 0;
+    *value = *present ? (int32_t)integer : 0;
+    return 1;
+}
+
+static int aim_wfx_section(const char *buf, const char *section_name,
+                           const char **body_out, const char **end_out)
+{
+    char open[112], close[116];
+    int no = snprintf(open, sizeof(open), "<%s>", section_name);
+    int nc = snprintf(close, sizeof(close), "</%s>", section_name);
+    if (no < 0 || nc < 0 || (size_t)no >= sizeof(open) || (size_t)nc >= sizeof(close)) return -1;
+    const char *open_at = strstr(buf, open);
+    if (!open_at) return 0;
+    const char *body = open_at + (size_t)no;
+    const char *end = strstr(body, close);
+    if (!end || strstr(end + (size_t)nc, open)) return -1;
+    *body_out = body;
+    *end_out = end;
+    return 1;
+}
+
+static size_t aim_wfx_block_count(const char *begin, const char *end,
+                                 const char *block_name, int *valid)
+{
+    char open[112], close[116];
+    int no = snprintf(open, sizeof(open), "<%s>", block_name);
+    int nc = snprintf(close, sizeof(close), "</%s>", block_name);
+    if (no < 0 || nc < 0 || (size_t)no >= sizeof(open) || (size_t)nc >= sizeof(close)) {
+        *valid = 0;
+        return 0u;
+    }
+    size_t count = 0u;
+    const char *scan = begin;
+    *valid = 1;
+    while (1) {
+        const char *open_at = strstr(scan, open);
+        if (!open_at || open_at >= end) break;
+        const char *body = open_at + (size_t)no;
+        const char *close_at = strstr(body, close);
+        if (!close_at || close_at >= end || (strstr(body, open) && strstr(body, open) < close_at)) {
+            *valid = 0;
+            return 0u;
+        }
+        if (count == SIZE_MAX) { *valid = 0; return 0u; }
+        ++count;
+        scan = close_at + (size_t)nc;
+    }
+    return count;
+}
+
+static int32_t aim_wfx_parse_state_records(const char *body, const char *end, aim_rdm_archive *archive)
+{
+    int valid;
+    size_t count = aim_wfx_block_count(body, end, "AIM State Identity Record", &valid);
+    if (!valid) return AIM_ERR_PARSE;
+    char record_open[] = "<AIM State Identity Record>";
+    char record_close[] = "</AIM State Identity Record>";
+    const char *scan = body;
+    for (size_t i = 0u; i < count; ++i) {
+        const char *open = strstr(scan, record_open);
+        if (!open || open >= end) return AIM_ERR_PARSE;
+        const char *begin = open + sizeof(record_open) - 1u;
+        const char *close = strstr(begin, record_close);
+        if (!close || close >= end) return AIM_ERR_PARSE;
+        aim_rdm_state state;
+        memset(&state, 0, sizeof(state));
+        state.native_root = -1;
+        state.root_index_base = 0;
+        state.ensemble_id = -1;
+        int present = 0, root_present = 0, root_base_present = 0;
+        int64_t signed_value = 0;
+        char producer[1024], method[1024], symmetry[1024], spin_sector[1024];
+        char label[1024], ensemble_label[1024], data_status[1024];
+        if (!aim_wfx_single_i64(begin, close, "AIM State ID", 1, &state.state_id, &present) ||
+            !present || state.state_id < 0 ||
+            !aim_wfx_single_bool(begin, close, "AIM State Solved", 1, &state.solved, &present) || !present ||
+            !aim_wfx_single_bool(begin, close, "AIM State Converged", 1, &state.converged, &present) || !present ||
+            !aim_wfx_single_bool(begin, close, "AIM State Selected", 1, &state.selected, &present) || !present ||
+            !aim_wfx_single_bool(begin, close, "AIM Has Native Root", 1, &state.has_native_root, &present) || !present ||
+            !aim_wfx_single_i64(begin, close, "AIM Native Root", state.has_native_root,
+                                &state.native_root, &root_present) ||
+            (state.has_native_root && !root_present) || (!state.has_native_root && root_present) ||
+            !aim_wfx_single_i64(begin, close, "AIM Native Root Index Base", state.has_native_root,
+                                &signed_value, &root_base_present) ||
+            (state.has_native_root && !root_base_present) || (!state.has_native_root && root_base_present) ||
+            (state.has_native_root && signed_value != 0 && signed_value != 1)) return AIM_ERR_PARSE;
+        if (state.has_native_root) {
+            state.root_index_base = (int32_t)signed_value;
+            if (!aim_wfx_single_bool(begin, close, "AIM Native Root Resolved", 1,
+                                     &state.root_resolved, &present) || !present) return AIM_ERR_PARSE;
+        } else {
+            if (!aim_wfx_single_bool(begin, close, "AIM Native Root Resolved", 0,
+                                     &state.root_resolved, &present) || (present && state.root_resolved))
+                return AIM_ERR_PARSE;
+        }
+        if (!aim_wfx_single_bool(begin, close, "AIM Has State Multiplicity", 1,
+                                 &state.has_multiplicity, &present) || !present ||
+            !aim_wfx_single_i64(begin, close, "AIM State Multiplicity", state.has_multiplicity,
+                                &signed_value, &present) || (state.has_multiplicity && !present) ||
+            (!state.has_multiplicity && present) ||
+            (state.has_multiplicity && (signed_value < 1 || signed_value > INT32_MAX))) return AIM_ERR_PARSE;
+        if (state.has_multiplicity) state.multiplicity = (int32_t)signed_value;
+        if (!aim_wfx_single_bool(begin, close, "AIM Has State Spin Projection", 1,
+                                 &state.has_spin_projection, &present) || !present ||
+            !aim_wfx_single_double(begin, close, "AIM State Spin Projection", state.has_spin_projection,
+                                   &state.spin_projection, &present) || (state.has_spin_projection && !present) ||
+            (!state.has_spin_projection && present))
+            return AIM_ERR_PARSE;
+        if (!aim_wfx_single_bool(begin, close, "AIM Has State Energy", 1,
+                                 &state.has_energy, &present) || !present ||
+            !aim_wfx_single_double(begin, close, "AIM State Energy Hartree", state.has_energy,
+                                   &state.energy, &present) || (state.has_energy && !present) ||
+            (!state.has_energy && present)) return AIM_ERR_PARSE;
+        if (!aim_wfx_single_bool(begin, close, "AIM Has Ensemble ID", 1,
+                                 &state.has_ensemble_id, &present) || !present ||
+            !aim_wfx_single_i64(begin, close, "AIM Ensemble ID", state.has_ensemble_id,
+                                &state.ensemble_id, &present) || (state.has_ensemble_id && !present) ||
+            (!state.has_ensemble_id && present) ||
+            (state.has_ensemble_id && state.ensemble_id < 0)) return AIM_ERR_PARSE;
+        if (!aim_wfx_single_bool(begin, close, "AIM Has Ensemble Member", 1,
+                                 &state.has_ensemble_member, &present) || !present ||
+            !aim_wfx_single_bool(begin, close, "AIM Ensemble Member", state.has_ensemble_member,
+                                 &state.ensemble_member, &present) || (state.has_ensemble_member && !present) ||
+            (!state.has_ensemble_member && present)) return AIM_ERR_PARSE;
+        if (!aim_wfx_single_bool(begin, close, "AIM Has Ensemble Weight", 1,
+                                 &state.has_ensemble_weight, &present) || !present ||
+            !aim_wfx_single_double(begin, close, "AIM Ensemble Weight", state.has_ensemble_weight,
+                                   &state.ensemble_weight, &present) || (state.has_ensemble_weight && !present) ||
+            (!state.has_ensemble_weight && present))
+            return AIM_ERR_PARSE;
+        if (!aim_wfx_single_text(begin, close, "AIM Producer", 0, producer, sizeof(producer), &present)) return AIM_ERR_PARSE;
+        state.producer = present ? producer : NULL;
+        if (!aim_wfx_single_text(begin, close, "AIM Method", 0, method, sizeof(method), &present)) return AIM_ERR_PARSE;
+        state.method = present ? method : NULL;
+        if (!aim_wfx_single_text(begin, close, "AIM State Symmetry", 0, symmetry, sizeof(symmetry), &present)) return AIM_ERR_PARSE;
+        state.symmetry = present ? symmetry : NULL;
+        if (!aim_wfx_single_text(begin, close, "AIM State Spin Sector", 0, spin_sector, sizeof(spin_sector), &present)) return AIM_ERR_PARSE;
+        state.spin_sector = present ? spin_sector : NULL;
+        if (!aim_wfx_single_text(begin, close, "AIM State Label", 0, label, sizeof(label), &present)) return AIM_ERR_PARSE;
+        state.label = present ? label : NULL;
+        if (!aim_wfx_single_text(begin, close, "AIM Ensemble Label", 0, ensemble_label, sizeof(ensemble_label), &present)) return AIM_ERR_PARSE;
+        state.ensemble_label = present ? ensemble_label : NULL;
+        if (!aim_wfx_single_text(begin, close, "AIM State Data Status", 0, data_status, sizeof(data_status), &present)) return AIM_ERR_PARSE;
+        state.data_status = present ? data_status : NULL;
+        if (state.has_native_root && state.root_resolved && (!state.symmetry || !state.symmetry[0])) return AIM_ERR_PARSE;
+        int32_t status = aim_rdm_archive_add_state(archive, &state);
+        if (status != AIM_OK) return status == AIM_ERR_NOMEM ? status : AIM_ERR_PARSE;
+        scan = close + sizeof(record_close) - 1u;
+    }
+    return count == 0u ? AIM_ERR_PARSE : AIM_OK;
+}
+
+static int32_t aim_wfx_parse_basis_roots(const char *buf, aim_rdm_archive *archive)
+{
+    const char *body, *end;
+    int section = aim_wfx_section(buf, "AIM RDM Basis Maps", &body, &end);
+    if (section <= 0) return section == 0 && !strstr(buf, "<AIM RDM Basis Root>") ? AIM_OK : AIM_ERR_PARSE;
+    int valid;
+    size_t count = aim_wfx_block_count(body, end, "AIM RDM Basis Root", &valid);
+    int all_valid = 1;
+    size_t all_count = aim_wfx_block_count(buf, buf + strlen(buf), "AIM RDM Basis Root", &all_valid);
+    if (!valid || !all_valid || all_count != count) return AIM_ERR_PARSE;
+    const char *scan = body;
+    for (size_t i = 0u; i < count; ++i) {
+        const char *open = strstr(scan, "<AIM RDM Basis Root>");
+        if (!open || open >= end) return AIM_ERR_PARSE;
+        const char *begin = open + sizeof("<AIM RDM Basis Root>") - 1u;
+        const char *close = strstr(begin, "</AIM RDM Basis Root>");
+        if (!close || close >= end) return AIM_ERR_PARSE;
+        char basis_id[1024];
+        uint64_t n_functions = 0u;
+        int present = 0;
+        if (!aim_wfx_single_text(begin, close, "AIM RDM Basis ID", 1, basis_id, sizeof(basis_id), &present) ||
+            !present || !aim_wfx_single_u64(begin, close, "AIM RDM Basis Function Count", 1,
+                                            &n_functions, &present) || !present) return AIM_ERR_PARSE;
+        aim_rdm_basis_root root = {basis_id, n_functions};
+        int32_t status = aim_rdm_archive_add_basis_root(archive, &root);
+        if (status != AIM_OK) return status == AIM_ERR_NOMEM ? status : AIM_ERR_PARSE;
+        scan = close + sizeof("</AIM RDM Basis Root>") - 1u;
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_parse_basis_maps(const char *buf, aim_rdm_archive *archive)
+{
+    const char *body, *end;
+    int section = aim_wfx_section(buf, "AIM RDM Basis Maps", &body, &end);
+    if (section <= 0) return section == 0 && !strstr(buf, "<AIM RDM Basis Map>") ? AIM_OK : AIM_ERR_PARSE;
+    int valid;
+    size_t count = aim_wfx_block_count(body, end, "AIM RDM Basis Map", &valid);
+    int all_valid = 1;
+    size_t all_count = aim_wfx_block_count(buf, buf + strlen(buf), "AIM RDM Basis Map", &all_valid);
+    if (!valid || !all_valid || all_count != count) return AIM_ERR_PARSE;
+    const char *scan = body;
+    for (size_t item = 0u; item < count; ++item) {
+        const char *open = strstr(scan, "<AIM RDM Basis Map>");
+        if (!open || open >= end) return AIM_ERR_PARSE;
+        const char *begin = open + sizeof("<AIM RDM Basis Map>") - 1u;
+        const char *close = strstr(begin, "</AIM RDM Basis Map>");
+        if (!close || close >= end) return AIM_ERR_PARSE;
+        aim_rdm_basis_map map;
+        memset(&map, 0, sizeof(map));
+        char basis_id[1024], parent_id[1024];
+        uint64_t n_parent = 0u, n_child = 0u;
+        int present = 0;
+        int64_t state_id = -2;
+        if (!aim_wfx_single_text(begin, close, "AIM RDM Basis ID", 1, basis_id, sizeof(basis_id), &present) || !present ||
+            !aim_wfx_single_text(begin, close, "AIM RDM Parent Basis ID", 1, parent_id, sizeof(parent_id), &present) || !present ||
+            !aim_wfx_single_i64(begin, close, "AIM State ID", 1, &state_id, &present) || !present || state_id < -1 ||
+            !aim_wfx_single_u64(begin, close, "AIM RDM Parent Function Count", 1, &n_parent, &present) || !present ||
+            !aim_wfx_single_u64(begin, close, "AIM RDM Function Count", 1, &n_child, &present) || !present ||
+            n_parent == 0u || n_child == 0u || n_parent > (uint64_t)SIZE_MAX || n_child > (uint64_t)SIZE_MAX ||
+            n_parent > (uint64_t)(SIZE_MAX / (size_t)n_child)) return AIM_ERR_PARSE;
+        size_t n_values = (size_t)n_parent * (size_t)n_child;
+        if (n_values > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+        double *real_values = (double *)malloc(n_values * sizeof(double));
+        double *imag_values = NULL;
+        uint64_t *active_map = NULL;
+        int real_present = 0, imag_present = 0;
+        int valid_real = real_values && aim_wfx_read_tag_reals(begin, close, "AIM RDM Coefficients Real",
+                                                               n_values, real_values, 1, &real_present);
+        if (!valid_real) {
+            int result = real_values ? AIM_ERR_PARSE : AIM_ERR_NOMEM;
+            free(real_values);
+            return result;
+        }
+        int valid_count = 1;
+        size_t imag_count = aim_wfx_tag_count(begin, close, "AIM RDM Coefficients Imag", &valid_count);
+        if (!valid_count || imag_count > 1u) { free(real_values); return AIM_ERR_PARSE; }
+        if (imag_count) {
+            imag_values = (double *)malloc(n_values * sizeof(double));
+            if (!imag_values) { free(real_values); return AIM_ERR_NOMEM; }
+            if (!aim_wfx_read_tag_reals(begin, close, "AIM RDM Coefficients Imag", n_values, imag_values, 1, &imag_present)) {
+                free(real_values); free(imag_values); return AIM_ERR_PARSE;
+            }
+        }
+        size_t active_count = aim_wfx_tag_count(begin, close, "AIM Active-to-Parent Map", &valid_count);
+        if (!valid_count || active_count > 1u) { free(real_values); free(imag_values); return AIM_ERR_PARSE; }
+        if (active_count) {
+            if (n_child > (uint64_t)(SIZE_MAX / sizeof(uint64_t))) {
+                free(real_values); free(imag_values); return AIM_ERR_RANGE;
+            }
+            active_map = (uint64_t *)malloc((size_t)n_child * sizeof(uint64_t));
+            int map_ok = active_map && aim_wfx_read_tag_u64s(begin, close, "AIM Active-to-Parent Map",
+                                                              (size_t)n_child, active_map);
+            if (!map_ok) {
+                int result = active_map ? AIM_ERR_PARSE : AIM_ERR_NOMEM;
+                free(real_values); free(imag_values); free(active_map);
+                return result;
+            }
+        }
+        map.basis_id = basis_id;
+        map.parent_basis_id = parent_id;
+        map.state_id = state_id;
+        map.n_parent_functions = n_parent;
+        map.n_functions = n_child;
+        map.coefficients_real = real_values;
+        map.coefficients_imag = imag_values;
+        map.active_to_parent = active_map;
+        int32_t status = aim_rdm_archive_add_basis_map(archive, &map);
+        free(real_values); free(imag_values); free(active_map);
+        if (status != AIM_OK) return status == AIM_ERR_NOMEM ? status : AIM_ERR_PARSE;
+        scan = close + sizeof("</AIM RDM Basis Map>") - 1u;
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_parse_rdm_tensor_blocks(const char *buf, aim_rdm_archive *archive)
+{
+    const char *body, *end;
+    int section = aim_wfx_section(buf, "AIM RDM Tensor Blocks", &body, &end);
+    if (section <= 0) return section == 0 && !strstr(buf, "<AIM RDM Tensor Block>") ? AIM_OK : AIM_ERR_PARSE;
+    int valid;
+    size_t count = aim_wfx_block_count(body, end, "AIM RDM Tensor Block", &valid);
+    int all_valid = 1;
+    size_t all_count = aim_wfx_block_count(buf, buf + strlen(buf), "AIM RDM Tensor Block", &all_valid);
+    if (!valid || !all_valid || all_count != count) return AIM_ERR_PARSE;
+    const char *scan = body;
+    for (size_t item = 0u; item < count; ++item) {
+        const char *open = strstr(scan, "<AIM RDM Tensor Block>");
+        if (!open || open >= end) return AIM_ERR_PARSE;
+        const char *begin = open + sizeof("<AIM RDM Tensor Block>") - 1u;
+        const char *close = strstr(begin, "</AIM RDM Tensor Block>");
+        if (!close || close >= end) return AIM_ERR_PARSE;
+        aim_rdm_record record;
+        memset(&record, 0, sizeof(record));
+        int present = 0, has_trace_tag = 0, has_expected_tag = 0, imaginary_present = 0;
+        int32_t trace_verified = 0;
+        uint64_t rank = 0u;
+        char density_kind[AIM_WFX_RDM_TEXT_CAP], normalization[AIM_WFX_RDM_TEXT_CAP];
+        char basis_scope[AIM_WFX_RDM_TEXT_CAP], representation[AIM_WFX_RDM_TEXT_CAP];
+        char index_convention[AIM_WFX_RDM_TEXT_CAP], source_convention[AIM_WFX_RDM_TEXT_CAP];
+        char metric_convention[AIM_WFX_RDM_TEXT_CAP], label[AIM_WFX_RDM_TEXT_CAP];
+        int present_source_convention = 0, present_label = 0;
+        if (!aim_wfx_single_i64(begin, close, "AIM RDM Record ID", 1, &record.record_id, &present) ||
+            !present || record.record_id < 0 ||
+            !aim_wfx_single_i64(begin, close, "AIM Bra State ID", 1, &record.bra_state_id, &present) ||
+            !present || record.bra_state_id < 0 ||
+            !aim_wfx_single_i64(begin, close, "AIM Ket State ID", 1, &record.ket_state_id, &present) ||
+            !present || record.ket_state_id < 0 ||
+            !aim_wfx_single_u64(begin, close, "AIM RDM Rank", 1, &rank, &present) || !present ||
+            rank > (uint64_t)(SIZE_MAX / 2u) ||
+            !aim_wfx_single_text(begin, close, "AIM RDM Density Kind", 1, density_kind,
+                                 sizeof(density_kind), &present) || !present ||
+            !aim_wfx_single_text(begin, close, "AIM RDM Normalization", 1, normalization,
+                                 sizeof(normalization), &present) || !present ||
+            !aim_wfx_single_text(begin, close, "AIM RDM Basis Scope", 1, basis_scope,
+                                 sizeof(basis_scope), &present) || !present ||
+            !aim_wfx_single_text(begin, close, "AIM RDM Representation", 1, representation,
+                                 sizeof(representation), &present) || !present ||
+            !aim_wfx_single_text(begin, close, "AIM RDM Index Convention", 1, index_convention,
+                                 sizeof(index_convention), &present) || !present ||
+            !aim_wfx_single_text(begin, close, "AIM RDM Source Index Convention", 0, source_convention,
+                                 sizeof(source_convention), &present_source_convention) ||
+            !aim_wfx_single_text(begin, close, "AIM RDM Metric Convention", 1, metric_convention,
+                                 sizeof(metric_convention), &present) || !present ||
+            !aim_wfx_single_text(begin, close, "AIM RDM Label", 0, label, sizeof(label), &present_label))
+            return AIM_ERR_PARSE;
+
+        size_t n_axes = (size_t)rank * 2u;
+        int tag_valid = 1;
+        size_t n_species = aim_wfx_tag_count(begin, close, "AIM RDM Species Axis", &tag_valid);
+        size_t n_basis = aim_wfx_tag_count(begin, close, "AIM RDM Basis Axis", &tag_valid);
+        size_t n_spin = aim_wfx_tag_count(begin, close, "AIM RDM Spin Component Axis", &tag_valid);
+        size_t n_dimensions = aim_wfx_tag_count(begin, close, "AIM RDM Axis Dimension", &tag_valid);
+        if (!tag_valid || n_species != n_axes || n_basis != n_axes || n_dimensions != n_axes ||
+            (n_spin != 0u && n_spin != n_axes)) return AIM_ERR_PARSE;
+        record.rank = rank;
+        record.n_axes = n_axes;
+        if (n_axes > 0u) {
+            if (n_axes > SIZE_MAX / sizeof(const char *) || n_axes > SIZE_MAX / sizeof(uint64_t) ||
+                n_axes > SIZE_MAX / AIM_WFX_RDM_TEXT_CAP) return AIM_ERR_RANGE;
+            const char **species = (const char **)calloc(n_axes, sizeof(*species));
+            const char **basis = (const char **)calloc(n_axes, sizeof(*basis));
+            const char **spin = (const char **)calloc(n_axes, sizeof(*spin));
+            char *species_text = (char *)calloc(n_axes, AIM_WFX_RDM_TEXT_CAP);
+            char *basis_text = (char *)calloc(n_axes, AIM_WFX_RDM_TEXT_CAP);
+            char *spin_text = n_spin ? (char *)calloc(n_axes, AIM_WFX_RDM_TEXT_CAP) : NULL;
+            uint64_t *dimensions = (uint64_t *)calloc(n_axes, sizeof(*dimensions));
+            if (!species || !basis || !spin || !species_text || !basis_text || (n_spin && !spin_text) || !dimensions) {
+                free((void *)species); free((void *)basis); free((void *)spin);
+                free(species_text); free(basis_text); free(spin_text); free(dimensions);
+                return AIM_ERR_NOMEM;
+            }
+            int axes_ok = 1;
+            for (size_t axis = 0u; axis < n_axes && axes_ok; ++axis) {
+                char *sp = species_text + axis * AIM_WFX_RDM_TEXT_CAP;
+                char *ba = basis_text + axis * AIM_WFX_RDM_TEXT_CAP;
+                char *sc = n_spin ? spin_text + axis * AIM_WFX_RDM_TEXT_CAP : NULL;
+                axes_ok = aim_wfx_read_tag_text(begin, close, "AIM RDM Species Axis", axis, sp, AIM_WFX_RDM_TEXT_CAP) &&
+                          aim_wfx_read_tag_text(begin, close, "AIM RDM Basis Axis", axis, ba, AIM_WFX_RDM_TEXT_CAP) &&
+                          aim_wfx_read_tag_u64(begin, close, "AIM RDM Axis Dimension", axis, &dimensions[axis]) &&
+                          sp[0] != '\0' && ba[0] != '\0';
+                species[axis] = sp;
+                basis[axis] = ba;
+                if (axes_ok && n_spin) {
+                    axes_ok = aim_wfx_read_tag_text(begin, close, "AIM RDM Spin Component Axis", axis,
+                                                    sc, AIM_WFX_RDM_TEXT_CAP);
+                    spin[axis] = sc[0] ? sc : NULL;
+                }
+            }
+            if (!axes_ok) {
+                free((void *)species); free((void *)basis); free((void *)spin);
+                free(species_text); free(basis_text); free(spin_text); free(dimensions);
+                return AIM_ERR_PARSE;
+            }
+            record.species_by_axis = species;
+            record.basis_by_axis = basis;
+            record.spin_component_by_axis = spin;
+            record.dimensions = dimensions;
+            /* Strings stay allocated until after add_record performs its deep copy. */
+            size_t value_count = 1u;
+            for (size_t axis = 0u; axis < n_axes; ++axis) {
+                if (dimensions[axis] == 0u || dimensions[axis] > (uint64_t)SIZE_MAX ||
+                    value_count > SIZE_MAX / (size_t)dimensions[axis]) {
+                    free((void *)species); free((void *)basis); free((void *)spin);
+                    free(species_text); free(basis_text); free(spin_text); free(dimensions);
+                    return AIM_ERR_RANGE;
+                }
+                value_count *= (size_t)dimensions[axis];
+            }
+            if (value_count > SIZE_MAX / sizeof(double)) {
+                free((void *)species); free((void *)basis); free((void *)spin);
+                free(species_text); free(basis_text); free(spin_text); free(dimensions);
+                return AIM_ERR_RANGE;
+            }
+            double *real_values = (double *)malloc(value_count * sizeof(double));
+            double *imag_values = NULL;
+            if (!real_values) {
+                free((void *)species); free((void *)basis); free((void *)spin);
+                free(species_text); free(basis_text); free(spin_text); free(dimensions);
+                return AIM_ERR_NOMEM;
+            }
+            if (!aim_wfx_read_tag_reals(begin, close, "AIM RDM Real Values", value_count,
+                                        real_values, 1, &present)) {
+                free(real_values); free((void *)species); free((void *)basis); free((void *)spin);
+                free(species_text); free(basis_text); free(spin_text); free(dimensions);
+                return AIM_ERR_PARSE;
+            }
+            int imag_valid = 1;
+            size_t n_imag_tags = aim_wfx_tag_count(begin, close, "AIM RDM Imag Values", &imag_valid);
+            if (!imag_valid || n_imag_tags > 1u) {
+                free(real_values); free((void *)species); free((void *)basis); free((void *)spin);
+                free(species_text); free(basis_text); free(spin_text); free(dimensions);
+                return AIM_ERR_PARSE;
+            }
+            if (n_imag_tags) {
+                imag_values = (double *)malloc(value_count * sizeof(double));
+                if (!imag_values || !aim_wfx_read_tag_reals(begin, close, "AIM RDM Imag Values", value_count,
+                                                             imag_values, 1, &imaginary_present)) {
+                    free(real_values); free(imag_values); free((void *)species); free((void *)basis); free((void *)spin);
+                    free(species_text); free(basis_text); free(spin_text); free(dimensions);
+                    return imag_values ? AIM_ERR_PARSE : AIM_ERR_NOMEM;
+                }
+            }
+            record.value_count = value_count;
+            record.real_values = real_values;
+            record.imag_values = imag_values;
+
+            int source_tag_valid = 1;
+            size_t n_perm = aim_wfx_tag_count(begin, close, "AIM RDM Source Axis Permutation", &source_tag_valid);
+            int source_present = present_source_convention;
+            if (!source_tag_valid || (source_present && n_perm != 1u) || (!source_present && n_perm != 0u)) {
+                free(real_values); free(imag_values); free((void *)species); free((void *)basis); free((void *)spin);
+                free(species_text); free(basis_text); free(spin_text); free(dimensions);
+                return AIM_ERR_PARSE;
+            }
+            uint64_t *permutation = NULL;
+            if (source_present) {
+                permutation = (uint64_t *)malloc(n_axes * sizeof(uint64_t));
+                if (!permutation || !aim_wfx_read_tag_u64s(begin, close, "AIM RDM Source Axis Permutation",
+                                                            n_axes, permutation)) {
+                    free(permutation); free(real_values); free(imag_values); free((void *)species); free((void *)basis);
+                    free((void *)spin); free(species_text); free(basis_text); free(spin_text); free(dimensions);
+                    return permutation ? AIM_ERR_PARSE : AIM_ERR_NOMEM;
+                }
+            }
+            record.source_index_convention = source_present ? source_convention : NULL;
+            record.source_axis_permutation = permutation;
+            record.density_kind = density_kind;
+            record.normalization = normalization;
+            record.basis_scope = basis_scope;
+            record.representation = representation;
+            record.index_convention = index_convention;
+            record.metric_convention = metric_convention;
+            record.label = present_label ? label : NULL;
+            if (!aim_wfx_single_bool(begin, close, "AIM RDM Has Trace", 1, &record.has_trace, &present) || !present ||
+                !aim_wfx_single_bool(begin, close, "AIM RDM Has Expected Trace", 1,
+                                     &record.has_expected_trace, &present) || !present ||
+                !aim_wfx_single_bool(begin, close, "AIM RDM Trace Verified", 1, &trace_verified, &present) || !present ||
+                !aim_wfx_single_double(begin, close, "AIM RDM Trace Tolerance", 1,
+                                       &record.trace_tolerance, &present) || !present) {
+                free(permutation); free(real_values); free(imag_values); free((void *)species); free((void *)basis);
+                free((void *)spin); free(species_text); free(basis_text); free(spin_text); free(dimensions);
+                return AIM_ERR_PARSE;
+            }
+            record.trace_verified = trace_verified;
+            int trace_valid = 1, expected_valid = 1;
+            size_t trace_tags = aim_wfx_tag_count(begin, close, "AIM RDM Trace", &trace_valid);
+            size_t expected_tags = aim_wfx_tag_count(begin, close, "AIM RDM Expected Trace", &expected_valid);
+            double trace[2] = {0.0, 0.0}, expected[2] = {0.0, 0.0};
+            int trace_present = 0, expected_present = 0;
+            int trace_ok = trace_valid && trace_tags <= 1u &&
+                aim_wfx_read_tag_reals(begin, close, "AIM RDM Trace", 2u, trace,
+                                       record.has_trace, &trace_present);
+            int expected_ok = expected_valid && expected_tags <= 1u &&
+                aim_wfx_read_tag_reals(begin, close, "AIM RDM Expected Trace", 2u, expected,
+                                       record.has_expected_trace, &expected_present);
+            if (!trace_ok || !expected_ok || trace_present != record.has_trace ||
+                expected_present != record.has_expected_trace) {
+                free(permutation); free(real_values); free(imag_values); free((void *)species); free((void *)basis);
+                free((void *)spin); free(species_text); free(basis_text); free(spin_text); free(dimensions);
+                return AIM_ERR_PARSE;
+            }
+            record.trace_real = trace[0]; record.trace_imag = trace[1];
+            record.expected_trace_real = expected[0]; record.expected_trace_imag = expected[1];
+            record.has_trace = record.has_trace ? 1 : 0;
+            record.has_expected_trace = record.has_expected_trace ? 1 : 0;
+            record.trace_verified = record.trace_verified ? 1 : 0;
+            int32_t status = aim_rdm_archive_add_record(archive, &record);
+            free(permutation); free(real_values); free(imag_values); free((void *)species); free((void *)basis);
+            free((void *)spin); free(species_text); free(basis_text); free(spin_text); free(dimensions);
+            if (status != AIM_OK) return status == AIM_ERR_NOMEM ? status : AIM_ERR_PARSE;
+        } else {
+            /* Rank-zero records have a one-element payload and no axis metadata. */
+            size_t value_count = 1u;
+            double value = 0.0, imag = 0.0;
+            int axis_tags_valid = 1, permutation_valid = 1;
+            size_t n_axis_species = aim_wfx_tag_count(begin, close, "AIM RDM Species Axis", &axis_tags_valid);
+            size_t n_axis_basis = aim_wfx_tag_count(begin, close, "AIM RDM Basis Axis", &axis_tags_valid);
+            size_t n_axis_spin = aim_wfx_tag_count(begin, close, "AIM RDM Spin Component Axis", &axis_tags_valid);
+            size_t n_axis_dimension = aim_wfx_tag_count(begin, close, "AIM RDM Axis Dimension", &axis_tags_valid);
+            size_t n_axis_permutation = aim_wfx_tag_count(begin, close, "AIM RDM Source Axis Permutation", &permutation_valid);
+            if (!axis_tags_valid || !permutation_valid || n_axis_species || n_axis_basis || n_axis_spin ||
+                n_axis_dimension || n_axis_permutation) return AIM_ERR_PARSE;
+            if (!aim_wfx_read_tag_reals(begin, close, "AIM RDM Real Values", 1u, &value, 1, &present))
+                return AIM_ERR_PARSE;
+            int imag_valid = 1;
+            size_t n_imag = aim_wfx_tag_count(begin, close, "AIM RDM Imag Values", &imag_valid);
+            if (!imag_valid || n_imag > 1u ||
+                (n_imag && !aim_wfx_read_tag_reals(begin, close, "AIM RDM Imag Values", 1u, &imag, 1, &imaginary_present)))
+                return AIM_ERR_PARSE;
+            record.rank = 0u;
+            record.n_axes = 0u;
+            record.value_count = value_count;
+            record.real_values = &value;
+            record.imag_values = n_imag ? &imag : NULL;
+            record.density_kind = density_kind;
+            record.normalization = normalization;
+            record.basis_scope = basis_scope;
+            record.representation = representation;
+            record.index_convention = index_convention;
+            record.source_index_convention = present_source_convention ? source_convention : NULL;
+            record.metric_convention = metric_convention;
+            record.label = present_label ? label : NULL;
+            if (!aim_wfx_single_bool(begin, close, "AIM RDM Has Trace", 1, &record.has_trace, &present) || !present ||
+                !aim_wfx_single_bool(begin, close, "AIM RDM Has Expected Trace", 1,
+                                     &record.has_expected_trace, &present) || !present ||
+                !aim_wfx_single_bool(begin, close, "AIM RDM Trace Verified", 1, &trace_verified, &present) || !present ||
+                !aim_wfx_single_double(begin, close, "AIM RDM Trace Tolerance", 1,
+                                       &record.trace_tolerance, &present) || !present) return AIM_ERR_PARSE;
+            record.trace_verified = trace_verified;
+            double trace[2] = {0.0, 0.0}, expected[2] = {0.0, 0.0};
+            int trace_ok = aim_wfx_read_tag_reals(begin, close, "AIM RDM Trace", 2u, trace,
+                                                  record.has_trace, &has_trace_tag);
+            int expected_ok = aim_wfx_read_tag_reals(begin, close, "AIM RDM Expected Trace", 2u, expected,
+                                                     record.has_expected_trace, &has_expected_tag);
+            if (!trace_ok || !expected_ok || has_trace_tag != record.has_trace ||
+                has_expected_tag != record.has_expected_trace) return AIM_ERR_PARSE;
+            record.trace_real = trace[0]; record.trace_imag = trace[1];
+            record.expected_trace_real = expected[0]; record.expected_trace_imag = expected[1];
+            int32_t status = aim_rdm_archive_add_record(archive, &record);
+            if (status != AIM_OK) return status == AIM_ERR_NOMEM ? status : AIM_ERR_PARSE;
+        }
+        scan = close + sizeof("</AIM RDM Tensor Block>") - 1u;
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_parse_state_links(const char *buf, aim_rdm_archive *archive)
+{
+    const char *body, *end;
+    int section = aim_wfx_section(buf, "AIM RDM State Catalog", &body, &end);
+    if (section <= 0) return section == 0 ? AIM_OK : AIM_ERR_PARSE;
+    const char *scan = body;
+    size_t parsed_links = 0u;
+    while ((scan = strstr(scan, "<AIM State Identity Record>")) != NULL && scan < end) {
+        const char *begin = scan + sizeof("<AIM State Identity Record>") - 1u;
+        const char *close = strstr(begin, "</AIM State Identity Record>");
+        if (!close || close >= end) return AIM_ERR_PARSE;
+        int present = 0;
+        int64_t state_id = -1;
+        if (!aim_wfx_single_i64(begin, close, "AIM State ID", 1, &state_id, &present) || !present || state_id < 0)
+            return AIM_ERR_PARSE;
+        int valid;
+        size_t link_count = aim_wfx_block_count(begin, close, "AIM RDM Block Link", &valid);
+        if (!valid) return AIM_ERR_PARSE;
+        const char *link_scan = begin;
+        for (size_t i = 0u; i < link_count; ++i) {
+            const char *open = strstr(link_scan, "<AIM RDM Block Link>");
+            if (!open || open >= close) return AIM_ERR_PARSE;
+            const char *link_begin = open + sizeof("<AIM RDM Block Link>") - 1u;
+            const char *link_end = strstr(link_begin, "</AIM RDM Block Link>");
+            if (!link_end || link_end >= close) return AIM_ERR_PARSE;
+            aim_rdm_wfx_link link;
+            memset(&link, 0, sizeof(link));
+            link.state_id = state_id;
+            int64_t signed_value = 0;
+            uint64_t rank = 0u;
+            char density_kind[AIM_WFX_RDM_TEXT_CAP], storage[AIM_WFX_RDM_TEXT_CAP];
+            if (!aim_wfx_single_i64(link_begin, link_end, "AIM RDM Record ID", 1,
+                                    &link.record_id, &present) || !present || link.record_id < -1 ||
+                !aim_wfx_single_u64(link_begin, link_end, "AIM RDM Rank", 1, &rank, &present) || !present ||
+                !aim_wfx_single_i64(link_begin, link_end, "AIM WFX State Ordinal", 1,
+                                    &signed_value, &present) || !present || signed_value < 1 || signed_value > INT32_MAX ||
+                !aim_wfx_single_text(link_begin, link_end, "AIM Density Kind", 1,
+                                     density_kind, sizeof(density_kind), &present) || !present ||
+                !aim_wfx_single_text(link_begin, link_end, "AIM RDM Storage", 1,
+                                     storage, sizeof(storage), &present) || !present) return AIM_ERR_PARSE;
+            link.rank = rank;
+            link.wfx_ordinal = (int32_t)signed_value;
+            link.density_kind = density_kind;
+            link.storage = storage;
+            int32_t status = aim_rdm_archive_add_wfx_link(archive, &link);
+            if (status != AIM_OK) return status == AIM_ERR_NOMEM ? status : AIM_ERR_PARSE;
+            if (parsed_links == SIZE_MAX) return AIM_ERR_RANGE;
+            ++parsed_links;
+            link_scan = link_end + sizeof("</AIM RDM Block Link>") - 1u;
+        }
+        scan = close + sizeof("</AIM State Identity Record>") - 1u;
+    }
+    int all_valid = 1;
+    size_t all_links = aim_wfx_block_count(buf, buf + strlen(buf), "AIM RDM Block Link", &all_valid);
+    return all_valid && all_links == parsed_links ? AIM_OK : AIM_ERR_PARSE;
+}
+
+static int32_t aim_wfx_parse_rdm_coverage(const char *buf, aim_rdm_archive *archive)
+{
+    const char *body, *end;
+    int section = aim_wfx_section(buf, "AIM RDM Coverage", &body, &end);
+    if (section <= 0) return section == 0 && !strstr(buf, "<AIM RDM Coverage Record>") ? AIM_OK : AIM_ERR_PARSE;
+    int valid;
+    size_t count = aim_wfx_block_count(body, end, "AIM RDM Coverage Record", &valid);
+    int all_valid = 1;
+    size_t all_count = aim_wfx_block_count(buf, buf + strlen(buf), "AIM RDM Coverage Record", &all_valid);
+    if (!valid || !all_valid || all_count != count) return AIM_ERR_PARSE;
+    const char *scan = body;
+    for (size_t item = 0u; item < count; ++item) {
+        const char *open = strstr(scan, "<AIM RDM Coverage Record>");
+        if (!open || open >= end) return AIM_ERR_PARSE;
+        const char *begin = open + sizeof("<AIM RDM Coverage Record>") - 1u;
+        const char *close = strstr(begin, "</AIM RDM Coverage Record>");
+        if (!close || close >= end) return AIM_ERR_PARSE;
+        aim_rdm_coverage coverage;
+        memset(&coverage, 0, sizeof(coverage));
+        char kind[AIM_WFX_RDM_TEXT_CAP], status_text[AIM_WFX_RDM_TEXT_CAP], reason[AIM_WFX_RDM_TEXT_CAP];
+        uint64_t rank = 0u;
+        int present = 0, reason_present = 0, tag_valid = 1;
+        int64_t state_id = -1;
+        if (!aim_wfx_single_i64(begin, close, "AIM State ID", 1, &state_id, &present) || !present || state_id < 0 ||
+            !aim_wfx_single_u64(begin, close, "AIM RDM Rank", 1, &rank, &present) || !present ||
+            rank == 0u || rank > (uint64_t)SIZE_MAX ||
+            !aim_wfx_single_text(begin, close, "AIM Density Kind", 1, kind, sizeof(kind), &present) || !present ||
+            !aim_wfx_single_text(begin, close, "AIM RDM Coverage Status", 1,
+                                 status_text, sizeof(status_text), &present) || !present ||
+            !aim_wfx_single_text(begin, close, "AIM RDM Coverage Reason", 0,
+                                 reason, sizeof(reason), &reason_present)) return AIM_ERR_PARSE;
+        size_t n_species = aim_wfx_tag_count(begin, close, "AIM RDM Species Leg", &tag_valid);
+        if (!tag_valid || n_species != (size_t)rank || n_species > SIZE_MAX / sizeof(const char *) ||
+            n_species > SIZE_MAX / AIM_WFX_RDM_TEXT_CAP) return AIM_ERR_PARSE;
+        const char **species = (const char **)calloc(n_species, sizeof(*species));
+        char *species_text = (char *)calloc(n_species, AIM_WFX_RDM_TEXT_CAP);
+        if (!species || !species_text) { free((void *)species); free(species_text); return AIM_ERR_NOMEM; }
+        int ok = 1;
+        for (size_t leg = 0u; leg < n_species; ++leg) {
+            char *text = species_text + leg * AIM_WFX_RDM_TEXT_CAP;
+            ok = aim_wfx_read_tag_text(begin, close, "AIM RDM Species Leg", leg, text, AIM_WFX_RDM_TEXT_CAP) &&
+                 text[0] != '\0';
+            if (!ok) break;
+            species[leg] = text;
+        }
+        if (!ok) { free((void *)species); free(species_text); return AIM_ERR_PARSE; }
+        coverage.state_id = state_id;
+        coverage.rank = rank;
+        coverage.species_count = n_species;
+        coverage.species_by_leg = species;
+        coverage.density_kind = kind;
+        coverage.status = status_text;
+        coverage.reason = reason_present ? reason : NULL;
+        int32_t add_status = aim_rdm_archive_add_coverage(archive, &coverage);
+        free((void *)species); free(species_text);
+        if (add_status != AIM_OK) return add_status == AIM_ERR_NOMEM ? add_status : AIM_ERR_PARSE;
+        scan = close + sizeof("</AIM RDM Coverage Record>") - 1u;
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_parse_rdm_archive(const char *buf, aim_rdm_archive **archive_out)
+{
+    const char *catalog_body, *catalog_end;
+    int catalog = aim_wfx_section(buf, "AIM RDM State Catalog", &catalog_body, &catalog_end);
+    if (catalog == 0) {
+        if (strstr(buf, "<AIM State Identity Record>") || strstr(buf, "<AIM RDM Block Link>") ||
+            strstr(buf, "<AIM RDM Tensor Blocks>") || strstr(buf, "<AIM RDM Tensor Block>") ||
+            strstr(buf, "<AIM RDM Basis Maps>") || strstr(buf, "<AIM RDM Basis Root>") ||
+            strstr(buf, "<AIM RDM Basis Map>") || strstr(buf, "<AIM RDM WFX Orbital Basis ID>") ||
+            strstr(buf, "<AIM RDM Coverage>") || strstr(buf, "<AIM RDM Coverage Record>")) return AIM_ERR_PARSE;
+        *archive_out = NULL;
+        return AIM_OK;
+    }
+    if (catalog < 0) return AIM_ERR_PARSE;
+    int all_valid = 1, catalog_valid = 1;
+    size_t all_states = aim_wfx_block_count(buf, buf + strlen(buf), "AIM State Identity Record", &all_valid);
+    size_t catalog_states = aim_wfx_block_count(catalog_body, catalog_end,
+                                                 "AIM State Identity Record", &catalog_valid);
+    if (!all_valid || !catalog_valid || all_states != catalog_states) return AIM_ERR_PARSE;
+    aim_rdm_archive *archive = NULL;
+    int32_t status = aim_rdm_archive_create(&archive);
+    if (status != AIM_OK) return status;
+    status = aim_wfx_parse_basis_roots(buf, archive);
+    if (status == AIM_OK) status = aim_wfx_parse_state_records(catalog_body, catalog_end, archive);
+    if (status == AIM_OK) status = aim_wfx_parse_basis_maps(buf, archive);
+    if (status == AIM_OK) {
+        char orbital_basis_id[AIM_WFX_RDM_TEXT_CAP];
+        int present = 0;
+        if (!aim_wfx_single_text(buf, buf + strlen(buf), "AIM RDM WFX Orbital Basis ID", 0,
+                                 orbital_basis_id, sizeof(orbital_basis_id), &present)) status = AIM_ERR_PARSE;
+        else if (present) {
+            status = aim_rdm_archive_set_wfx_orbital_basis_id(archive, orbital_basis_id);
+            if (status != AIM_OK && status != AIM_ERR_NOMEM) status = AIM_ERR_PARSE;
+        }
+    }
+    if (status == AIM_OK) status = aim_wfx_parse_rdm_tensor_blocks(buf, archive);
+    if (status == AIM_OK) status = aim_wfx_parse_state_links(buf, archive);
+    if (status == AIM_OK) status = aim_wfx_parse_rdm_coverage(buf, archive);
+    if (status != AIM_OK) {
+        aim_rdm_archive_destroy(archive);
+        return status;
+    }
+    *archive_out = archive;
+    return AIM_OK;
+}
+
+#if defined(AIM_HAVE_HDF5)
+int32_t aim_wfx_parse_rdm_archive_buffer(const char *buf, aim_rdm_archive **archive_out)
+{
+    if (!buf || !archive_out) return AIM_ERR_ARG;
+    *archive_out = NULL;
+    return aim_wfx_parse_rdm_archive(buf, archive_out);
+}
+#endif
+
+static int aim_wfx_identity_copy_text(char *destination, size_t capacity, const char *source)
+{
+    if (!destination || capacity == 0u) return 0;
+    destination[0] = '\0';
+    if (!source) return 1;
+    size_t length = strlen(source);
+    if (length >= capacity) return 0;
+    memcpy(destination, source, length + 1u);
+    return 1;
+}
+
+static int aim_wfx_kind_from_token(const char *token)
+{
+    if (strcmp(token, "PRIMARY_ORBITALS") == 0) return AIM_WFX_DEFAULT_ORBITALS;
+    if (strcmp(token, "CI_UNRELAXED") == 0) return AIM_WFX_CI_UNRELAXED;
+    if (strcmp(token, "ZVEC_RELAXED") == 0) return AIM_WFX_ZVEC_RELAXED;
+    return 0;
+}
+
+static int aim_wfx_symmetric_rdm(const double *rdm, int32_t n_mo);
+
+static int32_t aim_wfx_archive_mo_basis_count(const aim_rdm_archive *archive,
+                                             const char *basis_id, size_t *count_out)
+{
+    size_t matches = 0u;
+    uint64_t functions = 0u;
+    for (size_t i = 0u; i < aim_rdm_archive_basis_root_count(archive); ++i) {
+        aim_rdm_basis_root root;
+        if (aim_rdm_archive_basis_root_info(archive, i, &root) == AIM_OK &&
+            strcmp(root.basis_id, basis_id) == 0) {
+            functions = root.n_functions;
+            ++matches;
+        }
+    }
+    for (size_t i = 0u; i < aim_rdm_archive_basis_map_count(archive); ++i) {
+        aim_rdm_basis_map map;
+        if (aim_rdm_archive_basis_map_info(archive, i, &map) == AIM_OK &&
+            strcmp(map.basis_id, basis_id) == 0) {
+            functions = map.n_functions;
+            ++matches;
+        }
+    }
+    if (matches != 1u) return AIM_ERR_UNSUPPORTED;
+    if (functions > (uint64_t)SIZE_MAX) return AIM_ERR_RANGE;
+    *count_out = (size_t)functions;
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_validate_orbital_basis_binding(const char *buf, const aim_rdm_archive *archive,
+                                                       const char *basis_id, int64_t state_id,
+                                                       int32_t n_mo)
+{
+    if (!buf || !archive || !basis_id || state_id < 0 || n_mo <= 0) return AIM_ERR_ARG;
+    int valid = 1;
+    size_t n_count_tags = aim_wfx_tag_count(buf, buf + strlen(buf), "Extended MO Count", &valid);
+    size_t n_coeff_tags = aim_wfx_tag_count(buf, buf + strlen(buf),
+                                             "Extended MO Primitive Coefficients", &valid);
+    if (!valid || n_count_tags != 1u || n_coeff_tags != 1u) return AIM_ERR_UNSUPPORTED;
+    const char *p_nprim = aim_find_xml_tag(buf, "<Number of Primitives>");
+    const char *p_nmo = aim_find_xml_tag(buf, "<Extended MO Count>");
+    const char *p_coeff = aim_find_xml_tag(buf, "<Extended MO Primitive Coefficients>");
+    int32_t n_prim = 0, n_ext = 0;
+    if (!p_nprim || !aim_read_ints(&p_nprim, 1u, &n_prim) || n_prim <= 0 ||
+        !p_nmo || !aim_read_ints(&p_nmo, 1u, &n_ext) || n_ext != n_mo || !p_coeff)
+        return AIM_ERR_UNSUPPORTED;
+    const char *coeff_end = strstr(p_coeff, "</Extended MO Primitive Coefficients>");
+    if (!coeff_end || (size_t)(coeff_end - p_coeff) > strlen(buf)) return AIM_ERR_PARSE;
+    size_t n_coefficients = 0u;
+    if ((size_t)n_mo > SIZE_MAX / (size_t)n_prim ||
+        (size_t)n_mo * (size_t)n_prim > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    n_coefficients = (size_t)n_mo * (size_t)n_prim;
+    double *coefficients = (double *)malloc(n_coefficients * sizeof(double));
+    if (!coefficients) return AIM_ERR_NOMEM;
+    const char *cursor = p_coeff;
+    int32_t status = AIM_OK;
+    for (int32_t mo = 0; status == AIM_OK && mo < n_mo; ++mo) {
+        int32_t ordinal = 0;
+        if (!aim_expect(&cursor, "<MO Number>") || !aim_read_ints(&cursor, 1u, &ordinal) ||
+            !aim_expect(&cursor, "</MO Number>") || ordinal != mo + 1 ||
+            !aim_read_reals(&cursor, (size_t)n_prim,
+                            coefficients + (size_t)mo * (size_t)n_prim)) status = AIM_ERR_PARSE;
+    }
+    if (status == AIM_OK && !aim_expect(&cursor, "</Extended MO Primitive Coefficients>")) status = AIM_ERR_PARSE;
+    size_t matches = 0u;
+    for (size_t i = 0u; status == AIM_OK && i < aim_rdm_archive_basis_map_count(archive); ++i) {
+        aim_rdm_basis_map map;
+        if (aim_rdm_archive_basis_map_info(archive, i, &map) != AIM_OK) { status = AIM_ERR_PARSE; break; }
+        if (strcmp(map.basis_id, basis_id) != 0) continue;
+        ++matches;
+        if (map.n_parent_functions != (uint64_t)n_prim || map.n_functions != (uint64_t)n_mo ||
+            (map.state_id >= 0 && map.state_id != state_id) ||
+            map.n_parent_functions > (uint64_t)(SIZE_MAX / (size_t)map.n_functions)) {
+            status = AIM_ERR_UNSUPPORTED;
+            break;
+        }
+        for (int32_t mo = 0; status == AIM_OK && mo < n_mo; ++mo) {
+            for (int32_t prim = 0; prim < n_prim; ++prim) {
+                size_t map_i = (size_t)prim * (size_t)n_mo + (size_t)mo;
+                size_t wfx_i = (size_t)mo * (size_t)n_prim + (size_t)prim;
+                if (map.coefficients_real[map_i] != coefficients[wfx_i] ||
+                    (map.coefficients_imag && map.coefficients_imag[map_i] != 0.0)) {
+                    status = AIM_ERR_UNSUPPORTED;
+                    break;
+                }
+            }
+        }
+    }
+    free(coefficients);
+    if (status == AIM_OK && matches != 1u) status = AIM_ERR_UNSUPPORTED;
+    return status;
+}
+
+static int32_t aim_wfx_archive_selected_1rdm(const char *buf, int32_t wfx_state, int32_t density_kind,
+                                             int32_t n_mo, double **values_out)
+{
+    if (!buf || wfx_state <= 0 || n_mo <= 0 || !values_out ||
+        (density_kind != AIM_WFX_CI_UNRELAXED && density_kind != AIM_WFX_ZVEC_RELAXED)) return AIM_ERR_ARG;
+    *values_out = NULL;
+    aim_rdm_archive *archive = NULL;
+    int32_t status = aim_wfx_parse_rdm_archive(buf, &archive);
+    if (status != AIM_OK) return status;
+    if (!archive) return AIM_ERR_UNSUPPORTED;
+    const char *orbital_basis_id = NULL;
+    status = aim_rdm_archive_get_wfx_orbital_basis_id(archive, &orbital_basis_id);
+    size_t basis_count = 0u;
+    if (status == AIM_OK) status = aim_wfx_archive_mo_basis_count(archive, orbital_basis_id, &basis_count);
+    if (status == AIM_OK && basis_count != (size_t)n_mo) status = AIM_ERR_UNSUPPORTED;
+    const char *wanted_kind = density_kind == AIM_WFX_CI_UNRELAXED ? "CI_UNRELAXED" : "ZVEC_RELAXED";
+    int64_t record_id = -1, state_id = -1;
+    size_t matches = 0u;
+    for (size_t i = 0u; status == AIM_OK && i < aim_rdm_archive_wfx_link_count(archive); ++i) {
+        aim_rdm_wfx_link link;
+        if (aim_rdm_archive_wfx_link_info(archive, i, &link) != AIM_OK) { status = AIM_ERR_PARSE; break; }
+        if (link.rank == 1u && link.wfx_ordinal == wfx_state &&
+            strcmp(link.density_kind, wanted_kind) == 0 && strcmp(link.storage, "RDM_BLOCK") == 0) {
+            record_id = link.record_id;
+            state_id = link.state_id;
+            ++matches;
+        }
+    }
+    if (status == AIM_OK && matches != 1u) status = matches == 0u ? AIM_ERR_UNSUPPORTED : AIM_ERR_PARSE;
+    if (status == AIM_OK)
+        status = aim_wfx_validate_orbital_basis_binding(buf, archive, orbital_basis_id, state_id, n_mo);
+    aim_rdm_record record;
+    memset(&record, 0, sizeof(record));
+    int found_record = 0;
+    for (size_t i = 0u; status == AIM_OK && i < aim_rdm_archive_record_count(archive); ++i) {
+        if (aim_rdm_archive_record_info(archive, i, &record) == AIM_OK && record.record_id == record_id) {
+            found_record = 1;
+            break;
+        }
+    }
+    if (status == AIM_OK && !found_record) status = AIM_ERR_PARSE;
+    if (status == AIM_OK && (record.rank != 1u || record.n_axes != 2u ||
+        record.bra_state_id != state_id || record.ket_state_id != state_id ||
+        record.dimensions[0] != (uint64_t)n_mo || record.dimensions[1] != (uint64_t)n_mo ||
+        strcmp(record.species_by_axis[0], "electron") != 0 ||
+        strcmp(record.species_by_axis[1], "electron") != 0 ||
+        strcmp(record.basis_by_axis[0], orbital_basis_id) != 0 ||
+        strcmp(record.basis_by_axis[1], orbital_basis_id) != 0 ||
+        strcmp(record.density_kind, wanted_kind) != 0 || strcmp(record.basis_scope, "active_space") == 0))
+        status = AIM_ERR_UNSUPPORTED;
+    if (status == AIM_OK && record.value_count != (size_t)n_mo * (size_t)n_mo) status = AIM_ERR_PARSE;
+    if (status == AIM_OK && record.imag_values) {
+        for (size_t i = 0u; i < record.value_count; ++i) {
+            if (record.imag_values[i] != 0.0) { status = AIM_ERR_UNSUPPORTED; break; }
+        }
+    }
+    double *copy = NULL;
+    if (status == AIM_OK) {
+        if ((size_t)n_mo > SIZE_MAX / (size_t)n_mo ||
+            (size_t)n_mo * (size_t)n_mo > SIZE_MAX / sizeof(double)) status = AIM_ERR_RANGE;
+        else {
+            size_t n2 = (size_t)n_mo * (size_t)n_mo;
+            copy = (double *)malloc(n2 * sizeof(double));
+            if (!copy) status = AIM_ERR_NOMEM;
+            else memcpy(copy, record.real_values, n2 * sizeof(double));
+        }
+    }
+    if (status == AIM_OK && !aim_wfx_symmetric_rdm(copy, n_mo)) status = AIM_ERR_PARSE;
+    aim_rdm_archive_destroy(archive);
+    if (status != AIM_OK) {
+        free(copy);
+        return status;
+    }
+    *values_out = copy;
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_identity_from_archive(const aim_rdm_archive *archive,
+                                             int32_t preferred_state, int32_t preferred_kind,
+                                             aim_wfx_state_identity *identity_out)
+{
+    if (!archive || !identity_out) return AIM_ERR_ARG;
+    memset(identity_out, 0, sizeof(*identity_out));
+    identity_out->state_id = -1;
+    identity_out->native_root = -1;
+    identity_out->native_root_index_base = -1;
+    size_t selected_count = 0u;
+    aim_rdm_state selected;
+    memset(&selected, 0, sizeof(selected));
+    for (size_t i = 0u; i < aim_rdm_archive_state_count(archive); ++i) {
+        aim_rdm_state state;
+        if (aim_rdm_archive_state_info(archive, i, &state) != AIM_OK) return AIM_ERR_PARSE;
+        if (state.selected) { selected = state; ++selected_count; }
+    }
+    if (selected_count == 0u) return AIM_ERR_UNSUPPORTED;
+    if (selected_count != 1u) return AIM_ERR_PARSE;
+    aim_wfx_state_identity *identity = identity_out;
+    identity->identity_record_present = 1;
+    identity->state_id = selected.state_id;
+    identity->solved = selected.solved;
+    identity->converged = selected.converged;
+    identity->selected = selected.selected;
+    identity->has_native_root = selected.has_native_root;
+    identity->native_root = selected.has_native_root ? selected.native_root : -1;
+    identity->native_root_index_base = selected.has_native_root ? selected.root_index_base : -1;
+    identity->native_root_resolved = selected.root_resolved;
+    identity->has_energy = selected.has_energy;
+    identity->energy_hartree = selected.energy;
+    identity->has_multiplicity = selected.has_multiplicity;
+    identity->multiplicity = selected.multiplicity;
+    identity->has_spin_projection = selected.has_spin_projection;
+    identity->spin_projection = selected.spin_projection;
+    identity->has_ensemble_id = selected.has_ensemble_id;
+    identity->ensemble_id = selected.has_ensemble_id ? selected.ensemble_id : -1;
+    identity->has_ensemble_member = selected.has_ensemble_member;
+    identity->ensemble_member = selected.ensemble_member;
+    identity->has_ensemble_weight = selected.has_ensemble_weight;
+    identity->ensemble_weight = selected.ensemble_weight;
+    if (!aim_wfx_identity_copy_text(identity->producer, sizeof(identity->producer), selected.producer) ||
+        !aim_wfx_identity_copy_text(identity->method, sizeof(identity->method), selected.method) ||
+        !aim_wfx_identity_copy_text(identity->symmetry, sizeof(identity->symmetry), selected.symmetry) ||
+        !aim_wfx_identity_copy_text(identity->spin_sector, sizeof(identity->spin_sector), selected.spin_sector) ||
+        !aim_wfx_identity_copy_text(identity->state_label, sizeof(identity->state_label), selected.label) ||
+        !aim_wfx_identity_copy_text(identity->ensemble_label, sizeof(identity->ensemble_label), selected.ensemble_label) ||
+        !aim_wfx_identity_copy_text(identity->data_status, sizeof(identity->data_status), selected.data_status))
+        return AIM_ERR_RANGE;
+
+    identity->wfx_state = preferred_state;
+    identity->density_kind = preferred_kind;
+    for (size_t i = 0u; i < aim_rdm_archive_wfx_link_count(archive); ++i) {
+        aim_rdm_wfx_link link;
+        if (aim_rdm_archive_wfx_link_info(archive, i, &link) != AIM_OK || link.state_id != selected.state_id) continue;
+        int kind = aim_wfx_kind_from_token(link.density_kind);
+        if (preferred_state > 0 && link.rank == 1u && link.wfx_ordinal == preferred_state &&
+            (preferred_kind == 0 || kind == preferred_kind)) {
+            identity->wfx_state = link.wfx_ordinal;
+            identity->density_kind = kind;
+            break;
+        }
+        if (preferred_state == 0 && strcmp(link.storage, "PRIMARY_ORBITALS") == 0) {
+            identity->wfx_state = link.wfx_ordinal;
+            identity->density_kind = AIM_WFX_DEFAULT_ORBITALS;
+        } else if (preferred_state == 0 && identity->density_kind == 0 && link.rank == 1u && kind != 0) {
+            identity->wfx_state = link.wfx_ordinal;
+            identity->density_kind = kind;
+        }
+    }
+    return AIM_OK;
+}
+
 static int aim_wfx_symmetric_rdm(const double *rdm, int32_t n_mo)
 {
     for (int32_t row = 1; row < n_mo; ++row) {
@@ -786,33 +2115,85 @@ static uint8_t *aim_wfx_orbital_spins(const char *buf, int32_t n_mo, int32_t n_l
     return NULL;
 }
 
-/* The <Active 2-RDMs> section: 1 if the handle now carries its pair density, or if it declares no active orbitals
- * (then the occupations speak for themselves); 0 if anything in it is missing, unreadable or inconsistent. */
+/* The <Active 2-RDMs> section: 1 if its unique state-matched tensor is valid, or if an empty active space leaves
+ * an already-validated determinant pair density intact; 0 if data are missing, unreadable, ambiguous or inconsistent. */
 static int aim_wfx_apply_active_2rdm(aim_wfn *wfn, const char *buf, const double *mo_C_orig,
                                        const double *rdm_override, int32_t wfx_state)
 {
     const char *p = aim_find_xml_tag(buf, "<Active 2-RDMs>");
+    const char *section_end = p ? strstr(p, "</Active 2-RDMs>") : NULL;
     int32_t n_act = -1, n_mo = wfn->n_no;
-    if (!p || !mo_C_orig || !aim_read_ints(&p, 1, &n_act)) return 0;
-    if (n_act == 0) return aim_expect(&p, "</Active 2-RDMs>");
+    if (!p || !section_end || !aim_read_ints(&p, 1, &n_act) || p > section_end) return 0;
     if (n_act < 0 || n_act > n_mo || n_act > 200) return 0;
+    if (n_act > 0 && (!mo_C_orig || !rdm_override || wfx_state <= 0)) return 0;
     size_t na = (size_t)n_act, n4 = na * na * na * na;
     if (n4 > strlen(buf)) return 0;
+    if (n_act == 0) {
+        /* There is no active tensor to attach. The loader has already classified the primary or explicitly
+         * selected 1-RDM from its occupations; preserve that pair only when it is independently known to be an
+         * expectation-value determinant (or an exact pair already installed by another representation). */
+        if (!aim_expect(&p, "</Active 2-RDMs>") || wfn->pair_unavailable) return 0;
+        if (wfn->nelec > 1.0 + 1e-10)
+            return wfn->xc_tier == AIM_XC_HF_EXCHANGE || wfn->xc_tier == AIM_XC_EXACT_2RDM;
+        return wfn->xc_tier == AIM_XC_NONE || wfn->xc_tier == AIM_XC_HF_EXCHANGE ||
+               wfn->xc_tier == AIM_XC_EXACT_2RDM;
+    }
     int32_t *act_idx = (int32_t *)calloc(na, sizeof(int32_t));
     int32_t *is_act  = (int32_t *)calloc((size_t)n_mo, sizeof(int32_t));
     int32_t *in_idx  = (int32_t *)calloc((size_t)n_mo, sizeof(int32_t));
     double  *d1_act  = (double *)calloc(na * na, sizeof(double));
     double  *p2_act  = (double *)calloc(n4, sizeof(double));
-    int ok = act_idx && is_act && in_idx && d1_act && p2_act && aim_read_ints(&p, na, act_idx);
+    int ok = act_idx && is_act && in_idx && d1_act && p2_act &&
+             aim_read_ints(&p, na, act_idx) && p <= section_end;
     for (int32_t u = 0; ok && u < n_act; ++u) {
         int32_t id = --act_idx[u];
         ok = id >= 0 && id < n_mo && !is_act[id];
         if (ok) is_act[id] = 1;
     }
-    int32_t state = 0;
-    ok = ok && aim_expect(&p, "<2RDM Block>") && aim_read_ints(&p, 1, &state) &&
-         (!wfx_state || state == wfx_state) &&
-         aim_read_reals(&p, n4, p2_act) && aim_expect(&p, "</2RDM Block>");
+    const char block_open[] = "<2RDM Block>";
+    const char block_close[] = "</2RDM Block>";
+    const char *selected_values = NULL, *selected_close = NULL;
+    int duplicate_match = 0;
+    const char *scan = p;
+    while (ok) {
+        const char *open = strstr(scan, block_open);
+        if (!open || open >= section_end) break;
+        const char *header = open + sizeof(block_open) - 1;
+        const char *close = strstr(header, block_close);
+        const char *next = strstr(header, block_open);
+        if (!close || close >= section_end || (next && next < close)) {
+            ok = 0;
+            break;
+        }
+        const char *values = header;
+        int32_t state = 0;
+        if (!aim_read_ints(&values, 1, &state) || state <= 0 || values > close) {
+            ok = 0;
+            break;
+        }
+        const char *tensor_values = values;
+        if (
+            !aim_read_reals(&values, n4, p2_act) || values > close ||
+            !aim_expect(&values, block_close) || values != close + sizeof(block_close) - 1) {
+            ok = 0;
+            break;
+        }
+        if (state == wfx_state) {
+            if (selected_values) duplicate_match = 1;
+            else {
+                selected_values = tensor_values;
+                selected_close = close;
+            }
+        }
+        scan = close + sizeof(block_close) - 1;
+    }
+    ok = ok && selected_values && !duplicate_match;
+    if (ok) {
+        /* Re-read the unique matching block after validating all records with the shared scratch tensor. */
+        const char *values = selected_values;
+        if (!aim_read_reals(&values, n4, p2_act) || values > selected_close ||
+            !aim_expect(&values, block_close) || values != selected_close + sizeof(block_close) - 1) ok = 0;
+    }
     /* every other orbital is doubly occupied or empty */
     int32_t n_inact = 0;
     for (int32_t im = 0; ok && im < n_mo; ++im) {
@@ -856,9 +2237,8 @@ static aim_wfn *aim_parse_wfn_or_wide(
     const char *p = line2;
     while (*p && *p != '\n' && n_hdr < 3) {
         if (isdigit((unsigned char)*p)) {
-            char *endp = NULL;
-            hdr_ints[n_hdr++] = (int32_t)strtol(p, &endp, 10);
-            p = endp;
+            if (!aim_read_ints(&p, 1, &hdr_ints[n_hdr])) break;
+            ++n_hdr;
         } else {
             ++p;
         }
@@ -940,13 +2320,13 @@ static aim_wfn *aim_parse_wfn_or_wide(
             } else {
                 char *ep = (char *)s;
                 while ((!eol || ep < eol) && n_c_read < n_prims) {
-                    while (ep < eol && isspace((unsigned char)*ep)) ++ep;
+                    while ((!eol || ep < eol) && isspace((unsigned char)*ep)) ++ep;
                     if (eol && ep >= eol) break;
                     char *next = NULL;
                     long v = strtol(ep, &next, 10);
                     if (next == ep) break;
                     ep = next;
-                    p_ctr[n_c_read++] = (int32_t)v - 1;
+                    p_ctr[n_c_read++] = (v > 0 && v <= n_atoms) ? (int32_t)v - 1 : -1;
                 }
             }
         }
@@ -972,13 +2352,13 @@ static aim_wfn *aim_parse_wfn_or_wide(
             } else {
                 char *ep = (char *)s;
                 while ((!eol || ep < eol) && n_t_read < n_prims) {
-                    while (ep < eol && isspace((unsigned char)*ep)) ++ep;
+                    while ((!eol || ep < eol) && isspace((unsigned char)*ep)) ++ep;
                     if (eol && ep >= eol) break;
                     char *next = NULL;
                     long v = strtol(ep, &next, 10);
                     if (next == ep) break;
                     ep = next;
-                    p_typ[n_t_read++] = (int32_t)v;
+                    p_typ[n_t_read++] = (v > 0 && v <= AIM_KEITH_MAX_WFX_TYPE) ? (int32_t)v : 0;
                 }
             }
         }
@@ -1041,7 +2421,7 @@ static aim_wfn *aim_parse_wfn_or_wide(
 }
 
 
-static aim_em_target aim_wfx_bind_wfn_em(aim_wfn *wfn)
+AIM_INTERNAL aim_em_target aim_wfx_bind_wfn_em(aim_wfn *wfn)
 {
     aim_em_target tgt = {0};
     tgt.efield = wfn->ext_efield;
@@ -1087,6 +2467,111 @@ AIM_INTERNAL aim_em_target aim_wfx_bind_4c_em(aim_wfx_4c_density *density)
     tgt.nuclear_vel = &density->nuclear_vel;
     tgt.n_atoms = density->n_atoms;
     return tgt;
+}
+
+static int32_t aim_wfx_apply_basis_shell_archive(aim_wfn *wfn, const char *buf)
+{
+    static const char *const suffixes[5] = {
+        "Record Count", "Records", "Primitive Offsets", "Primitive Exponents", "Contraction Coefficients"};
+    static const char *const prefixes[2] = {"AIM Basis Shell", "AIM Large Basis Shell"};
+    char tags[2][5][128];
+    int selected = -1;
+    for (int pfx = 0; pfx < 2; ++pfx) {
+        int fields = 0;
+        for (size_t i = 0; i < 5u; ++i) {
+            int n = snprintf(tags[pfx][i], sizeof(tags[pfx][i]), "%s %s", prefixes[pfx], suffixes[i]);
+            char open[144];
+            if (n < 0 || (size_t)n >= sizeof(tags[pfx][i])) return AIM_ERR_RANGE;
+            n = snprintf(open, sizeof(open), "<%s>", tags[pfx][i]);
+            if (n < 0 || (size_t)n >= sizeof(open)) return AIM_ERR_RANGE;
+            const char *cursor = buf;
+            int occurrences = 0;
+            while ((cursor = strstr(cursor, open)) != NULL) {
+                ++occurrences;
+                cursor += strlen(open);
+            }
+            if (occurrences > 1) return AIM_ERR_PARSE;
+            if (occurrences == 1) ++fields;
+        }
+        if (fields != 0) {
+            if (fields != 5 || selected >= 0) return AIM_ERR_PARSE;
+            selected = pfx;
+        }
+    }
+    if (selected < 0) {
+        wfn->wfx_basis_archive_missing = 1;
+        return AIM_OK;
+    }
+    if (!strstr(buf, "<AIM Extended WFX Version>") &&
+        !strstr(buf, "<PGA Extended WFX Version>")) return AIM_ERR_PARSE;
+
+    char open[5][144], close[5][144];
+    for (size_t i = 0; i < 5u; ++i) {
+        int no = snprintf(open[i], sizeof(open[i]), "<%s>", tags[selected][i]);
+        int nc = snprintf(close[i], sizeof(close[i]), "</%s>", tags[selected][i]);
+        if (no < 0 || (size_t)no >= sizeof(open[i]) || nc < 0 || (size_t)nc >= sizeof(close[i]))
+            return AIM_ERR_RANGE;
+    }
+    int32_t n_shells = 0;
+    if (!aim_block_ints(buf, open[0], close[0], 1, &n_shells) ||
+        n_shells <= 0 || n_shells > AIM_MAX_SQUARE) return AIM_ERR_PARSE;
+    size_t ns = (size_t)n_shells;
+    if (ns > SIZE_MAX / (6u * sizeof(int32_t)) || ns + 1u > SIZE_MAX / sizeof(int32_t)) return AIM_ERR_RANGE;
+    int32_t *records = (int32_t *)calloc(6u * ns, sizeof(*records));
+    int32_t *offsets = (int32_t *)calloc(ns + 1u, sizeof(*offsets));
+    if (!records || !offsets) { free(records); free(offsets); return AIM_ERR_NOMEM; }
+    int32_t rc = AIM_OK;
+    if (!aim_block_ints(buf, open[1], close[1], 6u * ns, records) ||
+        !aim_block_ints(buf, open[2], close[2], ns + 1u, offsets)) {
+        rc = AIM_ERR_PARSE;
+    }
+    int32_t n_primitives = (rc == AIM_OK) ? offsets[n_shells] : 0;
+    if (rc == AIM_OK && (n_primitives <= 0 || offsets[0] != 0)) rc = AIM_ERR_PARSE;
+    int32_t *center = NULL, *l = NULL, *cart = NULL, *group = NULL, *normalized = NULL;
+    double *exponents = NULL, *coefficients = NULL;
+    if (rc == AIM_OK) {
+        size_t np = (size_t)n_primitives;
+        if (np > SIZE_MAX / sizeof(double)) rc = AIM_ERR_RANGE;
+    }
+    if (rc == AIM_OK) {
+        size_t np = (size_t)n_primitives;
+        center = (int32_t *)calloc(ns, sizeof(*center));
+        l = (int32_t *)calloc(ns, sizeof(*l));
+        cart = (int32_t *)calloc(ns, sizeof(*cart));
+        group = (int32_t *)calloc(ns, sizeof(*group));
+        normalized = (int32_t *)calloc(ns, sizeof(*normalized));
+        exponents = (double *)calloc(np, sizeof(*exponents));
+        coefficients = (double *)calloc(np, sizeof(*coefficients));
+        if (!center || !l || !cart || !group || !normalized || !exponents || !coefficients) rc = AIM_ERR_NOMEM;
+    }
+    for (int32_t i = 0; rc == AIM_OK && i < n_shells; ++i) {
+        int32_t *r = records + 6u * (size_t)i;
+        if (offsets[i] < 0 || offsets[i + 1] <= offsets[i] || offsets[i + 1] > n_primitives ||
+            r[0] <= 0 || r[0] > wfn->n_atoms || r[3] < 0 ||
+            r[5] != offsets[i + 1] - offsets[i]) {
+            rc = AIM_ERR_PARSE;
+            break;
+        }
+        center[i] = r[0] - 1;
+        l[i] = r[1];
+        cart[i] = r[2];
+        group[i] = r[3];
+        normalized[i] = r[4];
+    }
+    if (rc == AIM_OK &&
+        (!aim_block_reals(buf, open[3], close[3], (size_t)n_primitives, exponents) ||
+         !aim_block_reals(buf, open[4], close[4], (size_t)n_primitives, coefficients))) {
+        rc = AIM_ERR_PARSE;
+    }
+    if (rc == AIM_OK) {
+        aim_wfn_basis_shells basis = {n_shells, n_primitives, center, l, cart, group, normalized,
+                                      offsets, exponents, coefficients};
+        rc = aim_wfn_set_basis_shells(wfn, &basis);
+        if (rc == AIM_ERR_ARG) rc = AIM_ERR_PARSE;
+    }
+    free(records); free(offsets); free(center); free(l); free(cart); free(group); free(normalized);
+    free(exponents); free(coefficients);
+    return rc;
 }
 
 AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
@@ -1163,6 +2648,12 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
 
     int spinor = aim_wfx_is_spinor(buf);
     int spin_free = spinor && aim_wfx_is_spin_free(buf);
+    double c_light;
+    if (aim_wfx_hamiltonian_c_light(buf, &c_light) != AIM_OK) {
+        free(mat_buf);
+        if (status_out) *status_out = AIM_ERR_PARSE;
+        return NULL;
+    }
 
     const char *p_nat = aim_find_xml_tag(buf, "<Number of Nuclei>");
     const char *p_npr = aim_find_xml_tag(buf, "<Number of Primitives>");
@@ -1172,25 +2663,106 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         if (status_out) *status_out = AIM_ERR_PARSE;
         return NULL;
     }
-    int32_t n_atoms = (int32_t)strtol(p_nat, NULL, 10);
-    int32_t n_prims = (int32_t)strtol(p_npr, NULL, 10);
-    int32_t n_mo_occ = (int32_t)strtol(p_nmo, NULL, 10);
-
-    /* Check if AIM-WFX-3.0 / PGA-WFX-2.0 provides <Extended MO Count> + <State Specific 1-RDMs> */
-    const char *p_ext_mo = aim_find_xml_tag(buf, "<Extended MO Count>");
-    const char *p_ext_cf = aim_find_xml_tag(buf, "<Extended MO Primitive Coefficients>");
-    const char *p_ss_rdm = aim_find_xml_tag(buf, "<State Specific 1-RDMs>");
-    if (want_state && (!p_ss_rdm || !p_ext_mo || !p_ext_cf)) {
-        free(mat_buf);
-        if (status_out) *status_out = p_ss_rdm ? AIM_ERR_PARSE : AIM_ERR_UNSUPPORTED;
-        return NULL;
-    }
-    int32_t n_mo = (p_ext_mo && p_ext_cf && p_ss_rdm) ? (int32_t)strtol(p_ext_mo, NULL, 10) : n_mo_occ;
-
-    if (!aim_counts_ok(n_atoms, n_prims, n_mo, buf_len) || n_mo_occ <= 0 || n_mo_occ > n_mo) {
+    int32_t n_atoms, n_prims, n_mo_occ;
+    if (!aim_read_ints(&p_nat, 1, &n_atoms) || !aim_read_ints(&p_npr, 1, &n_prims) ||
+        !aim_read_ints(&p_nmo, 1, &n_mo_occ)) {
         free(mat_buf);
         if (status_out) *status_out = AIM_ERR_PARSE;
         return NULL;
+    }
+
+    /* Extended MO columns also provide the basis ordering for generic AIM RDM tensor records. */
+    const char *p_ext_mo = aim_find_xml_tag(buf, "<Extended MO Count>");
+    const char *p_ext_cf = aim_find_xml_tag(buf, "<Extended MO Primitive Coefficients>");
+    const char *p_ss_rdm = aim_find_xml_tag(buf, "<State Specific 1-RDMs>");
+    int32_t effective_want_state = want_state;
+    int32_t effective_want_kind = want_kind;
+    if (want_state == 0 && strstr(buf, "<AIM RDM State Catalog>")) {
+        aim_rdm_archive *selection_archive = NULL;
+        int32_t selection_status = aim_wfx_parse_rdm_archive(buf, &selection_archive);
+        if (selection_status != AIM_OK) {
+            free(mat_buf);
+            if (status_out) *status_out = selection_status;
+            return NULL;
+        }
+        if (selection_archive) {
+            size_t selected_count = 0u;
+            int64_t selected_id = -1;
+            for (size_t i = 0u; i < aim_rdm_archive_state_count(selection_archive); ++i) {
+                aim_rdm_state selected;
+                if (aim_rdm_archive_state_info(selection_archive, i, &selected) == AIM_OK && selected.selected) {
+                    selected_id = selected.state_id;
+                    ++selected_count;
+                }
+            }
+            if (selected_count > 1u) selection_status = AIM_ERR_PARSE;
+            else if (selected_count == 1u) {
+                size_t primary_count = 0u, rdm1_count = 0u;
+                int32_t selected_ordinal = 0, selected_kind = 0;
+                for (size_t i = 0u; i < aim_rdm_archive_wfx_link_count(selection_archive); ++i) {
+                    aim_rdm_wfx_link link;
+                    if (aim_rdm_archive_wfx_link_info(selection_archive, i, &link) != AIM_OK) {
+                        selection_status = AIM_ERR_PARSE;
+                        break;
+                    }
+                    if (link.state_id != selected_id || link.rank != 1u) continue;
+                    if (strcmp(link.storage, "PRIMARY_ORBITALS") == 0) ++primary_count;
+                    else if (strcmp(link.storage, "RDM_BLOCK") == 0) {
+                        int kind = aim_wfx_kind_from_token(link.density_kind);
+                        if (kind == AIM_WFX_CI_UNRELAXED || kind == AIM_WFX_ZVEC_RELAXED) {
+                            selected_ordinal = link.wfx_ordinal;
+                            selected_kind = kind;
+                            ++rdm1_count;
+                        }
+                    }
+                }
+                if (selection_status == AIM_OK) {
+                    if (primary_count == 1u && rdm1_count == 0u) effective_want_state = -1;
+                    else if (primary_count == 0u && rdm1_count == 1u) {
+                        effective_want_state = selected_ordinal;
+                        effective_want_kind = selected_kind;
+                    } else selection_status = AIM_ERR_PARSE;
+                }
+            }
+        }
+        aim_rdm_archive_destroy(selection_archive);
+        if (selection_status != AIM_OK) {
+            free(mat_buf);
+            if (status_out) *status_out = selection_status;
+            return NULL;
+        }
+    }
+    if (effective_want_state > 0 && (!p_ext_mo || !p_ext_cf ||
+        (!p_ss_rdm && !strstr(buf, "<AIM RDM Tensor Blocks>")))) {
+        free(mat_buf);
+        if (status_out) *status_out = AIM_ERR_UNSUPPORTED;
+        return NULL;
+    }
+    int32_t n_mo = n_mo_occ;
+
+    if ((p_ext_mo && p_ext_cf && !aim_read_ints(&p_ext_mo, 1, &n_mo)) ||
+        !aim_counts_ok(n_atoms, n_prims, n_mo, buf_len) || n_mo_occ <= 0 || n_mo_occ > n_mo) {
+        free(mat_buf);
+        if (status_out) *status_out = AIM_ERR_PARSE;
+        return NULL;
+    }
+    if (strstr(buf, "<AIM RDM WFX Orbital Basis ID>")) {
+        aim_rdm_archive *binding_archive = NULL;
+        const char *basis_id = NULL;
+        size_t basis_count = 0u;
+        int32_t binding_status = (p_ext_mo && p_ext_cf)
+            ? aim_wfx_parse_rdm_archive(buf, &binding_archive) : AIM_ERR_PARSE;
+        if (binding_status == AIM_OK && binding_archive)
+            binding_status = aim_rdm_archive_get_wfx_orbital_basis_id(binding_archive, &basis_id);
+        if (binding_status == AIM_OK)
+            binding_status = aim_wfx_archive_mo_basis_count(binding_archive, basis_id, &basis_count);
+        if (binding_status == AIM_OK && basis_count != (size_t)n_mo) binding_status = AIM_ERR_PARSE;
+        aim_rdm_archive_destroy(binding_archive);
+        if (binding_status != AIM_OK) {
+            free(mat_buf);
+            if (status_out) *status_out = binding_status == AIM_ERR_NOMEM ? binding_status : AIM_ERR_PARSE;
+            return NULL;
+        }
     }
 
     double  *Z     = (double *)calloc((size_t)n_atoms, sizeof(double));
@@ -1203,10 +2775,10 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
     const char *s_moc_im = aim_find_xml_tag(buf, "<Molecular Orbital Primitive Coefficients Imag>");
     double  *mo_C_im = s_moc_im ? (double *)calloc((size_t)(n_mo * n_prims), sizeof(double)) : NULL;
 
-    const char *s_moc = (p_ext_mo && p_ext_cf && p_ss_rdm)
+    const char *s_moc = (p_ext_mo && p_ext_cf)
         ? p_ext_cf
         : aim_find_xml_tag(buf, "<Molecular Orbital Primitive Coefficients>");
-    const char *moc_end = (p_ext_mo && p_ext_cf && p_ss_rdm) ? "</Extended MO Primitive Coefficients>"
+    const char *moc_end = (p_ext_mo && p_ext_cf) ? "</Extended MO Primitive Coefficients>"
                                                              : "</Molecular Orbital Primitive Coefficients>";
     int32_t *p_lxyz = NULL;
     double *rdm_override = NULL;
@@ -1227,8 +2799,8 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         fail = AIM_ERR_PARSE;
     }
     for (int32_t ip = 0; fail == AIM_OK && ip < n_prims; ++ip) {
-        --p_ctr[ip];
-        if (!aim_alpha_ok(p_exp[ip])) fail = AIM_ERR_PARSE;
+        if (p_ctr[ip] < 1 || p_ctr[ip] > n_atoms || !aim_alpha_ok(p_exp[ip])) fail = AIM_ERR_PARSE;
+        else --p_ctr[ip];
     }
     if (fail == AIM_OK && !aim_coords_ok(xyz, 3 * (size_t)n_atoms)) fail = AIM_ERR_PARSE;
     const char *cur = s_moc;
@@ -1268,17 +2840,18 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         }
         for (int32_t i = 0; fail == AIM_OK && i < n_prims; ++i) {
             const int32_t *l = p_lxyz + 3 * i;
-            if (l[0] < 0 || l[1] < 0 || l[2] < 0 || l[0] > AIM_MAX_ANGULAR_MOMENTUM ||
-                l[1] > AIM_MAX_ANGULAR_MOMENTUM || l[2] > AIM_MAX_ANGULAR_MOMENTUM ||
-                l[0] + l[1] + l[2] > AIM_MAX_ANGULAR_MOMENTUM) {
+            if (l[0] < 0 || l[1] < 0 || l[2] < 0 || l[0] > AIM_MAX_PRIM_L ||
+                l[1] > AIM_MAX_PRIM_L || l[2] > AIM_MAX_PRIM_L ||
+                l[0] + l[1] + l[2] > AIM_MAX_PRIM_L) {
                 fail = AIM_ERR_PARSE;
             }
         }
     }
 
-    if (fail == AIM_OK && p_ss_rdm && p_ext_mo && p_ext_cf) {
+    if (fail == AIM_OK && effective_want_state >= 0 && p_ss_rdm && p_ext_mo && p_ext_cf) {
         const char *p = NULL;
-        fail = aim_wfx_select_rdm(p_ss_rdm, want_state, want_kind, &p, &wfx_state, &density_kind);
+        fail = aim_wfx_select_rdm(p_ss_rdm, effective_want_state, effective_want_kind,
+                                  &p, &wfx_state, &density_kind);
         if (fail == AIM_OK && p) {
             size_t n2 = (size_t)n_mo * (size_t)n_mo;
             if (n2 > strlen(p)) {
@@ -1287,10 +2860,17 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
                 rdm_override = (double *)calloc(n2, sizeof(double));
                 if (!rdm_override) fail = AIM_ERR_NOMEM;
                 else if (!aim_read_reals(&p, n2, rdm_override) || !aim_expect(&p, "</RDM Block>") ||
-                         (want_state && !aim_wfx_symmetric_rdm(rdm_override, n_mo))) {
+                         (effective_want_state && !aim_wfx_symmetric_rdm(rdm_override, n_mo))) {
                     fail = AIM_ERR_PARSE;
                 }
             }
+        }
+    } else if (fail == AIM_OK && effective_want_state > 0 && p_ext_mo && p_ext_cf) {
+        fail = aim_wfx_archive_selected_1rdm(buf, effective_want_state, effective_want_kind, n_mo,
+                                             &rdm_override);
+        if (fail == AIM_OK) {
+            wfx_state = effective_want_state;
+            density_kind = effective_want_kind;
         }
     }
     if (fail != AIM_OK) {
@@ -1316,12 +2896,42 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
     aim_wfn *wfn = aim_finalize_raw_prim_wfn(
         n_atoms, Z, xyz, n_prims, p_ctr, p_typ, p_lxyz, p_exp,
         n_mo, occ, mo_C, mo_C_im, rdm_override, 1, mo_spin, ortho_err_out, perm_repaired_out, status_out);
+    /* The file format can describe integral-only high functions. The
+     * occupied-orbital bound is checked after any state-specific rotation. */
+    if (!wfn && status_out && *status_out == AIM_ERR_UNSUPPORTED && p_lxyz) *status_out = AIM_ERR_PARSE;
     free(p_ctr); free(p_typ); free(p_exp); free(p_lxyz);
 
     if (wfn) {
+        fail = aim_wfx_apply_basis_shell_archive(wfn, buf);
+        if (fail != AIM_OK) {
+            aim_wfn_destroy(wfn);
+            wfn = NULL;
+            if (status_out) *status_out = fail;
+        }
+    }
+
+    if (wfn) {
+        wfn->c_light = c_light;
+        wfn->wfx_is_spinor = spinor;
         wfn->wfx_state = wfx_state;
         wfn->wfx_density_kind = density_kind;
         wfn->em_frame_index = has_frames ? frame_index : 0;
+        aim_rdm_archive *rdm_archive = NULL;
+        fail = aim_wfx_parse_rdm_archive(buf, &rdm_archive);
+        if (fail == AIM_OK && rdm_archive) {
+            wfn->rdm_archive = rdm_archive;
+            int32_t identity_status = aim_wfx_identity_from_archive(
+                rdm_archive, wfn->wfx_state, wfn->wfx_density_kind, &wfn->wfx_identity);
+            if (identity_status != AIM_OK && identity_status != AIM_ERR_UNSUPPORTED) fail = identity_status;
+        }
+        if (fail != AIM_OK) {
+            aim_wfn_destroy(wfn);
+            wfn = NULL;
+            if (status_out) *status_out = fail;
+        }
+    }
+
+    if (wfn) {
         if (bad_spin && wfn->nelec > 1.0 + 1e-10) {
             wfn->no_exchange = 1;
             aim_wfn_mark_pair_unavailable(wfn);
@@ -1341,7 +2951,8 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         /* Active pair data belong to the expectation density and the same WFX state. */
         int pair_unavailable = density_kind == AIM_WFX_ZVEC_RELAXED;
         if (!pair_unavailable && strstr(buf, "<Active 2-RDMs>") && (!spinor || spin_free)) {
-            pair_unavailable = !aim_wfx_apply_active_2rdm(wfn, buf, mo_C_orig, rdm_override, wfx_state);
+            pair_unavailable = !aim_wfx_apply_active_2rdm(
+                wfn, buf, mo_C_orig, rdm_override, wfx_state);
         }
         if (pair_unavailable && wfn->nelec > 1.0 + 1e-10) {
             /* a correlated pair density that could not be used is not replaced by an exchange formula */
@@ -1360,7 +2971,8 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         const char *s_nedf = (fail == AIM_OK) ? aim_find_xml_tag(buf, "<Number of EDF Primitives>") : NULL;
         if (s_nedf) {
             int32_t n_edf = 0;
-            if (!aim_read_ints(&s_nedf, 1, &n_edf) || n_edf < 0 || (size_t)n_edf > buf_len) {
+            if (!aim_read_ints(&s_nedf, 1, &n_edf) || n_edf < 0 || (size_t)n_edf > buf_len ||
+                (uintmax_t)n_edf * 3 * sizeof(int32_t) > SIZE_MAX) {
                 fail = AIM_ERR_PARSE;
             } else if (n_edf > 0) {
                 int32_t *ea = (int32_t *)calloc((size_t)n_edf, sizeof(int32_t));
@@ -1377,10 +2989,13 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
                                               (size_t)n_edf, ef)) {
                     fail = AIM_ERR_PARSE;
                 } else {
-                    for (int32_t i = 0; i < n_edf; ++i) --ea[i];
-                    fail = aim_wfn_set_edf_primitives(wfn, n_edf, ea, ey, ex, ef);
+                    for (int32_t i = 0; i < n_edf; ++i) {
+                        if (ea[i] < 1 || ea[i] > n_atoms) { fail = AIM_ERR_PARSE; break; }
+                        --ea[i];
+                    }
+                    if (fail == AIM_OK) fail = aim_wfn_set_edf_primitives(wfn, n_edf, ea, ey, ex, ef);
                     if (fail == AIM_OK && strstr(buf, "<EDF Primitive Exponents Lx Ly Lz>")) {
-                        int32_t *elxyz = (int32_t *)calloc((size_t)(3 * n_edf), sizeof(int32_t));
+                        int32_t *elxyz = (int32_t *)calloc(3 * (size_t)n_edf, sizeof(int32_t));
                         if (!elxyz) {
                             fail = AIM_ERR_NOMEM;
                         } else if (!aim_block_ints(buf, "<EDF Primitive Exponents Lx Ly Lz>",
@@ -1389,9 +3004,9 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
                             fail = AIM_ERR_PARSE;
                         } else {
                             for (int32_t i = 0; i < n_edf; ++i) {
-                                int32_t lx = elxyz[3 * i + 0], ly = elxyz[3 * i + 1], lz = elxyz[3 * i + 2];
+                                int32_t lx = elxyz[3 * (size_t)i + 0], ly = elxyz[3 * (size_t)i + 1], lz = elxyz[3 * (size_t)i + 2];
                                 if (lx < 0 || ly < 0 || lz < 0 ||
-                                    lx + ly + lz > AIM_MAX_ANGULAR_MOMENTUM) {
+                                    (int64_t)lx + ly + lz > AIM_MAX_ANGULAR_MOMENTUM) {
                                     fail = AIM_ERR_PARSE;
                                     break;
                                 }
@@ -1453,8 +3068,9 @@ static aim_wfn *aim_wfn_load_file_selected(
     }
     aim_wfn *wfn = aim_wfn_load_buffer_selected(
         buf, len, format_out, ortho_err_out, perm_repaired_out, want_state, want_kind, 0, NULL, status_out);
-    if (wfn && is_h5 && format_out) {
-        *format_out = AIM_FMT_H5;
+    if (wfn && format_out) {
+        if (is_h5) *format_out = AIM_FMT_H5;
+        else if (aim_json_is_path(path)) *format_out = AIM_FMT_JSON;
     }
     free(buf);
     return wfn;
@@ -1501,11 +3117,195 @@ aim_wfn *aim_wfn_load_wfx_state(const char *path, int32_t wfx_state, int32_t den
     return aim_wfn_load_file_selected(path, NULL, NULL, NULL, wfx_state, density_kind, status_out);
 }
 
+aim_wfn *aim_wfn_load_wfx_state_identity(
+    const char *path, const aim_wfx_state_selector *selector, int32_t *status_out)
+{
+    if (status_out) *status_out = AIM_OK;
+    if (!path || !selector ||
+        (selector->mode != AIM_WFX_SELECT_STATE_ID && selector->mode != AIM_WFX_SELECT_NATIVE_ROOT) ||
+        (selector->density_kind != AIM_WFX_DEFAULT_ORBITALS &&
+         selector->density_kind != AIM_WFX_CI_UNRELAXED && selector->density_kind != AIM_WFX_ZVEC_RELAXED)) {
+        if (status_out) *status_out = AIM_ERR_ARG;
+        return NULL;
+    }
+    if (selector->mode == AIM_WFX_SELECT_STATE_ID && selector->state_id < 0) {
+        if (status_out) *status_out = AIM_ERR_ARG;
+        return NULL;
+    }
+    if (selector->mode == AIM_WFX_SELECT_NATIVE_ROOT &&
+        (selector->native_root < 0 || (selector->native_root_index_base != 0 && selector->native_root_index_base != 1) ||
+         !selector->symmetry || !selector->symmetry[0])) {
+        if (status_out) *status_out = AIM_ERR_ARG;
+        return NULL;
+    }
+    if (aim_h5_file_has_magic(path)) {
+        int32_t path_status = aim_h5_validate_exact_state_path(path);
+        if (path_status != AIM_OK) {
+            if (status_out) *status_out = path_status;
+            return NULL;
+        }
+    }
+    size_t len = 0;
+    char *buf = aim_wfx_read_entire_file(path, &len, status_out);
+    if (!buf) return NULL;
+    if (!strstr(buf, "<Number of Nuclei>")) {
+        free(buf);
+        if (status_out) *status_out = AIM_ERR_UNSUPPORTED;
+        return NULL;
+    }
+    aim_rdm_archive *catalog = NULL;
+    int32_t status = aim_wfx_parse_rdm_archive(buf, &catalog);
+    size_t matches = 0u;
+    int64_t selected_state_id = -1;
+    int32_t selected_ordinal = 0;
+    const char *wanted_kind = selector->density_kind == AIM_WFX_DEFAULT_ORBITALS ? "PRIMARY_ORBITALS" :
+                              selector->density_kind == AIM_WFX_CI_UNRELAXED ? "CI_UNRELAXED" : "ZVEC_RELAXED";
+    if (status == AIM_OK && catalog == NULL) status = AIM_ERR_UNSUPPORTED;
+    for (size_t i = 0u; status == AIM_OK && i < aim_rdm_archive_state_count(catalog); ++i) {
+        aim_rdm_state candidate;
+        if (aim_rdm_archive_state_info(catalog, i, &candidate) != AIM_OK) { status = AIM_ERR_PARSE; break; }
+        int match = selector->mode == AIM_WFX_SELECT_STATE_ID ? candidate.state_id == selector->state_id :
+            (candidate.has_native_root && candidate.root_resolved && candidate.native_root == selector->native_root &&
+             candidate.root_index_base == selector->native_root_index_base && candidate.symmetry &&
+             strcmp(candidate.symmetry, selector->symmetry) == 0);
+        if (!match) continue;
+        size_t link_matches = 0u;
+        int32_t link_ordinal = 0;
+        for (size_t j = 0u; j < aim_rdm_archive_wfx_link_count(catalog); ++j) {
+            aim_rdm_wfx_link link;
+            if (aim_rdm_archive_wfx_link_info(catalog, j, &link) != AIM_OK) { status = AIM_ERR_PARSE; break; }
+            if (link.state_id != candidate.state_id || link.rank != 1u || strcmp(link.density_kind, wanted_kind) != 0) continue;
+            if (selector->density_kind == AIM_WFX_DEFAULT_ORBITALS) {
+                if (strcmp(link.storage, "PRIMARY_ORBITALS") != 0) continue;
+            } else if (strcmp(link.storage, "RDM_BLOCK") != 0) continue;
+            link_ordinal = link.wfx_ordinal;
+            ++link_matches;
+        }
+        if (status != AIM_OK) break;
+        if (link_matches == 1u) {
+            selected_state_id = candidate.state_id;
+            selected_ordinal = link_ordinal;
+            ++matches;
+        } else if (link_matches > 1u) {
+            status = AIM_ERR_PARSE;
+            break;
+        }
+    }
+    if (status == AIM_OK) {
+        if (matches == 0u) status = AIM_ERR_UNSUPPORTED;
+        else if (matches != 1u) status = AIM_ERR_PARSE;
+    }
+    if (status == AIM_OK && selector->density_kind != AIM_WFX_DEFAULT_ORBITALS) {
+        const char *mo_count = aim_find_xml_tag(buf, "<Extended MO Count>");
+        int32_t n_mo = 0;
+        double *bound_rdm = NULL;
+        if (!mo_count || !aim_read_ints(&mo_count, 1u, &n_mo) || n_mo <= 0 || n_mo > AIM_MAX_SQUARE)
+            status = AIM_ERR_UNSUPPORTED;
+        if (status == AIM_OK)
+            status = aim_wfx_archive_selected_1rdm(buf, selected_ordinal, selector->density_kind,
+                                                   n_mo, &bound_rdm);
+        const char *legacy_section = aim_find_xml_tag(buf, "<State Specific 1-RDMs>");
+        if (status == AIM_OK && legacy_section) {
+            const char *legacy_values = NULL;
+            int32_t legacy_state = 0, legacy_kind = 0;
+            status = aim_wfx_select_rdm(legacy_section, selected_ordinal, selector->density_kind,
+                                        &legacy_values, &legacy_state, &legacy_kind);
+            if (status == AIM_OK && legacy_values) {
+                size_t n2 = (size_t)n_mo * (size_t)n_mo;
+                if (n2 > SIZE_MAX / sizeof(double)) status = AIM_ERR_RANGE;
+                double *legacy_rdm = (double *)malloc(n2 * sizeof(double));
+                if (status != AIM_OK) { free(bound_rdm); bound_rdm = NULL; }
+                if (status == AIM_OK && !legacy_rdm) status = AIM_ERR_NOMEM;
+                else {
+                    if (status == AIM_OK) {
+                        const char *cursor = legacy_values;
+                        if (!aim_read_reals(&cursor, n2, legacy_rdm) || !aim_expect(&cursor, "</RDM Block>"))
+                            status = AIM_ERR_PARSE;
+                        for (size_t i = 0u; status == AIM_OK && i < n2; ++i) {
+                            double scale = fmax(1.0, fmax(fabs(legacy_rdm[i]), fabs(bound_rdm[i])));
+                            if (fabs(legacy_rdm[i] - bound_rdm[i]) > 5e-14 * scale) status = AIM_ERR_PARSE;
+                        }
+                    }
+                    free(legacy_rdm);
+                }
+            }
+        }
+        free(bound_rdm);
+    }
+    aim_rdm_archive_destroy(catalog);
+    if (status != AIM_OK) {
+        free(buf);
+        if (status_out) *status_out = status;
+        return NULL;
+    }
+    int32_t parse_state = selector->density_kind == AIM_WFX_DEFAULT_ORBITALS ? -1 : selected_ordinal;
+    int32_t parse_kind = selector->density_kind;
+    aim_wfn *wfn = aim_wfn_load_buffer_selected(buf, len, NULL, NULL, NULL, parse_state, parse_kind, 0, NULL, &status);
+    free(buf);
+    if (!wfn) {
+        if (status_out) *status_out = status;
+        return NULL;
+    }
+    if (selector->density_kind == AIM_WFX_DEFAULT_ORBITALS) {
+        wfn->wfx_state = 0;
+        wfn->wfx_density_kind = AIM_WFX_DEFAULT_ORBITALS;
+    } else if (wfn->wfx_state != selected_ordinal || wfn->wfx_density_kind != selector->density_kind) {
+        aim_wfn_destroy(wfn);
+        if (status_out) *status_out = AIM_ERR_PARSE;
+        return NULL;
+    }
+    if (!wfn->rdm_archive || aim_rdm_archive_select_state(wfn->rdm_archive, selected_state_id) != AIM_OK) {
+        aim_wfn_destroy(wfn);
+        if (status_out) *status_out = AIM_ERR_PARSE;
+        return NULL;
+    }
+    int has_primary = 0;
+    for (size_t i = 0u; i < aim_rdm_archive_wfx_link_count(wfn->rdm_archive); ++i) {
+        aim_rdm_wfx_link link;
+        if (aim_rdm_archive_wfx_link_info(wfn->rdm_archive, i, &link) == AIM_OK &&
+            link.state_id == selected_state_id && strcmp(link.storage, "PRIMARY_ORBITALS") == 0) has_primary = 1;
+    }
+    if (!has_primary) {
+        aim_rdm_wfx_link primary = {selected_state_id, -1, 1u, 1, "PRIMARY_ORBITALS", "PRIMARY_ORBITALS"};
+        if (aim_rdm_archive_add_wfx_link(wfn->rdm_archive, &primary) != AIM_OK) {
+            aim_wfn_destroy(wfn);
+            if (status_out) *status_out = AIM_ERR_NOMEM;
+            return NULL;
+        }
+    }
+    if (aim_wfx_identity_from_archive(wfn->rdm_archive, wfn->wfx_state, wfn->wfx_density_kind,
+                                      &wfn->wfx_identity) != AIM_OK) {
+        aim_wfn_destroy(wfn);
+        if (status_out) *status_out = AIM_ERR_PARSE;
+        return NULL;
+    }
+    return wfn;
+}
+
 int32_t aim_wfn_get_wfx_state(const aim_wfn *wfn, int32_t *wfx_state_out, int32_t *density_kind_out)
 {
     if (!wfn || !wfx_state_out || !density_kind_out) return AIM_ERR_ARG;
     *wfx_state_out = wfn->wfx_state;
     *density_kind_out = wfn->wfx_density_kind;
     return wfn->wfx_state ? AIM_OK : AIM_ERR_UNSUPPORTED;
+}
+
+int32_t aim_wfn_get_wfx_state_identity(const aim_wfn *wfn, aim_wfx_state_identity *identity_out)
+{
+    if (!wfn || !identity_out) return AIM_ERR_ARG;
+    memset(identity_out, 0, sizeof(*identity_out));
+    identity_out->state_id = -1;
+    identity_out->native_root = -1;
+    identity_out->native_root_index_base = -1;
+    identity_out->wfx_state = wfn->wfx_state;
+    identity_out->density_kind = wfn->wfx_density_kind;
+    if (wfn->rdm_archive) {
+        int32_t status = aim_wfx_identity_from_archive(wfn->rdm_archive, wfn->wfx_state,
+                                                       wfn->wfx_density_kind, identity_out);
+        if (status == AIM_OK) return AIM_OK;
+        if (status != AIM_ERR_UNSUPPORTED) return status;
+    }
+    if (wfn->wfx_identity.identity_record_present) *identity_out = wfn->wfx_identity;
+    return AIM_OK;
 }
 

@@ -194,6 +194,65 @@ AIM_API int32_t aim_ints_eri_shells(
     int32_t d,
     double *out);
 
+/* Scoured Operator Inventory (McMurchie-Davidson, libcint, libint2, gen1int) & Energy Recomputation */
+typedef struct aim_int_operator_info {
+    const char *id;
+    const char *category;
+    int32_t     components;
+    const char *formula;
+    int32_t     in_internal_md;
+    int32_t     in_libcint;
+    int32_t     in_libint2;
+    int32_t     in_gen1int;
+} aim_int_operator_info;
+
+AIM_API int32_t aim_ints_operator_count(void);
+AIM_API int32_t aim_ints_operator_get(int32_t index, aim_int_operator_info *out);
+
+AIM_API int32_t aim_md_int1e_multipole(
+    const aim_wfn *wfn,
+    const double origin[3],
+    int32_t max_order,
+    double *dipole3_out,
+    double *quad6_out);
+
+/* Molecular charge dipole in e bohr for an all-electron AO density, including
+ * the point nuclear charges. A null origin selects the Cartesian origin.
+ * EDF cores and complex orbitals with magnetic London phases are unsupported. */
+AIM_API int32_t aim_md_molecular_dipole(
+    const aim_wfn *wfn, const double origin[3], double dipole_out[3]);
+
+AIM_API int32_t aim_md_int1e_momentum(
+    const aim_wfn *wfn,
+    const double origin[3],
+    double *lin_mom3_out,
+    double *ang_mom3_out);
+
+AIM_API int32_t aim_md_int1e_rel_scalar(
+    const aim_wfn *wfn,
+    double *mass_vel_out,
+    double *darwin_out);
+
+typedef struct aim_energy_breakdown {
+    double e_kinetic;
+    double e_Vnuc;
+    double e_1e;
+    double e_coulomb_J;
+    double e_xc_or_K;
+    double e_2e;
+    double e_Vnn;
+    double e_total;
+    double e_mvd_rel_corr;
+    char   provider[40];
+    double e_uniform_electric; /* -E dot mu, total electronic and nuclear dipole about the coordinate origin */
+} aim_energy_breakdown;
+
+AIM_API int32_t aim_recompute_total_energy(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    const aim_ints *ints_opt,  /* nullable, matching AO basis and nuclear geometry/charges */
+    aim_energy_breakdown *out);
+
 #ifdef __cplusplus
 }
 #endif

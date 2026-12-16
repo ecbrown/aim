@@ -7,6 +7,7 @@
 #include "aim.h"
 #include "aim_test_threads.h"
 
+#include <math.h>
 #include <stdio.h>
 
 int main(void)
@@ -31,7 +32,41 @@ int main(void)
         aim_wfn_destroy(w_auto);
     }
 
+    /* Translating the nuclei and orbitals by a shifts the total energy in
+     * a uniform field by -Q E.a. Compare H and He+ at the same charge sign
+     * conventions; each system has exactly one electron. */
+    const double origin[3] = {0.0, 0.0, 0.0};
+    const double shift[3] = {1.25, -1.75, 0.5};
+    const double field[3] = {0.002, -0.003, 0.004};
+    double edot = field[0] * shift[0] + field[1] * shift[1] + field[2] * shift[2];
+    for (int charge = 0; charge <= 1; ++charge) {
+        double z = charge + 1.0, e0, e1;
+        aim_wfn *w0 = aim_wfn_from_geometry_field(ctx, 1, &z, origin, charge, 2, field, &e0);
+        aim_wfn *w1 = aim_wfn_from_geometry_field(ctx, 1, &z, shift, charge, 2, field, &e1);
+        int ok = w0 && w1 && fabs(e1 - e0 + charge * edot) < 1e-10;
+        aim_wfn_destroy(w0);
+        aim_wfn_destroy(w1);
+        if (!ok) {
+            fprintf(stderr, "FAIL: uniform-field translation for charge %d\n", charge);
+            aim_ctx_destroy(ctx);
+            return 1;
+        }
+    }
+
+    const double hydrogen = 1.0;
+    aim_wfn *odd_auto = aim_wfn_from_geometry(ctx, 1, &hydrogen, origin, 0, 0, NULL);
+    aim_wfn *odd_singlet = aim_wfn_from_geometry(ctx, 1, &hydrogen, origin, 0, 1, NULL);
+    int spin_ok = odd_auto && !odd_singlet;
+    aim_wfn_destroy(odd_auto);
+    aim_wfn_destroy(odd_singlet);
+    if (!spin_ok) { aim_ctx_destroy(ctx); return 1; }
+    const double half_charges[2] = {0.5, 0.5};
+    const double x_pair[6] = {-1, 0, 0, 1, 0, 0};
+    aim_wfn *fractional = aim_wfn_from_geometry(ctx, 2, half_charges, x_pair, 0, 2, NULL);
+    int count_ok = fractional && fabs(aim_wfn_nelec(fractional) - 1.0) < 1e-12;
+    aim_wfn_destroy(fractional);
     aim_ctx_destroy(ctx);
+    if (!count_ok) { fprintf(stderr, "FAIL: electron count from total nuclear charge\n"); return 1; }
     printf("PASS: Auto mode H2 RHF and its bond critical point\n");
     return 0;
 }

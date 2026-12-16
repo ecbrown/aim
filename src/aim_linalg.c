@@ -14,54 +14,480 @@
 
 #include "aim_internal.h"
 
-#if !defined(AIM_FORCE_INTERNAL_MATHLIB) && (defined(AIM_HAVE_SYSTEM_BLAS_LAPACK) || defined(AIM_HAVE_FETCH_LAPACK))
+#include <stdatomic.h>
+
+#if defined(AIM_HAVE_ACCELERATE) && !defined(AIM_FORCE_INTERNAL_MATHLIB)
+#  include <Accelerate/Accelerate.h>
+#  ifdef I
+#    undef I
+#  endif
+#  ifdef complex
+#    undef complex
+#  endif
+#endif
+
+#if defined(AIM_HAVE_CBLAS_DGEMM_BATCH) && !defined(AIM_FORCE_INTERNAL_MATHLIB)
+#  if defined(AIM_HAVE_MKL)
+#    include <mkl_cblas.h>
+#  else
+#    include <cblas.h>
+#  endif
+/* OpenBLAS's CBLAS header includes <complex.h>, whose I macro collides with
+ * ordinary index variables in the single-file hosted translation unit. */
+#  ifdef I
+#    undef I
+#  endif
+#  ifdef complex
+#    undef complex
+#  endif
+#endif
+
+#if !defined(AIM_FORCE_INTERNAL_MATHLIB) && \
+    (defined(AIM_HAVE_SYSTEM_BLAS_LAPACK) || defined(AIM_HAVE_FETCH_LAPACK) || defined(AIM_HAVE_ACCELERATE))
 #  define AIM_USE_EXTERNAL_LINALG 1
-#  if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
-#    if defined(AIM_BLAS_ILP64)
-typedef int64_t aim_blas_int;
+#  if defined(AIM_HAVE_ACCELERATE)
+#    if defined(ACCELERATE_NEW_LAPACK)
+typedef __LAPACK_int aim_accelerate_int;
 #    else
-typedef int32_t aim_blas_int;
+typedef __CLPK_integer aim_accelerate_int;
+#      if defined(__clang__)
+#        pragma clang diagnostic push
+#        pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#      endif
+#    endif
+#    if defined(AIM_ACCELERATE_ILP64)
+_Static_assert(sizeof(aim_accelerate_int) == sizeof(int64_t),
+               "Accelerate ILP64 requires a 64-bit declared integer type");
+#    else
+_Static_assert(sizeof(aim_accelerate_int) == sizeof(int32_t),
+               "Accelerate LP64 requires a 32-bit declared integer type");
+#    endif
+#    define AIM_ACCELERATE_INTP(p) ((aim_accelerate_int *)(p))
+#    define AIM_ACCELERATE_INTP_MUT(p) ((aim_accelerate_int *)(p))
+
+/* Accelerate's CBLAS entry points are typed and carry no Fortran character
+ * lengths. Preserve the facade's common adapter signature here, but cross the
+ * framework boundary only with its declared integer type. */
+static void aim_ext_dgemm(const char *transa, const char *transb,
+                          const void *m, const void *n, const void *k,
+                          const double *alpha, const double *a, const void *lda,
+                          const double *b, const void *ldb,
+                          const double *beta, double *c, const void *ldc,
+                          size_t transa_len, size_t transb_len)
+{
+    (void)transa_len; (void)transb_len;
+    cblas_dgemm(CblasColMajor, *transa == 'T' ? CblasTrans : CblasNoTrans,
+                *transb == 'T' ? CblasTrans : CblasNoTrans,
+                *AIM_ACCELERATE_INTP(m), *AIM_ACCELERATE_INTP(n), *AIM_ACCELERATE_INTP(k),
+                *alpha, a, *AIM_ACCELERATE_INTP(lda), b, *AIM_ACCELERATE_INTP(ldb),
+                *beta, c, *AIM_ACCELERATE_INTP(ldc));
+}
+
+static void aim_ext_dgemv(const char *trans, const void *m, const void *n,
+                          const double *alpha, const double *a, const void *lda,
+                          const double *x, const void *incx, const double *beta, double *y,
+                          const void *incy, size_t trans_len)
+{
+    (void)trans_len;
+    cblas_dgemv(CblasColMajor, *trans == 'T' ? CblasTrans : CblasNoTrans,
+                *AIM_ACCELERATE_INTP(m), *AIM_ACCELERATE_INTP(n), *alpha,
+                a, *AIM_ACCELERATE_INTP(lda), x, *AIM_ACCELERATE_INTP(incx),
+                *beta, y, *AIM_ACCELERATE_INTP(incy));
+}
+
+static void aim_ext_daxpy(const void *n, const double *alpha, const double *x, const void *incx,
+                          double *y, const void *incy)
+{
+    cblas_daxpy(*AIM_ACCELERATE_INTP(n), *alpha, x, *AIM_ACCELERATE_INTP(incx),
+                y, *AIM_ACCELERATE_INTP(incy));
+}
+
+static double aim_ext_ddot(const void *n, const double *x, const void *incx,
+                           const double *y, const void *incy)
+{
+    return cblas_ddot(*AIM_ACCELERATE_INTP(n), x, *AIM_ACCELERATE_INTP(incx),
+                      y, *AIM_ACCELERATE_INTP(incy));
+}
+
+static double aim_ext_dnrm2(const void *n, const double *x, const void *incx)
+{
+    return cblas_dnrm2(*AIM_ACCELERATE_INTP(n), x, *AIM_ACCELERATE_INTP(incx));
+}
+
+static void aim_ext_dscal(const void *n, const double *alpha, double *x, const void *incx)
+{
+    cblas_dscal(*AIM_ACCELERATE_INTP(n), *alpha, x, *AIM_ACCELERATE_INTP(incx));
+}
+
+static void aim_ext_dcopy(const void *n, const double *x, const void *incx, double *y, const void *incy)
+{
+    cblas_dcopy(*AIM_ACCELERATE_INTP(n), x, *AIM_ACCELERATE_INTP(incx),
+                y, *AIM_ACCELERATE_INTP(incy));
+}
+
+static void aim_ext_dger(const void *m, const void *n, const double *alpha,
+                         const double *x, const void *incx, const double *y, const void *incy,
+                         double *a, const void *lda)
+{
+    cblas_dger(CblasColMajor, *AIM_ACCELERATE_INTP(m), *AIM_ACCELERATE_INTP(n), *alpha,
+               x, *AIM_ACCELERATE_INTP(incx), y, *AIM_ACCELERATE_INTP(incy),
+               a, *AIM_ACCELERATE_INTP(lda));
+}
+
+static void aim_ext_dsyev(const char *jobz, const char *uplo, const void *n,
+                          double *a, const void *lda, double *w, double *work,
+                          const void *lwork, void *info, size_t jobz_len, size_t uplo_len)
+{
+    (void)jobz_len; (void)uplo_len;
+    dsyev_(jobz, uplo, AIM_ACCELERATE_INTP(n), a, AIM_ACCELERATE_INTP(lda), w,
+           work, AIM_ACCELERATE_INTP(lwork), AIM_ACCELERATE_INTP_MUT(info));
+}
+
+static void aim_ext_dgetrf(const void *m, const void *n, double *a, const void *lda,
+                           void *ipiv, void *info)
+{
+    dgetrf_(AIM_ACCELERATE_INTP(m), AIM_ACCELERATE_INTP(n), a, AIM_ACCELERATE_INTP(lda),
+            AIM_ACCELERATE_INTP_MUT(ipiv), AIM_ACCELERATE_INTP_MUT(info));
+}
+
+static void aim_ext_dgetrs(const char *trans, const void *n, const void *nrhs, const double *a,
+                           const void *lda, const void *ipiv, double *b, const void *ldb,
+                           void *info, size_t trans_len)
+{
+    (void)trans_len;
+    dgetrs_(trans, AIM_ACCELERATE_INTP(n), AIM_ACCELERATE_INTP(nrhs), a, AIM_ACCELERATE_INTP(lda),
+            AIM_ACCELERATE_INTP(ipiv), b, AIM_ACCELERATE_INTP(ldb), AIM_ACCELERATE_INTP_MUT(info));
+}
+
+static void aim_ext_dpotrf(const char *uplo, const void *n, double *a, const void *lda,
+                           void *info, size_t uplo_len)
+{
+    (void)uplo_len;
+    dpotrf_(uplo, AIM_ACCELERATE_INTP(n), a, AIM_ACCELERATE_INTP(lda), AIM_ACCELERATE_INTP_MUT(info));
+}
+
+static void aim_ext_dpotrs(const char *uplo, const void *n, const void *nrhs, const double *a,
+                           const void *lda, double *b, const void *ldb, void *info, size_t uplo_len)
+{
+    (void)uplo_len;
+    dpotrs_(uplo, AIM_ACCELERATE_INTP(n), AIM_ACCELERATE_INTP(nrhs), a, AIM_ACCELERATE_INTP(lda),
+            b, AIM_ACCELERATE_INTP(ldb), AIM_ACCELERATE_INTP_MUT(info));
+}
+#    if !defined(ACCELERATE_NEW_LAPACK) && defined(__clang__)
+#      pragma clang diagnostic pop
 #    endif
 #  else
-/* On little-endian 64-bit targets (x86_64, ARM64, Windows x64, macOS, Linux, BSD), passing
- * 64-bit two's-complement slots (&m_f) is simultaneously ABI-valid for BOTH LP64 (int32_t*)
- * OpenBLAS/Netlib AND ILP64 (int64_t*) Intel oneMKL / OpenMolcas / DIRAC --int64 (including -1)! */
-typedef int64_t aim_blas_int;
+#  if defined(AIM_BLAS_SYMBOL_SUFFIX)
+#    define AIM_BLAS_PASTE2(a, b) a##b
+#    define AIM_BLAS_PASTE(a, b) AIM_BLAS_PASTE2(a, b)
 #  endif
-extern void dgemm_(
+#  if defined(AIM_BLAS_DGEMM_SYMBOL)
+#    define aim_ext_dgemm AIM_BLAS_DGEMM_SYMBOL
+#  elif defined(AIM_BLAS_SYMBOL_SUFFIX)
+#    define aim_ext_dgemm AIM_BLAS_PASTE(dgemm_, AIM_BLAS_SYMBOL_SUFFIX)
+#  else
+#    define aim_ext_dgemm dgemm_
+#  endif
+#  if defined(AIM_BLAS_DSYEV_SYMBOL)
+#    define aim_ext_dsyev AIM_BLAS_DSYEV_SYMBOL
+#  elif defined(AIM_BLAS_SYMBOL_SUFFIX)
+#    define aim_ext_dsyev AIM_BLAS_PASTE(dsyev_, AIM_BLAS_SYMBOL_SUFFIX)
+#  else
+#    define aim_ext_dsyev dsyev_
+#  endif
+#  if defined(AIM_BLAS_DGEMV_SYMBOL)
+#    define aim_ext_dgemv AIM_BLAS_DGEMV_SYMBOL
+#  elif defined(AIM_BLAS_SYMBOL_SUFFIX)
+#    define aim_ext_dgemv AIM_BLAS_PASTE(dgemv_, AIM_BLAS_SYMBOL_SUFFIX)
+#  else
+#    define aim_ext_dgemv dgemv_
+#  endif
+#  if defined(AIM_BLAS_DAXPY_SYMBOL)
+#    define aim_ext_daxpy AIM_BLAS_DAXPY_SYMBOL
+#  elif defined(AIM_BLAS_SYMBOL_SUFFIX)
+#    define aim_ext_daxpy AIM_BLAS_PASTE(daxpy_, AIM_BLAS_SYMBOL_SUFFIX)
+#  else
+#    define aim_ext_daxpy daxpy_
+#  endif
+#  if defined(AIM_BLAS_DDOT_SYMBOL)
+#    define aim_ext_ddot AIM_BLAS_DDOT_SYMBOL
+#  elif defined(AIM_BLAS_SYMBOL_SUFFIX)
+#    define aim_ext_ddot AIM_BLAS_PASTE(ddot_, AIM_BLAS_SYMBOL_SUFFIX)
+#  else
+#    define aim_ext_ddot ddot_
+#  endif
+#  if defined(AIM_BLAS_DNRM2_SYMBOL)
+#    define aim_ext_dnrm2 AIM_BLAS_DNRM2_SYMBOL
+#  elif defined(AIM_BLAS_SYMBOL_SUFFIX)
+#    define aim_ext_dnrm2 AIM_BLAS_PASTE(dnrm2_, AIM_BLAS_SYMBOL_SUFFIX)
+#  else
+#    define aim_ext_dnrm2 dnrm2_
+#  endif
+#  if defined(AIM_BLAS_DSCAL_SYMBOL)
+#    define aim_ext_dscal AIM_BLAS_DSCAL_SYMBOL
+#  elif defined(AIM_BLAS_SYMBOL_SUFFIX)
+#    define aim_ext_dscal AIM_BLAS_PASTE(dscal_, AIM_BLAS_SYMBOL_SUFFIX)
+#  else
+#    define aim_ext_dscal dscal_
+#  endif
+#  if defined(AIM_BLAS_DCOPY_SYMBOL)
+#    define aim_ext_dcopy AIM_BLAS_DCOPY_SYMBOL
+#  elif defined(AIM_BLAS_SYMBOL_SUFFIX)
+#    define aim_ext_dcopy AIM_BLAS_PASTE(dcopy_, AIM_BLAS_SYMBOL_SUFFIX)
+#  else
+#    define aim_ext_dcopy dcopy_
+#  endif
+#  if defined(AIM_BLAS_DGER_SYMBOL)
+#    define aim_ext_dger AIM_BLAS_DGER_SYMBOL
+#  elif defined(AIM_BLAS_SYMBOL_SUFFIX)
+#    define aim_ext_dger AIM_BLAS_PASTE(dger_, AIM_BLAS_SYMBOL_SUFFIX)
+#  else
+#    define aim_ext_dger dger_
+#  endif
+#  if defined(AIM_BLAS_DGETRF_SYMBOL)
+#    define aim_ext_dgetrf AIM_BLAS_DGETRF_SYMBOL
+#  elif defined(AIM_BLAS_SYMBOL_SUFFIX)
+#    define aim_ext_dgetrf AIM_BLAS_PASTE(dgetrf_, AIM_BLAS_SYMBOL_SUFFIX)
+#  else
+#    define aim_ext_dgetrf dgetrf_
+#  endif
+#  if defined(AIM_BLAS_DGETRS_SYMBOL)
+#    define aim_ext_dgetrs AIM_BLAS_DGETRS_SYMBOL
+#  elif defined(AIM_BLAS_SYMBOL_SUFFIX)
+#    define aim_ext_dgetrs AIM_BLAS_PASTE(dgetrs_, AIM_BLAS_SYMBOL_SUFFIX)
+#  else
+#    define aim_ext_dgetrs dgetrs_
+#  endif
+#  if defined(AIM_BLAS_DPOTRF_SYMBOL)
+#    define aim_ext_dpotrf AIM_BLAS_DPOTRF_SYMBOL
+#  elif defined(AIM_BLAS_SYMBOL_SUFFIX)
+#    define aim_ext_dpotrf AIM_BLAS_PASTE(dpotrf_, AIM_BLAS_SYMBOL_SUFFIX)
+#  else
+#    define aim_ext_dpotrf dpotrf_
+#  endif
+#  if defined(AIM_BLAS_DPOTRS_SYMBOL)
+#    define aim_ext_dpotrs AIM_BLAS_DPOTRS_SYMBOL
+#  elif defined(AIM_BLAS_SYMBOL_SUFFIX)
+#    define aim_ext_dpotrs AIM_BLAS_PASTE(dpotrs_, AIM_BLAS_SYMBOL_SUFFIX)
+#  else
+#    define aim_ext_dpotrs dpotrs_
+#  endif
+extern void aim_ext_dgemm(
     const char *transa, const char *transb,
-    const aim_blas_int *m, const aim_blas_int *n, const aim_blas_int *k,
-    const double *alpha, const double *a, const aim_blas_int *lda,
-    const double *b, const aim_blas_int *ldb,
-    const double *beta, double *c, const aim_blas_int *ldc);
-extern void dsyev_(
-    const char *jobz, const char *uplo, const aim_blas_int *n,
-    double *a, const aim_blas_int *lda, double *w,
-    double *work, const aim_blas_int *lwork, aim_blas_int *info);
+    const void *m, const void *n, const void *k,
+    const double *alpha, const double *a, const void *lda,
+    const double *b, const void *ldb,
+    const double *beta, double *c, const void *ldc,
+    size_t transa_len, size_t transb_len);
+extern void aim_ext_dgemv(
+    const char *trans, const void *m, const void *n,
+    const double *alpha, const double *a, const void *lda,
+    const double *x, const void *incx, const double *beta, double *y, const void *incy,
+    size_t trans_len);
+extern void aim_ext_daxpy(const void *n, const double *alpha, const double *x, const void *incx,
+                          double *y, const void *incy);
+extern double aim_ext_ddot(const void *n, const double *x, const void *incx,
+                           const double *y, const void *incy);
+extern double aim_ext_dnrm2(const void *n, const double *x, const void *incx);
+extern void aim_ext_dscal(const void *n, const double *alpha, double *x, const void *incx);
+extern void aim_ext_dcopy(const void *n, const double *x, const void *incx, double *y, const void *incy);
+extern void aim_ext_dger(const void *m, const void *n, const double *alpha,
+                         const double *x, const void *incx, const double *y, const void *incy,
+                         double *a, const void *lda);
+extern void aim_ext_dsyev(
+    const char *jobz, const char *uplo, const void *n,
+    double *a, const void *lda, double *w,
+    double *work, const void *lwork, void *info,
+    size_t jobz_len, size_t uplo_len);
+extern void aim_ext_dgetrf(const void *m, const void *n, double *a, const void *lda, void *ipiv, void *info);
+extern void aim_ext_dgetrs(
+    const char *trans, const void *n, const void *nrhs, const double *a, const void *lda,
+    const void *ipiv, double *b, const void *ldb, void *info, size_t trans_len);
+extern void aim_ext_dpotrf(const char *uplo, const void *n, double *a, const void *lda,
+                           void *info, size_t uplo_len);
+extern void aim_ext_dpotrs(const char *uplo, const void *n, const void *nrhs, const double *a,
+                           const void *lda, double *b, const void *ldb, void *info, size_t uplo_len);
+#  endif
 #endif
+
+const char *aim_data_model_name(void)
+{
+    if (sizeof(void *) == 8u) {
+        if (sizeof(long) == 8u) {
+            return (sizeof(int) == 8u) ? "ILP64" : "LP64";
+        }
+        return "LLP64";
+    }
+    return "ILP32";
+}
+
+int32_t aim_default_int_bits(void)
+{
+    return (int32_t)AIM_DEFAULT_INT_BITS;
+}
+
+#if defined(AIM_USE_EXTERNAL_LINALG) && !defined(AIM_HAVE_ACCELERATE)
+/* Detect the LAPACK integer width independently with an empty DSYEV workspace
+ * query. N=0 and LWORK=-1 have the same representation at either width. Both
+ * 32-bit words of LDA are 1, so either byte order sees a legal leading
+ * dimension, and DSYEV cannot reference a matrix element. */
+static int32_t aim_detect_dsyev_int_bits(void)
+{
+    union { int64_t i64; uint32_t u32[2]; } info;
+    int64_t n = 0, lda = INT64_C(0x100000001), lwork = -1;
+    info.u32[0] = info.u32[1] = UINT32_C(0x5a5a5a5a);
+    double a = 0.0, w = 0.0, work = 0.0;
+    char jobz = 'N', uplo = 'U';
+    aim_ext_dsyev(&jobz, &uplo, &n, &a, &lda, &w, &work, &lwork, &info, 1, 1);
+    if ((info.u32[0] == 0 && info.u32[1] == UINT32_C(0x5a5a5a5a)) ||
+        (info.u32[1] == 0 && info.u32[0] == UINT32_C(0x5a5a5a5a))) return 32;
+    if (info.i64 == 0) return 64;
+    return 0;
+}
+
+/* DDOT is a BLAS-width sentinel independent of DSYEV's LAPACK width. The
+ * one-element vectors bound the only positive-N interpretation to one term:
+ * on little endian, LP64 sees N=1 and ILP64 sees N=-4294967295; on big
+ * endian, LP64 sees N=0 and ILP64 sees N=1. BLAS requires DDOT to return zero
+ * for N<=0. The nonstandard byte orders and non-8-bit-byte targets stay on
+ * the internal implementation. */
+static int32_t aim_detect_ddot_int_bits(void)
+{
+    if (CHAR_BIT != 8) return 0;
+    uint32_t endian_marker = UINT32_C(0x01020304);
+    const unsigned char *bytes = (const unsigned char *)&endian_marker;
+    int little_endian;
+    if (bytes[0] == 0x04 && bytes[1] == 0x03 && bytes[2] == 0x02 && bytes[3] == 0x01)
+        little_endian = 1;
+    else if (bytes[0] == 0x01 && bytes[1] == 0x02 && bytes[2] == 0x03 && bytes[3] == 0x04)
+        little_endian = 0;
+    else
+        return 0;
+
+    int64_t n = little_endian ? -INT64_C(4294967295) : INT64_C(1);
+    int64_t increment = 1;
+    const double x = 2.0, y = 3.0;
+    double dot = aim_ext_ddot(&n, &x, &increment, &y, &increment);
+    if (dot == 6.0) return little_endian ? 32 : 64;
+    if (dot == 0.0) return little_endian ? 64 : 32;
+    return 0;
+}
+#endif
+
+int32_t aim_linalg_int_bits(void)
+{
+#ifndef AIM_USE_EXTERNAL_LINALG
+    return 0;
+#elif defined(AIM_HAVE_ACCELERATE)
+    return (int32_t)(sizeof(aim_accelerate_int) * CHAR_BIT);
+#else
+    /* Publish one matching, positive width or an internal-only 0 result. The
+     * cache keeps both ABI sentinels out of later calls and is safe when math
+     * first runs on multiple worker threads. */
+    static atomic_int detected_cache = INT32_MIN;
+    int cached = atomic_load_explicit(&detected_cache, memory_order_relaxed);
+    if (cached != INT32_MIN) return (int32_t)cached;
+    int32_t lapack_bits = aim_detect_dsyev_int_bits();
+    int32_t blas_bits = aim_detect_ddot_int_bits();
+    int32_t detected = (lapack_bits > 0 && lapack_bits == blas_bits) ? lapack_bits : 0;
+    int32_t result = detected;
+#  if defined(AIM_BLAS_LP64)
+    if (detected == 64) result = -64;
+#  elif defined(AIM_BLAS_ILP64)
+    if (detected == 32) result = -32;
+#  endif
+    int expected = INT32_MIN;
+    (void)atomic_compare_exchange_strong_explicit(&detected_cache, &expected, result,
+                                                   memory_order_relaxed, memory_order_relaxed);
+    return (int32_t)atomic_load_explicit(&detected_cache, memory_order_relaxed);
+#endif
+}
 
 int32_t aim_linalg_tier(void)
 {
 #if defined(AIM_FORCE_INTERNAL_MATHLIB)
     return AIM_LINALG_INTERNAL;
 #elif defined(AIM_HAVE_SYSTEM_BLAS_LAPACK)
-    return AIM_LINALG_SYSTEM;
+    return (aim_linalg_int_bits() > 0) ? AIM_LINALG_SYSTEM : AIM_LINALG_INTERNAL;
 #elif defined(AIM_HAVE_FETCH_LAPACK)
-    return AIM_LINALG_FETCH;
+    return (aim_linalg_int_bits() > 0) ? AIM_LINALG_FETCH : AIM_LINALG_INTERNAL;
 #else
     return AIM_LINALG_INTERNAL;
 #endif
 }
 
+/* Counts must describe an addressable array before forming either the element
+ * product or its size in bytes, including on wasm32. */
+static int aim_matrix_fits(uint64_t rows, uint64_t cols)
+{
+    return rows == 0 || cols <= SIZE_MAX / sizeof(double) / rows;
+}
+
+static int aim_small_dgemm(int32_t trans_a, int32_t trans_b, int32_t m, int32_t n, int32_t k,
+                           double alpha, const double *A, const double *B, double beta, double *C)
+{
+    /* Besides the 4x4 fixed-size algebra, keep AO-jet contractions local:
+     * density evaluation multiplies up to four MO rows by ten jet components
+     * and at most four AO columns for the common small-basis case. */
+    if (m > 4 || n > 10 || k > 4) return 0;
+    if (k == 0 || alpha == 0.0) {
+        for (int32_t i = 0; i < m * n; ++i) C[i] = (beta == 0.0) ? 0.0 : beta * C[i];
+        return 1;
+    }
+    /* Accumulate one output row at a time. The no-transpose B rows are
+     * contiguous across j, exposing the short dot products to compiler SIMD
+     * while keeping each output's k accumulation order fixed. */
+    for (int32_t i = 0; i < m; ++i) {
+        double sums[10] = {0.0};
+        for (int32_t p = 0; p < k; ++p) {
+            double a = trans_a ? A[(size_t)p * (size_t)m + (size_t)i]
+                               : A[(size_t)i * (size_t)k + (size_t)p];
+            if (!trans_b) {
+                const double *b_row = B + (size_t)p * (size_t)n;
+                for (int32_t j = 0; j < n; ++j) sums[j] += a * b_row[j];
+            } else {
+                for (int32_t j = 0; j < n; ++j)
+                    sums[j] += a * B[(size_t)j * (size_t)k + (size_t)p];
+            }
+        }
+        for (int32_t j = 0; j < n; ++j) {
+            size_t ij = (size_t)i * (size_t)n + (size_t)j;
+            C[ij] = alpha * sums[j] + ((beta == 0.0) ? 0.0 : beta * C[ij]);
+        }
+    }
+    return 1;
+}
+
+/* Scale one contiguous row-major matrix with bounded BLAS vector lengths.
+ * Calling dscal once per row makes degenerate GEMM pay repeated provider
+ * dispatch cost; a flat range keeps it to one call for ordinary matrices and
+ * remains valid for matrices larger than the LP64 vector-count limit. */
+static int32_t aim_scale_contiguous(size_t count, double beta, double *values)
+{
+    if (count == 0 || beta == 1.0) return AIM_OK;
+    if (beta == 0.0) {
+        memset(values, 0, count * sizeof(*values));
+        return AIM_OK;
+    }
+    while (count > 0) {
+        int32_t chunk = (count > (size_t)INT32_MAX) ? INT32_MAX : (int32_t)count;
+        int32_t rc = aim_dscal(chunk, beta, values);
+        if (rc != AIM_OK) return rc;
+        values += (size_t)chunk;
+        count -= (size_t)chunk;
+    }
+    return AIM_OK;
+}
+
 /* Pure-C17 cache-tiled row-major dgemm */
 static void aim_internal_dgemm(
     int32_t trans_a, int32_t trans_b,
-    int32_t m, int32_t n, int32_t k,
+    int64_t m, int64_t n, int64_t k,
     double alpha, const double *A, const double *B,
     double beta, double *C)
 {
-    for (int32_t i = 0; i < m; ++i) {
-        for (int32_t j = 0; j < n; ++j) {
+    for (int64_t i = 0; i < m; ++i) {
+        for (int64_t j = 0; j < n; ++j) {
             C[(size_t)i * (size_t)n + (size_t)j] = (beta == 0.0)
                 ? 0.0
                 : beta * C[(size_t)i * (size_t)n + (size_t)j];
@@ -71,27 +497,27 @@ static void aim_internal_dgemm(
         return;
     }
 
-    const int32_t BS = 32;
-    for (int32_t i0 = 0; i0 < m; i0 += BS) {
-        int32_t imax = (i0 + BS < m) ? (i0 + BS) : m;
-        for (int32_t p0 = 0; p0 < k; p0 += BS) {
-            int32_t pmax = (p0 + BS < k) ? (p0 + BS) : k;
-            for (int32_t j0 = 0; j0 < n; j0 += BS) {
-                int32_t jmax = (j0 + BS < n) ? (j0 + BS) : n;
-                for (int32_t i = i0; i < imax; ++i) {
+    const int64_t BS = 32;
+    for (int64_t i0 = 0; i0 < m; i0 += BS) {
+        int64_t imax = (i0 + BS < m) ? (i0 + BS) : m;
+        for (int64_t p0 = 0; p0 < k; p0 += BS) {
+            int64_t pmax = (p0 + BS < k) ? (p0 + BS) : k;
+            for (int64_t j0 = 0; j0 < n; j0 += BS) {
+                int64_t jmax = (j0 + BS < n) ? (j0 + BS) : n;
+                for (int64_t i = i0; i < imax; ++i) {
                     double *c_row = C + (size_t)i * (size_t)n;
-                    for (int32_t p = p0; p < pmax; ++p) {
+                    for (int64_t p = p0; p < pmax; ++p) {
                         double a_ip = alpha * (trans_a
                             ? A[(size_t)p * (size_t)m + (size_t)i]
                             : A[(size_t)i * (size_t)k + (size_t)p]);
                         if (a_ip == 0.0) continue;
                         if (!trans_b) {
                             const double *b_row = B + (size_t)p * (size_t)n;
-                            for (int32_t j = j0; j < jmax; ++j) {
+                            for (int64_t j = j0; j < jmax; ++j) {
                                 c_row[j] += a_ip * b_row[j];
                             }
                         } else {
-                            for (int32_t j = j0; j < jmax; ++j) {
+                            for (int64_t j = j0; j < jmax; ++j) {
                                 c_row[j] += a_ip * B[(size_t)j * (size_t)k + (size_t)p];
                             }
                         }
@@ -108,36 +534,675 @@ int32_t aim_dgemm(
     double alpha, const double *A, const double *B,
     double beta, double *C)
 {
-    if (m < 0 || n < 0 || k < 0 || (m > 0 && n > 0 && !C) ||
-        (m > 0 && k > 0 && !A) || (k > 0 && n > 0 && !B)) {
+    if ((trans_a != 0 && trans_a != 1) || (trans_b != 0 && trans_b != 1) ||
+        m < 0 || n < 0 || k < 0 || (m > 0 && n > 0 && !C) ||
+        (alpha != 0.0 && m > 0 && k > 0 && !A) ||
+        (alpha != 0.0 && k > 0 && n > 0 && !B)) {
         return AIM_ERR_ARG;
     }
-    if (m == 0 || n == 0) {
-        return AIM_OK;
+    if (m == 0 || n == 0) return AIM_OK;
+    if (!aim_matrix_fits(m, n) ||
+        (alpha != 0.0 && k > 0 && (!aim_matrix_fits(m, k) || !aim_matrix_fits(k, n)))) return AIM_ERR_RANGE;
+    if (alpha == 0.0 || k == 0) {
+        return aim_scale_contiguous((size_t)m * (size_t)n, beta, C);
     }
+    /* Keep products through 4x4 local: provider dispatch inside AIM's parallel
+     * point evaluators costs more than these fixed-size contractions. Above
+     * that range, use the tuned external provider when available; the C17
+     * implementation remains the fallback for builds without a provider. */
+    if (aim_small_dgemm(trans_a, trans_b, m, n, k, alpha, A, B, beta, C)) return AIM_OK;
 #ifdef AIM_USE_EXTERNAL_LINALG
-    /* Products up to 4 x 4 x 4 stay here: above that, OpenBLAS 0.3.34 and MKL are faster, 6 times at 16 x 16 x 16
-     * (i9-14900K, 2026-12-11; the call overhead of BLAS wins only for the smallest matrices). */
-    if ((int64_t)m * (int64_t)n * (int64_t)k <= 64) {
-        aim_internal_dgemm(trans_a, trans_b, m, n, k, alpha, A, B, beta, C);
-        return AIM_OK;
-    }
+    /* Check the cached BLAS integer width so LP64 and ILP64 interfaces never mix pointers. */
+    int32_t bits = aim_linalg_int_bits();
+    if (bits <= 0) goto internal;
     /* Row-major C[m x n] = op(A) * op(B) <=> Col-major C^T[n x m] = op(B)^T * op(A)^T */
     char tb_f = trans_b ? 'T' : 'N';
     char ta_f = trans_a ? 'T' : 'N';
-    aim_blas_int n_f = (aim_blas_int)n, m_f = (aim_blas_int)m, k_f = (aim_blas_int)k;
-    aim_blas_int ldb_f = trans_b ? k_f : n_f;
-    aim_blas_int lda_f = trans_a ? m_f : k_f;
-    aim_blas_int ldc_f = n_f;
-    if (ldb_f < 1) ldb_f = 1;
-    if (lda_f < 1) lda_f = 1;
-    if (ldc_f < 1) ldc_f = 1;
-    dgemm_(&tb_f, &ta_f, &n_f, &m_f, &k_f, &alpha, B, &ldb_f, A, &lda_f, &beta, C, &ldc_f);
-    return AIM_OK;
-#else
-    aim_internal_dgemm(trans_a, trans_b, m, n, k, alpha, A, B, beta, C);
+    if (bits == 32) {
+        int32_t n_f = n, m_f = m, k_f = k;
+        int32_t ldb_f = trans_b ? k_f : n_f;
+        int32_t lda_f = trans_a ? m_f : k_f;
+        int32_t ldc_f = n_f;
+        if (ldb_f < 1) ldb_f = 1;
+        if (lda_f < 1) lda_f = 1;
+        if (ldc_f < 1) ldc_f = 1;
+        aim_ext_dgemm(&tb_f, &ta_f, &n_f, &m_f, &k_f, &alpha, B, &ldb_f, A, &lda_f,
+                      &beta, C, &ldc_f, (size_t)1, (size_t)1);
+    } else {
+        int64_t n_f = (int64_t)n, m_f = (int64_t)m, k_f = (int64_t)k;
+        int64_t ldb_f = trans_b ? k_f : n_f;
+        int64_t lda_f = trans_a ? m_f : k_f;
+        int64_t ldc_f = n_f;
+        if (ldb_f < 1) ldb_f = 1;
+        if (lda_f < 1) lda_f = 1;
+        if (ldc_f < 1) ldc_f = 1;
+        aim_ext_dgemm(&tb_f, &ta_f, &n_f, &m_f, &k_f, &alpha, B, &ldb_f, A, &lda_f,
+                      &beta, C, &ldc_f, (size_t)1, (size_t)1);
+    }
     return AIM_OK;
 #endif
+#ifdef AIM_USE_EXTERNAL_LINALG
+internal:
+#endif
+    aim_internal_dgemm(trans_a, trans_b, (int64_t)m, (int64_t)n, (int64_t)k, alpha, A, B, beta, C);
+    return AIM_OK;
+}
+
+int32_t aim_dgemm_batch(int32_t trans_a, int32_t trans_b, int32_t m, int32_t n, int32_t k,
+                        int32_t batch_count, double alpha, const double *const *A_batch,
+                        const double *const *B_batch, double beta, double *const *C_batch)
+{
+    if ((trans_a != 0 && trans_a != 1) || (trans_b != 0 && trans_b != 1) ||
+        m < 0 || n < 0 || k < 0 || batch_count < 0) return AIM_ERR_ARG;
+    if (batch_count == 0 || m == 0 || n == 0) return AIM_OK;
+    if (!C_batch || (alpha != 0.0 && k > 0 && (!A_batch || !B_batch))) return AIM_ERR_ARG;
+    if (!aim_matrix_fits(m, n) ||
+        (alpha != 0.0 && k > 0 && (!aim_matrix_fits(m, k) || !aim_matrix_fits(k, n)))) return AIM_ERR_RANGE;
+    for (int32_t q = 0; q < batch_count; ++q) {
+        if (!C_batch[q] || (alpha != 0.0 && k > 0 && (!A_batch[q] || !B_batch[q]))) return AIM_ERR_ARG;
+    }
+    if (alpha == 0.0 || k == 0) {
+        for (int32_t q = 0; q < batch_count; ++q) {
+            int32_t rc = aim_scale_contiguous((size_t)m * (size_t)n, beta, C_batch[q]);
+            if (rc != AIM_OK) return rc;
+        }
+        return AIM_OK;
+    }
+
+#if defined(AIM_HAVE_CBLAS_DGEMM_BATCH) && !defined(AIM_FORCE_INTERNAL_MATHLIB)
+    /* A single grouped CBLAS call amortizes dispatch for independent products.
+     * Keep tiny singleton work on the fixed-size kernels and reject an external
+     * call when the selected BLAS integer ABI failed its runtime check. */
+    /* Dispatch baseline: Omarchy 4.6.1 on Arch Linux, x86_64, Intel Core
+     * i9-14900K, GCC 16.2. Here, measured 1x1..4x4 cases are cheaper in AIM's
+     * fixed-size C17 kernels than in oneMKL's grouped dispatch. Keep small
+     * batches local; use the provider batch entry for larger products it can
+     * amortize. These are starting cutoffs, not portable guarantees; remeasure
+     * them with the target CPU, compiler, and BLAS provider. */
+    /* Matched timing grid from tools/bench_linalg_grid.sh on this same host:
+     * for 64 independent 128x128 products, AIM's internal C17 path measured
+     * about 7.9 GFLOP/s; oneMKL ILP64 reached about 510 GFLOP/s at 8 threads,
+     * and patched OpenBLAS LP64 reached about 489 GFLOP/s at 8 threads. With
+     * fixed 32-thread settings those providers measured about 322 and 436
+     * GFLOP/s, respectively. Keep the host thread count as an upper bound:
+     * more workers are not always faster for a finite batch. */
+    int32_t use_provider_batch = batch_count >= 2 && (m > 4 || n > 4 || k > 4);
+#  if defined(AIM_HAVE_OPENBLAS)
+    /* OpenBLAS's grouped path selects its small-matrix kernel while m*n*k is
+     * at most 100^3. Measurement provenance: Omarchy 4.6.1 on Arch Linux,
+     * x86_64, Intel Core i9-14900K, GCC 16.2, one BLAS thread. There, grouped
+     * 8x8 products cost about 165-180 ns each versus 61-68 ns for direct CBLAS
+     * calls; at 128x128 the grouped and direct paths are approximately level.
+     * Thus 1,000,000 multiply-accumulates is a machine-tuned starting boundary.
+     * Rebenchmark this cutoff for other CPUs, compilers, and OpenBLAS builds. */
+    if (use_provider_batch && (int64_t)m * (int64_t)n <= INT64_C(1000000) / (int64_t)k)
+        use_provider_batch = 0;
+#  endif
+    if (use_provider_batch) {
+        CBLAS_TRANSPOSE ta[1] = {trans_a ? CblasTrans : CblasNoTrans};
+        CBLAS_TRANSPOSE tb[1] = {trans_b ? CblasTrans : CblasNoTrans};
+        double alphas[1] = {alpha}, betas[1] = {beta};
+#  if defined(AIM_HAVE_MKL)
+        if (aim_linalg_int_bits() == (int32_t)(sizeof(MKL_INT) * CHAR_BIT)) {
+            MKL_INT m_v[1] = {(MKL_INT)m}, n_v[1] = {(MKL_INT)n}, k_v[1] = {(MKL_INT)k};
+            MKL_INT lda_v[1] = {(MKL_INT)(trans_a ? m : k)};
+            MKL_INT ldb_v[1] = {(MKL_INT)(trans_b ? k : n)};
+            MKL_INT ldc_v[1] = {(MKL_INT)n}, group_count = 1, group_size[1] = {(MKL_INT)batch_count};
+            cblas_dgemm_batch(CblasRowMajor, ta, tb, m_v, n_v, k_v, alphas,
+                              (const double **)A_batch, lda_v, (const double **)B_batch, ldb_v,
+                              betas, (double **)C_batch, ldc_v, group_count, group_size);
+            return AIM_OK;
+        }
+#  else
+        if (aim_linalg_int_bits() == (int32_t)(sizeof(blasint) * CHAR_BIT)) {
+            blasint m_v[1] = {(blasint)m}, n_v[1] = {(blasint)n}, k_v[1] = {(blasint)k};
+            blasint lda_v[1] = {(blasint)(trans_a ? m : k)};
+            blasint ldb_v[1] = {(blasint)(trans_b ? k : n)};
+            blasint ldc_v[1] = {(blasint)n}, group_count = 1, group_size[1] = {(blasint)batch_count};
+            cblas_dgemm_batch(CblasRowMajor, ta, tb, m_v, n_v, k_v, alphas,
+                              (const double **)A_batch, lda_v, (const double **)B_batch, ldb_v,
+                              betas, (double **)C_batch, ldc_v, group_count, group_size);
+            return AIM_OK;
+        }
+#  endif
+    }
+#endif
+
+    for (int32_t q = 0; q < batch_count; ++q) {
+        int32_t rc = aim_dgemm(trans_a, trans_b, m, n, k, alpha,
+                               A_batch ? A_batch[q] : NULL, B_batch ? B_batch[q] : NULL,
+                               beta, C_batch[q]);
+        if (rc != AIM_OK) return rc;
+    }
+    return AIM_OK;
+}
+
+/* Row-major y = alpha * op(A) * x + beta * y. */
+int32_t aim_dgemv(int32_t trans_a, int32_t m, int32_t n, double alpha, const double *A,
+                  const double *x, double beta, double *y)
+{
+    if ((trans_a != 0 && trans_a != 1) || m < 0 || n < 0) return AIM_ERR_ARG;
+    int32_t nx = trans_a ? m : n, ny = trans_a ? n : m;
+    if (ny > 0 && !y) return AIM_ERR_ARG;
+    if (alpha != 0.0 && m > 0 && n > 0 && (!A || !x)) return AIM_ERR_ARG;
+    if (!aim_matrix_fits(ny, 1) || (alpha != 0.0 && nx > 0 && !aim_matrix_fits(m, n))) return AIM_ERR_RANGE;
+    if (ny == 0) return AIM_OK;
+    if (alpha == 0.0 || nx == 0) {
+        if (beta == 0.0) memset(y, 0, (size_t)ny * sizeof(*y));
+        else if (beta != 1.0) (void)aim_dscal(ny, beta, y);
+        return AIM_OK;
+    }
+#ifdef AIM_USE_EXTERNAL_LINALG
+    if (m > 4 || n > 4) {
+        int32_t bits = aim_linalg_int_bits();
+        if (bits > 0) {
+            char trans_f = trans_a ? 'N' : 'T';
+            int32_t inc = 1;
+            if (bits == 32) {
+                int32_t m_f = n, n_f = m, lda = (n > 0) ? n : 1;
+                aim_ext_dgemv(&trans_f, &m_f, &n_f, &alpha, A, &lda, x, &inc, &beta, y, &inc, (size_t)1);
+            } else {
+                int64_t m_f = n, n_f = m, lda = (n > 0) ? n : 1, inc64 = 1;
+                aim_ext_dgemv(&trans_f, &m_f, &n_f, &alpha, A, &lda, x, &inc64, &beta, y, &inc64, (size_t)1);
+            }
+            return AIM_OK;
+        }
+    }
+#endif
+    for (int32_t i = 0; i < ny; ++i) {
+        double sum = 0.0;
+        for (int32_t j = 0; j < nx; ++j) {
+            double a = trans_a ? A[(size_t)j * (size_t)n + (size_t)i]
+                               : A[(size_t)i * (size_t)n + (size_t)j];
+            sum += a * x[j];
+        }
+        y[i] = alpha * sum + ((beta == 0.0) ? 0.0 : beta * y[i]);
+    }
+    return AIM_OK;
+}
+
+int32_t aim_dcopy(int32_t n, const double *x, double *y)
+{
+    if (n < 0 || (n > 0 && (!x || !y))) return AIM_ERR_ARG;
+    if ((size_t)n > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    if (n == 0 || x == y) return AIM_OK;
+    if (n <= 4) {
+        memcpy(y, x, (size_t)n * sizeof(double));
+        return AIM_OK;
+    }
+#ifdef AIM_USE_EXTERNAL_LINALG
+    int32_t bits = aim_linalg_int_bits();
+    if (bits == 32) {
+        int32_t inc = 1;
+        aim_ext_dcopy(&n, x, &inc, y, &inc);
+        return AIM_OK;
+    }
+    if (bits == 64) {
+        int64_t nn = n, inc = 1;
+        aim_ext_dcopy(&nn, x, &inc, y, &inc);
+        return AIM_OK;
+    }
+#endif
+    memcpy(y, x, (size_t)n * sizeof(double));
+    return AIM_OK;
+}
+
+int32_t aim_dscal(int32_t n, double alpha, double *x)
+{
+    if (n < 0 || (n > 0 && !x)) return AIM_ERR_ARG;
+    if ((size_t)n > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    if (n == 0) return AIM_OK;
+    if (n <= 4) {
+        for (int32_t i = 0; i < n; ++i) x[i] *= alpha;
+        return AIM_OK;
+    }
+#ifdef AIM_USE_EXTERNAL_LINALG
+    int32_t bits = aim_linalg_int_bits();
+    if (bits == 32) {
+        int32_t inc = 1;
+        aim_ext_dscal(&n, &alpha, x, &inc);
+        return AIM_OK;
+    }
+    if (bits == 64) {
+        int64_t nn = n, inc = 1;
+        aim_ext_dscal(&nn, &alpha, x, &inc);
+        return AIM_OK;
+    }
+#endif
+    for (int32_t i = 0; i < n; ++i) x[i] *= alpha;
+    return AIM_OK;
+}
+
+int32_t aim_daxpy(int32_t n, double alpha, const double *x, double *y)
+{
+    if (n < 0 || (n > 0 && !y) || (n > 0 && alpha != 0.0 && !x)) return AIM_ERR_ARG;
+    if ((size_t)n > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    if (n == 0 || alpha == 0.0) return AIM_OK;
+    if (x == y) return aim_dscal(n, 1.0 + alpha, y);
+    if (n <= 4) {
+        for (int32_t i = 0; i < n; ++i) y[i] += alpha * x[i];
+        return AIM_OK;
+    }
+#ifdef AIM_USE_EXTERNAL_LINALG
+    int32_t bits = aim_linalg_int_bits();
+    if (bits == 32) {
+        int32_t inc = 1;
+        aim_ext_daxpy(&n, &alpha, x, &inc, y, &inc);
+        return AIM_OK;
+    }
+    if (bits == 64) {
+        int64_t nn = n, inc = 1;
+        aim_ext_daxpy(&nn, &alpha, x, &inc, y, &inc);
+        return AIM_OK;
+    }
+#endif
+    for (int32_t i = 0; i < n; ++i) y[i] += alpha * x[i];
+    return AIM_OK;
+}
+
+int32_t aim_ddot(int32_t n, const double *x, const double *y, double *dot_out)
+{
+    if (n < 0 || !dot_out || (n > 0 && (!x || !y))) return AIM_ERR_ARG;
+    if ((size_t)n > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    if (n == 0) {
+        *dot_out = 0.0;
+        return AIM_OK;
+    }
+    if (n <= 4) {
+        double sum = 0.0;
+        for (int32_t i = 0; i < n; ++i) sum += x[i] * y[i];
+        *dot_out = sum;
+        return AIM_OK;
+    }
+#ifdef AIM_USE_EXTERNAL_LINALG
+    int32_t bits = aim_linalg_int_bits();
+    if (bits == 32) {
+        int32_t inc = 1;
+        *dot_out = aim_ext_ddot(&n, x, &inc, y, &inc);
+        return AIM_OK;
+    }
+    if (bits == 64) {
+        int64_t nn = n, inc = 1;
+        *dot_out = aim_ext_ddot(&nn, x, &inc, y, &inc);
+        return AIM_OK;
+    }
+#endif
+    double sum = 0.0;
+    for (int32_t i = 0; i < n; ++i) sum += x[i] * y[i];
+    *dot_out = sum;
+    return AIM_OK;
+}
+
+int32_t aim_dnrm2(int32_t n, const double *x, double *norm_out)
+{
+    if (n < 0 || !norm_out || (n > 0 && !x)) return AIM_ERR_ARG;
+    if ((size_t)n > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    if (n == 0) {
+        *norm_out = 0.0;
+        return AIM_OK;
+    }
+#ifdef AIM_USE_EXTERNAL_LINALG
+    if (n > 4) {
+        int32_t bits = aim_linalg_int_bits();
+        if (bits == 32) {
+            int32_t inc = 1;
+            *norm_out = aim_ext_dnrm2(&n, x, &inc);
+            return AIM_OK;
+        }
+        if (bits == 64) {
+            int64_t nn = n, inc = 1;
+            *norm_out = aim_ext_dnrm2(&nn, x, &inc);
+            return AIM_OK;
+        }
+    }
+#endif
+    double scale = 0.0, sumsq = 1.0;
+    for (int32_t i = 0; i < n; ++i) {
+        double a = fabs(x[i]);
+        if (a == 0.0) continue;
+        if (scale < a) {
+            double r = scale / a;
+            sumsq = 1.0 + sumsq * r * r;
+            scale = a;
+        } else {
+            double r = a / scale;
+            sumsq += r * r;
+        }
+    }
+    *norm_out = (scale == 0.0) ? 0.0 : scale * sqrt(sumsq);
+    return AIM_OK;
+}
+
+int32_t aim_dger(int32_t m, int32_t n, double alpha,
+                 const double *x, const double *y, double *A, int32_t lda)
+{
+    if (m < 0 || n < 0 || lda < n || (m > 0 && n > 0 && alpha != 0.0 && (!x || !y || !A)))
+        return AIM_ERR_ARG;
+    if (m == 0 || n == 0 || alpha == 0.0) return AIM_OK;
+    if (!aim_matrix_fits(m, lda)) return AIM_ERR_RANGE;
+#ifdef AIM_USE_EXTERNAL_LINALG
+    if (m > 4 || n > 4) {
+        int32_t bits = aim_linalg_int_bits();
+        if (bits == 32) {
+            int32_t inc = 1, m_f = n, n_f = m, lda_f = lda;
+            aim_ext_dger(&m_f, &n_f, &alpha, y, &inc, x, &inc, A, &lda_f);
+            return AIM_OK;
+        }
+        if (bits == 64) {
+            int64_t inc = 1, m_f = n, n_f = m, lda_f = lda;
+            aim_ext_dger(&m_f, &n_f, &alpha, y, &inc, x, &inc, A, &lda_f);
+            return AIM_OK;
+        }
+    }
+#endif
+    for (int32_t i = 0; i < m; ++i)
+        for (int32_t j = 0; j < n; ++j)
+            A[(size_t)i * (size_t)lda + (size_t)j] += alpha * x[i] * y[j];
+    return AIM_OK;
+}
+
+int32_t aim_zgemv(int32_t trans_a, int32_t m, int32_t n, double alpha,
+                  const double *A_re, const double *A_im,
+                  const double *x_re, const double *x_im, double beta,
+                  double *y_re, double *y_im)
+{
+    if (trans_a < 0 || trans_a > 2 || m < 0 || n < 0) return AIM_ERR_ARG;
+    int32_t trans = trans_a != 0;
+    double sign_im = (trans_a == 2) ? -1.0 : 1.0;
+    int32_t ny = trans ? n : m;
+    if (ny > 0 && (!y_re || !y_im)) return AIM_ERR_ARG;
+    if (alpha != 0.0 && m > 0 && n > 0 && (!A_re || !A_im || !x_re || !x_im)) return AIM_ERR_ARG;
+    if (!aim_matrix_fits(ny, 1) || (alpha != 0.0 && !aim_matrix_fits(m, n))) return AIM_ERR_RANGE;
+    int32_t rc = aim_dgemv(trans, m, n, alpha, A_re, x_re, beta, y_re);
+    if (rc == AIM_OK) rc = aim_dgemv(trans, m, n, -alpha * sign_im, A_im, x_im, 1.0, y_re);
+    if (rc == AIM_OK) rc = aim_dgemv(trans, m, n, alpha, A_re, x_im, beta, y_im);
+    if (rc == AIM_OK) rc = aim_dgemv(trans, m, n, alpha * sign_im, A_im, x_re, 1.0, y_im);
+    return rc;
+}
+
+int32_t aim_zgemm(int32_t trans_a, int32_t trans_b, int32_t m, int32_t n, int32_t k, double alpha,
+                  const double *A_re, const double *A_im, const double *B_re, const double *B_im,
+                  double beta, double *C_re, double *C_im)
+{
+    if (trans_a < 0 || trans_a > 2 || trans_b < 0 || trans_b > 2 || m < 0 || n < 0 || k < 0 ||
+        (m > 0 && n > 0 && (!C_re || !C_im)) ||
+        (alpha != 0.0 && m > 0 && k > 0 && (!A_re || !A_im)) ||
+        (alpha != 0.0 && k > 0 && n > 0 && (!B_re || !B_im))) return AIM_ERR_ARG;
+    if (!aim_matrix_fits(m, n) ||
+        (alpha != 0.0 && k > 0 && (!aim_matrix_fits(m, k) || !aim_matrix_fits(k, n)))) return AIM_ERR_RANGE;
+    int32_t ta = (trans_a != 0), tb = (trans_b != 0);
+    double sa = (trans_a == 2) ? -1.0 : 1.0;
+    double sb = (trans_b == 2) ? -1.0 : 1.0;
+    int32_t rc = aim_dgemm(ta, tb, m, n, k, alpha, A_re, B_re, beta, C_re);
+    if (rc == AIM_OK) rc = aim_dgemm(ta, tb, m, n, k, -alpha * sa * sb, A_im, B_im, 1.0, C_re);
+    if (rc == AIM_OK) rc = aim_dgemm(ta, tb, m, n, k, alpha * sb, A_re, B_im, beta, C_im);
+    if (rc == AIM_OK) rc = aim_dgemm(ta, tb, m, n, k, alpha * sa, A_im, B_re, 1.0, C_im);
+    return rc;
+}
+
+static int aim_finite_vector(size_t n, const double *x)
+{
+    for (size_t i = 0; i < n; ++i) if (!isfinite(x[i])) return 0;
+    return 1;
+}
+
+static int aim_lu_finite(int32_t n, const double *a)
+{
+    size_t nn = (size_t)n * (size_t)n;
+    return aim_finite_vector(nn, a);
+}
+
+static int aim_lower_finite(int32_t n, const double *a)
+{
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j <= i; ++j)
+            if (!isfinite(a[(size_t)i * (size_t)n + (size_t)j])) return 0;
+    return 1;
+}
+
+int32_t aim_dgetrf(int32_t n, double *A_lu, int32_t *pivots, int32_t *bad_pivot_out)
+{
+    if (bad_pivot_out) *bad_pivot_out = -1;
+    if (n <= 0 || !A_lu || !pivots) return AIM_ERR_ARG;
+    if (!aim_matrix_fits(n, n)) return AIM_ERR_RANGE;
+    if (!aim_lu_finite(n, A_lu)) return AIM_ERR_ARG;
+#ifdef AIM_USE_EXTERNAL_LINALG
+    if (n > 4) {
+    int32_t bits = aim_linalg_int_bits();
+    if (bits == 32) {
+        int32_t info = 0, lda = n;
+        aim_ext_dgetrf(&n, &n, A_lu, &lda, pivots, &info);
+        if (info > 0) { if (bad_pivot_out) *bad_pivot_out = info - 1; return AIM_ERR_CONVERGE; }
+        if (info != 0) return AIM_ERR_ARG;
+        for (int32_t i = 0; i < n; ++i) if (pivots[i] < 1 || pivots[i] > n) return AIM_ERR_RANGE;
+        return aim_lu_finite(n, A_lu) ? AIM_OK : AIM_ERR_RANGE;
+    }
+    if (bits == 64) {
+        if ((size_t)n > SIZE_MAX / sizeof(int64_t)) return AIM_ERR_RANGE;
+        int64_t *piv64 = (int64_t *)malloc((size_t)n * sizeof(*piv64));
+        if (!piv64) return AIM_ERR_NOMEM;
+        int64_t nn = n, lda = n, info = 0;
+        aim_ext_dgetrf(&nn, &nn, A_lu, &lda, piv64, &info);
+        if (info > 0) { if (bad_pivot_out) *bad_pivot_out = (int32_t)(info - 1); free(piv64); return AIM_ERR_CONVERGE; }
+        if (info != 0) { free(piv64); return AIM_ERR_ARG; }
+        for (int32_t i = 0; i < n; ++i) {
+            if (piv64[i] < 1 || piv64[i] > n) { free(piv64); return AIM_ERR_RANGE; }
+            pivots[i] = (int32_t)piv64[i];
+        }
+        free(piv64);
+        return aim_lu_finite(n, A_lu) ? AIM_OK : AIM_ERR_RANGE;
+    }
+    }
+#endif
+    for (int32_t k = 0; k < n; ++k) {
+        int32_t p = k;
+        double pabs = fabs(A_lu[(size_t)k * (size_t)n + (size_t)k]);
+        for (int32_t i = k + 1; i < n; ++i) {
+            double v = fabs(A_lu[(size_t)i * (size_t)n + (size_t)k]);
+            if (v > pabs) { p = i; pabs = v; }
+        }
+        if (!(pabs > DBL_MIN) || !isfinite(pabs)) {
+            if (bad_pivot_out) *bad_pivot_out = k;
+            return AIM_ERR_CONVERGE;
+        }
+        pivots[k] = p + 1;
+        if (p != k) for (int32_t j = 0; j < n; ++j) {
+            double t = A_lu[(size_t)k * (size_t)n + (size_t)j];
+            A_lu[(size_t)k * (size_t)n + (size_t)j] = A_lu[(size_t)p * (size_t)n + (size_t)j];
+            A_lu[(size_t)p * (size_t)n + (size_t)j] = t;
+        }
+        double akk = A_lu[(size_t)k * (size_t)n + (size_t)k];
+        for (int32_t i = k + 1; i < n; ++i) {
+            size_t ik = (size_t)i * (size_t)n + (size_t)k;
+            A_lu[ik] /= akk;
+            double f = A_lu[ik];
+            for (int32_t j = k + 1; j < n; ++j)
+                A_lu[(size_t)i * (size_t)n + (size_t)j] -= f * A_lu[(size_t)k * (size_t)n + (size_t)j];
+        }
+    }
+    return aim_lu_finite(n, A_lu) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+int32_t aim_dgetrs(int32_t n, int32_t nrhs, const double *A_lu, const int32_t *pivots,
+                   const double *B_rhs, double *X_out)
+{
+    if (n <= 0 || nrhs <= 0 || !A_lu || !pivots || !B_rhs || !X_out) return AIM_ERR_ARG;
+    if (!aim_matrix_fits(n, n) || !aim_matrix_fits(n, nrhs)) return AIM_ERR_RANGE;
+    for (int32_t i = 0; i < n; ++i) if (pivots[i] < 1 || pivots[i] > n) return AIM_ERR_ARG;
+    size_t count = (size_t)n * (size_t)nrhs;
+    if (count > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+#ifdef AIM_USE_EXTERNAL_LINALG
+    if (n > 4) {
+    int32_t bits = aim_linalg_int_bits();
+    if (bits > 0) {
+        double *bcol = X_out;
+        if (nrhs == 1) {
+            if (X_out != B_rhs) memmove(X_out, B_rhs, count * sizeof(double));
+        } else {
+            bcol = (double *)malloc(count * sizeof(*bcol));
+            if (!bcol) return AIM_ERR_NOMEM;
+            for (int32_t i = 0; i < n; ++i) for (int32_t j = 0; j < nrhs; ++j)
+                bcol[(size_t)j * (size_t)n + (size_t)i] = B_rhs[(size_t)i * (size_t)nrhs + (size_t)j];
+        }
+        char trans = 'T';
+        int32_t info = 0;
+        if (bits == 32) {
+            int32_t lda = n, ldb = n;
+            aim_ext_dgetrs(&trans, &n, &nrhs, A_lu, &lda, pivots, bcol, &ldb, &info, (size_t)1);
+        } else {
+            if ((size_t)n > SIZE_MAX / sizeof(int64_t)) { if (nrhs != 1) free(bcol); return AIM_ERR_RANGE; }
+            int64_t *piv64 = (int64_t *)malloc((size_t)n * sizeof(*piv64));
+            if (!piv64) { if (nrhs != 1) free(bcol); return AIM_ERR_NOMEM; }
+            for (int32_t i = 0; i < n; ++i) piv64[i] = pivots[i];
+            int64_t nn = n, nr = nrhs, lda = n, ldb = n, info64 = 0;
+            aim_ext_dgetrs(&trans, &nn, &nr, A_lu, &lda, piv64, bcol, &ldb, &info64, (size_t)1);
+            free(piv64);
+            if (info64 != 0) { if (nrhs != 1) free(bcol); return AIM_ERR_CONVERGE; }
+            info = (int32_t)info64;
+        }
+        if (info != 0) { if (nrhs != 1) free(bcol); return AIM_ERR_CONVERGE; }
+        if (nrhs != 1) {
+            for (int32_t i = 0; i < n; ++i) for (int32_t j = 0; j < nrhs; ++j)
+                X_out[(size_t)i * (size_t)nrhs + (size_t)j] = bcol[(size_t)j * (size_t)n + (size_t)i];
+            free(bcol);
+        }
+        return aim_finite_vector(count, X_out) ? AIM_OK : AIM_ERR_RANGE;
+    }
+    }
+#endif
+    memmove(X_out, B_rhs, count * sizeof(double));
+    for (int32_t k = 0; k < n; ++k) if (pivots[k] - 1 != k) for (int32_t j = 0; j < nrhs; ++j) {
+        size_t a = (size_t)k * (size_t)nrhs + (size_t)j;
+        size_t b = (size_t)(pivots[k] - 1) * (size_t)nrhs + (size_t)j;
+        double t = X_out[a]; X_out[a] = X_out[b]; X_out[b] = t;
+    }
+    for (int32_t i = 0; i < n; ++i) for (int32_t k = 0; k < i; ++k) for (int32_t j = 0; j < nrhs; ++j)
+        X_out[(size_t)i * (size_t)nrhs + (size_t)j] -= A_lu[(size_t)i * (size_t)n + (size_t)k] *
+                                                        X_out[(size_t)k * (size_t)nrhs + (size_t)j];
+    for (int32_t i = n; i-- > 0;) {
+        double d = A_lu[(size_t)i * (size_t)n + (size_t)i];
+        if (!(fabs(d) > DBL_MIN) || !isfinite(d)) return AIM_ERR_CONVERGE;
+        for (int32_t k = i + 1; k < n; ++k) for (int32_t j = 0; j < nrhs; ++j)
+            X_out[(size_t)i * (size_t)nrhs + (size_t)j] -= A_lu[(size_t)i * (size_t)n + (size_t)k] *
+                                                            X_out[(size_t)k * (size_t)nrhs + (size_t)j];
+        for (int32_t j = 0; j < nrhs; ++j) X_out[(size_t)i * (size_t)nrhs + (size_t)j] /= d;
+    }
+    return aim_finite_vector(count, X_out) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+int32_t aim_dpotrf(int32_t n, double *A_lower, int32_t *bad_pivot_out)
+{
+    if (bad_pivot_out) *bad_pivot_out = -1;
+    if (n <= 0 || !A_lower) return AIM_ERR_ARG;
+    if (!aim_matrix_fits(n, n)) return AIM_ERR_RANGE;
+    for (int32_t i = 0; i < n; ++i) for (int32_t j = 0; j <= i; ++j)
+        if (!isfinite(A_lower[(size_t)i * (size_t)n + (size_t)j])) return AIM_ERR_ARG;
+#ifdef AIM_USE_EXTERNAL_LINALG
+    if (n > 4) {
+    int32_t bits = aim_linalg_int_bits();
+    if (bits == 32) {
+        char uplo = 'U';
+        int32_t info = 0, lda = n;
+        aim_ext_dpotrf(&uplo, &n, A_lower, &lda, &info, (size_t)1);
+        if (info > 0) { if (bad_pivot_out) *bad_pivot_out = info - 1; return AIM_ERR_CONVERGE; }
+        if (info != 0) return AIM_ERR_ARG;
+        return aim_lower_finite(n, A_lower) ? AIM_OK : AIM_ERR_RANGE;
+    }
+    if (bits == 64) {
+        char uplo = 'U';
+        int64_t nn = n, lda = n, info = 0;
+        aim_ext_dpotrf(&uplo, &nn, A_lower, &lda, &info, (size_t)1);
+        if (info > 0) { if (bad_pivot_out) *bad_pivot_out = (int32_t)(info - 1); return AIM_ERR_CONVERGE; }
+        if (info != 0) return AIM_ERR_ARG;
+        return aim_lower_finite(n, A_lower) ? AIM_OK : AIM_ERR_RANGE;
+    }
+    }
+#endif
+    for (int32_t i = 0; i < n; ++i) {
+        for (int32_t j = 0; j <= i; ++j) {
+            double s = A_lower[(size_t)i * (size_t)n + (size_t)j];
+            for (int32_t k = 0; k < j; ++k)
+                s -= A_lower[(size_t)i * (size_t)n + (size_t)k] * A_lower[(size_t)j * (size_t)n + (size_t)k];
+            if (i == j) {
+                if (!isfinite(s) || s <= 0.0) {
+                    if (bad_pivot_out) *bad_pivot_out = i;
+                    return AIM_ERR_CONVERGE;
+                }
+                A_lower[(size_t)i * (size_t)n + (size_t)i] = sqrt(s);
+            } else {
+                double d = A_lower[(size_t)j * (size_t)n + (size_t)j];
+                if (!(d > DBL_MIN)) return AIM_ERR_CONVERGE;
+                A_lower[(size_t)i * (size_t)n + (size_t)j] = s / d;
+            }
+        }
+    }
+    return aim_lower_finite(n, A_lower) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+int32_t aim_dpotrs(int32_t n, int32_t nrhs, const double *A_lower, const double *B_rhs, double *X_out)
+{
+    if (n <= 0 || nrhs <= 0 || !A_lower || !B_rhs || !X_out) return AIM_ERR_ARG;
+    if (!aim_matrix_fits(n, n) || !aim_matrix_fits(n, nrhs)) return AIM_ERR_RANGE;
+    size_t count = (size_t)n * (size_t)nrhs;
+    if (count > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+#ifdef AIM_USE_EXTERNAL_LINALG
+    if (n > 4) {
+    int32_t bits = aim_linalg_int_bits();
+    if (bits > 0) {
+        double *bcol = X_out;
+        if (nrhs == 1) {
+            if (X_out != B_rhs) memmove(X_out, B_rhs, count * sizeof(double));
+        } else {
+            bcol = (double *)malloc(count * sizeof(*bcol));
+            if (!bcol) return AIM_ERR_NOMEM;
+            for (int32_t i = 0; i < n; ++i) for (int32_t j = 0; j < nrhs; ++j)
+                bcol[(size_t)j * (size_t)n + (size_t)i] = B_rhs[(size_t)i * (size_t)nrhs + (size_t)j];
+        }
+        char uplo = 'U';
+        int32_t info = 0;
+        if (bits == 32) {
+            int32_t lda = n, ldb = n;
+            aim_ext_dpotrs(&uplo, &n, &nrhs, A_lower, &lda, bcol, &ldb, &info, (size_t)1);
+        } else {
+            int64_t nn = n, nr = nrhs, lda = n, ldb = n, info64 = 0;
+            aim_ext_dpotrs(&uplo, &nn, &nr, A_lower, &lda, bcol, &ldb, &info64, (size_t)1);
+            if (info64 != 0) { if (nrhs != 1) free(bcol); return AIM_ERR_CONVERGE; }
+        }
+        if (info != 0) { if (nrhs != 1) free(bcol); return AIM_ERR_CONVERGE; }
+        if (nrhs != 1) {
+            for (int32_t i = 0; i < n; ++i) for (int32_t j = 0; j < nrhs; ++j)
+                X_out[(size_t)i * (size_t)nrhs + (size_t)j] = bcol[(size_t)j * (size_t)n + (size_t)i];
+            free(bcol);
+        }
+        return aim_finite_vector(count, X_out) ? AIM_OK : AIM_ERR_RANGE;
+    }
+    }
+#endif
+    memmove(X_out, B_rhs, count * sizeof(double));
+    for (int32_t i = 0; i < n; ++i) {
+        double d = A_lower[(size_t)i * (size_t)n + (size_t)i];
+        if (!(d > DBL_MIN) || !isfinite(d)) return AIM_ERR_CONVERGE;
+        for (int32_t j = 0; j < nrhs; ++j) {
+            double v = X_out[(size_t)i * (size_t)nrhs + (size_t)j];
+            for (int32_t k = 0; k < i; ++k)
+                v -= A_lower[(size_t)i * (size_t)n + (size_t)k] * X_out[(size_t)k * (size_t)nrhs + (size_t)j];
+            X_out[(size_t)i * (size_t)nrhs + (size_t)j] = v / d;
+        }
+    }
+    for (int32_t i = n; i-- > 0;) for (int32_t j = 0; j < nrhs; ++j) {
+        double v = X_out[(size_t)i * (size_t)nrhs + (size_t)j];
+        for (int32_t k = i + 1; k < n; ++k)
+            v -= A_lower[(size_t)k * (size_t)n + (size_t)i] * X_out[(size_t)k * (size_t)nrhs + (size_t)j];
+        X_out[(size_t)i * (size_t)nrhs + (size_t)j] = v / A_lower[(size_t)i * (size_t)n + (size_t)i];
+    }
+    return aim_finite_vector(count, X_out) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+/* Average symmetric partners without overflowing or flushing equal subnormals. */
+static double aim_linalg_midpoint(double a, double b)
+{
+    if (fabs(a) <= DBL_MAX / 2 && fabs(b) <= DBL_MAX / 2) return (a + b) * 0.5;
+    return a * 0.5 + b * 0.5;
 }
 
 /* Pure-C17 Householder tridiagonalization + implicit Wilkinson QL symmetric eigensolver */
@@ -151,12 +1216,22 @@ static int32_t aim_internal_dsyev(int32_t n, const double *A_sym, double *d, dou
         free(e);
         return AIM_ERR_NOMEM;
     }
+    double peak = 0.0;
     for (int32_t i = 0; i < n; ++i) {
         for (int32_t j = 0; j < n; ++j) {
-            Z[(size_t)i * (size_t)n + (size_t)j] = 0.5 * (
-                A_sym[(size_t)i * (size_t)n + (size_t)j] +
-                A_sym[(size_t)j * (size_t)n + (size_t)i]);
+            size_t ij = (size_t)i * (size_t)n + (size_t)j;
+            Z[ij] = aim_linalg_midpoint(A_sym[ij], A_sym[(size_t)j * (size_t)n + (size_t)i]);
+            if (!isfinite(Z[ij])) { free(Z); free(e); return AIM_ERR_ARG; }
+            peak = fmax(peak, fabs(Z[ij]));
         }
+    }
+
+    /* Keep the tridiagonal reduction and QL rotations within normal range.
+     * Scaling by an exact power of two leaves the eigenvectors unchanged. */
+    int scale_exp = 0;
+    if (peak > sqrt(DBL_MAX) || (peak > 0.0 && peak < sqrt(DBL_MIN))) {
+        frexp(peak, &scale_exp);
+        for (size_t k = 0; k < nn; ++k) Z[k] = ldexp(Z[k], -scale_exp);
     }
 
     /* 1. Householder reduction to real symmetric tridiagonal form (tred2) */
@@ -304,6 +1379,10 @@ static int32_t aim_internal_dsyev(int32_t n, const double *A_sym, double *d, dou
         }
     }
 
+    for (int32_t i = 0; i < n; ++i) {
+        if (scale_exp != 0) d[i] = ldexp(d[i], scale_exp);
+        if (!isfinite(d[i])) { free(Z); free(e); return AIM_ERR_RANGE; }
+    }
     if (Z_out) {
         memcpy(Z_out, Z, nn * sizeof(double));
     }
@@ -312,47 +1391,174 @@ static int32_t aim_internal_dsyev(int32_t n, const double *A_sym, double *d, dou
     return AIM_OK;
 }
 
+/* Fixed-size Jacobi kernel avoids the allocator and LAPACK call overhead for the 1x1 through 4x4 systems that dominate
+ * topology, geometry, and local response calculations. Eigenvectors are returned as columns in row-major storage. */
+static int32_t aim_small_dsyev(int32_t n, const double *A_sym, double *evals, double *evecs)
+{
+    double a[16] = {0.0}, v[16] = {0.0};
+    double peak = 0.0;
+    int scale_exp = 0;
+    for (int32_t i = 0; i < n; ++i) for (int32_t j = 0; j < n; ++j) {
+        size_t ij = (size_t)i * (size_t)n + (size_t)j;
+        a[ij] = aim_linalg_midpoint(A_sym[ij], A_sym[(size_t)j * (size_t)n + (size_t)i]);
+        if (!isfinite(a[ij])) return AIM_ERR_ARG;
+        peak = fmax(peak, fabs(a[ij]));
+        if (evecs) v[ij] = (i == j) ? 1.0 : 0.0;
+    }
+    if (peak > sqrt(DBL_MAX) || (peak > 0.0 && peak < sqrt(DBL_MIN))) {
+        frexp(peak, &scale_exp);
+        for (int32_t i = 0; i < n * n; ++i) a[i] = ldexp(a[i], -scale_exp);
+        peak = ldexp(peak, -scale_exp);
+    }
+    if (n > 1) {
+        const double tol = 2.0 * DBL_EPSILON * peak;
+        int converged = 0;
+        for (int iter = 0; iter < 80; ++iter) {
+            int32_t p = 0, q = 1;
+            double off = 0.0;
+            for (int32_t i = 0; i < n; ++i) for (int32_t j = i + 1; j < n; ++j) {
+                double x = fabs(a[(size_t)i * (size_t)n + (size_t)j]);
+                if (x > off) { off = x; p = i; q = j; }
+            }
+            if (off <= tol || off == 0.0) { converged = 1; break; }
+            size_t pp = (size_t)p * (size_t)n + (size_t)p;
+            size_t qq = (size_t)q * (size_t)n + (size_t)q;
+            size_t pq = (size_t)p * (size_t)n + (size_t)q;
+            double app = a[pp], aqq = a[qq], apq = a[pq];
+            double tau = (aqq - app) / (2.0 * apq);
+            double t = (tau >= 0.0) ? 1.0 / (tau + hypot(1.0, tau))
+                                    : -1.0 / (-tau + hypot(1.0, tau));
+            double c = 1.0 / hypot(1.0, t), s = t * c;
+            a[pp] = app - t * apq;
+            a[qq] = aqq + t * apq;
+            a[pq] = a[(size_t)q * (size_t)n + (size_t)p] = 0.0;
+            for (int32_t r = 0; r < n; ++r) {
+                if (r != p && r != q) {
+                    size_t rp = (size_t)r * (size_t)n + (size_t)p;
+                    size_t rq = (size_t)r * (size_t)n + (size_t)q;
+                    double arp = a[rp], arq = a[rq];
+                    a[rp] = a[(size_t)p * (size_t)n + (size_t)r] = c * arp - s * arq;
+                    a[rq] = a[(size_t)q * (size_t)n + (size_t)r] = s * arp + c * arq;
+                }
+                if (evecs) {
+                    size_t rp = (size_t)r * (size_t)n + (size_t)p;
+                    size_t rq = (size_t)r * (size_t)n + (size_t)q;
+                    double vrp = v[rp], vrq = v[rq];
+                    v[rp] = c * vrp - s * vrq;
+                    v[rq] = s * vrp + c * vrq;
+                }
+            }
+        }
+        if (!converged) return AIM_ERR_CONVERGE;
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        evals[i] = ldexp(a[(size_t)i * (size_t)n + (size_t)i], scale_exp);
+        if (!isfinite(evals[i])) return AIM_ERR_RANGE;
+    }
+    for (int32_t i = 0; i < n - 1; ++i) {
+        int32_t k = i;
+        for (int32_t j = i + 1; j < n; ++j) if (evals[j] < evals[k]) k = j;
+        if (k != i) {
+            double d = evals[i]; evals[i] = evals[k]; evals[k] = d;
+            if (evecs) {
+                for (int32_t r = 0; r < n; ++r) {
+                    double x = v[(size_t)r * (size_t)n + (size_t)i];
+                    v[(size_t)r * (size_t)n + (size_t)i] = v[(size_t)r * (size_t)n + (size_t)k];
+                    v[(size_t)r * (size_t)n + (size_t)k] = x;
+                }
+            }
+        }
+    }
+    if (evecs) memcpy(evecs, v, (size_t)n * (size_t)n * sizeof(double));
+    return AIM_OK;
+}
+
 int32_t aim_dsyev(int32_t n, const double *A_sym, double *evals_out, double *evecs_out)
 {
     if (n <= 0 || !A_sym || !evals_out) {
         return AIM_ERR_ARG;
     }
+    if (!aim_matrix_fits(n, n)) return AIM_ERR_RANGE;
+    /* Keep small and medium symmetric eigensystems on the provider-independent
+     * kernels. Vendor DSYEV has previously shifted the H2+ L_chem result across
+     * its tight parity tolerance; the tiny path also avoids dispatch for the
+     * 1x1 through 4x4 cases. Revisit this cutoff only with parity evidence. */
+    if (n <= 128)
+        return (n <= 4) ? aim_small_dsyev(n, A_sym, evals_out, evecs_out)
+                        : aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
 #ifdef AIM_USE_EXTERNAL_LINALG
-    /* Eigenproblems up to n = 128 stay here. LAPACK is faster above n = 32 (at n = 128 OpenBLAS 1.9 and MKL 6 times,
-     * i9-14900K, 2026-12-11), but with OpenBLAS the H2+ L_chem total energy moved 1.3e-13 to 3.2e-13 hartree from the
-     * Wolfram Language reference, past the 1e-13 parity gate of TestAIMCallingC.wls; this solver keeps it below
-     * 3e-14. */
-    if (n <= 128) {
-        return aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
+    int32_t bits = aim_linalg_int_bits();
+    if (bits <= 0) {
+        return (n <= 4) ? aim_small_dsyev(n, A_sym, evals_out, evecs_out)
+                        : aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
     }
     size_t nn = (size_t)n * (size_t)n;
     double *A_col = (double *)malloc(nn * sizeof(double));
     if (!A_col) return AIM_ERR_NOMEM;
     for (int32_t i = 0; i < n; ++i) {
         for (int32_t j = 0; j < n; ++j) {
-            A_col[(size_t)j * (size_t)n + (size_t)i] = 0.5 * (
-                A_sym[(size_t)i * (size_t)n + (size_t)j] +
-                A_sym[(size_t)j * (size_t)n + (size_t)i]);
+            size_t ij = (size_t)i * (size_t)n + (size_t)j, ji = (size_t)j * (size_t)n + (size_t)i;
+            A_col[ji] = aim_linalg_midpoint(A_sym[ij], A_sym[ji]);
+            if (!isfinite(A_col[ji])) { free(A_col); return AIM_ERR_ARG; }
         }
     }
     char jobz = evecs_out ? 'V' : 'N';
     char uplo = 'U';
-    aim_blas_int n_f = (aim_blas_int)n, lda = (aim_blas_int)n, info = 0, lwork = -1;
-    double wk_opt = 0.0;
-    dsyev_(&jobz, &uplo, &n_f, A_col, &lda, evals_out, &wk_opt, &lwork, &info);
-    lwork = (aim_blas_int)wk_opt;
-    if (lwork < 3 * n_f) lwork = 3 * n_f;
-    double *work = (double *)malloc((size_t)lwork * sizeof(double));
-    if (!work) {
-        free(A_col);
-        return AIM_ERR_NOMEM;
+    int64_t info_out = 0;
+    if (bits == 32) {
+        int32_t n_f = n, lda = n, info = 0, lwork = -1;
+        double wk_opt = 0.0;
+        aim_ext_dsyev(&jobz, &uplo, &n_f, A_col, &lda, evals_out, &wk_opt, &lwork, &info, (size_t)1, (size_t)1);
+        if (info != 0 || !isfinite(wk_opt) || wk_opt < 1.0 || wk_opt > INT32_MAX) {
+            free(A_col);
+            return aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
+        }
+        int64_t lw64 = (int64_t)ceil(wk_opt);
+        if (lw64 < 3 * (int64_t)n) lw64 = 3 * (int64_t)n;
+        if (lw64 > INT32_MAX || !aim_matrix_fits(1, lw64)) {
+            free(A_col);
+            return aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
+        }
+        lwork = (int32_t)lw64;
+        double *work = (double *)malloc((size_t)lwork * sizeof(double));
+        if (!work) {
+            free(A_col);
+            return AIM_ERR_NOMEM;
+        }
+        info = 0;
+        aim_ext_dsyev(&jobz, &uplo, &n_f, A_col, &lda, evals_out, work, &lwork, &info, (size_t)1, (size_t)1);
+        free(work);
+        info_out = (int64_t)info;
+    } else {
+        int64_t n_f = (int64_t)n, lda = (int64_t)n, info = 0, lwork = -1;
+        double wk_opt = 0.0;
+        aim_ext_dsyev(&jobz, &uplo, &n_f, A_col, &lda, evals_out, &wk_opt, &lwork, &info, (size_t)1, (size_t)1);
+        if (info != 0 || !isfinite(wk_opt) || wk_opt < 1.0 || wk_opt >= 0x1p63) {
+            free(A_col);
+            return aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
+        }
+        lwork = (int64_t)ceil(wk_opt);
+        if (lwork < 3 * n_f) lwork = 3 * n_f;
+        if (!aim_matrix_fits(1, lwork)) {
+            free(A_col);
+            return aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
+        }
+        double *work = (double *)malloc((size_t)lwork * sizeof(double));
+        if (!work) {
+            free(A_col);
+            return AIM_ERR_NOMEM;
+        }
+        info = 0;
+        aim_ext_dsyev(&jobz, &uplo, &n_f, A_col, &lda, evals_out, work, &lwork, &info, (size_t)1, (size_t)1);
+        free(work);
+        info_out = info;
     }
-    info = 0;
-    dsyev_(&jobz, &uplo, &n_f, A_col, &lda, evals_out, work, &lwork, &info);
-    free(work);
-    if ((int32_t)info != 0) {
+    if (info_out != 0) {
         free(A_col);
         return aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        if (!isfinite(evals_out[i])) { free(A_col); return AIM_ERR_RANGE; }
     }
     if (evecs_out) {
         /* Fortran col j of A_col -> row-major column j of evecs_out (evecs_out[i*n + j]) */
@@ -365,7 +1571,8 @@ int32_t aim_dsyev(int32_t n, const double *A_sym, double *evals_out, double *eve
     free(A_col);
     return AIM_OK;
 #else
-    return aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
+    return (n <= 4) ? aim_small_dsyev(n, A_sym, evals_out, evecs_out)
+                    : aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
 #endif
 }
 
@@ -381,12 +1588,15 @@ int32_t aim_hermitian_eig(
     if (n <= 0 || !A_re || !A_im || !evals_out) {
         return AIM_ERR_ARG;
     }
-    int32_t n2 = 2 * n;
-    size_t sz2 = (size_t)n2 * (size_t)n2;
+    if ((size_t)n > (size_t)INT32_MAX / 2u) return AIM_ERR_RANGE;
+    size_t n2s = 2u * (size_t)n;
+    if (!aim_matrix_fits(n2s, n2s)) return AIM_ERR_RANGE;
+    int32_t n2 = (int32_t)n2s;
+    size_t sz2 = n2s * n2s;
     double *M = (double *)calloc(sz2, sizeof(double));
-    double *ev2 = (double *)calloc((size_t)n2, sizeof(double));
+    double *ev2 = (double *)calloc(n2s, sizeof(double));
     double *V2 = (double *)calloc(sz2, sizeof(double));
-    double *picked = (double *)calloc((size_t)(2 * n * n2), sizeof(double));
+    double *picked = (double *)calloc(n2s * n2s, sizeof(double));
     if (!M || !ev2 || !V2 || !picked) {
         free(M); free(ev2); free(V2); free(picked);
         return AIM_ERR_NOMEM;
@@ -394,12 +1604,14 @@ int32_t aim_hermitian_eig(
 
     for (int32_t i = 0; i < n; ++i) {
         for (int32_t j = 0; j < n; ++j) {
-            double re = 0.5 * (A_re[i * n + j] + A_re[j * n + i]);
-            double im = 0.5 * (A_im[i * n + j] - A_im[j * n + i]);
-            M[(size_t)i * n2 + j]             =  re;
-            M[(size_t)i * n2 + (j + n)]       = -im;
-            M[(size_t)(i + n) * n2 + j]       =  im;
-            M[(size_t)(i + n) * n2 + (j + n)] =  re;
+            size_t ij = (size_t)i * (size_t)n + (size_t)j;
+            size_t ji = (size_t)j * (size_t)n + (size_t)i;
+            double re = aim_linalg_midpoint(A_re[ij], A_re[ji]);
+            double im = aim_linalg_midpoint(A_im[ij], -A_im[ji]);
+            M[(size_t)i * n2s + (size_t)j]             =  re;
+            M[(size_t)i * n2s + (size_t)(j + n)]       = -im;
+            M[(size_t)(i + n) * n2s + (size_t)j]       =  im;
+            M[(size_t)(i + n) * n2s + (size_t)(j + n)] =  re;
         }
     }
     int32_t rc = aim_dsyev(n2, M, ev2, V2);
@@ -429,6 +1641,10 @@ int32_t aim_hermitian_eig(
     const double t_sel = 1.0 / sqrt((double)n + 1.0);
     int32_t n_sel = 0;
     double *cand = (double *)malloc((size_t)n2 * sizeof(double));
+    if (!cand) {
+        free(M); free(ev2); free(V2); free(picked);
+        return AIM_ERR_NOMEM;
+    }
     for (int32_t col = 0; col < n2 && n_sel < n; ++col) {
         for (int32_t r = 0; r < n2; ++r) cand[r] = V2[(size_t)r * n2 + col];
         for (int32_t pass = 0; pass < 2; ++pass) {
@@ -456,8 +1672,8 @@ int32_t aim_hermitian_eig(
         }
         if (U_re_out && U_im_out) {
             for (int32_t r = 0; r < n; ++r) {
-                U_re_out[r * n + n_sel] = cand[r];
-                U_im_out[r * n + n_sel] = cand[r + n];
+                U_re_out[(size_t)r * (size_t)n + (size_t)n_sel] = cand[r];
+                U_im_out[(size_t)r * (size_t)n + (size_t)n_sel] = cand[(size_t)r + (size_t)n];
             }
         }
         ++n_sel;
@@ -478,18 +1694,21 @@ int32_t aim_quat_eig(
     if (n <= 0 || !Q_blocks4 || !evals_out) {
         return AIM_ERR_ARG;
     }
-    int32_t n4 = 4 * n;
+    if ((size_t)n > (size_t)INT32_MAX / 4u) return AIM_ERR_RANGE;
+    size_t n4s = 4u * (size_t)n;
+    if (!aim_matrix_fits(n4s, n4s)) return AIM_ERR_RANGE;
+    int32_t n4 = (int32_t)n4s;
     size_t nn = (size_t)n * (size_t)n;
-    size_t sz4 = (size_t)n4 * (size_t)n4;
+    size_t sz4 = n4s * n4s;
     const double *Q0 = Q_blocks4 + 0 * nn;
     const double *Q1 = Q_blocks4 + 1 * nn;
     const double *Q2 = Q_blocks4 + 2 * nn;
     const double *Q3 = Q_blocks4 + 3 * nn;
 
     double *M4 = (double *)calloc(sz4, sizeof(double));
-    double *ev4 = (double *)calloc((size_t)n4, sizeof(double));
+    double *ev4 = (double *)calloc(n4s, sizeof(double));
     double *V4 = (double *)calloc(sz4, sizeof(double));
-    double *picked = (double *)calloc((size_t)(4 * n * n4), sizeof(double));
+    double *picked = (double *)calloc(n4s * n4s, sizeof(double));
     if (!M4 || !ev4 || !V4 || !picked) {
         free(M4); free(ev4); free(V4); free(picked);
         return AIM_ERR_NOMEM;
@@ -497,30 +1716,32 @@ int32_t aim_quat_eig(
 
     for (int32_t i = 0; i < n; ++i) {
         for (int32_t j = 0; j < n; ++j) {
-            double a0 = 0.5 * (Q0[i * n + j] + Q0[j * n + i]);
-            double a1 = 0.5 * (Q1[i * n + j] - Q1[j * n + i]);
-            double a2 = 0.5 * (Q2[i * n + j] - Q2[j * n + i]);
-            double a3 = 0.5 * (Q3[i * n + j] - Q3[j * n + i]);
+            size_t ij = (size_t)i * (size_t)n + (size_t)j;
+            size_t ji = (size_t)j * (size_t)n + (size_t)i;
+            double a0 = aim_linalg_midpoint(Q0[ij], Q0[ji]);
+            double a1 = aim_linalg_midpoint(Q1[ij], -Q1[ji]);
+            double a2 = aim_linalg_midpoint(Q2[ij], -Q2[ji]);
+            double a3 = aim_linalg_midpoint(Q3[ij], -Q3[ji]);
 
-            M4[(size_t)(0 * n + i) * n4 + (0 * n + j)] =  a0;
-            M4[(size_t)(0 * n + i) * n4 + (1 * n + j)] = -a1;
-            M4[(size_t)(0 * n + i) * n4 + (2 * n + j)] = -a2;
-            M4[(size_t)(0 * n + i) * n4 + (3 * n + j)] = -a3;
+            M4[(size_t)(0u * (size_t)n + (size_t)i) * n4s + (0u * (size_t)n + (size_t)j)] =  a0;
+            M4[(size_t)(0u * (size_t)n + (size_t)i) * n4s + (1u * (size_t)n + (size_t)j)] = -a1;
+            M4[(size_t)(0u * (size_t)n + (size_t)i) * n4s + (2u * (size_t)n + (size_t)j)] = -a2;
+            M4[(size_t)(0u * (size_t)n + (size_t)i) * n4s + (3u * (size_t)n + (size_t)j)] = -a3;
 
-            M4[(size_t)(1 * n + i) * n4 + (0 * n + j)] =  a1;
-            M4[(size_t)(1 * n + i) * n4 + (1 * n + j)] =  a0;
-            M4[(size_t)(1 * n + i) * n4 + (2 * n + j)] = -a3;
-            M4[(size_t)(1 * n + i) * n4 + (3 * n + j)] =  a2;
+            M4[(size_t)(1u * (size_t)n + (size_t)i) * n4s + (0u * (size_t)n + (size_t)j)] =  a1;
+            M4[(size_t)(1u * (size_t)n + (size_t)i) * n4s + (1u * (size_t)n + (size_t)j)] =  a0;
+            M4[(size_t)(1u * (size_t)n + (size_t)i) * n4s + (2u * (size_t)n + (size_t)j)] = -a3;
+            M4[(size_t)(1u * (size_t)n + (size_t)i) * n4s + (3u * (size_t)n + (size_t)j)] =  a2;
 
-            M4[(size_t)(2 * n + i) * n4 + (0 * n + j)] =  a2;
-            M4[(size_t)(2 * n + i) * n4 + (1 * n + j)] =  a3;
-            M4[(size_t)(2 * n + i) * n4 + (2 * n + j)] =  a0;
-            M4[(size_t)(2 * n + i) * n4 + (3 * n + j)] = -a1;
+            M4[(size_t)(2u * (size_t)n + (size_t)i) * n4s + (0u * (size_t)n + (size_t)j)] =  a2;
+            M4[(size_t)(2u * (size_t)n + (size_t)i) * n4s + (1u * (size_t)n + (size_t)j)] =  a3;
+            M4[(size_t)(2u * (size_t)n + (size_t)i) * n4s + (2u * (size_t)n + (size_t)j)] =  a0;
+            M4[(size_t)(2u * (size_t)n + (size_t)i) * n4s + (3u * (size_t)n + (size_t)j)] = -a1;
 
-            M4[(size_t)(3 * n + i) * n4 + (0 * n + j)] =  a3;
-            M4[(size_t)(3 * n + i) * n4 + (1 * n + j)] = -a2;
-            M4[(size_t)(3 * n + i) * n4 + (2 * n + j)] =  a1;
-            M4[(size_t)(3 * n + i) * n4 + (3 * n + j)] =  a0;
+            M4[(size_t)(3u * (size_t)n + (size_t)i) * n4s + (0u * (size_t)n + (size_t)j)] =  a3;
+            M4[(size_t)(3u * (size_t)n + (size_t)i) * n4s + (1u * (size_t)n + (size_t)j)] = -a2;
+            M4[(size_t)(3u * (size_t)n + (size_t)i) * n4s + (2u * (size_t)n + (size_t)j)] =  a1;
+            M4[(size_t)(3u * (size_t)n + (size_t)i) * n4s + (3u * (size_t)n + (size_t)j)] =  a0;
         }
     }
 
@@ -539,6 +1760,10 @@ int32_t aim_quat_eig(
     const double t_sel = sqrt(2.0 / (3.0 * (double)n + 1.0));
     int32_t n_sel = 0;
     double *cand = (double *)malloc((size_t)n4 * sizeof(double));
+    if (!cand) {
+        free(M4); free(ev4); free(V4); free(picked);
+        return AIM_ERR_NOMEM;
+    }
     for (int32_t col = 0; col < n4 && n_sel < n; ++col) {
         for (int32_t r = 0; r < n4; ++r) cand[r] = V4[(size_t)r * n4 + col];
         for (int32_t pass = 0; pass < 2; ++pass) {
@@ -588,38 +1813,201 @@ int32_t aim_cholesky_solve(
     if (n <= 0 || nrhs <= 0 || !A_spd || !B_rhs || !X_out) {
         return AIM_ERR_ARG;
     }
-    double *L = (double *)calloc((size_t)(n * n), sizeof(double));
+    size_t ns = (size_t)n, nrs = (size_t)nrhs;
+    if (!aim_matrix_fits(ns, ns) || !aim_matrix_fits(ns, nrs)) return AIM_ERR_RANGE;
+    if (n <= 4) {
+        double L[16] = {0.0};
+        for (int32_t i = 0; i < n; ++i) for (int32_t j = 0; j <= i; ++j)
+            L[(size_t)i * ns + (size_t)j] = aim_linalg_midpoint(
+                A_spd[(size_t)i * ns + (size_t)j], A_spd[(size_t)j * ns + (size_t)i]);
+        int32_t rc = aim_dpotrf(n, L, NULL);
+        return (rc == AIM_OK) ? aim_dpotrs(n, nrhs, L, B_rhs, X_out) : rc;
+    }
+    size_t nn = ns * ns;
+    if (nn > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *L = (double *)calloc(nn, sizeof(double));
     if (!L) return AIM_ERR_NOMEM;
     for (int32_t i = 0; i < n; ++i) {
-        for (int32_t j = 0; j <= i; ++j) {
-            double s = 0.5 * (A_spd[i * n + j] + A_spd[j * n + i]);
-            for (int32_t k = 0; k < j; ++k) {
-                s -= L[i * n + k] * L[j * n + k];
-            }
-            if (i == j) {
-                if (s <= 1e-18) {
-                    free(L);
-                    return AIM_ERR_CONVERGE;
-                }
-                L[i * n + i] = sqrt(s);
-            } else {
-                L[i * n + j] = s / L[j * n + j];
-            }
-        }
+        for (int32_t j = 0; j <= i; ++j)
+            L[(size_t)i * ns + (size_t)j] = aim_linalg_midpoint(
+                A_spd[(size_t)i * ns + (size_t)j], A_spd[(size_t)j * ns + (size_t)i]);
     }
-    memcpy(X_out, B_rhs, (size_t)(n * nrhs) * sizeof(double));
-    for (int32_t col = 0; col < nrhs; ++col) {
-        for (int32_t i = 0; i < n; ++i) {
-            double s = X_out[i * nrhs + col];
-            for (int32_t k = 0; k < i; ++k) s -= L[i * n + k] * X_out[k * nrhs + col];
-            X_out[i * nrhs + col] = s / L[i * n + i];
-        }
-        for (int32_t i = n - 1; i >= 0; --i) {
-            double s = X_out[i * nrhs + col];
-            for (int32_t k = i + 1; k < n; ++k) s -= L[k * n + i] * X_out[k * nrhs + col];
-            X_out[i * nrhs + col] = s / L[i * n + i];
-        }
-    }
+    int32_t rc = aim_dpotrf(n, L, NULL);
+    if (rc == AIM_OK) rc = aim_dpotrs(n, nrhs, L, B_rhs, X_out);
     free(L);
+    return rc;
+}
+
+/* LP64 providers cannot accept dimensions or leading dimensions beyond
+ * INT32_MAX. This adapter packs moderate contiguous tiles, including when a
+ * source matrix's full row stride is itself too wide for LP64. */
+#ifdef AIM_USE_EXTERNAL_LINALG
+static int32_t aim_dgemm_i64_lp64_tiles(
+    int32_t trans_a, int32_t trans_b, int64_t m, int64_t n, int64_t k,
+    double alpha, const double *A, const double *B, double beta, double *C)
+{
+    const int64_t max_tile_elements = INT64_C(1) << 20;
+    int64_t tm = (m < 1024) ? m : 1024;
+    int64_t tk = (k < 1024) ? k : 1024;
+    int64_t tn = n;
+    int64_t n_cap = max_tile_elements / tm;
+    if (tn > n_cap) tn = n_cap;
+    int64_t k_cap_m = max_tile_elements / tm;
+    int64_t k_cap_n = max_tile_elements / tn;
+    if (tk > k_cap_m) tk = k_cap_m;
+    if (tk > k_cap_n) tk = k_cap_n;
+    if (tm <= 0 || tn <= 0 || tk <= 0 || tm > INT32_MAX || tn > INT32_MAX || tk > INT32_MAX)
+        return AIM_ERR_RANGE;
+
+    size_t tm_size = (size_t)tm, tn_size = (size_t)tn, tk_size = (size_t)tk;
+    size_t a_cap = tm_size * tk_size, b_cap = tk_size * tn_size, c_cap = tm_size * tn_size;
+    if (a_cap > SIZE_MAX / sizeof(double) || b_cap > SIZE_MAX / sizeof(double) ||
+        c_cap > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *a_tile = (double *)malloc(a_cap * sizeof(*a_tile));
+    double *b_tile = (double *)malloc(b_cap * sizeof(*b_tile));
+    double *c_tile = (double *)malloc(c_cap * sizeof(*c_tile));
+    if (!a_tile || !b_tile || !c_tile) {
+        free(a_tile); free(b_tile); free(c_tile);
+        return AIM_ERR_NOMEM;
+    }
+
+    int32_t rc = AIM_OK;
+    for (int64_t i0 = 0; i0 < m && rc == AIM_OK;) {
+        int64_t mi = (m - i0 < tm) ? m - i0 : tm;
+        for (int64_t j0 = 0; j0 < n && rc == AIM_OK;) {
+            int64_t nj = (n - j0 < tn) ? n - j0 : tn;
+            size_t mi_size = (size_t)mi, nj_size = (size_t)nj;
+            for (int64_t i = 0; i < mi; ++i) {
+                for (int64_t j = 0; j < nj; ++j) {
+                    size_t dst = (size_t)i * nj_size + (size_t)j;
+                    if (beta == 0.0) c_tile[dst] = 0.0;
+                    else c_tile[dst] = C[(size_t)(i0 + i) * (size_t)n + (size_t)(j0 + j)];
+                }
+            }
+            for (int64_t k0 = 0; k0 < k && rc == AIM_OK;) {
+                int64_t ki = (k - k0 < tk) ? k - k0 : tk;
+                size_t ki_size = (size_t)ki;
+                if (!trans_a) {
+                    for (int64_t i = 0; i < mi; ++i)
+                        for (int64_t p = 0; p < ki; ++p)
+                            a_tile[(size_t)i * ki_size + (size_t)p] =
+                                A[(size_t)(i0 + i) * (size_t)k + (size_t)(k0 + p)];
+                } else {
+                    for (int64_t p = 0; p < ki; ++p)
+                        for (int64_t i = 0; i < mi; ++i)
+                            a_tile[(size_t)p * mi_size + (size_t)i] =
+                                A[(size_t)(k0 + p) * (size_t)m + (size_t)(i0 + i)];
+                }
+                if (!trans_b) {
+                    for (int64_t p = 0; p < ki; ++p)
+                        for (int64_t j = 0; j < nj; ++j)
+                            b_tile[(size_t)p * nj_size + (size_t)j] =
+                                B[(size_t)(k0 + p) * (size_t)n + (size_t)(j0 + j)];
+                } else {
+                    for (int64_t j = 0; j < nj; ++j)
+                        for (int64_t p = 0; p < ki; ++p)
+                            b_tile[(size_t)j * ki_size + (size_t)p] =
+                                B[(size_t)(j0 + j) * (size_t)k + (size_t)(k0 + p)];
+                }
+                rc = aim_dgemm(trans_a, trans_b, (int32_t)mi, (int32_t)nj, (int32_t)ki,
+                               alpha, a_tile, b_tile, (k0 == 0) ? beta : 1.0, c_tile);
+                k0 += ki;
+            }
+            if (rc == AIM_OK) {
+                for (int64_t i = 0; i < mi; ++i)
+                    for (int64_t j = 0; j < nj; ++j)
+                        C[(size_t)(i0 + i) * (size_t)n + (size_t)(j0 + j)] =
+                            c_tile[(size_t)i * nj_size + (size_t)j];
+            }
+            j0 += nj;
+        }
+        i0 += mi;
+    }
+    free(a_tile); free(b_tile); free(c_tile);
+    return rc;
+}
+#endif
+
+int32_t aim_dgemm_i64(
+    int64_t trans_a, int64_t trans_b,
+    int64_t m, int64_t n, int64_t k,
+    double alpha, const double *A, const double *B,
+    double beta, double *C)
+{
+    if (m < 0 || n < 0 || k < 0 || (trans_a != 0 && trans_a != 1) || (trans_b != 0 && trans_b != 1) ||
+        (m > 0 && n > 0 && !C) || (alpha != 0.0 && m > 0 && k > 0 && !A) ||
+        (alpha != 0.0 && k > 0 && n > 0 && !B)) {
+        return AIM_ERR_ARG;
+    }
+    if (m == 0 || n == 0) return AIM_OK;
+    if (!aim_matrix_fits(m, n)) return AIM_ERR_RANGE;
+    if (alpha != 0.0 && k > 0 && (!aim_matrix_fits(m, k) || !aim_matrix_fits(k, n))) return AIM_ERR_RANGE;
+    if (alpha == 0.0 || k == 0) {
+        if (beta == 1.0) return AIM_OK;
+        size_t count = (size_t)m * (size_t)n;
+        if (beta == 0.0) {
+            for (size_t i = 0; i < count; ++i) C[i] = 0.0;
+        } else {
+            for (size_t i = 0; i < count; ++i) C[i] *= beta;
+        }
+        return AIM_OK;
+    }
+    if (m <= INT32_MAX && n <= INT32_MAX && k <= INT32_MAX) {
+        return aim_dgemm((int32_t)trans_a, (int32_t)trans_b, (int32_t)m, (int32_t)n, (int32_t)k,
+                         alpha, A, B, beta, C);
+    }
+#ifdef AIM_USE_EXTERNAL_LINALG
+    if (aim_linalg_int_bits() == 64) {
+        char tb_f = trans_b ? 'T' : 'N';
+        char ta_f = trans_a ? 'T' : 'N';
+        int64_t ldb_f = trans_b ? k : n;
+        int64_t lda_f = trans_a ? m : k;
+        int64_t ldc_f = n;
+        if (ldb_f < 1) ldb_f = 1;
+        if (lda_f < 1) lda_f = 1;
+        if (ldc_f < 1) ldc_f = 1;
+        aim_ext_dgemm(&tb_f, &ta_f, &n, &m, &k, &alpha, B, &ldb_f, A, &lda_f,
+                      &beta, C, &ldc_f, (size_t)1, (size_t)1);
+        return AIM_OK;
+    }
+    if (aim_linalg_int_bits() == 32)
+        return aim_dgemm_i64_lp64_tiles((int32_t)trans_a, (int32_t)trans_b, m, n, k,
+                                        alpha, A, B, beta, C);
+#endif
+    /* The internal C17 kernel is already indexed with int64_t and preserves
+     * the full row-major dimensions when no compatible ILP64 provider exists. */
+    aim_internal_dgemm((int32_t)trans_a, (int32_t)trans_b, m, n, k, alpha, A, B, beta, C);
     return AIM_OK;
+}
+
+int32_t aim_dsyev_i64(int64_t n, const double *A_sym, double *evals_out, double *evecs_out)
+{
+    if (n <= 0 || !A_sym || !evals_out) return AIM_ERR_ARG;
+    if (n > INT32_MAX) return AIM_ERR_RANGE;
+    return aim_dsyev((int32_t)n, A_sym, evals_out, evecs_out);
+}
+
+int32_t aim_hermitian_eig_i64(
+    int64_t n, const double *A_re, const double *A_im,
+    double *evals_out, double *U_re_out, double *U_im_out)
+{
+    if (n <= 0 || !A_re || !A_im || !evals_out) return AIM_ERR_ARG;
+    if (n > INT32_MAX / 2) return AIM_ERR_RANGE;
+    return aim_hermitian_eig((int32_t)n, A_re, A_im, evals_out, U_re_out, U_im_out);
+}
+
+int32_t aim_quat_eig_i64(
+    int64_t n, const double *Q_blocks4, double *evals_out, double *Q_vecs_out)
+{
+    if (n <= 0 || !Q_blocks4 || !evals_out) return AIM_ERR_ARG;
+    if (n > INT32_MAX / 4) return AIM_ERR_RANGE;
+    return aim_quat_eig((int32_t)n, Q_blocks4, evals_out, Q_vecs_out);
+}
+
+int32_t aim_cholesky_solve_i64(
+    int64_t n, int64_t nrhs, const double *A_spd, const double *B_rhs, double *X_out)
+{
+    if (n <= 0 || nrhs <= 0 || !A_spd || !B_rhs || !X_out) return AIM_ERR_ARG;
+    if (n > INT32_MAX || nrhs > INT32_MAX) return AIM_ERR_RANGE;
+    return aim_cholesky_solve((int32_t)n, (int32_t)nrhs, A_spd, B_rhs, X_out);
 }

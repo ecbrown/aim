@@ -1,0 +1,430 @@
+/*
+ * test_cli_modes.c — CLI Integration Verification: Cost Alert, --cpus, Compute Seed .wfx,
+ *                    3-Way Container Convert, Early Graph/Refine/Grid/Scene,
+ *                    MCP JSON-RPC 2.0 Server, & HTTP Property Server (aim serve).
+ *
+ * Copyright (C) 2026 Eric Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "aim.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if !defined(_WIN32)
+#  include <arpa/inet.h>
+#  include <signal.h>
+#  include <time.h>
+#  include <netinet/in.h>
+#  include <sys/socket.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
+#else
+#  define popen _popen
+#  define pclose _pclose
+#endif
+
+#ifndef AIM_CLI_NAME
+#  define AIM_CLI_NAME "aim"
+#endif
+
+static int expect(int cond, const char *msg)
+{
+    if (!cond) {
+        fprintf(stderr, "FAIL: %s\n", msg);
+        return 0;
+    }
+    return 1;
+}
+
+static int run_cmd_capture(const char *cmd, char *buf, size_t cap)
+{
+    FILE *fp = popen(cmd, "r");
+    if (!fp) return -1;
+    size_t used = 0;
+    while (used + 1u < cap) {
+        size_t nr = fread(buf + used, 1u, cap - 1u - used, fp);
+        if (nr == 0) break;
+        used += nr;
+    }
+    buf[used] = '\0';
+    int st = pclose(fp);
+#if !defined(_WIN32)
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+#else
+    return st;
+#endif
+}
+
+#if !defined(_WIN32)
+static int same_h2_partition(const char *reference, const char *candidate)
+{
+    aim_cp a[8] = {0}, b[8] = {0};
+    aim_atom_result atoms_a[2] = {{0}}, atoms_b[2] = {{0}};
+    int32_t na = 0, nb = 0;
+    if (aim_h5_read_topology(reference, &na, 8, a, NULL) != AIM_OK ||
+        aim_h5_read_topology(candidate, &nb, 8, b, NULL) != AIM_OK || na != 3 || nb != na)
+        return 0;
+    for (int32_t k = 0; k < na; ++k) {
+        if (a[k].signature != b[k].signature || a[k].rank != b[k].rank ||
+            a[k].rho != b[k].rho || memcmp(a[k].xyz, b[k].xyz, sizeof(a[k].xyz)) != 0)
+            return 0;
+    }
+    if (aim_h5_read_basins(reference, &na, NULL, 2, atoms_a, NULL) != AIM_OK ||
+        aim_h5_read_basins(candidate, &nb, NULL, 2, atoms_b, NULL) != AIM_OK || na != 2 || nb != na)
+        return 0;
+    for (int32_t k = 0; k < na; ++k)
+        if (atoms_a[k].N != atoms_b[k].N || atoms_a[k].atom_index != atoms_b[k].atom_index) return 0;
+
+    int32_t pa = 0, pb = 0, xa = 0, xb = 0;
+    if (aim_h5_read_traced_paths(reference, &pa, &xa, 0, NULL, 0, NULL, NULL, NULL) != AIM_OK ||
+        aim_h5_read_traced_paths(candidate, &pb, &xb, 0, NULL, 0, NULL, NULL, NULL) != AIM_OK ||
+        pa < 1 || xa < 1 || pb != pa || xb != xa ||
+        (size_t)pa > SIZE_MAX / sizeof(aim_h5_traced_path_meta) ||
+        (size_t)xa > SIZE_MAX / (3u * sizeof(double)))
+        return 0;
+    aim_h5_traced_path_meta *paths_a = calloc((size_t)pa, sizeof(*paths_a));
+    aim_h5_traced_path_meta *paths_b = calloc((size_t)pb, sizeof(*paths_b));
+    double *points_a = malloc(3u * (size_t)xa * sizeof(*points_a));
+    double *points_b = malloc(3u * (size_t)xb * sizeof(*points_b));
+    int same = paths_a && paths_b && points_a && points_b &&
+               aim_h5_read_traced_paths(reference, &pa, &xa, pa, paths_a, (size_t)xa, points_a, NULL, NULL) == AIM_OK &&
+               aim_h5_read_traced_paths(candidate, &pb, &xb, pb, paths_b, (size_t)xb, points_b, NULL, NULL) == AIM_OK &&
+               pa == pb && xa == xb &&
+               memcmp(points_a, points_b, 3u * (size_t)xa * sizeof(*points_a)) == 0;
+    for (int32_t k = 0; same && k < pa; ++k) {
+        same = paths_a[k].path_kind == paths_b[k].path_kind &&
+               paths_a[k].source_cp_index == paths_b[k].source_cp_index &&
+               paths_a[k].terminus_cp_index == paths_b[k].terminus_cp_index &&
+               paths_a[k].n_points == paths_b[k].n_points &&
+               paths_a[k].point_offset == paths_b[k].point_offset;
+    }
+    free(paths_a);
+    free(paths_b);
+    free(points_a);
+    free(points_b);
+    return same;
+}
+#endif
+
+int main(void)
+{
+    const char *aim_bin = AIM_CLI_BIN_PATH;
+    char cmd[4096];
+    char out[16384];
+
+    /* 1. Version & drivers discovery */
+    snprintf(cmd, sizeof(cmd), "\"%s\" --version", aim_bin);
+    if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 && strstr(out, AIM_CLI_NAME " ") != NULL, "aim --version")) {
+        return 1;
+    }
+    snprintf(cmd, sizeof(cmd), "\"%s\" drivers", aim_bin);
+    if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "internal") != NULL, "aim drivers lists internal")) {
+        return 1;
+    }
+
+#if !defined(_WIN32)
+    int pid = (int)getpid();
+    char seed_wfx[512], out_h5[512], out_json[512], out_wfx[512], out_cube[512], out_js[512], err_log[512];
+    snprintf(seed_wfx, sizeof(seed_wfx), "%s/cli_seed_%d.wfx", AIM_BINARY_DIR, pid);
+    snprintf(out_h5,   sizeof(out_h5),   "%s/cli_out_%d.aimh5", AIM_BINARY_DIR, pid);
+    snprintf(out_json, sizeof(out_json), "%s/cli_out_%d.json", AIM_BINARY_DIR, pid);
+    snprintf(out_wfx,  sizeof(out_wfx),  "%s/cli_back_%d.wfx", AIM_BINARY_DIR, pid);
+    snprintf(out_cube, sizeof(out_cube), "%s/cli_grid_%d.cube", AIM_BINARY_DIR, pid);
+    snprintf(out_js,   sizeof(out_js),   "%s/cli_scene_%d.js", AIM_BINARY_DIR, pid);
+    snprintf(err_log,  sizeof(err_log),  "%s/cli_err_%d.log", AIM_BINARY_DIR, pid);
+
+    /* Minimal geometry-only seed WFX for H2 */
+    FILE *fs = fopen(seed_wfx, "wb");
+    if (!expect(fs != NULL, "write seed.wfx")) return 1;
+    fputs("<Title>\n  Seed H2\n</Title>\n"
+          "<Number of Nuclei>\n  2\n</Number of Nuclei>\n"
+          "<Net Charge>\n  0\n</Net Charge>\n"
+          "<Electronic Spin Multiplicity>\n  1\n</Electronic Spin Multiplicity>\n"
+          "<Nuclear Names>\n  H1\n  H2\n</Nuclear Names>\n"
+          "<Atomic Numbers>\n  1\n  1\n</Atomic Numbers>\n"
+          "<Nuclear Cartesian Coordinates>\n  0.0 0.0 -0.7\n  0.0 0.0 0.7\n</Nuclear Cartesian Coordinates>\n",
+          fs);
+    fclose(fs);
+
+    snprintf(cmd, sizeof(cmd), "\"%s\" fci h2+ --field 0,0 2>\"%s\"", aim_bin, err_log);
+    if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 2, "reject incomplete field vector")) return 1;
+    snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --selector misspelled 2>\"%s\"", aim_bin, seed_wfx, err_log);
+    if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 2, "reject unavailable density selector")) return 1;
+    snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --selector noether_current 2>\"%s\"", aim_bin, seed_wfx, err_log);
+    if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 2, "reject a current diagnostic as a basin selector")) return 1;
+    snprintf(cmd, sizeof(cmd), "\"%s\" compute \"%s\" --driver dirac --wfx \"%s\" 2>\"%s\"",
+             aim_bin, seed_wfx, out_wfx, err_log);
+    if (!expect(run_cmd_capture(cmd, out, sizeof(out)) != 0, "never substitute internal SCF for explicit DIRAC")) return 1;
+
+    snprintf(cmd, sizeof(cmd), "\"%s\" compute \"%s\" --out \"%s\" --mult 2 2>\"%s\"",
+             aim_bin, seed_wfx, seed_wfx, err_log);
+    if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 2, "reject unrecognized compute option")) return 1;
+    snprintf(cmd, sizeof(cmd), "\"%s\" compute \"%s\" --out 2>\"%s\"", aim_bin, seed_wfx, err_log);
+    if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 2, "reject missing compute output path")) return 1;
+
+    char invalid_spin[512];
+    snprintf(invalid_spin, sizeof(invalid_spin), "%s/cli_spin_%d.xyz", AIM_BINARY_DIR, pid);
+    fs = fopen(invalid_spin, "wb");
+    if (!expect(fs != NULL, "write invalid-spin geometry")) return 1;
+    fputs("1\nmult=1\nH 0 0 0\n", fs);
+    fclose(fs);
+    snprintf(cmd, sizeof(cmd), "\"%s\" compute \"%s\" --cpus 1 --wfx \"%s\" 2>\"%s\"",
+             aim_bin, invalid_spin, out_wfx, err_log);
+    int rejected_compute = run_cmd_capture(cmd, out, sizeof(out)) != 0;
+    snprintf(cmd, sizeof(cmd), "\"%s\" fci \"%s\" --eto 2>\"%s\"", aim_bin, invalid_spin, err_log);
+    int rejected_eto = run_cmd_capture(cmd, out, sizeof(out)) != 0;
+    remove(invalid_spin);
+    if (!expect(rejected_compute && rejected_eto, "reject neutral singlet H in both compute and ETO FCI")) return 1;
+
+    /* 2. Seed-WFX compute (with --cpus 2, --graph-only first, checking cost/progress output) */
+    if (aim_has_hdf5()) {
+        if (!expect(aim_wfx_to_h5(AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", out_h5) == AIM_OK,
+                    "import raw LiH wavefunction")) return 1;
+        snprintf(cmd, sizeof(cmd), "\"%s\" inspect \"%s\"", aim_bin, out_h5);
+        if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "atoms=2") &&
+                    strstr(out, "nelec=4.0000"), "inspect HDF5 before topology analysis")) return 1;
+        remove(out_h5);
+        snprintf(cmd, sizeof(cmd),
+                 "\"%s\" compute \"%s\" --driver internal --cpus 2 --graph-only --aimh5 \"%s\" 2>\"%s\"",
+                 aim_bin, seed_wfx, out_h5, err_log);
+        if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "GRAPH") != NULL,
+                    "aim compute --graph-only")) {
+            return 1;
+        }
+        char auto_h5[512], transformed_h5[512];
+        snprintf(auto_h5, sizeof(auto_h5), "%s/cli_auto_%d.aimh5", AIM_BINARY_DIR, pid);
+        snprintf(transformed_h5, sizeof(transformed_h5), "%s/cli_transform_%d.aimh5", AIM_BINARY_DIR, pid);
+        snprintf(cmd, sizeof(cmd), "\"%s\" run --in-aimh5 \"%s\" --out-aimh5 \"%s\" --iqa off --ints 0 --cpus 2 -q",
+                 aim_bin, out_h5, auto_h5);
+        int auto_ok = run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
+                      strstr(out, "SELECTOR requested=auto effective=rho") != NULL;
+        snprintf(cmd, sizeof(cmd), "\"%s\" run --in-aimh5 \"%s\" --out-aimh5 \"%s\" --selector f_of_rho"
+                 " --diagnostic noether_current --diagnostic-boundary stationary --iqa off --ints 0 --cpus 2 -q",
+                 aim_bin, out_h5, transformed_h5);
+        int transformed_ok = run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
+                             strstr(out, "SELECTOR requested=f_of_rho effective=rho") &&
+                             strstr(out, "descriptor=ln1p_rho") && strstr(out, "group=/aim/diagnostics");
+        int same_partition = auto_ok && transformed_ok && same_h2_partition(auto_h5, transformed_h5);
+        remove(auto_h5);
+        remove(transformed_h5);
+        if (!expect(same_partition, "increasing density descriptor and current diagnostics preserve the partition"))
+            return 1;
+
+        snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\""
+                 " --selector J0_space --iqa off --cpus 2 -q",
+                 aim_bin, AIM_SOURCE_DIR "/tests/data/tilted_gaussian_pair_4c.wfx", transformed_h5);
+        int spinor_ok = run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
+                        strstr(out, "SELECTOR requested=J0_space effective=J0_space") &&
+                        strstr(out, "tier=yellow") && strstr(out, "M1=open") &&
+                        strstr(out, "representation=dirac_4c");
+        remove(transformed_h5);
+        if (!expect(spinor_ok, "four-component slice reports the provisional M1 mark")) return 1;
+
+        /* 3. Inspect & refine subset basin #1 & verify computational cost notice on stderr */
+        snprintf(cmd, sizeof(cmd),
+                 "\"%s\" refine \"%s\" --basins 1 --coarser --c1 --cpus 2 2>\"%s\"",
+                 aim_bin, out_h5, err_log);
+        if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "REFINED") != NULL,
+                    "aim refine --basins 1 --coarser --c1")) {
+            return 1;
+        }
+        {
+            FILE *fe = fopen(err_log, "rb");
+            char eb[4096] = {0};
+            size_t en = fe ? fread(eb, 1u, sizeof(eb) - 1u, fe) : 0u;
+            if (fe) fclose(fe);
+            eb[en] = '\0';
+            if (!expect(strstr(eb, "COMPUTATIONAL COST") != NULL, "prominent computational cost alert displayed")) {
+                return 1;
+            }
+        }
+
+        /* 4. Post-processing grid, scene JS, & 3-way conversion (.aimh5 -> .json -> .wfx) */
+        snprintf(cmd, sizeof(cmd), "\"%s\" grid \"%s\" --field rho --spacing 0.7 --cube \"%s\"", aim_bin, out_h5, out_cube);
+        if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0, "aim grid --cube")) return 1;
+
+        snprintf(cmd, sizeof(cmd), "\"%s\" scene \"%s\" --format js --out \"%s\"", aim_bin, out_h5, out_js);
+        if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0, "aim scene --format js")) return 1;
+
+        snprintf(cmd, sizeof(cmd), "\"%s\" convert \"%s\" \"%s\"", aim_bin, out_h5, out_json);
+        if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0, "aim convert .aimh5 -> .json")) return 1;
+
+        snprintf(cmd, sizeof(cmd), "\"%s\" convert \"%s\" \"%s\"", aim_bin, out_json, out_wfx);
+        if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0, "aim convert .json -> .wfx")) return 1;
+
+        /* 5. MCP stdio JSON-RPC 2.0 server test */
+        snprintf(cmd, sizeof(cmd),
+                 "printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\\n"
+                 "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\\n"
+                 "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"aim_inspect\",\"arguments\":{\"path\":\"%s\"}}}\\n' | \"%s\" mcp",
+                 out_h5, aim_bin);
+        if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
+                    strstr(out, "\"protocolVersion\"") != NULL &&
+                    strstr(out, "\"aim_inspect\"") != NULL &&
+                    strstr(out, "\"n_atoms\"") != NULL,
+                    "aim mcp initialize + tools/list + aim_inspect")) {
+            return 1;
+        }
+
+        /* Protocol and tool errors retain the corresponding request ID. */
+        snprintf(cmd, sizeof(cmd),
+                 "printf '%%s\\n' "
+                 "'{\"jsonrpc\":\"2.0\",\"id\":\"absent\",\"method\":\"tools/call\",\"params\":{\"name\":\"absent\",\"arguments\":{\"path\":\"%s\"}}}' "
+                 "'{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"aim_inspect\",\"arguments\":{}}}' "
+                 "'{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"aim_gasscf\",\"arguments\":{\"path\":\"%s\"}}}' "
+                 "| \"%s\" mcp", out_h5, out_h5, aim_bin);
+        if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
+                    strstr(out, "\"id\":\"absent\",\"error\":{\"code\":-32602") &&
+                    strstr(out, "\"id\":4,\"error\":{\"code\":-32602") &&
+                    strstr(out, "\"id\":5,\"result\"") && strstr(out, "\"n_active_orb\":"),
+                    "MCP unknown tool, missing path, and active-space calculation")) return 1;
+
+        /* Each --once listener must finish the response even for a request
+         * split across multiple writes. Check both the status and body. */
+        static const struct { const char *request, *status, *field; } cases[] = {
+            {"GET /summary", "200 OK", "\"n_atoms\""},
+            {"GET /selectors", "200 OK", "\"n_selectors\""},
+            {"GET /unknown", "404 Not Found", "\"error\""},
+            {"POST /summary", "405 Method Not Allowed", "\"error\""}
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+            int port = 24000 + (pid % 10000);
+            pid_t child = fork();
+            if (child < 0) return 1;
+            if (child == 0) {
+                char pstr[32];
+                snprintf(pstr, sizeof(pstr), "%d", port);
+                execl(aim_bin, aim_bin, "serve", "--port", pstr, "--once", "--file", out_h5, (char *)NULL);
+                _exit(1);
+            }
+            struct sockaddr_in sa = {0};
+            sa.sin_family = AF_INET;
+            sa.sin_port = htons((uint16_t)port);
+            (void)inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr);
+            int connected = 0;
+            char hbuf[8192] = {0};
+            for (int tries = 0; tries < 40 && !connected; ++tries) {
+                struct timespec delay = {0, 50000000L};
+                (void)nanosleep(&delay, NULL);
+                int fd = socket(AF_INET, SOCK_STREAM, 0);
+                if (fd < 0) continue;
+                if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0) {
+                    static const char suffix[] = " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+                    size_t n = strlen(cases[i].request);
+                    if (send(fd, cases[i].request, n, 0) == (ssize_t)n &&
+                        send(fd, suffix, sizeof(suffix) - 1, 0) == (ssize_t)(sizeof(suffix) - 1)) {
+                        size_t used = 0;
+                        while (used < sizeof(hbuf) - 1) {
+                            ssize_t nr = recv(fd, hbuf + used, sizeof(hbuf) - 1 - used, 0);
+                            if (nr <= 0) break;
+                            used += (size_t)nr;
+                        }
+                        hbuf[used] = '\0';
+                    }
+                    connected = 1;
+                }
+                close(fd);
+            }
+            int cst = 0;
+            if (!connected) (void)kill(child, SIGTERM);
+            if (waitpid(child, &cst, 0) != child) return 1;
+            char *body = strstr(hbuf, "\r\n\r\n");
+            const char *content_length = strstr(hbuf, "Content-Length: ");
+            if (!expect(connected && WIFEXITED(cst) && WEXITSTATUS(cst) == 0 &&
+                        strstr(hbuf, cases[i].status) && body && strstr(body, cases[i].field) &&
+                        content_length && strtoul(content_length + strlen("Content-Length: "), NULL, 10) == strlen(body + 4),
+                        cases[i].request)) return 1;
+        }
+
+        /* Opposite boundary residuals preserve whole-molecule sums. The
+         * per-basin identity must also retain the sign L = K - G. */
+        aim_atom_result basins[2] = {{0}};
+        aim_basin_error errors[2] = {{0}};
+        const int32_t nbasins = 2;
+        for (int i = 0; i < nbasins; ++i) {
+            basins[i].atom_index = i;
+            basins[i].nuclear_charge = 1.0;
+            basins[i].center[2] = i == 0 ? -0.7 : 0.7;
+            basins[i].N = 1.0;
+            basins[i].q = basins[i].nuclear_charge - basins[i].N;
+            basins[i].L = i == 0 ? 0.002 : -0.002;
+            basins[i].G = 0.5;
+            basins[i].K = basins[i].G + basins[i].L;
+            basins[i].reserved_energy = NAN;
+            basins[i].V_IQA = basins[i].E_IQA = basins[i].lambda_loc = NAN;
+            errors[i].n_points = 1;
+        }
+        snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\" 2>\"%s\"", aim_bin, out_h5, err_log);
+        if (!expect(aim_h5_write_basins(out_h5, nbasins, basins, errors, 0) == AIM_OK &&
+                    run_cmd_capture(cmd, out, sizeof(out)) == 0, "consistent per-basin kinetic identity")) return 1;
+        basins[0].K += 0.125;
+        basins[1].K -= 0.125;
+        if (!expect(aim_h5_write_basins(out_h5, nbasins, basins, errors, 0) == AIM_OK &&
+                    run_cmd_capture(cmd, out, sizeof(out)) != 0,
+                    "reject cancelling per-basin kinetic residuals")) return 1;
+        basins[0].K = basins[0].G + basins[0].L;
+        basins[1].K = basins[1].G + basins[1].L;
+        basins[0].N = -1.0;
+        basins[1].N = 3.0;
+        for (int i = 0; i < nbasins; ++i) basins[i].q = basins[i].nuclear_charge - basins[i].N;
+        if (!expect(aim_h5_write_basins(out_h5, nbasins, basins, errors, 0) == AIM_OK &&
+                    run_cmd_capture(cmd, out, sizeof(out)) != 0,
+                    "reject negative basin population with correct molecular total")) return 1;
+        aim_wfn *h2 = aim_wfn_load_file(out_h5, NULL, NULL, NULL, NULL);
+        aim_energy_breakdown ref;
+        int32_t ref_status = h2 ? aim_recompute_total_energy(NULL, h2, NULL, &ref) : AIM_ERR_PARSE;
+        aim_wfn_destroy(h2);
+        if (!expect(ref_status == AIM_OK, "contract isolated H2 energy")) return 1;
+        for (int i = 0; i < nbasins; ++i) {
+            basins[i].N = 1.0;
+            basins[i].q = 0.0;
+            basins[i].E_IQA = ref.e_total / 2.0;
+            basins[i].V_IQA = basins[i].E_IQA - basins[i].G;
+        }
+        if (!expect(aim_h5_write_basins(out_h5, nbasins, basins, errors, 1) == AIM_OK &&
+                    run_cmd_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "energy_closure=passed"),
+                    "verify both H2 regional and molecular energies")) return 1;
+        char qc_cmd[4096];
+        const char *qc_format = "\"%s\" verify --qc-energy %s %.17g 1e-8 1e-8 1e-8 \"%s\" 2>\"%s\"";
+        snprintf(qc_cmd, sizeof(qc_cmd), qc_format, aim_bin, "nonrelativistic_coulomb", ref.e_total, out_h5, err_log);
+        if (!expect(run_cmd_capture(qc_cmd, out, sizeof(out)) == 0 && strstr(out, "qc_energy=passed") &&
+                    strstr(out, "dE_mol_native=") && strstr(out, "dE_reg_mol=") && strstr(out, "dE_reg_native="),
+                    "report all three native and AIM residuals")) return 1;
+        snprintf(qc_cmd, sizeof(qc_cmd), qc_format, aim_bin, "DC", ref.e_total, out_h5, err_log);
+        if (!expect(run_cmd_capture(qc_cmd, out, sizeof(out)) != 0 && strstr(out, "reason=operator_mismatch"),
+                    "refuse a different Hamiltonian even when energies coincide")) return 1;
+        for (int i = 0; i < nbasins; ++i) {
+            basins[i].E_IQA += 0.125;
+            basins[i].V_IQA += 0.125;
+        }
+        snprintf(qc_cmd, sizeof(qc_cmd), qc_format, aim_bin, "nonrelativistic_coulomb", ref.e_total + 0.25, out_h5, err_log);
+        if (!expect(aim_h5_write_basins(out_h5, nbasins, basins, errors, 1) == AIM_OK &&
+                    run_cmd_capture(qc_cmd, out, sizeof(out)) != 0 && strstr(out, "qc_energy=failed") &&
+                    strstr(out, "dE_mol_native=-0.25") && strstr(out, "dE_reg_mol=+0.25") &&
+                    strstr(out, "dE_reg_native=+0"), "refuse cancellation of both intermediate residuals")) return 1;
+        for (int i = 0; i < nbasins; ++i) {
+            basins[i].E_IQA = ref.e_total / 2.0;
+            basins[i].V_IQA = basins[i].E_IQA - basins[i].G;
+        }
+        basins[0].V_IQA += 0.1;
+        basins[1].V_IQA -= 0.1;
+        if (!expect(aim_h5_write_basins(out_h5, nbasins, basins, errors, 1) == AIM_OK &&
+                    run_cmd_capture(cmd, out, sizeof(out)) != 0,
+                    "reject incorrect individual IQA components despite total energy closure")) return 1;
+    }
+
+    remove(seed_wfx); remove(out_h5); remove(out_json); remove(out_wfx);
+    remove(out_cube); remove(out_js); remove(err_log);
+#endif
+
+    printf("PASS: Full-flex CLI modes (drivers, compute, --cpus, graph/refine/grid/scene/convert, mcp, serve) verified.\n");
+    return 0;
+}

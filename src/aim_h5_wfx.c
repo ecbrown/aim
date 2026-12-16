@@ -8,6 +8,1010 @@
 #include "aim_h5_internal.h"
 
 #ifdef AIM_HAVE_HDF5
+#include "aim_wfx_internal.h"
+
+#include <inttypes.h>
+#include <limits.h>
+
+static int aim_h5_rdm_u64_to_i64(uint64_t value, int64_t *out)
+{
+    if (!out || value > (uint64_t)INT64_MAX) return 0;
+    *out = (int64_t)value;
+    return 1;
+}
+
+static int aim_h5_rdm_size_to_i64(size_t value, int64_t *out)
+{
+    if (!out || value > (size_t)INT64_MAX) return 0;
+    *out = (int64_t)value;
+    return 1;
+}
+
+static int aim_h5_rdm_make_name(char *out, size_t cap, const char *prefix, size_t index)
+{
+    if (!out || cap == 0u || !prefix) return 0;
+    int n = snprintf(out, cap, "%s_%020zu", prefix, index);
+    return n >= 0 && (size_t)n < cap;
+}
+
+static int aim_h5_rdm_put_text(hid_t group, const char *name, const char *value)
+{
+    return value == NULL || aim_h5_h5_put_str_scalar(group, name, value);
+}
+
+static int aim_h5_rdm_get_count(hid_t group, size_t *count_out)
+{
+    int64_t value = -1;
+    if (!count_out || !aim_h5_h5_get_i64_attr(group, "record_count", &value) || value < 0 ||
+        (uint64_t)value > (uint64_t)SIZE_MAX) return 0;
+    *count_out = (size_t)value;
+    return 1;
+}
+
+static int aim_h5_rdm_validate_child_count(hid_t group, size_t expected, size_t optional_children)
+{
+    if (expected > SIZE_MAX - optional_children) return 0;
+    H5G_info_t info;
+    if (H5Gget_info(group, &info) < 0 || (uint64_t)info.nlinks > (uint64_t)SIZE_MAX) return 0;
+    return (size_t)info.nlinks == expected + optional_children;
+}
+
+static int aim_h5_rdm_get_i32_flag(hid_t group, const char *name, int32_t *out)
+{
+    return aim_h5_h5_get_i32_scalar(group, name, out) && (*out == 0 || *out == 1);
+}
+
+static int aim_h5_rdm_get_optional_text(hid_t group, const char *name, char *buffer, size_t cap,
+                                        const char **value_out)
+{
+    if (!buffer || cap == 0u || !value_out) return 0;
+    *value_out = NULL;
+    if (!aim_h5_h5_link_exists(group, name)) return 1;
+    if (!aim_h5_h5_get_str_scalar(group, name, buffer, cap)) return 0;
+    *value_out = buffer;
+    return 1;
+}
+
+static int aim_h5_rdm_read_archive(hid_t g_rdm, aim_rdm_archive **archive_out)
+{
+    *archive_out = NULL;
+    if (!aim_h5_h5_link_exists(g_rdm, "state_catalog") &&
+        !aim_h5_h5_link_exists(g_rdm, "tensors") &&
+        !aim_h5_h5_link_exists(g_rdm, "basis_roots") &&
+        !aim_h5_h5_link_exists(g_rdm, "basis_maps") &&
+        !aim_h5_h5_link_exists(g_rdm, "coverage")) return 1;
+    int32_t schema = 0;
+    if (!aim_h5_h5_get_i32_scalar(g_rdm, "schema_version", &schema) || schema != 1) return 0;
+
+    hid_t gs = aim_h5_h5_group_open_opt(g_rdm, "state_catalog");
+    hid_t gt = aim_h5_h5_group_open_opt(g_rdm, "tensors");
+    hid_t gr = aim_h5_h5_group_open_opt(g_rdm, "basis_roots");
+    hid_t gm = aim_h5_h5_group_open_opt(g_rdm, "basis_maps");
+    hid_t gc = aim_h5_h5_group_open_opt(g_rdm, "coverage");
+    if (gs < 0 || gt < 0 || gr < 0 || gm < 0 || gc < 0) {
+        if (gc >= 0) H5Gclose(gc);
+        if (gm >= 0) H5Gclose(gm);
+        if (gr >= 0) H5Gclose(gr);
+        if (gt >= 0) H5Gclose(gt);
+        if (gs >= 0) H5Gclose(gs);
+        return 0;
+    }
+    size_t ns = 0u, nt = 0u, nr = 0u, nm = 0u, nc = 0u;
+    int ok = aim_h5_rdm_get_count(gs, &ns) && aim_h5_rdm_get_count(gt, &nt) &&
+             aim_h5_rdm_get_count(gr, &nr) && aim_h5_rdm_get_count(gm, &nm) &&
+             aim_h5_rdm_get_count(gc, &nc) &&
+             aim_h5_rdm_validate_child_count(gs, ns, 0u) &&
+             aim_h5_rdm_validate_child_count(gt, nt, 0u) &&
+             aim_h5_rdm_validate_child_count(gr, nr, 0u) &&
+             aim_h5_rdm_validate_child_count(gm, nm,
+                 aim_h5_h5_link_exists(gm, "wfx_orbital_basis_id") ? 1u : 0u) &&
+             aim_h5_rdm_validate_child_count(gc, nc, 0u);
+    aim_rdm_archive *archive = NULL;
+    int32_t create_status = aim_rdm_archive_create(&archive);
+    if (!ok || create_status != AIM_OK || ns == 0u) ok = 0;
+
+    for (size_t i = 0u; ok && i < ns; ++i) {
+        char name[40];
+        if (!aim_h5_rdm_make_name(name, sizeof(name), "state", i)) { ok = 0; break; }
+        hid_t g = aim_h5_h5_group_open_opt(gs, name);
+        aim_rdm_state state;
+        memset(&state, 0, sizeof(state));
+        state.native_root = -1; state.ensemble_id = -1;
+        int32_t has_native = 0, has_ensemble = 0, has_member = 0, member = 0;
+        int32_t has_mult = 0, has_projection = 0, has_energy = 0, has_weight = 0;
+        char producer[1024], method[1024], symmetry[1024], spin_sector[1024];
+        char label[1024], ensemble_label[1024], data_status[1024];
+        if (g < 0 || !aim_h5_h5_get_i64_scalar(g, "state_id", &state.state_id) ||
+            !aim_h5_rdm_get_i32_flag(g, "has_native_root", &has_native) ||
+            !aim_h5_rdm_get_i32_flag(g, "has_ensemble_id", &has_ensemble) ||
+            !aim_h5_rdm_get_i32_flag(g, "has_ensemble_member", &has_member) ||
+            !aim_h5_rdm_get_i32_flag(g, "has_multiplicity", &has_mult) ||
+            !aim_h5_rdm_get_i32_flag(g, "has_spin_projection", &has_projection) ||
+            !aim_h5_rdm_get_i32_flag(g, "has_energy", &has_energy) ||
+            !aim_h5_rdm_get_i32_flag(g, "has_ensemble_weight", &has_weight) ||
+            !aim_h5_rdm_get_i32_flag(g, "solved", &state.solved) ||
+            !aim_h5_rdm_get_i32_flag(g, "converged", &state.converged) ||
+            !aim_h5_rdm_get_i32_flag(g, "selected", &state.selected)) { ok = 0; }
+        if (ok) {
+            state.has_native_root = has_native;
+            state.has_ensemble_id = has_ensemble;
+            state.has_ensemble_member = has_member;
+            state.ensemble_member = has_member ? member : 0;
+            state.has_multiplicity = has_mult;
+            state.has_spin_projection = has_projection;
+            state.has_energy = has_energy;
+            state.has_ensemble_weight = has_weight;
+            if ((has_native && (!aim_h5_h5_link_exists(g, "native_root") ||
+                                !aim_h5_h5_get_i64_scalar(g, "native_root", &state.native_root) ||
+                                !aim_h5_h5_get_i32_scalar(g, "root_index_base", &state.root_index_base) ||
+                                !aim_h5_rdm_get_i32_flag(g, "root_resolved", &state.root_resolved))) ||
+                (!has_native && (aim_h5_h5_link_exists(g, "native_root") ||
+                                 aim_h5_h5_link_exists(g, "root_index_base") ||
+                                 aim_h5_h5_link_exists(g, "root_resolved"))) ||
+                (has_ensemble && !aim_h5_h5_get_i64_scalar(g, "ensemble_id", &state.ensemble_id)) ||
+                (!has_ensemble && aim_h5_h5_link_exists(g, "ensemble_id")) ||
+                (has_mult && !aim_h5_h5_get_i32_scalar(g, "multiplicity", &state.multiplicity)) ||
+                (!has_mult && aim_h5_h5_link_exists(g, "multiplicity")) ||
+                (has_projection && !aim_h5_h5_get_f64_scalar(g, "spin_projection", &state.spin_projection)) ||
+                (!has_projection && aim_h5_h5_link_exists(g, "spin_projection")) ||
+                (has_energy && !aim_h5_h5_get_f64_scalar(g, "energy_hartree", &state.energy)) ||
+                (!has_energy && aim_h5_h5_link_exists(g, "energy_hartree")) ||
+                (has_weight && !aim_h5_h5_get_f64_scalar(g, "ensemble_weight", &state.ensemble_weight)) ||
+                (!has_weight && aim_h5_h5_link_exists(g, "ensemble_weight")) ||
+                (has_member && !aim_h5_rdm_get_i32_flag(g, "ensemble_member", &member)) ||
+                (!has_member && aim_h5_h5_link_exists(g, "ensemble_member"))) ok = 0;
+            if (ok && has_member) state.ensemble_member = member;
+        }
+        if (ok) ok = aim_h5_rdm_get_optional_text(g, "producer", producer, sizeof(producer), &state.producer) &&
+            aim_h5_rdm_get_optional_text(g, "method", method, sizeof(method), &state.method) &&
+            aim_h5_rdm_get_optional_text(g, "symmetry", symmetry, sizeof(symmetry), &state.symmetry) &&
+            aim_h5_rdm_get_optional_text(g, "spin_sector", spin_sector, sizeof(spin_sector), &state.spin_sector) &&
+            aim_h5_rdm_get_optional_text(g, "label", label, sizeof(label), &state.label) &&
+            aim_h5_rdm_get_optional_text(g, "ensemble_label", ensemble_label, sizeof(ensemble_label), &state.ensemble_label) &&
+            aim_h5_rdm_get_optional_text(g, "data_status", data_status, sizeof(data_status), &state.data_status);
+        if (ok) {
+            int32_t add = aim_rdm_archive_add_state(archive, &state);
+            if (add != AIM_OK) ok = 0;
+        }
+        if (g >= 0) H5Gclose(g);
+    }
+
+    for (size_t i = 0u; ok && i < nr; ++i) {
+        char name[40], id[1024];
+        int64_t functions = -1;
+        if (!aim_h5_rdm_make_name(name, sizeof(name), "root", i)) { ok = 0; break; }
+        hid_t g = aim_h5_h5_group_open_opt(gr, name);
+        aim_rdm_basis_root root;
+        if (g < 0 || !aim_h5_h5_get_str_scalar(g, "basis_id", id, sizeof(id)) ||
+            !aim_h5_h5_get_i64_scalar(g, "n_functions", &functions) || functions <= 0) ok = 0;
+        if (ok) {
+            root.basis_id = id; root.n_functions = (uint64_t)functions;
+            if (aim_rdm_archive_add_basis_root(archive, &root) != AIM_OK) ok = 0;
+        }
+        if (g >= 0) H5Gclose(g);
+    }
+
+    for (size_t i = 0u; ok && i < nm; ++i) {
+        char name[40], basis_id[1024], parent_id[1024];
+        int64_t state_id = 0, np = 0, nf = 0;
+        int32_t has_imag = 0, has_active = 0;
+        if (!aim_h5_rdm_make_name(name, sizeof(name), "map", i)) { ok = 0; break; }
+        hid_t g = aim_h5_h5_group_open_opt(gm, name);
+        aim_rdm_basis_map map;
+        memset(&map, 0, sizeof(map));
+        double *re = NULL, *im = NULL;
+        int64_t *active_i64 = NULL;
+        uint64_t *active = NULL;
+        size_t nre = 0u, nim = 0u, nactive = 0u;
+        if (g < 0 || !aim_h5_h5_get_str_scalar(g, "basis_id", basis_id, sizeof(basis_id)) ||
+            !aim_h5_h5_get_str_scalar(g, "parent_basis_id", parent_id, sizeof(parent_id)) ||
+            !aim_h5_h5_get_i64_scalar(g, "state_id", &state_id) || state_id < -1 ||
+            !aim_h5_h5_get_i64_scalar(g, "n_parent_functions", &np) || np <= 0 ||
+            !aim_h5_h5_get_i64_scalar(g, "n_functions", &nf) || nf <= 0 ||
+            !aim_h5_rdm_get_i32_flag(g, "has_imag", &has_imag) ||
+            !aim_h5_rdm_get_i32_flag(g, "has_active_to_parent", &has_active)) ok = 0;
+        size_t nvalues = 0u;
+        if (ok && ((uint64_t)np > (uint64_t)SIZE_MAX || (uint64_t)nf > (uint64_t)SIZE_MAX ||
+                   (size_t)np > SIZE_MAX / (size_t)nf)) ok = 0;
+        if (ok) nvalues = (size_t)np * (size_t)nf;
+        int rank = 0; hsize_t dims[8] = {0};
+        if (ok) {
+            re = aim_h5_h5_read_f64_all(g, "coefficients_real", &rank, dims, &nre);
+            if (!re || rank != 2 || dims[0] != (hsize_t)np || dims[1] != (hsize_t)nf || nre != nvalues) ok = 0;
+        }
+        if (ok && has_imag) {
+            im = aim_h5_h5_read_f64_all(g, "coefficients_imag", &rank, dims, &nim);
+            if (!im || rank != 2 || dims[0] != (hsize_t)np || dims[1] != (hsize_t)nf || nim != nvalues) ok = 0;
+        } else if (ok && aim_h5_h5_link_exists(g, "coefficients_imag")) ok = 0;
+        if (ok && has_active) {
+            active_i64 = aim_h5_h5_read_i64_all(g, "active_to_parent", &rank, dims, &nactive);
+            if (!active_i64 || rank != 1 || dims[0] != (hsize_t)nf || nactive != (size_t)nf ||
+                nactive > SIZE_MAX / sizeof(uint64_t)) ok = 0;
+            if (ok) {
+                active = (uint64_t *)malloc(nactive * sizeof(uint64_t));
+                if (!active) ok = 0;
+                else for (size_t j = 0u; j < nactive; ++j) {
+                    if (active_i64[j] < 0) { ok = 0; break; }
+                    active[j] = (uint64_t)active_i64[j];
+                }
+            }
+        } else if (ok && aim_h5_h5_link_exists(g, "active_to_parent")) ok = 0;
+        if (ok) {
+            map.basis_id = basis_id; map.parent_basis_id = parent_id; map.state_id = state_id;
+            map.n_parent_functions = (uint64_t)np; map.n_functions = (uint64_t)nf;
+            map.coefficients_real = re; map.coefficients_imag = im; map.active_to_parent = active;
+            if (aim_rdm_archive_add_basis_map(archive, &map) != AIM_OK) ok = 0;
+        }
+        free(re); free(im); free(active_i64); free(active);
+        if (g >= 0) H5Gclose(g);
+    }
+    if (ok && aim_h5_h5_link_exists(gm, "wfx_orbital_basis_id")) {
+        char basis_id[1024];
+        if (!aim_h5_h5_get_str_scalar(gm, "wfx_orbital_basis_id", basis_id, sizeof(basis_id)) ||
+            aim_rdm_archive_set_wfx_orbital_basis_id(archive, basis_id) != AIM_OK) ok = 0;
+    }
+
+    for (size_t i = 0u; ok && i < nt; ++i) {
+        char name[40], density[1024], normalization[1024], scope[1024], representation[1024];
+        char index_convention[1024], source_convention[1024], metric[1024], label[1024];
+        int64_t record_id = -1, bra = -1, ket = -1, rank_i64 = -1;
+        int64_t naxes_i64 = -1, nvalues_i64 = -1;
+        int32_t has_perm = 0, has_imag = 0, has_trace = 0, has_expected = 0, verified = 0;
+        if (!aim_h5_rdm_make_name(name, sizeof(name), "record", i)) { ok = 0; break; }
+        hid_t g = aim_h5_h5_group_open_opt(gt, name);
+        aim_rdm_record record;
+        memset(&record, 0, sizeof(record));
+        if (g < 0 || !aim_h5_h5_get_i64_scalar(g, "record_id", &record_id) ||
+            !aim_h5_h5_get_i64_scalar(g, "bra_state_id", &bra) ||
+            !aim_h5_h5_get_i64_scalar(g, "ket_state_id", &ket) ||
+            !aim_h5_h5_get_i64_scalar(g, "rank", &rank_i64) || rank_i64 < 0 ||
+            !aim_h5_h5_get_i64_scalar(g, "n_axes", &naxes_i64) || naxes_i64 < 0 ||
+            !aim_h5_h5_get_i64_scalar(g, "value_count", &nvalues_i64) || nvalues_i64 <= 0 ||
+            !aim_h5_h5_get_str_scalar(g, "density_kind", density, sizeof(density)) ||
+            !aim_h5_h5_get_str_scalar(g, "normalization", normalization, sizeof(normalization)) ||
+            !aim_h5_h5_get_str_scalar(g, "basis_scope", scope, sizeof(scope)) ||
+            !aim_h5_h5_get_str_scalar(g, "representation", representation, sizeof(representation)) ||
+            !aim_h5_h5_get_str_scalar(g, "index_convention", index_convention, sizeof(index_convention)) ||
+            !aim_h5_h5_get_str_scalar(g, "metric_convention", metric, sizeof(metric)) ||
+            !aim_h5_rdm_get_i32_flag(g, "has_source_axis_permutation", &has_perm) ||
+            !aim_h5_rdm_get_i32_flag(g, "has_imag", &has_imag) ||
+            !aim_h5_rdm_get_i32_flag(g, "has_trace", &has_trace) ||
+            !aim_h5_rdm_get_i32_flag(g, "has_expected_trace", &has_expected) ||
+            !aim_h5_rdm_get_i32_flag(g, "trace_verified", &verified) ||
+            !aim_h5_h5_get_f64_scalar(g, "trace_tolerance", &record.trace_tolerance) ||
+            !aim_h5_h5_get_f64_scalar(g, "trace_real", &record.trace_real) ||
+            !aim_h5_h5_get_f64_scalar(g, "trace_imag", &record.trace_imag) ||
+            !aim_h5_h5_get_f64_scalar(g, "expected_trace_real", &record.expected_trace_real) ||
+            !aim_h5_h5_get_f64_scalar(g, "expected_trace_imag", &record.expected_trace_imag) ||
+            !aim_h5_rdm_get_optional_text(g, "source_index_convention", source_convention,
+                                          sizeof(source_convention), &record.source_index_convention) ||
+            !aim_h5_rdm_get_optional_text(g, "label", label, sizeof(label), &record.label)) ok = 0;
+        size_t naxes = 0u;
+        if (ok && ((uint64_t)naxes_i64 > (uint64_t)SIZE_MAX ||
+                   (uint64_t)rank_i64 > (uint64_t)(SIZE_MAX / 2u) ||
+                   (uint64_t)nvalues_i64 > (uint64_t)SIZE_MAX)) ok = 0;
+        if (ok) naxes = (size_t)naxes_i64;
+        if (ok && naxes != (size_t)rank_i64 * 2u) ok = 0;
+        const char **species = NULL, **basis = NULL, **spin = NULL;
+        char *species_buf = NULL, *basis_buf = NULL, *spin_buf = NULL;
+        uint64_t *dimensions = NULL, *permutation = NULL;
+        int64_t *dims_i64 = NULL, *perm_i64 = NULL;
+        double *real_values = NULL, *imag_values = NULL;
+        size_t ndims = 0u, nperm = 0u, nreal = 0u, nimag = 0u;
+        int rr = 0; hsize_t rdims[8] = {0};
+        if (ok && naxes > 0u) {
+            if (naxes > SIZE_MAX / sizeof(char *) || naxes > SIZE_MAX / 1024u || naxes > SIZE_MAX / sizeof(uint64_t)) ok = 0;
+            if (ok) {
+                species = (const char **)calloc(naxes, sizeof(*species));
+                basis = (const char **)calloc(naxes, sizeof(*basis));
+                spin = (const char **)calloc(naxes, sizeof(*spin));
+                species_buf = (char *)calloc(naxes, 1024u);
+                basis_buf = (char *)calloc(naxes, 1024u);
+                spin_buf = (char *)calloc(naxes, 1024u);
+                dims_i64 = aim_h5_h5_read_i64_all(g, "dimensions", &rr, rdims, &ndims);
+                if (!species || !basis || !spin || !species_buf || !basis_buf || !spin_buf ||
+                    !dims_i64 || rr != 1 || rdims[0] != (hsize_t)naxes || ndims != naxes) ok = 0;
+            }
+            if (ok) {
+                dimensions = (uint64_t *)malloc(naxes * sizeof(uint64_t));
+                if (!dimensions) ok = 0;
+            }
+            for (size_t axis = 0u; ok && axis < naxes; ++axis) {
+                if (dims_i64[axis] <= 0) { ok = 0; break; }
+                dimensions[axis] = (uint64_t)dims_i64[axis];
+                char aname[40];
+                if (!aim_h5_rdm_make_name(aname, sizeof(aname), "axis", axis)) { ok = 0; break; }
+                hid_t ga = aim_h5_h5_group_open_opt(g, aname);
+                int32_t axis_ord = -1;
+                int64_t attr_dim = -1;
+                char *sp = species_buf + axis * 1024u, *ba = basis_buf + axis * 1024u, *sc = spin_buf + axis * 1024u;
+                if (ga < 0 || axis > (size_t)INT32_MAX ||
+                    !aim_h5_h5_get_i32_scalar(ga, "axis_ordinal", &axis_ord) || axis_ord != (int32_t)axis ||
+                    !aim_h5_h5_get_i64_scalar(ga, "dimension", &attr_dim) || attr_dim != dims_i64[axis] ||
+                    !aim_h5_h5_get_str_scalar(ga, "species", sp, 1024u) ||
+                    !aim_h5_h5_get_str_scalar(ga, "basis_id", ba, 1024u)) ok = 0;
+                if (ok) {
+                    species[axis] = sp; basis[axis] = ba;
+                    if (aim_h5_h5_link_exists(ga, "spin_component")) {
+                        if (!aim_h5_h5_get_str_scalar(ga, "spin_component", sc, 1024u)) ok = 0;
+                        else spin[axis] = sc;
+                    }
+                }
+                if (ga >= 0) H5Gclose(ga);
+            }
+            if (ok && has_perm) {
+                perm_i64 = aim_h5_h5_read_i64_all(g, "source_axis_permutation", &rr, rdims, &nperm);
+                if (!perm_i64 || rr != 1 || rdims[0] != (hsize_t)naxes || nperm != naxes) ok = 0;
+                if (ok) {
+                    permutation = (uint64_t *)malloc(naxes * sizeof(uint64_t));
+                    if (!permutation) ok = 0;
+                    else for (size_t axis = 0u; axis < naxes; ++axis) {
+                        if (perm_i64[axis] < 0) { ok = 0; break; }
+                        permutation[axis] = (uint64_t)perm_i64[axis];
+                    }
+                }
+            } else if (ok && aim_h5_h5_link_exists(g, "source_axis_permutation")) ok = 0;
+        } else if (ok && (aim_h5_h5_link_exists(g, "dimensions") ||
+                          aim_h5_h5_link_exists(g, "source_axis_permutation"))) ok = 0;
+        size_t value_count = ok ? (size_t)nvalues_i64 : 0u;
+        if (ok) {
+            real_values = aim_h5_h5_read_f64_all(g, "real_values", &rr, rdims, &nreal);
+            if (!real_values || rr != 1 || rdims[0] != (hsize_t)value_count || nreal != value_count) ok = 0;
+        }
+        if (ok && has_imag) {
+            imag_values = aim_h5_h5_read_f64_all(g, "imag_values", &rr, rdims, &nimag);
+            if (!imag_values || rr != 1 || rdims[0] != (hsize_t)value_count || nimag != value_count) ok = 0;
+        } else if (ok && aim_h5_h5_link_exists(g, "imag_values")) ok = 0;
+        if (ok) {
+            record.record_id = record_id; record.bra_state_id = bra; record.ket_state_id = ket;
+            record.rank = (uint64_t)rank_i64; record.n_axes = naxes;
+            record.species_by_axis = species; record.basis_by_axis = basis; record.spin_component_by_axis = spin;
+            record.dimensions = dimensions; record.value_count = value_count;
+            record.real_values = real_values; record.imag_values = imag_values;
+            record.density_kind = density; record.normalization = normalization; record.basis_scope = scope;
+            record.representation = representation; record.index_convention = index_convention;
+            record.source_axis_permutation = permutation; record.metric_convention = metric;
+            record.has_trace = has_trace; record.has_expected_trace = has_expected; record.trace_verified = verified;
+            int32_t add = aim_rdm_archive_add_record(archive, &record);
+            if (add != AIM_OK) ok = 0;
+        }
+        free((void *)species); free((void *)basis); free((void *)spin);
+        free(species_buf); free(basis_buf); free(spin_buf); free(dimensions); free(dims_i64); free(perm_i64);
+        free(permutation); free(real_values); free(imag_values);
+        if (g >= 0) H5Gclose(g);
+    }
+
+    for (size_t i = 0u; ok && i < ns; ++i) {
+        char name[40];
+        if (!aim_h5_rdm_make_name(name, sizeof(name), "state", i)) { ok = 0; break; }
+        hid_t g = aim_h5_h5_group_open_opt(gs, name);
+        hid_t glinks = g >= 0 ? aim_h5_h5_group_open_opt(g, "links") : -1;
+        size_t declared_size = 0u;
+        if (g < 0 || glinks < 0 || !aim_h5_rdm_get_count(glinks, &declared_size) ||
+            !aim_h5_rdm_validate_child_count(glinks, declared_size, 0u)) ok = 0;
+        int64_t declared = ok ? (int64_t)declared_size : 0;
+        if (g < 0 || glinks < 0 || declared < 0 ||
+            (uint64_t)declared > (uint64_t)SIZE_MAX) ok = 0;
+        for (size_t j = 0u; ok && j < (size_t)declared; ++j) {
+            char lname[40], kind[1024], storage[1024];
+            int64_t state_id = -1, record_id = -2, rank = -1;
+            int32_t ordinal = 0;
+            if (!aim_h5_rdm_make_name(lname, sizeof(lname), "link", j)) { ok = 0; break; }
+            hid_t gl = aim_h5_h5_group_open_opt(glinks, lname);
+            aim_rdm_wfx_link link;
+            if (gl < 0 || !aim_h5_h5_get_i64_scalar(gl, "state_id", &state_id) ||
+                !aim_h5_h5_get_i64_scalar(gl, "record_id", &record_id) ||
+                !aim_h5_h5_get_i64_scalar(gl, "rank", &rank) || rank <= 0 ||
+                !aim_h5_h5_get_i32_scalar(gl, "wfx_ordinal", &ordinal) ||
+                !aim_h5_h5_get_str_scalar(gl, "density_kind", kind, sizeof(kind)) ||
+                !aim_h5_h5_get_str_scalar(gl, "storage", storage, sizeof(storage))) ok = 0;
+            if (ok) {
+                link.state_id = state_id; link.record_id = record_id; link.rank = (uint64_t)rank;
+                link.wfx_ordinal = ordinal; link.density_kind = kind; link.storage = storage;
+                if (aim_rdm_archive_add_wfx_link(archive, &link) != AIM_OK) ok = 0;
+            }
+            if (gl >= 0) H5Gclose(gl);
+        }
+        if (glinks >= 0) H5Gclose(glinks);
+        if (g >= 0) H5Gclose(g);
+    }
+
+    for (size_t i = 0u; ok && i < nc; ++i) {
+        char name[40], kind[1024], status[1024], reason[1024];
+        int64_t state_id = -1, rank = -1, nlegs = -1;
+        if (!aim_h5_rdm_make_name(name, sizeof(name), "coverage", i)) { ok = 0; break; }
+        hid_t g = aim_h5_h5_group_open_opt(gc, name);
+        if (g < 0 || !aim_h5_h5_get_i64_scalar(g, "state_id", &state_id) ||
+            !aim_h5_h5_get_i64_scalar(g, "rank", &rank) || rank <= 0 ||
+            !aim_h5_h5_get_i64_scalar(g, "species_count", &nlegs) || nlegs != rank ||
+            (uint64_t)nlegs > (uint64_t)SIZE_MAX ||
+            !aim_h5_h5_get_str_scalar(g, "density_kind", kind, sizeof(kind)) ||
+            !aim_h5_h5_get_str_scalar(g, "status", status, sizeof(status))) ok = 0;
+        char **legs_text = NULL;
+        const char **legs = NULL;
+        if (ok && (size_t)nlegs > SIZE_MAX / sizeof(char *)) ok = 0;
+        if (ok && (size_t)nlegs > SIZE_MAX / 1024u) ok = 0;
+        if (ok) {
+            legs_text = (char **)calloc((size_t)nlegs, sizeof(*legs_text));
+            legs = (const char **)calloc((size_t)nlegs, sizeof(*legs));
+            if (!legs_text || !legs) ok = 0;
+        }
+        for (size_t leg = 0u; ok && leg < (size_t)nlegs; ++leg) {
+            char lname[40];
+            if (!aim_h5_rdm_make_name(lname, sizeof(lname), "species_leg", leg)) { ok = 0; break; }
+            hid_t gl = aim_h5_h5_group_open_opt(g, lname);
+            int32_t leg_ord = -1;
+            legs_text[leg] = (char *)malloc(1024u);
+            if (gl < 0 || !legs_text[leg] || leg > (size_t)INT32_MAX ||
+                !aim_h5_h5_get_i32_scalar(gl, "leg_ordinal", &leg_ord) ||
+                leg_ord != (int32_t)leg || !aim_h5_h5_get_str_scalar(gl, "species", legs_text[leg], 1024u)) ok = 0;
+            else legs[leg] = legs_text[leg];
+            if (gl >= 0) H5Gclose(gl);
+        }
+        const char *reason_ptr = NULL;
+        if (ok && !aim_h5_rdm_get_optional_text(g, "reason", reason, sizeof(reason), &reason_ptr)) ok = 0;
+        if (ok) {
+            aim_rdm_coverage coverage;
+            coverage.state_id = state_id; coverage.rank = (uint64_t)rank;
+            coverage.species_count = (size_t)nlegs; coverage.species_by_leg = legs;
+            coverage.density_kind = kind; coverage.status = status; coverage.reason = reason_ptr;
+            if (aim_rdm_archive_add_coverage(archive, &coverage) != AIM_OK) ok = 0;
+        }
+        if (legs_text) for (size_t leg = 0u; leg < (size_t)nlegs; ++leg) free(legs_text[leg]);
+        free(legs_text); free((void *)legs);
+        if (g >= 0) H5Gclose(g);
+    }
+
+    H5Gclose(gc); H5Gclose(gm); H5Gclose(gr); H5Gclose(gt); H5Gclose(gs);
+    if (!ok) {
+        aim_rdm_archive_destroy(archive);
+        return 0;
+    }
+    *archive_out = archive;
+    return 1;
+}
+
+static void aim_h5_rdm_emit_text(aim_h5_sbuf *sb, const char *tag, const char *value)
+{
+    if (!value) return;
+    aim_h5_sbuf_printf(sb, "<%s>\n ", tag);
+    for (const unsigned char *p = (const unsigned char *)value; *p; ++p) {
+        switch (*p) {
+            case '&': aim_h5_sbuf_printf(sb, "&amp;"); break;
+            case '<': aim_h5_sbuf_printf(sb, "&lt;"); break;
+            case '>': aim_h5_sbuf_printf(sb, "&gt;"); break;
+            case '"': aim_h5_sbuf_printf(sb, "&quot;"); break;
+            case '\'': aim_h5_sbuf_printf(sb, "&apos;"); break;
+            default: aim_h5_sbuf_printf(sb, "%c", (int)*p); break;
+        }
+    }
+    aim_h5_sbuf_printf(sb, "\n</%s>\n", tag);
+}
+
+static void aim_h5_rdm_emit_real_values(aim_h5_sbuf *sb, const char *tag,
+                                        size_t count, const double *values)
+{
+    aim_h5_sbuf_printf(sb, "<%s>\n", tag);
+    for (size_t i = 0u; i < count; ++i)
+        aim_h5_sbuf_printf(sb, " %.17e%s", values[i], (i % 4u == 3u || i + 1u == count) ? "\n" : "");
+    aim_h5_sbuf_printf(sb, "</%s>\n", tag);
+}
+
+static void aim_h5_rdm_emit_u64_values(aim_h5_sbuf *sb, const char *tag,
+                                       size_t count, const uint64_t *values)
+{
+    aim_h5_sbuf_printf(sb, "<%s>\n", tag);
+    for (size_t i = 0u; i < count; ++i)
+        aim_h5_sbuf_printf(sb, " %" PRIu64 "%s", values[i], (i % 8u == 7u || i + 1u == count) ? "\n" : "");
+    aim_h5_sbuf_printf(sb, "</%s>\n", tag);
+}
+
+static int aim_h5_rdm_binding_matches_orbitals(const aim_rdm_archive *archive, hid_t g_orb,
+                                              int32_t n_prim, const char **basis_id_out)
+{
+    *basis_id_out = NULL;
+    const char *basis_id = NULL;
+    if (aim_rdm_archive_get_wfx_orbital_basis_id(archive, &basis_id) != AIM_OK || !basis_id || n_prim <= 0)
+        return 1;
+    int32_t n_ext = 0;
+    size_t n_coeff = 0u;
+    double *coeff = NULL;
+    if (g_orb < 0 || !aim_h5_h5_get_i32_scalar(g_orb, "extended_mo_count", &n_ext) || n_ext <= 0 ||
+        !aim_h5_h5_link_exists(g_orb, "extended_prim_coeffs_re")) return 1;
+    coeff = aim_h5_h5_read_f64_all(g_orb, "extended_prim_coeffs_re", NULL, NULL, &n_coeff);
+    if (!coeff || n_coeff != (size_t)n_ext * (size_t)n_prim) { free(coeff); return 1; }
+    int matches = 0;
+    for (size_t i = 0u; i < aim_rdm_archive_basis_map_count(archive); ++i) {
+        aim_rdm_basis_map map;
+        if (aim_rdm_archive_basis_map_info(archive, i, &map) != AIM_OK || strcmp(map.basis_id, basis_id) != 0) continue;
+        if (map.n_parent_functions != (uint64_t)n_prim || map.n_functions != (uint64_t)n_ext ||
+            map.n_parent_functions > (uint64_t)(SIZE_MAX / (size_t)map.n_functions)) break;
+        size_t matrix_count = (size_t)map.n_parent_functions * (size_t)map.n_functions;
+        int same = 1;
+        for (int32_t mo = 0; same && mo < n_ext; ++mo) {
+            for (int32_t prim = 0; prim < n_prim; ++prim) {
+                size_t map_i = (size_t)prim * (size_t)n_ext + (size_t)mo;
+                size_t wfx_i = (size_t)mo * (size_t)n_prim + (size_t)prim;
+                if (map_i >= matrix_count || map.coefficients_real[map_i] != coeff[wfx_i] ||
+                    (map.coefficients_imag && map.coefficients_imag[map_i] != 0.0)) { same = 0; break; }
+            }
+        }
+        if (same) { matches = 1; *basis_id_out = basis_id; }
+        break;
+    }
+    free(coeff);
+    return matches;
+}
+
+static int aim_h5_rdm_emit_archive(aim_h5_sbuf *sb, hid_t g_rdm, hid_t g_orb, int32_t n_prim)
+{
+    aim_rdm_archive *archive = NULL;
+    const char *orbital_basis_id = NULL;
+    int ok = aim_h5_rdm_read_archive(g_rdm, &archive);
+    if (!ok || !archive) { aim_rdm_archive_destroy(archive); return ok; }
+
+    int bound = aim_h5_rdm_binding_matches_orbitals(archive, g_orb, n_prim, &orbital_basis_id);
+    if (!bound && aim_rdm_archive_get_wfx_orbital_basis_id(archive, &orbital_basis_id) != AIM_OK)
+        orbital_basis_id = NULL;
+    if (bound) aim_h5_rdm_emit_text(sb, "AIM RDM WFX Orbital Basis ID", orbital_basis_id);
+
+    if (aim_rdm_archive_state_count(archive) > 0u) {
+        aim_h5_sbuf_printf(sb, "<AIM RDM State Catalog>\n");
+        for (size_t i = 0u; i < aim_rdm_archive_state_count(archive); ++i) {
+            aim_rdm_state state;
+            if (aim_rdm_archive_state_info(archive, i, &state) != AIM_OK) { ok = 0; break; }
+            aim_h5_sbuf_printf(sb, "<AIM State Identity Record>\n<AIM State ID>\n %" PRId64 "\n</AIM State ID>\n", state.state_id);
+            aim_h5_rdm_emit_text(sb, "AIM Producer", state.producer);
+            aim_h5_rdm_emit_text(sb, "AIM Method", state.method);
+            aim_h5_sbuf_printf(sb, "<AIM Has Native Root>\n %d\n</AIM Has Native Root>\n", state.has_native_root);
+            if (state.has_native_root) {
+                aim_h5_sbuf_printf(sb, "<AIM Native Root>\n %" PRId64 "\n</AIM Native Root>\n", state.native_root);
+                aim_h5_sbuf_printf(sb, "<AIM Native Root Index Base>\n %d\n</AIM Native Root Index Base>\n", state.root_index_base);
+                aim_h5_sbuf_printf(sb, "<AIM Native Root Resolved>\n %d\n</AIM Native Root Resolved>\n", state.root_resolved);
+            }
+            aim_h5_rdm_emit_text(sb, "AIM State Symmetry", state.symmetry);
+            aim_h5_rdm_emit_text(sb, "AIM State Spin Sector", state.spin_sector);
+            aim_h5_sbuf_printf(sb, "<AIM Has State Multiplicity>\n %d\n</AIM Has State Multiplicity>\n", state.has_multiplicity);
+            if (state.has_multiplicity)
+                aim_h5_sbuf_printf(sb, "<AIM State Multiplicity>\n %d\n</AIM State Multiplicity>\n", state.multiplicity);
+            aim_h5_sbuf_printf(sb, "<AIM Has State Spin Projection>\n %d\n</AIM Has State Spin Projection>\n", state.has_spin_projection);
+            if (state.has_spin_projection)
+                aim_h5_sbuf_printf(sb, "<AIM State Spin Projection>\n %.17e\n</AIM State Spin Projection>\n", state.spin_projection);
+            aim_h5_rdm_emit_text(sb, "AIM State Label", state.label);
+            aim_h5_sbuf_printf(sb, "<AIM Has State Energy>\n %d\n</AIM Has State Energy>\n", state.has_energy);
+            if (state.has_energy)
+                aim_h5_sbuf_printf(sb, "<AIM State Energy Hartree>\n %.17e\n</AIM State Energy Hartree>\n", state.energy);
+            aim_h5_sbuf_printf(sb, "<AIM Has Ensemble ID>\n %d\n</AIM Has Ensemble ID>\n", state.has_ensemble_id);
+            if (state.has_ensemble_id)
+                aim_h5_sbuf_printf(sb, "<AIM Ensemble ID>\n %" PRId64 "\n</AIM Ensemble ID>\n", state.ensemble_id);
+            aim_h5_rdm_emit_text(sb, "AIM Ensemble Label", state.ensemble_label);
+            aim_h5_sbuf_printf(sb, "<AIM Has Ensemble Member>\n %d\n</AIM Has Ensemble Member>\n", state.has_ensemble_member);
+            if (state.has_ensemble_member)
+                aim_h5_sbuf_printf(sb, "<AIM Ensemble Member>\n %d\n</AIM Ensemble Member>\n", state.ensemble_member);
+            aim_h5_sbuf_printf(sb, "<AIM Has Ensemble Weight>\n %d\n</AIM Has Ensemble Weight>\n", state.has_ensemble_weight);
+            if (state.has_ensemble_weight)
+                aim_h5_sbuf_printf(sb, "<AIM Ensemble Weight>\n %.17e\n</AIM Ensemble Weight>\n", state.ensemble_weight);
+            aim_h5_sbuf_printf(sb, "<AIM State Solved>\n %d\n</AIM State Solved>\n", state.solved);
+            aim_h5_sbuf_printf(sb, "<AIM State Converged>\n %d\n</AIM State Converged>\n", state.converged);
+            aim_h5_sbuf_printf(sb, "<AIM State Selected>\n %d\n</AIM State Selected>\n", state.selected);
+            aim_h5_rdm_emit_text(sb, "AIM State Data Status", state.data_status);
+            for (size_t j = 0u; j < aim_rdm_archive_wfx_link_count(archive); ++j) {
+                aim_rdm_wfx_link link;
+                if (aim_rdm_archive_wfx_link_info(archive, j, &link) != AIM_OK) { ok = 0; break; }
+                if (link.state_id != state.state_id) continue;
+                aim_h5_sbuf_printf(sb, "<AIM RDM Block Link>\n<AIM RDM Record ID>\n %" PRId64 "\n</AIM RDM Record ID>\n", link.record_id);
+                aim_h5_sbuf_printf(sb, "<AIM RDM Rank>\n %" PRIu64 "\n</AIM RDM Rank>\n", link.rank);
+                aim_h5_rdm_emit_text(sb, "AIM Density Kind", link.density_kind);
+                aim_h5_sbuf_printf(sb, "<AIM WFX State Ordinal>\n %d\n</AIM WFX State Ordinal>\n", link.wfx_ordinal);
+                aim_h5_rdm_emit_text(sb, "AIM RDM Storage", link.storage);
+                aim_h5_sbuf_printf(sb, "</AIM RDM Block Link>\n");
+            }
+            aim_h5_sbuf_printf(sb, "</AIM State Identity Record>\n");
+        }
+        aim_h5_sbuf_printf(sb, "</AIM RDM State Catalog>\n");
+    }
+
+    if (ok && (aim_rdm_archive_basis_root_count(archive) || aim_rdm_archive_basis_map_count(archive))) {
+        aim_h5_sbuf_printf(sb, "<AIM RDM Basis Maps>\n");
+        for (size_t i = 0u; i < aim_rdm_archive_basis_root_count(archive); ++i) {
+            aim_rdm_basis_root root;
+            if (aim_rdm_archive_basis_root_info(archive, i, &root) != AIM_OK) { ok = 0; break; }
+            aim_h5_sbuf_printf(sb, "<AIM RDM Basis Root>\n");
+            aim_h5_rdm_emit_text(sb, "AIM RDM Basis ID", root.basis_id);
+            aim_h5_sbuf_printf(sb, "<AIM RDM Basis Function Count>\n %" PRIu64 "\n</AIM RDM Basis Function Count>\n", root.n_functions);
+            aim_h5_sbuf_printf(sb, "</AIM RDM Basis Root>\n");
+        }
+        for (size_t i = 0u; ok && i < aim_rdm_archive_basis_map_count(archive); ++i) {
+            aim_rdm_basis_map map;
+            if (aim_rdm_archive_basis_map_info(archive, i, &map) != AIM_OK) { ok = 0; break; }
+            size_t nvalues = (size_t)map.n_parent_functions * (size_t)map.n_functions;
+            aim_h5_sbuf_printf(sb, "<AIM RDM Basis Map>\n");
+            aim_h5_rdm_emit_text(sb, "AIM RDM Basis ID", map.basis_id);
+            aim_h5_rdm_emit_text(sb, "AIM RDM Parent Basis ID", map.parent_basis_id);
+            aim_h5_sbuf_printf(sb, "<AIM State ID>\n %" PRId64 "\n</AIM State ID>\n", map.state_id);
+            aim_h5_sbuf_printf(sb, "<AIM RDM Parent Function Count>\n %" PRIu64 "\n</AIM RDM Parent Function Count>\n", map.n_parent_functions);
+            aim_h5_sbuf_printf(sb, "<AIM RDM Function Count>\n %" PRIu64 "\n</AIM RDM Function Count>\n", map.n_functions);
+            aim_h5_rdm_emit_real_values(sb, "AIM RDM Coefficients Real", nvalues, map.coefficients_real);
+            if (map.coefficients_imag) aim_h5_rdm_emit_real_values(sb, "AIM RDM Coefficients Imag", nvalues, map.coefficients_imag);
+            if (map.active_to_parent) aim_h5_rdm_emit_u64_values(sb, "AIM Active-to-Parent Map", (size_t)map.n_functions, map.active_to_parent);
+            aim_h5_sbuf_printf(sb, "</AIM RDM Basis Map>\n");
+        }
+        aim_h5_sbuf_printf(sb, "</AIM RDM Basis Maps>\n");
+    }
+
+    if (ok && aim_rdm_archive_record_count(archive)) {
+        aim_h5_sbuf_printf(sb, "<AIM RDM Tensor Blocks>\n");
+        for (size_t i = 0u; i < aim_rdm_archive_record_count(archive); ++i) {
+            aim_rdm_record record;
+            if (aim_rdm_archive_record_info(archive, i, &record) != AIM_OK) { ok = 0; break; }
+            aim_h5_sbuf_printf(sb, "<AIM RDM Tensor Block>\n");
+            aim_h5_sbuf_printf(sb, "<AIM RDM Record ID>\n %" PRId64 "\n</AIM RDM Record ID>\n", record.record_id);
+            aim_h5_sbuf_printf(sb, "<AIM Bra State ID>\n %" PRId64 "\n</AIM Bra State ID>\n", record.bra_state_id);
+            aim_h5_sbuf_printf(sb, "<AIM Ket State ID>\n %" PRId64 "\n</AIM Ket State ID>\n", record.ket_state_id);
+            aim_h5_sbuf_printf(sb, "<AIM RDM Rank>\n %" PRIu64 "\n</AIM RDM Rank>\n", record.rank);
+            int any_spin = 0;
+            for (size_t a = 0u; a < record.n_axes; ++a) if (record.spin_component_by_axis[a]) any_spin = 1;
+            for (size_t a = 0u; a < record.n_axes; ++a) {
+                aim_h5_rdm_emit_text(sb, "AIM RDM Species Axis", record.species_by_axis[a]);
+                aim_h5_rdm_emit_text(sb, "AIM RDM Basis Axis", record.basis_by_axis[a]);
+                if (any_spin) aim_h5_rdm_emit_text(sb, "AIM RDM Spin Component Axis",
+                                                    record.spin_component_by_axis[a] ? record.spin_component_by_axis[a] : "");
+                aim_h5_sbuf_printf(sb, "<AIM RDM Axis Dimension>\n %" PRIu64 "\n</AIM RDM Axis Dimension>\n", record.dimensions[a]);
+            }
+            aim_h5_rdm_emit_text(sb, "AIM RDM Density Kind", record.density_kind);
+            aim_h5_rdm_emit_text(sb, "AIM RDM Normalization", record.normalization);
+            aim_h5_rdm_emit_text(sb, "AIM RDM Basis Scope", record.basis_scope);
+            aim_h5_rdm_emit_text(sb, "AIM RDM Representation", record.representation);
+            aim_h5_rdm_emit_text(sb, "AIM RDM Index Convention", record.index_convention);
+            aim_h5_rdm_emit_text(sb, "AIM RDM Source Index Convention", record.source_index_convention);
+            if (record.source_axis_permutation)
+                aim_h5_rdm_emit_u64_values(sb, "AIM RDM Source Axis Permutation", record.n_axes, record.source_axis_permutation);
+            aim_h5_rdm_emit_text(sb, "AIM RDM Metric Convention", record.metric_convention);
+            aim_h5_rdm_emit_text(sb, "AIM RDM Label", record.label);
+            aim_h5_sbuf_printf(sb, "<AIM RDM Has Trace>\n %d\n</AIM RDM Has Trace>\n", record.has_trace);
+            if (record.has_trace) {
+                double tr[2] = {record.trace_real, record.trace_imag};
+                aim_h5_rdm_emit_real_values(sb, "AIM RDM Trace", 2u, tr);
+            }
+            aim_h5_sbuf_printf(sb, "<AIM RDM Has Expected Trace>\n %d\n</AIM RDM Has Expected Trace>\n", record.has_expected_trace);
+            if (record.has_expected_trace) {
+                double tr[2] = {record.expected_trace_real, record.expected_trace_imag};
+                aim_h5_rdm_emit_real_values(sb, "AIM RDM Expected Trace", 2u, tr);
+            }
+            aim_h5_sbuf_printf(sb, "<AIM RDM Trace Tolerance>\n %.17e\n</AIM RDM Trace Tolerance>\n", record.trace_tolerance);
+            aim_h5_sbuf_printf(sb, "<AIM RDM Trace Verified>\n %d\n</AIM RDM Trace Verified>\n", record.trace_verified);
+            aim_h5_rdm_emit_real_values(sb, "AIM RDM Real Values", record.value_count, record.real_values);
+            if (record.imag_values) aim_h5_rdm_emit_real_values(sb, "AIM RDM Imag Values", record.value_count, record.imag_values);
+            aim_h5_sbuf_printf(sb, "</AIM RDM Tensor Block>\n");
+        }
+        aim_h5_sbuf_printf(sb, "</AIM RDM Tensor Blocks>\n");
+    }
+
+    if (ok && aim_rdm_archive_coverage_count(archive)) {
+        aim_h5_sbuf_printf(sb, "<AIM RDM Coverage>\n");
+        for (size_t i = 0u; i < aim_rdm_archive_coverage_count(archive); ++i) {
+            aim_rdm_coverage coverage;
+            if (aim_rdm_archive_coverage_info(archive, i, &coverage) != AIM_OK) { ok = 0; break; }
+            aim_h5_sbuf_printf(sb, "<AIM RDM Coverage Record>\n<AIM State ID>\n %" PRId64 "\n</AIM State ID>\n", coverage.state_id);
+            aim_h5_sbuf_printf(sb, "<AIM RDM Rank>\n %" PRIu64 "\n</AIM RDM Rank>\n", coverage.rank);
+            for (size_t leg = 0u; leg < coverage.species_count; ++leg)
+                aim_h5_rdm_emit_text(sb, "AIM RDM Species Leg", coverage.species_by_leg[leg]);
+            aim_h5_rdm_emit_text(sb, "AIM Density Kind", coverage.density_kind);
+            aim_h5_rdm_emit_text(sb, "AIM RDM Coverage Status", coverage.status);
+            aim_h5_rdm_emit_text(sb, "AIM RDM Coverage Reason", coverage.reason);
+            aim_h5_sbuf_printf(sb, "</AIM RDM Coverage Record>\n");
+        }
+        aim_h5_sbuf_printf(sb, "</AIM RDM Coverage>\n");
+    }
+    if (sb->oom) ok = 0;
+    aim_rdm_archive_destroy(archive);
+    return ok;
+}
+
+static int aim_h5_rdm_write_archive(hid_t g_rdm, const char *wfx)
+{
+    aim_rdm_archive *archive = NULL;
+    int32_t status = aim_wfx_parse_rdm_archive_buffer(wfx, &archive);
+    if (status != AIM_OK) return 0;
+    if (!archive) return 1;
+
+    size_t ns = aim_rdm_archive_state_count(archive);
+    size_t nr = aim_rdm_archive_record_count(archive);
+    size_t nroot = aim_rdm_archive_basis_root_count(archive);
+    size_t nm = aim_rdm_archive_basis_map_count(archive);
+    size_t nc = aim_rdm_archive_coverage_count(archive);
+    int64_t is = 0, ir = 0, iroot = 0, im = 0, ic = 0;
+    int ok = aim_h5_rdm_size_to_i64(ns, &is) && aim_h5_rdm_size_to_i64(nr, &ir) &&
+             aim_h5_rdm_size_to_i64(nroot, &iroot) && aim_h5_rdm_size_to_i64(nm, &im) &&
+             aim_h5_rdm_size_to_i64(nc, &ic) && aim_h5_h5_put_i32_scalar(g_rdm, "schema_version", 1);
+    hid_t g_states = ok ? aim_h5_h5_group_create(g_rdm, "state_catalog") : -1;
+    hid_t g_tensors = ok ? aim_h5_h5_group_create(g_rdm, "tensors") : -1;
+    hid_t g_roots = ok ? aim_h5_h5_group_create(g_rdm, "basis_roots") : -1;
+    hid_t g_maps = ok ? aim_h5_h5_group_create(g_rdm, "basis_maps") : -1;
+    hid_t g_coverage = ok ? aim_h5_h5_group_create(g_rdm, "coverage") : -1;
+    if (g_states < 0 || g_tensors < 0 || g_roots < 0 || g_maps < 0 || g_coverage < 0) ok = 0;
+    if (ok) ok = aim_h5_h5_put_i64_attr(g_states, "record_count", is) &&
+                 aim_h5_h5_put_i64_attr(g_tensors, "record_count", ir) &&
+                 aim_h5_h5_put_i64_attr(g_roots, "record_count", iroot) &&
+                 aim_h5_h5_put_i64_attr(g_maps, "record_count", im) &&
+                 aim_h5_h5_put_i64_attr(g_coverage, "record_count", ic);
+
+    for (size_t i = 0u; ok && i < ns; ++i) {
+        aim_rdm_state state;
+        char name[40];
+        if (aim_rdm_archive_state_info(archive, i, &state) != AIM_OK ||
+            !aim_h5_rdm_make_name(name, sizeof(name), "state", i)) { ok = 0; break; }
+        hid_t g = aim_h5_h5_group_create(g_states, name);
+        int64_t link_count = 0;
+        for (size_t j = 0u; j < aim_rdm_archive_wfx_link_count(archive); ++j) {
+            aim_rdm_wfx_link link;
+            if (aim_rdm_archive_wfx_link_info(archive, j, &link) != AIM_OK) { ok = 0; break; }
+            if (link.state_id == state.state_id) {
+                if (link_count == INT64_MAX) { ok = 0; break; }
+                ++link_count;
+            }
+        }
+        int64_t rank = 0;
+        if (g < 0 || !aim_h5_rdm_size_to_i64((size_t)link_count, &rank)) ok = 0;
+        if (ok) ok =
+            aim_h5_h5_replace_i64_scalar(g, "state_id", state.state_id) &&
+            aim_h5_h5_put_i32_scalar(g, "has_native_root", state.has_native_root) &&
+            aim_h5_h5_put_i32_scalar(g, "has_ensemble_id", state.has_ensemble_id) &&
+            aim_h5_h5_put_i32_scalar(g, "has_ensemble_member", state.has_ensemble_member) &&
+            aim_h5_h5_put_i32_scalar(g, "has_multiplicity", state.has_multiplicity) &&
+            aim_h5_h5_put_i32_scalar(g, "has_spin_projection", state.has_spin_projection) &&
+            aim_h5_h5_put_i32_scalar(g, "has_energy", state.has_energy) &&
+            aim_h5_h5_put_i32_scalar(g, "has_ensemble_weight", state.has_ensemble_weight) &&
+            aim_h5_h5_put_i32_scalar(g, "solved", state.solved) &&
+            aim_h5_h5_put_i32_scalar(g, "converged", state.converged) &&
+            aim_h5_h5_put_i32_scalar(g, "selected", state.selected) &&
+            aim_h5_rdm_put_text(g, "producer", state.producer) &&
+            aim_h5_rdm_put_text(g, "method", state.method) &&
+            aim_h5_rdm_put_text(g, "symmetry", state.symmetry) &&
+            aim_h5_rdm_put_text(g, "spin_sector", state.spin_sector) &&
+            aim_h5_rdm_put_text(g, "label", state.label) &&
+            aim_h5_rdm_put_text(g, "ensemble_label", state.ensemble_label) &&
+            aim_h5_rdm_put_text(g, "data_status", state.data_status);
+        if (ok && state.has_native_root)
+            ok = aim_h5_h5_replace_i64_scalar(g, "native_root", state.native_root) &&
+                 aim_h5_h5_put_i32_scalar(g, "root_index_base", state.root_index_base) &&
+                 aim_h5_h5_put_i32_scalar(g, "root_resolved", state.root_resolved);
+        if (ok && state.has_ensemble_id) ok = aim_h5_h5_replace_i64_scalar(g, "ensemble_id", state.ensemble_id);
+        if (ok && state.has_multiplicity) ok = aim_h5_h5_put_i32_scalar(g, "multiplicity", state.multiplicity);
+        if (ok && state.has_spin_projection) ok = aim_h5_h5_put_f64_scalar(g, "spin_projection", state.spin_projection);
+        if (ok && state.has_energy) ok = aim_h5_h5_put_f64_scalar(g, "energy_hartree", state.energy);
+        if (ok && state.has_ensemble_weight) ok = aim_h5_h5_put_f64_scalar(g, "ensemble_weight", state.ensemble_weight);
+        if (ok && state.has_ensemble_member) ok = aim_h5_h5_put_i32_scalar(g, "ensemble_member", state.ensemble_member);
+
+        hid_t g_links = ok ? aim_h5_h5_group_create(g, "links") : -1;
+        if (ok && g_links < 0) ok = 0;
+        if (ok) ok = aim_h5_h5_put_i64_attr(g_links, "record_count", rank);
+        size_t li = 0u;
+        for (size_t j = 0u; ok && j < aim_rdm_archive_wfx_link_count(archive); ++j) {
+            aim_rdm_wfx_link link;
+            if (aim_rdm_archive_wfx_link_info(archive, j, &link) != AIM_OK) { ok = 0; break; }
+            if (link.state_id != state.state_id) continue;
+            char lname[40];
+            int64_t link_rank = 0;
+            if (!aim_h5_rdm_make_name(lname, sizeof(lname), "link", li++) ||
+                !aim_h5_rdm_u64_to_i64(link.rank, &link_rank)) { ok = 0; break; }
+            hid_t gl = aim_h5_h5_group_create(g_links, lname);
+            if (gl < 0) { ok = 0; break; }
+            ok = aim_h5_h5_replace_i64_scalar(gl, "state_id", link.state_id) &&
+                 aim_h5_h5_replace_i64_scalar(gl, "record_id", link.record_id) &&
+                 aim_h5_h5_replace_i64_scalar(gl, "rank", link_rank) &&
+                 aim_h5_h5_put_i32_scalar(gl, "wfx_ordinal", link.wfx_ordinal) &&
+                 aim_h5_h5_put_str_scalar(gl, "density_kind", link.density_kind) &&
+                 aim_h5_h5_put_str_scalar(gl, "storage", link.storage);
+            H5Gclose(gl);
+        }
+        if (g_links >= 0) H5Gclose(g_links);
+        if (g >= 0) H5Gclose(g);
+    }
+
+    for (size_t i = 0u; ok && i < nroot; ++i) {
+        aim_rdm_basis_root root;
+        char name[40];
+        int64_t functions = 0;
+        if (aim_rdm_archive_basis_root_info(archive, i, &root) != AIM_OK ||
+            !aim_h5_rdm_make_name(name, sizeof(name), "root", i) ||
+            !aim_h5_rdm_u64_to_i64(root.n_functions, &functions)) { ok = 0; break; }
+        hid_t g = aim_h5_h5_group_create(g_roots, name);
+        if (g < 0) { ok = 0; break; }
+        ok = aim_h5_h5_put_str_scalar(g, "basis_id", root.basis_id) &&
+             aim_h5_h5_replace_i64_scalar(g, "n_functions", functions);
+        H5Gclose(g);
+    }
+
+    for (size_t i = 0u; ok && i < nm; ++i) {
+        aim_rdm_basis_map map;
+        char name[40];
+        int64_t np = 0, nf = 0;
+        size_t nvalues = 0u;
+        if (aim_rdm_archive_basis_map_info(archive, i, &map) != AIM_OK ||
+            !aim_h5_rdm_make_name(name, sizeof(name), "map", i) ||
+            !aim_h5_rdm_u64_to_i64(map.n_parent_functions, &np) || !aim_h5_rdm_u64_to_i64(map.n_functions, &nf) ||
+            map.n_parent_functions > (uint64_t)SIZE_MAX || map.n_functions > (uint64_t)SIZE_MAX ||
+            map.n_parent_functions > (uint64_t)(SIZE_MAX / (size_t)map.n_functions)) { ok = 0; break; }
+        nvalues = (size_t)map.n_parent_functions * (size_t)map.n_functions;
+        if (nvalues == 0u || nvalues > SIZE_MAX / sizeof(double)) { ok = 0; break; }
+        int64_t *active = NULL;
+        if (map.active_to_parent) {
+            if (map.n_functions > (uint64_t)(SIZE_MAX / sizeof(int64_t))) { ok = 0; break; }
+            active = (int64_t *)malloc((size_t)map.n_functions * sizeof(int64_t));
+            if (!active) { ok = 0; break; }
+            for (size_t u = 0u; u < (size_t)map.n_functions; ++u) {
+                if (!aim_h5_rdm_u64_to_i64(map.active_to_parent[u], &active[u])) { ok = 0; break; }
+            }
+        }
+        hid_t g = ok ? aim_h5_h5_group_create(g_maps, name) : -1;
+        if (g < 0) ok = 0;
+        if (ok) {
+            hsize_t shape[2] = {(hsize_t)map.n_parent_functions, (hsize_t)map.n_functions};
+            if ((uint64_t)shape[0] != map.n_parent_functions || (uint64_t)shape[1] != map.n_functions) ok = 0;
+            else ok = aim_h5_h5_put_str_scalar(g, "basis_id", map.basis_id) &&
+                aim_h5_h5_put_str_scalar(g, "parent_basis_id", map.parent_basis_id) &&
+                aim_h5_h5_replace_i64_scalar(g, "state_id", map.state_id) &&
+                aim_h5_h5_replace_i64_scalar(g, "n_parent_functions", np) &&
+                aim_h5_h5_replace_i64_scalar(g, "n_functions", nf) &&
+                aim_h5_h5_put_i32_scalar(g, "has_imag", map.coefficients_imag != NULL) &&
+                aim_h5_h5_put_i32_scalar(g, "has_active_to_parent", map.active_to_parent != NULL) &&
+                aim_h5_h5_put_f64_arr(g, "coefficients_real", 2, shape, map.coefficients_real);
+            if (ok && map.coefficients_imag)
+                ok = aim_h5_h5_put_f64_arr(g, "coefficients_imag", 2, shape, map.coefficients_imag);
+            if (ok && map.active_to_parent) {
+                hsize_t n[1] = {(hsize_t)map.n_functions};
+                ok = aim_h5_h5_put_i64_arr(g, "active_to_parent", 1, n, active);
+            }
+        }
+        free(active);
+        if (g >= 0) H5Gclose(g);
+    }
+    if (ok) {
+        const char *basis_id = NULL;
+        int32_t bstatus = aim_rdm_archive_get_wfx_orbital_basis_id(archive, &basis_id);
+        if (bstatus == AIM_OK)
+            ok = aim_h5_h5_put_str_scalar(g_maps, "wfx_orbital_basis_id", basis_id);
+        else if (bstatus != AIM_ERR_UNSUPPORTED) ok = 0;
+    }
+
+    for (size_t i = 0u; ok && i < nr; ++i) {
+        aim_rdm_record record;
+        char name[40];
+        int64_t rank = 0, n_axes = 0, value_count = 0;
+        if (aim_rdm_archive_record_info(archive, i, &record) != AIM_OK ||
+            !aim_h5_rdm_make_name(name, sizeof(name), "record", i) ||
+            !aim_h5_rdm_u64_to_i64(record.rank, &rank) ||
+            !aim_h5_rdm_size_to_i64(record.n_axes, &n_axes) ||
+            !aim_h5_rdm_size_to_i64(record.value_count, &value_count)) { ok = 0; break; }
+        hid_t g = aim_h5_h5_group_create(g_tensors, name);
+        if (g < 0) { ok = 0; break; }
+        ok = aim_h5_h5_replace_i64_scalar(g, "record_id", record.record_id) &&
+             aim_h5_h5_replace_i64_scalar(g, "bra_state_id", record.bra_state_id) &&
+             aim_h5_h5_replace_i64_scalar(g, "ket_state_id", record.ket_state_id) &&
+             aim_h5_h5_replace_i64_scalar(g, "rank", rank) &&
+             aim_h5_h5_replace_i64_scalar(g, "n_axes", n_axes) &&
+             aim_h5_h5_replace_i64_scalar(g, "value_count", value_count) &&
+             aim_h5_h5_put_str_scalar(g, "density_kind", record.density_kind) &&
+             aim_h5_h5_put_str_scalar(g, "normalization", record.normalization) &&
+             aim_h5_h5_put_str_scalar(g, "basis_scope", record.basis_scope) &&
+             aim_h5_h5_put_str_scalar(g, "representation", record.representation) &&
+             aim_h5_h5_put_str_scalar(g, "index_convention", record.index_convention) &&
+             aim_h5_rdm_put_text(g, "source_index_convention", record.source_index_convention) &&
+             aim_h5_h5_put_str_scalar(g, "metric_convention", record.metric_convention) &&
+             aim_h5_rdm_put_text(g, "label", record.label) &&
+             aim_h5_h5_put_i32_scalar(g, "has_source_axis_permutation", record.source_axis_permutation != NULL) &&
+             aim_h5_h5_put_i32_scalar(g, "has_imag", record.imag_values != NULL) &&
+             aim_h5_h5_put_i32_scalar(g, "has_trace", record.has_trace) &&
+             aim_h5_h5_put_i32_scalar(g, "has_expected_trace", record.has_expected_trace) &&
+             aim_h5_h5_put_i32_scalar(g, "trace_verified", record.trace_verified) &&
+             aim_h5_h5_put_f64_scalar(g, "trace_tolerance", record.trace_tolerance) &&
+             aim_h5_h5_put_f64_scalar(g, "trace_real", record.trace_real) &&
+             aim_h5_h5_put_f64_scalar(g, "trace_imag", record.trace_imag) &&
+             aim_h5_h5_put_f64_scalar(g, "expected_trace_real", record.expected_trace_real) &&
+             aim_h5_h5_put_f64_scalar(g, "expected_trace_imag", record.expected_trace_imag);
+        if (ok && record.n_axes > 0u) {
+            int64_t *dimensions = (int64_t *)malloc(record.n_axes * sizeof(int64_t));
+            int64_t *permutation = record.source_axis_permutation
+                ? (int64_t *)malloc(record.n_axes * sizeof(int64_t)) : NULL;
+            if (!dimensions || (record.source_axis_permutation && !permutation)) ok = 0;
+            for (size_t axis = 0u; ok && axis < record.n_axes; ++axis) {
+                if (!aim_h5_rdm_u64_to_i64(record.dimensions[axis], &dimensions[axis]) ||
+                    (permutation && !aim_h5_rdm_u64_to_i64(record.source_axis_permutation[axis], &permutation[axis]))) {
+                    ok = 0; break;
+                }
+                char aname[40];
+                if (axis > (size_t)INT32_MAX || !aim_h5_rdm_make_name(aname, sizeof(aname), "axis", axis)) { ok = 0; break; }
+                hid_t ga = aim_h5_h5_group_create(g, aname);
+                if (ga < 0) { ok = 0; break; }
+                ok = aim_h5_h5_put_i32_scalar(ga, "axis_ordinal", (int32_t)axis) &&
+                     aim_h5_h5_replace_i64_scalar(ga, "dimension", dimensions[axis]) &&
+                     aim_h5_h5_put_str_scalar(ga, "species", record.species_by_axis[axis]) &&
+                     aim_h5_h5_put_str_scalar(ga, "basis_id", record.basis_by_axis[axis]) &&
+                     aim_h5_rdm_put_text(ga, "spin_component", record.spin_component_by_axis[axis]);
+                H5Gclose(ga);
+            }
+            if (ok) {
+                hsize_t ad[1] = {(hsize_t)record.n_axes};
+                ok = aim_h5_h5_put_i64_arr(g, "dimensions", 1, ad, dimensions);
+                if (ok && permutation) ok = aim_h5_h5_put_i64_arr(g, "source_axis_permutation", 1, ad, permutation);
+            }
+            free(dimensions); free(permutation);
+        }
+        if (ok) {
+            hsize_t vd[1] = {(hsize_t)record.value_count};
+            if ((size_t)vd[0] != record.value_count) ok = 0;
+            else ok = aim_h5_h5_put_f64_arr(g, "real_values", 1, vd, record.real_values);
+            if (ok && record.imag_values) ok = aim_h5_h5_put_f64_arr(g, "imag_values", 1, vd, record.imag_values);
+        }
+        H5Gclose(g);
+    }
+
+    for (size_t i = 0u; ok && i < nc; ++i) {
+        aim_rdm_coverage coverage;
+        char name[40];
+        int64_t rank = 0, n_species = 0;
+        if (aim_rdm_archive_coverage_info(archive, i, &coverage) != AIM_OK ||
+            !aim_h5_rdm_make_name(name, sizeof(name), "coverage", i) ||
+            !aim_h5_rdm_u64_to_i64(coverage.rank, &rank) ||
+            !aim_h5_rdm_size_to_i64(coverage.species_count, &n_species)) { ok = 0; break; }
+        hid_t g = aim_h5_h5_group_create(g_coverage, name);
+        if (g < 0) { ok = 0; break; }
+        ok = aim_h5_h5_replace_i64_scalar(g, "state_id", coverage.state_id) &&
+             aim_h5_h5_replace_i64_scalar(g, "rank", rank) &&
+             aim_h5_h5_replace_i64_scalar(g, "species_count", n_species) &&
+             aim_h5_h5_put_str_scalar(g, "density_kind", coverage.density_kind) &&
+             aim_h5_h5_put_str_scalar(g, "status", coverage.status) &&
+             aim_h5_rdm_put_text(g, "reason", coverage.reason);
+        for (size_t leg = 0u; ok && leg < coverage.species_count; ++leg) {
+            char lname[40];
+            if (leg > (size_t)INT32_MAX || !aim_h5_rdm_make_name(lname, sizeof(lname), "species_leg", leg)) { ok = 0; break; }
+            hid_t gl = aim_h5_h5_group_create(g, lname);
+            if (gl < 0) { ok = 0; break; }
+            ok = aim_h5_h5_put_i32_scalar(gl, "leg_ordinal", (int32_t)leg) &&
+                 aim_h5_h5_put_str_scalar(gl, "species", coverage.species_by_leg[leg]);
+            H5Gclose(gl);
+        }
+        H5Gclose(g);
+    }
+
+    if (g_coverage >= 0) H5Gclose(g_coverage);
+    if (g_maps >= 0) H5Gclose(g_maps);
+    if (g_roots >= 0) H5Gclose(g_roots);
+    if (g_tensors >= 0) H5Gclose(g_tensors);
+    if (g_states >= 0) H5Gclose(g_states);
+    aim_rdm_archive_destroy(archive);
+    return ok;
+}
+
+static int aim_h5_store_xc_functional(hid_t g_sys, const char *buf, const char *end)
+{
+    const char *close = NULL;
+    const char *name = "AIM Exchange-Correlation Functional";
+    const char *value = aim_h5_find_tag_span(buf, end, name, &close);
+    if (!value) return !strstr(buf, "<AIM Exchange-Correlation Functional>");
+    size_t capacity = (size_t)(close - value) + 1u;
+    char *text = malloc(capacity);
+    int ok = text && aim_h5_copy_trimmed_tag(buf, end, name, text, capacity) &&
+             text[0] && !strchr(text, '<') && aim_h5_h5_put_str_scalar(g_sys, "xc_functional", text);
+    free(text);
+    return ok;
+}
+
+static int aim_h5_emit_xc_functional(hid_t g_sys, aim_h5_sbuf *sb)
+{
+    if (!aim_h5_h5_link_exists(g_sys, "xc_functional")) return 1;
+    for (size_t cap = 256; cap <= SIZE_MAX / 2u; cap *= 2u) {
+        char *text = malloc(cap);
+        if (!text) return 0;
+        int ok = aim_h5_h5_get_str_scalar(g_sys, "xc_functional", text, cap) && text[0] && !strchr(text, '<');
+        int complete = ok && strlen(text) + 1u < cap;
+        if (complete) aim_h5_sbuf_printf(sb, "<AIM Exchange-Correlation Functional>\n %s\n</AIM Exchange-Correlation Functional>\n", text);
+        free(text);
+        if (!ok || complete) return ok;
+    }
+    return 0;
+}
 
 static int aim_h5_write_unrolled_prims(
     hid_t g_basis, const char *sector_name, int32_t n_prims,
@@ -31,6 +1035,166 @@ static int aim_h5_write_unrolled_prims(
     H5Gclose(gu);
     H5Gclose(gs);
     return ok;
+}
+
+static int aim_h5_write_contracted_shell_archive_data(
+    hid_t g_basis, const char *sector, const aim_wfn_basis_shells *basis)
+{
+    if (!basis) return 0;
+    if (basis->n_shells == 0) return basis->n_primitives == 0;
+    if (basis->n_shells < 0 || basis->n_primitives <= 0 || !basis->center_index ||
+        !basis->angular_momentum || !basis->is_cartesian || !basis->group_index ||
+        !basis->coefficients_are_normalized || !basis->primitive_offsets ||
+        !basis->exponents || !basis->contraction_coefficients) return 0;
+    hid_t g_electronic = H5Gopen2(g_basis, sector, H5P_DEFAULT);
+    hid_t g_shell = g_electronic >= 0 ? aim_h5_h5_group_create(g_electronic, "contracted_shells") : -1;
+    if (g_electronic < 0 || g_shell < 0) {
+        if (g_shell >= 0) H5Gclose(g_shell);
+        if (g_electronic >= 0) H5Gclose(g_electronic);
+        return 0;
+    }
+    hsize_t ds[1] = {(hsize_t)basis->n_shells};
+    hsize_t doff[1] = {(hsize_t)basis->n_shells + 1u};
+    hsize_t dp[1] = {(hsize_t)basis->n_primitives};
+    int ok = aim_h5_h5_put_i32_scalar(g_shell, "n_shell_records", basis->n_shells) &&
+             aim_h5_h5_put_i32_scalar(g_shell, "n_primitives", basis->n_primitives) &&
+             aim_h5_h5_put_i32_arr(g_shell, "center_index", 1, ds, basis->center_index) &&
+             aim_h5_h5_put_i32_arr(g_shell, "angular_momentum", 1, ds, basis->angular_momentum) &&
+             aim_h5_h5_put_i32_arr(g_shell, "is_cartesian", 1, ds, basis->is_cartesian) &&
+             aim_h5_h5_put_i32_arr(g_shell, "group_index", 1, ds, basis->group_index) &&
+             aim_h5_h5_put_i32_arr(g_shell, "coefficients_are_normalized", 1, ds,
+                                   basis->coefficients_are_normalized) &&
+             aim_h5_h5_put_i32_arr(g_shell, "primitive_offsets", 1, doff, basis->primitive_offsets) &&
+             aim_h5_h5_put_f64_arr(g_shell, "exponents", 1, dp, basis->exponents) &&
+             aim_h5_h5_put_f64_arr(g_shell, "contraction_coefficients", 1, dp, basis->contraction_coefficients);
+    H5Gclose(g_shell);
+    H5Gclose(g_electronic);
+    return ok;
+}
+
+static int aim_h5_write_contracted_shell_archive(hid_t g_basis, const aim_wfn *wfn)
+{
+    if (wfn->n_basis_shells == 0) return 1;
+    aim_wfn_basis_shells basis;
+    return aim_wfn_get_basis_shells(wfn, &basis) == AIM_OK &&
+           aim_h5_write_contracted_shell_archive_data(g_basis, "electronic_scalar", &basis);
+}
+
+static int aim_h5_write_contracted_shell_archive_from_wfx(
+    hid_t g_basis, const char *sector, const char *tag_prefix,
+    const char *buf, const char *end, int32_t n_atoms)
+{
+    static const char *const suffixes[5] = {
+        "Record Count", "Records", "Primitive Offsets", "Primitive Exponents", "Contraction Coefficients"};
+    char tags[5][128];
+    int present = 0, fields = 0;
+    for (size_t i = 0; i < 5u; ++i) {
+        int n = snprintf(tags[i], sizeof(tags[i]), "%s %s", tag_prefix, suffixes[i]);
+        if (n < 0 || (size_t)n >= sizeof(tags[i])) return 0;
+        char open[136];
+        n = snprintf(open, sizeof(open), "<%s>", tags[i]);
+        if (n < 0 || (size_t)n >= sizeof(open)) return 0;
+        const char *p = buf;
+        int count = 0;
+        while ((p = strstr(p, open)) != NULL && p < end) {
+            ++count;
+            if (count > 1) return 0;
+            p += (size_t)n;
+        }
+        if (count) { present = 1; ++fields; }
+    }
+    if (!present) return 1;
+    if (fields != 5) return 0;
+    if (!strstr(buf, "<AIM Extended WFX Version>")) return 0;
+
+    int32_t n_shells = 0;
+    if (!aim_h5_block_ints_span(buf, end, tags[0], 1u, &n_shells) ||
+        n_shells <= 0 || n_shells > AIM_MAX_SQUARE) return 0;
+    size_t ns = (size_t)n_shells;
+    if (ns > SIZE_MAX / (6u * sizeof(int32_t)) || ns + 1u > SIZE_MAX / sizeof(int32_t)) return 0;
+    int32_t *records = calloc(6u * ns, sizeof(*records));
+    int32_t *offsets = calloc(ns + 1u, sizeof(*offsets));
+    int32_t *center = NULL, *l = NULL, *cart = NULL, *group = NULL, *normalized = NULL;
+    double *exponents = NULL, *coefficients = NULL;
+    aim_wfn temp;
+    memset(&temp, 0, sizeof(temp));
+    temp.n_atoms = n_atoms;
+    int ok = records && offsets;
+    if (ok) {
+        ok = aim_h5_block_ints_span(buf, end, tags[1], 6u * ns, records) &&
+             aim_h5_block_ints_span(buf, end, tags[2], ns + 1u, offsets);
+    }
+    int32_t n_primitives = (ok) ? offsets[n_shells] : 0;
+    if (ok && (offsets[0] != 0 || n_primitives <= 0 ||
+               (size_t)n_primitives > SIZE_MAX / sizeof(double))) ok = 0;
+    if (ok) {
+        size_t np = (size_t)n_primitives;
+        center = calloc(ns, sizeof(*center));
+        l = calloc(ns, sizeof(*l));
+        cart = calloc(ns, sizeof(*cart));
+        group = calloc(ns, sizeof(*group));
+        normalized = calloc(ns, sizeof(*normalized));
+        exponents = calloc(np, sizeof(*exponents));
+        coefficients = calloc(np, sizeof(*coefficients));
+        ok = center && l && cart && group && normalized && exponents && coefficients;
+    }
+    for (int32_t i = 0; ok && i < n_shells; ++i) {
+        int32_t *r = records + 6u * (size_t)i;
+        if (offsets[i] < 0 || offsets[i + 1] <= offsets[i] || offsets[i + 1] > n_primitives ||
+            r[0] <= 0 || r[0] > n_atoms || r[3] < 0 ||
+            r[5] != offsets[i + 1] - offsets[i]) {
+            ok = 0;
+            break;
+        }
+        center[i] = r[0] - 1;
+        l[i] = r[1];
+        cart[i] = r[2];
+        group[i] = r[3];
+        normalized[i] = r[4];
+    }
+    if (ok) {
+        ok = aim_h5_block_reals_span(buf, end, tags[3], (size_t)n_primitives, exponents) &&
+             aim_h5_block_reals_span(buf, end, tags[4], (size_t)n_primitives, coefficients);
+    }
+    if (ok) {
+        aim_wfn_basis_shells basis = {n_shells, n_primitives, center, l, cart, group, normalized,
+                                      offsets, exponents, coefficients};
+        ok = aim_wfn_set_basis_shells(&temp, &basis) == AIM_OK;
+    }
+    if (ok) {
+        aim_wfn_basis_shells basis;
+        ok = aim_wfn_get_basis_shells(&temp, &basis) == AIM_OK &&
+             aim_h5_write_contracted_shell_archive_data(g_basis, sector, &basis);
+    }
+    free(records); free(offsets); free(center); free(l); free(cart); free(group); free(normalized);
+    free(exponents); free(coefficients);
+    free(temp.basis_shell_center); free(temp.basis_shell_l); free(temp.basis_shell_cart);
+    free(temp.basis_shell_group); free(temp.basis_shell_coeffs_normalized);
+    free(temp.basis_shell_prim_off); free(temp.basis_shell_exponents); free(temp.basis_shell_coefficients);
+    return ok;
+}
+
+/* Check declared tensor extents against the array actually read, without
+ * forming an overflowing product from file-supplied dimensions. */
+static int aim_h5_block_size(size_t available, int32_t dim, int rank, size_t *per)
+{
+    if (dim <= 0) return 0;
+    size_t n = 1;
+    for (int k = 0; k < rank; ++k) {
+        if (n > available / (size_t)dim) return 0;
+        n *= (size_t)dim;
+    }
+    *per = n;
+    return 1;
+}
+
+static int aim_h5_valid_indices(const int32_t *indices, size_t n, int32_t base, int32_t extent)
+{
+    if (!indices || (base != 0 && base != 1)) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (indices[i] < base || indices[i] - base >= extent) return 0;
+    }
+    return 1;
 }
 
 static int aim_h5_write_multicomp_from_wfx(hid_t g_mc, const char *buf, const char *end)
@@ -70,7 +1234,7 @@ static int aim_h5_write_multicomp_from_wfx(hid_t g_mc, const char *buf, const ch
             !aim_h5_copy_trimmed_tag(sp, sp_close, "Species Statistics", stats, sizeof(stats)) ||
             !aim_h5_block_reals_span(sp, sp_close, "Species Particle Count", 1, &npart) ||
             !aim_h5_block_ints_span(sp, sp_close, "Species Number of Primitives", 1, &np) ||
-            np <= 0) {
+            np <= 0 || 3 * (uint64_t)np > (size_t)(sp_close - sp)) {
             ok = 0;
             break;
         }
@@ -96,9 +1260,9 @@ static int aim_h5_write_multicomp_from_wfx(hid_t g_mc, const char *buf, const ch
             for (int32_t mu = 0; mu < np; ++mu) {
                 int32_t e[3] = {0, 0, 0};
                 if (has_lxyz) {
-                    e[0] = plxyz[3 * mu + 0];
-                    e[1] = plxyz[3 * mu + 1];
-                    e[2] = plxyz[3 * mu + 2];
+                    e[0] = plxyz[3 * (size_t)mu + 0];
+                    e[1] = plxyz[3 * (size_t)mu + 1];
+                    e[2] = plxyz[3 * (size_t)mu + 2];
                 } else if (aim_keith_type_to_lxyz(ptyp[mu], e) != AIM_OK) {
                     ok = 0;
                     break;
@@ -129,7 +1293,8 @@ static int aim_h5_write_multicomp_from_wfx(hid_t g_mc, const char *buf, const ch
                      aim_h5_h5_put_f64_arr(gs, "exponents", 1, d_1, exps);
                 if (ok && aim_h5_find_tag_span(sp, sp_close, "Species Natural Orbitals Count", NULL)) {
                     int32_t norb = 0;
-                    if (!aim_h5_block_ints_span(sp, sp_close, "Species Natural Orbitals Count", 1, &norb) || norb <= 0) {
+                    if (!aim_h5_block_ints_span(sp, sp_close, "Species Natural Orbitals Count", 1, &norb) || norb <= 0 ||
+                        (uint64_t)norb * unp > (size_t)(sp_close - sp)) {
                         ok = 0;
                     } else {
                         double *occ = (double *)calloc((size_t)norb, sizeof(double));
@@ -148,7 +1313,7 @@ static int aim_h5_write_multicomp_from_wfx(hid_t g_mc, const char *buf, const ch
                         free(occ); free(moc);
                     }
                 } else if (ok && aim_h5_find_tag_span(sp, sp_close, "Species Primitive 1-RDM", NULL)) {
-                    double *gp = (double *)calloc(unp * unp, sizeof(double));
+                    double *gp = (uint64_t)np * np <= (size_t)(sp_close - sp) ? calloc(unp * unp, sizeof(double)) : NULL;
                     if (!gp || !aim_h5_block_reals_span(sp, sp_close, "Species Primitive 1-RDM", unp * unp, gp)) {
                         ok = 0;
                     } else {
@@ -163,11 +1328,12 @@ static int aim_h5_write_multicomp_from_wfx(hid_t g_mc, const char *buf, const ch
                 if (ok && pea && pea_c) {
                     int32_t edims[2] = {0, 0};
                     const char *pc = pea;
-                    if (!aim_h5_read_ints_cur(&pc, pea_c, 2, edims) || edims[0] <= 0 || edims[1] <= 0) {
+                    size_t ne2 = 0, na2 = 0;
+                    if (!aim_h5_read_ints_cur(&pc, pea_c, 2, edims) ||
+                        !aim_h5_block_size((size_t)(pea_c - pc), edims[0], 2, &ne2) ||
+                        !aim_h5_block_size((size_t)(pea_c - pc) / ne2, edims[1], 2, &na2)) {
                         ok = 0;
                     } else {
-                        size_t ne2 = (size_t)edims[0] * (size_t)edims[0];
-                        size_t na2 = (size_t)edims[1] * (size_t)edims[1];
                         double *gea = (double *)calloc(ne2 * na2, sizeof(double));
                         if (!gea || !aim_h5_read_reals_cur(&pc, pea_c, ne2 * na2, gea)) {
                             ok = 0;
@@ -205,14 +1371,20 @@ static int aim_h5_write_four_component(
         return 0;
     }
 
+    double c_au = AIM_C_AU;
+    if (aim_wfx_hamiltonian_c_light(buf, &c_au) != AIM_OK) return 0;
+
     int32_t n_spinors = 0, n_kp = 0;
     if (!aim_h5_block_ints_span(buf, end, "Kramers Spinor Count", 1, &n_spinors)) {
         if (!aim_h5_block_ints_span(buf, end, "Kramers Pair Spinor Count", 1, &n_kp)) return 0;
+        if (n_kp <= 0 || n_kp > INT32_MAX / 2) return 0;
         n_spinors = 2 * n_kp;
     } else if (!aim_h5_block_ints_span(buf, end, "Kramers Pair Spinor Count", 1, &n_kp)) {
         n_kp = n_spinors / 2;
     }
-    if (n_spinors < 1) return 0;
+    if (n_spinors < 1 || (uint64_t)n_atoms * 3 > len ||
+        (uint64_t)n_spinors * 4 * (uint64_t)n_prim_l > len ||
+        (uint64_t)n_spinors * 4 * (uint64_t)n_prim_s > len) return 0;
 
     double *Z = (double *)calloc((size_t)n_atoms, sizeof(double));
     double *at_num = (double *)calloc((size_t)n_atoms, sizeof(double));
@@ -242,10 +1414,11 @@ static int aim_h5_write_four_component(
             ok = 0;
         }
         for (int32_t i = 0; ok && i < n_prim_l; ++i) {
+            if (lc0[i] < 1 || lc0[i] > n_atoms) { ok = 0; break; }
             lc0[i] -= 1;
             int32_t e[3] = {0, 0, 0};
             if (has_ll) {
-                e[0] = tmp_lxyz[3 * i + 0]; e[1] = tmp_lxyz[3 * i + 1]; e[2] = tmp_lxyz[3 * i + 2];
+                e[0] = tmp_lxyz[3 * (size_t)i + 0]; e[1] = tmp_lxyz[3 * (size_t)i + 1]; e[2] = tmp_lxyz[3 * (size_t)i + 2];
             } else if (aim_keith_type_to_lxyz(lt[i], e) != AIM_OK) {
                 ok = 0;
                 break;
@@ -261,7 +1434,9 @@ static int aim_h5_write_four_component(
              aim_h5_h5_put_f64_arr(g_geom, "atomic_numbers", 1, da, at_num) &&
              aim_h5_h5_put_f64_arr(g_geom, "nuclear_charges", 1, da, Z) &&
              aim_h5_h5_put_f64_arr(g_geom, "coordinates_bohr", 2, dc, xyz) &&
-             aim_h5_write_unrolled_prims(g_basis, "electronic_large", n_prim_l, lc0, llx, lly, llz, le, NULL);
+             aim_h5_write_unrolled_prims(g_basis, "electronic_large", n_prim_l, lc0, llx, lly, llz, le, NULL) &&
+             aim_h5_write_contracted_shell_archive_from_wfx(
+                 g_basis, "electronic_large", "AIM Large Basis Shell", buf, end, n_atoms);
         double *gnu = (double *)calloc((size_t)n_atoms, sizeof(double));
         if (ok && gnu && aim_h5_block_reals_span(buf, end, "Nuclear Gaussian Exponents", (size_t)n_atoms, gnu)) {
             ok = aim_h5_h5_put_f64_arr(g_geom, "nuclear_gaussian_exponents", 1, da, gnu);
@@ -293,10 +1468,11 @@ static int aim_h5_write_four_component(
                 ok = 0;
             }
             for (int32_t i = 0; ok && i < n_prim_s; ++i) {
+                if (sc0[i] < 1 || sc0[i] > n_atoms) { ok = 0; break; }
                 sc0[i] -= 1;
                 int32_t e[3] = {0, 0, 0};
                 if (has_sl) {
-                    e[0] = tmp_sl[3 * i + 0]; e[1] = tmp_sl[3 * i + 1]; e[2] = tmp_sl[3 * i + 2];
+                    e[0] = tmp_sl[3 * (size_t)i + 0]; e[1] = tmp_sl[3 * (size_t)i + 1]; e[2] = tmp_sl[3 * (size_t)i + 2];
                 } else if (aim_keith_type_to_lxyz(st[i], e) != AIM_OK) {
                     ok = 0;
                     break;
@@ -308,23 +1484,28 @@ static int aim_h5_write_four_component(
         }
         free(sc0); free(st); free(slx); free(sly); free(slz); free(se);
     }
+    if (ok) {
+        ok = aim_h5_write_contracted_shell_archive_from_wfx(
+            g_basis, "electronic_small", "AIM Small Basis Shell", buf, end, n_atoms);
+    }
 
     if (ok) {
         char title[256] = "AIM 4c Wavefunction", kw[128] = "GTO", model[128] = "Dirac-Coulomb";
         char ham[64] = {0}, ksm[32] = {0}, pga_ver[128] = {0}, aim_ver[128] = {0};
-        double net_chg = 0.0, etot = 0.0, vir = 2.0, c_au = AIM_C_AU;
+        double net_chg = 0.0, etot = NAN, vir = NAN;
         int32_t na = 0, nb = 0, mult = 1, npert = 0;
         (void)aim_h5_copy_trimmed_tag(buf, end, "Title", title, sizeof(title));
         (void)aim_h5_copy_trimmed_tag(buf, end, "Keywords", kw, sizeof(kw));
         (void)aim_h5_copy_trimmed_tag(buf, end, "Model", model, sizeof(model));
-        (void)aim_h5_copy_trimmed_tag(buf, end, "Relativistic Hamiltonian", ham, sizeof(ham));
+        aim_wfx_hamiltonian(buf, ham, sizeof(ham));
         (void)aim_h5_copy_trimmed_tag(buf, end, "Kramers Symmetry Mode", ksm, sizeof(ksm));
         (void)aim_h5_copy_trimmed_tag(buf, end, "PGA Extended WFX Version", pga_ver, sizeof(pga_ver));
         (void)aim_h5_copy_trimmed_tag(buf, end, "AIM Extended WFX Version", aim_ver, sizeof(aim_ver));
         (void)aim_h5_block_reals_span(buf, end, "Net Charge", 1, &net_chg);
-        (void)aim_h5_block_reals_span(buf, end, "Energy = T + Vne + Vee + Vnn", 1, &etot);
-        (void)aim_h5_block_reals_span(buf, end, "Virial Ratio (-V/T)", 1, &vir);
-        (void)aim_h5_block_reals_span(buf, end, "Speed of Light au", 1, &c_au);
+        const char *energy_tag = "Energy = T + Vne + Vee + Vnn";
+        const char *virial_tag = "Virial Ratio (-V/T)";
+        int has_energy = aim_h5_find_tag_span(buf, end, energy_tag, NULL) != NULL;
+        int has_virial = aim_h5_find_tag_span(buf, end, virial_tag, NULL) != NULL;
 
         (void)aim_h5_h5_put_str_attr(fid, "title", title);
         ok = aim_h5_h5_put_str_scalar(g_sys, "title", title) &&
@@ -332,9 +1513,11 @@ static int aim_h5_write_four_component(
              aim_h5_h5_put_str_scalar(g_sys, "model", model) &&
              aim_h5_h5_put_f64_scalar(g_sys, "net_charge", net_chg) &&
              aim_h5_h5_put_f64_scalar(g_sys, "n_electrons", n_elec_d) &&
-             aim_h5_h5_put_f64_scalar(g_sys, "energy_hartree", etot) &&
-             aim_h5_h5_put_f64_scalar(g_sys, "virial_ratio", vir) &&
-             aim_h5_h5_put_i32_scalar(g_sys, "is_four_component", 1) &&
+             (!has_energy || (aim_h5_block_reals_span(buf, end, energy_tag, 1, &etot) &&
+                              isfinite(etot) && aim_h5_h5_put_f64_scalar(g_sys, "energy_hartree", etot))) &&
+             (!has_virial || (aim_h5_block_reals_span(buf, end, virial_tag, 1, &vir) &&
+                              isfinite(vir) && aim_h5_h5_put_f64_scalar(g_sys, "virial_ratio", vir))) &&
+             aim_h5_h5_put_i32_scalar(g_sys, "is_four_component", aim_wfx_is_four_component(buf)) &&
              aim_h5_h5_put_i32_scalar(g_sys, "is_spinor", 1) &&
              aim_h5_h5_put_i32_scalar(g_sys, "is_spin_free", 0) &&
              aim_h5_h5_put_f64_scalar(g_sys, "c_au", c_au);
@@ -350,6 +1533,7 @@ static int aim_h5_write_four_component(
         if (ok && aim_h5_block_ints_span(buf, end, "Number of Perturbations", 1, &npert)) {
             ok = aim_h5_h5_put_i32_scalar(g_sys, "n_perturbations", npert);
         }
+        if (ok) ok = aim_h5_store_xc_functional(g_sys, buf, end);
         if (ok && ham[0]) ok = aim_h5_h5_put_str_scalar(g_sys, "relativistic_hamiltonian", ham);
         if (ok && ksm[0]) ok = aim_h5_h5_put_str_scalar(g_sys, "kramers_symmetry_mode", ksm);
         if (ok && pga_ver[0]) ok = aim_h5_h5_put_str_scalar(g_sys, "pga_extended_wfx_version", pga_ver);
@@ -364,6 +1548,7 @@ static int aim_h5_write_four_component(
     if (ok) {
         int32_t nmo = 0;
         if (aim_h5_block_ints_span(buf, end, "Number of Occupied Molecular Orbitals", 1, &nmo) && nmo > 0) {
+            if ((uint64_t)nmo * (uint64_t)n_prim_l > len) return 0;
             const char *mc_c = NULL;
             const char *mc_b = aim_h5_find_tag_span(buf, end, "Molecular Orbital Primitive Coefficients", &mc_c);
             double *occ = (double *)calloc((size_t)nmo, sizeof(double));
@@ -517,12 +1702,13 @@ static int aim_h5_write_four_component(
                 if (gk1 < 0) {
                     ok = 0;
                 } else {
-                    size_t nmat = (size_t)n_spinors * (size_t)n_spinors;
+                    size_t nmat = 0;
+                    int fits = aim_h5_block_size((size_t)(sec_c - sec_b) / (size_t)nblk, n_spinors, 2, &nmat);
                     int32_t *st_idx = (int32_t *)calloc((size_t)nblk, sizeof(int32_t));
                     int32_t *dim_a = (int32_t *)calloc((size_t)nblk, sizeof(int32_t));
                     char *kbuf = (char *)calloc((size_t)nblk * 64u, 1u);
-                    double *dre = (double *)calloc((size_t)nblk * nmat, sizeof(double));
-                    double *dim = (double *)calloc((size_t)nblk * nmat, sizeof(double));
+                    double *dre = fits ? calloc((size_t)nblk * nmat, sizeof(double)) : NULL;
+                    double *dim = fits ? calloc((size_t)nblk * nmat, sizeof(double)) : NULL;
                     ok = st_idx && dim_a && kbuf && dre && dim;
                     cur = sec_b;
                     for (int32_t b = 0; ok && b < nblk; ++b) {
@@ -530,15 +1716,14 @@ static int aim_h5_write_four_component(
                         const char *bb = aim_h5_find_tag_span(cur, sec_c, "KRDM Block", &bc);
                         if (!bb || !bc) { ok = 0; break; }
                         const char *hcur = bb;
-                        char st_tok[32], kd_tok[64], dm_tok[32];
-                        if (!aim_h5_read_token_cur(&hcur, bc, st_tok, sizeof(st_tok)) ||
+                        int32_t sv = 0, dv = 0;
+                        char kd_tok[64];
+                        if (!aim_h5_read_ints_cur(&hcur, bc, 1, &sv) ||
                             !aim_h5_read_token_cur(&hcur, bc, kd_tok, sizeof(kd_tok)) ||
-                            !aim_h5_read_token_cur(&hcur, bc, dm_tok, sizeof(dm_tok))) {
+                            !aim_h5_read_ints_cur(&hcur, bc, 1, &dv)) {
                             ok = 0;
                             break;
                         }
-                        int32_t sv = (int32_t)strtol(st_tok, NULL, 10);
-                        int32_t dv = (int32_t)strtol(dm_tok, NULL, 10);
                         if (sv < 1 || dv != n_spinors) { ok = 0; break; }
                         st_idx[b] = sv - 1;
                         dim_a[b] = dv;
@@ -579,7 +1764,8 @@ static int aim_h5_write_four_component(
             } else if (hdr[1] > 0) {
                 int32_t n_roots = hdr[0], n_act = hdr[1], n_sp_h = hdr[2];
                 int32_t *amap = (int32_t *)calloc((size_t)n_act, sizeof(int32_t));
-                if (!amap || !aim_h5_block_ints_span(cur, sec_c, "Active Spinor Map", (size_t)n_act, amap)) {
+                if (!amap || !aim_h5_block_ints_span(cur, sec_c, "Active Spinor Map", (size_t)n_act, amap) ||
+                    !aim_h5_valid_indices(amap, (size_t)n_act, 1, n_spinors)) {
                     ok = 0;
                 } else {
                     for (int32_t u = 0; u < n_act; ++u) amap[u] -= 1;
@@ -596,9 +1782,10 @@ static int aim_h5_write_four_component(
                     if (gk2 < 0) {
                         ok = 0;
                     } else {
-                        size_t n4 = (size_t)n_act * (size_t)n_act * (size_t)n_act * (size_t)n_act;
+                        size_t n4 = 0;
+                        int fits = !nblk || aim_h5_block_size((size_t)(sec_c - cur) / (size_t)nblk, n_act, 4, &n4);
                         hsize_t dam[1] = {(hsize_t)n_act};
-                        ok = aim_h5_h5_put_i32_scalar(gk2, "n_roots", n_roots) &&
+                        ok = fits && aim_h5_h5_put_i32_scalar(gk2, "n_roots", n_roots) &&
                              aim_h5_h5_put_i32_scalar(gk2, "n_active", n_act) &&
                              aim_h5_h5_put_i32_scalar(gk2, "n_spinors", n_sp_h) &&
                              aim_h5_h5_put_i32_arr(gk2, "active_spinor_map", 1, dam, amap) &&
@@ -615,15 +1802,14 @@ static int aim_h5_write_four_component(
                                 const char *bb = aim_h5_find_tag_span(bcur, sec_c, "K2RDM Block", &bc);
                                 if (!bb || !bc) { ok = 0; break; }
                                 const char *hcur = bb;
-                                char st_tok[32], kd_tok[64], dm_tok[32];
-                                if (!aim_h5_read_token_cur(&hcur, bc, st_tok, sizeof(st_tok)) ||
+                                int32_t sv = 0, dv = 0;
+                                char kd_tok[64];
+                                if (!aim_h5_read_ints_cur(&hcur, bc, 1, &sv) ||
                                     !aim_h5_read_token_cur(&hcur, bc, kd_tok, sizeof(kd_tok)) ||
-                                    !aim_h5_read_token_cur(&hcur, bc, dm_tok, sizeof(dm_tok))) {
+                                    !aim_h5_read_ints_cur(&hcur, bc, 1, &dv)) {
                                     ok = 0;
                                     break;
                                 }
-                                int32_t sv = (int32_t)strtol(st_tok, NULL, 10);
-                                int32_t dv = (int32_t)strtol(dm_tok, NULL, 10);
                                 if (sv < 1 || dv != n_act) { ok = 0; break; }
                                 st_idx[b] = sv - 1;
                                 (void)snprintf(kbuf + (size_t)b * 64u, 64u, "%s", kd_tok);
@@ -673,36 +1859,19 @@ static int aim_h5_write_four_component(
         }
     }
 
-    /* Optional EM fields inside 4c WFX -> /fields */
+    /* The scalar and spinor WFX records share the same field, time, and
+     * velocity blocks. Keep their native HDF representation identical. */
     if (ok) {
-        double ef[3] = {0.0, 0.0, 0.0}, bf[3] = {0.0, 0.0, 0.0};
-        const char *emc = NULL;
-        const char *emb = aim_h5_find_tag_span(buf, end, "External Electromagnetic Fields", &emc);
-        if (emb && emc) {
-            double eb[6] = {0};
-            const char *cur = emb;
-            if (aim_h5_read_reals_cur(&cur, emc, 6, eb)) {
-                memcpy(ef, eb, 3u * sizeof(double));
-                memcpy(bf, eb + 3, 3u * sizeof(double));
-            }
+        aim_wfn *fields = calloc(1, sizeof(*fields));
+        if (!fields) return 0;
+        fields->n_atoms = n_atoms;
+        aim_em_target em = aim_wfx_bind_wfn_em(fields);
+        ok = aim_wfx_parse_em_extensions(buf, len, &em) == AIM_OK && aim_h5_write_wfn_fields(g_fields, fields);
+        if (ok && fields->nuclear_vel) {
+            hsize_t shape[2] = {(hsize_t)n_atoms, 3};
+            ok = aim_h5_h5_put_f64_arr(g_geom, "nuclear_velocities_au", 2, shape, fields->nuclear_vel);
         }
-        (void)aim_h5_block_reals_span(buf, end, "External Electric Field", 3, ef);
-        (void)aim_h5_block_reals_span(buf, end, "External Magnetic Field", 3, bf);
-        hsize_t d3[1] = {3};
-        ok = aim_h5_h5_put_i32_scalar(g_fields, "has_ext_field_frame", 0) &&
-             aim_h5_h5_put_f64_arr(g_fields, "ext_efield_au", 1, d3, ef) &&
-             aim_h5_h5_put_f64_arr(g_fields, "ext_bfield_au", 1, d3, bf);
-        double go[3] = {0}, vp[3] = {0};
-        if (ok && aim_h5_block_reals_span(buf, end, "Field Gauge Origin", 3, go)) {
-            ok = aim_h5_h5_put_f64_arr(g_fields, "gauge_origin_bohr", 1, d3, go);
-        }
-        if (ok && aim_h5_block_reals_span(buf, end, "External Vector Potential", 3, vp)) {
-            ok = aim_h5_h5_put_f64_arr(g_fields, "vector_potential_au", 1, d3, vp);
-        }
-        int32_t giao = 0;
-        if (ok && aim_h5_block_ints_span(buf, end, "London GIAO Flag", 1, &giao)) {
-            ok = aim_h5_h5_put_i32_scalar(g_fields, "london_giao", giao);
-        }
+        aim_wfn_destroy(fields);
     }
     (void)g_resp;
     return ok;
@@ -792,9 +1961,9 @@ static int aim_h5_write_scalar_or_wide(
                 for (int32_t ip = 0; ok && ip < n_prims; ++ip) {
                     ctr0[ip] -= 1;
                     if (has_lxyz) {
-                        lx[ip] = lxyz_file[3 * ip + 0];
-                        ly[ip] = lxyz_file[3 * ip + 1];
-                        lz[ip] = lxyz_file[3 * ip + 2];
+                        lx[ip] = lxyz_file[3 * (size_t)ip + 0];
+                        ly[ip] = lxyz_file[3 * (size_t)ip + 1];
+                        lz[ip] = lxyz_file[3 * (size_t)ip + 2];
                     } else if (wfn->nao == n_prims) {
                         /* Honor any d..i shell ordering repair performed during wfn load */
                         lx[ip] = wfn->terms[ip].exp_xyz[0];
@@ -869,9 +2038,9 @@ static int aim_h5_write_scalar_or_wide(
                 ok = 0;
             } else {
                 for (int32_t i = 0; i < n_prims; ++i) {
-                    lx[i] = plxyz[3 * i + 0];
-                    ly[i] = plxyz[3 * i + 1];
-                    lz[i] = plxyz[3 * i + 2];
+                    lx[i] = plxyz[3 * (size_t)i + 0];
+                    ly[i] = plxyz[3 * (size_t)i + 1];
+                    lz[i] = plxyz[3 * (size_t)i + 2];
                 }
                 memcpy(occ, wfn->no_occ, (size_t)n_mo_occ * sizeof(double));
             }
@@ -943,6 +2112,7 @@ static int aim_h5_write_scalar_or_wide(
              aim_h5_h5_put_f64_scalar(g_sys, "horizon_lambda_c", wfn->horizon_lambda_c) &&
              aim_h5_h5_put_i32_scalar(g_sys, "pair_density_unavailable", file_has_pair_unavail ? 1 : 0) &&
              aim_h5_h5_put_i32_scalar(g_sys, "no_exchange", file_has_no_exch ? 1 : 0);
+        if (ok && has_nuclei) ok = aim_h5_store_xc_functional(g_sys, buf, end);
         if (ok && has_file_xc_tier) {
             ok = aim_h5_h5_put_i32_scalar(g_sys, "xc_tier", file_xc_tier);
         }
@@ -967,7 +2137,8 @@ static int aim_h5_write_scalar_or_wide(
 
     if (ok) {
         /* /basis/electronic_scalar/unrolled_primitives (+ optional /basis/edf) */
-        ok = aim_h5_write_unrolled_prims(g_basis, "electronic_scalar", n_prims, ctr0, lx, ly, lz, exps, NULL);
+        ok = aim_h5_write_unrolled_prims(g_basis, "electronic_scalar", n_prims, ctr0, lx, ly, lz, exps, NULL) &&
+             aim_h5_write_contracted_shell_archive(g_basis, wfn);
         if (ok && wfn->n_edf > 0 && wfn->edf_terms) {
             int32_t ne = wfn->n_edf;
             size_t une = (size_t)ne;
@@ -982,9 +2153,9 @@ static int aim_h5_write_scalar_or_wide(
                     int32_t best_a = 0;
                     double best_d2 = 1e300;
                     for (int32_t a = 0; a < n_atoms; ++a) {
-                        double dx = wfn->edf_terms[i].center[0] - wfn->atom_xyz[3 * a + 0];
-                        double dy = wfn->edf_terms[i].center[1] - wfn->atom_xyz[3 * a + 1];
-                        double dz = wfn->edf_terms[i].center[2] - wfn->atom_xyz[3 * a + 2];
+                        double dx = wfn->edf_terms[i].center[0] - wfn->atom_xyz[3 * (size_t)a + 0];
+                        double dy = wfn->edf_terms[i].center[1] - wfn->atom_xyz[3 * (size_t)a + 1];
+                        double dz = wfn->edf_terms[i].center[2] - wfn->atom_xyz[3 * (size_t)a + 2];
                         double d2 = dx * dx + dy * dy + dz * dz;
                         if (d2 < best_d2) { best_d2 = d2; best_a = a; }
                     }
@@ -1093,10 +2264,11 @@ static int aim_h5_write_scalar_or_wide(
                 if (gss < 0) {
                     ok = 0;
                 } else {
-                    size_t n2 = (size_t)n_ext_dim * (size_t)n_ext_dim;
+                    size_t n2 = 0;
+                    int fits = aim_h5_block_size((size_t)(ss_c - ss_b) / (size_t)nblk, n_ext_dim, 2, &n2);
                     int32_t *st_idx = (int32_t *)calloc((size_t)nblk, sizeof(int32_t));
                     char *kbuf = (char *)calloc((size_t)nblk * 32u, 1u);
-                    double *mats = (double *)calloc((size_t)nblk * n2, sizeof(double));
+                    double *mats = fits ? calloc((size_t)nblk * n2, sizeof(double)) : NULL;
                     ok = st_idx && kbuf && mats;
                     cur = ss_b;
                     for (int32_t b = 0; ok && b < nblk; ++b) {
@@ -1104,13 +2276,13 @@ static int aim_h5_write_scalar_or_wide(
                         const char *bb = aim_h5_find_tag_span(cur, ss_c, "RDM Block", &bc);
                         if (!bb || !bc) { ok = 0; break; }
                         const char *hcur = bb;
-                        char st_tok[32], kd_tok[32];
-                        if (!aim_h5_read_token_cur(&hcur, bc, st_tok, sizeof(st_tok)) ||
+                        int32_t sv = 0;
+                        char kd_tok[32];
+                        if (!aim_h5_read_ints_cur(&hcur, bc, 1, &sv) ||
                             !aim_h5_read_token_cur(&hcur, bc, kd_tok, sizeof(kd_tok))) {
                             ok = 0;
                             break;
                         }
-                        int32_t sv = (int32_t)strtol(st_tok, NULL, 10);
                         if (sv < 1) { ok = 0; break; }
                         st_idx[b] = sv - 1;
                         (void)snprintf(kbuf + (size_t)b * 32u, 32u, "%s", kd_tok);
@@ -1154,7 +2326,8 @@ static int aim_h5_write_scalar_or_wide(
                     ok = aim_h5_h5_put_i32_scalar(ga2, "n_active", n_act);
                     if (ok && n_act > 0) {
                         int32_t *aidx = (int32_t *)calloc((size_t)n_act, sizeof(int32_t));
-                        if (!aidx || !aim_h5_read_ints_cur(&cur, a2_c, (size_t)n_act, aidx)) {
+                        if (!aidx || !aim_h5_read_ints_cur(&cur, a2_c, (size_t)n_act, aidx) ||
+                            !aim_h5_valid_indices(aidx, (size_t)n_act, 1, n_ext_dim)) {
                             ok = 0;
                         } else {
                             for (int32_t u = 0; u < n_act; ++u) aidx[u] -= 1;
@@ -1172,9 +2345,10 @@ static int aim_h5_write_scalar_or_wide(
                                 }
                                 ok = aim_h5_h5_put_i32_scalar(ga2, "block_count", nblk);
                                 if (ok && nblk > 0) {
-                                    size_t n4 = (size_t)n_act * (size_t)n_act * (size_t)n_act * (size_t)n_act;
+                                    size_t n4 = 0;
+                                    int fits = aim_h5_block_size((size_t)(a2_c - cur) / (size_t)nblk, n_act, 4, &n4);
                                     int32_t *st_idx = (int32_t *)calloc((size_t)nblk, sizeof(int32_t));
-                                    double *tens = (double *)calloc((size_t)nblk * n4, sizeof(double));
+                                    double *tens = fits ? calloc((size_t)nblk * n4, sizeof(double)) : NULL;
                                     ok = st_idx && tens;
                                     bcur = cur;
                                     for (int32_t b = 0; ok && b < nblk; ++b) {
@@ -1221,6 +2395,53 @@ static int aim_h5_write_scalar_or_wide(
 
 
 
+/* Canonical groups describe the first instant. Later instants are standalone
+ * WFX records, so a sparse overlay inherits only its original shared fields. */
+static int32_t aim_h5_store_trajectory(hid_t traj, const char *raw, size_t len, char **first, size_t *first_len)
+{
+    int32_t count = 0;
+    int32_t rc = aim_wfx_collect_frames(raw, NULL, NULL, NULL, NULL, &count);
+    if (rc != AIM_OK || count < 1) return rc != AIM_OK ? rc : AIM_ERR_PARSE;
+    if (!aim_h5_h5_put_i32_scalar(traj, "wfx_frame_count", count)) return AIM_ERR_IO;
+    for (int32_t i = 0; i < count; ++i) {
+        char *frame = NULL;
+        size_t length = 0;
+        rc = aim_wfx_materialize_frame(raw, len, i, &frame, &length, NULL, NULL);
+        if (rc != AIM_OK) return rc;
+        char name[40];
+        snprintf(name, sizeof(name), "frame_%d_wfx", (int)i);
+        const hsize_t dims[1] = {(hsize_t)length};
+        if (!length || (size_t)dims[0] != length ||
+            !aim_h5_h5_put_u8_arr(traj, name, 1, dims, (const uint8_t *)frame)) {
+            free(frame);
+            return AIM_ERR_IO;
+        }
+        /* Keep a structured copy of every frame's state/RDM catalog alongside
+         * the standalone WFX snapshot. The top-level /rdm group remains the
+         * canonical first-frame view used by existing consumers. */
+        char frame_group_name[40];
+        (void)snprintf(frame_group_name, sizeof(frame_group_name), "frame_%020d", (int)i);
+        hid_t g_frame = aim_h5_h5_group_create(traj, frame_group_name);
+        hid_t g_frame_rdm = g_frame >= 0 ? aim_h5_h5_group_create(g_frame, "rdm") : -1;
+        int frame_ok = g_frame >= 0 && g_frame_rdm >= 0 &&
+                       aim_h5_h5_put_i32_scalar(g_frame, "frame_index", i) &&
+                       aim_h5_rdm_write_archive(g_frame_rdm, frame) &&
+                       aim_h5_h5_put_i32_scalar(g_frame,
+                           "has_structured_rdm", aim_h5_h5_link_exists(g_frame_rdm, "schema_version"));
+        if (g_frame_rdm >= 0) H5Gclose(g_frame_rdm);
+        if (g_frame >= 0) H5Gclose(g_frame);
+        if (!frame_ok) {
+            free(frame);
+            return AIM_ERR_IO;
+        }
+        if (i == 0) {
+            *first = frame;
+            *first_len = length;
+        } else free(frame);
+    }
+    return AIM_OK;
+}
+
 static int32_t aim_h5_write_raw_wfx_into_mol_root(
     hid_t file_root, hid_t mol_root, const char *raw_buf, size_t raw_len, const char *title_opt)
 {
@@ -1261,19 +2482,32 @@ static int32_t aim_h5_write_raw_wfx_into_mol_root(
              aim_h5_h5_put_str_scalar(g_meta, "format_version", "1.0.0");
     }
 
-    int is_4c = (strstr(raw_buf, "<Small Component Primitive Count>") != NULL) ||
-                (strstr(raw_buf, "<Quaternion Kramers Spinor Basis>") != NULL);
+    char *first = NULL;
+    size_t first_len = raw_len;
+    int32_t frame_rc = AIM_OK;
+    if (ok && aim_wfx_has_frames(raw_buf)) {
+        frame_rc = aim_h5_store_trajectory(g_traj, raw_buf, raw_len, &first, &first_len);
+        ok = frame_rc == AIM_OK;
+    } else if (ok) {
+        ok = aim_h5_h5_put_i32_scalar(g_traj, "wfx_frame_count", 0);
+    }
+    const char *canonical = first ? first : raw_buf;
+    int is_4c = (strstr(canonical, "<Small Component Primitive Count>") != NULL) ||
+                (strstr(canonical, "<Quaternion Kramers Spinor Basis>") != NULL);
     if (ok) {
         if (is_4c) {
             if (file_root == mol_root) (void)aim_h5_h5_replace_str_attr(file_root, "source_format", "PGA-WFX-2.0");
             (void)aim_h5_h5_replace_str_attr(mol_root, "source_format", "PGA-WFX-2.0");
             ok = aim_h5_write_four_component(mol_root, g_geom, g_sys, g_bas, g_orb, g_rdm,
-                                            g_fld, g_meta, g_resp, raw_buf, raw_len);
+                                            g_fld, g_meta, g_resp, canonical, first_len);
         } else {
             ok = aim_h5_write_scalar_or_wide(mol_root, g_geom, g_sys, g_bas, g_orb, g_rdm,
-                                            g_fld, g_mc, g_meta, raw_buf, raw_len);
+                                            g_fld, g_mc, g_meta, canonical, first_len);
         }
     }
+    if (ok) ok = aim_h5_rdm_write_archive(g_rdm, canonical);
+
+    free(first);
 
     if (ok && title_opt && *title_opt && g_meta >= 0) {
         (void)aim_h5_h5_replace_str_scalar(g_meta, "molecule_title", title_opt);
@@ -1300,7 +2534,7 @@ static int32_t aim_h5_write_raw_wfx_into_mol_root(
     if (g_sys    >= 0) H5Gclose(g_sys);
     if (g_geom   >= 0) H5Gclose(g_geom);
 
-    return ok ? AIM_OK : AIM_ERR_PARSE;
+    return ok ? AIM_OK : (frame_rc != AIM_OK ? frame_rc : AIM_ERR_PARSE);
 }
 
 static int32_t aim_h5_add_raw_wfx_molecule_locked(
@@ -1348,17 +2582,22 @@ static int32_t aim_h5_add_raw_wfx_molecule_locked(
         if (gm < 0) {
             rc = AIM_ERR_IO;
         } else {
-            aim_h5_h5_delete_if_exists(gm, mol_id);
-            hid_t mol_gid = aim_h5_h5_group_create(gm, mol_id);
-            if (mol_gid < 0) {
-                rc = AIM_ERR_IO;
-            } else {
-                rc = aim_h5_write_raw_wfx_into_mol_root(fid, mol_gid, raw_buf, raw_len, title_opt);
-                H5Gclose(mol_gid);
-                if (rc != AIM_OK) {
-                    aim_h5_h5_delete_if_exists(gm, mol_id);
+            hid_t gcpl = aim_h5_make_gcpl();
+            hid_t fresh = gcpl >= 0 ? H5Gcreate_anon(gm, gcpl, H5P_DEFAULT) : -1;
+            if (gcpl >= 0) H5Pclose(gcpl);
+            rc = fresh >= 0 ? aim_h5_write_raw_wfx_into_mol_root(fid, fresh, raw_buf, raw_len, title_opt)
+                            : AIM_ERR_IO;
+            if (rc == AIM_OK) {
+                int has_old = aim_h5_h5_link_exists(gm, mol_id);
+                hid_t old = has_old ? H5Oopen(gm, mol_id, H5P_DEFAULT) : -1;
+                if (has_old && (old < 0 || H5Ldelete(gm, mol_id, H5P_DEFAULT) < 0)) rc = AIM_ERR_IO;
+                else if (H5Olink(fresh, gm, mol_id, H5P_DEFAULT, H5P_DEFAULT) < 0) {
+                    if (old >= 0) (void)H5Olink(old, gm, mol_id, H5P_DEFAULT, H5P_DEFAULT);
+                    rc = AIM_ERR_IO;
                 }
+                if (old >= 0) H5Oclose(old);
             }
+            if (fresh >= 0) H5Gclose(fresh);
             H5Gclose(gm);
         }
         if (rc == AIM_OK) {
@@ -1449,13 +2688,23 @@ static int aim_h5_read_i64_cur(const char **cur, const char *end, size_t n, int6
         while (p < end && isspace((unsigned char)*p)) ++p;
         if (p >= end || *p == '<') return 0;
         char *e = NULL;
+        errno = 0;
         long long v = strtoll(p, &e, 10);
-        if (e == p || (e < end && !isspace((unsigned char)*e) && *e != '<')) return 0;
+        if (errno == ERANGE || v < INT64_MIN || v > INT64_MAX || e == p || (e < end && !isspace((unsigned char)*e) && *e != '<')) return 0;
         out[i] = (int64_t)v;
         p = e;
     }
     *cur = p;
     return 1;
+}
+
+static double *aim_h5_read_iqa_vector(hid_t group, const char *name, size_t count, int *ok)
+{
+    if (!aim_h5_h5_link_exists(group, name)) return NULL;
+    size_t n = 0;
+    double *v = aim_h5_h5_read_f64_all(group, name, NULL, NULL, &n);
+    if (!v || n != count) { free(v); *ok = 0; return NULL; }
+    return v;
 }
 
 static int aim_h5_read_aim_iqa_block_data(
@@ -1471,18 +2720,18 @@ static int aim_h5_read_aim_iqa_block_data(
     *a4c_out = NULL;
     *r4c_out = NULL;
 
+    int valid = 1;
     for (int m = 0; m < 8; ++m) {
         int32_t nr = 0, nc = 0;
-        if (aim_h5_read_iqa_matrix(h5_path, mnames[m], &nr, &nc, 0, NULL) == AIM_OK && nr > 0 && nc > 0) {
-            size_t tot = (size_t)nr * (size_t)nc;
-            double *buf = (double *)malloc(tot * sizeof(double));
-            if (buf) {
-                if (aim_h5_read_iqa_matrix(h5_path, mnames[m], &nr, &nc, tot, buf) == AIM_OK) {
-                    mats_out[m] = buf;
-                } else {
-                    free(buf);
-                }
-            }
+        int32_t rc = aim_h5_read_iqa_matrix(h5_path, mnames[m], &nr, &nc, 0, NULL);
+        if (rc == AIM_ERR_UNSUPPORTED) continue;
+        if (rc != AIM_OK || nr != nat || nc != (m == 0 ? 1 : nat) ||
+            nr <= 0 || (size_t)nr > SIZE_MAX / sizeof(double) / (size_t)nc) { valid = 0; break; }
+        size_t count = (size_t)nr * (size_t)nc;
+        mats_out[m] = (double *)malloc(count * sizeof(double));
+        if (!mats_out[m] || aim_h5_read_iqa_matrix(h5_path, mnames[m], &nr, &nc, count, mats_out[m]) != AIM_OK) {
+            valid = 0;
+            break;
         }
     }
 
@@ -1500,33 +2749,35 @@ static int aim_h5_read_aim_iqa_block_data(
             (void)aim_h5_h5_get_i32_scalar(giqa, "n_atoms", &n_at_iqa);
             (void)aim_h5_h5_get_i32_scalar(giqa, "is_four_component", &is4c);
             *is_4c_out = is4c ? 1 : 0;
-            if (is4c && n_at_iqa > 0 && aim_h5_h5_link_exists(giqa, "4c_T_dirac")) {
+            if (n_at_iqa != nat) valid = 0;
+            if (valid && is4c && n_at_iqa > 0 && aim_h5_h5_link_exists(giqa, "4c_T_dirac")) {
                 aim_4c_atom_iqa *a4 = (aim_4c_atom_iqa *)calloc((size_t)n_at_iqa, sizeof(aim_4c_atom_iqa));
                 if (a4) {
                     size_t n = (size_t)n_at_iqa, dummy = 0;
                     int32_t *conv = aim_h5_h5_read_i32_all(giqa, "4c_converged", NULL, NULL, &dummy);
-                    double *td   = aim_h5_h5_read_f64_all(giqa, "4c_T_dirac", NULL, NULL, &dummy);
-                    double *vns  = aim_h5_h5_read_f64_all(giqa, "4c_V_ne_self", NULL, NULL, &dummy);
-                    double *vno  = aim_h5_h5_read_f64_all(giqa, "4c_V_ne_other", NULL, NULL, &dummy);
-                    double *vnt  = aim_h5_h5_read_f64_all(giqa, "4c_V_ne_total", NULL, NULL, &dummy);
-                    double *vnn  = aim_h5_h5_read_f64_all(giqa, "4c_V_nn_half", NULL, NULL, &dummy);
-                    double *vch  = aim_h5_h5_read_f64_all(giqa, "4c_V_ee_coulomb_hartree", NULL, NULL, &dummy);
-                    double *vcx  = aim_h5_h5_read_f64_all(giqa, "4c_V_ee_coulomb_xc", NULL, NULL, &dummy);
-                    double *vct  = aim_h5_h5_read_f64_all(giqa, "4c_V_ee_coulomb_total", NULL, NULL, &dummy);
-                    double *vgh  = aim_h5_h5_read_f64_all(giqa, "4c_V_ee_gaunt_hartree", NULL, NULL, &dummy);
-                    double *vgx  = aim_h5_h5_read_f64_all(giqa, "4c_V_ee_gaunt_xc", NULL, NULL, &dummy);
-                    double *vgt  = aim_h5_h5_read_f64_all(giqa, "4c_V_ee_gaunt_total", NULL, NULL, &dummy);
-                    double *vbh  = aim_h5_h5_read_f64_all(giqa, "4c_V_ee_breit_retard_hartree", NULL, NULL, &dummy);
-                    double *vbx  = aim_h5_h5_read_f64_all(giqa, "4c_V_ee_breit_retard_xc", NULL, NULL, &dummy);
-                    double *vbr  = aim_h5_h5_read_f64_all(giqa, "4c_V_ee_breit_retard_total", NULL, NULL, &dummy);
-                    double *vbt  = aim_h5_h5_read_f64_all(giqa, "4c_V_ee_breit_total", NULL, NULL, &dummy);
-                    double *ec   = aim_h5_h5_read_f64_all(giqa, "4c_E_coulomb", NULL, NULL, &dummy);
-                    double *edcg = aim_h5_h5_read_f64_all(giqa, "4c_E_dcg", NULL, NULL, &dummy);
-                    double *edcb = aim_h5_h5_read_f64_all(giqa, "4c_E_dcb", NULL, NULL, &dummy);
-                    double *lam  = aim_h5_h5_read_f64_all(giqa, "4c_lambda_loc", NULL, NULL, &dummy);
+                    if (conv && dummy != n) { free(conv); conv = NULL; valid = 0; }
+                    double *td   = aim_h5_read_iqa_vector(giqa, "4c_T_dirac", n, &valid);
+                    double *vns  = aim_h5_read_iqa_vector(giqa, "4c_V_ne_self", n, &valid);
+                    double *vno  = aim_h5_read_iqa_vector(giqa, "4c_V_ne_other", n, &valid);
+                    double *vnt  = aim_h5_read_iqa_vector(giqa, "4c_V_ne_total", n, &valid);
+                    double *vnn  = aim_h5_read_iqa_vector(giqa, "4c_V_nn_half", n, &valid);
+                    double *vch  = aim_h5_read_iqa_vector(giqa, "4c_V_ee_coulomb_hartree", n, &valid);
+                    double *vcx  = aim_h5_read_iqa_vector(giqa, "4c_V_ee_coulomb_xc", n, &valid);
+                    double *vct  = aim_h5_read_iqa_vector(giqa, "4c_V_ee_coulomb_total", n, &valid);
+                    double *vgh  = aim_h5_read_iqa_vector(giqa, "4c_V_ee_gaunt_hartree", n, &valid);
+                    double *vgx  = aim_h5_read_iqa_vector(giqa, "4c_V_ee_gaunt_xc", n, &valid);
+                    double *vgt  = aim_h5_read_iqa_vector(giqa, "4c_V_ee_gaunt_total", n, &valid);
+                    double *vbh  = aim_h5_read_iqa_vector(giqa, "4c_V_ee_breit_retard_hartree", n, &valid);
+                    double *vbx  = aim_h5_read_iqa_vector(giqa, "4c_V_ee_breit_retard_xc", n, &valid);
+                    double *vbr  = aim_h5_read_iqa_vector(giqa, "4c_V_ee_breit_retard_total", n, &valid);
+                    double *vbt  = aim_h5_read_iqa_vector(giqa, "4c_V_ee_breit_total", n, &valid);
+                    double *ec   = aim_h5_read_iqa_vector(giqa, "4c_E_coulomb", n, &valid);
+                    double *edcg = aim_h5_read_iqa_vector(giqa, "4c_E_dcg", n, &valid);
+                    double *edcb = aim_h5_read_iqa_vector(giqa, "4c_E_dcb", n, &valid);
+                    double *lam  = aim_h5_read_iqa_vector(giqa, "4c_lambda_loc", n, &valid);
                     for (size_t i = 0; i < n; ++i) {
                         a4[i].atom_index = (int32_t)i;
-                        a4[i].converged = conv ? conv[i] : 1;
+                        a4[i].converged = conv ? conv[i] : 0;
                         a4[i].T_dirac = td ? td[i] : NAN;
                         a4[i].V_ne_self = vns ? vns[i] : NAN;
                         a4[i].V_ne_other = vno ? vno[i] : NAN;
@@ -1594,7 +2845,7 @@ static int aim_h5_read_aim_iqa_block_data(
     aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
-    return found_iqa;
+    return valid ? found_iqa : -1;
 }
 
 static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *sb)
@@ -1603,6 +2854,9 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
     double wall_s = NAN;
     int32_t has_top = 0, has_bas = 0, has_iqa = 0, has_ap = 0, has_tp = 0;
     int32_t errs_pres = 0, report_pres = 0;
+    int32_t spinor_basins = -1;
+    char energy_operator[32] = {0};
+    int metadata_ok = 1;
     int32_t ap_ncent = 0, ap_lmax = 0, ap_nlm = 0, ap_nang = 0, ap_tnod = 0;
 
     aim_h5_io_lock();
@@ -1617,6 +2871,14 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
         (void)aim_h5_h5_get_i32_scalar(g_aim, "has_topology", &has_top);
         (void)aim_h5_h5_get_i32_scalar(g_aim, "has_basins", &has_bas);
         (void)aim_h5_h5_get_i32_scalar(g_aim, "has_iqa", &has_iqa);
+        const char *op_path = "iqa/4c_energy_operator";
+        const char *spinor_path = "debug/basin_integration/is_four_component";
+        if (aim_h5_h5_link_exists(g_aim, op_path))
+            metadata_ok = aim_h5_h5_get_str_scalar(g_aim, op_path, energy_operator, sizeof(energy_operator)) &&
+                          aim_h5_4c_operator_flag(energy_operator) != 0;
+        if (aim_h5_h5_link_exists(g_aim, spinor_path))
+            metadata_ok = metadata_ok && aim_h5_h5_get_i32_scalar(g_aim, spinor_path, &spinor_basins) &&
+                          (spinor_basins == 0 || spinor_basins == 1);
         hid_t gtop = aim_h5_h5_group_open_opt(g_aim, "topology");
         if (gtop >= 0) {
             has_top = 1;
@@ -1658,6 +2920,7 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
     aim_h5_close_mol_handles(fid, mol, close_mol, g_ap);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
+    if (!metadata_ok) return 0;
 
     if (!has_top && !has_bas && !has_iqa && !has_ap && !has_tp && !status_str[0]) {
         return 1;
@@ -1665,7 +2928,7 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
 
     int32_t ncps = 0, nat = 0, np_tp = 0, npts_tp = 0, n_peaks = 0;
     if (has_top) (void)aim_h5_read_topology(h5_path, &ncps, 0, NULL, NULL);
-    if (has_bas) (void)aim_h5_read_basins(h5_path, &nat, &has_iqa, 0, NULL, NULL);
+    if (has_bas && aim_h5_read_basins(h5_path, &nat, &has_iqa, 0, NULL, NULL) != AIM_OK) return 0;
     if (has_tp) (void)aim_h5_read_traced_paths(h5_path, &np_tp, &npts_tp, 0, NULL, 0, NULL, NULL, NULL);
     aim_persistence_report prep;
     memset(&prep, 0, sizeof(prep));
@@ -1678,6 +2941,11 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
     int has_iqa_grp = 0;
     if (has_iqa || nat > 0) {
         has_iqa_grp = aim_h5_read_aim_iqa_block_data(h5_path, nat, &is_4c_iqa, iqa_mats, &a4c, &r4c);
+        if (has_iqa_grp < 0) {
+            for (int m = 0; m < 8; ++m) free(iqa_mats[m]);
+            free(a4c); free(r4c);
+            return 0;
+        }
     } else {
         for (int m = 0; m < 8; ++m) iqa_mats[m] = NULL;
     }
@@ -1689,6 +2957,9 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
     aim_h5_emit_f64_tok(sb, wall_s);
     aim_h5_sbuf_printf(sb, "\nhas_topology %d\nhas_basins %d\nhas_iqa %d\nis_four_component %d\nhas_approx_density %d\nhas_traced_paths %d\n",
                       (int)has_top, (int)has_bas, (int)has_iqa, (int)is_4c_iqa, (int)has_ap, (int)(np_tp > 0));
+    if (has_bas && spinor_basins >= 0) aim_h5_sbuf_printf(sb, "spinor_basins %d\n", (int)spinor_basins);
+    if (has_iqa && is_4c_iqa && energy_operator[0])
+        aim_h5_sbuf_printf(sb, "4c_energy_operator %s\n", energy_operator);
     aim_h5_sbuf_printf(sb, "</AIM Results Summary>\n");
 
     if (has_top) {
@@ -1729,9 +3000,10 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
     if (has_bas && nat > 0) {
         aim_atom_result *atoms = (aim_atom_result *)calloc((size_t)nat, sizeof(aim_atom_result));
         aim_basin_error *errs = (aim_basin_error *)calloc((size_t)nat, sizeof(aim_basin_error));
-        if (atoms && errs && aim_h5_read_basins(h5_path, &nat, &has_iqa, nat, atoms, errs) == AIM_OK) {
+        int have_rows = atoms && errs && aim_h5_read_basins(h5_path, &nat, &has_iqa, nat, atoms, errs) == AIM_OK;
+        if (have_rows) {
             aim_h5_sbuf_printf(sb, "<AIM Atomic Basins>\n");
-            aim_h5_sbuf_printf(sb, " %d %d %d\n", (int)nat, (int)(has_iqa ? 1 : 0), (int)(errs_pres ? 1 : 0));
+            aim_h5_sbuf_printf(sb, " %d %d %d 2\n", (int)nat, (int)(has_iqa ? 1 : 0), (int)(errs_pres ? 1 : 0));
             for (int32_t i = 0; i < nat; ++i) {
                 aim_h5_sbuf_printf(sb, " %d", (int)(atoms[i].atom_index + 1));
                 aim_h5_emit_f64_tok(sb, atoms[i].nuclear_charge);
@@ -1747,7 +3019,6 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
                 aim_h5_emit_f64_tok(sb, atoms[i].G);
                 aim_h5_emit_f64_tok(sb, atoms[i].K);
                 aim_h5_emit_f64_tok(sb, atoms[i].L);
-                aim_h5_emit_f64_tok(sb, atoms[i].E_virial);
                 aim_h5_emit_f64_tok(sb, atoms[i].V_IQA);
                 aim_h5_emit_f64_tok(sb, atoms[i].E_IQA);
                 aim_h5_emit_f64_tok(sb, atoms[i].dV_surf);
@@ -1759,6 +3030,11 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
             aim_h5_sbuf_printf(sb, "</AIM Atomic Basins>\n");
         }
         free(atoms); free(errs);
+        if (!have_rows) {
+            for (int m = 0; m < 8; ++m) free(iqa_mats[m]);
+            free(a4c); free(r4c);
+            return 0;
+        }
     }
 
     if (has_iqa && has_iqa_grp && nat > 0) {
@@ -1905,7 +3181,7 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
     return 1;
 }
 
-static int32_t aim_h5_parse_wfx_aim_results_into_target(
+static int32_t aim_h5_parse_wfx_result_sections(
     const char *h5_spec, const char *raw_buf, size_t raw_len)
 {
     if (!h5_spec || !raw_buf || raw_len == 0) return AIM_OK;
@@ -1985,22 +3261,36 @@ static int32_t aim_h5_parse_wfx_aim_results_into_target(
         int32_t hdr[3] = {0};
         if (aim_h5_read_ints_cur(&p, c_end, 3, hdr) && hdr[0] > 0 && hdr[0] < 100000) {
             int32_t nat = hdr[0], hiqa = hdr[1], epres = hdr[2];
+            if ((hiqa != 0 && hiqa != 1) || (epres != 0 && epres != 1)) return AIM_ERR_PARSE;
+            int32_t ver_tag = 1;
+            {
+                const char *q = p;
+                while (q < c_end && (*q == ' ' || *q == '\t')) ++q;
+                if (q < c_end && *q != '\n' && *q != '\r' && isdigit((unsigned char)*q)) {
+                    int32_t vtmp = 1;
+                    if (aim_h5_read_ints_cur(&p, c_end, 1, &vtmp)) ver_tag = vtmp;
+                }
+            }
+            if (ver_tag != 1 && ver_tag != 2) return AIM_ERR_PARSE;
+            int32_t n_reals = (ver_tag == 2) ? 19 : 20;
             parsed_nat = nat;
             parsed_has_iqa = hiqa ? 1 : 0;
             aim_atom_result *atoms = (aim_atom_result *)calloc((size_t)nat, sizeof(aim_atom_result));
             aim_basin_error *errs = (aim_basin_error *)calloc((size_t)nat, sizeof(aim_basin_error));
-            int ok = (atoms != NULL && errs != NULL);
+            if (!atoms || !errs) { free(atoms); free(errs); return AIM_ERR_NOMEM; }
+            int ok = 1;
             for (int32_t i = 0; ok && i < nat; ++i) {
                 int32_t idx1 = 0, nun = 0;
                 int64_t npt = 0;
                 double vals[20] = {0};
                 if (!aim_h5_read_ints_cur(&p, c_end, 1, &idx1) ||
-                    !aim_h5_read_reals_allow_nan_cur(&p, c_end, 20, vals) ||
+                    !aim_h5_read_reals_allow_nan_cur(&p, c_end, n_reals, vals) ||
                     !aim_h5_read_i64_cur(&p, c_end, 1, &npt) ||
                     !aim_h5_read_ints_cur(&p, c_end, 1, &nun)) {
                     ok = 0;
                     break;
                 }
+                int off = (ver_tag >= 2) ? 13 : 14;
                 atoms[i].atom_index = (idx1 > 0) ? (idx1 - 1) : -1;
                 atoms[i].nuclear_charge = vals[0];
                 atoms[i].center[0] = vals[1];
@@ -2015,13 +3305,13 @@ static int32_t aim_h5_parse_wfx_aim_results_into_target(
                 atoms[i].G = vals[10];
                 atoms[i].K = vals[11];
                 atoms[i].L = vals[12];
-                atoms[i].E_virial = vals[13];
-                atoms[i].V_IQA = vals[14];
-                atoms[i].E_IQA = vals[15];
-                atoms[i].dV_surf = vals[16];
-                atoms[i].lambda_loc = vals[17];
-                errs[i].radial_error_N = vals[18];
-                errs[i].radial_error_L = vals[19];
+                atoms[i].reserved_energy = NAN;
+                atoms[i].V_IQA = vals[off + 0];
+                atoms[i].E_IQA = vals[off + 1];
+                atoms[i].dV_surf = vals[off + 2];
+                atoms[i].lambda_loc = vals[off + 3];
+                errs[i].radial_error_N = vals[off + 4];
+                errs[i].radial_error_L = vals[off + 5];
                 errs[i].n_points = npt;
                 errs[i].n_unconverged_panels = nun;
             }
@@ -2031,8 +3321,9 @@ static int32_t aim_h5_parse_wfx_aim_results_into_target(
                 if (rc != AIM_OK) return rc;
             } else {
                 free(atoms); free(errs);
+                return AIM_ERR_PARSE;
             }
-        }
+        } else return AIM_ERR_PARSE;
     }
 
     /* 3. <AIM IQA> */
@@ -2305,6 +3596,8 @@ static int32_t aim_h5_parse_wfx_aim_results_into_target(
     const char *sum_span = aim_h5_find_tag_span(raw_buf, end, "AIM Results Summary", &c_end);
     if (sum_span && c_end) {
         char st_tok[64] = {0}, ver_tok[64] = {0};
+        char energy_operator[64] = {0};
+        int32_t spinor_basins = -1;
         double wall_s = NAN;
         const char *p = sum_span;
         char kbuf[64], vbuf[64];
@@ -2317,15 +3610,38 @@ static int32_t aim_h5_parse_wfx_aim_results_into_target(
             } else if (strcmp(kbuf, "wall_time_sec") == 0) {
                 const char *vp = vbuf;
                 (void)aim_h5_read_reals_allow_nan_cur(&vp, vbuf + strlen(vbuf), 1, &wall_s);
+            } else if (strcmp(kbuf, "spinor_basins") == 0) {
+                if (spinor_basins >= 0 || !parsed_nat || (strcmp(vbuf, "0") && strcmp(vbuf, "1")))
+                    return AIM_ERR_PARSE;
+                spinor_basins = vbuf[0] - '0';
+            } else if (strcmp(kbuf, "4c_energy_operator") == 0) {
+                if (!parsed_has_iqa || !iqa_span || energy_operator[0] || !aim_h5_4c_operator_flag(vbuf))
+                    return AIM_ERR_PARSE;
+                memcpy(energy_operator, vbuf, strlen(vbuf) + 1);
             }
         }
-        if (st_tok[0] || ver_tok[0] || isfinite(wall_s)) {
+        if (st_tok[0] || ver_tok[0] || isfinite(wall_s) || spinor_basins >= 0 || energy_operator[0]) {
             aim_h5_io_lock();
             H5E_auto2_t old_func = NULL; void *old_client = NULL;
             aim_h5_silence_h5_errors_begin(&old_func, &old_client);
             hid_t fid = -1, mol = -1; int close_mol = 0; int32_t orc = AIM_OK;
             hid_t g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_spec, "aim", &fid, &mol, &close_mol, &orc);
             if (g_aim >= 0) {
+                if (spinor_basins >= 0) {
+                    hid_t debug = aim_h5_h5_ensure_group(g_aim, "debug");
+                    hid_t basin = debug < 0 ? -1 : aim_h5_h5_ensure_group(debug, "basin_integration");
+                    if (basin < 0 || !aim_h5_h5_replace_i32_scalar(basin, "is_four_component", spinor_basins) ||
+                        !aim_h5_h5_replace_i32_scalar(g_aim, "has_debug", 1)) orc = AIM_ERR_IO;
+                    if (basin >= 0) H5Gclose(basin);
+                    if (debug >= 0) H5Gclose(debug);
+                }
+                if (energy_operator[0]) {
+                    int32_t is4c = 0;
+                    if (!aim_h5_h5_get_i32_scalar(g_aim, "iqa/is_four_component", &is4c) || is4c != 1 ||
+                        spinor_basins == 0) orc = AIM_ERR_PARSE;
+                    else if (!aim_h5_h5_replace_str_scalar(g_aim, "iqa/4c_energy_operator", energy_operator))
+                        orc = AIM_ERR_IO;
+                }
                 if (st_tok[0]) (void)aim_h5_h5_replace_str_scalar(g_aim, "status", st_tok);
                 if (ver_tok[0]) (void)aim_h5_h5_replace_str_scalar(g_aim, "engine_version", ver_tok);
                 if (isfinite(wall_s)) (void)aim_h5_h5_replace_f64_scalar(g_aim, "wall_time_sec", wall_s);
@@ -2333,10 +3649,22 @@ static int32_t aim_h5_parse_wfx_aim_results_into_target(
             aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
             aim_h5_silence_h5_errors_end(old_func, old_client);
             aim_h5_io_unlock();
+            if (orc != AIM_OK) return orc;
         }
     }
     (void)parsed_nat;
     return AIM_OK;
+}
+
+static int32_t aim_h5_parse_wfx_aim_results_into_target(const char *target, const char *buf, size_t len)
+{
+    if (!aim_wfx_has_frames(buf)) return aim_h5_parse_wfx_result_sections(target, buf, len);
+    char *first = NULL;
+    size_t n = 0;
+    int32_t rc = aim_wfx_materialize_frame(buf, len, 0, &first, &n, NULL, NULL);
+    if (rc == AIM_OK) rc = aim_h5_parse_wfx_result_sections(target, first, n);
+    free(first);
+    return rc;
 }
 
 int32_t aim_h5_add_wfx_molecule(
@@ -2347,7 +3675,7 @@ int32_t aim_h5_add_wfx_molecule(
         unsigned char c = (unsigned char)*p;
         if (c == '/' || c == '\\' || c == '#' || c < 0x20) return AIM_ERR_ARG;
     }
-    if (strcmp(mol_id, ".") == 0 || strcmp(mol_id, "..") == 0) return AIM_ERR_ARG;
+    if (strlen(mol_id) > 255 || strcmp(mol_id, ".") == 0 || strcmp(mol_id, "..") == 0) return AIM_ERR_ARG;
     if (aim_h5_file_has_magic(wfx_path)) return AIM_ERR_PARSE;
 
     char *fpath = NULL, *unused_mid = NULL;
@@ -2382,28 +3710,25 @@ int32_t aim_h5_add_wfn_molecule(
         unsigned char c = (unsigned char)*p;
         if (c == '/' || c == '\\' || c == '#' || c < 0x20) return AIM_ERR_ARG;
     }
-    if (strcmp(mol_id, ".") == 0 || strcmp(mol_id, "..") == 0) return AIM_ERR_ARG;
+    if (strlen(mol_id) > 255 || strcmp(mol_id, ".") == 0 || strcmp(mol_id, "..") == 0) return AIM_ERR_ARG;
 
     char *fpath = NULL, *unused_mid = NULL;
     int32_t rc = aim_h5_split_path_target(h5_path, &fpath, &unused_mid);
     free(unused_mid);
     if (rc != AIM_OK) { free(fpath); return rc; }
 
-    char tmp_wfx[1200];
-    int pn = snprintf(tmp_wfx, sizeof(tmp_wfx), "%s.%s.%d.tmp.wfx", fpath, mol_id, aim_h5_pid());
-    if (pn < 0 || (size_t)pn >= sizeof(tmp_wfx)) {
-        free(fpath);
-        return AIM_ERR_RANGE;
-    }
+    char *tmp_wfx = NULL;
+    rc = aim_h5_reserve_sibling(fpath, ".wfx", &tmp_wfx);
+    if (rc != AIM_OK) { free(fpath); return rc; }
     rc = aim_wfn_write_wfx3(wfn, tmp_wfx);
     if (rc != AIM_OK) {
-        (void)remove(tmp_wfx);
+        (void)remove(tmp_wfx); free(tmp_wfx);
         free(fpath);
         return rc;
     }
     size_t raw_len = 0;
     char *raw_buf = aim_wfx_read_raw_file_buf(tmp_wfx, &raw_len, &rc);
-    (void)remove(tmp_wfx);
+    (void)remove(tmp_wfx); free(tmp_wfx);
     if (!raw_buf) {
         free(fpath);
         return rc != AIM_OK ? rc : AIM_ERR_IO;
@@ -2437,13 +3762,13 @@ int32_t aim_wfx_to_h5(const char *wfx_path, const char *h5_path)
     char *raw_buf = aim_wfx_read_raw_file_buf(wfx_path, &raw_len, &rc);
     if (!raw_buf) { free(fpath); return rc != AIM_OK ? rc : AIM_ERR_IO; }
 
-    char tmp_path[1152];
-    int pn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%d", fpath, aim_h5_pid());
-    if (pn < 0 || (size_t)pn >= sizeof(tmp_path)) {
-        free(raw_buf);
-        free(fpath);
-        return AIM_ERR_RANGE;
+    if (aim_h5_file_has_magic(fpath) && !aim_is_h5_file(fpath)) {
+        free(raw_buf); free(fpath);
+        return AIM_ERR_UNSUPPORTED;
     }
+    char *tmp_path = NULL;
+    rc = aim_h5_reserve_sibling(fpath, ".aimh5", &tmp_path);
+    if (rc != AIM_OK) { free(raw_buf); free(fpath); return rc; }
 
     int32_t lv_lo = AIM_H5_LIBVER_V110, lv_hi = AIM_H5_LIBVER_V110;
     (void)aim_h5_get_libver(&lv_lo, &lv_hi);
@@ -2465,33 +3790,23 @@ int32_t aim_wfx_to_h5(const char *wfx_path, const char *h5_path)
                  aim_h5_h5_put_str_attr(fid, "units", "hartree_atomic_units") &&
                  aim_h5_h5_put_i32_attr(fid, "index_base", 0) &&
                  aim_h5_h5_put_str_attr(fid, "producer", "libaim") &&
-                 aim_h5_h5_put_str_attr(fid, "hdf5_libver", aim_h5_libver_tag(lv_lo));
+                 aim_h5_h5_put_str_attr(fid, "hdf5_libver", aim_h5_libver_tag(lv_lo)) &&
+                 aim_h5_h5_put_str_attr(fid, "hdf5_libver_high", aim_h5_libver_tag(lv_hi));
         wrc = ok ? aim_h5_write_raw_wfx_into_mol_root(fid, fid, raw_buf, raw_len, NULL) : AIM_ERR_IO;
-        H5Fclose(fid);
+        if (H5Fclose(fid) < 0) wrc = AIM_ERR_IO;
     }
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
-    if (wrc != AIM_OK) {
-        (void)remove(tmp_path);
-        free(raw_buf);
-        free(fpath);
-        return wrc;
-    }
-    if (rename(tmp_path, fpath) != 0) {
-        (void)remove(tmp_path);
-        free(raw_buf);
-        free(fpath);
-        return AIM_ERR_IO;
-    }
-    int32_t arc = aim_h5_parse_wfx_aim_results_into_target(fpath, raw_buf, raw_len);
-    free(raw_buf);
-    free(fpath);
-    return arc;
+    if (wrc == AIM_OK) wrc = aim_h5_parse_wfx_aim_results_into_target(tmp_path, raw_buf, raw_len);
+    if (wrc == AIM_OK) wrc = aim_h5_replace_file(tmp_path, fpath);
+    if (wrc != AIM_OK) (void)remove(tmp_path);
+    free(tmp_path); free(raw_buf); free(fpath);
+    return wrc;
 }
 
 
 static int aim_h5_synth_unrolled_prims(
-    hid_t g_bas, const char *sector, int32_t idx_base,
+    hid_t g_bas, const char *sector, int32_t idx_base, int32_t n_atoms,
     int32_t *n_out, int32_t **ctr1_out, int32_t **typ_out, int32_t **lxyz_out,
     double **exp_out, double **coeff_out)
 {
@@ -2518,14 +3833,15 @@ static int aim_h5_synth_unrolled_prims(
             return 0;
         }
     }
-    if (aim_h5_h5_get_i32_scalar(gu, "n_primitives", &np)) {
-        if ((size_t)np != nc) np = (int32_t)nc;
-    } else {
-        np = (int32_t)nc;
+    if (!aim_h5_h5_link_exists(gu, "n_primitives")) {
+        if (nc <= INT32_MAX) np = (int32_t)nc;
+    } else if (!aim_h5_h5_get_i32_scalar(gu, "n_primitives", &np)) {
+        np = 0;
     }
     H5Gclose(gu);
 
-    if (!ctr || !lx || !ly || !lz || !ex || np <= 0 ||
+    if (!lx || !ly || !lz || !ex || np <= 0 || (uint64_t)np * 3 * sizeof(int32_t) > SIZE_MAX ||
+        !aim_h5_valid_indices(ctr, nc, idx_base, n_atoms) || !aim_alphas_ok(ex, ne) ||
         nc != (size_t)np || nlx != (size_t)np || nly != (size_t)np || nlz != (size_t)np || ne != (size_t)np) {
         free(ctr); free(lx); free(ly); free(lz); free(ex); free(cf);
         return 0;
@@ -2541,10 +3857,14 @@ static int aim_h5_synth_unrolled_prims(
         ctr[i] += shift;
         int32_t e0 = lx[i], e1 = ly[i], e2 = lz[i];
         int32_t kt = aim_lxyz_to_keith_type(e0, e1, e2);
-        typ[i] = (kt > 0) ? kt : 1;
-        lxyz[3 * i + 0] = e0;
-        lxyz[3 * i + 1] = e1;
-        lxyz[3 * i + 2] = e2;
+        if (kt < 1) {
+            free(ctr); free(lx); free(ly); free(lz); free(ex); free(cf); free(typ); free(lxyz);
+            return 0;
+        }
+        typ[i] = kt;
+        lxyz[3 * (size_t)i + 0] = e0;
+        lxyz[3 * (size_t)i + 1] = e1;
+        lxyz[3 * (size_t)i + 2] = e2;
     }
     free(lx); free(ly); free(lz);
     *n_out = np;
@@ -2583,6 +3903,85 @@ static void aim_h5_emit_lxyz_list(aim_h5_sbuf *sb, const char *tag, size_t n, co
                           (int)lxyz[3u * i + 0u], (int)lxyz[3u * i + 1u], (int)lxyz[3u * i + 2u]);
     }
     aim_h5_sbuf_printf(sb, "</%s>\n", tag);
+}
+
+static int aim_h5_emit_basis_shell_archive(
+    aim_h5_sbuf *sb, hid_t g_basis, const char *sector, const char *tag_prefix, int32_t n_atoms)
+{
+    static const char *const suffixes[5] = {
+        "Record Count", "Records", "Primitive Offsets", "Primitive Exponents", "Contraction Coefficients"};
+    char tags[5][128];
+    for (size_t i = 0; i < 5u; ++i) {
+        int n = snprintf(tags[i], sizeof(tags[i]), "%s %s", tag_prefix, suffixes[i]);
+        if (n < 0 || (size_t)n >= sizeof(tags[i])) return 0;
+    }
+
+    hid_t g_electronic = aim_h5_h5_group_open_opt(g_basis, sector);
+    if (g_electronic < 0) return 1;
+    hid_t g_shell = aim_h5_h5_group_open_opt(g_electronic, "contracted_shells");
+    H5Gclose(g_electronic);
+    if (g_shell < 0) return 1;
+
+    int32_t n_shells = 0, n_primitives = 0;
+    int ok = aim_h5_h5_get_i32_scalar(g_shell, "n_shell_records", &n_shells) &&
+             aim_h5_h5_get_i32_scalar(g_shell, "n_primitives", &n_primitives) &&
+             n_shells > 0 && n_shells <= AIM_MAX_SQUARE && n_primitives > 0 &&
+             (size_t)n_primitives <= SIZE_MAX / sizeof(double);
+    size_t ns = ok ? (size_t)n_shells : 0u, np = ok ? (size_t)n_primitives : 0u;
+    int32_t *center = NULL, *l = NULL, *cart = NULL, *group = NULL, *normalized = NULL, *offsets = NULL;
+    double *exponents = NULL, *coefficients = NULL;
+    if (ok) {
+        int rank = 0;
+        size_t count = 0;
+#define AIM_H5_SHELL_SHAPE(name, expected) \
+        (aim_h5_h5_get_dset_dims(g_shell, name, &rank, NULL, &count) && rank == 1 && count == (expected))
+        ok = AIM_H5_SHELL_SHAPE("center_index", ns) && AIM_H5_SHELL_SHAPE("angular_momentum", ns) &&
+             AIM_H5_SHELL_SHAPE("is_cartesian", ns) && AIM_H5_SHELL_SHAPE("group_index", ns) &&
+             AIM_H5_SHELL_SHAPE("coefficients_are_normalized", ns) &&
+             AIM_H5_SHELL_SHAPE("primitive_offsets", ns + 1u) && AIM_H5_SHELL_SHAPE("exponents", np) &&
+             AIM_H5_SHELL_SHAPE("contraction_coefficients", np);
+#undef AIM_H5_SHELL_SHAPE
+    }
+    if (ok) {
+        size_t count = 0;
+        center = aim_h5_h5_read_i32_all(g_shell, "center_index", NULL, NULL, &count);
+        l = aim_h5_h5_read_i32_all(g_shell, "angular_momentum", NULL, NULL, &count);
+        cart = aim_h5_h5_read_i32_all(g_shell, "is_cartesian", NULL, NULL, &count);
+        group = aim_h5_h5_read_i32_all(g_shell, "group_index", NULL, NULL, &count);
+        normalized = aim_h5_h5_read_i32_all(g_shell, "coefficients_are_normalized", NULL, NULL, &count);
+        offsets = aim_h5_h5_read_i32_all(g_shell, "primitive_offsets", NULL, NULL, &count);
+        exponents = aim_h5_h5_read_f64_all(g_shell, "exponents", NULL, NULL, &count);
+        coefficients = aim_h5_h5_read_f64_all(g_shell, "contraction_coefficients", NULL, NULL, &count);
+        ok = center && l && cart && group && normalized && offsets && exponents && coefficients;
+    }
+    if (ok) {
+        aim_wfn_basis_shells basis = {n_shells, n_primitives, center, l, cart, group, normalized,
+                                      offsets, exponents, coefficients};
+        aim_wfn temp;
+        memset(&temp, 0, sizeof(temp));
+        temp.n_atoms = n_atoms;
+        ok = aim_wfn_set_basis_shells(&temp, &basis) == AIM_OK;
+        free(temp.basis_shell_center); free(temp.basis_shell_l); free(temp.basis_shell_cart);
+        free(temp.basis_shell_group); free(temp.basis_shell_coeffs_normalized);
+        free(temp.basis_shell_prim_off); free(temp.basis_shell_exponents); free(temp.basis_shell_coefficients);
+    }
+    if (ok) {
+        aim_h5_sbuf_printf(sb, "<%s>\n %d\n</%s>\n", tags[0], n_shells, tags[0]);
+        aim_h5_sbuf_printf(sb, "<%s>\n", tags[1]);
+        for (int32_t i = 0; i < n_shells; ++i) {
+            int32_t p0 = offsets[i], p1 = offsets[i + 1];
+            aim_h5_sbuf_printf(sb, " %d %d %d %d %d %d\n", center[i] + 1, l[i], cart[i], group[i],
+                               normalized[i], p1 - p0);
+        }
+        aim_h5_sbuf_printf(sb, "</%s>\n", tags[1]);
+        aim_h5_emit_int_list(sb, tags[2], ns + 1u, offsets);
+        aim_h5_emit_real_list(sb, tags[3], np, exponents);
+        aim_h5_emit_real_list(sb, tags[4], np, coefficients);
+    }
+    free(center); free(l); free(cart); free(group); free(normalized); free(offsets);
+    free(exponents); free(coefficients);
+    H5Gclose(g_shell);
+    return ok;
 }
 
 static int aim_h5_emit_multicomp_to_sbuf(aim_h5_sbuf *sb, hid_t g_mc)
@@ -2640,9 +4039,9 @@ static int aim_h5_emit_multicomp_to_sbuf(aim_h5_sbuf *sb, hid_t g_mc)
         for (int32_t i = 0; i < np; ++i) {
             int32_t kt = aim_lxyz_to_keith_type(lx[i], ly[i], lz[i]);
             ptyp[i] = (kt > 0) ? kt : 1;
-            lxyz[3 * i + 0] = lx[i];
-            lxyz[3 * i + 1] = ly[i];
-            lxyz[3 * i + 2] = lz[i];
+            lxyz[3 * (size_t)i + 0] = lx[i];
+            lxyz[3 * (size_t)i + 1] = ly[i];
+            lxyz[3 * (size_t)i + 2] = lz[i];
         }
         free(lx); free(ly); free(lz);
 
@@ -2692,6 +4091,13 @@ static int aim_h5_emit_multicomp_to_sbuf(aim_h5_sbuf *sb, hid_t g_mc)
             double *gea = aim_h5_h5_read_f64_all(gs, "gamma_ea", NULL, NULL, &ngea);
             if (!aim_h5_h5_get_i32_scalar(gs, "ea_n_e_orb", &ne_o) ||
                 !aim_h5_h5_get_i32_scalar(gs, "ea_n_sp_orb", &nsp_o) || !gea) {
+                free(gea);
+                H5Gclose(gs);
+                return 0;
+            }
+            size_t e2 = 0, s2 = 0;
+            if (!aim_h5_block_size(ngea, ne_o, 2, &e2) || !aim_h5_block_size(ngea / e2, nsp_o, 2, &s2) ||
+                e2 * s2 != ngea) {
                 free(gea);
                 H5Gclose(gs);
                 return 0;
@@ -2782,14 +4188,14 @@ static void aim_h5_emit_fields_to_sbuf(aim_h5_sbuf *sb, hid_t g_fld)
                                       aim_h5_envelope_name(env[i]),
                                       p5[5 * i + 0], p5[5 * i + 1], p5[5 * i + 2], p5[5 * i + 3], p5[5 * i + 4]);
                     aim_h5_sbuf_printf(sb, " %.17e %.17e %.17e %.17e %.17e %.17e\n",
-                                      ere[3 * i + 0], ere[3 * i + 1], ere[3 * i + 2],
-                                      eim[3 * i + 0], eim[3 * i + 1], eim[3 * i + 2]);
+                                      ere[3 * (size_t)i + 0], ere[3 * (size_t)i + 1], ere[3 * (size_t)i + 2],
+                                      eim[3 * (size_t)i + 0], eim[3 * (size_t)i + 1], eim[3 * (size_t)i + 2]);
                     aim_h5_sbuf_printf(sb, " %.17e %.17e %.17e %.17e %.17e %.17e\n",
-                                      bre[3 * i + 0], bre[3 * i + 1], bre[3 * i + 2],
-                                      bim[3 * i + 0], bim[3 * i + 1], bim[3 * i + 2]);
+                                      bre[3 * (size_t)i + 0], bre[3 * (size_t)i + 1], bre[3 * (size_t)i + 2],
+                                      bim[3 * (size_t)i + 0], bim[3 * (size_t)i + 1], bim[3 * (size_t)i + 2]);
                     aim_h5_sbuf_printf(sb, " %.17e %.17e %.17e %.17e %.17e %.17e\n</EM Mode>\n",
-                                      are[3 * i + 0], are[3 * i + 1], are[3 * i + 2],
-                                      aim[3 * i + 0], aim[3 * i + 1], aim[3 * i + 2]);
+                                      are[3 * (size_t)i + 0], are[3 * (size_t)i + 1], are[3 * (size_t)i + 2],
+                                      aim[3 * (size_t)i + 0], aim[3 * (size_t)i + 1], aim[3 * (size_t)i + 2]);
                 }
                 aim_h5_sbuf_printf(sb, "</Frequency Dependent Electromagnetic Fields>\n");
             }
@@ -2840,6 +4246,106 @@ static void aim_h5_emit_fields_to_sbuf(aim_h5_sbuf *sb, hid_t g_fld)
 }
 
 
+
+/* Older containers had only the shared canonical state and the archived WFX.
+ * Search that archive in bounded chunks before loading a pre-existing trajectory. */
+static int aim_h5_legacy_frames(hid_t mol, char **source, size_t *length, int32_t *count)
+{
+    const char *name = "wfx_passthrough/raw_wfx_text";
+    int rank = 0;
+    size_t size = 0;
+    if (!aim_h5_h5_get_dset_dims(mol, name, &rank, NULL, &size) || rank != 1 || !size) return 1;
+    hid_t ds = H5Dopen2(mol, name, H5P_DEFAULT);
+    hid_t space = ds >= 0 ? H5Dget_space(ds) : -1;
+    int found = 0, ok = space >= 0;
+    const char tag[] = "<Frame>";
+    size_t matched = 0;
+    unsigned char buf[16384];
+    for (size_t off = 0; ok && !found && off < size; ) {
+        size_t n = size - off;
+        if (n > sizeof(buf)) n = sizeof(buf);
+        hsize_t start = (hsize_t)off, span = (hsize_t)n;
+        hid_t mem = H5Screate_simple(1, &span, NULL);
+        ok = mem >= 0 && H5Sselect_hyperslab(space, H5S_SELECT_SET, &start, NULL, &span, NULL) >= 0 &&
+             H5Dread(ds, H5T_NATIVE_UINT8, mem, space, H5P_DEFAULT, buf) >= 0;
+        if (mem >= 0) H5Sclose(mem);
+        for (size_t i = 0; ok && !found && i < n; ++i) {
+            matched = buf[i] == (unsigned char)tag[matched] ? matched + 1 : (size_t)(buf[i] == '<');
+            found = matched == sizeof(tag) - 1;
+        }
+        off += n;
+    }
+    if (space >= 0) H5Sclose(space);
+    if (ds >= 0) H5Dclose(ds);
+    if (!found) return 1; /* audit data is optional in a canonical scalar file */
+    *source = (char *)aim_h5_h5_read_u8_all(mol, name, length);
+    return *source && !memchr(*source, 0, *length) &&
+           aim_wfx_collect_frames(*source, NULL, NULL, NULL, NULL, count) == AIM_OK;
+}
+
+static int aim_h5_wfx_has_rdm_archive(const char *wfx)
+{
+    return wfx && (strstr(wfx, "<AIM RDM State Catalog>") ||
+                   strstr(wfx, "<AIM RDM Basis Maps>") ||
+                   strstr(wfx, "<AIM RDM Tensor Blocks>") ||
+                   strstr(wfx, "<AIM RDM Coverage>") ||
+                   strstr(wfx, "<AIM RDM WFX Orbital Basis ID>"));
+}
+
+static int aim_h5_emit_trajectory(aim_h5_sbuf *sb, hid_t mol, hid_t g_rdm,
+                                  hid_t g_orb, int32_t n_prim, int *has_frames_out)
+{
+    if (has_frames_out) *has_frames_out = 0;
+    hid_t group = aim_h5_h5_group_open_opt(mol, "trajectory");
+    char *legacy = NULL;
+    size_t length = 0;
+    int32_t count = 0;
+    int ok = 1;
+    if (group >= 0 && aim_h5_h5_link_exists(group, "wfx_frame_count"))
+        ok = aim_h5_h5_get_i32_scalar(group, "wfx_frame_count", &count) && count >= 0;
+    else
+        ok = aim_h5_legacy_frames(mol, &legacy, &length, &count);
+    if (ok && count) {
+        if (has_frames_out) *has_frames_out = 1;
+        aim_h5_sbuf_printf(sb, "<Time-Dependent Wavefunction Frames>\n<Number of Frames>\n %d\n"
+                          "</Number of Frames>\n", (int)count);
+        for (int32_t i = 0; ok && i < count; ++i) {
+            char *frame = NULL;
+            size_t n = 0;
+            if (legacy) {
+                ok = aim_wfx_materialize_frame(legacy, length, i, &frame, &n, NULL, NULL) == AIM_OK;
+            } else {
+                char name[40];
+                snprintf(name, sizeof(name), "frame_%d_wfx", (int)i);
+                frame = (char *)aim_h5_h5_read_u8_all(group, name, &n);
+                ok = frame && n && !memchr(frame, 0, n);
+            }
+            if (ok) ok = !aim_wfx_has_frames(frame) && aim_wfx_is_complete(frame);
+            if (ok) {
+                const char *end = strstr(frame, "<End of WFX File>");
+                aim_h5_sbuf_printf(sb, "<Frame>\n<AIM Full Frame>\n 1\n</AIM Full Frame>\n");
+                aim_h5_sbuf_append_n(sb, frame, end ? (size_t)(end - frame) : n);
+                /* Full frames carry their own catalogs. If the first frame
+                 * inherited its RDM only from the document-level H5 archive,
+                 * place that archive inside the frame instead of appending a
+                 * duplicate catalog after the trajectory section. */
+                if (ok && i == 0 && g_rdm >= 0 && !aim_h5_wfx_has_rdm_archive(frame)) {
+                    aim_h5_sbuf rdm_sb = {NULL, 0, 0, 0};
+                    ok = aim_h5_rdm_emit_archive(&rdm_sb, g_rdm, g_orb, n_prim);
+                    if (ok && rdm_sb.len) aim_h5_sbuf_append_n(sb, rdm_sb.data, rdm_sb.len);
+                    aim_h5_sbuf_free(&rdm_sb);
+                }
+                aim_h5_sbuf_printf(sb, "\n</Frame>\n");
+                ok = !sb->oom;
+            }
+            free(frame);
+        }
+        if (ok) aim_h5_sbuf_printf(sb, "</Time-Dependent Wavefunction Frames>\n");
+    }
+    free(legacy);
+    if (group >= 0) H5Gclose(group);
+    return ok;
+}
 
 static char *aim_h5_read_as_wfx_buf_ex(
     const char *h5_path, int include_aim_results, size_t *len_out, int32_t *status_out)
@@ -2913,6 +4419,8 @@ static char *aim_h5_read_as_wfx_buf_ex(
 
     aim_h5_sbuf sb = {NULL, 0, 0, 0};
     int ok = 1;
+    int32_t n_prim = 0;
+    int has_trajectory = 0;
 
     /* Pure non-BO multicomponent without electronic geometry */
     if (g_geom < 0 || !aim_h5_h5_link_exists(g_geom, "nuclear_charges")) {
@@ -2924,33 +4432,36 @@ static char *aim_h5_read_as_wfx_buf_ex(
         goto done_synth;
     }
 
-    int32_t n_atoms = 0, is_4c = 0;
+    int32_t n_atoms = 0, is_spinor = 0, is_4c = 0;
     if (!aim_h5_h5_get_i32_scalar(g_geom, "n_atoms", &n_atoms) || n_atoms < 1) {
         ok = 0;
         goto done_synth;
     }
-    if (g_sys >= 0) (void)aim_h5_h5_get_i32_scalar(g_sys, "is_four_component", &is_4c);
-    if (!is_4c && g_bas >= 0 && aim_h5_h5_link_exists(g_bas, "electronic_large") &&
-        aim_h5_h5_link_exists(g_bas, "electronic_small")) {
-        is_4c = 1;
+    if (g_sys >= 0) {
+        (void)aim_h5_h5_get_i32_scalar(g_sys, "is_four_component", &is_4c);
+        (void)aim_h5_h5_get_i32_scalar(g_sys, "is_spinor", &is_spinor);
     }
+    is_spinor = is_spinor || is_4c ||
+                (g_orb >= 0 && aim_h5_h5_link_exists(g_orb, "spinor_basis")) ||
+                (g_bas >= 0 && aim_h5_h5_link_exists(g_bas, "electronic_large") &&
+                 aim_h5_h5_link_exists(g_bas, "electronic_small"));
 
     size_t n_z = 0, n_xyz = 0, n_atn = 0;
     double *Z = aim_h5_h5_read_f64_all(g_geom, "nuclear_charges", NULL, NULL, &n_z);
     double *xyz = aim_h5_h5_read_f64_all(g_geom, "coordinates_bohr", NULL, NULL, &n_xyz);
     double *atn = aim_h5_h5_read_f64_all(g_geom, "atomic_numbers", NULL, NULL, &n_atn);
-    if (!Z || !xyz || n_z != (size_t)n_atoms || n_xyz != 3u * (size_t)n_atoms) {
+    if (!Z || !xyz || n_z != (size_t)n_atoms || n_xyz != 3u * (uint64_t)n_atoms) {
         free(Z); free(xyz); free(atn);
         ok = 0;
         goto done_synth;
     }
 
-    int32_t n_prim = 0, *ctr1 = NULL, *ptyp = NULL, *plxyz = NULL;
+    int32_t *ctr1 = NULL, *ptyp = NULL, *plxyz = NULL;
     double *pexp = NULL;
-    const char *prim_sector = is_4c ? "electronic_large" : "electronic_scalar";
-    if (g_bas < 0 || (!aim_h5_synth_unrolled_prims(g_bas, prim_sector, idx_base,
+    const char *prim_sector = is_spinor ? "electronic_large" : "electronic_scalar";
+    if (g_bas < 0 || (!aim_h5_synth_unrolled_prims(g_bas, prim_sector, idx_base, n_atoms,
                                                   &n_prim, &ctr1, &ptyp, &plxyz, &pexp, NULL) &&
-                      !(is_4c && aim_h5_synth_unrolled_prims(g_bas, "electronic_scalar", idx_base,
+                      !(is_spinor && aim_h5_synth_unrolled_prims(g_bas, "electronic_scalar", idx_base, n_atoms,
                                                             &n_prim, &ctr1, &ptyp, &plxyz, &pexp, NULL)))) {
         free(Z); free(xyz); free(atn);
         ok = 0;
@@ -2967,8 +4478,12 @@ static char *aim_h5_read_as_wfx_buf_ex(
         coef_im = aim_h5_h5_read_f64_all(g_orb, "prim_coeffs_im", NULL, NULL, &n_cim_sz);
         ene = aim_h5_h5_read_f64_all(g_orb, "energies_hartree", NULL, NULL, &n_ene_sz);
     }
-    if (!is_4c && (n_mo_occ <= 0 || !occ || !coef_re ||
-                   n_occ_sz != (size_t)n_mo_occ || n_cre_sz != (size_t)n_mo_occ * (size_t)n_prim)) {
+    /* Spinor-only files can omit scalar charge orbitals. When scalar
+     * coefficients are supplied, validate them before emitting either spin sector. */
+    if ((!is_spinor || coef_re || coef_im) &&
+        (n_mo_occ <= 0 || !occ || !coef_re || n_occ_sz != (size_t)n_mo_occ ||
+         (uint64_t)n_mo_occ * (uint64_t)n_prim != n_cre_sz ||
+         (aim_h5_h5_link_exists(g_orb, "prim_coeffs_im") && (!coef_im || n_cim_sz != n_cre_sz)))) {
         free(Z); free(xyz); free(atn); free(ctr1); free(ptyp); free(plxyz); free(pexp);
         free(occ); free(coef_re); free(coef_im); free(ene);
         ok = 0;
@@ -2987,10 +4502,12 @@ static char *aim_h5_read_as_wfx_buf_ex(
         (void)aim_h5_h5_get_f64_scalar(g_sys, "n_electrons", &n_elec);
         has_e = aim_h5_h5_get_f64_scalar(g_sys, "energy_hartree", &etot);
         has_v = aim_h5_h5_get_f64_scalar(g_sys, "virial_ratio", &vir);
-        (void)aim_h5_h5_get_f64_scalar(g_sys, "c_au", &c_au);
+        if (aim_h5_h5_link_exists(g_sys, "c_au") &&
+            (!aim_h5_h5_get_f64_scalar(g_sys, "c_au", &c_au) || !isfinite(c_au) || c_au <= 0.0)) ok = 0;
         has_na = aim_h5_h5_get_i32_scalar(g_sys, "n_alpha_electrons", &na);
         has_nb = aim_h5_h5_get_i32_scalar(g_sys, "n_beta_electrons", &nb);
         has_mult = aim_h5_h5_get_i32_scalar(g_sys, "multiplicity", &mult);
+        if (has_mult && mult < 1) has_mult = 0;
         has_np = aim_h5_h5_get_i32_scalar(g_sys, "n_perturbations", &npert);
     }
 
@@ -3005,10 +4522,10 @@ static char *aim_h5_read_as_wfx_buf_ex(
         aim_h5_sbuf_printf(&sb, "<Number of Perturbations>\n %d\n</Number of Perturbations>\n", (int)npert);
     }
     aim_h5_sbuf_printf(&sb, "<Net Charge>\n %.17e\n</Net Charge>\n", net_chg);
-    if (fabs(n_elec) < 1e9 && fabs(n_elec - floor(n_elec + 0.5)) <= 1e-6) {
-        aim_h5_sbuf_printf(&sb, "<Number of Electrons>\n %d\n</Number of Electrons>\n", (int)floor(n_elec + 0.5));
+    if (fabs(n_elec) < 1e9 && n_elec == trunc(n_elec)) {
+        aim_h5_sbuf_printf(&sb, "<Number of Electrons>\n %d\n</Number of Electrons>\n", (int)n_elec);
     } else {
-        aim_h5_sbuf_printf(&sb, "<Number of Electrons>\n %.12f\n</Number of Electrons>\n", n_elec);
+        aim_h5_sbuf_printf(&sb, "<Number of Electrons>\n %.16e\n</Number of Electrons>\n", n_elec);
     }
     if (has_na) aim_h5_sbuf_printf(&sb, "<Number of Alpha Electrons>\n %d\n</Number of Alpha Electrons>\n", (int)na);
     if (has_nb) aim_h5_sbuf_printf(&sb, "<Number of Beta Electrons>\n %d\n</Number of Beta Electrons>\n", (int)nb);
@@ -3023,7 +4540,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
     aim_h5_sbuf_printf(&sb, "<Nuclear Cartesian Coordinates>\n");
     for (int32_t a = 0; a < n_atoms; ++a) {
         aim_h5_sbuf_printf(&sb, " %.17e %.17e %.17e\n",
-                          xyz[3 * a + 0], xyz[3 * a + 1], xyz[3 * a + 2]);
+                          xyz[3 * (size_t)a + 0], xyz[3 * (size_t)a + 1], xyz[3 * (size_t)a + 2]);
     }
     aim_h5_sbuf_printf(&sb, "</Nuclear Cartesian Coordinates>\n");
     if (g_geom >= 0 && aim_h5_h5_link_exists(g_geom, "nuclear_velocities_au")) {
@@ -3033,7 +4550,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
             aim_h5_sbuf_printf(&sb, "<Nuclear Velocities>\n");
             for (int32_t a = 0; a < n_atoms; ++a) {
                 aim_h5_sbuf_printf(&sb, " %.17e %.17e %.17e\n",
-                                  vel[3 * a + 0], vel[3 * a + 1], vel[3 * a + 2]);
+                                  vel[3 * (size_t)a + 0], vel[3 * (size_t)a + 1], vel[3 * (size_t)a + 2]);
             }
             aim_h5_sbuf_printf(&sb, "</Nuclear Velocities>\n");
         }
@@ -3090,19 +4607,27 @@ static char *aim_h5_read_as_wfx_buf_ex(
     char pga_ver[128] = "PGA-WFX-2.0  aim_h5", aim_ver[128] = "AIM-WFX-3.0  aim_h5";
     int has_pga_v = (g_sys >= 0 && aim_h5_h5_get_str_scalar(g_sys, "pga_extended_wfx_version", pga_ver, sizeof(pga_ver)));
     int has_aim_ver = (g_sys >= 0 && aim_h5_h5_get_str_scalar(g_sys, "aim_extended_wfx_version", aim_ver, sizeof(aim_ver)));
-    if (has_pga_v || is_4c) {
+    int has_shell_archive = g_bas >= 0 &&
+        (aim_h5_h5_link_exists(g_bas, is_spinor ? "electronic_large/contracted_shells" :
+                                                 "electronic_scalar/contracted_shells") ||
+         (is_spinor && aim_h5_h5_link_exists(g_bas, "electronic_small/contracted_shells")));
+    if (has_pga_v || is_spinor) {
         aim_h5_sbuf_printf(&sb, "<PGA Extended WFX Version>\n %s\n</PGA Extended WFX Version>\n", pga_ver);
     }
-    if (has_aim_ver || !is_4c) {
+    if (has_aim_ver || !is_spinor || has_shell_archive) {
         aim_h5_sbuf_printf(&sb, "<AIM Extended WFX Version>\n %s\n</AIM Extended WFX Version>\n", aim_ver);
     }
     aim_h5_emit_lxyz_list(&sb, "Primitive Exponents Lx Ly Lz", (size_t)n_prim, plxyz);
+    if (!aim_h5_emit_basis_shell_archive(&sb, g_bas,
+                                        is_spinor ? "electronic_large" : "electronic_scalar",
+                                        is_spinor ? "AIM Large Basis Shell" : "AIM Basis Shell", n_atoms)) ok = 0;
 
     if (g_sys >= 0) {
         double tmp_r = 0.0;
         int32_t tmp_i = 0;
-        if (aim_h5_h5_get_f64_scalar(g_sys, "c_au", &tmp_r) && tmp_r > 0.0) {
-            aim_h5_sbuf_printf(&sb, "<Speed of Light au>\n %.17e\n</Speed of Light au>\n", tmp_r);
+        if (!aim_h5_emit_xc_functional(g_sys, &sb)) ok = 0;
+        if (!is_spinor && aim_h5_h5_link_exists(g_sys, "c_au")) {
+            aim_h5_sbuf_printf(&sb, "<Speed of Light au>\n %.17e\n</Speed of Light au>\n", c_au);
         }
         if (aim_h5_h5_get_i32_scalar(g_sys, "xc_tier", &tmp_i)) {
             aim_h5_sbuf_printf(&sb, "<AIM XC Tier>\n %d\n</AIM XC Tier>\n", (int)tmp_i);
@@ -3122,10 +4647,10 @@ static char *aim_h5_read_as_wfx_buf_ex(
     }
 
     /* Optional <EDF> core density primitives */
-    if (!is_4c && g_bas >= 0 && aim_h5_h5_link_exists(g_bas, "edf")) {
+    if (!is_spinor && g_bas >= 0 && aim_h5_h5_link_exists(g_bas, "edf")) {
         int32_t n_edf = 0, *ec1 = NULL, *et = NULL, *el = NULL;
         double *ee = NULL, *ecf = NULL;
-        if (aim_h5_synth_unrolled_prims(g_bas, "edf", idx_base, &n_edf, &ec1, &et, &el, &ee, &ecf) && ecf) {
+        if (aim_h5_synth_unrolled_prims(g_bas, "edf", idx_base, n_atoms, &n_edf, &ec1, &et, &el, &ee, &ecf) && ecf) {
             aim_h5_sbuf_printf(&sb, "<Number of EDF Primitives>\n %d\n</Number of EDF Primitives>\n", (int)n_edf);
             aim_h5_emit_int_list(&sb, "EDF Primitive Centers", (size_t)n_edf, ec1);
             aim_h5_emit_int_list(&sb, "EDF Primitive Types", (size_t)n_edf, et);
@@ -3144,7 +4669,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
     }
 
     /* Extended MOs + Scalar State Specific 1-RDMs + Active 2-RDMs */
-    if (!is_4c && g_orb >= 0 && aim_h5_h5_link_exists(g_orb, "extended_mo_count")) {
+    if (!is_spinor && g_orb >= 0 && aim_h5_h5_link_exists(g_orb, "extended_mo_count")) {
         int32_t n_ext = 0;
         size_t n_ec = 0;
         double *ec = aim_h5_h5_read_f64_all(g_orb, "extended_prim_coeffs_re", NULL, NULL, &n_ec);
@@ -3163,7 +4688,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
         }
         free(ec);
     }
-    if (!is_4c && g_rdm >= 0) {
+    if (!is_spinor && g_rdm >= 0) {
         hid_t gss = aim_h5_h5_group_open_opt(g_rdm, "state_specific_1rdm");
         if (gss >= 0) {
             int32_t nblk = 0, dim = 0;
@@ -3173,10 +4698,11 @@ static char *aim_h5_read_as_wfx_buf_ex(
             int32_t *st_idx = aim_h5_h5_read_i32_all(gss, "state_index", NULL, NULL, &ns);
             char *kinds = aim_h5_h5_read_str_arr(gss, "kind", &nk, &kstr);
             double *mats = aim_h5_h5_read_f64_all(gss, "matrices", NULL, NULL, &nm);
-            if (nblk > 0 && dim > 0 && st_idx && kinds && mats &&
-                ns == (size_t)nblk && nk == (size_t)nblk && nm == (size_t)nblk * (size_t)dim * (size_t)dim) {
+            size_t n2 = 0;
+            if (nblk > 0 && kinds && mats && ns == (size_t)nblk && nk == ns &&
+                aim_h5_valid_indices(st_idx, ns, idx_base, INT32_MAX) &&
+                aim_h5_block_size(nm / ns, dim, 2, &n2) && nm == ns * n2) {
                 aim_h5_sbuf_printf(&sb, "<State Specific 1-RDMs>\n");
-                size_t n2 = (size_t)dim * (size_t)dim;
                 for (int32_t b = 0; b < nblk; ++b) {
                     aim_h5_sbuf_printf(&sb, "<RDM Block>\n %d %s\n",
                                       (int)(st_idx[b] + idx_shift), kinds + (size_t)b * kstr);
@@ -3187,7 +4713,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
                     aim_h5_sbuf_printf(&sb, "</RDM Block>\n");
                 }
                 aim_h5_sbuf_printf(&sb, "</State Specific 1-RDMs>\n");
-            }
+            } else if (nblk != 0 || ns || nk || nm) ok = 0;
             free(st_idx); free(kinds); free(mats);
             H5Gclose(gss);
         }
@@ -3203,13 +4729,15 @@ static char *aim_h5_read_as_wfx_buf_ex(
                 int32_t *aidx = aim_h5_h5_read_i32_all(ga2, "active_mo_indices", NULL, NULL, &na_sz);
                 int32_t *st_idx = aim_h5_h5_read_i32_all(ga2, "state_index", NULL, NULL, &ns_sz);
                 double *tens = aim_h5_h5_read_f64_all(ga2, "tensors", NULL, NULL, &nt_sz);
-                size_t n4 = (size_t)n_act * (size_t)n_act * (size_t)n_act * (size_t)n_act;
-                if (aidx && na_sz == (size_t)n_act) {
+                size_t n4 = 0;
+                if (na_sz == (size_t)n_act && aim_h5_valid_indices(aidx, na_sz, idx_base, INT32_MAX)) {
                     for (size_t u = 0; u < na_sz; ++u) {
                         aim_h5_sbuf_printf(&sb, " %d%s", (int)(aidx[u] + idx_shift), (u + 1u == na_sz) ? "\n" : "");
                     }
                 }
-                if (nblk > 0 && st_idx && tens && ns_sz == (size_t)nblk && nt_sz == (size_t)nblk * n4) {
+                else ok = 0;
+                if (nblk > 0 && tens && ns_sz == (size_t)nblk && aim_h5_valid_indices(st_idx, ns_sz, idx_base, INT32_MAX) &&
+                    aim_h5_block_size(nt_sz / ns_sz, n_act, 4, &n4) && nt_sz == ns_sz * n4) {
                     for (int32_t b = 0; b < nblk; ++b) {
                         aim_h5_sbuf_printf(&sb, "<2RDM Block>\n %d\n", (int)(st_idx[b] + idx_shift));
                         const double *t = tens + (size_t)b * n4;
@@ -3219,6 +4747,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
                         aim_h5_sbuf_printf(&sb, "</2RDM Block>\n");
                     }
                 }
+                else if (nblk != 0 || ns_sz || nt_sz) ok = 0;
                 free(aidx); free(st_idx); free(tens);
             }
             aim_h5_sbuf_printf(&sb, "</Active 2-RDMs>\n");
@@ -3232,12 +4761,23 @@ static char *aim_h5_read_as_wfx_buf_ex(
     }
 
     /* Four-component sections */
-    if (ok && is_4c) {
+    if (ok && is_spinor) {
         aim_h5_sbuf_printf(&sb, "<Relativistic 4c and X2C Spinor Blocks>\n");
-        char ham[64] = "DIRAC-COULOMB";
+        char ham[64] = "";
         if (g_sys >= 0) (void)aim_h5_h5_get_str_scalar(g_sys, "relativistic_hamiltonian", ham, sizeof(ham));
-        aim_h5_sbuf_printf(&sb, "<Relativistic Hamiltonian>\n %s\n</Relativistic Hamiltonian>\n", ham);
-        aim_h5_sbuf_printf(&sb, "<Speed of Light au>\n %.17e\n</Speed of Light au>\n", c_au);
+        if (!ham[0]) snprintf(ham, sizeof(ham), "%s", is_4c ? "4C" : "2C");
+        /* Older files kept an inline speed in the Hamiltonian string. Validate
+         * both representations before publishing the canonical two-token tag. */
+        char metadata[320], label[64];
+        if (g_sys >= 0 && aim_h5_h5_link_exists(g_sys, "c_au")) {
+            snprintf(metadata, sizeof(metadata), "<Relativistic Hamiltonian>%s</Relativistic Hamiltonian>"
+                     "<Speed of Light au>%.17g</Speed of Light au>", ham, c_au);
+        } else {
+            snprintf(metadata, sizeof(metadata), "<Relativistic Hamiltonian>%s</Relativistic Hamiltonian>", ham);
+        }
+        if (aim_wfx_hamiltonian_c_light(metadata, &c_au) != AIM_OK) ok = 0;
+        aim_wfx_hamiltonian(metadata, label, sizeof(label));
+        aim_h5_sbuf_printf(&sb, "<Relativistic Hamiltonian>\n %s %.17e\n</Relativistic Hamiltonian>\n", label, c_au);
         if (g_geom >= 0) {
             char nmod[64] = {0};
             if (aim_h5_h5_get_str_scalar(g_geom, "nuclear_charge_model", nmod, sizeof(nmod))) {
@@ -3252,7 +4792,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
         int32_t n_prim_s = 0, *sc1 = NULL, *st = NULL, *slxyz = NULL;
         double *se = NULL;
         if (g_bas >= 0 && aim_h5_h5_link_exists(g_bas, "electronic_small")) {
-            if (!aim_h5_synth_unrolled_prims(g_bas, "electronic_small", idx_base, &n_prim_s, &sc1, &st, &slxyz, &se, NULL)) {
+            if (!aim_h5_synth_unrolled_prims(g_bas, "electronic_small", idx_base, n_atoms, &n_prim_s, &sc1, &st, &slxyz, &se, NULL)) {
                 ok = 0;
             }
         }
@@ -3263,6 +4803,8 @@ static char *aim_h5_read_as_wfx_buf_ex(
             aim_h5_emit_real_list(&sb, "Small Component Primitive Exponents", (size_t)n_prim_s, se);
             aim_h5_emit_lxyz_list(&sb, "Small Component Primitive Exponents Lx Ly Lz", (size_t)n_prim_s, slxyz);
         }
+        if (ok && !aim_h5_emit_basis_shell_archive(&sb, g_bas, "electronic_small",
+                                                    "AIM Small Basis Shell", n_atoms)) ok = 0;
         free(sc1); free(st); free(slxyz); free(se);
 
         if (ok && g_orb >= 0) {
@@ -3282,8 +4824,9 @@ static char *aim_h5_read_as_wfx_buf_ex(
                 int32_t *sc_v = aim_h5_h5_read_i32_all(gspb, "shell_class", NULL, NULL, &n5);
                 double *lab = aim_h5_h5_read_f64_all(gspb, "large_alpha_beta_re_im", NULL, NULL, &nla);
                 double *sab = (n_prim_s > 0) ? aim_h5_h5_read_f64_all(gspb, "small_alpha_beta_re_im", NULL, NULL, &nsa) : NULL;
-                if (lab && nla == (size_t)n_spinors * (size_t)n_prim * 4u &&
-                    (n_prim_s == 0 || (sab && nsa == (size_t)n_spinors * (size_t)n_prim_s * 4u))) {
+                if (lab && (uint64_t)n_spinors * (uint64_t)n_prim * 4u == nla &&
+                    (!pi || (n1 == (size_t)n_spinors && aim_h5_valid_indices(pi, n1, idx_base, INT32_MAX))) &&
+                    (n_prim_s == 0 || (sab && (uint64_t)n_spinors * (uint64_t)n_prim_s * 4u == nsa))) {
                     aim_h5_sbuf_printf(&sb, "<Quaternion Kramers Spinor Basis>\n");
                     for (int32_t s = 0; s < n_spinors; ++s) {
                         int32_t pi1 = (pi && n1 == (size_t)n_spinors) ? (pi[s] + idx_shift) : (s / 2 + 1);
@@ -3305,7 +4848,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
                             const double *ss = sab + (size_t)s * (size_t)n_prim_s * 4u;
                             for (int32_t i = 0; i < n_prim_s; ++i) {
                                 aim_h5_sbuf_printf(&sb, " %.17e %.17e %.17e %.17e\n",
-                                                  ss[4 * i + 0], ss[4 * i + 1], ss[4 * i + 2], ss[4 * i + 3]);
+                                                  ss[4 * (size_t)i + 0], ss[4 * (size_t)i + 1], ss[4 * (size_t)i + 2], ss[4 * (size_t)i + 3]);
                             }
                             aim_h5_sbuf_printf(&sb, "</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n");
                         }
@@ -3351,13 +4894,14 @@ static char *aim_h5_read_as_wfx_buf_ex(
                 int32_t *dims = aim_h5_h5_read_i32_all(gk1, "dimension", NULL, NULL, &nd);
                 double *re = aim_h5_h5_read_f64_all(gk1, "re", NULL, NULL, &nr);
                 double *im = aim_h5_h5_read_f64_all(gk1, "im", NULL, NULL, &ni);
-                if (nblk > 0 && st_idx && kinds && dims && re && im && ns == (size_t)nblk && nk == (size_t)nblk) {
+                if (nblk > 0 && kinds && dims && re && im && ns == (size_t)nblk && nk == ns && nd == ns && nr == ni &&
+                    aim_h5_valid_indices(st_idx, ns, idx_base, INT32_MAX)) {
                     size_t off = 0;
                     aim_h5_sbuf_printf(&sb, "<Kramers State Specific Spinor 1-RDMs>\n");
                     for (int32_t b = 0; b < nblk; ++b) {
                         int32_t d = dims[b];
-                        size_t n2 = (size_t)d * (size_t)d;
-                        if (off + n2 > nr || off + n2 > ni) { ok = 0; break; }
+                        size_t n2 = 0;
+                        if (!aim_h5_block_size(nr - off, d, 2, &n2)) { ok = 0; break; }
                         aim_h5_sbuf_printf(&sb, "<KRDM Block>\n %d %s %d\n",
                                           (int)(st_idx[b] + idx_shift), kinds + (size_t)b * kstr, (int)d);
                         aim_h5_emit_real_list(&sb, "Real Part", n2, re + off);
@@ -3365,8 +4909,9 @@ static char *aim_h5_read_as_wfx_buf_ex(
                         aim_h5_sbuf_printf(&sb, "</KRDM Block>\n");
                         off += n2;
                     }
+                    if (off != nr) ok = 0;
                     aim_h5_sbuf_printf(&sb, "</Kramers State Specific Spinor 1-RDMs>\n");
-                }
+                } else if (nblk != 0 || ns || nk || nd || nr || ni) ok = 0;
                 free(st_idx); free(kinds); free(dims); free(re); free(im);
                 H5Gclose(gk1);
             }
@@ -3383,7 +4928,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
             }
 
             hid_t gk2 = aim_h5_h5_group_open_opt(g_rdm, "kramers_active_2rdm");
-            if (ok && gk2 >= 0) {
+            if (gk2 >= 0) {
                 int32_t n_roots = 0, n_act = 0, n_sp_h = 0, nblk = 0;
                 (void)aim_h5_h5_get_i32_scalar(gk2, "n_roots", &n_roots);
                 (void)aim_h5_h5_get_i32_scalar(gk2, "n_active", &n_act);
@@ -3396,9 +4941,11 @@ static char *aim_h5_read_as_wfx_buf_ex(
                     char *kinds = aim_h5_h5_read_str_arr(gk2, "kind", &nk, &kstr);
                     double *kre = aim_h5_h5_read_f64_all(gk2, "re", NULL, NULL, &nr);
                     double *kim = aim_h5_h5_read_f64_all(gk2, "im", NULL, NULL, &ni);
-                    size_t n4 = (size_t)n_act * (size_t)n_act * (size_t)n_act * (size_t)n_act;
-                    if (amap && st_idx && kinds && kre && kim && nm == (size_t)n_act &&
-                        ns == (size_t)nblk && nk == (size_t)nblk && nr == (size_t)nblk * n4 && ni == (size_t)nblk * n4) {
+                    size_t n4 = 0;
+                    if (kinds && kre && kim && nm == (size_t)n_act && ns == (size_t)nblk && nk == ns && nr == ni &&
+                        aim_h5_valid_indices(amap, nm, idx_base, n_sp_h) &&
+                        aim_h5_valid_indices(st_idx, ns, idx_base, INT32_MAX) &&
+                        aim_h5_block_size(nr / ns, n_act, 4, &n4) && nr == ns * n4) {
                         aim_h5_sbuf_printf(&sb, "<Kramers State Specific Active 2-RDMs>\n %d %d %d\n",
                                           (int)n_roots, (int)n_act, (int)n_sp_h);
                         aim_h5_sbuf_printf(&sb, "<Active Spinor Map>\n");
@@ -3429,6 +4976,8 @@ static char *aim_h5_read_as_wfx_buf_ex(
     free(occ); free(coef_re); free(coef_im); free(ene);
 
 done_synth:
+    if (ok) ok = aim_h5_emit_trajectory(&sb, mol, g_rdm, g_orb, n_prim, &has_trajectory);
+    if (ok && g_rdm >= 0 && !has_trajectory) ok = aim_h5_rdm_emit_archive(&sb, g_rdm, g_orb, n_prim);
     if (g_mc   >= 0) H5Gclose(g_mc);
     if (g_fld  >= 0) H5Gclose(g_fld);
     if (g_rdm  >= 0) H5Gclose(g_rdm);
@@ -3529,26 +5078,25 @@ int32_t aim_wfx_augment_from_h5(
         return AIM_ERR_NOMEM;
     }
 
-    char tmp_path[1400];
-    int pn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%d", out_wfx_path, aim_h5_pid());
-    if (pn < 0 || (size_t)pn >= sizeof(tmp_path)) {
-        aim_h5_sbuf_free(&sb);
-        return AIM_ERR_RANGE;
-    }
+    char *tmp_path = NULL;
+    int32_t status = aim_h5_reserve_sibling(out_wfx_path, ".wfx", &tmp_path);
+    if (status != AIM_OK) { aim_h5_sbuf_free(&sb); return status; }
     FILE *fp = fopen(tmp_path, "wb");
     if (!fp) {
+        remove(tmp_path); free(tmp_path);
         aim_h5_sbuf_free(&sb);
         return AIM_ERR_IO;
     }
     size_t nw = fwrite(sb.data, 1, sb.len, fp);
     int ferr = ferror(fp);
-    fclose(fp);
+    if (fclose(fp) != 0) ferr = 1;
     size_t want_len = sb.len;
     aim_h5_sbuf_free(&sb);
-    if (ferr || nw != want_len || rename(tmp_path, out_wfx_path) != 0) {
-        (void)remove(tmp_path);
+    if (ferr || nw != want_len || aim_h5_replace_file(tmp_path, out_wfx_path) != AIM_OK) {
+        (void)remove(tmp_path); free(tmp_path);
         return AIM_ERR_IO;
     }
+    free(tmp_path);
     return AIM_OK;
 }
 
@@ -3559,16 +5107,21 @@ int32_t aim_h5_to_wfx(const char *h5_path, const char *wfx_path)
     int32_t rc = AIM_OK;
     char *buf = aim_h5_read_as_wfx_buf_ex(h5_path, 1, &len, &rc);
     if (!buf) return rc != AIM_OK ? rc : AIM_ERR_IO;
-    FILE *fp = fopen(wfx_path, "wb");
-    if (!fp) {
-        free(buf);
-        return AIM_ERR_IO;
+    if (aim_h5_file_has_magic(wfx_path)) { free(buf); return AIM_ERR_UNSUPPORTED; }
+    char *stage = NULL;
+    rc = aim_h5_reserve_sibling(wfx_path, ".wfx", &stage);
+    if (rc == AIM_OK) {
+        FILE *fp = fopen(stage, "wb");
+        if (!fp) rc = AIM_ERR_IO;
+        else {
+            if (fwrite(buf, 1, len, fp) != len) rc = AIM_ERR_IO;
+            if (fclose(fp) != 0) rc = AIM_ERR_IO;
+        }
+        if (rc == AIM_OK) rc = aim_h5_replace_file(stage, wfx_path);
+        if (rc != AIM_OK) remove(stage);
     }
-    size_t nw = fwrite(buf, 1, len, fp);
-    int err = ferror(fp);
-    fclose(fp);
-    free(buf);
-    return (!err && nw == len) ? AIM_OK : AIM_ERR_IO;
+    free(stage); free(buf);
+    return rc;
 }
 
 int32_t aim_h5_extract_molecule_wfx(

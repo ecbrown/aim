@@ -1,0 +1,260 @@
+/*
+ * example_bader_keith_revisited.c — Finite-field basin dipoles and partitions of
+ * the induced current in H2, LiH, HF, CO and H2O.
+ *
+ * Copyright (C) 2026 Eric Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#ifndef AIM_EXAMPLE_THREAD_COUNT
+#define AIM_EXAMPLE_THREAD_COUNT 0
+#endif
+
+static int compute_mu_z_basins(
+    aim_ctx *ctx, int32_t nat, const double *Z, const double *xyz, double ez,
+    double *mu_mol_out, double *mu_z_out, double *sum_N_out)
+{
+    const double E_vec[3] = {0.0, 0.0, ez};
+    double mu_ref[3];
+    aim_wfn *w = aim_wfn_from_geometry_field(ctx, nat, Z, xyz, 0, 0, E_vec, NULL);
+    if (!w) return 0;
+
+    aim_basin_flow_result fl[4];
+    memset(fl, 0, sizeof(fl));
+    aim_cp_search_options cp_opt;
+    memset(&cp_opt, 0, sizeof(cp_opt));
+    cp_opt.box_margin = 5.0;
+    aim_basin_flow_options fopt = {1e-12, 2e-8, 2e-6, 4096, 1024};
+    aim_density_basins_report drep;
+    memset(&drep, 0, sizeof(drep));
+    int32_t rc = nat == 2
+        ? aim_integrate_diatomic_basins(ctx, w, &cp_opt, 1e-5, fl, &drep)
+        : aim_integrate_density_basins_flow_sym(ctx, w, &cp_opt, &fopt, AIM_SYM_MAXIMAL, 4, fl, &drep, NULL);
+    if (rc != AIM_OK || drep.n_basins < nat ||
+        fabs(drep.closure_residual) > fmax(5e-3, 2e-4 * drep.n_electrons)) {
+        fprintf(stderr, "Basin integration Fz=%g: status=%d, unconverged=%d, population residual=%g\n",
+                ez, (int)rc, (int)drep.n_unconverged_basins, drep.closure_residual);
+        aim_wfn_destroy(w);
+        return 0;
+    }
+    /* Sum every electronic basin once, including non-nuclear attractors. */
+    double mu_z = 0.0;
+    for (int32_t a = 0; a < nat; ++a) mu_z += Z[a] * xyz[3 * a + 2];
+    for (int32_t b = 0; b < drep.n_basins; ++b) {
+        mu_z += fl[b].dipole[2] - fl[b].N * fl[b].moment_origin_xyz[2];
+    }
+    if (mu_mol_out) {
+        if (aim_md_molecular_dipole(w, NULL, mu_ref) != AIM_OK) {
+            aim_wfn_destroy(w);
+            return 0;
+        }
+        *mu_mol_out = mu_ref[2];
+    }
+    if (mu_z_out) *mu_z_out = mu_z;
+    if (sum_N_out) *sum_N_out = drep.sum_N;
+    aim_wfn_destroy(w);
+    return 1;
+}
+
+int main(void)
+{
+    int32_t thread_count = AIM_EXAMPLE_THREAD_COUNT;
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, thread_count);
+    if (!ctx) return 1;
+
+    static const struct {
+        const char *name;
+        int32_t nat;
+        double Z[3];
+        double xyz[9];
+    } mols[5] = {
+        {"H2",  2, {1.0, 1.0, 0.0}, {0.0, 0.0, -0.7,  0.0, 0.0,  0.7,  0.0, 0.0, 0.0}},
+        {"LiH", 2, {3.0, 1.0, 0.0}, {0.0, 0.0,  0.0,  0.0, 0.0,  3.01, 0.0, 0.0, 0.0}},
+        {"HF",  2, {9.0, 1.0, 0.0}, {0.0, 0.0,  0.0,  0.0, 0.0,  1.73, 0.0, 0.0, 0.0}},
+        {"CO",  2, {6.0, 8.0, 0.0}, {0.0, 0.0,  0.0,  0.0, 0.0,  2.13, 0.0, 0.0, 0.0}},
+        {"H2O", 3, {8.0, 1.0, 1.0}, {0.0, 0.0,  0.0,  0.0, 1.43, 1.11, 0.0, -1.43, 1.11}}
+    };
+    /* Independent restricted Hartree-Fock GIAO/CPHF references in precisely
+     * these geometries and the compact electronic basis of the SCF driver.
+     * PySCF 2.15.1, properties 4eee5a430fb47eca5962f36fdcaf75c2b87e7ede.
+     * Shieldings use the PySCF NMR operator. Magnetic moments are separate
+     * integrals of (r - R_charge) x j^(B) / 2 from the PySCF occupied
+     * London orbitals and their CPHF response (molecular grid level 5).
+     * A finite field-dependent basis gives additional terms in d²E/dB².
+     * Field normalization is B_au = B_Gaussian/c. */
+    static const struct {
+        double rhf_ha, chi_iso, chi_zz, sigma_ppm[3];
+    } ref[5] = {
+        {-1.132363703058, -0.824939810, -0.752892291, {26.697662, 26.697662, 0}},
+        {-7.802500926541, -1.300503368, -1.458053961, {89.166650, 27.912354, 0}},
+        {-94.817723614961, -4.257128100, -8.912566966, {2596.051751, 90.477701, 0}},
+        {-105.753519805951, 1.757278697, -1.727596968, {-431.659638, -1342.012672, 0}},
+        {-72.909786636516, -1.378144122, -1.702968372, {-1104.883409, 19.649302, 19.649302}}
+    };
+
+    const double E_step = 0.002;
+    printf("=== Part I: Electric polarizability from analytical and integrated dipoles ===\n");
+    printf("%-5s  Sum_N      alpha_zz(AO)  alpha_zz(sum A)  Shift+10 diff   Origin-Invariant?\n", "Mol");
+    for (int m = 0; m < 5; ++m) {
+        int32_t nat = mols[m].nat;
+        double ref_p, ref_m, mu_p, mu_m, sum_Np, sum_Nm;
+        if (!compute_mu_z_basins(ctx, nat, mols[m].Z, mols[m].xyz, +E_step, &ref_p, &mu_p, &sum_Np) ||
+            !compute_mu_z_basins(ctx, nat, mols[m].Z, mols[m].xyz, -E_step, &ref_m, &mu_m, &sum_Nm)) {
+            aim_ctx_destroy(ctx);
+            return 1;
+        }
+        double alpha_mol = (ref_p - ref_m) / (2.0 * E_step);
+        double alpha_sum = (mu_p - mu_m) / (2.0 * E_step);
+
+        double xyz_shift[9];
+        memcpy(xyz_shift, mols[m].xyz, sizeof(xyz_shift));
+        for (int a = 0; a < nat; ++a) xyz_shift[3 * a + 2] += 10.0;
+        double mu_sp = 0.0, mu_sm = 0.0;
+        if (!compute_mu_z_basins(ctx, nat, mols[m].Z, xyz_shift, +E_step, NULL, &mu_sp, NULL) ||
+            !compute_mu_z_basins(ctx, nat, mols[m].Z, xyz_shift, -E_step, NULL, &mu_sm, NULL)) {
+            aim_ctx_destroy(ctx);
+            return 1;
+        }
+        double alpha_shift = (mu_sp - mu_sm) / (2.0 * E_step);
+        double shift_diff = fabs(alpha_shift - alpha_sum);
+        int ok = (alpha_mol > 0.1) && (fabs(alpha_sum - alpha_mol) < 1e-4) && (shift_diff < 1e-2);
+        printf("%-5s  %8.5f   %12.5f   %14.5f   %12.3e   %s\n",
+               mols[m].name, 0.5 * (sum_Np + sum_Nm), alpha_mol, alpha_sum, shift_diff, ok ? "YES" : "NO");
+        fflush(stdout);
+        if (!ok) {
+            aim_ctx_destroy(ctx);
+            return 1;
+        }
+    }
+
+    printf("\n=== Part II: Magnetic response (local and interbasin moments) ===\n");
+    printf("%-5s  chi_iso(mol)  KeithLocal   FluxCorr    sum(L+F)     LocalFrac   Closure     Shift(+7,-5,+10)\n", "Mol");
+    for (int m = 0; m < 5; ++m) {
+        int32_t nat = mols[m].nat;
+        double energy = 0.0;
+        aim_wfn *w = aim_wfn_from_geometry(ctx, nat, mols[m].Z, mols[m].xyz, 0, 0, &energy);
+        double xyz_shift[9];
+        for (int a = 0; a < nat; ++a) {
+            xyz_shift[3 * a + 0] = mols[m].xyz[3 * a + 0] + 7.0;
+            xyz_shift[3 * a + 1] = mols[m].xyz[3 * a + 1] - 5.0;
+            xyz_shift[3 * a + 2] = mols[m].xyz[3 * a + 2] + 10.0;
+        }
+        aim_wfn *ws = aim_wfn_from_geometry(ctx, nat, mols[m].Z, xyz_shift, 0, 0, NULL);
+        if (!w || !ws || !(fabs(energy - ref[m].rhf_ha) < 2e-9)) {
+            fprintf(stderr, "%s RHF energy %.12f, reference %.12f Ha\n", mols[m].name, energy, ref[m].rhf_ha);
+            aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
+        }
+
+        aim_magnetic_atom_result at[3], ats[3];
+        aim_magnetic_response_report rep, reps;
+        int32_t response_rc = aim_eval_magnetic_response(ctx, w, 80, 800, at, NULL, &rep);
+        if (response_rc != AIM_OK) {
+            fprintf(stderr, "%s unshifted magnetic response failed: status=%d\n", mols[m].name, (int)response_rc);
+            aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
+        }
+        response_rc = aim_eval_magnetic_response(ctx, ws, 80, 800, ats, NULL, &reps);
+        if (response_rc != AIM_OK) {
+            fprintf(stderr, "%s shifted magnetic response failed: status=%d\n", mols[m].name, (int)response_rc);
+            aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
+        }
+        double sum_tot = rep.chi_iso_keith_local_sum_au + rep.chi_iso_flux_corr_sum_au;
+        double sdiff = fabs(reps.chi_iso_mol_au - rep.chi_iso_mol_au);
+        double c2 = AIM_C_AU * AIM_C_AU;
+        double err_iso = c2 * rep.chi_iso_mol_au - ref[m].chi_iso;
+        double err_zz = c2 * rep.chi_zz_mol_au - ref[m].chi_zz;
+        if (!(fabs(err_iso) < 2e-5 && fabs(err_zz) < 2e-5)) {
+            fprintf(stderr, "%s current moment difference from GIAO/CPHF (field au), iso=%+.5g, zz=%+.5g; ",
+                    mols[m].name, err_iso, err_zz);
+            fprintf(stderr, "chi_iso=%+.12g chi_zz=%+.12g ref_iso=%+.12g ref_zz=%+.12g\n",
+                    c2 * rep.chi_iso_mol_au, c2 * rep.chi_zz_mol_au, ref[m].chi_iso, ref[m].chi_zz);
+            aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
+        }
+        printf("%-5s  %11.6f  %11.6f  %10.6f  %11.6f   %8.3f   %9.2e   %9.2e\n",
+               mols[m].name, rep.chi_iso_mol_au, rep.chi_iso_keith_local_sum_au,
+               rep.chi_iso_flux_corr_sum_au, sum_tot, rep.keith_local_fraction,
+               rep.closure_error_chi, sdiff);
+        if (rep.n_negative_rotation_curvatures > 0) {
+            printf("   Stationary RHF solution has %d negative magnetic rotation curvatures; lowest %.6g Ha\n",
+                   (int)rep.n_negative_rotation_curvatures, rep.smallest_rotation_curvature_ha);
+        }
+        if (!(rep.closure_error_chi < 1e-10 && reps.closure_error_chi < 1e-10 &&
+              sdiff < 1e-8 && fabs(sum_tot - rep.chi_iso_mol_au) < 1e-10)) {
+            aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
+        }
+
+        /* Isotropic shielding includes induced currents in every basin. */
+        for (int a = 0; a < nat; ++a) {
+            double n_sdiff = fabs(ats[a].nmr_sigma_iso_ppm - at[a].nmr_sigma_iso_ppm);
+            printf("   NMR[%s atom %d Z=%.0f]: sigma_iso=%.4f ppm (intra=%.4f + neighbor_flux=%.4f) | shift_diff=%.2e ppm\n",
+                   mols[m].name, a + 1, mols[m].Z[a], at[a].nmr_sigma_iso_ppm,
+                   at[a].nmr_sigma_intra_basin_ppm, at[a].nmr_sigma_neighbor_flux_ppm, n_sdiff);
+            double n_err = at[a].nmr_sigma_iso_ppm - ref[m].sigma_ppm[a];
+            if (!(n_sdiff < 1e-5 && fabs(n_err) < 0.05)) {
+                fprintf(stderr, "%s atom %d shielding difference from GIAO/CPHF %+.5g ppm\n",
+                        mols[m].name, a + 1, n_err);
+                aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
+            }
+        }
+        aim_wfn_destroy(w);
+        aim_wfn_destroy(ws);
+    }
+
+    printf("\n=== Part IV: H2+ / HD+ 4-Rung Series (Joint Manifold, Space/Spacetime CPs, Classical Comparator Line & Exp Convergence) ===\n");
+    for (int is_hd = 0; is_hd <= 1; ++is_hd) {
+        aim_h2p_series_report srep;
+        if (aim_eval_h2p_hd_series(ctx, is_hd, 2.0, "cc-pvdz", "prot-sp-iso", 0.002, &srep) != AIM_OK) {
+            aim_ctx_destroy(ctx);
+            return 1;
+        }
+        printf("--- %s (References: threshold-derived E0=%.8f Ha, nonadiabatic <R>=%.5f bohr, J=0 interval=%.3f cm^-1 | Comparator Line R_cl=%.2f) ---\n",
+               is_hd ? "HD+" : "H2+", srep.E_exp_ha, srep.R_exp_bohr, srep.nu01_exp_cm1, srep.classical_R_bohr);
+        printf("  Pinned GTO NEO-FCI (cc-pvdz/prot-sp-iso): NR E0=%.8f Ha | Dirac-Coulomb-Gaunt E0=%.8f Ha\n",
+               srep.gto_neo_fci_nr_E0_ha, srep.gto_neo_fci_4c_E0_ha);
+        for (int r = 0; r < 4; ++r) {
+            const aim_h2p_series_rung *rg = &srep.rungs[r];
+            printf("  [%d] %-34s | E0=%.8f |dE_exp|=%.2e Ha | <R>=%.5f <1/R>=%.5f | nu01=%.2f\n"
+                   "      Expectation: %s\n"
+                   "      Joint(R*=%.4f rank=%d sig=%d NA=%.6f NB=%.6f) | CompLine(NA=%.6f NB=%.6f zBCP=%.5f)\n"
+                   "      Space{%d,%d,%d,%d} Spacetime(statRank=%d evt=(%d,%+d)) | c2_ex=%.4f c2_mod=%.4f | sig=(%.3f,%.3f) ppm\n",
+                   r, rg->label, rg->E0_ha, rg->abs_err_vs_exp_ha, rg->exp_R_bohr, rg->exp_inv_R_au, rg->nu01_cm1,
+                   rg->expectation_definition,
+                   rg->joint_R_star_bohr, rg->joint_hess_rank, rg->joint_hess_sig, rg->joint_N_A, rg->joint_N_B,
+                   rg->comp_line_N_A, rg->comp_line_N_B, rg->comp_line_z_bcp_bohr,
+                   rg->space_cp_nbrc[0], rg->space_cp_nbrc[1], rg->space_cp_nbrc[2], rg->space_cp_nbrc[3],
+                   rg->spacetime_stationary_rank4, rg->spacetime_event_rank4, rg->spacetime_event_sig4,
+                   rg->stark_c2_exact_par, rg->stark_c2_model_par, rg->nmr_sigma_A_ppm, rg->nmr_sigma_B_ppm);
+            if (rg->is_joint_manifold) {
+                printf("      Axial curvature from two coupled channels plus complementary clamped response; "
+                       "transverse alpha from radial average of the clamped ground channel\n"
+                       "      Joint diamagnetic shielding=(%.4f, %.4f) ppm; radial-average clamped shielding=(%.4f, %.4f) ppm\n",
+                       rg->nmr_sigma_dia_A_ppm, rg->nmr_sigma_dia_B_ppm,
+                       rg->nmr_sigma_clamped_A_ppm, rg->nmr_sigma_clamped_B_ppm);
+            }
+        }
+#ifdef AIM_ENABLE_LEGACY_LITERATURE
+        aim_legacy_keith_bader_mc_reconcile kbr;
+        if (aim_legacy_reconcile_keith_bader_mc(1, &srep, &kbr) != AIM_OK ||
+            !(kbr.c2_par_bader_negT > 0.0 && kbr.c2_par_lchem_exact < 0.0 && kbr.raw_cation_shift_10bohr > 5.0)) {
+            aim_ctx_destroy(ctx);
+            return 1;
+        }
+#endif
+        printf("  Change in absolute error from clamped NR to clamped Dirac: %+.3e Ha\n",
+               srep.rungs[1].abs_err_vs_exp_ha - srep.rungs[0].abs_err_vs_exp_ha);
+        if (!(srep.rungs[3].abs_err_vs_exp_ha < srep.rungs[2].abs_err_vs_exp_ha &&
+              srep.rungs[2].abs_err_vs_exp_ha < srep.rungs[0].abs_err_vs_exp_ha)) {
+            aim_ctx_destroy(ctx);
+            return 1;
+        }
+    }
+
+    aim_ctx_destroy(ctx);
+    printf("PASS: Electric finite-field, magnetic partition and H2+/HD+ series checks passed.\n");
+    return 0;
+}

@@ -1269,6 +1269,12 @@ static int32_t aim_mad_trace(const aim_multipole_approx_density *c, const double
                                 int32_t max_steps, double rfar, double rho_stop)
 {
     double x[3] = {x0[0] + d0 * dir[0], x0[1] + d0 * dir[1], x0[2] + d0 * dir[2]};
+    aim_density_source source;
+    if (aim_multipole_approx_density_as_source(c, &source) != AIM_OK) return -1;
+    double scratch[1] = {0.0};
+    double adaptive_step = hmax;
+    int32_t explicit_rejections = 0;
+    const int32_t direction_sign = sgn < 0.0 ? -1 : 1;
     for (int32_t it = 0; it < max_steps; ++it) {
         double dmin = 1e300;
         for (int32_t j = 0; j < nstop; ++j) {
@@ -1288,17 +1294,18 @@ static int32_t aim_mad_trace(const aim_multipole_approx_density *c, const double
         double h = hmax;
         if (nstop > 0) h = fmin(h, 0.1 * dmin);
         h = fmax(h, 1e-7);
-        double k[4][3], xt[3], rho, g[3];
-        for (int s = 0; s < 4; ++s) {
-            const double f = (s == 0) ? 0.0 : (s == 3 ? 1.0 : 0.5);
-            for (int i = 0; i < 3; ++i) xt[i] = x[i] + (s == 0 ? 0.0 : f * h * k[s - 1][i]);
-            aim_mad_eval_point(c, xt, 1, &rho, g, NULL);
-            const double gn = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
-            if (!(gn > 0.0) || !isfinite(gn)) return -1;
-            if (s == 0 && sgn < 0.0 && rho < rho_stop) return -2;
-            for (int i = 0; i < 3; ++i) k[s][i] = sgn * g[i] / gn;
-        }
-        for (int i = 0; i < 3; ++i) x[i] += h * (k[0][i] + 2.0 * k[1][i] + 2.0 * k[2][i] + k[3][i]) / 6.0;
+        double rho = 0.0, g[3] = {0.0, 0.0, 0.0};
+        if (source.eval(source.user, x, 1, scratch, &rho, g, NULL) != AIM_OK) return -1;
+        const double gn = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+        if (!(gn > 1e-14) || !isfinite(gn)) return -1;
+        if (direction_sign < 0 && rho < rho_stop) return -2;
+        double next[3], accepted_step = 0.0;
+        int32_t rc = aim_topology_flow_advance(
+            &source, scratch, x, direction_sign, h, &adaptive_step,
+            &explicit_rejections, next, &accepted_step);
+        if (rc != AIM_OK) return -1;
+        (void)accepted_step;
+        memcpy(x, next, sizeof(x));
     }
     return -1;
 }

@@ -22,14 +22,26 @@ AIM_API int32_t aim_version_major(void);
 AIM_API int32_t aim_version_minor(void);
 AIM_API int32_t aim_version_patch(void);
 AIM_API int32_t aim_has_openmp(void);
+AIM_API int32_t aim_has_legacy_literature(void);
+AIM_API int32_t aim_available_cpus(void);
 AIM_API int32_t aim_linalg_tier(void);
+/* Reports the active provider's integer width in bits: 0 = internal pure-C17 mathlib,
+ * 32 = LP64, 64 = ILP64, or negative (-32/-64) when a forced generic-provider width
+ * disagrees with its runtime probe (falling back safely to internal pure-C17 mathlib).
+ * Accelerate reports the width of its selected typed header interface. */
+AIM_API int32_t aim_linalg_int_bits(void);
+/* Returns host C17 data model string: "ILP32", "LLP64", "LP64", or "ILP64". */
+AIM_API const char *aim_data_model_name(void);
+/* Returns default AIM build integer width in bits: 64 (ILP64 default) or 32 (LP64 hosted compatibility). */
+AIM_API int32_t aim_default_int_bits(void);
 AIM_API int32_t aim_shell_ncomp(int32_t l, int32_t is_cartesian);
 
 /* Canonical Keith 1..84 (s..i) <-> (lx, ly, lz) mapping (CONVENTIONS.md Section 4.2) */
 AIM_API int32_t aim_keith_type_to_lxyz(int32_t keith_type, int32_t *lxyz_out3);
 AIM_API int32_t aim_lxyz_to_keith_type(int32_t lx, int32_t ly, int32_t lz);
 
-/* n_threads <= 0 uses every processor the system reports (4 where it reports none); n_threads == 1 runs serially. */
+/* n_threads <= 0 uses every processor the system reports (4 where it reports none); n_threads == 1 runs serially.
+ * AIM_EXEC_GCD uses Grand Central Dispatch on Apple and falls back to OS threads elsewhere. */
 AIM_API aim_ctx *aim_ctx_create(int32_t backend, int32_t n_threads);
 AIM_API int32_t    aim_ctx_set_custom_executor(aim_ctx *ctx, aim_executor_fn exec_fn, void *user_pool);
 AIM_API int32_t    aim_ctx_backend(const aim_ctx *ctx);
@@ -67,6 +79,78 @@ AIM_API int32_t aim_dgemm(
     double beta,
     double *C);
 
+/* Grouped row-major GEMM. Each pointer array has batch_count entries and each
+ * operation uses the same dimensions, transpose flags, alpha, and beta. Output
+ * matrices must be disjoint. A vendor CBLAS batch routine is used when present;
+ * otherwise this calls aim_dgemm for each item. */
+AIM_API int32_t aim_dgemm_batch(
+    int32_t trans_a,
+    int32_t trans_b,
+    int32_t m,
+    int32_t n,
+    int32_t k,
+    int32_t batch_count,
+    double alpha,
+    const double *const *A_batch,
+    const double *const *B_batch,
+    double beta,
+    double *const *C_batch);
+
+/* Row-major y = alpha * op(A) * x + beta * y. trans_a is 0 for A*x and 1 for A^T*x. */
+AIM_API int32_t aim_dgemv(
+    int32_t trans_a,
+    int32_t m,
+    int32_t n,
+    double alpha,
+    const double *A,
+    const double *x,
+    double beta,
+    double *y);
+
+/* Split-complex row-major y = alpha * op(A) * x + beta * y. Transpose flags
+ * match aim_zgemm: 0 (N), 1 (T), and 2 (conjugate transpose). */
+AIM_API int32_t aim_zgemv(
+    int32_t trans_a,
+    int32_t m,
+    int32_t n,
+    double alpha,
+    const double *A_re,
+    const double *A_im,
+    const double *x_re,
+    const double *x_im,
+    double beta,
+    double *y_re,
+    double *y_im);
+
+/* Contiguous Level-1 vector operations. They dispatch to the selected BLAS
+ * provider when its integer ABI is compatible, and use C17 loops otherwise. */
+AIM_API int32_t aim_dcopy(int32_t n, const double *x, double *y);
+AIM_API int32_t aim_dscal(int32_t n, double alpha, double *x);
+AIM_API int32_t aim_daxpy(int32_t n, double alpha, const double *x, double *y);
+AIM_API int32_t aim_ddot(int32_t n, const double *x, const double *y, double *dot_out);
+AIM_API int32_t aim_dnrm2(int32_t n, const double *x, double *norm_out);
+
+/* Row-major rank-1 update A[m x n] += alpha * x[m] * y[n]; lda >= n. */
+AIM_API int32_t aim_dger(int32_t m, int32_t n, double alpha,
+                         const double *x, const double *y, double *A, int32_t lda);
+
+/* Split-complex row-major C = alpha * op(A) * op(B) + beta * C. Each real/imaginary
+ * array is a dense matrix; transpose flags are 0 (N), 1 (T), and 2 (conjugate transpose). */
+AIM_API int32_t aim_zgemm(
+    int32_t trans_a,
+    int32_t trans_b,
+    int32_t m,
+    int32_t n,
+    int32_t k,
+    double alpha,
+    const double *A_re,
+    const double *A_im,
+    const double *B_re,
+    const double *B_im,
+    double beta,
+    double *C_re,
+    double *C_im);
+
 /* Real symmetric eigensolver (ascending evals[n], row-major evecs[n*n] with V[:,j] = eigenvector j) */
 AIM_API int32_t aim_dsyev(
     int32_t n,
@@ -96,6 +180,49 @@ AIM_API int32_t aim_quat_eig(
 AIM_API int32_t aim_cholesky_solve(
     int32_t n,
     int32_t nrhs,
+    const double *A_spd,
+    const double *B_rhs,
+    double *X_out);
+
+/* Native 64-bit integer (ILP64 / INTEGER*8 / int64_t) Linear Algebra Entry Points.
+ * GEMM uses compact row-major matrices and tiles/packs dimensions that exceed an LP64
+ * provider's integer range. A and B must not overlap C. Full-matrix LAPACK problems
+ * remain limited by the solver's integer width. */
+AIM_API int32_t aim_dgemm_i64(
+    int64_t trans_a,
+    int64_t trans_b,
+    int64_t m,
+    int64_t n,
+    int64_t k,
+    double alpha,
+    const double *A,
+    const double *B,
+    double beta,
+    double *C);
+
+AIM_API int32_t aim_dsyev_i64(
+    int64_t n,
+    const double *A_sym,
+    double *evals_out,
+    double *evecs_out);
+
+AIM_API int32_t aim_hermitian_eig_i64(
+    int64_t n,
+    const double *A_re,
+    const double *A_im,
+    double *evals_out,
+    double *U_re_out,
+    double *U_im_out);
+
+AIM_API int32_t aim_quat_eig_i64(
+    int64_t n,
+    const double *Q_blocks4,
+    double *evals_out,
+    double *Q_vecs_out);
+
+AIM_API int32_t aim_cholesky_solve_i64(
+    int64_t n,
+    int64_t nrhs,
     const double *A_spd,
     const double *B_rhs,
     double *X_out);

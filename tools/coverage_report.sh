@@ -22,7 +22,7 @@ ls coverage/*.profraw >/dev/null 2>&1 || { echo "no profiles in $B/coverage: run
 lib=$(ls libaim.so.*.*.* libaim.*.*.*.dylib 2>/dev/null | head -n 1)
 objects=""
 for f in test_*_c example_*_c; do
-    case "$f" in *_hosted_internal_c) continue ;; esac
+    case "$f" in *_hosted_c|*_hosted_internal_c) continue ;; esac
     [ -f "$f" ] && [ -x "$f" ] && objects="$objects -object=$f"
 done
 ignore='(/tests/|/examples/|/hosted/|/_deps/)'

@@ -168,7 +168,7 @@ static int collect_adoc_equations(const char *path, eq_multiset *ms)
         const char *endp = txt + line_end;
         while (p < endp) {
             const char *m = NULL;
-            for (const char *q = p; q + 11 <= endp; ++q) {
+            for (const char *q = p; endp - q >= 11; ++q) {
                 if (memcmp(q, "latexmath:[", 11) == 0) {
                     m = q;
                     break;
@@ -239,7 +239,15 @@ static int collect_docbook_mathphrases(const char *docbook_path, eq_multiset *ms
         /* Strip any nested XML tags while decoding XML entities inside mathphrase */
         const char *q = gt + 1;
         while (q < close) {
-            if (*q == '<') {
+            if (close - q >= 9 && memcmp(q, "<![CDATA[", 9) == 0) {
+                q += 9;
+                const char *stop = strstr(q, "]]>");
+                if (!stop || stop > close) { free(buf); free(xml); return -1; }
+                size_t size = (size_t)(stop - q);
+                memcpy(buf + j, q, size);
+                j += size;
+                q = stop + 3;
+            } else if (*q == '<') {
                 const char *teg = strchr(q, '>');
                 if (!teg || teg >= close) break;
                 q = teg + 1;
@@ -301,7 +309,7 @@ static int verify_docbook(const char *docbook, int n_sources, char **sources)
 
 static int attr_has_math_class(const char *tag_start, const char *tag_end)
 {
-    for (const char *p = tag_start; p + 7 < tag_end; ++p) {
+    for (const char *p = tag_start; tag_end - p > 7; ++p) {
         if (memcmp(p, "class=", 6) == 0 && (p[6] == '"' || p[6] == '\'')) {
             char q = p[6];
             const char *v = p + 7;
@@ -339,10 +347,10 @@ static int verify_html(const char *docbook, const char *html_path)
         if (!lt) break;
         const char *gt = (const char *)memchr(lt + 1, '>', (size_t)(end - (lt + 1)));
         if (!gt) break;
-        if (lt + 5 <= gt && memcmp(lt, "<math", 5) == 0 &&
+        if (gt - lt >= 5 && memcmp(lt, "<math", 5) == 0 &&
             (lt + 5 == gt || isspace((unsigned char)lt[5]) || lt[5] == '/')) {
             ++rendered;
-        } else if (lt + 5 <= gt && memcmp(lt, "<span", 5) == 0 &&
+        } else if (gt - lt >= 5 && memcmp(lt, "<span", 5) == 0 &&
                    (lt + 5 == gt || isspace((unsigned char)lt[5]))) {
             if (attr_has_math_class(lt + 5, gt)) ++fallbacks;
         }

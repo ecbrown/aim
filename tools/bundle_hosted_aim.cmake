@@ -1,4 +1,5 @@
 # bundle_hosted_aim.cmake — Pure-CMake single-file aim.h + aim.c hosted bundle generator
+# Copyright (C) 2026 Eric Brown
 # Invoked at build time with -DSRC_DIR=... -DOUT_DIR=... -DMODULE_FILES="src/aim_linalg.c,..."
 # Zero external scripting languages required (CONVENTIONS.md Section 1).
 
@@ -8,42 +9,19 @@ endif()
 
 file(MAKE_DIRECTORY "${OUT_DIR}")
 
-set(AIM_HEADER_PARTS
-  "include/aim/export.h"
-  "include/aim/types.h"
-  "include/aim/ctx.h"
-  "include/aim/wfn.h"
-  "include/aim/ints.h"
-  "include/aim/jet.h"
-  "include/aim/topology.h"
-  "include/aim/basin.h"
-  "include/aim/h5.h"
-  "include/aim/crystal.h"
-  "include/aim/ga_lchem.h"
-)
-
-set(HOSTED_H "/*\n")
-string(APPEND HOSTED_H " * aim.h — Single-File Public ISO C17 / C++17 Hosted Header (Generated Out-of-Source by CMake)\n")
-string(APPEND HOSTED_H " * Authoritative specification: CONVENTIONS.md (aim.conventions.v1 / AIM-WFX-3.0)\n")
-string(APPEND HOSTED_H " * Copyright (C) 2026 Eric Brown\n")
-string(APPEND HOSTED_H " * SPDX-License-Identifier: MIT\n")
-string(APPEND HOSTED_H " */\n\n")
-string(APPEND HOSTED_H "#ifndef AIM_H\n")
-string(APPEND HOSTED_H "#define AIM_H\n\n")
-string(APPEND HOSTED_H "#include <stddef.h>\n")
-string(APPEND HOSTED_H "#include <stdint.h>\n\n")
-
-foreach(HDR_REL IN LISTS AIM_HEADER_PARTS)
-  file(READ "${SRC_DIR}/${HDR_REL}" HDR_TEXT)
-  string(REGEX REPLACE "#[ \t]*include[ \t]*<stddef\\.h>[^\n]*\n" "" HDR_TEXT "${HDR_TEXT}")
-  string(REGEX REPLACE "#[ \t]*include[ \t]*<stdint\\.h>[^\n]*\n" "" HDR_TEXT "${HDR_TEXT}")
+# Expand the public umbrella itself, retaining its include order and its feature guards.
+file(READ "${SRC_DIR}/include/aim.h" HOSTED_H)
+string(REGEX MATCHALL "#[ \t]*include[ \t]*\"aim/[A-Za-z0-9_]+\\.h\"" PUBLIC_INCLUDES "${HOSTED_H}")
+foreach(DIRECTIVE IN LISTS PUBLIC_INCLUDES)
+  string(REGEX REPLACE "^.*\"(aim/[^\"]+)\"$" "\\1" HEADER "${DIRECTIVE}")
+  file(READ "${SRC_DIR}/include/${HEADER}" HDR_TEXT)
   string(REGEX REPLACE "#[ \t]*include[ \t]*\"aim/[^\"]+\"[^\n]*\n" "" HDR_TEXT "${HDR_TEXT}")
-  string(APPEND HOSTED_H "/* ==================== BEGIN ${HDR_REL} ==================== */\n")
-  string(APPEND HOSTED_H "${HDR_TEXT}\n")
-  string(APPEND HOSTED_H "/* ==================== END ${HDR_REL} ==================== */\n\n")
+  string(REPLACE "${DIRECTIVE}" "/* include/${HEADER} */\n${HDR_TEXT}" HOSTED_H "${HOSTED_H}")
 endforeach()
-
-string(APPEND HOSTED_H "#endif /* AIM_H */\n")
+if(HOSTED_LP64)
+  string(REPLACE "#define AIM_H\n" "#define AIM_H\n#if !defined(AIM_HOSTED_LP64) && !defined(AIM_INT_MODEL_ILP64)\n#  define AIM_HOSTED_LP64 1\n#endif\n"
+         HOSTED_H "${HOSTED_H}")
+endif()
 file(WRITE "${OUT_DIR}/aim.h" "${HOSTED_H}")
 
 file(READ "${SRC_DIR}/src/aim_internal.h" INT_HDR)
@@ -88,6 +66,14 @@ string(APPEND HOSTED_C "${AIM_H5_INT_HDR}\n\n")
 string(REPLACE "," ";" MODULE_LIST "${MODULE_FILES}")
 foreach(MOD_REL IN LISTS MODULE_LIST)
   file(READ "${SRC_DIR}/${MOD_REL}" MOD_TEXT)
+  foreach(PRIVATE_HEADER aim_fci_basis.h aim_json_internal.h)
+    set(DIRECTIVE "#include \"${PRIVATE_HEADER}\"")
+    string(FIND "${MOD_TEXT}" "${DIRECTIVE}" POSITION)
+    if(NOT POSITION EQUAL -1)
+      file(READ "${SRC_DIR}/src/${PRIVATE_HEADER}" PRIVATE_TEXT)
+      string(REPLACE "${DIRECTIVE}" "${PRIVATE_TEXT}" MOD_TEXT "${MOD_TEXT}")
+    endif()
+  endforeach()
   string(REGEX REPLACE "#[ \t]*include[ \t]*\"[Aa][Ii][Mm]\\.h\"[^\n]*\n" "" MOD_TEXT "${MOD_TEXT}")
   string(REGEX REPLACE "#[ \t]*include[ \t]*\"aim/[^\"]+\"[^\n]*\n" "" MOD_TEXT "${MOD_TEXT}")
   string(REGEX REPLACE "#[ \t]*include[ \t]*\"aim_internal\\.h\"[^\n]*\n" "" MOD_TEXT "${MOD_TEXT}")

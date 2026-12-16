@@ -1,0 +1,44 @@
+% Copyright (C) 2026 Eric Brown
+\documentclass[border=5pt,tikz]{standalone}
+\usepackage{amsmath,amssymb}
+\usetikzlibrary{arrows.meta,positioning}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{orange}{HTML}{A55427}
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}[
+  font=\small,
+  >=Stealth,
+  every node/.style={text=ink}
+]
+% Left panel: H2+ symmetric (Schrodinger and Dirac agree on symmetry plane z=0)
+\begin{scope}[shift={(-3.6,0)}]
+  \draw[ink!30,fill=blue!6,rounded corners=2pt] (-2.6,-1.6) rectangle (2.6,1.8);
+  \node[font=\bfseries,above] at (0,1.82) {$\mathrm{H}_2^+$ ($R = 2.0\text{ bohr}$, symmetric)};
+  \draw[teal,line width=1.6pt] (0,-1.45) -- (0,1.6);
+  \fill[blue] (-1.2,0) circle (3.5pt) node[below=4pt] {$\mathrm{H}$ ($m_p$)};
+  \fill[blue] ( 1.2,0) circle (3.5pt) node[below=4pt] {$\mathrm{H}$ ($m_p$)};
+  \draw[ink,line width=1.1pt] (-1.2,0) -- (1.2,0);
+  \fill[teal] (0,0) circle (2.8pt) node[above right,font=\scriptsize,fill=white,inner sep=1pt] {BCP at $z=0$};
+  \node[font=\scriptsize,align=center] at (0,-1.15)
+    {Schr\"odinger $\rho$ \& Dirac $J^0=\rho_L+\rho_S$\\divide equally: $N_L = N_R = 0.5\,e$};
+\end{scope}
+
+% Right panel: HD+ mass asymmetry breaks electronic IAS symmetry under Gamma_MC
+\begin{scope}[shift={(3.6,0)}]
+  \draw[ink!30,fill=orange!6,rounded corners=2pt] (-2.6,-1.6) rectangle (2.6,1.8);
+  \node[font=\bfseries,above] at (0,1.82) {$\mathrm{HD}^+$ ($m_D \approx 2\,m_H$, non-BO $\Gamma_{\mathrm{MC}}$)};
+  \draw[teal!50,dashed,line width=1.0pt] (0,-1.45) -- (0,1.6);
+  \draw[teal,line width=1.7pt] (0.28,-1.45) .. controls (0.20,0) .. (0.28,1.6);
+  \fill[blue] (-1.2,0) circle (3.5pt) node[below=4pt] {$\mathrm{H}$ ($m_p$)};
+  \fill[orange] ( 1.2,0) circle (4.5pt) node[below=4pt] {$\mathrm{D}$ ($m_d$)};
+  \draw[ink,line width=1.1pt] (-1.2,0) -- (1.2,0);
+  \fill[teal] (0.23,0) circle (2.8pt) node[above right,font=\scriptsize,fill=white,inner sep=1pt] {shifted BCP};
+  \draw[-{Stealth},teal,line width=1.0pt] (0,0.85) -- (0.24,0.85);
+  \node[font=\scriptsize,align=center] at (0,-1.15)
+    {Clamped $\rho$ stays blind to nuclear mass;\\$\Gamma_{\mathrm{MC}} = \rho_e + \tfrac{m_e}{m_H}\rho_H + \tfrac{m_e}{m_D}\rho_D$ breaks H/D symmetry!};
+\end{scope}
+\end{tikzpicture}
+\end{document}

@@ -41,7 +41,7 @@ typedef struct aim_cp {
     double  grad_norm;
     double  hess_eig[3];      /* ascending: eig[0] <= eig[1] <= eig[2] */
     double  laplacian;
-    double  krawczyk_radius;  /* radius estimate of the sampled test when it passed, else -1 */
+    double  krawczyk_radius;  /* estimated image radius when the sampled test passed, else -1; not its box halfwidth */
     int32_t rank;
     int32_t signature;        /* n_pos - n_neg in {-3, -1, +1, +3} */
     int32_t type;             /* enum aim_cp_type */
@@ -60,11 +60,11 @@ typedef struct aim_atom_result {
     double  G;                /* positive-definite kinetic integral >= 0 */
     double  K;                /* Schrodinger Laplacian kinetic integral */
     double  L;                /* raw unforced Bader Lagrangian K(Omega_A) - G(Omega_A) */
-    double  E_virial;         /* equilibrium regional virial estimate -G(Omega_A) */
+    double  reserved_energy;  /* reserved for binary compatibility */
     double  V_IQA;            /* local 3D punctured-Maxwell potential energy; NaN unless IQA was requested */
     double  E_IQA;            /* G(Omega_A) + V_IQA(Omega_A); NaN unless IQA was requested */
     double  dV_surf;          /* interatomic Maxwell surface flux across partial Omega_A */
-    double  lambda_loc;       /* 2-RDM localization index lambda(A); NaN: no integrator of this version computes it */
+    double  lambda_loc;       /* AOM/2-RDM localization index lambda(A); NaN when unavailable */
 } aim_atom_result;
 
 #ifdef __cplusplus

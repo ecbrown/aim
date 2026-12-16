@@ -535,6 +535,13 @@ aim_plugin_dso *aim_plugin_load_dso(
     memset(plugin_out, 0, sizeof(*plugin_out));
     const char *sym_name = (init_symbol && init_symbol[0]) ? init_symbol : "aim_plugin_init_v1";
 
+#if !defined(_WIN32) && defined(AIM_DISABLE_DLOPEN)
+    (void)sym_name;
+    (void)dso_path;
+    (void)plugin_out;
+    if (status_out) *status_out = AIM_ERR_IO;
+    return NULL;
+#else
 #if defined(_WIN32)
     HMODULE h = LoadLibraryA(dso_path);
     if (!h) {
@@ -549,7 +556,7 @@ aim_plugin_dso *aim_plugin_load_dso(
     }
     aim_plugin_init_fn init_fn = NULL;
     memcpy(&init_fn, &fp, sizeof(init_fn));
-#elif !defined(AIM_DISABLE_DLOPEN)
+#else
     void *h = dlopen(dso_path, RTLD_NOW | RTLD_LOCAL);
     if (!h) {
         if (status_out) *status_out = AIM_ERR_IO;
@@ -563,17 +570,14 @@ aim_plugin_dso *aim_plugin_load_dso(
     }
     aim_plugin_init_fn init_fn = NULL;
     memcpy(&init_fn, &sym, sizeof(init_fn));
-#else
-    (void)sym_name;
-    if (status_out) *status_out = AIM_ERR_IO;
-    return NULL;
 #endif
 
     int32_t rc = init_fn(plugin_out);
     if (rc != AIM_OK || plugin_out->abi_version != AIM_PLUGIN_ABI_V1) {
+        memset(plugin_out, 0, sizeof(*plugin_out));
 #if defined(_WIN32)
         FreeLibrary(h);
-#elif !defined(AIM_DISABLE_DLOPEN)
+#else
         dlclose(h);
 #endif
         if (status_out) *status_out = (rc != AIM_OK) ? rc : AIM_ERR_PARSE;
@@ -582,9 +586,10 @@ aim_plugin_dso *aim_plugin_load_dso(
     aim_plugin_dso *dso = (aim_plugin_dso *)calloc(1, sizeof(aim_plugin_dso));
     if (!dso) {
         if (plugin_out->destroy) plugin_out->destroy(plugin_out->provider_ctx);
+        memset(plugin_out, 0, sizeof(*plugin_out));
 #if defined(_WIN32)
         FreeLibrary(h);
-#elif !defined(AIM_DISABLE_DLOPEN)
+#else
         dlclose(h);
 #endif
         if (status_out) *status_out = AIM_ERR_NOMEM;
@@ -593,6 +598,7 @@ aim_plugin_dso *aim_plugin_load_dso(
     dso->handle = h;
     if (status_out) *status_out = AIM_OK;
     return dso;
+#endif
 }
 
 void aim_plugin_unload_dso(aim_plugin_dso *dso, aim_sector_plugin *plugin_inout)

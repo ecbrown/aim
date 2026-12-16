@@ -1142,63 +1142,27 @@ static int32_t aim_solve_bloch_k(
     int32_t rc = aim_hermitian_eig(nb, S_re, S_im, s_ev, Us_re, Us_im);
     if (rc != AIM_OK) goto cleanup;
 
-    /* X = U_s * diag(1/sqrt(s_ev)) * U_s^dagger */
+    /* Scale the eigenvector columns before forming X = U_s S^{-1/2} U_s^dagger. */
     for (int32_t i = 0; i < nb; ++i) {
-        for (int32_t j = 0; j < nb; ++j) {
-            double r_acc = 0.0, i_acc = 0.0;
-            for (int32_t m = 0; m < nb; ++m) {
-                double inv_rt = (s_ev[m] > 1e-8) ? (1.0 / sqrt(s_ev[m])) : 0.0;
-                double ur_im = Us_re[i * nb + m], ui_im = Us_im[i * nb + m];
-                double ur_jm = Us_re[j * nb + m], ui_jm = Us_im[j * nb + m];
-                /* (ur_i + i ui_i) * (ur_j - i ui_j) */
-                r_acc += inv_rt * (ur_im * ur_jm + ui_im * ui_jm);
-                i_acc += inv_rt * (ui_im * ur_jm - ur_im * ui_jm);
-            }
-            X_re[i * nb + j] = r_acc;
-            X_im[i * nb + j] = i_acc;
+        for (int32_t m = 0; m < nb; ++m) {
+            double inv_rt = (s_ev[m] > 1e-8) ? (1.0 / sqrt(s_ev[m])) : 0.0;
+            T1_re[(size_t)i * (size_t)nb + (size_t)m] = Us_re[(size_t)i * (size_t)nb + (size_t)m] * inv_rt;
+            T1_im[(size_t)i * (size_t)nb + (size_t)m] = Us_im[(size_t)i * (size_t)nb + (size_t)m] * inv_rt;
         }
     }
+    rc = aim_zgemm(0, 2, nb, nb, nb, 1.0, T1_re, T1_im, Us_re, Us_im, 0.0, X_re, X_im);
+    if (rc != AIM_OK) goto cleanup;
 
     /* T1 = H * X, Ho = X^dagger * T1 */
-    for (int32_t i = 0; i < nb; ++i) {
-        for (int32_t j = 0; j < nb; ++j) {
-            double tr = 0.0, ti = 0.0;
-            for (int32_t k = 0; k < nb; ++k) {
-                tr += H_re[i * nb + k] * X_re[k * nb + j] - H_im[i * nb + k] * X_im[k * nb + j];
-                ti += H_re[i * nb + k] * X_im[k * nb + j] + H_im[i * nb + k] * X_re[k * nb + j];
-            }
-            T1_re[i * nb + j] = tr;
-            T1_im[i * nb + j] = ti;
-        }
-    }
-    for (int32_t i = 0; i < nb; ++i) {
-        for (int32_t j = 0; j < nb; ++j) {
-            double hr = 0.0, hi = 0.0;
-            for (int32_t k = 0; k < nb; ++k) {
-                /* X^dagger[i,k] = X_re[k,i] - i X_im[k,i] */
-                hr += X_re[k * nb + i] * T1_re[k * nb + j] + X_im[k * nb + i] * T1_im[k * nb + j];
-                hi += X_re[k * nb + i] * T1_im[k * nb + j] - X_im[k * nb + i] * T1_re[k * nb + j];
-            }
-            Ho_re[i * nb + j] = hr;
-            Ho_im[i * nb + j] = hi;
-        }
-    }
+    rc = aim_zgemm(0, 0, nb, nb, nb, 1.0, H_re, H_im, X_re, X_im, 0.0, T1_re, T1_im);
+    if (rc == AIM_OK) rc = aim_zgemm(2, 0, nb, nb, nb, 1.0, X_re, X_im, T1_re, T1_im, 0.0, Ho_re, Ho_im);
+    if (rc != AIM_OK) goto cleanup;
 
     rc = aim_hermitian_eig(nb, Ho_re, Ho_im, evals_out, V_re, V_im);
     if (rc != AIM_OK) goto cleanup;
 
     /* C = X * V */
-    for (int32_t i = 0; i < nb; ++i) {
-        for (int32_t j = 0; j < nb; ++j) {
-            double cr = 0.0, ci = 0.0;
-            for (int32_t k = 0; k < nb; ++k) {
-                cr += X_re[i * nb + k] * V_re[k * nb + j] - X_im[i * nb + k] * V_im[k * nb + j];
-                ci += X_re[i * nb + k] * V_im[k * nb + j] + X_im[i * nb + k] * V_re[k * nb + j];
-            }
-            C_re_out[i * nb + j] = cr;
-            C_im_out[i * nb + j] = ci;
-        }
-    }
+    rc = aim_zgemm(0, 0, nb, nb, nb, 1.0, X_re, X_im, V_re, V_im, 0.0, C_re_out, C_im_out);
 
 cleanup:
     free(s_ev); free(Us_re); free(Us_im); free(X_re); free(X_im);

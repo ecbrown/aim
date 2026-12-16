@@ -1,0 +1,104 @@
+[[appendix-aim-tests]]
+[appendix]
+== AIM tests and what they measure
+
+An AIM test starts with a specified state and observable. It asks whether AIM finds the expected topology, integrates the intended regions, and recovers a reference value by a check independent of the partition. Read the numerical residual and its tolerance alongside the test status. A successful file conversion, a converged solution, and closure of a physical decomposition are separate observations.
+
+=== Start with a one-electron bond
+
+Run `c_example_h2_iqa` for H~2~^&#43;^ at two bohr. The fixture puts one electron in the normalized sum of two identical Gaussian orbitals. Reflection about the midpoint fixes the interatomic surface (IAS) to the plane perpendicular to the bond axis. A gradient trajectory on that plane stays on it. The molecular graph should have two maxima joined through one bond critical point. In the notation `(n,b,r,c)` this is `(2,1,0,0)`, which gives an index sum of one.
+
+.Gradient paths and the separating surface. In the symmetric test the plane lies at the midpoint, where the normal derivative of the density vanishes.
+image::figures/basin-flow.{figure-format}[Two attractors with ascent paths on opposite sides of their shared interatomic surface]
+
+By symmetry each half-space contains exactly half an electron. The energy has an independent check because the one-electron pair density vanishes. Evaluate the kinetic and nuclear attraction integrals for the two-Gaussian trial orbital and add the classical nuclear repulsion. Compare that total with the sum of the atomic IQA energies in the test output. The test requests an adaptive energy tolerance of latexmath:[10^{-6}] hartree per basin, prints the sum of the radial and angular error estimates, and requires raw energy closure within latexmath:[5\times10^{-6}] hartree. The benchmark uses the same trial orbital for both totals. A calculation with a larger basis could give a different energy while passing the same closure check.
+
+=== Follow both water bond paths and close its energy
+
+`c_basins_h2o` and `c_basins_h2o_hosted` use a stored RHF/6-31G* wavefunction. From each O–H bond critical point the test traces the two uphill directions. One path must reach the oxygen attractor and the other must reach a hydrogen attractor. The hydrogen density maximum can be displaced from its nucleus. In a molecular graph, the paths join density attractors and the atom labels identify nearby nuclei.
+
+ifdef::aim-test-graph[]
+.AIM graph of the RHF/6-31G* water test input. Dark curves are bond paths, green points are bond critical points, and the shaded projections show the two interatomic surfaces. Blue contours and gray gradient traces show the density around them.
+image::{aim-test-graph}[Water molecular graph with O–H gradient paths and critical points]
+endif::[]
+
+The closed-shell determinant supplies the electron pair density. AIM first contracts whole-space kinetic, nuclear attraction, Coulomb, exchange, and nuclear repulsion terms. Their total must agree with the stored PySCF energy within latexmath:[10^{-6}] hartree. AIM integrates the oxygen basin and one hydrogen basin, then uses the equivalent hydrogen's contribution to check the total. The population limit is latexmath:[10^{-4}] electrons. The regional energy must agree with both the AIM molecular energy and the PySCF reference within latexmath:[3\times10^{-3}] hartree. The regional-minus-molecular residual must also fit within the sum of the reported angular and radial energy estimates. One fixed mesh is run with two thread counts and compared bit for bit. This distinguishes quadrature error from changes in execution order.
+
+To see why both flux and closure matter, consider a small patch of the IAS. The local test concerns the normal component of the selected density gradient there. The molecule-wide test concerns how the basin totals recombine. An inaccurate surface can transfer equal and opposite population between basins while leaving the total near ten.
+
+.Side view of gradients at an IAS. The normal derivative is a local test at the surface. Basin population and energy closure test integrals over the regions.
+image::figures/ias-side-on-situations.{figure-format}[Side-by-side gradient and normal orientation at a candidate interatomic surface]
+
+=== Separate the 1-RDM, the pair density, and the joint state
+
+`c_rdm_archive` and its hosted counterpart exercise state identity, basis mapping, normalization and trace. In the active-pair control, two different 2-RDMs have the same particle-counting trace. One contracts to the two stated orbital occupations. The other contracts to a different 1-RDM and must be refused even though its total trace is correct. The test also checks that a tensor with the correct contraction cannot qualify on a nonorthonormal reference under the orthonormal-basis convention.
+
+`c_multipole_approx_density_superbasin_pair_2rdm` uses an explicit pair density in a two-coordinate integral. Compare the Coulomb expectation of that pair with the product of the one-particle means to see the contribution that the 1-RDM alone does not determine. The `superbasin_screened_pair` case uses an erf-screened Coulomb interaction with a finite limit when both sample points coincide. A closed-shell Gaussian gives analytic Hartree and ordered pair expectations for that kernel.
+
+`c_mc_aim` checks the multicomponent marginal field and the algebraic matching of mixed pair tensors to their species 1-RDMs. Three tensors have the same one-particle marginals and different mixed Coulomb expectations. The last tensor includes coherence between the two orbital products and tests the contribution of the off-diagonal pair elements. These whole-space checks use closed-form integrals of normalized Gaussian latexmath:[s] and latexmath:[p_x] orbitals. The regional shared-field controls separately test the basin populations and kinetic terms of each species.
+
+A three-particle observable can require a rank-three RDM even when every pair trace has passed. For the molecular-ion series, distinguish the three-body joint state, its one-particle marginals, and the electronic state conditional on a fixed nuclear separation. The series reports separate measures for these quantities.
+
+=== Choose space, spacetime, or configuration space
+
+Start in three dimensions when the input represents a static field or one instant of a trajectory. In `c_selector_fields` the driven test supplies a model with actual time dependence and checks a temporal derivative and the full four-dimensional Hessian. Promoting a stationary density to spacetime gives a zero-curvature time direction. A full-rank event requires independent time variation. Report the rank and signature computed at that event.
+
+The molecule's moving-surface balance also needs the current and the surface velocity. A critical point found in a time sequence alone gives no flux integral. The radial coordinate of the joint H~2~^&#43;^ or HD^&#43;^ calculation is nuclear separation, so even a four-coordinate internal reduction of the joint state has a different meaning from three coordinates plus time.
+
+.Spatial selectors and nuclear configurations for the molecular ions. The solver series reports the spatial, spacetime, and joint-manifold controls separately.
+image::figures/schrodinger-vs-dirac-h2p-hdp.{figure-format}[Molecular-ion selectors and fixed or quantum nuclear configurations]
+
+=== Check a diagnostic on a fixed partition
+
+`c_cli_modes` runs H~2~ through the automatic density selector, then enables `f_of_rho` and the Noether-current diagnostic. The increasing `ln(1 + rho)` descriptor uses the numerical density in electrons per cubic bohr. The test compares critical-point locations and signatures, traced path vertices, and basin populations across the two runs. The diagnostic receives the existing partition. Each current or force diagnostic also has its own balance check.
+
+A surface patch can carry probability current even where the normal component of the density gradient vanishes. The sign of the IAS patch flux follows its declared orientation. For a moving boundary, the relative flux density is latexmath:[\mathbf j\cdot\mathbf n-\rho\,\mathbf v_{\partial\Omega}\cdot\mathbf n]. Closing the balance for a whole basin requires every piece of its boundary and, for time-dependent states, the rate of change of the basin population. `c_diagnostic_current` checks signed flux, the effect of reversing the winding, and relative flux for a prescribed moving surface. Its adaptive quadrature estimates integration error on the supplied triangle mesh. Errors in the mesh geometry require a separate check.
+
+=== Compare a host result with an AIM calculation
+
+For standard DIRAC, ChronusQ, openLOWDIN, BAGEL, PyBERTHA, PySCF, and MADNESS, first identify the native state, numerical representation, Hamiltonian, operator, and field or perturbation. Compute the molecular observable independently in AIM from the corresponding native state data, with every RDM sector required by the operator. Then compute the AIM regional decomposition and sum its components using the operator's pair-counting and boundary conventions.
+
+For MADNESS, use the same converged multiwavelet state for the native Mulliken, Löwdin and intrinsic atomic orbital populations and for AIM's real-space analysis. MADNESS introduces atomic reference functions for the orbital population analyses. AIM follows the native density gradient to determine the attractors and the zero-flux boundary between their basins. H₂ checks whether the two symmetry-equivalent atoms agree. LiH reveals how the methods assign population across a polar bond. Record the atomic reference bases and the projection diagnostics for the orbital populations. For AIM, retain the native density integral, the attractors and interatomic surface, and the raw sum of the basin populations. The total can agree across all methods while the populations on the individual atoms differ.
+
+[cols="2,3",options="header"]
+|===
+| Residual | What it checks
+| AIM molecular result minus native QC result
+| Agreement of the implemented observable for the stated state and operator. Compare like conventions, including energy zero, units, response origin, relaxation, and relativistic picture change.
+| Sum of AIM regional terms minus AIM molecular result
+| Internal closure for the partition. Include any interbasin or moving-boundary terms that belong to the observable. Report the raw residual and the integration estimate.
+| Sum of AIM regional terms minus native QC result
+| End-to-end closure. Report it even if either intermediate check fails. Opposite errors in the first two rows can cancel here.
+|===
+
+For an energy, compare total energies for the same Hamiltonian, including whichever nuclear, spinor, and pair terms are present. For an electric or magnetic response, compare the same tensor component at the same geometry and field convention. `c_response_si` and `c_example_bader_keith_revisited` illustrate why a matched operator and choice of origin matter. A host energy alone cannot qualify the AIM decomposition of a response tensor. When a required input or AIM operator is unavailable, record the missing coverage for that observable.
+
+In `c_response_si` the observable is the isotropic or axial component of the GIAO induced-current moment for a specified RHF water model. Its analytic whole-space AO contraction and the sum of the basin current moments are independently evaluated. Each basin total includes the local moment and the current-transfer term that shifts it to the molecular origin. The test uses the matching PySCF current-moment reference and prints the three signed differences in conventional field atomic units. A finite-basis magnetic energy curvature includes additional London-basis derivative terms. An excitation or a magnetic-dipole-only response does not supply the current moment used here.
+
+For a field-free molecular Coulomb calculation or a supported four-component calculation, `aim verify --qc-energy` checks an already integrated AIM-H5 project. Supply the energy from the matched native solver record and choose the Hamiltonian `nonrelativistic_coulomb`, `DC`, `DCG`, or `DCB`. Set the three tolerances in the order of the table. The energy and tolerances are in hartree.
+
+[source,sh]
+----
+aim verify --qc-energy "$operator" "$native_energy" "$tol_molecular" \
+  "$tol_regional" "$tol_end_to_end" "$project_and_molecule"
+----
+
+The output names the three energies and residuals. A numerical pass is evidence for a case whose native output and AIM project have already been matched by state, operator, and input. The case receipt retains that provenance alongside the numerical output.
+
+For the corresponding field-free GIAO current moment, `aim magnetic --qc-current-moment` accepts `iso` or `zz`, followed by the native response, the same three tolerance arguments, and the matched wavefunction. Supply conventional field atomic units. The output includes the magnetic-rotation curvature alongside the current-moment differences.
+
+=== Reproduce and read the results
+
+[source,sh]
+----
+ctest --test-dir build-dev -j1 -V -R '^c_example_h2_iqa$'
+ctest --test-dir build-dev -j1 -V -R '^c_basins_h2o(_hosted)?$'
+ctest --test-dir build-dev -j1 -V -R '^c_rdm_archive(_hosted)?$'
+ctest --test-dir build-dev -j1 -V -R '^c_response_si(_hosted)?$'
+----
+
+Each command runs one case at a time. A case may use several workers internally. The `_hosted` cases exercise the amalgamated library distribution used by host programs. The short suite is a selection of the tests. Long cases, sanitizer runs, and platform-specific checks have their own evidence.
+
+ifdef::aim-test-inventory[]
+include::{aim-test-inventory}[]
+endif::[]

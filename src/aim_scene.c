@@ -1,0 +1,1403 @@
+/*
+ * aim_scene.c — Pure-C17 3D Molecular-Graph Scene Tracer & Exporters
+ *               (Interactive Web JS, JSON, Publication SVG, Binary ECMA-363 U3D for 3D-PDF)
+ *
+ * Copyright (C) 2026 Eric Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_internal.h"
+#include "aim/scene.h"
+#include "aim_json_internal.h"
+
+#include <float.h>
+#include <locale.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int aim_scene_utf8(const char *s)
+{
+    while (*s) {
+        if ((unsigned char)*s < 0x80u) {
+            ++s;
+            continue;
+        }
+        char bytes[4];
+        if (!aim_json_string_char(&s, bytes)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int32_t aim_scene_wfn_source_eval(void *user, const double xyz[3], int32_t deriv_order,
+                                         double *scratch, double *rho, double grad[3], double hess[9])
+{
+    (void)scratch;
+    const aim_wfn *wfn = (const aim_wfn *)user;
+    if (!wfn || !xyz || !rho) {
+        return AIM_ERR_ARG;
+    }
+    int32_t ord = (deriv_order < 0) ? 0 : ((deriv_order > 2) ? 2 : deriv_order);
+    double jet[10];
+    memset(jet, 0, sizeof(jet));
+    int32_t rc = aim_eval_density_jet(wfn, xyz, ord, jet, NULL, NULL, NULL);
+    if (rc != AIM_OK && rc != AIM_ERR_PRECISION) {
+        return rc;
+    }
+    *rho = jet[0];
+    if (ord >= 1 && grad) {
+        grad[0] = jet[1];
+        grad[1] = jet[2];
+        grad[2] = jet[3];
+    }
+    if (ord >= 2 && hess) {
+        hess[0] = jet[4];
+        hess[1] = jet[5];
+        hess[2] = jet[6];
+        hess[3] = jet[5];
+        hess[4] = jet[7];
+        hess[5] = jet[8];
+        hess[6] = jet[6];
+        hess[7] = jet[8];
+        hess[8] = jet[9];
+    }
+    return AIM_OK;
+}
+
+static void aim_scene_expand_bounds(aim_scene *sc, const double p[3])
+{
+    for (int k = 0; k < 3; ++k) {
+        if (!isfinite(p[k])) {
+            continue;
+        }
+        if (p[k] < sc->bounds_min[k]) {
+            sc->bounds_min[k] = p[k];
+        }
+        if (p[k] > sc->bounds_max[k]) {
+            sc->bounds_max[k] = p[k];
+        }
+    }
+}
+
+static int aim_scene_append_line(aim_scene *sc, int32_t kind, int32_t atom_a, int32_t atom_b,
+                                 double level_val, int32_t n_pts, const double *pts_xyz)
+{
+    if (!sc || n_pts < 2 || !pts_xyz || sc->n_lines == INT32_MAX ||
+        (size_t)(sc->n_lines + 1) > SIZE_MAX / sizeof(aim_scene_polyline) ||
+        n_pts > INT32_MAX / 3 - sc->total_line_pts ||
+        (size_t)(sc->total_line_pts + n_pts) > SIZE_MAX / (3u * sizeof(double))) {
+        return 0;
+    }
+    aim_scene_polyline *nl =
+        (aim_scene_polyline *)realloc(sc->lines, (size_t)(sc->n_lines + 1) * sizeof(aim_scene_polyline));
+    if (!nl) {
+        return 0;
+    }
+    sc->lines = nl;
+
+    size_t old_floats = (size_t)sc->total_line_pts * 3u;
+    size_t add_floats = (size_t)n_pts * 3u;
+    double *np = (double *)realloc(sc->line_pts_xyz, (old_floats + add_floats) * sizeof(double));
+    if (!np) {
+        return 0;
+    }
+    sc->line_pts_xyz = np;
+    memcpy(sc->line_pts_xyz + old_floats, pts_xyz, add_floats * sizeof(double));
+
+    aim_scene_polyline *pl = &sc->lines[sc->n_lines];
+    pl->kind = kind;
+    pl->atom_a = atom_a;
+    pl->atom_b = atom_b;
+    pl->n_pts = n_pts;
+    pl->pt_offset = sc->total_line_pts;
+    pl->level_val = level_val;
+    sc->n_lines += 1;
+    sc->total_line_pts += n_pts;
+    for (int32_t i = 0; i < n_pts; ++i) {
+        aim_scene_expand_bounds(sc, pts_xyz + 3 * i);
+    }
+    return 1;
+}
+
+static const char *aim_cp_signature_label(int32_t sig)
+{
+    switch (sig) {
+    case -3:
+        return "(3,-3) attractor";
+    case -1:
+        return "(3,-1) BCP";
+    case 1:
+        return "(3,+1) RCP";
+    case 3:
+        return "(3,+3) CCP";
+    default:
+        return "CP";
+    }
+}
+
+void aim_scene_free(aim_scene *sc)
+{
+    if (!sc) {
+        return;
+    }
+    free(sc->atom_Z);
+    free(sc->atom_xyz);
+    free(sc->cps);
+    free(sc->lines);
+    free(sc->line_pts_xyz);
+    if (sc->meshes) {
+        for (int32_t i = 0; i < sc->n_meshes; ++i) {
+            free(sc->meshes[i].verts_xyz);
+            free(sc->meshes[i].tris_idx);
+        }
+        free(sc->meshes);
+    }
+    memset(sc, 0, sizeof(*sc));
+}
+
+static double aim_scene_dot(const double x[3], const double y[3])
+{
+    return x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+}
+
+static void aim_scene_pick_plane(const aim_scene *sc, double origin[3], double u[3], double v[3])
+{
+    memset(origin, 0, 3 * sizeof(*origin));
+    u[0] = 1;
+    u[1] = 0;
+    u[2] = 0;
+    v[0] = 0;
+    v[1] = 1;
+    v[2] = 0;
+    if (!sc || sc->n_atoms < 1) {
+        return;
+    }
+    for (int32_t a = 0; a < sc->n_atoms; ++a) {
+        for (int j = 0; j < 3; ++j) {
+            origin[j] += sc->atom_xyz[3 * a + j] / sc->n_atoms;
+        }
+    }
+    double longest = 0;
+    for (int32_t a = 0; a < sc->n_atoms; ++a) {
+        double r[3];
+        for (int j = 0; j < 3; ++j) {
+            r[j] = sc->atom_xyz[3 * a + j] - origin[j];
+        }
+        double norm = hypot(hypot(r[0], r[1]), r[2]);
+        if (norm > longest) {
+            longest = norm;
+            for (int j = 0; j < 3; ++j) {
+                u[j] = r[j] / norm;
+            }
+        }
+    }
+    if (longest == 0) {
+        return;
+    }
+    /* A second, perpendicular atomic displacement identifies the actual
+     * molecular plane even when the molecule is tilted to all three axes. */
+    double widest = 0;
+    for (int32_t a = 0; a < sc->n_atoms; ++a) {
+        double r[3];
+        for (int j = 0; j < 3; ++j) {
+            r[j] = sc->atom_xyz[3 * a + j] - origin[j];
+        }
+        double axial = aim_scene_dot(r, u);
+        for (int j = 0; j < 3; ++j) {
+            r[j] -= axial * u[j];
+        }
+        double norm = hypot(hypot(r[0], r[1]), r[2]);
+        if (norm > widest) {
+            widest = norm;
+            for (int j = 0; j < 3; ++j) {
+                v[j] = r[j] / norm;
+            }
+        }
+    }
+    if (widest < 64 * DBL_EPSILON * longest) {
+        int k = fabs(u[0]) < 0.80 ? 0 : 1;
+        double norm = sqrt(1 - u[k] * u[k]);
+        for (int j = 0; j < 3; ++j) {
+            v[j] = ((j == k) - u[j] * u[k]) / norm;
+        }
+    }
+}
+
+static int32_t aim_scene_add_contours(aim_scene *sc, const aim_wfn *wfn)
+{
+    double org[3], u_ax[3], v_ax[3];
+    aim_scene_pick_plane(sc, org, u_ax, v_ax);
+    /* Cover each nucleus in the projected molecular plane, including
+     * translated or long molecules whose extent exceeds the contour scale. */
+    double span = 3.0;
+    for (int32_t a = 0; a < sc->n_atoms; ++a) {
+        double r[3];
+        for (int j = 0; j < 3; ++j) {
+            r[j] = sc->atom_xyz[3 * a + j] - org[j];
+        }
+        span = fmax(span, 2.5 + fmax(fabs(aim_scene_dot(r, u_ax)), fabs(aim_scene_dot(r, v_ax))));
+    }
+    if (!isfinite(span) || span > DBL_MAX / 100.0) {
+        return AIM_ERR_RANGE;
+    }
+
+    enum { NG = 49 };
+    double grid[NG * NG];
+    for (int iy = 0; iy < NG; ++iy) {
+        double vv = -span + (2.0 * span * (double)iy) / (double)(NG - 1);
+        for (int ix = 0; ix < NG; ++ix) {
+            double uu = -span + (2.0 * span * (double)ix) / (double)(NG - 1);
+            double r[3] = {org[0] + uu * u_ax[0] + vv * v_ax[0], org[1] + uu * u_ax[1] + vv * v_ax[1],
+                           org[2] + uu * u_ax[2] + vv * v_ax[2]};
+            double rho = 0.0;
+            int32_t rc = aim_eval_density_jet(wfn, r, 0, &rho, NULL, NULL, NULL);
+            if (rc != AIM_OK && rc != AIM_ERR_PRECISION) {
+                return rc;
+            }
+            grid[iy * NG + ix] = rho;
+        }
+    }
+
+    static const double levels[11] = {1e-3, 3e-3, 1e-2, 2e-2, 4e-2, 8e-2, 1.5e-1, 3e-1, 6e-1, 1.2, 2.5};
+    const double h = (2.0 * span) / (double)(NG - 1);
+    for (int il = 0; il < 11; ++il) {
+        double lv = levels[il];
+        for (int iy = 0; iy < NG - 1; ++iy) {
+            double y0 = -span + h * (double)iy;
+            double y1 = y0 + h;
+            for (int ix = 0; ix < NG - 1; ++ix) {
+                double x0 = -span + h * (double)ix;
+                double x1 = x0 + h;
+                double f00 = grid[iy * NG + ix] - lv;
+                double f10 = grid[iy * NG + (ix + 1)] - lv;
+                double f11 = grid[(iy + 1) * NG + (ix + 1)] - lv;
+                double f01 = grid[(iy + 1) * NG + ix] - lv;
+                double ex[4][2];
+                int ncross = 0;
+                double edges[4][4] = {{x0, y0, x1, y0}, {x1, y0, x1, y1}, {x1, y1, x0, y1}, {x0, y1, x0, y0}};
+                double fv[4][2] = {{f00, f10}, {f10, f11}, {f11, f01}, {f01, f00}};
+                for (int e = 0; e < 4; ++e) {
+                    if ((fv[e][0] < 0.0) != (fv[e][1] < 0.0)) {
+                        double t = fv[e][0] / (fv[e][0] - fv[e][1]);
+                        ex[ncross][0] = edges[e][0] + t * (edges[e][2] - edges[e][0]);
+                        ex[ncross][1] = edges[e][1] + t * (edges[e][3] - edges[e][1]);
+                        ++ncross;
+                        if (ncross == 4) {
+                            break;
+                        }
+                    }
+                }
+                /* Bilinear saddle: the sign of the determinant selects which
+                 * opposite corners connect through the cell interior. */
+                if (ncross == 4 && f00 * f11 < f10 * f01) {
+                    double temp[2] = {ex[1][0], ex[1][1]};
+                    memcpy(ex[1], ex[3], sizeof(temp));
+                    memcpy(ex[3], temp, sizeof(temp));
+                }
+                for (int e = 0; e + 1 < ncross; e += 2) {
+                    double seg[6] = {org[0] + ex[e][0] * u_ax[0] + ex[e][1] * v_ax[0],
+                                     org[1] + ex[e][0] * u_ax[1] + ex[e][1] * v_ax[1],
+                                     org[2] + ex[e][0] * u_ax[2] + ex[e][1] * v_ax[2],
+                                     org[0] + ex[e + 1][0] * u_ax[0] + ex[e + 1][1] * v_ax[0],
+                                     org[1] + ex[e + 1][0] * u_ax[1] + ex[e + 1][1] * v_ax[1],
+                                     org[2] + ex[e + 1][0] * u_ax[2] + ex[e + 1][1] * v_ax[2]};
+                    if (!aim_scene_append_line(sc, AIM_SCENE_LINE_CONTOUR, -1, -1, lv, 2, seg)) {
+                        return AIM_ERR_NOMEM;
+                    }
+                }
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+int32_t aim_scene_build(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt, uint32_t flags,
+                        aim_scene *out)
+{
+    if (!wfn || !out || (flags & ~((uint32_t)AIM_SCENE_ALL))) {
+        return AIM_ERR_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+    const char *title = title_opt && *title_opt ? title_opt : "AIM Molecular Graph";
+    if (!aim_scene_utf8(title)) {
+        return AIM_ERR_ARG;
+    }
+    size_t len = strlen(title);
+    if (len >= sizeof(out->title)) {
+        len = sizeof(out->title) - 1;
+        while (((unsigned char)title[len] & 0xc0u) == 0x80u) {
+            --len;
+        }
+    }
+    memcpy(out->title, title, len);
+    out->bounds_min[0] = out->bounds_min[1] = out->bounds_min[2] = DBL_MAX;
+    out->bounds_max[0] = out->bounds_max[1] = out->bounds_max[2] = -DBL_MAX;
+
+    int32_t nat = aim_wfn_natoms(wfn);
+    if (nat > (INT32_MAX - 1) / 16) {
+        return AIM_ERR_RANGE;
+    }
+    out->n_atoms = nat;
+    if (nat > 0) {
+        out->atom_Z = (double *)calloc((size_t)nat, sizeof(double));
+        out->atom_xyz = (double *)calloc((size_t)nat * 3u, sizeof(double));
+        if (!out->atom_Z || !out->atom_xyz) {
+            aim_scene_free(out);
+            return AIM_ERR_NOMEM;
+        }
+        for (int32_t a = 0; a < nat; ++a) {
+            out->atom_Z[a] = wfn->atomic_Z[a];
+            memcpy(out->atom_xyz + 3 * a, wfn->atom_xyz + 3 * a, 3u * sizeof(double));
+            aim_scene_expand_bounds(out, out->atom_xyz + 3 * a);
+        }
+    }
+
+    if (!flags && nat > 0) {
+        return AIM_OK;
+    }
+    int32_t max_cps = (nat * 16 > 64) ? (nat * 16) : 64;
+    aim_cp *cps = (aim_cp *)calloc((size_t)max_cps, sizeof(aim_cp));
+    aim_cp_search_report rep;
+    memset(&rep, 0, sizeof(rep));
+    aim_cp_search_options cp_opt;
+    memset(&cp_opt, 0, sizeof(cp_opt));
+    cp_opt.rho_floor = 1e-6;
+    cp_opt.box_margin = 5.0;
+    cp_opt.max_rounds = 2;
+    int32_t status = cps ? AIM_OK : AIM_ERR_NOMEM;
+    if (status == AIM_OK &&
+        (flags & (AIM_SCENE_INCLUDE_CPS | AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_IAS))) {
+        status = aim_search_critical_points(ctx, wfn, &cp_opt, max_cps, cps, &rep);
+    }
+    if (status != AIM_OK) {
+        free(cps);
+        aim_scene_free(out);
+        return status;
+    }
+
+    status = AIM_OK;
+    if ((flags & AIM_SCENE_INCLUDE_CPS) && rep.n_written > 0) {
+        out->n_cps = rep.n_written;
+        out->cps = (aim_scene_cp *)calloc((size_t)rep.n_written, sizeof(aim_scene_cp));
+        if (!out->cps) {
+            free(cps);
+            aim_scene_free(out);
+            return AIM_ERR_NOMEM;
+        }
+        for (int32_t i = 0; i < rep.n_written; ++i) {
+            out->cps[i].signature = cps[i].signature;
+            out->cps[i].rank = cps[i].rank;
+            memcpy(out->cps[i].xyz, cps[i].xyz, 3u * sizeof(double));
+            out->cps[i].rho = cps[i].rho;
+            snprintf(out->cps[i].label, sizeof(out->cps[i].label), "%s",
+                     aim_cp_signature_label(cps[i].signature));
+            aim_scene_expand_bounds(out, cps[i].xyz);
+        }
+    }
+
+    /* Record bonded pairs from BCP paths */
+    int32_t max_pairs = rep.n_written + 1;
+    int32_t *bcp_a = (int32_t *)calloc((size_t)max_pairs, sizeof(int32_t));
+    int32_t *bcp_b = (int32_t *)calloc((size_t)max_pairs, sizeof(int32_t));
+    int32_t *bcp_idx = (int32_t *)calloc((size_t)max_pairs, sizeof(int32_t));
+    int32_t n_bonds = 0;
+    double *pts_p = (double *)calloc(512u * 3u, sizeof(double));
+    double *pts_m = (double *)calloc(512u * 3u, sizeof(double));
+    double *combined = (double *)calloc((2u * 512u + 1u) * 3u, sizeof(double));
+    if (!bcp_a || !bcp_b || !bcp_idx || !pts_p || !pts_m || !combined) {
+        status = AIM_ERR_NOMEM;
+    }
+    if (status == AIM_OK && (flags & (AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_IAS))) {
+        for (int32_t i = 0; i < rep.n_written; ++i) {
+            if (cps[i].type != AIM_CP_BOND) {
+                continue;
+            }
+            int32_t ap = -1, am = -1;
+            int32_t np = aim_trace_bond_path(wfn, cps[i].xyz, 1, 0.04, 512, pts_p, &ap);
+            int32_t nm = aim_trace_bond_path(wfn, cps[i].xyz, -1, 0.04, 512, pts_m, &am);
+            if (np < 0 || nm < 0) {
+                status = np < 0 ? np : nm;
+                break;
+            }
+            int32_t tot = 0;
+            for (int32_t k = nm - 1; k >= 0; --k) {
+                memcpy(combined + 3 * tot, pts_m + 3 * k, 3u * sizeof(double));
+                ++tot;
+            }
+            /* Both half paths include the saddle as point zero. */
+            for (int32_t k = 1; k < np; ++k) {
+                memcpy(combined + 3 * tot, pts_p + 3 * k, 3u * sizeof(double));
+                ++tot;
+            }
+            if ((flags & AIM_SCENE_INCLUDE_BONDS) && tot >= 2) {
+                if (!aim_scene_append_line(out, AIM_SCENE_LINE_BOND_PATH, am, ap, cps[i].rho, tot,
+                                           combined)) {
+                    status = AIM_ERR_NOMEM;
+                    break;
+                }
+            }
+            if (am >= 0 && ap >= 0 && am != ap) {
+                bcp_a[n_bonds] = am;
+                bcp_b[n_bonds] = ap;
+                bcp_idx[n_bonds] = i;
+                ++n_bonds;
+            }
+        }
+    }
+    free(pts_p);
+    free(pts_m);
+    free(combined);
+    if (status != AIM_OK) {
+        goto finish_scene;
+    }
+
+    /* Gradient-flow field lines radiating in molecular plane from each nucleus */
+    if ((flags & AIM_SCENE_INCLUDE_GRADFLOW) && nat > 0) {
+        double org[3], u_ax[3], v_ax[3];
+        aim_scene_pick_plane(out, org, u_ax, v_ax);
+        const int n_rays = 6;
+        const double pi = 3.14159265358979323846;
+        for (int32_t a = 0; a < nat; ++a) {
+            for (int ir = 0; ir < n_rays; ++ir) {
+                double th = (2.0 * pi * (double)ir) / (double)n_rays + 0.15;
+                double ct = cos(th), st = sin(th);
+                double p[3] = {out->atom_xyz[3 * a + 0] + 0.25 * (ct * u_ax[0] + st * v_ax[0]),
+                               out->atom_xyz[3 * a + 1] + 0.25 * (ct * u_ax[1] + st * v_ax[1]),
+                               out->atom_xyz[3 * a + 2] + 0.25 * (ct * u_ax[2] + st * v_ax[2])};
+                double tr[40 * 3];
+                int32_t np = 0;
+                for (int step = 0; step < 40; ++step) {
+                    memcpy(tr + 3 * np, p, 3u * sizeof(double));
+                    ++np;
+                    double jet[10] = {0.0};
+                    status = aim_eval_density_jet(wfn, p, 1, jet, NULL, NULL, NULL);
+                    if (status != AIM_OK && status != AIM_ERR_PRECISION) {
+                        goto finish_scene;
+                    }
+                    status = AIM_OK;
+                    if (jet[0] < 1e-4) {
+                        break;
+                    }
+                    double gn = sqrt(jet[1] * jet[1] + jet[2] * jet[2] + jet[3] * jet[3]);
+                    if (gn < 1e-8) {
+                        break;
+                    }
+                    /* Sample a downhill trajectory of the density gradient. */
+                    double h = 0.09;
+                    p[0] -= h * jet[1] / gn;
+                    p[1] -= h * jet[2] / gn;
+                    p[2] -= h * jet[3] / gn;
+                }
+                if (np >= 3) {
+                    if (!aim_scene_append_line(out, AIM_SCENE_LINE_GRAD_FLOW, a, -1, 0.0, np, tr)) {
+                        status = AIM_ERR_NOMEM;
+                        goto finish_scene;
+                    }
+                }
+            }
+        }
+    }
+
+    /* Triangulated IAS zero-flux surface sheets from Zero-ODE solver */
+    if ((flags & AIM_SCENE_INCLUDE_IAS) && n_bonds > 0 && nat > 0) {
+        aim_density_source src;
+        memset(&src, 0, sizeof(src));
+        src.eval = aim_scene_wfn_source_eval;
+        src.user = (void *)wfn;
+        src.n_scratch = 0;
+        src.n_centers = nat;
+        src.center_xyz = out->atom_xyz;
+
+        aim_scene_mesh *meshes = (aim_scene_mesh *)calloc((size_t)n_bonds, sizeof(aim_scene_mesh));
+        if (!meshes) {
+            status = AIM_ERR_NOMEM;
+            goto finish_scene;
+        }
+        out->meshes = meshes;
+        for (int32_t bi = 0; bi < n_bonds; ++bi) {
+            int32_t n_m = out->n_meshes;
+            aim_ias_patch_geometry geom;
+            memset(&geom, 0, sizeof(geom));
+            double dx = out->atom_xyz[3 * bcp_a[bi] + 0] - out->atom_xyz[3 * bcp_b[bi] + 0];
+            double dy = out->atom_xyz[3 * bcp_a[bi] + 1] - out->atom_xyz[3 * bcp_b[bi] + 1];
+            double dz = out->atom_xyz[3 * bcp_a[bi] + 2] - out->atom_xyz[3 * bcp_b[bi] + 2];
+            double rab = sqrt(dx * dx + dy * dy + dz * dz);
+            double rball = rab * 1.4;
+            if (rball < 2.2) {
+                rball = 2.2;
+            }
+            if (rball > 6.0) {
+                rball = 6.0;
+            }
+            status = aim_ias_solve_patch_source(ctx, &src, bcp_a[bi], bcp_b[bi], rball, 8, 6, &geom);
+            if (status == AIM_OK && geom.nq_tot == 24 * 32 && geom.Pq_ias) {
+                const int32_t nt = 24, np = 32;
+                int32_t n_verts = 1 + nt * np;
+                int32_t n_tris = np + (nt - 1) * np * 2;
+                double *verts = (double *)calloc((size_t)n_verts * 3u, sizeof(double));
+                int32_t *tris = (int32_t *)calloc((size_t)n_tris * 3u, sizeof(int32_t));
+                if (verts && tris) {
+                    memcpy(verts, geom.bcp_xyz, 3u * sizeof(double));
+                    memcpy(verts + 3, geom.Pq_ias, (size_t)(nt * np) * 3u * sizeof(double));
+                    int32_t ti = 0;
+                    /* Apex fan triangles around BCP (vertex 0 -> row 0) */
+                    for (int32_t ip = 0; ip < np; ++ip) {
+                        int32_t ip2 = (ip + 1) % np;
+                        tris[3 * ti + 0] = 0;
+                        tris[3 * ti + 1] = 1 + ip;
+                        tris[3 * ti + 2] = 1 + ip2;
+                        ++ti;
+                    }
+                    for (int32_t it = 0; it < nt - 1; ++it) {
+                        for (int32_t ip = 0; ip < np; ++ip) {
+                            int32_t ip2 = (ip + 1) % np;
+                            int32_t a0 = 1 + it * np + ip;
+                            int32_t a1 = 1 + it * np + ip2;
+                            int32_t b0 = 1 + (it + 1) * np + ip;
+                            int32_t b1 = 1 + (it + 1) * np + ip2;
+                            tris[3 * ti + 0] = a0;
+                            tris[3 * ti + 1] = b0;
+                            tris[3 * ti + 2] = b1;
+                            ++ti;
+                            tris[3 * ti + 0] = a0;
+                            tris[3 * ti + 1] = b1;
+                            tris[3 * ti + 2] = a1;
+                            ++ti;
+                        }
+                    }
+                    meshes[n_m].atom_a = bcp_a[bi];
+                    meshes[n_m].atom_b = bcp_b[bi];
+                    meshes[n_m].bcp_index = out->cps ? bcp_idx[bi] : -1;
+                    meshes[n_m].n_verts = n_verts;
+                    meshes[n_m].n_tris = ti;
+                    meshes[n_m].verts_xyz = verts;
+                    meshes[n_m].tris_idx = tris;
+                    ++out->n_meshes;
+                    for (int32_t v = 0; v < n_verts; ++v) {
+                        aim_scene_expand_bounds(out, verts + 3 * v);
+                    }
+                } else {
+                    free(verts);
+                    free(tris);
+                    status = AIM_ERR_NOMEM;
+                }
+            } else if (status == AIM_OK) {
+                status = AIM_ERR_CONVERGE;
+            }
+            aim_ias_patch_geometry_free(&geom);
+            if (status != AIM_OK) {
+                goto finish_scene;
+            }
+        }
+    }
+
+    if (flags & AIM_SCENE_INCLUDE_CONTOURS) {
+        status = aim_scene_add_contours(out, wfn);
+        if (status != AIM_OK) {
+            goto finish_scene;
+        }
+    }
+
+    if (out->bounds_min[0] > out->bounds_max[0]) {
+        out->bounds_min[0] = out->bounds_min[1] = out->bounds_min[2] = -2.0;
+        out->bounds_max[0] = out->bounds_max[1] = out->bounds_max[2] = 2.0;
+    }
+
+finish_scene:
+    free(bcp_a);
+    free(bcp_b);
+    free(bcp_idx);
+    free(cps);
+    if (status != AIM_OK) {
+        aim_scene_free(out);
+    }
+    return status;
+}
+
+/* The public scene can also be constructed by a caller. Check all dimensions
+ * and offsets before traversing it or opening an existing output file. */
+static int aim_scene_xyz_in_bounds(const aim_scene *sc, const double *xyz, size_t count)
+{
+    if (count > SIZE_MAX / (3u * sizeof(double))) {
+        return 0;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            const double x = xyz[3u * i + (size_t)j];
+            if (!(x >= sc->bounds_min[j] && x <= sc->bounds_max[j])) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+static int aim_scene_valid(const aim_scene *sc)
+{
+    if (!sc || !memchr(sc->title, 0, sizeof(sc->title)) || !aim_scene_utf8(sc->title) ||
+        !aim_all_finite(sc->bounds_min, 3) || !aim_all_finite(sc->bounds_max, 3) || sc->n_atoms < 0 ||
+        sc->n_atoms > INT32_MAX / 3 || sc->n_cps < 0 || sc->n_lines < 0 || sc->n_meshes < 0 ||
+        sc->total_line_pts < 0 || sc->total_line_pts > INT32_MAX / 3 ||
+        (size_t)sc->n_lines > SIZE_MAX / sizeof(*sc->lines) ||
+        (size_t)sc->n_cps > SIZE_MAX / sizeof(*sc->cps) ||
+        (size_t)sc->n_meshes > SIZE_MAX / sizeof(*sc->meshes) ||
+        (sc->n_atoms && (!sc->atom_Z || !sc->atom_xyz)) || (sc->n_cps && !sc->cps) ||
+        (sc->n_lines && !sc->lines) || (sc->total_line_pts && !sc->line_pts_xyz) ||
+        (sc->n_meshes && !sc->meshes)) {
+        return 0;
+    }
+    for (int j = 0; j < 3; ++j) {
+        if (sc->bounds_min[j] > sc->bounds_max[j]) {
+            return 0;
+        }
+    }
+    if (!aim_all_finite(sc->atom_Z, (size_t)sc->n_atoms) ||
+        !aim_scene_xyz_in_bounds(sc, sc->atom_xyz, (size_t)sc->n_atoms) ||
+        !aim_scene_xyz_in_bounds(sc, sc->line_pts_xyz, (size_t)sc->total_line_pts)) {
+        return 0;
+    }
+    for (int32_t i = 0; i < sc->n_cps; ++i) {
+        const aim_scene_cp *cp = &sc->cps[i];
+        if (!isfinite(cp->rho) || !aim_scene_xyz_in_bounds(sc, cp->xyz, 1) ||
+            (!memchr(cp->label, 0, sizeof(cp->label)) || !aim_scene_utf8(cp->label))) {
+            return 0;
+        }
+    }
+    for (int32_t i = 0; i < sc->n_lines; ++i) {
+        const aim_scene_polyline *line = &sc->lines[i];
+        if (line->n_pts < 2 || line->pt_offset < 0 || line->pt_offset > sc->total_line_pts - line->n_pts ||
+            line->kind < AIM_SCENE_LINE_BOND_PATH || line->kind > AIM_SCENE_LINE_CONTOUR ||
+            !isfinite(line->level_val)) {
+            return 0;
+        }
+    }
+    for (int32_t i = 0; i < sc->n_meshes; ++i) {
+        const aim_scene_mesh *m = &sc->meshes[i];
+        if (m->n_verts < 0 || m->n_verts > INT32_MAX / 3 || m->n_tris < 0 || m->n_tris > INT32_MAX / 3 ||
+            (m->n_verts && !m->verts_xyz) || (m->n_tris && !m->tris_idx) ||
+            (size_t)m->n_tris > SIZE_MAX / (3u * sizeof(*m->tris_idx)) ||
+            !aim_scene_xyz_in_bounds(sc, m->verts_xyz, (size_t)m->n_verts)) {
+            return 0;
+        }
+        for (int32_t j = 0; j < 3 * m->n_tris; ++j) {
+            if (m->tris_idx[j] < 0 || m->tris_idx[j] >= m->n_verts) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+static void aim_scene_write_json_string(FILE *fp, const char *s)
+{
+    fputc('"', fp);
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        if (p[0] == 0xe2 && p[1] == 0x80 && (p[2] == 0xa8 || p[2] == 0xa9)) {
+            fputs(p[2] == 0xa8 ? "\\u2028" : "\\u2029", fp);
+            p += 2;
+        } else if (*p < 32 || *p == '<' || *p == '>' || *p == '&') {
+            fprintf(fp, "\\u%04x", (unsigned)*p);
+        } else {
+            if (*p == '"' || *p == '\\') {
+                fputc('\\', fp);
+            }
+            fputc(*p, fp);
+        }
+    }
+    fputc('"', fp);
+}
+
+static int32_t aim_scene_close_output(FILE *fp)
+{
+    int failed = ferror(fp);
+    if (fclose(fp) != 0) {
+        failed = 1;
+    }
+    return failed ? AIM_ERR_IO : AIM_OK;
+}
+
+/* Decimal lexical form in JSON and SVG is independent of the caller's
+ * numeric locale. The caller may be multithreaded, so never change it. */
+static void aim_scene_number(FILE *fp, double x)
+{
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%.17g", x);
+    const char *decimal = localeconv()->decimal_point;
+    char *pos = strcmp(decimal, ".") == 0 ? NULL : strstr(buf, decimal);
+    if (pos && decimal[0]) {
+        *pos = '.';
+        memmove(pos + 1, pos + strlen(decimal), strlen(pos + strlen(decimal)) + 1);
+    }
+    fputs(buf, fp);
+}
+
+static void aim_scene_vec_json(FILE *fp, const double *v)
+{
+    fputc('[', fp);
+    aim_scene_number(fp, v[0]);
+    fputc(',', fp);
+    aim_scene_number(fp, v[1]);
+    fputc(',', fp);
+    aim_scene_number(fp, v[2]);
+    fputc(']', fp);
+}
+
+static void aim_write_scene_json_body(FILE *fp, const aim_scene *sc)
+{
+    fputs("{\n  \"title\": ", fp);
+    aim_scene_write_json_string(fp, sc->title);
+    fputs(",\n  \"bounds_min\":", fp);
+    aim_scene_vec_json(fp, sc->bounds_min);
+    fputs(",\n  \"bounds_max\":", fp);
+    aim_scene_vec_json(fp, sc->bounds_max);
+    fputs(",\n  \"atoms\":[", fp);
+    for (int32_t a = 0; a < sc->n_atoms; ++a) {
+        if (a) {
+            fputc(',', fp);
+        }
+        fputs("{\"Z\":", fp);
+        aim_scene_number(fp, sc->atom_Z[a]);
+        fputs(",\"xyz\":", fp);
+        aim_scene_vec_json(fp, sc->atom_xyz + 3 * a);
+        fputc('}', fp);
+    }
+    fputs("],\n  \"cps\":[", fp);
+    for (int32_t i = 0; i < sc->n_cps; ++i) {
+        if (i) {
+            fputc(',', fp);
+        }
+        const aim_scene_cp *cp = &sc->cps[i];
+        fprintf(fp, "{\"sig\":%d,\"rank\":%d,\"xyz\":", (int)cp->signature, (int)cp->rank);
+        aim_scene_vec_json(fp, cp->xyz);
+        fputs(",\"rho\":", fp);
+        aim_scene_number(fp, cp->rho);
+        fputs(",\"label\":", fp);
+        aim_scene_write_json_string(fp, cp->label);
+        fputc('}', fp);
+    }
+    fputs("],\n  \"lines\":[", fp);
+    for (int32_t i = 0; i < sc->n_lines; ++i) {
+        if (i) {
+            fputc(',', fp);
+        }
+        const aim_scene_polyline *line = &sc->lines[i];
+        fprintf(fp, "{\"kind\":%d,\"a\":%d,\"b\":%d,\"level\":", (int)line->kind, (int)line->atom_a,
+                (int)line->atom_b);
+        aim_scene_number(fp, line->level_val);
+        fputs(",\"pts\":[", fp);
+        for (int32_t k = 0; k < line->n_pts; ++k) {
+            if (k) {
+                fputc(',', fp);
+            }
+            aim_scene_vec_json(fp, sc->line_pts_xyz + 3 * (line->pt_offset + k));
+        }
+        fputs("]}", fp);
+    }
+    fputs("],\n  \"meshes\":[", fp);
+    for (int32_t i = 0; i < sc->n_meshes; ++i) {
+        if (i) {
+            fputc(',', fp);
+        }
+        const aim_scene_mesh *mesh = &sc->meshes[i];
+        fprintf(fp, "{\"a\":%d,\"b\":%d,\"bcp_index\":%d,\"verts\":[", (int)mesh->atom_a, (int)mesh->atom_b,
+                (int)mesh->bcp_index);
+        for (int32_t k = 0; k < mesh->n_verts; ++k) {
+            if (k) {
+                fputc(',', fp);
+            }
+            aim_scene_vec_json(fp, mesh->verts_xyz + 3 * k);
+        }
+        fputs("],\"tris\":[", fp);
+        for (int32_t k = 0; k < mesh->n_tris; ++k) {
+            if (k) {
+                fputc(',', fp);
+            }
+            const int32_t *tri = mesh->tris_idx + 3 * k;
+            fprintf(fp, "[%d,%d,%d]", (int)tri[0], (int)tri[1], (int)tri[2]);
+        }
+        fputs("]}", fp);
+    }
+    fputs("]\n}", fp);
+}
+
+int32_t aim_scene_export_json(const aim_scene *sc, const char *out_path)
+{
+    if (!aim_scene_valid(sc) || !out_path || !*out_path) {
+        return AIM_ERR_ARG;
+    }
+    FILE *fp = fopen(out_path, "wb");
+    if (!fp) {
+        return AIM_ERR_IO;
+    }
+    aim_write_scene_json_body(fp, sc);
+    fputc('\n', fp);
+    return aim_scene_close_output(fp);
+}
+
+int32_t aim_scene_export_web_js(const aim_scene *sc, const char *key_slug, int32_t append_mode,
+                                const char *out_path)
+{
+    if (!aim_scene_valid(sc) || !key_slug || !*key_slug || !aim_scene_utf8(key_slug) || !out_path ||
+        !*out_path) {
+        return AIM_ERR_ARG;
+    }
+    FILE *fp = fopen(out_path, append_mode ? "ab" : "wb");
+    if (!fp) {
+        return AIM_ERR_IO;
+    }
+    /* Append can create a new bundle. Define keys as own properties even
+     * when a consumer supplied an ordinary object as the registry. */
+    fputs("window.AIM_SCENES = window.AIM_SCENES || Object.create(null);\n"
+          "Object.defineProperty(window.AIM_SCENES,",
+          fp);
+    aim_scene_write_json_string(fp, key_slug);
+    fputs(",{enumerable:true,configurable:true,writable:true,value:", fp);
+    aim_write_scene_json_body(fp, sc);
+    fputs("});\n", fp);
+    return aim_scene_close_output(fp);
+}
+
+typedef struct aim_scene_projection {
+    double org[3], u[3], v[3], mid[2], scale;
+} aim_scene_projection;
+
+static void aim_scene_project(const aim_scene_projection *view, const double r[3], double xy[2])
+{
+    double d[3] = {r[0] - view->org[0], r[1] - view->org[1], r[2] - view->org[2]};
+    xy[0] = aim_scene_dot(d, view->u);
+    xy[1] = aim_scene_dot(d, view->v);
+}
+
+static void aim_scene_svg_point(FILE *fp, const aim_scene_projection *view, const double r[3], int circle)
+{
+    double xy[2];
+    aim_scene_project(view, r, xy);
+    double x = 260 + (xy[0] - view->mid[0]) * view->scale;
+    double y = 270 - (xy[1] - view->mid[1]) * view->scale;
+    if (circle) {
+        fputs(" cx=\"", fp);
+    }
+    aim_scene_number(fp, x);
+    fputs(circle ? "\" cy=\"" : ",", fp);
+    aim_scene_number(fp, y);
+    fputs(circle ? "\"" : " ", fp);
+}
+
+int32_t aim_scene_export_svg(const aim_scene *sc, const char *out_path)
+{
+    if (!aim_scene_valid(sc) || !out_path || !*out_path) {
+        return AIM_ERR_ARG;
+    }
+    aim_scene_projection view = {0};
+    aim_scene_pick_plane(sc, view.org, view.u, view.v);
+    double low[2] = {DBL_MAX, DBL_MAX}, high[2] = {-DBL_MAX, -DBL_MAX};
+    for (int i = 0; i < 8; ++i) {
+        double r[3], xy[2];
+        for (int j = 0; j < 3; ++j) {
+            r[j] = (i & (1 << j)) ? sc->bounds_max[j] : sc->bounds_min[j];
+        }
+        aim_scene_project(&view, r, xy);
+        if (!aim_all_finite(xy, 2)) {
+            return AIM_ERR_RANGE;
+        }
+        for (int j = 0; j < 2; ++j) {
+            low[j] = fmin(low[j], xy[j]);
+            high[j] = fmax(high[j], xy[j]);
+        }
+    }
+    view.mid[0] = low[0] * 0.5 + high[0] * 0.5;
+    view.mid[1] = low[1] * 0.5 + high[1] * 0.5;
+    double span = fmax(1, fmax(high[0] - low[0], high[1] - low[1]));
+    if (!isfinite(span)) {
+        return AIM_ERR_RANGE;
+    }
+    view.scale = 450 / span;
+
+    FILE *fp = fopen(out_path, "wb");
+    if (!fp) {
+        return AIM_ERR_IO;
+    }
+    fputs("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 520 520\" width=\"520\" height=\"520\">\n"
+          "<rect width=\"520\" height=\"520\" fill=\"#faf9f5\"/>\n"
+          "<text x=\"16\" y=\"24\" font-family=\"serif\" font-size=\"14\">",
+          fp);
+    for (const unsigned char *p = (const unsigned char *)sc->title; *p; ++p) {
+        if (p[0] == 0xef && p[1] == 0xbf && (p[2] == 0xbe || p[2] == 0xbf)) {
+            fputs("&#xfffd;", fp);
+            p += 2;
+        } else if (*p == '&') {
+            fputs("&amp;", fp);
+        } else if (*p == '<') {
+            fputs("&lt;", fp);
+        } else if (*p == '>') {
+            fputs("&gt;", fp);
+        } else if (*p >= 32 || *p == '\n' || *p == '\t' || *p == '\r') {
+            fputc(*p, fp);
+        }
+    }
+    fputs("</text>\n", fp);
+    for (int32_t i = 0; i < sc->n_meshes; ++i) {
+        const aim_scene_mesh *m = &sc->meshes[i];
+        fputs("<g fill=\"#bfd4d0\" fill-opacity=\"0.35\">\n", fp);
+        for (int32_t k = 0; k < m->n_tris; ++k) {
+            fputs("<polygon points=\"", fp);
+            for (int j = 0; j < 3; ++j) {
+                aim_scene_svg_point(fp, &view, m->verts_xyz + 3 * m->tris_idx[3 * k + j], 0);
+            }
+            fputs("\"/>\n", fp);
+        }
+        fputs("</g>\n", fp);
+    }
+    for (int32_t i = 0; i < sc->n_lines; ++i) {
+        const aim_scene_polyline *l = &sc->lines[i];
+        const char *style = l->kind == AIM_SCENE_LINE_BOND_PATH ? "stroke=\"#111827\" stroke-width=\"2.1\""
+                            : l->kind == AIM_SCENE_LINE_GRAD_FLOW
+                                ? "stroke=\"#9ca3af\" stroke-width=\"0.7\""
+                                : "stroke=\"#3b82f6\" stroke-width=\"0.7\" stroke-opacity=\"0.45\"";
+        fprintf(fp, "<polyline fill=\"none\" %s points=\"", style);
+        for (int32_t k = 0; k < l->n_pts; ++k) {
+            aim_scene_svg_point(fp, &view, sc->line_pts_xyz + 3 * (l->pt_offset + k), 0);
+        }
+        fputs("\"/>\n", fp);
+    }
+    for (int32_t a = 0; a < sc->n_atoms; ++a) {
+        fputs("<circle", fp);
+        aim_scene_svg_point(fp, &view, sc->atom_xyz + 3 * a, 1);
+        fprintf(fp, " r=\"%s\" fill=\"#b91c1c\" stroke=\"white\"/>\n", sc->atom_Z[a] < 2 ? "5.5" : "8.5");
+    }
+    for (int32_t k = 0; k < sc->n_cps; ++k) {
+        const aim_scene_cp *cp = &sc->cps[k];
+        const char *color = cp->signature == -3 ? "#b91c1c" : cp->signature == -1 ? "#059669" : "#d97706";
+        fputs("<circle", fp);
+        aim_scene_svg_point(fp, &view, cp->xyz, 1);
+        fprintf(fp, " r=\"3.5\" fill=\"%s\"/>\n", color);
+    }
+    fputs("</svg>\n", fp);
+    return aim_scene_close_output(fp);
+}
+
+/* -------------------------------------------------------------------------
+ * Binary ECMA-363 Universal 3D (U3D) Writer for media9 3D-PDF Embedding
+ * ------------------------------------------------------------------------- */
+
+typedef struct aim_u3d_buf {
+    uint8_t *data;
+    size_t len;
+    size_t cap;
+    int failed;
+} aim_u3d_buf;
+
+static int aim_u3d_reserve(aim_u3d_buf *b, size_t extra)
+{
+    if (b->failed) {
+        return 0;
+    }
+    if (extra > SIZE_MAX - b->len) {
+        b->failed = AIM_ERR_RANGE;
+        return 0;
+    }
+    if (b->len + extra <= b->cap) {
+        return 1;
+    }
+    size_t ncap = (b->cap == 0) ? 4096u : b->cap;
+    while (ncap < b->len + extra) {
+        ncap = ncap <= SIZE_MAX / 2u ? 2u * ncap : b->len + extra;
+    }
+    uint8_t *nd = (uint8_t *)realloc(b->data, ncap);
+    if (!nd) {
+        b->failed = AIM_ERR_NOMEM;
+        return 0;
+    }
+    b->data = nd;
+    b->cap = ncap;
+    return 1;
+}
+
+static void aim_u3d_u8(aim_u3d_buf *b, uint8_t v)
+{
+    if (!aim_u3d_reserve(b, 1u)) {
+        return;
+    }
+    b->data[b->len++] = v;
+}
+
+static void aim_u3d_u16(aim_u3d_buf *b, uint16_t v)
+{
+    if (!aim_u3d_reserve(b, 2u)) {
+        return;
+    }
+    b->data[b->len++] = (uint8_t)(v & 0xffu);
+    b->data[b->len++] = (uint8_t)((v >> 8) & 0xffu);
+}
+
+static void aim_u3d_u32(aim_u3d_buf *b, uint32_t v)
+{
+    if (!aim_u3d_reserve(b, 4u)) {
+        return;
+    }
+    b->data[b->len++] = (uint8_t)(v & 0xffu);
+    b->data[b->len++] = (uint8_t)((v >> 8) & 0xffu);
+    b->data[b->len++] = (uint8_t)((v >> 16) & 0xffu);
+    b->data[b->len++] = (uint8_t)((v >> 24) & 0xffu);
+}
+
+static void aim_u3d_u64(aim_u3d_buf *b, uint64_t v)
+{
+    aim_u3d_u32(b, (uint32_t)(v & 0xffffffffu));
+    aim_u3d_u32(b, (uint32_t)(v >> 32));
+}
+
+static void aim_u3d_f32(aim_u3d_buf *b, double d)
+{
+    if (!isfinite(d) || fabs(d) > FLT_MAX) {
+        b->failed = AIM_ERR_RANGE;
+        return;
+    }
+    float f = (float)d;
+    uint32_t u = 0;
+    memcpy(&u, &f, sizeof(u));
+    aim_u3d_u32(b, u);
+}
+
+static void aim_u3d_str(aim_u3d_buf *b, const char *s)
+{
+    uint16_t n = (uint16_t)(s ? strlen(s) : 0u);
+    aim_u3d_u16(b, n);
+    for (uint16_t i = 0; i < n; ++i) {
+        aim_u3d_u8(b, (uint8_t)s[i]);
+    }
+}
+
+static void aim_u3d_identity_mat(aim_u3d_buf *b, double tx, double ty, double tz)
+{
+    double m[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, tx, ty, tz, 1.0f};
+    for (int i = 0; i < 16; ++i) {
+        aim_u3d_f32(b, m[i]);
+    }
+}
+
+static void aim_u3d_emit_block(aim_u3d_buf *dst, uint32_t type, const aim_u3d_buf *payload)
+{
+    if (payload && (payload->failed || payload->len > UINT32_MAX)) {
+        dst->failed = payload->failed ? payload->failed : AIM_ERR_RANGE;
+        return;
+    }
+    aim_u3d_u32(dst, type);
+    aim_u3d_u32(dst, (uint32_t)(payload ? payload->len : 0u));
+    aim_u3d_u32(dst, 0u); /* MetaData size */
+    if (payload && payload->len > 0) {
+        if (aim_u3d_reserve(dst, payload->len)) {
+            memcpy(dst->data + dst->len, payload->data, payload->len);
+            dst->len += payload->len;
+        }
+        while (!dst->failed && (dst->len & 3u) != 0u) {
+            aim_u3d_u8(dst, 0u);
+        }
+    }
+}
+
+static void aim_u3d_face(aim_u3d_buf *faces, uint32_t a, uint32_t b, uint32_t c)
+{
+    aim_u3d_u32(faces, 0u); /* shading description index */
+    aim_u3d_u32(faces, a);
+    aim_u3d_u32(faces, b);
+    aim_u3d_u32(faces, c);
+}
+
+static void aim_u3d_marker(aim_u3d_buf *points, aim_u3d_buf *faces, uint32_t base, const double center[3],
+                           double radius)
+{
+    static const unsigned tris[8][3] = {{0, 2, 4}, {2, 1, 4}, {1, 3, 4}, {3, 0, 4},
+                                        {2, 0, 5}, {1, 2, 5}, {3, 1, 5}, {0, 3, 5}};
+    for (int i = 0; i < 6; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            aim_u3d_f32(points, center[j] + (j == i / 2 ? (i % 2 ? -radius : radius) : 0.0));
+        }
+    }
+    for (int i = 0; i < 8; ++i) {
+        aim_u3d_face(faces, base + tris[i][0], base + tris[i][1], base + tris[i][2]);
+    }
+}
+
+static void aim_u3d_cross(const double x[3], const double y[3], double z[3])
+{
+    for (int j = 0; j < 3; ++j) {
+        z[j] = x[(j + 1) % 3] * y[(j + 2) % 3] - x[(j + 2) % 3] * y[(j + 1) % 3];
+    }
+}
+
+static void aim_u3d_tube(aim_u3d_buf *points, aim_u3d_buf *faces, uint32_t base, const double *p,
+                         double radius)
+{
+    double t[3], u[3], v[3], ref[3] = {0};
+    for (int j = 0; j < 3; ++j) {
+        t[j] = p[j + 3] - p[j];
+    }
+    double length = hypot(hypot(t[0], t[1]), t[2]);
+    for (int j = 0; j < 3; ++j) {
+        t[j] /= length;
+    }
+    ref[fabs(t[0]) < 0.8 ? 0 : 1] = 1.0;
+    aim_u3d_cross(t, ref, u);
+    length = hypot(hypot(u[0], u[1]), u[2]);
+    for (int j = 0; j < 3; ++j) {
+        u[j] /= length;
+    }
+    aim_u3d_cross(t, u, v);
+    for (int end = 0; end < 2; ++end) {
+        for (int k = 0; k < 4; ++k) {
+            const double *r = k % 2 ? v : u;
+            for (int j = 0; j < 3; ++j) {
+                aim_u3d_f32(points, p[3 * end + j] + (k < 2 ? radius : -radius) * r[j]);
+            }
+        }
+    }
+    for (uint32_t k = 0; k < 4u; ++k) {
+        uint32_t next = (k + 1u) % 4u;
+        aim_u3d_face(faces, base + k, base + next, base + 4 + next);
+        aim_u3d_face(faces, base + k, base + 4 + next, base + 4 + k);
+    }
+}
+
+static void aim_u3d_chain(aim_u3d_buf *file, const char *name, uint32_t palette, uint32_t type,
+                          aim_u3d_buf *payload)
+{
+    aim_u3d_buf chain = {0};
+    aim_u3d_str(&chain, name);
+    aim_u3d_u32(&chain, palette);
+    aim_u3d_u32(&chain, 0); /* no optional bounding records */
+    while (!chain.failed && chain.len % 4u) {
+        aim_u3d_u8(&chain, 0);
+    }
+    aim_u3d_u32(&chain, 1);
+    aim_u3d_emit_block(&chain, type, payload);
+    aim_u3d_emit_block(file, 0xffffff14u, &chain);
+    free(chain.data);
+}
+
+static void aim_u3d_parent(aim_u3d_buf *block, const char *name, double x, double y, double z)
+{
+    aim_u3d_str(block, name);
+    aim_u3d_u32(block, 1);
+    aim_u3d_str(block, "");
+    aim_u3d_identity_mat(block, x, y, z);
+}
+
+static void aim_u3d_counts(aim_u3d_buf *block, uint32_t positions, uint32_t faces)
+{
+    aim_u3d_u32(block, faces);
+    aim_u3d_u32(block, positions);
+    for (int k = 0; k < 4; ++k) {
+        aim_u3d_u32(block, 0); /* normals, two colors, texture coordinates */
+    }
+}
+
+int32_t aim_scene_export_u3d(const aim_scene *sc, const char *out_path)
+{
+    if (!aim_scene_valid(sc) || !out_path || !*out_path) {
+        return AIM_ERR_ARG;
+    }
+    if (sizeof(float) != 4 || sizeof(double) != 8 || FLT_RADIX != 2 || FLT_MANT_DIG != 24 ||
+        DBL_MANT_DIG != 53) {
+        return AIM_ERR_UNSUPPORTED;
+    }
+    aim_u3d_buf file = {0}, block = {0}, positions = {0}, faces = {0};
+    int32_t rc = AIM_OK;
+    size_t decl_size = 0;
+    uint32_t nv = 0, nt = 0;
+    /* ECMA-363 third edition, 9.4.1. Geometry is stored in bohr. */
+    aim_u3d_u16(&block, 0); /* ECMA-363 major version */
+    aim_u3d_u16(&block, 0);
+    aim_u3d_u32(&block, 12u); /* no compression; defined units */
+    aim_u3d_u32(&block, 0);   /* declaration bytes, patched below */
+    aim_u3d_u64(&block, 0);   /* file bytes */
+    aim_u3d_u32(&block, 106);
+    uint64_t unit_bits;
+    const double bohr_in_metres = 5.29177210544e-11;
+    memcpy(&unit_bits, &bohr_in_metres, sizeof(unit_bits));
+    aim_u3d_u64(&block, unit_bits);
+    aim_u3d_emit_block(&file, 0x00443355u, &block);
+
+    /* Build actual geometry only. Each face in this uncompressed profile
+     * has one shading ID followed by its three position indices (9.6.1.2). */
+    for (int32_t a = 0; a < sc->n_atoms; ++a) {
+        if (nv > UINT32_MAX - 6 || nt > UINT32_MAX - 8) {
+            rc = AIM_ERR_RANGE;
+            goto done;
+        }
+        aim_u3d_marker(&positions, &faces, nv, &sc->atom_xyz[3 * a], sc->atom_Z[a] < 2 ? 0.22 : 0.34);
+        nv += 6;
+        nt += 8;
+    }
+    for (int32_t i = 0; i < sc->n_cps; ++i) {
+        const aim_scene_cp *cp = &sc->cps[i];
+        if (cp->signature == -3) {
+            int overlap = 0;
+            for (int32_t a = 0; a < sc->n_atoms; ++a) {
+                double dx = cp->xyz[0] - sc->atom_xyz[3 * a], dy = cp->xyz[1] - sc->atom_xyz[3 * a + 1];
+                double dz = cp->xyz[2] - sc->atom_xyz[3 * a + 2];
+                if (hypot(hypot(dx, dy), dz) < 0.12) {
+                    overlap = 1;
+                    break;
+                }
+            }
+            if (overlap) {
+                continue;
+            }
+        }
+        if (nv > UINT32_MAX - 6 || nt > UINT32_MAX - 8) {
+            rc = AIM_ERR_RANGE;
+            goto done;
+        }
+        aim_u3d_marker(&positions, &faces, nv, cp->xyz, 0.12);
+        nv += 6;
+        nt += 8;
+    }
+    for (int32_t i = 0; i < sc->n_lines; ++i) {
+        const aim_scene_polyline *line = &sc->lines[i];
+        double radius = line->kind == AIM_SCENE_LINE_BOND_PATH   ? 0.05
+                        : line->kind == AIM_SCENE_LINE_GRAD_FLOW ? 0.012
+                                                                 : 0.006;
+        for (int32_t k = 1; k < line->n_pts; ++k) {
+            const double *p = sc->line_pts_xyz + 3 * (line->pt_offset + k - 1);
+            if (p[0] == p[3] && p[1] == p[4] && p[2] == p[5]) {
+                continue;
+            }
+            if (nv > UINT32_MAX - 8 || nt > UINT32_MAX - 8) {
+                rc = AIM_ERR_RANGE;
+                goto done;
+            }
+            aim_u3d_tube(&positions, &faces, nv, p, radius);
+            nv += 8;
+            nt += 8;
+        }
+    }
+    for (int32_t i = 0; i < sc->n_meshes; ++i) {
+        const aim_scene_mesh *mesh = &sc->meshes[i];
+        if ((uint32_t)mesh->n_verts > UINT32_MAX - nv || (uint32_t)mesh->n_tris > UINT32_MAX - nt) {
+            rc = AIM_ERR_RANGE;
+            goto done;
+        }
+        for (int32_t k = 0; k < 3 * mesh->n_verts; ++k) {
+            aim_u3d_f32(&positions, mesh->verts_xyz[k]);
+        }
+        for (int32_t k = 0; k < mesh->n_tris; ++k) {
+            const int32_t *tri = mesh->tris_idx + 3 * k;
+            aim_u3d_face(&faces, nv + (uint32_t)tri[0], nv + (uint32_t)tri[1], nv + (uint32_t)tri[2]);
+        }
+        nv += (uint32_t)mesh->n_verts;
+        nt += (uint32_t)mesh->n_tris;
+    }
+    if (positions.failed || faces.failed) {
+        rc = positions.failed ? positions.failed : faces.failed;
+        goto done;
+    }
+    if (block.failed || file.failed) {
+        rc = block.failed ? block.failed : file.failed;
+        goto done;
+    }
+    if (nt) {
+        block.len = 0;
+        aim_u3d_parent(&block, "MolecularGraph", 0, 0, 0);
+        aim_u3d_str(&block, "AIMMesh");
+        aim_u3d_u32(&block, 3); /* both sides visible */
+        aim_u3d_chain(&file, "MolecularGraph", 0, 0xffffff22u, &block);
+        block.len = 0;
+        aim_u3d_parent(&block, "SceneLight", 0, 0, 0);
+        aim_u3d_str(&block, ""); /* default ambient light */
+        aim_u3d_chain(&file, "SceneLight", 0, 0xffffff23u, &block);
+        block.len = 0;
+        double center[3], span = 1;
+        for (int j = 0; j < 3; ++j) {
+            center[j] = 0.5 * sc->bounds_min[j] + 0.5 * sc->bounds_max[j];
+            span = fmax(span, sc->bounds_max[j] - sc->bounds_min[j]);
+        }
+        aim_u3d_parent(&block, "DefaultView", center[0], center[1], center[2] + 3 * span);
+        aim_u3d_str(&block, "");
+        aim_u3d_u32(&block, 1); /* default view resource, fractional viewport */
+        aim_u3d_f32(&block, 0.01 * span);
+        aim_u3d_f32(&block, 10 * span);
+        aim_u3d_f32(&block, 45);
+        aim_u3d_f32(&block, 1);
+        aim_u3d_f32(&block, 1);
+        aim_u3d_f32(&block, 0);
+        aim_u3d_f32(&block, 0);
+        aim_u3d_u32(&block, 0);
+        aim_u3d_u32(&block, 0); /* backdrops, overlays */
+        aim_u3d_chain(&file, "DefaultView", 0, 0xffffff24u, &block);
+        block.len = 0;
+        aim_u3d_str(&block, "AIMMesh");
+        aim_u3d_u32(&block, 0);
+        aim_u3d_u32(&block, 1); /* exclude per-corner normals: decoder derives them from faces */
+        aim_u3d_counts(&block, nv, nt);
+        aim_u3d_u32(&block, 1);
+        for (int k = 0; k < 3; ++k) {
+            aim_u3d_u32(&block, 0); /* default shader, no texture layers */
+        }
+        aim_u3d_u32(&block, nv);
+        aim_u3d_u32(&block, nv); /* static mesh min/max resolution */
+        for (int k = 0; k < 3; ++k) {
+            aim_u3d_u32(&block, 1000); /* quality factors */
+        }
+        for (int k = 0; k < 5; ++k) {
+            aim_u3d_f32(&block, 1); /* inverse quantization */
+        }
+        aim_u3d_f32(&block, 0.9);
+        aim_u3d_f32(&block, 0.5);
+        aim_u3d_f32(&block, 0.985);
+        aim_u3d_u32(&block, 0); /* no bones */
+        aim_u3d_chain(&file, "AIMMesh", 1, 0xffffff31u, &block);
+    }
+    decl_size = file.len;
+    if (decl_size > UINT32_MAX || positions.len > UINT32_MAX || faces.len > UINT32_MAX ||
+        (uint64_t)positions.len + faces.len + 37u > UINT32_MAX) {
+        rc = AIM_ERR_RANGE;
+        goto done;
+    }
+    if (nt) {
+        block.len = 0;
+        aim_u3d_u32(&block, 1);
+        aim_u3d_emit_block(&file, 0xffffff15u, &block);
+        block.len = 0;
+        aim_u3d_str(&block, "AIMMesh");
+        aim_u3d_u32(&block, 0);
+        aim_u3d_counts(&block, nv, nt);
+        if (aim_u3d_reserve(&block, positions.len + faces.len)) {
+            memcpy(block.data + block.len, positions.data, positions.len);
+            block.len += positions.len;
+            memcpy(block.data + block.len, faces.data, faces.len);
+            block.len += faces.len;
+        }
+        aim_u3d_emit_block(&file, 0xffffff3bu, &block);
+    }
+    if (file.failed || block.failed) {
+        rc = file.failed ? file.failed : block.failed;
+        goto done;
+    }
+    for (int k = 0; k < 4; ++k) {
+        file.data[20 + k] = (uint8_t)((uint32_t)decl_size >> (8 * k));
+    }
+    for (int k = 0; k < 8; ++k) {
+        file.data[24 + k] = (uint8_t)((uint64_t)file.len >> (8 * k));
+    }
+    FILE *fp = fopen(out_path, "wb");
+    if (!fp) {
+        rc = AIM_ERR_IO;
+        goto done;
+    }
+    size_t written = fwrite(file.data, 1, file.len, fp);
+    rc = aim_scene_close_output(fp);
+    if (written != file.len) {
+        rc = AIM_ERR_IO;
+    }
+done:
+    free(block.data);
+    free(file.data);
+    free(positions.data);
+    free(faces.data);
+    return rc;
+}

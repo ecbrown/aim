@@ -288,8 +288,9 @@ AIM_API int32_t aim_h2p_lchem_max_flat(
  * Multicomponent Non-Born-Oppenheimer (MC-AIM) Prototype (<Non-BO Quantum Species>)
  * =========================================================================
  * Implements Gamma_MC(r) = sum_s (m_e / m_s) rho_s^(1)(r) >= 0 with explicit species
- * metadata, exchange statistics, mass factors, RDM normalization, and per-species
- * kinetic/basin results kept strictly distinct from aim_atom_result.
+ * metadata, exchange statistics, mass factors, input RDM normalization, and per-species
+ * kinetic/basin results kept strictly distinct from aim_atom_result. Densities are used as
+ * supplied. Borrowed electronic wavefunctions retain their orbital occupations in either convention.
  * Note: "gamma_MC" carries AIM_TIER_RED (best-case GREEN) in the First Principles
  * selector registry (aim_selector_find("gamma_MC")), reported on every result.
  */
@@ -329,7 +330,7 @@ typedef struct aim_mc_species_info {
     int32_t n_prims;
     int32_t n_orb;
     double  n_particles;
-    double  tr_rdm1;              /* analytic Tr(Gamma_s^(1) S_s) for GTO, else n_particles */
+    double  tr_rdm1;              /* GTO overlap trace, or declared callback trace (N_s for counting, 1 for a populated unit-normalized species) */
     int32_t has_ea_2rdm;
     int32_t ea_n_e_orb;
     int32_t ea_n_sp_orb;
@@ -357,7 +358,7 @@ typedef struct aim_mc_basin_result {
     double  G_mc;                 /* sum_s G_s */
     double  K_mc;                 /* sum_s K_s */
     double  L_mc;                 /* K_mc - G_mc */
-    double  component_sum_N_diff; /* (sum_s Gamma_N_s) - Gamma_N */
+    double  component_sum_N_diff; /* (sum_s Gamma_N_s) - Gamma_N; independent cubatures leave a finite tolerance-level residual */
     int32_t n_species;
     aim_mc_species_basin species[AIM_MC_MAX_SPECIES];
 } aim_mc_basin_result;
@@ -444,7 +445,21 @@ AIM_API int32_t aim_mc_state_add_species_source(
     void *kinetic_user,
     aim_int kinetic_n_scratch);
 
-/* Attach an electron-species pair 2-RDM tensor [n_e_orb^2 * n_sp_orb^2] (chemist notation) to species idx. */
+/* Attach a real mixed electron-species pair tensor in canonical axis order
+ * Gamma[i_e, a_s, j_e, b_s], flattened row-major as [i_e, a_s, j_e, b_s].
+ * Both species must have explicit, fixed integer particle counts and the state
+ * must use PARTICLE_COUNTING normalization. The tensor's orbital axes must be
+ * the orthonormal MO order of the attached electronic aim_wfn and the selected
+ * GTO species' MO arrays (n_e_orb == wfn orbital count; n_sp_orb == species
+ * MO count). Active-space-only axes are not accepted. The setter checks pair
+ * Hermiticity, Tr(Gamma) == N_e N_s, and
+ * sum_a Gamma[i,a,j,a] == N_s gamma_e[i,j] and
+ * sum_i Gamma[i,a,i,b] == N_e gamma_s[a,b]. It returns AIM_ERR_UNSUPPORTED
+ * when those basis or normalization conditions cannot be verified.
+ * These algebraic checks cannot establish state provenance: callers must bind
+ * the pair tensor and both 1-RDMs to the same selected state. The legacy MC
+ * record has no explicit state or basis IDs. quantum_species_idx is zero-based
+ * among non-electronic quantum species. */
 AIM_API int32_t aim_mc_state_set_species_ea_2rdm(
     aim_mc_state *mc,
     int32_t quantum_species_idx,
@@ -460,6 +475,35 @@ AIM_API int32_t aim_mc_state_get_species_info(
     const aim_mc_state *mc,
     int32_t total_species_idx,
     aim_mc_species_info *info_out);
+
+/* Copy an attached mixed pair tensor. With gamma_ea_out == NULL and capacity
+ * == 0, query species_info_out (including symbol and dimensions) and
+ * *n_values_out. Otherwise capacity must cover the full tensor; short buffers
+ * return AIM_ERR_RANGE without copying any tensor elements. The returned data
+ * are independent of the MC state. */
+AIM_API int32_t aim_mc_state_get_species_ea_2rdm(
+    const aim_mc_state *mc,
+    int32_t quantum_species_idx,
+    aim_mc_species_info *species_info_out,
+    size_t capacity,
+    double *gamma_ea_out,
+    size_t *n_values_out);
+
+/* Exact molecular Coulomb expectation <q_e q_s / |r_e-r_s|> (Hartree) for
+ * the selected electron/species state. Contracts every ordered element of
+ * the verified real mixed tensor Gamma[i_e,a_s,j_e,b_s] once, with q_e=-1
+ * and the signed species charge q_s; there is no 1/2 factor for a mixed pair.
+ * Requires the complete particle-counting tensor accepted by
+ * aim_mc_state_set_species_ea_2rdm, the matching real electron and GTO-species
+ * orbital bases, and the caller's assurance that both 1-RDMs and the pair
+ * tensor describe the same selected state. The legacy record has no explicit
+ * state IDs, so AIM can verify basis dimensions, orthonormality, traces and
+ * marginals, but cannot prove producer-side state identity. Unsupported or
+ * failed contractions leave energy_out unchanged. */
+AIM_API int32_t aim_mc_state_eval_species_ea_coulomb(
+    const aim_mc_state *mc,
+    int32_t quantum_species_idx,
+    double *energy_out);
 
 /* Expose Gamma_MC = sum_s (m_e/m_s) rho_s^(1) and total mass-weighted kinetic (G_mc, K_mc)
  * as standard thread-safe AIM callbacks for CP search, BK flow, and multipole approx density. */

@@ -46,8 +46,12 @@
 #  include <windows.h>
 #  include <process.h>
 #else
-#  include <pthread.h>
-#  include <unistd.h>
+#  if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
+#    include <pthread.h>
+#  endif
+#  if !defined(__wasm__)
+#    include <unistd.h>
+#  endif
 #  if !defined(AIM_DISABLE_DLOPEN)
 #    include <dlfcn.h>
 #  endif
@@ -89,7 +93,9 @@ struct aim_ctx {
     int32_t           progress_phase_cnt;
 };
 
+#ifdef AIM_HAVE_HDF5
 AIM_INTERNAL void aim_ctx_set_progress_phase(aim_ctx *ctx, int32_t phase_index, int32_t phase_count);
+#endif
 AIM_INTERNAL void aim_report_progress(
     const aim_ctx *ctx,
     const char *phase,
@@ -150,6 +156,9 @@ typedef struct aim_bk_signed_permutation {
 struct aim_wfn {
     int32_t  wfx_state;
     int32_t  wfx_density_kind;
+    int32_t  wfx_is_spinor; /* source was tagged 2c spinor; scalar stress operators do not cover it */
+    aim_wfx_state_identity wfx_identity;
+    aim_rdm_archive *rdm_archive;
     int32_t  n_atoms;
     double  *atomic_Z;
     double  *atom_xyz;     /* [n_atoms * 3] */
@@ -157,6 +166,25 @@ struct aim_wfn {
     int32_t  nao;
     int32_t *ao_term_off;  /* [nao + 1] */
     aim_prim_term *terms;
+    /* Optional lossless archive of the producer's contracted/uncontracted shell scheme.
+     * The density representation above remains the canonical unrolled primitive basis. */
+    int32_t  n_basis_shells;
+    int32_t  n_basis_shell_primitives;
+    int32_t  wfx_basis_archive_missing;
+    int32_t *basis_shell_center;
+    int32_t *basis_shell_l;
+    int32_t *basis_shell_cart;
+    int32_t *basis_shell_group;
+    int32_t *basis_shell_coeffs_normalized;
+    int32_t *basis_shell_prim_off;
+    double  *basis_shell_exponents;
+    double  *basis_shell_coefficients;
+    /* Optional point-evaluation schedule. Terms map to exact center/exponent
+     * groups so AO jets can cache Gaussian derivatives while retaining their
+     * original per-AO summation order. */
+    int32_t  jet_group_count;
+    int32_t *jet_group_rep;  /* [jet_group_count], representative term for each Gaussian */
+    int32_t *jet_term_group; /* [number of primitive terms], exact Gaussian group per term */
     int32_t  n_no;
     double  *no_occ;
     double  *no_C;         /* [n_no * nao] */
@@ -412,6 +440,8 @@ typedef struct aim_basin_field {
     aim_int      n_scratch;
     /* ln(rho) and grad(rho)/rho */
     void         (*log_density)(const void *user, const double x[3], double *scratch, double *ln_rho, double g[3]);
+    /* Optional row-major Hessian of ln(rho); NULL uses a numerical derivative of log_density. */
+    int32_t      (*log_hessian)(const void *user, const double x[3], double *scratch, double H[9]);
     double       (*density)(const void *user, const double x[3], double *scratch);
     /* out4 = {rho, G, K, V_IQA (0 without compute_iqa)} */
     void         (*sample)(const void *user, const double x[3], double *scratch, double out4[4]);
@@ -515,6 +545,12 @@ AIM_INTERNAL int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd,
                                             int32_t n_scan, int32_t n_sectors, int64_t max_rays,
                                             aim_ray_accum *total, aim_basin_report *report /* may be NULL */);
 
+AIM_INTERNAL int32_t aim_dgetrf(int32_t n, double *A_lu, int32_t *pivots, int32_t *bad_pivot_out);
+AIM_INTERNAL int32_t aim_dgetrs(int32_t n, int32_t nrhs, const double *A_lu, const int32_t *pivots,
+                                const double *B_rhs, double *X_out);
+AIM_INTERNAL int32_t aim_dpotrf(int32_t n, double *A_lower, int32_t *bad_pivot_out);
+AIM_INTERNAL int32_t aim_dpotrs(int32_t n, int32_t nrhs, const double *A_lower, const double *B_rhs,
+                                double *X_out);
 AIM_INTERNAL void    aim_jacobi_sym(int n, const double *A_in, double *evals, double *evecs);
 AIM_INTERNAL int     aim_inv3x3(const double M[9], double inv[9]);
 /* Newton step -H^{-1} g in the eigenbasis of H, with no absolute threshold on H: returns 0 if H vanishes */
@@ -524,12 +560,17 @@ AIM_INTERNAL int32_t aim_spline1d_fit(int32_t n, const double *x, const double *
 AIM_INTERNAL void    aim_spline1d_eval(
     int32_t n, const double *x, const double *c, double t, double *val_out, double *d1_out, double *d2_out);
 AIM_INTERNAL void    aim_md_1d_gen(int la, int lb, double p, double PA, double PB, double kab, double E[7][7][14]);
+AIM_INTERNAL int     aim_ints_matches_wfn(const aim_ints *ints, const aim_wfn *wfn);
 AIM_INTERNAL void    aim_hermite_seeded_R(
     int L_top, double X_PC, double Y_PC, double Z_PC, const double *seed_n, double *R0_out);
 AIM_INTERNAL void    aim_hermite_coulomb_R0(int L_top, double p, double X_PC, double Y_PC, double Z_PC, double *R0_out);
 AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn);
+AIM_INTERNAL int32_t aim_wfn_build_jet_plan(aim_wfn *wfn);
 AIM_INTERNAL void    aim_wfn_detect_mirror_planes(aim_wfn *wfn);
 AIM_INTERNAL void    aim_wfn_detect_bk_reflections(aim_wfn *wfn);
+AIM_INTERNAL void    aim_density_contract_mo_batch(
+    int32_t n_mo, int32_t n_ao, int32_t n_comp,
+    const double *coeff, const double *ao, double *mo_jet);
 AIM_INTERNAL void    aim_eval_density_point_buf(
     const aim_wfn *wfn,
     const double *xyz,
@@ -637,6 +678,14 @@ AIM_INTERNAL int32_t aim_cps_refine_point(const aim_density_source *src, double 
  * seeds and the mirror planes with their data, all finite. AIM_OK or AIM_ERR_ARG. */
 AIM_INTERNAL int32_t aim_cps_check_source(const aim_density_source *src);
 
+/* One adaptive unit-speed steepest-ascent step for a topology path. Tsit5 is
+ * the workhorse; Rodas5P is tried after repeated explicit rejections where the
+ * exact Hessian Jacobian indicates stiffness. */
+AIM_INTERNAL int32_t aim_topology_flow_advance(
+    const aim_density_source *src, double *scratch, const double xyz[3], int32_t direction_sign,
+    double max_step, double *step_size_io, int32_t *explicit_rejections_io,
+    double xyz_next[3], double *accepted_step_out);
+
 /* Critical-point search seeded with an already-built multipole approximate density guide (danger-zone culled). Returns
  * AIM_ERR_UNSUPPORTED if guide is not a compatible multipole approximate density source, so the caller may use generic seeding. */
 AIM_INTERNAL int32_t aim_multipole_approx_density_search_guide(
@@ -668,7 +717,26 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled(
     aim_density_basins_report *report,
     aim_flow_sample_sink_fn sample_sink,
     void *sample_user);
-AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled(
+#ifdef AIM_HAVE_HDF5
+AIM_INTERNAL int32_t aim_integrate_density_basins_flow_scaled(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    const aim_cp_search_options *cp_options,
+    const aim_basin_flow_options *flow_options,
+    int32_t max_basins,
+    aim_basin_flow_result *basins_out,
+    aim_density_basins_report *report,
+    double becke_scale_factor);
+AIM_INTERNAL int32_t aim_integrate_density_basins_flow_source_scaled(
+    aim_ctx *ctx,
+    const aim_density_source *source,
+    const aim_cp_search_options *cp_options,
+    const aim_basin_flow_options *flow_options,
+    int32_t max_basins,
+    aim_basin_flow_result *basins_out,
+    aim_density_basins_report *report,
+    double becke_scale_factor);
+AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_scaled(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     const aim_cp_search_options *cp_options,
@@ -677,18 +745,9 @@ AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled(
     aim_basin_flow_result *basins_out,
     aim_density_basins_report *report,
     aim_flow_sample_sink_fn sample_sink,
-    void *sample_user);
-AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_sym(
-    aim_ctx *ctx,
-    const aim_wfn *wfn,
-    const aim_cp_search_options *cp_options,
-    const aim_basin_flow_options *flow_options,
-    int32_t sym_mode,
-    int32_t max_basins,
-    aim_basin_flow_result *basins_out,
-    aim_density_basins_report *report,
-    aim_flow_sample_sink_fn sample_sink,
-    void *sample_user);
+    void *sample_user,
+    double becke_scale_factor);
+#endif
 
 struct aim_wfx_4c_density {
     int32_t n_atoms;
@@ -702,6 +761,7 @@ struct aim_wfx_4c_density {
     int32_t source_root;
     int32_t source_symmetry;
     char density_kind[64];
+    char hamiltonian[64];
     double electron_count;
     double rdm_trace;
     double c_light;
@@ -783,6 +843,11 @@ typedef struct aim_freq_rdm_block {
 
 AIM_INTERNAL void aim_freq_rdm_blocks_free(void *blocks, int32_t count);
 
+AIM_INTERNAL int32_t aim_flow_center_for_attractor(const aim_density_source *source, const double xyz[3]);
+AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
+    aim_ctx *ctx, const aim_wfx_4c_density *density, const aim_4c_iqa_options *options,
+    int32_t max_atoms, aim_4c_atom_iqa *atoms_out, double *delta_ab_out,
+    aim_4c_iqa_report *report_out, aim_basin_error *errors_out);
 AIM_INTERNAL int32_t aim_wfx_4c_eval_amplitudes(
     const aim_wfx_4c_density *density,
     const double xyz[3],
@@ -790,13 +855,13 @@ AIM_INTERNAL int32_t aim_wfx_4c_eval_amplitudes(
     double *psi_im_out,
     double *chi_buf);
 
+#ifdef AIM_HAVE_HDF5
+AIM_INTERNAL uint32_t aim_wfx_4c_operator(const char *hamiltonian);
 AIM_INTERNAL double aim_wfx_4c_density_min_alpha(const aim_wfx_4c_density *density);
+#endif
 
-AIM_INTERNAL int32_t aim_4c_mol_ref_1e(
-    aim_ctx *ctx, const aim_wfx_4c_density *d,
-    double *ref_N_out, double *ref_T_out, double *ref_Vne_out, double ref_dipole_out[3]);
 
-/* Combined 4c/2c source + T_Dirac kinetic fast path sharing one jet pass when both match aim_wfx_4c_density.
+/* Combined 4c source + T_Dirac kinetic fast path sharing one jet pass when both match aim_wfx_4c_density.
  * Returns 1 if handled (with status in *rc_out), 0 if caller should use generic source->eval + kinetic_eval. */
 AIM_INTERNAL int aim_wfx_4c_try_eval_with_kinetic(
     const aim_density_source *source,
@@ -866,6 +931,7 @@ AIM_INTERNAL int32_t aim_wfx_unfold_raw_primitives_internal(
 #endif
 AIM_INTERNAL int aim_h5_buf_has_magic(const char *buf, size_t len);
 AIM_INTERNAL int aim_h5_file_has_magic(const char *path);
+AIM_INTERNAL int32_t aim_h5_validate_exact_state_path(const char *path);
 AIM_INTERNAL char *aim_h5_read_as_wfx_buf(const char *h5_path, size_t *len_out, int32_t *status_out);
 
 /* Cross-module helpers exposed from modular AIM core splits */
@@ -873,21 +939,16 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     const aim_wfn *wfn,
     const double *pt,
     int32_t punctured_atom_A,
-    const int idx_xp1[560],
-    const int idx_yp1[560],
-    const int idx_zp1[560],
     double *mode_scratch,
     double *phi_tot_p,
     double *E_tot_p,
     double *phi_e_p,
     double *E_e_p,
     double *u_iqa_p);
+#ifdef AIM_HAVE_HDF5
 AIM_INTERNAL void aim_eval_wfn_iqa_potentials_point(
     const aim_wfn *wfn,
     const double *pt,
-    const int idx_xp1[560],
-    const int idx_yp1[560],
-    const int idx_zp1[560],
     double *ao_and_mode_scratch,
     double *rho_out,
     double *vne_out,
@@ -900,22 +961,25 @@ AIM_INTERNAL void aim_eval_wfn_iqa_rho_vne_point(
     double *rho_out,
     double *vne_out,
     double *max_chi2_out);
-AIM_INTERNAL void aim_eval_wfn_hermite_potentials_jet1(
+AIM_INTERNAL int32_t aim_eval_wfn_hermite_potentials_jet2(
     const aim_wfn *wfn,
     const double pt[3],
-    const int idx_xp1[560],
-    const int idx_yp1[560],
-    const int idx_zp1[560],
-    double *mode_pot_and_field4);
-AIM_INTERNAL void aim_eval_wfn_iqa_vee_from_jet1_point(
+    double *mode_pot_field_hessian10);
+AIM_INTERNAL int32_t aim_eval_wfn_iqa_vee_from_jet2_pair_point(
     const aim_wfn *wfn,
     const double pt[3],
-    const double center[3],
-    const double *mode_pot_and_field4,
+    const double coarse_center[3],
+    const double *coarse_jet,
+    const double fine_center[3],
+    const double *fine_jet,
     double rho_pt,
-    double *ao_scratch,
-    double *vh_out,
-    double *vxc_out);
+    double *ao_mode_scratch,
+    int32_t *ao_indices_scratch,
+    double *vh_coarse_out,
+    double *vxc_coarse_out,
+    double *vh_fine_out,
+    double *vxc_fine_out);
+#endif
 
 #define AIM_MAD_LMAX_MAX    8
 #define AIM_MAD_EXPS        9     /* exponents 0..8 of a monomial */
@@ -969,5 +1033,77 @@ AIM_INTERNAL aim_multipole_approx_density *aim_mad_import_raw(
     const double *kappa,
     int32_t *status_out);
 #endif
+
+AIM_INTERNAL int32_t aim_eto_run_dm_internal(
+    aim_ctx *ctx,
+    const aim_eto_dm_config *cfg_in,
+    int compute_nmr,
+    aim_eto_dm_result *out);
+
+typedef struct aim_eto_series_topology {
+    int32_t counts[4], stationary_rank, event_rank, event_sig;
+    double bcp_z, event_t, event_z, gap;
+} aim_eto_series_topology;
+
+AIM_INTERNAL int32_t aim_eto_clamped_series_topology(
+    const aim_eto_dm_config *cfg, aim_eto_series_topology *topology);
+
+AIM_INTERNAL void aim_eto_prolate_radial(int n, int m, double zeta, double u,
+                                         double *value, double *derivative);
+AIM_INTERNAL void aim_eto_prolate_angular(int n, int m, double theta,
+                                          double *value, double *derivative);
+typedef struct aim_eto_joint3_summary {
+    double  E0_ha;
+    double  nu01_cm1;
+    double  T_elec_ha;
+    double  T_nuc_A_ha;
+    double  T_nuc_B_ha;
+    double  small_comp_elec;
+    double  exp_z_A_bohr;
+    double  exp_z_B_bohr;
+    double  exp_R_bohr;
+    double  exp_inv_R_au;
+    double  exp_ze_rel_bohr;
+    double  joint_R_star_bohr;
+    double  joint_ze_rel_star_bohr;
+    int32_t joint_hess_rank;
+    int32_t joint_hess_sig;
+    double  joint_N_A;
+    double  joint_N_B;
+    double  comp_line_N_A;
+    double  comp_line_N_B;
+    double  comp_line_z_bcp_bohr;
+    double  N_A;
+    double  N_B;
+    double  z_bcp_bohr;
+    double  mu_z_cm_au;
+    double  cusp_slope_ratio_A;
+    double  alpha_par_au;
+    double  alpha_perp_au;
+    double  sigma_A_ppm;
+    double  sigma_B_ppm;
+    double  sigma_dia_A_ppm;
+    double  sigma_dia_B_ppm;
+    double  sigma_pauli_ppm[2];
+    double  sigma_pauli_electron_ppm;
+    double  sigma_pauli_ground_energy_ha;
+    int32_t sigma_pauli_modes_radial, sigma_pauli_nxi, sigma_pauli_neta;
+    double  origin_shift_10bohr_err;
+    double  matrix_energy_closure_err_ha;
+    double  regional_energy_closure_err_ha;
+    double  regional_c2_par_ha[2];
+    aim_eto_series_topology marginal_topology;
+} aim_eto_joint3_summary;
+
+AIM_INTERNAL int32_t aim_eto_joint_pauli_shielding(int32_t is_hd_plus, aim_eto_joint3_summary *out);
+
+AIM_INTERNAL int32_t aim_eto_solve_joint_3body(
+    aim_ctx *ctx,
+    int32_t is_hd_plus,
+    double R_cl,
+    double c_au,
+    int32_t finite_nucleus,
+    double field_step_au,
+    aim_eto_joint3_summary *out);
 
 #endif /* AIM_INTERNAL_H */

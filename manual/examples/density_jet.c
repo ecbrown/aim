@@ -9,7 +9,8 @@
 #include <math.h>
 #include <stdio.h>
 
-/* The n-th derivative of exp(-2 x^2) is (-sqrt(2))^n H_n(sqrt(2) x) exp(-2 x^2), with H_n the Hermite polynomial. */
+/* The n-th derivative of exp(-2 x^2) is
+ * (-sqrt(2))^n H_n(sqrt(2) x) exp(-2 x^2), with H_n the Hermite polynomial. */
 static double gaussian_derivative(int n, double x)
 {
     const double y = sqrt(2.0) * x;
@@ -74,8 +75,8 @@ int main(void)
             }
         }
     }
-    printf("%d of %d components within their bounds; the largest error is %.2f of its bound\n",
-           inside, total, worst);
+    printf("%d of %d components within their bounds. "
+           "The largest error is %.2f of its bound.\n", inside, total, worst);
 
     aim_wfn_destroy(wavefunction);
     return (status == AIM_OK && imprecise == 0 && inside == total) ? 0 : 1;

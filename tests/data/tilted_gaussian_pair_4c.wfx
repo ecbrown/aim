@@ -1,0 +1,133 @@
+<Title>
+Two-center analytic zero-flux plane (C) 2026 Eric Brown
+</Title>
+<Keywords>
+GTO
+</Keywords>
+<Number of Nuclei>
+2
+</Number of Nuclei>
+<Number of Primitives>
+2
+</Number of Primitives>
+<Number of Occupied Molecular Orbitals>
+2
+</Number of Occupied Molecular Orbitals>
+<Model>
+4C-DHF
+</Model>
+<Net Charge>
+0
+</Net Charge>
+<Number of Electrons>
+2
+</Number of Electrons>
+<Nuclear Names>
+H1 H2
+</Nuclear Names>
+<Atomic Numbers>
+1 1
+</Atomic Numbers>
+<Nuclear Charges>
+1 1
+</Nuclear Charges>
+<Nuclear Cartesian Coordinates>
+0 0 0
+0.055193870543573664 0.04139540290768024 0.04049762057862227
+</Nuclear Cartesian Coordinates>
+<Primitive Centers>
+1 2
+</Primitive Centers>
+<Primitive Types>
+1 1
+</Primitive Types>
+<Primitive Exponents>
+500 500
+</Primitive Exponents>
+<Molecular Orbital Occupation Numbers>
+1.28 0.72
+</Molecular Orbital Occupation Numbers>
+<Molecular Orbital Energies>
+0 0
+</Molecular Orbital Energies>
+<Molecular Orbital Spin Types>
+Alpha and Beta
+Alpha and Beta
+</Molecular Orbital Spin Types>
+<Molecular Orbital Primitive Coefficients>
+<MO Number>
+1
+</MO Number>
+75.359428365025749 0
+<MO Number>
+2
+</MO Number>
+0 75.359428365025749
+</Molecular Orbital Primitive Coefficients>
+<PGA Extended WFX Version>
+PGA-WFX-2.0  test
+</PGA Extended WFX Version>
+<Relativistic 4c and X2C Spinor Blocks>
+<Relativistic Hamiltonian>
+4C-DC
+</Relativistic Hamiltonian>
+<Speed of Light au>
+137.035999084
+</Speed of Light au>
+<Small Component Primitive Count>
+2
+</Small Component Primitive Count>
+<Small Component Primitive Centers>
+1 2
+</Small Component Primitive Centers>
+<Small Component Primitive Types>
+1 1
+</Small Component Primitive Types>
+<Small Component Primitive Exponents>
+500 500
+</Small Component Primitive Exponents>
+<Kramers Spinor Count>
+2
+</Kramers Spinor Count>
+<Kramers Pair Spinor Count>
+1
+</Kramers Pair Spinor Count>
+<Quaternion Kramers Spinor Basis>
+<Spinor Number>
+1
+</Spinor Number>
+ 1 1 -0.5 1.0 1
+<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+60.287512548271849 0 0 0
+0 0 45.215634411203887 0
+</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>
+0 0.060287512548271853 0 0
+0 0 0 0.045215634411203888
+</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>
+<Spinor Number>
+2
+</Spinor Number>
+ 1 -1 -0.5 1.0 1
+<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+0 0 60.287512548271849 0
+-45.215634411203887 0 0 0
+</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>
+0 0 0 -0.060287512548271853
+0 0.045215634411203888 0 0
+</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>
+</Quaternion Kramers Spinor Basis>
+<Kramers State Specific Spinor 1-RDMs>
+<KRDM Block>
+1 CI_UNRELAXED 2
+<Real Part>
+1 0 0 1
+</Real Part>
+<Imag Part>
+0 0 0 0
+</Imag Part>
+</KRDM Block>
+</Kramers State Specific Spinor 1-RDMs>
+</Relativistic 4c and X2C Spinor Blocks>
+<End of WFX File>

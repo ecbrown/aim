@@ -629,10 +629,11 @@ static int32_t aim_sb_sample_sink(
 
 static double aim_sb_pair_kernel(double r12, int32_t op_kind, double param)
 {
-    if (!(r12 > 1e-14)) return 0.0;
     if (op_kind == AIM_PAIR_OP_ERF_COULOMB && param > 0.0) {
-        return erf(r12 / (2.0 * param)) / r12;
+        if (r12 == 0.0) return (1.0 / sqrt(AIM_PI)) / param;
+        return erf((0.5 * r12) / param) / r12;
     }
+    if (!(r12 > 1e-14)) return 0.0;
     if (op_kind == AIM_PAIR_OP_YUKAWA && param >= 0.0) {
         return exp(-param * r12) / r12;
     }
@@ -659,6 +660,15 @@ typedef struct aim_sb_kdnode {
     double  radius_ex;
 } aim_sb_kdnode;
 
+typedef struct aim_sb_mode_node {
+    double q;
+    double abs_q;
+    double xc[3];
+    double d[3];
+    double m[6];
+    double radius;
+} aim_sb_mode_node;
+
 typedef struct aim_sb_cloud {
     size_t           n_pts;
     size_t           n_nodes;
@@ -667,7 +677,10 @@ typedef struct aim_sb_cloud {
     double          *wts;
     double          *rapprox;
     double          *rexact;
+    int32_t          n_pair_modes;
+    double          *pair_modes; /* [n_pts, n_pair_modes], reordered with xyz/wts by the KD builder */
     aim_sb_kdnode *nodes;
+    aim_sb_mode_node *mode_nodes; /* [n_nodes], rebuilt one mode at a time */
 } aim_sb_cloud;
 
 static void aim_sb_cloud_free(aim_sb_cloud *cl)
@@ -677,7 +690,9 @@ static void aim_sb_cloud_free(aim_sb_cloud *cl)
     free(cl->wts);
     free(cl->rapprox);
     free(cl->rexact);
+    free(cl->pair_modes);
     free(cl->nodes);
+    free(cl->mode_nodes);
     memset(cl, 0, sizeof(*cl));
 }
 
@@ -699,6 +714,15 @@ static void aim_sb_swap_pt(aim_sb_cloud *cl, int32_t compute_exact, size_t a, si
         double re = cl->rexact[a];
         cl->rexact[a] = cl->rexact[b];
         cl->rexact[b] = re;
+    }
+    if (cl->pair_modes && cl->n_pair_modes > 0) {
+        for (int32_t m = 0; m < cl->n_pair_modes; ++m) {
+            double *row_a = cl->pair_modes + a * (size_t)cl->n_pair_modes;
+            double *row_b = cl->pair_modes + b * (size_t)cl->n_pair_modes;
+            const double tmp = row_a[m];
+            row_a[m] = row_b[m];
+            row_b[m] = tmp;
+        }
     }
 }
 
@@ -841,6 +865,160 @@ static int32_t aim_sb_cloud_build_cells(aim_sb_cloud *cl, int32_t compute_exact)
     return aim_sb_build_kd_rec(cl, compute_exact, 0, n, &root);
 }
 
+typedef struct aim_sb_mode_eval_job {
+    const aim_wfn *wfn;
+    aim_sb_cloud *cloud;
+    int32_t *point_status;
+} aim_sb_mode_eval_job;
+
+static void aim_sb_mode_eval_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    const aim_sb_mode_eval_job *job = (const aim_sb_mode_eval_job *)arg;
+    const aim_wfn *wfn = job->wfn;
+    aim_sb_cloud *cloud = job->cloud;
+    const size_t nao = (size_t)wfn->nao;
+    double *chi = (double *)malloc((nao ? nao : 1u) * sizeof(double));
+    double *work = (double *)malloc((nao ? nao : 1u) * sizeof(double));
+    const int use_r1 = wfn->n_xc_r1_vecs > 0 && wfn->xc_r1_vecs &&
+                       wfn->xc_r1_mode_a && wfn->xc_r1_mode_b;
+    double *vr = use_r1 ? (double *)malloc((size_t)wfn->n_xc_r1_vecs * sizeof(double)) : NULL;
+    if (!chi || !work) {
+        for (aim_int i = begin; i < end; ++i) job->point_status[i] = AIM_ERR_NOMEM;
+        free(chi);
+        free(work);
+        free(vr);
+        return;
+    }
+    for (aim_int i = begin; i < end; ++i) {
+        double *out = cloud->pair_modes + (size_t)i * (size_t)cloud->n_pair_modes;
+        int32_t rc = aim_eval_ao_jet(wfn, cloud->xyz + 3u * (size_t)i, 0, chi);
+        if (rc != AIM_OK) {
+            job->point_status[i] = rc;
+            continue;
+        }
+        if (vr) {
+            for (int32_t k = 0; k < wfn->n_xc_r1_vecs; ++k) {
+                const double *vk = wfn->xc_r1_vecs + (size_t)k * nao;
+                double acc = 0.0;
+                int32_t rc = aim_ddot(wfn->nao, vk, chi, &acc);
+                if (rc != AIM_OK) {
+                    job->point_status[i] = rc;
+                    break;
+                }
+                vr[k] = acc;
+            }
+        }
+        if (job->point_status[i] != AIM_OK) continue;
+        for (int32_t m = 0; m < cloud->n_pair_modes; ++m) {
+            double rho_m = 0.0;
+            const int32_t ia = use_r1 ? wfn->xc_r1_mode_a[m] : -1;
+            const int32_t ib = use_r1 ? wfn->xc_r1_mode_b[m] : -1;
+            if (vr && ia >= 0 && ia < wfn->n_xc_r1_vecs && ib >= 0 && ib < wfn->n_xc_r1_vecs) {
+                const double factor = (ia == ib) ? 1.0 : 1.41421356237309504880;
+                rho_m = factor * vr[ia] * vr[ib];
+            } else {
+                const double *M = wfn->xc_ao_mats + (size_t)m * nao * nao;
+                int32_t lrc = aim_dgemv(0, wfn->nao, wfn->nao, 1.0, M, chi, 0.0, work);
+                if (lrc == AIM_OK) lrc = aim_ddot(wfn->nao, chi, work, &rho_m);
+                if (lrc != AIM_OK) {
+                    job->point_status[i] = lrc;
+                    break;
+                }
+            }
+            if (!isfinite(rho_m)) {
+                job->point_status[i] = AIM_ERR_RANGE;
+                break;
+            }
+            out[m] = rho_m;
+        }
+    }
+    free(chi);
+    free(work);
+    free(vr);
+}
+
+static int32_t aim_sb_cloud_eval_pair_modes(aim_ctx *ctx, const aim_wfn *wfn, aim_sb_cloud *cloud)
+{
+    if (!cloud || !wfn || wfn->n_xc_modes < 0) return AIM_ERR_ARG;
+    cloud->n_pair_modes = wfn->n_xc_modes;
+    if (cloud->n_pair_modes == 0 || cloud->n_pts == 0) return AIM_OK;
+    if (!wfn->xc_ao_mats || wfn->nao <= 0 ||
+        cloud->n_pts > SIZE_MAX / (size_t)cloud->n_pair_modes / sizeof(double) ||
+        cloud->n_pts > (size_t)INT64_MAX) return AIM_ERR_RANGE;
+    cloud->pair_modes = (double *)malloc(cloud->n_pts * (size_t)cloud->n_pair_modes * sizeof(double));
+    int32_t *point_status = (int32_t *)calloc(cloud->n_pts, sizeof(int32_t));
+    if (!cloud->pair_modes || !point_status) {
+        free(point_status);
+        return AIM_ERR_NOMEM;
+    }
+    aim_sb_mode_eval_job job = {wfn, cloud, point_status};
+    aim_parallel_for(ctx, (aim_int)cloud->n_pts, aim_sb_mode_eval_worker, &job);
+    int32_t rc = AIM_OK;
+    for (size_t i = 0; i < cloud->n_pts; ++i) {
+        if (point_status[i] != AIM_OK) {
+            rc = point_status[i];
+            break;
+        }
+    }
+    free(point_status);
+    return rc;
+}
+
+static int32_t aim_sb_cloud_build_mode_nodes(aim_sb_cloud *cloud, int32_t mode)
+{
+    if (!cloud || mode < 0 || mode >= cloud->n_pair_modes) return AIM_ERR_ARG;
+    if (cloud->n_nodes == 0) return AIM_OK;
+    if (!cloud->mode_nodes) {
+        if (cloud->n_nodes > SIZE_MAX / sizeof(*cloud->mode_nodes)) return AIM_ERR_RANGE;
+        cloud->mode_nodes = (aim_sb_mode_node *)malloc(cloud->n_nodes * sizeof(*cloud->mode_nodes));
+        if (!cloud->mode_nodes) return AIM_ERR_NOMEM;
+    }
+    for (size_t ni = 0; ni < cloud->n_nodes; ++ni) {
+        const aim_sb_kdnode *src = &cloud->nodes[ni];
+        aim_sb_mode_node *dst = &cloud->mode_nodes[ni];
+        memset(dst, 0, sizeof(*dst));
+        double abs_center[3] = {0.0, 0.0, 0.0};
+        double unweighted_center[3] = {0.0, 0.0, 0.0};
+        for (size_t i = src->begin; i < src->end; ++i) {
+            const double value = cloud->wts[i] * cloud->pair_modes[i * (size_t)cloud->n_pair_modes + (size_t)mode];
+            const double av = fabs(value);
+            const double *x = cloud->xyz + 3u * i;
+            dst->q += value;
+            dst->abs_q += av;
+            for (int32_t d = 0; d < 3; ++d) {
+                abs_center[d] += av * x[d];
+                unweighted_center[d] += x[d];
+            }
+        }
+        if (dst->abs_q > 0.0) {
+            for (int32_t d = 0; d < 3; ++d) dst->xc[d] = abs_center[d] / dst->abs_q;
+        } else if (src->end > src->begin) {
+            const double inv_n = 1.0 / (double)(src->end - src->begin);
+            for (int32_t d = 0; d < 3; ++d) dst->xc[d] = unweighted_center[d] * inv_n;
+        }
+        double r2_max = 0.0;
+        for (size_t i = src->begin; i < src->end; ++i) {
+            const double value = cloud->wts[i] * cloud->pair_modes[i * (size_t)cloud->n_pair_modes + (size_t)mode];
+            const double *x = cloud->xyz + 3u * i;
+            const double dx = x[0] - dst->xc[0], dy = x[1] - dst->xc[1], dz = x[2] - dst->xc[2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            if (r2 > r2_max) r2_max = r2;
+            dst->d[0] += value * dx;
+            dst->d[1] += value * dy;
+            dst->d[2] += value * dz;
+            dst->m[0] += value * dx * dx;
+            dst->m[1] += value * dx * dy;
+            dst->m[2] += value * dx * dz;
+            dst->m[3] += value * dy * dy;
+            dst->m[4] += value * dy * dz;
+            dst->m[5] += value * dz * dz;
+        }
+        dst->radius = sqrt(r2_max);
+    }
+    return AIM_OK;
+}
+
 typedef struct aim_sb_pair_task {
     int32_t ia;
     int32_t ib;
@@ -961,9 +1139,14 @@ static void aim_sb_eval_pair_rec(
             aim_sb_eval_pair_rec(jb, A->left, A->right, 2.0, 0, acc_c, acc_e);
             return;
         }
+        const double diagonal_kernel = aim_sb_pair_kernel(0.0, jb->op_kind, jb->op_param);
         for (size_t i = A->begin; i < A->end; ++i) {
             const double wa = ca->wts[i] * ca->rapprox[i];
             const double wea = jb->compute_exact ? (ca->wts[i] * ca->rexact[i]) : 0.0;
+            if (diagonal_kernel > 0.0) {
+                *acc_c += wa * wa * diagonal_kernel;
+                if (jb->compute_exact) *acc_e += wea * wea * diagonal_kernel;
+            }
             const double x1 = ca->xyz[3u * i + 0u], y1 = ca->xyz[3u * i + 1u], z1 = ca->xyz[3u * i + 2u];
             for (size_t j = i + 1u; j < A->end; ++j) {
                 const double dx = x1 - ca->xyz[3u * j + 0u];
@@ -1037,6 +1220,105 @@ static void aim_sb_eval_pair_rec(
             const double ker = aim_sb_pair_kernel(r12, jb->op_kind, jb->op_param);
             *acc_c += mult * wa * cb->wts[j] * cb->rapprox[j] * ker;
             if (jb->compute_exact) *acc_e += mult * wea * cb->wts[j] * cb->rexact[j] * ker;
+        }
+    }
+}
+
+static int aim_sb_mode_can_mac(
+    const aim_sb_pair_job *jb, const aim_sb_mode_node *A, const aim_sb_mode_node *B,
+    double *r12_out, double *dx_out, double *dy_out, double *dz_out)
+{
+    const double dx = A->xc[0] - B->xc[0];
+    const double dy = A->xc[1] - B->xc[1];
+    const double dz = A->xc[2] - B->xc[2];
+    const double r12 = sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(r12 > 1e-14) || A->radius + B->radius > jb->theta * r12) return 0;
+    if (jb->op_kind == AIM_PAIR_OP_YUKAWA && jb->op_param > 0.0 &&
+        jb->op_param * (A->radius + B->radius) > jb->theta) return 0;
+    *r12_out = r12;
+    *dx_out = dx;
+    *dy_out = dy;
+    *dz_out = dz;
+    return 1;
+}
+
+static void aim_sb_eval_pair_mode_rec(
+    const aim_sb_pair_job *jb, int32_t mode, double lambda,
+    int32_t ia, int32_t ib, double mult, int is_diag, double *acc)
+{
+    const aim_sb_cloud *ca = jb->ca, *cb = jb->cb;
+    const aim_sb_kdnode *geom_a = &ca->nodes[ia], *geom_b = &cb->nodes[ib];
+    const aim_sb_mode_node *A = &ca->mode_nodes[ia], *B = &cb->mode_nodes[ib];
+    if (geom_a->begin >= geom_a->end || geom_b->begin >= geom_b->end ||
+        A->abs_q == 0.0 || B->abs_q == 0.0 || lambda == 0.0) return;
+
+    if (is_diag) {
+        if (geom_a->left >= 0 && geom_a->right >= 0) {
+            aim_sb_eval_pair_mode_rec(jb, mode, lambda, geom_a->left, geom_a->left, 1.0, 1, acc);
+            aim_sb_eval_pair_mode_rec(jb, mode, lambda, geom_a->right, geom_a->right, 1.0, 1, acc);
+            aim_sb_eval_pair_mode_rec(jb, mode, lambda, geom_a->left, geom_a->right, 2.0, 0, acc);
+            return;
+        }
+        const double diagonal_kernel = aim_sb_pair_kernel(0.0, jb->op_kind, jb->op_param);
+        for (size_t i = geom_a->begin; i < geom_a->end; ++i) {
+            const double wa = ca->wts[i] * ca->pair_modes[i * (size_t)ca->n_pair_modes + (size_t)mode];
+            if (diagonal_kernel > 0.0) *acc += lambda * wa * wa * diagonal_kernel;
+            const double x1 = ca->xyz[3u * i], y1 = ca->xyz[3u * i + 1u], z1 = ca->xyz[3u * i + 2u];
+            for (size_t j = i + 1u; j < geom_a->end; ++j) {
+                const double dx = x1 - ca->xyz[3u * j];
+                const double dy = y1 - ca->xyz[3u * j + 1u];
+                const double dz = z1 - ca->xyz[3u * j + 2u];
+                const double r12 = sqrt(dx * dx + dy * dy + dz * dz);
+                const double wb = ca->wts[j] * ca->pair_modes[j * (size_t)ca->n_pair_modes + (size_t)mode];
+                *acc += 2.0 * lambda * wa * wb * aim_sb_pair_kernel(r12, jb->op_kind, jb->op_param);
+            }
+        }
+        return;
+    }
+
+    if (jb->prune_tol > 0.0) {
+        const double dx = A->xc[0] - B->xc[0];
+        const double dy = A->xc[1] - B->xc[1];
+        const double dz = A->xc[2] - B->xc[2];
+        const double dmin = sqrt(dx * dx + dy * dy + dz * dz) - (A->radius + B->radius);
+        if (dmin > 1e-4) {
+            const double upper = fabs(lambda) * mult * A->abs_q * B->abs_q *
+                                 aim_sb_pair_kernel(dmin, jb->op_kind, jb->op_param);
+            if (upper < jb->prune_tol) return;
+        }
+    }
+
+    double r12 = 0.0, dx = 0.0, dy = 0.0, dz = 0.0;
+    if (aim_sb_mode_can_mac(jb, A, B, &r12, &dx, &dy, &dz)) {
+        *acc += lambda * mult * aim_sb_eval_mac_term(
+            jb->op_kind, jb->op_param, r12, dx, dy, dz,
+            A->q, A->d, A->m, B->q, B->d, B->m);
+        return;
+    }
+
+    const int a_int = geom_a->left >= 0 && geom_a->right >= 0;
+    const int b_int = geom_b->left >= 0 && geom_b->right >= 0;
+    if (a_int || b_int) {
+        if (a_int && (!b_int || A->radius >= B->radius)) {
+            aim_sb_eval_pair_mode_rec(jb, mode, lambda, geom_a->left, ib, mult, 0, acc);
+            aim_sb_eval_pair_mode_rec(jb, mode, lambda, geom_a->right, ib, mult, 0, acc);
+        } else {
+            aim_sb_eval_pair_mode_rec(jb, mode, lambda, ia, geom_b->left, mult, 0, acc);
+            aim_sb_eval_pair_mode_rec(jb, mode, lambda, ia, geom_b->right, mult, 0, acc);
+        }
+        return;
+    }
+
+    for (size_t i = geom_a->begin; i < geom_a->end; ++i) {
+        const double wa = ca->wts[i] * ca->pair_modes[i * (size_t)ca->n_pair_modes + (size_t)mode];
+        const double x1 = ca->xyz[3u * i], y1 = ca->xyz[3u * i + 1u], z1 = ca->xyz[3u * i + 2u];
+        for (size_t j = geom_b->begin; j < geom_b->end; ++j) {
+            const double dx = x1 - cb->xyz[3u * j];
+            const double dy = y1 - cb->xyz[3u * j + 1u];
+            const double dz = z1 - cb->xyz[3u * j + 2u];
+            const double r12 = sqrt(dx * dx + dy * dy + dz * dz);
+            const double wb = cb->wts[j] * cb->pair_modes[j * (size_t)cb->n_pair_modes + (size_t)mode];
+            *acc += lambda * mult * wa * wb * aim_sb_pair_kernel(r12, jb->op_kind, jb->op_param);
         }
     }
 }
@@ -1163,6 +1445,10 @@ int32_t aim_superbasin_pair_operator(
     const double pers_tol = (options && options->persistence_tol > 0.0) ? options->persistence_tol : 1e-3;
     const double cap_bohr = options ? options->atom_capture_bohr : 0.35;
     const int32_t compute_exact = options ? options->compute_exact : 0;
+    const int32_t compute_2rdm = options ? options->compute_2rdm : 0;
+    const int32_t compute_pair_nodes = compute_exact || compute_2rdm;
+    if (compute_2rdm && (wfn->pair_unavailable || (wfn->nelec > 1e-12 && wfn->n_xc_modes == 0)))
+        return AIM_ERR_UNSUPPORTED;
 
     int32_t own_ctx = 0;
     aim_ctx *use_ctx = ctx;
@@ -1334,8 +1620,9 @@ int32_t aim_superbasin_pair_operator(
         clouds[m].xyz = (double *)malloc(n * 3u * sizeof(double));
         clouds[m].wts = (double *)malloc(n * sizeof(double));
         clouds[m].rapprox = (double *)malloc(n * sizeof(double));
-        clouds[m].rexact = compute_exact ? (double *)malloc(n * sizeof(double)) : NULL;
-        if (!clouds[m].xyz || !clouds[m].wts || !clouds[m].rapprox || (compute_exact && !clouds[m].rexact)) {
+        clouds[m].rexact = compute_pair_nodes ? (double *)malloc(n * sizeof(double)) : NULL;
+        if (!clouds[m].xyz || !clouds[m].wts || !clouds[m].rapprox ||
+            (compute_pair_nodes && !clouds[m].rexact)) {
             rc = AIM_ERR_NOMEM; goto cleanup_all;
         }
     }
@@ -1355,12 +1642,16 @@ int32_t aim_superbasin_pair_operator(
         if (clouds[m].n_pts > 0) {
             rc = aim_multipole_approx_density_eval(use_c, (aim_int)clouds[m].n_pts, clouds[m].xyz, 0, clouds[m].rapprox, NULL, NULL);
             if (rc != AIM_OK) goto cleanup_all;
-            if (compute_exact) {
+            if (compute_pair_nodes) {
                 rc = aim_eval_density_batch(use_ctx, wfn, (aim_int)clouds[m].n_pts, clouds[m].xyz, 0, 0,
                                               clouds[m].rexact, NULL, NULL, NULL, NULL, NULL);
                 if (rc != AIM_OK) goto cleanup_all;
             }
-            rc = aim_sb_cloud_build_cells(&clouds[m], compute_exact);
+            rc = aim_sb_cloud_build_cells(&clouds[m], compute_pair_nodes);
+            if (rc != AIM_OK) goto cleanup_all;
+        }
+        if (compute_2rdm) {
+            rc = aim_sb_cloud_eval_pair_modes(use_ctx, wfn, &clouds[m]);
             if (rc != AIM_OK) goto cleanup_all;
         }
     }
@@ -1370,7 +1661,12 @@ int32_t aim_superbasin_pair_operator(
         if (rc != AIM_OK) goto cleanup_all;
     }
 
-    int32_t total_pairs = n_sb * (n_sb + 1) / 2;
+    const int64_t total_pairs_wide = (int64_t)n_sb * ((int64_t)n_sb + 1) / 2;
+    if (total_pairs_wide > INT32_MAX) {
+        rc = AIM_ERR_RANGE;
+        goto cleanup_all;
+    }
+    const int32_t total_pairs = (int32_t)total_pairs_wide;
     if (n_superbasin_maxima_out) *n_superbasin_maxima_out = n_sb;
     if (n_pairs_out) *n_pairs_out = total_pairs;
 
@@ -1436,8 +1732,8 @@ int32_t aim_superbasin_pair_operator(
                             const int a_int = (na->left >= 0 && na->right >= 0);
                             const int b_int = (nb->left >= 0 && nb->right >= 0);
                             if (a_int || b_int) {
-                                const double ra = compute_exact ? fmax(na->radius_cart, na->radius_ex) : na->radius_cart;
-                                const double rb = compute_exact ? fmax(nb->radius_cart, nb->radius_ex) : nb->radius_cart;
+                                const double ra = compute_pair_nodes ? fmax(na->radius_cart, na->radius_ex) : na->radius_cart;
+                                const double rb = compute_pair_nodes ? fmax(nb->radius_cart, nb->radius_ex) : nb->radius_cart;
                                 const double min_r = ra + rb;
                                 const double cdx = na->xc_cart[0] - nb->xc_cart[0];
                                 const double cdy = na->xc_cart[1] - nb->xc_cart[1];
@@ -1464,30 +1760,56 @@ int32_t aim_superbasin_pair_operator(
                     if (!split_any) break;
                 }
                 double *task_cc = (double *)calloc(n_tasks, sizeof(double));
-                double *task_ex = compute_exact ? (double *)calloc(n_tasks, sizeof(double)) : NULL;
-                if (!task_cc || (compute_exact && !task_ex)) {
+                double *task_ex = compute_pair_nodes ? (double *)calloc(n_tasks, sizeof(double)) : NULL;
+                if (!task_cc || (compute_pair_nodes && !task_ex)) {
                     free(task_cc); free(task_ex); rc = AIM_ERR_NOMEM; goto cleanup_all;
                 }
                 double scale_est = clouds[a].nodes[0].abs_q_cart * clouds[b].nodes[0].abs_q_cart;
-                if (compute_exact) {
+                if (compute_pair_nodes) {
                     const double se = clouds[a].nodes[0].abs_q_ex * clouds[b].nodes[0].abs_q_ex;
                     if (se > scale_est) scale_est = se;
                 }
                 const double prune_tol = 1e-13 * scale_est;
                 aim_sb_pair_job jb = {
-                    (a == b) ? 1 : 0, op_kind, op_param, compute_exact, 0.68, prune_tol,
+                    (a == b) ? 1 : 0, op_kind, op_param, compute_pair_nodes, 0.68, prune_tol,
                     &clouds[a], &clouds[b], tasks, task_cc, task_ex
                 };
                 aim_parallel_for(use_ctx, (aim_int)n_tasks, aim_sb_pair_worker, &jb);
                 for (size_t i = 0; i < n_tasks; ++i) {
                     cc += task_cc[i];
-                    if (compute_exact) ex += task_ex[i];
+                    if (compute_pair_nodes) ex += task_ex[i];
                 }
                 free(task_cc);
                 free(task_ex);
             }
             pr->approx_approx_val = cc;
             pr->exact_val = compute_exact ? ex : NAN;
+            pr->pair_2rdm_val = compute_2rdm ? ex : NAN;
+        }
+    }
+
+    if (compute_2rdm && pairs_out && max_pairs > 0) {
+        aim_sb_pair_job mode_job = {0, op_kind, op_param, compute_pair_nodes, 0.68, 0.0,
+                                    NULL, NULL, NULL, NULL, NULL};
+        for (int32_t mode = 0; mode < wfn->n_xc_modes; ++mode) {
+            for (int32_t m = 0; m < n_sb; ++m) {
+                rc = aim_sb_cloud_build_mode_nodes(&clouds[m], mode);
+                if (rc != AIM_OK) goto cleanup_all;
+            }
+            int32_t pidx = 0;
+            for (int32_t a = 0; a < n_sb; ++a) {
+                for (int32_t b = a; b < n_sb; ++b, ++pidx) {
+                    if (pidx >= max_pairs) continue;
+                    if (clouds[a].n_nodes == 0 || clouds[b].n_nodes == 0) continue;
+                    mode_job.ca = &clouds[a];
+                    mode_job.cb = &clouds[b];
+                    mode_job.prune_tol = 0.0;
+                    double correction = 0.0;
+                    aim_sb_eval_pair_mode_rec(&mode_job, mode, wfn->xc_lambdas[mode],
+                                              0, 0, 1.0, a == b, &correction);
+                    pairs_out[pidx].pair_2rdm_val += correction;
+                }
+            }
         }
     }
     rc = (total_pairs > max_pairs) ? AIM_ERR_RANGE : AIM_OK;

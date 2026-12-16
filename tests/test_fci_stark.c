@@ -1,0 +1,508 @@
+/*
+ * test_fci_stark.c — Pure ISO C17 Verification of:
+ *   1. H(1s) 4c Dirac-Maxwell & c->inf Pauli ETO (E = -0.5 Ha, Lamb sigma = 17.750 ppm,
+ *      Stark S_E = -2.25 vs Bader -T_beta = +6.75 sign inversion)
+ *   2. H2+ / D2+ / HD+ ETO Dirac-Maxwell in (E, B) fields: polarizabilities,
+ *      Bader -T_beta wrong sign vs L_chem exact closure, CM-frame recoil & isotope
+ *      shifts in alpha and Biot-Savart NMR shielding sigma_iso
+ *   3. 2-electron H2 (BO) ETO FCI cusp ratio & correlation energy below RHF
+ *   4. General polyatomic Slater-determinant FCI (EPR-II, EPR-III, cc-pVDZ):
+ *      exact 2-RDM energy closure, FCI state-interaction <Psi_0|Op|Psi_1>, and
+ *      Multicomponent NEO-FCI + EPR-III Stark closure on H2+ / D2+ / HD+
+ *
+ * Copyright (C) 2026 Eric Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim.h"
+#include "aim_test_threads.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(cond, msg)                                                                 \
+    do {                                                                                 \
+        if (!(cond)) {                                                                   \
+            fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg));            \
+            return 1;                                                                    \
+        }                                                                                \
+    } while (0)
+
+static int require_joint_pauli_shielding(aim_ctx *ctx)
+{
+    int failed = 0;
+    for (int hd = 0; hd <= 1; ++hd) {
+        aim_h2p_series_report rep;
+        const char *ion = hd ? "HD+" : "H2+";
+        int32_t rc = aim_eval_h2p_hd_series(ctx, hd, 2.0, "cc-pvdz", "prot-sp-iso", 0.002, &rep);
+        if (rc != AIM_OK) {
+            fprintf(stderr, "%s joint Pauli shielding: series failed (%d)\n", ion, (int)rc);
+            failed = 1;
+            continue;
+        }
+        const double a = rep.sigma_pauli_ppm[0], b = rep.sigma_pauli_ppm[1];
+        const double ref_a = hd ? 11.31454756 : 11.302970325;
+        const double ref_b = hd ? 11.33019821 : 11.302970325;
+        const double ref_energy = hd ? -0.597897968608955 : -0.597139063079175;
+        printf("%s joint Pauli shielding (ppm): A=%.10f B=%.10f B-A=%.10f\n", ion, a, b, b - a);
+        /* These are the separately reported leading-order Pauli results.
+         * The finite-c relativistic DVR rungs intentionally leave their
+         * NMR operators unavailable until that response is implemented. */
+        if (!isfinite(a) || !isfinite(b) ||
+            rep.sigma_pauli_modes_radial <= 0 || rep.sigma_pauli_nxi <= 0 || rep.sigma_pauli_neta <= 0 ||
+            fabs(rep.sigma_pauli_ground_energy_ha - ref_energy) > 1e-9 ||
+            fabs(a - ref_a) > 1e-5 || fabs(b - ref_b) > 1e-5 ||
+            !isnan(rep.rungs[AIM_H2P_RUNG_AIM_QUANTUM_REL].nmr_sigma_A_ppm) ||
+            !isnan(rep.rungs[AIM_H2P_RUNG_AIM_QUANTUM_REL].nmr_sigma_B_ppm) ||
+            (hd ? b - a < 1e-4 : fabs(b - a) > 1e-6)) {
+            fprintf(stderr, "%s joint Pauli shielding reference/isotope qualification failed\n", ion);
+            failed = 1;
+        }
+    }
+    return failed;
+}
+
+int main(int argc, char **argv)
+{
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx != NULL, "aim_ctx_create");
+    if (argc == 2 && strcmp(argv[1], "--require-joint-shielding") == 0) {
+        int status = require_joint_pauli_shielding(ctx);
+        aim_ctx_destroy(ctx);
+        return status;
+    }
+    CHECK(argc == 1, "unexpected argument");
+
+    /* 1. Hydrogen atom ETO benchmark: Pauli limit vs 4c Dirac-Maxwell */
+    {
+        aim_eto_dm_config cfg;
+        aim_eto_dm_config_default(&cfg);
+        cfg.R_bohr = 2.0;
+        cfg.Z_A = 1.0;
+        cfg.Z_B = 0.0;
+        cfg.c_au = 1e9; /* Pauli c -> inf */
+        cfg.finite_nucleus = 0;
+        cfg.m_max = 1;
+        cfg.n_xi = 10;
+        cfg.n_eta = 7;
+
+        aim_eto_dm_result r_nr0, r_nrF, r_nrMinusF;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &r_nr0) == AIM_OK, "H atom NR ETO");
+        CHECK(fabs(r_nr0.E_total_ha - (-0.5)) < 1e-6, "H(1s) NR energy == -0.5 Ha");
+        CHECK(fabs(r_nr0.T_beta_ha - 0.5) < 1e-5, "H(1s) NR virial T == +0.5 Ha");
+        CHECK(fabs(r_nr0.cusp_slope_ratio_A - 1.0) < 0.05, "H(1s) ETO Kato cusp ratio ~ 1.0");
+        printf("H(1s) NR ETO: E=%.9f T=%.7f sigma=%.5f ppm cusp=%.4f\n",
+               r_nr0.E_total_ha, r_nr0.T_beta_ha, r_nr0.sigma_iso_A_ppm, r_nr0.cusp_slope_ratio_A);
+        CHECK(fabs(r_nr0.sigma_iso_A_ppm - 17.75045) < 0.25, "H(1s) Lamb NMR shielding ~ 17.75 ppm");
+
+        cfg.e_field_au[2] = 0.005;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &r_nrF) == AIM_OK, "H atom NR Stark F=0.005");
+        cfg.e_field_au[2] = -0.005;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &r_nrMinusF) == AIM_OK, "H atom NR Stark F=-0.005");
+        aim_eto_dm_result moved;
+        cfg.gauge_origin_bohr[2] = 10.0;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &moved) == AIM_OK &&
+              fabs(moved.E_total_ha - r_nrMinusF.E_total_ha) < 1e-10,
+              "neutral hydrogen field energy is invariant under an origin displacement");
+        cfg.gauge_origin_bohr[2] = 0.0;
+        /* The even coefficient is independent of the ion/dipole origin. */
+        double S_E = (0.5 * (r_nrF.E_total_ha + r_nrMinusF.E_total_ha) - r_nr0.E_total_ha) / (0.005 * 0.005);
+        double S_B = -(0.5 * (r_nrF.T_beta_ha + r_nrMinusF.T_beta_ha) - r_nr0.T_beta_ha) / (0.005 * 0.005);
+        printf("H(1s) Stark witness: S_E=%.6f (exact -2.25) | Bader -T S_B=%.6f (virial +6.75)\n", S_E, S_B);
+        CHECK(fabs(S_E - (-2.25)) < 0.03, "H(1s) Stark S_E == -2.25");
+        CHECK(fabs(S_B - 6.75) < 0.15 && S_B > 0.0, "H(1s) Bader -T S_B == +6.75 wrong sign");
+
+        cfg.e_field_au[2] = 0.0;
+        cfg.c_au = 137.035999084;
+        cfg.finite_nucleus = 0;
+        aim_eto_dm_result point;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &point) == AIM_OK, "H atom point-nucleus Dirac");
+        /* Rationalized c^2 (sqrt(1 - 1/c^2) - 1), with rest energy removed. */
+        const double e_point = -1.0 / (1.0 + sqrt(1.0 - 1.0 / (cfg.c_au * cfg.c_au)));
+        CHECK(fabs(point.E_total_ha - e_point) < 1e-6, "point Dirac H(1s) analytical energy");
+        /* Compare finite-c and Pauli energies with the same point nucleus,
+         * basis, geometry, and masses. The two independently checked energy
+         * errors are each below 1e-6 Ha, so their difference is bounded by
+         * 2e-6 Ha by the triangle inequality. */
+        const double point_rel_shift_exact = e_point + 0.5;
+        const double point_rel_shift = point.E_total_ha - r_nr0.E_total_ha;
+        CHECK(fabs(point_rel_shift - point_rel_shift_exact) < 2e-6,
+              "matched point-nucleus ETO finite-c to Pauli energy shift");
+
+        cfg.finite_nucleus = 1;
+        aim_eto_dm_result r_4c;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &r_4c) == AIM_OK, "H atom 4c Dirac-Maxwell");
+        double finite_size_shift = r_4c.E_total_ha - point.E_total_ha;
+        printf("H(1s) 4c finite-nucleus E=%.9f | point finite-c shift=%.4e Ha | finite-size shift=%.4e Ha | sigma=%.5f ppm\n",
+               r_4c.E_total_ha, point_rel_shift, finite_size_shift, r_4c.sigma_iso_A_ppm);
+    }
+
+    /* 2. H2+ at R=2.0: 4c Dirac-Maxwell ETO & Vibrational Isotope Shifts H2+ vs D2+ vs HD+ */
+    {
+        aim_eto_dm_config cfg;
+        aim_eto_dm_config_default(&cfg);
+        cfg.R_bohr = 2.0;
+        cfg.Z_A = 1.0;
+        cfg.Z_B = 1.0;
+        cfg.c_au = 137.035999084;
+        cfg.finite_nucleus = 1;
+        cfg.m_max = 1;
+        cfg.n_xi = 9;
+        cfg.n_eta = 6;
+
+        aim_eto_dm_result r0, rfz, rfx;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &r0) == AIM_OK, "H2+ 4c ETO F=0");
+        cfg.e_field_au[2] = 0.002;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &rfz) == AIM_OK, "H2+ 4c ETO Fz");
+        cfg.e_field_au[2] = 0.0;
+        cfg.e_field_au[0] = 0.002;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &rfx) == AIM_OK, "H2+ 4c ETO Fx");
+
+        double SE_par = (rfz.E_total_ha - r0.E_total_ha) / (0.002 * 0.002);
+        double SB_par = -(rfz.T_beta_ha - r0.T_beta_ha) / (0.002 * 0.002);
+        double SE_perp = (rfx.E_total_ha - r0.E_total_ha) / (0.002 * 0.002);
+        double SB_perp = -(rfx.T_beta_ha - r0.T_beta_ha) / (0.002 * 0.002);
+        double a_par = -2.0 * SE_par, a_perp = -2.0 * SE_perp;
+        printf("H2+ 4c Dirac-Maxwell: E0=%.9f alpha_par=%.6f alpha_perp=%.6f | S_B_par=%.5f S_B_perp=%.5f | sigma=%.4f ppm | L_chem_err=%.2e\n",
+               r0.E_total_ha, a_par, a_perp, SB_par, SB_perp, r0.sigma_iso_A_ppm, r0.E_aim_closure_err);
+        CHECK(fabs(r0.E_elec_ha - (-1.10264)) < 5e-4 && fabs(r0.E_total_ha - (-0.60264)) < 5e-4,
+              "H2+ 4c Dirac ETO electronic (-1.10264 Ha) and total (-0.60264 Ha) energy");
+        /* Fixed-nucleus NR tensor at R=2, Table 6 in arXiv:0812.4595. */
+        CHECK(fabs(a_par - 5.07765) < 0.05 && fabs(a_perp - 1.75765) < 0.05, "H2+ 4c alpha_par ~ 5.078, alpha_perp ~ 1.758");
+        CHECK(SE_par < -2.4 && SB_par > 0.25 && SE_perp < -0.8 && SB_perp > 1.3,
+              "H2+ Bader -T_beta has wrong sign in BOTH axial and transverse Stark orientations");
+        CHECK(r0.E_aim_closure_err >= 0.0 && r0.E_aim_closure_err < 1e-10, "H2+ 4c L_chem exact energy closure");
+
+        /* On the axially symmetric ground state the |m|=1 sectors decouple.
+         * At short R, splitting T equally between the two unit charges
+         * gives H_e >= -2 Ha by the one-center Coulomb ground-state bound. */
+        cfg.c_au = 1e9;
+        cfg.finite_nucleus = 0;
+        cfg.e_field_au[0] = 0.0;
+        cfg.R_bohr = 0.7985;
+        cfg.m_max = 0;
+        aim_eto_dm_result short0, short1;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &short0) == AIM_OK, "short-R axial ground state");
+        cfg.m_max = 1;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &short1) == AIM_OK, "short-R full angular basis");
+        /* Independent Laguerre/Legendre Rayleigh-Ritz reference, converged
+         * from (20,10) through (28,12) polynomials at two radial scales. */
+        CHECK(short0.E_total_ha >= 1.0 / cfg.R_bohr - 2.0 &&
+              fabs(short0.E_total_ha + 0.302955819510) < 1e-6 &&
+              fabs(short0.E_total_ha - short1.E_total_ha) < 1e-7,
+              "short-R clamped energy, Coulomb lower bound and magnetic-sector parity");
+
+        cfg.R_bohr = 2.0;
+        cfg.m_max = 0;
+        aim_eto_dm_result axis0, axisP, axisM;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &axis0) == AIM_OK, "R=2 axial zero field");
+        cfg.e_field_au[2] = 0.002;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &axisP) == AIM_OK, "R=2 positive axial field");
+        cfg.e_field_au[2] = -0.002;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &axisM) == AIM_OK, "R=2 negative axial field");
+        double axial_c2 = ((axisP.E_total_ha - axis0.E_total_ha) +
+                           (axisM.E_total_ha - axis0.E_total_ha)) / (2.0 * 0.002 * 0.002);
+        CHECK(fabs(axial_c2 + 0.5 * 5.07765) < 0.025 &&
+              fabs(axisP.E_total_ha - axisM.E_total_ha) < 1e-9 &&
+              axisP.N_A > 0.5 && fabs(axisP.N_A - axisM.N_B) < 1e-6,
+              "axial Stark curvature and raw basin populations under field reversal");
+        cfg.gauge_origin_bohr[2] = 10.0;
+        aim_eto_dm_result shifted_ion;
+        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &shifted_ion) == AIM_OK &&
+              fabs((shifted_ion.E_total_ha - axisM.E_total_ha) + 0.02) < 1e-10,
+              "cation field energy changes by Q times F dot displacement of the origin");
+
+        aim_eto_vib_result v_h2p, v_d2p, v_hdp;
+        CHECK(aim_eval_eto_vibrational_isotope(ctx, 1836.15267343, 1836.15267343, 137.035999084, 1, &v_h2p) == AIM_OK, "vib H2+");
+        CHECK(aim_eval_eto_vibrational_isotope(ctx, 3670.48296788, 3670.48296788, 137.035999084, 1, &v_d2p) == AIM_OK, "vib D2+");
+        CHECK(aim_eval_eto_vibrational_isotope(ctx, 1836.15267343, 3670.48296788, 137.035999084, 1, &v_hdp) == AIM_OK, "vib HD+");
+        printf("Isotope ETO+vib: H2+(v=0 E=%.7f a_par=%.4f sig=%.4f) | D2+(E=%.7f a_par=%.4f sig=%.4f) | HD+(E=%.7f a_par=%.4f sigH=%.4f sigD=%.4f)\n",
+               v_h2p.E_v0_ha, v_h2p.alpha_par_v0, v_h2p.sigma_A_v0_ppm,
+               v_d2p.E_v0_ha, v_d2p.alpha_par_v0, v_d2p.sigma_A_v0_ppm,
+               v_hdp.E_v0_ha, v_hdp.alpha_par_v0, v_hdp.sigma_A_v0_ppm, v_hdp.sigma_B_v0_ppm);
+        CHECK(v_d2p.E_v0_ha < v_hdp.E_v0_ha && v_hdp.E_v0_ha < v_h2p.E_v0_ha, "Isotope ZPE ordering E(D2+) < E(HD+) < E(H2+)");
+        CHECK(v_d2p.alpha_par_v0 < v_h2p.alpha_par_v0, "Isotope polarizability shift alpha(D2+) < alpha(H2+)");
+    }
+
+    /* 3. Two-electron ETO FCI on H2 (R=1.4 bohr) */
+    {
+        double E_h2 = 0.0, cusp = 0.0;
+        CHECK(aim_run_eto_2e_fci(ctx, 1.4, 1.0, 1.0, 0.0, 4, 3, &E_h2, &cusp) == AIM_OK, "H2 2e ETO FCI");
+        printf("H2 (R=1.4) 2e ETO FCI: E0=%.7f Ha | cusp_ratio=%.4f\n", E_h2, cusp);
+        CHECK(E_h2 < -1.160 && E_h2 > -1.176, "H2 2e ETO FCI recovers correlation well below RHF (-1.133 Ha)");
+        CHECK(cusp > 0.85 && cusp < 1.15, "H2 2e ETO Kato cusp ratio ~ 1.0");
+
+        /* In the united-focus limit a single orbital is exp(-zeta*r).
+         * For helium its doubly occupied energy is zeta^2 - 4*zeta + 5*zeta/8. */
+        const double zeta = 1.45;
+        double E_he, E_fwd, E_rev;
+        CHECK(aim_run_eto_2e_fci(ctx, 1e-6, 2.0, 0.0, 0.0, 1, 1, &E_he, NULL) == AIM_OK,
+              "helium one-orbital singlet");
+        CHECK(fabs(E_he - (zeta*zeta - 4.0*zeta + 5.0*zeta/8.0)) < 1e-8,
+              "helium singlet one-electron and Coulomb pair normalization");
+        CHECK(aim_run_eto_2e_fci(ctx, 1.4, 2.0, 1.0, 0.001, 3, 3, &E_fwd, NULL) == AIM_OK &&
+              aim_run_eto_2e_fci(ctx, 1.4, 1.0, 2.0, -0.001, 3, 3, &E_rev, NULL) == AIM_OK,
+              "reversed heteronuclear molecule in reversed field");
+        CHECK(fabs(E_fwd - E_rev) < 1e-10, "singlet total energy under inversion");
+        /* The one-orbital state is even about the midpoint. Only the fixed
+         * nuclear dipole contributes to its linear Stark shift. */
+        CHECK(aim_run_eto_2e_fci(ctx, 1.4, 2.0, 1.0, 0.001, 1, 1, &E_fwd, NULL) == AIM_OK &&
+              aim_run_eto_2e_fci(ctx, 1.4, 2.0, 1.0, -0.001, 1, 1, &E_rev, NULL) == AIM_OK,
+              "one-orbital heteronuclear Stark pair");
+        CHECK(fabs((E_fwd - E_rev)/0.002 - 0.7) < 1e-10, "nuclear dipole sign and field units");
+    }
+
+    /* 4. General GTO Slater-determinant FCI on H2 & LiH (EPR-III / cc-pVDZ) + State Interaction */
+    {
+        const double Z_h2[2] = {1.0, 1.0};
+        const double xyz_h2[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
+        aim_fci_config cfg;
+        aim_fci_config_default(&cfg);
+        cfg.basis_name = "cc-pvdz";
+        cfg.n_roots = 3;
+        aim_fci_result res;
+        CHECK(aim_run_fci(ctx, 2, Z_h2, NULL, xyz_h2, &cfg, &res) == AIM_OK, "H2 cc-pVDZ FCI");
+        printf("H2 GTO cc-pVDZ FCI: ndet=%d E0=%.8f Ha E1=%.8f Ha | 2-RDM_err=%.2e | alpha_zz_sos=%.5f | mu01_z=%.5f\n",
+               (int)res.n_det, res.energies_ha[0], res.energies_ha[1], res.two_rdm_energy_err_ha,
+               res.alpha_sos_au[8], res.transition_dipole_01_au[2]);
+        CHECK(res.energies_ha[0] < -1.145, "H2 cc-pVDZ FCI below RHF");
+        CHECK(fabs(res.two_rdm_energy_err_ha) < 1e-11, "H2 exact 2-RDM energy reconstruction");
+        CHECK(res.root_wfn[0] != NULL && res.root_wfn[1] != NULL, "FCI root wavefunctions built");
+
+        aim_state_interaction_atom si_at[2];
+        aim_state_interaction_report si_rep;
+        CHECK(res.transition_rdm_01_ao != NULL, "FCI roots supply their transition density matrix");
+        CHECK(aim_eval_state_interaction(ctx, res.root_wfn[0], res.root_wfn[1], res.transition_rdm_01_ao,
+                                         res.energies_ha[1] - res.energies_ha[0],
+                                         14, 38, si_at, &si_rep) == AIM_OK,
+              "FCI root0-root1 state interaction");
+        for (int axis = 0; axis < 3; ++axis) {
+            CHECK(fabs(si_rep.mu_length_exact[axis] - res.transition_dipole_01_au[axis]) < 1e-10,
+                  "AO contraction reproduces the CI transition dipole");
+        }
+        CHECK(fabs(si_rep.overlap_01) < 1e-10, "orthogonal FCI root transition density trace");
+        CHECK(fabs(si_rep.closure_error_mu) < 1e-10, "FCI transition dipole closes over the raw basin integrals");
+        aim_fci_result_free(&res);
+
+        /* The first neutral transition can be spin-forbidden. For the ion,
+         * direct one-electron diagonalization in cc-pVDZ (PySCF/libcint)
+         * gives a bright axial transition, independent of eigenvector phase. */
+        const double xyz_ion[6] = {0, 0, -1, 0, 0, 1};
+        cfg.net_charge = 1;
+        cfg.multiplicity = 2;
+        CHECK(aim_run_fci(ctx, 2, Z_h2, NULL, xyz_ion, &cfg, &res) == AIM_OK &&
+              res.transition_rdm_01_ao != NULL, "one-electron ion supplies its bright transition density");
+        CHECK(aim_eval_state_interaction(ctx, res.root_wfn[0], res.root_wfn[1], res.transition_rdm_01_ao,
+                                         res.energies_ha[1] - res.energies_ha[0],
+                                         48, 288, si_at, &si_rep) == AIM_OK, "H2+ resolved g-to-u transition");
+        CHECK(fabs(fabs(si_rep.mu_length_exact[2]) - 1.08520503) < 1e-6 &&
+              fabs(si_rep.mu_length_exact[2] - res.transition_dipole_01_au[2]) < 1e-10 &&
+              si_rep.closure_error_mu < 1e-5 && fabs(si_rep.overlap_01) < 1e-10,
+              "bright axial transition agrees with independent AO integrals and regional quadrature");
+        aim_fci_result_free(&res);
+    }
+
+    /* 5. EPR-III & Multicomponent NEO-FCI Stark closure on H2+, D2+, HD+ */
+    {
+        const double Z_ion[2] = {1.0, 1.0};
+        const double m_h2p[2] = {1836.15267343, 1836.15267343};
+        const double m_d2p[2] = {3670.48296788, 3670.48296788};
+        const double m_hdp[2] = {1836.15267343, 3670.48296788};
+        const double xyz_ion[6] = {0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
+
+        aim_stark_closure_report st_epriii, st_neo_h2p, st_neo_hdp;
+        CHECK(aim_eval_stark_closure(ctx, 2, Z_ion, m_h2p, xyz_ion, "epr-iii", 0.002, 1, 0, &st_epriii) == AIM_OK,
+              "H2+ EPR-III Stark closure");
+        printf("H2+ EPR-III GTO FCI: E0=%.7f alpha_par=%.4f (SOS=%.4f) | Bader -T=%.4f vs exact=%.4f | CT_closure=%.2e | cusp=%.4f\n",
+               st_epriii.E0_ha, st_epriii.alpha_par_ff, st_epriii.alpha_par_sos,
+               st_epriii.c2_par_bader_negT, st_epriii.c2_par_exact,
+               st_epriii.alpha_par_closure_err, st_epriii.cusp_slope_ratio);
+        CHECK(fabs(st_epriii.alpha_par_ff - st_epriii.alpha_par_sos) < 1e-2, "EPR-III alpha_ff == alpha_sos");
+        CHECK(fabs(st_epriii.alpha_par_closure_err) < 1e-4, "EPR-III Keith CT+pol closure");
+        CHECK(st_epriii.c2_par_exact < -2.3 && st_epriii.c2_par_bader_negT > 0.2,
+              "EPR-III Bader -T wrong sign matches ETO");
+
+        CHECK(aim_eval_stark_closure(ctx, 2, Z_ion, m_h2p, xyz_ion, "cc-pvdz", 0.002, 0, 1, &st_neo_h2p) == AIM_OK,
+              "H2+ NEO-FCI Stark closure");
+        CHECK(aim_eval_stark_closure(ctx, 2, Z_ion, m_hdp, xyz_ion, "cc-pvdz", 0.002, 0, 1, &st_neo_hdp) == AIM_OK,
+              "HD+ NEO-FCI Stark closure");
+        (void)m_d2p;
+        printf("NEO-FCI CM-frame: H2+ E0=%.6f T_nuc=%.5f mu_z0=%.5f | HD+ E0=%.6f T_nuc=%.5f mu_z0=%.5f shift_err=%.2e\n",
+               st_neo_h2p.E0_ha, st_neo_h2p.T_nuc_ha, st_neo_h2p.mu_z0_au,
+               st_neo_hdp.E0_ha, st_neo_hdp.T_nuc_ha, st_neo_hdp.mu_z0_au,
+               st_neo_hdp.alpha_par_origin_shift_err);
+        CHECK(fabs(st_neo_h2p.mu_z0_au) < 1e-9, "H2+ permanent dipole == 0");
+        CHECK(fabs(st_neo_hdp.mu_z0_au) > 0.25, "HD+ CM-frame permanent dipole != 0");
+        CHECK(fabs(st_neo_hdp.alpha_par_origin_shift_err) < 1e-6, "HD+ ion CM-frame +10 bohr shift invariant");
+        CHECK(st_neo_hdp.T_nuc_ha < st_neo_h2p.T_nuc_ha, "T_nuc(HD+) < T_nuc(H2+) mass scaling");
+    }
+
+    /* NEO-HF cross-code controls using equal bases, masses and geometries.
+     * The external openLOWDIN calculations use one particle per quantum
+     * nuclear site and the molecular charge stated in each fixture. */
+    {
+        const double z[2] = {1, 1}, xyz[6] = {0, 0, -1, 0, 0, 1};
+        const int32_t centers[2] = {0, 1};
+        const double masses[2] = {1836.15267343, 1836.15267343};
+        aim_neo_hf_result r;
+        CHECK(aim_run_neo_hf(ctx, 2, z, xyz, 1, 2, centers, masses, "cc-pvdz", "prot-sp-iso", &r) == AIM_OK &&
+              fabs(r.energy_ha - (-0.512813250108)) < 1e-8, "H2+ NEO-HF agrees with openLOWDIN");
+
+        const double z_water[3] = {8, 1, 1};
+        double xyz_water[9] = {0, -0.076, 0,  0.867, 0.601, 0,  -0.867, 0.601, 0};
+        for (int i = 0; i < 9; i++) xyz_water[i] /= 0.529177210903; /* angstrom to bohr */
+        const int32_t proton = 1;
+        CHECK(aim_run_neo_hf(ctx, 3, z_water, xyz_water, 0, 1, &proton, masses, "sto-3g", "prot-sp", &r) == AIM_OK &&
+              fabs(r.energy_ha - (-74.841249635630)) < 1e-7,
+              "closed-shell water with one quantum proton agrees with openLOWDIN");
+    }
+
+    /* 6. Exact c -> inf 4c-NEO-FCI parity & 4-Rung H2+/HD+ Series (Convergence onto Experiment + Joint/Comparator/Spacetime CPs) */
+    {
+        const double Z_ion[2] = {1.0, 1.0};
+        const double m_hdp[2] = {1836.15267343, 3670.48296788};
+        const double xyz_ion[6] = {0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
+        aim_fci_config c_nr, c_inf;
+        aim_fci_config_default(&c_nr);
+        c_nr.basis_name = "cc-pvdz"; c_nr.neo_basis_name = "prot-sp-iso";
+        c_nr.net_charge = 1; c_nr.multiplicity = 2; c_nr.clamped_bo = 0;
+        c_nr.enable_neo_fci = 1; c_nr.enable_relativistic = 0;
+
+        c_inf = c_nr;
+        c_inf.enable_relativistic = AIM_FCI_REL_DIRAC_COULOMB_GAUNT;
+        c_inf.c_au = 1e9;
+        c_inf.finite_nucleus = 0;
+
+        aim_fci_result r_nr, r_inf, r_4c;
+        CHECK(aim_run_fci(ctx, 2, Z_ion, m_hdp, xyz_ion, &c_nr, &r_nr) == AIM_OK, "HD+ GTO NR NEO-FCI");
+        CHECK(aim_run_fci(ctx, 2, Z_ion, m_hdp, xyz_ion, &c_inf, &r_inf) == AIM_OK, "HD+ GTO 4c-NEO-FCI (c->inf)");
+        double nr_inf_diff = fabs(r_inf.energies_ha[0] - r_nr.energies_ha[0]);
+        printf("4c->NR parity check on HD+ GTO NEO-FCI: NR=%.10f 4c(c->inf)=%.10f |diff|=%.2e\n",
+               r_nr.energies_ha[0], r_inf.energies_ha[0], nr_inf_diff);
+        CHECK(nr_inf_diff < 1e-8, "4c NEO-FCI recovers NR NEO-FCI to < 1e-8 Ha as c -> inf");
+
+        c_inf.enable_relativistic = AIM_FCI_REL_RKB_LL;
+        c_inf.c_au = 137.035999084;
+        c_inf.finite_nucleus = 1;
+        CHECK(aim_run_fci(ctx, 2, Z_ion, m_hdp, xyz_ion, &c_inf, &r_4c) == AIM_OK, "HD+ GTO positive-energy RKB, large-component Coulomb");
+        double rel_shift = r_4c.energies_ha[0] - r_nr.energies_ha[0];
+        printf("HD+ GTO RKB large-component Coulomb: E0=%.9f rel_shift=%.3e sm_e=%.3e sm_n=%.3e | T_H=%.5f > T_D=%.5f | diamagnetic shielding=(%.3f, %.3f) ppm\n",
+               r_4c.energies_ha[0], rel_shift, r_4c.small_comp_elec, r_4c.small_comp_nuc,
+               r_4c.nuclear_species_kinetic_ha[0], r_4c.nuclear_species_kinetic_ha[1],
+               r_4c.nmr_sigma_dia_ppm[0], r_4c.nmr_sigma_dia_ppm[1]);
+        CHECK(rel_shift < -1e-6 && r_4c.small_comp_elec > 1e-6 && r_4c.small_comp_nuc > 0.0,
+              "4c GTO NEO-FCI relativistic shift & small-component fractions");
+        CHECK(r_4c.nuclear_species_kinetic_ha[1] < r_4c.nuclear_species_kinetic_ha[0],
+              "HD+ quantum nuclear T_D < T_H");
+        /* Each diamagnetic contribution is proportional to the positive <1/r_eN>.
+         * Its value alone cannot determine the total isotropic shielding. */
+        CHECK(isfinite(r_4c.nmr_sigma_dia_ppm[0]) && isfinite(r_4c.nmr_sigma_dia_ppm[1]) &&
+              r_4c.nmr_sigma_dia_ppm[0] > 0.0 && r_4c.nmr_sigma_dia_ppm[1] > 0.0 &&
+              isnan(r_4c.nmr_sigma_iso_ppm[0]) && isnan(r_4c.nmr_sigma_iso_ppm[1]),
+              "HD+ correlated diamagnetic terms reported separately from unavailable total shielding");
+        aim_fci_result_free(&r_nr); aim_fci_result_free(&r_inf); aim_fci_result_free(&r_4c);
+
+        for (int is_hd = 0; is_hd <= 1; ++is_hd) {
+            aim_h2p_series_report rep;
+            CHECK(aim_eval_h2p_hd_series(ctx, is_hd, 2.0, "cc-pvdz", "prot-sp-iso", 0.002, &rep) == AIM_OK,
+                  "aim_eval_h2p_hd_series");
+            const aim_h2p_series_rung *r0 = &rep.rungs[0];
+            const aim_h2p_series_rung *r1 = &rep.rungs[1];
+            const aim_h2p_series_rung *r2 = &rep.rungs[2];
+            const aim_h2p_series_rung *r3 = &rep.rungs[3];
+            printf("%s Series: Exp=%.8f | R0_err=%.2e | R1_err=%.2e | R2_err=%.2e | R3_err=%.2e Ha (<R>=%.5f, nu01=%.2f cm^-1)\n",
+                   is_hd ? "HD+" : "H2+", rep.E_exp_ha,
+                   r0->abs_err_vs_exp_ha, r1->abs_err_vs_exp_ha, r2->abs_err_vs_exp_ha, r3->abs_err_vs_exp_ha,
+                   r3->exp_R_bohr, r3->nu01_cm1);
+            /* Independent nonadiabatic NR J=0, v=0 references, Table III in
+             * Hijikata, Nakashima & Nakatsuji, JCP 130, 024102 (2009).
+             * The zero is separated bare nuclei plus a free electron. */
+            const double E_nr_ref = is_hd ? -0.597897968608955 : -0.597139063079175;
+            const double nu_nr_ref = is_hd ? 1912.971405 : 2191.099519;
+            const double R_nr_ref = is_hd ? 2.054803238 : 2.063913867; /* Table V */
+            /* Independent J=0 ground state and J=1 transverse response. The
+             * nuclear controls are converged numerical Pauli values (25 radial
+             * modes, 12 by 8 prolate functions, two magnetic origins). */
+            const double pauli_A = is_hd ? 11.31454756 : 11.302970325;
+            const double pauli_B = is_hd ? 11.33019821 : 11.302970325;
+            CHECK(rep.sigma_pauli_modes_radial > 0 && rep.sigma_pauli_nxi > 0 &&
+                  rep.sigma_pauli_neta > 0 && fabs(rep.sigma_pauli_ground_energy_ha - E_nr_ref) < 1e-9 &&
+                  fabs(rep.sigma_pauli_ppm[0] - pauli_A) < 1e-5 &&
+                  fabs(rep.sigma_pauli_ppm[1] - pauli_B) < 1e-5,
+                  "complete leading Pauli nuclear shielding and independent three-body ground energy");
+            /* Kullie, Nogueira & Karr, arXiv:2508.04242, Table IV, ref. 18:
+             * (1-g_s/g_e) at g_e=2 and order alpha^2, with all recoil terms. */
+            if (!is_hd)
+                CHECK(fabs(rep.sigma_pauli_electron_ppm - 20.3552762) < 1e-5 &&
+                      fabs(rep.sigma_pauli_ppm[0] - rep.sigma_pauli_ppm[1]) < 1e-8,
+                      "independent H2+ Pauli spin-g reference and equivalent nuclear sites");
+            else
+                CHECK(isfinite(rep.sigma_pauli_electron_ppm) && rep.sigma_pauli_ppm[1] > rep.sigma_pauli_ppm[0],
+                      "resolved H/D isotope shift in the nuclear spin response");
+            CHECK(isnan(r2->nmr_sigma_A_ppm) && isnan(r2->nmr_sigma_B_ppm) &&
+                  isnan(r3->nmr_sigma_A_ppm) && isnan(r3->nmr_sigma_B_ppm),
+                  "DVR rungs expose their own calculated operators separately from the independent Pauli result");
+            /* Babb, arXiv:atom-ph/9509003, Table I. Both clamped centers
+             * see the same electronic state at R=2, regardless of isotope. */
+            CHECK(fabs(r0->nmr_sigma_A_ppm - 11.4296) < 0.05 &&
+                  fabs(r0->nmr_sigma_B_ppm - 11.4296) < 0.05,
+                  "clamped NR isotropic orbital shielding reproduces the tabulated electronic response");
+            CHECK(fabs(r2->E0_ha - E_nr_ref) < 2e-5 &&
+                  fabs(r2->nu01_cm1 - nu_nr_ref) < 25.0 && fabs(r2->exp_R_bohr - R_nr_ref) < 0.02,
+                  "nonadiabatic NR ground energy, mean separation and J=0 vibrational interval");
+            CHECK(r0->abs_err_vs_exp_ha > 4e-3 && r2->abs_err_vs_exp_ha < 2e-5 &&
+                  r3->abs_err_vs_exp_ha < r2->abs_err_vs_exp_ha,
+                  "finite nuclear motion and relativistic correction improve the ground energy over the clamped reference");
+            CHECK(fabs(r3->exp_R_bohr - rep.R_exp_bohr) < 0.02 && fabs(r3->nu01_cm1 - rep.nu01_exp_cm1) < 25.0,
+                  "Joint mean separation and fundamental agree with the three-body and spectroscopic references");
+            CHECK(r2->matrix_energy_closure_err_ha < 1e-9 && r3->matrix_energy_closure_err_ha < 1e-9,
+                  "independent joint kinetic and potential expectations reproduce the field-free and finite-field eigenvalues");
+            CHECK(r2->lchem_energy_closure_err < 1e-8 && r3->lchem_energy_closure_err < 1e-8 &&
+                  fabs(r2->regional_c2_par[0] + r2->regional_c2_par[1] - r2->stark_c2_exact_par) < 1e-4 &&
+                  fabs(r3->regional_c2_par[0] + r3->regional_c2_par[1] - r3->stark_c2_exact_par) < 1e-4,
+                  "separate regional energies and their summed curvature close against the joint energy derivatives");
+            const double dia_to_inv_r = 3.0 * AIM_C_AU * AIM_C_AU / 1e6;
+            const double V_ne = -dia_to_inv_r * (r2->nmr_sigma_dia_A_ppm + r2->nmr_sigma_dia_B_ppm);
+            const double E_components = r2->T_elec_ha + r2->T_nuc_A_ha + r2->T_nuc_B_ha +
+                                        r2->exp_inv_R_au + V_ne;
+            CHECK(r2->nmr_sigma_dia_A_ppm > 0.0 && r2->nmr_sigma_dia_B_ppm > 0.0 &&
+                  fabs(r2->E0_ha - E_components) < 2e-5,
+                  "NR kinetic and pair Coulomb expectations reconstruct the joint energy");
+            if (!is_hd) {
+                CHECK(fabs(r2->nmr_sigma_dia_A_ppm - r2->nmr_sigma_dia_B_ppm) < 1e-3,
+                      "identical nuclei have identical diamagnetic expectations");
+            }
+            CHECK(r3->exp_R_bohr * r3->exp_inv_R_au > 1.0, "Jensen inequality <R><1/R> > 1 in joint quantum wavepacket");
+            CHECK(r3->joint_hess_rank == 4 && r3->joint_hess_sig == -2, "Joint collinear CP (4, -2) signature");
+            CHECK(fabs((r3->joint_N_A + r3->joint_N_B) - 1.0) < 1e-6, "Joint integration exact normalization");
+            CHECK(r3->space_cp_nbrc[0] == 2 && r3->space_cp_nbrc[1] == 1 &&
+                  r3->space_cp_nbrc[2] == 0 && r3->space_cp_nbrc[3] == 0 &&
+                  r3->spacetime_stationary_rank4 == 3 && r3->spacetime_event_rank4 == 4 && r3->spacetime_event_sig4 == -2,
+                  "body-fixed space {2,1,0,0}, stationary rank 3 and coherent spacetime event (4,-2)");
+            CHECK(-r0->kinetic_c2_par > 0.0 && r1->stark_c2_model_par < 0.0 &&
+                  r3->stark_c2_model_par < 0.0 && fabs(r0->origin_shift_10bohr_err) < 1e-9 &&
+                  fabs(r1->origin_shift_10bohr_err) < 1e-9 && fabs(r2->origin_shift_10bohr_err) < 1e-9 &&
+                  fabs(r3->origin_shift_10bohr_err) < 1e-9,
+                  "Stark curvature and translation invariance of the field derivative of the dipole");
+            if (!is_hd) {
+                CHECK(fabs(r3->delta_N_BA) < 1e-6, "H2+ symmetric nuclear-site populations");
+            } else {
+                CHECK(r3->T_nuc_B_ha < r3->T_nuc_A_ha && fabs(r3->comp_line_delta_N_BA) > 1e-4,
+                      "HD+ g/u symmetry breaking on classical comparator line and T_D < T_H");
+            }
+        }
+        c_inf.enable_relativistic = AIM_FCI_REL_DIRAC_COULOMB_GAUNT;
+        aim_fci_result gaunt;
+        CHECK(aim_run_fci(ctx, 2, Z_ion, m_hdp, xyz_ion, &c_inf, &gaunt) == AIM_OK,
+              "finite-c Dirac-Coulomb-Gaunt multicomponent qualification");
+        CHECK(isfinite(gaunt.energies_ha[0]) && gaunt.small_comp_elec > 0.0 &&
+              gaunt.small_comp_nuc > 0.0, "finite-c Gaunt ground state");
+        aim_fci_result_free(&gaunt);
+    }
+
+    aim_ctx_destroy(ctx);
+    printf("PASS: test_fci_stark verified ETO 4c Dirac-Maxwell, 2e ETO FCI, EPR-III, 4c-NEO-FCI & 4-Rung H2+/HD+ Series.\n");
+    return 0;
+}

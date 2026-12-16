@@ -21,7 +21,7 @@ Commands:
   stop [vm...]                         Gracefully shut down VM(s)
   ensure-up <vm> [timeout_s]           Ensure VM is running and SSH is ready
   ssh <vm> [cmd...]                    Run command over SSH on VM
-  sync-and-test <vm> <src_dir> [jobs]  Rsync source, configure, build, and run CTest on VM
+  sync-and-test <vm> <src_dir> [jobs]  Sync source, build RelWithDebInfo, and run quick CTests on VM
 EOF
   exit 2
 }
@@ -140,11 +140,14 @@ cmd_stop() {
 cmd_sync_and_test() {
   vm="$1"
   src_dir="$2"
-  jobs="${3:-$REQ_VCPUS}"
+  jobs="${3:-1}"
+  case "$jobs" in
+    ''|0*|*[!0-9]*) echo "expected a positive build job count" >&2; return 2 ;;
+  esac
   ensure_up "$vm" 120
   ip=$(vm_ip "$vm")
 
-  rsync -az --delete \
+  rsync -rlpz --checksum --delete \
     --exclude='/build*' \
     --exclude='/upload' \
     --exclude='/.git' \
@@ -155,51 +158,33 @@ cmd_sync_and_test() {
   ssh_run "$vm" "AIM_JOBS='${jobs}' /bin/sh -s" <<'REMOTE_EOF'
 set -eu
 export PATH="/usr/local/bin:/usr/pkg/bin:/usr/bin:/bin:/usr/local/sbin:/usr/pkg/sbin:/usr/sbin:/sbin:${PATH:-}"
-JOBS="${AIM_JOBS:-4}"
-OS=$(uname -s)
-
-EXTRA_CMAKE=""
-if [ "$OS" = "NetBSD" ]; then
-  EXTRA_CMAKE="-DCMAKE_PREFIX_PATH=/usr/pkg;/usr/local"
-elif [ "$OS" = "OpenBSD" ] || [ "$OS" = "FreeBSD" ] || [ "$OS" = "DragonFly" ]; then
-  EXTRA_CMAKE="-DCMAKE_PREFIX_PATH=/usr/local"
+# Use the same configuration and test label on every guest. CMake adds the
+# native BSD package prefixes for HDF5 and BLAS discovery.
+if command -v clang >/dev/null 2>&1; then
+  CC=$(command -v clang)
+  export CC
 fi
 
+set -- -S "${HOME}/aim-src" -B "${HOME}/aim-build" \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAIM_ENABLE_MANUAL=OFF
 if command -v ninja >/dev/null 2>&1; then
-  GEN="-G Ninja"
+  set -- "$@" -G Ninja
 elif command -v ninja-build >/dev/null 2>&1; then
-  GEN="-G Ninja -DCMAKE_MAKE_PROGRAM=$(command -v ninja-build)"
-else
-  GEN=""
+  set -- "$@" -G Ninja "-DCMAKE_MAKE_PROGRAM=$(command -v ninja-build)"
 fi
 
-rm -rf "${HOME}/aim-build/CMakeCache.txt" "${HOME}/aim-build/CMakeFiles" 2>/dev/null || true
-# shellcheck disable=SC2086
-cmake -S "${HOME}/aim-src" -B "${HOME}/aim-build" ${GEN} ${EXTRA_CMAKE} \
-  -DAIM_ENABLE_WOLFRAM=OFF -DAIM_ENABLE_MANUAL=OFF
+# Older rsync runs preserved host timestamps. A guest clock behind the host
+# can make Ninja continually regenerate its manifest when a source is newer.
+mkdir -p "${HOME}/aim-build"
+touch "${HOME}/aim-build/.sync-time"
+find "${HOME}/aim-src" -type f -newer "${HOME}/aim-build/.sync-time" -exec touch {} +
 
-TARGETS="aim aim_static aim_cli aim_hosted test_conventions_c test_linalg_c test_wfn_formats_c test_selector_c test_selector_hosted_internal_c"
-if grep -q "AIM_HAVE_HDF5=1" "${HOME}/aim-build/build.ninja" "${HOME}/aim-build/CMakeCache.txt" 2>/dev/null ||
-   grep -q "AIM_HDF5_FOUND:INTERNAL=ON" "${HOME}/aim-build/CMakeCache.txt" 2>/dev/null; then
-  TARGETS="${TARGETS} test_h5_c test_h5_hosted_internal_c"
-fi
-if [ -f "${HOME}/aim-src/tests/test_cli_modes.c" ]; then
-  TARGETS="${TARGETS} test_cli_modes_c"
-fi
-
-# shellcheck disable=SC2086
-cmake --build "${HOME}/aim-build" -j "${JOBS}" --target ${TARGETS}
-
-REGEX="^(c_conventions|c_linalg|c_selector|c_selector_hosted|c_wfn_formats)$"
-if grep -q "AIM_HDF5_FOUND:INTERNAL=ON" "${HOME}/aim-build/CMakeCache.txt" 2>/dev/null; then
-  REGEX="^(c_conventions|c_linalg|c_selector|c_selector_hosted|c_wfn_formats|c_h5|c_h5_hosted)$"
-fi
-if [ -f "${HOME}/aim-src/tests/test_cli_modes.c" ]; then
-  REGEX="${REGEX%$}|c_cli_modes)$"
-  REGEX=$(printf '%s' "$REGEX" | sed 's/)\$|c_cli_modes)\$/|c_cli_modes)$/')
-fi
-
-ctest --test-dir "${HOME}/aim-build" -R "${REGEX}" --output-on-failure -j "${JOBS}"
+# The configured compiler and generator may have changed since the last run.
+rm -rf "${HOME}/aim-build/CMakeCache.txt" "${HOME}/aim-build/CMakeFiles"
+cmake "$@"
+cmake --build "${HOME}/aim-build" -j "${AIM_JOBS}"
+ctest --test-dir "${HOME}/aim-build" -L '^quick$' --no-tests=error \
+  --output-on-failure -j "${AIM_JOBS}"
 REMOTE_EOF
 }
 
@@ -213,6 +198,6 @@ case "$cmd" in
   stop)          cmd_stop "$@" ;;
   ensure-up)     [ "$#" -ge 1 ] || usage; ensure_up "$1" "${2:-120}" ;;
   ssh)           [ "$#" -ge 1 ] || usage; cmd_vm="$1"; shift; ssh_run "$cmd_vm" "$@" ;;
-  sync-and-test) [ "$#" -ge 2 ] || usage; cmd_sync_and_test "$1" "$2" "${3:-$REQ_VCPUS}" ;;
+  sync-and-test) [ "$#" -ge 2 ] || usage; cmd_sync_and_test "$1" "$2" "${3:-1}" ;;
   *)             usage ;;
 esac

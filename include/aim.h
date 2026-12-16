@@ -31,8 +31,17 @@
 #include "aim/jet.h"
 #include "aim/topology.h"
 #include "aim/basin.h"
+#include "aim/diagnostics.h"
 #include "aim/h5.h"
+#include "aim/observables.h"
+#include "aim/scene.h"
 #include "aim/crystal.h"
 #include "aim/ga_lchem.h"
+#include "aim/fci.h"
+#include "aim/rdm.h"
+
+#ifdef AIM_ENABLE_LEGACY_LITERATURE
+#  include "aim/legacy.h"
+#endif
 
 #endif /* AIM_H */

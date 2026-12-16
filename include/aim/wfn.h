@@ -31,6 +31,33 @@ AIM_API aim_wfn *aim_wfn_create_gto(
     const double *orbital_occupations,
     const double *orbital_coeffs);
 
+/* Optional source-basis archive carried beside the canonical unrolled primitive basis.
+ * Each entry is one contraction vector. Multiple entries may share group_index when they
+ * are separate contractions of one native shell; entries in a group must have identical
+ * center, angular momentum, Cartesian/spherical form, primitive exponents, and normalization
+ * convention. primitive_offsets has n_shells + 1 entries and indexes exponents and
+ * contraction_coefficients. All center indices and offsets are zero-based. The data are
+ * descriptive: they do not alter the wavefunction or its density. WFX-3 and AIM HDF5 store
+ * this archive independently from their required unrolled primitive representation. */
+typedef struct aim_wfn_basis_shells {
+    int32_t n_shells;
+    int32_t n_primitives;
+    const int32_t *center_index;                 /* [n_shells] */
+    const int32_t *angular_momentum;             /* [n_shells] */
+    const int32_t *is_cartesian;                 /* [n_shells], 0 spherical, 1 Cartesian */
+    const int32_t *group_index;                  /* [n_shells], native shell identity */
+    const int32_t *coefficients_are_normalized;  /* [n_shells], 0 or 1 */
+    const int32_t *primitive_offsets;            /* [n_shells + 1] */
+    const double *exponents;                     /* [n_primitives] */
+    const double *contraction_coefficients;      /* [n_primitives] */
+} aim_wfn_basis_shells;
+
+/* The view borrows storage from wfn and remains valid until the handle is changed or destroyed.
+ * With no retained source scheme, returns AIM_OK with n_shells == n_primitives == 0 and all
+ * pointers NULL. Setting an empty view clears an existing archive. Invalid data leave wfn as-is. */
+AIM_API int32_t aim_wfn_get_basis_shells(const aim_wfn *wfn, aim_wfn_basis_shells *view_out);
+AIM_API int32_t aim_wfn_set_basis_shells(aim_wfn *wfn, const aim_wfn_basis_shells *basis);
+
 /* Direct in-memory raw-primitive constructor for host quantum-chemistry packages
  * (DIRAC, Dalton, OpenMolcas, PySCF) — produces the exact same aim_wfn handle as
  * exporting AIM-WFX-3.0 without touching disk:
@@ -50,8 +77,8 @@ AIM_API aim_wfn *aim_wfn_create_gto(
  * orbitals computed from it, whose zeros need not stay exact: an empty high primitive may then be refused unless it
  * belongs to the first two or the last orbital.
  * aim_wfn_set_cumulant_modes and aim_wfn_set_active_2rdm refuse with AIM_ERR_UNSUPPORTED any matrix or listed
- * orbital that touches a primitive above 6. The writers do write a
- * handle with unused primitives of total 7 or 8, and the loader refuses the file.
+ * orbital that touches a primitive above 6. AIM-WFX-3.0 preserves unused primitives of total 7 or 8
+ * through explicit Cartesian powers. Wide-WFN stores Keith types 1..84 only.
  * Numbers: every Gaussian exponent must be finite and within [1e-30, 1e30], and every charge, coordinate, occupation,
  * coefficient and 1-RDM element finite, and no coordinate beyond 1e6 bohr; otherwise the result is NULL with
  * AIM_ERR_ARG (a file with such a coordinate: AIM_ERR_PARSE). The Wolfram mirror and bridge do not apply the
@@ -78,6 +105,42 @@ AIM_API aim_wfn *aim_wfn_create_raw_prims(
     int32_t *perm_repaired_out,
     int32_t *status_out);
 
+/* Native 64-bit integer (ILP64 / INTEGER*8 / Julia Int64) host wavefunction constructors.
+ * Every count/index is range-checked to valid runtime bounds (returning NULL + AIM_ERR_RANGE on overflow). */
+AIM_API aim_wfn *aim_wfn_create_gto_i64(
+    int64_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz,
+    int64_t n_shells,
+    const int64_t *shell_atom,
+    const int64_t *shell_l,
+    const int64_t *shell_nprim,
+    const double *prim_exponents,
+    const double *prim_coeffs,
+    int64_t is_cartesian,
+    int64_t coeffs_are_norm,
+    int64_t n_orbitals,
+    const double *orbital_occupations,
+    const double *orbital_coeffs);
+
+AIM_API aim_wfn *aim_wfn_create_raw_prims_i64(
+    int64_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz,
+    int64_t n_prims,
+    const int64_t *prim_center_0based,
+    const int64_t *prim_keith_type,
+    const int64_t *prim_lxyz_explicit,
+    const double *prim_exponents,
+    int64_t n_mo,
+    const double *mo_occ,
+    const double *mo_prim_coeffs,
+    const double *rdm1_mo_optional,
+    int64_t check_unit_mos,
+    double *ortho_err_out,
+    int64_t *perm_repaired_out,
+    int64_t *status_out);
+
 /* Auto mode for molecules (d = 0).
  * Given ONLY atomic charges Z[n_atoms] and Cartesian coordinates atom_xyz[3*n_atoms] in bohr
  * (with net_charge = 0 and multiplicity = 0 selecting neutral lowest spin automatically),
@@ -91,6 +154,18 @@ AIM_API aim_wfn *aim_wfn_from_geometry(
     const double *atom_xyz,
     int32_t net_charge,
     int32_t multiplicity,
+    double *scf_energy_out);
+
+/* Uniform electric field in atomic units (NULL for zero). The total SCF energy includes the
+ * electronic +E.r and nuclear -sum_A Z_A E.R_A terms about the coordinate origin. */
+AIM_API aim_wfn *aim_wfn_from_geometry_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    const double electric_field_xyz[3],
     double *scf_energy_out);
 
 /* Attach AIMAll / ECP <EDF> core electron density primitives:
@@ -134,9 +209,11 @@ AIM_API int32_t aim_wfn_set_rhf_exchange_cumulant(aim_wfn *wfn);
  *   rdm1_act      : [n_act * n_act] spin-summed active 1-RDM (trace = N_act)
  *   rdm2_act_chem : [n_act^4] chemist (pq|rs) spin-summed active 2-RDM (trace P2[p,p,r,r] = N_act*(N_act-1);
  *                   0.5*N_act*(N_act-1) PV-scaled tensors are auto-detected and normalized)
- * Non-finite matrices, a 2-RDM trace that is neither of the two (to 1e-6 relative), or 2 n_inact + N_act differing
- * from the electron count of the handle by more than 1e-3 are refused with AIM_ERR_UNSUPPORTED; a handle without
- * an earlier exact 2-RDM is then unavailable. */
+ * Active and inactive indices must identify distinct orthonormal reference MOs. The real RDMs must be finite and
+ * Hermitian. P2 obeys particle exchange and, after normalization, sums over its last two equal indices to
+ * (N_act - 1) * rdm1_act. The trace and contraction checks use 1e-6 times the larger of 1 and the expected magnitude.
+ * An inconsistent tensor or a total electron count differing from the handle by more than 1e-3 is refused with
+ * AIM_ERR_UNSUPPORTED. A handle without an earlier exact 2-RDM is then unavailable. */
 AIM_API int32_t aim_wfn_set_active_2rdm(
     aim_wfn *wfn,
     int32_t n_inact,
@@ -180,9 +257,66 @@ AIM_API aim_wfn *aim_wfn_load_file(
 AIM_API aim_wfn *aim_wfn_load_wfx(const char *wfx_path, int32_t *status_out);
 
 typedef enum {
+    AIM_WFX_DEFAULT_ORBITALS = 0,
     AIM_WFX_CI_UNRELAXED = 1,
     AIM_WFX_ZVEC_RELAXED = 2
 } aim_wfx_density_kind;
+
+typedef enum {
+    AIM_WFX_SELECT_STATE_ID = 1,
+    AIM_WFX_SELECT_NATIVE_ROOT = 2
+} aim_wfx_state_selector_mode;
+
+#define AIM_WFX_STATE_TEXT_CAP 128
+
+/* Exact scalar WFX state selector. state_id is a file-local, zero-based int64 ID. Native-root selection requires the
+ * producer's root number, its explicit 0/1 index base, and an exact symmetry token. density_kind distinguishes an
+ * expectation 1-RDM, a relaxed response 1-RDM, or the file's primary orbital density. A missing or ambiguous match
+ * is rejected; it never falls back to a file ordinal. */
+typedef struct aim_wfx_state_selector {
+    int32_t mode;                    /* enum aim_wfx_state_selector_mode */
+    int32_t density_kind;            /* enum aim_wfx_density_kind */
+    int64_t state_id;                /* used by AIM_WFX_SELECT_STATE_ID */
+    int64_t native_root;             /* used by AIM_WFX_SELECT_NATIVE_ROOT */
+    int32_t native_root_index_base;  /* 0 or 1, used by AIM_WFX_SELECT_NATIVE_ROOT */
+    const char *symmetry;            /* exact, case-sensitive irrep; required for native-root selection */
+} aim_wfx_state_selector;
+
+/* Identity of the selected scalar WFX state. state_id and native_root are -1 when unavailable; native_root_resolved
+ * is then zero and native_root_index_base is -1. wfx_state is the independent, one-based catalog ordinal;
+ * density_kind identifies whether that state uses primary orbitals or a state-specific 1-RDM block. */
+typedef struct aim_wfx_state_identity {
+    int64_t state_id;
+    int64_t native_root;
+    int32_t native_root_index_base;
+    int32_t native_root_resolved;
+    int32_t wfx_state;
+    int32_t density_kind;
+    int32_t identity_record_present;
+    int32_t solved;
+    int32_t converged;
+    int32_t selected;
+    int32_t has_native_root;
+    int32_t has_energy;
+    double energy_hartree;
+    int32_t has_multiplicity;
+    int32_t multiplicity;
+    int32_t has_spin_projection;
+    double spin_projection;
+    int32_t has_ensemble_id;
+    int64_t ensemble_id;
+    char ensemble_label[AIM_WFX_STATE_TEXT_CAP];
+    int32_t has_ensemble_member;
+    int32_t ensemble_member;
+    int32_t has_ensemble_weight;
+    double ensemble_weight;
+    char producer[AIM_WFX_STATE_TEXT_CAP];
+    char method[AIM_WFX_STATE_TEXT_CAP];
+    char symmetry[AIM_WFX_STATE_TEXT_CAP];
+    char spin_sector[AIM_WFX_STATE_TEXT_CAP];
+    char state_label[AIM_WFX_STATE_TEXT_CAP];
+    char data_status[AIM_WFX_STATE_TEXT_CAP];
+} aim_wfx_state_identity;
 
 /* Select one <State Specific 1-RDMs> block of a scalar or supported two-component WFX.
  * wfx_state is the positive file-local ordinal in the RDM block header. Solver root and symmetry belong to
@@ -196,6 +330,18 @@ AIM_API aim_wfn *aim_wfn_load_wfx_state(const char *path, int32_t wfx_state, int
  * supply a selected 1-RDM, both outputs are zero and the function returns AIM_ERR_UNSUPPORTED. */
 AIM_API int32_t aim_wfn_get_wfx_state(const aim_wfn *wfn, int32_t *wfx_state_out, int32_t *density_kind_out);
 
+/* Select by `<AIM RDM State Catalog>` identity. The returned handle retains native identity and reports the
+ * one-based catalog ordinal separately from density kind and native root. State IDs are file-local zero-based
+ * int64 values; root selection requires exact symmetry and the recorded root index base. Legacy files without
+ * identity records remain loadable by the ordinal API above; this exact-identity API returns AIM_ERR_UNSUPPORTED
+ * when the requested mapping is absent. */
+AIM_API aim_wfn *aim_wfn_load_wfx_state_identity(
+    const char *path, const aim_wfx_state_selector *selector, int32_t *status_out);
+/* Returns AIM_OK for any valid handle; absent catalog identity is reported with identity_record_present == 0 and
+ * state_id/native_root == -1 while retaining the legacy WFX ordinal and density kind when known. */
+AIM_API int32_t aim_wfn_get_wfx_state_identity(
+    const aim_wfn *wfn, aim_wfx_state_identity *identity_out);
+
 /* Load one explicitly selected state-specific 1-RDM from a four-component WFX as a density-only J^0 field.
  * This returns a distinct handle, never aim_wfn: its scalar output is J^0 = psi^dagger psi, formed from both
  * large and small components. wfx_state is a positive file-local <KRDM Block> ordinal; density_kind is the exact,
@@ -205,6 +351,18 @@ AIM_API int32_t aim_wfn_get_wfx_state(const aim_wfn *wfn, int32_t *wfx_state_out
  * relativistic kinetic operator, G/K, exchange, IQA energy, or source-solver energy. */
 AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_state(
     const char *wfx_path, int32_t wfx_state, const char *density_kind, int32_t *status_out);
+/* Load a 4c density while selecting its matching active 2-RDM independently. wfx_state is positive
+ * and local to the KRDM sequence; pair_wfx_state is zero or a positive ordinal local to the K2RDM
+ * sequence. Zero selects no stored K2RDM; ordinary determinant inference remains available when
+ * the selected 1-RDM determines the pair. The legacy load_state API retains same-ordinal behavior. */
+AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_state_pair(
+    const char *wfx_path, int32_t wfx_state, const char *density_kind,
+    int32_t pair_wfx_state, int32_t *status_out);
+/* Choose the state used by project integration, on frame zero. Prefer state 1
+ * CI_UNRELAXED with an active 2-RDM, then state 1 ZVEC_RELAXED, then state 1
+ * CI_UNRELAXED, then the first declared block. In the absence of KRDM blocks
+ * the explicit spinor occupation table can supply a DHF determinant. */
+AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_project_state(const char *path, int32_t *status_out);
 AIM_API void aim_wfx_4c_density_destroy(aim_wfx_4c_density *density);
 AIM_API int32_t aim_wfx_4c_density_get_state(
     const aim_wfx_4c_density *density,
@@ -428,7 +586,9 @@ AIM_API int32_t aim_selector_find(const char *id);
 /* The tier that five marks give under the rule above (a pure function of the marks), or AIM_ERR_ARG for null. */
 AIM_API int32_t aim_selector_tier_of_marks(const int32_t marks[5]);
 
-/* Export free-form Wide-WFN (no Fortran *** column overflow) and AIM-WFX-3.0 */
+/* Export atom-centered primitives. Floating centers return AIM_ERR_UNSUPPORTED.
+ * Wide-WFN holds real orbitals of Keith types 1..84. An imaginary coefficient,
+ * higher Cartesian power, or EDF core density requires AIM-WFX-3.0. */
 AIM_API int32_t aim_wfn_write_wide_wfn(const aim_wfn *wfn, const char *path);
 AIM_API int32_t aim_wfn_write_wfx3(const aim_wfn *wfn, const char *path);
 
@@ -536,6 +696,10 @@ AIM_API int32_t aim_wfx_4c_frame_count(const char *wfx_path, int32_t *status_out
 AIM_API aim_wfx_4c_density *aim_wfx_4c_load_frame(
     const char *wfx_path, int32_t frame_index, int32_t wfx_state, const char *density_kind,
     aim_wfx_frame_meta *meta_out, int32_t *status_out);
+/* Create a scalar WFX trajectory or append a complete scalar frame. An existing standalone WFX is
+ * frame zero. Nuclear coordinates, orbital count and occupations may vary. Nuclear charges and
+ * ordered primitive center indices, Cartesian powers and exponents must match frame zero
+ * (AIM_ERR_ARG for a mismatch). A failed append preserves the previous file. */
 AIM_API int32_t aim_wfx_append_frame(
     const char *wfx_path, const aim_wfn *frame_wfn, const aim_wfx_frame_meta *meta);
 
@@ -543,6 +707,38 @@ AIM_API int32_t aim_wfn_nao(const aim_wfn *wfn);
 AIM_API int32_t aim_wfn_natoms(const aim_wfn *wfn);
 AIM_API double  aim_wfn_nelec(const aim_wfn *wfn);
 AIM_API void    aim_wfn_destroy(aim_wfn *wfn);
+
+/* Flexible .xyz Parser (0, 1, 2, or arbitrary comment/header lines; Angstrom default or Bohr keyword) */
+typedef struct aim_xyz_geometry {
+    char    title[256];
+    int32_t n_atoms;
+    int32_t net_charge;
+    int32_t multiplicity;      /* 0 when unspecified; use the lowest spin compatible with the electron count */
+    int32_t units_were_bohr;
+    int32_t n_header_lines;
+    double *atomic_Z;         /* [n_atoms] */
+    double *nuclear_mass_au;  /* [n_atoms], H/D/T nuclear mass, zero for ghost, NaN for unspecified heavier isotope */
+    double *atom_xyz_bohr;    /* [3 * n_atoms] */
+} aim_xyz_geometry;
+
+AIM_API void aim_xyz_geometry_free(aim_xyz_geometry *g);
+AIM_API int32_t aim_xyz_parse_buffer(
+    const char *buf,
+    size_t len,
+    int32_t frame_index,
+    aim_xyz_geometry *out);
+AIM_API int32_t aim_xyz_parse_file(
+    const char *path,
+    int32_t frame_index,
+    aim_xyz_geometry *out);
+AIM_API aim_wfn *aim_wfn_from_xyz_file(
+    aim_ctx *ctx,
+    const char *xyz_path,
+    int32_t charge_override_opt,
+    int32_t has_charge_override,
+    int32_t mult_override,
+    double *scf_energy_out,
+    int32_t *status_out);
 
 #ifdef __cplusplus
 }

@@ -1,0 +1,127 @@
+# cmake/aim_wasm.cmake — WebAssembly (wasm32-wasi) Build & Node.js Verification
+# Copyright (C) 2026 Eric Brown
+
+find_program(AIM_ZIG_EXECUTABLE NAMES zig)
+find_program(AIM_NODE_EXECUTABLE NAMES node)
+
+option(AIM_ENABLE_WASM "Build WebAssembly (wasm32-wasi) browser/node module using Zig cc" ON)
+
+if(AIM_ENABLE_WASM AND AIM_ZIG_EXECUTABLE)
+    set(AIM_WASM_DIR "${CMAKE_CURRENT_BINARY_DIR}/wasm")
+    set(AIM_WASM_MODULE "${AIM_WASM_DIR}/aim.wasm")
+
+    add_custom_command(
+        OUTPUT "${AIM_WASM_MODULE}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_WASM_DIR}"
+        COMMAND "${AIM_ZIG_EXECUTABLE}" cc
+            -target wasm32-wasi
+            -std=c17 -O2 -ffp-contract=off
+            -Wall -Wextra -Wpedantic -Werror=vla -Werror
+            -DAIM_DISABLE_DLOPEN -DAIM_DISABLE_PTHREADS
+            -mexec-model=reactor
+            -Wl,--export-dynamic
+            -I "${CMAKE_CURRENT_BINARY_DIR}/hosted"
+            "${CMAKE_CURRENT_BINARY_DIR}/hosted/aim.c"
+            "${PROJECT_SOURCE_DIR}/src/aim_wasm.c"
+            -o "${AIM_WASM_MODULE}"
+        DEPENDS
+            "${CMAKE_CURRENT_BINARY_DIR}/hosted/aim.c"
+            "${PROJECT_SOURCE_DIR}/src/aim_wasm.c"
+        COMMENT "Building WebAssembly module aim.wasm (wasm32-wasi via zig cc)"
+        VERBATIM
+    )
+
+    add_custom_target(aim_wasm ALL DEPENDS "${AIM_WASM_MODULE}")
+    message(STATUS "AIM WebAssembly (wasm32-wasi): enabled (zig=${AIM_ZIG_EXECUTABLE})")
+
+    if(AIM_NODE_EXECUTABLE)
+        set(_aim_node_check "${AIM_WASM_DIR}/verify_wasm.mjs")
+        file(GENERATE OUTPUT "${_aim_node_check}" CONTENT [==[
+/*
+ * verify_wasm.js — Node.js WASI Verification Harness for aim.wasm
+ *
+ * Copyright (C) 2026 Eric Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+import { readFile } from 'node:fs/promises';
+import { WASI } from 'node:wasi';
+import { argv, exit } from 'node:process';
+
+const wasmPath = argv[2];
+const wasmBytes = await readFile(wasmPath);
+
+const wasi = new WASI({
+  version: 'preview1',
+  preopens: { '.': '.' }
+});
+
+const module = await WebAssembly.compile(wasmBytes);
+const instance = await WebAssembly.instantiate(module, wasi.getImportObject());
+
+if (typeof wasi.initialize === 'function') {
+  wasi.initialize(instance);
+} else if (typeof instance.exports._initialize === 'function') {
+  instance.exports._initialize();
+}
+
+const ex = instance.exports;
+const mem = ex.memory;
+
+function readCString(ptr) {
+  const view = new Uint8Array(mem.buffer);
+  if (!Number.isInteger(ptr) || ptr <= 0 || ptr >= view.length) throw new Error('invalid string pointer');
+  const end = view.indexOf(0, ptr);
+  if (end < 0) throw new Error('unterminated WASM string');
+  return new TextDecoder().decode(view.subarray(ptr, end));
+}
+
+const ver = readCString(ex.aim_wasm_version());
+console.log(`aim.wasm version: ${ver}`);
+
+// Run internal C geometry RHF + topology + BK natural-flow basins for H2 (Z={1,1})
+const zPtr = ex.aim_wasm_alloc(2 * 8);
+const xyzPtr = ex.aim_wasm_alloc(6 * 8);
+if (!zPtr || !xyzPtr) throw new Error('geometry allocation failed');
+new Float64Array(mem.buffer, zPtr, 2).set([1.0, 1.0]);
+new Float64Array(mem.buffer, xyzPtr, 6).set([
+  0.0, 0.0, -0.7,
+  0.0, 0.0,  0.7
+]);
+
+const jsonPtr = ex.aim_wasm_analyze_geometry_to_json(2, zPtr, xyzPtr, 0, 1, 1);
+const jsonStr = readCString(jsonPtr);
+ex.aim_wasm_free(jsonPtr);
+
+const scenePtr = ex.aim_wasm_scene_from_geometry_json(2, zPtr, xyzPtr, 0, 1);
+const sceneStr = readCString(scenePtr);
+ex.aim_wasm_free(scenePtr);
+
+ex.aim_wasm_free(zPtr);
+ex.aim_wasm_free(xyzPtr);
+
+const res = JSON.parse(jsonStr);
+const scene = JSON.parse(sceneStr);
+console.log(`H2 CPs N,B,R,C=${JSON.stringify(res.counts_nbrc)}, euler=${res.euler}, sum_N=${res.sum_N}, scene_lines=${scene.lines.length}`);
+
+if (res.n_atoms !== 2 || res.counts_nbrc[0] !== 2 || res.counts_nbrc[1] !== 1 || res.euler !== 1) {
+  console.error('FAIL: Unexpected H2 Poincare-Hopf topology in aim.wasm');
+  exit(1);
+}
+if (!(Math.abs(res.sum_N - 2.0) < 0.05) || scene.lines.length < 2) {
+  console.error(`FAIL: H2 basin sum ${res.sum_N} or scene lines invalid`);
+  exit(1);
+}
+
+console.log('PASS: aim.wasm H2 topology (3,-3)=2, (3,-1)=1, Poincare-Hopf=1, N=2.0, scene verified in Node WASI.');
+]==])
+
+        add_test(
+            NAME c_wasm_node
+            COMMAND "${AIM_NODE_EXECUTABLE}" "${_aim_node_check}" "${AIM_WASM_MODULE}"
+        )
+        set_tests_properties(c_wasm_node PROPERTIES LABELS "quick;c;wasm" TIMEOUT 60)
+    endif()
+else()
+    message(STATUS "AIM WebAssembly (wasm32-wasi): disabled (zig=${AIM_ZIG_EXECUTABLE})")
+endif()

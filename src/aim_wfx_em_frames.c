@@ -6,6 +6,7 @@
  */
 
 #include "aim_wfx_internal.h"
+#include "aim_h5_internal.h"
 #include <errno.h>
 
 /* -------------------------------------------------------------------------
@@ -72,6 +73,7 @@ AIM_INTERNAL char *aim_wfx_read_entire_file(const char *path, size_t *len_out, i
     if (aim_h5_file_has_magic(path)) {
         return aim_h5_read_as_wfx_buf(path, len_out, status_out);
     }
+    if (aim_json_is_path(path)) return aim_json_read_as_wfx(path, len_out, status_out);
     return aim_wfx_read_raw_file_buf(path, len_out, status_out);
 }
 
@@ -172,7 +174,7 @@ AIM_INTERNAL int aim_wfx_has_frames(const char *buf)
                    strstr(buf, "<Frame>") != NULL);
 }
 
-static int32_t aim_wfx_collect_frames(
+AIM_INTERNAL int32_t aim_wfx_collect_frames(
     const char *buf,
     const char ***opens_out,
     const char ***closes_out,
@@ -233,8 +235,12 @@ static int32_t aim_wfx_collect_frames(
             free((void *)closes);
             return AIM_ERR_PARSE;
         }
+        if (count == INT32_MAX) {
+            free((void *)opens); free((void *)closes);
+            return AIM_ERR_RANGE;
+        }
         if ((opens_out || closes_out) && (size_t)count == cap) {
-            if (cap > SIZE_MAX / 2) {
+            if (cap > SIZE_MAX / (2 * sizeof(*opens))) {
                 free((void *)opens);
                 free((void *)closes);
                 return AIM_ERR_NOMEM;
@@ -280,6 +286,18 @@ static int32_t aim_wfx_collect_frames(
     return AIM_OK;
 }
 
+static const char *aim_wfx_frame_tag(const char *begin, const char *end, const char *tag)
+{
+    size_t n = strlen(tag);
+    while ((size_t)(end - begin) >= n) {
+        const char *p = (const char *)memchr(begin, '<', (size_t)(end - begin) - n + 1);
+        if (!p) return NULL;
+        if (memcmp(p, tag, n) == 0) return p + n;
+        begin = p + 1;
+    }
+    return NULL;
+}
+
 AIM_INTERNAL int32_t aim_wfx_materialize_frame(
     const char *buf,
     size_t len,
@@ -306,8 +324,31 @@ AIM_INTERNAL int32_t aim_wfx_materialize_frame(
         return AIM_ERR_RANGE;
     }
 
+    const char *p = opens[frame_index] + strlen("<Frame>");
+    const char *f_end = closes[frame_index];
+    /* A complete native WFX record in a frame has its own optional sections.
+     * Sparse frames override the shared document one element at a time. */
+    const char *snapshot_flag = aim_wfx_frame_tag(p, f_end, "<AIM Full Frame>");
     aim_strbuf sb = {0};
-    if (sec_open && sec_close_end) {
+    if (snapshot_flag) {
+        const char *flag_start = snapshot_flag - strlen("<AIM Full Frame>");
+        int32_t full = 0;
+        if (!aim_read_ints(&snapshot_flag, 1, &full) || full != 1 ||
+            !aim_expect(&snapshot_flag, "</AIM Full Frame>") || snapshot_flag > f_end) {
+            free((void *)opens); free((void *)closes);
+            if (status_out) *status_out = AIM_ERR_PARSE;
+            return AIM_ERR_PARSE;
+        }
+        const char end_of_file[] = "\n<End of WFX File>\n";
+        if (!aim_sb_append_n(&sb, p, (size_t)(flag_start - p)) ||
+            !aim_sb_append_n(&sb, snapshot_flag, (size_t)(f_end - snapshot_flag)) ||
+            !aim_sb_append_n(&sb, end_of_file, sizeof(end_of_file) - 1)) {
+            free(sb.data); free((void *)opens); free((void *)closes);
+            if (status_out) *status_out = AIM_ERR_NOMEM;
+            return AIM_ERR_NOMEM;
+        }
+        p = f_end;
+    } else if (sec_open && sec_close_end) {
         if (sec_open < buf || sec_close_end < sec_open ||
             (size_t)(sec_close_end - buf) > len) {
             free((void *)opens); free((void *)closes);
@@ -348,11 +389,12 @@ AIM_INTERNAL int32_t aim_wfx_materialize_frame(
         }
     }
 
-    const char *p = opens[frame_index] + strlen("<Frame>");
-    const char *f_end = closes[frame_index];
     free((void *)opens);
     free((void *)closes);
 
+    if (aim_wfx_frame_tag(p, f_end, "<Molecular Orbital Primitive Coefficients>") &&
+        !aim_wfx_frame_tag(p, f_end, "<Molecular Orbital Primitive Coefficients Imag>"))
+        aim_sb_erase_tag(&sb, "Molecular Orbital Primitive Coefficients Imag");
     while (p < f_end) {
         while (p < f_end && isspace((unsigned char)*p)) ++p;
         if (p >= f_end) break;
@@ -583,6 +625,16 @@ AIM_INTERNAL int32_t aim_wfx_parse_em_extensions(const char *buf, size_t len, ai
         *tgt->has_ext_field_frame = 1;
     }
 
+    if (strstr(buf, "<External Electric Field>")) {
+        if (!aim_block_reals(buf, "<External Electric Field>", "</External Electric Field>", 3, tgt->efield))
+            return AIM_ERR_PARSE;
+        *tgt->has_ext_field_frame = 1;
+    }
+    if (strstr(buf, "<External Magnetic Field>")) {
+        if (!aim_block_reals(buf, "<External Magnetic Field>", "</External Magnetic Field>", 3, tgt->bfield))
+            return AIM_ERR_PARSE;
+        *tgt->has_ext_field_frame = 1;
+    }
     if (strstr(buf, "<Field Gauge Origin>")) {
         double g[3] = {0.0};
         if (!aim_block_reals(buf, "<Field Gauge Origin>", "</Field Gauge Origin>", 3, g)) return AIM_ERR_PARSE;
@@ -1135,186 +1187,164 @@ aim_wfx_4c_density *aim_wfx_4c_load_frame(
     return density;
 }
 
-static void aim_wfx_write_frame_block(
-    FILE *fp, const aim_wfn *fw, const aim_wfx_frame_meta *meta, int32_t default_step,
-    int32_t n_raw, const double *mo_p, const double *mo_p_im)
+/* Frame coordinates and orbital populations may change. The nuclear identities and
+ * ordered primitive basis must agree so the coefficient columns keep their meaning. */
+static int32_t aim_wfx_compare_frame_basis(const char *base, const char *frame)
 {
-    int32_t step = meta ? meta->time_step_index
-                        : (fw->em_time_step_index ? fw->em_time_step_index : default_step);
-    double time_au = meta ? meta->time_au : fw->em_time_au;
-    fprintf(fp, "<Frame>\n<Time Step Index>\n %d\n</Time Step Index>\n<Time Units>\n AU\n</Time Units>\n<Time>\n %.17e\n</Time>\n",
-            step, time_au);
-    fprintf(fp, "<Nuclear Cartesian Coordinates>\n");
-    for (int32_t a = 0; a < fw->n_atoms; ++a) {
-        fprintf(fp, " %.15e %.15e %.15e\n",
-                fw->atom_xyz[3 * a + 0], fw->atom_xyz[3 * a + 1], fw->atom_xyz[3 * a + 2]);
+    int32_t nat[2], npr[2];
+    const char *docs[] = {base, frame};
+    const char *charge[2], *center[2], *type[2], *lxyz[2], *exponent[2];
+    for (int d = 0; d < 2; ++d) {
+        if (!aim_block_ints(docs[d], "<Number of Nuclei>", "</Number of Nuclei>", 1, &nat[d]) ||
+            !aim_block_ints(docs[d], "<Number of Primitives>", "</Number of Primitives>", 1, &npr[d]) ||
+            nat[d] <= 0 || npr[d] <= 0) return AIM_ERR_PARSE;
+        charge[d] = aim_find_xml_tag(docs[d], "<Nuclear Charges>");
+        center[d] = aim_find_xml_tag(docs[d], "<Primitive Centers>");
+        type[d] = aim_find_xml_tag(docs[d], "<Primitive Types>");
+        lxyz[d] = aim_find_xml_tag(docs[d], "<Primitive Exponents Lx Ly Lz>");
+        exponent[d] = aim_find_xml_tag(docs[d], "<Primitive Exponents>");
+        if (!charge[d] || !center[d] || !type[d] || !exponent[d]) return AIM_ERR_PARSE;
     }
-    fprintf(fp, "</Nuclear Cartesian Coordinates>\n");
-    if (fw->nuclear_vel) {
-        fprintf(fp, "<Nuclear Velocities>\n");
-        for (int32_t a = 0; a < fw->n_atoms; ++a) {
-            fprintf(fp, " %.15e %.15e %.15e\n",
-                    fw->nuclear_vel[3 * a + 0], fw->nuclear_vel[3 * a + 1], fw->nuclear_vel[3 * a + 2]);
+    if (nat[0] != nat[1] || npr[0] != npr[1]) return AIM_ERR_ARG;
+    for (int32_t a = 0; a < nat[0]; ++a) {
+        double z[2];
+        if (!aim_read_reals(&charge[0], 1, &z[0]) || !aim_read_reals(&charge[1], 1, &z[1])) return AIM_ERR_PARSE;
+        if (z[0] != z[1]) return AIM_ERR_ARG;
+    }
+    for (int32_t p = 0; p < npr[0]; ++p) {
+        double alpha[2];
+        int32_t atom[2], powers[2][3];
+        for (int d = 0; d < 2; ++d) {
+            int32_t keith;
+            if (!aim_read_ints(&center[d], 1, &atom[d]) || !aim_read_ints(&type[d], 1, &keith) ||
+                !aim_read_reals(&exponent[d], 1, &alpha[d])) return AIM_ERR_PARSE;
+            if (lxyz[d]) {
+                if (!aim_read_ints(&lxyz[d], 3, powers[d])) return AIM_ERR_PARSE;
+            } else if (aim_keith_type_to_lxyz(keith, powers[d]) != AIM_OK) return AIM_ERR_PARSE;
         }
-        fprintf(fp, "</Nuclear Velocities>\n");
+        if (atom[0] != atom[1] || alpha[0] != alpha[1] ||
+            memcmp(powers[0], powers[1], sizeof(powers[0])) != 0) return AIM_ERR_ARG;
     }
-    int write_field = fw->has_ext_field_frame || (meta && meta->has_external_field);
-    for (int k = 0; k < 3; ++k) {
-        if (fw->ext_efield[k] != 0.0 || fw->ext_bfield[k] != 0.0) write_field = 1;
+    for (int d = 0; d < 2; ++d) {
+        if (!aim_expect(&charge[d], "</Nuclear Charges>") || !aim_expect(&center[d], "</Primitive Centers>") ||
+            !aim_expect(&type[d], "</Primitive Types>") || !aim_expect(&exponent[d], "</Primitive Exponents>") ||
+            (lxyz[d] && !aim_expect(&lxyz[d], "</Primitive Exponents Lx Ly Lz>"))) return AIM_ERR_PARSE;
     }
-    if (write_field) {
-        fprintf(fp, "<External Field>\n %.15e %.15e %.15e\n %.15e %.15e %.15e\n</External Field>\n",
-                fw->ext_efield[0], fw->ext_efield[1], fw->ext_efield[2],
-                fw->ext_bfield[0], fw->ext_bfield[1], fw->ext_bfield[2]);
-    }
-    if (fw->em_has_gauge_origin) {
-        fprintf(fp, "<Field Gauge Origin>\n %.15e %.15e %.15e\n</Field Gauge Origin>\n",
-                fw->em_gauge_origin[0], fw->em_gauge_origin[1], fw->em_gauge_origin[2]);
-    }
-    if (fw->em_has_vec_potential) {
-        fprintf(fp, "<External Vector Potential>\n %.15e %.15e %.15e\n</External Vector Potential>\n",
-                fw->em_vec_potential[0], fw->em_vec_potential[1], fw->em_vec_potential[2]);
-    }
-    if (fw->em_london_giao) {
-        fprintf(fp, "<London GIAO Flag>\n 1\n</London GIAO Flag>\n");
-    }
-    fprintf(fp, "<Molecular Orbital Occupation Numbers>\n");
-    for (int32_t im = 0; im < fw->n_no; ++im) fprintf(fp, " %.15e\n", fw->no_occ[im]);
-    fprintf(fp, "</Molecular Orbital Occupation Numbers>\n<Molecular Orbital Primitive Coefficients>\n");
-    for (int32_t im = 0; im < fw->n_no; ++im) {
-        fprintf(fp, "<MO Number>\n %d\n</MO Number>\n", im + 1);
-        for (int32_t ip = 0; ip < n_raw; ++ip) {
-            fprintf(fp, " %.15e%s", mo_p[(size_t)im * n_raw + ip], (ip % 5 == 4 || ip == n_raw - 1) ? "\n" : "");
-        }
-    }
-    fprintf(fp, "</Molecular Orbital Primitive Coefficients>\n");
-    if (mo_p_im) {
-        fprintf(fp, "<Molecular Orbital Primitive Coefficients Imag>\n");
-        for (int32_t im = 0; im < fw->n_no; ++im) {
-            fprintf(fp, "<MO Number>\n %d\n</MO Number>\n", im + 1);
-            for (int32_t ip = 0; ip < n_raw; ++ip) {
-                fprintf(fp, " %.15e%s", mo_p_im[(size_t)im * n_raw + ip], (ip % 5 == 4 || ip == n_raw - 1) ? "\n" : "");
-            }
-        }
-        fprintf(fp, "</Molecular Orbital Primitive Coefficients Imag>\n");
-    }
-    fprintf(fp, "</Frame>\n");
+    return AIM_OK;
 }
 
-int32_t aim_wfx_append_frame(
-    const char *wfx_path, const aim_wfn *frame_wfn, const aim_wfx_frame_meta *meta)
+static int32_t aim_wfx_append_frame_file(const char *path, const aim_wfn *frame, const aim_wfx_frame_meta *meta)
 {
-    if (!wfx_path || !frame_wfn) return AIM_ERR_ARG;
-
-    int32_t *ctr = NULL, *typ = NULL, *lxyz = NULL;
-    double *exps = NULL, *mo_p = NULL, *mo_p_im = NULL;
-    int32_t n_raw = aim_unfold_raw_primitives_ex(frame_wfn, &ctr, &typ, &lxyz, &exps, &mo_p, &mo_p_im);
-    free(ctr); free(typ); free(lxyz); free(exps);
-    if (n_raw <= 0) {
-        free(mo_p); free(mo_p_im);
-        return AIM_ERR_NOMEM;
-    }
-
-    FILE *probe = fopen(wfx_path, "rb");
-    if (!probe) {
-        int32_t rc = aim_wfn_write_wfx3(frame_wfn, wfx_path);
-        if (rc != AIM_OK) { free(mo_p); free(mo_p_im); return rc; }
-        size_t len = 0;
-        char *buf = aim_wfx_read_entire_file(wfx_path, &len, &rc);
-        if (!buf) { free(mo_p); free(mo_p_im); return rc; }
-        const char *eof_tag = strstr(buf, "<End of WFX File>");
-        size_t head_len = eof_tag ? (size_t)(eof_tag - buf) : len;
-        FILE *fp = fopen(wfx_path, "wb");
-        if (!fp) { free(buf); free(mo_p); free(mo_p_im); return AIM_ERR_IO; }
-        fwrite(buf, 1, head_len, fp);
-        fprintf(fp, "<Time-Dependent Wavefunction Frames>\n<Number of Frames>\n 1\n</Number of Frames>\n");
-        aim_wfx_write_frame_block(fp, frame_wfn, meta, 0, n_raw, mo_p, mo_p_im);
-        fprintf(fp, "</Time-Dependent Wavefunction Frames>\n<End of WFX File>\n");
-        fclose(fp);
-        free(buf); free(mo_p); free(mo_p_im);
-        return AIM_OK;
-    }
-    fclose(probe);
-
-    size_t len = 0;
-    int32_t st = AIM_OK;
-    char *buf = aim_wfx_read_entire_file(wfx_path, &len, &st);
-    if (!buf) { free(mo_p); free(mo_p_im); return st; }
-    if (!strstr(buf, "<Number of Nuclei>") || !aim_wfx_is_complete(buf)) {
-        free(buf); free(mo_p); free(mo_p_im);
-        return AIM_ERR_PARSE;
-    }
-    const char *p_nat = aim_find_xml_tag(buf, "<Number of Nuclei>");
-    const char *p_npr = aim_find_xml_tag(buf, "<Number of Primitives>");
-    if (!p_nat || !p_npr ||
-        (int32_t)strtol(p_nat, NULL, 10) != frame_wfn->n_atoms ||
-        (int32_t)strtol(p_npr, NULL, 10) != n_raw) {
-        free(buf); free(mo_p); free(mo_p_im);
-        return AIM_ERR_ARG;
-    }
-
-    if (!aim_wfx_has_frames(buf)) {
-        aim_wfn *base = aim_wfn_load_buffer_selected(buf, len, NULL, NULL, NULL, 0, 0, 0, NULL, &st);
-        if (!base) { free(buf); free(mo_p); free(mo_p_im); return st; }
-        int32_t *bctr = NULL, *btyp = NULL, *blxyz = NULL;
-        double *bexps = NULL, *bmo_p = NULL, *bmo_p_im = NULL;
-        int32_t bn_raw = aim_unfold_raw_primitives_ex(base, &bctr, &btyp, &blxyz, &bexps, &bmo_p, &bmo_p_im);
-        free(bctr); free(btyp); free(blxyz); free(bexps);
-        if (bn_raw <= 0) {
+    char *original = NULL, *first_frame = NULL, *stage = NULL, *snapshot = NULL;
+    const char *wrapper_end = NULL, *count_open = NULL, *count_end = NULL;
+    size_t original_len = 0, snapshot_len = 0;
+    int32_t rc = AIM_OK, frame_count = 0;
+    FILE *probe = fopen(path, "rb");
+    if (probe) {
+        fclose(probe);
+        original = aim_wfx_read_raw_file_buf(path, &original_len, &rc);
+        if (!original) goto done;
+        if (strlen(original) != original_len || !strstr(original, "<Number of Nuclei>") ||
+            !aim_wfx_is_complete(original)) { rc = AIM_ERR_PARSE; goto done; }
+        if (aim_wfx_is_four_component(original)) { rc = AIM_ERR_UNSUPPORTED; goto done; }
+        if (aim_wfx_has_frames(original)) {
+            const char *sec_end = NULL;
+            rc = aim_wfx_collect_frames(original, NULL, NULL, NULL, &sec_end, &frame_count);
+            if (rc != AIM_OK) goto done;
+            if (!sec_end) { rc = AIM_ERR_UNSUPPORTED; goto done; }
+            if (frame_count == INT32_MAX) { rc = AIM_ERR_RANGE; goto done; }
+            wrapper_end = sec_end - strlen("</Time-Dependent Wavefunction Frames>");
+            size_t first_len = 0;
+            rc = aim_wfx_materialize_frame(original, original_len, 0, &first_frame, &first_len, NULL, NULL);
+            if (rc != AIM_OK) goto done;
+        } else {
+            aim_wfn *base = aim_wfn_load_buffer_selected(original, original_len, NULL, NULL, NULL, 0, 0, 0, NULL, &rc);
+            if (!base) goto done;
             aim_wfn_destroy(base);
-            free(buf); free(mo_p); free(mo_p_im); free(bmo_p); free(bmo_p_im);
-            return AIM_ERR_NOMEM;
+            frame_count = 1;
         }
-        const char *eof_tag = strstr(buf, "<End of WFX File>");
-        size_t head_len = eof_tag ? (size_t)(eof_tag - buf) : len;
-        FILE *fp = fopen(wfx_path, "wb");
-        if (!fp) {
-            aim_wfn_destroy(base);
-            free(buf); free(mo_p); free(mo_p_im); free(bmo_p); free(bmo_p_im);
-            return AIM_ERR_IO;
-        }
-        fwrite(buf, 1, head_len, fp);
-        fprintf(fp, "<Time-Dependent Wavefunction Frames>\n<Number of Frames>\n 2\n</Number of Frames>\n");
-        aim_wfx_write_frame_block(fp, base, NULL, 0, bn_raw, bmo_p, bmo_p_im);
-        aim_wfx_write_frame_block(fp, frame_wfn, meta, 1, n_raw, mo_p, mo_p_im);
-        fprintf(fp, "</Time-Dependent Wavefunction Frames>\n<End of WFX File>\n");
-        fclose(fp);
-        aim_wfn_destroy(base);
-        free(bmo_p); free(bmo_p_im); free(buf); free(mo_p); free(mo_p_im);
-        return AIM_OK;
-    }
-
-    int32_t old_count = 0;
-    const char *sec_open = NULL, *sec_close_end = NULL;
-    st = aim_wfx_collect_frames(buf, NULL, NULL, &sec_open, &sec_close_end, &old_count);
-    if (st != AIM_OK) { free(buf); free(mo_p); free(mo_p_im); return st; }
-
-    const char *close_wrap = strstr(buf, "</Time-Dependent Wavefunction Frames>");
-    if (!close_wrap) { free(buf); free(mo_p); free(mo_p_im); return AIM_ERR_UNSUPPORTED; }
-
-    aim_strbuf sb = {0};
-    if (!aim_sb_append_n(&sb, buf, (size_t)(close_wrap - buf))) {
-        free(sb.data); free(buf); free(mo_p); free(mo_p_im);
-        return AIM_ERR_NOMEM;
-    }
-    char nf_elem[96];
-    int nf_len = snprintf(nf_elem, sizeof(nf_elem), "<Number of Frames>\n %d\n</Number of Frames>", old_count + 1);
-    if (strstr(sb.data, "<Number of Frames>")) {
-        if (!aim_sb_upsert_tag(&sb, "Number of Frames", nf_elem, (size_t)nf_len)) {
-            free(sb.data); free(buf); free(mo_p); free(mo_p_im);
-            return AIM_ERR_NOMEM;
-        }
-    }
-
-    FILE *fp = fopen(wfx_path, "wb");
-    if (!fp) {
-        free(sb.data); free(buf); free(mo_p); free(mo_p_im);
+    } else if (errno != ENOENT) {
         return AIM_ERR_IO;
     }
-    fwrite(sb.data, 1, sb.len, fp);
-    aim_wfx_write_frame_block(fp, frame_wfn, meta, old_count, n_raw, mo_p, mo_p_im);
-    fwrite(close_wrap, 1, len - (size_t)(close_wrap - buf), fp);
-    fclose(fp);
-    free(sb.data); free(buf); free(mo_p); free(mo_p_im);
-    return AIM_OK;
+
+    rc = aim_h5_reserve_sibling(path, ".wfx", &stage);
+    if (rc != AIM_OK) goto done;
+    aim_wfn record = *frame;
+    if (meta) {
+        record.em_time_au = meta->time_au;
+        record.em_time_step_index = meta->time_step_index;
+        if (meta->has_external_field) record.has_ext_field_frame = 1;
+    } else if (!record.em_time_step_index) {
+        record.em_time_step_index = frame_count;
+    }
+    rc = aim_wfn_write_wfx3(&record, stage);
+    if (rc != AIM_OK) goto done;
+    snapshot = aim_wfx_read_raw_file_buf(stage, &snapshot_len, &rc);
+    if (!snapshot) goto done;
+    char *end_of_record = strstr(snapshot, "<End of WFX File>");
+    if (!end_of_record) { rc = AIM_ERR_PARSE; goto done; }
+    *end_of_record = '\0';
+
+    if (original) {
+        rc = aim_wfx_compare_frame_basis(first_frame ? first_frame : original, snapshot);
+        if (rc != AIM_OK) goto done;
+    }
+    if (wrapper_end && (count_open = strstr(original, "<Number of Frames>")) != NULL) {
+        count_end = strstr(count_open, "</Number of Frames>");
+        if (!count_end || count_end >= wrapper_end) { rc = AIM_ERR_PARSE; goto done; }
+        count_end += strlen("</Number of Frames>");
+    }
+
+    FILE *out = fopen(stage, "wb");
+    if (!out) { rc = AIM_ERR_IO; goto done; }
+    if (wrapper_end) {
+        const char *tail = original;
+        if (count_open) {
+            size_t n = (size_t)(count_open - original);
+            if (fwrite(original, 1, n, out) != n) rc = AIM_ERR_IO;
+            fprintf(out, "<Number of Frames>\n %d\n</Number of Frames>", frame_count + 1);
+            tail = count_end;
+        }
+        size_t n = (size_t)(wrapper_end - tail);
+        if (fwrite(tail, 1, n, out) != n) rc = AIM_ERR_IO;
+    } else {
+        const char *header = original ? original : snapshot;
+        const char *end = strstr(header, "<End of WFX File>");
+        size_t n = end ? (size_t)(end - header) : strlen(header);
+        if (fwrite(header, 1, n, out) != n) rc = AIM_ERR_IO;
+        fprintf(out, "\n<Time-Dependent Wavefunction Frames>\n<Number of Frames>\n %d\n</Number of Frames>\n",
+                frame_count + 1);
+        /* The shared WFX header is the first frame, including the original pair and spin data. */
+        fputs("<Frame>\n</Frame>\n", out);
+    }
+    if (original) {
+        size_t n = (size_t)(end_of_record - snapshot);
+        fputs("<Frame>\n<AIM Full Frame>\n 1\n</AIM Full Frame>\n", out);
+        if (fwrite(snapshot, 1, n, out) != n) rc = AIM_ERR_IO;
+        fputs("</Frame>\n", out);
+    }
+    if (wrapper_end) {
+        size_t n = original_len - (size_t)(wrapper_end - original);
+        if (fwrite(wrapper_end, 1, n, out) != n) rc = AIM_ERR_IO;
+        if (!strstr(wrapper_end, "<End of WFX File>")) fputs("\n<End of WFX File>\n", out);
+    } else {
+        fputs("</Time-Dependent Wavefunction Frames>\n<End of WFX File>\n", out);
+    }
+    if (ferror(out)) rc = AIM_ERR_IO;
+    if (fclose(out) != 0) rc = AIM_ERR_IO;
+    if (rc == AIM_OK) rc = aim_h5_replace_file(stage, path);
+
+done:
+    if (stage && rc != AIM_OK) remove(stage);
+    free(stage); free(original); free(snapshot); free(first_frame);
+    return rc;
+}
+
+int32_t aim_wfx_append_frame(const char *path, const aim_wfn *frame, const aim_wfx_frame_meta *meta)
+{
+    if (!path || !frame || (meta && !isfinite(meta->time_au))) return AIM_ERR_ARG;
+    aim_h5_io_lock();
+    int32_t rc = aim_wfx_append_frame_file(path, frame, meta);
+    aim_h5_io_unlock();
+    return rc;
 }

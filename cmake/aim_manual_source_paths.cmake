@@ -1,0 +1,18 @@
+# Copyright (C) 2026 Eric Brown
+# SPDX-License-Identifier: MIT
+
+function(aim_manual_source_paths output root)
+  file(GLOB_RECURSE paths LIST_DIRECTORIES FALSE RELATIVE "${root}" ${ARGN}
+       "${root}/src/*.c" "${root}/src/*.h" "${root}/include/*.h"
+       "${root}/manual/*.c" "${root}/manual/*.h" "${root}/manual/*.adoc"
+       "${root}/manual/*.lua" "${root}/manual/*.tex" "${root}/manual/*.css"
+       "${root}/schemas/*.json" "${root}/cmake/*.cmake"
+       "${root}/tests/*.c" "${root}/tests/*.h" "${root}/tests/cmake/*.cmake"
+       "${root}/tests/data/*" "${root}/examples/*.c" "${root}/examples/*.h")
+  list(APPEND paths CMakeLists.txt CONVENTIONS.md HOST_SYNC_SPEC.md QC_INTEGRATION_ROADMAP.md
+       docs/index.html docs/playground.html tools/build_manual_guides.sh tools/bundle_hosted_aim.cmake
+       tools/run_ctest.sh tools/run_qc_cmake_queue.sh tools/build_and_test_qc_host.sh tools/qc_pybertha_probe.c
+       tools/qc_report.sh)
+  list(SORT paths)
+  set(${output} "${paths}" PARENT_SCOPE)
+endfunction()

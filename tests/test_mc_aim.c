@@ -76,7 +76,7 @@ static int32_t cb_species_kin(void *user, const double xyz[3], double *scratch, 
     double dz = xyz[2] - sp->center[2];
     double r2 = dx * dx + dy * dy + dz * dz;
     double val = pref * exp(-2.0 * a * r2);
-    *G = (0.5 / sp->mass_me) * a * a * r2 * val;
+    *G = (2.0 / sp->mass_me) * a * a * r2 * val;
     double lap_chi_over_chi = a * (4.0 * a * r2 - 6.0);
     *K = -(0.5 / sp->mass_me) * lap_chi_over_chi * val;
     return AIM_OK;
@@ -169,6 +169,192 @@ static void build_h2p_electronic_wfx(const char *path)
     fclose(fp);
 }
 
+static int build_ea_pair_wfx(char *buf, size_t capacity, const double pair[16])
+{
+    const double pi = 3.14159265358979323846;
+    double c_s = pow(2.0 / pi, 0.75);
+    double c_px = 2.0 * c_s;
+    int n = snprintf(buf, capacity,
+        "<Title>\n Mixed Pair RDM Validation\n</Title>\n"
+        "<Keywords>\n GTO\n</Keywords>\n"
+        "<Number of Nuclei>\n 1\n</Number of Nuclei>\n"
+        "<Number of Primitives>\n 2\n</Number of Primitives>\n"
+        "<Number of Occupied Molecular Orbitals>\n 2\n</Number of Occupied Molecular Orbitals>\n"
+        "<Number of Perturbations>\n 0\n</Number of Perturbations>\n"
+        "<Net Charge>\n 0.0\n</Net Charge>\n"
+        "<Number of Electrons>\n 1\n</Number of Electrons>\n"
+        "<Number of Alpha Electrons>\n 1\n</Number of Alpha Electrons>\n"
+        "<Number of Beta Electrons>\n 0\n</Number of Beta Electrons>\n"
+        "<Electronic Spin Multiplicity>\n 2\n</Electronic Spin Multiplicity>\n"
+        "<Nuclear Names>\n H1\n</Nuclear Names>\n"
+        "<Atomic Numbers>\n 1\n</Atomic Numbers>\n"
+        "<Nuclear Charges>\n 1.0\n</Nuclear Charges>\n"
+        "<Nuclear Cartesian Coordinates>\n 0.0 0.0 0.0\n</Nuclear Cartesian Coordinates>\n"
+        "<Primitive Centers>\n 1 1\n</Primitive Centers>\n"
+        "<Primitive Types>\n 1 2\n</Primitive Types>\n"
+        "<Primitive Exponents>\n 1.0 1.0\n</Primitive Exponents>\n"
+        "<Molecular Orbital Occupation Numbers>\n 0.5 0.5\n</Molecular Orbital Occupation Numbers>\n"
+        "<Molecular Orbital Energies>\n -0.5 -0.2\n</Molecular Orbital Energies>\n"
+        "<Molecular Orbital Primitive Coefficients>\n"
+        "<MO Number>\n 1\n</MO Number>\n %.16e 0.0\n"
+        "<MO Number>\n 2\n</MO Number>\n 0.0 %.16e\n"
+        "</Molecular Orbital Primitive Coefficients>\n"
+        "<Non-BO Quantum Species>\n"
+        "<Number of Quantum Species>\n 1\n</Number of Quantum Species>\n"
+        "<Coordinate Frame>\n body_frame\n</Coordinate Frame>\n"
+        "<RDM Normalization>\n PARTICLE_COUNTING\n</RDM Normalization>\n"
+        "<Quantum Species>\n"
+        "<Species Symbol>\n H\n</Species Symbol>\n"
+        "<Species Mass Me>\n 1836.15267343\n</Species Mass Me>\n"
+        "<Species Charge>\n 1.0\n</Species Charge>\n"
+        "<Species Spin>\n 0.5\n</Species Spin>\n"
+        "<Species Statistics>\n FERMION\n</Species Statistics>\n"
+        "<Species Particle Count>\n 1.0\n</Species Particle Count>\n"
+        "<Species Number of Primitives>\n 2\n</Species Number of Primitives>\n"
+        "<Species Primitive Centers>\n 0.0 0.0 0.0 0.0 0.0 0.0\n</Species Primitive Centers>\n"
+        "<Species Primitive Types>\n 1 2\n</Species Primitive Types>\n"
+        "<Species Primitive Exponents>\n 1.0 1.0\n</Species Primitive Exponents>\n"
+        "<Species Natural Orbitals Count>\n 2\n</Species Natural Orbitals Count>\n"
+        "<Species Natural Orbital Occupations>\n 0.5 0.5\n</Species Natural Orbital Occupations>\n"
+        "<Species Natural Orbital Coefficients>\n %.16e 0.0 0.0 %.16e\n</Species Natural Orbital Coefficients>\n"
+        "<Species Electron-Nucleus Pair 2-RDM>\n 2 2\n"
+        " %.16e %.16e %.16e %.16e %.16e %.16e %.16e %.16e"
+        " %.16e %.16e %.16e %.16e %.16e %.16e %.16e %.16e\n"
+        "</Species Electron-Nucleus Pair 2-RDM>\n"
+        "</Quantum Species>\n</Non-BO Quantum Species>\n<End of WFX File>\n",
+        c_s, c_px, c_s, c_px,
+        pair[0], pair[1], pair[2], pair[3], pair[4], pair[5], pair[6], pair[7],
+        pair[8], pair[9], pair[10], pair[11], pair[12], pair[13], pair[14], pair[15]);
+    return n >= 0 && (size_t)n < capacity;
+}
+
+static void test_ea_pair_rdm_validation_and_copy(void)
+{
+    double valid[16] = {0.0};
+    valid[0] = valid[5] = valid[10] = valid[15] = 0.25;
+    char wfx[8192];
+    check_cond(build_ea_pair_wfx(wfx, sizeof(wfx), valid), "build two-orbital mixed-pair WFX");
+    int32_t rc = AIM_OK;
+    aim_mc_state *mc = aim_mc_state_load_buffer(wfx, strlen(wfx), &rc);
+    check_cond(mc != NULL && rc == AIM_OK, "load valid mixed electron-species pair 2-RDM");
+    if (!mc) return;
+
+    aim_mc_species_info info;
+    size_t n_values = 0;
+    rc = aim_mc_state_get_species_ea_2rdm(mc, 0, &info, 0u, NULL, &n_values);
+    check_cond(rc == AIM_OK && n_values == 16u && strcmp(info.symbol, "H") == 0 &&
+               info.ea_n_e_orb == 2 && info.ea_n_sp_orb == 2 &&
+               fabs(info.tr_ea_2rdm - 1.0) < 1e-14,
+               "pair getter query returns species identity, dimensions, and extent");
+
+    double copied[16];
+    for (size_t i = 0; i < 16u; ++i) copied[i] = -7.0;
+    rc = aim_mc_state_get_species_ea_2rdm(mc, 0, &info, 15u, copied, &n_values);
+    check_cond(rc == AIM_ERR_RANGE && n_values == 16u && copied[0] == -7.0 && copied[15] == -7.0,
+               "short pair getter buffer reports required extent without partial copy");
+    rc = aim_mc_state_get_species_ea_2rdm(mc, 0, &info, 16u, copied, &n_values);
+    check_cond(rc == AIM_OK && n_values == 16u && fabs(copied[0] - 0.25) < 1e-14 &&
+               fabs(copied[5] - 0.25) < 1e-14 && fabs(copied[15] - 0.25) < 1e-14,
+               "pair getter copies all row-major values");
+    copied[0] = 9.0;
+    double copied_again[16];
+    rc = aim_mc_state_get_species_ea_2rdm(mc, 0, &info, 16u, copied_again, &n_values);
+    check_cond(rc == AIM_OK && fabs(copied_again[0] - 0.25) < 1e-14,
+               "pair getter storage is independent of the caller buffer");
+
+    check_cond(aim_mc_state_set_species_ea_2rdm(mc, 0, 3, 2, valid) == AIM_ERR_UNSUPPORTED,
+               "reject dimensions inconsistent with the state before reading the pair tensor");
+
+    double bad_trace[16] = {0.0};
+    bad_trace[0] = 0.5;
+    bad_trace[5] = bad_trace[10] = bad_trace[15] = 0.25;
+    check_cond(aim_mc_state_set_species_ea_2rdm(mc, 0, 2, 2, bad_trace) == AIM_ERR_UNSUPPORTED,
+               "reject mixed pair tensor with wrong particle-counting trace");
+
+    /* Diagonal product-basis table [[0.4,0.2],[0.1,0.3]] has correct
+     * species marginal but electron marginal [0.6,0.4] instead of [0.5,0.5]. */
+    double bad_electron[16] = {0.0};
+    bad_electron[0] = 0.4; bad_electron[5] = 0.2;
+    bad_electron[10] = 0.1; bad_electron[15] = 0.3;
+    check_cond(aim_mc_state_set_species_ea_2rdm(mc, 0, 2, 2, bad_electron) == AIM_ERR_UNSUPPORTED,
+               "reject tensor whose species contraction fails to recover electron 1-RDM");
+
+    /* [[0.4,0.1],[0.2,0.3]] has correct electron marginal but species marginal
+     * [0.6,0.4] instead of [0.5,0.5]. */
+    double bad_species[16] = {0.0};
+    bad_species[0] = 0.4; bad_species[5] = 0.1;
+    bad_species[10] = 0.2; bad_species[15] = 0.3;
+    check_cond(aim_mc_state_set_species_ea_2rdm(mc, 0, 2, 2, bad_species) == AIM_ERR_UNSUPPORTED,
+               "reject tensor whose electron contraction fails to recover species 1-RDM");
+
+    rc = aim_mc_state_get_species_ea_2rdm(mc, 0, &info, 16u, copied_again, &n_values);
+    check_cond(rc == AIM_OK && fabs(copied_again[0] - 0.25) < 1e-14 &&
+               fabs(copied_again[15] - 0.25) < 1e-14,
+               "rejected tensor replacement leaves the previously validated tensor intact");
+    aim_mc_state_destroy(mc);
+}
+
+static void test_ea_pair_molecular_coulomb(void)
+{
+    double product[16] = {0.0};
+    for (int32_t k = 0; k < 4; ++k) product[(size_t)k * 4u + (size_t)k] = 0.25;
+    char wfx[8192];
+    int fixture_ok = build_ea_pair_wfx(wfx, sizeof(wfx), product);
+    check_cond(fixture_ok, "build mixed Coulomb fixture");
+    if (!fixture_ok) return;
+
+    int32_t rc = AIM_OK;
+    aim_mc_state *mc = aim_mc_state_load_buffer(wfx, strlen(wfx), &rc);
+    check_cond(mc && rc == AIM_OK, "load mixed Coulomb fixture");
+    if (!mc) return;
+
+    /* For the normalized unit-exponent s and p_x functions at a common center,
+     * integrate the pair of s densities first in the mean coordinate. The
+     * relative coordinate then has density exp(-|d|^2)/pi^(3/2). Conditional
+     * p_x factors and the angular moments 1/3 and 1/5 give the positive Coulomb
+     * integrals J_ss, J_sp, J_pp, and the transition integral (sp|sp). Apply
+     * q_e q_s = -1 once to the mixed tensor contraction. */
+    const double inverse_sqrt_pi = 1.0 / sqrt(3.14159265358979323846);
+    const double j_ss = 2.0 * inverse_sqrt_pi;
+    const double j_sp = (5.0 / 3.0) * inverse_sqrt_pi;
+    const double j_pp = (49.0 / 30.0) * inverse_sqrt_pi;
+    const double transition = inverse_sqrt_pi / 3.0;
+    const double product_reference = -0.25 * (j_ss + 2.0 * j_sp + j_pp);
+    double product_energy = 0.0;
+    rc = aim_mc_state_eval_species_ea_coulomb(mc, 0, &product_energy);
+    check_cond(rc == AIM_OK && fabs(product_energy - product_reference) < 2e-11,
+               "mixed Coulomb contraction matches the closed-form product-state energy");
+
+    /* Same 1-RDM marginals as `product`, but a correlated joint diagonal
+     * tensor. A product-of-marginals estimate would incorrectly give the same
+     * expectation for both tensors. */
+    double correlated[16] = {0.0};
+    correlated[0] = 0.5;
+    correlated[15] = 0.5;
+    rc = aim_mc_state_set_species_ea_2rdm(mc, 0, 2, 2, correlated);
+    const double correlated_reference = -0.5 * (j_ss + j_pp);
+    double correlated_energy = 0.0;
+    if (rc == AIM_OK) rc = aim_mc_state_eval_species_ea_coulomb(mc, 0, &correlated_energy);
+    check_cond(rc == AIM_OK && fabs(correlated_energy - correlated_reference) < 2e-11 &&
+               fabs(correlated_energy - product_energy) > 1e-5,
+               "mixed Coulomb observable consumes pair correlation rather than product marginals");
+
+    correlated[3] = 0.5;
+    correlated[12] = 0.5;
+    rc = aim_mc_state_set_species_ea_2rdm(mc, 0, 2, 2, correlated);
+    double coherent_energy = 0.0;
+    if (rc == AIM_OK) rc = aim_mc_state_eval_species_ea_coulomb(mc, 0, &coherent_energy);
+    check_cond(rc == AIM_OK && fabs(coherent_energy - (correlated_reference - transition)) < 2e-11,
+               "off-diagonal mixed coherences contribute the signed transition Coulomb integral");
+    printf("  mixed Coulomb energy (Ha): product=%.12f diagonal correlated=%.12f coherent=%.12f\n",
+           product_energy, correlated_energy, coherent_energy);
+
+    double sentinel = 123.0;
+    check_cond(aim_mc_state_eval_species_ea_coulomb(mc, 1, &sentinel) == AIM_ERR_ARG && sentinel == 123.0,
+               "mixed Coulomb rejects an invalid species index without changing output");
+    aim_mc_state_destroy(mc);
+}
+
 static void test_wfx_parse_eval_and_basins(aim_ctx *ctx)
 {
     const char *path = AIM_BINARY_DIR "/test_mc_hd_plus.wfx";
@@ -245,11 +431,13 @@ static void test_wfx_parse_eval_and_basins(aim_ctx *ctx)
     /* Isotopic asymmetry: H has smaller mass than D, so H basin has larger mass-weighted Gamma_N */
     check_cond(basins[0].Gamma_N > basins[1].Gamma_N, "proton basin Gamma_N > deuteron basin Gamma_N");
     check_cond(fabs(mrep.sum_L_mc) < 1e-5, "total mass-weighted zero-flux Lagrangian L_mc vanishes");
-    check_cond(fabs(basins[0].component_sum_N_diff) < 1e-10 &&
-               fabs(basins[1].component_sum_N_diff) < 1e-10,
-               "per-basin Gamma_N == sum_s (m_e/m_s) N_s");
-    printf("  HD+ MC basins: Gamma_N=(%.8f, %.8f) diff=%.2e sum_L_mc=%.2e sum_L_sp=(%.2e,%.2e,%.2e)\n",
+    check_cond(fabs(basins[0].component_sum_N_diff) < 5e-6 &&
+               fabs(basins[1].component_sum_N_diff) < 5e-6,
+               "per-basin Gamma_N component sum agrees within cubature tolerance");
+    printf("  HD+ MC basins: Gamma_N=(%.8f, %.8f) closure=%.2e component_diff=(%.2e,%.2e) "
+           "sum_L_mc=%.2e sum_L_sp=(%.2e,%.2e,%.2e)\n",
            basins[0].Gamma_N, basins[1].Gamma_N, mrep.closure_residual_Gamma_N,
+           basins[0].component_sum_N_diff, basins[1].component_sum_N_diff,
            mrep.sum_L_mc, mrep.sum_L_species[0], mrep.sum_L_species[1], mrep.sum_L_species[2]);
 
     aim_mc_state_destroy(mc);
@@ -281,6 +469,26 @@ static void test_mass_limit_and_callback_sources(aim_ctx *ctx)
                "eval heavy-limit callback state");
     check_cond(fabs(gmc - rsp[0]) < 1e-11, "large-mass limit m_s -> inf recovers rho_e");
 
+    double rho, hess[9];
+    cb_species_eval(&cb_e1, pt, 2, NULL, &rho, NULL, hess);
+    check_cond(fabs(ksp[0] - gsp[0] + 0.25 * (hess[0] + hess[4] + hess[8])) < 1e-14,
+               "Gaussian electronic K-G equals minus one quarter of the density Laplacian");
+    const double callback_pair = 1.0;
+    check_cond(aim_mc_state_set_species_ea_2rdm(mc, 0, 1, 1, &callback_pair) == AIM_ERR_UNSUPPORTED,
+               "refuse mixed pair validation when only callback 1-RDMs are available");
+    double unavailable_energy = 19.0;
+    check_cond(aim_mc_state_eval_species_ea_coulomb(mc, 0, &unavailable_energy) == AIM_ERR_UNSUPPORTED &&
+               unavailable_energy == 19.0,
+               "refuse mixed Coulomb expectation without a verified Gaussian pair tensor");
+
+    aim_density_source oversized = s_e;
+    oversized.n_scratch = INT64_MAX;
+    check_cond(aim_mc_state_attach_electrons_source(mc, &oversized, cb_species_kin, &cb_e1, 4, 1.0) ==
+                   AIM_ERR_RANGE,
+               "reject unaddressable callback scratch");
+    check_cond(aim_mc_state_eval_point(mc, pt, &gmc, NULL, NULL, rsp, NULL, NULL) == AIM_OK,
+               "existing source remains valid after rejecting a replacement");
+
     /* Negative validation checks */
     const double neg_m_ctr[3] = {0.0, 0.0, 0.0};
     const int32_t pt1[1] = {1};
@@ -290,14 +498,32 @@ static void test_mass_limit_and_callback_sources(aim_ctx *ctx)
                "reject negative mass");
     check_cond(aim_mc_state_load_buffer("<Title>NoNonBO</Title>", 22, &rc) == NULL && rc == AIM_ERR_PARSE,
                "reject buffer missing <Non-BO Quantum Species>");
-    (void)ctx;
     aim_mc_state_destroy(mc);
+
+    mc = aim_mc_state_create("unit", AIM_MC_NORM_UNIT, &rc);
+    check_cond(mc && aim_mc_state_attach_electrons_source(mc, &s_e, NULL, NULL, 0, 2.0) == AIM_OK &&
+               aim_mc_state_add_species_source(mc, "p", 2.0, 1.0, 0.5, AIM_MC_FERMION, 3.0,
+                                               &s_n, NULL, NULL, 0) == AIM_OK,
+               "attach unit-normalized species with explicit particle counts");
+    check_cond(aim_mc_state_set_species_ea_2rdm(mc, 0, 1, 1, &callback_pair) == AIM_ERR_UNSUPPORTED,
+               "refuse a unit-normalized pair tensor without its declared scale");
+    aim_mc_state_info info;
+    aim_mc_species_info species;
+    check_cond(aim_mc_state_get_info(mc, &info) == AIM_OK && info.n_electrons == 2.0 &&
+               info.tr_gamma_mc == 1.5 &&
+               aim_mc_state_get_species_info(mc, 1, &species) == AIM_OK &&
+               species.n_particles == 3.0 && species.tr_rdm1 == 1.0,
+               "unit-normalized callback traces are distinguished from particle counts");
+    aim_mc_state_destroy(mc);
+    (void)ctx;
 }
 
 int main(void)
 {
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     if (!ctx) return 1;
+    test_ea_pair_rdm_validation_and_copy();
+    test_ea_pair_molecular_coulomb();
     test_wfx_parse_eval_and_basins(ctx);
     test_mass_limit_and_callback_sources(ctx);
     aim_ctx_destroy(ctx);

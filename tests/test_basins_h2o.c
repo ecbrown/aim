@@ -44,13 +44,28 @@ int main(void)
             return 1;
         }
         double sum_N = a1[0].N + 2.0 * a1[1].N, sum_E = a1[0].E_IQA + 2.0 * a1[1].E_IQA;
+        aim_energy_breakdown molecular;
+        if (aim_recompute_total_energy(ctx, w, NULL, &molecular) != AIM_OK) {
+            fprintf(stderr, "FAIL: could not contract the molecular RHF Hamiltonian\n");
+            aim_wfn_destroy(w);
+            aim_ctx_destroy(ctx_alt);
+            aim_ctx_destroy(ctx);
+            return 1;
+        }
+        const double native_energy = -76.0091080;
+        const double d_molecular = molecular.e_total - native_energy;
+        const double d_regional = sum_E - molecular.e_total;
+        const double d_native = sum_E - native_energy;
         double est_E = r1[0].angular_error_E + r1[0].radial_error_E +
                        2.0 * (r1[1].angular_error_E + r1[1].radial_error_E);
         printf("H2O IQA: N(O)=%.6f N(H)=%.6f sumN-10=%.1e E(O)=%.6f E(H)=%.6f dE=%.2e estimate=%.2e\n", a1[0].N,
-               a1[1].N, sum_N - 10.0, a1[0].E_IQA, a1[1].E_IQA, sum_E + 76.0091080, est_E);
+               a1[1].N, sum_N - 10.0, a1[0].E_IQA, a1[1].E_IQA, d_native, est_E);
+        printf("H2O RHF energy (Ha): native=%.10f molecular_AIM=%.10f regional_AIM=%.10f\n"
+               "  molecular-native=%+.3e regional-molecular=%+.3e regional-native=%+.3e\n",
+               native_energy, molecular.e_total, sum_E, d_molecular, d_regional, d_native);
         if (!r1[0].converged || !r1[1].converged || fabs(sum_N - 10.0) > 1e-4 || fabs(a1[0].N - 9.165775) > 1e-4 ||
-            fabs(a1[1].N - 0.417113) > 1e-4 || fabs(sum_E + 76.0091080) > 3e-3 ||
-            fabs(sum_E + 76.0091080) > est_E ||
+            fabs(a1[1].N - 0.417113) > 1e-4 || !isfinite(d_molecular) || fabs(d_molecular) > 1e-6 ||
+            !isfinite(d_regional) || fabs(d_regional) > 3e-3 || fabs(d_regional) > est_E || fabs(d_native) > 3e-3 ||
             fabs(a1[1].E_IQA - a0.E_IQA) > r0.angular_error_E + r1[1].angular_error_E) {
             fprintf(stderr, "FAIL: H2O adaptive IQA gates\n");
             return 1;

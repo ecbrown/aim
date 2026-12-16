@@ -879,7 +879,7 @@ static int test_bragg(aim_ctx *ctx)
     return 0;
 }
 
-/* a point that fails the sampled local test is listed with its flag, as in the exact search, and the report says so */
+/* a flat but nondegenerate point initially fails the sampled test, then passes after its box is reduced */
 static int32_t flat_eval(void *user, const double x[3], int32_t order, double *scratch, double *rho, double g[3], double H[9])
 {
     (void)user;
@@ -910,13 +910,14 @@ static int test_local_flag(aim_ctx *ctx)
     const aim_multipole_approx_density_options co = {0, 0, 0.0, 0.0, 0.0};
     const int32_t rc_ex = aim_search_critical_points_source(ctx, &src, NULL, MAXCP, ex, &rex);
     const int32_t rc_sd = aim_search_critical_points_multipole_approx_density_source(ctx, &src, NULL, &co, MAXCP, sd, &rsd, &csd);
-    CHECK(rc_ex == AIM_OK && rex.n_written == 1 && ex[0].local_test_passed == 0 && rex.n_local_test_failed == 1 &&
-              (rex.status_flags & AIM_CPS_LOCAL_TEST_FAILED),
-          "local flag: the exact search lists one point that fails the local test: %d points, flags %d", (int)rex.n_written,
+    CHECK(rc_ex == AIM_OK && rex.n_written == 1 && ex[0].local_test_passed == 1 && rex.n_local_test_failed == 0 &&
+              !(rex.status_flags & AIM_CPS_LOCAL_TEST_FAILED),
+          "local flag: the exact search adaptively certifies the flat maximum: %d points, flags %d", (int)rex.n_written,
           (int)rex.status_flags);
-    CHECK(rc_sd == rc_ex && rsd.n_written == 1 && sd[0].local_test_passed == 0 && rsd.n_local_test_failed == 1 &&
+    CHECK(rc_sd == rc_ex && rsd.n_written == 1 && sd[0].local_test_passed == 1 && rsd.n_local_test_failed == 0 &&
               rsd.status_flags == rex.status_flags && same_inventory(ex, rex.n_written, sd, rsd.n_written),
-          "local flag: the seeded search lists it with the same flag (status %d, flags %d)", (int)rc_sd, (int)rsd.status_flags);
+          "local flag: the seeded search lists it with the same flag and local result (status %d, flags %d)",
+          (int)rc_sd, (int)rsd.status_flags);
     return 0;
 }
 
@@ -1357,6 +1358,129 @@ static int test_superbasin_pair_op(aim_ctx *ctx)
     return 0;
 }
 
+/* DIRAC's in-memory AIM bridge attaches its active 1-/2-RDM through
+ * aim_wfn_set_active_2rdm. Exercise that same path through the two-particle
+ * superbasin operator and require a nonzero cumulant contribution. */
+static int test_superbasin_pair_2rdm(aim_ctx *ctx)
+{
+    const double z[2] = {1.0, 1.0};
+    const double xyz[6] = {0.0, 0.0, -1.4, 0.0, 0.0, 1.4};
+    const int32_t prim_center[2] = {0, 1};
+    const int32_t prim_lxyz[6] = {0, 0, 0, 0, 0, 0};
+    const double prim_exp[2] = {2.0, 2.0};
+    const double overlap = exp(-2.0 * 2.8 * 2.8 / 2.0);
+    const double norm = pow(4.0 / 3.14159265358979323846, 0.75);
+    const double bonding = norm / sqrt(2.0 * (1.0 + overlap));
+    const double antibonding = norm / sqrt(2.0 * (1.0 - overlap));
+    const double mo_coeff[4] = {bonding, bonding, antibonding, -antibonding};
+    const double mo_occ[2] = {1.0, 1.0};
+    double ortho_err = 0.0;
+    int32_t perm_repaired = 0, status = AIM_OK;
+    aim_wfn *w = aim_wfn_create_raw_prims(
+        2, z, xyz, 2, prim_center, NULL, prim_lxyz, prim_exp, 2, mo_occ, mo_coeff,
+        NULL, 1, &ortho_err, &perm_repaired, &status);
+    CHECK(w != NULL, "DIRAC 2-RDM acceptance: create H2 reference");
+    if (!w) return 1;
+
+    /* One alpha and one beta electron in orthonormal active orbitals. This
+     * spin-summed determinant 2-RDM differs from its 1-RDM Hartree product. */
+    const double rdm1[4] = {1.0, 0.0, 0.0, 1.0};
+    const double rdm2[16] = {
+        0.0, 0.0, 0.0, 1.0,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0,
+        1.0, 0.0, 0.0, 0.0
+    };
+    int32_t rc = aim_wfn_set_active_2rdm(w, 0, NULL, 2, NULL, NULL, rdm1, rdm2);
+    CHECK(rc == AIM_OK, "DIRAC 2-RDM acceptance: attach active 2-RDM, rc=%d", (int)rc);
+    if (rc != AIM_OK) {
+        aim_wfn_destroy(w);
+        return 1;
+    }
+    int32_t tier = AIM_XC_UNAVAILABLE;
+    CHECK(aim_wfn_xc_info(w, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_EXACT_2RDM,
+          "DIRAC 2-RDM acceptance: exact pair-density tier=%d", (int)tier);
+
+    aim_multipole_approx_density_options co = {3, 0, 0.0, 0.0, 0.0};
+    aim_basin_flow_options fo = {1e-8, 1e-6, 1e-3, 128, 256};
+    aim_superbasin_op_options opt;
+    memset(&opt, 0, sizeof(opt));
+    opt.op_kind = AIM_PAIR_OP_COULOMB;
+    opt.persistence_tol = 1e-3;
+    opt.atom_capture_bohr = 0.35;
+    opt.compute_exact = 1;
+    opt.compute_2rdm = 1;
+    opt.approx_options = &co;
+    opt.flow_options = &fo;
+    aim_superbasin_op_pair pairs[8];
+    int32_t n_sb = 0, n_pairs = 0;
+    rc = aim_superbasin_pair_operator(ctx, w, NULL, &opt, 8, pairs, &n_sb, &n_pairs);
+    CHECK(rc == AIM_OK && n_sb > 0 && n_pairs == n_sb * (n_sb + 1) / 2,
+          "DIRAC 2-RDM acceptance: pair integral rc=%d maxima=%d pairs=%d",
+          (int)rc, (int)n_sb, (int)n_pairs);
+    double max_cumulant_effect = 0.0;
+    for (int32_t i = 0; i < n_pairs; ++i) {
+        CHECK(isfinite(pairs[i].exact_val) && isfinite(pairs[i].pair_2rdm_val),
+              "DIRAC 2-RDM acceptance: pair %d values exact=%g 2-RDM=%g",
+              (int)i, pairs[i].exact_val, pairs[i].pair_2rdm_val);
+        const double effect = fabs(pairs[i].pair_2rdm_val - pairs[i].exact_val);
+        if (effect > max_cumulant_effect) max_cumulant_effect = effect;
+    }
+    CHECK(max_cumulant_effect > 1e-6,
+          "DIRAC 2-RDM acceptance: active cumulant changed no pair integral (max delta=%.3e)",
+          max_cumulant_effect);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+static int test_superbasin_screened_pair(aim_ctx *ctx)
+{
+    const int32_t center = 0, s_shell = 0, n_prim = 1;
+    const double z = 2.0, xyz[3] = {0.0, 0.0, 0.0};
+    const double exponent = 1.0, coefficient = 1.0, occupation = 2.0;
+    aim_wfn *wfn = aim_wfn_create_gto(1, &z, xyz, 1, &center, &s_shell, &n_prim,
+        &exponent, &coefficient, 0, 1, 1, &occupation, &coefficient);
+    CHECK(wfn, "screened pair: create a closed-shell s Gaussian");
+
+    aim_basin_flow_options flow = {1e-11, 1e-6, 1e-4, 48, 64};
+    const double sigma = 100.0;
+    aim_superbasin_op_options opt = {0};
+    opt.op_kind = AIM_PAIR_OP_ERF_COULOMB;
+    opt.op_param = sigma;
+    opt.atom_capture_bohr = 0.35;
+    opt.compute_exact = 1;
+    opt.compute_2rdm = 1;
+    opt.flow_options = &flow;
+    int32_t rc = aim_superbasin_pair_operator(ctx, wfn, NULL, &opt, 0, NULL, NULL, NULL);
+    if (rc != AIM_ERR_UNSUPPORTED) {
+        aim_wfn_destroy(wfn);
+        CHECK(0, "screened pair: a bare 1-RDM does not qualify as an ordered pair (rc=%d)", (int)rc);
+    }
+    rc = aim_wfn_set_rhf_exchange_cumulant(wfn);
+    if (rc != AIM_OK) {
+        aim_wfn_destroy(wfn);
+        CHECK(0, "screened pair: attach the closed-shell determinant pair (rc=%d)", (int)rc);
+    }
+    aim_superbasin_op_pair pair = {0};
+    int32_t n_basins = 0, n_pairs = 0;
+    rc = aim_superbasin_pair_operator(ctx, wfn, NULL, &opt, 1, &pair, &n_basins, &n_pairs);
+    aim_wfn_destroy(wfn);
+
+    CHECK(rc == AIM_OK && n_basins == 1 && n_pairs == 1 && fabs(pair.n_elec_a - 2.0) < 2e-4,
+          "screened pair: expect one converged two-electron basin, rc=%d N=%.12g", (int)rc, pair.n_elec_a);
+    /* The relative position of two unit-exponent normalized s-density samples
+     * is exp(-r^2)/pi^(3/2). Its erf-screened Coulomb integral is
+     * 1/sqrt(pi*(sigma^2+1/4)). Normalize by the sampled population to isolate
+     * the kernel quadrature from the small radial truncation of that population. */
+    const double expected = pair.n_elec_a * pair.n_elec_a /
+                            sqrt(3.14159265358979323846 * (sigma * sigma + 0.25));
+    CHECK(fabs(pair.exact_val / expected - 1.0) < 2e-5 &&
+          fabs(2.0 * pair.pair_2rdm_val / expected - 1.0) < 2e-5,
+          "screened pair: retain the finite coincident-node contribution (J=%.12g pair=%.12g expected=%.12g)",
+          pair.exact_val, pair.pair_2rdm_val, expected);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     (void)setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
@@ -1414,6 +1538,8 @@ int main(int argc, char **argv)
     CASE("tail", test_tail());
     CASE("persistence_superbasins", test_persistence_superbasins(ctx));
     CASE("superbasin_pair_op", test_superbasin_pair_op(ctx));
+    CASE("superbasin_pair_2rdm", test_superbasin_pair_2rdm(ctx));
+    CASE("superbasin_screened_pair", test_superbasin_screened_pair(ctx));
     CASE("random", test_random(ctx, n_random));
 #undef CASE
     aim_ctx_destroy(ctx);

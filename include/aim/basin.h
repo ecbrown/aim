@@ -111,7 +111,7 @@ AIM_API int32_t aim_integrate_basins_flat(
 typedef struct aim_basin_error {
     double  radial_error_N;       /* electrons: sum of |Kronrod - Gauss| over accepted panels */
     double  radial_error_L;       /* hartree, for int (K - G) */
-    int64_t n_points;
+    int64_t n_points;             /* integration samples or flow seeds used for this basin */
     int32_t n_unconverged_panels; /* panels accepted at the bisection limit */
 } aim_basin_error;
 
@@ -328,7 +328,10 @@ typedef struct aim_density_basins_report {
  * basins start with a finer polar partition. The reported error components
  * are embedded estimates over completed streams, not certified bounds on
  * missed launch regions, angular destination changes, trajectory error, or
- * density-cutoff tails. A one-centre s-only density may use its exact spherical
+ * density-cutoff tails. The multi-attractor Becke fallback compares grids with
+ * different angular axes and checks the signed integral of the density Laplacian
+ * in each basin against its integrated absolute magnitude.
+ * A one-centre s-only density may use its exact spherical
  * symmetry to evaluate one streamline; its angular estimate is then zero by
  * symmetry, and its dipole about the nuclear centre is zero. When streams fail,
  * estimates omit those streams and `n_failed_streams` must be checked. */
@@ -417,6 +420,22 @@ AIM_API int32_t aim_integrate_density_basins_flow(
     aim_basin_flow_result *basins_out,   /* [max_basins] */
     aim_density_basins_report *report);
 
+/* Fit the shared interatomic surface to downhill density-gradient paths
+ * from a diatomic molecule's bond saddle, then integrate N, the electronic
+ * dipoles about the respective nuclei, G and K on both sides. Requires an
+ * on-axis saddle joining the two nuclear attractors, Gaussians on the nuclei
+ * and a surface that remains single-valued in polar angle at each azimuth
+ * on confocal ellipsoids. A topology
+ * outside that class returns AIM_ERR_UNSUPPORTED. AIM_ERR_CONVERGE means the
+ * surface or quadrature did not resolve to the requested scaled tolerance.
+ * Convergence also checks regional K-G and the molecular electron count.
+ * estimated_error is the combined successive-grid difference and estimated
+ * uncertain-tail contribution. n_streams counts azimuthal surface grid points.
+ * The separate BK angular, radial and launch diagnostics do not apply. */
+AIM_API int32_t aim_integrate_diatomic_basins(
+    aim_ctx *ctx, const aim_wfn *wfn, const aim_cp_search_options *cp_options,
+    double tolerance, aim_basin_flow_result basins_out[2], aim_density_basins_report *report);
+
 /* Biegler-Koenig natural-flow integration on an arbitrary aim_density_source
  * (e.g. four-component J^0 or two-component spinor densities). Density,
  * dipole, and volume are integrated; kinetic/energy fields (G, K) are NaN
@@ -440,11 +459,24 @@ AIM_API int32_t aim_ctx_set_basin_kinetic(
     void *user,
     aim_int n_scratch);
 
+/* Analytic whole-space contractions of the selected spinor 1-RDM. All outputs
+ * are required: population, rest-energy-subtracted Dirac kinetic energy,
+ * nuclear attraction of the represented charge density, and its electronic
+ * dipole about the origin, in atomic units. Large-component-only states retain
+ * the charge observables and return NaN for the unavailable Dirac kinetic energy. */
+AIM_API int32_t aim_4c_mol_ref_1e(
+    aim_ctx *ctx, const aim_wfx_4c_density *d,
+    double *ref_N_out, double *ref_T_out, double *ref_Vne_out, double ref_dipole_out[3]);
+
+/* The local Dirac kinetic density requires both large and small components.
+ * A large-component-only state returns AIM_ERR_UNSUPPORTED. */
 AIM_API int32_t aim_wfx_4c_density_as_kinetic_source(
     const aim_wfx_4c_density *density,
     aim_kinetic_eval_fn *eval_out,
     aim_int *n_scratch_out);
 
+/* Spatial Dirac current c psi^dagger alpha psi requires both components.
+ * Large-component-only states return AIM_ERR_UNSUPPORTED for current and flux. */
 AIM_API int32_t aim_wfx_4c_density_eval_current(
     const aim_wfx_4c_density *density,
     const double xyz_bohr[3],
@@ -485,12 +517,19 @@ enum aim_pair_op_kind {
     AIM_PAIR_OP_YUKAWA      = 2
 };
 
+/* The pair operator uses the ordered diagonal 2-RDM convention
+ * rho2(r1,r2) = rho(r1) rho(r2) + sum_m lambda_m g_m(r1) g_m(r2).
+ * `compute_2rdm` requires available pair data and returns AIM_ERR_UNSUPPORTED
+ * when the wavefunction does not determine rho2. Pair outputs carry no 1/2:
+ * when assembling electron-electron energy from an A<=B table, use a half
+ * factor on A==B entries and count each A<B entry once. */
 typedef struct aim_superbasin_op_options {
     int32_t op_kind;
     double  op_param;
     double  persistence_tol;
     double  atom_capture_bohr;
-    int32_t compute_exact;
+    int32_t compute_exact; /* compute the sampled exact one-body Hartree-product estimate */
+    int32_t compute_2rdm;  /* also integrate the available ordered 2-RDM, including cumulant modes */
     const aim_multipole_approx_density_options *approx_options;
     const aim_cp_search_options *cp_options;
     const aim_basin_flow_options *flow_options;
@@ -503,7 +542,8 @@ typedef struct aim_superbasin_op_pair {
     double  n_elec_b;
     double  approx_approx_val;
     double  approx_poisson_val;
-    double  exact_val;
+    double  exact_val;       /* sampled exact 1-RDM Hartree-product estimate; NAN unless compute_exact */
+    double  pair_2rdm_val;   /* sampled ordered 2-RDM integral without 1/2; NAN unless compute_2rdm */
     int64_t n_pts_a;
     int64_t n_pts_b;
 } aim_superbasin_op_pair;
@@ -663,6 +703,14 @@ typedef struct aim_4c_iqa_options {
     const aim_basin_flow_options *flow_options;
 } aim_4c_iqa_options;
 
+/* Independent analytic whole-molecule operator expectation in Hartree, including
+ * nuclear repulsion. Select exactly one of AIM_4C_IQA_COULOMB (DC),
+ * AIM_4C_IQA_GAUNT (DC plus Gaunt), or AIM_4C_IQA_BREIT (DC plus full Breit).
+ * The selected state must supply both spinor components and a pair density.
+ * AIM_ERR_UNSUPPORTED means an analytic contraction is unavailable. */
+AIM_API int32_t aim_4c_mol_ref_energy(
+    aim_ctx *ctx, const aim_wfx_4c_density *density, uint32_t operator_flag, double *energy_out);
+
 typedef struct aim_4c_atom_iqa {
     int32_t atom_index;
     int32_t converged;
@@ -732,6 +780,10 @@ typedef struct aim_4c_iqa_report {
     double  closure_residual_V_ee_breit_retard;  /* sum_V_ee_breit_retard - ref_V_ee_breit_retard */
 } aim_4c_iqa_report;
 
+/* Needs large and small spinor components. max_atoms must cover all nuclear
+ * rows plus any non-nuclear attractors found, otherwise AIM_ERR_RANGE is
+ * returned. A local integration failure returns AIM_ERR_CONVERGE with raw
+ * populated rows and their convergence flags. */
 AIM_API int32_t aim_wfx_4c_iqa(
     aim_ctx *ctx,
     const aim_wfx_4c_density *density,

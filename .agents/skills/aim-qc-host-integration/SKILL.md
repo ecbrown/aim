@@ -15,11 +15,18 @@ Each external quantum chemistry host integration lives on branch `aim` and expor
 
 ## 2. Isolated CMake Toggles (`AIM_QC_<PROG>`)
 
-- `CMakeLists.txt` exposes an alphabetical list of `option(AIM_QC_<PROG> ... OFF)` toggles plus `AIM_QC_ALL` (`OFF` by default for public scientists building standalone `libaim`).
+- `cmake/aim_qc_programs.cmake` exposes a strict ASCII-alphabetical list of 59 `option(AIM_QC_<PROG> ... OFF)` toggles (plus control flags `AIM_QC_ALL` and `AIM_QC_STAGE_ONLY`, `OFF` by default for public scientists building standalone `libaim`).
 - Enabled hosts clone `${AIM_QC_GIT_BASE_URL}/<repo>.git` (`branch aim` by default) into `${AIM_QC_CACHE_DIR}` (`build/_qc_repos`) and build out-of-source with `-j ${AIM_QC_BUILD_JOBS}`, never mutating `/home/ecbrown/src/<repo>`.
+- **Build Parallelism Caps:** Local Linux host builds use `-j 8` (`MPI OFF` where serial queue throughput is higher, e.g., `ChronusQ`); remote `RelWithDebInfo` QC builds use `-j 8` on `mac` (Apple Clang for `aim`, MacPorts/system Fortran for QC hosts), `-j 4` on `nuc`, and `-j 1` on each BSD VM.
 
-## 3. License Visibility & Tri-Forge Synchronization
+## 3. `v0.0.1` Active Host Scope, Worktree Isolation, & On-the-Fly Queue Fixing
 
-- Host integration commits on `aim` carry `Copyright (C) 2026 Eric Brown` on newly authored AIM bridge files without altering upstream copyright notices or staging unrelated build artifacts.
+- **`v0.0.1` Target Hosts:** Qualify **`ChronusQ`** (`1c NEO-UHF/RHF`, `2c X2C-NEO-GHF`, `NEO-GIAO`), standard **`DIRAC`**, **`openLOWDIN`** (`APMO-RHF/UHF/FCI`), **`BAGEL`** (correlated four-component states), **`PyBERTHA`** (four-component Dirac–Kohn–Sham density and current), **`PySCF`** (four-component reference states and spinor RDMs), and **`MADNESS`** (direct real-space multiwavelet density and same-state population comparison) alongside AIM's in-house 4c ETO and GTO `4c-NEO-FCI` solvers. The default queue is `--programs "dirac chronusq openlowdin bagel pybertha pyscf madness"`. `DIRAC-NEO` and the four-code NEO comparison are separate research work. Do not launch unapproved additional QC queues while active queues are draining.
+- **On-the-Fly Diagnosis (`--stop-on-problem`):** Campaign runners must inspect failures as they occur and fix `aim` bugs or upstream out-of-source CTest script bugs (e.g., relative `../../../utils/...` helper invocations in `dirac/test/*`) on branch `aim`, re-verify the failing test, clear stale manifest warnings, and resume.
+- **Git Worktree Isolation for Experimental Host Branches:** When developing major host extensions (such as `DIRAC-NEO` on branch `aim-neo`) while a full campaign is running on `/home/ecbrown/src/<repo>` (`branch aim`), always create a separate `git worktree` (e.g., `/home/ecbrown/src/dirac-neo`) so the active campaign tree and build are untouched.
+
+## 4. License Visibility, Tri-Forge Sync, & `QTAIM` Webpage Boundary
+
+- Host integration commits on `aim` (and `aim-neo`) are GPG-signed (`git commit -S`), zero-AI-attributed, and carry `Copyright (C) 2026 Eric Brown` on newly authored AIM bridge files without altering upstream copyright notices. Push `branch aim` updates to `ecbrown`'s `github` (primary public issue tracker / `AIM_QC_GIT_BASE_URL`), `gitlab`, and `gitea` remotes so CMake-pulled builds stay synchronized.
 - Respect upstream redistribution rules when publishing forks: permissive/copyleft open-source forks mirror publicly on GitHub (`https://github.com/ecbrown/<repo>`) plus GitLab and Gitea; clickwrap/restricted codes (e.g., GAMESS, non-redistributable binaries) remain `--private`.
-- Never mutate `/home/ecbrown/src/dirac` or `/home/ecbrown/src/QTAIM`.
+- **`ecbrown/QTAIM` Public vs. Private Split:** `github` and `gitlab` `ecbrown/QTAIM` `master` publish **only** the foundational research webpage and its assets (with prominent pointer to `https://github.com/ecbrown/aim` for the polished computing platform); full `QTAIM` research source remains local (`/home/ecbrown/src/QTAIM`) and on `gitea`.

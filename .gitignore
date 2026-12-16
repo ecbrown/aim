@@ -1,12 +1,90 @@
+# Out-of-source build & CMake/CTest artifacts
+/build/
 build/
 build-*/
-*.nb
-preview/
-upload/
-__pycache__/
-*.pyc
-# one machine's values (see site.local.example.json) and personal agent notes
+out/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+.ninja_*
+Testing/
+
+# Private handoffs, scratch, working plans, audits, & local config
+HANDOFF.md
+*_HANDOFF.md
+*HANDOFF*.md
+NOTES.md
+NOTES_*.md
+*NOTES.local*
+PRIVATE*
+private/
+scratch/
+drafts/
+wip/
+reviews/
+STATE.md
+*_PLAN.md
+*_BRIEF.md
+*_AUDIT.md
+TODO.local.md
 site.local.json
 CLAUDE.local.md
-# tracked here even where a global ignore excludes it
+*.local.md
+*.local.json
+*.local.toml
+.claude/
+.agents/local/
+
+# Heavy campaign data, previews, VM images, & binary/debug outputs
+upload/
+preview/
+*.qcow2
+*.img
+*.iso
+*.raw
+core
+core.*
+vgcore.*
+callgrind.out.*
+massif.out.*
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.wasm
+
+# MIT etags / IDE index files & generated heavy site PDFs/U3Ds (mirrored on FTP)
+TAGS
+tags
+GTAGS
+GRTAGS
+GPATH
+docs/manual/*.pdf
+docs/programs/*.pdf
+docs/assets/*.u3d
+docs/assets/scenes.js
+
+# Forbidden non-C17 source artifacts & editor swap files
+*.nb
+*.wl
+*.wls
+*.lean
+__pycache__/
+*.pyc
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Explicitly tracked canonical specifications & technical dossiers
 !AGENTS.md
+!CONVENTIONS.md
+!HOST_SYNC_SPEC.md
+!QC_INTEGRATION_ROADMAP.md
+!docs/notes/
+!docs/notes/**

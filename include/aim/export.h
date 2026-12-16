@@ -31,6 +31,15 @@ extern "C" {
 #define AIM_VERSION_MINOR 0
 #define AIM_VERSION_PATCH 1
 
+/* Default integer width model: ILP64 (64-bit) by default, with explicit LP64 hosted compatibility. */
+#if defined(AIM_HOSTED_LP64) && !defined(AIM_INT_MODEL_ILP64)
+#  define AIM_DEFAULT_INT_BITS 32
+typedef int32_t aim_host_int;
+#else
+#  define AIM_DEFAULT_INT_BITS 64
+typedef int64_t aim_host_int;
+#endif
+
 /* Automatic symmetry-preserving Gamma-centered k-point selector sentinel */
 #define AIM_KGRID_AUTO 0
 
@@ -62,7 +71,8 @@ enum aim_exec_backend {
     AIM_EXEC_SERIAL   = 0,
     AIM_EXEC_OPENMP   = 1,
     AIM_EXEC_OSTHREAD = 2,
-    AIM_EXEC_CUSTOM   = 3
+    AIM_EXEC_CUSTOM   = 3,
+    AIM_EXEC_GCD      = 4 /* Apple Grand Central Dispatch; falls back to OS threads elsewhere */
 };
 
 /* Symmetry modes (CONVENTIONS.md Principle 1: Do not compute what you can project). The legacy atom-grid
@@ -89,7 +99,8 @@ enum aim_wfn_format {
     AIM_FMT_WFX_1_0     = 3,
     AIM_FMT_PGA_WFX_2_0 = 4,
     AIM_FMT_WFX_3_0 = 5,
-    AIM_FMT_H5       = 6
+    AIM_FMT_H5       = 6,
+    AIM_FMT_JSON     = 7
 };
 
 /* Status codes */
@@ -102,8 +113,9 @@ enum aim_status {
     AIM_ERR_PARSE     = -5,
     AIM_ERR_CONVERGE  = -6,
     AIM_ERR_UNSUPPORTED = -8, /* the data cannot be represented, or do not determine the requested quantity */
-    AIM_ERR_PRECISION = -9    /* a derivative may have lost more than half its digits, by its rounding bound
+    AIM_ERR_PRECISION = -9,   /* a derivative may have lost more than half its digits, by its rounding bound
                                    (aim_eval_density_jet); every output is written */
+    AIM_ERR_LEGACY_WALLED = -10 /* walled-off legacy literature mode was not explicitly enabled or compiled */
 };
 
 /* Critical-point signatures (3, s) */

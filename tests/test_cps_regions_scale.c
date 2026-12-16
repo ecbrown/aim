@@ -10,8 +10,8 @@
  * must still be that of C = 1 (the displacement of a step is formed from the gradient divided by its length, not
  * multiplied by the step first). A second density, two Gaussian maxima with the floor above the bond point between
  * them, is truly separate; it is reported so at the same scales. A third, a single maximum whose Hessian varies by a
- * factor 12 over the sampled box, fails the sampled contraction test at C = 1 and at C = 1e-290, where the reciprocals
- * of the eigenvalues overflow if they are not scaled; and a source that declares a scratch of more doubles than the
+ * factor 12 over the initial sampled box, then passes after adaptive shrinking at C = 1 and at C = 1e-290, where the
+ * reciprocals of the eigenvalues overflow if they are not scaled; and a source that declares a scratch of more doubles than the
  * address space holds is refused with AIM_ERR_NOMEM before it is called.
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
@@ -184,9 +184,9 @@ int main(void)
               rep.counts_nbrc[0], rep.status_flags);
     }
 
-    /* a unique maximum whose Hessian grows by a factor 12 over the sampled box (1e-4 bohr): the sampled contraction test
-     * fails at every scale. At 1e-290 the eigenvalues, 1e-310, are subnormal and their reciprocals overflow: without
-     * scaling the NaNs that follow were discarded by fmax and the test passed. */
+    /* A unique maximum whose Hessian grows by a factor 12 over the initial 1e-4-bohr trial. Adaptive shrinking must
+     * pass at both scales. At 1e-290 the eigenvalues, 1e-310, are subnormal and their reciprocals overflow without
+     * scaling; the normalized inverse keeps the sampled test finite. */
     static const double bump_scale[2] = {1.0, 1e-290};
     for (int s = 0; s < 2; ++s) {
         bump m = {bump_scale[s], 1e-20, 1e8};
@@ -198,9 +198,9 @@ int main(void)
         const int rc = aim_search_critical_points_source(ctx, &src, &opt, 64, cps, &rep);
         CHECK(rc == AIM_OK && rep.n_written == 1 && cps[0].type == AIM_CP_ATTRACTOR,
               "bump at scale %g: status %d, %d points", m.C, rc, rep.n_written);
-        CHECK(cps[0].local_test_passed == 0 && rep.n_local_test_failed == 1,
-              "bump at scale %g: the sampled contraction test passed (local_test_passed %d, failed %d), though the "
-              "Hessian varies by a factor 12 over the box",
+        CHECK(cps[0].local_test_passed == 1 && rep.n_local_test_failed == 0,
+              "bump at scale %g: adaptive sampled contraction test failed (local_test_passed %d, failed %d), though "
+              "the Hessian varies by a factor 12 over the initial box",
               m.C, cps[0].local_test_passed, rep.n_local_test_failed);
     }
 

@@ -1,0 +1,380 @@
+/*
+ * aim/fci.h — Molecular Gaussian and prolate-spheroidal CI solvers.
+ *
+ * The one-electron ETO solver supports clamped two-center relativistic
+ * calculations and the nonrelativistic limit. The two-electron ETO entry
+ * uses a nonrelativistic singlet space in an axial electric field.
+ *
+ * The GTO solver uses Slater determinants for electronic systems and
+ * particle-product states for one electron and one or two quantum protons
+ * or deuterons. The full no-pair GTO model uses zero-field positive-energy
+ * RKB projectors, both spin sectors at each distinguishable nuclear site,
+ * and four-component Coulomb and Gaunt integrals. Static electric fields
+ * couple to all components. Each quantum nucleus is modeled as a Dirac
+ * spin-1/2 particle. The RKB_LL comparator freezes a nuclear spin sector and
+ * contracts two-body Coulomb integrals over the large components only.
+ *
+ * Part of the libaim public API (umbrella header: aim.h).
+ * Copyright (C) 2026 Eric Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#ifndef AIM_FCI_H
+#define AIM_FCI_H
+
+#include "aim/ga_lchem.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define AIM_FCI_MAX_ROOTS 16
+
+enum aim_fci_relativistic_model {
+    AIM_FCI_REL_NONE = 0,
+    AIM_FCI_REL_DIRAC_COULOMB_GAUNT = 1,
+    AIM_FCI_REL_RKB_LL = 2
+};
+
+typedef struct aim_fci_config {
+    const char *basis_name;        /* "sto-3g", "6-31g**", "cc-pvdz", "aug-cc-pvdz", "epr-ii", "epr-iii" */
+    const aim_wfn *template_basis_wfn; /* optional custom AO basis override (NULL uses basis_name) */
+    const char *neo_basis_name;    /* "prot-sp", "prot-sp-iso", "prot-pb4-d", "nakai-3-sp" */
+    int32_t net_charge;
+    int32_t multiplicity;          /* electronic 2|M_S|+1 determinant sector, or 0 for the minimum by parity */
+    int32_t n_roots;               /* 1 .. AIM_FCI_MAX_ROOTS */
+    double  e_field_au[3];         /* uniform static electric field (Fx, Fy, Fz) */
+    double  b_field_au[3];         /* uniform static magnetic induction (Bx, By, Bz) */
+    double  gauge_origin_bohr[3];
+    double  c_au;                  /* <= 0 uses 137.035999084 when enable_relativistic == 1; >= 1e7 forces NR limit */
+    int32_t clamped_bo;            /* 1 = lab-frame charges; 0 = CM-effective dipole charges. NEO basis sites stay lab-pinned */
+    int32_t enable_neo_fci;        /* 1 = quantize Z == 1 nuclei in exact tensor-product NEO-FCI */
+    int32_t enable_relativistic;   /* enum aim_fci_relativistic_model */
+    int32_t finite_nucleus;        /* 1 = leading finite-charge-radius contact correction in finite-c GTO NEO */
+} aim_fci_config;
+
+typedef struct aim_fci_result {
+    int32_t nao;
+    int32_t n_mo;
+    int32_t n_alpha;               /* fixed electronic alpha/beta counts; both -1 in spinor CI */
+    int32_t n_beta;
+    int32_t n_det;
+    int32_t n_roots;
+    int32_t n_quantum_nuclei;
+    double  total_mass_me;
+    double  net_charge_au;
+    double  energies_ha[AIM_FCI_MAX_ROOTS];
+    double  nuclear_repulsion_ha;
+    double  electronic_kinetic_ha;
+    double  nuclear_kinetic_ha;
+    double  nuclear_species_kinetic_ha[2];
+    double  rel_energy_shift_ha;   /* finite-c E0 minus matched nonrelativistic E0, hartree */
+    double  small_comp_elec;
+    double  small_comp_nuc;
+    double  nmr_sigma_iso_ppm[2];  /* total shielding, NaN if no current response was evaluated */
+    double  nmr_sigma_dia_ppm[2];  /* projected GTO isotropic diamagnetic contribution,
+                                    * 10^6 <1/r_eN>/(3 c^2), ppm */
+    double  two_rdm_energy_err_ha;
+    double  dipole_au[3];
+    double  alpha_sos_au[9];
+    double  transition_dipole_01_au[3];
+    double  cusp_slope_ratio;      /* measured -(1 / 2 rho) d rho / dr|_{r->0.005} / Z_A */
+    aim_wfn *root_wfn[AIM_FCI_MAX_ROOTS]; /* electronic charge marginals; RKB_LL supplies ground-state large components */ /* electronic roots; NEO exports the ground-state marginal */
+    aim_mc_state *mc_state;        /* ground-state marginal species, available for NR and full DCG NEO-FCI */
+    double *transition_rdm_01_ao;  /* owned [nao*nao] spin-summed real <0|a† a|1> in the AO basis */
+} aim_fci_result;
+
+typedef struct aim_eto_dm_config {
+    double  R_bohr;                /* internuclear separation (when Z_B == 0, auxiliary focus span; default 2.0) */
+    double  Z_A;
+    double  Z_B;                   /* set 0.0 for isolated one-center atom */
+    double  mass_A_me;             /* <= 0 uses proton mass for Z=1 */
+    double  mass_B_me;             /* <= 0 uses proton mass for Z=1 */
+    double  c_au;                  /* <= 0 uses 137.035999084; >= 1e7 uses c -> inf Pauli limit */
+    int32_t finite_nucleus;        /* 0 = point nucleus, 1 = Visscher-Dyall Gaussian erf(sqrt(zeta) r)/r */
+    int32_t clamped_bo;            /* 1 = clamped nuclei, 0 = CM-frame effective charges + reduced mass */
+    int32_t m_max;                 /* <= 0 -> 1 when transverse fields/B nonzero, else 0 */
+    int32_t n_xi;                  /* 0 uses 8 */
+    int32_t n_eta;                 /* 0 uses 5 */
+    double  zeta_scale;            /* <= 0 scales the exponent with internuclear distance and charges */
+    double  e_field_au[3];
+    double  b_field_au[3];
+    double  gauge_origin_bohr[3];
+} aim_eto_dm_config;
+
+typedef struct aim_eto_dm_result {
+    double  c_used_au;
+    double  R_bohr;
+    double  E_total_ha;            /* electronic energy - c^2 + Z_A Z_B / R (Ha) */
+    double  E_elec_ha;
+    double  E_recoil_ha;
+    double  T_beta_ha;             /* 2 c^2 <chi|chi> (or <T> in c -> inf limit) */
+    double  T_D_ha;                /* <E_elec - V> */
+    double  dipole_au[3];          /* CM/effective total dipole moment */
+    double  orbital_mag_au[3];     /* NaN when the orbital/spin separation is unavailable */
+    double  small_fraction;        /* <chi|chi> */
+    double  z_bcp_bohr;            /* zero-flux axial BCP position (NaN if Z_B == 0 or transverse F) */
+    double  rho_bcp;
+    double  N_A;                   /* NaN for an unresolved interatomic surface */
+    double  N_B;
+    double  N_residual;            /* N_A + N_B - 1 */
+    double  mu_A[3];
+    double  mu_B[3];
+    double  T_beta_A;
+    double  T_beta_B;
+    double  E_aim_A;
+    double  E_aim_B;
+    double  E_aim_sum;
+    double  E_aim_closure_err;
+    double  sigma_iso_A_ppm;        /* current response in ppm, model 1/c² at finite c; physical alpha² in the NR limit */
+    double  sigma_A_in_A_ppm;
+    double  sigma_A_in_B_ppm;
+    double  sigma_iso_B_ppm;
+    double  sigma_B_in_A_ppm;
+    double  sigma_B_in_B_ppm;
+    double  sigma_A_shift_err_ppm; /* Current-integral drift after shifting the magnetic gauge (+7,-5,+10) bohr */
+    double  sigma_B_shift_err_ppm;
+    double  chi_iso_au;
+    double  cusp_slope_ratio_A;     /* Spherical density cusp ratio for the point-charge NR problem, else NaN */
+    double  bcp_hessian_eig[3];    /* Spatial eigenvalues of the number density at its axial BCP, NaN if unavailable */
+} aim_eto_dm_result;
+
+typedef struct aim_eto_vib_result {
+    double  R_eq_bohr;
+    double  omega_vib_au;
+    double  zpe_ha;
+    double  E_v0_ha;
+    double  alpha_par_bo;
+    double  alpha_par_v0;
+    double  alpha_perp_bo;
+    double  alpha_perp_v0;
+    double  sigma_A_bo_ppm;
+    double  sigma_A_v0_ppm;
+    double  sigma_B_bo_ppm;
+    double  sigma_B_v0_ppm;
+} aim_eto_vib_result;
+
+typedef struct aim_stark_closure_report {
+    double  R_bohr;
+    double  field_step_au;
+    double  E0_ha;
+    double  E_par_plus_ha;
+    double  E_par_minus_ha;
+    double  E_perp_plus_ha;
+    double  E_perp_minus_ha;
+    double  mu_z0_au;
+    double  alpha_par_ff;
+    double  alpha_par_sos;
+    double  alpha_perp_ff;
+    double  alpha_perp_sos;
+    double  dN_A_dFz;
+    double  dz_bcp_dFz;
+    double  alpha_par_ct;
+    double  alpha_par_pol;
+    double  alpha_par_aim_sum;
+    double  alpha_par_closure_err;
+    double  alpha_par_origin_shift_err;
+    double  c2_par_exact;
+    double  c2_perp_exact;
+    double  c2_par_bader_negT;
+    double  c2_perp_bader_negT;
+    double  c2_par_virial_identity;
+    double  c2_par_aim_lchem;
+    double  c2_perp_aim_lchem;
+    double  E_aim_closure_err;
+    double  T_elec_ha;
+    double  T_nuc_ha;
+    double  cusp_slope_ratio;
+} aim_stark_closure_report;
+
+AIM_API void aim_fci_config_default(aim_fci_config *cfg);
+AIM_API void aim_eto_dm_config_default(aim_eto_dm_config *cfg);
+
+/* Lab-frame, field-free multicomponent Hartree-Fock with one or two
+ * distinguishable quantum hydrogen isotopes and a closed-shell electronic
+ * determinant (also supports a single electron). Remaining nuclei are
+ * classical point charges. Lengths in bohr, nuclear masses in electron masses. */
+typedef struct aim_neo_hf_result {
+    double energy_ha;
+    double max_density_change;
+    int32_t iterations, electron_nao, nuclear_nao;
+} aim_neo_hf_result;
+
+/* Nuclear "prot-pb4-d-cart" selects 4s3p2d Cartesian (25 functions).
+ * Its current implementation supports electronic s,p shells. */
+AIM_API int32_t aim_run_neo_hf(aim_ctx *ctx, int32_t n_atoms, const double *charges,
+                               const double *atom_xyz_bohr, int32_t net_charge, int32_t n_quantum,
+                               const int32_t *quantum_atoms_0based, const double *quantum_masses_me,
+                               const char *electron_basis, const char *proton_basis,
+                               aim_neo_hf_result *out);
+
+AIM_API int32_t aim_run_fci(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *nuclear_masses_me,
+    const double *atom_xyz_bohr,
+    const aim_fci_config *cfg,
+    aim_fci_result *out);
+
+AIM_API void aim_fci_result_free(aim_fci_result *res);
+
+AIM_API int32_t aim_run_eto_dirac_maxwell(
+    aim_ctx *ctx,
+    const aim_eto_dm_config *cfg,
+    aim_eto_dm_result *out);
+
+/* Axial m=0 singlet space, field origin at the midpoint. The cusp ratio
+ * uses the radial derivative of the spherical mean density divided by -2 Z rho. */
+AIM_API int32_t aim_run_eto_2e_fci(
+    aim_ctx *ctx,
+    double R_bohr,
+    double Z_A,
+    double Z_B,
+    double e_field_z_au,
+    int32_t n_xi,
+    int32_t n_eta,
+    double *E0_ha_out,
+    double *cusp_ratio_A_out);
+
+/* Clamped-ion R scan with harmonic zero-point energy, leading cubic bond
+ * displacement and quadratic response averaging. */
+AIM_API int32_t aim_eval_eto_vibrational_isotope(
+    aim_ctx *ctx,
+    double mass_A_me,
+    double mass_B_me,
+    double c_au,
+    int32_t finite_nucleus,
+    aim_eto_vib_result *out);
+
+typedef enum aim_h2p_series_rung_id {
+    AIM_H2P_RUNG_KEITH_BADER_ETO   = 0, /* Clamped nonrelativistic electronic ETO */
+    AIM_H2P_RUNG_AIM_ETO           = 1, /* Clamped Dirac electronic ETO */
+    AIM_H2P_RUNG_AIM_QUANTUM_NR    = 2, /* Two electronic channels and nonrelativistic nuclear radial DVR */
+    AIM_H2P_RUNG_AIM_QUANTUM_REL   = 3  /* Dirac electronic channels with nonrelativistic nuclear radial DVR */
+} aim_h2p_series_rung_id;
+
+/* Unavailable scalar observables use NaN. A count or rank of -1 means
+ * unavailable; read a signature only when its corresponding rank is valid. */
+typedef struct aim_h2p_series_rung {
+    int32_t rung_id;
+    char    label[48];
+    int32_t is_joint_manifold;       /* 0 = clamped nuclei, 1 = body-fixed J=0 radial/electronic density */
+    char    expectation_definition[96]; /* explicit statement of what expectation value is reported */
+    double  E0_ha;
+    double  rel_shift_ha;            /* E0(c) - E0(c -> inf) */
+    double  nu01_cm1;                /* v=0 -> v=1 fundamental vibrational frequency (NaN in clamped BO) */
+    double  abs_err_vs_exp_ha;       /* |E0_ha - E_exp_ha| */
+    double  abs_err_vs_exp_cm1;      /* |E0_ha - E_exp_ha| in cm^-1 */
+    double  T_elec_ha;
+    double  T_nuc_A_ha;
+    double  T_nuc_B_ha;
+    double  small_comp_elec;
+    double  small_comp_nuc;
+    double  exp_z_A_bohr;            /* <z_A> in CM frame */
+    double  exp_z_B_bohr;            /* <z_B> in CM frame */
+    double  exp_R_bohr;              /* <|R_B - R_A|> (equals R_cl in BO; <R>_Psi in joint) */
+    double  exp_inv_R_au;            /* <1/|R_B - R_A|> (Jensen inequality: > 1/<R> in quantum) */
+    double  exp_ze_rel_bohr;         /* <z_e - 0.5*(z_A + z_B)> midpoint asymmetry in HD+ */
+    double  joint_R_star_bohr;       /* collinear joint-density critical point R* (NaN in BO) */
+    double  joint_ze_rel_star_bohr;  /* collinear joint-density critical point z_e_rel* */
+    int32_t joint_hess_rank;         /* normal joint Hessian rank (4 at non-degenerate 3-body collinear CP) */
+    int32_t joint_hess_sig;          /* normal joint Hessian signature (-2 for (-,-,-,+)) */
+    double  joint_N_A;               /* joint-manifold regional expectation <chi_{Omega_A^joint} N_e> */
+    double  joint_N_B;               /* joint-manifold regional expectation <chi_{Omega_B^joint} N_e> */
+    double  joint_delta_N_BA;        /* joint_N_B - joint_N_A */
+    double  comp_line_N_A;           /* conditional electronic basin N_A along classical comparator line R_cl */
+    double  comp_line_N_B;           /* conditional electronic basin N_B along classical comparator line R_cl */
+    double  comp_line_delta_N_BA;    /* comp_line_N_B - comp_line_N_A */
+    double  comp_line_z_bcp_bohr;    /* axial zero-flux BCP on classical comparator line */
+    double  N_A;                     /* 3D electronic number-density basin population around H */
+    double  N_B;                     /* 3D electronic number-density basin population around H or D */
+    double  delta_N_BA;              /* N_B - N_A */
+    double  z_bcp_bohr;              /* axial 3D space zero-flux BCP coordinate */
+    double  mu_z_cm_au;              /* permanent dipole in the body-fixed center-of-mass frame */
+    double  cusp_slope_ratio_A;      /* local radial slope on the clamped or conditional electronic slice */
+    double  alpha_par_au;            /* DVR includes complementary clamped polarizability at three knots */
+    double  alpha_perp_au;           /* DVR average of transverse ground-channel clamped response */
+    double  stark_c2_exact_par;      /* d^2 E / (2 dF_z^2) = -0.5 alpha_par < 0 */
+    double  stark_c2_model_par;      /* independently integrated regional energy curvature when available */
+    double  stark_c2_exact_perp;     /* -alpha_perp/2; DVR uses the radial average above */
+    double  stark_c2_model_perp;
+    double  origin_shift_10bohr_err; /* |alpha_par(shifted +10 bohr) - alpha_par(0)| */
+    double  lchem_energy_closure_err; /* maximum axial |E_A+E_B-E| over zero and ±F, Ha */
+    double  nmr_sigma_A_ppm;         /* total shielding at site A, NaN on the DVR rungs */
+    double  nmr_sigma_B_ppm;         /* total shielding at site B, NaN on the DVR rungs */
+    int32_t space_cp_nbrc[4];        /* 3D spatial critical point counts {n, b, r, c} */
+    int32_t spacetime_stationary_rank4; /* 4D spacetime rank on stationary eigenstate worldline (= 3) */
+    int32_t spacetime_event_rank4;   /* 4D spacetime rank at driven/coherent event (= 4) */
+    int32_t spacetime_event_sig4;    /* 4D spacetime signature at event (= -2: (-,-,-,+)) */
+    double  spacetime_event_txyz[4]; /* (t, x, y, z) coordinates of 4D spacetime event */
+    double  kinetic_c2_par;          /* axial field curvature coefficient of T_beta */
+    /* Coherent number density of normalized |0> + 0.1 exp(-i gap t)|1>;
+     * g/u electronic states for clamped nuclei, v=0,1 for radial DVR.
+     * Coordinates (t in atomic units, xyz in bohr) are body-fixed and
+     * relative to the nuclear midpoint; the nuclear radius is traced out.
+     * Counts describe isolated axial CPs with rho > 1e-8 a0^-3. */
+    double  spacetime_gap_ha;
+    double  nmr_sigma_clamped_A_ppm; /* clamped electronic shielding, averaged over R on DVR rungs */
+    double  nmr_sigma_clamped_B_ppm;
+    double  nmr_sigma_dia_A_ppm;     /* atom-centered leading Pauli diamagnetic term, joint <1/r_eA> */
+    double  nmr_sigma_dia_B_ppm;
+    double  matrix_energy_closure_err_ha; /* max field-free and ±F projected Rayleigh residual (Ha), DVR */
+    double  regional_c2_par[2];      /* F_z^2 coefficients of the separate regional energies, in atomic units */
+} aim_h2p_series_rung;
+
+typedef struct aim_h2p_series_report {
+    int32_t is_hd_plus;              /* 0 = H2+, 1 = HD+ */
+    double  R_bohr;
+    double  classical_R_bohr;        /* registered classical comparator line separation */
+    double  classical_nuclei_z_bohr[2]; /* {-0.5*R_cl, +0.5*R_cl} comparator nuclei positions */
+    double  E_exp_ha;                /* threshold-derived energy: -D0 - ionization energy of the neutral fragment */
+    double  D0_exp_cm1;              /* published spectroscopic dissociation energy D0 (cm^-1) */
+    double  R_exp_bohr;              /* variational three-body reference <R> at v=N=0 (bohr) */
+    double  nu01_exp_cm1;            /* published experimental v=0 -> v=1 fundamental (cm^-1) */
+    double  gto_neo_fci_nr_E0_ha;    /* lab-pinned GTO NR NEO-FCI benchmark (for openLOWDIN/ChronusQ parity) */
+    double  gto_neo_fci_4c_E0_ha;    /* field-free Dirac-Coulomb-Gaunt; distinguishable quantum nuclear sites */
+    double  field_step_au;
+    aim_h2p_series_rung rungs[4];
+    /* Independent spin-averaged three-body Pauli benchmark, through order
+     * alpha^2 with finite masses. Its variational scalar J=0 ground state
+     * and J=1 magnetic response use the same radial and prolate basis sizes. */
+    double  sigma_pauli_ppm[2];        /* isotropic nuclear shieldings, H and H/D */
+    double  sigma_pauli_electron_ppm;  /* 10^6 (1 - |g_bound|/2) at this order */
+    double  sigma_pauli_ground_energy_ha;
+    int32_t sigma_pauli_modes_radial;  /* sine modes in the internuclear separation */
+    int32_t sigma_pauli_nxi;           /* electronic prolate radial functions */
+    int32_t sigma_pauli_neta;          /* electronic prolate angular functions */
+} aim_h2p_series_report;
+
+/* Diatomic aligned along z. A zero step selects 0.002 a.u. Nonzero steps
+ * must exceed 1e-6. Regional properties unavailable for a model are NaN. */
+AIM_API int32_t aim_eval_stark_closure(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *nuclear_masses_me,
+    const double *atom_xyz_bohr,
+    const char *basis_name,
+    double field_step_au,
+    int32_t clamped_bo,
+    int32_t enable_neo_fci,
+    aim_stark_closure_report *out);
+
+/* Zero R and field step request the defaults 2 bohr and 0.002 a.u.
+ * A positive comparator radius must lie inside the radial DVR knot interval.
+ * A nonzero finite-difference step must exceed 1e-6 a.u. */
+AIM_API int32_t aim_eval_h2p_hd_series(
+    aim_ctx *ctx,
+    int32_t is_hd_plus,
+    double R_bohr,
+    const char *e_basis_name,
+    const char *neo_basis_name,
+    double field_step_au,
+    aim_h2p_series_report *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* AIM_FCI_H */

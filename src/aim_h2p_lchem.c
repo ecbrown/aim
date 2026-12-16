@@ -220,6 +220,12 @@ static int aim_solve_prolate_channel(
     double *w_ekin = w_xkin + n_pts;
     double *weights_cent = w_ekin + n_pts;
     double *weights_vne = weights_cent + n_pts;
+    int use_blas = aim_linalg_tier() != AIM_LINALG_INTERNAL;
+    double *weighted = use_blas ? (double *)malloc(n_basis * sizeof(*weighted)) : NULL;
+    if (use_blas && !weighted) {
+        free(scratch);
+        return AIM_ERR_NOMEM;
+    }
 
     for (int ix = 0; ix < nq; ++ix) {
         double xi = ws->xi_q[ix];
@@ -292,34 +298,92 @@ static int aim_solve_prolate_channel(
         }
     }
 
-    /* Each matrix row is independent. Every element sums quadrature points in the
-     * same fixed order, so OpenMP and serial builds produce bit-identical matrices. */
-    int row; /* declared here: OpenMP 2.0 (MSVC) allows no declaration in the loop it divides */
+    /* Express the quadrature forms as B^T W B when a compatible external
+     * provider is active. The internal-only path retains the parallel scalar
+     * reduction and its fixed point order. */
+    int32_t rc = AIM_OK;
+    if (use_blas) {
+        for (size_t pt = 0; pt < n_pts; ++pt) {
+            size_t base = pt * (size_t)nb;
+            for (int j = 0; j < nb; ++j)
+                weighted[base + (size_t)j] = w_dv[pt] * b_val[base + (size_t)j];
+        }
+        rc = aim_dgemm(1, 0, nb, nb, (int32_t)n_pts, 1.0, b_val, weighted, 0.0, ws->S);
+        if (rc == AIM_OK) {
+            for (size_t pt = 0; pt < n_pts; ++pt) {
+                size_t base = pt * (size_t)nb;
+                for (int j = 0; j < nb; ++j)
+                    weighted[base + (size_t)j] = w_xkin[pt] * b_dxi[base + (size_t)j];
+            }
+            rc = aim_dgemm(1, 0, nb, nb, (int32_t)n_pts, 1.0, b_dxi, weighted, 0.0, ws->T);
+        }
+        if (rc == AIM_OK) {
+            for (size_t pt = 0; pt < n_pts; ++pt) {
+                size_t base = pt * (size_t)nb;
+                for (int j = 0; j < nb; ++j)
+                    weighted[base + (size_t)j] = w_ekin[pt] * b_det[base + (size_t)j];
+            }
+            rc = aim_dgemm(1, 0, nb, nb, (int32_t)n_pts, 1.0, b_det, weighted, 1.0, ws->T);
+        }
+        if (rc == AIM_OK) {
+            for (size_t pt = 0; pt < n_pts; ++pt) {
+                size_t base = pt * (size_t)nb;
+                for (int j = 0; j < nb; ++j)
+                    weighted[base + (size_t)j] = weights_cent[pt] * b_val[base + (size_t)j];
+            }
+            rc = aim_dgemm(1, 0, nb, nb, (int32_t)n_pts, 1.0, b_val, weighted, 1.0, ws->T);
+        }
+        if (rc == AIM_OK) {
+            for (size_t pt = 0; pt < n_pts; ++pt) {
+                size_t base = pt * (size_t)nb;
+                for (int j = 0; j < nb; ++j)
+                    weighted[base + (size_t)j] = weights_vne[pt] * b_val[base + (size_t)j];
+            }
+            rc = aim_dgemm(1, 0, nb, nb, (int32_t)n_pts, 1.0, b_val, weighted, 0.0, ws->V);
+        }
+        if (rc == AIM_OK) {
+            for (int i = 0; i < nb; ++i) {
+                for (int j = i + 1; j < nb; ++j) {
+                    size_t ij = (size_t)i * (size_t)nb + (size_t)j;
+                    size_t ji = (size_t)j * (size_t)nb + (size_t)i;
+                    ws->S[ij] = ws->S[ji] = 0.5 * ws->S[ij] + 0.5 * ws->S[ji];
+                    ws->T[ij] = ws->T[ji] = 0.5 * ws->T[ij] + 0.5 * ws->T[ji];
+                    ws->V[ij] = ws->V[ji] = 0.5 * ws->V[ij] + 0.5 * ws->V[ji];
+                }
+            }
+        }
+    } else {
+        /* Each matrix row is independent. Every element sums quadrature points in the
+         * same fixed order, so OpenMP and serial builds produce bit-identical matrices. */
+        int row; /* declared here: OpenMP 2.0 (MSVC) allows no declaration in the loop it divides */
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
-    for (row = 0; row < nb; ++row) {
-        const int i = row;
-        for (int j = i; j < nb; ++j) {
-            double s = 0.0, t = 0.0, v = 0.0;
-            for (size_t pt = 0; pt < n_pts; ++pt) {
-                size_t pt_basis = pt * (size_t)nb;
-                double vi = b_val[pt_basis + (size_t)i];
-                double dxi_i = b_dxi[pt_basis + (size_t)i];
-                double det_i = b_det[pt_basis + (size_t)i];
-                double vj = b_val[pt_basis + (size_t)j];
-                s += w_dv[pt] * vi * vj;
-                t += w_xkin[pt] * dxi_i * b_dxi[pt_basis + (size_t)j]
-                   + w_ekin[pt] * det_i * b_det[pt_basis + (size_t)j]
-                   + weights_cent[pt] * vi * vj;
-                v += weights_vne[pt] * vi * vj;
+        for (row = 0; row < nb; ++row) {
+            const int i = row;
+            for (int j = i; j < nb; ++j) {
+                double s = 0.0, t = 0.0, v = 0.0;
+                for (size_t pt = 0; pt < n_pts; ++pt) {
+                    size_t pt_basis = pt * (size_t)nb;
+                    double vi = b_val[pt_basis + (size_t)i];
+                    double dxi_i = b_dxi[pt_basis + (size_t)i];
+                    double det_i = b_det[pt_basis + (size_t)i];
+                    double vj = b_val[pt_basis + (size_t)j];
+                    s += w_dv[pt] * vi * vj;
+                    t += w_xkin[pt] * dxi_i * b_dxi[pt_basis + (size_t)j]
+                       + w_ekin[pt] * det_i * b_det[pt_basis + (size_t)j]
+                       + weights_cent[pt] * vi * vj;
+                    v += weights_vne[pt] * vi * vj;
+                }
+                ws->S[(size_t)i * (size_t)nb + (size_t)j] = s;
+                ws->T[(size_t)i * (size_t)nb + (size_t)j] = t;
+                ws->V[(size_t)i * (size_t)nb + (size_t)j] = v;
             }
-            ws->S[(size_t)i * (size_t)nb + (size_t)j] = s;
-            ws->T[(size_t)i * (size_t)nb + (size_t)j] = t;
-            ws->V[(size_t)i * (size_t)nb + (size_t)j] = v;
         }
     }
+    free(weighted);
     free(scratch);
+    if (rc != AIM_OK) return rc;
 
     for (int i = 0; i < nb; ++i) {
         for (int j = i; j < nb; ++j) {
@@ -331,7 +395,7 @@ static int aim_solve_prolate_channel(
         }
     }
 
-    int32_t rc = aim_dsyev(nb, ws->S, ws->evals_s, ws->evecs_s);
+    rc = aim_dsyev(nb, ws->S, ws->evals_s, ws->evecs_s);
     if (rc != AIM_OK) return rc;
     double s_max = ws->evals_s[nb - 1];
     int32_t nk = 0;
@@ -346,41 +410,22 @@ static int aim_solve_prolate_channel(
     }
     if (nk <= 0) return AIM_ERR_CONVERGE;
 
-    /* H_orth[nk x nk] = X^T * H * X */
-    memset(ws->tmp, 0, sizeof(ws->tmp));
-    for (int i = 0; i < nb; ++i) {
-        for (int p = 0; p < nb; ++p) {
-            double hip = ws->H[i * nb + p];
-            for (int k = 0; k < nk; ++k) {
-                ws->tmp[i * nk + k] += hip * ws->X[p * nb + k];
-            }
-        }
-    }
+    /* Pack the retained columns so the shared row-major math interface can hand both products to BLAS. */
+    for (int i = 0; i < nb; ++i)
+        for (int k = 0; k < nk; ++k) ws->evecs_s[i * nk + k] = ws->X[i * nb + k];
+    rc = aim_dgemm(0, 0, nb, nk, nb, 1.0, ws->H, ws->evecs_s, 0.0, ws->tmp);
+    if (rc != AIM_OK) return rc;
     double *H_orth = ws->S; /* reuse buffer */
-    for (int a = 0; a < nk; ++a) {
-        for (int b = a; b < nk; ++b) {
-            double s = 0.0;
-            for (int i = 0; i < nb; ++i) {
-                s += ws->X[i * nb + a] * ws->tmp[i * nk + b];
-            }
-            H_orth[a * nk + b] = s;
-            H_orth[b * nk + a] = s;
-        }
-    }
+    rc = aim_dgemm(1, 0, nk, nk, nb, 1.0, ws->evecs_s, ws->tmp, 0.0, H_orth);
+    if (rc != AIM_OK) return rc;
     rc = aim_dsyev(nk, H_orth, E_el_out, ws->evecs_s);
     if (rc != AIM_OK) return rc;
 
-    /* C_out[i * nk + state] (stored column-per-state in stride nb: C_out[state * nb + i] for convenient vector access!) */
-    memset(C_out, 0, (size_t)(nb * nb) * sizeof(double));
-    for (int st = 0; st < nk; ++st) {
-        for (int i = 0; i < nb; ++i) {
-            double s = 0.0;
-            for (int k = 0; k < nk; ++k) {
-                s += ws->X[i * nb + k] * ws->evecs_s[k * nk + st];
-            }
-            C_out[st * nb + i] = s;
-        }
-    }
+    /* Repack X after the eigensolver has reused its former storage for the reduced eigenvectors. */
+    for (int i = 0; i < nb; ++i)
+        for (int k = 0; k < nk; ++k) ws->tmp[i * nk + k] = ws->X[i * nb + k];
+    rc = aim_dgemm(1, 1, nk, nb, nk, 1.0, ws->evecs_s, ws->tmp, 0.0, C_out);
+    if (rc != AIM_OK) return rc;
     *n_keep_out = nk;
 
     if (T0_out && V0_out) {

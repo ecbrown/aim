@@ -67,6 +67,7 @@ static aim_wfn *load_edit(const char *text, const char *from, const char *to, co
 }
 
 static void test_wfx_state_identity(aim_ctx *ctx, const char *base_text);
+static char *with_extended_state_blocks_n(const char *text, int32_t n_mo, const char *blocks);
 
 static int32_t write_text_file(const char *path, const char *text)
 {
@@ -269,6 +270,111 @@ static void test_4c_imaginary_density_oracle(void)
         }
         free(large_count);
     }
+}
+
+/* Two normalized s Gaussians at z = +/-1, each occupied once in a different spin channel. */
+static void test_large_only_spinor_operators(aim_ctx *ctx)
+{
+    const double pi = 3.14159265358979323846;
+    const double norm = pow(2.0 / pi, 0.75);
+    char body[2048];
+    snprintf(body, sizeof(body),
+        "<Number of Nuclei>2</Number of Nuclei>\n<Number of Electrons>2</Number of Electrons>\n"
+        "<Number of Primitives>2</Number of Primitives>\n<Nuclear Charges>1 1</Nuclear Charges>\n"
+        "<Nuclear Cartesian Coordinates>0 0 -1 0 0 1</Nuclear Cartesian Coordinates>\n"
+        "<Primitive Centers>1 2</Primitive Centers>\n<Primitive Types>1 1</Primitive Types>\n"
+        "<Primitive Exponents>1 1</Primitive Exponents>\n<Relativistic Hamiltonian>2C-X2C</Relativistic Hamiltonian>\n"
+        "<Small Component Primitive Count>0</Small Component Primitive Count>\n<Kramers Spinor Count>2</Kramers Spinor Count>\n"
+        "<Quaternion Kramers Spinor Basis>\n<Spinor Number>1</Spinor Number>\n1 1 -0.5 10D-1 -1\n"
+        "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>%.17g 0 0 0 0 0 0 0</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+        "<Spinor Number>2</Spinor Number>\n1 -1 -0.5 1.0 -1\n"
+        "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>0 0 0 0 0 0 %.17g 0</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+        "</Quaternion Kramers Spinor Basis>\n", norm, norm);
+    const char *path = AIM_BINARY_DIR "/test_loader_large_only.wfx";
+    CHECK(write_text_file(path, body) == AIM_OK, "write large-component spinor fixture");
+    int32_t status;
+    aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
+    CHECK(d && status == AIM_OK, "load large-component spinor fixture, status %d", (int)status);
+    if (d) {
+        double n, t, vne, dipole[3], energy;
+        double expected_vne = -4.0 * sqrt(2.0 / pi) - erf(2.0 * sqrt(2.0));
+        CHECK(aim_4c_mol_ref_1e(ctx, d, &n, &t, &vne, dipole) == AIM_OK &&
+              fabs(n - 2.0) < 1e-12 && fabs(vne - expected_vne) < 1e-12 && fabs(dipole[2]) < 1e-12 &&
+              isnan(t), "large-component N %.12f, Vne %.12f, T %.12f", n, vne, t);
+        aim_kinetic_eval_fn eval = NULL;
+        aim_int scratch = 0;
+        aim_4c_atom_iqa atoms[2];
+        CHECK(aim_wfx_4c_density_as_kinetic_source(d, &eval, &scratch) == AIM_ERR_UNSUPPORTED && !eval,
+              "large-component state cannot supply the Dirac kinetic callback");
+        double pos[3] = {0}, j[3];
+        aim_4c_ias_flux_result flux;
+        CHECK(aim_wfx_4c_density_eval_current(d, pos, j) == AIM_ERR_UNSUPPORTED &&
+              aim_wfx_4c_density_eval_current_batch(ctx, d, 1, pos, j) == AIM_ERR_UNSUPPORTED &&
+              aim_wfx_4c_ias_current_flux(ctx, d, 0, 1, 1.0, 8, 8, &flux) == AIM_ERR_UNSUPPORTED,
+              "large-component state cannot supply a Dirac current or its flux");
+        CHECK(aim_wfx_4c_iqa(ctx, d, NULL, 2, atoms, NULL, NULL) == AIM_ERR_UNSUPPORTED &&
+              aim_4c_mol_ref_energy(ctx, d, AIM_4C_IQA_COULOMB, &energy) == AIM_ERR_UNSUPPORTED && isnan(energy),
+              "large-component state cannot supply the Dirac Hamiltonian expectation");
+        aim_wfx_4c_density_destroy(d);
+    }
+    const char *bad_occupations[] = {"1.0junk", "1.000000001", "0.999"};
+    for (size_t i = 0; i < sizeof(bad_occupations) / sizeof(bad_occupations[0]); ++i) {
+        char *bad = replace_text_once(body, "10D-1", bad_occupations[i]);
+        CHECK(bad && write_text_file(path, bad) == AIM_OK, "write invalid spinor occupation %s", bad_occupations[i]);
+        if (bad) {
+            d = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
+            CHECK(!d && status == AIM_ERR_PARSE, "refuse invalid spinor occupation %s", bad_occupations[i]);
+            aim_wfx_4c_density_destroy(d);
+            free(bad);
+        }
+    }
+    remove(path);
+}
+
+static void test_4c_nuclear_repulsion(aim_ctx *ctx)
+{
+    /* Empty electronic sector isolates the classical nucleus-nucleus energy.
+     * Deliberately diffuse nuclear densities distinguish the two operators. */
+    static const struct { double radius, charge; int32_t status; double energy; } cases[] = {
+        {2.0, 2.0, AIM_OK, 1.0}, {0.0, 2.0, AIM_ERR_RANGE, 0.0}, {0.0, 0.0, AIM_OK, 0.0}
+    };
+    const char *path = AIM_BINARY_DIR "/test_loader_4c_nuclear_repulsion.wfx";
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        char body[2048];
+        snprintf(body, sizeof(body),
+            "<Number of Nuclei>2</Number of Nuclei>\n<Number of Electrons>0</Number of Electrons>\n"
+            "<Number of Primitives>1</Number of Primitives>\n<Nuclear Charges>1 %g</Nuclear Charges>\n"
+            "<Nuclear Cartesian Coordinates>0 0 0 0 0 %g</Nuclear Cartesian Coordinates>\n"
+            "<Primitive Centers>1</Primitive Centers><Primitive Types>1</Primitive Types>\n"
+            "<Primitive Exponents>1</Primitive Exponents>\n<Relativistic Hamiltonian>4C-DC</Relativistic Hamiltonian>\n"
+            "<Nuclear Charge Distribution>GAUSSIAN</Nuclear Charge Distribution>\n"
+            "<Nuclear Gaussian Exponents>0.01 0.04</Nuclear Gaussian Exponents>\n"
+            "<Small Component Primitive Count>1</Small Component Primitive Count>\n"
+            "<Small Component Primitive Centers>1</Small Component Primitive Centers>\n"
+            "<Small Component Primitive Types>1</Small Component Primitive Types>\n"
+            "<Small Component Primitive Exponents>1</Small Component Primitive Exponents>\n"
+            "<Kramers Spinor Count>1</Kramers Spinor Count>\n<Quaternion Kramers Spinor Basis>\n"
+            "<Spinor Number>1</Spinor Number>\n1 1 -0.5 0 -1\n"
+            "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>1 0 0 0</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+            "<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>0 0 0 0</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+            "</Quaternion Kramers Spinor Basis>\n", cases[i].charge, cases[i].radius);
+        int32_t status;
+        CHECK(write_text_file(path, body) == AIM_OK, "write finite nuclei %zu", i);
+        aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
+        CHECK(d && status == AIM_OK, "load finite nuclei %zu, status %d", i, (int)status);
+        if (!d) continue;
+        double e;
+        status = aim_4c_mol_ref_energy(ctx, d, AIM_4C_IQA_COULOMB, &e);
+        CHECK(status == cases[i].status && (status == AIM_OK ? e == cases[i].energy : isnan(e)),
+              "nuclear energy %zu, status %d E %.12f", i, (int)status, e);
+        aim_4c_atom_iqa atoms[2];
+        aim_4c_iqa_report rep;
+        status = aim_wfx_4c_iqa(ctx, d, NULL, 2, atoms, NULL, &rep);
+        CHECK(status == cases[i].status && (status != AIM_OK || rep.sum_V_nn == cases[i].energy),
+              "regional nuclear repulsion %zu, status %d", i, (int)status);
+        aim_wfx_4c_density_destroy(d);
+    }
+    remove(path);
 }
 
 static void test_4c_selected_density(void)
@@ -557,6 +663,14 @@ static void test_open_shells(aim_ctx *ctx)
         w = load_edit(ext, NULL, NULL, NULL, NULL, &st);
         CHECK(w && tier_of(w) == AIM_XC_HF_EXCHANGE, "extended-orbital spin-free file: status %d tier %d", (int)st,
               (int)tier_of(w));
+        const char *out = AIM_BINARY_DIR "/test_loader_spinfree_speed.wfx";
+        if (w && aim_wfn_write_wfx3(w, out) == AIM_OK) {
+            char *roundtrip = read_all(out);
+            CHECK(roundtrip && strstr(roundtrip, "<Speed of Light au>\n 137\n</Speed of Light au>"),
+                  "spin-free WFX writer preserves source speed");
+            free(roundtrip);
+            remove(out);
+        } else CHECK(0, "write spin-free speed round trip");
         aim_wfn_destroy(w);
         free(ext);
     }
@@ -649,11 +763,15 @@ static void test_open_shells(aim_ctx *ctx)
     /* a closed shell written as a one-orbital active space (P2 = 2) is the same pair density */
     double u_hf[NPT];
     CHECK(u_iqa(ctx, he, u_hf) == AIM_OK, "He singlet integrand");
-    w = load_edit(closed, NULL, NULL, NULL, "<Active 2-RDMs>\n 1\n 1\n<2RDM Block>\n 1\n 2.0\n</2RDM Block>\n</Active 2-RDMs>\n",
-                  &st);
+    char *closed_state = with_extended_state_blocks_n(
+        closed, 1, "<RDM Block>\n 1 CI_UNRELAXED\n 2\n</RDM Block>\n");
+    CHECK(closed_state != NULL, "state-linked closed-shell 1-RDM fixture");
+    w = load_edit(closed_state, NULL, NULL, NULL,
+                  "<Active 2-RDMs>\n 1\n 1\n<2RDM Block>\n 1\n 2.0\n</2RDM Block>\n</Active 2-RDMs>\n", &st);
     CHECK(w && tier_of(w) == AIM_XC_EXACT_2RDM, "one-orbital 2-RDM: tier %d", (int)tier_of(w));
     check_same_u(ctx, w, u_hf, "one-orbital 2-RDM");
     aim_wfn_destroy(w);
+    free(closed_state);
     free(closed);
     aim_wfn_destroy(he);
 
@@ -683,28 +801,36 @@ static char *with_section(const char *text, const char *section)
 #define STATE_RDM(state, kind, a, b, c, d) \
     "<RDM Block>\n " state " " kind "\n " a " " b "\n " c " " d "\n</RDM Block>\n"
 
-static char *with_extended_state_blocks(const char *text, const char *blocks)
+static char *with_extended_state_blocks_n(const char *text, int32_t n_mo, const char *blocks)
 {
+    if (!text || !blocks || n_mo <= 0) return NULL;
     static const char *mo_open = "<Molecular Orbital Primitive Coefficients>";
     static const char *mo_close = "</Molecular Orbital Primitive Coefficients>";
     const char *mo = strstr(text, mo_open);
     if (!mo) return NULL;
     mo += strlen(mo_open);
     const char *end = strstr(mo, mo_close);
-    if (!end || !strstr(mo, "<MO Number>\n 2\n</MO Number>")) return NULL;
-
-    static const char prefix[] = "<Extended MO Count>\n 2\n</Extended MO Count>\n"
-                                 "<Extended MO Primitive Coefficients>";
+    if (!end) return NULL;
+    char prefix[128], mo_number[64];
+    if (snprintf(mo_number, sizeof(mo_number), "<MO Number>\n %d\n</MO Number>", (int)n_mo) < 0 ||
+        !strstr(mo, mo_number) ||
+        snprintf(prefix, sizeof(prefix), "<Extended MO Count>\n %d\n</Extended MO Count>\n"
+                 "<Extended MO Primitive Coefficients>", (int)n_mo) < 0) return NULL;
     static const char between[] = "</Extended MO Primitive Coefficients>\n<State Specific 1-RDMs>\n";
     static const char suffix[] = "</State Specific 1-RDMs>\n";
     size_t coeff_n = (size_t)(end - mo);
-    size_t extra_cap = sizeof(prefix) - 1 + coeff_n + sizeof(between) - 1 + strlen(blocks) + sizeof(suffix);
+    size_t extra_cap = strlen(prefix) + coeff_n + sizeof(between) - 1 + strlen(blocks) + sizeof(suffix);
     char *extra = (char *)calloc(extra_cap, 1);
     if (!extra) return NULL;
     snprintf(extra, extra_cap, "%s%.*s%s%s%s", prefix, (int)coeff_n, mo, between, blocks, suffix);
     char *result = with_section(text, extra);
     free(extra);
     return result;
+}
+
+static char *with_extended_state_blocks(const char *text, const char *blocks)
+{
+    return with_extended_state_blocks_n(text, 2, blocks);
 }
 
 #define STATE_WFX_PATH AIM_BINARY_DIR "/test_loader_state.wfx"
@@ -1016,7 +1142,10 @@ static void test_incomplete(aim_ctx *ctx)
 #define P2_HEAD "<2RDM Block>\n 1\n"
 #define P2_L1 " 1.9 0 0 0\n"
 #define P2_REST " 0 -0.43588989435406735 0 0\n 0 0 -0.43588989435406735 0\n 0 0 0 0.1\n"
-    char *cas = with_section(occ, A2(P2_HEAD P2_L1 P2_REST "</2RDM Block>\n"));
+    char *occ_state = with_extended_state_blocks(
+        occ, STATE_RDM("1", "CI_UNRELAXED", "1.9", "0", "0", "0.1"));
+    char *cas = with_section(occ_state, A2(P2_HEAD P2_L1 P2_REST "</2RDM Block>\n"));
+    free(occ_state);
     aim_wfn *w = load_edit(cas, NULL, NULL, NULL, NULL, &st);
     CHECK(w && tier_of(w) == AIM_XC_EXACT_2RDM, "complete 2-RDM: status %d tier %d", (int)st, (int)tier_of(w));
     double ref[NPT] = {0};
@@ -1066,29 +1195,29 @@ static void test_incomplete(aim_ctx *ctx)
 
     /* one-particle data */
     check_refused(cas, "</2RDM Block>", "<End of WFX File>", "", "file ending inside the 2-RDM");
-    check_refused(cas, "<Molecular Orbital Occupation Numbers>", "</Molecular Orbital Occupation Numbers>",
+    check_refused(occ, "<Molecular Orbital Occupation Numbers>", "</Molecular Orbital Occupation Numbers>",
                   "<Molecular Orbital Occupation Numbers>\n</Molecular Orbital Occupation Numbers>", "no occupations");
-    check_refused(cas, "<Molecular Orbital Occupation Numbers>", "</Molecular Orbital Occupation Numbers>",
+    check_refused(occ, "<Molecular Orbital Occupation Numbers>", "</Molecular Orbital Occupation Numbers>",
                   "<Molecular Orbital Occupation Numbers>\n 1.9 NaN\n</Molecular Orbital Occupation Numbers>",
                   "NaN occupation");
-    check_refused(cas, "<Molecular Orbital Occupation Numbers>", "</Molecular Orbital Occupation Numbers>",
+    check_refused(occ, "<Molecular Orbital Occupation Numbers>", "</Molecular Orbital Occupation Numbers>",
                   "<Molecular Orbital Occupation Numbers>\n 0.9 0.1\n</Molecular Orbital Occupation Numbers>",
                   "electron count against the header");
-    check_refused(cas, "<Nuclear Charges>", "</Nuclear Charges>", "<Nuclear Charges>\n</Nuclear Charges>",
+    check_refused(occ, "<Nuclear Charges>", "</Nuclear Charges>", "<Nuclear Charges>\n</Nuclear Charges>",
                   "no nuclear charge");
-    check_refused(cas, "<Primitive Exponents Lx Ly Lz>", "</Primitive Exponents Lx Ly Lz>",
+    check_refused(occ, "<Primitive Exponents Lx Ly Lz>", "</Primitive Exponents Lx Ly Lz>",
                   "<Primitive Exponents Lx Ly Lz>\n 0 0 0\n</Primitive Exponents Lx Ly Lz>", "short Lx Ly Lz");
     {
-        const char *l = strstr(cas, "<Primitive Exponents Lx Ly Lz>") + strlen("<Primitive Exponents Lx Ly Lz>");
-        char *bad_l = (char *)calloc(strlen(cas) + 1, 1);
-        strcpy(bad_l, cas);
-        memcpy(bad_l + (l - cas), "\n 9 ", 4);
+        const char *l = strstr(occ, "<Primitive Exponents Lx Ly Lz>") + strlen("<Primitive Exponents Lx Ly Lz>");
+        char *bad_l = (char *)calloc(strlen(occ) + 1, 1);
+        strcpy(bad_l, occ);
+        memcpy(bad_l + (l - occ), "\n 9 ", 4);
         check_refused(bad_l, NULL, NULL, NULL, "angular momentum out of range");
         free(bad_l);
     }
-    check_refused(cas, "<MO Number>\n 2\n</MO Number>", "</Molecular Orbital Primitive Coefficients>",
+    check_refused(occ, "<MO Number>\n 2\n</MO Number>", "</Molecular Orbital Primitive Coefficients>",
                   "</Molecular Orbital Primitive Coefficients>", "a missing orbital");
-    check_refused(cas, "<End of WFX File>", NULL, "", "no end marker");
+    check_refused(occ, "<End of WFX File>", NULL, "", "no end marker");
     /* a state-specific 1-RDM section cut short */
     s = with_section(occ, "<Extended MO Count>\n 2\n</Extended MO Count>\n<State Specific 1-RDMs>\n<RDM Block>\n"
                           " 1  CI_UNRELAXED\n 1.9 0\n</RDM Block>\n</State Specific 1-RDMs>\n");
@@ -1539,6 +1668,21 @@ static void test_4c_iqa_closed_shell_2e_analytical_breit(aim_ctx *ctx)
     int32_t tier = -1;
     CHECK(aim_wfx_4c_density_xc_info(d, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_HF_EXCHANGE,
           "2e xc_info HF_EXCHANGE (tier=%d)", (int)tier);
+    char *ks = replace_text_once(wfx, "<Kramers Spinor Count>",
+        "<AIM Exchange-Correlation Functional>LDA</AIM Exchange-Correlation Functional>\n<Kramers Spinor Count>");
+    const char *ks_path = AIM_BINARY_DIR "/test_loader_4c_ks.wfx";
+    CHECK(ks && write_text_file(ks_path, ks) == AIM_OK, "write KS orbitals without pair data");
+    if (ks) {
+        aim_wfx_4c_density *ks_density = aim_wfx_4c_density_load_state(ks_path, 1, "DHF", &st);
+        double energy;
+        CHECK(ks_density && aim_wfx_4c_density_xc_info(ks_density, &tier, NULL, NULL) == AIM_OK &&
+              tier == AIM_XC_UNAVAILABLE &&
+              aim_4c_mol_ref_energy(ctx, ks_density, AIM_4C_IQA_COULOMB, &energy) == AIM_ERR_UNSUPPORTED,
+              "a KS projector alone cannot determine the interacting pair energy");
+        aim_wfx_4c_density_destroy(ks_density);
+        free(ks);
+        remove(ks_path);
+    }
 
     aim_basin_flow_options fopts = {1e-12, 2e-8, 1e-6, 1024, 1024};
     aim_4c_iqa_options iopts = {0, 0, AIM_SYM_C1, NULL, NULL, &fopts};
@@ -1553,6 +1697,16 @@ static void test_4c_iqa_closed_shell_2e_analytical_breit(aim_ctx *ctx)
     const double ref_gaunt = 0.03534083073653016;
     const double ref_ret = -0.001016019439526106;
     const double ref_breit = 0.03432481129700405;
+    const double ref_dc = ref_T + ref_Vne + ref_coul_h + ref_coul_x;
+    double energy;
+    CHECK(aim_4c_mol_ref_energy(ctx, d, AIM_4C_IQA_COULOMB, &energy) == AIM_OK &&
+          fabs(energy - ref_dc) < 1e-11, "analytic DC %.12f", energy);
+    CHECK(aim_4c_mol_ref_energy(ctx, d, AIM_4C_IQA_GAUNT, &energy) == AIM_OK &&
+          fabs(energy - (ref_dc + ref_gaunt)) < 1e-11, "analytic DCG %.12f", energy);
+    CHECK(aim_4c_mol_ref_energy(ctx, d, AIM_4C_IQA_BREIT, &energy) == AIM_OK &&
+          fabs(energy - (ref_dc + ref_breit)) < 1e-11, "analytic DCB %.12f", energy);
+    CHECK(aim_4c_mol_ref_energy(ctx, d, AIM_4C_IQA_BREIT | AIM_4C_IQA_COULOMB, &energy) == AIM_ERR_ARG &&
+          isnan(energy), "refuse a bitmask as the single whole-molecule operator selector");
 
     CHECK(fabs(atom.N - 2.0) < 1e-6, "2e N=%.9f vs 2.0", atom.N);
     CHECK(fabs(atom.T_dirac - ref_T) < 1e-5, "2e T_Dirac=%.9f vs %.9f", atom.T_dirac, ref_T);
@@ -1581,6 +1735,88 @@ static void test_4c_iqa_closed_shell_2e_analytical_breit(aim_ctx *ctx)
           rep.sum_dipole[2] - rep.ref_dipole[2]);
 
     aim_wfx_4c_density_destroy(d);
+}
+
+static void test_project_state_with_second_state_pair(const char *one_state_wfx)
+{
+    /* Move the correlated state, including its 2-RDM, to ordinal two. The
+     * first state's complementary occupations can arise from the orthogonal CI state. */
+    char *second = replace_text_once(one_state_wfx, "\n 1 CI_UNRELAXED 4\n", "\n 2 CI_UNRELAXED 4\n");
+    char *paired = replace_text_once(second, "\n 1 CI_UNRELAXED_GAMMA_APRQ 4\n",
+                                     "\n 2 CI_UNRELAXED_GAMMA_APRQ 4\n");
+    free(second);
+    char *two_roots = replace_text_once(paired, "\n 1 4 4\n<Active Spinor Map>",
+                                        "\n 2 4 4\n<Active Spinor Map>");
+    free(paired);
+    const char ci_projector[] = "<Real Part>\n1 0 0 0  0 1 0 0  0 0 0 0  0 0 0 0\n</Real Part>\n"
+                                "<Imag Part>\n0 0 0 0  0 0 0 0  0 0 0 0  0 0 0 0\n</Imag Part>\n";
+    const char relaxed[] = "<Real Part>\n0.1 0 0 0  0 0.1 0 0  0 0 0.9 0  0 0 0 0.9\n</Real Part>\n"
+                           "<Imag Part>\n0 0 0 0  0 0 0 0  0 0 0 0  0 0 0 0\n</Imag Part>\n";
+    char extra[512];
+    snprintf(extra, sizeof(extra), "<KRDM Block>\n 1 CI_UNRELAXED 4\n%s</KRDM Block>\n"
+             "<KRDM Block>\n 1 ZVEC_RELAXED 4\n%s</KRDM Block>\n</Kramers State Specific Spinor 1-RDMs>",
+             ci_projector, relaxed);
+    char *mixed = replace_text_once(two_roots, "</Kramers State Specific Spinor 1-RDMs>", extra);
+    free(two_roots);
+    char *without_functional = replace_text_once(mixed,
+        "<AIM Exchange-Correlation Functional>LDA</AIM Exchange-Correlation Functional>\n", "");
+    free(mixed);
+    const char *path = AIM_BINARY_DIR "/test_loader_4c_second_state_pair.wfx";
+    char *independent_pair = without_functional ? replace_text_once(
+        without_functional,
+        "<K2RDM Block>\n 2 CI_UNRELAXED_GAMMA_APRQ 4\n",
+        "<K2RDM Block>\n 1 CI_UNRELAXED_GAMMA_APRQ 4\n") : NULL;
+    int wrote = without_functional && write_text_file(path, without_functional) == AIM_OK;
+    free(without_functional);
+    CHECK(wrote, "write both state-one densities and the state-two pair");
+    if (!wrote) { free(independent_pair); return; }
+
+    int32_t st = 0, state = 0, root = 0, sym = 0, tier = -1;
+    char kind[64];
+    double n, trace;
+    aim_wfx_4c_density *d = aim_wfx_4c_density_load_project_state(path, &st);
+    CHECK(d && st == AIM_OK && aim_wfx_4c_density_get_state(d, &state, kind, sizeof(kind), &root, &sym,
+          &n, &trace) == AIM_OK && state == 1 && strcmp(kind, "ZVEC_RELAXED") == 0 &&
+          aim_wfx_4c_density_xc_info(d, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_UNAVAILABLE,
+          "prefer the first state's relaxed density when only the second state supplies its 2-RDM");
+    aim_wfx_4c_density_destroy(d);
+    d = aim_wfx_4c_density_load_state(path, 1, "CI_UNRELAXED", &st);
+    const double p1[3] = {0.2, -0.3, 0.45}, p2[3] = {-0.15, 0.25, -0.6};
+    double rho2 = 0.0;
+    CHECK(d && st == AIM_OK && aim_wfx_4c_density_xc_info(d, &tier, NULL, NULL) == AIM_OK &&
+          tier == AIM_XC_UNAVAILABLE &&
+          aim_wfx_4c_density_eval_pair_density(d, 1, p1, p2, &rho2, NULL, NULL) == AIM_ERR_UNSUPPORTED,
+          "an idempotent first-state 1-RDM cannot borrow the second state's active 2-RDM");
+    aim_wfx_4c_density_destroy(d);
+    d = aim_wfx_4c_density_load_state(path, 2, "CI_UNRELAXED", &st);
+    CHECK(d && st == AIM_OK && aim_wfx_4c_density_xc_info(d, &tier, NULL, NULL) == AIM_OK &&
+          tier == AIM_XC_EXACT_2RDM, "the second state's explicit selection retains its exact pair");
+    aim_wfx_4c_density_destroy(d);
+
+    /* The AIM state catalog can link state 2's rank-1 block at ordinal 2 to its
+     * rank-2 block at ordinal 1. The new pair-aware API must honor both links. */
+    const char *path_independent = AIM_BINARY_DIR "/test_loader_4c_independent_rdm_ordinals.wfx";
+    int wrote_independent = independent_pair &&
+        write_text_file(path_independent, independent_pair) == AIM_OK;
+    free(independent_pair);
+    CHECK(wrote_independent, "write state-2 1-RDM ordinal 2 / 2-RDM ordinal 1 fixture");
+    if (wrote_independent) {
+        d = aim_wfx_4c_density_load_state_pair(path_independent, 2, "CI_UNRELAXED", 1, &st);
+        double pair_rho = 0.0;
+        CHECK(d && st == AIM_OK && aim_wfx_4c_density_xc_info(d, &tier, NULL, NULL) == AIM_OK &&
+              tier == AIM_XC_EXACT_2RDM &&
+              aim_wfx_4c_density_eval_pair_density(d, 1, p1, p2, &pair_rho, NULL, NULL) == AIM_OK &&
+              fabs(pair_rho - 0.5069231980921238) < 1e-12,
+              "state 2 links rank-1 ordinal 2 to rank-2 ordinal 1 (tier=%d rho=%.15f)",
+              tier, pair_rho);
+        aim_wfx_4c_density_destroy(d);
+
+        d = aim_wfx_4c_density_load_state_pair(path_independent, 2, "CI_UNRELAXED", 0, &st);
+        CHECK(d && st == AIM_OK && aim_wfx_4c_density_xc_info(d, &tier, NULL, NULL) == AIM_OK &&
+              tier == AIM_XC_UNAVAILABLE,
+              "an explicit zero pair ordinal does not borrow another rank's ordinal");
+        aim_wfx_4c_density_destroy(d);
+    }
 }
 
 static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
@@ -1679,6 +1915,28 @@ static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
               "fractional 1-RDM refuses 4c IQA");
         aim_wfx_4c_density_destroy(du);
     }
+    const char *original_diagonal = "0.9 0 0 0  0 0.9 0 0  0 0 0.1 0  0 0 0 0.1";
+    static const struct { const char *matrix; int32_t tier; } projectors[] = {
+        {"0.9999 0 0 0  0 0.9999 0 0  0 0 0.0001 0  0 0 0 0.0001", AIM_XC_UNAVAILABLE},
+        {"0.666666666666667 0.471404520791032 0 0  0.471404520791032 0.333333333333333 0 0  "
+         "0 0 1 0  0 0 0 0", AIM_XC_HF_EXCHANGE}
+    };
+    for (size_t k = 0; k < sizeof(projectors) / sizeof(projectors[0]); ++k) {
+        char *text = replace_text_once(hdr, original_diagonal, projectors[k].matrix);
+        CHECK(text && write_text_file(path_unavail, text) == AIM_OK, "write pair projector %zu", k);
+        if (!text) continue;
+        free(text);
+        du = aim_wfx_4c_density_load_state(path_unavail, 1, "CI_UNRELAXED", &st);
+        int32_t tier;
+        CHECK(du && aim_wfx_4c_density_xc_info(du, &tier, NULL, NULL) == AIM_OK && tier == projectors[k].tier,
+              "classify pair density for projector %zu", k);
+        if (du && projectors[k].tier == AIM_XC_UNAVAILABLE) {
+            double energy;
+            CHECK(aim_4c_mol_ref_energy(ctx, du, AIM_4C_IQA_COULOMB, &energy) == AIM_ERR_UNSUPPORTED && isnan(energy),
+                  "nearly occupied spinors do not fix the pair energy");
+        }
+        aim_wfx_4c_density_destroy(du);
+    }
 
     char *full = (char *)malloc(strlen(hdr) + 8192);
     CHECK(full != NULL, "alloc full K2RDM wfx");
@@ -1695,7 +1953,9 @@ static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
     strcat(full, "</Imag Part>\n</K2RDM Block>\n</Kramers State Specific Active 2-RDMs>\n");
 
     const char *path_k2 = AIM_BINARY_DIR "/test_loader_4c_k2rdm.wfx";
+    strcat(full, "<AIM Exchange-Correlation Functional>LDA</AIM Exchange-Correlation Functional>\n");
     CHECK(write_text_file(path_k2, full) == AIM_OK, "write correlated K2RDM wfx");
+    test_project_state_with_second_state_pair(full);
     free(full);
 
     aim_wfx_4c_density *dk = aim_wfx_4c_density_load_state(path_k2, 1, "CI_UNRELAXED", &st);
@@ -1704,7 +1964,7 @@ static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
 
     int32_t ktier = -1;
     CHECK(aim_wfx_4c_density_xc_info(dk, &ktier, NULL, NULL) == AIM_OK && ktier == AIM_XC_EXACT_2RDM,
-          "K2RDM xc_info EXACT_2RDM (tier=%d)", (int)ktier);
+          "explicit physical K2RDM determines the pair even with a functional label (tier=%d)", (int)ktier);
 
     const double p1[3] = {0.2, -0.3, 0.45}, p2[3] = {-0.15, 0.25, -0.6};
     double rho2 = 0.0, rho2_h = 0.0, rho2_xc = 0.0;
@@ -1841,11 +2101,77 @@ static void test_4c_iqa_finite_nucleus_and_closure(aim_ctx *ctx)
         CHECK(rep.finite_nucleus == 1 && rep.closure_verified == 1,
               "finite-nucleus flags (%d, %d)", (int)rep.finite_nucleus, (int)rep.closure_verified);
         CHECK(fabs(rep.ref_energy_total - (-2.718281828)) < 1e-12, "state energy parsed %.12f", rep.ref_energy_total);
+        /* The occupied Kramers pair has S = norm (i kS1 z, kS2 (i x - y)) exp(-alpha r²)
+         * and its partner. Each squared Cartesian moment is the s overlap divided by 4 alpha. */
+        double pair_norm = 2.0 * norm * norm * pow(3.14159265358979323846 / (2.0 * alpha), 1.5);
+        double small_pop = pair_norm * (kS1 * kS1 + 2.0 * kS2 * kS2) / (4.0 * alpha);
+        double t_exact = 10.0 * pair_norm * (kS1 + 2.0 * kS2) - 200.0 * small_pop;
+        CHECK(fabs(rep.ref_T_dirac - t_exact) < 1e-10, "Dirac kinetic Gaussian integral %.12f vs %.12f",
+              rep.ref_T_dirac, t_exact);
         CHECK(rep.ref_V_ne > -7.721771693127974 && rep.ref_V_ne < -7.0 &&
               fabs(rep.closure_residual_V_ne) < 1e-5,
               "finite-nucleus V_ne shifted & closed (sum=%.9f ref=%.9f dV=%.2e)",
               rep.sum_V_ne, rep.ref_V_ne, rep.closure_residual_V_ne);
         aim_wfx_4c_density_destroy(d);
+    }
+
+    /* Re-evaluate the same spinors with the standalone spelling emitted by HDF5.
+     * At the origin S vanishes and both spinors give norm² c (2 kS2 + kS1). */
+    static const struct {
+        const char *tags;
+        double expected_c;  /* zero expects a parse error */
+    } speeds[] = {
+        {"4C-DCB</Relativistic Hamiltonian>", AIM_C_AU},
+        {"4C-DCB</Relativistic Hamiltonian>\n<Speed of Light au>1D+1</Speed of Light au>", 10.0},
+        {"4C-DCB 10</Relativistic Hamiltonian>\n<Speed of Light au>10.0</Speed of Light au>", 10.0},
+        {"4C-DCB</Relativistic Hamiltonian>\n<Speed of Light au>10</Speed of Light au>\n"
+         "<Speed of Light au>10</Speed of Light au>", 10.0},
+        {"4C-DCB 10</Relativistic Hamiltonian>\n<Speed of Light au>11</Speed of Light au>", 0.0},
+        {"4C-DCB 10</Relativistic Hamiltonian>\n<Relativistic Hamiltonian>4C-DCB 11</Relativistic Hamiltonian>", 0.0},
+        {"4C-DCB 0</Relativistic Hamiltonian>", 0.0},
+        {"4C-DCB 10 extra</Relativistic Hamiltonian>", 0.0},
+        {"4C-DCB</Relativistic Hamiltonian>\n<Speed of Light au>nan</Speed of Light au>", 0.0},
+        {"4C-DCB</Relativistic Hamiltonian>\n<Speed of Light au>1e999</Speed of Light au>", 0.0},
+        {"4C-DCB</Relativistic Hamiltonian>\n<Speed of Light au>-10</Speed of Light au>", 0.0}
+    };
+    const char *speed_path = AIM_BINARY_DIR "/test_loader_4c_speed.wfx";
+    for (size_t i = 0; i < sizeof(speeds) / sizeof(speeds[0]); ++i) {
+        char *file = replace_text_once(body, "4C-DCB 10.0\n</Relativistic Hamiltonian>", speeds[i].tags);
+        CHECK(file && write_text_file(speed_path, file) == AIM_OK, "write speed fixture %zu", i);
+        if (!file) continue;
+        free(file);
+        d = aim_wfx_4c_density_load_state(speed_path, 1, "DHF", &st);
+        if (speeds[i].expected_c > 0.0) {
+            aim_kinetic_eval_fn eval = NULL;
+            aim_int n_scratch = 0;
+            const double origin[3] = {0.0};
+            double G = NAN, K = NAN;
+            double exact = 2.0 * norm * norm * speeds[i].expected_c * (2.0 * kS2 + kS1);
+            CHECK(d && st == AIM_OK && aim_wfx_4c_density_as_kinetic_source(d, &eval, &n_scratch) == AIM_OK,
+                  "load speed fixture %zu", i);
+            double *scratch = n_scratch > 0 ? calloc((size_t)n_scratch, sizeof(*scratch)) : NULL;
+            CHECK(scratch && eval && eval(d, origin, scratch, &G, &K) == AIM_OK &&
+                  fabs(G - exact) < 1e-11 && fabs(K - exact) < 1e-11,
+                  "pointwise Dirac kinetic for speed fixture %zu, %.12f vs %.12f", i, G, exact);
+            free(scratch);
+        } else {
+            CHECK(!d && st == AIM_ERR_PARSE, "refuse invalid speed fixture %zu, status %d", i, (int)st);
+        }
+        aim_wfx_4c_density_destroy(d);
+    }
+    remove(speed_path);
+
+    char *bad_angular = replace_text_once(body, "</Primitive Types>", "</Primitive Types>\n"
+        "<Primitive Exponents Lx Ly Lz>\n1000000000 1000000000 1000000000 1 0 0 0 1 0 0 0 1\n"
+        "</Primitive Exponents Lx Ly Lz>");
+    const char *angular_path = AIM_BINARY_DIR "/test_loader_4c_bad_angular.wfx";
+    CHECK(bad_angular && write_text_file(angular_path, bad_angular) == AIM_OK, "write oversized angular exponents");
+    if (bad_angular) {
+        d = aim_wfx_4c_density_load_state(angular_path, 1, "DHF", &st);
+        CHECK(!d && st == AIM_ERR_PARSE, "refuse overflowing angular momentum, status %d", (int)st);
+        aim_wfx_4c_density_destroy(d);
+        free(bad_angular);
+        remove(angular_path);
     }
 
     /* Negative validation checks: contradictory POINT+exponent and GAUSSIAN without exponents */
@@ -2013,6 +2339,8 @@ int main(void)
     test_incomplete(ctx);
     test_open_shell_molecule(ctx);
     test_4c_imaginary_density_oracle();
+    test_large_only_spinor_operators(ctx);
+    test_4c_nuclear_repulsion(ctx);
     test_4c_selected_density();
     test_4c_dhf_and_ghost();
     test_4c_dhf_flow_and_guide(ctx);

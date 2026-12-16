@@ -1,0 +1,115 @@
+% Copyright (C) 2026 Eric Brown
+\documentclass[border=5pt,tikz]{standalone}
+\usepackage{amsmath,amssymb}
+\usetikzlibrary{arrows.meta,calc,positioning}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{orange}{HTML}{A55427}
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}[
+  font=\small,
+  >=Stealth,
+  every node/.style={text=ink},
+  flow/.style={-{Stealth[length=2.0mm,width=1.4mm]},line width=0.95pt},
+  jflow/.style={-{Stealth[length=2.1mm,width=1.5mm]},orange,line width=1.15pt,densely dashed}
+]
+% =========================================================================
+% Situation A (Left): L_BO Organic Chemistry (Bader Right on Fixed Slices)
+% =========================================================================
+\begin{scope}[shift={(-4.35,0)}]
+  \fill[blue!6]   (-3.65,-2.5) rectangle (0.0,2.5);
+  \fill[teal!5]   ( 0.0,-2.5) rectangle (3.65,2.5);
+  \draw[ink!35]   (-3.65,-2.5) rectangle (3.65,2.5);
+
+  \node[font=\bfseries,anchor=south] at (0.0,2.62)
+    {Situation A: $\mathcal{L}_{\mathrm{BO}}$ Organic Ground State ($\nabla\rho\cdot\mathbf{n}=0$)};
+
+  % Side-on IAS
+  \draw[teal,line width=2.0pt] (0.0,-2.35) -- (0.0,2.35);
+  \node[teal,font=\bfseries\scriptsize,rotate=90,fill=white,inner sep=1.5pt] at (0.0,1.65)
+    {IAS ($\nabla\rho\cdot\mathbf{n}=0$)};
+
+  % Iso-density contours around nuclei A & B
+  \foreach \r in {0.42,0.78,1.18} {
+    \draw[ink!50,thin] (-1.85,0) ellipse ({\r*1.05} and {\r*0.92});
+    \draw[ink!50,thin] ( 1.85,0) ellipse ({\r*1.05} and {\r*0.92});
+  }
+  \draw[ink!40,thin] (-2.9,0) .. controls (-2.4,1.65) and (-0.4,1.35) .. (0,1.08)
+                     .. controls (0.4,1.35) and (2.4,1.65) .. (2.9,0)
+                     .. controls (2.4,-1.65) and (0.4,-1.35) .. (0,-1.08)
+                     .. controls (-0.4,-1.35) and (-2.4,-1.65) .. (-2.9,0);
+
+  % Gradient field lines curving tangent to IAS and converging to attractors
+  \foreach \sy in {1.75,1.05,-1.05,-1.75} {
+    \draw[flow,blue] (-0.22,\sy) .. controls (-0.26,\sy*0.55) and (-1.05,\sy*0.20) .. (-1.75,\sy*0.06);
+    \draw[flow,teal] ( 0.22,\sy) .. controls ( 0.26,\sy*0.55) and ( 1.05,\sy*0.20) .. ( 1.75,\sy*0.06);
+  }
+  \draw[flow,ink] (0.0, 2.2) -- (0.0, 0.22);
+  \draw[flow,ink] (0.0,-2.2) -- (0.0,-0.22);
+  \draw[flow,blue] (-0.25,0) -- (-1.68,0);
+  \draw[flow,teal] ( 0.25,0) -- ( 1.68,0);
+
+  % Nuclei & BCP
+  \fill[blue] (-1.85,0) circle (3.2pt) node[below=4pt,font=\scriptsize] {$\mathbf{R}_A$};
+  \fill[teal] ( 1.85,0) circle (3.2pt) node[below=4pt,font=\scriptsize] {$\mathbf{R}_B$};
+  \draw[fill=white,draw=ink,line width=0.9pt] (0,0) circle (2.8pt);
+  \node[font=\scriptsize,fill=white,inner sep=1pt] at (0,-0.32) {BCP};
+
+  \node[align=center,font=\scriptsize,anchor=north] at (0.0,-2.58)
+    {Pure $\nabla\rho$ streamlines never cross IAS; induced current $\mathbf{j}=\mathbf{0}$.\\
+     \emph{Clamped organic chemistry is practically exact on fixed slices.}};
+\end{scope}
+
+% =========================================================================
+% Situation B (Right): L_chem Dirac-Maxwell / Magnetic GIAO / State Inter.
+% =========================================================================
+\begin{scope}[shift={(4.35,0)}]
+  \fill[blue!6]   (-3.65,-2.5) rectangle (0.18,2.5);
+  \fill[orange!6] ( 0.18,-2.5) rectangle (3.65,2.5);
+  \draw[ink!35]   (-3.65,-2.5) rectangle (3.65,2.5);
+
+  \node[font=\bfseries,anchor=south] at (0.0,2.62)
+    {Situation B: $\mathcal{L}_{\mathrm{chem}}$ Dirac--Maxwell / GIAO Response ($\nabla J^0\cdot\mathbf{n}=0$)};
+
+  % Old rho_L-only reference IAS vs True J^0 = rho_L + rho_S IAS
+  \draw[ink!55,dotted,line width=1.1pt] (0.0,-2.35) -- (0.0,2.35);
+  \draw[teal,line width=2.0pt] (0.28,-2.35) .. controls (0.12,0) .. (0.28,2.35);
+  \node[teal,font=\bfseries\scriptsize,rotate=90,fill=white,inner sep=1.5pt] at (0.20,1.55)
+    {4c $J^0$ IAS ($\nabla J^0\cdot\mathbf{n}=0$)};
+
+  % Iso-J^0 contours slightly shifted toward heavier / scalar-coupled side
+  \foreach \r in {0.44,0.82,1.22} {
+    \draw[ink!45,thin] (-1.85,0) ellipse ({\r*1.08} and {\r*0.90});
+    \draw[ink!45,thin] ( 1.85,0) ellipse ({\r*0.95} and {\r*0.90});
+  }
+
+  % Induced magnetic/transition current J^(1) piercing ACROSS the IAS!
+  \draw[jflow] (-2.7, 0.95) .. controls (-1.2, 1.45) and (1.1, 1.35) .. (2.6, 0.85);
+  \draw[jflow] (-2.6, 0.35) .. controls (-0.8, 0.65) and (0.9, 0.60) .. (2.5, 0.32);
+  \draw[jflow] ( 2.5,-0.55) .. controls ( 0.9,-0.88) and (-0.9,-0.92) .. (-2.5,-0.52);
+
+  % Intra-basin local Keith circulation loop
+  \draw[-{Stealth[length=1.9mm]},blue,line width=1.05pt]
+    (-1.85,0.68) arc[start angle=90,end angle=410,radius=0.68cm];
+  \node[blue,font=\scriptsize,align=center,fill=white,inner sep=1.2pt] at (-2.15,-1.55)
+    {Local moment\\[-1pt]$(\mathbf{r}-\mathbf{R}_A)\times\mathbf{J}^{(1)}$};
+
+  % Surface-flux transfer callout
+  \fill[orange] (0.18,0.58) circle (2.8pt);
+  \draw[-{Stealth},ink,line width=1.1pt] (0.18,0.58) -- (0.95,0.58) node[right,font=\scriptsize] {$\mathbf{n}$};
+  \node[orange,font=\bfseries\scriptsize,align=center,fill=white,inner sep=1.5pt] at (1.85,-1.55)
+    {Transport contribution\\[-1pt]$(\mathbf{R}_A-\mathbf{R}_0)\times\mathbf{F}_A$ ($\mathbf{J}^{(1)}\cdot\mathbf{n}\neq 0$)};
+
+  % Nuclei
+  \fill[blue] (-1.85,0) circle (3.2pt) node[below=4pt,font=\scriptsize] {$\mathbf{R}_A$};
+  \fill[orange] ( 1.85,0) circle (3.2pt) node[below=4pt,font=\scriptsize] {$\mathbf{R}_B$};
+  \draw[fill=white,draw=ink,line width=0.9pt] (0.18,0) circle (2.8pt);
+
+  \node[align=center,font=\scriptsize,anchor=north] at (0.0,-2.58)
+    {Field lines $\mathbf{J}^{(1)}$ pierce the IAS; open-boundary action fails without `K2'--`K3'.\\
+     \emph{Compare the sum of regional moments with the molecular moment.}};
+\end{scope}
+\end{tikzpicture}
+\end{document}

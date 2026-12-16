@@ -1,0 +1,4849 @@
+/*
+ * aim_fci.c — In-House Pure-C17 Slater-Determinant Full CI (with Barone EPR-II/
+ *             EPR-III Steep-Core Basis Library), Multicomponent Tensor-Product
+ *             NEO-FCI, & Stark Effect Closure Harness
+ *
+ * Pure ISO C17: zero VLAs, zero C99 _Complex, zero raw Fortran LAPACK symbols
+ * (uses exclusively libaim Tier-1/2/3 aim_dsyev & McMurchie-Davidson integrals),
+ * zero mutable global state, WASM-safe.
+ *
+ * Copyright (C) 2026 Eric Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_internal.h"
+#include "aim/fci.h"
+#include "aim_fci_basis.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define AIM_FCI_M_PROTON 1836.15267343
+#define AIM_FCI_M_DEUT   3670.48296788
+#define AIM_FCI_C_AU     137.035999084
+#define AIM_FCI_PI       3.14159265358979323846
+#define AIM_FCI_FM_TO_AU (1.0 / 52917.7210903)
+#define AIM_FCI_R_PROTON (0.8414 * AIM_FCI_FM_TO_AU)
+#define AIM_FCI_R_DEUT   (2.12799 * AIM_FCI_FM_TO_AU)
+
+static int aim_fci_streq_ci(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+        ++a; ++b;
+    }
+    return (*a == '\0' && *b == '\0');
+}
+
+/* Convert ascending natural-orbital eigenpairs to the descending occupation
+ * order stored in a wavefunction, then apply C_AO = U^T X^T as one GEMM. */
+static int32_t aim_fci_no_to_ao(int32_t n, int32_t nao, const double *X,
+                                const double *evals, double *U, double *occupations, double *C_ao)
+{
+    if (n <= 0 || nao <= 0 || !X || !evals || !U || !occupations || !C_ao) return AIM_ERR_ARG;
+    for (int32_t i = 0; i < n; ++i) {
+        double *row = U + (size_t)i * (size_t)n;
+        for (int32_t j = 0; j < n / 2; ++j) {
+            double value = row[j];
+            row[j] = row[n - 1 - j];
+            row[n - 1 - j] = value;
+        }
+    }
+    for (int32_t k = 0; k < n; ++k) {
+        double occupation = evals[n - 1 - k];
+        occupations[k] = (occupation > 1e-13) ? occupation : 0.0;
+    }
+    return aim_dgemm(1, 1, n, nao, n, 1.0, U, X, 0.0, C_ao);
+}
+
+/* Transform all four AO indices through Level-3 operations. The three large
+ * contractions are grouped by a common AO index so a provider with grouped
+ * GEMM can schedule each independent panel together. */
+static int32_t aim_fci_transform_eri_4idx(int32_t nao, int32_t nmo, const double *X,
+                                          const double *eri_ao, double *eri_mo)
+{
+    if (nao <= 0 || nmo <= 0 || !X || !eri_ao || !eri_mo) return AIM_ERR_ARG;
+    size_t n = (size_t)nao, m = (size_t)nmo;
+    if (n > SIZE_MAX / n || n * n > SIZE_MAX / n) return AIM_ERR_RANGE;
+    size_t n2 = n * n, n3 = n2 * n;
+    if (m > SIZE_MAX / m) return AIM_ERR_RANGE;
+    size_t m2 = m * m;
+    if (n3 > SIZE_MAX / m || n2 > SIZE_MAX / m2 || n > SIZE_MAX / m / m2 ||
+        n3 * m > SIZE_MAX / sizeof(double) || n2 * m2 > SIZE_MAX / sizeof(double) ||
+        n * m * m2 > SIZE_MAX / sizeof(double) || n > SIZE_MAX / sizeof(double *)) return AIM_ERR_RANGE;
+    if (m2 > INT32_MAX) return AIM_ERR_RANGE;
+
+    double *b1 = (double *)malloc(n3 * m * sizeof(double));
+    double *b2 = (double *)malloc(n2 * m2 * sizeof(double));
+    double *b3 = (double *)malloc(n * m * m2 * sizeof(double));
+    const double **a_batch = (const double **)malloc(n * sizeof(*a_batch));
+    const double **b_batch = (const double **)malloc(n * sizeof(*b_batch));
+    double **c_batch = (double **)malloc(n * sizeof(*c_batch));
+    if (!b1 || !b2 || !b3 || !a_batch || !b_batch || !c_batch) {
+        free(b1); free(b2); free(b3); free(a_batch); free(b_batch); free(c_batch);
+        return AIM_ERR_NOMEM;
+    }
+
+    int32_t rc = AIM_OK;
+    for (int32_t mu = 0; mu < nao && rc == AIM_OK; ++mu) {
+        for (int32_t nu = 0; nu < nao; ++nu) {
+            a_batch[nu] = eri_ao + (size_t)mu * n3 + (size_t)nu * n2;
+            b_batch[nu] = X;
+            c_batch[nu] = b1 + ((size_t)mu * n2 + (size_t)nu * n) * m;
+        }
+        rc = aim_dgemm_batch(0, 0, nao, nmo, nao, nao, 1.0, a_batch, b_batch, 0.0, c_batch);
+    }
+    for (int32_t mu = 0; mu < nao && rc == AIM_OK; ++mu) {
+        for (int32_t nu = 0; nu < nao; ++nu) {
+            a_batch[nu] = X;
+            b_batch[nu] = b1 + ((size_t)mu * n2 + (size_t)nu * n) * m;
+            c_batch[nu] = b2 + ((size_t)mu * n + (size_t)nu) * m2;
+        }
+        rc = aim_dgemm_batch(1, 0, nmo, nmo, nao, nao, 1.0, a_batch, b_batch, 0.0, c_batch);
+    }
+    if (rc == AIM_OK) {
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            a_batch[mu] = X;
+            b_batch[mu] = b2 + (size_t)mu * n * m2;
+            c_batch[mu] = b3 + (size_t)mu * m * m2;
+        }
+        rc = aim_dgemm_batch(1, 0, nmo, (int32_t)m2, nao, nao, 1.0, a_batch, b_batch, 0.0, c_batch);
+    }
+    for (int32_t q = 0; q < nmo && rc == AIM_OK; ++q) {
+        for (int32_t mu = 0; mu < nao; ++mu)
+            memcpy(b2 + (size_t)mu * m2, b3 + ((size_t)mu * m + (size_t)q) * m2, m2 * sizeof(double));
+        rc = aim_dgemm(1, 0, nmo, (int32_t)m2, nao, 1.0, X, b2, 0.0,
+                       eri_mo + (size_t)q * m * m2);
+    }
+    if (rc == AIM_OK) {
+        /* Stage four wrote q,p,rs; restore the public p,q,rs ordering. */
+        for (size_t rs = 0; rs < m2; ++rs) {
+            for (int32_t p = 0; p < nmo; ++p)
+                for (int32_t q = 0; q < nmo; ++q)
+                    b2[(size_t)p * m + (size_t)q] = eri_mo[((size_t)q * m + (size_t)p) * m2 + rs];
+            for (int32_t p = 0; p < nmo; ++p)
+                for (int32_t q = 0; q < nmo; ++q)
+                    eri_mo[((size_t)p * m + (size_t)q) * m2 + rs] = b2[(size_t)p * m + (size_t)q];
+        }
+    }
+    free(b1); free(b2); free(b3); free(a_batch); free(b_batch); free(c_batch);
+    return rc;
+}
+
+static int aim_fci_popcount64(uint64_t x)
+{
+    int c = 0;
+    while (x) {
+        x &= (x - 1ULL);
+        ++c;
+    }
+    return c;
+}
+
+static int aim_fci_ctz64(uint64_t x)
+{
+    int n = 0;
+    if (!x) return 64;
+    while ((x & 1ULL) == 0ULL) {
+        x >>= 1;
+        ++n;
+    }
+    return n;
+}
+
+static void aim_fci_gen_strings(int n_orb, int n_occ, int max_str, uint64_t *out, int *n_out)
+{
+    if (n_occ == 0) {
+        if (max_str > 0) out[0] = 0ULL;
+        *n_out = 1;
+        return;
+    }
+    if (n_occ > n_orb || n_occ < 0 || n_orb > 62) {
+        *n_out = 0;
+        return;
+    }
+    uint64_t limit = (1ULL << n_orb);
+    uint64_t cur = (1ULL << n_occ) - 1ULL;
+    int cnt = 0;
+    while (cur < limit && cnt < max_str) {
+        out[cnt++] = cur;
+        uint64_t t = cur | (cur - 1ULL);
+        uint64_t ctz = (uint64_t)aim_fci_ctz64(cur);
+        uint64_t low = t + 1ULL;
+        uint64_t high = (~t & (0ULL - (~t))) - 1ULL;
+        uint64_t next = low | (high >> (ctz + 1ULL));
+        if (next <= cur || next >= limit) break;
+        if (cnt == max_str) { *n_out = -1; return; }
+        cur = next;
+    }
+    *n_out = cnt;
+}
+
+static int aim_fci_phase_before(uint64_t str, int orb)
+{
+    uint64_t mask = (orb > 0) ? ((1ULL << orb) - 1ULL) : 0ULL;
+    return (aim_fci_popcount64(str & mask) & 1) ? -1 : 1;
+}
+
+static int aim_fci_diff1_phase(uint64_t sa, uint64_t sb, int *p_out, int *q_out)
+{
+    uint64_t x = sa ^ sb;
+    if (aim_fci_popcount64(x) != 2) return 0;
+    uint64_t rem = sa & x;
+    uint64_t add = sb & x;
+    if (aim_fci_popcount64(rem) != 1 || aim_fci_popcount64(add) != 1) return 0;
+    int p = aim_fci_ctz64(rem);
+    int q = aim_fci_ctz64(add);
+    int ph = aim_fci_phase_before(sa, p);
+    uint64_t mid = sa & ~(1ULL << p);
+    ph *= aim_fci_phase_before(mid, q);
+    *p_out = p;
+    *q_out = q;
+    return ph;
+}
+
+static int aim_fci_diff2_phase(uint64_t sa, uint64_t sb, int *p_out, int *r_out, int *q_out, int *s_out)
+{
+    uint64_t x = sa ^ sb;
+    if (aim_fci_popcount64(x) != 4) return 0;
+    uint64_t rem = sa & x;
+    uint64_t add = sb & x;
+    if (aim_fci_popcount64(rem) != 2 || aim_fci_popcount64(add) != 2) return 0;
+    int p = aim_fci_ctz64(rem);
+    int r = aim_fci_ctz64(rem & ~(1ULL << p));
+    int q = aim_fci_ctz64(add);
+    int s = aim_fci_ctz64(add & ~(1ULL << q));
+    int ph = aim_fci_phase_before(sa, p);
+    uint64_t t1 = sa & ~(1ULL << p);
+    ph *= aim_fci_phase_before(t1, r);
+    uint64_t t2 = t1 & ~(1ULL << r);
+    /* a_q^dagger a_s^dagger a_r a_p acts on the ket from right to left. */
+    ph *= aim_fci_phase_before(t2, s);
+    uint64_t t3 = t2 | (1ULL << s);
+    ph *= aim_fci_phase_before(t3, q);
+    *p_out = p; *r_out = r; *q_out = q; *s_out = s;
+    return ph;
+}
+
+typedef struct aim_fci_shell_list {
+    int32_t  n_sh;
+    int32_t  nao;
+    int32_t *sh_a;
+    int32_t *sh_l;
+    int32_t *sh_n;
+    double  *exps;
+    double  *cfs;
+    int32_t  ip;
+    int32_t  cap_sh;
+    int32_t  cap_p;
+    int32_t  status;
+} aim_fci_shell_list;
+
+static int32_t aim_run_qrel_neo_fci_internal(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *Z,
+    const double *masses,
+    const double *xyz,
+    const aim_fci_config *cfg,
+    const aim_wfn *e_seed,
+    const aim_fci_shell_list *e_sl,
+    const double *X_e,
+    int32_t n_mo_e,
+    const double *d_mo_e,
+    aim_fci_result *out);
+
+static int aim_fci_sl_init(aim_fci_shell_list *sl, int32_t cap_sh, int32_t cap_p)
+{
+    memset(sl, 0, sizeof(*sl));
+    sl->sh_a = (int32_t *)calloc((size_t)cap_sh, sizeof(int32_t));
+    sl->sh_l = (int32_t *)calloc((size_t)cap_sh, sizeof(int32_t));
+    sl->sh_n = (int32_t *)calloc((size_t)cap_sh, sizeof(int32_t));
+    sl->exps = (double *)calloc((size_t)cap_p, sizeof(double));
+    sl->cfs  = (double *)calloc((size_t)cap_p, sizeof(double));
+    if (!sl->sh_a || !sl->sh_l || !sl->sh_n || !sl->exps || !sl->cfs) {
+        free(sl->sh_a); free(sl->sh_l); free(sl->sh_n); free(sl->exps); free(sl->cfs);
+        memset(sl, 0, sizeof(*sl));
+        return 0;
+    }
+    sl->cap_sh = cap_sh;
+    sl->cap_p = cap_p;
+    return 1;
+}
+
+static void aim_fci_sl_free(aim_fci_shell_list *sl)
+{
+    free(sl->sh_a); free(sl->sh_l); free(sl->sh_n); free(sl->exps); free(sl->cfs);
+    memset(sl, 0, sizeof(*sl));
+}
+
+static void aim_fci_sl_add(aim_fci_shell_list *sl, int32_t atom, int32_t l, int32_t np, const double *e, const double *c)
+{
+    if (sl->status != AIM_OK) return;
+    if (sl->n_sh >= sl->cap_sh || np > sl->cap_p - sl->ip || sl->nao > INT32_MAX - (2*l+1)) {
+        sl->status = AIM_ERR_RANGE;
+        return;
+    }
+    sl->sh_a[sl->n_sh] = atom;
+    sl->sh_l[sl->n_sh] = l;
+    sl->sh_n[sl->n_sh] = np;
+    for (int32_t k = 0; k < np; ++k) {
+        sl->exps[sl->ip] = e[k];
+        sl->cfs[sl->ip] = c ? c[k] : 1.0;
+        ++sl->ip;
+    }
+    ++sl->n_sh;
+    sl->nao += 2 * l + 1;
+}
+
+static const aim_fci_basis_range *aim_fci_basis_find(const char *name, double z)
+{
+    if (!(z >= 1.0 && z <= 10.0) || z != floor(z)) return NULL;
+    if (!name || !*name) name = "cc-pvdz";
+    if (aim_fci_streq_ci(name, "6-31g(d,p)")) name = "6-31g**";
+    for (size_t i = 0; i < sizeof(aim_fci_bases) / sizeof(aim_fci_bases[0]); ++i) {
+        if (aim_fci_streq_ci(name, aim_fci_bases[i].name)) {
+            const aim_fci_basis_range *range = &aim_fci_bases[i].element[(int)z];
+            return range->count ? range : NULL;
+        }
+    }
+    return NULL;
+}
+
+static int32_t aim_fci_add_electronic_shells(aim_fci_shell_list *sl, int32_t n_atoms,
+                                              const double *Z, const char *basis_name)
+{
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        const aim_fci_basis_range *range = aim_fci_basis_find(basis_name, Z[a]);
+        if (!range) return AIM_ERR_UNSUPPORTED;
+        for (int32_t i = 0; i < range->count; ++i) {
+            const aim_fci_basis_shell *shell = &aim_fci_shells[range->first + i];
+            aim_fci_sl_add(sl, a, shell->l, shell->np, shell->exp, shell->coef);
+        }
+    }
+
+    return sl->status;
+}
+
+static int aim_fci_neo_basis_ok(const char *name)
+{
+    return !name || !*name || aim_fci_streq_ci(name, "prot-sp") ||
+           aim_fci_streq_ci(name, "prot-sp-iso") || aim_fci_streq_ci(name, "prot-pb4-d") ||
+           aim_fci_streq_ci(name, "nakai-3-sp") || aim_fci_streq_ci(name, "nakai-3-s");
+}
+
+/* Retain the complete linear combination of Cartesian primitives defining
+ * each input AO, including its normalization and any floating centers. */
+static aim_wfn *aim_fci_copy_basis(const aim_wfn *basis, const double *Z, const double *xyz,
+                                   int32_t n_orb, const double *occ, const double *C)
+{
+    aim_wfn *w = calloc(1, sizeof(*w));
+    if (!w) return NULL;
+    int32_t n = basis->nao, nat = basis->n_atoms, nt = basis->ao_term_off[n];
+    w->nao = n; w->n_atoms = nat; w->n_no = n_orb; w->cart = basis->cart; w->c_light = AIM_C_AU;
+    w->atomic_Z = malloc((size_t)nat * sizeof(*w->atomic_Z));
+    w->atom_xyz = malloc((size_t)3*nat * sizeof(*w->atom_xyz));
+    w->ao_term_off = malloc(((size_t)n+1) * sizeof(*w->ao_term_off));
+    w->terms = malloc((size_t)nt * sizeof(*w->terms));
+    w->no_occ = malloc((size_t)n_orb * sizeof(*w->no_occ));
+    w->no_C = calloc((size_t)n_orb*n, sizeof(*w->no_C));
+    w->dm1_ao = calloc((size_t)n*n, sizeof(*w->dm1_ao));
+    if (!w->atomic_Z || !w->atom_xyz || !w->ao_term_off || !w->terms || !w->no_occ || !w->no_C || !w->dm1_ao)
+        goto fail;
+    memcpy(w->atomic_Z,Z,(size_t)nat*sizeof(*Z));
+    memcpy(w->atom_xyz,xyz,(size_t)3*nat*sizeof(*xyz));
+    memcpy(w->ao_term_off,basis->ao_term_off,((size_t)n+1)*sizeof(*w->ao_term_off));
+    memcpy(w->terms,basis->terms,(size_t)nt*sizeof(*w->terms));
+    /* Move atom-centered functions with the corresponding atom. */
+    for (int32_t t = 0; t < nt; ++t)
+        for (int32_t a = 0; a < nat; ++a) {
+            const double *old = basis->atom_xyz+3*a;
+            double *ctr = w->terms[t].center;
+            if (ctr[0] == old[0] && ctr[1] == old[1] && ctr[2] == old[2]) {
+                memcpy(ctr, xyz+3*a, 3*sizeof(*xyz));
+                break;
+            }
+        }
+    if (basis->n_basis_shells > 0) {
+        aim_wfn_basis_shells shell_view;
+        int32_t src = aim_wfn_get_basis_shells(basis, &shell_view);
+        if (src != AIM_OK || aim_wfn_set_basis_shells(w, &shell_view) != AIM_OK) goto fail;
+    }
+    memcpy(w->no_occ,occ,(size_t)n_orb*sizeof(*occ));
+    if (C) memcpy(w->no_C,C,(size_t)n_orb*n*sizeof(*C));
+    else w->no_C[0] = 1.0;
+    if ((size_t)n_orb > SIZE_MAX / (size_t)n / sizeof(double))
+        goto fail;
+    double *weighted = calloc((size_t)n_orb * (size_t)n, sizeof(*weighted));
+    if (!weighted)
+        goto fail;
+    for (int32_t k = 0; k < n_orb; ++k) {
+        w->nelec += occ[k];
+        int32_t rc = aim_dcopy(n, w->no_C + (size_t)k * (size_t)n,
+                               weighted + (size_t)k * (size_t)n);
+        if (rc == AIM_OK) rc = aim_dscal(n, occ[k], weighted + (size_t)k * (size_t)n);
+        if (rc != AIM_OK) {
+            free(weighted);
+            goto fail;
+        }
+    }
+    int32_t rc = aim_dgemm(1, 0, n, n, n_orb, 1.0, w->no_C, weighted, 0.0, w->dm1_ao);
+    free(weighted);
+    if (rc != AIM_OK) goto fail;
+    rc = fabs(w->nelec-1.0) < 1e-12 ? aim_wfn_set_1e_exact_cumulant(w) : aim_wfn_rebuild_hermite(w);
+    if (rc == AIM_OK) {
+        (void)aim_wfn_build_jet_plan(w);
+        return w;
+    }
+fail:
+    aim_wfn_destroy(w);
+    return NULL;
+}
+
+static aim_wfn *aim_fci_build_basis_shells(
+    int32_t n_atoms,
+    const double *Z,
+    const double *xyz,
+    const char *basis_name,
+    const aim_wfn *tmpl_opt,
+    aim_fci_shell_list *sl_out)
+{
+    if (tmpl_opt) {
+        const double occ = 1.0;
+        memset(sl_out, 0, sizeof(*sl_out));
+        return aim_fci_copy_basis(tmpl_opt, Z, xyz, 1, &occ, NULL);
+    }
+    if (!aim_fci_sl_init(sl_out, 24 * n_atoms, 64 * n_atoms)) return NULL;
+    aim_fci_shell_list *sl = sl_out;
+
+    if (aim_fci_add_electronic_shells(sl, n_atoms, Z, basis_name) != AIM_OK) {
+        aim_fci_sl_free(sl);
+        return NULL;
+    }
+    const double occ = 1.0;
+    double *coeff = calloc((size_t)sl->nao, sizeof(*coeff));
+    if (!coeff) { aim_fci_sl_free(sl); return NULL; }
+    coeff[0] = 1.0;
+    aim_wfn *w = aim_wfn_create_gto(
+        n_atoms, Z, xyz, sl->n_sh, sl->sh_a, sl->sh_l, sl->sh_n, sl->exps, sl->cfs,
+        0, 1, 1, &occ, coeff);
+    free(coeff);
+    if (!w) aim_fci_sl_free(sl);
+    return w;
+}
+
+static void aim_fci_add_neo_shells(aim_fci_shell_list *sl, int32_t atom, const char *neo_basis, double mass_me)
+{
+    if (aim_fci_streq_ci(neo_basis, "prot-pb4-d")) {
+        static const double s4[4] = {31.997, 16.010, 8.734, 1.957};
+        static const double p3[3] = {24.028, 13.795, 9.438};
+        static const double d2[2] = {19.016, 10.524};
+        for (int k = 0; k < 4; ++k) aim_fci_sl_add(sl, atom, 0, 1, &s4[k], NULL);
+        for (int k = 0; k < 3; ++k) aim_fci_sl_add(sl, atom, 1, 1, &p3[k], NULL);
+        for (int k = 0; k < 2; ++k) aim_fci_sl_add(sl, atom, 2, 1, &d2[k], NULL);
+    } else if (aim_fci_streq_ci(neo_basis, "nakai-3-sp") || aim_fci_streq_ci(neo_basis, "nakai-3-s")) {
+        static const double s_h[3] = {4.21590000, 13.33200000, 42.15900000};
+        static const double s_d[3] = {8.42532000, 26.64350000, 84.25320000};
+        double tmp[3];
+        const double *ex = s_h;
+        if (fabs(mass_me - AIM_FCI_M_DEUT) < 200.0) {
+            ex = s_d;
+        } else if (mass_me > 0.0 && fabs(mass_me - AIM_FCI_M_PROTON) > 50.0) {
+            double ratio = mass_me / AIM_FCI_M_PROTON;
+            for (int k = 0; k < 3; ++k) tmp[k] = s_h[k] * ratio;
+            ex = tmp;
+        }
+        for (int k = 0; k < 3; ++k) aim_fci_sl_add(sl, atom, 0, 1, &ex[k], NULL);
+        if (aim_fci_streq_ci(neo_basis, "nakai-3-sp")) {
+            for (int k = 0; k < 3; ++k) aim_fci_sl_add(sl, atom, 1, 1, &ex[k], NULL);
+        }
+    } else {
+        double scale = (aim_fci_streq_ci(neo_basis, "prot-sp-iso") && mass_me > 0.0)
+                     ? (mass_me / AIM_FCI_M_PROTON) : 1.0;
+        double e = 4.0 * scale;
+        aim_fci_sl_add(sl, atom, 0, 1, &e, NULL);
+        aim_fci_sl_add(sl, atom, 1, 1, &e, NULL);
+    }
+}
+
+/* One distinguishable quantum proton and a spin-restricted electronic determinant.
+ * Each Fock matrix is the derivative of the same lab-frame Coulomb energy. */
+typedef struct aim_neo_rhf_sector {
+    int32_t n, rank, occupied;
+    double occupation;
+    double *storage, *h, *f, *p, *next, *x, *tmp, *ortho, *u, *ev;
+} aim_neo_rhf_sector;
+
+static int32_t aim_neo_rhf_sector_init(aim_neo_rhf_sector *s, int32_t n, int32_t occupied,
+                                       double occupation, const double *overlap, int32_t stride, int32_t offset)
+{
+    size_t n2 = (size_t)n*n;
+    s->storage = calloc(8*n2 + (size_t)n, sizeof(double));
+    if (!s->storage) return AIM_ERR_NOMEM;
+    s->n = n; s->occupied = occupied; s->occupation = occupation;
+    s->h = s->storage; s->f = s->h+n2; s->p = s->f+n2; s->next = s->p+n2;
+    s->x = s->next+n2; s->tmp = s->x+n2; s->ortho = s->tmp+n2; s->u = s->ortho+n2; s->ev = s->u+n2;
+    int32_t rc = AIM_OK;
+    for (int32_t i = 0; i < n && rc == AIM_OK; ++i)
+        rc = aim_dcopy(n, overlap + (size_t)(offset + i) * (size_t)stride + (size_t)offset,
+                       s->ortho + (size_t)i * (size_t)n);
+    if (rc == AIM_OK) rc = aim_dsyev(n, s->ortho, s->ev, s->u);
+    if (rc != AIM_OK) return rc;
+    for (int32_t a = 0; a < n; ++a) {
+        if (s->ev[a] <= 1e-10*s->ev[n-1]) continue;
+        for (int32_t i = 0; i < n; ++i) s->x[(size_t)i*n+s->rank] = s->u[(size_t)i*n+a] / sqrt(s->ev[a]);
+        ++s->rank;
+    }
+    return s->rank >= occupied ? AIM_OK : AIM_ERR_RANGE;
+}
+
+static int32_t aim_neo_rhf_density(aim_neo_rhf_sector *s)
+{
+    int32_t n = s->n, rank = s->rank;
+    int32_t rc = AIM_OK;
+    for (int32_t i = 0; i < n && rc == AIM_OK; ++i)
+        rc = aim_dcopy(rank, s->x + (size_t)i * (size_t)n,
+                       s->next + (size_t)i * (size_t)rank);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, n, rank, n, 1.0, s->f, s->next, 0.0, s->tmp);
+    if (rc != AIM_OK) return rc;
+    rc = aim_dgemm(1, 0, rank, rank, n, 1.0, s->next, s->tmp, 0.0, s->ortho);
+    if (rc != AIM_OK) return rc;
+    rc = aim_dsyev(rank, s->ortho, s->ev, s->u);
+    if (rc != AIM_OK) return rc;
+    /* The eigensolver returns a rank x rank row-major matrix. Its first
+     * occupied columns are strided by rank, while aim_dgemm accepts only
+     * tightly packed operands; pack those columns before multiplying. */
+    for (int32_t i = 0; i < rank; ++i)
+        for (int32_t j = 0; j < s->occupied; ++j)
+            s->tmp[(size_t)i * (size_t)s->occupied + (size_t)j] =
+                s->u[(size_t)i * (size_t)rank + (size_t)j];
+    rc = aim_dgemm(0, 0, n, s->occupied, rank, 1.0, s->next, s->tmp, 0.0, s->ortho);
+    if (rc != AIM_OK) return rc;
+    rc = aim_dgemm(0, 1, n, n, s->occupied, s->occupation, s->ortho, s->ortho, 0.0, s->next);
+    if (rc != AIM_OK) return rc;
+    return AIM_OK;
+}
+
+static int32_t aim_neo_rhf_fock(aim_neo_rhf_sector *sectors, int32_t count,
+                                const int32_t *offsets, const double *eri, int32_t n)
+{
+    const size_t n2 = (size_t)n*n;
+    for (int32_t a = 0; a < count; ++a) {
+        aim_neo_rhf_sector *s = &sectors[a];
+        int32_t rc = aim_dcopy(s->n * s->n, s->h, s->f);
+        if (rc != AIM_OK) return rc;
+    }
+    /* An even-electron determinant has same-species Coulomb and exchange.
+     * None of the one-particle sectors has an intra-species interaction. */
+    aim_neo_rhf_sector *e = &sectors[0];
+    if (e->occupation == 2.0) {
+        int32_t ne = e->n;
+        for (int32_t i = 0; i < ne; ++i)
+            for (int32_t j = 0; j < ne; ++j) {
+                size_t ij = (size_t)i*ne+j;
+                const double *coulomb = eri + ((size_t)i*n+j)*n2;
+                for (int32_t k = 0; k < ne; ++k)
+                    for (int32_t l = 0; l < ne; ++l) {
+                        double exchange = eri[((size_t)i*n+k)*n2+(size_t)j*n+l];
+                        e->f[ij] += e->p[(size_t)k*ne+l]*(coulomb[(size_t)k*n+l] - 0.5*exchange);
+                    }
+            }
+    }
+    for (int32_t a = 0; a < count; ++a) {
+        aim_neo_rhf_sector *u = &sectors[a];
+        for (int32_t b = a+1; b < count; ++b) {
+            aim_neo_rhf_sector *v = &sectors[b];
+            double sign = a == 0 ? -1.0 : 1.0;
+            for (int32_t i = 0; i < u->n; ++i)
+                for (int32_t j = 0; j < u->n; ++j) {
+                    size_t ij = (size_t)i*u->n+j;
+                    const double *coulomb = eri + ((size_t)(offsets[a]+i)*n+offsets[a]+j)*n2;
+                    for (int32_t k = 0; k < v->n; ++k)
+                        for (int32_t l = 0; l < v->n; ++l) {
+                            size_t kl = (size_t)k*v->n+l;
+                            double pair = sign*coulomb[(size_t)(offsets[b]+k)*n+offsets[b]+l];
+                            u->f[ij] += v->p[kl]*pair;
+                            v->f[kl] += u->p[ij]*pair;
+                        }
+                }
+        }
+    }
+    return AIM_OK;
+}
+
+int32_t aim_run_neo_hf(aim_ctx *ctx, int32_t n_atoms, const double *charges,
+                        const double *xyz, int32_t net_charge, int32_t n_quantum,
+                        const int32_t *quantum_atoms, const double *masses, const char *electron_basis,
+                        const char *proton_basis, aim_neo_hf_result *out)
+{
+    if (!out || n_atoms <= 0 || n_atoms > (INT32_MAX-64)/64 || !charges || !xyz ||
+        n_quantum < 1 || n_quantum > 2 || !quantum_atoms || !masses || !aim_coords_ok(xyz, (size_t)n_atoms*3)) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    out->energy_ha = NAN;
+    /* The nuclear 6d convention retains the trace combination of each d
+     * shell. Electronic bases containing only s,p agree in both conventions. */
+    int cart = aim_fci_streq_ci(proton_basis, "prot-pb4-d-cart");
+    if (cart) proton_basis = "prot-pb4-d";
+    if (!aim_fci_neo_basis_ok(proton_basis)) return AIM_ERR_UNSUPPORTED;
+    for (int32_t q = 0; q < n_quantum; ++q) {
+        int32_t atom = quantum_atoms[q];
+        if (atom < 0 || atom >= n_atoms || !(masses[q] > 0.0) || !isfinite(masses[q])) return AIM_ERR_ARG;
+        if (charges[atom] != 1.0) return AIM_ERR_UNSUPPORTED;
+        if (q && atom == quantum_atoms[0]) return AIM_ERR_ARG;
+    }
+    int64_t nel = -(int64_t)net_charge;
+    for (int32_t i = 0; i < n_atoms; ++i) {
+        if (!aim_fci_basis_find(electron_basis, charges[i])) return AIM_ERR_UNSUPPORTED;
+        nel += (int32_t)charges[i];
+    }
+    if (nel <= 0 || nel > INT32_MAX || (nel != 1 && (nel & 1))) return AIM_ERR_UNSUPPORTED;
+    aim_fci_shell_list basis;
+    if (!aim_fci_sl_init(&basis, 24*n_atoms+32, 64*n_atoms+64)) return AIM_ERR_NOMEM;
+    int32_t rc = aim_fci_add_electronic_shells(&basis, n_atoms, charges, electron_basis);
+    if (cart) for (int32_t shell = 0; shell < basis.n_sh; ++shell) {
+        if (basis.sh_l[shell] >= 2) { aim_fci_sl_free(&basis); return AIM_ERR_UNSUPPORTED; }
+    }
+    int32_t ne = basis.nao;
+    int32_t offsets[4] = {0};
+    for (int32_t q = 0; q < n_quantum; ++q) {
+        offsets[q+1] = basis.nao;
+        int32_t first = basis.n_sh;
+        aim_fci_add_neo_shells(&basis, quantum_atoms[q], proton_basis, masses[q]);
+        if (cart) for (int32_t shell = first; shell < basis.n_sh; ++shell) {
+            int32_t l = basis.sh_l[shell];
+            basis.nao += (l+1)*(l+2)/2 - (2*l+1);
+        }
+    }
+    if (basis.status != AIM_OK) { int32_t failure = basis.status; aim_fci_sl_free(&basis); return failure; }
+    offsets[n_quantum+1] = basis.nao;
+    int32_t n = basis.nao, nq = n-ne;
+    size_t n2 = (size_t)n*n;
+    aim_wfn *combined = NULL;
+    aim_ints *ints = NULL;
+    double *zcl = NULL, *dummy = NULL, *one = NULL, *eri = NULL;
+    aim_neo_rhf_sector sectors[3] = {{0}};
+    if (rc != AIM_OK) goto cleanup;
+    if (n > AIM_MAX_SQUARE || nel/2 > ne || n2 > SIZE_MAX/sizeof(double)/n2) { rc = AIM_ERR_RANGE; goto cleanup; }
+    zcl = malloc((size_t)n_atoms*sizeof(double));
+    dummy = calloc((size_t)n, sizeof(double));
+    one = calloc(3*n2, sizeof(double));
+    eri = calloc(n2*n2, sizeof(double));
+    if (!zcl || !dummy || !one || !eri) { rc = AIM_ERR_NOMEM; goto cleanup; }
+    memcpy(zcl, charges, (size_t)n_atoms*sizeof(double));
+    for (int32_t q = 0; q < n_quantum; ++q) zcl[quantum_atoms[q]] = 0.0;
+    double vnn = 0.0;
+    for (int32_t i = 0; i < n_atoms; ++i)
+        for (int32_t j = 0; j < i; ++j) {
+            double r = hypot(hypot(xyz[3*i]-xyz[3*j], xyz[3*i+1]-xyz[3*j+1]), xyz[3*i+2]-xyz[3*j+2]);
+            if (r == 0.0) { rc = AIM_ERR_ARG; goto cleanup; }
+            vnn += zcl[i]*zcl[j]/r;
+        }
+    const double occ = 1.0;
+    dummy[0] = 1.0;
+    combined = aim_wfn_create_gto(n_atoms, zcl, xyz, basis.n_sh, basis.sh_a, basis.sh_l, basis.sh_n,
+                                  basis.exps, basis.cfs, cart, 1, 1, &occ, dummy);
+    if (!combined || !(ints = aim_ints_create(combined))) { rc = AIM_ERR_NOMEM; goto cleanup; }
+    double *kinetic = one+n2, *attraction = kinetic+n2;
+    rc = aim_md_int1e(combined, one, kinetic, attraction);
+    if (rc == AIM_OK) rc = aim_ints_eri_dense(ctx, ints, 1e-14, eri, NULL);
+    if (rc == AIM_OK)
+        rc = aim_neo_rhf_sector_init(&sectors[0], ne, nel == 1 ? 1 : (int32_t)(nel/2),
+                                     nel == 1 ? 1.0 : 2.0, one, n, 0);
+    for (int32_t q = 0; q < n_quantum && rc == AIM_OK; ++q)
+        rc = aim_neo_rhf_sector_init(&sectors[q+1], offsets[q+2]-offsets[q+1], 1, 1.0, one, n, offsets[q+1]);
+    if (rc != AIM_OK) goto cleanup;
+    for (int species = 0; species <= n_quantum; ++species) {
+        aim_neo_rhf_sector *s = &sectors[species];
+        int32_t off = offsets[species];
+        for (int32_t i = 0; i < s->n; ++i)
+            for (int32_t j = 0; j < s->n; ++j) {
+                size_t ij = (size_t)(off+i)*n+off+j;
+                s->h[(size_t)i*s->n+j] = species == 0 ? kinetic[ij]+attraction[ij]
+                                                        : kinetic[ij]/masses[species-1]-attraction[ij];
+            }
+        memcpy(s->f, s->h, (size_t)s->n*s->n*sizeof(double));
+        rc = aim_neo_rhf_density(s);
+        if (rc != AIM_OK) goto cleanup;
+        memcpy(s->p, s->next, (size_t)s->n*s->n*sizeof(double));
+    }
+    out->electron_nao = ne;
+    out->nuclear_nao = nq;
+    rc = AIM_ERR_CONVERGE;
+    int converged = 0;
+    for (int iteration = 1; iteration <= 512; ++iteration) {
+        rc = aim_neo_rhf_fock(sectors, n_quantum+1, offsets, eri, n);
+        if (rc != AIM_OK) goto cleanup;
+        double energy = vnn, residual = 0.0;
+        for (int species = 0; species <= n_quantum; ++species) {
+            aim_neo_rhf_sector *s = &sectors[species];
+            int32_t diag = aim_neo_rhf_density(s);
+            if (diag != AIM_OK) { rc = diag; goto cleanup; }
+            int32_t n2_s = s->n * s->n;
+            double e_h = 0.0, e_f = 0.0;
+            rc = aim_ddot(n2_s, s->p, s->h, &e_h);
+            if (rc == AIM_OK) rc = aim_ddot(n2_s, s->p, s->f, &e_f);
+            if (rc != AIM_OK) goto cleanup;
+            energy += 0.5 * (e_h + e_f);
+            for (int32_t ij = 0; ij < n2_s; ++ij) {
+                residual = fmax(residual, fabs(s->next[ij]-s->p[ij]));
+            }
+            rc = aim_dscal(n2_s, 0.55, s->p);
+            if (rc == AIM_OK) rc = aim_daxpy(n2_s, 0.45, s->next, s->p);
+            if (rc != AIM_OK) goto cleanup;
+        }
+        if (!isfinite(energy) || !isfinite(residual)) break;
+        out->iterations = iteration;
+        out->max_density_change = residual;
+        if (residual < 1e-11) { out->energy_ha = energy; rc = AIM_OK; converged = 1; break; }
+    }
+    if (!converged) rc = AIM_ERR_CONVERGE;
+cleanup:
+    for (int32_t species = 0; species <= n_quantum; ++species) free(sectors[species].storage);
+    aim_ints_destroy(ints); aim_wfn_destroy(combined);
+    free(one); free(eri); free(zcl); free(dummy);
+    aim_fci_sl_free(&basis);
+    return rc;
+}
+
+void aim_fci_config_default(aim_fci_config *cfg)
+{
+    if (!cfg) return;
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->basis_name = "cc-pvdz";
+    cfg->neo_basis_name = "prot-sp";
+    cfg->net_charge = 0;
+    cfg->multiplicity = 0;
+    cfg->n_roots = 2;
+    cfg->c_au = 137.035999084;
+    cfg->clamped_bo = 1;
+    cfg->enable_neo_fci = 0;
+    cfg->enable_relativistic = 0;
+    cfg->finite_nucleus = 1;
+}
+
+void aim_fci_result_free(aim_fci_result *res)
+{
+    if (!res) return;
+    for (int32_t r = 0; r < AIM_FCI_MAX_ROOTS; ++r) {
+        if (res->root_wfn[r]) aim_wfn_destroy(res->root_wfn[r]);
+    }
+    if (res->mc_state) aim_mc_state_destroy(res->mc_state);
+    free(res->transition_rdm_01_ao);
+    memset(res, 0, sizeof(*res));
+}
+
+static double aim_fci_measure_cusp_ratio(const aim_wfn *w, const double *atom_xyz, double Z_A)
+{
+    if (!w || Z_A <= 0.0) return 0.0;
+    double d1[4], d2[4], r1 = 0.003, r2 = 0.005;
+    double x1[3] = {atom_xyz[0] + r1, atom_xyz[1], atom_xyz[2]};
+    double x2[3] = {atom_xyz[0] + r2, atom_xyz[1], atom_xyz[2]};
+    double xa[3] = {atom_xyz[0] - r1, atom_xyz[1], atom_xyz[2]};
+    double xb[3] = {atom_xyz[0] - r2, atom_xyz[1], atom_xyz[2]};
+    double rho1 = 0.0, rho2 = 0.0;
+    if (aim_eval_density_jet(w, x1, 0, d1, NULL, NULL, NULL) == AIM_OK &&
+        aim_eval_density_jet(w, xa, 0, d2, NULL, NULL, NULL) == AIM_OK) {
+        rho1 = 0.5 * (d1[0] + d2[0]);
+    }
+    if (aim_eval_density_jet(w, x2, 0, d1, NULL, NULL, NULL) == AIM_OK &&
+        aim_eval_density_jet(w, xb, 0, d2, NULL, NULL, NULL) == AIM_OK) {
+        rho2 = 0.5 * (d1[0] + d2[0]);
+    }
+    double rm = 0.5 * (rho1 + rho2);
+    double slope = (rho2 - rho1) / (r2 - r1);
+    return (rm > 1e-18) ? ((-slope / (2.0 * rm)) / Z_A) : 0.0;
+}
+
+/* Compute exact tensor-product NEO-FCI for 1 electron + 1 or 2 Z==1 quantum nuclei */
+static int32_t aim_run_neo_fci_internal(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *Z,
+    const double *masses,
+    const double *xyz,
+    const aim_fci_config *cfg,
+    const aim_wfn *e_seed,
+    const aim_fci_shell_list *e_sl,
+    const double *X_e,
+    int32_t n_mo_e,
+    const double *h_mo_e,
+    const double *d_mo_e,
+    const double *T_mo_e,
+    double E_core_bo,
+    aim_fci_result *out)
+{
+    if (!e_sl || e_sl->n_sh <= 0) return AIM_ERR_UNSUPPORTED;
+    int32_t q_atoms[2] = {-1, -1}, nq_nuc = 0;
+    double m_arr[16];
+    double m_nuc_tot = 0.0;
+    for (int32_t a = 0; a < n_atoms && a < 16; ++a) {
+        m_arr[a] = (masses && masses[a] > 0.0) ? masses[a] : (Z[a] == 1.0 ? AIM_FCI_M_PROTON : NAN);
+        m_nuc_tot += m_arr[a];
+        if (Z[a] == 1.0 && nq_nuc < 2) q_atoms[nq_nuc++] = a;
+    }
+    if (nq_nuc <= 0) return AIM_ERR_UNSUPPORTED;
+
+    const char *nb_name = (cfg->neo_basis_name && *cfg->neo_basis_name) ? cfg->neo_basis_name : "prot-sp";
+    int32_t nao_e = e_seed->nao;
+
+    /* Build combined [electronic AO + quantum nuclear GTOs] template to extract exact mixed ERIs */
+    aim_fci_shell_list comb;
+    if (!aim_fci_sl_init(&comb, e_sl->n_sh + 32, e_sl->ip + 32)) return AIM_ERR_NOMEM;
+    for (int32_t s = 0, off = 0; s < e_sl->n_sh; ++s) {
+        int32_t np = e_sl->sh_n[s];
+        aim_fci_sl_add(&comb, e_sl->sh_a[s], e_sl->sh_l[s], np,
+                       e_sl->exps + off, e_sl->cfs + off);
+        off += np;
+    }
+    int32_t q_nao_off[2] = {0, 0}, q_nao[2] = {0, 0};
+    for (int32_t iq = 0; iq < nq_nuc; ++iq) {
+        q_nao_off[iq] = comb.nao;
+        int32_t start_nao = comb.nao;
+        aim_fci_add_neo_shells(&comb, q_atoms[iq], nb_name, m_arr[q_atoms[iq]]);
+        q_nao[iq] = comb.nao - start_nao;
+    }
+
+    if (comb.status != AIM_OK) { int32_t failure = comb.status; aim_fci_sl_free(&comb); return failure; }
+    int32_t tot_nao = comb.nao;
+    double *comb_Z = (double *)calloc((size_t)n_atoms, sizeof(double));
+    const double occ0 = 1.0;
+    double *C0 = calloc((size_t)tot_nao, sizeof(double));
+    if (!comb_Z || !C0) {
+        free(comb_Z); free(C0);
+        aim_fci_sl_free(&comb);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t a = 0; a < n_atoms; ++a) comb_Z[a] = (a == q_atoms[0] || a == q_atoms[1]) ? 0.0 : Z[a];
+    C0[0] = 1.0;
+    aim_wfn *comb_w = aim_wfn_create_gto(
+        n_atoms, comb_Z, xyz, comb.n_sh, comb.sh_a, comb.sh_l, comb.sh_n, comb.exps, comb.cfs,
+        0, 1, 1, &occ0, C0);
+    free(comb_Z); free(C0);
+    aim_fci_sl_free(&comb);
+    if (!comb_w) return AIM_ERR_NOMEM;
+
+    size_t t2 = (size_t)tot_nao * (size_t)tot_nao;
+    double *S_comb = (double *)calloc(t2, sizeof(double));
+    double *T_comb = (double *)calloc(t2, sizeof(double));
+    double *V_cl = calloc(t2, sizeof(*V_cl));
+    double *D3_c = (double *)calloc(3u * t2, sizeof(double));
+    aim_ints *ints = aim_ints_create(comb_w);
+    size_t t4 = t2 * t2;
+    double *eri_c = (double *)calloc(t4, sizeof(double));
+    if (!S_comb || !T_comb || !V_cl || !D3_c || !ints || !eri_c) {
+        free(V_cl); free(S_comb); free(T_comb); free(D3_c); free(eri_c);
+        aim_ints_destroy(ints);
+        aim_wfn_destroy(comb_w);
+        return AIM_ERR_NOMEM;
+    }
+    const double *Dx_c = D3_c, *Dy_c = D3_c + t2, *Dz_c = D3_c + 2u * t2;
+    int32_t rc = aim_md_int1e(comb_w, S_comb, T_comb, nq_nuc < n_atoms ? V_cl : NULL);
+    if (rc == AIM_OK) {
+        rc = aim_md_int1e_multipole(comb_w, cfg->gauge_origin_bohr, 1, D3_c, NULL);
+    }
+    if (rc == AIM_OK) rc = aim_ints_eri_dense(ctx, ints, AIM_INTS_TAU_DEFAULT, eri_c, NULL);
+    aim_ints_destroy(ints);
+    aim_wfn_destroy(comb_w);
+    if (rc != AIM_OK) {
+        free(V_cl); free(S_comb); free(T_comb); free(D3_c); free(eri_c);
+        return rc;
+    }
+
+    /* Classical remaining nuclei (zero when nq_nuc == n_atoms) */
+    double M_tot = m_nuc_tot + 1.0;
+    double Q_tot = 0.0;
+    for (int32_t a = 0; a < n_atoms; ++a) Q_tot += Z[a];
+    Q_tot -= 1.0;
+    double V_nn_cl = 0.0;
+    double class_dip[3] = {0.0, 0.0, 0.0};
+    double class_field = 0.0;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        if (a == q_atoms[0] || a == q_atoms[1]) continue;
+        double qa = cfg->clamped_bo ? Z[a] : Z[a] - m_arr[a] * Q_tot / M_tot;
+        for (int ax = 0; ax < 3; ++ax)
+            class_dip[ax] += qa * (xyz[3*a + ax] - cfg->gauge_origin_bohr[ax]);
+        for (int32_t b = a + 1; b < n_atoms; ++b) {
+            if (b == q_atoms[0] || b == q_atoms[1]) continue;
+            double dx = xyz[3 * a] - xyz[3 * b], dy = xyz[3 * a + 1] - xyz[3 * b + 1], dz = xyz[3 * a + 2] - xyz[3 * b + 2];
+            V_nn_cl += Z[a] * Z[b] / sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    }
+    for (int ax = 0; ax < 3; ++ax) class_field -= cfg->e_field_au[ax] * class_dip[ax];
+    (void)E_core_bo;
+    (void)h_mo_e;
+
+    /* Orthonormalize each quantum nuclear AO subspace */
+    double *X_q[2] = {NULL, NULL};
+    double *h_q[2] = {NULL, NULL};
+    double *T_q[2] = {NULL, NULL};
+    double *d_q[2] = {NULL, NULL};
+    int32_t k_q[2] = {0, 0};
+
+    for (int32_t iq = 0; iq < nq_nuc; ++iq) {
+        int32_t na = q_nao[iq], off = q_nao_off[iq];
+        double *Sq = (double *)calloc((size_t)na * (size_t)na, sizeof(double));
+        double *ev = (double *)calloc((size_t)na, sizeof(double));
+        double *U  = (double *)calloc((size_t)na * (size_t)na, sizeof(double));
+        X_q[iq] = (double *)calloc((size_t)na * (size_t)na, sizeof(double));
+        h_q[iq] = (double *)calloc((size_t)na * (size_t)na, sizeof(double));
+        T_q[iq] = (double *)calloc((size_t)na * (size_t)na, sizeof(double));
+        d_q[iq] = (double *)calloc((size_t)(3 * na * na), sizeof(double));
+        if (!Sq || !ev || !U || !X_q[iq] || !h_q[iq] || !T_q[iq] || !d_q[iq]) {
+            free(Sq); free(ev); free(U);
+            rc = AIM_ERR_NOMEM;
+            goto free_subspaces;
+        }
+        for (int32_t i = 0; i < na; ++i) {
+            for (int32_t j = 0; j < na; ++j) Sq[(size_t)i * (size_t)na + (size_t)j] = S_comb[(size_t)(off + i) * (size_t)tot_nao + (size_t)(off + j)];
+        }
+        rc = aim_dsyev(na, Sq, ev, U);
+        if (rc != AIM_OK || !(ev[na-1] > 0.0)) {
+            free(Sq); free(ev); free(U);
+            if (rc == AIM_OK) rc = AIM_ERR_CONVERGE;
+            goto free_subspaces;
+        }
+        double smax = ev[na - 1];
+        int32_t kcnt = 0;
+        for (int32_t k = 0; k < na; ++k) if (ev[k] > 1e-8 * smax) ++kcnt;
+        if (kcnt <= 0) {
+            free(Sq); free(ev); free(U);
+            rc = AIM_ERR_CONVERGE;
+            goto free_subspaces;
+        }
+        k_q[iq] = kcnt;
+        for (int32_t k = 0, c = 0; k < na; ++k) {
+            if (ev[k] <= 1e-8 * smax) continue;
+            double inv = 1.0 / sqrt(ev[k]);
+            for (int32_t i = 0; i < na; ++i) X_q[iq][(size_t)i * (size_t)kcnt + (size_t)c] = U[(size_t)i * (size_t)na + (size_t)k] * inv;
+            ++c;
+        }
+        double mq = m_arr[q_atoms[iq]];
+        double qs_eff = cfg->clamped_bo ? Z[q_atoms[iq]] : (Z[q_atoms[iq]] - (mq / M_tot) * Q_tot);
+        /* Field energy is -d.F; V_cl is the potential for unit negative charge. */
+        for (int32_t i = 0; i < na; ++i)
+            for (int32_t j = 0; j < na; ++j) {
+                size_t gi = (size_t)(off + i) * (size_t)tot_nao + (size_t)(off + j);
+                Sq[(size_t)i * (size_t)na + (size_t)j] = T_comb[gi] / mq;
+            }
+        rc = aim_dgemm(0, 0, na, kcnt, na, 1.0, Sq, X_q[iq], 0.0, U);
+        if (rc == AIM_OK) rc = aim_dgemm(1, 0, kcnt, kcnt, na, 1.0, X_q[iq], U, 0.0, T_q[iq]);
+        for (int32_t i = 0; i < na; ++i)
+            for (int32_t j = 0; j < na; ++j) {
+                size_t gi = (size_t)(off + i) * (size_t)tot_nao + (size_t)(off + j);
+                Sq[(size_t)i * (size_t)na + (size_t)j] = T_comb[gi] / mq - Z[q_atoms[iq]] * V_cl[gi] -
+                    qs_eff * (cfg->e_field_au[0] * Dx_c[gi] + cfg->e_field_au[1] * Dy_c[gi] +
+                              cfg->e_field_au[2] * Dz_c[gi]);
+            }
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, na, kcnt, na, 1.0, Sq, X_q[iq], 0.0, U);
+        if (rc == AIM_OK) rc = aim_dgemm(1, 0, kcnt, kcnt, na, 1.0, X_q[iq], U, 0.0, h_q[iq]);
+        const double *D_comp[3] = {Dx_c, Dy_c, Dz_c};
+        for (int ax = 0; ax < 3 && rc == AIM_OK; ++ax) {
+            for (int32_t i = 0; i < na; ++i)
+                for (int32_t j = 0; j < na; ++j) {
+                    size_t gi = (size_t)(off + i) * (size_t)tot_nao + (size_t)(off + j);
+                    Sq[(size_t)i * (size_t)na + (size_t)j] = qs_eff * D_comp[ax][gi];
+                }
+            rc = aim_dgemm(0, 0, na, kcnt, na, 1.0, Sq, X_q[iq], 0.0, U);
+            if (rc == AIM_OK)
+                rc = aim_dgemm(1, 0, kcnt, kcnt, na, 1.0, X_q[iq], U, 0.0,
+                               d_q[iq] + (size_t)ax * (size_t)kcnt * (size_t)kcnt);
+        }
+        free(Sq); free(ev); free(U);
+        if (rc != AIM_OK) goto free_subspaces;
+    }
+
+    /* Electronic 1-body part without quantized nuclear attractions (only classical attraction if any + kinetic + dipole) */
+    double *h_e_noq = (double *)calloc((size_t)n_mo_e * (size_t)n_mo_e, sizeof(double));
+    double *vcl_ao = (double *)calloc((size_t)nao_e * (size_t)nao_e, sizeof(double));
+    double *vcl_work = (double *)calloc((size_t)nao_e * (size_t)n_mo_e, sizeof(double));
+    if (!h_e_noq || !vcl_ao || !vcl_work) {
+        free(h_e_noq); free(vcl_ao); free(vcl_work);
+        rc = AIM_ERR_NOMEM;
+        goto free_subspaces;
+    }
+    for (int32_t i = 0; i < nao_e; ++i)
+        for (int32_t j = 0; j < nao_e; ++j)
+            vcl_ao[(size_t)i * (size_t)nao_e + (size_t)j] = V_cl[(size_t)i * (size_t)tot_nao + (size_t)j];
+    rc = aim_dgemm(0, 0, nao_e, n_mo_e, nao_e, 1.0, vcl_ao, X_e, 0.0, vcl_work);
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, n_mo_e, n_mo_e, nao_e, 1.0, X_e, vcl_work, 0.0, h_e_noq);
+    free(vcl_ao); free(vcl_work);
+    if (rc != AIM_OK) {
+        free(h_e_noq);
+        goto free_subspaces;
+    }
+    for (int32_t p = 0; p < n_mo_e; ++p) {
+        for (int32_t q = 0; q < n_mo_e; ++q) {
+            size_t pq = (size_t)p * (size_t)n_mo_e + (size_t)q;
+            double ef = cfg->e_field_au[0] * d_mo_e[0 * n_mo_e * n_mo_e + pq]
+                      + cfg->e_field_au[1] * d_mo_e[1 * n_mo_e * n_mo_e + pq]
+                      + cfg->e_field_au[2] * d_mo_e[2 * n_mo_e * n_mo_e + pq];
+            h_e_noq[pq] += T_mo_e[pq] - ef;
+        }
+    }
+
+    /* Cross-species ERIs in canonical MO bases */
+    int32_t k0 = k_q[0], k1 = (nq_nuc == 2) ? k_q[1] : 1;
+    size_t mee = (size_t)n_mo_e * (size_t)n_mo_e;
+    size_t mq0 = (size_t)k0 * (size_t)k0;
+    size_t mq1 = (size_t)k1 * (size_t)k1;
+    double *V_e0 = (double *)calloc(mee * mq0, sizeof(double));
+    double *V_e1 = (nq_nuc == 2) ? (double *)calloc(mee * mq1, sizeof(double)) : NULL;
+    double *V_01 = (nq_nuc == 2) ? (double *)calloc(mq0 * mq1, sizeof(double)) : NULL;
+    double *tmp_ao = (double *)calloc((size_t)nao_e * (size_t)nao_e, sizeof(double));
+    if (!h_e_noq || !V_e0 || (nq_nuc == 2 && (!V_e1 || !V_01)) || !tmp_ao) {
+        free(V_cl); free(S_comb); free(T_comb); free(D3_c); free(eri_c);
+        free(h_e_noq); free(V_e0); free(V_e1); free(V_01); free(tmp_ao);
+        for (int iq = 0; iq < nq_nuc; ++iq) { free(X_q[iq]); free(h_q[iq]); free(T_q[iq]); free(d_q[iq]); }
+        return AIM_ERR_NOMEM;
+    }
+
+    size_t t3 = (size_t)tot_nao * t2;
+
+    /* Transform (mu nu | alpha beta)_e,q0 -> V_e0[p,q,a,b] = -Z_q0 * (pq|ab) */
+    for (int32_t a = 0; a < k0; ++a) {
+        for (int32_t b = a; b < k0; ++b) {
+            memset(tmp_ao, 0, (size_t)nao_e * (size_t)nao_e * sizeof(double));
+            for (int32_t ia = 0; ia < q_nao[0]; ++ia) {
+                for (int32_t ib = 0; ib < q_nao[0]; ++ib) {
+                    double wq = X_q[0][(size_t)ia * (size_t)k0 + (size_t)a] * X_q[0][(size_t)ib * (size_t)k0 + (size_t)b];
+                    if (fabs(wq) < 1e-13) continue;
+                    size_t ab_off = (size_t)(q_nao_off[0] + ia) * (size_t)tot_nao + (size_t)(q_nao_off[0] + ib);
+                    for (int32_t mu = 0; mu < nao_e; ++mu) {
+                        for (int32_t nu = mu; nu < nao_e; ++nu) {
+                            double e = eri_c[(size_t)mu * t3 + (size_t)nu * t2 + ab_off];
+                            tmp_ao[(size_t)mu * (size_t)nao_e + (size_t)nu] += wq * e;
+                            if (mu != nu) tmp_ao[(size_t)nu * (size_t)nao_e + (size_t)mu] += wq * e;
+                        }
+                    }
+                }
+            }
+            for (int32_t p = 0; p < n_mo_e; ++p) {
+                for (int32_t q = p; q < n_mo_e; ++q) {
+                    double v = 0.0;
+                    for (int32_t mu = 0; mu < nao_e; ++mu) {
+                        for (int32_t nu = 0; nu < nao_e; ++nu) {
+                            v += X_e[(size_t)mu * (size_t)n_mo_e + (size_t)p] *
+                                 tmp_ao[(size_t)mu * (size_t)nao_e + (size_t)nu] *
+                                 X_e[(size_t)nu * (size_t)n_mo_e + (size_t)q];
+                        }
+                    }
+                    double val = -Z[q_atoms[0]] * v;
+                    V_e0[((size_t)p * (size_t)n_mo_e + (size_t)q) * mq0 + ((size_t)a * (size_t)k0 + (size_t)b)] = val;
+                    V_e0[((size_t)q * (size_t)n_mo_e + (size_t)p) * mq0 + ((size_t)a * (size_t)k0 + (size_t)b)] = val;
+                    V_e0[((size_t)p * (size_t)n_mo_e + (size_t)q) * mq0 + ((size_t)b * (size_t)k0 + (size_t)a)] = val;
+                    V_e0[((size_t)q * (size_t)n_mo_e + (size_t)p) * mq0 + ((size_t)b * (size_t)k0 + (size_t)a)] = val;
+                }
+            }
+        }
+    }
+
+    if (nq_nuc == 2) {
+        for (int32_t a = 0; a < k1; ++a) {
+            for (int32_t b = a; b < k1; ++b) {
+                memset(tmp_ao, 0, (size_t)nao_e * (size_t)nao_e * sizeof(double));
+                for (int32_t ia = 0; ia < q_nao[1]; ++ia) {
+                    for (int32_t ib = 0; ib < q_nao[1]; ++ib) {
+                        double wq = X_q[1][(size_t)ia * (size_t)k1 + (size_t)a] * X_q[1][(size_t)ib * (size_t)k1 + (size_t)b];
+                        if (fabs(wq) < 1e-13) continue;
+                        size_t ab_off = (size_t)(q_nao_off[1] + ia) * (size_t)tot_nao + (size_t)(q_nao_off[1] + ib);
+                        for (int32_t mu = 0; mu < nao_e; ++mu) {
+                            for (int32_t nu = mu; nu < nao_e; ++nu) {
+                                double e = eri_c[(size_t)mu * t3 + (size_t)nu * t2 + ab_off];
+                                tmp_ao[(size_t)mu * (size_t)nao_e + (size_t)nu] += wq * e;
+                                if (mu != nu) tmp_ao[(size_t)nu * (size_t)nao_e + (size_t)mu] += wq * e;
+                            }
+                        }
+                    }
+                }
+                for (int32_t p = 0; p < n_mo_e; ++p) {
+                    for (int32_t q = p; q < n_mo_e; ++q) {
+                        double v = 0.0;
+                        for (int32_t mu = 0; mu < nao_e; ++mu) {
+                            for (int32_t nu = 0; nu < nao_e; ++nu) {
+                                v += X_e[(size_t)mu * (size_t)n_mo_e + (size_t)p] *
+                                     tmp_ao[(size_t)mu * (size_t)nao_e + (size_t)nu] *
+                                     X_e[(size_t)nu * (size_t)n_mo_e + (size_t)q];
+                            }
+                        }
+                        double val = -Z[q_atoms[1]] * v;
+                        V_e1[((size_t)p * (size_t)n_mo_e + (size_t)q) * mq1 + ((size_t)a * (size_t)k1 + (size_t)b)] = val;
+                        V_e1[((size_t)q * (size_t)n_mo_e + (size_t)p) * mq1 + ((size_t)a * (size_t)k1 + (size_t)b)] = val;
+                        V_e1[((size_t)p * (size_t)n_mo_e + (size_t)q) * mq1 + ((size_t)b * (size_t)k1 + (size_t)a)] = val;
+                        V_e1[((size_t)q * (size_t)n_mo_e + (size_t)p) * mq1 + ((size_t)b * (size_t)k1 + (size_t)a)] = val;
+                    }
+                }
+            }
+        }
+        for (int32_t a = 0; a < k0; ++a) {
+            for (int32_t b = a; b < k0; ++b) {
+                for (int32_t c = 0; c < k1; ++c) {
+                    for (int32_t d = c; d < k1; ++d) {
+                        double v = 0.0;
+                        for (int32_t ia = 0; ia < q_nao[0]; ++ia) {
+                            for (int32_t ib = 0; ib < q_nao[0]; ++ib) {
+                                double w0 = X_q[0][(size_t)ia * (size_t)k0 + (size_t)a] * X_q[0][(size_t)ib * (size_t)k0 + (size_t)b];
+                                for (int32_t ic = 0; ic < q_nao[1]; ++ic) {
+                                    for (int32_t id = 0; id < q_nao[1]; ++id) {
+                                        double w1 = X_q[1][(size_t)ic * (size_t)k1 + (size_t)c] * X_q[1][(size_t)id * (size_t)k1 + (size_t)d];
+                                        v += w0 * w1 * eri_c[(size_t)(q_nao_off[0] + ia) * t3 +
+                                                             (size_t)(q_nao_off[0] + ib) * t2 +
+                                                             (size_t)(q_nao_off[1] + ic) * (size_t)tot_nao +
+                                                             (size_t)(q_nao_off[1] + id)];
+                                    }
+                                }
+                            }
+                        }
+                        double val = Z[q_atoms[0]] * Z[q_atoms[1]] * v;
+                        V_01[((size_t)a * (size_t)k0 + (size_t)b) * mq1 + ((size_t)c * (size_t)k1 + (size_t)d)] = val;
+                        V_01[((size_t)b * (size_t)k0 + (size_t)a) * mq1 + ((size_t)c * (size_t)k1 + (size_t)d)] = val;
+                        V_01[((size_t)a * (size_t)k0 + (size_t)b) * mq1 + ((size_t)d * (size_t)k1 + (size_t)c)] = val;
+                        V_01[((size_t)b * (size_t)k0 + (size_t)a) * mq1 + ((size_t)d * (size_t)k1 + (size_t)c)] = val;
+                    }
+                }
+            }
+        }
+    }
+
+    int32_t dim = n_mo_e * k0 * k1;
+    if (dim > 1600) {
+        /* Guard dense O(dim^3) eigenvalue cost for gigantic custom bases */
+        free(V_cl); free(S_comb); free(T_comb); free(D3_c); free(eri_c);
+        free(h_e_noq); free(V_e0); free(V_e1); free(V_01); free(tmp_ao);
+        for (int iq = 0; iq < nq_nuc; ++iq) { free(X_q[iq]); free(h_q[iq]); free(T_q[iq]); free(d_q[iq]); }
+        return AIM_ERR_RANGE;
+    }
+
+    double *H = (double *)calloc((size_t)dim * (size_t)dim, sizeof(double));
+    double *ev = (double *)calloc((size_t)dim, sizeof(double));
+    double *U  = (double *)calloc((size_t)dim * (size_t)dim, sizeof(double));
+    if (!H || !ev || !U) {
+        free(H); free(ev); free(U);
+        free(V_cl); free(S_comb); free(T_comb); free(D3_c); free(eri_c);
+        free(h_e_noq); free(V_e0); free(V_e1); free(V_01); free(tmp_ao);
+        for (int iq = 0; iq < nq_nuc; ++iq) { free(X_q[iq]); free(h_q[iq]); free(T_q[iq]); free(d_q[iq]); }
+        return AIM_ERR_NOMEM;
+    }
+
+    for (int32_t e1 = 0; e1 < n_mo_e; ++e1) {
+        for (int32_t a1 = 0; a1 < k0; ++a1) {
+            for (int32_t b1 = 0; b1 < k1; ++b1) {
+                int32_t r = (e1 * k0 + a1) * k1 + b1;
+                for (int32_t e2 = 0; e2 < n_mo_e; ++e2) {
+                    for (int32_t a2 = 0; a2 < k0; ++a2) {
+                        for (int32_t b2 = 0; b2 < k1; ++b2) {
+                            int32_t c = (e2 * k0 + a2) * k1 + b2;
+                            if (c < r) continue;
+                            double val = 0.0;
+                            if (a1 == a2 && b1 == b2) val += h_e_noq[(size_t)e1 * (size_t)n_mo_e + (size_t)e2];
+                            if (e1 == e2 && b1 == b2) val += h_q[0][(size_t)a1 * (size_t)k0 + (size_t)a2];
+                            if (nq_nuc == 2 && e1 == e2 && a1 == a2) val += h_q[1][(size_t)b1 * (size_t)k1 + (size_t)b2];
+                            if (b1 == b2) val += V_e0[((size_t)e1 * (size_t)n_mo_e + (size_t)e2) * mq0 + ((size_t)a1 * (size_t)k0 + (size_t)a2)];
+                            if (nq_nuc == 2 && a1 == a2) val += V_e1[((size_t)e1 * (size_t)n_mo_e + (size_t)e2) * mq1 + ((size_t)b1 * (size_t)k1 + (size_t)b2)];
+                            if (nq_nuc == 2 && e1 == e2) val += V_01[((size_t)a1 * (size_t)k0 + (size_t)a2) * mq1 + ((size_t)b1 * (size_t)k1 + (size_t)b2)];
+                            H[(size_t)r * (size_t)dim + (size_t)c] = H[(size_t)c * (size_t)dim + (size_t)r] = val;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    rc = aim_dsyev(dim, H, ev, U);
+    if (rc == AIM_OK) {
+        out->n_det = dim;
+        out->n_quantum_nuclei = nq_nuc;
+        out->total_mass_me = M_tot;
+        out->nuclear_repulsion_ha = V_nn_cl;
+        int32_t nr = (cfg->n_roots > 0 && cfg->n_roots <= AIM_FCI_MAX_ROOTS) ? cfg->n_roots : 1;
+        if (nr > dim) nr = dim;
+        out->n_roots = nr;
+        for (int32_t r = 0; r < nr; ++r) out->energies_ha[r] = ev[r] + V_nn_cl + class_field;
+
+        /* Ground-state properties: <T_e>, <T_nuc>, dipole, traced-out 1-RDMs & alpha_SOS */
+        double Te = 0.0, Tn = 0.0, dip[3] = {0.0, 0.0, 0.0};
+        double *gamma_e = (double *)calloc(mee, sizeof(double));
+        double *gamma_q0 = (double *)calloc(mq0, sizeof(double));
+        double *gamma_q1 = (nq_nuc == 2) ? (double *)calloc(mq1, sizeof(double)) : NULL;
+        if (!gamma_e || !gamma_q0 || (nq_nuc == 2 && !gamma_q1)) {
+            free(gamma_e); free(gamma_q0); free(gamma_q1);
+            rc = AIM_ERR_NOMEM;
+            goto free_ci;
+        }
+        for (int32_t e1 = 0; e1 < n_mo_e; ++e1) {
+            for (int32_t a1 = 0; a1 < k0; ++a1) {
+                for (int32_t b1 = 0; b1 < k1; ++b1) {
+                    double c1 = U[(size_t)((e1 * k0 + a1) * k1 + b1) * (size_t)dim];
+                    for (int32_t e2 = 0; e2 < n_mo_e; ++e2) {
+                        double c2 = U[(size_t)((e2 * k0 + a1) * k1 + b1) * (size_t)dim];
+                        gamma_e[(size_t)e1 * (size_t)n_mo_e + (size_t)e2] += c1 * c2;
+                    }
+                    for (int32_t a2 = 0; a2 < k0; ++a2) {
+                        double c2 = U[(size_t)((e1 * k0 + a2) * k1 + b1) * (size_t)dim];
+                        gamma_q0[(size_t)a1 * (size_t)k0 + (size_t)a2] += c1 * c2;
+                    }
+                    if (nq_nuc == 2) {
+                        for (int32_t b2 = 0; b2 < k1; ++b2) {
+                            double c2 = U[(size_t)((e1 * k0 + a1) * k1 + b2) * (size_t)dim];
+                            gamma_q1[(size_t)b1 * (size_t)k1 + (size_t)b2] += c1 * c2;
+                        }
+                    }
+                }
+            }
+        }
+        double tn0 = 0.0, tn1 = 0.0;
+        if (mee > INT32_MAX || mq0 > INT32_MAX || (nq_nuc == 2 && mq1 > INT32_MAX)) {
+            rc = AIM_ERR_RANGE;
+            free(gamma_e); free(gamma_q0); free(gamma_q1);
+            goto free_ci;
+        }
+        rc = aim_ddot((int32_t)mee, gamma_e, T_mo_e, &Te);
+        if (rc == AIM_OK) rc = aim_ddot((int32_t)mq0, gamma_q0, T_q[0], &tn0);
+        if (rc == AIM_OK && nq_nuc == 2) rc = aim_ddot((int32_t)mq1, gamma_q1, T_q[1], &tn1);
+        if (rc != AIM_OK) {
+            free(gamma_e); free(gamma_q0); free(gamma_q1);
+            goto free_ci;
+        }
+        Tn = tn0 + tn1;
+        out->nuclear_species_kinetic_ha[0] = tn0;
+        out->nuclear_species_kinetic_ha[1] = tn1;
+        for (int ax = 0; ax < 3; ++ax) {
+            double s = 0.0;
+            rc = aim_ddot((int32_t)mee, gamma_e, d_mo_e + (size_t)ax * mee, &s);
+            if (rc == AIM_OK) {
+                double qdip = 0.0;
+                rc = aim_ddot((int32_t)mq0, gamma_q0, d_q[0] + (size_t)ax * mq0, &qdip);
+                s += qdip;
+            }
+            if (rc == AIM_OK && nq_nuc == 2) {
+                double qdip = 0.0;
+                rc = aim_ddot((int32_t)mq1, gamma_q1, d_q[1] + (size_t)ax * mq1, &qdip);
+                s += qdip;
+            }
+            if (rc != AIM_OK) {
+                free(gamma_e); free(gamma_q0); free(gamma_q1);
+                goto free_ci;
+            }
+            dip[ax] = s + class_dip[ax];
+        }
+        out->electronic_kinetic_ha = Te;
+        out->nuclear_kinetic_ha = Tn;
+        out->dipole_au[0] = dip[0]; out->dipole_au[1] = dip[1]; out->dipole_au[2] = dip[2];
+
+        /* Traced electronic 1-RDM in AO basis -> populate root_wfn[0] and aim_mc_state */
+        double *occ_s = calloc((size_t)n_mo_e, sizeof(*occ_s));
+        double *no_ev = (double *)calloc((size_t)n_mo_e, sizeof(double));
+        double *no_U  = (double *)calloc(mee, sizeof(double));
+        double *C_mo_e = (double *)calloc((size_t)n_mo_e * (size_t)nao_e, sizeof(double));
+        rc = occ_s && no_ev && no_U && C_mo_e ? aim_dsyev(n_mo_e, gamma_e, no_ev, no_U) : AIM_ERR_NOMEM;
+        if (rc == AIM_OK) rc = aim_fci_no_to_ao(n_mo_e, nao_e, X_e, no_ev, no_U, occ_s, C_mo_e);
+        if (rc == AIM_OK) {
+            out->root_wfn[0] = aim_wfn_create_gto(
+                n_atoms, Z, xyz, e_sl->n_sh, e_sl->sh_a, e_sl->sh_l, e_sl->sh_n,
+                e_sl->exps, e_sl->cfs, 0, 1, n_mo_e, occ_s, C_mo_e);
+            if (!out->root_wfn[0]) rc = AIM_ERR_NOMEM;
+            else {
+                out->cusp_slope_ratio = aim_fci_measure_cusp_ratio(out->root_wfn[0], xyz, Z[0]);
+            }
+        }
+        free(occ_s); free(no_ev); free(no_U); free(C_mo_e);
+
+        /* Populate aim_mc_state when out->root_wfn[0] is valid */
+        if (out->root_wfn[0]) {
+            int32_t mc_st = AIM_OK;
+            aim_mc_state *mcs = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &mc_st);
+            if (mcs && mc_st == AIM_OK) {
+                rc = aim_mc_state_attach_electrons_wfn(mcs, out->root_wfn[0]);
+                if (rc == AIM_OK) {
+                    for (int32_t iq = 0; iq < nq_nuc && rc == AIM_OK; ++iq) {
+                        int32_t a_idx = q_atoms[iq];
+                        int32_t na = q_nao[iq], kq = k_q[iq];
+                        const char *sym = (fabs(m_arr[a_idx] - AIM_FCI_M_DEUT) < 200.0) ? "D" : "H";
+                        const double *gq = (iq == 0) ? gamma_q0 : gamma_q1;
+                        double *Cq_ao = (double *)calloc((size_t)kq * (size_t)na, sizeof(double));
+                        double *oq = (double *)calloc((size_t)kq, sizeof(double));
+                        double *qe = (double *)calloc((size_t)kq, sizeof(double));
+                        double *qU = (double *)calloc((size_t)kq * (size_t)kq, sizeof(double));
+                        rc = Cq_ao && oq && qe && qU ? aim_dsyev(kq, gq, qe, qU) : AIM_ERR_NOMEM;
+                        if (rc == AIM_OK) rc = aim_fci_no_to_ao(kq, na, X_q[iq], qe, qU, oq, Cq_ao);
+                        if (rc == AIM_OK) {
+                            /* Unroll spherical AO descriptors into Cartesian primitives using a single-atom aim_wfn */
+                            aim_fci_shell_list qsl;
+                            int have_shells = aim_fci_sl_init(&qsl, 16, 32);
+                            if (have_shells) aim_fci_add_neo_shells(&qsl, 0, nb_name, m_arr[a_idx]);
+                            double one_z = 1.0, dummy_o = 1.0;
+                            double *dc = (double *)calloc((size_t)na, sizeof(double));
+                            if (have_shells && qsl.status != AIM_OK) rc = qsl.status;
+                            if (dc && have_shells && rc == AIM_OK) {
+                                dc[0] = 1.0;
+                                aim_wfn *qw = aim_wfn_create_gto(1, &one_z, xyz + 3 * a_idx, qsl.n_sh, qsl.sh_a, qsl.sh_l, qsl.sh_n, qsl.exps, qsl.cfs, 0, 1, 1, &dummy_o, dc);
+                                if (qw && qw->nao >= na) {
+                                    int32_t n_pr = qw->ao_term_off[na];
+                                    double *c_pos = (double *)calloc((size_t)n_pr * 3u, sizeof(double));
+                                    int32_t *ptyp = (int32_t *)calloc((size_t)n_pr, sizeof(int32_t));
+                                    double *pexp = (double *)calloc((size_t)n_pr, sizeof(double));
+                                    double *Cq_prim = (double *)calloc((size_t)kq * (size_t)n_pr, sizeof(double));
+                                    if (c_pos && ptyp && pexp && Cq_prim && n_pr > 0) {
+                                        for (int32_t mu = 0; mu < na; ++mu) {
+                                            for (int32_t t = qw->ao_term_off[mu]; t < qw->ao_term_off[mu + 1]; ++t) {
+                                                const aim_prim_term *trm = &qw->terms[t];
+                                                c_pos[3 * t + 0] = trm->center[0];
+                                                c_pos[3 * t + 1] = trm->center[1];
+                                                c_pos[3 * t + 2] = trm->center[2];
+                                                pexp[t] = trm->alpha;
+                                                int32_t kt = aim_lxyz_to_keith_type(trm->exp_xyz[0], trm->exp_xyz[1], trm->exp_xyz[2]);
+                                                ptyp[t] = (kt > 0) ? kt : 1;
+                                                for (int32_t k = 0; k < kq; ++k) {
+                                                    Cq_prim[(size_t)k * (size_t)n_pr + (size_t)t] =
+                                                        Cq_ao[(size_t)k * (size_t)na + (size_t)mu] * trm->weight;
+                                                }
+                                            }
+                                        }
+                                        rc = aim_mc_state_add_species_gto(
+                                            mcs, sym, m_arr[a_idx], 1.0, *sym == 'D' ? 1.0 : 0.5,
+                                            *sym == 'D' ? AIM_MC_BOSON : AIM_MC_FERMION, 1.0,
+                                            n_pr, c_pos, ptyp, pexp, kq, oq, Cq_prim, NULL);
+                                    }
+                                    free(c_pos); free(ptyp); free(pexp); free(Cq_prim);
+                                }
+                                if (qw) aim_wfn_destroy(qw);
+                            }
+                            free(dc);
+                            if (have_shells) aim_fci_sl_free(&qsl);
+                        }
+                        free(Cq_ao); free(oq); free(qe); free(qU);
+                    }
+                    out->mc_state = mcs;
+                } else {
+                    aim_mc_state_destroy(mcs);
+                }
+            } else {
+                rc = mc_st == AIM_OK ? AIM_ERR_NOMEM : mc_st;
+                aim_mc_state_destroy(mcs);
+            }
+        }
+        if (rc == AIM_OK) {
+            aim_mc_state_info info;
+            if (!out->mc_state || aim_mc_state_get_info(out->mc_state, &info) != AIM_OK ||
+                info.n_quantum_species != nq_nuc) rc = AIM_ERR_NOMEM;
+        }
+
+        /* Exact SOS Polarizability across all NEO-FCI eigenstates */
+        {
+            size_t mq = (size_t)k0 * (size_t)k1;
+            double *psi_e = calloc((size_t)dim, sizeof(*psi_e));
+            double *dip_e = calloc((size_t)dim, sizeof(*dip_e));
+            double *m_e = calloc(3u * (size_t)dim, sizeof(*m_e));
+            if (!psi_e || !dip_e || !m_e) rc = AIM_ERR_NOMEM;
+            for (int32_t e = 0; e < n_mo_e && rc == AIM_OK; ++e)
+                for (int32_t a = 0; a < k0; ++a)
+                    for (int32_t b = 0; b < k1; ++b) {
+                        size_t q = (size_t)a * (size_t)k1 + (size_t)b;
+                        int32_t row = (e * k0 + a) * k1 + b;
+                        psi_e[(size_t)e * mq + q] = U[(size_t)row * (size_t)dim];
+                    }
+            for (int ax = 0; ax < 3 && rc == AIM_OK; ++ax) {
+                rc = aim_dgemm(0, 0, n_mo_e, (int32_t)mq, n_mo_e, 1.0,
+                               d_mo_e + (size_t)ax * mee, psi_e, 0.0, dip_e);
+                if (rc == AIM_OK)
+                    rc = aim_dgemv(1, dim, dim, 1.0, U, dip_e, 0.0,
+                                   m_e + (size_t)ax * (size_t)dim);
+            }
+            for (int32_t k = 1; k < dim && rc == AIM_OK; ++k) {
+                double dE = ev[k] - ev[0];
+                if (dE < 1e-10) continue;
+                double m3[3] = {0.0, 0.0, 0.0};
+                for (int ax = 0; ax < 3; ++ax) m3[ax] = m_e[(size_t)ax * (size_t)dim + (size_t)k];
+                for (int32_t e1 = 0; e1 < n_mo_e; ++e1) {
+                    for (int32_t a1 = 0; a1 < k0; ++a1) {
+                        for (int32_t b1 = 0; b1 < k1; ++b1) {
+                            int32_t r1 = (e1 * k0 + a1) * k1 + b1;
+                            for (int32_t a2 = 0; a2 < k0; ++a2) {
+                                double c_0k = U[(size_t)r1 * (size_t)dim] * U[(size_t)((e1 * k0 + a2) * k1 + b1) * (size_t)dim + (size_t)k];
+                                for (int ax = 0; ax < 3; ++ax) m3[ax] += c_0k * d_q[0][(size_t)ax * mq0 + (size_t)a1 * (size_t)k0 + (size_t)a2];
+                            }
+                            if (nq_nuc == 2) {
+                                for (int32_t b2 = 0; b2 < k1; ++b2) {
+                                    double c_0k = U[(size_t)r1 * (size_t)dim] * U[(size_t)((e1 * k0 + a1) * k1 + b2) * (size_t)dim + (size_t)k];
+                                    for (int ax = 0; ax < 3; ++ax) m3[ax] += c_0k * d_q[1][(size_t)ax * mq1 + (size_t)b1 * (size_t)k1 + (size_t)b2];
+                                }
+                            }
+                        }
+                    }
+                }
+                if (k == 1) {
+                    out->transition_dipole_01_au[0] = m3[0];
+                    out->transition_dipole_01_au[1] = m3[1];
+                    out->transition_dipole_01_au[2] = m3[2];
+                }
+                for (int a = 0; a < 3; ++a) {
+                    for (int b = 0; b < 3; ++b) {
+                        out->alpha_sos_au[a * 3 + b] += 2.0 * m3[a] * m3[b] / dE;
+                    }
+                }
+            }
+            free(psi_e); free(dip_e); free(m_e);
+        }
+
+        free(gamma_e); free(gamma_q0); free(gamma_q1);
+    }
+
+free_ci:
+    free(H); free(ev); free(U);
+    free(h_e_noq); free(V_e0); free(V_e1); free(V_01); free(tmp_ao);
+free_subspaces:
+    free(V_cl); free(S_comb); free(T_comb); free(D3_c); free(eri_c);
+    for (int iq = 0; iq < nq_nuc; ++iq) { free(X_q[iq]); free(h_q[iq]); free(T_q[iq]); free(d_q[iq]); }
+    return rc;
+}
+
+int32_t aim_run_fci(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *nuclear_masses_me,
+    const double *atom_xyz_bohr,
+    const aim_fci_config *cfg_in,
+    aim_fci_result *out)
+{
+    if (n_atoms <= 0 || !nuclear_charges || !atom_xyz_bohr || !out) return AIM_ERR_ARG;
+    aim_fci_config cfg;
+    if (cfg_in) cfg = *cfg_in;
+    else aim_fci_config_default(&cfg);
+
+    memset(out, 0, sizeof(*out));
+    out->two_rdm_energy_err_ha = NAN;
+    out->rel_energy_shift_ha = NAN;
+    for (int32_t i = 0; i < 2; ++i) {
+        out->nmr_sigma_iso_ppm[i] = NAN;
+        out->nmr_sigma_dia_ppm[i] = NAN;
+    }
+    aim_fci_shell_list sl;
+    int32_t n_protons = 0;
+    double electrons = -(double)cfg.net_charge;
+    if (cfg.multiplicity < 0 || cfg.n_roots < 0 || cfg.n_roots > AIM_FCI_MAX_ROOTS) return AIM_ERR_ARG;
+    if (cfg.template_basis_wfn && (cfg.template_basis_wfn->n_atoms != n_atoms || cfg.template_basis_wfn->nao < 1 ||
+        cfg.template_basis_wfn->nao > AIM_MAX_SQUARE || !cfg.template_basis_wfn->terms || !cfg.template_basis_wfn->ao_term_off))
+        return AIM_ERR_ARG;
+    if (n_atoms > INT32_MAX / 64) return AIM_ERR_RANGE;
+    if (!aim_coords_ok(atom_xyz_bohr, (size_t)n_atoms * 3) ||
+        !aim_all_finite(cfg.e_field_au, 3) || !aim_all_finite(cfg.b_field_au, 3) ||
+        !aim_all_finite(cfg.gauge_origin_bohr, 3) || (isnan(cfg.c_au) || cfg.c_au == -INFINITY)) return AIM_ERR_ARG;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        double z = nuclear_charges[a];
+        if (!isfinite(z) || z < 0.0 || (nuclear_masses_me && isinf(nuclear_masses_me[a]))) return AIM_ERR_ARG;
+        if (!cfg.template_basis_wfn && !aim_fci_basis_find(cfg.basis_name, z)) return AIM_ERR_UNSUPPORTED;
+        if (!cfg.clamped_bo && z != 1.0 && (!nuclear_masses_me || !(nuclear_masses_me[a] > 0.0))) return AIM_ERR_ARG;
+        electrons += z;
+        if (z == 1.0) ++n_protons;
+        for (int32_t b = 0; b < a; ++b) {
+            if (atom_xyz_bohr[3*a] == atom_xyz_bohr[3*b] &&
+                atom_xyz_bohr[3*a+1] == atom_xyz_bohr[3*b+1] &&
+                atom_xyz_bohr[3*a+2] == atom_xyz_bohr[3*b+2]) return AIM_ERR_ARG;
+        }
+    }
+    if (electrons < 1.0 || electrons > 124.0 || fabs(electrons - round(electrons)) > 1e-8) return AIM_ERR_RANGE;
+    if (cfg.enable_neo_fci && (electrons != 1.0 || n_protons < 1 || n_protons > 2 ||
+                               n_atoms > 16 || cfg.template_basis_wfn)) return AIM_ERR_UNSUPPORTED;
+    /* The multielectron internal kinetic operator also contains pairwise
+     * mass polarization. The single-electron reduction does not apply. */
+    if (!cfg.clamped_bo && !cfg.enable_neo_fci && electrons != 1.0) return AIM_ERR_UNSUPPORTED;
+    if (cfg.enable_relativistic && !cfg.enable_neo_fci) return AIM_ERR_UNSUPPORTED;
+    if (!cfg.enable_relativistic && (cfg.b_field_au[0] != 0.0 || cfg.b_field_au[1] != 0.0 ||
+                                    cfg.b_field_au[2] != 0.0)) return AIM_ERR_UNSUPPORTED;
+    if (cfg.enable_neo_fci && !aim_fci_neo_basis_ok(cfg.neo_basis_name)) return AIM_ERR_UNSUPPORTED;
+    aim_wfn *seed = aim_fci_build_basis_shells(n_atoms, nuclear_charges, atom_xyz_bohr, cfg.basis_name, cfg.template_basis_wfn, &sl);
+    if (!seed) return AIM_ERR_NOMEM;
+
+    int32_t nao = seed->nao;
+    double z_sum = 0.0, m_nuc = 0.0;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        z_sum += nuclear_charges[a];
+        m_nuc += (nuclear_masses_me && nuclear_masses_me[a] > 0.0)
+               ? nuclear_masses_me[a]
+               : (nuclear_charges[a] == 1.0 ? AIM_FCI_M_PROTON : NAN);
+    }
+    int32_t n_elec = (int32_t)lround(electrons);
+    if (n_elec <= 0) { aim_wfn_destroy(seed); aim_fci_sl_free(&sl); return AIM_ERR_ARG; }
+    int32_t mult = (cfg.multiplicity > 0) ? cfg.multiplicity : ((n_elec & 1) ? 2 : 1);
+    int32_t n_open = mult - 1;
+    if (n_open > n_elec || ((n_elec - n_open) & 1) != 0) {
+        aim_wfn_destroy(seed); aim_fci_sl_free(&sl); return AIM_ERR_ARG;
+    }
+    int32_t n_beta = (n_elec - n_open) / 2;
+    int32_t n_alpha = n_beta + n_open;
+
+    double M_tot = m_nuc + (double)n_elec;
+    double Q_tot = z_sum - (double)n_elec;
+    double qe_eff = cfg.clamped_bo ? -1.0 : (-1.0 - Q_tot / M_tot);
+    double kin_scale = (cfg.clamped_bo || cfg.enable_neo_fci) ? 1.0 : (1.0 + 1.0 / m_nuc);
+
+    size_t n2 = (size_t)nao * (size_t)nao;
+    double *S_ao = (double *)calloc(n2, sizeof(double));
+    double *T_ao = (double *)calloc(n2, sizeof(double));
+    double *V_ao = (double *)calloc(n2, sizeof(double));
+    double *D3_ao = (double *)calloc(3u * n2, sizeof(double));
+    if (!S_ao || !T_ao || !V_ao || !D3_ao) {
+        free(S_ao); free(T_ao); free(V_ao); free(D3_ao);
+        aim_wfn_destroy(seed);
+        aim_fci_sl_free(&sl);
+        return AIM_ERR_NOMEM;
+    }
+    const double *Dx_ao = D3_ao, *Dy_ao = D3_ao + n2, *Dz_ao = D3_ao + 2u * n2;
+    int32_t rc = aim_md_int1e(seed, S_ao, T_ao, V_ao);
+    if (rc == AIM_OK) {
+        rc = aim_md_int1e_multipole(seed, cfg.gauge_origin_bohr, 1, D3_ao, NULL);
+    }
+    if (rc != AIM_OK) {
+        free(S_ao); free(T_ao); free(V_ao); free(D3_ao);
+        aim_wfn_destroy(seed);
+        aim_fci_sl_free(&sl);
+        return rc;
+    }
+
+    double *ev_s = (double *)calloc((size_t)nao, sizeof(double));
+    double *U_s  = (double *)calloc(n2, sizeof(double));
+    if (!ev_s || !U_s) {
+        free(ev_s); free(U_s);
+        free(S_ao); free(T_ao); free(V_ao); free(D3_ao);
+        aim_wfn_destroy(seed);
+        aim_fci_sl_free(&sl);
+        return AIM_ERR_NOMEM;
+    }
+    rc = aim_dsyev(nao, S_ao, ev_s, U_s);
+    double smax = ev_s[nao - 1];
+    int32_t n_mo = 0;
+    for (int32_t k = 0; k < nao; ++k) if (ev_s[k] > 1e-8 * smax) ++n_mo;
+    if (rc == AIM_OK && (!isfinite(smax) || !(smax > 0.0) || n_mo < n_alpha))
+        rc = AIM_ERR_CONVERGE;
+    double *X = (double *)calloc((size_t)nao * (size_t)n_mo, sizeof(double));
+    if (!X || rc != AIM_OK) {
+        free(X); free(ev_s); free(U_s);
+        free(S_ao); free(T_ao); free(V_ao); free(D3_ao);
+        aim_wfn_destroy(seed);
+        aim_fci_sl_free(&sl);
+        return (rc != AIM_OK) ? rc : AIM_ERR_NOMEM;
+    }
+    for (int32_t k = 0, c = 0; k < nao; ++k) {
+        if (ev_s[k] <= 1e-8 * smax) continue;
+        double inv = 1.0 / sqrt(ev_s[k]);
+        for (int32_t i = 0; i < nao; ++i) X[(size_t)i * (size_t)n_mo + (size_t)c] = U_s[(size_t)i * (size_t)nao + (size_t)k] * inv;
+        ++c;
+    }
+    free(ev_s); free(U_s);
+
+    size_t m2 = (size_t)n_mo * (size_t)n_mo;
+    double *T_mo = (double *)calloc(m2, sizeof(double));
+    double *h_mo = (double *)calloc(m2, sizeof(double));
+    double *d_mo = (double *)calloc(3u * m2, sizeof(double));
+    if (!T_mo || !h_mo || !d_mo) {
+        free(T_mo); free(h_mo); free(d_mo); free(X);
+        free(S_ao); free(T_ao); free(V_ao); free(D3_ao);
+        aim_wfn_destroy(seed);
+        aim_fci_sl_free(&sl);
+        return AIM_ERR_NOMEM;
+    }
+
+    for (int32_t p = 0; p < n_mo; ++p) {
+        for (int32_t q = p; q < n_mo; ++q) {
+            double t = 0.0, v = 0.0, dx = 0.0, dy = 0.0, dz = 0.0;
+            for (int32_t i = 0; i < nao; ++i) {
+                double xip = X[(size_t)i * (size_t)n_mo + (size_t)p];
+                for (int32_t j = 0; j < nao; ++j) {
+                    double fac = xip * X[(size_t)j * (size_t)n_mo + (size_t)q];
+                    size_t ij = (size_t)i * (size_t)nao + (size_t)j;
+                    t  += fac * kin_scale * T_ao[ij];
+                    v  += fac * V_ao[ij];
+                    dx += fac * qe_eff * Dx_ao[ij];
+                    dy += fac * qe_eff * Dy_ao[ij];
+                    dz += fac * qe_eff * Dz_ao[ij];
+                }
+            }
+            size_t pq = (size_t)p * (size_t)n_mo + (size_t)q;
+            size_t qp = (size_t)q * (size_t)n_mo + (size_t)p;
+            T_mo[pq] = T_mo[qp] = t;
+            d_mo[0 * m2 + pq] = d_mo[0 * m2 + qp] = dx;
+            d_mo[1 * m2 + pq] = d_mo[1 * m2 + qp] = dy;
+            d_mo[2 * m2 + pq] = d_mo[2 * m2 + qp] = dz;
+            double hpq = t + v - (cfg.e_field_au[0] * dx + cfg.e_field_au[1] * dy + cfg.e_field_au[2] * dz);
+            h_mo[pq] = h_mo[qp] = hpq;
+        }
+    }
+
+    double V_nn = 0.0, E_nuc_f = 0.0, d_nuc[3] = {0.0, 0.0, 0.0};
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        double ma = (nuclear_masses_me && nuclear_masses_me[a] > 0.0)
+                  ? nuclear_masses_me[a]
+                  : (nuclear_charges[a] == 1.0 ? AIM_FCI_M_PROTON : NAN);
+        double qa_eff = cfg.clamped_bo ? nuclear_charges[a] : (nuclear_charges[a] - (ma / M_tot) * Q_tot);
+        double rx = atom_xyz_bohr[3 * a + 0] - cfg.gauge_origin_bohr[0];
+        double ry = atom_xyz_bohr[3 * a + 1] - cfg.gauge_origin_bohr[1];
+        double rz = atom_xyz_bohr[3 * a + 2] - cfg.gauge_origin_bohr[2];
+        d_nuc[0] += qa_eff * rx; d_nuc[1] += qa_eff * ry; d_nuc[2] += qa_eff * rz;
+        E_nuc_f -= qa_eff * (cfg.e_field_au[0] * rx + cfg.e_field_au[1] * ry + cfg.e_field_au[2] * rz);
+        for (int32_t b = a + 1; b < n_atoms; ++b) {
+            double dx = atom_xyz_bohr[3 * a] - atom_xyz_bohr[3 * b];
+            double dy = atom_xyz_bohr[3 * a + 1] - atom_xyz_bohr[3 * b + 1];
+            double dz = atom_xyz_bohr[3 * a + 2] - atom_xyz_bohr[3 * b + 2];
+            V_nn += nuclear_charges[a] * nuclear_charges[b] / sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    }
+    double E_core = V_nn + E_nuc_f;
+
+    out->nao = nao;
+    out->n_mo = n_mo;
+    out->n_alpha = n_alpha;
+    out->n_beta = n_beta;
+    out->total_mass_me = M_tot;
+    out->net_charge_au = Q_tot;
+
+    if (cfg.enable_neo_fci && cfg.enable_relativistic && n_elec == 1) {
+        /* The electronic spinor space includes both spin projections. */
+        out->n_alpha = -1;
+        out->n_beta = -1;
+        rc = aim_run_qrel_neo_fci_internal(
+            ctx, n_atoms, nuclear_charges, nuclear_masses_me, atom_xyz_bohr,
+            &cfg, seed, &sl, X, n_mo, d_mo, out);
+        if (rc != AIM_OK) aim_fci_result_free(out);
+        free(T_mo); free(h_mo); free(d_mo); free(X);
+        free(S_ao); free(T_ao); free(V_ao); free(D3_ao);
+        aim_wfn_destroy(seed);
+        aim_fci_sl_free(&sl);
+        return rc;
+    }
+
+    if (cfg.enable_neo_fci && n_elec == 1) {
+        rc = aim_run_neo_fci_internal(
+            ctx, n_atoms, nuclear_charges, nuclear_masses_me, atom_xyz_bohr,
+            &cfg, seed, &sl, X, n_mo, h_mo, d_mo, T_mo, E_core, out);
+        if (rc != AIM_OK) aim_fci_result_free(out);
+        free(T_mo); free(h_mo); free(d_mo); free(X);
+        free(S_ao); free(T_ao); free(V_ao); free(D3_ao);
+        aim_wfn_destroy(seed);
+        aim_fci_sl_free(&sl);
+        return rc;
+    }
+
+    /* Reject over-capacity CI spaces before allocating or transforming ERIs. */
+    uint64_t a_str[2048], b_str[2048];
+    int na_str = 0, nb_str = 0;
+    aim_fci_gen_strings(n_mo, n_alpha, 2048, a_str, &na_str);
+    aim_fci_gen_strings(n_mo, n_beta, 2048, b_str, &nb_str);
+    if (na_str <= 0 || nb_str <= 0 || na_str > 2048 / nb_str ||
+        (n_elec > 1 && n2 > SIZE_MAX / sizeof(double) / n2)) {
+        free(T_mo); free(h_mo); free(d_mo); free(X);
+        free(S_ao); free(T_ao); free(V_ao); free(D3_ao);
+        aim_wfn_destroy(seed); aim_fci_sl_free(&sl);
+        return AIM_ERR_RANGE;
+    }
+    int32_t n_det = na_str * nb_str;
+
+    /* Two-electron MO integrals (when n_elec >= 2) */
+    double *eri_mo = NULL;
+    if (n_elec >= 2) {
+        aim_ints *ints = aim_ints_create(seed);
+        double *eri_ao = (double *)calloc(n2 * n2, sizeof(double));
+        eri_mo = (double *)calloc(m2 * m2, sizeof(double));
+        if (!ints || !eri_ao || !eri_mo) {
+            aim_ints_destroy(ints); free(eri_ao); free(eri_mo);
+            free(T_mo); free(h_mo); free(d_mo); free(X);
+            free(S_ao); free(T_ao); free(V_ao); free(D3_ao);
+            aim_wfn_destroy(seed);
+            aim_fci_sl_free(&sl);
+            return AIM_ERR_NOMEM;
+        }
+        rc = aim_ints_eri_dense(ctx, ints, AIM_INTS_TAU_DEFAULT, eri_ao, NULL);
+        aim_ints_destroy(ints);
+        if (rc == AIM_OK) {
+            rc = aim_fci_transform_eri_4idx(nao, n_mo, X, eri_ao, eri_mo);
+        }
+        free(eri_ao);
+        if (rc != AIM_OK) {
+            free(eri_mo);
+            free(T_mo); free(h_mo); free(d_mo); free(X);
+            free(S_ao); free(T_ao); free(V_ao); free(D3_ao);
+            aim_wfn_destroy(seed);
+            aim_fci_sl_free(&sl);
+            return rc;
+        }
+    }
+
+    double *H = (double *)calloc((size_t)n_det * (size_t)n_det, sizeof(double));
+    double *ev = (double *)calloc((size_t)n_det, sizeof(double));
+    double *U  = (double *)calloc((size_t)n_det * (size_t)n_det, sizeof(double));
+    if (!H || !ev || !U) {
+        free(H); free(ev); free(U); free(eri_mo);
+        free(T_mo); free(h_mo); free(d_mo); free(X);
+        free(S_ao); free(T_ao); free(V_ao); free(D3_ao);
+        aim_wfn_destroy(seed);
+        aim_fci_sl_free(&sl);
+        return AIM_ERR_NOMEM;
+    }
+
+    /* Assemble exact Slater-Condon Hamiltonian */
+    for (int32_t I = 0; I < n_det; ++I) {
+        int32_t ia1 = I / nb_str, ib1 = I % nb_str;
+        uint64_t a1 = a_str[ia1], b1 = b_str[ib1];
+        for (int32_t J = I; J < n_det; ++J) {
+            int32_t ia2 = J / nb_str, ib2 = J % nb_str;
+            uint64_t a2 = a_str[ia2], b2 = b_str[ib2];
+            int da = aim_fci_popcount64(a1 ^ a2) / 2;
+            int db = aim_fci_popcount64(b1 ^ b2) / 2;
+            if (da + db > 2) continue;
+
+            double hij = 0.0;
+            if (da == 0 && db == 0) {
+                for (int p = 0; p < n_mo; ++p) {
+                    if (a1 & (1ULL << p)) hij += h_mo[(size_t)p * (size_t)n_mo + (size_t)p];
+                    if (b1 & (1ULL << p)) hij += h_mo[(size_t)p * (size_t)n_mo + (size_t)p];
+                }
+                if (eri_mo) {
+                    for (int p = 0; p < n_mo; ++p) {
+                        int pa = (a1 & (1ULL << p)) ? 1 : 0;
+                        int pb = (b1 & (1ULL << p)) ? 1 : 0;
+                        for (int q = 0; q < n_mo; ++q) {
+                            int qa = (a1 & (1ULL << q)) ? 1 : 0;
+                            int qb = (b1 & (1ULL << q)) ? 1 : 0;
+                            double Jpq = eri_mo[((size_t)p * (size_t)n_mo + (size_t)p) * m2 + ((size_t)q * (size_t)n_mo + (size_t)q)];
+                            double Kpq = eri_mo[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)q * (size_t)n_mo + (size_t)p)];
+                            if (pa && qa && p < q) hij += Jpq - Kpq;
+                            if (pb && qb && p < q) hij += Jpq - Kpq;
+                            if (pa && qb) hij += Jpq;
+                        }
+                    }
+                }
+            } else if (da == 1 && db == 0) {
+                int p = 0, q = 0;
+                int ph = aim_fci_diff1_phase(a1, a2, &p, &q);
+                double sum = h_mo[(size_t)p * (size_t)n_mo + (size_t)q];
+                if (eri_mo) {
+                    uint64_t common_a = a1 & a2;
+                    for (int r = 0; r < n_mo; ++r) {
+                        if (common_a & (1ULL << r)) {
+                            sum += eri_mo[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)r * (size_t)n_mo + (size_t)r)]
+                                 - eri_mo[((size_t)p * (size_t)n_mo + (size_t)r) * m2 + ((size_t)r * (size_t)n_mo + (size_t)q)];
+                        }
+                        if (b1 & (1ULL << r)) {
+                            sum += eri_mo[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)r * (size_t)n_mo + (size_t)r)];
+                        }
+                    }
+                }
+                hij = (double)ph * sum;
+            } else if (da == 0 && db == 1) {
+                int p = 0, q = 0;
+                int ph = aim_fci_diff1_phase(b1, b2, &p, &q);
+                double sum = h_mo[(size_t)p * (size_t)n_mo + (size_t)q];
+                if (eri_mo) {
+                    uint64_t common_b = b1 & b2;
+                    for (int r = 0; r < n_mo; ++r) {
+                        if (common_b & (1ULL << r)) {
+                            sum += eri_mo[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)r * (size_t)n_mo + (size_t)r)]
+                                 - eri_mo[((size_t)p * (size_t)n_mo + (size_t)r) * m2 + ((size_t)r * (size_t)n_mo + (size_t)q)];
+                        }
+                        if (a1 & (1ULL << r)) {
+                            sum += eri_mo[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)r * (size_t)n_mo + (size_t)r)];
+                        }
+                    }
+                }
+                hij = (double)ph * sum;
+            } else if (da == 1 && db == 1 && eri_mo) {
+                int p = 0, q = 0, r = 0, s = 0;
+                int pha = aim_fci_diff1_phase(a1, a2, &p, &q);
+                int phb = aim_fci_diff1_phase(b1, b2, &r, &s);
+                hij = (double)(pha * phb) * eri_mo[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)r * (size_t)n_mo + (size_t)s)];
+            } else if (da == 2 && db == 0 && eri_mo) {
+                int p = 0, r = 0, q = 0, s = 0;
+                int ph = aim_fci_diff2_phase(a1, a2, &p, &r, &q, &s);
+                hij = (double)ph * (eri_mo[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)r * (size_t)n_mo + (size_t)s)] -
+                                    eri_mo[((size_t)p * (size_t)n_mo + (size_t)s) * m2 + ((size_t)r * (size_t)n_mo + (size_t)q)]);
+            } else if (da == 0 && db == 2 && eri_mo) {
+                int p = 0, r = 0, q = 0, s = 0;
+                int ph = aim_fci_diff2_phase(b1, b2, &p, &r, &q, &s);
+                hij = (double)ph * (eri_mo[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)r * (size_t)n_mo + (size_t)s)] -
+                                    eri_mo[((size_t)p * (size_t)n_mo + (size_t)s) * m2 + ((size_t)r * (size_t)n_mo + (size_t)q)]);
+            }
+            H[(size_t)I * (size_t)n_det + (size_t)J] = H[(size_t)J * (size_t)n_det + (size_t)I] = hij;
+        }
+    }
+
+    rc = aim_dsyev(n_det, H, ev, U);
+    if (rc == AIM_OK) {
+        int32_t nr = (cfg.n_roots > 0 && cfg.n_roots <= AIM_FCI_MAX_ROOTS) ? cfg.n_roots : 1;
+        if (nr > n_det) nr = n_det;
+        out->n_roots = nr;
+        out->n_det = n_det;
+        out->nuclear_repulsion_ha = V_nn;
+        for (int32_t r = 0; r < nr; ++r) out->energies_ha[r] = ev[r] + E_core;
+
+        /* Helper lambda equivalent: form spatial 1-RDM <root_r | E_pq | root_s> */
+        double *gamma_mo = (double *)calloc(m2, sizeof(double));
+        double *no_ev = (double *)calloc((size_t)n_mo, sizeof(double));
+        double *no_U  = (double *)calloc(m2, sizeof(double));
+        double *C_no_ao = (double *)calloc((size_t)n_mo * (size_t)nao, sizeof(double));
+        double *occ_s = (double *)calloc((size_t)n_mo, sizeof(double));
+        if (gamma_mo && no_ev && no_U && C_no_ao && occ_s) {
+            for (int32_t root = 0; root < nr; ++root) {
+                memset(gamma_mo, 0, m2 * sizeof(double));
+                for (int32_t I = 0; I < n_det; ++I) {
+                    double cI = U[(size_t)I * (size_t)n_det + (size_t)root];
+                    if (fabs(cI) < 1e-14) continue;
+                    int32_t ia1 = I / nb_str, ib1 = I % nb_str;
+                    uint64_t a1 = a_str[ia1], b1 = b_str[ib1];
+                    for (int p = 0; p < n_mo; ++p) {
+                        if (a1 & (1ULL << p)) gamma_mo[(size_t)p * (size_t)n_mo + (size_t)p] += cI * cI;
+                        if (b1 & (1ULL << p)) gamma_mo[(size_t)p * (size_t)n_mo + (size_t)p] += cI * cI;
+                    }
+                    for (int32_t J = 0; J < n_det; ++J) {
+                        if (I == J) continue;
+                        double cJ = U[(size_t)J * (size_t)n_det + (size_t)root];
+                        if (fabs(cJ) < 1e-14) continue;
+                        int32_t ia2 = J / nb_str, ib2 = J % nb_str;
+                        uint64_t a2 = a_str[ia2], b2 = b_str[ib2];
+                        if (b1 == b2) {
+                            int p = 0, q = 0;
+                            int ph = aim_fci_diff1_phase(a1, a2, &p, &q);
+                            if (ph != 0) gamma_mo[(size_t)p * (size_t)n_mo + (size_t)q] += (double)ph * cI * cJ;
+                        }
+                        if (a1 == a2) {
+                            int p = 0, q = 0;
+                            int ph = aim_fci_diff1_phase(b1, b2, &p, &q);
+                            if (ph != 0) gamma_mo[(size_t)p * (size_t)n_mo + (size_t)q] += (double)ph * cI * cJ;
+                        }
+                    }
+                }
+                if (root == 0) {
+                    double ke = 0.0, d3[3] = {0.0, 0.0, 0.0};
+                    if (m2 > INT32_MAX) rc = AIM_ERR_RANGE;
+                    if (rc == AIM_OK) rc = aim_ddot((int32_t)m2, gamma_mo, T_mo, &ke);
+                    for (int ax = 0; ax < 3 && rc == AIM_OK; ++ax)
+                        rc = aim_ddot((int32_t)m2, gamma_mo, d_mo + (size_t)ax * m2, &d3[ax]);
+                    if (rc != AIM_OK) break;
+                    out->electronic_kinetic_ha = ke;
+                    out->dipole_au[0] = d3[0] + d_nuc[0];
+                    out->dipole_au[1] = d3[1] + d_nuc[1];
+                    out->dipole_au[2] = d3[2] + d_nuc[2];
+                }
+                rc = aim_dsyev(n_mo, gamma_mo, no_ev, no_U);
+                if (rc != AIM_OK) break;
+                rc = aim_fci_no_to_ao(n_mo, nao, X, no_ev, no_U, occ_s, C_no_ao);
+                if (rc != AIM_OK) break;
+                out->root_wfn[root] = aim_fci_copy_basis(seed, nuclear_charges, atom_xyz_bohr, n_mo, occ_s, C_no_ao);
+                if (!out->root_wfn[root]) { rc = AIM_ERR_NOMEM; break; }
+                if (n_elec > 1) aim_wfn_mark_pair_unavailable(out->root_wfn[root]);
+                if (root == 0 && out->root_wfn[0]) {
+                    out->cusp_slope_ratio = aim_fci_measure_cusp_ratio(out->root_wfn[0], atom_xyz_bohr, nuclear_charges[0]);
+                }
+
+                /* Attach exact 2-RDM for small active spaces for energy reconstruction check */
+                if (eri_mo && n_elec >= 2 && n_mo <= 16) {
+                    double *g2 = (double *)calloc(m2 * m2, sizeof(double));
+                    if (!g2) { rc = AIM_ERR_NOMEM; break; }
+                    {
+                        /* Spin-summed chemist 2-RDM: Gamma_{pqrs} = <0| E_{pq}E_{rs} - delta_{qr}E_{ps} |0> */
+                        /* Compute directly via pairs of determinants */
+                        for (int32_t I = 0; I < n_det; ++I) {
+                            double cI = U[(size_t)I * (size_t)n_det + root];
+                            if (fabs(cI) < 1e-13) continue;
+                            uint64_t a1 = a_str[I / nb_str], b1 = b_str[I % nb_str];
+                            for (int32_t J = 0; J < n_det; ++J) {
+                                double cJ = U[(size_t)J * (size_t)n_det + root];
+                                if (fabs(cJ) < 1e-13) continue;
+                                uint64_t a2 = a_str[J / nb_str], b2 = b_str[J % nb_str];
+                                int da = aim_fci_popcount64(a1 ^ a2) / 2;
+                                int db = aim_fci_popcount64(b1 ^ b2) / 2;
+                                double w = cI * cJ;
+                                if (da == 0 && db == 0) {
+                                    for (int p = 0; p < n_mo; ++p) {
+                                        int pa = (a1 & (1ULL << p)) ? 1 : 0;
+                                        int pb = (b1 & (1ULL << p)) ? 1 : 0;
+                                        for (int r = 0; r < n_mo; ++r) {
+                                            int ra = (a1 & (1ULL << r)) ? 1 : 0;
+                                            int rb = (b1 & (1ULL << r)) ? 1 : 0;
+                                            if (pa && ra && p != r) {
+                                                g2[((size_t)p * (size_t)n_mo + (size_t)p) * m2 + ((size_t)r * (size_t)n_mo + (size_t)r)] += w;
+                                                g2[((size_t)p * (size_t)n_mo + (size_t)r) * m2 + ((size_t)r * (size_t)n_mo + (size_t)p)] -= w;
+                                            }
+                                            if (pb && rb && p != r) {
+                                                g2[((size_t)p * (size_t)n_mo + (size_t)p) * m2 + ((size_t)r * (size_t)n_mo + (size_t)r)] += w;
+                                                g2[((size_t)p * (size_t)n_mo + (size_t)r) * m2 + ((size_t)r * (size_t)n_mo + (size_t)p)] -= w;
+                                            }
+                                            if (pa && rb) {
+                                                g2[((size_t)p * (size_t)n_mo + (size_t)p) * m2 + ((size_t)r * (size_t)n_mo + (size_t)r)] += w;
+                                                g2[((size_t)r * (size_t)n_mo + (size_t)r) * m2 + ((size_t)p * (size_t)n_mo + (size_t)p)] += w;
+                                            }
+                                        }
+                                    }
+                                } else if (da == 1 && db == 0) {
+                                    int p = 0, q = 0;
+                                    int ph = aim_fci_diff1_phase(a1, a2, &p, &q);
+                                    double wp = (double)ph * w;
+                                    uint64_t ca = a1 & a2;
+                                    for (int r = 0; r < n_mo; ++r) {
+                                        if (ca & (1ULL << r)) {
+                                            g2[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)r * (size_t)n_mo + (size_t)r)] += wp;
+                                            g2[((size_t)r * (size_t)n_mo + (size_t)r) * m2 + ((size_t)p * (size_t)n_mo + (size_t)q)] += wp;
+                                            g2[((size_t)p * (size_t)n_mo + (size_t)r) * m2 + ((size_t)r * (size_t)n_mo + (size_t)q)] -= wp;
+                                            g2[((size_t)r * (size_t)n_mo + (size_t)q) * m2 + ((size_t)p * (size_t)n_mo + (size_t)r)] -= wp;
+                                        }
+                                        if (b1 & (1ULL << r)) {
+                                            g2[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)r * (size_t)n_mo + (size_t)r)] += wp;
+                                            g2[((size_t)r * (size_t)n_mo + (size_t)r) * m2 + ((size_t)p * (size_t)n_mo + (size_t)q)] += wp;
+                                        }
+                                    }
+                                } else if (da == 0 && db == 1) {
+                                    int p = 0, q = 0;
+                                    int ph = aim_fci_diff1_phase(b1, b2, &p, &q);
+                                    double wp = (double)ph * w;
+                                    uint64_t cb = b1 & b2;
+                                    for (int r = 0; r < n_mo; ++r) {
+                                        if (cb & (1ULL << r)) {
+                                            g2[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)r * (size_t)n_mo + (size_t)r)] += wp;
+                                            g2[((size_t)r * (size_t)n_mo + (size_t)r) * m2 + ((size_t)p * (size_t)n_mo + (size_t)q)] += wp;
+                                            g2[((size_t)p * (size_t)n_mo + (size_t)r) * m2 + ((size_t)r * (size_t)n_mo + (size_t)q)] -= wp;
+                                            g2[((size_t)r * (size_t)n_mo + (size_t)q) * m2 + ((size_t)p * (size_t)n_mo + (size_t)r)] -= wp;
+                                        }
+                                        if (a1 & (1ULL << r)) {
+                                            g2[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)r * (size_t)n_mo + (size_t)r)] += wp;
+                                            g2[((size_t)r * (size_t)n_mo + (size_t)r) * m2 + ((size_t)p * (size_t)n_mo + (size_t)q)] += wp;
+                                        }
+                                    }
+                                } else if (da == 1 && db == 1) {
+                                    int p = 0, q = 0, r = 0, s = 0;
+                                    int pha = aim_fci_diff1_phase(a1, a2, &p, &q);
+                                    int phb = aim_fci_diff1_phase(b1, b2, &r, &s);
+                                    double wp = (double)(pha * phb) * w;
+                                    g2[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)r * (size_t)n_mo + (size_t)s)] += wp;
+                                    g2[((size_t)r * (size_t)n_mo + (size_t)s) * m2 + ((size_t)p * (size_t)n_mo + (size_t)q)] += wp;
+                                } else if (da == 2 && db == 0) {
+                                    int p = 0, r = 0, q = 0, s = 0;
+                                    int ph = aim_fci_diff2_phase(a1, a2, &p, &r, &q, &s);
+                                    double wp = (double)ph * w;
+                                    g2[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)r * (size_t)n_mo + (size_t)s)] += wp;
+                                    g2[((size_t)r * (size_t)n_mo + (size_t)s) * m2 + ((size_t)p * (size_t)n_mo + (size_t)q)] += wp;
+                                    g2[((size_t)p * (size_t)n_mo + (size_t)s) * m2 + ((size_t)r * (size_t)n_mo + (size_t)q)] -= wp;
+                                    g2[((size_t)r * (size_t)n_mo + (size_t)q) * m2 + ((size_t)p * (size_t)n_mo + (size_t)s)] -= wp;
+                                } else if (da == 0 && db == 2) {
+                                    int p = 0, r = 0, q = 0, s = 0;
+                                    int ph = aim_fci_diff2_phase(b1, b2, &p, &r, &q, &s);
+                                    double wp = (double)ph * w;
+                                    g2[((size_t)p * (size_t)n_mo + (size_t)q) * m2 + ((size_t)r * (size_t)n_mo + (size_t)s)] += wp;
+                                    g2[((size_t)r * (size_t)n_mo + (size_t)s) * m2 + ((size_t)p * (size_t)n_mo + (size_t)q)] += wp;
+                                    g2[((size_t)p * (size_t)n_mo + (size_t)s) * m2 + ((size_t)r * (size_t)n_mo + (size_t)q)] -= wp;
+                                    g2[((size_t)r * (size_t)n_mo + (size_t)q) * m2 + ((size_t)p * (size_t)n_mo + (size_t)s)] -= wp;
+                                }
+                            }
+                        }
+                        double e_1e = 0.0, e_2e = 0.0;
+                        size_t m4 = m2 * m2;
+                        if (m2 > INT32_MAX || m4 > INT32_MAX) rc = AIM_ERR_RANGE;
+                        if (rc == AIM_OK) rc = aim_ddot((int32_t)m2, gamma_mo, h_mo, &e_1e);
+                        if (rc == AIM_OK) rc = aim_ddot((int32_t)m4, g2, eri_mo, &e_2e);
+                        if (rc != AIM_OK) {
+                            free(g2);
+                            break;
+                        }
+                        e_2e *= 0.5;
+                        if (root == 0) out->two_rdm_energy_err_ha = fabs((e_1e + e_2e + E_core) - out->energies_ha[0]);
+                        /* The setter expects reference orbitals ordered [MO][AO]. */
+                        for (int32_t p = 0; p < n_mo; ++p)
+                            for (int32_t mu = 0; mu < nao; ++mu)
+                                C_no_ao[(size_t)p*nao+mu] = X[(size_t)mu*n_mo+p];
+                        rc = aim_wfn_set_active_2rdm(out->root_wfn[root], 0, NULL, n_mo, NULL, C_no_ao, gamma_mo, g2);
+                        free(g2);
+                        if (rc != AIM_OK) break;
+                    }
+                }
+            }
+
+            /* Apply each dipole component to the ground state only once.
+             * Dotting those three vectors into each CI eigenvector gives the
+             * transition amplitudes (and retains the full SOS spectrum). */
+            double *mu0 = calloc((size_t)3*n_det, sizeof(*mu0));
+            if (!mu0) rc = AIM_ERR_NOMEM;
+            memset(gamma_mo, 0, m2*sizeof(*gamma_mo));
+            for (int32_t I = 0; I < n_det && rc == AIM_OK; ++I) {
+                const double ci = U[(size_t)I*n_det];
+                uint64_t a = a_str[I/nb_str], b = b_str[I%nb_str];
+                for (int32_t J = 0; J < n_det; ++J) {
+                    uint64_t aj = a_str[J/nb_str], bj = b_str[J%nb_str];
+                    int p = 0, q = 0;
+                    int phase = 0;
+                    if (I == J) {
+                        for (p = 0; p < n_mo; ++p) {
+                            int count = (int)((a>>p)&1u) + (int)((b>>p)&1u);
+                            size_t pp = (size_t)p*n_mo+p;
+                            for (int ax = 0; ax < 3; ++ax)
+                                mu0[(size_t)ax*n_det+J] += ci*count*d_mo[(size_t)ax*m2+pp];
+                            if (n_det > 1) gamma_mo[pp] += ci*count*U[(size_t)J*n_det+1];
+                        }
+                        continue;
+                    }
+                    if (b == bj) phase = aim_fci_diff1_phase(a, aj, &p, &q);
+                    else if (a == aj) phase = aim_fci_diff1_phase(b, bj, &p, &q);
+                    if (!phase) continue;
+                    size_t pq = (size_t)p*n_mo+q;
+                    for (int ax = 0; ax < 3; ++ax)
+                        mu0[(size_t)ax*n_det+J] += ci*phase*d_mo[(size_t)ax*m2+pq];
+                    gamma_mo[pq] += ci*phase*U[(size_t)J*n_det+1];
+                }
+            }
+            if (rc == AIM_OK && n_det > 1) {
+                out->transition_rdm_01_ao = calloc(n2,sizeof(double));
+                if (!out->transition_rdm_01_ao) rc = AIM_ERR_NOMEM;
+                else {
+                    /* C_no_ao is no longer needed after the active 2-RDM setter;
+                     * reuse its n_mo*nao storage for this intermediate. */
+                    rc = aim_dgemm(0, 0, nao, n_mo, n_mo, 1.0, X, gamma_mo, 0.0, C_no_ao);
+                    if (rc == AIM_OK)
+                        rc = aim_dgemm(0, 1, nao, nao, n_mo, 1.0, C_no_ao, X, 0.0,
+                                       out->transition_rdm_01_ao);
+                }
+            }
+            double *mu_states = NULL;
+            if (rc == AIM_OK) {
+                if ((size_t)n_det > SIZE_MAX / (3u * sizeof(*mu_states))) rc = AIM_ERR_RANGE;
+                else {
+                    mu_states = (double *)calloc(3u * (size_t)n_det, sizeof(*mu_states));
+                    if (!mu_states) rc = AIM_ERR_NOMEM;
+                }
+            }
+            if (rc == AIM_OK)
+                rc = aim_dgemm(0, 0, 3, n_det, n_det, 1.0, mu0, U, 0.0, mu_states);
+            for (int32_t k = 1; k < n_det && rc == AIM_OK; ++k) {
+                double dE = ev[k]-ev[0];
+                double m[3] = {
+                    mu_states[(size_t)k],
+                    mu_states[(size_t)n_det + (size_t)k],
+                    mu_states[2u * (size_t)n_det + (size_t)k]
+                };
+                if (k == 1) memcpy(out->transition_dipole_01_au,m,sizeof(m));
+                if (dE < 1e-10) {
+                    /* A dipole-coupled degeneracy needs degenerate response. */
+                    if (fabs(m[0])+fabs(m[1])+fabs(m[2]) > 1e-9)
+                        for (int ab = 0; ab < 9; ++ab) out->alpha_sos_au[ab] = NAN;
+                    continue;
+                }
+                for (int ax = 0; ax < 3; ++ax)
+                    for (int bx = 0; bx < 3; ++bx)
+                        out->alpha_sos_au[3*ax+bx] += 2.0*m[ax]*m[bx]/dE;
+            }
+            free(mu_states);
+            free(mu0);
+        } else rc = AIM_ERR_NOMEM;
+        free(gamma_mo); free(no_ev); free(no_U); free(C_no_ao); free(occ_s);
+    }
+
+    free(H); free(ev); free(U); free(eri_mo);
+    free(T_mo); free(h_mo); free(d_mo); free(X);
+    free(S_ao); free(T_ao); free(V_ao); free(D3_ao);
+    aim_wfn_destroy(seed);
+    aim_fci_sl_free(&sl);
+    if (rc != AIM_OK) aim_fci_result_free(out);
+    return rc;
+}
+
+/* Integrate a one-electron diatomic in confocal coordinates. Their two
+ * meridional scale factors are equal, so the separatrix tangent satisfies
+ * dtheta/du = (d rho/dtheta)/(d rho/du). For a transverse field between
+ * equal nuclei the reflection plane itself is a separatrix. */
+/* The density and its derivatives include every occupied natural orbital of
+ * an electronic marginal. The kinetic density is the positive gradient form. */
+static int32_t aim_stark_density(const aim_wfn *w, const double xyz[3], double *ao,
+                                 double *orbital_f, double v[4], double *G)
+{
+    if (!w || !xyz || !ao || !v || w->nao <= 0 || w->n_no < 0) return AIM_ERR_ARG;
+    if ((size_t)w->nao > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
+    if (w->n_no > 0 && (!w->no_C || !w->no_occ || !orbital_f)) return AIM_ERR_ARG;
+    if ((size_t)w->n_no > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
+    int32_t rc = aim_eval_ao_jet(w, xyz, 1, ao);
+    if (rc != AIM_OK) return rc;
+    rc = aim_dgemm(0, 1, w->n_no, 4, w->nao, 1.0, w->no_C, ao, 0.0, orbital_f);
+    if (rc != AIM_OK) return rc;
+    memset(v,0,4*sizeof(*v));
+    if (G) *G = 0.0;
+    for (int32_t orb = 0; orb < w->n_no; ++orb) {
+        double occ = w->no_occ[orb];
+        if (occ == 0.0) continue;
+        const double *f = orbital_f + (size_t)orb * 4u;
+        v[0] += occ*f[0]*f[0];
+        for (int k = 1; k < 4; ++k) {
+            v[k] += 2.0*occ*f[0]*f[k];
+            if (G) *G += 0.5*occ*f[k]*f[k];
+        }
+    }
+    return AIM_OK;
+}
+
+static double aim_stark_meridian_slope(const aim_wfn *w, double a, double mid, double u,
+                                       double th, double *ao, double *orbital_f)
+{
+    double su = sinh(u), cu = cosh(u), st = sin(th), ct = cos(th);
+    double xyz[3] = {w->atom_xyz[0]+a*su*st, w->atom_xyz[1], mid+a*cu*ct}, v[4];
+    if (aim_stark_density(w, xyz, ao, orbital_f, v, NULL) != AIM_OK) return NAN;
+    double du = cu*st*v[1]+su*ct*v[3], dt = su*ct*v[1]-cu*st*v[3];
+    /* The density gradient reverses across an orbital node. Its integral
+     * curves on either side have the same tangent as the orbital gradient. */
+    return du != 0.0 ? dt/du : NAN;
+}
+
+static int32_t aim_stark_one_electron_basins(const aim_wfn *w, const aim_fci_config *cfg,
+                                             double *N_A, double *mu_A, double *mu_B,
+                                             double *z_bcp, double *energy)
+{
+    const double *xyz = w->atom_xyz, *field = cfg->e_field_au, *origin = cfg->gauge_origin_bohr;
+    double a = 0.5*fabs(xyz[5]-xyz[2]), mid = 0.5*(xyz[2]+xyz[5]);
+    if (w->nao <= 0 || w->n_no < 0 ||
+        (size_t)w->nao > SIZE_MAX / (4u * sizeof(double)) ||
+        (size_t)w->n_no > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
+    size_t ao_count = 4u * (size_t)w->nao;
+    size_t orbital_f_count = 4u * (size_t)w->n_no;
+    double *ao = calloc(ao_count, sizeof(double));
+    if (!ao) return AIM_ERR_NOMEM;
+    double *orbital_f = w->n_no > 0 ? calloc(orbital_f_count, sizeof(double)) : NULL;
+    if (w->n_no > 0 && !orbital_f) {
+        free(ao);
+        return AIM_ERR_NOMEM;
+    }
+    double theta = 0.5*AIM_FCI_PI;
+    int32_t rc = AIM_OK;
+    if (cfg->enable_neo_fci || field[2] != 0.0) {
+        double lo = mid-0.9*a, hi = mid+0.9*a;
+        for (int i = -2; i < 48; ++i) {
+            double pt[3] = {xyz[0], xyz[1], i == -2 ? lo : i == -1 ? hi : 0.5*(lo+hi)}, v[4];
+            rc = aim_stark_density(w, pt, ao, orbital_f, v, NULL);
+            if (rc != AIM_OK) goto done;
+            double dz = v[3];
+            if ((i == -2 && dz >= 0.0) || (i == -1 && dz <= 0.0)) { rc = AIM_ERR_CONVERGE; goto done; }
+            if (i >= 0) { if (dz > 0.0) hi = pt[2]; else lo = pt[2]; }
+        }
+        theta = acos((0.5*(lo+hi)-mid)/a);
+    }
+    if (z_bcp) *z_bcp = mid+a*cos(theta);
+    double min_exp = w->terms[0].alpha;
+    for (int32_t k = 1; k < w->ao_term_off[w->nao]; ++k) min_exp = fmin(min_exp, w->terms[k].alpha);
+    double umax = acosh(1.0+sqrt(55.0/min_exp)/a);
+    double x[80], weight[80], pop[2] = {0}, moment[2] = {0}, E = 1.0/(2.0*a);
+    aim_gauss_legendre(80, x, weight);
+    double u0 = 1e-6;
+    const int trace_surface = field[2] != 0.0 || fabs(theta-0.5*AIM_FCI_PI) > 1e-10;
+    const int nphi = (field[0] != 0.0 || field[1] != 0.0) ? 12 : 1;
+    for (int iu = 0; iu < 80; ++iu) {
+        double u = umax*(1.0+x[iu])*0.5, su = sinh(u), cu = cosh(u);
+        if (trace_surface) {
+            while (u0 < u) {
+                double h = fmin(u-u0, fmin(0.001, 0.05*u0));
+                double k = aim_stark_meridian_slope(w,a,mid,u0,theta,ao,orbital_f);
+                double km = aim_stark_meridian_slope(w,a,mid,u0+0.5*h,theta+0.5*h*k,ao,orbital_f);
+                if (!isfinite(km) || !isfinite(k)) { rc = AIM_ERR_CONVERGE; goto done; }
+                theta += h*km;
+                if (!(theta > 0.0 && theta < AIM_FCI_PI)) { rc = AIM_ERR_CONVERGE; goto done; }
+                u0 += h;
+            }
+        }
+        /* eta = cos(theta) increases from the lower to the upper focus. */
+        for (int side = 0; side < 2; ++side) {
+            double eta0 = side ? cos(theta) : -1.0, eta1 = side ? 1.0 : cos(theta);
+            int atom = xyz[2] < xyz[5] ? side : 1-side;
+            for (int it = 0; it < 80; ++it) {
+                double ct = eta0+0.5*(eta1-eta0)*(1.0+x[it]), st = sqrt((1.0-ct)*(1.0+ct));
+                double z = mid+a*cu*ct, r = a*su*st;
+                double volume = AIM_FCI_PI*0.5*umax*(eta1-eta0)*weight[it]*weight[iu]
+                              * a*a*a*su*(cu*cu-ct*ct)/nphi;
+                for (int ip = 0; ip < nphi; ++ip) {
+                    double phi = 2.0*AIM_FCI_PI*ip/nphi;
+                    double pt[3] = {xyz[0]+r*cos(phi), xyz[1]+r*sin(phi), z}, v[4];
+                    double G;
+                    rc = aim_stark_density(w,pt,ao,orbital_f,v,&G);
+                    if (rc != AIM_OK) goto done;
+                    double rho = v[0];
+                    double potential = -1.0/(a*(cu-ct))-1.0/(a*(cu+ct));
+                    for (int k = 0; k < 3; ++k) potential += field[k]*(pt[k]-origin[k]);
+                    pop[atom] += volume*rho;
+                    moment[atom] += volume*rho*(z-origin[2]);
+                    if (!cfg->enable_neo_fci) E += volume*(G+potential*rho);
+                }
+            }
+        }
+    }
+    if (fabs(pop[0]+pop[1]-1.0) > 1e-7) { rc = AIM_ERR_CONVERGE; goto done; }
+    if (N_A) *N_A = pop[0];
+    if (mu_A) *mu_A = cfg->enable_neo_fci ? NAN : (xyz[2]-origin[2])-moment[0];
+    if (mu_B) *mu_B = cfg->enable_neo_fci ? NAN : (xyz[5]-origin[2])-moment[1];
+    if (energy) {
+        for (int k = 0; k < 3; ++k) E -= field[k]*(xyz[k]+xyz[3+k]-2.0*origin[k]);
+        *energy = cfg->enable_neo_fci ? NAN : E;
+    }
+done:
+    free(orbital_f);
+    free(ao);
+    return rc;
+}
+
+/* Integrated basin Stark + Keith CT/pol + Bader -T + L_chem closure harness */
+static int32_t aim_stark_gto_eval_one(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *Z,
+    const double *masses,
+    const double *xyz,
+    const char *basis_name,
+    const double e_field[3],
+    const double gauge_origin[3],
+    int32_t clamped_bo,
+    int32_t enable_neo_fci,
+    aim_fci_result *res_out,
+    double *N_A_out,
+    double *mu_A_z_out,
+    double *mu_B_z_out,
+    double *z_bcp_out,
+    double *E_lchem_sum_out)
+{
+    aim_fci_config cfg;
+    aim_fci_config_default(&cfg);
+    cfg.basis_name = basis_name;
+    cfg.net_charge = (n_atoms == 2 && Z[0] == 1.0 && Z[1] == 1.0) ? 1 : 0;
+    cfg.multiplicity = 0;
+    cfg.n_roots = 1;
+    cfg.e_field_au[0] = e_field[0];
+    cfg.e_field_au[1] = e_field[1];
+    cfg.e_field_au[2] = e_field[2];
+    cfg.gauge_origin_bohr[0] = gauge_origin[0];
+    cfg.gauge_origin_bohr[1] = gauge_origin[1];
+    cfg.gauge_origin_bohr[2] = gauge_origin[2];
+    cfg.clamped_bo = clamped_bo;
+    cfg.enable_neo_fci = enable_neo_fci;
+
+    int32_t rc = aim_run_fci(ctx, n_atoms, Z, masses, xyz, &cfg, res_out);
+    if (rc != AIM_OK || !res_out->root_wfn[0]) return (rc != AIM_OK) ? rc : AIM_ERR_CONVERGE;
+
+    if (E_lchem_sum_out) *E_lchem_sum_out = NAN;
+    const int need_basin = N_A_out || mu_A_z_out || mu_B_z_out || z_bcp_out;
+    const int need_energy = E_lchem_sum_out && !enable_neo_fci && clamped_bo;
+    if (!need_basin && !need_energy) return AIM_OK;
+    if ((clamped_bo || enable_neo_fci) && n_atoms == 2 && Z[0] == 1.0 && Z[1] == 1.0)
+        return aim_stark_one_electron_basins(res_out->root_wfn[0], &cfg, N_A_out, mu_A_z_out,
+                                             mu_B_z_out, z_bcp_out, E_lchem_sum_out);
+
+    /* Integrate real-space basins on electronic 1-RDM density */
+    if (N_A_out || mu_A_z_out || mu_B_z_out || z_bcp_out || E_lchem_sum_out) {
+        aim_basin_flow_result fl[4];
+        memset(fl, 0, sizeof(fl));
+        aim_cp_search_options cp_opt;
+        memset(&cp_opt, 0, sizeof(cp_opt));
+        cp_opt.box_margin = 5.0;
+        aim_basin_flow_options fopt = {1e-12, 2e-8, 1e-6, 1024, 1024};
+        aim_density_basins_report drep;
+        memset(&drep, 0, sizeof(drep));
+        rc = aim_integrate_density_basins_flow(ctx, res_out->root_wfn[0], &cp_opt, &fopt, 4, fl, &drep);
+        if (rc != AIM_OK) return rc;
+        if (drep.n_basins != 2 || fl[0].atom_index != 0 || fl[1].atom_index != 1)
+            return AIM_ERR_CONVERGE;
+
+        double m_nuc = 0.0;
+        double m_arr[4] = {0.0};
+        for (int32_t a = 0; a < n_atoms && a < 4; ++a) {
+            m_arr[a] = (masses && masses[a] > 0.0) ? masses[a] : AIM_FCI_M_PROTON;
+            m_nuc += m_arr[a];
+        }
+        double z_sum = 0.0;
+        for (int32_t a = 0; a < n_atoms; ++a) z_sum += Z[a];
+        double Q_tot = z_sum - (double)(res_out->n_alpha + res_out->n_beta);
+        double M_tot = m_nuc + (double)(res_out->n_alpha + res_out->n_beta);
+        double qe_eff = clamped_bo ? -1.0 : (-1.0 - Q_tot / M_tot);
+
+        if (N_A_out) *N_A_out = fl[0].N;
+        /* Quantum nuclear first moments are included in res_out->dipole_au.
+         * Their individual basin integrals require the species densities. */
+        for (int b = 0; b < 2; ++b) {
+            double *dest = b == 0 ? mu_A_z_out : mu_B_z_out;
+            if (!dest) continue;
+            if (enable_neo_fci) { *dest = NAN; continue; }
+            double qn = clamped_bo ? Z[b] : Z[b] - m_arr[b] * Q_tot / M_tot;
+            *dest = qn * (xyz[3*b+2] - gauge_origin[2])
+                  + qe_eff * (fl[b].N * (fl[b].moment_origin_xyz[2] - gauge_origin[2]) - fl[b].dipole[2]);
+        }
+        if (E_lchem_sum_out) *E_lchem_sum_out = NAN;
+        if (z_bcp_out && fabs(e_field[0]) < 1e-12 && fabs(e_field[1]) < 1e-12) {
+            double lo = fmin(xyz[2], xyz[5]), hi = fmax(xyz[2], xyz[5]);
+            const double span = hi - lo;
+            lo += 0.1 * span; hi -= 0.1 * span;
+            double pt[3] = {xyz[0], xyz[1], lo}, jet[4];
+            *z_bcp_out = NAN;
+            if (aim_eval_density_jet(res_out->root_wfn[0], pt, 1, jet, NULL, NULL, NULL) != AIM_OK ||
+                !(jet[3] < 0.0)) return AIM_ERR_CONVERGE;
+            pt[2] = hi;
+            if (aim_eval_density_jet(res_out->root_wfn[0], pt, 1, jet, NULL, NULL, NULL) != AIM_OK ||
+                !(jet[3] > 0.0)) return AIM_ERR_CONVERGE;
+            for (int it = 0; it < 36; ++it) {
+                pt[2] = 0.5 * (lo + hi);
+                double bound[4];
+                int32_t jr = aim_eval_density_jet(res_out->root_wfn[0], pt, 1, jet, bound, NULL, NULL);
+                if (jr != AIM_OK && jr != AIM_ERR_PRECISION) return jr;
+                if (fabs(jet[3]) <= bound[3]) { hi = lo = pt[2]; break; }
+                if (jet[3] > 0.0) hi = pt[2]; else lo = pt[2];
+            }
+            *z_bcp_out = 0.5 * (lo + hi);
+        }
+    }
+    return AIM_OK;
+}
+
+int32_t aim_eval_stark_closure(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *nuclear_masses_me,
+    const double *atom_xyz_bohr,
+    const char *basis_name,
+    double field_step_au,
+    int32_t clamped_bo,
+    int32_t enable_neo_fci,
+    aim_stark_closure_report *out)
+{
+    if (n_atoms <= 0 || !nuclear_charges || !atom_xyz_bohr || !out || !isfinite(field_step_au)) return AIM_ERR_ARG;
+    if (n_atoms != 2 || atom_xyz_bohr[0] != atom_xyz_bohr[3] || atom_xyz_bohr[1] != atom_xyz_bohr[4])
+        return AIM_ERR_UNSUPPORTED;
+    memset(out, 0, sizeof(*out));
+    if (field_step_au != 0.0 && !(field_step_au > 1e-6)) return AIM_ERR_ARG;
+    double F = field_step_au == 0.0 ? 0.002 : field_step_au;
+    out->c2_par_virial_identity = NAN;
+    double dx = atom_xyz_bohr[3] - atom_xyz_bohr[0];
+    double dy = atom_xyz_bohr[4] - atom_xyz_bohr[1];
+    double dz = atom_xyz_bohr[5] - atom_xyz_bohr[2];
+    double R = sqrt(dx * dx + dy * dy + dz * dz);
+    out->R_bohr = R;
+    out->field_step_au = F;
+
+    const double g0[3] = {0.0, 0.0, 0.0};
+    const double f0[3] = {0.0, 0.0, 0.0};
+    const double fpz[3] = {0.0, 0.0, +F};
+    const double fmz[3] = {0.0, 0.0, -F};
+    const double fpx[3] = {+F, 0.0, 0.0};
+    const double fmx[3] = {-F, 0.0, 0.0};
+
+    aim_fci_result r0 = {0}, rpz = {0}, rmz = {0}, rpx = {0}, rmx = {0};
+    int32_t rc = AIM_OK;
+    double N0 = 0.0, Npz = 0.0, Nmz = 0.0, muAp = 0.0, muAm = 0.0, muBp = 0.0, muBm = 0.0;
+    double zb0 = 0.0, zbp = 0.0, zbm = 0.0, El_sum = NAN;
+    double e_reg[4] = {NAN, NAN, NAN, NAN};
+
+    if (rc == AIM_OK) rc = aim_stark_gto_eval_one(ctx, n_atoms, nuclear_charges, nuclear_masses_me, atom_xyz_bohr, basis_name, f0,  g0, clamped_bo, enable_neo_fci, &r0,  &N0,  NULL,  NULL,  &zb0, &El_sum);
+    if (rc == AIM_OK) rc = aim_stark_gto_eval_one(ctx, n_atoms, nuclear_charges, nuclear_masses_me, atom_xyz_bohr, basis_name, fpz, g0, clamped_bo, enable_neo_fci, &rpz, &Npz, &muAp, &muBp, &zbp, &e_reg[0]);
+    if (rc == AIM_OK) rc = aim_stark_gto_eval_one(ctx, n_atoms, nuclear_charges, nuclear_masses_me, atom_xyz_bohr, basis_name, fmz, g0, clamped_bo, enable_neo_fci, &rmz, &Nmz, &muAm, &muBm, &zbm, &e_reg[1]);
+    if (rc == AIM_OK) rc = aim_stark_gto_eval_one(ctx, n_atoms, nuclear_charges, nuclear_masses_me, atom_xyz_bohr, basis_name, fpx, g0, clamped_bo, enable_neo_fci, &rpx, NULL, NULL,  NULL,  NULL, &e_reg[2]);
+    if (rc == AIM_OK) rc = aim_stark_gto_eval_one(ctx, n_atoms, nuclear_charges, nuclear_masses_me, atom_xyz_bohr, basis_name, fmx, g0, clamped_bo, enable_neo_fci, &rmx, NULL, NULL,  NULL,  NULL, &e_reg[3]);
+    if (rc != AIM_OK) goto cleanup;
+
+    out->E0_ha = r0.energies_ha[0];
+    out->E_par_plus_ha = rpz.energies_ha[0];
+    out->E_par_minus_ha = rmz.energies_ha[0];
+    out->E_perp_plus_ha = rpx.energies_ha[0];
+    out->E_perp_minus_ha = rmx.energies_ha[0];
+    out->mu_z0_au = r0.dipole_au[2];
+    out->T_elec_ha = r0.electronic_kinetic_ha;
+    out->T_nuc_ha = r0.nuclear_kinetic_ha;
+    out->cusp_slope_ratio = r0.cusp_slope_ratio;
+    out->E_aim_closure_err = fabs(El_sum - r0.energies_ha[0]);
+
+    out->c2_par_exact = (0.5 * (out->E_par_plus_ha + out->E_par_minus_ha) - out->E0_ha) / (F * F);
+    out->c2_perp_exact = (0.5 * (out->E_perp_plus_ha + out->E_perp_minus_ha) - out->E0_ha) / (F * F);
+    out->alpha_par_ff = -2.0 * out->c2_par_exact;
+    out->alpha_perp_ff = -2.0 * out->c2_perp_exact;
+    out->alpha_par_sos = r0.alpha_sos_au[8];
+    out->alpha_perp_sos = r0.alpha_sos_au[0];
+
+    /* Bader's -T(Omega) sum rule: -(T(F) - T(0)) / F^2 */
+    double T0 = r0.electronic_kinetic_ha + r0.nuclear_kinetic_ha;
+    double Tpz = rpz.electronic_kinetic_ha + rpz.nuclear_kinetic_ha;
+    double Tmz = rmz.electronic_kinetic_ha + rmz.nuclear_kinetic_ha;
+    double Tpx = rpx.electronic_kinetic_ha + rpx.nuclear_kinetic_ha;
+    double Tmx = rmx.electronic_kinetic_ha + rmx.nuclear_kinetic_ha;
+    out->c2_par_bader_negT = -(0.5 * (Tpz + Tmz) - T0) / (F * F);
+    out->c2_perp_bader_negT = -(0.5 * (Tpx + Tmx) - T0) / (F * F);
+    out->c2_par_aim_lchem = (0.5*(e_reg[0]+e_reg[1])-El_sum)/(F*F);
+    out->c2_perp_aim_lchem = (0.5*(e_reg[2]+e_reg[3])-El_sum)/(F*F);
+
+    /* Keith CT + Polarization closure */
+    out->dN_A_dFz = (Npz - Nmz) / (2.0 * F);
+    out->dz_bcp_dFz = (zbp - zbm) / (2.0 * F);
+    out->alpha_par_aim_sum = ((muAp - muAm) + (muBp - muBm)) / (2.0 * F);
+    out->alpha_par_closure_err = fabs(out->alpha_par_aim_sum - out->alpha_par_ff);
+    /* Partition CT vs pol cleanly around atom midpoint z_mid */
+    double dqA = -(Npz - Nmz) / (2.0 * F); /* q_A = Z_A - N_A */
+    double dqB = +((Npz - Nmz) / (2.0 * F));
+    out->alpha_par_ct = enable_neo_fci ? NAN : atom_xyz_bohr[2] * dqA + atom_xyz_bohr[5] * dqB;
+    out->alpha_par_pol = out->alpha_par_aim_sum - out->alpha_par_ct;
+
+    /* Check 3D +10 bohr shift invariance */
+    {
+        double xyz_sh[12];
+        for (int a = 0; a < n_atoms && a < 4; ++a) {
+            xyz_sh[3 * a + 0] = atom_xyz_bohr[3 * a + 0] + 7.0;
+            xyz_sh[3 * a + 1] = atom_xyz_bohr[3 * a + 1] - 5.0;
+            xyz_sh[3 * a + 2] = atom_xyz_bohr[3 * a + 2] + 10.0;
+        }
+        aim_fci_result rs0 = {0}, rsp = {0}, rsm = {0};
+        if (aim_stark_gto_eval_one(ctx, n_atoms, nuclear_charges, nuclear_masses_me, xyz_sh, basis_name, f0,  g0, clamped_bo, enable_neo_fci, &rs0, NULL, NULL, NULL, NULL, NULL) == AIM_OK &&
+            aim_stark_gto_eval_one(ctx, n_atoms, nuclear_charges, nuclear_masses_me, xyz_sh, basis_name, fpz, g0, clamped_bo, enable_neo_fci, &rsp, NULL, NULL, NULL, NULL, NULL) == AIM_OK &&
+            aim_stark_gto_eval_one(ctx, n_atoms, nuclear_charges, nuclear_masses_me, xyz_sh, basis_name, fmz, g0, clamped_bo, enable_neo_fci, &rsm, NULL, NULL, NULL, NULL, NULL) == AIM_OK) {
+            double c2s = (0.5 * (rsp.energies_ha[0] + rsm.energies_ha[0]) - rs0.energies_ha[0]) / (F * F);
+            out->alpha_par_origin_shift_err = fabs((-2.0 * c2s) - out->alpha_par_ff);
+        } else rc = AIM_ERR_CONVERGE;
+        aim_fci_result_free(&rs0); aim_fci_result_free(&rsp); aim_fci_result_free(&rsm);
+    }
+
+    /* Check virial identity S_B = 1.5 alpha_par - 0.5 R d alpha_par / dR via R +/- 0.05 bohr finite difference */
+    if (!enable_neo_fci) {
+        const double dR = fmin(0.05, 0.1 * R);
+        const double shift = copysign(0.5 * dR, dz);
+        double xyz_p[12], xyz_m[12];
+        memcpy(xyz_p, atom_xyz_bohr, (size_t)(3 * n_atoms) * sizeof(double));
+        memcpy(xyz_m, atom_xyz_bohr, (size_t)(3 * n_atoms) * sizeof(double));
+        xyz_p[2] -= shift; xyz_p[5] += shift;
+        xyz_m[2] += shift; xyz_m[5] -= shift;
+        aim_fci_result ap0 = {0}, app = {0}, apm = {0}, am0 = {0}, amp = {0}, amm = {0};
+        if (aim_stark_gto_eval_one(ctx, n_atoms, nuclear_charges, nuclear_masses_me, xyz_p, basis_name, f0,  g0, clamped_bo, 0, &ap0, NULL, NULL, NULL, NULL, NULL) == AIM_OK &&
+            aim_stark_gto_eval_one(ctx, n_atoms, nuclear_charges, nuclear_masses_me, xyz_p, basis_name, fpz, g0, clamped_bo, 0, &app, NULL, NULL, NULL, NULL, NULL) == AIM_OK &&
+            aim_stark_gto_eval_one(ctx, n_atoms, nuclear_charges, nuclear_masses_me, xyz_p, basis_name, fmz, g0, clamped_bo, 0, &apm, NULL, NULL, NULL, NULL, NULL) == AIM_OK &&
+            aim_stark_gto_eval_one(ctx, n_atoms, nuclear_charges, nuclear_masses_me, xyz_m, basis_name, f0,  g0, clamped_bo, 0, &am0, NULL, NULL, NULL, NULL, NULL) == AIM_OK &&
+            aim_stark_gto_eval_one(ctx, n_atoms, nuclear_charges, nuclear_masses_me, xyz_m, basis_name, fpz, g0, clamped_bo, 0, &amp, NULL, NULL, NULL, NULL, NULL) == AIM_OK &&
+            aim_stark_gto_eval_one(ctx, n_atoms, nuclear_charges, nuclear_masses_me, xyz_m, basis_name, fmz, g0, clamped_bo, 0, &amm, NULL, NULL, NULL, NULL, NULL) == AIM_OK) {
+            double alp_p = -2.0 * (0.5 * (app.energies_ha[0] + apm.energies_ha[0]) - ap0.energies_ha[0]) / (F * F);
+            double alp_m = -2.0 * (0.5 * (amp.energies_ha[0] + amm.energies_ha[0]) - am0.energies_ha[0]) / (F * F);
+            double da_dR = (alp_p - alp_m) / (2.0 * dR);
+            out->c2_par_virial_identity = 1.5 * out->alpha_par_ff - 0.5 * R * da_dR;
+        } else rc = AIM_ERR_CONVERGE;
+        aim_fci_result_free(&ap0); aim_fci_result_free(&app); aim_fci_result_free(&apm);
+        aim_fci_result_free(&am0); aim_fci_result_free(&amp); aim_fci_result_free(&amm);
+    }
+
+cleanup:
+    aim_fci_result_free(&r0); aim_fci_result_free(&rpz); aim_fci_result_free(&rmz);
+    aim_fci_result_free(&rpx); aim_fci_result_free(&rmx);
+    return rc;
+}
+
+/* =========================================================================
+ * Full 4-Component Dirac-Coulomb-Gaunt-Maxwell Multicomponent GTO NEO-FCI
+ * ========================================================================= */
+
+/* Gaussian product on one axis. Expand about the product center and integrate
+ * the even powers with their Gaussian moments. All supported shells fit. */
+static double aim_fci_ov4_1d(
+    double A, double B, double C, double D,
+    int la, int lb, int lc, int ld,
+    double al, double be, double ga, double de, double P)
+{
+    const double Q = (al*A + be*B + ga*C + de*D) / P;
+    const double delta[4] = {Q-A, Q-B, Q-C, Q-D};
+    const int power[4] = {la, lb, lc, ld};
+    double poly[4 * (AIM_MAX_ANGULAR_MOMENTUM + 1) + 1] = {1.0};
+    int degree = 0;
+    for (int j = 0; j < 4; ++j) {
+        for (int n = 0; n < power[j]; ++n) {
+            ++degree;
+            for (int k = degree; k > 0; --k) {
+                poly[k] = delta[j] * poly[k] + poly[k-1];
+            }
+            poly[0] *= delta[j];
+        }
+    }
+    double moment = sqrt(AIM_FCI_PI / P), sum = poly[0] * moment;
+    for (int k = 2; k <= degree; k += 2) {
+        moment *= (k - 1) / (2.0 * P);
+        sum += poly[k] * moment;
+    }
+    return sum;
+}
+
+static double aim_fci_ao_ov4_sum(const aim_wfn *wfn, int32_t p_ao, int32_t q_ao, int32_t r_ao, int32_t t_ao)
+{
+    double tot = 0.0;
+    for (int32_t ip = wfn->ao_term_off[p_ao]; ip < wfn->ao_term_off[p_ao + 1]; ++ip) {
+        const aim_prim_term *tp = &wfn->terms[ip];
+        for (int32_t iq = wfn->ao_term_off[q_ao]; iq < wfn->ao_term_off[q_ao + 1]; ++iq) {
+            const aim_prim_term *tq = &wfn->terms[iq];
+            for (int32_t ir = wfn->ao_term_off[r_ao]; ir < wfn->ao_term_off[r_ao + 1]; ++ir) {
+                const aim_prim_term *tr = &wfn->terms[ir];
+                for (int32_t it = wfn->ao_term_off[t_ao]; it < wfn->ao_term_off[t_ao + 1]; ++it) {
+                    const aim_prim_term *tt = &wfn->terms[it];
+                    double al = tp->alpha, be = tq->alpha, ga = tr->alpha, de = tt->alpha;
+                    double P = al + be + ga + de;
+                    double Qx = (al * tp->center[0] + be * tq->center[0] + ga * tr->center[0] + de * tt->center[0]) / P;
+                    double Qy = (al * tp->center[1] + be * tq->center[1] + ga * tr->center[1] + de * tt->center[1]) / P;
+                    double Qz = (al * tp->center[2] + be * tq->center[2] + ga * tr->center[2] + de * tt->center[2]) / P;
+                    double exponent = 0.0;
+                    const aim_prim_term *arr[4] = {tp, tq, tr, tt};
+                    for (int m = 0; m < 4; ++m) {
+                        double dx = arr[m]->center[0] - Qx;
+                        double dy = arr[m]->center[1] - Qy;
+                        double dz = arr[m]->center[2] - Qz;
+                        exponent += arr[m]->alpha * (dx * dx + dy * dy + dz * dz);
+                    }
+                    if (exponent > 80.0) continue;
+                    double E0 = exp(-exponent);
+                    double ox = aim_fci_ov4_1d(tp->center[0], tq->center[0], tr->center[0], tt->center[0],
+                                               tp->exp_xyz[0], tq->exp_xyz[0], tr->exp_xyz[0], tt->exp_xyz[0], al, be, ga, de, P);
+                    double oy = aim_fci_ov4_1d(tp->center[1], tq->center[1], tr->center[1], tt->center[1],
+                                               tp->exp_xyz[1], tq->exp_xyz[1], tr->exp_xyz[1], tt->exp_xyz[1], al, be, ga, de, P);
+                    double oz = aim_fci_ov4_1d(tp->center[2], tq->center[2], tr->center[2], tt->center[2],
+                                               tp->exp_xyz[2], tq->exp_xyz[2], tr->exp_xyz[2], tt->exp_xyz[2], al, be, ga, de, P);
+                    tot += (tp->weight * tq->weight * tr->weight * tt->weight) * E0 * ox * oy * oz;
+                }
+            }
+        }
+    }
+    return tot;
+}
+
+/* Build auxiliary derivative aim_wfn holding (d_x, d_y, d_z) of each AO and evaluate exact <d_i a | V_Z | d_j b> */
+static int32_t aim_fci_eval_rkb_pVp(
+    int32_t n_atoms,
+    const double *Z_vec,
+    const double *xyz,
+    const aim_wfn *sub_wfn,
+    double *v_scal_out,
+    double *mso_xyz_out)
+{
+    int32_t nao = sub_wfn->nao;
+    int32_t max_t = (nao > 0) ? sub_wfn->ao_term_off[nao] : 0;
+    if (max_t <= 0) return AIM_ERR_ARG;
+
+    /* Collect unique derivative primitives */
+    if (max_t > INT32_MAX / 18 || nao > INT32_MAX / 3)
+        return AIM_ERR_RANGE;
+    int32_t cap = 6 * max_t;
+    int32_t *pctr = (int32_t *)calloc((size_t)cap, sizeof(int32_t));
+    int32_t *plx = (int32_t *)calloc((size_t)cap * 3u, sizeof(int32_t));
+    double *pex = (double *)calloc((size_t)cap, sizeof(double));
+    double *mocc = (double *)calloc((size_t)(3 * nao), sizeof(double));
+    int32_t np = 0;
+    if (!pctr || !plx || !pex || !mocc) {
+        free(pctr); free(plx); free(pex); free(mocc);
+        return AIM_ERR_NOMEM;
+    }
+    mocc[0] = 1.0;
+
+    for (int32_t t = 0; t < max_t; ++t) {
+        const aim_prim_term *trm = &sub_wfn->terms[t];
+        int32_t best_a = 0;
+        double d2m = 1e300;
+        for (int32_t a = 0; a < n_atoms; ++a) {
+            double dx = trm->center[0] - xyz[3 * a + 0];
+            double dy = trm->center[1] - xyz[3 * a + 1];
+            double dz = trm->center[2] - xyz[3 * a + 2];
+            double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < d2m) { d2m = d2; best_a = a; }
+        }
+        for (int d = 0; d < 3; ++d) {
+            int32_t l_arr[2][3];
+            int cnt = 0;
+            if (trm->exp_xyz[d] > 0) {
+                memcpy(l_arr[cnt], trm->exp_xyz, sizeof(l_arr[0]));
+                l_arr[cnt][d] -= 1;
+                ++cnt;
+            }
+            memcpy(l_arr[cnt], trm->exp_xyz, sizeof(l_arr[0]));
+            l_arr[cnt][d] += 1;
+            ++cnt;
+            for (int c = 0; c < cnt; ++c) {
+                int found = -1;
+                for (int32_t u = 0; u < np; ++u) {
+                    if (pctr[u] == best_a && plx[3 * u + 0] == l_arr[c][0] &&
+                        plx[3 * u + 1] == l_arr[c][1] && plx[3 * u + 2] == l_arr[c][2] &&
+                        pex[u] == trm->alpha) {
+                        found = u;
+                        break;
+                    }
+                }
+                if (found < 0 && np < cap) {
+                    pctr[np] = best_a;
+                    plx[3 * np + 0] = l_arr[c][0];
+                    plx[3 * np + 1] = l_arr[c][1];
+                    plx[3 * np + 2] = l_arr[c][2];
+                    pex[np] = trm->alpha;
+                    ++np;
+                }
+            }
+        }
+    }
+
+    double *C_der = (double *)calloc((size_t)(3 * nao) * (size_t)np, sizeof(double));
+    if (!C_der) {
+        free(pctr); free(plx); free(pex); free(mocc);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t mu = 0; mu < nao; ++mu) {
+        for (int32_t t = sub_wfn->ao_term_off[mu]; t < sub_wfn->ao_term_off[mu + 1]; ++t) {
+            const aim_prim_term *trm = &sub_wfn->terms[t];
+            int32_t best_a = 0; double d2m = 1e300;
+            for (int32_t a = 0; a < n_atoms; ++a) {
+                double dx = trm->center[0] - xyz[3 * a + 0], dy = trm->center[1] - xyz[3 * a + 1], dz = trm->center[2] - xyz[3 * a + 2];
+                double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < d2m) { d2m = d2; best_a = a; }
+            }
+            for (int d = 0; d < 3; ++d) {
+                int32_t orb = 3 * mu + d;
+                for (int sgn = 0; sgn < 2; ++sgn) {
+                    if (sgn == 0 && trm->exp_xyz[d] <= 0) continue;
+                    int lc[3] = {trm->exp_xyz[0], trm->exp_xyz[1], trm->exp_xyz[2]};
+                    lc[d] += (sgn == 0) ? -1 : +1;
+                    double w_add = trm->weight * ((sgn == 0) ? (double)trm->exp_xyz[d] : (-2.0 * trm->alpha));
+                    for (int32_t u = 0; u < np; ++u) {
+                        if (pctr[u] == best_a && plx[3 * u + 0] == lc[0] &&
+                            plx[3 * u + 1] == lc[1] && plx[3 * u + 2] == lc[2] &&
+                            pex[u] == trm->alpha) {
+                            C_der[(size_t)orb * (size_t)np + (size_t)u] += w_add;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    aim_wfn *dw = aim_wfn_create_raw_prims(
+        n_atoms, Z_vec, xyz, np, pctr, NULL, plx, pex,
+        3 * nao, mocc, C_der, NULL, 0, NULL, NULL, NULL);
+    free(pctr); free(plx); free(pex); free(mocc);
+    if (!dw) { free(C_der); return AIM_ERR_NOMEM; }
+
+    size_t np2 = (size_t)np * (size_t)np;
+    size_t n2 = (size_t)nao * (size_t)nao;
+    double *V_prim = (double *)calloc(np2, sizeof(double));
+    double *tmp = (double *)calloc((size_t)(3 * nao) * (size_t)np, sizeof(double));
+    double *V_der = (double *)calloc((size_t)(3 * nao) * (size_t)(3 * nao), sizeof(double));
+    int32_t rc = (V_prim && tmp && V_der) ? aim_md_int1e(dw, NULL, NULL, V_prim) : AIM_ERR_NOMEM;
+    aim_wfn_destroy(dw);
+
+    if (rc == AIM_OK) {
+        rc = aim_dgemm(0, 0, 3 * nao, np, np, 1.0, C_der, V_prim, 0.0, tmp);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, 3 * nao, 3 * nao, np, 1.0, tmp, C_der, 0.0, V_der);
+        if (rc == AIM_OK) {
+        for (int32_t p = 0; p < 3 * nao; ++p)
+            for (int32_t q = p + 1; q < 3 * nao; ++q)
+                V_der[(size_t)q * (size_t)(3 * nao) + (size_t)p] = V_der[(size_t)p * (size_t)(3 * nao) + (size_t)q];
+        if (v_scal_out) memset(v_scal_out, 0, n2 * sizeof(double));
+        if (mso_xyz_out) memset(mso_xyz_out, 0, 3u * n2 * sizeof(double));
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            for (int32_t nu = 0; nu < nao; ++nu) {
+                size_t mn = (size_t)mu * (size_t)nao + (size_t)nu;
+                double vs = 0.0;
+                for (int d = 0; d < 3; ++d) {
+                    vs += V_der[(size_t)(3 * mu + d) * (size_t)(3 * nao) + (size_t)(3 * nu + d)];
+                }
+                if (v_scal_out) v_scal_out[mn] = vs;
+                if (mso_xyz_out) {
+                    /* M_{k} = eps_{ijk} <d_i mu | V | d_j nu>:
+                     * k=0: <dy|V|dz> - <dz|V|dy>
+                     * k=1: <dz|V|dx> - <dx|V|dz>
+                     * k=2: <dx|V|dy> - <dy|V|dx> */
+                    mso_xyz_out[0 * n2 + mn] =
+                        V_der[(size_t)(3 * mu + 1) * (size_t)(3 * nao) + (size_t)(3 * nu + 2)] -
+                        V_der[(size_t)(3 * mu + 2) * (size_t)(3 * nao) + (size_t)(3 * nu + 1)];
+                    mso_xyz_out[1 * n2 + mn] =
+                        V_der[(size_t)(3 * mu + 2) * (size_t)(3 * nao) + (size_t)(3 * nu + 0)] -
+                        V_der[(size_t)(3 * mu + 0) * (size_t)(3 * nao) + (size_t)(3 * nu + 2)];
+                    mso_xyz_out[2 * n2 + mn] =
+                        V_der[(size_t)(3 * mu + 0) * (size_t)(3 * nao) + (size_t)(3 * nu + 1)] -
+                        V_der[(size_t)(3 * mu + 1) * (size_t)(3 * nao) + (size_t)(3 * nu + 0)];
+                }
+            }
+        }
+        }
+    }
+    free(C_der); free(V_prim); free(tmp); free(V_der);
+    return rc;
+}
+
+typedef struct aim_fci_4c_spinors {
+    int32_t k_sp, n2c;
+    double *evals;
+    /* [2 p + spin, positive-energy orbital] in the canonical spatial basis. */
+    double *u_re;
+    double *u_im;
+    /* The momentum operator sigma.p acting on s supplies the small component. */
+    double *s_re, *s_im;
+    double *kin_re, *kin_im; /* projected c alpha.p + (beta - 1) m c² */
+} aim_fci_4c_spinors;
+
+static void aim_fci_4c_spinors_free(aim_fci_4c_spinors *sp)
+{
+    free(sp->evals);
+    free(sp->u_re);
+    free(sp->u_im);
+    free(sp->s_re);
+    free(sp->s_im);
+    free(sp->kin_re);
+    free(sp->kin_im);
+    memset(sp, 0, sizeof(*sp));
+}
+
+/* Project a real AO operator into the kinetic eigenbasis: O_k = Y^T O Y,
+ * with Y stored row-major as [na x k]. */
+static int32_t aim_fci_project_operator(int na, int k, const double *Y, const double *O,
+                                        double *work, double *O_k)
+{
+    int32_t rc = aim_dgemm(0, 0, na, k, na, 1.0, O, Y, 0.0, work);
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, k, k, na, 1.0, Y, work, 0.0, O_k);
+    return rc;
+}
+
+/* Field-free one-particle RKB problem in the eigenbasis of T=p²/(2m).
+ * For spin-free species solve one spatial block and copy both spin sectors
+ * explicitly. A general eigensolver may rotate degenerate spin states. */
+static int32_t aim_fci_solve_4c_species(int na, int k, const double *X, const double *T, const double *V,
+                                        const double *pVp, const double *mso, double mass, double c, int is_nr,
+                                        aim_fci_4c_spinors *sp)
+{
+    if (!sp)
+        return AIM_ERR_ARG;
+    memset(sp, 0, sizeof(*sp));
+    if (!X || !V)
+        return AIM_ERR_ARG;
+    if (k <= 0 || k > 400 || na < k)
+        return AIM_ERR_RANGE;
+    if (!(mass > 0.0) || !isfinite(mass) ||
+        (!is_nr && (!(c > 0.0) || !isfinite(c))))
+        return AIM_ERR_ARG;
+    if ((size_t)na > SIZE_MAX / (size_t)na / sizeof(double) ||
+        (size_t)na > SIZE_MAX / (size_t)k / sizeof(double))
+        return AIM_ERR_RANGE;
+    int spins = mso && !is_nr ? 2 : 1, nl = spins * k;
+    int n = is_nr ? nl : 2 * nl;
+    size_t k2 = (size_t)k * k, n2 = (size_t)n * n, na2 = (size_t)na * na;
+    size_t nak = (size_t)na * (size_t)k;
+    int n_projected = 1 + (is_nr ? 0 : 1) + (spins == 2 ? 3 : 0);
+    if ((size_t)n_projected > SIZE_MAX / k2 / sizeof(double))
+        return AIM_ERR_RANGE;
+    sp->k_sp = k;
+    sp->n2c = 2 * k;
+    sp->evals = calloc(2u * k, sizeof(double));
+    sp->u_re = calloc(4 * k2, sizeof(double));
+    sp->u_im = calloc(4 * k2, sizeof(double));
+    sp->s_re = calloc(4 * k2, sizeof(double));
+    sp->s_im = calloc(4 * k2, sizeof(double));
+    sp->kin_re = calloc(4 * k2, sizeof(double));
+    sp->kin_im = calloc(4 * k2, sizeof(double));
+    double *to = calloc(k2, sizeof(double)), *tau = calloc((size_t)k, sizeof(double));
+    double *rotation = calloc(k2, sizeof(double)), *y = calloc(nak, sizeof(double));
+    double *project_work = NULL, *projected = NULL;
+    double *hr = calloc(n2, sizeof(double)), *hi = calloc(n2, sizeof(double));
+    double *cr = calloc(n2, sizeof(double)), *ci = calloc(n2, sizeof(double));
+    double *energy = calloc((size_t)n, sizeof(double));
+    int32_t rc = AIM_ERR_NOMEM;
+    if (!sp->evals || !sp->u_re || !sp->u_im || !sp->s_re || !sp->s_im || !sp->kin_re || !sp->kin_im || !to ||
+        !tau || !rotation || !y || !hr || !hi || !cr || !ci || !energy)
+        goto cleanup;
+
+    if (!T) {
+        memset(to, 0, k2 * sizeof(double));
+    } else {
+        rc = aim_dgemm(0, 0, na, k, na, 1.0, T, X, 0.0, y);
+        if (rc == AIM_OK) rc = aim_dgemm(1, 0, k, k, na, 1.0, X, y, 0.0, to);
+        if (rc != AIM_OK) goto cleanup;
+    }
+    rc = aim_dsyev(k, to, tau, rotation);
+    if (rc != AIM_OK)
+        goto cleanup;
+    if (!(tau[0] > 0.0)) {
+        rc = AIM_ERR_CONVERGE;
+        goto cleanup;
+    }
+    rc = aim_dgemm(0, 0, na, k, k, 1.0, X, rotation, 0.0, y);
+    if (rc != AIM_OK) goto cleanup;
+
+    int free_particle = 1;
+    for (size_t ij = 0; ij < na2; ++ij)
+        if (V[ij] != 0.0) {
+            free_particle = 0;
+            break;
+        }
+    double mc2 = mass * c * c;
+    if (free_particle && !pVp && !mso) {
+        /* Evaluate sqrt(m²c⁴ + c²p²) - mc² without subtracting rest energies. */
+        for (int a = 0; a < k; ++a) {
+            double h = is_nr ? 1.0 : sqrt(1.0 + 2.0 * tau[a] / mc2);
+            double e = 2.0 * tau[a] / (1.0 + h);
+            double large_norm = sqrt(0.5 * (1.0 + 1.0 / h));
+            for (int s = 0; s < 2; ++s) {
+                int col = s * k + a;
+                sp->evals[col] = e;
+                sp->kin_re[(size_t)col * sp->n2c + col] = e;
+                for (int p = 0; p < k; ++p) {
+                    size_t row = (size_t)(2 * p + s) * sp->n2c + col;
+                    sp->u_re[row] = large_norm * rotation[(size_t)p * k + a];
+                    if (!is_nr)
+                        sp->s_re[row] = sp->u_re[row] / (mass * c * (h + 1.0));
+                }
+            }
+        }
+        goto cleanup;
+    }
+    if (!is_nr && !pVp) {
+        rc = AIM_ERR_ARG;
+        goto cleanup;
+    }
+
+    project_work = calloc(nak, sizeof(double));
+    projected = calloc((size_t)n_projected * k2, sizeof(double));
+    if (!project_work || !projected) {
+        rc = AIM_ERR_NOMEM;
+        goto cleanup;
+    }
+    double *vmat = projected;
+    double *wmat = is_nr ? NULL : projected + k2;
+    double *mso_mat = spins == 2 ? projected + (size_t)(1 + (is_nr ? 0 : 1)) * k2 : NULL;
+    rc = aim_fci_project_operator(na, k, y, V, project_work, vmat);
+    if (rc != AIM_OK)
+        goto cleanup;
+    if (!is_nr) {
+        rc = aim_fci_project_operator(na, k, y, pVp, project_work, wmat);
+        if (rc != AIM_OK)
+            goto cleanup;
+    }
+    if (spins == 2)
+        for (int d = 0; d < 3; ++d) {
+            rc = aim_fci_project_operator(na, k, y, mso + (size_t)d * na2,
+                                          project_work, mso_mat + (size_t)d * k2);
+            if (rc != AIM_OK)
+                goto cleanup;
+        }
+
+    for (int p = 0; p < k; ++p)
+        for (int q = 0; q < k; ++q) {
+            size_t pq = (size_t)p * k + q;
+            double v = vmat[pq];
+            double w = wmat ? wmat[pq] : 0.0;
+            double fac = 1.0 / (2.0 * mass * sqrt(tau[p] * tau[q]));
+            double m[3] = {0, 0, 0};
+            if (spins == 2)
+                for (int d = 0; d < 3; ++d)
+                    m[d] = mso_mat[(size_t)d * k2 + pq];
+            for (int s = 0; s < spins; ++s) {
+                int i = spins * p + s, j = spins * q + s;
+                hr[(size_t)i * n + j] = v + (is_nr && p == q ? tau[p] : 0.0);
+                if (is_nr)
+                    continue;
+                size_t ij = (size_t)(nl + i) * n + nl + j;
+                hr[ij] = fac * w - (p == q ? 2.0 * mc2 : 0.0);
+                if (p == q)
+                    hr[(size_t)i * n + nl + i] = hr[(size_t)(nl + i) * n + i] = sqrt(2.0 * mc2 * tau[p]);
+                if (spins == 2) {
+                    /* i sigma.M, with M real skew-symmetric. */
+                    hi[ij] = fac * (s == 0 ? m[2] : -m[2]);
+                    size_t flip = (size_t)(nl + i) * n + nl + 2 * q + 1 - s;
+                    hr[flip] = fac * (s == 0 ? m[1] : -m[1]);
+                    hi[flip] = fac * m[0];
+                }
+            }
+        }
+    rc = spins == 1 ? aim_dsyev(n, hr, energy, cr) : aim_hermitian_eig(n, hr, hi, energy, cr, ci);
+    if (rc != AIM_OK)
+        goto cleanup;
+    for (int a = 0; a < nl; ++a) {
+        int col = (is_nr ? 0 : nl) + a;
+        for (int s = 0; s < 2; ++s) {
+            int out = spins == 1 ? s * k + a : a;
+            sp->evals[out] = energy[col];
+            for (int p = 0; p < k; ++p) {
+                size_t idx = (size_t)(2 * p + s) * sp->n2c + out;
+                for (int q = 0; q < k; ++q) {
+                    size_t iq = (size_t)(spins * q + (spins == 1 ? 0 : s)) * n + col;
+                    sp->u_re[idx] += rotation[(size_t)p * k + q] * cr[iq];
+                    sp->u_im[idx] += rotation[(size_t)p * k + q] * ci[iq];
+                    if (!is_nr) {
+                        double fac = rotation[(size_t)p * k + q] / sqrt(2.0 * mass * tau[q]);
+                        sp->s_re[idx] += fac * cr[iq + (size_t)nl * n];
+                        sp->s_im[idx] += fac * ci[iq + (size_t)nl * n];
+                    }
+                }
+            }
+        }
+    }
+    /* Evaluate the kinetic matrix in normalized kinetic-balance coordinates. */
+    for (int a = 0; a < nl; ++a)
+        for (int b = 0; b < nl; ++b) {
+            double kr = 0.0, ki = 0.0;
+            for (int row = 0; row < nl; ++row) {
+                size_t ia = (size_t)row * n + (is_nr ? 0 : nl) + a;
+                size_t ib = (size_t)row * n + (is_nr ? 0 : nl) + b;
+                double scale = tau[row / spins];
+                if (is_nr) {
+                    kr += scale * (cr[ia] * cr[ib] + ci[ia] * ci[ib]);
+                    ki += scale * (cr[ia] * ci[ib] - ci[ia] * cr[ib]);
+                } else {
+                    size_t sa = ia + (size_t)nl * n, sb = ib + (size_t)nl * n;
+                    double coupling = sqrt(2.0 * mc2 * scale);
+                    kr += coupling * (cr[ia] * cr[sb] + ci[ia] * ci[sb] + cr[sa] * cr[ib] + ci[sa] * ci[ib]) -
+                          2.0 * mc2 * (cr[sa] * cr[sb] + ci[sa] * ci[sb]);
+                    ki += coupling * (cr[ia] * ci[sb] - ci[ia] * cr[sb] + cr[sa] * ci[ib] - ci[sa] * cr[ib]) -
+                          2.0 * mc2 * (cr[sa] * ci[sb] - ci[sa] * cr[sb]);
+                }
+            }
+            for (int s = 0; s < 3 - spins; ++s) {
+                size_t ix = (size_t)(s * k + a) * sp->n2c + s * k + b;
+                sp->kin_re[ix] = kr;
+                sp->kin_im[ix] = ki;
+            }
+        }
+cleanup:
+    free(to);
+    free(tau);
+    free(rotation);
+    free(y);
+    free(project_work);
+    free(projected);
+    free(hr);
+    free(hi);
+    free(cr);
+    free(ci);
+    free(energy);
+    if (rc != AIM_OK)
+        aim_fci_4c_spinors_free(sp);
+    return rc;
+}
+
+/* Cartesian primitive expansion of a projected RKB orbital. The complex
+ * coefficients are indexed by [primitive, Dirac component, orbital]. */
+typedef struct aim_fci_rkb_basis {
+    int32_t nraw, nspin;
+    aim_prim_term *terms;
+    double *re, *im;
+} aim_fci_rkb_basis;
+
+static void aim_fci_rkb_basis_free(aim_fci_rkb_basis *b)
+{
+    free(b->terms);
+    free(b->re);
+    free(b->im);
+    memset(b, 0, sizeof(*b));
+}
+
+static int aim_fci_rkb_raw_index(aim_fci_rkb_basis *b, const aim_prim_term *t, int axis, int increment)
+{
+    aim_prim_term raw = *t;
+    raw.weight = 1.0;
+    if (increment != 0)
+        raw.exp_xyz[axis] += increment;
+    if (raw.exp_xyz[axis] < 0)
+        return -1;
+    for (int i = 0; i < b->nraw; ++i) {
+        const aim_prim_term *q = b->terms + i;
+        if (raw.alpha == q->alpha && raw.center[0] == q->center[0] && raw.center[1] == q->center[1] &&
+            raw.center[2] == q->center[2] && raw.exp_xyz[0] == q->exp_xyz[0] && raw.exp_xyz[1] == q->exp_xyz[1] &&
+            raw.exp_xyz[2] == q->exp_xyz[2])
+            return i;
+    }
+    b->terms[b->nraw] = raw;
+    return b->nraw++;
+}
+
+static int32_t aim_fci_rkb_basis_init(const aim_wfn *w, int off, int na, const double *X,
+                                      const aim_fci_4c_spinors *sp, aim_fci_rkb_basis *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!w || !X || !sp || off < 0 || na <= 0 || na > w->nao || off > w->nao - na || sp->n2c <= 0 ||
+        sp->n2c % 2 != 0 || !sp->u_re || !sp->u_im || !sp->s_re || !sp->s_im)
+        return AIM_ERR_ARG;
+    int n = sp->n2c, k = n / 2;
+    int first = w->ao_term_off[off], nt = w->ao_term_off[off + na] - first;
+    if (nt <= 0 || nt > INT32_MAX / 7)
+        return AIM_ERR_RANGE;
+    out->nspin = n;
+    int (*index)[7] = calloc((size_t)nt, sizeof(*index));
+    out->terms = calloc((size_t)nt * 7, sizeof(*out->terms));
+    if (!index || !out->terms)
+        goto nomem;
+    for (int t = 0; t < nt; ++t) {
+        const aim_prim_term *g = w->terms + first + t;
+        index[t][0] = aim_fci_rkb_raw_index(out, g, 0, 0);
+        for (int d = 0; d < 3; ++d) {
+            index[t][1 + 2 * d] = aim_fci_rkb_raw_index(out, g, d, -1);
+            index[t][2 + 2 * d] = aim_fci_rkb_raw_index(out, g, d, 1);
+        }
+    }
+    if ((size_t)n > SIZE_MAX / (4 * sizeof(double)))
+        goto nomem;
+    out->re = calloc((size_t)out->nraw, (size_t)n * 4 * sizeof(double));
+    out->im = calloc((size_t)out->nraw, (size_t)n * 4 * sizeof(double));
+    if (!out->re || !out->im)
+        goto nomem;
+    for (int mu = 0; mu < na; ++mu)
+        for (int spin = 0; spin < 2; ++spin) {
+            for (int a = 0; a < n; ++a) {
+                double lr = 0, li = 0, sr = 0, si = 0;
+                for (int p = 0; p < k; ++p) {
+                    size_t row = (size_t)(2 * p + spin) * n + a;
+                    double x = X[(size_t)mu * k + p];
+                    lr += x * sp->u_re[row];
+                    li += x * sp->u_im[row];
+                    sr += x * sp->s_re[row];
+                    si += x * sp->s_im[row];
+                }
+                for (int t = w->ao_term_off[off + mu]; t < w->ao_term_off[off + mu + 1]; ++t) {
+                    const aim_prim_term *g = w->terms + t;
+                    const int *idx = index[t - first];
+                    size_t dest = ((size_t)idx[0] * 4 + spin) * n + a;
+                    out->re[dest] += g->weight * lr;
+                    out->im[dest] += g->weight * li;
+                    for (int d = 0; d < 3; ++d) {
+                        /* -i sigma_x/y/z applied to the input spin component. */
+                        int target = d == 2 ? spin : 1 - spin;
+                        double sign = spin == 0 ? 1 : -1;
+                        double dr = d == 1 ? sign * sr : (d == 2 ? sign * si : si);
+                        double di = d == 1 ? sign * si : (d == 2 ? -sign * sr : -sr);
+                        for (int raise = 0; raise < 2; ++raise) {
+                            int raw = idx[1 + 2 * d + raise];
+                            if (raw < 0)
+                                continue;
+                            double f = g->weight * (raise ? -2 * g->alpha : g->exp_xyz[d]);
+                            dest = ((size_t)raw * 4 + 2 + target) * n + a;
+                            out->re[dest] += f * dr;
+                            out->im[dest] += f * di;
+                        }
+                    }
+                }
+            }
+        }
+    free(index);
+    return AIM_OK;
+nomem:
+    free(index);
+    aim_fci_rkb_basis_free(out);
+    return AIM_ERR_NOMEM;
+}
+
+/* Coefficient of raw_x raw_y in psi_i^dagger O psi_j. An off-diagonal
+ * primitive product collects both orders because the Gaussians are real. */
+static int32_t aim_fci_rkb_bilinear(const aim_fci_rkb_basis *b, int x, int y, int op, double *re, double *im)
+{
+    int n = b->nspin;
+    size_t n2 = (size_t)n * n;
+    memset(re, 0, n2 * sizeof(*re));
+    memset(im, 0, n2 * sizeof(*im));
+    for (int ord = 0; ord < (x == y ? 1 : 2); ++ord) {
+        int bra = ord ? y : x, ket = ord ? x : y;
+        for (int c = 0; c < 4; ++c) {
+            /* alpha_x and alpha_y change spin and large/small sector.
+             * alpha_z changes sector and applies the diagonal spin sign. */
+            int cp = op == 0 ? c : (op == 3 ? (c ^ 2) : (c ^ 3));
+            int sign = op == 2 ? ((c & 1) ? 1 : -1) : ((op == 3 && (c & 1)) ? -1 : 1);
+            size_t a0 = ((size_t)bra * 4 + c) * n, b0 = ((size_t)ket * 4 + cp) * n;
+            const double *ar = b->re + a0, *ai = b->im + a0;
+            const double *br = b->re + b0, *bi = b->im + b0;
+            int32_t rc;
+            if (op == 2) {
+                rc = aim_dger(n, n, (double)sign, ai, br, re, n);
+                if (rc == AIM_OK) rc = aim_dger(n, n, -(double)sign, ar, bi, re, n);
+                if (rc == AIM_OK) rc = aim_dger(n, n, (double)sign, ai, bi, im, n);
+                if (rc == AIM_OK) rc = aim_dger(n, n, (double)sign, ar, br, im, n);
+            } else {
+                rc = aim_dger(n, n, (double)sign, ar, br, re, n);
+                if (rc == AIM_OK) rc = aim_dger(n, n, (double)sign, ai, bi, re, n);
+                if (rc == AIM_OK) rc = aim_dger(n, n, (double)sign, ar, bi, im, n);
+                if (rc == AIM_OK) rc = aim_dger(n, n, -(double)sign, ai, br, im, n);
+            }
+            if (rc != AIM_OK) return rc;
+        }
+    }
+    return AIM_OK;
+}
+
+typedef struct aim_fci_rkb_shell {
+    int32_t n, *raw;
+    int has_a, has_b;
+} aim_fci_rkb_shell;
+
+/* Contract one real integral tile between complex transition densities. All
+ * transposes here are ordinary transposes: conjugation was performed in the
+ * individual one-particle bilinears. */
+static int32_t aim_fci_rkb_contract(int rows, int pairs, int a2, int b2, const double *kernel, const double *ar,
+                                    const double *ai, const double *br, const double *bi, double factor,
+                                    double *out_r, double *out_i, double *vr, double *vi)
+{
+    int32_t rc = aim_dgemm(0, 0, rows, b2, pairs, 1, kernel, br, 0, vr);
+    if (rc == AIM_OK)
+        rc = aim_dgemm(0, 0, rows, b2, pairs, 1, kernel, bi, 0, vi);
+    if (rc == AIM_OK)
+        rc = aim_dgemm(1, 0, a2, b2, rows, factor, ar, vr, 1, out_r);
+    if (rc == AIM_OK)
+        rc = aim_dgemm(1, 0, a2, b2, rows, -factor, ai, vi, 1, out_r);
+    if (rc == AIM_OK)
+        rc = aim_dgemm(1, 0, a2, b2, rows, factor, ar, vi, 1, out_i);
+    if (rc == AIM_OK)
+        rc = aim_dgemm(1, 0, a2, b2, rows, factor, ai, vr, 1, out_i);
+    return rc;
+}
+
+/* Field-free, no-pair Dirac-Coulomb-Gaunt pair operator in Hartree atomic
+ * units. Each species supplies complete positive-energy RKB spinors. The
+ * leading electrostatic charge-radius correction multiplies delta(r_a-r_b)
+ * by -q_a q_b (2 pi/3) (<r²>_a+<r²>_b). The optional unsigned and unmodified
+ * point Coulomb matrix serves independent 1/r expectations. Output index
+ * [i,j,k,l] corresponds to the bra (i,k) and ket (j,l). */
+static int32_t aim_fci_rkb_pair(const aim_wfn *geometry, const aim_fci_rkb_basis *a, const aim_fci_rkb_basis *b,
+                                double charge_product, double rms2_sum, double *h_re, double *h_im, double *coul_re,
+                                double *coul_im)
+{
+    if (!geometry || !a || !b || !h_re || !h_im || (coul_re == NULL) != (coul_im == NULL) ||
+        !isfinite(charge_product) || !isfinite(rms2_sum) || rms2_sum < 0 || a->nraw <= 0 || b->nraw <= 0 ||
+        a->nspin <= 0 || b->nspin <= 0)
+        return AIM_ERR_ARG;
+    if (a->nraw > INT32_MAX - b->nraw || a->nspin > INT32_MAX / a->nspin || b->nspin > INT32_MAX / b->nspin)
+        return AIM_ERR_RANGE;
+    int a2 = a->nspin * a->nspin, b2 = b->nspin * b->nspin;
+    int64_t bp64 = (int64_t)b->nraw * (b->nraw + INT64_C(1)) / 2;
+    if (bp64 > INT32_MAX || (size_t)a2 > SIZE_MAX / sizeof(double) / (size_t)b2 ||
+        (uint64_t)bp64 > SIZE_MAX / (8 * sizeof(double)) / (size_t)b2)
+        return AIM_ERR_RANGE;
+    int bp = (int)bp64, raw_n = a->nraw + b->nraw, nshell = 0, maxf = 0;
+    size_t out_count = (size_t)a2 * b2, step = (size_t)bp * b2;
+    int32_t rc = AIM_ERR_NOMEM;
+    aim_wfn raw = {0};
+    raw.n_atoms = geometry->n_atoms;
+    raw.atomic_Z = geometry->atomic_Z;
+    raw.atom_xyz = geometry->atom_xyz;
+    raw.nao = raw_n;
+    raw.terms = calloc((size_t)raw_n, sizeof(*raw.terms));
+    raw.ao_term_off = calloc((size_t)raw_n + 1, sizeof(*raw.ao_term_off));
+    aim_ints *in = NULL;
+    aim_fci_rkb_shell *shell = NULL;
+    double *bd = NULL, *ar = NULL, *ai = NULL, *vr = NULL, *vi = NULL;
+    double *eri = NULL, *g = NULL, *delta = NULL;
+    if (!raw.terms || !raw.ao_term_off)
+        goto done;
+    memcpy(raw.terms, a->terms, (size_t)a->nraw * sizeof(*raw.terms));
+    memcpy(raw.terms + a->nraw, b->terms, (size_t)b->nraw * sizeof(*raw.terms));
+    for (int i = 0; i < raw_n; ++i)
+        raw.ao_term_off[i] = i;
+    raw.ao_term_off[raw_n] = raw_n;
+    in = aim_ints_create(&raw);
+    if (!in)
+        goto done;
+    nshell = aim_ints_nshells(in);
+    shell = calloc((size_t)nshell, sizeof(*shell));
+    if (!shell)
+        goto done;
+    for (int s = 0; s < nshell; ++s) {
+        rc = aim_ints_shell(in, s, NULL, &shell[s].n, NULL, NULL);
+        if (rc != AIM_OK)
+            goto done;
+        shell[s].raw = calloc((size_t)shell[s].n, sizeof(*shell[s].raw));
+        if (!shell[s].raw) {
+            rc = AIM_ERR_NOMEM;
+            goto done;
+        }
+        rc = aim_ints_shell(in, s, NULL, NULL, NULL, shell[s].raw);
+        if (rc != AIM_OK)
+            goto done;
+        for (int i = 0; i < shell[s].n; ++i) {
+            if (shell[s].raw[i] < a->nraw)
+                shell[s].has_a = 1;
+            else
+                shell[s].has_b = 1;
+        }
+        if (shell[s].n > maxf)
+            maxf = shell[s].n;
+    }
+    size_t tile = (size_t)maxf * maxf;
+    if (tile > INT32_MAX || tile > SIZE_MAX / sizeof(double) / tile ||
+        (size_t)bp > SIZE_MAX / sizeof(double) / tile || (size_t)a2 > SIZE_MAX / sizeof(double) / tile ||
+        (size_t)b2 > SIZE_MAX / sizeof(double) / tile) {
+        rc = AIM_ERR_RANGE;
+        goto done;
+    }
+    eri = calloc(tile * tile, sizeof(double));
+    g = calloc(tile * (size_t)bp, sizeof(double));
+    delta = rms2_sum > 0 ? calloc(tile * (size_t)bp, sizeof(double)) : NULL;
+    ar = calloc(tile * (size_t)a2, sizeof(double));
+    ai = calloc(tile * (size_t)a2, sizeof(double));
+    vr = calloc(tile * (size_t)b2, sizeof(double));
+    vi = calloc(tile * (size_t)b2, sizeof(double));
+    bd = calloc(8 * step, sizeof(double));
+    if (!eri || !g || (rms2_sum > 0 && !delta) || !ar || !ai || !vr || !vi || !bd) {
+        rc = AIM_ERR_NOMEM;
+        goto done;
+    }
+    for (int x = 0; x < b->nraw; ++x)
+        for (int y = 0; y <= x; ++y) {
+            size_t row = ((size_t)x * (x + 1) / 2 + y) * b2;
+            for (int op = 0; op < 4 && rc == AIM_OK; ++op)
+                rc = aim_fci_rkb_bilinear(b, x, y, op, bd + 2 * op * step + row,
+                                          bd + (2 * op + 1) * step + row);
+            if (rc != AIM_OK) goto done;
+        }
+    memset(h_re, 0, out_count * sizeof(double));
+    memset(h_im, 0, out_count * sizeof(double));
+    if (coul_re) {
+        memset(coul_re, 0, out_count * sizeof(double));
+        memset(coul_im, 0, out_count * sizeof(double));
+    }
+    for (int sa = 0; sa < nshell; ++sa)
+        for (int sb = 0; sb <= sa; ++sb) {
+            const aim_fci_rkb_shell *sx = shell + sa, *sy = shell + sb;
+            if (!sx->has_a || !sy->has_a)
+                continue;
+            int m = sx->n * sy->n;
+            memset(g, 0, (size_t)m * bp * sizeof(double));
+            if (delta)
+                memset(delta, 0, (size_t)m * bp * sizeof(double));
+            for (int sc = 0; sc < nshell; ++sc)
+                for (int sd = 0; sd <= sc; ++sd) {
+                    const aim_fci_rkb_shell *su = shell + sc, *sv = shell + sd;
+                    if (!su->has_b || !sv->has_b)
+                        continue;
+                    rc = aim_ints_eri_shells(in, sa, sb, sc, sd, eri);
+                    if (rc != AIM_OK)
+                        goto done;
+                    for (int ix = 0; ix < sx->n; ++ix)
+                        for (int iy = 0; iy < sy->n; ++iy) {
+                            int x = sx->raw[ix], y = sy->raw[iy];
+                            if (x >= a->nraw || y >= a->nraw || (sa == sb && ix < iy))
+                                continue;
+                            int row = ix * sy->n + iy;
+                            for (int iu = 0; iu < su->n; ++iu)
+                                for (int iv = 0; iv < sv->n; ++iv) {
+                                    int u = su->raw[iu] - a->nraw, v = sv->raw[iv] - a->nraw;
+                                    if (u < 0 || v < 0 || (sc == sd && iu < iv))
+                                        continue;
+                                    size_t col = u >= v ? (size_t)u * (u + 1) / 2 + v : (size_t)v * (v + 1) / 2 + u;
+                                    size_t idx = (size_t)row * bp + col;
+                                    g[idx] = eri[((size_t)row * su->n + iu) * sv->n + iv];
+                                    if (delta)
+                                        delta[idx] = aim_fci_ao_ov4_sum(&raw, x, y, a->nraw + u, a->nraw + v);
+                                }
+                        }
+                }
+            for (int op = 0; op < 4; ++op) {
+                memset(ar, 0, (size_t)m * a2 * sizeof(double));
+                memset(ai, 0, (size_t)m * a2 * sizeof(double));
+                for (int ix = 0; ix < sx->n; ++ix)
+                    for (int iy = 0; iy < sy->n; ++iy) {
+                        int x = sx->raw[ix], y = sy->raw[iy];
+                        if (x >= a->nraw || y >= a->nraw || (sa == sb && ix < iy))
+                            continue;
+                        size_t offset = (size_t)(ix * sy->n + iy) * a2;
+                    rc = aim_fci_rkb_bilinear(a, x, y, op, ar + offset, ai + offset);
+                    if (rc != AIM_OK) goto done;
+                    }
+                const double *br = bd + 2 * op * step, *bi = br + step;
+                rc = aim_fci_rkb_contract(m, bp, a2, b2, g, ar, ai, br, bi,
+                                          op == 0 ? charge_product : -charge_product, h_re, h_im, vr, vi);
+                if (rc != AIM_OK)
+                    goto done;
+                if (op == 0 && coul_re) {
+                    rc = aim_fci_rkb_contract(m, bp, a2, b2, g, ar, ai, br, bi, 1.0, coul_re, coul_im, vr, vi);
+                    if (rc != AIM_OK)
+                        goto done;
+                }
+                if (op == 0 && delta) {
+                    double scale = -charge_product * (2.0 * AIM_FCI_PI / 3.0) * rms2_sum;
+                    rc = aim_fci_rkb_contract(m, bp, a2, b2, delta, ar, ai, br, bi, scale, h_re, h_im, vr, vi);
+                    if (rc != AIM_OK)
+                        goto done;
+                }
+            }
+        }
+    rc = AIM_OK;
+done:
+    free(bd);
+    free(ar);
+    free(ai);
+    free(vr);
+    free(vi);
+    free(eri);
+    free(g);
+    free(delta);
+    if (shell)
+        for (int i = 0; i < nshell; ++i)
+            free(shell[i].raw);
+    free(shell);
+    aim_ints_destroy(in);
+    free(raw.terms);
+    free(raw.ao_term_off);
+    return rc;
+}
+
+/* Report only independent positive-energy CI roots from the real symmetric
+ * embedding. Each complex eigenvector supplies two real eigenvectors. */
+static int32_t aim_fci_low_roots(int n, int nr, const double *hr, const double *hi, double *energy, double *cr,
+                                 double *ci)
+{
+    int real = 1;
+    for (size_t i = 0; i < (size_t)n * n; ++i)
+        if (hi[i] != 0.0) {
+            real = 0;
+            break;
+        }
+    int n2 = real ? n : 2 * n;
+    size_t size = (size_t)n2 * n2;
+    double *h = calloc(size, sizeof(double)), *v = calloc(size, sizeof(double));
+    double *ev = calloc((size_t)n2, sizeof(double));
+    double *res_re = calloc((size_t)n, sizeof(double)), *res_im = calloc((size_t)n, sizeof(double));
+    if (!h || !v || !ev || !res_re || !res_im) {
+        free(h);
+        free(v);
+        free(ev);
+        free(res_re);
+        free(res_im);
+        return AIM_ERR_NOMEM;
+    }
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) {
+            size_t ij = (size_t)i * n + j;
+            h[(size_t)i * n2 + j] = hr[ij];
+            if (!real) {
+                h[(size_t)(n + i) * n2 + n + j] = hr[ij];
+                h[(size_t)i * n2 + n + j] = -hi[ij];
+                h[(size_t)(n + i) * n2 + j] = hi[ij];
+            }
+        }
+    int32_t rc = aim_dsyev(n2, h, ev, v);
+    free(h);
+    int roots = 0;
+    if (rc == AIM_OK)
+        for (int k = 0; k < n2 && roots < nr; ++k) {
+            double *ur = cr + (size_t)roots * n, *ui = ci + (size_t)roots * n;
+            for (int i = 0; i < n; ++i) {
+                ur[i] = v[(size_t)i * n2 + k];
+                ui[i] = real ? 0.0 : v[(size_t)(i + n) * n2 + k];
+            }
+            for (int pass = 0; pass < 2 && rc == AIM_OK; ++pass)
+                for (int r = 0; r < roots && rc == AIM_OK; ++r) {
+                    const double *wr = cr + (size_t)r * n, *wi = ci + (size_t)r * n;
+                    double ar = 0.0, ai = 0.0, dot = 0.0;
+                    rc = aim_ddot(n, wr, ur, &ar);
+                    if (rc == AIM_OK) rc = aim_ddot(n, wi, ui, &dot);
+                    ar += dot;
+                    if (rc == AIM_OK) rc = aim_ddot(n, wr, ui, &ai);
+                    if (rc == AIM_OK) rc = aim_ddot(n, wi, ur, &dot);
+                    ai -= dot;
+                    if (rc == AIM_OK) rc = aim_daxpy(n, -ar, wr, ur);
+                    if (rc == AIM_OK) rc = aim_daxpy(n, ai, wi, ur);
+                    if (rc == AIM_OK) rc = aim_daxpy(n, -ar, wi, ui);
+                    if (rc == AIM_OK) rc = aim_daxpy(n, -ai, wr, ui);
+                }
+            if (rc != AIM_OK) break;
+            double norm_re = 0.0, norm_im = 0.0;
+            rc = aim_dnrm2(n, ur, &norm_re);
+            if (rc == AIM_OK) rc = aim_dnrm2(n, ui, &norm_im);
+            if (rc != AIM_OK) break;
+            double norm = hypot(norm_re, norm_im);
+            if (norm < 1.0 / (1.0 + n))
+                continue;
+            rc = aim_dscal(n, 1.0 / norm, ur);
+            if (rc == AIM_OK) rc = aim_dscal(n, 1.0 / norm, ui);
+            if (rc != AIM_OK) break;
+            rc = aim_zgemv(0, n, n, 1.0, hr, hi, ur, ui, 0.0, res_re, res_im);
+            if (rc == AIM_OK) rc = aim_daxpy(n, -ev[k], ur, res_re);
+            if (rc == AIM_OK) rc = aim_daxpy(n, -ev[k], ui, res_im);
+            double residual_re = 0.0, residual_im = 0.0;
+            if (rc == AIM_OK) rc = aim_dnrm2(n, res_re, &residual_re);
+            if (rc == AIM_OK) rc = aim_dnrm2(n, res_im, &residual_im);
+            if (rc != AIM_OK) break;
+            double residual = hypot(residual_re, residual_im);
+            if (residual > 1e-8 * (1.0 + fabs(ev[k]))) {
+                rc = AIM_ERR_CONVERGE;
+                break;
+            }
+            energy[roots++] = ev[k];
+        }
+    free(ev);
+    free(v);
+    free(res_re);
+    free(res_im);
+    return rc == AIM_OK && roots != nr ? AIM_ERR_CONVERGE : rc;
+}
+
+static int32_t aim_fci_species_density(const aim_wfn *geom, const aim_fci_rkb_basis *basis,
+                                       const aim_fci_4c_spinors *sp, int ns, int stride, int dim, const double *cr,
+                                       const double *ci, aim_wfn **out, double *kin, double *small)
+{
+    int n = basis->nraw, m = basis->nspin;
+    int64_t block = (int64_t)ns * (int64_t)stride;
+    if (n <= 0 || m <= 0 || ns != m || stride <= 0 || dim <= 0 || block <= 0 || dim % block != 0 || !cr || !ci ||
+        !out || !kin || !small) return AIM_ERR_ARG;
+    int32_t n_outer = (int32_t)((int64_t)dim / block);
+    int64_t n_other_64 = (int64_t)n_outer * stride;
+    if (n_outer <= 0 || n_other_64 <= 0 || n_other_64 > INT32_MAX ||
+        (size_t)n_other_64 > SIZE_MAX / (size_t)m / sizeof(double)) return AIM_ERR_RANGE;
+    int32_t n_other = (int32_t)n_other_64;
+    size_t mm = (size_t)m * m;
+    size_t rho_count = (size_t)n_other * (size_t)m;
+    double *gr = calloc(mm, sizeof(double)), *gi = calloc(mm, sizeof(double));
+    double *vr = calloc(mm, sizeof(double)), *vi = calloc(mm, sizeof(double));
+    double *ev = calloc((size_t)m, sizeof(double));
+    double *overlap = calloc((size_t)n * n, sizeof(double)), *occ = calloc(8u * m, sizeof(double));
+    double *coef = calloc(8u * m * n, sizeof(double));
+    double *rho_re = calloc(rho_count, sizeof(double)), *rho_im = calloc(rho_count, sizeof(double));
+    double *eig_re = calloc((size_t)m, sizeof(double)), *eig_im = calloc((size_t)m, sizeof(double));
+    double *basis_re_comp = calloc((size_t)n * (size_t)m, sizeof(double));
+    double *basis_im_comp = calloc((size_t)n * (size_t)m, sizeof(double));
+    double *overlap_row = calloc((size_t)n, sizeof(double));
+    int32_t *off = calloc((size_t)n + 1, sizeof(int32_t)), *center = calloc((size_t)n, sizeof(int32_t));
+    int32_t *power = calloc(3u * n, sizeof(int32_t));
+    double *expn = calloc((size_t)n, sizeof(double));
+    int32_t rc = AIM_ERR_NOMEM;
+    *out = NULL;
+    if (!gr || !gi || !vr || !vi || !ev || !overlap || !occ || !coef || !rho_re || !rho_im || !eig_re || !eig_im ||
+        !basis_re_comp || !basis_im_comp || !overlap_row || !off || !center || !power || !expn)
+        goto cleanup;
+    /* The CI vector is row-major in the species dimensions. A subsystem
+     * index has both an outer block (species before this one) and an inner
+     * offset (species after it); stride alone covers only the latter. */
+    for (int sub = 0; sub < n_other; ++sub) {
+        int32_t outer = sub / stride;
+        int32_t inner = sub % stride;
+        for (int i = 0; i < m; ++i) {
+            size_t index = ((size_t)outer * (size_t)ns + (size_t)i) * (size_t)stride + (size_t)inner;
+            rho_re[(size_t)sub * (size_t)m + (size_t)i] = cr[index];
+            rho_im[(size_t)sub * (size_t)m + (size_t)i] = ci[index];
+        }
+    }
+    rc = aim_dgemm(1, 0, m, m, n_other, 1.0, rho_re, rho_re, 0.0, gr);
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, n_other, 1.0, rho_im, rho_im, 1.0, gr);
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, n_other, 1.0, rho_im, rho_re, 0.0, gi);
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, n_other, -1.0, rho_re, rho_im, 1.0, gi);
+    if (rc != AIM_OK) goto cleanup;
+    *kin = 0.0;
+    double kin_re = 0.0, kin_im = 0.0;
+    rc = aim_ddot((int32_t)mm, gr, sp->kin_re, &kin_re);
+    if (rc == AIM_OK) rc = aim_ddot((int32_t)mm, gi, sp->kin_im, &kin_im);
+    if (rc != AIM_OK) goto cleanup;
+    *kin = kin_re + kin_im;
+    rc = aim_hermitian_eig(m, gr, gi, ev, vr, vi);
+    if (rc != AIM_OK)
+        goto cleanup;
+    for (int t = 0; t < n; ++t) {
+        const aim_prim_term *term = &basis->terms[t];
+        off[t] = t;
+        expn[t] = term->alpha;
+        memcpy(power + 3 * t, term->exp_xyz, 3 * sizeof(int32_t));
+        int a = 0;
+        while (a < geom->n_atoms && memcmp(geom->atom_xyz + 3 * a, term->center, 3 * sizeof(double)) != 0)
+            ++a;
+        if (a == geom->n_atoms) {
+            rc = AIM_ERR_ARG;
+            goto cleanup;
+        }
+        center[t] = a;
+    }
+    off[n] = n;
+    aim_wfn raw = *geom;
+    raw.nao = n;
+    raw.terms = basis->terms;
+    raw.ao_term_off = off;
+    rc = aim_md_int1e(&raw, overlap, NULL, NULL);
+    if (rc != AIM_OK)
+        goto cleanup;
+    int rows = 0;
+    double trace = 0.0;
+    *small = 0.0;
+    for (int a = m - 1; a >= 0; --a) {
+        if (ev[a] < -1e-10) {
+            rc = AIM_ERR_PRECISION;
+            goto cleanup;
+        }
+        if (ev[a] <= 0.0)
+            continue;
+        for (int comp = 0; comp < 4; ++comp)
+            for (int imag = 0; imag < 2; ++imag) {
+                double *row = coef + (size_t)rows * n;
+                for (int j = 0; j < m; ++j) {
+                    eig_re[j] = vr[(size_t)j * (size_t)m + (size_t)a];
+                    eig_im[j] = vi[(size_t)j * (size_t)m + (size_t)a];
+                }
+                for (int t = 0; t < n; ++t)
+                    for (int j = 0; j < m; ++j) {
+                        size_t src = ((size_t)t * 4u + (size_t)comp) * (size_t)m + (size_t)j;
+                        size_t dst = (size_t)t * (size_t)m + (size_t)j;
+                        basis_re_comp[dst] = basis->re[src];
+                        basis_im_comp[dst] = basis->im[src];
+                    }
+                if (imag) {
+                    rc = aim_dgemv(0, n, m, 1.0, basis_re_comp, eig_im, 0.0, row);
+                    if (rc == AIM_OK) rc = aim_dgemv(0, n, m, 1.0, basis_im_comp, eig_re, 1.0, row);
+                } else {
+                    rc = aim_dgemv(0, n, m, 1.0, basis_re_comp, eig_re, 0.0, row);
+                    if (rc == AIM_OK) rc = aim_dgemv(0, n, m, -1.0, basis_im_comp, eig_im, 1.0, row);
+                }
+                if (rc != AIM_OK) goto cleanup;
+                rc = aim_dgemv(0, n, n, 1.0, overlap, row, 0.0, overlap_row);
+                double norm = 0.0;
+                if (rc == AIM_OK) rc = aim_ddot(n, row, overlap_row, &norm);
+                if (rc != AIM_OK) goto cleanup;
+                if (norm <= 1e-28)
+                    continue;
+                occ[rows] = ev[a] * norm;
+                trace += occ[rows];
+                if (comp >= 2)
+                    *small += occ[rows];
+                double inv = 1.0 / sqrt(norm);
+                rc = aim_dscal(n, inv, row);
+                if (rc != AIM_OK) goto cleanup;
+                ++rows;
+            }
+    }
+    if (!rows || fabs(trace - 1.0) > 1e-8) {
+        rc = AIM_ERR_PRECISION;
+        goto cleanup;
+    }
+    *out = aim_wfn_create_raw_prims(geom->n_atoms, geom->atomic_Z, geom->atom_xyz, n, center, NULL, power, expn,
+                                    rows, occ, coef, NULL, 0, NULL, NULL, &rc);
+    if (!*out && rc == AIM_OK)
+        rc = AIM_ERR_NOMEM;
+cleanup:
+    free(gr);
+    free(gi);
+    free(vr);
+    free(vi);
+    free(ev);
+    free(overlap);
+    free(occ);
+    free(coef);
+    free(off);
+    free(center);
+    free(power);
+    free(expn);
+    free(rho_re);
+    free(rho_im);
+    free(eig_re);
+    free(eig_im);
+    free(basis_re_comp);
+    free(basis_im_comp);
+    free(overlap_row);
+    return rc;
+}
+
+/* Uniform electric perturbation projected onto the same zero-field positive-energy
+ * spinors for both field signs. The small components enter in their own metric. */
+static int32_t aim_fci_rkb_electric(const aim_wfn *geom, const aim_fci_rkb_basis *b, const double origin[3],
+                                    const double field[3], double charge, double *vr, double *vi)
+{
+    if (field[0] == 0.0 && field[1] == 0.0 && field[2] == 0.0)
+        return AIM_OK;
+    int n = b->nraw, m = b->nspin;
+    int32_t *offset = calloc((size_t)n + 1, sizeof(int32_t));
+    size_t nn = (size_t)n * n;
+    double *d = calloc(3 * nn, sizeof(double));
+    if (!d || !offset) {
+        free(offset);
+        free(d);
+        return AIM_ERR_NOMEM;
+    }
+    aim_wfn basis = *geom;
+    basis.terms = b->terms;
+    basis.ao_term_off = offset;
+    basis.nao = n;
+    for (int i = 0; i <= n; ++i)
+        offset[i] = i;
+    int32_t rc = aim_md_int1e_multipole(&basis, origin, 1, d, NULL);
+    if (rc == AIM_OK)
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) {
+                size_t ij = (size_t)i * n + j;
+                double val = -charge * (field[0] * d[ij] + field[1] * d[nn + ij] + field[2] * d[2 * nn + ij]);
+                if (val == 0.0)
+                    continue;
+                for (int comp = 0; comp < 4; ++comp) {
+                    size_t left = ((size_t)i * 4 + comp) * m, right = ((size_t)j * 4 + comp) * m;
+                    for (int a = 0; a < m; ++a) {
+                        double ar = val * b->re[left + a], ai = val * b->im[left + a];
+                        for (int q = 0; q < m; ++q) {
+                            size_t aq = (size_t)a * m + q;
+                            vr[aq] += ar * b->re[right + q] + ai * b->im[right + q];
+                            vi[aq] += ar * b->im[right + q] - ai * b->re[right + q];
+                        }
+                    }
+                }
+            }
+    free(offset);
+    free(d);
+    return rc;
+}
+
+/* Rounded masses in electron-mass units still distinguish the proton and
+ * deuteron. Other mass models have no supplied charge radius. */
+static double aim_fci_hydrogen_radius(double mass)
+{
+    if (fabs(mass - AIM_FCI_M_PROTON) < 2.0) return AIM_FCI_R_PROTON;
+    if (fabs(mass - AIM_FCI_M_DEUT) < 2.0) return AIM_FCI_R_DEUT;
+    return NAN;
+}
+
+static int32_t aim_fci_dirac_coulomb_gaunt(const aim_wfn *geom, int nsp, const int offset[3], const int nao[3],
+                                           const double *x[3], aim_fci_4c_spinors *sp[3], const double charge[3],
+                                           const double mass[3], const aim_fci_config *cfg, double c,
+                                           aim_fci_result *out)
+{
+    int n[3] = {sp[0]->n2c, sp[1]->n2c, nsp == 3 ? sp[2]->n2c : 1};
+    if ((int64_t)n[0] * n[1] * n[2] > 1600)
+        return AIM_ERR_RANGE;
+    int dim = n[0] * n[1] * n[2];
+    int nr = cfg->n_roots > 0 && cfg->n_roots <= AIM_FCI_MAX_ROOTS ? cfg->n_roots : 1;
+    if (nr > dim)
+        nr = dim;
+    size_t dd = (size_t)dim * dim;
+    int pairs = nsp * (nsp - 1) / 2, stride[3] = {n[1] * n[2], n[2], 1};
+    aim_fci_rkb_basis basis[3] = {{0}};
+    const int left[3] = {0, 0, 1}, right[3] = {1, 2, 2};
+    double *er[3] = {NULL}, *ei[3] = {NULL};
+    double *pr[3] = {NULL}, *pi[3] = {NULL}, *jr[3] = {NULL}, *ji[3] = {NULL};
+    double *hr = calloc(dd, sizeof(double)), *hi = calloc(dd, sizeof(double));
+    double *cr = calloc((size_t)dim * nr, sizeof(double)), *ci = calloc((size_t)dim * nr, sizeof(double));
+    int32_t rc = AIM_ERR_NOMEM;
+    if (!hr || !hi || !cr || !ci)
+        goto cleanup;
+    for (int i = 0; i < nsp; ++i) {
+        rc = aim_fci_rkb_basis_init(geom, offset[i], nao[i], x[i], sp[i], &basis[i]);
+        if (rc != AIM_OK)
+            goto cleanup;
+        size_t nm = (size_t)n[i] * n[i];
+        er[i] = calloc(nm, sizeof(double));
+        ei[i] = calloc(nm, sizeof(double));
+        if (!er[i] || !ei[i]) {
+            rc = AIM_ERR_NOMEM;
+            goto cleanup;
+        }
+        double qeff = cfg->clamped_bo ? charge[i] : charge[i] - mass[i] * out->net_charge_au / out->total_mass_me;
+        rc = aim_fci_rkb_electric(geom, &basis[i], cfg->gauge_origin_bohr, cfg->e_field_au, qeff, er[i], ei[i]);
+        if (rc != AIM_OK)
+            goto cleanup;
+    }
+    for (int k = 0; k < pairs; ++k) {
+        int a = left[k], b = right[k];
+        size_t count = (size_t)n[a] * n[b] * n[a] * n[b];
+        pr[k] = calloc(count, sizeof(double));
+        pi[k] = calloc(count, sizeof(double));
+        if (a == 0) {
+            jr[k] = calloc(count, sizeof(double));
+            ji[k] = calloc(count, sizeof(double));
+        }
+        if (!pr[k] || !pi[k] || (a == 0 && (!jr[k] || !ji[k]))) {
+            rc = AIM_ERR_NOMEM;
+            goto cleanup;
+        }
+        double radius2 = 0.0;
+        if (cfg->finite_nucleus) {
+            for (int i = 0; i < nsp; ++i)
+                if (i > 0 && (i == a || i == b)) {
+                    double r = aim_fci_hydrogen_radius(mass[i]);
+                    radius2 += r * r;
+                }
+        }
+        rc = aim_fci_rkb_pair(geom, &basis[a], &basis[b], charge[a] * charge[b], radius2, pr[k], pi[k], jr[k],
+                              ji[k]);
+        if (rc != AIM_OK)
+            goto cleanup;
+    }
+    for (int i = 0; i < dim; ++i) {
+        int row[3] = {i / stride[0], (i / stride[1]) % n[1], i % n[2]};
+        for (int j = i; j < dim; ++j) {
+            int col[3] = {j / stride[0], (j / stride[1]) % n[1], j % n[2]};
+            int same[3] = {row[0] == col[0], row[1] == col[1], row[2] == col[2]};
+            double re = 0.0, im = 0.0;
+            for (int a = 0; a < nsp; ++a)
+                if (same[(a + 1) % 3] && same[(a + 2) % 3]) {
+                    size_t ix = (size_t)row[a] * n[a] + col[a];
+                    re += sp[a]->kin_re[ix] + er[a][ix];
+                    im += sp[a]->kin_im[ix] + ei[a][ix];
+                }
+            for (int k = 0; k < pairs; ++k) {
+                int a = left[k], b = right[k];
+                if (!same[3 - a - b])
+                    continue;
+                size_t ix = (((size_t)row[a] * n[a] + col[a]) * n[b] + row[b]) * n[b] + col[b];
+                re += pr[k][ix];
+                im += pi[k][ix];
+            }
+            hr[(size_t)i * dim + j] = hr[(size_t)j * dim + i] = re;
+            hi[(size_t)i * dim + j] = im;
+            hi[(size_t)j * dim + i] = -im;
+        }
+    }
+    rc = aim_fci_low_roots(dim, nr, hr, hi, out->energies_ha, cr, ci);
+    if (rc != AIM_OK)
+        goto cleanup;
+    out->n_roots = nr;
+    out->n_det = dim;
+    out->n_quantum_nuclei = nsp - 1;
+    out->nuclear_repulsion_ha = 0.0;
+    out->nuclear_kinetic_ha = 0.0;
+    out->small_comp_nuc = 0.0;
+    out->small_comp_elec = 0.0;
+    double interaction = 0.0;
+    for (int k = 0; k < pairs; ++k) {
+        int a = left[k], b = right[k];
+        double inv = 0.0;
+        for (int i = 0; i < dim; ++i) {
+            int ia = (i / stride[a]) % n[a], ib = (i / stride[b]) % n[b];
+            for (int ja = 0; ja < n[a]; ++ja)
+                for (int jb = 0; jb < n[b]; ++jb) {
+                    int j = i + (ja - ia) * stride[a] + (jb - ib) * stride[b];
+                    size_t ix = (((size_t)ia * n[a] + ja) * n[b] + ib) * n[b] + jb;
+                    double ar = cr[i] * cr[j] + ci[i] * ci[j], ai = cr[i] * ci[j] - ci[i] * cr[j];
+                    interaction += ar * pr[k][ix] - ai * pi[k][ix];
+                    if (a == 0)
+                        inv += ar * jr[k][ix] - ai * ji[k][ix];
+                }
+        }
+        if (a == 0)
+            out->nmr_sigma_dia_ppm[k] = 1e6 * inv / (3 * c * c);
+    }
+    out->nmr_sigma_iso_ppm[0] = out->nmr_sigma_iso_ppm[1] = NAN;
+    out->rel_energy_shift_ha = NAN;
+    for (int i = 0; i < 9; ++i)
+        out->alpha_sos_au[i] = NAN;
+    for (int i = 0; i < 3; ++i)
+        out->transition_dipole_01_au[i] = NAN;
+    for (int i = 0; i < nsp; ++i) {
+        int roots = i == 0 ? nr : 1;
+        for (int r = 0; r < roots; ++r) {
+            double kin = 0.0, small = 0.0;
+            aim_wfn *w = NULL;
+            rc = aim_fci_species_density(geom, &basis[i], sp[i], n[i], stride[i], dim, cr + (size_t)r * dim,
+                                         ci + (size_t)r * dim, &w, &kin, &small);
+            if (rc != AIM_OK)
+                goto cleanup;
+            if (i == 0)
+                out->root_wfn[r] = w;
+            if (r == 0) {
+                if (i == 0) {
+                    out->small_comp_elec = small;
+                    out->electronic_kinetic_ha = kin;
+                    out->cusp_slope_ratio = aim_fci_measure_cusp_ratio(w, geom->atom_xyz, geom->atomic_Z[0]);
+                    out->mc_state = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+                    if (!out->mc_state)
+                        goto cleanup;
+                    rc = aim_mc_state_attach_electrons_wfn(out->mc_state, w);
+                } else {
+                    out->nuclear_species_kinetic_ha[i - 1] = kin;
+                    out->nuclear_kinetic_ha += kin;
+                    out->small_comp_nuc += small;
+                    int32_t *types = calloc((size_t)w->nao, sizeof(int32_t));
+                    double *coords = calloc(3u * w->nao, sizeof(double));
+                    double *ex = calloc((size_t)w->nao, sizeof(double));
+                    if (!types || !coords || !ex)
+                        rc = AIM_ERR_NOMEM;
+                    if (rc == AIM_OK) {
+                        for (int p = 0; p < w->nao; ++p) {
+                            const aim_prim_term *t = &w->terms[w->ao_term_off[p]];
+                            memcpy(coords + 3 * p, t->center, 3 * sizeof(double));
+                            ex[p] = t->alpha;
+                            types[p] = aim_lxyz_to_keith_type(t->exp_xyz[0], t->exp_xyz[1], t->exp_xyz[2]);
+                        }
+                        rc = aim_mc_state_add_species_gto(
+                            out->mc_state, fabs(mass[i] - AIM_FCI_M_DEUT) < 200.0 ? "D" : "H", mass[i], charge[i],
+                            0.5, AIM_MC_DISTINGUISHABLE, 1.0, w->nao, coords, types, ex, w->n_no, w->no_occ,
+                            w->no_C, NULL);
+                    }
+                    free(types);
+                    free(coords);
+                    free(ex);
+                }
+                if (rc == AIM_OK) {
+                    size_t ww = (size_t)w->nao * w->nao;
+                    double *mom = calloc(3 * ww, sizeof(double));
+                    rc = mom ? aim_md_int1e_multipole(w, cfg->gauge_origin_bohr, 1, mom, NULL) : AIM_ERR_NOMEM;
+                    if (rc == AIM_OK)
+                        for (int d = 0; d < 3; ++d)
+                            for (size_t ij = 0; ij < ww; ++ij) {
+                                double qeff = cfg->clamped_bo
+                                                  ? charge[i]
+                                                  : charge[i] - mass[i] * out->net_charge_au / out->total_mass_me;
+                                out->dipole_au[d] += qeff * mom[(size_t)d * ww + ij] * w->dm1_ao[ij];
+                            }
+                    free(mom);
+                }
+            }
+            if (i != 0)
+                aim_wfn_destroy(w);
+            if (rc != AIM_OK)
+                goto cleanup;
+        }
+    }
+    double reconstructed = out->electronic_kinetic_ha + out->nuclear_kinetic_ha + interaction;
+    for (int d = 0; d < 3; ++d)
+        reconstructed -= cfg->e_field_au[d] * out->dipole_au[d];
+    out->two_rdm_energy_err_ha = fabs(reconstructed - out->energies_ha[0]);
+cleanup:
+    if (rc != AIM_OK)
+        aim_fci_result_free(out);
+    for (int i = 0; i < 3; ++i) {
+        free(er[i]);
+        free(ei[i]);
+        aim_fci_rkb_basis_free(&basis[i]);
+        free(pr[i]);
+        free(pi[i]);
+        free(jr[i]);
+        free(ji[i]);
+    }
+    free(hr);
+    free(hi);
+    free(cr);
+    free(ci);
+    return rc;
+}
+
+/* Transform a two-species scalar operator from the mixed AO product basis to
+ * the two canonical orthonormal bases. A null ERI tensor requests delta(r-r'). */
+static int32_t aim_fci_pair_kernel(const aim_wfn *w, const double *eri, int off1, int n1, const double *x1, int k1,
+                                   int off2, int n2, const double *x2, int k2, double *tmp, double *kernel)
+{
+    if (!w || n1 <= 0 || k1 <= 0 || n2 <= 0 || k2 <= 0 || !x1 || !x2 || !tmp || !kernel)
+        return AIM_ERR_ARG;
+    if ((size_t)n1 > SIZE_MAX / (size_t)k1 / sizeof(double) ||
+        (size_t)k1 > SIZE_MAX / (size_t)k1 / sizeof(double)) return AIM_ERR_RANGE;
+    double *proj = (double *)malloc((size_t)n1 * (size_t)k1 * sizeof(double));
+    double *orth = (double *)malloc((size_t)k1 * (size_t)k1 * sizeof(double));
+    if (!proj || !orth) {
+        free(proj);
+        free(orth);
+        return AIM_ERR_NOMEM;
+    }
+    size_t n = (size_t)w->nao, kk = (size_t)k2 * k2;
+    int32_t rc = AIM_OK;
+    for (int a = 0; a < k2 && rc == AIM_OK; ++a)
+        for (int b = a; b < k2 && rc == AIM_OK; ++b) {
+            for (int mu = 0; mu < n1; ++mu)
+                for (int nu = mu; nu < n1; ++nu) {
+                    double value = 0.0;
+                    for (int i = 0; i < n2; ++i)
+                        for (int j = 0; j < n2; ++j) {
+                            double factor = x2[(size_t)i * k2 + a] * x2[(size_t)j * k2 + b];
+                            if (factor == 0.0)
+                                continue;
+                            size_t idx = ((((size_t)(off1 + mu) * n + off1 + nu) * n + off2 + i) * n + off2 + j);
+                            value +=
+                                factor *
+                                (eri ? eri[idx] : aim_fci_ao_ov4_sum(w, off1 + mu, off1 + nu, off2 + i, off2 + j));
+                        }
+                    tmp[(size_t)mu * n1 + nu] = tmp[(size_t)nu * n1 + mu] = value;
+                }
+            rc = aim_dgemm(0, 0, n1, k1, n1, 1.0, tmp, x1, 0.0, proj);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, k1, k1, n1, 1.0, x1, proj, 0.0, orth);
+            if (rc != AIM_OK) break;
+            for (int p = 0; p < k1; ++p)
+                for (int q = p; q < k1; ++q) {
+                    double value = orth[(size_t)p * (size_t)k1 + (size_t)q];
+                    size_t pq = ((size_t)p * k1 + q) * kk, qp = ((size_t)q * k1 + p) * kk;
+                    size_t ab = (size_t)a * k2 + b, ba = (size_t)b * k2 + a;
+                    kernel[pq + ab] = kernel[pq + ba] = kernel[qp + ab] = kernel[qp + ba] = value;
+                }
+            if (rc != AIM_OK) break;
+        }
+    free(proj);
+    free(orth);
+    return rc;
+}
+
+static int32_t aim_run_qrel_neo_fci_internal(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *Z,
+    const double *masses,
+    const double *xyz,
+    const aim_fci_config *cfg,
+    const aim_wfn *e_seed,
+    const aim_fci_shell_list *e_sl,
+    const double *X_e,
+    int32_t n_mo_e,
+    const double *d_mo_e,
+    aim_fci_result *out)
+{
+    if (!e_sl || e_sl->n_sh <= 0) return AIM_ERR_UNSUPPORTED;
+
+    if (n_atoms > 16) return AIM_ERR_RANGE;
+    if (cfg->enable_relativistic != AIM_FCI_REL_RKB_LL &&
+        cfg->enable_relativistic != AIM_FCI_REL_DIRAC_COULOMB_GAUNT) return AIM_ERR_ARG;
+    int32_t q_atoms[2] = {-1, -1}, nq_nuc = 0;
+    double m_arr[16];
+    double m_nuc_tot = 0.0;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        m_arr[a] = (masses && isfinite(masses[a]) && masses[a] > 0.0)
+                 ? masses[a] : (Z[a] == 1.0 ? AIM_FCI_M_PROTON : NAN);
+        if (!cfg->clamped_bo && !isfinite(m_arr[a])) return AIM_ERR_ARG;
+        m_nuc_tot += m_arr[a];
+        if (Z[a] == 1.0) {
+            if (nq_nuc == 2) return AIM_ERR_UNSUPPORTED;
+            q_atoms[nq_nuc++] = a;
+        }
+    }
+    if (nq_nuc == 0) return AIM_ERR_UNSUPPORTED;
+    /* Finite magnetic fields require a magnetically balanced positive-energy basis. */
+    if (cfg->b_field_au[0] != 0 || cfg->b_field_au[1] != 0 || cfg->b_field_au[2] != 0)
+        return AIM_ERR_UNSUPPORTED;
+
+    int is_nr = (isinf(cfg->c_au) || cfg->c_au >= 1e7) ? 1 : 0;
+    int full = cfg->enable_relativistic == AIM_FCI_REL_DIRAC_COULOMB_GAUNT;
+    if (!is_nr && !full && (cfg->e_field_au[0] != 0 || cfg->e_field_au[1] != 0 || cfg->e_field_au[2] != 0))
+        return AIM_ERR_UNSUPPORTED;
+    if (full && nq_nuc != n_atoms) return AIM_ERR_UNSUPPORTED;
+    double c_au = is_nr ? 1e9 : ((cfg->c_au > 0.0) ? cfg->c_au : AIM_FCI_C_AU);
+    int use_fns = (!is_nr && cfg->finite_nucleus != 0) ? 1 : 0;
+    if (use_fns)
+        for (int iq = 0; iq < nq_nuc; ++iq)
+            if (!isfinite(aim_fci_hydrogen_radius(m_arr[q_atoms[iq]]))) return AIM_ERR_UNSUPPORTED;
+
+
+    const char *nb_name = (cfg->neo_basis_name && *cfg->neo_basis_name) ? cfg->neo_basis_name : "prot-sp";
+    int32_t nao_e = e_seed->nao;
+
+    aim_fci_shell_list comb;
+    if (!aim_fci_sl_init(&comb, e_sl->n_sh + 32, e_sl->ip + 32)) return AIM_ERR_NOMEM;
+    for (int32_t s = 0, off = 0; s < e_sl->n_sh; ++s) {
+        int32_t np = e_sl->sh_n[s];
+        aim_fci_sl_add(&comb, e_sl->sh_a[s], e_sl->sh_l[s], np, e_sl->exps + off, e_sl->cfs + off);
+        off += np;
+    }
+    int32_t q_nao_off[2] = {0, 0}, q_nao[2] = {0, 0};
+    for (int32_t iq = 0; iq < nq_nuc; ++iq) {
+        q_nao_off[iq] = comb.nao;
+        int32_t start_nao = comb.nao;
+        aim_fci_add_neo_shells(&comb, q_atoms[iq], nb_name, m_arr[q_atoms[iq]]);
+        q_nao[iq] = comb.nao - start_nao;
+    }
+
+    if (comb.status != AIM_OK) {
+        int32_t failure = comb.status;
+        aim_fci_sl_free(&comb);
+        return failure;
+    }
+    int32_t tot_nao = comb.nao;
+    double *seed_coef = calloc((size_t)tot_nao, sizeof(double));
+    if (!seed_coef) {
+        aim_fci_sl_free(&comb);
+        return AIM_ERR_NOMEM;
+    }
+    seed_coef[0] = 1.0;
+    double seed_occ = 1.0;
+    aim_wfn *comb_w = aim_wfn_create_gto(
+        n_atoms, Z, xyz, comb.n_sh, comb.sh_a, comb.sh_l, comb.sh_n, comb.exps, comb.cfs,
+        0, 1, 1, &seed_occ, seed_coef);
+    free(seed_coef);
+    aim_fci_sl_free(&comb);
+    if (!comb_w) return AIM_ERR_NOMEM;
+
+    size_t t2 = (size_t)tot_nao * (size_t)tot_nao;
+    if (t2 > SIZE_MAX / sizeof(double) / t2) {
+        aim_wfn_destroy(comb_w);
+        return AIM_ERR_RANGE;
+    }
+    size_t t4 = t2 * t2;
+    double *S_comb = (double *)calloc(t2, sizeof(double));
+    double *T_comb = (double *)calloc(t2, sizeof(double));
+    double *D3_c = (double *)calloc(3u * t2, sizeof(double));
+    aim_ints *ints = full ? NULL : aim_ints_create(comb_w);
+    double *eri_c = full ? NULL : calloc(t4, sizeof(double));
+    if (!S_comb || !T_comb || !D3_c || (!full && (!ints || !eri_c))) {
+        free(S_comb); free(T_comb); free(D3_c); free(eri_c);
+        aim_ints_destroy(ints); aim_wfn_destroy(comb_w);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t rc = aim_md_int1e(comb_w, S_comb, T_comb, NULL);
+    if (rc == AIM_OK) rc = aim_md_int1e_multipole(comb_w, cfg->gauge_origin_bohr, 1, D3_c, NULL);
+    if (rc == AIM_OK && !full) rc = aim_ints_eri_dense(ctx, ints, AIM_INTS_TAU_DEFAULT, eri_c, NULL);
+    aim_ints_destroy(ints);
+
+    /* Exact RKB V_pVp integrals for electron basis against quantum nuclei and classical nuclei */
+    double *V_e_ref = (double *)calloc((size_t)nao_e * (size_t)nao_e, sizeof(double));
+    double *V_pvp_tot = (double *)calloc((size_t)nao_e * (size_t)nao_e, sizeof(double));
+    double *M_so_tot = (double *)calloc(3u * (size_t)nao_e * (size_t)nao_e, sizeof(double));
+    double *V_cl_ao = (double *)calloc(t2, sizeof(double));
+    double *Z_cl = (double *)calloc((size_t)n_atoms, sizeof(double));
+    if (rc == AIM_OK && V_e_ref && V_pvp_tot && M_so_tot && V_cl_ao && Z_cl) {
+        rc = aim_md_int1e(e_seed, NULL, NULL, V_e_ref);
+        if (rc == AIM_OK) rc = aim_fci_eval_rkb_pVp(n_atoms, Z, xyz, e_seed, V_pvp_tot, M_so_tot);
+        for (int32_t a = 0; a < n_atoms; ++a) {
+            int is_q = (a == q_atoms[0] || (nq_nuc == 2 && a == q_atoms[1]));
+            Z_cl[a] = is_q ? 0.0 : Z[a];
+        }
+        if (rc == AIM_OK && nq_nuc < n_atoms) {
+            /* Evaluate all classical attraction integrals in a read-only basis view. */
+            aim_wfn classical = *comb_w;
+            classical.atomic_Z = Z_cl;
+            rc = aim_md_int1e(&classical, NULL, NULL, V_cl_ao);
+        }
+    } else if (rc == AIM_OK) {
+        rc = AIM_ERR_NOMEM;
+    }
+
+    if (rc != AIM_OK) {
+        free(S_comb); free(T_comb); free(D3_c); free(eri_c);
+        free(V_e_ref); free(V_pvp_tot); free(M_so_tot); free(V_cl_ao); free(Z_cl);
+        aim_wfn_destroy(comb_w);
+        return rc;
+    }
+
+    /* Classical nuclear repulsion + field */
+    double M_tot = m_nuc_tot + 1.0, Q_tot = -1.0, V_nn_cl = 0.0, d_nuc_cl[3] = {0.0};
+    for (int32_t a = 0; a < n_atoms; ++a) Q_tot += Z[a];
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        if (Z_cl[a] == 0.0) continue;
+        double ma = m_arr[a];
+        double qa_eff = cfg->clamped_bo ? Z[a] : (Z[a] - (ma / M_tot) * Q_tot);
+        double rx = xyz[3 * a + 0] - cfg->gauge_origin_bohr[0];
+        double ry = xyz[3 * a + 1] - cfg->gauge_origin_bohr[1];
+        double rz = xyz[3 * a + 2] - cfg->gauge_origin_bohr[2];
+        d_nuc_cl[0] += qa_eff * rx; d_nuc_cl[1] += qa_eff * ry; d_nuc_cl[2] += qa_eff * rz;
+        V_nn_cl -= qa_eff * (cfg->e_field_au[0] * rx + cfg->e_field_au[1] * ry + cfg->e_field_au[2] * rz);
+        for (int32_t b = a + 1; b < n_atoms; ++b) {
+            if (Z_cl[b] == 0.0) continue;
+            double dx = xyz[3 * a] - xyz[3 * b], dy = xyz[3 * a + 1] - xyz[3 * b + 1], dz = xyz[3 * a + 2] - xyz[3 * b + 2];
+            V_nn_cl += Z_cl[a] * Z_cl[b] / sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    }
+
+    double qe_eff = cfg->clamped_bo ? -1.0 : (-1.0 - Q_tot / M_tot);
+
+
+    /* Extract subblocks for electrons and quantum nuclei + solve 1-body 4c RKB Dirac equations */
+    size_t nae2 = (size_t)nao_e * (size_t)nao_e;
+    double *Te_ao = (double *)calloc(nae2, sizeof(double));
+    double *Ve_ao = (double *)calloc(nae2, sizeof(double));
+    if (!Te_ao || !Ve_ao) {
+        free(Te_ao); free(Ve_ao);
+        free(S_comb); free(T_comb); free(D3_c); free(eri_c);
+        free(V_e_ref); free(V_pvp_tot); free(M_so_tot); free(V_cl_ao); free(Z_cl);
+        aim_wfn_destroy(comb_w);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t i = 0; i < nao_e; ++i) {
+        for (int32_t j = 0; j < nao_e; ++j) {
+            size_t ij = (size_t)i * (size_t)nao_e + (size_t)j;
+            size_t gi = (size_t)i * (size_t)tot_nao + (size_t)j;
+            Te_ao[ij] = T_comb[gi];
+            Ve_ao[ij] = V_e_ref[ij] - (full ? 0.0 : qe_eff) * (cfg->e_field_au[0] * D3_c[0 * t2 + gi] +
+                                                cfg->e_field_au[1] * D3_c[1 * t2 + gi] +
+                                                cfg->e_field_au[2] * D3_c[2 * t2 + gi]);
+        }
+    }
+
+    aim_fci_4c_spinors sp_e;
+    rc = aim_fci_solve_4c_species(
+        nao_e, n_mo_e, X_e, Te_ao, Ve_ao, V_pvp_tot, M_so_tot, 1.0, c_au, is_nr, &sp_e);
+    free(Te_ao); free(Ve_ao);
+
+    double *X_q[2] = {NULL, NULL}, *d_q[2] = {NULL, NULL};
+    int32_t k_q[2] = {0, 0};
+    aim_fci_4c_spinors sp_q[2];
+    memset(sp_q, 0, sizeof(sp_q));
+
+    for (int32_t iq = 0; iq < nq_nuc && rc == AIM_OK; ++iq) {
+        int32_t na = q_nao[iq], off = q_nao_off[iq];
+        size_t nqa2 = (size_t)na * (size_t)na;
+        double *Sq = (double *)calloc(nqa2, sizeof(double));
+        double *Tq_sub = (double *)calloc(nqa2, sizeof(double));
+        double *Vq_sub = (double *)calloc(nqa2, sizeof(double));
+        double *ev = (double *)calloc((size_t)na, sizeof(double));
+        double *U  = (double *)calloc(nqa2, sizeof(double));
+        X_q[iq] = (double *)calloc(nqa2, sizeof(double));
+        d_q[iq] = (double *)calloc(3u * nqa2, sizeof(double));
+        if (!Sq || !Tq_sub || !Vq_sub || !ev || !U || !X_q[iq] || !d_q[iq]) {
+            free(Sq); free(Tq_sub); free(Vq_sub); free(ev); free(U);
+            rc = AIM_ERR_NOMEM;
+            break;
+        }
+        double mq = m_arr[q_atoms[iq]];
+        double qs_eff = cfg->clamped_bo ? Z[q_atoms[iq]] : (Z[q_atoms[iq]] - (mq / M_tot) * Q_tot);
+        for (int32_t i = 0; i < na; ++i) {
+            for (int32_t j = 0; j < na; ++j) {
+                size_t ij = (size_t)i * (size_t)na + (size_t)j;
+                size_t gi = (size_t)(off + i) * (size_t)tot_nao + (size_t)(off + j);
+                Sq[ij] = S_comb[gi];
+                Tq_sub[ij] = T_comb[gi] / mq;
+                Vq_sub[ij] = -Z[q_atoms[iq]] * V_cl_ao[gi] - (full ? 0.0 : qs_eff) * (cfg->e_field_au[0] * D3_c[0 * t2 + gi] +
+                                        cfg->e_field_au[1] * D3_c[1 * t2 + gi] +
+                                        cfg->e_field_au[2] * D3_c[2 * t2 + gi]);
+            }
+        }
+        rc = aim_dsyev(na, Sq, ev, U);
+        if (rc != AIM_OK || !(ev[na - 1] > 0.0)) {
+            if (rc == AIM_OK) rc = AIM_ERR_CONVERGE;
+            free(Sq); free(Tq_sub); free(Vq_sub); free(ev); free(U);
+            break;
+        }
+        double smax = ev[na - 1];
+        int32_t kcnt = 0;
+        for (int32_t k = 0; k < na; ++k) if (ev[k] > 1e-8 * smax) ++kcnt;
+        k_q[iq] = kcnt;
+        for (int32_t k = 0, c = 0; k < na; ++k) {
+            if (ev[k] <= 1e-8 * smax) continue;
+            double inv = 1.0 / sqrt(ev[k]);
+            for (int32_t i = 0; i < na; ++i) X_q[iq][(size_t)i * (size_t)kcnt + (size_t)c] = U[(size_t)i * (size_t)na + (size_t)k] * inv;
+            ++c;
+        }
+        for (int32_t a = 0; a < kcnt; ++a) {
+            for (int32_t b = 0; b < kcnt; ++b) {
+                double dxs = 0.0, dys = 0.0, dzs = 0.0;
+                for (int32_t i = 0; i < na; ++i) {
+                    for (int32_t j = 0; j < na; ++j) {
+                        double fac = X_q[iq][(size_t)i * (size_t)kcnt + (size_t)a] * X_q[iq][(size_t)j * (size_t)kcnt + (size_t)b];
+                        size_t gi = (size_t)(off + i) * (size_t)tot_nao + (size_t)(off + j);
+                        dxs += fac * qs_eff * D3_c[0 * t2 + gi];
+                        dys += fac * qs_eff * D3_c[1 * t2 + gi];
+                        dzs += fac * qs_eff * D3_c[2 * t2 + gi];
+                    }
+                }
+                d_q[iq][0 * kcnt * kcnt + (size_t)a * (size_t)kcnt + (size_t)b] = dxs;
+                d_q[iq][1 * kcnt * kcnt + (size_t)a * (size_t)kcnt + (size_t)b] = dys;
+                d_q[iq][2 * kcnt * kcnt + (size_t)a * (size_t)kcnt + (size_t)b] = dzs;
+            }
+        }
+        rc = aim_fci_solve_4c_species(
+            na, kcnt, X_q[iq], Tq_sub, Vq_sub, NULL, NULL, mq, c_au, is_nr, &sp_q[iq]);
+        free(Sq); free(Tq_sub); free(Vq_sub); free(ev); free(U);
+    }
+
+    if (full) {
+        if (rc == AIM_OK) {
+            const int offset[3] = {0, q_nao_off[0], q_nao_off[1]};
+            const int nao[3] = {nao_e, q_nao[0], q_nao[1]};
+            const double *basis_x[3] = {X_e, X_q[0], X_q[1]};
+            aim_fci_4c_spinors *orbitals[3] = {&sp_e, &sp_q[0], &sp_q[1]};
+            const double charges[3] = {-1.0, Z[q_atoms[0]], nq_nuc == 2 ? Z[q_atoms[1]] : 0.0};
+            const double masses3[3] = {1.0, m_arr[q_atoms[0]], nq_nuc == 2 ? m_arr[q_atoms[1]] : 0.0};
+            aim_fci_config active = *cfg;
+            active.finite_nucleus = use_fns;
+            rc = aim_fci_dirac_coulomb_gaunt(comb_w, nq_nuc + 1, offset, nao, basis_x, orbitals,
+                                             charges, masses3, &active, c_au, out);
+            if (rc == AIM_OK && is_nr) out->rel_energy_shift_ha = 0.0;
+        }
+        goto species_cleanup;
+    }
+
+    int32_t k0 = k_q[0], k1 = (nq_nuc == 2) ? k_q[1] : 1;
+    int32_t n2e = sp_e.n2c;
+    size_t mee = (size_t)n_mo_e * (size_t)n_mo_e;
+    size_t mq0 = (size_t)k0 * (size_t)k0;
+    size_t mq1 = (size_t)k1 * (size_t)k1;
+
+    /* Subtract reference quantum nuclear Coulomb (LL point attraction + RKB SS point attraction) from 1-body electron matrix */
+    size_t m2e = (size_t)n2e * (size_t)n2e;
+    double *he_re = (double *)calloc(m2e, sizeof(double));
+    double *he_im = (double *)calloc(m2e, sizeof(double));
+    double *V_qref_mo = (double *)calloc(mee, sizeof(double));
+    double *V_e0 = (double *)calloc(mee * mq0, sizeof(double));
+    double *V_e1 = (nq_nuc == 2) ? (double *)calloc(mee * mq1, sizeof(double)) : NULL;
+    double *V_01 = (nq_nuc == 2) ? (double *)calloc(mq0 * mq1, sizeof(double)) : NULL;
+    double *contact[2] = {NULL, NULL};
+    if (use_fns) for (int iq = 0; iq < nq_nuc; ++iq) {
+        contact[iq] = calloc(mee * (size_t)k_q[iq] * k_q[iq], sizeof(double));
+    }
+    double *tmp_ao = (double *)calloc(t2, sizeof(double));
+    if (rc != AIM_OK || !he_re || !he_im || !V_qref_mo || !V_e0 ||
+        (nq_nuc == 2 && (!V_e1 || !V_01)) || !tmp_ao || (use_fns && (!contact[0] || (nq_nuc == 2 && !contact[1])))) {
+        free(he_re); free(he_im); free(V_qref_mo);
+        free(V_e0); free(V_e1); free(V_01); free(tmp_ao); free(contact[0]); free(contact[1]);
+        aim_fci_4c_spinors_free(&sp_e); aim_fci_4c_spinors_free(&sp_q[0]); aim_fci_4c_spinors_free(&sp_q[1]);
+        free(S_comb); free(T_comb); free(D3_c); free(eri_c);
+        free(V_e_ref); free(V_pvp_tot); free(M_so_tot); free(V_cl_ao); free(Z_cl);
+        for (int iq = 0; iq < nq_nuc; ++iq) { free(X_q[iq]); free(d_q[iq]); }
+        aim_wfn_destroy(comb_w);
+        return (rc != AIM_OK) ? rc : AIM_ERR_NOMEM;
+    }
+
+    /* Replace the quantum nuclei's point attraction in the large-component
+     * subspace by their Coulomb interaction with the electronic CI density.
+     * The small-component reference potential is the mean-field approximation. */
+    for (int32_t i = 0; i < nao_e; ++i)
+        for (int32_t j = 0; j < nao_e; ++j)
+            tmp_ao[(size_t)i * (size_t)nao_e + (size_t)j] =
+                V_e_ref[(size_t)i * (size_t)nao_e + (size_t)j] - V_cl_ao[(size_t)i * (size_t)tot_nao + (size_t)j];
+    rc = aim_dgemm(0, 0, nao_e, n_mo_e, nao_e, 1.0, tmp_ao, X_e, 0.0, V_pvp_tot);
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, n_mo_e, n_mo_e, nao_e, 1.0, X_e, V_pvp_tot, 0.0, V_qref_mo);
+    if (rc != AIM_OK) {
+        free(he_re); free(he_im); free(V_qref_mo);
+        free(V_e0); free(V_e1); free(V_01); free(tmp_ao); free(contact[0]); free(contact[1]);
+        goto species_cleanup;
+    }
+
+    size_t spinor_panel_count = (size_t)n_mo_e * (size_t)n2e;
+    if (spinor_panel_count > SIZE_MAX / sizeof(double)) {
+        rc = AIM_ERR_RANGE;
+        free(he_re); free(he_im); free(V_qref_mo);
+        free(V_e0); free(V_e1); free(V_01); free(tmp_ao); free(contact[0]); free(contact[1]);
+        goto species_cleanup;
+    }
+    double *u_re = (double *)malloc(spinor_panel_count * sizeof(double));
+    double *u_im = (double *)malloc(spinor_panel_count * sizeof(double));
+    double *v_re = (double *)malloc(spinor_panel_count * sizeof(double));
+    double *v_im = (double *)malloc(spinor_panel_count * sizeof(double));
+    if (!u_re || !u_im || !v_re || !v_im) {
+        rc = AIM_ERR_NOMEM;
+        free(u_re); free(u_im); free(v_re); free(v_im);
+        free(he_re); free(he_im); free(V_qref_mo);
+        free(V_e0); free(V_e1); free(V_01); free(tmp_ao); free(contact[0]); free(contact[1]);
+        goto species_cleanup;
+    }
+    for (int spin = 0; spin < 2 && rc == AIM_OK; ++spin) {
+        for (int32_t p = 0; p < n_mo_e; ++p)
+            for (int32_t a = 0; a < n2e; ++a) {
+                size_t src = (size_t)(2 * p + spin) * (size_t)n2e + (size_t)a;
+                size_t dst = (size_t)p * (size_t)n2e + (size_t)a;
+                u_re[dst] = sp_e.u_re[src];
+                u_im[dst] = sp_e.u_im[src];
+            }
+        rc = aim_dgemm(0, 0, n_mo_e, n2e, n_mo_e, 1.0, V_qref_mo, u_re, 0.0, v_re);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_mo_e, n2e, n_mo_e, 1.0, V_qref_mo, u_im, 0.0, v_im);
+        if (rc == AIM_OK)
+            rc = aim_zgemm(2, 0, n2e, n2e, n_mo_e, 1.0, u_re, u_im, v_re, v_im,
+                           (spin == 0) ? 0.0 : 1.0, he_re, he_im);
+    }
+    free(u_re); free(u_im); free(v_re); free(v_im);
+    for (int32_t a = 0; a < n2e && rc == AIM_OK; ++a) {
+        rc = aim_dscal(n2e, -1.0, he_re + (size_t)a * (size_t)n2e);
+        if (rc == AIM_OK) rc = aim_dscal(n2e, -1.0, he_im + (size_t)a * (size_t)n2e);
+    }
+    if (rc == AIM_OK)
+        for (int32_t a = 0; a < n2e; ++a) he_re[(size_t)a * (size_t)n2e + (size_t)a] += sp_e.evals[a];
+    if (rc != AIM_OK) {
+        free(he_re); free(he_im); free(V_qref_mo);
+        free(V_e0); free(V_e1); free(V_01); free(tmp_ao); free(contact[0]); free(contact[1]);
+        goto species_cleanup;
+    }
+
+    /* Keep the point Coulomb and finite-size contact operators separate:
+     * only the former enters the isotropic diamagnetic expectation. */
+    for (int iq = 0; iq < nq_nuc; ++iq) {
+        double *point = iq == 0 ? V_e0 : V_e1;
+        rc = aim_fci_pair_kernel(comb_w, eri_c, 0, nao_e, X_e, n_mo_e,
+                                 q_nao_off[iq], q_nao[iq], X_q[iq], k_q[iq], tmp_ao, point);
+        if (rc == AIM_OK && use_fns)
+            rc = aim_fci_pair_kernel(comb_w, NULL, 0, nao_e, X_e, n_mo_e,
+                                     q_nao_off[iq], q_nao[iq], X_q[iq], k_q[iq], tmp_ao, contact[iq]);
+        if (rc != AIM_OK) break;
+    }
+    if (rc == AIM_OK && nq_nuc == 2)
+        rc = aim_fci_pair_kernel(comb_w, eri_c, q_nao_off[0], q_nao[0], X_q[0], k0,
+                                 q_nao_off[1], q_nao[1], X_q[1], k1, tmp_ao, V_01);
+    if (rc != AIM_OK) {
+        free(he_re); free(he_im); free(V_qref_mo);
+        free(V_e0); free(V_e1); free(V_01); free(tmp_ao); free(contact[0]); free(contact[1]);
+        goto species_cleanup;
+    }
+
+    /* Nuclear species pass Mso_ao == NULL so columns 0..k_q[iq]-1 are guaranteed spin-pure spatial eigenstates */
+    if ((int64_t)n2e * k0 * k1 > 1600) {
+        free(he_re); free(he_im); free(V_qref_mo);
+        free(V_e0); free(V_e1); free(V_01); free(tmp_ao); free(contact[0]); free(contact[1]);
+        aim_fci_4c_spinors_free(&sp_e); aim_fci_4c_spinors_free(&sp_q[0]); aim_fci_4c_spinors_free(&sp_q[1]);
+        free(S_comb); free(T_comb); free(D3_c); free(eri_c);
+        free(V_e_ref); free(V_pvp_tot); free(M_so_tot); free(V_cl_ao); free(Z_cl);
+        for (int iq = 0; iq < nq_nuc; ++iq) { free(X_q[iq]); free(d_q[iq]); }
+        aim_wfn_destroy(comb_w);
+        return AIM_ERR_RANGE;
+    }
+
+    int32_t dim = n2e * k0 * k1;
+    /* Precompute 4c overlap density contractions rho^{(e)}_{ab,pq} and rho^{(q)}_{cd,ij} */
+    double *rho_e_re = (double *)calloc(m2e * mee, sizeof(double));
+    double *rho_e_im = (double *)calloc(m2e * mee, sizeof(double));
+    double *rho_q_re[2] = {(double *)calloc(mq0 * mq0, sizeof(double)),
+                           (nq_nuc == 2) ? (double *)calloc(mq1 * mq1, sizeof(double)) : NULL};
+    double *H_re = (double *)calloc((size_t)dim * (size_t)dim, sizeof(double));
+    double *H_im = (double *)calloc((size_t)dim * (size_t)dim, sizeof(double));
+    double *ev   = (double *)calloc((size_t)dim, sizeof(double));
+    double *U_re = (double *)calloc((size_t)dim * (size_t)dim, sizeof(double));
+    double *U_im = (double *)calloc((size_t)dim * (size_t)dim, sizeof(double));
+    if (!rho_e_re || !rho_e_im || !rho_q_re[0] || (nq_nuc == 2 && !rho_q_re[1]) ||
+        !H_re || !H_im || !ev || !U_re || !U_im) {
+        free(rho_e_re); free(rho_e_im); free(rho_q_re[0]); free(rho_q_re[1]);
+        free(H_re); free(H_im); free(ev); free(U_re); free(U_im);
+        free(he_re); free(he_im); free(V_qref_mo);
+        free(V_e0); free(V_e1); free(V_01); free(tmp_ao); free(contact[0]); free(contact[1]);
+        aim_fci_4c_spinors_free(&sp_e); aim_fci_4c_spinors_free(&sp_q[0]); aim_fci_4c_spinors_free(&sp_q[1]);
+        free(S_comb); free(T_comb); free(D3_c); free(eri_c);
+        free(V_e_ref); free(V_pvp_tot); free(M_so_tot); free(V_cl_ao); free(Z_cl);
+        for (int iq = 0; iq < nq_nuc; ++iq) { free(X_q[iq]); free(d_q[iq]); }
+        aim_wfn_destroy(comb_w);
+        return AIM_ERR_NOMEM;
+    }
+
+    for (int32_t a = 0; a < n2e; ++a) {
+        for (int32_t b = 0; b < n2e; ++b) {
+            size_t ab = (size_t)a * (size_t)n2e + (size_t)b;
+            for (int32_t p = 0; p < n_mo_e; ++p) {
+                for (int32_t q = 0; q < n_mo_e; ++q) {
+                    double rr = 0.0, ri = 0.0;
+                    for (int s = 0; s < 2; ++s) {
+                        int32_t rp = 2 * p + s, rq = 2 * q + s;
+                        double uar = sp_e.u_re[(size_t)rp * (size_t)n2e + (size_t)a];
+                        double uai = sp_e.u_im[(size_t)rp * (size_t)n2e + (size_t)a];
+                        double ubr = sp_e.u_re[(size_t)rq * (size_t)n2e + (size_t)b];
+                        double ubi = sp_e.u_im[(size_t)rq * (size_t)n2e + (size_t)b];
+                        rr += uar * ubr + uai * ubi;
+                        ri += uar * ubi - uai * ubr;
+                    }
+                    rho_e_re[ab * mee + ((size_t)p * (size_t)n_mo_e + (size_t)q)] = rr;
+                    rho_e_im[ab * mee + ((size_t)p * (size_t)n_mo_e + (size_t)q)] = ri;
+                }
+            }
+        }
+    }
+    for (int iq = 0; iq < nq_nuc; ++iq) {
+        int32_t kq = k_q[iq], n2q = sp_q[iq].n2c;
+        size_t mq = (size_t)kq * (size_t)kq;
+        for (int32_t a = 0; a < kq; ++a) {
+            int32_t sa = a;
+            for (int32_t b = 0; b < kq; ++b) {
+                int32_t sb = b;
+                size_t ab = (size_t)a * (size_t)kq + (size_t)b;
+                for (int32_t p = 0; p < kq; ++p) {
+                    for (int32_t q = 0; q < kq; ++q) {
+                        double rr = 0.0;
+                        for (int s = 0; s < 2; ++s) {
+                            double uar = sp_q[iq].u_re[(size_t)(2 * p + s) * (size_t)n2q + (size_t)sa];
+                            double uai = sp_q[iq].u_im[(size_t)(2 * p + s) * (size_t)n2q + (size_t)sa];
+                            double ubr = sp_q[iq].u_re[(size_t)(2 * q + s) * (size_t)n2q + (size_t)sb];
+                            double ubi = sp_q[iq].u_im[(size_t)(2 * q + s) * (size_t)n2q + (size_t)sb];
+                            rr += uar * ubr + uai * ubi;
+                        }
+                        rho_q_re[iq][ab * mq + ((size_t)p * (size_t)kq + (size_t)q)] = rr;
+                    }
+                }
+            }
+        }
+    }
+
+    /* Two-particle operators in the positive-energy spinor basis. */
+    double *pair_re[2] = {NULL, NULL}, *pair_im[2] = {NULL, NULL};
+    double *coul_re[2] = {NULL, NULL}, *coul_im[2] = {NULL, NULL};
+    for (int iq = 0; iq < nq_nuc; ++iq) {
+        const size_t mq = (size_t)k_q[iq] * k_q[iq];
+        const double *point = iq == 0 ? V_e0 : V_e1;
+        double radius = use_fns ? aim_fci_hydrogen_radius(m_arr[q_atoms[iq]]) : 0.0;
+        double contact_scale = 2.0 * AIM_FCI_PI * radius * radius / 3.0;
+        pair_re[iq] = calloc(m2e * mq, sizeof(double));
+        pair_im[iq] = calloc(m2e * mq, sizeof(double));
+        coul_re[iq] = calloc(m2e * mq, sizeof(double));
+        coul_im[iq] = calloc(m2e * mq, sizeof(double));
+        if (!pair_re[iq] || !pair_im[iq] || !coul_re[iq] || !coul_im[iq]) {
+            rc = AIM_ERR_NOMEM;
+            goto pair_cleanup;
+        }
+        for (size_t ab = 0; ab < m2e; ++ab) {
+            for (size_t cd = 0; cd < mq; ++cd) {
+                double vr = 0.0, vi = 0.0, cr = 0.0, ci = 0.0;
+                for (size_t pq = 0; pq < mee; ++pq) {
+                    double vp = 0.0, cp = 0.0;
+                    for (size_t kl = 0; kl < mq; ++kl) {
+                        double density = rho_q_re[iq][cd * mq + kl];
+                        vp += point[pq * mq + kl] * density;
+                        if (use_fns) cp += contact[iq][pq * mq + kl] * density;
+                    }
+                    vr += rho_e_re[ab * mee + pq] * vp;
+                    vi += rho_e_im[ab * mee + pq] * vp;
+                    cr += rho_e_re[ab * mee + pq] * cp;
+                    ci += rho_e_im[ab * mee + pq] * cp;
+                }
+                size_t ix = ab * mq + cd;
+                coul_re[iq][ix] = vr; coul_im[iq][ix] = vi;
+                pair_re[iq][ix] = -Z[q_atoms[iq]] * (vr - contact_scale * cr);
+                pair_im[iq][ix] = -Z[q_atoms[iq]] * (vi - contact_scale * ci);
+            }
+        }
+    }
+
+    /* Project the scalar two-body Coulomb interaction onto large components. */
+    for (int32_t e1 = 0; e1 < n2e; ++e1) {
+        for (int32_t a1 = 0; a1 < k0; ++a1) {
+            for (int32_t b1 = 0; b1 < k1; ++b1) {
+                int32_t r = (e1 * k0 + a1) * k1 + b1;
+                for (int32_t e2 = 0; e2 < n2e; ++e2) {
+                    for (int32_t a2 = 0; a2 < k0; ++a2) {
+                        for (int32_t b2 = 0; b2 < k1; ++b2) {
+                            int32_t c = (e2 * k0 + a2) * k1 + b2;
+                            if (c < r) continue;
+                            double hr = 0.0, hi = 0.0;
+                            if (a1 == a2 && b1 == b2) {
+                                hr += he_re[(size_t)e1 * (size_t)n2e + (size_t)e2];
+                                hi += he_im[(size_t)e1 * (size_t)n2e + (size_t)e2];
+                            }
+                            if (e1 == e2 && b1 == b2 && a1 == a2) {
+                                hr += sp_q[0].evals[a1];
+                            }
+                            if (nq_nuc == 2 && e1 == e2 && a1 == a2 && b1 == b2) {
+                                hr += sp_q[1].evals[b1];
+                            }
+                            size_t es = (size_t)e1 * n2e + e2;
+                            if (b1 == b2) {
+                                size_t ix = es * mq0 + (size_t)a1 * k0 + a2;
+                                hr += pair_re[0][ix]; hi += pair_im[0][ix];
+                            }
+                            if (nq_nuc == 2 && a1 == a2) {
+                                size_t ix = es * mq1 + (size_t)b1 * k1 + b2;
+                                hr += pair_re[1][ix]; hi += pair_im[1][ix];
+                            }
+                            /* Coulomb interaction of the two nuclear packets. */
+                            if (nq_nuc == 2 && e1 == e2) {
+                                const double *rq0 = rho_q_re[0] + ((size_t)a1 * (size_t)k0 + (size_t)a2) * mq0;
+                                const double *rq1 = rho_q_re[1] + ((size_t)b1 * (size_t)k1 + (size_t)b2) * mq1;
+                                double s = 0.0;
+                                for (size_t ab = 0; ab < mq0; ++ab) {
+                                    if (fabs(rq0[ab]) < 1e-13) continue;
+                                    const double *v01p = V_01 + ab * mq1;
+                                    for (size_t cd = 0; cd < mq1; ++cd) s += rq0[ab] * rq1[cd] * v01p[cd];
+                                }
+                                hr += s;
+                            }
+                            H_re[(size_t)r * (size_t)dim + (size_t)c] = hr;
+                            H_im[(size_t)r * (size_t)dim + (size_t)c] = hi;
+                            H_re[(size_t)c * (size_t)dim + (size_t)r] = hr;
+                            H_im[(size_t)c * (size_t)dim + (size_t)r] = -hi;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    rc = aim_hermitian_eig(dim, H_re, H_im, ev, U_re, U_im);
+    if (rc == AIM_OK) {
+        out->n_det = dim;
+        out->n_quantum_nuclei = nq_nuc;
+        out->total_mass_me = M_tot;
+        out->nuclear_repulsion_ha = V_nn_cl;
+        int32_t nr = (cfg->n_roots > 0 && cfg->n_roots <= AIM_FCI_MAX_ROOTS) ? cfg->n_roots : 1;
+        if (nr > dim) nr = dim;
+        out->n_roots = nr;
+        for (int32_t r = 0; r < nr; ++r) out->energies_ha[r] = ev[r] + V_nn_cl;
+
+        /* Traced complex electronic spatial 1-RDM, small component norms, and per-species nuclear kinetic energies */
+        double *gamma_e = (double *)calloc(mee, sizeof(double));
+        double *gamma_q0 = (double *)calloc(mq0, sizeof(double));
+        double *gamma_q1 = (nq_nuc == 2) ? (double *)calloc(mq1, sizeof(double)) : NULL;
+        if (!gamma_e || !gamma_q0 || (nq_nuc == 2 && !gamma_q1)) {
+            free(gamma_e); free(gamma_q0); free(gamma_q1);
+            rc = AIM_ERR_NOMEM;
+            goto pair_cleanup;
+        }
+        double inverse_radius[2] = {0.0, 0.0};
+        double Te = 0.0, tn0 = 0.0, tn1 = 0.0;
+        for (int32_t e1 = 0; e1 < n2e; ++e1) {
+            for (int32_t a1 = 0; a1 < k0; ++a1) {
+                for (int32_t b1 = 0; b1 < k1; ++b1) {
+                    int32_t r1 = (e1 * k0 + a1) * k1 + b1;
+                    double c1r = U_re[(size_t)r1 * (size_t)dim];
+                    double c1i = U_im[(size_t)r1 * (size_t)dim];
+                    for (int iq = 0; iq < nq_nuc; ++iq) {
+                        int nq = k_q[iq], qp = iq == 0 ? a1 : b1;
+                        for (int32_t e2 = 0; e2 < n2e; ++e2) {
+                            for (int q = 0; q < nq; ++q) {
+                                int32_t r2 = (e2 * k0 + (iq == 0 ? q : a1)) * k1 + (iq == 0 ? b1 : q);
+                                double cr = U_re[(size_t)r2 * dim], ci = U_im[(size_t)r2 * dim];
+                                size_t ix = (((size_t)e1 * n2e + e2) * nq + qp) * nq + q;
+                                inverse_radius[iq] += (c1r * cr + c1i * ci) * coul_re[iq][ix]
+                                                  - (c1r * ci - c1i * cr) * coul_im[iq][ix];
+                            }
+                        }
+                    }
+                    for (int32_t e2 = 0; e2 < n2e; ++e2) {
+                        int32_t r2 = (e2 * k0 + a1) * k1 + b1;
+                        double c2r = U_re[(size_t)r2 * (size_t)dim];
+                        double c2i = U_im[(size_t)r2 * (size_t)dim];
+                        double pr = c1r * c2r + c1i * c2i;
+                        double pi = c1r * c2i - c1i * c2r;
+                        size_t e12 = (size_t)e1 * n2e + e2;
+                        Te += pr * sp_e.kin_re[e12] - pi * sp_e.kin_im[e12];
+                        const double *re_p = rho_e_re + ((size_t)e1 * (size_t)n2e + (size_t)e2) * mee;
+                        const double *re_q = rho_e_im + ((size_t)e1 * (size_t)n2e + (size_t)e2) * mee;
+                        for (size_t pq = 0; pq < mee; ++pq) gamma_e[pq] += pr * re_p[pq] - pi * re_q[pq];
+                    }
+                    for (int32_t a2 = 0; a2 < k0; ++a2) {
+                        int32_t r2 = (e1 * k0 + a2) * k1 + b1;
+                        double pr = c1r * U_re[(size_t)r2 * (size_t)dim] + c1i * U_im[(size_t)r2 * (size_t)dim];
+                        size_t a12 = (size_t)a1 * sp_q[0].n2c + a2;
+                        double pi = c1r * U_im[(size_t)r2 * dim] - c1i * U_re[(size_t)r2 * dim];
+                        tn0 += pr * sp_q[0].kin_re[a12] - pi * sp_q[0].kin_im[a12];
+                        const double *rq0 = rho_q_re[0] + ((size_t)a1 * (size_t)k0 + (size_t)a2) * mq0;
+                        for (size_t ij = 0; ij < mq0; ++ij) gamma_q0[ij] += pr * rq0[ij];
+                    }
+                    if (nq_nuc == 2) {
+                        for (int32_t b2 = 0; b2 < k1; ++b2) {
+                            int32_t r2 = (e1 * k0 + a1) * k1 + b2;
+                            double pr = c1r * U_re[(size_t)r2 * (size_t)dim] + c1i * U_im[(size_t)r2 * (size_t)dim];
+                            size_t b12 = (size_t)b1 * sp_q[1].n2c + b2;
+                            double pi = c1r * U_im[(size_t)r2 * dim] - c1i * U_re[(size_t)r2 * dim];
+                            tn1 += pr * sp_q[1].kin_re[b12] - pi * sp_q[1].kin_im[b12];
+                            const double *rq1 = rho_q_re[1] + ((size_t)b1 * (size_t)k1 + (size_t)b2) * mq1;
+                            for (size_t ij = 0; ij < mq1; ++ij) gamma_q1[ij] += pr * rq1[ij];
+                        }
+                    }
+                }
+            }
+        }
+        /* The normalized no-pair spinors obey P_small = I - P_large.
+         * Tracing the full CI 1-RDM includes orbital coherences. */
+        double large_e = 0.0, large_n = 0.0;
+        for (int i = 0; i < n_mo_e; ++i) large_e += gamma_e[(size_t)i * n_mo_e + i];
+        for (int i = 0; i < k0; ++i) large_n += gamma_q0[(size_t)i * k0 + i];
+        if (nq_nuc == 2)
+            for (int i = 0; i < k1; ++i) large_n += gamma_q1[(size_t)i * k1 + i];
+        out->small_comp_elec = is_nr ? 0.0 : 1.0 - large_e;
+        out->small_comp_nuc = is_nr ? 0.0 : nq_nuc - large_n;
+        double magnetic_c = is_nr ? AIM_FCI_C_AU : c_au;
+        for (int iq = 0; iq < nq_nuc; ++iq)
+            out->nmr_sigma_dia_ppm[iq] = 1e6 * inverse_radius[iq] / (3.0 * magnetic_c * magnetic_c);
+
+        out->electronic_kinetic_ha = Te;
+        out->nuclear_species_kinetic_ha[0] = tn0;
+        out->nuclear_species_kinetic_ha[1] = tn1;
+        out->nuclear_kinetic_ha = tn0 + tn1;
+
+        double dip[3] = {0.0, 0.0, 0.0};
+        for (int ax = 0; ax < 3; ++ax) {
+            double s = 0.0;
+            for (size_t pq = 0; pq < mee; ++pq) s += gamma_e[pq] * d_mo_e[(size_t)ax * mee + pq];
+            for (size_t ij = 0; ij < mq0; ++ij) s += gamma_q0[ij] * d_q[0][(size_t)ax * mq0 + ij];
+            if (nq_nuc == 2) for (size_t ij = 0; ij < mq1; ++ij) s += gamma_q1[ij] * d_q[1][(size_t)ax * mq1 + ij];
+            dip[ax] = s + d_nuc_cl[ax];
+        }
+        out->dipole_au[0] = dip[0]; out->dipole_au[1] = dip[1]; out->dipole_au[2] = dip[2];
+
+        /* Populate root_wfn[0] from traced electronic 1-RDM */
+        double *no_ev = (double *)calloc((size_t)n_mo_e, sizeof(double));
+        double *no_U  = (double *)calloc(mee, sizeof(double));
+        double *C_mo_e = (double *)calloc((size_t)n_mo_e * (size_t)nao_e, sizeof(double));
+        double *occ_s = calloc((size_t)n_mo_e, sizeof(double));
+        if (!no_ev || !no_U || !C_mo_e || !occ_s) rc = AIM_ERR_NOMEM;
+        if (rc == AIM_OK) rc = aim_dsyev(n_mo_e, gamma_e, no_ev, no_U);
+        if (rc == AIM_OK) rc = aim_fci_no_to_ao(n_mo_e, nao_e, X_e, no_ev, no_U, occ_s, C_mo_e);
+        if (rc == AIM_OK) {
+            out->root_wfn[0] = aim_wfn_create_gto(
+                n_atoms, Z, xyz, e_sl->n_sh, e_sl->sh_a, e_sl->sh_l, e_sl->sh_n,
+                e_sl->exps, e_sl->cfs, 0, 1, n_mo_e, occ_s, C_mo_e);
+            if (out->root_wfn[0]) out->cusp_slope_ratio = aim_fci_measure_cusp_ratio(out->root_wfn[0], xyz, Z[0]);
+            else rc = AIM_ERR_NOMEM;
+        }
+        free(occ_s);
+        free(no_ev); free(no_U); free(C_mo_e);
+
+        /* Total shielding needs the field derivative of the induced current.
+         * A density-only isotropic kernel cannot supply that response. */
+        out->nmr_sigma_iso_ppm[0] = out->nmr_sigma_iso_ppm[1] = NAN;
+        out->rel_energy_shift_ha = is_nr ? 0.0 : NAN;
+        for (int i = 0; i < 9; ++i) out->alpha_sos_au[i] = NAN;
+        for (int i = 0; i < 3; ++i) out->transition_dipole_01_au[i] = NAN;
+        free(gamma_e); free(gamma_q0); free(gamma_q1);
+    }
+
+pair_cleanup:
+    for (int iq = 0; iq < nq_nuc; ++iq) {
+        free(pair_re[iq]); free(pair_im[iq]); free(coul_re[iq]); free(coul_im[iq]);
+    }
+    free(rho_e_re); free(rho_e_im); free(rho_q_re[0]); free(rho_q_re[1]);
+    free(H_re); free(H_im); free(ev); free(U_re); free(U_im);
+    free(he_re); free(he_im); free(V_qref_mo);
+    free(V_e0); free(V_e1); free(V_01); free(tmp_ao); free(contact[0]); free(contact[1]);
+species_cleanup:
+    aim_fci_4c_spinors_free(&sp_e); aim_fci_4c_spinors_free(&sp_q[0]); aim_fci_4c_spinors_free(&sp_q[1]);
+    free(S_comb); free(T_comb); free(D3_c); free(eri_c);
+    free(V_e_ref); free(V_pvp_tot); free(M_so_tot); free(V_cl_ao); free(Z_cl);
+    for (int iq = 0; iq < nq_nuc; ++iq) { free(X_q[iq]); free(d_q[iq]); }
+    aim_wfn_destroy(comb_w);
+    if (rc == AIM_OK && !is_nr) {
+        aim_fci_config reference = *cfg;
+        reference.enable_relativistic = AIM_FCI_REL_NONE;
+        reference.finite_nucleus = 0;
+        reference.n_roots = 1;
+        aim_fci_result nr_result;
+        rc = aim_run_fci(ctx, n_atoms, Z, masses, xyz, &reference, &nr_result);
+        if (rc == AIM_OK)
+            out->rel_energy_shift_ha = out->energies_ha[0] - nr_result.energies_ha[0];
+        aim_fci_result_free(&nr_result);
+    }
+    return rc;
+}
+
+/* Central finite-field coefficient in E(F) = E(0) - mu F + c2 F^2 + ... . */
+static double aim_fci_series_c2(double plus, double zero, double minus, double step)
+{
+    return ((plus - zero) + (minus - zero)) / (2.0 * step * step);
+}
+
+static void aim_fci_series_topology(aim_h2p_series_rung *rg, const aim_eto_series_topology *t)
+{
+    memcpy(rg->space_cp_nbrc, t->counts, sizeof(t->counts));
+    rg->spacetime_stationary_rank4 = t->stationary_rank;
+    rg->spacetime_event_rank4 = t->event_rank;
+    rg->spacetime_event_sig4 = t->event_sig;
+    rg->spacetime_event_txyz[0] = t->event_t;
+    rg->spacetime_event_txyz[1] = rg->spacetime_event_txyz[2] = t->event_rank < 0 ? NAN : 0.0;
+    rg->spacetime_event_txyz[3] = t->event_z;
+    rg->spacetime_gap_ha = t->gap;
+}
+
+static int32_t aim_fci_series_clamped(
+    aim_ctx *ctx, aim_eto_dm_config cfg, int rel, double F,
+    aim_h2p_series_rung *rg)
+{
+    aim_eto_dm_result zero, axial_zero;
+    cfg.m_max = 1;
+    int32_t rc = aim_run_eto_dirac_maxwell(ctx, &cfg, &zero);
+    if (rc != AIM_OK) return rc;
+    cfg.m_max = 0;
+    rc = aim_eto_run_dm_internal(ctx, &cfg, 0, &axial_zero);
+    if (rc != AIM_OK) return rc;
+
+    snprintf(rg->label, sizeof(rg->label), "%s", rel ? "Clamped electronic Dirac ETO" : "Clamped electronic Schrodinger ETO");
+    snprintf(rg->expectation_definition, sizeof(rg->expectation_definition),
+             "Electronic 3D expectation at fixed nuclei R_cl=%.6g bohr", cfg.R_bohr);
+    rg->E0_ha = zero.E_total_ha;
+    rg->T_elec_ha = zero.T_beta_ha;
+    rg->small_comp_elec = zero.small_fraction;
+    rg->exp_R_bohr = cfg.R_bohr;
+    rg->exp_inv_R_au = 1.0 / cfg.R_bohr;
+    rg->exp_ze_rel_bohr = -zero.dipole_au[2]; /* equal charges, midpoint origin */
+    double cm = (0.5 * cfg.R_bohr * (cfg.mass_B_me - cfg.mass_A_me) + rg->exp_ze_rel_bohr)
+                / (cfg.mass_A_me + cfg.mass_B_me + 1.0);
+    rg->exp_z_A_bohr = -0.5 * cfg.R_bohr - cm;
+    rg->exp_z_B_bohr = +0.5 * cfg.R_bohr - cm;
+    rg->mu_z_cm_au = zero.dipole_au[2] - cm; /* net ion charge is +1 */
+    rg->N_A = rg->comp_line_N_A = zero.N_A;
+    rg->N_B = rg->comp_line_N_B = zero.N_B;
+    rg->delta_N_BA = rg->comp_line_delta_N_BA = zero.N_B - zero.N_A;
+    rg->z_bcp_bohr = rg->comp_line_z_bcp_bohr = zero.z_bcp_bohr;
+    rg->cusp_slope_ratio_A = zero.cusp_slope_ratio_A;
+    rg->lchem_energy_closure_err = zero.E_aim_closure_err;
+    rg->matrix_energy_closure_err_ha = NAN;
+    rg->nmr_sigma_A_ppm = zero.sigma_iso_A_ppm;
+    rg->nmr_sigma_B_ppm = zero.sigma_iso_B_ppm;
+    rg->nmr_sigma_clamped_A_ppm = zero.sigma_iso_A_ppm;
+    rg->nmr_sigma_clamped_B_ppm = zero.sigma_iso_B_ppm;
+    rg->nmr_sigma_dia_A_ppm = rg->nmr_sigma_dia_B_ppm = NAN;
+    aim_eto_series_topology topo;
+    rc = aim_eto_clamped_series_topology(&cfg, &topo);
+    if (rc != AIM_OK) return rc;
+    aim_fci_series_topology(rg, &topo);
+
+    for (int axis = 0; axis <= 2; axis += 2) {
+        aim_eto_dm_result plus, minus;
+        const aim_eto_dm_result *base = axis == 2 ? &axial_zero : &zero;
+        cfg.m_max = axis == 2 ? 0 : 1;
+        cfg.e_field_au[axis] = F;
+        rc = aim_eto_run_dm_internal(ctx, &cfg, 0, &plus);
+        if (rc != AIM_OK) return rc;
+        cfg.e_field_au[axis] = -F;
+        rc = aim_eto_run_dm_internal(ctx, &cfg, 0, &minus);
+        if (rc != AIM_OK) return rc;
+        cfg.e_field_au[axis] = 0.0;
+        double c2 = aim_fci_series_c2(plus.E_total_ha, base->E_total_ha, minus.E_total_ha, F);
+        double regional = aim_fci_series_c2(plus.E_aim_A + plus.E_aim_B,
+                                           base->E_aim_A + base->E_aim_B,
+                                           minus.E_aim_A + minus.E_aim_B, F);
+        if (axis == 0) {
+            rg->stark_c2_exact_perp = c2;
+            rg->stark_c2_model_perp = regional;
+            rg->alpha_perp_au = -2.0 * c2;
+        } else {
+            rg->stark_c2_exact_par = c2;
+            rg->regional_c2_par[0] = aim_fci_series_c2(plus.E_aim_A, base->E_aim_A, minus.E_aim_A, F);
+            rg->regional_c2_par[1] = aim_fci_series_c2(plus.E_aim_B, base->E_aim_B, minus.E_aim_B, F);
+            rg->stark_c2_model_par = rg->regional_c2_par[0] + rg->regional_c2_par[1];
+            if (isfinite(regional))
+                rg->lchem_energy_closure_err = fmax(base->E_aim_closure_err,
+                                                     fmax(plus.E_aim_closure_err, minus.E_aim_closure_err));
+            else
+                rg->lchem_energy_closure_err = NAN;
+            rg->kinetic_c2_par = aim_fci_series_c2(plus.T_beta_ha, base->T_beta_ha, minus.T_beta_ha, F);
+            rg->alpha_par_au = -2.0 * c2;
+            /* The shifted electrostatic potential adds opposite linear terms
+             * to the +/- probes. Its zero-field Hamiltonian is unchanged. */
+            cfg.gauge_origin_bohr[axis] = 10.0;
+            cfg.e_field_au[axis] = F;
+            rc = aim_eto_run_dm_internal(ctx, &cfg, 0, &plus);
+            if (rc != AIM_OK) return rc;
+            cfg.e_field_au[axis] = -F;
+            rc = aim_eto_run_dm_internal(ctx, &cfg, 0, &minus);
+            if (rc != AIM_OK) return rc;
+            double shifted = aim_fci_series_c2(plus.E_total_ha, base->E_total_ha, minus.E_total_ha, F);
+            rg->origin_shift_10bohr_err = 2.0 * fabs(shifted - c2);
+        }
+    }
+    return AIM_OK;
+}
+
+static void aim_fci_series_joint(const aim_eto_joint3_summary *j, int rel,
+                                 aim_h2p_series_rung *rg)
+{
+    rg->is_joint_manifold = 1;
+    snprintf(rg->label, sizeof(rg->label), "%s", rel ? "Radial DVR, Dirac electronic channels" : "Radial DVR, Schrodinger electronic channels");
+    snprintf(rg->expectation_definition, sizeof(rg->expectation_definition),
+             "Body-fixed J=0, two electronic channels with nonrelativistic radial nuclear motion");
+    rg->E0_ha = j->E0_ha;
+    rg->nu01_cm1 = j->nu01_cm1;
+    rg->T_elec_ha = j->T_elec_ha;
+    rg->T_nuc_A_ha = j->T_nuc_A_ha;
+    rg->T_nuc_B_ha = j->T_nuc_B_ha;
+    rg->small_comp_elec = j->small_comp_elec;
+    rg->exp_z_A_bohr = j->exp_z_A_bohr;
+    rg->exp_z_B_bohr = j->exp_z_B_bohr;
+    rg->exp_R_bohr = j->exp_R_bohr;
+    rg->exp_inv_R_au = j->exp_inv_R_au;
+    rg->exp_ze_rel_bohr = j->exp_ze_rel_bohr;
+    rg->joint_R_star_bohr = j->joint_R_star_bohr;
+    rg->joint_ze_rel_star_bohr = j->joint_ze_rel_star_bohr;
+    rg->joint_hess_rank = j->joint_hess_rank;
+    rg->joint_hess_sig = j->joint_hess_sig;
+    rg->joint_N_A = j->joint_N_A;
+    rg->joint_N_B = j->joint_N_B;
+    rg->joint_delta_N_BA = j->joint_N_B - j->joint_N_A;
+    rg->comp_line_N_A = j->comp_line_N_A;
+    rg->comp_line_N_B = j->comp_line_N_B;
+    rg->comp_line_delta_N_BA = j->comp_line_N_B - j->comp_line_N_A;
+    rg->comp_line_z_bcp_bohr = j->comp_line_z_bcp_bohr;
+    rg->N_A = j->N_A;
+    rg->N_B = j->N_B;
+    rg->delta_N_BA = j->N_B - j->N_A;
+    rg->z_bcp_bohr = j->z_bcp_bohr;
+    rg->mu_z_cm_au = j->mu_z_cm_au;
+    rg->cusp_slope_ratio_A = j->cusp_slope_ratio_A;
+    rg->alpha_par_au = j->alpha_par_au;
+    rg->alpha_perp_au = j->alpha_perp_au;
+    rg->stark_c2_exact_par = -0.5 * j->alpha_par_au;
+    rg->stark_c2_exact_perp = -0.5 * j->alpha_perp_au;
+    rg->regional_c2_par[0] = j->regional_c2_par_ha[0];
+    rg->regional_c2_par[1] = j->regional_c2_par_ha[1];
+    rg->stark_c2_model_par = rg->regional_c2_par[0] + rg->regional_c2_par[1];
+    rg->stark_c2_model_perp = NAN;
+    rg->kinetic_c2_par = NAN;
+    rg->origin_shift_10bohr_err = j->origin_shift_10bohr_err;
+    rg->matrix_energy_closure_err_ha = j->matrix_energy_closure_err_ha;
+    rg->lchem_energy_closure_err = j->regional_energy_closure_err_ha;
+    rg->nmr_sigma_A_ppm = rg->nmr_sigma_B_ppm = NAN;
+    rg->nmr_sigma_clamped_A_ppm = j->sigma_A_ppm;
+    rg->nmr_sigma_clamped_B_ppm = j->sigma_B_ppm;
+    rg->nmr_sigma_dia_A_ppm = j->sigma_dia_A_ppm;
+    rg->nmr_sigma_dia_B_ppm = j->sigma_dia_B_ppm;
+    aim_fci_series_topology(rg, &j->marginal_topology);
+}
+
+int32_t aim_eval_h2p_hd_series(
+    aim_ctx *ctx,
+    int32_t is_hd_plus,
+    double R_bohr,
+    const char *e_basis_name,
+    const char *neo_basis_name,
+    double field_step_au,
+    aim_h2p_series_report *out)
+{
+    if (!out || !isfinite(R_bohr) || !isfinite(field_step_au)) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    if (R_bohr < 0.0 || field_step_au < 0.0 ||
+        (field_step_au > 0.0 && field_step_au <= 1e-6)) return AIM_ERR_RANGE;
+    double R_cl = R_bohr == 0.0 ? 2.0 : R_bohr;
+    double F = field_step_au == 0.0 ? 0.002 : field_step_au;
+    const char *eb = (e_basis_name && *e_basis_name) ? e_basis_name : "cc-pvdz";
+    const char *nb = (neo_basis_name && *neo_basis_name) ? neo_basis_name : "prot-sp-iso";
+    double mA = AIM_FCI_M_PROTON;
+    double mB = is_hd_plus ? AIM_FCI_M_DEUT : AIM_FCI_M_PROTON;
+
+    out->is_hd_plus = is_hd_plus ? 1 : 0;
+    out->R_bohr = R_cl;
+    out->classical_R_bohr = R_cl;
+    out->classical_nuclei_z_bohr[0] = -0.5 * R_cl;
+    out->classical_nuclei_z_bohr[1] = +0.5 * R_cl;
+    out->field_step_au = F;
+    out->sigma_pauli_ppm[0] = out->sigma_pauli_ppm[1] = NAN;
+    out->sigma_pauli_electron_ppm = out->sigma_pauli_ground_energy_ha = NAN;
+
+    /* Dissociation spectroscopy relative to H(1s)+p or D(1s)+p:
+     * Balakrishnan et al., PRL 68, 2149 (1992), D0(H2+) = 21379.36(8);
+     * OSA Annual Meeting MTT.5 (1993), D0(HD+) = 21516.0(1) cm^-1.
+     * Combine with the NIST ASD atomic ionization energy to set E=0 at
+     * separated elementary particles. R is a nonrelativistic expectation,
+     * Hijikata, Nakashima and Nakatsuji, JCP 130, 024102 (2009), Table V.
+     * Experimental N=0 vibrational intervals: PRL 132, 073001 (2024)
+     * and JCP 133, 111102 (2010), Table III. */
+    const double cm1_per_ha = 219474.63136320;
+    const double ev_per_ha = 27.211386245981;
+    out->D0_exp_cm1 = is_hd_plus ? 21516.0 : 21379.36;
+    const double atom_ie_ev = is_hd_plus ? 13.602134636569 : 13.598434599702;
+    out->E_exp_ha = -atom_ie_ev / ev_per_ha - out->D0_exp_cm1 / cm1_per_ha;
+    out->R_exp_bohr = is_hd_plus ? 2.054803238 : 2.063913867;
+    out->nu01_exp_cm1 = is_hd_plus ? 1912.99455 : 2191.126614;
+
+    /* Lab-pinned GTO energies computed locally with the selected bases. */
+    {
+        const double Z[2] = {1.0, 1.0};
+        const double m_vec[2] = {mA, mB};
+        const double xyz[6] = {0.0, 0.0, -0.5 * R_cl, 0.0, 0.0, +0.5 * R_cl};
+        aim_fci_config fc;
+        aim_fci_config_default(&fc);
+        fc.basis_name = eb;
+        fc.neo_basis_name = nb;
+        fc.net_charge = 1;
+        fc.multiplicity = 2;
+        fc.clamped_bo = 0;
+        fc.enable_neo_fci = 1;
+        fc.enable_relativistic = 0;
+        aim_fci_result rn;
+        int32_t rc = aim_run_fci(ctx, 2, Z, m_vec, xyz, &fc, &rn);
+        if (rc != AIM_OK) return rc;
+        out->gto_neo_fci_nr_E0_ha = rn.energies_ha[0];
+        aim_fci_result_free(&rn);
+        fc.enable_relativistic = AIM_FCI_REL_DIRAC_COULOMB_GAUNT;
+        fc.c_au = AIM_FCI_C_AU;
+        fc.finite_nucleus = 1;
+        rc = aim_run_fci(ctx, 2, Z, m_vec, xyz, &fc, &rn);
+        if (rc != AIM_OK) return rc;
+        out->gto_neo_fci_4c_E0_ha = rn.energies_ha[0];
+        aim_fci_result_free(&rn);
+    }
+
+    for (int r = 0; r < 4; ++r) {
+        aim_h2p_series_rung *rg = &out->rungs[r];
+        rg->rung_id = r;
+        for (int i = 0; i < 4; ++i) {
+            rg->space_cp_nbrc[i] = -1;
+            rg->spacetime_event_txyz[i] = NAN;
+        }
+        rg->spacetime_stationary_rank4 = -1;
+        rg->spacetime_event_rank4 = -1;
+        rg->spacetime_event_sig4 = 0;
+        int rel = (r == AIM_H2P_RUNG_AIM_ETO || r == AIM_H2P_RUNG_AIM_QUANTUM_REL);
+        double c = rel ? AIM_FCI_C_AU : 1e9;
+        int32_t rc;
+        if (r < AIM_H2P_RUNG_AIM_QUANTUM_NR) {
+            aim_eto_dm_config cfg;
+            aim_eto_dm_config_default(&cfg);
+            cfg.R_bohr = R_cl;
+            cfg.Z_A = cfg.Z_B = 1.0;
+            cfg.mass_A_me = mA;
+            cfg.mass_B_me = mB;
+            cfg.c_au = c;
+            cfg.finite_nucleus = rel;
+            cfg.clamped_bo = 1;
+            cfg.n_xi = 9;
+            cfg.n_eta = 6;
+            rc = aim_fci_series_clamped(ctx, cfg, rel, F, rg);
+            rg->nu01_cm1 = NAN;
+            rg->joint_R_star_bohr = rg->joint_ze_rel_star_bohr = NAN;
+            rg->joint_N_A = rg->joint_N_B = rg->joint_delta_N_BA = NAN;
+            rg->joint_hess_rank = -1;
+        } else {
+            aim_eto_joint3_summary j;
+            rc = aim_eto_solve_joint_3body(ctx, is_hd_plus, R_cl, c, rel, F, &j);
+            if (rc == AIM_OK) aim_fci_series_joint(&j, rel, rg);
+        }
+        if (rc != AIM_OK) return rc;
+        rg->rel_shift_ha = rel ? rg->E0_ha - out->rungs[r - 1].E0_ha : 0.0;
+        rg->abs_err_vs_exp_ha = fabs(rg->E0_ha - out->E_exp_ha);
+        rg->abs_err_vs_exp_cm1 = rg->abs_err_vs_exp_ha * cm1_per_ha;
+    }
+    aim_eto_joint3_summary magnetic = {0};
+    int32_t rc = aim_eto_joint_pauli_shielding(out->is_hd_plus, &magnetic);
+    if (rc != AIM_OK) return rc;
+    memcpy(out->sigma_pauli_ppm, magnetic.sigma_pauli_ppm, sizeof(out->sigma_pauli_ppm));
+    out->sigma_pauli_electron_ppm = magnetic.sigma_pauli_electron_ppm;
+    out->sigma_pauli_ground_energy_ha = magnetic.sigma_pauli_ground_energy_ha;
+    out->sigma_pauli_modes_radial = magnetic.sigma_pauli_modes_radial;
+    out->sigma_pauli_nxi = magnetic.sigma_pauli_nxi;
+    out->sigma_pauli_neta = magnetic.sigma_pauli_neta;
+    return AIM_OK;
+}

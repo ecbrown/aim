@@ -35,7 +35,6 @@
 #  if !defined(_WIN32)
 #    include <pthread.h>
 #  endif
-#endif
 
 static int write_text_file(const char *path, const char *text)
 {
@@ -43,8 +42,44 @@ static int write_text_file(const char *path, const char *text)
     if (!fp) return 0;
     size_t n = strlen(text);
     size_t nw = fwrite(text, 1u, n, fp);
-    int err = ferror(fp) || fclose(fp) != 0;
-    return !err && nw == n;
+    return fclose(fp) == 0 && nw == n;
+}
+
+static int set_h5_i32_scalar(const char *path, const char *dataset_path, int32_t value)
+{
+    hid_t file = H5Fopen(path, H5F_ACC_RDWR, H5P_DEFAULT);
+    hid_t dataset = file >= 0 ? H5Dopen2(file, dataset_path, H5P_DEFAULT) : -1;
+    int ok = dataset >= 0 &&
+        H5Dwrite(dataset, H5T_NATIVE_INT32, H5S_ALL, H5S_ALL, H5P_DEFAULT, &value) >= 0;
+    if (dataset >= 0) H5Dclose(dataset);
+    if (file >= 0) H5Fclose(file);
+    return ok;
+}
+
+static int file_contains_text(const char *path, const char *needle)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp || fseek(fp, 0, SEEK_END) != 0) {
+        if (fp) fclose(fp);
+        return -1;
+    }
+    long length = ftell(fp);
+    if (length < 0 || (uintmax_t)length >= SIZE_MAX || fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return -1;
+    }
+    char *buffer = (char *)malloc((size_t)length + 1u);
+    if (!buffer) {
+        fclose(fp);
+        return -1;
+    }
+    size_t count = fread(buffer, 1u, (size_t)length, fp);
+    int ok = !ferror(fp) && count == (size_t)length;
+    fclose(fp);
+    buffer[count] = '\0';
+    int found = ok ? (strstr(buffer, needle) != NULL) : -1;
+    free(buffer);
+    return found;
 }
 
 static const double g_probes[4][3] = {
@@ -77,10 +112,12 @@ static int compare_wfn_density(
     for (int i = 0; i < 4; ++i) {
         double dr = fabs(rho_a[i] - rho_b[i]);
         double dG = fabs(G_a[i] - G_b[i]);
+        if (!isfinite(dr) || !isfinite(dG)) return 0;
         if (dr > max_dr) max_dr = dr;
         if (dG > max_dG) max_dG = dG;
         for (int k = 0; k < 3; ++k) {
             double dg = fabs(g_a[3 * i + k] - g_b[3 * i + k]);
+            if (!isfinite(dg)) return 0;
             if (dg > max_dg) max_dg = dg;
         }
     }
@@ -92,7 +129,6 @@ static int compare_wfn_density(
     return 1;
 }
 
-#ifdef AIM_HAVE_HDF5
 static int create_plain_non_aim_h5_h5(const char *path)
 {
     hid_t fid = H5Fcreate(path, H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
@@ -108,6 +144,78 @@ static int create_plain_non_aim_h5_h5(const char *path)
     if (sid >= 0) H5Sclose(sid);
     H5Fclose(fid);
     return did >= 0;
+}
+
+static int create_empty_rdm_collection(hid_t rdm, const char *name, int add_extra_child)
+{
+    hid_t group = H5Gcreate2(rdm, name, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+    hid_t space = H5Screate(H5S_SCALAR);
+    hid_t attr = group >= 0 && space >= 0
+        ? H5Acreate2(group, "record_count", H5T_STD_I64LE, space, H5P_DEFAULT, H5P_DEFAULT) : -1;
+    int64_t count = 0;
+    int ok = attr >= 0 && H5Awrite(attr, H5T_NATIVE_INT64, &count) >= 0;
+    hid_t extra = -1;
+    if (ok && add_extra_child)
+        extra = H5Gcreate2(group, "unlisted_state", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+    if (add_extra_child && extra < 0) ok = 0;
+    if (extra >= 0) H5Gclose(extra);
+    if (attr >= 0) H5Aclose(attr);
+    if (space >= 0) H5Sclose(space);
+    if (group >= 0) H5Gclose(group);
+    return ok;
+}
+
+static int add_unaccounted_rdm_state(const char *path)
+{
+    hid_t file = H5Fopen(path, H5F_ACC_RDWR, H5P_DEFAULT);
+    hid_t rdm = file >= 0
+        ? (H5Lexists(file, "rdm", H5P_DEFAULT) > 0
+            ? H5Gopen2(file, "rdm", H5P_DEFAULT)
+            : H5Gcreate2(file, "rdm", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT))
+        : -1;
+    hid_t space = -1, schema = -1;
+    int ok = rdm >= 0;
+    if (ok) {
+        space = H5Screate(H5S_SCALAR);
+        schema = space >= 0
+            ? H5Dcreate2(rdm, "schema_version", H5T_STD_I32LE, space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT)
+            : -1;
+        int32_t version = 1;
+        ok = schema >= 0 && H5Dwrite(schema, H5T_NATIVE_INT32, H5S_ALL, H5S_ALL, H5P_DEFAULT, &version) >= 0;
+    }
+    if (ok) ok = create_empty_rdm_collection(rdm, "state_catalog", 1) &&
+                 create_empty_rdm_collection(rdm, "tensors", 0) &&
+                 create_empty_rdm_collection(rdm, "basis_roots", 0) &&
+                 create_empty_rdm_collection(rdm, "basis_maps", 0) &&
+                 create_empty_rdm_collection(rdm, "coverage", 0);
+    if (schema >= 0) H5Dclose(schema);
+    if (space >= 0) H5Sclose(space);
+    if (rdm >= 0) H5Gclose(rdm);
+    if (file >= 0) H5Fclose(file);
+    return ok;
+}
+
+static int check_4c_operator_labels(const char *path)
+{
+    const char *const labels[] = {"4C-DC", "4C-DCG", "4C-DCB", "UNKNOWN"};
+    const uint32_t expected[] = {AIM_4C_IQA_COULOMB, AIM_4C_IQA_GAUNT, AIM_4C_IQA_BREIT, 0};
+    hid_t type = H5Tcopy(H5T_C_S1), space = H5Screate(H5S_SCALAR);
+    int ok = type >= 0 && space >= 0 && H5Tset_size(type, H5T_VARIABLE) >= 0 && H5Tset_cset(type, H5T_CSET_UTF8) >= 0;
+    for (size_t i = 0; ok && i < sizeof(labels)/sizeof(labels[0]); ++i) {
+        const char *field = "aim/iqa/4c_energy_operator";
+        hid_t f = H5Fopen(path, H5F_ACC_RDWR, H5P_DEFAULT);
+        hid_t d = f >= 0 && H5Ldelete(f, field, H5P_DEFAULT) >= 0
+            ? H5Dcreate2(f, field, type, space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT) : -1;
+        ok = d >= 0 && H5Dwrite(d, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, &labels[i]) >= 0;
+        if (d >= 0) H5Dclose(d);
+        if (f >= 0) H5Fclose(f);
+        uint32_t op;
+        int32_t rc = aim_h5_read_4c_energy_operator(path, &op);
+        ok = ok && rc == (expected[i] ? AIM_OK : AIM_ERR_PARSE) && op == expected[i];
+    }
+    if (space >= 0) H5Sclose(space);
+    if (type >= 0) H5Tclose(type);
+    return ok;
 }
 
 static int strip_wfx_passthrough_and_check_schema(const char *path, int is_4c, int expect_n_atoms)
@@ -193,6 +301,201 @@ static void make_scratch_path(char *out, size_t cap, const char *name)
 {
     (void)snprintf(out, cap, "%s/%s", AIM_BINARY_DIR, name);
 }
+
+#ifdef AIM_HAVE_HDF5
+static int check_exact_wfx_state_h5(aim_ctx *ctx)
+{
+    char wfx[1024], h5[1024], h5_no_basis[1024], project[1024];
+    make_scratch_path(wfx, sizeof(wfx), "aim_h5_test_exact_state.wfx");
+    make_scratch_path(h5, sizeof(h5), "aim_h5_test_exact_state.aimh5");
+    make_scratch_path(h5_no_basis, sizeof(h5_no_basis), "aim_h5_test_exact_state_no_basis.aimh5");
+    make_scratch_path(project, sizeof(project), "aim_h5_test_exact_state_project.aimh5");
+    (void)remove(wfx);
+    (void)remove(h5);
+    (void)remove(h5_no_basis);
+    (void)remove(project);
+
+    const double coefficient = pow(1.0 / 3.14159265358979323846, 0.75);
+    char text[8192];
+    int text_length = snprintf(text, sizeof(text),
+        "<Title>\n Exact State H5 Test\n</Title>\n<Keywords>\n GTO\n</Keywords>\n"
+        "<Number of Nuclei>\n 1\n</Number of Nuclei>\n<Number of Primitives>\n 1\n</Number of Primitives>\n"
+        "<Number of Occupied Molecular Orbitals>\n 1\n</Number of Occupied Molecular Orbitals>\n"
+        "<Net Charge>\n 0.0\n</Net Charge>\n<Number of Electrons>\n 2\n</Number of Electrons>\n"
+        "<Nuclear Charges>\n 2.0\n</Nuclear Charges>\n"
+        "<Nuclear Cartesian Coordinates>\n 0.0 0.0 0.0\n</Nuclear Cartesian Coordinates>\n"
+        "<Primitive Centers>\n 1\n</Primitive Centers>\n<Primitive Types>\n 1\n</Primitive Types>\n"
+        "<Primitive Exponents>\n 0.5\n</Primitive Exponents>\n"
+        "<Molecular Orbital Occupation Numbers>\n 2.0\n</Molecular Orbital Occupation Numbers>\n"
+        "<Molecular Orbital Primitive Coefficients>\n<MO Number>\n 1\n</MO Number>\n %.17e\n"
+        "</Molecular Orbital Primitive Coefficients>\n"
+        "<AIM Extended WFX Version>\n AIM-WFX-3.0 test\n</AIM Extended WFX Version>\n"
+        "<Extended MO Count>\n 1\n</Extended MO Count>\n"
+        "<Extended MO Primitive Coefficients>\n<MO Number>\n 1\n</MO Number>\n %.17e\n"
+        "</Extended MO Primitive Coefficients>\n"
+        "<AIM RDM WFX Orbital Basis ID>\n mo_basis\n</AIM RDM WFX Orbital Basis ID>\n"
+        "<AIM RDM State Catalog>\n<AIM State Identity Record>\n"
+        "<AIM State ID>\n 42\n</AIM State ID>\n<AIM Has Native Root>\n 1\n</AIM Has Native Root>\n"
+        "<AIM Native Root>\n 1\n</AIM Native Root>\n<AIM Native Root Index Base>\n 1\n</AIM Native Root Index Base>\n"
+        "<AIM Native Root Resolved>\n 1\n</AIM Native Root Resolved>\n"
+        "<AIM State Symmetry>\n A1\n</AIM State Symmetry>\n"
+        "<AIM Has State Multiplicity>\n 0\n</AIM Has State Multiplicity>\n"
+        "<AIM Has State Spin Projection>\n 0\n</AIM Has State Spin Projection>\n"
+        "<AIM Has State Energy>\n 0\n</AIM Has State Energy>\n<AIM Has Ensemble ID>\n 0\n</AIM Has Ensemble ID>\n"
+        "<AIM Has Ensemble Member>\n 0\n</AIM Has Ensemble Member>\n"
+        "<AIM Has Ensemble Weight>\n 0\n</AIM Has Ensemble Weight>\n"
+        "<AIM State Solved>\n 1\n</AIM State Solved>\n<AIM State Converged>\n 1\n</AIM State Converged>\n"
+        "<AIM State Selected>\n 1\n</AIM State Selected>\n"
+        "<AIM RDM Block Link>\n<AIM RDM Record ID>\n 7\n</AIM RDM Record ID>\n"
+        "<AIM RDM Rank>\n 1\n</AIM RDM Rank>\n<AIM Density Kind>\n CI_UNRELAXED\n</AIM Density Kind>\n"
+        "<AIM WFX State Ordinal>\n 1\n</AIM WFX State Ordinal>\n<AIM RDM Storage>\n RDM_BLOCK\n</AIM RDM Storage>\n"
+        "</AIM RDM Block Link>\n</AIM State Identity Record>\n</AIM RDM State Catalog>\n"
+        "<AIM RDM Basis Maps>\n<AIM RDM Basis Root>\n<AIM RDM Basis ID>\n primitive_basis\n</AIM RDM Basis ID>\n"
+        "<AIM RDM Basis Function Count>\n 1\n</AIM RDM Basis Function Count>\n</AIM RDM Basis Root>\n"
+        "<AIM RDM Basis Map>\n<AIM RDM Basis ID>\n mo_basis\n</AIM RDM Basis ID>\n"
+        "<AIM RDM Parent Basis ID>\n primitive_basis\n</AIM RDM Parent Basis ID>\n"
+        "<AIM State ID>\n 42\n</AIM State ID>\n"
+        "<AIM RDM Parent Function Count>\n 1\n</AIM RDM Parent Function Count>\n"
+        "<AIM RDM Function Count>\n 1\n</AIM RDM Function Count>\n"
+        "<AIM RDM Coefficients Real>\n %.17e\n</AIM RDM Coefficients Real>\n"
+        "</AIM RDM Basis Map>\n</AIM RDM Basis Maps>\n",
+        coefficient, coefficient, coefficient);
+    if (text_length < 0 || (size_t)text_length >= sizeof(text)) {
+        fprintf(stderr, "FAIL: format exact-state WFX fixture\n");
+        return 0;
+    }
+    const size_t remaining = sizeof(text) - (size_t)text_length;
+    int tensor_length = snprintf(text + text_length, remaining,
+        "<AIM RDM Tensor Blocks>\n<AIM RDM Tensor Block>\n<AIM RDM Record ID>\n 7\n</AIM RDM Record ID>\n"
+        "<AIM Bra State ID>\n 42\n</AIM Bra State ID>\n<AIM Ket State ID>\n 42\n</AIM Ket State ID>\n"
+        "<AIM RDM Rank>\n 1\n</AIM RDM Rank>\n<AIM RDM Species Axis>\n electron\n</AIM RDM Species Axis>\n"
+        "<AIM RDM Species Axis>\n electron\n</AIM RDM Species Axis>\n"
+        "<AIM RDM Basis Axis>\n mo_basis\n</AIM RDM Basis Axis>\n"
+        "<AIM RDM Basis Axis>\n mo_basis\n</AIM RDM Basis Axis>\n"
+        "<AIM RDM Axis Dimension>\n 1\n</AIM RDM Axis Dimension>\n"
+        "<AIM RDM Axis Dimension>\n 1\n</AIM RDM Axis Dimension>\n"
+        "<AIM RDM Density Kind>\n CI_UNRELAXED\n</AIM RDM Density Kind>\n"
+        "<AIM RDM Normalization>\n particle_counting\n</AIM RDM Normalization>\n"
+        "<AIM RDM Basis Scope>\n full\n</AIM RDM Basis Scope>\n"
+        "<AIM RDM Representation>\n real\n</AIM RDM Representation>\n"
+        "<AIM RDM Index Convention>\n aim.rdm.normal_ordered.v1\n</AIM RDM Index Convention>\n"
+        "<AIM RDM Metric Convention>\n orthonormal_delta\n</AIM RDM Metric Convention>\n"
+        "<AIM RDM Has Trace>\n 1\n</AIM RDM Has Trace>\n"
+        "<AIM RDM Trace>\n 2.0 0.0\n</AIM RDM Trace>\n<AIM RDM Has Expected Trace>\n 1\n</AIM RDM Has Expected Trace>\n"
+        "<AIM RDM Expected Trace>\n 2.0 0.0\n</AIM RDM Expected Trace>\n"
+        "<AIM RDM Trace Tolerance>\n 1.0e-12\n</AIM RDM Trace Tolerance>\n"
+        "<AIM RDM Trace Verified>\n 1\n</AIM RDM Trace Verified>\n<AIM RDM Real Values>\n 2.0\n</AIM RDM Real Values>\n"
+        "</AIM RDM Tensor Block>\n</AIM RDM Tensor Blocks>\n<End of WFX File>\n");
+    if (tensor_length < 0 || (size_t)tensor_length >= remaining || !write_text_file(wfx, text)) {
+        fprintf(stderr, "FAIL: write exact-state WFX fixture\n");
+        return 0;
+    }
+
+    aim_wfx_state_selector root_selector = {AIM_WFX_SELECT_NATIVE_ROOT, AIM_WFX_CI_UNRELAXED,
+                                              -1, 1, 1, "A1"};
+    aim_wfx_state_selector id_selector = {AIM_WFX_SELECT_STATE_ID, AIM_WFX_CI_UNRELAXED,
+                                            42, -1, -1, NULL};
+    int32_t status = AIM_OK;
+    aim_wfn *wfn_wfx = aim_wfn_load_wfx_state_identity(wfx, &root_selector, &status);
+    if (!wfn_wfx || status != AIM_OK) {
+        fprintf(stderr, "FAIL: exact native-root WFX load status %d\n", (int)status);
+        return 0;
+    }
+
+    if (aim_wfx_to_h5(wfx, h5) != AIM_OK || !strip_wfx_passthrough_and_check_schema(h5, 0, 1)) {
+        fprintf(stderr, "FAIL: create structured exact-state AIM-H5 fixture\n");
+        aim_wfn_destroy(wfn_wfx);
+        return 0;
+    }
+    aim_wfn *wfn_h5 = aim_wfn_load_wfx_state_identity(h5, &root_selector, &status);
+    if (!wfn_h5 || status != AIM_OK) {
+        fprintf(stderr, "FAIL: exact native-root AIM-H5 load status %d\n", (int)status);
+        aim_wfn_destroy(wfn_wfx);
+        return 0;
+    }
+    aim_wfx_state_identity identity;
+    if (aim_wfn_get_wfx_state_identity(wfn_h5, &identity) != AIM_OK || !identity.identity_record_present ||
+        identity.state_id != 42 || identity.native_root != 1 || identity.native_root_index_base != 1 ||
+        !identity.native_root_resolved || identity.wfx_state != 1 || identity.density_kind != AIM_WFX_CI_UNRELAXED) {
+        fprintf(stderr, "FAIL: exact AIM-H5 state identity readback\n");
+        aim_wfn_destroy(wfn_wfx);
+        aim_wfn_destroy(wfn_h5);
+        return 0;
+    }
+    aim_wfn *wfn_h5_by_id = aim_wfn_load_wfx_state_identity(h5, &id_selector, &status);
+    if (!wfn_h5_by_id || status != AIM_OK ||
+        !compare_wfn_density(ctx, wfn_wfx, wfn_h5, "exact_state_wfx_aim_h5", 1e-13) ||
+        !compare_wfn_density(ctx, wfn_h5, wfn_h5_by_id, "exact_state_id_vs_root", 1e-13)) {
+        fprintf(stderr, "FAIL: WFX/AIM-H5 exact-state density parity (status %d)\n", (int)status);
+        aim_wfn_destroy(wfn_h5_by_id);
+        aim_wfn_destroy(wfn_wfx);
+        aim_wfn_destroy(wfn_h5);
+        return 0;
+    }
+    aim_wfx_state_selector wrong_root = root_selector;
+    wrong_root.native_root = 2;
+    aim_wfn *wfn_missing = aim_wfn_load_wfx_state_identity(h5, &wrong_root, &status);
+    int ok = wfn_missing == NULL && status == AIM_ERR_UNSUPPORTED;
+    aim_wfn_destroy(wfn_missing);
+    aim_wfn_destroy(wfn_h5_by_id);
+    if (!ok) {
+        fprintf(stderr, "FAIL: unmatched AIM-H5 root was not rejected (status %d)\n", (int)status);
+        aim_wfn_destroy(wfn_wfx);
+        aim_wfn_destroy(wfn_h5);
+        return 0;
+    }
+
+    if (aim_wfx_to_h5(wfx, h5_no_basis) != AIM_OK ||
+        !strip_wfx_passthrough_and_check_schema(h5_no_basis, 0, 1)) {
+        aim_wfn_destroy(wfn_wfx);
+        aim_wfn_destroy(wfn_h5);
+        return 0;
+    }
+    hid_t file = H5Fopen(h5_no_basis, H5F_ACC_RDWR, H5P_DEFAULT);
+    ok = file >= 0 && H5Ldelete(file, "/orbitals/extended_mo_count", H5P_DEFAULT) >= 0 &&
+         H5Ldelete(file, "/orbitals/extended_prim_coeffs_re", H5P_DEFAULT) >= 0;
+    if (file >= 0) H5Fclose(file);
+    if (!ok) {
+        fprintf(stderr, "FAIL: remove AIM-H5 extended orbital basis fixture\n");
+        aim_wfn_destroy(wfn_wfx);
+        aim_wfn_destroy(wfn_h5);
+        return 0;
+    }
+    wfn_missing = aim_wfn_load_wfx_state_identity(h5_no_basis, &root_selector, &status);
+    ok = wfn_missing == NULL && status == AIM_ERR_UNSUPPORTED;
+    aim_wfn_destroy(wfn_missing);
+    if (!ok) {
+        fprintf(stderr, "FAIL: AIM-H5 exact RDM without orbital basis was not rejected (status %d)\n", (int)status);
+        aim_wfn_destroy(wfn_wfx);
+        aim_wfn_destroy(wfn_h5);
+        return 0;
+    }
+
+    if (aim_h5_project_create(project, "Exact State Project") != AIM_OK ||
+        aim_h5_add_wfx_molecule(project, "selected", wfx) != AIM_OK) {
+        aim_wfn_destroy(wfn_wfx);
+        aim_wfn_destroy(wfn_h5);
+        return 0;
+    }
+    wfn_missing = aim_wfn_load_wfx_state_identity(project, &root_selector, &status);
+    ok = wfn_missing == NULL && status == AIM_ERR_UNSUPPORTED;
+    aim_wfn_destroy(wfn_missing);
+    char selected_spec[1400];
+    (void)snprintf(selected_spec, sizeof(selected_spec), "%s#selected", project);
+    aim_wfn *wfn_project = aim_wfn_load_wfx_state_identity(selected_spec, &root_selector, &status);
+    ok = ok && wfn_project && status == AIM_OK &&
+         compare_wfn_density(ctx, wfn_h5, wfn_project, "exact_state_project_molecule", 1e-13);
+    aim_wfn_destroy(wfn_project);
+    aim_wfn_destroy(wfn_wfx);
+    aim_wfn_destroy(wfn_h5);
+    (void)remove(wfx);
+    (void)remove(h5);
+    (void)remove(h5_no_basis);
+    (void)remove(project);
+    if (!ok) fprintf(stderr, "FAIL: exact-state AIM-H5 molecule selection status %d\n", (int)status);
+    return ok;
+}
+#endif
 
 #if defined(AIM_HAVE_HDF5) && !defined(_WIN32)
 typedef struct aim_h5_mt_worker_arg {
@@ -315,6 +618,7 @@ int main(void)
         "<Number of Occupied Molecular Orbitals>\n 1\n</Number of Occupied Molecular Orbitals>\n"
         "<Net Charge>\n 0.0\n</Net Charge>\n"
         "<Number of Electrons>\n 2\n</Number of Electrons>\n"
+        "<Electronic Spin Multiplicity>\n 1\n</Electronic Spin Multiplicity>\n"
         "<Nuclear Charges>\n 2.0\n</Nuclear Charges>\n"
         "<Nuclear Cartesian Coordinates>\n 0.0 0.0 0.0\n</Nuclear Cartesian Coordinates>\n";
 
@@ -387,6 +691,7 @@ int main(void)
 
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
     if (!ctx) return 1;
+    if (!check_exact_wfx_state_h5(ctx)) return 1;
 
     /* Test (a): High-L h-shell lexicographic auto-repair -> aim_h5 -> strip passthrough -> load & WFX roundtrip */
     int32_t fmt_orig = 0, perm_rep = 0, st = 0;
@@ -401,6 +706,21 @@ int main(void)
         fprintf(stderr, "FAIL (a): aim_wfx_to_h5 failed\n");
         return 1;
     }
+
+    /* An HDF5 state catalog must reject a child omitted from its record_count. */
+    {
+        char h5_bad[1024], wfx_bad[1024];
+        make_scratch_path(h5_bad, sizeof(h5_bad), "aim_h5_test_rdm_unlisted.aimh5");
+        make_scratch_path(wfx_bad, sizeof(wfx_bad), "aim_h5_test_rdm_unlisted.wfx");
+        if (aim_wfx_to_h5(wfx_a, h5_bad) != AIM_OK || !add_unaccounted_rdm_state(h5_bad) ||
+            aim_h5_to_wfx(h5_bad, wfx_bad) == AIM_OK) {
+            fprintf(stderr, "FAIL: HDF5 generic RDM reader accepted an uncounted state entry\n");
+            return 1;
+        }
+        (void)remove(h5_bad);
+        (void)remove(wfx_bad);
+    }
+
     if (!strip_wfx_passthrough_and_check_schema(h5_a, 0, 1)) return 1;
 
     int32_t fmt_h5 = 0, perm_h5 = 0;
@@ -413,8 +733,9 @@ int main(void)
     }
     if (!compare_wfn_density(ctx, wfn_a, wfn_a_h5, "scalar_hiL_aim_h5", 1e-13)) return 1;
 
-    if (aim_h5_to_wfx(h5_a, wfx_a2) != AIM_OK) {
-        fprintf(stderr, "FAIL (a): aim_h5_to_wfx failed\n");
+    if (aim_h5_to_wfx(h5_a, wfx_a2) != AIM_OK ||
+        file_contains_text(wfx_a2, "<Electronic Spin Multiplicity>\n 1\n</Electronic Spin Multiplicity>") != 1) {
+        fprintf(stderr, "FAIL (a): AIM-H5 to WFX did not preserve the known multiplicity\n");
         return 1;
     }
     aim_wfn *wfn_a_rt = aim_wfn_load_file(wfx_a2, &fmt_orig, &ortho_orig, &perm_rep, &st);
@@ -424,6 +745,25 @@ int main(void)
         return 1;
     }
     if (!compare_wfn_density(ctx, wfn_a, wfn_a_rt, "scalar_hiL_wfx_rt", 1e-13)) return 1;
+
+    /* Zero is the AIM-H5 sentinel for an unresolved system multiplicity. It
+     * must not become the invalid standard WFX value 0 on re-export. */
+    if (!set_h5_i32_scalar(h5_a, "/system/multiplicity", 0)) {
+        fprintf(stderr, "FAIL (a): could not set the HDF5 multiplicity sentinel\n");
+        return 1;
+    }
+    if (aim_h5_to_wfx(h5_a, wfx_a2) != AIM_OK ||
+        file_contains_text(wfx_a2, "<Electronic Spin Multiplicity>") != 0) {
+        fprintf(stderr, "FAIL (a): unresolved HDF5 multiplicity leaked into standard WFX metadata\n");
+        return 1;
+    }
+    aim_wfn *wfn_unknown_mult = aim_wfn_load_file(wfx_a2, &fmt_orig, &ortho_orig, &perm_rep, &st);
+    if (!wfn_unknown_mult || st != AIM_OK) {
+        fprintf(stderr, "FAIL (a): WFX without an unresolved multiplicity field did not load\n");
+        return 1;
+    }
+    aim_wfn_destroy(wfn_unknown_mult);
+
     aim_wfn_destroy(wfn_a);
     aim_wfn_destroy(wfn_a_h5);
     aim_wfn_destroy(wfn_a_rt);
@@ -482,6 +822,28 @@ int main(void)
         /* Orthogonalized second orbital: phi2 = (chi2 - s12 chi1) / sqrt(1 - s12^2) */
         double inv = 1.0 / sqrt(1.0 - s12 * s12);
         double c21 = -s12 * inv * n1, c22 = inv * n2;
+        const double d1[4] = {1.8, 0.05, 0.05, 0.2};
+        double phi[4], pair_rdm[16];
+        double root_det = sqrt(d1[0] * d1[3] - d1[1] * d1[2]);
+        double root_scale = sqrt(2.0 * (d1[0] + d1[3] + 2.0 * root_det));
+        for (int i = 0; i < 2; ++i) {
+            for (int j = 0; j < 2; ++j) {
+                phi[2 * i + j] = (d1[2 * i + j] + (i == j ? root_det : 0.0)) / root_scale;
+            }
+        }
+        /* For a two-electron singlet geminal, P_uvxy = 2 Phi_ux Phi_vy and
+         * 2 Phi Phi^T = D. This gives the fixture's 1-RDM exactly under
+         * contraction and satisfies the required pair exchange symmetries. */
+        for (int u = 0; u < 2; ++u) {
+            for (int v = 0; v < 2; ++v) {
+                for (int x = 0; x < 2; ++x) {
+                    for (int y = 0; y < 2; ++y) {
+                        size_t index = (size_t)(((u * 2 + v) * 2 + x) * 2 + y);
+                        pair_rdm[index] = 2.0 * phi[2 * u + x] * phi[2 * v + y];
+                    }
+                }
+            }
+        }
         char txt[4096];
         (void)snprintf(txt, sizeof(txt),
             "<Title>\n Active 2-RDM State Test\n</Title>\n<Keywords>\n GTO\n</Keywords>\n"
@@ -502,9 +864,15 @@ int main(void)
             "<State Specific 1-RDMs>\n<RDM Block>\n 1 CI_UNRELAXED\n 1.8 0.05 0.05 0.2\n</RDM Block>\n"
             "<RDM Block>\n 1 ZVEC_RELAXED\n 1.75 0.02 0.02 0.25\n</RDM Block>\n</State Specific 1-RDMs>\n"
             "<Active 2-RDMs>\n 2\n 1 2\n<2RDM Block>\n 1\n"
-            " 1.8 0 0 0  0 0 0 -0.6  0 0 0 0  0 -0.6 0 0.2\n</2RDM Block>\n</Active 2-RDMs>\n"
+            " %.17e %.17e %.17e %.17e %.17e %.17e %.17e %.17e"
+            " %.17e %.17e %.17e %.17e %.17e %.17e %.17e %.17e\n"
+            "</2RDM Block>\n</Active 2-RDMs>\n"
             "<End of WFX File>\n",
-            n1, c21, c22, n1, c21, c22);
+            n1, c21, c22, n1, c21, c22,
+            pair_rdm[0], pair_rdm[1], pair_rdm[2], pair_rdm[3],
+            pair_rdm[4], pair_rdm[5], pair_rdm[6], pair_rdm[7],
+            pair_rdm[8], pair_rdm[9], pair_rdm[10], pair_rdm[11],
+            pair_rdm[12], pair_rdm[13], pair_rdm[14], pair_rdm[15]);
         if (!write_text_file(wfx_c, txt)) return 1;
     }
     if (aim_wfx_to_h5(wfx_c, h5_c) != AIM_OK) return 1;
@@ -598,6 +966,7 @@ int main(void)
     {
         double nl = pow(2.0 * 1.1 / 3.14159265358979323846, 0.75);
         double ns = pow(2.0 * 3.5 / 3.14159265358979323846, 0.75);
+        const double occupied_large = nl * sqrt(1.0 - 0.05 * 0.05 / (4.0 * 3.5));
         char txt[4096];
         (void)snprintf(txt, sizeof(txt),
             "<Title>\n 4c Dirac Test\n</Title>\n<Keywords>\n GTO\n</Keywords>\n"
@@ -610,8 +979,7 @@ int main(void)
             "<Primitive Exponents>\n 1.1\n</Primitive Exponents>\n"
             "<PGA Extended WFX Version>\n PGA-WFX-2.0  test\n</PGA Extended WFX Version>\n"
             "<Relativistic 4c and X2C Spinor Blocks>\n"
-            "<Relativistic Hamiltonian>\n DIRAC-COULOMB\n</Relativistic Hamiltonian>\n"
-            "<Speed of Light au>\n 137.035999084\n</Speed of Light au>\n"
+            "<Relativistic Hamiltonian>\n DIRAC-COULOMB 10.0\n</Relativistic Hamiltonian>\n"
             "<Small Component Primitive Count>\n 1\n</Small Component Primitive Count>\n"
             "<Small Component Primitive Centers>\n 1\n</Small Component Primitive Centers>\n"
             "<Small Component Primitive Types>\n 2\n</Small Component Primitive Types>\n"
@@ -635,10 +1003,20 @@ int main(void)
             "<Imag Part>\n 0 0 0 0  0 0 0 0  0 0 0 0  0 0 0 0\n</Imag Part>\n</K2RDM Block>\n"
             "</Kramers State Specific Active 2-RDMs>\n"
             "</Relativistic 4c and X2C Spinor Blocks>\n<End of WFX File>\n",
-            0.99 * nl, 0.05 * ns, 0.99 * nl, -0.05 * ns);
+            occupied_large, 0.05 * ns, occupied_large, -0.05 * ns);
         if (!write_text_file(wfx_e, txt)) return 1;
     }
     if (aim_wfx_to_h5(wfx_e, h5_e) != AIM_OK) return 1;
+    double source_energy;
+    uint32_t selected_operator;
+    int32_t spinor_basins;
+    if (aim_h5_read_source_energy(h5_e, &source_energy) != AIM_ERR_UNSUPPORTED ||
+        !isnan(source_energy) ||
+        aim_h5_read_spinor_basin_flag(h5_e, &spinor_basins) != AIM_ERR_UNSUPPORTED ||
+        aim_h5_read_4c_energy_operator(h5_e, &selected_operator) != AIM_ERR_UNSUPPORTED) {
+        fprintf(stderr, "FAIL (e): missing source or integration metadata\n");
+        return 1;
+    }
     if (!strip_wfx_passthrough_and_check_schema(h5_e, 1, 1)) return 1;
     if (aim_h5_to_wfx(h5_e, wfx_e2) != AIM_OK) return 1;
     aim_wfx_4c_density *d4_w = aim_wfx_4c_density_load_state(wfx_e,  1, "CI_UNRELAXED", &st);
@@ -667,8 +1045,83 @@ int main(void)
             return 1;
         }
     }
+    /* Both occupied p_x small components have norm 0.05^2/(4 alpha).
+     * Their real coefficients give zero alpha.p trace with the real s orbitals. */
+    const double expected_T = -2.0 * 10.0 * 10.0 * 2.0 * 0.05 * 0.05 / (4.0 * 3.5);
+    int32_t cp_count, atom_count;
+    if (aim_h5_run_project(ctx, h5_e, AIM_H5_IQA_ON, 0, &cp_count, &atom_count) != AIM_OK || atom_count != 1) {
+        fprintf(stderr, "FAIL: reduced-speed spinor project\n");
+        return 1;
+    }
+    aim_atom_result he_atom;
+    int32_t has_iqa, nr, nc;
+    double dc_energy;
+    if (aim_h5_read_basins(h5_e, &atom_count, &has_iqa, 1, &he_atom, NULL) != AIM_OK || !has_iqa ||
+        aim_h5_read_spinor_basin_flag(h5_e, &spinor_basins) != AIM_OK || spinor_basins != 1 ||
+        aim_h5_read_4c_energy_operator(h5_e, &selected_operator) != AIM_OK || selected_operator != AIM_4C_IQA_COULOMB ||
+        aim_h5_read_iqa_matrix(h5_e, "4c_E_coulomb", &nr, &nc, 1, &dc_energy) != AIM_OK ||
+        !(fabs(he_atom.N - 2.0) < 1e-12 && fabs(he_atom.G - expected_T) < 1e-12 &&
+          fabs(he_atom.E_IQA - dc_energy) < 1e-12)) {
+        fprintf(stderr, "FAIL: structured Dirac-Coulomb energy or reduced-speed Gaussian kinetic trace\n");
+        return 1;
+    }
     aim_wfx_4c_density_destroy(d4_w); aim_wfx_4c_density_destroy(d4_h); aim_wfx_4c_density_destroy(d4_r);
+    if (aim_h5_to_wfx(h5_e, wfx_e2) != AIM_OK || aim_wfx_to_h5(wfx_e2, h5_e) != AIM_OK ||
+        aim_h5_read_spinor_basin_flag(h5_e, &spinor_basins) != AIM_OK || spinor_basins != 1 ||
+        aim_h5_read_4c_energy_operator(h5_e, &selected_operator) != AIM_OK || selected_operator != AIM_4C_IQA_COULOMB) {
+        fprintf(stderr, "FAIL (e): WFX round trip of selected basin energy operator\n");
+        return 1;
+    }
+    /* A declared 3x3 spinor RDM cannot be reconstructed from the 2x2 arrays. */
+    {
+        hid_t f = H5Fopen(h5_e, H5F_ACC_RDWR, H5P_DEFAULT);
+        hid_t ds = f >= 0 ? H5Dopen2(f, "/rdm/kramers_1rdm/dimension", H5P_DEFAULT) : -1;
+        int32_t dimension = 3;
+        int ok = ds >= 0 && H5Dwrite(ds, H5T_NATIVE_INT32, H5S_ALL, H5S_ALL, H5P_DEFAULT, &dimension) >= 0;
+        if (ds >= 0) H5Dclose(ds);
+        if (f >= 0) H5Fclose(f);
+        if (!ok || aim_h5_to_wfx(h5_e, wfx_e2) == AIM_OK) {
+            fprintf(stderr, "FAIL (e): inconsistent Kramers 1-RDM dimensions\n");
+            return 1;
+        }
+    }
+    if (!check_4c_operator_labels(h5_e)) {
+        fprintf(stderr, "FAIL (e): UTF-8 IQA operator labels\n");
+        return 1;
+    }
     (void)remove(wfx_e); (void)remove(h5_e); (void)remove(wfx_e2);
+
+    /* At the zero-flux plane separating these two equal-exponent s densities,
+     * the one-dimensional derivative vanishes at s=0.045244384791621295.
+     * Integrating the two Gaussian tails gives the two reference populations. */
+    {
+        const double ref[2] = {1.2956979938358453, 0.7043020061641547};
+        const char *input = AIM_SOURCE_DIR "/tests/data/tilted_gaussian_pair_4c.wfx";
+        char path[1024];
+        make_scratch_path(path, sizeof(path), "aim_h5_tilted_4c.aimh5");
+        if (aim_wfx_to_h5(input, path) != AIM_OK) return 1;
+        for (int32_t mode = AIM_H5_IQA_OFF; mode <= AIM_H5_IQA_ON; ++mode) {
+            int32_t rc = aim_h5_run_project(ctx, path, mode, 0, &cp_count, &atom_count);
+            aim_atom_result pair[2];
+            aim_basin_error error[2];
+            if ((rc != AIM_OK && rc != AIM_ERR_CONVERGE) || cp_count != 3 || atom_count != 2 ||
+                aim_h5_read_basins(path, &atom_count, &has_iqa, 2, pair, error) != AIM_OK || has_iqa != mode ||
+                !(fabs(pair[0].N + pair[1].N - 2.0) < 1e-5)) {
+                fprintf(stderr, "FAIL: tilted spinor pair project status %d\n", (int)rc);
+                return 1;
+            }
+            for (int32_t a = 0; a < 2; ++a) {
+                if (pair[a].atom_index != a || !isfinite(error[a].radial_error_N) ||
+                    (fabs(pair[a].N - ref[a]) > 1e-4 &&
+                     (rc != AIM_ERR_CONVERGE || error[a].n_unconverged_panels == 0))) {
+                    fprintf(stderr, "FAIL: tilted basin %d, N=%.12g, exact=%.12g, estimate=%.4g, rc=%d\n",
+                            (int)a, pair[a].N, ref[a], error[a].radial_error_N, (int)rc);
+                    return 1;
+                }
+            }
+        }
+        (void)remove(path);
+    }
 
     /* Test (f): /integrals storage (1e S/T/Vne/Hcore/Vnn, dense & 8-fold COO ERI, Cholesky DF, real+complex AOM) */
     {
@@ -853,6 +1306,16 @@ int main(void)
         aim_cp_search_report cp_rep;
         aim_atom_result at_r[2];
         aim_basin_error err_r[2];
+        aim_basin_error sentinel[2] = {{123.0, 456.0, 789, 42}, {321.0, 654.0, 987, 24}};
+        int32_t has_errors = 0;
+        if (aim_h5_read_basin_errors_present(h5_g, &has_errors) != AIM_OK || has_errors != 1 ||
+            aim_h5_read_basins(h5_g, &n_atoms_q, NULL, 1, NULL, sentinel) != AIM_ERR_RANGE ||
+            n_atoms_q != 2 || sentinel[0].radial_error_N != 123.0 || sentinel[1].n_unconverged_panels != 24 ||
+            aim_h5_read_basins(h5_g, &n_atoms_q, NULL, -1, NULL, sentinel) != AIM_ERR_ARG ||
+            aim_h5_read_basins(h5_g, &n_atoms_q, NULL, 2, NULL, err_r) != AIM_OK) {
+            fprintf(stderr, "FAIL (g): errors-only buffer capacity or metadata\n");
+            return 1;
+        }
         if (aim_h5_read_topology(h5_g, &n_cps_q, 8, cps_r, &cp_rep) != AIM_OK ||
             cp_rep.euler != 1 || cp_rep.counts_nbrc[0] != 2 || cp_rep.counts_nbrc[1] != 1 ||
             aim_h5_read_basins(h5_g, &n_atoms_q, &has_iqa, 2, at_r, err_r) != AIM_OK ||
@@ -895,6 +1358,24 @@ int main(void)
             return 1;
         }
 
+        hid_t f = H5Fopen(h5_g, H5F_ACC_RDWR, H5P_DEFAULT);
+        int ok = f >= 0 && H5Ldelete(f, "aim/basins/radial_error_N", H5P_DEFAULT) >= 0;
+        if (f >= 0) H5Fclose(f);
+        if (!ok || aim_h5_read_basins(h5_g, &n_atoms_q, NULL, 2, NULL, err_r) != AIM_ERR_PARSE) {
+            fprintf(stderr, "FAIL (g): missing radial error column\n");
+            return 1;
+        }
+        f = H5Fopen(h5_g, H5F_ACC_RDWR, H5P_DEFAULT);
+        hid_t flag = f >= 0 ? H5Dopen2(f, "aim/basins/errors_present", H5P_DEFAULT) : -1;
+        int32_t invalid = 2;
+        ok = flag >= 0 && H5Dwrite(flag, H5T_NATIVE_INT32, H5S_ALL, H5S_ALL, H5P_DEFAULT, &invalid) >= 0;
+        if (flag >= 0) H5Dclose(flag);
+        if (f >= 0) H5Fclose(f);
+        if (!ok || aim_h5_read_basin_errors_present(h5_g, &has_errors) != AIM_ERR_PARSE ||
+            aim_h5_read_basins(h5_g, &n_atoms_q, NULL, 0, NULL, NULL) != AIM_ERR_PARSE) {
+            fprintf(stderr, "FAIL (g): malformed errors_present flag\n");
+            return 1;
+        }
         (void)remove(wfx_g); (void)remove(h5_g);
     }
 
@@ -1006,6 +1487,11 @@ int main(void)
         {
             double nl = pow(2.0 * 1.1 / 3.14159265358979323846, 0.75);
             double ns = pow(2.0 * 3.5 / 3.14159265358979323846, 0.75);
+            /* The large s component is unit normalized before its coefficient
+             * scale; the small x-Gaussian contributes 1/(4 alpha) times the
+             * corresponding normalized s-Gaussian norm. Normalize the complete
+             * 4c spinor so the declared two-electron trace is physically true. */
+            double norm4c = 1.0 / sqrt(0.99 * 0.99 + 0.05 * 0.05 / (4.0 * 3.5));
             char txt[4096];
             (void)snprintf(txt, sizeof(txt),
                 "<Title>\n 4c Multi\n</Title>\n<Keywords>\n GTO\n</Keywords>\n"
@@ -1038,7 +1524,8 @@ int main(void)
                 "<Real Part>\n 1 0 0 1\n</Real Part>\n<Imag Part>\n 0 0 0 0\n</Imag Part>\n</KRDM Block>\n"
                 "</Kramers State Specific Spinor 1-RDMs>\n"
                 "</Relativistic 4c and X2C Spinor Blocks>\n<End of WFX File>\n",
-                0.99 * nl, 0.05 * ns, 0.99 * nl, -0.05 * ns);
+                norm4c * 0.99 * nl, norm4c * 0.05 * ns,
+                norm4c * 0.99 * nl, -norm4c * 0.05 * ns);
             if (!write_text_file(wfx_4c_i, txt)) return 1;
         }
 

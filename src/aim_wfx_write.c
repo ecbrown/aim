@@ -7,92 +7,108 @@
 
 #include "aim_wfx_internal.h"
 
-/* Unfold contracted/spherical AOs into unnormalized Keith Cartesian primitives for Wide-WFN / WFX-3.0 export */
-AIM_INTERNAL int32_t aim_unfold_raw_primitives_ex(
-    const aim_wfn *wfn,
-    int32_t **ctr_out,
-    int32_t **typ_out,
-    int32_t **lxyz_out,
-    double **exp_out,
-    double **mo_prim_out,
-    double **mo_prim_im_out)
-{
-    int32_t n_terms = wfn->ao_term_off[wfn->nao];
-    int32_t *ctr = (int32_t *)calloc((size_t)n_terms, sizeof(int32_t));
-    int32_t *typ = (int32_t *)calloc((size_t)n_terms, sizeof(int32_t));
-    int32_t *lxyz = (int32_t *)calloc((size_t)(3 * n_terms), sizeof(int32_t));
-    double  *exps = (double *)calloc((size_t)n_terms, sizeof(double));
-    if (!ctr || !typ || !lxyz || !exps) {
-        free(ctr); free(typ); free(lxyz); free(exps);
-        return -1;
-    }
+#include <inttypes.h>
 
-    int32_t n_raw = 0;
+/* WFN and WFX encode primitive centers by atom index. A floating function
+ * cannot be serialized onto a different point without changing the orbital. */
+AIM_INTERNAL int32_t aim_wfx_center_index(const aim_wfn *wfn, const double center[3])
+{
+    for (int32_t a = 0; a < wfn->n_atoms; ++a) {
+        const double *xyz = wfn->atom_xyz + 3 * (size_t)a;
+        if (center[0] == xyz[0] && center[1] == xyz[1] && center[2] == xyz[2]) return a;
+    }
+    return -1;
+}
+
+typedef struct aim_wfx_raw_key {
+    const aim_prim_term *term;
+    int32_t atom, original, raw;
+} aim_wfx_raw_key;
+
+static int aim_wfx_compare_raw_key(const void *left, const void *right)
+{
+    const aim_wfx_raw_key *a = left, *b = right;
+    if (a->atom != b->atom) return a->atom < b->atom ? -1 : 1;
+    for (int k = 0; k < 3; ++k) {
+        if (a->term->exp_xyz[k] != b->term->exp_xyz[k])
+            return a->term->exp_xyz[k] < b->term->exp_xyz[k] ? -1 : 1;
+    }
+    return (a->term->alpha > b->term->alpha) - (a->term->alpha < b->term->alpha);
+}
+
+/* Return the positive primitive count on success or an AIM error code.
+ * Sorting identifies exact duplicates. Rows retain their first-occurrence
+ * order, shared with the coefficient rows in trajectory frames. */
+AIM_INTERNAL int32_t aim_unfold_raw_primitives_ex(
+    const aim_wfn *wfn, int32_t **ctr_out, int32_t **typ_out, int32_t **lxyz_out,
+    double **exp_out, double **mo_prim_out, double **mo_prim_im_out)
+{
+    if (!wfn || !ctr_out || !typ_out || !lxyz_out || !exp_out || !mo_prim_out ||
+        wfn->nao <= 0 || wfn->n_no <= 0 || wfn->n_atoms <= 0) return AIM_ERR_ARG;
+    const int32_t n_terms = wfn->ao_term_off[wfn->nao];
+    if (n_terms <= 0) return AIM_ERR_ARG;
+    if ((uintmax_t)n_terms * sizeof(aim_wfx_raw_key) > SIZE_MAX) return AIM_ERR_RANGE;
+    aim_wfx_raw_key *keys = malloc((size_t)n_terms * sizeof(*keys));
+    int32_t *map = malloc((size_t)n_terms * sizeof(*map));
+    int32_t *ctr = NULL, *typ = NULL, *lxyz = NULL;
+    double *exps = NULL, *mo_p = NULL, *mo_p_im = NULL;
+    int32_t status = AIM_ERR_NOMEM;
+    if (!keys || !map) goto fail;
     for (int32_t it = 0; it < n_terms; ++it) {
-        const aim_prim_term *t = &wfn->terms[it];
-        int32_t a_match = 0;
-        for (int32_t a = 0; a < wfn->n_atoms; ++a) {
-            double dx = t->center[0] - wfn->atom_xyz[3 * a + 0];
-            double dy = t->center[1] - wfn->atom_xyz[3 * a + 1];
-            double dz = t->center[2] - wfn->atom_xyz[3 * a + 2];
-            if (dx * dx + dy * dy + dz * dz < 1e-18) { a_match = a; break; }
-        }
-        int32_t ktype = aim_lxyz_to_keith_type(t->exp_xyz[0], t->exp_xyz[1], t->exp_xyz[2]);
-        int32_t found = -1;
-        for (int32_t r = 0; r < n_raw; ++r) {
-            if (ctr[r] == a_match && typ[r] == ktype &&
-                fabs(exps[r] - t->alpha) <= 1e-12 * (1.0 + t->alpha)) {
-                found = r;
-                break;
-            }
-        }
-        if (found < 0) {
-            ctr[n_raw] = a_match;
-            typ[n_raw] = ktype;
-            lxyz[3 * n_raw + 0] = t->exp_xyz[0];
-            lxyz[3 * n_raw + 1] = t->exp_xyz[1];
-            lxyz[3 * n_raw + 2] = t->exp_xyz[2];
-            exps[n_raw] = t->alpha;
+        const aim_prim_term *term = &wfn->terms[it];
+        int32_t atom = aim_wfx_center_index(wfn, term->center);
+        if (atom < 0) { status = AIM_ERR_UNSUPPORTED; goto fail; }
+        keys[it] = (aim_wfx_raw_key){term, atom, it, -1};
+    }
+    qsort(keys, (size_t)n_terms, sizeof(*keys), aim_wfx_compare_raw_key);
+    int32_t n_raw = 0, group = 0;
+    for (int32_t k = 0; k < n_terms; ++k) {
+        if (!k || aim_wfx_compare_raw_key(&keys[k-1], &keys[k])) {
+            group = k;
             ++n_raw;
         }
+        map[keys[k].original] = group;
     }
-
-    double *mo_p = (double *)calloc((size_t)(wfn->n_no * n_raw), sizeof(double));
-    double *mo_p_im = (mo_prim_im_out && wfn->mo_C_im)
-        ? (double *)calloc((size_t)(wfn->n_no * n_raw), sizeof(double))
-        : NULL;
-    if (!mo_p || (mo_prim_im_out && wfn->mo_C_im && !mo_p_im)) {
-        free(ctr); free(typ); free(lxyz); free(exps); free(mo_p); free(mo_p_im);
-        return -1;
+    if ((uintmax_t)n_raw * 3 * sizeof(*lxyz) > SIZE_MAX ||
+        (size_t)wfn->n_no > SIZE_MAX / sizeof(*mo_p) / (size_t)n_raw) {
+        status = AIM_ERR_RANGE;
+        goto fail;
     }
+    const size_t count = (size_t)wfn->n_no * (size_t)n_raw;
+    ctr = malloc((size_t)n_raw * sizeof(*ctr));
+    typ = malloc((size_t)n_raw * sizeof(*typ));
+    lxyz = malloc(3 * (size_t)n_raw * sizeof(*lxyz));
+    exps = malloc((size_t)n_raw * sizeof(*exps));
+    mo_p = calloc(count, sizeof(*mo_p));
+    if (mo_prim_im_out && wfn->mo_C_im) mo_p_im = calloc(count, sizeof(*mo_p_im));
+    if (!ctr || !typ || !lxyz || !exps || !mo_p || (mo_prim_im_out && wfn->mo_C_im && !mo_p_im)) goto fail;
+    int32_t next_raw = 0;
     for (int32_t mu = 0; mu < wfn->nao; ++mu) {
         for (int32_t it = wfn->ao_term_off[mu]; it < wfn->ao_term_off[mu + 1]; ++it) {
             const aim_prim_term *t = &wfn->terms[it];
-            int32_t a_match = 0;
-            for (int32_t a = 0; a < wfn->n_atoms; ++a) {
-                double dx = t->center[0] - wfn->atom_xyz[3 * a + 0];
-                double dy = t->center[1] - wfn->atom_xyz[3 * a + 1];
-                double dz = t->center[2] - wfn->atom_xyz[3 * a + 2];
-                if (dx * dx + dy * dy + dz * dz < 1e-18) { a_match = a; break; }
-            }
-            int32_t ktype = aim_lxyz_to_keith_type(t->exp_xyz[0], t->exp_xyz[1], t->exp_xyz[2]);
-            int32_t r_idx = 0;
-            for (int32_t r = 0; r < n_raw; ++r) {
-                if (ctr[r] == a_match && typ[r] == ktype &&
-                    fabs(exps[r] - t->alpha) <= 1e-12 * (1.0 + t->alpha)) {
-                    r_idx = r;
-                    break;
-                }
+            aim_wfx_raw_key *key = &keys[map[it]];
+            if (key->raw < 0) {
+                int32_t r = next_raw++;
+                key->raw = r;
+                ctr[r] = key->atom;
+                typ[r] = aim_lxyz_to_keith_type(t->exp_xyz[0], t->exp_xyz[1], t->exp_xyz[2]);
+                if (typ[r] < 1) { status = AIM_ERR_UNSUPPORTED; goto fail; }
+                memcpy(lxyz + 3 * (size_t)r, t->exp_xyz, 3 * sizeof(*lxyz));
+                exps[r] = t->alpha;
             }
             for (int32_t im = 0; im < wfn->n_no; ++im) {
-                mo_p[(size_t)im * n_raw + r_idx] += wfn->no_C[(size_t)im * wfn->nao + mu] * t->weight;
-                if (mo_p_im) {
-                    mo_p_im[(size_t)im * n_raw + r_idx] += wfn->mo_C_im[(size_t)im * wfn->nao + mu] * t->weight;
-                }
+                size_t raw = (size_t)im * (size_t)n_raw + (size_t)key->raw;
+                size_t ao = (size_t)im * (size_t)wfn->nao + (size_t)mu;
+                mo_p[raw] += wfn->no_C[ao] * t->weight;
+                if (mo_p_im) mo_p_im[raw] += wfn->mo_C_im[ao] * t->weight;
             }
         }
     }
-
+    if (!aim_all_finite(mo_p, count) || (mo_p_im && !aim_all_finite(mo_p_im, count))) {
+        status = AIM_ERR_RANGE;
+        goto fail;
+    }
+    free(keys); free(map);
     *ctr_out = ctr;
     *typ_out = typ;
     *lxyz_out = lxyz;
@@ -100,6 +116,9 @@ AIM_INTERNAL int32_t aim_unfold_raw_primitives_ex(
     *mo_prim_out = mo_p;
     if (mo_prim_im_out) *mo_prim_im_out = mo_p_im;
     return n_raw;
+fail:
+    free(keys); free(map); free(ctr); free(typ); free(lxyz); free(exps); free(mo_p); free(mo_p_im);
+    return status;
 }
 
 #ifdef AIM_HAVE_HDF5
@@ -110,17 +129,6 @@ AIM_INTERNAL int32_t aim_wfx_unfold_raw_primitives_internal(
     return aim_unfold_raw_primitives_ex(wfn, ctr_out, typ_out, lxyz_out, exp_out, mo_prim_re_out, mo_prim_im_out);
 }
 #endif
-
-static int32_t aim_unfold_raw_primitives(
-    const aim_wfn *wfn,
-    int32_t **ctr_out,
-    int32_t **typ_out,
-    int32_t **lxyz_out,
-    double **exp_out,
-    double **mo_prim_out)
-{
-    return aim_unfold_raw_primitives_ex(wfn, ctr_out, typ_out, lxyz_out, exp_out, mo_prim_out, NULL);
-}
 
 /* The files hold orbitals and occupations only. A reader must not derive an exchange number from them if this
  * handle has none, or has a pair density they cannot carry. */
@@ -135,9 +143,22 @@ int32_t aim_wfn_write_wide_wfn(const aim_wfn *wfn, const char *path)
 {
     if (!wfn || !path) return AIM_ERR_ARG;
     int32_t *ctr = NULL, *typ = NULL, *lxyz = NULL;
-    double *exps = NULL, *mo_p = NULL;
-    int32_t n_raw = aim_unfold_raw_primitives(wfn, &ctr, &typ, &lxyz, &exps, &mo_p);
-    if (n_raw <= 0) return AIM_ERR_NOMEM;
+    if (wfn->n_edf > 0) return AIM_ERR_UNSUPPORTED;
+    double *exps = NULL, *mo_p = NULL, *mo_p_im = NULL;
+    int32_t n_raw = aim_unfold_raw_primitives_ex(wfn, &ctr, &typ, &lxyz, &exps, &mo_p, &mo_p_im);
+    if (n_raw < 0) return n_raw;
+    int representable = 1;
+    for (int32_t i = 0; representable && i < n_raw; ++i)
+        representable = typ[i] <= AIM_KEITH_MAX_WFX_TYPE;
+    if (mo_p_im) {
+        const size_t count = (size_t)wfn->n_no * (size_t)n_raw;
+        for (size_t i = 0; representable && i < count; ++i) representable = mo_p_im[i] == 0.0;
+        free(mo_p_im);
+    }
+    if (!representable) {
+        free(ctr); free(typ); free(lxyz); free(exps); free(mo_p);
+        return AIM_ERR_UNSUPPORTED;
+    }
 
     FILE *fp = fopen(path, "wb");
     if (!fp) {
@@ -147,9 +168,9 @@ int32_t aim_wfn_write_wide_wfn(const aim_wfn *wfn, const char *path)
     fprintf(fp, "WIDE WFN — AIM Free-Form Arbitrary-Width Wavefunction\n");
     fprintf(fp, "GAUSSIAN %d MOL ORBITALS %d PRIMITIVES %d NUCLEI\n", wfn->n_no, n_raw, wfn->n_atoms);
     for (int32_t a = 0; a < wfn->n_atoms; ++a) {
-        fprintf(fp, "  ATOM %d (CENTRE %d) %.16e %.16e %.16e CHARGE = %.10f\n",
+        fprintf(fp, "  ATOM %d (CENTRE %d) %.16e %.16e %.16e CHARGE = %.16e\n",
                 a + 1, a + 1,
-                wfn->atom_xyz[3 * a + 0], wfn->atom_xyz[3 * a + 1], wfn->atom_xyz[3 * a + 2],
+                wfn->atom_xyz[3 * (size_t)a + 0], wfn->atom_xyz[3 * (size_t)a + 1], wfn->atom_xyz[3 * (size_t)a + 2],
                 wfn->atomic_Z[a]);
     }
     for (int32_t i = 0; i < n_raw; ++i) {
@@ -177,9 +198,10 @@ int32_t aim_wfn_write_wide_wfn(const aim_wfn *wfn, const char *path)
     }
     fprintf(fp, "END DATA\n");
     if (aim_pair_density_is_lost(wfn)) fprintf(fp, "AIM PAIR_DENSITY UNAVAILABLE\n");
-    fclose(fp);
+    int failed = ferror(fp);
+    if (fclose(fp) != 0) failed = 1;
     free(ctr); free(typ); free(lxyz); free(exps); free(mo_p);
-    return AIM_OK;
+    return failed ? AIM_ERR_IO : AIM_OK;
 }
 
 static const char *aim_em_env_name(int32_t env)
@@ -204,11 +226,11 @@ static void aim_wfx_write_freq_section(
         const aim_freq_rdm_block *blk = &blocks[b];
         size_t d = (size_t)blk->dim;
         size_t n_elems = is_2rdm ? (d * d * d * d) : (d * d);
-        fprintf(fp, "<%s>\n %s %.15e %.15e %d %d\n <Real Part>\n",
+        fprintf(fp, "<%s>\n %s %.16e %.16e %d %d\n <Real Part>\n",
                 blk_name, blk->label[0] ? blk->label : "RESP", blk->omega_au, blk->damping_au,
                 blk->is_4c ? 1 : 0, blk->dim);
         for (size_t k = 0; k < n_elems; ++k) {
-            fprintf(fp, " %.15e%s", blk->re ? blk->re[k] : 0.0, (k % 5 == 4 || k == n_elems - 1) ? "\n" : "");
+            fprintf(fp, " %.16e%s", blk->re ? blk->re[k] : 0.0, (k % 5 == 4 || k == n_elems - 1) ? "\n" : "");
         }
         fprintf(fp, " </Real Part>\n");
         if (blk->im) {
@@ -219,7 +241,7 @@ static void aim_wfx_write_freq_section(
             if (has_nz) {
                 fprintf(fp, " <Imag Part>\n");
                 for (size_t k = 0; k < n_elems; ++k) {
-                    fprintf(fp, " %.15e%s", blk->im[k], (k % 5 == 4 || k == n_elems - 1) ? "\n" : "");
+                    fprintf(fp, " %.16e%s", blk->im[k], (k % 5 == 4 || k == n_elems - 1) ? "\n" : "");
                 }
                 fprintf(fp, " </Imag Part>\n");
             }
@@ -231,21 +253,24 @@ static void aim_wfx_write_freq_section(
 
 static void aim_wfx_write_em_and_meta(FILE *fp, const aim_wfn *wfn)
 {
+    if (wfn->c_light > 0.0 && wfn->c_light != AIM_C_AU) {
+        fprintf(fp, "<Speed of Light au>\n %.17g\n</Speed of Light au>\n", wfn->c_light);
+    }
     int any_eb = 0;
     for (int k = 0; k < 3; ++k) {
         if (wfn->ext_efield[k] != 0.0 || wfn->ext_bfield[k] != 0.0) any_eb = 1;
     }
     if (wfn->has_ext_field_frame || any_eb) {
-        fprintf(fp, "<External Electromagnetic Fields>\n %.15e %.15e %.15e\n %.15e %.15e %.15e\n</External Electromagnetic Fields>\n",
+        fprintf(fp, "<External Electromagnetic Fields>\n %.16e %.16e %.16e\n %.16e %.16e %.16e\n</External Electromagnetic Fields>\n",
                 wfn->ext_efield[0], wfn->ext_efield[1], wfn->ext_efield[2],
                 wfn->ext_bfield[0], wfn->ext_bfield[1], wfn->ext_bfield[2]);
     }
     if (wfn->em_has_gauge_origin) {
-        fprintf(fp, "<Field Gauge Origin>\n %.15e %.15e %.15e\n</Field Gauge Origin>\n",
+        fprintf(fp, "<Field Gauge Origin>\n %.16e %.16e %.16e\n</Field Gauge Origin>\n",
                 wfn->em_gauge_origin[0], wfn->em_gauge_origin[1], wfn->em_gauge_origin[2]);
     }
     if (wfn->em_has_vec_potential) {
-        fprintf(fp, "<External Vector Potential>\n %.15e %.15e %.15e\n</External Vector Potential>\n",
+        fprintf(fp, "<External Vector Potential>\n %.16e %.16e %.16e\n</External Vector Potential>\n",
                 wfn->em_vec_potential[0], wfn->em_vec_potential[1], wfn->em_vec_potential[2]);
     }
     if (wfn->em_london_giao) {
@@ -258,7 +283,7 @@ static void aim_wfx_write_em_and_meta(FILE *fp, const aim_wfn *wfn)
     if (wfn->nuclear_vel) {
         fprintf(fp, "<Nuclear Velocities>\n");
         for (int32_t a = 0; a < wfn->n_atoms; ++a) {
-            fprintf(fp, " %.15e %.15e %.15e\n",
+            fprintf(fp, " %.16e %.16e %.16e\n",
                     wfn->nuclear_vel[3 * a + 0], wfn->nuclear_vel[3 * a + 1], wfn->nuclear_vel[3 * a + 2]);
         }
         fprintf(fp, "</Nuclear Velocities>\n");
@@ -267,14 +292,14 @@ static void aim_wfx_write_em_and_meta(FILE *fp, const aim_wfn *wfn)
         fprintf(fp, "<Frequency Dependent Electromagnetic Fields>\n %d\n", wfn->em_n_pulse_modes);
         for (int32_t m = 0; m < wfn->em_n_pulse_modes; ++m) {
             const aim_em_pulse_mode *pm = &wfn->em_pulse_modes[m];
-            fprintf(fp, "<EM Mode>\n %s %.15e %.15e %.15e %.15e %.15e\n",
+            fprintf(fp, "<EM Mode>\n %s %.16e %.16e %.16e %.16e %.16e\n",
                     aim_em_env_name(pm->envelope),
                     pm->omega_au, pm->damping_au, pm->t0_au, pm->duration_au, pm->phase_rad);
-            fprintf(fp, " %.15e %.15e %.15e %.15e %.15e %.15e\n",
+            fprintf(fp, " %.16e %.16e %.16e %.16e %.16e %.16e\n",
                     pm->e_re[0], pm->e_re[1], pm->e_re[2], pm->e_im[0], pm->e_im[1], pm->e_im[2]);
-            fprintf(fp, " %.15e %.15e %.15e %.15e %.15e %.15e\n",
+            fprintf(fp, " %.16e %.16e %.16e %.16e %.16e %.16e\n",
                     pm->b_re[0], pm->b_re[1], pm->b_re[2], pm->b_im[0], pm->b_im[1], pm->b_im[2]);
-            fprintf(fp, " %.15e %.15e %.15e %.15e %.15e %.15e\n</EM Mode>\n",
+            fprintf(fp, " %.16e %.16e %.16e %.16e %.16e %.16e\n</EM Mode>\n",
                     pm->a_re[0], pm->a_re[1], pm->a_re[2], pm->a_im[0], pm->a_im[1], pm->a_im[2]);
         }
         fprintf(fp, "</Frequency Dependent Electromagnetic Fields>\n");
@@ -283,13 +308,342 @@ static void aim_wfx_write_em_and_meta(FILE *fp, const aim_wfn *wfn)
     aim_wfx_write_freq_section(fp, "Frequency Response 2-RDMs", "FRDM2 Block", 1, wfn->n_freq2, wfn->freq2_blocks);
 }
 
+static void aim_wfx_write_identity_text(FILE *fp, const char *tag, const char *value)
+{
+    if (!value) return;
+    fprintf(fp, "<%s>\n ", tag);
+    for (const unsigned char *p = (const unsigned char *)value; *p; ++p) {
+        switch (*p) {
+        case '&': fputs("&amp;", fp); break;
+        case '<': fputs("&lt;", fp); break;
+        case '>': fputs("&gt;", fp); break;
+        case '"': fputs("&quot;", fp); break;
+        case '\'': fputs("&apos;", fp); break;
+        default: fputc((int)*p, fp); break;
+        }
+    }
+    fprintf(fp, "\n</%s>\n", tag);
+}
+
+static void aim_wfx_write_text_value(FILE *fp, const char *tag, const char *value)
+{
+    fprintf(fp, "<%s>\n ", tag);
+    if (value) {
+        for (const unsigned char *p = (const unsigned char *)value; *p; ++p) {
+            switch (*p) {
+            case '&': fputs("&amp;", fp); break;
+            case '<': fputs("&lt;", fp); break;
+            case '>': fputs("&gt;", fp); break;
+            case '"': fputs("&quot;", fp); break;
+            case '\'': fputs("&apos;", fp); break;
+            default: fputc((int)*p, fp); break;
+            }
+        }
+    }
+    fprintf(fp, "\n</%s>\n", tag);
+}
+
+static void aim_wfx_write_reals_value(FILE *fp, const char *tag, size_t count, const double *values)
+{
+    fprintf(fp, "<%s>\n", tag);
+    for (size_t i = 0u; i < count; ++i)
+        fprintf(fp, " %.17e%s", values[i], (i % 4u == 3u || i + 1u == count) ? "\n" : "");
+    fprintf(fp, "</%s>\n", tag);
+}
+
+static void aim_wfx_write_u64_values(FILE *fp, const char *tag, size_t count, const uint64_t *values)
+{
+    fprintf(fp, "<%s>\n", tag);
+    for (size_t i = 0u; i < count; ++i)
+        fprintf(fp, " %" PRIu64 "%s", values[i], (i % 8u == 7u || i + 1u == count) ? "\n" : "");
+    fprintf(fp, "</%s>\n", tag);
+}
+
+static void aim_wfx_write_state_record(FILE *fp, const aim_rdm_archive *archive, const aim_rdm_state *state)
+{
+    fprintf(fp, "<AIM State Identity Record>\n<AIM State ID>\n %" PRId64 "\n</AIM State ID>\n", state->state_id);
+    aim_wfx_write_identity_text(fp, "AIM Producer", state->producer);
+    aim_wfx_write_identity_text(fp, "AIM Method", state->method);
+    fprintf(fp, "<AIM Has Native Root>\n %d\n</AIM Has Native Root>\n", state->has_native_root);
+    if (state->has_native_root) {
+        fprintf(fp, "<AIM Native Root>\n %" PRId64 "\n</AIM Native Root>\n", state->native_root);
+        fprintf(fp, "<AIM Native Root Index Base>\n %d\n</AIM Native Root Index Base>\n", state->root_index_base);
+        fprintf(fp, "<AIM Native Root Resolved>\n %d\n</AIM Native Root Resolved>\n", state->root_resolved);
+    }
+    aim_wfx_write_identity_text(fp, "AIM State Symmetry", state->symmetry);
+    aim_wfx_write_identity_text(fp, "AIM State Spin Sector", state->spin_sector);
+    fprintf(fp, "<AIM Has State Multiplicity>\n %d\n</AIM Has State Multiplicity>\n", state->has_multiplicity);
+    if (state->has_multiplicity)
+        fprintf(fp, "<AIM State Multiplicity>\n %d\n</AIM State Multiplicity>\n", state->multiplicity);
+    fprintf(fp, "<AIM Has State Spin Projection>\n %d\n</AIM Has State Spin Projection>\n",
+            state->has_spin_projection);
+    if (state->has_spin_projection)
+        fprintf(fp, "<AIM State Spin Projection>\n %.17e\n</AIM State Spin Projection>\n", state->spin_projection);
+    aim_wfx_write_identity_text(fp, "AIM State Label", state->label);
+    fprintf(fp, "<AIM Has State Energy>\n %d\n</AIM Has State Energy>\n", state->has_energy);
+    if (state->has_energy)
+        fprintf(fp, "<AIM State Energy Hartree>\n %.17e\n</AIM State Energy Hartree>\n", state->energy);
+    fprintf(fp, "<AIM Has Ensemble ID>\n %d\n</AIM Has Ensemble ID>\n", state->has_ensemble_id);
+    if (state->has_ensemble_id)
+        fprintf(fp, "<AIM Ensemble ID>\n %" PRId64 "\n</AIM Ensemble ID>\n", state->ensemble_id);
+    aim_wfx_write_identity_text(fp, "AIM Ensemble Label", state->ensemble_label);
+    fprintf(fp, "<AIM Has Ensemble Member>\n %d\n</AIM Has Ensemble Member>\n", state->has_ensemble_member);
+    if (state->has_ensemble_member)
+        fprintf(fp, "<AIM Ensemble Member>\n %d\n</AIM Ensemble Member>\n", state->ensemble_member);
+    fprintf(fp, "<AIM Has Ensemble Weight>\n %d\n</AIM Has Ensemble Weight>\n", state->has_ensemble_weight);
+    if (state->has_ensemble_weight)
+        fprintf(fp, "<AIM Ensemble Weight>\n %.17e\n</AIM Ensemble Weight>\n", state->ensemble_weight);
+    fprintf(fp, "<AIM State Solved>\n %d\n</AIM State Solved>\n", state->solved);
+    fprintf(fp, "<AIM State Converged>\n %d\n</AIM State Converged>\n", state->converged);
+    fprintf(fp, "<AIM State Selected>\n %d\n</AIM State Selected>\n", state->selected);
+    aim_wfx_write_identity_text(fp, "AIM State Data Status", state->data_status);
+    for (size_t i = 0u; i < aim_rdm_archive_wfx_link_count(archive); ++i) {
+        aim_rdm_wfx_link link;
+        if (aim_rdm_archive_wfx_link_info(archive, i, &link) != AIM_OK || link.state_id != state->state_id) continue;
+        fprintf(fp, "<AIM RDM Block Link>\n");
+        fprintf(fp, "<AIM RDM Record ID>\n %" PRId64 "\n</AIM RDM Record ID>\n", link.record_id);
+        fprintf(fp, "<AIM RDM Rank>\n %" PRIu64 "\n</AIM RDM Rank>\n", link.rank);
+        aim_wfx_write_identity_text(fp, "AIM Density Kind", link.density_kind);
+        fprintf(fp, "<AIM WFX State Ordinal>\n %d\n</AIM WFX State Ordinal>\n", link.wfx_ordinal);
+        aim_wfx_write_identity_text(fp, "AIM RDM Storage", link.storage);
+        fprintf(fp, "</AIM RDM Block Link>\n");
+    }
+    fprintf(fp, "</AIM State Identity Record>\n");
+}
+
+static int aim_wfx_rdm_map_matches_primary(const aim_rdm_archive *archive,
+                                          const aim_rdm_basis_map *map,
+                                          int32_t n_prim, int32_t n_mo,
+                                          const double *mo_prim, const double *mo_prim_im)
+{
+    if (!archive || !map || !mo_prim || n_prim <= 0 || n_mo <= 0 ||
+        map->n_parent_functions != (uint64_t)n_prim || map->n_functions != (uint64_t)n_mo ||
+        map->n_parent_functions > (uint64_t)(SIZE_MAX / (size_t)map->n_functions)) return 0;
+    int64_t selected_state_id = -1;
+    size_t selected_count = 0u;
+    for (size_t i = 0u; i < aim_rdm_archive_state_count(archive); ++i) {
+        aim_rdm_state state;
+        if (aim_rdm_archive_state_info(archive, i, &state) != AIM_OK) return 0;
+        if (state.selected) { selected_state_id = state.state_id; ++selected_count; }
+    }
+    if (selected_count != 1u || (map->state_id >= 0 && map->state_id != selected_state_id)) return 0;
+    if (mo_prim_im) {
+        for (size_t i = 0u; i < (size_t)n_prim * (size_t)n_mo; ++i)
+            if (mo_prim_im[i] != 0.0) return 0;
+    }
+    size_t n_values = (size_t)n_prim * (size_t)n_mo;
+    for (int32_t mo = 0; mo < n_mo; ++mo) {
+        for (int32_t prim = 0; prim < n_prim; ++prim) {
+            size_t map_i = (size_t)prim * (size_t)n_mo + (size_t)mo;
+            size_t wfx_i = (size_t)mo * (size_t)n_prim + (size_t)prim;
+            if (map_i >= n_values || map->coefficients_real[map_i] != mo_prim[wfx_i] ||
+                (map->coefficients_imag && map->coefficients_imag[map_i] != 0.0)) return 0;
+        }
+    }
+    return 1;
+}
+
+static int32_t aim_wfx_write_rdm_archive(FILE *fp, const aim_wfn *wfn,
+                                         int32_t n_prim, const double *mo_prim,
+                                         const double *mo_prim_im)
+{
+    const aim_rdm_archive *archive = wfn->rdm_archive;
+    if (!archive) return AIM_OK;
+    const char *orbital_basis_id = NULL;
+    if (aim_rdm_archive_get_wfx_orbital_basis_id(archive, &orbital_basis_id) == AIM_OK) {
+        for (size_t i = 0u; i < aim_rdm_archive_basis_map_count(archive); ++i) {
+            aim_rdm_basis_map map;
+            if (aim_rdm_archive_basis_map_info(archive, i, &map) != AIM_OK) return AIM_ERR_PARSE;
+            if (strcmp(map.basis_id, orbital_basis_id) != 0 ||
+                !aim_wfx_rdm_map_matches_primary(archive, &map, n_prim, wfn->n_no, mo_prim, mo_prim_im)) continue;
+            aim_wfx_write_identity_text(fp, "AIM RDM WFX Orbital Basis ID", orbital_basis_id);
+            fprintf(fp, "<Extended MO Count>\n %d\n</Extended MO Count>\n", wfn->n_no);
+            fprintf(fp, "<Extended MO Primitive Coefficients>\n");
+            for (int32_t mo = 0; mo < wfn->n_no; ++mo) {
+                fprintf(fp, "<MO Number>\n %d\n</MO Number>\n", mo + 1);
+                for (int32_t prim = 0; prim < n_prim; ++prim) {
+                    size_t offset = (size_t)mo * (size_t)n_prim + (size_t)prim;
+                    fprintf(fp, " %.17e%s", mo_prim[offset], (prim % 5 == 4 || prim + 1 == n_prim) ? "\n" : "");
+                }
+            }
+            fprintf(fp, "</Extended MO Primitive Coefficients>\n");
+            break;
+        }
+    }
+    if (aim_rdm_archive_state_count(archive) > 0u) {
+        fprintf(fp, "<AIM RDM State Catalog>\n");
+        for (size_t i = 0u; i < aim_rdm_archive_state_count(archive); ++i) {
+            aim_rdm_state state;
+            if (aim_rdm_archive_state_info(archive, i, &state) != AIM_OK) return AIM_ERR_PARSE;
+            aim_wfx_write_state_record(fp, archive, &state);
+        }
+        fprintf(fp, "</AIM RDM State Catalog>\n");
+    }
+    if (aim_rdm_archive_basis_root_count(archive) || aim_rdm_archive_basis_map_count(archive)) {
+        fprintf(fp, "<AIM RDM Basis Maps>\n");
+        for (size_t i = 0u; i < aim_rdm_archive_basis_root_count(archive); ++i) {
+            aim_rdm_basis_root root;
+            if (aim_rdm_archive_basis_root_info(archive, i, &root) != AIM_OK) return AIM_ERR_PARSE;
+            fprintf(fp, "<AIM RDM Basis Root>\n");
+            aim_wfx_write_identity_text(fp, "AIM RDM Basis ID", root.basis_id);
+            fprintf(fp, "<AIM RDM Basis Function Count>\n %" PRIu64 "\n</AIM RDM Basis Function Count>\n",
+                    root.n_functions);
+            fprintf(fp, "</AIM RDM Basis Root>\n");
+        }
+        for (size_t i = 0u; i < aim_rdm_archive_basis_map_count(archive); ++i) {
+            aim_rdm_basis_map map;
+            if (aim_rdm_archive_basis_map_info(archive, i, &map) != AIM_OK) return AIM_ERR_PARSE;
+            size_t n_values = (size_t)map.n_parent_functions * (size_t)map.n_functions;
+            fprintf(fp, "<AIM RDM Basis Map>\n");
+            aim_wfx_write_identity_text(fp, "AIM RDM Basis ID", map.basis_id);
+            aim_wfx_write_identity_text(fp, "AIM RDM Parent Basis ID", map.parent_basis_id);
+            fprintf(fp, "<AIM State ID>\n %" PRId64 "\n</AIM State ID>\n", map.state_id);
+            fprintf(fp, "<AIM RDM Parent Function Count>\n %" PRIu64 "\n</AIM RDM Parent Function Count>\n",
+                    map.n_parent_functions);
+            fprintf(fp, "<AIM RDM Function Count>\n %" PRIu64 "\n</AIM RDM Function Count>\n", map.n_functions);
+            aim_wfx_write_reals_value(fp, "AIM RDM Coefficients Real", n_values, map.coefficients_real);
+            if (map.coefficients_imag)
+                aim_wfx_write_reals_value(fp, "AIM RDM Coefficients Imag", n_values, map.coefficients_imag);
+            if (map.active_to_parent)
+                aim_wfx_write_u64_values(fp, "AIM Active-to-Parent Map", (size_t)map.n_functions, map.active_to_parent);
+            fprintf(fp, "</AIM RDM Basis Map>\n");
+        }
+        fprintf(fp, "</AIM RDM Basis Maps>\n");
+    }
+    if (aim_rdm_archive_record_count(archive)) {
+        fprintf(fp, "<AIM RDM Tensor Blocks>\n");
+        for (size_t i = 0u; i < aim_rdm_archive_record_count(archive); ++i) {
+            aim_rdm_record record;
+            if (aim_rdm_archive_record_info(archive, i, &record) != AIM_OK) return AIM_ERR_PARSE;
+            fprintf(fp, "<AIM RDM Tensor Block>\n");
+            fprintf(fp, "<AIM RDM Record ID>\n %" PRId64 "\n</AIM RDM Record ID>\n", record.record_id);
+            fprintf(fp, "<AIM Bra State ID>\n %" PRId64 "\n</AIM Bra State ID>\n", record.bra_state_id);
+            fprintf(fp, "<AIM Ket State ID>\n %" PRId64 "\n</AIM Ket State ID>\n", record.ket_state_id);
+            fprintf(fp, "<AIM RDM Rank>\n %" PRIu64 "\n</AIM RDM Rank>\n", record.rank);
+            for (size_t axis = 0u; axis < record.n_axes; ++axis) {
+                aim_wfx_write_identity_text(fp, "AIM RDM Species Axis", record.species_by_axis[axis]);
+                aim_wfx_write_identity_text(fp, "AIM RDM Basis Axis", record.basis_by_axis[axis]);
+                aim_wfx_write_text_value(fp, "AIM RDM Spin Component Axis", record.spin_component_by_axis[axis]);
+                fprintf(fp, "<AIM RDM Axis Dimension>\n %" PRIu64 "\n</AIM RDM Axis Dimension>\n",
+                        record.dimensions[axis]);
+            }
+            aim_wfx_write_identity_text(fp, "AIM RDM Density Kind", record.density_kind);
+            aim_wfx_write_identity_text(fp, "AIM RDM Normalization", record.normalization);
+            aim_wfx_write_identity_text(fp, "AIM RDM Basis Scope", record.basis_scope);
+            aim_wfx_write_identity_text(fp, "AIM RDM Representation", record.representation);
+            aim_wfx_write_identity_text(fp, "AIM RDM Index Convention", record.index_convention);
+            aim_wfx_write_identity_text(fp, "AIM RDM Source Index Convention", record.source_index_convention);
+            if (record.source_axis_permutation)
+                aim_wfx_write_u64_values(fp, "AIM RDM Source Axis Permutation", record.n_axes,
+                                         record.source_axis_permutation);
+            aim_wfx_write_identity_text(fp, "AIM RDM Metric Convention", record.metric_convention);
+            aim_wfx_write_identity_text(fp, "AIM RDM Label", record.label);
+            fprintf(fp, "<AIM RDM Has Trace>\n %d\n</AIM RDM Has Trace>\n", record.has_trace);
+            if (record.has_trace) {
+                double trace[2] = {record.trace_real, record.trace_imag};
+                aim_wfx_write_reals_value(fp, "AIM RDM Trace", 2u, trace);
+            }
+            fprintf(fp, "<AIM RDM Has Expected Trace>\n %d\n</AIM RDM Has Expected Trace>\n",
+                    record.has_expected_trace);
+            if (record.has_expected_trace) {
+                double trace[2] = {record.expected_trace_real, record.expected_trace_imag};
+                aim_wfx_write_reals_value(fp, "AIM RDM Expected Trace", 2u, trace);
+            }
+            fprintf(fp, "<AIM RDM Trace Tolerance>\n %.17e\n</AIM RDM Trace Tolerance>\n", record.trace_tolerance);
+            fprintf(fp, "<AIM RDM Trace Verified>\n %d\n</AIM RDM Trace Verified>\n", record.trace_verified);
+            aim_wfx_write_reals_value(fp, "AIM RDM Real Values", record.value_count, record.real_values);
+            if (record.imag_values)
+                aim_wfx_write_reals_value(fp, "AIM RDM Imag Values", record.value_count, record.imag_values);
+            fprintf(fp, "</AIM RDM Tensor Block>\n");
+        }
+        fprintf(fp, "</AIM RDM Tensor Blocks>\n");
+    }
+    if (aim_rdm_archive_coverage_count(archive)) {
+        fprintf(fp, "<AIM RDM Coverage>\n");
+        for (size_t i = 0u; i < aim_rdm_archive_coverage_count(archive); ++i) {
+            aim_rdm_coverage coverage;
+            if (aim_rdm_archive_coverage_info(archive, i, &coverage) != AIM_OK) return AIM_ERR_PARSE;
+            fprintf(fp, "<AIM RDM Coverage Record>\n");
+            fprintf(fp, "<AIM State ID>\n %" PRId64 "\n</AIM State ID>\n", coverage.state_id);
+            fprintf(fp, "<AIM RDM Rank>\n %" PRIu64 "\n</AIM RDM Rank>\n", coverage.rank);
+            for (size_t leg = 0u; leg < coverage.species_count; ++leg)
+                aim_wfx_write_identity_text(fp, "AIM RDM Species Leg", coverage.species_by_leg[leg]);
+            aim_wfx_write_identity_text(fp, "AIM Density Kind", coverage.density_kind);
+            aim_wfx_write_identity_text(fp, "AIM RDM Coverage Status", coverage.status);
+            aim_wfx_write_identity_text(fp, "AIM RDM Coverage Reason", coverage.reason);
+            fprintf(fp, "</AIM RDM Coverage Record>\n");
+        }
+        fprintf(fp, "</AIM RDM Coverage>\n");
+    }
+    return ferror(fp) ? AIM_ERR_IO : AIM_OK;
+}
+
+static int aim_wfx_basis_shell_archive_valid(const aim_wfn *wfn)
+{
+    if (wfn->n_basis_shells == 0) return 1;
+    if (wfn->n_basis_shells < 0 || wfn->n_basis_shell_primitives <= 0 ||
+        !wfn->basis_shell_center || !wfn->basis_shell_l || !wfn->basis_shell_cart ||
+        !wfn->basis_shell_group || !wfn->basis_shell_coeffs_normalized ||
+        !wfn->basis_shell_prim_off || !wfn->basis_shell_exponents || !wfn->basis_shell_coefficients ||
+        wfn->basis_shell_prim_off[0] != 0 ||
+        wfn->basis_shell_prim_off[wfn->n_basis_shells] != wfn->n_basis_shell_primitives ||
+        !aim_alphas_ok(wfn->basis_shell_exponents, (size_t)wfn->n_basis_shell_primitives) ||
+        !aim_all_finite(wfn->basis_shell_coefficients, (size_t)wfn->n_basis_shell_primitives)) return 0;
+    for (int32_t i = 0; i < wfn->n_basis_shells; ++i) {
+        int32_t p0 = wfn->basis_shell_prim_off[i], p1 = wfn->basis_shell_prim_off[i + 1];
+        if (p0 < 0 || p1 <= p0 || p1 > wfn->n_basis_shell_primitives ||
+            wfn->basis_shell_center[i] < 0 || wfn->basis_shell_center[i] >= wfn->n_atoms ||
+            wfn->basis_shell_l[i] < 0 || wfn->basis_shell_l[i] > AIM_MAX_ANGULAR_MOMENTUM ||
+            (wfn->basis_shell_cart[i] != 0 && wfn->basis_shell_cart[i] != 1) ||
+            wfn->basis_shell_group[i] < 0 ||
+            (wfn->basis_shell_coeffs_normalized[i] != 0 && wfn->basis_shell_coeffs_normalized[i] != 1)) return 0;
+    }
+    return 1;
+}
+
+static int aim_wfx_write_basis_shell_archive(FILE *fp, const aim_wfn *wfn)
+{
+    if (!aim_wfx_basis_shell_archive_valid(wfn)) return 0;
+    if (wfn->n_basis_shells == 0) return 1;
+    fprintf(fp, "<AIM Basis Shell Record Count>\n %d\n</AIM Basis Shell Record Count>\n", wfn->n_basis_shells);
+    fprintf(fp, "<AIM Basis Shell Records>\n");
+    for (int32_t i = 0; i < wfn->n_basis_shells; ++i) {
+        int32_t p0 = wfn->basis_shell_prim_off[i], p1 = wfn->basis_shell_prim_off[i + 1];
+        fprintf(fp, " %d %d %d %d %d %d\n", wfn->basis_shell_center[i] + 1,
+                wfn->basis_shell_l[i], wfn->basis_shell_cart[i], wfn->basis_shell_group[i],
+                wfn->basis_shell_coeffs_normalized[i], p1 - p0);
+    }
+    fprintf(fp, "</AIM Basis Shell Records>\n<AIM Basis Shell Primitive Offsets>\n");
+    for (int32_t i = 0; i <= wfn->n_basis_shells; ++i) {
+        fprintf(fp, " %d%s", wfn->basis_shell_prim_off[i],
+                (i % 8 == 7 || i == wfn->n_basis_shells) ? "\n" : "");
+    }
+    fprintf(fp, "</AIM Basis Shell Primitive Offsets>\n<AIM Basis Shell Primitive Exponents>\n");
+    for (int32_t i = 0; i < wfn->n_basis_shell_primitives; ++i) {
+        fprintf(fp, " %.16e%s", wfn->basis_shell_exponents[i], (i % 5 == 4 || i == wfn->n_basis_shell_primitives - 1) ? "\n" : "");
+    }
+    fprintf(fp, "</AIM Basis Shell Primitive Exponents>\n<AIM Basis Shell Contraction Coefficients>\n");
+    for (int32_t i = 0; i < wfn->n_basis_shell_primitives; ++i) {
+        fprintf(fp, " %.16e%s", wfn->basis_shell_coefficients[i], (i % 5 == 4 || i == wfn->n_basis_shell_primitives - 1) ? "\n" : "");
+    }
+    fprintf(fp, "</AIM Basis Shell Contraction Coefficients>\n");
+    return !ferror(fp);
+}
+
 int32_t aim_wfn_write_wfx3(const aim_wfn *wfn, const char *path)
 {
     if (!wfn || !path) return AIM_ERR_ARG;
+    if (!aim_wfx_basis_shell_archive_valid(wfn)) return AIM_ERR_ARG;
+    for (int32_t i = 0; i < wfn->n_edf; ++i) {
+        const aim_edf_term *t = &wfn->edf_terms[i];
+        int32_t type = aim_lxyz_to_keith_type(t->exp_xyz[0], t->exp_xyz[1], t->exp_xyz[2]);
+        if (type < 1 || type > AIM_KEITH_MAX_WFX_TYPE || aim_wfx_center_index(wfn, t->center) < 0)
+            return AIM_ERR_UNSUPPORTED;
+    }
     int32_t *ctr = NULL, *typ = NULL, *lxyz = NULL;
     double *exps = NULL, *mo_p = NULL, *mo_p_im = NULL;
     int32_t n_raw = aim_unfold_raw_primitives_ex(wfn, &ctr, &typ, &lxyz, &exps, &mo_p, &mo_p_im);
-    if (n_raw <= 0) return AIM_ERR_NOMEM;
+    if (n_raw < 0) return n_raw;
 
     FILE *fp = fopen(path, "wb");
     if (!fp) {
@@ -304,11 +658,11 @@ int32_t aim_wfn_write_wfx3(const aim_wfn *wfn, const char *path)
     fprintf(fp, "<Number of Nuclei>\n %d\n</Number of Nuclei>\n", wfn->n_atoms);
     fprintf(fp, "<Number of Primitives>\n %d\n</Number of Primitives>\n", n_raw);
     fprintf(fp, "<Number of Occupied Molecular Orbitals>\n %d\n</Number of Occupied Molecular Orbitals>\n", wfn->n_no);
-    fprintf(fp, "<Net Charge>\n %.15e\n</Net Charge>\n", z_tot - wfn->nelec);
-    if (fabs(wfn->nelec) < 1e9 && fabs(wfn->nelec - floor(wfn->nelec + 0.5)) <= 1e-6) {
-        fprintf(fp, "<Number of Electrons>\n %d\n</Number of Electrons>\n", (int)(wfn->nelec + 0.5));
+    fprintf(fp, "<Net Charge>\n %.16e\n</Net Charge>\n", z_tot - wfn->nelec);
+    if (fabs(wfn->nelec) < 1e9 && wfn->nelec == trunc(wfn->nelec)) {
+        fprintf(fp, "<Number of Electrons>\n %d\n</Number of Electrons>\n", (int)wfn->nelec);
     } else {
-        fprintf(fp, "<Number of Electrons>\n %.12f\n</Number of Electrons>\n", wfn->nelec);
+        fprintf(fp, "<Number of Electrons>\n %.16e\n</Number of Electrons>\n", wfn->nelec);
     }
     if (wfn->no_spin) {
         int n_alpha = 0, n_beta = 0;
@@ -330,11 +684,11 @@ int32_t aim_wfn_write_wfx3(const aim_wfn *wfn, const char *path)
         fprintf(fp, "</Molecular Orbital Spin Types>\n");
     }
     fprintf(fp, "<Nuclear Charges>\n");
-    for (int32_t a = 0; a < wfn->n_atoms; ++a) fprintf(fp, " %.15e\n", wfn->atomic_Z[a]);
+    for (int32_t a = 0; a < wfn->n_atoms; ++a) fprintf(fp, " %.16e\n", wfn->atomic_Z[a]);
     fprintf(fp, "</Nuclear Charges>\n<Nuclear Cartesian Coordinates>\n");
     for (int32_t a = 0; a < wfn->n_atoms; ++a) {
-        fprintf(fp, " %.15e %.15e %.15e\n",
-                wfn->atom_xyz[3 * a + 0], wfn->atom_xyz[3 * a + 1], wfn->atom_xyz[3 * a + 2]);
+        fprintf(fp, " %.16e %.16e %.16e\n",
+                wfn->atom_xyz[3 * (size_t)a + 0], wfn->atom_xyz[3 * (size_t)a + 1], wfn->atom_xyz[3 * (size_t)a + 2]);
     }
     fprintf(fp, "</Nuclear Cartesian Coordinates>\n<Primitive Centers>\n");
     for (int32_t i = 0; i < n_raw; ++i) {
@@ -346,15 +700,15 @@ int32_t aim_wfn_write_wfx3(const aim_wfn *wfn, const char *path)
     }
     fprintf(fp, "</Primitive Types>\n<Primitive Exponents>\n");
     for (int32_t i = 0; i < n_raw; ++i) {
-        fprintf(fp, " %.15e%s", exps[i], (i % 5 == 4 || i == n_raw - 1) ? "\n" : "");
+        fprintf(fp, " %.16e%s", exps[i], (i % 5 == 4 || i == n_raw - 1) ? "\n" : "");
     }
     fprintf(fp, "</Primitive Exponents>\n<Molecular Orbital Occupation Numbers>\n");
-    for (int32_t im = 0; im < wfn->n_no; ++im) fprintf(fp, " %.15e\n", wfn->no_occ[im]);
+    for (int32_t im = 0; im < wfn->n_no; ++im) fprintf(fp, " %.16e\n", wfn->no_occ[im]);
     fprintf(fp, "</Molecular Orbital Occupation Numbers>\n<Molecular Orbital Primitive Coefficients>\n");
     for (int32_t im = 0; im < wfn->n_no; ++im) {
         fprintf(fp, "<MO Number>\n %d\n</MO Number>\n", im + 1);
         for (int32_t ip = 0; ip < n_raw; ++ip) {
-            fprintf(fp, " %.15e%s", mo_p[(size_t)im * n_raw + ip], (ip % 5 == 4 || ip == n_raw - 1) ? "\n" : "");
+            fprintf(fp, " %.16e%s", mo_p[(size_t)im * n_raw + ip], (ip % 5 == 4 || ip == n_raw - 1) ? "\n" : "");
         }
     }
     fprintf(fp, "</Molecular Orbital Primitive Coefficients>\n");
@@ -363,7 +717,7 @@ int32_t aim_wfn_write_wfx3(const aim_wfn *wfn, const char *path)
         for (int32_t im = 0; im < wfn->n_no; ++im) {
             fprintf(fp, "<MO Number>\n %d\n</MO Number>\n", im + 1);
             for (int32_t ip = 0; ip < n_raw; ++ip) {
-                fprintf(fp, " %.15e%s", mo_p_im[(size_t)im * n_raw + ip], (ip % 5 == 4 || ip == n_raw - 1) ? "\n" : "");
+                fprintf(fp, " %.16e%s", mo_p_im[(size_t)im * n_raw + ip], (ip % 5 == 4 || ip == n_raw - 1) ? "\n" : "");
             }
         }
         fprintf(fp, "</Molecular Orbital Primitive Coefficients Imag>\n");
@@ -371,38 +725,34 @@ int32_t aim_wfn_write_wfx3(const aim_wfn *wfn, const char *path)
     fprintf(fp, "<AIM Extended WFX Version>\n AIM-WFX-3.0  libaim\n</AIM Extended WFX Version>\n");
     fprintf(fp, "<Primitive Exponents Lx Ly Lz>\n");
     for (int32_t i = 0; i < n_raw; ++i) {
-        fprintf(fp, " %d %d %d\n", lxyz[3 * i + 0], lxyz[3 * i + 1], lxyz[3 * i + 2]);
+        fprintf(fp, " %d %d %d\n", lxyz[3 * (size_t)i + 0], lxyz[3 * (size_t)i + 1], lxyz[3 * (size_t)i + 2]);
     }
     fprintf(fp, "</Primitive Exponents Lx Ly Lz>\n");
+    if (!aim_wfx_write_basis_shell_archive(fp, wfn)) {
+        fclose(fp);
+        free(ctr); free(typ); free(lxyz); free(exps); free(mo_p); free(mo_p_im);
+        return AIM_ERR_RANGE;
+    }
     if (wfn->n_edf > 0 && wfn->edf_terms) {
         fprintf(fp, "<Number of EDF Primitives>\n %d\n</Number of EDF Primitives>\n", wfn->n_edf);
         fprintf(fp, "<EDF Primitive Centers>\n");
         for (int32_t i = 0; i < wfn->n_edf; ++i) {
-            int32_t best_a = 0;
-            double best_d2 = 1e300;
-            for (int32_t a = 0; a < wfn->n_atoms; ++a) {
-                double dx = wfn->edf_terms[i].center[0] - wfn->atom_xyz[3 * a + 0];
-                double dy = wfn->edf_terms[i].center[1] - wfn->atom_xyz[3 * a + 1];
-                double dz = wfn->edf_terms[i].center[2] - wfn->atom_xyz[3 * a + 2];
-                double d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 < best_d2) { best_d2 = d2; best_a = a; }
-            }
-            fprintf(fp, " %d%s", best_a + 1, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
+            int32_t atom = aim_wfx_center_index(wfn, wfn->edf_terms[i].center);
+            fprintf(fp, " %d%s", atom + 1, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
         }
         fprintf(fp, "</EDF Primitive Centers>\n<EDF Primitive Types>\n");
         for (int32_t i = 0; i < wfn->n_edf; ++i) {
             int32_t kt = aim_lxyz_to_keith_type(
                 wfn->edf_terms[i].exp_xyz[0], wfn->edf_terms[i].exp_xyz[1], wfn->edf_terms[i].exp_xyz[2]);
-            if (kt <= 0) kt = 1;
             fprintf(fp, " %d%s", kt, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
         }
         fprintf(fp, "</EDF Primitive Types>\n<EDF Primitive Exponents>\n");
         for (int32_t i = 0; i < wfn->n_edf; ++i) {
-            fprintf(fp, " %.15e%s", wfn->edf_terms[i].alpha, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
+            fprintf(fp, " %.16e%s", wfn->edf_terms[i].alpha, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
         }
         fprintf(fp, "</EDF Primitive Exponents>\n<EDF Primitive Coefficients>\n");
         for (int32_t i = 0; i < wfn->n_edf; ++i) {
-            fprintf(fp, " %.15e%s", wfn->edf_terms[i].coeff, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
+            fprintf(fp, " %.16e%s", wfn->edf_terms[i].coeff, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
         }
         fprintf(fp, "</EDF Primitive Coefficients>\n");
         fprintf(fp, "<EDF Primitive Exponents Lx Ly Lz>\n");
@@ -413,13 +763,20 @@ int32_t aim_wfn_write_wfx3(const aim_wfn *wfn, const char *path)
         fprintf(fp, "</EDF Primitive Exponents Lx Ly Lz>\n");
     }
     aim_wfx_write_em_and_meta(fp, wfn);
+    int32_t rdm_status = aim_wfx_write_rdm_archive(fp, wfn, n_raw, mo_p, mo_p_im);
+    if (rdm_status != AIM_OK) {
+        fclose(fp);
+        free(ctr); free(typ); free(lxyz); free(exps); free(mo_p); free(mo_p_im);
+        return rdm_status;
+    }
     if (aim_pair_density_is_lost(wfn)) {
         fprintf(fp, "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n");
     }
     fprintf(fp, "<End of WFX File>\n");
-    fclose(fp);
+    int failed = ferror(fp);
+    if (fclose(fp) != 0) failed = 1;
     free(ctr); free(typ); free(lxyz); free(exps); free(mo_p); free(mo_p_im);
-    return AIM_OK;
+    return failed ? AIM_ERR_IO : AIM_OK;
 }
 
 aim_wfn *aim_wfn_create_raw_prims(
@@ -446,7 +803,10 @@ aim_wfn *aim_wfn_create_raw_prims(
         if (status_out) *status_out = AIM_ERR_ARG;
         return NULL;
     }
-    if (n_prims > AIM_MAX_SQUARE || n_mo > AIM_MAX_SQUARE) { /* the square matrices over them are indexed in 32 bits */
+    if (n_atoms > (INT32_MAX - 1) / 3 || (uint64_t)n_atoms * 3 > SIZE_MAX / sizeof(double) ||
+        n_prims > AIM_MAX_SQUARE || n_mo > AIM_MAX_SQUARE ||
+        (uint64_t)n_prims * n_prims > SIZE_MAX / sizeof(double) ||
+        (uint64_t)n_mo * n_mo > SIZE_MAX / sizeof(double)) { /* the square matrices over them are indexed in 32 bits */
         if (status_out) *status_out = AIM_ERR_RANGE;
         return NULL;
     }
@@ -476,17 +836,101 @@ aim_wfn *aim_wfn_create_raw_prims(
         prim_exponents, n_mo, occ, C, NULL, rdm1_mo_optional, check_unit_mos, NULL,
         ortho_err_out, perm_repaired_out, status_out);
     if (wfn && !check_unit_mos && ortho_err_out) {
-        /* Report |Tr(D_AO S_prim) - nelec| for multi-channel 2c/4c spinor expansions */
+        /* Report |Tr(D_AO S_prim) - nelec| for multi-channel 2c/4c spinor expansions. */
+        *ortho_err_out = NAN;
         double *S = (double *)calloc((size_t)n_prims * (size_t)n_prims, sizeof(double));
         if (S && aim_md_int1e(wfn, S, NULL, NULL) == AIM_OK) {
             double tr = 0.0;
-            for (size_t k = 0; k < (size_t)n_prims * (size_t)n_prims; ++k) {
-                tr += wfn->dm1_ao[k] * S[k];
+            int32_t rc = aim_ddot((int32_t)((size_t)n_prims * (size_t)n_prims), wfn->dm1_ao, S, &tr);
+            if (rc != AIM_OK) {
+                free(S);
+                aim_wfn_destroy(wfn);
+                if (status_out) *status_out = rc;
+                return NULL;
             }
             *ortho_err_out = fabs(tr - wfn->nelec);
         }
         free(S);
     }
+    return wfn;
+}
+
+aim_wfn *aim_wfn_create_raw_prims_i64(
+    int64_t n_atoms,
+    const double *atomic_Z,
+    const double *atom_xyz,
+    int64_t n_prims,
+    const int64_t *prim_center_0based,
+    const int64_t *prim_keith_type,
+    const int64_t *prim_lxyz_explicit,
+    const double *prim_exponents,
+    int64_t n_mo,
+    const double *mo_occ,
+    const double *mo_prim_coeffs,
+    const double *rdm1_mo_optional,
+    int64_t check_unit_mos,
+    double *ortho_err_out,
+    int64_t *perm_repaired_out,
+    int64_t *status_out)
+{
+    if (status_out) *status_out = AIM_OK;
+    if (perm_repaired_out) *perm_repaired_out = 0;
+    if (n_atoms < 1 || n_prims < 1 || n_mo < 1 || check_unit_mos < 0 || check_unit_mos > 1) {
+        if (status_out) *status_out = AIM_ERR_ARG;
+        return NULL;
+    }
+    if (n_atoms > (INT32_MAX - 1) / 3 || (uint64_t)n_atoms * 3 > SIZE_MAX / sizeof(double) || n_prims > AIM_MAX_SQUARE || n_mo > AIM_MAX_SQUARE) {
+        if (status_out) *status_out = AIM_ERR_RANGE;
+        return NULL;
+    }
+    if (!atomic_Z || !atom_xyz || !prim_center_0based || (!prim_keith_type && !prim_lxyz_explicit) ||
+        !prim_exponents || !mo_occ || !mo_prim_coeffs) {
+        if (status_out) *status_out = AIM_ERR_ARG;
+        return NULL;
+    }
+    int32_t *ctr = (int32_t *)malloc((size_t)n_prims * sizeof(int32_t));
+    int32_t *typ = !prim_lxyz_explicit ? (int32_t *)malloc((size_t)n_prims * sizeof(int32_t)) : NULL;
+    int32_t *lxyz = prim_lxyz_explicit ? (int32_t *)malloc(3u * (size_t)n_prims * sizeof(int32_t)) : NULL;
+    if (!ctr || (!prim_lxyz_explicit && !typ) || (prim_lxyz_explicit && !lxyz)) {
+        free(ctr); free(typ); free(lxyz);
+        if (status_out) *status_out = AIM_ERR_NOMEM;
+        return NULL;
+    }
+    for (int64_t i = 0; i < n_prims; ++i) {
+        if (prim_center_0based[i] < 0 || prim_center_0based[i] >= n_atoms) {
+            free(ctr); free(typ); free(lxyz);
+            if (status_out) *status_out = AIM_ERR_RANGE;
+            return NULL;
+        }
+        ctr[i] = (int32_t)prim_center_0based[i];
+        if (typ) {
+            if (prim_keith_type[i] < 1 || prim_keith_type[i] > INT32_MAX) {
+                free(ctr); free(typ); free(lxyz);
+                if (status_out) *status_out = AIM_ERR_RANGE;
+                return NULL;
+            }
+            typ[i] = (int32_t)prim_keith_type[i];
+        }
+        if (lxyz) {
+            for (int a = 0; a < 3; ++a) {
+                int64_t v = prim_lxyz_explicit[3 * (size_t)i + (size_t)a];
+                if (v < INT32_MIN || v > INT32_MAX) {
+                    free(ctr); free(typ); free(lxyz);
+                    if (status_out) *status_out = AIM_ERR_RANGE;
+                    return NULL;
+                }
+                lxyz[3 * (size_t)i + (size_t)a] = (int32_t)v;
+            }
+        }
+    }
+    int32_t perm32 = 0, st32 = AIM_OK;
+    aim_wfn *wfn = aim_wfn_create_raw_prims(
+        (int32_t)n_atoms, atomic_Z, atom_xyz, (int32_t)n_prims, ctr, typ, lxyz, prim_exponents,
+        (int32_t)n_mo, mo_occ, mo_prim_coeffs, rdm1_mo_optional, (int32_t)check_unit_mos,
+        ortho_err_out, perm_repaired_out ? &perm32 : NULL, status_out ? &st32 : NULL);
+    free(ctr); free(typ); free(lxyz);
+    if (perm_repaired_out) *perm_repaired_out = (int64_t)perm32;
+    if (status_out) *status_out = (int64_t)st32;
     return wfn;
 }
 
@@ -499,35 +943,18 @@ aim_wfn *aim_wfn_create_raw_prims(
 /* Gaussian elimination with partial pivoting; returns 0 for a numerically singular system */
 static int qcave_solve(int n, double *A, double *b)
 {
-    for (int k = 0; k < n; ++k) {
-        int piv = k;
-        for (int i = k + 1; i < n; ++i) {
-            if (fabs(A[i * n + k]) > fabs(A[piv * n + k])) piv = i;
-        }
-        if (!(fabs(A[piv * n + k]) > 1e-14)) return 0;
-        for (int j = 0; j < n; ++j) {
-            double t = A[k * n + j]; A[k * n + j] = A[piv * n + j]; A[piv * n + j] = t;
-        }
-        double t = b[k]; b[k] = b[piv]; b[piv] = t;
-        for (int i = k + 1; i < n; ++i) {
-            double f = A[i * n + k] / A[k * n + k];
-            for (int j = k; j < n; ++j) A[i * n + j] -= f * A[k * n + j];
-            b[i] -= f * b[k];
-        }
-    }
-    for (int k = n - 1; k >= 0; --k) {
-        for (int j = k + 1; j < n; ++j) b[k] -= A[k * n + j] * b[j];
-        b[k] /= A[k * n + k];
-    }
-    return 1;
+    if (n <= 0 || n > QCAVE_DIIS + 1) return 0;
+    int32_t piv[QCAVE_DIIS + 1];
+    return aim_dgetrf(n, A, piv, NULL) == AIM_OK && aim_dgetrs(n, 1, A, piv, b, b) == AIM_OK;
 }
 
 /* out = op(A) B op(C) for square m x m matrices */
-static void qcave_triple(int m, int ta, const double *A, const double *B, int tc, const double *C, double *tmp,
-                         double *out)
+static int32_t qcave_triple(int m, int ta, const double *A, const double *B, int tc, const double *C, double *tmp,
+                            double *out)
 {
-    aim_dgemm(0, tc, m, m, m, 1.0, B, C, 0.0, tmp);
-    aim_dgemm(ta, 0, m, m, m, 1.0, A, tmp, 0.0, out);
+    int32_t rc = aim_dgemm(0, tc, m, m, m, 1.0, B, C, 0.0, tmp);
+    if (rc == AIM_OK) rc = aim_dgemm(ta, 0, m, m, m, 1.0, A, tmp, 0.0, out);
+    return rc;
 }
 
 /* RHF / ROHF (Roothaan effective Fock operator) with direct J and K and DIIS. ints may be NULL for one electron.
@@ -549,6 +976,7 @@ static int aim_geometry_scf(
 {
     size_t n = (size_t)nao, nn = n * n;
     int32_t n_occ = n_closed + n_open, n_dm = (n_open > 0) ? 2 : 1;
+    if (nn > (SIZE_MAX / sizeof(double) - 2 * n) / (20 + 2 * QCAVE_DIIS)) return 0;
     double *work = (double *)calloc((size_t)(20 + 2 * QCAVE_DIIS) * nn + 2 * n, sizeof(double));
     if (!work) return 0;
     double *Us = work, *X = Us + nn, *U = X + nn, *C = U + nn, *D = C + nn, *J = D + 2 * nn, *K = J + 2 * nn;
@@ -556,27 +984,33 @@ static int aim_geometry_scf(
     double *T1 = G + nn, *T2 = T1 + nn, *Fx = T2 + nn, *hist_F = Fx + nn, *hist_e = hist_F + QCAVE_DIIS * nn;
     double *Fdamp = hist_e + QCAVE_DIIS * nn, *ev = Fdamp + nn, *s_ev = ev + n;
     int done = 0;
+    int32_t rc = AIM_OK;
 
     /* canonical orthogonalisation, dropping eigenvalues below 1e-9 of the largest (Principle 6) */
-    aim_dsyev(nao, S, s_ev, Us);
+    rc = aim_dsyev(nao, S, s_ev, Us);
+    if (rc != AIM_OK) goto out;
     double s_max = (s_ev[nao - 1] > 0.0) ? s_ev[nao - 1] : 1.0;
     int m = 0;
     for (int32_t i = 0; i < nao; ++i) m += (s_ev[i] > 1e-9 * s_max);
     if (m < n_occ) goto out;
+    if ((size_t)m * (size_t)m > INT32_MAX) goto out;
+    int32_t mm = (int32_t)((size_t)m * (size_t)m);
     for (int32_t i = 0, k = 0; i < nao; ++i) {
         if (!(s_ev[i] > 1e-9 * s_max)) continue;
         for (int32_t mu = 0; mu < nao; ++mu) X[(size_t)mu * m + k] = Us[(size_t)mu * n + i] / sqrt(s_ev[i]);
         ++k;
     }
     /* core-Hamiltonian guess */
-    aim_dgemm(0, 0, nao, m, nao, 1.0, H, X, 0.0, T1);
-    aim_dgemm(1, 0, m, m, nao, 1.0, X, T1, 0.0, Fx);
-    aim_dsyev(m, Fx, ev, U);
-    aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C);
+    rc = aim_dgemm(0, 0, nao, m, nao, 1.0, H, X, 0.0, T1);
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, X, T1, 0.0, Fx);
+    if (rc == AIM_OK) rc = aim_dsyev(m, Fx, ev, U);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C);
+    if (rc != AIM_OK) goto out;
     if (!ints) {
         *e_out = ev[0];
         for (int32_t mu = 0; mu < nao; ++mu) {
-            for (int k = 0; k < m; ++k) C_out[(size_t)mu * n + k] = C[(size_t)mu * m + k];
+            rc = aim_dcopy(m, C + (size_t)mu * (size_t)m, C_out + (size_t)mu * n);
+            if (rc != AIM_OK) goto out;
         }
         done = 1;
         goto out;
@@ -585,29 +1019,44 @@ static int aim_geometry_scf(
     double e_prev = 0.0;
     int n_hist = 0, next = 0;
     for (int iter = 0; iter < max_iter; ++iter) {
-        aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C);
-        for (size_t mu = 0; mu < n; ++mu) {
-            for (size_t nu = 0; nu < n; ++nu) {
-                double dc = 0.0, dop = 0.0;
-                for (int32_t k = 0; k < n_closed; ++k) dc += C[mu * m + k] * C[nu * m + k];
-                for (int32_t k = n_closed; k < n_occ; ++k) dop += C[mu * m + k] * C[nu * m + k];
-                D[mu * n + nu] = dc + dop;                       /* alpha */
-                if (n_dm == 2) D[nn + mu * n + nu] = dc;         /* beta */
-            }
-        }
-        if (aim_ints_jk(ctx, ints, n_dm, D, AIM_INTS_TAU_DEFAULT, J, K, NULL) != AIM_OK) goto out;
+        rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C);
+        if (rc != AIM_OK) goto out;
+        for (int32_t k = 0; k < n_occ; ++k)
+            for (int32_t mu = 0; mu < nao; ++mu)
+                T2[(size_t)k * n + (size_t)mu] = C[(size_t)mu * (size_t)m + (size_t)k];
+        rc = aim_dgemm(1, 0, nao, nao, n_occ, 1.0, T2, T2, 0.0, D);
+        if (rc == AIM_OK && n_dm == 2)
+            rc = aim_dgemm(1, 0, nao, nao, n_closed, 1.0, T2, T2, 0.0, D + nn);
+        if (rc != AIM_OK) goto out;
+        rc = aim_ints_jk(ctx, ints, n_dm, D, AIM_INTS_TAU_DEFAULT, J, K, NULL);
+        if (rc != AIM_OK) goto out;
         const double *Db = (n_dm == 2) ? D + nn : D;
-        double e = 0.0;
-        for (size_t k = 0; k < nn; ++k) {
-            double j_tot = (n_dm == 2) ? J[k] + J[nn + k] : 2.0 * J[k];
-            Fa[k] = H[k] + j_tot - K[k];
-            Fb[k] = H[k] + j_tot - ((n_dm == 2) ? K[nn + k] : K[k]);
-            e += 0.5 * (D[k] * (H[k] + Fa[k]) + Db[k] * (H[k] + Fb[k]));
-        }
-        aim_dgemm(0, 0, nao, m, nao, 1.0, Fa, C, 0.0, T1);
-        aim_dgemm(1, 0, m, m, nao, 1.0, C, T1, 0.0, fa);
-        aim_dgemm(0, 0, nao, m, nao, 1.0, Fb, C, 0.0, T1);
-        aim_dgemm(1, 0, m, m, nao, 1.0, C, T1, 0.0, fb);
+        int32_t nn_i = (int32_t)nn;
+        rc = aim_dcopy(nn_i, H, Fa);
+        if (rc == AIM_OK) rc = aim_dcopy(nn_i, H, Fb);
+        if (rc == AIM_OK) rc = aim_daxpy(nn_i, 1.0, J, Fa);
+        if (rc == AIM_OK && n_dm == 2) rc = aim_daxpy(nn_i, 1.0, J + nn, Fa);
+        if (rc == AIM_OK && n_dm == 1) rc = aim_daxpy(nn_i, 1.0, J, Fa);
+        if (rc == AIM_OK) rc = aim_daxpy(nn_i, -1.0, K, Fa);
+        if (rc == AIM_OK) rc = aim_daxpy(nn_i, 1.0, J, Fb);
+        if (rc == AIM_OK && n_dm == 2) rc = aim_daxpy(nn_i, 1.0, J + nn, Fb);
+        if (rc == AIM_OK && n_dm == 1) rc = aim_daxpy(nn_i, 1.0, J, Fb);
+        if (rc == AIM_OK) rc = aim_daxpy(nn_i, -1.0, (n_dm == 2) ? K + nn : K, Fb);
+        if (rc != AIM_OK) goto out;
+        rc = aim_dcopy(nn_i, H, T2);
+        if (rc == AIM_OK) rc = aim_daxpy(nn_i, 1.0, Fa, T2);
+        if (rc == AIM_OK) rc = aim_dcopy(nn_i, H, T1);
+        if (rc == AIM_OK) rc = aim_daxpy(nn_i, 1.0, Fb, T1);
+        double e_a = 0.0, e_b = 0.0;
+        if (rc == AIM_OK) rc = aim_ddot(nn_i, D, T2, &e_a);
+        if (rc == AIM_OK) rc = aim_ddot(nn_i, Db, T1, &e_b);
+        if (rc != AIM_OK) goto out;
+        double e = 0.5 * (e_a + e_b);
+        rc = aim_dgemm(0, 0, nao, m, nao, 1.0, Fa, C, 0.0, T1);
+        if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C, T1, 0.0, fa);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, nao, 1.0, Fb, C, 0.0, T1);
+        if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C, T1, 0.0, fb);
+        if (rc != AIM_OK) goto out;
         double g_max = 0.0;
         for (int a = 0; a < m; ++a) {
             int ca = (a < n_closed) ? 0 : ((a < n_occ) ? 1 : 2);
@@ -625,30 +1074,39 @@ static int aim_geometry_scf(
         if (iter > 0 && g_max < 1e-7 && fabs(e - e_prev) < 1e-10) {
             *e_out = e;
             for (int32_t mu = 0; mu < nao; ++mu) {
-                for (int k = 0; k < m; ++k) C_out[(size_t)mu * n + k] = C[(size_t)mu * m + k];
+                rc = aim_dcopy(m, C + (size_t)mu * (size_t)m, C_out + (size_t)mu * n);
+                if (rc != AIM_OK) goto out;
             }
             done = 1;
             goto out;
         }
         e_prev = e;
-        qcave_triple(m, 0, U, Feff, 1, U, T1, Fx);
+        rc = qcave_triple(m, 0, U, Feff, 1, U, T1, Fx);
+        if (rc != AIM_OK) goto out;
         if (damped_start && g_max > 0.1 && iter < 40 && n_hist == 0) {
             /* average with the previous operator until the gradient is small enough for extrapolation */
             if (iter > 0) {
-                for (size_t k = 0; k < (size_t)m * m; ++k) Fx[k] = 0.7 * Fx[k] + 0.3 * Fdamp[k];
+                rc = aim_dscal(mm, 0.7, Fx);
+                if (rc == AIM_OK) rc = aim_daxpy(mm, 0.3, Fdamp, Fx);
+                if (rc != AIM_OK) goto out;
             }
-            memcpy(Fdamp, Fx, (size_t)m * m * sizeof(double));
-            memcpy(T2, Fx, (size_t)m * m * sizeof(double));
-            aim_dsyev(m, T2, ev, U);
+            rc = aim_dcopy(mm, Fx, Fdamp);
+            if (rc == AIM_OK) rc = aim_dcopy(mm, Fx, T2);
+            if (rc != AIM_OK) goto out;
+            rc = aim_dsyev(m, T2, ev, U);
+            if (rc != AIM_OK) goto out;
             continue;
         }
         /* DIIS in the orthonormal basis X */
-        memcpy(hist_F + (size_t)next * nn, Fx, (size_t)m * m * sizeof(double));
-        qcave_triple(m, 0, U, G, 1, U, T1, hist_e + (size_t)next * nn);
+        rc = aim_dcopy(mm, Fx, hist_F + (size_t)next * nn);
+        if (rc == AIM_OK)
+            rc = qcave_triple(m, 0, U, G, 1, U, T1, hist_e + (size_t)next * nn);
+        if (rc != AIM_OK) goto out;
         next = (next + 1) % QCAVE_DIIS;
         if (n_hist < QCAVE_DIIS) ++n_hist;
         int last = (next + QCAVE_DIIS - 1) % QCAVE_DIIS;
-        memcpy(Fx, hist_F + (size_t)last * nn, (size_t)m * m * sizeof(double));
+        rc = aim_dcopy(mm, hist_F + (size_t)last * nn, Fx);
+        if (rc != AIM_OK) goto out;
         for (int used = n_hist; used >= 2; --used) {
             double B[(QCAVE_DIIS + 1) * (QCAVE_DIIS + 1)], rhs[QCAVE_DIIS + 1];
             int dim = used + 1, slot[QCAVE_DIIS];
@@ -657,9 +1115,9 @@ static int aim_geometry_scf(
             for (int i = 0; i < used; ++i) {
                 for (int j = 0; j < used; ++j) {
                     double v = 0.0;
-                    for (size_t k = 0; k < (size_t)m * m; ++k) {
-                        v += hist_e[(size_t)slot[i] * nn + k] * hist_e[(size_t)slot[j] * nn + k];
-                    }
+                    rc = aim_ddot(mm, hist_e + (size_t)slot[i] * nn,
+                                  hist_e + (size_t)slot[j] * nn, &v);
+                    if (rc != AIM_OK) goto out;
                     B[i * dim + j] = v;
                     scale = fmax(scale, fabs(v));
                 }
@@ -675,45 +1133,54 @@ static int aim_geometry_scf(
             if (!qcave_solve(dim, B, rhs)) continue;
             memset(Fx, 0, (size_t)m * m * sizeof(double));
             for (int i = 0; i < used; ++i) {
-                for (size_t k = 0; k < (size_t)m * m; ++k) Fx[k] += rhs[i] * hist_F[(size_t)slot[i] * nn + k];
+                rc = aim_daxpy(mm, rhs[i], hist_F + (size_t)slot[i] * nn, Fx);
+                if (rc != AIM_OK) goto out;
             }
             break;
         }
         if (level_shift > 0.0) {
-            for (int a = 0; a < m; ++a) {
-                for (int b = 0; b < m; ++b) {
-                    double v = 0.0;
-                    for (int k = n_closed; k < m; ++k) v += ((k < n_occ) ? 0.5 : 1.0) * U[a * m + k] * U[b * m + k];
-                    Fx[a * m + b] += level_shift * v;
-                }
-            }
+            for (int a = 0; a < m; ++a)
+                for (int k = 0; k < m; ++k)
+                    T2[(size_t)a * (size_t)m + (size_t)k] = U[(size_t)a * (size_t)m + (size_t)k] *
+                        ((k < n_closed) ? 0.0 : ((k < n_occ) ? 0.5 : 1.0));
+            rc = aim_dgemm(0, 1, m, m, m, level_shift, T2, U, 1.0, Fx);
+            if (rc != AIM_OK) goto out;
         }
-        memcpy(T2, Fx, (size_t)m * m * sizeof(double));
-        aim_dsyev(m, T2, ev, U);
+        rc = aim_dcopy(mm, Fx, T2);
+        if (rc != AIM_OK) goto out;
+        rc = aim_dsyev(m, T2, ev, U);
+        if (rc != AIM_OK) goto out;
     }
 out:
     free(work);
     return done;
 }
 
-aim_wfn *aim_wfn_from_geometry(
+aim_wfn *aim_wfn_from_geometry_field(
     aim_ctx *ctx,
     int32_t n_atoms,
     const double *atomic_Z,
     const double *atom_xyz,
     int32_t net_charge,
     int32_t multiplicity,
+    const double electric_field_xyz[3],
     double *scf_energy_out)
 {
-    if (n_atoms < 1 || !atomic_Z || !atom_xyz) return NULL;
-    int32_t z_sum = 0;
-    for (int32_t a = 0; a < n_atoms; ++a) z_sum += (int32_t)llround(atomic_Z[a]);
-    int32_t nelec = z_sum - net_charge;
-    if (nelec < 1) return NULL;
+    if (!atomic_Z || !atom_xyz || n_atoms < 1 || n_atoms > AIM_MAX_SQUARE / 7 || multiplicity < 0 ||
+        !aim_coords_ok(atom_xyz, 3 * (size_t)n_atoms) ||
+        (electric_field_xyz && !aim_all_finite(electric_field_xyz, 3))) return NULL;
+    double electrons = -(double)net_charge;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        if (!(atomic_Z[a] > 0.0 && atomic_Z[a] <= INT32_MAX)) return NULL;
+        electrons += atomic_Z[a];
+    }
+    double integer_electrons = round(electrons);
+    if (integer_electrons < 1 || integer_electrons > INT32_MAX || fabs(electrons - integer_electrons) > 1e-9) return NULL;
+    int32_t nelec = (int32_t)integer_electrons;
     int32_t mult = (multiplicity >= 1) ? multiplicity : ((nelec & 1) ? 2 : 1);
     int32_t n_open = mult - 1;
     if (n_open < 0 || n_open > nelec || ((nelec - n_open) & 1) != 0) {
-        n_open = (nelec & 1);
+        return NULL;
     }
     int32_t n_closed = (nelec - n_open) / 2;
     int32_t n_occ = n_closed + n_open;
@@ -786,6 +1253,10 @@ aim_wfn *aim_wfn_from_geometry(
 
     double dummy_occ[1] = {1.0};
     double *dummy_C = (double *)calloc((size_t)nao, sizeof(double));
+    if (!dummy_C) {
+        free(sh_a); free(sh_l); free(sh_n); free(exps); free(cfs);
+        return NULL;
+    }
     dummy_C[0] = 1.0;
     aim_wfn *seed = aim_wfn_create_gto(
         n_atoms, atomic_Z, atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs, 0, 1, 1, dummy_occ, dummy_C);
@@ -809,14 +1280,38 @@ aim_wfn *aim_wfn_from_geometry(
             double dy = atom_xyz[3*a+1] - atom_xyz[3*b+1];
             double dz = atom_xyz[3*a+2] - atom_xyz[3*b+2];
             double r = sqrt(dx*dx + dy*dy + dz*dz);
-            if (r > 1e-12) v_nn += atomic_Z[a] * atomic_Z[b] / r;
+            if (r == 0.0) {
+                v_nn = INFINITY;
+                break;
+            }
+            v_nn += atomic_Z[a] * atomic_Z[b] / r;
         }
     }
 
     double e_scf = 0.0;
     int converged = 0;
-    if (S && H && V && C_orb && aim_md_int1e(seed, S, H, V) == AIM_OK) {
-        for (size_t k = 0; k < nn; ++k) H[k] += V[k];
+    int integrals_ok = isfinite(v_nn) && S && H && V && C_orb && aim_md_int1e(seed, S, H, V) == AIM_OK;
+    int32_t nn_i = (int32_t)nn;
+    if (integrals_ok) {
+        integrals_ok = aim_daxpy(nn_i, 1.0, V, H) == AIM_OK;
+    }
+    if (integrals_ok && electric_field_xyz) {
+        /* -mu.E gives +E.r for an electron and -Z E.R for a fixed nucleus. */
+        double *r = (double *)calloc(nn, 3 * sizeof(double));
+        integrals_ok = r && aim_md_int1e_multipole(seed, NULL, 1, r, NULL) == AIM_OK;
+        if (integrals_ok) {
+            for (int axis = 0; axis < 3; ++axis) {
+                double field = electric_field_xyz[axis];
+                if (aim_daxpy(nn_i, field, r + (size_t)axis * nn, H) != AIM_OK) {
+                    integrals_ok = 0;
+                    break;
+                }
+                for (int32_t a = 0; a < n_atoms; ++a) v_nn -= field * atomic_Z[a] * atom_xyz[3*a + axis];
+            }
+        }
+        free(r);
+    }
+    if (integrals_ok) {
         aim_ints *ints = (nelec >= 2) ? aim_ints_create(seed) : NULL;
         if (nelec < 2 || ints) {
             /* Hartree-Fock has several stationary points: DIIS is started both from damped iterations and
@@ -842,15 +1337,21 @@ aim_wfn *aim_wfn_from_geometry(
         aim_ints_destroy(ints);
     }
     free(S); free(H); free(V);
-    if (!converged) {
+    e_scf += v_nn;
+    if (!converged || !isfinite(e_scf)) {
         aim_wfn_destroy(seed);
         free(C_orb); free(sh_a); free(sh_l); free(sh_n); free(exps); free(cfs);
         return NULL;
     }
-    e_scf += v_nn;
 
     double *occ_out = (double *)calloc((size_t)n_occ, sizeof(double));
     double *no_C    = (double *)calloc((size_t)(n_occ * nao), sizeof(double));
+    if (!occ_out || !no_C) {
+        free(occ_out); free(no_C); free(C_orb);
+        aim_wfn_destroy(seed);
+        free(sh_a); free(sh_l); free(sh_n); free(exps); free(cfs);
+        return NULL;
+    }
     for (int32_t k = 0; k < n_occ; ++k) {
         occ_out[k] = (k < n_closed) ? 2.0 : 1.0;
         for (int32_t mu = 0; mu < nao; ++mu) {
@@ -866,15 +1367,35 @@ aim_wfn *aim_wfn_from_geometry(
             for (int32_t k = n_closed; res->no_spin && k < n_occ; ++k) res->no_spin[k] = AIM_SPIN_ALPHA;
         }
         res->pair_unavailable = 1;
-        if (n_open > 0 && !res->no_spin) aim_wfn_mark_pair_unavailable(res);
-        else (void)aim_wfn_set_rhf_exchange_cumulant(res);
+        if ((n_open > 0 && !res->no_spin) || aim_wfn_set_rhf_exchange_cumulant(res) != AIM_OK) {
+            aim_wfn_destroy(res);
+            res = NULL;
+        }
     }
-    if (scf_energy_out) *scf_energy_out = e_scf;
+    if (res && electric_field_xyz) {
+        aim_em_field_spec spec = {0};
+        memcpy(spec.efield, electric_field_xyz, sizeof(spec.efield));
+        aim_wfn_set_em_field(res, &spec);
+    }
+    if (res && scf_energy_out) *scf_energy_out = e_scf;
 
     aim_wfn_destroy(seed);
     free(occ_out); free(no_C); free(C_orb);
     free(sh_a); free(sh_l); free(sh_n); free(exps); free(cfs);
     return res;
+}
+
+aim_wfn *aim_wfn_from_geometry(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *atomic_Z,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    double *scf_energy_out)
+{
+    return aim_wfn_from_geometry_field(
+        ctx, n_atoms, atomic_Z, atom_xyz, net_charge, multiplicity, NULL, scf_energy_out);
 }
 
 

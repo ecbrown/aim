@@ -95,14 +95,19 @@ static int32_t aim_nearest_attractor(const aim_basin_field *fd, const double x[3
 static void aim_log_hessian(const aim_basin_field *fd, const double x[3], double *scratch, double lam[3],
                               double V[9])
 {
-    double H[9], e = 1e-6;
-    for (int k = 0; k < 3; ++k) {
-        double xp[3] = {x[0], x[1], x[2]}, xm[3] = {x[0], x[1], x[2]}, gp[3], gm[3], v;
-        xp[k] += e;
-        xm[k] -= e;
-        fd->log_density(fd->user, xp, scratch, &v, gp);
-        fd->log_density(fd->user, xm, scratch, &v, gm);
-        for (int q = 0; q < 3; ++q) H[3 * q + k] = (gp[q] - gm[q]) / (xp[k] - xm[k]);
+    double H[9];
+    int have_analytic = fd->log_hessian &&
+        fd->log_hessian(fd->user, x, scratch, H) == AIM_OK && aim_all_finite(H, 9);
+    if (!have_analytic) {
+        const double e = 1e-6;
+        for (int k = 0; k < 3; ++k) {
+            double xp[3] = {x[0], x[1], x[2]}, xm[3] = {x[0], x[1], x[2]}, gp[3], gm[3], v;
+            xp[k] += e;
+            xm[k] -= e;
+            fd->log_density(fd->user, xp, scratch, &v, gp);
+            fd->log_density(fd->user, xm, scratch, &v, gm);
+            for (int q = 0; q < 3; ++q) H[3 * q + k] = (gp[q] - gm[q]) / (xp[k] - xm[k]);
+        }
     }
     aim_jacobi_sym(3, H, lam, V);
 }
@@ -677,6 +682,15 @@ static void aim_view_log_density(const void *user, const double x[3], double *sc
     for (int q = 0; q < 3; ++q) g[q] *= v->unit;
 }
 
+static int32_t aim_view_log_hessian(const void *user, const double x[3], double *scratch, double H[9])
+{
+    const aim_basin_view *v = (const aim_basin_view *)user;
+    double y[3] = {v->unit * x[0], v->unit * x[1], v->unit * x[2]};
+    if (!v->in->log_hessian || v->in->log_hessian(v->in->user, y, scratch, H) != AIM_OK) return AIM_ERR_RANGE;
+    for (int q = 0; q < 9; ++q) H[q] *= v->unit * v->unit;
+    return AIM_OK;
+}
+
 static double aim_view_density(const void *user, const double x[3], double *scratch)
 {
     const aim_basin_view *v = (const aim_basin_view *)user;
@@ -714,6 +728,7 @@ AIM_INTERNAL aim_basin_view *aim_basin_view_create(const aim_basin_field *fd, do
     for (size_t k = 0; k < 3 * nc; ++k) center[k] = fd->center_xyz[k] / unit;
     v->f.user = v;
     v->f.log_density = aim_view_log_density;
+    v->f.log_hessian = fd->log_hessian ? aim_view_log_hessian : NULL;
     v->f.density = aim_view_density;
     v->f.sample = aim_view_sample;
     v->f.attr_xyz = attr;

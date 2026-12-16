@@ -1,0 +1,41 @@
+% Copyright (C) 2026 Eric Brown
+\documentclass[border=5pt,tikz]{standalone}
+\usepackage{amsmath,amssymb}
+\usetikzlibrary{arrows.meta,calc,positioning}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{orange}{HTML}{A55427}
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}[
+  font=\small,
+  >=Stealth,
+  box/.style={draw=ink,rounded corners=3pt,line width=1.1pt,minimum width=3.55cm,minimum height=2.25cm,align=center,fill=white}
+]
+\node[box,fill=blue!6] (psi) at (-4.35,0) {
+  \textbf{1. The Matter Field}\\[3pt]
+  Spinor / Wavefunction $\psi(\mathbf{r},t)$\\[2pt]
+  \scriptsize Not an observable ($\psi \mapsto e^{i\chi}\psi$ gauge)
+};
+\node[box,fill=teal!8] (j0) at (0,0) {
+  \textbf{2. The Selector Field}\\[3pt]
+  Density / 4-Current $J^\mu(\mathbf{r},t)$\\[2pt]
+  \scriptsize Gauge-invariant ($J^0 = \psi^\dagger\psi$, $\nabla J^0 \cdot \mathbf{n} = 0$)
+};
+\node[box,fill=orange!7] (maxwell) at (4.35,0) {
+  \textbf{3. ``The Field's Field''}\\[3pt]
+  Maxwell $F^{\mu\nu}$, $\Phi(\mathbf{r},t)$, $\mathbf{A}(\mathbf{r},t)$\\[2pt]
+  \scriptsize Minimal coupling $\mathbf{D} = \nabla - i\tfrac{q}{\hbar c}\mathbf{A}$
+};
+
+\draw[-{Stealth[length=2.2mm]},ink,line width=1.15pt] (psi.east) -- (j0.west)
+  node[midway,above,font=\scriptsize] {bilinear};
+\draw[-{Stealth[length=2.2mm]},ink,line width=1.15pt] (maxwell.west) -- (j0.east)
+  node[midway,above,font=\scriptsize] {drives};
+
+% Lower strip: regional variational split
+\node[draw=teal!70,dashed,rounded corners=3pt,fill=teal!4,align=center,text width=12.0cm,inner sep=5pt,font=\scriptsize] at (0,-2.05)
+  {\textbf{Regional Variational Closure (Axiom K3):} Varying $\psi \mapsto (1+\varepsilon)\psi$ isolates matter flux $-2\oint_{\partial\Omega}\varepsilon\,\mathbf{J}^0\cdot\mathbf{n}\,dS=0$ \emph{without} varying the dynamical electromagnetic field $\mathcal{L}_{\mathrm{EM}} = (\mathbf{E}^2 - \mathbf{B}^2)/8\pi$ on the moving boundary (punctuation in $\mathcal{L}_{\mathrm{chem}}$).};
+\end{tikzpicture}
+\end{document}

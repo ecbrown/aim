@@ -1,5 +1,16 @@
 # Copyright (C) 2026 Eric Brown
 cmake_minimum_required(VERSION 3.20)
+
+if("${CMAKE_EXPORT_COMPILE_COMMANDS}" STREQUAL "" AND NOT DEFINED ENV{CMAKE_EXPORT_COMPILE_COMMANDS})
+  set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Generate a compilation database for editor tools" FORCE)
+endif()
+# Prefer the system SDK compiler for native macOS builds. A caller-selected
+# compiler or cross toolchain always controls its own compiler selection.
+if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMAKE_TOOLCHAIN_FILE}
+   AND NOT DEFINED CMAKE_SYSTEM_NAME AND NOT DEFINED CMAKE_C_COMPILER AND NOT DEFINED ENV{CC}
+   AND EXISTS "/usr/bin/clang")
+  set(CMAKE_C_COMPILER "/usr/bin/clang" CACHE FILEPATH "C compiler")
+endif()
 project(aim VERSION 0.0.1 LANGUAGES C)
 
 # Strictly out-of-source build guard (CONVENTIONS.md Section 1: build products & .nb never in source)
@@ -19,18 +30,81 @@ if(NOT AIM_MULTI_CONFIG AND NOT CMAKE_BUILD_TYPE)
   set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
 endif()
 
-# Threaded tests use every processor (tests/aim_test_threads.h): overload is acceptable, idle cores are not.
+# CTest reserves the declared per-test worker count and schedules independent
+# cases across the configured processor budget. Default each pool to the whole
+# host; callers can choose 1, 4, 8, 32, 256, or another positive count per build.
 include(ProcessorCount)
-ProcessorCount(AIM_TEST_THREAD_COUNT)
-if(NOT AIM_TEST_THREAD_COUNT OR AIM_TEST_THREAD_COUNT LESS 1)
-  set(AIM_TEST_THREAD_COUNT 1)
+ProcessorCount(AIM_TEST_PROCESSORS)
+if(NOT AIM_TEST_PROCESSORS OR AIM_TEST_PROCESSORS LESS 1)
+  set(AIM_TEST_PROCESSORS 1)
 endif()
+set(AIM_TEST_THREAD_COUNT "${AIM_TEST_PROCESSORS}" CACHE STRING
+    "AIM/OpenMP worker threads per threaded CTest case (override for 1/4/8/32/256+ workers)")
+set(AIM_TEST_BLAS_THREAD_COUNT "${AIM_TEST_PROCESSORS}" CACHE STRING
+    "BLAS worker threads per BLAS-dominated CTest case (override independently of AIM workers)")
+foreach(_aim_thread_setting AIM_TEST_THREAD_COUNT AIM_TEST_BLAS_THREAD_COUNT)
+  if(NOT ${_aim_thread_setting} MATCHES "^[1-9][0-9]*$" OR ${_aim_thread_setting} GREATER 2147483647)
+    message(FATAL_ERROR "${_aim_thread_setting} must be a positive integer no greater than INT32_MAX")
+  endif()
+endforeach()
+unset(_aim_thread_setting)
 
 option(AIM_ENABLE_OPENMP "Enable OpenMP parallel backend alongside native OS threads" ON)
 option(AIM_USE_SYSTEM_BLAS "Tier 1: Use system BLAS and LAPACK when available" ON)
+option(AIM_PREFER_MKL "Prefer Intel oneMKL over OpenBLAS and other system BLAS/LAPACK providers" ON)
+set(AIM_OPENBLAS_ROOT "" CACHE PATH "Root of an external OpenBLAS install; takes precedence over discovered BLAS providers")
 option(AIM_FETCH_LAPACK "Tier 2: Fetch Reference-LAPACK when system BLAS/LAPACK is absent" OFF)
+option(AIM_ACCELERATE_NEW_LAPACK "Use Apple's typed Accelerate LAPACK interface (macOS 13.3 or newer)" ON)
+option(AIM_ACCELERATE_ILP64 "Use Apple's ILP64 Accelerate LAPACK interface (macOS 26.0 or newer)" OFF)
 option(AIM_ENABLE_HDF5 "Enable aim_h5 v1.0 HDF5 storage support when libhdf5 is available" ON)
+option(AIM_ENABLE_LEGACY_LITERATURE "Enable explicit Bader-1990/Oviedo/Keith literature comparisons" OFF)
 option(AIM_ENABLE_COVERAGE "Instrument the library and the tests for Clang source-based coverage" OFF)
+option(AIM_BUILD_LINALG_BENCH "Build the optional AIM linear-algebra timing grid tools" OFF)
+set(AIM_CLI_NAME "aim" CACHE STRING "Installed/built CLI executable base name")
+set(AIM_LIB_NAME "aim" CACHE STRING "Shared library base name")
+set(AIM_INT_MODEL "ILP64" CACHE STRING "Default AIM integer model: ILP64 (64-bit default) or LP64 (32-bit hosted compatibility)")
+set_property(CACHE AIM_INT_MODEL PROPERTY STRINGS ILP64 LP64)
+option(AIM_HOSTED_LP64_COMPAT "Configure single-file hosted library compatibility defaults for LP64 hosts" OFF)
+set(AIM_BLAS_INT "AUTO" CACHE STRING "BLAS/LAPACK Fortran integer ABI: AUTO, LP64, or ILP64")
+set_property(CACHE AIM_BLAS_INT PROPERTY STRINGS AUTO LP64 ILP64)
+set(AIM_BLAS_SYMBOL_SUFFIX "" CACHE STRING "Optional BLAS/LAPACK symbol suffix: empty, 64_, or _64")
+set_property(CACHE AIM_BLAS_SYMBOL_SUFFIX PROPERTY STRINGS "" "64_" "_64")
+
+if(NOT AIM_INT_MODEL MATCHES "^(LP64|ILP64)$")
+  message(FATAL_ERROR "AIM_INT_MODEL must be LP64 or ILP64")
+endif()
+if(AIM_OPENBLAS_ROOT AND NOT AIM_USE_SYSTEM_BLAS)
+  message(FATAL_ERROR "AIM_OPENBLAS_ROOT requires AIM_USE_SYSTEM_BLAS=ON")
+endif()
+if(NOT AIM_BLAS_INT MATCHES "^(AUTO|LP64|ILP64)$" OR NOT AIM_BLAS_SYMBOL_SUFFIX MATCHES "^(64_|_64)?$")
+  message(FATAL_ERROR "Invalid AIM_BLAS_INT or AIM_BLAS_SYMBOL_SUFFIX")
+endif()
+if(AIM_ACCELERATE_ILP64 AND (NOT APPLE OR NOT AIM_USE_SYSTEM_BLAS))
+  message(FATAL_ERROR "AIM_ACCELERATE_ILP64 requires an Apple build with AIM_USE_SYSTEM_BLAS=ON")
+endif()
+if(AIM_ACCELERATE_ILP64 AND AIM_BLAS_INT STREQUAL "LP64")
+  message(FATAL_ERROR "AIM_ACCELERATE_ILP64 conflicts with AIM_BLAS_INT=LP64")
+endif()
+if(AIM_ACCELERATE_ILP64 AND AIM_BLAS_SYMBOL_SUFFIX)
+  message(FATAL_ERROR "AIM_ACCELERATE_ILP64 cannot be combined with AIM_BLAS_SYMBOL_SUFFIX")
+endif()
+if(AIM_ACCELERATE_ILP64 AND NOT AIM_ACCELERATE_NEW_LAPACK)
+  message(FATAL_ERROR "AIM_ACCELERATE_ILP64 requires AIM_ACCELERATE_NEW_LAPACK=ON")
+endif()
+if(AIM_ACCELERATE_ILP64 AND
+   (NOT CMAKE_OSX_DEPLOYMENT_TARGET OR CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "26.0"))
+  message(FATAL_ERROR "Accelerate ILP64 requires an explicit macOS 26.0-or-newer CMAKE_OSX_DEPLOYMENT_TARGET")
+endif()
+
+# Consumers must see the same public types and declarations as the linked library.
+function(aim_apply_public_abi tgt hosted)
+  if(AIM_INT_MODEL STREQUAL "LP64" OR (hosted AND AIM_HOSTED_LP64_COMPAT))
+    target_compile_definitions(${tgt} PUBLIC AIM_HOSTED_LP64=1)
+  endif()
+  if(AIM_ENABLE_LEGACY_LITERATURE)
+    target_compile_definitions(${tgt} PUBLIC AIM_ENABLE_LEGACY_LITERATURE=1)
+  endif()
+endfunction()
 
 if(CMAKE_SYSTEM_NAME MATCHES "^(FreeBSD|OpenBSD|NetBSD|DragonFly)$")
   list(APPEND CMAKE_PREFIX_PATH /usr/local /usr/pkg)
@@ -46,6 +120,12 @@ if(AIM_ENABLE_COVERAGE)
   add_link_options(-fprofile-instr-generate)
 endif()
 
+option(AIM_ENABLE_SANITIZERS "Enable AddressSanitizer + UndefinedBehaviorSanitizer checks" OFF)
+if(AIM_ENABLE_SANITIZERS AND NOT MSVC)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
 find_package(Threads REQUIRED)
 if(AIM_ENABLE_OPENMP)
   find_package(OpenMP)
@@ -54,13 +134,445 @@ endif()
 # Three-Tier BLAS/LAPACK Resolution (CONVENTIONS.md Section 1.5)
 set(AIM_LINALG_LIBS "")
 set(AIM_LINALG_DEFS "")
+set(AIM_CBLAS_INCLUDE_DIR "")
+set(AIM_OPENBLAS_CBLAS_INCLUDE_DIR "")
+set(AIM_LINALG_PROVIDER "")
+set(_aim_linalg_integer_bits "")
+set(AIM_LINALG_ACCELERATE OFF)
 if(AIM_USE_SYSTEM_BLAS)
-  find_package(BLAS QUIET)
-  find_package(LAPACK QUIET)
-  if(BLAS_FOUND AND LAPACK_FOUND)
-    list(APPEND AIM_LINALG_LIBS ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES})
-    list(APPEND AIM_LINALG_DEFS AIM_HAVE_SYSTEM_BLAS_LAPACK=1)
-    message(STATUS "AIM Linear Algebra: Tier 1 (System BLAS/LAPACK)")
+  if(AIM_ACCELERATE_ILP64 AND NOT APPLE)
+    message(FATAL_ERROR "AIM_ACCELERATE_ILP64 is available only with Apple's Accelerate framework")
+  endif()
+  # A BLAS library name alone does not establish that LAPACK is present, or
+  # that its Fortran symbols use the same suffix as BLAS.
+  include(CheckCSourceCompiles)
+  include(CheckCSourceRuns)
+  function(aim_check_linalg_symbols libs suffix result)
+    set(CMAKE_REQUIRED_LIBRARIES "${libs}")
+    unset(AIM_LINKS_LINALG CACHE)
+    check_c_source_compiles("extern void dgemm${suffix}(void); extern void dgemv${suffix}(void);
+      extern void daxpy${suffix}(void); extern void ddot${suffix}(void); extern void dnrm2${suffix}(void);
+      extern void dscal${suffix}(void); extern void dcopy${suffix}(void); extern void dger${suffix}(void);
+      extern void dsyev${suffix}(void); extern void dgetrf${suffix}(void);
+      extern void dgetrs${suffix}(void); extern void dpotrf${suffix}(void);
+      extern void dpotrs${suffix}(void);
+      int main(void) { dgemm${suffix}(); dgemv${suffix}(); daxpy${suffix}(); (void)ddot${suffix}();
+        (void)dnrm2${suffix}(); dscal${suffix}(); dcopy${suffix}(); dger${suffix}(); dsyev${suffix}();
+        dgetrf${suffix}(); dgetrs${suffix}(); dpotrf${suffix}(); dpotrs${suffix}(); return 0; }" AIM_LINKS_LINALG)
+    set(${result} "${AIM_LINKS_LINALG}" PARENT_SCOPE)
+  endfunction()
+  function(aim_check_accelerate_typed_api framework use_new_lapack use_ilp64 result)
+    set(CMAKE_REQUIRED_LIBRARIES "${framework}")
+    set(CMAKE_REQUIRED_DEFINITIONS)
+    if(use_new_lapack)
+      list(APPEND CMAKE_REQUIRED_DEFINITIONS -DACCELERATE_NEW_LAPACK=1)
+    endif()
+    if(use_ilp64)
+      list(APPEND CMAKE_REQUIRED_DEFINITIONS -DACCELERATE_LAPACK_ILP64=1)
+    endif()
+    unset(AIM_ACCELERATE_TYPED_API CACHE)
+    check_c_source_compiles("#include <Accelerate/Accelerate.h>
+      #if defined(ACCELERATE_NEW_LAPACK)
+      typedef __LAPACK_int aim_accelerate_int;
+      #else
+      typedef __CLPK_integer aim_accelerate_int;
+      #endif
+      #if defined(ACCELERATE_LAPACK_ILP64)
+      _Static_assert(sizeof(aim_accelerate_int) == 8, \"Accelerate ILP64 must use 64-bit integers\");
+      #else
+      _Static_assert(sizeof(aim_accelerate_int) == 4, \"Accelerate LP64 must use 32-bit integers\");
+      #endif
+      int main(void) {
+        aim_accelerate_int n = 0, lda = 1, lwork = -1, info = 0;
+        double a = 0.0, w = 0.0, work = 0.0, alpha = 1.0, beta = 0.0;
+        char job = 'N', uplo = 'U';
+        cblas_dgemm(CblasColMajor, CblasNoTrans, CblasNoTrans, n, n, n,
+                    alpha, &a, lda, &a, lda, beta, &a, lda);
+        dsyev_(&job, &uplo, &n, &a, &lda, &w, &work, &lwork, &info);
+        return (int)sizeof(aim_accelerate_int);
+      }" AIM_ACCELERATE_TYPED_API)
+    set(${result} "${AIM_ACCELERATE_TYPED_API}" PARENT_SCOPE)
+  endfunction()
+  function(aim_check_mkl_dgemm_batch result)
+    set(CMAKE_REQUIRED_LIBRARIES MKL::MKL)
+    unset(AIM_LINKS_MKL_DGEMM_BATCH CACHE)
+    if(MKL_INTERFACE STREQUAL "lp64")
+      set(_aim_mkl_integer_bits 32)
+    elseif(MKL_INTERFACE STREQUAL "ilp64")
+      set(_aim_mkl_integer_bits 64)
+    else()
+      set(${result} FALSE PARENT_SCOPE)
+      return()
+    endif()
+    if(CMAKE_CROSSCOMPILING)
+      set(AIM_LINKS_MKL_DGEMM_BATCH FALSE)
+    else()
+      check_c_source_runs("#include <limits.h>
+      #include <stdint.h>
+      #include <mkl.h>
+      _Static_assert(sizeof(MKL_INT) * CHAR_BIT == ${_aim_mkl_integer_bits}, \"oneMKL CBLAS integer width must match its configured interface\");
+      extern double ddot_(const void *, const double *, const void *, const double *, const void *);
+      static int aim_mkl_integer_abi_matches(void) {
+        if (CHAR_BIT != 8) return 0;
+        uint32_t marker = UINT32_C(0x01020304);
+        const unsigned char *bytes = (const unsigned char *)&marker;
+        int little_endian;
+        if (bytes[0] == 0x04 && bytes[1] == 0x03 && bytes[2] == 0x02 && bytes[3] == 0x01)
+          little_endian = 1;
+        else if (bytes[0] == 0x01 && bytes[1] == 0x02 && bytes[2] == 0x03 && bytes[3] == 0x04)
+          little_endian = 0;
+        else
+          return 0;
+        int64_t n = little_endian ? -INT64_C(4294967295) : INT64_C(1), inc = 1;
+        const double x = 2.0, y = 3.0;
+        double dot = ddot_(&n, &x, &inc, &y, &inc);
+        if (${_aim_mkl_integer_bits} == 32) return little_endian ? dot == 6.0 : dot == 0.0;
+        return little_endian ? dot == 0.0 : dot == 6.0;
+      }
+      int main(void) {
+        if (!aim_mkl_integer_abi_matches()) return 1;
+        (void)sizeof(&cblas_dgemm_batch);
+        CBLAS_TRANSPOSE t[1] = { CblasNoTrans };
+        MKL_INT d[1] = { 1 }, groups[1] = { 1 }, lda[1] = { 1 };
+        double alpha[1] = { 1.0 }, beta[1] = { 0.0 };
+        double av[1] = { 2.0 }, bv[1] = { 3.0 }, cv[1] = { 0.0 };
+        const double *a[1] = { av }, *b[1] = { bv }; double *c[1] = { cv };
+        cblas_dgemm_batch(CblasRowMajor, t, t, d, d, d, alpha, a, lda, b, lda, beta, c, lda, 1, groups);
+        return cv[0] == 6.0 ? 0 : 1;
+      }" AIM_LINKS_MKL_DGEMM_BATCH)
+    endif()
+    if(AIM_LINKS_MKL_DGEMM_BATCH STREQUAL "1" OR AIM_LINKS_MKL_DGEMM_BATCH STREQUAL "TRUE" OR
+       AIM_LINKS_MKL_DGEMM_BATCH STREQUAL "ON")
+      set(${result} TRUE PARENT_SCOPE)
+    else()
+      set(${result} FALSE PARENT_SCOPE)
+    endif()
+  endfunction()
+  function(aim_check_cblas_dgemm_batch libs includes symbol_suffix expected_bits result)
+    set(CMAKE_REQUIRED_LIBRARIES "${libs}")
+    set(CMAKE_REQUIRED_INCLUDES "${includes}")
+    set(_aim_saved_required_link_options "${CMAKE_REQUIRED_LINK_OPTIONS}")
+    if(UNIX)
+      foreach(_aim_required_library IN LISTS libs)
+        if(IS_ABSOLUTE "${_aim_required_library}")
+          get_filename_component(_aim_required_library_dir "${_aim_required_library}" DIRECTORY)
+          list(APPEND CMAKE_REQUIRED_LINK_OPTIONS "-Wl,-rpath,${_aim_required_library_dir}")
+        endif()
+      endforeach()
+    endif()
+    unset(AIM_OPENBLAS_BATCH_ABI_PROBE)
+    unset(AIM_OPENBLAS_BATCH_ABI_PROBE CACHE)
+    if(CMAKE_CROSSCOMPILING)
+      set(AIM_OPENBLAS_BATCH_ABI_PROBE FALSE)
+    else()
+      check_c_source_runs("#include <limits.h>
+      #include <stdint.h>
+      #include <cblas.h>
+      extern double ddot${symbol_suffix}(const void *, const double *, const void *, const double *, const void *);
+      _Static_assert(sizeof(blasint) * CHAR_BIT == ${expected_bits}, \"OpenBLAS CBLAS header integer width must match the selected provider ABI\");
+      static int aim_openblas_integer_abi_matches(void) {
+        if (CHAR_BIT != 8) return 0;
+        uint32_t marker = UINT32_C(0x01020304);
+        const unsigned char *bytes = (const unsigned char *)&marker;
+        int little_endian;
+        if (bytes[0] == 0x04 && bytes[1] == 0x03 && bytes[2] == 0x02 && bytes[3] == 0x01)
+          little_endian = 1;
+        else if (bytes[0] == 0x01 && bytes[1] == 0x02 && bytes[2] == 0x03 && bytes[3] == 0x04)
+          little_endian = 0;
+        else
+          return 0;
+        int64_t n = little_endian ? -INT64_C(4294967295) : INT64_C(1), inc = 1;
+        const double x = 2.0, y = 3.0;
+        double dot = ddot${symbol_suffix}(&n, &x, &inc, &y, &inc);
+        if (${expected_bits} == 32) return little_endian ? dot == 6.0 : dot == 0.0;
+        return little_endian ? dot == 0.0 : dot == 6.0;
+      }
+      int main(void) {
+        if (!aim_openblas_integer_abi_matches()) return 1;
+        (void)sizeof(&cblas_dgemm_batch);
+        enum CBLAS_TRANSPOSE t[1] = { CblasNoTrans };
+        blasint d[1] = { 1 }, groups[1] = { 1 }, lda[1] = { 1 };
+        double alpha[1] = { 1.0 }, beta[1] = { 0.0 };
+        double av[1] = { 2.0 }, bv[1] = { 3.0 }, cv[1] = { 0.0 };
+        const double *a[1] = { av }, *b[1] = { bv }; double *c[1] = { cv };
+        cblas_dgemm_batch(CblasRowMajor, t, t, d, d, d, alpha, a, lda, b, lda, beta, c, lda, 1, groups);
+        return cv[0] == 6.0 ? 0 : 1;
+      }" AIM_OPENBLAS_BATCH_ABI_PROBE)
+    endif()
+    set(CMAKE_REQUIRED_LINK_OPTIONS "${_aim_saved_required_link_options}")
+    if(AIM_OPENBLAS_BATCH_ABI_PROBE STREQUAL "1" OR AIM_OPENBLAS_BATCH_ABI_PROBE STREQUAL "TRUE" OR
+       AIM_OPENBLAS_BATCH_ABI_PROBE STREQUAL "ON")
+      set(${result} TRUE PARENT_SCOPE)
+    else()
+      set(${result} FALSE PARENT_SCOPE)
+    endif()
+  endfunction()
+  function(aim_path_is_within_root path root result)
+    if(NOT EXISTS "${path}" OR NOT IS_DIRECTORY "${root}")
+      set(${result} FALSE PARENT_SCOPE)
+      return()
+    endif()
+    # Preserve an intentional library symlink in the pinned prefix; the
+    # compile-and-run probe below verifies the resolved header/library ABI pair.
+    get_filename_component(_aim_path_abs "${path}" ABSOLUTE)
+    get_filename_component(_aim_root_abs "${root}" ABSOLUTE)
+    if(NOT _aim_root_abs STREQUAL "/")
+      string(REGEX REPLACE "/+$" "" _aim_root_abs "${_aim_root_abs}")
+    endif()
+    if(_aim_root_abs STREQUAL "/")
+      set(_aim_within_root TRUE)
+    else()
+      string(FIND "${_aim_path_abs}/" "${_aim_root_abs}/" _aim_root_prefix_position)
+      if("${_aim_path_abs}" STREQUAL "${_aim_root_abs}" OR _aim_root_prefix_position EQUAL 0)
+        set(_aim_within_root TRUE)
+      else()
+        set(_aim_within_root FALSE)
+      endif()
+    endif()
+    set(${result} "${_aim_within_root}" PARENT_SCOPE)
+  endfunction()
+
+  # Prefer oneMKL when installed. Match its integer interface to the AIM BLAS
+  # ABI choice so the same range checks protect both Fortran and CBLAS calls.
+  if(AIM_PREFER_MKL AND NOT AIM_OPENBLAS_ROOT AND NOT AIM_ACCELERATE_ILP64 AND NOT AIM_BLAS_SYMBOL_SUFFIX)
+    if(AIM_BLAS_INT STREQUAL "LP64" OR (AIM_BLAS_INT STREQUAL "AUTO" AND AIM_INT_MODEL STREQUAL "LP64"))
+      set(MKL_INTERFACE lp64)
+    else()
+      set(MKL_INTERFACE ilp64)
+    endif()
+    if(AIM_ENABLE_OPENMP AND OpenMP_C_FOUND AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+      set(MKL_THREADING gnu_thread)
+    else()
+      set(MKL_THREADING sequential)
+    endif()
+    set(_aim_mkl_hints)
+    if(DEFINED ENV{MKLROOT})
+      list(APPEND _aim_mkl_hints "$ENV{MKLROOT}/lib/cmake/mkl")
+    endif()
+    list(APPEND _aim_mkl_hints "/opt/intel/oneapi/mkl/latest/lib/cmake/mkl")
+    find_package(MKL CONFIG QUIET HINTS ${_aim_mkl_hints})
+    if(TARGET MKL::MKL)
+      aim_check_linalg_symbols("MKL::MKL" "_" _aim_mkl_symbols)
+      if(_aim_mkl_symbols)
+        set(AIM_LINALG_LIBS MKL::MKL)
+        set(AIM_LINALG_DEFS AIM_HAVE_SYSTEM_BLAS_LAPACK=1 AIM_HAVE_MKL=1)
+        set(_aim_blas_suffix "_")
+        set(AIM_LINALG_MKL TRUE)
+        if(MKL_INTERFACE STREQUAL "lp64")
+          set(_aim_linalg_integer_bits 32)
+        else()
+          set(_aim_linalg_integer_bits 64)
+        endif()
+      endif()
+    endif()
+  endif()
+
+  set(_aim_blas_suffix "_")
+  if(AIM_BLAS_SYMBOL_SUFFIX STREQUAL "64_")
+    set(_aim_blas_suffix "_64_")
+  elseif(AIM_BLAS_SYMBOL_SUFFIX STREQUAL "_64")
+    set(_aim_blas_suffix "_64")
+  endif()
+  # Accelerate is present on Apple platforms even when no third-party BLAS is
+  # installed. Use its typed CBLAS/LAPACK headers rather than treating its
+  # Fortran symbols as a generic compiler-dependent ABI. It precedes OpenBLAS
+  # when the requested ABI permits this interface.
+  if(NOT AIM_LINALG_LIBS AND NOT AIM_OPENBLAS_ROOT AND APPLE AND NOT AIM_BLAS_SYMBOL_SUFFIX AND
+     (NOT AIM_BLAS_INT STREQUAL "ILP64" OR AIM_ACCELERATE_ILP64))
+    find_library(AIM_ACCELERATE_FRAMEWORK Accelerate)
+    if(AIM_ACCELERATE_FRAMEWORK)
+      set(_aim_accelerate_sdk_ok TRUE)
+      if(AIM_ACCELERATE_NEW_LAPACK AND CMAKE_OSX_DEPLOYMENT_TARGET AND
+         CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "13.3")
+        set(_aim_accelerate_sdk_ok FALSE)
+        message(STATUS "Skipping Accelerate's new LAPACK API: deployment target is below macOS 13.3")
+      endif()
+      set(_aim_accelerate_typed_api FALSE)
+      if(_aim_accelerate_sdk_ok)
+        aim_check_accelerate_typed_api("${AIM_ACCELERATE_FRAMEWORK}"
+                                       "${AIM_ACCELERATE_NEW_LAPACK}"
+                                       "${AIM_ACCELERATE_ILP64}"
+                                       _aim_accelerate_typed_api)
+      endif()
+      if(_aim_accelerate_typed_api)
+        set(AIM_LINALG_LIBS "${AIM_ACCELERATE_FRAMEWORK}")
+        set(AIM_LINALG_PROVIDER "Apple Accelerate")
+        set(AIM_LINALG_ACCELERATE ON)
+        if(AIM_ACCELERATE_ILP64)
+          set(AIM_LINALG_ACCELERATE_ABI "ILP64")
+          set(_aim_linalg_integer_bits 64)
+        else()
+          set(AIM_LINALG_ACCELERATE_ABI "LP64")
+          set(_aim_linalg_integer_bits 32)
+        endif()
+        set(AIM_LINALG_DEFS AIM_HAVE_SYSTEM_BLAS_LAPACK=1 AIM_HAVE_ACCELERATE=1)
+        if(AIM_ACCELERATE_NEW_LAPACK)
+          list(APPEND AIM_LINALG_DEFS ACCELERATE_NEW_LAPACK=1)
+        endif()
+        if(AIM_ACCELERATE_ILP64)
+          list(APPEND AIM_LINALG_DEFS ACCELERATE_LAPACK_ILP64=1 AIM_ACCELERATE_ILP64=1)
+        endif()
+      else()
+        message(STATUS "Apple Accelerate's requested typed interface is unavailable; continuing provider search")
+      endif()
+    endif()
+  endif()
+  if(AIM_ACCELERATE_ILP64 AND NOT AIM_LINALG_ACCELERATE)
+    message(FATAL_ERROR "AIM_ACCELERATE_ILP64 was requested, but Apple's Accelerate provider was not selected")
+  endif()
+  if(NOT AIM_LINALG_LIBS AND NOT AIM_ACCELERATE_ILP64 AND
+     (AIM_BLAS_INT STREQUAL "ILP64" OR (AIM_INT_MODEL STREQUAL "ILP64" AND AIM_BLAS_INT STREQUAL "AUTO")))
+    if(AIM_OPENBLAS_ROOT)
+      unset(AIM_OPENBLAS_ROOT_ILP64_LIB CACHE)
+      find_library(AIM_OPENBLAS_ROOT_ILP64_LIB NAMES openblas64 openblas64_ openblas_ilp64
+                   HINTS "${AIM_OPENBLAS_ROOT}" PATH_SUFFIXES lib lib64 NO_DEFAULT_PATH)
+      set(_aim_ilp64_openblas_lib "${AIM_OPENBLAS_ROOT_ILP64_LIB}")
+    else()
+      find_library(AIM_ILP64_BLAS_LIB NAMES openblas64 openblas64_ openblas_ilp64)
+      set(_aim_ilp64_openblas_lib "${AIM_ILP64_BLAS_LIB}")
+    endif()
+    if(_aim_ilp64_openblas_lib)
+      set(_aim_candidates "${_aim_blas_suffix}")
+      if(NOT AIM_BLAS_SYMBOL_SUFFIX)
+        list(APPEND _aim_candidates "_64_" "_64")
+      endif()
+      foreach(_suffix IN LISTS _aim_candidates)
+        aim_check_linalg_symbols("${_aim_ilp64_openblas_lib}" "${_suffix}" _links)
+        if(_links)
+          set(AIM_LINALG_LIBS "${_aim_ilp64_openblas_lib}")
+          set(_aim_blas_suffix "${_suffix}")
+          set(AIM_LINALG_PROVIDER "OpenBLAS ILP64")
+          set(_aim_linalg_integer_bits 64)
+          break()
+        endif()
+      endforeach()
+    endif()
+  endif()
+  # Prefer Apple's native typed backend over an incidental OpenBLAS install;
+  # an explicit AIM_OPENBLAS_ROOT selects that external provider instead.
+  if(NOT AIM_LINALG_LIBS AND NOT AIM_ACCELERATE_ILP64 AND
+     NOT AIM_BLAS_INT STREQUAL "ILP64" AND NOT AIM_BLAS_SYMBOL_SUFFIX)
+    if(AIM_OPENBLAS_ROOT)
+      unset(AIM_OPENBLAS_ROOT_LP64_LIB CACHE)
+      find_library(AIM_OPENBLAS_ROOT_LP64_LIB NAMES openblas
+                   HINTS "${AIM_OPENBLAS_ROOT}" PATH_SUFFIXES lib lib64 NO_DEFAULT_PATH)
+      set(_aim_lp64_openblas_lib "${AIM_OPENBLAS_ROOT_LP64_LIB}")
+    else()
+      find_library(AIM_OPENBLAS_LP64_LIB NAMES openblas)
+      set(_aim_lp64_openblas_lib "${AIM_OPENBLAS_LP64_LIB}")
+    endif()
+    if(_aim_lp64_openblas_lib)
+      aim_check_linalg_symbols("${_aim_lp64_openblas_lib}" "_" _aim_openblas_symbols)
+      if(_aim_openblas_symbols)
+        set(AIM_LINALG_LIBS "${_aim_lp64_openblas_lib}")
+        set(_aim_blas_suffix "_")
+        set(AIM_LINALG_PROVIDER "OpenBLAS")
+        set(_aim_linalg_integer_bits 32)
+      endif()
+    endif()
+  endif()
+  if(NOT AIM_LINALG_LIBS AND NOT AIM_OPENBLAS_ROOT)
+    find_package(BLAS QUIET)
+    find_package(LAPACK QUIET)
+    if(BLAS_FOUND AND LAPACK_FOUND)
+      set(_aim_generic_accelerate FALSE)
+      if(APPLE AND AIM_ACCELERATE_FRAMEWORK AND
+         "${LAPACK_LIBRARIES};${BLAS_LIBRARIES}" MATCHES "[Aa]ccelerate|[Vv]ec[Ll]ib")
+        set(_aim_generic_accelerate TRUE)
+      endif()
+      if(NOT _aim_generic_accelerate)
+        aim_check_linalg_symbols("${LAPACK_LIBRARIES};${BLAS_LIBRARIES}" "${_aim_blas_suffix}" _links)
+      else()
+        set(_links FALSE)
+        message(STATUS "Skipping Accelerate's generic Fortran ABI; AIM requires its typed adapter")
+      endif()
+      if(_links)
+        set(AIM_LINALG_LIBS ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES})
+        if("${AIM_LINALG_LIBS}" MATCHES "[Oo]pen[Bb][Ll][Aa][Ss]")
+          set(AIM_LINALG_PROVIDER "OpenBLAS")
+        else()
+          set(AIM_LINALG_PROVIDER "System BLAS/LAPACK")
+        endif()
+        if(AIM_BLAS_INT STREQUAL "ILP64" OR _aim_blas_suffix MATCHES "64")
+          set(_aim_linalg_integer_bits 64)
+        else()
+          set(_aim_linalg_integer_bits 32)
+        endif()
+      endif()
+    endif()
+  endif()
+  if(AIM_OPENBLAS_ROOT AND NOT AIM_LINALG_LIBS)
+    message(FATAL_ERROR
+      "AIM_OPENBLAS_ROOT=${AIM_OPENBLAS_ROOT} does not contain an OpenBLAS library compatible with the requested ABI and AIM symbols")
+  endif()
+  if(AIM_LINALG_LIBS)
+    if(AIM_LINALG_PROVIDER MATCHES "OpenBLAS")
+      list(APPEND AIM_LINALG_DEFS AIM_HAVE_OPENBLAS=1)
+    endif()
+    if(AIM_LINALG_ACCELERATE)
+      message(STATUS "AIM Linear Algebra: Tier 1 (${AIM_LINALG_PROVIDER}; typed ${AIM_LINALG_ACCELERATE_ABI})")
+    elseif(NOT AIM_LINALG_MKL)
+      list(APPEND AIM_LINALG_DEFS AIM_HAVE_SYSTEM_BLAS_LAPACK=1
+      "AIM_BLAS_DGEMM_SYMBOL=dgemm${_aim_blas_suffix}" "AIM_BLAS_DGEMV_SYMBOL=dgemv${_aim_blas_suffix}"
+      "AIM_BLAS_DAXPY_SYMBOL=daxpy${_aim_blas_suffix}" "AIM_BLAS_DDOT_SYMBOL=ddot${_aim_blas_suffix}"
+      "AIM_BLAS_DNRM2_SYMBOL=dnrm2${_aim_blas_suffix}" "AIM_BLAS_DSCAL_SYMBOL=dscal${_aim_blas_suffix}"
+      "AIM_BLAS_DCOPY_SYMBOL=dcopy${_aim_blas_suffix}" "AIM_BLAS_DGER_SYMBOL=dger${_aim_blas_suffix}"
+      "AIM_BLAS_DSYEV_SYMBOL=dsyev${_aim_blas_suffix}"
+      "AIM_BLAS_DGETRF_SYMBOL=dgetrf${_aim_blas_suffix}" "AIM_BLAS_DGETRS_SYMBOL=dgetrs${_aim_blas_suffix}"
+      "AIM_BLAS_DPOTRF_SYMBOL=dpotrf${_aim_blas_suffix}" "AIM_BLAS_DPOTRS_SYMBOL=dpotrs${_aim_blas_suffix}")
+    endif()
+
+    # The grouped CBLAS GEMM extension is not part of standard BLAS. Detect it
+    # with the selected provider and header instead of assuming a vendor API.
+    if(AIM_LINALG_ACCELERATE)
+      # Accelerate currently exposes the standard CBLAS calls but not the
+      # vendor grouped-GEMM extension detected below.
+      set(AIM_LINKS_CBLAS_DGEMM_BATCH FALSE)
+    elseif(AIM_LINALG_MKL)
+      aim_check_mkl_dgemm_batch(AIM_LINKS_MKL_DGEMM_BATCH)
+      if(AIM_LINKS_MKL_DGEMM_BATCH)
+        list(APPEND AIM_LINALG_DEFS AIM_HAVE_CBLAS_DGEMM_BATCH=1)
+      endif()
+      set(AIM_LINALG_PROVIDER "oneMKL ${MKL_INTERFACE}")
+      message(STATUS "AIM Linear Algebra: Tier 1 (${AIM_LINALG_PROVIDER}; batch GEMM ${AIM_LINKS_MKL_DGEMM_BATCH})")
+    else()
+      set(AIM_LINKS_CBLAS_DGEMM_BATCH FALSE)
+      if(AIM_OPENBLAS_ROOT AND AIM_LINALG_PROVIDER MATCHES "OpenBLAS")
+        unset(AIM_OPENBLAS_ROOT_CBLAS_INCLUDE_DIR CACHE)
+        find_path(AIM_OPENBLAS_ROOT_CBLAS_INCLUDE_DIR NAMES cblas.h
+                  HINTS "${AIM_OPENBLAS_ROOT}/include" "${AIM_OPENBLAS_ROOT}/include/openblas"
+                  NO_DEFAULT_PATH)
+        set(_aim_openblas_batch_library "")
+        foreach(_aim_provider_library IN LISTS AIM_LINALG_LIBS)
+          if(IS_ABSOLUTE "${_aim_provider_library}" AND EXISTS "${_aim_provider_library}" AND
+             "${_aim_provider_library}" MATCHES "[Oo]pen[Bb][Ll][Aa][Ss]")
+            set(_aim_openblas_batch_library "${_aim_provider_library}")
+            break()
+          endif()
+        endforeach()
+        if(AIM_OPENBLAS_ROOT_CBLAS_INCLUDE_DIR AND _aim_openblas_batch_library AND
+           _aim_linalg_integer_bits MATCHES "^(32|64)$")
+          aim_path_is_within_root("${_aim_openblas_batch_library}" "${AIM_OPENBLAS_ROOT}" _aim_openblas_library_is_pinned)
+          aim_path_is_within_root("${AIM_OPENBLAS_ROOT_CBLAS_INCLUDE_DIR}/cblas.h" "${AIM_OPENBLAS_ROOT}"
+                                  _aim_openblas_header_is_pinned)
+          if(_aim_openblas_library_is_pinned AND _aim_openblas_header_is_pinned)
+            set(AIM_OPENBLAS_CBLAS_INCLUDE_DIR "${AIM_OPENBLAS_ROOT_CBLAS_INCLUDE_DIR}")
+            aim_check_cblas_dgemm_batch("${_aim_openblas_batch_library}"
+                                        "${AIM_OPENBLAS_CBLAS_INCLUDE_DIR}"
+                                        "${_aim_blas_suffix}" "${_aim_linalg_integer_bits}"
+                                        _aim_openblas_batch_supported)
+            if(_aim_openblas_batch_supported)
+              set(AIM_LINKS_CBLAS_DGEMM_BATCH TRUE)
+              set(AIM_CBLAS_INCLUDE_DIR "${AIM_OPENBLAS_CBLAS_INCLUDE_DIR}")
+              list(APPEND AIM_LINALG_DEFS AIM_HAVE_CBLAS_DGEMM_BATCH=1)
+            endif()
+          else()
+            message(STATUS "Disabling OpenBLAS grouped GEMM: selected CBLAS header and library must resolve inside AIM_OPENBLAS_ROOT")
+          endif()
+        endif()
+      endif()
+      message(STATUS "AIM Linear Algebra: Tier 1 (${AIM_LINALG_PROVIDER}; grouped CBLAS enabled only for a pinned, ABI-matched OpenBLAS provider; batch GEMM ${AIM_LINKS_CBLAS_DGEMM_BATCH})")
+    endif()
   endif()
 endif()
 if(NOT AIM_LINALG_DEFS AND AIM_FETCH_LAPACK)
@@ -127,6 +639,9 @@ function(aim_apply_c_flags tgt use_ext_linalg)
     endif()
   endif()
   target_link_libraries(${tgt} PRIVATE Threads::Threads)
+  if(APPLE)
+    target_compile_definitions(${tgt} PRIVATE AIM_HAVE_GCD=1)
+  endif()
   if(UNIX)
     target_link_libraries(${tgt} PRIVATE m ${CMAKE_DL_LIBS})
   endif()
@@ -135,6 +650,14 @@ function(aim_apply_c_flags tgt use_ext_linalg)
   endif()
   if(use_ext_linalg AND AIM_LINALG_LIBS)
     target_compile_definitions(${tgt} PRIVATE ${AIM_LINALG_DEFS})
+    if(AIM_CBLAS_INCLUDE_DIR)
+      target_include_directories(${tgt} SYSTEM PRIVATE "${AIM_CBLAS_INCLUDE_DIR}")
+    endif()
+    if(AIM_BLAS_INT STREQUAL "LP64")
+      target_compile_definitions(${tgt} PRIVATE AIM_BLAS_LP64=1)
+    elseif(AIM_BLAS_INT STREQUAL "ILP64")
+      target_compile_definitions(${tgt} PRIVATE AIM_BLAS_ILP64=1)
+    endif()
     target_link_libraries(${tgt} PRIVATE ${AIM_LINALG_LIBS})
   endif()
   if(AIM_HDF5_FOUND)
@@ -162,6 +685,19 @@ set(AIM_MODULE_RELPATHS
   "src/aim_h5_io.c"
   "src/aim_h5_wfx.c"
   "src/aim_h5_project.c"
+  "src/aim_h5_diagnostics.c"
+  "src/aim_solid_h5.c"
+  "src/aim_observables.c"
+  "src/aim_diagnostic_current.c"
+  "src/aim_diagnostic_force.c"
+  "src/aim_scene.c"
+  "src/aim_json_codec.c"
+  "src/aim_qc_driver.c"
+  "src/aim_selector_eval.c"
+  "src/aim_xyz.c"
+  "src/aim_gasscf.c"
+  "src/aim_ints_inventory.c"
+  "src/aim_legacy.c"
   "src/aim_wfx_4c_engine.c"
   "src/aim_wfx_4c_iqa.c"
   "src/aim_mc.c"
@@ -175,6 +711,11 @@ set(AIM_MODULE_RELPATHS
   "src/aim_inertia.c"
   "src/aim_state_check.c"
   "src/aim_selector.c"
+  "src/aim_response_si.c"
+  "src/aim_fci_eto.c"
+  "src/aim_fci_eto_magnetic.c"
+  "src/aim_fci.c"
+  "src/aim_rdm.c"
 )
 
 # 1. Shared library (linked by external QC codes)
@@ -186,10 +727,12 @@ target_include_directories(aim
 )
 target_compile_definitions(aim PRIVATE AIM_BUILD_SHARED=1)
 set_target_properties(aim PROPERTIES
+  OUTPUT_NAME "${AIM_LIB_NAME}"
   VERSION ${PROJECT_VERSION}
   SOVERSION ${PROJECT_VERSION_MAJOR}
   POSITION_INDEPENDENT_CODE ON
 )
+aim_apply_public_abi(aim FALSE)
 aim_apply_c_flags(aim TRUE)
 
 # 2. Static library
@@ -199,11 +742,16 @@ target_include_directories(aim_static
           $<INSTALL_INTERFACE:include>
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-set_target_properties(aim_static PROPERTIES OUTPUT_NAME aim_static POSITION_INDEPENDENT_CODE ON)
+set_target_properties(aim_static PROPERTIES OUTPUT_NAME "${AIM_LIB_NAME}_static" POSITION_INDEPENDENT_CODE ON)
+aim_apply_public_abi(aim_static FALSE)
 aim_apply_c_flags(aim_static TRUE)
 
 # 3. Single-File Drop-In Hosted Target (build/hosted/{aim.h,aim.c})
 set(AIM_HOSTED_DIR "${CMAKE_CURRENT_BINARY_DIR}/hosted")
+set(AIM_BUNDLE_LP64 "${AIM_HOSTED_LP64_COMPAT}")
+if(AIM_INT_MODEL STREQUAL "LP64")
+  set(AIM_BUNDLE_LP64 ON)
+endif()
 set(AIM_HOSTED_H   "${AIM_HOSTED_DIR}/aim.h")
 set(AIM_HOSTED_C   "${AIM_HOSTED_DIR}/aim.c")
 string(REPLACE ";" "," AIM_MODS_CSV "${AIM_MODULE_RELPATHS}")
@@ -216,9 +764,12 @@ add_custom_command(
           "-DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
           "-DOUT_DIR=${AIM_HOSTED_DIR}"
           "-DMODULE_FILES=${AIM_MODS_CSV}"
+          "-DHOSTED_LP64=${AIM_BUNDLE_LP64}"
           -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/bundle_hosted_aim.cmake"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim.h"
           ${AIM_PUBLIC_SUBHEADERS}
+          "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_fci_basis.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_json_internal.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_internal.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_4c_internal.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_wfx_internal.h"
@@ -228,20 +779,67 @@ add_custom_command(
   COMMENT "Generating single-file ISO C17 hosted copy ${AIM_HOSTED_C}"
   VERBATIM
 )
-add_custom_target(aim_hosted ALL DEPENDS "${AIM_HOSTED_H}" "${AIM_HOSTED_C}")
+add_custom_target(aim_hosted_bundle ALL DEPENDS "${AIM_HOSTED_H}" "${AIM_HOSTED_C}")
 
 # 4. Standalone C17 Example & First-Class CLI Binary (build/bin/aim)
 add_executable(example_h2_iqa_c examples/example_h2_iqa.c)
 target_link_libraries(example_h2_iqa_c PRIVATE aim)
 aim_apply_c_flags(example_h2_iqa_c FALSE)
 
+add_executable(example_annulene_aromaticity_c examples/example_annulene_aromaticity.c)
+target_link_libraries(example_annulene_aromaticity_c PRIVATE aim)
+target_compile_definitions(example_annulene_aromaticity_c PRIVATE AIM_EXAMPLE_THREAD_COUNT=${AIM_TEST_THREAD_COUNT})
+aim_apply_c_flags(example_annulene_aromaticity_c FALSE)
+
+add_executable(example_bader_keith_revisited_c examples/example_bader_keith_revisited.c)
+target_link_libraries(example_bader_keith_revisited_c PRIVATE aim)
+target_compile_definitions(example_bader_keith_revisited_c PRIVATE AIM_EXAMPLE_THREAD_COUNT=${AIM_TEST_THREAD_COUNT})
+aim_apply_c_flags(example_bader_keith_revisited_c FALSE)
+
+add_executable(example_atomless_basins_vs_mulliken_c examples/example_atomless_basins_vs_mulliken.c)
+target_link_libraries(example_atomless_basins_vs_mulliken_c PRIVATE aim)
+target_compile_definitions(example_atomless_basins_vs_mulliken_c PRIVATE AIM_EXAMPLE_THREAD_COUNT=${AIM_TEST_THREAD_COUNT})
+aim_apply_c_flags(example_atomless_basins_vs_mulliken_c FALSE)
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_notcurses.cmake")
+
 add_executable(aim_cli src/aim_cli.c)
 target_link_libraries(aim_cli PRIVATE aim)
+target_compile_definitions(aim_cli PRIVATE AIM_CLI_NAME="${AIM_CLI_NAME}")
+if(AIM_HAVE_NOTCURSES)
+  target_compile_definitions(aim_cli PRIVATE AIM_HAVE_NOTCURSES=1)
+  if(AIM_NOTCURSES_INCLUDE_DIRS)
+    target_include_directories(aim_cli PRIVATE ${AIM_NOTCURSES_INCLUDE_DIRS})
+  endif()
+  target_link_libraries(aim_cli PRIVATE ${AIM_NOTCURSES_LIBRARIES})
+  if(TARGET aim_notcurses_ext)
+    add_dependencies(aim_cli aim_notcurses_ext)
+  endif()
+endif()
 set_target_properties(aim_cli PROPERTIES
-  OUTPUT_NAME aim
+  OUTPUT_NAME "${AIM_CLI_NAME}"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
 )
 aim_apply_c_flags(aim_cli FALSE)
+
+find_program(AIM_VALGRIND_EXECUTABLE NAMES valgrind)
+if(AIM_VALGRIND_EXECUTABLE)
+  add_custom_target(aim_memcheck
+    COMMAND "${AIM_VALGRIND_EXECUTABLE}" --leak-check=full --errors-for-leak-kinds=definite --error-exitcode=1
+            "$<TARGET_FILE:test_h5_graph_refine_c>"
+    COMMAND "${AIM_VALGRIND_EXECUTABLE}" --leak-check=full --errors-for-leak-kinds=definite --error-exitcode=1
+            "$<TARGET_FILE:test_selector_fields_c>"
+    COMMAND "${AIM_VALGRIND_EXECUTABLE}" --leak-check=full --errors-for-leak-kinds=definite --error-exitcode=1
+            "$<TARGET_FILE:test_gasscf_xyz_ints_c>"
+    COMMAND "${AIM_VALGRIND_EXECUTABLE}" --leak-check=full --errors-for-leak-kinds=definite --error-exitcode=1
+            "$<TARGET_FILE:test_response_si_c>"
+    COMMAND "${AIM_VALGRIND_EXECUTABLE}" --leak-check=full --errors-for-leak-kinds=definite --error-exitcode=1
+            "$<TARGET_FILE:test_fci_stark_c>"
+    DEPENDS test_h5_graph_refine_c test_selector_fields_c test_gasscf_xyz_ints_c test_response_si_c test_fci_stark_c
+    COMMENT "Running Valgrind memcheck on core AIM test targets"
+    VERBATIM
+  )
+endif()
 
 # 5. Pure ISO C17 CTest Suite (including forced Tier-3 internal mathlib + single-file hosted copy test)
 enable_testing()
@@ -260,29 +858,114 @@ target_compile_definitions(test_loader_c PRIVATE
 aim_apply_c_flags(test_loader_c FALSE)
 add_test(NAME c_loader COMMAND test_loader_c)
 
+add_executable(test_rdm_archive_c tests/test_rdm_archive.c)
+target_link_libraries(test_rdm_archive_c PRIVATE aim)
+aim_apply_c_flags(test_rdm_archive_c FALSE)
+add_test(NAME c_rdm_archive COMMAND test_rdm_archive_c)
+
+add_executable(test_rdm_archive_hosted_c tests/test_rdm_archive.c)
+target_link_libraries(test_rdm_archive_hosted_c PRIVATE aim_hosted)
+aim_apply_c_flags(test_rdm_archive_hosted_c FALSE)
+add_test(NAME c_rdm_archive_hosted COMMAND test_rdm_archive_hosted_c)
+
 add_library(aim_demo_plugin SHARED tests/demo_sector_plugin.c)
 target_link_libraries(aim_demo_plugin PRIVATE aim)
 target_compile_definitions(aim_demo_plugin PRIVATE AIM_BUILD_SHARED=1)
 aim_apply_c_flags(aim_demo_plugin FALSE)
 
-# One test per feature, each built twice: against libaim (with the system linear algebra when CMake finds it) and
-# with the single-file hosted copy and its built-in mathlib, which is compiled once for all of them.
+# The single-file hosted library follows the same optional system BLAS/LAPACK selection as libaim.
+# Keep an internal-only copy so the portable fallback remains compiled and exercised independently.
+add_library(aim_hosted OBJECT "${AIM_HOSTED_C}")
+target_include_directories(aim_hosted PUBLIC "${AIM_HOSTED_DIR}")
+aim_apply_public_abi(aim_hosted TRUE)
+aim_apply_c_flags(aim_hosted TRUE)
+
 add_library(aim_hosted_internal OBJECT "${AIM_HOSTED_C}")
 target_include_directories(aim_hosted_internal PUBLIC "${AIM_HOSTED_DIR}")
 target_compile_definitions(aim_hosted_internal PUBLIC AIM_FORCE_INTERNAL_MATHLIB=1)
+aim_apply_public_abi(aim_hosted_internal TRUE)
 aim_apply_c_flags(aim_hosted_internal FALSE)
 
+if(AIM_BUILD_LINALG_BENCH)
+  set(_aim_bench_provider "${AIM_LINALG_PROVIDER}")
+  set(_aim_bench_provider_version "unknown")
+  set(_aim_bench_abi "n/a")
+  if(NOT _aim_bench_provider)
+    set(_aim_bench_provider "AIM C17 internal kernels")
+    set(_aim_bench_provider_version "built in")
+  elseif(AIM_LINALG_MKL)
+    if(MKL_INTERFACE STREQUAL "ilp64")
+      set(_aim_bench_abi "ILP64")
+    else()
+      set(_aim_bench_abi "LP64")
+    endif()
+    set(_aim_mkl_version_hints)
+    if(DEFINED ENV{MKLROOT})
+      list(APPEND _aim_mkl_version_hints "$ENV{MKLROOT}/include")
+    endif()
+    list(APPEND _aim_mkl_version_hints "/opt/intel/oneapi/mkl/latest/include")
+    find_file(_aim_mkl_version_header NAMES mkl_version.h HINTS ${_aim_mkl_version_hints})
+    if(_aim_mkl_version_header)
+      file(STRINGS "${_aim_mkl_version_header}" _aim_mkl_version_line
+           REGEX "^#define INTEL_MKL_VERSION[ \t]+[0-9]+")
+      if(_aim_mkl_version_line MATCHES "INTEL_MKL_VERSION[ \t]+([0-9]+)")
+        math(EXPR _aim_mkl_version_year "${CMAKE_MATCH_1} / 10000")
+        set(_aim_bench_provider_version "${_aim_mkl_version_year}.0")
+      endif()
+    endif()
+  elseif(AIM_LINALG_PROVIDER MATCHES "OpenBLAS")
+    if(AIM_BLAS_INT STREQUAL "LP64")
+      set(_aim_bench_abi "LP64")
+    elseif(AIM_BLAS_INT STREQUAL "ILP64" OR _aim_blas_suffix MATCHES "64")
+      set(_aim_bench_abi "ILP64")
+    else()
+      set(_aim_bench_abi "LP64")
+    endif()
+    if(AIM_OPENBLAS_CBLAS_INCLUDE_DIR AND
+       EXISTS "${AIM_OPENBLAS_CBLAS_INCLUDE_DIR}/openblas_config.h")
+      file(STRINGS "${AIM_OPENBLAS_CBLAS_INCLUDE_DIR}/openblas_config.h" _aim_openblas_version_line
+           REGEX "^#define OPENBLAS_VERSION \"")
+      if(_aim_openblas_version_line MATCHES "OPENBLAS_VERSION \"([^\"]+)\"")
+        set(_aim_bench_provider_version "${CMAKE_MATCH_1}")
+      endif()
+    endif()
+  elseif(AIM_LINALG_LIBS)
+    if(AIM_BLAS_INT STREQUAL "ILP64" OR _aim_blas_suffix MATCHES "64")
+      set(_aim_bench_abi "ILP64")
+    else()
+      set(_aim_bench_abi "LP64")
+    endif()
+  endif()
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/aim_linalg_bench_metadata.txt"
+       "provider=${_aim_bench_provider}\nprovider_version=${_aim_bench_provider_version}\n"
+       "blas_abi=${_aim_bench_abi}\ncompiler=${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}\n")
+
+  add_executable(aim_linalg_bench_external tools/bench_linalg.c)
+  target_link_libraries(aim_linalg_bench_external PRIVATE aim_static)
+  aim_apply_c_flags(aim_linalg_bench_external FALSE)
+
+  add_executable(aim_linalg_bench_internal tools/bench_linalg.c)
+  target_link_libraries(aim_linalg_bench_internal PRIVATE aim_hosted_internal)
+  aim_apply_c_flags(aim_linalg_bench_internal FALSE)
+endif()
+
+# Exercise the always-available pure-C17 fallback in addition to the hosted system-linalg path.
+add_executable(test_linalg_hosted_internal_c tests/test_linalg.c)
+target_link_libraries(test_linalg_hosted_internal_c PRIVATE aim_hosted_internal)
+aim_apply_c_flags(test_linalg_hosted_internal_c FALSE)
+add_test(NAME c_linalg_hosted_internal COMMAND test_linalg_hosted_internal_c)
+
 # aim_add_c_test_pair(<test name> <stem> [PLUGIN] [LOCK <resource>] [CASES <case>...]) builds tests/test_<stem>.c
-# into test_<stem>_c and test_<stem>_hosted_internal_c, run as <test name> and <test name>_hosted. PLUGIN passes
+# into test_<stem>_c and test_<stem>_hosted_c, run as <test name> and <test name>_hosted. PLUGIN passes
 # the demo plugin's path (the hosted build skips that check); LOCK names a resource both use, such as a scratch
 # file. With CASES, each case is a test of its own, <test name>_<case>, that passes the case's name to the program.
 function(aim_add_c_test_pair name stem)
   cmake_parse_arguments(PARSE_ARGV 2 ARG "PLUGIN" "LOCK" "CASES")
   add_executable(test_${stem}_c tests/test_${stem}.c)
   target_link_libraries(test_${stem}_c PRIVATE aim)
-  add_executable(test_${stem}_hosted_internal_c tests/test_${stem}.c)
-  target_link_libraries(test_${stem}_hosted_internal_c PRIVATE aim_hosted_internal)
-  foreach(tgt test_${stem}_c test_${stem}_hosted_internal_c)
+  add_executable(test_${stem}_hosted_c tests/test_${stem}.c)
+  target_link_libraries(test_${stem}_hosted_c PRIVATE aim_hosted)
+  foreach(tgt test_${stem}_c test_${stem}_hosted_c)
     target_compile_definitions(${tgt} PRIVATE
       AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
       AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
@@ -296,12 +979,12 @@ function(aim_add_c_test_pair name stem)
     set(tests)
     foreach(c IN LISTS ARG_CASES)
       add_test(NAME ${name}_${c} COMMAND test_${stem}_c ${c})
-      add_test(NAME ${name}_${c}_hosted COMMAND test_${stem}_hosted_internal_c ${c})
+      add_test(NAME ${name}_${c}_hosted COMMAND test_${stem}_hosted_c ${c})
       list(APPEND tests ${name}_${c} ${name}_${c}_hosted)
     endforeach()
   else()
     add_test(NAME ${name} COMMAND test_${stem}_c)
-    add_test(NAME ${name}_hosted COMMAND test_${stem}_hosted_internal_c)
+    add_test(NAME ${name}_hosted COMMAND test_${stem}_hosted_c)
     set(tests ${name} ${name}_hosted)
   endif()
   if(ARG_LOCK)
@@ -310,13 +993,92 @@ function(aim_add_c_test_pair name stem)
 endfunction()
 
 aim_add_c_test_pair(c_linalg linalg)
+aim_add_c_test_pair(c_lp64_ilp64 lp64_ilp64)
+foreach(_probe_case "lp64;32;AUTO" "ilp64;64;AUTO" "mismatch;32;ILP64")
+  list(GET _probe_case 0 _p_name)
+  list(GET _probe_case 1 _p_bits)
+  list(GET _probe_case 2 _p_abi)
+  add_executable(test_blas_probe_${_p_name}_c tests/test_blas_probe.c src/aim_linalg.c)
+  target_include_directories(test_blas_probe_${_p_name}_c PRIVATE include src)
+  target_compile_definitions(test_blas_probe_${_p_name}_c PRIVATE
+    AIM_HAVE_SYSTEM_BLAS_LAPACK=1 AIM_MOCK_BLAS_BITS=${_p_bits} AIM_TEST_PROBE_MODE="${_p_abi}")
+  if(_p_abi STREQUAL "ILP64")
+    target_compile_definitions(test_blas_probe_${_p_name}_c PRIVATE AIM_BLAS_ILP64=1)
+  endif()
+  aim_apply_c_flags(test_blas_probe_${_p_name}_c FALSE)
+  add_test(NAME c_blas_probe_${_p_name} COMMAND test_blas_probe_${_p_name}_c)
+endforeach()
+foreach(_split_case "split_ddot_lp64;32;32;64;64" "split_ddot_ilp64;64;64;32;32")
+  list(GET _split_case 0 _split_name)
+  list(GET _split_case 1 _split_default_bits)
+  list(GET _split_case 2 _split_ddot_bits)
+  list(GET _split_case 3 _split_dsyev_bits)
+  list(GET _split_case 4 _split_dgemm_bits)
+  add_executable(test_blas_probe_${_split_name}_c tests/test_blas_probe.c src/aim_linalg.c)
+  target_include_directories(test_blas_probe_${_split_name}_c PRIVATE include src)
+  target_compile_definitions(test_blas_probe_${_split_name}_c PRIVATE
+    AIM_HAVE_SYSTEM_BLAS_LAPACK=1
+    AIM_MOCK_BLAS_BITS=${_split_default_bits}
+    AIM_MOCK_DDOT_BITS=${_split_ddot_bits}
+    AIM_MOCK_DSYEV_BITS=${_split_dsyev_bits}
+    AIM_MOCK_DGEMM_BITS=${_split_dgemm_bits}
+    AIM_TEST_PROBE_MODE="${_split_name}"
+    AIM_EXPECT_INTERNAL_ABI_MISMATCH=1
+    AIM_MOCK_DGEMM_MUST_NOT_BE_CALLED=1)
+  aim_apply_c_flags(test_blas_probe_${_split_name}_c FALSE)
+  add_test(NAME c_blas_probe_${_split_name} COMMAND test_blas_probe_${_split_name}_c)
+endforeach()
+
+if((AIM_LINKS_MKL_DGEMM_BATCH OR AIM_LINKS_CBLAS_DGEMM_BATCH) AND AIM_LINALG_LIBS)
+  add_executable(test_cblas_dgemm_batch_c tests/test_cblas_dgemm_batch.c)
+  if(AIM_LINALG_MKL)
+    target_compile_definitions(test_cblas_dgemm_batch_c PRIVATE AIM_TEST_BATCH_MKL=1)
+  else()
+    target_include_directories(test_cblas_dgemm_batch_c SYSTEM PRIVATE "${AIM_CBLAS_INCLUDE_DIR}")
+  endif()
+  target_link_libraries(test_cblas_dgemm_batch_c PRIVATE ${AIM_LINALG_LIBS})
+  aim_apply_c_flags(test_cblas_dgemm_batch_c FALSE)
+  add_test(NAME c_cblas_dgemm_batch COMMAND test_cblas_dgemm_batch_c)
+  set_tests_properties(c_cblas_dgemm_batch PROPERTIES
+    LABELS "quick;blas"
+    ENVIRONMENT "OPENBLAS_NUM_THREADS=1;MKL_NUM_THREADS=1;OMP_NUM_THREADS=1")
+endif()
+
+if(AIM_OPENBLAS_ROOT AND AIM_LINALG_PROVIDER MATCHES "OpenBLAS" AND
+   _aim_linalg_integer_bits EQUAL 32 AND AIM_LINKS_CBLAS_DGEMM_BATCH AND
+   CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CROSSCOMPILING AND
+   AIM_OPENBLAS_CBLAS_INCLUDE_DIR)
+  set(_aim_openblas_batch_test_library "")
+  foreach(_aim_provider_library IN LISTS AIM_LINALG_LIBS)
+    if(_aim_provider_library MATCHES "[Oo]pen[Bb][Ll][Aa][Ss]")
+      set(_aim_openblas_batch_test_library "${_aim_provider_library}")
+      break()
+    endif()
+  endforeach()
+  if(_aim_openblas_batch_test_library)
+    add_test(NAME c_cmake_openblas_optional_batch
+      COMMAND "${CMAKE_COMMAND}"
+        "-DAIM_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-DAIM_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+        "-DOPENBLAS_LIBRARY=${_aim_openblas_batch_test_library}"
+        "-DOPENBLAS_INCLUDE_DIR=${AIM_OPENBLAS_CBLAS_INCLUDE_DIR}"
+        "-DTEST_GENERATOR=${CMAKE_GENERATOR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_openblas_optional_batch.cmake")
+    set_tests_properties(c_cmake_openblas_optional_batch PROPERTIES LABELS "quick;blas")
+  endif()
+endif()
+
 aim_add_c_test_pair(c_basis basis)
 aim_add_c_test_pair(c_integrals_h2p integrals_h2p)
 aim_add_c_test_pair(c_wfn_formats wfn_formats LOCK wfn_formats_scratch)
 aim_add_c_test_pair(c_h5 h5 LOCK h5_scratch)
+aim_add_c_test_pair(c_solid_h5 solid_h5 LOCK solid_h5_scratch)
+aim_add_c_test_pair(c_legacy_wall legacy_wall)
+aim_add_c_test_pair(c_observables_aromaticity observables_aromaticity)
 aim_add_c_test_pair(c_h5_workflows h5_workflows LOCK h5_workflows_scratch)
 aim_add_c_test_pair(c_auto_scf auto_scf)
-aim_add_c_test_pair(c_state_checks state_checks LOCK state_checks_scratch CASES accessor rdm spectral scf scf_gauge scf_ties scf_input)
+aim_add_c_test_pair(c_state_checks state_checks CASES accessor rdm spectral scf scf_gauge scf_ties scf_input)
+set_tests_properties(c_state_checks_accessor c_state_checks_accessor_hosted PROPERTIES RESOURCE_LOCK state_checks_wfx)
 aim_add_c_test_pair(c_selector selector)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
@@ -324,7 +1086,7 @@ if(Python3_Interpreter_FOUND)
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_selector_registry.py" --check)
 endif()
 aim_add_c_test_pair(c_crystals crystals)
-aim_add_c_test_pair(c_mc_aim mc_aim)
+aim_add_c_test_pair(c_mc_aim mc_aim LOCK mc_aim_wfx)
 aim_add_c_test_pair(c_ga44 ga44 PLUGIN)
 aim_add_c_test_pair(c_h2p_lchem h2p_lchem)
 aim_add_c_test_pair(c_lchem_comprehensive lchem_comprehensive LOCK lchem_comprehensive_scratch)
@@ -334,10 +1096,13 @@ aim_add_c_test_pair(c_basins_lih basins_lih)
 aim_add_c_test_pair(c_basins_ethane basins_ethane)
 aim_add_c_test_pair(c_basins_li2 basins_li2)
 aim_add_c_test_pair(c_basins_he basins_he)
-aim_add_c_test_pair(c_zero_ode zero_ode)
+aim_add_c_test_pair(c_zero_ode zero_ode LOCK zero_ode_wfx)
 aim_add_c_test_pair(c_zero_ode_h2co_critic2 zero_ode_h2co_critic2)
 
 add_test(NAME c_example_h2_iqa COMMAND example_h2_iqa_c)
+add_test(NAME c_example_annulene_aromaticity COMMAND example_annulene_aromaticity_c)
+add_test(NAME c_example_bader_keith_revisited COMMAND example_bader_keith_revisited_c)
+add_test(NAME c_example_atomless_basins_vs_mulliken COMMAND example_atomless_basins_vs_mulliken_c)
 
 # 6. Cross-Repo Hosted Synchronizer (DIRAC, Dalton, OpenMolcas, PySCF, CP2K)
 set(AIM_HOST_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
@@ -357,7 +1122,7 @@ add_custom_target(sync_hosted_library
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/cp2k/src/aim"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/cp2k/src/aim/aim.h"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/cp2k/src/aim/aim.c"
-  DEPENDS aim_hosted
+  DEPENDS aim_hosted_bundle
   COMMENT "Synchronizing hosted aim.h + aim.c into DIRAC, Dalton, OpenMolcas, PySCF, and CP2K"
   VERBATIM
 )
@@ -367,23 +1132,14 @@ add_executable(test_ints_c tests/test_ints.c)
 target_link_libraries(test_ints_c PRIVATE aim)
 target_compile_definitions(test_ints_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 aim_apply_c_flags(test_ints_c FALSE)
-# Apple clang 21 segfaults in its loop vectorizer on this file at -O2 and -O3
-if(CMAKE_C_COMPILER_ID STREQUAL "AppleClang")
+# The loop vectorizers in Apple Clang 21 and FreeBSD Clang 21.1.8
+# crash on the reference contractions in this single test at -O2.
+if(CMAKE_C_COMPILER_ID STREQUAL "AppleClang" OR
+   (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
+    CMAKE_C_COMPILER_VERSION VERSION_EQUAL "21.1.8"))
   set_source_files_properties(tests/test_ints.c PROPERTIES COMPILE_OPTIONS "-fno-vectorize")
 endif()
 add_test(NAME c_integrals COMMAND test_ints_c)
-
-if(AIM_ENABLE_WOLFRAM AND WOLFRAM_CLI)
-  add_test(
-    NAME wl_integrals
-    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/run_seat_guarded_wolfram.sh"
-            "${WOLFRAM_CLI}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/wolfram/TestAIMInts.wls"
-            "${CMAKE_CURRENT_SOURCE_DIR}"
-            "$<TARGET_FILE:aim>"
-  )
-  set_tests_properties(wl_integrals PROPERTIES RESOURCE_GROUPS "wolfram_seats:1" RESOURCE_LOCK "wolfram_ffi")
-endif()
 
 # 10. Critical-point search against independently computed point sets (C17 modules and the hosted copy)
 add_executable(test_cps_c tests/test_cps.c)
@@ -392,13 +1148,12 @@ target_compile_definitions(test_cps_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SO
 aim_apply_c_flags(test_cps_c FALSE)
 add_test(NAME c_critical_points COMMAND test_cps_c)
 
-add_executable(test_cps_hosted_internal_c tests/test_cps.c "${AIM_HOSTED_C}")
-target_include_directories(test_cps_hosted_internal_c PRIVATE "${AIM_HOSTED_DIR}")
-add_dependencies(test_cps_hosted_internal_c aim_hosted)
-target_compile_definitions(test_cps_hosted_internal_c PRIVATE
-  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" AIM_FORCE_INTERNAL_MATHLIB=1)
-aim_apply_c_flags(test_cps_hosted_internal_c FALSE)
-add_test(NAME c_critical_points_hosted COMMAND test_cps_hosted_internal_c)
+add_executable(test_cps_hosted_c tests/test_cps.c)
+target_link_libraries(test_cps_hosted_c PRIVATE aim_hosted)
+target_compile_definitions(test_cps_hosted_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+aim_apply_c_flags(test_cps_hosted_c FALSE)
+add_test(NAME c_critical_points_hosted COMMAND test_cps_hosted_c)
+set_tests_properties(c_critical_points c_critical_points_hosted PROPERTIES RESOURCE_LOCK cps_wfx)
 
 add_executable(test_inertia_c tests/test_inertia.c)
 target_link_libraries(test_inertia_c PRIVATE aim)
@@ -421,7 +1176,8 @@ aim_add_c_test_pair(c_multipole_approx_density multipole_approx_density CASES
   analytic derivatives ethane h2co h2o he2_8bohr he2_34bohr he2_34bohr_floor he3_far he3_far_floor li2 lif lih_631gs
   lih_def2tzvp tetrahedrane zone_toy_0.0003 zone_toy_0.002 lih_631gs_lmax2 lih_def2tzvp_lmax2 h2o_lmax3
   tetrahedrane_lmax1 he3_far_floor_lmax1 fallback_floor determinism args counts source failures invalid_source nodal box
-  huge bragg local_flag hidden_bump pair_fallback tail persistence_superbasins superbasin_pair_op random)
+  huge bragg local_flag hidden_bump pair_fallback tail persistence_superbasins superbasin_pair_op
+  superbasin_pair_2rdm superbasin_screened_pair random)
 
 add_executable(test_basin_flow_symmetry_c tests/test_basin_flow_symmetry.c)
 target_link_libraries(test_basin_flow_symmetry_c PRIVATE aim)
@@ -454,12 +1210,10 @@ target_link_libraries(test_angular_bounds_c PRIVATE aim)
 aim_apply_c_flags(test_angular_bounds_c FALSE)
 add_test(NAME c_angular_bounds COMMAND test_angular_bounds_c)
 
-add_executable(test_angular_bounds_hosted_internal_c tests/test_angular_bounds.c "${AIM_HOSTED_C}")
-target_include_directories(test_angular_bounds_hosted_internal_c PRIVATE "${AIM_HOSTED_DIR}")
-add_dependencies(test_angular_bounds_hosted_internal_c aim_hosted)
-target_compile_definitions(test_angular_bounds_hosted_internal_c PRIVATE AIM_FORCE_INTERNAL_MATHLIB=1)
-aim_apply_c_flags(test_angular_bounds_hosted_internal_c FALSE)
-add_test(NAME c_angular_bounds_hosted COMMAND test_angular_bounds_hosted_internal_c)
+add_executable(test_angular_bounds_hosted_c tests/test_angular_bounds.c)
+target_link_libraries(test_angular_bounds_hosted_c PRIVATE aim_hosted)
+aim_apply_c_flags(test_angular_bounds_hosted_c FALSE)
+add_test(NAME c_angular_bounds_hosted COMMAND test_angular_bounds_hosted_c)
 # both write the same scratch file in the build directory
 set_tests_properties(c_angular_bounds c_angular_bounds_hosted PROPERTIES RESOURCE_LOCK angular_bounds_wfx)
 
@@ -582,6 +1336,17 @@ target_include_directories(test_basin_flow_source_c PRIVATE src)
 target_compile_definitions(test_basin_flow_source_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 aim_apply_c_flags(test_basin_flow_source_c FALSE)
 add_test(NAME c_basin_flow_source COMMAND test_basin_flow_source_c)
+add_test(NAME c_basin_flow_cancellation COMMAND test_basin_flow_source_c cancellation)
+
+if(AIM_HDF5_FOUND)
+  add_executable(test_h5_hermite_jet2_c tests/test_h5_hermite_jet2.c)
+  target_link_libraries(test_h5_hermite_jet2_c PRIVATE aim_static)
+  target_include_directories(test_h5_hermite_jet2_c PRIVATE src)
+  target_compile_definitions(test_h5_hermite_jet2_c PRIVATE AIM_HAVE_HDF5=1
+    AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  aim_apply_c_flags(test_h5_hermite_jet2_c FALSE)
+  add_test(NAME c_h5_hermite_jet2 COMMAND test_h5_hermite_jet2_c)
+endif()
 
 add_executable(test_basin_guide_c tests/test_basin_guide.c)
 target_link_libraries(test_basin_guide_c PRIVATE aim_static)
@@ -595,20 +1360,110 @@ target_include_directories(test_pool_c PRIVATE src)
 aim_apply_c_flags(test_pool_c FALSE)
 add_test(NAME c_pool COMMAND test_pool_c)
 
-# 9. Optional external integral provider (never linked into libaim; see cmake/aim_libcint_provider.cmake)
-option(AIM_ENABLE_LIBCINT_PROVIDER "Build the libcint integral provider plugin" OFF)
-if(AIM_ENABLE_LIBCINT_PROVIDER)
-  include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_libcint_provider.cmake")
+aim_add_c_test_pair(c_h5_graph_refine h5_graph_refine)
+aim_add_c_test_pair(c_selector_fields selector_fields)
+aim_add_c_test_pair(c_diagnostic_current diagnostic_current)
+aim_add_c_test_pair(c_gasscf_xyz_ints gasscf_xyz_ints)
+aim_add_c_test_pair(c_response_si response_si)
+aim_add_c_test_pair(c_fci_stark fci_stark)
+add_test(NAME c_fci_joint_shielding COMMAND test_fci_stark_c --require-joint-shielding)
+add_test(NAME c_fci_joint_shielding_hosted COMMAND test_fci_stark_hosted_c --require-joint-shielding)
+set_tests_properties(c_fci_joint_shielding c_fci_joint_shielding_hosted PROPERTIES LABELS release)
+aim_add_c_test_pair(c_fci_dirac fci_dirac)
+aim_add_c_test_pair(c_fci_dirac_shielding fci_dirac_shielding)
+
+# MIT-friendly linter, clang-tidy, & Emacs etags / GNU GLOBAL integration
+# C17 has no directory iterator. Both tools use the same source inventory as
+# CMake and work on Windows as well as on the POSIX hosts.
+set(_aim_tool_patterns "")
+foreach(_dir include src tests examples manual tools)
+  list(APPEND _aim_tool_patterns "${CMAKE_CURRENT_SOURCE_DIR}/${_dir}/*.c"
+                                 "${CMAKE_CURRENT_SOURCE_DIR}/${_dir}/*.h")
+endforeach()
+file(GLOB_RECURSE _aim_tool_files CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" ${_aim_tool_patterns})
+set(_aim_tool_header "static const char *const aim_tool_files[] = {\n")
+foreach(_file IN LISTS _aim_tool_files)
+  string(APPEND _aim_tool_header "    \"${_file}\",\n")
+endforeach()
+string(APPEND _aim_tool_header "};\n")
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/tool-includes/aim_tool_files.h" CONTENT "${_aim_tool_header}")
+add_executable(aim_lint tools/aim_lint.c)
+target_include_directories(aim_lint PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/tool-includes")
+aim_apply_c_flags(aim_lint FALSE)
+add_test(NAME c_lint COMMAND aim_lint "${CMAKE_CURRENT_SOURCE_DIR}")
+
+add_executable(aim_etags tools/aim_etags.c)
+target_include_directories(aim_etags PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/tool-includes")
+aim_apply_c_flags(aim_etags FALSE)
+add_test(NAME c_etags COMMAND aim_etags "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/test.TAGS")
+add_custom_target(aim_tags
+  COMMAND "$<TARGET_FILE:aim_etags>" "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/TAGS"
+  DEPENDS aim_etags
+  COMMENT "Generating Emacs TAGS index (MIT pure-C17 aim_etags)"
+  VERBATIM)
+
+find_program(AIM_CLANG_TIDY clang-tidy)
+if(AIM_CLANG_TIDY)
+  add_custom_target(aim_clang_tidy
+    COMMAND "${AIM_CLANG_TIDY}" -p "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_response_si.c" "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_selector_eval.c"
+    COMMENT "Running clang-tidy static analysis on core AIM sources"
+    VERBATIM)
 endif()
 
+option(AIM_ENABLE_GTAGS "Maintain GNU GLOBAL indexes with the Universal Ctags parser when available" ON)
+if(AIM_ENABLE_GTAGS)
+  find_program(AIM_GTAGS gtags)
+  find_program(AIM_CTAGS NAMES u-ctags universal-ctags ctags)
+  find_program(AIM_GTAGS_SH_EXECUTABLE sh)
+  set(AIM_UNIVERSAL_CTAGS "")
+  if(AIM_CTAGS)
+    execute_process(COMMAND "${AIM_CTAGS}" --version
+      RESULT_VARIABLE _aim_ctags_result
+      OUTPUT_VARIABLE _aim_ctags_version
+      ERROR_VARIABLE _aim_ctags_error)
+    if(_aim_ctags_result EQUAL 0 AND "${_aim_ctags_version}${_aim_ctags_error}" MATCHES "Universal Ctags")
+      set(AIM_UNIVERSAL_CTAGS "${AIM_CTAGS}")
+    endif()
+  endif()
+  if(AIM_GTAGS AND AIM_UNIVERSAL_CTAGS AND AIM_GTAGS_SH_EXECUTABLE)
+    add_custom_target(aim_gtags ALL
+      COMMAND "${AIM_GTAGS_SH_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/refresh_gtags.sh"
+        "${CMAKE_CURRENT_SOURCE_DIR}" "${AIM_GTAGS}" "${CMAKE_CURRENT_BINARY_DIR}/gtags.files"
+      COMMENT "Updating GNU GLOBAL indexes with Universal Ctags (GTAGSLABEL=new-ctags)"
+      VERBATIM)
+  else()
+    message(STATUS "AIM GTAGS: disabled (requires GNU GLOBAL, Universal Ctags, and a POSIX shell)")
+  endif()
+endif()
+
+add_executable(test_cli_modes_c tests/test_cli_modes.c)
+target_link_libraries(test_cli_modes_c PRIVATE aim)
+target_compile_definitions(test_cli_modes_c PRIVATE
+  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+aim_apply_c_flags(test_cli_modes_c FALSE)
+add_test(NAME c_cli_modes COMMAND test_cli_modes_c)
+add_dependencies(test_cli_modes_c aim_cli)
+
+# 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_integral_providers.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_qc_programs.cmake")
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_wasm.cmake")
+
 option(AIM_ENABLE_MANUAL "Enable the AsciiDoc library manual targets" OFF)
+if(AIM_HDF5_FOUND)
+  include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_test_zoo_fixtures.cmake")
+endif()
+
 if(AIM_ENABLE_MANUAL)
   include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_manual.cmake")
 endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
 
-# Every test executable gets the processor count for its threaded contexts (tests/aim_test_threads.h).
+# Match each threaded verification executable to its CTest allocation.
 get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(tgt IN LISTS AIM_ALL_TARGETS)
   if(tgt MATCHES "^test_")
@@ -617,19 +1472,69 @@ foreach(tgt IN LISTS AIM_ALL_TARGETS)
 endforeach()
 
 # 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
-# on 32 threads are listed here, and get 3 hours unless they set a timeout; a test of the hosted copy follows its pair,
+# at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
 # and also gets the label hosted. Any other test is quick.
-set(AIM_SLOW_TESTS c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
+set(AIM_SLOW_TESTS manual_series_verify manual_provenance_verify c_manual_provenance
+    c_fci_stark c_fci_joint_shielding c_mc_aim c_example_annulene_aromaticity
+    c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o
     c_density_basins_pitchfork_0.0003 c_density_basins_pitchfork_0.002 c_density_basins_pitchfork_near
     c_density_basins_tail_lif_631gd
     c_density_basins_tail_lih_631gs c_density_basins_tail_lih_def2tzvp
     c_basin_exact_planar_pitchfork_0.001 c_basin_exact_pitchfork_2.5e-4_x3.5_tilted
     c_basin_exact_pitchfork_3e-5 c_basin_exact_pitchfork_3e-6 c_basin_exact_pitchfork_3e-6_x10)
+set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_basin_flow_signed_permutations
+    c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
+    c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
+    c_density_jet_occupation c_ga44 c_h5_workflows c_integrals c_integrals_h2p c_integrals_provider_libcint
+    c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support
+    c_symmetry_off c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2)
+set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
+    c_selector_fields c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
+if(TEST manual_series_verify AND TEST manual_provenance_verify)
+  set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
+endif()
 get_property(AIM_ALL_TESTS DIRECTORY PROPERTY TESTS)
 foreach(t IN LISTS AIM_ALL_TESTS)
+  if(t MATCHES "^vm_")
+    continue()
+  endif()
   string(REGEX REPLACE "_hosted$" "" t_pair "${t}")
-  set_tests_properties(${t} PROPERTIES RUN_SERIAL TRUE)
+  set(_workers 1)
+  set(_omp_workers 1)
+  if(t_pair IN_LIST _aim_worker_tests OR t_pair MATCHES "^c_(basin_exact|density_basins|multipole_approx_density)_")
+    set(_workers "${AIM_TEST_THREAD_COUNT}")
+  elseif(t_pair IN_LIST _aim_configurable_worker_tests)
+    set(_workers "${AIM_TEST_THREAD_COUNT}")
+  elseif(t_pair MATCHES "^(c_example_h2_iqa|c_h5|c_basin_guide)$")
+    set(_workers "${AIM_TEST_PROCESSORS}")
+  elseif(t_pair STREQUAL "c_example_bader_keith_revisited")
+    set(_workers "${AIM_TEST_THREAD_COUNT}")
+  elseif(t_pair MATCHES "^(manual_series_verify|c_manual_provenance|c_cli_modes)$")
+    set(_workers 2)
+  endif()
+  set(_omp_workers "${_workers}")
+  # Eigenproblems in the modular solver use BLAS as their parallel kernel.
+  # When AIM instead owns the outer worker pool, nested BLAS stays serial.
+  set(_blas_workers 1)
+  if(t MATCHES "^(c_manual_provenance|manual_series_verify|manual_provenance_verify)$")
+    set(_workers "${AIM_TEST_THREAD_COUNT}")
+    set(_omp_workers "${_workers}")
+  elseif(t_pair MATCHES "^(c_linalg|c_lp64_ilp64|c_eigensolvers|c_fci_dirac|c_fci_dirac_shielding)$"
+         AND NOT t STREQUAL "c_linalg_hosted_internal")
+    set(_workers "${AIM_TEST_BLAS_THREAD_COUNT}")
+    set(_blas_workers "${AIM_TEST_BLAS_THREAD_COUNT}")
+    set(_omp_workers 1)
+  endif()
+  if(t_pair STREQUAL "c_example_bader_keith_revisited")
+    # The example owns the configured AIM pool; nested OpenMP and BLAS stay
+    # serial so 32/256-worker runs do not multiply into oversized thread teams.
+    set(_omp_workers 1)
+  endif()
+  set_tests_properties(${t} PROPERTIES PROCESSORS "${_workers}")
+  set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "OPENBLAS_NUM_THREADS=${_blas_workers}"
+               "MKL_NUM_THREADS=${_blas_workers}" "BLIS_NUM_THREADS=${_blas_workers}"
+               "VECLIB_MAXIMUM_THREADS=${_blas_workers}" "OMP_NUM_THREADS=${_omp_workers}")
   if(t_pair IN_LIST AIM_SLOW_TESTS)
     set_property(TEST ${t} APPEND PROPERTY LABELS slow)
     get_test_property(${t} TIMEOUT t_timeout)

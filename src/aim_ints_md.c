@@ -19,6 +19,7 @@
 #define QINTS_LMAX 8                    /* per shell */
 #define QINTS_LTOT (4 * QINTS_LMAX)     /* per quartet */
 #define QINTS_NF_MAX 64                 /* AOs merged into one shell */
+#define QINTS_NPRIM_MAX 64              /* distinct primitive exponents per shell */
 #define QINTS_PAIR_EXP_MAX 120.0        /* primitive pairs with exp(-more) vanish in double precision */
 #define QINTS_BOYS_STEP 0.1             /* grid of the tabulated Boys function */
 #define QINTS_BOYS_TAYLOR 8             /* terms: remainder <= (STEP/2)^8 / 8! = 9.7e-16 relative */
@@ -203,7 +204,7 @@ static int qints_cart_index(int l, const int32_t e[3])
 
 typedef struct qints_aoinfo {
     int32_t l, nalpha;
-    double  alpha[64];
+    double  alpha[QINTS_NPRIM_MAX];
 } qints_aoinfo;
 
 static int qints_ao_info(const aim_wfn *w, int32_t mu, qints_aoinfo *info)
@@ -223,7 +224,7 @@ static int qints_ao_info(const aim_wfn *w, int32_t mu, qints_aoinfo *info)
         int k = 0;
         while (k < info->nalpha && info->alpha[k] != t->alpha) ++k;
         if (k == info->nalpha) {
-            if (k == 64) return 0;
+            if (k == QINTS_NPRIM_MAX) return 0;
             info->alpha[info->nalpha++] = t->alpha;
         }
     }
@@ -349,6 +350,40 @@ fail:
     free(owner); free(first); free(count);
     aim_ints_destroy(in);
     return NULL;
+}
+
+/* A cached handle owns its basis independently of the wavefunction from
+ * which it was created. Compare each contracted AO in the cached shell's
+ * primitive order so another electronic state can reuse those integrals. */
+AIM_INTERNAL int aim_ints_matches_wfn(const aim_ints *in, const aim_wfn *w)
+{
+    if (!in || !w || in->nao != w->nao || in->natom != w->n_atoms) return 0;
+    for (int32_t a = 0; a < w->n_atoms; ++a) {
+        if (in->Z[a] != w->atomic_Z[a]) return 0;
+        for (int d = 0; d < 3; ++d) if (in->xyz[3*a+d] != w->atom_xyz[3*a+d]) return 0;
+    }
+    double weights[QINTS_NPRIM_MAX * (QINTS_LMAX + 1) * (QINTS_LMAX + 2) / 2];
+    for (int32_t s = 0; s < in->nsh; ++s) {
+        const qints_shell *sh = &in->sh[s];
+        const size_t n = (size_t)sh->nprim * (size_t)sh->ncart;
+        for (int32_t f = 0; f < sh->nfunc; ++f) {
+            const int32_t mu = sh->ao[f];
+            memset(weights, 0, n * sizeof(*weights));
+            for (int32_t t = w->ao_term_off[mu]; t < w->ao_term_off[mu+1]; ++t) {
+                const aim_prim_term *p = &w->terms[t];
+                if (p->exp_xyz[0] + p->exp_xyz[1] + p->exp_xyz[2] != sh->l) return 0;
+                for (int d = 0; d < 3; ++d) if (p->center[d] != sh->center[d]) return 0;
+                int32_t k = 0;
+                while (k < sh->nprim && sh->alpha[k] != p->alpha) ++k;
+                if (k == sh->nprim) return 0;
+                weights[(size_t)k*sh->ncart + qints_cart_index(sh->l, p->exp_xyz)] += p->weight;
+            }
+            for (int32_t k = 0; k < sh->nprim; ++k)
+                for (int32_t j = 0; j < sh->ncart; ++j)
+                    if (weights[(size_t)k*sh->ncart+j] != sh->W[((size_t)k*sh->nfunc+f)*sh->ncart+j]) return 0;
+        }
+    }
+    return 1;
 }
 
 static int qints_build_tables(aim_ints *in, int Ltab, int Lpair)

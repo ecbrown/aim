@@ -11,9 +11,14 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc != 1 && (argc != 3 || strcmp(argv[1], "--fixture-wfx") != 0)) {
+        fprintf(stderr, "Usage: %s [--fixture-wfx <path>]\n", argv[0]);
+        return 2;
+    }
     const double R = 2.0;
     const double al = 0.65;
     const double Z[2] = {1.0, 1.0};
@@ -28,9 +33,17 @@ int main(void)
     const double occ[1] = {1.0};
     const double C[2]   = {c_mo, c_mo};
 
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0); /* 0: every processor */
     aim_wfn *wfn = aim_wfn_create_gto(2, Z, xyz, 2, sh_atom, sh_l, sh_np, exps, cfs, 0, 1, 1, occ, C);
+    if (argc == 3) {
+        int32_t status = wfn ? aim_wfn_write_wfx3(wfn, argv[2]) : AIM_ERR_NOMEM;
+        aim_wfn_destroy(wfn);
+        return status == AIM_OK ? 0 : 1;
+    }
+
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0); /* 0: every processor */
     if (!ctx || !wfn) {
+        aim_wfn_destroy(wfn);
+        if (ctx) aim_ctx_destroy(ctx);
         return 1;
     }
 
@@ -38,9 +51,29 @@ int main(void)
     int32_t nbrc[4] = {0}, euler = 0;
     int32_t ncps = aim_find_critical_points(ctx, wfn, 6, cps, nbrc, &euler);
 
-    aim_atom_result atoms[2];
-    double summary[4] = {0.0};
-    aim_integrate_basins(ctx, wfn, 18, 32, 36, 1, atoms, NULL, summary);
+    aim_atom_result atoms[2] = {0};
+    aim_basin_report reports[2] = {0};
+    int32_t status_a = aim_integrate_atom_adaptive(ctx, wfn, 0, 18, 32, 1e-7, 1e-6, 0, 1, &atoms[0], &reports[0]);
+    int32_t status_b = aim_integrate_atom_adaptive(ctx, wfn, 1, 18, 32, 1e-7, 1e-6, 0, 1, &atoms[1], &reports[1]);
+    const double population_residual = atoms[0].N + atoms[1].N - 1.0;
+    const double energy_sum = atoms[0].E_IQA + atoms[1].E_IQA;
+
+    /* Independent total for this trial orbital. The Gaussian product theorem
+     * puts the cross term at the bond midpoint. The one-electron pair term
+     * vanishes, and the two classical nuclei contribute +1/R. */
+    const double root_2a = sqrt(2.0 * al);
+    const double diagonal = 1.5 * al - 2.0 * root_2a / sqrt(3.14159265358979323846)
+                            - erf(root_2a * R) / R;
+    const double off_diag = S12 * (0.5 * al * (3.0 - al * R * R)
+                                   - 4.0 * erf(0.5 * root_2a * R) / R);
+    const double ref_energy = (diagonal + off_diag) / (1.0 + S12) + 1.0 / R;
+    const double energy_estimate = reports[0].radial_error_E + reports[0].angular_error_E +
+                                   reports[1].radial_error_E + reports[1].angular_error_E;
+    int passed = status_a == AIM_OK && status_b == AIM_OK && reports[0].converged && reports[1].converged &&
+                 ncps == 3 && nbrc[0] == 2 && nbrc[1] == 1 &&
+                 nbrc[2] == 0 && nbrc[3] == 0 && euler == 1 &&
+                 fabs(atoms[0].N - 0.5) < 5e-6 && fabs(atoms[1].N - 0.5) < 5e-6 &&
+                 fabs(population_residual) < 5e-6 && fabs(energy_sum - ref_energy) < 5e-6;
 
     printf("AIM %d.%d.%d | H2+ (R = %.2f bohr) | CPs = %d (%d,%d,%d,%d), Euler = %d\n",
            (int)aim_version_major(), (int)aim_version_minor(), (int)aim_version_patch(),
@@ -49,9 +82,14 @@ int main(void)
         printf("  Atom %d: N = %.6f, q = %+.6f, G = %.6f, L = %+.2e, V_IQA = %.6f, E_IQA = %.6f Ha\n",
                a, atoms[a].N, atoms[a].q, atoms[a].G, atoms[a].L, atoms[a].V_IQA, atoms[a].E_IQA);
     }
-    printf("  Unforced closure: sum(N)-N = %+.2e, sum(E_IQA) = %.6f Ha\n", summary[0], summary[2]);
+    printf("  Unforced closure: sum(N)-N = %+.2e, sum(E_IQA) = %.6f Ha\n", population_residual, energy_sum);
+    printf("  Analytic trial-state energy = %.10f Ha, IQA residual = %+.3e Ha\n",
+           ref_energy, energy_sum - ref_energy);
+    printf("  Summed radial and angular energy estimates = %.3e Ha, closure tolerance = 5e-6 Ha\n", energy_estimate);
+    if (!passed) fprintf(stderr, "FAIL: H2+ topology, population or energy closure (basin statuses %d and %d)\n",
+                         (int)status_a, (int)status_b);
 
     aim_wfn_destroy(wfn);
     aim_ctx_destroy(ctx);
-    return 0;
+    return passed ? 0 : 1;
 }
