@@ -2,6 +2,8 @@
 
 Portable **ISO C17 (`libaim`, `hosted/{aim.h,aim.c}`)** library, CLI (`aim`), and binary **AIM HDF5 (`aim_h5 v1.0`, `.h5` / `.aimh5`)**, **AIM-WFX-3.0 (`.wfx`)**, **flexible `.xyz`**, and streaming **JSON (`aim.container.v1` / `aim.result.v1`)** toolchain for real-space atomic partitioning across molecular and periodic quantum chemistry.
 
+The `dev-0.0.1` preview makes the current tools available for practical use and [community feedback](https://github.com/ecbrown/aim/issues). The 0.0.1 release gate is reconciliation of the seven selected quantum chemistry test suites. Each case records what the host computed, what AIM could analyze, and the evidence for a pass or other disposition. Where the case provides a matching observable, AIM independently computes its molecular value and checks that the regional decomposition closes to the native result.
+
 ## Scientific Scope
 
 Legacy QTAIM established the clamped-nucleus, non-relativistic Born–Oppenheimer scalar density zero-flux condition $\nabla\rho\cdot\mathbf{n}=0$. `aim` places regional stationary partitioning on field-variational footing across four-component relativistic Dirac–Maxwell densities ($J^0 = \psi^\dagger\psi$, Coulomb/Gaunt/Breit `IQA`), non-Born–Oppenheimer multicomponent systems (`MC-AIM` via $\Gamma_{\mathrm{MC}}$), persistent-homology superbasins (`/approx_density/persistence`), external and time-dependent electromagnetic fields, AIM-guided GASSCF active-space selection (`aim gasscf`), and periodic solids—treating the stationary Born–Oppenheimer limit as one well-verified limit within a unified variational formulation.
