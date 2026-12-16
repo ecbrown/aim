@@ -67,6 +67,8 @@ The spatial Clifford derivative is latexmath:[\nabla=\sum_i\mathbf e_i\partial_i
 [[sec-build]]
 == Build and call the library
 
+Most of `aim`'s numerical functionality is available with a C17 compiler and the platform's standard C and math libraries. A quantum chemistry program can compile the hosted `aim.c` and `aim.h` into its own executable and call AIM directly on the wavefunction, density matrices, or field it already holds in memory. C++, Fortran through `ISO_C_BINDING`, and scripting-language bindings all use the same C ABI. Match the host's integer widths, array layout, and ownership rules when passing data. Optional BLAS and HDF5 add accelerated arithmetic and file interchange.
+
 Build out of source using a C17 compiler (`-std=c17 -Werror=vla -ffp-contract=off`), CMake 3.20 or newer, and the platform's native threads (`ILP64` default `aim_int`). CMake detects OpenMP and system BLAS/LAPACK by default (with built-in C linear algebra fallback), the optional libcint integral adapter, build switches for Libint2 and Gen1Int, optional terminal-library detection (`AIM_ENABLE_NOTCURSES`), and 59 alphabetical `AIM_QC_<PROGRAM>` registry toggles (`cmake/aim_qc_programs.cmake`). On macOS (`APPLE`), CMake defaults cleanly to Apple Clang (`/usr/bin/clang`) unless explicitly overridden.
 
 [source,sh]
@@ -87,6 +89,26 @@ ctest --test-dir build -C Release -L quick --output-on-failure
 Include `aim.h`. The header is the contract for pointer ownership, array dimensions, allocation responsibilities, and the meaning of each return value. Use `aim_version_major`, `aim_version_minor`, and `aim_version_patch` to identify the library you actually loaded. A host can select its execution backend when it creates the context and query the active backend and thread count. The `aim_ctx_set_custom_executor` hook allows a host to use its own worker pool.
 
 For a library-only baseline, configure a fresh build using `cmake/aim_c_only.cmake` with `cmake -C cmake/aim_c_only.cmake -S . -B build-c`. The normal build keeps the available OpenMP and BLAS libraries enabled.
+
+If you already have the hosted pair, compile the C object in the host build. This command uses the built-in numerical routines.
+
+[source,sh]
+----
+cc -std=c17 -O2 -Werror=vla -ffp-contract=off -c aim.c
+----
+
+=== Request AIM analysis in a host input deck
+
+Start from the host's input for the state and observable. Use the corresponding program guide to request an in-process AIM analysis or a state archive where the bridge supports it. For example, the standard DIRAC bridge test adds `.AIM LARGE` and `.WFX` under `**PROPERTIES`. For a multistate calculation, specify the roots and weights and request the state identifiers, spin and symmetry labels, and the RDMs required by the observable. Keep the native molecular result from the same calculation so the independent AIM molecular result and regional sum can each be checked against it.
+
+Each host integration has four parts, with support recorded in its program guide.
+
+. *WFX export* writes a portable wavefunction for the states and representations that WFX can carry.
+. *AIM-H5 export* preserves structured state and RDM data where the host and its build support HDF5. A native field can also be archived in AIM-H5 when the bridge provides its representation.
+. *Hosted analysis* links the C17 code into the QC program so it can evaluate AIM quantities on native data during the run.
+. *Planned feedback to the solver* returns an AIM result to the calling program to inform a later calculation step. One example is proposing a GASSCF active space from the overlaps of candidate orbitals with selected AIM basins. The host applies its symmetry, spin, and occupation constraints before using the proposal.
+
+The existing AIM active-space tool measures orbital overlap within the basins, so the program can identify orbitals concentrated on atoms or regions of chemical interest. GASSCF supports multiple active subspaces with different occupation constraints. This accommodates different valence and correlation patterns across the periodic table, including heavy elements when the electronic-structure method and basis are appropriate. CASSCF is the single-active-subspace case with all configurations of the active electrons in the active orbitals allowed. The planned solver feedback uses these same ingredients as the existing standalone analysis.
 
 === Core calling signatures
 
@@ -287,6 +309,12 @@ Think of the scalar selector latexmath:[f(\mathbf{r})] as elevation. Follow the 
 [[fig-selector-watershed]]
 .Calculus-I topographic watershed analogy for the Selector Postulate: steepest ascent partitions space by zero-flux ridges latexmath:[\nabla f \cdot \mathbf{n} = 0].
 image::figures/selector-watershed.{figure-format}[Watershed analogy for zero-flux interatomic surfaces]
+
+=== Follow molecular assembly from separated atoms
+
+At the separated-atom limit, several states can describe the same atomic term while differing in their orientation or in the choice of basis within a degenerate subspace. A solver can return one such component with a direction-dependent density. When the physical preparation gives no preference to any component, equal weights across the complete degenerate multiplet give a density independent of the solver's basis within that multiplet. For example, the density of one resolved magnetic sublevel of an isolated open-shell atom can carry a preferred axis. Averaging the complete angular-momentum multiplet restores rotational symmetry in the absence of an orienting field. This gives a symmetry-consistent starting point for analyzing assembly from two or more separated fragments.
+
+Specify the separated atomic or ionic terms and follow the symmetry, spin, and state identities as the fragments approach. Degeneracy can lift as the molecule forms. Follow a state selected by the physical preparation, or retain a justified ensemble and record its weights. For an incoherent ensemble, combine the member RDMs with those weights in a common representation, then construct the selector and find its basins. Use the same ensemble's higher-order RDMs for pair and joint observables. An orbital optimization with multiple roots can still produce different state-specific densities. Record which density defines the selector. For coherent dynamics, retain the off-diagonal contributions required by the prepared state.
 
 === "The Field and the Field's Field" & Underbracketed Lagrangians
 

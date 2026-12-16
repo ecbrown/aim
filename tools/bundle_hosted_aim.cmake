@@ -8,6 +8,9 @@ if(NOT DEFINED SRC_DIR OR NOT DEFINED OUT_DIR OR NOT DEFINED MODULE_FILES)
 endif()
 
 file(MAKE_DIRECTORY "${OUT_DIR}")
+file(READ "${SRC_DIR}/LICENSE" HOSTED_LICENSE)
+string(STRIP "${HOSTED_LICENSE}" HOSTED_LICENSE)
+set(HOSTED_LICENSE "/*\n${HOSTED_LICENSE}\n*/\n\n")
 
 # Expand the public umbrella itself, retaining its include order and its feature guards.
 file(READ "${SRC_DIR}/include/aim.h" HOSTED_H)
@@ -22,7 +25,7 @@ if(HOSTED_LP64)
   string(REPLACE "#define AIM_H\n" "#define AIM_H\n#if !defined(AIM_HOSTED_LP64) && !defined(AIM_INT_MODEL_ILP64)\n#  define AIM_HOSTED_LP64 1\n#endif\n"
          HOSTED_H "${HOSTED_H}")
 endif()
-file(WRITE "${OUT_DIR}/aim.h" "${HOSTED_H}")
+file(WRITE "${OUT_DIR}/aim.h" "${HOSTED_LICENSE}${HOSTED_H}")
 
 file(READ "${SRC_DIR}/src/aim_internal.h" INT_HDR)
 string(REGEX REPLACE "#[ \t]*include[ \t]*\"[Aa][Ii][Mm]\\.h\"[^\n]*\n" "" INT_HDR "${INT_HDR}")
@@ -85,4 +88,4 @@ foreach(MOD_REL IN LISTS MODULE_LIST)
   string(APPEND HOSTED_C "/* ==================== END ${MOD_REL} ==================== */\n\n")
 endforeach()
 
-file(WRITE "${OUT_DIR}/aim.c" "${HOSTED_C}")
+file(WRITE "${OUT_DIR}/aim.c" "${HOSTED_LICENSE}${HOSTED_C}")

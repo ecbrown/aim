@@ -24,3 +24,7 @@ ctest --test-dir build -L quick --output-on-failure
 - Renameable CLI/library targets (`-DAIM_CLI_NAME=<name>`, `-DAIM_LIB_NAME=<name>`), all-CPU default execution with explicit `--cpus`/`-j` controls, `.wfx`/`.xyz` QC driving (`aim compute`), stdio `aim mcp`, and the loopback HTTP summary server `aim serve`.
 - Continuous cross-BSD verification across `aim_freebsd`, `aim_openbsd`, `aim_netbsd`, and `aim_dragonflybsd` KVM virtual machines via `cmake/aim_bsd_vms.cmake`.
 - See [CONVENTIONS.md](./CONVENTIONS.md) for mathematical conventions, sign/unit definitions, exceptions ledger, and host sync contracts.
+
+## Licensing
+
+AIM software is distributed under the [MIT License](./LICENSE). [Text, figures, and visualizations](./LICENSE-CONTENT.md) are distributed under CC BY 4.0. Quantum chemistry host programs retain their own licenses and notices. The hosted AIM files include the MIT notice for inclusion in those programs.
