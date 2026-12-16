@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Analyze a wavefunction · AIM</title>
+<link rel="canonical" href="https://ericcbrown.com/aim/playground.html">
 <style>
   :root { --ink:#172b31; --muted:#465e63; --edge:#b8cbc8; --accent:#126055; --paper:#fbfaf6; --canvas:#142c32; }
   * { box-sizing:border-box; }
@@ -392,12 +393,13 @@ canvas.addEventListener("keydown",event=>{
 $("reset").onclick=resetPose;
 new ResizeObserver(draw).observe(canvas);
 async function init(){
-  const manifest=await fetch("assets/SHA256SUMS");
+  const assets=location.hostname==="ericcbrown.com"?"https://ftp.ericcbrown.com/pub/aim/latest/":"";
+  const manifest=await fetch(assets+"assets/SHA256SUMS");
   if(!manifest.ok) throw Error("The asset manifest could not be loaded");
   const match=(await manifest.text()).match(/^([a-f0-9]{64})  wasm\/aim\.wasm$/m);
   if(!match) throw Error("This build has no verified WebAssembly module");
   const integrity="sha256-"+btoa(String.fromCharCode(...match[1].match(/../g).map(x=>parseInt(x,16))));
-  const response=await fetch("wasm/aim.wasm?sha256="+match[1],{integrity});
+  const response=await fetch(assets+"wasm/aim.wasm?sha256="+match[1],{integrity});
   if(!response.ok) throw Error("The AIM WebAssembly module could not be loaded");
   module=await WebAssembly.compile(await response.arrayBuffer());
   if(!WebAssembly.Module.exports(module).some(x=>x.name==="aim_wasm_analyze_wfx_report")){
