@@ -275,7 +275,11 @@ AIM calculation</a></li>
 <li><a href="#_reproduce_and_read_the_results" id="toc-_reproduce_and_read_the_results"><span class="header-section-number">B.7</span> Reproduce and read the
 results</a></li>
 <li><a href="#_current_aim_ctest_inventory_and_result_receipts" id="toc-_current_aim_ctest_inventory_and_result_receipts"><span class="header-section-number">B.8</span> Current AIM CTest inventory and
-result receipts</a></li>
+result receipts</a>
+<ul>
+<li><a href="#_explicit_ctest_result_receipts" id="toc-_explicit_ctest_result_receipts"><span class="header-section-number">B.8.1</span> Explicit CTest result
+receipts</a></li>
+</ul></li>
 </ul></li>
 <li><a href="#app-qc-hosts" id="toc-app-qc-hosts"><span class="header-section-number">Appendix C</span> Quantum chemistry
 programs</a>
@@ -2699,7 +2703,7 @@ lambda)</p></td>
 and manual C sources, public headers, schemas, scientific conventions,
 host specifications, manual formatting inputs and build scripts used by
 this build. Its SHA-256 is
-<code>ab54a1d5a1945de89aaada2f8118311b9b9b4a1f81b355bb11a495467d1a9036</code>.</p>
+<code>aa4678827db6a29bd063fcdb0aa563852502192f82305046c4c103ed01628cde</code>.</p>
 <h2 class="unnumbered" id="_molecular_ion_comparison"><span class="header-section-number">A.2</span> Molecular-ion comparison</h2>
 <p>Calculations use the same axial field step (0.002 a.u.) and classical
 comparison geometry (2 bohr) for both ions. A dash marks an unavailable
@@ -3836,9 +3840,9 @@ platform-specific checks have their own evidence.</p>
 result receipts</h2>
 <p>This inventory is generated from CTest’s current
 <code>--show-only=json-v1</code> output. Inventory SHA-256:
-<code>63c3807f396866855fe5b0bacda9ec6cdd792a8b68bfee521a111b201b3df5a9</code>.
+<code>6bff1945454065c6dd1177545105e4b99e196ea6e028a96dc895a9329dd41749</code>.
 Source-manifest SHA-256:
-<code>ab54a1d5a1945de89aaada2f8118311b9b9b4a1f81b355bb11a495467d1a9036</code>.</p>
+<code>aa4678827db6a29bd063fcdb0aa563852502192f82305046c4c103ed01628cde</code>.</p>
 <p>Registered cases: 273 (156 modular, 117 hosted-bundle, 117 hosted
 cases with a modular name pair). The generator does not execute tests;
 per-case reproduction uses serial <code>ctest -j1</code>.</p>
@@ -5796,9 +5800,4187 @@ declared inputs</p></td>
 </tr>
 </tbody>
 </table>
-<p>No CTest result receipt was explicitly supplied. All result states
-are <strong>not reported</strong>; the registered inventory must not be
-read as a test run.</p>
+<h3 class="unnumbered" id="_explicit_ctest_result_receipts"><span class="header-section-number">B.8.1</span> Explicit CTest result
+receipts</h3>
+<p>JUnit files without a matching source- and inventory-bound serial
+signoff are diagnostics only. Their SHA-256 identifies the report bytes
+but does not make them release evidence.</p>
+<h4 class="unnumbered" id="_320392a_serial_quick_diagnostic_xml"><span class="header-section-number">B.8.1.1</span>
+<code>320392a-serial-quick-diagnostic.xml</code></h4>
+<p>Receipt SHA-256
+<code>9d75552d7c4ed0c12735b379121f2c4bbdff4dd3bd5609cd29658d48cb2b0ca6</code>;
+timestamp <code>2026-12-16T14:02:11</code>; 226 cases reported: 226
+passed, 0 failed, 0 errors, 0 skipped, 0 explicitly not run, 0 IDs
+absent from this inventory. 47 currently registered IDs are not present
+in this receipt.</p>
+<p><strong>Diagnostic only.</strong> No valid sidecar binds this receipt
+to the current source and inventory.</p>
+<p>Duplicate reported IDs: 0.</p>
+<table>
+<colgroup>
+<col style="width: 60%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left;">Current CTest ID</th>
+<th style="text-align: left;">Result</th>
+<th style="text-align: left;">Seconds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><p><code>c_angular_bounds</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0143807</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_angular_bounds_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0179029</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ao_jets</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.236749</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ao_jets_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.208816</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_auto_scf</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0338169</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_auto_scf_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.039188</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_no_maximum</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>12.7014</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_no_maximum_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>12.6139</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_2.5e-4_x3.5_tilted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_2.5e-4_x3.5_tilted_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-5</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-5_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-6</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-6_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-6_x10</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-6_x10_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_0.015625</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>5.91073</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_0.015625_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>4.49415</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_1</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.7954</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_1_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>2.18997</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_8</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>2.36038</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_8_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>2.21695</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pitchfork_0.001</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pitchfork_0.001_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.012</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>12.2825</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.012_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>10.6433</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.044</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>10.0074</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.044_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>11.836</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.12</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>5.05774</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.12_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>6.50681</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_2</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>3.54026</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_2_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>3.47181</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_cancellation</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.534894</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_reflections</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.68046</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_signed_permutations</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.541162</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_source</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>96.1473</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_symmetry</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.584305</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_guide</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_ethane</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.0623</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_ethane_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.04673</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_h2o</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_h2o_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_h2p</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>5.49917</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_h2p_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>5.1124</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_he</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>6.07128</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_he_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>4.37466</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_li2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_li2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_lih</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_lih_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basis</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0995749</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basis_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.10021</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_batch_alloc</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.066809</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_ilp64</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00101363</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_lp64</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0012152</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_mismatch</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00107403</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_split_ddot_ilp64</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00101967</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_split_ddot_lp64</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.000968648</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cblas_dgemm_batch</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0139431</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cli_modes</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>26.0858</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_conventions</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>46.6827</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cps_guards</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00612867</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cps_regions_scale</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.430721</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cps_regions_scale_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.275025</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_critical_points</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>16.4273</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_critical_points_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>13.1399</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_crystals</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>9.65192</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_crystals_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>14.0075</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_h2o</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_h2o_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_li2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_li2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_lih_grazing_ray</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0834012</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_lih_grazing_ray_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0818287</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_0.0003</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_0.0003_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_0.002</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_0.002_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_near</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_near_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he2_34bohr</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.644501</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he2_34bohr_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.06304</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he2_8bohr</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>2.07054</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he2_8bohr_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.58461</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he3_far</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.40161</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he3_far_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.743</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lif_631gd</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lif_631gd_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lih_631gs</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lih_631gs_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lih_def2tzvp</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lih_def2tzvp_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_jet</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.105461</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_jet_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.112431</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_jet_occupation</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0114223</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_jet_occupation_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0146565</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_diagnostic_current</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00580186</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_diagnostic_current_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0113399</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_eigensolvers</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0136051</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_etags</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0275033</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_annulene_aromaticity</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_atomless_basins_vs_mulliken</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.6479</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_bader_keith_revisited</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1000.25</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_h2_iqa</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>2.55734</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_dirac</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.265903</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_dirac_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.370691</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_dirac_shielding</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>3.51625</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_dirac_shielding_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>4.10896</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_joint_shielding</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_joint_shielding_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_stark</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_stark_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ga44</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00525538</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ga44_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00596678</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_gasscf_xyz_ints</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.24816</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_gasscf_xyz_ints_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.29918</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h2p_lchem</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.573776</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h2p_lchem_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.624948</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>2.3484</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_graph_refine</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>3.77464</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_graph_refine_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>3.04294</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_hermite_jet2</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.041467</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>2.55704</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_workflows</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>28.9546</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_workflows_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>24.5489</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_header_cxx17</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0480779</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_header_cxx17_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0310213</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_integrals</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>6.0072</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_integrals_h2p</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0103549</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_integrals_h2p_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00930567</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lchem_comprehensive</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>51.7005</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lchem_comprehensive_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>46.9314</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_legacy_wall</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00398272</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_legacy_wall_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00375168</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_linalg</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0283877</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_linalg_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.021677</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_linalg_hosted_internal</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00435864</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lint</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0381901</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_loader</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>176.776</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lp64_ilp64</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00952821</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lp64_ilp64_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00889701</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_manual_provenance</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mc_aim</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mc_aim_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mcp_run</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.142149</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mcp_state</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0557937</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_analytic</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0152065</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_analytic_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0161208</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_args</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0306384</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_args_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0258219</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_box</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0123353</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_box_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0127104</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_bragg</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0111466</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_bragg_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0107588</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_counts</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.110648</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_counts_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.09975</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_derivatives</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0374562</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_derivatives_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0351132</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_determinism</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.26644</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_determinism_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.620232</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_ethane</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.48639</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_ethane_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.47894</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_failures</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0955172</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_failures_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0965638</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_fallback_floor</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.0418</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_fallback_floor_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.11074</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2co</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.24731</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2co_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.908768</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2o</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.264464</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2o_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.272031</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2o_lmax3</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.322396</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2o_lmax3_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.314367</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_34bohr</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.211974</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_34bohr_floor</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.558824</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_34bohr_floor_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.499686</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_34bohr_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.236951</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_8bohr</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.083155</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_8bohr_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0747329</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.368591</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_floor</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.693249</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_floor_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.678694</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_floor_lmax1</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.05596</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_floor_lmax1_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.800894</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.315458</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_hidden_bump</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0281707</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_hidden_bump_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0341456</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_huge</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0109102</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_huge_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0107535</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_invalid_source</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00459438</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_invalid_source_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00344001</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_li2</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.716832</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_li2_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.737614</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lif</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.933682</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lif_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.818571</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_631gs</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.341183</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_631gs_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.420318</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_631gs_lmax2</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.685415</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_631gs_lmax2_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.669178</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_def2tzvp</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.573598</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_def2tzvp_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.482231</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_def2tzvp_lmax2</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.953899</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_def2tzvp_lmax2_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.82876</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_local_flag</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0125702</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_local_flag_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.013866</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_nodal</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0474077</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_nodal_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0462771</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_pair_fallback</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0541977</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_pair_fallback_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0558252</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_persistence_superbasins</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.264493</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_persistence_superbasins_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.213777</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_random</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>9.18889</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_random_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>10.4387</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_source</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.851083</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_source_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.600622</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_pair_2rdm</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>13.7172</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_pair_2rdm_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>9.75233</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_pair_op</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>2193.01</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_pair_op_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1750.96</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_screened_pair</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>21.044</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_screened_pair_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>17.3904</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tail</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0102833</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tail_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00969167</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tetrahedrane</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>2.3522</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tetrahedrane_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>4.936</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tetrahedrane_lmax1</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>5.21834</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tetrahedrane_lmax1_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>4.75704</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_zone_toy_0.0003</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0455729</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_zone_toy_0.0003_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0412412</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_zone_toy_0.002</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0460256</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_zone_toy_0.002_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0411493</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_observables_aromaticity</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>106.904</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_observables_aromaticity_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>109.729</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_pool</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.171665</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_rdm_archive</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00484473</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_rdm_archive_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00393423</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_response_si</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>24.0012</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_response_si_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>32.2701</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_selector</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00360227</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_selector_fields</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0840395</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_selector_fields_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.101552</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_selector_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00580479</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_signed_occupation_support</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0144911</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_solid_h5</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.181564</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_solid_h5_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.184404</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_accessor</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00521713</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_accessor_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00603485</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_rdm</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00437213</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_rdm_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00381536</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00419937</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_gauge</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00383296</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_gauge_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00358535</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00319115</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_input</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0039126</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_input_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0037667</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_ties</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00352447</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_ties_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00397023</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_spectral</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00246217</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_spectral_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00245659</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_symmetric_inertia</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.00680011</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_symmetry_off</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>52.6249</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_toy_model</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>1.60214</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_wasm_node</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>5.18728</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_wfn_formats</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>5.22418</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_wfn_formats_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>6.65599</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_zero_ode</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_zero_ode_h2co_critic2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_zero_ode_h2co_critic2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_zero_ode_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>manual_native_comparison_verify</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0118859</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>manual_provenance_verify</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>manual_series_verify</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>manual_source_lock_verify</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0538056</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>py_selector_registry_check</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.0200156</p></td>
+</tr>
+</tbody>
+</table>
+<h4 class="unnumbered" id="_9e64855_ao_density_diagnostic_xml"><span class="header-section-number">B.8.1.2</span>
+<code>9e64855-ao-density-diagnostic.xml</code></h4>
+<p>Receipt SHA-256
+<code>864ec53d96f74e7b10794a81218ca7b4625738135f100f6d5fa9bf6a183293b0</code>;
+timestamp <code>2026-12-16T14:50:35</code>; 4 cases reported: 4 passed,
+0 failed, 0 errors, 0 skipped, 0 explicitly not run, 0 IDs absent from
+this inventory. 269 currently registered IDs are not present in this
+receipt.</p>
+<p><strong>Diagnostic only.</strong> No valid sidecar binds this receipt
+to the current source and inventory.</p>
+<p>Duplicate reported IDs: 0.</p>
+<table>
+<colgroup>
+<col style="width: 60%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left;">Current CTest ID</th>
+<th style="text-align: left;">Result</th>
+<th style="text-align: left;">Seconds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><p><code>c_angular_bounds</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_angular_bounds_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ao_jets</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.842458</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ao_jets_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.715591</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_auto_scf</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_auto_scf_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_no_maximum</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_no_maximum_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_2.5e-4_x3.5_tilted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_2.5e-4_x3.5_tilted_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-5</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-5_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-6</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-6_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-6_x10</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-6_x10_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_0.015625</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_0.015625_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_1</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_1_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_8</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_8_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pitchfork_0.001</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pitchfork_0.001_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.012</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.012_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.044</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.044_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.12</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.12_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_cancellation</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_reflections</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_signed_permutations</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_source</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_symmetry</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_guide</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_ethane</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_ethane_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_h2o</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_h2o_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_h2p</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_h2p_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_he</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_he_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_li2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_li2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_lih</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_lih_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basis</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basis_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_batch_alloc</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_ilp64</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_lp64</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_mismatch</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_split_ddot_ilp64</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_split_ddot_lp64</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cblas_dgemm_batch</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cli_modes</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_conventions</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cps_guards</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cps_regions_scale</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cps_regions_scale_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_critical_points</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_critical_points_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_crystals</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_crystals_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_h2o</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_h2o_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_li2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_li2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_lih_grazing_ray</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_lih_grazing_ray_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_0.0003</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_0.0003_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_0.002</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_0.002_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_near</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_near_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he2_34bohr</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he2_34bohr_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he2_8bohr</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he2_8bohr_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he3_far</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he3_far_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lif_631gd</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lif_631gd_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lih_631gs</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lih_631gs_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lih_def2tzvp</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lih_def2tzvp_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_jet</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.132319</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_jet_hosted</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.106829</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_jet_occupation</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_jet_occupation_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_diagnostic_current</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_diagnostic_current_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_eigensolvers</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_etags</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_annulene_aromaticity</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_atomless_basins_vs_mulliken</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_bader_keith_revisited</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_h2_iqa</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_dirac</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_dirac_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_dirac_shielding</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_dirac_shielding_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_joint_shielding</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_joint_shielding_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_stark</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_stark_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ga44</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ga44_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_gasscf_xyz_ints</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_gasscf_xyz_ints_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h2p_lchem</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h2p_lchem_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_graph_refine</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_graph_refine_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_hermite_jet2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_workflows</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_workflows_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_header_cxx17</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_header_cxx17_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_integrals</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_integrals_h2p</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_integrals_h2p_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lchem_comprehensive</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lchem_comprehensive_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_legacy_wall</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_legacy_wall_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_linalg</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_linalg_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_linalg_hosted_internal</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lint</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_loader</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lp64_ilp64</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lp64_ilp64_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_manual_provenance</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mc_aim</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mc_aim_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mcp_run</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mcp_state</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_analytic</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_analytic_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_args</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_args_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_box</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_box_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_bragg</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_bragg_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_counts</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_counts_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_derivatives</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_derivatives_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_determinism</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_determinism_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_ethane</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_ethane_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_failures</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_failures_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_fallback_floor</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_fallback_floor_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2co</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2co_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2o</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2o_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2o_lmax3</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2o_lmax3_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_34bohr</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_34bohr_floor</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_34bohr_floor_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_34bohr_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_8bohr</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_8bohr_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_floor</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_floor_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_floor_lmax1</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_floor_lmax1_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_hidden_bump</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_hidden_bump_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_huge</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_huge_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_invalid_source</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_invalid_source_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_li2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_li2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lif</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lif_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_631gs</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_631gs_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_631gs_lmax2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_631gs_lmax2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_def2tzvp</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_def2tzvp_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_def2tzvp_lmax2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_def2tzvp_lmax2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_local_flag</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_local_flag_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_nodal</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_nodal_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_pair_fallback</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_pair_fallback_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_persistence_superbasins</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_persistence_superbasins_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_random</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_random_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_source</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_source_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_pair_2rdm</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_pair_2rdm_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_pair_op</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_pair_op_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_screened_pair</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_screened_pair_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tail</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tail_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tetrahedrane</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tetrahedrane_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tetrahedrane_lmax1</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tetrahedrane_lmax1_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_zone_toy_0.0003</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_zone_toy_0.0003_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_zone_toy_0.002</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_zone_toy_0.002_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_observables_aromaticity</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_observables_aromaticity_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_pool</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_rdm_archive</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_rdm_archive_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_response_si</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_response_si_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_selector</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_selector_fields</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_selector_fields_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_selector_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_signed_occupation_support</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_solid_h5</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_solid_h5_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_accessor</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_accessor_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_rdm</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_rdm_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_gauge</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_gauge_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_input</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_input_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_ties</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_ties_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_spectral</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_spectral_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_symmetric_inertia</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_symmetry_off</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_toy_model</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_wasm_node</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_wfn_formats</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_wfn_formats_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_zero_ode</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_zero_ode_h2co_critic2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_zero_ode_h2co_critic2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_zero_ode_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>manual_native_comparison_verify</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>manual_provenance_verify</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>manual_series_verify</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>manual_source_lock_verify</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>py_selector_registry_check</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+</tbody>
+</table>
+<h4 class="unnumbered" id="_9e64855_ao_density_asan_diagnostic_xml"><span class="header-section-number">B.8.1.3</span>
+<code>9e64855-ao-density-asan-diagnostic.xml</code></h4>
+<p>Receipt SHA-256
+<code>a8102bf074ca31d3c2a5e9c57a6b91d3d88f7b69dd3dfd017a40e6fa41fc3ac7</code>;
+timestamp <code>2026-12-16T14:52:07</code>; 2 cases reported: 2 passed,
+0 failed, 0 errors, 0 skipped, 0 explicitly not run, 0 IDs absent from
+this inventory. 271 currently registered IDs are not present in this
+receipt.</p>
+<p><strong>Diagnostic only.</strong> No valid sidecar binds this receipt
+to the current source and inventory.</p>
+<p>Duplicate reported IDs: 0.</p>
+<table>
+<colgroup>
+<col style="width: 60%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th style="text-align: left;">Current CTest ID</th>
+<th style="text-align: left;">Result</th>
+<th style="text-align: left;">Seconds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><p><code>c_angular_bounds</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_angular_bounds_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ao_jets</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>2.67702</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ao_jets_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_auto_scf</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_auto_scf_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_no_maximum</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_no_maximum_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_2.5e-4_x3.5_tilted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_2.5e-4_x3.5_tilted_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-5</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-5_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-6</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-6_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-6_x10</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_pitchfork_3e-6_x10_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_0.015625</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_0.015625_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_1</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_1_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_8</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pair_8_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pitchfork_0.001</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_planar_pitchfork_0.001_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.012</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.012_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.044</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.044_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.12</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_0.12_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_exact_unequal_pair_2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_cancellation</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_reflections</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_signed_permutations</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_source</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_flow_symmetry</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_guide</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_ethane</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_ethane_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_h2o</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_h2o_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_h2p</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_h2p_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_he</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_he_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_li2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_li2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_lih</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basins_lih_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basis</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basis_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_batch_alloc</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_ilp64</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_lp64</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_mismatch</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_split_ddot_ilp64</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_blas_probe_split_ddot_lp64</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cblas_dgemm_batch</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cli_modes</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_conventions</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cps_guards</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cps_regions_scale</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cps_regions_scale_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_critical_points</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_critical_points_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_crystals</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_crystals_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_h2o</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_h2o_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_li2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_li2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_lih_grazing_ray</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_lih_grazing_ray_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_0.0003</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_0.0003_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_0.002</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_0.002_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_near</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_pitchfork_near_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he2_34bohr</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he2_34bohr_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he2_8bohr</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he2_8bohr_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he3_far</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_separated_he3_far_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lif_631gd</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lif_631gd_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lih_631gs</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lih_631gs_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lih_def2tzvp</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_basins_tail_lih_def2tzvp_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_jet</code></p></td>
+<td style="text-align: left;"><p>passed</p></td>
+<td style="text-align: left;"><p>0.463537</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_jet_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_jet_occupation</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_density_jet_occupation_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_diagnostic_current</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_diagnostic_current_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_eigensolvers</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_etags</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_annulene_aromaticity</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_atomless_basins_vs_mulliken</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_bader_keith_revisited</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_h2_iqa</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_dirac</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_dirac_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_dirac_shielding</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_dirac_shielding_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_joint_shielding</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_joint_shielding_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_stark</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_fci_stark_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ga44</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ga44_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_gasscf_xyz_ints</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_gasscf_xyz_ints_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h2p_lchem</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h2p_lchem_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_graph_refine</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_graph_refine_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_hermite_jet2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_workflows</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_workflows_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_header_cxx17</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_header_cxx17_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_integrals</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_integrals_h2p</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_integrals_h2p_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lchem_comprehensive</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lchem_comprehensive_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_legacy_wall</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_legacy_wall_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_linalg</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_linalg_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_linalg_hosted_internal</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lint</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_loader</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lp64_ilp64</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_lp64_ilp64_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_manual_provenance</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mc_aim</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mc_aim_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mcp_run</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mcp_state</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_analytic</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_analytic_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_args</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_args_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_box</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_box_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_bragg</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_bragg_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_counts</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_counts_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_derivatives</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_derivatives_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_determinism</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_determinism_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_ethane</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_ethane_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_failures</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_failures_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_fallback_floor</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_fallback_floor_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2co</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2co_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2o</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2o_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2o_lmax3</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_h2o_lmax3_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_34bohr</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_34bohr_floor</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_34bohr_floor_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_34bohr_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_8bohr</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he2_8bohr_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_floor</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_floor_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_floor_lmax1</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_floor_lmax1_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_he3_far_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_hidden_bump</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_hidden_bump_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_huge</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_huge_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_invalid_source</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_invalid_source_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_li2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_li2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lif</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lif_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_631gs</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_631gs_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_631gs_lmax2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_631gs_lmax2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_def2tzvp</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_def2tzvp_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_def2tzvp_lmax2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_lih_def2tzvp_lmax2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_local_flag</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_local_flag_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_nodal</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_nodal_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_pair_fallback</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_pair_fallback_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_persistence_superbasins</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_persistence_superbasins_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_random</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_random_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_source</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_source_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_pair_2rdm</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_pair_2rdm_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_pair_op</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_pair_op_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_screened_pair</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_superbasin_screened_pair_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tail</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tail_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tetrahedrane</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tetrahedrane_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tetrahedrane_lmax1</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_tetrahedrane_lmax1_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_zone_toy_0.0003</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_zone_toy_0.0003_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_zone_toy_0.002</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_multipole_approx_density_zone_toy_0.002_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_observables_aromaticity</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_observables_aromaticity_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_pool</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_rdm_archive</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_rdm_archive_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_response_si</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_response_si_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_selector</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_selector_fields</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_selector_fields_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_selector_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_signed_occupation_support</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_solid_h5</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_solid_h5_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_accessor</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_accessor_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_rdm</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_rdm_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_gauge</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_gauge_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_input</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_input_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_ties</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_scf_ties_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_spectral</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_state_checks_spectral_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_symmetric_inertia</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_symmetry_off</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_toy_model</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_wasm_node</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_wfn_formats</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_wfn_formats_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_zero_ode</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_zero_ode_h2co_critic2</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_zero_ode_h2co_critic2_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_zero_ode_hosted</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>manual_native_comparison_verify</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>manual_provenance_verify</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>manual_series_verify</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>manual_source_lock_verify</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>py_selector_registry_check</code></p></td>
+<td style="text-align: left;"><p>not reported</p></td>
+<td style="text-align: left;"><p>—</p></td>
+</tr>
+</tbody>
+</table>
 <h1 class="unnumbered" id="app-qc-hosts"><span class="header-section-number">Appendix C</span> Quantum chemistry
 programs</h1>
 <p>All 59 QC program entries match the alphabetically ordered
