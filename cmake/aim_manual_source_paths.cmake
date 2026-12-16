@@ -12,7 +12,7 @@ function(aim_manual_source_paths output root)
   list(APPEND paths CMakeLists.txt CONVENTIONS.md HOST_SYNC_SPEC.md LICENSE LICENSE-CONTENT.md QC_INTEGRATION_ROADMAP.md
        docs/index.html docs/playground.html tools/build_manual_guides.sh tools/bundle_hosted_aim.cmake
        tools/run_ctest.sh tools/run_qc_cmake_queue.sh tools/build_and_test_qc_host.sh tools/qc_pybertha_probe.c
-       tools/qc_report.sh)
+       tools/qc_report.sh tools/qc_contributor.sh docs/qc-contributing.md)
   list(SORT paths)
   set(${output} "${paths}" PARENT_SCOPE)
 endfunction()

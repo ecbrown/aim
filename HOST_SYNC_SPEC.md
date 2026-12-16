@@ -4,6 +4,8 @@ Each bridge targets WFX export for representable states, AIM-H5 export where the
 
 At 0.0.1 signoff, create a signed annotated `aim-0.0.1` tag in each of the ten selected host forks. Tag the exact commit named by that host's first passing end-to-end acceptance receipt and verify the same tag object and target commit on GitHub, GitLab, and Gitea. After release, use host-specific AIM branches including `aim-dirac`, `aim-chronusq`, `aim-qcmaquis`, `aim-elemco`, and `aim-lsdalton` for the full suite campaigns. Merge verified AIM changes into `master` and continue the host forks' development on `aim`.
 
+The [contributor workflow](docs/qc-contributing.md) gives each selected host a clean-checkout command. It records separate native and AIM results and accepts pull requests on the relevant AIM or host integration branch.
+
 ## Features and data handoffs, 2026-12-10
 
 | Program | Electronic-structure role | What it supplies to AIM | Verified scope and open work |

@@ -23,6 +23,7 @@ CXX_PREF="${CXX:-}"
 FC_PREF="${FC:-}"
 ACTION="all"
 STAGE_ONLY=0
+TEST_SCOPE=bridge
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -36,6 +37,7 @@ while [ "$#" -gt 0 ]; do
         --cxx)        CXX_PREF="$2"; shift 2 ;;
         --fc)         FC_PREF="$2"; shift 2 ;;
         --action)     ACTION="$2"; shift 2 ;;
+        --test-scope) TEST_SCOPE="$2"; shift 2 ;;
         --stage-only) STAGE_ONLY=1; shift 1 ;;
         *) echo "Unknown flag: $1" >&2; exit 2 ;;
     esac
@@ -47,6 +49,7 @@ if [ -z "${SLUG}" ] || [ -z "${SRC_DIR}" ] || [ -z "${BUILD_DIR}" ]; then
 fi
 qc_check_jobs "${JOBS}"
 qc_check_jobs "${TEST_JOBS}"
+case "${TEST_SCOPE}" in bridge|native) ;; *) echo 'Expected bridge or native for --test-scope' >&2; exit 2 ;; esac
 SRC_DIR=$(CDPATH= cd -- "${SRC_DIR}" && pwd)
 
 if [ -z "${CC_PREF}" ]; then
@@ -348,6 +351,10 @@ PYBERTHA_CMAKE
                     ;;
                 chronusq) set -- "$@" -DCQ_ENABLE_MPI=OFF -DCQ_ENABLE_AIM_WFX=ON -DCQ_ENABLE_AIM_H5=ON ;;
                 madness) set -- "$@" -DMADNESS_ENABLE_AIM_H5=ON -DBUILD_TESTING=ON ;;
+                qcmaquis) set -- "$@" -DQCMAQUIS_TESTS=ON -DLAPACK_64_BIT=OFF ;;
+                lsdalton)
+                    if [ "${TEST_SCOPE}" = native ]; then set -- "$@" -DENABLE_LARGE_TEST=ON; fi
+                    ;;
                 *) set -- "$@" -DENABLE_AIM=ON -DUSE_AIM=ON ;;
             esac
             if [ -n "${AIM_BUNDLE_DIR}" ]; then
@@ -446,7 +453,10 @@ do_test() {
                 cd "${run}" || exit 1
                 export TMPDIR="${run}" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="${SRC_DIR}"
                 export PYSCF_TMPDIR="${run}" PYSCF_CONFIG_FILE=/dev/null
-                export OMP_NUM_THREADS="${JOBS}" OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+                export OMP_NUM_THREADS="${OMP_NUM_THREADS:-${JOBS}}" OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+                if [ "${TEST_SCOPE}" = native ]; then
+                    exec "${PYSCF_PYTHON}" -m pytest -c "${SRC_DIR}/pytest.ini" "${SRC_DIR}/pyscf"
+                fi
                 "${PYSCF_PYTHON}" -c 'from pyscf.aim import get_version; print("PySCF direct AIM", get_version())' || exit 1
                 "${PYSCF_PYTHON}" -m unittest -v \
                     pyscf.aim.test.test_aim_bridge.TestPySCFAIMBridge.test_libaim_abi_and_keith_1_to_84_wfx3 \
@@ -463,6 +473,20 @@ do_test() {
                 cmp "${PYBERTHA_RUNTIME_MANIFEST}" "${run}/runtime.sha256" || exit 1
                 cd "${run}" || exit 1
                 cp "${SRC_DIR}/pybertha/input.inp" "${SRC_DIR}/pybertha/fitt2.inp" . || exit 1
+                if [ "${TEST_SCOPE}" = native ]; then
+                    export LD_LIBRARY_PATH="${runtime_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+                    export DYLD_LIBRARY_PATH="${runtime_dir}${DYLD_LIBRARY_PATH:+:${DYLD_LIBRARY_PATH}}"
+                    export TMPDIR="${run}" PYTHONDONTWRITEBYTECODE=1
+                    "${PYBERTHA_PYTHON}" -m unittest discover -s "${SRC_DIR}/testsrc" -p 'test_*.py' || exit 1
+                    "${PYBERTHA_PYTHON}" "${SRC_DIR}/testsrc/pyberthareinittest.py" \
+                        --wrapperso "${runtime_dir}/bertha_wrapper.so" --berthamodpath "${SRC_DIR}/src" || exit 1
+                    printf 'Native water and export artifacts: %s\n' "${run}"
+                    PYBERTHA_AIM_EXPORT_DIR="${run}" PYBERTHA_AIM_EXPORT_PREFIX=water \
+                        "${PYBERTHA_PYTHON}" "${SRC_DIR}/pybertha/pybertha.py" \
+                            --wrapperso "${runtime_dir}/bertha_wrapper.so" --modpaths "${SRC_DIR}/src" || exit 1
+                    [ -s water.in.wfx ] || [ -s water.wfx ] || [ -s water.in.aimh5 ]
+                    exit $?
+                fi
                 cat > native-density-points.csv <<'PYBERTHA_POINTS' || exit 1
 # AIM_NATIVE_DENSITY_PROBES,1
 point_id,x_bohr,y_bohr,z_bohr
@@ -504,15 +528,26 @@ PYBERTHA_POINTS
             # The upstream summary can miss an early Python exception.
             (cd "${BUILD_DIR}/host-src/test" || exit 1
              cp fchk/*.fchk . || exit 1
+             failures=0
              for checker in ./*.py; do
                  [ "${checker}" != "./lowdinTestFunctions.py" ] || continue
                  [ -f "${checker}" ] || exit 1
-                 python3 "${checker}" "${BUILD_DIR}/install/openlowdin" || exit 1
-             done) > "${t_log}" 2>&1 || rc=$?
+                 printf '\nRunning %s\n' "${checker}"
+                 if ! python3 "${checker}" "${BUILD_DIR}/install/openlowdin"; then
+                     [ "${TEST_SCOPE}" = native ] || exit 1
+                     failures=$((failures + 1))
+                 fi
+             done
+             printf '\n%d openLOWDIN test scripts failed\n' "${failures}"
+             [ "${failures}" -eq 0 ]) > "${t_log}" 2>&1 || rc=$?
             ;;
         cmake)
+            set --
+            if ctest --help | grep -Fq -- --output-junit; then
+                set -- --output-junit "${BUILD_DIR}/qc_native_tests.xml"
+            fi
             ctest --test-dir "${BUILD_DIR}" -C "${BUILD_TYPE}" -j "${TEST_JOBS}" \
-                --output-on-failure --no-tests=error > "${t_log}" 2>&1 || rc=$?
+                --output-on-failure --no-tests=error "$@" > "${t_log}" 2>&1 || rc=$?
             ;;
         meson)
             meson test -C "${BUILD_DIR}" --num-processes "${TEST_JOBS}" > "${t_log}" 2>&1 || rc=$?

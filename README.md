@@ -13,6 +13,8 @@ Legacy QTAIM established the clamped-nucleus, non-relativistic Born–Oppenheime
 
 ## Quick Build & Verification
 
+To run a full native test suite and contribute a fix, [pick a host and copy its two commands](docs/qc-contributing.md).
+
 ```bash
 cmake -S . -B build -G Ninja -DAIM_ENABLE_MANUAL=ON
 cmake --build build -j 8

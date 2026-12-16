@@ -58,6 +58,15 @@ A surface patch can carry probability current even where the normal component of
 
 The 0.0.1 QC acceptance gate is successful AIM processing of the first documented acceptance case for each of the ten selected hosts. Record the native result, exact inputs and state, the AIM analysis, and the evidence linking both results to that case. Explain whether a failure comes from AIM, the host, the handoff, or the runtime environment. Full native-suite reconciliation follows on host-specific AIM branches, such as `aim-dirac` and `aim-chronusq`, with verified changes merged into `master`. The public development preview lets users apply the available capabilities and report reproducible results while qualification continues.
 
+You can run a host suite from a fresh AIM checkout. For DIRAC, run the commands below. The runner fetches the `aim` branch of the DIRAC fork, builds in a local directory, and runs CTest cases one at a time. The final output names the receipt directory with source revisions, logs, and test results. The contributor guide gives the commands for all ten hosts and explains how to send back a test or fix. https://github.com/ecbrown/aim/blob/dev-0.0.1/docs/qc-contributing.md[QC contributor guide]
+
+[source,sh]
+----
+git clone -b aim-dirac https://github.com/ecbrown/aim.git aim-dirac
+cd aim-dirac
+sh tools/qc_contributor.sh dirac --jobs 4
+----
+
 For each selected host, first identify the native state, numerical representation, Hamiltonian, operator, and field or perturbation. Compute the molecular observable independently in AIM from the corresponding native state data, with every RDM sector required by the operator. Then compute the AIM regional decomposition and sum its components using the operator's pair-counting and boundary conventions.
 
 For MADNESS, use the same converged multiwavelet state for the native Mulliken, Löwdin and intrinsic atomic orbital populations and for AIM's real-space analysis. MADNESS introduces atomic reference functions for the orbital population analyses. AIM follows the native density gradient to determine the attractors and the zero-flux boundary between their basins. H₂ checks whether the two symmetry-equivalent atoms agree. LiH reveals how the methods assign population across a polar bond. Record the atomic reference bases and the projection diagnostics for the orbital populations. For AIM, retain the native density integral, the attractors and interatomic surface, and the raw sum of the basin populations. The total can agree across all methods while the populations on the individual atoms differ.
