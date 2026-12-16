@@ -1,0 +1,12 @@
+# Copyright (C) 2026 Eric Brown
+image: alpine:3.22
+
+publish-pages:
+  stage: deploy
+  script:
+    - test -s docs/index.html
+    - test -s docs/manual/index.html
+  pages:
+    publish: docs
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "pages"'

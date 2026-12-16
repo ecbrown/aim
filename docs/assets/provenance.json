@@ -1,0 +1,36 @@
+{
+  "thread_settings": {
+    "aim_context_workers": 4,
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "BLIS_NUM_THREADS": "1",
+    "VECLIB_MAXIMUM_THREADS": "1",
+    "OMP_NUM_THREADS": "32"
+  },
+  "aim_version": "0.0.1",
+  "sha256": {
+    "cmake_qc_programs": "248d565409edf350148701ec2e94a672b34f632aac8fa91e4d5618f2cab840b1",
+    "selectors_json": "d467b3b65a641b3b3a5520877f637857f08e4f07d50bd7fb31e8ea9b30962da0",
+    "aim_h": "7f4aa75f56826503e9e521d06a4576f80bed8bca98223a3bbaecef5d80322d52"
+  },
+  "n_qc_programs": 59,
+  "n_selectors": 11,
+  "n_int_operators": 23,
+  "live_benchmarks": {
+    "h2_e_scf_au": -1.1323637031,
+    "h2_sum_N": 2.00000876,
+    "h2_euler": 1,
+    "h2o_e_scf_au": -72.9097866365,
+    "h2o_ncps": 5,
+    "h2o_euler": 1,
+    "h2o_gasscf_gas2": 2,
+    "h2o_chi_iso_mol_au": -0.00007339,
+    "h2o_keith_local_frac": 0.787198,
+    "h2o_sigma_iso_O_ppm": -1103.1994,
+    "h2o_si_closure_mu": 8.908e-04,
+    "hdp_rho_clamp_H": 0.3111491435,
+    "hdp_rho_clamp_D": 0.3111491435,
+    "hdp_gamma_mc_H": 0.3358923733,
+    "hdp_gamma_mc_D": 0.3235269008
+  }
+}

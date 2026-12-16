@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc 3.11" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <meta name="dcterms.date" content="2026-12-16" />
+  <title>AIM integration roadmap for ReSpect (respect)</title>
+  <style>
+
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: 1.5em;}
+div.column{flex: auto;}
+@media screen {
+div.columns{gap: min(4vw, 1.5em);}
+div.column{overflow-x: auto;}
+}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+
+ul.task-list[class]{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+font-size: inherit;
+width: 0.8em;
+margin: 0 0.8em 0.2em -1.6em;
+vertical-align: middle;
+}
+</style>
+  <style type="text/css">
+:root {
+color-scheme: light;
+color: #172b3b;
+background: #fbfaf7;
+font-family: "STIX Two Text", "STIX Two Math", Georgia, serif;
+line-height: 1.58;
+}
+body {
+max-width: 72ch;
+margin: auto;
+padding: 2.5rem clamp(1rem, 5vw, 3rem) 5rem;
+}
+header {
+margin-block: 1rem 2.8rem;
+padding-block: 1.5rem;
+border-block: 3px double #0b6b67;
+}
+h1, h2, h3, h4 { color: #172b3b; line-height: 1.18; }
+h1 { font-size: clamp(2.4rem, 6vw, 4rem); margin-block: 0.3rem; }
+h2 { border-bottom: 1px solid #b8c8c4; padding-bottom: 0.35em; margin-top: 2.7rem; }
+a { color: #265589; text-underline-offset: 0.12em; }
+nav { padding: 0.65rem 1.5rem; background: #eef5f2; border-left: 3px solid #0b6b67; }
+nav ul { padding-left: 1em; }
+figure { margin: 1.8rem 0; padding: 0.85rem 0; border-block: 1px solid #d9e1df; }
+figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+figcaption { margin: 0.8em auto 0; max-width: 65ch; color: #334955; font-size: 0.96em; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 0.55em 0.8em; vertical-align: top; border-bottom: 1px solid #d9e1df; }
+th { background: #eef5f2; }
+code { font: 0.87em/1.5 "IBM Plex Mono", "DejaVu Sans Mono", monospace; }
+pre { overflow-x: auto; padding: 0.9em; background: #f0f2f2; border-left: 3px solid #265589; }
+math { font-family: "STIX Two Math", "Cambria Math", serif; }
+math[display="block"] { overflow-x: auto; padding-block: 0.3em; }
+@media print {
+body { background: white; max-width: none; padding: 0; }
+figure, pre { break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+<header id="title-block-header">
+<h1 class="title">AIM integration roadmap for ReSpect
+(<code>respect</code>)</h1>
+<p class="date">2026-12-16</p>
+</header>
+<nav id="TOC" role="doc-toc">
+<ul>
+<li><a href="#_scientific_scope" id="toc-_scientific_scope"><span class="toc-section-number">1</span> Scientific scope</a></li>
+<li><a href="#_qualification" id="toc-_qualification"><span class="toc-section-number">2</span> Qualification</a></li>
+</ul>
+</nav>
+<p>AIM registry SHA-256
+<code>248d565409edf350148701ec2e94a672b34f632aac8fa91e4d5618f2cab840b1</code>.
+The <code>0.0.2+</code> roadmap covers local output from a licensed
+installation.</p>
+<h1 data-number="1" id="_scientific_scope"><span class="header-section-number">1</span> Scientific scope</h1>
+<p>Relativistic spectroscopy with two- and four-component Hamiltonians.
+Planned import of spatial density or spectroscopy output from a licensed
+local installation.</p>
+<h1 data-number="2" id="_qualification"><span class="header-section-number">2</span> Qualification</h1>
+<p>For future qualification, start with a four-component molecular
+calculation and preserve the Hamiltonian, nuclear model, basis and
+native output. Compare the imported spatial density with independent
+native samples. Qualify an NMR or EPR observable only after its operator
+and required state data are available.</p>
+<p>The <code>-DAIM_QC_RESPECT=ON</code> target displays the registry
+entry. Obtain the program directly from the <a href="https://respectprogram.org/download.html">official download
+page</a>. See the <a href="https://respectprogram.org/program.html">ReSpect program
+documentation</a> for supported methods.</p>
+</body>
+</html>

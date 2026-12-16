@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc 3.11" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <meta name="dcterms.date" content="2026-12-16" />
+  <title>AIM User Guide for dftbplus (dftbplus)</title>
+  <style>
+
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: 1.5em;}
+div.column{flex: auto;}
+@media screen {
+div.columns{gap: min(4vw, 1.5em);}
+div.column{overflow-x: auto;}
+}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+
+ul.task-list[class]{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+font-size: inherit;
+width: 0.8em;
+margin: 0 0.8em 0.2em -1.6em;
+vertical-align: middle;
+}
+
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+{ counter-reset: source-line 0; }
+pre.numberSource code > span
+{ position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+{ content: counter(source-line);
+position: relative; left: -1em; text-align: right; vertical-align: baseline;
+border: none; display: inline-block;
+-webkit-touch-callout: none; -webkit-user-select: none;
+-khtml-user-select: none; -moz-user-select: none;
+-ms-user-select: none; user-select: none;
+padding: 0 4px; width: 4em;
+color: #aaaaaa;
+}
+pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa; padding-left: 4px; }
+div.sourceCode
+{ }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span.al { color: #ff0000; font-weight: bold; } 
+code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.at { color: #7d9029; } 
+code span.bn { color: #40a070; } 
+code span.bu { color: #008000; } 
+code span.cf { color: #007020; font-weight: bold; } 
+code span.ch { color: #4070a0; } 
+code span.cn { color: #880000; } 
+code span.co { color: #60a0b0; font-style: italic; } 
+code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.do { color: #ba2121; font-style: italic; } 
+code span.dt { color: #902000; } 
+code span.dv { color: #40a070; } 
+code span.er { color: #ff0000; font-weight: bold; } 
+code span.ex { } 
+code span.fl { color: #40a070; } 
+code span.fu { color: #06287e; } 
+code span.im { color: #008000; font-weight: bold; } 
+code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.kw { color: #007020; font-weight: bold; } 
+code span.op { color: #666666; } 
+code span.ot { color: #007020; } 
+code span.pp { color: #bc7a00; } 
+code span.sc { color: #4070a0; } 
+code span.ss { color: #bb6688; } 
+code span.st { color: #4070a0; } 
+code span.va { color: #19177c; } 
+code span.vs { color: #4070a0; } 
+code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } 
+</style>
+  <style type="text/css">
+:root {
+color-scheme: light;
+color: #172b3b;
+background: #fbfaf7;
+font-family: "STIX Two Text", "STIX Two Math", Georgia, serif;
+line-height: 1.58;
+}
+body {
+max-width: 72ch;
+margin: auto;
+padding: 2.5rem clamp(1rem, 5vw, 3rem) 5rem;
+}
+header {
+margin-block: 1rem 2.8rem;
+padding-block: 1.5rem;
+border-block: 3px double #0b6b67;
+}
+h1, h2, h3, h4 { color: #172b3b; line-height: 1.18; }
+h1 { font-size: clamp(2.4rem, 6vw, 4rem); margin-block: 0.3rem; }
+h2 { border-bottom: 1px solid #b8c8c4; padding-bottom: 0.35em; margin-top: 2.7rem; }
+a { color: #265589; text-underline-offset: 0.12em; }
+nav { padding: 0.65rem 1.5rem; background: #eef5f2; border-left: 3px solid #0b6b67; }
+nav ul { padding-left: 1em; }
+figure { margin: 1.8rem 0; padding: 0.85rem 0; border-block: 1px solid #d9e1df; }
+figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+figcaption { margin: 0.8em auto 0; max-width: 65ch; color: #334955; font-size: 0.96em; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 0.55em 0.8em; vertical-align: top; border-bottom: 1px solid #d9e1df; }
+th { background: #eef5f2; }
+code { font: 0.87em/1.5 "IBM Plex Mono", "DejaVu Sans Mono", monospace; }
+pre { overflow-x: auto; padding: 0.9em; background: #f0f2f2; border-left: 3px solid #265589; }
+math { font-family: "STIX Two Math", "Cambria Math", serif; }
+math[display="block"] { overflow-x: auto; padding-block: 0.3em; }
+@media print {
+body { background: white; max-width: none; padding: 0; }
+figure, pre { break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+<header id="title-block-header">
+<h1 class="title">AIM User Guide for dftbplus
+(<code>dftbplus</code>)</h1>
+<p class="date">2026-12-16</p>
+</header>
+<nav id="TOC" role="doc-toc">
+<ul>
+<li><a href="#_scientific_scope_theory_domain" id="toc-_scientific_scope_theory_domain"><span class="toc-section-number">1</span> Scientific Scope &amp; Theory
+Domain</a></li>
+<li><a href="#_configuring_building_and_testing_via_aim_cmake" id="toc-_configuring_building_and_testing_via_aim_cmake"><span class="toc-section-number">2</span> Configuring, Building, and Testing
+via AIM CMake</a></li>
+<li><a href="#_recommended_aim_workflow" id="toc-_recommended_aim_workflow"><span class="toc-section-number">3</span> Recommended AIM Workflow</a></li>
+<li><a href="#_provenance_anchor_further_reading" id="toc-_provenance_anchor_further_reading"><span class="toc-section-number">4</span> Provenance Anchor &amp; Further
+Reading</a></li>
+</ul>
+</nav>
+<p>AIM library version <code>0.0.1</code> | CMake toggle
+<code>-DAIM_QC_DFTBPLUS=ON</code> | Provenance SHA-256
+<code>248d565409edf350148701ec2e94a672b34f632aac8fa91e4d5618f2cab840b1</code>.</p>
+<h1 data-number="1" id="_scientific_scope_theory_domain"><span class="header-section-number">1</span> Scientific Scope &amp; Theory
+Domain</h1>
+<ul>
+<li><p><strong>Host Software:</strong> <code>dftbplus</code>
+(<code>aim</code> branch)</p></li>
+<li><p><strong>Theory Domain:</strong> Periodic / Plane-Wave /
+Real-Space Grid / FP-LAPW / Wavelet Solid-State</p></li>
+<li><p><strong>Field for integration:</strong> Periodic 3D grids,
+APW+lo, finite elements, wavelets, or PAW (the <code>/periodic</code>
+group in an <code>.aimh5</code> container)</p></li>
+</ul>
+<p>Qualify each native calculation by checking the particle counts,
+units, state labels, and basis conventions after export. The main manual
+identifies the multicomponent systems with archived native inputs and
+outputs.</p>
+<h1 data-number="2" id="_configuring_building_and_testing_via_aim_cmake"><span class="header-section-number">2</span> Configuring, Building, and
+Testing via AIM CMake</h1>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">-S</span> . <span class="at">-B</span> build-dftbplus <span class="at">-DCMAKE_BUILD_TYPE</span><span class="op">=</span>RelWithDebInfo <span class="at">-DAIM_QC_DFTBPLUS</span><span class="op">=</span>ON</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">--build</span> build-dftbplus <span class="at">--target</span> aim_qc_dftbplus <span class="at">-j</span> 8</span></code></pre></div>
+<h1 data-number="3" id="_recommended_aim_workflow"><span class="header-section-number">3</span> Recommended AIM Workflow</h1>
+<p>Export periodic total density on unit-cell real/reciprocal mesh or
+UPF/PWSCF schema, locate periodic critical points verifying periodic
+Euler characteristic chi=0, and integrate fractional/periodic
+basins.</p>
+<h1 data-number="4" id="_provenance_anchor_further_reading"><span class="header-section-number">4</span> Provenance Anchor &amp; Further
+Reading</h1>
+<p>See the <a href="https://ecbrown.github.io/aim/manual/">AIM
+manual</a> for solver definitions and benchmark data, and the <a href="https://ecbrown.github.io/QTAIM/">research monograph</a> for
+derivations.</p>
+</body>
+</html>
