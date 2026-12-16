@@ -184,6 +184,24 @@ static int read_string_scalar(hid_t group, const char *name, char *value, size_t
 /* cos(u) + cos(v) + cos(w) has eight stationary points per cell. Its
  * positive background leaves the topology unchanged. The periodic cubic
  * spline preserves the stationary coordinates by reflection symmetry. */
+static double periodic_torus_distance(const double cell[9], const double a[3], const double b[3])
+{
+    double best = HUGE_VAL;
+    for (int n0 = -1; n0 <= 1; ++n0) {
+        for (int n1 = -1; n1 <= 1; ++n1) {
+            for (int n2 = -1; n2 <= 1; ++n2) {
+                double d[3];
+                for (int j = 0; j < 3; ++j) {
+                    d[j] = a[j] - b[j] - (double)n0 * cell[j] -
+                           (double)n1 * cell[3 + j] - (double)n2 * cell[6 + j];
+                }
+                best = fmin(best, hypot(hypot(d[0], d[1]), d[2]));
+            }
+        }
+    }
+    return best;
+}
+
 static int test_periodic_cosines(const char *path, const double cell[9])
 {
     enum { N = 16 };
@@ -210,6 +228,13 @@ static int test_periodic_cosines(const char *path, const double cell[9])
         aim_h5_read_basins(path, &basins, &iqa, 1, &atom, NULL) != AIM_OK ||
         fabs(atom.N - 4.0 * cell[0] * cell[4] * cell[8]) > 1e-9 ||
         fabs(atom.nuclear_charge - 2.0) > 1e-12) return 0;
+    for (int i = 0; i < 8; ++i) {
+        for (int j = i + 1; j < 8; ++j) {
+            if (cp[i].type == cp[j].type && cp[i].rank == cp[j].rank &&
+                cp[i].signature == cp[j].signature &&
+                periodic_torus_distance(cell, cp[i].xyz, cp[j].xyz) < 1e-3) return 0;
+        }
+    }
     hid_t file = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);
     hid_t periodic = file >= 0 ? H5Gopen2(file, "aim/basins/periodic", H5P_DEFAULT) : -1;
     int32_t native_reported = 0, topology_consistent = 0, exhaustive = 1;
@@ -244,6 +269,19 @@ static int test_periodic_degenerate(const char *path, const double cell[9])
     enum { N = 16 };
     double samples[N * N * N];
     const double angle = 2.0 * acos(-1.0) / N;
+    /* Seed an older, internally consistent basin/IQA result so the zero-
+     * attractor rerun below proves stale partition data is removed. */
+    int32_t old_n_basins = 0, old_has_iqa = 0;
+    aim_atom_result old_atom;
+    if (aim_h5_read_basins(path, &old_n_basins, &old_has_iqa, 1, &old_atom, NULL) != AIM_OK ||
+        old_n_basins != 1 || aim_h5_write_basins(path, 1, &old_atom, NULL, 1) != AIM_OK) return 0;
+    const double old_e_intra[1] = {0.5};
+    aim_h5_iqa_data old_iqa;
+    memset(&old_iqa, 0, sizeof(old_iqa));
+    old_iqa.n_atoms = 1;
+    old_iqa.e_intra = old_e_intra;
+    if (aim_h5_write_iqa(path, &old_iqa) != AIM_OK) return 0;
+
     for (int x = 0; x < N; ++x)
         for (int y = 0; y < N; ++y)
             for (int z = 0; z < N; ++z)
@@ -260,10 +298,27 @@ static int test_periodic_degenerate(const char *path, const double cell[9])
         n != 0 || basins != 0 || aim_h5_read_topology(path, &n, 0, NULL, &rep) != AIM_OK ||
         rep.n_degenerate <= 0 || (rep.status_flags & AIM_CPS_DEGENERATE_POINTS) == 0 || rep.euler != 0)
         return 0;
+    int32_t cleared_basins = -1, cleared_iqa = -1, iqa_rows = -1, iqa_cols = -1;
+    if (aim_h5_read_basins(path, &cleared_basins, &cleared_iqa, 0, NULL, NULL) != AIM_ERR_UNSUPPORTED ||
+        cleared_basins != 0 || cleared_iqa != 0 ||
+        aim_h5_read_iqa_matrix(path, "e_intra", &iqa_rows, &iqa_cols, 0, NULL) != AIM_ERR_UNSUPPORTED)
+        return 0;
     hid_t file = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);
+    hid_t aim = file >= 0 ? H5Gopen2(file, "aim", H5P_DEFAULT) : -1;
     hid_t topology = file >= 0 ? H5Gopen2(file, "aim/topology", H5P_DEFAULT) : -1;
     int report_ok = topology >= 0 && read_i32_scalar(topology, "n_degenerate", &n_degenerate) &&
                     read_i32_scalar(topology, "status_flags", &status_flags);
+    int32_t has_topology = 0, has_basins = -1, has_iqa_flag = -1;
+    char status[96] = {0};
+    int invalidation_ok = aim >= 0 &&
+        read_i32_scalar(aim, "has_topology", &has_topology) &&
+        read_i32_scalar(aim, "has_basins", &has_basins) &&
+        read_i32_scalar(aim, "has_iqa", &has_iqa_flag) &&
+        read_string_scalar(aim, "status", status, sizeof(status)) &&
+        has_topology == 1 && has_basins == 0 && has_iqa_flag == 0 &&
+        H5Lexists(aim, "basins", H5P_DEFAULT) == 0 &&
+        H5Lexists(aim, "iqa", H5P_DEFAULT) == 0 &&
+        strcmp(status, "completed_with_warning") == 0;
     hid_t coord_dset = topology >= 0
         ? H5Dopen2(topology, "degenerate_critical_points_xyz_bohr", H5P_DEFAULT) : -1;
     hid_t rank_dset = topology >= 0
@@ -290,8 +345,9 @@ static int test_periodic_degenerate(const char *path, const double cell[9])
     if (coord_dset >= 0) H5Dclose(coord_dset);
     if (rank_dset >= 0) H5Dclose(rank_dset);
     if (topology >= 0) H5Gclose(topology);
+    if (aim >= 0) H5Gclose(aim);
     if (file >= 0) H5Fclose(file);
-    return report_ok && candidates_ok && n_degenerate > 0 &&
+    return report_ok && invalidation_ok && candidates_ok && n_degenerate > 0 &&
            (status_flags & AIM_CPS_DEGENERATE_POINTS) != 0;
 }
 

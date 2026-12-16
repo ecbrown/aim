@@ -2943,6 +2943,44 @@ static int32_t aim_solid_write_degenerate_candidates(
     return rc;
 }
 
+/* A periodic replay replaces the partition represented by /aim. Clear all
+ * result groups owned by that partition before publishing its new topology;
+ * otherwise a zero-attractor run (or a later write failure) can leave basins
+ * and IQA from the previous density beside the new critical points. */
+static int32_t aim_solid_invalidate_periodic_results(const char *h5_path)
+{
+    if (!h5_path || !*h5_path) return AIM_ERR_ARG;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL;
+    void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1, g_aim = -1;
+    int close_mol = 0;
+    int32_t rc = AIM_OK;
+    g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    int ok = g_aim >= 0;
+    if (ok) {
+        static const char *const result_groups[] = {
+            "topology", "basins", "iqa", "debug", "diagnostics", "selector",
+            "contours", "arrays", "result_v1"};
+        for (size_t i = 0; ok && i < sizeof(result_groups) / sizeof(result_groups[0]); ++i) {
+            aim_h5_h5_delete_if_exists(g_aim, result_groups[i]);
+            ok = H5Lexists(g_aim, result_groups[i], H5P_DEFAULT) == 0;
+        }
+        ok = ok && aim_h5_h5_replace_i32_scalar(g_aim, "has_topology", 0) &&
+             aim_h5_h5_replace_i32_scalar(g_aim, "has_basins", 0) &&
+             aim_h5_h5_replace_i32_scalar(g_aim, "has_iqa", 0) &&
+             aim_h5_h5_replace_i32_scalar(g_aim, "has_debug", 0) &&
+             aim_h5_h5_replace_i32_scalar(g_aim, "has_result_v1", 0) &&
+             aim_h5_h5_replace_str_scalar(g_aim, "status", "running");
+    }
+    if (!ok && rc == AIM_OK) rc = AIM_ERR_IO;
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
 static void aim_solid_kahan_add(double value, double *sum, double *compensation)
 {
     double y = value - *compensation;
@@ -3124,6 +3162,20 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
                         }
                         continue;
                     }
+                    /* Refinement can move a candidate across the periodic
+                     * seam or change its Hessian classification. De-duplicate
+                     * again using the refined representative and its final
+                     * class, not only the Newton candidate seen above. */
+                    int duplicate_refined = 0;
+                    for (int32_t k = 0; k < n_cps; ++k) {
+                        if (cps[k].type == cand.type && cps[k].rank == cand.rank &&
+                            cps[k].signature == cand.signature &&
+                            aim_solid_torus_dist(&pf, cps[k].xyz, cand.xyz) < 1e-3) {
+                            duplicate_refined = 1;
+                            break;
+                        }
+                    }
+                    if (duplicate_refined) continue;
                     cps[n_cps++] = cand;
                 }
             }
@@ -3154,7 +3206,8 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
 
     int32_t n_att = rep.counts_nbrc[0];
     if (n_att == 0) {
-        rc = aim_h5_write_topology(h5_path, n_cps, cps, &rep);
+        rc = aim_solid_invalidate_periodic_results(h5_path);
+        if (rc == AIM_OK) rc = aim_h5_write_topology(h5_path, n_cps, cps, &rep);
         if (rc == AIM_OK)
             rc = aim_solid_write_degenerate_candidates(h5_path, n_degenerate, degenerate);
         if (rc == AIM_OK) {
@@ -3306,6 +3359,7 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
 
     const int incomplete = !basin_report.converged || !basin_report.charge_reference_available ||
                            !basin_report.topology_search_exhaustive;
+    if (rc == AIM_OK) rc = aim_solid_invalidate_periodic_results(h5_path);
     if (rc == AIM_OK) rc = aim_h5_write_topology(h5_path, n_cps, cps, &rep);
     if (rc == AIM_OK) rc = aim_solid_write_degenerate_candidates(h5_path, n_degenerate, degenerate);
     if (rc == AIM_OK) rc = aim_h5_write_basins(h5_path, n_bas, atoms, errs, 0);
