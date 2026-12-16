@@ -1462,6 +1462,28 @@ if(AIM_ENABLE_MANUAL)
   include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_manual.cmake")
 endif()
 
+# Reproducible scientific data for the README's interactive molecular views.
+add_executable(aim_gallery_gen EXCLUDE_FROM_ALL manual/aim_gallery.c)
+target_include_directories(aim_gallery_gen PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(aim_gallery_gen PRIVATE aim_static)
+aim_apply_c_flags(aim_gallery_gen FALSE)
+set(_aim_gallery "${CMAKE_CURRENT_BINARY_DIR}/gallery")
+set(_aim_tetrahedrane "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/tetrahedrane_rhf_def2tzvp.wfx")
+add_custom_command(
+  OUTPUT "${_aim_gallery}/gallery.json" "${_aim_gallery}/water.svg" "${_aim_gallery}/tetrahedrane.svg"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${_aim_gallery}"
+  COMMAND "${CMAKE_COMMAND}" -E env OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+          "$<TARGET_FILE:aim_gallery_gen>" "${_aim_tetrahedrane}" "${_aim_gallery}/gallery.json"
+          "${_aim_gallery}/water.svg" "${_aim_gallery}/tetrahedrane.svg"
+  DEPENDS aim_gallery_gen "${_aim_tetrahedrane}"
+  VERBATIM)
+add_custom_target(aim_gallery_assets
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+          "${CMAKE_CURRENT_SOURCE_DIR}/docs/gallery.html" "${_aim_gallery}/index.html"
+  DEPENDS "${_aim_gallery}/gallery.json" "${_aim_gallery}/water.svg" "${_aim_gallery}/tetrahedrane.svg"
+          "${CMAKE_CURRENT_SOURCE_DIR}/docs/gallery.html"
+  VERBATIM)
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
 
 # Match each threaded verification executable to its CTest allocation.

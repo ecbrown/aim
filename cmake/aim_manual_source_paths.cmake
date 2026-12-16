@@ -10,7 +10,7 @@ function(aim_manual_source_paths output root)
        "${root}/tests/*.c" "${root}/tests/*.h" "${root}/tests/cmake/*.cmake"
        "${root}/tests/data/*" "${root}/examples/*.c" "${root}/examples/*.h")
   list(APPEND paths CMakeLists.txt CONVENTIONS.md HOST_SYNC_SPEC.md LICENSE LICENSE-CONTENT.md QC_INTEGRATION_ROADMAP.md
-       docs/index.html docs/playground.html tools/build_manual_guides.sh tools/bundle_hosted_aim.cmake
+       docs/index.html docs/playground.html docs/gallery.html tools/build_manual_guides.sh tools/bundle_hosted_aim.cmake
        tools/run_ctest.sh tools/run_qc_cmake_queue.sh tools/build_and_test_qc_host.sh tools/qc_pybertha_probe.c
        tools/qc_report.sh tools/qc_contributor.sh docs/qc-contributing.md)
   list(SORT paths)

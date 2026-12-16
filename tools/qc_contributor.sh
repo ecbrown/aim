@@ -14,6 +14,7 @@ Usage: sh tools/qc_contributor.sh HOST [--jobs N] [--prepare]
        sh tools/qc_contributor.sh HOST --replay /path/to/state.wfx
 
 Hosts: dirac chronusq openlowdin bagel pybertha pyscf madness qcmaquis elemco lsdalton
+       elk quantum-espresso cp2k
 The default builds AIM and the host, then runs the native tests one at a time.
 --prepare fetches the integration source only. --replay analyzes one exported state.
 Set AIM_QC_GIT_BASE_URL for a Git mirror or AIM_QC_SOURCE for your own checkout.
@@ -23,12 +24,15 @@ EOF
 
 case "${1:-}" in
     ''|--help|-h) usage; exit 0 ;;
-    dirac|chronusq|bagel|pybertha|pyscf|madness|qcmaquis|lsdalton) repo=$1 ;;
+    dirac|chronusq|bagel|pybertha|pyscf|madness|qcmaquis|lsdalton|elk|cp2k) repo=$1 ;;
+    quantum-espresso) repo=q-e ;;
     openlowdin) repo=openLOWDIN ;;
     elemco) repo=ElemCo.jl ;;
     *) usage >&2; exit 2 ;;
 esac
 host=$1
+slug=${host}
+[ "${host}" != quantum-espresso ] || slug=q_e
 shift
 jobs=${AIM_QC_BUILD_JOBS:-1}
 action=suite
@@ -131,7 +135,7 @@ for file in qc_host_report.json qc_test_output.log qc_native_tests.xml; do
     rm -f "${host_build}/${file}"
 done
 run_logged "${receipt}/host.log" sh "${tool_dir}/build_and_test_qc_host.sh" \
-    --slug "${host}" --src-dir "${checkout}" --build-dir "${host_build}" \
+    --slug "${slug}" --src-dir "${checkout}" --build-dir "${host_build}" \
     --aim-build "${aim_build}" --build-type RelWithDebInfo --jobs "${jobs}" --test-scope native \
     || result=$?
 for file in qc_host_report.json qc_test_output.log qc_native_tests.xml; do

@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIM molecular gallery</title>
+<style>
+  :root { color-scheme:dark; --bg:#10242a; --panel:#183238; --edge:#325255; --ink:#f7f1e6; --muted:#bdcfca; --accent:#95e0cc; }
+  * { box-sizing:border-box; }
+  body { margin:0; color:var(--ink); background:var(--bg); font:16px/1.5 system-ui,sans-serif; }
+  main { max-width:1400px; margin:auto; padding:clamp(1rem,4vw,3.5rem); }
+  h1,h2 { font-family:Georgia,serif; font-weight:500; margin:0; line-height:1.12; }
+  h1 { font-size:clamp(2.4rem,6vw,5rem); letter-spacing:-.055em; }
+  h2 { font-size:clamp(1.8rem,3.5vw,2.75rem); }
+  a { color:var(--accent); }
+  .top { display:flex; gap:1rem; justify-content:space-between; align-items:baseline; flex-wrap:wrap; }
+  .views { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1.2rem; margin-top:1.65rem; }
+  article { min-width:0; padding:1.2rem; background:var(--panel); border:1px solid var(--edge); border-radius:1rem; }
+  article header { display:flex; gap:.8rem; align-items:baseline; flex-wrap:wrap; margin-bottom:.8rem; }
+  article header span { color:var(--muted); }
+  canvas { display:block; width:100%; height:clamp(270px,32vw,455px); background:#0d2027; border-radius:.65rem; touch-action:none; cursor:grab; }
+  canvas:active { cursor:grabbing; }
+  .controls { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem .6rem; margin:.8rem 0; }
+  button,select { border:1px solid #678582; background:#193a3f; color:var(--ink); padding:.36rem .6rem; border-radius:.4rem; font:inherit; font-size:.88rem; min-height:2.15rem; }
+  button[aria-pressed="true"] { background:var(--accent); color:#0d292d; border-color:var(--accent); }
+  button:disabled { opacity:.5; }
+  button,select,input { cursor:pointer; }
+  label { font-size:.88rem; display:inline-flex; align-items:center; gap:.3rem; }
+  input[type="checkbox"],input[type="range"] { accent-color:var(--accent); }
+  input[type="range"] { width:100%; }
+  :focus-visible { outline:2px solid #ffd5a0; outline-offset:2px; }
+  .small { color:var(--muted); font-size:.91rem; }
+  .result { color:var(--ink); font-variant-numeric:tabular-nums; min-height:1.5em; margin:.6rem 0 .2rem; }
+  p { margin:.65rem 0 0; }
+  #topology { max-width:35rem; }
+  .legend { color:var(--muted); font-size:.83rem; display:flex; flex-wrap:wrap; gap:.55rem 1rem; margin:.75rem 0 0; }
+  .legend span::before { content:""; display:inline-block; width:.5rem; height:.5rem; border-radius:50%; background:var(--marker); margin-right:.28rem; }
+  [hidden] { display:none !important; }
+  @media(max-width:850px) { .views { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><h1>Atoms in Molecules</h1><a href="../">AIM project</a></div>
+  <p class="small">Drag or use the arrow keys to rotate. Scroll to zoom.</p>
+  <div class="views">
+    <article id="water">
+      <header><h2>Water</h2><span>H₂O</span></header>
+      <canvas id="water-canvas" aria-label="Rotatable water and oxygen insertion molecular graph" tabindex="0"></canvas>
+      <div class="controls">
+        <button type="button" data-mode="scissor" aria-pressed="true">Water scissor</button>
+        <button type="button" data-mode="insertion" aria-pressed="false">O insertion into H₂</button>
+        <button type="button" id="play">Play</button>
+        <button type="button" id="water-reset">Reset view</button>
+      </div>
+      <label for="water-frame">Geometry along the model path</label>
+      <input id="water-frame" type="range" min="0" max="10000" value="5000">
+      <div id="transition-controls" hidden>
+        <div class="controls"><button type="button" id="before">Before H–H loss</button><button type="button" id="after">After H–H loss</button><label><input type="checkbox" id="water-plane">H–H saddle contours</label></div>
+        <p class="small" id="topology"></p>
+      </div>
+      <p class="result" id="water-result"></p>
+      <p class="small">Constrained closed-shell Hartree–Fock geometries. Atom motion interpolates between snapshots. The AIM paths and critical points come from the nearest computed geometry.</p>
+    </article>
+    <article id="tetrahedrane">
+      <header><h2>Tetrahedrane</h2><span>C₄H₄ · RHF/def2-TZVP</span></header>
+      <canvas id="tetra-canvas" aria-label="Rotatable tetrahedrane critical points and gradient paths" tabindex="0"></canvas>
+      <div class="controls" id="layers">
+        <label><input type="checkbox" name="bonds" checked>Bond paths</label>
+        <label><input type="checkbox" name="ring" checked>Ring → bond</label>
+        <label><input type="checkbox" name="cage" checked>Ring → cage</label>
+        <label><input type="checkbox" name="cps" checked>Critical points</label>
+        <label><input type="checkbox" name="contours" checked>Contours</label>
+      </div>
+      <div class="controls"><label for="tetra-plane">Saddle slice</label><select id="tetra-plane"></select><button type="button" id="tetra-reset">Reset view</button></div>
+      <p class="result" id="tetra-result"></p>
+      <div class="legend">
+        <span style="--marker:#ffb477">Attractor</span><span style="--marker:#7fdbff">Bond point</span>
+        <span style="--marker:#ffcf70">Ring point</span><span style="--marker:#eca8ff">Cage point</span>
+      </div>
+      <p class="small">Each slice spans a positive and a negative Hessian direction. Contours show density above and below the selected saddle, with the saddle’s density in white.</p>
+    </article>
+  </div>
+  <p class="small" id="status" role="status">Loading AIM data…</p>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const colors = {'-3':'#ffb477','-1':'#7fdbff','1':'#ffcf70','3':'#eca8ff'};
+const titles = {'-3':'attractor','-1':'bond','1':'ring','3':'cage'};
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+const blend = (a,b,t) => a.map((x,i) => x+(b[i]-x)*t);
+const counts = scene => [-3,-1,1,3].map(sig => scene.cps.filter(cp => cp.sig === sig).length);
+function contourSegments(plane) {
+  const {n,span,z} = plane;
+  let upper = 0, lower = 0;
+  for (const value of z) { upper = Math.max(upper,value); lower = Math.min(lower,value); }
+  const scale = Math.min(upper,-lower);
+  if (scale <= 0) return [];
+  const contours = [];
+  const step = 2*span/(n-1);
+  for (const factor of [-.80,-.57,-.37,-.18,0,.18,.37,.57,.80]) {
+    const lines = [], level = factor*scale;
+    for (let y=0; y<n-1; ++y) for (let x=0; x<n-1; ++x) {
+      const p = [[x,y],[x+1,y],[x+1,y+1],[x,y+1]];
+      const v = p.map(([u,w]) => z[w*n+u]-level);
+      const crosses = [];
+      for (let i=0; i<4; ++i) {
+        const j=(i+1)%4;
+        if ((v[i]<0) !== (v[j]<0)) crosses.push(blend(p[i],p[j],v[i]/(v[i]-v[j])).map(q => q*step-span));
+      }
+      if (crosses.length===4 && v[0]*v[2]<v[1]*v[3]) [crosses[1],crosses[3]]=[crosses[3],crosses[1]];
+      for(let i=1;i<crosses.length;i+=2) lines.push([crosses[i-1],crosses[i]]);
+    }
+    contours.push({lines,color:factor<0?'#83baff':factor>0?'#ffd082':'#fff8e7',central:factor===0});
+  }
+  return contours;
+}
+class View {
+  constructor(canvas, update, yaw, pitch) {
+    this.canvas=canvas; this.ctx=canvas.getContext('2d'); this.update=update;
+    this.home=[yaw,pitch]; this.reset(false);
+    let pointer=null;
+    canvas.addEventListener('pointerdown', e => {
+      pointer=[e.clientX,e.clientY]; canvas.setPointerCapture(e.pointerId);
+    });
+    canvas.addEventListener('pointermove', e => {
+      if (!pointer) return;
+      this.turn(e.clientX-pointer[0],e.clientY-pointer[1]); pointer=[e.clientX,e.clientY];
+    });
+    canvas.addEventListener('lostpointercapture', () => {pointer=null;});
+    canvas.addEventListener('wheel', e => {
+      e.preventDefault(); this.zoom=clamp(this.zoom*Math.exp(-.001*e.deltaY),.65,2.5); update();
+    },{passive:false});
+    const arrows={ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]};
+    canvas.addEventListener('keydown', e => {if(arrows[e.key]) {e.preventDefault();this.turn(...arrows[e.key]);}});
+    new ResizeObserver(update).observe(canvas);
+  }
+  reset(redraw=true) { [this.yaw,this.pitch]=this.home; this.zoom=1; if(redraw) this.update(); }
+  turn(dx,dy) {this.yaw+=dx*.012;this.pitch=clamp(this.pitch+dy*.012,-1.55,1.55);this.update();}
+  draw({scene, atoms, paths, plane, radius, showCPs=true}) {
+    const {canvas,ctx}=this;
+    const w=canvas.clientWidth,h=canvas.clientHeight,dpr=Math.min(window.devicePixelRatio||1,2);
+    if(!w||!h)return;
+    if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)) {canvas.width=w*dpr;canvas.height=h*dpr;}
+    ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
+    const bg=ctx.createRadialGradient(.48*w,.42*h,0,.48*w,.42*h,.67*Math.max(w,h));
+    bg.addColorStop(0,'#1d3940');bg.addColorStop(1,'#0c1c23');ctx.fillStyle=bg;ctx.fillRect(0,0,w,h);
+    const center=atoms.reduce((a,b)=>a.map((x,i)=>x+b[i]/atoms.length),[0,0,0]);
+    const cy=Math.cos(this.yaw),sy=Math.sin(this.yaw),cx=Math.cos(this.pitch),sx=Math.sin(this.pitch);
+    const zoom=.40*Math.min(w,h)*this.zoom/radius;
+    function project(v) {
+      const [x,y,z]=v.map((q,i)=>q-center[i]);
+      const u=x*cy+z*sy, depth=z*cy-x*sy, s=y*cx-depth*sx, p=y*sx+depth*cx;
+      const mag=8/(8-p);
+      return [w*.5+zoom*mag*u,h*.50-zoom*mag*s,p,mag];
+    }
+    function line(p,stroke,width,dash=[]) {
+      ctx.beginPath();ctx.setLineDash(dash);ctx.strokeStyle=stroke;ctx.lineWidth=width;ctx.lineJoin='round';ctx.lineCap='round';
+      p.forEach((xyz,i)=>{const [x,y]=project(xyz);if(i)ctx.lineTo(x,y);else ctx.moveTo(x,y);});ctx.stroke();ctx.setLineDash([]);
+    }
+    if(plane && scene.cps[plane.cp]) {
+      const o=scene.cps[plane.cp].xyz;
+      const in3D=([u,v])=>o.map((x,k)=>x+u*plane.u[k]+v*plane.v[k]);
+      const s=plane.span, box=[[-s,-s],[s,-s],[s,s],[-s,s],[-s,-s]].map(in3D);
+      ctx.beginPath();box.forEach((p,i)=>{const [x,y]=project(p);if(i)ctx.lineTo(x,y);else ctx.moveTo(x,y);});ctx.fillStyle='#4d777844';ctx.fill();
+      line(box,'#85abaa99',1);
+      for(const c of plane.contours) for(const p of c.lines) line(p.map(in3D),c.color,c.central?1.7:1);
+    }
+    for(const path of paths) line(path.xyz,path.color,path.width,path.dash);
+    const markers=atoms.map((a,i)=>({p:project(a),z:scene.Z[i]})).sort((a,b)=>a.p[2]-b.p[2]);
+    for(const {p:[x,y,,mag],z} of markers) {
+      const r=(z===1?8:14)*mag;
+      const paint=ctx.createRadialGradient(x-r*.32,y-r*.36,r*.04,x,y,r);
+      paint.addColorStop(0,z===8?'#ffd3b5':z===6?'#c1cece':'#fff9ec');
+      paint.addColorStop(1,z===8?'#b44433':z===6?'#53696c':'#9daca9');
+      ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);ctx.fillStyle=paint;ctx.fill();
+      ctx.fillStyle=z===1?'#17272a':'#fff8ed';ctx.font=`600 ${z===1?10:12}px system-ui`;ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText(z===8?'O':z===6?'C':'H',x,y+.5);
+    }
+    for(const cp of showCPs ? scene.cps : []) {
+      const [x,y]=project(cp.xyz);ctx.beginPath();ctx.arc(x,y,cp.sig===-3?6:4,0,2*Math.PI);
+      ctx.lineWidth=2;ctx.strokeStyle=colors[cp.sig];ctx.stroke();
+      if(cp.sig!==-3) {ctx.beginPath();ctx.arc(x,y,2,0,2*Math.PI);ctx.fillStyle=colors[cp.sig];ctx.fill();}
+    }
+    if(plane) this.inset(w,h,plane);
+  }
+  inset(w,h,plane) {
+    const {ctx}=this, size=Math.min(w*.34,127), ox=w-size-8,oy=h-size-8;
+    ctx.fillStyle='#10282f';ctx.fillRect(ox,oy,size,size);ctx.strokeStyle='#799c99';ctx.strokeRect(ox,oy,size,size);
+    const half=(size-14)/2, step=half/plane.span, mx=ox+size/2,my=oy+size/2;
+    for(const contour of plane.contours) {
+      ctx.strokeStyle=contour.color;ctx.lineWidth=contour.central?1.7:.9;ctx.beginPath();
+      for(const [[a,b],[c,d]] of contour.lines) {ctx.moveTo(mx+a*step,my-b*step);ctx.lineTo(mx+c*step,my-d*step);}
+      ctx.stroke();
+    }
+  }
+}
+async function start() {
+  const response=await fetch('gallery.json');
+  if(!response.ok) throw Error(`Data request returned ${response.status}`);
+  const data=await response.json(), {water,tetrahedrane:tetra}=data;
+  for(const plane of [...tetra.planes,water.plane]) plane.contours=contourSegments(plane);
+  let mode='scissor', t=.5, run=false, lastTime=0, direction=1;
+  const tetraSelect=$('tetra-plane'), layers=$('layers');
+  for(const [i,plane] of tetra.planes.entries()) {
+    const cp=tetra.scene.cps[plane.cp], option=document.createElement('option');
+    option.value=i; option.textContent=`${titles[cp.sig]} point ${plane.cp+1}`;tetraSelect.append(option);
+  }
+  const show = key => layers.querySelector(`[name=${key}]`).checked;
+  const viewWater=new View($('water-canvas'),drawWater,0.15,0.12);
+  const viewTetra=new View($('tetra-canvas'),drawTetra,-.46,-.30);
+  function drawTetra() {
+    const s=tetra.scene, paths=[];
+    if(show('bonds')) paths.push(...s.bonds.map(p=>({...p,color:'#c0e1de',width:1.7})));
+    if(show('ring')) paths.push(...tetra.separatrices.filter(p=>p.kind==='ring').map(p=>({...p,color:'#f9c575aa',width:1,dash:[3,3]})));
+    if(show('cage')) paths.push(...tetra.separatrices.filter(p=>p.kind==='cage').map(p=>({...p,color:'#f1a7ffcc',width:1.25,dash:[3,3]})));
+    const plane=show('contours')?tetra.planes[Number(tetraSelect.value)]:null;
+    viewTetra.draw({scene:s,atoms:s.xyz,paths,plane,radius:2.8,showCPs:show('cps')});
+  }
+  function setT(value) {t=value;$('water-frame').value=Math.round(t*10000);drawWater();}
+  function drawWater() {
+    const frames=water[mode];
+    let right=frames.findIndex(f=>f.t>=t);
+    if(right===-1)right=frames.length-1;
+    const a=frames[Math.max(0,right-1)], b=frames[right], mix=a===b?0:(t-a.t)/(b.t-a.t), f=mix<.5?a:b;
+    const atoms=a.xyz.map((p,i)=>blend(p,b.xyz[i],mix));
+    const scene=f.scene||{Z:[8,1,1],cps:[],bonds:[]};
+    const paths=scene.bonds.map(p=>({...p,color:p.a+p.b===3?'#ffd17f':'#b3e0d9',width:p.a+p.b===3?2.8:1.9}));
+    const [lo]=water.transition;
+    const plane=mode==='insertion'&&$('water-plane').checked&&Math.abs(f.t-lo)<1e-8?water.plane:null;
+    viewWater.draw({scene,atoms,paths,plane,radius:mode==='insertion'?2.5:1.8});
+    const values=counts(scene);
+    const state=mode==='insertion' ? (f.hh===1?'H–H bond path present':f.hh===0?'H–H bond path absent':'H–H topology unresolved')+' · ' : '';
+    $('water-result').textContent=f.scene?`${state}${values.join(' / ')} attractor, bond, ring, cage points`:'Topology unavailable at this geometry';
+  }
+  function animate(now) {
+    if(!run) return;
+    if(lastTime){t+=direction*(now-lastTime)/(mode==='scissor'?1400:4200);if(t>=1||t<=0){t=clamp(t,0,1);if(mode==='insertion'){run=false;$('play').textContent='Play';}else direction*=-1;}}
+    lastTime=now;setT(t);if(run)requestAnimationFrame(animate);
+  }
+  function pause(){run=false;$('play').textContent='Play';}
+  document.querySelectorAll('[data-mode]').forEach(button=>button.addEventListener('click',()=>{
+    pause();mode=button.dataset.mode;document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+    $('transition-controls').hidden=mode!=='insertion';setT(mode==='scissor'?.5:0);
+  }));
+  $('play').addEventListener('click',()=>{if(run){pause();return;}if(mode==='insertion'&&t>=1)t=0;run=true;lastTime=0;direction=1;$('play').textContent='Pause';requestAnimationFrame(animate);});
+  $('water-frame').addEventListener('input',e=>{pause();setT(Number(e.target.value)/10000);});
+  const [lo,hi]=water.transition;
+  $('topology').textContent=`The H–H bond point and ring point are present at ${lo.toFixed(4)} along the modeled path and absent at ${hi.toFixed(4)}. Locating a degeneracy would require tracking a continuous electronic state between these geometries.`;
+  $('before').addEventListener('click',()=>{pause();$('water-plane').checked=true;setT(lo);});
+  $('after').addEventListener('click',()=>{pause();setT(hi);});
+  $('water-plane').addEventListener('change',()=>{if($('water-plane').checked){pause();setT(lo);}else drawWater();});
+  $('water-reset').onclick=()=>viewWater.reset();$('tetra-reset').onclick=()=>viewTetra.reset();
+  layers.addEventListener('change',drawTetra);tetraSelect.addEventListener('change',drawTetra);
+  const n=counts(tetra.scene);
+  $('tetra-result').textContent=`${n.join(' / ')} attractor, bond, ring, cage points · ${tetra.separatrices.length} connecting gradient paths`;
+  $('status').textContent='';drawWater();drawTetra();
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches&&location.hash!=='#tetrahedrane') $('play').click();
+}
+start().catch(error=>{$('status').textContent='Could not load the molecular data. '+error.message;});
+</script>
+</body>
+</html>

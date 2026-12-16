@@ -3,7 +3,7 @@
 Develop each integration on the maintainer's `aim` branch, with the official solver repository as `origin`.
 Keep the official Git history so later upstream changes can be merged and checked against the same native-state controls.
 
-The 0.0.1 qualification queue covers standard DIRAC, ChronusQ, openLOWDIN, BAGEL, PyBERTHA, PySCF, MADNESS, QCMaquis, ElemCo.jl, and LSDalton. MADNESS tests the field-based selector on a converged molecular density computed in an adaptive multiwavelet basis. The remaining 49 registered hosts target 0.0.2 and later. Apply the [native-state and observable acceptance criteria](HOST_SYNC_SPEC.md) to each case.
+The 0.0.1 qualification queue covers standard DIRAC, ChronusQ, openLOWDIN, BAGEL, PyBERTHA, PySCF, MADNESS, QCMaquis, ElemCo.jl, LSDalton, Elk, Quantum ESPRESSO, and CP2K. The other 46 registered hosts target 0.0.2 and later. Apply the [native-state and observable acceptance criteria](HOST_SYNC_SPEC.md) to each case.
 
 | Solver | First qualification | Export and state evidence |
 | --- | --- | --- |
@@ -19,7 +19,9 @@ The 0.0.1 qualification queue covers standard DIRAC, ChronusQ, openLOWDIN, BAGEL
 | [LSDalton](https://dalton.gitlab.io/daltonprogram.org/features/) | Ground-state RHF water. | Check the directly analyzed density, critical points, population closure and native file export. The local-correlation program is a later test of how far AIM basin contributions extend. |
 | [ReSpect](https://respectprogram.org/program.html) | `0.0.2+` local-output qualification for a four-component molecular calculation, followed by a matched NMR or EPR observable when its operator data are available. | Start from the native state and density output of a licensed local installation. Preserve the Hamiltonian, nuclear model, basis and density convention. The upstream [binary distribution terms](https://respectprogram.org/download.html) govern access. |
 | [CNEO PySCF](https://github.com/theorychemyang/pyscf) | A shared-proton control with independently checked electronic and proton densities. | Export a WFX for the electronic sector and bind it to the native, separately normalized nuclear density matrices and their bases. Preserve species and isotope labels, masses, and the precise weighting used to construct the AIM field. |
-| [Quantum ESPRESSO](https://gitlab.com/QEF/q-e) | fcc Au compared with an all-electron Elk calculation at matched lattice and functional settings. | Preserve the native plane-wave or reconstructed PAW density with the cell, k-point weights, occupations, cutoffs, density convention and core treatment. Report grid refinement and each field's normalization. |
+| [Elk](https://elk.sourceforge.io/) | `benchmark_fcc_au`, an all-electron FP-LAPW PBE state of fcc gold. | Check the cell, grid, native electron count, periodic seams and basin closure. Compare core and valence conventions explicitly in the Quantum ESPRESSO comparison. |
+| [Quantum ESPRESSO](https://gitlab.com/QEF/q-e) | `h2_hscv_pbe_gamma_periodic`, a periodic supercell field check. Use matched fcc Au for the subsequent comparison with Elk. | Preserve the plane-wave density, pseudopotential, cell, k-point weights, occupations and cutoffs. Verify native-to-AIM mesh mapping and raw population closure before comparing different core treatments. |
+| [CP2K](https://www.cp2k.org/) | `QS/regtest-aim/h2p_asym.inp`, a molecular GAPW calculation of H₂⁺. | Compare WFX and AIM-H5 readback, verify the one-electron density and regional closure, and record the native energy and its functional. Use matched positions, velocities, and native fields for the later trajectory comparison. |
 | [Psi4](https://github.com/psi4/psi4) | Start with an H₂ FCI root in a small basis, then qualify a coupled-cluster density. | Export WFX from the chosen native 1-RDM or its natural orbitals and occupations. Preserve its relaxation convention, orbital ordering and metric. Check it against the solver's pointwise density. |
 
 ## Two ways to run AIM
@@ -53,6 +55,22 @@ passes these checks.
 
 The state checks of `libaim` take arrays (`aim_state_check_*` in `src/aim_state_check.c`), so host bridges and standalone C17 tools call the same pure-C17 verification routines directly on native checkpoint arrays and WFX/HDF5 exports, emitting machine-readable verification receipts with file SHA-256 digests and library version metadata without Python or Wolfram runtime dependencies.
 
+<a id="internal-molecular-ion-benchmark"></a>
+
+## Internal H₂⁺ and HD⁺ precision benchmark
+
+AIM's in-house benchmark on `aim-pachucki-komasa` uses the one electron and both finite-mass nuclei of H₂⁺ and HD⁺ to demonstrate bonding and its term-by-term closure. Start with the nonrelativistic three-body Coulomb eigenstates for the lowest two vibrational levels at total orbital angular momentum zero. Reproduce independent whole-system energies and the spin-averaged fundamental transition before evaluating smaller effects. Use H₂⁺ to check symmetry and HD⁺ to expose finite-mass asymmetry. Retain the clamped-nucleus comparator, the instantaneous spatial selector, and the joint partition with its own normalization. A stationary spacetime ridge and a driven event require separate evidence.
+
+| Calculation | What the benchmark must close |
+| --- | --- |
+| Finite-mass Coulomb baseline | Independently evaluate each kinetic, electron–nuclear, and nuclear-pair term. Sum regional and pair terms back to those totals, including boundary terms from the chosen kinetic form. Record the virial residual and the joint averages of separation and inverse separation. |
+| Leading relativistic, recoil and finite nuclear size | Match the reference Hamiltonian and masses. Evaluate the complete operator groups at the declared order and verify the local coalescence and momentum terms with the joint state. Use a separate matching calculation for terms already included in a four-component baseline to avoid double counting. |
+| Radiative and higher-order terms | Calculate the finite-mass Bethe logarithm and regularized recoil terms. Resolve the current-response contributions into basin pairs while keeping the molecular propagator, including its continuum. Require regulator and matching-scale cancellation at the level of the complete operator group. Extend order by order to published one- and two-loop corrections and separate spin-dependent couplings where required by the observable. |
+
+For every completed operator group, record the basis and quadrature convergence, the raw residual between the regional sum and the independent AIM total, the difference from the published operator value, and the uncertainty of the transition. A high-precision pass applies to an explicit Hamiltonian and truncation order. The existing fixed-nucleus tabulated radiative contact term is a control for the electronic limit. It does not provide the finite-mass response required by this benchmark.
+
+Pachucki and Komasa develop the high-precision strategy for neutral molecular hydrogen. The ion targets use the published three-body results of Korobov, Hilico, and Karr. [Neutral H₂ methodology](https://pubs.acs.org/jctcce/article/21/24/12664/3693725/From-First-Principles-to-Quantum-Electrodynamics) · [Ion benchmark](https://doi.org/10.1103/PhysRevLett.118.233001) · [Updated spin-averaged ion transitions](https://doi.org/10.1103/PhysRevA.104.032806) · [Finite-mass Bethe logarithms](https://doi.org/10.1103/PhysRevA.86.044501)
+
 ## From molecular density to the chemical action
 
 Use the fixed-nucleus Born–Oppenheimer problem as a reference. Track the electronic state and correlation model,
@@ -65,8 +83,7 @@ H₂⁺ → HD⁺ is the first comparison. Use the H₂⁺ symmetry plane as a c
 test the change on the HD⁺ interatomic surface with different nuclear masses. Keep the fixed-nucleus reference,
 finite-mass model and field conventions explicit. Reuse the same checks as the work advances toward
 \(\mathcal L_{\rm chem}\) and \(\mathcal G_{\rm chem}\), where the action and geometric representation need
-evidence for the additional particle and field sectors. See the [flagship baseline](FLAGSHIP_CUT.md) and
-[follow-up](FLAGSHIP_FOLLOWUP.md).
+evidence for the additional particle and field sectors. See the [internal molecular-ion benchmark](#internal-molecular-ion-benchmark).
 
 For molecular dynamics, save positions, Cartesian velocities, the masses used in the run, and derived mechanical
 momenta for each atom or ion. Match those arrays to the electronic field and AIM result at the same step and

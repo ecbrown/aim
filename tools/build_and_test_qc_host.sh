@@ -132,6 +132,8 @@ elif [ "${SLUG}" = "pybertha" ] && [ -f "${SRC_DIR}/pybertha/pybertha.py" ]; the
     BSYS="pybertha"
 elif [ "${SLUG}" = "pyscf" ] && [ -f "${SRC_DIR}/pyscf/lib/CMakeLists.txt" ]; then
     BSYS="pyscf"
+elif [ "${SLUG}" = "elk" ] && [ -f "${SRC_DIR}/make.inc" ]; then
+    BSYS="elk"
 elif [ -f "${SRC_DIR}/CMakeLists.txt" ]; then
     BSYS="cmake"
 elif [ -f "${SRC_DIR}/meson.build" ]; then
@@ -158,6 +160,16 @@ has_mkl_lp64() {
 
 do_configure() {
     case "${BSYS}" in
+        elk)
+            # Elk builds next to its source files. Keep this work tree under the build directory.
+            work="${BUILD_DIR}/host-src"
+            if [ ! -d "${work}/.git" ]; then
+                git clone --no-checkout "${SRC_DIR}" "${work}" || return 1
+            else
+                git -C "${work}" fetch origin || return 1
+            fi
+            git -C "${work}" checkout --detach "${SOURCE_REVISION}"
+            ;;
         pyscf)
             if [ -z "${AIM_BUNDLE_DIR}" ]; then
                 echo "ERROR: The PySCF bridge requires the hosted AIM source (--aim-build)" >&2
@@ -352,6 +364,8 @@ PYBERTHA_CMAKE
                 chronusq) set -- "$@" -DCQ_ENABLE_MPI=OFF -DCQ_ENABLE_AIM_WFX=ON -DCQ_ENABLE_AIM_H5=ON ;;
                 madness) set -- "$@" -DMADNESS_ENABLE_AIM_H5=ON -DBUILD_TESTING=ON ;;
                 qcmaquis) set -- "$@" -DQCMAQUIS_TESTS=ON -DLAPACK_64_BIT=OFF ;;
+                q_e) set -- "$@" -DQE_ENABLE_TEST=ON -DQE_ENABLE_AIM_H5=ON -DQE_ENABLE_AIM_WFX=ON ;;
+                cp2k) set -- "$@" -DCP2K_USE_MPI=OFF -DCP2K_USE_HDF5=ON -DCP2K_ENABLE_AIM_H5=ON -DCP2K_ENABLE_AIM_WFX=ON ;;
                 lsdalton)
                     if [ "${TEST_SCOPE}" = native ]; then set -- "$@" -DENABLE_LARGE_TEST=ON; fi
                     ;;
@@ -402,6 +416,11 @@ PYBERTHA_CMAKE
 
 do_build() {
     case "${BSYS}" in
+        elk)
+            # Elk's hand-ordered Fortran sources require serial compilation.
+            "${MAKE_PREF}" -C "${BUILD_DIR}/host-src" -j 1 "CC=${CC_PREF}" \
+                'F90_OPTS=-O2 -g -fopenmp -ffpe-summary=none -Wno-lto-type-mismatch'
+            ;;
         pybertha)
             cmake --build "${PYBERTHA_BRIDGE_BUILD}" --config "${BUILD_TYPE}" -j "${JOBS}"
             ;;
@@ -446,6 +465,22 @@ do_test() {
     t_log="${BUILD_DIR}/qc_test_output.log"
     rc=0
     case "${BSYS}" in
+        elk)
+            (cd "${BUILD_DIR}/host-src" || exit 1
+             failures=0
+             for checker in tests/test_*/elk.in; do
+                 [ -f "${checker}" ] || exit 1
+                 case_dir=${checker%/elk.in}
+                 printf '\nRunning Elk %s\n' "${case_dir}"
+                 if ! (cd "${case_dir}" && OMP_STACKSIZE=128M ../../src/elk > test.log 2>&1) ||
+                     grep -q 'Error' "${case_dir}/test.log"; then
+                     cat "${case_dir}/test.log"
+                     failures=$((failures + 1))
+                 fi
+             done
+             printf '\n%d Elk native cases failed\n' "${failures}"
+             [ "${failures}" -eq 0 ]) > "${t_log}" 2>&1 || rc=$?
+            ;;
         pyscf)
             mkdir -p "${BUILD_DIR}/scratch" || return 1
             run=$(mktemp -d "${BUILD_DIR}/scratch/pyscf.XXXXXXXX") || return 1
@@ -546,8 +581,15 @@ PYBERTHA_POINTS
             if ctest --help | grep -Fq -- --output-junit; then
                 set -- --output-junit "${BUILD_DIR}/qc_native_tests.xml"
             fi
-            ctest --test-dir "${BUILD_DIR}" -C "${BUILD_TYPE}" -j "${TEST_JOBS}" \
-                --output-on-failure --no-tests=error "$@" > "${t_log}" 2>&1 || rc=$?
+            if [ "${SLUG}" = cp2k ]; then
+                python3 "${SRC_DIR}/tests/do_regtest.py" "${BUILD_DIR}/bin" ssmp \
+                    --mpiranks 1 --ompthreads "${OMP_NUM_THREADS:-1}" --maxtasks "${TEST_JOBS}" \
+                    --workbasedir "${BUILD_DIR}/regtesting" --cp2kdatadir "${SRC_DIR}/data" \
+                    > "${t_log}" 2>&1 || rc=$?
+            else
+                ctest --test-dir "${BUILD_DIR}" -C "${BUILD_TYPE}" -j "${TEST_JOBS}" \
+                    --output-on-failure --no-tests=error "$@" > "${t_log}" 2>&1 || rc=$?
+            fi
             ;;
         meson)
             meson test -C "${BUILD_DIR}" --num-processes "${TEST_JOBS}" > "${t_log}" 2>&1 || rc=$?
