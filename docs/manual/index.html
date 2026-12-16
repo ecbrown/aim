@@ -2167,8 +2167,14 @@ it.</p>
 <p>The <a href="https://ericcbrown.com/aim/playground.html">browser
 analyzer</a> reads real, scalar molecular WFX and WFN files using the
 same C library compiled to WebAssembly. It uses the primary orbital
-density for the graph, critical points, and optional atomic basin
-populations. The report shows the population residual before any
+density for the rotatable molecular graph, critical points, density
+contours, and optional atomic basin populations. The critical-point
+table shows position, rank, signature, density, and Laplacian. Select a
+point to highlight it on the graph and open its Hessian saddle slice
+when available. The contour menu distinguishes proved reflection planes,
+planes checked at sample points, and ordinary plotting planes. The
+progress meter follows the current calculation stage, and Cancel stops
+the browser worker. The report shows the population residual before any
 rescaling. Save the graph and results as JSON, or save the wavefunction
 with the critical-point and basin records in AIM-augmented WFX. A WFN
 input is converted to WFX for that download. All wavefunction processing
@@ -2697,7 +2703,7 @@ lambda)</p></td>
 and manual C sources, public headers, schemas, scientific conventions,
 host specifications, manual formatting inputs and build scripts used by
 this build. Its SHA-256 is
-<code>3040011c3589edb84ea85ed819d8271b46021cce6e2880654c416cbb8230b572</code>.</p>
+<code>20533808f82ed3529b9d4fc443335e2236ec965acdf1752c3c1510407083f881</code>.</p>
 <h2 class="unnumbered" id="_molecular_ion_comparison"><span class="header-section-number">A.2</span> Molecular-ion comparison</h2>
 <p>Calculations use the same axial field step (0.002 a.u.) and classical
 comparison geometry (2 bohr) for both ions. A dash marks an unavailable
