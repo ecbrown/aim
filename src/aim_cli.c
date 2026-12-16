@@ -1539,20 +1539,16 @@ static int cli_energy_field_free(const aim_wfn *wfn, const aim_wfx_4c_density *d
 static const char *cli_qc_energy_state_error(const cli_qc_energy *qc, const aim_wfn *wfn,
                                            const aim_wfx_4c_density *d)
 {
-    if (wfn) {
-        aim_wfx_state_identity state;
-        if (aim_wfn_get_wfx_state_identity(wfn, &state) != AIM_OK) return "state_read_failed";
-        if (state.density_kind == AIM_WFX_ZVEC_RELAXED) return "relaxed_response_density";
-        if (state.identity_record_present) {
-            if (!state.selected || !state.solved || !state.converged) return "state_not_selected_and_converged";
-            if (state.has_energy && (!isfinite(state.energy_hartree) ||
-                fabs(state.energy_hartree - qc->ref.native) > qc->ref.molecular_tolerance))
-                return "selected_state_energy_mismatch";
-        }
-    } else {
-        cli_spinor_state state;
-        if (cli_spinor_state_info(d, &state) != AIM_OK) return "state_read_failed";
-        if (strcmp(state.kind, "ZVEC_RELAXED") == 0) return "relaxed_response_density";
+    aim_wfx_state_identity state;
+    int32_t status = wfn ? aim_wfn_get_wfx_state_identity(wfn, &state) :
+        aim_wfx_4c_density_get_state_identity(d, &state);
+    if (status != AIM_OK) return "state_read_failed";
+    if (state.density_kind == AIM_WFX_ZVEC_RELAXED) return "relaxed_response_density";
+    if (state.identity_record_present) {
+        if (!state.selected || !state.solved || !state.converged) return "state_not_selected_and_converged";
+        if (state.has_energy && (!isfinite(state.energy_hartree) ||
+            fabs(state.energy_hartree - qc->ref.native) > qc->ref.molecular_tolerance))
+            return "selected_state_energy_mismatch";
     }
     return NULL;
 }

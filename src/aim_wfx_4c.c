@@ -1739,6 +1739,7 @@ static aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame_pair(
         if (status == AIM_OK) status = aim_wfx_identity_from_archive(
             archive, one.wfx_ordinal, aim_wfx_4c_kind(one.density_kind), &identity);
         if (status == AIM_OK) {
+            density->state_identity = identity;
             density->state_energy = identity.has_energy ? identity.energy_hartree : NAN;
             density->total_energy = NAN;
             if (identity_out) *identity_out = identity;
@@ -1862,6 +1863,21 @@ aim_wfx_4c_density *aim_wfx_4c_density_load_project_state(const char *path, int3
 void aim_wfx_4c_density_destroy(aim_wfx_4c_density *density)
 {
     aim_wfx_4c_destroy_members(density);
+}
+
+int32_t aim_wfx_4c_density_get_state_identity(
+    const aim_wfx_4c_density *density, aim_wfx_state_identity *identity_out)
+{
+    if (!density || !identity_out) return AIM_ERR_ARG;
+    *identity_out = density->state_identity;
+    if (!identity_out->identity_record_present) {
+        identity_out->state_id = -1;
+        identity_out->native_root = -1;
+        identity_out->native_root_index_base = -1;
+        identity_out->wfx_state = density->wfx_state;
+        identity_out->density_kind = aim_wfx_4c_kind(density->density_kind);
+    }
+    return AIM_OK;
 }
 
 int32_t aim_wfx_4c_density_get_state(

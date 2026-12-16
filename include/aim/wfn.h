@@ -371,6 +371,10 @@ AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_state_identity(
  * then state 1 CI_UNRELAXED, then the first block or explicit DHF occupations. */
 AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_project_state(const char *path, int32_t *status_out);
 AIM_API void aim_wfx_4c_density_destroy(aim_wfx_4c_density *density);
+/* Return the catalog identity of the density actually loaded. Legacy selection
+ * reports identity_record_present == 0 and retains the file ordinal and kind. */
+AIM_API int32_t aim_wfx_4c_density_get_state_identity(
+    const aim_wfx_4c_density *density, aim_wfx_state_identity *identity_out);
 AIM_API int32_t aim_wfx_4c_density_get_state(
     const aim_wfx_4c_density *density,
     int32_t *wfx_state_out,

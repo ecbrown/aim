@@ -762,6 +762,7 @@ struct aim_wfx_4c_density {
     int32_t source_symmetry;
     char density_kind[64];
     char hamiltonian[64];
+    aim_wfx_state_identity state_identity;
     double electron_count;
     double rdm_trace;
     double c_light;

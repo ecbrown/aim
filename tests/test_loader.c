@@ -1748,7 +1748,8 @@ static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch)
         "<AIM State Symmetry>\n A1\n</AIM State Symmetry>\n"
         "<AIM Has State Multiplicity>\n 0\n</AIM Has State Multiplicity>\n"
         "<AIM Has State Spin Projection>\n 0\n</AIM Has State Spin Projection>\n"
-        "<AIM Has State Energy>\n 0\n</AIM Has State Energy>\n"
+        "<AIM Has State Energy>\n 1\n</AIM Has State Energy>\n"
+        "<AIM State Energy Hartree>\n -2.75\n</AIM State Energy Hartree>\n"
         "<AIM Has Ensemble ID>\n 1\n</AIM Has Ensemble ID>\n"
         "<AIM Ensemble ID>\n 8\n</AIM Ensemble ID>\n"
         "<AIM Has Ensemble Member>\n 1\n</AIM Has Ensemble Member>\n"
@@ -1837,17 +1838,22 @@ static void test_4c_catalog_selection(const char *base, const double gam[256])
     int32_t rc = AIM_OK, tier = 0, state = 0, root = 0, symmetry = 0;
     double nelec = 0.0, trace = 0.0;
     char kind[64];
+    aim_wfx_state_identity identity;
     aim_wfx_4c_density *d = aim_wfx_4c_density_load_project_state(paths[0], &rc);
     CHECK(d && rc == AIM_OK &&
           aim_wfx_4c_density_get_state(d, &state, kind, sizeof(kind), &root, &symmetry, &nelec, &trace) == AIM_OK &&
           state == 2 && strcmp(kind, "CI_UNRELAXED") == 0 &&
           aim_wfx_4c_density_xc_info(d, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_EXACT_2RDM,
           "catalog-selected spinor state binds its independent pair ordinal, rc=%d", (int)rc);
+    CHECK(d && aim_wfx_4c_density_get_state_identity(d, &identity) == AIM_OK &&
+          identity.identity_record_present && identity.state_id == 42 && identity.native_root == 5 &&
+          identity.selected && identity.solved && identity.converged &&
+          identity.has_energy && identity.energy_hartree == -2.75,
+          "project spinor handle retains the selected native identity and energy");
     aim_wfx_4c_density_destroy(d);
 
     aim_wfx_state_selector request = {.mode = AIM_WFX_SELECT_NATIVE_ROOT,
         .density_kind = AIM_WFX_CI_UNRELAXED, .native_root = 5, .native_root_index_base = 0, .symmetry = "A1"};
-    aim_wfx_state_identity identity;
     d = aim_wfx_4c_density_load_state_identity(paths[0], &request, &identity, &rc);
     CHECK(d && rc == AIM_OK && identity.state_id == 42 && identity.native_root == 5 && identity.wfx_state == 2 &&
           identity.has_ensemble_weight && identity.ensemble_weight == 0.0 &&
@@ -1859,8 +1865,9 @@ static void test_4c_catalog_selection(const char *base, const double gam[256])
         rc = aim_wfx_to_h5(paths[0], container);
         CHECK(rc == AIM_OK, "store spinor state catalog as AIM-H5, rc=%d", (int)rc);
         if (rc == AIM_OK) {
-            d = aim_wfx_4c_density_load_state_identity(container, &request, &identity, &rc);
-            CHECK(d && rc == AIM_OK && identity.state_id == 42 &&
+            d = aim_wfx_4c_density_load_state_identity(container, &request, NULL, &rc);
+            CHECK(d && rc == AIM_OK && aim_wfx_4c_density_get_state_identity(d, &identity) == AIM_OK &&
+                  identity.state_id == 42 && identity.has_energy && identity.energy_hartree == -2.75 &&
                   identity.has_ensemble_weight && identity.ensemble_weight == 0.0 &&
                   aim_wfx_4c_density_xc_info(d, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_EXACT_2RDM,
                   "AIM-H5 retains the selected spinor pair binding, rc=%d", (int)rc);
