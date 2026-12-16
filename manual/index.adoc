@@ -562,7 +562,13 @@ aim verify mol_refined.aimh5
 
 Interactive 3D molecular graphs export directly from C17. Use `aim_scene_export_u3d` for a U3D asset, `aim_scene_export_web_js` for the browser canvas, and `aim_scene_export_svg` for a vector drawing. `aim serve --port 8765 --file mol.aimh5` provides a loopback HTTP summary.
 
-An MCP client can launch `aim mcp` over standard input and output. The agent can use `aim_inspect` to inspect a local export, `aim_selectors` to list the field choices, and `aim_gasscf` to get the orbital and electron counts for a default AIM-guided active space. Use the `aim gasscf` CLI to choose basins and calculation options, and the corresponding CLI commands for full basin analysis, IQA, and closure audits.
+==== Agent workflows over MCP
+
+An MCP client launches `aim mcp` over standard input and output. Use `aim_inspect` for an export summary and `aim_selectors` for the available fields and their evidence marks. `aim_gasscf` summarizes the orbital and electron counts for a default AIM-guided active space. The `aim gasscf` CLI also accepts explicit basins and calculation options.
+
+Use `aim_list_states` to discover the state identities, spin and symmetry labels, ensemble weights, and available RDM ranks in a WFX or AIM-H5 archive. Resolve the density with `aim_select_state` by passing a file-local `state_id` or the combination of native root, its index base, and exact symmetry. The WFX ordinal is reported separately. The selection fails if multiple states match or the requested density record is unavailable.
+
+`aim_run` analyzes an exactly identified scalar state and writes an AIM-H5 result and a JSON receipt. The receipt identifies the input and output files by SHA-256, records the population and topology checks, and reports the independent molecular and summed regional energies when the state supplies them. A scalar Coulomb comparison reports three residuals against the recorded native energy and between the two AIM results. The scientific verdict requires matching state and operator evidence and records unavailable terms and incomplete runs. The https://ftp.ericcbrown.com/pub/aim/latest/zoo/aim/tests/manifest.json[test zoo manifest] names the public inputs and receipts that can be used to reproduce AIM tests.
 
 ==== Selector and surface diagnostics
 

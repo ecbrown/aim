@@ -16,11 +16,14 @@
 #include "aim.h"
 #define AIM_JSON_DECODE_STRING
 #include "aim_json_internal.h"
+#include "aim_cli_mcp_host.h"
 
 #include <ctype.h>
 #include <errno.h>
 #include <float.h>
+#include <inttypes.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2762,12 +2765,570 @@ static void mcp_list_selectors(const char *id)
     printf("],\"structuredContent\":{\"n_selectors\":%d}}}\n", (int)aim_selector_count());
 }
 
+static int mcp_object_member(const char *obj, const char *key, const char **value_out)
+{
+    if (value_out) *value_out = NULL;
+    if (!obj || *aim_json_ws(obj) != '{') return -1;
+    const char *end = aim_json_value_end(obj, 0u);
+    if (!end) return -1;
+    const char *p = aim_json_ws(obj) + 1;
+    p = aim_json_ws(p);
+    size_t matches = 0u;
+    const char *matched_value = NULL;
+    while (p < end && *p != '}') {
+        const char *key_start = p;
+        const char *key_end = aim_json_string_end(p);
+        if (!key_end) return -1;
+        p = aim_json_ws(key_end);
+        if (*p++ != ':') return -1;
+        p = aim_json_ws(p);
+        const char *value = p;
+        const char *value_end = aim_json_value_end(p, 1u);
+        if (!value_end || value_end > end) return -1;
+        if (aim_json_string_equal(key_start, key)) {
+            matched_value = value;
+            if (matches == SIZE_MAX) return -1;
+            ++matches;
+        }
+        p = aim_json_ws(value_end);
+        if (*p == '}') break;
+        if (*p++ != ',') return -1;
+        p = aim_json_ws(p);
+    }
+    if (matches > 1u) return 2;
+    if (matches == 1u) {
+        if (value_out) *value_out = matched_value;
+        return 1;
+    }
+    return 0;
+}
+
+static int mcp_object_has_only_keys(const char *obj, const char *const *keys, size_t key_count)
+{
+    if (!obj || *aim_json_ws(obj) != '{') return 0;
+    const char *end = aim_json_value_end(obj, 0u);
+    if (!end) return 0;
+    const char *p = aim_json_ws(obj) + 1;
+    p = aim_json_ws(p);
+    while (p < end && *p != '}') {
+        const char *key_start = p;
+        const char *key_end = aim_json_string_end(p);
+        if (!key_end) return 0;
+        int allowed = 0;
+        for (size_t i = 0u; i < key_count; ++i)
+            if (aim_json_string_equal(key_start, keys[i])) allowed = 1;
+        if (!allowed) return 0;
+        p = aim_json_ws(key_end);
+        if (*p++ != ':') return 0;
+        p = aim_json_ws(p);
+        const char *value_end = aim_json_value_end(p, 1u);
+        if (!value_end || value_end > end) return 0;
+        p = aim_json_ws(value_end);
+        if (*p == '}') break;
+        if (*p++ != ',') return 0;
+        p = aim_json_ws(p);
+    }
+    return p < end && *p == '}';
+}
+
+static int mcp_json_i64(const char *value, int64_t *out)
+{
+    if (!value || !out) return 0;
+    const char *p = aim_json_ws(value);
+    const char *digits = p;
+    if (*digits == '-') ++digits;
+    if (*digits < '0' || *digits > '9') return 0;
+    if (*digits == '0') {
+        ++digits;
+        if (*digits >= '0' && *digits <= '9') return 0;
+    } else {
+        do { ++digits; } while (*digits >= '0' && *digits <= '9');
+    }
+    const char *tail = aim_json_ws(digits);
+    if (*tail != ',' && *tail != '}' && *tail != ']' && *tail != '\0') return 0;
+    errno = 0;
+    char *end = NULL;
+    long long parsed = strtoll(p, &end, 10);
+    if (errno == ERANGE || end != digits) return 0;
+    *out = (int64_t)parsed;
+    return 1;
+}
+
+static const char *mcp_density_kind_name(int32_t density_kind)
+{
+    if (density_kind == AIM_WFX_DEFAULT_ORBITALS) return "PRIMARY_ORBITALS";
+    if (density_kind == AIM_WFX_CI_UNRELAXED) return "CI_UNRELAXED";
+    if (density_kind == AIM_WFX_ZVEC_RELAXED) return "ZVEC_RELAXED";
+    return NULL;
+}
+
+static void mcp_state_tool_error(const char *id, const char *code, const char *message, int32_t status)
+{
+    mcp_begin(id);
+    fputs(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":", stdout);
+    write_json_str(stdout, message);
+    fputs("}],\"isError\":true,\"structuredContent\":{\"status\":\"error\",\"code\":", stdout);
+    write_json_str(stdout, code);
+    fprintf(stdout, ",\"aim_status\":%d}}}\n", (int)status);
+}
+
+static int mcp_state_resolve_path(const char *path, char *resolved, size_t capacity,
+                                  const char **error_code, const char **error_message)
+{
+    if (!path || !*path || !resolved || capacity == 0u) return 0;
+    const char *hash = strchr(path, '#');
+    size_t file_len = hash ? (size_t)(hash - path) : strlen(path);
+    if (file_len == 0u || file_len >= capacity) return 0;
+    char file_path[16384];
+    if (file_len >= sizeof(file_path)) return 0;
+    memcpy(file_path, path, file_len);
+    file_path[file_len] = '\0';
+    if (!aim_has_hdf5() || !aim_is_h5_file(file_path)) {
+        size_t len = strlen(path);
+        if (len >= capacity) return 0;
+        memcpy(resolved, path, len + 1u);
+        return 1;
+    }
+
+    int32_t molecule_count = 0;
+    int32_t rc = aim_h5_molecule_count(file_path, &molecule_count);
+    if (rc != AIM_OK || molecule_count < 1) {
+        if (error_code) *error_code = "invalid_aimh5";
+        if (error_message) *error_message = "AIM-H5 has no addressable molecule";
+        return 0;
+    }
+    if (hash) {
+        const char *molecule_id = hash + 1;
+        if (!*molecule_id) {
+            if (error_code) *error_code = "molecule_id_required";
+            if (error_message) *error_message = "Expected a nonempty AIM-H5 molecule ID after #";
+            return 0;
+        }
+        int found = 0;
+        char candidate[256];
+        for (int32_t i = 0; i < molecule_count; ++i) {
+            rc = aim_h5_molecule_id(file_path, i, (int32_t)sizeof(candidate), candidate);
+            if (rc != AIM_OK) break;
+            if (strcmp(candidate, molecule_id) == 0) found = 1;
+        }
+        if (rc != AIM_OK || !found) {
+            if (error_code) *error_code = "molecule_not_found";
+            if (error_message) *error_message = "AIM-H5 molecule ID was not found";
+            return 0;
+        }
+        size_t len = strlen(path);
+        if (len >= capacity) return 0;
+        memcpy(resolved, path, len + 1u);
+        return 1;
+    }
+    if (molecule_count != 1) {
+        if (error_code) *error_code = "molecule_id_required";
+        if (error_message) *error_message = "Address a multi-molecule AIM-H5 as file.aimh5#mol_id";
+        return 0;
+    }
+    char molecule_id[256];
+    rc = aim_h5_molecule_id(file_path, 0, (int32_t)sizeof(molecule_id), molecule_id);
+    if (rc != AIM_OK) {
+        if (error_code) *error_code = "invalid_aimh5";
+        if (error_message) *error_message = "Could not resolve the AIM-H5 molecule ID";
+        return 0;
+    }
+    int n = snprintf(resolved, capacity, "%s#%s", file_path, molecule_id);
+    if (n < 0 || (size_t)n >= capacity) return 0;
+    return 1;
+}
+
+static int32_t mcp_state_load_archive(const char *resolved_path, aim_wfn **wfn_out,
+                                      aim_rdm_archive **archive_out)
+{
+    *wfn_out = cli_load_any_wfn(NULL, resolved_path);
+    *archive_out = NULL;
+    if (!*wfn_out) return AIM_ERR_IO;
+    int32_t rc = aim_wfn_rdm_archive_copy(*wfn_out, archive_out);
+    if (rc != AIM_OK) {
+        aim_wfn_destroy(*wfn_out);
+        *wfn_out = NULL;
+        return rc;
+    }
+    if (aim_rdm_archive_state_count(*archive_out) == 0u) {
+        aim_rdm_archive_destroy(*archive_out);
+        aim_wfn_destroy(*wfn_out);
+        *archive_out = NULL;
+        *wfn_out = NULL;
+        return AIM_ERR_UNSUPPORTED;
+    }
+    return AIM_OK;
+}
+
+static void mcp_write_state_json(FILE *fp, const aim_rdm_archive *archive, const aim_rdm_state *state)
+{
+    fprintf(fp, "{\"state_id\":%" PRId64, state->state_id);
+    if (state->producer) { fputs(",\"producer\":", fp); write_json_str(fp, state->producer); }
+    if (state->method) { fputs(",\"method\":", fp); write_json_str(fp, state->method); }
+    fprintf(fp, ",\"has_native_root\":%s", state->has_native_root ? "true" : "false");
+    if (state->has_native_root) {
+        fprintf(fp, ",\"native_root\":%" PRId64 ",\"native_root_index_base\":%d,\"native_root_resolved\":%s",
+                state->native_root, (int)state->root_index_base, state->root_resolved ? "true" : "false");
+    }
+    if (state->symmetry) { fputs(",\"symmetry\":", fp); write_json_str(fp, state->symmetry); }
+    if (state->spin_sector) { fputs(",\"spin_sector\":", fp); write_json_str(fp, state->spin_sector); }
+    fprintf(fp, ",\"has_multiplicity\":%s", state->has_multiplicity ? "true" : "false");
+    if (state->has_multiplicity) fprintf(fp, ",\"multiplicity\":%d", (int)state->multiplicity);
+    fprintf(fp, ",\"has_spin_projection\":%s", state->has_spin_projection ? "true" : "false");
+    if (state->has_spin_projection) { fputs(",\"spin_projection\":", fp); write_json_f64(fp, state->spin_projection); }
+    if (state->label) { fputs(",\"label\":", fp); write_json_str(fp, state->label); }
+    fprintf(fp, ",\"has_energy\":%s", state->has_energy ? "true" : "false");
+    if (state->has_energy) { fputs(",\"energy_hartree\":", fp); write_json_f64(fp, state->energy); }
+    fprintf(fp, ",\"has_ensemble_id\":%s", state->has_ensemble_id ? "true" : "false");
+    if (state->has_ensemble_id) fprintf(fp, ",\"ensemble_id\":%" PRId64, state->ensemble_id);
+    if (state->ensemble_label) { fputs(",\"ensemble_label\":", fp); write_json_str(fp, state->ensemble_label); }
+    fprintf(fp, ",\"has_ensemble_member\":%s", state->has_ensemble_member ? "true" : "false");
+    if (state->has_ensemble_member) fprintf(fp, ",\"ensemble_member\":%s", state->ensemble_member ? "true" : "false");
+    fprintf(fp, ",\"has_ensemble_weight\":%s", state->has_ensemble_weight ? "true" : "false");
+    if (state->has_ensemble_weight) { fputs(",\"ensemble_weight\":", fp); write_json_f64(fp, state->ensemble_weight); }
+    fprintf(fp, ",\"solved\":%s,\"converged\":%s,\"selected\":%s",
+            state->solved ? "true" : "false", state->converged ? "true" : "false",
+            state->selected ? "true" : "false");
+    if (state->data_status) { fputs(",\"data_status\":", fp); write_json_str(fp, state->data_status); }
+
+    fputs(",\"rdm_records\":[", fp);
+    int first = 1;
+    for (size_t i = 0u; i < aim_rdm_archive_record_count(archive); ++i) {
+        aim_rdm_record record;
+        if (aim_rdm_archive_record_info(archive, i, &record) != AIM_OK ||
+            (record.bra_state_id != state->state_id && record.ket_state_id != state->state_id)) continue;
+        if (!first) fputc(',', fp);
+        first = 0;
+        fprintf(fp, "{\"record_id\":%" PRId64 ",\"bra_state_id\":%" PRId64
+                ",\"ket_state_id\":%" PRId64 ",\"rank\":%" PRIu64 ",\"density_kind\":",
+                record.record_id, record.bra_state_id, record.ket_state_id, record.rank);
+        write_json_str(fp, record.density_kind);
+        fputs(",\"normalization\":", fp); write_json_str(fp, record.normalization);
+        fputs(",\"basis_scope\":", fp); write_json_str(fp, record.basis_scope);
+        fputs(",\"representation\":", fp); write_json_str(fp, record.representation);
+        fputs(",\"index_convention\":", fp); write_json_str(fp, record.index_convention);
+        fputs(",\"metric_convention\":", fp); write_json_str(fp, record.metric_convention);
+        if (record.source_index_convention) {
+            fputs(",\"source_index_convention\":", fp);
+            write_json_str(fp, record.source_index_convention);
+        }
+        if (record.label) { fputs(",\"label\":", fp); write_json_str(fp, record.label); }
+        fputs(",\"axes\":[", fp);
+        for (size_t axis = 0u; axis < record.n_axes; ++axis) {
+            if (axis) fputc(',', fp);
+            fprintf(fp, "{\"dimension\":%" PRIu64 ",\"species\":", record.dimensions[axis]);
+            write_json_str(fp, record.species_by_axis[axis]);
+            fputs(",\"basis\":", fp); write_json_str(fp, record.basis_by_axis[axis]);
+            fputs(",\"spin_component\":", fp);
+            write_json_str(fp, record.spin_component_by_axis ? record.spin_component_by_axis[axis] : NULL);
+            fputc('}', fp);
+        }
+        fputs("],\"has_trace\":", fp); fputs(record.has_trace ? "true" : "false", fp);
+        if (record.has_trace) {
+            fputs(",\"trace\":[", fp); write_json_f64(fp, record.trace_real);
+            fputc(',', fp); write_json_f64(fp, record.trace_imag); fputc(']', fp);
+        }
+        fputs(",\"has_expected_trace\":", fp);
+        fputs(record.has_expected_trace ? "true" : "false", fp);
+        if (record.has_expected_trace) {
+            fputs(",\"expected_trace\":[", fp); write_json_f64(fp, record.expected_trace_real);
+            fputc(',', fp); write_json_f64(fp, record.expected_trace_imag); fputc(']', fp);
+        }
+        fprintf(fp, ",\"trace_verified\":%s,\"trace_tolerance\":", record.trace_verified ? "true" : "false");
+        write_json_f64(fp, record.trace_tolerance);
+        fputc('}', fp);
+    }
+    fputs("],\"wfx_links\":[", fp);
+    first = 1;
+    for (size_t i = 0u; i < aim_rdm_archive_wfx_link_count(archive); ++i) {
+        aim_rdm_wfx_link link;
+        if (aim_rdm_archive_wfx_link_info(archive, i, &link) != AIM_OK || link.state_id != state->state_id) continue;
+        if (!first) fputc(',', fp);
+        first = 0;
+        fprintf(fp, "{\"record_id\":%" PRId64 ",\"rank\":%" PRIu64 ",\"wfx_ordinal\":%d,\"density_kind\":",
+                link.record_id, link.rank, (int)link.wfx_ordinal);
+        write_json_str(fp, link.density_kind);
+        fputs(",\"storage\":", fp);
+        write_json_str(fp, link.storage);
+        fputc('}', fp);
+    }
+    fputs("],\"coverage\":[", fp);
+    first = 1;
+    for (size_t i = 0u; i < aim_rdm_archive_coverage_count(archive); ++i) {
+        aim_rdm_coverage coverage;
+        if (aim_rdm_archive_coverage_info(archive, i, &coverage) != AIM_OK ||
+            coverage.state_id != state->state_id) continue;
+        if (!first) fputc(',', fp);
+        first = 0;
+        fprintf(fp, "{\"rank\":%" PRIu64 ",\"density_kind\":", coverage.rank);
+        write_json_str(fp, coverage.density_kind);
+        fputs(",\"status\":", fp);
+        write_json_str(fp, coverage.status);
+        if (coverage.reason) { fputs(",\"reason\":", fp); write_json_str(fp, coverage.reason); }
+        fputs(",\"species_by_leg\":[", fp);
+        for (size_t leg = 0u; leg < coverage.species_count; ++leg) {
+            if (leg) fputc(',', fp);
+            write_json_str(fp, coverage.species_by_leg[leg]);
+        }
+        fputs("]}", fp);
+    }
+    fputs("]}", fp);
+}
+
+static void mcp_state_list_result(const char *id, const char *path, const char *resolved_path,
+                                  const aim_rdm_archive *archive)
+{
+    size_t count = aim_rdm_archive_state_count(archive);
+    char summary[128];
+    (void)snprintf(summary, sizeof(summary), "Archived state catalog contains %zu state records", count);
+    mcp_begin(id);
+    fputs(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":", stdout);
+    write_json_str(stdout, summary);
+    fputs("}],\"structuredContent\":{\"status\":\"ok\",\"path\":", stdout);
+    write_json_str(stdout, path);
+    fputs(",\"resolved_path\":", stdout);
+    write_json_str(stdout, resolved_path);
+    fprintf(stdout, ",\"state_count\":%zu,\"states\":[", count);
+    int first = 1;
+    for (size_t i = 0u; i < count; ++i) {
+        aim_rdm_state state;
+        if (aim_rdm_archive_state_info(archive, i, &state) != AIM_OK) continue;
+        if (!first) fputc(',', stdout);
+        first = 0;
+        mcp_write_state_json(stdout, archive, &state);
+    }
+    fputs("]}}}\n", stdout);
+}
+
+static int mcp_parse_state_selector(const char *args, char *path, size_t path_cap,
+                                    aim_wfx_state_selector *selector, char *symmetry, size_t symmetry_cap)
+{
+    const char *path_value = NULL, *state_id_value = NULL, *root_value = NULL;
+    const char *base_value = NULL, *symmetry_value = NULL, *density_value = NULL;
+    int path_found = mcp_object_member(args, "path", &path_value);
+    int id_found = mcp_object_member(args, "state_id", &state_id_value);
+    int root_found = mcp_object_member(args, "native_root", &root_value);
+    int base_found = mcp_object_member(args, "native_root_index_base", &base_value);
+    int symmetry_found = mcp_object_member(args, "symmetry", &symmetry_value);
+    int density_found = mcp_object_member(args, "density_kind", &density_value);
+    int ordinal_found = mcp_object_member(args, "wfx_ordinal", NULL);
+    static const char *const allowed[] = {
+        "path", "state_id", "native_root", "native_root_index_base", "symmetry", "density_kind"
+    };
+    if (path_found != 1 || id_found < 0 || root_found < 0 || base_found < 0 ||
+        symmetry_found < 0 || density_found < 0 || ordinal_found < 0 || ordinal_found != 0 ||
+        id_found == 2 || root_found == 2 || base_found == 2 || symmetry_found == 2 || density_found == 2 ||
+        !mcp_object_has_only_keys(args, allowed, sizeof(allowed) / sizeof(allowed[0])) ||
+        !aim_json_decode_string(path_value, path, path_cap) || !path[0]) return 0;
+    int root_fields = (root_found == 1) + (base_found == 1) + (symmetry_found == 1);
+    if ((id_found == 1 && root_fields != 0) || (id_found == 0 && root_fields != 3)) return 0;
+    memset(selector, 0, sizeof(*selector));
+    selector->density_kind = AIM_WFX_DEFAULT_ORBITALS;
+    selector->state_id = -1;
+    selector->native_root = -1;
+    selector->native_root_index_base = -1;
+    if (density_found == 1) {
+        if (aim_json_string_equal(density_value, "PRIMARY_ORBITALS")) selector->density_kind = AIM_WFX_DEFAULT_ORBITALS;
+        else if (aim_json_string_equal(density_value, "CI_UNRELAXED")) selector->density_kind = AIM_WFX_CI_UNRELAXED;
+        else if (aim_json_string_equal(density_value, "ZVEC_RELAXED")) selector->density_kind = AIM_WFX_ZVEC_RELAXED;
+        else return 0;
+    }
+    if (id_found == 1) {
+        selector->mode = AIM_WFX_SELECT_STATE_ID;
+        if (!mcp_json_i64(state_id_value, &selector->state_id) || selector->state_id < 0) return 0;
+        return 1;
+    }
+    int64_t base = -1;
+    selector->mode = AIM_WFX_SELECT_NATIVE_ROOT;
+    if (!mcp_json_i64(root_value, &selector->native_root) || selector->native_root < 0 ||
+        !mcp_json_i64(base_value, &base) || (base != 0 && base != 1) ||
+        !aim_json_decode_string(symmetry_value, symmetry, symmetry_cap) || !symmetry[0]) return 0;
+    selector->native_root_index_base = (int32_t)base;
+    selector->symmetry = symmetry;
+    return 1;
+}
+
+static int mcp_state_tool(const char *id, const char *name, const char *args)
+{
+    int list_states = aim_json_string_equal(name, "aim_list_states");
+    int select_state = aim_json_string_equal(name, "aim_select_state");
+    if (!list_states && !select_state) return 0;
+
+    char path[16384], resolved_path[16384];
+    const char *path_value = NULL, *error_code = "invalid_path", *error_message = "Expected a nonempty path";
+    int member_status = mcp_object_member(args, "path", &path_value);
+    if (member_status != 1 || !aim_json_decode_string(path_value, path, sizeof(path)) || !path[0]) {
+        mcp_error(id, -32602, "Expected one nonempty path in arguments");
+        return 1;
+    }
+    if (select_state) {
+        aim_wfx_state_selector selector;
+        char symmetry[128] = {0};
+        if (!mcp_parse_state_selector(args, path, sizeof(path), &selector, symmetry, sizeof(symmetry))) {
+            mcp_error(id, -32602,
+                      "Select by state_id or by native_root, native_root_index_base and exact symmetry; provide at most one density_kind");
+            return 1;
+        }
+        error_code = "invalid_aimh5_path";
+        error_message = "Could not resolve the AIM-H5 molecule path";
+        if (!mcp_state_resolve_path(path, resolved_path, sizeof(resolved_path), &error_code, &error_message)) {
+            mcp_state_tool_error(id, error_code, error_message, AIM_ERR_ARG);
+            return 1;
+        }
+        aim_wfn *catalog_wfn = NULL;
+        aim_rdm_archive *catalog = NULL;
+        int32_t rc = mcp_state_load_archive(resolved_path, &catalog_wfn, &catalog);
+        if (rc != AIM_OK) {
+            const char *code = rc == AIM_ERR_UNSUPPORTED ? "state_catalog_unavailable" : "state_catalog_invalid";
+            const char *message = rc == AIM_ERR_UNSUPPORTED ? "No archived state catalog is available" :
+                                  rc == AIM_ERR_IO ? "Could not read the WFX or AIM-H5 file" :
+                                  "The archived state catalog is invalid";
+            mcp_state_tool_error(id, code, message, rc);
+            return 1;
+        }
+        size_t identity_matches = 0u;
+        for (size_t i = 0u; i < aim_rdm_archive_state_count(catalog); ++i) {
+            aim_rdm_state state;
+            if (aim_rdm_archive_state_info(catalog, i, &state) != AIM_OK) { rc = AIM_ERR_PARSE; break; }
+            int match = selector.mode == AIM_WFX_SELECT_STATE_ID ? state.state_id == selector.state_id :
+                (state.has_native_root && state.root_resolved && state.native_root == selector.native_root &&
+                 state.root_index_base == selector.native_root_index_base && state.symmetry &&
+                 strcmp(state.symmetry, selector.symmetry) == 0);
+            if (match) ++identity_matches;
+        }
+        if (rc != AIM_OK || identity_matches != 1u) {
+            int32_t error_status = identity_matches > 1u ? AIM_ERR_PARSE :
+                                   rc == AIM_OK ? AIM_ERR_UNSUPPORTED : rc;
+            const char *code = identity_matches > 1u ? "ambiguous_state_identity" : "state_identity_not_found";
+            const char *message = identity_matches > 1u ? "The exact archived state identity matches multiple records" :
+                                  "No archived state matches the exact requested identity";
+            aim_rdm_archive_destroy(catalog);
+            aim_wfn_destroy(catalog_wfn);
+            mcp_state_tool_error(id, code, message, error_status);
+            return 1;
+        }
+        aim_wfn *selected_wfn = aim_wfn_load_wfx_state_identity(resolved_path, &selector, &rc);
+        if (!selected_wfn || rc != AIM_OK) {
+            aim_rdm_archive_destroy(catalog);
+            aim_wfn_destroy(catalog_wfn);
+            mcp_state_tool_error(id, rc == AIM_ERR_PARSE ? "ambiguous_state_identity" :
+                                 rc == AIM_ERR_UNSUPPORTED ? "state_density_unavailable" : "state_selection_failed",
+                                 rc == AIM_ERR_PARSE ? "The exact state identity or density link is duplicated" :
+                                 rc == AIM_ERR_UNSUPPORTED ? "The exact state lacks the requested linked density kind" :
+                                 "Could not load the exact archived state",
+                                 rc);
+            return 1;
+        }
+        aim_wfx_state_identity identity;
+        rc = aim_wfn_get_wfx_state_identity(selected_wfn, &identity);
+        aim_wfn_destroy(selected_wfn);
+        if (rc != AIM_OK) {
+            aim_rdm_archive_destroy(catalog);
+            aim_wfn_destroy(catalog_wfn);
+            mcp_state_tool_error(id, "selected_state_unavailable", "Could not read the selected state's archived metadata", rc);
+            return 1;
+        }
+        aim_rdm_state selected;
+        int found = 0;
+        for (size_t i = 0u; i < aim_rdm_archive_state_count(catalog); ++i) {
+            if (aim_rdm_archive_state_info(catalog, i, &selected) == AIM_OK &&
+                selected.state_id == identity.state_id) { found = 1; break; }
+        }
+        if (!found) {
+            aim_rdm_archive_destroy(catalog);
+            aim_wfn_destroy(catalog_wfn);
+            mcp_state_tool_error(id, "selected_state_unavailable", "Selected state ID is absent from the archive", AIM_ERR_PARSE);
+            return 1;
+        }
+        int32_t selected_ordinal = identity.wfx_state;
+        if (selected_ordinal <= 0) {
+            for (size_t i = 0u; i < aim_rdm_archive_wfx_link_count(catalog); ++i) {
+                aim_rdm_wfx_link link;
+                if (aim_rdm_archive_wfx_link_info(catalog, i, &link) == AIM_OK &&
+                    link.state_id == identity.state_id && link.rank == 1u &&
+                    strcmp(link.density_kind, mcp_density_kind_name(identity.density_kind)) == 0 &&
+                    strcmp(link.storage, "PRIMARY_ORBITALS") == 0) {
+                    selected_ordinal = link.wfx_ordinal;
+                    break;
+                }
+            }
+        }
+        mcp_begin(id);
+        fputs(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Resolved exact archived state\"}],"
+              "\"structuredContent\":{\"status\":\"ok\",\"path\":", stdout);
+        write_json_str(stdout, path);
+        fputs(",\"resolved_path\":", stdout);
+        write_json_str(stdout, resolved_path);
+        fputs(",\"selection\":{\"mode\":", stdout);
+        write_json_str(stdout, selector.mode == AIM_WFX_SELECT_STATE_ID ? "state_id" : "native_root");
+        fputs(",\"density_kind\":", stdout);
+        write_json_str(stdout, mcp_density_kind_name(identity.density_kind));
+        if (selected_ordinal > 0) fprintf(stdout, ",\"wfx_ordinal\":%d", (int)selected_ordinal);
+        if (selector.mode == AIM_WFX_SELECT_STATE_ID) fprintf(stdout, ",\"state_id\":%" PRId64, selector.state_id);
+        else {
+            fprintf(stdout, ",\"native_root\":%" PRId64 ",\"native_root_index_base\":%d,\"symmetry\":",
+                    selector.native_root, (int)selector.native_root_index_base);
+            write_json_str(stdout, selector.symmetry);
+        }
+        fputs("},\"selected_state\":", stdout);
+        mcp_write_state_json(stdout, catalog, &selected);
+        fputs("}}}\n", stdout);
+        aim_rdm_archive_destroy(catalog);
+        aim_wfn_destroy(catalog_wfn);
+        return 1;
+    }
+
+    static const char *const list_keys[] = {"path"};
+    if (!mcp_object_has_only_keys(args, list_keys, sizeof(list_keys) / sizeof(list_keys[0]))) {
+        mcp_error(id, -32602, "aim_list_states accepts only a path argument");
+        return 1;
+    }
+    if (!mcp_state_resolve_path(path, resolved_path, sizeof(resolved_path), &error_code, &error_message)) {
+        mcp_state_tool_error(id, error_code, error_message, AIM_ERR_ARG);
+        return 1;
+    }
+    aim_wfn *wfn = NULL;
+    aim_rdm_archive *archive = NULL;
+    int32_t rc = mcp_state_load_archive(resolved_path, &wfn, &archive);
+    if (rc != AIM_OK) {
+        const char *code = rc == AIM_ERR_UNSUPPORTED ? "state_catalog_unavailable" : "state_catalog_invalid";
+        const char *message = rc == AIM_ERR_UNSUPPORTED ? "No archived state catalog is available" :
+                              rc == AIM_ERR_IO ? "Could not read the WFX or AIM-H5 file" :
+                              "The archived state catalog is invalid";
+        mcp_state_tool_error(id, code, message, rc);
+        return 1;
+    }
+    mcp_state_list_result(id, path, resolved_path, archive);
+    aim_rdm_archive_destroy(archive);
+    aim_wfn_destroy(wfn);
+    return 1;
+}
+
 static void mcp_call(const char *id, const char *params)
 {
-    const char *name = mcp_member(params, "name");
-    const char *args = mcp_member(params, "arguments");
-    if (!name || *name != '"' || (args && *args != '{')) {
+    const char *name = NULL, *args = NULL;
+    int name_found = mcp_object_member(params, "name", &name);
+    int args_found = mcp_object_member(params, "arguments", &args);
+    if (name_found != 1 || args_found != 1 || !name || *name != '"' || *args != '{') {
         mcp_error(id, -32602, "Expected a tool name and an arguments object");
+        return;
+    }
+    if (mcp_state_tool(id, name, args)) return;
+    char tool_name[128];
+    if (!aim_json_decode_string(name, tool_name, sizeof(tool_name))) {
+        mcp_error(id, -32602, "Tool name is invalid or too long");
+        return;
+    }
+    char host_result[24576];
+    int host_error = 0;
+    host_result[0] = '\0';
+    int host_handled = aim_cli_mcp_host_tool(tool_name, args, host_result, sizeof(host_result), &host_error);
+    if (host_handled) {
+        if (!host_result[0]) {
+            mcp_error(id, -32603, "MCP host tool returned no result object");
+            return;
+        }
+        mcp_tool_result(id, host_result, host_error);
         return;
     }
     if (aim_json_string_equal(name, "aim_selectors")) {
@@ -2805,20 +3366,64 @@ static void mcp_call(const char *id, const char *params)
     mcp_tool_result(id, body, 0);
 }
 
+static void mcp_list_tools(const char *id)
+{
+    mcp_begin(id);
+    fputs(",\"result\":{\"tools\":["
+          "{\"name\":\"aim_inspect\",\"description\":\"Inspect AIM HDF5/WFX/XYZ summary\","
+          "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},"
+          "{\"name\":\"aim_selectors\",\"description\":\"List selector fields and tiers\","
+          "\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+          "{\"name\":\"aim_gasscf\",\"description\":\"Compute an AIM active-space plan\","
+          "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},"
+          "{\"name\":\"aim_list_states\",\"description\":\"List archived state identity, root indexing, spin, symmetry, ensemble weights, WFX rank links, and explicit RDM coverage\","
+          "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}},"
+          "{\"name\":\"aim_select_state\",\"description\":\"Resolve one exact state by file-local state_id or native_root plus explicit index base and exact symmetry; WFX ordinal is reported separately\","
+          "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},"
+          "\"state_id\":{\"type\":\"integer\",\"minimum\":0},\"native_root\":{\"type\":\"integer\",\"minimum\":0},"
+          "\"native_root_index_base\":{\"type\":\"integer\",\"enum\":[0,1]},\"symmetry\":{\"type\":\"string\",\"minLength\":1},"
+          "\"density_kind\":{\"type\":\"string\",\"enum\":[\"PRIMARY_ORBITALS\",\"CI_UNRELAXED\",\"ZVEC_RELAXED\"]}},"
+          "\"oneOf\":[{\"required\":[\"path\",\"state_id\"]},{\"required\":[\"path\",\"native_root\",\"native_root_index_base\",\"symmetry\"]}],\"additionalProperties\":false}},"
+          "{\"name\":\"aim_reserve\",\"description\":\"Atomically reserve fresh paired AIM-H5 and receipt paths\","
+          "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"out_aimh5\":{\"type\":\"string\"},\"receipt_json\":{\"type\":\"string\"}},"
+          "\"required\":[\"out_aimh5\",\"receipt_json\"],\"additionalProperties\":false}},"
+          "{\"name\":\"aim_run\",\"description\":\"Run AIM on one exactly identified archived state. Output and receipt paths may be supplied together or generated beside the input; without native energy/operator evidence native comparison is unresolved.\","
+          "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"input_path\":{\"type\":\"string\"},"
+          "\"state_id\":{\"type\":\"integer\",\"minimum\":0},\"native_root\":{\"type\":\"integer\",\"minimum\":0},"
+          "\"native_root_index_base\":{\"type\":\"integer\",\"enum\":[0,1]},\"symmetry\":{\"type\":\"string\",\"minLength\":1},"
+          "\"density_kind\":{\"type\":\"string\",\"enum\":[\"PRIMARY_ORBITALS\",\"CI_UNRELAXED\"]},"
+          "\"out_aimh5\":{\"type\":\"string\"},\"receipt_json\":{\"type\":\"string\"},\"reservation_id\":{\"type\":\"string\"},"
+          "\"iqa\":{\"type\":\"string\",\"enum\":[\"off\",\"on\",\"auto\"]},"
+          "\"integrals\":{\"type\":\"string\",\"enum\":[\"auto\",\"none\",\"one_electron\",\"one_electron_and_two_electron\"]},"
+          "\"selector\":{\"type\":\"string\"},\"scale_factor\":{\"type\":\"number\",\"exclusiveMinimum\":0},"
+          "\"force_c1_symmetry\":{\"type\":\"boolean\"},\"store_cartesian_ias\":{\"type\":\"boolean\"},"
+          "\"threads\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":256},"
+          "\"native_operator\":{\"type\":\"string\",\"enum\":[\"nonrelativistic_coulomb\"]},"
+          "\"tol_molecular_hartree\":{\"type\":\"number\",\"exclusiveMinimum\":0},"
+          "\"tol_regional_hartree\":{\"type\":\"number\",\"exclusiveMinimum\":0},"
+          "\"tol_end_to_end_hartree\":{\"type\":\"number\",\"exclusiveMinimum\":0}},"
+          "\"required\":[\"input_path\"],\"oneOf\":[{\"required\":[\"state_id\"]},{\"required\":[\"native_root\",\"native_root_index_base\",\"symmetry\"]}],"
+          "\"allOf\":[{\"if\":{\"required\":[\"out_aimh5\"]},\"then\":{\"required\":[\"receipt_json\"]}},"
+          "{\"if\":{\"required\":[\"receipt_json\"]},\"then\":{\"required\":[\"out_aimh5\"]}}],\"additionalProperties\":false}}]}}\n", stdout);
+}
+
 static void mcp_dispatch(const char *line)
 {
     const char *obj = aim_json_ws(line);
     const char *end = aim_json_value_end(obj, 0);
     if (!end || *aim_json_ws(end)) { mcp_error(NULL, -32700, "Parse error"); return; }
-    const char *id = mcp_member(obj, "id");
-    const char *method = mcp_member(obj, "method");
-    const char *params = mcp_member(obj, "params");
-    if (!aim_json_string_equal(mcp_member(obj, "jsonrpc"), "2.0") || !method || *method != '"' ||
-        (id && *id != '"' && *id != '-' && !isdigit((unsigned char)*id))) {
+    const char *id = NULL, *method = NULL, *params = NULL, *jsonrpc = NULL;
+    int id_status = mcp_object_member(obj, "id", &id);
+    int method_status = mcp_object_member(obj, "method", &method);
+    int params_status = mcp_object_member(obj, "params", &params);
+    int version_status = mcp_object_member(obj, "jsonrpc", &jsonrpc);
+    if (id_status < 0 || id_status > 1 || method_status != 1 || params_status < 0 || params_status > 1 ||
+        version_status != 1 || !aim_json_string_equal(jsonrpc, "2.0") || !method || *method != '"' ||
+        (id_status == 1 && *id != '"' && *id != '-' && !isdigit((unsigned char)*id))) {
         mcp_error(NULL, -32600, "Invalid Request");
         return;
     }
-    if (!id) return; /* Notifications never receive a response on stdio. */
+    if (id_status == 0) return; /* Notifications never receive a response on stdio. */
     if (params && *params != '{') {
         mcp_error(id, -32602, "Expected an object for params");
     } else if (aim_json_string_equal(method, "initialize")) {
@@ -2830,14 +3435,7 @@ static void mcp_dispatch(const char *line)
     } else if (aim_json_string_equal(method, "ping")) {
         mcp_begin(id); fputs(",\"result\":{}}\n", stdout);
     } else if (aim_json_string_equal(method, "tools/list")) {
-        mcp_begin(id);
-        fputs(",\"result\":{\"tools\":["
-              "{\"name\":\"aim_inspect\",\"description\":\"Inspect AIM HDF5/WFX/XYZ summary\","
-              "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},"
-              "{\"name\":\"aim_selectors\",\"description\":\"List selector fields and tiers\","
-              "\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-              "{\"name\":\"aim_gasscf\",\"description\":\"Compute an AIM active-space plan\","
-              "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}}\n", stdout);
+        mcp_list_tools(id);
     } else if (aim_json_string_equal(method, "tools/call")) {
         mcp_call(id, params);
     } else {

@@ -804,7 +804,7 @@ aim_apply_c_flags(example_atomless_basins_vs_mulliken_c FALSE)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_notcurses.cmake")
 
-add_executable(aim_cli src/aim_cli.c)
+add_executable(aim_cli src/aim_cli.c src/aim_cli_mcp_host.c)
 target_link_libraries(aim_cli PRIVATE aim)
 target_compile_definitions(aim_cli PRIVATE AIM_CLI_NAME="${AIM_CLI_NAME}")
 if(AIM_HAVE_NOTCURSES)
@@ -1446,6 +1446,26 @@ target_compile_definitions(test_cli_modes_c PRIVATE
 aim_apply_c_flags(test_cli_modes_c FALSE)
 add_test(NAME c_cli_modes COMMAND test_cli_modes_c)
 add_dependencies(test_cli_modes_c aim_cli)
+
+if(AIM_HDF5_FOUND)
+  add_executable(test_mcp_run_c tests/test_mcp_run.c src/aim_cli_mcp_host.c)
+  target_link_libraries(test_mcp_run_c PRIVATE aim)
+  target_include_directories(test_mcp_run_c PRIVATE src)
+  target_compile_definitions(test_mcp_run_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+  aim_apply_c_flags(test_mcp_run_c FALSE)
+  add_test(NAME c_mcp_run COMMAND test_mcp_run_c)
+  add_dependencies(test_mcp_run_c aim_cli)
+endif()
+
+add_executable(test_mcp_state_c tests/test_mcp_state.c)
+target_link_libraries(test_mcp_state_c PRIVATE aim)
+target_compile_definitions(test_mcp_state_c PRIVATE
+  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+aim_apply_c_flags(test_mcp_state_c FALSE)
+add_test(NAME c_mcp_state COMMAND test_mcp_state_c)
+add_dependencies(test_mcp_state_c aim_cli)
 
 # 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_integral_providers.cmake")

@@ -40,6 +40,8 @@ sh tools/qc_contributor.sh dirac --replay /absolute/path/to/state.wfx
 
 Open `result.json` and `result-audit.log` in the new receipt. Match the root, spin, symmetry and operator to the native result. For a supported observable, record the native value, the independently evaluated AIM molecular value, and the sum of the AIM regional terms. A native pass with no export is a coverage gap for AIM. A valid density export can support topology while an energy or other pair observable still needs the matching 2-RDM and operator data. See the [closure procedure](../HOST_SYNC_SPEC.md).
 
+An agent can do a local scalar state replay through `aim mcp`. Call `aim_list_states` on the export, then `aim_select_state` with the archived state ID or the native root, index base, and symmetry. Pass the same identity and requested density kind to `aim_run`. The result identifies the AIM-H5 file and the JSON receipt. Compare each reported residual and its qualification status. The public AIM zoo provides its inputs and receipts through the [test manifest](https://ftp.ericcbrown.com/pub/aim/latest/zoo/aim/tests/manifest.json).
+
 ## Use the export in another analyzer
 
 For a standard molecular WFX, pass the export straight from the solver to your analyzer. For example, critic2 accepts the following commands in its input file.
