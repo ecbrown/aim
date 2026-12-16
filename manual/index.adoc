@@ -440,6 +440,18 @@ include::first-principles.adoc[]
 [[sec-archive]]
 == Archive, Visuals, Conversion, & Service Modes
 
+=== Choose a format for your data
+
+Use AIM-H5 (`.aimh5`) for a scientific archive with large numerical arrays. Orbitals, spinors, state-linked reduced density matrices, periodic grids, basin results, and interatomic surfaces have different shapes and types. HDF5 stores them in named groups and typed, multidimensional datasets alongside their metadata. AIM records quantities such as units, state identity, and the basis or ordering needed to interpret the values. Binary arrays preserve the stored precision without a decimal conversion and can be inspected by dataset with tools such as `h5dump`. HDF5 also supports partial reads and chunked storage, with benefits that depend on how the writer lays out the dataset and how the reader accesses it. The `.aimh5` extension keeps the AIM archive distinct from a host program's `.h5` checkpoint. https://support.hdfgroup.org/documentation/hdf5/latest/_h5_d__u_g.html[HDF5 Dataset Guide]
+
+HDF5 is optional because the numerical library can work directly with in-memory data from a host or read supported WFX input. A host may want the core C17 calculations without another library to build, link, and distribute. Set `-DAIM_ENABLE_HDF5=OFF` to omit that dependency. Commands that read or write `.aimh5` require an HDF5-enabled build. An archive also needs a compatible reader for its AIM schema and for any HDF5 filters used by the producer. https://support.hdfgroup.org/documentation/hdf5/latest/_h5_d__u_g.html[HDF5 Dataset Guide]
+
+XML suits small, structured records when you need namespaces, existing XML tools, or schema validation. WFX is the text wavefunction exchange format AIM reads. Its XML-like tags can contain spaces, so a generic XML parser cannot read files with those tags. For a genuine XML interchange, use a specific schema and declare units, dimensions, axis order, and numerical precision. Repeated markup and decimal text add space and parsing work for large tensors. A well-formed XML document can still carry the wrong state or units. https://www.w3.org/TR/xml/[XML 1.0] · https://www.w3.org/TR/xmlschema11-2/[XML Schema Datatypes]
+
+JSON fits scripts, browser tools, service responses, and small results that people want to inspect or diff. Standard JSON has no native multidimensional array type with a declared numeric precision. Record the shape and axis order explicitly. Readers that use binary64 numbers can lose exactness for integers beyond the safe 53-bit range, and the format has no standard `NaN` or infinity literals. The `aim.container.v1` export may include a readable preview and a hexadecimal copy of the authoritative WFX or AIM-H5 file. That byte image preserves a same-format round trip and uses two text digits per source byte. The preview alone covers a smaller set of wavefunction and analysis fields. https://www.rfc-editor.org/rfc/rfc8259.html[RFC 8259]
+
+Use a text exchange when the receiving tool only needs selected fields. Keep the authoritative scientific archive when the selected state, all required RDMs, or derived grids must be reproducible. When converting files, check that the destination represents the data your analysis uses.
+
 [[sec-cli]]
 === Command-line interface
 
@@ -492,6 +504,8 @@ endif::[]
 
 [[sec-manual-build]]
 == Build, Provenance Gate, & Maintenance
+
+Set `AIM_MANUAL_PDF_INBOX` to an existing directory to archive a dated copy whenever the primary manual PDF is rebuilt. A Git checkout can supply the local default with `git config --local aim.manualPdfInbox` followed by the directory path. AIM uses a UTC timestamp and a unique suffix so repeated builds preserve earlier copies.
 
 The AsciiDoc text, pure-C17 provenance generator (`manual/aim_manual_gen.c`), and TikZ/PGFPlots/MetaPost figures build reproducibly from CMake (`AIM_ENABLE_MANUAL=ON`). LuaLaTeX is preferred (with XeLaTeX and pdfLaTeX fallbacks via `AIM_MANUAL_TEX_ENGINE`). The generator hashes the program registry, selector schema, and public umbrella header. The provenance tests recompute the tables, guide sources, and scenes in a separate build directory and compare their digests.
 

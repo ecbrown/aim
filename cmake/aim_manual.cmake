@@ -285,6 +285,16 @@ add_custom_command(
 set(_latex "${_out}/aim-manual.tex")
 set(_pdf "${_out}/aim-manual.pdf")
 set(_html "${_out}/index.html")
+if(NOT DEFINED AIM_MANUAL_PDF_INBOX)
+  set(_pdf_inbox_default "$ENV{AIM_MANUAL_PDF_INBOX}")
+  if(_pdf_inbox_default STREQUAL "")
+    execute_process(
+      COMMAND git -C "${CMAKE_SOURCE_DIR}" config --local --get aim.manualPdfInbox
+      OUTPUT_VARIABLE _pdf_inbox_default OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  endif()
+  set(AIM_MANUAL_PDF_INBOX "${_pdf_inbox_default}" CACHE PATH
+      "Optional directory for a dated copy of each rebuilt AIM manual PDF")
+endif()
 set(_css "${_manual}/manual.css")
 set(_svg_filter "${_manual}/svg-figures.lua")
 set(_pandoc_flags --from=docbook --standalone --toc --number-sections)
@@ -302,7 +312,10 @@ add_custom_command(
   OUTPUT "${_pdf}"
   COMMAND "${AIM_MANUAL_LATEX}" ${_tex_flags} aim-manual.tex
   COMMAND "${AIM_MANUAL_LATEX}" ${_tex_flags} aim-manual.tex
+  COMMAND "${CMAKE_COMMAND}" "-DPDF=${_pdf}" "-DINBOX=${AIM_MANUAL_PDF_INBOX}"
+          -P "${CMAKE_CURRENT_LIST_DIR}/aim_manual_pdf_inbox.cmake"
   DEPENDS "${_latex}" ${_figure_pdfs} "${_engine_record}" "${AIM_MANUAL_LATEX}"
+          "${CMAKE_CURRENT_LIST_DIR}/aim_manual_pdf_inbox.cmake"
   WORKING_DIRECTORY "${_out}"
   COMMENT "Building the PDF manual and resolving its cross-references"
   VERBATIM)
