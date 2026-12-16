@@ -3,6 +3,7 @@
 ecbrown/aim is an ISO C17 library for real-space partitioning of quantum states and the calculation of atomic and interatomic properties.
 
 => guide.gmi Read the AIM text guide
+=> https://ecbrown.github.io/aim/playground.html Analyze WFX or WFN in your browser
 => https://github.com/ecbrown/aim/tree/dev-0.0.1 Development source
 => https://github.com/ecbrown/aim/blob/dev-0.0.1/docs/qc-contributing.md QC contributor guide
 => https://ecbrown.github.io/aim/manual/ Illustrated manual

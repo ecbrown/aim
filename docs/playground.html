@@ -1,128 +1,413 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>aim.wasm — In-Browser AIM Topology Playground</title>
-  <style>
-    body { margin:0; font-family: system-ui, sans-serif; background:#F7F9FB; color:#172B3B; padding:1.5rem; }
-    .wrap { max-width:980px; margin:0 auto; background:#fff; border:1px solid #D6DFE8; border-radius:10px; padding:1.5rem; }
-    textarea { width:100%; height:110px; font-family:monospace; font-size:0.9rem; padding:0.6rem; border:1px solid #B8C7D6; border-radius:6px; }
-    button { margin-top:0.6rem; margin-right:0.5rem; padding:0.5rem 1rem; border:none; border-radius:6px; background:#0B6B67; color:#fff; font-weight:600; cursor:pointer; }
-    pre { background:#0F1E2B; color:#DCE8F2; padding:1rem; border-radius:8px; overflow:auto; max-height:320px; }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyze a wavefunction · AIM</title>
+<style>
+  :root { --ink:#172b31; --muted:#465e63; --edge:#b8cbc8; --accent:#126055; --paper:#fbfaf6; --canvas:#142c32; }
+  * { box-sizing:border-box; }
+  body { margin:0; color:var(--ink); background:#ecf2ef; font:16px/1.55 system-ui,sans-serif; }
+  main { width:min(1120px,100%); margin:auto; padding:clamp(1rem,4vw,3rem); }
+  h1,h2 { font-family:Georgia,serif; margin:0 0 .5rem; font-weight:500; line-height:1.12; }
+  h1 { font-size:clamp(2.4rem,6vw,4.15rem); letter-spacing:-.045em; }
+  h2 { font-size:1.8rem; }
+  p { margin:.4rem 0 .8rem; }
+  a { color:var(--accent); text-underline-offset:.19em; }
+  button,.button { display:inline-block; font:inherit; font-weight:650; color:white; background:var(--accent); border:1px solid var(--accent); border-radius:.4rem; padding:.42rem .75rem; cursor:pointer; text-decoration:none; }
+  button.secondary,.secondary { background:transparent; color:var(--accent); }
+  button:disabled { opacity:.45; cursor:default; }
+  button:focus-visible,a:focus-visible,canvas:focus-visible { outline:3px solid #aa6124; outline-offset:3px; }
+  .card { background:var(--paper); border:1px solid var(--edge); border-radius:.75rem; padding:clamp(1rem,3vw,1.65rem); margin:1.2rem 0; }
+  .actions { display:flex; gap:.55rem .9rem; flex-wrap:wrap; align-items:center; margin:.8rem 0; }
+  .config input { margin-right:.45rem; }
+  .hint { color:var(--muted); font-size:.91rem; }
+  #status { min-height:1.55rem; }
+  #results h2 { overflow-wrap:anywhere; }
+  .results { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:1rem; align-items:start; }
+  canvas { width:100%; height:360px; display:block; background:var(--canvas); border-radius:.55rem; touch-action:none; cursor:grab; }
+  canvas:active { cursor:grabbing; }
+  .table { overflow:auto; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th,td { padding:.48rem .55rem; text-align:right; border-bottom:1px solid var(--edge); white-space:nowrap; }
+  th:first-child,td:first-child { text-align:left; }
+  caption { text-align:left; padding-bottom:.35rem; font-weight:650; }
+  .legend { display:flex; flex-wrap:wrap; gap:.25rem .8rem; color:var(--muted); font-size:.85rem; margin:.55rem 0; }
+  .legend span::before { content:""; display:inline-block; width:.55rem; height:.55rem; margin-right:.25rem; border-radius:50%; background:var(--marker); }
+  summary { cursor:pointer; font-weight:650; }
+  textarea { font:inherit; font-family:monospace; width:100%; padding:.5rem; }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:350px; overflow:auto; }
+  [hidden] { display:none !important; }
+  @media (max-width:750px) { .results { grid-template-columns:1fr; } canvas { height:285px; } }
+</style>
 </head>
 <body>
-<div class="wrap">
-  <p><a href="index.html">&larr; Back to AIM Home</a></p>
-  <h1>In-Browser WebAssembly AIM Playground (<code>aim.wasm</code>)</h1>
-  <p>Runs genuine compiled pure-C17 <code>libaim</code> (SCF, 2nd-order analytic Hessian, Poincare–Hopf critical points, Biegler–Konig natural-flow basins, and molecular graph generation) directly inside your browser.</p>
-  <div>
-    <button onclick="setPreset('h2')">Preset: H2 (Bohr)</button>
-    <button onclick="setPreset('lih')">Preset: LiH (Bohr)</button>
-    <button onclick="setPreset('h2o')">Preset: H2O (Bohr)</button>
-  </div>
-  <p>Atoms (<code>Z x y z</code> in Bohr, one per line):</p>
-  <textarea id="xyzInput">8 0.0 0.0 0.0
-1 0.0 1.43 1.11
-1 0.0 -1.43 1.11</textarea>
-  <div>
-    <button onclick="runWasm()">Compute Topology &amp; Basins in Browser</button>
-    <span id="status" style="margin-left:0.8rem;font-weight:600;">Loading wasm/aim.wasm...</span>
-  </div>
-  <pre id="outJson">Waiting for execution...</pre>
-</div>
-<script>
-let wasmInst = null;
-function setPreset(p) {
-  const el = document.getElementById("xyzInput");
-  if (p === "h2") el.value = "1 0.0 0.0 -0.7\n1 0.0 0.0 0.7";
-  else if (p === "lih") el.value = "3 0.0 0.0 0.0\n1 0.0 0.0 3.01";
-  else el.value = "8 0.0 0.0 0.0\n1 0.0 1.43 1.11\n1 0.0 -1.43 1.11";
-}
-function readCStr(mem, ptr) {
-  const v = new Uint8Array(mem.buffer);
-  if (!Number.isInteger(ptr) || ptr <= 0 || ptr >= v.length) throw new Error("No result returned");
-  const e = v.indexOf(0, ptr);
-  if (e < 0) throw new Error("Incomplete result from calculation");
-  return new TextDecoder().decode(v.subarray(ptr, e));
-}
-async function initWasm() {
-  const localPreview = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
-  const manifest = await fetch("assets/SHA256SUMS");
-  if (!manifest.ok) throw new Error("Asset manifest unavailable");
-  const match = (await manifest.text()).match(/^([a-f0-9]{64})  wasm\/aim\.wasm$/m);
-  if (!match) throw new Error("This build has no published WebAssembly module");
-  const integrity = "sha256-" + btoa(String.fromCharCode(...match[1].match(/../g).map(h => parseInt(h, 16))));
-  const resp = await fetch(localPreview ? "wasm/aim.wasm" : "https://ftp.ericcbrown.com/pub/aim/wasm/aim.wasm", {integrity});
-  if (!resp.ok) throw new Error("Could not load aim.wasm (" + resp.status + ")");
-  const bytes = await resp.arrayBuffer();
-  const mod = await WebAssembly.compile(bytes);
-  const memory = () => new DataView(wasmInst.exports.memory.buffer);
-  const emptyList = (count, size) => {
-    const m = memory(); m.setUint32(count, 0, true); m.setUint32(size, 0, true); return 0;
-  };
-  const wasi = {
-    args_get: () => 0, args_sizes_get: emptyList, environ_get: () => 0, environ_sizes_get: emptyList,
-    fd_prestat_get: () => 8, fd_prestat_dir_name: () => 8,
-    fd_close: () => 8, fd_seek: () => 8, fd_read: () => 8,
-    fd_fdstat_get: fd => fd === 1 || fd === 2 ? 52 : 8,
-    fd_write: (fd, iovs, count, nwritten) => {
-      if (fd !== 1 && fd !== 2) return 8;
-      const m = memory();
-      let n = 0;
-      for (let i = 0; i < count; ++i) n += m.getUint32(iovs + 8 * i + 4, true);
-      m.setUint32(nwritten, n, true);
+<main>
+  <p><a href="index.html">← AIM project</a></p>
+  <h1>Analyze a wavefunction</h1>
+  <p>Explore its molecular graph, critical points, and atomic populations. Your file stays in this browser.</p>
+  <section class="card" aria-label="Open wavefunction">
+    <form id="wavefunction">
+      <label for="wavefile"><strong>Choose a molecular .wfx or .wfn file</strong></label>
+      <div class="actions"><input id="wavefile" type="file" accept=".wfx,.wfn" required></div>
+      <p class="hint">Real, scalar molecular wavefunctions up to 64 MiB. Analysis uses the primary orbital density. <a href="https://www.chemistry.mcmaster.ca/aimpac/download/download.htm" rel="external">Bader’s original AIMPAC downloads at McMaster</a> include historical WFN examples.</p>
+      <label class="config"><input id="basins" type="checkbox" checked>Integrate atomic basins</label>
+      <div class="actions">
+        <button id="analyze" disabled>Run analysis</button>
+        <button type="button" id="cancel" class="secondary" hidden>Cancel</button>
+      </div>
+    </form>
+    <p id="status" role="status">Loading AIM WebAssembly…</p>
+  </section>
+  <section id="results" class="card" hidden>
+    <h2 id="result-title"></h2>
+    <p id="topology"></p>
+    <div class="results">
+      <div id="viewer" hidden>
+        <canvas id="canvas" tabindex="0" aria-label="Molecular graph. Drag or use the arrow keys to rotate."></canvas>
+        <div class="legend">
+          <span style="--marker:#ffb477">Attractor</span>
+          <span style="--marker:#64d5f9">Bond</span>
+          <span style="--marker:#f0cc73">Ring</span>
+          <span style="--marker:#e69be6">Cage</span>
+        </div>
+        <button type="button" id="reset" class="secondary">Reset view</button>
+      </div>
+      <div>
+        <p id="closure"></p>
+        <div class="table"><table id="basin-table" hidden>
+          <caption>Atomic basin properties</caption>
+          <thead><tr><th scope="col">Basin</th><th scope="col">Nuclear charge</th><th scope="col">Population (e)</th><th scope="col">Charge (e)</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+        <div class="actions">
+          <a id="download" class="button" hidden>Save AIM-augmented WFX</a>
+          <a id="download-json" class="button secondary" hidden>Save report JSON</a>
+        </div>
+        <p id="format-note" class="hint"></p>
+      </div>
+    </div>
+    <details><summary>Calculation details</summary><pre id="details"></pre></details>
+  </section>
+  <details class="card">
+    <summary>Build a geometry instead</summary>
+    <p>Enter one atom per line as <code>Z x y z</code> in bohr. AIM performs an integral-based calculation for the neutral singlet.</p>
+    <div class="actions">
+      <button type="button" class="secondary" data-preset="h2">H₂</button>
+      <button type="button" class="secondary" data-preset="lih">LiH</button>
+      <button type="button" class="secondary" data-preset="h2o">H₂O</button>
+    </div>
+    <textarea id="xyz" aria-label="Atomic numbers and Cartesian positions" rows="4">8 0 0 0
+1 -1.43 -1.11 0
+1 1.43 -1.11 0</textarea>
+    <button type="button" id="geometry" disabled>Run built-in calculation</button>
+  </details>
+</main>
+<script id="worker-code" type="text/plain">
+"use strict";
+self.onmessage = async ({data}) => {
+  let instance;
+  try {
+    const memory = () => new DataView(instance.exports.memory.buffer);
+    const emptyList = (count, bytes) => {
+      const mem = memory();
+      mem.setUint32(count,0,true); mem.setUint32(bytes,0,true);
       return 0;
-    },
-    clock_time_get: (id, precision, out) => {
-      if (id !== 0 && id !== 1) return 28;
-      const ms = id === 0 ? Date.now() : performance.now();
-      memory().setBigUint64(out, BigInt(Math.floor(ms * 1000)) * 1000n, true);
-      return 0;
-    },
-    proc_exit: code => { throw new Error("WASM exited with status " + code); },
-    random_get: (buf, len) => {
-      const bytes = new Uint8Array(wasmInst.exports.memory.buffer, buf, len);
-      for (let i = 0; i < bytes.length; i += 65536) crypto.getRandomValues(bytes.subarray(i, i + 65536));
-      return 0;
+    };
+    const wasi = {
+      args_get:()=>0, args_sizes_get:emptyList, environ_get:()=>0, environ_sizes_get:emptyList,
+      fd_prestat_get:()=>8, fd_prestat_dir_name:()=>8,
+      fd_close:()=>8, fd_seek:()=>8, fd_read:()=>8,
+      fd_fdstat_get:fd=>fd===1||fd===2?52:8,
+      fd_write:(fd, iovs, count, nwritten)=>{
+        if(fd!==1 && fd!==2) return 8;
+        const mem=memory();
+        let n=0;
+        for(let i=0;i<count;++i) n+=mem.getUint32(iovs+8*i+4,true);
+        mem.setUint32(nwritten,n,true);
+        return 0;
+      },
+      clock_time_get:(id, precision, out)=>{
+        if(id!==0 && id!==1) return 28;
+        const ms=id===0?Date.now():performance.now();
+        memory().setBigUint64(out,BigInt(Math.floor(ms*1000))*1000n,true);
+        return 0;
+      },
+      proc_exit:code=>{throw Error("WASM exited with status "+code);},
+      random_get:(ptr,len)=>{
+        const target=new Uint8Array(instance.exports.memory.buffer,ptr,len);
+        for(let i=0;i<target.length;i+=65536) crypto.getRandomValues(target.subarray(i,i+65536));
+        return 0;
+      }
+    };
+    for(const {module,name} of WebAssembly.Module.imports(data.module)) {
+      if(module==="wasi_snapshot_preview1" && !(name in wasi)) wasi[name]=()=>52;
     }
-  };
-  for (const imp of WebAssembly.Module.imports(mod)) {
-    if (imp.module === "wasi_snapshot_preview1" && !(imp.name in wasi)) wasi[imp.name] = () => 52;
+    instance=await WebAssembly.instantiate(data.module,{wasi_snapshot_preview1:wasi});
+    const ex=instance.exports;
+    ex._initialize();
+    const cBytes=address=>{
+      const view=new Uint8Array(ex.memory.buffer);
+      if(address<=0||address>=view.length) throw Error("No calculation result");
+      const end=view.indexOf(0,address);
+      if(end<0) throw Error("Incomplete calculation result");
+      return view.slice(address,end);
+    };
+    const alloc=length=>{
+      const p=ex.aim_wasm_alloc(length);
+      if(!p) throw Error("Insufficient memory for this calculation");
+      return p;
+    };
+    let response, download=null;
+    if(data.file) {
+      const bytes=new Uint8Array(data.file);
+      if(bytes.includes(0)) throw Error("Choose a text WFX or WFN wavefunction");
+      const input=alloc(bytes.length+1), saved=alloc(4);
+      new Uint8Array(ex.memory.buffer,input,bytes.length).set(bytes);
+      response=ex.aim_wasm_analyze_wfx_report(input,data.basins?1:0,saved);
+      const ptr=memory().getUint32(saved,true);
+      if(ptr) download=cBytes(ptr);
+    } else {
+      const n=data.geometry.length, charge=alloc(n*8), xyz=alloc(n*24);
+      const charges=new Float64Array(ex.memory.buffer,charge,n), coords=new Float64Array(ex.memory.buffer,xyz,n*3);
+      data.geometry.forEach(([z,x,y,w],i)=>{charges[i]=z;coords.set([x,y,w],3*i);});
+      response=ex.aim_wasm_analyze_geometry_to_json(n,charge,xyz,0,1,1);
+    }
+    const result=JSON.parse(new TextDecoder().decode(cBytes(response)));
+    self.postMessage({result,download},download?[download.buffer]:[]);
+  } catch(error) {
+    self.postMessage({error:error.message});
   }
-  wasmInst = await WebAssembly.instantiate(mod, { wasi_snapshot_preview1: wasi });
-  if (wasmInst.exports._initialize) wasmInst.exports._initialize();
-  document.getElementById("status").textContent = "Ready (aim.wasm " + readCStr(wasmInst.exports.memory, wasmInst.exports.aim_wasm_version()) + ")";
+};
+</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const canvas=$("canvas"), ink=canvas.getContext("2d");
+const reduced=matchMedia("(prefers-reduced-motion: reduce)");
+const cpColors={"-3":"#ffb477","-1":"#64d5f9","1":"#f0cc73","3":"#e69be6"};
+const elements=" X H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca".trim().split(" ");
+let module, worker, introFrame, graph, pointer, yaw=0, pitch=0, resultUrls=[];
+const workerUrl=URL.createObjectURL(new Blob([$("worker-code").textContent],{type:"text/javascript"}));
+function setBusy(busy) {
+  $("analyze").disabled=busy||!module;
+  $("geometry").disabled=busy||!module;
+  $("cancel").hidden=!busy;
 }
-function runWasm() {
-  if (!wasmInst) return;
-  const rows = document.getElementById("xyzInput").value.trim().split(/\n+/).map(r => r.trim().split(/\s+/).map(Number));
-  const out = document.getElementById("outJson");
-  if (rows.some(r => r.length !== 4 || !r.every(Number.isFinite) ||
-                     !Number.isInteger(r[0]) || r[0] < 1 || r[0] > 118)) {
-    out.textContent = "Enter an atomic number (1–118) and three finite coordinates in bohr on each line.";
+function cancelIntro(){cancelAnimationFrame(introFrame);}
+function stopWorker(){
+  worker?.terminate();
+  worker=null;
+  setBusy(false);
+}
+function resetPose(){
+  cancelIntro();
+  yaw=graph?.camera_axes?0:.30;
+  pitch=graph?.camera_axes?0:.18;
+  draw();
+}
+function draw(){
+  if(!graph||$("viewer").hidden) return;
+  const pixelRatio=Math.min(devicePixelRatio||1,2);
+  const w=canvas.clientWidth,h=canvas.clientHeight;
+  if(!w||!h) return;
+  const width=Math.round(w*pixelRatio),height=Math.round(h*pixelRatio);
+  if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}
+  ink.setTransform(pixelRatio,0,0,pixelRatio,0,0);
+  ink.clearRect(0,0,w,h);
+  const cs=Math.cos(yaw),sn=Math.sin(yaw),ct=Math.cos(pitch),st=Math.sin(pitch);
+  const scale=.42*Math.min(w,h)/graph.radius;
+  const project=([x,y,z])=>{
+    const depth=z*cs-x*sn;
+    return [w/2+scale*(x*cs+z*sn),h/2-scale*(y*ct-depth*st),y*st+depth*ct];
+  };
+  ink.lineCap="round";
+  ink.strokeStyle="#c5e7de";
+  ink.lineWidth=2;
+  for(const path of graph.paths){
+    ink.beginPath();
+    path.forEach((p,i)=>{const [x,y]=project(p);if(i)ink.lineTo(x,y);else ink.moveTo(x,y);});
+    ink.stroke();
+  }
+  const ordered=graph.atoms.map(a=>({Z:a.Z,p:project(a.xyz)})).sort((a,b)=>a.p[2]-b.p[2]);
+  for(const {Z,p:[x,y]} of ordered){
+    const r=Z<=1?8:13;
+    ink.fillStyle=Z===8?"#ec8a75":Z===6?"#49666a":Z===1?"#f1ead9":"#d0ded8";
+    ink.beginPath();ink.arc(x,y,r,0,2*Math.PI);ink.fill();
+    ink.fillStyle=Z===6?"#fff":"#142c32";
+    ink.font="bold 12px system-ui";
+    ink.textAlign="center";ink.textBaseline="middle";
+    ink.fillText(elements[Z]||String(Z),x,y+.5);
+  }
+  for(const cp of graph.cps){
+    const [x,y]=project(cp.xyz);
+    ink.strokeStyle=cpColors[cp.signature]||"#fff";
+    ink.beginPath();ink.arc(x,y,cp.signature===-3?5:4,0,2*Math.PI);ink.stroke();
+  }
+}
+function initGraph(scene, cps){
+  const atoms=scene.atoms, n=atoms.length;
+  const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+  const center=atoms.reduce((a,b)=>a.map((x,i)=>x+b.xyz[i]/n),[0,0,0]);
+  let axes=scene.camera_axes;
+  if(axes){
+    const [[a,b,c],[d,e,f]]=axes;
+    const oxygen=atoms.find(atom=>atom.Z===8);
+    const shift=dot(axes[0],oxygen.xyz.map((v,i)=>v-center[i]));
+    for(let i=0;i<3;i++) center[i]+=shift*axes[0][i];
+    axes=[...axes,[b*f-c*e,c*d-a*f,a*e-b*d]];
+  }
+  let radius=1e-6;
+  const map=p=>{
+    const q=p.map((v,i)=>v-center[i]);
+    radius=Math.max(radius,Math.hypot(...q));
+    return axes?axes.map(axis=>dot(axis,q)):q;
+  };
+  graph={atoms:atoms.map(a=>({Z:a.Z,xyz:map(a.xyz)})),
+         cps:cps.map(cp=>({signature:cp.signature,xyz:map(cp.xyz)})),
+         paths:scene.paths.map(path=>path.map(map)),radius,camera_axes:scene.camera_axes};
+  $("viewer").hidden=false;
+  resetPose();
+  if(reduced.matches) return;
+  const home=[yaw,pitch];
+  let start;
+  const step=now=>{
+    start??=now;
+    const t=reduced.matches?1:Math.min(1,(now-start)/1550);
+    const amount=t===1?0:Math.sin(Math.PI*t)**2;
+    yaw=home[0]+.30*amount;
+    pitch=home[1]+.13*amount*Math.sin(2*Math.PI*t);
+    draw();
+    if(t<1) introFrame=requestAnimationFrame(step);
+  };
+  introFrame=requestAnimationFrame(step);
+}
+function download(id,contents,name,type){
+  const link=$(id);
+  link.href=URL.createObjectURL(new Blob([contents],{type}));
+  resultUrls.push(link.href);
+  link.download=name;
+  link.hidden=false;
+}
+const number=(value,digits=7)=>Number.isFinite(value)?value.toFixed(digits):"—";
+function report(result, wfx, job){
+  resultUrls.forEach(url=>URL.revokeObjectURL(url));
+  resultUrls=[];
+  $("result-title").textContent=job.name;
+  $("results").hidden=false;
+  $("viewer").hidden=true;
+  $("download").hidden=true;
+  $("download-json").hidden=true;
+  $("topology").textContent=result.counts_nbrc.join(" / ")+" attractor, bond, ring, cage points · Euler characteristic "+result.euler+
+    (result.cp_warning?" · Critical-point search needs review":"");
+  $("closure").textContent=Number.isFinite(result.sum_N)
+    ? "Basin population sum "+number(result.sum_N)+" e · orbital count "+number(result.nelec_ref)+" e · difference "+number(result.sum_N-result.nelec_ref)+" e"+
+      (result.basin_status===0?"":" · Integration incomplete ("+result.basin_status+")")
+    : job.basins===false?"Graph-only run.":"No basin populations returned ("+result.basin_status+").";
+  const body=$("basin-table").tBodies[0];
+  body.replaceChildren();
+  for(const [i,atom] of result.atoms.entries()){
+    const row=body.insertRow();
+    const label=atom.atom>0?"Atom "+atom.atom:"Non-nuclear basin "+(i+1);
+    for(const value of [label,number(atom.Z,4),number(atom.N),number(atom.q)]) row.insertCell().textContent=value;
+  }
+  $("basin-table").hidden=!result.atoms.length;
+  if(result.graph) initGraph(result.graph,result.cps);
+  if(wfx) download("download",wfx,job.name.replace(/\.(wfx|wfn)$/i,"")+".aim.wfx","application/octet-stream");
+  download("download-json",JSON.stringify(result,null,2),job.name.replace(/\.(wfx|wfn)$/i,"")+".aim.json","application/json");
+  $("format-note").textContent=wfx?"The WFX download contains the wavefunction, critical points, and any computed basin properties. The JSON report also contains the plotted bond paths.":"";
+  const {graph:scene,...detail}=result;
+  $("details").textContent=JSON.stringify({...detail,bond_paths:scene?.paths.length},null,2);
+}
+function begin(job){
+  if(!module||worker) return;
+  cancelIntro();
+  worker=new Worker(workerUrl);
+  setBusy(true);
+  $("status").textContent="Computing "+job.name+"…";
+  worker.onmessage=({data})=>{
+    stopWorker();
+    const error=data.error||data.result?.error;
+    if(error){
+      const message=error==="unsupported_wavefunction"
+        ?"Choose a scalar molecular WFX or WFN. Periodic fields, trajectories, and spinors use the native CLI."
+        : error==="wavefunction"?"AIM could not read this wavefunction ("+data.result.status+")."
+        : error==="wfx_conversion"?"AIM could not convert this WFN to WFX ("+data.result.status+").":error;
+      $("status").textContent=message;
+      return;
+    }
+    report(data.result,data.download,job);
+    $("status").textContent=data.result.cp_warning||job.basins&&data.result.basin_status||data.result.graph_status
+      ?"Analysis finished with warnings. See the report."
+      :"Analysis finished.";
+  };
+  worker.onerror=event=>{
+    stopWorker();
+    $("status").textContent=event.message||"The browser could not run the calculation.";
+  };
+  worker.postMessage({module,...job},job.file?[job.file]:[]);
+}
+$("wavefunction").addEventListener("submit",async event=>{
+  event.preventDefault();
+  const file=$("wavefile").files[0];
+  if(!file) return;
+  if(!/\.(wfx|wfn)$/i.test(file.name)||file.size===0||file.size>64*1024*1024){
+    $("status").textContent="Choose a nonempty WFX or WFN file of 64 MiB or less.";
     return;
   }
-  const nat = rows.length, ex = wasmInst.exports, mem = ex.memory;
-  let zPtr = 0, xPtr = 0, jp = 0;
-  try {
-    zPtr = ex.aim_wasm_alloc(nat * 8);
-    xPtr = ex.aim_wasm_alloc(nat * 3 * 8);
-    if (!zPtr || !xPtr) throw new Error("Insufficient memory for this geometry");
-    const zArr = new Float64Array(mem.buffer, zPtr, nat), xArr = new Float64Array(mem.buffer, xPtr, nat * 3);
-    rows.forEach((r, i) => { zArr[i] = r[0]; xArr.set(r.slice(1), 3*i); });
-    jp = ex.aim_wasm_analyze_geometry_to_json(nat, zPtr, xPtr, 0, 1, 1);
-    out.textContent = JSON.stringify(JSON.parse(readCStr(mem, jp)), null, 2);
-  } catch (error) {
-    out.textContent = "Calculation failed: " + error.message;
-  } finally {
-    ex.aim_wasm_free(jp);
-    ex.aim_wasm_free(xPtr);
-    ex.aim_wasm_free(zPtr);
+  try{begin({file:await file.arrayBuffer(),name:file.name,basins:$("basins").checked});}
+  catch(error){$("status").textContent=error.message;}
+});
+$("cancel").onclick=()=>{stopWorker();$("status").textContent="Analysis canceled.";};
+const presets={h2:"1 -0.7 0 0\n1 0.7 0 0",lih:"3 0 0 0\n1 3.01 0 0",h2o:$("xyz").value};
+for(const button of document.querySelectorAll("[data-preset]")) button.onclick=()=>{$("xyz").value=presets[button.dataset.preset];};
+$("geometry").onclick=()=>{
+  const rows=$("xyz").value.trim().split(/\n+/).map(r=>r.trim().split(/\s+/).map(Number));
+  if(rows.some(r=>r.length!==4||!r.every(Number.isFinite)||!Number.isInteger(r[0])||r[0]<1||r[0]>118)){
+    $("status").textContent="Enter an atomic number (1–118) and three finite coordinates per line.";
+    return;
   }
+  begin({name:"Built-in geometry",geometry:rows,basins:true});
+};
+canvas.addEventListener("pointerdown",event=>{
+  if(pointer||event.button!==0) return;
+  cancelIntro();pointer=[event.pointerId,event.clientX,event.clientY];
+  canvas.setPointerCapture(event.pointerId);
+});
+canvas.addEventListener("lostpointercapture",()=>{pointer=null;});
+canvas.addEventListener("pointermove",event=>{
+  if(pointer?.[0]!==event.pointerId) return;
+  yaw+=(event.clientX-pointer[1])*.012;
+  pitch+=(event.clientY-pointer[2])*.012;
+  pointer=[event.pointerId,event.clientX,event.clientY];
+  draw();
+});
+const arrows={ArrowLeft:[-.18,0],ArrowRight:[.18,0],ArrowUp:[0,-.18],ArrowDown:[0,.18]};
+canvas.addEventListener("keydown",event=>{
+  const step=arrows[event.key];
+  if(!step) return;
+  event.preventDefault();cancelIntro();
+  yaw+=step[0];pitch+=step[1];draw();
+});
+$("reset").onclick=resetPose;
+new ResizeObserver(draw).observe(canvas);
+async function init(){
+  const manifest=await fetch("assets/SHA256SUMS");
+  if(!manifest.ok) throw Error("The asset manifest could not be loaded");
+  const match=(await manifest.text()).match(/^([a-f0-9]{64})  wasm\/aim\.wasm$/m);
+  if(!match) throw Error("This build has no verified WebAssembly module");
+  const integrity="sha256-"+btoa(String.fromCharCode(...match[1].match(/../g).map(x=>parseInt(x,16))));
+  const response=await fetch("wasm/aim.wasm?sha256="+match[1],{integrity});
+  if(!response.ok) throw Error("The AIM WebAssembly module could not be loaded");
+  module=await WebAssembly.compile(await response.arrayBuffer());
+  if(!WebAssembly.Module.exports(module).some(x=>x.name==="aim_wasm_analyze_wfx_report")){
+    module=null;
+    throw Error("The published module does not support wavefunction reports");
+  }
+  setBusy(false);
+  $("status").textContent="Ready.";
 }
-initWasm().catch(e => { document.getElementById("status").textContent = "Error: " + e; });
+init().catch(error=>{$("status").textContent=error.message;});
 </script>
 </body>
 </html>

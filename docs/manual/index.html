@@ -2075,6 +2075,17 @@ from standard quantum chemistry programs, including locating density
 critical points, tracing bond paths, and integrating basin populations.
 Later releases will expand the CLI and the workflows available through
 it.</p>
+<p>The <a href="https://ecbrown.github.io/aim/playground.html">browser
+analyzer</a> reads real, scalar molecular WFX and WFN files using the
+same C library compiled to WebAssembly. It uses the primary orbital
+density for the graph, critical points, and optional atomic basin
+populations. The report shows the population residual before any
+rescaling. Save the graph and results as JSON, or save the wavefunction
+with the critical-point and basin records in AIM-augmented WFX. A WFN
+input is converted to WFX for that download. All wavefunction processing
+runs inside the browser. For sample input, the page links to Bader’s
+AIMPAC archive at McMaster University, which contains historical WFN
+files.</p>
 <p>To analyze a WFX export and save the results in AIM-H5, use
 <code>aim run --in-wfx molecule.wfx --out-h5 molecule.aimh5</code>.</p>
 <p>Use <code>aim convert</code> to exchange wavefunction data among
@@ -2496,7 +2507,7 @@ lambda)</p></td>
 and manual C sources, public headers, schemas, scientific conventions,
 host specifications, manual formatting inputs and build scripts used by
 this build. Its SHA-256 is
-<code>0ebbf839c1f49da7cf3a29ae353b6e952e29b3120964ae33209e00c95befd793</code>.</p>
+<code>fd306d1c2d2a7f841f5dd95870cf4f8f3ca318c2aa4617f9d2494f5368ff6481</code>.</p>
 <h1 data-number="21" id="_molecular_ion_comparison"><span class="header-section-number">21</span> Molecular-ion comparison</h1>
 <p>Calculations use the same axial field step (0.002 a.u.) and classical
 comparison geometry (2 bohr) for both ions. A dash marks an unavailable
@@ -4912,9 +4923,9 @@ platform-specific checks have their own evidence.</p>
 result receipts</h1>
 <p>This inventory is generated from CTest’s current
 <code>--show-only=json-v1</code> output. Inventory SHA-256:
-<code>2a4602ecde5e8d3fa0ce5492004b4fe8882b8643607cc21103ef96c92b8726ee</code>.
+<code>c944690a2181ce8826d6437ada212d7d286fb1eb3cc31bcd73ed5faca5fa8477</code>.
 Source-manifest SHA-256:
-<code>0ebbf839c1f49da7cf3a29ae353b6e952e29b3120964ae33209e00c95befd793</code>.</p>
+<code>fd306d1c2d2a7f841f5dd95870cf4f8f3ca318c2aa4617f9d2494f5368ff6481</code>.</p>
 <p>Registered cases: 271 (154 modular, 117 hosted-bundle, 117 hosted
 cases with a modular name pair). The generator does not execute tests;
 per-case reproduction uses serial <code>ctest -j1</code>.</p>
