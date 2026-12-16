@@ -179,6 +179,7 @@ static void aim_gaussian_jetn(double a, double x, int order, double *g)
         for (int m = 1; m <= order; ++m) g[m] = 0.0;
         return;
     }
+    if (order == 0) return;
     g[1] = -2.0 * a * x * g[0];
     for (int m = 1; m < order; ++m) g[m + 1] = -2.0 * a * (x * g[m] + (double)m * g[m - 1]);
 }
@@ -359,11 +360,9 @@ AIM_INTERNAL void aim_eval_density_point_buf(
             aim_density_contract_mo_batch(count, nao, 1, coeff_im, ao_scratch, mo_value_im);
         }
         if (need_grad) {
-            /* Pack the three first-derivative AO planes into the front of the scratch buffer. The value has already
-             * been contracted, and the second-derivative planes (if present) begin at component four. */
-            memmove(ao_scratch, ao_scratch + nao, 3u * (size_t)nao * sizeof(double));
-            aim_density_contract_mo_batch(count, nao, 3, coeff, ao_scratch, mo_grad);
-            if (coeff_im) aim_density_contract_mo_batch(count, nao, 3, coeff_im, ao_scratch, mo_grad_im);
+            const double *ao_grad = ao_scratch + nao;
+            aim_density_contract_mo_batch(count, nao, 3, coeff, ao_grad, mo_grad);
+            if (coeff_im) aim_density_contract_mo_batch(count, nao, 3, coeff_im, ao_grad, mo_grad_im);
         }
         if (need_second) aim_density_contract_mo_batch(count, nao, 6, coeff, ao_scratch + 4u * (size_t)nao, mo_hess);
         for (int32_t i = 0; i < count; ++i) {

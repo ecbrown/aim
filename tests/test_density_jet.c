@@ -384,10 +384,34 @@ static int check_files_and_core(void)
     return 0;
 }
 
+static int check_multiple_orbital_batches(void)
+{
+    enum { n_orbitals = 33 };
+    const double z = n_orbitals, center[3] = {0.0, 0.0, 0.0};
+    int32_t atoms[n_orbitals] = {0}, angular[n_orbitals] = {0}, n_prims[n_orbitals];
+    double exponents[n_orbitals], weights[n_orbitals], occupations[n_orbitals];
+    double coefficients[n_orbitals * n_orbitals] = {0.0};
+    for (int i = 0; i < n_orbitals; ++i) {
+        n_prims[i] = 1;
+        exponents[i] = 0.4 + 0.1 * i;
+        weights[i] = 1.0;
+        occupations[i] = 1.0;
+        coefficients[i * n_orbitals + i] = 1.0;
+    }
+    aim_wfn *wfn = aim_wfn_create_gto(1, &z, center, n_orbitals, atoms, angular, n_prims,
+                                      exponents, weights, 1, 1, n_orbitals, occupations, coefficients);
+    CHECK(wfn, "wavefunction with orbitals in two contraction batches");
+    const double point[3] = {0.21, -0.57, 0.33};
+    int status = check_point(wfn, point, NULL, "33 orbitals");
+    aim_wfn_destroy(wfn);
+    return status;
+}
+
 int main(void)
 {
     CHECK(check_cancellation() == 0, "cancellation");
     CHECK(check_zeros() == 0, "zeros");
+    CHECK(check_multiple_orbital_batches() == 0, "multiple orbital batches");
     CHECK(check_files_and_core() == 0, "files");
     return 0;
 }

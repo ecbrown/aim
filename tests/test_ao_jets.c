@@ -208,9 +208,35 @@ static int check_primitives(void)
     return 0;
 }
 
+static int check_large_order_zero_cache(void)
+{
+    enum { n_prims = 64 * (AIM_AO_JET_MAX_ORDER + 1) + 1 };
+    const double z = 1.0, center[3] = {0.0, 0.0, 0.0};
+    const int32_t atom = 0, angular = 1, n = n_prims;
+    const double occupation = 1.0, orbital[3] = {1.0, 0.0, 0.0};
+    double exponents[n_prims], weights[n_prims];
+    for (int i = 0; i < n_prims; ++i) {
+        exponents[i] = 0.5 + (double)i / n_prims;
+        weights[i] = 1.0 / n_prims;
+    }
+    aim_wfn *wfn = aim_wfn_create_gto(1, &z, center, 1, &atom, &angular, &n,
+                                      exponents, weights, 1, 1, 1, &occupation, orbital);
+    CHECK(wfn, "contracted shell with a heap-sized Gaussian cache");
+    const double point[3] = {0.29, -0.17, 0.39};
+    double value[3], jet[12];
+    int32_t value_rc = aim_eval_ao_jet(wfn, point, 0, value);
+    int32_t jet_rc = aim_eval_ao_jet(wfn, point, 1, jet);
+    aim_wfn_destroy(wfn);
+    CHECK(value_rc == AIM_OK && jet_rc == AIM_OK && isfinite(value[0]) && value[0] != 0.0 &&
+          memcmp(value, jet, sizeof(value)) == 0,
+          "the heap-backed value-only cache agrees with the gradient evaluation");
+    return 0;
+}
+
 int main(void)
 {
     CHECK(check_indices() == 0, "indices");
+    CHECK(check_large_order_zero_cache() == 0, "large order-zero Gaussian cache");
     const double pts[3][3] = {{0.55, 0.35, -0.2}, {-0.9, 0.4, 0.75}, {1.7, -1.2, 0.3}};
     double worst = 0.0;
     for (int cart = 0; cart <= 1; ++cart)
