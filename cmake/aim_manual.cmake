@@ -473,18 +473,18 @@ add_custom_target(aim_site
           "${AIM_SITE_OUTPUT_DIR}/programs" "${AIM_SITE_OUTPUT_DIR}/assets"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_html}" "${AIM_SITE_OUTPUT_DIR}/manual/index.html"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_prov_json}" "${_series_data}" "${_source_manifest}" "${_mirror}/SHA256SUMS"
-          "${_prov_dir}/h2-scene.svg" "${_prov_dir}/h2o-scene.svg" "${AIM_SITE_OUTPUT_DIR}/assets/"
+          "${_prov_dir}/h2-scene.svg" "${_prov_dir}/h2o-scene.svg" "${_prov_dir}/scenes.js"
+          "${AIM_SITE_OUTPUT_DIR}/assets/"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_guide_html} "${AIM_SITE_OUTPUT_DIR}/programs/"
   DEPENDS aim_manual_assets aim_manual_provenance_gen aim_text_site
   COMMENT "Staging the HTML manual, program guides, provenance and scenes"
   VERBATIM)
 if(NOT AIM_SITE_OUTPUT_DIR STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/docs")
   add_custom_command(TARGET aim_site POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_prov_dir}/scenes.js" "${AIM_SITE_OUTPUT_DIR}/assets/"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/docs/index.html"
             "${CMAKE_CURRENT_SOURCE_DIR}/docs/playground.html" "${AIM_SITE_OUTPUT_DIR}/" VERBATIM)
 endif()
-if(TARGET aim_wasm AND NOT AIM_SITE_OUTPUT_DIR STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/docs")
+if(TARGET aim_wasm)
   add_dependencies(aim_site aim_wasm)
   add_custom_command(TARGET aim_site POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_SITE_OUTPUT_DIR}/wasm"
