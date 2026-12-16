@@ -19,7 +19,7 @@
     section { margin-bottom:2.2rem; background:var(--card); border:1px solid var(--border); border-radius:10px; padding:1.4rem; }
     h2 { margin-top:0; color:var(--blue); border-bottom:1px solid var(--border); padding-bottom:0.4rem; }
     .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:1.2rem; }
-    canvas { width:100%; height:360px; background:#0F1E2B; border-radius:8px; cursor:grab; display:block; }
+    canvas { width:100%; height:360px; background:#0F1E2B; border-radius:8px; cursor:grab; display:block; touch-action:none; }
     .controls { display:flex; gap:0.6rem; margin-bottom:0.75rem; align-items:center; flex-wrap:wrap; }
     button { padding:0.4rem 0.85rem; border:1px solid var(--teal); background:#fff; color:var(--teal); border-radius:5px; font-weight:600; cursor:pointer; }
     button.active { background:var(--teal); color:#fff; }
@@ -35,6 +35,7 @@
 <header>
   <div class="wrap">
     <h1><code>aim</code> (0.0.1-dev) — Atoms in Molecules</h1>
+    <p>Eric C. Brown, Ph.D. (<a href="https://github.com/ecbrown">ecbrown</a>)</p>
     <p>An ISO C17 library for analyzing atomic basins, electronic densities, four-component currents, and coupled electron–nuclear states.</p>
     <p>The development preview is available for practical use and <a href="https://github.com/ecbrown/aim/issues">community feedback</a>. Release 0.0.1 requires AIM to process the first documented acceptance case from each of the thirteen selected quantum chemistry hosts.</p>
     <nav>
@@ -56,11 +57,12 @@
     <div class="controls">
       <button id="btn-h2" class="active" onclick="selectScene('h2')">H<sub>2</sub> (Symmetry IAS)</button>
       <button id="btn-h2o" onclick="selectScene('h2o')">H<sub>2</sub>O (Bent Polar Basins)</button>
-      <span id="scene-meta" style="font-size:0.9rem;color:#4C647A;">Drag canvas to rotate in 3D</span>
+      <button id="scene-reset" type="button">Reset view</button>
+      <span id="scene-meta" style="font-size:0.9rem;color:#4C647A;"></span>
     </div>
     <div class="grid">
       <div>
-        <canvas id="sceneCanvas" width="560" height="360"></canvas>
+        <canvas id="sceneCanvas" width="560" height="360" tabindex="0" aria-label="Molecular graph. Drag or use the arrow keys to rotate."></canvas>
       </div>
       <div>
         <p>The viewer displays paths and contours from <code>aim_scene_build</code>. Download the water example as a <a href="assets/h2o-scene.svg">vector drawing</a> or a <a href="https://ftp.ericcbrown.com/pub/aim/assets/h2o-scene.u3d">U3D scene</a>.</p>
@@ -102,7 +104,10 @@ SLUGS.forEach(s => {
   grid.appendChild(card);
 });
 
-let curKey = "h2", rotX = 0.35, rotY = 0.65, dragging = false, lastX = 0, lastY = 0;
+const homePose = {h2: [0.35, 0.65], h2o: [0, 0]};
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const introduced = new Set();
+let curKey = "h2", [rotX, rotY] = homePose.h2, pointer = null, introFrame;
 const canvas = document.getElementById("sceneCanvas");
 const ctx = canvas.getContext("2d");
 function render() {
@@ -116,8 +121,22 @@ function render() {
   const radius = Math.hypot(...sc.bounds_max.map((hi, i) => hi - center[i]));
   const scale = 0.46 * Math.min(canvas.width, canvas.height) / (radius || 1);
   const cx = Math.cos(rotY), sx = Math.sin(rotY), cy = Math.cos(rotX), sy = Math.sin(rotX);
+  let axes = sc.camera_axes;
+  const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+  if (axes) {
+    const [[a,b,c], [d,e,f]] = axes;
+    axes = [...axes, [b*f-c*e, c*d-a*f, a*e-b*d]];
+    const oxygen = sc.atoms.find(atom => atom.Z === 8);
+    if (oxygen) {
+      const shift = dot(axes[0], oxygen.xyz.map((v, i) => v-center[i]));
+      for (let i = 0; i < 3; i++) center[i] += shift*axes[0][i];
+    }
+  }
   function project(p) {
-    const x = p[0] - center[0], y = p[1] - center[1], z = p[2] - center[2];
+    const delta = p.map((v, i) => v - center[i]);
+    const [x,y,z] = axes
+      ? axes.map(axis => dot(axis, delta))
+      : delta;
     const rz = x * sx + z * cx;
     return [canvas.width / 2 + scale * (x * cx - z * sx),
             canvas.height / 2 - scale * (y * cy - rz * sy), y * sy + rz * cy];
@@ -160,19 +179,67 @@ function render() {
     ctx.strokeStyle = "#122433"; ctx.lineWidth = 1.5; ctx.stroke();
   }
 }
+function resetScene() {
+  cancelAnimationFrame(introFrame);
+  [rotX, rotY] = homePose[curKey];
+  render();
+}
+function introduceScene() {
+  if (introduced.has(curKey) || reducedMotion.matches || !window.AIM_SCENES?.[curKey]) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.top > innerHeight || rect.bottom < 0) return;
+  introduced.add(curKey);
+  const [homeX, homeY] = homePose[curKey];
+  let start;
+  function step(now) {
+    start ??= now;
+    const t = reducedMotion.matches ? 1 : Math.min(1, (now-start)/1550);
+    const amount = t === 1 ? 0 : Math.sin(Math.PI*t)**2;
+    rotX = homeX + .13*amount*Math.sin(2*Math.PI*t);
+    rotY = homeY + .30*amount;
+    render();
+    if (t < 1) introFrame = requestAnimationFrame(step);
+  }
+  introFrame = requestAnimationFrame(step);
+}
 function selectScene(k) {
   curKey = k;
   document.getElementById("btn-h2").classList.toggle("active", k === "h2");
   document.getElementById("btn-h2o").classList.toggle("active", k === "h2o");
+  resetScene();
+  introduceScene();
+}
+function rotateScene(dx, dy) {
+  introduced.add(curKey);
+  cancelAnimationFrame(introFrame);
+  rotY += dx*.01;
+  rotX += dy*.01;
   render();
 }
-canvas.addEventListener("mousedown", e => { dragging = true; lastX = e.clientX; lastY = e.clientY; canvas.style.cursor = "grabbing"; });
-window.addEventListener("mouseup", () => { dragging = false; canvas.style.cursor = "grab"; });
-window.addEventListener("mousemove", e => {
-  if (!dragging) return;
-  rotY += (e.clientX - lastX) * 0.01; rotX += (e.clientY - lastY) * 0.01;
-  lastX = e.clientX; lastY = e.clientY; render();
+document.getElementById("scene-reset").onclick = () => { introduced.add(curKey); resetScene(); };
+canvas.addEventListener("pointerdown", e => {
+  if (pointer || e.button !== 0) return;
+  introduced.add(curKey);
+  cancelAnimationFrame(introFrame);
+  pointer = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  canvas.setPointerCapture(e.pointerId);
+  canvas.style.cursor = "grabbing";
 });
+canvas.addEventListener("lostpointercapture", () => { pointer = null; canvas.style.cursor = "grab"; });
+canvas.addEventListener("pointermove", e => {
+  if (pointer?.id !== e.pointerId) return;
+  rotateScene(e.clientX-pointer.x, e.clientY-pointer.y);
+  pointer.x = e.clientX; pointer.y = e.clientY;
+});
+const arrows = {ArrowLeft: [-16,0], ArrowRight: [16,0], ArrowUp: [0,-16], ArrowDown: [0,16]};
+canvas.addEventListener("keydown", e => {
+  if (!arrows[e.key]) return;
+  e.preventDefault();
+  rotateScene(...arrows[e.key]);
+});
+new IntersectionObserver(([entry]) => {
+  if (entry.isIntersecting) introduceScene();
+}, {threshold: .35}).observe(canvas);
 async function loadScenes() {
   const manifest = await fetch("assets/SHA256SUMS");
   if (!manifest.ok) throw new Error("Asset manifest unavailable");
@@ -181,9 +248,8 @@ async function loadScenes() {
   const scenes = document.createElement("script");
   scenes.integrity = "sha256-" + btoa(String.fromCharCode(...match[1].match(/../g).map(h => parseInt(h, 16))));
   scenes.crossOrigin = "anonymous";
-  scenes.src = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
-    ? "assets/scenes.js" : "https://ftp.ericcbrown.com/pub/aim/assets/scenes.js";
-  scenes.onload = render;
+  scenes.src = "assets/scenes.js";
+  scenes.onload = () => { render(); introduceScene(); };
   scenes.onerror = showSceneError;
   document.head.appendChild(scenes);
 }

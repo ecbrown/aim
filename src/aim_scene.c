@@ -164,6 +164,54 @@ static double aim_scene_dot(const double x[3], const double y[3])
     return x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
 }
 
+/* Camera axes only: horizontal H–H baseline and oxygen above it. */
+static int aim_scene_water_axes(const aim_scene *sc, double right[3], double up[3], double origin[3])
+{
+    if (sc->n_atoms != 3) {
+        return 0;
+    }
+    const double *oxygen = NULL, *h[2];
+    int n_h = 0;
+    for (int a = 0; a < 3; ++a) {
+        if (sc->atom_Z[a] == 1 && n_h < 2) {
+            h[n_h++] = sc->atom_xyz + 3 * a;
+        } else if (sc->atom_Z[a] == 8) {
+            oxygen = sc->atom_xyz + 3 * a;
+        }
+    }
+    if (!oxygen || n_h != 2) {
+        return 0;
+    }
+    double u[3], v[3];
+    for (int j = 0; j < 3; ++j) {
+        u[j] = h[1][j] - h[0][j];
+        v[j] = oxygen[j] - (0.5 * h[0][j] + 0.5 * h[1][j]);
+    }
+    double width = hypot(hypot(u[0], u[1]), u[2]);
+    if (!(width > 0) || !isfinite(width)) {
+        return 0;
+    }
+    for (int j = 0; j < 3; ++j) {
+        u[j] /= width;
+    }
+    double axial = aim_scene_dot(v, u);
+    for (int j = 0; j < 3; ++j) {
+        v[j] -= axial * u[j];
+    }
+    double height = hypot(hypot(v[0], v[1]), v[2]);
+    if (!(height > 64 * DBL_EPSILON * width) || !isfinite(height)) {
+        return 0;
+    }
+    for (int j = 0; j < 3; ++j) {
+        right[j] = u[j];
+        up[j] = v[j] / height;
+    }
+    if (origin) {
+        memcpy(origin, oxygen, 3 * sizeof(double));
+    }
+    return 1;
+}
+
 static void aim_scene_pick_plane(const aim_scene *sc, double origin[3], double u[3], double v[3])
 {
     memset(origin, 0, 3 * sizeof(*origin));
@@ -746,7 +794,7 @@ static void aim_scene_vec_json(FILE *fp, const double *v)
     fputc(']', fp);
 }
 
-static void aim_write_scene_json_body(FILE *fp, const aim_scene *sc)
+static void aim_write_scene_json_body(FILE *fp, const aim_scene *sc, int web_camera)
 {
     fputs("{\n  \"title\": ", fp);
     aim_scene_write_json_string(fp, sc->title);
@@ -754,6 +802,14 @@ static void aim_write_scene_json_body(FILE *fp, const aim_scene *sc)
     aim_scene_vec_json(fp, sc->bounds_min);
     fputs(",\n  \"bounds_max\":", fp);
     aim_scene_vec_json(fp, sc->bounds_max);
+    double right[3], up[3];
+    if (web_camera && aim_scene_water_axes(sc, right, up, NULL)) {
+        fputs(",\n  \"camera_axes\":[", fp);
+        aim_scene_vec_json(fp, right);
+        fputc(',', fp);
+        aim_scene_vec_json(fp, up);
+        fputc(']', fp);
+    }
     fputs(",\n  \"atoms\":[", fp);
     for (int32_t a = 0; a < sc->n_atoms; ++a) {
         if (a) {
@@ -833,7 +889,7 @@ int32_t aim_scene_export_json(const aim_scene *sc, const char *out_path)
     if (!fp) {
         return AIM_ERR_IO;
     }
-    aim_write_scene_json_body(fp, sc);
+    aim_write_scene_json_body(fp, sc, 0);
     fputc('\n', fp);
     return aim_scene_close_output(fp);
 }
@@ -856,7 +912,7 @@ int32_t aim_scene_export_web_js(const aim_scene *sc, const char *key_slug, int32
           fp);
     aim_scene_write_json_string(fp, key_slug);
     fputs(",{enumerable:true,configurable:true,writable:true,value:", fp);
-    aim_write_scene_json_body(fp, sc);
+    aim_write_scene_json_body(fp, sc, 1);
     fputs("});\n", fp);
     return aim_scene_close_output(fp);
 }
@@ -893,7 +949,10 @@ int32_t aim_scene_export_svg(const aim_scene *sc, const char *out_path)
         return AIM_ERR_ARG;
     }
     aim_scene_projection view = {0};
-    aim_scene_pick_plane(sc, view.org, view.u, view.v);
+    int water = aim_scene_water_axes(sc, view.u, view.v, view.org);
+    if (!water) {
+        aim_scene_pick_plane(sc, view.org, view.u, view.v);
+    }
     double low[2] = {DBL_MAX, DBL_MAX}, high[2] = {-DBL_MAX, -DBL_MAX};
     for (int i = 0; i < 8; ++i) {
         double r[3], xy[2];
@@ -909,9 +968,10 @@ int32_t aim_scene_export_svg(const aim_scene *sc, const char *out_path)
             high[j] = fmax(high[j], xy[j]);
         }
     }
-    view.mid[0] = low[0] * 0.5 + high[0] * 0.5;
+    view.mid[0] = water ? 0 : low[0] * 0.5 + high[0] * 0.5;
     view.mid[1] = low[1] * 0.5 + high[1] * 0.5;
-    double span = fmax(1, fmax(high[0] - low[0], high[1] - low[1]));
+    double width = water ? 2 * fmax(fabs(low[0]), fabs(high[0])) : high[0] - low[0];
+    double span = fmax(1, fmax(width, high[1] - low[1]));
     if (!isfinite(span)) {
         return AIM_ERR_RANGE;
     }

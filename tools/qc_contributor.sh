@@ -67,10 +67,15 @@ if [ "${action}" != replay ]; then
     if [ -z "${AIM_QC_SOURCE:-}" ]; then
         if [ ! -e "${checkout}/.git" ]; then
             base=${AIM_QC_GIT_BASE_URL:-https://github.com/ecbrown}
-            GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch aim --single-branch \
+            GIT_TERMINAL_PROMPT=0 git clone --branch aim \
                 "${base%/}/${repo}.git" "${checkout}"
+        elif [ "$(git -C "${checkout}" rev-parse --is-shallow-repository)" = true ]; then
+            GIT_TERMINAL_PROMPT=0 git -C "${checkout}" fetch --unshallow --tags origin \
+                '+refs/heads/*:refs/remotes/origin/*'
+            git -C "${checkout}" config --replace-all remote.origin.fetch \
+                '+refs/heads/*:refs/remotes/origin/*'
         fi
-        git -C "${checkout}" submodule update --init --recursive
+        git -C "${checkout}" submodule update --init --recursive --no-recommend-shallow
     fi
     checkout=$(CDPATH= cd -- "${checkout}" && pwd)
     revision=$(git -C "${checkout}" rev-parse --verify HEAD)

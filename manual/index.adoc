@@ -1,4 +1,5 @@
 = AIM Library Manual
+:author: Eric C. Brown, Ph.D.
 :toc:
 :toclevels: 2
 :sectnums:
@@ -482,7 +483,9 @@ aim integrals
 aim verify mol_refined.aimh5
 ----
 
-Interactive 3D molecular graphs export directly from C17. Use `aim_scene_export_u3d` for a U3D asset, `aim_scene_export_web_js` for the browser canvas, and `aim_scene_export_svg` for a vector drawing. Machine clients may inspect datasets over stdio JSON-RPC (`aim mcp`) or loopback HTTP (`aim serve --port 8765 --file mol.aimh5`).
+Interactive 3D molecular graphs export directly from C17. Use `aim_scene_export_u3d` for a U3D asset, `aim_scene_export_web_js` for the browser canvas, and `aim_scene_export_svg` for a vector drawing. `aim serve --port 8765 --file mol.aimh5` provides a loopback HTTP summary.
+
+An MCP client can launch `aim mcp` over standard input and output. The agent can use `aim_inspect` to inspect a local export, `aim_selectors` to list the field choices, and `aim_gasscf` to get the orbital and electron counts for a default AIM-guided active space. Use the `aim gasscf` CLI to choose basins and calculation options, and the corresponding CLI commands for full basin analysis, IQA, and closure audits.
 
 ifdef::aim-generated-tables[]
 include::{aim-generated-tables}[]

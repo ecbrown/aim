@@ -122,6 +122,7 @@ class View {
     this.home=[yaw,pitch]; this.reset(false);
     let pointer=null;
     canvas.addEventListener('pointerdown', e => {
+      this.stopIntro();
       pointer=[e.clientX,e.clientY]; canvas.setPointerCapture(e.pointerId);
     });
     canvas.addEventListener('pointermove', e => {
@@ -130,14 +131,38 @@ class View {
     });
     canvas.addEventListener('lostpointercapture', () => {pointer=null;});
     canvas.addEventListener('wheel', e => {
-      e.preventDefault(); this.zoom=clamp(this.zoom*Math.exp(-.001*e.deltaY),.65,2.5); update();
+      e.preventDefault(); this.stopIntro(); this.zoom=clamp(this.zoom*Math.exp(-.001*e.deltaY),.65,2.5); update();
     },{passive:false});
     const arrows={ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]};
     canvas.addEventListener('keydown', e => {if(arrows[e.key]) {e.preventDefault();this.turn(...arrows[e.key]);}});
     new ResizeObserver(update).observe(canvas);
   }
-  reset(redraw=true) { [this.yaw,this.pitch]=this.home; this.zoom=1; if(redraw) this.update(); }
-  turn(dx,dy) {this.yaw+=dx*.012;this.pitch=clamp(this.pitch+dy*.012,-1.55,1.55);this.update();}
+  stopIntro() {
+    this.introObserver?.disconnect();
+    cancelAnimationFrame(this.introFrame);
+  }
+  introduce() {
+    const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+    if (reducedMotion.matches) return;
+    this.introObserver=new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      this.introObserver.disconnect();
+      let start;
+      const step=now => {
+        start ??= now;
+        const t=reducedMotion.matches?1:Math.min(1,(now-start)/1550);
+        const amount=t===1?0:Math.sin(Math.PI*t)**2;
+        this.yaw=this.home[0]+.30*amount;
+        this.pitch=this.home[1]+.13*amount*Math.sin(2*Math.PI*t);
+        this.update();
+        if(t<1) this.introFrame=requestAnimationFrame(step);
+      };
+      this.introFrame=requestAnimationFrame(step);
+    },{threshold:.35});
+    this.introObserver.observe(this.canvas);
+  }
+  reset(redraw=true) { this.stopIntro(); [this.yaw,this.pitch]=this.home; this.zoom=1; if(redraw) this.update(); }
+  turn(dx,dy) {this.stopIntro();this.yaw+=dx*.012;this.pitch=clamp(this.pitch+dy*.012,-1.55,1.55);this.update();}
   draw({scene, atoms, paths, plane, radius, showCPs=true}) {
     const {canvas,ctx}=this;
     const w=canvas.clientWidth,h=canvas.clientHeight,dpr=Math.min(window.devicePixelRatio||1,2);
@@ -208,7 +233,7 @@ async function start() {
     option.value=i; option.textContent=`${titles[cp.sig]} point ${plane.cp+1}`;tetraSelect.append(option);
   }
   const show = key => layers.querySelector(`[name=${key}]`).checked;
-  const viewWater=new View($('water-canvas'),drawWater,0.15,0.12);
+  const viewWater=new View($('water-canvas'),drawWater,0,0);
   const viewTetra=new View($('tetra-canvas'),drawTetra,-.46,-.30);
   function drawTetra() {
     const s=tetra.scene, paths=[];
@@ -256,6 +281,7 @@ async function start() {
   const n=counts(tetra.scene);
   $('tetra-result').textContent=`${n.join(' / ')} attractor, bond, ring, cage points · ${tetra.separatrices.length} connecting gradient paths`;
   $('status').textContent='';drawWater();drawTetra();
+  viewWater.introduce();viewTetra.introduce();
   if(!matchMedia('(prefers-reduced-motion: reduce)').matches&&location.hash!=='#tetrahedrane') $('play').click();
 }
 start().catch(error=>{$('status').textContent='Could not load the molecular data. '+error.message;});

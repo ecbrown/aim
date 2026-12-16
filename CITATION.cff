@@ -1,10 +1,10 @@
 cff-version: 1.2.0
-message: "If you use libaim, its Wolfram Language reference or its Lean proofs, please cite this release as below."
-title: "AIM: a C library, Wolfram Language reference and Lean proofs for atoms in molecules"
-version: 1.12.1
+message: "If you use libaim, please cite the AIM version you used."
+title: "AIM: Atoms in Molecules and Interacting Quantum Atoms in ISO C17"
+version: "0.0.1-dev"
 license: MIT
-url: "https://ericcbrown.com/AIM/"
-repository-code: "https://github.com/ecbrown/AIM"
+url: "https://ecbrown.github.io/aim/"
+repository-code: "https://github.com/ecbrown/aim"
 authors:
   - family-names: Brown
     given-names: Eric C.
@@ -13,6 +13,4 @@ keywords:
   - atoms in molecules
   - quantum chemistry
   - Dirac-Maxwell
-  - Lean 4
-  - Wolfram Language
   - C17
