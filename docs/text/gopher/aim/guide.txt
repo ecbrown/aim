@@ -1,0 +1,41 @@
+AIM text guide
+==============
+
+## Build and call AIM
+
+Build `aim` out of source with a C17 compiler. Use the hosted aim.c and
+aim.h files when calling AIM from inside a quantum chemistry program.
+The core works with the platform C and math libraries. Hosted calls use
+the C ABI, including from C++, Fortran through ISO_C_BINDING, and script
+bindings. The optional BLAS and HDF5 integrations add accelerated
+arithmetic and file interchange.
+
+## Find atoms from the field
+
+Follow the gradient of the selector toward an attractor. Starting points
+that reach the same attractor form a basin. At a smooth spatial boundary,
+the gradient runs along the boundary and has zero normal flux. For a
+stationary nonrelativistic electronic problem the selector can be the
+electron density. The four-component electronic density includes both
+the large and small spinor components. Joint and spacetime analyses
+select the fields and density matrices required for their regime.
+
+## Follow molecular assembly
+
+Identify the atomic or ionic terms at large separation, then follow the
+states as the fragments approach. If the preparation treats all members
+of an exactly degenerate multiplet equally, an equal-weight ensemble
+restores the symmetry of that multiplet. Combine its state RDMs before
+constructing the selector. Use the RDMs of that same state or ensemble
+for regional observables, including pair contributions.
+
+## Use AIM with a QC program
+
+The program guides describe the applicable input-deck options for WFX
+export, AIM-H5 export, and hosted analysis. Planned feedback will let
+a host use regional orbital overlaps to guide a GASSCF active space.
+CASSCF is the case with one active subspace and full configuration
+interaction within it. Keep the state and native molecular result so
+the independent AIM result and the basin sum can both be checked.
+
+AIM is free software under MIT. Text and figures are CC BY 4.0, Eric Brown.

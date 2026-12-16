@@ -1,0 +1,8 @@
+# AIM | Atoms in Molecules
+
+ecbrown/aim is an ISO C17 library for real-space partitioning of quantum states and the calculation of atomic and interatomic properties.
+
+=> guide.gmi Read the AIM text guide
+=> https://github.com/ecbrown/aim/tree/dev-0.0.1 Development source
+=> https://ecbrown.github.io/aim/manual/ Illustrated manual
+=> https://ftp.ericcbrown.com/pub/aim/zoo/aim/tests/ AIM Test Zoo

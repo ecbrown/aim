@@ -142,7 +142,9 @@ figure, pre { break-inside: avoid; }
 figure</a></li>
 <li><a href="#sec-build" id="toc-sec-build"><span class="toc-section-number">3</span> Build and call the library</a>
 <ul>
-<li><a href="#_core_calling_signatures" id="toc-_core_calling_signatures"><span class="toc-section-number">3.1</span> Core calling signatures</a></li>
+<li><a href="#_request_aim_analysis_in_a_host_input_deck" id="toc-_request_aim_analysis_in_a_host_input_deck"><span class="toc-section-number">3.1</span> Request AIM analysis in a host
+input deck</a></li>
+<li><a href="#_core_calling_signatures" id="toc-_core_calling_signatures"><span class="toc-section-number">3.2</span> Core calling signatures</a></li>
 </ul></li>
 <li><a href="#sec-input" id="toc-sec-input"><span class="toc-section-number">4</span> Supply a wavefunction or a
 density</a>
@@ -173,11 +175,13 @@ Role of AI Tooling</a>
 <li><a href="#sec-selector-chalkboard" id="toc-sec-selector-chalkboard"><span class="toc-section-number">10</span> How the selector defines basin
 boundaries</a>
 <ul>
-<li><a href="#_the_field_and_the_fields_field_underbracketed_lagrangians" id="toc-_the_field_and_the_fields_field_underbracketed_lagrangians"><span class="toc-section-number">10.1</span> &quot;The Field and the Field’s Field&quot;
+<li><a href="#_follow_molecular_assembly_from_separated_atoms" id="toc-_follow_molecular_assembly_from_separated_atoms"><span class="toc-section-number">10.1</span> Follow molecular assembly from
+separated atoms</a></li>
+<li><a href="#_the_field_and_the_fields_field_underbracketed_lagrangians" id="toc-_the_field_and_the_fields_field_underbracketed_lagrangians"><span class="toc-section-number">10.2</span> &quot;The Field and the Field’s Field&quot;
 &amp; Underbracketed Lagrangians</a></li>
-<li><a href="#_space_space_time_spacetime_spacetime_time" id="toc-_space_space_time_spacetime_spacetime_time"><span class="toc-section-number">10.2</span> Space, Space &amp; Time,
+<li><a href="#_space_space_time_spacetime_spacetime_time" id="toc-_space_space_time_spacetime_spacetime_time"><span class="toc-section-number">10.3</span> Space, Space &amp; Time,
 Spacetime, &amp; Spacetime &amp; Time</a></li>
-<li><a href="#_side_by_side_derivation_schrödinger_vs_dirac_on_h2_hd" id="toc-_side_by_side_derivation_schrödinger_vs_dirac_on_h2_hd"><span class="toc-section-number">10.3</span> Side-by-Side Derivation:
+<li><a href="#_side_by_side_derivation_schrödinger_vs_dirac_on_h2_hd" id="toc-_side_by_side_derivation_schrödinger_vs_dirac_on_h2_hd"><span class="toc-section-number">10.4</span> Side-by-Side Derivation:
 Schrödinger vs Dirac on H<sub>2</sub><sup>+</sup> &amp;
 HD<sup>+</sup></a></li>
 </ul></li>
@@ -570,6 +574,17 @@ The same operation in component form is
 Use this equality to check that a displayed normal and a displayed flux
 refer to the same field and orientation.</p>
 <h1 data-number="3" id="sec-build"><span class="header-section-number">3</span> Build and call the library</h1>
+<p>Most of
+<code>aim’s numerical functionality is available with a C17 compiler and the platform’s standard C and math libraries. A quantum chemistry program can compile the hosted `aim.c</code>
+and <code>aim.h</code> into its own executable and call AIM directly on
+the wavefunction, density matrices, or field it already holds in memory.
+C++, Fortran through <code>ISO_C_BINDING</code>, and scripting-language
+bindings all use the same C ABI. Match the host’s integer widths, array
+layout, and ownership rules when passing data. Optional BLAS and HDF5
+add accelerated arithmetic and file interchange.</p>
+<p><code>aim</code> is free software under the MIT License. The hosted
+files carry the MIT notice. Each host program retains its own license
+and notices.</p>
 <p>Build out of source using a C17 compiler
 (<code>-std=c17 -Werror=vla -ffp-contract=off</code>), CMake 3.20 or
 newer, and the platform’s native threads (<code>ILP64</code> default
@@ -627,42 +642,87 @@ hook allows a host to use its own worker pool.</p>
 <code>cmake/aim_c_only.cmake</code> with
 <code>cmake -C cmake/aim_c_only.cmake -S . -B build-c</code>. The normal
 build keeps the available OpenMP and BLAS libraries enabled.</p>
-<h2 data-number="3.1" id="_core_calling_signatures"><span class="header-section-number">3.1</span> Core calling signatures</h2>
+<p>If you already have the hosted pair, compile the C object in the host
+build. This command uses the built-in numerical routines.</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cc</span> <span class="at">-std</span><span class="op">=</span>c17 <span class="at">-O2</span> <span class="at">-Werror</span><span class="op">=</span>vla <span class="at">-ffp-contract</span><span class="op">=</span>off <span class="at">-c</span> aim.c</span></code></pre></div>
+<h2 data-number="3.1" id="_request_aim_analysis_in_a_host_input_deck"><span class="header-section-number">3.1</span> Request AIM analysis in a host
+input deck</h2>
+<p>Start from the host’s input for the state and observable. Use the
+corresponding program guide to request an in-process AIM analysis or a
+state archive where the bridge supports it. For example, the standard
+DIRAC bridge accepts <code>.AIM FULL</code> and <code>.WFX</code> under
+<code>**PROPERTIES</code> for the full four-component density. Its
+<code>.AIM LARGE</code> test explicitly exercises the large-component
+approximation. For a multistate calculation, specify the roots and
+weights and request the state identifiers, spin and symmetry labels, and
+the RDMs required by the observable. Keep the native molecular result
+from the same calculation so the independent AIM molecular result and
+regional sum can each be checked against it.</p>
+<p>Each host integration has four parts, with support recorded in its
+program guide.</p>
+<ol type="1">
+<li><p><strong>WFX export</strong> writes a portable wavefunction for
+the states and representations that WFX can carry.</p></li>
+<li><p><strong>AIM-H5 export</strong> preserves structured state and RDM
+data where the host and its build support HDF5. A native field can also
+be archived in AIM-H5 when the bridge provides its
+representation.</p></li>
+<li><p><strong>Hosted analysis</strong> links the C17 code into the QC
+program so it can evaluate AIM quantities on native data during the
+run.</p></li>
+<li><p><strong>Planned feedback to the solver</strong> returns an AIM
+result to the calling program to inform a later calculation step. One
+example is proposing a GASSCF active space from the overlaps of
+candidate orbitals with selected AIM basins. The host applies its
+symmetry, spin, and occupation constraints before using the
+proposal.</p></li>
+</ol>
+<p>The existing AIM active-space tool measures orbital overlap within
+the basins, so the program can identify orbitals concentrated on atoms
+or regions of chemical interest. GASSCF supports multiple active
+subspaces with different occupation constraints. This accommodates
+different valence and correlation patterns across the periodic table,
+including heavy elements when the electronic-structure method and basis
+are appropriate. CASSCF is the single-active-subspace case with all
+configurations of the active electrons in the active orbitals allowed.
+The planned solver feedback uses these same ingredients as the existing
+standalone analysis.</p>
+<h2 data-number="3.2" id="_core_calling_signatures"><span class="header-section-number">3.2</span> Core calling signatures</h2>
 <p>The build takes these declarations from
 <code>include/aim.h</code>.</p>
-<div class="sourceCode" id="cb2"><pre class="sourceCode c"><code class="sourceCode c"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>AIM_API aim_ctx <span class="op">*</span>aim_ctx_create<span class="op">(</span><span class="dt">int32_t</span> backend<span class="op">,</span> <span class="dt">int32_t</span> n_threads<span class="op">);</span></span>
-<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>AIM_API <span class="dt">void</span>       aim_ctx_destroy<span class="op">(</span>aim_ctx <span class="op">*</span>ctx<span class="op">);</span></span>
-<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>AIM_API aim_wfn <span class="op">*</span>aim_wfn_load_file<span class="op">(</span></span>
-<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">char</span> <span class="op">*</span>path<span class="op">,</span></span>
-<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> <span class="op">*</span>format_out<span class="op">,</span></span>
-<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">double</span> <span class="op">*</span>ortho_err_out<span class="op">,</span></span>
-<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> <span class="op">*</span>perm_repaired_out<span class="op">,</span></span>
-<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> <span class="op">*</span>status_out<span class="op">);</span></span>
-<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a>AIM_API <span class="dt">void</span>    aim_wfn_destroy<span class="op">(</span>aim_wfn <span class="op">*</span>wfn<span class="op">);</span></span>
-<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb2-14"><a href="#cb2-14" aria-hidden="true" tabindex="-1"></a>AIM_API <span class="dt">int32_t</span> aim_search_critical_points<span class="op">(</span></span>
-<span id="cb2-15"><a href="#cb2-15" aria-hidden="true" tabindex="-1"></a>    aim_ctx <span class="op">*</span>ctx<span class="op">,</span></span>
-<span id="cb2-16"><a href="#cb2-16" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> aim_wfn <span class="op">*</span>wfn<span class="op">,</span></span>
-<span id="cb2-17"><a href="#cb2-17" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> aim_cp_search_options <span class="op">*</span>options<span class="op">,</span></span>
-<span id="cb2-18"><a href="#cb2-18" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> max_cps<span class="op">,</span></span>
-<span id="cb2-19"><a href="#cb2-19" aria-hidden="true" tabindex="-1"></a>    aim_cp <span class="op">*</span>cps_out<span class="op">,</span></span>
-<span id="cb2-20"><a href="#cb2-20" aria-hidden="true" tabindex="-1"></a>    aim_cp_search_report <span class="op">*</span>report<span class="op">);</span></span>
-<span id="cb2-21"><a href="#cb2-21" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb2-22"><a href="#cb2-22" aria-hidden="true" tabindex="-1"></a>AIM_API <span class="dt">int32_t</span> aim_integrate_density_basins<span class="op">(</span></span>
-<span id="cb2-23"><a href="#cb2-23" aria-hidden="true" tabindex="-1"></a>    aim_ctx <span class="op">*</span>ctx<span class="op">,</span></span>
-<span id="cb2-24"><a href="#cb2-24" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> aim_wfn <span class="op">*</span>wfn<span class="op">,</span></span>
-<span id="cb2-25"><a href="#cb2-25" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> aim_cp_search_options <span class="op">*</span>options<span class="op">,</span></span>
-<span id="cb2-26"><a href="#cb2-26" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> n_theta<span class="op">,</span></span>
-<span id="cb2-27"><a href="#cb2-27" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> n_phi<span class="op">,</span></span>
-<span id="cb2-28"><a href="#cb2-28" aria-hidden="true" tabindex="-1"></a>    <span class="dt">double</span> tol_N<span class="op">,</span></span>
-<span id="cb2-29"><a href="#cb2-29" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int64_t</span> max_rays<span class="op">,</span></span>
-<span id="cb2-30"><a href="#cb2-30" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> max_basins<span class="op">,</span></span>
-<span id="cb2-31"><a href="#cb2-31" aria-hidden="true" tabindex="-1"></a>    aim_atom_result <span class="op">*</span>basins_out<span class="op">,</span>       <span class="co">/* [max_basins] */</span></span>
-<span id="cb2-32"><a href="#cb2-32" aria-hidden="true" tabindex="-1"></a>    aim_basin_report <span class="op">*</span>reports_out<span class="op">,</span>     <span class="co">/* [max_basins], may be NULL */</span></span>
-<span id="cb2-33"><a href="#cb2-33" aria-hidden="true" tabindex="-1"></a>    aim_density_basins_report <span class="op">*</span>report<span class="op">);</span></span></code></pre></div>
+<div class="sourceCode" id="cb3"><pre class="sourceCode c"><code class="sourceCode c"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a>AIM_API aim_ctx <span class="op">*</span>aim_ctx_create<span class="op">(</span><span class="dt">int32_t</span> backend<span class="op">,</span> <span class="dt">int32_t</span> n_threads<span class="op">);</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>AIM_API <span class="dt">void</span>       aim_ctx_destroy<span class="op">(</span>aim_ctx <span class="op">*</span>ctx<span class="op">);</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>AIM_API aim_wfn <span class="op">*</span>aim_wfn_load_file<span class="op">(</span></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">char</span> <span class="op">*</span>path<span class="op">,</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> <span class="op">*</span>format_out<span class="op">,</span></span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">double</span> <span class="op">*</span>ortho_err_out<span class="op">,</span></span>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> <span class="op">*</span>perm_repaired_out<span class="op">,</span></span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> <span class="op">*</span>status_out<span class="op">);</span></span>
+<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a>AIM_API <span class="dt">void</span>    aim_wfn_destroy<span class="op">(</span>aim_wfn <span class="op">*</span>wfn<span class="op">);</span></span>
+<span id="cb3-13"><a href="#cb3-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-14"><a href="#cb3-14" aria-hidden="true" tabindex="-1"></a>AIM_API <span class="dt">int32_t</span> aim_search_critical_points<span class="op">(</span></span>
+<span id="cb3-15"><a href="#cb3-15" aria-hidden="true" tabindex="-1"></a>    aim_ctx <span class="op">*</span>ctx<span class="op">,</span></span>
+<span id="cb3-16"><a href="#cb3-16" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> aim_wfn <span class="op">*</span>wfn<span class="op">,</span></span>
+<span id="cb3-17"><a href="#cb3-17" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> aim_cp_search_options <span class="op">*</span>options<span class="op">,</span></span>
+<span id="cb3-18"><a href="#cb3-18" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> max_cps<span class="op">,</span></span>
+<span id="cb3-19"><a href="#cb3-19" aria-hidden="true" tabindex="-1"></a>    aim_cp <span class="op">*</span>cps_out<span class="op">,</span></span>
+<span id="cb3-20"><a href="#cb3-20" aria-hidden="true" tabindex="-1"></a>    aim_cp_search_report <span class="op">*</span>report<span class="op">);</span></span>
+<span id="cb3-21"><a href="#cb3-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-22"><a href="#cb3-22" aria-hidden="true" tabindex="-1"></a>AIM_API <span class="dt">int32_t</span> aim_integrate_density_basins<span class="op">(</span></span>
+<span id="cb3-23"><a href="#cb3-23" aria-hidden="true" tabindex="-1"></a>    aim_ctx <span class="op">*</span>ctx<span class="op">,</span></span>
+<span id="cb3-24"><a href="#cb3-24" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> aim_wfn <span class="op">*</span>wfn<span class="op">,</span></span>
+<span id="cb3-25"><a href="#cb3-25" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> aim_cp_search_options <span class="op">*</span>options<span class="op">,</span></span>
+<span id="cb3-26"><a href="#cb3-26" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> n_theta<span class="op">,</span></span>
+<span id="cb3-27"><a href="#cb3-27" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> n_phi<span class="op">,</span></span>
+<span id="cb3-28"><a href="#cb3-28" aria-hidden="true" tabindex="-1"></a>    <span class="dt">double</span> tol_N<span class="op">,</span></span>
+<span id="cb3-29"><a href="#cb3-29" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int64_t</span> max_rays<span class="op">,</span></span>
+<span id="cb3-30"><a href="#cb3-30" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> max_basins<span class="op">,</span></span>
+<span id="cb3-31"><a href="#cb3-31" aria-hidden="true" tabindex="-1"></a>    aim_atom_result <span class="op">*</span>basins_out<span class="op">,</span>       <span class="co">/* [max_basins] */</span></span>
+<span id="cb3-32"><a href="#cb3-32" aria-hidden="true" tabindex="-1"></a>    aim_basin_report <span class="op">*</span>reports_out<span class="op">,</span>     <span class="co">/* [max_basins], may be NULL */</span></span>
+<span id="cb3-33"><a href="#cb3-33" aria-hidden="true" tabindex="-1"></a>    aim_density_basins_report <span class="op">*</span>report<span class="op">);</span></span></code></pre></div>
 <h1 data-number="4" id="sec-input"><span class="header-section-number">4</span> Supply a wavefunction or a
 density</h1>
 <p><code>aim_wfn_load_file</code> recognizes classic WFN, Wide-WFN, and
@@ -761,72 +821,72 @@ of rank 3 and signature
 The C code reports its own result and local test. The analytic
 calculation gives an independent check. This state is a Gaussian model
 of one electron.</p>
-<div class="sourceCode" id="cb3"><pre class="sourceCode c"><code class="sourceCode c"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co">/*</span></span>
-<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="co"> * Copyright (C) 2026 Eric Brown</span></span>
-<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="co"> */</span></span>
-<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&quot;aim.h&quot;</span></span>
-<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;inttypes.h&gt;</span></span>
-<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;stdio.h&gt;</span></span>
-<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a><span class="dt">int</span> main<span class="op">(</span><span class="dt">void</span><span class="op">)</span></span>
-<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a><span class="op">{</span></span>
-<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> nuclear_charge<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
-<span id="cb3-13"><a href="#cb3-13" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> center<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">0.0</span><span class="op">,</span> <span class="fl">0.0</span><span class="op">,</span> <span class="fl">0.0</span><span class="op">};</span></span>
-<span id="cb3-14"><a href="#cb3-14" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> shell_center<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="dv">0</span><span class="op">};</span></span>
-<span id="cb3-15"><a href="#cb3-15" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> angular_momentum<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="dv">0</span><span class="op">};</span></span>
-<span id="cb3-16"><a href="#cb3-16" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> primitives_per_shell<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="dv">1</span><span class="op">};</span></span>
-<span id="cb3-17"><a href="#cb3-17" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> exponent<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
-<span id="cb3-18"><a href="#cb3-18" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> contraction<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
-<span id="cb3-19"><a href="#cb3-19" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> occupation<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
-<span id="cb3-20"><a href="#cb3-20" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> orbital_coefficient<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
-<span id="cb3-21"><a href="#cb3-21" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb3-22"><a href="#cb3-22" aria-hidden="true" tabindex="-1"></a>    aim_ctx <span class="op">*</span>context <span class="op">=</span> aim_ctx_create<span class="op">(</span>AIM_EXEC_OSTHREAD<span class="op">,</span> <span class="dv">0</span><span class="op">);</span> <span class="co">/* 0: every processor */</span></span>
-<span id="cb3-23"><a href="#cb3-23" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>context <span class="op">==</span> NULL<span class="op">)</span> <span class="op">{</span></span>
-<span id="cb3-24"><a href="#cb3-24" aria-hidden="true" tabindex="-1"></a>        fprintf<span class="op">(</span>stderr<span class="op">,</span> <span class="st">&quot;Could not create a AIM context.</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">);</span></span>
-<span id="cb3-25"><a href="#cb3-25" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> <span class="dv">1</span><span class="op">;</span></span>
-<span id="cb3-26"><a href="#cb3-26" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
-<span id="cb3-27"><a href="#cb3-27" aria-hidden="true" tabindex="-1"></a>    aim_wfn <span class="op">*</span>wavefunction <span class="op">=</span> aim_wfn_create_gto<span class="op">(</span></span>
-<span id="cb3-28"><a href="#cb3-28" aria-hidden="true" tabindex="-1"></a>        <span class="dv">1</span><span class="op">,</span> nuclear_charge<span class="op">,</span> center<span class="op">,</span> <span class="dv">1</span><span class="op">,</span> shell_center<span class="op">,</span> angular_momentum<span class="op">,</span></span>
-<span id="cb3-29"><a href="#cb3-29" aria-hidden="true" tabindex="-1"></a>        primitives_per_shell<span class="op">,</span> exponent<span class="op">,</span> contraction<span class="op">,</span> <span class="dv">0</span><span class="op">,</span> <span class="dv">1</span><span class="op">,</span> <span class="dv">1</span><span class="op">,</span> occupation<span class="op">,</span></span>
-<span id="cb3-30"><a href="#cb3-30" aria-hidden="true" tabindex="-1"></a>        orbital_coefficient<span class="op">);</span></span>
-<span id="cb3-31"><a href="#cb3-31" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>wavefunction <span class="op">==</span> NULL<span class="op">)</span> <span class="op">{</span></span>
-<span id="cb3-32"><a href="#cb3-32" aria-hidden="true" tabindex="-1"></a>        fprintf<span class="op">(</span>stderr<span class="op">,</span> <span class="st">&quot;Could not construct the one-electron Gaussian state.</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">);</span></span>
-<span id="cb3-33"><a href="#cb3-33" aria-hidden="true" tabindex="-1"></a>        aim_ctx_destroy<span class="op">(</span>context<span class="op">);</span></span>
-<span id="cb3-34"><a href="#cb3-34" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> <span class="dv">1</span><span class="op">;</span></span>
-<span id="cb3-35"><a href="#cb3-35" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
-<span id="cb3-36"><a href="#cb3-36" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb3-37"><a href="#cb3-37" aria-hidden="true" tabindex="-1"></a>    aim_cp points<span class="op">[</span><span class="dv">8</span><span class="op">];</span></span>
-<span id="cb3-38"><a href="#cb3-38" aria-hidden="true" tabindex="-1"></a>    aim_cp_search_report report <span class="op">=</span> <span class="op">{</span><span class="dv">0</span><span class="op">};</span></span>
-<span id="cb3-39"><a href="#cb3-39" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> status <span class="op">=</span> aim_search_critical_points<span class="op">(</span></span>
-<span id="cb3-40"><a href="#cb3-40" aria-hidden="true" tabindex="-1"></a>        context<span class="op">,</span> wavefunction<span class="op">,</span> NULL<span class="op">,</span> <span class="dv">8</span><span class="op">,</span> points<span class="op">,</span> <span class="op">&amp;</span>report<span class="op">);</span></span>
-<span id="cb3-41"><a href="#cb3-41" aria-hidden="true" tabindex="-1"></a>    printf<span class="op">(</span><span class="st">&quot;status=%&quot;</span> PRId32 <span class="st">&quot; flags=0x%&quot;</span> PRIx32 <span class="st">&quot; found=%&quot;</span> PRId32</span>
-<span id="cb3-42"><a href="#cb3-42" aria-hidden="true" tabindex="-1"></a>           <span class="st">&quot; written=%&quot;</span> PRId32 <span class="st">&quot; euler=%&quot;</span> PRId32 <span class="st">&quot;</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">,</span> status<span class="op">,</span></span>
-<span id="cb3-43"><a href="#cb3-43" aria-hidden="true" tabindex="-1"></a>           <span class="op">(</span><span class="dt">uint32_t</span><span class="op">)</span>report<span class="op">.</span>status_flags<span class="op">,</span> report<span class="op">.</span>n_found<span class="op">,</span> report<span class="op">.</span>n_written<span class="op">,</span></span>
-<span id="cb3-44"><a href="#cb3-44" aria-hidden="true" tabindex="-1"></a>           report<span class="op">.</span>euler<span class="op">);</span></span>
-<span id="cb3-45"><a href="#cb3-45" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb3-46"><a href="#cb3-46" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int</span> has_results <span class="op">=</span> status <span class="op">==</span> AIM_OK <span class="op">||</span> status <span class="op">==</span> AIM_ERR_RANGE <span class="op">||</span></span>
-<span id="cb3-47"><a href="#cb3-47" aria-hidden="true" tabindex="-1"></a>                            status <span class="op">==</span> AIM_ERR_CONVERGE<span class="op">;</span></span>
-<span id="cb3-48"><a href="#cb3-48" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>has_results <span class="op">&amp;&amp;</span></span>
-<span id="cb3-49"><a href="#cb3-49" aria-hidden="true" tabindex="-1"></a>        <span class="op">!(</span>report<span class="op">.</span>status_flags <span class="op">&amp;</span> AIM_CPS_SOURCE_FAILED<span class="op">))</span> <span class="op">{</span></span>
-<span id="cb3-50"><a href="#cb3-50" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> <span class="op">(</span><span class="dt">int32_t</span> i <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> i <span class="op">&lt;</span> report<span class="op">.</span>n_written<span class="op">;</span> <span class="op">++</span>i<span class="op">)</span> <span class="op">{</span></span>
-<span id="cb3-51"><a href="#cb3-51" aria-hidden="true" tabindex="-1"></a>            <span class="dt">const</span> aim_cp <span class="op">*</span>point <span class="op">=</span> <span class="op">&amp;</span>points<span class="op">[</span>i<span class="op">];</span></span>
-<span id="cb3-52"><a href="#cb3-52" aria-hidden="true" tabindex="-1"></a>            printf<span class="op">(</span><span class="st">&quot;type=%&quot;</span> PRId32 <span class="st">&quot; xyz=(</span><span class="sc">%.8f</span><span class="st">, </span><span class="sc">%.8f</span><span class="st">, </span><span class="sc">%.8f</span><span class="st">) rho=</span><span class="sc">%.8g</span><span class="st">&quot;</span></span>
-<span id="cb3-53"><a href="#cb3-53" aria-hidden="true" tabindex="-1"></a>                   <span class="st">&quot; local_test_passed=%&quot;</span> PRId32 <span class="st">&quot;</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">,</span> point<span class="op">-&gt;</span>type<span class="op">,</span></span>
-<span id="cb3-54"><a href="#cb3-54" aria-hidden="true" tabindex="-1"></a>                   point<span class="op">-&gt;</span>xyz<span class="op">[</span><span class="dv">0</span><span class="op">],</span> point<span class="op">-&gt;</span>xyz<span class="op">[</span><span class="dv">1</span><span class="op">],</span> point<span class="op">-&gt;</span>xyz<span class="op">[</span><span class="dv">2</span><span class="op">],</span> point<span class="op">-&gt;</span>rho<span class="op">,</span></span>
-<span id="cb3-55"><a href="#cb3-55" aria-hidden="true" tabindex="-1"></a>                   point<span class="op">-&gt;</span>local_test_passed<span class="op">);</span></span>
-<span id="cb3-56"><a href="#cb3-56" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
-<span id="cb3-57"><a href="#cb3-57" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
-<span id="cb3-58"><a href="#cb3-58" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb3-59"><a href="#cb3-59" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int</span> passed <span class="op">=</span> status <span class="op">==</span> AIM_OK <span class="op">&amp;&amp;</span> report<span class="op">.</span>status_flags <span class="op">==</span> <span class="dv">0</span> <span class="op">&amp;&amp;</span></span>
-<span id="cb3-60"><a href="#cb3-60" aria-hidden="true" tabindex="-1"></a>                       report<span class="op">.</span>n_written <span class="op">==</span> <span class="dv">1</span> <span class="op">&amp;&amp;</span> report<span class="op">.</span>euler <span class="op">==</span> <span class="dv">1</span> <span class="op">&amp;&amp;</span></span>
-<span id="cb3-61"><a href="#cb3-61" aria-hidden="true" tabindex="-1"></a>                       points<span class="op">[</span><span class="dv">0</span><span class="op">].</span>type <span class="op">==</span> AIM_CP_ATTRACTOR <span class="op">&amp;&amp;</span></span>
-<span id="cb3-62"><a href="#cb3-62" aria-hidden="true" tabindex="-1"></a>                       points<span class="op">[</span><span class="dv">0</span><span class="op">].</span>local_test_passed <span class="op">==</span> <span class="dv">1</span><span class="op">;</span></span>
-<span id="cb3-63"><a href="#cb3-63" aria-hidden="true" tabindex="-1"></a>    aim_wfn_destroy<span class="op">(</span>wavefunction<span class="op">);</span></span>
-<span id="cb3-64"><a href="#cb3-64" aria-hidden="true" tabindex="-1"></a>    aim_ctx_destroy<span class="op">(</span>context<span class="op">);</span></span>
-<span id="cb3-65"><a href="#cb3-65" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> passed <span class="op">?</span> <span class="dv">0</span> <span class="op">:</span> <span class="dv">1</span><span class="op">;</span></span>
-<span id="cb3-66"><a href="#cb3-66" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<div class="sourceCode" id="cb4"><pre class="sourceCode c"><code class="sourceCode c"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="co">/*</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a><span class="co"> * Copyright (C) 2026 Eric Brown</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a><span class="co"> */</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&quot;aim.h&quot;</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;inttypes.h&gt;</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;stdio.h&gt;</span></span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a><span class="dt">int</span> main<span class="op">(</span><span class="dt">void</span><span class="op">)</span></span>
+<span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a><span class="op">{</span></span>
+<span id="cb4-12"><a href="#cb4-12" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> nuclear_charge<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
+<span id="cb4-13"><a href="#cb4-13" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> center<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">0.0</span><span class="op">,</span> <span class="fl">0.0</span><span class="op">,</span> <span class="fl">0.0</span><span class="op">};</span></span>
+<span id="cb4-14"><a href="#cb4-14" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> shell_center<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="dv">0</span><span class="op">};</span></span>
+<span id="cb4-15"><a href="#cb4-15" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> angular_momentum<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="dv">0</span><span class="op">};</span></span>
+<span id="cb4-16"><a href="#cb4-16" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> primitives_per_shell<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="dv">1</span><span class="op">};</span></span>
+<span id="cb4-17"><a href="#cb4-17" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> exponent<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
+<span id="cb4-18"><a href="#cb4-18" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> contraction<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
+<span id="cb4-19"><a href="#cb4-19" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> occupation<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
+<span id="cb4-20"><a href="#cb4-20" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> orbital_coefficient<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
+<span id="cb4-21"><a href="#cb4-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-22"><a href="#cb4-22" aria-hidden="true" tabindex="-1"></a>    aim_ctx <span class="op">*</span>context <span class="op">=</span> aim_ctx_create<span class="op">(</span>AIM_EXEC_OSTHREAD<span class="op">,</span> <span class="dv">0</span><span class="op">);</span> <span class="co">/* 0: every processor */</span></span>
+<span id="cb4-23"><a href="#cb4-23" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>context <span class="op">==</span> NULL<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb4-24"><a href="#cb4-24" aria-hidden="true" tabindex="-1"></a>        fprintf<span class="op">(</span>stderr<span class="op">,</span> <span class="st">&quot;Could not create a AIM context.</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">);</span></span>
+<span id="cb4-25"><a href="#cb4-25" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> <span class="dv">1</span><span class="op">;</span></span>
+<span id="cb4-26"><a href="#cb4-26" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb4-27"><a href="#cb4-27" aria-hidden="true" tabindex="-1"></a>    aim_wfn <span class="op">*</span>wavefunction <span class="op">=</span> aim_wfn_create_gto<span class="op">(</span></span>
+<span id="cb4-28"><a href="#cb4-28" aria-hidden="true" tabindex="-1"></a>        <span class="dv">1</span><span class="op">,</span> nuclear_charge<span class="op">,</span> center<span class="op">,</span> <span class="dv">1</span><span class="op">,</span> shell_center<span class="op">,</span> angular_momentum<span class="op">,</span></span>
+<span id="cb4-29"><a href="#cb4-29" aria-hidden="true" tabindex="-1"></a>        primitives_per_shell<span class="op">,</span> exponent<span class="op">,</span> contraction<span class="op">,</span> <span class="dv">0</span><span class="op">,</span> <span class="dv">1</span><span class="op">,</span> <span class="dv">1</span><span class="op">,</span> occupation<span class="op">,</span></span>
+<span id="cb4-30"><a href="#cb4-30" aria-hidden="true" tabindex="-1"></a>        orbital_coefficient<span class="op">);</span></span>
+<span id="cb4-31"><a href="#cb4-31" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>wavefunction <span class="op">==</span> NULL<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb4-32"><a href="#cb4-32" aria-hidden="true" tabindex="-1"></a>        fprintf<span class="op">(</span>stderr<span class="op">,</span> <span class="st">&quot;Could not construct the one-electron Gaussian state.</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">);</span></span>
+<span id="cb4-33"><a href="#cb4-33" aria-hidden="true" tabindex="-1"></a>        aim_ctx_destroy<span class="op">(</span>context<span class="op">);</span></span>
+<span id="cb4-34"><a href="#cb4-34" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> <span class="dv">1</span><span class="op">;</span></span>
+<span id="cb4-35"><a href="#cb4-35" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb4-36"><a href="#cb4-36" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-37"><a href="#cb4-37" aria-hidden="true" tabindex="-1"></a>    aim_cp points<span class="op">[</span><span class="dv">8</span><span class="op">];</span></span>
+<span id="cb4-38"><a href="#cb4-38" aria-hidden="true" tabindex="-1"></a>    aim_cp_search_report report <span class="op">=</span> <span class="op">{</span><span class="dv">0</span><span class="op">};</span></span>
+<span id="cb4-39"><a href="#cb4-39" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> status <span class="op">=</span> aim_search_critical_points<span class="op">(</span></span>
+<span id="cb4-40"><a href="#cb4-40" aria-hidden="true" tabindex="-1"></a>        context<span class="op">,</span> wavefunction<span class="op">,</span> NULL<span class="op">,</span> <span class="dv">8</span><span class="op">,</span> points<span class="op">,</span> <span class="op">&amp;</span>report<span class="op">);</span></span>
+<span id="cb4-41"><a href="#cb4-41" aria-hidden="true" tabindex="-1"></a>    printf<span class="op">(</span><span class="st">&quot;status=%&quot;</span> PRId32 <span class="st">&quot; flags=0x%&quot;</span> PRIx32 <span class="st">&quot; found=%&quot;</span> PRId32</span>
+<span id="cb4-42"><a href="#cb4-42" aria-hidden="true" tabindex="-1"></a>           <span class="st">&quot; written=%&quot;</span> PRId32 <span class="st">&quot; euler=%&quot;</span> PRId32 <span class="st">&quot;</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">,</span> status<span class="op">,</span></span>
+<span id="cb4-43"><a href="#cb4-43" aria-hidden="true" tabindex="-1"></a>           <span class="op">(</span><span class="dt">uint32_t</span><span class="op">)</span>report<span class="op">.</span>status_flags<span class="op">,</span> report<span class="op">.</span>n_found<span class="op">,</span> report<span class="op">.</span>n_written<span class="op">,</span></span>
+<span id="cb4-44"><a href="#cb4-44" aria-hidden="true" tabindex="-1"></a>           report<span class="op">.</span>euler<span class="op">);</span></span>
+<span id="cb4-45"><a href="#cb4-45" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-46"><a href="#cb4-46" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int</span> has_results <span class="op">=</span> status <span class="op">==</span> AIM_OK <span class="op">||</span> status <span class="op">==</span> AIM_ERR_RANGE <span class="op">||</span></span>
+<span id="cb4-47"><a href="#cb4-47" aria-hidden="true" tabindex="-1"></a>                            status <span class="op">==</span> AIM_ERR_CONVERGE<span class="op">;</span></span>
+<span id="cb4-48"><a href="#cb4-48" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>has_results <span class="op">&amp;&amp;</span></span>
+<span id="cb4-49"><a href="#cb4-49" aria-hidden="true" tabindex="-1"></a>        <span class="op">!(</span>report<span class="op">.</span>status_flags <span class="op">&amp;</span> AIM_CPS_SOURCE_FAILED<span class="op">))</span> <span class="op">{</span></span>
+<span id="cb4-50"><a href="#cb4-50" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> <span class="op">(</span><span class="dt">int32_t</span> i <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> i <span class="op">&lt;</span> report<span class="op">.</span>n_written<span class="op">;</span> <span class="op">++</span>i<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb4-51"><a href="#cb4-51" aria-hidden="true" tabindex="-1"></a>            <span class="dt">const</span> aim_cp <span class="op">*</span>point <span class="op">=</span> <span class="op">&amp;</span>points<span class="op">[</span>i<span class="op">];</span></span>
+<span id="cb4-52"><a href="#cb4-52" aria-hidden="true" tabindex="-1"></a>            printf<span class="op">(</span><span class="st">&quot;type=%&quot;</span> PRId32 <span class="st">&quot; xyz=(</span><span class="sc">%.8f</span><span class="st">, </span><span class="sc">%.8f</span><span class="st">, </span><span class="sc">%.8f</span><span class="st">) rho=</span><span class="sc">%.8g</span><span class="st">&quot;</span></span>
+<span id="cb4-53"><a href="#cb4-53" aria-hidden="true" tabindex="-1"></a>                   <span class="st">&quot; local_test_passed=%&quot;</span> PRId32 <span class="st">&quot;</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">,</span> point<span class="op">-&gt;</span>type<span class="op">,</span></span>
+<span id="cb4-54"><a href="#cb4-54" aria-hidden="true" tabindex="-1"></a>                   point<span class="op">-&gt;</span>xyz<span class="op">[</span><span class="dv">0</span><span class="op">],</span> point<span class="op">-&gt;</span>xyz<span class="op">[</span><span class="dv">1</span><span class="op">],</span> point<span class="op">-&gt;</span>xyz<span class="op">[</span><span class="dv">2</span><span class="op">],</span> point<span class="op">-&gt;</span>rho<span class="op">,</span></span>
+<span id="cb4-55"><a href="#cb4-55" aria-hidden="true" tabindex="-1"></a>                   point<span class="op">-&gt;</span>local_test_passed<span class="op">);</span></span>
+<span id="cb4-56"><a href="#cb4-56" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
+<span id="cb4-57"><a href="#cb4-57" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb4-58"><a href="#cb4-58" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-59"><a href="#cb4-59" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int</span> passed <span class="op">=</span> status <span class="op">==</span> AIM_OK <span class="op">&amp;&amp;</span> report<span class="op">.</span>status_flags <span class="op">==</span> <span class="dv">0</span> <span class="op">&amp;&amp;</span></span>
+<span id="cb4-60"><a href="#cb4-60" aria-hidden="true" tabindex="-1"></a>                       report<span class="op">.</span>n_written <span class="op">==</span> <span class="dv">1</span> <span class="op">&amp;&amp;</span> report<span class="op">.</span>euler <span class="op">==</span> <span class="dv">1</span> <span class="op">&amp;&amp;</span></span>
+<span id="cb4-61"><a href="#cb4-61" aria-hidden="true" tabindex="-1"></a>                       points<span class="op">[</span><span class="dv">0</span><span class="op">].</span>type <span class="op">==</span> AIM_CP_ATTRACTOR <span class="op">&amp;&amp;</span></span>
+<span id="cb4-62"><a href="#cb4-62" aria-hidden="true" tabindex="-1"></a>                       points<span class="op">[</span><span class="dv">0</span><span class="op">].</span>local_test_passed <span class="op">==</span> <span class="dv">1</span><span class="op">;</span></span>
+<span id="cb4-63"><a href="#cb4-63" aria-hidden="true" tabindex="-1"></a>    aim_wfn_destroy<span class="op">(</span>wavefunction<span class="op">);</span></span>
+<span id="cb4-64"><a href="#cb4-64" aria-hidden="true" tabindex="-1"></a>    aim_ctx_destroy<span class="op">(</span>context<span class="op">);</span></span>
+<span id="cb4-65"><a href="#cb4-65" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> passed <span class="op">?</span> <span class="dv">0</span> <span class="op">:</span> <span class="dv">1</span><span class="op">;</span></span>
+<span id="cb4-66"><a href="#cb4-66" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
 <p>Enable the manual and run its reproducibility target as described in
 <a href="#sec-manual-build">Build, Provenance Gate, &amp;
 Maintenance</a>. The sample keeps the returned status, flags and Euler
@@ -1199,89 +1259,89 @@ form built from</p>
 is the Hermite polynomial. It passes when the return value is
 <code>AIM_OK</code>, the mask is zero and every component lies within
 its bound.</p>
-<div class="sourceCode" id="cb4"><pre class="sourceCode c"><code class="sourceCode c"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="co">/*</span></span>
-<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a><span class="co"> * Copyright (C) 2026 Eric Brown</span></span>
-<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a><span class="co"> */</span></span>
-<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&quot;aim.h&quot;</span></span>
-<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;float.h&gt;</span></span>
-<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;inttypes.h&gt;</span></span>
-<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;math.h&gt;</span></span>
-<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;stdio.h&gt;</span></span>
-<span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb4-12"><a href="#cb4-12" aria-hidden="true" tabindex="-1"></a><span class="co">/* The n-th derivative of exp(-2 x^2) is</span></span>
-<span id="cb4-13"><a href="#cb4-13" aria-hidden="true" tabindex="-1"></a><span class="co"> * (-sqrt(2))^n H_n(sqrt(2) x) exp(-2 x^2), with H_n the Hermite polynomial. */</span></span>
-<span id="cb4-14"><a href="#cb4-14" aria-hidden="true" tabindex="-1"></a><span class="dt">static</span> <span class="dt">double</span> gaussian_derivative<span class="op">(</span><span class="dt">int</span> n<span class="op">,</span> <span class="dt">double</span> x<span class="op">)</span></span>
-<span id="cb4-15"><a href="#cb4-15" aria-hidden="true" tabindex="-1"></a><span class="op">{</span></span>
-<span id="cb4-16"><a href="#cb4-16" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> y <span class="op">=</span> sqrt<span class="op">(</span><span class="fl">2.0</span><span class="op">)</span> <span class="op">*</span> x<span class="op">;</span></span>
-<span id="cb4-17"><a href="#cb4-17" aria-hidden="true" tabindex="-1"></a>    <span class="dt">double</span> h_previous <span class="op">=</span> <span class="fl">1.0</span><span class="op">,</span> h <span class="op">=</span> <span class="op">(</span>n <span class="op">&gt;=</span> <span class="dv">1</span><span class="op">)</span> <span class="op">?</span> <span class="fl">2.0</span> <span class="op">*</span> y <span class="op">:</span> <span class="fl">1.0</span><span class="op">;</span></span>
-<span id="cb4-18"><a href="#cb4-18" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> k <span class="op">=</span> <span class="dv">1</span><span class="op">;</span> k <span class="op">&lt;</span> n<span class="op">;</span> <span class="op">++</span>k<span class="op">)</span> <span class="op">{</span></span>
-<span id="cb4-19"><a href="#cb4-19" aria-hidden="true" tabindex="-1"></a>        <span class="dt">const</span> <span class="dt">double</span> next <span class="op">=</span> <span class="fl">2.0</span> <span class="op">*</span> y <span class="op">*</span> h <span class="op">-</span> <span class="fl">2.0</span> <span class="op">*</span> <span class="op">(</span><span class="dt">double</span><span class="op">)</span>k <span class="op">*</span> h_previous<span class="op">;</span></span>
-<span id="cb4-20"><a href="#cb4-20" aria-hidden="true" tabindex="-1"></a>        h_previous <span class="op">=</span> h<span class="op">;</span></span>
-<span id="cb4-21"><a href="#cb4-21" aria-hidden="true" tabindex="-1"></a>        h <span class="op">=</span> next<span class="op">;</span></span>
-<span id="cb4-22"><a href="#cb4-22" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
-<span id="cb4-23"><a href="#cb4-23" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> pow<span class="op">(-</span>sqrt<span class="op">(</span><span class="fl">2.0</span><span class="op">),</span> <span class="op">(</span><span class="dt">double</span><span class="op">)</span>n<span class="op">)</span> <span class="op">*</span> h <span class="op">*</span> exp<span class="op">(-</span><span class="fl">2.0</span> <span class="op">*</span> x <span class="op">*</span> x<span class="op">);</span></span>
-<span id="cb4-24"><a href="#cb4-24" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
-<span id="cb4-25"><a href="#cb4-25" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb4-26"><a href="#cb4-26" aria-hidden="true" tabindex="-1"></a><span class="dt">int</span> main<span class="op">(</span><span class="dt">void</span><span class="op">)</span></span>
-<span id="cb4-27"><a href="#cb4-27" aria-hidden="true" tabindex="-1"></a><span class="op">{</span></span>
-<span id="cb4-28"><a href="#cb4-28" aria-hidden="true" tabindex="-1"></a>    <span class="kw">enum</span> <span class="op">{</span> ORDER <span class="op">=</span> <span class="dv">4</span> <span class="op">};</span></span>
-<span id="cb4-29"><a href="#cb4-29" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> nuclear_charge<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
-<span id="cb4-30"><a href="#cb4-30" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> center<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">0.0</span><span class="op">,</span> <span class="fl">0.0</span><span class="op">,</span> <span class="fl">0.0</span><span class="op">};</span></span>
-<span id="cb4-31"><a href="#cb4-31" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> shell_center<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="dv">0</span><span class="op">};</span></span>
-<span id="cb4-32"><a href="#cb4-32" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> angular_momentum<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="dv">0</span><span class="op">};</span></span>
-<span id="cb4-33"><a href="#cb4-33" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> primitives_per_shell<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="dv">1</span><span class="op">};</span></span>
-<span id="cb4-34"><a href="#cb4-34" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> exponent<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
-<span id="cb4-35"><a href="#cb4-35" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> contraction<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
-<span id="cb4-36"><a href="#cb4-36" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> occupation<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
-<span id="cb4-37"><a href="#cb4-37" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> orbital_coefficient<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
-<span id="cb4-38"><a href="#cb4-38" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> point<span class="op">[</span><span class="dv">3</span><span class="op">]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">0.3</span><span class="op">,</span> <span class="op">-</span><span class="fl">0.2</span><span class="op">,</span> <span class="fl">0.5</span><span class="op">};</span></span>
-<span id="cb4-39"><a href="#cb4-39" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb4-40"><a href="#cb4-40" aria-hidden="true" tabindex="-1"></a>    aim_wfn <span class="op">*</span>wavefunction <span class="op">=</span> aim_wfn_create_gto<span class="op">(</span></span>
-<span id="cb4-41"><a href="#cb4-41" aria-hidden="true" tabindex="-1"></a>        <span class="dv">1</span><span class="op">,</span> nuclear_charge<span class="op">,</span> center<span class="op">,</span> <span class="dv">1</span><span class="op">,</span> shell_center<span class="op">,</span> angular_momentum<span class="op">,</span></span>
-<span id="cb4-42"><a href="#cb4-42" aria-hidden="true" tabindex="-1"></a>        primitives_per_shell<span class="op">,</span> exponent<span class="op">,</span> contraction<span class="op">,</span> <span class="dv">0</span><span class="op">,</span> <span class="dv">1</span><span class="op">,</span> <span class="dv">1</span><span class="op">,</span> occupation<span class="op">,</span></span>
-<span id="cb4-43"><a href="#cb4-43" aria-hidden="true" tabindex="-1"></a>        orbital_coefficient<span class="op">);</span></span>
-<span id="cb4-44"><a href="#cb4-44" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>wavefunction <span class="op">==</span> NULL<span class="op">)</span> <span class="op">{</span></span>
-<span id="cb4-45"><a href="#cb4-45" aria-hidden="true" tabindex="-1"></a>        fprintf<span class="op">(</span>stderr<span class="op">,</span> <span class="st">&quot;Could not construct the one-electron Gaussian state.</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">);</span></span>
-<span id="cb4-46"><a href="#cb4-46" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> <span class="dv">1</span><span class="op">;</span></span>
-<span id="cb4-47"><a href="#cb4-47" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
-<span id="cb4-48"><a href="#cb4-48" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb4-49"><a href="#cb4-49" aria-hidden="true" tabindex="-1"></a>    <span class="dt">double</span> rho<span class="op">[</span>AIM_AO_JET_NCOMP<span class="op">(</span>ORDER<span class="op">)];</span></span>
-<span id="cb4-50"><a href="#cb4-50" aria-hidden="true" tabindex="-1"></a>    <span class="dt">double</span> bound<span class="op">[</span>AIM_AO_JET_NCOMP<span class="op">(</span>ORDER<span class="op">)];</span></span>
-<span id="cb4-51"><a href="#cb4-51" aria-hidden="true" tabindex="-1"></a>    <span class="dt">double</span> estimate<span class="op">[</span>AIM_AO_JET_NCOMP<span class="op">(</span>ORDER<span class="op">)];</span></span>
-<span id="cb4-52"><a href="#cb4-52" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> imprecise <span class="op">=</span> <span class="op">-</span><span class="dv">1</span><span class="op">;</span></span>
-<span id="cb4-53"><a href="#cb4-53" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> status <span class="op">=</span> aim_eval_density_jet<span class="op">(</span></span>
-<span id="cb4-54"><a href="#cb4-54" aria-hidden="true" tabindex="-1"></a>        wavefunction<span class="op">,</span> point<span class="op">,</span> ORDER<span class="op">,</span> rho<span class="op">,</span> bound<span class="op">,</span> estimate<span class="op">,</span> <span class="op">&amp;</span>imprecise<span class="op">);</span></span>
-<span id="cb4-55"><a href="#cb4-55" aria-hidden="true" tabindex="-1"></a>    printf<span class="op">(</span><span class="st">&quot;status=%&quot;</span> PRId32 <span class="st">&quot; imprecise=0x%&quot;</span> PRIx32 <span class="st">&quot;</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">,</span> status<span class="op">,</span></span>
-<span id="cb4-56"><a href="#cb4-56" aria-hidden="true" tabindex="-1"></a>           <span class="op">(</span><span class="dt">uint32_t</span><span class="op">)</span>imprecise<span class="op">);</span></span>
-<span id="cb4-57"><a href="#cb4-57" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb4-58"><a href="#cb4-58" aria-hidden="true" tabindex="-1"></a>    <span class="co">/* Compare every component with the closed form of the worked example. */</span></span>
-<span id="cb4-59"><a href="#cb4-59" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> scale <span class="op">=</span> pow<span class="op">(</span><span class="fl">2.0</span> <span class="op">/</span> acos<span class="op">(-</span><span class="fl">1.0</span><span class="op">),</span> <span class="fl">1.5</span><span class="op">);</span></span>
-<span id="cb4-60"><a href="#cb4-60" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int</span> inside <span class="op">=</span> <span class="dv">0</span><span class="op">,</span> total <span class="op">=</span> <span class="dv">0</span><span class="op">;</span></span>
-<span id="cb4-61"><a href="#cb4-61" aria-hidden="true" tabindex="-1"></a>    <span class="dt">double</span> worst <span class="op">=</span> <span class="fl">0.0</span><span class="op">;</span></span>
-<span id="cb4-62"><a href="#cb4-62" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> lx <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> lx <span class="op">&lt;=</span> ORDER<span class="op">;</span> <span class="op">++</span>lx<span class="op">)</span> <span class="op">{</span></span>
-<span id="cb4-63"><a href="#cb4-63" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> ly <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> lx <span class="op">+</span> ly <span class="op">&lt;=</span> ORDER<span class="op">;</span> <span class="op">++</span>ly<span class="op">)</span> <span class="op">{</span></span>
-<span id="cb4-64"><a href="#cb4-64" aria-hidden="true" tabindex="-1"></a>            <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> lz <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> lx <span class="op">+</span> ly <span class="op">+</span> lz <span class="op">&lt;=</span> ORDER<span class="op">;</span> <span class="op">++</span>lz<span class="op">)</span> <span class="op">{</span></span>
-<span id="cb4-65"><a href="#cb4-65" aria-hidden="true" tabindex="-1"></a>                <span class="dt">const</span> <span class="dt">int</span> c <span class="op">=</span> AIM_AO_JET_INDEX<span class="op">(</span>lx<span class="op">,</span> ly<span class="op">,</span> lz<span class="op">);</span></span>
-<span id="cb4-66"><a href="#cb4-66" aria-hidden="true" tabindex="-1"></a>                <span class="dt">const</span> <span class="dt">double</span> exact <span class="op">=</span> scale <span class="op">*</span> gaussian_derivative<span class="op">(</span>lx<span class="op">,</span> point<span class="op">[</span><span class="dv">0</span><span class="op">])</span> <span class="op">*</span></span>
-<span id="cb4-67"><a href="#cb4-67" aria-hidden="true" tabindex="-1"></a>                                     gaussian_derivative<span class="op">(</span>ly<span class="op">,</span> point<span class="op">[</span><span class="dv">1</span><span class="op">])</span> <span class="op">*</span></span>
-<span id="cb4-68"><a href="#cb4-68" aria-hidden="true" tabindex="-1"></a>                                     gaussian_derivative<span class="op">(</span>lz<span class="op">,</span> point<span class="op">[</span><span class="dv">2</span><span class="op">]);</span></span>
-<span id="cb4-69"><a href="#cb4-69" aria-hidden="true" tabindex="-1"></a>                <span class="dt">const</span> <span class="dt">double</span> error <span class="op">=</span> fabs<span class="op">(</span>rho<span class="op">[</span>c<span class="op">]</span> <span class="op">-</span> exact<span class="op">);</span></span>
-<span id="cb4-70"><a href="#cb4-70" aria-hidden="true" tabindex="-1"></a>                <span class="co">/* The closed form has rounding errors of its own. */</span></span>
-<span id="cb4-71"><a href="#cb4-71" aria-hidden="true" tabindex="-1"></a>                <span class="dt">const</span> <span class="dt">double</span> allowed <span class="op">=</span> bound<span class="op">[</span>c<span class="op">]</span> <span class="op">+</span> <span class="fl">16.0</span> <span class="op">*</span> DBL_EPSILON <span class="op">*</span> fabs<span class="op">(</span>exact<span class="op">);</span></span>
-<span id="cb4-72"><a href="#cb4-72" aria-hidden="true" tabindex="-1"></a>                <span class="op">++</span>total<span class="op">;</span></span>
-<span id="cb4-73"><a href="#cb4-73" aria-hidden="true" tabindex="-1"></a>                <span class="cf">if</span> <span class="op">(</span>error <span class="op">&lt;=</span> allowed<span class="op">)</span> <span class="op">++</span>inside<span class="op">;</span></span>
-<span id="cb4-74"><a href="#cb4-74" aria-hidden="true" tabindex="-1"></a>                <span class="cf">if</span> <span class="op">(</span>bound<span class="op">[</span>c<span class="op">]</span> <span class="op">&gt;</span> <span class="fl">0.0</span> <span class="op">&amp;&amp;</span> error <span class="op">/</span> bound<span class="op">[</span>c<span class="op">]</span> <span class="op">&gt;</span> worst<span class="op">)</span> worst <span class="op">=</span> error <span class="op">/</span> bound<span class="op">[</span>c<span class="op">];</span></span>
-<span id="cb4-75"><a href="#cb4-75" aria-hidden="true" tabindex="-1"></a>            <span class="op">}</span></span>
-<span id="cb4-76"><a href="#cb4-76" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
-<span id="cb4-77"><a href="#cb4-77" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
-<span id="cb4-78"><a href="#cb4-78" aria-hidden="true" tabindex="-1"></a>    printf<span class="op">(</span><span class="st">&quot;</span><span class="sc">%d</span><span class="st"> of </span><span class="sc">%d</span><span class="st"> components within their bounds. &quot;</span></span>
-<span id="cb4-79"><a href="#cb4-79" aria-hidden="true" tabindex="-1"></a>           <span class="st">&quot;The largest error is </span><span class="sc">%.2f</span><span class="st"> of its bound.</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">,</span> inside<span class="op">,</span> total<span class="op">,</span> worst<span class="op">);</span></span>
-<span id="cb4-80"><a href="#cb4-80" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb4-81"><a href="#cb4-81" aria-hidden="true" tabindex="-1"></a>    aim_wfn_destroy<span class="op">(</span>wavefunction<span class="op">);</span></span>
-<span id="cb4-82"><a href="#cb4-82" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> <span class="op">(</span>status <span class="op">==</span> AIM_OK <span class="op">&amp;&amp;</span> imprecise <span class="op">==</span> <span class="dv">0</span> <span class="op">&amp;&amp;</span> inside <span class="op">==</span> total<span class="op">)</span> <span class="op">?</span> <span class="dv">0</span> <span class="op">:</span> <span class="dv">1</span><span class="op">;</span></span>
-<span id="cb4-83"><a href="#cb4-83" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<div class="sourceCode" id="cb5"><pre class="sourceCode c"><code class="sourceCode c"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="co">/*</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="co"> * Copyright (C) 2026 Eric Brown</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a><span class="co"> */</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&quot;aim.h&quot;</span></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;float.h&gt;</span></span>
+<span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;inttypes.h&gt;</span></span>
+<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;math.h&gt;</span></span>
+<span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a><span class="pp">#include </span><span class="im">&lt;stdio.h&gt;</span></span>
+<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a><span class="co">/* The n-th derivative of exp(-2 x^2) is</span></span>
+<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a><span class="co"> * (-sqrt(2))^n H_n(sqrt(2) x) exp(-2 x^2), with H_n the Hermite polynomial. */</span></span>
+<span id="cb5-14"><a href="#cb5-14" aria-hidden="true" tabindex="-1"></a><span class="dt">static</span> <span class="dt">double</span> gaussian_derivative<span class="op">(</span><span class="dt">int</span> n<span class="op">,</span> <span class="dt">double</span> x<span class="op">)</span></span>
+<span id="cb5-15"><a href="#cb5-15" aria-hidden="true" tabindex="-1"></a><span class="op">{</span></span>
+<span id="cb5-16"><a href="#cb5-16" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> y <span class="op">=</span> sqrt<span class="op">(</span><span class="fl">2.0</span><span class="op">)</span> <span class="op">*</span> x<span class="op">;</span></span>
+<span id="cb5-17"><a href="#cb5-17" aria-hidden="true" tabindex="-1"></a>    <span class="dt">double</span> h_previous <span class="op">=</span> <span class="fl">1.0</span><span class="op">,</span> h <span class="op">=</span> <span class="op">(</span>n <span class="op">&gt;=</span> <span class="dv">1</span><span class="op">)</span> <span class="op">?</span> <span class="fl">2.0</span> <span class="op">*</span> y <span class="op">:</span> <span class="fl">1.0</span><span class="op">;</span></span>
+<span id="cb5-18"><a href="#cb5-18" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> k <span class="op">=</span> <span class="dv">1</span><span class="op">;</span> k <span class="op">&lt;</span> n<span class="op">;</span> <span class="op">++</span>k<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb5-19"><a href="#cb5-19" aria-hidden="true" tabindex="-1"></a>        <span class="dt">const</span> <span class="dt">double</span> next <span class="op">=</span> <span class="fl">2.0</span> <span class="op">*</span> y <span class="op">*</span> h <span class="op">-</span> <span class="fl">2.0</span> <span class="op">*</span> <span class="op">(</span><span class="dt">double</span><span class="op">)</span>k <span class="op">*</span> h_previous<span class="op">;</span></span>
+<span id="cb5-20"><a href="#cb5-20" aria-hidden="true" tabindex="-1"></a>        h_previous <span class="op">=</span> h<span class="op">;</span></span>
+<span id="cb5-21"><a href="#cb5-21" aria-hidden="true" tabindex="-1"></a>        h <span class="op">=</span> next<span class="op">;</span></span>
+<span id="cb5-22"><a href="#cb5-22" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb5-23"><a href="#cb5-23" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> pow<span class="op">(-</span>sqrt<span class="op">(</span><span class="fl">2.0</span><span class="op">),</span> <span class="op">(</span><span class="dt">double</span><span class="op">)</span>n<span class="op">)</span> <span class="op">*</span> h <span class="op">*</span> exp<span class="op">(-</span><span class="fl">2.0</span> <span class="op">*</span> x <span class="op">*</span> x<span class="op">);</span></span>
+<span id="cb5-24"><a href="#cb5-24" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb5-25"><a href="#cb5-25" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-26"><a href="#cb5-26" aria-hidden="true" tabindex="-1"></a><span class="dt">int</span> main<span class="op">(</span><span class="dt">void</span><span class="op">)</span></span>
+<span id="cb5-27"><a href="#cb5-27" aria-hidden="true" tabindex="-1"></a><span class="op">{</span></span>
+<span id="cb5-28"><a href="#cb5-28" aria-hidden="true" tabindex="-1"></a>    <span class="kw">enum</span> <span class="op">{</span> ORDER <span class="op">=</span> <span class="dv">4</span> <span class="op">};</span></span>
+<span id="cb5-29"><a href="#cb5-29" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> nuclear_charge<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
+<span id="cb5-30"><a href="#cb5-30" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> center<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">0.0</span><span class="op">,</span> <span class="fl">0.0</span><span class="op">,</span> <span class="fl">0.0</span><span class="op">};</span></span>
+<span id="cb5-31"><a href="#cb5-31" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> shell_center<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="dv">0</span><span class="op">};</span></span>
+<span id="cb5-32"><a href="#cb5-32" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> angular_momentum<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="dv">0</span><span class="op">};</span></span>
+<span id="cb5-33"><a href="#cb5-33" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> primitives_per_shell<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="dv">1</span><span class="op">};</span></span>
+<span id="cb5-34"><a href="#cb5-34" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> exponent<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
+<span id="cb5-35"><a href="#cb5-35" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> contraction<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
+<span id="cb5-36"><a href="#cb5-36" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> occupation<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
+<span id="cb5-37"><a href="#cb5-37" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> orbital_coefficient<span class="op">[]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">1.0</span><span class="op">};</span></span>
+<span id="cb5-38"><a href="#cb5-38" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> point<span class="op">[</span><span class="dv">3</span><span class="op">]</span> <span class="op">=</span> <span class="op">{</span><span class="fl">0.3</span><span class="op">,</span> <span class="op">-</span><span class="fl">0.2</span><span class="op">,</span> <span class="fl">0.5</span><span class="op">};</span></span>
+<span id="cb5-39"><a href="#cb5-39" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-40"><a href="#cb5-40" aria-hidden="true" tabindex="-1"></a>    aim_wfn <span class="op">*</span>wavefunction <span class="op">=</span> aim_wfn_create_gto<span class="op">(</span></span>
+<span id="cb5-41"><a href="#cb5-41" aria-hidden="true" tabindex="-1"></a>        <span class="dv">1</span><span class="op">,</span> nuclear_charge<span class="op">,</span> center<span class="op">,</span> <span class="dv">1</span><span class="op">,</span> shell_center<span class="op">,</span> angular_momentum<span class="op">,</span></span>
+<span id="cb5-42"><a href="#cb5-42" aria-hidden="true" tabindex="-1"></a>        primitives_per_shell<span class="op">,</span> exponent<span class="op">,</span> contraction<span class="op">,</span> <span class="dv">0</span><span class="op">,</span> <span class="dv">1</span><span class="op">,</span> <span class="dv">1</span><span class="op">,</span> occupation<span class="op">,</span></span>
+<span id="cb5-43"><a href="#cb5-43" aria-hidden="true" tabindex="-1"></a>        orbital_coefficient<span class="op">);</span></span>
+<span id="cb5-44"><a href="#cb5-44" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="op">(</span>wavefunction <span class="op">==</span> NULL<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb5-45"><a href="#cb5-45" aria-hidden="true" tabindex="-1"></a>        fprintf<span class="op">(</span>stderr<span class="op">,</span> <span class="st">&quot;Could not construct the one-electron Gaussian state.</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">);</span></span>
+<span id="cb5-46"><a href="#cb5-46" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> <span class="dv">1</span><span class="op">;</span></span>
+<span id="cb5-47"><a href="#cb5-47" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb5-48"><a href="#cb5-48" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-49"><a href="#cb5-49" aria-hidden="true" tabindex="-1"></a>    <span class="dt">double</span> rho<span class="op">[</span>AIM_AO_JET_NCOMP<span class="op">(</span>ORDER<span class="op">)];</span></span>
+<span id="cb5-50"><a href="#cb5-50" aria-hidden="true" tabindex="-1"></a>    <span class="dt">double</span> bound<span class="op">[</span>AIM_AO_JET_NCOMP<span class="op">(</span>ORDER<span class="op">)];</span></span>
+<span id="cb5-51"><a href="#cb5-51" aria-hidden="true" tabindex="-1"></a>    <span class="dt">double</span> estimate<span class="op">[</span>AIM_AO_JET_NCOMP<span class="op">(</span>ORDER<span class="op">)];</span></span>
+<span id="cb5-52"><a href="#cb5-52" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int32_t</span> imprecise <span class="op">=</span> <span class="op">-</span><span class="dv">1</span><span class="op">;</span></span>
+<span id="cb5-53"><a href="#cb5-53" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">int32_t</span> status <span class="op">=</span> aim_eval_density_jet<span class="op">(</span></span>
+<span id="cb5-54"><a href="#cb5-54" aria-hidden="true" tabindex="-1"></a>        wavefunction<span class="op">,</span> point<span class="op">,</span> ORDER<span class="op">,</span> rho<span class="op">,</span> bound<span class="op">,</span> estimate<span class="op">,</span> <span class="op">&amp;</span>imprecise<span class="op">);</span></span>
+<span id="cb5-55"><a href="#cb5-55" aria-hidden="true" tabindex="-1"></a>    printf<span class="op">(</span><span class="st">&quot;status=%&quot;</span> PRId32 <span class="st">&quot; imprecise=0x%&quot;</span> PRIx32 <span class="st">&quot;</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">,</span> status<span class="op">,</span></span>
+<span id="cb5-56"><a href="#cb5-56" aria-hidden="true" tabindex="-1"></a>           <span class="op">(</span><span class="dt">uint32_t</span><span class="op">)</span>imprecise<span class="op">);</span></span>
+<span id="cb5-57"><a href="#cb5-57" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-58"><a href="#cb5-58" aria-hidden="true" tabindex="-1"></a>    <span class="co">/* Compare every component with the closed form of the worked example. */</span></span>
+<span id="cb5-59"><a href="#cb5-59" aria-hidden="true" tabindex="-1"></a>    <span class="dt">const</span> <span class="dt">double</span> scale <span class="op">=</span> pow<span class="op">(</span><span class="fl">2.0</span> <span class="op">/</span> acos<span class="op">(-</span><span class="fl">1.0</span><span class="op">),</span> <span class="fl">1.5</span><span class="op">);</span></span>
+<span id="cb5-60"><a href="#cb5-60" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int</span> inside <span class="op">=</span> <span class="dv">0</span><span class="op">,</span> total <span class="op">=</span> <span class="dv">0</span><span class="op">;</span></span>
+<span id="cb5-61"><a href="#cb5-61" aria-hidden="true" tabindex="-1"></a>    <span class="dt">double</span> worst <span class="op">=</span> <span class="fl">0.0</span><span class="op">;</span></span>
+<span id="cb5-62"><a href="#cb5-62" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> lx <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> lx <span class="op">&lt;=</span> ORDER<span class="op">;</span> <span class="op">++</span>lx<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb5-63"><a href="#cb5-63" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> ly <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> lx <span class="op">+</span> ly <span class="op">&lt;=</span> ORDER<span class="op">;</span> <span class="op">++</span>ly<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb5-64"><a href="#cb5-64" aria-hidden="true" tabindex="-1"></a>            <span class="cf">for</span> <span class="op">(</span><span class="dt">int</span> lz <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> lx <span class="op">+</span> ly <span class="op">+</span> lz <span class="op">&lt;=</span> ORDER<span class="op">;</span> <span class="op">++</span>lz<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb5-65"><a href="#cb5-65" aria-hidden="true" tabindex="-1"></a>                <span class="dt">const</span> <span class="dt">int</span> c <span class="op">=</span> AIM_AO_JET_INDEX<span class="op">(</span>lx<span class="op">,</span> ly<span class="op">,</span> lz<span class="op">);</span></span>
+<span id="cb5-66"><a href="#cb5-66" aria-hidden="true" tabindex="-1"></a>                <span class="dt">const</span> <span class="dt">double</span> exact <span class="op">=</span> scale <span class="op">*</span> gaussian_derivative<span class="op">(</span>lx<span class="op">,</span> point<span class="op">[</span><span class="dv">0</span><span class="op">])</span> <span class="op">*</span></span>
+<span id="cb5-67"><a href="#cb5-67" aria-hidden="true" tabindex="-1"></a>                                     gaussian_derivative<span class="op">(</span>ly<span class="op">,</span> point<span class="op">[</span><span class="dv">1</span><span class="op">])</span> <span class="op">*</span></span>
+<span id="cb5-68"><a href="#cb5-68" aria-hidden="true" tabindex="-1"></a>                                     gaussian_derivative<span class="op">(</span>lz<span class="op">,</span> point<span class="op">[</span><span class="dv">2</span><span class="op">]);</span></span>
+<span id="cb5-69"><a href="#cb5-69" aria-hidden="true" tabindex="-1"></a>                <span class="dt">const</span> <span class="dt">double</span> error <span class="op">=</span> fabs<span class="op">(</span>rho<span class="op">[</span>c<span class="op">]</span> <span class="op">-</span> exact<span class="op">);</span></span>
+<span id="cb5-70"><a href="#cb5-70" aria-hidden="true" tabindex="-1"></a>                <span class="co">/* The closed form has rounding errors of its own. */</span></span>
+<span id="cb5-71"><a href="#cb5-71" aria-hidden="true" tabindex="-1"></a>                <span class="dt">const</span> <span class="dt">double</span> allowed <span class="op">=</span> bound<span class="op">[</span>c<span class="op">]</span> <span class="op">+</span> <span class="fl">16.0</span> <span class="op">*</span> DBL_EPSILON <span class="op">*</span> fabs<span class="op">(</span>exact<span class="op">);</span></span>
+<span id="cb5-72"><a href="#cb5-72" aria-hidden="true" tabindex="-1"></a>                <span class="op">++</span>total<span class="op">;</span></span>
+<span id="cb5-73"><a href="#cb5-73" aria-hidden="true" tabindex="-1"></a>                <span class="cf">if</span> <span class="op">(</span>error <span class="op">&lt;=</span> allowed<span class="op">)</span> <span class="op">++</span>inside<span class="op">;</span></span>
+<span id="cb5-74"><a href="#cb5-74" aria-hidden="true" tabindex="-1"></a>                <span class="cf">if</span> <span class="op">(</span>bound<span class="op">[</span>c<span class="op">]</span> <span class="op">&gt;</span> <span class="fl">0.0</span> <span class="op">&amp;&amp;</span> error <span class="op">/</span> bound<span class="op">[</span>c<span class="op">]</span> <span class="op">&gt;</span> worst<span class="op">)</span> worst <span class="op">=</span> error <span class="op">/</span> bound<span class="op">[</span>c<span class="op">];</span></span>
+<span id="cb5-75"><a href="#cb5-75" aria-hidden="true" tabindex="-1"></a>            <span class="op">}</span></span>
+<span id="cb5-76"><a href="#cb5-76" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span></span>
+<span id="cb5-77"><a href="#cb5-77" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb5-78"><a href="#cb5-78" aria-hidden="true" tabindex="-1"></a>    printf<span class="op">(</span><span class="st">&quot;</span><span class="sc">%d</span><span class="st"> of </span><span class="sc">%d</span><span class="st"> components within their bounds. &quot;</span></span>
+<span id="cb5-79"><a href="#cb5-79" aria-hidden="true" tabindex="-1"></a>           <span class="st">&quot;The largest error is </span><span class="sc">%.2f</span><span class="st"> of its bound.</span><span class="sc">\n</span><span class="st">&quot;</span><span class="op">,</span> inside<span class="op">,</span> total<span class="op">,</span> worst<span class="op">);</span></span>
+<span id="cb5-80"><a href="#cb5-80" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-81"><a href="#cb5-81" aria-hidden="true" tabindex="-1"></a>    aim_wfn_destroy<span class="op">(</span>wavefunction<span class="op">);</span></span>
+<span id="cb5-82"><a href="#cb5-82" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> <span class="op">(</span>status <span class="op">==</span> AIM_OK <span class="op">&amp;&amp;</span> imprecise <span class="op">==</span> <span class="dv">0</span> <span class="op">&amp;&amp;</span> inside <span class="op">==</span> total<span class="op">)</span> <span class="op">?</span> <span class="dv">0</span> <span class="op">:</span> <span class="dv">1</span><span class="op">;</span></span>
+<span id="cb5-83"><a href="#cb5-83" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
 <h1 data-number="8" id="sec-render"><span class="header-section-number">8</span> Construct and check a view</h1>
 <p>Use Lengyel’s point-based rigid projective geometric algebra for the
 spatial drawings. In
@@ -1395,7 +1455,32 @@ formulation</a></p>
 Postulate: steepest ascent partitions space by zero-flux ridges
 <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>∇</mi><mi>f</mi><mo>⋅</mo><mi mathvariant="bold-italic">𝒏</mi><mo>=</mo><mn>0</mn></mrow><annotation encoding="application/x-tex">\nabla f \cdot \mathbf{n} = 0</annotation></semantics></math>.</figcaption>
 </figure>
-<h2 data-number="10.1" id="_the_field_and_the_fields_field_underbracketed_lagrangians"><span class="header-section-number">10.1</span> &quot;The Field and the Field’s
+<h2 data-number="10.1" id="_follow_molecular_assembly_from_separated_atoms"><span class="header-section-number">10.1</span> Follow molecular assembly from
+separated atoms</h2>
+<p>At the separated-atom limit, several states can describe the same
+atomic term while differing in their orientation or in the choice of
+basis within a degenerate subspace. A solver can return one such
+component with a direction-dependent density. When the physical
+preparation gives no preference to any component, equal weights across
+the complete degenerate multiplet give a density independent of the
+solver’s basis within that multiplet. For example, the density of one
+resolved magnetic sublevel of an isolated open-shell atom can carry a
+preferred axis. Averaging the complete angular-momentum multiplet
+restores rotational symmetry in the absence of an orienting field. This
+gives a symmetry-consistent starting point for analyzing assembly from
+two or more separated fragments.</p>
+<p>Specify the separated atomic or ionic terms and follow the symmetry,
+spin, and state identities as the fragments approach. Degeneracy can
+lift as the molecule forms. Follow a state selected by the physical
+preparation, or retain a justified ensemble and record its weights. For
+an incoherent ensemble, combine the member RDMs with those weights in a
+common representation, then construct the selector and find its basins.
+Use the same ensemble’s higher-order RDMs for pair and joint
+observables. An orbital optimization with multiple roots can still
+produce different state-specific densities. Record which density defines
+the selector. For coherent dynamics, retain the off-diagonal
+contributions required by the prepared state.</p>
+<h2 data-number="10.2" id="_the_field_and_the_fields_field_underbracketed_lagrangians"><span class="header-section-number">10.2</span> &quot;The Field and the Field’s
 Field&quot; &amp; Underbracketed Lagrangians</h2>
 <p>The matter amplitude
 <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mi>ψ</mi><annotation encoding="application/x-tex">\psi</annotation></semantics></math>
@@ -1436,7 +1521,7 @@ their result. The pointwise API also evaluates candidate quantities such
 as proper density and the mass-weighted multicomponent field. Testing a
 pointwise field or finding a spacetime event is a separate calculation
 from moving-boundary balance.</p>
-<h2 data-number="10.2" id="_space_space_time_spacetime_spacetime_time"><span class="header-section-number">10.2</span> Space, Space &amp; Time,
+<h2 data-number="10.3" id="_space_space_time_spacetime_spacetime_time"><span class="header-section-number">10.3</span> Space, Space &amp; Time,
 Spacetime, &amp; Spacetime &amp; Time</h2>
 <p>AIM-H5 stores the angular and Cartesian geometry of an IAS on a
 spatial slice. At time
@@ -1464,7 +1549,7 @@ to a moving worldtube. The molecular-ion benchmark measures spatial and
 coherent spacetime Hessians. A worldtube action requires time-dependent
 boundary data.</figcaption>
 </figure>
-<h2 data-number="10.3" id="_side_by_side_derivation_schrödinger_vs_dirac_on_h2_hd"><span class="header-section-number">10.3</span> Side-by-Side Derivation:
+<h2 data-number="10.4" id="_side_by_side_derivation_schrödinger_vs_dirac_on_h2_hd"><span class="header-section-number">10.4</span> Side-by-Side Derivation:
 Schrödinger vs Dirac on H<sub>2</sub><sup>+</sup> &amp;
 HD<sup>+</sup></h2>
 <p>At fixed separation and equal point charges, the electronic ground
@@ -1886,15 +1971,15 @@ it.</p>
 An XYZ geometry can seed a calculation. Regional integrals and
 calculation metadata require an output format that represents those
 fields.</p>
-<div class="sourceCode" id="cb5"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> compute seed.xyz <span class="at">--driver</span> internal <span class="at">--cpus</span> 4 <span class="at">--aimh5</span> mol.aimh5</span>
-<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> graph mol.aimh5</span>
-<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> refine mol.aimh5 <span class="at">--basins</span> 1 <span class="at">--finer</span> <span class="at">--aimh5</span> mol_refined.aimh5</span>
-<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> grid mol_refined.aimh5 <span class="at">--field</span> rho <span class="at">--spacing</span> 0.1 <span class="at">--cube</span> rho.cube</span>
-<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> scene mol_refined.aimh5 <span class="at">--format</span> u3d <span class="at">--out</span> mol.u3d</span>
-<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> convert mol_refined.aimh5 mol.wfx</span>
-<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> gasscf mol.aimh5 <span class="at">--basins</span> 0 <span class="at">--cutoff</span> 0.25</span>
-<span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> integrals</span>
-<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> verify mol_refined.aimh5</span></code></pre></div>
+<div class="sourceCode" id="cb6"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> compute seed.xyz <span class="at">--driver</span> internal <span class="at">--cpus</span> 4 <span class="at">--aimh5</span> mol.aimh5</span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> graph mol.aimh5</span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> refine mol.aimh5 <span class="at">--basins</span> 1 <span class="at">--finer</span> <span class="at">--aimh5</span> mol_refined.aimh5</span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> grid mol_refined.aimh5 <span class="at">--field</span> rho <span class="at">--spacing</span> 0.1 <span class="at">--cube</span> rho.cube</span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> scene mol_refined.aimh5 <span class="at">--format</span> u3d <span class="at">--out</span> mol.u3d</span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> convert mol_refined.aimh5 mol.wfx</span>
+<span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> gasscf mol.aimh5 <span class="at">--basins</span> 0 <span class="at">--cutoff</span> 0.25</span>
+<span id="cb6-8"><a href="#cb6-8" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> integrals</span>
+<span id="cb6-9"><a href="#cb6-9" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> verify mol_refined.aimh5</span></code></pre></div>
 <p>Interactive 3D molecular graphs export directly from C17. Use
 <code>aim_scene_export_u3d</code> for a U3D asset,
 <code>aim_scene_export_web_js</code> for the browser canvas, and
@@ -2293,7 +2378,7 @@ lambda)</p></td>
 and manual C sources, public headers, schemas, scientific conventions,
 host specifications, manual formatting inputs and build scripts used by
 this build. Its SHA-256 is
-<code>cdac8e8562dc439be8679caa4742bdca624ec1b872d1ad20c1afb8a700ce349b</code>.</p>
+<code>5af5b8eaf146add46ed63c5fd52e116b10a748c4e5a975fde7724e4493a9ae95</code>.</p>
 <h1 data-number="20" id="_molecular_ion_comparison"><span class="header-section-number">20</span> Molecular-ion comparison</h1>
 <p>Calculations use the same axial field step (0.002 a.u.) and classical
 comparison geometry (2 bohr) for both ions. A dash marks an unavailable
@@ -4354,10 +4439,10 @@ generator hashes the program registry, selector schema, and public
 umbrella header. The provenance tests recompute the tables, guide
 sources, and scenes in a separate build directory and compare their
 digests.</p>
-<div class="sourceCode" id="cb6"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">-S</span> . <span class="at">-B</span> build <span class="at">-G</span> Ninja <span class="at">-DCMAKE_BUILD_TYPE</span><span class="op">=</span>RelWithDebInfo <span class="at">-DAIM_ENABLE_MANUAL</span><span class="op">=</span>ON</span>
-<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">--build</span> build <span class="at">-j</span> 8 <span class="at">--target</span> aim_manual aim_manual_check aim_manual_guides aim_site</span>
-<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build <span class="at">-L</span> quick <span class="at">--output-on-failure</span></span>
-<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build <span class="at">-R</span> <span class="st">&quot;c_conventions|manual_&quot;</span> <span class="at">--output-on-failure</span></span></code></pre></div>
+<div class="sourceCode" id="cb7"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">-S</span> . <span class="at">-B</span> build <span class="at">-G</span> Ninja <span class="at">-DCMAKE_BUILD_TYPE</span><span class="op">=</span>RelWithDebInfo <span class="at">-DAIM_ENABLE_MANUAL</span><span class="op">=</span>ON</span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">--build</span> build <span class="at">-j</span> 8 <span class="at">--target</span> aim_manual aim_manual_check aim_manual_guides aim_site</span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build <span class="at">-L</span> quick <span class="at">--output-on-failure</span></span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build <span class="at">-R</span> <span class="st">&quot;c_conventions|manual_&quot;</span> <span class="at">--output-on-failure</span></span></code></pre></div>
 <p>To include native multicomponent runs, set
 <code>AIM_MANUAL_NEO_RESULTS</code> to the archived
 <code>neo_compare/results.json</code> receipt. It names each native
@@ -4556,6 +4641,14 @@ the supplied triangle mesh. Errors in the mesh geometry require a
 separate check.</p>
 <h1 data-number="89" id="_compare_a_host_result_with_an_aim_calculation"><span class="header-section-number">89</span> Compare a host result with an
 AIM calculation</h1>
+<p>Reconciliation of the seven selected quantum chemistry test suites is
+the acceptance gate for 0.0.1. Record each native case, its exact inputs
+and state, the analysis attempted, and the evidence for its outcome.
+Explain whether a failure comes from AIM, the host, the handoff, or the
+runtime environment. An analysis that the host cannot support needs a
+documented limitation. The public development preview lets users apply
+the existing capabilities and report reproducible results while
+qualification continues.</p>
 <p>For standard DIRAC, ChronusQ, openLOWDIN, BAGEL, PyBERTHA, PySCF, and
 MADNESS, first identify the native state, numerical representation,
 Hamiltonian, operator, and field or perturbation. Compute the molecular
@@ -4639,8 +4732,8 @@ native solver record and choose the Hamiltonian
 <code>nonrelativistic_coulomb</code>, <code>DC</code>, <code>DCG</code>,
 or <code>DCB</code>. Set the three tolerances in the order of the table.
 The energy and tolerances are in hartree.</p>
-<div class="sourceCode" id="cb7"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> verify <span class="at">--qc-energy</span> <span class="st">&quot;</span><span class="va">$operator</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$native_energy</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$tol_molecular</span><span class="st">&quot;</span> <span class="dt">\</span></span>
-<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a>  <span class="st">&quot;</span><span class="va">$tol_regional</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$tol_end_to_end</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$project_and_molecule</span><span class="st">&quot;</span></span></code></pre></div>
+<div class="sourceCode" id="cb8"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> verify <span class="at">--qc-energy</span> <span class="st">&quot;</span><span class="va">$operator</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$native_energy</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$tol_molecular</span><span class="st">&quot;</span> <span class="dt">\</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>  <span class="st">&quot;</span><span class="va">$tol_regional</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$tol_end_to_end</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$project_and_molecule</span><span class="st">&quot;</span></span></code></pre></div>
 <p>The output names the three energies and residuals. A numerical pass
 is evidence for a case whose native output and AIM project have already
 been matched by state, operator, and input. The case receipt retains
@@ -4653,10 +4746,10 @@ field atomic units. The output includes the magnetic-rotation curvature
 alongside the current-moment differences.</p>
 <h1 data-number="90" id="_reproduce_and_read_the_results"><span class="header-section-number">90</span> Reproduce and read the
 results</h1>
-<div class="sourceCode" id="cb8"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_example_h2_iqa$&#39;</span></span>
-<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_basins_h2o(_hosted)?$&#39;</span></span>
-<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_rdm_archive(_hosted)?$&#39;</span></span>
-<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_response_si(_hosted)?$&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb9"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_example_h2_iqa$&#39;</span></span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_basins_h2o(_hosted)?$&#39;</span></span>
+<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_rdm_archive(_hosted)?$&#39;</span></span>
+<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_response_si(_hosted)?$&#39;</span></span></code></pre></div>
 <p>Each command runs one case at a time. A case may use several workers
 internally. The <code>_hosted</code> cases exercise the amalgamated
 library distribution used by host programs. The short suite is a
@@ -4666,9 +4759,9 @@ platform-specific checks have their own evidence.</p>
 result receipts</h1>
 <p>This inventory is generated from CTest’s current
 <code>--show-only=json-v1</code> output. Inventory SHA-256:
-<code>0fe74d6eac83588464133161cbee975c86168b2b06d8cdb63c41c927362072a8</code>.
+<code>de6f9b2178f84903c7bd1daf97a674f5f6a43b2248e6ef487786cc1c0f2af6da</code>.
 Source-manifest SHA-256:
-<code>cdac8e8562dc439be8679caa4742bdca624ec1b872d1ad20c1afb8a700ce349b</code>.</p>
+<code>5af5b8eaf146add46ed63c5fd52e116b10a748c4e5a975fde7724e4493a9ae95</code>.</p>
 <p>Registered cases: 271 (154 modular, 117 hosted-bundle, 117 hosted
 cases with a modular name pair). The generator does not execute tests;
 per-case reproduction uses serial <code>ctest -j1</code>.</p>
@@ -4686,17 +4779,17 @@ source-manifest and inventory SHA-256 values.</p>
 inventory, run the full CTest inventory serially with JUnit output,
 create the sidecar, then configure the manual with both receipt paths
 and the required-signoff option:</p>
-<div class="sourceCode" id="cb9"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">--build</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> --parallel</span>
-<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">--build</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> --target aim_manual_source_lock aim_manual_test_zoo</span>
-<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> -j1 <span class="at">--output-junit</span> <span class="op">&lt;</span>junit.xml<span class="op">&gt;</span></span>
-<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a><span class="op">&lt;</span>aim_manual_gen<span class="op">&gt;</span> --write-test-signoff <span class="dt">\</span></span>
-<span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a>  <span class="op">&lt;</span>build-tree<span class="op">&gt;</span>/zoo/aim/tests/ctest-inventory.json <span class="dt">\</span></span>
-<span id="cb9-6"><a href="#cb9-6" aria-hidden="true" tabindex="-1"></a>  <span class="op">&lt;</span>build-tree<span class="op">&gt;</span>/manual/generated/source-sha256.txt <span class="dt">\</span></span>
-<span id="cb9-7"><a href="#cb9-7" aria-hidden="true" tabindex="-1"></a>  <span class="op">&lt;</span>junit.xml<span class="op">&gt;</span> all <span class="ex">serial</span> <span class="op">&lt;</span>signoff.json<span class="op">&gt;</span></span>
-<span id="cb9-8"><a href="#cb9-8" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">-S</span> . <span class="at">-B</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> <span class="dt">\</span></span>
-<span id="cb9-9"><a href="#cb9-9" aria-hidden="true" tabindex="-1"></a>  <span class="at">-DAIM_MANUAL_CTEST_RECEIPTS</span><span class="op">=&lt;</span>junit.xml<span class="op">&gt;</span> <span class="dt">\</span></span>
-<span id="cb9-10"><a href="#cb9-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">-DAIM_MANUAL_CTEST_SIGNOFF_RECEIPTS</span><span class="op">=&lt;</span>signoff.json<span class="op">&gt;</span> <span class="dt">\</span></span>
-<span id="cb9-11"><a href="#cb9-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">-DAIM_MANUAL_REQUIRE_CTEST_SIGNOFF</span><span class="op">=</span>ON</span></code></pre></div>
+<div class="sourceCode" id="cb10"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">--build</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> --parallel</span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">--build</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> --target aim_manual_source_lock aim_manual_test_zoo</span>
+<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> -j1 <span class="at">--output-junit</span> <span class="op">&lt;</span>junit.xml<span class="op">&gt;</span></span>
+<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a><span class="op">&lt;</span>aim_manual_gen<span class="op">&gt;</span> --write-test-signoff <span class="dt">\</span></span>
+<span id="cb10-5"><a href="#cb10-5" aria-hidden="true" tabindex="-1"></a>  <span class="op">&lt;</span>build-tree<span class="op">&gt;</span>/zoo/aim/tests/ctest-inventory.json <span class="dt">\</span></span>
+<span id="cb10-6"><a href="#cb10-6" aria-hidden="true" tabindex="-1"></a>  <span class="op">&lt;</span>build-tree<span class="op">&gt;</span>/manual/generated/source-sha256.txt <span class="dt">\</span></span>
+<span id="cb10-7"><a href="#cb10-7" aria-hidden="true" tabindex="-1"></a>  <span class="op">&lt;</span>junit.xml<span class="op">&gt;</span> all <span class="ex">serial</span> <span class="op">&lt;</span>signoff.json<span class="op">&gt;</span></span>
+<span id="cb10-8"><a href="#cb10-8" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">-S</span> . <span class="at">-B</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> <span class="dt">\</span></span>
+<span id="cb10-9"><a href="#cb10-9" aria-hidden="true" tabindex="-1"></a>  <span class="at">-DAIM_MANUAL_CTEST_RECEIPTS</span><span class="op">=&lt;</span>junit.xml<span class="op">&gt;</span> <span class="dt">\</span></span>
+<span id="cb10-10"><a href="#cb10-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">-DAIM_MANUAL_CTEST_SIGNOFF_RECEIPTS</span><span class="op">=&lt;</span>signoff.json<span class="op">&gt;</span> <span class="dt">\</span></span>
+<span id="cb10-11"><a href="#cb10-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">-DAIM_MANUAL_REQUIRE_CTEST_SIGNOFF</span><span class="op">=</span>ON</span></code></pre></div>
 <table>
 <colgroup>
 <col style="width: 30%" />
