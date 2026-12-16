@@ -101,7 +101,7 @@ cc -std=c17 -O2 -Werror=vla -ffp-contract=off -c aim.c
 
 === Request AIM analysis in a host input deck
 
-Start from the host's input for the state and observable. Use the corresponding program guide to request an in-process AIM analysis or a state archive where the bridge supports it. For example, the standard DIRAC bridge test adds `.AIM LARGE` and `.WFX` under `**PROPERTIES`. For a multistate calculation, specify the roots and weights and request the state identifiers, spin and symmetry labels, and the RDMs required by the observable. Keep the native molecular result from the same calculation so the independent AIM molecular result and regional sum can each be checked against it.
+Start from the host's input for the state and observable. Use the corresponding program guide to request an in-process AIM analysis or a state archive where the bridge supports it. For example, the standard DIRAC bridge accepts `.AIM FULL` and `.WFX` under `**PROPERTIES` for the full four-component density. Its `.AIM LARGE` test explicitly exercises the large-component approximation. For a multistate calculation, specify the roots and weights and request the state identifiers, spin and symmetry labels, and the RDMs required by the observable. Keep the native molecular result from the same calculation so the independent AIM molecular result and regional sum can each be checked against it.
 
 Each host integration has four parts, with support recorded in its program guide.
 
