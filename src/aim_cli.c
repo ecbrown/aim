@@ -2938,23 +2938,13 @@ static int mcp_state_resolve_path(const char *path, char *resolved, size_t capac
     return 1;
 }
 
-static int32_t mcp_state_load_archive(const char *resolved_path, aim_wfn **wfn_out,
-                                      aim_rdm_archive **archive_out)
+static int32_t mcp_state_load_archive(const char *resolved_path, aim_rdm_archive **archive_out)
 {
-    *wfn_out = cli_load_any_wfn(NULL, resolved_path);
-    *archive_out = NULL;
-    if (!*wfn_out) return AIM_ERR_IO;
-    int32_t rc = aim_wfn_rdm_archive_copy(*wfn_out, archive_out);
-    if (rc != AIM_OK) {
-        aim_wfn_destroy(*wfn_out);
-        *wfn_out = NULL;
-        return rc;
-    }
+    int32_t rc = aim_rdm_archive_load(resolved_path, archive_out);
+    if (rc != AIM_OK) return rc;
     if (aim_rdm_archive_state_count(*archive_out) == 0u) {
         aim_rdm_archive_destroy(*archive_out);
-        aim_wfn_destroy(*wfn_out);
         *archive_out = NULL;
-        *wfn_out = NULL;
         return AIM_ERR_UNSUPPORTED;
     }
     return AIM_OK;
@@ -3175,9 +3165,8 @@ static int mcp_state_tool(const char *id, const char *name, const char *args)
             mcp_state_tool_error(id, error_code, error_message, AIM_ERR_ARG);
             return 1;
         }
-        aim_wfn *catalog_wfn = NULL;
         aim_rdm_archive *catalog = NULL;
-        int32_t rc = mcp_state_load_archive(resolved_path, &catalog_wfn, &catalog);
+        int32_t rc = mcp_state_load_archive(resolved_path, &catalog);
         if (rc != AIM_OK) {
             const char *code = rc == AIM_ERR_UNSUPPORTED ? "state_catalog_unavailable" : "state_catalog_invalid";
             const char *message = rc == AIM_ERR_UNSUPPORTED ? "No archived state catalog is available" :
@@ -3203,29 +3192,29 @@ static int mcp_state_tool(const char *id, const char *name, const char *args)
             const char *message = identity_matches > 1u ? "The exact archived state identity matches multiple records" :
                                   "No archived state matches the exact requested identity";
             aim_rdm_archive_destroy(catalog);
-            aim_wfn_destroy(catalog_wfn);
             mcp_state_tool_error(id, code, message, error_status);
             return 1;
         }
+        aim_wfx_state_identity identity;
         aim_wfn *selected_wfn = aim_wfn_load_wfx_state_identity(resolved_path, &selector, &rc);
-        if (!selected_wfn || rc != AIM_OK) {
+        if (selected_wfn) {
+            rc = aim_wfn_get_wfx_state_identity(selected_wfn, &identity);
+            aim_wfn_destroy(selected_wfn);
+        } else {
+            int32_t spinor_rc = AIM_OK;
+            aim_wfx_4c_density *d = aim_wfx_4c_density_load_state_identity(
+                resolved_path, &selector, &identity, &spinor_rc);
+            if (d || spinor_rc != AIM_ERR_UNSUPPORTED) rc = spinor_rc;
+            aim_wfx_4c_density_destroy(d);
+        }
+        if (rc != AIM_OK) {
             aim_rdm_archive_destroy(catalog);
-            aim_wfn_destroy(catalog_wfn);
-            mcp_state_tool_error(id, rc == AIM_ERR_PARSE ? "ambiguous_state_identity" :
+            mcp_state_tool_error(id, rc == AIM_ERR_PARSE ? "invalid_state_density" :
                                  rc == AIM_ERR_UNSUPPORTED ? "state_density_unavailable" : "state_selection_failed",
-                                 rc == AIM_ERR_PARSE ? "The exact state identity or density link is duplicated" :
+                                 rc == AIM_ERR_PARSE ? "The exact state has an invalid or inconsistent density binding" :
                                  rc == AIM_ERR_UNSUPPORTED ? "The exact state lacks the requested linked density kind" :
                                  "Could not load the exact archived state",
                                  rc);
-            return 1;
-        }
-        aim_wfx_state_identity identity;
-        rc = aim_wfn_get_wfx_state_identity(selected_wfn, &identity);
-        aim_wfn_destroy(selected_wfn);
-        if (rc != AIM_OK) {
-            aim_rdm_archive_destroy(catalog);
-            aim_wfn_destroy(catalog_wfn);
-            mcp_state_tool_error(id, "selected_state_unavailable", "Could not read the selected state's archived metadata", rc);
             return 1;
         }
         aim_rdm_state selected;
@@ -3236,7 +3225,6 @@ static int mcp_state_tool(const char *id, const char *name, const char *args)
         }
         if (!found) {
             aim_rdm_archive_destroy(catalog);
-            aim_wfn_destroy(catalog_wfn);
             mcp_state_tool_error(id, "selected_state_unavailable", "Selected state ID is absent from the archive", AIM_ERR_PARSE);
             return 1;
         }
@@ -3274,7 +3262,6 @@ static int mcp_state_tool(const char *id, const char *name, const char *args)
         mcp_write_state_json(stdout, catalog, &selected);
         fputs("}}}\n", stdout);
         aim_rdm_archive_destroy(catalog);
-        aim_wfn_destroy(catalog_wfn);
         return 1;
     }
 
@@ -3287,9 +3274,8 @@ static int mcp_state_tool(const char *id, const char *name, const char *args)
         mcp_state_tool_error(id, error_code, error_message, AIM_ERR_ARG);
         return 1;
     }
-    aim_wfn *wfn = NULL;
     aim_rdm_archive *archive = NULL;
-    int32_t rc = mcp_state_load_archive(resolved_path, &wfn, &archive);
+    int32_t rc = mcp_state_load_archive(resolved_path, &archive);
     if (rc != AIM_OK) {
         const char *code = rc == AIM_ERR_UNSUPPORTED ? "state_catalog_unavailable" : "state_catalog_invalid";
         const char *message = rc == AIM_ERR_UNSUPPORTED ? "No archived state catalog is available" :
@@ -3300,7 +3286,6 @@ static int mcp_state_tool(const char *id, const char *name, const char *args)
     }
     mcp_state_list_result(id, path, resolved_path, archive);
     aim_rdm_archive_destroy(archive);
-    aim_wfn_destroy(wfn);
     return 1;
 }
 

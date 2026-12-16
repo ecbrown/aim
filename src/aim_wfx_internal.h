@@ -91,8 +91,10 @@ AIM_INTERNAL int32_t aim_wfx_materialize_frame(
     const char *buf, size_t len, int32_t frame_index,
     char **mat_buf_out, size_t *mat_len_out, aim_wfx_frame_meta *meta_out, int32_t *status_out);
 AIM_INTERNAL int32_t aim_wfx_parse_em_extensions(const char *buf, size_t len, aim_em_target *tgt);
-#if defined(AIM_HAVE_HDF5)
 AIM_INTERNAL int32_t aim_wfx_parse_rdm_archive_buffer(const char *buf, aim_rdm_archive **archive_out);
-#endif
+AIM_INTERNAL int32_t aim_wfx_identity_from_archive(const aim_rdm_archive *archive,
+    int32_t preferred_state, int32_t preferred_kind, aim_wfx_state_identity *identity_out);
+AIM_INTERNAL int aim_wfx_state_selector_valid(const aim_wfx_state_selector *selector);
+AIM_INTERNAL int aim_wfx_state_matches(const aim_wfx_state_selector *selector, const aim_rdm_state *state);
 
 #endif /* AIM_WFX_INTERNAL_H */

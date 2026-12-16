@@ -1773,14 +1773,12 @@ static int32_t aim_wfx_parse_rdm_archive(const char *buf, aim_rdm_archive **arch
     return AIM_OK;
 }
 
-#if defined(AIM_HAVE_HDF5)
-int32_t aim_wfx_parse_rdm_archive_buffer(const char *buf, aim_rdm_archive **archive_out)
+AIM_INTERNAL int32_t aim_wfx_parse_rdm_archive_buffer(const char *buf, aim_rdm_archive **archive_out)
 {
     if (!buf || !archive_out) return AIM_ERR_ARG;
     *archive_out = NULL;
     return aim_wfx_parse_rdm_archive(buf, archive_out);
 }
-#endif
 
 static int aim_wfx_identity_copy_text(char *destination, size_t capacity, const char *source)
 {
@@ -1971,7 +1969,7 @@ static int32_t aim_wfx_archive_selected_1rdm(const char *buf, int32_t wfx_state,
     return AIM_OK;
 }
 
-static int32_t aim_wfx_identity_from_archive(const aim_rdm_archive *archive,
+AIM_INTERNAL int32_t aim_wfx_identity_from_archive(const aim_rdm_archive *archive,
                                              int32_t preferred_state, int32_t preferred_kind,
                                              aim_wfx_state_identity *identity_out)
 {
@@ -3144,24 +3142,49 @@ aim_wfn *aim_wfn_load_wfx_state(const char *path, int32_t wfx_state, int32_t den
     return aim_wfn_load_file_selected(path, NULL, NULL, NULL, wfx_state, density_kind, status_out);
 }
 
+AIM_INTERNAL int aim_wfx_state_selector_valid(const aim_wfx_state_selector *selector)
+{
+    if (!selector ||
+        (selector->density_kind != AIM_WFX_DEFAULT_ORBITALS &&
+         selector->density_kind != AIM_WFX_CI_UNRELAXED && selector->density_kind != AIM_WFX_ZVEC_RELAXED)) return 0;
+    if (selector->mode == AIM_WFX_SELECT_STATE_ID) return selector->state_id >= 0;
+    return selector->mode == AIM_WFX_SELECT_NATIVE_ROOT && selector->native_root >= 0 &&
+           (selector->native_root_index_base == 0 || selector->native_root_index_base == 1) &&
+           selector->symmetry && selector->symmetry[0];
+}
+
+int32_t aim_rdm_archive_load(const char *path, aim_rdm_archive **out)
+{
+    if (!out) return AIM_ERR_ARG;
+    *out = NULL;
+    if (!path || !*path) return AIM_ERR_ARG;
+    if (aim_h5_file_has_magic(path)) {
+        int32_t rc = aim_h5_validate_exact_state_path(path);
+        if (rc != AIM_OK) return rc;
+    }
+    int32_t rc = AIM_OK;
+    char *buf = aim_wfx_read_entire_file(path, NULL, &rc);
+    if (!buf) return rc;
+    rc = aim_wfx_is_complete(buf) ? aim_wfx_parse_rdm_archive(buf, out) : AIM_ERR_PARSE;
+    free(buf);
+    if (rc == AIM_OK && !*out) return AIM_ERR_UNSUPPORTED;
+    return rc;
+}
+
+AIM_INTERNAL int aim_wfx_state_matches(const aim_wfx_state_selector *selector, const aim_rdm_state *state)
+{
+    if (!selector) return state->selected;
+    if (selector->mode == AIM_WFX_SELECT_STATE_ID) return state->state_id == selector->state_id;
+    return state->has_native_root && state->root_resolved && state->native_root == selector->native_root &&
+           state->root_index_base == selector->native_root_index_base && state->symmetry &&
+           strcmp(state->symmetry, selector->symmetry) == 0;
+}
+
 aim_wfn *aim_wfn_load_wfx_state_identity(
     const char *path, const aim_wfx_state_selector *selector, int32_t *status_out)
 {
     if (status_out) *status_out = AIM_OK;
-    if (!path || !selector ||
-        (selector->mode != AIM_WFX_SELECT_STATE_ID && selector->mode != AIM_WFX_SELECT_NATIVE_ROOT) ||
-        (selector->density_kind != AIM_WFX_DEFAULT_ORBITALS &&
-         selector->density_kind != AIM_WFX_CI_UNRELAXED && selector->density_kind != AIM_WFX_ZVEC_RELAXED)) {
-        if (status_out) *status_out = AIM_ERR_ARG;
-        return NULL;
-    }
-    if (selector->mode == AIM_WFX_SELECT_STATE_ID && selector->state_id < 0) {
-        if (status_out) *status_out = AIM_ERR_ARG;
-        return NULL;
-    }
-    if (selector->mode == AIM_WFX_SELECT_NATIVE_ROOT &&
-        (selector->native_root < 0 || (selector->native_root_index_base != 0 && selector->native_root_index_base != 1) ||
-         !selector->symmetry || !selector->symmetry[0])) {
+    if (!path || !aim_wfx_state_selector_valid(selector)) {
         if (status_out) *status_out = AIM_ERR_ARG;
         return NULL;
     }
@@ -3191,11 +3214,7 @@ aim_wfn *aim_wfn_load_wfx_state_identity(
     for (size_t i = 0u; status == AIM_OK && i < aim_rdm_archive_state_count(catalog); ++i) {
         aim_rdm_state candidate;
         if (aim_rdm_archive_state_info(catalog, i, &candidate) != AIM_OK) { status = AIM_ERR_PARSE; break; }
-        int match = selector->mode == AIM_WFX_SELECT_STATE_ID ? candidate.state_id == selector->state_id :
-            (candidate.has_native_root && candidate.root_resolved && candidate.native_root == selector->native_root &&
-             candidate.root_index_base == selector->native_root_index_base && candidate.symmetry &&
-             strcmp(candidate.symmetry, selector->symmetry) == 0);
-        if (!match) continue;
+        if (!aim_wfx_state_matches(selector, &candidate)) continue;
         size_t link_matches = 0u;
         int32_t link_ordinal = 0;
         for (size_t j = 0u; j < aim_rdm_archive_wfx_link_count(catalog); ++j) {

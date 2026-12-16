@@ -269,7 +269,7 @@ typedef enum {
 
 #define AIM_WFX_STATE_TEXT_CAP 128
 
-/* Exact scalar WFX state selector. state_id is a file-local, zero-based int64 ID. Native-root selection requires the
+/* Exact WFX or AIM-H5 state selector. state_id is a file-local, zero-based int64 ID. Native-root selection requires the
  * producer's root number, its explicit 0/1 index base, and an exact symmetry token. density_kind distinguishes an
  * expectation 1-RDM, a relaxed response 1-RDM, or the file's primary orbital density. A missing or ambiguous match
  * is rejected; it never falls back to a file ordinal. */
@@ -282,7 +282,7 @@ typedef struct aim_wfx_state_selector {
     const char *symmetry;            /* exact, case-sensitive irrep; required for native-root selection */
 } aim_wfx_state_selector;
 
-/* Identity of the selected scalar WFX state. state_id and native_root are -1 when unavailable; native_root_resolved
+/* Identity of the selected WFX or AIM-H5 state. state_id and native_root are -1 when unavailable; native_root_resolved
  * is then zero and native_root_index_base is -1. wfx_state is the independent, one-based catalog ordinal;
  * density_kind identifies whether that state uses primary orbitals or a state-specific 1-RDM block. */
 typedef struct aim_wfx_state_identity {
@@ -358,10 +358,17 @@ AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_state(
 AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_state_pair(
     const char *wfx_path, int32_t wfx_state, const char *density_kind,
     int32_t pair_wfx_state, int32_t *status_out);
-/* Choose the state used by project integration, on frame zero. Prefer state 1
- * CI_UNRELAXED with an active 2-RDM, then state 1 ZVEC_RELAXED, then state 1
- * CI_UNRELAXED, then the first declared block. In the absence of KRDM blocks
- * the explicit spinor occupation table can supply a DHF determinant. */
+/* Resolve the exact catalog state in a WFX or AIM-H5 file on frame zero.
+ * The matching electronic 1-RDM and 2-RDM have independent WFX ordinals.
+ * An absent or ambiguous binding returns an error rather than selecting another
+ * state. identity_out is optional and receives the selected identity on success. */
+AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_state_identity(
+    const char *path, const aim_wfx_state_selector *selector,
+    aim_wfx_state_identity *identity_out, int32_t *status_out);
+/* Choose the state used by project integration on frame zero. Honor the catalog's
+ * explicit selected state when present. For legacy files without a selection,
+ * prefer state 1 CI_UNRELAXED with an active 2-RDM, then state 1 ZVEC_RELAXED,
+ * then state 1 CI_UNRELAXED, then the first block or explicit DHF occupations. */
 AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_project_state(const char *path, int32_t *status_out);
 AIM_API void aim_wfx_4c_density_destroy(aim_wfx_4c_density *density);
 AIM_API int32_t aim_wfx_4c_density_get_state(

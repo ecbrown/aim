@@ -152,6 +152,9 @@ typedef struct aim_rdm_record {
 
 AIM_API int32_t aim_rdm_archive_create(aim_rdm_archive **out);
 AIM_API void aim_rdm_archive_destroy(aim_rdm_archive *archive);
+/* Read the archived identities and tensors from WFX or AIM-H5 without
+ * choosing a state or constructing a scalar wavefunction. */
+AIM_API int32_t aim_rdm_archive_load(const char *path, aim_rdm_archive **out);
 AIM_API int32_t aim_rdm_archive_add_state(aim_rdm_archive *archive, const aim_rdm_state *state);
 AIM_API int32_t aim_rdm_archive_add_record(aim_rdm_archive *archive, const aim_rdm_record *record);
 AIM_API int32_t aim_rdm_archive_add_wfx_link(aim_rdm_archive *archive, const aim_rdm_wfx_link *link);

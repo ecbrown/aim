@@ -940,7 +940,7 @@ static int32_t aim_wfx_4c_classify_pair(const char *buf, int32_t wfx_state, int3
 
 static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, int32_t wfx_state,
                                                   int32_t pair_wfx_state,
-                                                  const char *density_kind, int32_t *status_out)
+                                                  const char *density_kind, int catalog_bound, int32_t *status_out)
 {
     aim_wfx_4c_density *density = NULL;
     double *charges = NULL, *l_exp = NULL, *s_exp = NULL;
@@ -1040,8 +1040,10 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
                                             &d_re, &d_im, &trace);
     }
     if (status != AIM_OK) goto cleanup;
-    status = aim_wfx_4c_parse_cosci_identity(buf, wfx_state, density_kind, &source_root, &source_symmetry);
-    if (status != AIM_OK) goto cleanup;
+    if (!catalog_bound) {
+        status = aim_wfx_4c_parse_cosci_identity(buf, wfx_state, density_kind, &source_root, &source_symmetry);
+        if (status != AIM_OK) goto cleanup;
+    }
 
     density = (aim_wfx_4c_density *)calloc(1, sizeof(*density));
     if (!density) { status = AIM_ERR_NOMEM; goto cleanup; }
@@ -1537,9 +1539,152 @@ cleanup:
     return density;
 }
 
+static int aim_wfx_4c_kind(const char *kind)
+{
+    if (strcmp(kind, "CI_UNRELAXED") == 0) return AIM_WFX_CI_UNRELAXED;
+    if (strcmp(kind, "ZVEC_RELAXED") == 0) return AIM_WFX_ZVEC_RELAXED;
+    if (strcmp(kind, "DHF") == 0 || strcmp(kind, "SCF") == 0 ||
+        strcmp(kind, "PRIMARY_ORBITALS") == 0) return AIM_WFX_DEFAULT_ORBITALS;
+    return -1;
+}
+
+static int32_t aim_wfx_4c_catalog_link(
+    const aim_rdm_archive *archive, int64_t state_id, const aim_wfx_state_selector *selector,
+    int has_spinor_rdm, aim_rdm_wfx_link *one, aim_rdm_wfx_link *pair)
+{
+    for (size_t i = 0; i < aim_rdm_archive_wfx_link_count(archive); ++i) {
+        aim_rdm_wfx_link link;
+        if (aim_rdm_archive_wfx_link_info(archive, i, &link) != AIM_OK) return AIM_ERR_PARSE;
+        if (link.state_id != state_id || link.rank != 1) continue;
+        int kind = aim_wfx_4c_kind(link.density_kind);
+        if (strcmp(link.density_kind, "TRANSITION") == 0 ||
+            (selector && kind != selector->density_kind)) continue;
+        if (has_spinor_rdm ? strcmp(link.storage, "RDM_BLOCK") != 0 :
+                            strcmp(link.storage, "PRIMARY_ORBITALS") != 0) continue;
+        if (one->wfx_ordinal) return AIM_ERR_PARSE;
+        *one = link;
+    }
+    if (!one->wfx_ordinal) return AIM_ERR_UNSUPPORTED;
+    if (aim_wfx_4c_density_kind_is_relaxed(one->density_kind)) return AIM_OK;
+    for (size_t i = 0; i < aim_rdm_archive_wfx_link_count(archive); ++i) {
+        aim_rdm_wfx_link link;
+        if (aim_rdm_archive_wfx_link_info(archive, i, &link) != AIM_OK) return AIM_ERR_PARSE;
+        if (link.state_id != state_id || link.rank != 2 || strcmp(link.storage, "RDM_BLOCK") != 0 ||
+            !aim_wfx_4c_pair_kind_matches(link.density_kind, one->density_kind)) continue;
+        if (pair->wfx_ordinal) return AIM_ERR_PARSE;
+        *pair = link;
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_4c_find_catalog_selection(
+    const aim_rdm_archive *archive, const aim_wfx_state_selector *selector, int has_spinor_rdm,
+    aim_rdm_wfx_link *one, aim_rdm_wfx_link *pair)
+{
+    for (size_t i = 0; i < aim_rdm_archive_state_count(archive); ++i) {
+        aim_rdm_state state;
+        if (aim_rdm_archive_state_info(archive, i, &state) != AIM_OK) return AIM_ERR_PARSE;
+        if (!aim_wfx_state_matches(selector, &state)) continue;
+        aim_rdm_wfx_link candidate = {0}, candidate_pair = {0};
+        int32_t rc = aim_wfx_4c_catalog_link(archive, state.state_id, selector,
+                                              has_spinor_rdm, &candidate, &candidate_pair);
+        if (rc == AIM_ERR_UNSUPPORTED && selector) continue;
+        if (rc != AIM_OK) return rc;
+        if (one->wfx_ordinal) return AIM_ERR_PARSE;
+        *one = candidate;
+        *pair = candidate_pair;
+    }
+    return selector && !one->wfx_ordinal ? AIM_ERR_UNSUPPORTED : AIM_OK;
+}
+
+static int32_t aim_wfx_4c_catalog_record(
+    const aim_rdm_archive *archive, const aim_rdm_wfx_link *link, int32_t n, aim_rdm_record *out)
+{
+    for (size_t i = 0; i < aim_rdm_archive_record_count(archive); ++i) {
+        if (aim_rdm_archive_record_info(archive, i, out) != AIM_OK) return AIM_ERR_PARSE;
+        if (out->record_id != link->record_id) continue;
+        if (out->bra_state_id != link->state_id || out->ket_state_id != link->state_id ||
+            out->rank != link->rank || strcmp(out->metric_convention, AIM_RDM_METRIC_ORTHONORMAL_DELTA) != 0)
+            return AIM_ERR_PARSE;
+        for (size_t j = 0; j < out->n_axes; ++j) {
+            if (out->dimensions[j] != (uint64_t)n ||
+                strcmp(out->basis_by_axis[j], out->basis_by_axis[0]) != 0 ||
+                strcmp(out->species_by_axis[j], "electron") != 0) return AIM_ERR_UNSUPPORTED;
+        }
+        return AIM_OK;
+    }
+    return AIM_ERR_PARSE;
+}
+
+static int aim_wfx_4c_tensor_entry_matches(const aim_rdm_record *record, size_t i, double re, double im)
+{
+    double rr = record->real_values[i], ri = record->imag_values ? record->imag_values[i] : 0.0;
+    return hypot(rr - re, ri - im) <= 5e-13 * fmax(1.0, fmax(hypot(rr, ri), hypot(re, im)));
+}
+
+static int32_t aim_wfx_4c_check_catalog_binding(
+    const aim_rdm_archive *archive, const aim_rdm_wfx_link *one, const aim_rdm_wfx_link *pair,
+    aim_wfx_4c_density *d)
+{
+    if (strcmp(one->storage, "RDM_BLOCK") != 0) return AIM_OK;
+    aim_rdm_record r1;
+    int32_t rc = aim_wfx_4c_catalog_record(archive, one, d->n_spinors, &r1);
+    if (rc != AIM_OK) return rc;
+    for (size_t i = 0; i < r1.value_count; ++i) {
+        if (!aim_wfx_4c_tensor_entry_matches(&r1, i, d->d_re[i], d->d_im[i])) return AIM_ERR_PARSE;
+    }
+    if (!pair->wfx_ordinal) {
+        if (aim_wfx_4c_kind(one->density_kind) != AIM_WFX_DEFAULT_ORBITALS) {
+            d->pair_unavailable = 1;
+            d->xc_tier = AIM_XC_UNAVAILABLE;
+        }
+        return AIM_OK;
+    }
+    if (!d->has_active_2rdm) return AIM_ERR_UNSUPPORTED;
+    aim_rdm_record r2;
+    rc = aim_wfx_4c_catalog_record(archive, pair, d->n_k2_act, &r2);
+    if (rc != AIM_OK) return rc;
+    const size_t n = (size_t)d->n_k2_act;
+    const uint64_t *orbital_map = NULL;
+    if (strcmp(r1.basis_by_axis[0], r2.basis_by_axis[0]) != 0) {
+        for (size_t i = 0; i < aim_rdm_archive_basis_map_count(archive); ++i) {
+            aim_rdm_basis_map map;
+            if (aim_rdm_archive_basis_map_info(archive, i, &map) != AIM_OK) return AIM_ERR_PARSE;
+            if (strcmp(map.basis_id, r2.basis_by_axis[0]) != 0 ||
+                strcmp(map.parent_basis_id, r1.basis_by_axis[0]) != 0 ||
+                (map.state_id != -1 && map.state_id != one->state_id)) continue;
+            if (!map.active_to_parent || map.n_functions != n ||
+                map.n_parent_functions != (uint64_t)d->n_spinors) return AIM_ERR_UNSUPPORTED;
+            orbital_map = map.active_to_parent;
+            break;
+        }
+        if (!orbital_map) return AIM_ERR_UNSUPPORTED;
+    } else if (n != (size_t)d->n_spinors) {
+        return AIM_ERR_UNSUPPORTED;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        int32_t active = d->k2_act_spinors[i];
+        uint64_t expected = orbital_map ? orbital_map[i] : i;
+        if (active < 0 || active >= d->n_active_spinors ||
+            (uint64_t)d->active_spinors[active] != expected) return AIM_ERR_PARSE;
+    }
+    /* The compatibility block uses (p,q,r,s), and the archive uses (p,r,q,s). */
+    for (size_t p = 0; p < n; ++p)
+        for (size_t q = 0; q < n; ++q)
+            for (size_t r = 0; r < n; ++r)
+                for (size_t s = 0; s < n; ++s) {
+                    size_t legacy = ((p * n + q) * n + r) * n + s;
+                    size_t canonical = ((p * n + r) * n + q) * n + s;
+                    if (!aim_wfx_4c_tensor_entry_matches(&r2, canonical, d->k2_re[legacy], d->k2_im[legacy]))
+                        return AIM_ERR_PARSE;
+                }
+    return AIM_OK;
+}
+
 static aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame_pair(
     const char *raw_buf, size_t raw_len, int32_t frame_index,
     int32_t wfx_state, int32_t pair_wfx_state, const char *density_kind,
+    const aim_wfx_state_selector *selector, aim_wfx_state_identity *identity_out,
     aim_wfx_frame_meta *meta_out, int32_t *status_out)
 {
     if (status_out) *status_out = AIM_OK;
@@ -1569,8 +1714,42 @@ static aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame_pair(
         if (status_out) *status_out = AIM_ERR_RANGE;
         return NULL;
     }
-    aim_wfx_4c_density *density = aim_wfx_4c_parse_file(
-        buf, len, wfx_state, pair_wfx_state, density_kind, status_out);
+    aim_rdm_archive *archive = NULL;
+    aim_rdm_wfx_link one = {0}, pair = {0};
+    int32_t status = AIM_OK;
+    if (wfx_state == 0 && (selector || strstr(buf, "<AIM RDM State Catalog>"))) {
+        status = aim_wfx_parse_rdm_archive_buffer(buf, &archive);
+        if (status == AIM_OK && selector && !archive) status = AIM_ERR_UNSUPPORTED;
+        if (status == AIM_OK && archive) {
+            status = aim_wfx_4c_find_catalog_selection(archive, selector,
+                strstr(buf, "<Kramers State Specific Spinor 1-RDMs>") != NULL, &one, &pair);
+        }
+        if (status == AIM_OK && one.wfx_ordinal) {
+            wfx_state = one.wfx_ordinal;
+            density_kind = strcmp(one.storage, "PRIMARY_ORBITALS") == 0 ? "DHF" : one.density_kind;
+            pair_wfx_state = pair.wfx_ordinal;
+        }
+    }
+    aim_wfx_4c_density *density = status == AIM_OK ?
+        aim_wfx_4c_parse_file(buf, len, wfx_state, pair_wfx_state, density_kind, one.wfx_ordinal != 0, &status) : NULL;
+    if (density && one.wfx_ordinal) {
+        aim_wfx_state_identity identity;
+        status = aim_wfx_4c_check_catalog_binding(archive, &one, &pair, density);
+        if (status == AIM_OK) status = aim_rdm_archive_select_state(archive, one.state_id);
+        if (status == AIM_OK) status = aim_wfx_identity_from_archive(
+            archive, one.wfx_ordinal, aim_wfx_4c_kind(one.density_kind), &identity);
+        if (status == AIM_OK) {
+            density->state_energy = identity.has_energy ? identity.energy_hartree : NAN;
+            density->total_energy = NAN;
+            if (identity_out) *identity_out = identity;
+        }
+        if (status != AIM_OK) {
+            aim_wfx_4c_destroy_members(density);
+            density = NULL;
+        }
+    }
+    aim_rdm_archive_destroy(archive);
+    if (status_out) *status_out = status;
     if (density) {
         density->em_frame_index = has_frames ? frame_index : 0;
         if (has_frames && !strstr(buf, "<Time Step Index>")) {
@@ -1594,7 +1773,7 @@ AIM_INTERNAL aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame(
 {
     /* -1 preserves the legacy behavior: pair ordinal follows the selected 1-RDM ordinal. */
     return aim_wfx_4c_load_buffer_frame_pair(
-        raw_buf, raw_len, frame_index, wfx_state, -1, density_kind, meta_out, status_out);
+        raw_buf, raw_len, frame_index, wfx_state, -1, density_kind, NULL, NULL, meta_out, status_out);
 }
 
 aim_wfx_4c_density *aim_wfx_4c_density_load_state(
@@ -1640,7 +1819,31 @@ aim_wfx_4c_density *aim_wfx_4c_density_load_state_pair(
     char *buf = aim_wfx_read_entire_file(wfx_path, &len, status_out);
     if (!buf) return NULL;
     aim_wfx_4c_density *density = aim_wfx_4c_load_buffer_frame_pair(
-        buf, len, 0, wfx_state, pair_wfx_state, density_kind, NULL, status_out);
+        buf, len, 0, wfx_state, pair_wfx_state, density_kind, NULL, NULL, NULL, status_out);
+    free(buf);
+    return density;
+}
+
+aim_wfx_4c_density *aim_wfx_4c_density_load_state_identity(
+    const char *path, const aim_wfx_state_selector *selector,
+    aim_wfx_state_identity *identity_out, int32_t *status_out)
+{
+    if (!path || !*path || !aim_wfx_state_selector_valid(selector)) {
+        if (status_out) *status_out = AIM_ERR_ARG;
+        return NULL;
+    }
+    if (aim_h5_file_has_magic(path)) {
+        int32_t rc = aim_h5_validate_exact_state_path(path);
+        if (rc != AIM_OK) {
+            if (status_out) *status_out = rc;
+            return NULL;
+        }
+    }
+    size_t len = 0;
+    char *buf = aim_wfx_read_entire_file(path, &len, status_out);
+    if (!buf) return NULL;
+    aim_wfx_4c_density *density = aim_wfx_4c_load_buffer_frame_pair(
+        buf, len, 0, 0, 0, NULL, selector, identity_out, NULL, status_out);
     free(buf);
     return density;
 }

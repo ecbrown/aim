@@ -1737,7 +1737,148 @@ static void test_4c_iqa_closed_shell_2e_analytical_breit(aim_ctx *ctx)
     aim_wfx_4c_density_destroy(d);
 }
 
-static void test_project_state_with_second_state_pair(const char *one_state_wfx)
+static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch)
+{
+    const char *identity = "<AIM RDM State Catalog>\n<AIM State Identity Record>\n"
+        "<AIM State ID>\n 42\n</AIM State ID>\n"
+        "<AIM Has Native Root>\n 1\n</AIM Has Native Root>\n"
+        "<AIM Native Root>\n 5\n</AIM Native Root>\n"
+        "<AIM Native Root Index Base>\n 0\n</AIM Native Root Index Base>\n"
+        "<AIM Native Root Resolved>\n 1\n</AIM Native Root Resolved>\n"
+        "<AIM State Symmetry>\n A1\n</AIM State Symmetry>\n"
+        "<AIM Has State Multiplicity>\n 0\n</AIM Has State Multiplicity>\n"
+        "<AIM Has State Spin Projection>\n 0\n</AIM Has State Spin Projection>\n"
+        "<AIM Has State Energy>\n 0\n</AIM Has State Energy>\n"
+        "<AIM Has Ensemble ID>\n 1\n</AIM Has Ensemble ID>\n"
+        "<AIM Ensemble ID>\n 8\n</AIM Ensemble ID>\n"
+        "<AIM Has Ensemble Member>\n 1\n</AIM Has Ensemble Member>\n"
+        "<AIM Ensemble Member>\n 1\n</AIM Ensemble Member>\n"
+        "<AIM Has Ensemble Weight>\n 1\n</AIM Has Ensemble Weight>\n"
+        "<AIM Ensemble Weight>\n 0\n</AIM Ensemble Weight>\n"
+        "<AIM State Solved>\n 1\n</AIM State Solved>\n"
+        "<AIM State Converged>\n 1\n</AIM State Converged>\n"
+        "<AIM State Selected>\n 1\n</AIM State Selected>\n";
+    if (fputs(identity, fp) == EOF) return 0;
+    for (int rank = 1; rank <= 2; ++rank) {
+        if (fprintf(fp,
+            "<AIM RDM Block Link>\n<AIM RDM Record ID>\n %d\n</AIM RDM Record ID>\n"
+            "<AIM RDM Rank>\n %d\n</AIM RDM Rank>\n"
+            "<AIM WFX State Ordinal>\n %d\n</AIM WFX State Ordinal>\n"
+            "<AIM Density Kind>\n CI_UNRELAXED\n</AIM Density Kind>\n"
+            "<AIM RDM Storage>\n RDM_BLOCK\n</AIM RDM Storage>\n</AIM RDM Block Link>\n",
+            rank, rank, rank == 1 ? 2 : 1) < 0) return 0;
+    }
+    if (fputs("</AIM State Identity Record>\n</AIM RDM State Catalog>\n"
+              "<AIM RDM Basis Maps>\n<AIM RDM Basis Root>\n"
+              "<AIM RDM Basis ID>\n test_spinors\n</AIM RDM Basis ID>\n"
+              "<AIM RDM Basis Function Count>\n 4\n</AIM RDM Basis Function Count>\n"
+              "</AIM RDM Basis Root>\n</AIM RDM Basis Maps>\n<AIM RDM Tensor Blocks>\n", fp) == EOF)
+        return 0;
+    const double occupations[] = {0.9, 0.9, 0.1, 0.1};
+    for (int rank = 1; rank <= 2; ++rank) {
+        if (fprintf(fp,
+            "<AIM RDM Tensor Block>\n<AIM RDM Record ID>\n %d\n</AIM RDM Record ID>\n"
+            "<AIM Bra State ID>\n 42\n</AIM Bra State ID>\n"
+            "<AIM Ket State ID>\n 42\n</AIM Ket State ID>\n"
+            "<AIM RDM Rank>\n %d\n</AIM RDM Rank>\n", rank, rank) < 0) return 0;
+        for (int axis = 0; axis < 2 * rank; ++axis) {
+            if (fputs("<AIM RDM Species Axis>\n electron\n</AIM RDM Species Axis>\n"
+                      "<AIM RDM Basis Axis>\n test_spinors\n</AIM RDM Basis Axis>\n"
+                      "<AIM RDM Axis Dimension>\n 4\n</AIM RDM Axis Dimension>\n", fp) == EOF) return 0;
+        }
+        if (fputs(
+            "<AIM RDM Density Kind>\n CI_UNRELAXED\n</AIM RDM Density Kind>\n"
+            "<AIM RDM Normalization>\n particle_counting\n</AIM RDM Normalization>\n"
+            "<AIM RDM Basis Scope>\n full_basis\n</AIM RDM Basis Scope>\n"
+            "<AIM RDM Representation>\n real\n</AIM RDM Representation>\n"
+            "<AIM RDM Index Convention>\n aim.rdm.normal_ordered.v1\n</AIM RDM Index Convention>\n"
+            "<AIM RDM Metric Convention>\n orthonormal_delta\n</AIM RDM Metric Convention>\n"
+            "<AIM RDM Has Trace>\n 0\n</AIM RDM Has Trace>\n"
+            "<AIM RDM Has Expected Trace>\n 0\n</AIM RDM Has Expected Trace>\n"
+            "<AIM RDM Trace Tolerance>\n 0\n</AIM RDM Trace Tolerance>\n"
+            "<AIM RDM Trace Verified>\n 0\n</AIM RDM Trace Verified>\n"
+            "<AIM RDM Real Values>\n", fp) == EOF) return 0;
+        if (rank == 1) {
+            for (int p = 0; p < 4; ++p)
+                for (int q = 0; q < 4; ++q) {
+                    double rho = p == q ? occupations[p] : 0.0;
+                    if (p == q && mismatch) rho = occupations[(p + 2) % 4];
+                    if (fprintf(fp, " %.17g", rho) < 0) return 0;
+                }
+        } else {
+            for (int p = 0; p < 4; ++p)
+                for (int r = 0; r < 4; ++r)
+                    for (int q = 0; q < 4; ++q)
+                        for (int s = 0; s < 4; ++s)
+                            if (fprintf(fp, " %.17g", gam[((p * 4 + q) * 4 + r) * 4 + s]) < 0) return 0;
+        }
+        if (fputs("\n</AIM RDM Real Values>\n</AIM RDM Tensor Block>\n", fp) == EOF) return 0;
+    }
+    return fputs("</AIM RDM Tensor Blocks>\n<End of WFX File>\n", fp) != EOF;
+}
+
+static void test_4c_catalog_selection(const char *base, const double gam[256])
+{
+    const char *paths[] = {AIM_BINARY_DIR "/test_loader_4c_catalog.wfx",
+                           AIM_BINARY_DIR "/test_loader_4c_catalog_mismatch.wfx"};
+    for (int i = 0; i < 2; ++i) {
+        FILE *fp = fopen(paths[i], "wb");
+        CHECK(fp != NULL, "open spinor catalog fixture");
+        if (!fp) return;
+        size_t base_len = strlen(base);
+        const char *end = strstr(base, "<End of WFX File>");
+        if (end) base_len = (size_t)(end - base);
+        int wrote = fwrite(base, 1, base_len, fp) == base_len && write_4c_state_catalog(fp, gam, i);
+        const int closed = fclose(fp) == 0;
+        CHECK(wrote && closed, "write spinor catalog fixture");
+        if (!wrote || !closed) return;
+    }
+
+    int32_t rc = AIM_OK, tier = 0, state = 0, root = 0, symmetry = 0;
+    double nelec = 0.0, trace = 0.0;
+    char kind[64];
+    aim_wfx_4c_density *d = aim_wfx_4c_density_load_project_state(paths[0], &rc);
+    CHECK(d && rc == AIM_OK &&
+          aim_wfx_4c_density_get_state(d, &state, kind, sizeof(kind), &root, &symmetry, &nelec, &trace) == AIM_OK &&
+          state == 2 && strcmp(kind, "CI_UNRELAXED") == 0 &&
+          aim_wfx_4c_density_xc_info(d, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_EXACT_2RDM,
+          "catalog-selected spinor state binds its independent pair ordinal, rc=%d", (int)rc);
+    aim_wfx_4c_density_destroy(d);
+
+    aim_wfx_state_selector request = {.mode = AIM_WFX_SELECT_NATIVE_ROOT,
+        .density_kind = AIM_WFX_CI_UNRELAXED, .native_root = 5, .native_root_index_base = 0, .symmetry = "A1"};
+    aim_wfx_state_identity identity;
+    d = aim_wfx_4c_density_load_state_identity(paths[0], &request, &identity, &rc);
+    CHECK(d && rc == AIM_OK && identity.state_id == 42 && identity.native_root == 5 && identity.wfx_state == 2 &&
+          identity.has_ensemble_weight && identity.ensemble_weight == 0.0 &&
+          strcmp(identity.symmetry, "A1") == 0, "exact native root and file ordinal remain distinct, rc=%d", (int)rc);
+    aim_wfx_4c_density_destroy(d);
+    if (aim_has_hdf5()) {
+        const char *container = AIM_BINARY_DIR "/test_loader_4c_catalog.aimh5";
+        remove(container);
+        rc = aim_wfx_to_h5(paths[0], container);
+        CHECK(rc == AIM_OK, "store spinor state catalog as AIM-H5, rc=%d", (int)rc);
+        if (rc == AIM_OK) {
+            d = aim_wfx_4c_density_load_state_identity(container, &request, &identity, &rc);
+            CHECK(d && rc == AIM_OK && identity.state_id == 42 &&
+                  identity.has_ensemble_weight && identity.ensemble_weight == 0.0 &&
+                  aim_wfx_4c_density_xc_info(d, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_EXACT_2RDM,
+                  "AIM-H5 retains the selected spinor pair binding, rc=%d", (int)rc);
+            aim_wfx_4c_density_destroy(d);
+            remove(container);
+        }
+    }
+    request.symmetry = "B1";
+    d = aim_wfx_4c_density_load_state_identity(paths[0], &request, NULL, &rc);
+    CHECK(!d && rc == AIM_ERR_UNSUPPORTED, "absent exact root refuses legacy fallback, rc=%d", (int)rc);
+    aim_wfx_4c_density_destroy(d);
+    d = aim_wfx_4c_density_load_project_state(paths[1], &rc);
+    CHECK(!d && rc == AIM_ERR_PARSE, "spinor tensor/compatibility block mismatch refuses project selection, rc=%d", (int)rc);
+    aim_wfx_4c_density_destroy(d);
+    for (int i = 0; i < 2; ++i) remove(paths[i]);
+}
+
+static void test_project_state_with_second_state_pair(const char *one_state_wfx, const double gam[256])
 {
     /* Move the correlated state, including its 2-RDM, to ordinal two. The
      * first state's complementary occupations can arise from the orthogonal CI state. */
@@ -1798,7 +1939,6 @@ static void test_project_state_with_second_state_pair(const char *one_state_wfx)
     const char *path_independent = AIM_BINARY_DIR "/test_loader_4c_independent_rdm_ordinals.wfx";
     int wrote_independent = independent_pair &&
         write_text_file(path_independent, independent_pair) == AIM_OK;
-    free(independent_pair);
     CHECK(wrote_independent, "write state-2 1-RDM ordinal 2 / 2-RDM ordinal 1 fixture");
     if (wrote_independent) {
         d = aim_wfx_4c_density_load_state_pair(path_independent, 2, "CI_UNRELAXED", 1, &st);
@@ -1816,7 +1956,9 @@ static void test_project_state_with_second_state_pair(const char *one_state_wfx)
               tier == AIM_XC_UNAVAILABLE,
               "an explicit zero pair ordinal does not borrow another rank's ordinal");
         aim_wfx_4c_density_destroy(d);
+        test_4c_catalog_selection(independent_pair, gam);
     }
+    free(independent_pair);
 }
 
 static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
@@ -1955,7 +2097,7 @@ static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
     const char *path_k2 = AIM_BINARY_DIR "/test_loader_4c_k2rdm.wfx";
     strcat(full, "<AIM Exchange-Correlation Functional>LDA</AIM Exchange-Correlation Functional>\n");
     CHECK(write_text_file(path_k2, full) == AIM_OK, "write correlated K2RDM wfx");
-    test_project_state_with_second_state_pair(full);
+    test_project_state_with_second_state_pair(full, gam);
     free(full);
 
     aim_wfx_4c_density *dk = aim_wfx_4c_density_load_state(path_k2, 1, "CI_UNRELAXED", &st);
