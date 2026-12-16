@@ -1,0 +1,21 @@
+# Copyright (C) 2026 Eric Brown
+# SPDX-License-Identifier: MIT
+image: ubuntu:24.04
+
+verify-aim:
+  stage: test
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "dev-0.0.1"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+  before_script:
+    - apt-get update
+    - apt-get install -y build-essential cmake clang ninja-build libhdf5-dev libopenblas-dev liblapack-dev
+  script:
+    - sh tools/run_forge_checks.sh build-forge
+  artifacts:
+    when: always
+    reports:
+      junit: build-forge/forge-checks.xml
+    paths:
+      - build-forge/Testing/Temporary/LastTest.log

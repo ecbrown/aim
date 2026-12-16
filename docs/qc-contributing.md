@@ -20,6 +20,14 @@ Pick a row, copy its two commands, and run them from a terminal. Use a fresh dir
 
 Change `--jobs 4` to control build parallelism. Tests run one case at a time. Set `AIM_QC_THREADS=4` before the command to request four workers inside each case where the host honors it. The runner leaves the clone at the revision it fetched. Run the same command again after changing a file. To work from an existing host checkout, set `AIM_QC_SOURCE=/absolute/path/to/host`. To download the host source and stop before building, replace `--jobs 4` with `--prepare`.
 
+On Gitea, sign in and use the same AIM branch and host slug. To clone both projects through your Gitea SSH access, use the commands below. Replace `aim-dirac` and `dirac` with the branch and slug from the table for any other host. [Gitea AIM repository](https://git.ericcbrown.com/ecbrown/aim)
+
+```sh
+git clone -b aim-dirac gitea@omarchy.tailbb2783.ts.net:ecbrown/aim.git aim-dirac
+cd aim-dirac
+AIM_QC_GIT_BASE_URL=gitea@omarchy.tailbb2783.ts.net:ecbrown sh tools/qc_contributor.sh dirac --jobs 4
+```
+
 ## Read the results
 
 The last line prints a `build-qc-HOST/run.XXXXXXXX/` directory. Open `qc_test_output.log` for failed test names, `qc_host_report.json` for the run status, and `revisions.txt` for the exact source commits. `aim-configure.log`, `aim-build.log`, and `host.log` show failures before the tests start. CTest runners also save JUnit results when supported. Full native suite results depend on which optional features and tests the host build enables.
@@ -39,3 +47,5 @@ Open `result.json` and `result-audit.log` in the new receipt. Match the root, sp
 3. In the pull request or [AIM issue](https://github.com/ecbrown/aim/issues), paste the command, both commits, the first failing case, and the expected and observed results. State whether it fails in the host test, export, or AIM replay. Include the smallest shareable input and relevant log excerpt. Keep checkpoints and large outputs out of Git. A verified change can then be merged into the integration branch and promoted to AIM `master`.
 
 If you are handing this to an agent, give it this instruction with the host command above. “Run the contributor suite, save its receipt, and reproduce the first failure. Tell me the exact case, command, and source revisions. Prepare the smallest fix on a new branch and show me the test evidence.”
+
+The same focused AIM checks run on each forge when a runner is available. To reproduce a forge check locally, use `sh tools/run_forge_checks.sh`. The JUnit result is `build-forge/forge-checks.xml`. These checks cover modular and hosted C code. The native host suite and the scientific closure receipt use the host commands above.

@@ -1,0 +1,33 @@
+# Copyright (C) 2026 Eric Brown
+# SPDX-License-Identifier: MIT
+name: AIM verification
+
+on:
+  pull_request:
+  push:
+    branches: [dev-0.0.1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang ninja-build libhdf5-dev libopenblas-dev liblapack-dev
+      - name: Build and verify modular and hosted AIM
+        run: sh tools/run_forge_checks.sh build-forge
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aim-verification
+          path: |
+            build-forge/forge-checks.xml
+            build-forge/Testing/Temporary/LastTest.log
