@@ -275,10 +275,11 @@ static void aim_scene_pick_plane(const aim_scene *sc, double origin[3], double u
     }
 }
 
-static int32_t aim_scene_add_contours(aim_scene *sc, const aim_wfn *wfn)
+static const double aim_scene_contour_levels[] = {1e-3, 3e-3, 1e-2, 2e-2, 4e-2, 8e-2, 1.5e-1, 3e-1, 6e-1, 1.2, 2.5};
+
+static double aim_scene_contour_span(const aim_scene *sc, const double org[3],
+                                     const double u_ax[3], const double v_ax[3])
 {
-    double org[3], u_ax[3], v_ax[3];
-    aim_scene_pick_plane(sc, org, u_ax, v_ax);
     /* Cover each nucleus in the projected molecular plane, including
      * translated or long molecules whose extent exceeds the contour scale. */
     double span = 3.0;
@@ -289,6 +290,13 @@ static int32_t aim_scene_add_contours(aim_scene *sc, const aim_wfn *wfn)
         }
         span = fmax(span, 2.5 + fmax(fabs(aim_scene_dot(r, u_ax)), fabs(aim_scene_dot(r, v_ax))));
     }
+    return span;
+}
+
+static int32_t aim_scene_add_plane_contours(aim_scene *sc, const aim_wfn *wfn,
+                                            const double org[3], const double u_ax[3], const double v_ax[3],
+                                            double span, const double *levels, size_t n_levels)
+{
     if (!isfinite(span) || span > DBL_MAX / 100.0) {
         return AIM_ERR_RANGE;
     }
@@ -310,9 +318,8 @@ static int32_t aim_scene_add_contours(aim_scene *sc, const aim_wfn *wfn)
         }
     }
 
-    static const double levels[11] = {1e-3, 3e-3, 1e-2, 2e-2, 4e-2, 8e-2, 1.5e-1, 3e-1, 6e-1, 1.2, 2.5};
     const double h = (2.0 * span) / (double)(NG - 1);
-    for (int il = 0; il < 11; ++il) {
+    for (size_t il = 0; il < n_levels; ++il) {
         double lv = levels[il];
         for (int iy = 0; iy < NG - 1; ++iy) {
             double y0 = -span + h * (double)iy;
@@ -363,8 +370,16 @@ static int32_t aim_scene_add_contours(aim_scene *sc, const aim_wfn *wfn)
     return AIM_OK;
 }
 
-int32_t aim_scene_build(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt, uint32_t flags,
-                        aim_scene *out)
+static int32_t aim_scene_add_contours(aim_scene *sc, const aim_wfn *wfn)
+{
+    double org[3], u_ax[3], v_ax[3];
+    aim_scene_pick_plane(sc, org, u_ax, v_ax);
+    return aim_scene_add_plane_contours(sc, wfn, org, u_ax, v_ax, aim_scene_contour_span(sc, org, u_ax, v_ax),
+                       aim_scene_contour_levels, sizeof(aim_scene_contour_levels) / sizeof(aim_scene_contour_levels[0]));
+}
+
+static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt,
+                                            uint32_t flags, const aim_cp *cps, int32_t n_cps, aim_scene *out)
 {
     if (!wfn || !out || (flags & ~((uint32_t)AIM_SCENE_ALL))) {
         return AIM_ERR_ARG;
@@ -407,36 +422,33 @@ int32_t aim_scene_build(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt,
     if (!flags && nat > 0) {
         return AIM_OK;
     }
-    int32_t max_cps = (nat * 16 > 64) ? (nat * 16) : 64;
-    aim_cp *cps = (aim_cp *)calloc((size_t)max_cps, sizeof(aim_cp));
-    aim_cp_search_report rep;
-    memset(&rep, 0, sizeof(rep));
-    aim_cp_search_options cp_opt;
-    memset(&cp_opt, 0, sizeof(cp_opt));
-    cp_opt.rho_floor = 1e-6;
-    cp_opt.box_margin = 5.0;
-    cp_opt.max_rounds = 2;
-    int32_t status = cps ? AIM_OK : AIM_ERR_NOMEM;
-    if (status == AIM_OK &&
-        (flags & (AIM_SCENE_INCLUDE_CPS | AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_IAS))) {
-        status = aim_search_critical_points(ctx, wfn, &cp_opt, max_cps, cps, &rep);
+    aim_cp *searched = NULL;
+    int32_t status = AIM_OK;
+    if (!cps && (flags & (AIM_SCENE_INCLUDE_CPS | AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_IAS))) {
+        int32_t max_cps = (nat * 16 > 64) ? (nat * 16) : 64;
+        searched = calloc((size_t)max_cps, sizeof(*searched));
+        aim_cp_search_report rep = {0};
+        aim_cp_search_options cp_opt = {.rho_floor = 1e-6, .box_margin = 5.0, .max_rounds = 2};
+        status = searched ? aim_search_critical_points(ctx, wfn, &cp_opt, max_cps, searched, &rep) : AIM_ERR_NOMEM;
+        cps = searched;
+        n_cps = rep.n_written;
     }
     if (status != AIM_OK) {
-        free(cps);
+        free(searched);
         aim_scene_free(out);
         return status;
     }
 
     status = AIM_OK;
-    if ((flags & AIM_SCENE_INCLUDE_CPS) && rep.n_written > 0) {
-        out->n_cps = rep.n_written;
-        out->cps = (aim_scene_cp *)calloc((size_t)rep.n_written, sizeof(aim_scene_cp));
+    if ((flags & AIM_SCENE_INCLUDE_CPS) && n_cps > 0) {
+        out->n_cps = n_cps;
+        out->cps = (aim_scene_cp *)calloc((size_t)n_cps, sizeof(aim_scene_cp));
         if (!out->cps) {
-            free(cps);
+            free(searched);
             aim_scene_free(out);
             return AIM_ERR_NOMEM;
         }
-        for (int32_t i = 0; i < rep.n_written; ++i) {
+        for (int32_t i = 0; i < n_cps; ++i) {
             out->cps[i].signature = cps[i].signature;
             out->cps[i].rank = cps[i].rank;
             memcpy(out->cps[i].xyz, cps[i].xyz, 3u * sizeof(double));
@@ -448,7 +460,7 @@ int32_t aim_scene_build(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt,
     }
 
     /* Record bonded pairs from BCP paths */
-    int32_t max_pairs = rep.n_written + 1;
+    int32_t max_pairs = n_cps + 1;
     int32_t *bcp_a = (int32_t *)calloc((size_t)max_pairs, sizeof(int32_t));
     int32_t *bcp_b = (int32_t *)calloc((size_t)max_pairs, sizeof(int32_t));
     int32_t *bcp_idx = (int32_t *)calloc((size_t)max_pairs, sizeof(int32_t));
@@ -460,7 +472,7 @@ int32_t aim_scene_build(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt,
         status = AIM_ERR_NOMEM;
     }
     if (status == AIM_OK && (flags & (AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_IAS))) {
-        for (int32_t i = 0; i < rep.n_written; ++i) {
+        for (int32_t i = 0; i < n_cps; ++i) {
             if (cps[i].type != AIM_CP_BOND) {
                 continue;
             }
@@ -659,11 +671,16 @@ finish_scene:
     free(bcp_a);
     free(bcp_b);
     free(bcp_idx);
-    free(cps);
+    free(searched);
     if (status != AIM_OK) {
         aim_scene_free(out);
     }
     return status;
+}
+
+int32_t aim_scene_build(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt, uint32_t flags, aim_scene *out)
+{
+    return aim_scene_build_with_points(ctx, wfn, title_opt, flags, NULL, 0, out);
 }
 
 /* The public scene can also be constructed by a caller. Check all dimensions

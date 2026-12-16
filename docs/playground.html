@@ -18,28 +18,39 @@
   button,.button { display:inline-block; font:inherit; font-weight:650; color:white; background:var(--accent); border:1px solid var(--accent); border-radius:.4rem; padding:.42rem .75rem; cursor:pointer; text-decoration:none; }
   button.secondary,.secondary { background:transparent; color:var(--accent); }
   button:disabled { opacity:.45; cursor:default; }
-  button:focus-visible,a:focus-visible,canvas:focus-visible { outline:3px solid #aa6124; outline-offset:3px; }
+  :is(button,a,canvas,input,select):focus-visible { outline:3px solid #aa6124; outline-offset:3px; }
   .card { background:var(--paper); border:1px solid var(--edge); border-radius:.75rem; padding:clamp(1rem,3vw,1.65rem); margin:1.2rem 0; }
   .actions { display:flex; gap:.55rem .9rem; flex-wrap:wrap; align-items:center; margin:.8rem 0; }
   .config input { margin-right:.45rem; }
   .hint { color:var(--muted); font-size:.91rem; }
   #status { min-height:1.55rem; }
+  #progress-panel { margin:.85rem 0; max-width:36rem; }
+  #progress-panel label { display:block; margin-bottom:.3rem; }
+  progress { display:block; width:100%; height:1rem; accent-color:var(--accent); }
   #results h2 { overflow-wrap:anywhere; }
-  .results { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:1rem; align-items:start; }
-  canvas { width:100%; height:360px; display:block; background:var(--canvas); border-radius:.55rem; touch-action:none; cursor:grab; }
-  canvas:active { cursor:grabbing; }
+  .visuals { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:.8rem; }
+  .visuals.without-contours { grid-template-columns:1fr; }
+  .visuals figure { margin:0; min-width:0; }
+  .visuals figcaption { margin-top:.4rem; }
+  canvas { width:100%; height:clamp(260px,34vw,370px); display:block; background:var(--canvas); border-radius:.55rem; }
+  #canvas { touch-action:none; cursor:grab; }
+  #canvas:active { cursor:grabbing; }
+  select { font:inherit; color:var(--ink); background:var(--paper); border:1px solid var(--edge); border-radius:.4rem; padding:.32rem .4rem; max-width:100%; }
+  .properties { margin-top:1.25rem; }
   .table { overflow:auto; }
   table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
   th,td { padding:.48rem .55rem; text-align:right; border-bottom:1px solid var(--edge); white-space:nowrap; }
   th:first-child,td:first-child { text-align:left; }
   caption { text-align:left; padding-bottom:.35rem; font-weight:650; }
+  tr:has(.point-button[aria-pressed="true"]) { background:#e0eee7; }
+  .point-button { padding:.12rem .38rem; background:transparent; color:var(--accent); border-color:transparent; text-decoration:underline; text-underline-offset:.17em; }
   .legend { display:flex; flex-wrap:wrap; gap:.25rem .8rem; color:var(--muted); font-size:.85rem; margin:.55rem 0; }
   .legend span::before { content:""; display:inline-block; width:.55rem; height:.55rem; margin-right:.25rem; border-radius:50%; background:var(--marker); }
   summary { cursor:pointer; font-weight:650; }
   textarea { font:inherit; font-family:monospace; width:100%; padding:.5rem; }
   pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:350px; overflow:auto; }
   [hidden] { display:none !important; }
-  @media (max-width:750px) { .results { grid-template-columns:1fr; } canvas { height:285px; } }
+  @media (max-width:750px) { .visuals { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
@@ -55,26 +66,48 @@
       <label class="config"><input id="basins" type="checkbox" checked>Integrate atomic basins</label>
       <div class="actions">
         <button id="analyze" disabled>Run analysis</button>
-        <button type="button" id="cancel" class="secondary" hidden>Cancel</button>
+        <button type="button" id="cancel" class="secondary" disabled>Cancel analysis</button>
       </div>
     </form>
+    <div id="progress-panel" hidden>
+      <label for="analysis-progress" id="progress-label">Starting analysis</label>
+      <progress id="analysis-progress" max="1"></progress>
+    </div>
     <p id="status" role="status">Loading AIM WebAssembly…</p>
   </section>
   <section id="results" class="card" hidden>
     <h2 id="result-title"></h2>
     <p id="topology"></p>
-    <div class="results">
-      <div id="viewer" hidden>
-        <canvas id="canvas" tabindex="0" aria-label="Molecular graph. Drag or use the arrow keys to rotate."></canvas>
+    <div id="viewer" hidden>
+      <div class="actions">
+        <label id="slice-control" hidden>Density slice <select id="slice"><option value="">Hide contours</option></select></label>
+        <label class="config"><input id="show-paths" type="checkbox" checked>Bond paths</label>
+        <label class="config"><input id="show-cps" type="checkbox" checked>Critical points</label>
+        <button type="button" id="reset" class="secondary">Reset view</button>
+      </div>
+      <div class="visuals" id="visuals">
+        <figure>
+          <canvas id="canvas" tabindex="0" aria-label="Molecular graph. Drag or use the arrow keys to rotate."></canvas>
+          <figcaption class="hint">Molecular graph · drag or use arrow keys to rotate</figcaption>
+        </figure>
+        <figure id="contour-view" hidden>
+          <canvas id="contour-canvas" aria-label="Electron density contours in the selected plane"></canvas>
+          <figcaption id="contour-caption" class="hint"></figcaption>
+        </figure>
+      </div>
         <div class="legend">
           <span style="--marker:#ffb477">Attractor</span>
           <span style="--marker:#64d5f9">Bond</span>
           <span style="--marker:#f0cc73">Ring</span>
           <span style="--marker:#e69be6">Cage</span>
         </div>
-        <button type="button" id="reset" class="secondary">Reset view</button>
-      </div>
-      <div>
+    </div>
+    <div class="properties">
+        <div class="table"><table id="cp-table">
+          <caption>Critical points</caption>
+          <thead><tr><th scope="col">Point</th><th scope="col">Type</th><th scope="col">(Rank, signature)</th><th scope="col">x (bohr)</th><th scope="col">y (bohr)</th><th scope="col">z (bohr)</th><th scope="col">ρ (e/bohr³)</th><th scope="col">∇²ρ (e/bohr⁵)</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
         <p id="closure"></p>
         <div class="table"><table id="basin-table" hidden>
           <caption>Atomic basin properties</caption>
@@ -86,7 +119,6 @@
           <a id="download-json" class="button secondary" hidden>Save report JSON</a>
         </div>
         <p id="format-note" class="hint"></p>
-      </div>
     </div>
     <details><summary>Calculation details</summary><pre id="details"></pre></details>
   </section>
@@ -110,6 +142,8 @@ self.onmessage = async ({data}) => {
   let instance;
   try {
     const memory = () => new DataView(instance.exports.memory.buffer);
+    const decoder = new TextDecoder();
+    let stderr = "";
     const emptyList = (count, bytes) => {
       const mem = memory();
       mem.setUint32(count,0,true); mem.setUint32(bytes,0,true);
@@ -124,7 +158,20 @@ self.onmessage = async ({data}) => {
         if(fd!==1 && fd!==2) return 8;
         const mem=memory();
         let n=0;
-        for(let i=0;i<count;++i) n+=mem.getUint32(iovs+8*i+4,true);
+        for(let i=0;i<count;++i) {
+          const ptr=mem.getUint32(iovs+8*i,true), size=mem.getUint32(iovs+8*i+4,true);
+          if(fd===2) stderr+=decoder.decode(new Uint8Array(mem.buffer,ptr,size),{stream:true});
+          n+=size;
+        }
+        if(fd===2){
+          const lines=stderr.split("\n");
+          stderr=lines.pop().slice(-256);
+          for(const line of lines){
+            const match=line.match(/^AIM_PROGRESS ([a-z_]+) (-?\d+(?:\.\d+)?) (\d+) (\d+)$/);
+            if(match) self.postMessage({progress:{stage:match[1],fraction:Number(match[2]),
+                                                 done:Number(match[3]),total:Number(match[4])}});
+          }
+        }
         mem.setUint32(nwritten,n,true);
         return 0;
       },
@@ -161,14 +208,16 @@ self.onmessage = async ({data}) => {
     };
     let response, download=null;
     if(data.file) {
-      const bytes=new Uint8Array(data.file);
+      self.postMessage({progress:{stage:"file",fraction:-1}});
+      const bytes=new Uint8Array(await data.file.arrayBuffer());
       if(bytes.includes(0)) throw Error("Choose a text WFX or WFN wavefunction");
       const input=alloc(bytes.length+1), saved=alloc(4);
       new Uint8Array(ex.memory.buffer,input,bytes.length).set(bytes);
-      response=ex.aim_wasm_analyze_wfx_report(input,data.basins?1:0,saved);
+      response=ex.aim_wasm_analyze_wfx_report_progress(input,data.basins?1:0,saved);
       const ptr=memory().getUint32(saved,true);
       if(ptr) download=cBytes(ptr);
     } else {
+      self.postMessage({progress:{stage:"geometry",fraction:-1}});
       const n=data.geometry.length, charge=alloc(n*8), xyz=alloc(n*24);
       const charges=new Float64Array(ex.memory.buffer,charge,n), coords=new Float64Array(ex.memory.buffer,xyz,n*3);
       data.geometry.forEach(([z,x,y,w],i)=>{charges[i]=z;coords.set([x,y,w],3*i);});
@@ -185,15 +234,34 @@ self.onmessage = async ({data}) => {
 "use strict";
 const $=id=>document.getElementById(id);
 const canvas=$("canvas"), ink=canvas.getContext("2d");
+const contourCanvas=$("contour-canvas"), contourInk=contourCanvas.getContext("2d");
 const reduced=matchMedia("(prefers-reduced-motion: reduce)");
 const cpColors={"-3":"#ffb477","-1":"#64d5f9","1":"#f0cc73","3":"#e69be6"};
+const cpNames={"-3":"Attractor","-1":"Bond","1":"Ring","3":"Cage"};
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const subtract=(a,b)=>a.map((v,i)=>v-b[i]);
 const elements=" X H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca".trim().split(" ");
-let module, worker, introFrame, graph, pointer, yaw=0, pitch=0, resultUrls=[];
+let module, worker, introFrame, graph, pointer, yaw=0, pitch=0, resultUrls=[], selected=-1;
 const workerUrl=URL.createObjectURL(new Blob([$("worker-code").textContent],{type:"text/javascript"}));
 function setBusy(busy) {
   $("analyze").disabled=busy||!module;
   $("geometry").disabled=busy||!module;
-  $("cancel").hidden=!busy;
+  $("cancel").disabled=!busy;
+  $("progress-panel").hidden=!busy;
+}
+const progressLabels={
+  file:"Reading the selected file",reading:"Parsing the wavefunction",conversion:"Converting WFN to WFX",
+  topology:"Locating critical points",expanded_topology:"Searching a wider region for critical points",
+  basins:"Integrating atomic basins",graph:"Tracing the molecular graph",contours:"Evaluating contour slices",
+  saving:"Preparing the augmented WFX",geometry:"Solving and analyzing the built-in geometry"
+};
+function updateProgress({stage,fraction,done,total}){
+  const bar=$("analysis-progress");
+  const label=progressLabels[stage]||"Analyzing the wavefunction";
+  const units={basins:"basins",contours:"slices"}[stage];
+  $("progress-label").textContent=label+(units&&total>0?" · "+done+" of "+total+" "+units:"");
+  if(Number.isFinite(fraction)&&fraction>=0) bar.value=Math.min(fraction,1);
+  else bar.removeAttribute("value");
 }
 function cancelIntro(){cancelAnimationFrame(introFrame);}
 function stopWorker(){
@@ -207,25 +275,100 @@ function resetPose(){
   pitch=graph?.camera_axes?0:.18;
   draw();
 }
+function prepareCanvas(surface, context){
+  const pixelRatio=Math.min(devicePixelRatio||1,2);
+  const w=surface.clientWidth,h=surface.clientHeight;
+  if(!w||!h) return null;
+  const width=Math.round(w*pixelRatio),height=Math.round(h*pixelRatio);
+  if(surface.width!==width||surface.height!==height){surface.width=width;surface.height=height;}
+  context.setTransform(pixelRatio,0,0,pixelRatio,0,0);
+  context.clearRect(0,0,w,h);
+  return [w,h];
+}
+function contourColor(level,index,length,reference){
+  if(reference>0){
+    if(Math.abs(level-reference)<1e-7*reference) return "#fff0ad";
+    return level<reference?"#5cbde2":"#f4a784";
+  }
+  return `hsl(${172-113*index/Math.max(length-1,1)} 68% ${53+19*index/Math.max(length-1,1)}%)`;
+}
+function drawContours(ctx,slice,project,flat){
+  ctx.lineCap="round";
+  slice.levels.forEach(({level,color,segments})=>{
+    ctx.beginPath();
+    ctx.strokeStyle=color;
+    ctx.lineWidth=flat&&slice.reference>0&&Math.abs(level-slice.reference)<1e-7*slice.reference?2:1;
+    for(const pair of segments){
+      const [a,b]=pair[flat?1:0];
+      const [x,y]=project(a),[u,v]=project(b);
+      ctx.moveTo(x,y);ctx.lineTo(u,v);
+    }
+    ctx.stroke();
+  });
+}
+function drawContourPlot(){
+  const slice=graph?.slice;
+  if(!slice||$("contour-view").hidden) return;
+  const dims=prepareCanvas(contourCanvas,contourInk);
+  if(!dims) return;
+  const [w,h]=dims,ctx=contourInk;
+  const half=Math.max(35,Math.min(w-52,h-46)/2);
+  const project=([u,v])=>[w/2+half*u,h/2-half*v];
+  ctx.strokeStyle="#557078"; ctx.lineWidth=1;
+  ctx.strokeRect(w/2-half,h/2-half,2*half,2*half);
+  ctx.beginPath();
+  ctx.moveTo(w/2-half,h/2);ctx.lineTo(w/2+half,h/2);
+  ctx.moveTo(w/2,h/2-half);ctx.lineTo(w/2,h/2+half);
+  ctx.stroke();
+  drawContours(ctx,slice,project,true);
+  ctx.fillStyle="#c7d9d9";
+  ctx.textAlign="center";ctx.textBaseline="top";ctx.font="12px system-ui";
+  ctx.fillText("u (bohr)",w/2,h/2+half+4);
+  ctx.textAlign="right";
+  ctx.fillText(number(slice.span,2),w/2+half,h/2+half+4);
+  ctx.textAlign="left";
+  ctx.fillText("−"+number(slice.span,2),w/2-half,h/2+half+4);
+  ctx.textBaseline="bottom";
+  ctx.fillText("v ↑",w/2-half,h/2-half-4);
+  const point=graph.originalCps[selected]?.xyz;
+  if(point){
+    const q=subtract(point,slice.origin),u=dot(q,slice.u),v=dot(q,slice.v);
+    if(Math.hypot(...q.map((x,i)=>x-u*slice.u[i]-v*slice.v[i]))<1e-5 &&
+       Math.abs(u)<=slice.span&&Math.abs(v)<=slice.span){
+      const [x,y]=project([u/slice.span,v/slice.span]);
+      ctx.strokeStyle="white";ctx.lineWidth=2;
+      ctx.beginPath();ctx.arc(x,y,5,0,2*Math.PI);ctx.stroke();
+    }
+  }
+}
 function draw(){
   if(!graph||$("viewer").hidden) return;
-  const pixelRatio=Math.min(devicePixelRatio||1,2);
-  const w=canvas.clientWidth,h=canvas.clientHeight;
-  if(!w||!h) return;
-  const width=Math.round(w*pixelRatio),height=Math.round(h*pixelRatio);
-  if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}
-  ink.setTransform(pixelRatio,0,0,pixelRatio,0,0);
-  ink.clearRect(0,0,w,h);
+  const dims=prepareCanvas(canvas,ink);
+  if(!dims) return;
+  const [w,h]=dims;
   const cs=Math.cos(yaw),sn=Math.sin(yaw),ct=Math.cos(pitch),st=Math.sin(pitch);
   const scale=.42*Math.min(w,h)/graph.radius;
   const project=([x,y,z])=>{
     const depth=z*cs-x*sn;
     return [w/2+scale*(x*cs+z*sn),h/2-scale*(y*ct-depth*st),y*st+depth*ct];
   };
+  if(graph.slice){
+    ink.globalAlpha=.12;
+    ink.fillStyle="#8bcfcb";
+    ink.beginPath();
+    graph.slice.corners.forEach((p,i)=>{
+      const [x,y]=project(p);
+      if(i) ink.lineTo(x,y); else ink.moveTo(x,y);
+    });
+    ink.closePath();ink.fill();
+    ink.globalAlpha=.48;
+    drawContours(ink,graph.slice,project,false);
+    ink.globalAlpha=1;
+  }
   ink.lineCap="round";
   ink.strokeStyle="#c5e7de";
   ink.lineWidth=2;
-  for(const path of graph.paths){
+  for(const path of $("show-paths").checked?graph.paths:[]){
     ink.beginPath();
     path.forEach((p,i)=>{const [x,y]=project(p);if(i)ink.lineTo(x,y);else ink.moveTo(x,y);});
     ink.stroke();
@@ -240,15 +383,69 @@ function draw(){
     ink.textAlign="center";ink.textBaseline="middle";
     ink.fillText(elements[Z]||String(Z),x,y+.5);
   }
-  for(const cp of graph.cps){
+  for(const [i,cp] of graph.cps.entries()){
+    if(!$("show-cps").checked&&i!==selected) continue;
     const [x,y]=project(cp.xyz);
     ink.strokeStyle=cpColors[cp.signature]||"#fff";
+    if(i===selected){
+      ink.strokeStyle="white";ink.lineWidth=2;
+      ink.beginPath();ink.arc(x,y,17,0,2*Math.PI);ink.stroke();
+      ink.strokeStyle=cpColors[cp.signature]||"#fff";
+    }
+    ink.lineWidth=1.6;
     ink.beginPath();ink.arc(x,y,cp.signature===-3?5:4,0,2*Math.PI);ink.stroke();
   }
 }
+function sliceLabel(slice,cps){
+  if(slice.kind==="saddle") return cpNames[cps[slice.cp_index].signature]+" saddle · CP "+(slice.cp_index+1);
+  if(slice.kind==="mirror"){
+    if(slice.axis>=0) return "Mirror plane · "+"xyz"[slice.axis]+" = "+number(slice.origin[slice.axis],3)+" bohr";
+    const [i,j]=slice.v.map((v,index)=>v!==0?index:-1).filter(index=>index>=0);
+    const sign=slice.v[i]*slice.v[j]>0?-1:1;
+    const offset=number(slice.origin[i]+sign*slice.origin[j],3);
+    return "Mirror plane · "+"xyz"[i]+(sign<0?" − ":" + ")+"xyz"[j]+" = "+offset+" bohr";
+  }
+  if(slice.kind==="sampled_mirror") return "Mirror plane · reflection sampled";
+  return "Molecular plane";
+}
+function selectSlice(index){
+  $("slice").value=index;
+  if(!graph) return;
+  graph.slice=index===""?null:graph.slices[Number(index)];
+  $("contour-view").hidden=!graph.slice;
+  $("visuals").classList.toggle("without-contours",!graph.slice);
+  if(graph.slice){
+    const {reference,levels,kind,cp_index}=graph.slice;
+    const levelsText=levels.length?"Levels "+levels.map(({level})=>level.toPrecision(2)).join(", ")+" e/bohr³":"No contours in this slice";
+    const caption=[
+      kind==="saddle"?"CP "+(cp_index+1)+" · Hessian saddle plane. Cyan below, peach above, and gold at ρ = "+reference.toPrecision(5)+" e/bohr³.":"",
+      kind==="sampled_mirror"?"Density agrees at the sampled reflection pairs.":"",
+      levelsText
+    ];
+    $("contour-caption").textContent=caption.filter(Boolean).join(" ");
+  }
+  draw();
+  drawContourPlot();
+}
+function prepareSlice(slice,map){
+  const uv=p=>{
+    const q=subtract(p,slice.origin);
+    return [dot(q,slice.u)/slice.span,dot(q,slice.v)/slice.span];
+  };
+  const corners=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([u,v])=>map(slice.origin.map(
+    (x,i)=>x+slice.span*(u*slice.u[i]+v*slice.v[i]))));
+  const bins=new Map();
+  for(const [level,a,b] of slice.segments){
+    if(!bins.has(level)) bins.set(level,[]);
+    bins.get(level).push([[map(a),map(b)],[uv(a),uv(b)]]);
+  }
+  const levels=[...bins].sort(([a],[b])=>a-b).map(([level,segments],i)=>
+    ({level,color:contourColor(level,i,bins.size,slice.reference),segments}));
+  return {kind:slice.kind,axis:slice.axis,cp_index:slice.cp_index,origin:slice.origin,
+          u:slice.u,v:slice.v,span:slice.span,reference:slice.reference,corners,levels};
+}
 function initGraph(scene, cps){
   const atoms=scene.atoms, n=atoms.length;
-  const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
   const center=atoms.reduce((a,b)=>a.map((x,i)=>x+b.xyz[i]/n),[0,0,0]);
   let axes=scene.camera_axes;
   if(axes){
@@ -258,16 +455,35 @@ function initGraph(scene, cps){
     for(let i=0;i<3;i++) center[i]+=shift*axes[0][i];
     axes=[...axes,[b*f-c*e,c*d-a*f,a*e-b*d]];
   }
-  let radius=1e-6;
   const map=p=>{
-    const q=p.map((v,i)=>v-center[i]);
-    radius=Math.max(radius,Math.hypot(...q));
+    const q=subtract(p,center);
     return axes?axes.map(axis=>dot(axis,q)):q;
   };
-  graph={atoms:atoms.map(a=>({Z:a.Z,xyz:map(a.xyz)})),
-         cps:cps.map(cp=>({signature:cp.signature,xyz:map(cp.xyz)})),
-         paths:scene.paths.map(path=>path.map(map)),radius,camera_axes:scene.camera_axes};
+  const mappedAtoms=atoms.map(a=>({Z:a.Z,xyz:map(a.xyz)}));
+  const mappedCps=cps.map(cp=>({signature:cp.signature,xyz:map(cp.xyz)}));
+  const paths=scene.paths.map(path=>path.map(map));
+  let radius=1e-6;
+  for(const atom of mappedAtoms) radius=Math.max(radius,Math.hypot(...atom.xyz));
+  for(const cp of mappedCps) radius=Math.max(radius,Math.hypot(...cp.xyz));
+  for(const path of paths)
+    for(const p of path) radius=Math.max(radius,Math.hypot(...p));
+  const slices=(scene.slices||[]).map(slice=>prepareSlice(slice,map));
+  graph={atoms:mappedAtoms,cps:mappedCps,originalCps:cps,paths,radius,slices,
+         camera_axes:scene.camera_axes,slice:null};
+  $("slice").replaceChildren($("slice").options[0]);
+  let bestSlice="", bestCount=-1;
+  slices.forEach((slice,i)=>{
+    $("slice").add(new Option(sliceLabel(slice,cps),String(i)));
+    if(slice.kind==="saddle") return;
+    const inPlane=atoms.filter(({xyz})=>{
+      const q=subtract(xyz,slice.origin),u=dot(q,slice.u),v=dot(q,slice.v);
+      return Math.hypot(...q.map((x,k)=>x-u*slice.u[k]-v*slice.v[k]))<1e-5;
+    }).length;
+    if(inPlane>bestCount){bestCount=inPlane;bestSlice=String(i);}
+  });
+  $("slice-control").hidden=!slices.length;
   $("viewer").hidden=false;
+  selectSlice(bestSlice);
   resetPose();
   if(reduced.matches) return;
   const home=[yaw,pitch];
@@ -291,16 +507,56 @@ function download(id,contents,name,type){
   link.hidden=false;
 }
 const number=(value,digits=7)=>Number.isFinite(value)?value.toFixed(digits):"—";
+function selectPoint(index){
+  selected=selected===index?-1:index;
+  for(const [i,button] of [...$("cp-table").querySelectorAll("button")].entries())
+    button.setAttribute("aria-pressed",String(i===selected));
+  if(!graph) return;
+  const saddle=selected>=0?graph.slices.findIndex(slice=>slice.cp_index===selected):-1;
+  if(saddle>=0) selectSlice(String(saddle));
+  else {draw();drawContourPlot();}
+}
+function listPoints(cps,interactive){
+  const table=$("cp-table"), body=table.tBodies[0];
+  body.replaceChildren();
+  if(!cps.length){
+    const empty=body.insertRow().insertCell();
+    empty.colSpan=8;empty.textContent="No critical points returned.";
+    return;
+  }
+  for(const [index,cp] of cps.entries()){
+    const row=body.insertRow(), heading=document.createElement("th");
+    const id="CP "+(index+1);
+    heading.scope="row";
+    row.append(heading);
+    if(interactive){
+      const button=document.createElement("button");
+      button.type="button";
+      button.className="point-button";
+      button.textContent=id;
+      button.setAttribute("aria-pressed","false");
+      button.onclick=()=>selectPoint(index);
+      heading.append(button);
+    } else heading.textContent=id;
+    const type=cp.rank===3?cpNames[cp.signature]||"Other":"Degenerate";
+    for(const value of [type,"("+cp.rank+", "+cp.signature+")",...cp.xyz.map(x=>number(x,6)),
+                       number(cp.rho),number(cp.laplacian)]) row.insertCell().textContent=value;
+  }
+}
 function report(result, wfx, job){
   resultUrls.forEach(url=>URL.revokeObjectURL(url));
   resultUrls=[];
   $("result-title").textContent=job.name;
   $("results").hidden=false;
   $("viewer").hidden=true;
+  graph=null;
+  selected=-1;
   $("download").hidden=true;
   $("download-json").hidden=true;
   $("topology").textContent=result.counts_nbrc.join(" / ")+" attractor, bond, ring, cage points · Euler characteristic "+result.euler+
     (result.cp_warning?" · Critical-point search needs review":"");
+  if(result.graph_status) $("topology").textContent+=" · Bond-path rendering incomplete ("+result.graph_status+")";
+  if(result.graph?.contour_status) $("topology").textContent+=" · Contour evaluation incomplete ("+result.graph.contour_status+")";
   $("closure").textContent=Number.isFinite(result.sum_N)
     ? "Basin population sum "+number(result.sum_N)+" e · orbital count "+number(result.nelec_ref)+" e · difference "+number(result.sum_N-result.nelec_ref)+" e"+
       (result.basin_status===0?"":" · Integration incomplete ("+result.basin_status+")")
@@ -314,19 +570,28 @@ function report(result, wfx, job){
   }
   $("basin-table").hidden=!result.atoms.length;
   if(result.graph) initGraph(result.graph,result.cps);
+  listPoints(result.cps,Boolean(result.graph));
   if(wfx) download("download",wfx,job.name.replace(/\.(wfx|wfn)$/i,"")+".aim.wfx","application/octet-stream");
   download("download-json",JSON.stringify(result,null,2),job.name.replace(/\.(wfx|wfn)$/i,"")+".aim.json","application/json");
-  $("format-note").textContent=wfx?"The WFX download contains the wavefunction, critical points, and any computed basin properties. The JSON report also contains the plotted bond paths.":"";
+  $("format-note").textContent=wfx?"The WFX download contains the wavefunction, critical points, and any computed basin properties. The JSON report also contains the plotted bond paths and density contours.":"";
   const {graph:scene,...detail}=result;
-  $("details").textContent=JSON.stringify({...detail,bond_paths:scene?.paths.length},null,2);
+  $("details").textContent=JSON.stringify({...detail,bond_paths:scene?.paths.length,
+    contour_slices:scene?.slices?.length,contour_status:scene?.contour_status},null,2);
 }
 function begin(job){
   if(!module||worker) return;
   cancelIntro();
-  worker=new Worker(workerUrl);
+  const task=new Worker(workerUrl);
+  worker=task;
   setBusy(true);
+  updateProgress({stage:job.file?"file":"geometry",fraction:-1});
   $("status").textContent="Computing "+job.name+"…";
-  worker.onmessage=({data})=>{
+  task.onmessage=({data})=>{
+    if(worker!==task) return;
+    if(data.progress){
+      updateProgress(data.progress);
+      return;
+    }
     stopWorker();
     const error=data.error||data.result?.error;
     if(error){
@@ -338,17 +603,18 @@ function begin(job){
       return;
     }
     report(data.result,data.download,job);
-    $("status").textContent=data.result.cp_warning||job.basins&&data.result.basin_status||data.result.graph_status
+    $("status").textContent=data.result.cp_warning||job.basins&&data.result.basin_status||data.result.graph_status||data.result.graph?.contour_status
       ?"Analysis finished with warnings. See the report."
       :"Analysis finished.";
   };
-  worker.onerror=event=>{
+  task.onerror=event=>{
+    if(worker!==task) return;
     stopWorker();
     $("status").textContent=event.message||"The browser could not run the calculation.";
   };
-  worker.postMessage({module,...job},job.file?[job.file]:[]);
+  task.postMessage({module,...job});
 }
-$("wavefunction").addEventListener("submit",async event=>{
+$("wavefunction").addEventListener("submit",event=>{
   event.preventDefault();
   const file=$("wavefile").files[0];
   if(!file) return;
@@ -356,7 +622,7 @@ $("wavefunction").addEventListener("submit",async event=>{
     $("status").textContent="Choose a nonempty WFX or WFN file of 64 MiB or less.";
     return;
   }
-  try{begin({file:await file.arrayBuffer(),name:file.name,basins:$("basins").checked});}
+  try{begin({file,name:file.name,basins:$("basins").checked});}
   catch(error){$("status").textContent=error.message;}
 });
 $("cancel").onclick=()=>{stopWorker();$("status").textContent="Analysis canceled.";};
@@ -391,7 +657,10 @@ canvas.addEventListener("keydown",event=>{
   yaw+=step[0];pitch+=step[1];draw();
 });
 $("reset").onclick=resetPose;
+$("slice").onchange=event=>selectSlice(event.target.value);
+$("show-paths").onchange=$("show-cps").onchange=draw;
 new ResizeObserver(draw).observe(canvas);
+new ResizeObserver(drawContourPlot).observe(contourCanvas);
 async function init(){
   const assets=location.hostname==="ericcbrown.com"?"https://ftp.ericcbrown.com/pub/aim/latest/":"";
   const manifest=await fetch(assets+"assets/SHA256SUMS");
@@ -402,7 +671,7 @@ async function init(){
   const response=await fetch(assets+"wasm/aim.wasm?sha256="+match[1],{integrity});
   if(!response.ok) throw Error("The AIM WebAssembly module could not be loaded");
   module=await WebAssembly.compile(await response.arrayBuffer());
-  if(!WebAssembly.Module.exports(module).some(x=>x.name==="aim_wasm_analyze_wfx_report")){
+  if(!WebAssembly.Module.exports(module).some(x=>x.name==="aim_wasm_analyze_wfx_report_progress")){
     module=null;
     throw Error("The published module does not support wavefunction reports");
   }

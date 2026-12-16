@@ -121,7 +121,28 @@ console.log('PASS: aim.wasm H2 topology (3,-3)=2, (3,-1)=1, Poincare-Hopf=1, N=2
 
 // Match the browser's absence of filesystem preopens for both upload formats.
 const privateWasi = new WASI({version: 'preview1'});
-const privateInstance = await WebAssembly.instantiate(module, privateWasi.getImportObject());
+const imports = privateWasi.getImportObject();
+const write = imports.wasi_snapshot_preview1.fd_write;
+let privateInstance;
+const progress = [];
+let pendingProgress = '';
+imports.wasi_snapshot_preview1.fd_write = (fd, iovs, count, written) => {
+  if (fd !== 2) return write(fd, iovs, count, written);
+  const memory = new DataView(privateInstance.exports.memory.buffer);
+  let total = 0;
+  for (let i = 0; i < count; ++i) {
+    const address = memory.getUint32(iovs + i * 8, true);
+    const length = memory.getUint32(iovs + i * 8 + 4, true);
+    pendingProgress += new TextDecoder().decode(new Uint8Array(memory.buffer, address, length));
+    total += length;
+  }
+  const lines = pendingProgress.split('\n');
+  pendingProgress = lines.pop();
+  progress.push(...lines.filter(line => line.startsWith('AIM_PROGRESS ')));
+  memory.setUint32(written, total, true);
+  return 0;
+};
+privateInstance = await WebAssembly.instantiate(module, imports);
 privateWasi.initialize(privateInstance);
 const fx = privateInstance.exports;
 const reports = [];
@@ -133,7 +154,8 @@ for (const path of argv.slice(3)) {
   const out = fx.aim_wasm_alloc(4);
   assert(input && out);
   new Uint8Array(fx.memory.buffer, input, bytes.length).set(bytes);
-  const json = fx.aim_wasm_analyze_wfx_report(input, 0, out);
+  progress.length = 0;
+  const json = fx.aim_wasm_analyze_wfx_report_progress(input, 0, out);
   const wfx = new DataView(fx.memory.buffer).getUint32(out, true);
   const decode = ptr => {
     const v = new Uint8Array(fx.memory.buffer), end = v.indexOf(0, ptr);
@@ -147,6 +169,24 @@ for (const path of argv.slice(3)) {
   assert.deepEqual(report.counts_nbrc, [3,2,0,0]);
   assert.equal(report.graph.paths.length, 2);
   assert.equal(report.graph.atoms.length, 3);
+  assert.equal(report.cps.length, 5);
+  assert.ok(report.cps.every(cp => cp.rank === 3 && Number.isFinite(cp.laplacian)));
+  const slices = report.graph.slices;
+  assert.equal(report.graph.contour_status, 0);
+  assert.ok(slices.some(slice => slice.kind === 'mirror' || slice.kind === 'sampled_mirror'));
+  assert.equal(slices.filter(slice => slice.kind === 'saddle').length, 2);
+  for (const slice of slices) {
+    assert.ok(slice.segments.length > 0);
+    if (slice.kind !== 'saddle') continue;
+    assert.equal(report.cps[slice.cp_index].signature, -1);
+    assert.deepEqual(slice.origin, report.cps[slice.cp_index].xyz);
+    assert.ok(Math.abs(slice.reference - report.cps[slice.cp_index].rho) < 1e-8);
+    assert.ok(slice.segments.some(([level]) => level < slice.reference));
+    assert.ok(slice.segments.some(([level]) => level > slice.reference));
+  }
+  for (const stage of ['reading', 'topology', 'graph', 'contours', 'saving'])
+    assert.ok(progress.some(line => line.startsWith('AIM_PROGRESS ' + stage + ' ')), stage);
+  assert.ok(progress.includes('AIM_PROGRESS contours 1.000000 ' + slices.length + ' ' + slices.length));
   assert.ok(augmented.includes('<AIM Critical Points>'));
   assert.equal(augmented.match(/<End of WFX File>/g).length, 1);
   const replay = fx.aim_wasm_analyze_wfx_to_json(wfx, 0);
