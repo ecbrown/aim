@@ -68,6 +68,7 @@ docs/manual/*.pdf
 docs/programs/*.pdf
 docs/assets/*.u3d
 docs/assets/scenes.js
+/docs/text/
 
 # Forbidden non-C17 source artifacts & editor swap files
 *.nb

@@ -445,6 +445,16 @@ add_custom_command(TARGET aim_manual_assets POST_BUILD
           -P "${CMAKE_CURRENT_LIST_DIR}/aim_manual_artifacts.cmake" VERBATIM)
 
 set(AIM_SITE_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/docs" CACHE PATH "Destination for the generated site")
+add_executable(aim_text_site_gen EXCLUDE_FROM_ALL "${_manual}/aim_text_site.c")
+set(_gemini_aim "${AIM_SITE_OUTPUT_DIR}/text/gemini/aim")
+set(_gopher_aim "${AIM_SITE_OUTPUT_DIR}/text/gopher/aim")
+add_custom_target(aim_text_site
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${_gemini_aim}" "${_gopher_aim}"
+  COMMAND "$<TARGET_FILE:aim_text_site_gen>" "${_gemini_aim}/index.gmi" "${_gemini_aim}/guide.gmi"
+          "${_gopher_aim}/gophermap" "${_gopher_aim}/guide.txt"
+  DEPENDS aim_text_site_gen
+  COMMENT "Generating the AIM Gemini capsule and Gopher text site"
+  VERBATIM)
 add_custom_target(aim_site
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_SITE_OUTPUT_DIR}/manual"
           "${AIM_SITE_OUTPUT_DIR}/programs" "${AIM_SITE_OUTPUT_DIR}/assets"
@@ -452,7 +462,7 @@ add_custom_target(aim_site
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_prov_json}" "${_series_data}" "${_source_manifest}" "${_mirror}/SHA256SUMS"
           "${_prov_dir}/h2-scene.svg" "${_prov_dir}/h2o-scene.svg" "${AIM_SITE_OUTPUT_DIR}/assets/"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_guide_html} "${AIM_SITE_OUTPUT_DIR}/programs/"
-  DEPENDS aim_manual_assets aim_manual_provenance_gen
+  DEPENDS aim_manual_assets aim_manual_provenance_gen aim_text_site
   COMMENT "Staging the HTML manual, program guides, provenance and scenes"
   VERBATIM)
 if(NOT AIM_SITE_OUTPUT_DIR STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/docs")

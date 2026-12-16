@@ -27,4 +27,4 @@ ctest --test-dir build -L quick --output-on-failure
 
 ## Licensing
 
-AIM software is distributed under the [MIT License](./LICENSE). [Text, figures, and visualizations](./LICENSE-CONTENT.md) are distributed under CC BY 4.0. Quantum chemistry host programs retain their own licenses and notices. The hosted AIM files include the MIT notice for inclusion in those programs.
+AIM is free software distributed under the [MIT License](./LICENSE). [Text, figures, and visualizations](./LICENSE-CONTENT.md) are distributed under CC BY 4.0. Quantum chemistry host programs retain their own licenses and notices. The hosted AIM files include the MIT notice for inclusion in those programs.

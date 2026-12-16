@@ -69,6 +69,8 @@ The spatial Clifford derivative is latexmath:[\nabla=\sum_i\mathbf e_i\partial_i
 
 Most of `aim`'s numerical functionality is available with a C17 compiler and the platform's standard C and math libraries. A quantum chemistry program can compile the hosted `aim.c` and `aim.h` into its own executable and call AIM directly on the wavefunction, density matrices, or field it already holds in memory. C++, Fortran through `ISO_C_BINDING`, and scripting-language bindings all use the same C ABI. Match the host's integer widths, array layout, and ownership rules when passing data. Optional BLAS and HDF5 add accelerated arithmetic and file interchange.
 
+`aim` is free software under the MIT License. The hosted files carry the MIT notice. Each host program retains its own license and notices.
+
 Build out of source using a C17 compiler (`-std=c17 -Werror=vla -ffp-contract=off`), CMake 3.20 or newer, and the platform's native threads (`ILP64` default `aim_int`). CMake detects OpenMP and system BLAS/LAPACK by default (with built-in C linear algebra fallback), the optional libcint integral adapter, build switches for Libint2 and Gen1Int, optional terminal-library detection (`AIM_ENABLE_NOTCURSES`), and 59 alphabetical `AIM_QC_<PROGRAM>` registry toggles (`cmake/aim_qc_programs.cmake`). On macOS (`APPLE`), CMake defaults cleanly to Apple Clang (`/usr/bin/clang`) unless explicitly overridden.
 
 [source,sh]
