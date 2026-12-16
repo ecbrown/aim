@@ -533,11 +533,50 @@ surfaces. Using one converged state makes the meanings of the resulting
 populations directly comparable. <a href="https://doi.org/10.1137/15M1026171">MADNESS multiwavelet
 representation</a> · <a href="https://github.com/m-a-d-n-e-s-s/madness/blob/024b0b0457d20244e26f5b09aad0025544ff15fa/src/madness/chem/population.h">Upstream
 population methods</a></p></li>
+<li><p><strong>QCMaquis</strong> optimizes a matrix product state using
+the density matrix renormalization group. The reduced density matrix of
+an orbital block guides the truncation of its many-body basis. The
+resulting state’s particle RDMs can then supply AIM with the
+one-particle density for basins and the pair density for IQA. The first
+H₂ control compares the selected DMRG state and its 1-RDM and 2-RDM with
+a full configuration interaction reference in the same basis. <a href="https://scine.ethz.ch/download/qcmaquis">QCMaquis methods and
+RDMs</a></p></li>
+<li><p><strong>ElemCo.jl</strong> shows how one Julia script can define
+the molecule, run the native calculation, export the selected state, and
+launch AIM. Its input is executable Julia, so the same script can loop
+over geometries or compose methods. The package implements
+two-determinant distinguishable cluster (2D-DCSD), developed to treat
+strong correlation, and tensor-decomposed variants of distinguishable
+cluster. The H₂ density-fitted Hartree–Fock control checks the WFX
+handoff, topology, and population closure. A correlated showcase can use
+the same script to compare 2D-DCSD and a reference along bond
+stretching. AIM correlation-energy analysis requires the matching state,
+operator convention, and pair RDM. <a href="https://elem.co.il/">ElemCo
+documentation</a> · <a href="https://pubmed.ncbi.nlm.nih.gov/38526108/">Two-determinant
+distinguishable cluster</a> · <a href="https://arxiv.org/abs/2608.27177">ElemCo.jl methods</a></p></li>
+<li><p><strong>LSDalton</strong> pursues the idea that much of the
+chemistry in a large molecule can be described locally. Its
+Divide–Expand–Consolidate correlation methods use localized orbitals to
+divide a large calculation into smaller problems. AIM can help test how
+far this locality extends by measuring how atomic and interatomic
+contributions to an observable change with the environment. The first
+control uses ground-state water to check the handoff and basin
+populations. <a href="https://dalton.gitlab.io/daltonprogram.org/features/">LSDalton
+methods</a> · <a href="https://doi.org/10.1002/wcms.1172">Dalton program
+paper</a></p></li>
+<li><p><strong>Elk</strong> and <strong>Quantum ESPRESSO</strong> bring
+3D periodic solids into the first qualification round. Elk’s
+full-potential augmented plane waves supply an all-electron fcc gold
+reference. Quantum ESPRESSO starts with a small periodic plane-wave
+field before the matched gold comparison. Each result keeps its native
+core convention, mesh, electron count, and boundary conditions. <a href="https://elk.sourceforge.io/">Elk</a> · <a href="https://www.quantum-espresso.org/">Quantum ESPRESSO</a></p></li>
+<li><p><strong>CP2K</strong> couples Gaussian orbitals to a plane-wave
+density representation. Its first control is a molecular H₂⁺ GAPW
+calculation. CP2K also provides a route to condensed-phase trajectories
+with matched positions, velocities, and density frames. <a href="https://doi.org/10.1063/5.0007045">CP2K Quickstep</a></p></li>
 </ul>
-<p>Plane-wave solvers offer another way to describe electronic states
-without atom-centered orbitals. Their periodic qualification is planned
-for 0.0.2. The program appendices describe the inputs and planned checks
-for the broader survey.</p>
+<p>The program appendices describe the inputs and planned checks for the
+broader survey.</p>
 <h1 data-number="2" id="_from_a_quantum_state_to_a_figure"><span class="header-section-number">2</span> From a quantum state to a
 figure</h1>
 <p>For topology, AIM analyzes the scalar field supplied by a caller. A
@@ -2428,7 +2467,7 @@ lambda)</p></td>
 and manual C sources, public headers, schemas, scientific conventions,
 host specifications, manual formatting inputs and build scripts used by
 this build. Its SHA-256 is
-<code>a7d9850486865e0e26bd43bf79b439ef9d3f851ff2298c4a8882ecd893b39828</code>.</p>
+<code>54cc86cf76e2fa09f7824d189da2142124859bb2bf7cb325d58efa144d2dfb33</code>.</p>
 <h1 data-number="21" id="_molecular_ion_comparison"><span class="header-section-number">21</span> Molecular-ion comparison</h1>
 <p>Calculations use the same axial field step (0.002 a.u.) and classical
 comparison geometry (2 bohr) for both ions. A dash marks an unavailable
@@ -3253,6 +3292,18 @@ recoil. The response couples a scalar ground state to transverse states.
 The fractional reduction of the electron g factor is reported separately
 from the two nuclear shieldings. For the operator conventions see <a href="https://doi.org/10.1103/PhysRevA.108.062806">Pachucki on
 nuclear-mass corrections to magnetic shielding</a>.</p>
+<p>The internal H<sub>2</sub><sup>+</sup> and HD<sup>+</sup> precision
+benchmark takes the explicitly correlated strategy of Pachucki and
+Komasa as a model for organizing the calculation. The ions have three
+particles and independent published results for each order. The first
+target is closure of every finite-mass Coulomb term on the joint
+partition. The next targets are the matched relativistic, recoil, and
+radiative terms and the difference between the two lowest vibrational
+levels. A response term such as the Bethe logarithm requires a molecular
+propagator and can couple different basins. The existing clamped
+radiative contact term supplies a control for the electronic limit. <a href="https://arxiv.org/abs/2401.12795">Pachucki and Komasa’s
+nonadiabatic method</a> · <a href="https://doi.org/10.1103/PhysRevLett.118.233001">High-precision
+molecular-ion references</a></p>
 <h1 data-number="22" id="_native_multicomponent_energy_comparison"><span class="header-section-number">22</span> Native multicomponent energy
 comparison</h1>
 <p>This build has no native comparison receipt. Set
@@ -4526,13 +4577,16 @@ plus MIT-licensed static linting (<code>ctest -R c_lint</code>), Emacs
 <code>CMAKE_EXPORT_COMPILE_COMMANDS=ON</code>), and the 59
 <code>AIM_QC_&lt;PROGRAM&gt;</code> registry toggles
 (<code>cmake/aim_qc_programs.cmake</code>). For release
-<code>v0.0.1</code>, full production verification campaigns target
+<code>v0.0.1</code>, first-case validation targets
 <strong>DIRAC</strong>, <strong>ChronusQ</strong>,
 <strong>openLOWDIN</strong>, <strong>BAGEL</strong>,
-<strong>PyBERTHA</strong>, <strong>PySCF</strong>, and
-<strong>MADNESS</strong>. The default order in
+<strong>PyBERTHA</strong>, <strong>PySCF</strong>,
+<strong>MADNESS</strong>, <strong>QCMaquis</strong>,
+<strong>ElemCo.jl</strong>, <strong>LSDalton</strong>,
+<strong>Elk</strong>, <strong>Quantum ESPRESSO</strong>, and
+<strong>CP2K</strong>. The default order in
 <code>tools/run_qc_cmake_queue.sh</code> matches this list. The
-remaining 52 entries are on the <code>v0.0.2+</code> roadmap.
+remaining 46 entries are on the <code>v0.0.2+</code> roadmap.
 <code>--all-programs</code> includes the source-based hosts. ReSpect is
 registered for local-output qualification.</p>
 <p>Refresh the affected manual section, example, or TikZ drawing
@@ -4697,21 +4751,35 @@ the supplied triangle mesh. Errors in the mesh geometry require a
 separate check.</p>
 <h1 data-number="90" id="_compare_a_host_result_with_an_aim_calculation"><span class="header-section-number">90</span> Compare a host result with an
 AIM calculation</h1>
-<p>Reconciliation of the seven selected quantum chemistry test suites is
-the acceptance gate for 0.0.1. Record each native case, its exact inputs
-and state, the analysis attempted, and the evidence for its outcome.
-Explain whether a failure comes from AIM, the host, the handoff, or the
-runtime environment. An analysis that the host cannot support needs a
-documented limitation. The public development preview lets users apply
-the existing capabilities and report reproducible results while
+<p>The 0.0.1 QC acceptance gate is successful AIM processing of the
+first documented acceptance case for each of the thirteen selected
+hosts. Record the native result, exact inputs and state, the AIM
+analysis, and the evidence linking both results to that case. Explain
+whether a failure comes from AIM, the host, the handoff, or the runtime
+environment. Full native-suite reconciliation follows on host-specific
+AIM branches, such as <code>aim-dirac</code> and
+<code>aim-chronusq</code>, with verified changes merged into
+<code>master</code>. The public development preview lets users apply the
+available capabilities and report reproducible results while
 qualification continues.</p>
-<p>For standard DIRAC, ChronusQ, openLOWDIN, BAGEL, PyBERTHA, PySCF, and
-MADNESS, first identify the native state, numerical representation,
-Hamiltonian, operator, and field or perturbation. Compute the molecular
-observable independently in AIM from the corresponding native state
-data, with every RDM sector required by the operator. Then compute the
-AIM regional decomposition and sum its components using the operator’s
-pair-counting and boundary conventions.</p>
+<p>You can run a host suite from a fresh AIM checkout. For DIRAC, run
+the commands below. The runner fetches the <code>aim</code> branch of
+the DIRAC fork, builds in a local directory, and runs CTest cases one at
+a time. The final output names the receipt directory with source
+revisions, logs, and test results. The contributor guide gives the
+commands for all thirteen hosts and explains how to send back a test or
+fix. <a href="https://github.com/ecbrown/aim/blob/dev-0.0.1/docs/qc-contributing.md">QC
+contributor guide</a></p>
+<div class="sourceCode" id="cb8"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="fu">git</span> clone <span class="at">-b</span> aim-dirac https://github.com/ecbrown/aim.git aim-dirac</span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> aim-dirac</span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> tools/qc_contributor.sh dirac <span class="at">--jobs</span> 4</span></code></pre></div>
+<p>For each selected host, first identify the native state, numerical
+representation, Hamiltonian, operator, and field or perturbation.
+Compute the molecular observable independently in AIM from the
+corresponding native state data, with every RDM sector required by the
+operator. Then compute the AIM regional decomposition and sum its
+components using the operator’s pair-counting and boundary
+conventions.</p>
 <p>For MADNESS, use the same converged multiwavelet state for the native
 Mulliken, Löwdin and intrinsic atomic orbital populations and for AIM’s
 real-space analysis. MADNESS introduces atomic reference functions for
@@ -4788,8 +4856,8 @@ native solver record and choose the Hamiltonian
 <code>nonrelativistic_coulomb</code>, <code>DC</code>, <code>DCG</code>,
 or <code>DCB</code>. Set the three tolerances in the order of the table.
 The energy and tolerances are in hartree.</p>
-<div class="sourceCode" id="cb8"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> verify <span class="at">--qc-energy</span> <span class="st">&quot;</span><span class="va">$operator</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$native_energy</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$tol_molecular</span><span class="st">&quot;</span> <span class="dt">\</span></span>
-<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>  <span class="st">&quot;</span><span class="va">$tol_regional</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$tol_end_to_end</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$project_and_molecule</span><span class="st">&quot;</span></span></code></pre></div>
+<div class="sourceCode" id="cb9"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> verify <span class="at">--qc-energy</span> <span class="st">&quot;</span><span class="va">$operator</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$native_energy</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$tol_molecular</span><span class="st">&quot;</span> <span class="dt">\</span></span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a>  <span class="st">&quot;</span><span class="va">$tol_regional</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$tol_end_to_end</span><span class="st">&quot;</span> <span class="st">&quot;</span><span class="va">$project_and_molecule</span><span class="st">&quot;</span></span></code></pre></div>
 <p>The output names the three energies and residuals. A numerical pass
 is evidence for a case whose native output and AIM project have already
 been matched by state, operator, and input. The case receipt retains
@@ -4802,10 +4870,10 @@ field atomic units. The output includes the magnetic-rotation curvature
 alongside the current-moment differences.</p>
 <h1 data-number="91" id="_reproduce_and_read_the_results"><span class="header-section-number">91</span> Reproduce and read the
 results</h1>
-<div class="sourceCode" id="cb9"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_example_h2_iqa$&#39;</span></span>
-<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_basins_h2o(_hosted)?$&#39;</span></span>
-<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_rdm_archive(_hosted)?$&#39;</span></span>
-<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_response_si(_hosted)?$&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb10"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_example_h2_iqa$&#39;</span></span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_basins_h2o(_hosted)?$&#39;</span></span>
+<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_rdm_archive(_hosted)?$&#39;</span></span>
+<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> build-dev <span class="at">-j1</span> <span class="at">-V</span> <span class="at">-R</span> <span class="st">&#39;^c_response_si(_hosted)?$&#39;</span></span></code></pre></div>
 <p>Each command runs one case at a time. A case may use several workers
 internally. The <code>_hosted</code> cases exercise the amalgamated
 library distribution used by host programs. The short suite is a
@@ -4835,17 +4903,17 @@ source-manifest and inventory SHA-256 values.</p>
 inventory, run the full CTest inventory serially with JUnit output,
 create the sidecar, then configure the manual with both receipt paths
 and the required-signoff option:</p>
-<div class="sourceCode" id="cb10"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">--build</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> --parallel</span>
-<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">--build</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> --target aim_manual_source_lock aim_manual_test_zoo</span>
-<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> -j1 <span class="at">--output-junit</span> <span class="op">&lt;</span>junit.xml<span class="op">&gt;</span></span>
-<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a><span class="op">&lt;</span>aim_manual_gen<span class="op">&gt;</span> --write-test-signoff <span class="dt">\</span></span>
-<span id="cb10-5"><a href="#cb10-5" aria-hidden="true" tabindex="-1"></a>  <span class="op">&lt;</span>build-tree<span class="op">&gt;</span>/zoo/aim/tests/ctest-inventory.json <span class="dt">\</span></span>
-<span id="cb10-6"><a href="#cb10-6" aria-hidden="true" tabindex="-1"></a>  <span class="op">&lt;</span>build-tree<span class="op">&gt;</span>/manual/generated/source-sha256.txt <span class="dt">\</span></span>
-<span id="cb10-7"><a href="#cb10-7" aria-hidden="true" tabindex="-1"></a>  <span class="op">&lt;</span>junit.xml<span class="op">&gt;</span> all <span class="ex">serial</span> <span class="op">&lt;</span>signoff.json<span class="op">&gt;</span></span>
-<span id="cb10-8"><a href="#cb10-8" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">-S</span> . <span class="at">-B</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> <span class="dt">\</span></span>
-<span id="cb10-9"><a href="#cb10-9" aria-hidden="true" tabindex="-1"></a>  <span class="at">-DAIM_MANUAL_CTEST_RECEIPTS</span><span class="op">=&lt;</span>junit.xml<span class="op">&gt;</span> <span class="dt">\</span></span>
-<span id="cb10-10"><a href="#cb10-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">-DAIM_MANUAL_CTEST_SIGNOFF_RECEIPTS</span><span class="op">=&lt;</span>signoff.json<span class="op">&gt;</span> <span class="dt">\</span></span>
-<span id="cb10-11"><a href="#cb10-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">-DAIM_MANUAL_REQUIRE_CTEST_SIGNOFF</span><span class="op">=</span>ON</span></code></pre></div>
+<div class="sourceCode" id="cb11"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">--build</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> --parallel</span>
+<span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">--build</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> --target aim_manual_source_lock aim_manual_test_zoo</span>
+<span id="cb11-3"><a href="#cb11-3" aria-hidden="true" tabindex="-1"></a><span class="ex">ctest</span> <span class="at">--test-dir</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> -j1 <span class="at">--output-junit</span> <span class="op">&lt;</span>junit.xml<span class="op">&gt;</span></span>
+<span id="cb11-4"><a href="#cb11-4" aria-hidden="true" tabindex="-1"></a><span class="op">&lt;</span>aim_manual_gen<span class="op">&gt;</span> --write-test-signoff <span class="dt">\</span></span>
+<span id="cb11-5"><a href="#cb11-5" aria-hidden="true" tabindex="-1"></a>  <span class="op">&lt;</span>build-tree<span class="op">&gt;</span>/zoo/aim/tests/ctest-inventory.json <span class="dt">\</span></span>
+<span id="cb11-6"><a href="#cb11-6" aria-hidden="true" tabindex="-1"></a>  <span class="op">&lt;</span>build-tree<span class="op">&gt;</span>/manual/generated/source-sha256.txt <span class="dt">\</span></span>
+<span id="cb11-7"><a href="#cb11-7" aria-hidden="true" tabindex="-1"></a>  <span class="op">&lt;</span>junit.xml<span class="op">&gt;</span> all <span class="ex">serial</span> <span class="op">&lt;</span>signoff.json<span class="op">&gt;</span></span>
+<span id="cb11-8"><a href="#cb11-8" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">-S</span> . <span class="at">-B</span> <span class="op">&lt;</span>build-tree<span class="op">&gt;</span> <span class="dt">\</span></span>
+<span id="cb11-9"><a href="#cb11-9" aria-hidden="true" tabindex="-1"></a>  <span class="at">-DAIM_MANUAL_CTEST_RECEIPTS</span><span class="op">=&lt;</span>junit.xml<span class="op">&gt;</span> <span class="dt">\</span></span>
+<span id="cb11-10"><a href="#cb11-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">-DAIM_MANUAL_CTEST_SIGNOFF_RECEIPTS</span><span class="op">=&lt;</span>signoff.json<span class="op">&gt;</span> <span class="dt">\</span></span>
+<span id="cb11-11"><a href="#cb11-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">-DAIM_MANUAL_REQUIRE_CTEST_SIGNOFF</span><span class="op">=</span>ON</span></code></pre></div>
 <table>
 <colgroup>
 <col style="width: 30%" />

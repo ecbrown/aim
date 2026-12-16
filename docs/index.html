@@ -36,11 +36,13 @@
   <div class="wrap">
     <h1><code>aim</code> (0.0.1-dev) — Atoms in Molecules</h1>
     <p>An ISO C17 library for analyzing atomic basins, electronic densities, four-component currents, and coupled electron–nuclear states.</p>
-    <p>The development preview is available for practical use and <a href="https://github.com/ecbrown/aim/issues">community feedback</a>. Release 0.0.1 depends on reconciling the seven selected quantum chemistry test suites.</p>
+    <p>The development preview is available for practical use and <a href="https://github.com/ecbrown/aim/issues">community feedback</a>. Release 0.0.1 requires AIM to process the first documented acceptance case from each of the thirteen selected quantum chemistry hosts.</p>
     <nav>
       <a href="manual/index.html">HTML Manual (MathML + SVG)</a>
       <a href="https://ftp.ericcbrown.com/pub/aim/manual/aim-manual.pdf">PDF Manual</a>
       <a href="playground.html">WebAssembly Playground</a>
+      <a href="https://ftp.ericcbrown.com/pub/aim/gallery/">3D Molecular Gallery</a>
+      <a class="alt" href="https://github.com/ecbrown/aim/blob/dev-0.0.1/docs/qc-contributing.md">Run a QC test suite</a>
       <a class="alt" href="https://ftp.ericcbrown.com/pub/aim/">FTP / Asset Mirror</a>
       <a class="alt" href="gemini://gemini.ericcbrown.com/aim/">Gemini</a>
       <a class="alt" href="gopher://gopher.ericcbrown.com/1/aim/">Gopher</a>
@@ -69,7 +71,7 @@
 
   <section>
     <h2><code>v0.0.1</code> Host Integrations and 59 Program Guides</h2>
-    <p>In <code>v0.0.1-dev</code>, full campaign verification targets <strong>DIRAC</strong>, <strong>ChronusQ</strong>, <strong>openLOWDIN</strong>, <strong>BAGEL</strong>, <strong>PyBERTHA</strong>, <strong>PySCF</strong>, and <strong>MADNESS</strong>. The remaining 52 entries are on the <code>v0.0.2+</code> roadmap. Standalone HTML and PDF guides cover all registered hosts.</p>
+    <p>In <code>v0.0.1-dev</code>, first-case validation targets <strong>DIRAC</strong>, <strong>ChronusQ</strong>, <strong>openLOWDIN</strong>, <strong>BAGEL</strong>, <strong>PyBERTHA</strong>, <strong>PySCF</strong>, <strong>MADNESS</strong>, <strong>QCMaquis</strong>, <strong>ElemCo.jl</strong>, <strong>LSDalton</strong>, <strong>Elk</strong>, <strong>Quantum ESPRESSO</strong>, and <strong>CP2K</strong>. The remaining 46 entries are on the <code>v0.0.2+</code> roadmap. Standalone HTML and PDF guides cover all registered hosts.</p>
     <div id="progGrid" class="prog-grid"></div>
   </section>
 
@@ -89,12 +91,12 @@ const SLUGS = [
   "pybertha","pyscf","pyscf_cneo","qbox","qcmaquis","qmcpack","qp2","q_e","respect","serenity","siesta",
   "sirius","slowquant","sparc","tblite","turborvb","veloxchem","xtb"
 ];
-const V001 = new Set(["bagel", "chronusq", "dirac", "madness", "openlowdin", "pybertha", "pyscf"]);
+const V001 = new Set(["bagel", "chronusq", "dirac", "madness", "openlowdin", "pybertha", "pyscf", "qcmaquis", "elemco", "lsdalton", "elk", "q_e", "cp2k"]);
 const grid = document.getElementById("progGrid");
 SLUGS.forEach(s => {
   const card = document.createElement("div");
   card.className = "prog-card";
-  const b = V001.has(s) ? '<span class="badge v001">v0.0.1 campaign target</span>' : '<span class="badge staged">0.0.2+ roadmap</span>';
+  const b = V001.has(s) ? '<span class="badge v001">v0.0.1 acceptance target</span>' : '<span class="badge staged">0.0.2+ roadmap</span>';
   const label = s === "respect" ? "ReSpect" : s;
   card.innerHTML = `<strong><code>${label}</code></strong> ${b}<br><a href="programs/aim-${s}.html">HTML Guide</a> &middot; <a href="https://ftp.ericcbrown.com/pub/aim/manual/programs/aim-${s}.pdf">PDF</a>`;
   grid.appendChild(card);
