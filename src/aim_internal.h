@@ -919,6 +919,9 @@ AIM_INTERNAL aim_wfn *aim_wfx_load_wfn_buffer_internal(
     const char *buf,
     size_t len,
     int32_t *status_out);
+#if defined(AIM_HAVE_HDF5) || defined(__wasm__)
+AIM_INTERNAL size_t aim_wfx_strip_result_sections(char *buf, size_t len);
+#endif
 #ifdef AIM_HAVE_HDF5
 AIM_INTERNAL int32_t aim_wfx_unfold_raw_primitives_internal(
     const aim_wfn *wfn,

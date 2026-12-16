@@ -8,6 +8,51 @@
 #include "aim_wfx_internal.h"
 
 #include <inttypes.h>
+#include <stdarg.h>
+
+#if defined(AIM_HAVE_HDF5) || defined(__wasm__)
+AIM_INTERNAL size_t aim_wfx_strip_result_sections(char *buf, size_t len)
+{
+    static const char *const strip_tags[] = {
+        "AIM Results Summary", "AIM Critical Points", "AIM Atomic Basins",
+        "AIM IQA", "AIM Approximate Density Summary", "AIM Persistence Peaks",
+        "AIM Traced Paths", "End of WFX File"
+    };
+    size_t cur_len = len;
+    for (size_t t = 0; t < sizeof(strip_tags) / sizeof(strip_tags[0]); ++t) {
+        char open[64], close[64];
+        (void)snprintf(open, sizeof(open), "<%s>", strip_tags[t]);
+        (void)snprintf(close, sizeof(close), "</%s>", strip_tags[t]);
+        size_t olen = strlen(open), clen = strlen(close);
+        for (;;) {
+            char *p = strstr(buf, open);
+            if (!p) break;
+            char *cut_end = NULL;
+            if (strcmp(strip_tags[t], "End of WFX File") == 0) {
+                cut_end = p + olen;
+                while (*cut_end == '\r' || *cut_end == '\n' || *cut_end == ' ' || *cut_end == '\t') ++cut_end;
+            } else {
+                char *c = strstr(p + olen, close);
+                if (!c) {
+                    cut_end = p + olen;
+                } else {
+                    cut_end = c + clen;
+                    while (*cut_end == '\r' || *cut_end == '\n') ++cut_end;
+                }
+            }
+            size_t tail_len = strlen(cut_end);
+            memmove(p, cut_end, tail_len + 1u);
+            cur_len = (size_t)(p - buf) + tail_len;
+        }
+    }
+    while (cur_len > 0 && (buf[cur_len - 1u] == '\r' || buf[cur_len - 1u] == '\n' ||
+                           buf[cur_len - 1u] == ' ' || buf[cur_len - 1u] == '\t')) {
+        --cur_len;
+        buf[cur_len] = '\0';
+    }
+    return cur_len;
+}
+#endif
 
 /* WFN and WFX encode primitive centers by atom index. A floating function
  * cannot be serialized onto a different point without changing the orbital. */
@@ -216,199 +261,245 @@ static const char *aim_em_env_name(int32_t env)
     }
 }
 
+typedef struct aim_wfx_output {
+    FILE *file;
+    char *text;
+    size_t len;
+    size_t cap;
+    int32_t status;
+} aim_wfx_output;
+
+static void aim_wfx_output_printf(aim_wfx_output *out, const char *fmt, ...)
+{
+    if (out->status != AIM_OK) return;
+    va_list ap;
+    va_start(ap, fmt);
+    if (out->file) {
+        if (vfprintf(out->file, fmt, ap) < 0) out->status = AIM_ERR_IO;
+    } else {
+        va_list measure;
+        va_copy(measure, ap);
+        int n = vsnprintf(NULL, 0, fmt, measure);
+        va_end(measure);
+        if (n < 0 || (size_t)n >= SIZE_MAX - out->len) {
+            out->status = AIM_ERR_RANGE;
+        } else {
+            size_t need = out->len + (size_t)n + 1;
+            if (need > out->cap) {
+                size_t cap = out->cap <= SIZE_MAX / 2 ? 2 * out->cap : need;
+                if (cap < need) cap = need;
+                char *text = realloc(out->text, cap);
+                if (text) {
+                    out->text = text;
+                    out->cap = cap;
+                } else {
+                    out->status = AIM_ERR_NOMEM;
+                }
+            }
+            if (out->status == AIM_OK) {
+                if (vsnprintf(out->text + out->len, out->cap - out->len, fmt, ap) != n)
+                    out->status = AIM_ERR_IO;
+                else
+                    out->len += (size_t)n;
+            }
+        }
+    }
+    va_end(ap);
+}
+
 static void aim_wfx_write_freq_section(
-    FILE *fp, const char *sec_name, const char *blk_name, int is_2rdm, int32_t count, const void *blocks_vp)
+    aim_wfx_output *out, const char *sec_name, const char *blk_name, int is_2rdm, int32_t count, const void *blocks_vp)
 {
     if (count <= 0 || !blocks_vp) return;
     const aim_freq_rdm_block *blocks = (const aim_freq_rdm_block *)blocks_vp;
-    fprintf(fp, "<%s>\n", sec_name);
+    aim_wfx_output_printf(out, "<%s>\n", sec_name);
     for (int32_t b = 0; b < count; ++b) {
         const aim_freq_rdm_block *blk = &blocks[b];
         size_t d = (size_t)blk->dim;
         size_t n_elems = is_2rdm ? (d * d * d * d) : (d * d);
-        fprintf(fp, "<%s>\n %s %.16e %.16e %d %d\n <Real Part>\n",
+        aim_wfx_output_printf(out, "<%s>\n %s %.16e %.16e %d %d\n <Real Part>\n",
                 blk_name, blk->label[0] ? blk->label : "RESP", blk->omega_au, blk->damping_au,
                 blk->is_4c ? 1 : 0, blk->dim);
         for (size_t k = 0; k < n_elems; ++k) {
-            fprintf(fp, " %.16e%s", blk->re ? blk->re[k] : 0.0, (k % 5 == 4 || k == n_elems - 1) ? "\n" : "");
+            aim_wfx_output_printf(out, " %.16e%s", blk->re ? blk->re[k] : 0.0, (k % 5 == 4 || k == n_elems - 1) ? "\n" : "");
         }
-        fprintf(fp, " </Real Part>\n");
+        aim_wfx_output_printf(out, " </Real Part>\n");
         if (blk->im) {
             int has_nz = 0;
             for (size_t k = 0; k < n_elems; ++k) {
                 if (blk->im[k] != 0.0) { has_nz = 1; break; }
             }
             if (has_nz) {
-                fprintf(fp, " <Imag Part>\n");
+                aim_wfx_output_printf(out, " <Imag Part>\n");
                 for (size_t k = 0; k < n_elems; ++k) {
-                    fprintf(fp, " %.16e%s", blk->im[k], (k % 5 == 4 || k == n_elems - 1) ? "\n" : "");
+                    aim_wfx_output_printf(out, " %.16e%s", blk->im[k], (k % 5 == 4 || k == n_elems - 1) ? "\n" : "");
                 }
-                fprintf(fp, " </Imag Part>\n");
+                aim_wfx_output_printf(out, " </Imag Part>\n");
             }
         }
-        fprintf(fp, "</%s>\n", blk_name);
+        aim_wfx_output_printf(out, "</%s>\n", blk_name);
     }
-    fprintf(fp, "</%s>\n", sec_name);
+    aim_wfx_output_printf(out, "</%s>\n", sec_name);
 }
 
-static void aim_wfx_write_em_and_meta(FILE *fp, const aim_wfn *wfn)
+static void aim_wfx_write_em_and_meta(aim_wfx_output *out, const aim_wfn *wfn)
 {
     if (wfn->c_light > 0.0 && wfn->c_light != AIM_C_AU) {
-        fprintf(fp, "<Speed of Light au>\n %.17g\n</Speed of Light au>\n", wfn->c_light);
+        aim_wfx_output_printf(out, "<Speed of Light au>\n %.17g\n</Speed of Light au>\n", wfn->c_light);
     }
     int any_eb = 0;
     for (int k = 0; k < 3; ++k) {
         if (wfn->ext_efield[k] != 0.0 || wfn->ext_bfield[k] != 0.0) any_eb = 1;
     }
     if (wfn->has_ext_field_frame || any_eb) {
-        fprintf(fp, "<External Electromagnetic Fields>\n %.16e %.16e %.16e\n %.16e %.16e %.16e\n</External Electromagnetic Fields>\n",
+        aim_wfx_output_printf(out, "<External Electromagnetic Fields>\n %.16e %.16e %.16e\n %.16e %.16e %.16e\n</External Electromagnetic Fields>\n",
                 wfn->ext_efield[0], wfn->ext_efield[1], wfn->ext_efield[2],
                 wfn->ext_bfield[0], wfn->ext_bfield[1], wfn->ext_bfield[2]);
     }
     if (wfn->em_has_gauge_origin) {
-        fprintf(fp, "<Field Gauge Origin>\n %.16e %.16e %.16e\n</Field Gauge Origin>\n",
+        aim_wfx_output_printf(out, "<Field Gauge Origin>\n %.16e %.16e %.16e\n</Field Gauge Origin>\n",
                 wfn->em_gauge_origin[0], wfn->em_gauge_origin[1], wfn->em_gauge_origin[2]);
     }
     if (wfn->em_has_vec_potential) {
-        fprintf(fp, "<External Vector Potential>\n %.16e %.16e %.16e\n</External Vector Potential>\n",
+        aim_wfx_output_printf(out, "<External Vector Potential>\n %.16e %.16e %.16e\n</External Vector Potential>\n",
                 wfn->em_vec_potential[0], wfn->em_vec_potential[1], wfn->em_vec_potential[2]);
     }
     if (wfn->em_london_giao) {
-        fprintf(fp, "<London GIAO Flag>\n %d\n</London GIAO Flag>\n", wfn->em_london_giao ? 1 : 0);
+        aim_wfx_output_printf(out, "<London GIAO Flag>\n %d\n</London GIAO Flag>\n", wfn->em_london_giao ? 1 : 0);
     }
     if (wfn->has_ext_field_frame || wfn->em_time_au != 0.0 || wfn->em_time_step_index != 0) {
-        fprintf(fp, "<Time Units>\n AU\n</Time Units>\n<Time Step Index>\n %d\n</Time Step Index>\n<Time>\n %.17e\n</Time>\n",
+        aim_wfx_output_printf(out, "<Time Units>\n AU\n</Time Units>\n<Time Step Index>\n %d\n</Time Step Index>\n<Time>\n %.17e\n</Time>\n",
                 wfn->em_time_step_index, wfn->em_time_au);
     }
     if (wfn->nuclear_vel) {
-        fprintf(fp, "<Nuclear Velocities>\n");
+        aim_wfx_output_printf(out, "<Nuclear Velocities>\n");
         for (int32_t a = 0; a < wfn->n_atoms; ++a) {
-            fprintf(fp, " %.16e %.16e %.16e\n",
+            aim_wfx_output_printf(out, " %.16e %.16e %.16e\n",
                     wfn->nuclear_vel[3 * a + 0], wfn->nuclear_vel[3 * a + 1], wfn->nuclear_vel[3 * a + 2]);
         }
-        fprintf(fp, "</Nuclear Velocities>\n");
+        aim_wfx_output_printf(out, "</Nuclear Velocities>\n");
     }
     if (wfn->em_n_pulse_modes > 0 && wfn->em_pulse_modes) {
-        fprintf(fp, "<Frequency Dependent Electromagnetic Fields>\n %d\n", wfn->em_n_pulse_modes);
+        aim_wfx_output_printf(out, "<Frequency Dependent Electromagnetic Fields>\n %d\n", wfn->em_n_pulse_modes);
         for (int32_t m = 0; m < wfn->em_n_pulse_modes; ++m) {
             const aim_em_pulse_mode *pm = &wfn->em_pulse_modes[m];
-            fprintf(fp, "<EM Mode>\n %s %.16e %.16e %.16e %.16e %.16e\n",
+            aim_wfx_output_printf(out, "<EM Mode>\n %s %.16e %.16e %.16e %.16e %.16e\n",
                     aim_em_env_name(pm->envelope),
                     pm->omega_au, pm->damping_au, pm->t0_au, pm->duration_au, pm->phase_rad);
-            fprintf(fp, " %.16e %.16e %.16e %.16e %.16e %.16e\n",
+            aim_wfx_output_printf(out, " %.16e %.16e %.16e %.16e %.16e %.16e\n",
                     pm->e_re[0], pm->e_re[1], pm->e_re[2], pm->e_im[0], pm->e_im[1], pm->e_im[2]);
-            fprintf(fp, " %.16e %.16e %.16e %.16e %.16e %.16e\n",
+            aim_wfx_output_printf(out, " %.16e %.16e %.16e %.16e %.16e %.16e\n",
                     pm->b_re[0], pm->b_re[1], pm->b_re[2], pm->b_im[0], pm->b_im[1], pm->b_im[2]);
-            fprintf(fp, " %.16e %.16e %.16e %.16e %.16e %.16e\n</EM Mode>\n",
+            aim_wfx_output_printf(out, " %.16e %.16e %.16e %.16e %.16e %.16e\n</EM Mode>\n",
                     pm->a_re[0], pm->a_re[1], pm->a_re[2], pm->a_im[0], pm->a_im[1], pm->a_im[2]);
         }
-        fprintf(fp, "</Frequency Dependent Electromagnetic Fields>\n");
+        aim_wfx_output_printf(out, "</Frequency Dependent Electromagnetic Fields>\n");
     }
-    aim_wfx_write_freq_section(fp, "Frequency Response 1-RDMs", "FRDM1 Block", 0, wfn->n_freq1, wfn->freq1_blocks);
-    aim_wfx_write_freq_section(fp, "Frequency Response 2-RDMs", "FRDM2 Block", 1, wfn->n_freq2, wfn->freq2_blocks);
+    aim_wfx_write_freq_section(out, "Frequency Response 1-RDMs", "FRDM1 Block", 0, wfn->n_freq1, wfn->freq1_blocks);
+    aim_wfx_write_freq_section(out, "Frequency Response 2-RDMs", "FRDM2 Block", 1, wfn->n_freq2, wfn->freq2_blocks);
 }
 
-static void aim_wfx_write_identity_text(FILE *fp, const char *tag, const char *value)
+static void aim_wfx_write_identity_text(aim_wfx_output *out, const char *tag, const char *value)
 {
     if (!value) return;
-    fprintf(fp, "<%s>\n ", tag);
+    aim_wfx_output_printf(out, "<%s>\n ", tag);
     for (const unsigned char *p = (const unsigned char *)value; *p; ++p) {
         switch (*p) {
-        case '&': fputs("&amp;", fp); break;
-        case '<': fputs("&lt;", fp); break;
-        case '>': fputs("&gt;", fp); break;
-        case '"': fputs("&quot;", fp); break;
-        case '\'': fputs("&apos;", fp); break;
-        default: fputc((int)*p, fp); break;
+        case '&': aim_wfx_output_printf(out, "&amp;"); break;
+        case '<': aim_wfx_output_printf(out, "&lt;"); break;
+        case '>': aim_wfx_output_printf(out, "&gt;"); break;
+        case '"': aim_wfx_output_printf(out, "&quot;"); break;
+        case '\'': aim_wfx_output_printf(out, "&apos;"); break;
+        default: aim_wfx_output_printf(out, "%c", (int)*p); break;
         }
     }
-    fprintf(fp, "\n</%s>\n", tag);
+    aim_wfx_output_printf(out, "\n</%s>\n", tag);
 }
 
-static void aim_wfx_write_text_value(FILE *fp, const char *tag, const char *value)
+static void aim_wfx_write_text_value(aim_wfx_output *out, const char *tag, const char *value)
 {
-    fprintf(fp, "<%s>\n ", tag);
+    aim_wfx_output_printf(out, "<%s>\n ", tag);
     if (value) {
         for (const unsigned char *p = (const unsigned char *)value; *p; ++p) {
             switch (*p) {
-            case '&': fputs("&amp;", fp); break;
-            case '<': fputs("&lt;", fp); break;
-            case '>': fputs("&gt;", fp); break;
-            case '"': fputs("&quot;", fp); break;
-            case '\'': fputs("&apos;", fp); break;
-            default: fputc((int)*p, fp); break;
+            case '&': aim_wfx_output_printf(out, "&amp;"); break;
+            case '<': aim_wfx_output_printf(out, "&lt;"); break;
+            case '>': aim_wfx_output_printf(out, "&gt;"); break;
+            case '"': aim_wfx_output_printf(out, "&quot;"); break;
+            case '\'': aim_wfx_output_printf(out, "&apos;"); break;
+            default: aim_wfx_output_printf(out, "%c", (int)*p); break;
             }
         }
     }
-    fprintf(fp, "\n</%s>\n", tag);
+    aim_wfx_output_printf(out, "\n</%s>\n", tag);
 }
 
-static void aim_wfx_write_reals_value(FILE *fp, const char *tag, size_t count, const double *values)
+static void aim_wfx_write_reals_value(aim_wfx_output *out, const char *tag, size_t count, const double *values)
 {
-    fprintf(fp, "<%s>\n", tag);
+    aim_wfx_output_printf(out, "<%s>\n", tag);
     for (size_t i = 0u; i < count; ++i)
-        fprintf(fp, " %.17e%s", values[i], (i % 4u == 3u || i + 1u == count) ? "\n" : "");
-    fprintf(fp, "</%s>\n", tag);
+        aim_wfx_output_printf(out, " %.17e%s", values[i], (i % 4u == 3u || i + 1u == count) ? "\n" : "");
+    aim_wfx_output_printf(out, "</%s>\n", tag);
 }
 
-static void aim_wfx_write_u64_values(FILE *fp, const char *tag, size_t count, const uint64_t *values)
+static void aim_wfx_write_u64_values(aim_wfx_output *out, const char *tag, size_t count, const uint64_t *values)
 {
-    fprintf(fp, "<%s>\n", tag);
+    aim_wfx_output_printf(out, "<%s>\n", tag);
     for (size_t i = 0u; i < count; ++i)
-        fprintf(fp, " %" PRIu64 "%s", values[i], (i % 8u == 7u || i + 1u == count) ? "\n" : "");
-    fprintf(fp, "</%s>\n", tag);
+        aim_wfx_output_printf(out, " %" PRIu64 "%s", values[i], (i % 8u == 7u || i + 1u == count) ? "\n" : "");
+    aim_wfx_output_printf(out, "</%s>\n", tag);
 }
 
-static void aim_wfx_write_state_record(FILE *fp, const aim_rdm_archive *archive, const aim_rdm_state *state)
+static void aim_wfx_write_state_record(aim_wfx_output *out, const aim_rdm_archive *archive, const aim_rdm_state *state)
 {
-    fprintf(fp, "<AIM State Identity Record>\n<AIM State ID>\n %" PRId64 "\n</AIM State ID>\n", state->state_id);
-    aim_wfx_write_identity_text(fp, "AIM Producer", state->producer);
-    aim_wfx_write_identity_text(fp, "AIM Method", state->method);
-    fprintf(fp, "<AIM Has Native Root>\n %d\n</AIM Has Native Root>\n", state->has_native_root);
+    aim_wfx_output_printf(out, "<AIM State Identity Record>\n<AIM State ID>\n %" PRId64 "\n</AIM State ID>\n", state->state_id);
+    aim_wfx_write_identity_text(out, "AIM Producer", state->producer);
+    aim_wfx_write_identity_text(out, "AIM Method", state->method);
+    aim_wfx_output_printf(out, "<AIM Has Native Root>\n %d\n</AIM Has Native Root>\n", state->has_native_root);
     if (state->has_native_root) {
-        fprintf(fp, "<AIM Native Root>\n %" PRId64 "\n</AIM Native Root>\n", state->native_root);
-        fprintf(fp, "<AIM Native Root Index Base>\n %d\n</AIM Native Root Index Base>\n", state->root_index_base);
-        fprintf(fp, "<AIM Native Root Resolved>\n %d\n</AIM Native Root Resolved>\n", state->root_resolved);
+        aim_wfx_output_printf(out, "<AIM Native Root>\n %" PRId64 "\n</AIM Native Root>\n", state->native_root);
+        aim_wfx_output_printf(out, "<AIM Native Root Index Base>\n %d\n</AIM Native Root Index Base>\n", state->root_index_base);
+        aim_wfx_output_printf(out, "<AIM Native Root Resolved>\n %d\n</AIM Native Root Resolved>\n", state->root_resolved);
     }
-    aim_wfx_write_identity_text(fp, "AIM State Symmetry", state->symmetry);
-    aim_wfx_write_identity_text(fp, "AIM State Spin Sector", state->spin_sector);
-    fprintf(fp, "<AIM Has State Multiplicity>\n %d\n</AIM Has State Multiplicity>\n", state->has_multiplicity);
+    aim_wfx_write_identity_text(out, "AIM State Symmetry", state->symmetry);
+    aim_wfx_write_identity_text(out, "AIM State Spin Sector", state->spin_sector);
+    aim_wfx_output_printf(out, "<AIM Has State Multiplicity>\n %d\n</AIM Has State Multiplicity>\n", state->has_multiplicity);
     if (state->has_multiplicity)
-        fprintf(fp, "<AIM State Multiplicity>\n %d\n</AIM State Multiplicity>\n", state->multiplicity);
-    fprintf(fp, "<AIM Has State Spin Projection>\n %d\n</AIM Has State Spin Projection>\n",
+        aim_wfx_output_printf(out, "<AIM State Multiplicity>\n %d\n</AIM State Multiplicity>\n", state->multiplicity);
+    aim_wfx_output_printf(out, "<AIM Has State Spin Projection>\n %d\n</AIM Has State Spin Projection>\n",
             state->has_spin_projection);
     if (state->has_spin_projection)
-        fprintf(fp, "<AIM State Spin Projection>\n %.17e\n</AIM State Spin Projection>\n", state->spin_projection);
-    aim_wfx_write_identity_text(fp, "AIM State Label", state->label);
-    fprintf(fp, "<AIM Has State Energy>\n %d\n</AIM Has State Energy>\n", state->has_energy);
+        aim_wfx_output_printf(out, "<AIM State Spin Projection>\n %.17e\n</AIM State Spin Projection>\n", state->spin_projection);
+    aim_wfx_write_identity_text(out, "AIM State Label", state->label);
+    aim_wfx_output_printf(out, "<AIM Has State Energy>\n %d\n</AIM Has State Energy>\n", state->has_energy);
     if (state->has_energy)
-        fprintf(fp, "<AIM State Energy Hartree>\n %.17e\n</AIM State Energy Hartree>\n", state->energy);
-    fprintf(fp, "<AIM Has Ensemble ID>\n %d\n</AIM Has Ensemble ID>\n", state->has_ensemble_id);
+        aim_wfx_output_printf(out, "<AIM State Energy Hartree>\n %.17e\n</AIM State Energy Hartree>\n", state->energy);
+    aim_wfx_output_printf(out, "<AIM Has Ensemble ID>\n %d\n</AIM Has Ensemble ID>\n", state->has_ensemble_id);
     if (state->has_ensemble_id)
-        fprintf(fp, "<AIM Ensemble ID>\n %" PRId64 "\n</AIM Ensemble ID>\n", state->ensemble_id);
-    aim_wfx_write_identity_text(fp, "AIM Ensemble Label", state->ensemble_label);
-    fprintf(fp, "<AIM Has Ensemble Member>\n %d\n</AIM Has Ensemble Member>\n", state->has_ensemble_member);
+        aim_wfx_output_printf(out, "<AIM Ensemble ID>\n %" PRId64 "\n</AIM Ensemble ID>\n", state->ensemble_id);
+    aim_wfx_write_identity_text(out, "AIM Ensemble Label", state->ensemble_label);
+    aim_wfx_output_printf(out, "<AIM Has Ensemble Member>\n %d\n</AIM Has Ensemble Member>\n", state->has_ensemble_member);
     if (state->has_ensemble_member)
-        fprintf(fp, "<AIM Ensemble Member>\n %d\n</AIM Ensemble Member>\n", state->ensemble_member);
-    fprintf(fp, "<AIM Has Ensemble Weight>\n %d\n</AIM Has Ensemble Weight>\n", state->has_ensemble_weight);
+        aim_wfx_output_printf(out, "<AIM Ensemble Member>\n %d\n</AIM Ensemble Member>\n", state->ensemble_member);
+    aim_wfx_output_printf(out, "<AIM Has Ensemble Weight>\n %d\n</AIM Has Ensemble Weight>\n", state->has_ensemble_weight);
     if (state->has_ensemble_weight)
-        fprintf(fp, "<AIM Ensemble Weight>\n %.17e\n</AIM Ensemble Weight>\n", state->ensemble_weight);
-    fprintf(fp, "<AIM State Solved>\n %d\n</AIM State Solved>\n", state->solved);
-    fprintf(fp, "<AIM State Converged>\n %d\n</AIM State Converged>\n", state->converged);
-    fprintf(fp, "<AIM State Selected>\n %d\n</AIM State Selected>\n", state->selected);
-    aim_wfx_write_identity_text(fp, "AIM State Data Status", state->data_status);
+        aim_wfx_output_printf(out, "<AIM Ensemble Weight>\n %.17e\n</AIM Ensemble Weight>\n", state->ensemble_weight);
+    aim_wfx_output_printf(out, "<AIM State Solved>\n %d\n</AIM State Solved>\n", state->solved);
+    aim_wfx_output_printf(out, "<AIM State Converged>\n %d\n</AIM State Converged>\n", state->converged);
+    aim_wfx_output_printf(out, "<AIM State Selected>\n %d\n</AIM State Selected>\n", state->selected);
+    aim_wfx_write_identity_text(out, "AIM State Data Status", state->data_status);
     for (size_t i = 0u; i < aim_rdm_archive_wfx_link_count(archive); ++i) {
         aim_rdm_wfx_link link;
         if (aim_rdm_archive_wfx_link_info(archive, i, &link) != AIM_OK || link.state_id != state->state_id) continue;
-        fprintf(fp, "<AIM RDM Block Link>\n");
-        fprintf(fp, "<AIM RDM Record ID>\n %" PRId64 "\n</AIM RDM Record ID>\n", link.record_id);
-        fprintf(fp, "<AIM RDM Rank>\n %" PRIu64 "\n</AIM RDM Rank>\n", link.rank);
-        aim_wfx_write_identity_text(fp, "AIM Density Kind", link.density_kind);
-        fprintf(fp, "<AIM WFX State Ordinal>\n %d\n</AIM WFX State Ordinal>\n", link.wfx_ordinal);
-        aim_wfx_write_identity_text(fp, "AIM RDM Storage", link.storage);
-        fprintf(fp, "</AIM RDM Block Link>\n");
+        aim_wfx_output_printf(out, "<AIM RDM Block Link>\n");
+        aim_wfx_output_printf(out, "<AIM RDM Record ID>\n %" PRId64 "\n</AIM RDM Record ID>\n", link.record_id);
+        aim_wfx_output_printf(out, "<AIM RDM Rank>\n %" PRIu64 "\n</AIM RDM Rank>\n", link.rank);
+        aim_wfx_write_identity_text(out, "AIM Density Kind", link.density_kind);
+        aim_wfx_output_printf(out, "<AIM WFX State Ordinal>\n %d\n</AIM WFX State Ordinal>\n", link.wfx_ordinal);
+        aim_wfx_write_identity_text(out, "AIM RDM Storage", link.storage);
+        aim_wfx_output_printf(out, "</AIM RDM Block Link>\n");
     }
-    fprintf(fp, "</AIM State Identity Record>\n");
+    aim_wfx_output_printf(out, "</AIM State Identity Record>\n");
 }
 
 static int aim_wfx_rdm_map_matches_primary(const aim_rdm_archive *archive,
@@ -443,7 +534,7 @@ static int aim_wfx_rdm_map_matches_primary(const aim_rdm_archive *archive,
     return 1;
 }
 
-static int32_t aim_wfx_write_rdm_archive(FILE *fp, const aim_wfn *wfn,
+static int32_t aim_wfx_write_rdm_archive(aim_wfx_output *out, const aim_wfn *wfn,
                                          int32_t n_prim, const double *mo_prim,
                                          const double *mo_prim_im)
 {
@@ -456,126 +547,126 @@ static int32_t aim_wfx_write_rdm_archive(FILE *fp, const aim_wfn *wfn,
             if (aim_rdm_archive_basis_map_info(archive, i, &map) != AIM_OK) return AIM_ERR_PARSE;
             if (strcmp(map.basis_id, orbital_basis_id) != 0 ||
                 !aim_wfx_rdm_map_matches_primary(archive, &map, n_prim, wfn->n_no, mo_prim, mo_prim_im)) continue;
-            aim_wfx_write_identity_text(fp, "AIM RDM WFX Orbital Basis ID", orbital_basis_id);
-            fprintf(fp, "<Extended MO Count>\n %d\n</Extended MO Count>\n", wfn->n_no);
-            fprintf(fp, "<Extended MO Primitive Coefficients>\n");
+            aim_wfx_write_identity_text(out, "AIM RDM WFX Orbital Basis ID", orbital_basis_id);
+            aim_wfx_output_printf(out, "<Extended MO Count>\n %d\n</Extended MO Count>\n", wfn->n_no);
+            aim_wfx_output_printf(out, "<Extended MO Primitive Coefficients>\n");
             for (int32_t mo = 0; mo < wfn->n_no; ++mo) {
-                fprintf(fp, "<MO Number>\n %d\n</MO Number>\n", mo + 1);
+                aim_wfx_output_printf(out, "<MO Number>\n %d\n</MO Number>\n", mo + 1);
                 for (int32_t prim = 0; prim < n_prim; ++prim) {
                     size_t offset = (size_t)mo * (size_t)n_prim + (size_t)prim;
-                    fprintf(fp, " %.17e%s", mo_prim[offset], (prim % 5 == 4 || prim + 1 == n_prim) ? "\n" : "");
+                    aim_wfx_output_printf(out, " %.17e%s", mo_prim[offset], (prim % 5 == 4 || prim + 1 == n_prim) ? "\n" : "");
                 }
             }
-            fprintf(fp, "</Extended MO Primitive Coefficients>\n");
+            aim_wfx_output_printf(out, "</Extended MO Primitive Coefficients>\n");
             break;
         }
     }
     if (aim_rdm_archive_state_count(archive) > 0u) {
-        fprintf(fp, "<AIM RDM State Catalog>\n");
+        aim_wfx_output_printf(out, "<AIM RDM State Catalog>\n");
         for (size_t i = 0u; i < aim_rdm_archive_state_count(archive); ++i) {
             aim_rdm_state state;
             if (aim_rdm_archive_state_info(archive, i, &state) != AIM_OK) return AIM_ERR_PARSE;
-            aim_wfx_write_state_record(fp, archive, &state);
+            aim_wfx_write_state_record(out, archive, &state);
         }
-        fprintf(fp, "</AIM RDM State Catalog>\n");
+        aim_wfx_output_printf(out, "</AIM RDM State Catalog>\n");
     }
     if (aim_rdm_archive_basis_root_count(archive) || aim_rdm_archive_basis_map_count(archive)) {
-        fprintf(fp, "<AIM RDM Basis Maps>\n");
+        aim_wfx_output_printf(out, "<AIM RDM Basis Maps>\n");
         for (size_t i = 0u; i < aim_rdm_archive_basis_root_count(archive); ++i) {
             aim_rdm_basis_root root;
             if (aim_rdm_archive_basis_root_info(archive, i, &root) != AIM_OK) return AIM_ERR_PARSE;
-            fprintf(fp, "<AIM RDM Basis Root>\n");
-            aim_wfx_write_identity_text(fp, "AIM RDM Basis ID", root.basis_id);
-            fprintf(fp, "<AIM RDM Basis Function Count>\n %" PRIu64 "\n</AIM RDM Basis Function Count>\n",
+            aim_wfx_output_printf(out, "<AIM RDM Basis Root>\n");
+            aim_wfx_write_identity_text(out, "AIM RDM Basis ID", root.basis_id);
+            aim_wfx_output_printf(out, "<AIM RDM Basis Function Count>\n %" PRIu64 "\n</AIM RDM Basis Function Count>\n",
                     root.n_functions);
-            fprintf(fp, "</AIM RDM Basis Root>\n");
+            aim_wfx_output_printf(out, "</AIM RDM Basis Root>\n");
         }
         for (size_t i = 0u; i < aim_rdm_archive_basis_map_count(archive); ++i) {
             aim_rdm_basis_map map;
             if (aim_rdm_archive_basis_map_info(archive, i, &map) != AIM_OK) return AIM_ERR_PARSE;
             size_t n_values = (size_t)map.n_parent_functions * (size_t)map.n_functions;
-            fprintf(fp, "<AIM RDM Basis Map>\n");
-            aim_wfx_write_identity_text(fp, "AIM RDM Basis ID", map.basis_id);
-            aim_wfx_write_identity_text(fp, "AIM RDM Parent Basis ID", map.parent_basis_id);
-            fprintf(fp, "<AIM State ID>\n %" PRId64 "\n</AIM State ID>\n", map.state_id);
-            fprintf(fp, "<AIM RDM Parent Function Count>\n %" PRIu64 "\n</AIM RDM Parent Function Count>\n",
+            aim_wfx_output_printf(out, "<AIM RDM Basis Map>\n");
+            aim_wfx_write_identity_text(out, "AIM RDM Basis ID", map.basis_id);
+            aim_wfx_write_identity_text(out, "AIM RDM Parent Basis ID", map.parent_basis_id);
+            aim_wfx_output_printf(out, "<AIM State ID>\n %" PRId64 "\n</AIM State ID>\n", map.state_id);
+            aim_wfx_output_printf(out, "<AIM RDM Parent Function Count>\n %" PRIu64 "\n</AIM RDM Parent Function Count>\n",
                     map.n_parent_functions);
-            fprintf(fp, "<AIM RDM Function Count>\n %" PRIu64 "\n</AIM RDM Function Count>\n", map.n_functions);
-            aim_wfx_write_reals_value(fp, "AIM RDM Coefficients Real", n_values, map.coefficients_real);
+            aim_wfx_output_printf(out, "<AIM RDM Function Count>\n %" PRIu64 "\n</AIM RDM Function Count>\n", map.n_functions);
+            aim_wfx_write_reals_value(out, "AIM RDM Coefficients Real", n_values, map.coefficients_real);
             if (map.coefficients_imag)
-                aim_wfx_write_reals_value(fp, "AIM RDM Coefficients Imag", n_values, map.coefficients_imag);
+                aim_wfx_write_reals_value(out, "AIM RDM Coefficients Imag", n_values, map.coefficients_imag);
             if (map.active_to_parent)
-                aim_wfx_write_u64_values(fp, "AIM Active-to-Parent Map", (size_t)map.n_functions, map.active_to_parent);
-            fprintf(fp, "</AIM RDM Basis Map>\n");
+                aim_wfx_write_u64_values(out, "AIM Active-to-Parent Map", (size_t)map.n_functions, map.active_to_parent);
+            aim_wfx_output_printf(out, "</AIM RDM Basis Map>\n");
         }
-        fprintf(fp, "</AIM RDM Basis Maps>\n");
+        aim_wfx_output_printf(out, "</AIM RDM Basis Maps>\n");
     }
     if (aim_rdm_archive_record_count(archive)) {
-        fprintf(fp, "<AIM RDM Tensor Blocks>\n");
+        aim_wfx_output_printf(out, "<AIM RDM Tensor Blocks>\n");
         for (size_t i = 0u; i < aim_rdm_archive_record_count(archive); ++i) {
             aim_rdm_record record;
             if (aim_rdm_archive_record_info(archive, i, &record) != AIM_OK) return AIM_ERR_PARSE;
-            fprintf(fp, "<AIM RDM Tensor Block>\n");
-            fprintf(fp, "<AIM RDM Record ID>\n %" PRId64 "\n</AIM RDM Record ID>\n", record.record_id);
-            fprintf(fp, "<AIM Bra State ID>\n %" PRId64 "\n</AIM Bra State ID>\n", record.bra_state_id);
-            fprintf(fp, "<AIM Ket State ID>\n %" PRId64 "\n</AIM Ket State ID>\n", record.ket_state_id);
-            fprintf(fp, "<AIM RDM Rank>\n %" PRIu64 "\n</AIM RDM Rank>\n", record.rank);
+            aim_wfx_output_printf(out, "<AIM RDM Tensor Block>\n");
+            aim_wfx_output_printf(out, "<AIM RDM Record ID>\n %" PRId64 "\n</AIM RDM Record ID>\n", record.record_id);
+            aim_wfx_output_printf(out, "<AIM Bra State ID>\n %" PRId64 "\n</AIM Bra State ID>\n", record.bra_state_id);
+            aim_wfx_output_printf(out, "<AIM Ket State ID>\n %" PRId64 "\n</AIM Ket State ID>\n", record.ket_state_id);
+            aim_wfx_output_printf(out, "<AIM RDM Rank>\n %" PRIu64 "\n</AIM RDM Rank>\n", record.rank);
             for (size_t axis = 0u; axis < record.n_axes; ++axis) {
-                aim_wfx_write_identity_text(fp, "AIM RDM Species Axis", record.species_by_axis[axis]);
-                aim_wfx_write_identity_text(fp, "AIM RDM Basis Axis", record.basis_by_axis[axis]);
-                aim_wfx_write_text_value(fp, "AIM RDM Spin Component Axis", record.spin_component_by_axis[axis]);
-                fprintf(fp, "<AIM RDM Axis Dimension>\n %" PRIu64 "\n</AIM RDM Axis Dimension>\n",
+                aim_wfx_write_identity_text(out, "AIM RDM Species Axis", record.species_by_axis[axis]);
+                aim_wfx_write_identity_text(out, "AIM RDM Basis Axis", record.basis_by_axis[axis]);
+                aim_wfx_write_text_value(out, "AIM RDM Spin Component Axis", record.spin_component_by_axis[axis]);
+                aim_wfx_output_printf(out, "<AIM RDM Axis Dimension>\n %" PRIu64 "\n</AIM RDM Axis Dimension>\n",
                         record.dimensions[axis]);
             }
-            aim_wfx_write_identity_text(fp, "AIM RDM Density Kind", record.density_kind);
-            aim_wfx_write_identity_text(fp, "AIM RDM Normalization", record.normalization);
-            aim_wfx_write_identity_text(fp, "AIM RDM Basis Scope", record.basis_scope);
-            aim_wfx_write_identity_text(fp, "AIM RDM Representation", record.representation);
-            aim_wfx_write_identity_text(fp, "AIM RDM Index Convention", record.index_convention);
-            aim_wfx_write_identity_text(fp, "AIM RDM Source Index Convention", record.source_index_convention);
+            aim_wfx_write_identity_text(out, "AIM RDM Density Kind", record.density_kind);
+            aim_wfx_write_identity_text(out, "AIM RDM Normalization", record.normalization);
+            aim_wfx_write_identity_text(out, "AIM RDM Basis Scope", record.basis_scope);
+            aim_wfx_write_identity_text(out, "AIM RDM Representation", record.representation);
+            aim_wfx_write_identity_text(out, "AIM RDM Index Convention", record.index_convention);
+            aim_wfx_write_identity_text(out, "AIM RDM Source Index Convention", record.source_index_convention);
             if (record.source_axis_permutation)
-                aim_wfx_write_u64_values(fp, "AIM RDM Source Axis Permutation", record.n_axes,
+                aim_wfx_write_u64_values(out, "AIM RDM Source Axis Permutation", record.n_axes,
                                          record.source_axis_permutation);
-            aim_wfx_write_identity_text(fp, "AIM RDM Metric Convention", record.metric_convention);
-            aim_wfx_write_identity_text(fp, "AIM RDM Label", record.label);
-            fprintf(fp, "<AIM RDM Has Trace>\n %d\n</AIM RDM Has Trace>\n", record.has_trace);
+            aim_wfx_write_identity_text(out, "AIM RDM Metric Convention", record.metric_convention);
+            aim_wfx_write_identity_text(out, "AIM RDM Label", record.label);
+            aim_wfx_output_printf(out, "<AIM RDM Has Trace>\n %d\n</AIM RDM Has Trace>\n", record.has_trace);
             if (record.has_trace) {
                 double trace[2] = {record.trace_real, record.trace_imag};
-                aim_wfx_write_reals_value(fp, "AIM RDM Trace", 2u, trace);
+                aim_wfx_write_reals_value(out, "AIM RDM Trace", 2u, trace);
             }
-            fprintf(fp, "<AIM RDM Has Expected Trace>\n %d\n</AIM RDM Has Expected Trace>\n",
+            aim_wfx_output_printf(out, "<AIM RDM Has Expected Trace>\n %d\n</AIM RDM Has Expected Trace>\n",
                     record.has_expected_trace);
             if (record.has_expected_trace) {
                 double trace[2] = {record.expected_trace_real, record.expected_trace_imag};
-                aim_wfx_write_reals_value(fp, "AIM RDM Expected Trace", 2u, trace);
+                aim_wfx_write_reals_value(out, "AIM RDM Expected Trace", 2u, trace);
             }
-            fprintf(fp, "<AIM RDM Trace Tolerance>\n %.17e\n</AIM RDM Trace Tolerance>\n", record.trace_tolerance);
-            fprintf(fp, "<AIM RDM Trace Verified>\n %d\n</AIM RDM Trace Verified>\n", record.trace_verified);
-            aim_wfx_write_reals_value(fp, "AIM RDM Real Values", record.value_count, record.real_values);
+            aim_wfx_output_printf(out, "<AIM RDM Trace Tolerance>\n %.17e\n</AIM RDM Trace Tolerance>\n", record.trace_tolerance);
+            aim_wfx_output_printf(out, "<AIM RDM Trace Verified>\n %d\n</AIM RDM Trace Verified>\n", record.trace_verified);
+            aim_wfx_write_reals_value(out, "AIM RDM Real Values", record.value_count, record.real_values);
             if (record.imag_values)
-                aim_wfx_write_reals_value(fp, "AIM RDM Imag Values", record.value_count, record.imag_values);
-            fprintf(fp, "</AIM RDM Tensor Block>\n");
+                aim_wfx_write_reals_value(out, "AIM RDM Imag Values", record.value_count, record.imag_values);
+            aim_wfx_output_printf(out, "</AIM RDM Tensor Block>\n");
         }
-        fprintf(fp, "</AIM RDM Tensor Blocks>\n");
+        aim_wfx_output_printf(out, "</AIM RDM Tensor Blocks>\n");
     }
     if (aim_rdm_archive_coverage_count(archive)) {
-        fprintf(fp, "<AIM RDM Coverage>\n");
+        aim_wfx_output_printf(out, "<AIM RDM Coverage>\n");
         for (size_t i = 0u; i < aim_rdm_archive_coverage_count(archive); ++i) {
             aim_rdm_coverage coverage;
             if (aim_rdm_archive_coverage_info(archive, i, &coverage) != AIM_OK) return AIM_ERR_PARSE;
-            fprintf(fp, "<AIM RDM Coverage Record>\n");
-            fprintf(fp, "<AIM State ID>\n %" PRId64 "\n</AIM State ID>\n", coverage.state_id);
-            fprintf(fp, "<AIM RDM Rank>\n %" PRIu64 "\n</AIM RDM Rank>\n", coverage.rank);
+            aim_wfx_output_printf(out, "<AIM RDM Coverage Record>\n");
+            aim_wfx_output_printf(out, "<AIM State ID>\n %" PRId64 "\n</AIM State ID>\n", coverage.state_id);
+            aim_wfx_output_printf(out, "<AIM RDM Rank>\n %" PRIu64 "\n</AIM RDM Rank>\n", coverage.rank);
             for (size_t leg = 0u; leg < coverage.species_count; ++leg)
-                aim_wfx_write_identity_text(fp, "AIM RDM Species Leg", coverage.species_by_leg[leg]);
-            aim_wfx_write_identity_text(fp, "AIM Density Kind", coverage.density_kind);
-            aim_wfx_write_identity_text(fp, "AIM RDM Coverage Status", coverage.status);
-            aim_wfx_write_identity_text(fp, "AIM RDM Coverage Reason", coverage.reason);
-            fprintf(fp, "</AIM RDM Coverage Record>\n");
+                aim_wfx_write_identity_text(out, "AIM RDM Species Leg", coverage.species_by_leg[leg]);
+            aim_wfx_write_identity_text(out, "AIM Density Kind", coverage.density_kind);
+            aim_wfx_write_identity_text(out, "AIM RDM Coverage Status", coverage.status);
+            aim_wfx_write_identity_text(out, "AIM RDM Coverage Reason", coverage.reason);
+            aim_wfx_output_printf(out, "</AIM RDM Coverage Record>\n");
         }
-        fprintf(fp, "</AIM RDM Coverage>\n");
+        aim_wfx_output_printf(out, "</AIM RDM Coverage>\n");
     }
-    return ferror(fp) ? AIM_ERR_IO : AIM_OK;
+    return out->status;
 }
 
 static int aim_wfx_basis_shell_archive_valid(const aim_wfn *wfn)
@@ -601,38 +692,38 @@ static int aim_wfx_basis_shell_archive_valid(const aim_wfn *wfn)
     return 1;
 }
 
-static int aim_wfx_write_basis_shell_archive(FILE *fp, const aim_wfn *wfn)
+static int aim_wfx_write_basis_shell_archive(aim_wfx_output *out, const aim_wfn *wfn)
 {
     if (!aim_wfx_basis_shell_archive_valid(wfn)) return 0;
     if (wfn->n_basis_shells == 0) return 1;
-    fprintf(fp, "<AIM Basis Shell Record Count>\n %d\n</AIM Basis Shell Record Count>\n", wfn->n_basis_shells);
-    fprintf(fp, "<AIM Basis Shell Records>\n");
+    aim_wfx_output_printf(out, "<AIM Basis Shell Record Count>\n %d\n</AIM Basis Shell Record Count>\n", wfn->n_basis_shells);
+    aim_wfx_output_printf(out, "<AIM Basis Shell Records>\n");
     for (int32_t i = 0; i < wfn->n_basis_shells; ++i) {
         int32_t p0 = wfn->basis_shell_prim_off[i], p1 = wfn->basis_shell_prim_off[i + 1];
-        fprintf(fp, " %d %d %d %d %d %d\n", wfn->basis_shell_center[i] + 1,
+        aim_wfx_output_printf(out, " %d %d %d %d %d %d\n", wfn->basis_shell_center[i] + 1,
                 wfn->basis_shell_l[i], wfn->basis_shell_cart[i], wfn->basis_shell_group[i],
                 wfn->basis_shell_coeffs_normalized[i], p1 - p0);
     }
-    fprintf(fp, "</AIM Basis Shell Records>\n<AIM Basis Shell Primitive Offsets>\n");
+    aim_wfx_output_printf(out, "</AIM Basis Shell Records>\n<AIM Basis Shell Primitive Offsets>\n");
     for (int32_t i = 0; i <= wfn->n_basis_shells; ++i) {
-        fprintf(fp, " %d%s", wfn->basis_shell_prim_off[i],
+        aim_wfx_output_printf(out, " %d%s", wfn->basis_shell_prim_off[i],
                 (i % 8 == 7 || i == wfn->n_basis_shells) ? "\n" : "");
     }
-    fprintf(fp, "</AIM Basis Shell Primitive Offsets>\n<AIM Basis Shell Primitive Exponents>\n");
+    aim_wfx_output_printf(out, "</AIM Basis Shell Primitive Offsets>\n<AIM Basis Shell Primitive Exponents>\n");
     for (int32_t i = 0; i < wfn->n_basis_shell_primitives; ++i) {
-        fprintf(fp, " %.16e%s", wfn->basis_shell_exponents[i], (i % 5 == 4 || i == wfn->n_basis_shell_primitives - 1) ? "\n" : "");
+        aim_wfx_output_printf(out, " %.16e%s", wfn->basis_shell_exponents[i], (i % 5 == 4 || i == wfn->n_basis_shell_primitives - 1) ? "\n" : "");
     }
-    fprintf(fp, "</AIM Basis Shell Primitive Exponents>\n<AIM Basis Shell Contraction Coefficients>\n");
+    aim_wfx_output_printf(out, "</AIM Basis Shell Primitive Exponents>\n<AIM Basis Shell Contraction Coefficients>\n");
     for (int32_t i = 0; i < wfn->n_basis_shell_primitives; ++i) {
-        fprintf(fp, " %.16e%s", wfn->basis_shell_coefficients[i], (i % 5 == 4 || i == wfn->n_basis_shell_primitives - 1) ? "\n" : "");
+        aim_wfx_output_printf(out, " %.16e%s", wfn->basis_shell_coefficients[i], (i % 5 == 4 || i == wfn->n_basis_shell_primitives - 1) ? "\n" : "");
     }
-    fprintf(fp, "</AIM Basis Shell Contraction Coefficients>\n");
-    return !ferror(fp);
+    aim_wfx_output_printf(out, "</AIM Basis Shell Contraction Coefficients>\n");
+    return out->status == AIM_OK;
 }
 
-int32_t aim_wfn_write_wfx3(const aim_wfn *wfn, const char *path)
+static int32_t aim_wfx_write(const aim_wfn *wfn, const char *path, char **buffer)
 {
-    if (!wfn || !path) return AIM_ERR_ARG;
+    if (!wfn) return AIM_ERR_ARG;
     if (!aim_wfx_basis_shell_archive_valid(wfn)) return AIM_ERR_ARG;
     for (int32_t i = 0; i < wfn->n_edf; ++i) {
         const aim_edf_term *t = &wfn->edf_terms[i];
@@ -645,24 +736,24 @@ int32_t aim_wfn_write_wfx3(const aim_wfn *wfn, const char *path)
     int32_t n_raw = aim_unfold_raw_primitives_ex(wfn, &ctr, &typ, &lxyz, &exps, &mo_p, &mo_p_im);
     if (n_raw < 0) return n_raw;
 
-    FILE *fp = fopen(path, "wb");
-    if (!fp) {
+    aim_wfx_output output = {0}, *out = &output;
+    if (path && !(out->file = fopen(path, "wb"))) {
         free(ctr); free(typ); free(lxyz); free(exps); free(mo_p); free(mo_p_im);
         return AIM_ERR_IO;
     }
     double z_tot = 0.0;
     for (int32_t a = 0; a < wfn->n_atoms; ++a) z_tot += wfn->atomic_Z[a];
 
-    fprintf(fp, "<Title>\n AIM-WFX-3.0 Wavefunction\n</Title>\n");
-    fprintf(fp, "<Keywords>\n GTO\n</Keywords>\n");
-    fprintf(fp, "<Number of Nuclei>\n %d\n</Number of Nuclei>\n", wfn->n_atoms);
-    fprintf(fp, "<Number of Primitives>\n %d\n</Number of Primitives>\n", n_raw);
-    fprintf(fp, "<Number of Occupied Molecular Orbitals>\n %d\n</Number of Occupied Molecular Orbitals>\n", wfn->n_no);
-    fprintf(fp, "<Net Charge>\n %.16e\n</Net Charge>\n", z_tot - wfn->nelec);
+    aim_wfx_output_printf(out, "<Title>\n AIM-WFX-3.0 Wavefunction\n</Title>\n");
+    aim_wfx_output_printf(out, "<Keywords>\n GTO\n</Keywords>\n");
+    aim_wfx_output_printf(out, "<Number of Nuclei>\n %d\n</Number of Nuclei>\n", wfn->n_atoms);
+    aim_wfx_output_printf(out, "<Number of Primitives>\n %d\n</Number of Primitives>\n", n_raw);
+    aim_wfx_output_printf(out, "<Number of Occupied Molecular Orbitals>\n %d\n</Number of Occupied Molecular Orbitals>\n", wfn->n_no);
+    aim_wfx_output_printf(out, "<Net Charge>\n %.16e\n</Net Charge>\n", z_tot - wfn->nelec);
     if (fabs(wfn->nelec) < 1e9 && wfn->nelec == trunc(wfn->nelec)) {
-        fprintf(fp, "<Number of Electrons>\n %d\n</Number of Electrons>\n", (int)wfn->nelec);
+        aim_wfx_output_printf(out, "<Number of Electrons>\n %d\n</Number of Electrons>\n", (int)wfn->nelec);
     } else {
-        fprintf(fp, "<Number of Electrons>\n %.16e\n</Number of Electrons>\n", wfn->nelec);
+        aim_wfx_output_printf(out, "<Number of Electrons>\n %.16e\n</Number of Electrons>\n", wfn->nelec);
     }
     if (wfn->no_spin) {
         int n_alpha = 0, n_beta = 0;
@@ -673,111 +764,125 @@ int32_t aim_wfn_write_wfx3(const aim_wfn *wfn, const char *path)
             else if (n == 1 && wfn->no_spin[im] == AIM_SPIN_BETA) ++n_beta;
             else if (n == 1) ++n_alpha;
         }
-        fprintf(fp, "<Number of Alpha Electrons>\n %d\n</Number of Alpha Electrons>\n", n_alpha);
-        fprintf(fp, "<Number of Beta Electrons>\n %d\n</Number of Beta Electrons>\n", n_beta);
-        fprintf(fp, "<Molecular Orbital Spin Types>\n");
+        aim_wfx_output_printf(out, "<Number of Alpha Electrons>\n %d\n</Number of Alpha Electrons>\n", n_alpha);
+        aim_wfx_output_printf(out, "<Number of Beta Electrons>\n %d\n</Number of Beta Electrons>\n", n_beta);
+        aim_wfx_output_printf(out, "<Molecular Orbital Spin Types>\n");
         for (int32_t im = 0; im < wfn->n_no; ++im) {
-            fprintf(fp, " %s\n", wfn->no_spin[im] == AIM_SPIN_ALPHA  ? "Alpha"
+            aim_wfx_output_printf(out, " %s\n", wfn->no_spin[im] == AIM_SPIN_ALPHA  ? "Alpha"
                                   : wfn->no_spin[im] == AIM_SPIN_BETA ? "Beta"
                                                                         : "Alpha and Beta");
         }
-        fprintf(fp, "</Molecular Orbital Spin Types>\n");
+        aim_wfx_output_printf(out, "</Molecular Orbital Spin Types>\n");
     }
-    fprintf(fp, "<Nuclear Charges>\n");
-    for (int32_t a = 0; a < wfn->n_atoms; ++a) fprintf(fp, " %.16e\n", wfn->atomic_Z[a]);
-    fprintf(fp, "</Nuclear Charges>\n<Nuclear Cartesian Coordinates>\n");
+    aim_wfx_output_printf(out, "<Nuclear Charges>\n");
+    for (int32_t a = 0; a < wfn->n_atoms; ++a) aim_wfx_output_printf(out, " %.16e\n", wfn->atomic_Z[a]);
+    aim_wfx_output_printf(out, "</Nuclear Charges>\n<Nuclear Cartesian Coordinates>\n");
     for (int32_t a = 0; a < wfn->n_atoms; ++a) {
-        fprintf(fp, " %.16e %.16e %.16e\n",
+        aim_wfx_output_printf(out, " %.16e %.16e %.16e\n",
                 wfn->atom_xyz[3 * (size_t)a + 0], wfn->atom_xyz[3 * (size_t)a + 1], wfn->atom_xyz[3 * (size_t)a + 2]);
     }
-    fprintf(fp, "</Nuclear Cartesian Coordinates>\n<Primitive Centers>\n");
+    aim_wfx_output_printf(out, "</Nuclear Cartesian Coordinates>\n<Primitive Centers>\n");
     for (int32_t i = 0; i < n_raw; ++i) {
-        fprintf(fp, " %d%s", ctr[i] + 1, (i % 5 == 4 || i == n_raw - 1) ? "\n" : "");
+        aim_wfx_output_printf(out, " %d%s", ctr[i] + 1, (i % 5 == 4 || i == n_raw - 1) ? "\n" : "");
     }
-    fprintf(fp, "</Primitive Centers>\n<Primitive Types>\n");
+    aim_wfx_output_printf(out, "</Primitive Centers>\n<Primitive Types>\n");
     for (int32_t i = 0; i < n_raw; ++i) {
-        fprintf(fp, " %d%s", typ[i], (i % 5 == 4 || i == n_raw - 1) ? "\n" : "");
+        aim_wfx_output_printf(out, " %d%s", typ[i], (i % 5 == 4 || i == n_raw - 1) ? "\n" : "");
     }
-    fprintf(fp, "</Primitive Types>\n<Primitive Exponents>\n");
+    aim_wfx_output_printf(out, "</Primitive Types>\n<Primitive Exponents>\n");
     for (int32_t i = 0; i < n_raw; ++i) {
-        fprintf(fp, " %.16e%s", exps[i], (i % 5 == 4 || i == n_raw - 1) ? "\n" : "");
+        aim_wfx_output_printf(out, " %.16e%s", exps[i], (i % 5 == 4 || i == n_raw - 1) ? "\n" : "");
     }
-    fprintf(fp, "</Primitive Exponents>\n<Molecular Orbital Occupation Numbers>\n");
-    for (int32_t im = 0; im < wfn->n_no; ++im) fprintf(fp, " %.16e\n", wfn->no_occ[im]);
-    fprintf(fp, "</Molecular Orbital Occupation Numbers>\n<Molecular Orbital Primitive Coefficients>\n");
+    aim_wfx_output_printf(out, "</Primitive Exponents>\n<Molecular Orbital Occupation Numbers>\n");
+    for (int32_t im = 0; im < wfn->n_no; ++im) aim_wfx_output_printf(out, " %.16e\n", wfn->no_occ[im]);
+    aim_wfx_output_printf(out, "</Molecular Orbital Occupation Numbers>\n<Molecular Orbital Primitive Coefficients>\n");
     for (int32_t im = 0; im < wfn->n_no; ++im) {
-        fprintf(fp, "<MO Number>\n %d\n</MO Number>\n", im + 1);
+        aim_wfx_output_printf(out, "<MO Number>\n %d\n</MO Number>\n", im + 1);
         for (int32_t ip = 0; ip < n_raw; ++ip) {
-            fprintf(fp, " %.16e%s", mo_p[(size_t)im * n_raw + ip], (ip % 5 == 4 || ip == n_raw - 1) ? "\n" : "");
+            aim_wfx_output_printf(out, " %.16e%s", mo_p[(size_t)im * n_raw + ip], (ip % 5 == 4 || ip == n_raw - 1) ? "\n" : "");
         }
     }
-    fprintf(fp, "</Molecular Orbital Primitive Coefficients>\n");
+    aim_wfx_output_printf(out, "</Molecular Orbital Primitive Coefficients>\n");
     if (mo_p_im) {
-        fprintf(fp, "<Molecular Orbital Primitive Coefficients Imag>\n");
+        aim_wfx_output_printf(out, "<Molecular Orbital Primitive Coefficients Imag>\n");
         for (int32_t im = 0; im < wfn->n_no; ++im) {
-            fprintf(fp, "<MO Number>\n %d\n</MO Number>\n", im + 1);
+            aim_wfx_output_printf(out, "<MO Number>\n %d\n</MO Number>\n", im + 1);
             for (int32_t ip = 0; ip < n_raw; ++ip) {
-                fprintf(fp, " %.16e%s", mo_p_im[(size_t)im * n_raw + ip], (ip % 5 == 4 || ip == n_raw - 1) ? "\n" : "");
+                aim_wfx_output_printf(out, " %.16e%s", mo_p_im[(size_t)im * n_raw + ip], (ip % 5 == 4 || ip == n_raw - 1) ? "\n" : "");
             }
         }
-        fprintf(fp, "</Molecular Orbital Primitive Coefficients Imag>\n");
+        aim_wfx_output_printf(out, "</Molecular Orbital Primitive Coefficients Imag>\n");
     }
-    fprintf(fp, "<AIM Extended WFX Version>\n AIM-WFX-3.0  libaim\n</AIM Extended WFX Version>\n");
-    fprintf(fp, "<Primitive Exponents Lx Ly Lz>\n");
+    aim_wfx_output_printf(out, "<AIM Extended WFX Version>\n AIM-WFX-3.0  libaim\n</AIM Extended WFX Version>\n");
+    aim_wfx_output_printf(out, "<Primitive Exponents Lx Ly Lz>\n");
     for (int32_t i = 0; i < n_raw; ++i) {
-        fprintf(fp, " %d %d %d\n", lxyz[3 * (size_t)i + 0], lxyz[3 * (size_t)i + 1], lxyz[3 * (size_t)i + 2]);
+        aim_wfx_output_printf(out, " %d %d %d\n", lxyz[3 * (size_t)i + 0], lxyz[3 * (size_t)i + 1], lxyz[3 * (size_t)i + 2]);
     }
-    fprintf(fp, "</Primitive Exponents Lx Ly Lz>\n");
-    if (!aim_wfx_write_basis_shell_archive(fp, wfn)) {
-        fclose(fp);
-        free(ctr); free(typ); free(lxyz); free(exps); free(mo_p); free(mo_p_im);
-        return AIM_ERR_RANGE;
+    aim_wfx_output_printf(out, "</Primitive Exponents Lx Ly Lz>\n");
+    if (!aim_wfx_write_basis_shell_archive(out, wfn)) {
+        if (out->status == AIM_OK) out->status = AIM_ERR_RANGE;
+        goto done;
     }
     if (wfn->n_edf > 0 && wfn->edf_terms) {
-        fprintf(fp, "<Number of EDF Primitives>\n %d\n</Number of EDF Primitives>\n", wfn->n_edf);
-        fprintf(fp, "<EDF Primitive Centers>\n");
+        aim_wfx_output_printf(out, "<Number of EDF Primitives>\n %d\n</Number of EDF Primitives>\n", wfn->n_edf);
+        aim_wfx_output_printf(out, "<EDF Primitive Centers>\n");
         for (int32_t i = 0; i < wfn->n_edf; ++i) {
             int32_t atom = aim_wfx_center_index(wfn, wfn->edf_terms[i].center);
-            fprintf(fp, " %d%s", atom + 1, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
+            aim_wfx_output_printf(out, " %d%s", atom + 1, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
         }
-        fprintf(fp, "</EDF Primitive Centers>\n<EDF Primitive Types>\n");
+        aim_wfx_output_printf(out, "</EDF Primitive Centers>\n<EDF Primitive Types>\n");
         for (int32_t i = 0; i < wfn->n_edf; ++i) {
             int32_t kt = aim_lxyz_to_keith_type(
                 wfn->edf_terms[i].exp_xyz[0], wfn->edf_terms[i].exp_xyz[1], wfn->edf_terms[i].exp_xyz[2]);
-            fprintf(fp, " %d%s", kt, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
+            aim_wfx_output_printf(out, " %d%s", kt, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
         }
-        fprintf(fp, "</EDF Primitive Types>\n<EDF Primitive Exponents>\n");
+        aim_wfx_output_printf(out, "</EDF Primitive Types>\n<EDF Primitive Exponents>\n");
         for (int32_t i = 0; i < wfn->n_edf; ++i) {
-            fprintf(fp, " %.16e%s", wfn->edf_terms[i].alpha, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
+            aim_wfx_output_printf(out, " %.16e%s", wfn->edf_terms[i].alpha, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
         }
-        fprintf(fp, "</EDF Primitive Exponents>\n<EDF Primitive Coefficients>\n");
+        aim_wfx_output_printf(out, "</EDF Primitive Exponents>\n<EDF Primitive Coefficients>\n");
         for (int32_t i = 0; i < wfn->n_edf; ++i) {
-            fprintf(fp, " %.16e%s", wfn->edf_terms[i].coeff, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
+            aim_wfx_output_printf(out, " %.16e%s", wfn->edf_terms[i].coeff, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
         }
-        fprintf(fp, "</EDF Primitive Coefficients>\n");
-        fprintf(fp, "<EDF Primitive Exponents Lx Ly Lz>\n");
+        aim_wfx_output_printf(out, "</EDF Primitive Coefficients>\n");
+        aim_wfx_output_printf(out, "<EDF Primitive Exponents Lx Ly Lz>\n");
         for (int32_t i = 0; i < wfn->n_edf; ++i) {
-            fprintf(fp, " %d %d %d\n",
+            aim_wfx_output_printf(out, " %d %d %d\n",
                     wfn->edf_terms[i].exp_xyz[0], wfn->edf_terms[i].exp_xyz[1], wfn->edf_terms[i].exp_xyz[2]);
         }
-        fprintf(fp, "</EDF Primitive Exponents Lx Ly Lz>\n");
+        aim_wfx_output_printf(out, "</EDF Primitive Exponents Lx Ly Lz>\n");
     }
-    aim_wfx_write_em_and_meta(fp, wfn);
-    int32_t rdm_status = aim_wfx_write_rdm_archive(fp, wfn, n_raw, mo_p, mo_p_im);
+    aim_wfx_write_em_and_meta(out, wfn);
+    int32_t rdm_status = aim_wfx_write_rdm_archive(out, wfn, n_raw, mo_p, mo_p_im);
     if (rdm_status != AIM_OK) {
-        fclose(fp);
-        free(ctr); free(typ); free(lxyz); free(exps); free(mo_p); free(mo_p_im);
-        return rdm_status;
+        out->status = rdm_status;
+        goto done;
     }
     if (aim_pair_density_is_lost(wfn)) {
-        fprintf(fp, "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n");
+        aim_wfx_output_printf(out, "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n");
     }
-    fprintf(fp, "<End of WFX File>\n");
-    int failed = ferror(fp);
-    if (fclose(fp) != 0) failed = 1;
+    aim_wfx_output_printf(out, "<End of WFX File>\n");
+done:
+    if (out->file && fclose(out->file) != 0 && out->status == AIM_OK) out->status = AIM_ERR_IO;
+    if (buffer && out->status == AIM_OK) *buffer = out->text;
+    else free(out->text);
     free(ctr); free(typ); free(lxyz); free(exps); free(mo_p); free(mo_p_im);
-    return failed ? AIM_ERR_IO : AIM_OK;
+    return out->status;
 }
+
+int32_t aim_wfn_write_wfx3(const aim_wfn *wfn, const char *path)
+{
+    return path ? aim_wfx_write(wfn, path, NULL) : AIM_ERR_ARG;
+}
+
+#if defined(__wasm__)
+static char *aim_wfx_serialize_wfn(const aim_wfn *wfn, int32_t *status)
+{
+    char *text = NULL;
+    *status = aim_wfx_write(wfn, NULL, &text);
+    return text;
+}
+#endif
 
 aim_wfn *aim_wfn_create_raw_prims(
     int32_t n_atoms,

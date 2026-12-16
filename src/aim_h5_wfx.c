@@ -5011,48 +5011,6 @@ AIM_INTERNAL char *aim_h5_read_as_wfx_buf(const char *h5_path, size_t *len_out, 
     return aim_h5_read_as_wfx_buf_ex(h5_path, 0, len_out, status_out);
 }
 
-static size_t aim_h5_strip_existing_aim_blocks(char *buf, size_t len)
-{
-    static const char *const strip_tags[] = {
-        "AIM Results Summary", "AIM Critical Points", "AIM Atomic Basins",
-        "AIM IQA", "AIM Approximate Density Summary", "AIM Persistence Peaks",
-        "AIM Traced Paths", "End of WFX File"
-    };
-    size_t cur_len = len;
-    for (size_t t = 0; t < sizeof(strip_tags) / sizeof(strip_tags[0]); ++t) {
-        char open[64], close[64];
-        (void)snprintf(open, sizeof(open), "<%s>", strip_tags[t]);
-        (void)snprintf(close, sizeof(close), "</%s>", strip_tags[t]);
-        size_t olen = strlen(open), clen = strlen(close);
-        for (;;) {
-            char *p = strstr(buf, open);
-            if (!p) break;
-            char *cut_end = NULL;
-            if (strcmp(strip_tags[t], "End of WFX File") == 0) {
-                cut_end = p + olen;
-                while (*cut_end == '\r' || *cut_end == '\n' || *cut_end == ' ' || *cut_end == '\t') ++cut_end;
-            } else {
-                char *c = strstr(p + olen, close);
-                if (!c) {
-                    cut_end = p + olen;
-                } else {
-                    cut_end = c + clen;
-                    while (*cut_end == '\r' || *cut_end == '\n') ++cut_end;
-                }
-            }
-            size_t tail_len = strlen(cut_end);
-            memmove(p, cut_end, tail_len + 1u);
-            cur_len = (size_t)(p - buf) + tail_len;
-        }
-    }
-    while (cur_len > 0 && (buf[cur_len - 1u] == '\r' || buf[cur_len - 1u] == '\n' ||
-                           buf[cur_len - 1u] == ' ' || buf[cur_len - 1u] == '\t')) {
-        --cur_len;
-        buf[cur_len] = '\0';
-    }
-    return cur_len;
-}
-
 int32_t aim_wfx_augment_from_h5(
     const char *in_wfx_path, const char *h5_path, const char *out_wfx_path)
 {
@@ -5066,7 +5024,7 @@ int32_t aim_wfx_augment_from_h5(
     char *raw_buf = aim_wfx_read_raw_file_buf(in_wfx_path, &raw_len, &rc);
     if (!raw_buf) return rc != AIM_OK ? rc : AIM_ERR_IO;
 
-    size_t base_len = aim_h5_strip_existing_aim_blocks(raw_buf, raw_len);
+    size_t base_len = aim_wfx_strip_result_sections(raw_buf, raw_len);
     aim_h5_sbuf sb = {NULL, 0, 0, 0};
     aim_h5_sbuf_append_n(&sb, raw_buf, base_len);
     free(raw_buf);

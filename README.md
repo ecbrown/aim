@@ -2,6 +2,8 @@
 
 Eric C. Brown, Ph.D. (`ecbrown`), credited as Eric Brown in the source notices.
 
+[Analyze a WFX or WFN file in your browser](https://ecbrown.github.io/aim/playground.html) to see its molecular graph and atomic basin properties and save an AIM-augmented WFX.
+
 Portable **ISO C17 (`libaim`, `hosted/{aim.h,aim.c}`)** library, CLI (`aim`), and binary **AIM HDF5 (`aim_h5 v1.0`, `.h5` / `.aimh5`)**, **AIM-WFX-3.0 (`.wfx`)**, **flexible `.xyz`**, and streaming **JSON (`aim.container.v1` / `aim.result.v1`)** toolchain for real-space atomic partitioning across molecular and periodic quantum chemistry.
 
 | [Water · scissoring and O insertion](https://ftp.ericcbrown.com/pub/aim/gallery/#water) | [Tetrahedrane · critical points and paths](https://ftp.ericcbrown.com/pub/aim/gallery/#tetrahedrane) |

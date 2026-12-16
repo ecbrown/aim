@@ -9,6 +9,9 @@ option(AIM_ENABLE_WASM "Build WebAssembly (wasm32-wasi) browser/node module usin
 if(AIM_ENABLE_WASM AND AIM_ZIG_EXECUTABLE)
     set(AIM_WASM_DIR "${CMAKE_CURRENT_BINARY_DIR}/wasm")
     set(AIM_WASM_MODULE "${AIM_WASM_DIR}/aim.wasm")
+    set(_aim_wasm_tu "${AIM_WASM_DIR}/aim_wasm_translation_unit.c")
+    file(GENERATE OUTPUT "${_aim_wasm_tu}" CONTENT
+         "#include \"aim.c\"\n#include \"${PROJECT_SOURCE_DIR}/src/aim_wasm.c\"\n")
 
     add_custom_command(
         OUTPUT "${AIM_WASM_MODULE}"
@@ -21,12 +24,12 @@ if(AIM_ENABLE_WASM AND AIM_ZIG_EXECUTABLE)
             -mexec-model=reactor
             -Wl,--export-dynamic
             -I "${CMAKE_CURRENT_BINARY_DIR}/hosted"
-            "${CMAKE_CURRENT_BINARY_DIR}/hosted/aim.c"
-            "${PROJECT_SOURCE_DIR}/src/aim_wasm.c"
+            "${_aim_wasm_tu}"
             -o "${AIM_WASM_MODULE}"
         DEPENDS
             "${CMAKE_CURRENT_BINARY_DIR}/hosted/aim.c"
             "${PROJECT_SOURCE_DIR}/src/aim_wasm.c"
+            "${_aim_wasm_tu}"
         COMMENT "Building WebAssembly module aim.wasm (wasm32-wasi via zig cc)"
         VERBATIM
     )
@@ -45,6 +48,7 @@ if(AIM_ENABLE_WASM AND AIM_ZIG_EXECUTABLE)
  */
 
 import { readFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
 import { WASI } from 'node:wasi';
 import { argv, exit } from 'node:process';
 
@@ -114,11 +118,53 @@ if (!(Math.abs(res.sum_N - 2.0) < 0.05) || scene.lines.length < 2) {
 }
 
 console.log('PASS: aim.wasm H2 topology (3,-3)=2, (3,-1)=1, Poincare-Hopf=1, N=2.0, scene verified in Node WASI.');
+
+// Match the browser's absence of filesystem preopens for both upload formats.
+const privateWasi = new WASI({version: 'preview1'});
+const privateInstance = await WebAssembly.instantiate(module, privateWasi.getImportObject());
+privateWasi.initialize(privateInstance);
+const fx = privateInstance.exports;
+const reports = [];
+for (const path of argv.slice(3)) {
+  let bytes = await readFile(path);
+  if (path.endsWith('.wfn'))
+    bytes = Buffer.concat([Buffer.from('From test optical fixture\r\nReceived: fixture\r\n\r\n'), bytes]);
+  const input = fx.aim_wasm_alloc(bytes.length + 1);
+  const out = fx.aim_wasm_alloc(4);
+  assert(input && out);
+  new Uint8Array(fx.memory.buffer, input, bytes.length).set(bytes);
+  const json = fx.aim_wasm_analyze_wfx_report(input, 0, out);
+  const wfx = new DataView(fx.memory.buffer).getUint32(out, true);
+  const decode = ptr => {
+    const v = new Uint8Array(fx.memory.buffer), end = v.indexOf(0, ptr);
+    assert(ptr && end >= ptr);
+    return new TextDecoder().decode(v.subarray(ptr, end));
+  };
+  const report = JSON.parse(decode(json));
+  const augmented = decode(wfx);
+  assert.equal(report.cp_status, 0);
+  assert.equal(report.graph_status, 0);
+  assert.deepEqual(report.counts_nbrc, [3,2,0,0]);
+  assert.equal(report.graph.paths.length, 2);
+  assert.equal(report.graph.atoms.length, 3);
+  assert.ok(augmented.includes('<AIM Critical Points>'));
+  assert.equal(augmented.match(/<End of WFX File>/g).length, 1);
+  const replay = fx.aim_wasm_analyze_wfx_to_json(wfx, 0);
+  assert.deepEqual(JSON.parse(decode(replay)).counts_nbrc, report.counts_nbrc);
+  reports.push(report);
+  for (const ptr of [replay,wfx,json,out,input]) fx.aim_wasm_free(ptr);
+}
+assert.equal(reports.length, 2);
+for (let i = 0; i < reports[0].cps.length; ++i)
+  assert.ok(Math.abs(reports[0].cps[i].rho - reports[1].cps[i].rho) < 1e-5);
+console.log('PASS: WFX and WFN water reports with no filesystem preopens, including augmented WFX replay.');
 ]==])
 
         add_test(
             NAME c_wasm_node
             COMMAND "${AIM_NODE_EXECUTABLE}" "${_aim_node_check}" "${AIM_WASM_MODULE}"
+                    "${PROJECT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfx"
+                    "${PROJECT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfn"
         )
         set_tests_properties(c_wasm_node PROPERTIES LABELS "quick;c;wasm" TIMEOUT 60)
     endif()

@@ -2230,6 +2230,33 @@ static aim_wfn *aim_parse_wfn_or_wide(
         return NULL;
     }
     ++line2;
+    /* The historical AIMPAC HCO2 example carries a mail envelope before the
+     * WFN title. Ignore that envelope only when it contains a Gaussian header. */
+    if (strncmp(buf, "From ", 5) == 0 && strncmp(line2, "Received:", 9) == 0) {
+        const char *start = line2;
+        line2 = NULL;
+        for (const char *next; start; start = next ? next + 1 : NULL) {
+            next = strchr(start, '\n');
+            const char *p = start;
+            while (*p == ' ' || *p == '\t') ++p;
+            if (!next || strncmp(p, "GAUSSIAN", 8) != 0 ||
+                !isspace((unsigned char)p[8])) continue;
+            const char *orbitals = strstr(p, "MOL ORBITALS");
+            const char *primitives = orbitals ? strstr(orbitals, "PRIMITIVES") : NULL;
+            const char *nuclei = primitives ? strstr(primitives, "NUCLEI") : NULL;
+            if (nuclei && nuclei < next) {
+                if (line2) {
+                    if (status_out) *status_out = AIM_ERR_PARSE;
+                    return NULL;
+                }
+                line2 = p;
+            }
+        }
+        if (!line2) {
+            if (status_out) *status_out = AIM_ERR_PARSE;
+            return NULL;
+        }
+    }
 
     /* Extract the 3 header integers (n_mo, n_prims, n_atoms) cleanly from line 2 regardless of width! */
     int32_t hdr_ints[3] = {0, 0, 0};
