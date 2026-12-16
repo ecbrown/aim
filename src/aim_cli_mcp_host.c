@@ -342,6 +342,18 @@ static int mcp_source_file_path(const char *spec, char *path, size_t cap)
     return 1;
 }
 
+int aim_cli_mcp_utc(struct timespec *now)
+{
+#if defined(TIME_UTC)
+    if (timespec_get(now, TIME_UTC) == TIME_UTC) return 1;
+#endif
+#if !defined(_WIN32) && defined(CLOCK_REALTIME)
+    if (clock_gettime(CLOCK_REALTIME, now) == 0) return 1;
+#endif
+    (void)now;
+    return 0;
+}
+
 static int mcp_make_auto_paths(const char *input_file, char *out, size_t out_cap,
                                char *receipt, size_t receipt_cap)
 {
@@ -358,7 +370,7 @@ static int mcp_make_auto_paths(const char *input_file, char *out, size_t out_cap
         }
     }
     struct timespec now;
-    if (timespec_get(&now, TIME_UTC) != TIME_UTC) return 0;
+    if (!aim_cli_mcp_utc(&now)) return 0;
     int no = snprintf(out, out_cap, "%s.mcp-%" PRIdMAX "-%09ld.aimh5",
                       stem, (intmax_t)now.tv_sec, now.tv_nsec);
     int nr = snprintf(receipt, receipt_cap, "%s.mcp-%" PRIdMAX "-%09ld.receipt.json",
@@ -384,7 +396,7 @@ static int mcp_reserve_pair(const char *out_path, const char *receipt_path, char
         mcp_path_exists(out_path) || mcp_path_exists(receipt_path) ||
         mcp_path_exists(out_marker) || mcp_path_exists(receipt_marker)) return 0;
     struct timespec now;
-    if (timespec_get(&now, TIME_UTC) != TIME_UTC) return 0;
+    if (!aim_cli_mcp_utc(&now)) return 0;
     int n = snprintf(text, sizeof(text),
                      "schema=aim.mcp.reservation.v1\ncreated=%" PRIdMAX ".%09ld\n"
                      "output=%s\nreceipt=%s\n",

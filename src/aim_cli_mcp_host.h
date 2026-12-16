@@ -9,6 +9,10 @@
 #define AIM_CLI_MCP_HOST_H
 
 #include <stddef.h>
+#include <time.h>
+
+/* Use the system's UTC clock for reservation records and unique paths. */
+int aim_cli_mcp_utc(struct timespec *now);
 
 /* Return one when the tool name is handled and zero otherwise. For a handled
  * tool, result_json receives an object suitable for both the MCP text result

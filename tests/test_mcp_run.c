@@ -93,7 +93,7 @@ static int write_state_fixture(const char *path)
 int main(void)
 {
     struct timespec now;
-    if (timespec_get(&now, TIME_UTC) != TIME_UTC) return 1;
+    if (!aim_cli_mcp_utc(&now)) return 1;
     char out_path[4096], receipt_path[4096], out_marker[4120], receipt_marker[4120];
     char fixture_path[4096];
     int n = snprintf(fixture_path, sizeof(fixture_path), "%s/mcp-run-test-%" PRIdMAX "-%09ld.wfx",
