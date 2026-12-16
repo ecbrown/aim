@@ -1759,6 +1759,71 @@ static int32_t aim_mc_ea_project_axis_to_shell(
     return AIM_OK;
 }
 
+int32_t aim_mc_state_eval_species_ea_pair_density(
+    const aim_mc_state *mc, int32_t quantum_species_idx,
+    const double electron_xyz[3], const double species_xyz[3], double *pair_density_out)
+{
+    if (!mc || !pair_density_out || quantum_species_idx < 0 || quantum_species_idx >= mc->n_species ||
+        !aim_mc_coords_ok(electron_xyz, 3) || !aim_mc_coords_ok(species_xyz, 3)) {
+        return AIM_ERR_ARG;
+    }
+    const aim_mc_species *sp = &mc->species[quantum_species_idx];
+    const aim_wfn *ew = mc->e_wfn;
+    if (!sp->has_ea_2rdm || !sp->gamma_ea || !ew || ew->mo_C_im || !ew->no_C || ew->nao <= 0 ||
+        sp->is_callback || sp->n_prims <= 0 || !sp->mo_C || ew->n_no <= 0 || sp->n_orb <= 0 ||
+        ew->n_no != sp->ea_n_e_orb || sp->n_orb != sp->ea_n_sp_orb) {
+        return AIM_ERR_UNSUPPORTED;
+    }
+
+    const size_t limit = SIZE_MAX / sizeof(double);
+    const size_t basis_n = (size_t)(ew->nao > sp->n_prims ? ew->nao : sp->n_prims);
+    const size_t orbital_n = (size_t)ew->n_no + (size_t)sp->n_orb;
+    size_t pair_n;
+    if (!aim_mc_mul_size((size_t)ew->n_no, (size_t)sp->n_orb, &pair_n) || pair_n > INT32_MAX ||
+        basis_n > limit || orbital_n > limit - basis_n || pair_n > (limit - basis_n - orbital_n) / 2u) {
+        return AIM_ERR_RANGE;
+    }
+    double *basis = (double *)malloc((basis_n + orbital_n + 2u * pair_n) * sizeof(*basis));
+    if (!basis) return AIM_ERR_NOMEM;
+    double *orb_e = basis + basis_n;
+    double *orb_s = orb_e + ew->n_no;
+    double *pair = orb_s + sp->n_orb;
+    double *product = pair + pair_n;
+
+    int32_t rc = aim_eval_ao_jet(ew, electron_xyz, 0, basis);
+    if (rc == AIM_OK) rc = aim_dgemv(0, ew->n_no, ew->nao, 1.0, ew->no_C, basis, 0.0, orb_e);
+    if (rc == AIM_OK) {
+        for (int32_t mu = 0; mu < sp->n_prims; ++mu) {
+            const double *center = sp->center_xyz + 3u * (size_t)mu;
+            const int32_t *l = sp->prim_lxyz + 3u * (size_t)mu;
+            double value = 1.0;
+            for (int coord = 0; coord < 3; ++coord) {
+                double jet[3];
+                aim_mc_monom_jet(l[coord], sp->prim_exp[mu], species_xyz[coord] - center[coord], 0, jet);
+                value *= jet[0];
+            }
+            basis[mu] = value;
+        }
+        rc = aim_dgemv(0, sp->n_orb, sp->n_prims, 1.0, sp->mo_C, basis, 0.0, orb_s);
+    }
+    if (rc == AIM_OK) {
+        for (int32_t i = 0; i < ew->n_no; ++i) {
+            for (int32_t a = 0; a < sp->n_orb; ++a) {
+                pair[(size_t)i * (size_t)sp->n_orb + (size_t)a] = orb_e[i] * orb_s[a];
+            }
+        }
+        rc = aim_dgemv(0, (int32_t)pair_n, (int32_t)pair_n, 1.0, sp->gamma_ea, pair, 0.0, product);
+    }
+    double rho;
+    if (rc == AIM_OK) rc = aim_ddot((int32_t)pair_n, pair, product, &rho);
+    if (rc == AIM_OK) {
+        if (!isfinite(rho)) rc = AIM_ERR_RANGE;
+        else *pair_density_out = rho;
+    }
+    free(basis);
+    return rc;
+}
+
 int32_t aim_mc_state_eval_species_ea_coulomb(
     const aim_mc_state *mc, int32_t quantum_species_idx, double *energy_out)
 {

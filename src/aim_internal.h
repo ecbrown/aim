@@ -846,6 +846,11 @@ typedef struct aim_freq_rdm_block {
 AIM_INTERNAL void aim_freq_rdm_blocks_free(void *blocks, int32_t count);
 
 AIM_INTERNAL int32_t aim_flow_center_for_attractor(const aim_density_source *source, const double xyz[3]);
+AIM_INTERNAL int32_t aim_integrate_basins_tol_estimates(
+    aim_ctx *ctx, const aim_wfn *wfn, int32_t n_theta, int32_t n_phi,
+    double tol_N, double tol_L, int32_t compute_iqa,
+    aim_atom_result *atoms_out, aim_basin_error *errors_out,
+    double *radial_error_E_estimate_out, double *angular_error_E_estimate_out);
 AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
     aim_ctx *ctx, const aim_wfx_4c_density *density, const aim_4c_iqa_options *options,
     int32_t max_atoms, aim_4c_atom_iqa *atoms_out, double *delta_ab_out,

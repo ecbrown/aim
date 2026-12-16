@@ -956,13 +956,24 @@ int32_t aim_h5_read_topology(
     return rc;
 }
 
-int32_t aim_h5_write_basins(
+static int32_t aim_h5_write_basins_with_energy_errors(
     const char *h5_path, int32_t n_atoms, const aim_atom_result *atoms,
-    const aim_basin_error *errors_opt, int32_t has_iqa)
+    const aim_basin_error *errors_opt, int32_t has_iqa,
+    const double *radial_error_E, const double *angular_error_E)
 {
-    if (!h5_path || !*h5_path || n_atoms <= 0 || !atoms) return AIM_ERR_ARG;
+    if (!h5_path || !*h5_path || n_atoms <= 0 || !atoms || (!radial_error_E != !angular_error_E))
+        return AIM_ERR_ARG;
     if ((size_t)n_atoms > SIZE_MAX / sizeof(*atoms) ||
         (errors_opt && (size_t)n_atoms > SIZE_MAX / sizeof(*errors_opt))) return AIM_ERR_RANGE;
+    int energy_errors_present = has_iqa && radial_error_E;
+    if (energy_errors_present) {
+        for (int32_t a = 0; a < n_atoms; ++a) {
+            const double radial = radial_error_E[a], angular = angular_error_E[a];
+            if ((!isnan(radial) && (!isfinite(radial) || radial < 0.0)) ||
+                (!isnan(angular) && (!isfinite(angular) || angular < 0.0))) return AIM_ERR_RANGE;
+            if (isnan(radial) || isnan(angular)) energy_errors_present = 0;
+        }
+    }
 
     aim_h5_io_lock();
     H5E_auto2_t old_func = NULL; void *old_client = NULL;
@@ -1066,6 +1077,14 @@ int32_t aim_h5_write_basins(
         free(eN); free(eL); free(npt); free(nun);
     }
 
+    if (ok && energy_errors_present) {
+        hsize_t dims[1] = {(hsize_t)n};
+        ok = aim_h5_h5_replace_f64_arr(gbas, "radial_error_E_estimate", 1, dims, radial_error_E) &&
+             aim_h5_h5_replace_f64_arr(gbas, "angular_error_E_estimate", 1, dims, angular_error_E) &&
+             aim_h5_h5_replace_i32_scalar(gbas, "energy_error_estimates_certified", 0) &&
+             aim_h5_h5_replace_str_scalar(gbas, "energy_error_estimate_method", "embedded_gauss_kronrod_difference") &&
+             aim_h5_h5_replace_i32_scalar(gbas, "energy_error_estimates_present", 1);
+    }
     if (ok && !iqa_flag && aim_h5_h5_link_exists(g_aim, "iqa"))
         ok = H5Ldelete(g_aim, "iqa", H5P_DEFAULT) >= 0;
     if (gbas >= 0) H5Gclose(gbas);
@@ -1074,6 +1093,13 @@ int32_t aim_h5_write_basins(
     aim_h5_io_unlock();
     if (!ok && rc == AIM_OK) rc = AIM_ERR_IO;
     return rc;
+}
+
+int32_t aim_h5_write_basins(
+    const char *h5_path, int32_t n_atoms, const aim_atom_result *atoms,
+    const aim_basin_error *errors_opt, int32_t has_iqa)
+{
+    return aim_h5_write_basins_with_energy_errors(h5_path, n_atoms, atoms, errors_opt, has_iqa, NULL, NULL);
 }
 
 static int aim_h5_read_optional_flag(hid_t group, const char *field, int32_t *flag)
@@ -5076,16 +5102,29 @@ static int32_t aim_h5_run_project_selected_core(
     }
     int32_t max_cps = 64 * nat + 256;
     int32_t max_basins = nat + 64;
+    if ((size_t)max_basins > SIZE_MAX / (2u * sizeof(double))) {
+        if (own_ctx) aim_ctx_destroy(own_ctx);
+        aim_wfn_destroy(wfn);
+        return AIM_ERR_RANGE;
+    }
     aim_cp *cps = (aim_cp *)calloc((size_t)max_cps, sizeof(aim_cp));
     aim_atom_result *atoms = (aim_atom_result *)calloc((size_t)max_basins, sizeof(aim_atom_result));
     aim_basin_error *errs = (aim_basin_error *)calloc((size_t)max_basins, sizeof(aim_basin_error));
+    double *energy_error_estimates = (double *)malloc(2u * (size_t)max_basins * sizeof(double));
     aim_h5_1c_iqa_components iqa_components;
     memset(&iqa_components, 0, sizeof(iqa_components));
-    if (!cps || !atoms || !errs) {
-        free(cps); free(atoms); free(errs); aim_h5_1c_iqa_components_free(&iqa_components);
+    if (!cps || !atoms || !errs || !energy_error_estimates) {
+        free(cps); free(atoms); free(errs); free(energy_error_estimates);
+        aim_h5_1c_iqa_components_free(&iqa_components);
         if (own_ctx) aim_ctx_destroy(own_ctx);
         aim_wfn_destroy(wfn);
         return AIM_ERR_NOMEM;
+    }
+    double *radial_error_E_estimate = energy_error_estimates;
+    double *angular_error_E_estimate = energy_error_estimates + max_basins;
+    for (int32_t a = 0; a < max_basins; ++a) {
+        radial_error_E_estimate[a] = NAN;
+        angular_error_E_estimate[a] = NAN;
     }
 
     aim_cp_search_options cp_opt;
@@ -5120,7 +5159,8 @@ static int32_t aim_h5_run_project_selected_core(
         aim_report_progress(use_ctx, "topology", 1.0, 1, 1, tbuf);
     }
     if (rc_cp != AIM_OK && rc_cp != AIM_ERR_CONVERGE && rc_cp != AIM_ERR_RANGE) {
-        free(cps); free(atoms); free(errs); aim_h5_1c_iqa_components_free(&iqa_components);
+        free(cps); free(atoms); free(errs); free(energy_error_estimates);
+        aim_h5_1c_iqa_components_free(&iqa_components);
         if (own_ctx) aim_ctx_destroy(own_ctx);
         aim_wfn_destroy(wfn);
         return rc_cp;
@@ -5128,7 +5168,8 @@ static int32_t aim_h5_run_project_selected_core(
     int32_t rc = aim_h5_write_topology(h5_path, cp_rep.n_written, cps, &cp_rep);
     if (rc == AIM_OK && n_cps_out) *n_cps_out = cp_rep.n_written;
     if (rc != AIM_OK) {
-        free(cps); free(atoms); free(errs); aim_h5_1c_iqa_components_free(&iqa_components);
+        free(cps); free(atoms); free(errs); free(energy_error_estimates);
+        aim_h5_1c_iqa_components_free(&iqa_components);
         if (own_ctx) aim_ctx_destroy(own_ctx);
         aim_wfn_destroy(wfn);
         return rc;
@@ -5190,7 +5231,8 @@ static int32_t aim_h5_run_project_selected_core(
                 graph_status == AIM_OK ? "graph_completed" : "graph_completed_with_warning", &t0, &opt);
         }
         if (ap) aim_multipole_approx_density_destroy(ap);
-        free(cps); free(atoms); free(errs); aim_h5_1c_iqa_components_free(&iqa_components);
+        free(cps); free(atoms); free(errs); free(energy_error_estimates);
+        aim_h5_1c_iqa_components_free(&iqa_components);
         if (own_ctx) aim_ctx_destroy(own_ctx);
         aim_wfn_destroy(wfn);
         if (n_atoms_out) *n_atoms_out = 0;
@@ -5212,7 +5254,8 @@ static int32_t aim_h5_run_project_selected_core(
     if (opt.n_selected_basins > 0 && opt.selected_basins != NULL) {
         if (opt.n_selected_basins > max_basins) {
             if (ap) aim_multipole_approx_density_destroy(ap);
-            free(cps); free(atoms); free(errs); aim_h5_1c_iqa_components_free(&iqa_components);
+            free(cps); free(atoms); free(errs); free(energy_error_estimates);
+            aim_h5_1c_iqa_components_free(&iqa_components);
             if (own_ctx) aim_ctx_destroy(own_ctx);
             aim_wfn_destroy(wfn);
             return AIM_ERR_RANGE;
@@ -5243,6 +5286,10 @@ static int32_t aim_h5_run_project_selected_core(
             errs[si].radial_error_L = rep.radial_error_L;
             errs[si].n_points = rep.n_points;
             errs[si].n_unconverged_panels = rep.n_unconverged_panels;
+            if (got_iqa) {
+                radial_error_E_estimate[si] = rep.radial_error_E;
+                angular_error_E_estimate[si] = rep.angular_error_E;
+            }
         }
     } else if (wfn->nelec <= 1e-14) {
         for (int32_t a = 0; a < nat; ++a) {
@@ -5282,13 +5329,21 @@ static int32_t aim_h5_run_project_selected_core(
         /* The ray cubature supports 64 polar scan intervals and 64 azimuthal sectors. */
         int32_t nt = aim_h5_scaled_count(14, opt.scale_factor, 6, 4 * 64);
         int32_t np = aim_h5_scaled_count(28, opt.scale_factor, 8, 32 * 64);
-        rc_bas = aim_integrate_basins_tol(use_ctx, wfn, nt, np, 1e-4, 1e-4, try_iqa, atoms, errs);
+        rc_bas = aim_integrate_basins_tol_estimates(
+            use_ctx, wfn, nt, np, 1e-4, 1e-4, try_iqa, atoms, errs,
+            radial_error_E_estimate, angular_error_E_estimate);
         if (rc_bas == AIM_ERR_UNSUPPORTED && compute_iqa == AIM_H5_IQA_AUTO) {
             got_iqa = 0;
-            rc_bas = aim_integrate_basins_tol(use_ctx, wfn, nt, np, 1e-4, 1e-4, 0, atoms, errs);
+            rc_bas = aim_integrate_basins_tol_estimates(
+                use_ctx, wfn, nt, np, 1e-4, 1e-4, 0, atoms, errs,
+                radial_error_E_estimate, angular_error_E_estimate);
         }
         if (rc_bas == AIM_ERR_CONVERGE && (cp_rep.euler == 1 || expected_euler >= 2) &&
             (!aim_h5_wfn_is_hollow_ecp(wfn) || (try_iqa && cp_rep.n_degenerate == 0))) {
+            for (int32_t a = 0; a < max_basins; ++a) {
+                radial_error_E_estimate[a] = NAN;
+                angular_error_E_estimate[a] = NAN;
+            }
             int32_t mode_flag = (compute_iqa == AIM_H5_IQA_ON) ? -1 : got_iqa;
             int32_t saved_has_guide = use_ctx->has_guide;
             aim_density_source saved_guide = use_ctx->guide;
@@ -5309,7 +5364,8 @@ static int32_t aim_h5_run_project_selected_core(
     if (ap) aim_multipole_approx_density_destroy(ap);
     aim_now_ts(&tb1);
     if (rc_bas != AIM_OK && rc_bas != AIM_ERR_CONVERGE) {
-        free(cps); free(atoms); free(errs); aim_h5_1c_iqa_components_free(&iqa_components);
+        free(cps); free(atoms); free(errs); free(energy_error_estimates);
+        aim_h5_1c_iqa_components_free(&iqa_components);
         if (own_ctx) aim_ctx_destroy(own_ctx);
         aim_wfn_destroy(wfn);
         return rc_bas;
@@ -5330,7 +5386,8 @@ static int32_t aim_h5_run_project_selected_core(
         free(aom_mat);
         free(del_mat);
     }
-    rc = aim_h5_write_basins(h5_path, n_out_basins, atoms, errs, got_iqa);
+    rc = aim_h5_write_basins_with_energy_errors(
+        h5_path, n_out_basins, atoms, errs, got_iqa, radial_error_E_estimate, angular_error_E_estimate);
     if (rc == AIM_OK && n_atoms_out) *n_atoms_out = n_out_basins;
 
     if (rc == AIM_OK && got_iqa) {
@@ -5371,7 +5428,8 @@ static int32_t aim_h5_run_project_selected_core(
         rc = aim_h5_write_project_status(h5_path, complete ? "completed" : "completed_with_warning", &t0, &opt);
     }
 
-    free(cps); free(atoms); free(errs); aim_h5_1c_iqa_components_free(&iqa_components);
+    free(cps); free(atoms); free(errs); free(energy_error_estimates);
+    aim_h5_1c_iqa_components_free(&iqa_components);
     if (own_ctx) aim_ctx_destroy(own_ctx);
     aim_wfn_destroy(wfn);
     if (rc != AIM_OK) return rc;

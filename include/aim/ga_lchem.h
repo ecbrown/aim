@@ -489,6 +489,18 @@ AIM_API int32_t aim_mc_state_get_species_ea_2rdm(
     double *gamma_ea_out,
     size_t *n_values_out);
 
+/* Evaluate the mixed particle-counting density rho_es(r_e,r_s) in bohr^-6
+ * by contracting the attached real tensor with the electron and species
+ * orbital products at their respective Cartesian coordinates in bohr. Its
+ * integral is N_e N_s. This density contains no charge or Coulomb factor.
+ * The output is left unchanged on error. */
+AIM_API int32_t aim_mc_state_eval_species_ea_pair_density(
+    const aim_mc_state *mc,
+    int32_t quantum_species_idx,
+    const double electron_xyz[3],
+    const double species_xyz[3],
+    double *pair_density_out);
+
 /* Exact molecular Coulomb expectation <q_e q_s / |r_e-r_s|> (Hartree) for
  * the selected electron/species state. Contracts every ordered element of
  * the verified real mixed tensor Gamma[i_e,a_s,j_e,b_s] once, with q_e=-1

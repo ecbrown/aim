@@ -320,6 +320,18 @@ static void test_ea_pair_molecular_coulomb(void)
     const double j_pp = (49.0 / 30.0) * inverse_sqrt_pi;
     const double transition = inverse_sqrt_pi / 3.0;
     const double product_reference = -0.25 * (j_ss + 2.0 * j_sp + j_pp);
+    const double re[3] = {0.35, 0.0, 0.0};
+    const double rs[3] = {-0.61, 0.17, 0.0};
+    const double ss = pow(2.0 / 3.14159265358979323846, 1.5) *
+                      exp(-(re[0] * re[0] + rs[0] * rs[0] + rs[1] * rs[1]));
+    const double pp = 4.0 * re[0] * rs[0] * ss;
+    const double product_rho = 0.25 * ss * ss *
+                               (1.0 + 4.0 * re[0] * re[0]) * (1.0 + 4.0 * rs[0] * rs[0]);
+    double rho = 0.0;
+    rc = aim_mc_state_eval_species_ea_pair_density(mc, 0, re, rs, &rho);
+    check_cond(rc == AIM_OK && fabs(rho - product_rho) < 2e-13,
+               "mixed pair density matches the product of the one-particle densities");
+
     double product_energy = 0.0;
     rc = aim_mc_state_eval_species_ea_coulomb(mc, 0, &product_energy);
     check_cond(rc == AIM_OK && fabs(product_energy - product_reference) < 2e-11,
@@ -334,6 +346,10 @@ static void test_ea_pair_molecular_coulomb(void)
     rc = aim_mc_state_set_species_ea_2rdm(mc, 0, 2, 2, correlated);
     const double correlated_reference = -0.5 * (j_ss + j_pp);
     double correlated_energy = 0.0;
+    const double correlated_rho = 0.5 * (ss * ss + pp * pp);
+    if (rc == AIM_OK) rc = aim_mc_state_eval_species_ea_pair_density(mc, 0, re, rs, &rho);
+    check_cond(rc == AIM_OK && fabs(rho - correlated_rho) < 2e-13 && fabs(rho - product_rho) > 1e-5,
+               "mixed density distinguishes correlation at fixed marginals");
     if (rc == AIM_OK) rc = aim_mc_state_eval_species_ea_coulomb(mc, 0, &correlated_energy);
     check_cond(rc == AIM_OK && fabs(correlated_energy - correlated_reference) < 2e-11 &&
                fabs(correlated_energy - product_energy) > 1e-5,
@@ -343,13 +359,28 @@ static void test_ea_pair_molecular_coulomb(void)
     correlated[12] = 0.5;
     rc = aim_mc_state_set_species_ea_2rdm(mc, 0, 2, 2, correlated);
     double coherent_energy = 0.0;
+    if (rc == AIM_OK) rc = aim_mc_state_eval_species_ea_pair_density(mc, 0, re, rs, &rho);
+    check_cond(rc == AIM_OK && fabs(rho - (correlated_rho + ss * pp)) < 2e-13 && rho < correlated_rho,
+               "mixed density retains signed interference between pair amplitudes");
     if (rc == AIM_OK) rc = aim_mc_state_eval_species_ea_coulomb(mc, 0, &coherent_energy);
     check_cond(rc == AIM_OK && fabs(coherent_energy - (correlated_reference - transition)) < 2e-11,
                "off-diagonal mixed coherences contribute the signed transition Coulomb integral");
     printf("  mixed Coulomb energy (Ha): product=%.12f diagonal correlated=%.12f coherent=%.12f\n",
            product_energy, correlated_energy, coherent_energy);
 
+    double asymmetric[16];
+    memcpy(asymmetric, product, sizeof(asymmetric));
+    asymmetric[1] = asymmetric[4] = 0.125;
+    asymmetric[11] = asymmetric[14] = -0.125;
+    rc = aim_mc_state_set_species_ea_2rdm(mc, 0, 2, 2, asymmetric);
+    if (rc == AIM_OK) rc = aim_mc_state_eval_species_ea_pair_density(mc, 0, re, rs, &rho);
+    const double asymmetric_rho = product_rho + 0.5 * rs[0] * ss * ss * (1.0 - 4.0 * re[0] * re[0]);
+    check_cond(rc == AIM_OK && fabs(rho - asymmetric_rho) < 2e-13,
+               "mixed density keeps the distinct electron and species axes in the tensor and coordinates");
+
     double sentinel = 123.0;
+    check_cond(aim_mc_state_eval_species_ea_pair_density(mc, 1, re, rs, &sentinel) == AIM_ERR_ARG && sentinel == 123.0,
+               "mixed density rejects an invalid species without changing output");
     check_cond(aim_mc_state_eval_species_ea_coulomb(mc, 1, &sentinel) == AIM_ERR_ARG && sentinel == 123.0,
                "mixed Coulomb rejects an invalid species index without changing output");
     aim_mc_state_destroy(mc);

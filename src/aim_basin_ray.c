@@ -1664,7 +1664,7 @@ int32_t aim_integrate_atom_adaptive_flat(
     return AIM_OK;
 }
 
-int32_t aim_integrate_basins_tol(
+int32_t aim_integrate_basins_tol_estimates(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     int32_t n_theta,
@@ -1673,16 +1673,24 @@ int32_t aim_integrate_basins_tol(
     double tol_L,
     int32_t compute_iqa,
     aim_atom_result *atoms_out,
-    aim_basin_error *errors_out)
+    aim_basin_error *errors_out,
+    double *radial_error_E_estimate_out,
+    double *angular_error_E_estimate_out)
 {
     if (!wfn || !atoms_out || n_theta < 2 || n_phi < 4 || !(tol_N > 0.0) || !(tol_L > 0.0)) return AIM_ERR_ARG;
     int32_t status = AIM_OK;
     aim_report_progress(ctx, "basins", 0.0, 0, wfn->n_atoms, "starting ray integration");
     for (int32_t a = 0; a < wfn->n_atoms; ++a) {
+        if (radial_error_E_estimate_out) radial_error_E_estimate_out[a] = NAN;
+        if (angular_error_E_estimate_out) angular_error_E_estimate_out[a] = NAN;
         aim_basin_report r;
         int32_t rc = aim_integrate_atom_tol(ctx, wfn, a, n_theta, n_phi, tol_N, tol_L, AIM_BASIN_TOL_E,
                                               AIM_BASIN_MAX_RAYS, compute_iqa, &atoms_out[a], &r);
         if (rc != AIM_OK) return rc;
+        if (compute_iqa) {
+            if (radial_error_E_estimate_out) radial_error_E_estimate_out[a] = r.radial_error_E;
+            if (angular_error_E_estimate_out) angular_error_E_estimate_out[a] = r.angular_error_E;
+        }
         if (errors_out) {
             errors_out[a].radial_error_N = r.radial_error_N;
             errors_out[a].radial_error_L = r.radial_error_L;
@@ -1699,6 +1707,22 @@ int32_t aim_integrate_basins_tol(
         }
     }
     return status;
+}
+
+int32_t aim_integrate_basins_tol(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    int32_t n_theta,
+    int32_t n_phi,
+    double tol_N,
+    double tol_L,
+    int32_t compute_iqa,
+    aim_atom_result *atoms_out,
+    aim_basin_error *errors_out)
+{
+    return aim_integrate_basins_tol_estimates(
+        ctx, wfn, n_theta, n_phi, tol_N, tol_L, compute_iqa,
+        atoms_out, errors_out, NULL, NULL);
 }
 
 int32_t aim_integrate_basins(
