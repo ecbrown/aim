@@ -283,7 +283,7 @@ static int32_t aim_wfx_4c_find_selected_rdm(const char *buf, int32_t *state_io, 
                 best = rank;
                 selected_state = state;
                 selected_dimension = dimension;
-                strcpy(selected_kind, kind_token);
+                memcpy(selected_kind, kind_token, strlen(kind_token) + 1);
                 selected_body = body;
                 selected_close = close;
                 duplicate = 0;
@@ -298,7 +298,7 @@ static int32_t aim_wfx_4c_find_selected_rdm(const char *buf, int32_t *state_io, 
         !aim_wfx_4c_read_span_reals(selected_body, selected_close, "Real Part", n_matrix, NULL) ||
         !aim_wfx_4c_read_span_reals(selected_body, selected_close, "Imag Part", n_matrix, NULL)) return AIM_ERR_PARSE;
     *state_io = selected_state;
-    strcpy(kind_io, selected_kind);
+    memcpy(kind_io, selected_kind, strlen(selected_kind) + 1);
     *body_out = selected_body;
     *close_out = selected_close;
     return AIM_OK;
@@ -1035,7 +1035,7 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
     status = aim_wfx_4c_parse_selected_rdm(buf, &wfx_state, selected_kind, n_spinors, (double)n_electrons,
                                               &d_re, &d_im, &trace);
     if (status == AIM_ERR_UNSUPPORTED && !strstr(buf, "<Kramers State Specific Spinor 1-RDMs>")) {
-        if (wfx_state == 0) { wfx_state = 1; strcpy(selected_kind, "DHF"); }
+        if (wfx_state == 0) { wfx_state = 1; memcpy(selected_kind, "DHF", sizeof("DHF")); }
         status = aim_wfx_4c_parse_dhf_rdm(buf, wfx_state, density_kind, n_spinors, (double)n_electrons,
                                             &d_re, &d_im, &trace);
     }

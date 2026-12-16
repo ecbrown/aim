@@ -2720,7 +2720,7 @@ static const char *mcp_member(const char *obj, const char *key)
 static void cli_json_number(char buf[32], double value)
 {
     if (isfinite(value)) snprintf(buf, 32, "%.17g", value);
-    else strcpy(buf, "null");
+    else memcpy(buf, "null", sizeof("null"));
 }
 
 /* A graph-only file or raw wavefunction may have no integrated populations. */

@@ -1208,11 +1208,16 @@ static void test_incomplete(aim_ctx *ctx)
     check_refused(occ, "<Primitive Exponents Lx Ly Lz>", "</Primitive Exponents Lx Ly Lz>",
                   "<Primitive Exponents Lx Ly Lz>\n 0 0 0\n</Primitive Exponents Lx Ly Lz>", "short Lx Ly Lz");
     {
-        const char *l = strstr(occ, "<Primitive Exponents Lx Ly Lz>") + strlen("<Primitive Exponents Lx Ly Lz>");
-        char *bad_l = (char *)calloc(strlen(occ) + 1, 1);
-        strcpy(bad_l, occ);
-        memcpy(bad_l + (l - occ), "\n 9 ", 4);
-        check_refused(bad_l, NULL, NULL, NULL, "angular momentum out of range");
+        static const char label[] = "<Primitive Exponents Lx Ly Lz>";
+        const char *l = strstr(occ, label);
+        size_t len = strlen(occ);
+        char *bad_l = (char *)malloc(len + 1);
+        CHECK(l && bad_l, "prepare the invalid angular momentum fixture");
+        if (l && bad_l) {
+            memcpy(bad_l, occ, len + 1);
+            memcpy(bad_l + (l - occ) + sizeof(label) - 1, "\n 9 ", 4);
+            check_refused(bad_l, NULL, NULL, NULL, "angular momentum out of range");
+        }
         free(bad_l);
     }
     check_refused(occ, "<MO Number>\n 2\n</MO Number>", "</Molecular Orbital Primitive Coefficients>",
@@ -2058,6 +2063,39 @@ static void test_project_state_with_second_state_pair(const char *one_state_wfx,
     free(independent_pair);
 }
 
+static char *make_k2rdm_fixture(const char *header, const double gamma[256], int include_functional)
+{
+    size_t cap = strlen(header) + 8192;
+    char *text = (char *)malloc(cap);
+    if (!text) return NULL;
+    int n = snprintf(text, cap, "%s<Kramers State Specific Active 2-RDMs>\n 1 4 4\n"
+                     "<Active Spinor Map>\n 1 2 3 4\n</Active Spinor Map>\n"
+                     "<K2RDM Block>\n 1 CI_UNRELAXED_GAMMA_APRQ 4\n<Real Part>\n", header);
+    if (n < 0 || (size_t)n >= cap) goto fail;
+    size_t used = (size_t)n;
+    for (int i = 0; i < 256; ++i) {
+        n = snprintf(text + used, cap - used, " %.16e%s", gamma[i], i % 8 == 7 ? "\n" : "");
+        if (n < 0 || (size_t)n >= cap - used) goto fail;
+        used += (size_t)n;
+    }
+    n = snprintf(text + used, cap - used, "</Real Part>\n<Imag Part>\n");
+    if (n < 0 || (size_t)n >= cap - used) goto fail;
+    used += (size_t)n;
+    for (int i = 0; i < 32; ++i) {
+        static const char zeros[] = " 0 0 0 0 0 0 0 0\n";
+        if (sizeof(zeros) > cap - used) goto fail;
+        memcpy(text + used, zeros, sizeof(zeros) - 1);
+        used += sizeof(zeros) - 1;
+    }
+    n = snprintf(text + used, cap - used, "</Imag Part>\n</K2RDM Block>\n"
+                 "</Kramers State Specific Active 2-RDMs>\n%s",
+                 include_functional ? "<AIM Exchange-Correlation Functional>LDA</AIM Exchange-Correlation Functional>\n" : "");
+    if (n >= 0 && (size_t)n < cap - used) return text;
+fail:
+    free(text);
+    return NULL;
+}
+
 static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
 {
     /* 2-center H2-like correlated 2e CI |Psi> = c0 |0,0bar> + c1 |2,2bar>, Z=1 at z=+/-0.7, c=10.0 */
@@ -2177,22 +2215,11 @@ static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
         aim_wfx_4c_density_destroy(du);
     }
 
-    char *full = (char *)malloc(strlen(hdr) + 8192);
+    char *full = make_k2rdm_fixture(hdr, gam, 1);
     CHECK(full != NULL, "alloc full K2RDM wfx");
-    strcpy(full, hdr);
-    strcat(full, "<Kramers State Specific Active 2-RDMs>\n 1 4 4\n<Active Spinor Map>\n 1 2 3 4\n</Active Spinor Map>\n"
-                 "<K2RDM Block>\n 1 CI_UNRELAXED_GAMMA_APRQ 4\n<Real Part>\n");
-    for (int i = 0; i < 256; ++i) {
-        char buf[64];
-        snprintf(buf, sizeof(buf), " %.16e%s", gam[i], (i % 8 == 7) ? "\n" : "");
-        strcat(full, buf);
-    }
-    strcat(full, "</Real Part>\n<Imag Part>\n");
-    for (int i = 0; i < 256; ++i) strcat(full, (i % 8 == 7) ? " 0\n" : " 0");
-    strcat(full, "</Imag Part>\n</K2RDM Block>\n</Kramers State Specific Active 2-RDMs>\n");
+    if (!full) return;
 
     const char *path_k2 = AIM_BINARY_DIR "/test_loader_4c_k2rdm.wfx";
-    strcat(full, "<AIM Exchange-Correlation Functional>LDA</AIM Exchange-Correlation Functional>\n");
     CHECK(write_text_file(path_k2, full) == AIM_OK, "write correlated K2RDM wfx");
     test_project_state_with_second_state_pair(full, gam);
     free(full);
@@ -2249,20 +2276,13 @@ static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
           "guided 4c K2RDM IQA matches unguided (dE=%.3e)", fabs(gatoms[0].E_dcb - atoms[0].E_dcb));
 
     /* Corrupt-trace K2RDM block refuses pair density and IQA cleanly with AIM_XC_UNAVAILABLE */
-    char *badk2 = (char *)malloc(strlen(hdr) + 8192);
-    CHECK(badk2 != NULL, "alloc corrupt K2RDM wfx");
-    strcpy(badk2, hdr);
-    strcat(badk2, "<Kramers State Specific Active 2-RDMs>\n 1 4 4\n<Active Spinor Map>\n 1 2 3 4\n</Active Spinor Map>\n"
-                  "<K2RDM Block>\n 1 CI_UNRELAXED_GAMMA_APRQ 4\n<Real Part>\n");
     gam[0] = 2.5;
-    for (int i = 0; i < 256; ++i) {
-        char buf[64];
-        snprintf(buf, sizeof(buf), " %.16e%s", gam[i], (i % 8 == 7) ? "\n" : "");
-        strcat(badk2, buf);
+    char *badk2 = make_k2rdm_fixture(hdr, gam, 0);
+    CHECK(badk2 != NULL, "alloc corrupt K2RDM wfx");
+    if (!badk2) {
+        aim_wfx_4c_density_destroy(dk);
+        return;
     }
-    strcat(badk2, "</Real Part>\n<Imag Part>\n");
-    for (int i = 0; i < 256; ++i) strcat(badk2, (i % 8 == 7) ? " 0\n" : " 0");
-    strcat(badk2, "</Imag Part>\n</K2RDM Block>\n</Kramers State Specific Active 2-RDMs>\n");
     const char *path_badk2 = AIM_BINARY_DIR "/test_loader_4c_k2_badtrace.wfx";
     CHECK(write_text_file(path_badk2, badk2) == AIM_OK, "write corrupt-trace K2RDM wfx");
     free(badk2);
@@ -2415,7 +2435,7 @@ static void test_4c_iqa_finite_nucleus_and_closure(aim_ctx *ctx)
 
     /* Negative validation checks: contradictory POINT+exponent and GAUSSIAN without exponents */
     char bad1[4096];
-    strcpy(bad1, body);
+    memcpy(bad1, body, strlen(body) + 1);
     char *gpos = strstr(bad1, "GAUSSIAN\n");
     if (gpos) {
         memcpy(gpos, "POINT   \n", 9);
@@ -2425,7 +2445,7 @@ static void test_4c_iqa_finite_nucleus_and_closure(aim_ctx *ctx)
               "reject POINT distribution with non-zero nuclear Gaussian exponent");
     }
     char bad2[4096];
-    strcpy(bad2, body);
+    memcpy(bad2, body, strlen(body) + 1);
     char *eopen = strstr(bad2, "<Nuclear Gaussian Exponents>");
     char *eclose = strstr(bad2, "</Nuclear Gaussian Exponents>");
     if (eopen && eclose) {

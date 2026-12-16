@@ -25,20 +25,12 @@ static uint64_t rng_next(uint64_t *s)
 
 static double rng(uint64_t *s, double a, double b) { return a + (b - a) * ((double)(rng_next(s) >> 11) / 9007199254740992.0); }
 
-static void flags_text(int32_t f, char *out)
-{
-    out[0] = 0;
-    if (f & QTOY_CP_NODE) strcat(out, " node");
-    if (f & QTOY_CP_CUSP) strcat(out, " cusp");
-    if (f & QTOY_CP_DEGENERATE) strcat(out, " degenerate");
-}
-
 static void print_cp(const qtoy_cp *c)
 {
-    char f[48];
-    flags_text(c->flags, f);
-    printf("  (%d,%+d) x % .6f % .6f % .6f t %.6f rho %.6e%s\n", (int)c->rank, (int)c->signature, c->x[0], c->x[1],
-           c->x[2], c->t, c->rho, f);
+    printf("  (%d,%+d) x % .6f % .6f % .6f t %.6f rho %.6e%s%s%s\n",
+           (int)c->rank, (int)c->signature, c->x[0], c->x[1], c->x[2], c->t, c->rho,
+           (c->flags & QTOY_CP_NODE) ? " node" : "", (c->flags & QTOY_CP_CUSP) ? " cusp" : "",
+           (c->flags & QTOY_CP_DEGENERATE) ? " degenerate" : "");
 }
 
 static void print_fold(const qtoy_fold *f)

@@ -513,7 +513,7 @@ static int mcp_parse_run_request(const char *args, mcp_run_request *r)
         !mcp_read_enum(args, "integrals", integral_names, integral_values,
                        sizeof(integral_names) / sizeof(integral_names[0]), -1,
                        &r->integrals_mode, NULL)) return 0;
-    if (r->selector_id[0] == '\0') strcpy(r->selector_id, "auto");
+    if (r->selector_id[0] == '\0') memcpy(r->selector_id, "auto", sizeof("auto"));
     if (!mcp_read_double(args, "scale_factor", &number, 0, &has_scale)) return 0;
     if (has_scale) r->scale_factor = number;
     if (!(r->scale_factor > 0.0)) return 0;
