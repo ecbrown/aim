@@ -3,7 +3,7 @@
 Develop each integration on the maintainer's `aim` branch, with the official solver repository as `origin`.
 Keep the official Git history so later upstream changes can be merged and checked against the same native-state controls.
 
-The 0.0.1 qualification queue covers standard DIRAC, ChronusQ, openLOWDIN, BAGEL, PyBERTHA, PySCF, MADNESS, QCMaquis, ElemCo.jl, LSDalton, Elk, Quantum ESPRESSO, and CP2K. The other 46 registered hosts target 0.0.2 and later. Apply the [native-state and observable acceptance criteria](HOST_SYNC_SPEC.md) to each case.
+The 0.0.1 qualification queue covers standard DIRAC alone. The other 58 registered hosts are on the 0.0.2 and later roadmap. Apply the [native-state and observable acceptance criteria](HOST_SYNC_SPEC.md) to each case.
 
 | Solver | First qualification | Export and state evidence |
 | --- | --- | --- |

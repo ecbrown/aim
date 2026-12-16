@@ -1873,7 +1873,7 @@ static void classify_qc_host(qc_prog_entry *e)
     } else if (strcmp(s, "madness") == 0) {
         e->domain = "Real-space molecular electronic structure with adaptive multiwavelets";
         e->rep = "Converged multiwavelet orbitals and their electron density, without an atom-centered orbital basis for the solve.";
-        e->workflow = "For the 0.0.1 qualification, supply the native density and its derivatives through `aim_density_source`. Verify pointwise values and basin population closure against the independently integrated native field. Compare AIM basin populations with MADNESS Mulliken, Loewdin and IAO results from the same state. Record projection spilling for Mulliken and Loewdin, plus the IAO normalization diagnostic and its minimal atom-centered reference basis (default `sto-3g`).";
+        e->workflow = "For later qualification, supply the native density and its derivatives through `aim_density_source`. Verify pointwise values and basin population closure against the independently integrated native field. Compare AIM basin populations with MADNESS Mulliken, Loewdin and IAO results from the same state. Record projection spilling for Mulliken and Loewdin, plus the IAO normalization diagnostic and its minimal atom-centered reference basis (default `sto-3g`).";
     } else if (strcmp(s, "abinit") == 0 || strcmp(s, "bigdft") == 0 || strcmp(s, "conquest") == 0 ||
                strcmp(s, "cp2k") == 0 || strcmp(s, "dftbplus") == 0 || strcmp(s, "dftfe") == 0 ||
                strcmp(s, "dftk") == 0 || strcmp(s, "elk") == 0 || strcmp(s, "exciting") == 0 ||
@@ -2563,7 +2563,8 @@ int main(int argc, char **argv)
     fprintf(fa, "[[app-qc-hosts]]\n"
                 "[appendix]\n"
                 "== Quantum chemistry programs\n\n"
-                "All %d QC program entries match the alphabetically ordered `AIM_QC_*` registry in `cmake/aim_qc_programs.cmake`.\n\n",
+                "All %d QC program entries match the alphabetically ordered `AIM_QC_*` registry in `cmake/aim_qc_programs.cmake`.\n\n"
+                "Standard DIRAC is the sole QC acceptance target for `0.0.1`. Other registered integrations are on the `0.0.2+` roadmap.\n\n",
             n_progs);
 
     for (int i = 0; i < n_progs; ++i) {

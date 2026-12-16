@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # tools/run_qc_cmake_queue.sh — Serialized CMake-Pulled QC Host RelWithDebInfo Build & Test Queue
 # Usage: sh tools/run_qc_cmake_queue.sh [--build-dir DIR] [--jobs N] [--cc CC] [--build-type TYPE] [--programs "p1 p2"] [--all-programs] [--stage-only] [--stop-on-problem] [--cache-dir LOCAL_MIRRORS] [--status-json FILE]
-# Default for v0.0.1: "dirac chronusq openlowdin bagel pybertha pyscf madness qcmaquis elemco lsdalton elk q_e cp2k" (use --all-programs for all source-based hosts).
+# The v0.0.1 queue defaults to standard DIRAC. Use --all-programs for all source-based hosts.
 # Copyright (C) 2026 Eric Brown
 # SPDX-License-Identifier: MIT
 
@@ -18,7 +18,7 @@ JOBS=1
 CC_PREF="${CC:-}"
 BUILD_TYPE="RelWithDebInfo"
 STAGE_ONLY=OFF
-PROGRAMS_FILTER="dirac chronusq openlowdin bagel pybertha pyscf madness qcmaquis elemco lsdalton elk q_e cp2k"
+PROGRAMS_FILTER="dirac"
 ALL_PROGRAMS=0
 STATUS_JSON=""
 STOP_ON_PROBLEM=0
