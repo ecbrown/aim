@@ -1,6 +1,6 @@
 # Run a quantum chemistry test suite with AIM
 
-Standard DIRAC is the sole QC acceptance target for 0.0.1. The other workflows are for 0.0.2 and later.
+These integration workflows support the 0.0.2 roadmap. Qualification starts with standard DIRAC.
 
 Pick a row, copy its two commands, and run them from a terminal. Use a fresh directory and a regular user account. Git, CMake, HDF5 development files, and a C compiler are needed. Each host may also need its usual compilers and libraries. Install those from the listed upstream instructions. The runner clones the corresponding `ecbrown` host fork with full Git history, checks out its `aim` branch, and records both Git revisions. You need a forge account only when sending back a patch.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # tools/run_qc_cmake_queue.sh — Serialized CMake-Pulled QC Host RelWithDebInfo Build & Test Queue
 # Usage: sh tools/run_qc_cmake_queue.sh [--build-dir DIR] [--jobs N] [--cc CC] [--build-type TYPE] [--programs "p1 p2"] [--all-programs] [--stage-only] [--stop-on-problem] [--cache-dir LOCAL_MIRRORS] [--status-json FILE]
-# The v0.0.1 queue defaults to standard DIRAC. Use --all-programs for all source-based hosts.
+# The development queue defaults to standard DIRAC. Use --all-programs for all source-based hosts.
 # Copyright (C) 2026 Eric Brown
 # SPDX-License-Identifier: MIT
 

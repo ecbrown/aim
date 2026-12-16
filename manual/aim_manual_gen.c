@@ -2564,7 +2564,7 @@ int main(int argc, char **argv)
                 "[appendix]\n"
                 "== Quantum chemistry programs\n\n"
                 "All %d QC program entries match the alphabetically ordered `AIM_QC_*` registry in `cmake/aim_qc_programs.cmake`.\n\n"
-                "Standard DIRAC is the sole QC acceptance target for `0.0.1`. Other registered integrations are on the `0.0.2+` roadmap.\n\n",
+                "Release `0.0.1` qualifies standalone AIM. External QC integrations are planned for `0.0.2`, starting with standard DIRAC.\n\n",
             n_progs);
 
     for (int i = 0; i < n_progs; ++i) {

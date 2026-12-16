@@ -19,9 +19,9 @@ Each external quantum chemistry host integration lives on branch `aim` and expor
 - Enabled hosts clone `${AIM_QC_GIT_BASE_URL}/<repo>.git` (`branch aim` by default) into `${AIM_QC_CACHE_DIR}` (`build/_qc_repos`) and build out-of-source with `-j ${AIM_QC_BUILD_JOBS}`, never mutating `/home/ecbrown/src/<repo>`.
 - **Build Parallelism Caps:** Local Linux host builds use `-j 8` (`MPI OFF` where serial queue throughput is higher, e.g., `ChronusQ`); remote `RelWithDebInfo` QC builds use `-j 8` on `mac` (Apple Clang for `aim`, MacPorts/system Fortran for QC hosts), `-j 4` on `nuc`, and `-j 1` on each BSD VM.
 
-## 3. `v0.0.1` Active Host Scope, Worktree Isolation, & On-the-Fly Queue Fixing
+## 3. Host Qualification Roadmap, Worktree Isolation, & On-the-Fly Queue Fixing
 
-- **`v0.0.1` QC host:** Qualify the first documented case from standard **`DIRAC`** alongside AIM's in-house 4c ETO and GTO `4c-NEO-FCI` solvers. The default queue is `--programs dirac`. Other registered programs are on the `v0.0.2+` roadmap. `DIRAC-NEO` and the four-code NEO comparison are separate research work. Do not launch unapproved additional QC queues while active queues are draining.
+- **Release scope:** `v0.0.1` qualifies standalone AIM, including its in-house solvers. External program integrations are planned for `v0.0.2`, starting with the first documented standard `DIRAC` case. The development queue defaults to `--programs dirac`. `DIRAC-NEO` and the four-code NEO comparison are separate research work. Do not launch unapproved additional QC queues while active queues are draining.
 - **On-the-Fly Diagnosis (`--stop-on-problem`):** Campaign runners must inspect failures as they occur and fix `aim` bugs or upstream out-of-source CTest script bugs (e.g., relative `../../../utils/...` helper invocations in `dirac/test/*`) on branch `aim`, re-verify the failing test, clear stale manifest warnings, and resume.
 - **Git Worktree Isolation for Experimental Host Branches:** When developing major host extensions (such as `DIRAC-NEO` on branch `aim-neo`) while a full campaign is running on `/home/ecbrown/src/<repo>` (`branch aim`), always create a separate `git worktree` (e.g., `/home/ecbrown/src/dirac-neo`) so the active campaign tree and build are untouched.
 
