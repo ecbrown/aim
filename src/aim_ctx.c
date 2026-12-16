@@ -565,16 +565,17 @@ AIM_INTERNAL void aim_parallel_for(const aim_ctx *ctx, aim_int n_items, aim_rang
     }
     int32_t backend = ctx ? ctx->backend : AIM_EXEC_SERIAL;
     int32_t nt = ctx ? ctx->n_threads : 1;
-    if (nt <= 1 || n_items == 1) {
-        fn(0, n_items, 0, arg);
-        return;
-    }
     if (nt > n_items) {
         nt = (int32_t)n_items;
     }
 
     if (backend == AIM_EXEC_CUSTOM && ctx && ctx->custom_exec) {
         ctx->custom_exec(n_items, nt, fn, arg, ctx->custom_pool);
+        return;
+    }
+
+    if (nt <= 1) {
+        fn(0, n_items, 0, arg);
         return;
     }
 
