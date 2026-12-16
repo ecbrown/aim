@@ -2,6 +2,8 @@
 
 Each bridge targets WFX export for representable states, AIM-H5 export where the host supports HDF5, and hosted C17 analysis of native data. Planned solver feedback lets a host use an AIM result in a later calculation step. For active-space proposals, the host supplies candidate orbitals, state and symmetry constraints, and the basins of interest. AIM supplies the regional overlap information. The host chooses a valid GASSCF occupation model, including the CASSCF case, and owns the next electronic-structure calculation. Verify and report these capabilities separately for each host and method.
 
+At 0.0.1 signoff, create a signed annotated `aim-0.0.1` tag in each of the seven selected host forks. Tag the exact commit named by that host's reconciled suite receipt and verify the same tag object and target commit on GitHub, GitLab, and Gitea. The development `aim` branches can continue advancing between releases.
+
 ## Features and data handoffs, 2026-12-10
 
 | Program | Electronic-structure role | What it supplies to AIM | Verified scope and open work |
