@@ -4,5 +4,6 @@ ecbrown/aim is an ISO C17 library for real-space partitioning of quantum states 
 
 => guide.gmi Read the AIM text guide
 => https://github.com/ecbrown/aim/tree/dev-0.0.1 Development source
+=> https://github.com/ecbrown/aim/blob/dev-0.0.1/docs/qc-contributing.md QC contributor guide
 => https://ecbrown.github.io/aim/manual/ Illustrated manual
 => https://ftp.ericcbrown.com/pub/aim/zoo/aim/tests/ AIM Test Zoo
