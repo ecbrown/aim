@@ -36,6 +36,151 @@ static int set_eshdf_spin_counts(const char *path, const int32_t counts[2])
     return ok;
 }
 
+static int set_periodic_reference_count(const char *path, double count, int32_t reported)
+{
+    hid_t f = H5Fopen(path, H5F_ACC_RDWR, H5P_DEFAULT);
+    hid_t n = f >= 0 ? H5Dopen2(f, "periodic/nelec", H5P_DEFAULT) : -1;
+    hid_t r = f >= 0 ? H5Dopen2(f, "periodic/nelec_source_reported", H5P_DEFAULT) : -1;
+    int ok = n >= 0 && r >= 0 && H5Dwrite(n, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, &count) >= 0 &&
+             H5Dwrite(r, H5T_NATIVE_INT32, H5S_ALL, H5S_ALL, H5P_DEFAULT, &reported) >= 0;
+    if (n >= 0) H5Dclose(n);
+    if (r >= 0) H5Dclose(r);
+    if (f >= 0) H5Fclose(f);
+    return ok;
+}
+
+static int write_f64_array(hid_t group, const char *name, size_t n, const double *values)
+{
+    if (H5Lexists(group, name, H5P_DEFAULT) > 0) (void)H5Ldelete(group, name, H5P_DEFAULT);
+    hsize_t dims[1] = {(hsize_t)n};
+    hid_t space = H5Screate_simple(1, dims, NULL);
+    hid_t dset = space >= 0 ? H5Dcreate2(group, name, H5T_IEEE_F64LE, space,
+                                         H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT) : -1;
+    int ok = dset >= 0 && H5Dwrite(dset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL,
+                                    H5P_DEFAULT, values) >= 0;
+    if (dset >= 0) H5Dclose(dset);
+    if (space >= 0) H5Sclose(space);
+    return ok;
+}
+
+static int write_fixed_string_scalar(hid_t group, const char *name, const char *value)
+{
+    if (H5Lexists(group, name, H5P_DEFAULT) > 0) (void)H5Ldelete(group, name, H5P_DEFAULT);
+    char value_buf[64] = {0};
+    (void)snprintf(value_buf, sizeof(value_buf), "%s", value ? value : "");
+    hid_t type = H5Tcopy(H5T_C_S1);
+    hid_t space = H5Screate(H5S_SCALAR);
+    int ok = type >= 0 && space >= 0 && H5Tset_size(type, 64u) >= 0 &&
+             H5Tset_strpad(type, H5T_STR_NULLTERM) >= 0;
+    hid_t dset = ok ? H5Dcreate2(group, name, type, space, H5P_DEFAULT, H5P_DEFAULT,
+                                 H5P_DEFAULT) : -1;
+    ok = dset >= 0 && H5Dwrite(dset, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, value_buf) >= 0;
+    if (dset >= 0) H5Dclose(dset);
+    if (space >= 0) H5Sclose(space);
+    if (type >= 0) H5Tclose(type);
+    return ok;
+}
+
+static int write_i32_scalar(hid_t group, const char *name, int32_t value)
+{
+    if (H5Lexists(group, name, H5P_DEFAULT) > 0) (void)H5Ldelete(group, name, H5P_DEFAULT);
+    hid_t space = H5Screate(H5S_SCALAR);
+    hid_t dset = space >= 0 ? H5Dcreate2(group, name, H5T_STD_I32LE, space,
+                                         H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT) : -1;
+    int ok = dset >= 0 && H5Dwrite(dset, H5T_NATIVE_INT32, H5S_ALL, H5S_ALL,
+                                    H5P_DEFAULT, &value) >= 0;
+    if (dset >= 0) H5Dclose(dset);
+    if (space >= 0) H5Sclose(space);
+    return ok;
+}
+
+static int set_pseudo_charge_metadata(
+    const char *path, size_t n_species, const double *valence_charges, int paw_core_restored)
+{
+    if (!path || !valence_charges || n_species == 0 || n_species > 2) return 0;
+    hid_t file = H5Fopen(path, H5F_ACC_RDWR, H5P_DEFAULT);
+    hid_t fields = file >= 0 ? H5Gopen2(file, "fields", H5P_DEFAULT) : -1;
+    hid_t geometry = file >= 0 ? H5Gopen2(file, "geometry", H5P_DEFAULT) : -1;
+    hid_t basis = file >= 0 ? H5Gopen2(file, "basis", H5P_DEFAULT) : -1;
+    hid_t metadata = file >= 0 ? H5Gopen2(file, "metadata", H5P_DEFAULT) : -1;
+    if (metadata < 0 && file >= 0)
+        metadata = H5Gcreate2(file, "metadata", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+    if (basis < 0 && file >= 0) basis = H5Gcreate2(file, "basis", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+    hid_t species = basis >= 0 ? H5Gopen2(basis, "upf_species", H5P_DEFAULT) : -1;
+    if (species < 0 && basis >= 0)
+        species = H5Gcreate2(basis, "upf_species", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+    const double atomic_numbers[2] = {1.0, 1.0};
+    char symbols[2][16] = {{0}};
+    (void)snprintf(symbols[0], sizeof(symbols[0]), "H");
+    if (n_species > 1) (void)snprintf(symbols[1], sizeof(symbols[1]), "H");
+    int ok = fields >= 0 && geometry >= 0 && species >= 0 &&
+             write_fixed_string_scalar(fields, "field_kind", "pseudo") &&
+             metadata >= 0 && write_i32_scalar(metadata, "paw_core_restoration", paw_core_restored ? 1 : 0) &&
+             write_f64_array(geometry, "atomic_numbers", 2u, atomic_numbers) &&
+             write_f64_array(species, "valence_charges", n_species, valence_charges);
+    if (ok) {
+        if (H5Lexists(species, "species_symbols", H5P_DEFAULT) > 0)
+            (void)H5Ldelete(species, "species_symbols", H5P_DEFAULT);
+        hsize_t dims[1] = {(hsize_t)n_species};
+        hid_t type = H5Tcopy(H5T_C_S1);
+        hid_t space = H5Screate_simple(1, dims, NULL);
+        if (type >= 0) {
+            (void)H5Tset_size(type, 16u);
+            (void)H5Tset_strpad(type, H5T_STR_NULLTERM);
+        }
+        hid_t dset = type >= 0 && space >= 0
+            ? H5Dcreate2(species, "species_symbols", type, space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT)
+            : -1;
+        ok = dset >= 0 && H5Dwrite(dset, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, symbols) >= 0;
+        if (dset >= 0) H5Dclose(dset);
+        if (space >= 0) H5Sclose(space);
+        if (type >= 0) H5Tclose(type);
+    }
+    if (species >= 0) H5Gclose(species);
+    if (basis >= 0) H5Gclose(basis);
+    if (geometry >= 0) H5Gclose(geometry);
+    if (fields >= 0) H5Gclose(fields);
+    if (metadata >= 0) H5Gclose(metadata);
+    if (file >= 0) H5Fclose(file);
+    return ok;
+}
+
+static int read_i32_scalar(hid_t group, const char *name, int32_t *value)
+{
+    hid_t d = H5Dopen2(group, name, H5P_DEFAULT);
+    int ok = d >= 0 && H5Dread(d, H5T_NATIVE_INT32, H5S_ALL, H5S_ALL, H5P_DEFAULT, value) >= 0;
+    if (d >= 0) H5Dclose(d);
+    return ok;
+}
+
+static int read_i64_scalar(hid_t group, const char *name, int64_t *value)
+{
+    hid_t d = H5Dopen2(group, name, H5P_DEFAULT);
+    int ok = d >= 0 && H5Dread(d, H5T_NATIVE_INT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, value) >= 0;
+    if (d >= 0) H5Dclose(d);
+    return ok;
+}
+
+static int read_f64_scalar(hid_t group, const char *name, double *value)
+{
+    hid_t d = H5Dopen2(group, name, H5P_DEFAULT);
+    int ok = d >= 0 && H5Dread(d, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, value) >= 0;
+    if (d >= 0) H5Dclose(d);
+    return ok;
+}
+
+static int read_string_scalar(hid_t group, const char *name, char *value, size_t cap)
+{
+    hid_t d = H5Dopen2(group, name, H5P_DEFAULT);
+    hid_t type = H5Tcopy(H5T_C_S1);
+    int ok = d >= 0 && type >= 0 && H5Tset_size(type, cap) >= 0 &&
+             H5Dread(d, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, value) >= 0;
+    if (ok) value[cap - 1u] = '\0';
+    if (type >= 0) H5Tclose(type);
+    if (d >= 0) H5Dclose(d);
+    return ok;
+}
+
 /* cos(u) + cos(v) + cos(w) has eight stationary points per cell. Its
  * positive background leaves the topology unchanged. The periodic cubic
  * spline preserves the stationary coordinates by reflection symmetry. */
@@ -53,17 +198,37 @@ static int test_periodic_cosines(const char *path, const double cell[9])
     int ok = d >= 0 && H5Dwrite(d, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, samples) >= 0;
     if (d >= 0) H5Dclose(d);
     if (f >= 0) H5Fclose(f);
+    ok = ok && set_periodic_reference_count(path, 4.0 * cell[0] * cell[4] * cell[8], 1);
     int32_t n = 0, basins = 0, iqa = 0;
     aim_cp_search_report rep;
     aim_cp cp[8];
     aim_atom_result atom;
-    if (!ok || aim_h5_run_project(NULL, path, AIM_H5_IQA_OFF, 0, &n, &basins) != AIM_OK ||
+    if (!ok || aim_h5_run_project(NULL, path, AIM_H5_IQA_OFF, 0, &n, &basins) != AIM_ERR_CONVERGE ||
         n != 8 || basins != 1 || aim_h5_read_topology(path, &n, 8, cp, &rep) != AIM_OK ||
         rep.status_flags != 0 || rep.euler != 0 || rep.counts_nbrc[0] != 1 || rep.counts_nbrc[1] != 3 ||
         rep.counts_nbrc[2] != 3 || rep.counts_nbrc[3] != 1 ||
         aim_h5_read_basins(path, &basins, &iqa, 1, &atom, NULL) != AIM_OK ||
         fabs(atom.N - 4.0 * cell[0] * cell[4] * cell[8]) > 1e-9 ||
         fabs(atom.nuclear_charge - 2.0) > 1e-12) return 0;
+    hid_t file = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);
+    hid_t periodic = file >= 0 ? H5Gopen2(file, "aim/basins/periodic", H5P_DEFAULT) : -1;
+    int32_t native_reported = 0, topology_consistent = 0, exhaustive = 1;
+    int32_t quadrature_ok = 0, rescaled = 1;
+    int64_t unresolved = -1;
+    double closure = NAN;
+    int periodic_report_ok = periodic >= 0 &&
+        read_i32_scalar(periodic, "independent_native_count_available", &native_reported) &&
+        read_i32_scalar(periodic, "topology_count_consistency_ok", &topology_consistent) &&
+        read_i32_scalar(periodic, "topology_search_exhaustive", &exhaustive) &&
+        read_i32_scalar(periodic, "quadrature_converged", &quadrature_ok) &&
+        read_i32_scalar(periodic, "population_rescaling_applied", &rescaled) &&
+        read_i64_scalar(periodic, "n_unresolved", &unresolved) &&
+        read_f64_scalar(periodic, "raw_closure_residual_electrons", &closure);
+    if (periodic >= 0) H5Gclose(periodic);
+    if (file >= 0) H5Fclose(file);
+    if (!periodic_report_ok || !native_reported || !topology_consistent || exhaustive ||
+        !quadrature_ok || unresolved != 0 ||
+        rescaled != 0 || fabs(closure) > 1e-9) return 0;
     for (int i = 0; i < 8; ++i) {
         double rho = 0.0, grad[3];
         if (!cp[i].local_test_passed || cp[i].krawczyk_radius < 0.0 ||
@@ -72,6 +237,112 @@ static int test_periodic_cosines(const char *path, const double cell[9])
             return 0;
     }
     return 1;
+}
+
+static int test_periodic_degenerate(const char *path, const double cell[9])
+{
+    enum { N = 16 };
+    double samples[N * N * N];
+    const double angle = 2.0 * acos(-1.0) / N;
+    for (int x = 0; x < N; ++x)
+        for (int y = 0; y < N; ++y)
+            for (int z = 0; z < N; ++z)
+                samples[(x * N + y) * N + z] = 4.0 + cos(angle * x);
+    hid_t f = H5Fopen(path, H5F_ACC_RDWR, H5P_DEFAULT);
+    hid_t d = f >= 0 ? H5Dopen2(f, "periodic/rho_grid", H5P_DEFAULT) : -1;
+    int ok = d >= 0 && H5Dwrite(d, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, samples) >= 0;
+    if (d >= 0) H5Dclose(d);
+    if (f >= 0) H5Fclose(f);
+    ok = ok && set_periodic_reference_count(path, 4.0 * cell[0] * cell[4] * cell[8], 1);
+    int32_t n = -1, basins = -1, n_degenerate = 0, status_flags = 0;
+    aim_cp_search_report rep;
+    if (!ok || aim_h5_run_project(NULL, path, AIM_H5_IQA_OFF, 0, &n, &basins) != AIM_ERR_CONVERGE ||
+        n != 0 || basins != 0 || aim_h5_read_topology(path, &n, 0, NULL, &rep) != AIM_OK ||
+        rep.n_degenerate <= 0 || (rep.status_flags & AIM_CPS_DEGENERATE_POINTS) == 0 || rep.euler != 0)
+        return 0;
+    hid_t file = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);
+    hid_t topology = file >= 0 ? H5Gopen2(file, "aim/topology", H5P_DEFAULT) : -1;
+    int report_ok = topology >= 0 && read_i32_scalar(topology, "n_degenerate", &n_degenerate) &&
+                    read_i32_scalar(topology, "status_flags", &status_flags);
+    hid_t coord_dset = topology >= 0
+        ? H5Dopen2(topology, "degenerate_critical_points_xyz_bohr", H5P_DEFAULT) : -1;
+    hid_t rank_dset = topology >= 0
+        ? H5Dopen2(topology, "degenerate_critical_points_rank", H5P_DEFAULT) : -1;
+    hid_t coord_space = coord_dset >= 0 ? H5Dget_space(coord_dset) : -1;
+    hid_t rank_space = rank_dset >= 0 ? H5Dget_space(rank_dset) : -1;
+    hsize_t coord_dims[2] = {0, 0}, rank_dims[1] = {0};
+    double coords[256 * 3];
+    int32_t ranks[256];
+    int candidates_ok = n_degenerate > 0 && n_degenerate <= 256 && coord_space >= 0 && rank_space >= 0 &&
+        H5Sget_simple_extent_ndims(coord_space) == 2 &&
+        H5Sget_simple_extent_dims(coord_space, coord_dims, NULL) == 2 &&
+        coord_dims[0] == (hsize_t)n_degenerate && coord_dims[1] == 3 &&
+        H5Sget_simple_extent_ndims(rank_space) == 1 &&
+        H5Sget_simple_extent_dims(rank_space, rank_dims, NULL) == 1 &&
+        rank_dims[0] == (hsize_t)n_degenerate &&
+        H5Dread(coord_dset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, coords) >= 0 &&
+        H5Dread(rank_dset, H5T_NATIVE_INT32, H5S_ALL, H5S_ALL, H5P_DEFAULT, ranks) >= 0;
+    for (int32_t k = 0; candidates_ok && k < n_degenerate; ++k)
+        if (ranks[k] >= 3 || !isfinite(coords[3 * k]) || !isfinite(coords[3 * k + 1]) ||
+            !isfinite(coords[3 * k + 2])) candidates_ok = 0;
+    if (coord_space >= 0) H5Sclose(coord_space);
+    if (rank_space >= 0) H5Sclose(rank_space);
+    if (coord_dset >= 0) H5Dclose(coord_dset);
+    if (rank_dset >= 0) H5Dclose(rank_dset);
+    if (topology >= 0) H5Gclose(topology);
+    if (file >= 0) H5Fclose(file);
+    return report_ok && candidates_ok && n_degenerate > 0 &&
+           (status_flags & AIM_CPS_DEGENERATE_POINTS) != 0;
+}
+
+static int test_periodic_pseudo_charges(
+    const char *path, const double cell[9], int ambiguous, int paw_core_restored)
+{
+    enum { N = 16 };
+    double samples[N * N * N];
+    const double angle = 2.0 * acos(-1.0) / N;
+    for (int x = 0; x < N; ++x)
+        for (int y = 0; y < N; ++y)
+            for (int z = 0; z < N; ++z)
+                samples[(x * N + y) * N + z] = 4.0 + cos(angle*x) + cos(angle*y) + cos(angle*z);
+    hid_t file = H5Fopen(path, H5F_ACC_RDWR, H5P_DEFAULT);
+    hid_t dset = file >= 0 ? H5Dopen2(file, "periodic/rho_grid", H5P_DEFAULT) : -1;
+    int ok = dset >= 0 && H5Dwrite(dset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL,
+                                    H5P_DEFAULT, samples) >= 0;
+    if (dset >= 0) H5Dclose(dset);
+    if (file >= 0) H5Fclose(file);
+    ok = ok && set_periodic_reference_count(path, 4.0 * cell[0] * cell[4] * cell[8], 1);
+    const double valence[2] = {0.75, 0.50};
+    ok = ok && set_pseudo_charge_metadata(path, ambiguous ? 2u : 1u, valence, paw_core_restored);
+
+    int32_t n_cps = 0, n_basins = 0, n_iqa = 0;
+    aim_atom_result basin;
+    int32_t rc = ok ? aim_h5_run_project(NULL, path, AIM_H5_IQA_OFF, 0, &n_cps, &n_basins) : AIM_ERR_IO;
+    if (rc != AIM_ERR_CONVERGE ||
+        n_cps != 8 || n_basins != 1 ||
+        aim_h5_read_basins(path, &n_basins, &n_iqa, 1, &basin, NULL) != AIM_OK ||
+        !isfinite(basin.N)) return 0;
+
+    file = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);
+    hid_t report = file >= 0 ? H5Gopen2(file, "aim/basins/periodic", H5P_DEFAULT) : -1;
+    int32_t charge_available = -1, quadrature_converged = 0;
+    char charge_model[96] = {0};
+    int report_ok = report >= 0 &&
+        read_i32_scalar(report, "charge_reference_available", &charge_available) &&
+        read_i32_scalar(report, "quadrature_converged", &quadrature_converged) &&
+        read_string_scalar(report, "charge_model", charge_model, sizeof(charge_model));
+    if (report >= 0) H5Gclose(report);
+    if (file >= 0) H5Fclose(file);
+    if (!report_ok || !quadrature_converged) return 0;
+    if (ambiguous)
+        return !charge_available && isnan(basin.nuclear_charge) && isnan(basin.q) &&
+               strstr(charge_model, "unresolved") != NULL;
+    double expected = paw_core_restored ? 2.0 : valence[0] * 2.0;
+    const char *expected_model = paw_core_restored
+        ? "paw_core_restored_geometry_nuclear_charges" : "pseudopotential_valence_ionic_charges";
+    return charge_available && fabs(basin.nuclear_charge - expected) < 1e-12 &&
+           fabs(basin.q - (expected - basin.N)) < 1e-12 &&
+           strcmp(charge_model, expected_model) == 0;
 }
 #endif
 
@@ -241,6 +512,14 @@ int main(void)
                 aim_h5_read_periodic_electron_count(aim_imp_qe, &ne, &reported) == AIM_OK &&
                 !reported && fabs(ne - derived) < 1e-10, "QE export preserves density-derived count provenance")) return 1;
     if (!expect(test_periodic_cosines(aim_imp_eshdf, glat), "analytic torus topology, local tests and cell integral"))
+        return 1;
+    if (!expect(test_periodic_pseudo_charges(aim_imp_eshdf, glat, 0, 0),
+                "pseudo basin charges use matched UPF valence charges")) return 1;
+    if (!expect(test_periodic_pseudo_charges(aim_imp_eshdf, glat, 1, 0),
+                "ambiguous UPF valence mapping leaves basin charges unresolved")) return 1;
+    if (!expect(test_periodic_pseudo_charges(aim_imp_eshdf, glat, 0, 1),
+                "PAW core-restored density uses full nuclear charges")) return 1;
+    if (!expect(test_periodic_degenerate(aim_imp_eshdf, glat), "periodic flat critical loci are reported as degenerate"))
         return 1;
 #endif
 

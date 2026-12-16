@@ -13,6 +13,8 @@
 
 #include "aim_h5_internal.h"
 
+#include <float.h>
+
 #if !defined(_WIN32)
 #  include <sys/stat.h>
 #endif
@@ -340,8 +342,18 @@ typedef struct aim_periodic_field {
     double  inv_lat[9];   /* A^{-1} */
     double  vol;
     double  nelec;
+    double  grid_integral;
+    double  max_rho;
+    int32_t nelec_source_reported;
+    int32_t pseudo_density;
+    int32_t field_kind_reported;
+    int32_t paw_core_restoration_reported;
+    int32_t paw_core_restored;
+    int32_t charge_reference_available;
+    char charge_model[64];
     size_t  n_atoms;
     double *nuclear_charges;
+    double *basin_charge_references;
     double *centers;
     double *rho;          /* [n0*n1*n2] raw grid density */
 } aim_periodic_field;
@@ -351,6 +363,7 @@ static void aim_periodic_field_free(aim_periodic_field *pf)
     if (!pf) return;
     free(pf->rho);
     free(pf->nuclear_charges);
+    free(pf->basin_charge_references);
     free(pf->centers);
     memset(pf, 0, sizeof(*pf));
 }
@@ -483,6 +496,158 @@ static int aim_solid_get_str_any(hid_t loc, const char *name, char *out, size_t 
     }
     free(buf);
     return 0;
+}
+
+static int aim_solid_atomic_number_from_symbol(const char *text)
+{
+    static const char *const symbols[] = {
+        "", "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+        "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca",
+        "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
+        "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb", "Sr", "Y", "Zr",
+        "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn",
+        "Sb", "Te", "I", "Xe", "Cs", "Ba", "La", "Ce", "Pr", "Nd",
+        "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb",
+        "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg",
+        "Tl", "Pb", "Bi", "Po", "At", "Rn", "Fr", "Ra", "Ac", "Th",
+        "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf", "Es", "Fm",
+        "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds",
+        "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og"};
+    if (!text || !text[0]) return 0;
+    for (int z = 1; z <= 118; ++z) {
+        const char *symbol = symbols[z];
+        size_t n = strlen(symbol);
+        int match = 1;
+        for (size_t k = 0; k < n; ++k) {
+            char a = text[k];
+            char b = symbol[k];
+            if (a >= 'a' && a <= 'z') a = (char)(a - 'a' + 'A');
+            if (b >= 'a' && b <= 'z') b = (char)(b - 'a' + 'A');
+            if (a != b) { match = 0; break; }
+        }
+        if (!match) continue;
+        char next = text[n];
+        if (next >= 'A' && next <= 'Z') continue;
+        if (next >= 'a' && next <= 'z') continue;
+        return z;
+    }
+    return 0;
+}
+
+static int aim_solid_field_is_pseudo(const char *field_kind)
+{
+    if (!field_kind) return 0;
+    char lower[64] = {0};
+    size_t n = strlen(field_kind);
+    if (n >= sizeof(lower)) n = sizeof(lower) - 1u;
+    for (size_t k = 0; k < n; ++k) {
+        char c = field_kind[k];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        lower[k] = c;
+    }
+    return strstr(lower, "pseudo") != NULL || strstr(lower, "valence") != NULL ||
+           strstr(lower, "paw") != NULL;
+}
+
+static void aim_solid_load_charge_references(hid_t mol, aim_periodic_field *pf)
+{
+    if (!pf) return;
+    (void)snprintf(pf->charge_model, sizeof(pf->charge_model), "unavailable_geometry_nuclei");
+    if (pf->n_atoms == 0 || pf->n_atoms > SIZE_MAX / sizeof(double)) return;
+    pf->basin_charge_references = (double *)malloc(pf->n_atoms * sizeof(double));
+    if (!pf->basin_charge_references) return;
+    for (size_t a = 0; a < pf->n_atoms; ++a) pf->basin_charge_references[a] = NAN;
+
+    char field_kind[64] = {0};
+    hid_t fields = aim_h5_h5_group_open_opt(mol, "fields");
+    pf->field_kind_reported = fields >= 0 && aim_solid_get_str_any(fields, "field_kind", field_kind, sizeof(field_kind));
+    if (fields >= 0) H5Gclose(fields);
+    pf->pseudo_density = aim_solid_field_is_pseudo(field_kind);
+    hid_t metadata = aim_h5_h5_group_open_opt(mol, "metadata");
+    int32_t paw_restoration = 0;
+    pf->paw_core_restoration_reported = metadata >= 0 &&
+        aim_h5_h5_get_i32_scalar(metadata, "paw_core_restoration", &paw_restoration);
+    if (metadata >= 0) H5Gclose(metadata);
+    pf->paw_core_restored = pf->paw_core_restoration_reported && paw_restoration == 1;
+
+    if (!pf->pseudo_density) {
+        int complete = 1;
+        for (size_t a = 0; a < pf->n_atoms; ++a) {
+            double z = pf->nuclear_charges[a];
+            if (!isfinite(z) || z < 0.0) complete = 0;
+            pf->basin_charge_references[a] = z;
+        }
+        pf->charge_reference_available = complete;
+        (void)snprintf(pf->charge_model, sizeof(pf->charge_model), "%s",
+            pf->field_kind_reported ? "geometry_nuclear_charges" : "geometry_nuclear_charges_field_kind_unreported");
+        return;
+    }
+
+    if (pf->paw_core_restoration_reported && paw_restoration == 1) {
+        int complete = 1;
+        for (size_t a = 0; a < pf->n_atoms; ++a) {
+            double z = pf->nuclear_charges[a];
+            if (!isfinite(z) || z < 0.0) complete = 0;
+            pf->basin_charge_references[a] = z;
+        }
+        pf->charge_reference_available = complete;
+        (void)snprintf(pf->charge_model, sizeof(pf->charge_model), "paw_core_restored_geometry_nuclear_charges");
+        return;
+    }
+    if (pf->paw_core_restoration_reported && paw_restoration != 0) return;
+
+    (void)snprintf(pf->charge_model, sizeof(pf->charge_model), "pseudopotential_valence_mapping_unresolved");
+    hid_t geometry = aim_h5_h5_group_open_opt(mol, "geometry");
+    hid_t basis = aim_h5_h5_group_open_opt(mol, "basis");
+    hid_t species = basis >= 0 ? aim_h5_h5_group_open_opt(basis, "upf_species") : -1;
+    size_t n_atoms_z = 0, n_valence = 0, n_symbols = 0, symbol_stride = 0;
+    double *atomic_numbers = geometry >= 0
+        ? aim_h5_h5_read_f64_all(geometry, "atomic_numbers", NULL, NULL, &n_atoms_z) : NULL;
+    if ((!atomic_numbers || n_atoms_z != pf->n_atoms) && geometry >= 0) {
+        free(atomic_numbers);
+        n_atoms_z = pf->n_atoms;
+        atomic_numbers = (double *)malloc(n_atoms_z * sizeof(double));
+        if (atomic_numbers) memcpy(atomic_numbers, pf->nuclear_charges, n_atoms_z * sizeof(double));
+    }
+    double *valence = species >= 0
+        ? aim_h5_h5_read_f64_all(species, "valence_charges", NULL, NULL, &n_valence) : NULL;
+    char *symbols = species >= 0
+        ? aim_h5_h5_read_str_arr(species, "species_symbols", &n_symbols, &symbol_stride) : NULL;
+    int complete = atomic_numbers && n_atoms_z == pf->n_atoms && valence && symbols &&
+                   n_valence > 0 && n_valence == n_symbols && symbol_stride > 0;
+    for (size_t a = 0; complete && a < pf->n_atoms; ++a) {
+        double z_value = atomic_numbers[a];
+        if (!isfinite(z_value) || z_value < 1.0 || z_value > 118.0) {
+            complete = 0;
+            break;
+        }
+        int z = (int)llround(z_value);
+        if (fabs(z_value - (double)z) > 1e-6) {
+            complete = 0;
+            break;
+        }
+        double matched_charge = NAN;
+        int matched = 0;
+        for (size_t s = 0; s < n_symbols; ++s) {
+            const char *symbol = symbols + s * symbol_stride;
+            if (aim_solid_atomic_number_from_symbol(symbol) != z) continue;
+            if (!isfinite(valence[s]) || valence[s] < 0.0) { complete = 0; break; }
+            if (!matched) { matched_charge = valence[s]; matched = 1; }
+            else if (fabs(matched_charge - valence[s]) > 1e-10 * fmax(1.0, fabs(matched_charge))) {
+                complete = 0;
+                break;
+            }
+        }
+        if (complete && matched) pf->basin_charge_references[a] = matched_charge;
+        else complete = 0;
+    }
+    pf->charge_reference_available = complete;
+    if (complete)
+        (void)snprintf(pf->charge_model, sizeof(pf->charge_model), "pseudopotential_valence_ionic_charges");
+    free(atomic_numbers); free(valence); free(symbols);
+    if (species >= 0) H5Gclose(species);
+    if (basis >= 0) H5Gclose(basis);
+    if (geometry >= 0) H5Gclose(geometry);
 }
 
 static int aim_solid_get_f64_attr_arr(hid_t loc, const char *name, double *out, size_t n_expect)
@@ -2260,6 +2425,7 @@ static int aim_solid_load_periodic_field(const char *aimh5_path, aim_periodic_fi
             if (nz <= SIZE_MAX / 3 && nz * 3 == nxyz && pf->nuclear_charges && pf->centers) pf->n_atoms = nz;
             H5Gclose(geometry);
         }
+        aim_solid_load_charge_references(mol, pf);
         hid_t gp = aim_h5_h5_group_open_opt(mol, "periodic");
         if (gp >= 0) {
             size_t nl = 0, nm = 0, nr = 0;
@@ -2268,7 +2434,13 @@ static int aim_solid_load_periodic_field(const char *aimh5_path, aim_periodic_fi
             int rank = 0; hsize_t shape[8] = {0};
             double *rg = aim_h5_h5_read_f64_all(gp, "rho_grid", &rank, shape, &nr);
             double ne = NAN;
-            (void)aim_h5_h5_get_f64_scalar(gp, "nelec", &ne);
+            int have_ne = aim_h5_h5_get_f64_scalar(gp, "nelec", &ne);
+            int32_t count_reported = 0;
+            if (aim_h5_h5_link_exists(gp, "nelec_source_reported") &&
+                (!aim_h5_h5_get_i32_scalar(gp, "nelec_source_reported", &count_reported) ||
+                 (count_reported != 0 && count_reported != 1))) {
+                count_reported = -1;
+            }
             if (lat && nl == 9 && ms && nm == 3 && rg &&
                 ms[0] > 0 && ms[1] > 0 && ms[2] > 0 &&
                 rank == 3 && shape[0] == (hsize_t)ms[0] && shape[1] == (hsize_t)ms[1] &&
@@ -2281,13 +2453,20 @@ static int aim_solid_load_periodic_field(const char *aimh5_path, aim_periodic_fi
                     pf->vol = fabs(det);
                     pf->rho = rg;
                     rg = NULL;
-                    if (!isfinite(ne)) {
-                        double s = 0.0;
-                        for (size_t k = 0; k < nr; ++k) s += pf->rho[k];
-                        ne = s * pf->vol / (double)nr;
+                    double s = 0.0, compensation = 0.0;
+                    for (size_t k = 0; k < nr; ++k) {
+                        double y = pf->rho[k] - compensation;
+                        double t = s + y;
+                        compensation = (t - s) - y;
+                        s = t;
+                        pf->max_rho = fmax(pf->max_rho, pf->rho[k]);
                     }
+                    pf->grid_integral = s * pf->vol / (double)nr;
+                    if (!isfinite(ne)) ne = pf->grid_integral;
                     pf->nelec = ne;
-                    ok = isfinite(ne);
+                    pf->nelec_source_reported = count_reported;
+                    ok = isfinite(ne) && isfinite(pf->grid_integral) && pf->grid_integral >= 0.0 &&
+                         count_reported >= 0 && (count_reported != 1 || have_ne);
                 }
             }
             free(lat); free(ms); free(rg);
@@ -2348,18 +2527,42 @@ int32_t aim_h5_eval_periodic_density(
 static double aim_solid_torus_dist(
     const aim_periodic_field *pf, const double a[3], const double b[3])
 {
-    double df[3];
+    double frac[3], seed_frac[3], seed_cart[3] = {0.0, 0.0, 0.0};
     for (int d = 0; d < 3; ++d) {
-        double f = (a[0] - b[0]) * pf->inv_lat[0 * 3 + d] +
-                   (a[1] - b[1]) * pf->inv_lat[1 * 3 + d] +
-                   (a[2] - b[2]) * pf->inv_lat[2 * 3 + d];
-        df[d] = f - floor(f + 0.5);
+        frac[d] = (a[0] - b[0]) * pf->inv_lat[0 * 3 + d] +
+                  (a[1] - b[1]) * pf->inv_lat[1 * 3 + d] +
+                  (a[2] - b[2]) * pf->inv_lat[2 * 3 + d];
+        seed_frac[d] = frac[d] - nearbyint(frac[d]);
     }
-    double dx[3] = {0.0, 0.0, 0.0};
     for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 3; ++j) dx[j] += df[i] * pf->lat[3 * i + j];
+        for (int j = 0; j < 3; ++j) seed_cart[j] += seed_frac[i] * pf->lat[3 * i + j];
     }
-    return hypot(hypot(dx[0], dx[1]), dx[2]);
+    double best = hypot(hypot(seed_cart[0], seed_cart[1]), seed_cart[2]);
+    int64_t lo[3], hi[3];
+    for (int i = 0; i < 3; ++i) {
+        double reciprocal_norm = hypot(hypot(pf->inv_lat[0 * 3 + i], pf->inv_lat[1 * 3 + i]),
+                                       pf->inv_lat[2 * 3 + i]);
+        double bound = best * reciprocal_norm;
+        double l = ceil(frac[i] - bound), h = floor(frac[i] + bound);
+        if (!isfinite(l) || !isfinite(h) || l < (double)INT64_MIN || h > (double)INT64_MAX) return best;
+        lo[i] = (int64_t)l;
+        hi[i] = (int64_t)h;
+    }
+    for (int64_t n0 = lo[0]; n0 <= hi[0]; ++n0) {
+        for (int64_t n1 = lo[1]; n1 <= hi[1]; ++n1) {
+            for (int64_t n2 = lo[2]; n2 <= hi[2]; ++n2) {
+                double q[3] = {frac[0] - (double)n0, frac[1] - (double)n1, frac[2] - (double)n2};
+                double x[3] = {0.0, 0.0, 0.0};
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) x[j] += q[i] * pf->lat[3 * i + j];
+                best = fmin(best, hypot(hypot(x[0], x[1]), x[2]));
+                if (n2 == INT64_MAX) break;
+            }
+            if (n1 == INT64_MAX) break;
+        }
+        if (n0 == INT64_MAX) break;
+    }
+    return best;
 }
 
 static void aim_solid_wrap_cart(const aim_periodic_field *pf, const double xyz[3], double out[3])
@@ -2386,15 +2589,25 @@ static int aim_solid_newton_cp(
         if (aim_periodic_field_eval_point(pf, x, 2, &rho, g, h) != AIM_OK) return 0;
         if (aim_dsyev(3, h, evals, evecs) != AIM_OK) return 0;
         double s_max = fmax(fabs(evals[0]), fmax(fabs(evals[1]), fabs(evals[2])));
-        if (!(s_max > 0.0)) return 0;
         double gn = hypot(hypot(g[0], g[1]), g[2]);
+        if (!(s_max > 0.0)) {
+            if (!(rho >= 1e-10) || gn != 0.0) return 0;
+            memset(cp_out, 0, sizeof(*cp_out));
+            aim_solid_wrap_cart(pf, x, cp_out->xyz);
+            cp_out->rho = rho;
+            cp_out->grad_norm = gn;
+            cp_out->krawczyk_radius = -1.0;
+            cp_out->rank = 0;
+            cp_out->signature = 0;
+            cp_out->type = AIM_CP_DEGENERATE;
+            return 2;
+        }
         if (gn <= 1e-10 * s_max) {
             int npos = 0, nneg = 0;
             for (int k = 0; k < 3; ++k) {
                 if (evals[k] > 1e-10 * s_max) ++npos;
                 else if (evals[k] < -1e-10 * s_max) ++nneg;
             }
-            if (npos + nneg != 3) return 0;
             memset(cp_out, 0, sizeof(*cp_out));
             aim_solid_wrap_cart(pf, x, cp_out->xyz);
             cp_out->rho = rho;
@@ -2402,8 +2615,12 @@ static int aim_solid_newton_cp(
             memcpy(cp_out->hess_eig, evals, sizeof(evals));
             cp_out->laplacian = evals[0] + evals[1] + evals[2];
             cp_out->krawczyk_radius = -1.0;
-            cp_out->rank = 3;
+            cp_out->rank = npos + nneg;
             cp_out->signature = npos - nneg;
+            if (cp_out->rank != 3) {
+                cp_out->type = AIM_CP_DEGENERATE;
+                return 2;
+            }
             if (cp_out->signature == -3) cp_out->type = AIM_CP_ATTRACTOR;
             else if (cp_out->signature == -1) cp_out->type = AIM_CP_BOND;
             else if (cp_out->signature == 1) cp_out->type = AIM_CP_RING;
@@ -2430,29 +2647,379 @@ static int aim_solid_newton_cp(
     return 0;
 }
 
-/* Only assign a point after its ascent enters an attractor's capture sphere.
- * Points on separatrices can remain unresolved on a finite grid. */
-static int32_t aim_solid_basin_owner(const aim_periodic_field *pf, const aim_cp *atts,
-                                     int32_t n_att, const double xyz[3])
+enum {
+    AIM_PERIODIC_OWNER_OK = 0,
+    AIM_PERIODIC_OWNER_SEPARATRIX = 1,
+    AIM_PERIODIC_OWNER_STEP_LIMIT = 2,
+    AIM_PERIODIC_OWNER_FIELD_FAILURE = 3
+};
+
+/* A quadrature point belongs to an attractor only after its periodic gradient
+ * ascent reaches that maximum. Midpoint stepping and a density-increase line
+ * search prevent a fixed Euler step from jumping across a nearby separatrix.
+ * A stationary saddle or an exhausted path is reported as unresolved. */
+static int32_t aim_solid_basin_owner(
+    const aim_periodic_field *pf, const aim_cp *atts, int32_t n_att,
+    const double xyz[3], int32_t *status_out)
 {
-    if (n_att == 1) return 0;
+    if (status_out) *status_out = AIM_PERIODIC_OWNER_OK;
     double cur[3] = {xyz[0], xyz[1], xyz[2]};
-    for (int it = 0; it < 256; ++it) {
-        double dmin = HUGE_VAL;
+    const double monotone_slack = 128.0 * DBL_EPSILON * fmax(1.0, pf->max_rho);
+    for (int it = 0; it < 4096; ++it) {
+        double dmin = HUGE_VAL, dsecond = HUGE_VAL;
+        int32_t nearest = -1;
         for (int32_t b = 0; b < n_att; ++b) {
             double d = aim_solid_torus_dist(pf, cur, atts[b].xyz);
-            if (d < 0.03) return b;
-            dmin = fmin(dmin, d);
+            if (d < dmin) { dsecond = dmin; dmin = d; nearest = b; }
+            else if (d < dsecond) dsecond = d;
         }
+        if (nearest < 0 || !isfinite(dmin) || (n_att > 1 && !isfinite(dsecond))) {
+            if (status_out) *status_out = AIM_PERIODIC_OWNER_FIELD_FAILURE;
+            return -1;
+        }
+        double capture = fmin(0.04, fmax(0.008, 0.12 * dsecond));
+        if (dmin <= capture) return nearest;
+
         double rho = 0.0, g[3];
-        if (aim_periodic_field_eval_point(pf, cur, 1, &rho, g, NULL) != AIM_OK) break;
+        if (aim_periodic_field_eval_point(pf, cur, 1, &rho, g, NULL) != AIM_OK || !isfinite(rho)) {
+            if (status_out) *status_out = AIM_PERIODIC_OWNER_FIELD_FAILURE;
+            return -1;
+        }
         double norm = hypot(hypot(g[0], g[1]), g[2]);
-        if (!(norm > 0.0) || !isfinite(norm)) break;
+        if (!(norm > 0.0) || !isfinite(norm)) {
+            if (status_out) *status_out = AIM_PERIODIC_OWNER_SEPARATRIX;
+            return -1;
+        }
         double step = fmin(0.15, 0.35 * dmin);
-        for (int j = 0; j < 3; ++j) cur[j] += step * (g[j] / norm);
-        aim_solid_wrap_cart(pf, cur, cur);
+        int advanced = 0;
+        for (int backtrack = 0; backtrack < 16; ++backtrack) {
+            double mid[3] = {cur[0], cur[1], cur[2]};
+            for (int j = 0; j < 3; ++j) mid[j] += 0.5 * step * g[j] / norm;
+            aim_solid_wrap_cart(pf, mid, mid);
+            double rho_mid = 0.0, g_mid[3];
+            if (aim_periodic_field_eval_point(pf, mid, 1, &rho_mid, g_mid, NULL) != AIM_OK) {
+                if (status_out) *status_out = AIM_PERIODIC_OWNER_FIELD_FAILURE;
+                return -1;
+            }
+            double mid_norm = hypot(hypot(g_mid[0], g_mid[1]), g_mid[2]);
+            if (!(mid_norm > 0.0) || !isfinite(mid_norm)) {
+                step *= 0.5;
+                continue;
+            }
+            double next[3] = {cur[0], cur[1], cur[2]};
+            for (int j = 0; j < 3; ++j) next[j] += step * g_mid[j] / mid_norm;
+            aim_solid_wrap_cart(pf, next, next);
+            double rho_next = 0.0;
+            if (aim_periodic_field_eval_point(pf, next, 0, &rho_next, NULL, NULL) != AIM_OK ||
+                !isfinite(rho_next)) {
+                if (status_out) *status_out = AIM_PERIODIC_OWNER_FIELD_FAILURE;
+                return -1;
+            }
+            if (rho_next + monotone_slack >= rho) {
+                double move = aim_solid_torus_dist(pf, cur, next);
+                if (!(move > 64.0 * DBL_EPSILON * fmax(1.0, hypot(hypot(cur[0], cur[1]), cur[2])))) {
+                    if (status_out) *status_out = AIM_PERIODIC_OWNER_SEPARATRIX;
+                    return -1;
+                }
+                memcpy(cur, next, sizeof(cur));
+                advanced = 1;
+                break;
+            }
+            step *= 0.5;
+        }
+        if (!advanced) {
+            if (status_out) *status_out = AIM_PERIODIC_OWNER_SEPARATRIX;
+            return -1;
+        }
     }
+    if (status_out) *status_out = AIM_PERIODIC_OWNER_STEP_LIMIT;
     return -1;
+}
+
+typedef struct aim_periodic_quadrature_sample {
+    double rho;
+    int32_t owner;
+    int32_t status;
+} aim_periodic_quadrature_sample;
+
+typedef struct aim_periodic_quadrature_job {
+    const aim_periodic_field *field;
+    const aim_cp *attractors;
+    int32_t n_attractors;
+    int32_t mesh[3];
+    aim_periodic_quadrature_sample *samples;
+} aim_periodic_quadrature_job;
+
+static void aim_solid_periodic_quadrature_worker(
+    aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_periodic_quadrature_job *job = (aim_periodic_quadrature_job *)arg;
+    const size_t n1n2 = (size_t)job->mesh[1] * (size_t)job->mesh[2];
+    for (aim_int p = begin; p < end; ++p) {
+        const size_t q = (size_t)p;
+        const int32_t i0 = (int32_t)(q / n1n2);
+        const size_t rem = q - (size_t)i0 * n1n2;
+        const int32_t i1 = (int32_t)(rem / (size_t)job->mesh[2]);
+        const int32_t i2 = (int32_t)(rem - (size_t)i1 * (size_t)job->mesh[2]);
+        const double frac[3] = {
+            ((double)i0 + 0.5) / (double)job->mesh[0],
+            ((double)i1 + 0.5) / (double)job->mesh[1],
+            ((double)i2 + 0.5) / (double)job->mesh[2]};
+        double xyz[3] = {0.0, 0.0, 0.0};
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                xyz[j] += frac[i] * job->field->lat[3 * i + j];
+        aim_periodic_quadrature_sample *sample = &job->samples[q];
+        sample->owner = aim_solid_basin_owner(
+            job->field, job->attractors, job->n_attractors, xyz, &sample->status);
+        sample->rho = NAN;
+        if (aim_periodic_field_eval_point(job->field, xyz, 0, &sample->rho, NULL, NULL) != AIM_OK ||
+            !isfinite(sample->rho)) {
+            sample->rho = NAN;
+            sample->owner = -1;
+            sample->status = AIM_PERIODIC_OWNER_FIELD_FAILURE;
+        }
+    }
+}
+
+typedef struct aim_periodic_basin_report {
+    int32_t native_count_reported;
+    int32_t topology_ok;
+    int32_t topology_search_exhaustive;
+    int32_t nuclear_map_ok;
+    int32_t charge_reference_available;
+    int32_t pseudo_density;
+    int32_t field_kind_reported;
+    int32_t paw_core_restoration_reported;
+    int32_t paw_core_restored;
+    int32_t converged;
+    char charge_model[64];
+    int32_t quadrature_mesh[3];
+    int32_t quadrature_levels;
+    int64_t n_samples;
+    int64_t n_unresolved;
+    int64_t n_unresolved_nuclei;
+    int64_t n_separatrix;
+    int64_t n_step_limit;
+    int64_t n_field_failure;
+    double native_count;
+    double grid_integral;
+    double quadrature_integral;
+    double population_sum;
+    double closure_residual;
+    double grid_residual;
+    double refinement_error;
+    double tolerance;
+} aim_periodic_basin_report;
+
+static int32_t aim_solid_write_periodic_basin_report(
+    const char *h5_path, const aim_periodic_basin_report *report)
+{
+    int32_t rc = AIM_OK;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL;
+    void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1, g_aim = -1, g_basins = -1, g_periodic = -1;
+    int close_mol = 0;
+    g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    if (g_aim >= 0) g_basins = aim_h5_h5_group_open_opt(g_aim, "basins");
+    if (g_basins >= 0) g_periodic = aim_h5_h5_ensure_group(g_basins, "periodic");
+    int ok = g_periodic >= 0;
+    if (ok) {
+        const hsize_t d3[1] = {3};
+        ok = aim_h5_h5_replace_str_scalar(g_periodic, "integration_method",
+                                          "periodic_gradient_flow_composite_midpoint") &&
+             aim_h5_h5_replace_str_scalar(g_periodic, "critical_point_search_scope",
+                                          "sampled_periodic_multistart_not_exhaustive") &&
+             aim_h5_h5_replace_str_scalar(g_periodic, "energy_status",
+                                          "unsupported_density_grid_pair_density_unavailable") &&
+             aim_h5_h5_replace_str_scalar(g_periodic, "status",
+                                          (report->converged && report->charge_reference_available &&
+                                           report->topology_search_exhaustive)
+                                              ? "completed" : "completed_with_warning") &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "independent_native_count_available",
+                                          report->native_count_reported) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "topology_count_consistency_ok", report->topology_ok) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "topology_search_exhaustive",
+                                          report->topology_search_exhaustive) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "nuclear_center_mapping_ok", report->nuclear_map_ok) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "charge_reference_available",
+                                          report->charge_reference_available) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "pseudo_density", report->pseudo_density) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "field_kind_reported", report->field_kind_reported) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "paw_core_restoration_reported",
+                                          report->paw_core_restoration_reported) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "paw_core_restored", report->paw_core_restored) &&
+             aim_h5_h5_replace_str_scalar(g_periodic, "charge_model", report->charge_model) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "quadrature_converged", report->converged) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "population_rescaling_applied", 0) &&
+             aim_h5_h5_replace_i32_arr(g_periodic, "quadrature_mesh", 1, d3, report->quadrature_mesh) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "quadrature_levels", report->quadrature_levels) &&
+             aim_h5_h5_replace_i64_scalar(g_periodic, "n_samples", report->n_samples) &&
+             aim_h5_h5_replace_i64_scalar(g_periodic, "n_unresolved", report->n_unresolved) &&
+             aim_h5_h5_replace_i64_scalar(g_periodic, "n_unresolved_nuclei", report->n_unresolved_nuclei) &&
+             aim_h5_h5_replace_i64_scalar(g_periodic, "n_unresolved_separatrix", report->n_separatrix) &&
+             aim_h5_h5_replace_i64_scalar(g_periodic, "n_unresolved_step_limit", report->n_step_limit) &&
+             aim_h5_h5_replace_i64_scalar(g_periodic, "n_unresolved_field_failure", report->n_field_failure) &&
+             aim_h5_h5_replace_f64_scalar(g_periodic, "reference_electrons", report->native_count) &&
+             aim_h5_h5_replace_f64_scalar(g_periodic, "native_grid_integral_electrons", report->grid_integral) &&
+             aim_h5_h5_replace_f64_scalar(g_periodic, "quadrature_integral_electrons", report->quadrature_integral) &&
+             aim_h5_h5_replace_f64_scalar(g_periodic, "raw_population_sum_electrons", report->population_sum) &&
+             aim_h5_h5_replace_f64_scalar(g_periodic, "raw_closure_residual_electrons", report->closure_residual) &&
+             aim_h5_h5_replace_f64_scalar(g_periodic, "grid_integral_residual_electrons", report->grid_residual) &&
+             aim_h5_h5_replace_f64_scalar(g_periodic, "population_refinement_error_electrons", report->refinement_error) &&
+             aim_h5_h5_replace_f64_scalar(g_periodic, "closure_tolerance_electrons", report->tolerance);
+    }
+    if (!ok && rc == AIM_OK) rc = AIM_ERR_IO;
+    if (g_periodic >= 0) H5Gclose(g_periodic);
+    if (g_basins >= 0) H5Gclose(g_basins);
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
+static int32_t aim_solid_write_degenerate_candidates(
+    const char *h5_path, int32_t n_degenerate, const aim_cp *degenerate)
+{
+    if (!h5_path || n_degenerate < 0 || (n_degenerate > 0 && !degenerate)) return AIM_ERR_ARG;
+    double *xyz = NULL, *rho = NULL;
+    int32_t *rank = NULL, *signature = NULL;
+    if (n_degenerate > 0) {
+        size_t n = (size_t)n_degenerate;
+        if (n > SIZE_MAX / (3u * sizeof(double))) return AIM_ERR_RANGE;
+        xyz = (double *)malloc(n * 3u * sizeof(double));
+        rho = (double *)malloc(n * sizeof(double));
+        rank = (int32_t *)malloc(n * sizeof(int32_t));
+        signature = (int32_t *)malloc(n * sizeof(int32_t));
+        if (!xyz || !rho || !rank || !signature) {
+            free(xyz); free(rho); free(rank); free(signature);
+            return AIM_ERR_NOMEM;
+        }
+        for (int32_t k = 0; k < n_degenerate; ++k) {
+            memcpy(xyz + 3u * (size_t)k, degenerate[k].xyz, 3u * sizeof(double));
+            rho[k] = degenerate[k].rho;
+            rank[k] = degenerate[k].rank;
+            signature[k] = degenerate[k].signature;
+        }
+    }
+
+    int32_t rc = AIM_OK;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL;
+    void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1, g_aim = -1, g_topology = -1;
+    int close_mol = 0;
+    g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    if (g_aim >= 0) g_topology = aim_h5_h5_group_open_opt(g_aim, "topology");
+    int ok = g_topology >= 0;
+    if (ok) {
+        const hsize_t dxyz[2] = {(hsize_t)n_degenerate, 3};
+        const hsize_t d1[1] = {(hsize_t)n_degenerate};
+        ok = aim_h5_h5_replace_i32_scalar(g_topology, "n_degenerate_candidate_representatives", n_degenerate) &&
+             aim_h5_h5_replace_str_scalar(g_topology, "degenerate_candidate_scope",
+                                          "sampled_representatives_not_certified");
+        if (ok && n_degenerate > 0) {
+            ok = aim_h5_h5_replace_f64_arr(g_topology, "degenerate_critical_points_xyz_bohr", 2, dxyz, xyz) &&
+                 aim_h5_h5_replace_f64_arr(g_topology, "degenerate_critical_points_density", 1, d1, rho) &&
+                 aim_h5_h5_replace_i32_arr(g_topology, "degenerate_critical_points_rank", 1, d1, rank) &&
+                 aim_h5_h5_replace_i32_arr(g_topology, "degenerate_critical_points_signature", 1, d1, signature);
+        } else if (ok) {
+            aim_h5_h5_delete_if_exists(g_topology, "degenerate_critical_points_xyz_bohr");
+            aim_h5_h5_delete_if_exists(g_topology, "degenerate_critical_points_density");
+            aim_h5_h5_delete_if_exists(g_topology, "degenerate_critical_points_rank");
+            aim_h5_h5_delete_if_exists(g_topology, "degenerate_critical_points_signature");
+        }
+    }
+    if (!ok && rc == AIM_OK) rc = AIM_ERR_IO;
+    if (g_topology >= 0) H5Gclose(g_topology);
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    free(xyz); free(rho); free(rank); free(signature);
+    return rc;
+}
+
+static void aim_solid_kahan_add(double value, double *sum, double *compensation)
+{
+    double y = value - *compensation;
+    double t = *sum + y;
+    *compensation = (t - *sum) - y;
+    *sum = t;
+}
+
+static int32_t aim_solid_periodic_integrate_level(
+    aim_ctx *ctx, const aim_periodic_field *pf, const aim_cp *attractors,
+    int32_t n_attractors, const int32_t mesh[3], double *population_out,
+    double *volume_out, int64_t *point_count_out, aim_periodic_basin_report *report)
+{
+    size_t n_samples = 1;
+    for (int d = 0; d < 3; ++d) {
+        if (mesh[d] <= 0 || (size_t)mesh[d] > SIZE_MAX / n_samples) return AIM_ERR_RANGE;
+        n_samples *= (size_t)mesh[d];
+    }
+    if (n_samples > SIZE_MAX / sizeof(aim_periodic_quadrature_sample) ||
+        n_samples > (size_t)INT64_MAX || n_samples > (size_t)INT64_MAX / sizeof(aim_periodic_quadrature_sample))
+        return AIM_ERR_RANGE;
+    aim_periodic_quadrature_sample *samples =
+        (aim_periodic_quadrature_sample *)malloc(n_samples * sizeof(*samples));
+    double *n_comp = (double *)calloc((size_t)n_attractors, sizeof(double));
+    double *v_comp = (double *)calloc((size_t)n_attractors, sizeof(double));
+    if (!samples || !n_comp || !v_comp) {
+        free(samples); free(n_comp); free(v_comp);
+        return AIM_ERR_NOMEM;
+    }
+    aim_periodic_quadrature_job job = {pf, attractors, n_attractors,
+                                       {mesh[0], mesh[1], mesh[2]}, samples};
+    aim_parallel_for(ctx, (aim_int)n_samples, aim_solid_periodic_quadrature_worker, &job);
+    memset(population_out, 0, (size_t)n_attractors * sizeof(double));
+    memset(volume_out, 0, (size_t)n_attractors * sizeof(double));
+    memset(point_count_out, 0, (size_t)n_attractors * sizeof(int64_t));
+    double sum_total = 0.0, total_comp = 0.0, sum_population = 0.0, population_comp = 0.0;
+    double sum_volume = 0.0, volume_comp = 0.0;
+    int64_t unresolved = 0, separatrix = 0, step_limit = 0, field_failure = 0;
+    const double dV = pf->vol / (double)n_samples;
+    for (size_t p = 0; p < n_samples; ++p) {
+        const aim_periodic_quadrature_sample *sample = &samples[p];
+        if (!isfinite(sample->rho)) {
+            ++unresolved;
+            ++field_failure;
+            continue;
+        }
+        aim_solid_kahan_add(dV * sample->rho, &sum_total, &total_comp);
+        if (sample->owner >= 0 && sample->owner < n_attractors &&
+            sample->status == AIM_PERIODIC_OWNER_OK) {
+            const int32_t owner = sample->owner;
+            aim_solid_kahan_add(dV * sample->rho, &population_out[owner], &n_comp[owner]);
+            aim_solid_kahan_add(dV, &volume_out[owner], &v_comp[owner]);
+            ++point_count_out[owner];
+        } else {
+            ++unresolved;
+            if (sample->status == AIM_PERIODIC_OWNER_SEPARATRIX) ++separatrix;
+            else if (sample->status == AIM_PERIODIC_OWNER_STEP_LIMIT) ++step_limit;
+            else ++field_failure;
+        }
+    }
+    for (int32_t b = 0; b < n_attractors; ++b)
+        aim_solid_kahan_add(population_out[b], &sum_population, &population_comp);
+    for (int32_t b = 0; b < n_attractors; ++b)
+        aim_solid_kahan_add(volume_out[b], &sum_volume, &volume_comp);
+    report->n_samples = (int64_t)n_samples;
+    report->n_unresolved = unresolved;
+    report->n_separatrix = separatrix;
+    report->n_step_limit = step_limit;
+    report->n_field_failure = field_failure;
+    report->quadrature_integral = sum_total;
+    report->population_sum = sum_population;
+    if (unresolved == 0 && fabs(sum_volume - pf->vol) > 64.0 * DBL_EPSILON * fmax(1.0, pf->vol)) {
+        report->n_unresolved = 1;
+        report->n_field_failure = 1;
+    }
+    free(samples); free(n_comp); free(v_comp);
+    return AIM_OK;
 }
 
 AIM_INTERNAL int32_t aim_h5_run_periodic_project(
@@ -2470,62 +3037,101 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
         aim_report_progress(ctx, "topology", 0.0, 0, 1, "periodic T^3 critical points");
     }
 
-    int32_t max_cps = 4096;
+    const int32_t max_cps = 4096;
+    const int32_t max_degenerate_samples = 256;
     aim_cp *cps = (aim_cp *)calloc((size_t)max_cps, sizeof(aim_cp));
-    if (!cps) { aim_periodic_field_free(&pf); return AIM_ERR_NOMEM; }
-    int32_t n_cps = 0;
+    aim_cp *degenerate = (aim_cp *)calloc((size_t)max_cps, sizeof(aim_cp));
+    if (!cps || !degenerate) {
+        free(cps); free(degenerate); aim_periodic_field_free(&pf);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t n_cps = 0, n_degenerate = 0;
     aim_cp_search_report rep = {0};
 
+    /* Stratify seeds over the native cell. A denser grid than the old fixed
+     * 12^3 scan helps retain small periodic basins; this remains a sampled
+     * search and cannot prove that every CP has been found. */
+    int32_t seed_mesh[3];
+    for (int d = 0; d < 3; ++d) seed_mesh[d] = pf.mesh[d] < 24 ? pf.mesh[d] : 24;
     static const double offsets[3] = {0.0, 0.5, 0.23};
     for (int pass = 0; pass < 3; ++pass) {
-        int32_t n0 = (pf.mesh[0] > 12) ? 12 : pf.mesh[0];
-        int32_t n1 = (pf.mesh[1] > 12) ? 12 : pf.mesh[1];
-        int32_t n2 = (pf.mesh[2] > 12) ? 12 : pf.mesh[2];
-        for (int32_t i0 = 0; i0 < n0; ++i0) {
-            double f0 = ((double)i0 + offsets[pass]) / (double)n0;
-            for (int32_t i1 = 0; i1 < n1; ++i1) {
-                double f1 = ((double)i1 + offsets[pass]) / (double)n1;
-                for (int32_t i2 = 0; i2 < n2; ++i2) {
-                    double f2 = ((double)i2 + offsets[pass]) / (double)n2;
+        for (int32_t i0 = 0; i0 < seed_mesh[0]; ++i0) {
+            double f0 = ((double)i0 + offsets[pass]) / (double)seed_mesh[0];
+            for (int32_t i1 = 0; i1 < seed_mesh[1]; ++i1) {
+                double f1 = ((double)i1 + offsets[pass]) / (double)seed_mesh[1];
+                for (int32_t i2 = 0; i2 < seed_mesh[2]; ++i2) {
+                    double f2 = ((double)i2 + offsets[pass]) / (double)seed_mesh[2];
                     double seed[3];
-                    for (int j = 0; j < 3; ++j) {
-                        seed[j] = f0 * pf.lat[0 * 3 + j] + f1 * pf.lat[1 * 3 + j] + f2 * pf.lat[2 * 3 + j];
-                    }
+                    for (int j = 0; j < 3; ++j)
+                        seed[j] = f0 * pf.lat[3 * 0 + j] + f1 * pf.lat[3 * 1 + j] + f2 * pf.lat[3 * 2 + j];
                     aim_cp cand;
                     ++rep.n_seeds;
-                    if (aim_solid_newton_cp(&pf, seed, &cand)) {
-                        int dup = 0;
-                        for (int32_t k = 0; k < n_cps; ++k) {
-                            if (cps[k].type == cand.type &&
-                                aim_solid_torus_dist(&pf, cps[k].xyz, cand.xyz) < 1e-3) {
-                                dup = 1;
-                                break;
+                    int found = aim_solid_newton_cp(&pf, seed, &cand);
+                    if (found == 0) { ++rep.n_unconverged; continue; }
+                    if (cand.type == AIM_CP_DEGENERATE) {
+                        if (n_degenerate >= max_degenerate_samples) {
+                            rep.status_flags |= AIM_CPS_TRUNCATED;
+                            continue;
+                        }
+                        int duplicate = 0;
+                        for (int32_t k = 0; k < n_degenerate; ++k) {
+                            if (aim_solid_torus_dist(&pf, degenerate[k].xyz, cand.xyz) < 1e-3) {
+                                duplicate = 1; break;
                             }
                         }
-                        if (!dup && n_cps < max_cps) {
-                            aim_cp refined;
-                            rc = aim_cps_refine_certify_source(&source, cand.xyz, 1e-4, &refined);
-                            if (rc == AIM_OK) {
-                                aim_solid_wrap_cart(&pf, refined.xyz, refined.xyz);
-                                cand = refined;
-                            } else if (rc != AIM_ERR_CONVERGE) {
-                                free(cps);
-                                aim_periodic_field_free(&pf);
-                                return rc;
+                        if (!duplicate) {
+                            if (n_degenerate < max_degenerate_samples) degenerate[n_degenerate++] = cand;
+                            else rep.status_flags |= AIM_CPS_TRUNCATED;
+                        }
+                        continue;
+                    }
+                    int duplicate = 0;
+                    for (int32_t k = 0; k < n_cps; ++k) {
+                        if (cps[k].type == cand.type &&
+                            aim_solid_torus_dist(&pf, cps[k].xyz, cand.xyz) < 1e-3) {
+                            duplicate = 1; break;
+                        }
+                    }
+                    if (duplicate) continue;
+                    if (n_cps >= max_cps) { rep.status_flags |= AIM_CPS_TRUNCATED; continue; }
+                    aim_cp refined;
+                    int32_t refine_rc = aim_cps_refine_certify_source(&source, cand.xyz, 1e-4, &refined);
+                    if (refine_rc != AIM_OK && refine_rc != AIM_ERR_CONVERGE) {
+                        free(cps); free(degenerate); aim_periodic_field_free(&pf);
+                        return refine_rc;
+                    }
+                    if (refine_rc == AIM_OK || refined.rank < 3 || refined.type == AIM_CP_DEGENERATE) {
+                        aim_solid_wrap_cart(&pf, refined.xyz, refined.xyz);
+                        cand = refined;
+                    } else {
+                        cand.local_test_passed = 0;
+                        cand.krawczyk_radius = -1.0;
+                    }
+                    if (cand.type == AIM_CP_DEGENERATE || cand.rank < 3) {
+                        if (n_degenerate >= max_degenerate_samples) {
+                            rep.status_flags |= AIM_CPS_TRUNCATED;
+                            continue;
+                        }
+                        int duplicate_degenerate = 0;
+                        for (int32_t k = 0; k < n_degenerate; ++k) {
+                            if (aim_solid_torus_dist(&pf, degenerate[k].xyz, cand.xyz) < 1e-3) {
+                                duplicate_degenerate = 1; break;
                             }
-                            if (cand.type == AIM_CP_DEGENERATE) {
-                                rep.status_flags |= AIM_CPS_DEGENERATE_POINTS;
-                                continue;
-                            }
-                            cps[n_cps++] = cand;
-                        } else if (!dup) rep.status_flags |= AIM_CPS_TRUNCATED;
-                    } else ++rep.n_unconverged;
+                        }
+                        if (!duplicate_degenerate) {
+                            if (n_degenerate < max_degenerate_samples) degenerate[n_degenerate++] = cand;
+                            else rep.status_flags |= AIM_CPS_TRUNCATED;
+                        }
+                        continue;
+                    }
+                    cps[n_cps++] = cand;
                 }
             }
         }
     }
 
     rep.rounds = 3;
+    rep.n_degenerate = n_degenerate;
     rep.n_found = n_cps;
     rep.n_written = n_cps;
     for (int32_t k = 0; k < n_cps; ++k) {
@@ -2537,6 +3143,7 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
     }
     rep.euler = rep.counts_nbrc[0] - rep.counts_nbrc[1] + rep.counts_nbrc[2] - rep.counts_nbrc[3];
     if (rep.n_local_test_failed > 0) rep.status_flags |= AIM_CPS_LOCAL_TEST_FAILED;
+    if (rep.n_degenerate > 0) rep.status_flags |= AIM_CPS_DEGENERATE_POINTS;
     if (rep.euler != 0) rep.status_flags |= AIM_CPS_PH_MISMATCH;
 
     if (ctx) {
@@ -2547,16 +3154,33 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
 
     int32_t n_att = rep.counts_nbrc[0];
     if (n_att == 0) {
-        free(cps);
+        rc = aim_h5_write_topology(h5_path, n_cps, cps, &rep);
+        if (rc == AIM_OK)
+            rc = aim_solid_write_degenerate_candidates(h5_path, n_degenerate, degenerate);
+        if (rc == AIM_OK) {
+            aim_h5_io_lock();
+            H5E_auto2_t old_func = NULL; void *old_client = NULL;
+            aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+            hid_t fid = -1, mol = -1, g_aim = -1; int close_mol = 0; int32_t wrc = AIM_OK;
+            g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &wrc);
+            if (g_aim < 0) rc = wrc;
+            else if (!aim_h5_h5_replace_str_scalar(g_aim, "status", "completed_with_warning")) rc = AIM_ERR_IO;
+            aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+            aim_h5_silence_h5_errors_end(old_func, old_client);
+            aim_h5_io_unlock();
+        }
+        if (n_cps_out) *n_cps_out = n_cps;
+        if (n_atoms_out) *n_atoms_out = 0;
+        free(cps); free(degenerate);
         aim_periodic_field_free(&pf);
-        return AIM_ERR_CONVERGE;
+        return rc != AIM_OK ? rc : AIM_ERR_CONVERGE;
     }
     int32_t n_bas = n_att;
     aim_cp *atts = (aim_cp *)calloc((size_t)n_bas, sizeof(aim_cp));
     aim_atom_result *atoms = (aim_atom_result *)calloc((size_t)n_bas, sizeof(aim_atom_result));
     aim_basin_error *errs = (aim_basin_error *)calloc((size_t)n_bas, sizeof(aim_basin_error));
     if (!atts || !atoms || !errs) {
-        free(atts); free(atoms); free(errs); free(cps);
+        free(atts); free(atoms); free(errs); free(cps); free(degenerate);
         aim_periodic_field_free(&pf);
         return AIM_ERR_NOMEM;
     }
@@ -2572,55 +3196,120 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
         atoms[b].reserved_energy = NAN;
         errs[b].radial_error_N = NAN;
         errs[b].radial_error_L = NAN;
+        errs[b].n_unconverged_panels = 0;
         memcpy(atoms[b].center, atts[b].xyz, 3u * sizeof(double));
+        atoms[b].dipole[0] = NAN; atoms[b].dipole[1] = NAN; atoms[b].dipole[2] = NAN;
         atoms[b].G = NAN; atoms[b].K = NAN; atoms[b].L = NAN;
         atoms[b].V_IQA = NAN; atoms[b].E_IQA = NAN;
         atoms[b].dV_surf = NAN; atoms[b].lambda_loc = NAN;
     }
 
-    int incomplete = rep.status_flags != 0;
-    for (size_t a = 0; a < pf.n_atoms; ++a) {
-        int32_t owner = aim_solid_basin_owner(&pf, atts, n_bas, pf.centers + 3u * a);
-        if (owner >= 0) atoms[owner].nuclear_charge += pf.nuclear_charges[a];
-        else {
-            incomplete = 1;
-            for (int32_t b = 0; b < n_bas; ++b) atoms[b].nuclear_charge = NAN;
-            break;
-        }
-    }
+    aim_periodic_basin_report basin_report = {0};
+    basin_report.native_count_reported = pf.nelec_source_reported;
+    basin_report.native_count = pf.nelec_source_reported ? pf.nelec : NAN;
+    basin_report.grid_integral = pf.grid_integral;
+    basin_report.tolerance = fmax(5e-3, 2e-4 * fmax(0.0, pf.nelec));
+    basin_report.topology_ok = (rep.status_flags == 0 && rep.euler == 0 && n_cps > 0);
+    basin_report.topology_search_exhaustive = 0;
+    basin_report.pseudo_density = pf.pseudo_density;
+    basin_report.field_kind_reported = pf.field_kind_reported;
+    basin_report.paw_core_restoration_reported = pf.paw_core_restoration_reported;
+    basin_report.paw_core_restored = pf.paw_core_restored;
+    (void)snprintf(basin_report.charge_model, sizeof(basin_report.charge_model), "%s",
+                   pf.charge_model[0] ? pf.charge_model : "unavailable_geometry_nuclei");
 
-    /* Integrate periodic unit cell over 3-torus via steepest-ascent basin assignment */
-    const int32_t n0 = pf.mesh[0], n1 = pf.mesh[1], n2 = pf.mesh[2];
-    const double dV = pf.vol / ((double)n0 * (double)n1 * (double)n2);
-    for (int32_t i0 = 0; i0 < n0; ++i0) {
-        double f0 = (double)i0 / (double)n0;
-        for (int32_t i1 = 0; i1 < n1; ++i1) {
-            double f1 = (double)i1 / (double)n1;
-            for (int32_t i2 = 0; i2 < n2; ++i2) {
-                double f2 = (double)i2 / (double)n2;
-                double x[3];
-                for (int j = 0; j < 3; ++j) {
-                    x[j] = f0 * pf.lat[0 * 3 + j] + f1 * pf.lat[1 * 3 + j] + f2 * pf.lat[2 * 3 + j];
-                }
-                int32_t owner = aim_solid_basin_owner(&pf, atts, n_bas, x);
-                if (owner < 0) { incomplete = 1; continue; }
-                double r0 = 0.0;
-                if (aim_periodic_field_eval_point(&pf, x, 0, &r0, NULL, NULL) != AIM_OK) {
-                    incomplete = 1;
-                    continue;
-                }
-                atoms[owner].N += dV * r0;
-                if (r0 >= 0.001) atoms[owner].volume += dV;
-                errs[owner].n_points += 1;
+    int nuclear_map_ok = 1;
+    for (size_t a = 0; a < pf.n_atoms; ++a) {
+        int32_t owner_status = AIM_PERIODIC_OWNER_OK;
+        int32_t owner = aim_solid_basin_owner(&pf, atts, n_bas, pf.centers + 3u * a, &owner_status);
+        if (owner >= 0 && pf.charge_reference_available)
+            atoms[owner].nuclear_charge += pf.basin_charge_references[a];
+        else {
+            if (owner < 0) {
+                nuclear_map_ok = 0;
+                ++basin_report.n_unresolved_nuclei;
             }
         }
     }
-    for (int32_t b = 0; b < n_bas; ++b) {
-        atoms[b].q = atoms[b].nuclear_charge - atoms[b].N;
+    basin_report.charge_reference_available = pf.charge_reference_available && nuclear_map_ok;
+    if (!basin_report.charge_reference_available)
+        for (int32_t b = 0; b < n_bas; ++b) atoms[b].nuclear_charge = NAN;
+    basin_report.nuclear_map_ok = nuclear_map_ok;
+
+    double *current_population = (double *)calloc((size_t)n_bas, sizeof(double));
+    double *current_volume = (double *)calloc((size_t)n_bas, sizeof(double));
+    double *previous_population = (double *)calloc((size_t)n_bas, sizeof(double));
+    int64_t *current_points = (int64_t *)calloc((size_t)n_bas, sizeof(int64_t));
+    if (!current_population || !current_volume || !previous_population || !current_points) {
+        free(current_population); free(current_volume); free(previous_population); free(current_points);
+        free(atts); free(atoms); free(errs); free(cps); free(degenerate);
+        aim_periodic_field_free(&pf);
+        return AIM_ERR_NOMEM;
     }
 
-    rc = aim_h5_write_topology(h5_path, n_cps, cps, &rep);
+    int32_t target_mesh[3], level_mesh[3];
+    for (int d = 0; d < 3; ++d) {
+        target_mesh[d] = pf.mesh[d] < 128 ? pf.mesh[d] : 128;
+        level_mesh[d] = target_mesh[d] < 8 ? target_mesh[d] : 8;
+    }
+    double previous_integral = NAN;
+    int have_previous = 0;
+    for (int level = 0; level < 16; ++level) {
+        basin_report.quadrature_levels = level + 1;
+        memcpy(basin_report.quadrature_mesh, level_mesh, sizeof(level_mesh));
+        rc = aim_solid_periodic_integrate_level(
+            ctx, &pf, atts, n_bas, level_mesh, current_population, current_volume,
+            current_points, &basin_report);
+        if (rc != AIM_OK) break;
+        basin_report.grid_residual = basin_report.quadrature_integral - pf.grid_integral;
+        basin_report.closure_residual = pf.nelec_source_reported
+            ? basin_report.population_sum - pf.nelec : NAN;
+        basin_report.refinement_error = HUGE_VAL;
+        double max_change = 0.0;
+        if (have_previous) {
+            max_change = fabs(basin_report.quadrature_integral - previous_integral);
+            for (int32_t b = 0; b < n_bas; ++b)
+                max_change = fmax(max_change, fabs(current_population[b] - previous_population[b]));
+            basin_report.refinement_error = max_change;
+        }
+        int all_basins_sampled = 1;
+        for (int32_t b = 0; b < n_bas; ++b)
+            if (current_points[b] <= 0 || !(current_population[b] > 0.0)) all_basins_sampled = 0;
+        double per_basin_tolerance = basin_report.tolerance / (double)(n_bas > 0 ? n_bas : 1);
+        basin_report.converged = have_previous && basin_report.topology_ok && basin_report.nuclear_map_ok &&
+            basin_report.native_count_reported == 1 && basin_report.n_unresolved == 0 &&
+            all_basins_sampled && max_change <= per_basin_tolerance &&
+            fabs(basin_report.grid_residual) <= basin_report.tolerance &&
+            fabs(basin_report.closure_residual) <= basin_report.tolerance;
+        for (int32_t b = 0; b < n_bas; ++b) {
+            atoms[b].N = current_population[b];
+            atoms[b].volume = current_volume[b];
+            atoms[b].q = isfinite(atoms[b].nuclear_charge)
+                ? atoms[b].nuclear_charge - atoms[b].N : NAN;
+            errs[b].n_points = current_points[b];
+        }
+        if (ctx) aim_report_progress(ctx, "basins", (double)(level + 1) / 16.0,
+                                     level + 1, 16, "refining periodic owner-grid quadrature");
+        if (basin_report.converged) break;
+        memcpy(previous_population, current_population, (size_t)n_bas * sizeof(double));
+        previous_integral = basin_report.quadrature_integral;
+        have_previous = 1;
+        int changed = 0;
+        for (int d = 0; d < 3; ++d) {
+            int32_t next = level_mesh[d] > target_mesh[d] / 2
+                ? target_mesh[d] : 2 * level_mesh[d];
+            if (next > level_mesh[d]) changed = 1;
+            level_mesh[d] = next;
+        }
+        if (!changed) break;
+    }
+
+    const int incomplete = !basin_report.converged || !basin_report.charge_reference_available ||
+                           !basin_report.topology_search_exhaustive;
+    if (rc == AIM_OK) rc = aim_h5_write_topology(h5_path, n_cps, cps, &rep);
+    if (rc == AIM_OK) rc = aim_solid_write_degenerate_candidates(h5_path, n_degenerate, degenerate);
     if (rc == AIM_OK) rc = aim_h5_write_basins(h5_path, n_bas, atoms, errs, 0);
+    if (rc == AIM_OK) rc = aim_solid_write_periodic_basin_report(h5_path, &basin_report);
     if (rc == AIM_OK) {
         aim_h5_io_lock();
         H5E_auto2_t old_func = NULL; void *old_client = NULL;
@@ -2633,13 +3322,16 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
         aim_h5_silence_h5_errors_end(old_func, old_client);
         aim_h5_io_unlock();
     }
-    if (ctx) aim_report_progress(ctx, "basins", 1.0, 1, 1, "periodic T^3 basins done");
+    if (ctx) aim_report_progress(ctx, "basins", 1.0, basin_report.quadrature_levels,
+                                 basin_report.quadrature_levels, "periodic T^3 basin replay done");
     if (n_cps_out) *n_cps_out = n_cps;
     if (n_atoms_out) *n_atoms_out = n_bas;
 
-    free(atts); free(atoms); free(errs); free(cps);
+    free(current_population); free(current_volume); free(previous_population); free(current_points);
+    free(atts); free(atoms); free(errs); free(cps); free(degenerate);
     aim_periodic_field_free(&pf);
-    return rc != AIM_OK ? rc : (incomplete ? AIM_ERR_CONVERGE : AIM_OK);
+    if (rc != AIM_OK) return rc;
+    return incomplete ? AIM_ERR_CONVERGE : AIM_OK;
 }
 
 #endif /* AIM_HAVE_HDF5 */
