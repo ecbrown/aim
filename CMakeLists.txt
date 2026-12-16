@@ -1133,10 +1133,10 @@ add_executable(test_ints_c tests/test_ints.c)
 target_link_libraries(test_ints_c PRIVATE aim)
 target_compile_definitions(test_ints_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 aim_apply_c_flags(test_ints_c FALSE)
-# The loop vectorizers in Apple Clang 21 and FreeBSD Clang 21.1.8
+# The loop vectorizers in Apple Clang and upstream Clang 21.1.8
 # crash on the reference contractions in this single test at -O2.
 if(CMAKE_C_COMPILER_ID STREQUAL "AppleClang" OR
-   (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
+   (CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
     CMAKE_C_COMPILER_VERSION VERSION_EQUAL "21.1.8"))
   set_source_files_properties(tests/test_ints.c PROPERTIES COMPILE_OPTIONS "-fno-vectorize")
 endif()

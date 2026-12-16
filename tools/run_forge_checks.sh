@@ -11,4 +11,4 @@ cmake -S "${root}" -B "${build}" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
 cmake --build "${build}" -j "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
 ctest --test-dir "${build}" -j1 --output-on-failure --no-tests=error \
     --output-junit forge-checks.xml \
-    -R '^c_(conventions|linalg(_hosted|_hosted_internal)?|rdm_archive(_hosted)?|h5(_hosted)?)$'
+    -R '^c_(conventions|integrals|linalg(_hosted|_hosted_internal)?|rdm_archive(_hosted)?|h5(_hosted)?)$'
