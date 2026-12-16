@@ -80,18 +80,24 @@
     <p id="topology"></p>
     <div id="viewer" hidden>
       <div class="actions">
-        <label id="slice-control" hidden>Density slice <select id="slice"><option value="">Hide contours</option></select></label>
+        <label id="slice-control" hidden>Contour plane <select id="slice"><option value="">Hide contours</option></select></label>
+        <label id="field-control" hidden>Field <select id="field">
+          <option value="density">Electron density ρ</option>
+          <option value="laplacian">Negative Laplacian −∇²ρ</option>
+          <option value="zero">Zero Laplacian ∇²ρ = 0</option>
+        </select></label>
         <label class="config"><input id="show-paths" type="checkbox" checked>Bond paths</label>
         <label class="config"><input id="show-cps" type="checkbox" checked>Critical points</label>
+        <label id="lone-pair-control" class="config" hidden><input id="show-lone-pairs" type="checkbox" checked>Lone pairs <span id="lone-pair-count"></span></label>
         <button type="button" id="reset" class="secondary">Reset view</button>
       </div>
       <div class="visuals" id="visuals">
         <figure>
           <canvas id="canvas" tabindex="0" aria-label="Molecular graph. Drag or use the arrow keys to rotate."></canvas>
-          <figcaption class="hint">Molecular graph · drag or use arrow keys to rotate</figcaption>
+          <figcaption class="hint">Molecular graph · drag or use arrow keys to rotate<span id="lone-pair-legend" hidden> · Purple diamonds mark lone-pair candidates</span></figcaption>
         </figure>
         <figure id="contour-view" hidden>
-          <canvas id="contour-canvas" aria-label="Electron density contours in the selected plane"></canvas>
+          <canvas id="contour-canvas" aria-label="Contours in the selected plane"></canvas>
           <figcaption id="contour-caption" class="hint"></figcaption>
         </figure>
       </div>
@@ -252,13 +258,13 @@ function setBusy(busy) {
 const progressLabels={
   file:"Reading the selected file",reading:"Parsing the wavefunction",conversion:"Converting WFN to WFX",
   topology:"Locating critical points",expanded_topology:"Searching a wider region for critical points",
-  basins:"Integrating atomic basins",graph:"Tracing the molecular graph",contours:"Evaluating contour slices",
+  basins:"Integrating atomic basins",graph:"Tracing the molecular graph",lone_pairs:"Locating valence charge concentrations",contours:"Evaluating contour slices",
   saving:"Preparing the augmented WFX",geometry:"Solving and analyzing the built-in geometry"
 };
 function updateProgress({stage,fraction,done,total}){
   const bar=$("analysis-progress");
   const label=progressLabels[stage]||"Analyzing the wavefunction";
-  const units={basins:"basins",contours:"slices"}[stage];
+  const units={basins:"basins",lone_pairs:"atoms",contours:"slices"}[stage];
   $("progress-label").textContent=label+(units&&total>0?" · "+done+" of "+total+" "+units:"");
   if(Number.isFinite(fraction)&&fraction>=0) bar.value=Math.min(fraction,1);
   else bar.removeAttribute("value");
@@ -297,7 +303,7 @@ function drawContours(ctx,slice,project,flat){
   slice.levels.forEach(({level,color,segments})=>{
     ctx.beginPath();
     ctx.strokeStyle=color;
-    ctx.lineWidth=flat&&slice.reference>0&&Math.abs(level-slice.reference)<1e-7*slice.reference?2:1;
+    ctx.lineWidth=level===0||(flat&&slice.reference>0&&Math.abs(level-slice.reference)<1e-7*slice.reference)?2:1;
     for(const pair of segments){
       const [a,b]=pair[flat?1:0];
       const [x,y]=project(a),[u,v]=project(b);
@@ -395,6 +401,16 @@ function draw(){
     ink.lineWidth=1.6;
     ink.beginPath();ink.arc(x,y,cp.signature===-3?5:4,0,2*Math.PI);ink.stroke();
   }
+  if($("show-lone-pairs").checked){
+    ink.fillStyle="#c9a4ef";
+    ink.strokeStyle="#211835";
+    ink.lineWidth=1.5;
+    for(const point of graph.lonePairs){
+      const [x,y]=project(point.xyz);
+      ink.beginPath();ink.moveTo(x,y-6);ink.lineTo(x+6,y);ink.lineTo(x,y+6);ink.lineTo(x-6,y);ink.closePath();
+      ink.fill();ink.stroke();
+    }
+  }
 }
 function sliceLabel(slice,cps){
   if(slice.kind==="saddle") return cpNames[cps[slice.cp_index].signature]+" saddle · CP "+(slice.cp_index+1);
@@ -411,18 +427,29 @@ function sliceLabel(slice,cps){
 function selectSlice(index){
   $("slice").value=index;
   if(!graph) return;
-  graph.slice=index===""?null:graph.slices[Number(index)];
+  const plane=index===""?null:graph.slices[Number(index)];
+  $("field-control").hidden=!plane?.laplacianLevels;
+  const field=$("field-control").hidden?"density":$("field").value;
+  graph.slice=plane?{...plane}:null;
   $("contour-view").hidden=!graph.slice;
   $("visuals").classList.toggle("without-contours",!graph.slice);
   if(graph.slice){
-    const {reference,levels,kind,cp_index}=graph.slice;
-    const levelsText=levels.length?"Levels "+levels.map(({level})=>level.toPrecision(2)).join(", ")+" e/bohr³":"No contours in this slice";
-    const caption=[
-      kind==="saddle"?"CP "+(cp_index+1)+" · Hessian saddle plane. Cyan below, peach above, and gold at ρ = "+reference.toPrecision(5)+" e/bohr³.":"",
-      kind==="sampled_mirror"?"Density agrees at the sampled reflection pairs.":"",
-      levelsText
-    ];
-    $("contour-caption").textContent=caption.filter(Boolean).join(" ");
+    const slice=graph.slice, caption=[];
+    if(slice.kind==="sampled_mirror") caption.push("Density agrees at the sampled reflection pairs.");
+    if(field==="density"){
+      if(slice.kind==="saddle")
+        caption.push("CP "+(slice.cp_index+1)+" · Hessian saddle plane. Cyan below, peach above, and gold at ρ = "+slice.reference.toPrecision(5)+" e/bohr³.");
+    }else{
+      slice.reference=0;
+      slice.levels=field==="zero"?slice.laplacianLevels.filter(({level})=>level===0):slice.laplacianLevels;
+      caption.push("Gold marks the zero-Laplacian boundary.");
+      if(field==="laplacian") caption.push("Peach marks charge concentration (−∇²ρ > 0) and cyan marks depletion (−∇²ρ < 0).");
+      caption.push("Valence-shell charge concentration maxima can suggest lone-pair directions.");
+    }
+    const unit=field==="density"?" e/bohr³":" e/bohr⁵";
+    caption.push(slice.levels.length?"Levels "+slice.levels.map(({level})=>level===0?"0":level.toPrecision(2)).join(", ")+unit:"No contours in this slice.");
+    $("contour-canvas").setAttribute("aria-label",$("field").selectedOptions[0].text+" contours in the selected plane");
+    $("contour-caption").textContent=caption.join(" ");
   }
   draw();
   drawContourPlot();
@@ -434,15 +461,20 @@ function prepareSlice(slice,map){
   };
   const corners=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([u,v])=>map(slice.origin.map(
     (x,i)=>x+slice.span*(u*slice.u[i]+v*slice.v[i]))));
-  const bins=new Map();
-  for(const [level,a,b] of slice.segments){
-    if(!bins.has(level)) bins.set(level,[]);
-    bins.get(level).push([[map(a),map(b)],[uv(a),uv(b)]]);
+  function prepareLevels(lines,colorFor){
+    const bins=new Map();
+    for(const [level,a,b] of lines){
+      if(!bins.has(level)) bins.set(level,[]);
+      bins.get(level).push([[map(a),map(b)],[uv(a),uv(b)]]);
+    }
+    return [...bins].sort(([a],[b])=>a-b).map(([level,segments],i)=>
+      ({level,color:colorFor(level,i,bins.size),segments}));
   }
-  const levels=[...bins].sort(([a],[b])=>a-b).map(([level,segments],i)=>
-    ({level,color:contourColor(level,i,bins.size,slice.reference),segments}));
+  const levels=prepareLevels(slice.segments,(level,i,n)=>contourColor(level,i,n,slice.reference));
+  const laplacianLevels=slice.negative_laplacian_segments&&prepareLevels(slice.negative_laplacian_segments,
+    level=>level===0?"#fff0ad":level>0?"#f4a784":"#5cbde2");
   return {kind:slice.kind,axis:slice.axis,cp_index:slice.cp_index,origin:slice.origin,
-          u:slice.u,v:slice.v,span:slice.span,reference:slice.reference,corners,levels};
+          u:slice.u,v:slice.v,span:slice.span,reference:slice.reference,corners,levels,laplacianLevels};
 }
 function initGraph(scene, cps){
   const atoms=scene.atoms, n=atoms.length;
@@ -462,13 +494,17 @@ function initGraph(scene, cps){
   const mappedAtoms=atoms.map(a=>({Z:a.Z,xyz:map(a.xyz)}));
   const mappedCps=cps.map(cp=>({signature:cp.signature,xyz:map(cp.xyz)}));
   const paths=scene.paths.map(path=>path.map(map));
+  const lonePairs=(scene.lone_pair_candidates||[]).map(point=>({...point,xyz:map(point.xyz)}));
+  $("lone-pair-control").hidden=!scene.lone_pair_candidates;
+  $("lone-pair-count").textContent="("+lonePairs.length+(lonePairs.length===1?" candidate)":" candidates)");
+  $("lone-pair-legend").hidden=!lonePairs.length||!$("show-lone-pairs").checked;
   let radius=1e-6;
   for(const atom of mappedAtoms) radius=Math.max(radius,Math.hypot(...atom.xyz));
   for(const cp of mappedCps) radius=Math.max(radius,Math.hypot(...cp.xyz));
   for(const path of paths)
     for(const p of path) radius=Math.max(radius,Math.hypot(...p));
   const slices=(scene.slices||[]).map(slice=>prepareSlice(slice,map));
-  graph={atoms:mappedAtoms,cps:mappedCps,originalCps:cps,paths,radius,slices,
+  graph={atoms:mappedAtoms,cps:mappedCps,originalCps:cps,paths,lonePairs,radius,slices,
          camera_axes:scene.camera_axes,slice:null};
   $("slice").replaceChildren($("slice").options[0]);
   let bestSlice="", bestCount=-1;
@@ -482,6 +518,7 @@ function initGraph(scene, cps){
     if(inPlane>bestCount){bestCount=inPlane;bestSlice=String(i);}
   });
   $("slice-control").hidden=!slices.length;
+  $("field").value="density";
   $("viewer").hidden=false;
   selectSlice(bestSlice);
   resetPose();
@@ -556,6 +593,7 @@ function report(result, wfx, job){
   $("topology").textContent=result.counts_nbrc.join(" / ")+" attractor, bond, ring, cage points · Euler characteristic "+result.euler+
     (result.cp_warning?" · Critical-point search needs review":"");
   if(result.graph_status) $("topology").textContent+=" · Bond-path rendering incomplete ("+result.graph_status+")";
+  if(result.graph?.lone_pair_status) $("topology").textContent+=" · Lone-pair search incomplete ("+result.graph.lone_pair_status+")";
   if(result.graph?.contour_status) $("topology").textContent+=" · Contour evaluation incomplete ("+result.graph.contour_status+")";
   $("closure").textContent=Number.isFinite(result.sum_N)
     ? "Basin population sum "+number(result.sum_N)+" e · orbital count "+number(result.nelec_ref)+" e · difference "+number(result.sum_N-result.nelec_ref)+" e"+
@@ -573,7 +611,7 @@ function report(result, wfx, job){
   listPoints(result.cps,Boolean(result.graph));
   if(wfx) download("download",wfx,job.name.replace(/\.(wfx|wfn)$/i,"")+".aim.wfx","application/octet-stream");
   download("download-json",JSON.stringify(result,null,2),job.name.replace(/\.(wfx|wfn)$/i,"")+".aim.json","application/json");
-  $("format-note").textContent=wfx?"The WFX download contains the wavefunction, critical points, and any computed basin properties. The JSON report also contains the plotted bond paths and density contours.":"";
+  $("format-note").textContent=wfx?"The WFX download contains the wavefunction, critical points, and any computed basin properties. JSON also includes bond paths, contour coordinates, and lone-pair candidates.":"";
   const {graph:scene,...detail}=result;
   $("details").textContent=JSON.stringify({...detail,bond_paths:scene?.paths.length,
     contour_slices:scene?.slices?.length,contour_status:scene?.contour_status},null,2);
@@ -603,7 +641,7 @@ function begin(job){
       return;
     }
     report(data.result,data.download,job);
-    $("status").textContent=data.result.cp_warning||job.basins&&data.result.basin_status||data.result.graph_status||data.result.graph?.contour_status
+    $("status").textContent=data.result.cp_warning||job.basins&&data.result.basin_status||data.result.graph_status||data.result.graph?.contour_status||data.result.graph?.lone_pair_status
       ?"Analysis finished with warnings. See the report."
       :"Analysis finished.";
   };
@@ -658,7 +696,12 @@ canvas.addEventListener("keydown",event=>{
 });
 $("reset").onclick=resetPose;
 $("slice").onchange=event=>selectSlice(event.target.value);
+$("field").onchange=()=>selectSlice($("slice").value);
 $("show-paths").onchange=$("show-cps").onchange=draw;
+$("show-lone-pairs").onchange=()=>{
+  $("lone-pair-legend").hidden=!graph?.lonePairs.length||!$("show-lone-pairs").checked;
+  draw();
+};
 new ResizeObserver(draw).observe(canvas);
 new ResizeObserver(drawContourPlot).observe(contourCanvas);
 async function init(){

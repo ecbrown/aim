@@ -237,7 +237,7 @@ static void print_usage(FILE *fp)
             "  %s inspect <path.aimh5|path.wfx|path.json|mol.xyz>\n"
             "  %s graph <path.aimh5|path.h5> [--cpus N]\n"
             "  %s refine <path.aimh5|path.h5> [--basins 1,2] [--finer|--coarser|--scale S] [--c1] [--iqa off|on|auto] [--cpus N]\n"
-            "  %s grid <path.aimh5|path.h5> --field <rho|laplacian|grad_norm|elf|dori|esp|no_1> [--spacing h] [--name g] [--cube out.cube]\n"
+            "  %s grid <path.aimh5|path.h5> --field <rho|laplacian|negative_laplacian|grad_norm|elf|dori|esp|no_1> [--spacing h] [--name g] [--cube out.cube]\n"
             "  %s scene <path> --format <js|json|svg|u3d> --out <file> [--title <title>]\n"
             "  %s convert <src> <dst>\n"
             "  %s bundle <out.h5> <title> <mol_id> <in.wfx> <iqa_0_1_2> <ints_0_1_2> [...]\n"

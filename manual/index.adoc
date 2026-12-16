@@ -545,6 +545,12 @@ The https://ericcbrown.com/aim/playground.html[browser analyzer] reads real, sca
 
 To analyze a WFX export and save the results in AIM-H5, use `aim run --in-wfx molecule.wfx --out-h5 molecule.aimh5`.
 
+The *Lone pairs* layer marks nonbonding valence charge-concentration candidates with purple diamonds. AIM seeds an outer-shell search around each atom, locates local maxima of latexmath:[L(\mathbf r)=-\nabla^2\rho(\mathbf r)] using analytic density derivatives through order four, and checks their directions against the traced bond paths. The search samples a finite set of directions. A charge-concentration maximum comes from the one-electron density, while a pair population requires a two-electron density. The water test finds two oxygen candidates, visible together when viewed perpendicular to the plane they occupy. Rotate the molecular graph to see how those directions relate to the O–H bonds. The JSON report contains candidate positions, associated atom indices, and field values. https://chemistry.mcmaster.ca/aim/aim_5.html[Bader on the Laplacian and VSEPR]
+
+Select *Negative Laplacian* to plot latexmath:[L] or *Zero Laplacian* to see the boundary between concentration and depletion. Positive latexmath:[L] indicates local charge concentration and negative latexmath:[L] indicates depletion. The zero contour comes from interpolation between samples of the analytic field and is also included in the JSON report.
+
+With an AIM-H5 file, `aim grid molecule.aimh5 --field negative_laplacian --cube concentration.cube` exports the three-dimensional field in electrons per bohr to the fifth power. Choose `--field laplacian` for the opposite sign. Both fields have the same zero surface.
+
 Use `aim convert` to exchange wavefunction data among `.aimh5`, `.wfx`, and supported JSON containers. An XYZ geometry can seed a calculation. Regional integrals and calculation metadata require an output format that represents those fields.
 
 [source,sh]

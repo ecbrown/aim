@@ -5562,9 +5562,13 @@ int32_t aim_h5_generate_grid(
             }
         }
         free(ao);
+    } else if (strcmp(field_name, "laplacian") == 0 || strcmp(field_name, "negative_laplacian") == 0) {
+        rc = aim_eval_density_batch(ctx, wfn, (aim_int)ntot, pts, 2, 0, NULL, NULL, NULL, vals, NULL, NULL);
+        if (rc == AIM_OK && strcmp(field_name, "negative_laplacian") == 0) {
+            for (size_t p = 0; p < ntot; ++p) vals[p] = -vals[p];
+        }
     } else if (strcmp(field_name, "elf") == 0 || strcmp(field_name, "dori") == 0 ||
-               strcmp(field_name, "esp") == 0 || strcmp(field_name, "laplacian") == 0 ||
-               strcmp(field_name, "grad_norm") == 0) {
+               strcmp(field_name, "esp") == 0 || strcmp(field_name, "grad_norm") == 0) {
         aim_point_observables *obs = (aim_point_observables *)calloc(ntot, sizeof(aim_point_observables));
         if (!obs) { free(pts); free(vals); aim_wfn_destroy(wfn); return AIM_ERR_NOMEM; }
         int32_t inc_esp = (strcmp(field_name, "esp") == 0) ? 1 : 0;
@@ -5574,7 +5578,6 @@ int32_t aim_h5_generate_grid(
                 if (strcmp(field_name, "elf") == 0) vals[p] = obs[p].elf;
                 else if (strcmp(field_name, "dori") == 0) vals[p] = obs[p].dori;
                 else if (strcmp(field_name, "esp") == 0) vals[p] = obs[p].esp;
-                else if (strcmp(field_name, "laplacian") == 0) vals[p] = obs[p].laplacian;
                 else vals[p] = obs[p].grad_norm;
             }
         }

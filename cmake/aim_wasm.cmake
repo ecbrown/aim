@@ -171,9 +171,19 @@ for (const path of argv.slice(3)) {
   assert.equal(report.graph.atoms.length, 3);
   assert.equal(report.cps.length, 5);
   assert.ok(report.cps.every(cp => cp.rank === 3 && Number.isFinite(cp.laplacian)));
+  assert.equal(report.graph.lone_pair_status, 0);
+  const pairs = report.graph.lone_pair_candidates;
+  assert.equal(pairs.length, 2);
+  const oxygen = report.graph.atoms[0];
+  assert.equal(oxygen.Z, 8);
+  assert.ok(pairs.every(pair => pair.atom_index === 0 && pair.negative_laplacian > 0 && pair.xyz[2] > oxygen.xyz[2]));
+  assert.ok(pairs[0].xyz[0] * pairs[1].xyz[0] < 0);
+  assert.ok(Math.abs(pairs[0].xyz[0] + pairs[1].xyz[0]) < 1e-6);
   const slices = report.graph.slices;
   assert.equal(report.graph.contour_status, 0);
   assert.ok(slices.some(slice => slice.kind === 'mirror' || slice.kind === 'sampled_mirror'));
+  assert.ok(slices.some(slice => slice.kind !== 'saddle' &&
+    [-1, 0, 1].every(sign => slice.negative_laplacian_segments.some(([level]) => Math.sign(level) === sign))));
   assert.equal(slices.filter(slice => slice.kind === 'saddle').length, 2);
   for (const slice of slices) {
     assert.ok(slice.segments.length > 0);
@@ -184,7 +194,7 @@ for (const path of argv.slice(3)) {
     assert.ok(slice.segments.some(([level]) => level < slice.reference));
     assert.ok(slice.segments.some(([level]) => level > slice.reference));
   }
-  for (const stage of ['reading', 'topology', 'graph', 'contours', 'saving'])
+  for (const stage of ['reading', 'topology', 'graph', 'lone_pairs', 'contours', 'saving'])
     assert.ok(progress.some(line => line.startsWith('AIM_PROGRESS ' + stage + ' ')), stage);
   assert.ok(progress.includes('AIM_PROGRESS contours 1.000000 ' + slices.length + ' ' + slices.length));
   assert.ok(augmented.includes('<AIM Critical Points>'));
@@ -197,7 +207,54 @@ for (const path of argv.slice(3)) {
 assert.equal(reports.length, 2);
 for (let i = 0; i < reports[0].cps.length; ++i)
   assert.ok(Math.abs(reports[0].cps[i].rho - reports[1].cps[i].rho) < 1e-5);
-console.log('PASS: WFX and WFN water reports with no filesystem preopens, including augmented WFX replay.');
+console.log('PASS: WFX and WFN water reports with two oxygen lone-pair candidates, signed Laplacian contours, and augmented WFX replay.');
+
+// A single s Gaussian with exponent 0.5 has rho proportional to exp(-r^2).
+// Its Laplacian is (4r^2 - 6)rho, hence the zero contour has radius sqrt(1.5).
+const gaussian = Buffer.from(`
+<Keywords>GTO</Keywords>
+<Number of Nuclei>1</Number of Nuclei>
+<Number of Primitives>1</Number of Primitives>
+<Number of Occupied Molecular Orbitals>1</Number of Occupied Molecular Orbitals>
+<Number of Electrons>1</Number of Electrons>
+<Nuclear Charges>1</Nuclear Charges>
+<Nuclear Cartesian Coordinates>0 0 0</Nuclear Cartesian Coordinates>
+<Primitive Centers>1</Primitive Centers>
+<Primitive Types>1</Primitive Types>
+<Primitive Exponents>0.5</Primitive Exponents>
+<Molecular Orbital Occupation Numbers>1</Molecular Orbital Occupation Numbers>
+<Molecular Orbital Primitive Coefficients>
+<MO Number>1</MO Number>
+0.4237772081237576
+</Molecular Orbital Primitive Coefficients>
+<End of WFX File>
+\0`);
+const gaussianPtr = fx.aim_wasm_alloc(gaussian.length);
+const gaussianWfxPtr = fx.aim_wasm_alloc(4);
+assert.ok(gaussianPtr && gaussianWfxPtr);
+new Uint8Array(fx.memory.buffer, gaussianPtr, gaussian.length).set(gaussian);
+const gaussianReportPtr = fx.aim_wasm_analyze_wfx_report_progress(gaussianPtr, 0, gaussianWfxPtr);
+const gaussianView = new Uint8Array(fx.memory.buffer);
+assert.ok(gaussianReportPtr);
+const gaussianEnd = gaussianView.indexOf(0, gaussianReportPtr);
+assert.ok(gaussianEnd > gaussianReportPtr);
+const gaussianReport = JSON.parse(new TextDecoder().decode(gaussianView.subarray(gaussianReportPtr, gaussianEnd)));
+const emittedWfx = new DataView(fx.memory.buffer).getUint32(gaussianWfxPtr, true);
+for (const ptr of [emittedWfx, gaussianReportPtr, gaussianWfxPtr, gaussianPtr]) fx.aim_wasm_free(ptr);
+assert.equal(gaussianReport.graph.contour_status, 0);
+assert.deepEqual(gaussianReport.graph.lone_pair_candidates, []);
+const segments = gaussianReport.graph.slices[0].negative_laplacian_segments;
+const zeros = segments.filter(([level]) => level === 0);
+assert.ok(zeros.length > 20);
+for (const [,a,b] of zeros) {
+  assert.ok(Math.abs(Math.hypot(...a) - Math.sqrt(1.5)) < 0.02);
+  assert.ok(Math.abs(Math.hypot(...b) - Math.sqrt(1.5)) < 0.02);
+}
+const radiiAt = level => segments.filter(([value]) => value === level).flatMap(([,a,b]) => [Math.hypot(...a), Math.hypot(...b)]);
+const concentrated = radiiAt(0.03), depleted = radiiAt(-0.03);
+assert.ok(concentrated.length && concentrated.every(r => r < Math.sqrt(1.5)));
+assert.ok(depleted.length && depleted.every(r => r > Math.sqrt(1.5)));
+console.log('PASS: signed Laplacian contours straddle the analytic zero sphere of an s Gaussian.');
 ]==])
 
         add_test(

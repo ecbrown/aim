@@ -293,31 +293,13 @@ static double aim_scene_contour_span(const aim_scene *sc, const double org[3],
     return span;
 }
 
-static int32_t aim_scene_add_plane_contours(aim_scene *sc, const aim_wfn *wfn,
-                                            const double org[3], const double u_ax[3], const double v_ax[3],
-                                            double span, const double *levels, size_t n_levels)
+enum { AIM_SCENE_CONTOUR_GRID = 49 };
+
+static int32_t aim_scene_trace_plane_contours(aim_scene *sc, const double *grid,
+                                              const double org[3], const double u_ax[3], const double v_ax[3],
+                                              double span, const double *levels, size_t n_levels)
 {
-    if (!isfinite(span) || span > DBL_MAX / 100.0) {
-        return AIM_ERR_RANGE;
-    }
-
-    enum { NG = 49 };
-    double grid[NG * NG];
-    for (int iy = 0; iy < NG; ++iy) {
-        double vv = -span + (2.0 * span * (double)iy) / (double)(NG - 1);
-        for (int ix = 0; ix < NG; ++ix) {
-            double uu = -span + (2.0 * span * (double)ix) / (double)(NG - 1);
-            double r[3] = {org[0] + uu * u_ax[0] + vv * v_ax[0], org[1] + uu * u_ax[1] + vv * v_ax[1],
-                           org[2] + uu * u_ax[2] + vv * v_ax[2]};
-            double rho = 0.0;
-            int32_t rc = aim_eval_density_jet(wfn, r, 0, &rho, NULL, NULL, NULL);
-            if (rc != AIM_OK && rc != AIM_ERR_PRECISION) {
-                return rc;
-            }
-            grid[iy * NG + ix] = rho;
-        }
-    }
-
+    enum { NG = AIM_SCENE_CONTOUR_GRID };
     const double h = (2.0 * span) / (double)(NG - 1);
     for (size_t il = 0; il < n_levels; ++il) {
         double lv = levels[il];
@@ -370,11 +352,50 @@ static int32_t aim_scene_add_plane_contours(aim_scene *sc, const aim_wfn *wfn,
     return AIM_OK;
 }
 
+static int32_t aim_scene_add_plane_contours(aim_scene *sc, aim_scene *negative_laplacian,
+                                            const aim_wfn *wfn, const double org[3],
+                                            const double u_ax[3], const double v_ax[3], double span,
+                                            const double *levels, size_t n_levels)
+{
+    if (!isfinite(span) || span > DBL_MAX / 100.0) {
+        return AIM_ERR_RANGE;
+    }
+
+    enum { NG = AIM_SCENE_CONTOUR_GRID };
+    static const double laplacian_levels[] = {-10, -3, -1, -.3, -.1, -.03, -.01,
+                                              0, .01, .03, .1, .3, 1, 3, 10};
+    double points[3 * NG * NG], grid[NG * NG], laplacian_grid[NG * NG];
+    for (int iy = 0; iy < NG; ++iy) {
+        double vv = -span + (2.0 * span * (double)iy) / (double)(NG - 1);
+        for (int ix = 0; ix < NG; ++ix) {
+            double uu = -span + (2.0 * span * (double)ix) / (double)(NG - 1);
+            double *r = points + 3 * (iy * NG + ix);
+            for (int k = 0; k < 3; ++k) {
+                r[k] = org[k] + uu * u_ax[k] + vv * v_ax[k];
+            }
+        }
+    }
+    int32_t rc = aim_eval_density_batch(NULL, wfn, NG * NG, points, negative_laplacian ? 2 : 0, 0,
+                                       grid, NULL, NULL, negative_laplacian ? laplacian_grid : NULL, NULL, NULL);
+    if (rc != AIM_OK) return rc;
+    for (int i = 0; i < NG * NG; ++i) {
+        if (!isfinite(grid[i])) return AIM_ERR_RANGE;
+    }
+    rc = aim_scene_trace_plane_contours(sc, grid, org, u_ax, v_ax, span, levels, n_levels);
+    if (rc != AIM_OK || !negative_laplacian) return rc;
+    for (int i = 0; i < NG * NG; ++i) {
+        if (!isfinite(laplacian_grid[i])) return AIM_ERR_RANGE;
+        laplacian_grid[i] = -laplacian_grid[i];
+    }
+    return aim_scene_trace_plane_contours(negative_laplacian, laplacian_grid, org, u_ax, v_ax, span,
+                                         laplacian_levels, sizeof(laplacian_levels) / sizeof(laplacian_levels[0]));
+}
+
 static int32_t aim_scene_add_contours(aim_scene *sc, const aim_wfn *wfn)
 {
     double org[3], u_ax[3], v_ax[3];
     aim_scene_pick_plane(sc, org, u_ax, v_ax);
-    return aim_scene_add_plane_contours(sc, wfn, org, u_ax, v_ax, aim_scene_contour_span(sc, org, u_ax, v_ax),
+    return aim_scene_add_plane_contours(sc, NULL, wfn, org, u_ax, v_ax, aim_scene_contour_span(sc, org, u_ax, v_ax),
                        aim_scene_contour_levels, sizeof(aim_scene_contour_levels) / sizeof(aim_scene_contour_levels[0]));
 }
 
