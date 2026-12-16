@@ -9,7 +9,7 @@ An AIM test starts with a specified state and observable. It asks whether AIM fi
 Run `c_example_h2_iqa` for H~2~^&#43;^ at two bohr. The fixture puts one electron in the normalized sum of two identical Gaussian orbitals. Reflection about the midpoint fixes the interatomic surface (IAS) to the plane perpendicular to the bond axis. A gradient trajectory on that plane stays on it. The molecular graph should have two maxima joined through one bond critical point. In the notation `(n,b,r,c)` this is `(2,1,0,0)`, which gives an index sum of one.
 
 .Gradient paths and the separating surface. In the symmetric test the plane lies at the midpoint, where the normal derivative of the density vanishes.
-image::figures/basin-flow.{figure-format}[Two attractors with ascent paths on opposite sides of their shared interatomic surface]
+image::figures/basin-flow-symmetric.{figure-format}[Two attractors with ascent paths on opposite sides of their shared interatomic surface]
 
 By symmetry each half-space contains exactly half an electron. The energy has an independent check because the one-electron pair density vanishes. Evaluate the kinetic and nuclear attraction integrals for the two-Gaussian trial orbital and add the classical nuclear repulsion. Compare that total with the sum of the atomic IQA energies in the test output. The test requests an adaptive energy tolerance of latexmath:[10^{-6}] hartree per basin, prints the sum of the radial and angular error estimates, and requires raw energy closure within latexmath:[5\times10^{-6}] hartree. The benchmark uses the same trial orbital for both totals. A calculation with a larger basis could give a different energy while passing the same closure check.
 
@@ -18,8 +18,8 @@ By symmetry each half-space contains exactly half an electron. The energy has an
 `c_basins_h2o` and `c_basins_h2o_hosted` use a stored RHF/6-31G* wavefunction. From each O–H bond critical point the test traces the two uphill directions. One path must reach the oxygen attractor and the other must reach a hydrogen attractor. The hydrogen density maximum can be displaced from its nucleus. In a molecular graph, the paths join density attractors and the atom labels identify nearby nuclei.
 
 ifdef::aim-test-graph[]
-.AIM graph of the RHF/6-31G* water test input. Dark curves are bond paths, green points are bond critical points, and the shaded projections show the two interatomic surfaces. Blue contours and gray gradient traces show the density around them.
-image::{aim-test-graph}[Water molecular graph with O–H gradient paths and critical points]
+.Basin slice from the RHF/6-31G* water test input. Thick green curves trace the intersections of the two interatomic surfaces with the molecular plane. Shading fills the three basin cross-sections to the edge of the plotted window. Gray arrows show density ascent, dark curves trace the O–H bond paths, and green dots mark the bond critical points.
+image::{aim-test-graph}[Water basin cross-sections separated by thick interatomic surface curves, with gradient paths and critical points]
 endif::[]
 
 The closed-shell determinant supplies the electron pair density. AIM first contracts whole-space kinetic, nuclear attraction, Coulomb, exchange, and nuclear repulsion terms. Their total must agree with the stored PySCF energy within latexmath:[10^{-6}] hartree. AIM integrates the oxygen basin and one hydrogen basin, then uses the equivalent hydrogen's contribution to check the total. The population limit is latexmath:[10^{-4}] electrons. The regional energy must agree with both the AIM molecular energy and the PySCF reference within latexmath:[3\times10^{-3}] hartree. The regional-minus-molecular residual must also fit within the sum of the reported angular and radial energy estimates. One fixed mesh is run with two thread counts and compared bit for bit. This distinguishes quadrature error from changes in execution order.

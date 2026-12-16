@@ -1,18 +1,17 @@
-[[app-first-principles]]
-[appendix]
-== First Principles: Three Axioms for the Atom in a Molecule
+[[sec-first-principles]]
+=== First principles for the atom in a molecule
 
-This appendix summarizes the foundational derivation of the zero-flux boundary condition and selector hierarchy from three explicit axioms (`K1`–`K3`), matching the online reference page (`https://ericcbrown.com/AIM/first-principles/`).
+Three axioms (`K1`–`K3`) establish the variational setting for the zero-flux boundary condition and the selector hierarchy. https://ericcbrown.com/AIM/first-principles/[First-principles derivation]
 
 These axioms specify the variational representation used by this implementation. The selector conclusions apply under the assumptions stated in each argument. The manual also includes chemical descriptors and literature comparisons with their own definitions and evidence.
 
-=== Core Axioms (`K1`–`K3`)
+==== Core axioms (`K1`–`K3`)
 
 1. *K1 (The Law):* The system obeys the minimally coupled Dirac–Maxwell / Pauli–Schrödinger balance laws on every region latexmath:[\Omega], with all surface terms retained.
 2. *K2 (Regional Kinetic Positivity):* Every admissible open subsystem latexmath:[\Omega] carries a nonnegative regional kinetic energy latexmath:[T(\Omega) = \int_\Omega T\,dV \ge 0] on a named slice.
 3. *K3 (Amplitude Closure):* An atom is an open region latexmath:[\Omega] containing one attractor in its closure whose regional action is closed (zero boundary anomaly) under all local real amplitude rescalings latexmath:[\delta\psi = \varepsilon(\mathbf{r}, t)\psi], while remaining open to local latexmath:[U(1)] phase rotations (which measure particle-number and charge transfer latexmath:[\mathbf{j}\cdot\mathbf{n}]).
 
-=== Main Results
+==== Main results
 
 * *Kinetic Representative (`FP-06`, `FP-07`):* Among all divergence-equivalent kinetic densities latexmath:[T_\alpha = G + \alpha\Delta\rho], only the gradient kinetic density latexmath:[G = \frac{\hbar^2}{2m}|\mathbf{D}\psi|^2] satisfies `K2` on every open region (proved in Lean for arbitrary dimension latexmath:[d] in `positivity_forces_gradient_representative_nd`). Assuming no explicit dependence on external field vectors latexmath:[(\mathbf{E},\mathbf{B})] or spin densities beyond minimal coupling latexmath:[\mathbf{D}], `FP-07` restricts divergence shifts to latexmath:[\alpha\Delta\rho].
 * *Zero-Flux Boundary (`FP-08`, `FP-10`):* Under `K3`, the amplitude variation of the regional action built with latexmath:[G] yields the boundary integral latexmath:[-2\oint_{\partial\Omega}\varepsilon\,\mathbf{F}\cdot\mathbf{n}\,dS], where latexmath:[\mathbf{F}=-\frac{\hbar^2}{4m}\nabla\rho] is the dilation flux. Vanishing of the integral for all local real amplitudes latexmath:[\varepsilon] implies latexmath:[\nabla\rho\cdot\mathbf{n}=0] pointwise on smooth boundary patches.
@@ -20,7 +19,7 @@ These axioms specify the variational representation used by this implementation.
 * *Virial–Conformal Coincidence (`FP-21`):* In latexmath:[d] spatial dimensions, canceling the latexmath:[\Delta\rho] virial defect requires latexmath:[\alpha_d^{\mathrm{virial}} = \frac{1}{d-1}], whereas the Riemannian conformal coupling latexmath:[\xi_d = \frac{d-2}{4(d-1)}] gives latexmath:[4\xi_d = \frac{d-2}{d-1}]. They coincide if and only if latexmath:[d = 3].
 * *Dynamical Electromagnetism & Many-Body QED (`FP-32`, `FP-33`, `FP-43`):* Promoting latexmath:[(\Phi,\mathbf{A})] to dynamical Maxwell fields adds latexmath:[\mathcal{L}_{\mathrm{EM}} = (\mathbf{E}^2-\mathbf{B}^2)/8\pi \neq 0], and the Maxwell stress tensor is invertible wherever the field is non-null, so free-boundary field variation cannot select an atom. Many-electron Dirac–Coulomb wavefunctions additionally require non-local no-pair projection latexmath:[\Lambda_+] and normal ordering to avoid classical self-interaction.
 
-=== Selector Tier Summary
+==== Selector tier summary
 
 [cols="2,1,1,3",options="header"]
 |===
@@ -36,15 +35,15 @@ These axioms specify the variational representation used by this implementation.
 | Green
 | Preserve the oriented gradient lines and basin membership. Density observables still use latexmath:[\rho].
 
-| Four-component Dirac latexmath:[J^0 = \rho_u] on a named slice
+| Four-component Dirac latexmath:[J^{0} = \rho_u] on a named slice
 | 4 / 5
 | Yellow
-| `M1` open: `FP-26` cancels at first order; `FP-39` is argued via Pauli slice reduction, not all-orders 4-component. (Two-component Pauli latexmath:[\rho] is Green.)
+| `M1` remains open for the all-orders four-component variation. The first-order term cancels (`FP-26`) and the Pauli slice reduction supports the boundary condition (`FP-39`). The two-component Pauli density meets all five marks.
 
-| Spacetime latexmath:[J^0] worldtubes
+| Spacetime latexmath:[J^{0}] worldtubes
 | 4 / 5
 | Yellow
-| `M2` open (`FP-43`): moving boundary with dynamical Maxwell field.
+| `M2` remains open for regional closure when a moving boundary carries energy from a dynamical Maxwell field (`FP-43`). The matter action alone has no extra term from boundary motion (`FP-41`).
 
 | Scalar density latexmath:[\rho_S], proper density latexmath:[\rho_{\mathrm{prop}}], Noether current, ELF, MEP, Ehrenfest force
 | 1–3 / 5

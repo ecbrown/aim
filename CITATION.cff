@@ -3,7 +3,7 @@ message: "If you use libaim, please cite the AIM version you used."
 title: "AIM: Atoms in Molecules and Interacting Quantum Atoms in ISO C17"
 version: "0.0.1-dev"
 license: MIT
-url: "https://ecbrown.github.io/aim/"
+url: "https://ericcbrown.com/aim/"
 repository-code: "https://github.com/ecbrown/aim"
 authors:
   - family-names: Brown

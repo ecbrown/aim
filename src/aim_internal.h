@@ -911,6 +911,7 @@ AIM_INTERNAL int32_t aim_ias_solve_patch_source(
     aim_ias_patch_geometry *geom_out);
 
 AIM_INTERNAL void aim_ias_patch_geometry_free(aim_ias_patch_geometry *geom);
+AIM_INTERNAL int aim_scene_water_axes(const aim_scene *sc, double right[3], double up[3], double origin[3]);
 
 AIM_INTERNAL char *aim_wfx_read_file_buf(const char *path, size_t *len_out, int32_t *status_out);
 AIM_INTERNAL char *aim_wfx_read_raw_file_buf(const char *path, size_t *len_out, int32_t *status_out);

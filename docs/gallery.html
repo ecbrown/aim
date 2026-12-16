@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AIM molecular gallery</title>
+<link rel="canonical" href="https://ericcbrown.com/aim/gallery/">
 <style>
   :root { color-scheme:dark; --bg:#10242a; --panel:#183238; --edge:#325255; --ink:#f7f1e6; --muted:#bdcfca; --accent:#95e0cc; }
   * { box-sizing:border-box; }
@@ -222,7 +223,8 @@ class View {
   }
 }
 async function start() {
-  const response=await fetch('gallery.json');
+  const source=location.hostname==='ericcbrown.com'?'https://ftp.ericcbrown.com/pub/aim/latest/gallery/gallery.json':'gallery.json';
+  const response=await fetch(source);
   if(!response.ok) throw Error(`Data request returned ${response.status}`);
   const data=await response.json(), {water,tetrahedrane:tetra}=data;
   for(const plane of [...tetra.planes,water.plane]) plane.contours=contourSegments(plane);

@@ -9,26 +9,26 @@ static const char gemini_index[] =
     "ecbrown/aim is an ISO C17 library for real-space partitioning of quantum "
     "states and the calculation of atomic and interatomic properties.\n\n"
     "=> guide.gmi Read the AIM text guide\n"
-    "=> https://ecbrown.github.io/aim/playground.html Analyze WFX or WFN in your browser\n"
+    "=> https://ericcbrown.com/aim/playground.html Analyze WFX or WFN in your browser\n"
     "=> https://github.com/ecbrown/aim/tree/dev-0.0.1 Development source\n"
     "=> https://github.com/ecbrown/aim/blob/dev-0.0.1/docs/qc-contributing.md QC contributor guide\n"
-    "=> https://ecbrown.github.io/aim/manual/ Illustrated manual\n"
-    "=> https://ftp.ericcbrown.com/pub/aim/zoo/aim/tests/ AIM Test Zoo\n";
+    "=> https://ericcbrown.com/aim/manual/ Illustrated manual\n"
+    "=> https://ftp.ericcbrown.com/pub/aim/latest/zoo/aim/tests/ AIM Test Zoo\n";
 
 static const char gopher_index[] =
     "iAIM | Atoms in Molecules\t\n"
     "iecbrown/aim is an ISO C17 library for real-space partitioning of quantum\t\n"
     "istates and the calculation of atomic and interatomic properties.\t\n"
     "0Read the AIM text guide\t/aim/guide.txt\n"
-    "hAnalyze WFX or WFN in your browser\tURL:https://ecbrown.github.io/aim/playground.html\t"
+    "hAnalyze WFX or WFN in your browser\tURL:https://ericcbrown.com/aim/playground.html\t"
     "gopher.ericcbrown.com\t70\n"
     "hDevelopment source\tURL:https://github.com/ecbrown/aim/tree/dev-0.0.1\t"
     "gopher.ericcbrown.com\t70\n"
     "hQC contributor guide\tURL:https://github.com/ecbrown/aim/blob/dev-0.0.1/docs/qc-contributing.md\t"
     "gopher.ericcbrown.com\t70\n"
-    "hIllustrated manual\tURL:https://ecbrown.github.io/aim/manual/\t"
+    "hIllustrated manual\tURL:https://ericcbrown.com/aim/manual/\t"
     "gopher.ericcbrown.com\t70\n"
-    "hAIM Test Zoo\tURL:https://ftp.ericcbrown.com/pub/aim/zoo/aim/tests/\t"
+    "hAIM Test Zoo\tURL:https://ftp.ericcbrown.com/pub/aim/latest/zoo/aim/tests/\t"
     "gopher.ericcbrown.com\t70\n";
 
 static const char guide[] =

@@ -165,7 +165,7 @@ static double aim_scene_dot(const double x[3], const double y[3])
 }
 
 /* Camera axes only: horizontal H–H baseline and oxygen above it. */
-static int aim_scene_water_axes(const aim_scene *sc, double right[3], double up[3], double origin[3])
+AIM_INTERNAL int aim_scene_water_axes(const aim_scene *sc, double right[3], double up[3], double origin[3])
 {
     if (sc->n_atoms != 3) {
         return 0;

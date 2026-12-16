@@ -16,11 +16,12 @@
   bmark/.style={rectangle,rounded corners=.5pt,draw=orange,fill=orange,text=white,font=\bfseries\small,minimum size=7mm,inner sep=0pt},
   rmark/.style={diamond,aspect=1,draw=blue,fill=blue,text=white,font=\bfseries\small,minimum size=7mm,inner sep=0pt},
   cmark/.style={regular polygon,regular polygon sides=3,shape border rotate=0,draw=teal,fill=teal,text=white,font=\bfseries\small,minimum size=8mm,inner sep=0pt},
+  tablemark/.style={scale=.65},
   grid/.style={draw=ink!30,line width=.45pt},
   heading/.style={font=\bfseries}
 ]
 % Title and governing convention
-\node[anchor=west,font=\Large\bfseries] at (0,5.95) {Three-dimensional critical points};
+\node[anchor=west,font=\Large\bfseries] at (0,6.10) {Three-dimensional critical points};
 \node[anchor=west,align=left,font=\small] at (0,5.48)
   {Rank counts nonzero Hessian eigenvalues; signature is $n_+-n_-$.\\The sign tuples are ordered $\lambda_1\le\lambda_2\le\lambda_3$; nondegenerate 3D points have rank 3.};
 
@@ -39,25 +40,25 @@
 \node[heading,font=\scriptsize,align=center] at (6.15,\yHead) {signature};
 \node[heading,font=\scriptsize,align=center] at (7.65,\yHead) {Hessian signs};
 
-\node[nmark] at (0.41,\yOne) {N};
+\node[nmark,tablemark] at (0.41,\yOne) {N};
 \node[anchor=west] at (1.08,\yOne) {nuclear attractor};
 \node[anchor=west] at (5.05,\yOne) {3};
 \node[anchor=west] at (6.15,\yOne) {$-3$};
 \node[anchor=west] at (7.65,\yOne) {$\mathord{-}\mathord{-}\mathord{-}$};
 
-\node[bmark] at (0.41,\yTwo) {B};
+\node[bmark,tablemark] at (0.41,\yTwo) {B};
 \node[anchor=west] at (1.08,\yTwo) {bond critical point};
 \node[anchor=west] at (5.05,\yTwo) {3};
 \node[anchor=west] at (6.15,\yTwo) {$-1$};
 \node[anchor=west] at (7.65,\yTwo) {$\mathord{-}\mathord{-}\mathord{+}$};
 
-\node[rmark] at (0.41,\yThree) {R};
+\node[rmark,tablemark] at (0.41,\yThree) {R};
 \node[anchor=west] at (1.08,\yThree) {ring critical point};
 \node[anchor=west] at (5.05,\yThree) {3};
 \node[anchor=west] at (6.15,\yThree) {$+1$};
 \node[anchor=west] at (7.65,\yThree) {$\mathord{-}\mathord{+}\mathord{+}$};
 
-\node[cmark] at (0.41,\yFour) {C};
+\node[cmark,tablemark] at (0.41,\yFour) {C};
 \node[anchor=west] at (1.08,\yFour) {cage critical point};
 \node[anchor=west] at (5.05,\yFour) {3};
 \node[anchor=west] at (6.15,\yFour) {$+3$};

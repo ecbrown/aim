@@ -2,13 +2,13 @@
 
 Eric C. Brown, Ph.D. (`ecbrown`), credited as Eric Brown in the source notices.
 
-[Analyze a WFX or WFN file in your browser](https://ecbrown.github.io/aim/playground.html) to see its molecular graph and atomic basin properties and save an AIM-augmented WFX.
+[Analyze a WFX or WFN file in your browser](https://ericcbrown.com/aim/playground.html) to see its molecular graph and atomic basin properties and save an AIM-augmented WFX.
 
 Portable **ISO C17 (`libaim`, `hosted/{aim.h,aim.c}`)** library, CLI (`aim`), and binary **AIM HDF5 (`aim_h5 v1.0`, `.h5` / `.aimh5`)**, **AIM-WFX-3.0 (`.wfx`)**, **flexible `.xyz`**, and streaming **JSON (`aim.container.v1` / `aim.result.v1`)** toolchain for real-space atomic partitioning across molecular and periodic quantum chemistry.
 
-| [Water · scissoring and O insertion](https://ftp.ericcbrown.com/pub/aim/gallery/#water) | [Tetrahedrane · critical points and paths](https://ftp.ericcbrown.com/pub/aim/gallery/#tetrahedrane) |
+| [Water · scissoring and O insertion](https://ericcbrown.com/aim/gallery/#water) | [Tetrahedrane · critical points and paths](https://ericcbrown.com/aim/gallery/#tetrahedrane) |
 | :--: | :--: |
-| [<img src="https://ftp.ericcbrown.com/pub/aim/gallery/water.svg" width="400" alt="Computed water molecular graph and density contours">](https://ftp.ericcbrown.com/pub/aim/gallery/#water) | [<img src="https://ftp.ericcbrown.com/pub/aim/gallery/tetrahedrane.svg" width="400" alt="Computed tetrahedrane molecular graph and critical points">](https://ftp.ericcbrown.com/pub/aim/gallery/#tetrahedrane) |
+| [<img src="https://ftp.ericcbrown.com/pub/aim/latest/gallery/water.svg" width="400" alt="Computed water molecular graph and density contours">](https://ericcbrown.com/aim/gallery/#water) | [<img src="https://ftp.ericcbrown.com/pub/aim/latest/gallery/tetrahedrane.svg" width="400" alt="Computed tetrahedrane molecular graph and critical points">](https://ericcbrown.com/aim/gallery/#tetrahedrane) |
 | Rotate water as it bends, then watch the H–H bond path disappear along a model insertion. | Rotate the computed graph and toggle bond, ring and cage connections and density contours. |
 
 The `dev-0.0.1` preview makes the current tools available for practical use and [community feedback](https://github.com/ecbrown/aim/issues). For 0.0.1, AIM must process the first documented acceptance case for each of the thirteen selected quantum chemistry hosts. Each receipt identifies what the host computed and what AIM read and analyzed. Where a case provides a matching observable, AIM independently computes its molecular value and checks that the regional decomposition closes to the native result. Full host-suite campaigns follow on dedicated AIM integration branches and merge back into `master` as they are verified.
@@ -19,8 +19,8 @@ The QC exporters are useful on their own. Take a compatible molecular WFX to AIM
 
 Legacy QTAIM established the clamped-nucleus, non-relativistic Born–Oppenheimer scalar density zero-flux condition $\nabla\rho\cdot\mathbf{n}=0$. `aim` places regional stationary partitioning on field-variational footing across four-component relativistic Dirac–Maxwell densities ($J^0 = \psi^\dagger\psi$, Coulomb/Gaunt/Breit `IQA`), non-Born–Oppenheimer multicomponent systems (`MC-AIM` via $\Gamma_{\mathrm{MC}}$), persistent-homology superbasins (`/approx_density/persistence`), external and time-dependent electromagnetic fields, AIM-guided GASSCF active-space selection (`aim gasscf`), and periodic solids—treating the stationary Born–Oppenheimer limit as one well-verified limit within a unified variational formulation.
 
-- Dedicated manual, 59 standalone QC program guides, live WASM playground, and benchmark provenance live at **https://ecbrown.github.com/aim/** (`https://ecbrown.github.io/aim/`), with out-of-repo campaign archives hosted at `https://ftp.ericcbrown.com/pub/aim/`.
-- The [Gitea project](https://git.ericcbrown.com/ecbrown/aim) hosts the signed development branches, pull requests, and mirrored site source. The [asset site](https://ftp.ericcbrown.com/pub/aim/) serves the rendered manual, gallery, and test Zoo.
+- Dedicated manual, 59 standalone QC program guides, live WASM playground, and benchmark provenance are on [the AIM website](https://ericcbrown.com/aim/). GitHub and GitLab mirror the site.
+- The [Gitea project](https://git.ericcbrown.com/ecbrown/aim) hosts the signed development branches, pull requests, and mirrored site source. The [asset site](https://ftp.ericcbrown.com/pub/aim/) serves the manual PDF, wavefunction files, and test Zoo artifacts.
 - Foundational derivations, proofs, and theoretical discussions are maintained at [ecbrown/QTAIM](https://github.com/ecbrown/QTAIM) (`https://ericcbrown.com/QTAIM/`), with the full historical `QTAIM` source tree preserved on Gitea (`omarchy.tailbb2783.ts.net:ecbrown/QTAIM.git`) while GitHub and GitLab mirror the webpage edition cleanly.
 
 ## Quick Build & Verification

@@ -1852,7 +1852,7 @@ static void classify_qc_host(qc_prog_entry *e)
 
     if (strcmp(s, "dirac") == 0 || strcmp(s, "chronusq") == 0) {
         e->domain = "Four-Component / Exact Two-Component Relativistic Dirac--Maxwell";
-        e->rep = "Spinor / Quaternion Kramers pairs (`J^0 = rho_L + rho_S`, Coulomb/Gaunt/Breit)";
+        e->rep = "Spinor / Quaternion Kramers pairs (latexmath:[J^{0} = \\rho_L + \\rho_S], Coulomb/Gaunt/Breit)";
         e->workflow = "Retain all occupied large and small components. Select `J0_space` in the options passed to `aim_selector_source_create` and check total charge against the occupied spinors.";
     } else if (strcmp(s, "bagel") == 0 || strcmp(s, "pyscf") == 0) {
         e->domain = "Molecular electronic structure and four-component multireference methods";
@@ -2182,6 +2182,55 @@ static int generate_series(const char *out_dir, int require_both)
     return 0;
 }
 
+static int write_water_quickstart(const char *wfx, const char *project, const char *path)
+{
+    aim_wfn *state = aim_wfn_load_wfx(wfx, NULL);
+    if (!state) return 1;
+    double expected = aim_wfn_nelec(state);
+    aim_wfn_destroy(state);
+    aim_cp points[5];
+    aim_cp_search_report topology = {0};
+    aim_atom_result atoms[3];
+    aim_basin_error errors[3];
+    int32_t n_points = 0, n_basins = 0, has_iqa = 0;
+    if (!isfinite(expected) ||
+        aim_h5_read_topology(project, &n_points, 5, points, &topology) != AIM_OK || n_points != 5 ||
+        aim_h5_read_basins(project, &n_basins, &has_iqa, 3, atoms, errors) != AIM_OK ||
+        n_basins != 3 || has_iqa) return 1;
+    double total = 0, charge = 0;
+    for (int i = 0; i < n_basins; ++i) {
+        if (!isfinite(atoms[i].N) || !isfinite(atoms[i].q) ||
+            atoms[i].atom_index < 0 || atoms[i].atom_index >= 3 ||
+            (atoms[i].nuclear_charge != 1 && atoms[i].nuclear_charge != 8)) return 1;
+        total += atoms[i].N;
+        charge += atoms[i].q;
+    }
+    char input_hash[65], project_hash[65];
+    if (aim_sha256_file_hex(wfx, input_hash) != 0 || aim_sha256_file_hex(project, project_hash) != 0) return 1;
+    FILE *out = fopen(path, "wb");
+    if (!out) return 1;
+    fprintf(out, "AIM found *%d attractors and %d bond critical points*. The search found %d ring points and "
+            "%d cage points, giving an index sum of %d. The basin sum differs from the wavefunction’s "
+            "electron count of %.6f by *%+.3g electrons*.\n\n"
+            ".Atomic basin populations and charges from the quick-start run\n"
+            "[cols=\"1,1,1\",options=\"header\"]\n|===\n"
+            "| Atom | Basin population (electrons) | Net charge (elementary charges)\n",
+            (int)topology.counts_nbrc[0], (int)topology.counts_nbrc[1], (int)topology.counts_nbrc[2],
+            (int)topology.counts_nbrc[3], (int)topology.euler, expected, total - expected);
+    for (int a = 0; a < 3; ++a) {
+        for (int i = 0; i < n_basins; ++i) {
+            if (atoms[i].atom_index != a) continue;
+            fprintf(out, "| %s%d | %.6f | %+.6f\n", atoms[i].nuclear_charge == 8 ? "O" : "H",
+                    a + 1, atoms[i].N, atoms[i].q);
+        }
+    }
+    fprintf(out, "| *Sum* | *%.6f* | *%+.3g*\n|===\n\n"
+            "Input WFX SHA-256 `%s`. Result AIM-H5 SHA-256 `%s`.\n",
+            total, charge, input_hash, project_hash);
+    close_output(out, path);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 6 && strcmp(argv[1], "--test-inventory") == 0) {
@@ -2208,6 +2257,8 @@ int main(int argc, char **argv)
         return write_test_signoff(argv[2], argv[3], argv[4], argv[5], argv[6], argv[7]);
     if (argc == 4 && strcmp(argv[1], "--api-excerpt") == 0)
         return write_api_excerpt(argv[2], argv[3]);
+    if (argc == 5 && strcmp(argv[1], "--water-quickstart") == 0)
+        return write_water_quickstart(argv[2], argv[3], argv[4]);
     if (argc >= 4 && (strcmp(argv[1], "--source-lock") == 0 ||
                       strcmp(argv[1], "--verify-source-lock") == 0))
         return write_source_lock(argv[2], argv[3], argc - 4, argv + 4,
@@ -2511,9 +2562,9 @@ int main(int argc, char **argv)
     if (!fa) return 1;
     fprintf(fa, "[[app-qc-hosts]]\n"
                 "[appendix]\n"
-                "== Quantum Chemistry Program Appendices (`A1`–`A%d`, Strict Alphabetical Order)\n\n"
+                "== Quantum chemistry programs\n\n"
                 "All %d QC program entries match the alphabetically ordered `AIM_QC_*` registry in `cmake/aim_qc_programs.cmake`.\n\n",
-            n_progs, n_progs);
+            n_progs);
 
     for (int i = 0; i < n_progs; ++i) {
         const qc_prog_entry *e = &progs[i];
@@ -2522,14 +2573,14 @@ int main(int argc, char **argv)
         FILE *fg = fopen(g_path, "wb");
         if (!fg) { perror(g_path); return 1; }
         if (e->output_only) {
-            fprintf(fa, "[[app-qc-%s]]\n=== A%d. ReSpect (`%s`)\n\n"
+            fprintf(fa, "[[app-qc-%s]]\n=== ReSpect\n\n"
                         "* *Release scope:* planned local-output integration for `0.0.2+`.\n"
                         "* *Theory domain:* %s.\n"
                         "* *AIM workflow:* %s\n"
                         "* *Program and distribution:* %s[ReSpect program] and "
                         "https://respectprogram.org/download.html[license and downloads].\n"
                         "* *Standalone guide:* `aim-%s.html` / `aim-%s.pdf`\n\n",
-                    e->slug, i + 1, e->slug, e->domain, e->workflow, e->repo, e->slug, e->slug);
+                    e->slug, e->domain, e->workflow, e->repo, e->slug, e->slug);
             fprintf(fg, "= AIM integration roadmap for ReSpect (`%s`)\n\n"
                         "AIM registry SHA-256 `%s`. The `0.0.2+` roadmap covers local output from a licensed installation.\n\n"
                         "== Scientific scope\n\n%s. %s\n\n"
@@ -2542,14 +2593,14 @@ int main(int argc, char **argv)
             continue;
         }
         fprintf(fa, "[[app-qc-%s]]\n"
-                    "=== A%d. `%s` (`%s`)\n\n"
+                    "=== %s\n\n"
                     "* *CMake Toggle & Target:* `-D%s=ON` (`aim_qc_%s`, build type `RelWithDebInfo`)\n"
                     "* *Theory Domain:* %s\n"
                     "* *Field Representation:* %s\n"
                     "* *Visibility Policy:* %s\n"
                     "* *AIM Integration Workflow:* %s\n"
                     "* *Standalone Guide:* `aim-%s.html` / `aim-%s.pdf`\n\n",
-                e->slug, i + 1, e->repo, e->slug,
+                e->slug, e->repo,
                 e->opt, e->slug,
                 e->domain,
                 e->rep,
@@ -2616,6 +2667,7 @@ int main(int argc, char **argv)
         puts("Verified all generated provenance, tables, guide sources and scenes.");
         return 0;
     }
-    printf("GENERATED manual provenance, %d QC appendices, %d standalone guides, SVG/U3D/JS scenes.\n", n_progs, n_progs);
+    printf("GENERATED manual provenance, %d QC appendix sections, %d standalone guides, SVG/U3D/JS scenes.\n",
+           n_progs, n_progs);
     return 0;
 }

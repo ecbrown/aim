@@ -59,6 +59,7 @@ aim_manual_figure(library-workflow)
 aim_manual_figure(point-types)
 aim_manual_figure(density-floor)
 aim_manual_figure(basin-flow)
+aim_manual_figure(basin-flow-symmetric "${_manual}/figures/basin-flow.tex")
 aim_manual_figure(projective-primitives)
 aim_manual_figure(moving-surface)
 aim_manual_figure(launch-radii)
@@ -243,23 +244,78 @@ set(_example_jet "${_manual}/examples/density_jet.c")
 set(_manual_sources "${_manual}/index.adoc" "${_manual}/first-principles.adoc"
     "${_manual}/aim-tests.adoc" "${_test_inventory_adoc}" "${_neo_table}" "${_series_table}"
     "${_prov_tables}" "${_qc_appendices}")
+if(AIM_HDF5_FOUND)
+  set(_quickstart_dir "${_out}/quickstart-water")
+  set(_quickstart_input "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfx")
+  set(_quickstart_table "${_prov_dir}/quickstart-water.adoc")
+  add_custom_command(
+    OUTPUT "${_quickstart_table}" "${_quickstart_dir}/h2o.aimh5" "${_quickstart_dir}/h2o.wfx"
+           "${_quickstart_dir}/h2o.json" "${_quickstart_dir}/h2o.svg"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${_quickstart_dir}" "${_prov_dir}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_quickstart_input}" "${_quickstart_dir}/h2o.wfx"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f "${_quickstart_dir}/h2o.aimh5"
+    COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_cli>" run
+            "${_quickstart_dir}/h2o.wfx" --out-h5 "${_quickstart_dir}/h2o.aimh5"
+            --iqa off --ints 0 --json "${_quickstart_dir}/h2o.json" --cpus "${AIM_TEST_THREAD_COUNT}"
+    COMMAND "$<TARGET_FILE:aim_cli>" verify --audit "${_quickstart_dir}/h2o.aimh5"
+    COMMAND "$<TARGET_FILE:aim_cli>" scene "${_quickstart_dir}/h2o.aimh5" --format svg
+            --out "${_quickstart_dir}/h2o.svg" --title "Water RHF/6-31G*"
+    COMMAND "$<TARGET_FILE:aim_manual_gen>" --water-quickstart "${_quickstart_dir}/h2o.wfx"
+            "${_quickstart_dir}/h2o.aimh5" "${_quickstart_table}"
+    DEPENDS aim_cli aim_manual_gen "${_quickstart_input}"
+    COMMENT "Replaying the water quick start and generating its result table"
+    VERBATIM)
+  add_custom_target(aim_manual_quickstart DEPENDS "${_quickstart_table}")
+  set(_quickstart_attribute --attribute "aim-water-quickstart=${_quickstart_table}")
+  list(APPEND _manual_sources "${_quickstart_table}")
+endif()
 set(_test_graph_attribute)
-if(TARGET aim_test_zoo_fixtures AND AIM_RSVG_CONVERT)
-  set(_test_graph_source "${_test_zoo_root}/c_basins_h2o/molecular-graph.svg")
+if(AIM_RSVG_CONVERT)
+  set(_intro_graph_svg "${_figures}/h2o-intro.svg")
+  set(_intro_graph_pdf "${_figures}/h2o-intro.pdf")
+  set(_intro_graph_input "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfx")
+  add_custom_command(
+    OUTPUT "${_intro_graph_svg}" "${_intro_graph_pdf}"
+    COMMAND "$<TARGET_FILE:aim_gallery_gen>" --water-intro "${_intro_graph_input}" "${_intro_graph_svg}"
+    COMMAND "${AIM_RSVG_CONVERT}" -f pdf -o "${_intro_graph_pdf}" "${_intro_graph_svg}"
+    DEPENDS aim_gallery_gen "${_intro_graph_input}" "${AIM_RSVG_CONVERT}"
+    COMMENT "Plotting the same water density as contours and a molecular graph"
+    VERBATIM)
+  list(APPEND _figure_svgs "${_intro_graph_svg}")
+  list(APPEND _figure_pdfs "${_intro_graph_pdf}")
+  list(APPEND _test_graph_dependencies "${_intro_graph_svg}" "${_intro_graph_pdf}")
+  set(_intro_graph_attribute_option --attribute "aim-intro-graph=figures/h2o-intro.pdf")
+endif()
+if(AIM_RSVG_CONVERT)
   set(_test_graph_svg "${_figures}/h2o-test-graph.svg")
   set(_test_graph_pdf "${_figures}/h2o-test-graph.pdf")
+  set(_test_graph_input "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfx")
   add_custom_command(
     OUTPUT "${_test_graph_svg}" "${_test_graph_pdf}"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_test_graph_source}" "${_test_graph_svg}"
-    COMMAND "${AIM_RSVG_CONVERT}" -f pdf -o "${_test_graph_pdf}" "${_test_graph_source}"
-    DEPENDS aim_test_zoo_fixtures "${_test_graph_source}" "${AIM_RSVG_CONVERT}"
-    COMMENT "Preparing the C-generated water molecular graph for manual PDF and HTML"
+    COMMAND "$<TARGET_FILE:aim_gallery_gen>" --water-basins "${_test_graph_input}" "${_test_graph_svg}"
+    COMMAND "${AIM_RSVG_CONVERT}" -f pdf -o "${_test_graph_pdf}" "${_test_graph_svg}"
+    DEPENDS aim_gallery_gen "${_test_graph_input}" "${AIM_RSVG_CONVERT}"
+    COMMENT "Tracing the water basin boundaries and gradient paths for the manual"
     VERBATIM)
   list(APPEND _figure_svgs "${_test_graph_svg}")
   list(APPEND _figure_pdfs "${_test_graph_pdf}")
   list(APPEND _test_graph_dependencies "${_test_graph_svg}" "${_test_graph_pdf}")
   set(_test_graph_attribute "figures/h2o-test-graph.pdf")
   set(_test_graph_attribute_option --attribute "aim-test-graph=${_test_graph_attribute}")
+endif()
+if(AIM_HDF5_FOUND AND AIM_RSVG_CONVERT)
+  set(_quickstart_svg "${_figures}/h2o-quickstart.svg")
+  set(_quickstart_pdf "${_figures}/h2o-quickstart.pdf")
+  add_custom_command(
+    OUTPUT "${_quickstart_svg}" "${_quickstart_pdf}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_quickstart_dir}/h2o.svg" "${_quickstart_svg}"
+    COMMAND "${AIM_RSVG_CONVERT}" -f pdf -o "${_quickstart_pdf}" "${_quickstart_svg}"
+    DEPENDS "${_quickstart_dir}/h2o.svg" "${AIM_RSVG_CONVERT}"
+    VERBATIM)
+  list(APPEND _figure_svgs "${_quickstart_svg}")
+  list(APPEND _figure_pdfs "${_quickstart_pdf}")
+  list(APPEND _test_graph_dependencies "${_quickstart_svg}" "${_quickstart_pdf}")
+  list(APPEND _quickstart_attribute --attribute "aim-quickstart-graph=figures/h2o-quickstart.pdf")
 endif()
 add_custom_command(
   OUTPUT "${_docbook}"
@@ -271,7 +327,7 @@ add_custom_command(
           --attribute "aim-neo-comparison=${_neo_table}"
           --attribute "aim-series-table=${_series_table}"
           --attribute "aim-qc-appendices=${_qc_appendices}"
-          ${_test_graph_attribute_option}
+          ${_intro_graph_attribute_option} ${_test_graph_attribute_option} ${_quickstart_attribute}
           --out-file "${_docbook}.unchecked" "${_manual}/index.adoc"
   COMMAND "$<TARGET_FILE:aim_check_equations>" "${_docbook}.unchecked"
           ${_manual_sources}
@@ -297,15 +353,17 @@ if(NOT DEFINED AIM_MANUAL_PDF_INBOX)
 endif()
 set(_css "${_manual}/manual.css")
 set(_svg_filter "${_manual}/svg-figures.lua")
-set(_pandoc_flags --from=docbook --standalone --toc --number-sections)
+set(_appendices_filter "${_manual}/appendices.lua")
+set(_pandoc_flags --from=docbook --standalone --toc --number-sections
+                  "--lua-filter=${_appendices_filter}")
 
 add_custom_command(
   OUTPUT "${_latex}"
-  COMMAND "${AIM_PANDOC}" ${_pandoc_flags} --to=latex --top-level-division=chapter
+  COMMAND "${AIM_PANDOC}" ${_pandoc_flags} --to=latex --top-level-division=chapter --toc-depth=1
           --variable=documentclass=report --variable=geometry:margin=25mm --variable=fontsize=11pt
           "--lua-filter=${_latex_code}"
           "--include-in-header=${_font_setup}" "--output=${_latex}" "${_docbook}"
-  DEPENDS "${_docbook}" "${_font_setup}" "${_latex_code}" "${AIM_PANDOC}"
+  DEPENDS "${_docbook}" "${_font_setup}" "${_latex_code}" "${_appendices_filter}" "${AIM_PANDOC}"
   COMMENT "Generating the LaTeX edition"
   VERBATIM)
 add_custom_command(
@@ -327,7 +385,7 @@ add_custom_command(
           "--output=${_html}.unchecked" "${_docbook}"
   COMMAND "$<TARGET_FILE:aim_check_equations>" --html "${_docbook}" "${_html}.unchecked"
   COMMAND "${CMAKE_COMMAND}" -E rename "${_html}.unchecked" "${_html}"
-  DEPENDS "${_docbook}" ${_figure_svgs} "${_css}" "${_svg_filter}" "${AIM_PANDOC}"
+  DEPENDS "${_docbook}" ${_figure_svgs} "${_css}" "${_svg_filter}" "${_appendices_filter}" "${AIM_PANDOC}"
           aim_check_equations
   COMMENT "Building the standalone HTML edition with MathML and embedded vector figures"
   VERBATIM)
@@ -342,7 +400,8 @@ add_custom_command(
           "--lua-filter=${_context_math}"
           "--include-in-header=${_context_setup}" "--include-after-body=${_context_plate}"
           "--output=${_context_src}" "${_docbook}"
-  DEPENDS "${_docbook}" "${_context_setup}" "${_context_plate}" "${_context_math}" "${AIM_PANDOC}"
+  DEPENDS "${_docbook}" "${_context_setup}" "${_context_plate}" "${_context_math}"
+          "${_appendices_filter}" "${AIM_PANDOC}"
   COMMENT "Generating the ConTeXt edition and its native MetaPost plate"
   VERBATIM)
 add_custom_target(aim_manual_context_source DEPENDS "${_context_src}" ${_figure_pdfs})

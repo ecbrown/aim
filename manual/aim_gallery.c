@@ -343,14 +343,382 @@ done:
     return ok;
 }
 
+static void water_plot_point(FILE *out, const double xyz[3], const double origin[3],
+                             const double right[3], const double up[3], int panel)
+{
+    double delta[3] = {xyz[0] - origin[0], xyz[1] - origin[1], xyz[2] - origin[2]};
+    fprintf(out, "%.2f %.2f ", 260 + 520 * panel + 70 * dot(delta, right), 166 - 70 * dot(delta, up));
+}
+
+static int water_intro(aim_ctx *ctx, const char *input, const char *svg)
+{
+    aim_wfn *wfn = aim_wfn_load_wfx(input, NULL);
+    if (!wfn) return 0;
+    aim_scene sc;
+    int32_t rc = aim_scene_build(ctx, wfn, "Water RHF/6-31G*",
+                         AIM_SCENE_INCLUDE_CPS | AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_CONTOURS, &sc);
+    aim_wfn_destroy(wfn);
+    if (rc != AIM_OK) return 0;
+
+    double right[3], up[3], origin[3];
+    int n_bonds = 0, n_contours = 0;
+    for (int i = 0; i < sc.n_lines; ++i) {
+        if (sc.lines[i].kind == AIM_SCENE_LINE_BOND_PATH) ++n_bonds;
+        if (sc.lines[i].kind == AIM_SCENE_LINE_CONTOUR && sc.lines[i].level_val >= .01) ++n_contours;
+    }
+    if (n_bonds != 2 || sc.n_cps != 5 || n_contours == 0 ||
+        !aim_scene_water_axes(&sc, right, up, origin)) {
+        aim_scene_free(&sc);
+        return 0;
+    }
+    FILE *out = fopen(svg, "wb");
+    if (!out) {
+        aim_scene_free(&sc);
+        return 0;
+    }
+    fputs("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1040\" height=\"412\" viewBox=\"0 0 1040 412\">\n"
+          "<title>Water electron density and molecular graph</title>\n"
+          "<desc>Contours and paths computed from the same RHF/6-31G* density. Both panels show oxygen above two hydrogens.</desc>\n"
+          "<defs><clipPath id=\"contour-window\"><rect x=\"13\" y=\"42\" width=\"494\" height=\"325\"/></clipPath></defs>\n"
+          "<g fill=\"#fbfaf6\" stroke=\"#b4c6c0\">"
+          "<rect x=\"1\" y=\"1\" width=\"518\" height=\"410\" rx=\"11\"/>"
+          "<rect x=\"521\" y=\"1\" width=\"518\" height=\"410\" rx=\"11\"/></g>\n"
+          "<g fill=\"#142e35\" font-family=\"sans-serif\" font-size=\"23\" font-weight=\"bold\">"
+          "<text x=\"22\" y=\"33\">Electron-density contours</text>"
+          "<text x=\"542\" y=\"33\">Molecular graph</text></g>\n", out);
+    for (int panel = 0; panel < 2; ++panel) {
+        if (panel == 0) {
+            fputs("<g clip-path=\"url(#contour-window)\">"
+                  "<path fill=\"none\" stroke=\"#355b64\" stroke-width=\"1.45\" d=\"", out);
+        } else {
+            fputs("<path fill=\"none\" stroke=\"#19343a\" stroke-width=\"4\" stroke-linecap=\"round\" d=\"", out);
+        }
+        for (int32_t i = 0; i < sc.n_lines; ++i) {
+            const aim_scene_polyline *line = &sc.lines[i];
+            int draw = panel == 0 ? line->kind == AIM_SCENE_LINE_CONTOUR && line->level_val >= .01
+                                  : line->kind == AIM_SCENE_LINE_BOND_PATH;
+            if (!draw) continue;
+            for (int32_t j = 0; j < line->n_pts; ++j) {
+                fputc(j == 0 ? 'M' : 'L', out);
+                water_plot_point(out, sc.line_pts_xyz + 3 * (line->pt_offset + j), origin, right, up, panel);
+            }
+        }
+        fputs(panel == 0 ? "\"/></g>\n" : "\"/>\n", out);
+        if (panel == 1) {
+            for (int32_t a = 0; a < sc.n_atoms; ++a) {
+                int oxygen = sc.atom_Z[a] == 8;
+                fputs("<g transform=\"translate(", out);
+                water_plot_point(out, sc.atom_xyz + 3 * a, origin, right, up, panel);
+                fprintf(out, ")\"><circle r=\"%d\" fill=\"%s\" stroke=\"#7e655c\" stroke-width=\"1.7\"/>"
+                        "<text y=\"6\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"19\" "
+                        "font-weight=\"bold\" fill=\"#19343a\">%s</text></g>\n",
+                        oxygen ? 19 : 15, oxygen ? "#ed9d83" : "#faf4e7", oxygen ? "O" : "H");
+            }
+        }
+        for (int32_t i = 0; i < sc.n_cps; ++i) {
+            const aim_scene_cp *cp = &sc.cps[i];
+            if (cp->signature != -1) continue;
+            fputs("<g transform=\"translate(", out);
+            water_plot_point(out, cp->xyz, origin, right, up, panel);
+            fputs(")\"><circle r=\"5.5\" fill=\"#1f775e\" stroke=\"#fbfaf6\" stroke-width=\"1.1\"/></g>\n", out);
+        }
+    }
+    fputs("<g font-family=\"sans-serif\" font-size=\"16\" fill=\"#364e54\">"
+          "<text x=\"22\" y=\"393\">Contours from 0.01 to 2.5 e/bohr&#179;</text>"
+          "<circle cx=\"548\" cy=\"388\" r=\"5.5\" fill=\"#1f775e\"/>"
+          "<text x=\"562\" y=\"393\">Bond critical point</text>"
+          "<path stroke=\"#364e54\" stroke-width=\"2\" d=\"M899 389h70\"/>"
+          "<text x=\"977\" y=\"393\">1 bohr</text></g></svg>\n", out);
+    aim_scene_free(&sc);
+    int ok = !ferror(out);
+    if (fclose(out) != 0) ok = 0;
+    if (!ok) remove(svg);
+    return ok;
+}
+
+enum { BASIN_TRACE_CAPACITY = 2 * TRACE_POINTS + 5 };
+struct basin_path {
+    double points[BASIN_TRACE_CAPACITY][2];
+    int n;
+};
+
+struct water_slice {
+    double origin[3], right[3], up[3];
+};
+
+static const double water_frame_lo[2] = {-3.3, -2.7};
+static const double water_frame_hi[2] = { 3.3,  1.9};
+
+static void water_slice_project(const struct water_slice *slice, const double xyz[3], double p[2])
+{
+    double r[3];
+    for (int k = 0; k < 3; ++k) r[k] = xyz[k] - slice->origin[k];
+    p[0] = dot(r, slice->right);
+    p[1] = dot(r, slice->up);
+}
+
+static int water_slice_trace(const aim_density_source *source, const struct water_slice *slice,
+                             const double seed[3], struct basin_path *path)
+{
+    double xyz[3], scratch = 0;
+    double step = .026;
+    int32_t rejects = 0;
+    memcpy(xyz, seed, sizeof(xyz));
+    path->n = 1;
+    water_slice_project(slice, xyz, path->points[0]);
+    while (path->n < TRACE_POINTS) {
+        double next[3], p[2];
+        if (aim_topology_flow_advance(source, &scratch, xyz, -1, .085, &step,
+                                      &rejects, next, NULL) != AIM_OK) return 0;
+        water_slice_project(slice, next, p);
+        const double *prev = path->points[path->n - 1];
+        double stop = 1, wall = 0;
+        int hit = -1;
+        for (int k = 0; k < 2; ++k) {
+            if (p[k] >= water_frame_lo[k] && p[k] <= water_frame_hi[k]) continue;
+            double edge = (p[k] < water_frame_lo[k]) ? water_frame_lo[k] : water_frame_hi[k];
+            double t = (edge - prev[k]) / (p[k] - prev[k]);
+            if (t < stop) {
+                stop = t;
+                wall = edge;
+                hit = k;
+            }
+        }
+        if (hit >= 0) {
+            double *end = path->points[path->n++];
+            for (int k = 0; k < 2; ++k) end[k] = prev[k] + stop * (p[k] - prev[k]);
+            end[hit] = wall;
+            return 1;
+        }
+        memcpy(path->points[path->n++], p, sizeof(p));
+        for (int k = 0; k < 3; ++k)
+            xyz[k] = slice->origin[k] + p[0] * slice->right[k] + p[1] * slice->up[k];
+    }
+    return 0;
+}
+
+static int water_slice_ias(const aim_density_source *source, const struct water_slice *slice,
+                           const aim_scene_cp *cp, struct basin_path *ias)
+{
+    double h[9], rho, hv[3], hu[3];
+    if (field(source->user, cp->xyz, 2, NULL, &rho, NULL, h) != AIM_OK) return 0;
+    for (int k = 0; k < 3; ++k) {
+        hu[k] = dot(h + 3 * k, slice->right);
+        hv[k] = dot(h + 3 * k, slice->up);
+    }
+    const double theta = .5 * atan2(2 * dot(slice->right, hv), dot(slice->right, hu) - dot(slice->up, hv));
+    struct basin_path branches[2];
+    for (int side = 0; side < 2; ++side) {
+        double seed[3], sign = side ? 1e-5 : -1e-5;
+        for (int k = 0; k < 3; ++k) {
+            seed[k] = cp->xyz[k] + sign * (-sin(theta) * slice->right[k] + cos(theta) * slice->up[k]);
+        }
+        if (!water_slice_trace(source, slice, seed, &branches[side])) return 0;
+    }
+    ias->n = 0;
+    for (int i = branches[0].n - 1; i >= 0; --i) {
+        memcpy(ias->points[ias->n++], branches[0].points[i], sizeof(ias->points[0]));
+    }
+    water_slice_project(slice, cp->xyz, ias->points[ias->n++]);
+    memcpy(ias->points + ias->n, branches[1].points, (size_t)branches[1].n * sizeof(ias->points[0]));
+    ias->n += branches[1].n;
+    return 1;
+}
+
+static double water_frame_position(const double xy[2])
+{
+    double width = water_frame_hi[0] - water_frame_lo[0], height = water_frame_hi[1] - water_frame_lo[1];
+    if (xy[1] == water_frame_lo[1]) return (xy[0] - water_frame_lo[0]) / width;
+    if (xy[0] == water_frame_hi[0]) return 1 + (xy[1] - water_frame_lo[1]) / height;
+    if (xy[1] == water_frame_hi[1]) return 2 + (water_frame_hi[0] - xy[0]) / width;
+    return 3 + (water_frame_hi[1] - xy[1]) / height;
+}
+
+static int water_polygon_contains(const struct basin_path *polygon, const double point[2])
+{
+    int inside = 0;
+    for (int i = 0, j = polygon->n - 1; i < polygon->n; j = i++) {
+        const double *a = polygon->points[i], *b = polygon->points[j];
+        if ((a[1] > point[1]) == (b[1] > point[1])) continue;
+        if (point[0] < a[0] + (point[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])) inside = !inside;
+    }
+    return inside;
+}
+
+static int water_hydrogen_polygon(const struct basin_path *ias, const double hydrogen[2],
+                                  const double oxygen[2], struct basin_path *polygon)
+{
+    for (int reversed = 0; reversed < 2; ++reversed) {
+        polygon->n = ias->n;
+        for (int i = 0; i < ias->n; ++i) {
+            int src = reversed ? ias->n - 1 - i : i;
+            memcpy(polygon->points[i], ias->points[src], sizeof(polygon->points[i]));
+        }
+        double start = water_frame_position(polygon->points[polygon->n - 1]);
+        double end = water_frame_position(polygon->points[0]);
+        if (end <= start) end += 4;
+        for (int j = (int)start + 1; j < end; ++j) {
+            int corner = j % 4;
+            double *p = polygon->points[polygon->n++];
+            p[0] = (corner == 1 || corner == 2) ? water_frame_hi[0] : water_frame_lo[0];
+            p[1] = (corner >= 2) ? water_frame_hi[1] : water_frame_lo[1];
+        }
+        if (water_polygon_contains(polygon, hydrogen) && !water_polygon_contains(polygon, oxygen)) return 1;
+    }
+    return 0;
+}
+
+static void water_basin_point(FILE *out, const double xy[2])
+{
+    fprintf(out, "%.2f %.2f ", 320 + 83 * xy[0], 205 - 83 * xy[1]);
+}
+
+static void water_basin_path(FILE *out, const struct basin_path *path)
+{
+    for (int i = 0; i < path->n; ++i) {
+        fputc(i == 0 ? 'M' : 'L', out);
+        water_basin_point(out, path->points[i]);
+    }
+}
+
+static int water_basins(aim_ctx *ctx, const char *input, const char *svg)
+{
+    aim_wfn *wfn = aim_wfn_load_wfx(input, NULL);
+    if (!wfn) return 0;
+    aim_scene sc;
+    int32_t rc = aim_scene_build(ctx, wfn, "Water RHF/6-31G*",
+                         AIM_SCENE_INCLUDE_CPS | AIM_SCENE_INCLUDE_BONDS, &sc);
+    if (rc != AIM_OK) {
+        aim_wfn_destroy(wfn);
+        return 0;
+    }
+    const aim_density_source source = {.eval = field, .user = wfn};
+    struct water_slice slice;
+    struct basin_path ias[2], hbasin[2];
+    int n_ias = 0, ok = 0;
+    if (sc.n_cps != 5 || !aim_scene_water_axes(&sc, slice.right, slice.up, slice.origin)) goto done;
+    for (int32_t i = 0; i < sc.n_cps; ++i) {
+        const aim_scene_cp *cp = &sc.cps[i];
+        if (cp->signature != -1) continue;
+        double nearest = DBL_MAX, h[2], o[2] = {0, 0};
+        for (int32_t a = 0; a < sc.n_atoms; ++a) {
+            const double *atom = sc.atom_xyz + 3 * a;
+            double d = dist(cp->xyz, atom);
+            if (sc.atom_Z[a] == 1 && d < nearest) {
+                nearest = d;
+                water_slice_project(&slice, atom, h);
+            }
+        }
+        if (n_ias >= 2 || nearest == DBL_MAX || !water_slice_ias(&source, &slice, cp, &ias[n_ias]) ||
+            !water_hydrogen_polygon(&ias[n_ias], h, o, &hbasin[n_ias])) goto done;
+        ++n_ias;
+    }
+    if (n_ias != 2) goto done;
+    FILE *out = fopen(svg, "wb");
+    if (!out) goto done;
+    fputs("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"475\" viewBox=\"0 0 640 475\">\n"
+          "<title>Water basins and zero-flux boundaries in the molecular plane</title>\n"
+          "<defs><marker id=\"ascent\" viewBox=\"0 0 6 6\" refX=\"4.5\" refY=\"3\" "
+          "markerWidth=\"6\" markerHeight=\"6\" orient=\"auto\"><path d=\"M0 0L6 3L0 6Z\" fill=\"#6c8282\"/></marker></defs>\n"
+          "<rect width=\"640\" height=\"475\" fill=\"#fbfaf6\"/>"
+          "<g font-family=\"sans-serif\" fill=\"#19343a\"><text x=\"46\" y=\"30\" font-size=\"21\" font-weight=\"bold\">"
+          "Water basins in the molecular plane</text></g>\n"
+          "<rect x=\"46.1\" y=\"47.3\" width=\"547.8\" height=\"381.8\" fill=\"#d9ebe7\"/>\n", out);
+    for (int i = 0; i < n_ias; ++i) {
+        fputs("<path fill=\"#f2e8d3\" d=\"", out);
+        water_basin_path(out, &hbasin[i]);
+        fputs("Z\"/>\n", out);
+    }
+    int n_flow = 0;
+    fputs("<g fill=\"none\" stroke=\"#6c8282\" stroke-opacity=\".63\" stroke-width=\".8\">\n", out);
+    for (int32_t i = 0; i < sc.n_cps; ++i) {
+        const aim_scene_cp *cp = &sc.cps[i];
+        if (cp->signature != -3) continue;
+        for (int j = 0; j < 24; ++j) {
+            const double theta = (j + .29) * (AIM_TWO_PI / 24);
+            double seed[3];
+            for (int k = 0; k < 3; ++k) {
+                seed[k] = cp->xyz[k] + .12 * (cos(theta) * slice.right[k] + sin(theta) * slice.up[k]);
+            }
+            struct basin_path line;
+            (void)water_slice_trace(&source, &slice, seed, &line);
+            if (line.n < 5) continue;
+            ++n_flow;
+            fputs("<path d=\"", out);
+            water_basin_path(out, &line);
+            const int mid = line.n / 2;
+            fputs("\"/><path marker-end=\"url(#ascent)\" d=\"M", out);
+            water_basin_point(out, line.points[mid]);
+            fputc('L', out);
+            water_basin_point(out, line.points[mid - 1]);
+            fputs("\"/>\n", out);
+        }
+    }
+    fputs("</g><path fill=\"none\" stroke=\"#20343b\" stroke-width=\"2.4\" d=\"", out);
+    for (int32_t i = 0; i < sc.n_lines; ++i) {
+        const aim_scene_polyline *line = &sc.lines[i];
+        if (line->kind != AIM_SCENE_LINE_BOND_PATH) continue;
+        for (int32_t j = 0; j < line->n_pts; ++j) {
+            double p[2];
+            water_slice_project(&slice, sc.line_pts_xyz + 3 * (line->pt_offset + j), p);
+            fputc(j == 0 ? 'M' : 'L', out);
+            water_basin_point(out, p);
+        }
+    }
+    fputs("\"/><path fill=\"none\" stroke=\"#176752\" stroke-width=\"4.2\" d=\"", out);
+    for (int i = 0; i < n_ias; ++i) water_basin_path(out, &ias[i]);
+    fputs("\"/><rect x=\"46.1\" y=\"47.3\" width=\"547.8\" height=\"381.8\" fill=\"none\" stroke=\"#95adaa\"/>\n", out);
+    for (int32_t i = 0; i < sc.n_cps; ++i) {
+        const aim_scene_cp *cp = &sc.cps[i];
+        double p[2];
+        water_slice_project(&slice, cp->xyz, p);
+        fputs("<g transform=\"translate(", out);
+        water_basin_point(out, p);
+        if (cp->signature == -1) {
+            fputs(")\"><circle r=\"5.5\" fill=\"#176752\" stroke=\"white\" stroke-width=\"1.2\"/></g>\n", out);
+        } else {
+            const int oxygen = fabs(p[0]) < .3;
+            fprintf(out, ")\"><circle r=\"10\" fill=\"%s\" stroke=\"#294448\"/>"
+                    "<text y=\"4.4\" fill=\"#19343a\" font-family=\"sans-serif\" font-size=\"13\" "
+                    "text-anchor=\"middle\" font-weight=\"bold\">%s</text></g>\n",
+                    oxygen ? "#ed9d83" : "#faf4e7", oxygen ? "O" : "H");
+        }
+    }
+    fputs("<g font-family=\"sans-serif\" font-size=\"14\" fill=\"#364e54\">"
+          "<path stroke=\"#176752\" stroke-width=\"4.2\" d=\"M46 451h27\"/><text x=\"80\" y=\"456\">IAS</text>"
+          "<path stroke=\"#20343b\" stroke-width=\"2.4\" d=\"M153 451h27\"/>"
+          "<text x=\"187\" y=\"456\">Bond path</text>"
+          "<path stroke=\"#6c8282\" marker-end=\"url(#ascent)\" d=\"M283 451h27\"/>"
+          "<text x=\"317\" y=\"456\">Density ascent</text>"
+          "<path stroke=\"#364e54\" stroke-width=\"2\" d=\"M453 451h83\"/>"
+          "<text x=\"544\" y=\"456\">1 bohr</text></g></svg>\n", out);
+    ok = n_flow >= 60 && !ferror(out);
+    if (fclose(out) != 0) ok = 0;
+    if (!ok) remove(svg);
+    fprintf(stderr, "Water basin slice: %d IAS cuts reach the frame; %d gradient paths drawn.\n", n_ias, n_flow);
+done:
+    aim_scene_free(&sc);
+    aim_wfn_destroy(wfn);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 5) {
-        fputs("usage: aim_gallery_gen tetrahedrane.wfx gallery.json water.svg tetrahedrane.svg\n", stderr);
+    const int intro = argc == 4 && strcmp(argv[1], "--water-intro") == 0;
+    const int basins = argc == 4 && strcmp(argv[1], "--water-basins") == 0;
+    if (argc != 5 && !intro && !basins) {
+        fputs("usage: aim_gallery_gen tetrahedrane.wfx gallery.json water.svg tetrahedrane.svg\n"
+              "       aim_gallery_gen --water-intro water.wfx figure.svg\n"
+              "       aim_gallery_gen --water-basins water.wfx figure.svg\n", stderr);
         return EXIT_FAILURE;
     }
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 4);
     if (!ctx) return EXIT_FAILURE;
+    if (intro || basins) {
+        int ok = intro ? water_intro(ctx, argv[2], argv[3]) : water_basins(ctx, argv[2], argv[3]);
+        aim_ctx_destroy(ctx);
+        return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     FILE *out = fopen(argv[2], "w");
     if (!out) { perror(argv[2]); aim_ctx_destroy(ctx); return EXIT_FAILURE; }
     fputs("{\"tetrahedrane\":", out);
