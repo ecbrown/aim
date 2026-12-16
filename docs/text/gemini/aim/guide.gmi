@@ -37,9 +37,9 @@ Compatible molecular WFX exports are also usable in AIMAll, critic2,
 and Multiwfn. Keep the native archive for state identity, RDMs, and
 fields needed by a more detailed analysis.
 
-Release 0.0.1 requires the first documented standard DIRAC case. Other
-hosts are on the 0.0.2 and later roadmap. The contributor guide gives
-the clean-checkout commands.
+AIM 0.0.1 is a standalone library and CLI. External QC integrations are
+planned for the next release, 0.0.2, starting with standard DIRAC. The
+contributor guide gives the clean-checkout commands.
 CASSCF is the case with one active subspace and full configuration
 interaction within it. Keep the state and native molecular result so
 the independent AIM result and the basin sum can both be checked.
