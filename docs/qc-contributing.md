@@ -40,6 +40,18 @@ sh tools/qc_contributor.sh dirac --replay /absolute/path/to/state.wfx
 
 Open `result.json` and `result-audit.log` in the new receipt. Match the root, spin, symmetry and operator to the native result. For a supported observable, record the native value, the independently evaluated AIM molecular value, and the sum of the AIM regional terms. A native pass with no export is a coverage gap for AIM. A valid density export can support topology while an energy or other pair observable still needs the matching 2-RDM and operator data. See the [closure procedure](../HOST_SYNC_SPEC.md).
 
+## Use the export in another analyzer
+
+For a standard molecular WFX, pass the export straight from the solver to your analyzer. For example, critic2 accepts the following commands in its input file.
+
+```text
+molecule elemco-h2.wfx
+load elemco-h2.wfx
+auto
+```
+
+This was checked on the ElemCo.jl H₂ DF-HF export. critic2 found two attractors and one bond critical point. Multiwfn opened the same file and reported two electrons in a restricted closed-shell determinant. AIMAll documents WFX input. Choose a grid format for the receiving program when the source is a native periodic density, and preserve the original state and metadata alongside the export. [critic2 input manual](https://aoterodelaroza.github.io/critic2/manual/fields/) · [Multiwfn](https://doi.org/10.1063/5.0216272) · [AIMAll input manual](https://www.aim.tkgristmill.com/readme.html)
+
 ## Send back a test or a fix
 
 1. Fork [ecbrown/aim](https://github.com/ecbrown/aim). In the clone from the table, run `git switch -c fix/host-case-name` and commit your change. Push that branch to your fork and open a pull request against `ecbrown/aim:aim-HOST`, replacing `HOST` with the slug in the table.
