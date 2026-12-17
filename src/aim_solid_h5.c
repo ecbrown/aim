@@ -1985,10 +1985,15 @@ int32_t aim_h5_import_trexio(aim_ctx *ctx, const char *trexio_path, const char *
                         (!shfac || aim_all_finite(shfac, n_shfac)) && (!prfac || aim_all_finite(prfac, n_prfac)) &&
                         (!ao_nm || aim_all_finite(ao_nm, na_nm));
             int64_t expected_nao = 0;
+            int32_t max_sh_nc = 1;
             for (int32_t s = 0; s < nsh; ++s) {
-                if (sh_l[s] < 0 || sh_l[s] > 6 || sh_at[s] < 0 || sh_at[s] >= nat) layout_ok = 0;
+                if (sh_l[s] < 0 || sh_l[s] > AIM_MAX_ANGULAR_MOMENTUM || sh_at[s] < 0 || sh_at[s] >= nat) layout_ok = 0;
                 else if (rpower && n_power == (size_t)nsh && rpower[s] != 0) { layout_ok = 0; rc = AIM_ERR_UNSUPPORTED; }
-                else expected_nao += aim_shell_ncomp(sh_l[s], cart ? 1 : 0);
+                else {
+                    int32_t nc_s = aim_shell_ncomp(sh_l[s], cart ? 1 : 0);
+                    expected_nao += nc_s;
+                    if (nc_s > max_sh_nc) max_sh_nc = nc_s;
+                }
             }
             for (int32_t p = 0; p < nprim; ++p) {
                 if (pr_si[p] < 0 || pr_si[p] >= nsh) layout_ok = 0;
@@ -2009,15 +2014,20 @@ int32_t aim_h5_import_trexio(aim_ctx *ctx, const char *trexio_path, const char *
                 }
             }
             /* Map TREXIO AO indices into aim_wfn_create_gto order and normalize against solid harmonics */
+            int32_t *sh_tmp = (int32_t *)malloc(5u * (size_t)max_sh_nc * sizeof(int32_t));
+            if (!sh_tmp) { rc = AIM_ERR_NOMEM; goto trexio_cleanup; }
+            int32_t *perm = sh_tmp;
+            int32_t *tr_shell_aos = sh_tmp + (size_t)max_sh_nc;
+            int32_t *cart_lx = sh_tmp + 2u * (size_t)max_sh_nc;
+            int32_t *cart_ly = sh_tmp + 3u * (size_t)max_sh_nc;
+            int32_t *cart_lz = sh_tmp + 4u * (size_t)max_sh_nc;
             int32_t ao_base = 0;
             for (int32_t s = 0; s < nsh; ++s) {
                 int32_t l = sh_l[s];
                 int32_t nc = aim_shell_ncomp(l, cart ? 1 : 0);
-                int32_t perm[28];
                 aim_solid_trexio_perm_to_aim(l, cart ? 1 : 0, perm);
                 const double sph_norm_ref = (cart == 0) ? sqrt((2.0 * (double)l + 1.0) / (4.0 * aim_solid_pi()))
                                                         : ((l <= 1) ? sqrt((2.0 * (double)l + 1.0) / (4.0 * aim_solid_pi())) : 1.0);
-                int32_t tr_shell_aos[28];
                 int32_t n_found = 0;
                 if (ao_sh && na_sh == (size_t)nao) {
                     for (int32_t mu = 0; mu < nao && n_found < nc; ++mu) {
@@ -2026,9 +2036,8 @@ int32_t aim_h5_import_trexio(aim_ctx *ctx, const char *trexio_path, const char *
                 } else {
                     for (int32_t c = 0; c < nc && ao_base + c < nao; ++c) tr_shell_aos[n_found++] = ao_base + c;
                 }
-                if (n_found != nc) goto trexio_cleanup;
+                if (n_found != nc) { free(sh_tmp); goto trexio_cleanup; }
                 {
-                    int32_t cart_lx[28], cart_ly[28], cart_lz[28];
                     if (cart) {
                         int32_t idx_c = 0;
                         for (int32_t ix = l; ix >= 0; --ix) {
@@ -2066,6 +2075,7 @@ int32_t aim_h5_import_trexio(aim_ctx *ctx, const char *trexio_path, const char *
                 }
                 ao_base += nc;
             }
+            free(sh_tmp);
             aim_wfn *wfn = aim_wfn_create_gto(
                 nat, nuc_z, nuc_xyz, nsh, sh_at, sh_l, sh_np, ex_ord, cf_ord,
                 cart ? 1 : 0, native ? 0 : 1, nmo, mo_oc, C_reord);

@@ -1215,7 +1215,7 @@ static void test_incomplete(aim_ctx *ctx)
         CHECK(l && bad_l, "prepare the invalid angular momentum fixture");
         if (l && bad_l) {
             memcpy(bad_l, occ, len + 1);
-            memcpy(bad_l + (l - occ) + sizeof(label) - 1, "\n 9 ", 4);
+            memcpy(bad_l + (l - occ) + sizeof(label) - 1, "\n17 ", 4);
             check_refused(bad_l, NULL, NULL, NULL, "angular momentum out of range");
         }
         free(bad_l);

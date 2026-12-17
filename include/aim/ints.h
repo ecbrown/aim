@@ -31,7 +31,7 @@ AIM_API int32_t aim_md_int2e_full(
 
 /* Shell-based integral handle. AOs sharing a centre, an angular momentum and an exponent list form a shell; the
  * handle holds the Hermite expansion of every primitive pair (memory O(nao^2)) and is read-only after creation, so
- * one handle may serve concurrent calls. Returns NULL for l > 8 or on allocation failure. */
+ * one handle may serve concurrent calls. Returns NULL for l > AIM_MAX_ANGULAR_MOMENTUM or on allocation failure. */
 typedef struct aim_ints aim_ints;
 
 /* Screening threshold tau (hartree). A shell quartet is skipped when its Cauchy-Schwarz bound Q_ab Q_cd (J/K builds:

@@ -37,56 +37,60 @@
  * Real solid harmonics as polynomials in x, y, z, with their first and second derivatives, as sparse rows         *
  * ------------------------------------------------------------------------------------------------------------ */
 
-static inline int aim_mad_pidx(int a, int b, int c) { return (a * AIM_MAD_EXPS + b) * AIM_MAD_EXPS + c; }
+static inline int aim_mad_pidx(int exps, int a, int b, int c) { return (a * exps + b) * exps + c; }
 
-static void aim_mad_poly_clear(double *p) { memset(p, 0, (size_t)AIM_MAD_NPOLY * sizeof(double)); }
+static void aim_mad_poly_clear(int exps, double *p)
+{
+    size_t np = (size_t)exps * (size_t)exps * (size_t)exps;
+    memset(p, 0, np * sizeof(double));
+}
 
 /* out += s * in * x_axis */
-static void aim_mad_poly_add_shift(double *out, double s, const double *in, int axis)
+static void aim_mad_poly_add_shift(int exps, double *out, double s, const double *in, int axis)
 {
-    for (int a = 0; a < AIM_MAD_EXPS; ++a) {
-        for (int b = 0; b < AIM_MAD_EXPS; ++b) {
-            for (int c = 0; c < AIM_MAD_EXPS; ++c) {
-                double v = in[aim_mad_pidx(a, b, c)];
+    for (int a = 0; a < exps; ++a) {
+        for (int b = 0; b < exps; ++b) {
+            for (int c = 0; c < exps; ++c) {
+                double v = in[aim_mad_pidx(exps, a, b, c)];
                 if (v == 0.0) continue;
                 int e[3] = {a, b, c};
-                if (++e[axis] >= AIM_MAD_EXPS) continue; /* degree <= 8 is all that is asked for */
-                out[aim_mad_pidx(e[0], e[1], e[2])] += s * v;
+                if (++e[axis] >= exps) continue;
+                out[aim_mad_pidx(exps, e[0], e[1], e[2])] += s * v;
             }
         }
     }
 }
 
 /* out += s * in * (x^2 + y^2 + z^2) */
-static void aim_mad_poly_add_r2(double *out, double s, const double *in)
+static void aim_mad_poly_add_r2(int exps, double *out, double s, const double *in)
 {
-    for (int a = 0; a < AIM_MAD_EXPS; ++a) {
-        for (int b = 0; b < AIM_MAD_EXPS; ++b) {
-            for (int c = 0; c < AIM_MAD_EXPS; ++c) {
-                double v = in[aim_mad_pidx(a, b, c)];
+    for (int a = 0; a < exps; ++a) {
+        for (int b = 0; b < exps; ++b) {
+            for (int c = 0; c < exps; ++c) {
+                double v = in[aim_mad_pidx(exps, a, b, c)];
                 if (v == 0.0) continue;
-                if (a + 2 < AIM_MAD_EXPS) out[aim_mad_pidx(a + 2, b, c)] += s * v;
-                if (b + 2 < AIM_MAD_EXPS) out[aim_mad_pidx(a, b + 2, c)] += s * v;
-                if (c + 2 < AIM_MAD_EXPS) out[aim_mad_pidx(a, b, c + 2)] += s * v;
+                if (a + 2 < exps) out[aim_mad_pidx(exps, a + 2, b, c)] += s * v;
+                if (b + 2 < exps) out[aim_mad_pidx(exps, a, b + 2, c)] += s * v;
+                if (c + 2 < exps) out[aim_mad_pidx(exps, a, b, c + 2)] += s * v;
             }
         }
     }
 }
 
-/* out = p * q (both of low degree) */
-static void aim_mad_poly_mul(double *out, const double *p, const double *q)
+/* out = p * q */
+static void aim_mad_poly_mul(int exps, double *out, const double *p, const double *q)
 {
-    aim_mad_poly_clear(out);
-    for (int a = 0; a < AIM_MAD_EXPS; ++a) {
-        for (int b = 0; b < AIM_MAD_EXPS; ++b) {
-            for (int c = 0; c < AIM_MAD_EXPS; ++c) {
-                double v = p[aim_mad_pidx(a, b, c)];
+    aim_mad_poly_clear(exps, out);
+    for (int a = 0; a < exps; ++a) {
+        for (int b = 0; b < exps; ++b) {
+            for (int c = 0; c < exps; ++c) {
+                double v = p[aim_mad_pidx(exps, a, b, c)];
                 if (v == 0.0) continue;
-                for (int d = 0; d + a < AIM_MAD_EXPS; ++d) {
-                    for (int e = 0; e + b < AIM_MAD_EXPS; ++e) {
-                        for (int f = 0; f + c < AIM_MAD_EXPS; ++f) {
-                            double w = q[aim_mad_pidx(d, e, f)];
-                            if (w != 0.0) out[aim_mad_pidx(a + d, b + e, c + f)] += v * w;
+                for (int d = 0; d + a < exps; ++d) {
+                    for (int e = 0; e + b < exps; ++e) {
+                        for (int f = 0; f + c < exps; ++f) {
+                            double w = q[aim_mad_pidx(exps, d, e, f)];
+                            if (w != 0.0) out[aim_mad_pidx(exps, a + d, b + e, c + f)] += v * w;
                         }
                     }
                 }
@@ -95,18 +99,18 @@ static void aim_mad_poly_mul(double *out, const double *p, const double *q)
     }
 }
 
-static void aim_mad_poly_deriv(double *out, const double *in, int axis)
+static void aim_mad_poly_deriv(int exps, double *out, const double *in, int axis)
 {
-    aim_mad_poly_clear(out);
-    for (int a = 0; a < AIM_MAD_EXPS; ++a) {
-        for (int b = 0; b < AIM_MAD_EXPS; ++b) {
-            for (int c = 0; c < AIM_MAD_EXPS; ++c) {
-                double v = in[aim_mad_pidx(a, b, c)];
+    aim_mad_poly_clear(exps, out);
+    for (int a = 0; a < exps; ++a) {
+        for (int b = 0; b < exps; ++b) {
+            for (int c = 0; c < exps; ++c) {
+                double v = in[aim_mad_pidx(exps, a, b, c)];
                 int e[3] = {a, b, c};
                 if (v == 0.0 || e[axis] == 0) continue;
                 double k = (double)e[axis];
                 --e[axis];
-                out[aim_mad_pidx(e[0], e[1], e[2])] += k * v;
+                out[aim_mad_pidx(exps, e[0], e[1], e[2])] += k * v;
             }
         }
     }
@@ -143,7 +147,8 @@ static void aim_mad_rows_add(aim_mad_rows *r, int32_t m, double v)
 static int32_t aim_mad_tables(aim_multipole_approx_density *c, int32_t lmax)
 {
     static const int pairs[6][2] = {{0, 0}, {0, 1}, {0, 2}, {1, 1}, {1, 2}, {2, 2}};
-    const size_t np = AIM_MAD_NPOLY;
+    const int exps = lmax + 1;
+    const size_t np = (size_t)exps * (size_t)exps * (size_t)exps;
     const int32_t nmon = (lmax + 1) * (lmax + 2) * (lmax + 3) / 6;
     const int32_t nlm = (lmax + 1) * (lmax + 1);
     /* (x + i y)^m for m <= lmax, then 3 work polynomials for Q, the product, and S with its ten rows */
@@ -164,7 +169,7 @@ static int32_t aim_mad_tables(aim_multipole_approx_density *c, int32_t lmax)
                 c->mon[3 * k] = a;
                 c->mon[3 * k + 1] = b;
                 c->mon[3 * k + 2] = cc;
-                midx[aim_mad_pidx(a, b, cc)] = k++;
+                midx[aim_mad_pidx(exps, a, b, cc)] = k++;
             }
         }
     }
@@ -176,14 +181,14 @@ static int32_t aim_mad_tables(aim_multipole_approx_density *c, int32_t lmax)
                      pool + (size_t)(2 * (lmax + 1) + 2) * np};
     double *prod = pool + (size_t)(2 * (lmax + 1) + 3) * np;
     double *dp = pool + (size_t)(2 * (lmax + 1) + 4) * np; /* S, Sx, Sy, Sz, Sxx, Sxy, Sxz, Syy, Syz, Szz */
-    re[aim_mad_pidx(0, 0, 0)] = 1.0;
+    re[aim_mad_pidx(exps, 0, 0, 0)] = 1.0;
     for (int m = 1; m <= lmax; ++m) {
         double *rn = re + (size_t)m * np, *in = im + (size_t)m * np;
         const double *r0 = re + (size_t)(m - 1) * np, *i0 = im + (size_t)(m - 1) * np;
-        aim_mad_poly_add_shift(rn, 1.0, r0, 0);
-        aim_mad_poly_add_shift(rn, -1.0, i0, 1);
-        aim_mad_poly_add_shift(in, 1.0, r0, 1);
-        aim_mad_poly_add_shift(in, 1.0, i0, 0);
+        aim_mad_poly_add_shift(exps, rn, 1.0, r0, 0);
+        aim_mad_poly_add_shift(exps, rn, -1.0, i0, 1);
+        aim_mad_poly_add_shift(exps, in, 1.0, r0, 1);
+        aim_mad_poly_add_shift(exps, in, 1.0, i0, 0);
     }
     aim_mad_rows rows = {NULL, NULL, 0, 0, 0};
     int32_t row = 0;
@@ -194,34 +199,34 @@ static int32_t aim_mad_tables(aim_multipole_approx_density *c, int32_t lmax)
             /* Q_ll^am for ll = am .. l, each in the buffer (ll - am) mod 3 */
             double df = 1.0;
             for (int j = 1; j <= 2 * am - 1; j += 2) df *= (double)j;
-            aim_mad_poly_clear(qb[0]);
-            qb[0][aim_mad_pidx(0, 0, 0)] = df;
+            aim_mad_poly_clear(exps, qb[0]);
+            qb[0][aim_mad_pidx(exps, 0, 0, 0)] = df;
             if (l > am) {
-                aim_mad_poly_clear(qb[1]);
-                aim_mad_poly_add_shift(qb[1], (double)(2 * am + 1), qb[0], 2);
+                aim_mad_poly_clear(exps, qb[1]);
+                aim_mad_poly_add_shift(exps, qb[1], (double)(2 * am + 1), qb[0], 2);
             }
             for (int ll = am + 2; ll <= l; ++ll) {
                 double *o = qb[(ll - am) % 3], *b1 = qb[(ll - 1 - am) % 3], *a1 = qb[(ll - 2 - am) % 3];
-                aim_mad_poly_clear(o);
-                aim_mad_poly_add_shift(o, (double)(2 * ll - 1) / (double)(ll - am), b1, 2);
-                aim_mad_poly_add_r2(o, -(double)(ll + am - 1) / (double)(ll - am), a1);
+                aim_mad_poly_clear(exps, o);
+                aim_mad_poly_add_shift(exps, o, (double)(2 * ll - 1) / (double)(ll - am), b1, 2);
+                aim_mad_poly_add_r2(exps, o, -(double)(ll + am - 1) / (double)(ll - am), a1);
             }
             const double *ang = ((m >= 0) ? re : im) + (size_t)am * np;
-            aim_mad_poly_mul(prod, qb[(l - am) % 3], ang);
+            aim_mad_poly_mul(exps, prod, qb[(l - am) % 3], ang);
             double fac = 1.0;
             for (int j = l - am + 1; j <= l + am; ++j) fac /= (double)j; /* (l - |m|)! / (l + |m|)! */
             const double nrm = sqrt((double)(2 * l + 1) / (4.0 * AIM_PI) * fac) * (m != 0 ? sqrt(2.0) : 1.0);
             for (size_t e = 0; e < np; ++e) dp[e] = nrm * prod[e];
             double *d1[3] = {dp + np, dp + 2 * np, dp + 3 * np};
-            for (int ax = 0; ax < 3; ++ax) aim_mad_poly_deriv(d1[ax], dp, ax);
-            for (int h = 0; h < 6; ++h) aim_mad_poly_deriv(dp + (size_t)(4 + h) * np, d1[pairs[h][0]], pairs[h][1]);
+            for (int ax = 0; ax < 3; ++ax) aim_mad_poly_deriv(exps, d1[ax], dp, ax);
+            for (int h = 0; h < 6; ++h) aim_mad_poly_deriv(exps, dp + (size_t)(4 + h) * np, d1[pairs[h][0]], pairs[h][1]);
             for (int d = 0; d < 10; ++d) {
                 const double *p = dp + (size_t)d * np;
-                for (int a = 0; a < AIM_MAD_EXPS; ++a) {
-                    for (int b = 0; b < AIM_MAD_EXPS; ++b) {
-                        for (int cc = 0; cc < AIM_MAD_EXPS; ++cc) {
-                            double v = p[aim_mad_pidx(a, b, cc)];
-                            if (v != 0.0) aim_mad_rows_add(&rows, midx[aim_mad_pidx(a, b, cc)], v);
+                for (int a = 0; a < exps; ++a) {
+                    for (int b = 0; b < exps; ++b) {
+                        for (int cc = 0; cc < exps; ++cc) {
+                            double v = p[aim_mad_pidx(exps, a, b, cc)];
+                            if (v != 0.0) aim_mad_rows_add(&rows, midx[aim_mad_pidx(exps, a, b, cc)], v);
                         }
                     }
                 }
@@ -676,6 +681,7 @@ static void aim_mad_sample_worker(aim_int begin, aim_int end, int32_t tid, void 
 
 typedef struct aim_mad_spec {
     int32_t       lmax;
+    int32_t       max_rnodes;
     double        ratio;     /* ratio of consecutive radial nodes */
     double        rho_floor;
     double        margin;
@@ -768,7 +774,8 @@ static aim_multipole_approx_density *aim_mad_build(aim_ctx *ctx, const aim_densi
             nn = (double)AIM_MAD_MIN_RNODES;
             q = pow(rmax / rmin, 1.0 / (nn - 1.0));
         }
-        if (nn > (double)AIM_MAD_MAX_RNODES) { rc = AIM_ERR_RANGE; goto fail; }
+        int32_t max_rnodes = sp->max_rnodes > 0 ? sp->max_rnodes : AIM_MAD_MAX_RNODES;
+        if (nn > (double)max_rnodes) { rc = AIM_ERR_RANGE; goto fail; }
         n_max_a[A] = (int32_t)nn;
         ratio_a[A] = q;
         rmax_a[A] = rmax;
@@ -920,14 +927,33 @@ fail:
  * Public builders                                                                                                  *
  * ------------------------------------------------------------------------------------------------------------ */
 
-static int32_t aim_mad_spec_from_options(const aim_multipole_approx_density_options *o, aim_mad_spec *sp)
+static int32_t aim_mad_spec_from_options(const aim_ctx *ctx, const aim_multipole_approx_density_options *o, aim_mad_spec *sp)
 {
     memset(sp, 0, sizeof(*sp));
-    sp->lmax = (o && o->lmax > 0) ? o->lmax : 0;
-    if (sp->lmax > AIM_MAD_LMAX_MAX) return AIM_ERR_ARG;
+    if (o && o->lmax > 0) {
+        sp->lmax = o->lmax;
+    } else if (aim_ctx_param_is_set_key(ctx, "mad.lmax")) {
+        sp->lmax = (int32_t)aim_ctx_param_i64_or(ctx, "mad.lmax", 0);
+    } else {
+        sp->lmax = 0;
+    }
+    if (sp->lmax < 0 || sp->lmax > AIM_MAD_LMAX_MAX) return AIM_ERR_ARG;
+    sp->max_rnodes = (int32_t)aim_ctx_param_i64_or(ctx, "mad.max_rnodes", AIM_MAD_MAX_RNODES);
     sp->ratio = (o && o->radial_ratio > 0.0) ? o->radial_ratio : aim_mad_default_ratio(sp->lmax);
-    sp->rho_floor = (o && o->rho_floor > 0.0) ? o->rho_floor : AIM_MAD_RHO_FLOOR;
-    sp->margin = (o && o->box_margin > 0.0) ? o->box_margin : AIM_MAD_BOX_MARGIN;
+    if (o && o->rho_floor > 0.0) {
+        sp->rho_floor = o->rho_floor;
+    } else if (aim_ctx_param_is_set_key(ctx, "mad.rho_floor")) {
+        sp->rho_floor = aim_ctx_param_f64_or(ctx, "mad.rho_floor", AIM_MAD_RHO_FLOOR);
+    } else {
+        sp->rho_floor = AIM_MAD_RHO_FLOOR;
+    }
+    if (o && o->box_margin > 0.0) {
+        sp->margin = o->box_margin;
+    } else if (aim_ctx_param_is_set_key(ctx, "mad.box_margin")) {
+        sp->margin = aim_ctx_param_f64_or(ctx, "mad.box_margin", AIM_MAD_BOX_MARGIN);
+    } else {
+        sp->margin = AIM_MAD_BOX_MARGIN;
+    }
     if (!(sp->ratio > 1.0 && sp->ratio <= 4.0) || !isfinite(sp->rho_floor) || !isfinite(sp->margin)) return AIM_ERR_ARG;
     return AIM_OK;
 }
@@ -951,7 +977,7 @@ aim_multipole_approx_density *aim_multipole_approx_density_build_source(aim_ctx 
     if (!status_out) status_out = &dummy;
     aim_mad_spec sp;
     int32_t rc = aim_mad_check_source(source);
-    if (rc == AIM_OK) rc = aim_mad_spec_from_options(options, &sp);
+    if (rc == AIM_OK) rc = aim_mad_spec_from_options(ctx, options, &sp);
     if (rc != AIM_OK) {
         *status_out = rc;
         return NULL;
@@ -990,7 +1016,7 @@ aim_multipole_approx_density *aim_multipole_approx_density_build_wfn(aim_ctx *ct
     int64_t n_eval = 0;
     if (!status_out) status_out = &dummy;
     aim_mad_spec sp;
-    int32_t rc = (wfn && wfn->n_atoms >= 1) ? aim_mad_spec_from_options(options, &sp) : AIM_ERR_ARG;
+    int32_t rc = (wfn && wfn->n_atoms >= 1) ? aim_mad_spec_from_options(ctx, options, &sp) : AIM_ERR_ARG;
     if (rc != AIM_OK) {
         *status_out = rc;
         return NULL;
@@ -1648,7 +1674,7 @@ static int32_t aim_mad_search_with_approx(aim_ctx *ctx, const aim_density_source
     aim_mad_spec sp;
     memset(&sp, 0, sizeof(sp));
     if (!existing_c) {
-        rc = aim_mad_spec_from_options(copts, &sp);
+        rc = aim_mad_spec_from_options(ctx, copts, &sp);
         if (rc != AIM_OK) return rc;
         sp.rho_floor = rho_floor;
         sp.margin = margin;

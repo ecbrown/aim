@@ -2207,11 +2207,12 @@ static void h5_path_buf_push_pt(h5_path_buf *pb, const double x[3], double r, do
 }
 
 static int32_t aim_h5_trace_one_adaptive(
-    const aim_density_source *src, double *scr,
+    aim_ctx *ctx, const aim_density_source *src, double *scr,
     const double x0[3], const double dir0_opt[3], double init_step, int32_t max_steps,
     int32_t n_atoms, const double *atom_xyz, int32_t n_cps, const aim_cp *cps,
     int32_t path_kind, int32_t source_cp_index, int32_t branch_sign, h5_path_buf *pb)
 {
+    const double atom_cap_bohr = aim_ctx_param_f64_or(ctx, "cp.atom_capture_bohr", 0.30);
     if (!src || !src->eval || !(init_step > 0.0) || !isfinite(init_step) || max_steps < 0) return AIM_ERR_ARG;
     if (pb->status) return pb->status;
     if (pb->n_paths >= pb->cap_paths) {
@@ -2293,13 +2294,13 @@ static int32_t aim_h5_trace_one_adaptive(
             if (r_end < rmin) rmin = r_end;
             if (r_end > rmax) rmax = r_end;
             term_cp = best_cp_i;
-            term_atom = (best_at_i >= 0 && best_at_d <= 0.35) ? best_at_i : -1;
+            term_atom = (best_at_i >= 0 && best_at_d <= fmax(0.35, atom_cap_bohr)) ? best_at_i : -1;
             if (term_atom < 0 && best_cp_i >= 0 && atom_xyz) {
                 for (int32_t a = 0; a < n_atoms; ++a) {
                     double dx = cps[best_cp_i].xyz[0] - atom_xyz[3 * a + 0];
                     double dy = cps[best_cp_i].xyz[1] - atom_xyz[3 * a + 1];
                     double dz = cps[best_cp_i].xyz[2] - atom_xyz[3 * a + 2];
-                    if (sqrt(dx * dx + dy * dy + dz * dz) <= 0.30) { term_atom = a; break; }
+                    if (sqrt(dx * dx + dy * dy + dz * dz) <= atom_cap_bohr) { term_atom = a; break; }
                 }
             }
             converged = 1;
@@ -2340,7 +2341,7 @@ static int32_t aim_h5_trace_one_adaptive(
 }
 
 static int32_t aim_h5_trace_source_paths_and_write(
-    const char *h5_path, const aim_density_source *src,
+    aim_ctx *ctx, const char *h5_path, const aim_density_source *src,
     int32_t n_atoms, const double *atom_xyz, int32_t n_cps, const aim_cp *cps)
 {
     if (!src || !src->eval) return AIM_ERR_ARG;
@@ -2349,6 +2350,11 @@ static int32_t aim_h5_trace_source_paths_and_write(
     size_t nscr = (size_t)(src->n_scratch > 0 ? src->n_scratch : 1);
     double *scr = (double *)calloc(nscr, sizeof(double));
     if (!scr) return AIM_ERR_NOMEM;
+
+    const double path_step = aim_ctx_param_is_set_key(ctx, "cp.path_step")
+        ? aim_ctx_param_f64_or(ctx, "cp.path_step", 0.02) : 0.02;
+    const int32_t path_max_steps = aim_ctx_param_is_set_key(ctx, "cp.path_max_steps")
+        ? (int32_t)aim_ctx_param_i64_or(ctx, "cp.path_max_steps", 2000) : 2000;
 
     h5_path_buf pb;
     memset(&pb, 0, sizeof(pb));
@@ -2368,7 +2374,7 @@ static int32_t aim_h5_trace_source_paths_and_write(
             int32_t bsgn = (sgn_i == 0) ? -1 : 1;
             double dvec[3] = {bsgn * dir[0], bsgn * dir[1], bsgn * dir[2]};
             pb.status = aim_h5_trace_one_adaptive(
-                src, scr, cps[i].xyz, dvec, 0.02, 2000,
+                ctx, src, scr, cps[i].xyz, dvec, path_step, path_max_steps,
                 n_atoms, atom_xyz, n_cps, cps,
                 AIM_H5_PATH_BOND_BRANCH, i, bsgn, &pb);
         }
@@ -2387,7 +2393,7 @@ static int32_t aim_h5_trace_source_paths_and_write(
                     atom_xyz[3 * a + 2] + 0.40 * dirs6[d][2]
                 };
                 pb.status = aim_h5_trace_one_adaptive(
-                    src, scr, x0, NULL, 0.05, 400,
+                    ctx, src, scr, x0, NULL, 0.05, 400,
                     n_atoms, atom_xyz, n_cps, cps,
                     AIM_H5_PATH_BASIN_FLOW_RAY, a, d, &pb);
             }
@@ -2571,11 +2577,14 @@ static double aim_h5_elapsed_sec(const struct timespec *t0, const struct timespe
     return (double)(t1->tv_sec - t0->tv_sec) + 1e-9 * (double)(t1->tv_nsec - t0->tv_nsec);
 }
 
+static void aim_h5_load_explicit_parameters(aim_ctx *ctx, const char *h5_path);
+
 int32_t aim_h5_build_and_store_approx_density(
     aim_ctx *ctx, const char *h5_path, const aim_multipole_approx_density_options *options_opt)
 {
     if (!h5_path || !*h5_path) return AIM_ERR_ARG;
     if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    if (ctx) aim_h5_load_explicit_parameters(ctx, h5_path);
 
     aim_ctx *own_ctx = NULL;
     aim_ctx *use_ctx = ctx;
@@ -3324,8 +3333,13 @@ static void aim_h5_retry_diffuse_cp_search(
         (cp_rep_io->status_flags & AIM_CPS_PH_MISMATCH) &&
         (cp_rep_io->status_flags & (AIM_CPS_DENSITY_AT_BOX | AIM_CPS_BELOW_FLOOR_ZEROS | AIM_CPS_SEPARATE_REGIONS))) {
         aim_cp_search_options retry_opt = *cp_opt_io;
-        retry_opt.box_margin = fmax(cp_opt_io->box_margin, 28.0);
-        retry_opt.rho_floor = fmin(1e-5, fmax(1e-7, 10.0 * cp_rep_io->box_face_rho_max));
+        if (!aim_ctx_param_is_set_key(ctx, "cp.box_margin")) {
+            retry_opt.box_margin = fmax(cp_opt_io->box_margin, 28.0);
+        }
+        if (!aim_ctx_param_is_set_key(ctx, "cp.rho_floor")) {
+            double adapt_floor = fmin(1e-5, fmax(1e-7, 10.0 * cp_rep_io->box_face_rho_max));
+            retry_opt.rho_floor = fmax(cp_opt_io->rho_floor, adapt_floor);
+        }
         aim_cp *rcps = (aim_cp *)calloc((size_t)max_cps, sizeof(aim_cp));
         if (!rcps) return;
         aim_cp_search_report rrep;
@@ -3349,7 +3363,8 @@ static void aim_h5_retry_diffuse_cp_search(
         }
         free(rcps);
     }
-    if (*rc_cp_io == AIM_ERR_CONVERGE && (cp_rep_io->status_flags & AIM_CPS_PH_MISMATCH) && n_elec > 1e-14) {
+    if (*rc_cp_io == AIM_ERR_CONVERGE && (cp_rep_io->status_flags & AIM_CPS_PH_MISMATCH) &&
+        n_elec > 1e-14 && !aim_ctx_param_is_set_key(ctx, "cp.rho_floor")) {
         static const double tail_floors[] = {1e-7, 1e-6, 1e-5, 1e-4};
         for (size_t fk = 0; fk < sizeof(tail_floors) / sizeof(tail_floors[0]); ++fk) {
             double fl = tail_floors[fk];
@@ -4627,8 +4642,76 @@ static int32_t aim_h5_collect_df_seeds(
     return rc;
 }
 
+static int aim_h5_publish_group(hid_t parent, const char *name, hid_t group);
+
+static int aim_h5_write_parameters_gid(aim_ctx *ctx, hid_t g_aim)
+{
+    int32_t np = aim_param_count();
+    if (np <= 0) return 1;
+    char *kbuf = (char *)calloc((size_t)np, 64u);
+    char *vbuf = (char *)calloc((size_t)np, 64u);
+    int32_t *ebuf = (int32_t *)calloc((size_t)np, sizeof(int32_t));
+    if (!kbuf || !vbuf || !ebuf) {
+        free(kbuf); free(vbuf); free(ebuf);
+        return 0;
+    }
+    for (int32_t i = 0; i < np; ++i) {
+        aim_param_spec sp;
+        if (aim_param_get_spec(i, &sp) == AIM_OK && sp.key) {
+            (void)snprintf(kbuf + (size_t)i * 64u, 64u, "%s", sp.key);
+            if (ctx) (void)aim_ctx_get_param_str(ctx, sp.key, vbuf + (size_t)i * 64u, 64);
+            else (void)snprintf(vbuf + (size_t)i * 64u, 64u, "%s", sp.default_str ? sp.default_str : "");
+            ebuf[i] = (ctx && aim_ctx_param_is_set(ctx, i)) ? 1 : 0;
+        }
+    }
+    hid_t gp = H5Gcreate_anon(g_aim, H5P_DEFAULT, H5P_DEFAULT);
+    hsize_t d1[1] = {(hsize_t)np};
+    int ok = gp >= 0 &&
+             aim_h5_h5_put_i32_scalar(gp, "n_parameters", np) &&
+             aim_h5_h5_put_str_arr(gp, "keys", (size_t)np, 64u, kbuf) &&
+             aim_h5_h5_put_str_arr(gp, "values", (size_t)np, 64u, vbuf) &&
+             aim_h5_h5_put_i32_arr(gp, "is_explicit", 1, d1, ebuf) &&
+             aim_h5_publish_group(g_aim, "parameters", gp);
+    if (gp >= 0 && H5Gclose(gp) < 0) ok = 0;
+    free(kbuf); free(vbuf); free(ebuf);
+    return ok;
+}
+
+static void aim_h5_load_explicit_parameters(aim_ctx *ctx, const char *h5_path)
+{
+    if (!ctx || !h5_path || !*h5_path || !aim_is_h5_file(h5_path)) return;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0; int32_t rc = AIM_OK;
+    hid_t g_aim = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    if (g_aim >= 0) {
+        hid_t gp = aim_h5_h5_group_open_opt(g_aim, "parameters");
+        if (gp >= 0) {
+            size_t nk = 0, ks = 0, nv = 0, vs = 0, ne = 0;
+            char *kbuf = aim_h5_h5_read_str_arr(gp, "keys", &nk, &ks);
+            char *vbuf = aim_h5_h5_read_str_arr(gp, "values", &nv, &vs);
+            int32_t *ebuf = aim_h5_h5_read_i32_all(gp, "is_explicit", NULL, NULL, &ne);
+            if (kbuf && vbuf && ebuf && ks > 0 && vs > 0 && nk == nv && nk == ne) {
+                for (size_t i = 0; i < nk; ++i) {
+                    if (!ebuf[i]) continue;
+                    const char *k = kbuf + i * ks;
+                    const char *v = vbuf + i * vs;
+                    if (!k[0] || !v[0] || aim_ctx_param_is_set_key(ctx, k)) continue;
+                    (void)aim_ctx_set_param_str(ctx, k, v, NULL, 0);
+                }
+            }
+            free(kbuf); free(vbuf); free(ebuf);
+            H5Gclose(gp);
+        }
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+}
+
 static int32_t aim_h5_write_project_status(
-    const char *h5_path, const char *status, const struct timespec *start,
+    aim_ctx *ctx, const char *h5_path, const char *status, const struct timespec *start,
     const aim_h5_project_options *options, int32_t eff_df_mode,
     double eff_density_cutoff, double eff_population_tolerance)
 {
@@ -4654,7 +4737,8 @@ static int32_t aim_h5_write_project_status(
                  aim_h5_h5_replace_i32_scalar(g, "population_tolerance_override", options->population_tolerance > 0.0) &&
                  aim_h5_h5_replace_str_scalar(g, "eval_mode", aim_h5_eval_mode_name(eff_df_mode)) &&
                  aim_h5_h5_replace_i32_scalar(g, "research_grade", eff_df_mode != AIM_DF_MODE_ONLY) &&
-                 aim_h5_h5_replace_str_scalar(g, "status", status);
+                 aim_h5_h5_replace_str_scalar(g, "status", status) &&
+                 aim_h5_write_parameters_gid(ctx, g);
         if (!ok) rc = AIM_ERR_IO;
     }
     aim_h5_close_mol_handles(fid, mol, close_mol, g);
@@ -4891,6 +4975,10 @@ static int32_t aim_h5_run_project_4c(
         return AIM_ERR_RANGE;
     }
     int32_t max_cps = 64 * nat + 256;
+    if (aim_ctx_param_is_set_key(use_ctx, "cp.max_cps")) {
+        int32_t pcap = (int32_t)aim_ctx_param_i64_or(use_ctx, "cp.max_cps", 0);
+        if (pcap > 0) max_cps = pcap;
+    }
     int32_t max_basins = full_nat + 64;
     aim_cp *cps = (aim_cp *)calloc((size_t)max_cps, sizeof(aim_cp));
     aim_4c_atom_iqa *a4c = NULL;
@@ -4922,29 +5010,31 @@ static int32_t aim_h5_run_project_4c(
     memset(&tb0, 0, sizeof(tb0)); memset(&tb1, 0, sizeof(tb1));
     aim_cp_search_options cp_opt;
     memset(&cp_opt, 0, sizeof(cp_opt));
-    cp_opt.box_margin = aim_h5_cp_box_margin_from_alpha(aim_wfx_4c_density_min_alpha(d4));
+    cp_opt.box_margin = aim_ctx_param_is_set_key(use_ctx, "cp.box_margin")
+        ? aim_ctx_param_f64_or(use_ctx, "cp.box_margin", 12.0)
+        : aim_h5_cp_box_margin_from_alpha(aim_wfx_4c_density_min_alpha(d4));
     aim_multipole_approx_density_options mad_opt = {2, 0, 0.0, 0.0, 0.0};
     aim_cp_search_report cp_rep;
     aim_multipole_approx_density_report mad_rep;
     memset(&cp_rep, 0, sizeof(cp_rep));
     memset(&mad_rep, 0, sizeof(mad_rep));
 
+    const int32_t caller_has_df_opts = aim_ctx_has_df_options(use_ctx);
     const int32_t req_df_mode = aim_ctx_df_mode(use_ctx);
     const int32_t exp_df_mode = aim_ctx_df_mode_is_explicit(use_ctx);
-    int32_t eff_df_mode = req_df_mode;
-    if (eff_df_mode == AIM_DF_MODE_POLISH && !exp_df_mode && !aim_ctx_has_df_options(use_ctx) &&
-        d4->n_prims < 128) {
-        eff_df_mode = AIM_DF_MODE_EXACT;
-    }
+    int32_t eff_df_mode = (!exp_df_mode && caller_has_df_opts) ? AIM_DF_MODE_POLISH : req_df_mode;
     aim_gaussian_df *gdf4 = NULL;
     aim_density_source df4_src;
     memset(&df4_src, 0, sizeof(df4_src));
     if (eff_df_mode == AIM_DF_MODE_POLISH || eff_df_mode == AIM_DF_MODE_ONLY) {
-        aim_wfn *host_aux = aim_h5_try_load_host_aux_wfn(h5_path, full_nat, d4->atomic_Z, d4->atom_xyz);
-        gdf4 = aim_gaussian_df_build_4c(use_ctx, d4, host_aux, NULL, NULL, NULL);
-        aim_wfn_destroy(host_aux);
+        if (!caller_has_df_opts) gdf4 = aim_h5_load_gaussian_df(h5_path, NULL);
+        if (!gdf4) {
+            aim_wfn *host_aux = aim_h5_try_load_host_aux_wfn(h5_path, full_nat, d4->atomic_Z, d4->atom_xyz);
+            gdf4 = aim_gaussian_df_build_4c(use_ctx, d4, host_aux, NULL, NULL, NULL);
+            aim_wfn_destroy(host_aux);
+            if (gdf4) (void)aim_h5_write_gaussian_df(h5_path, gdf4);
+        }
         if (gdf4) {
-            (void)aim_h5_write_gaussian_df(h5_path, gdf4);
             (void)aim_gaussian_df_as_source(gdf4, &df4_src);
         } else if (eff_df_mode == AIM_DF_MODE_ONLY) {
             free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
@@ -4955,9 +5045,20 @@ static int32_t aim_h5_run_project_4c(
         }
     }
     aim_density_source active_src = (eff_df_mode == AIM_DF_MODE_ONLY && gdf4) ? df4_src : src;
-    const double eff_density_cutoff = (opt->density_cutoff > 0.0) ? opt->density_cutoff
+    if (aim_ctx_param_is_set_key(use_ctx, "cp.rho_floor")) {
+        cp_opt.rho_floor = aim_ctx_param_f64_or(use_ctx, "cp.rho_floor", 1e-10);
+    } else if (eff_df_mode == AIM_DF_MODE_ONLY) {
+        cp_opt.rho_floor = 1e-4;
+    }
+    const double opt_dc = (opt->density_cutoff > 0.0) ? opt->density_cutoff
+        : (aim_ctx_param_is_set_key(use_ctx, "basin.density_cutoff")
+            ? aim_ctx_param_f64_or(use_ctx, "basin.density_cutoff", 0.0) : 0.0);
+    const double opt_pt = (opt->population_tolerance > 0.0) ? opt->population_tolerance
+        : (aim_ctx_param_is_set_key(use_ctx, "basin.population_tolerance")
+            ? aim_ctx_param_f64_or(use_ctx, "basin.population_tolerance", 0.0) : 0.0);
+    const double eff_density_cutoff = (opt_dc > 0.0) ? opt_dc
         : ((eff_df_mode == AIM_DF_MODE_ONLY) ? 1e-4 : 1e-12);
-    const double eff_population_tolerance = (opt->population_tolerance > 0.0) ? opt->population_tolerance
+    const double eff_population_tolerance = (opt_pt > 0.0) ? opt_pt
         : ((eff_df_mode == AIM_DF_MODE_ONLY) ? 5e-3 : ((n_elec_4c >= 50.0) ? 2e-3 : 1e-4));
 
     aim_ctx_set_progress_phase(use_ctx, 1, 4);
@@ -5043,9 +5144,11 @@ static int32_t aim_h5_run_project_4c(
     aim_ctx_set_progress_phase(use_ctx, 3, 4);
     aim_report_progress(use_ctx, "paths", 0.0, 0, 1, "tracing bond & ring paths");
     aim_now_ts(&tp0);
-    if (rc == AIM_OK) rc = aim_h5_trace_source_paths_and_write(h5_path, &active_src, nat, active_src.center_xyz, cp_rep.n_written, cps);
+    if (rc == AIM_OK) rc = aim_h5_trace_source_paths_and_write(use_ctx, h5_path, &active_src, nat, active_src.center_xyz, cp_rep.n_written, cps);
     int32_t ias_status = AIM_OK;
-    if (rc == AIM_OK && opt->store_cartesian_ias) {
+    const int32_t store_ias = aim_ctx_param_is_set_key(use_ctx, "ias.store")
+        ? (aim_ctx_param_i64_or(use_ctx, "ias.store", 1) != 0) : (opt->store_cartesian_ias != 0);
+    if (rc == AIM_OK && store_ias) {
         ias_status = aim_h5_write_ias_rays(use_ctx, h5_path, &active_src);
         if (ias_status != AIM_ERR_CONVERGE) rc = ias_status;
     }
@@ -5055,7 +5158,7 @@ static int32_t aim_h5_run_project_4c(
     if (rc != AIM_OK || opt->graph_only) {
         int32_t graph_status = (rc_cp != AIM_OK) ? rc_cp : ias_status;
         if (rc == AIM_OK) {
-            rc = aim_h5_write_project_status(h5_path,
+            rc = aim_h5_write_project_status(use_ctx, h5_path,
                 graph_status == AIM_OK ? "graph_completed" : "graph_completed_with_warning",
                 t0_total, opt, eff_df_mode, eff_density_cutoff, eff_population_tolerance);
         }
@@ -5321,7 +5424,7 @@ static int32_t aim_h5_run_project_4c(
         int complete = rc_cp == AIM_OK && rc_bas == AIM_OK && ias_status == AIM_OK &&
                        rep4c.n_unconverged_basins == 0 && population_closure_ok;
         rc = aim_h5_write_project_status(
-            h5_path, complete ? "completed" : "completed_with_warning",
+            use_ctx, h5_path, complete ? "completed" : "completed_with_warning",
             t0_total, opt, eff_df_mode, eff_density_cutoff, eff_population_tolerance);
     }
 
@@ -5539,11 +5642,21 @@ int32_t aim_h5_read_molecular_graph(
     return rc;
 }
 
-/* The solver's product rule has 24 polar and 32 azimuthal samples per patch. */
+/* Product rule has configurable polar x azimuthal samples per patch (default 24 x 32). */
 static int32_t aim_h5_write_ias_rays(
     aim_ctx *ctx, const char *h5_path, const aim_density_source *src)
 {
-    enum { npts = 24 * 32 };
+    int32_t ias_npolar = (int32_t)aim_ctx_param_i64_or(ctx, "ias.n_polar", 24);
+    int32_t ias_nazimuth = (int32_t)aim_ctx_param_i64_or(ctx, "ias.n_azimuth", 32);
+    if (ias_npolar < 4) ias_npolar = 4;
+    if (ias_npolar > 512) ias_npolar = 512;
+    if (ias_nazimuth < 4) ias_nazimuth = 4;
+    if (ias_nazimuth > 1024) ias_nazimuth = 1024;
+    const size_t npts = (size_t)ias_npolar * (size_t)ias_nazimuth;
+    const int32_t ias_ncheb = (int32_t)aim_ctx_param_i64_or(ctx, "ias.n_cheb", 8);
+    const int32_t ias_mfourier = (int32_t)aim_ctx_param_i64_or(ctx, "ias.m_fourier", 6);
+    const double ias_rball = aim_ctx_param_is_set_key(ctx, "ias.r_ball")
+        ? aim_ctx_param_f64_or(ctx, "ias.r_ball", 0.0) : 0.0;
     int32_t ncps = 0, nbonds = 0;
     int32_t rc = aim_h5_read_molecular_graph(h5_path, &ncps, &nbonds, 0, NULL, NULL);
     if (rc != AIM_OK) return rc;
@@ -5574,14 +5687,14 @@ static int32_t aim_h5_write_ias_rays(
         const double *ra = src->center_xyz + 3u * (size_t)a;
         const double *rb = src->center_xyz + 3u * (size_t)b;
         double distance = hypot(hypot(ra[0] - rb[0], ra[1] - rb[1]), ra[2] - rb[2]);
-        double radius = fmin(6.0, fmax(2.2, 1.4 * distance));
+        double radius = (ias_rball > 0.0) ? ias_rball : fmin(6.0, fmax(2.2, 1.4 * distance));
         aim_ias_patch_geometry geom = {0};
-        rc = aim_ias_solve_patch_source(ctx, src, a, b, radius, 8, 6, &geom);
+        rc = aim_ias_solve_patch_source(ctx, src, a, b, radius, ias_ncheb, ias_mfourier, &geom);
         if (rc == AIM_ERR_CONVERGE) {
             aim_ias_patch_geometry_free(&geom);
             continue;
         }
-        if (rc == AIM_OK && (geom.nq_tot != npts || !geom.Pq_ias || !geom.Nq_ias)) rc = AIM_ERR_RANGE;
+        if (rc == AIM_OK && ((size_t)geom.nq_tot != npts || !geom.Pq_ias || !geom.Nq_ias)) rc = AIM_ERR_RANGE;
         if (rc != AIM_OK) {
             aim_ias_patch_geometry_free(&geom);
             goto cleanup;
@@ -5618,7 +5731,7 @@ static int32_t aim_h5_write_ias_rays(
         int ok = gias >= 0 &&
                  aim_h5_h5_replace_i32_scalar(gias, "n_patches", n_written) &&
                  aim_h5_h5_replace_i32_scalar(gias, "n_unconverged", nbonds - n_written) &&
-                 aim_h5_h5_replace_i32_scalar(gias, "points_per_patch", npts) &&
+                 aim_h5_h5_replace_i32_scalar(gias, "points_per_patch", (int32_t)npts) &&
                  aim_h5_h5_replace_i32_scalar(gias, "has_cartesian_xyz", n_written > 0);
         if (ok && n_written > 0) {
             ok = aim_h5_h5_replace_i32_arr(gias, "atom_pairs", 2, dp2, pairs) &&
@@ -5644,6 +5757,7 @@ int32_t aim_h5_generate_cartesian_ias(aim_ctx *ctx, const char *h5_path)
 {
     if (!h5_path || !*h5_path) return AIM_ERR_ARG;
     if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    if (ctx) aim_h5_load_explicit_parameters(ctx, h5_path);
     if (aim_h5_periodic_grid_info(h5_path, NULL, NULL) == AIM_OK) return AIM_ERR_UNSUPPORTED;
 
     char effective_id[AIM_H5_SELECTOR_ID_CAP] = {0};
@@ -5748,6 +5862,8 @@ static int32_t aim_h5_run_project_selected_core(
     if (n_cps_out) *n_cps_out = 0;
     if (n_atoms_out) *n_atoms_out = 0;
     if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    const int32_t caller_has_df_opts = ctx ? aim_ctx_has_df_options(ctx) : 0;
+    if (ctx) aim_h5_load_explicit_parameters(ctx, h5_path);
 
     struct timespec t0, tc0, tc1, ta0, ta1, tp0, tp1, tb0, tb1, t1;
     aim_now_ts(&t0);
@@ -5759,17 +5875,60 @@ static int32_t aim_h5_run_project_selected_core(
         if (!own_ctx) return AIM_ERR_NOMEM;
         use_ctx = own_ctx;
     }
+    if (opt.scale_factor == 1.0 && aim_ctx_param_is_set_key(use_ctx, "basin.scale_factor")) {
+        opt.scale_factor = aim_ctx_param_f64_or(use_ctx, "basin.scale_factor", 1.0);
+    }
+    if (opt.density_cutoff <= 0.0 && aim_ctx_param_is_set_key(use_ctx, "basin.density_cutoff")) {
+        opt.density_cutoff = aim_ctx_param_f64_or(use_ctx, "basin.density_cutoff", 0.0);
+    }
+    if (opt.population_tolerance <= 0.0 && aim_ctx_param_is_set_key(use_ctx, "basin.population_tolerance")) {
+        opt.population_tolerance = aim_ctx_param_f64_or(use_ctx, "basin.population_tolerance", 0.0);
+    }
+    if (!opt.force_c1_symmetry && aim_ctx_param_is_set_key(use_ctx, "basin.c1_symmetry")) {
+        opt.force_c1_symmetry = (aim_ctx_param_i64_or(use_ctx, "basin.c1_symmetry", 0) != 0);
+    }
+    if (compute_iqa == AIM_H5_IQA_AUTO && aim_ctx_param_is_set_key(use_ctx, "basin.iqa_mode")) {
+        int64_t im = aim_ctx_param_i64_or(use_ctx, "basin.iqa_mode", 0);
+        compute_iqa = (im == 1) ? AIM_H5_IQA_ON : ((im == 2) ? AIM_H5_IQA_OFF : AIM_H5_IQA_AUTO);
+        opt.compute_iqa = compute_iqa;
+    }
+    const int32_t store_ias = aim_ctx_param_is_set_key(use_ctx, "ias.store")
+        ? (aim_ctx_param_i64_or(use_ctx, "ias.store", 1) != 0) : (opt.store_cartesian_ias != 0);
+    opt.store_cartesian_ias = store_ias;
 
     int32_t fmt = 0, perm_rep = 0, st = 0;
     double ortho_err = 0.0;
     aim_wfn *wfn = aim_wfn_load_file(h5_path, &fmt, &ortho_err, &perm_rep, &st);
+    if (wfn && aim_ctx_param_is_set_key(use_ctx, "ints.max_angular_momentum") && wfn->ao_term_off && wfn->nao > 0) {
+        int32_t lim_l = (int32_t)aim_ctx_param_i64_or(use_ctx, "ints.max_angular_momentum", AIM_MAX_ANGULAR_MOMENTUM);
+        int32_t n_terms = wfn->ao_term_off[wfn->nao];
+        for (int32_t ip = 0; ip < n_terms; ++ip) {
+            const int32_t *e = wfn->terms[ip].exp_xyz;
+            if (e[0] + e[1] + e[2] > lim_l) {
+                aim_wfn_destroy(wfn);
+                if (own_ctx) aim_ctx_destroy(own_ctx);
+                return AIM_ERR_UNSUPPORTED;
+            }
+        }
+    }
+    if (wfn && aim_ctx_param_is_set_key(use_ctx, "ints.det_ortho_tol") &&
+        isfinite(ortho_err) && fabs(wfn->nelec - 1.0) >= 1e-10 && wfn->n_edf == 0) {
+        double det_tol = aim_ctx_param_f64_or(use_ctx, "ints.det_ortho_tol", 1e-3);
+        if (ortho_err > det_tol && !wfn->pair_unavailable) {
+            wfn->no_exchange = 1;
+            aim_wfn_mark_pair_unavailable(wfn);
+        } else if (ortho_err <= det_tol && wfn->no_exchange) {
+            wfn->no_exchange = 0;
+            (void)aim_wfn_set_rhf_exchange_cumulant(wfn);
+        }
+    }
     aim_gaussian_df *gdf = NULL;
     const aim_gaussian_df *gdf_only = NULL;
     aim_wfn *eval_wfn = NULL;
     int standalone_df = 0;
     const int32_t req_df_mode = aim_ctx_df_mode(use_ctx);
     const int32_t exp_df_mode = aim_ctx_df_mode_is_explicit(use_ctx);
-    int32_t eff_df_mode = req_df_mode;
+    int32_t eff_df_mode = (!exp_df_mode && caller_has_df_opts) ? AIM_DF_MODE_POLISH : req_df_mode;
 
     if (wfn && wfn->pair_unavailable && wfn->n_edf == 0 &&
         !aim_h5_wfn_is_hollow_ecp(wfn) && !aim_h5_h5_has_ecp_pseudopotential(h5_path)) {
@@ -5790,7 +5949,8 @@ static int32_t aim_h5_run_project_selected_core(
             }
             if (populate_integrals > 0) {
                 int32_t irc = aim_h5_populate_md_integrals(
-                    use_ctx, wfn, h5_path, (populate_integrals > 1) ? 1 : 0, 1, 1e-13);
+                    use_ctx, wfn, h5_path, (populate_integrals > 1) ? 1 : 0, 1,
+                    aim_ctx_param_f64_or(use_ctx, "ints.eri_threshold", 1e-13));
                 if (irc != AIM_OK) {
                     aim_wfn_destroy(wfn);
                     if (own_ctx) aim_ctx_destroy(own_ctx);
@@ -5890,21 +6050,20 @@ static int32_t aim_h5_run_project_selected_core(
     }
 
     if (wfn) {
-        if (eff_df_mode == AIM_DF_MODE_POLISH && !exp_df_mode && !aim_ctx_has_df_options(use_ctx) &&
-            wfn->nao < 64) {
-            eff_df_mode = AIM_DF_MODE_EXACT;
-        }
         if (eff_df_mode == AIM_DF_MODE_POLISH || eff_df_mode == AIM_DF_MODE_ONLY) {
-            aim_wfn *host_aux = aim_h5_try_load_host_aux_wfn(h5_path, wfn->n_atoms, wfn->atomic_Z, wfn->atom_xyz);
-            gdf = aim_gaussian_df_build_wfn(use_ctx, wfn, host_aux, NULL, NULL, NULL);
-            aim_wfn_destroy(host_aux);
-            if (gdf) {
-                (void)aim_h5_write_gaussian_df(h5_path, gdf);
-            } else if (eff_df_mode == AIM_DF_MODE_ONLY) {
-                if (own_ctx) aim_ctx_destroy(own_ctx);
-                aim_wfn_destroy(wfn);
-                return AIM_ERR_NOMEM;
-            } else {
+            if (!caller_has_df_opts) gdf = aim_h5_load_gaussian_df(h5_path, NULL);
+            if (!gdf) {
+                aim_wfn *host_aux = aim_h5_try_load_host_aux_wfn(h5_path, wfn->n_atoms, wfn->atomic_Z, wfn->atom_xyz);
+                gdf = aim_gaussian_df_build_wfn(use_ctx, wfn, host_aux, NULL, NULL, NULL);
+                aim_wfn_destroy(host_aux);
+                if (gdf) (void)aim_h5_write_gaussian_df(h5_path, gdf);
+            }
+            if (!gdf) {
+                if (eff_df_mode == AIM_DF_MODE_ONLY) {
+                    if (own_ctx) aim_ctx_destroy(own_ctx);
+                    aim_wfn_destroy(wfn);
+                    return AIM_ERR_NOMEM;
+                }
                 eff_df_mode = AIM_DF_MODE_EXACT;
             }
         }
@@ -5942,6 +6101,10 @@ static int32_t aim_h5_run_project_selected_core(
         return AIM_ERR_RANGE;
     }
     int32_t max_cps = 64 * nat + 256;
+    if (aim_ctx_param_is_set_key(use_ctx, "cp.max_cps")) {
+        int32_t pcap = (int32_t)aim_ctx_param_i64_or(use_ctx, "cp.max_cps", 0);
+        if (pcap > 0) max_cps = pcap;
+    }
     int32_t max_basins = nat + 64;
     if ((size_t)max_basins > SIZE_MAX / (2u * sizeof(double))) {
         if (own_ctx) aim_ctx_destroy(own_ctx);
@@ -5972,8 +6135,14 @@ static int32_t aim_h5_run_project_selected_core(
 
     aim_cp_search_options cp_opt;
     memset(&cp_opt, 0, sizeof(cp_opt));
-    cp_opt.box_margin = aim_h5_cp_box_margin_from_alpha(
-        wfn ? aim_h5_wfn_min_alpha(wfn) : aim_h5_df_min_alpha(gdf));
+    cp_opt.box_margin = aim_ctx_param_is_set_key(use_ctx, "cp.box_margin")
+        ? aim_ctx_param_f64_or(use_ctx, "cp.box_margin", 12.0)
+        : aim_h5_cp_box_margin_from_alpha(wfn ? aim_h5_wfn_min_alpha(wfn) : aim_h5_df_min_alpha(gdf));
+    if (aim_ctx_param_is_set_key(use_ctx, "cp.rho_floor")) {
+        cp_opt.rho_floor = aim_ctx_param_f64_or(use_ctx, "cp.rho_floor", 1e-10);
+    } else if (eff_df_mode == AIM_DF_MODE_ONLY) {
+        cp_opt.rho_floor = 1e-4;
+    }
 
     aim_multipole_approx_density_report mad_rep;
     memset(&mad_rep, 0, sizeof(mad_rep));
@@ -6091,7 +6260,7 @@ static int32_t aim_h5_run_project_selected_core(
             wsrc.n_centers = nat;
             wsrc.center_xyz = eval_wfn->atom_xyz;
         }
-        rc = aim_h5_trace_source_paths_and_write(h5_path, &wsrc, nat, eval_wfn->atom_xyz, cp_rep.n_written, cps);
+        rc = aim_h5_trace_source_paths_and_write(use_ctx, h5_path, &wsrc, nat, eval_wfn->atom_xyz, cp_rep.n_written, cps);
         if (rc == AIM_OK && opt.store_cartesian_ias) {
             ias_status = aim_h5_write_ias_rays(use_ctx, h5_path, &wsrc);
             if (ias_status != AIM_ERR_CONVERGE) rc = ias_status;
@@ -6109,10 +6278,11 @@ static int32_t aim_h5_run_project_selected_core(
     if (rc != AIM_OK || opt.graph_only) {
         int32_t graph_status = (rc_cp != AIM_OK) ? rc_cp : ias_status;
         if (rc == AIM_OK && wfn && !gdf_only && populate_integrals > 0) {
-            rc = aim_h5_populate_md_integrals(use_ctx, wfn, h5_path, (populate_integrals > 1) ? 1 : 0, 1, 1e-13);
+            rc = aim_h5_populate_md_integrals(use_ctx, wfn, h5_path, (populate_integrals > 1) ? 1 : 0, 1,
+                aim_ctx_param_f64_or(use_ctx, "ints.eri_threshold", 1e-13));
         }
         if (rc == AIM_OK) {
-            rc = aim_h5_write_project_status(h5_path,
+            rc = aim_h5_write_project_status(use_ctx, h5_path,
                 graph_status == AIM_OK ? "graph_completed" : "graph_completed_with_warning",
                 &t0, &opt, eff_df_mode, eff_density_cutoff, eff_population_tolerance);
         }
@@ -6315,7 +6485,8 @@ static int32_t aim_h5_run_project_selected_core(
 
     if (rc == AIM_OK && wfn && !gdf_only && populate_integrals > 0) {
         aim_ctx_set_progress_phase(use_ctx, n_phases, n_phases);
-        rc = aim_h5_populate_md_integrals(use_ctx, wfn, h5_path, (populate_integrals > 1) ? 1 : 0, 1, 1e-13);
+        rc = aim_h5_populate_md_integrals(use_ctx, wfn, h5_path, (populate_integrals > 1) ? 1 : 0, 1,
+            aim_ctx_param_f64_or(use_ctx, "ints.eri_threshold", 1e-13));
     }
 
     aim_now_ts(&t1);
@@ -6330,7 +6501,7 @@ static int32_t aim_h5_run_project_selected_core(
     if (rc == AIM_OK) {
         int complete = rc_cp == AIM_OK && rc_bas == AIM_OK && ias_status == AIM_OK;
         rc = aim_h5_write_project_status(
-            h5_path, complete ? "completed" : "completed_with_warning",
+            use_ctx, h5_path, complete ? "completed" : "completed_with_warning",
             &t0, &opt, eff_df_mode, eff_density_cutoff, eff_population_tolerance);
     }
 
@@ -6404,6 +6575,8 @@ int32_t aim_h5_generate_grid(
         return AIM_ERR_ARG;
     }
     if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    const int32_t caller_has_df_opts = ctx ? aim_ctx_has_df_options(ctx) : 0;
+    if (ctx) aim_h5_load_explicit_parameters(ctx, h5_path);
 
     int32_t fmt = 0, pr = 0, st = AIM_OK;
     double oe = 0.0;
@@ -6417,17 +6590,21 @@ int32_t aim_h5_generate_grid(
     if (!wfn) {
         gdf = aim_h5_load_gaussian_df(h5_path, &st);
         if (!gdf) return (st != AIM_OK) ? st : AIM_ERR_PARSE;
-        if ((exp_df_mode && req_df_mode != AIM_DF_MODE_ONLY) || aim_ctx_has_df_options(ctx)) {
+        if ((exp_df_mode && req_df_mode != AIM_DF_MODE_ONLY) || caller_has_df_opts) {
             aim_gaussian_df_destroy(gdf);
             return AIM_ERR_UNSUPPORTED;
         }
         use_df_only = 1;
         eval_wfn = (aim_wfn *)aim_gaussian_df_cartoon_wfn(gdf);
     } else if (req_df_mode == AIM_DF_MODE_ONLY) {
-        aim_wfn *host_aux = aim_h5_try_load_host_aux_wfn(h5_path, wfn->n_atoms, wfn->atomic_Z, wfn->atom_xyz);
-        gdf = aim_gaussian_df_build_wfn(ctx, wfn, host_aux, NULL, NULL, NULL);
-        aim_wfn_destroy(host_aux);
-        if (!gdf) { aim_wfn_destroy(wfn); return AIM_ERR_NOMEM; }
+        if (!caller_has_df_opts) gdf = aim_h5_load_gaussian_df(h5_path, NULL);
+        if (!gdf) {
+            aim_wfn *host_aux = aim_h5_try_load_host_aux_wfn(h5_path, wfn->n_atoms, wfn->atomic_Z, wfn->atom_xyz);
+            gdf = aim_gaussian_df_build_wfn(ctx, wfn, host_aux, NULL, NULL, NULL);
+            aim_wfn_destroy(host_aux);
+            if (!gdf) { aim_wfn_destroy(wfn); return AIM_ERR_NOMEM; }
+            (void)aim_h5_write_gaussian_df(h5_path, gdf);
+        }
         use_df_only = 1;
         eval_wfn = (aim_wfn *)aim_gaussian_df_cartoon_wfn(gdf);
     }
@@ -6444,11 +6621,13 @@ int32_t aim_h5_generate_grid(
     }
     double origin[3];
     int32_t dims[3];
+    const double pad = aim_ctx_param_f64_or(ctx, "grid.padding", 3.5);
+    const int64_t max_grid_pts = aim_ctx_param_i64_or(ctx, "grid.max_points", 16777216);
     for (int d = 0; d < 3; ++d) {
-        origin[d] = bmin[d] - 3.5;
-        double span = (bmax[d] + 3.5) - origin[d];
+        origin[d] = bmin[d] - pad;
+        double span = (bmax[d] + pad) - origin[d];
         double intervals = ceil(span / spacing_bohr);
-        if (!isfinite(intervals) || intervals > 63.0) {
+        if (!isfinite(intervals) || intervals > (double)INT32_MAX - 2.0) {
             aim_gaussian_df_destroy(gdf);
             aim_wfn_destroy(wfn);
             return AIM_ERR_RANGE;
@@ -6457,6 +6636,13 @@ int32_t aim_h5_generate_grid(
         dims[d] = n;
     }
 
+    if ((uint64_t)dims[0] > (uint64_t)max_grid_pts / (uint64_t)dims[1] ||
+        (uint64_t)dims[0] * (uint64_t)dims[1] > (uint64_t)max_grid_pts / (uint64_t)dims[2] ||
+        (uint64_t)dims[0] * (uint64_t)dims[1] * (uint64_t)dims[2] > SIZE_MAX / (3u * sizeof(double))) {
+        aim_gaussian_df_destroy(gdf);
+        aim_wfn_destroy(wfn);
+        return AIM_ERR_RANGE;
+    }
     size_t ntot = (size_t)dims[0] * (size_t)dims[1] * (size_t)dims[2];
     double *pts = (double *)malloc(ntot * 3u * sizeof(double));
     double *vals = (double *)calloc(ntot, sizeof(double));

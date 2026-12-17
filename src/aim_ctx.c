@@ -119,11 +119,46 @@ aim_ctx *aim_ctx_create(int32_t backend, int32_t n_threads)
     }
     ctx->backend = backend;
     ctx->n_threads = nt;
+    ctx->df_mode = AIM_DF_MODE_EXACT;
     ctx->custom_exec = NULL;
     ctx->custom_pool = NULL;
     ctx->pool = (backend == AIM_EXEC_OSTHREAD && nt > 1) ? aim_pool_create(nt - 1) : NULL;
     aim_ctx_set_scratch_allocator(ctx, NULL);
+    if (aim_params_init_ctx(ctx) != AIM_OK) {
+        aim_pool_destroy(ctx->pool);
+        free(ctx);
+        return NULL;
+    }
     return ctx;
+}
+
+AIM_INTERNAL int32_t aim_ctx_reconfigure_exec(aim_ctx *ctx, int32_t backend, int32_t n_threads)
+{
+    if (!ctx || backend < AIM_EXEC_SERIAL || backend > AIM_EXEC_GCD) return AIM_ERR_ARG;
+    if (ctx->backend == AIM_EXEC_CUSTOM) {
+        if (n_threads >= 0) ctx->n_threads = (n_threads == 0) ? aim_available_processors() : n_threads;
+        return AIM_OK;
+    }
+#if !defined(AIM_HAVE_GCD)
+    if (backend == AIM_EXEC_GCD) backend = AIM_EXEC_OSTHREAD;
+#endif
+    int32_t nt = (n_threads <= 0) ? aim_available_processors() : n_threads;
+#if defined(__wasm__) || defined(AIM_DISABLE_PTHREADS)
+    nt = 1;
+    backend = AIM_EXEC_SERIAL;
+#endif
+#ifndef _OPENMP
+    if (backend == AIM_EXEC_OPENMP) backend = AIM_EXEC_OSTHREAD;
+#endif
+    if (nt == 1) backend = AIM_EXEC_SERIAL;
+    if (ctx->pool) {
+        aim_pool_destroy(ctx->pool);
+        ctx->pool = NULL;
+    }
+    ctx->backend = backend;
+    ctx->n_threads = nt;
+    ctx->pool = (backend == AIM_EXEC_OSTHREAD && nt > 1) ? aim_pool_create(nt - 1) : NULL;
+    return AIM_OK;
 }
 
 AIM_INTERNAL void aim_ctx_set_scratch_allocator(aim_ctx *ctx, void *(*alloc)(size_t))
@@ -174,12 +209,13 @@ int32_t aim_ctx_set_df_mode(aim_ctx *ctx, int32_t df_mode)
     }
     ctx->df_mode = df_mode;
     ctx->df_mode_explicit = 1;
+    aim_params_sync_df_mode(ctx, df_mode);
     return AIM_OK;
 }
 
 int32_t aim_ctx_df_mode(const aim_ctx *ctx)
 {
-    return ctx ? ctx->df_mode : AIM_DF_MODE_POLISH;
+    return ctx ? ctx->df_mode : AIM_DF_MODE_EXACT;
 }
 
 AIM_INTERNAL int32_t aim_ctx_df_mode_is_explicit(const aim_ctx *ctx)
@@ -239,7 +275,10 @@ AIM_INTERNAL void aim_report_progress(
 
 void aim_ctx_destroy(aim_ctx *ctx)
 {
-    if (ctx) aim_pool_destroy(ctx->pool);
+    if (ctx) {
+        aim_pool_destroy(ctx->pool);
+        aim_params_free_ctx(ctx);
+    }
     free(ctx);
 }
 
@@ -718,12 +757,12 @@ AIM_INTERNAL void aim_parallel_for(const aim_ctx *ctx, aim_int n_items, aim_rang
 }
 
 /* -------------------------------------------------------------------------
- * 2. Boys Batch & McMurchie-Davidson Recurrences up to i-Shells (l <= 6)
+ * 2. Boys Batch & McMurchie-Davidson Recurrences up to l <= 16
  * ------------------------------------------------------------------------- */
 
 int32_t aim_boys_batch(int32_t m_max, aim_int n_pts, const double *T_arr, double *F_out)
 {
-    if (m_max < 0 || m_max > 16 || n_pts < 0 || (!T_arr && n_pts > 0) || (!F_out && n_pts > 0)) {
+    if (m_max < 0 || m_max > 68 || n_pts < 0 || (!T_arr && n_pts > 0) || (!F_out && n_pts > 0)) {
         return AIM_ERR_ARG;
     }
     for (aim_int i = 0; i < n_pts; ++i) {
@@ -736,48 +775,30 @@ AIM_INTERNAL void aim_hermite_seeded_R(
     int L_top, double X_PC, double Y_PC, double Z_PC, const double *seed_n, double *R0_out)
 {
     if (L_top < 0 || L_top > AIM_MAX_LPAIR + 1 || !seed_n || !R0_out) return;
-    double Rz[AIM_MAX_LPAIR + 2][AIM_MAX_LPAIR + 2];
-    for (int n = 0; n <= L_top; ++n) {
-        Rz[n][0] = seed_n[n];
-    }
-    for (int v = 0; v < L_top; ++v) {
-        for (int n = 0; n <= L_top - v - 1; ++n) {
-            Rz[n][v + 1] = Z_PC * Rz[n + 1][v] + ((v > 0) ? ((double)v * Rz[n + 1][v - 1]) : 0.0);
-        }
-    }
-
-    double Ryz[AIM_MAX_LPAIR + 2][AIM_MAX_LPAIR + 2][AIM_MAX_LPAIR + 2];
-    for (int v = 0; v <= L_top; ++v) {
-        for (int n = 0; n <= L_top - v; ++n) {
-            Ryz[n][0][v] = Rz[n][v];
-        }
-    }
-    for (int u = 0; u < L_top; ++u) {
-        for (int v = 0; v <= L_top - u - 1; ++v) {
-            for (int n = 0; n <= L_top - u - v - 1; ++n) {
-                Ryz[n][u + 1][v] = Y_PC * Ryz[n + 1][u][v]
-                                   + ((u > 0) ? ((double)u * Ryz[n + 1][u - 1][v]) : 0.0);
-            }
-        }
-    }
-
-    double Rx[AIM_MAX_LPAIR + 2][AIM_MAX_LPAIR + 2];
-    for (int u = 0; u <= L_top; ++u) {
-        for (int v = 0; v <= L_top - u; ++v) {
-            int rem_max = L_top - u - v;
-            for (int n = 0; n <= rem_max; ++n) {
-                Rx[n][0] = Ryz[n][u][v];
-            }
-            for (int t = 0; t < rem_max; ++t) {
-                for (int n = 0; n <= rem_max - t - 1; ++n) {
-                    Rx[n][t + 1] = X_PC * Rx[n + 1][t]
-                                   + ((t > 0) ? ((double)t * Rx[n + 1][t - 1]) : 0.0);
+    R0_out[0] = seed_n[L_top];
+    for (int n = L_top - 1; n >= 0; --n) {
+        for (int s = L_top - n; s >= 1; --s) {
+            for (int t = s; t >= 0; --t) {
+                for (int u = s - t; u >= 0; --u) {
+                    int v = s - t - u;
+                    int h = aim_tuv_idx(t, u, v);
+                    if (t > 0) {
+                        double val = X_PC * R0_out[aim_tuv_idx(t - 1, u, v)];
+                        if (t > 1) val += (double)(t - 1) * R0_out[aim_tuv_idx(t - 2, u, v)];
+                        R0_out[h] = val;
+                    } else if (u > 0) {
+                        double val = Y_PC * R0_out[aim_tuv_idx(0, u - 1, v)];
+                        if (u > 1) val += (double)(u - 1) * R0_out[aim_tuv_idx(0, u - 2, v)];
+                        R0_out[h] = val;
+                    } else {
+                        double val = Z_PC * R0_out[aim_tuv_idx(0, 0, v - 1)];
+                        if (v > 1) val += (double)(v - 1) * R0_out[aim_tuv_idx(0, 0, v - 2)];
+                        R0_out[h] = val;
+                    }
                 }
             }
-            for (int t = 0; t <= rem_max; ++t) {
-                R0_out[aim_tuv_idx(t, u, v)] = Rx[0][t];
-            }
         }
+        R0_out[0] = seed_n[n];
     }
 }
 
@@ -797,26 +818,32 @@ AIM_INTERNAL void aim_hermite_coulomb_R0(
     aim_hermite_seeded_R(L_top, X_PC, Y_PC, Z_PC, seed, R0_out);
 }
 
-AIM_INTERNAL void aim_md_1d_gen(
-    int la, int lb, double p, double PA, double PB, double kab, double E[7][7][14])
+AIM_INTERNAL void aim_md_1d_gen_dyn(
+    int la, int lb, double p, double PA, double PB, double kab, double *E)
 {
-    memset(E, 0, sizeof(double) * 7 * 7 * 14);
-    if (la < 0 || lb < 0 || la > 6 || lb > 6) return; /* the table's extent; the constructors keep inside it */
-    E[0][0][0] = kab;
+    if (la < 0 || lb < 0 || la > AIM_MAX_PRIM_L + 4 || lb > AIM_MAX_PRIM_L + 4 || !E) return;
+    int nj = lb + 1;
+    int nt = la + lb + 2;
+    memset(E, 0, (size_t)(la + 1) * (size_t)nj * (size_t)nt * sizeof(double));
+    E[0] = kab;
     double inv_2p = 0.5 / p;
     for (int i = 0; i < la; ++i) {
+        const double *s = E + (size_t)i * (size_t)nj * (size_t)nt;
+        double *d = E + (size_t)(i + 1) * (size_t)nj * (size_t)nt;
         for (int t = 0; t <= i + 1; ++t) {
-            double val = PA * E[i][0][t] + (double)(t + 1) * E[i][0][t + 1];
-            if (t > 0) val += inv_2p * E[i][0][t - 1];
-            E[i + 1][0][t] = val;
+            double val = PA * s[t] + (double)(t + 1) * s[t + 1];
+            if (t > 0) val += inv_2p * s[t - 1];
+            d[t] = val;
         }
     }
     for (int i = 0; i <= la; ++i) {
         for (int j = 0; j < lb; ++j) {
+            const double *s = E + ((size_t)i * (size_t)nj + (size_t)j) * (size_t)nt;
+            double *d = E + ((size_t)i * (size_t)nj + (size_t)(j + 1)) * (size_t)nt;
             for (int t = 0; t <= i + j + 1; ++t) {
-                double val = PB * E[i][j][t] + (double)(t + 1) * E[i][j][t + 1];
-                if (t > 0) val += inv_2p * E[i][j][t - 1];
-                E[i][j + 1][t] = val;
+                double val = PB * s[t] + (double)(t + 1) * s[t + 1];
+                if (t > 0) val += inv_2p * s[t - 1];
+                d[t] = val;
             }
         }
     }

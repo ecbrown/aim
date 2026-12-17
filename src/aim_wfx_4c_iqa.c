@@ -65,8 +65,21 @@ static void aim_4c_mol_int_worker(aim_int begin, aim_int end, int32_t tid, void 
 
     double acc_N = 0.0, acc_T = 0.0, acc_Vne = 0.0;
     double acc_dx = 0.0, acc_dy = 0.0, acc_dz = 0.0;
-    double E_herm[AIM_NTUV_MAX];
-    double RC[AIM_NTUV_MAX], F[AIM_MAX_LPAIR + 3], seed[AIM_MAX_LPAIR + 3];
+    int32_t max_d_l = 0;
+    for (int32_t mu = 0; mu < d->n_prims; ++mu) {
+        for (int32_t q = 0; q < 3; ++q) {
+            if (d->terms[mu].exp_xyz[q] > max_d_l) max_d_l = d->terms[mu].exp_xyz[q];
+        }
+    }
+    int32_t max_L = 2 * max_d_l;
+    size_t max_nh = (size_t)(max_L + 1) * (size_t)(max_L + 2) * (size_t)(max_L + 3) / 6u;
+    size_t e_str = (size_t)(max_d_l + 1) * (size_t)(max_d_l + 1) * (size_t)(2 * max_d_l + 2);
+    double *work = (double *)malloc((2u * max_nh + 3u * e_str) * sizeof(double));
+    if (!work) return;
+    double *E_herm = work;
+    double *RC = work + max_nh;
+    double *ex = work + 2u * max_nh, *ey = ex + e_str, *ez = ex + 2u * e_str;
+    double F[AIM_MAX_LPAIR + 3], seed[AIM_MAX_LPAIR + 3];
 
     /* Same-component block integrals: N, electronic dipole, V_ne and -2c^2 S_SS. */
     for (aim_int sai = begin; sai < end; ++sai) {
@@ -112,10 +125,10 @@ static void aim_4c_mol_int_worker(aim_int begin, aim_int end, int32_t tid, void 
                 (alpha * A[1] + beta * B[1]) * inv_p,
                 (alpha * A[2] + beta * B[2]) * inv_p
             };
-            double ex[7][7][14], ey[7][7][14], ez[7][7][14];
-            aim_md_1d_gen(max_la, max_lb, p, P[0] - A[0], P[0] - B[0], K_ab, ex);
-            aim_md_1d_gen(max_la, max_lb, p, P[1] - A[1], P[1] - B[1], 1.0, ey);
-            aim_md_1d_gen(max_la, max_lb, p, P[2] - A[2], P[2] - B[2], 1.0, ez);
+            aim_md_1d_gen_dyn(max_la, max_lb, p, P[0] - A[0], P[0] - B[0], K_ab, ex);
+            aim_md_1d_gen_dyn(max_la, max_lb, p, P[1] - A[1], P[1] - B[1], 1.0, ey);
+            aim_md_1d_gen_dyn(max_la, max_lb, p, P[2] - A[2], P[2] - B[2], 1.0, ez);
+            const int32_t nt_sp = max_la + max_lb + 2;
 
             const double ov_pref = (AIM_SQRT_PI * sqrt(inv_p)) * (AIM_PI * inv_p);
             const double v_pref_base = 2.0 * AIM_PI * inv_p;
@@ -154,26 +167,28 @@ static void aim_4c_mol_int_worker(aim_int begin, aim_int end, int32_t tid, void 
                     }
                     if (gam == 0.0) continue;
 
-                    const double sx0 = ex[ax][bx][0], sy0 = ey[ay][by][0], sz0 = ez[az][bz][0];
+                    const double sx0 = aim_md_1d_val(ex, max_lb, nt_sp, ax, bx, 0);
+                    const double sy0 = aim_md_1d_val(ey, max_lb, nt_sp, ay, by, 0);
+                    const double sz0 = aim_md_1d_val(ez, max_lb, nt_sp, az, bz, 0);
                     const double S_mn = ov_pref * sx0 * sy0 * sz0;
                     acc_N += gam * S_mn;
                     if (ca == 2u) acc_T -= two_c2 * gam * S_mn;
 
-                    const double sx1 = P[0] * sx0 + ex[ax][bx][1];
-                    const double sy1 = P[1] * sy0 + ey[ay][by][1];
-                    const double sz1 = P[2] * sz0 + ez[az][bz][1];
+                    const double sx1 = P[0] * sx0 + aim_md_1d_val(ex, max_lb, nt_sp, ax, bx, 1);
+                    const double sy1 = P[1] * sy0 + aim_md_1d_val(ey, max_lb, nt_sp, ay, by, 1);
+                    const double sz1 = P[2] * sz0 + aim_md_1d_val(ez, max_lb, nt_sp, az, bz, 1);
                     acc_dx -= gam * ov_pref * sx1 * sy0 * sz0;
                     acc_dy -= gam * ov_pref * sx0 * sy1 * sz0;
                     acc_dz -= gam * ov_pref * sx0 * sy0 * sz1;
 
                     for (int32_t t = 0; t <= ax + bx; ++t) {
-                        double exv = ex[ax][bx][t] * gam;
+                        double exv = aim_md_1d_val(ex, max_lb, nt_sp, ax, bx, t) * gam;
                         if (exv == 0.0) continue;
                         for (int32_t u = 0; u <= ay + by; ++u) {
-                            double exy = exv * ey[ay][by][u];
+                            double exy = exv * aim_md_1d_val(ey, max_lb, nt_sp, ay, by, u);
                             if (exy == 0.0) continue;
                             for (int32_t v = 0; v <= az + bz; ++v) {
-                                double ezv = ez[az][bz][v];
+                                double ezv = aim_md_1d_val(ez, max_lb, nt_sp, az, bz, v);
                                 if (ezv != 0.0) E_herm[aim_tuv_idx(t, u, v)] += exy * ezv;
                             }
                         }
@@ -233,10 +248,10 @@ static void aim_4c_mol_int_worker(aim_int begin, aim_int end, int32_t tid, void 
                     (alpha * A[1] + beta * B[1]) * inv_p,
                     (alpha * A[2] + beta * B[2]) * inv_p
                 };
-                double ex[7][7][14], ey[7][7][14], ez[7][7][14];
-                aim_md_1d_gen(max_la, max_lb, p, P[0] - A[0], P[0] - B[0], K_ab, ex);
-                aim_md_1d_gen(max_la, max_lb, p, P[1] - A[1], P[1] - B[1], 1.0, ey);
-                aim_md_1d_gen(max_la, max_lb, p, P[2] - A[2], P[2] - B[2], 1.0, ez);
+                aim_md_1d_gen_dyn(max_la, max_lb, p, P[0] - A[0], P[0] - B[0], K_ab, ex);
+                aim_md_1d_gen_dyn(max_la, max_lb, p, P[1] - A[1], P[1] - B[1], 1.0, ey);
+                aim_md_1d_gen_dyn(max_la, max_lb, p, P[2] - A[2], P[2] - B[2], 1.0, ez);
+                const int32_t nt_ls = max_la + max_lb + 2;
                 const double ov_pref = (AIM_SQRT_PI * sqrt(inv_p)) * (AIM_PI * inv_p);
                 const double pbx = P[0] - B[0], pby = P[1] - B[1], pbz = P[2] - B[2];
 
@@ -249,13 +264,15 @@ static void aim_4c_mol_int_worker(aim_int begin, aim_int end, int32_t tid, void 
                         const int32_t bx = d->terms[nu].exp_xyz[0], by = d->terms[nu].exp_xyz[1], bz = d->terms[nu].exp_xyz[2];
                         const size_t nb0 = (nu * 2u + 0u) * (size_t)n_act, nb1 = (nu * 2u + 1u) * (size_t)n_act;
 
-                        const double sx0 = ex[ax][bx][0], sy0 = ey[ay][by][0], sz0 = ez[az][bz][0];
-                        const double dx_1d = (bx > 0 ? (double)bx * ex[ax][bx - 1][0] : 0.0) -
-                                             2.0 * beta * (pbx * sx0 + ex[ax][bx][1]);
-                        const double dy_1d = (by > 0 ? (double)by * ey[ay][by - 1][0] : 0.0) -
-                                             2.0 * beta * (pby * sy0 + ey[ay][by][1]);
-                        const double dz_1d = (bz > 0 ? (double)bz * ez[az][bz - 1][0] : 0.0) -
-                                             2.0 * beta * (pbz * sz0 + ez[az][bz][1]);
+                        const double sx0 = aim_md_1d_val(ex, max_lb, nt_ls, ax, bx, 0);
+                        const double sy0 = aim_md_1d_val(ey, max_lb, nt_ls, ay, by, 0);
+                        const double sz0 = aim_md_1d_val(ez, max_lb, nt_ls, az, bz, 0);
+                        const double dx_1d = (bx > 0 ? (double)bx * aim_md_1d_val(ex, max_lb, nt_ls, ax, bx - 1, 0) : 0.0) -
+                                             2.0 * beta * (pbx * sx0 + aim_md_1d_val(ex, max_lb, nt_ls, ax, bx, 1));
+                        const double dy_1d = (by > 0 ? (double)by * aim_md_1d_val(ey, max_lb, nt_ls, ay, by - 1, 0) : 0.0) -
+                                             2.0 * beta * (pby * sy0 + aim_md_1d_val(ey, max_lb, nt_ls, ay, by, 1));
+                        const double dz_1d = (bz > 0 ? (double)bz * aim_md_1d_val(ez, max_lb, nt_ls, az, bz - 1, 0) : 0.0) -
+                                             2.0 * beta * (pbz * sz0 + aim_md_1d_val(ez, max_lb, nt_ls, az, bz, 1));
                         const double Dx = ov_pref * dx_1d * sy0 * sz0;
                         const double Dy = ov_pref * sx0 * dy_1d * sz0;
                         const double Dz = ov_pref * sx0 * sy0 * dz_1d;
@@ -299,6 +316,7 @@ static void aim_4c_mol_int_worker(aim_int begin, aim_int end, int32_t tid, void 
         }
     }
 
+    free(work);
     mr->t_N[tid_ok]   += acc_N;
     mr->t_T[tid_ok]   += acc_T;
     mr->t_Vne[tid_ok] += acc_Vne;
@@ -2239,10 +2257,18 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
                             (alpha * A[1] + beta * B[1]) * inv_p,
                             (alpha * A[2] + beta * B[2]) * inv_p
                         };
-                        double ex[7][7][14], ey[7][7][14], ez[7][7][14];
-                        aim_md_1d_gen(max_la, max_lb, p, P[0] - A[0], P[0] - B[0], K_ab, ex);
-                        aim_md_1d_gen(max_la, max_lb, p, P[1] - A[1], P[1] - B[1], 1.0, ey);
-                        aim_md_1d_gen(max_la, max_lb, p, P[2] - A[2], P[2] - B[2], 1.0, ez);
+                        const size_t e_str = (size_t)(max_la + 1) * (size_t)(max_lb + 1) * (size_t)(max_la + max_lb + 2);
+                        double *ex = (double *)malloc(3u * e_str * sizeof(double));
+                        if (!ex) {
+                            free(sr); free(si); free(mr); free(mi);
+                            aim_4c_iqa_engine_free(&eng); free(basins);
+                            status = AIM_ERR_NOMEM; goto cleanup_ctx;
+                        }
+                        double *ey = ex + e_str, *ez = ex + 2u * e_str;
+                        aim_md_1d_gen_dyn(max_la, max_lb, p, P[0] - A[0], P[0] - B[0], K_ab, ex);
+                        aim_md_1d_gen_dyn(max_la, max_lb, p, P[1] - A[1], P[1] - B[1], 1.0, ey);
+                        aim_md_1d_gen_dyn(max_la, max_lb, p, P[2] - A[2], P[2] - B[2], 1.0, ez);
+                        const int32_t nt_ov = max_la + max_lb + 2;
                         const double ov_pref = pow(AIM_PI * inv_p, 1.5);
                         for (size_t mu = a0; mu < a1; ++mu) {
                             int32_t ap_id = eng.prim_act_id[mu];
@@ -2258,7 +2284,10 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
                                 int32_t bp_id = eng.prim_act_id[nu];
                                 if (bp_id < 0) continue;
                                 const int32_t *eb = density->terms[nu].exp_xyz;
-                                double s_mn = ov_pref * ex[ea[0]][eb[0]][0] * ey[ea[1]][eb[1]][0] * ez[ea[2]][eb[2]][0];
+                                double s_mn = ov_pref *
+                                              aim_md_1d_val(ex, max_lb, nt_ov, ea[0], eb[0], 0) *
+                                              aim_md_1d_val(ey, max_lb, nt_ov, ea[1], eb[1], 0) *
+                                              aim_md_1d_val(ez, max_lb, nt_ov, ea[2], eb[2], 0);
                                 if (fabs(s_mn) < 1e-30) continue;
                                 if (!(sa == sb && mu == nu)) s_mn *= 1.0;
                                 const double *cbr0 = eng.c_act_re + ((size_t)bp_id * 2u + 0u) * (size_t)n_act;
@@ -2287,6 +2316,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
                                 }
                             }
                         }
+                        free(ex);
                     }
                 }
                 for (int32_t u = 0; u < n_act; ++u) {

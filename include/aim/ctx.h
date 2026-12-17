@@ -64,11 +64,12 @@ typedef void (*aim_progress_fn)(const aim_progress_event *ev, void *user_data);
 AIM_API int32_t aim_ctx_set_progress(aim_ctx *ctx, aim_progress_fn fn, void *user_data);
 
 /* Three evaluation modes shared across topology, basin/IQA integration, scene & CLI drivers:
- *   AIM_DF_MODE_POLISH (0): default for quantitative paths; seeds CPs and guides IAS/flow/cubature
- *                           from the Gaussian DF representation while polishing every CP (Newton),
- *                           every IAS/Zero-ODE boundary (exact grad rho), and volume integrals to
- *                           canonical exact tolerance (with auto exact bypass on small systems).
- *   AIM_DF_MODE_EXACT  (1): canonical exact wavefunction evaluation on every path (no DF setup).
+ *   AIM_DF_MODE_POLISH (0): opt-in DF-guided mode (--df polish, or implicit when --df-* fit options
+ *                           are supplied); seeds CPs and guides IAS/flow/cubature from Gaussian DF
+ *                           while polishing every CP (Newton), every IAS/Zero-ODE boundary (exact
+ *                           grad rho), and volume integrals to canonical exact tolerance.
+ *   AIM_DF_MODE_EXACT  (1): default mode on fresh contexts; canonical exact wavefunction evaluation
+ *                           on every path with zero Gaussian DF setup.
  *   AIM_DF_MODE_ONLY   (2): self-consistent C^infinity Gaussian DF ("cartoon world") with zero exact
  *                           fallback, tagged non-research (research_grade=0). */
 enum aim_df_mode {

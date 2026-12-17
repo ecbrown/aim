@@ -725,8 +725,12 @@ static int32_t aim_ias_solve_patch_impl(
         return AIM_ERR_ARG;
     }
 
-    int32_t nt = (n_cheb <= 0) ? 8 : ((n_cheb < 2) ? 2 : ((n_cheb > 14) ? 14 : n_cheb));
-    int32_t mp = (m_fourier < 0) ? 2 : ((m_fourier > 6) ? 6 : m_fourier);
+    const int32_t req_nt = (n_cheb <= 0 || aim_ctx_param_is_set_key(ctx, "ias.n_cheb"))
+        ? (int32_t)aim_ctx_param_i64_or(ctx, "ias.n_cheb", n_cheb > 0 ? n_cheb : 8) : n_cheb;
+    const int32_t req_mp = (m_fourier < 0 || aim_ctx_param_is_set_key(ctx, "ias.m_fourier"))
+        ? (int32_t)aim_ctx_param_i64_or(ctx, "ias.m_fourier", m_fourier >= 0 ? m_fourier : 2) : m_fourier;
+    const int32_t nt = (req_nt < 2) ? 2 : ((req_nt > 64) ? 64 : req_nt);
+    const int32_t mp = (req_mp < 0) ? 0 : ((req_mp > 64) ? 64 : req_mp);
 
     const double *R_c = &center_xyz[3 * atom_cup];
     const double *R_o = &center_xyz[3 * atom_other];
@@ -797,8 +801,13 @@ static int32_t aim_ias_solve_patch_impl(
 
     {
         /* the saddle must join the two atoms: its bond path ends at both of them */
-        const double step = 0.02;
+        const double step = aim_ctx_param_is_set_key(ctx, "cp.path_step")
+            ? aim_ctx_param_f64_or(ctx, "cp.path_step", 0.02) : 0.02;
         int32_t max_steps = (int32_t)(4.0 * d_ab / step) + 50;
+        if (aim_ctx_param_is_set_key(ctx, "cp.path_max_steps")) {
+            int32_t pms = (int32_t)aim_ctx_param_i64_or(ctx, "cp.path_max_steps", max_steps);
+            if (pms > max_steps) max_steps = pms;
+        }
         int32_t end_plus = -1, end_minus = -1;
         if (wfn_opt) {
             double *path = (double *)malloc((size_t)(3 * max_steps) * sizeof(double));
@@ -819,7 +828,9 @@ static int32_t aim_ias_solve_patch_impl(
         }
     }
 
-    double r_ball = (r_ball_bohr > 0.0) ? r_ball_bohr : 4.8;
+    double use_rball = (r_ball_bohr <= 0.0 || aim_ctx_param_is_set_key(ctx, "ias.r_ball"))
+        ? aim_ctx_param_f64_or(ctx, "ias.r_ball", r_ball_bohr) : r_ball_bohr;
+    double r_ball = (use_rball > 0.0) ? use_rball : 4.8;
     if (r_ball < 1.25 * r0) r_ball = 1.25 * r0;
 
     double ez[3] = {r0_vec[0] / r0, r0_vec[1] / r0, r0_vec[2] / r0};
@@ -837,8 +848,12 @@ static int32_t aim_ias_solve_patch_impl(
      *    collocation below, and mirror_exact is 0 */
     const int32_t mirror_exact = 0;
 
-    const int32_t nq_t = 24;
-    const int32_t nq_p = 32;
+    int32_t nq_t = (int32_t)aim_ctx_param_i64_or(ctx, "ias.n_polar", 24);
+    int32_t nq_p = (int32_t)aim_ctx_param_i64_or(ctx, "ias.n_azimuth", 32);
+    if (nq_t < 4) nq_t = 4;
+    if (nq_t > 512) nq_t = 512;
+    if (nq_p < 4) nq_p = 4;
+    if (nq_p > 1024) nq_p = 1024;
     const int32_t nq_tot = nq_t * nq_p;
 
     int32_t n_par = nt * (1 + 2 * mp);
@@ -931,7 +946,7 @@ static int32_t aim_ias_solve_patch_impl(
             ws.reg_w[k] = 1e-6 * (nn * nn + mm * mm);
         }
 
-        double T_b[16], dT_b[16];
+        double T_b[64], dT_b[64];
         for (int32_t it = 0; it < nt_c; ++it) {
             double tau = 0.5 * (xtc[it] + 1.0);
             double rv  = r0 * exp(log_rat * tau * tau);
@@ -1066,7 +1081,7 @@ static int32_t aim_ias_solve_patch_impl(
     }
 
     {
-        double T_b[16], dT_b[16];
+        double T_b[64], dT_b[64];
         for (int32_t it = 0; it < nq_t; ++it) {
             double tau = 0.5 * (xtq[it] + 1.0);
             double w_t = 0.5 * wtq[it];

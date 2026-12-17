@@ -1850,7 +1850,7 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
     const int32_t base_azimuth_patches = (result->atom_index < 0 || population_tolerance < 5e-4) ? 8 : 4;
     const int32_t initial_azimuth_patches = base_azimuth_patches / sym_div;
     const int32_t initial_count = initial_polar_patches * initial_azimuth_patches;
-    if (max_patches < 1 || max_patches > 65536 || !(beta > 0.0) || !(cutoff > 0.0) ||
+    if (max_patches < 1 || max_patches > 1048576 || !(beta > 0.0) || !(cutoff > 0.0) ||
         !(step_tolerance > 0.0) || !(population_tolerance > 0.0)) return AIM_ERR_ARG;
     if (max_patches < initial_count) return AIM_ERR_CONVERGE;
     if (!source && !sample_sink && result->atom_index == 0 && aim_flow_has_spherical_density(wfn, center) &&
@@ -3301,9 +3301,13 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                                                         double becke_scale_factor)
 {
     if (n_unique_computed_out) *n_unique_computed_out = 0;
+    const double use_becke_scale = (ctx && aim_ctx_param_is_set_key(ctx, "basin.scale_factor") && becke_scale_factor == 1.0)
+        ? aim_ctx_param_f64_or(ctx, "basin.scale_factor", becke_scale_factor) : becke_scale_factor;
     if ((sym_mode != AIM_SYM_C1 && sym_mode != AIM_SYM_MAXIMAL) ||
-        !isfinite(becke_scale_factor) || !(becke_scale_factor > 0.0)) return AIM_ERR_ARG;
-    const int32_t sym_mode_use = sample_sink ? AIM_SYM_C1 : sym_mode;
+        !isfinite(use_becke_scale) || !(use_becke_scale > 0.0)) return AIM_ERR_ARG;
+    const int32_t c1_param = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
+        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+    const int32_t sym_mode_use = (sample_sink || c1_param) ? AIM_SYM_C1 : sym_mode;
     if ((!wfn && !source) || (wfn && source) || max_basins < 1 || !basins_out || !report) return AIM_ERR_ARG;
     const int32_t n_centers = source ? source->n_centers : wfn->n_atoms;
     if (n_centers < 1) return AIM_ERR_ARG;
@@ -3330,18 +3334,52 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
         if (flow_options->population_tolerance > 0.0) options.population_tolerance = flow_options->population_tolerance;
         if (flow_options->max_angular_patches > 0) options.max_angular_patches = flow_options->max_angular_patches;
         if (flow_options->max_radial_panels > 0) options.max_radial_panels = flow_options->max_radial_panels;
-        if (options.max_angular_patches < 4 || options.max_angular_patches > 65536 ||
-            options.max_radial_panels < 4 || options.max_radial_panels > 32768 ||
-            !isfinite(options.density_cutoff) || !isfinite(options.flow_step_tolerance) ||
-            !isfinite(options.population_tolerance)) return AIM_ERR_ARG;
     }
+    if (ctx && aim_ctx_param_is_set_key(ctx, "basin.density_cutoff")) {
+        options.density_cutoff = aim_ctx_param_f64_or(ctx, "basin.density_cutoff", options.density_cutoff);
+    }
+    if (ctx && aim_ctx_param_is_set_key(ctx, "basin.flow_step_tol")) {
+        options.flow_step_tolerance = aim_ctx_param_f64_or(ctx, "basin.flow_step_tol", options.flow_step_tolerance);
+        step_tol_set = 1;
+    }
+    if (ctx && aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")) {
+        options.population_tolerance = aim_ctx_param_f64_or(ctx, "basin.population_tolerance", options.population_tolerance);
+    }
+    if (ctx && aim_ctx_param_is_set_key(ctx, "basin.max_angular_patches")) {
+        options.max_angular_patches = (int32_t)aim_ctx_param_i64_or(ctx, "basin.max_angular_patches", options.max_angular_patches);
+    }
+    if (ctx && aim_ctx_param_is_set_key(ctx, "basin.max_radial_panels")) {
+        options.max_radial_panels = (int32_t)aim_ctx_param_i64_or(ctx, "basin.max_radial_panels", options.max_radial_panels);
+    }
+    if (use_becke_scale != 1.0 && !aim_ctx_param_is_set_key(ctx, "basin.max_angular_patches") &&
+        (!flow_options || flow_options->max_angular_patches <= 0)) {
+        int32_t scaled_ap = (int32_t)llround((double)options.max_angular_patches * use_becke_scale);
+        if (scaled_ap < 4) scaled_ap = 4;
+        if (scaled_ap > 1048576) scaled_ap = 1048576;
+        options.max_angular_patches = scaled_ap;
+    }
+    if (use_becke_scale != 1.0 && !aim_ctx_param_is_set_key(ctx, "basin.max_radial_panels") &&
+        (!flow_options || flow_options->max_radial_panels <= 0)) {
+        int32_t scaled_rp = (int32_t)llround((double)options.max_radial_panels * use_becke_scale);
+        if (scaled_rp < 4) scaled_rp = 4;
+        if (scaled_rp > 1048576) scaled_rp = 1048576;
+        options.max_radial_panels = scaled_rp;
+    }
+    if (options.max_angular_patches < 4 || options.max_angular_patches > 1048576 ||
+        options.max_radial_panels < 4 || options.max_radial_panels > 1048576 ||
+        !isfinite(options.density_cutoff) || !isfinite(options.flow_step_tolerance) ||
+        !isfinite(options.population_tolerance)) return AIM_ERR_ARG;
     if (!step_tol_set && options.population_tolerance > 5e-5) {
         options.flow_step_tolerance = fmax(2e-8, fmin(1e-5, 2e-3 * (options.population_tolerance - 5e-5) + 2e-8));
     }
     if (!(options.density_cutoff > 0.0) || !(options.flow_step_tolerance > 0.0) ||
         !(options.population_tolerance > 0.0)) return AIM_ERR_ARG;
     if (n_centers > (INT32_MAX - 4096) / 64) return AIM_ERR_RANGE;
-    const int32_t max_cps = 4096 + 64 * n_centers;
+    int32_t max_cps = 4096 + 64 * n_centers;
+    if (ctx && aim_ctx_param_is_set_key(ctx, "cp.max_cps")) {
+        int32_t pcap = (int32_t)aim_ctx_param_i64_or(ctx, "cp.max_cps", 0);
+        if (pcap > 0) max_cps = pcap;
+    }
     if ((size_t)max_cps > SIZE_MAX / sizeof(aim_cp) || max_cps > INT32_MAX / 3) return AIM_ERR_RANGE;
     aim_cp *cps = (aim_cp *)calloc((size_t)max_cps, sizeof(*cps));
     int32_t *order = (int32_t *)malloc((size_t)max_cps * sizeof(*order));
@@ -3552,7 +3590,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
         if (n_unique_computed_out) *n_unique_computed_out = n_integrations_started;
         fatal_status = aim_flow_integrate_superbasins_becke(
             ctx, wfn, source, &options, n_attractors, basins_out,
-            cps, report->search.n_written, sample_sink, sample_user, becke_scale_factor);
+            cps, report->search.n_written, sample_sink, sample_user, use_becke_scale);
     }
     aim_flow_sink_buf sbuf = {0, NULL};
     const int retry_streams = options.max_angular_patches > 0 && options.max_angular_patches < 2048;
@@ -3629,6 +3667,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
         }
     }
     if (!use_becke_super && (wfn != NULL || source != NULL) && fatal_status == AIM_OK &&
+        (!ctx || !aim_ctx_param_is_set_key(ctx, "basin.max_angular_patches")) &&
         options.max_angular_patches > 0 && options.max_angular_patches < 2048) {
         static const int32_t retry_caps[2] = {1024, 2048};
         for (int ri = 0; ri < 2; ++ri) {
@@ -3720,7 +3759,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             if (n_unique_computed_out) *n_unique_computed_out = n_integrations_started;
             fatal_status = aim_flow_integrate_superbasins_becke(
                 ctx, wfn, source, &options, n_attractors, basins_out,
-                cps, report->search.n_written, sample_sink, sample_user, becke_scale_factor);
+                cps, report->search.n_written, sample_sink, sample_user, use_becke_scale);
         } else if (sbuf.buckets != NULL) {
             if (fatal_status == AIM_OK) {
                 const int32_t frc = aim_flow_sink_buf_flush(&sbuf, sample_sink, sample_user);
@@ -4122,15 +4161,25 @@ int32_t aim_integrate_diatomic_basins(aim_ctx *ctx, const aim_wfn *wfn, const ai
     d.tilt[0] /= nz;
     d.tilt[1] /= nz;
     int32_t ends[2] = {-1, -1};
-    double path[3 * 1024];
-    double step = 0.01 * d.a;
+    double step = (ctx && aim_ctx_param_is_set_key(ctx, "cp.path_step"))
+        ? aim_ctx_param_f64_or(ctx, "cp.path_step", 0.01 * d.a) : (0.01 * d.a);
+    int32_t path_max_steps = (ctx && aim_ctx_param_is_set_key(ctx, "cp.path_max_steps"))
+        ? (int32_t)aim_ctx_param_i64_or(ctx, "cp.path_max_steps", 1024) : 1024;
+    if (path_max_steps < 16) path_max_steps = 16;
+    double *path = (double *)malloc(3u * (size_t)path_max_steps * sizeof(double));
+    if (!path) {
+        free(d.scratch);
+        return AIM_ERR_NOMEM;
+    }
     for (int k = 0; k < 2; ++k) {
-        rc = aim_trace_bond_path(wfn, cps[bond].xyz, 2 * k - 1, step, 1024, path, &ends[k]);
+        rc = aim_trace_bond_path(wfn, cps[bond].xyz, 2 * k - 1, step, path_max_steps, path, &ends[k]);
         if (rc < 0) {
+            free(path);
             free(d.scratch);
             return rc;
         }
     }
+    free(path);
     if (!((ends[0] == 0 && ends[1] == 1) || (ends[0] == 1 && ends[1] == 0))) {
         free(d.scratch);
         return AIM_ERR_UNSUPPORTED;

@@ -76,7 +76,7 @@ int32_t aim_ints_operator_get(int32_t index, aim_int_operator_info *out)
 static void aim_md_build_pair_1d(
     double a, const double A[3], int la_max,
     double b, const double B[3], int lb_max,
-    double E[3][7][7][14], double *sqrt_pi_p_out)
+    double *E_buf, size_t stride, double *sqrt_pi_p_out)
 {
     double p = a + b;
     double mu = (a * b) / p;
@@ -84,16 +84,30 @@ static void aim_md_build_pair_1d(
         double P = (a * A[d] + b * B[d]) / p;
         double AB = A[d] - B[d];
         double kab = exp(-mu * AB * AB);
-        aim_md_1d_gen(la_max, lb_max, p, P - A[d], P - B[d], kab, E[d]);
+        aim_md_1d_gen_dyn(la_max, lb_max, p, P - A[d], P - B[d], kab, E_buf + (size_t)d * stride);
     }
     const double pi = 3.14159265358979323846;
     *sqrt_pi_p_out = sqrt(pi / p);
 }
 
-static double aim_md_ov1d(double E[7][7][14], int i, int j, double sp)
+static double aim_md_ov1d(const double *Ed, int la_max, int lb_max, int i, int j, double sp)
 {
-    if (i < 0 || j < 0 || i > 6 || j > 6) return 0.0;
-    return sp * E[i][j][0];
+    if (i < 0 || j < 0 || i > la_max || j > lb_max) return 0.0;
+    return sp * aim_md_1d_val(Ed, lb_max, la_max + lb_max + 2, i, j, 0);
+}
+
+static int32_t aim_md_wfn_max_prim_l(const aim_wfn *wfn)
+{
+    int32_t max_l = 0;
+    int32_t n_terms = wfn->ao_term_off[wfn->nao];
+    for (int32_t it = 0; it < n_terms; ++it) {
+        const int32_t *e = wfn->terms[it].exp_xyz;
+        for (int d = 0; d < 3; ++d) {
+            if (e[d] < 0 || e[d] > AIM_MAX_ANGULAR_MOMENTUM) return -1;
+            if (e[d] > max_l) max_l = e[d];
+        }
+    }
+    return max_l;
 }
 
 int32_t aim_md_int1e_multipole(
@@ -106,6 +120,12 @@ int32_t aim_md_int1e_multipole(
     const double O[3] = {origin ? origin[0] : 0.0, origin ? origin[1] : 0.0, origin ? origin[2] : 0.0};
     int32_t nao = wfn->nao;
     if ((size_t)nao > SIZE_MAX / (size_t)nao / (6u*sizeof(double))) return AIM_ERR_RANGE;
+    int32_t max_l = aim_md_wfn_max_prim_l(wfn);
+    if (max_l < 0) return AIM_ERR_RANGE;
+    int la_cap = max_l, lb_cap = max_l + 2;
+    size_t e_stride = (size_t)(la_cap + 1) * (size_t)(lb_cap + 1) * (size_t)(la_cap + lb_cap + 2);
+    double *E_buf = (double *)malloc(3u * e_stride * sizeof(double));
+    if (!E_buf) return AIM_ERR_NOMEM;
     size_t n2 = (size_t)nao * (size_t)nao;
     if (dipole3_out) memset(dipole3_out, 0, 3u * n2 * sizeof(double));
     if (max_order >= 2 && quad6_out) memset(quad6_out, 0, 6u * n2 * sizeof(double));
@@ -117,21 +137,21 @@ int32_t aim_md_int1e_multipole(
             for (int32_t ta = wfn->ao_term_off[mu]; ta < wfn->ao_term_off[mu + 1]; ++ta) {
                 const aim_prim_term *pa = &wfn->terms[ta];
                 int la[3] = {pa->exp_xyz[0], pa->exp_xyz[1], pa->exp_xyz[2]};
-                if (la[0] > 4 || la[1] > 4 || la[2] > 4) return AIM_ERR_RANGE;
                 for (int32_t tb = wfn->ao_term_off[nu]; tb < wfn->ao_term_off[nu + 1]; ++tb) {
                     const aim_prim_term *pb = &wfn->terms[tb];
                     int lb[3] = {pb->exp_xyz[0], pb->exp_xyz[1], pb->exp_xyz[2]};
-                    if (lb[0] > 4 || lb[1] > 4 || lb[2] > 4) return AIM_ERR_RANGE;
                     double w = pa->weight * pb->weight;
-                    double E[3][7][7][14], sp = 0.0;
-                    aim_md_build_pair_1d(pa->alpha, pa->center, 4, pb->alpha, pb->center, 6, E, &sp);
+                    double sp = 0.0;
+                    aim_md_build_pair_1d(pa->alpha, pa->center, la_cap, pb->alpha, pb->center, lb_cap,
+                                         E_buf, e_stride, &sp);
 
                     double s0[3], m1[3], m2[3];
                     for (int d = 0; d < 3; ++d) {
+                        const double *Ed = E_buf + (size_t)d * e_stride;
                         double BO = pb->center[d] - O[d];
-                        double i0 = aim_md_ov1d(E[d], la[d], lb[d], sp);
-                        double i1 = aim_md_ov1d(E[d], la[d], lb[d] + 1, sp);
-                        double i2 = (max_order >= 2) ? aim_md_ov1d(E[d], la[d], lb[d] + 2, sp) : 0.0;
+                        double i0 = aim_md_ov1d(Ed, la_cap, lb_cap, la[d], lb[d], sp);
+                        double i1 = aim_md_ov1d(Ed, la_cap, lb_cap, la[d], lb[d] + 1, sp);
+                        double i2 = (max_order >= 2) ? aim_md_ov1d(Ed, la_cap, lb_cap, la[d], lb[d] + 2, sp) : 0.0;
                         s0[d] = i0;
                         m1[d] = i1 + BO * i0;
                         m2[d] = i2 + 2.0 * BO * i1 + BO * BO * i0;
@@ -167,6 +187,7 @@ int32_t aim_md_int1e_multipole(
             }
         }
     }
+    free(E_buf);
     return AIM_OK;
 }
 
@@ -179,6 +200,12 @@ int32_t aim_md_int1e_momentum(
     const double O[3] = {origin ? origin[0] : 0.0, origin ? origin[1] : 0.0, origin ? origin[2] : 0.0};
     int32_t nao = wfn->nao;
     if ((size_t)nao > SIZE_MAX / (size_t)nao / (3u*sizeof(double))) return AIM_ERR_RANGE;
+    int32_t max_l = aim_md_wfn_max_prim_l(wfn);
+    if (max_l < 0) return AIM_ERR_RANGE;
+    int la_cap = max_l, lb_cap = max_l + 2;
+    size_t e_stride = (size_t)(la_cap + 1) * (size_t)(lb_cap + 1) * (size_t)(la_cap + lb_cap + 2);
+    double *E_buf = (double *)malloc(3u * e_stride * sizeof(double));
+    if (!E_buf) return AIM_ERR_NOMEM;
     size_t n2 = (size_t)nao * (size_t)nao;
     if (lin_mom3_out) memset(lin_mom3_out, 0, 3u * n2 * sizeof(double));
     if (ang_mom3_out) memset(ang_mom3_out, 0, 3u * n2 * sizeof(double));
@@ -190,21 +217,21 @@ int32_t aim_md_int1e_momentum(
             for (int32_t ta = wfn->ao_term_off[mu]; ta < wfn->ao_term_off[mu + 1]; ++ta) {
                 const aim_prim_term *pa = &wfn->terms[ta];
                 int la[3] = {pa->exp_xyz[0], pa->exp_xyz[1], pa->exp_xyz[2]};
-                if (la[0] > 4 || la[1] > 4 || la[2] > 4) return AIM_ERR_RANGE;
                 for (int32_t tb = wfn->ao_term_off[nu]; tb < wfn->ao_term_off[nu + 1]; ++tb) {
                     const aim_prim_term *pb = &wfn->terms[tb];
                     int lb[3] = {pb->exp_xyz[0], pb->exp_xyz[1], pb->exp_xyz[2]};
-                    if (lb[0] > 4 || lb[1] > 4 || lb[2] > 4) return AIM_ERR_RANGE;
                     double w = pa->weight * pb->weight;
-                    double E[3][7][7][14], sp = 0.0;
-                    aim_md_build_pair_1d(pa->alpha, pa->center, 4, pb->alpha, pb->center, 6, E, &sp);
+                    double sp = 0.0;
+                    aim_md_build_pair_1d(pa->alpha, pa->center, la_cap, pb->alpha, pb->center, lb_cap,
+                                         E_buf, e_stride, &sp);
 
                     double s0[3], d1[3], r1[3];
                     for (int d = 0; d < 3; ++d) {
+                        const double *Ed = E_buf + (size_t)d * e_stride;
                         double BO = pb->center[d] - O[d];
-                        double i0 = aim_md_ov1d(E[d], la[d], lb[d], sp);
-                        double im1 = (lb[d] > 0) ? aim_md_ov1d(E[d], la[d], lb[d] - 1, sp) : 0.0;
-                        double ip1 = aim_md_ov1d(E[d], la[d], lb[d] + 1, sp);
+                        double i0 = aim_md_ov1d(Ed, la_cap, lb_cap, la[d], lb[d], sp);
+                        double im1 = (lb[d] > 0) ? aim_md_ov1d(Ed, la_cap, lb_cap, la[d], lb[d] - 1, sp) : 0.0;
+                        double ip1 = aim_md_ov1d(Ed, la_cap, lb_cap, la[d], lb[d] + 1, sp);
                         s0[d] = i0;
                         d1[d] = (double)lb[d] * im1 - 2.0 * pb->alpha * ip1;
                         r1[d] = ip1 + BO * i0;
@@ -226,6 +253,7 @@ int32_t aim_md_int1e_momentum(
             if (ang_mom3_out) for (int k = 0; k < 3; ++k) ang_mom3_out[(size_t)k * n2 + ij] = l3[k];
         }
     }
+    free(E_buf);
     return AIM_OK;
 }
 
@@ -240,6 +268,12 @@ int32_t aim_md_int1e_rel_scalar(
     const double pi = 3.14159265358979323846;
 
     if (mass_vel_out) {
+        int32_t max_l = aim_md_wfn_max_prim_l(wfn);
+        if (max_l < 0) return AIM_ERR_RANGE;
+        int l_cap = max_l + 2;
+        size_t e_stride = (size_t)(l_cap + 1) * (size_t)(l_cap + 1) * (size_t)(2 * l_cap + 2);
+        double *E_buf = (double *)malloc(3u * e_stride * sizeof(double));
+        if (!E_buf) return AIM_ERR_NOMEM;
         const double mv_pref = -1.0 / (8.0 * c2);
         for (int32_t mu = 0; mu < nao; ++mu) {
             for (int32_t nu = mu; nu < nao; ++nu) {
@@ -247,35 +281,35 @@ int32_t aim_md_int1e_rel_scalar(
                 for (int32_t ta = wfn->ao_term_off[mu]; ta < wfn->ao_term_off[mu + 1]; ++ta) {
                     const aim_prim_term *pa = &wfn->terms[ta];
                     int la[3] = {pa->exp_xyz[0], pa->exp_xyz[1], pa->exp_xyz[2]};
-                    if (la[0] > 4 || la[1] > 4 || la[2] > 4) return AIM_ERR_RANGE;
                     for (int32_t tb = wfn->ao_term_off[nu]; tb < wfn->ao_term_off[nu + 1]; ++tb) {
                         const aim_prim_term *pb = &wfn->terms[tb];
                         int lb[3] = {pb->exp_xyz[0], pb->exp_xyz[1], pb->exp_xyz[2]};
-                        if (lb[0] > 4 || lb[1] > 4 || lb[2] > 4) return AIM_ERR_RANGE;
-                        double E[3][7][7][14], sp = 0.0;
-                        aim_md_build_pair_1d(pa->alpha, pa->center, 6, pb->alpha, pb->center, 6, E, &sp);
+                        double sp = 0.0;
+                        aim_md_build_pair_1d(pa->alpha, pa->center, l_cap, pb->alpha, pb->center, l_cap,
+                                             E_buf, e_stride, &sp);
 
                         double s00[3], d2a[3], d2b[3], d2ab[3];
                         for (int d = 0; d < 3; ++d) {
+                            const double *Ed = E_buf + (size_t)d * e_stride;
                             int i = la[d], j = lb[d];
                             double a = pa->alpha, b = pb->alpha;
-                            s00[d] = aim_md_ov1d(E[d], i, j, sp);
-                            d2a[d] = (double)(i * (i - 1)) * aim_md_ov1d(E[d], i - 2, j, sp)
+                            s00[d] = aim_md_ov1d(Ed, l_cap, l_cap, i, j, sp);
+                            d2a[d] = (double)(i * (i - 1)) * aim_md_ov1d(Ed, l_cap, l_cap, i - 2, j, sp)
                                    - 2.0 * a * (double)(2 * i + 1) * s00[d]
-                                   + 4.0 * a * a * aim_md_ov1d(E[d], i + 2, j, sp);
-                            d2b[d] = (double)(j * (j - 1)) * aim_md_ov1d(E[d], i, j - 2, sp)
+                                   + 4.0 * a * a * aim_md_ov1d(Ed, l_cap, l_cap, i + 2, j, sp);
+                            d2b[d] = (double)(j * (j - 1)) * aim_md_ov1d(Ed, l_cap, l_cap, i, j - 2, sp)
                                    - 2.0 * b * (double)(2 * j + 1) * s00[d]
-                                   + 4.0 * b * b * aim_md_ov1d(E[d], i, j + 2, sp);
+                                   + 4.0 * b * b * aim_md_ov1d(Ed, l_cap, l_cap, i, j + 2, sp);
 
                             double t1 = (double)(i * (i - 1)) * (
-                                (double)(j * (j - 1)) * aim_md_ov1d(E[d], i - 2, j - 2, sp)
-                                - 2.0 * b * (double)(2 * j + 1) * aim_md_ov1d(E[d], i - 2, j, sp)
-                                + 4.0 * b * b * aim_md_ov1d(E[d], i - 2, j + 2, sp));
+                                (double)(j * (j - 1)) * aim_md_ov1d(Ed, l_cap, l_cap, i - 2, j - 2, sp)
+                                - 2.0 * b * (double)(2 * j + 1) * aim_md_ov1d(Ed, l_cap, l_cap, i - 2, j, sp)
+                                + 4.0 * b * b * aim_md_ov1d(Ed, l_cap, l_cap, i - 2, j + 2, sp));
                             double t2 = -2.0 * a * (double)(2 * i + 1) * d2b[d];
                             double t3 = 4.0 * a * a * (
-                                (double)(j * (j - 1)) * aim_md_ov1d(E[d], i + 2, j - 2, sp)
-                                - 2.0 * b * (double)(2 * j + 1) * aim_md_ov1d(E[d], i + 2, j, sp)
-                                + 4.0 * b * b * aim_md_ov1d(E[d], i + 2, j + 2, sp));
+                                (double)(j * (j - 1)) * aim_md_ov1d(Ed, l_cap, l_cap, i + 2, j - 2, sp)
+                                - 2.0 * b * (double)(2 * j + 1) * aim_md_ov1d(Ed, l_cap, l_cap, i + 2, j, sp)
+                                + 4.0 * b * b * aim_md_ov1d(Ed, l_cap, l_cap, i + 2, j + 2, sp));
                             d2ab[d] = t1 + t2 + t3;
                         }
                         double lap_lap =
@@ -293,6 +327,7 @@ int32_t aim_md_int1e_rel_scalar(
                 mass_vel_out[(size_t)nu * (size_t)nao + (size_t)mu] = val;
             }
         }
+        free(E_buf);
     }
 
     if (darwin_out) {

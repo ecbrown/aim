@@ -175,8 +175,9 @@ static int32_t aim_ascent_stiff(const aim_basin_field *fd, const double pt_in[3]
 {
     double ln = 0.0, g[3], len = 1e-3, g0 = -1.0;
     if (lat_tol < AIM_STIFF_TOL) lat_tol = AIM_STIFF_TOL;
+    const int32_t max_stiff_steps = (fd->stiff_max_steps > 0) ? fd->stiff_max_steps : AIM_STIFF_STEPS;
     fd->log_density(fd->user, cur, scratch, &ln, g);
-    for (int step = 0; step < AIM_STIFF_STEPS; ++step) {
+    for (int32_t step = 0; step < max_stiff_steps; ++step) {
         double d1;
         int32_t a = aim_nearest_attractor(fd, cur, &d1);
         if (d1 < fd->attr_cap[a]) {
@@ -295,13 +296,14 @@ AIM_INTERNAL int32_t aim_basin_owner(
 
     if (gmin_out) *gmin_out = sqrt(g1[0] * g1[0] + g1[1] * g1[1] + g1[2] * g1[2]);
 
+    const int32_t max_ascent_steps = (fd->ascent_max_steps > 0) ? fd->ascent_max_steps : AIM_ASCENT_STEPS;
     /* the legs of the unit-speed rule, between which aim_ascent_stiff carries the path through flat regions */
     for (int leg = 0;; ++leg) {
         /* Start cautiously near probed IAS points; grow smoothly in straight funnels */
         double h = 0.035;
         double d_stop = 1e30; /* distance from the nearest attractor where the unit-speed rule stopped */
         int stopped = 0;
-        for (int step = 0; step < AIM_ASCENT_STEPS; ++step) {
+        for (int32_t step = 0; step < max_ascent_steps; ++step) {
             double d1 = 1e30;
             int32_t min_a = 0;
             for (int32_t a = 0; a < fd->n_attr; ++a) {
@@ -801,7 +803,9 @@ typedef struct aim_ray_scan {
     int              overflow;
     int              unlisted; /* some ascent ended on a maximum that is not in the list */
     int              n;        /* probes in p, in order of r */
-    aim_probe      p[AIM_RAY_NLIST];
+    int              cap;      /* allocated probe capacity (4 * nprobe) */
+    int              nprobe;   /* coarse scan probe cap */
+    aim_probe       *p;
 } aim_ray_scan;
 
 static aim_probe aim_ray_probe(aim_ray_scan *s, double r, double lat_tol)
@@ -819,7 +823,7 @@ static aim_probe aim_ray_probe(aim_ray_scan *s, double r, double lat_tol)
 /* puts q into the list in order of r; 0 when the list is full */
 static int aim_ray_insert(aim_ray_scan *s, aim_probe q)
 {
-    if (s->n >= AIM_RAY_NLIST) {
+    if (s->n >= s->cap) {
         s->overflow = 1;
         return 0;
     }
@@ -909,7 +913,7 @@ static int aim_ray_only_change(const aim_ray_scan *s)
 static void aim_ray_narrow(aim_ray_scan *s, double theta, const aim_ray_hint hint[2])
 {
     int change = aim_ray_only_change(s);
-    if (change < 0 || s->n > AIM_RAY_NLIST - 2 || s->unlisted) return;
+    if (change < 0 || s->n > s->cap - 2 || s->unlisted) return;
     aim_probe lo = s->p[change], hi = s->p[change + 1];
     int32_t neighbor = hi.owner;
     if (lo.owner != s->fd->target || neighbor < 0 || neighbor >= s->fd->n_attr) return;
@@ -950,7 +954,7 @@ static void aim_ray_narrow(aim_ray_scan *s, double theta, const aim_ray_hint hin
 static int aim_ray_guide_bracket(aim_ray_scan *s, aim_probe lo, aim_probe hi)
 {
     const aim_basin_field *g = s->fd->guide;
-    if (!g || s->unlisted || s->n > AIM_RAY_NLIST - 2) return 0;
+    if (!g || s->unlisted || s->n > s->cap - 2) return 0;
     const double scale = 1.0 + lo.r * lo.r / 16.0;
     double ia[80], ib[80];
     int depth = 0;
@@ -1006,7 +1010,7 @@ static int aim_ray_guide_bracket(aim_ray_scan *s, aim_probe lo, aim_probe hi)
  * with the original fine ascent before changing the ray's probe list. */
 static int aim_ray_dp_bracket(aim_ray_scan *s, aim_probe lo, aim_probe hi)
 {
-    if (s->n > AIM_RAY_NLIST - 2 || hi.r - lo.r < 8.0 * aim_ray_bracket_width(lo.r)) return 0;
+    if (s->n > s->cap - 2 || hi.r - lo.r < 8.0 * aim_ray_bracket_width(lo.r)) return 0;
     double a = lo.r, b = hi.r;
     for (int step = 0; step < 32 && b - a > aim_ray_bracket_width(a); ++step) {
         double mid = 0.5 * (a + b), x[3];
@@ -1230,8 +1234,8 @@ static double aim_ray_step(const aim_basin_field *fd, const double dir[3], doubl
  * maximum missing from the list, or the probes ran out before the ray had left every centre behind. Returns the
  * number of segments, or -1 when the probe list cannot be allocated (the ray is then not traced at all). */
 static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int32_t to_infinity, double *scratch,
-                              double theta, const aim_ray_hint hint[2], double *seg, aim_crossing *cross,
-                              int *n_cross, int *overflow, int *unresolved)
+                              double theta, const aim_ray_hint hint[2], int32_t max_seg, double *seg,
+                              aim_crossing *cross, int *n_cross, int *overflow, int *unresolved)
 {
     seg[0] = 0.0;
     seg[1] = -1.0;
@@ -1240,9 +1244,20 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
     *n_cross = 0;
     double reach = aim_basin_reach(fd);
     if (fd->n_attr <= 1 && reach == 0.0) return 1; /* one centre: all of space */
+    int32_t nprobe = (fd->ray_nprobe > 0) ? fd->ray_nprobe : AIM_RAY_NPROBE;
+    if (nprobe < 32) nprobe = 32;
+    if (nprobe > 65536) nprobe = 65536;
+    int32_t nlist = 4 * nprobe;
+    int32_t max_cross = 2 * max_seg;
     aim_ray_scan *s = (aim_ray_scan *)malloc(sizeof(aim_ray_scan));
-    if (!s) return -1;
+    aim_probe *plist = s ? (aim_probe *)malloc((size_t)nlist * sizeof(aim_probe)) : NULL;
+    if (!s || !plist) {
+        free(plist);
+        free(s);
+        return -1;
+    }
     s->fd = fd; s->dir = dir; s->scratch = scratch; s->overflow = 0; s->unlisted = 0;
+    s->cap = nlist; s->nprobe = nprobe; s->p = plist;
     double cap = fd->attr_cap[fd->target];
     double u = aim_unit(fd), u_small = u < 1.0 ? u : 1.0;
     double r_far = 100.0 * reach > AIM_RAY_FAR / u_small ? 100.0 * reach
@@ -1256,7 +1271,7 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
     s->n = 1;
     int ended = 0;
     double r = 0.12;
-    while (!ended && s->n < AIM_RAY_NPROBE) {
+    while (!ended && s->n < s->nprobe) {
         if (r >= r_far) {
             r = r_far;
             ended = 1;
@@ -1275,6 +1290,7 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
     /* the scan as it was probed: dips are looked for in it while probes join the list */
     aim_probe *scan = (aim_probe *)malloc((size_t)n_scan * sizeof(aim_probe));
     if (!scan) {
+        free(s->p);
         free(s);
         return -1;
     }
@@ -1292,7 +1308,7 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
     for (int i = 0; i + 1 < s->n; ++i) {
         const aim_probe *a = &s->p[i], *b = &s->p[i + 1];
         if ((a->owner == fd->target) == (b->owner == fd->target)) continue;
-        if (nc < AIM_RAY_NCROSS) {
+        if (nc < max_cross) {
             cross[nc].r = 0.5 * (a->r + b->r);
             cross[nc].neighbor = a->owner == fd->target ? b->owner : a->owner;
             ++nc;
@@ -1301,17 +1317,22 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
         }
     }
     *unresolved = s->unlisted || !ended;
+    free(s->p);
     free(s);
     *n_cross = nc;
     int n = 0;
     for (int k = 0; k < nc; k += 2) {
-        seg[2 * n] = k ? cross[k - 1].r : 0.0;
-        seg[2 * n + 1] = cross[k].r;
-        ++n;
+        if (n < max_seg) {
+            seg[2 * n] = k ? cross[k - 1].r : 0.0;
+            seg[2 * n + 1] = cross[k].r;
+            ++n;
+        } else {
+            ov = 1;
+        }
     }
     /* an even number of crossings leaves the ray inside beyond the last one */
     if (nc % 2 == 0) {
-        if (n < AIM_RAY_NSEG) {
+        if (n < max_seg) {
             seg[2 * n] = nc ? cross[nc - 1].r : 0.0;
             seg[2 * n + 1] = (to_infinity && ended) ? -1.0 : r_last;
             ++n;
@@ -1445,11 +1466,18 @@ static void aim_ray_radial(const aim_basin_field *fd, const aim_ray_tol *tol, co
             stack[n0++] = p;
         }
     }
+    int32_t max_depth = (fd->ray_max_depth > 0) ? fd->ray_max_depth : AIM_RAY_DEPTH;
+    if (max_depth < 2) max_depth = 2;
+    if (max_depth > 30) max_depth = 30;
+    aim_rpanel work_stack[AIM_RAY_DEPTH + 2];
+    aim_rpanel *work = (max_depth <= AIM_RAY_DEPTH)
+        ? work_stack
+        : (aim_rpanel *)malloc((size_t)(max_depth + 2) * sizeof(aim_rpanel));
+    if (!work) return;
     /* each initial panel gets an equal share of the per-steradian tolerance */
     double per = 1.0 / (4.0 * AIM_PI) / 8.0;
     double share_N = tol->N * per, share_L = tol->L * per, share_E = tol->E * per;
     for (int ip = 0; ip < n0; ++ip) {
-        aim_rpanel work[AIM_RAY_DEPTH + 2];
         int sp = 0;
         work[sp++] = stack[ip];
         while (sp > 0) {
@@ -1459,7 +1487,7 @@ static void aim_ray_radial(const aim_basin_field *fd, const aim_ray_tol *tol, co
             aim_ray_panel(fd, dir, &p, scratch, &k, &dN, &dL, &dV);
             double scale = ldexp(1.0, -p.depth);
             int good = dN <= share_N * scale && dL <= share_L * scale && dV <= share_E * scale;
-            if (!good && p.depth < AIM_RAY_DEPTH) {
+            if (!good && p.depth < max_depth) {
                 tot->n_points += k.n_points;
                 double c = 0.5 * (p.a + p.b);
                 aim_rpanel right = p, left = p;
@@ -1476,6 +1504,7 @@ static void aim_ray_radial(const aim_basin_field *fd, const aim_ray_tol *tol, co
             aim_ray_accum_add(tot, &k, 1.0);
         }
     }
+    if (work != work_stack) free(work);
 }
 
 
@@ -1493,13 +1522,30 @@ typedef struct aim_ray_out {
 static void aim_ray_eval(const aim_basin_field *fd, const aim_ray_tol *tol, const double dir[3], int integrate,
                            double *scratch, double theta, const aim_ray_hint hint[2], aim_ray_out *out)
 {
-    double seg[2 * AIM_RAY_NSEG + 2];
-    aim_crossing cross[2 * AIM_RAY_NSEG];
+    int32_t max_seg = (fd->ray_max_segments > 0) ? fd->ray_max_segments : AIM_RAY_NSEG;
+    if (max_seg < 4) max_seg = 4;
+    if (max_seg > 512) max_seg = 512;
+    double seg_stack[2 * AIM_RAY_NSEG + 2];
+    aim_crossing cross_stack[2 * AIM_RAY_NSEG];
+    double *seg = (max_seg <= AIM_RAY_NSEG)
+        ? seg_stack : (double *)malloc((size_t)(2 * max_seg + 2) * sizeof(double));
+    aim_crossing *cross = (max_seg <= AIM_RAY_NSEG)
+        ? cross_stack : (aim_crossing *)malloc((size_t)(2 * max_seg) * sizeof(aim_crossing));
+    if (!seg || !cross) {
+        if (seg != seg_stack) free(seg);
+        if (cross != cross_stack) free(cross);
+        memset(out, 0, sizeof(*out));
+        out->nomem = 1;
+        out->unresolved = 1;
+        return;
+    }
     int n_cross = 0, overflow = 0, unresolved = 0;
-    int ns = aim_ray_segments(fd, dir, fd->compute_iqa, scratch, theta, hint, seg, cross, &n_cross, &overflow,
-                                 &unresolved);
+    int ns = aim_ray_segments(fd, dir, fd->compute_iqa, scratch, theta, hint, max_seg, seg, cross, &n_cross,
+                              &overflow, &unresolved);
     memset(out, 0, sizeof(*out));
     if (ns < 0) { /* no ray at all: the caller returns AIM_ERR_NOMEM */
+        if (seg != seg_stack) free(seg);
+        if (cross != cross_stack) free(cross);
         out->nomem = 1;
         out->unresolved = 1;
         return;
@@ -1519,6 +1565,8 @@ static void aim_ray_eval(const aim_basin_field *fd, const aim_ray_tol *tol, cons
         if (fd->density(fd->user, pt, scratch) * r * r < feature) continue;
         sig = sig * 1000003u + (uint64_t)(2 * cross[k].neighbor + (k & 1) + 1);
     }
+    if (seg != seg_stack) free(seg);
+    if (cross != cross_stack) free(cross);
     out->sig = sig;
 }
 
@@ -1677,7 +1725,8 @@ static void aim_line_panel(const aim_cub *c, aim_line *ln, aim_tpanel *p, double
     p->err_E = c->fd->compute_iqa ? fabs((k.G + k.V_IQA) - gE) : 0.0;
 }
 
-static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, aim_tpanel *pan)
+static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, aim_tpanel *pan,
+                               int32_t max_npanel)
 {
     double brk[AIM_LINE_NBREAK];
     int nb = 0, ns = c->n_scan;
@@ -1729,7 +1778,7 @@ static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, 
             if (pan[k].b - pan[k].a > 4.0 * AIM_BREAK_TOL && sc > worst) { worst = sc; w = k; }
         }
         int met = eN <= c->line_N && !over_L && (!c->fd->compute_iqa || eE <= c->line_E);
-        if (met || w < 0 || np >= AIM_LINE_NPANEL) break;
+        if (met || w < 0 || np >= max_npanel) break;
         aim_tpanel p = pan[w];
         double m = 0.5 * (p.a + p.b);
         int at_change = 0;
@@ -1777,8 +1826,12 @@ static void aim_line_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
 {
     (void)tid;
     aim_line_job *lj = (aim_line_job *)arg;
+    int32_t line_npanel = (lj->c->fd->line_npanel > 0) ? lj->c->fd->line_npanel : AIM_LINE_NPANEL;
+    if (line_npanel < 8) line_npanel = 8;
+    if (line_npanel > 4096) line_npanel = 4096;
+    const size_t pan_cap = (size_t)line_npanel + (size_t)AIM_LINE_NBREAK + 4u;
     double *scratch = (double *)malloc((size_t)lj->c->fd->n_scratch * sizeof(double));
-    aim_tpanel *pan = (aim_tpanel *)malloc(AIM_LINE_NPANEL * sizeof(aim_tpanel));
+    aim_tpanel *pan = (aim_tpanel *)malloc(pan_cap * sizeof(aim_tpanel));
     if (scratch && pan) {
 #ifdef _OPENMP
         if (lj->use_work_queue) end = lj->n_lines;
@@ -1793,7 +1846,7 @@ static void aim_line_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
             }
 #endif
             if (i >= end) break;
-            aim_line_integrate(lj->c, &lj->lines[i], scratch, pan);
+            aim_line_integrate(lj->c, &lj->lines[i], scratch, pan, line_npanel);
             lj->lines[i].status = lj->lines[i].nomem ? AIM_ERR_NOMEM : AIM_OK;
         }
     }

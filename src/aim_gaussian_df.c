@@ -18,7 +18,8 @@
 
 #include "aim_internal.h"
 
-#define AIM_GDF_MAX_L 6
+#define AIM_GDF_MAX_L AIM_MAX_ANGULAR_MOMENTUM
+#define AIM_GDF_DEFAULT_MAX_L 6
 #define AIM_GDF_DIM_BATCH 32
 
 struct aim_gaussian_df {
@@ -55,7 +56,7 @@ void aim_gaussian_df_options_default(aim_gaussian_df_options *options)
 {
     if (!options) return;
     memset(options, 0, sizeof(*options));
-    options->max_l_aux = AIM_GDF_MAX_L;
+    options->max_l_aux = AIM_GDF_DEFAULT_MAX_L;
     options->disable_tier2 = 0;
     options->validate_samples = 48;
     options->aux_lindep = 1e-7;
@@ -125,11 +126,13 @@ int32_t aim_ctx_set_df_options(
     if (!options_opt) {
         aim_gaussian_df_options_default(&ctx->df_options);
         ctx->has_df_options = 0;
+        aim_params_sync_from_df_options(ctx, &ctx->df_options, 0);
         return AIM_OK;
     }
     if (aim_gdf_validate_options(options_opt) != AIM_OK) return AIM_ERR_ARG;
     ctx->df_options = aim_gdf_normalize_options(options_opt);
     ctx->has_df_options = 1;
+    aim_params_sync_from_df_options(ctx, &ctx->df_options, 1);
     return AIM_OK;
 }
 
@@ -457,6 +460,7 @@ static aim_wfn *aim_gdf_build_autoaux(
     const aim_edf_term *edf_terms,
     int32_t n_edf,
     const aim_gaussian_df_options *opt,
+    int32_t max_candidates,
     int32_t *n_centers_out,
     double **centers_xyz_out,
     int32_t *n_shells_out,
@@ -542,6 +546,21 @@ static aim_wfn *aim_gdf_build_autoaux(
         memcpy(all_xyz + 3 * c, ctrs[c].xyz, 3u * sizeof(double));
     }
 
+    int32_t max_cand = max_candidates;
+    if (max_cand < 16) max_cand = 16;
+    if (max_cand > 2048) max_cand = 2048;
+    double *cand = (double *)malloc((size_t)max_cand * sizeof(double));
+    double *diag = (double *)malloc((size_t)max_cand * sizeof(double));
+    double *K = (double *)malloc((size_t)max_cand * (size_t)max_cand * sizeof(double));
+    double *Lcol = (double *)malloc((size_t)max_cand * (size_t)max_cand * sizeof(double));
+    if (!cand || !diag || !K || !Lcol) {
+        free(cand); free(diag); free(K); free(Lcol);
+        free(ctrs); free(sh_ctr); free(sh_l); free(sh_np); free(sh_exp); free(sh_coef);
+        free(all_Z); free(all_xyz);
+        if (status_out) *status_out = AIM_ERR_NOMEM;
+        return NULL;
+    }
+
     int32_t nao_est = 0;
     for (int32_t c = 0; c < n_ctr; ++c) {
         double amin = ctrs[c].has_prims ? ctrs[c].alpha_min : 0.2;
@@ -562,25 +581,24 @@ static aim_wfn *aim_gdf_build_autoaux(
             if (L >= 4 && b_hi > 20.0 && 2.0 * amin < 20.0) b_hi = 20.0;
             if (b_hi < b_lo) b_hi = b_lo;
 
-            double cand[96];
             int32_t n_cand = 0;
             double val = b_hi;
-            while (n_cand < 96) {
+            while (n_cand < max_cand) {
                 cand[n_cand++] = val;
                 if (val <= b_lo * 1.05 || b_hi <= b_lo * 1.05) break;
                 val /= ratio;
                 if (val < b_lo) {
-                    cand[n_cand++] = b_lo;
+                    if (n_cand < max_cand) cand[n_cand++] = b_lo;
                     break;
                 }
             }
             /* Radial Coulomb-metric pivoted Cholesky selection (SO(3) invariant). */
-            double K[96 * 96], diag[96], Lcol[96 * 96];
+            size_t ld = (size_t)n_cand;
             for (int32_t p = 0; p < n_cand; ++p) {
                 diag[p] = 1.0;
                 for (int32_t q = 0; q < n_cand; ++q) {
                     double gm_over_am = (2.0 * sqrt(cand[p] * cand[q])) / (cand[p] + cand[q]);
-                    K[(size_t)p * 96u + (size_t)q] = pow(gm_over_am, (double)L + 0.5);
+                    K[(size_t)p * ld + (size_t)q] = pow(gm_over_am, (double)L + 0.5);
                 }
             }
             int32_t n_kept = 0;
@@ -596,12 +614,12 @@ static aim_wfn *aim_gdf_build_autoaux(
                 if (piv < 0) break;
                 double inv_sq = 1.0 / sqrt(dmax);
                 for (int32_t p = 0; p < n_cand; ++p) {
-                    double s = K[(size_t)p * 96u + (size_t)piv];
+                    double s = K[(size_t)p * ld + (size_t)piv];
                     for (int32_t k = 0; k < n_kept; ++k) {
-                        s -= Lcol[(size_t)p * 96u + (size_t)k] * Lcol[(size_t)piv * 96u + (size_t)k];
+                        s -= Lcol[(size_t)p * ld + (size_t)k] * Lcol[(size_t)piv * ld + (size_t)k];
                     }
                     double val_l = s * inv_sq;
-                    Lcol[(size_t)p * 96u + (size_t)n_kept] = val_l;
+                    Lcol[(size_t)p * ld + (size_t)n_kept] = val_l;
                     diag[p] -= val_l * val_l;
                 }
                 diag[piv] = -1.0;
@@ -616,6 +634,7 @@ static aim_wfn *aim_gdf_build_autoaux(
                     if (!nc || !nl || !nn || !ne || !nf) {
                         free(nc ? nc : sh_ctr); free(nl ? nl : sh_l); free(nn ? nn : sh_np);
                         free(ne ? ne : sh_exp); free(nf ? nf : sh_coef);
+                        free(cand); free(diag); free(K); free(Lcol);
                         free(ctrs); free(all_Z); free(all_xyz);
                         if (status_out) *status_out = AIM_ERR_NOMEM;
                         return NULL;
@@ -633,6 +652,7 @@ static aim_wfn *aim_gdf_build_autoaux(
             }
         }
     }
+    free(cand); free(diag); free(K); free(Lcol);
 
     if (nao_est <= 0 || nao_est > AIM_MAX_SQUARE) {
         free(ctrs); free(sh_ctr); free(sh_l); free(sh_np); free(sh_exp); free(sh_coef);
@@ -680,6 +700,7 @@ static double aim_gdf_gauss_moment_1d(int n, double alpha)
 /* 1D integral int (x - Q)^k exp(-zeta (x - Q)^2) with polynomial expansion */
 static double aim_gdf_overlap_1d(int la, double alpha, double A, int lb, double beta, double B)
 {
+    if (la < 0 || lb < 0 || la > AIM_GDF_MAX_L || lb > AIM_GDF_MAX_L) return 0.0;
     double p = alpha + beta;
     double inv_p = 1.0 / p;
     double dx = A - B;
@@ -688,17 +709,18 @@ static double aim_gdf_overlap_1d(int la, double alpha, double A, int lb, double 
     double P = (alpha * A + beta * B) * inv_p;
     double PA = P - A;
     double PB = P - B;
-    double ca[10], cb[10];
-    double pa_p[10], pb_p[10];
-    double bin[10][10];
-    memset(bin, 0, sizeof(bin));
-    for (int i = 0; i <= 9; ++i) {
+    int max_l = (la > lb) ? la : lb;
+    double ca[AIM_GDF_MAX_L + 1], cb[AIM_GDF_MAX_L + 1];
+    double pa_p[AIM_GDF_MAX_L + 1], pb_p[AIM_GDF_MAX_L + 1];
+    double bin[AIM_GDF_MAX_L + 1][AIM_GDF_MAX_L + 1];
+    for (int i = 0; i <= max_l; ++i) {
         bin[i][0] = 1.0;
-        for (int j = 1; j <= i; ++j) bin[i][j] = bin[i - 1][j - 1] + bin[i - 1][j];
+        for (int j = 1; j < i; ++j) bin[i][j] = bin[i - 1][j - 1] + bin[i - 1][j];
+        bin[i][i] = 1.0;
     }
     pa_p[0] = 1.0;
     pb_p[0] = 1.0;
-    for (int i = 1; i <= 9; ++i) {
+    for (int i = 1; i <= max_l; ++i) {
         pa_p[i] = pa_p[i - 1] * PA;
         pb_p[i] = pb_p[i - 1] * PB;
     }
@@ -728,7 +750,7 @@ static void aim_gdf_sob_1d_pair_aux(
     double inv_z = 1.0 / zeta;
     double dpc = P - C;
     double kpc = exp(-(p * beta * inv_z) * dpc * dpc);
-    if (kpc == 0.0) {
+    if (kpc == 0.0 || lp < 0 || lc < 0 || lp > 2 * AIM_GDF_MAX_L || lc > AIM_GDF_MAX_L) {
         *s0_out = 0.0;
         *s2_out = 0.0;
         return;
@@ -738,25 +760,28 @@ static void aim_gdf_sob_1d_pair_aux(
     double QC = Q - C;
 
     /* Binomial expansion of sum_k poly_p[k] (u + QP)^k into poly_q[0..lp] */
-    double bin[20][20];
-    memset(bin, 0, sizeof(bin));
-    double qp_pow[20], qc_pow[14], pq[20], mom[34];
+    enum { SOB_BIN_MAX = 2 * AIM_GDF_MAX_L + 3 };
+    int max_deg = (lp > lc + 2) ? lp : (lc + 2);
+    double bin_stack[SOB_BIN_MAX][SOB_BIN_MAX];
+    double qp_pow[SOB_BIN_MAX], qc_pow[AIM_GDF_MAX_L + 3], pq[SOB_BIN_MAX];
+    double mom[2 * AIM_GDF_MAX_L + AIM_GDF_MAX_L + 4];
     int n_mom_max = lp + lc + 2;
     qp_pow[0] = 1.0;
     for (int k = 1; k <= lp; ++k) qp_pow[k] = qp_pow[k - 1] * QP;
     qc_pow[0] = 1.0;
     for (int k = 1; k <= lc + 2; ++k) qc_pow[k] = qc_pow[k - 1] * QC;
 
-    for (int i = 0; i <= (lp > lc + 2 ? lp : lc + 2); ++i) {
-        bin[i][0] = 1.0;
-        for (int j = 1; j <= i; ++j) bin[i][j] = bin[i - 1][j - 1] + bin[i - 1][j];
+    for (int i = 0; i <= max_deg; ++i) {
+        bin_stack[i][0] = 1.0;
+        for (int j = 1; j < i; ++j) bin_stack[i][j] = bin_stack[i - 1][j - 1] + bin_stack[i - 1][j];
+        bin_stack[i][i] = 1.0;
     }
     memset(pq, 0, (size_t)(lp + 1) * sizeof(double));
     for (int k = 0; k <= lp; ++k) {
         double v = poly_p[k];
         if (v == 0.0) continue;
         for (int m = 0; m <= k; ++m) {
-            pq[m] += v * bin[k][m] * qp_pow[k - m];
+            pq[m] += v * bin_stack[k][m] * qp_pow[k - m];
         }
     }
     for (int m = 0; m <= n_mom_max; ++m) {
@@ -772,7 +797,7 @@ static void aim_gdf_sob_1d_pair_aux(
         if (n < 0) continue;
         double acc = 0.0;
         for (int r = 0; r <= n; ++r) {
-            double c_aux = bin[n][r] * qc_pow[n - r];
+            double c_aux = bin_stack[n][r] * qc_pow[n - r];
             for (int m = 0; m <= lp; ++m) {
                 if (((m + r) & 1) == 0) acc += pq[m] * c_aux * mom[m + r];
             }
@@ -792,18 +817,23 @@ static void aim_gdf_sob_1d_pair_aux(
 static void aim_gdf_expand_1d_pair_poly(
     int la, double A, int lb, double B, double P, double *poly_out, int *deg_out)
 {
-    double bin[8][8];
-    memset(bin, 0, sizeof(bin));
-    double pa_pow[8], pb_pow[8];
+    int max_ab = (la > lb) ? la : lb;
+    if (la < 0 || lb < 0 || max_ab > AIM_GDF_MAX_L) {
+        *deg_out = 0;
+        return;
+    }
+    double bin[AIM_GDF_MAX_L + 1][AIM_GDF_MAX_L + 1];
+    double pa_pow[AIM_GDF_MAX_L + 1], pb_pow[AIM_GDF_MAX_L + 1];
     pa_pow[0] = 1.0;
     pb_pow[0] = 1.0;
-    for (int k = 1; k <= 7; ++k) {
+    for (int k = 1; k <= max_ab; ++k) {
         pa_pow[k] = pa_pow[k - 1] * (P - A);
         pb_pow[k] = pb_pow[k - 1] * (P - B);
     }
-    for (int i = 0; i <= 7; ++i) {
+    for (int i = 0; i <= max_ab; ++i) {
         bin[i][0] = 1.0;
-        for (int j = 1; j <= i; ++j) bin[i][j] = bin[i - 1][j - 1] + bin[i - 1][j];
+        for (int j = 1; j < i; ++j) bin[i][j] = bin[i - 1][j - 1] + bin[i - 1][j];
+        bin[i][i] = 1.0;
     }
     int deg = la + lb;
     memset(poly_out, 0, (size_t)(deg + 1) * sizeof(double));
@@ -828,36 +858,43 @@ static double aim_gdf_contract_2c_coul_edf_aux(
     int la_x = a->exp_xyz[0], la_y = a->exp_xyz[1], la_z = a->exp_xyz[2];
     int lb_x = b->exp_xyz[0], lb_y = b->exp_xyz[1], lb_z = b->exp_xyz[2];
     int L_tot = la_x + la_y + la_z + lb_x + lb_y + lb_z;
-    double Ex[7][7][14], Ey[7][7][14], Ez[7][7][14];
-    double F_x[7][7][14], F_y[7][7][14], F_z[7][7][14];
-    double R0[AIM_NTUV_MAX];
+    int max_la_d = la_x > la_y ? (la_x > la_z ? la_x : la_z) : (la_y > la_z ? la_y : la_z);
+    int max_lb_d = lb_x > lb_y ? (lb_x > lb_z ? lb_x : lb_z) : (lb_y > lb_z ? lb_y : lb_z);
+    int max_ld = max_la_d > max_lb_d ? max_la_d : max_lb_d;
+    size_t e_str = (size_t)(max_ld + 1) * (size_t)(max_ld + 2);
+    size_t r_len = (size_t)(L_tot + 1) * (size_t)(L_tot + 2) * (size_t)(L_tot + 3) / 6u;
+    double *work = (double *)malloc((6u * e_str + r_len) * sizeof(double));
+    if (!work) return 0.0;
+    double *Ex = work + 0u * e_str, *Ey = work + 1u * e_str, *Ez = work + 2u * e_str;
+    double *F_x = work + 3u * e_str, *F_y = work + 4u * e_str, *F_z = work + 5u * e_str;
+    double *R0 = work + 6u * e_str;
 
-    aim_md_1d_gen(la_x, 0, a->alpha, 0.0, 0.0, 1.0, Ex);
-    aim_md_1d_gen(la_y, 0, a->alpha, 0.0, 0.0, 1.0, Ey);
-    aim_md_1d_gen(la_z, 0, a->alpha, 0.0, 0.0, 1.0, Ez);
-    aim_md_1d_gen(lb_x, 0, b->alpha, 0.0, 0.0, 1.0, F_x);
-    aim_md_1d_gen(lb_y, 0, b->alpha, 0.0, 0.0, 1.0, F_y);
-    aim_md_1d_gen(lb_z, 0, b->alpha, 0.0, 0.0, 1.0, F_z);
+    aim_md_1d_gen_dyn(la_x, 0, a->alpha, 0.0, 0.0, 1.0, Ex);
+    aim_md_1d_gen_dyn(la_y, 0, a->alpha, 0.0, 0.0, 1.0, Ey);
+    aim_md_1d_gen_dyn(la_z, 0, a->alpha, 0.0, 0.0, 1.0, Ez);
+    aim_md_1d_gen_dyn(lb_x, 0, b->alpha, 0.0, 0.0, 1.0, F_x);
+    aim_md_1d_gen_dyn(lb_y, 0, b->alpha, 0.0, 0.0, 1.0, F_y);
+    aim_md_1d_gen_dyn(lb_z, 0, b->alpha, 0.0, 0.0, 1.0, F_z);
     aim_hermite_coulomb_R0(L_tot, q, X, Y, Z, R0);
 
     double sum = 0.0;
     for (int t1 = 0; t1 <= la_x; ++t1) {
-        double ex1 = Ex[la_x][0][t1];
+        double ex1 = aim_md_1d_val(Ex, 0, la_x + 2, la_x, 0, t1);
         if (ex1 == 0.0) continue;
         for (int u1 = 0; u1 <= la_y; ++u1) {
-            double ey1 = ex1 * Ey[la_y][0][u1];
+            double ey1 = ex1 * aim_md_1d_val(Ey, 0, la_y + 2, la_y, 0, u1);
             if (ey1 == 0.0) continue;
             for (int v1 = 0; v1 <= la_z; ++v1) {
-                double e1 = ey1 * Ez[la_z][0][v1];
+                double e1 = ey1 * aim_md_1d_val(Ez, 0, la_z + 2, la_z, 0, v1);
                 if (e1 == 0.0) continue;
                 for (int t2 = 0; t2 <= lb_x; ++t2) {
-                    double fx2 = e1 * F_x[lb_x][0][t2];
+                    double fx2 = e1 * aim_md_1d_val(F_x, 0, lb_x + 2, lb_x, 0, t2);
                     if (fx2 == 0.0) continue;
                     for (int u2 = 0; u2 <= lb_y; ++u2) {
-                        double fy2 = fx2 * F_y[lb_y][0][u2];
+                        double fy2 = fx2 * aim_md_1d_val(F_y, 0, lb_y + 2, lb_y, 0, u2);
                         if (fy2 == 0.0) continue;
                         for (int v2 = 0; v2 <= lb_z; ++v2) {
-                            double f2 = fy2 * F_z[lb_z][0][v2];
+                            double f2 = fy2 * aim_md_1d_val(F_z, 0, lb_z + 2, lb_z, 0, v2);
                             if (f2 == 0.0) continue;
                             double sgn = ((t2 + u2 + v2) & 1) ? -1.0 : 1.0;
                             sum += sgn * f2 * R0[aim_tuv_idx(t1 + t2, u1 + u2, v1 + v2)];
@@ -867,6 +904,7 @@ static double aim_gdf_contract_2c_coul_edf_aux(
             }
         }
     }
+    free(work);
     return a->weight * b->weight * pow(AIM_PI / p, 1.5) * sum;
 }
 
@@ -954,7 +992,7 @@ static void aim_gdf_sob_rhs_worker(aim_int begin, aim_int end, int32_t tid, void
                             double Px = (ta->alpha * ta->center[0] + tb->alpha * tb->center[0]) * inv_p;
                             double Py = (ta->alpha * ta->center[1] + tb->alpha * tb->center[1]) * inv_p;
                             double Pz = (ta->alpha * ta->center[2] + tb->alpha * tb->center[2]) * inv_p;
-                            double poly_x[16], poly_y[16], poly_z[16];
+                            double poly_x[2 * AIM_GDF_MAX_L + 1], poly_y[2 * AIM_GDF_MAX_L + 1], poly_z[2 * AIM_GDF_MAX_L + 1];
                             int degx = 0, degy = 0, degz = 0;
                             aim_gdf_expand_1d_pair_poly(ta->exp_xyz[0], ta->center[0], tb->exp_xyz[0], tb->center[0], Px, poly_x, &degx);
                             aim_gdf_expand_1d_pair_poly(ta->exp_xyz[1], ta->center[1], tb->exp_xyz[1], tb->center[1], Py, poly_y, &degy);
@@ -976,7 +1014,7 @@ static void aim_gdf_sob_rhs_worker(aim_int begin, aim_int end, int32_t tid, void
             for (int32_t ke = 0; ke < jb->n_edf; ++ke) {
                 const aim_edf_term *et = &jb->edf_terms[ke];
                 if (et->coeff == 0.0) continue;
-                double poly_x[8], poly_y[8], poly_z[8];
+                double poly_x[AIM_GDF_MAX_L + 1], poly_y[AIM_GDF_MAX_L + 1], poly_z[AIM_GDF_MAX_L + 1];
                 memset(poly_x, 0, sizeof(poly_x));
                 memset(poly_y, 0, sizeof(poly_y));
                 memset(poly_z, 0, sizeof(poly_z));
@@ -1310,7 +1348,14 @@ static int32_t aim_gdf_populate_cartoon_wfn(aim_gaussian_df *gdf)
         memcpy(xc_lam, gdf->xc_lambdas, (size_t)n_xc * sizeof(double));
     }
 
-    double Ex[7][7][14], Ey[7][7][14], Ez[7][7][14];
+    size_t e_str = (size_t)(AIM_GDF_MAX_L + 1) * (size_t)(AIM_GDF_MAX_L + 2);
+    double *Ex = (double *)malloc(3u * e_str * sizeof(double));
+    if (!Ex) {
+        free(ctrs); free(hcoeffs); free(xc_lam);
+        aim_wfn_destroy(cw);
+        return AIM_ERR_NOMEM;
+    }
+    double *Ey = Ex + e_str, *Ez = Ex + 2u * e_str;
     for (int32_t P = 0; P < naux; ++P) {
         for (int32_t it = aux->ao_term_off[P]; it < aux->ao_term_off[P + 1]; ++it) {
             const aim_prim_term *t = &aux->terms[it];
@@ -1326,18 +1371,18 @@ static int32_t aim_gdf_populate_cartoon_wfn(aim_gaussian_df *gdf)
             }
             if (ic_match < 0) continue;
             int lx = t->exp_xyz[0], ly = t->exp_xyz[1], lz = t->exp_xyz[2];
-            aim_md_1d_gen(lx, 0, t->alpha, 0.0, 0.0, 1.0, Ex);
-            aim_md_1d_gen(ly, 0, t->alpha, 0.0, 0.0, 1.0, Ey);
-            aim_md_1d_gen(lz, 0, t->alpha, 0.0, 0.0, 1.0, Ez);
+            aim_md_1d_gen_dyn(lx, 0, t->alpha, 0.0, 0.0, 1.0, Ex);
+            aim_md_1d_gen_dyn(ly, 0, t->alpha, 0.0, 0.0, 1.0, Ey);
+            aim_md_1d_gen_dyn(lz, 0, t->alpha, 0.0, 0.0, 1.0, Ez);
             double *dst_base = hcoeffs + ctrs[ic_match].coeff_off;
             for (int tx = 0; tx <= lx; ++tx) {
-                double ex = t->weight * Ex[lx][0][tx];
+                double ex = t->weight * aim_md_1d_val(Ex, 0, lx + 2, lx, 0, tx);
                 if (ex == 0.0) continue;
                 for (int u = 0; u <= ly; ++u) {
-                    double exy = ex * Ey[ly][0][u];
+                    double exy = ex * aim_md_1d_val(Ey, 0, ly + 2, ly, 0, u);
                     if (exy == 0.0) continue;
                     for (int v = 0; v <= lz; ++v) {
-                        double prod = exy * Ez[lz][0][v];
+                        double prod = exy * aim_md_1d_val(Ez, 0, lz + 2, lz, 0, v);
                         if (prod == 0.0) continue;
                         double *row = dst_base + (aim_int)aim_tuv_idx(tx, u, v) * n_tot_modes;
                         row[0] += prod * gdf->c_coul[P];
@@ -1349,6 +1394,7 @@ static int32_t aim_gdf_populate_cartoon_wfn(aim_gaussian_df *gdf)
             }
         }
     }
+    free(Ex);
 
     cw->n_xc_modes = n_xc;
     cw->xc_lambdas = xc_lam;
@@ -1845,9 +1891,10 @@ aim_gaussian_df *aim_gaussian_df_build_wfn(
         }
     } else {
         int32_t n_terms = wfn->ao_term_off ? wfn->ao_term_off[wfn->nao] : 0;
+        int32_t max_cand = (int32_t)aim_ctx_param_i64_or(ctx, "df.max_candidates", 96);
         gdf->aux_wfn = aim_gdf_build_autoaux(
             wfn->n_atoms, wfn->atomic_Z, wfn->atom_xyz, n_terms, wfn->terms,
-            wfn->edf_terms, wfn->n_edf, &gdf->opt,
+            wfn->edf_terms, wfn->n_edf, &gdf->opt, max_cand,
             &gdf->n_centers, &gdf->centers_xyz, &gdf->report.n_aux_shells, &rc);
         gdf->report.used_host_aux = 0;
     }
@@ -2193,9 +2240,10 @@ aim_gaussian_df *aim_gaussian_df_build_4c(
             else memcpy(gdf->centers_xyz, d4->atom_xyz, (size_t)d4->n_atoms * 3u * sizeof(double));
         }
     } else {
+        int32_t max_cand = (int32_t)aim_ctx_param_i64_or(ctx, "df.max_candidates", 96);
         gdf->aux_wfn = aim_gdf_build_autoaux(
             d4->n_atoms, d4->atomic_Z, d4->atom_xyz, d4->n_prims, d4->terms,
-            NULL, 0, &gdf->opt,
+            NULL, 0, &gdf->opt, max_cand,
             &gdf->n_centers, &gdf->centers_xyz, &gdf->report.n_aux_shells, &rc);
         gdf->report.used_host_aux = 0;
     }
@@ -2634,9 +2682,19 @@ int32_t aim_gaussian_df_eval_4c_current(
     if (vec_pot_out3) {
         double inv_c = 1.0 / ((gdf->c_light > 0.0) ? gdf->c_light : AIM_C_AU);
         double a_acc[3] = {0.0, 0.0, 0.0};
-        double R0[AIM_NTUV_MAX];
-        double Ex[7][7][14], Ey[7][7][14], Ez[7][7][14];
         const aim_wfn *aux = gdf->aux_wfn;
+        int32_t max_l = 0;
+        for (int32_t P = 0; P < naux; ++P) {
+            for (int32_t it = aux->ao_term_off[P]; it < aux->ao_term_off[P + 1]; ++it) {
+                int lt = aux->terms[it].exp_xyz[0] + aux->terms[it].exp_xyz[1] + aux->terms[it].exp_xyz[2];
+                if (lt > max_l) max_l = lt;
+            }
+        }
+        size_t e_str = (size_t)(max_l + 1) * (size_t)(max_l + 2);
+        size_t r_len = (size_t)(max_l + 1) * (size_t)(max_l + 2) * (size_t)(max_l + 3) / 6u;
+        double *work = (double *)malloc((3u * e_str + r_len) * sizeof(double));
+        if (!work) return AIM_ERR_NOMEM;
+        double *Ex = work, *Ey = work + e_str, *Ez = work + 2u * e_str, *R0 = work + 3u * e_str;
         for (int32_t P = 0; P < naux; ++P) {
             double jx = gdf->c_current_4c[0 * naux + P];
             double jy = gdf->c_current_4c[1 * naux + P];
@@ -2645,21 +2703,21 @@ int32_t aim_gaussian_df_eval_4c_current(
             for (int32_t it = aux->ao_term_off[P]; it < aux->ao_term_off[P + 1]; ++it) {
                 const aim_prim_term *t = &aux->terms[it];
                 int lx = t->exp_xyz[0], ly = t->exp_xyz[1], lz = t->exp_xyz[2];
-                aim_md_1d_gen(lx, 0, t->alpha, 0.0, 0.0, 1.0, Ex);
-                aim_md_1d_gen(ly, 0, t->alpha, 0.0, 0.0, 1.0, Ey);
-                aim_md_1d_gen(lz, 0, t->alpha, 0.0, 0.0, 1.0, Ez);
+                aim_md_1d_gen_dyn(lx, 0, t->alpha, 0.0, 0.0, 1.0, Ex);
+                aim_md_1d_gen_dyn(ly, 0, t->alpha, 0.0, 0.0, 1.0, Ey);
+                aim_md_1d_gen_dyn(lz, 0, t->alpha, 0.0, 0.0, 1.0, Ez);
                 aim_hermite_coulomb_R0(
                     lx + ly + lz, t->alpha,
                     t->center[0] - pt[0], t->center[1] - pt[1], t->center[2] - pt[2], R0);
                 double pot = 0.0;
                 for (int tx = 0; tx <= lx; ++tx) {
-                    double ex = t->weight * Ex[lx][0][tx];
+                    double ex = t->weight * aim_md_1d_val(Ex, 0, lx + 2, lx, 0, tx);
                     if (ex == 0.0) continue;
                     for (int u = 0; u <= ly; ++u) {
-                        double exy = ex * Ey[ly][0][u];
+                        double exy = ex * aim_md_1d_val(Ey, 0, ly + 2, ly, 0, u);
                         if (exy == 0.0) continue;
                         for (int v = 0; v <= lz; ++v) {
-                            double ez = Ez[lz][0][v];
+                            double ez = aim_md_1d_val(Ez, 0, lz + 2, lz, 0, v);
                             if (ez != 0.0) pot += exy * ez * R0[aim_tuv_idx(tx, u, v)];
                         }
                     }
@@ -2669,6 +2727,7 @@ int32_t aim_gaussian_df_eval_4c_current(
                 a_acc[2] += jz * pot;
             }
         }
+        free(work);
         vec_pot_out3[0] = inv_c * a_acc[0];
         vec_pot_out3[1] = inv_c * a_acc[1];
         vec_pot_out3[2] = inv_c * a_acc[2];
@@ -2779,7 +2838,21 @@ AIM_INTERNAL int32_t aim_gaussian_df_eval_iqa_point(
     }
 
     /* Evaluate 1-center Hermite scalar potentials p_loc[0..n_xc] from cw->hcenters */
-    double R0[AIM_NTUV_MAX];
+    int32_t max_L = 0;
+    for (int32_t ic = 0; ic < cw->n_hcenters; ++ic) {
+        if (cw->hcenters[ic].L_max > max_L) max_L = cw->hcenters[ic].L_max;
+    }
+    double R0_stack[680];
+    double *R0_heap = NULL;
+    if (max_L > 14) {
+        size_t need_r = (size_t)(max_L + 1) * (size_t)(max_L + 2) * (size_t)(max_L + 3) / 6u;
+        R0_heap = (double *)malloc(need_r * sizeof(double));
+        if (!R0_heap) {
+            free(chi_heap); free(p_heap);
+            return AIM_ERR_NOMEM;
+        }
+    }
+    double *R0 = R0_heap ? R0_heap : R0_stack;
     for (int32_t ic = 0; ic < cw->n_hcenters; ++ic) {
         const aim_hermite_ctr *ctr = &cw->hcenters[ic];
         aim_hermite_coulomb_R0(
@@ -2792,6 +2865,7 @@ AIM_INTERNAL int32_t aim_gaussian_df_eval_iqa_point(
             for (int32_t im = 0; im < n_tot; ++im) p_loc[im] += row[im] * rp;
         }
     }
+    free(R0_heap);
 
     double rho = aim_gdf_dot_n(naux, gdf->c_sob, chi);
     double phi_nuc = 0.0;

@@ -382,9 +382,9 @@ static int test_args(aim_ctx *ctx)
     aim_multipole_approx_density_report crep;
     aim_multipole_approx_density_options co = {0, 0, 0.0, 0.0, 0.0};
     int32_t st = 0;
-    co.lmax = 9;
-    CHECK(aim_search_critical_points_multipole_approx_density(ctx, w, NULL, &co, MAXCP, cps, &rep, &crep) == AIM_ERR_ARG, "args: lmax 9");
-    CHECK(aim_multipole_approx_density_build_wfn(ctx, w, &co, &st) == NULL && st == AIM_ERR_ARG, "args: build, lmax 9");
+    co.lmax = 17;
+    CHECK(aim_search_critical_points_multipole_approx_density(ctx, w, NULL, &co, MAXCP, cps, &rep, &crep) == AIM_ERR_ARG, "args: lmax 17");
+    CHECK(aim_multipole_approx_density_build_wfn(ctx, w, &co, &st) == NULL && st == AIM_ERR_ARG, "args: build, lmax 17");
     co.lmax = 0;
     co.radial_ratio = 0.5;
     CHECK(aim_multipole_approx_density_build_wfn(ctx, w, &co, &st) == NULL && st == AIM_ERR_ARG, "args: ratio 0.5");

@@ -70,15 +70,13 @@ AIM_API int32_t aim_wfn_set_basis_shells(aim_wfn *wfn, const aim_wfn_basis_shell
  *   rdm1_mo_optional   : nullable [n_mo * n_mo] non-diagonal 1-RDM (e.g. ZVEC_RELAXED / CI_UNRELAXED)
  *   check_unit_mos     : 1 for scalar orthonormal MOs/NOs; 0 for split multi-channel 2c/4c spinor rows
  *                        (with more than one electron such a handle starts at AIM_XC_UNAVAILABLE)
- * Angular momentum: a primitive used by an orbital of non-zero occupation is limited to lx + ly + lz <=
- * AIM_MAX_ANGULAR_MOMENTUM (6). Primitives of total 7 or 8 are accepted only where every such orbital has a zero
- * coefficient (they serve the integral engine). A negative lx, ly or lz gives AIM_ERR_ARG; a total above 8, or
- * above 6 on an occupied orbital, AIM_ERR_UNSUPPORTED. With rdm1_mo_optional the condition applies to the natural
- * orbitals computed from it, whose zeros need not stay exact: an empty high primitive may then be refused unless it
- * belongs to the first two or the last orbital.
- * aim_wfn_set_cumulant_modes and aim_wfn_set_active_2rdm refuse with AIM_ERR_UNSUPPORTED any matrix or listed
- * orbital that touches a primitive above 6. AIM-WFX-3.0 preserves unused primitives of total 7 or 8
- * through explicit Cartesian powers. Wide-WFN stores Keith types 1..84 only.
+ * Angular momentum: shells and primitives of total lx + ly + lz <= AIM_MAX_ANGULAR_MOMENTUM (16) are
+ * supported across occupied orbitals, cumulants, active 2-RDMs, AIM-WFX-3.0, and .aimh5. A negative lx,
+ * ly or lz gives AIM_ERR_ARG; a total above AIM_MAX_ANGULAR_MOMENTUM gives AIM_ERR_UNSUPPORTED. Classic
+ * and wide .wfn integer TYPE ASSIGNMENTS remain restricted to Keith types 1..84 (l <= 6). With rdm1_mo_optional
+ * the angular-momentum bound is validated uniformly on the stored primitives.
+ * aim_wfn_set_cumulant_modes and aim_wfn_set_active_2rdm validate that every active primitive satisfies
+ * lx + ly + lz <= AIM_MAX_ANGULAR_MOMENTUM (16) and otherwise return AIM_ERR_UNSUPPORTED.
  * Numbers: every Gaussian exponent must be finite and within [1e-30, 1e30], and every charge, coordinate, occupation,
  * coefficient and 1-RDM element finite, and no coordinate beyond 1e6 bohr; otherwise the result is NULL with
  * AIM_ERR_ARG (a file with such a coordinate: AIM_ERR_PARSE). The Wolfram mirror and bridge do not apply the

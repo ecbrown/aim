@@ -8,33 +8,86 @@
 #include "aim_internal.h"
 
 /* -------------------------------------------------------------------------
- * 3. General Solid-Harmonic / Cartesian Polynomial Builder (l = 0..6, s..i)
+ * 3. General Solid-Harmonic / Cartesian Polynomial Builder (l = 0..16, s..q)
  * ------------------------------------------------------------------------- */
 
 typedef struct aim_sh_poly {
-    int32_t n_terms;
-    double  c[28];
-    int32_t lx[28];
-    int32_t ly[28];
-    int32_t lz[28];
+    int32_t  n_terms;
+    double  *c;
+    int32_t *lx;
+    int32_t *ly;
+    int32_t *lz;
 } aim_sh_poly;
 
-static double aim_fact_int(int n)
+typedef struct aim_sh_poly_set {
+    int32_t      n_polys;
+    int32_t      cap_polys;
+    int32_t      cap_terms;
+    aim_sh_poly *polys;
+    double      *c_pool;
+    int32_t     *l_pool;
+} aim_sh_poly_set;
+
+static void aim_sh_poly_set_free(aim_sh_poly_set *ps)
 {
-    double f = 1.0;
-    for (int k = 2; k <= n; ++k) f *= (double)k;
-    return f;
+    if (!ps) return;
+    free(ps->polys);
+    free(ps->c_pool);
+    free(ps->l_pool);
+    memset(ps, 0, sizeof(*ps));
 }
 
-static double aim_binom_int(int n, int k)
+static int aim_sh_poly_set_ensure(aim_sh_poly_set *ps, int32_t n_polys, int32_t terms_per_poly)
 {
-    if (k < 0 || k > n) return 0.0;
-    return aim_fact_int(n) / (aim_fact_int(k) * aim_fact_int(n - k));
+    if (n_polys <= ps->cap_polys && terms_per_poly <= ps->cap_terms) {
+        ps->n_polys = n_polys;
+        for (int32_t i = 0; i < n_polys; ++i) ps->polys[i].n_terms = 0;
+        return 1;
+    }
+    int32_t np_new = n_polys > ps->cap_polys ? n_polys : ps->cap_polys;
+    int32_t nt_new = terms_per_poly > ps->cap_terms ? terms_per_poly : ps->cap_terms;
+    size_t tot_terms = (size_t)np_new * (size_t)nt_new;
+    aim_sh_poly *polys = (aim_sh_poly *)calloc((size_t)np_new, sizeof(aim_sh_poly));
+    double *cpool = (double *)calloc(tot_terms, sizeof(double));
+    int32_t *lpool = (int32_t *)calloc(3u * tot_terms, sizeof(int32_t));
+    if (!polys || !cpool || !lpool) {
+        free(polys); free(cpool); free(lpool);
+        return 0;
+    }
+    free(ps->polys);
+    free(ps->c_pool);
+    free(ps->l_pool);
+    ps->polys = polys;
+    ps->c_pool = cpool;
+    ps->l_pool = lpool;
+    ps->cap_polys = np_new;
+    ps->cap_terms = nt_new;
+    ps->n_polys = n_polys;
+    for (int32_t i = 0; i < np_new; ++i) {
+        size_t off = (size_t)i * (size_t)nt_new;
+        ps->polys[i].n_terms = 0;
+        ps->polys[i].c = cpool + off;
+        ps->polys[i].lx = lpool + 3u * off;
+        ps->polys[i].ly = lpool + 3u * off + (size_t)nt_new;
+        ps->polys[i].lz = lpool + 3u * off + 2u * (size_t)nt_new;
+    }
+    return 1;
 }
 
-/* Exact unit-self-overlap Maxwell-Hobson / Schlegel-Frisch real solid harmonics for l = 0..6 */
-static int aim_build_shell_polys(int32_t l, int32_t cart, aim_sh_poly *out_polys)
+static inline size_t aim_sh_pidx(int exps, int a, int b, int c)
 {
+    return ((size_t)a * (size_t)exps + (size_t)b) * (size_t)exps + (size_t)c;
+}
+
+/* Overflow-free Maxwell-Hobson / Helgaker real solid harmonics for l = 0..AIM_MAX_ANGULAR_MOMENTUM */
+static int aim_build_shell_polys(int32_t l, int32_t cart, aim_sh_poly_set *ps)
+{
+    if (l < 0 || l > AIM_MAX_ANGULAR_MOMENTUM || !ps) return -1;
+    int32_t n_cart = (l + 1) * (l + 2) / 2;
+    int32_t n_comp = cart ? n_cart : (2 * l + 1);
+    if (!aim_sh_poly_set_ensure(ps, n_comp, cart ? 1 : n_cart)) return -1;
+    aim_sh_poly *out_polys = ps->polys;
+
     double df_l = aim_dfact_odd(2 * l - 1);
     if (cart == 1) {
         int idx = 0;
@@ -57,91 +110,143 @@ static int aim_build_shell_polys(int32_t l, int32_t cart, aim_sh_poly *out_polys
 
     if (l == 1) {
         /* Standard QC / PySCF p-shell order: (x, y, z) */
-        out_polys[0] = (aim_sh_poly){1, {1.0}, {1}, {0}, {0}};
-        out_polys[1] = (aim_sh_poly){1, {1.0}, {0}, {1}, {0}};
-        out_polys[2] = (aim_sh_poly){1, {1.0}, {0}, {0}, {1}};
+        out_polys[0].n_terms = 1; out_polys[0].c[0] = 1.0; out_polys[0].lx[0] = 1; out_polys[0].ly[0] = 0; out_polys[0].lz[0] = 0;
+        out_polys[1].n_terms = 1; out_polys[1].c[0] = 1.0; out_polys[1].lx[0] = 0; out_polys[1].ly[0] = 1; out_polys[1].lz[0] = 0;
+        out_polys[2].n_terms = 1; out_polys[2].c[0] = 1.0; out_polys[2].lx[0] = 0; out_polys[2].ly[0] = 0; out_polys[2].lz[0] = 1;
         return 3;
     }
 
-    /* General m = -l .. +l real solid harmonics normalized analytically by Gaussian self-overlap */
+    int exps = l + 1;
+    size_t np = (size_t)exps * (size_t)exps * (size_t)exps;
+    double *pool = (double *)calloc((size_t)(2 * (l + 1) + 4) * np, sizeof(double));
+    if (!pool) return -1;
+    double *re = pool;
+    double *im = pool + (size_t)(l + 1) * np;
+    double *qb[3] = {
+        pool + (size_t)(2 * (l + 1) + 0) * np,
+        pool + (size_t)(2 * (l + 1) + 1) * np,
+        pool + (size_t)(2 * (l + 1) + 2) * np
+    };
+    double *prod = pool + (size_t)(2 * (l + 1) + 3) * np;
+
+    re[aim_sh_pidx(exps, 0, 0, 0)] = 1.0;
+    for (int m = 1; m <= l; ++m) {
+        double *rn = re + (size_t)m * np, *in = im + (size_t)m * np;
+        const double *r0 = re + (size_t)(m - 1) * np, *i0 = im + (size_t)(m - 1) * np;
+        for (int a = 0; a < exps; ++a) {
+            for (int b = 0; b < exps; ++b) {
+                for (int c = 0; c < exps; ++c) {
+                    size_t src = aim_sh_pidx(exps, a, b, c);
+                    double rv = r0[src], iv = i0[src];
+                    if (rv != 0.0) {
+                        if (a + 1 < exps) rn[aim_sh_pidx(exps, a + 1, b, c)] += rv;
+                        if (b + 1 < exps) in[aim_sh_pidx(exps, a, b + 1, c)] += rv;
+                    }
+                    if (iv != 0.0) {
+                        if (b + 1 < exps) rn[aim_sh_pidx(exps, a, b + 1, c)] -= iv;
+                        if (a + 1 < exps) in[aim_sh_pidx(exps, a + 1, b, c)] += iv;
+                    }
+                }
+            }
+        }
+    }
+
     int n_out = 0;
     for (int m = -l; m <= l; ++m) {
         int ma = (m < 0) ? -m : m;
-        aim_sh_poly poly;
-        memset(&poly, 0, sizeof(poly));
-
-        for (int k = 0; k <= (l - ma) / 2; ++k) {
-            int z_pow0 = l - ma - 2 * k;
-            double c_leg = (((k & 1) != 0) ? -1.0 : 1.0)
-                         * aim_fact_int(2 * l - 2 * k)
-                         / (pow(2.0, (double)l) * aim_fact_int(k)
-                            * aim_fact_int(l - k) * aim_fact_int(z_pow0));
-            /* Expand r^(2k) = (x^2 + y^2 + z^2)^k */
-            for (int a = 0; a <= k; ++a) {
-                for (int b = 0; b <= k - a; ++b) {
-                    int c = k - a - b;
-                    double c_r2 = aim_fact_int(k)
-                                / (aim_fact_int(a) * aim_fact_int(b) * aim_fact_int(c));
-                    /* Expand Re/Im of (x + i y)^ma */
-                    for (int q = (m < 0 ? 1 : 0); q <= ma; q += 2) {
-                        int half_q = (m < 0) ? ((q - 1) / 2) : (q / 2);
-                        double sgn_q = ((half_q & 1) != 0) ? -1.0 : 1.0;
-                        double coeff = c_leg * c_r2 * sgn_q * aim_binom_int(ma, q);
-                        int ex = 2 * a + (ma - q);
-                        int ey = 2 * b + q;
-                        int ez = 2 * c + z_pow0;
-                        int found = -1;
-                        for (int it = 0; it < poly.n_terms; ++it) {
-                            if (poly.lx[it] == ex && poly.ly[it] == ey && poly.lz[it] == ez) {
-                                found = it;
-                                break;
-                            }
+        memset(qb[0], 0, np * sizeof(double));
+        qb[0][aim_sh_pidx(exps, 0, 0, 0)] = 1.0;
+        if (l > ma) {
+            memset(qb[1], 0, np * sizeof(double));
+            qb[1][aim_sh_pidx(exps, 0, 0, 1)] = (double)(2 * ma + 1);
+        }
+        for (int ll = ma + 2; ll <= l; ++ll) {
+            double *dst = qb[(ll - ma) % 3];
+            const double *b1 = qb[(ll - 1 - ma) % 3];
+            const double *a1 = qb[(ll - 2 - ma) % 3];
+            double c1 = (double)(2 * ll - 1) / (double)(ll - ma);
+            double c2 = -(double)(ll + ma - 1) / (double)(ll - ma);
+            memset(dst, 0, np * sizeof(double));
+            for (int a = 0; a < exps; ++a) {
+                for (int b = 0; b < exps; ++b) {
+                    for (int c = 0; c < exps; ++c) {
+                        size_t idx = aim_sh_pidx(exps, a, b, c);
+                        double vb = b1[idx];
+                        if (vb != 0.0 && c + 1 < exps) dst[aim_sh_pidx(exps, a, b, c + 1)] += c1 * vb;
+                        double va = a1[idx];
+                        if (va != 0.0) {
+                            if (a + 2 < exps) dst[aim_sh_pidx(exps, a + 2, b, c)] += c2 * va;
+                            if (b + 2 < exps) dst[aim_sh_pidx(exps, a, b + 2, c)] += c2 * va;
+                            if (c + 2 < exps) dst[aim_sh_pidx(exps, a, b, c + 2)] += c2 * va;
                         }
-                        if (found >= 0) {
-                            poly.c[found] += coeff;
-                        } else if (poly.n_terms < 28) {
-                            int id = poly.n_terms++;
-                            poly.c[id] = coeff;
-                            poly.lx[id] = ex;
-                            poly.ly[id] = ey;
-                            poly.lz[id] = ez;
+                    }
+                }
+            }
+        }
+        const double *qpoly = qb[(l - ma) % 3];
+        const double *ang = ((m >= 0) ? re : im) + (size_t)ma * np;
+        memset(prod, 0, np * sizeof(double));
+        for (int a = 0; a <= l; ++a) {
+            for (int b = 0; b <= l - a; ++b) {
+                for (int c = 0; c <= l - a - b; ++c) {
+                    double v = qpoly[aim_sh_pidx(exps, a, b, c)];
+                    if (v == 0.0) continue;
+                    for (int d = 0; d + a <= l; ++d) {
+                        for (int e = 0; e + b <= l; ++e) {
+                            double w = ang[aim_sh_pidx(exps, d, e, 0)];
+                            if (w != 0.0 && a + d + b + e + c <= l) {
+                                prod[aim_sh_pidx(exps, a + d, b + e, c)] += v * w;
+                            }
                         }
                     }
                 }
             }
         }
 
-        /* Compact nonzero terms and normalize to unit primitive self-overlap */
-        aim_sh_poly clean;
-        memset(&clean, 0, sizeof(clean));
-        for (int it = 0; it < poly.n_terms; ++it) {
-            if (fabs(poly.c[it]) > 1e-15) {
-                int id = clean.n_terms++;
-                clean.c[id] = poly.c[it];
-                clean.lx[id] = poly.lx[it];
-                clean.ly[id] = poly.ly[it];
-                clean.lz[id] = poly.lz[it];
+        double max_abs = 0.0;
+        for (int a = 0; a <= l; ++a) {
+            for (int b = 0; b <= l - a; ++b) {
+                int c = l - a - b;
+                double av = fabs(prod[aim_sh_pidx(exps, a, b, c)]);
+                if (av > max_abs) max_abs = av;
+            }
+        }
+        double cut = 1e-14 * (max_abs > 1.0 ? max_abs : 1.0);
+        aim_sh_poly *clean = &out_polys[n_out];
+        clean->n_terms = 0;
+        for (int a = l; a >= 0; --a) {
+            for (int b = l - a; b >= 0; --b) {
+                int c = l - a - b;
+                double v = prod[aim_sh_pidx(exps, a, b, c)];
+                if (fabs(v) > cut && clean->n_terms < ps->cap_terms) {
+                    int id = clean->n_terms++;
+                    clean->c[id] = v;
+                    clean->lx[id] = a;
+                    clean->ly[id] = b;
+                    clean->lz[id] = c;
+                }
             }
         }
         double norm2 = 0.0;
-        for (int i = 0; i < clean.n_terms; ++i) {
-            for (int j = 0; j < clean.n_terms; ++j) {
-                int sx = clean.lx[i] + clean.lx[j];
-                int sy = clean.ly[i] + clean.ly[j];
-                int sz = clean.lz[i] + clean.lz[j];
+        for (int i = 0; i < clean->n_terms; ++i) {
+            for (int j = 0; j < clean->n_terms; ++j) {
+                int sx = clean->lx[i] + clean->lx[j];
+                int sy = clean->ly[i] + clean->ly[j];
+                int sz = clean->lz[i] + clean->lz[j];
                 if (((sx & 1) == 0) && ((sy & 1) == 0) && ((sz & 1) == 0)) {
-                    norm2 += clean.c[i] * clean.c[j]
+                    norm2 += clean->c[i] * clean->c[j]
                            * (aim_dfact_odd(sx - 1) * aim_dfact_odd(sy - 1) * aim_dfact_odd(sz - 1))
                            / df_l;
                 }
             }
         }
         double inv_norm = (norm2 > 0.0) ? (1.0 / sqrt(norm2)) : 1.0;
-        for (int i = 0; i < clean.n_terms; ++i) {
-            clean.c[i] *= inv_norm;
+        for (int i = 0; i < clean->n_terms; ++i) {
+            clean->c[i] *= inv_norm;
         }
-        out_polys[n_out++] = clean;
+        ++n_out;
     }
+    free(pool);
     return n_out;
 }
 
@@ -648,8 +753,22 @@ AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn)
         return AIM_ERR_NOMEM;
     }
 
+    int32_t max_prim_l = 0;
+    for (int32_t it = 0; it < n_terms_all; ++it) {
+        const aim_prim_term *t = &wfn->terms[it];
+        int l_tot = t->exp_xyz[0] + t->exp_xyz[1] + t->exp_xyz[2];
+        if (l_tot <= AIM_MAX_ANGULAR_MOMENTUM && l_tot > max_prim_l) max_prim_l = l_tot;
+    }
+    size_t e1d_stride = (size_t)(max_prim_l + 1) * (size_t)(max_prim_l + 1) * (size_t)(2 * max_prim_l + 2);
+    double *Ex = (double *)malloc(3u * e1d_stride * sizeof(double));
+    if (!Ex) {
+        free(mvals); free(ctrs); free(hcoeffs);
+        return AIM_ERR_NOMEM;
+    }
+    double *Ey = Ex + e1d_stride;
+    double *Ez = Ex + 2u * e1d_stride;
+
     int32_t rc = AIM_OK;
-    double Ex[7][7][14], Ey[7][7][14], Ez[7][7][14];
     for (int32_t mu_ao = 0; mu_ao < nao && rc == AIM_OK; ++mu_ao) {
         for (int32_t nu_ao = mu_ao; nu_ao < nao && rc == AIM_OK; ++nu_ao) {
             double sym = (mu_ao == nu_ao) ? 1.0 : 2.0;
@@ -694,20 +813,21 @@ AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn)
                     if (lxa + lya + lza > AIM_MAX_ANGULAR_MOMENTUM || lxb + lyb + lzb > AIM_MAX_ANGULAR_MOMENTUM) {
                         continue;
                     }
-                    aim_md_1d_gen(lxa, lxb, p, Px - ta->center[0], Px - tb->center[0], 1.0, Ex);
-                    aim_md_1d_gen(lya, lyb, p, Py - ta->center[1], Py - tb->center[1], 1.0, Ey);
-                    aim_md_1d_gen(lza, lzb, p, Pz - ta->center[2], Pz - tb->center[2], kab, Ez);
+                    aim_md_1d_gen_dyn(lxa, lxb, p, Px - ta->center[0], Px - tb->center[0], 1.0, Ex);
+                    aim_md_1d_gen_dyn(lya, lyb, p, Py - ta->center[1], Py - tb->center[1], 1.0, Ey);
+                    aim_md_1d_gen_dyn(lza, lzb, p, Pz - ta->center[2], Pz - tb->center[2], kab, Ez);
 
+                    int ntx = lxa + lxb + 2, nty = lya + lyb + 2, ntz = lza + lzb + 2;
                     double w_ab = ta->weight * tb->weight;
                     double *dst_base = hcoeffs + ctrs[ic_match].coeff_off;
                     for (int t = 0; t <= lxa + lxb && rc == AIM_OK; ++t) {
-                        double vx = Ex[lxa][lxb][t];
+                        double vx = aim_md_1d_val(Ex, lxb, ntx, lxa, lxb, t);
                         if (vx == 0.0) continue;
                         for (int u = 0; u <= lya + lyb && rc == AIM_OK; ++u) {
-                            double vxy = vx * Ey[lya][lyb][u];
+                            double vxy = vx * aim_md_1d_val(Ey, lyb, nty, lya, lyb, u);
                             if (vxy == 0.0) continue;
                             for (int v = 0; v <= lza + lzb && rc == AIM_OK; ++v) {
-                                double prod = w_ab * vxy * Ez[lza][lzb][v];
+                                double prod = w_ab * vxy * aim_md_1d_val(Ez, lzb, ntz, lza, lzb, v);
                                 if (prod == 0.0) continue;
                                 int id0 = aim_tuv_idx(t, u, v);
                                 double *row = dst_base + (aim_int)id0 * n_tot_modes;
@@ -720,6 +840,7 @@ AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn)
         }
     }
 
+    free(Ex);
     free(mvals);
     if (rc != AIM_OK) {
         free(ctrs);
@@ -807,26 +928,39 @@ aim_wfn *aim_wfn_create_gto(
     int32_t nao = 0;
     int32_t total_terms = 0;
     size_t n_prim_all = 0;
-    aim_sh_poly polys[28];
+    aim_sh_poly_set pset;
+    memset(&pset, 0, sizeof(pset));
     for (int32_t is = 0; is < n_shells; ++is) {
         int32_t l = shell_l[is];
         int32_t np = shell_nprim[is];
         if (l < 0 || l > AIM_MAX_ANGULAR_MOMENTUM || np <= 0 ||
             shell_atom[is] < 0 || shell_atom[is] >= n_atoms) {
+            aim_sh_poly_set_free(&pset);
             return NULL;
         }
-        int nc = aim_build_shell_polys(l, cart, polys);
+        int nc = aim_build_shell_polys(l, cart, &pset);
+        if (nc <= 0) {
+            aim_sh_poly_set_free(&pset);
+            return NULL;
+        }
         nao += nc;
-        if (nao > AIM_MAX_SQUARE) return NULL;
+        if (nao > AIM_MAX_SQUARE) {
+            aim_sh_poly_set_free(&pset);
+            return NULL;
+        }
         int64_t shell_terms = 0;
         for (int k = 0; k < nc; ++k) {
-            shell_terms += (int64_t)np * polys[k].n_terms;
+            shell_terms += (int64_t)np * pset.polys[k].n_terms;
         }
         if (shell_terms > INT32_MAX - (int64_t)total_terms ||
-            (uint64_t)total_terms + (uint64_t)shell_terms > SIZE_MAX / sizeof(aim_prim_term)) return NULL;
+            (uint64_t)total_terms + (uint64_t)shell_terms > SIZE_MAX / sizeof(aim_prim_term)) {
+            aim_sh_poly_set_free(&pset);
+            return NULL;
+        }
         total_terms += (int32_t)shell_terms;
         if (!aim_alphas_ok(prim_exponents + n_prim_all, (size_t)np) ||
             !aim_all_finite(prim_coeffs + n_prim_all, (size_t)np)) {
+            aim_sh_poly_set_free(&pset);
             return NULL;
         }
         n_prim_all += (size_t)np;
@@ -835,11 +969,17 @@ aim_wfn *aim_wfn_create_gto(
     uint64_t coeff_count64 = (uint64_t)n_no * (uint64_t)nao;
     if (dm_count64 > SIZE_MAX / sizeof(double) ||
         coeff_count64 > SIZE_MAX / sizeof(double) ||
-        !aim_all_finite(no_C, (size_t)n_no * (size_t)nao)) return NULL;
+        !aim_all_finite(no_C, (size_t)n_no * (size_t)nao)) {
+        aim_sh_poly_set_free(&pset);
+        return NULL;
+    }
     size_t dm_count = (size_t)dm_count64, coeff_count = (size_t)coeff_count64;
 
     aim_wfn *wfn = (aim_wfn *)calloc(1, sizeof(aim_wfn));
-    if (!wfn) return NULL;
+    if (!wfn) {
+        aim_sh_poly_set_free(&pset);
+        return NULL;
+    }
     wfn->n_atoms = n_atoms;
     wfn->cart = cart;
     wfn->nao = nao;
@@ -855,6 +995,7 @@ aim_wfn *aim_wfn_create_gto(
 
     if (!wfn->atomic_Z || !wfn->atom_xyz || !wfn->ao_term_off || !wfn->terms ||
         !wfn->no_occ || !wfn->no_C || !wfn->dm1_ao) {
+        aim_sh_poly_set_free(&pset);
         aim_wfn_destroy(wfn);
         return NULL;
     }
@@ -873,10 +1014,16 @@ aim_wfn *aim_wfn_create_gto(
         int32_t a_idx = shell_atom[is];
         int32_t l = shell_l[is];
         int32_t np = shell_nprim[is];
-        int nc = aim_build_shell_polys(l, cart, polys);
+        int nc = aim_build_shell_polys(l, cart, &pset);
+        if (nc <= 0) {
+            aim_sh_poly_set_free(&pset);
+            aim_wfn_destroy(wfn);
+            return NULL;
+        }
         double df_l = aim_dfact_odd(2 * l - 1);
 
         for (int k = 0; k < nc; ++k) {
+            const aim_sh_poly *pk = &pset.polys[k];
             wfn->ao_term_off[ao_cur] = term_cur;
             for (int32_t ip = 0; ip < np; ++ip) {
                 double al = prim_exponents[prim_cur + ip];
@@ -884,22 +1031,23 @@ aim_wfn *aim_wfn_create_gto(
                 double rad_norm = coeffs_are_norm
                     ? pow(2.0 * al / AIM_PI, 0.75) * sqrt(pow(4.0 * al, (double)l) / df_l)
                     : 1.0;
-                for (int it = 0; it < polys[k].n_terms; ++it) {
+                for (int it = 0; it < pk->n_terms; ++it) {
                     aim_prim_term *trm = &wfn->terms[term_cur++];
                     trm->center[0] = atom_xyz[3 * a_idx + 0];
                     trm->center[1] = atom_xyz[3 * a_idx + 1];
                     trm->center[2] = atom_xyz[3 * a_idx + 2];
                     trm->alpha = al;
-                    trm->weight = cf * rad_norm * polys[k].c[it];
-                    trm->exp_xyz[0] = polys[k].lx[it];
-                    trm->exp_xyz[1] = polys[k].ly[it];
-                    trm->exp_xyz[2] = polys[k].lz[it];
+                    trm->weight = cf * rad_norm * pk->c[it];
+                    trm->exp_xyz[0] = pk->lx[it];
+                    trm->exp_xyz[1] = pk->ly[it];
+                    trm->exp_xyz[2] = pk->lz[it];
                 }
             }
             ++ao_cur;
         }
         prim_cur += np;
     }
+    aim_sh_poly_set_free(&pset);
     wfn->ao_term_off[nao] = term_cur;
 
     /* Retain the input shell scheme alongside the flattened AO terms. This is

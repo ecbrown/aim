@@ -807,7 +807,8 @@ static int aim_jet_imprecise(const double *D, const double *E, int n, double siz
 /* The mask of imprecise orders up to deriv_order, from derivatives computed to order computed. An order that vanishes
  * as a whole, its size not above the size of its bound (any order that is exactly zero), is judged also against T_m AIM_DENSITY_JET_LENGTH^(m - n) of the higher orders m, T_m their sizes,
  * that are precise on their own. *vanishing: some order that failed on its own size vanishes as a whole. */
-static int32_t aim_jet_mask(const double *D, const double *E, int deriv_order, int computed, int *vanishing)
+static int32_t aim_jet_mask(const double *D, const double *E, int deriv_order, int computed,
+                            double jet_length_bohr, int *vanishing)
 {
     double T[AIM_AO_JET_MAX_ORDER + 1];
     int own[AIM_AO_JET_MAX_ORDER + 1];
@@ -817,13 +818,15 @@ static int32_t aim_jet_mask(const double *D, const double *E, int deriv_order, i
     }
     int32_t mask = 0;
     *vanishing = 0;
+    const double scale_len = (jet_length_bohr > 0.0 && isfinite(jet_length_bohr))
+                                 ? jet_length_bohr : AIM_DENSITY_JET_LENGTH;
     for (int n = 0; n <= deriv_order; ++n) {
         if (!own[n]) continue;
         if (T[n] <= aim_jet_norm(E, n)) { /* the order vanishes as a whole: within its bound of zero */
             *vanishing = 1;
             double size = T[n], len = 1.0;
             for (int m = n + 1; m <= computed; ++m) {
-                len *= AIM_DENSITY_JET_LENGTH;
+                len *= scale_len;
                 if (!own[m]) size = fmax(size, T[m] * len);
             }
             if (!aim_jet_imprecise(D, E, n, size)) continue;
@@ -833,11 +836,12 @@ static int32_t aim_jet_mask(const double *D, const double *E, int deriv_order, i
     return mask;
 }
 
-int32_t aim_eval_density_jet(const aim_wfn *wfn, const double *xyz, int32_t deriv_order, double *rho_out,
-                               double *bound_out, double *estimate_out, int32_t *imprecise_out)
+AIM_INTERNAL int32_t aim_eval_density_jet_with_len(const aim_wfn *wfn, const double *xyz, int32_t deriv_order,
+                                                   double jet_length_bohr, double *rho_out, double *bound_out,
+                                                   double *estimate_out, int32_t *imprecise_out)
 {
     if (!wfn || !xyz || !rho_out || deriv_order < 0 || deriv_order > AIM_AO_JET_MAX_ORDER ||
-        !aim_all_finite(xyz, 3)) {
+        !aim_all_finite(xyz, 3) || !(jet_length_bohr > 0.0) || !isfinite(jet_length_bohr)) {
         return AIM_ERR_ARG;
     }
     double D[AIM_JET_NCOMP_MAX], E[AIM_JET_NCOMP_MAX], S[AIM_JET_NCOMP_MAX];
@@ -849,7 +853,7 @@ int32_t aim_eval_density_jet(const aim_wfn *wfn, const double *xyz, int32_t deri
         if (!work) return AIM_ERR_NOMEM;
         aim_density_jet_eval(wfn, xyz, computed, work, D, E, S);
         free(work);
-        mask = aim_jet_mask(D, E, deriv_order, computed, &vanishing);
+        mask = aim_jet_mask(D, E, deriv_order, computed, jet_length_bohr, &vanishing);
         if (!vanishing || computed == AIM_AO_JET_MAX_ORDER) break;
         computed = AIM_AO_JET_MAX_ORDER; /* an order vanishes as a whole: all the higher ones judge it */
     }
@@ -859,6 +863,13 @@ int32_t aim_eval_density_jet(const aim_wfn *wfn, const double *xyz, int32_t deri
     if (estimate_out) memcpy(estimate_out, S, nc * sizeof(double));
     if (imprecise_out) *imprecise_out = mask;
     return mask ? AIM_ERR_PRECISION : AIM_OK;
+}
+
+int32_t aim_eval_density_jet(const aim_wfn *wfn, const double *xyz, int32_t deriv_order, double *rho_out,
+                               double *bound_out, double *estimate_out, int32_t *imprecise_out)
+{
+    return aim_eval_density_jet_with_len(
+        wfn, xyz, deriv_order, AIM_DENSITY_JET_LENGTH, rho_out, bound_out, estimate_out, imprecise_out);
 }
 
 /* -------------------------------------------------------------------------
@@ -1238,12 +1249,24 @@ static int32_t aim_eval_hermite_potentials_core(
     double *hyz_loc = derivative_order >= 2 ? (mode_scratch + 8 * n_tot) : NULL;
     double *hzz_loc = derivative_order >= 2 ? (mode_scratch + 9 * n_tot) : NULL;
 
-    double R0[AIM_NTUV_MAX];
+    int32_t deriv_add = derivative_order >= 2 ? 2 : (derivative_order == 1 ? 1 : 0);
+    int32_t max_L_need = 0;
+    for (int32_t ic = 0; ic < wfn->n_hcenters; ++ic) {
+        int Lc = wfn->hcenters[ic].L_max;
+        if (Lc < 0 || Lc > AIM_MAX_LPAIR || Lc + deriv_add > AIM_MAX_LPAIR + 1) return AIM_ERR_UNSUPPORTED;
+        if (Lc > 0 && Lc + deriv_add > max_L_need) max_L_need = Lc + deriv_add;
+    }
+    double R0_stack[680];
+    double *R0_heap = NULL;
+    if (max_L_need > 14) {
+        size_t need_tuv = (size_t)(max_L_need + 1) * (size_t)(max_L_need + 2) * (size_t)(max_L_need + 3) / 6u;
+        R0_heap = (double *)malloc(need_tuv * sizeof(double));
+        if (!R0_heap) return AIM_ERR_NOMEM;
+    }
+    double *R0 = R0_heap ? R0_heap : R0_stack;
     for (int32_t ic = 0; ic < wfn->n_hcenters; ++ic) {
         const aim_hermite_ctr *ctr = &wfn->hcenters[ic];
         int Lc = ctr->L_max;
-        if (Lc < 0 || Lc > AIM_MAX_LPAIR ||
-            Lc + derivative_order > AIM_MAX_LPAIR + 1) return AIM_ERR_UNSUPPORTED;
         double X_PC = ctr->P[0] - pt[0];
         double Y_PC = ctr->P[1] - pt[1];
         double Z_PC = ctr->P[2] - pt[2];
@@ -1328,6 +1351,7 @@ static int32_t aim_eval_hermite_potentials_core(
             }
         }
     }
+    free(R0_heap);
     return AIM_OK;
 }
 

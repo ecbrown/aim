@@ -121,6 +121,12 @@ int32_t aim_persistence_superbasins(
         return AIM_ERR_ARG;
     }
     memset(report_out, 0, sizeof(*report_out));
+    if (persistence_tol == 0.0 && ctx && aim_ctx_param_is_set_key(ctx, "cp.persistence_tol")) {
+        persistence_tol = aim_ctx_param_f64_or(ctx, "cp.persistence_tol", 0.0);
+    }
+    if (atom_capture_bohr <= 0.0 && ctx && aim_ctx_param_is_set_key(ctx, "cp.atom_capture_bohr")) {
+        atom_capture_bohr = aim_ctx_param_f64_or(ctx, "cp.atom_capture_bohr", 0.3);
+    }
     report_out->persistence_tol = persistence_tol;
     report_out->atom_capture_bohr = atom_capture_bohr;
 

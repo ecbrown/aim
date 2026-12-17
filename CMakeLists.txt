@@ -672,6 +672,7 @@ endfunction()
 set(AIM_MODULE_RELPATHS
   "src/aim_linalg.c"
   "src/aim_ctx.c"
+  "src/aim_params.c"
   "src/aim_wfn_core.c"
   "src/aim_jet_maxwell.c"
   "src/aim_basin_ray.c"

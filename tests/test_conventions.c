@@ -453,13 +453,18 @@ int main(void)
         return 1;
     }
 
-    const int32_t sph_ref[7]  = {1, 3, 5, 7, 9, 11, 13};
-    const int32_t cart_ref[7] = {1, 3, 6, 10, 15, 21, 28};
-    for (int32_t l = 0; l <= 6; ++l) {
-        if (aim_shell_ncomp(l, 0) != sph_ref[l] || aim_shell_ncomp(l, 1) != cart_ref[l]) {
+    for (int32_t l = 0; l <= AIM_MAX_ANGULAR_MOMENTUM; ++l) {
+        int32_t exp_sph = 2 * l + 1;
+        int32_t exp_cart = (l + 1) * (l + 2) / 2;
+        if (aim_shell_ncomp(l, 0) != exp_sph || aim_shell_ncomp(l, 1) != exp_cart) {
             fprintf(stderr, "FAIL: shell_ncomp mismatch at l=%d\n", (int)l);
             return 1;
         }
+    }
+    if (aim_shell_ncomp(-1, 0) != -1 || aim_shell_ncomp(AIM_MAX_ANGULAR_MOMENTUM + 1, 0) != -1 ||
+        aim_shell_ncomp(AIM_MAX_ANGULAR_MOMENTUM + 1, 1) != -1) {
+        fprintf(stderr, "FAIL: shell_ncomp out-of-range check failed\n");
+        return 1;
     }
 
     if (check_languages(AIM_SOURCE_DIR, LANG_ROOT) != 0) return 1;

@@ -68,6 +68,11 @@ typedef struct aim_cps_job {
     const double               *seeds;
     aim_cps_hit              *hits;
     double                      rho_floor;
+    double                      step_tol;
+    double                      merge_dist;
+    double                      krawczyk_hw;
+    double                      eigen_tol;
+    int32_t                     newton_iters;
     double                      lo[3], hi[3];
     aim_cps_ext              *ext;
     char                       *admitted;
@@ -95,24 +100,30 @@ static void aim_cps_push(aim_cps_seeds *s, double x, double y, double z)
     ++s->n;
 }
 
-/* Newton step -H^{-1} g in the eigenbasis of H, with no absolute threshold on H: returns 0 if H vanishes */
-AIM_INTERNAL int aim_newton_step3(const double H[9], const double g[3], double step[3])
+/* Newton step -H^{-1} g in the eigenbasis of H, with relative threshold eig_tol on H: returns 0 if H vanishes */
+static int aim_newton_step3_tol(const double H[9], const double g[3], double eig_tol, double step[3])
 {
     double e[3], V[9];
     aim_jacobi_sym(3, H, e, V);
     double big = fmax(fabs(e[0]), fmax(fabs(e[1]), fabs(e[2])));
     if (!(big > 0.0)) return 0;
+    const double rel = (eig_tol > 0.0) ? eig_tol : 1e-10;
     step[0] = step[1] = step[2] = 0.0;
     for (int k = 0; k < 3; ++k) {
         double lam = e[k];
         double gk = V[0 + k] * g[0] + V[3 + k] * g[1] + V[6 + k] * g[2];
         /* along a flat direction with a gradient at rounding level (a continuum of zeros) there is no step */
-        if (fabs(lam) < 1e-10 * big && fabs(gk) < 1e-12 * big) continue;
+        if (fabs(lam) < rel * big && fabs(gk) < 1e-12 * big) continue;
         if (fabs(lam) < 1e-14 * big) lam = (lam < 0.0) ? -1e-14 * big : 1e-14 * big;
         double c = gk / lam;
         for (int i = 0; i < 3; ++i) step[i] -= V[3 * i + k] * c;
     }
     return 1;
+}
+
+AIM_INTERNAL int aim_newton_step3(const double H[9], const double g[3], double step[3])
+{
+    return aim_newton_step3_tol(H, g, 1e-10, step);
 }
 
 /* The scratch of a caller holds n_scratch doubles of the source and, after them, a count of its calls. Only calls through
@@ -159,13 +170,16 @@ static void aim_cps_newton(const aim_cps_job *jb, const double seed[3], double *
     double x[3] = {seed[0], seed[1], seed[2]};
     double rho = 0.0, g[3] = {0.0}, H[9] = {0.0}, s[3];
     int n_small = 0;
+    const int32_t max_it = (jb->newton_iters > 0) ? jb->newton_iters : AIM_CPS_NEWTON_ITS;
+    const double step_tol = (jb->step_tol > 0.0) ? jb->step_tol : AIM_CPS_STEP_TOL;
+    const double eig_tol = (jb->eigen_tol > 0.0) ? jb->eigen_tol : 1e-10;
     hit->state = AIM_CPS_UNCONVERGED;
-    for (int it = 0; it < AIM_CPS_NEWTON_ITS; ++it) {
+    for (int32_t it = 0; it < max_it; ++it) {
         hit->code = aim_cps_jet(src, x, 2, scratch, &rho, g, H);
         if (hit->code != AIM_OK) { hit->state = AIM_CPS_FAILED; hit->from_source = 1; return; }
         if (it == 0 && !(rho >= jb->rho_floor)) { hit->state = AIM_CPS_SKIPPED; return; }
         if (!(rho >= 1e-2 * jb->rho_floor)) { hit->state = AIM_CPS_LEFT; return; }
-        if (!aim_newton_step3(H, g, s)) {
+        if (!aim_newton_step3_tol(H, g, eig_tol, s)) {
             if (aim_cps_exact_flat_root(rho, g, H)) {
                 memcpy(hit->xyz, x, sizeof(x));
                 hit->state = (rho >= jb->rho_floor) ? AIM_CPS_FLAT_ROOT : AIM_CPS_BELOW_FLOOR;
@@ -176,7 +190,7 @@ static void aim_cps_newton(const aim_cps_job *jb, const double seed[3], double *
         }
         double len = sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
         if (!isfinite(len)) return;
-        if (len < AIM_CPS_STEP_TOL) {
+        if (len < step_tol) {
             for (int i = 0; i < 3; ++i) x[i] += s[i];
             if (++n_small < 2) continue;
             hit->code = aim_cps_jet(src, x, 0, scratch, &rho, NULL, NULL);
@@ -225,16 +239,17 @@ static void aim_cps_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
  * contraction estimate fails, down to a coordinate-resolution floor. No threshold is absolute in the density: rank is
  * relative to the largest eigenvalue (CONVENTIONS.md Principle 6). */
 static int32_t aim_cps_describe(const aim_density_source *src, const double x[3], double box_halfwidth,
-                                  double *scratch, aim_cp *cp)
+                                  double eigen_tol, double *scratch, aim_cp *cp)
 {
     double rho = 0.0, g[3] = {0.0}, H[9] = {0.0}, e[3], V[9];
     int32_t rc = aim_cps_jet(src, x, 2, scratch, &rho, g, H);
     if (rc != AIM_OK) return rc;
     aim_jacobi_sym(3, H, e, V);
     double big = fmax(fabs(e[0]), fmax(fabs(e[1]), fabs(e[2])));
+    const double rel_eig = (eigen_tol > 0.0) ? eigen_tol : 1e-10;
     int32_t rank = 0, sig = 0;
     for (int k = 0; k < 3; ++k) {
-        if (big > 0.0 && fabs(e[k]) > 1e-10 * big) { ++rank; sig += (e[k] > 0.0) ? 1 : -1; }
+        if (big > 0.0 && fabs(e[k]) > rel_eig * big) { ++rank; sig += (e[k] > 0.0) ? 1 : -1; }
     }
     int32_t type = AIM_CP_DEGENERATE;
     if (rank == 3) {
@@ -423,15 +438,16 @@ static int32_t aim_cps_run(aim_ctx *ctx, aim_cps_job *jb, const aim_cps_seeds *s
         if (h->state == AIM_CPS_BELOW_FLOOR) ++rep->n_below_floor;
         if (h->state != AIM_CPS_CONVERGED && h->state != AIM_CPS_FLAT_ROOT) continue;
         int32_t dup = -1;
+        const double merge_d = (jb->merge_dist > 0.0) ? jb->merge_dist : AIM_CPS_MERGE_DIST;
         for (int32_t j = 0; j < list->n; ++j) {
             double dx = h->xyz[0] - list->cp[j].xyz[0], dy = h->xyz[1] - list->cp[j].xyz[1];
             double dz = h->xyz[2] - list->cp[j].xyz[2];
-            if (dx * dx + dy * dy + dz * dz < AIM_CPS_MERGE_DIST * AIM_CPS_MERGE_DIST) { dup = j; break; }
+            if (dx * dx + dy * dy + dz * dz < merge_d * merge_d) { dup = j; break; }
         }
         if (dup >= 0) {
             /* Prefer an exact flat root to an unresolved iterate in the same merge neighbourhood. */
             if (h->state == AIM_CPS_FLAT_ROOT && !list->cp[dup].local_test_passed && list->cp[dup].rank > 0) {
-                rc = aim_cps_describe(jb->src, h->xyz, 0.0, scratch, &list->cp[dup]);
+                rc = aim_cps_describe(jb->src, h->xyz, jb->krawczyk_hw, jb->eigen_tol, scratch, &list->cp[dup]);
                 if (rc != AIM_OK) rc = aim_cps_source_failure(rep, rc);
             }
             continue;
@@ -443,7 +459,7 @@ static int32_t aim_cps_run(aim_ctx *ctx, aim_cps_job *jb, const aim_cps_seeds *s
             list->cp = p;
             list->cap = cap;
         }
-        rc = aim_cps_describe(jb->src, h->xyz, 0.0, scratch, &list->cp[list->n++]);
+        rc = aim_cps_describe(jb->src, h->xyz, jb->krawczyk_hw, jb->eigen_tol, scratch, &list->cp[list->n++]);
         if (rc != AIM_OK) rc = aim_cps_source_failure(rep, rc);
     }
     free(hits);
@@ -599,9 +615,10 @@ static void aim_cps_frame_seeds(const aim_cps_job *jb, const aim_cps_list *list,
         if (cp->rank < 3) continue;
         double d[3] = {0.0, 0.0, 0.0};
         int axes = 0;
+        const double merge_d = (jb->merge_dist > 0.0) ? jb->merge_dist : AIM_CPS_MERGE_DIST;
         for (int axis = 0; axis < 3; ++axis) {
             for (int i = 0; i < 3; ++i) d[axis] += (cp->xyz[i] - c[i]) * frame[axis][i];
-            if (2.0 * fabs(d[axis]) >= AIM_CPS_MERGE_DIST) axes |= 1 << axis;
+            if (2.0 * fabs(d[axis]) >= merge_d) axes |= 1 << axis;
         }
         for (int mask = axes; mask; mask = (mask - 1) & axes) {
             double p[3];
@@ -1047,9 +1064,17 @@ int32_t aim_cps_search_ext(
     }
     aim_cp_search_report rep;
     memset(&rep, 0, sizeof(rep));
-    rep.rho_floor = (options && options->rho_floor > 0.0) ? options->rho_floor : AIM_CPS_RHO_FLOOR;
-    double margin = (options && options->box_margin > 0.0) ? options->box_margin : AIM_CPS_BOX_MARGIN;
-    int32_t max_rounds = (options && options->max_rounds > 0) ? options->max_rounds : AIM_CPS_MAX_ROUNDS;
+    rep.rho_floor = (options && options->rho_floor > 0.0) ? options->rho_floor
+        : aim_ctx_param_f64_or(ctx, "cp.rho_floor", AIM_CPS_RHO_FLOOR);
+    double margin = (options && options->box_margin > 0.0) ? options->box_margin
+        : aim_ctx_param_f64_or(ctx, "cp.box_margin", AIM_CPS_BOX_MARGIN);
+    int32_t max_rounds = (options && options->max_rounds > 0) ? options->max_rounds
+        : (int32_t)aim_ctx_param_i64_or(ctx, "cp.max_rounds", AIM_CPS_MAX_ROUNDS);
+    int32_t effective_max_cps = max_cps;
+    if (ctx && aim_ctx_param_is_set_key(ctx, "cp.max_cps")) {
+        int32_t param_cap = (int32_t)aim_ctx_param_i64_or(ctx, "cp.max_cps", 0);
+        if (param_cap > 0 && param_cap < effective_max_cps) effective_max_cps = param_cap;
+    }
     if (!isfinite(rep.rho_floor) || !isfinite(margin)) return AIM_ERR_ARG;
     memset(report, 0, sizeof(*report));
 
@@ -1058,6 +1083,12 @@ int32_t aim_cps_search_ext(
     jb.src = src;
     jb.ext = ext;
     jb.rho_floor = rep.rho_floor;
+    jb.newton_iters = (int32_t)aim_ctx_param_i64_or(ctx, "cp.newton_iters", AIM_CPS_NEWTON_ITS);
+    jb.step_tol = aim_ctx_param_f64_or(ctx, "cp.step_tol", AIM_CPS_STEP_TOL);
+    jb.merge_dist = aim_ctx_param_f64_or(ctx, "cp.merge_dist", AIM_CPS_MERGE_DIST);
+    jb.krawczyk_hw = aim_ctx_param_is_set_key(ctx, "cp.krawczyk_halfwidth")
+        ? aim_ctx_param_f64_or(ctx, "cp.krawczyk_halfwidth", 1e-4) : 0.0;
+    jb.eigen_tol = aim_ctx_param_f64_or(ctx, "cp.eigen_tol", 1e-10);
     for (int i = 0; i < 3; ++i) {
         double lo = src->center_xyz[i], hi = src->center_xyz[i];
         for (int32_t a = 1; a < src->n_centers; ++a) {
@@ -1169,7 +1200,7 @@ int32_t aim_cps_search_ext(
     rep.n_found = list.n - n_deg;
     rep.n_degenerate = n_deg;
     rep.n_local_test_failed = n_failed;
-    for (int32_t j = 0; j < list.n && rep.n_written < max_cps; ++j) {
+    for (int32_t j = 0; j < list.n && rep.n_written < effective_max_cps; ++j) {
         if (list.cp[j].type != AIM_CP_DEGENERATE) cps_out[rep.n_written++] = list.cp[j];
     }
     free(list.cp);
@@ -1239,7 +1270,8 @@ AIM_INTERNAL int32_t aim_cps_refine_certify_source(
                      sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]) < AIM_CPS_STEP_TOL);
     aim_cp cp;
     memset(&cp, 0, sizeof(cp));
-    int32_t rc = aim_cps_describe(src, x, (krawczyk_box_halfwidth > 0.0) ? krawczyk_box_halfwidth : 1e-4, scratch, &cp);
+    int32_t rc = aim_cps_describe(src, x, (krawczyk_box_halfwidth > 0.0) ? krawczyk_box_halfwidth : 1e-4, 1e-10,
+                                  scratch, &cp);
     free(scratch);
     if (rc != AIM_OK) return rc;
     if (!converged) {
@@ -1760,13 +1792,18 @@ static int32_t aim_st_search_traj(
 {
     if (!tr || !n_found_out || max_cps < 0 || (max_cps > 0 && !cps_out)) return AIM_ERR_ARG;
     *n_found_out = 0;
-    const double rho_floor = (options && options->rho_floor > 0.0) ? options->rho_floor : 1e-8;
+    const double rho_floor = (options && options->rho_floor > 0.0) ? options->rho_floor
+        : aim_ctx_param_f64_or(ctx, "cp.rho_floor", 1e-8);
     const double grad4_tol = (options && options->grad4_tol > 0.0) ? options->grad4_tol : 1e-8;
-    const double step_tol = (options && options->step_tol > 0.0) ? options->step_tol : 1e-9;
-    const double eig_tol = (options && options->eig_tol > 0.0) ? options->eig_tol : 1e-10;
+    const double step_tol = (options && options->step_tol > 0.0) ? options->step_tol
+        : aim_ctx_param_f64_or(ctx, "cp.step_tol", 1e-9);
+    const double eig_tol = (options && options->eig_tol > 0.0) ? options->eig_tol
+        : aim_ctx_param_f64_or(ctx, "cp.eigen_tol", 1e-10);
     const double dup_tol = (options && options->dup_tol > 0.0) ? options->dup_tol : 1e-3;
-    const double margin = (options && options->box_margin > 0.0) ? options->box_margin : 12.0;
-    const int32_t max_newton = (options && options->max_newton > 0) ? options->max_newton : 60;
+    const double margin = (options && options->box_margin > 0.0) ? options->box_margin
+        : aim_ctx_param_f64_or(ctx, "cp.box_margin", 12.0);
+    const int32_t max_newton = (options && options->max_newton > 0) ? options->max_newton
+        : (int32_t)aim_ctx_param_i64_or(ctx, "cp.newton_iters", 60);
     const int32_t n_sub = (options && options->n_time_substeps > 0) ? options->n_time_substeps : 3;
 
     const int32_t K = tr->n_frames;

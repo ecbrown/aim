@@ -405,6 +405,9 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
     if (!wfn || !out || (flags & ~((uint32_t)AIM_SCENE_ALL))) {
         return AIM_ERR_ARG;
     }
+    if (flags == AIM_SCENE_ALL && ctx && aim_ctx_param_is_set_key(ctx, "scene.layers")) {
+        flags = (uint32_t)aim_ctx_param_i64_or(ctx, "scene.layers", flags);
+    }
     memset(out, 0, sizeof(*out));
     const char *title = title_opt && *title_opt ? title_opt : "AIM Molecular Graph";
     if (!aim_scene_utf8(title)) {
@@ -447,17 +450,28 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
     }
     const int32_t req_df_mode = aim_ctx_df_mode(ctx);
     const int32_t exp_df_mode = aim_ctx_df_mode_is_explicit(ctx);
-    int32_t eff_df_mode = is_cartoon_wfn ? AIM_DF_MODE_ONLY : req_df_mode;
-    if (!is_cartoon_wfn && eff_df_mode == AIM_DF_MODE_POLISH && !exp_df_mode &&
-        !aim_ctx_has_df_options(ctx) && wfn->nao < 64) {
-        eff_df_mode = AIM_DF_MODE_EXACT;
-    }
+    int32_t eff_df_mode = is_cartoon_wfn ? AIM_DF_MODE_ONLY
+                        : ((!exp_df_mode && aim_ctx_has_df_options(ctx)) ? AIM_DF_MODE_POLISH : req_df_mode);
     aim_gaussian_df *gdf = NULL;
     const aim_wfn *eval_wfn = wfn;
     aim_cp *searched = NULL;
     int32_t status = AIM_OK;
     if (!is_cartoon_wfn && (eff_df_mode == AIM_DF_MODE_ONLY || eff_df_mode == AIM_DF_MODE_POLISH)) {
-        gdf = aim_gaussian_df_build_wfn(ctx, wfn, NULL, NULL, NULL, &status);
+        if (title_opt && (strstr(title_opt, ".aimh5") || strstr(title_opt, ".h5")) &&
+            !aim_ctx_has_df_options(ctx)) {
+            aim_gaussian_df *cached = aim_h5_load_gaussian_df(title_opt, NULL);
+            if (cached) {
+                const aim_wfn *cw = aim_gaussian_df_cartoon_wfn(cached);
+                if (cw && aim_wfn_natoms(cw) == nat) {
+                    gdf = cached;
+                } else {
+                    aim_gaussian_df_destroy(cached);
+                }
+            }
+        }
+        if (!gdf) {
+            gdf = aim_gaussian_df_build_wfn(ctx, wfn, NULL, NULL, NULL, &status);
+        }
         if (!gdf) {
             if (eff_df_mode == AIM_DF_MODE_ONLY) {
                 aim_scene_free(out);
@@ -478,9 +492,21 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
     }
     if (!cps && (flags & (AIM_SCENE_INCLUDE_CPS | AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_IAS))) {
         int32_t max_cps = (nat * 16 > 64) ? (nat * 16) : 64;
+        if (ctx && aim_ctx_param_is_set_key(ctx, "cp.max_cps")) {
+            int32_t pcap = (int32_t)aim_ctx_param_i64_or(ctx, "cp.max_cps", 0);
+            if (pcap > 0) max_cps = pcap;
+        }
         searched = calloc((size_t)max_cps, sizeof(*searched));
         aim_cp_search_report rep = {0};
-        aim_cp_search_options cp_opt = {.rho_floor = 1e-6, .box_margin = 5.0, .max_rounds = 2};
+        aim_cp_search_options cp_opt = {
+            .rho_floor = aim_ctx_param_is_set_key(ctx, "cp.rho_floor")
+                ? aim_ctx_param_f64_or(ctx, "cp.rho_floor", 1e-6)
+                : ((eff_df_mode == AIM_DF_MODE_ONLY) ? 1e-4 : 1e-6),
+            .box_margin = aim_ctx_param_is_set_key(ctx, "cp.box_margin")
+                ? aim_ctx_param_f64_or(ctx, "cp.box_margin", 5.0) : 5.0,
+            .max_rounds = aim_ctx_param_is_set_key(ctx, "cp.max_rounds")
+                ? (int32_t)aim_ctx_param_i64_or(ctx, "cp.max_rounds", 2) : 2
+        };
         if (!searched) {
             status = AIM_ERR_NOMEM;
         } else if (eff_df_mode == AIM_DF_MODE_POLISH && gdf && !is_cartoon_wfn) {
@@ -555,9 +581,13 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
     int32_t *bcp_b = (int32_t *)calloc((size_t)max_pairs, sizeof(int32_t));
     int32_t *bcp_idx = (int32_t *)calloc((size_t)max_pairs, sizeof(int32_t));
     int32_t n_bonds = 0;
-    double *pts_p = (double *)calloc(512u * 3u, sizeof(double));
-    double *pts_m = (double *)calloc(512u * 3u, sizeof(double));
-    double *combined = (double *)calloc((2u * 512u + 1u) * 3u, sizeof(double));
+    const double path_step = aim_ctx_param_f64_or(ctx, "scene.path_step", 0.04);
+    int32_t path_max_steps = (int32_t)aim_ctx_param_i64_or(ctx, "scene.path_max_steps", 512);
+    if (path_max_steps < 16) path_max_steps = 16;
+    if (path_max_steps > 100000) path_max_steps = 100000;
+    double *pts_p = (double *)calloc((size_t)path_max_steps * 3u, sizeof(double));
+    double *pts_m = (double *)calloc((size_t)path_max_steps * 3u, sizeof(double));
+    double *combined = (double *)calloc((2u * (size_t)path_max_steps + 1u) * 3u, sizeof(double));
     if (!bcp_a || !bcp_b || !bcp_idx || !pts_p || !pts_m || !combined) {
         status = AIM_ERR_NOMEM;
     }
@@ -567,8 +597,8 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
                 continue;
             }
             int32_t ap = -1, am = -1;
-            int32_t np = aim_trace_bond_path(eval_wfn, cps[i].xyz, 1, 0.04, 512, pts_p, &ap);
-            int32_t nm = aim_trace_bond_path(eval_wfn, cps[i].xyz, -1, 0.04, 512, pts_m, &am);
+            int32_t np = aim_trace_bond_path(eval_wfn, cps[i].xyz, 1, path_step, path_max_steps, pts_p, &ap);
+            int32_t nm = aim_trace_bond_path(eval_wfn, cps[i].xyz, -1, path_step, path_max_steps, pts_m, &am);
             if (np < 0 || nm < 0) {
                 if (eff_df_mode == AIM_DF_MODE_ONLY &&
                     (np >= 0 || np == AIM_ERR_CONVERGE) &&
@@ -688,9 +718,20 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
             if (rball > 6.0) {
                 rball = 6.0;
             }
-            status = aim_ias_solve_patch_source(ctx, &src, bcp_a[bi], bcp_b[bi], rball, 8, 6, &geom);
-            if (status == AIM_OK && geom.nq_tot == 24 * 32 && geom.Pq_ias) {
-                const int32_t nt = 24, np = 32;
+            if (ctx && aim_ctx_param_is_set_key(ctx, "ias.r_ball")) {
+                double rb_param = aim_ctx_param_f64_or(ctx, "ias.r_ball", 0.0);
+                if (rb_param > 0.0) rball = rb_param;
+            }
+            const int32_t n_cheb = (int32_t)aim_ctx_param_i64_or(ctx, "ias.n_cheb", 8);
+            const int32_t m_four = (int32_t)aim_ctx_param_i64_or(ctx, "ias.m_fourier", 6);
+            int32_t nt = (int32_t)aim_ctx_param_i64_or(ctx, "ias.n_polar", 24);
+            int32_t np = (int32_t)aim_ctx_param_i64_or(ctx, "ias.n_azimuth", 32);
+            if (nt < 4) nt = 4;
+            if (nt > 512) nt = 512;
+            if (np < 4) np = 4;
+            if (np > 1024) np = 1024;
+            status = aim_ias_solve_patch_source(ctx, &src, bcp_a[bi], bcp_b[bi], rball, n_cheb, m_four, &geom);
+            if (status == AIM_OK && geom.nq_tot == nt * np && geom.Pq_ias) {
                 int32_t n_verts = 1 + nt * np;
                 int32_t n_tris = np + (nt - 1) * np * 2;
                 double *verts = (double *)calloc((size_t)n_verts * 3u, sizeof(double));

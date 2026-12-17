@@ -554,6 +554,42 @@ static int test_h5_three_modes_and_stripped(aim_ctx *ctx, const aim_gaussian_df 
     aim_ctx_destroy(ctx_def);
     aim_gaussian_df_destroy(gdf_rel);
     (void)remove(p_exact); (void)remove(p_polish); (void)remove(p_only); (void)remove(p_strip);
+
+    /* H2O df_only defaults cp.rho_floor = 1e-4 to filter outer-tail DF ripples,
+     * while an explicit cp.rho_floor override is still honored. */
+    {
+        char p_h2o_def[512], p_h2o_ovr[512];
+        snprintf(p_h2o_def, sizeof(p_h2o_def), "%s/test_gdf_h2o_def.aimh5", AIM_BINARY_DIR);
+        snprintf(p_h2o_ovr, sizeof(p_h2o_ovr), "%s/test_gdf_h2o_ovr.aimh5", AIM_BINARY_DIR);
+        (void)remove(p_h2o_def); (void)remove(p_h2o_ovr);
+        CHECK(aim_wfx_to_h5(AIM_SOURCE_DIR "/tests/data/h2o_rhf_631gs.wfx", p_h2o_def) == AIM_OK, "wfx->h5 h2o def");
+        CHECK(aim_wfx_to_h5(AIM_SOURCE_DIR "/tests/data/h2o_rhf_631gs.wfx", p_h2o_ovr) == AIM_OK, "wfx->h5 h2o ovr");
+
+        aim_ctx *ctx_h2o = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        CHECK(ctx_h2o != NULL, "ctx_h2o");
+        aim_h5_project_options hopt;
+        memset(&hopt, 0, sizeof(hopt));
+        hopt.compute_iqa = AIM_H5_IQA_OFF;
+        hopt.graph_only = 1;
+        hopt.scale_factor = 1.0;
+
+        int32_t nc_def = 0, na_def = 0;
+        CHECK(aim_ctx_set_df_mode(ctx_h2o, AIM_DF_MODE_ONLY) == AIM_OK, "h2o df_only");
+        int32_t rc_def = aim_h5_run_project_selected(ctx_h2o, p_h2o_def, &hopt, NULL, NULL, &nc_def, &na_def);
+        CHECK(rc_def == AIM_OK || rc_def == AIM_ERR_CONVERGE,
+              "h2o df_only default cp.rho_floor run");
+
+        int32_t nc_ovr = 0, na_ovr = 0;
+        CHECK(aim_ctx_set_param_f64(ctx_h2o, "cp.rho_floor", 1e-10) == AIM_OK, "override cp.rho_floor");
+        int32_t rc_ovr = aim_h5_run_project_selected(ctx_h2o, p_h2o_ovr, &hopt, NULL, NULL, &nc_ovr, &na_ovr);
+        CHECK(rc_ovr == AIM_OK || rc_ovr == AIM_ERR_CONVERGE,
+              "h2o df_only explicit cp.rho_floor=1e-10 run");
+        CHECK(nc_def >= 5 && nc_def < 10 && nc_ovr > nc_def,
+              "default cp.rho_floor=1e-4 filters H2O df_only tail ripples relative to 1e-10 override");
+
+        aim_ctx_destroy(ctx_h2o);
+        (void)remove(p_h2o_def); (void)remove(p_h2o_ovr);
+    }
     return 0;
 }
 
@@ -568,10 +604,13 @@ static int test_df_options_and_roundtrip(aim_ctx *ctx, const aim_wfn *wfn_lih)
           fabs(oget.xc_eig_tol - 1e-10) < 1e-20 && fabs(oget.tier2_occ_tol - 1e-10) < 1e-20,
           "default df_options match specification");
 
-    /* Invalid option validation */
+    /* Invalid option validation + high-l acceptance up to 16 */
+    aim_gaussian_df_options o8 = odef;
+    o8.max_l_aux = 8;
+    CHECK(aim_ctx_set_df_options(ctx, &o8) == AIM_OK, "accept max_l_aux=8");
     aim_gaussian_df_options obad = odef;
-    obad.max_l_aux = 7;
-    CHECK(aim_ctx_set_df_options(ctx, &obad) == AIM_ERR_ARG, "reject max_l_aux=7");
+    obad.max_l_aux = 17;
+    CHECK(aim_ctx_set_df_options(ctx, &obad) == AIM_ERR_ARG, "reject max_l_aux=17");
     obad = odef; obad.aux_lindep = 1.0;
     CHECK(aim_ctx_set_df_options(ctx, &obad) == AIM_ERR_ARG, "reject aux_lindep=1.0");
     obad = odef; obad.metric_lindep = 1.0;
@@ -657,7 +696,8 @@ static int test_df_options_and_roundtrip(aim_ctx *ctx, const aim_wfn *wfn_lih)
 int main(void)
 {
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
-    CHECK(ctx != NULL, "aim_ctx_create");
+    CHECK(ctx != NULL && aim_ctx_df_mode(ctx) == AIM_DF_MODE_EXACT,
+          "aim_ctx_create defaults df_mode to exact");
 
     if (test_autoaux_rotation_and_host_aux(ctx) != 0) {
         aim_ctx_destroy(ctx);

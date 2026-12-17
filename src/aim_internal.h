@@ -68,8 +68,8 @@
 #define AIM_PI        3.14159265358979323846264338327950288
 #define AIM_TWO_PI    6.28318530717958647692528676655900577
 #define AIM_SQRT_PI   1.77245385090551602729816748334114518
-#define AIM_MAX_LPAIR 13
-#define AIM_NTUV_MAX  680
+#define AIM_MAX_LPAIR 33
+#define AIM_NTUV_MAX  7770
 
 struct aim_pool;
 
@@ -91,6 +91,8 @@ struct aim_ctx {
     int32_t                 df_mode_explicit;
     aim_gaussian_df_options df_options;
     int32_t                 has_df_options;
+    struct aim_param_val   *params;
+    int32_t                 n_params;
     aim_progress_fn   progress_fn;
     void             *progress_user;
     int32_t           progress_phase_idx;
@@ -262,7 +264,7 @@ struct aim_wfn {
  * is limited to AIM_MAX_ANGULAR_MOMENTUM in total, not merely in each of lx, ly, lz. The integral engine goes to
  * AIM_MAX_PRIM_L; raw primitives above the first bound may exist for it as long as no orbital or matrix of the
  * density touches them. */
-#define AIM_MAX_PRIM_L 8
+#define AIM_MAX_PRIM_L 16
 
 /* Gaussian exponents that the constructors accept: finite, positive and within a range that keeps pair sums, products
  * and the prefactors built from them finite. A NaN or negative exponent led out of bounds in the integral tables. */
@@ -385,8 +387,9 @@ static inline void aim_boys_vec(int m_max, double T, double *F)
         }
         return;
     }
-    /* the asymptotic form drops exp(-T) terms, which stays below 1e-13 relative from T = 62 only for m <= 13 */
-    if (T >= ((m_max > 13) ? 120.0 : 62.0)) {
+    /* Asymptotic form drops exp(-T) terms; scale threshold with m_max up to L = 66 */
+    double T_asymp = (m_max > 13) ? (62.0 + 2.5 * (double)(m_max - 13)) : 62.0;
+    if (T >= T_asymp) {
         double inv_2T = 0.5 / T;
         F[0] = 0.5 * AIM_SQRT_PI / sqrt(T);
         for (int m = 1; m <= m_max; ++m) {
@@ -395,17 +398,18 @@ static inline void aim_boys_vec(int m_max, double T, double *F)
         return;
     }
     double exp_mT = exp(-T);
-    if (T < 18.0) {
-        int m_seed = m_max + 16;
+    double T_down = (double)m_max + 18.0;
+    if (T < T_down) {
+        int m_seed = m_max + 24;
         double two_T = 2.0 * T;
         double denom = (double)(2 * m_seed + 1);
         double term = 1.0 / denom;
         double sum = term;
-        for (int k = 1; k < 140; ++k) {
+        for (int k = 1; k < 260; ++k) {
             denom += 2.0;
             term *= two_T / denom;
             sum += term;
-            if (term <= 1e-16 * sum) {
+            if (term <= 1e-16 * sum && denom > two_T) {
                 break;
             }
         }
@@ -468,6 +472,12 @@ typedef struct aim_basin_field {
      * length and with the same attractors. The ray integrator uses it only to propose brackets of an interatomic
      * surface; every proposal is checked with this field's own density before it is used. */
     const struct aim_basin_field *guide;
+    int32_t        ray_nprobe;       /* 0 uses default 512 */
+    int32_t        ray_max_segments; /* 0 uses default 16 */
+    int32_t        ray_max_depth;    /* 0 uses default 14 */
+    int32_t        line_npanel;      /* 0 uses default 64 */
+    int32_t        ascent_max_steps; /* 0 uses default 6000 */
+    int32_t        stiff_max_steps;  /* 0 uses default 3000 */
 } aim_basin_field;
 
 typedef struct aim_ray_tol {
@@ -563,7 +573,12 @@ AIM_INTERNAL int     aim_solve_linear4x4(const double A_in[16], const double b_i
 AIM_INTERNAL int32_t aim_spline1d_fit(int32_t n, const double *x, const double *y, double *c);
 AIM_INTERNAL void    aim_spline1d_eval(
     int32_t n, const double *x, const double *c, double t, double *val_out, double *d1_out, double *d2_out);
-AIM_INTERNAL void    aim_md_1d_gen(int la, int lb, double p, double PA, double PB, double kab, double E[7][7][14]);
+static inline double aim_md_1d_val(const double *E, int lb, int nt, int i, int j, int t)
+{
+    return E[((size_t)i * (size_t)(lb + 1) + (size_t)j) * (size_t)nt + (size_t)t];
+}
+
+AIM_INTERNAL void    aim_md_1d_gen_dyn(int la, int lb, double p, double PA, double PB, double kab, double *E);
 AIM_INTERNAL int     aim_ints_matches_wfn(const aim_ints *ints, const aim_wfn *wfn);
 AIM_INTERNAL void    aim_hermite_seeded_R(
     int L_top, double X_PC, double Y_PC, double Z_PC, const double *seed_n, double *R0_out);
@@ -976,6 +991,15 @@ AIM_INTERNAL void aim_eval_wfn_iqa_rho_vne_point(
     double *rho_out,
     double *vne_out,
     double *max_chi2_out);
+AIM_INTERNAL int32_t aim_eval_density_jet_with_len(
+    const aim_wfn *wfn,
+    const double *xyz,
+    int32_t deriv_order,
+    double jet_length_bohr,
+    double *rho_out,
+    double *bound_out,
+    double *estimate_out,
+    int32_t *imprecise_out);
 AIM_INTERNAL int32_t aim_eval_wfn_hermite_potentials_jet2(
     const aim_wfn *wfn,
     const double pt[3],
@@ -996,10 +1020,10 @@ AIM_INTERNAL int32_t aim_eval_wfn_iqa_vee_from_jet2_pair_point(
     double *vxc_fine_out);
 #endif
 
-#define AIM_MAD_LMAX_MAX    8
-#define AIM_MAD_EXPS        9     /* exponents 0..8 of a monomial */
+#define AIM_MAD_LMAX_MAX    16
+#define AIM_MAD_EXPS        17    /* exponents 0..16 of a monomial */
 #define AIM_MAD_NPOLY       (AIM_MAD_EXPS * AIM_MAD_EXPS * AIM_MAD_EXPS)
-#define AIM_MAD_NMON_MAX    165   /* monomials of degree <= 8 */
+#define AIM_MAD_NMON_MAX    969   /* monomials of degree <= 16: 17*18*19/6 */
 
 struct aim_multipole_approx_density {
     int32_t    n_atoms, lmax, nlm, nmon, nterm;
@@ -1051,6 +1075,21 @@ AIM_INTERNAL aim_multipole_approx_density *aim_mad_import_raw(
 
 AIM_INTERNAL int32_t aim_ctx_df_mode_is_explicit(const aim_ctx *ctx);
 AIM_INTERNAL int32_t aim_ctx_has_df_options(const aim_ctx *ctx);
+
+typedef struct aim_param_val {
+    int64_t i64;
+    double  f64;
+    uint8_t is_set;
+} aim_param_val;
+
+AIM_INTERNAL int32_t aim_params_init_ctx(aim_ctx *ctx);
+AIM_INTERNAL void    aim_params_free_ctx(aim_ctx *ctx);
+AIM_INTERNAL int32_t aim_ctx_reconfigure_exec(aim_ctx *ctx, int32_t backend, int32_t n_threads);
+AIM_INTERNAL int32_t aim_ctx_param_is_set_key(const aim_ctx *ctx, const char *key);
+AIM_INTERNAL int64_t aim_ctx_param_i64_or(const aim_ctx *ctx, const char *key, int64_t fallback);
+AIM_INTERNAL double  aim_ctx_param_f64_or(const aim_ctx *ctx, const char *key, double fallback);
+AIM_INTERNAL void    aim_params_sync_from_df_options(aim_ctx *ctx, const aim_gaussian_df_options *opt, int32_t is_set);
+AIM_INTERNAL void    aim_params_sync_df_mode(aim_ctx *ctx, int32_t df_mode);
 
 AIM_INTERNAL int32_t aim_ints_3c_contract_dms(
     aim_ctx *ctx,

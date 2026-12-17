@@ -49,7 +49,7 @@ typedef int64_t aim_host_int;
 #define AIM_POISSON_RHS_FACTOR    12.56637061435917295385 /* 4 * pi */
 #define AIM_MAXWELL_ENERGY_DIV    25.13274122871834590770 /* 8 * pi */
 #define AIM_KATO_SLOPE_PER_Z      (-2.0)
-#define AIM_MAX_ANGULAR_MOMENTUM  6                       /* s, p, d, f, g, h, i */
+#define AIM_MAX_ANGULAR_MOMENTUM  16                      /* s..q (up to l = 16 dynamically) */
 #define AIM_KEITH_MAX_WFX_TYPE    84
 
 /* Jets of the basis functions (aim_eval_ao_jet, Section 5): the highest derivative order, the number of components

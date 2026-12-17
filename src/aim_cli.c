@@ -240,6 +240,90 @@ static void aim_cli_probe_env(aim_cli_env_caps *caps)
     }
 }
 
+static char *cli_dup_str(const char *s)
+{
+    if (!s) return NULL;
+    size_t n = strlen(s);
+    char *copy = (char *)malloc(n + 1u);
+    if (!copy) return NULL;
+    memcpy(copy, s, n + 1u);
+    return copy;
+}
+
+static char *cli_strip_quotes(char *s)
+{
+    size_t n = strlen(s);
+    if (n >= 2u && ((s[0] == '"' && s[n - 1u] == '"') || (s[0] == '\'' && s[n - 1u] == '\''))) {
+        s[n - 1u] = '\0';
+        return s + 1;
+    }
+    return s;
+}
+
+static void cli_strip_toml_comment(char *line)
+{
+    int in_sq = 0, in_dq = 0;
+    for (char *p = line; *p; ++p) {
+        if (*p == '\'' && !in_dq) in_sq = !in_sq;
+        else if (*p == '"' && !in_sq && (p == line || p[-1] != '\\')) in_dq = !in_dq;
+        else if (*p == '#' && !in_sq && !in_dq) {
+            *p = '\0';
+            break;
+        }
+    }
+}
+
+static int cli_load_config_params(aim_ctx *ctx)
+{
+    const char *home = getenv("HOME");
+    if (!home || !*home || !ctx) return 1;
+    char cfg_path[1024];
+    int n = snprintf(cfg_path, sizeof(cfg_path), "%s/.config/%s/config.toml", home, AIM_CLI_NAME);
+    if (n < 0 || (size_t)n >= sizeof(cfg_path)) return 1;
+    FILE *cf = fopen(cfg_path, "rb");
+    if (!cf) return 1;
+
+    char line[1024];
+    int in_params = 0;
+    int line_no = 0;
+    while (fgets(line, sizeof(line), cf)) {
+        ++line_no;
+        cli_strip_toml_comment(line);
+        char *p = cli_trim(line);
+        if (!*p) continue;
+        if (*p == '[') {
+            char *rb = strchr(p + 1, ']');
+            if (!rb) {
+                fclose(cf);
+                fprintf(stderr, "ERROR: malformed section header in %s:%d\n", cfg_path, line_no);
+                return 0;
+            }
+            *rb = '\0';
+            char *sec = cli_trim(p + 1);
+            in_params = (strcmp(sec, "parameters") == 0);
+            continue;
+        }
+        if (!in_params) continue;
+        char *eq = strchr(p, '=');
+        if (!eq) {
+            fclose(cf);
+            fprintf(stderr, "ERROR: invalid entry in %s [parameters] line %d\n", cfg_path, line_no);
+            return 0;
+        }
+        *eq = '\0';
+        char *key = cli_strip_quotes(cli_trim(p));
+        char *val = cli_strip_quotes(cli_trim(eq + 1));
+        char err[640] = {0};
+        if (aim_ctx_set_param_str(ctx, key, val, err, (int32_t)sizeof(err)) != AIM_OK) {
+            fclose(cf);
+            fprintf(stderr, "ERROR: %s [parameters] line %d: %s\n", cfg_path, line_no, err);
+            return 0;
+        }
+    }
+    fclose(cf);
+    return 1;
+}
+
 static void print_cost_notice(const aim_cli_env_caps *caps, int suppress)
 {
     if (suppress || (caps && caps->quiet)) return;
@@ -257,7 +341,7 @@ static void print_usage(FILE *fp)
             "  %s --version\n"
             "  %s run [<input.wfx|input.h5|mol.xyz>] [--in ...] [--h5|--aimh5|--aim_h5|--wfx [out]]\n"
             "     [--df exact|polish|only|cartoon|off] [--cartoon] [--selector <rho|f_of_rho|J0_space>]\n"
-            "     [--df-max-l 0..6] [--df-aux-lindep <tol>] [--df-metric-lindep <tol>] [--df-tau <bohr2>]\n"
+            "     [--df-max-l 0..16] [--df-aux-lindep <tol>] [--df-metric-lindep <tol>] [--df-tau <bohr2>]\n"
             "     [--df-xc-tol <tol>] [--df-tier2 on|off|--df-no-tier2] [--df-tier2-tol <tol>] [--df-validate-samples <N>]\n"
             "     [--density-cutoff <au>] [--pop-tol <tol>] [--finer|--coarser|--scale <S>]\n"
             "     [--diagnostic <noether_current|ehrenfest_force|ias_current_flux>] [--diagnostic-boundary <stationary|moving>]\n"
@@ -273,13 +357,14 @@ static void print_usage(FILE *fp)
             "  %s verify [--audit] <path.aimh5[#mol]|path.wfx|container.json>\n"
             "  %s verify --qc-energy <nonrelativistic_coulomb|DC|DCG|DCB> <native_Ha> <tol_mol> <tol_reg> <tol_end> <path.aimh5[#mol]>\n"
             "  %s drivers | selectors | integrals\n"
+            "  %s params [--domain <name>] [--json]\n"
             "  %s energy <path> | gasscf <path> [--basins 1,2] [--max-active N] [--host dirac|pyscf|openmolcas]\n"
             "  %s magnetic [--qc-current-moment <iso|zz> <native_field_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
             "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--rel] [--series] [--precision] [--codata 2018|2014] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
             "  %s mcp | serve --port <PORT> [--once] [--file <path>]\n",
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
-            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME);
+            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME);
 }
 
 static int file_exists_nonempty(const char *path)
@@ -496,9 +581,228 @@ static void cli_ensure_df_opt_init(aim_gaussian_df_options *df_opt_io, int32_t *
     }
 }
 
+enum cli_param_domain_mask {
+    CLI_DOM_EXEC    = 1u << 0,
+    CLI_DOM_INTS    = 1u << 1,
+    CLI_DOM_CP      = 1u << 2,
+    CLI_DOM_MAD     = 1u << 3,
+    CLI_DOM_DF      = 1u << 4,
+    CLI_DOM_BASIN   = 1u << 5,
+    CLI_DOM_IAS     = 1u << 6,
+    CLI_DOM_DIAG    = 1u << 7,
+    CLI_DOM_OBS     = 1u << 8,
+    CLI_DOM_GRID    = 1u << 9,
+    CLI_DOM_SCENE   = 1u << 10,
+    CLI_DOM_CRYSTAL = 1u << 11,
+    CLI_DOM_VERIFY  = 1u << 12,
+    CLI_DOM_FCI     = 1u << 13,
+    CLI_DOM_ETO     = 1u << 14,
+    CLI_DOM_ION     = 1u << 15,
+    CLI_DOM_ALL     = 0xFFFFu
+};
+
+static uint32_t cli_domain_bit(const char *domain)
+{
+    static const struct {
+        const char *name;
+        uint32_t    bit;
+    } map[16] = {
+        {"exec", CLI_DOM_EXEC}, {"ints", CLI_DOM_INTS}, {"cp", CLI_DOM_CP}, {"mad", CLI_DOM_MAD},
+        {"df", CLI_DOM_DF}, {"basin", CLI_DOM_BASIN}, {"ias", CLI_DOM_IAS}, {"diag", CLI_DOM_DIAG},
+        {"obs", CLI_DOM_OBS}, {"grid", CLI_DOM_GRID}, {"scene", CLI_DOM_SCENE}, {"crystal", CLI_DOM_CRYSTAL},
+        {"verify", CLI_DOM_VERIFY}, {"fci", CLI_DOM_FCI}, {"eto", CLI_DOM_ETO}, {"ion", CLI_DOM_ION}
+    };
+    if (!domain) return 0u;
+    for (size_t k = 0; k < sizeof(map) / sizeof(map[0]); ++k) {
+        if (strcmp(domain, map[k].name) == 0) return map[k].bit;
+    }
+    return 0u;
+}
+
+typedef struct cli_param_kv {
+    char  key[96];
+    char *val;
+} cli_param_kv;
+
+typedef struct cli_param_bag {
+    cli_param_kv *items;
+    int32_t       n;
+    int32_t       cap;
+    aim_ctx      *vctx;
+} cli_param_bag;
+
+static void cli_param_bag_init(cli_param_bag *bag)
+{
+    if (!bag) return;
+    memset(bag, 0, sizeof(*bag));
+}
+
+static void cli_param_bag_free(cli_param_bag *bag)
+{
+    if (!bag) return;
+    for (int32_t k = 0; k < bag->n; ++k) free(bag->items[k].val);
+    free(bag->items);
+    if (bag->vctx) aim_ctx_destroy(bag->vctx);
+    memset(bag, 0, sizeof(*bag));
+}
+
+static int cli_param_bag_push(cli_param_bag *bag, const char *key, const char *val)
+{
+    if (!bag || !key || !val) return 0;
+    if (!bag->vctx) {
+        bag->vctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+        if (!bag->vctx) return 0;
+    }
+    char err[640] = {0};
+    if (aim_ctx_set_param_str(bag->vctx, key, val, err, (int32_t)sizeof(err)) != AIM_OK) {
+        fprintf(stderr, "ERROR: %s\n", err);
+        return 0;
+    }
+    if (bag->n >= bag->cap) {
+        int32_t ncap = bag->cap ? bag->cap * 2 : 8;
+        cli_param_kv *nv = (cli_param_kv *)realloc(bag->items, (size_t)ncap * sizeof(*nv));
+        if (!nv) return 0;
+        bag->items = nv;
+        bag->cap = ncap;
+    }
+    snprintf(bag->items[bag->n].key, sizeof(bag->items[bag->n].key), "%s", key);
+    bag->items[bag->n].val = cli_dup_str(val);
+    if (!bag->items[bag->n].val) return 0;
+    ++bag->n;
+    return 1;
+}
+
+static int cli_is_bool_literal(const char *s)
+{
+    static const char *const toks[] = {"on", "off", "true", "false", "1", "0", "yes", "no"};
+    if (!s || !*s) return 0;
+    for (size_t k = 0; k < sizeof(toks) / sizeof(toks[0]); ++k) {
+        const char *a = s, *b = toks[k];
+        while (*a && *b && tolower((unsigned char)*a) == tolower((unsigned char)*b)) {
+            ++a;
+            ++b;
+        }
+        if (*a == '\0' && *b == '\0') return 1;
+    }
+    return 0;
+}
+
+static int cli_param_bag_try_parse(
+    cli_param_bag *bag, uint32_t allowed_domains, int argc, char **argv, int *i_io)
+{
+    if (!bag || !i_io || *i_io >= argc) return 0;
+    const char *arg = argv[*i_io];
+
+    if (strcmp(arg, "--set") == 0 || strncmp(arg, "--set=", 6) == 0) {
+        const char *kv = NULL;
+        if (arg[5] == '=') {
+            kv = arg + 6;
+        } else {
+            if (*i_io + 1 >= argc) {
+                fprintf(stderr, "ERROR: --set requires <key>=<value>\n");
+                return -1;
+            }
+            kv = argv[++(*i_io)];
+        }
+        const char *eq = strchr(kv, '=');
+        if (!eq || eq == kv || (size_t)(eq - kv) >= 96u) {
+            fprintf(stderr, "ERROR: --set requires <key>=<value>\n");
+            return -1;
+        }
+        char key[96];
+        size_t klen = (size_t)(eq - kv);
+        memcpy(key, kv, klen);
+        key[klen] = '\0';
+        int32_t idx = aim_param_find(key);
+        if (idx < 0) {
+            fprintf(stderr, "ERROR: unknown parameter '%s'\n", key);
+            return -1;
+        }
+        aim_param_spec sp;
+        (void)aim_param_get_spec(idx, &sp);
+        if (!cli_param_bag_push(bag, sp.key, eq + 1)) return -1;
+        return 1;
+    }
+
+    if (strncmp(arg, "--", 2) != 0 || arg[2] == '\0') return 0;
+    const char *eq = strchr(arg, '=');
+    size_t flen = eq ? (size_t)(eq - arg) : strlen(arg);
+    if (flen >= 96u) return 0;
+    char flag[96];
+    memcpy(flag, arg, flen);
+    flag[flen] = '\0';
+
+    int32_t idx = aim_param_find(flag);
+    if (idx < 0) return 0;
+    aim_param_spec sp;
+    if (aim_param_get_spec(idx, &sp) != AIM_OK) return 0;
+    if (strcmp(sp.cli_flag, flag) != 0) return 0;
+    if ((allowed_domains & cli_domain_bit(sp.domain)) == 0u) return 0;
+
+    const char *val = NULL;
+    if (eq) {
+        val = eq + 1;
+    } else if (sp.type == AIM_PARAM_BOOL) {
+        const char *nxt = (*i_io + 1 < argc) ? argv[*i_io + 1] : NULL;
+        if (nxt && cli_is_bool_literal(nxt)) {
+            val = argv[++(*i_io)];
+        } else {
+            val = "on";
+        }
+    } else {
+        if (*i_io + 1 >= argc) {
+            fprintf(stderr, "ERROR: %s requires a value\n", flag);
+            return -1;
+        }
+        val = argv[++(*i_io)];
+    }
+    if (!cli_param_bag_push(bag, sp.key, val)) return -1;
+    return 1;
+}
+
+static aim_ctx *cli_ctx_create_with_bag(
+    int32_t default_threads, int explicit_threads, const cli_param_bag *bag)
+{
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, default_threads);
+    if (!ctx) return NULL;
+    if (!cli_load_config_params(ctx)) {
+        aim_ctx_destroy(ctx);
+        return NULL;
+    }
+    if (bag) {
+        for (int32_t k = 0; k < bag->n; ++k) {
+            char err[640] = {0};
+            if (aim_ctx_set_param_str(ctx, bag->items[k].key, bag->items[k].val, err, (int32_t)sizeof(err)) != AIM_OK) {
+                fprintf(stderr, "ERROR: %s\n", err);
+                aim_ctx_destroy(ctx);
+                return NULL;
+            }
+        }
+    }
+    if (explicit_threads && default_threads > 0) {
+        (void)aim_ctx_set_param_i64(ctx, "exec.threads", (int64_t)default_threads);
+    }
+    return ctx;
+}
+
+static int cli_ctx_has_explicit_df_refit(const aim_ctx *ctx)
+{
+    static const char *const keys[9] = {
+        "df.max_l", "df.aux_lindep", "df.metric_lindep", "df.sobolev_tau",
+        "df.xc_eig_tol", "df.tier2", "df.tier2_occ_tol", "df.validate_samples",
+        "df.max_candidates"
+    };
+    if (!ctx) return 0;
+    for (int k = 0; k < 9; ++k) {
+        int32_t idx = aim_param_find(keys[k]);
+        if (idx >= 0 && aim_ctx_param_is_set(ctx, idx)) return 1;
+    }
+    return 0;
+}
+
 static int cli_parse_df_arg(
     int argc, char **argv, int *i_io, int32_t *df_mode_io,
-    aim_gaussian_df_options *df_opt_io, int32_t *has_df_opt_io)
+    aim_gaussian_df_options *df_opt_io, int32_t *has_df_opt_io, cli_param_bag *bag_opt)
 {
     const char *arg = argv[*i_io];
     const char *val = NULL;
@@ -512,10 +816,16 @@ static int cli_parse_df_arg(
                 fprintf(stderr, "ERROR: invalid --df mode (expected exact|polish|only|cartoon|off)\n");
                 return -1;
             }
+            if (bag_opt) {
+                const char *canon = (*df_mode_io == AIM_DF_MODE_EXACT) ? "exact"
+                                  : (*df_mode_io == AIM_DF_MODE_ONLY) ? "only" : "polish";
+                if (!cli_param_bag_push(bag_opt, "df.mode", canon)) return -1;
+            }
             return 1;
         }
         if (strcmp(arg, "--cartoon") == 0) {
             *df_mode_io = AIM_DF_MODE_ONLY;
+            if (bag_opt && !cli_param_bag_push(bag_opt, "df.mode", "only")) return -1;
             return 1;
         }
     }
@@ -525,13 +835,15 @@ static int cli_parse_df_arg(
         if (m < 0) return -1;
         if (m > 0) {
             int32_t lval = 0;
-            if (!cli_parse_int_range(val, 0, 6, &lval)) {
-                fprintf(stderr, "ERROR: --df-max-l requires an integer in 0..6\n");
+            if (!cli_parse_int_range(val, 0, AIM_MAX_ANGULAR_MOMENTUM, &lval)) {
+                fprintf(stderr, "ERROR: --df-max-l requires an integer in 0..%d\n",
+                        AIM_MAX_ANGULAR_MOMENTUM);
                 return -1;
             }
             cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
             df_opt_io->max_l_aux = lval;
             df_opt_io->max_l_aux_explicit = 1;
+            if (bag_opt && !cli_param_bag_push(bag_opt, "df.max_l", val)) return -1;
             return 1;
         }
 
@@ -545,6 +857,7 @@ static int cli_parse_df_arg(
             }
             cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
             df_opt_io->aux_lindep = tol;
+            if (bag_opt && !cli_param_bag_push(bag_opt, "df.aux_lindep", val)) return -1;
             return 1;
         }
 
@@ -558,6 +871,7 @@ static int cli_parse_df_arg(
             }
             cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
             df_opt_io->metric_lindep = tol;
+            if (bag_opt && !cli_param_bag_push(bag_opt, "df.metric_lindep", val)) return -1;
             return 1;
         }
 
@@ -571,6 +885,7 @@ static int cli_parse_df_arg(
             }
             cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
             df_opt_io->sobolev_tau_bohr2 = tau;
+            if (bag_opt && !cli_param_bag_push(bag_opt, "df.sobolev_tau", val)) return -1;
             return 1;
         }
 
@@ -584,6 +899,7 @@ static int cli_parse_df_arg(
             }
             cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
             df_opt_io->xc_eig_tol = tol;
+            if (bag_opt && !cli_param_bag_push(bag_opt, "df.xc_eig_tol", val)) return -1;
             return 1;
         }
 
@@ -597,12 +913,14 @@ static int cli_parse_df_arg(
             }
             cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
             df_opt_io->disable_tier2 = on_val ? 0 : 1;
+            if (bag_opt && !cli_param_bag_push(bag_opt, "df.tier2", on_val ? "on" : "off")) return -1;
             return 1;
         }
 
         if (strcmp(arg, "--df-no-tier2") == 0) {
             cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
             df_opt_io->disable_tier2 = 1;
+            if (bag_opt && !cli_param_bag_push(bag_opt, "df.tier2", "off")) return -1;
             return 1;
         }
 
@@ -616,6 +934,7 @@ static int cli_parse_df_arg(
             }
             cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
             df_opt_io->tier2_occ_tol = tol;
+            if (bag_opt && !cli_param_bag_push(bag_opt, "df.tier2_occ_tol", val)) return -1;
             return 1;
         }
 
@@ -629,6 +948,7 @@ static int cli_parse_df_arg(
             }
             cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
             df_opt_io->validate_samples = nsamp;
+            if (bag_opt && !cli_param_bag_push(bag_opt, "df.validate_samples", val)) return -1;
             return 1;
         }
     }
@@ -638,7 +958,8 @@ static int cli_parse_df_arg(
 
 static int cli_parse_project_opt_arg(
     int argc, char **argv, int *i_io, aim_h5_project_options *opt,
-    int32_t *df_mode_io, aim_gaussian_df_options *df_opt_io, int32_t *has_df_opt_io)
+    int32_t *df_mode_io, aim_gaussian_df_options *df_opt_io, int32_t *has_df_opt_io,
+    cli_param_bag *bag_opt, uint32_t allowed_domains)
 {
     const char *arg = argv[*i_io];
     const char *val = NULL;
@@ -651,6 +972,7 @@ static int cli_parse_project_opt_arg(
             fprintf(stderr, "ERROR: --density-cutoff requires a positive number\n");
             return -1;
         }
+        if (bag_opt && !cli_param_bag_push(bag_opt, "basin.density_cutoff", val)) return -1;
         return 1;
     }
 
@@ -661,6 +983,7 @@ static int cli_parse_project_opt_arg(
             fprintf(stderr, "ERROR: --pop-tol requires a positive number\n");
             return -1;
         }
+        if (bag_opt && !cli_param_bag_push(bag_opt, "basin.population_tolerance", val)) return -1;
         return 1;
     }
 
@@ -671,18 +994,23 @@ static int cli_parse_project_opt_arg(
             fprintf(stderr, "ERROR: --scale requires a positive number\n");
             return -1;
         }
+        if (bag_opt && !cli_param_bag_push(bag_opt, "basin.scale_factor", val)) return -1;
         return 1;
     }
 
     if (strcmp(arg, "--finer") == 0) {
         opt->scale_factor = 1.5;
+        if (bag_opt && !cli_param_bag_push(bag_opt, "basin.scale_factor", "1.5")) return -1;
         return 1;
     }
     if (strcmp(arg, "--coarser") == 0) {
         opt->scale_factor = 0.6;
+        if (bag_opt && !cli_param_bag_push(bag_opt, "basin.scale_factor", "0.6")) return -1;
         return 1;
     }
-    return cli_parse_df_arg(argc, argv, i_io, df_mode_io, df_opt_io, has_df_opt_io);
+    int drc = cli_parse_df_arg(argc, argv, i_io, df_mode_io, df_opt_io, has_df_opt_io, bag_opt);
+    if (drc != 0) return drc;
+    return cli_param_bag_try_parse(bag_opt, allowed_domains, argc, argv, i_io);
 }
 
 static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *sum)
@@ -1264,7 +1592,7 @@ static int cli_reserve_file(const char *path)
     return 0;
 }
 
-static int cmd_run(int argc, char **argv)
+static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
 {
     const char *in_wfx = NULL;
     const char *in_h5 = NULL;
@@ -1272,8 +1600,10 @@ static int cmd_run(int argc, char **argv)
     const char *out_wfx = NULL;
     const char *json_path = NULL;
     int32_t iqa_mode = AIM_H5_IQA_AUTO;
+    int iqa_explicit = 0;
     int32_t ints_mode = -1;
     int32_t n_threads = 0;
+    int explicit_threads = 0;
     int prog_mode = CLI_PROG_AUTO;
     int show_eta = 1;
     aim_cli_env_caps env_caps;
@@ -1381,11 +1711,18 @@ static int cmd_run(int argc, char **argv)
                 fprintf(stderr, "ERROR: invalid --iqa mode\n");
                 return 2;
             }
+            iqa_explicit = 1;
+            {
+                const char *iqs = (iqa_mode == AIM_H5_IQA_ON) ? "on"
+                                : (iqa_mode == AIM_H5_IQA_OFF) ? "off" : "auto";
+                if (!cli_param_bag_push(bag, "basin.iqa_mode", iqs)) return 2;
+            }
         } else if (strcmp(arg, "--ints") == 0 && i + 1 < argc) {
             if (!cli_parse_count(argv[++i], &ints_mode) || ints_mode > 2) return 2;
         } else if ((strcmp(arg, "--threads") == 0 || strcmp(arg, "--cpus") == 0 || strcmp(arg, "-j") == 0) &&
                    i + 1 < argc) {
             if (!cli_parse_count(argv[++i], &n_threads)) return 2;
+            explicit_threads = 1;
         } else if (strcmp(arg, "--selector") == 0 && i + 1 < argc) {
             selector_id = argv[++i];
         } else if (strcmp(arg, "--diagnostic") == 0 && i + 1 < argc) {
@@ -1420,7 +1757,11 @@ static int cmd_run(int argc, char **argv)
             prog_mode = CLI_PROG_OFF;
             suppress_cost = 1;
         } else {
-            int prc = cli_parse_project_opt_arg(argc, argv, &i, &options, &df_mode, &df_opt, &has_df_opt);
+            const uint32_t run_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_MAD |
+                                      CLI_DOM_DF | CLI_DOM_BASIN | CLI_DOM_IAS | CLI_DOM_DIAG |
+                                      CLI_DOM_OBS | CLI_DOM_CRYSTAL;
+            int prc = cli_parse_project_opt_arg(argc, argv, &i, &options, &df_mode, &df_opt, &has_df_opt,
+                                                bag, run_doms);
             if (prc < 0) return 2;
             if (prc > 0) continue;
             if (arg[0] != '-' && !in_h5 && !in_wfx) {
@@ -1584,20 +1925,34 @@ static int cmd_run(int argc, char **argv)
     }
 
     print_cost_notice(&env_caps, suppress_cost);
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, n_threads);
+    (void)df_mode;
+    (void)df_opt;
+    (void)has_df_opt;
+    aim_ctx *ctx = cli_ctx_create_with_bag(n_threads, explicit_threads, bag);
     if (!ctx) {
         if (cleanup_temp_h5) (void)remove(temp_h5_buf);
         return 1;
     }
-    if (df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
-        if (cleanup_temp_h5) (void)remove(temp_h5_buf);
-        aim_ctx_destroy(ctx);
-        return 2;
+    if (!iqa_explicit && aim_ctx_param_is_set(ctx, aim_param_find("basin.iqa_mode"))) {
+        char iq_buf[16] = {0};
+        if (aim_ctx_get_param_str(ctx, "basin.iqa_mode", iq_buf, (int32_t)sizeof(iq_buf)) == AIM_OK) {
+            if (strcmp(iq_buf, "on") == 0) iqa_mode = AIM_H5_IQA_ON;
+            else if (strcmp(iq_buf, "off") == 0) iqa_mode = AIM_H5_IQA_OFF;
+            else iqa_mode = AIM_H5_IQA_AUTO;
+        }
     }
-    if (has_df_opt && aim_ctx_set_df_options(ctx, &df_opt) != AIM_OK) {
-        if (cleanup_temp_h5) (void)remove(temp_h5_buf);
-        aim_ctx_destroy(ctx);
-        return 2;
+    if (aim_ctx_param_is_set(ctx, aim_param_find("basin.scale_factor"))) {
+        (void)aim_ctx_get_param_f64(ctx, "basin.scale_factor", &options.scale_factor);
+    }
+    if (aim_ctx_param_is_set(ctx, aim_param_find("basin.density_cutoff"))) {
+        (void)aim_ctx_get_param_f64(ctx, "basin.density_cutoff", &options.density_cutoff);
+    }
+    if (aim_ctx_param_is_set(ctx, aim_param_find("basin.population_tolerance"))) {
+        (void)aim_ctx_get_param_f64(ctx, "basin.population_tolerance", &options.population_tolerance);
+    }
+    if (aim_ctx_param_is_set(ctx, aim_param_find("basin.c1_symmetry"))) {
+        int64_t bv = 0;
+        if (aim_ctx_get_param_i64(ctx, "basin.c1_symmetry", &bv) == AIM_OK) options.force_c1_symmetry = bv ? 1 : 0;
     }
 
     cli_progress_state prog;
@@ -1696,6 +2051,15 @@ static int cmd_run(int argc, char **argv)
         }
     }
     return 0;
+}
+
+static int cmd_run(int argc, char **argv)
+{
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
+    int rc = cmd_run_with_bag(argc, argv, &bag);
+    cli_param_bag_free(&bag);
+    return rc;
 }
 
 static int cmd_bundle(int argc, char **argv)
@@ -2105,53 +2469,218 @@ static int cli_verify_container(const char *target, const char *label, int audit
 
 static int cmd_verify(int argc, char **argv)
 {
-    int audit = argc == 4 && strcmp(argv[2], "--audit") == 0;
+    int audit = 0;
     cli_qc_energy energy = {0};
-    int compare_energy = argc == 9 && strcmp(argv[2], "--qc-energy") == 0;
-    if ((!audit && !compare_energy && argc != 3) || !aim_has_hdf5()) {
+    int compare_energy = 0;
+    const char *target = NULL;
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
+
+    for (int i = 2; i < argc; ++i) {
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_VERIFY, argc, argv, &i);
+        if (prc < 0) { cli_param_bag_free(&bag); return 2; }
+        if (prc > 0) continue;
+        if (strcmp(argv[i], "--audit") == 0) {
+            audit = 1;
+        } else if (strcmp(argv[i], "--qc-energy") == 0) {
+            if (i + 5 >= argc || compare_energy) {
+                cli_param_bag_free(&bag);
+                target = NULL;
+                break;
+            }
+            energy.operator_name = argv[++i];
+            if (strcmp(energy.operator_name, "DC") == 0) energy.spinor_operator = AIM_4C_IQA_COULOMB;
+            else if (strcmp(energy.operator_name, "DCG") == 0) energy.spinor_operator = AIM_4C_IQA_GAUNT;
+            else if (strcmp(energy.operator_name, "DCB") == 0) energy.spinor_operator = AIM_4C_IQA_BREIT;
+            else if (strcmp(energy.operator_name, "nonrelativistic_coulomb") != 0) {
+                fprintf(stderr, "ERROR: unknown energy operator %s\n", energy.operator_name);
+                cli_param_bag_free(&bag);
+                return 2;
+            }
+            if (!cli_parse_qc_reference(argv + i + 1, &energy.ref)) {
+                fprintf(stderr, "ERROR: --qc-energy requires a finite native energy and three positive tolerances in hartree\n");
+                cli_param_bag_free(&bag);
+                return 2;
+            }
+            i += 4;
+            compare_energy = 1;
+            audit = 1;
+        } else if (argv[i][0] != '-' && !target) {
+            target = argv[i];
+        } else {
+            cli_param_bag_free(&bag);
+            target = NULL;
+            break;
+        }
+    }
+    if (!target || !aim_has_hdf5()) {
+        cli_param_bag_free(&bag);
         fprintf(stderr, "Usage: %s verify [--audit] <path.aimh5[#mol]|path.wfx|container.json>\n"
                         "       %s verify --qc-energy <nonrelativistic_coulomb|DC|DCG|DCB>"
                         " <native_Ha> <tol_mol> <tol_reg> <tol_end> <path.aimh5[#mol]>\n",
                 AIM_CLI_NAME, AIM_CLI_NAME);
         return 2;
     }
-    if (compare_energy) {
-        energy.operator_name = argv[3];
-        if (strcmp(argv[3], "DC") == 0) energy.spinor_operator = AIM_4C_IQA_COULOMB;
-        else if (strcmp(argv[3], "DCG") == 0) energy.spinor_operator = AIM_4C_IQA_GAUNT;
-        else if (strcmp(argv[3], "DCB") == 0) energy.spinor_operator = AIM_4C_IQA_BREIT;
-        else if (strcmp(argv[3], "nonrelativistic_coulomb") != 0) {
-            fprintf(stderr, "ERROR: unknown energy operator %s\n", argv[3]);
-            return 2;
-        }
-        if (!cli_parse_qc_reference(argv + 4, &energy.ref)) {
-            fprintf(stderr, "ERROR: --qc-energy requires a finite native energy and three positive tolerances in hartree\n");
-            return 2;
-        }
-        audit = 1;
-    }
+    aim_ctx *vctx = cli_ctx_create_with_bag(1, 0, &bag);
+    cli_param_bag_free(&bag);
+    if (!vctx) return 1;
     const cli_qc_energy *qc = compare_energy ? &energy : NULL;
-    const char *target = argv[compare_energy ? 8 : audit ? 3 : 2];
     int json = ends_with_ci(target, ".json");
     if (json || ends_with_ci(target, ".wfx") || ends_with_ci(target, ".wfn")) {
         if (qc) {
+            aim_ctx_destroy(vctx);
             fprintf(stderr, "ERROR: --qc-energy requires an AIM-H5 project with an integrated basin table\n");
             return 2;
         }
         char tmp_h5[2048];
         int n = snprintf(tmp_h5, sizeof(tmp_h5), "%s.verify.%d.aimh5", target, aim_cli_pid());
-        if (n < 0 || (size_t)n >= sizeof(tmp_h5)) return 1;
-        if (!cli_reserve_file(tmp_h5)) return 1;
+        if (n < 0 || (size_t)n >= sizeof(tmp_h5)) { aim_ctx_destroy(vctx); return 1; }
+        if (!cli_reserve_file(tmp_h5)) { aim_ctx_destroy(vctx); return 1; }
         int32_t rc = json ? aim_json_import_to_h5(target, tmp_h5) : aim_wfx_to_h5(target, tmp_h5);
         int failed = rc != AIM_OK || cli_verify_container(tmp_h5, target, audit, NULL);
         (void)remove(tmp_h5);
+        aim_ctx_destroy(vctx);
         return failed;
     }
     if (!aim_is_h5_file(target)) {
+        aim_ctx_destroy(vctx);
         fprintf(stderr, "ERROR: %s is not an AIM HDF5 container\n", target);
         return 1;
     }
-    return cli_verify_container(target, target, audit, qc);
+    int failed = cli_verify_container(target, target, audit, qc);
+    aim_ctx_destroy(vctx);
+    return failed;
+}
+
+static void cli_fprint_json_str(FILE *fp, const char *s)
+{
+    fputc('"', fp);
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; ++p) {
+        if (*p == '"' || *p == '\\') {
+            fputc('\\', fp);
+            fputc((int)*p, fp);
+        } else if (*p == '\n') {
+            fputs("\\n", fp);
+        } else if (*p == '\r') {
+            fputs("\\r", fp);
+        } else if (*p == '\t') {
+            fputs("\\t", fp);
+        } else if (*p < 0x20u) {
+            fprintf(fp, "\\u%04x", (unsigned)*p);
+        } else {
+            fputc((int)*p, fp);
+        }
+    }
+    fputc('"', fp);
+}
+
+static const char *cli_param_type_name(int32_t t)
+{
+    switch (t) {
+        case AIM_PARAM_INT64: return "int64";
+        case AIM_PARAM_REAL:  return "real";
+        case AIM_PARAM_BOOL:  return "bool";
+        case AIM_PARAM_ENUM:  return "enum";
+        default:              return "unknown";
+    }
+}
+
+static int cmd_params(int argc, char **argv)
+{
+    const char *domain_filter = NULL;
+    int json_mode = 0;
+    for (int i = 2; i < argc; ++i) {
+        if (strcmp(argv[i], "--domain") == 0 && i + 1 < argc) {
+            domain_filter = argv[++i];
+        } else if (strncmp(argv[i], "--domain=", 9) == 0) {
+            domain_filter = argv[i] + 9;
+        } else if (strcmp(argv[i], "--json") == 0) {
+            json_mode = 1;
+        } else {
+            fprintf(stderr, "Usage: %s params [--domain <domain>] [--json]\n", AIM_CLI_NAME);
+            return 2;
+        }
+    }
+
+    int32_t n = aim_param_count();
+    int32_t matches = 0;
+    for (int32_t i = 0; i < n; ++i) {
+        aim_param_spec sp;
+        if (aim_param_get_spec(i, &sp) != AIM_OK) continue;
+        if (!domain_filter || strcmp(sp.domain, domain_filter) == 0) ++matches;
+    }
+    if (domain_filter && matches == 0) {
+        fprintf(stderr, "ERROR: unknown parameter domain '%s'\n", domain_filter);
+        return 2;
+    }
+
+    if (json_mode) {
+        int first = 1;
+        fputs("[\n", stdout);
+        for (int32_t i = 0; i < n; ++i) {
+            aim_param_spec sp;
+            if (aim_param_get_spec(i, &sp) != AIM_OK) continue;
+            if (domain_filter && strcmp(sp.domain, domain_filter) != 0) continue;
+            if (!first) fputs(",\n", stdout);
+            first = 0;
+            fputs("  {\"key\": ", stdout); cli_fprint_json_str(stdout, sp.key);
+            fputs(", \"cli_flag\": ", stdout); cli_fprint_json_str(stdout, sp.cli_flag);
+            fputs(", \"domain\": ", stdout); cli_fprint_json_str(stdout, sp.domain);
+            fputs(", \"type\": ", stdout); cli_fprint_json_str(stdout, cli_param_type_name(sp.type));
+            fputs(", \"default\": ", stdout); cli_fprint_json_str(stdout, sp.default_str);
+            printf(", \"zero_auto\": %s", (sp.bound_flags & AIM_PARAM_ZERO_AUTO) ? "true" : "false");
+            if (sp.type == AIM_PARAM_REAL) {
+                printf(", \"min\": %.17g, \"min_inclusive\": %s, \"max\": %.17g, \"max_inclusive\": %s",
+                       sp.min_f64, (sp.bound_flags & AIM_PARAM_MIN_OPEN) ? "false" : "true",
+                       sp.max_f64, (sp.bound_flags & AIM_PARAM_MAX_OPEN) ? "false" : "true");
+            } else {
+                printf(", \"min\": %lld, \"min_inclusive\": %s, \"max\": %lld, \"max_inclusive\": %s",
+                       (long long)sp.min_i64, (sp.bound_flags & AIM_PARAM_MIN_OPEN) ? "false" : "true",
+                       (long long)sp.max_i64, (sp.bound_flags & AIM_PARAM_MAX_OPEN) ? "false" : "true");
+            }
+            fputs(", \"enum_choices\": ", stdout); cli_fprint_json_str(stdout, sp.enum_choices);
+            fputs(", \"units\": ", stdout); cli_fprint_json_str(stdout, sp.units);
+            fputs(", \"summary\": ", stdout); cli_fprint_json_str(stdout, sp.summary);
+            fputs(", \"advice\": ", stdout); cli_fprint_json_str(stdout, sp.advice);
+            fputs("}", stdout);
+        }
+        fputs("\n]\n", stdout);
+        return 0;
+    }
+
+    const char *cur_dom = "";
+    printf("AIM Runtime Parameter Registry (%d parameters)\n", (int)matches);
+    for (int32_t i = 0; i < n; ++i) {
+        aim_param_spec sp;
+        if (aim_param_get_spec(i, &sp) != AIM_OK) continue;
+        if (domain_filter && strcmp(sp.domain, domain_filter) != 0) continue;
+        if (strcmp(cur_dom, sp.domain) != 0) {
+            cur_dom = sp.domain;
+            printf("\n[%s]\n", cur_dom);
+        }
+        char bounds[160] = {0};
+        if (sp.type == AIM_PARAM_BOOL || sp.type == AIM_PARAM_ENUM) {
+            snprintf(bounds, sizeof(bounds), "%s", sp.enum_choices);
+        } else if (sp.type == AIM_PARAM_REAL) {
+            snprintf(bounds, sizeof(bounds), "%s%c%.6g, %.6g%c",
+                     (sp.bound_flags & AIM_PARAM_ZERO_AUTO) ? "0 (auto) or " : "",
+                     (sp.bound_flags & AIM_PARAM_MIN_OPEN) ? '(' : '[',
+                     sp.min_f64, sp.max_f64,
+                     (sp.bound_flags & AIM_PARAM_MAX_OPEN) ? ')' : ']');
+        } else {
+            snprintf(bounds, sizeof(bounds), "%s%c%lld, %lld%c",
+                     (sp.bound_flags & AIM_PARAM_ZERO_AUTO) ? "0 (auto) or " : "",
+                     (sp.bound_flags & AIM_PARAM_MIN_OPEN) ? '(' : '[',
+                     (long long)sp.min_i64, (long long)sp.max_i64,
+                     (sp.bound_flags & AIM_PARAM_MAX_OPEN) ? ')' : ']');
+        }
+        printf("  %-24s %-28s type=%-5s default=%-12s range=%-24s units=%s\n"
+               "    %s\n"
+               "    advice: %s\n",
+               sp.cli_flag, sp.key, cli_param_type_name(sp.type), sp.default_str, bounds, sp.units,
+               sp.summary, sp.advice);
+    }
+    return 0;
 }
 
 static aim_wfn *cli_load_any_wfn(aim_ctx *ctx, const char *path)
@@ -2291,26 +2820,37 @@ static int cmd_gasscf(int argc, char **argv)
     aim_cli_env_caps caps;
     aim_cli_probe_env(&caps);
     int32_t cpus = caps.default_cpus;
+    int explicit_threads = 0;
     int32_t sel[64] = {0}, n_sel = 0, max_act = 6;
     const char *host = "dirac";
     int suppress_cost = caps.quiet;
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--basins") == 0 && i + 1 < argc) {
             n_sel = parse_basin_csv(argv[++i], 64, sel);
-            if (n_sel < 1) return 2;
+            if (n_sel < 1) { cli_param_bag_free(&bag); return 2; }
         } else if (strcmp(argv[i], "--max-active") == 0 && i + 1 < argc) {
-            if (!cli_parse_count(argv[++i], &max_act) || !max_act) return 2;
+            if (!cli_parse_count(argv[++i], &max_act) || !max_act) { cli_param_bag_free(&bag); return 2; }
         } else if (strcmp(argv[i], "--host") == 0 && i + 1 < argc) {
             host = argv[++i];
         } else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "--threads") == 0 || strcmp(argv[i], "-j") == 0) &&
                    i + 1 < argc) {
-            if (!cli_parse_count(argv[++i], &cpus)) return 2;
+            if (!cli_parse_count(argv[++i], &cpus)) { cli_param_bag_free(&bag); return 2; }
+            explicit_threads = 1;
         } else if (strcmp(argv[i], "-q") == 0 || strcmp(argv[i], "--quiet") == 0) {
             suppress_cost = 1;
-        } else return 2;
+        } else {
+            int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS, argc, argv, &i);
+            if (prc < 0) { cli_param_bag_free(&bag); return 2; }
+            if (prc > 0) continue;
+            cli_param_bag_free(&bag);
+            return 2;
+        }
     }
     print_cost_notice(&caps, suppress_cost);
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    aim_ctx *ctx = cli_ctx_create_with_bag(cpus, explicit_threads, &bag);
+    cli_param_bag_free(&bag);
     aim_wfn *wfn = cli_load_any_wfn(ctx, argv[2]);
     if (!ctx || !wfn) {
         if (wfn) aim_wfn_destroy(wfn);
@@ -2348,9 +2888,13 @@ static int cmd_compute(int argc, char **argv)
     const char *out_path = NULL;
     char out_buf[2048] = {0};
     int32_t cpus = caps.default_cpus;
+    int explicit_threads = 0;
     int32_t iqa_mode = AIM_H5_IQA_AUTO;
+    int iqa_explicit = 0;
     int graph_only = 0;
     int suppress_cost = caps.quiet;
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
 
     for (int i = 3; i < argc; ++i) {
         int has_value = i + 1 < argc && argv[i + 1][0] && argv[i + 1][0] != '-';
@@ -2358,9 +2902,16 @@ static int cmd_compute(int argc, char **argv)
             driver = argv[++i];
         } else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "--threads") == 0 || strcmp(argv[i], "-j") == 0) &&
                    has_value) {
-            if (!cli_parse_count(argv[++i], &cpus)) return 2;
+            if (!cli_parse_count(argv[++i], &cpus)) { cli_param_bag_free(&bag); return 2; }
+            explicit_threads = 1;
         } else if (strcmp(argv[i], "--iqa") == 0 && has_value) {
-            if (!parse_iqa_arg(argv[++i], &iqa_mode)) return 2;
+            if (!parse_iqa_arg(argv[++i], &iqa_mode)) { cli_param_bag_free(&bag); return 2; }
+            iqa_explicit = 1;
+            {
+                const char *iqs = (iqa_mode == AIM_H5_IQA_ON) ? "on"
+                                : (iqa_mode == AIM_H5_IQA_OFF) ? "off" : "auto";
+                if (!cli_param_bag_push(&bag, "basin.iqa_mode", iqs)) { cli_param_bag_free(&bag); return 2; }
+            }
         } else if (strcmp(argv[i], "--graph-only") == 0) {
             graph_only = 1;
         } else if ((strcmp(argv[i], "--aimh5") == 0 || strcmp(argv[i], "--aim_h5") == 0 ||
@@ -2370,6 +2921,13 @@ static int cmd_compute(int argc, char **argv)
         } else if (strcmp(argv[i], "-q") == 0 || strcmp(argv[i], "--quiet") == 0) {
             suppress_cost = 1;
         } else {
+            const uint32_t cmp_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_MAD |
+                                      CLI_DOM_DF | CLI_DOM_BASIN | CLI_DOM_IAS | CLI_DOM_OBS |
+                                      CLI_DOM_CRYSTAL;
+            int prc = cli_param_bag_try_parse(&bag, cmp_doms, argc, argv, &i);
+            if (prc < 0) { cli_param_bag_free(&bag); return 2; }
+            if (prc > 0) continue;
+            cli_param_bag_free(&bag);
             fprintf(stderr, "ERROR: unknown or incomplete compute option %s\n", argv[i]);
             return 2;
         }
@@ -2381,6 +2939,7 @@ static int cmd_compute(int argc, char **argv)
         out_path = out_buf;
     }
     if (graph_only && (!aim_has_hdf5() || !(ends_with_ci(out_path, ".aimh5") || ends_with_ci(out_path, ".h5")))) {
+        cli_param_bag_free(&bag);
         fprintf(stderr, "ERROR: --graph-only requires an HDF5 output\n");
         return 2;
     }
@@ -2391,15 +2950,17 @@ static int cmd_compute(int argc, char **argv)
     if (ends_with_ci(seed_in, ".xyz")) {
         aim_xyz_geometry geo;
         if (aim_xyz_parse_file(seed_in, 0, &geo) != AIM_OK) {
+            cli_param_bag_free(&bag);
             fprintf(stderr, "ERROR: failed to parse .xyz geometry %s\n", seed_in);
             return 1;
         }
         if (snprintf(seed_wfx, sizeof(seed_wfx), "%s.xyz_seed.%d.wfx", out_path, aim_cli_pid()) >= (int)sizeof(seed_wfx)) {
             aim_xyz_geometry_free(&geo);
+            cli_param_bag_free(&bag);
             return 2;
         }
         FILE *fw = fopen(seed_wfx, "wbx");
-        if (!fw) { aim_xyz_geometry_free(&geo); return 1; }
+        if (!fw) { aim_xyz_geometry_free(&geo); cli_param_bag_free(&bag); return 1; }
         fprintf(fw, "<Title>\n  %s\n</Title>\n<Number of Nuclei>\n  %d\n</Number of Nuclei>\n"
                     "<Net Charge>\n  %d\n</Net Charge>\n<Electronic Spin Multiplicity>\n  %d\n</Electronic Spin Multiplicity>\n"
                     "<Atomic Numbers>\n", geo.title, (int)geo.n_atoms, (int)geo.net_charge, (int)geo.multiplicity);
@@ -2413,16 +2974,28 @@ static int cmd_compute(int argc, char **argv)
         int write_error = ferror(fw);
         if (fclose(fw) != 0) write_error = 1;
         aim_xyz_geometry_free(&geo);
-        if (write_error) { remove(seed_wfx); return 1; }
+        if (write_error) { remove(seed_wfx); cli_param_bag_free(&bag); return 1; }
         cleanup_seed = 1;
     } else {
-        if (snprintf(seed_wfx, sizeof(seed_wfx), "%s", seed_in) >= (int)sizeof(seed_wfx)) return 2;
+        if (snprintf(seed_wfx, sizeof(seed_wfx), "%s", seed_in) >= (int)sizeof(seed_wfx)) {
+            cli_param_bag_free(&bag);
+            return 2;
+        }
     }
 
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    aim_ctx *ctx = cli_ctx_create_with_bag(cpus, explicit_threads, &bag);
+    cli_param_bag_free(&bag);
     if (!ctx) {
         if (cleanup_seed) (void)remove(seed_wfx);
         return 1;
+    }
+    if (!iqa_explicit && aim_ctx_param_is_set(ctx, aim_param_find("basin.iqa_mode"))) {
+        char iq_buf[16] = {0};
+        if (aim_ctx_get_param_str(ctx, "basin.iqa_mode", iq_buf, (int32_t)sizeof(iq_buf)) == AIM_OK) {
+            if (strcmp(iq_buf, "on") == 0) iqa_mode = AIM_H5_IQA_ON;
+            else if (strcmp(iq_buf, "off") == 0) iqa_mode = AIM_H5_IQA_OFF;
+            else iqa_mode = AIM_H5_IQA_AUTO;
+        }
     }
     int32_t run_aim = !graph_only && aim_has_hdf5();
     int32_t rc = aim_qc_compute_from_seed_wfx(ctx, seed_wfx, driver, out_path, iqa_mode, run_aim);
@@ -2510,29 +3083,37 @@ static int cmd_graph(int argc, char **argv)
     aim_cli_env_caps caps;
     aim_cli_probe_env(&caps);
     int32_t cpus = caps.default_cpus;
+    int explicit_threads = 0;
     int32_t df_mode = -1;
     aim_gaussian_df_options df_opt;
     int32_t has_df_opt = 0;
     memset(&df_opt, 0, sizeof(df_opt));
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
+    const uint32_t graph_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_MAD |
+                                CLI_DOM_DF | CLI_DOM_IAS | CLI_DOM_CRYSTAL;
     for (int i = 3; i < argc; ++i) {
-        int drc = cli_parse_df_arg(argc, argv, &i, &df_mode, &df_opt, &has_df_opt);
-        if (drc < 0) return 2;
+        int drc = cli_parse_df_arg(argc, argv, &i, &df_mode, &df_opt, &has_df_opt, &bag);
+        if (drc < 0) { cli_param_bag_free(&bag); return 2; }
         if (drc > 0) continue;
+        int prc = cli_param_bag_try_parse(&bag, graph_doms, argc, argv, &i);
+        if (prc < 0) { cli_param_bag_free(&bag); return 2; }
+        if (prc > 0) continue;
         if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "-j") == 0 || strcmp(argv[i], "--threads") == 0) &&
             i + 1 < argc) {
-            if (!cli_parse_count(argv[++i], &cpus)) return 2;
-        } else return 2;
+            if (!cli_parse_count(argv[++i], &cpus)) { cli_param_bag_free(&bag); return 2; }
+            explicit_threads = 1;
+        } else {
+            cli_param_bag_free(&bag);
+            return 2;
+        }
     }
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    (void)df_mode;
+    (void)df_opt;
+    (void)has_df_opt;
+    aim_ctx *ctx = cli_ctx_create_with_bag(cpus, explicit_threads, &bag);
+    cli_param_bag_free(&bag);
     if (!ctx) return 1;
-    if (df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
-        aim_ctx_destroy(ctx);
-        return 2;
-    }
-    if (has_df_opt && aim_ctx_set_df_options(ctx, &df_opt) != AIM_OK) {
-        aim_ctx_destroy(ctx);
-        return 2;
-    }
     aim_h5_project_options opt;
     memset(&opt, 0, sizeof(opt));
     opt.compute_iqa = AIM_H5_IQA_OFF;
@@ -2566,6 +3147,7 @@ static int cmd_refine(int argc, char **argv)
     aim_cli_env_caps caps;
     aim_cli_probe_env(&caps);
     int32_t cpus = caps.default_cpus;
+    int explicit_threads = 0;
     int32_t df_mode = -1;
     aim_gaussian_df_options df_opt;
     int32_t has_df_opt = 0;
@@ -2577,36 +3159,73 @@ static int cmd_refine(int argc, char **argv)
     opt.scale_factor = 1.0;
     opt.store_cartesian_ias = 1;
     int suppress_cost = caps.quiet;
+    int iqa_explicit = 0;
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
+    const uint32_t ref_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_MAD |
+                              CLI_DOM_DF | CLI_DOM_BASIN | CLI_DOM_IAS | CLI_DOM_OBS |
+                              CLI_DOM_CRYSTAL;
 
     for (int i = 3; i < argc; ++i) {
-        int prc = cli_parse_project_opt_arg(argc, argv, &i, &opt, &df_mode, &df_opt, &has_df_opt);
-        if (prc < 0) return 2;
-        if (prc > 0) continue;
         if (strcmp(argv[i], "--basins") == 0 && i + 1 < argc) {
             opt.n_selected_basins = parse_basin_csv(argv[++i], 64, sel);
-            if (opt.n_selected_basins < 1) return 2;
+            if (opt.n_selected_basins < 1) { cli_param_bag_free(&bag); return 2; }
             opt.selected_basins = sel;
         } else if (strcmp(argv[i], "--c1") == 0) {
-            opt.force_c1_symmetry = 1;
+            const char *nxt = (i + 1 < argc) ? argv[i + 1] : NULL;
+            const char *bval = (nxt && cli_is_bool_literal(nxt)) ? argv[++i] : "on";
+            if (!cli_param_bag_push(&bag, "basin.c1_symmetry", bval)) { cli_param_bag_free(&bag); return 2; }
+            opt.force_c1_symmetry = (strcmp(bval, "off") && strcmp(bval, "0") && strcmp(bval, "false") && strcmp(bval, "no")) ? 1 : 0;
         } else if (strcmp(argv[i], "--iqa") == 0 && i + 1 < argc) {
-            if (!parse_iqa_arg(argv[++i], &opt.compute_iqa)) return 2;
+            if (!parse_iqa_arg(argv[++i], &opt.compute_iqa)) { cli_param_bag_free(&bag); return 2; }
+            iqa_explicit = 1;
+            {
+                const char *iqs = (opt.compute_iqa == AIM_H5_IQA_ON) ? "on"
+                                : (opt.compute_iqa == AIM_H5_IQA_OFF) ? "off" : "auto";
+                if (!cli_param_bag_push(&bag, "basin.iqa_mode", iqs)) { cli_param_bag_free(&bag); return 2; }
+            }
         } else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "-j") == 0 || strcmp(argv[i], "--threads") == 0) &&
                    i + 1 < argc) {
-            if (!cli_parse_count(argv[++i], &cpus)) return 2;
+            if (!cli_parse_count(argv[++i], &cpus)) { cli_param_bag_free(&bag); return 2; }
+            explicit_threads = 1;
         } else if (strcmp(argv[i], "-q") == 0 || strcmp(argv[i], "--quiet") == 0) {
             suppress_cost = 1;
-        } else return 2;
+        } else {
+            int prc = cli_parse_project_opt_arg(argc, argv, &i, &opt, &df_mode, &df_opt, &has_df_opt,
+                                                &bag, ref_doms);
+            if (prc < 0) { cli_param_bag_free(&bag); return 2; }
+            if (prc > 0) continue;
+            cli_param_bag_free(&bag);
+            return 2;
+        }
     }
     print_cost_notice(&caps, suppress_cost);
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    (void)df_mode;
+    (void)df_opt;
+    (void)has_df_opt;
+    aim_ctx *ctx = cli_ctx_create_with_bag(cpus, explicit_threads, &bag);
+    cli_param_bag_free(&bag);
     if (!ctx) return 1;
-    if (df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
-        aim_ctx_destroy(ctx);
-        return 2;
+    if (!iqa_explicit && aim_ctx_param_is_set(ctx, aim_param_find("basin.iqa_mode"))) {
+        char iq_buf[16] = {0};
+        if (aim_ctx_get_param_str(ctx, "basin.iqa_mode", iq_buf, (int32_t)sizeof(iq_buf)) == AIM_OK) {
+            if (strcmp(iq_buf, "on") == 0) opt.compute_iqa = AIM_H5_IQA_ON;
+            else if (strcmp(iq_buf, "off") == 0) opt.compute_iqa = AIM_H5_IQA_OFF;
+            else opt.compute_iqa = AIM_H5_IQA_AUTO;
+        }
     }
-    if (has_df_opt && aim_ctx_set_df_options(ctx, &df_opt) != AIM_OK) {
-        aim_ctx_destroy(ctx);
-        return 2;
+    if (aim_ctx_param_is_set(ctx, aim_param_find("basin.scale_factor"))) {
+        (void)aim_ctx_get_param_f64(ctx, "basin.scale_factor", &opt.scale_factor);
+    }
+    if (aim_ctx_param_is_set(ctx, aim_param_find("basin.density_cutoff"))) {
+        (void)aim_ctx_get_param_f64(ctx, "basin.density_cutoff", &opt.density_cutoff);
+    }
+    if (aim_ctx_param_is_set(ctx, aim_param_find("basin.population_tolerance"))) {
+        (void)aim_ctx_get_param_f64(ctx, "basin.population_tolerance", &opt.population_tolerance);
+    }
+    if (aim_ctx_param_is_set(ctx, aim_param_find("basin.c1_symmetry"))) {
+        int64_t bv = 0;
+        if (aim_ctx_get_param_i64(ctx, "basin.c1_symmetry", &bv) == AIM_OK) opt.force_c1_symmetry = bv ? 1 : 0;
     }
     int32_t ncps = 0, nat = 0;
     int32_t rc = aim_h5_run_project_ext(ctx, argv[2], &opt, &ncps, &nat);
@@ -2635,37 +3254,58 @@ static int cmd_grid(int argc, char **argv)
     const char *gname = "default_grid";
     const char *cube = NULL;
     double spacing = 0.5;
+    int spacing_explicit = 0;
     int32_t cpus = 0;
+    int explicit_threads = 0;
     int32_t df_mode = -1;
     aim_gaussian_df_options df_opt;
     int32_t has_df_opt = 0;
     memset(&df_opt, 0, sizeof(df_opt));
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
+    const uint32_t grid_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_DF | CLI_DOM_GRID | CLI_DOM_CRYSTAL;
     for (int i = 3; i < argc; ++i) {
-        int drc = cli_parse_df_arg(argc, argv, &i, &df_mode, &df_opt, &has_df_opt);
-        if (drc < 0) return 2;
+        int drc = cli_parse_df_arg(argc, argv, &i, &df_mode, &df_opt, &has_df_opt, &bag);
+        if (drc < 0) { cli_param_bag_free(&bag); return 2; }
         if (drc > 0) continue;
         if (strcmp(argv[i], "--field") == 0 && i + 1 < argc) field = argv[++i];
         else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) gname = argv[++i];
         else if (strcmp(argv[i], "--cube") == 0 && i + 1 < argc) cube = argv[++i];
         else if (strcmp(argv[i], "--spacing") == 0 && i + 1 < argc) {
-            if (!cli_parse_real(argv[++i], &spacing) || spacing <= 0.0) return 2;
-        }
-        else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "-j") == 0 || strcmp(argv[i], "--threads") == 0) &&
+            const char *sval = argv[++i];
+            if (!cli_parse_real(sval, &spacing) || spacing <= 0.0 ||
+                !cli_param_bag_push(&bag, "grid.spacing", sval)) {
+                cli_param_bag_free(&bag);
+                return 2;
+            }
+            spacing_explicit = 1;
+        } else if (strncmp(argv[i], "--spacing=", 10) == 0) {
+            const char *sval = argv[i] + 10;
+            if (!cli_parse_real(sval, &spacing) || spacing <= 0.0 ||
+                !cli_param_bag_push(&bag, "grid.spacing", sval)) {
+                cli_param_bag_free(&bag);
+                return 2;
+            }
+            spacing_explicit = 1;
+        } else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "-j") == 0 || strcmp(argv[i], "--threads") == 0) &&
                  i + 1 < argc) {
-            if (!cli_parse_count(argv[++i], &cpus)) return 2;
+            if (!cli_parse_count(argv[++i], &cpus)) { cli_param_bag_free(&bag); return 2; }
+            explicit_threads = 1;
+        } else {
+            int prc = cli_param_bag_try_parse(&bag, grid_doms, argc, argv, &i);
+            if (prc < 0) { cli_param_bag_free(&bag); return 2; }
+            if (prc > 0) continue;
+            cli_param_bag_free(&bag);
+            return 2;
         }
-        else return 2;
     }
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    (void)df_mode;
+    (void)df_opt;
+    (void)has_df_opt;
+    aim_ctx *ctx = cli_ctx_create_with_bag(cpus, explicit_threads, &bag);
+    cli_param_bag_free(&bag);
     if (!ctx) return 1;
-    if (df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
-        aim_ctx_destroy(ctx);
-        return 2;
-    }
-    if (has_df_opt && aim_ctx_set_df_options(ctx, &df_opt) != AIM_OK) {
-        aim_ctx_destroy(ctx);
-        return 2;
-    }
+    if (!spacing_explicit) (void)aim_ctx_get_param_f64(ctx, "grid.spacing", &spacing);
     int32_t rc = aim_h5_generate_grid(ctx, argv[2], gname, field, spacing, cube);
     aim_ctx_destroy(ctx);
     if (rc != AIM_OK) {
@@ -2686,14 +3326,21 @@ static int cmd_transition(int argc, char **argv)
     const char *p0 = argv[2];
     const char *p1 = NULL;
     double de = 0.0;
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--de") == 0 && i + 1 < argc) {
-            if (!cli_parse_real(argv[++i], &de)) return 2;
+            if (!cli_parse_real(argv[++i], &de)) { cli_param_bag_free(&bag); return 2; }
+        } else {
+            int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS, argc, argv, &i);
+            if (prc < 0) { cli_param_bag_free(&bag); return 2; }
+            if (prc > 0) continue;
+            if (!p1 && argv[i][0] != '-') p1 = argv[i];
+            else { cli_param_bag_free(&bag); return 2; }
         }
-        else if (!p1 && argv[i][0] != '-') p1 = argv[i];
-        else return 2;
     }
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
+    aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, &bag);
+    cli_param_bag_free(&bag);
     aim_wfn *w0 = cli_load_any_wfn(ctx, p0);
     aim_wfn *w1 = p1 ? cli_load_any_wfn(ctx, p1) : NULL;
     if (!ctx || !w0 || (p1 && !w1)) {
@@ -2724,7 +3371,7 @@ static int cmd_transition(int argc, char **argv)
     return (rc == AIM_OK) ? 0 : 1;
 }
 
-static int cmd_fci(int argc, char **argv)
+static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
 {
     if (argc < 3) {
         fprintf(stderr, "ERROR: usage: %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [options]\n", AIM_CLI_NAME);
@@ -2740,6 +3387,8 @@ static int cmd_fci(int argc, char **argv)
     double ef[3] = {0.0, 0.0, 0.0}, bf[3] = {0.0, 0.0, 0.0};
     double R = 2.0;
     int r_set = 0, c_set = 0;
+    const uint32_t fci_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_BASIN |
+                              CLI_DOM_FCI | CLI_DOM_ETO | CLI_DOM_ION;
 
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--basis") == 0 && i + 1 < argc) basis = argv[++i];
@@ -2761,7 +3410,9 @@ static int cmd_fci(int argc, char **argv)
         else if (strcmp(argv[i], "--clamped") == 0) { clamped = 1; clamped_set = 1; }
         else if (strcmp(argv[i], "--cm") == 0) { clamped = 0; clamped_set = 1; }
         else if (strcmp(argv[i], "--c") == 0 && i + 1 < argc) {
-            if (!cli_parse_real(argv[++i], &c_au) || c_au <= 0.0) return 2;
+            const char *cv = argv[++i];
+            if (!cli_parse_real(cv, &c_au) || c_au <= 0.0 ||
+                !cli_param_bag_push(bag, "fci.c_au", cv)) return 2;
             c_set = 1;
         }
         else if (strcmp(argv[i], "--R") == 0 && i + 1 < argc) {
@@ -2774,6 +3425,9 @@ static int cmd_fci(int argc, char **argv)
         } else if (strcmp(argv[i], "--bfield") == 0 && i + 1 < argc) {
             if (!cli_parse_vector(argv[++i], bf)) return 2;
         } else {
+            int prc = cli_param_bag_try_parse(bag, fci_doms, argc, argv, &i);
+            if (prc < 0) return 2;
+            if (prc > 0) continue;
             fprintf(stderr, "ERROR: unknown or incomplete fci option %s\n", argv[i]);
             return 2;
         }
@@ -2788,7 +3442,7 @@ static int cmd_fci(int argc, char **argv)
     if (do_series && (strcmp(spec, "h2+") == 0 || strcmp(spec, "H2+") == 0 ||
                       strcmp(spec, "hd+") == 0 || strcmp(spec, "HD+") == 0)) {
         int is_hd = (strcmp(spec, "hd+") == 0 || strcmp(spec, "HD+") == 0) ? 1 : 0;
-        aim_ctx *sctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
+        aim_ctx *sctx = cli_ctx_create_with_bag(0, 0, bag);
         if (!sctx) return 1;
         aim_h2p_series_report rep;
         int32_t rc_s = aim_eval_h2p_hd_series(sctx, is_hd, R, basis, neo_basis, 0.002, &rep);
@@ -2872,7 +3526,7 @@ static int cmd_fci(int argc, char **argv)
             return 2;
         }
         int32_t is_hd = (strcmp(spec, "hd+") == 0 || strcmp(spec, "HD+") == 0) ? 1 : 0;
-        aim_ctx *pctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
+        aim_ctx *pctx = cli_ctx_create_with_bag(0, 0, bag);
         if (!pctx) return 1;
         aim_ion_precision_config pcfg;
         aim_ion_precision_report prep;
@@ -2968,8 +3622,12 @@ static int cmd_fci(int argc, char **argv)
         xyz[2] = -0.5 * R; xyz[5] = 0.5 * R;
     }
 
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
+    aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, bag);
     if (!ctx) return 1;
+    if (!c_set && aim_ctx_param_is_set(ctx, aim_param_find("fci.c_au"))) {
+        (void)aim_ctx_get_param_f64(ctx, "fci.c_au", &c_au);
+        c_set = 1;
+    }
 
     if (!preset) {
         aim_xyz_geometry geo = {0};
@@ -3054,6 +3712,15 @@ static int cmd_fci(int argc, char **argv)
         return 0;
     }
 
+    if (aim_ctx_param_is_set(ctx, aim_param_find("fci.charge"))) {
+        int64_t chg = net_chg;
+        if (aim_ctx_get_param_i64(ctx, "fci.charge", &chg) == AIM_OK) net_chg = (int32_t)chg;
+    }
+    if (aim_ctx_param_is_set(ctx, aim_param_find("fci.multiplicity"))) {
+        int64_t mv = mult;
+        if (aim_ctx_get_param_i64(ctx, "fci.multiplicity", &mv) == AIM_OK) mult = (int32_t)mv;
+    }
+
     aim_fci_config fcfg;
     aim_fci_config_default(&fcfg);
     fcfg.basis_name = basis;
@@ -3064,6 +3731,10 @@ static int cmd_fci(int argc, char **argv)
     fcfg.clamped_bo = clamped;
     fcfg.enable_neo_fci = use_neo;
     fcfg.enable_relativistic = use_rel;
+    if (aim_ctx_param_is_set(ctx, aim_param_find("fci.finite_nucleus"))) {
+        int64_t fv = 0;
+        if (aim_ctx_get_param_i64(ctx, "fci.finite_nucleus", &fv) == AIM_OK) fcfg.finite_nucleus = fv ? 1 : 0;
+    }
     memcpy(fcfg.e_field_au, ef, sizeof(ef));
     memcpy(fcfg.b_field_au, bf, sizeof(bf));
 
@@ -3091,22 +3762,57 @@ static int cmd_fci(int argc, char **argv)
     return (rc == AIM_OK) ? 0 : 1;
 }
 
+static int cmd_fci(int argc, char **argv)
+{
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
+    int rc = cmd_fci_with_bag(argc, argv, &bag);
+    cli_param_bag_free(&bag);
+    return rc;
+}
+
 static int cmd_magnetic(int argc, char **argv)
 {
-    int qc = argc == 9 && strcmp(argv[2], "--qc-current-moment") == 0;
-    if (argc != 3 && !qc) {
+    int qc = 0;
+    const char *comp_tok = NULL;
+    const char *path = NULL;
+    cli_qc_reference ref;
+    memset(&ref, 0, sizeof(ref));
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
+    for (int i = 2; i < argc; ++i) {
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS, argc, argv, &i);
+        if (prc < 0) { cli_param_bag_free(&bag); return 2; }
+        if (prc > 0) continue;
+        if (strcmp(argv[i], "--qc-current-moment") == 0) {
+            if (i + 5 >= argc || qc) { cli_param_bag_free(&bag); path = NULL; break; }
+            comp_tok = argv[++i];
+            if ((strcmp(comp_tok, "iso") != 0 && strcmp(comp_tok, "zz") != 0) ||
+                !cli_parse_qc_reference(argv + i + 1, &ref)) {
+                cli_param_bag_free(&bag);
+                fprintf(stderr, "ERROR: --qc-current-moment requires iso or zz, a finite reference, and three positive tolerances\n");
+                return 2;
+            }
+            i += 4;
+            qc = 1;
+        } else if (argv[i][0] != '-' && !path) {
+            path = argv[i];
+        } else {
+            cli_param_bag_free(&bag);
+            path = NULL;
+            break;
+        }
+    }
+    if (!path) {
+        cli_param_bag_free(&bag);
         fprintf(stderr, "Usage: %s magnetic [--qc-current-moment <iso|zz> <native_field_au>"
                         " <tol_mol> <tol_reg> <tol_end>] <path>\n", AIM_CLI_NAME);
         return 2;
     }
-    cli_qc_reference ref;
-    int zz = qc && strcmp(argv[3], "zz") == 0;
-    if (qc && ((!zz && strcmp(argv[3], "iso") != 0) || !cli_parse_qc_reference(argv + 4, &ref))) {
-        fprintf(stderr, "ERROR: --qc-current-moment requires iso or zz, a finite reference, and three positive tolerances\n");
-        return 2;
-    }
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
-    aim_wfn *w = cli_load_any_wfn(ctx, argv[qc ? 8 : 2]);
+    int zz = qc && strcmp(comp_tok, "zz") == 0;
+    aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, &bag);
+    cli_param_bag_free(&bag);
+    aim_wfn *w = cli_load_any_wfn(ctx, path);
     if (!ctx || !w) {
         if (w) aim_wfn_destroy(w);
         if (ctx) aim_ctx_destroy(ctx);
@@ -3141,7 +3847,7 @@ static int cmd_magnetic(int argc, char **argv)
                    " d_mol_native=%+.9g tol_mol=%.9g d_reg_mol=%+.9g tol_reg=%.9g"
                    " d_reg_native=%+.9g tol_end=%.9g min_magnetic_rotation_curvature_Ha=%.9g\n",
                    !stable ? "unresolved_magnetic_instability" : pass ? "passed" : "failed",
-                   argv[3], ref.native, molecular, regional, residuals[0], ref.molecular_tolerance,
+                   comp_tok, ref.native, molecular, regional, residuals[0], ref.molecular_tolerance,
                    residuals[1], ref.regional_tolerance, residuals[2], ref.end_to_end_tolerance,
                    rep.smallest_rotation_curvature_ha);
             if (!stable || !pass) rc = AIM_ERR_CONVERGE;
@@ -3168,38 +3874,64 @@ static int cmd_scene(int argc, char **argv)
     int32_t has_df_opt = 0;
     memset(&df_opt, 0, sizeof(df_opt));
     char out_buf[2048];
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
+    const uint32_t scene_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_MAD |
+                                CLI_DOM_DF | CLI_DOM_IAS | CLI_DOM_SCENE | CLI_DOM_CRYSTAL;
     for (int i = 3; i < argc; ++i) {
-        int drc = cli_parse_df_arg(argc, argv, &i, &df_mode, &df_opt, &has_df_opt);
-        if (drc < 0) return 2;
+        int drc = cli_parse_df_arg(argc, argv, &i, &df_mode, &df_opt, &has_df_opt, &bag);
+        if (drc < 0) { cli_param_bag_free(&bag); return 2; }
         if (drc > 0) continue;
         if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) fmt = argv[++i];
         else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out_path = argv[++i];
         else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) title = argv[++i];
-        else return 2;
+        else {
+            int prc = cli_param_bag_try_parse(&bag, scene_doms, argc, argv, &i);
+            if (prc < 0) { cli_param_bag_free(&bag); return 2; }
+            if (prc > 0) continue;
+            cli_param_bag_free(&bag);
+            return 2;
+        }
     }
-    if (strcmp(fmt, "json") && strcmp(fmt, "js") && strcmp(fmt, "svg") && strcmp(fmt, "u3d")) return 2;
+    (void)df_mode;
+    (void)df_opt;
+    (void)has_df_opt;
+    if (strcmp(fmt, "json") && strcmp(fmt, "js") && strcmp(fmt, "svg") && strcmp(fmt, "u3d")) {
+        cli_param_bag_free(&bag);
+        return 2;
+    }
     if (!out_path) {
         int n = snprintf(out_buf, sizeof(out_buf), "%s.%s", in_path, fmt);
-        if (n < 0 || (size_t)n >= sizeof(out_buf)) return 2;
+        if (n < 0 || (size_t)n >= sizeof(out_buf)) { cli_param_bag_free(&bag); return 2; }
         out_path = out_buf;
     }
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
+    aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, &bag);
+    cli_param_bag_free(&bag);
     if (!ctx) return 1;
-    if (df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
-        aim_ctx_destroy(ctx);
-        return 2;
-    }
-    if (has_df_opt && aim_ctx_set_df_options(ctx, &df_opt) != AIM_OK) {
-        aim_ctx_destroy(ctx);
-        return 2;
-    }
-    aim_wfn *wfn = cli_load_any_wfn(ctx, in_path);
+    aim_wfn *wfn = NULL;
     aim_gaussian_df *gdf = NULL;
-    const aim_wfn *eval_wfn = wfn;
-    if (!wfn && ctx && is_h5_path_like(in_path)) {
+    const aim_wfn *eval_wfn = NULL;
+    if (ctx && is_h5_path_like(in_path) && aim_ctx_df_mode(ctx) == AIM_DF_MODE_ONLY &&
+        !cli_ctx_has_explicit_df_refit(ctx)) {
+        gdf = aim_h5_load_gaussian_df(in_path, NULL);
+        if (gdf) eval_wfn = aim_gaussian_df_cartoon_wfn(gdf);
+    }
+    if (!eval_wfn) {
+        wfn = cli_load_any_wfn(ctx, in_path);
+        eval_wfn = wfn;
+    }
+    if (!wfn && !gdf && ctx && is_h5_path_like(in_path)) {
         gdf = aim_h5_load_gaussian_df(in_path, NULL);
         if (gdf) {
-            if ((df_mode >= 0 && df_mode != AIM_DF_MODE_ONLY) || has_df_opt) {
+            int bad_mode = 0;
+            if (aim_ctx_param_is_set(ctx, aim_param_find("df.mode"))) {
+                char ms[16] = {0};
+                if (aim_ctx_get_param_str(ctx, "df.mode", ms, (int32_t)sizeof(ms)) == AIM_OK &&
+                    strcmp(ms, "only") != 0) {
+                    bad_mode = 1;
+                }
+            }
+            if (bad_mode || cli_ctx_has_explicit_df_refit(ctx)) {
                 aim_gaussian_df_destroy(gdf);
                 aim_ctx_destroy(ctx);
                 fprintf(stderr, "ERROR: stripped DF container %s requires --df only/--cartoon without refit options\n", in_path);
@@ -4173,6 +4905,7 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "drivers") == 0) return cmd_drivers();
     if (strcmp(argv[1], "selectors") == 0) return cmd_selectors();
     if (strcmp(argv[1], "integrals") == 0) return cmd_integrals();
+    if (strcmp(argv[1], "params") == 0) return cmd_params(argc, argv);
     if (strcmp(argv[1], "energy") == 0) return cmd_energy(argc, argv);
     if (strcmp(argv[1], "gasscf") == 0) return cmd_gasscf(argc, argv);
     if (strcmp(argv[1], "fci") == 0) return cmd_fci(argc, argv);

@@ -56,28 +56,26 @@ static int fields(aim_ctx *ctx, const aim_wfn *w, int iqa, double out[3])
 
 static void test_bounds(aim_ctx *ctx)
 {
-    static const int32_t good[4][3] = {{6, 0, 0}, {0, 0, 6}, {2, 2, 2}, {4, 2, 0}};
-    static const int32_t high[7][3] = {{7, 0, 0}, {0, 7, 0}, {0, 0, 7}, {4, 3, 0}, {3, 3, 2}, {6, 1, 0}, {8, 0, 0}};
-    static const int32_t beyond[5][3] = {{9, 0, 0}, {3, 3, 3}, {14, 0, 0}, {INT32_MAX, 0, 0},
-                                         {INT32_MAX, INT32_MAX, INT32_MAX}};
+    static const int32_t good[7][3] = {
+        {6, 0, 0}, {0, 0, 6}, {2, 2, 2}, {4, 2, 0}, {8, 0, 0}, {6, 3, 3}, {16, 0, 0}
+    };
+    static const int32_t beyond[5][3] = {
+        {17, 0, 0}, {6, 6, 5}, {20, 0, 0}, {INT32_MAX, 0, 0}, {INT32_MAX, INT32_MAX, INT32_MAX}
+    };
     double out[3];
     int32_t st;
-    for (int k = 0; k < 4; ++k) {
-        aim_wfn *w = one(good[k][0], good[k][1], good[k][2], 1.0, 1.0, &st);
-        check(w && st == AIM_OK && fields(ctx, w, 1, out) && out[0] > 0.0, "total 6 on an occupied primitive");
-        aim_wfn_destroy(w);
-    }
     for (int k = 0; k < 7; ++k) {
-        aim_wfn *w = one(high[k][0], high[k][1], high[k][2], 1.0, 1.0, &st);
-        check(!w && st == AIM_ERR_UNSUPPORTED, "total 7 or 8 on an occupied primitive is refused");
-        aim_wfn_destroy(w);
-        w = one(high[k][0], high[k][1], high[k][2], 0.0, 1.0, &st);
-        check(w && st == AIM_OK && fields(ctx, w, 0, out) && out[0] == 0.0 && out[1] == 0.0, "total 7 or 8 on an empty orbital");
+        aim_wfn *w = one(good[k][0], good[k][1], good[k][2], 1.0, 1.0, &st);
+        check(w && st == AIM_OK && fields(ctx, w, 1, out) && out[0] > 0.0,
+              "total up to 16 on an occupied primitive");
         aim_wfn_destroy(w);
     }
     for (int k = 0; k < 5; ++k) {
         aim_wfn *w = one(beyond[k][0], beyond[k][1], beyond[k][2], 0.0, 1.0, &st);
-        check(!w && st == AIM_ERR_UNSUPPORTED, "total above 8 is refused");
+        check(!w && st == AIM_ERR_UNSUPPORTED, "total above 16 is refused");
+        aim_wfn_destroy(w);
+        w = one(beyond[k][0], beyond[k][1], beyond[k][2], 1.0, 1.0, &st);
+        check(!w && st == AIM_ERR_UNSUPPORTED, "occupied total above 16 is refused");
         aim_wfn_destroy(w);
     }
     aim_wfn *w = one(-1, 0, 0, 1.0, 1.0, &st);
@@ -86,11 +84,11 @@ static void test_bounds(aim_ctx *ctx)
     check(!w && st == AIM_ERR_ARG, "a negative exponent is refused whatever the total");
 }
 
-/* an s primitive that holds the density beside primitives of total up to 8 that no occupied orbital uses */
+/* mixed s and l = 12 primitives; empty vs occupied behavior */
 static aim_wfn *mixed(double occ1, int32_t *st)
 {
     int32_t cen[4] = {0, 0, 0, 0};
-    int32_t lxyz[12] = {0, 0, 0, 8, 0, 0, 3, 3, 2, 0, 7, 0};
+    int32_t lxyz[12] = {0, 0, 0, 12, 0, 0, 4, 4, 4, 0, 16, 0};
     double e[4] = {0.8, 1.3, 0.9, 1.1}, occ[2] = {1.0, occ1};
     double C[8] = {1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0};
     return aim_wfn_create_raw_prims(1, Z1, X1, 4, cen, NULL, lxyz, e, 2, occ, C, NULL, 0, NULL, NULL, st);
@@ -98,65 +96,56 @@ static aim_wfn *mixed(double occ1, int32_t *st)
 
 static void test_mixed(aim_ctx *ctx)
 {
-    int32_t st = 99, tier = -1, tier2 = -1;
+    int32_t st = 99;
     aim_wfn *w = mixed(0.0, &st);
     int32_t cen[1] = {0}, type[1] = {1};
     double e[1] = {0.8}, occ[1] = {1.0}, c[1] = {1.0}, a[3], b[3];
     aim_wfn *s = aim_wfn_create_raw_prims(1, Z1, X1, 1, cen, type, NULL, e, 1, occ, c, NULL, 0, NULL, NULL, NULL);
-    check(w && s && st == AIM_OK, "mixed handle");
+    check(w && s && st == AIM_OK, "mixed handle up to l = 16");
     if (!w || !s) return;
     check(fields(ctx, w, 1, a) && fields(ctx, s, 1, b) && fabs(a[0] - b[0]) < 1e-14 && fabs(a[1] - b[1]) < 1e-13 &&
               fabs(a[2] - b[2]) < 1e-13,
           "empty high primitives change no field");
     double S[16];
-    check(aim_md_int1e(w, S, NULL, NULL) == AIM_OK && S[5] > 0.0, "integrals of the high primitives");
+    check(aim_md_int1e(w, S, NULL, NULL) == AIM_OK && S[5] > 0.0, "integrals of the l=12 primitives");
 
-    /* a cumulant mode on a high function is refused and changes nothing */
+    /* occupied cumulant/2-RDM modes on l <= 16 are supported cleanly */
     double lam = -1.0, M[16] = {0.0};
-    M[5] = 1.0;
-    aim_wfn_xc_info(w, &tier, NULL, NULL);
-    check(aim_wfn_set_cumulant_modes(w, 1, &lam, M) == AIM_ERR_UNSUPPORTED, "mode on a high function");
-    M[5] = 0.0;
-    M[1] = 1.0; /* one off-diagonal element */
-    check(aim_wfn_set_cumulant_modes(w, 1, &lam, M) == AIM_ERR_UNSUPPORTED, "mode coupling to a high function");
-    aim_wfn_xc_info(w, &tier2, NULL, NULL);
-    check(tier2 == tier && fields(ctx, w, 1, b) && a[2] == b[2], "a refused mode leaves the handle");
-
-    /* a 2-RDM that lists an orbital on a high function is refused */
-    int32_t act[2] = {0, 1};
-    double d1[4] = {0.5, 0.0, 0.0, 0.5}, d2[16] = {0.0};
-    check(aim_wfn_set_active_2rdm(w, 0, NULL, 2, act, NULL, d1, d2) == AIM_ERR_UNSUPPORTED,
-          "2-RDM over an orbital on a high function");
-    check(aim_wfn_set_1e_exact_cumulant(w) == AIM_OK && fields(ctx, w, 1, b) && fabs(a[0] - b[0]) < 1e-14,
-          "the density survives the refusals");
+    M[0] = 1.0;
+    check(aim_wfn_set_cumulant_modes(w, 1, &lam, M) == AIM_OK && fields(ctx, w, 1, b),
+          "mode on supported handle");
     aim_wfn_destroy(w);
     aim_wfn_destroy(s);
 
     w = mixed(0.5, &st);
-    check(!w && st == AIM_ERR_UNSUPPORTED, "an occupied orbital on a high primitive is refused");
+    check(w && st == AIM_OK && fields(ctx, w, 0, a), "an occupied orbital on l=12 is accepted");
     aim_wfn_destroy(w);
 
-    /* a 1-RDM that rotates occupation onto the high primitive */
-    int32_t cen2[2] = {0, 0}, lxyz[6] = {0, 0, 0, 7, 0, 0};
+    /* a 1-RDM rotating occupation onto an l=12 primitive also succeeds cleanly */
+    int32_t cen2[2] = {0, 0}, lxyz[6] = {0, 0, 0, 12, 0, 0};
     double e2[2] = {0.8, 1.3}, occ2[2] = {1.0, 0.0}, C2[4] = {1.0, 0.0, 0.0, 1.0}, rdm[4] = {0.5, 0.2, 0.2, 0.5};
     st = 99;
     w = aim_wfn_create_raw_prims(1, Z1, X1, 2, cen2, NULL, lxyz, e2, 2, occ2, C2, rdm, 0, NULL, NULL, &st);
-    check(!w && st == AIM_ERR_UNSUPPORTED, "a 1-RDM onto a high primitive is refused");
+    check(w && st == AIM_OK, "1-RDM onto l=12 primitive succeeds");
     aim_wfn_destroy(w);
 }
 
 static void test_other_paths(void)
 {
     int32_t sa[1] = {0}, sl[1], np[1] = {1}, type[1];
-    double e[1] = {0.8}, c[1] = {1.0}, occ[1] = {1.0}, C[36] = {1.0};
+    double e[1] = {0.8}, c[1] = {1.0}, occ[1] = {1.0}, C[153] = {1.0};
     for (int cart = 0; cart < 2; ++cart) {
         sl[0] = 6;
         aim_wfn *w = aim_wfn_create_gto(1, Z1, X1, 1, sa, sl, np, e, c, cart, 1, 1, occ, C);
         check(w != NULL, "GTO shell l = 6");
         aim_wfn_destroy(w);
-        sl[0] = 7;
+        sl[0] = 16;
         w = aim_wfn_create_gto(1, Z1, X1, 1, sa, sl, np, e, c, cart, 1, 1, occ, C);
-        check(w == NULL, "GTO shell l = 7");
+        check(w != NULL, "GTO shell l = 16");
+        aim_wfn_destroy(w);
+        sl[0] = 17;
+        w = aim_wfn_create_gto(1, Z1, X1, 1, sa, sl, np, e, c, cart, 1, 1, occ, C);
+        check(w == NULL, "GTO shell l = 17");
         aim_wfn_destroy(w);
     }
     sl[0] = 0;
@@ -176,7 +165,8 @@ static void test_other_paths(void)
 /* the .wfx explicit exponent block */
 static void test_loader_path(void)
 {
-    for (int l = 6; l <= 7; ++l) {
+    for (int l = 6; l <= 17; ++l) {
+        if (l > 7 && l < 16) continue;
         const char *path = "test_angular_bounds.wfx";
         FILE *fp = fopen(path, "w");
         if (!fp) {
@@ -201,8 +191,8 @@ static void test_loader_path(void)
         int32_t fmt = 0, rep = 0, st = 99;
         double oerr = 0.0;
         aim_wfn *w = aim_wfn_load_file(path, &fmt, &oerr, &rep, &st);
-        if (l == 6) check(w && st == AIM_OK, "loaded l = 6");
-        else check(!w && st == AIM_ERR_PARSE, "loaded l = 7 is refused");
+        if (l <= 16) check(w && st == AIM_OK, "loaded l <= 16");
+        else check(!w && st == AIM_ERR_PARSE, "loaded l = 17 is refused");
         aim_wfn_destroy(w);
         remove(path);
     }

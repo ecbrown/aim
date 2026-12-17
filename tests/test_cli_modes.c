@@ -118,7 +118,7 @@ int main(void)
 {
     const char *aim_bin = AIM_CLI_BIN_PATH;
     char cmd[4096];
-    char out[16384];
+    char out[65536];
 
     /* 1. Version & drivers discovery */
     snprintf(cmd, sizeof(cmd), "\"%s\" --version", aim_bin);
@@ -618,6 +618,31 @@ int main(void)
             }
             aim_gaussian_df_destroy(gdf_p);
 
+            snprintf(cmd, sizeof(cmd),
+                     "\"%s\" grid \"%s\" --cartoon --field rho --name cached_df_rho --spacing 0.9",
+                     aim_bin, df_opt_h5);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0,
+                        "aim grid --cartoon reuses cached /aim/gaussian_df")) {
+                return 1;
+            }
+            snprintf(cmd, sizeof(cmd),
+                     "\"%s\" scene \"%s\" --cartoon --format json --out \"%s\"",
+                     aim_bin, df_opt_h5, df_scene2);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0,
+                        "aim scene --cartoon on unstripped .aimh5 reuses cached DF")) {
+                return 1;
+            }
+            aim_gaussian_df *gdf_cached = aim_h5_load_gaussian_df(df_opt_h5, NULL);
+            aim_gaussian_df_options gopt_cached;
+            if (!expect(gdf_cached != NULL &&
+                        aim_gaussian_df_get_options(gdf_cached, &gopt_cached) == AIM_OK &&
+                        gopt_cached.max_l_aux == 2 && gopt_cached.disable_tier2 == 0,
+                        "cached DF grid/scene preserves original max_l=2 without refit")) {
+                aim_gaussian_df_destroy(gdf_cached);
+                return 1;
+            }
+            aim_gaussian_df_destroy(gdf_cached);
+
             /* --df-no-tier2 across refine (--iqa auto drops IQA cleanly), grid (elf fails, rho ok), scene */
             snprintf(cmd, sizeof(cmd),
                      "\"%s\" refine \"%s\" --cartoon --df-no-tier2 --iqa auto --cpus 2 -q",
@@ -654,17 +679,17 @@ int main(void)
                 return 1;
             }
             snprintf(cmd, sizeof(cmd),
-                     "\"%s\" scene \"%s\" --cartoon --df-max-l=1 --df-tau 0.5 --format json --out \"%s\"",
+                     "\"%s\" scene \"%s\" --cartoon --df-max-l=8 --df-tau 0.5 --format json --out \"%s\"",
                      aim_bin, AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", df_scene2);
             if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0,
-                        "aim scene --cartoon --df-max-l=1 --df-tau 0.5 succeeds")) {
+                        "aim scene --cartoon --df-max-l=8 --df-tau 0.5 succeeds")) {
                 return 1;
             }
 
             /* Reject invalid --df-* arguments and refit flags on stripped DF container */
-            snprintf(cmd, sizeof(cmd), "\"%s\" run --in-h5 \"%s\" --df-max-l 7 -q 2>\"%s\"",
+            snprintf(cmd, sizeof(cmd), "\"%s\" run --in-h5 \"%s\" --df-max-l 17 -q 2>\"%s\"",
                      aim_bin, df_opt_h5, err_log);
-            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) != 0, "reject --df-max-l 7")) return 1;
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) != 0, "reject --df-max-l 17")) return 1;
             snprintf(cmd, sizeof(cmd), "\"%s\" run --in-h5 \"%s\" --df-aux-lindep 1.0 -q 2>\"%s\"",
                      aim_bin, df_opt_h5, err_log);
             if (!expect(run_cmd_capture(cmd, out, sizeof(out)) != 0, "reject --df-aux-lindep 1.0")) return 1;
@@ -691,6 +716,47 @@ int main(void)
     remove(out_cube); remove(out_js); remove(err_log);
 #endif
 
-    printf("PASS: Full-flex CLI modes (drivers, compute, --cpus, graph/refine/grid/scene/convert, mcp, serve) verified.\n");
+    /* Parameter registry CLI inspection, overrides, and strict validation */
+    snprintf(cmd, sizeof(cmd), "\"%s\" params", aim_bin);
+    if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
+                strstr(out, "basin.max_radial_panels") != NULL &&
+                strstr(out, "--max-radial-panels") != NULL,
+                "aim params lists documented parameter registry")) {
+        return 1;
+    }
+    snprintf(cmd, sizeof(cmd), "\"%s\" params --domain df --json", aim_bin);
+    if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
+                strstr(out, "\"key\": \"df.max_l\"") != NULL &&
+                strstr(out, "\"max\": 16") != NULL,
+                "aim params --domain df --json emits schema JSON")) {
+        return 1;
+    }
+#if !defined(_WIN32)
+    if (aim_has_hdf5()) {
+        char p_h5[512];
+        snprintf(p_h5, sizeof(p_h5), "%s/cli_params_%d.aimh5", AIM_BINARY_DIR, pid);
+        snprintf(cmd, sizeof(cmd),
+                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --max-l 16 --set basin.max_radial_panels=64 --iqa off --ints 0 --cpus 2 -q",
+                 aim_bin, AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", p_h5);
+        int prun = run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
+                   strstr(out, "MOL root") != NULL;
+        (void)remove(p_h5);
+        if (!expect(prun, "aim run accepts --max-l 16 and --set basin.max_radial_panels=64")) return 1;
+
+        snprintf(cmd, sizeof(cmd),
+                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --set basin.ray_ntheta=3.5 -q 2>\"%s\"",
+                 aim_bin, AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", p_h5, err_log);
+        int rfloat = run_cmd_capture(cmd, out, sizeof(out)) == 2;
+        snprintf(cmd, sizeof(cmd),
+                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --ray-ntheta -1 -q 2>\"%s\"",
+                 aim_bin, AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", p_h5, err_log);
+        int rneg = run_cmd_capture(cmd, out, sizeof(out)) == 2;
+        (void)remove(p_h5);
+        (void)remove(err_log);
+        if (!expect(rfloat && rneg, "aim run rejects float and negative integer counts with exit 2")) return 1;
+    }
+#endif
+
+    printf("PASS: Full-flex CLI modes (drivers, params, compute, --cpus, graph/refine/grid/scene/convert, mcp, serve) verified.\n");
     return 0;
 }

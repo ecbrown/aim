@@ -243,7 +243,16 @@ static double aim_mc_gto_overlap_trace(
     int32_t n_prims, const double *center_xyz, const int32_t *prim_lxyz,
     const double *prim_exp, const double *gamma_prim)
 {
-    double Ex[7][7][14], Ey[7][7][14], Ez[7][7][14];
+    int32_t max_l = 0;
+    for (int32_t mu = 0; mu < 3 * n_prims; ++mu) {
+        if (prim_lxyz[mu] > max_l) max_l = prim_lxyz[mu];
+    }
+    if (max_l > AIM_MAX_PRIM_L) return 0.0;
+    size_t e1d_stride = (size_t)(max_l + 1) * (size_t)(max_l + 1) * (size_t)(2 * max_l + 2);
+    double *Ex = (double *)malloc(3u * e1d_stride * sizeof(double));
+    if (!Ex) return 0.0;
+    double *Ey = Ex + e1d_stride;
+    double *Ez = Ex + 2u * e1d_stride;
     double tr = 0.0;
     for (int32_t mu = 0; mu < n_prims; ++mu) {
         const double *A = center_xyz + 3 * mu;
@@ -265,15 +274,18 @@ static double aim_mc_gto_overlap_trace(
             double Px = (aa * A[0] + ab * B[0]) * inv_p;
             double Py = (aa * A[1] + ab * B[1]) * inv_p;
             double Pz = (aa * A[2] + ab * B[2]) * inv_p;
-            aim_md_1d_gen(la[0], lb[0], p, Px - A[0], Px - B[0], kab, Ex);
-            aim_md_1d_gen(la[1], lb[1], p, Py - A[1], Py - B[1], 1.0, Ey);
-            aim_md_1d_gen(la[2], lb[2], p, Pz - A[2], Pz - B[2], 1.0, Ez);
+            aim_md_1d_gen_dyn(la[0], lb[0], p, Px - A[0], Px - B[0], kab, Ex);
+            aim_md_1d_gen_dyn(la[1], lb[1], p, Py - A[1], Py - B[1], 1.0, Ey);
+            aim_md_1d_gen_dyn(la[2], lb[2], p, Pz - A[2], Pz - B[2], 1.0, Ez);
             double ov = (AIM_MC_SQRT_PI * sqrt(inv_p)) * (AIM_MC_PI * inv_p) *
-                        Ex[la[0]][lb[0]][0] * Ey[la[1]][lb[1]][0] * Ez[la[2]][lb[2]][0];
+                        aim_md_1d_val(Ex, lb[0], la[0] + lb[0] + 2, la[0], lb[0], 0) *
+                        aim_md_1d_val(Ey, lb[1], la[1] + lb[1] + 2, la[1], lb[1], 0) *
+                        aim_md_1d_val(Ez, lb[2], la[2] + lb[2] + 2, la[2], lb[2], 0);
             double sym = (mu == nu) ? 1.0 : 2.0;
             tr += sym * gmn * ov;
         }
     }
+    free(Ex);
     return tr;
 }
 
@@ -282,12 +294,21 @@ static int32_t aim_mc_gto_overlap_matrix(
     const double *prim_exp, double *overlap_out)
 {
     if (n_prims <= 0 || !center_xyz || !prim_lxyz || !prim_exp || !overlap_out) return AIM_ERR_ARG;
+    int32_t max_l = 0;
+    for (int32_t i = 0; i < 3 * n_prims; ++i) {
+        if (prim_lxyz[i] < 0 || prim_lxyz[i] > AIM_MAX_PRIM_L) return AIM_ERR_RANGE;
+        if (prim_lxyz[i] > max_l) max_l = prim_lxyz[i];
+    }
     size_t n2 = 0;
     if (!aim_mc_mul_size((size_t)n_prims, (size_t)n_prims, &n2) || n2 > SIZE_MAX / sizeof(double)) {
         return AIM_ERR_RANGE;
     }
+    size_t e1d_stride = (size_t)(max_l + 1) * (size_t)(max_l + 1) * (size_t)(2 * max_l + 2);
+    double *Ex = (double *)malloc(3u * e1d_stride * sizeof(double));
+    if (!Ex) return AIM_ERR_NOMEM;
+    double *Ey = Ex + e1d_stride;
+    double *Ez = Ex + 2u * e1d_stride;
     memset(overlap_out, 0, n2 * sizeof(double));
-    double Ex[7][7][14], Ey[7][7][14], Ez[7][7][14];
     for (int32_t mu = 0; mu < n_prims; ++mu) {
         const double *A = center_xyz + (size_t)3 * (size_t)mu;
         const int32_t *la = prim_lxyz + (size_t)3 * (size_t)mu;
@@ -297,7 +318,7 @@ static int32_t aim_mc_gto_overlap_matrix(
             const int32_t *lb = prim_lxyz + (size_t)3 * (size_t)nu;
             double ab = prim_exp[nu];
             double p = aa + ab;
-            if (!isfinite(p) || !(p > 0.0)) return AIM_ERR_RANGE;
+            if (!isfinite(p) || !(p > 0.0)) { free(Ex); return AIM_ERR_RANGE; }
             double inv_p = 1.0 / p;
             double mu_ab = aa * (ab * inv_p);
             double dx = A[0] - B[0], dy = A[1] - B[1], dz = A[2] - B[2];
@@ -308,18 +329,24 @@ static int32_t aim_mc_gto_overlap_matrix(
                 double Px = A[0] + (ab * inv_p) * (B[0] - A[0]);
                 double Py = A[1] + (ab * inv_p) * (B[1] - A[1]);
                 double Pz = A[2] + (ab * inv_p) * (B[2] - A[2]);
-                if (!isfinite(kab) || !isfinite(Px) || !isfinite(Py) || !isfinite(Pz)) return AIM_ERR_RANGE;
-                aim_md_1d_gen(la[0], lb[0], p, Px - A[0], Px - B[0], kab, Ex);
-                aim_md_1d_gen(la[1], lb[1], p, Py - A[1], Py - B[1], 1.0, Ey);
-                aim_md_1d_gen(la[2], lb[2], p, Pz - A[2], Pz - B[2], 1.0, Ez);
+                if (!isfinite(kab) || !isfinite(Px) || !isfinite(Py) || !isfinite(Pz)) {
+                    free(Ex);
+                    return AIM_ERR_RANGE;
+                }
+                aim_md_1d_gen_dyn(la[0], lb[0], p, Px - A[0], Px - B[0], kab, Ex);
+                aim_md_1d_gen_dyn(la[1], lb[1], p, Py - A[1], Py - B[1], 1.0, Ey);
+                aim_md_1d_gen_dyn(la[2], lb[2], p, Pz - A[2], Pz - B[2], 1.0, Ez);
                 ov = (AIM_MC_SQRT_PI * sqrt(inv_p)) * (AIM_MC_PI * inv_p) *
-                     Ex[la[0]][lb[0]][0] * Ey[la[1]][lb[1]][0] * Ez[la[2]][lb[2]][0];
-                if (!isfinite(ov)) return AIM_ERR_RANGE;
+                     aim_md_1d_val(Ex, lb[0], la[0] + lb[0] + 2, la[0], lb[0], 0) *
+                     aim_md_1d_val(Ey, lb[1], la[1] + lb[1] + 2, la[1], lb[1], 0) *
+                     aim_md_1d_val(Ez, lb[2], la[2] + lb[2] + 2, la[2], lb[2], 0);
+                if (!isfinite(ov)) { free(Ex); return AIM_ERR_RANGE; }
             }
             overlap_out[(size_t)mu * (size_t)n_prims + (size_t)nu] = ov;
             overlap_out[(size_t)nu * (size_t)n_prims + (size_t)mu] = ov;
         }
     }
+    free(Ex);
     return AIM_OK;
 }
 
