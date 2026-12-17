@@ -714,6 +714,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_response_si.c"
   "src/aim_fci_eto.c"
   "src/aim_fci_eto_magnetic.c"
+  "src/aim_ion_precision.c"
   "src/aim_fci.c"
   "src/aim_rdm.c"
 )
@@ -1378,6 +1379,7 @@ add_test(NAME c_ion_nr_fundamental COMMAND test_ion_nr_fundamental_c)
 set_tests_properties(c_fci_joint_shielding c_fci_joint_shielding_hosted PROPERTIES LABELS release)
 aim_add_c_test_pair(c_fci_dirac fci_dirac)
 aim_add_c_test_pair(c_fci_dirac_shielding fci_dirac_shielding)
+aim_add_c_test_pair(c_ion_precision ion_precision)
 
 # MIT-friendly linter, clang-tidy, & Emacs etags / GNU GLOBAL integration
 # C17 has no directory iterator. Both tools use the same source inventory as
@@ -1548,7 +1550,7 @@ endforeach()
 # at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
 # and also gets the label hosted. Any other test is quick.
 set(AIM_SLOW_TESTS manual_series_verify manual_provenance_verify c_manual_provenance
-    c_fci_stark c_fci_joint_shielding c_mc_aim c_example_annulene_aromaticity
+    c_fci_stark c_fci_joint_shielding c_ion_precision c_mc_aim c_example_annulene_aromaticity
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o
     c_density_basins_pitchfork_0.0003 c_density_basins_pitchfork_0.002 c_density_basins_pitchfork_near
@@ -1593,7 +1595,7 @@ foreach(t IN LISTS AIM_ALL_TESTS)
   if(t MATCHES "^(c_manual_provenance|manual_series_verify|manual_provenance_verify)$")
     set(_workers "${AIM_TEST_THREAD_COUNT}")
     set(_omp_workers "${_workers}")
-  elseif(t_pair MATCHES "^(c_linalg|c_lp64_ilp64|c_eigensolvers|c_fci_dirac|c_fci_dirac_shielding|c_ion_nr_fundamental)$"
+  elseif(t_pair MATCHES "^(c_linalg|c_lp64_ilp64|c_eigensolvers|c_fci_dirac|c_fci_dirac_shielding|c_ion_nr_fundamental|c_ion_precision)$"
          AND NOT t STREQUAL "c_linalg_hosted_internal")
     set(_workers "${AIM_TEST_BLAS_THREAD_COUNT}")
     set(_blas_workers "${AIM_TEST_BLAS_THREAD_COUNT}")

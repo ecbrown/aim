@@ -246,7 +246,7 @@ static void print_usage(FILE *fp)
             "  %s drivers | selectors | integrals\n"
             "  %s energy <path> | gasscf <path> [--basins 1,2] [--max-active N] [--host dirac|pyscf|openmolcas]\n"
             "  %s magnetic [--qc-current-moment <iso|zz> <native_field_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
-            "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--rel] [--series] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
+            "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--rel] [--series] [--precision] [--codata 2018|2014] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
             "  %s mcp | serve --port <PORT> [--once] [--file <path>]\n",
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
@@ -2324,7 +2324,8 @@ static int cmd_fci(int argc, char **argv)
     const char *basis = NULL;
     const char *neo_basis = "prot-sp-iso";
     const char *out_path = NULL;
-    int use_eto = 0, use_neo = 0, use_rel = 0, do_series = 0, clamped = 1, clamped_set = 0;
+    int use_eto = 0, use_neo = 0, use_rel = 0, do_series = 0, do_precision = 0, clamped = 1, clamped_set = 0;
+    int codata_preset = AIM_ION_CONSTANTS_CODATA2018;
     double c_au = 137.035999084;
     double ef[3] = {0.0, 0.0, 0.0}, bf[3] = {0.0, 0.0, 0.0};
     double R = 2.0;
@@ -2337,6 +2338,16 @@ static int cmd_fci(int argc, char **argv)
         else if (strcmp(argv[i], "--neo") == 0) use_neo = 1;
         else if (strcmp(argv[i], "--rel") == 0) use_rel = 1;
         else if (strcmp(argv[i], "--series") == 0) do_series = 1;
+        else if (strcmp(argv[i], "--precision") == 0) do_precision = 1;
+        else if (strcmp(argv[i], "--codata") == 0 && i + 1 < argc) {
+            const char *yr = argv[++i];
+            if (strcmp(yr, "2018") == 0) codata_preset = AIM_ION_CONSTANTS_CODATA2018;
+            else if (strcmp(yr, "2014") == 0) codata_preset = AIM_ION_CONSTANTS_CODATA2014;
+            else {
+                fprintf(stderr, "ERROR: --codata expects 2018 or 2014\n");
+                return 2;
+            }
+        }
         else if (strcmp(argv[i], "--clamped") == 0) { clamped = 1; clamped_set = 1; }
         else if (strcmp(argv[i], "--cm") == 0) { clamped = 0; clamped_set = 1; }
         else if (strcmp(argv[i], "--c") == 0 && i + 1 < argc) {
@@ -2407,6 +2418,33 @@ static int cmd_fci(int argc, char **argv)
                        rg->nmr_sigma_dia_A_ppm, rg->nmr_sigma_dia_B_ppm, rg->nmr_sigma_clamped_A_ppm,
                        rg->nmr_sigma_clamped_B_ppm);
             }
+            {
+                aim_ion_precision_config pcfg;
+                aim_ion_precision_report prep;
+                aim_ion_precision_config_default(&pcfg, is_hd);
+                pcfg.constants_preset = codata_preset;
+                if (aim_eval_ion_precision_benchmark(sctx, &pcfg, &prep) == AIM_OK) {
+                    const aim_ion_level_report *l0 = &prep.levels[0], *l1 = &prep.levels[1];
+                    printf("  Three-body QED precision benchmark (Rows 1-3, CODATA %s)\n"
+                           "    Row 1 NR (v=0,1): E0=%.12f Ha, E1=%.12f Ha | nu01_nr=%.4f MHz (%.6f cm^-1)\n"
+                           "      Closures v=0: N=(%.6f, %.6f) sum=%.12f | L_tot(IAS)=%.3e Ha | 2T+V=%.3e Ha | <R>=%.6f <1/R>=%.6f (gap=%.6f)\n"
+                           "    Row 2 O(alpha^2): delta(A,B)=(%.8f, %.8f) | <p_e^4>=%.6f | -E_a2=%+.7f cm^-1 | nu01_a2=%.4f MHz (FNS=%.4f MHz)\n"
+                           "    Row 3 O(alpha^3+): dynamic 3-body beta(0,1)=(%.7f, %.7f) vs fixed-nuc %.7f | chi_pair sum-tot=%.2e\n"
+                           "      Araki-Sucher Q(IBP)=(%.6f, %.6f) | ball_diff=%.2e | nu01_tot=%.4f MHz (diff Korobov=%+.4f MHz, exp=%+.4f MHz)\n",
+                           codata_preset == AIM_ION_CONSTANTS_CODATA2014 ? "2014" : "2018",
+                           l0->energy_nr_au, l1->energy_nr_au, prep.nu01_nr_mhz,
+                           (l1->energy_nr_au - l0->energy_nr_au) * prep.ha_to_cm1,
+                           l0->electron_norm_omega[0], l0->electron_norm_omega[1], l0->electron_norm_sum,
+                           l0->dilation_flux_l_surface, l0->virial_2t_plus_v_au,
+                           l0->r_joint_au, l0->inv_r_joint_au, l0->jensen_gap_au,
+                           l0->delta_ea.total, l0->delta_eb.total, l0->pe4.total,
+                           l0->e_alpha2_neg_cm1, prep.nu01_alpha2_total_mhz, prep.nu01_alpha2_fns_mhz,
+                           l0->bethe_lnk0_3body, l1->bethe_lnk0_3body, l0->bethe_lnk0_fixed_control,
+                           l0->bethe_chi_pair_residual,
+                           l0->araki_q_ea_ibp, l0->araki_q_eb_ibp, l0->araki_ball_regulator_diff,
+                           prep.nu01_total_mhz, prep.nu01_diff_korobov_mhz, prep.nu01_diff_exp_mhz);
+                }
+            }
         }
         if (rc_s != AIM_OK) fprintf(stderr, "ERROR: %s series failed (rc=%d)\n", spec, (int)rc_s);
         aim_ctx_destroy(sctx);
@@ -2416,6 +2454,84 @@ static int cmd_fci(int argc, char **argv)
     if (do_series) {
         fprintf(stderr, "ERROR: --series supports h2+ and hd+\n");
         return 2;
+    }
+    if (do_precision) {
+        if (strcmp(spec, "h2+") != 0 && strcmp(spec, "H2+") != 0 &&
+            strcmp(spec, "hd+") != 0 && strcmp(spec, "HD+") != 0) {
+            fprintf(stderr, "ERROR: --precision supports h2+ and hd+\n");
+            return 2;
+        }
+        int32_t is_hd = (strcmp(spec, "hd+") == 0 || strcmp(spec, "HD+") == 0) ? 1 : 0;
+        aim_ctx *pctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
+        if (!pctx) return 1;
+        aim_ion_precision_config pcfg;
+        aim_ion_precision_report prep;
+        aim_ion_precision_config_default(&pcfg, is_hd);
+        pcfg.constants_preset = codata_preset;
+        int32_t rc_p = aim_eval_ion_precision_benchmark(pctx, &pcfg, &prep);
+        aim_ctx_destroy(pctx);
+        if (rc_p != AIM_OK) {
+            fprintf(stderr, "ERROR: %s precision benchmark failed (rc=%d)\n", spec, (int)rc_p);
+            return 1;
+        }
+        printf("AIM Three-Body Precision QED Benchmark: %s (CODATA %s)\n",
+               is_hd ? "HD+" : "H2+",
+               codata_preset == AIM_ION_CONSTANTS_CODATA2014 ? "2014" : "2018");
+        printf("  Masses (m_e=1): m_A=%.8f, m_B=%.8f | alpha^-1=%.9f | R_inf=%.4f MHz\n",
+               prep.m_a_au, prep.m_b_au, prep.alpha_inv, prep.rydberg_mhz);
+        printf("  Max IAS collocation mass-conormal flux residual: %.3e\n", prep.ias_max_flux_residual);
+        for (int32_t v = 0; v < 2; ++v) {
+            const aim_ion_level_report *l = &prep.levels[v];
+            printf("  Level (J=0, v=%d):\n", v);
+            printf("    [Row 1 NR] E=%.15f Ha (coarse=%.12f, d=%.2e) | 2T+V=%.3e | <R>=%.9f <1/R>=%.9f Jensen=%.6f\n",
+                   l->energy_nr_au, l->energy_nr_coarse_au, l->energy_nr_diff_au,
+                   l->virial_2t_plus_v_au, l->r_joint_au, l->inv_r_joint_au, l->jensen_gap_au);
+            printf("      Basin norm IAS=(%.8f, %.8f) sum=%.12f | geom=(%.8f, %.8f)\n",
+                   l->electron_norm_omega[0], l->electron_norm_omega[1], l->electron_norm_sum,
+                   l->electron_norm_geom[0], l->electron_norm_geom[1]);
+            printf("      T_e=%.10f (res=%.2e) | T_A=%.10f (res=%.2e) | T_B=%.10f (res=%.2e)\n",
+                   l->t_e.total, l->t_e.residual, l->t_a.total, l->t_a.residual, l->t_b.total, l->t_b.residual);
+            printf("      V_eA=%.10f | V_eB=%.10f | V_AB=%.10f | L_s(e,A,B)=(%.2e, %.2e, %.2e) L_IAS=(%.2e, %.2e)\n",
+                   l->v_ea.total, l->v_eb.total, l->v_ab.total,
+                   l->t_e_l_au, l->t_a_l_au, l->t_b_l_au,
+                   l->dilation_flux_l_omega[0], l->dilation_flux_l_omega[1]);
+            printf("    [Row 2 a^2] delta(A,B)=(%.9f, %.9f) DrachmanDiff=(%.2e, %.2e)\n",
+                   l->delta_ea.total, l->delta_eb.total,
+                   l->delta_ea_drachman_diff, l->delta_eb_drachman_diff);
+            printf("      <pe^4>=%.9f (DrDiff=%.2e) | <PA^4>=%.6f <PB^4>=%.6f\n",
+                   l->pe4.total, l->pe4_drachman_diff, l->pa4.total, l->pb4.total);
+            printf("      R_Ae=%.8f R_Be=%.8f R_AB=%.8f | Darwin_p=(%.3e, %.3e) | FNS=%.3e | -E_a2=%+.7f cm^-1\n",
+                   l->r_ae.total, l->r_be.total, l->r_ab.total,
+                   l->bp_darwin_p_omega[0], l->bp_darwin_p_omega[1], l->fns_total_au, l->e_alpha2_neg_cm1);
+            printf("    [Row 3 a^3+] beta(v,0)=%.8f (fixed-nuc=%.8f, cutoff_diff=%.2e) | D_v=%.8f <J^2>=%.8f (dJ2=%.2e)\n",
+                   l->bethe_lnk0_3body, l->bethe_lnk0_fixed_control, l->bethe_cutoff_match_diff,
+                   l->bethe_dv_au, l->bethe_j2_au, l->bethe_dv_ratio_diff);
+            printf("      Basin-pair chi=[%.6f, %.6f; %.6f, %.6f] sum=%.8f (res=%.2e)\n",
+                   l->bethe_chi_pair[0][0], l->bethe_chi_pair[0][1],
+                   l->bethe_chi_pair[1][0], l->bethe_chi_pair[1][1],
+                   l->bethe_chi_pair_sum, l->bethe_chi_pair_residual);
+            printf("      Araki-Sucher Q(A,B)=(%.8f, %.8f) ball_diff=%.2e Q_AB=%.8f | -E_a3=%+.7f cm^-1\n",
+                   l->araki_q_ea_ibp, l->araki_q_eb_ibp, l->araki_ball_regulator_diff,
+                   l->araki_q_ab, l->e_alpha3_neg_cm1);
+            printf("    [Topology] 3D z0=%.5f | 4D R*=%.5f dE=%.8f Ha | Comp BO E=%.10f Ha (R=%.2f)\n",
+                   l->topo_3d_spatial_z0, l->topo_4d_worldline_r_bohr, l->topo_4d_worldline_gap,
+                   l->topo_comp_clamped_e_au, l->topo_comp_r_cl_bohr);
+        }
+        printf("  Fundamental Transition (J=0, v=0 -> 1) Order-by-Order [MHz | kHz]:\n");
+        printf("    NR          : %15.4f MHz (ref %.4f, err %+.4f MHz)\n",
+               prep.nu01_nr_mhz, prep.nu01_nr_ref_mhz, prep.nu01_nr_mhz - prep.nu01_nr_ref_mhz);
+        printf("    O(alpha^2)  : %+15.4f MHz (pure=%.4f kHz, FNS=%.4f kHz)\n",
+               prep.nu01_alpha2_total_mhz, prep.nu01_alpha2_mhz * 1.0e3, prep.nu01_alpha2_fns_mhz * 1.0e3);
+        printf("    O(alpha^3)  : %+15.4f MHz (SE+VP=%.4f kHz, recoil=%.4f kHz; fixed-BL ctrl=%.4f kHz)\n",
+               prep.nu01_alpha3_se_vp_mhz + prep.nu01_alpha3_recoil_mhz,
+               prep.nu01_alpha3_se_vp_mhz * 1.0e3, prep.nu01_alpha3_recoil_mhz * 1.0e3,
+               prep.nu01_alpha3_bethe_fixed_ctrl_mhz * 1.0e3);
+        printf("    O(alpha^4..6): a4=%+.4f kHz, a5=%+.4f kHz, a6=%+.4f kHz\n",
+               prep.nu01_alpha4_mhz * 1.0e3, prep.nu01_alpha5_mhz * 1.0e3, prep.nu01_alpha6_mhz * 1.0e3);
+        printf("    TOTAL       : %15.4f MHz (Korobov=%.4f diff=%+.4f MHz | Exp=%.4f diff=%+.4f MHz)\n",
+               prep.nu01_total_mhz, prep.nu01_korobov_ref_mhz, prep.nu01_diff_korobov_mhz,
+               prep.nu01_exp_ref_mhz, prep.nu01_diff_exp_mhz);
+        return 0;
     }
     int32_t nat = 2, net_chg = 0, mult = 2;
     double Z[16] = {1.0, 1.0};

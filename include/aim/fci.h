@@ -373,6 +373,173 @@ AIM_API int32_t aim_eval_h2p_hd_series(
     double field_step_au,
     aim_h2p_series_report *out);
 
+typedef enum aim_ion_constants_preset {
+    AIM_ION_CONSTANTS_CODATA2018 = 0,
+    AIM_ION_CONSTANTS_CODATA2014 = 1
+} aim_ion_constants_preset;
+
+typedef struct aim_ion_precision_config {
+    int32_t constants_preset;
+    int32_t is_hd_plus;
+    int32_t nr_grid;
+    int32_t np_u;
+    int32_t np_th;
+    int32_t n_j1_cusp;
+    int32_t n_quad_bethe;
+    int32_t include_deuteron_pol;
+    double ias_tol;
+    double bethe_lambda1_au;
+    double bethe_lambda2_au;
+    double araki_rho1_au;
+    double araki_rho2_au;
+} aim_ion_precision_config;
+
+typedef struct aim_ion_operator_closure {
+    double total;
+    double omega[2];
+    double raw_sum;
+    double residual;
+    double geom_omega[2];
+} aim_ion_operator_closure;
+
+typedef struct aim_ion_level_report {
+    int32_t v_vib;
+    double energy_nr_au;
+    double energy_nr_coarse_au;
+    double energy_nr_diff_au;
+    double electron_norm_omega[2];
+    double electron_norm_sum;
+    double electron_norm_geom[2];
+    double t_e_g_au;
+    double t_e_k_au;
+    double t_e_l_au;
+    double t_a_g_au;
+    double t_a_k_au;
+    double t_a_l_au;
+    double t_b_g_au;
+    double t_b_k_au;
+    double t_b_l_au;
+    aim_ion_operator_closure t_e;
+    aim_ion_operator_closure t_a;
+    aim_ion_operator_closure t_b;
+    aim_ion_operator_closure t_total;
+    aim_ion_operator_closure v_ea;
+    aim_ion_operator_closure v_eb;
+    aim_ion_operator_closure v_ab;
+    aim_ion_operator_closure v_total;
+    double dilation_flux_g_omega[2];
+    double dilation_flux_k_omega[2];
+    double dilation_flux_l_omega[2];
+    double dilation_flux_l_surface;
+    double virial_2t_plus_v_au;
+    double virial_abs_residual_au;
+    double r_joint_au;
+    double inv_r_joint_au;
+    double jensen_gap_au;
+    aim_ion_operator_closure delta_ea;
+    aim_ion_operator_closure delta_eb;
+    double delta_ea_drachman;
+    double delta_eb_drachman;
+    double delta_ea_drachman_diff;
+    double delta_eb_drachman_diff;
+    aim_ion_operator_closure pe4;
+    double pe4_drachman;
+    double pe4_drachman_diff;
+    aim_ion_operator_closure pa4;
+    aim_ion_operator_closure pb4;
+    aim_ion_operator_closure r_ae;
+    aim_ion_operator_closure r_be;
+    aim_ion_operator_closure r_ab;
+    double bp_kin_omega[2];
+    double bp_darwin_p_omega[2];
+    double bp_darwin_p_total_au;
+    double bp_orbit_orbit_omega[2];
+    double bp_recoil_total_au;
+    double fns_a_au;
+    double fns_b_au;
+    double fns_deut_pol_au;
+    double fns_total_au;
+    double e_alpha2_total_au;
+    double e_alpha2_neg_cm1;
+    double e_4c_match_supplement_au;
+    double bethe_lnk0_3body;
+    double bethe_lnk0_fixed_control;
+    double bethe_dv_au;
+    double bethe_j2_au;
+    double bethe_dv_ratio_diff;
+    double bethe_low_int_au;
+    double bethe_med_int_au;
+    double bethe_tail_int_au;
+    double bethe_chi_pair[2][2];
+    double bethe_chi_pair_sum;
+    double bethe_chi_pair_residual;
+    double bethe_lnk0_lambda1;
+    double bethe_lnk0_lambda2;
+    double bethe_cutoff_match_diff;
+    double araki_q_ea_ibp;
+    double araki_q_eb_ibp;
+    double araki_q_ea_ball1;
+    double araki_q_eb_ball1;
+    double araki_q_ea_ball2;
+    double araki_q_eb_ball2;
+    double araki_ball_regulator_diff;
+    double araki_q_ab;
+    double e_alpha3_se_vp_au;
+    double e_alpha3_recoil_au;
+    double e_alpha3_fns_au;
+    double e_alpha3_total_au;
+    double e_alpha3_neg_cm1;
+    double e_alpha4_au;
+    double e_alpha5_au;
+    double e_alpha6_au;
+    double e_4plus_high_au;
+    double e_total_qed_au;
+    double topo_3d_spatial_z0;
+    double topo_4d_worldline_r_bohr;
+    double topo_4d_worldline_gap;
+    double topo_comp_clamped_e_au;
+    double topo_comp_r_cl_bohr;
+} aim_ion_level_report;
+
+typedef struct aim_ion_precision_report {
+    int32_t constants_preset;
+    int32_t is_hd_plus;
+    double m_a_au;
+    double m_b_au;
+    double alpha_inv;
+    double rydberg_mhz;
+    double ha_to_mhz;
+    double ha_to_cm1;
+    double ias_max_flux_residual;
+    aim_ion_level_report levels[2];
+    double nu01_nr_mhz;
+    double nu01_nr_coarse_mhz;
+    double nu01_nr_ref_mhz;
+    double nu01_alpha2_mhz;
+    double nu01_alpha2_fns_mhz;
+    double nu01_alpha2_total_mhz;
+    double nu01_alpha3_se_vp_mhz;
+    double nu01_alpha3_recoil_mhz;
+    double nu01_alpha3_bethe_fixed_ctrl_mhz;
+    double nu01_alpha4_mhz;
+    double nu01_alpha5_mhz;
+    double nu01_alpha6_mhz;
+    double nu01_total_mhz;
+    double nu01_korobov_ref_mhz;
+    double nu01_exp_ref_mhz;
+    double nu01_diff_korobov_mhz;
+    double nu01_diff_exp_mhz;
+} aim_ion_precision_report;
+
+AIM_API void aim_ion_precision_config_default(
+    aim_ion_precision_config *cfg,
+    int32_t is_hd_plus);
+
+AIM_API int32_t aim_eval_ion_precision_benchmark(
+    aim_ctx *ctx,
+    const aim_ion_precision_config *cfg,
+    aim_ion_precision_report *out);
+
 #ifdef __cplusplus
 }
 #endif
