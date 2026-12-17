@@ -169,7 +169,7 @@ Testing via AIM CMake</h1>
 <div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">-S</span> . <span class="at">-B</span> build-madness <span class="at">-DCMAKE_BUILD_TYPE</span><span class="op">=</span>RelWithDebInfo <span class="at">-DAIM_QC_MADNESS</span><span class="op">=</span>ON</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">--build</span> build-madness <span class="at">--target</span> aim_qc_madness <span class="at">-j</span> 8</span></code></pre></div>
 <h1 data-number="3" id="_recommended_aim_workflow"><span class="header-section-number">3</span> Recommended AIM Workflow</h1>
-<p>For the 0.0.1 qualification, supply the native density and its
+<p>For later qualification, supply the native density and its
 derivatives through <code>aim_density_source</code>. Verify pointwise
 values and basin population closure against the independently integrated
 native field. Compare AIM basin populations with MADNESS Mulliken,

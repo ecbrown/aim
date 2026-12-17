@@ -5,7 +5,7 @@
     "MKL_NUM_THREADS": "1",
     "BLIS_NUM_THREADS": "1",
     "VECLIB_MAXIMUM_THREADS": "1",
-    "OMP_NUM_THREADS": "4"
+    "OMP_NUM_THREADS": "32"
   },
   "aim_version": "0.0.1",
   "sha256": {
