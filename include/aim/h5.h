@@ -276,6 +276,23 @@ AIM_API int32_t aim_h5_build_and_store_approx_density(
     const char *h5_path,
     const aim_multipole_approx_density_options *options_opt);
 
+/* Analytical Gaussian density-fitting storage (/basis/auxiliary_density & /approx_density/gaussian_df).
+ * When h5_path has no "#mol_id" suffix and does not yet exist on disk, initializes a standalone
+ * stripped-orbital single_molecule container (without /orbitals or /rdm) for DF-only use. */
+AIM_API int32_t aim_h5_write_gaussian_df(
+    const char *h5_path,
+    const aim_gaussian_df *gdf);
+
+AIM_API aim_gaussian_df *aim_h5_load_gaussian_df(
+    const char *h5_path,
+    int32_t *status_out);
+
+/* Read /aim/eval_mode ("exact", "df_polish", "df_only") and /aim/research_grade (1 or 0) */
+AIM_API int32_t aim_h5_read_eval_mode(
+    const char *h5_path,
+    int32_t *df_mode_out,
+    int32_t *research_grade_out);
+
 AIM_API int32_t aim_h5_write_persistence_tree(
     const char *h5_path,
     int32_t n_peaks,

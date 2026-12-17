@@ -1515,6 +1515,129 @@ int32_t aim_ints_3c(aim_ctx *ctx, const aim_ints *orb, const aim_ints *aux, doub
     return qints_3c(ctx, orb, aux, out, NULL);
 }
 
+typedef struct qints_3c_dms_job {
+    const aim_ints *orb, *aux;
+    const qints_aux *x;
+    int32_t          n_dms;
+    const double    *dms_sym;
+    double          *b_bins;
+    double          *diag_max_bin;
+    int32_t          nbin;
+    int             *fail;
+} qints_3c_dms_job;
+
+static void qints_3c_dms_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    qints_3c_dms_job *jb = (qints_3c_dms_job *)arg;
+    const aim_ints *orb = jb->orb, *aux = jb->aux;
+    size_t n = (size_t)orb->nao, naux = (size_t)aux->nao;
+    size_t b_stride = (size_t)jb->n_dms * naux;
+    for (aim_int bin = begin; bin < end; ++bin) {
+        qints_work w = {0}, wd = {0};
+        if (!qints_work_alloc(&jb->x->tab, jb->x->nab_max, &w) ||
+            (jb->diag_max_bin && !qints_work_alloc(orb, qints_nab_max(orb), &wd))) {
+            jb->fail[bin] = 1;
+            qints_work_free(&w);
+            qints_work_free(&wd);
+            continue;
+        }
+        double *b_loc = jb->b_bins + (size_t)bin * b_stride;
+        double dmax_local = 0.0;
+        for (int32_t pb = (int32_t)bin; pb < orb->npair; pb += jb->nbin) {
+            const qints_pair *bra = &orb->pair[pb];
+            const qints_shell *sa = &orb->sh[bra->A], *sb = &orb->sh[bra->B];
+            double dm_pair_max = 0.0;
+            for (int32_t d = 0; d < jb->n_dms; ++d) {
+                const double *Dd = jb->dms_sym + (size_t)d * n * n;
+                for (int ij = 0; ij < bra->nab; ++ij) {
+                    size_t m = (size_t)sa->ao[ij / sb->nfunc], q = (size_t)sb->ao[ij % sb->nfunc];
+                    if (bra->A == bra->B && m < q) continue;
+                    double v = fabs(Dd[m * n + q]);
+                    if (v > dm_pair_max) dm_pair_max = v;
+                }
+            }
+            if (jb->diag_max_bin) {
+                qints_quartet(orb, bra, bra, 0.0, &wd, wd.out);
+                for (int ij = 0; ij < bra->nab; ++ij) {
+                    size_t m = (size_t)sa->ao[ij / sb->nfunc], q = (size_t)sb->ao[ij % sb->nfunc];
+                    if (bra->A == bra->B && m < q) continue;
+                    double dv = wd.out[(size_t)ij * bra->nab + ij];
+                    if (dv > dmax_local) dmax_local = dv;
+                }
+            }
+            if (dm_pair_max == 0.0) continue;
+            for (int32_t P = 0; P < aux->nsh; ++P) {
+                if (dm_pair_max * bra->Q * jb->x->pair[P].Q < 1e-18) continue;
+                qints_quartet(&jb->x->tab, bra, &jb->x->pair[P], 0.0, &w, w.out);
+                const qints_shell *sp = &aux->sh[P];
+                for (int ij = 0; ij < bra->nab; ++ij) {
+                    size_t m = (size_t)sa->ao[ij / sb->nfunc], q = (size_t)sb->ao[ij % sb->nfunc];
+                    if (bra->A == bra->B && m < q) continue;
+                    double sym = (bra->A == bra->B && m == q) ? 1.0 : 2.0;
+                    for (int32_t d = 0; d < jb->n_dms; ++d) {
+                        double dm_mq = sym * jb->dms_sym[(size_t)d * n * n + m * n + q];
+                        if (dm_mq == 0.0) continue;
+                        double *dst = b_loc + (size_t)d * naux;
+                        const double *wrow = w.out + (size_t)ij * sp->nfunc;
+                        for (int k = 0; k < sp->nfunc; ++k) {
+                            dst[(size_t)sp->ao[k]] += dm_mq * wrow[k];
+                        }
+                    }
+                }
+            }
+        }
+        if (jb->diag_max_bin) jb->diag_max_bin[bin] = dmax_local;
+        qints_work_free(&w);
+        qints_work_free(&wd);
+    }
+}
+
+AIM_INTERNAL int32_t aim_ints_3c_contract_dms(
+    aim_ctx *ctx,
+    const aim_ints *orb,
+    const aim_ints *aux,
+    int32_t n_dms,
+    const double *dms_sym,
+    double *b_out,
+    double *max_pair_diag_out)
+{
+    if (!orb || !aux || n_dms < 1 || !dms_sym || !b_out || orb->pstate || aux->pstate) return AIM_ERR_ARG;
+    qints_aux x;
+    int32_t nbin = (ctx && ctx->n_threads > 1) ? ctx->n_threads : 1;
+    size_t b_stride = (size_t)n_dms * (size_t)aux->nao;
+    if ((size_t)nbin > SIZE_MAX / (b_stride > 0 ? b_stride : 1u) / sizeof(double)) return AIM_ERR_RANGE;
+    double *b_bins = (double *)calloc((size_t)nbin * b_stride, sizeof(double));
+    double *dmax_bin = max_pair_diag_out ? (double *)calloc((size_t)nbin, sizeof(double)) : NULL;
+    int *fail = (int *)calloc((size_t)nbin, sizeof(int));
+    int32_t rc = AIM_ERR_NOMEM;
+    if (b_bins && (!max_pair_diag_out || dmax_bin) && fail && qints_aux_init(orb, aux, &x)) {
+        qints_3c_dms_job jb = {orb, aux, &x, n_dms, dms_sym, b_bins, dmax_bin, nbin, fail};
+        aim_parallel_for(ctx, (aim_int)nbin, qints_3c_dms_worker, &jb);
+        rc = AIM_OK;
+        memset(b_out, 0, b_stride * sizeof(double));
+        for (int32_t bin = 0; bin < nbin; ++bin) {
+            if (fail[bin]) { rc = AIM_ERR_NOMEM; break; }
+            const double *src = b_bins + (size_t)bin * b_stride;
+            for (size_t i = 0; i < b_stride; ++i) b_out[i] += src[i];
+        }
+        if (rc == AIM_OK && max_pair_diag_out) {
+            double dm = 0.0;
+            for (int32_t bin = 0; bin < nbin; ++bin) {
+                if (dmax_bin[bin] > dm) dm = dmax_bin[bin];
+            }
+            *max_pair_diag_out = dm;
+        }
+        qints_aux_free(&x);
+    } else if (fail && b_bins) {
+        qints_aux_free(&x);
+    }
+    free(b_bins);
+    free(dmax_bin);
+    free(fail);
+    return rc;
+}
+
 struct aim_df {
     int32_t nao, nfit;
     double *B;          /* [nao * nao * nfit]: (mu nu | kl) ~ sum_Q B[mu nu Q] B[kl Q] */

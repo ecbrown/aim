@@ -572,6 +572,26 @@ int32_t aim_h5_build_and_store_approx_density(
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_write_gaussian_df(const char *h5_path, const aim_gaussian_df *gdf)
+{
+    if (!h5_path || !*h5_path || !gdf) return AIM_ERR_ARG;
+    return AIM_ERR_UNSUPPORTED;
+}
+
+aim_gaussian_df *aim_h5_load_gaussian_df(const char *h5_path, int32_t *status_out)
+{
+    (void)h5_path;
+    if (status_out) *status_out = AIM_ERR_UNSUPPORTED;
+    return NULL;
+}
+
+int32_t aim_h5_read_eval_mode(const char *h5_path, int32_t *df_mode_out, int32_t *research_grade_out)
+{
+    (void)df_mode_out; (void)research_grade_out;
+    if (!h5_path || !*h5_path) return AIM_ERR_ARG;
+    return AIM_ERR_UNSUPPORTED;
+}
+
 int32_t aim_h5_write_persistence_tree(
     const char *h5_path, int32_t n_peaks, const aim_persistence_peak *peaks,
     const aim_persistence_report *report_opt)

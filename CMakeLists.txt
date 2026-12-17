@@ -708,6 +708,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_cps.c"
   "src/aim_approx_density_build.c"
   "src/aim_approx_density_persistence.c"
+  "src/aim_gaussian_df.c"
   "src/aim_inertia.c"
   "src/aim_state_check.c"
   "src/aim_selector.c"
@@ -1078,6 +1079,7 @@ aim_add_c_test_pair(c_solid_h5 solid_h5 LOCK solid_h5_scratch)
 aim_add_c_test_pair(c_legacy_wall legacy_wall)
 aim_add_c_test_pair(c_observables_aromaticity observables_aromaticity)
 aim_add_c_test_pair(c_h5_workflows h5_workflows LOCK h5_workflows_scratch)
+aim_add_c_test_pair(c_gaussian_df gaussian_df LOCK gaussian_df_scratch)
 aim_add_c_test_pair(c_auto_scf auto_scf)
 aim_add_c_test_pair(c_state_checks state_checks CASES accessor rdm spectral scf scf_gauge scf_ties scf_input)
 set_tests_properties(c_state_checks_accessor c_state_checks_accessor_hosted PROPERTIES RESOURCE_LOCK state_checks_wfx)

@@ -338,74 +338,54 @@ AIM_INTERNAL void aim_eval_density_point_buf(
     int need_grad = order >= 1 && (grad_p || need_hess || need_gkin || need_lap);
     int need_second = order >= 2 && (need_hess || need_lap || need_kkin);
     int32_t ao_order = need_second ? 2 : (need_grad ? 1 : 0);
-    (void)aim_eval_ao_jet(wfn, xyz, ao_order, ao_scratch);
+    int has_occ = 0;
+    for (int32_t i = 0; i < n_no; ++i) {
+        if (wfn->no_occ && wfn->no_occ[i] != 0.0) {
+            has_occ = 1;
+            break;
+        }
+    }
 
     double rho = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
     double hxx = 0.0, hxy = 0.0, hxz = 0.0, hyy = 0.0, hyz = 0.0, hzz = 0.0;
     double g_kin = 0.0, k_kin = 0.0;
-    enum { AIM_MO_BATCH = 32 };
-    double mo_value[AIM_MO_BATCH], mo_value_im[AIM_MO_BATCH];
-    double mo_grad[3 * AIM_MO_BATCH], mo_grad_im[3 * AIM_MO_BATCH];
-    double mo_hess[6 * AIM_MO_BATCH];
-    for (int32_t first = 0; first < n_no; first += AIM_MO_BATCH) {
-        int32_t count = n_no - first;
-        if (count > AIM_MO_BATCH) count = AIM_MO_BATCH;
-        const double *coeff = wfn->no_C + (size_t)first * (size_t)nao;
-        /* Keep the shared value and gradient contractions at fixed matrix shapes across requested derivative orders.
-         * Provider GEMM kernels may round differently when the number of contracted components changes. */
-        aim_density_contract_mo_batch(count, nao, 1, coeff, ao_scratch, mo_value);
-        const double *coeff_im = NULL;
-        if (wfn->mo_C_im) {
-            coeff_im = wfn->mo_C_im + (size_t)first * (size_t)nao;
-            aim_density_contract_mo_batch(count, nao, 1, coeff_im, ao_scratch, mo_value_im);
-        }
-        if (need_grad) {
-            const double *ao_grad = ao_scratch + nao;
-            aim_density_contract_mo_batch(count, nao, 3, coeff, ao_grad, mo_grad);
-            if (coeff_im) aim_density_contract_mo_batch(count, nao, 3, coeff_im, ao_grad, mo_grad_im);
-        }
-        if (need_second) aim_density_contract_mo_batch(count, nao, 6, coeff, ao_scratch + 4u * (size_t)nao, mo_hess);
-        for (int32_t i = 0; i < count; ++i) {
-            double occ = wfn->no_occ[first + i];
-            if (occ == 0.0) continue;
-            double p0 = mo_value[i], px = 0.0, py = 0.0, pz = 0.0;
+    if (has_occ) {
+        (void)aim_eval_ao_jet(wfn, xyz, ao_order, ao_scratch);
+        enum { AIM_MO_BATCH = 32 };
+        double mo_value[AIM_MO_BATCH], mo_value_im[AIM_MO_BATCH];
+        double mo_grad[3 * AIM_MO_BATCH], mo_grad_im[3 * AIM_MO_BATCH];
+        double mo_hess[6 * AIM_MO_BATCH];
+        for (int32_t first = 0; first < n_no; first += AIM_MO_BATCH) {
+            int32_t count = n_no - first;
+            if (count > AIM_MO_BATCH) count = AIM_MO_BATCH;
+            const double *coeff = wfn->no_C + (size_t)first * (size_t)nao;
+            /* Keep the shared value and gradient contractions at fixed matrix shapes across requested derivative orders.
+             * Provider GEMM kernels may round differently when the number of contracted components changes. */
+            aim_density_contract_mo_batch(count, nao, 1, coeff, ao_scratch, mo_value);
+            const double *coeff_im = NULL;
+            if (wfn->mo_C_im) {
+                coeff_im = wfn->mo_C_im + (size_t)first * (size_t)nao;
+                aim_density_contract_mo_batch(count, nao, 1, coeff_im, ao_scratch, mo_value_im);
+            }
             if (need_grad) {
-                px = mo_grad[3 * i]; py = mo_grad[3 * i + 1]; pz = mo_grad[3 * i + 2];
-                if (grad_p) {
-                    gx += 2.0 * occ * p0 * px;
-                    gy += 2.0 * occ * p0 * py;
-                    gz += 2.0 * occ * p0 * pz;
-                }
+                const double *ao_grad = ao_scratch + nao;
+                aim_density_contract_mo_batch(count, nao, 3, coeff, ao_grad, mo_grad);
+                if (coeff_im) aim_density_contract_mo_batch(count, nao, 3, coeff_im, ao_grad, mo_grad_im);
             }
-            if (rho_p) rho += occ * p0 * p0;
-            if (need_gkin) g_kin += 0.5 * occ * (px * px + py * py + pz * pz);
-            if (need_second) {
-                double pxx = mo_hess[6 * i], pxy = mo_hess[6 * i + 1], pxz = mo_hess[6 * i + 2];
-                double pyy = mo_hess[6 * i + 3], pyz = mo_hess[6 * i + 4], pzz = mo_hess[6 * i + 5];
-                if (need_kkin) k_kin += -0.5 * occ * p0 * (pxx + pyy + pzz);
-                if (need_hess) {
-                    hxx += 2.0 * occ * (px * px + p0 * pxx);
-                    hxy += 2.0 * occ * (px * py + p0 * pxy);
-                    hxz += 2.0 * occ * (px * pz + p0 * pxz);
-                    hyy += 2.0 * occ * (py * py + p0 * pyy);
-                    hyz += 2.0 * occ * (py * pz + p0 * pyz);
-                    hzz += 2.0 * occ * (pz * pz + p0 * pzz);
-                }
-            }
-        }
-        if (coeff_im) {
-            if (need_second) aim_density_contract_mo_batch(count, nao, 6, coeff_im, ao_scratch + 4u * (size_t)nao, mo_hess);
+            if (need_second) aim_density_contract_mo_batch(count, nao, 6, coeff, ao_scratch + 4u * (size_t)nao, mo_hess);
             for (int32_t i = 0; i < count; ++i) {
                 double occ = wfn->no_occ[first + i];
                 if (occ == 0.0) continue;
-                double p0 = mo_value_im[i], px = 0.0, py = 0.0, pz = 0.0;
-                if (need_grad) { px = mo_grad_im[3 * i]; py = mo_grad_im[3 * i + 1]; pz = mo_grad_im[3 * i + 2]; }
-                if (rho_p) rho += occ * p0 * p0;
-                if (grad_p) {
-                    gx += 2.0 * occ * p0 * px;
-                    gy += 2.0 * occ * p0 * py;
-                    gz += 2.0 * occ * p0 * pz;
+                double p0 = mo_value[i], px = 0.0, py = 0.0, pz = 0.0;
+                if (need_grad) {
+                    px = mo_grad[3 * i]; py = mo_grad[3 * i + 1]; pz = mo_grad[3 * i + 2];
+                    if (grad_p) {
+                        gx += 2.0 * occ * p0 * px;
+                        gy += 2.0 * occ * p0 * py;
+                        gz += 2.0 * occ * p0 * pz;
+                    }
                 }
+                if (rho_p) rho += occ * p0 * p0;
                 if (need_gkin) g_kin += 0.5 * occ * (px * px + py * py + pz * pz);
                 if (need_second) {
                     double pxx = mo_hess[6 * i], pxy = mo_hess[6 * i + 1], pxz = mo_hess[6 * i + 2];
@@ -421,17 +401,75 @@ AIM_INTERNAL void aim_eval_density_point_buf(
                     }
                 }
             }
+            if (coeff_im) {
+                if (need_second) aim_density_contract_mo_batch(count, nao, 6, coeff_im, ao_scratch + 4u * (size_t)nao, mo_hess);
+                for (int32_t i = 0; i < count; ++i) {
+                    double occ = wfn->no_occ[first + i];
+                    if (occ == 0.0) continue;
+                    double p0 = mo_value_im[i], px = 0.0, py = 0.0, pz = 0.0;
+                    if (need_grad) { px = mo_grad_im[3 * i]; py = mo_grad_im[3 * i + 1]; pz = mo_grad_im[3 * i + 2]; }
+                    if (rho_p) rho += occ * p0 * p0;
+                    if (grad_p) {
+                        gx += 2.0 * occ * p0 * px;
+                        gy += 2.0 * occ * p0 * py;
+                        gz += 2.0 * occ * p0 * pz;
+                    }
+                    if (need_gkin) g_kin += 0.5 * occ * (px * px + py * py + pz * pz);
+                    if (need_second) {
+                        double pxx = mo_hess[6 * i], pxy = mo_hess[6 * i + 1], pxz = mo_hess[6 * i + 2];
+                        double pyy = mo_hess[6 * i + 3], pyz = mo_hess[6 * i + 4], pzz = mo_hess[6 * i + 5];
+                        if (need_kkin) k_kin += -0.5 * occ * p0 * (pxx + pyy + pzz);
+                        if (need_hess) {
+                            hxx += 2.0 * occ * (px * px + p0 * pxx);
+                            hxy += 2.0 * occ * (px * py + p0 * pxy);
+                            hxz += 2.0 * occ * (px * pz + p0 * pxz);
+                            hyy += 2.0 * occ * (py * py + p0 * pyy);
+                            hyz += 2.0 * occ * (py * pz + p0 * pyz);
+                            hzz += 2.0 * occ * (pz * pz + p0 * pzz);
+                        }
+                    }
+                }
+            }
         }
     }
 
     /* Add <EDF> inner-shell core electron density terms when present (ECP core restoration) */
     if (wfn->n_edf > 0 && wfn->edf_terms) {
         double jx[3] = {0.0}, jy[3] = {0.0}, jz[3] = {0.0};
+        double pwx[AIM_JET_SHARED_KMAX + 1] = {1.0};
+        double pwy[AIM_JET_SHARED_KMAX + 1] = {1.0};
+        double pwz[AIM_JET_SHARED_KMAX + 1] = {1.0};
+        int npwx = 0, npwy = 0, npwz = 0;
+        double prev_cx = NAN, prev_cy = NAN, prev_cz = NAN, prev_a = -1.0;
+        double dx = 0.0, dy = 0.0, dz = 0.0, ex = 0.0, ey = 0.0, ez = 0.0;
+        int skip_shell = 0;
         for (int32_t k = 0; k < wfn->n_edf; ++k) {
             const aim_edf_term *et = &wfn->edf_terms[k];
-            aim_monom_jet1d(et->exp_xyz[0], et->alpha, xyz[0] - et->center[0], ao_order, jx);
-            aim_monom_jet1d(et->exp_xyz[1], et->alpha, xyz[1] - et->center[1], ao_order, jy);
-            aim_monom_jet1d(et->exp_xyz[2], et->alpha, xyz[2] - et->center[2], ao_order, jz);
+            if (et->alpha != prev_a || et->center[0] != prev_cx ||
+                et->center[1] != prev_cy || et->center[2] != prev_cz) {
+                prev_a = et->alpha;
+                prev_cx = et->center[0];
+                prev_cy = et->center[1];
+                prev_cz = et->center[2];
+                dx = xyz[0] - prev_cx;
+                dy = xyz[1] - prev_cy;
+                dz = xyz[2] - prev_cz;
+                if (prev_a * (dx * dx + dy * dy + dz * dz) > 60.0) {
+                    skip_shell = 1;
+                    continue;
+                }
+                ex = exp(-prev_a * dx * dx);
+                ey = exp(-prev_a * dy * dy);
+                ez = exp(-prev_a * dz * dz);
+                skip_shell = (ex == 0.0 || ey == 0.0 || ez == 0.0);
+                npwx = npwy = npwz = 0;
+                if (skip_shell) continue;
+            } else if (skip_shell) {
+                continue;
+            }
+            aim_shell_factor_jet(et->exp_xyz[0], prev_a, ao_order, dx, ex, pwx, &npwx, jx);
+            aim_shell_factor_jet(et->exp_xyz[1], prev_a, ao_order, dy, ey, pwy, &npwy, jy);
+            aim_shell_factor_jet(et->exp_xyz[2], prev_a, ao_order, dz, ez, pwz, &npwz, jz);
             double cf = et->coeff;
             if (rho_p) rho += cf * jx[0] * jy[0] * jz[0];
             if (grad_p) {
@@ -1502,7 +1540,7 @@ AIM_INTERNAL void aim_eval_wfn_iqa_potentials_point(
     int32_t *nz_heap = NULL;
     int32_t nnz = aim_collect_nz_ao(chi, nao, nz_stack, &nz_heap, NULL);
     const int32_t *nz = nz_heap ? nz_heap : nz_stack;
-    if (nnz == 0) {
+    if (nnz == 0 && !(wfn->n_edf > 0 && wfn->edf_terms)) {
         free(nz_heap);
         if (rho_out) *rho_out = 0.0;
         if (vne_out) *vne_out = 0.0;
@@ -1523,7 +1561,7 @@ AIM_INTERNAL void aim_eval_wfn_iqa_potentials_point(
     }
 
     double v_xc = 0.0;
-    if (wfn->xc_is_det_exchange && wfn->xc_det_mode_a && wfn->xc_det_mode_b && wfn->n_no > 0) {
+    if (nnz > 0 && wfn->xc_is_det_exchange && wfn->xc_det_mode_a && wfn->xc_det_mode_b && wfn->n_no > 0) {
         double pr_stack[256], pi_stack[256];
         double *pr_heap = (wfn->n_no > 256) ? (double *)calloc((size_t)wfn->n_no, sizeof(double)) : NULL;
         double *pi_heap = (wfn->mo_C_im && wfn->n_no > 256)
@@ -1572,9 +1610,23 @@ AIM_INTERNAL void aim_eval_wfn_iqa_potentials_point(
         }
         free(pr_heap);
         free(pi_heap);
-    } else {
+    } else if (nnz > 0) {
         rho = aim_eval_rho_from_chi_nz(wfn, chi, nz, nnz);
         v_xc = aim_eval_xc_r1_or_dense_vxc(wfn, chi, nz, nnz, p_loc, NULL, NULL, NULL, 0.0, 0.0, 0.0);
+    }
+    if (wfn->n_edf > 0 && wfn->edf_terms) {
+        double jx[3], jy[3], jz[3];
+        for (int32_t k = 0; k < wfn->n_edf; ++k) {
+            const aim_edf_term *et = &wfn->edf_terms[k];
+            double dx = pt[0] - et->center[0];
+            double dy = pt[1] - et->center[1];
+            double dz = pt[2] - et->center[2];
+            if (et->alpha * (dx * dx + dy * dy + dz * dz) > 60.0) continue;
+            aim_monom_jet1d(et->exp_xyz[0], et->alpha, dx, 0, jx);
+            aim_monom_jet1d(et->exp_xyz[1], et->alpha, dy, 0, jy);
+            aim_monom_jet1d(et->exp_xyz[2], et->alpha, dz, 0, jz);
+            rho += et->coeff * jx[0] * jy[0] * jz[0];
+        }
     }
 
     free(nz_heap);
@@ -1599,14 +1651,28 @@ AIM_INTERNAL void aim_eval_wfn_iqa_rho_vne_point(
     double mc2 = 0.0;
     int32_t nnz = aim_collect_nz_ao(ao_scratch, nao, nz_stack, &nz_heap, &mc2);
     const int32_t *nz = nz_heap ? nz_heap : nz_stack;
-    if (nnz == 0) {
+    if (nnz == 0 && !(wfn->n_edf > 0 && wfn->edf_terms)) {
         free(nz_heap);
         if (rho_out) *rho_out = 0.0;
         if (vne_out) *vne_out = 0.0;
         if (max_chi2_out) *max_chi2_out = 0.0;
         return;
     }
-    double rho = aim_eval_rho_from_chi_nz(wfn, ao_scratch, nz, nnz);
+    double rho = (nnz > 0) ? aim_eval_rho_from_chi_nz(wfn, ao_scratch, nz, nnz) : 0.0;
+    if (wfn->n_edf > 0 && wfn->edf_terms) {
+        double jx[3], jy[3], jz[3];
+        for (int32_t k = 0; k < wfn->n_edf; ++k) {
+            const aim_edf_term *et = &wfn->edf_terms[k];
+            double dx = pt[0] - et->center[0];
+            double dy = pt[1] - et->center[1];
+            double dz = pt[2] - et->center[2];
+            if (et->alpha * (dx * dx + dy * dy + dz * dz) > 60.0) continue;
+            aim_monom_jet1d(et->exp_xyz[0], et->alpha, dx, 0, jx);
+            aim_monom_jet1d(et->exp_xyz[1], et->alpha, dy, 0, jy);
+            aim_monom_jet1d(et->exp_xyz[2], et->alpha, dz, 0, jz);
+            rho += et->coeff * jx[0] * jy[0] * jz[0];
+        }
+    }
     free(nz_heap);
     double phi_nuc = 0.0;
     for (int32_t c = 0; c < wfn->n_atoms; ++c) {

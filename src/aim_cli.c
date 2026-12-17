@@ -230,15 +230,15 @@ static void print_usage(FILE *fp)
             "Usage:\n"
             "  %s --version\n"
             "  %s run [<input.wfx|input.h5|mol.xyz>] [--in ...] [--h5|--aimh5|--aim_h5|--wfx [out]]\n"
-            "     [--selector <rho|f_of_rho|J0_space>]\n"
+            "     [--df exact|polish|only|cartoon|off] [--cartoon] [--selector <rho|f_of_rho|J0_space>]\n"
             "     [--diagnostic <noether_current|ehrenfest_force|ias_current_flux>] [--diagnostic-boundary <stationary|moving>]\n"
             "     [--iqa off|on|auto] [--ints 0|1|2] [--cpus N|--threads N|-j N] [-q|--quiet] [--json <summary.json>]\n"
             "  %s compute <seed.wfx|mol.xyz> [--driver internal] [--cpus N] [--graph-only] [--aimh5|--h5|--wfx|--json <out>]\n"
             "  %s inspect <path.aimh5|path.wfx|path.json|mol.xyz>\n"
             "  %s graph <path.aimh5|path.h5> [--cpus N]\n"
             "  %s refine <path.aimh5|path.h5> [--basins 1,2] [--finer|--coarser|--scale S] [--c1] [--iqa off|on|auto] [--cpus N]\n"
-            "  %s grid <path.aimh5|path.h5> --field <rho|laplacian|negative_laplacian|grad_norm|elf|dori|esp|no_1> [--spacing h] [--name g] [--cube out.cube]\n"
-            "  %s scene <path> --format <js|json|svg|u3d> --out <file> [--title <title>]\n"
+            "  %s grid <path.aimh5|path.h5> --field <rho|laplacian|negative_laplacian|grad_norm|elf|dori|esp|no_1> [--spacing h] [--name g] [--cube out.cube] [--df ...] [--cartoon]\n"
+            "  %s scene <path> --format <js|json|svg|u3d> --out <file> [--title <title>] [--df exact|polish|only|cartoon|off] [--cartoon]\n"
             "  %s convert <src> <dst>\n"
             "  %s bundle <out.h5> <title> <mol_id> <in.wfx> <iqa_0_1_2> <ints_0_1_2> [...]\n"
             "  %s verify [--audit] <path.aimh5[#mol]|path.wfx|container.json>\n"
@@ -387,7 +387,34 @@ typedef struct aim_cli_summary {
     double  sum_K;
     double  sum_E_IQA;
     double  wall_sec;
+    int32_t eval_mode;
+    int32_t research_grade;
 } aim_cli_summary;
+
+static const char *cli_eval_mode_str(int32_t eval_mode)
+{
+    if (eval_mode == AIM_DF_MODE_ONLY) return "df_only";
+    if (eval_mode == AIM_DF_MODE_EXACT) return "exact";
+    return "df_polish";
+}
+
+static int parse_df_mode_arg(const char *s, int32_t *mode_out)
+{
+    if (!s || !mode_out) return 0;
+    if (strcmp(s, "exact") == 0 || strcmp(s, "off") == 0 || strcmp(s, "none") == 0) {
+        *mode_out = AIM_DF_MODE_EXACT;
+        return 1;
+    }
+    if (strcmp(s, "polish") == 0 || strcmp(s, "df_polish") == 0) {
+        *mode_out = AIM_DF_MODE_POLISH;
+        return 1;
+    }
+    if (strcmp(s, "only") == 0 || strcmp(s, "df_only") == 0 || strcmp(s, "cartoon") == 0) {
+        *mode_out = AIM_DF_MODE_ONLY;
+        return 1;
+    }
+    return 0;
+}
 
 static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *sum)
 {
@@ -395,6 +422,8 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
     sum->run_rc = run_rc;
     sum->sum_E_IQA = NAN;
     sum->wall_sec = NAN;
+    sum->eval_mode = AIM_DF_MODE_EXACT;
+    sum->research_grade = 1;
 
     if (!aim_is_h5_file(spec)) return AIM_ERR_IO;
     if (aim_h5_get_file_libver(spec, &sum->lv_lo, &sum->lv_hi) != AIM_OK ||
@@ -486,7 +515,14 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
     if (mad && mad_st == AIM_OK) {
         sum->has_approx_density = 1;
         aim_multipole_approx_density_destroy(mad);
+    } else {
+        aim_gaussian_df *gdf = aim_h5_load_gaussian_df(spec, NULL);
+        if (gdf) {
+            sum->has_approx_density = 1;
+            aim_gaussian_df_destroy(gdf);
+        }
     }
+    (void)aim_h5_read_eval_mode(spec, &sum->eval_mode, &sum->research_grade);
 
     double ecore = NAN;
     if (aim_h5_read_core_energy(spec, &ecore) == AIM_OK) sum->has_integrals = 1;
@@ -610,6 +646,8 @@ static int write_run_json(
     fprintf(fp, "  \"n_path_points\": %d,\n", (int)s->n_path_points);
     fprintf(fp, "  \"has_approx_density\": %d,\n", (int)s->has_approx_density);
     fprintf(fp, "  \"has_integrals\": %d,\n", (int)s->has_integrals);
+    fputs("  \"eval_mode\": ", fp); write_json_str(fp, cli_eval_mode_str(s->eval_mode)); fputs(",\n", fp);
+    fprintf(fp, "  \"research_grade\": %d,\n", (int)s->research_grade);
     fputs("  \"wall_sec\": ", fp); write_json_f64(fp, s->wall_sec); fputs("\n", fp);
     fputs("}\n", fp);
 
@@ -951,6 +989,7 @@ static int cmd_run(int argc, char **argv)
     uint32_t diagnostics = 0;
     int32_t diagnostic_boundary = AIM_DIAGNOSTIC_BOUNDARY_UNSPECIFIED;
     int suppress_cost = env_caps.quiet;
+    int32_t df_mode = -1;
 
     int want_h5 = 0;
     int want_wfx = 0;
@@ -1043,6 +1082,18 @@ static int cmd_run(int argc, char **argv)
             }
         } else if (strcmp(arg, "--ints") == 0 && i + 1 < argc) {
             if (!cli_parse_count(argv[++i], &ints_mode) || ints_mode > 2) return 2;
+        } else if (strcmp(arg, "--df") == 0 && i + 1 < argc) {
+            if (!parse_df_mode_arg(argv[++i], &df_mode)) {
+                fprintf(stderr, "ERROR: invalid --df mode (expected exact|polish|only|cartoon|off)\n");
+                return 2;
+            }
+        } else if (strncmp(arg, "--df=", 5) == 0) {
+            if (!parse_df_mode_arg(arg + 5, &df_mode)) {
+                fprintf(stderr, "ERROR: invalid --df mode (expected exact|polish|only|cartoon|off)\n");
+                return 2;
+            }
+        } else if (strcmp(arg, "--cartoon") == 0) {
+            df_mode = AIM_DF_MODE_ONLY;
         } else if ((strcmp(arg, "--threads") == 0 || strcmp(arg, "--cpus") == 0 || strcmp(arg, "-j") == 0) &&
                    i + 1 < argc) {
             if (!cli_parse_count(argv[++i], &n_threads)) return 2;
@@ -1244,6 +1295,11 @@ static int cmd_run(int argc, char **argv)
         if (cleanup_temp_h5) (void)remove(temp_h5_buf);
         return 1;
     }
+    if (df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
+        if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+        aim_ctx_destroy(ctx);
+        return 2;
+    }
 
     cli_progress_state prog;
     cli_progress_init(&prog, prog_mode, show_eta);
@@ -1327,6 +1383,11 @@ static int cmd_run(int argc, char **argv)
     putchar('\n');
     if (diagnostics) printf("DIAGNOSTICS %s group=/aim/diagnostics components=%u\n", out_h5, (unsigned)diagnostics);
     print_mol_line("root", &sum);
+    if (sum.eval_mode == AIM_DF_MODE_ONLY || sum.research_grade == 0) {
+        fprintf(stderr,
+                "NOTICE [CARTOON MODE]: eval_mode=df_only research_grade=0 (pure Gaussian DF; excluded from --audit/--qc-energy).\n");
+        fflush(stderr);
+    }
 
     if (json_path && *json_path) {
         rc = write_run_json(json_path, in_wfx, in_h5, cleanup_temp_h5 ? NULL : out_h5, out_wfx,
@@ -1576,6 +1637,11 @@ static int cli_verify_one(const char *spec, const char *label, int audit, const 
     }
     print_mol_line(label, &sum);
     if (!audit) return 0;
+    if (sum.eval_mode == AIM_DF_MODE_ONLY || sum.research_grade == 0) {
+        printf("  AUDIT %s eval_mode=%s research_grade=%d reason=non_research_df_only status=failed\n",
+               label, cli_eval_mode_str(sum.eval_mode), (int)sum.research_grade);
+        return 1;
+    }
 
     aim_wfn *wfn = NULL;
     aim_wfx_4c_density *d = NULL;
@@ -2245,6 +2311,7 @@ static int cmd_grid(int argc, char **argv)
     const char *cube = NULL;
     double spacing = 0.5;
     int32_t cpus = 0;
+    int32_t df_mode = -1;
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--field") == 0 && i + 1 < argc) field = argv[++i];
         else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) gname = argv[++i];
@@ -2252,10 +2319,23 @@ static int cmd_grid(int argc, char **argv)
         else if (strcmp(argv[i], "--spacing") == 0 && i + 1 < argc) {
             if (!cli_parse_real(argv[++i], &spacing) || spacing <= 0.0) return 2;
         }
+        else if (strcmp(argv[i], "--df") == 0 && i + 1 < argc) {
+            if (!parse_df_mode_arg(argv[++i], &df_mode)) return 2;
+        }
+        else if (strncmp(argv[i], "--df=", 5) == 0) {
+            if (!parse_df_mode_arg(argv[i] + 5, &df_mode)) return 2;
+        }
+        else if (strcmp(argv[i], "--cartoon") == 0) {
+            df_mode = AIM_DF_MODE_ONLY;
+        }
         else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "-j") == 0) && i + 1 < argc) { if (!cli_parse_count(argv[++i], &cpus)) return 2; }
         else return 2;
     }
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    if (ctx && df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
+        aim_ctx_destroy(ctx);
+        return 2;
+    }
     int32_t rc = aim_h5_generate_grid(ctx, argv[2], gname, field, spacing, cube);
     aim_ctx_destroy(ctx);
     if (rc != AIM_OK) {
@@ -2746,18 +2826,26 @@ static int cmd_magnetic(int argc, char **argv)
 static int cmd_scene(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "Usage: %s scene <path> [--format js|json|svg|u3d] [--out file] [--title title]\n", AIM_CLI_NAME);
+        fprintf(stderr, "Usage: %s scene <path> [--format js|json|svg|u3d] [--out file] [--title title] [--df exact|polish|only|cartoon|off] [--cartoon]\n", AIM_CLI_NAME);
         return 2;
     }
     const char *in_path = argv[2];
     const char *fmt = "json";
     const char *out_path = NULL;
     const char *title = NULL;
+    int32_t df_mode = -1;
     char out_buf[2048];
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) fmt = argv[++i];
         else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out_path = argv[++i];
         else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) title = argv[++i];
+        else if (strcmp(argv[i], "--df") == 0 && i + 1 < argc) {
+            if (!parse_df_mode_arg(argv[++i], &df_mode)) return 2;
+        }
+        else if (strncmp(argv[i], "--df=", 5) == 0) {
+            if (!parse_df_mode_arg(argv[i] + 5, &df_mode)) return 2;
+        }
+        else if (strcmp(argv[i], "--cartoon") == 0) df_mode = AIM_DF_MODE_ONLY;
         else return 2;
     }
     if (strcmp(fmt, "json") && strcmp(fmt, "js") && strcmp(fmt, "svg") && strcmp(fmt, "u3d")) return 2;
@@ -2767,15 +2855,36 @@ static int cmd_scene(int argc, char **argv)
         out_path = out_buf;
     }
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
+    if (ctx && df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
+        aim_ctx_destroy(ctx);
+        return 2;
+    }
     aim_wfn *wfn = cli_load_any_wfn(ctx, in_path);
-    if (!ctx || !wfn) {
+    aim_gaussian_df *gdf = NULL;
+    const aim_wfn *eval_wfn = wfn;
+    if (!wfn && ctx && is_h5_path_like(in_path)) {
+        gdf = aim_h5_load_gaussian_df(in_path, NULL);
+        if (gdf) {
+            if (df_mode >= 0 && df_mode != AIM_DF_MODE_ONLY) {
+                aim_gaussian_df_destroy(gdf);
+                aim_ctx_destroy(ctx);
+                fprintf(stderr, "ERROR: stripped DF container %s requires --df only/--cartoon\n", in_path);
+                return 1;
+            }
+            (void)aim_ctx_set_df_mode(ctx, AIM_DF_MODE_ONLY);
+            eval_wfn = aim_gaussian_df_cartoon_wfn(gdf);
+        }
+    }
+    if (!ctx || !eval_wfn) {
+        aim_gaussian_df_destroy(gdf);
         if (wfn) aim_wfn_destroy(wfn);
         if (ctx) aim_ctx_destroy(ctx);
         fprintf(stderr, "ERROR: failed to load %s for scene export\n", in_path);
         return 1;
     }
     aim_scene sc;
-    int32_t rc = aim_scene_build(ctx, wfn, in_path, AIM_SCENE_ALL, &sc);
+    int32_t rc = aim_scene_build(ctx, eval_wfn, in_path, AIM_SCENE_ALL, &sc);
+    aim_gaussian_df_destroy(gdf);
     aim_wfn_destroy(wfn);
     aim_ctx_destroy(ctx);
     if (rc == AIM_OK && title) {

@@ -440,22 +440,86 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
         }
     }
 
-    if (!flags && nat > 0) {
-        return AIM_OK;
+    const int32_t is_cartoon_wfn = (wfn->n_no == 1 && wfn->no_occ && wfn->no_occ[0] == 0.0 && wfn->n_edf > 0);
+    const int32_t req_df_mode = aim_ctx_df_mode(ctx);
+    const int32_t exp_df_mode = aim_ctx_df_mode_is_explicit(ctx);
+    int32_t eff_df_mode = is_cartoon_wfn ? AIM_DF_MODE_ONLY : req_df_mode;
+    if (!is_cartoon_wfn && eff_df_mode == AIM_DF_MODE_POLISH && !exp_df_mode && wfn->nao < 64) {
+        eff_df_mode = AIM_DF_MODE_EXACT;
     }
+    aim_gaussian_df *gdf = NULL;
+    const aim_wfn *eval_wfn = wfn;
     aim_cp *searched = NULL;
     int32_t status = AIM_OK;
+    if (!is_cartoon_wfn && (eff_df_mode == AIM_DF_MODE_ONLY || eff_df_mode == AIM_DF_MODE_POLISH)) {
+        gdf = aim_gaussian_df_build_wfn(ctx, wfn, NULL, NULL, NULL, &status);
+        if (!gdf) {
+            if (eff_df_mode == AIM_DF_MODE_ONLY) {
+                aim_scene_free(out);
+                return (status != AIM_OK) ? status : AIM_ERR_NOMEM;
+            }
+            eff_df_mode = AIM_DF_MODE_EXACT;
+            status = AIM_OK;
+        }
+    }
+    if (eff_df_mode == AIM_DF_MODE_ONLY && gdf) {
+        eval_wfn = aim_gaussian_df_cartoon_wfn(gdf);
+    }
+    out->eval_mode = eff_df_mode;
+
+    if (!flags && nat > 0) {
+        aim_gaussian_df_destroy(gdf);
+        return AIM_OK;
+    }
     if (!cps && (flags & (AIM_SCENE_INCLUDE_CPS | AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_IAS))) {
         int32_t max_cps = (nat * 16 > 64) ? (nat * 16) : 64;
         searched = calloc((size_t)max_cps, sizeof(*searched));
         aim_cp_search_report rep = {0};
         aim_cp_search_options cp_opt = {.rho_floor = 1e-6, .box_margin = 5.0, .max_rounds = 2};
-        status = searched ? aim_search_critical_points(ctx, wfn, &cp_opt, max_cps, searched, &rep) : AIM_ERR_NOMEM;
+        if (!searched) {
+            status = AIM_ERR_NOMEM;
+        } else if (eff_df_mode == AIM_DF_MODE_POLISH && gdf && !is_cartoon_wfn) {
+            const aim_wfn *cw = aim_gaussian_df_cartoon_wfn(gdf);
+            aim_cp *df_cps = cw ? calloc((size_t)max_cps, sizeof(*df_cps)) : NULL;
+            double *seeds = NULL;
+            int32_t n_seeds = 0;
+            if (df_cps) {
+                aim_cp_search_report df_rep = {0};
+                (void)aim_search_critical_points(ctx, cw, &cp_opt, max_cps, df_cps, &df_rep);
+                if (df_rep.n_written > 0) {
+                    seeds = (double *)malloc(3u * (size_t)df_rep.n_written * sizeof(double));
+                    if (seeds) {
+                        for (int32_t k = 0; k < df_rep.n_written; ++k) {
+                            memcpy(seeds + 3 * k, df_cps[k].xyz, 3u * sizeof(double));
+                        }
+                        n_seeds = df_rep.n_written;
+                    }
+                }
+                free(df_cps);
+            }
+            aim_density_source wsrc = {0};
+            wsrc.eval = aim_scene_wfn_source_eval;
+            wsrc.user = (void *)eval_wfn;
+            wsrc.n_scratch = 0;
+            wsrc.n_centers = nat;
+            wsrc.center_xyz = out->atom_xyz;
+            wsrc.n_extra_seeds = n_seeds;
+            wsrc.extra_seed_xyz = seeds;
+            status = aim_search_critical_points_source(ctx, &wsrc, &cp_opt, max_cps, searched, &rep);
+            free(seeds);
+        } else {
+            status = aim_search_critical_points(ctx, eval_wfn, &cp_opt, max_cps, searched, &rep);
+        }
         cps = searched;
         n_cps = rep.n_written;
+        if (eff_df_mode == AIM_DF_MODE_ONLY && status == AIM_ERR_CONVERGE &&
+            n_cps > 0 && (rep.status_flags & AIM_CPS_SOURCE_FAILED) == 0) {
+            status = AIM_OK;
+        }
     }
     if (status != AIM_OK) {
         free(searched);
+        aim_gaussian_df_destroy(gdf);
         aim_scene_free(out);
         return status;
     }
@@ -498,9 +562,14 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
                 continue;
             }
             int32_t ap = -1, am = -1;
-            int32_t np = aim_trace_bond_path(wfn, cps[i].xyz, 1, 0.04, 512, pts_p, &ap);
-            int32_t nm = aim_trace_bond_path(wfn, cps[i].xyz, -1, 0.04, 512, pts_m, &am);
+            int32_t np = aim_trace_bond_path(eval_wfn, cps[i].xyz, 1, 0.04, 512, pts_p, &ap);
+            int32_t nm = aim_trace_bond_path(eval_wfn, cps[i].xyz, -1, 0.04, 512, pts_m, &am);
             if (np < 0 || nm < 0) {
+                if (eff_df_mode == AIM_DF_MODE_ONLY &&
+                    (np >= 0 || np == AIM_ERR_CONVERGE) &&
+                    (nm >= 0 || nm == AIM_ERR_CONVERGE)) {
+                    continue;
+                }
                 status = np < 0 ? np : nm;
                 break;
             }
@@ -555,7 +624,7 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
                     memcpy(tr + 3 * np, p, 3u * sizeof(double));
                     ++np;
                     double jet[10] = {0.0};
-                    status = aim_eval_density_jet(wfn, p, 1, jet, NULL, NULL, NULL);
+                    status = aim_eval_density_jet(eval_wfn, p, 1, jet, NULL, NULL, NULL);
                     if (status != AIM_OK && status != AIM_ERR_PRECISION) {
                         goto finish_scene;
                     }
@@ -588,7 +657,7 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
         aim_density_source src;
         memset(&src, 0, sizeof(src));
         src.eval = aim_scene_wfn_source_eval;
-        src.user = (void *)wfn;
+        src.user = (void *)eval_wfn;
         src.n_scratch = 0;
         src.n_centers = nat;
         src.center_xyz = out->atom_xyz;
@@ -670,6 +739,10 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
                 status = AIM_ERR_CONVERGE;
             }
             aim_ias_patch_geometry_free(&geom);
+            if (status == AIM_ERR_CONVERGE && eff_df_mode == AIM_DF_MODE_ONLY) {
+                status = AIM_OK;
+                continue;
+            }
             if (status != AIM_OK) {
                 goto finish_scene;
             }
@@ -677,7 +750,7 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
     }
 
     if (flags & AIM_SCENE_INCLUDE_CONTOURS) {
-        status = aim_scene_add_contours(out, wfn);
+        status = aim_scene_add_contours(out, eval_wfn);
         if (status != AIM_OK) {
             goto finish_scene;
         }
@@ -693,6 +766,7 @@ finish_scene:
     free(bcp_b);
     free(bcp_idx);
     free(searched);
+    aim_gaussian_df_destroy(gdf);
     if (status != AIM_OK) {
         aim_scene_free(out);
     }
@@ -725,6 +799,7 @@ static int aim_scene_xyz_in_bounds(const aim_scene *sc, const double *xyz, size_
 static int aim_scene_valid(const aim_scene *sc)
 {
     if (!sc || !memchr(sc->title, 0, sizeof(sc->title)) || !aim_scene_utf8(sc->title) ||
+        sc->eval_mode < AIM_DF_MODE_POLISH || sc->eval_mode > AIM_DF_MODE_ONLY ||
         !aim_all_finite(sc->bounds_min, 3) || !aim_all_finite(sc->bounds_max, 3) || sc->n_atoms < 0 ||
         sc->n_atoms > INT32_MAX / 3 || sc->n_cps < 0 || sc->n_lines < 0 || sc->n_meshes < 0 ||
         sc->total_line_pts < 0 || sc->total_line_pts > INT32_MAX / 3 ||
@@ -832,10 +907,20 @@ static void aim_scene_vec_json(FILE *fp, const double *v)
     fputc(']', fp);
 }
 
+static const char *aim_scene_eval_mode_str(int32_t eval_mode)
+{
+    if (eval_mode == AIM_DF_MODE_ONLY) return "df_only";
+    if (eval_mode == AIM_DF_MODE_EXACT) return "exact";
+    return "df_polish";
+}
+
 static void aim_write_scene_json_body(FILE *fp, const aim_scene *sc, int web_camera)
 {
+    const char *emode = aim_scene_eval_mode_str(sc->eval_mode);
+    int rgrade = (sc->eval_mode != AIM_DF_MODE_ONLY) ? 1 : 0;
     fputs("{\n  \"title\": ", fp);
     aim_scene_write_json_string(fp, sc->title);
+    fprintf(fp, ",\n  \"eval_mode\": \"%s\",\n  \"research_grade\": %d", emode, rgrade);
     fputs(",\n  \"bounds_min\":", fp);
     aim_scene_vec_json(fp, sc->bounds_min);
     fputs(",\n  \"bounds_max\":", fp);
@@ -1019,10 +1104,11 @@ int32_t aim_scene_export_svg(const aim_scene *sc, const char *out_path)
     if (!fp) {
         return AIM_ERR_IO;
     }
-    fputs("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 520 520\" width=\"520\" height=\"520\">\n"
-          "<rect width=\"520\" height=\"520\" fill=\"#faf9f5\"/>\n"
-          "<text x=\"16\" y=\"24\" font-family=\"serif\" font-size=\"14\">",
-          fp);
+    fprintf(fp,
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" data-eval-mode=\"%s\" data-research-grade=\"%d\" viewBox=\"0 0 520 520\" width=\"520\" height=\"520\">\n"
+            "<rect width=\"520\" height=\"520\" fill=\"#faf9f5\"/>\n"
+            "<text x=\"16\" y=\"24\" font-family=\"serif\" font-size=\"14\">",
+            aim_scene_eval_mode_str(sc->eval_mode), (sc->eval_mode != AIM_DF_MODE_ONLY) ? 1 : 0);
     for (const unsigned char *p = (const unsigned char *)sc->title; *p; ++p) {
         if (p[0] == 0xef && p[1] == 0xbf && (p[2] == 0xbe || p[2] == 0xbf)) {
             fputs("&#xfffd;", fp);

@@ -167,6 +167,26 @@ int32_t aim_ctx_set_basin_guide(aim_ctx *ctx, const aim_density_source *guide)
     return AIM_OK;
 }
 
+int32_t aim_ctx_set_df_mode(aim_ctx *ctx, int32_t df_mode)
+{
+    if (!ctx || df_mode < AIM_DF_MODE_POLISH || df_mode > AIM_DF_MODE_ONLY) {
+        return AIM_ERR_ARG;
+    }
+    ctx->df_mode = df_mode;
+    ctx->df_mode_explicit = 1;
+    return AIM_OK;
+}
+
+int32_t aim_ctx_df_mode(const aim_ctx *ctx)
+{
+    return ctx ? ctx->df_mode : AIM_DF_MODE_POLISH;
+}
+
+AIM_INTERNAL int32_t aim_ctx_df_mode_is_explicit(const aim_ctx *ctx)
+{
+    return ctx ? ctx->df_mode_explicit : 0;
+}
+
 int32_t aim_ctx_backend(const aim_ctx *ctx)
 {
     return ctx ? ctx->backend : AIM_ERR_ARG;

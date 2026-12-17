@@ -419,6 +419,84 @@ int main(void)
         if (!expect(aim_h5_write_basins(out_h5, nbasins, basins, errors, 1) == AIM_OK &&
                     run_cmd_capture(cmd, out, sizeof(out)) != 0,
                     "reject incorrect individual IQA components despite total energy closure")) return 1;
+
+        /* 6. Cartoon (df_only) CLI flow: --cartoon run, stripped-orbital scene/grid, & verify refusal */
+        char cartoon_h5[512], stripped_h5[512], cartoon_scene[512];
+        snprintf(cartoon_h5,    sizeof(cartoon_h5),    "%s/cli_cartoon_%d.aimh5",  AIM_BINARY_DIR, pid);
+        snprintf(stripped_h5,   sizeof(stripped_h5),   "%s/cli_stripped_%d.aimh5", AIM_BINARY_DIR, pid);
+        snprintf(cartoon_scene, sizeof(cartoon_scene), "%s/cli_cartoon_%d.json",   AIM_BINARY_DIR, pid);
+        (void)remove(cartoon_h5); (void)remove(stripped_h5); (void)remove(cartoon_scene);
+
+        snprintf(cmd, sizeof(cmd),
+                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --cartoon --iqa on --cpus 2 2>\"%s\"",
+                 aim_bin, AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", cartoon_h5, err_log);
+        int32_t c_mode = -1, c_rg = -1;
+        if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
+                    aim_h5_read_eval_mode(cartoon_h5, &c_mode, &c_rg) == AIM_OK &&
+                    c_mode == AIM_DF_MODE_ONLY && c_rg == 0,
+                    "aim run --cartoon stamps df_only / research_grade=0")) {
+            return 1;
+        }
+        {
+            FILE *fc = fopen(err_log, "rb");
+            char eb[4096] = {0};
+            size_t en = fc ? fread(eb, 1u, sizeof(eb) - 1u, fc) : 0u;
+            if (fc) fclose(fc);
+            eb[en] = '\0';
+            if (!expect(strstr(eb, "CARTOON MODE") != NULL && strstr(eb, "df_only") != NULL,
+                        "aim run --cartoon emits non-research notice on stderr")) {
+                return 1;
+            }
+        }
+
+        aim_gaussian_df *cli_gdf = aim_h5_load_gaussian_df(cartoon_h5, NULL);
+        if (!expect(cli_gdf != NULL &&
+                    aim_h5_write_gaussian_df(stripped_h5, cli_gdf) == AIM_OK &&
+                    aim_wfn_load_file(stripped_h5, NULL, NULL, NULL, NULL) == NULL,
+                    "write standalone stripped-orbital .aimh5")) {
+            aim_gaussian_df_destroy(cli_gdf);
+            return 1;
+        }
+        aim_gaussian_df_destroy(cli_gdf);
+
+        snprintf(cmd, sizeof(cmd), "\"%s\" scene \"%s\" --format json --out \"%s\"",
+                 aim_bin, stripped_h5, cartoon_scene);
+        if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0, "aim scene on stripped df_only .aimh5")) {
+            return 1;
+        }
+        {
+            FILE *fj = fopen(cartoon_scene, "rb");
+            char jb[16384] = {0};
+            size_t jn = fj ? fread(jb, 1u, sizeof(jb) - 1u, fj) : 0u;
+            if (fj) fclose(fj);
+            jb[jn] = '\0';
+            if (!expect(strstr(jb, "\"eval_mode\": \"df_only\"") != NULL &&
+                        strstr(jb, "\"research_grade\": 0") != NULL,
+                        "scene JSON records df_only and research_grade=0")) {
+                return 1;
+            }
+        }
+
+        snprintf(cmd, sizeof(cmd), "\"%s\" grid \"%s\" --field elf --spacing 0.9", aim_bin, stripped_h5);
+        if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0, "aim grid elf on stripped df_only .aimh5")) {
+            return 1;
+        }
+
+        snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\" 2>\"%s\"", aim_bin, cartoon_h5, err_log);
+        if (!expect(run_cmd_capture(cmd, out, sizeof(out)) != 0 &&
+                    strstr(out, "reason=non_research_df_only") != NULL,
+                    "aim verify --audit refuses df_only")) {
+            return 1;
+        }
+
+        snprintf(qc_cmd, sizeof(qc_cmd), qc_format, aim_bin, "nonrelativistic_coulomb", -7.98, cartoon_h5, err_log);
+        if (!expect(run_cmd_capture(qc_cmd, out, sizeof(out)) != 0 &&
+                    strstr(out, "reason=non_research_df_only") != NULL,
+                    "aim verify --qc-energy refuses df_only")) {
+            return 1;
+        }
+
+        (void)remove(cartoon_h5); (void)remove(stripped_h5); (void)remove(cartoon_scene);
     }
 
     remove(seed_wfx); remove(out_h5); remove(out_json); remove(out_wfx);

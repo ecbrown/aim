@@ -32,6 +32,7 @@ typedef struct aim_wfn     aim_wfn;
 typedef struct aim_crystal aim_crystal;
 typedef struct aim_wfx_4c_density aim_wfx_4c_density;
 typedef struct aim_multipole_approx_density aim_multipole_approx_density;
+typedef struct aim_gaussian_df aim_gaussian_df;
 
 /* Critical-point record. local_test_passed is a contraction test sampled at 27 points of a small box: it is not an
  * interval enclosure and not a proof of existence, uniqueness or completeness. */

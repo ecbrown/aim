@@ -101,12 +101,17 @@ const scenePtr = ex.aim_wasm_scene_from_geometry_json(2, zPtr, xyzPtr, 0, 1);
 const sceneStr = readCString(scenePtr);
 ex.aim_wasm_free(scenePtr);
 
+const dfScenePtr = ex.aim_wasm_scene_from_geometry_mode_json(2, zPtr, xyzPtr, 0, 1, 2);
+const dfSceneStr = readCString(dfScenePtr);
+ex.aim_wasm_free(dfScenePtr);
+
 ex.aim_wasm_free(zPtr);
 ex.aim_wasm_free(xyzPtr);
 
 const res = JSON.parse(jsonStr);
 const scene = JSON.parse(sceneStr);
-console.log(`H2 CPs N,B,R,C=${JSON.stringify(res.counts_nbrc)}, euler=${res.euler}, sum_N=${res.sum_N}, scene_lines=${scene.lines.length}`);
+const dfScene = JSON.parse(dfSceneStr);
+console.log(`H2 CPs N,B,R,C=${JSON.stringify(res.counts_nbrc)}, euler=${res.euler}, sum_N=${res.sum_N}, scene_lines=${scene.lines.length}, df_mode=${dfScene.eval_mode}`);
 
 if (res.n_atoms !== 2 || res.counts_nbrc[0] !== 2 || res.counts_nbrc[1] !== 1 || res.euler !== 1) {
   console.error('FAIL: Unexpected H2 Poincare-Hopf topology in aim.wasm');
@@ -114,6 +119,10 @@ if (res.n_atoms !== 2 || res.counts_nbrc[0] !== 2 || res.counts_nbrc[1] !== 1 ||
 }
 if (!(Math.abs(res.sum_N - 2.0) < 0.05) || scene.lines.length < 2) {
   console.error(`FAIL: H2 basin sum ${res.sum_N} or scene lines invalid`);
+  exit(1);
+}
+if (dfScene.eval_mode !== 'df_only' || dfScene.research_grade !== 0 || dfScene.lines.length < 2) {
+  console.error(`FAIL: df_only scene metadata or lines invalid (${dfScene.eval_mode}, ${dfScene.research_grade})`);
   exit(1);
 }
 

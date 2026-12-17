@@ -87,6 +87,8 @@ struct aim_ctx {
     aim_kinetic_eval_fn kinetic_eval;
     void             *kinetic_user;
     aim_int         kinetic_n_scratch;
+    int32_t           df_mode;
+    int32_t           df_mode_explicit;
     aim_progress_fn   progress_fn;
     void             *progress_user;
     int32_t           progress_phase_idx;
@@ -1045,6 +1047,17 @@ AIM_INTERNAL aim_multipole_approx_density *aim_mad_import_raw(
     int32_t *status_out);
 #endif
 
+AIM_INTERNAL int32_t aim_ctx_df_mode_is_explicit(const aim_ctx *ctx);
+
+AIM_INTERNAL int32_t aim_ints_3c_contract_dms(
+    aim_ctx *ctx,
+    const aim_ints *orb,
+    const aim_ints *aux,
+    int32_t n_dms,
+    const double *dms_sym,
+    double *b_out,
+    double *max_pair_diag_out);
+
 AIM_INTERNAL int32_t aim_eto_run_dm_internal(
     aim_ctx *ctx,
     const aim_eto_dm_config *cfg_in,
@@ -1118,5 +1131,54 @@ AIM_INTERNAL int32_t aim_eto_solve_joint_3body(
     int32_t finite_nucleus,
     double field_step_au,
     aim_eto_joint3_summary *out);
+
+AIM_INTERNAL int32_t aim_gaussian_df_kinetic_eval(
+    void *user,
+    const double xyz[3],
+    double *scratch,
+    double *G_out,
+    double *K_out);
+#ifdef AIM_HAVE_HDF5
+AIM_INTERNAL int32_t aim_gaussian_df_kinetic_n_scratch(
+    const aim_gaussian_df *gdf,
+    aim_int *n_scratch_out);
+AIM_INTERNAL int32_t aim_gaussian_df_eval_iqa_point(
+    const aim_gaussian_df *gdf,
+    const double pt[3],
+    double *rho_out,
+    double *vne_out,
+    double *vh_out,
+    double *vxc_out);
+AIM_INTERNAL void aim_gaussian_df_get_raw_arrays(
+    const aim_gaussian_df *gdf,
+    const aim_wfn **aux_wfn_out,
+    double *sobolev_tau_out,
+    const double **c_coul_out,
+    const double **c_sob_out,
+    int32_t *n_xc_out,
+    const double **xc_lambdas_out,
+    const double **c_xc_modes_out,
+    int32_t *n_tier2_out,
+    const double **tier2_occ_out,
+    const double **tier2_coeffs_out,
+    const double **c_current_4c_out);
+AIM_INTERNAL aim_gaussian_df *aim_gaussian_df_from_raw(
+    int32_t n_atoms,
+    const double *atomic_Z,
+    const double *atom_xyz,
+    const aim_wfn_basis_shells *aux_shells,
+    const aim_gaussian_df_report *rep,
+    double sobolev_tau_bohr2,
+    const double *c_coul,
+    const double *c_sob,
+    int32_t n_xc,
+    const double *xc_lambdas_opt,
+    const double *c_xc_modes_opt,
+    int32_t n_tier2,
+    const double *tier2_occ_opt,
+    const double *tier2_coeffs_opt,
+    const double *c_current_4c_opt,
+    int32_t *status_out_opt);
+#endif
 
 #endif /* AIM_INTERNAL_H */

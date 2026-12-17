@@ -152,6 +152,13 @@ static void aim_flow_fields(const aim_flow_state *state, const double xyz[3], do
     const int32_t wfn_order = (hessian || laplacian || G || K) ? 2 : (gradient ? 1 : 0);
     aim_eval_density_point_buf(state->wfn, xyz, wfn_order, state->scratch, rho, gradient, hessian,
                                  laplacian, G, K);
+    if ((G || K) && state->kinetic_eval) {
+        double g_val = 0.0, k_val = 0.0;
+        if (state->kinetic_eval(state->kinetic_user, xyz, state->kinetic_scratch, &g_val, &k_val) == AIM_OK) {
+            if (G) *G = g_val;
+            if (K) *K = k_val;
+        }
+    }
 }
 
 static double aim_flow_density(const aim_flow_state *state, const double xyz[3])
@@ -1402,7 +1409,7 @@ static int aim_flow_evaluate_patches_ext(aim_ctx *ctx, const aim_wfn *wfn,
     aim_flow_eval_job job;
     memset(&job, 0, sizeof(job));
     job.wfn = wfn; job.source = source;
-    if (ctx && source && source != &ctx->guide) {
+    if (ctx && (!source || source != &ctx->guide)) {
         job.kinetic_eval = ctx->kinetic_eval;
         job.kinetic_user = ctx->kinetic_user;
         job.kinetic_n_scratch = ctx->kinetic_n_scratch;
@@ -3001,7 +3008,7 @@ static int32_t aim_flow_integrate_superbasins_becke(
         memset(&job, 0, sizeof(job));
         job.wfn = wfn;
         job.source = source;
-        if (ctx && source && source != &ctx->guide) {
+        if (ctx && (!source || source != &ctx->guide)) {
             job.kinetic_eval = ctx->kinetic_eval;
             job.kinetic_user = ctx->kinetic_user;
             job.kinetic_n_scratch = ctx->kinetic_n_scratch;
@@ -3531,9 +3538,11 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     /* A degenerate saddle can lie on the interatomic surface of a diatomic
      * with two regular nuclear attractors. Resolve its flow streams first. */
     const int nuclear_pair = n_centers == 2 && n_attractors == 2 && report->n_nuclear == 2;
-    int use_becke_super = ((report->n_nuclei_without_attractor > 0 || has_micro_shell ||
-                           (has_degen_surface && !nuclear_pair)) &&
-                           report->search.euler == 1 &&
+    const int is_cartoon_wfn = (wfn && wfn->n_no == 1 && wfn->no_occ && wfn->no_occ[0] == 0.0 && wfn->n_edf > 0);
+    int use_becke_super = ((is_cartoon_wfn ||
+                           ((report->n_nuclei_without_attractor > 0 || has_micro_shell ||
+                             (has_degen_surface && !nuclear_pair)) &&
+                            report->search.euler == 1)) &&
                            (report->status_flags & non_conv_fatal) == 0);
     if (use_becke_super) {
         aim_flow_prepare_superbasin_launch(

@@ -73,6 +73,7 @@ typedef struct aim_scene {
     double             *line_pts_xyz;   /* [3 * total_line_pts] */
     int32_t             n_meshes;
     aim_scene_mesh     *meshes;
+    int32_t             eval_mode;      /* enum aim_df_mode (0=df_polish, 1=exact, 2=df_only) */
 } aim_scene;
 
 AIM_API int32_t aim_scene_build(

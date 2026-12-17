@@ -309,6 +309,11 @@ AIM_API int32_t aim_multipole_approx_density_eval(
  * must outlive it. */
 AIM_API int32_t aim_multipole_approx_density_as_source(const aim_multipole_approx_density *approx_density, aim_density_source *source_out);
 
+/* Adapt a Gaussian density-fit handle to aim_density_source; gdf must outlive source_out. */
+AIM_API int32_t aim_gaussian_df_as_source(
+    const aim_gaussian_df *gdf,
+    aim_density_source *source_out);
+
 AIM_API void aim_multipole_approx_density_destroy(aim_multipole_approx_density *approx_density);
 
 /* -------------------------------------------------------------------------

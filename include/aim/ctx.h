@@ -63,6 +63,27 @@ typedef void (*aim_progress_fn)(const aim_progress_event *ev, void *user_data);
 
 AIM_API int32_t aim_ctx_set_progress(aim_ctx *ctx, aim_progress_fn fn, void *user_data);
 
+/* Three evaluation modes shared across topology, basin/IQA integration, scene & CLI drivers:
+ *   AIM_DF_MODE_POLISH (0): default for quantitative paths; seeds CPs and guides IAS/flow/cubature
+ *                           from the Gaussian DF representation while polishing every CP (Newton),
+ *                           every IAS/Zero-ODE boundary (exact grad rho), and volume integrals to
+ *                           canonical exact tolerance (with auto exact bypass on small systems).
+ *   AIM_DF_MODE_EXACT  (1): canonical exact wavefunction evaluation on every path (no DF setup).
+ *   AIM_DF_MODE_ONLY   (2): self-consistent C^infinity Gaussian DF ("cartoon world") with zero exact
+ *                           fallback, tagged non-research (research_grade=0). */
+enum aim_df_mode {
+    AIM_DF_MODE_POLISH = 0,
+    AIM_DF_MODE_EXACT  = 1,
+    AIM_DF_MODE_ONLY   = 2
+};
+
+AIM_API int32_t aim_ctx_set_df_mode(
+    aim_ctx *ctx,
+    int32_t df_mode);
+
+AIM_API int32_t aim_ctx_df_mode(
+    const aim_ctx *ctx);
+
 /* -------------------------------------------------------------------------
  * 2. Three-Tier Linear Algebra (System BLAS/LAPACK -> Fetch -> C17 Mathlib)
  * ------------------------------------------------------------------------- */

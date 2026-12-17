@@ -779,15 +779,20 @@ char *aim_wasm_analyze_wfx_report_progress(const char *wfx_text, int32_t integra
 }
 
 AIM_WASM_EXPORT
-char *aim_wasm_scene_from_geometry_json(
+char *aim_wasm_scene_from_geometry_mode_json(
     int32_t n_atoms,
     const double *Z_arr,
     const double *xyz_arr,
     int32_t charge,
-    int32_t mult)
+    int32_t mult,
+    int32_t df_mode)
 {
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
     if (!ctx) return aim_wasm_dup_str("{\"error\": \"ctx\"}");
+    if (aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
+        aim_ctx_destroy(ctx);
+        return aim_wasm_dup_str("{\"error\": \"df_mode\"}");
+    }
     double scf_e = 0.0;
     aim_wfn *wfn = aim_wfn_from_geometry(ctx, n_atoms, Z_arr, xyz_arr, charge, mult, &scf_e);
     if (!wfn) {
@@ -825,6 +830,18 @@ char *aim_wasm_scene_from_geometry_json(
     fclose(fp);
     remove(tmp_path);
     return buf ? buf : aim_wasm_dup_str("{\"error\": \"nomem\"}");
+}
+
+AIM_WASM_EXPORT
+char *aim_wasm_scene_from_geometry_json(
+    int32_t n_atoms,
+    const double *Z_arr,
+    const double *xyz_arr,
+    int32_t charge,
+    int32_t mult)
+{
+    return aim_wasm_scene_from_geometry_mode_json(
+        n_atoms, Z_arr, xyz_arr, charge, mult, AIM_DF_MODE_POLISH);
 }
 
 #if defined(__wasm__)

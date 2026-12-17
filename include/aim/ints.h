@@ -253,6 +253,132 @@ AIM_API int32_t aim_recompute_total_energy(
     const aim_ints *ints_opt,  /* nullable, matching AO basis and nuclear geometry/charges */
     aim_energy_breakdown *out);
 
+/* -------------------------------------------------------------------------
+ * Two-Tier Analytical Gaussian Density Fitting (CONVENTIONS.md Section 2.2)
+ *   Tier 1a: Charge- and dipole-constrained Coulomb-metric fit of rho & W^xc
+ *            spectral modes for O(N_aux) Boys-Hermite Punctured-Maxwell IQA
+ *            with aim_df Cauchy-Schwarz bounds.
+ *   Tier 1b: Charge-constrained H^1 Sobolev fit for C^infinity order-0..6
+ *            local density jets (IAS / flow / cartoon scenes).
+ *   Tier 2 : Overlap-whitened PSD low-rank auxiliary 1-RDM (tilde Gamma >= 0)
+ *            for G >= 0, K, J, and 4c spinor/Gaunt/Breit current channels.
+ * ------------------------------------------------------------------------- */
+typedef struct aim_gaussian_df_options {
+    int32_t max_l_aux;          /* max auxiliary L (0..6; <=0 selects 6, bounded by 2*l_max) */
+    int32_t disable_tier2;      /* 0 = build Tier-2 whitened PSD 1-RDM, 1 = Tier-1 only */
+    int32_t validate_samples;   /* validation sample points (<=0 selects 48) */
+    double  aux_lindep;         /* atomic pivoted-Cholesky threshold for AutoAux (<=0 selects 1e-7) */
+    double  metric_lindep;      /* spectral rank cutoff for V and M^(H1) (<=0 selects 1e-11) */
+    double  sobolev_tau_bohr2;  /* H^1 gradient weight tau in S + 2*tau*T (<=0 selects 0.25) */
+    double  xc_eig_tol;         /* spectral compression cutoff on W^xc (<=0 selects 1e-10) */
+    double  tier2_occ_tol;      /* PSD occupation cutoff relative to max occ (<=0 selects 1e-10) */
+} aim_gaussian_df_options;
+
+typedef struct aim_gaussian_df_report {
+    int32_t used_host_aux;
+    int32_t is_four_component;
+    int32_t n_centers;
+    int32_t n_aux_shells;
+    int32_t n_aux_funcs;
+    int32_t n_coulomb_fit;
+    int32_t n_sobolev_fit;
+    int32_t n_xc_input_modes;
+    int32_t n_xc_compressed_modes;
+    int32_t n_tier2_modes;
+    int32_t n_validate_pts;
+    int32_t n_extra_rhs;
+    double  charge_exact;
+    double  charge_coulomb_fit;
+    double  charge_sobolev_fit;
+    double  dipole_exact[3];
+    double  dipole_coulomb_fit[3];
+    double  coulomb_self_exact_ha;
+    double  coulomb_self_fit_ha;
+    double  coulomb_residual_ha;
+    double  schwarz_max_pair_diag_ha;
+    double  sobolev_h1_residual;
+    double  tier2_trace;
+    double  tier2_kinetic_residual_ha;
+    double  sample_max_err_rho;
+    double  sample_max_err_grad;
+    double  sample_max_err_hess;
+} aim_gaussian_df_report;
+
+AIM_API void aim_gaussian_df_options_default(aim_gaussian_df_options *options);
+
+AIM_API aim_gaussian_df *aim_gaussian_df_build_wfn(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    const aim_wfn *host_aux_opt,
+    const aim_gaussian_df_options *options_opt,
+    aim_gaussian_df_report *report_out_opt,
+    int32_t *status_out_opt);
+
+AIM_API aim_gaussian_df *aim_gaussian_df_build_4c(
+    aim_ctx *ctx,
+    const aim_wfx_4c_density *d4,
+    const aim_wfn *host_aux_opt,
+    const aim_gaussian_df_options *options_opt,
+    aim_gaussian_df_report *report_out_opt,
+    int32_t *status_out_opt);
+
+AIM_API void aim_gaussian_df_destroy(aim_gaussian_df *gdf);
+
+AIM_API int32_t aim_gaussian_df_fit_extra_density(
+    aim_ctx *ctx,
+    aim_gaussian_df *gdf,
+    const aim_wfn *orb_wfn,
+    const double *dm_ao_sym,
+    int32_t constrain_charge,
+    double target_charge,
+    double *c_coulomb_out,
+    double *c_sobolev_out);
+
+AIM_API int32_t aim_gaussian_df_eval_jet(
+    const aim_gaussian_df *gdf,
+    const double xyz[3],
+    int32_t order,
+    double *jet_out);
+
+AIM_API int32_t aim_gaussian_df_eval_batch(
+    aim_ctx *ctx,
+    const aim_gaussian_df *gdf,
+    aim_int n_pts,
+    const double *xyz_pts,
+    int32_t deriv_order,
+    int32_t compute_kinetic,
+    double *rho_out,
+    double *grad_out,
+    double *hess_out,
+    double *g_kin_out,
+    double *k_kin_out);
+
+AIM_API int32_t aim_gaussian_df_eval_maxwell(
+    const aim_gaussian_df *gdf,
+    const double pt[3],
+    int32_t punctured_atom_A,
+    double *phi_tot_out,
+    double *E_tot_out3,
+    double *phi_e_out,
+    double *E_e_out3,
+    double *u_iqa_out);
+
+AIM_API int32_t aim_gaussian_df_eval_4c_current(
+    const aim_gaussian_df *gdf,
+    const double pt[3],
+    double j_vec_out3[3],
+    double vec_pot_out3[3]);
+
+AIM_API const aim_wfn *aim_gaussian_df_cartoon_wfn(
+    const aim_gaussian_df *gdf);
+
+AIM_API const aim_wfn *aim_gaussian_df_aux_wfn(
+    const aim_gaussian_df *gdf);
+
+AIM_API int32_t aim_gaussian_df_get_report(
+    const aim_gaussian_df *gdf,
+    aim_gaussian_df_report *report_out);
+
 #ifdef __cplusplus
 }
 #endif
