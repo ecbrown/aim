@@ -159,6 +159,33 @@ typedef struct aim_bk_signed_permutation {
 #define AIM_OCC_TOL     1e-6 /* occupations this close to 0, 1 or 2 are integers (.wfn prints 7 decimals; DIRAC
                                   * natural orbitals carry 3e-7 of projection noise) */
 
+typedef struct aim_gasscf_state {
+    int32_t nao;
+    int32_t n_mo;
+    int32_t n_inact;
+    int32_t n_act;
+    int32_t n_gas;
+    int32_t n_det;
+    int32_t two_spin_S;
+    int32_t gas_norb[6];
+    int32_t cum_min[6];
+    int32_t cum_max[6];
+    double  s2_val;
+    double  e_inact_plus_vnn;
+    double  e_act_0;
+    double *C_mo;            /* [n_mo * nao] row-major converged GASSCF MOs */
+    double *F_inact_ao;      /* [nao * nao] inactive Fock operator */
+    double *F_act_ao;        /* [nao * nao] active-density Fock operator */
+    double *F_gen_mo;        /* [n_mo * n_mo] generalized Fock matrix */
+    double *h_eff_act;       /* [n_act * n_act] C_act^T F_inact C_act */
+    double *eri_act;         /* [n_act^4] chemist (tu|vw) */
+    uint32_t *det_a;         /* [n_det] alpha orbital occupation bitmasks */
+    uint32_t *det_b;         /* [n_det] beta orbital occupation bitmasks */
+    double *ci_c0;           /* [n_det] ground eigenstate CI coefficients */
+    double *gamma1_act;      /* [n_act * n_act] spin-summed active 1-RDM */
+    double *gamma_spin_act;  /* [n_act * n_act] active spin 1-RDM */
+} aim_gasscf_state;
+
 struct aim_wfn {
     int32_t  wfx_state;
     int32_t  wfx_density_kind;
@@ -257,6 +284,13 @@ struct aim_wfn {
     int32_t  n_bk_signed_permutations;
     double   bk_signed_permutation_center[3];
     aim_bk_signed_permutation bk_signed_permutations[AIM_BK_MAX_SIGNED_PERMUTATIONS];
+
+    /* Optional correlated spin-density 1-RDM and converged GASSCF CI/orbital state */
+    int32_t           has_spin_1rdm;
+    int32_t           spin_two_S;
+    double            spin_s2;
+    double           *dm_spin_ao;    /* nullable [nao * nao]: D_alpha - D_beta */
+    aim_gasscf_state *gasscf_state;  /* nullable owned GASSCF response state */
 };
 
 /* Angular momentum bounds of a primitive, lx + ly + lz. The density code (Hermite expansion of aim_md_1d_gen,
@@ -992,6 +1026,28 @@ AIM_INTERNAL aim_wfn *aim_wfn_scf_shells_field(
     int32_t multiplicity,
     const double electric_field_xyz[3],
     double *scf_energy_out);
+AIM_INTERNAL void aim_gasscf_state_destroy(aim_gasscf_state *st);
+AIM_INTERNAL int32_t aim_gasscf_ci_apply_1e(
+    const aim_gasscf_state *st,
+    const double *M_act,
+    int spin_diff,
+    double *out_det);
+AIM_INTERNAL int32_t aim_gasscf_ci_solve_linear(
+    const aim_gasscf_state *st,
+    int apply_spin_shift,
+    int32_t n_rhs,
+    const double *rhs_det,
+    double *sol_det);
+AIM_INTERNAL void aim_gasscf_build_1rdm_transition(
+    const aim_gasscf_state *st,
+    const double *vec_r,
+    int spin_diff,
+    double *tdm_act_out);
+AIM_INTERNAL int32_t aim_rsp_recontract_wfx_basis_ext(
+    const aim_wfn *source,
+    int allow_open_shell,
+    aim_wfn **owned_out,
+    const aim_wfn **basis_out);
 #ifdef AIM_HAVE_HDF5
 AIM_INTERNAL void aim_eval_wfn_iqa_potentials_point(
     const aim_wfn *wfn,

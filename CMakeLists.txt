@@ -716,6 +716,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_state_check.c"
   "src/aim_selector.c"
   "src/aim_response_si.c"
+  "src/aim_spin_coupling.c"
   "src/aim_fci_eto.c"
   "src/aim_fci_eto_magnetic.c"
   "src/aim_ion_precision.c"
@@ -1082,6 +1083,7 @@ aim_add_c_test_pair(c_solid_h5 solid_h5 LOCK solid_h5_scratch)
 aim_add_c_test_pair(c_legacy_wall legacy_wall)
 aim_add_c_test_pair(c_observables_aromaticity observables_aromaticity)
 aim_add_c_test_pair(c_bader_keith_oviedo_corpus bader_keith_oviedo_corpus)
+aim_add_c_test_pair(c_spin_coupling_abx spin_coupling_abx)
 aim_add_c_test_pair(c_params params LOCK params_scratch)
 aim_add_c_test_pair(c_h5_workflows h5_workflows LOCK h5_workflows_scratch)
 aim_add_c_test_pair(c_gaussian_df gaussian_df LOCK gaussian_df_scratch)
@@ -1573,7 +1575,7 @@ set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_bas
     c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support
     c_symmetry_off c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
-    c_selector_fields c_bader_keith_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
+    c_selector_fields c_spin_coupling_abx c_bader_keith_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()

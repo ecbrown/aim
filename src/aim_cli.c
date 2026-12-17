@@ -359,7 +359,9 @@ static void print_usage(FILE *fp)
             "  %s verify --qc-energy <nonrelativistic_coulomb|DC|DCG|DCB> <native_Ha> <tol_mol> <tol_reg> <tol_end> <path.aimh5[#mol]>\n"
             "  %s drivers | selectors | integrals\n"
             "  %s params [--domain <name>] [--json]\n"
-            "  %s energy <path> | gasscf <path> [--basins 1,2] [--max-active N] [--host dirac|pyscf|openmolcas]\n"
+            "  %s energy <path> | gasscf <path> [--basins 1,2] [--max-active N] [--host dirac|pyscf|openmolcas] | [--solve --charge Q --mult M --inactive N --gas n1:min1:max1,... --wfx out.wfx]\n"
+            "  %s epr <path> [--gasscf] [--mult M] [--charge Q] [--inactive N] [--gas ...] [--isotopes m1,m2,...] [--radial N] [--lebedev N]\n"
+            "  %s nmr-j <path> [--gasscf] [--inactive N] [--gas ...] [--isotopes m1,m2,...] [--field T] [--atoms 1,2,...] [--host-sigma s1,s2,...] [--host-j ...] [--radial N] [--lebedev N]\n"
             "  %s magnetic [--qc-current-moment <iso|zz> <native_field_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
             "  %s polarizability [--origin x,y,z] [--radial N] [--lebedev N] [--legacy <keith-response|all>] [--qc-polarizability <iso|zz> <native_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
             "  %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-iqa] [--zero-ode] [--no-electric] [--origin-shift] [--iqa-curvature] [--radial N] [--lebedev N]\n"
@@ -368,7 +370,8 @@ static void print_usage(FILE *fp)
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
-            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME);
+            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
+            AIM_CLI_NAME, AIM_CLI_NAME);
 }
 
 static int file_exists_nonempty(const char *path)
@@ -2984,10 +2987,89 @@ static int parse_basin_csv_alloc(const char *csv, int32_t *n_out, int32_t **out_
     return 1;
 }
 
+static int cli_parse_gas_spec(const char *arg, aim_gasscf_spec *spec)
+{
+    if (!arg || !*arg || !spec) return 0;
+    const char *p = arg;
+    int32_t ng = 0;
+    while (*p) {
+        if (ng >= AIM_GASSCF_MAX_SPACES) return 0;
+        char *e1 = NULL, *e2 = NULL, *e3 = NULL;
+        errno = 0;
+        long norb = strtol(p, &e1, 10);
+        if (errno == ERANGE || e1 == p || *e1 != ':' || norb < 1 || norb > AIM_GASSCF_MAX_ACT_ORBITALS) return 0;
+        long cmin = strtol(e1 + 1, &e2, 10);
+        if (errno == ERANGE || e2 == e1 + 1 || *e2 != ':' || cmin < 0 || cmin > 64) return 0;
+        long cmax = strtol(e2 + 1, &e3, 10);
+        if (errno == ERANGE || e3 == e2 + 1 || cmax < cmin || cmax > 64) return 0;
+        spec->gas_norb[ng] = (int32_t)norb;
+        spec->cum_min[ng] = (int32_t)cmin;
+        spec->cum_max[ng] = (int32_t)cmax;
+        ++ng;
+        if (*e3 == ',') p = e3 + 1;
+        else if (*e3 == '\0') p = e3;
+        else return 0;
+    }
+    if (ng <= 0) return 0;
+    spec->n_gas = ng;
+    return 1;
+}
+
+static int cli_parse_int_list_alloc(
+    const char *arg, int32_t lo, int32_t hi, int32_t *n_out, int32_t **vals_out)
+{
+    if (!arg || !*arg || !n_out || !vals_out) return 0;
+    int32_t cnt = 1;
+    for (const char *s = arg; *s; ++s) if (*s == ',') ++cnt;
+    int32_t *arr = (int32_t *)malloc((size_t)cnt * sizeof(int32_t));
+    if (!arr) return 0;
+    const char *p = arg;
+    for (int32_t k = 0; k < cnt; ++k) {
+        char *end = NULL;
+        errno = 0;
+        long v = strtol(p, &end, 10);
+        if (errno == ERANGE || end == p || v < (long)lo || v > (long)hi ||
+            *end != (k + 1 < cnt ? ',' : '\0')) {
+            free(arr);
+            return 0;
+        }
+        arr[k] = (int32_t)v;
+        p = end + 1;
+    }
+    *n_out = cnt;
+    *vals_out = arr;
+    return 1;
+}
+
+static int cli_parse_real_list_alloc(const char *arg, int32_t *n_out, double **vals_out)
+{
+    if (!arg || !*arg || !n_out || !vals_out) return 0;
+    int32_t cnt = 1;
+    for (const char *s = arg; *s; ++s) if (*s == ',') ++cnt;
+    double *arr = (double *)malloc((size_t)cnt * sizeof(double));
+    if (!arr) return 0;
+    const char *p = arg;
+    for (int32_t k = 0; k < cnt; ++k) {
+        char *end = NULL;
+        errno = 0;
+        double v = strtod(p, &end);
+        if (errno == ERANGE || end == p || !isfinite(v) || *end != (k + 1 < cnt ? ',' : '\0')) {
+            free(arr);
+            return 0;
+        }
+        arr[k] = v;
+        p = end + 1;
+    }
+    *n_out = cnt;
+    *vals_out = arr;
+    return 1;
+}
+
 static int cmd_gasscf(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "ERROR: usage: %s gasscf <in> [--basins 1,2] [--max-active N] [--host dirac|pyscf|openmolcas]\n",
+        fprintf(stderr, "ERROR: usage: %s gasscf <in> [--basins 1,2] [--max-active N] [--host dirac|pyscf|openmolcas]"
+                        " | [--solve --charge Q --mult M --inactive N --gas n1:min1:max1,... --max-iter N --grad-tol T --wfx out.wfx]\n",
                 AIM_CLI_NAME);
         return 2;
     }
@@ -2997,6 +3079,12 @@ static int cmd_gasscf(int argc, char **argv)
     int explicit_threads = 0;
     int32_t *sel = NULL, n_sel = 0, max_act = 0;
     const char *host = "dirac";
+    const char *wfx_out = NULL;
+    int solve_mode = 0, has_charge = 0;
+    int32_t charge = 0;
+    aim_gasscf_spec spec;
+    memset(&spec, 0, sizeof(spec));
+    spec.n_inactive = -1;
     int suppress_cost = caps.quiet;
     cli_param_bag bag;
     cli_param_bag_init(&bag);
@@ -3013,6 +3101,30 @@ static int cmd_gasscf(int argc, char **argv)
             if (!cli_parse_count(argv[++i], &max_act) || !max_act) { free(sel); cli_param_bag_free(&bag); return 2; }
         } else if (strcmp(argv[i], "--host") == 0 && i + 1 < argc) {
             host = argv[++i];
+        } else if (strcmp(argv[i], "--solve") == 0) {
+            solve_mode = 1;
+        } else if (strcmp(argv[i], "--charge") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], -16, 16, &charge)) { free(sel); cli_param_bag_free(&bag); return 2; }
+            has_charge = 1;
+            solve_mode = 1;
+        } else if (strcmp(argv[i], "--mult") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], 1, 16, &spec.multiplicity)) { free(sel); cli_param_bag_free(&bag); return 2; }
+            solve_mode = 1;
+        } else if (strcmp(argv[i], "--inactive") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], 0, 1024, &spec.n_inactive)) { free(sel); cli_param_bag_free(&bag); return 2; }
+            solve_mode = 1;
+        } else if (strcmp(argv[i], "--gas") == 0 && i + 1 < argc) {
+            if (!cli_parse_gas_spec(argv[++i], &spec)) { free(sel); cli_param_bag_free(&bag); return 2; }
+            solve_mode = 1;
+        } else if (strcmp(argv[i], "--max-iter") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], 1, 500, &spec.max_iterations)) { free(sel); cli_param_bag_free(&bag); return 2; }
+            solve_mode = 1;
+        } else if (strcmp(argv[i], "--grad-tol") == 0 && i + 1 < argc) {
+            if (!cli_parse_positive_real(argv[++i], &spec.grad_tol)) { free(sel); cli_param_bag_free(&bag); return 2; }
+            solve_mode = 1;
+        } else if (strcmp(argv[i], "--wfx") == 0 && i + 1 < argc) {
+            wfx_out = argv[++i];
+            solve_mode = 1;
         } else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "--threads") == 0 || strcmp(argv[i], "-j") == 0) &&
                    i + 1 < argc) {
             if (!cli_parse_count(argv[++i], &cpus)) { free(sel); cli_param_bag_free(&bag); return 2; }
@@ -3031,11 +3143,60 @@ static int cmd_gasscf(int argc, char **argv)
     print_cost_notice(&caps, suppress_cost);
     aim_ctx *ctx = cli_ctx_create_with_bag(cpus, explicit_threads, &bag);
     cli_param_bag_free(&bag);
-    aim_wfn *wfn = cli_load_any_wfn(ctx, argv[2]);
-    if (!ctx || !wfn) {
+    if (!ctx) { free(sel); return 1; }
+
+    if (solve_mode) {
         free(sel);
-        if (wfn) aim_wfn_destroy(wfn);
-        if (ctx) aim_ctx_destroy(ctx);
+        aim_gasscf_solve_report rep;
+        memset(&rep, 0, sizeof(rep));
+        aim_wfn *gw = NULL;
+        if (ends_with_ci(argv[2], ".xyz")) {
+            aim_xyz_geometry geo;
+            if (aim_xyz_parse_file(argv[2], 0, &geo) != AIM_OK) {
+                aim_ctx_destroy(ctx);
+                fprintf(stderr, "ERROR: failed to parse %s\n", argv[2]);
+                return 1;
+            }
+            int32_t q = has_charge ? charge : geo.net_charge;
+            int32_t mult = (spec.multiplicity > 0) ? spec.multiplicity : geo.multiplicity;
+            gw = aim_wfn_gasscf_from_geometry(ctx, geo.n_atoms, geo.atomic_Z, geo.atom_xyz_bohr,
+                                            q, mult, &spec, &rep);
+            aim_xyz_geometry_free(&geo);
+        } else {
+            aim_wfn *seed = cli_load_any_wfn(ctx, argv[2]);
+            if (!seed) {
+                aim_ctx_destroy(ctx);
+                fprintf(stderr, "ERROR: failed to load %s\n", argv[2]);
+                return 1;
+            }
+            gw = aim_wfn_run_gasscf(ctx, seed, &spec, &rep);
+            aim_wfn_destroy(seed);
+        }
+        if (!gw) {
+            aim_ctx_destroy(ctx);
+            fprintf(stderr, "ERROR: GASSCF solve failed\n");
+            return 1;
+        }
+        int32_t wrc = AIM_OK;
+        if (wfx_out) wrc = aim_wfn_write_wfx3(gw, wfx_out);
+        aim_wfn_destroy(gw);
+        aim_ctx_destroy(ctx);
+        if (wrc != AIM_OK) {
+            fprintf(stderr, "ERROR: failed to write %s (rc=%d)\n", wfx_out, (int)wrc);
+            return 1;
+        }
+        printf("GASSCF_SOLVE converged=%d iter=%d active=(%de,%do) n_gas=%d n_det=%d twoS=%d"
+               " E=%.10f E_corr=%.8f S2=%.10f spin_contam=%.2e g_max=%.2e\n",
+               (int)rep.converged, (int)rep.iterations, (int)rep.n_active_elec, (int)rep.n_active_orb,
+               (int)rep.n_gas, (int)rep.n_det, (int)rep.two_spin_S, rep.total_energy_ha,
+               rep.correlation_energy_ha, rep.s2_expectation, rep.spin_contamination, rep.orbital_grad_max);
+        return 0;
+    }
+
+    aim_wfn *wfn = cli_load_any_wfn(ctx, argv[2]);
+    if (!wfn) {
+        free(sel);
+        aim_ctx_destroy(ctx);
         fprintf(stderr, "ERROR: failed to load %s\n", argv[2]);
         return 1;
     }
@@ -3063,6 +3224,316 @@ static int cmd_gasscf(int argc, char **argv)
            (int)plan.n_gas1_orb, (int)plan.n_gas2_orb, (int)plan.n_inactive_orb,
            plan.target_electron_sum, plan.inter_region_deloc, plan.deck_snippet);
     return 0;
+}
+
+static int cmd_epr(int argc, char **argv)
+{
+    const char *path = NULL;
+    int use_gasscf = 0, has_charge = 0;
+    int32_t charge = 0, radial_n = -1, lebedev_n = -1;
+    int32_t *masses = NULL, n_masses = 0;
+    aim_gasscf_spec spec;
+    memset(&spec, 0, sizeof(spec));
+    spec.n_inactive = -1;
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
+
+    for (int i = 2; i < argc; ++i) {
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS, argc, argv, &i);
+        if (prc < 0) { free(masses); cli_param_bag_free(&bag); return 2; }
+        if (prc > 0) continue;
+        if (strcmp(argv[i], "--gasscf") == 0) {
+            use_gasscf = 1;
+        } else if (strcmp(argv[i], "--charge") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], -16, 16, &charge)) { free(masses); cli_param_bag_free(&bag); return 2; }
+            has_charge = 1;
+        } else if (strcmp(argv[i], "--mult") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], 1, 16, &spec.multiplicity)) { free(masses); cli_param_bag_free(&bag); return 2; }
+        } else if (strcmp(argv[i], "--inactive") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], 0, 1024, &spec.n_inactive)) { free(masses); cli_param_bag_free(&bag); return 2; }
+            use_gasscf = 1;
+        } else if (strcmp(argv[i], "--gas") == 0 && i + 1 < argc) {
+            if (!cli_parse_gas_spec(argv[++i], &spec)) { free(masses); cli_param_bag_free(&bag); return 2; }
+            use_gasscf = 1;
+        } else if (strcmp(argv[i], "--isotopes") == 0 && i + 1 < argc) {
+            free(masses); masses = NULL; n_masses = 0;
+            if (!cli_parse_int_list_alloc(argv[++i], 0, 300, &n_masses, &masses)) {
+                cli_param_bag_free(&bag);
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--radial") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], 4, 128, &radial_n)) { free(masses); cli_param_bag_free(&bag); return 2; }
+        } else if (strcmp(argv[i], "--lebedev") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], 6, 5810, &lebedev_n)) { free(masses); cli_param_bag_free(&bag); return 2; }
+        } else if (argv[i][0] != '-' && !path) {
+            path = argv[i];
+        } else {
+            free(masses); cli_param_bag_free(&bag); path = NULL; break;
+        }
+    }
+    if (!path) {
+        free(masses);
+        cli_param_bag_free(&bag);
+        fprintf(stderr, "Usage: %s epr <path> [--gasscf] [--mult M] [--charge Q] [--inactive N] [--gas ...] [--isotopes m1,m2,...] [--radial N] [--lebedev N]\n",
+                AIM_CLI_NAME);
+        return 2;
+    }
+
+    aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, &bag);
+    cli_param_bag_free(&bag);
+    if (!ctx) { free(masses); return 1; }
+
+    aim_wfn *w = NULL;
+    if (ends_with_ci(path, ".xyz")) {
+        aim_xyz_geometry geo;
+        if (aim_xyz_parse_file(path, 0, &geo) != AIM_OK) {
+            free(masses); aim_ctx_destroy(ctx);
+            return 1;
+        }
+        int32_t q = has_charge ? charge : geo.net_charge;
+        int32_t mult = (spec.multiplicity > 0) ? spec.multiplicity : (geo.multiplicity > 0 ? geo.multiplicity : 2);
+        aim_gasscf_solve_report gre;
+        w = aim_wfn_gasscf_from_geometry(ctx, geo.n_atoms, geo.atomic_Z, geo.atom_xyz_bohr,
+                                         q, mult, &spec, &gre);
+        aim_xyz_geometry_free(&geo);
+    } else {
+        aim_wfn *loaded = cli_load_any_wfn(ctx, path);
+        if (loaded && use_gasscf) {
+            aim_gasscf_solve_report gre;
+            w = aim_wfn_run_gasscf(ctx, loaded, &spec, &gre);
+            aim_wfn_destroy(loaded);
+        } else {
+            w = loaded;
+        }
+    }
+    if (!w) {
+        free(masses); aim_ctx_destroy(ctx);
+        fprintf(stderr, "ERROR: failed to load or solve wavefunction for %s\n", path);
+        return 1;
+    }
+    int32_t nat = aim_wfn_natoms(w);
+    if (masses && n_masses != nat) {
+        free(masses); aim_wfn_destroy(w); aim_ctx_destroy(ctx);
+        fprintf(stderr, "ERROR: --isotopes count must equal natoms (%d)\n", (int)nat);
+        return 2;
+    }
+    int32_t max_b = nat + 16;
+    aim_epr_nucleus_result *nucs = (aim_epr_nucleus_result *)calloc((size_t)nat, sizeof(*nucs));
+    double *bmat = (double *)calloc((size_t)nat * (size_t)max_b, sizeof(double));
+    aim_epr_hyperfine_report rep;
+    memset(&rep, 0, sizeof(rep));
+    int32_t rc = (nucs && bmat)
+        ? aim_eval_epr_hyperfine(ctx, w, masses, radial_n, lebedev_n, max_b, nucs, bmat, &rep)
+        : AIM_ERR_NOMEM;
+    if (rc == AIM_OK) {
+        printf("EPR_HYPERFINE natoms=%d nbasins=%d twoS=%d S2=%.10f spin_contam=%.2e"
+               " max_closure_mhz=%.3e hsf_vs_cusp_err_mhz=%.3e\n",
+               (int)rep.n_atoms, (int)rep.n_basins, (int)rep.two_spin_S,
+               rep.s2_expectation, rep.spin_contamination,
+               rep.max_closure_error_mhz, rep.hsf_vs_cusp_max_err_mhz);
+        for (int32_t i = 0; i < nat; ++i) {
+            printf("  atom[%d] m=%d g=%.4f rho_s0=%.6f A_fc=%.4f A_iso=%.4f"
+                   " A_aniso=[%.4f,%.4f,%.4f] A_intra=%.4f A_flux=%.4f err=%.2e MHz\n",
+                   (int)i, (int)nucs[i].mass_number, nucs[i].g_nuclear, nucs[i].spin_density_at_nuc,
+                   nucs[i].A_fc_mhz, nucs[i].A_iso_mhz,
+                   nucs[i].A_aniso_mhz[0], nucs[i].A_aniso_mhz[1], nucs[i].A_aniso_mhz[2],
+                   nucs[i].A_intra_basin_iso_mhz, nucs[i].A_ias_flux_iso_mhz,
+                   nucs[i].closure_error_iso_mhz);
+        }
+    } else {
+        fprintf(stderr, "ERROR: aim_eval_epr_hyperfine failed (rc=%d)\n", (int)rc);
+    }
+    free(nucs); free(bmat); free(masses);
+    aim_wfn_destroy(w);
+    aim_ctx_destroy(ctx);
+    return (rc == AIM_OK) ? 0 : 1;
+}
+
+static int cmd_nmr_j(int argc, char **argv)
+{
+    const char *path = NULL;
+    int use_gasscf = 0;
+    int32_t radial_n = -1, lebedev_n = -1;
+    int32_t *masses = NULL, n_masses = 0;
+    int32_t *sel_atoms = NULL, n_sel = 0;
+    double *host_sigma = NULL, *host_j = NULL;
+    int32_t n_hsigma = 0, n_hj = 0;
+    double field_tesla = 14.1;
+    aim_gasscf_spec spec;
+    memset(&spec, 0, sizeof(spec));
+    spec.multiplicity = 1;
+    spec.n_inactive = -1;
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
+
+    for (int i = 2; i < argc; ++i) {
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS, argc, argv, &i);
+        if (prc < 0) { free(masses); free(sel_atoms); free(host_sigma); free(host_j); cli_param_bag_free(&bag); return 2; }
+        if (prc > 0) continue;
+        if (strcmp(argv[i], "--gasscf") == 0) {
+            use_gasscf = 1;
+        } else if (strcmp(argv[i], "--inactive") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], 0, 1024, &spec.n_inactive)) {
+                free(masses); free(sel_atoms); free(host_sigma); free(host_j); cli_param_bag_free(&bag); return 2;
+            }
+            use_gasscf = 1;
+        } else if (strcmp(argv[i], "--gas") == 0 && i + 1 < argc) {
+            if (!cli_parse_gas_spec(argv[++i], &spec)) {
+                free(masses); free(sel_atoms); free(host_sigma); free(host_j); cli_param_bag_free(&bag); return 2;
+            }
+            use_gasscf = 1;
+        } else if (strcmp(argv[i], "--isotopes") == 0 && i + 1 < argc) {
+            free(masses); masses = NULL; n_masses = 0;
+            if (!cli_parse_int_list_alloc(argv[++i], 0, 300, &n_masses, &masses)) {
+                free(sel_atoms); free(host_sigma); free(host_j); cli_param_bag_free(&bag); return 2;
+            }
+        } else if (strcmp(argv[i], "--atoms") == 0 && i + 1 < argc) {
+            free(sel_atoms); sel_atoms = NULL; n_sel = 0;
+            if (!cli_parse_int_list_alloc(argv[++i], 1, 10000, &n_sel, &sel_atoms)) {
+                free(masses); free(host_sigma); free(host_j); cli_param_bag_free(&bag); return 2;
+            }
+        } else if (strcmp(argv[i], "--host-sigma") == 0 && i + 1 < argc) {
+            free(host_sigma); host_sigma = NULL; n_hsigma = 0;
+            if (!cli_parse_real_list_alloc(argv[++i], &n_hsigma, &host_sigma)) {
+                free(masses); free(sel_atoms); free(host_j); cli_param_bag_free(&bag); return 2;
+            }
+        } else if (strcmp(argv[i], "--host-j") == 0 && i + 1 < argc) {
+            free(host_j); host_j = NULL; n_hj = 0;
+            if (!cli_parse_real_list_alloc(argv[++i], &n_hj, &host_j)) {
+                free(masses); free(sel_atoms); free(host_sigma); cli_param_bag_free(&bag); return 2;
+            }
+        } else if (strcmp(argv[i], "--field") == 0 && i + 1 < argc) {
+            if (!cli_parse_positive_real(argv[++i], &field_tesla)) {
+                free(masses); free(sel_atoms); free(host_sigma); free(host_j); cli_param_bag_free(&bag); return 2;
+            }
+        } else if (strcmp(argv[i], "--radial") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], 4, 128, &radial_n)) {
+                free(masses); free(sel_atoms); free(host_sigma); free(host_j); cli_param_bag_free(&bag); return 2;
+            }
+        } else if (strcmp(argv[i], "--lebedev") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], 6, 5810, &lebedev_n)) {
+                free(masses); free(sel_atoms); free(host_sigma); free(host_j); cli_param_bag_free(&bag); return 2;
+            }
+        } else if (argv[i][0] != '-' && !path) {
+            path = argv[i];
+        } else {
+            free(masses); free(sel_atoms); free(host_sigma); free(host_j);
+            cli_param_bag_free(&bag); path = NULL; break;
+        }
+    }
+    if (!path) {
+        free(masses); free(sel_atoms); free(host_sigma); free(host_j);
+        cli_param_bag_free(&bag);
+        fprintf(stderr, "Usage: %s nmr-j <path> [--gasscf] [--inactive N] [--gas ...] [--isotopes m1,m2,...] [--field T] [--atoms 1,2,...] [--host-sigma s1,s2,...] [--host-j ...] [--radial N] [--lebedev N]\n",
+                AIM_CLI_NAME);
+        return 2;
+    }
+
+    aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, &bag);
+    cli_param_bag_free(&bag);
+    if (!ctx) { free(masses); free(sel_atoms); free(host_sigma); free(host_j); return 1; }
+
+    aim_wfn *w = NULL;
+    if (ends_with_ci(path, ".xyz")) {
+        if (use_gasscf) {
+            aim_xyz_geometry geo;
+            if (aim_xyz_parse_file(path, 0, &geo) != AIM_OK) {
+                free(masses); free(sel_atoms); free(host_sigma); free(host_j); aim_ctx_destroy(ctx);
+                return 1;
+            }
+            aim_gasscf_solve_report gre;
+            w = aim_wfn_gasscf_from_geometry(ctx, geo.n_atoms, geo.atomic_Z, geo.atom_xyz_bohr,
+                                             geo.net_charge, 1, &spec, &gre);
+            aim_xyz_geometry_free(&geo);
+        } else {
+            w = aim_wfn_from_xyz_file(ctx, path, 0, 0, 1, NULL, NULL);
+        }
+    } else {
+        aim_wfn *loaded = cli_load_any_wfn(ctx, path);
+        if (loaded && use_gasscf) {
+            aim_gasscf_solve_report gre;
+            w = aim_wfn_run_gasscf(ctx, loaded, &spec, &gre);
+            aim_wfn_destroy(loaded);
+        } else {
+            w = loaded;
+        }
+    }
+    if (!w) {
+        free(masses); free(sel_atoms); free(host_sigma); free(host_j); aim_ctx_destroy(ctx);
+        fprintf(stderr, "ERROR: failed to load %s\n", path);
+        return 1;
+    }
+    int32_t nat = aim_wfn_natoms(w);
+    if (masses && n_masses != nat) {
+        free(masses); free(sel_atoms); free(host_sigma); free(host_j);
+        aim_wfn_destroy(w); aim_ctx_destroy(ctx);
+        fprintf(stderr, "ERROR: --isotopes count must equal natoms (%d)\n", (int)nat);
+        return 2;
+    }
+
+    int32_t n_pairs = nat * (nat - 1) / 2;
+    int32_t max_b = nat + 16;
+    aim_nmr_j_pair_result *pairs = n_pairs > 0 ? (aim_nmr_j_pair_result *)calloc((size_t)n_pairs, sizeof(*pairs)) : NULL;
+    double *pbm = n_pairs > 0 ? (double *)calloc((size_t)n_pairs * (size_t)max_b, sizeof(double)) : NULL;
+    aim_nmr_j_report rep;
+    memset(&rep, 0, sizeof(rep));
+    int32_t rc = (n_pairs == 0 || (pairs && pbm))
+        ? aim_eval_nmr_j_coupling(ctx, w, masses, radial_n, lebedev_n, n_pairs, max_b, pairs, pbm, &rep)
+        : AIM_ERR_NOMEM;
+    if (rc == AIM_OK) {
+        printf("NMR_J_COUPLING natoms=%d nbasins=%d npairs=%d max_closure_hz=%.3e min_s=%.4f min_t=%.4f n_neg=%d\n",
+               (int)rep.n_atoms, (int)rep.n_basins, (int)rep.n_pairs, rep.max_closure_error_hz,
+               rep.smallest_singlet_curvature_ha, rep.smallest_triplet_curvature_ha, (int)rep.n_negative_curvatures);
+        for (int32_t p = 0; p < rep.n_pairs; ++p) {
+            printf("  pair(%d-%d,m=%d,%d) R=%.4f J_iso=%.4f (DSO=%.4f PSO=%.4f FC=%.4f SD=%.4f) Hz K=%.4f intra=%.4f bridge=%.4f err=%.2e\n",
+                   (int)pairs[p].atom_a, (int)pairs[p].atom_b, (int)pairs[p].mass_a, (int)pairs[p].mass_b,
+                   pairs[p].distance_bohr, pairs[p].J_iso_hz, pairs[p].J_dso_iso_hz, pairs[p].J_pso_iso_hz,
+                   pairs[p].J_fc_iso_hz, pairs[p].J_sd_iso_hz, pairs[p].K_iso_si_1e19,
+                   pairs[p].J_intra_ab_iso_hz, pairs[p].J_bridge_other_iso_hz, pairs[p].closure_error_iso_hz);
+        }
+    } else {
+        fprintf(stderr, "ERROR: aim_eval_nmr_j_coupling failed (rc=%d)\n", (int)rc);
+    }
+
+    if (rc == AIM_OK && sel_atoms && n_sel > 0) {
+        if (n_sel > AIM_NMR_MAX_ACTIVE_SPINS || (host_sigma && n_hsigma != n_sel) || (host_j && n_hj != n_sel * n_sel)) {
+            fprintf(stderr, "ERROR: invalid --atoms / --host-sigma / --host-j dimensions\n");
+            rc = AIM_ERR_ARG;
+        } else {
+            int32_t *idx0 = (int32_t *)malloc((size_t)n_sel * sizeof(int32_t));
+            int32_t *sel_m = masses ? (int32_t *)malloc((size_t)n_sel * sizeof(int32_t)) : NULL;
+            aim_nmr_spin_site sites[AIM_NMR_MAX_ACTIVE_SPINS];
+            aim_nmr_transition_line lines[256];
+            aim_nmr_spectrum_report srep;
+            if (!idx0 || (masses && !sel_m)) rc = AIM_ERR_NOMEM;
+            for (int32_t k = 0; k < n_sel && rc == AIM_OK; ++k) {
+                idx0[k] = sel_atoms[k] - 1;
+                if (idx0[k] < 0 || idx0[k] >= nat) rc = AIM_ERR_ARG;
+                if (sel_m && rc == AIM_OK) sel_m[k] = masses[idx0[k]];
+            }
+            if (rc == AIM_OK) {
+                rc = aim_eval_nmr_abx_molecule(ctx, w, n_sel, idx0, sel_m, host_sigma, host_j,
+                                               field_tesla, radial_n, lebedev_n, 256, sites, lines, &srep);
+            }
+            if (rc == AIM_OK) {
+                printf("NMR_ABX_SPECTRUM regime=%s B0=%.3fT hilbert=%d nlines=%d total_int=%.4f min_dnu_J=%.3f\n",
+                       srep.regime_label, srep.field_tesla, (int)srep.hilbert_dim,
+                       (int)srep.n_lines, srep.total_intensity, srep.min_delta_nu_over_j);
+                for (int32_t l = 0; l < srep.n_lines; ++l) {
+                    printf("  line[%d] freq=%.6f Hz (offset=%+.4f Hz) intensity=%.6f\n",
+                           (int)l, lines[l].frequency_hz, lines[l].offset_from_mean_larmor_hz, lines[l].intensity);
+                }
+            } else {
+                fprintf(stderr, "ERROR: aim_eval_nmr_abx_molecule failed (rc=%d)\n", (int)rc);
+            }
+            free(idx0); free(sel_m);
+        }
+    }
+
+    free(pairs); free(pbm); free(masses); free(sel_atoms); free(host_sigma); free(host_j);
+    aim_wfn_destroy(w);
+    aim_ctx_destroy(ctx);
+    return (rc == AIM_OK) ? 0 : 1;
 }
 
 static int cmd_compute(int argc, char **argv)
@@ -5464,6 +5935,8 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "params") == 0) return cmd_params(argc, argv);
     if (strcmp(argv[1], "energy") == 0) return cmd_energy(argc, argv);
     if (strcmp(argv[1], "gasscf") == 0) return cmd_gasscf(argc, argv);
+    if (strcmp(argv[1], "epr") == 0) return cmd_epr(argc, argv);
+    if (strcmp(argv[1], "nmr-j") == 0) return cmd_nmr_j(argc, argv);
     if (strcmp(argv[1], "fci") == 0) return cmd_fci(argc, argv);
     if (strcmp(argv[1], "transition") == 0) return cmd_transition(argc, argv);
     if (strcmp(argv[1], "magnetic") == 0) return cmd_magnetic(argc, argv);

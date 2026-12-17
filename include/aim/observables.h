@@ -177,6 +177,56 @@ AIM_API int32_t aim_select_gasscf_active_space(
     int32_t orb_cap,
     aim_gasscf_orbital_entry *orbs_out);
 
+/* Spin-pure Generalized Active Space SCF (GASSCF / CASSCF / RASSCF) Solver */
+#define AIM_GASSCF_MAX_SPACES 6
+#define AIM_GASSCF_MAX_ACT_ORBITALS 12
+
+typedef struct aim_gasscf_spec {
+    int32_t multiplicity;                    /* 2S + 1 (>= 1; <= 0 preserves seed multiplicity) */
+    int32_t n_inactive;                      /* < 0 auto-selects inactive/active partition */
+    int32_t n_gas;                           /* 0 = auto (CAS/RAS/GAS); 1..AIM_GASSCF_MAX_SPACES */
+    int32_t gas_norb[AIM_GASSCF_MAX_SPACES]; /* active MOs in each GAS shell */
+    int32_t cum_min[AIM_GASSCF_MAX_SPACES];  /* cumulative minimum electrons in GAS 0..g */
+    int32_t cum_max[AIM_GASSCF_MAX_SPACES];  /* cumulative maximum electrons in GAS 0..g */
+    int32_t max_iterations;                  /* <= 0 selects 40 macroiterations */
+    double  grad_tol;                        /* <= 0 selects 1e-5 Hartree */
+} aim_gasscf_spec;
+
+typedef struct aim_gasscf_solve_report {
+    int32_t converged;
+    int32_t iterations;
+    int32_t nao;
+    int32_t n_mo;
+    int32_t n_inactive;
+    int32_t n_active_orb;
+    int32_t n_active_elec;
+    int32_t n_gas;
+    int32_t n_det;
+    int32_t two_spin_S;
+    double  seed_energy_ha;
+    double  total_energy_ha;
+    double  correlation_energy_ha;
+    double  s2_expectation;                  /* exact S(S+1) on spin-pure GASSCF state */
+    double  spin_contamination;              /* |s2_expectation - S*(S+1)| (< 1e-10) */
+    double  orbital_grad_max;
+} aim_gasscf_solve_report;
+
+AIM_API aim_wfn *aim_wfn_run_gasscf(
+    aim_ctx *ctx,
+    const aim_wfn *seed_wfn,
+    const aim_gasscf_spec *spec_opt,
+    aim_gasscf_solve_report *report_out);
+
+AIM_API aim_wfn *aim_wfn_gasscf_from_geometry(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    const aim_gasscf_spec *spec_opt,
+    aim_gasscf_solve_report *report_out);
+
 /* State-Interaction Transition Density Partition <Psi_0 | Op | Psi_1> over Real-Space Basins */
 typedef struct aim_state_interaction_atom {
     int32_t atom_index;
@@ -424,6 +474,190 @@ AIM_API int32_t aim_corpus_eval_ch2_transferability(
     int32_t radial_n,
     int32_t lebedev_n,
     aim_ch2_transferability_report *rep_out);
+
+/* Isotope Table, EPR Hyperfine A_N, Ramsey NMR J_AB, & Nuclear-Spin AB/ABX Spectra */
+typedef struct aim_nuclear_isotope_info {
+    int32_t atomic_number;
+    int32_t mass_number;
+    int32_t two_spin_I;
+    double  spin_I;
+    double  g_nuclear;
+    double  gamma_mhz_per_t;
+    char    symbol[8];
+} aim_nuclear_isotope_info;
+
+AIM_API int32_t aim_nuclear_isotope_lookup(
+    int32_t atomic_number,
+    int32_t mass_number_opt, /* <= 0 selects default NMR/EPR-active isotope */
+    aim_nuclear_isotope_info *info_out);
+
+typedef struct aim_epr_nucleus_result {
+    int32_t atom_index;
+    int32_t mass_number;
+    int32_t two_spin_I;
+    double  g_nuclear;
+    double  spin_density_at_nuc;
+    double  A_fc_mhz;
+    double  A_sd_mhz[9];
+    double  A_pso_mhz[9];
+    double  A_total_mhz[9];
+    double  A_iso_mhz;
+    double  A_aniso_mhz[3];
+    double  A_intra_basin_iso_mhz;
+    double  A_ias_flux_iso_mhz;
+    double  closure_error_iso_mhz;
+} aim_epr_nucleus_result;
+
+typedef struct aim_epr_hyperfine_report {
+    int32_t n_atoms;
+    int32_t n_basins;
+    int32_t n_non_nuclear;
+    int32_t two_spin_S;
+    double  s2_expectation;
+    double  spin_contamination;
+    double  max_closure_error_mhz;
+    double  hsf_vs_cusp_max_err_mhz;
+} aim_epr_hyperfine_report;
+
+AIM_API int32_t aim_eval_epr_hyperfine(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    const int32_t *mass_numbers_opt, /* nullable [n_atoms] */
+    int32_t radial_n,
+    int32_t lebedev_n,
+    int32_t max_basins,
+    aim_epr_nucleus_result *nuclei_out, /* [n_atoms] */
+    double *basin_matrix_iso_mhz_out,   /* nullable [n_atoms * max_basins] */
+    aim_epr_hyperfine_report *rep_out);
+
+typedef struct aim_4c_epr_nucleus_result {
+    int32_t atom_index;
+    int32_t mass_number;
+    double  g_nuclear;
+    double  A_4c_mol_mhz[9];
+    double  A_4c_reg_sum_mhz[9];
+    double  A_4c_iso_mol_mhz;
+    double  A_4c_iso_reg_sum_mhz;
+    double  A_4c_intra_iso_mhz;
+    double  A_4c_ias_flux_iso_mhz;
+    double  d_mol_native_iso_mhz;
+    double  d_reg_mol_iso_mhz;
+    double  d_reg_native_iso_mhz;
+} aim_4c_epr_nucleus_result;
+
+AIM_API int32_t aim_eval_4c_epr_hyperfine(
+    aim_ctx *ctx,
+    const aim_wfx_4c_density *d4,
+    double effective_spin_S,
+    const int32_t *mass_numbers_opt, /* nullable [real_n_atoms] */
+    const double *host_A_mhz_9n_opt, /* nullable [9 * real_n_atoms] */
+    int32_t radial_n,
+    int32_t lebedev_n,
+    int32_t max_basins,
+    aim_4c_epr_nucleus_result *nuclei_out, /* [real_n_atoms] */
+    double *basin_matrix_iso_mhz_out,      /* nullable [real_n_atoms * max_basins] */
+    aim_epr_hyperfine_report *rep_out);
+
+typedef struct aim_nmr_j_pair_result {
+    int32_t atom_a;
+    int32_t atom_b;
+    int32_t mass_a;
+    int32_t mass_b;
+    double  distance_bohr;
+    double  J_dso_hz[9];
+    double  J_pso_hz[9];
+    double  J_fc_hz[9];
+    double  J_sd_hz[9];
+    double  J_fc_sd_cross_hz[9];
+    double  J_total_hz[9];
+    double  J_dso_iso_hz;
+    double  J_pso_iso_hz;
+    double  J_fc_iso_hz;
+    double  J_sd_iso_hz;
+    double  J_iso_hz;
+    double  K_iso_si_1e19;
+    double  J_intra_ab_iso_hz;
+    double  J_bridge_other_iso_hz;
+    double  closure_error_iso_hz;
+} aim_nmr_j_pair_result;
+
+typedef struct aim_nmr_j_report {
+    int32_t n_atoms;
+    int32_t n_basins;
+    int32_t n_non_nuclear;
+    int32_t n_pairs;
+    double  max_closure_error_hz;
+    double  smallest_singlet_curvature_ha;
+    double  smallest_triplet_curvature_ha;
+    int32_t n_negative_curvatures;
+} aim_nmr_j_report;
+
+AIM_API int32_t aim_eval_nmr_j_coupling(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    const int32_t *mass_numbers_opt, /* nullable [n_atoms] */
+    int32_t radial_n,
+    int32_t lebedev_n,
+    int32_t max_pairs,
+    int32_t max_basins,
+    aim_nmr_j_pair_result *pairs_out,   /* nullable [max_pairs] */
+    double *pair_basin_iso_hz_out,      /* nullable [max_pairs * max_basins] */
+    aim_nmr_j_report *rep_out);
+
+#define AIM_NMR_MAX_ACTIVE_SPINS 8
+
+typedef struct aim_nmr_spin_site {
+    int32_t atomic_number;
+    int32_t mass_number;
+    double  sigma_iso_ppm;
+    double  sigma_ref_ppm;
+    double  shift_delta_ppm;
+    char    label[16];
+} aim_nmr_spin_site;
+
+typedef struct aim_nmr_transition_line {
+    double  frequency_hz;
+    double  offset_from_mean_larmor_hz;
+    double  intensity;
+    int32_t upper_state;
+    int32_t lower_state;
+} aim_nmr_transition_line;
+
+typedef struct aim_nmr_spectrum_report {
+    int32_t n_spins;
+    int32_t hilbert_dim;
+    int32_t n_lines;
+    double  field_tesla;
+    double  min_delta_nu_over_j;
+    double  total_intensity;
+    double  site_larmor_hz[AIM_NMR_MAX_ACTIVE_SPINS];
+    char    regime_label[32];
+} aim_nmr_spectrum_report;
+
+AIM_API int32_t aim_solve_nmr_spin_spectrum(
+    int32_t n_spins,
+    const aim_nmr_spin_site *sites,
+    const double *j_iso_hz_matrix, /* [n_spins * n_spins] symmetric */
+    double field_tesla,
+    int32_t max_lines,
+    aim_nmr_transition_line *lines_out,
+    aim_nmr_spectrum_report *rep_out);
+
+AIM_API int32_t aim_eval_nmr_abx_molecule(
+    aim_ctx *ctx,
+    const aim_wfn *wfn_opt,
+    int32_t n_selected_atoms,
+    const int32_t *atom_indices_0based,
+    const int32_t *mass_numbers_opt,
+    const double *host_sigma_ppm_opt,
+    const double *host_j_iso_hz_opt,
+    double field_tesla,
+    int32_t radial_n,
+    int32_t lebedev_n,
+    int32_t max_lines,
+    aim_nmr_spin_site *sites_out,
+    aim_nmr_transition_line *lines_out,
+    aim_nmr_spectrum_report *rep_out);
 
 #ifdef __cplusplus
 }

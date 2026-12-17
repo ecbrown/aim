@@ -222,6 +222,21 @@ AIM_API int32_t aim_wfn_set_active_2rdm(
     const double *rdm1_act,
     const double *rdm2_act_chem);
 
+/* Attach or query a correlated spin-density 1-RDM D_spin = D_alpha - D_beta [nao * nao]
+ * in the AO basis (symmetric, Tr(S * D_spin) == two_spin_S within 1e-4) and exact <S^2>
+ * metadata (e.g. from spin-pure GASSCF/CASSCF or external multiconfigurational hosts). */
+AIM_API int32_t aim_wfn_set_spin_1rdm(
+    aim_wfn *wfn,
+    int32_t two_spin_S,
+    double s2_expectation,
+    const double *dm_spin_ao);
+AIM_API int32_t aim_wfn_get_spin_1rdm(
+    const aim_wfn *wfn,
+    int32_t *two_spin_S_out,
+    double *s2_expectation_out,
+    int32_t capacity,
+    double *dm_spin_ao_out);
+
 /* Unified loader for classic .wfn, arbitrary-width free-form Wide-WFN, and .wfx / AIM-WFX-3.0:
  * automatically computes analytic primitive overlap S and verifies MO/NO orthonormality
  * (detecting and repairing third-party f/g/h shell permutations when present).

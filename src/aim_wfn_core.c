@@ -1783,7 +1783,89 @@ void aim_wfn_destroy(aim_wfn *wfn)
     free(wfn->em_pulse_modes);
     aim_freq_rdm_blocks_free(wfn->freq1_blocks, wfn->n_freq1);
     aim_freq_rdm_blocks_free(wfn->freq2_blocks, wfn->n_freq2);
+    free(wfn->dm_spin_ao);
+    aim_gasscf_state_destroy(wfn->gasscf_state);
     free(wfn);
+}
+
+int32_t aim_wfn_set_spin_1rdm(
+    aim_wfn *wfn,
+    int32_t two_spin_S,
+    double s2_expectation,
+    const double *dm_spin_ao)
+{
+    if (!wfn || two_spin_S < 0 || !isfinite(s2_expectation) || !dm_spin_ao ||
+        wfn->nao <= 0 || !wfn->ao_term_off || !wfn->terms) {
+        return AIM_ERR_ARG;
+    }
+    int32_t nao = wfn->nao;
+    if ((uint64_t)nao > SIZE_MAX / (size_t)nao / sizeof(double)) return AIM_ERR_RANGE;
+    size_t nn = (size_t)nao * (size_t)nao;
+    if (!aim_all_finite(dm_spin_ao, nn)) return AIM_ERR_ARG;
+
+    double max_abs = 0.0;
+    for (size_t i = 0; i < nn; ++i) {
+        double v = fabs(dm_spin_ao[i]);
+        if (v > max_abs) max_abs = v;
+    }
+    for (int32_t i = 0; i < nao; ++i) {
+        for (int32_t j = i + 1; j < nao; ++j) {
+            double dij = dm_spin_ao[(size_t)i * (size_t)nao + (size_t)j];
+            double dji = dm_spin_ao[(size_t)j * (size_t)nao + (size_t)i];
+            if (fabs(dij - dji) > 1e-8 * fmax(1.0, max_abs)) return AIM_ERR_ARG;
+        }
+    }
+
+    double *S = (double *)calloc(nn, sizeof(double));
+    double *copy = (double *)calloc(nn, sizeof(double));
+    if (!S || !copy) { free(S); free(copy); return AIM_ERR_NOMEM; }
+    int32_t rc = aim_md_int1e(wfn, S, NULL, NULL);
+    if (rc == AIM_OK) {
+        double tr = 0.0;
+        for (size_t i = 0; i < nn; ++i) tr += S[i] * dm_spin_ao[i];
+        if (!isfinite(tr) || fabs(tr - (double)two_spin_S) > 1e-4 * fmax(1.0, (double)two_spin_S)) {
+            rc = AIM_ERR_ARG;
+        }
+    }
+    free(S);
+    if (rc != AIM_OK) { free(copy); return rc; }
+
+    for (int32_t i = 0; i < nao; ++i) {
+        copy[(size_t)i * (size_t)nao + (size_t)i] = dm_spin_ao[(size_t)i * (size_t)nao + (size_t)i];
+        for (int32_t j = i + 1; j < nao; ++j) {
+            double v = 0.5 * (dm_spin_ao[(size_t)i * (size_t)nao + (size_t)j] +
+                              dm_spin_ao[(size_t)j * (size_t)nao + (size_t)i]);
+            copy[(size_t)i * (size_t)nao + (size_t)j] = v;
+            copy[(size_t)j * (size_t)nao + (size_t)i] = v;
+        }
+    }
+    free(wfn->dm_spin_ao);
+    wfn->dm_spin_ao = copy;
+    wfn->has_spin_1rdm = 1;
+    wfn->spin_two_S = two_spin_S;
+    wfn->spin_s2 = s2_expectation;
+    return AIM_OK;
+}
+
+int32_t aim_wfn_get_spin_1rdm(
+    const aim_wfn *wfn,
+    int32_t *two_spin_S_out,
+    double *s2_expectation_out,
+    int32_t capacity,
+    double *dm_spin_ao_out)
+{
+    if (!wfn || capacity < 0 || (capacity > 0 && !dm_spin_ao_out)) return AIM_ERR_ARG;
+    if (!wfn->has_spin_1rdm || !wfn->dm_spin_ao) return AIM_ERR_UNSUPPORTED;
+    int32_t nao = wfn->nao;
+    if (nao <= 0 || (uint64_t)nao * (uint64_t)nao > (uint64_t)INT32_MAX) return AIM_ERR_RANGE;
+    int32_t need = nao * nao;
+    if (two_spin_S_out) *two_spin_S_out = wfn->spin_two_S;
+    if (s2_expectation_out) *s2_expectation_out = wfn->spin_s2;
+    if (dm_spin_ao_out) {
+        if (capacity < need) return AIM_ERR_RANGE;
+        memcpy(dm_spin_ao_out, wfn->dm_spin_ao, (size_t)need * sizeof(double));
+    }
+    return AIM_OK;
 }
 
 int32_t aim_wfn_rdm_archive_copy(const aim_wfn *wfn, aim_rdm_archive **out)

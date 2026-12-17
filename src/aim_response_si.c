@@ -1145,8 +1145,8 @@ static uint64_t aim_rsp_primitive_hash(const aim_prim_term *term)
     return hash;
 }
 
-static int32_t aim_rsp_recontract_wfx_response_basis(
-    const aim_wfn *source, aim_wfn **owned_out, const aim_wfn **basis_out)
+AIM_INTERNAL int32_t aim_rsp_recontract_wfx_basis_ext(
+    const aim_wfn *source, int allow_open_shell, aim_wfn **owned_out, const aim_wfn **basis_out)
 {
     if (!source || !owned_out || !basis_out) return AIM_ERR_ARG;
     *owned_out = NULL;
@@ -1157,16 +1157,35 @@ static int32_t aim_rsp_recontract_wfx_response_basis(
         return AIM_OK; /* An in-memory raw-primitive handle already defines its literal basis. */
     int source_single = fabs(source->nelec - 1.0) < 1e-6;
     if (source->wfx_is_spinor || source->n_edf || source->mo_C_im || source->no_exchange ||
-        (source->n_xc_modes &&
-         !((source_single && aim_rsp_exact_one_electron_cumulant(source)) ||
-           (!source_single && aim_rsp_exact_rhf_determinant_exchange(source)))) ||
         source->n_freq1 || source->n_freq2 || source->nuclear_vel ||
         source->em_n_pulse_modes || source->em_has_vec_potential ||
         source->em_london_giao || source->em_has_gauge_origin || source->has_ext_field_frame ||
         source->ext_efield[0] != 0.0 || source->ext_efield[1] != 0.0 || source->ext_efield[2] != 0.0 ||
         source->ext_bfield[0] != 0.0 || source->ext_bfield[1] != 0.0 || source->ext_bfield[2] != 0.0)
         return AIM_ERR_UNSUPPORTED;
-    if (!aim_rsp_spin_labels_supported(source, source_single)) return AIM_ERR_UNSUPPORTED;
+    if (!allow_open_shell) {
+        if ((source->n_xc_modes &&
+             !((source_single && aim_rsp_exact_one_electron_cumulant(source)) ||
+               (!source_single && aim_rsp_exact_rhf_determinant_exchange(source)))) ||
+            !aim_rsp_spin_labels_supported(source, source_single))
+            return AIM_ERR_UNSUPPORTED;
+    } else {
+        if (source->n_xc_modes &&
+            !((source_single && aim_rsp_exact_one_electron_cumulant(source)) ||
+              (source->xc_tier == AIM_XC_HF_EXCHANGE && source->xc_is_det_exchange == 1) ||
+              (source->xc_tier == AIM_XC_EXACT_2RDM && !source->pair_unavailable)))
+            return AIM_ERR_UNSUPPORTED;
+        if (!source->no_occ) return AIM_ERR_UNSUPPORTED;
+        for (int32_t i = 0; i < source->n_no; ++i) {
+            double occ = source->no_occ[i];
+            if (source->xc_tier == AIM_XC_EXACT_2RDM) {
+                if (occ < -1e-6 || occ > 2.0 + 1e-6) return AIM_ERR_UNSUPPORTED;
+            } else {
+                if (fabs(occ) > 1e-6 && fabs(occ - 1.0) > 1e-6 && fabs(occ - 2.0) > 1e-6)
+                    return AIM_ERR_UNSUPPORTED;
+            }
+        }
+    }
 
     aim_wfn_basis_shells shells;
     if (aim_wfn_get_basis_shells(source, &shells) != AIM_OK ||
@@ -1351,6 +1370,78 @@ static int32_t aim_rsp_recontract_wfx_response_basis(
         status = AIM_ERR_UNSUPPORTED;
         goto done;
     }
+    if (allow_open_shell && source->no_spin) {
+        recontracted->no_spin = (uint8_t *)malloc((size_t)nmo * sizeof(uint8_t));
+        if (!recontracted->no_spin) { status = AIM_ERR_NOMEM; goto done; }
+        memcpy(recontracted->no_spin, source->no_spin, (size_t)nmo * sizeof(uint8_t));
+    }
+    if (allow_open_shell && !source->pair_unavailable && source->xc_tier != AIM_XC_EXACT_2RDM) {
+        int32_t xrc = (recontracted->nelec <= 1.0 + 1e-6)
+            ? aim_wfn_set_1e_exact_cumulant(recontracted)
+            : aim_wfn_set_rhf_exchange_cumulant(recontracted);
+        if (xrc != AIM_OK) { status = xrc; goto done; }
+    }
+    if (allow_open_shell && source->has_spin_1rdm && source->dm_spin_ao) {
+        size_t nn_sh = (size_t)nao * (size_t)nao;
+        double *half_proj = calloc((size_t)nraw * (size_t)nao, sizeof(double));
+        double *spin_sh = calloc(nn_sh, sizeof(double));
+        if (!half_proj || !spin_sh) {
+            free(half_proj); free(spin_sh);
+            status = AIM_ERR_NOMEM;
+            goto done;
+        }
+        /* Solve D_spin_raw = map * D_spin_shell * map^T column by column via (map^T map)^{-1} map^T */
+        for (int32_t c = 0; c < nraw; ++c) {
+            for (int32_t i = 0; i < nao; ++i) {
+                double val = 0.0;
+                for (int32_t r = 0; r < nraw; ++r) {
+                    val += (map[(size_t)r * (size_t)nao + (size_t)i] / scale[i]) *
+                           source->dm_spin_ao[(size_t)r * (size_t)nraw + (size_t)c];
+                }
+                rhs[i] = val;
+                mode[i] = 0.0;
+            }
+            for (int32_t k = 0; k < nao; ++k) {
+                double proj = 0.0;
+                for (int32_t i = 0; i < nao; ++i) proj += evec[(size_t)i * (size_t)nao + (size_t)k] * rhs[i];
+                double fac = proj / eval[k];
+                for (int32_t i = 0; i < nao; ++i) mode[i] += evec[(size_t)i * (size_t)nao + (size_t)k] * fac;
+            }
+            for (int32_t i = 0; i < nao; ++i)
+                half_proj[(size_t)c * (size_t)nao + (size_t)i] = mode[i] / scale[i];
+        }
+        for (int32_t j = 0; j < nao; ++j) {
+            for (int32_t i = 0; i < nao; ++i) {
+                double val = 0.0;
+                for (int32_t c = 0; c < nraw; ++c) {
+                    val += (map[(size_t)c * (size_t)nao + (size_t)i] / scale[i]) *
+                           half_proj[(size_t)c * (size_t)nao + (size_t)j];
+                }
+                rhs[i] = val;
+                mode[i] = 0.0;
+            }
+            for (int32_t k = 0; k < nao; ++k) {
+                double proj = 0.0;
+                for (int32_t i = 0; i < nao; ++i) proj += evec[(size_t)i * (size_t)nao + (size_t)k] * rhs[i];
+                double fac = proj / eval[k];
+                for (int32_t i = 0; i < nao; ++i) mode[i] += evec[(size_t)i * (size_t)nao + (size_t)k] * fac;
+            }
+            for (int32_t i = 0; i < nao; ++i)
+                spin_sh[(size_t)i * (size_t)nao + (size_t)j] = mode[i] / scale[i];
+        }
+        for (int32_t i = 0; i < nao; ++i) {
+            for (int32_t j = i + 1; j < nao; ++j) {
+                double sym = 0.5 * (spin_sh[(size_t)i * (size_t)nao + (size_t)j] +
+                                    spin_sh[(size_t)j * (size_t)nao + (size_t)i]);
+                spin_sh[(size_t)i * (size_t)nao + (size_t)j] = sym;
+                spin_sh[(size_t)j * (size_t)nao + (size_t)i] = sym;
+            }
+        }
+        int32_t src_rc = aim_wfn_set_spin_1rdm(recontracted, source->spin_two_S, source->spin_s2, spin_sh);
+        free(half_proj);
+        free(spin_sh);
+        if (src_rc != AIM_OK) { status = src_rc; goto done; }
+    }
     recontracted->pair_unavailable = source->pair_unavailable;
     *owned_out = recontracted;
     *basis_out = recontracted;
@@ -1362,6 +1453,12 @@ done:
     aim_wfn_destroy(template);
     aim_wfn_destroy(recontracted);
     return status;
+}
+
+static int32_t aim_rsp_recontract_wfx_response_basis(
+    const aim_wfn *source, aim_wfn **owned_out, const aim_wfn **basis_out)
+{
+    return aim_rsp_recontract_wfx_basis_ext(source, 0, owned_out, basis_out);
 }
 
 int32_t aim_eval_magnetic_response(
