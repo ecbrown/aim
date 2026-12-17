@@ -441,10 +441,15 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
     }
 
     const int32_t is_cartoon_wfn = (wfn->n_no == 1 && wfn->no_occ && wfn->no_occ[0] == 0.0 && wfn->n_edf > 0);
+    if (is_cartoon_wfn && aim_ctx_has_df_options(ctx)) {
+        aim_scene_free(out);
+        return AIM_ERR_UNSUPPORTED;
+    }
     const int32_t req_df_mode = aim_ctx_df_mode(ctx);
     const int32_t exp_df_mode = aim_ctx_df_mode_is_explicit(ctx);
     int32_t eff_df_mode = is_cartoon_wfn ? AIM_DF_MODE_ONLY : req_df_mode;
-    if (!is_cartoon_wfn && eff_df_mode == AIM_DF_MODE_POLISH && !exp_df_mode && wfn->nao < 64) {
+    if (!is_cartoon_wfn && eff_df_mode == AIM_DF_MODE_POLISH && !exp_df_mode &&
+        !aim_ctx_has_df_options(ctx) && wfn->nao < 64) {
         eff_df_mode = AIM_DF_MODE_EXACT;
     }
     aim_gaussian_df *gdf = NULL;

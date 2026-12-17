@@ -2742,12 +2742,13 @@ int32_t aim_h5_write_gaussian_df(const char *h5_path, const aim_gaussian_df *gdf
     if (!h5_path || !*h5_path || !gdf) return AIM_ERR_ARG;
 
     const aim_wfn *aux_wfn = NULL;
-    double sob_tau = 0.25;
+    aim_gaussian_df_options df_opt;
+    aim_gaussian_df_options_default(&df_opt);
     const double *c_coul = NULL, *c_sob = NULL, *xc_lam = NULL, *c_xc = NULL;
     const double *t2_occ = NULL, *t2_C = NULL, *c_cur = NULL;
     int32_t n_xc = 0, n_t2 = 0;
     aim_gaussian_df_get_raw_arrays(
-        gdf, &aux_wfn, &sob_tau, &c_coul, &c_sob, &n_xc, &xc_lam, &c_xc,
+        gdf, &aux_wfn, &df_opt, &c_coul, &c_sob, &n_xc, &xc_lam, &c_xc,
         &n_t2, &t2_occ, &t2_C, &c_cur);
     aim_gaussian_df_report rep;
     if (!aux_wfn || !c_coul || !c_sob || aim_gaussian_df_get_report(gdf, &rep) != AIM_OK) {
@@ -2901,7 +2902,14 @@ int32_t aim_h5_write_gaussian_df(const char *h5_path, const aim_gaussian_df *gdf
                 hsize_t d_aux[1] = {(hsize_t)naux};
                 ok = aim_h5_h5_put_i32_scalar(g_df, "schema_version", 1) &&
                      aim_h5_h5_put_i32_scalar(g_df, "present", 1) &&
-                     aim_h5_h5_put_f64_scalar(g_df, "sobolev_tau_bohr2", sob_tau) &&
+                     aim_h5_h5_put_i32_scalar(g_df, "max_l_aux", df_opt.max_l_aux) &&
+                     aim_h5_h5_put_i32_scalar(g_df, "disable_tier2", df_opt.disable_tier2) &&
+                     aim_h5_h5_put_i32_scalar(g_df, "validate_samples", df_opt.validate_samples) &&
+                     aim_h5_h5_put_f64_scalar(g_df, "aux_lindep", df_opt.aux_lindep) &&
+                     aim_h5_h5_put_f64_scalar(g_df, "metric_lindep", df_opt.metric_lindep) &&
+                     aim_h5_h5_put_f64_scalar(g_df, "sobolev_tau_bohr2", df_opt.sobolev_tau_bohr2) &&
+                     aim_h5_h5_put_f64_scalar(g_df, "xc_eig_tol", df_opt.xc_eig_tol) &&
+                     aim_h5_h5_put_f64_scalar(g_df, "tier2_occ_tol", df_opt.tier2_occ_tol) &&
                      aim_h5_h5_put_i32_scalar(g_df, "used_host_aux", rep.used_host_aux) &&
                      aim_h5_h5_put_i32_scalar(g_df, "is_four_component", rep.is_four_component) &&
                      aim_h5_h5_put_i32_scalar(g_df, "n_centers", rep.n_centers) &&
@@ -2996,7 +3004,8 @@ aim_gaussian_df *aim_h5_load_gaussian_df(const char *h5_path, int32_t *status_ou
 
     aim_gaussian_df_report rep;
     memset(&rep, 0, sizeof(rep));
-    double sob_tau = 0.25;
+    aim_gaussian_df_options df_opt;
+    aim_gaussian_df_options_default(&df_opt);
     double *at_Z = NULL, *at_xyz = NULL, *dip_e = NULL, *dip_f = NULL;
     double *c_coul = NULL, *c_sob = NULL, *xc_lam = NULL, *c_xc = NULL;
     double *t2_occ = NULL, *t2_C = NULL, *c_cur = NULL;
@@ -3011,7 +3020,7 @@ aim_gaussian_df *aim_h5_load_gaussian_df(const char *h5_path, int32_t *status_ou
             int32_t sv = 0, pres = 0;
             if (aim_h5_h5_get_i32_scalar(g_df, "schema_version", &sv) && sv == 1 &&
                 aim_h5_h5_get_i32_scalar(g_df, "present", &pres) && pres == 1 &&
-                aim_h5_h5_get_f64_scalar(g_df, "sobolev_tau_bohr2", &sob_tau) &&
+                aim_h5_h5_get_f64_scalar(g_df, "sobolev_tau_bohr2", &df_opt.sobolev_tau_bohr2) &&
                 aim_h5_h5_get_i32_scalar(g_df, "used_host_aux", &rep.used_host_aux) &&
                 aim_h5_h5_get_i32_scalar(g_df, "is_four_component", &rep.is_four_component) &&
                 aim_h5_h5_get_i32_scalar(g_df, "n_centers", &rep.n_centers) &&
@@ -3039,6 +3048,18 @@ aim_gaussian_df *aim_h5_load_gaussian_df(const char *h5_path, int32_t *status_ou
                 aim_h5_h5_get_f64_scalar(g_df, "sample_max_err_hess", &rep.sample_max_err_hess) &&
                 aim_h5_h5_get_i32_scalar(g_df, "has_current_4c", &has_cur) &&
                 rep.n_aux_funcs > 0 && n_xc >= 0 && n_t2 >= 0) {
+                int32_t max_l_tmp = 0, dis_t2 = 0, vsamp = 0;
+                double ax_l = 0.0, met_l = 0.0, xc_t = 0.0, t2_t = 0.0;
+                if (aim_h5_h5_get_i32_scalar(g_df, "max_l_aux", &max_l_tmp)) {
+                    df_opt.max_l_aux = max_l_tmp;
+                    df_opt.max_l_aux_explicit = 1;
+                }
+                if (aim_h5_h5_get_i32_scalar(g_df, "disable_tier2", &dis_t2)) df_opt.disable_tier2 = dis_t2;
+                if (aim_h5_h5_get_i32_scalar(g_df, "validate_samples", &vsamp)) df_opt.validate_samples = vsamp;
+                if (aim_h5_h5_get_f64_scalar(g_df, "aux_lindep", &ax_l)) df_opt.aux_lindep = ax_l;
+                if (aim_h5_h5_get_f64_scalar(g_df, "metric_lindep", &met_l)) df_opt.metric_lindep = met_l;
+                if (aim_h5_h5_get_f64_scalar(g_df, "xc_eig_tol", &xc_t)) df_opt.xc_eig_tol = xc_t;
+                if (aim_h5_h5_get_f64_scalar(g_df, "tier2_occ_tol", &t2_t)) df_opt.tier2_occ_tol = t2_t;
                 rep.n_xc_compressed_modes = n_xc;
                 rep.n_tier2_modes = n_t2;
                 naux = rep.n_aux_funcs;
@@ -3086,7 +3107,7 @@ aim_gaussian_df *aim_h5_load_gaussian_df(const char *h5_path, int32_t *status_ou
     if (have_sh && df_ok) {
         aim_wfn_basis_shells sh = {ns, np, sh_c, sh_l, sh_ca, sh_gr, sh_no, sh_of, sh_ex, sh_co};
         res = aim_gaussian_df_from_raw(
-            n_atoms, at_Z, at_xyz, &sh, &rep, sob_tau, c_coul, c_sob,
+            n_atoms, at_Z, at_xyz, &sh, &rep, &df_opt, c_coul, c_sob,
             n_xc, xc_lam, c_xc, n_t2, t2_occ, t2_C, c_cur, &rc);
     } else {
         rc = have_sh ? AIM_ERR_PARSE : AIM_ERR_UNSUPPORTED;
@@ -4067,8 +4088,11 @@ static int32_t aim_h5_run_1c_topological_bk(
     if (components_out) memset(components_out, 0, sizeof(*components_out));
     const int32_t nat = aim_wfn_natoms(wfn);
     *n_out_basins = nat;
+    aim_int df_kscr = 0;
+    const int has_df_kin = (!gdf_only_opt) ||
+        (aim_gaussian_df_kinetic_n_scratch(gdf_only_opt, &df_kscr) == AIM_OK);
     int32_t do_iqa = try_iqa;
-    if (do_iqa && wfn->pair_unavailable) {
+    if (do_iqa && (wfn->pair_unavailable || !has_df_kin)) {
         if (*got_iqa_io == -1) return AIM_ERR_UNSUPPORTED; /* strict ON caller indicated via *got_iqa_io == -1 */
         do_iqa = 0;
     }
@@ -4098,13 +4122,10 @@ static int32_t aim_h5_run_1c_topological_bk(
     aim_kinetic_eval_fn saved_kin = use_ctx->kinetic_eval;
     void *saved_kin_user = use_ctx->kinetic_user;
     aim_int saved_kin_n = use_ctx->kinetic_n_scratch;
-    if (gdf_only_opt) {
-        aim_int kscr = 0;
-        if (aim_gaussian_df_kinetic_n_scratch(gdf_only_opt, &kscr) == AIM_OK) {
-            use_ctx->kinetic_eval = aim_gaussian_df_kinetic_eval;
-            use_ctx->kinetic_user = (void *)gdf_only_opt;
-            use_ctx->kinetic_n_scratch = kscr;
-        }
+    if (gdf_only_opt && has_df_kin) {
+        use_ctx->kinetic_eval = aim_gaussian_df_kinetic_eval;
+        use_ctx->kinetic_user = (void *)gdf_only_opt;
+        use_ctx->kinetic_n_scratch = df_kscr;
     }
     const double flow_scale = gdf_only_opt ? fmax(0.1, 0.5 * scale) : scale;
     int32_t rc_bas = do_iqa
@@ -4460,9 +4481,9 @@ static int32_t aim_h5_run_1c_topological_bk(
             atoms_out[dst].q = is_nuc ? fb[k].q : -fb[k].N;
             memcpy(atoms_out[dst].dipole, fb[k].dipole, 3 * sizeof(double));
             atoms_out[dst].volume = NAN;
-            atoms_out[dst].G = fb[k].G;
-            atoms_out[dst].K = fb[k].K;
-            atoms_out[dst].L = fb[k].L;
+            atoms_out[dst].G = has_df_kin ? fb[k].G : NAN;
+            atoms_out[dst].K = has_df_kin ? fb[k].K : NAN;
+            atoms_out[dst].L = has_df_kin ? fb[k].L : NAN;
             atoms_out[dst].lambda_loc = NAN;
             if (do_iqa && b_vne) {
                 double viqa = b_vne[k] + b_vh[k] + b_vxc[k] + vnn_d;
@@ -4911,7 +4932,8 @@ static int32_t aim_h5_run_project_4c(
     const int32_t req_df_mode = aim_ctx_df_mode(use_ctx);
     const int32_t exp_df_mode = aim_ctx_df_mode_is_explicit(use_ctx);
     int32_t eff_df_mode = req_df_mode;
-    if (eff_df_mode == AIM_DF_MODE_POLISH && !exp_df_mode && d4->n_prims < 128) {
+    if (eff_df_mode == AIM_DF_MODE_POLISH && !exp_df_mode && !aim_ctx_has_df_options(use_ctx) &&
+        d4->n_prims < 128) {
         eff_df_mode = AIM_DF_MODE_EXACT;
     }
     aim_gaussian_df *gdf4 = NULL;
@@ -5153,7 +5175,8 @@ static int32_t aim_h5_run_project_4c(
             rc_bas = AIM_OK;
             rc = aim_h5_write_basins(h5_path, full_nat, atoms, errs, 0);
             if (rc == AIM_OK && n_atoms_out) *n_atoms_out = full_nat;
-        } else if (nat == 1 && rc_cp == AIM_OK && cp_rep.n_written == 1 && cp_rep.counts_nbrc[0] == 1 &&
+        } else if (eff_df_mode != AIM_DF_MODE_ONLY && nat == 1 && rc_cp == AIM_OK &&
+                   cp_rep.n_written == 1 && cp_rep.counts_nbrc[0] == 1 &&
                    aim_flow_center_for_attractor(&src, cps[0].xyz) == 0) {
             double ref_N = 0.0, ref_T = 0.0, ref_Vne = 0.0, ref_dip[3] = {0.0, 0.0, 0.0};
             rc_bas = aim_4c_mol_ref_1e(use_ctx, d4, &ref_N, &ref_T, &ref_Vne, ref_dip);
@@ -5256,9 +5279,9 @@ static int32_t aim_h5_run_project_4c(
                     atoms[dst].q = atoms[dst].nuclear_charge - fb[k].N;
                     memcpy(atoms[dst].dipole, fb[k].dipole, sizeof(atoms[dst].dipole));
                     atoms[dst].volume = NAN;
-                    atoms[dst].G = d4->n_prim_s > 0 ? fb[k].G : NAN;
+                    atoms[dst].G = keval ? fb[k].G : NAN;
                     atoms[dst].K = atoms[dst].G;
-                    atoms[dst].L = d4->n_prim_s > 0 ? 0.0 : NAN;
+                    atoms[dst].L = keval ? 0.0 : NAN;
                     atoms[dst].V_IQA = NAN;
                     atoms[dst].reserved_energy = NAN;
                     atoms[dst].E_IQA = NAN;
@@ -5795,7 +5818,8 @@ static int32_t aim_h5_run_project_selected_core(
             int32_t rcp = AIM_ERR_UNSUPPORTED;
             if (compute_iqa != AIM_H5_IQA_ON && populate_integrals == 0 && !opt.graph_only &&
                 !opt.store_cartesian_ias && !opt.n_selected_basins && !opt.force_c1_symmetry &&
-                opt.scale_factor == 1.0 && opt.density_cutoff <= 0.0 && opt.population_tolerance <= 0.0) {
+                opt.scale_factor == 1.0 && opt.density_cutoff <= 0.0 && opt.population_tolerance <= 0.0 &&
+                !aim_ctx_has_df_options(use_ctx)) {
                 rcp = aim_h5_run_periodic_project(use_ctx, h5_path, n_cps_out, n_atoms_out);
             }
             if (own_ctx) aim_ctx_destroy(own_ctx);
@@ -5854,7 +5878,7 @@ static int32_t aim_h5_run_project_selected_core(
             if (own_ctx) aim_ctx_destroy(own_ctx);
             return (st != AIM_OK) ? st : AIM_ERR_IO;
         }
-        if (exp_df_mode && req_df_mode != AIM_DF_MODE_ONLY) {
+        if ((exp_df_mode && req_df_mode != AIM_DF_MODE_ONLY) || aim_ctx_has_df_options(use_ctx)) {
             aim_gaussian_df_destroy(gdf);
             if (own_ctx) aim_ctx_destroy(own_ctx);
             return AIM_ERR_UNSUPPORTED;
@@ -5866,7 +5890,8 @@ static int32_t aim_h5_run_project_selected_core(
     }
 
     if (wfn) {
-        if (eff_df_mode == AIM_DF_MODE_POLISH && !exp_df_mode && wfn->nao < 64) {
+        if (eff_df_mode == AIM_DF_MODE_POLISH && !exp_df_mode && !aim_ctx_has_df_options(use_ctx) &&
+            wfn->nao < 64) {
             eff_df_mode = AIM_DF_MODE_EXACT;
         }
         if (eff_df_mode == AIM_DF_MODE_POLISH || eff_df_mode == AIM_DF_MODE_ONLY) {
@@ -6392,14 +6417,16 @@ int32_t aim_h5_generate_grid(
     if (!wfn) {
         gdf = aim_h5_load_gaussian_df(h5_path, &st);
         if (!gdf) return (st != AIM_OK) ? st : AIM_ERR_PARSE;
-        if (exp_df_mode && req_df_mode != AIM_DF_MODE_ONLY) {
+        if ((exp_df_mode && req_df_mode != AIM_DF_MODE_ONLY) || aim_ctx_has_df_options(ctx)) {
             aim_gaussian_df_destroy(gdf);
             return AIM_ERR_UNSUPPORTED;
         }
         use_df_only = 1;
         eval_wfn = (aim_wfn *)aim_gaussian_df_cartoon_wfn(gdf);
     } else if (req_df_mode == AIM_DF_MODE_ONLY) {
-        gdf = aim_gaussian_df_build_wfn(ctx, wfn, NULL, NULL, NULL, NULL);
+        aim_wfn *host_aux = aim_h5_try_load_host_aux_wfn(h5_path, wfn->n_atoms, wfn->atomic_Z, wfn->atom_xyz);
+        gdf = aim_gaussian_df_build_wfn(ctx, wfn, host_aux, NULL, NULL, NULL);
+        aim_wfn_destroy(host_aux);
         if (!gdf) { aim_wfn_destroy(wfn); return AIM_ERR_NOMEM; }
         use_df_only = 1;
         eval_wfn = (aim_wfn *)aim_gaussian_df_cartoon_wfn(gdf);

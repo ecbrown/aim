@@ -87,8 +87,10 @@ struct aim_ctx {
     aim_kinetic_eval_fn kinetic_eval;
     void             *kinetic_user;
     aim_int         kinetic_n_scratch;
-    int32_t           df_mode;
-    int32_t           df_mode_explicit;
+    int32_t                 df_mode;
+    int32_t                 df_mode_explicit;
+    aim_gaussian_df_options df_options;
+    int32_t                 has_df_options;
     aim_progress_fn   progress_fn;
     void             *progress_user;
     int32_t           progress_phase_idx;
@@ -1048,6 +1050,7 @@ AIM_INTERNAL aim_multipole_approx_density *aim_mad_import_raw(
 #endif
 
 AIM_INTERNAL int32_t aim_ctx_df_mode_is_explicit(const aim_ctx *ctx);
+AIM_INTERNAL int32_t aim_ctx_has_df_options(const aim_ctx *ctx);
 
 AIM_INTERNAL int32_t aim_ints_3c_contract_dms(
     aim_ctx *ctx,
@@ -1152,7 +1155,7 @@ AIM_INTERNAL int32_t aim_gaussian_df_eval_iqa_point(
 AIM_INTERNAL void aim_gaussian_df_get_raw_arrays(
     const aim_gaussian_df *gdf,
     const aim_wfn **aux_wfn_out,
-    double *sobolev_tau_out,
+    aim_gaussian_df_options *opt_out,
     const double **c_coul_out,
     const double **c_sob_out,
     int32_t *n_xc_out,
@@ -1168,7 +1171,7 @@ AIM_INTERNAL aim_gaussian_df *aim_gaussian_df_from_raw(
     const double *atom_xyz,
     const aim_wfn_basis_shells *aux_shells,
     const aim_gaussian_df_report *rep,
-    double sobolev_tau_bohr2,
+    const aim_gaussian_df_options *opt_in,
     const double *c_coul,
     const double *c_sob,
     int32_t n_xc,

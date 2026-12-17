@@ -546,6 +546,144 @@ int main(void)
             }
         }
 
+        /* Explicit CLI DF fit-construction flags (--df-max-l, --df-tau, --df-no-tier2, etc.) */
+        {
+            char df_opt_h5[512], df_opt_json[512], df_polish_h5[512], df_scene2[512];
+            snprintf(df_opt_h5,    sizeof(df_opt_h5),    "%s/cli_df_opt_%d.aimh5",    AIM_BINARY_DIR, pid);
+            snprintf(df_opt_json,  sizeof(df_opt_json),  "%s/cli_df_opt_%d.json",     AIM_BINARY_DIR, pid);
+            snprintf(df_polish_h5, sizeof(df_polish_h5), "%s/cli_df_polish_%d.aimh5", AIM_BINARY_DIR, pid);
+            snprintf(df_scene2,    sizeof(df_scene2),    "%s/cli_df_scene_%d.json",   AIM_BINARY_DIR, pid);
+            (void)remove(df_opt_h5); (void)remove(df_opt_json); (void)remove(df_polish_h5); (void)remove(df_scene2);
+
+            snprintf(cmd, sizeof(cmd),
+                     "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --cartoon"
+                     " --df-max-l 2 --df-aux-lindep=1e-5 --df-metric-lindep 1e-9"
+                     " --df-tau=0.4 --df-xc-tol 1e-6 --df-tier2-tol=1e-6"
+                     " --df-validate-samples 16 --iqa off --coarser --json \"%s\" --cpus 2 -q",
+                     aim_bin, AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", df_opt_h5, df_opt_json);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0,
+                        "aim run --cartoon with explicit --df-* construction options")) {
+                return 1;
+            }
+            aim_gaussian_df *gdf_c = aim_h5_load_gaussian_df(df_opt_h5, NULL);
+            aim_gaussian_df_options gopt_c;
+            if (!expect(gdf_c != NULL && aim_gaussian_df_get_options(gdf_c, &gopt_c) == AIM_OK &&
+                        gopt_c.max_l_aux == 2 && gopt_c.disable_tier2 == 0 && gopt_c.validate_samples == 16 &&
+                        fabs(gopt_c.aux_lindep - 1e-5) < 1e-15 && fabs(gopt_c.metric_lindep - 1e-9) < 1e-18 &&
+                        fabs(gopt_c.sobolev_tau_bohr2 - 0.4) < 1e-15 && fabs(gopt_c.xc_eig_tol - 1e-6) < 1e-15 &&
+                        fabs(gopt_c.tier2_occ_tol - 1e-6) < 1e-15,
+                        "aim run persists all 8 --df-* options into .aimh5")) {
+                aim_gaussian_df_destroy(gdf_c);
+                return 1;
+            }
+            aim_gaussian_df_destroy(gdf_c);
+
+            FILE *fjo = fopen(df_opt_json, "rb");
+            char jobuf[16384] = {0};
+            size_t jolen = fjo ? fread(jobuf, 1u, sizeof(jobuf) - 1u, fjo) : 0u;
+            if (fjo) fclose(fjo);
+            jobuf[jolen] = '\0';
+            if (!expect(strstr(jobuf, "\"df_options\": {") != NULL &&
+                        strstr(jobuf, "\"max_l_aux\": 2") != NULL &&
+                        strstr(jobuf, "\"sobolev_tau_bohr2\": 0.4") != NULL &&
+                        strstr(jobuf, "\"validate_samples\": 16") != NULL,
+                        "aim run --json emits df_options object")) {
+                return 1;
+            }
+
+            /* Implicit df_polish with --df-tau on <64-AO molecule via aim graph must NOT auto-bypass DF */
+            snprintf(cmd, sizeof(cmd), "\"%s\" convert \"%s\" \"%s\"",
+                     aim_bin, AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", df_polish_h5);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0,
+                        "convert lih wfx->aimh5 for aim graph --df-tau test")) {
+                return 1;
+            }
+            snprintf(cmd, sizeof(cmd),
+                     "\"%s\" graph \"%s\" --df-tau 0.35 --cpus 2",
+                     aim_bin, df_polish_h5);
+            int32_t pm_mode = -1, pm_rg = -1;
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
+                        aim_h5_read_eval_mode(df_polish_h5, &pm_mode, &pm_rg) == AIM_OK &&
+                        pm_mode == AIM_DF_MODE_POLISH && pm_rg == 1,
+                        "aim graph explicit --df-tau prevents implicit df_polish small-system bypass")) {
+                return 1;
+            }
+            aim_gaussian_df *gdf_p = aim_h5_load_gaussian_df(df_polish_h5, NULL);
+            aim_gaussian_df_options gopt_p;
+            if (!expect(gdf_p != NULL && aim_gaussian_df_get_options(gdf_p, &gopt_p) == AIM_OK &&
+                        fabs(gopt_p.sobolev_tau_bohr2 - 0.35) < 1e-15,
+                        "df_polish persists explicit --df-tau")) {
+                aim_gaussian_df_destroy(gdf_p);
+                return 1;
+            }
+            aim_gaussian_df_destroy(gdf_p);
+
+            /* --df-no-tier2 across refine (--iqa auto drops IQA cleanly), grid (elf fails, rho ok), scene */
+            snprintf(cmd, sizeof(cmd),
+                     "\"%s\" refine \"%s\" --cartoon --df-no-tier2 --iqa auto --cpus 2 -q",
+                     aim_bin, df_opt_h5);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0,
+                        "aim refine --cartoon --df-no-tier2 --iqa auto succeeds")) {
+                return 1;
+            }
+            aim_gaussian_df *gdf_nt = aim_h5_load_gaussian_df(df_opt_h5, NULL);
+            aim_gaussian_df_report rep_nt;
+            aim_gaussian_df_options opt_nt;
+            if (!expect(gdf_nt != NULL &&
+                        aim_gaussian_df_get_report(gdf_nt, &rep_nt) == AIM_OK &&
+                        aim_gaussian_df_get_options(gdf_nt, &opt_nt) == AIM_OK &&
+                        rep_nt.n_tier2_modes == 0 && opt_nt.disable_tier2 == 1,
+                        "aim refine --df-no-tier2 records disable_tier2=1 and n_tier2_modes=0")) {
+                aim_gaussian_df_destroy(gdf_nt);
+                return 1;
+            }
+            aim_gaussian_df_destroy(gdf_nt);
+
+            snprintf(cmd, sizeof(cmd),
+                     "\"%s\" grid \"%s\" --cartoon --df-no-tier2 --field elf --spacing 0.9 2>\"%s\"",
+                     aim_bin, df_opt_h5, err_log);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) != 0,
+                        "aim grid --cartoon --df-no-tier2 refuses elf")) {
+                return 1;
+            }
+            snprintf(cmd, sizeof(cmd),
+                     "\"%s\" grid \"%s\" --cartoon --df-no-tier2 --field rho --name df_rho --spacing 0.9",
+                     aim_bin, df_opt_h5);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0,
+                        "aim grid --cartoon --df-no-tier2 --field rho succeeds")) {
+                return 1;
+            }
+            snprintf(cmd, sizeof(cmd),
+                     "\"%s\" scene \"%s\" --cartoon --df-max-l=1 --df-tau 0.5 --format json --out \"%s\"",
+                     aim_bin, AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", df_scene2);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0,
+                        "aim scene --cartoon --df-max-l=1 --df-tau 0.5 succeeds")) {
+                return 1;
+            }
+
+            /* Reject invalid --df-* arguments and refit flags on stripped DF container */
+            snprintf(cmd, sizeof(cmd), "\"%s\" run --in-h5 \"%s\" --df-max-l 7 -q 2>\"%s\"",
+                     aim_bin, df_opt_h5, err_log);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) != 0, "reject --df-max-l 7")) return 1;
+            snprintf(cmd, sizeof(cmd), "\"%s\" run --in-h5 \"%s\" --df-aux-lindep 1.0 -q 2>\"%s\"",
+                     aim_bin, df_opt_h5, err_log);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) != 0, "reject --df-aux-lindep 1.0")) return 1;
+            snprintf(cmd, sizeof(cmd), "\"%s\" run --in-h5 \"%s\" --df-tau 0 -q 2>\"%s\"",
+                     aim_bin, df_opt_h5, err_log);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) != 0, "reject --df-tau 0")) return 1;
+            snprintf(cmd, sizeof(cmd), "\"%s\" run --in-h5 \"%s\" --df-tier2 invalid -q 2>\"%s\"",
+                     aim_bin, df_opt_h5, err_log);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) != 0, "reject --df-tier2 invalid")) return 1;
+            snprintf(cmd, sizeof(cmd), "\"%s\" run --in-h5 \"%s\" --df-tau 0.5 -q 2>\"%s\"",
+                     aim_bin, stripped_h5, err_log);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) != 0,
+                        "reject --df-tau refit option on stripped DF-only .aimh5")) {
+                return 1;
+            }
+
+            (void)remove(df_opt_h5); (void)remove(df_opt_json); (void)remove(df_polish_h5); (void)remove(df_scene2);
+        }
+
         (void)remove(cartoon_h5); (void)remove(stripped_h5); (void)remove(cartoon_scene);
     }
 

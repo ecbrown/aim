@@ -141,6 +141,24 @@ static int cli_parse_positive_real(const char *arg, double *value)
     return 1;
 }
 
+static int cli_parse_bounded_real_open01(const char *arg, double *value)
+{
+    double v = 0.0;
+    if (!cli_parse_positive_real(arg, &v) || v >= 1.0) return 0;
+    *value = v;
+    return 1;
+}
+
+static int cli_parse_int_range(const char *arg, int32_t lo, int32_t hi, int32_t *out)
+{
+    char *end;
+    errno = 0;
+    long value = strtol(arg, &end, 10);
+    if (errno == ERANGE || end == arg || *end || value < (long)lo || value > (long)hi) return 0;
+    *out = (int32_t)value;
+    return 1;
+}
+
 static int cli_parse_vector(const char *arg, double value[3])
 {
     const char *p = arg;
@@ -239,15 +257,17 @@ static void print_usage(FILE *fp)
             "  %s --version\n"
             "  %s run [<input.wfx|input.h5|mol.xyz>] [--in ...] [--h5|--aimh5|--aim_h5|--wfx [out]]\n"
             "     [--df exact|polish|only|cartoon|off] [--cartoon] [--selector <rho|f_of_rho|J0_space>]\n"
+            "     [--df-max-l 0..6] [--df-aux-lindep <tol>] [--df-metric-lindep <tol>] [--df-tau <bohr2>]\n"
+            "     [--df-xc-tol <tol>] [--df-tier2 on|off|--df-no-tier2] [--df-tier2-tol <tol>] [--df-validate-samples <N>]\n"
             "     [--density-cutoff <au>] [--pop-tol <tol>] [--finer|--coarser|--scale <S>]\n"
             "     [--diagnostic <noether_current|ehrenfest_force|ias_current_flux>] [--diagnostic-boundary <stationary|moving>]\n"
             "     [--iqa off|on|auto] [--ints 0|1|2] [--cpus N|--threads N|-j N] [-q|--quiet] [--json <summary.json>]\n"
             "  %s compute <seed.wfx|mol.xyz> [--driver internal] [--cpus N] [--graph-only] [--aimh5|--h5|--wfx|--json <out>]\n"
             "  %s inspect <path.aimh5|path.wfx|path.json|mol.xyz>\n"
-            "  %s graph <path.aimh5|path.h5> [--cpus N]\n"
-            "  %s refine <path.aimh5|path.h5> [--basins 1,2] [--finer|--coarser|--scale S] [--density-cutoff <au>] [--pop-tol <tol>] [--df exact|polish|only|cartoon|off] [--cartoon] [--c1] [--iqa off|on|auto] [--cpus N]\n"
-            "  %s grid <path.aimh5|path.h5> --field <rho|laplacian|negative_laplacian|grad_norm|elf|dori|esp|no_1> [--spacing h] [--name g] [--cube out.cube] [--df ...] [--cartoon]\n"
-            "  %s scene <path> --format <js|json|svg|u3d> --out <file> [--title <title>] [--df exact|polish|only|cartoon|off] [--cartoon]\n"
+            "  %s graph <path.aimh5|path.h5> [--df ...] [--df-* ...] [--cpus N]\n"
+            "  %s refine <path.aimh5|path.h5> [--basins 1,2] [--finer|--coarser|--scale S] [--density-cutoff <au>] [--pop-tol <tol>] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...] [--c1] [--iqa off|on|auto] [--cpus N]\n"
+            "  %s grid <path.aimh5|path.h5> --field <rho|laplacian|negative_laplacian|grad_norm|elf|dori|esp|no_1> [--spacing h] [--name g] [--cube out.cube] [--df ...] [--cartoon] [--df-* ...]\n"
+            "  %s scene <path> --format <js|json|svg|u3d> --out <file> [--title <title>] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...]\n"
             "  %s convert <src> <dst>\n"
             "  %s bundle <out.h5> <title> <mol_id> <in.wfx> <iqa_0_1_2> <ints_0_1_2> [...]\n"
             "  %s verify [--audit] <path.aimh5[#mol]|path.wfx|container.json>\n"
@@ -403,6 +423,8 @@ typedef struct aim_cli_summary {
     double  scale_factor;
     int32_t density_cutoff_override;
     int32_t population_tolerance_override;
+    int32_t has_gaussian_df;
+    aim_gaussian_df_options df_options;
 } aim_cli_summary;
 
 static const char *cli_eval_mode_str(int32_t eval_mode)
@@ -430,78 +452,63 @@ static int parse_df_mode_arg(const char *s, int32_t *mode_out)
     return 0;
 }
 
-static int cli_parse_project_opt_arg(
-    int argc, char **argv, int *i_io, aim_h5_project_options *opt, int32_t *df_mode_io)
+static int cli_match_flag_val(
+    int argc, char **argv, int *i_io, const char *flag, const char **val_out)
 {
     const char *arg = argv[*i_io];
-    if (strcmp(arg, "--density-cutoff") == 0 && *i_io + 1 < argc) {
-        if (!cli_parse_positive_real(argv[++(*i_io)], &opt->density_cutoff)) {
-            fprintf(stderr, "ERROR: --density-cutoff requires a positive number\n");
+    size_t flen = strlen(flag);
+    if (strcmp(arg, flag) == 0) {
+        if (*i_io + 1 >= argc) {
+            fprintf(stderr, "ERROR: %s requires a value\n", flag);
             return -1;
         }
+        *val_out = argv[++(*i_io)];
         return 1;
     }
-    if (strncmp(arg, "--density-cutoff=", 17) == 0) {
-        if (!cli_parse_positive_real(arg + 17, &opt->density_cutoff)) {
-            fprintf(stderr, "ERROR: --density-cutoff requires a positive number\n");
-            return -1;
-        }
+    if (strncmp(arg, flag, flen) == 0 && arg[flen] == '=') {
+        *val_out = arg + flen + 1;
         return 1;
     }
-    if ((strcmp(arg, "--pop-tol") == 0 || strcmp(arg, "--population-tolerance") == 0) &&
-        *i_io + 1 < argc) {
-        if (!cli_parse_positive_real(argv[++(*i_io)], &opt->population_tolerance)) {
-            fprintf(stderr, "ERROR: --pop-tol requires a positive number\n");
-            return -1;
-        }
-        return 1;
+    return 0;
+}
+
+static int cli_match_flag2_val(
+    int argc, char **argv, int *i_io, const char *flag_a, const char *flag_b, const char **val_out)
+{
+    int rc = cli_match_flag_val(argc, argv, i_io, flag_a, val_out);
+    if (rc != 0) return rc;
+    return cli_match_flag_val(argc, argv, i_io, flag_b, val_out);
+}
+
+static int cli_parse_on_off_text(const char *s, int *out)
+{
+    if (!s || !out) return 0;
+    if (strcmp(s, "on") == 0 || strcmp(s, "1") == 0 || strcmp(s, "true") == 0) { *out = 1; return 1; }
+    if (strcmp(s, "off") == 0 || strcmp(s, "0") == 0 || strcmp(s, "false") == 0) { *out = 0; return 1; }
+    return 0;
+}
+
+static void cli_ensure_df_opt_init(aim_gaussian_df_options *df_opt_io, int32_t *has_df_opt_io)
+{
+    if (has_df_opt_io && !*has_df_opt_io) {
+        aim_gaussian_df_options_default(df_opt_io);
+        *has_df_opt_io = 1;
     }
-    if (strncmp(arg, "--pop-tol=", 10) == 0) {
-        if (!cli_parse_positive_real(arg + 10, &opt->population_tolerance)) {
-            fprintf(stderr, "ERROR: --pop-tol requires a positive number\n");
-            return -1;
-        }
-        return 1;
-    }
-    if (strncmp(arg, "--population-tolerance=", 23) == 0) {
-        if (!cli_parse_positive_real(arg + 23, &opt->population_tolerance)) {
-            fprintf(stderr, "ERROR: --population-tolerance requires a positive number\n");
-            return -1;
-        }
-        return 1;
-    }
-    if (strcmp(arg, "--scale") == 0 && *i_io + 1 < argc) {
-        if (!cli_parse_positive_real(argv[++(*i_io)], &opt->scale_factor)) {
-            fprintf(stderr, "ERROR: --scale requires a positive number\n");
-            return -1;
-        }
-        return 1;
-    }
-    if (strncmp(arg, "--scale=", 8) == 0) {
-        if (!cli_parse_positive_real(arg + 8, &opt->scale_factor)) {
-            fprintf(stderr, "ERROR: --scale requires a positive number\n");
-            return -1;
-        }
-        return 1;
-    }
-    if (strcmp(arg, "--finer") == 0) {
-        opt->scale_factor = 1.5;
-        return 1;
-    }
-    if (strcmp(arg, "--coarser") == 0) {
-        opt->scale_factor = 0.6;
-        return 1;
-    }
+}
+
+static int cli_parse_df_arg(
+    int argc, char **argv, int *i_io, int32_t *df_mode_io,
+    aim_gaussian_df_options *df_opt_io, int32_t *has_df_opt_io)
+{
+    const char *arg = argv[*i_io];
+    const char *val = NULL;
+    int m = 0;
+
     if (df_mode_io) {
-        if (strcmp(arg, "--df") == 0 && *i_io + 1 < argc) {
-            if (!parse_df_mode_arg(argv[++(*i_io)], df_mode_io)) {
-                fprintf(stderr, "ERROR: invalid --df mode (expected exact|polish|only|cartoon|off)\n");
-                return -1;
-            }
-            return 1;
-        }
-        if (strncmp(arg, "--df=", 5) == 0) {
-            if (!parse_df_mode_arg(arg + 5, df_mode_io)) {
+        m = cli_match_flag_val(argc, argv, i_io, "--df", &val);
+        if (m < 0) return -1;
+        if (m > 0) {
+            if (!parse_df_mode_arg(val, df_mode_io)) {
                 fprintf(stderr, "ERROR: invalid --df mode (expected exact|polish|only|cartoon|off)\n");
                 return -1;
             }
@@ -512,7 +519,170 @@ static int cli_parse_project_opt_arg(
             return 1;
         }
     }
+
+    if (df_opt_io && has_df_opt_io) {
+        m = cli_match_flag_val(argc, argv, i_io, "--df-max-l", &val);
+        if (m < 0) return -1;
+        if (m > 0) {
+            int32_t lval = 0;
+            if (!cli_parse_int_range(val, 0, 6, &lval)) {
+                fprintf(stderr, "ERROR: --df-max-l requires an integer in 0..6\n");
+                return -1;
+            }
+            cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
+            df_opt_io->max_l_aux = lval;
+            df_opt_io->max_l_aux_explicit = 1;
+            return 1;
+        }
+
+        m = cli_match_flag_val(argc, argv, i_io, "--df-aux-lindep", &val);
+        if (m < 0) return -1;
+        if (m > 0) {
+            double tol = 0.0;
+            if (!cli_parse_bounded_real_open01(val, &tol)) {
+                fprintf(stderr, "ERROR: --df-aux-lindep requires a real number in (0, 1)\n");
+                return -1;
+            }
+            cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
+            df_opt_io->aux_lindep = tol;
+            return 1;
+        }
+
+        m = cli_match_flag_val(argc, argv, i_io, "--df-metric-lindep", &val);
+        if (m < 0) return -1;
+        if (m > 0) {
+            double tol = 0.0;
+            if (!cli_parse_bounded_real_open01(val, &tol)) {
+                fprintf(stderr, "ERROR: --df-metric-lindep requires a real number in (0, 1)\n");
+                return -1;
+            }
+            cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
+            df_opt_io->metric_lindep = tol;
+            return 1;
+        }
+
+        m = cli_match_flag2_val(argc, argv, i_io, "--df-tau", "--df-sobolev-tau", &val);
+        if (m < 0) return -1;
+        if (m > 0) {
+            double tau = 0.0;
+            if (!cli_parse_positive_real(val, &tau)) {
+                fprintf(stderr, "ERROR: --df-tau requires a positive number\n");
+                return -1;
+            }
+            cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
+            df_opt_io->sobolev_tau_bohr2 = tau;
+            return 1;
+        }
+
+        m = cli_match_flag2_val(argc, argv, i_io, "--df-xc-tol", "--df-xc-eig-tol", &val);
+        if (m < 0) return -1;
+        if (m > 0) {
+            double tol = 0.0;
+            if (!cli_parse_bounded_real_open01(val, &tol)) {
+                fprintf(stderr, "ERROR: --df-xc-tol requires a real number in (0, 1)\n");
+                return -1;
+            }
+            cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
+            df_opt_io->xc_eig_tol = tol;
+            return 1;
+        }
+
+        m = cli_match_flag_val(argc, argv, i_io, "--df-tier2", &val);
+        if (m < 0) return -1;
+        if (m > 0) {
+            int on_val = 0;
+            if (!cli_parse_on_off_text(val, &on_val)) {
+                fprintf(stderr, "ERROR: --df-tier2 requires on|off|1|0\n");
+                return -1;
+            }
+            cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
+            df_opt_io->disable_tier2 = on_val ? 0 : 1;
+            return 1;
+        }
+
+        if (strcmp(arg, "--df-no-tier2") == 0) {
+            cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
+            df_opt_io->disable_tier2 = 1;
+            return 1;
+        }
+
+        m = cli_match_flag2_val(argc, argv, i_io, "--df-tier2-tol", "--df-tier2-occ-tol", &val);
+        if (m < 0) return -1;
+        if (m > 0) {
+            double tol = 0.0;
+            if (!cli_parse_bounded_real_open01(val, &tol)) {
+                fprintf(stderr, "ERROR: --df-tier2-tol requires a real number in (0, 1)\n");
+                return -1;
+            }
+            cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
+            df_opt_io->tier2_occ_tol = tol;
+            return 1;
+        }
+
+        m = cli_match_flag_val(argc, argv, i_io, "--df-validate-samples", &val);
+        if (m < 0) return -1;
+        if (m > 0) {
+            int32_t nsamp = 0;
+            if (!cli_parse_int_range(val, 1, INT32_MAX, &nsamp)) {
+                fprintf(stderr, "ERROR: --df-validate-samples requires a positive integer\n");
+                return -1;
+            }
+            cli_ensure_df_opt_init(df_opt_io, has_df_opt_io);
+            df_opt_io->validate_samples = nsamp;
+            return 1;
+        }
+    }
+
     return 0;
+}
+
+static int cli_parse_project_opt_arg(
+    int argc, char **argv, int *i_io, aim_h5_project_options *opt,
+    int32_t *df_mode_io, aim_gaussian_df_options *df_opt_io, int32_t *has_df_opt_io)
+{
+    const char *arg = argv[*i_io];
+    const char *val = NULL;
+    int m = 0;
+
+    m = cli_match_flag_val(argc, argv, i_io, "--density-cutoff", &val);
+    if (m < 0) return -1;
+    if (m > 0) {
+        if (!cli_parse_positive_real(val, &opt->density_cutoff)) {
+            fprintf(stderr, "ERROR: --density-cutoff requires a positive number\n");
+            return -1;
+        }
+        return 1;
+    }
+
+    m = cli_match_flag2_val(argc, argv, i_io, "--pop-tol", "--population-tolerance", &val);
+    if (m < 0) return -1;
+    if (m > 0) {
+        if (!cli_parse_positive_real(val, &opt->population_tolerance)) {
+            fprintf(stderr, "ERROR: --pop-tol requires a positive number\n");
+            return -1;
+        }
+        return 1;
+    }
+
+    m = cli_match_flag_val(argc, argv, i_io, "--scale", &val);
+    if (m < 0) return -1;
+    if (m > 0) {
+        if (!cli_parse_positive_real(val, &opt->scale_factor)) {
+            fprintf(stderr, "ERROR: --scale requires a positive number\n");
+            return -1;
+        }
+        return 1;
+    }
+
+    if (strcmp(arg, "--finer") == 0) {
+        opt->scale_factor = 1.5;
+        return 1;
+    }
+    if (strcmp(arg, "--coarser") == 0) {
+        opt->scale_factor = 0.6;
+        return 1;
+    }
+    return cli_parse_df_arg(argc, argv, i_io, df_mode_io, df_opt_io, has_df_opt_io);
 }
 
 static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *sum)
@@ -617,12 +787,14 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
     if (mad && mad_st == AIM_OK) {
         sum->has_approx_density = 1;
         aim_multipole_approx_density_destroy(mad);
-    } else {
-        aim_gaussian_df *gdf = aim_h5_load_gaussian_df(spec, NULL);
-        if (gdf) {
-            sum->has_approx_density = 1;
-            aim_gaussian_df_destroy(gdf);
+    }
+    aim_gaussian_df *gdf = aim_h5_load_gaussian_df(spec, NULL);
+    if (gdf) {
+        sum->has_approx_density = 1;
+        if (aim_gaussian_df_get_options(gdf, &sum->df_options) == AIM_OK) {
+            sum->has_gaussian_df = 1;
         }
+        aim_gaussian_df_destroy(gdf);
     }
     (void)aim_h5_read_eval_mode(spec, &sum->eval_mode, &sum->research_grade);
     (void)aim_h5_read_project_tolerances(
@@ -758,6 +930,20 @@ static int write_run_json(
     fputs("  \"population_tolerance\": ", fp); write_json_f64(fp, s->population_tolerance); fputs(",\n", fp);
     fprintf(fp, "  \"density_cutoff_override\": %d,\n", (int)s->density_cutoff_override);
     fprintf(fp, "  \"population_tolerance_override\": %d,\n", (int)s->population_tolerance_override);
+    if (s->has_gaussian_df) {
+        fputs("  \"df_options\": {\"max_l_aux\": ", fp);
+        fprintf(fp, "%d, \"disable_tier2\": %d, \"validate_samples\": %d, \"aux_lindep\": ",
+                (int)s->df_options.max_l_aux, (int)s->df_options.disable_tier2,
+                (int)s->df_options.validate_samples);
+        write_json_f64(fp, s->df_options.aux_lindep);
+        fputs(", \"metric_lindep\": ", fp); write_json_f64(fp, s->df_options.metric_lindep);
+        fputs(", \"sobolev_tau_bohr2\": ", fp); write_json_f64(fp, s->df_options.sobolev_tau_bohr2);
+        fputs(", \"xc_eig_tol\": ", fp); write_json_f64(fp, s->df_options.xc_eig_tol);
+        fputs(", \"tier2_occ_tol\": ", fp); write_json_f64(fp, s->df_options.tier2_occ_tol);
+        fputs("},\n", fp);
+    } else {
+        fputs("  \"df_options\": null,\n", fp);
+    }
     fputs("  \"wall_sec\": ", fp); write_json_f64(fp, s->wall_sec); fputs("\n", fp);
     fputs("}\n", fp);
 
@@ -1100,6 +1286,9 @@ static int cmd_run(int argc, char **argv)
     int32_t diagnostic_boundary = AIM_DIAGNOSTIC_BOUNDARY_UNSPECIFIED;
     int suppress_cost = env_caps.quiet;
     int32_t df_mode = -1;
+    aim_gaussian_df_options df_opt;
+    int32_t has_df_opt = 0;
+    memset(&df_opt, 0, sizeof(df_opt));
     aim_h5_project_options options = {0};
     options.scale_factor = 1.0;
 
@@ -1231,7 +1420,7 @@ static int cmd_run(int argc, char **argv)
             prog_mode = CLI_PROG_OFF;
             suppress_cost = 1;
         } else {
-            int prc = cli_parse_project_opt_arg(argc, argv, &i, &options, &df_mode);
+            int prc = cli_parse_project_opt_arg(argc, argv, &i, &options, &df_mode, &df_opt, &has_df_opt);
             if (prc < 0) return 2;
             if (prc > 0) continue;
             if (arg[0] != '-' && !in_h5 && !in_wfx) {
@@ -1401,6 +1590,11 @@ static int cmd_run(int argc, char **argv)
         return 1;
     }
     if (df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
+        if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+        aim_ctx_destroy(ctx);
+        return 2;
+    }
+    if (has_df_opt && aim_ctx_set_df_options(ctx, &df_opt) != AIM_OK) {
         if (cleanup_temp_h5) (void)remove(temp_h5_buf);
         aim_ctx_destroy(ctx);
         return 2;
@@ -2305,7 +2499,8 @@ static int cmd_inspect(int argc, char **argv)
 static int cmd_graph(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "ERROR: usage: %s graph <path.aimh5> [--cpus N]\n", AIM_CLI_NAME);
+        fprintf(stderr, "ERROR: usage: %s graph <path.aimh5> [--df ...] [--cartoon] [--df-* ...] [--cpus N]\n",
+                AIM_CLI_NAME);
         return 2;
     }
     if (!aim_has_hdf5()) {
@@ -2315,13 +2510,29 @@ static int cmd_graph(int argc, char **argv)
     aim_cli_env_caps caps;
     aim_cli_probe_env(&caps);
     int32_t cpus = caps.default_cpus;
+    int32_t df_mode = -1;
+    aim_gaussian_df_options df_opt;
+    int32_t has_df_opt = 0;
+    memset(&df_opt, 0, sizeof(df_opt));
     for (int i = 3; i < argc; ++i) {
+        int drc = cli_parse_df_arg(argc, argv, &i, &df_mode, &df_opt, &has_df_opt);
+        if (drc < 0) return 2;
+        if (drc > 0) continue;
         if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "-j") == 0 || strcmp(argv[i], "--threads") == 0) &&
             i + 1 < argc) {
             if (!cli_parse_count(argv[++i], &cpus)) return 2;
         } else return 2;
     }
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    if (!ctx) return 1;
+    if (df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
+        aim_ctx_destroy(ctx);
+        return 2;
+    }
+    if (has_df_opt && aim_ctx_set_df_options(ctx, &df_opt) != AIM_OK) {
+        aim_ctx_destroy(ctx);
+        return 2;
+    }
     aim_h5_project_options opt;
     memset(&opt, 0, sizeof(opt));
     opt.compute_iqa = AIM_H5_IQA_OFF;
@@ -2344,7 +2555,7 @@ static int cmd_graph(int argc, char **argv)
 static int cmd_refine(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "ERROR: usage: %s refine <path.aimh5> [--basins 1,2] [--finer|--coarser|--scale S] [--density-cutoff <au>] [--pop-tol <tol>] [--df exact|polish|only|cartoon|off] [--cartoon] [--c1] [--cpus N]\n",
+        fprintf(stderr, "ERROR: usage: %s refine <path.aimh5> [--basins 1,2] [--finer|--coarser|--scale S] [--density-cutoff <au>] [--pop-tol <tol>] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...] [--c1] [--cpus N]\n",
                 AIM_CLI_NAME);
         return 2;
     }
@@ -2356,6 +2567,9 @@ static int cmd_refine(int argc, char **argv)
     aim_cli_probe_env(&caps);
     int32_t cpus = caps.default_cpus;
     int32_t df_mode = -1;
+    aim_gaussian_df_options df_opt;
+    int32_t has_df_opt = 0;
+    memset(&df_opt, 0, sizeof(df_opt));
     int32_t sel[64] = {0};
     aim_h5_project_options opt;
     memset(&opt, 0, sizeof(opt));
@@ -2365,7 +2579,7 @@ static int cmd_refine(int argc, char **argv)
     int suppress_cost = caps.quiet;
 
     for (int i = 3; i < argc; ++i) {
-        int prc = cli_parse_project_opt_arg(argc, argv, &i, &opt, &df_mode);
+        int prc = cli_parse_project_opt_arg(argc, argv, &i, &opt, &df_mode, &df_opt, &has_df_opt);
         if (prc < 0) return 2;
         if (prc > 0) continue;
         if (strcmp(argv[i], "--basins") == 0 && i + 1 < argc) {
@@ -2387,6 +2601,10 @@ static int cmd_refine(int argc, char **argv)
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
     if (!ctx) return 1;
     if (df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
+        aim_ctx_destroy(ctx);
+        return 2;
+    }
+    if (has_df_opt && aim_ctx_set_df_options(ctx, &df_opt) != AIM_OK) {
         aim_ctx_destroy(ctx);
         return 2;
     }
@@ -2419,27 +2637,32 @@ static int cmd_grid(int argc, char **argv)
     double spacing = 0.5;
     int32_t cpus = 0;
     int32_t df_mode = -1;
+    aim_gaussian_df_options df_opt;
+    int32_t has_df_opt = 0;
+    memset(&df_opt, 0, sizeof(df_opt));
     for (int i = 3; i < argc; ++i) {
+        int drc = cli_parse_df_arg(argc, argv, &i, &df_mode, &df_opt, &has_df_opt);
+        if (drc < 0) return 2;
+        if (drc > 0) continue;
         if (strcmp(argv[i], "--field") == 0 && i + 1 < argc) field = argv[++i];
         else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) gname = argv[++i];
         else if (strcmp(argv[i], "--cube") == 0 && i + 1 < argc) cube = argv[++i];
         else if (strcmp(argv[i], "--spacing") == 0 && i + 1 < argc) {
             if (!cli_parse_real(argv[++i], &spacing) || spacing <= 0.0) return 2;
         }
-        else if (strcmp(argv[i], "--df") == 0 && i + 1 < argc) {
-            if (!parse_df_mode_arg(argv[++i], &df_mode)) return 2;
+        else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "-j") == 0 || strcmp(argv[i], "--threads") == 0) &&
+                 i + 1 < argc) {
+            if (!cli_parse_count(argv[++i], &cpus)) return 2;
         }
-        else if (strncmp(argv[i], "--df=", 5) == 0) {
-            if (!parse_df_mode_arg(argv[i] + 5, &df_mode)) return 2;
-        }
-        else if (strcmp(argv[i], "--cartoon") == 0) {
-            df_mode = AIM_DF_MODE_ONLY;
-        }
-        else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "-j") == 0) && i + 1 < argc) { if (!cli_parse_count(argv[++i], &cpus)) return 2; }
         else return 2;
     }
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
-    if (ctx && df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
+    if (!ctx) return 1;
+    if (df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
+        aim_ctx_destroy(ctx);
+        return 2;
+    }
+    if (has_df_opt && aim_ctx_set_df_options(ctx, &df_opt) != AIM_OK) {
         aim_ctx_destroy(ctx);
         return 2;
     }
@@ -2933,7 +3156,7 @@ static int cmd_magnetic(int argc, char **argv)
 static int cmd_scene(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "Usage: %s scene <path> [--format js|json|svg|u3d] [--out file] [--title title] [--df exact|polish|only|cartoon|off] [--cartoon]\n", AIM_CLI_NAME);
+        fprintf(stderr, "Usage: %s scene <path> [--format js|json|svg|u3d] [--out file] [--title title] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...]\n", AIM_CLI_NAME);
         return 2;
     }
     const char *in_path = argv[2];
@@ -2941,18 +3164,17 @@ static int cmd_scene(int argc, char **argv)
     const char *out_path = NULL;
     const char *title = NULL;
     int32_t df_mode = -1;
+    aim_gaussian_df_options df_opt;
+    int32_t has_df_opt = 0;
+    memset(&df_opt, 0, sizeof(df_opt));
     char out_buf[2048];
     for (int i = 3; i < argc; ++i) {
+        int drc = cli_parse_df_arg(argc, argv, &i, &df_mode, &df_opt, &has_df_opt);
+        if (drc < 0) return 2;
+        if (drc > 0) continue;
         if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) fmt = argv[++i];
         else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out_path = argv[++i];
         else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) title = argv[++i];
-        else if (strcmp(argv[i], "--df") == 0 && i + 1 < argc) {
-            if (!parse_df_mode_arg(argv[++i], &df_mode)) return 2;
-        }
-        else if (strncmp(argv[i], "--df=", 5) == 0) {
-            if (!parse_df_mode_arg(argv[i] + 5, &df_mode)) return 2;
-        }
-        else if (strcmp(argv[i], "--cartoon") == 0) df_mode = AIM_DF_MODE_ONLY;
         else return 2;
     }
     if (strcmp(fmt, "json") && strcmp(fmt, "js") && strcmp(fmt, "svg") && strcmp(fmt, "u3d")) return 2;
@@ -2962,7 +3184,12 @@ static int cmd_scene(int argc, char **argv)
         out_path = out_buf;
     }
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
-    if (ctx && df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
+    if (!ctx) return 1;
+    if (df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
+        aim_ctx_destroy(ctx);
+        return 2;
+    }
+    if (has_df_opt && aim_ctx_set_df_options(ctx, &df_opt) != AIM_OK) {
         aim_ctx_destroy(ctx);
         return 2;
     }
@@ -2972,10 +3199,10 @@ static int cmd_scene(int argc, char **argv)
     if (!wfn && ctx && is_h5_path_like(in_path)) {
         gdf = aim_h5_load_gaussian_df(in_path, NULL);
         if (gdf) {
-            if (df_mode >= 0 && df_mode != AIM_DF_MODE_ONLY) {
+            if ((df_mode >= 0 && df_mode != AIM_DF_MODE_ONLY) || has_df_opt) {
                 aim_gaussian_df_destroy(gdf);
                 aim_ctx_destroy(ctx);
-                fprintf(stderr, "ERROR: stripped DF container %s requires --df only/--cartoon\n", in_path);
+                fprintf(stderr, "ERROR: stripped DF container %s requires --df only/--cartoon without refit options\n", in_path);
                 return 1;
             }
             (void)aim_ctx_set_df_mode(ctx, AIM_DF_MODE_ONLY);

@@ -264,14 +264,15 @@ AIM_API int32_t aim_recompute_total_energy(
  *            for G >= 0, K, J, and 4c spinor/Gaunt/Breit current channels.
  * ------------------------------------------------------------------------- */
 typedef struct aim_gaussian_df_options {
-    int32_t max_l_aux;          /* max auxiliary L (0..6; <=0 selects 6, bounded by 2*l_max) */
+    int32_t max_l_aux;          /* max auxiliary L (0..6; <=0 selects 6 unless max_l_aux_explicit) */
     int32_t disable_tier2;      /* 0 = build Tier-2 whitened PSD 1-RDM, 1 = Tier-1 only */
     int32_t validate_samples;   /* validation sample points (<=0 selects 48) */
-    double  aux_lindep;         /* atomic pivoted-Cholesky threshold for AutoAux (<=0 selects 1e-7) */
-    double  metric_lindep;      /* spectral rank cutoff for V and M^(H1) (<=0 selects 1e-11) */
+    double  aux_lindep;         /* atomic pivoted-Cholesky threshold for AutoAux (<=0 selects 1e-7, <1) */
+    double  metric_lindep;      /* spectral rank cutoff for V and M^(H1) (<=0 selects 1e-11, <1) */
     double  sobolev_tau_bohr2;  /* H^1 gradient weight tau in S + 2*tau*T (<=0 selects 0.25) */
-    double  xc_eig_tol;         /* spectral compression cutoff on W^xc (<=0 selects 1e-10) */
-    double  tier2_occ_tol;      /* PSD occupation cutoff relative to max occ (<=0 selects 1e-10) */
+    double  xc_eig_tol;         /* spectral compression cutoff on W^xc (<=0 selects 1e-10, <1) */
+    double  tier2_occ_tol;      /* PSD occupation cutoff relative to max occ (<=0 selects 1e-10, <1) */
+    int32_t max_l_aux_explicit; /* 1 = honor max_l_aux == 0 (s-only) instead of defaulting 0 -> 6 */
 } aim_gaussian_df_options;
 
 typedef struct aim_gaussian_df_report {
@@ -378,6 +379,18 @@ AIM_API const aim_wfn *aim_gaussian_df_aux_wfn(
 AIM_API int32_t aim_gaussian_df_get_report(
     const aim_gaussian_df *gdf,
     aim_gaussian_df_report *report_out);
+
+AIM_API int32_t aim_ctx_set_df_options(
+    aim_ctx *ctx,
+    const aim_gaussian_df_options *options_opt);
+
+AIM_API int32_t aim_ctx_get_df_options(
+    const aim_ctx *ctx,
+    aim_gaussian_df_options *options_out);
+
+AIM_API int32_t aim_gaussian_df_get_options(
+    const aim_gaussian_df *gdf,
+    aim_gaussian_df_options *options_out);
 
 #ifdef __cplusplus
 }

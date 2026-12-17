@@ -55,7 +55,7 @@ void aim_gaussian_df_options_default(aim_gaussian_df_options *options)
 {
     if (!options) return;
     memset(options, 0, sizeof(*options));
-    options->max_l_aux = 6;
+    options->max_l_aux = AIM_GDF_MAX_L;
     options->disable_tier2 = 0;
     options->validate_samples = 48;
     options->aux_lindep = 1e-7;
@@ -63,6 +63,26 @@ void aim_gaussian_df_options_default(aim_gaussian_df_options *options)
     options->sobolev_tau_bohr2 = 0.25;
     options->xc_eig_tol = 1e-10;
     options->tier2_occ_tol = 1e-10;
+    options->max_l_aux_explicit = 1;
+}
+
+static int32_t aim_gdf_validate_options(const aim_gaussian_df_options *opt_in)
+{
+    if (!opt_in) return AIM_OK;
+    if (opt_in->max_l_aux > AIM_GDF_MAX_L ||
+        (opt_in->max_l_aux_explicit != 0 && opt_in->max_l_aux < 0)) {
+        return AIM_ERR_ARG;
+    }
+    if (!isfinite(opt_in->aux_lindep) || !isfinite(opt_in->metric_lindep) ||
+        !isfinite(opt_in->sobolev_tau_bohr2) || !isfinite(opt_in->xc_eig_tol) ||
+        !isfinite(opt_in->tier2_occ_tol)) {
+        return AIM_ERR_ARG;
+    }
+    if (opt_in->aux_lindep >= 1.0 || opt_in->metric_lindep >= 1.0 ||
+        opt_in->xc_eig_tol >= 1.0 || opt_in->tier2_occ_tol >= 1.0) {
+        return AIM_ERR_ARG;
+    }
+    return AIM_OK;
 }
 
 static aim_gaussian_df_options aim_gdf_normalize_options(const aim_gaussian_df_options *opt_in)
@@ -70,17 +90,71 @@ static aim_gaussian_df_options aim_gdf_normalize_options(const aim_gaussian_df_o
     aim_gaussian_df_options o;
     aim_gaussian_df_options_default(&o);
     if (!opt_in) return o;
-    if (opt_in->max_l_aux > 0) o.max_l_aux = opt_in->max_l_aux < AIM_GDF_MAX_L ? opt_in->max_l_aux : AIM_GDF_MAX_L;
+    if (opt_in->max_l_aux > 0) {
+        o.max_l_aux = opt_in->max_l_aux < AIM_GDF_MAX_L ? opt_in->max_l_aux : AIM_GDF_MAX_L;
+        o.max_l_aux_explicit = 1;
+    } else if (opt_in->max_l_aux == 0 && opt_in->max_l_aux_explicit != 0) {
+        o.max_l_aux = 0;
+        o.max_l_aux_explicit = 1;
+    }
     o.disable_tier2 = (opt_in->disable_tier2 != 0);
     if (opt_in->validate_samples > 0) o.validate_samples = opt_in->validate_samples;
-    if (opt_in->aux_lindep > 0.0 && isfinite(opt_in->aux_lindep)) o.aux_lindep = opt_in->aux_lindep;
-    if (opt_in->metric_lindep > 0.0 && isfinite(opt_in->metric_lindep)) o.metric_lindep = opt_in->metric_lindep;
+    if (opt_in->aux_lindep > 0.0 && isfinite(opt_in->aux_lindep) && opt_in->aux_lindep < 1.0) {
+        o.aux_lindep = opt_in->aux_lindep;
+    }
+    if (opt_in->metric_lindep > 0.0 && isfinite(opt_in->metric_lindep) && opt_in->metric_lindep < 1.0) {
+        o.metric_lindep = opt_in->metric_lindep;
+    }
     if (opt_in->sobolev_tau_bohr2 > 0.0 && isfinite(opt_in->sobolev_tau_bohr2)) {
         o.sobolev_tau_bohr2 = opt_in->sobolev_tau_bohr2;
     }
-    if (opt_in->xc_eig_tol > 0.0 && isfinite(opt_in->xc_eig_tol)) o.xc_eig_tol = opt_in->xc_eig_tol;
-    if (opt_in->tier2_occ_tol > 0.0 && isfinite(opt_in->tier2_occ_tol)) o.tier2_occ_tol = opt_in->tier2_occ_tol;
+    if (opt_in->xc_eig_tol > 0.0 && isfinite(opt_in->xc_eig_tol) && opt_in->xc_eig_tol < 1.0) {
+        o.xc_eig_tol = opt_in->xc_eig_tol;
+    }
+    if (opt_in->tier2_occ_tol > 0.0 && isfinite(opt_in->tier2_occ_tol) && opt_in->tier2_occ_tol < 1.0) {
+        o.tier2_occ_tol = opt_in->tier2_occ_tol;
+    }
     return o;
+}
+
+int32_t aim_ctx_set_df_options(
+    aim_ctx *ctx,
+    const aim_gaussian_df_options *options_opt)
+{
+    if (!ctx) return AIM_ERR_ARG;
+    if (!options_opt) {
+        aim_gaussian_df_options_default(&ctx->df_options);
+        ctx->has_df_options = 0;
+        return AIM_OK;
+    }
+    if (aim_gdf_validate_options(options_opt) != AIM_OK) return AIM_ERR_ARG;
+    ctx->df_options = aim_gdf_normalize_options(options_opt);
+    ctx->has_df_options = 1;
+    return AIM_OK;
+}
+
+int32_t aim_ctx_get_df_options(
+    const aim_ctx *ctx,
+    aim_gaussian_df_options *options_out)
+{
+    if (!ctx || !options_out) return AIM_ERR_ARG;
+    if (ctx->has_df_options) *options_out = ctx->df_options;
+    else aim_gaussian_df_options_default(options_out);
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_ctx_has_df_options(const aim_ctx *ctx)
+{
+    return (ctx && ctx->has_df_options) ? 1 : 0;
+}
+
+int32_t aim_gaussian_df_get_options(
+    const aim_gaussian_df *gdf,
+    aim_gaussian_df_options *options_out)
+{
+    if (!gdf || !options_out) return AIM_ERR_ARG;
+    *options_out = gdf->opt;
+    return AIM_OK;
 }
 
 static double aim_gdf_dot_n(int32_t n, const double *a, const double *b)
@@ -1741,7 +1815,8 @@ aim_gaussian_df *aim_gaussian_df_build_wfn(
     int32_t *status_out_opt)
 {
     int32_t rc = AIM_ERR_ARG;
-    if (!wfn || wfn->nao <= 0 || wfn->n_atoms <= 0) {
+    if (!wfn || wfn->nao <= 0 || wfn->n_atoms <= 0 ||
+        aim_gdf_validate_options(options_opt) != AIM_OK) {
         if (status_out_opt) *status_out_opt = AIM_ERR_ARG;
         return NULL;
     }
@@ -1751,7 +1826,9 @@ aim_gaussian_df *aim_gaussian_df_build_wfn(
         if (status_out_opt) *status_out_opt = AIM_ERR_NOMEM;
         return NULL;
     }
-    gdf->opt = aim_gdf_normalize_options(options_opt);
+    const aim_gaussian_df_options *eff_opt =
+        options_opt ? options_opt : ((ctx && ctx->has_df_options) ? &ctx->df_options : NULL);
+    gdf->opt = aim_gdf_normalize_options(eff_opt);
     gdf->sobolev_tau = gdf->opt.sobolev_tau_bohr2;
     gdf->c_light = (wfn->c_light > 0.0) ? wfn->c_light : AIM_C_AU;
 
@@ -2087,7 +2164,8 @@ aim_gaussian_df *aim_gaussian_df_build_4c(
     int32_t *status_out_opt)
 {
     int32_t rc = AIM_ERR_ARG;
-    if (!d4 || d4->n_atoms <= 0 || !d4->atomic_Z || !d4->atom_xyz || d4->n_prims <= 0 || !d4->terms) {
+    if (!d4 || d4->n_atoms <= 0 || !d4->atomic_Z || !d4->atom_xyz || d4->n_prims <= 0 || !d4->terms ||
+        aim_gdf_validate_options(options_opt) != AIM_OK) {
         if (status_out_opt) *status_out_opt = AIM_ERR_ARG;
         return NULL;
     }
@@ -2097,7 +2175,9 @@ aim_gaussian_df *aim_gaussian_df_build_4c(
         if (status_out_opt) *status_out_opt = AIM_ERR_NOMEM;
         return NULL;
     }
-    gdf->opt = aim_gdf_normalize_options(options_opt);
+    const aim_gaussian_df_options *eff_opt =
+        options_opt ? options_opt : ((ctx && ctx->has_df_options) ? &ctx->df_options : NULL);
+    gdf->opt = aim_gdf_normalize_options(eff_opt);
     gdf->sobolev_tau = gdf->opt.sobolev_tau_bohr2;
     gdf->c_light = (d4->c_light > 0.0) ? d4->c_light : AIM_C_AU;
 
@@ -2491,6 +2571,9 @@ int32_t aim_gaussian_df_eval_batch(
         deriv_order < 0 || deriv_order > 2) {
         return AIM_ERR_ARG;
     }
+    if (compute_kinetic && (g_kin_out || k_kin_out) && !gdf->tier2_wfn) {
+        return AIM_ERR_UNSUPPORTED;
+    }
     if (n_pts == 0) return AIM_OK;
     int32_t *failed = (int32_t *)calloc((size_t)n_pts, sizeof(int32_t));
     if (!failed) return AIM_ERR_NOMEM;
@@ -2657,8 +2740,9 @@ AIM_INTERNAL int32_t aim_gaussian_df_kinetic_n_scratch(
     aim_int *n_scratch_out)
 {
     if (!gdf || !gdf->cartoon_wfn || !n_scratch_out) return AIM_ERR_ARG;
+    if (!gdf->tier2_wfn) return AIM_ERR_UNSUPPORTED;
     int32_t n = gdf->cartoon_wfn->nao;
-    if (gdf->tier2_wfn && gdf->tier2_wfn->nao > n) n = gdf->tier2_wfn->nao;
+    if (gdf->tier2_wfn->nao > n) n = gdf->tier2_wfn->nao;
     *n_scratch_out = (aim_int)(10 * (n > 0 ? n : 1));
     return AIM_OK;
 }
@@ -2737,7 +2821,7 @@ AIM_INTERNAL int32_t aim_gaussian_df_eval_iqa_point(
 AIM_INTERNAL void aim_gaussian_df_get_raw_arrays(
     const aim_gaussian_df *gdf,
     const aim_wfn **aux_wfn_out,
-    double *sobolev_tau_out,
+    aim_gaussian_df_options *opt_out,
     const double **c_coul_out,
     const double **c_sob_out,
     int32_t *n_xc_out,
@@ -2750,7 +2834,7 @@ AIM_INTERNAL void aim_gaussian_df_get_raw_arrays(
 {
     if (!gdf) return;
     if (aux_wfn_out) *aux_wfn_out = gdf->aux_wfn;
-    if (sobolev_tau_out) *sobolev_tau_out = gdf->sobolev_tau;
+    if (opt_out) *opt_out = gdf->opt;
     if (c_coul_out) *c_coul_out = gdf->c_coul;
     if (c_sob_out) *c_sob_out = gdf->c_sob;
     if (n_xc_out) *n_xc_out = gdf->n_xc;
@@ -2768,7 +2852,7 @@ AIM_INTERNAL aim_gaussian_df *aim_gaussian_df_from_raw(
     const double *atom_xyz,
     const aim_wfn_basis_shells *aux_shells,
     const aim_gaussian_df_report *rep,
-    double sobolev_tau_bohr2,
+    const aim_gaussian_df_options *opt_in,
     const double *c_coul,
     const double *c_sob,
     int32_t n_xc,
@@ -2782,7 +2866,7 @@ AIM_INTERNAL aim_gaussian_df *aim_gaussian_df_from_raw(
 {
     int32_t rc = AIM_ERR_ARG;
     if (n_atoms <= 0 || !atomic_Z || !atom_xyz || !aux_shells || !rep || !c_coul || !c_sob ||
-        n_xc < 0 || n_tier2 < 0) {
+        n_xc < 0 || n_tier2 < 0 || aim_gdf_validate_options(opt_in) != AIM_OK) {
         if (status_out_opt) *status_out_opt = AIM_ERR_ARG;
         return NULL;
     }
@@ -2792,9 +2876,8 @@ AIM_INTERNAL aim_gaussian_df *aim_gaussian_df_from_raw(
         if (status_out_opt) *status_out_opt = AIM_ERR_NOMEM;
         return NULL;
     }
-    aim_gaussian_df_options_default(&gdf->opt);
-    gdf->sobolev_tau = (sobolev_tau_bohr2 > 0.0 && isfinite(sobolev_tau_bohr2)) ? sobolev_tau_bohr2 : 0.25;
-    gdf->opt.sobolev_tau_bohr2 = gdf->sobolev_tau;
+    gdf->opt = aim_gdf_normalize_options(opt_in);
+    gdf->sobolev_tau = gdf->opt.sobolev_tau_bohr2;
     gdf->report = *rep;
     gdf->c_light = AIM_C_AU;
 

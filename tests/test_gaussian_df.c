@@ -557,6 +557,103 @@ static int test_h5_three_modes_and_stripped(aim_ctx *ctx, const aim_gaussian_df 
     return 0;
 }
 
+static int test_df_options_and_roundtrip(aim_ctx *ctx, const aim_wfn *wfn_lih)
+{
+    aim_gaussian_df_options odef, oget;
+    aim_gaussian_df_options_default(&odef);
+    CHECK(aim_ctx_get_df_options(ctx, &oget) == AIM_OK, "ctx get default df_options");
+    CHECK(oget.max_l_aux == 6 && oget.max_l_aux_explicit == 1 && oget.disable_tier2 == 0 &&
+          oget.validate_samples == 48 && fabs(oget.aux_lindep - 1e-7) < 1e-18 &&
+          fabs(oget.metric_lindep - 1e-11) < 1e-22 && fabs(oget.sobolev_tau_bohr2 - 0.25) < 1e-15 &&
+          fabs(oget.xc_eig_tol - 1e-10) < 1e-20 && fabs(oget.tier2_occ_tol - 1e-10) < 1e-20,
+          "default df_options match specification");
+
+    /* Invalid option validation */
+    aim_gaussian_df_options obad = odef;
+    obad.max_l_aux = 7;
+    CHECK(aim_ctx_set_df_options(ctx, &obad) == AIM_ERR_ARG, "reject max_l_aux=7");
+    obad = odef; obad.aux_lindep = 1.0;
+    CHECK(aim_ctx_set_df_options(ctx, &obad) == AIM_ERR_ARG, "reject aux_lindep=1.0");
+    obad = odef; obad.metric_lindep = 1.0;
+    CHECK(aim_ctx_set_df_options(ctx, &obad) == AIM_ERR_ARG, "reject metric_lindep=1.0");
+    obad = odef; obad.xc_eig_tol = 1.0;
+    CHECK(aim_ctx_set_df_options(ctx, &obad) == AIM_ERR_ARG, "reject xc_eig_tol=1.0");
+    obad = odef; obad.tier2_occ_tol = 1.0;
+    CHECK(aim_ctx_set_df_options(ctx, &obad) == AIM_ERR_ARG, "reject tier2_occ_tol=1.0");
+    obad = odef; obad.sobolev_tau_bohr2 = NAN;
+    CHECK(aim_ctx_set_df_options(ctx, &obad) == AIM_ERR_ARG, "reject NAN sobolev_tau");
+
+    /* Zero-initialized struct keeps max_l_aux == 6 when only sobolev_tau_bohr2 is set */
+    aim_gaussian_df_options ozero;
+    memset(&ozero, 0, sizeof(ozero));
+    ozero.sobolev_tau_bohr2 = 0.4;
+    CHECK(aim_ctx_set_df_options(ctx, &ozero) == AIM_OK, "accept zero-init partial df_options");
+    CHECK(aim_ctx_get_df_options(ctx, &oget) == AIM_OK &&
+          oget.max_l_aux == 6 && fabs(oget.sobolev_tau_bohr2 - 0.4) < 1e-15,
+          "zero-init preserves max_l_aux=6 with custom sobolev_tau");
+
+    /* Explicit max_l_aux = 0 selects s-only auxiliary shells */
+    aim_gaussian_df_options os_only;
+    aim_gaussian_df_options_default(&os_only);
+    os_only.max_l_aux = 0;
+    os_only.disable_tier2 = 1;
+    os_only.validate_samples = 12;
+    os_only.aux_lindep = 1e-5;
+    os_only.metric_lindep = 1e-9;
+    os_only.sobolev_tau_bohr2 = 0.35;
+    os_only.xc_eig_tol = 1e-6;
+    os_only.tier2_occ_tol = 1e-5;
+    CHECK(aim_ctx_set_df_options(ctx, &os_only) == AIM_OK, "set explicit s-only + no-tier2 df_options");
+
+    int32_t st = AIM_OK;
+    aim_gaussian_df_report rep;
+    aim_gaussian_df *gdf_s = aim_gaussian_df_build_wfn(ctx, wfn_lih, NULL, NULL, &rep, &st);
+    CHECK(gdf_s != NULL && st == AIM_OK, "build DF from ctx df_options");
+    CHECK(rep.n_aux_shells > 0 && rep.n_aux_funcs == rep.n_aux_shells,
+          "explicit max_l_aux=0 yields s-only auxiliary basis");
+    CHECK(rep.n_tier2_modes == 0 && rep.n_validate_pts == 12,
+          "disable_tier2=1 and validate_samples=12 honored");
+
+    const double pt0[3] = {0.0, 0.0, 0.5};
+    double rho0 = 0.0, gkin0 = 0.0;
+    CHECK(aim_gaussian_df_eval_batch(ctx, gdf_s, 1, pt0, 0, 1, &rho0, NULL, NULL, &gkin0, NULL) == AIM_ERR_UNSUPPORTED,
+          "kinetic batch eval returns AIM_ERR_UNSUPPORTED when Tier-2 disabled");
+
+    aim_gaussian_df_options gopt;
+    CHECK(aim_gaussian_df_get_options(gdf_s, &gopt) == AIM_OK &&
+          gopt.max_l_aux == 0 && gopt.disable_tier2 == 1 && gopt.validate_samples == 12 &&
+          fabs(gopt.aux_lindep - 1e-5) < 1e-15 && fabs(gopt.metric_lindep - 1e-9) < 1e-18 &&
+          fabs(gopt.sobolev_tau_bohr2 - 0.35) < 1e-15 && fabs(gopt.xc_eig_tol - 1e-6) < 1e-15 &&
+          fabs(gopt.tier2_occ_tol - 1e-5) < 1e-15,
+          "aim_gaussian_df_get_options reports normalized options");
+
+    if (aim_has_hdf5()) {
+        char p_opt[512];
+        snprintf(p_opt, sizeof(p_opt), "%s/test_gdf_opts.aimh5", AIM_BINARY_DIR);
+        (void)remove(p_opt);
+        CHECK(aim_h5_write_gaussian_df(p_opt, gdf_s) == AIM_OK, "write gdf with custom options");
+        aim_gaussian_df *gdf_rel = aim_h5_load_gaussian_df(p_opt, &st);
+        CHECK(gdf_rel != NULL && st == AIM_OK, "load gdf with custom options");
+        aim_gaussian_df_options ropt;
+        CHECK(aim_gaussian_df_get_options(gdf_rel, &ropt) == AIM_OK &&
+              ropt.max_l_aux == 0 && ropt.max_l_aux_explicit == 1 &&
+              ropt.disable_tier2 == 1 && ropt.validate_samples == 12 &&
+              fabs(ropt.aux_lindep - 1e-5) < 1e-15 && fabs(ropt.metric_lindep - 1e-9) < 1e-18 &&
+              fabs(ropt.sobolev_tau_bohr2 - 0.35) < 1e-15 && fabs(ropt.xc_eig_tol - 1e-6) < 1e-15 &&
+              fabs(ropt.tier2_occ_tol - 1e-5) < 1e-15,
+              "HDF5 roundtrip preserves all 8 df_options fields");
+        aim_gaussian_df_destroy(gdf_rel);
+        (void)remove(p_opt);
+    }
+
+    aim_gaussian_df_destroy(gdf_s);
+    CHECK(aim_ctx_set_df_options(ctx, NULL) == AIM_OK, "reset ctx df_options");
+    CHECK(aim_ctx_get_df_options(ctx, &oget) == AIM_OK &&
+          oget.max_l_aux == 6 && oget.disable_tier2 == 0 && fabs(oget.sobolev_tau_bohr2 - 0.25) < 1e-15,
+          "ctx df_options reset restores defaults");
+    return 0;
+}
+
 int main(void)
 {
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
@@ -570,6 +667,13 @@ int main(void)
     aim_wfn *wfn_lih = NULL;
     aim_gaussian_df *gdf_lih = NULL;
     if (test_tier1_tier2_maxwell_edf_and_jets(ctx, &wfn_lih, &gdf_lih) != 0) {
+        aim_gaussian_df_destroy(gdf_lih);
+        aim_wfn_destroy(wfn_lih);
+        aim_ctx_destroy(ctx);
+        return 1;
+    }
+
+    if (test_df_options_and_roundtrip(ctx, wfn_lih) != 0) {
         aim_gaussian_df_destroy(gdf_lih);
         aim_wfn_destroy(wfn_lih);
         aim_ctx_destroy(ctx);
