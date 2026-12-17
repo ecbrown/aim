@@ -1107,6 +1107,8 @@ typedef struct aim_eto_joint3_summary {
 } aim_eto_joint3_summary;
 
 AIM_INTERNAL int32_t aim_eto_joint_pauli_shielding(int32_t is_hd_plus, aim_eto_joint3_summary *out);
+AIM_INTERNAL int32_t aim_eto_joint_nr_fundamental(
+    int32_t is_hd_plus, double *ground_ha, double *fundamental_cm1);
 
 AIM_INTERNAL int32_t aim_eto_solve_joint_3body(
     aim_ctx *ctx,

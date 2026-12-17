@@ -460,7 +460,7 @@ static int32_t aim_joint_magnetic_matrix(int32_t grid, int32_t modes, int32_t nb
 static int32_t aim_joint_magnetic_radial(int32_t grid, int32_t modes, int32_t nb, double width,
                                          double inverse_mass_half, const double *local, const double *endpoint,
                                          const double *source, double *energy, double *wf, double *derivative,
-                                         double moments[3])
+                                         double moments[3], double *fundamental_cm1)
 {
     if (!local || !endpoint || !(width > 0.0) || !isfinite(width) || !(inverse_mass_half > 0.0) ||
         !isfinite(inverse_mass_half) || grid < 1 || modes < 1 || modes > grid || nb < 1 ||
@@ -496,6 +496,39 @@ static int32_t aim_joint_magnetic_radial(int32_t grid, int32_t modes, int32_t nb
         rc = aim_mag_lowest(dim, h, s, -0.600, NULL, 1e-10, energy, x);
         if (rc != AIM_OK)
             goto done;
+        if (fundamental_cm1) {
+            /* Lift the normalized ground state with a rank-one projector in
+             * the overlap metric. All states orthogonal to it retain their
+             * eigenvalues, so the certified minimum is the first excitation
+             * when it lies strictly below the shifted ground state. */
+            const double lift_ha = 0.030;
+            double *sx = malloc((size_t)dim * sizeof(*sx));
+            if (!sx) {
+                rc = AIM_ERR_NOMEM;
+                goto done;
+            }
+            rc = aim_dgemv(0, dim, dim, 1.0, s, x, 0.0, sx);
+            if (rc == AIM_OK)
+                for (int32_t i = 0; i < dim; ++i)
+                    for (int32_t j = 0; j <= i; ++j) {
+                        size_t ij = (size_t)i * dim + j, ji = (size_t)j * dim + i;
+                        double updated = h[ij] + lift_ha * (sx[i] * sx[j]);
+                        h[ij] = h[ji] = updated;
+                    }
+            free(sx);
+            if (rc != AIM_OK)
+                goto done;
+            double first_energy;
+            rc = aim_mag_lowest(dim, h, s, *energy, NULL, 1e-10, &first_energy, x);
+            if (rc == AIM_OK) {
+                double gap = first_energy - *energy;
+                if (!(gap > 0.0 && gap < lift_ha - 1e-9))
+                    rc = AIM_ERR_CONVERGE;
+                else
+                    *fundamental_cm1 = gap * 219474.63136320;
+            }
+            goto done;
+        }
         memset(wf, 0, (size_t)grid * nb * sizeof(*wf));
         memset(derivative, 0, (size_t)grid * nb * sizeof(*derivative));
     }
@@ -666,7 +699,7 @@ static void aim_mag_slice(const aim_magnetic_quadrature *quad, int sector, doubl
     }
 }
 
-AIM_INTERNAL int32_t aim_eto_joint_pauli_shielding(int32_t is_hd_plus, aim_eto_joint3_summary *out)
+static int32_t aim_eto_joint_pauli(int32_t is_hd_plus, aim_eto_joint3_summary *out, double *fundamental_cm1)
 {
     if (!out || (is_hd_plus != 0 && is_hd_plus != 1))
         return AIM_ERR_ARG;
@@ -688,7 +721,8 @@ AIM_INTERNAL int32_t aim_eto_joint_pauli_shielding(int32_t is_hd_plus, aim_eto_j
     const double lo = .65, width = 4.30, inv_mass = .5 / quad.mass[0] + .5 / quad.mass[1];
     double energy = 0., direct[3] = {0}, response[3] = {0};
     int32_t rc = AIM_OK;
-    for (int sector = 0; sector <= 1 && rc == AIM_OK; sector++) {
+    const int last_sector = fundamental_cm1 ? 0 : 1;
+    for (int sector = 0; sector <= last_sector && rc == AIM_OK; sector++) {
         for (int e = 0; e < 2; e++) {
             memset(local, 0, 3 * block * sizeof(*local));
             aim_mag_slice(&quad, sector, lo + e * width, energy, NULL, NULL, local, NULL, direct, 1);
@@ -702,9 +736,12 @@ AIM_INTERNAL int32_t aim_eto_joint_pauli_shielding(int32_t is_hd_plus, aim_eto_j
                           0);
         }
         rc = aim_joint_magnetic_radial(AIM_MAG_GRID, AIM_MAG_MODES, AIM_MAG_NB, width, inv_mass, local,
-                                       endpoint, sector ? source : NULL, &energy, wf, dwf, response);
+                                       endpoint, sector ? source : NULL, &energy, wf, dwf, response,
+                                       fundamental_cm1);
     }
-    if (rc == AIM_OK) {
+    if (rc == AIM_OK && fundamental_cm1)
+        out->sigma_pauli_ground_energy_ha = energy;
+    if (rc == AIM_OK && !fundamental_cm1) {
         double scale = 1.e6 / (137.035999084 * 137.035999084);
         double sigma[3];
         for (int a = 0; a < 3; a++) {
@@ -727,5 +764,25 @@ AIM_INTERNAL int32_t aim_eto_joint_pauli_shielding(int32_t is_hd_plus, aim_eto_j
     free(wf);
     free(endpoint);
     free(local);
+    return rc;
+}
+
+AIM_INTERNAL int32_t aim_eto_joint_pauli_shielding(int32_t is_hd_plus, aim_eto_joint3_summary *out)
+{
+    /* test entry point; naming it here keeps the static hosted copy warning-free */
+    (void)aim_eto_joint_nr_fundamental;
+    return aim_eto_joint_pauli(is_hd_plus, out, NULL);
+}
+
+AIM_INTERNAL int32_t aim_eto_joint_nr_fundamental(int32_t is_hd_plus, double *ground_ha, double *fundamental_cm1)
+{
+    if (!ground_ha || !fundamental_cm1) return AIM_ERR_ARG;
+    aim_eto_joint3_summary summary;
+    double fundamental;
+    int32_t rc = aim_eto_joint_pauli(is_hd_plus, &summary, &fundamental);
+    if (rc == AIM_OK) {
+        *ground_ha = summary.sigma_pauli_ground_energy_ha;
+        *fundamental_cm1 = fundamental;
+    }
     return rc;
 }
