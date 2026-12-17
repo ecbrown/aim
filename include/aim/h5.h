@@ -397,6 +397,43 @@ AIM_API int32_t aim_h5_eval_periodic_density(
     const char *aimh5_path, aim_int n_pts, const double *xyz_bohr,
     int32_t deriv_order, double *rho_out, double *grad_out, double *hess_out);
 
+/* Periodic T^3 crystal zero-flux IAS integration strategy (crystal.ias_mode / --crystal-ias). */
+enum aim_crystal_ias_mode {
+    AIM_CRYSTAL_IAS_VORONOI_POLISH = 0, /* lock crystallographic mirror faces; polish curved faces */
+    AIM_CRYSTAL_IAS_VORONOI_ONLY   = 1, /* fast analytical Wigner-Seitz / radical-Voronoi polyhedra */
+    AIM_CRYSTAL_IAS_OWNER_GRID     = 2  /* composite-midpoint 3D periodic gradient-ascent owner grid */
+};
+
+/* Write or replace /fields/uniform_grid on an isolated aim_h5 molecule container:
+ *   mesh3[3] >= 4, origin_bohr3[3], row-major step vectors axes_bohr9[9] with det(axes) != 0,
+ *   and C-order scalar field rho_grid[mesh[0] * mesh[1] * mesh[2]].
+ * Creates a standalone single_molecule container when aimh5_path has no "#mol_id" and does not exist. */
+AIM_API int32_t aim_h5_write_uniform_grid(
+    const char *aimh5_path,
+    const int32_t mesh3[3],
+    const double origin_bohr3[3],
+    const double axes_bohr9[9],
+    const double *rho_grid,
+    double nelec_opt,
+    int32_t nelec_source_reported);
+
+AIM_API int32_t aim_h5_uniform_grid_info(
+    const char *aimh5_path,
+    int32_t mesh_out3[3],
+    double origin_bohr_out3[3],
+    double axes_bohr_out9[9]);
+
+/* Evaluate the Neumann-reflected C2 cubic B-spline over isolated /fields/uniform_grid;
+ * returns zero density and derivatives outside the bounding parallelepiped. */
+AIM_API int32_t aim_h5_eval_uniform_grid_density(
+    const char *aimh5_path,
+    aim_int n_pts,
+    const double *xyz_bohr,
+    int32_t deriv_order,
+    double *rho_out,
+    double *grad_out,
+    double *hess_out);
+
 /* -------------------------------------------------------------------------
  * 8d. Molecular Graph, Subset Refine, Cartesian NO/Field Grids, 3-Way Codec & Seed Driver
  * ------------------------------------------------------------------------- */

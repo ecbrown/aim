@@ -688,6 +688,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_h5_project.c"
   "src/aim_h5_diagnostics.c"
   "src/aim_solid_h5.c"
+  "src/aim_uniform_grid.c"
   "src/aim_observables.c"
   "src/aim_diagnostic_current.c"
   "src/aim_diagnostic_force.c"
@@ -1092,6 +1093,7 @@ if(Python3_Interpreter_FOUND)
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_selector_registry.py" --check)
 endif()
 aim_add_c_test_pair(c_crystals crystals)
+aim_add_c_test_pair(c_crystal_ias_grid crystal_ias_grid LOCK crystal_ias_grid_scratch)
 aim_add_c_test_pair(c_mc_aim mc_aim LOCK mc_aim_wfx)
 aim_add_c_test_pair(c_ga44 ga44 PLUGIN)
 aim_add_c_test_pair(c_h2p_lchem h2p_lchem)
@@ -1567,7 +1569,7 @@ set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_bas
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
     c_density_jet_occupation c_ga44 c_h5_workflows c_integrals c_integrals_h2p c_integrals_provider_libcint
     c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support
-    c_symmetry_off c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2)
+    c_symmetry_off c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)

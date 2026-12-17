@@ -39,6 +39,11 @@ static size_t aim_solid_grid_count(const int32_t m[3])
     return n <= SIZE_MAX / (3u * sizeof(double)) ? n : 0;
 }
 
+AIM_INTERNAL size_t aim_h5_solid_grid_count(const int32_t m[3])
+{
+    return aim_solid_grid_count(m);
+}
+
 static int aim_solid_fft1d_rec(
     int32_t n, size_t stride, double sign,
     double *re, double *im, double *tmp_re, double *tmp_im)
@@ -183,6 +188,11 @@ static int aim_solid_inv3(const double a[9], double inv_a[9], double *det_out)
     inv_a[8] = (a[0] * a[4] - a[1] * a[3]) * inv;
     if (det_out) *det_out = det;
     return 1;
+}
+
+AIM_INTERNAL int aim_h5_solid_inv3(const double a[9], double inv_a[9], double *det_out)
+{
+    return aim_solid_inv3(a, inv_a, det_out);
 }
 
 static double aim_solid_wrap01(double x)
@@ -390,6 +400,12 @@ static void aim_solid_bspline_weights(double t, double scale, double w0[4], doub
     }
 }
 
+AIM_INTERNAL void aim_h5_solid_bspline_weights(
+    double t, double scale, double w0[4], double w1[4], double w2[4])
+{
+    aim_solid_bspline_weights(t, scale, w0, w1, w2);
+}
+
 static int32_t aim_periodic_field_eval_point(
     const aim_periodic_field *pf, const double xyz[3], int32_t deriv_order,
     double *rho_out, double grad_out[3], double hess_out[9])
@@ -549,73 +565,89 @@ static int aim_solid_field_is_pseudo(const char *field_kind)
            strstr(lower, "paw") != NULL;
 }
 
-static void aim_solid_load_charge_references(hid_t mol, aim_periodic_field *pf)
+AIM_INTERNAL void aim_h5_solid_load_charge_references_raw(
+    hid_t mol, size_t n_atoms, const double *nuclear_charges,
+    double **basin_refs_out, int32_t *avail_out, int32_t *pseudo_out,
+    int32_t *fk_rep_out, int32_t *paw_rep_out, int32_t *paw_rest_out,
+    char charge_model_out[64])
 {
-    if (!pf) return;
-    (void)snprintf(pf->charge_model, sizeof(pf->charge_model), "unavailable_geometry_nuclei");
-    if (pf->n_atoms == 0 || pf->n_atoms > SIZE_MAX / sizeof(double)) return;
-    pf->basin_charge_references = (double *)malloc(pf->n_atoms * sizeof(double));
-    if (!pf->basin_charge_references) return;
-    for (size_t a = 0; a < pf->n_atoms; ++a) pf->basin_charge_references[a] = NAN;
+    if (!basin_refs_out || !avail_out || !pseudo_out || !fk_rep_out ||
+        !paw_rep_out || !paw_rest_out || !charge_model_out) return;
+    *basin_refs_out = NULL;
+    *avail_out = 0;
+    *pseudo_out = 0;
+    *fk_rep_out = 0;
+    *paw_rep_out = 0;
+    *paw_rest_out = 0;
+    (void)snprintf(charge_model_out, 64u, "unavailable_geometry_nuclei");
+    if (n_atoms == 0 || !nuclear_charges || n_atoms > SIZE_MAX / sizeof(double)) return;
+    double *refs = (double *)malloc(n_atoms * sizeof(double));
+    if (!refs) return;
+    for (size_t a = 0; a < n_atoms; ++a) refs[a] = NAN;
+    *basin_refs_out = refs;
 
     char field_kind[64] = {0};
     hid_t fields = aim_h5_h5_group_open_opt(mol, "fields");
-    pf->field_kind_reported = fields >= 0 && aim_solid_get_str_any(fields, "field_kind", field_kind, sizeof(field_kind));
+    int32_t fk_rep = fields >= 0 && aim_solid_get_str_any(fields, "field_kind", field_kind, sizeof(field_kind));
     if (fields >= 0) H5Gclose(fields);
-    pf->pseudo_density = aim_solid_field_is_pseudo(field_kind);
+    int32_t is_pseudo = aim_solid_field_is_pseudo(field_kind);
     hid_t metadata = aim_h5_h5_group_open_opt(mol, "metadata");
     int32_t paw_restoration = 0;
-    pf->paw_core_restoration_reported = metadata >= 0 &&
+    int32_t paw_rep = metadata >= 0 &&
         aim_h5_h5_get_i32_scalar(metadata, "paw_core_restoration", &paw_restoration);
     if (metadata >= 0) H5Gclose(metadata);
-    pf->paw_core_restored = pf->paw_core_restoration_reported && paw_restoration == 1;
+    int32_t paw_rest = paw_rep && paw_restoration == 1;
+    *fk_rep_out = fk_rep;
+    *pseudo_out = is_pseudo;
+    *paw_rep_out = paw_rep;
+    *paw_rest_out = paw_rest;
 
-    if (!pf->pseudo_density) {
+    if (!is_pseudo) {
         int complete = 1;
-        for (size_t a = 0; a < pf->n_atoms; ++a) {
-            double z = pf->nuclear_charges[a];
+        for (size_t a = 0; a < n_atoms; ++a) {
+            double z = nuclear_charges[a];
             if (!isfinite(z) || z < 0.0) complete = 0;
-            pf->basin_charge_references[a] = z;
+            refs[a] = z;
         }
-        pf->charge_reference_available = complete;
-        (void)snprintf(pf->charge_model, sizeof(pf->charge_model), "%s",
-            pf->field_kind_reported ? "geometry_nuclear_charges" : "geometry_nuclear_charges_field_kind_unreported");
+        *avail_out = complete;
+        (void)snprintf(charge_model_out, 64u, "%s",
+            fk_rep ? "geometry_nuclear_charges" : "geometry_nuclear_charges_field_kind_unreported");
         return;
     }
 
-    if (pf->paw_core_restoration_reported && paw_restoration == 1) {
+    if (paw_rep && paw_restoration == 1) {
         int complete = 1;
-        for (size_t a = 0; a < pf->n_atoms; ++a) {
-            double z = pf->nuclear_charges[a];
+        for (size_t a = 0; a < n_atoms; ++a) {
+            double z = nuclear_charges[a];
             if (!isfinite(z) || z < 0.0) complete = 0;
-            pf->basin_charge_references[a] = z;
+            refs[a] = z;
         }
-        pf->charge_reference_available = complete;
-        (void)snprintf(pf->charge_model, sizeof(pf->charge_model), "paw_core_restored_geometry_nuclear_charges");
+        *avail_out = complete;
+        (void)snprintf(charge_model_out, 64u, "paw_core_restored_geometry_nuclear_charges");
         return;
     }
-    if (pf->paw_core_restoration_reported && paw_restoration != 0) return;
+    if (paw_rep && paw_restoration != 0) return;
 
-    (void)snprintf(pf->charge_model, sizeof(pf->charge_model), "pseudopotential_valence_mapping_unresolved");
+    (void)snprintf(charge_model_out, 64u, "pseudopotential_valence_mapping_unresolved");
     hid_t geometry = aim_h5_h5_group_open_opt(mol, "geometry");
     hid_t basis = aim_h5_h5_group_open_opt(mol, "basis");
     hid_t species = basis >= 0 ? aim_h5_h5_group_open_opt(basis, "upf_species") : -1;
     size_t n_atoms_z = 0, n_valence = 0, n_symbols = 0, symbol_stride = 0;
     double *atomic_numbers = geometry >= 0
         ? aim_h5_h5_read_f64_all(geometry, "atomic_numbers", NULL, NULL, &n_atoms_z) : NULL;
-    if ((!atomic_numbers || n_atoms_z != pf->n_atoms) && geometry >= 0) {
+    if ((!atomic_numbers || n_atoms_z != n_atoms) && geometry >= 0) {
         free(atomic_numbers);
-        n_atoms_z = pf->n_atoms;
+        n_atoms_z = n_atoms;
         atomic_numbers = (double *)malloc(n_atoms_z * sizeof(double));
-        if (atomic_numbers) memcpy(atomic_numbers, pf->nuclear_charges, n_atoms_z * sizeof(double));
+        if (atomic_numbers) memcpy(atomic_numbers, nuclear_charges, n_atoms_z * sizeof(double));
     }
     double *valence = species >= 0
         ? aim_h5_h5_read_f64_all(species, "valence_charges", NULL, NULL, &n_valence) : NULL;
     char *symbols = species >= 0
         ? aim_h5_h5_read_str_arr(species, "species_symbols", &n_symbols, &symbol_stride) : NULL;
-    int complete = atomic_numbers && n_atoms_z == pf->n_atoms && valence && symbols &&
+    int complete = atomic_numbers && n_atoms_z == n_atoms && valence && symbols &&
                    n_valence > 0 && n_valence == n_symbols && symbol_stride > 0;
-    for (size_t a = 0; complete && a < pf->n_atoms; ++a) {
+    for (size_t a = 0; complete && a < n_atoms; ++a) {
         double z_value = atomic_numbers[a];
         if (!isfinite(z_value) || z_value < 1.0 || z_value > 118.0) {
             complete = 0;
@@ -638,16 +670,27 @@ static void aim_solid_load_charge_references(hid_t mol, aim_periodic_field *pf)
                 break;
             }
         }
-        if (complete && matched) pf->basin_charge_references[a] = matched_charge;
+        if (complete && matched) refs[a] = matched_charge;
         else complete = 0;
     }
-    pf->charge_reference_available = complete;
+    *avail_out = complete;
     if (complete)
-        (void)snprintf(pf->charge_model, sizeof(pf->charge_model), "pseudopotential_valence_ionic_charges");
+        (void)snprintf(charge_model_out, 64u, "pseudopotential_valence_ionic_charges");
     free(atomic_numbers); free(valence); free(symbols);
     if (species >= 0) H5Gclose(species);
     if (basis >= 0) H5Gclose(basis);
     if (geometry >= 0) H5Gclose(geometry);
+}
+
+static void aim_solid_load_charge_references(hid_t mol, aim_periodic_field *pf)
+{
+    if (!pf) return;
+    aim_h5_solid_load_charge_references_raw(
+        mol, pf->n_atoms, pf->nuclear_charges,
+        &pf->basin_charge_references, &pf->charge_reference_available,
+        &pf->pseudo_density, &pf->field_kind_reported,
+        &pf->paw_core_restoration_reported, &pf->paw_core_restored,
+        pf->charge_model);
 }
 
 static int aim_solid_get_f64_attr_arr(hid_t loc, const char *name, double *out, size_t n_expect)
@@ -2533,9 +2576,9 @@ int32_t aim_h5_eval_periodic_density(
     return rc;
 }
 
-/* Minimum-image periodic Euclidean distance on 3-torus [0,1)^3 */
-static double aim_solid_torus_dist(
-    const aim_periodic_field *pf, const double a[3], const double b[3])
+/* Minimum-image periodic Euclidean displacement on 3-torus [0,1)^3 */
+static double aim_solid_torus_min_vec(
+    const aim_periodic_field *pf, const double a[3], const double b[3], double vec_out[3])
 {
     double frac[3], seed_frac[3], seed_cart[3] = {0.0, 0.0, 0.0};
     for (int d = 0; d < 3; ++d) {
@@ -2548,13 +2591,17 @@ static double aim_solid_torus_dist(
         for (int j = 0; j < 3; ++j) seed_cart[j] += seed_frac[i] * pf->lat[3 * i + j];
     }
     double best = hypot(hypot(seed_cart[0], seed_cart[1]), seed_cart[2]);
+    double best_vec[3] = {seed_cart[0], seed_cart[1], seed_cart[2]};
     int64_t lo[3], hi[3];
     for (int i = 0; i < 3; ++i) {
         double reciprocal_norm = hypot(hypot(pf->inv_lat[0 * 3 + i], pf->inv_lat[1 * 3 + i]),
                                        pf->inv_lat[2 * 3 + i]);
         double bound = best * reciprocal_norm;
         double l = ceil(frac[i] - bound), h = floor(frac[i] + bound);
-        if (!isfinite(l) || !isfinite(h) || l < (double)INT64_MIN || h > (double)INT64_MAX) return best;
+        if (!isfinite(l) || !isfinite(h) || l < (double)INT64_MIN || h > (double)INT64_MAX) {
+            if (vec_out) memcpy(vec_out, best_vec, sizeof(best_vec));
+            return best;
+        }
         lo[i] = (int64_t)l;
         hi[i] = (int64_t)h;
     }
@@ -2565,14 +2612,25 @@ static double aim_solid_torus_dist(
                 double x[3] = {0.0, 0.0, 0.0};
                 for (int i = 0; i < 3; ++i)
                     for (int j = 0; j < 3; ++j) x[j] += q[i] * pf->lat[3 * i + j];
-                best = fmin(best, hypot(hypot(x[0], x[1]), x[2]));
+                double d = hypot(hypot(x[0], x[1]), x[2]);
+                if (d < best) {
+                    best = d;
+                    best_vec[0] = x[0]; best_vec[1] = x[1]; best_vec[2] = x[2];
+                }
                 if (n2 == INT64_MAX) break;
             }
             if (n1 == INT64_MAX) break;
         }
         if (n0 == INT64_MAX) break;
     }
+    if (vec_out) memcpy(vec_out, best_vec, sizeof(best_vec));
     return best;
+}
+
+static double aim_solid_torus_dist(
+    const aim_periodic_field *pf, const double a[3], const double b[3])
+{
+    return aim_solid_torus_min_vec(pf, a, b, NULL);
 }
 
 static void aim_solid_wrap_cart(const aim_periodic_field *pf, const double xyz[3], double out[3])
@@ -2665,12 +2723,12 @@ enum {
 };
 
 /* A quadrature point belongs to an attractor only after its periodic gradient
- * ascent reaches that maximum. Midpoint stepping and a density-increase line
- * search prevent a fixed Euler step from jumping across a nearby separatrix.
- * A stationary saddle or an exhausted path is reported as unresolved. */
-static int32_t aim_solid_basin_owner(
+ * ascent reaches that maximum (or enters a certified monotonic capture ball around it).
+ * Midpoint stepping and a density-increase line search prevent a fixed Euler step
+ * from jumping across a nearby separatrix. */
+static int32_t aim_solid_basin_owner_cap(
     const aim_periodic_field *pf, const aim_cp *atts, int32_t n_att,
-    const double xyz[3], int32_t *status_out)
+    const double xyz[3], const double *r_cap_opt, int32_t *status_out)
 {
     if (status_out) *status_out = AIM_PERIODIC_OWNER_OK;
     double cur[3] = {xyz[0], xyz[1], xyz[2]};
@@ -2688,6 +2746,7 @@ static int32_t aim_solid_basin_owner(
             return -1;
         }
         double capture = fmin(0.04, fmax(0.008, 0.12 * dsecond));
+        if (r_cap_opt && r_cap_opt[nearest] > capture) capture = r_cap_opt[nearest];
         if (dmin <= capture) return nearest;
 
         double rho = 0.0, g[3];
@@ -2746,6 +2805,579 @@ static int32_t aim_solid_basin_owner(
     return -1;
 }
 
+static int32_t aim_solid_basin_owner(
+    const aim_periodic_field *pf, const aim_cp *atts, int32_t n_att,
+    const double xyz[3], int32_t *status_out)
+{
+    return aim_solid_basin_owner_cap(pf, atts, n_att, xyz, NULL, status_out);
+}
+
+#define AIM_SOLID_VORONOI_MAX_CANDS 64
+#define AIM_SOLID_VORONOI_MAX_FACES 32
+
+typedef struct aim_solid_voronoi_face {
+    int32_t neighbor_basin;
+    double  normal[3];
+    double  h_plane;
+    double  dist_ab;
+    double  midpoint[3];
+    int32_t mirror_locked;
+} aim_solid_voronoi_face;
+
+typedef struct aim_solid_voronoi_complex {
+    int32_t n_basins;
+    int32_t ias_mode;
+    double  sym_tol;
+    double *power_w;
+    double *r_cap;
+    int32_t *n_faces;
+    aim_solid_voronoi_face *faces; /* [n_basins * AIM_SOLID_VORONOI_MAX_FACES] */
+    int32_t total_faces;
+    int32_t n_mirror_locked_faces;
+    int32_t n_non_mirror_faces;
+    int32_t n_polished_faces;
+    int32_t all_mirror_single_cell;
+    double  max_deformation_bohr;
+} aim_solid_voronoi_complex;
+
+static void aim_solid_voronoi_free(aim_solid_voronoi_complex *vor)
+{
+    if (!vor) return;
+    free(vor->power_w);
+    free(vor->r_cap);
+    free(vor->n_faces);
+    free(vor->faces);
+    memset(vor, 0, sizeof(*vor));
+}
+
+static int32_t aim_solid_voronoi_owner(
+    const aim_periodic_field *pf, const aim_cp *atts, int32_t n_att,
+    const double *power_w, const double xyz[3])
+{
+    int32_t best_b = -1;
+    double best_score = HUGE_VAL;
+    for (int32_t b = 0; b < n_att; ++b) {
+        double d = aim_solid_torus_dist(pf, xyz, atts[b].xyz);
+        double w = power_w ? power_w[b] : 0.0;
+        double score = d * d - w;
+        if (score < best_score) {
+            best_score = score;
+            best_b = b;
+        }
+    }
+    return best_b;
+}
+
+static int aim_solid_face_feasible_point(
+    int32_t idx, int32_t n_cands, const aim_solid_voronoi_face *cands,
+    const double att_xyz[3], double point_out[3])
+{
+    const aim_solid_voronoi_face *f = &cands[idx];
+    double p[3] = {
+        f->h_plane * f->normal[0],
+        f->h_plane * f->normal[1],
+        f->h_plane * f->normal[2]
+    };
+    const double tol = 1e-7;
+    for (int sweep = 0; sweep < 24; ++sweep) {
+        int any = 0;
+        for (int32_t g = 0; g < n_cands; ++g) {
+            if (g == idx) continue;
+            const aim_solid_voronoi_face *cg = &cands[g];
+            double dot = p[0] * cg->normal[0] + p[1] * cg->normal[1] + p[2] * cg->normal[2];
+            double viol = dot - cg->h_plane;
+            if (viol > tol) {
+                any = 1;
+                double nfg = f->normal[0] * cg->normal[0] + f->normal[1] * cg->normal[1] +
+                             f->normal[2] * cg->normal[2];
+                double u[3] = {
+                    cg->normal[0] - nfg * f->normal[0],
+                    cg->normal[1] - nfg * f->normal[1],
+                    cg->normal[2] - nfg * f->normal[2]
+                };
+                double u2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+                if (u2 > 1e-12) {
+                    double step = viol / u2;
+                    p[0] -= step * u[0];
+                    p[1] -= step * u[1];
+                    p[2] -= step * u[2];
+                }
+            }
+        }
+        if (!any) break;
+    }
+    double df = fabs((p[0] * f->normal[0] + p[1] * f->normal[1] + p[2] * f->normal[2]) - f->h_plane);
+    if (df > 1e-6) return 0;
+    for (int32_t g = 0; g < n_cands; ++g) {
+        const aim_solid_voronoi_face *cg = &cands[g];
+        double dot = p[0] * cg->normal[0] + p[1] * cg->normal[1] + p[2] * cg->normal[2];
+        if (dot > cg->h_plane + 1e-6) return 0;
+    }
+    if (point_out) {
+        point_out[0] = att_xyz[0] + p[0];
+        point_out[1] = att_xyz[1] + p[1];
+        point_out[2] = att_xyz[2] + p[2];
+    }
+    return 1;
+}
+
+static int aim_solid_face_is_mirror(
+    const aim_periodic_field *pf, const aim_cp *atts, const aim_atom_result *atoms,
+    int32_t n_att, int32_t b, int32_t face_idx, int32_t n_cands,
+    const aim_solid_voronoi_face *cands, const double *power_w, double sym_tol)
+{
+    const aim_solid_voronoi_face *f = &cands[face_idx];
+    const int32_t nb = f->neighbor_basin;
+    if (nb < 0 || nb >= n_att) return 0;
+    if (fabs(power_w[b] - power_w[nb]) > 1e-12) return 0;
+    if (atoms && isfinite(atoms[b].nuclear_charge) && isfinite(atoms[nb].nuclear_charge) &&
+        fabs(atoms[b].nuclear_charge - atoms[nb].nuclear_charge) > 1e-6) {
+        return 0;
+    }
+    const double lat_tol = fmax(1e-7, 10.0 * sym_tol);
+    /* 1. Lattice invariance under reflection across face normal n_f */
+    for (int i = 0; i < 3; ++i) {
+        const double *ai = &pf->lat[3 * i];
+        double d = ai[0] * f->normal[0] + ai[1] * f->normal[1] + ai[2] * f->normal[2];
+        double ref[3] = {
+            ai[0] - 2.0 * d * f->normal[0],
+            ai[1] - 2.0 * d * f->normal[1],
+            ai[2] - 2.0 * d * f->normal[2]
+        };
+        for (int q = 0; q < 3; ++q) {
+            double fq = ref[0] * pf->inv_lat[0 * 3 + q] +
+                        ref[1] * pf->inv_lat[1 * 3 + q] +
+                        ref[2] * pf->inv_lat[2 * 3 + q];
+            if (fabs(fq - nearbyint(fq)) > lat_tol) return 0;
+        }
+    }
+    /* 2. Attractor set reflection invariance */
+    const double att_tol = fmax(1e-3, 10.0 * sym_tol);
+    for (int32_t k = 0; k < n_att; ++k) {
+        const double *ak = atts[k].xyz;
+        double d = (ak[0] - f->midpoint[0]) * f->normal[0] +
+                   (ak[1] - f->midpoint[1]) * f->normal[1] +
+                   (ak[2] - f->midpoint[2]) * f->normal[2];
+        double ref_a[3] = {
+            ak[0] - 2.0 * d * f->normal[0],
+            ak[1] - 2.0 * d * f->normal[1],
+            ak[2] - 2.0 * d * f->normal[2]
+        };
+        int matched = 0;
+        for (int32_t m = 0; m < n_att; ++m) {
+            if (fabs(power_w[k] - power_w[m]) > 1e-12) continue;
+            if (atoms && isfinite(atoms[k].nuclear_charge) && isfinite(atoms[m].nuclear_charge) &&
+                fabs(atoms[k].nuclear_charge - atoms[m].nuclear_charge) > 1e-6) continue;
+            if (aim_solid_torus_dist(pf, ref_a, atts[m].xyz) <= att_tol) {
+                matched = 1;
+                break;
+            }
+        }
+        if (!matched) return 0;
+    }
+    /* 3. Field reflection & on-plane zero-flux check at generic tangent angles */
+    double p_center[3];
+    if (!aim_solid_face_feasible_point(face_idx, n_cands, cands, atts[b].xyz, p_center)) return 0;
+    double ax[3] = {1.0, 0.0, 0.0};
+    if (fabs(f->normal[0]) > 0.85) { ax[0] = 0.0; ax[1] = 1.0; }
+    double dot_an = ax[0] * f->normal[0] + ax[1] * f->normal[1] + ax[2] * f->normal[2];
+    double t1[3] = {
+        ax[0] - dot_an * f->normal[0],
+        ax[1] - dot_an * f->normal[1],
+        ax[2] - dot_an * f->normal[2]
+    };
+    double t1n = hypot(hypot(t1[0], t1[1]), t1[2]);
+    if (!(t1n > 1e-12)) return 0;
+    t1[0] /= t1n; t1[1] /= t1n; t1[2] /= t1n;
+    double t2[3] = {
+        f->normal[1] * t1[2] - f->normal[2] * t1[1],
+        f->normal[2] * t1[0] - f->normal[0] * t1[2],
+        f->normal[0] * t1[1] - f->normal[1] * t1[0]
+    };
+    const double rho_scale = fmax(1.0, pf->max_rho);
+    const double flux_tol = sym_tol * rho_scale;
+    const double sym_rho_tol = sym_tol * rho_scale;
+    const double s_base = fmin(0.14 * f->h_plane, 0.35);
+    static const double angs[5] = {0.0, 0.37, 1.19, 2.41, 3.88};
+    const double deltas[2] = {0.08 * f->dist_ab, 0.18 * f->dist_ab};
+    for (int k = 0; k < 5; ++k) {
+        double p_t[3] = {p_center[0], p_center[1], p_center[2]};
+        if (k > 0) {
+            double s = s_base;
+            double ca = cos(angs[k]), sa = sin(angs[k]);
+            double dir_t[3] = {
+                ca * t1[0] + sa * t2[0],
+                ca * t1[1] + sa * t2[1],
+                ca * t1[2] + sa * t2[2]
+            };
+            for (int shrink = 0; shrink < 5; ++shrink) {
+                double rel[3] = {
+                    (p_center[0] - atts[b].xyz[0]) + s * dir_t[0],
+                    (p_center[1] - atts[b].xyz[1]) + s * dir_t[1],
+                    (p_center[2] - atts[b].xyz[2]) + s * dir_t[2]
+                };
+                int ok_in = 1;
+                for (int32_t g = 0; g < n_cands; ++g) {
+                    if (g == face_idx) continue;
+                    double dot = rel[0] * cands[g].normal[0] + rel[1] * cands[g].normal[1] +
+                                 rel[2] * cands[g].normal[2];
+                    if (dot > cands[g].h_plane + 1e-7) { ok_in = 0; break; }
+                }
+                if (ok_in) {
+                    p_t[0] = p_center[0] + s * dir_t[0];
+                    p_t[1] = p_center[1] + s * dir_t[1];
+                    p_t[2] = p_center[2] + s * dir_t[2];
+                    break;
+                }
+                s *= 0.5;
+            }
+        }
+        double rho0 = 0.0, g0[3];
+        if (aim_periodic_field_eval_point(pf, p_t, 1, &rho0, g0, NULL) != AIM_OK) return 0;
+        double fn = g0[0] * f->normal[0] + g0[1] * f->normal[1] + g0[2] * f->normal[2];
+        if (!isfinite(fn) || fabs(fn) > flux_tol) return 0;
+        for (int id = 0; id < 2; ++id) {
+            double pp[3] = {
+                p_t[0] + deltas[id] * f->normal[0],
+                p_t[1] + deltas[id] * f->normal[1],
+                p_t[2] + deltas[id] * f->normal[2]
+            };
+            double pm[3] = {
+                p_t[0] - deltas[id] * f->normal[0],
+                p_t[1] - deltas[id] * f->normal[1],
+                p_t[2] - deltas[id] * f->normal[2]
+            };
+            double rp = 0.0, rm = 0.0;
+            if (aim_periodic_field_eval_point(pf, pp, 0, &rp, NULL, NULL) != AIM_OK ||
+                aim_periodic_field_eval_point(pf, pm, 0, &rm, NULL, NULL) != AIM_OK) return 0;
+            if (!isfinite(rp) || !isfinite(rm) || fabs(rp - rm) > sym_rho_tol) return 0;
+        }
+    }
+    return 1;
+}
+
+static void aim_solid_probe_directions(double dirs_out[90][3])
+{
+    int idx = 0;
+    for (int s = -1; s <= 1; s += 2) {
+        dirs_out[idx][0] = (double)s; dirs_out[idx][1] = 0.0; dirs_out[idx][2] = 0.0; ++idx;
+        dirs_out[idx][0] = 0.0; dirs_out[idx][1] = (double)s; dirs_out[idx][2] = 0.0; ++idx;
+        dirs_out[idx][0] = 0.0; dirs_out[idx][1] = 0.0; dirs_out[idx][2] = (double)s; ++idx;
+    }
+    const double inv_rt2 = 1.0 / sqrt(2.0);
+    for (int s0 = -1; s0 <= 1; s0 += 2) {
+        for (int s1 = -1; s1 <= 1; s1 += 2) {
+            dirs_out[idx][0] = s0 * inv_rt2; dirs_out[idx][1] = s1 * inv_rt2; dirs_out[idx][2] = 0.0; ++idx;
+            dirs_out[idx][0] = s0 * inv_rt2; dirs_out[idx][1] = 0.0; dirs_out[idx][2] = s1 * inv_rt2; ++idx;
+            dirs_out[idx][0] = 0.0; dirs_out[idx][1] = s0 * inv_rt2; dirs_out[idx][2] = s1 * inv_rt2; ++idx;
+        }
+    }
+    const double inv_rt3 = 1.0 / sqrt(3.0);
+    for (int sx = -1; sx <= 1; sx += 2) {
+        for (int sy = -1; sy <= 1; sy += 2) {
+            for (int sz = -1; sz <= 1; sz += 2) {
+                dirs_out[idx][0] = sx * inv_rt3;
+                dirs_out[idx][1] = sy * inv_rt3;
+                dirs_out[idx][2] = sz * inv_rt3;
+                ++idx;
+            }
+        }
+    }
+    const double ga = 2.39996322972865332;
+    for (int i = 0; i < 64; ++i) {
+        double z = 1.0 - 2.0 * ((double)i + 0.5) / 64.0;
+        double r_xy = sqrt(fmax(0.0, 1.0 - z * z));
+        double phi = (double)i * ga;
+        dirs_out[idx][0] = r_xy * cos(phi);
+        dirs_out[idx][1] = r_xy * sin(phi);
+        dirs_out[idx][2] = z;
+        ++idx;
+    }
+}
+
+static int32_t aim_solid_voronoi_build(
+    const aim_periodic_field *pf, const aim_cp *atts, const aim_atom_result *atoms,
+    int32_t n_bas, int32_t ias_mode, double sym_tol, aim_solid_voronoi_complex *vor)
+{
+    memset(vor, 0, sizeof(*vor));
+    if (n_bas <= 0) return AIM_OK;
+    if ((size_t)n_bas > SIZE_MAX / (AIM_SOLID_VORONOI_MAX_FACES * sizeof(aim_solid_voronoi_face)))
+        return AIM_ERR_RANGE;
+    vor->n_basins = n_bas;
+    vor->ias_mode = ias_mode;
+    vor->sym_tol = sym_tol;
+    vor->power_w = (double *)calloc((size_t)n_bas, sizeof(double));
+    vor->r_cap = (double *)calloc((size_t)n_bas, sizeof(double));
+    vor->n_faces = (int32_t *)calloc((size_t)n_bas, sizeof(int32_t));
+    vor->faces = (aim_solid_voronoi_face *)calloc(
+        (size_t)n_bas * AIM_SOLID_VORONOI_MAX_FACES, sizeof(aim_solid_voronoi_face));
+    double *raw_r = (double *)calloc((size_t)n_bas, sizeof(double));
+    if (!vor->power_w || !vor->r_cap || !vor->n_faces || !vor->faces || !raw_r) {
+        free(raw_r);
+        aim_solid_voronoi_free(vor);
+        return AIM_ERR_NOMEM;
+    }
+
+    double d_min_att = HUGE_VAL;
+    for (int32_t b = 0; b < n_bas; ++b) {
+        for (int s0 = -1; s0 <= 1; ++s0) {
+            for (int s1 = -1; s1 <= 1; ++s1) {
+                for (int s2 = -1; s2 <= 1; ++s2) {
+                    if (!s0 && !s1 && !s2) continue;
+                    double t[3] = {
+                        (double)s0 * pf->lat[0] + (double)s1 * pf->lat[3] + (double)s2 * pf->lat[6],
+                        (double)s0 * pf->lat[1] + (double)s1 * pf->lat[4] + (double)s2 * pf->lat[7],
+                        (double)s0 * pf->lat[2] + (double)s1 * pf->lat[5] + (double)s2 * pf->lat[8]
+                    };
+                    double dt = hypot(hypot(t[0], t[1]), t[2]);
+                    if (dt > 1e-6 && dt < d_min_att) d_min_att = dt;
+                }
+            }
+        }
+        for (int32_t c = b + 1; c < n_bas; ++c) {
+            double dc = aim_solid_torus_dist(pf, atts[b].xyz, atts[c].xyz);
+            if (dc > 1e-6 && dc < d_min_att) d_min_att = dc;
+        }
+        double z_b = 0.0;
+        if (atoms && isfinite(atoms[b].nuclear_charge) && atoms[b].nuclear_charge >= 0.0) {
+            z_b = atoms[b].nuclear_charge;
+        } else {
+            double best_a = 0.5;
+            for (size_t a = 0; a < pf->n_atoms; ++a) {
+                double da = aim_solid_torus_dist(pf, atts[b].xyz, pf->centers + 3u * a);
+                if (da < best_a && pf->nuclear_charges) {
+                    best_a = da;
+                    z_b = pf->nuclear_charges[a];
+                }
+            }
+        }
+        raw_r[b] = aim_bragg_slater_radius_bohr(z_b);
+    }
+    if (!isfinite(d_min_att) || !(d_min_att > 0.0)) d_min_att = 1.0;
+
+    int same_r = 1;
+    double mean_w = 0.0, w_min = HUGE_VAL, w_max = -HUGE_VAL;
+    for (int32_t b = 0; b < n_bas; ++b) {
+        double w2 = raw_r[b] * raw_r[b];
+        if (fabs(raw_r[b] - raw_r[0]) > 1e-9) same_r = 0;
+        mean_w += w2;
+        if (w2 < w_min) w_min = w2;
+        if (w2 > w_max) w_max = w2;
+    }
+    mean_w /= (double)n_bas;
+    if (!same_r && (w_max - w_min) > 1e-12) {
+        double max_allowed_diff = 0.35 * d_min_att * d_min_att;
+        double scale_w = fmin(1.0, max_allowed_diff / (w_max - w_min));
+        for (int32_t b = 0; b < n_bas; ++b) {
+            vor->power_w[b] = scale_w * (raw_r[b] * raw_r[b] - mean_w);
+        }
+    }
+    free(raw_r);
+
+    double cell_diag = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        cell_diag += hypot(hypot(pf->lat[3 * i + 0], pf->lat[3 * i + 1]), pf->lat[3 * i + 2]);
+    }
+    double r_bound = 1.25 * cell_diag;
+    int32_t sh[3];
+    const int32_t max_sh = (n_bas <= 32) ? 4 : 2;
+    for (int d = 0; d < 3; ++d) {
+        double rec_n = hypot(hypot(pf->inv_lat[0 * 3 + d], pf->inv_lat[1 * 3 + d]), pf->inv_lat[2 * 3 + d]);
+        int32_t sd = (int32_t)ceil(r_bound * rec_n);
+        if (sd < 2) sd = 2;
+        if (sd > max_sh) sd = max_sh;
+        sh[d] = sd;
+    }
+
+    double probe_dirs[90][3];
+    aim_solid_probe_directions(probe_dirs);
+
+    aim_solid_voronoi_face cands[AIM_SOLID_VORONOI_MAX_CANDS];
+    uint8_t cand_active[AIM_SOLID_VORONOI_MAX_CANDS];
+    for (int32_t b = 0; b < n_bas; ++b) {
+        int32_t n_cands = 0;
+        for (int32_t nb = 0; nb < n_bas; ++nb) {
+            for (int32_t n0 = -sh[0]; n0 <= sh[0]; ++n0) {
+                for (int32_t n1 = -sh[1]; n1 <= sh[1]; ++n1) {
+                    for (int32_t n2 = -sh[2]; n2 <= sh[2]; ++n2) {
+                        if (nb == b && n0 == 0 && n1 == 0 && n2 == 0) continue;
+                        double shift[3] = {
+                            (double)n0 * pf->lat[0] + (double)n1 * pf->lat[3] + (double)n2 * pf->lat[6],
+                            (double)n0 * pf->lat[1] + (double)n1 * pf->lat[4] + (double)n2 * pf->lat[7],
+                            (double)n0 * pf->lat[2] + (double)n1 * pf->lat[5] + (double)n2 * pf->lat[8]
+                        };
+                        double diff[3] = {
+                            (atts[nb].xyz[0] + shift[0]) - atts[b].xyz[0],
+                            (atts[nb].xyz[1] + shift[1]) - atts[b].xyz[1],
+                            (atts[nb].xyz[2] + shift[2]) - atts[b].xyz[2]
+                        };
+                        double L = hypot(hypot(diff[0], diff[1]), diff[2]);
+                        if (!(L > 1e-8)) continue;
+                        double h_p = 0.5 * L + (vor->power_w[b] - vor->power_w[nb]) / (2.0 * L);
+                        if (!(h_p > 1e-8)) continue;
+                        aim_solid_voronoi_face item;
+                        item.neighbor_basin = nb;
+                        item.normal[0] = diff[0] / L;
+                        item.normal[1] = diff[1] / L;
+                        item.normal[2] = diff[2] / L;
+                        item.h_plane = h_p;
+                        item.dist_ab = L;
+                        item.midpoint[0] = atts[b].xyz[0] + h_p * item.normal[0];
+                        item.midpoint[1] = atts[b].xyz[1] + h_p * item.normal[1];
+                        item.midpoint[2] = atts[b].xyz[2] + h_p * item.normal[2];
+                        item.mirror_locked = 0;
+                        int32_t pos = n_cands;
+                        while (pos > 0 && cands[pos - 1].h_plane > h_p) {
+                            if (pos < AIM_SOLID_VORONOI_MAX_CANDS) cands[pos] = cands[pos - 1];
+                            --pos;
+                        }
+                        if (pos < AIM_SOLID_VORONOI_MAX_CANDS) {
+                            cands[pos] = item;
+                            if (n_cands < AIM_SOLID_VORONOI_MAX_CANDS) ++n_cands;
+                        }
+                    }
+                }
+            }
+        }
+        memset(cand_active, 0, sizeof(cand_active));
+        double max_hit_r = 0.0;
+        for (int ir = 0; ir < 90; ++ir) {
+            int32_t win = -1;
+            double best_r = HUGE_VAL;
+            for (int32_t g = 0; g < n_cands; ++g) {
+                double pr = probe_dirs[ir][0] * cands[g].normal[0] +
+                            probe_dirs[ir][1] * cands[g].normal[1] +
+                            probe_dirs[ir][2] * cands[g].normal[2];
+                if (pr > 1e-12) {
+                    double rg = cands[g].h_plane / pr;
+                    if (rg < best_r) { best_r = rg; win = g; }
+                }
+            }
+            if (win >= 0) {
+                cand_active[win] = 1;
+                if (best_r > max_hit_r) max_hit_r = best_r;
+            }
+        }
+        for (int32_t f = 0; f < n_cands; ++f) {
+            if (cand_active[f]) continue;
+            if (max_hit_r > 0.0 && cands[f].h_plane > 2.2 * max_hit_r) continue;
+            if (aim_solid_face_feasible_point(f, n_cands, cands, atts[b].xyz, NULL)) {
+                cand_active[f] = 1;
+            }
+        }
+
+        double r_in = d_min_att * 0.45;
+        aim_solid_voronoi_face *dst = vor->faces + (size_t)b * AIM_SOLID_VORONOI_MAX_FACES;
+        int32_t nf = 0;
+        for (int32_t f = 0; f < n_cands; ++f) {
+            if (!cand_active[f]) continue;
+            if (cands[f].h_plane < r_in) r_in = cands[f].h_plane;
+            aim_solid_voronoi_face active_f = cands[f];
+            active_f.mirror_locked = aim_solid_face_is_mirror(
+                pf, atts, atoms, n_bas, b, f, n_cands, cands, vor->power_w, sym_tol);
+            if (nf < AIM_SOLID_VORONOI_MAX_FACES) {
+                dst[nf++] = active_f;
+                vor->total_faces++;
+                if (active_f.mirror_locked) vor->n_mirror_locked_faces++;
+                else vor->n_non_mirror_faces++;
+            }
+        }
+        vor->n_faces[b] = nf;
+
+        /* Certify monotonic Lyapunov capture ball B_{r_cap[b]}(atts[b]) */
+        double r_safe = 0.0;
+        double r_limit = fmin(0.45 * d_min_att, 0.90 * r_in);
+        for (int shell = 1; shell <= 12; ++shell) {
+            double r_test = r_limit * ((double)shell / 12.0);
+            int ok_shell = 1;
+            for (int ir = 0; ir < 26; ++ir) {
+                double pt[3] = {
+                    atts[b].xyz[0] + r_test * probe_dirs[ir][0],
+                    atts[b].xyz[1] + r_test * probe_dirs[ir][1],
+                    atts[b].xyz[2] + r_test * probe_dirs[ir][2]
+                };
+                double rho_p = 0.0, g_p[3];
+                if (aim_periodic_field_eval_point(pf, pt, 1, &rho_p, g_p, NULL) != AIM_OK ||
+                    !(rho_p < atts[b].rho)) {
+                    ok_shell = 0;
+                    break;
+                }
+                double rad_g = g_p[0] * probe_dirs[ir][0] + g_p[1] * probe_dirs[ir][1] +
+                               g_p[2] * probe_dirs[ir][2];
+                if (!(rad_g < -1e-10 * fmax(1.0, pf->max_rho))) {
+                    ok_shell = 0;
+                    break;
+                }
+            }
+            if (!ok_shell) break;
+            r_safe = r_test;
+        }
+        vor->r_cap[b] = fmin(0.45 * d_min_att, fmax(0.008, 0.85 * r_safe));
+    }
+
+    vor->all_mirror_single_cell = (n_bas == 1 && vor->total_faces > 0 &&
+                                   vor->n_non_mirror_faces == 0);
+
+    if (ias_mode == AIM_CRYSTAL_IAS_VORONOI_POLISH && vor->n_non_mirror_faces > 0) {
+        for (int32_t b = 0; b < n_bas; ++b) {
+            const aim_solid_voronoi_face *dst = vor->faces + (size_t)b * AIM_SOLID_VORONOI_MAX_FACES;
+            for (int32_t f = 0; f < vor->n_faces[b]; ++f) {
+                if (dst[f].mirror_locked) continue;
+                vor->n_polished_faces++;
+                if (dst[f].neighbor_basin < b && n_bas > 1) continue;
+                double lo = fmax(0.04, 0.25 * dst[f].h_plane);
+                double hi = fmin(1.75 * dst[f].h_plane, dst[f].dist_ab - 0.04);
+                if (!(hi > lo + 1e-4)) continue;
+                double pt_lo[3] = {
+                    atts[b].xyz[0] + lo * dst[f].normal[0],
+                    atts[b].xyz[1] + lo * dst[f].normal[1],
+                    atts[b].xyz[2] + lo * dst[f].normal[2]
+                };
+                int32_t owner_lo = aim_solid_basin_owner_cap(
+                    pf, atts, n_bas, pt_lo, vor->r_cap, NULL);
+                if (owner_lo != b) continue;
+                int bracketed = 0;
+                double b_lo = lo, b_hi = hi;
+                for (int sp = 1; sp <= 10; ++sp) {
+                    double r_p = lo + (hi - lo) * ((double)sp / 10.0);
+                    double pt[3] = {
+                        atts[b].xyz[0] + r_p * dst[f].normal[0],
+                        atts[b].xyz[1] + r_p * dst[f].normal[1],
+                        atts[b].xyz[2] + r_p * dst[f].normal[2]
+                    };
+                    int32_t st = AIM_PERIODIC_OWNER_OK;
+                    int32_t ow = aim_solid_basin_owner_cap(pf, atts, n_bas, pt, vor->r_cap, &st);
+                    if (ow == b && st == AIM_PERIODIC_OWNER_OK) {
+                        b_lo = r_p;
+                    } else if (ow != b) {
+                        b_hi = r_p;
+                        bracketed = 1;
+                        break;
+                    }
+                }
+                if (bracketed && b_hi > b_lo) {
+                    for (int bi = 0; bi < 10; ++bi) {
+                        double mid = 0.5 * (b_lo + b_hi);
+                        double pt[3] = {
+                            atts[b].xyz[0] + mid * dst[f].normal[0],
+                            atts[b].xyz[1] + mid * dst[f].normal[1],
+                            atts[b].xyz[2] + mid * dst[f].normal[2]
+                        };
+                        int32_t st = AIM_PERIODIC_OWNER_OK;
+                        int32_t ow = aim_solid_basin_owner_cap(pf, atts, n_bas, pt, vor->r_cap, &st);
+                        if (ow == b && st == AIM_PERIODIC_OWNER_OK) b_lo = mid;
+                        else b_hi = mid;
+                    }
+                    double r_ias = 0.5 * (b_lo + b_hi);
+                    double def = fabs(r_ias - dst[f].h_plane);
+                    if (def > vor->max_deformation_bohr) vor->max_deformation_bohr = def;
+                }
+            }
+        }
+    }
+    return AIM_OK;
+}
+
 typedef struct aim_periodic_quadrature_sample {
     double rho;
     int32_t owner;
@@ -2755,7 +3387,9 @@ typedef struct aim_periodic_quadrature_sample {
 typedef struct aim_periodic_quadrature_job {
     const aim_periodic_field *field;
     const aim_cp *attractors;
+    const aim_solid_voronoi_complex *voronoi;
     int32_t n_attractors;
+    int32_t ias_mode;
     int32_t mesh[3];
     aim_periodic_quadrature_sample *samples;
 } aim_periodic_quadrature_job;
@@ -2765,6 +3399,11 @@ static void aim_solid_periodic_quadrature_worker(
 {
     (void)tid;
     aim_periodic_quadrature_job *job = (aim_periodic_quadrature_job *)arg;
+    const aim_periodic_field *pf = job->field;
+    const aim_cp *atts = job->attractors;
+    const aim_solid_voronoi_complex *vor = job->voronoi;
+    const int32_t n_att = job->n_attractors;
+    const int32_t ias_mode = job->ias_mode;
     const size_t n1n2 = (size_t)job->mesh[1] * (size_t)job->mesh[2];
     for (aim_int p = begin; p < end; ++p) {
         const size_t q = (size_t)p;
@@ -2779,12 +3418,58 @@ static void aim_solid_periodic_quadrature_worker(
         double xyz[3] = {0.0, 0.0, 0.0};
         for (int i = 0; i < 3; ++i)
             for (int j = 0; j < 3; ++j)
-                xyz[j] += frac[i] * job->field->lat[3 * i + j];
+                xyz[j] += frac[i] * pf->lat[3 * i + j];
         aim_periodic_quadrature_sample *sample = &job->samples[q];
-        sample->owner = aim_solid_basin_owner(
-            job->field, job->attractors, job->n_attractors, xyz, &sample->status);
         sample->rho = NAN;
-        if (aim_periodic_field_eval_point(job->field, xyz, 0, &sample->rho, NULL, NULL) != AIM_OK ||
+
+        if (ias_mode == AIM_CRYSTAL_IAS_VORONOI_ONLY && vor) {
+            sample->owner = aim_solid_voronoi_owner(pf, atts, n_att, vor->power_w, xyz);
+            sample->status = (sample->owner >= 0) ? AIM_PERIODIC_OWNER_OK : AIM_PERIODIC_OWNER_FIELD_FAILURE;
+            if (aim_periodic_field_eval_point(pf, xyz, 0, &sample->rho, NULL, NULL) != AIM_OK ||
+                !isfinite(sample->rho)) {
+                sample->rho = NAN;
+                sample->owner = -1;
+                sample->status = AIM_PERIODIC_OWNER_FIELD_FAILURE;
+            }
+            continue;
+        }
+
+        if (ias_mode == AIM_CRYSTAL_IAS_VORONOI_POLISH && vor && vor->all_mirror_single_cell) {
+            double g[3] = {0.0, 0.0, 0.0};
+            if (aim_periodic_field_eval_point(pf, xyz, 1, &sample->rho, g, NULL) != AIM_OK ||
+                !isfinite(sample->rho)) {
+                sample->rho = NAN;
+                sample->owner = -1;
+                sample->status = AIM_PERIODIC_OWNER_FIELD_FAILURE;
+                continue;
+            }
+            double d0 = aim_solid_torus_dist(pf, xyz, atts[0].xyz);
+            double gnorm = hypot(hypot(g[0], g[1]), g[2]);
+            if (d0 <= vor->r_cap[0] || (isfinite(gnorm) && gnorm > 0.0)) {
+                sample->owner = 0;
+                sample->status = AIM_PERIODIC_OWNER_OK;
+            } else {
+                sample->owner = aim_solid_basin_owner_cap(pf, atts, n_att, xyz, vor->r_cap, &sample->status);
+            }
+            continue;
+        }
+
+        int fast_captured = 0;
+        if (ias_mode == AIM_CRYSTAL_IAS_VORONOI_POLISH && vor && vor->r_cap) {
+            for (int32_t b = 0; b < n_att; ++b) {
+                if (aim_solid_torus_dist(pf, xyz, atts[b].xyz) <= vor->r_cap[b]) {
+                    sample->owner = b;
+                    sample->status = AIM_PERIODIC_OWNER_OK;
+                    fast_captured = 1;
+                    break;
+                }
+            }
+        }
+        if (!fast_captured) {
+            const double *caps = (ias_mode == AIM_CRYSTAL_IAS_VORONOI_POLISH && vor) ? vor->r_cap : NULL;
+            sample->owner = aim_solid_basin_owner_cap(pf, atts, n_att, xyz, caps, &sample->status);
+        }
+        if (aim_periodic_field_eval_point(pf, xyz, 0, &sample->rho, NULL, NULL) != AIM_OK ||
             !isfinite(sample->rho)) {
             sample->rho = NAN;
             sample->owner = -1;
@@ -2804,6 +3489,13 @@ typedef struct aim_periodic_basin_report {
     int32_t paw_core_restoration_reported;
     int32_t paw_core_restored;
     int32_t converged;
+    int32_t ias_mode;
+    int32_t research_grade;
+    int32_t n_voronoi_faces;
+    int32_t n_mirror_locked_faces;
+    int32_t n_polished_faces;
+    double  sym_tol;
+    double  max_ias_voronoi_deformation_bohr;
     char charge_model[64];
     int32_t quadrature_mesh[3];
     int32_t quadrature_levels;
@@ -2823,6 +3515,20 @@ typedef struct aim_periodic_basin_report {
     double tolerance;
 } aim_periodic_basin_report;
 
+static const char *aim_solid_ias_mode_name(int32_t ias_mode)
+{
+    if (ias_mode == AIM_CRYSTAL_IAS_VORONOI_ONLY) return "voronoi_only";
+    if (ias_mode == AIM_CRYSTAL_IAS_OWNER_GRID) return "owner_grid";
+    return "voronoi_polish";
+}
+
+static const char *aim_solid_integration_method_name(int32_t ias_mode)
+{
+    if (ias_mode == AIM_CRYSTAL_IAS_VORONOI_ONLY) return "periodic_voronoi_polyhedron";
+    if (ias_mode == AIM_CRYSTAL_IAS_OWNER_GRID) return "periodic_gradient_flow_composite_midpoint";
+    return "periodic_voronoi_mirror_polished";
+}
+
 static int32_t aim_solid_write_periodic_basin_report(
     const char *h5_path, const aim_periodic_basin_report *report)
 {
@@ -2840,7 +3546,17 @@ static int32_t aim_solid_write_periodic_basin_report(
     if (ok) {
         const hsize_t d3[1] = {3};
         ok = aim_h5_h5_replace_str_scalar(g_periodic, "integration_method",
-                                          "periodic_gradient_flow_composite_midpoint") &&
+                                          aim_solid_integration_method_name(report->ias_mode)) &&
+             aim_h5_h5_replace_str_scalar(g_periodic, "ias_mode",
+                                          aim_solid_ias_mode_name(report->ias_mode)) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "research_grade", report->research_grade) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "n_voronoi_faces", report->n_voronoi_faces) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "n_mirror_locked_faces",
+                                          report->n_mirror_locked_faces) &&
+             aim_h5_h5_replace_i32_scalar(g_periodic, "n_polished_faces", report->n_polished_faces) &&
+             aim_h5_h5_replace_f64_scalar(g_periodic, "sym_tol_bohr", report->sym_tol) &&
+             aim_h5_h5_replace_f64_scalar(g_periodic, "max_ias_voronoi_deformation_bohr",
+                                          report->max_ias_voronoi_deformation_bohr) &&
              aim_h5_h5_replace_str_scalar(g_periodic, "critical_point_search_scope",
                                           "sampled_periodic_multistart_not_exhaustive") &&
              aim_h5_h5_replace_str_scalar(g_periodic, "energy_status",
@@ -2953,6 +3669,12 @@ static int32_t aim_solid_write_degenerate_candidates(
     return rc;
 }
 
+AIM_INTERNAL int32_t aim_h5_solid_write_degenerate_candidates(
+    const char *h5_path, int32_t n_degenerate, const aim_cp *degenerate)
+{
+    return aim_solid_write_degenerate_candidates(h5_path, n_degenerate, degenerate);
+}
+
 /* A periodic replay replaces the partition represented by /aim. Clear all
  * result groups owned by that partition before publishing its new topology;
  * otherwise a zero-attractor run (or a later write failure) can leave basins
@@ -2991,6 +3713,11 @@ static int32_t aim_solid_invalidate_periodic_results(const char *h5_path)
     return rc;
 }
 
+AIM_INTERNAL int32_t aim_h5_solid_invalidate_results(const char *h5_path)
+{
+    return aim_solid_invalidate_periodic_results(h5_path);
+}
+
 static void aim_solid_kahan_add(double value, double *sum, double *compensation)
 {
     double y = value - *compensation;
@@ -2999,10 +3726,16 @@ static void aim_solid_kahan_add(double value, double *sum, double *compensation)
     *sum = t;
 }
 
+AIM_INTERNAL void aim_h5_solid_kahan_add(double value, double *sum, double *compensation)
+{
+    aim_solid_kahan_add(value, sum, compensation);
+}
+
 static int32_t aim_solid_periodic_integrate_level(
     aim_ctx *ctx, const aim_periodic_field *pf, const aim_cp *attractors,
-    int32_t n_attractors, const int32_t mesh[3], double *population_out,
-    double *volume_out, int64_t *point_count_out, aim_periodic_basin_report *report)
+    const aim_solid_voronoi_complex *vor, int32_t n_attractors, int32_t ias_mode,
+    const int32_t mesh[3], double *population_out, double *volume_out,
+    int64_t *point_count_out, aim_periodic_basin_report *report)
 {
     size_t n_samples = 1;
     for (int d = 0; d < 3; ++d) {
@@ -3020,7 +3753,7 @@ static int32_t aim_solid_periodic_integrate_level(
         free(samples); free(n_comp); free(v_comp);
         return AIM_ERR_NOMEM;
     }
-    aim_periodic_quadrature_job job = {pf, attractors, n_attractors,
+    aim_periodic_quadrature_job job = {pf, attractors, vor, n_attractors, ias_mode,
                                        {mesh[0], mesh[1], mesh[2]}, samples};
     aim_parallel_for(ctx, (aim_int)n_samples, aim_solid_periodic_quadrature_worker, &job);
     memset(population_out, 0, (size_t)n_attractors * sizeof(double));
@@ -3070,6 +3803,68 @@ static int32_t aim_solid_periodic_integrate_level(
     return AIM_OK;
 }
 
+static int32_t aim_solid_try_cp_seed(
+    const aim_periodic_field *pf, const aim_density_source *source, const double seed[3],
+    aim_cp *cps, int32_t *n_cps_io, int32_t max_cps,
+    aim_cp *degenerate, int32_t *n_deg_io, int32_t max_deg,
+    aim_cp_search_report *rep)
+{
+    aim_cp cand;
+    ++rep->n_seeds;
+    int found = aim_solid_newton_cp(pf, seed, &cand);
+    if (found == 0) {
+        ++rep->n_unconverged;
+        return AIM_OK;
+    }
+    if (cand.type == AIM_CP_DEGENERATE) {
+        for (int32_t k = 0; k < *n_deg_io; ++k) {
+            if (aim_solid_torus_dist(pf, degenerate[k].xyz, cand.xyz) < 1e-3) return AIM_OK;
+        }
+        if (*n_deg_io >= max_deg) rep->status_flags |= AIM_CPS_TRUNCATED;
+        else degenerate[(*n_deg_io)++] = cand;
+        return AIM_OK;
+    }
+    for (int32_t k = 0; k < *n_cps_io; ++k) {
+        if (cps[k].type == cand.type &&
+            aim_solid_torus_dist(pf, cps[k].xyz, cand.xyz) < 1e-3) {
+            return AIM_OK;
+        }
+    }
+    if (*n_cps_io >= max_cps) {
+        rep->status_flags |= AIM_CPS_TRUNCATED;
+        return AIM_OK;
+    }
+    aim_cp refined;
+    int32_t refine_rc = aim_cps_refine_certify_source(source, cand.xyz, 1e-4, &refined);
+    if (refine_rc != AIM_OK && refine_rc != AIM_ERR_CONVERGE) return refine_rc;
+    if (refine_rc == AIM_OK || refined.rank < 3 || refined.type == AIM_CP_DEGENERATE) {
+        aim_solid_wrap_cart(pf, refined.xyz, refined.xyz);
+        cand = refined;
+    } else {
+        cand.local_test_passed = 0;
+        cand.krawczyk_radius = -1.0;
+    }
+    if (cand.type == AIM_CP_DEGENERATE || cand.rank < 3) {
+        for (int32_t k = 0; k < *n_deg_io; ++k) {
+            if (aim_solid_torus_dist(pf, degenerate[k].xyz, cand.xyz) < 1e-3) return AIM_OK;
+        }
+        if (*n_deg_io >= max_deg) rep->status_flags |= AIM_CPS_TRUNCATED;
+        else degenerate[(*n_deg_io)++] = cand;
+        return AIM_OK;
+    }
+    /* Refinement can move a candidate across the periodic seam or change its Hessian
+     * classification; deduplicate again against refined representatives. */
+    for (int32_t k = 0; k < *n_cps_io; ++k) {
+        if (cps[k].type == cand.type && cps[k].rank == cand.rank &&
+            cps[k].signature == cand.signature &&
+            aim_solid_torus_dist(pf, cps[k].xyz, cand.xyz) < 1e-3) {
+            return AIM_OK;
+        }
+    }
+    cps[(*n_cps_io)++] = cand;
+    return AIM_OK;
+}
+
 AIM_INTERNAL int32_t aim_h5_run_periodic_project(
     aim_ctx *ctx, const char *h5_path, int32_t *n_cps_out, int32_t *n_atoms_out)
 {
@@ -3079,6 +3874,13 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
     aim_density_source source = {0};
     source.eval = aim_solid_density_jet;
     source.user = &pf;
+
+    int32_t ias_mode = (int32_t)aim_ctx_param_i64_or(
+        ctx, "crystal.ias_mode", AIM_CRYSTAL_IAS_VORONOI_POLISH);
+    if (ias_mode < AIM_CRYSTAL_IAS_VORONOI_POLISH || ias_mode > AIM_CRYSTAL_IAS_OWNER_GRID)
+        ias_mode = AIM_CRYSTAL_IAS_VORONOI_POLISH;
+    double sym_tol = aim_ctx_param_f64_or(ctx, "crystal.sym_tol", 1e-6);
+    if (!(sym_tol > 0.0) || !isfinite(sym_tol)) sym_tol = 1e-6;
 
     if (ctx) {
         aim_ctx_set_progress_phase(ctx, 1, 2);
@@ -3095,101 +3897,115 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
     }
     int32_t n_cps = 0, n_degenerate = 0;
     aim_cp_search_report rep = {0};
+    int32_t seed_rc = AIM_OK;
 
-    /* Stratify seeds over the native cell. A denser grid than the old fixed
-     * 12^3 scan helps retain small periodic basins; this remains a sampled
-     * search and cannot prove that every CP has been found. */
+    /* Stage 1: Nuclear centers & near-core axial displacements */
+    for (size_t a = 0; a < pf.n_atoms && seed_rc == AIM_OK; ++a) {
+        const double *ca = pf.centers + 3u * a;
+        static const double nuc_offs[7][3] = {
+            {0.0, 0.0, 0.0}, {0.05, 0.0, 0.0}, {-0.05, 0.0, 0.0},
+            {0.0, 0.05, 0.0}, {0.0, -0.05, 0.0}, {0.0, 0.0, 0.05}, {0.0, 0.0, -0.05}
+        };
+        for (int k = 0; k < 7 && seed_rc == AIM_OK; ++k) {
+            double s3[3] = {ca[0] + nuc_offs[k][0], ca[1] + nuc_offs[k][1], ca[2] + nuc_offs[k][2]};
+            seed_rc = aim_solid_try_cp_seed(&pf, &source, s3, cps, &n_cps, max_cps,
+                                            degenerate, &n_degenerate, max_degenerate_samples, &rep);
+        }
+    }
+
+    /* Stage 2: Nearest-image pairwise interatomic bond/saddle quartiles */
+    size_t n_pair_atoms = pf.n_atoms < 128 ? pf.n_atoms : 128;
+    for (size_t a = 0; a < n_pair_atoms && seed_rc == AIM_OK; ++a) {
+        const double *ca = pf.centers + 3u * a;
+        for (size_t b = a; b < n_pair_atoms && seed_rc == AIM_OK; ++b) {
+            const double *cb = pf.centers + 3u * b;
+            for (int n0 = -1; n0 <= 1 && seed_rc == AIM_OK; ++n0) {
+                for (int n1 = -1; n1 <= 1 && seed_rc == AIM_OK; ++n1) {
+                    for (int n2 = -1; n2 <= 1 && seed_rc == AIM_OK; ++n2) {
+                        if (a == b && !n0 && !n1 && !n2) continue;
+                        double d[3] = {
+                            (cb[0] + (double)n0 * pf.lat[0] + (double)n1 * pf.lat[3] + (double)n2 * pf.lat[6]) - ca[0],
+                            (cb[1] + (double)n0 * pf.lat[1] + (double)n1 * pf.lat[4] + (double)n2 * pf.lat[7]) - ca[1],
+                            (cb[2] + (double)n0 * pf.lat[2] + (double)n1 * pf.lat[5] + (double)n2 * pf.lat[8]) - ca[2]
+                        };
+                        double dist = hypot(hypot(d[0], d[1]), d[2]);
+                        if (dist > 0.2 && dist <= 12.0) {
+                            static const double ts[3] = {0.25, 0.50, 0.75};
+                            for (int it = 0; it < 3 && seed_rc == AIM_OK; ++it) {
+                                double s3[3] = {
+                                    ca[0] + ts[it] * d[0],
+                                    ca[1] + ts[it] * d[1],
+                                    ca[2] + ts[it] * d[2]
+                                };
+                                seed_rc = aim_solid_try_cp_seed(&pf, &source, s3, cps, &n_cps, max_cps,
+                                                                degenerate, &n_degenerate, max_degenerate_samples, &rep);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* Stage 3: High-symmetry Wyckoff 4x4x4 & trigonal/diamond fractional seeds */
+    for (int f0 = 0; f0 < 4 && seed_rc == AIM_OK; ++f0) {
+        for (int f1 = 0; f1 < 4 && seed_rc == AIM_OK; ++f1) {
+            for (int f2 = 0; f2 < 4 && seed_rc == AIM_OK; ++f2) {
+                double u0 = 0.25 * (double)f0, u1 = 0.25 * (double)f1, u2 = 0.25 * (double)f2;
+                double s3[3] = {
+                    u0 * pf.lat[0] + u1 * pf.lat[3] + u2 * pf.lat[6],
+                    u0 * pf.lat[1] + u1 * pf.lat[4] + u2 * pf.lat[7],
+                    u0 * pf.lat[2] + u1 * pf.lat[5] + u2 * pf.lat[8]
+                };
+                seed_rc = aim_solid_try_cp_seed(&pf, &source, s3, cps, &n_cps, max_cps,
+                                                degenerate, &n_degenerate, max_degenerate_samples, &rep);
+            }
+        }
+    }
+    static const double wyckoff_extra[8][3] = {
+        {1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0}, {2.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0},
+        {1.0 / 3.0, 2.0 / 3.0, 0.0},       {2.0 / 3.0, 1.0 / 3.0, 0.0},
+        {1.0 / 3.0, 2.0 / 3.0, 0.5},       {2.0 / 3.0, 1.0 / 3.0, 0.5},
+        {0.375,     0.375,     0.375},     {0.625,     0.625,     0.625}
+    };
+    for (int kw = 0; kw < 8 && seed_rc == AIM_OK; ++kw) {
+        double s3[3];
+        for (int j = 0; j < 3; ++j)
+            s3[j] = wyckoff_extra[kw][0] * pf.lat[j] +
+                    wyckoff_extra[kw][1] * pf.lat[3 + j] +
+                    wyckoff_extra[kw][2] * pf.lat[6 + j];
+        seed_rc = aim_solid_try_cp_seed(&pf, &source, s3, cps, &n_cps, max_cps,
+                                        degenerate, &n_degenerate, max_degenerate_samples, &rep);
+    }
+
+    /* Stage 4: Stratified 3-pass scan over the native cell */
+    int32_t seed_cap = 24;
+    if (ctx && aim_ctx_param_is_set_key(ctx, "cp.grid_n")) {
+        int64_t gn = aim_ctx_param_i64_or(ctx, "cp.grid_n", 24);
+        if (gn >= 4 && gn <= 64) seed_cap = (int32_t)gn;
+    }
     int32_t seed_mesh[3];
-    for (int d = 0; d < 3; ++d) seed_mesh[d] = pf.mesh[d] < 24 ? pf.mesh[d] : 24;
+    for (int d = 0; d < 3; ++d) seed_mesh[d] = pf.mesh[d] < seed_cap ? pf.mesh[d] : seed_cap;
     static const double offsets[3] = {0.0, 0.5, 0.23};
-    for (int pass = 0; pass < 3; ++pass) {
-        for (int32_t i0 = 0; i0 < seed_mesh[0]; ++i0) {
+    for (int pass = 0; pass < 3 && seed_rc == AIM_OK; ++pass) {
+        for (int32_t i0 = 0; i0 < seed_mesh[0] && seed_rc == AIM_OK; ++i0) {
             double f0 = ((double)i0 + offsets[pass]) / (double)seed_mesh[0];
-            for (int32_t i1 = 0; i1 < seed_mesh[1]; ++i1) {
+            for (int32_t i1 = 0; i1 < seed_mesh[1] && seed_rc == AIM_OK; ++i1) {
                 double f1 = ((double)i1 + offsets[pass]) / (double)seed_mesh[1];
-                for (int32_t i2 = 0; i2 < seed_mesh[2]; ++i2) {
+                for (int32_t i2 = 0; i2 < seed_mesh[2] && seed_rc == AIM_OK; ++i2) {
                     double f2 = ((double)i2 + offsets[pass]) / (double)seed_mesh[2];
                     double seed[3];
                     for (int j = 0; j < 3; ++j)
                         seed[j] = f0 * pf.lat[3 * 0 + j] + f1 * pf.lat[3 * 1 + j] + f2 * pf.lat[3 * 2 + j];
-                    aim_cp cand;
-                    ++rep.n_seeds;
-                    int found = aim_solid_newton_cp(&pf, seed, &cand);
-                    if (found == 0) { ++rep.n_unconverged; continue; }
-                    if (cand.type == AIM_CP_DEGENERATE) {
-                        if (n_degenerate >= max_degenerate_samples) {
-                            rep.status_flags |= AIM_CPS_TRUNCATED;
-                            continue;
-                        }
-                        int duplicate = 0;
-                        for (int32_t k = 0; k < n_degenerate; ++k) {
-                            if (aim_solid_torus_dist(&pf, degenerate[k].xyz, cand.xyz) < 1e-3) {
-                                duplicate = 1; break;
-                            }
-                        }
-                        if (!duplicate) {
-                            if (n_degenerate < max_degenerate_samples) degenerate[n_degenerate++] = cand;
-                            else rep.status_flags |= AIM_CPS_TRUNCATED;
-                        }
-                        continue;
-                    }
-                    int duplicate = 0;
-                    for (int32_t k = 0; k < n_cps; ++k) {
-                        if (cps[k].type == cand.type &&
-                            aim_solid_torus_dist(&pf, cps[k].xyz, cand.xyz) < 1e-3) {
-                            duplicate = 1; break;
-                        }
-                    }
-                    if (duplicate) continue;
-                    if (n_cps >= max_cps) { rep.status_flags |= AIM_CPS_TRUNCATED; continue; }
-                    aim_cp refined;
-                    int32_t refine_rc = aim_cps_refine_certify_source(&source, cand.xyz, 1e-4, &refined);
-                    if (refine_rc != AIM_OK && refine_rc != AIM_ERR_CONVERGE) {
-                        free(cps); free(degenerate); aim_periodic_field_free(&pf);
-                        return refine_rc;
-                    }
-                    if (refine_rc == AIM_OK || refined.rank < 3 || refined.type == AIM_CP_DEGENERATE) {
-                        aim_solid_wrap_cart(&pf, refined.xyz, refined.xyz);
-                        cand = refined;
-                    } else {
-                        cand.local_test_passed = 0;
-                        cand.krawczyk_radius = -1.0;
-                    }
-                    if (cand.type == AIM_CP_DEGENERATE || cand.rank < 3) {
-                        if (n_degenerate >= max_degenerate_samples) {
-                            rep.status_flags |= AIM_CPS_TRUNCATED;
-                            continue;
-                        }
-                        int duplicate_degenerate = 0;
-                        for (int32_t k = 0; k < n_degenerate; ++k) {
-                            if (aim_solid_torus_dist(&pf, degenerate[k].xyz, cand.xyz) < 1e-3) {
-                                duplicate_degenerate = 1; break;
-                            }
-                        }
-                        if (!duplicate_degenerate) {
-                            if (n_degenerate < max_degenerate_samples) degenerate[n_degenerate++] = cand;
-                            else rep.status_flags |= AIM_CPS_TRUNCATED;
-                        }
-                        continue;
-                    }
-                    /* Refinement can move a candidate across the periodic
-                     * seam or change its Hessian classification. De-duplicate
-                     * again using the refined representative and its final
-                     * class, not only the Newton candidate seen above. */
-                    int duplicate_refined = 0;
-                    for (int32_t k = 0; k < n_cps; ++k) {
-                        if (cps[k].type == cand.type && cps[k].rank == cand.rank &&
-                            cps[k].signature == cand.signature &&
-                            aim_solid_torus_dist(&pf, cps[k].xyz, cand.xyz) < 1e-3) {
-                            duplicate_refined = 1;
-                            break;
-                        }
-                    }
-                    if (duplicate_refined) continue;
-                    cps[n_cps++] = cand;
+                    seed_rc = aim_solid_try_cp_seed(&pf, &source, seed, cps, &n_cps, max_cps,
+                                                    degenerate, &n_degenerate, max_degenerate_samples, &rep);
                 }
             }
         }
+    }
+    if (seed_rc != AIM_OK) {
+        free(cps); free(degenerate); aim_periodic_field_free(&pf);
+        return seed_rc;
     }
 
     rep.rounds = 3;
@@ -3278,6 +4094,8 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
     basin_report.field_kind_reported = pf.field_kind_reported;
     basin_report.paw_core_restoration_reported = pf.paw_core_restoration_reported;
     basin_report.paw_core_restored = pf.paw_core_restored;
+    basin_report.ias_mode = ias_mode;
+    basin_report.sym_tol = sym_tol;
     (void)snprintf(basin_report.charge_model, sizeof(basin_report.charge_model), "%s",
                    pf.charge_model[0] ? pf.charge_model : "unavailable_geometry_nuclei");
 
@@ -3299,12 +4117,25 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
         for (int32_t b = 0; b < n_bas; ++b) atoms[b].nuclear_charge = NAN;
     basin_report.nuclear_map_ok = nuclear_map_ok;
 
+    aim_solid_voronoi_complex vor;
+    rc = aim_solid_voronoi_build(&pf, atts, atoms, n_bas, ias_mode, sym_tol, &vor);
+    if (rc != AIM_OK) {
+        free(atts); free(atoms); free(errs); free(cps); free(degenerate);
+        aim_periodic_field_free(&pf);
+        return rc;
+    }
+    basin_report.n_voronoi_faces = vor.total_faces;
+    basin_report.n_mirror_locked_faces = vor.n_mirror_locked_faces;
+    basin_report.n_polished_faces = vor.n_polished_faces;
+    basin_report.max_ias_voronoi_deformation_bohr = vor.max_deformation_bohr;
+
     double *current_population = (double *)calloc((size_t)n_bas, sizeof(double));
     double *current_volume = (double *)calloc((size_t)n_bas, sizeof(double));
     double *previous_population = (double *)calloc((size_t)n_bas, sizeof(double));
     int64_t *current_points = (int64_t *)calloc((size_t)n_bas, sizeof(int64_t));
     if (!current_population || !current_volume || !previous_population || !current_points) {
         free(current_population); free(current_volume); free(previous_population); free(current_points);
+        aim_solid_voronoi_free(&vor);
         free(atts); free(atoms); free(errs); free(cps); free(degenerate);
         aim_periodic_field_free(&pf);
         return AIM_ERR_NOMEM;
@@ -3321,8 +4152,8 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
         basin_report.quadrature_levels = level + 1;
         memcpy(basin_report.quadrature_mesh, level_mesh, sizeof(level_mesh));
         rc = aim_solid_periodic_integrate_level(
-            ctx, &pf, atts, n_bas, level_mesh, current_population, current_volume,
-            current_points, &basin_report);
+            ctx, &pf, atts, &vor, n_bas, ias_mode, level_mesh,
+            current_population, current_volume, current_points, &basin_report);
         if (rc != AIM_OK) break;
         basin_report.grid_residual = basin_report.quadrature_integral - pf.grid_integral;
         basin_report.closure_residual = pf.nelec_source_reported
@@ -3352,7 +4183,7 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
             errs[b].n_points = current_points[b];
         }
         if (ctx) aim_report_progress(ctx, "basins", (double)(level + 1) / 16.0,
-                                     level + 1, 16, "refining periodic owner-grid quadrature");
+                                     level + 1, 16, "refining periodic quadrature");
         if (basin_report.converged) break;
         memcpy(previous_population, current_population, (size_t)n_bas * sizeof(double));
         previous_integral = basin_report.quadrature_integral;
@@ -3366,6 +4197,9 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
         }
         if (!changed) break;
     }
+
+    basin_report.research_grade = (basin_report.converged &&
+        (ias_mode != AIM_CRYSTAL_IAS_VORONOI_ONLY || vor.n_non_mirror_faces == 0)) ? 1 : 0;
 
     const int incomplete = !basin_report.converged || !basin_report.charge_reference_available ||
                            !basin_report.topology_search_exhaustive;
@@ -3381,7 +4215,12 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
         hid_t fid = -1, mol = -1, g_aim = -1; int close_mol = 0; int32_t wrc = AIM_OK;
         g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &wrc);
         if (g_aim < 0) rc = wrc;
-        else if (!aim_h5_h5_replace_str_scalar(g_aim, "status", incomplete ? "completed_with_warning" : "completed")) rc = AIM_ERR_IO;
+        else if (!aim_h5_h5_replace_i32_scalar(g_aim, "research_grade", basin_report.research_grade) ||
+                 !aim_h5_h5_replace_str_scalar(g_aim, "ias_mode", aim_solid_ias_mode_name(ias_mode)) ||
+                 !aim_h5_h5_replace_str_scalar(g_aim, "status",
+                                               incomplete ? "completed_with_warning" : "completed")) {
+            rc = AIM_ERR_IO;
+        }
         aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
         aim_h5_silence_h5_errors_end(old_func, old_client);
         aim_h5_io_unlock();
@@ -3392,6 +4231,7 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
     if (n_atoms_out) *n_atoms_out = n_bas;
 
     free(current_population); free(current_volume); free(previous_population); free(current_points);
+    aim_solid_voronoi_free(&vor);
     free(atts); free(atoms); free(errs); free(cps); free(degenerate);
     aim_periodic_field_free(&pf);
     if (rc != AIM_OK) return rc;

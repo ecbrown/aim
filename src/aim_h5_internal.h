@@ -26,6 +26,8 @@ AIM_INTERNAL int32_t aim_h5_split_path_target(
 #ifdef AIM_HAVE_HDF5
 AIM_INTERNAL int32_t aim_h5_run_periodic_project(
     aim_ctx *ctx, const char *h5_path, int32_t *n_cps_out, int32_t *n_atoms_out);
+AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
+    aim_ctx *ctx, const char *h5_path, int32_t *n_cps_out, int32_t *n_atoms_out);
 
 static inline int aim_h5_format_attr_ok(const char *fmt)
 {
@@ -151,6 +153,20 @@ AIM_INTERNAL int32_t aim_h5_write_approx_density_gid(
 AIM_INTERNAL int32_t aim_h5_write_persistence_tree_gid(
     hid_t mol_root, int32_t n_peaks, const aim_persistence_peak *peaks,
     const aim_persistence_report *report_opt);
+
+AIM_INTERNAL int     aim_h5_solid_inv3(const double a[9], double inv_a[9], double *det_out);
+AIM_INTERNAL size_t  aim_h5_solid_grid_count(const int32_t m[3]);
+AIM_INTERNAL void    aim_h5_solid_bspline_weights(
+    double t, double scale, double w0[4], double w1[4], double w2[4]);
+AIM_INTERNAL void    aim_h5_solid_kahan_add(double value, double *sum, double *compensation);
+AIM_INTERNAL int32_t aim_h5_solid_invalidate_results(const char *h5_path);
+AIM_INTERNAL int32_t aim_h5_solid_write_degenerate_candidates(
+    const char *h5_path, int32_t n_degenerate, const aim_cp *degenerate);
+AIM_INTERNAL void    aim_h5_solid_load_charge_references_raw(
+    hid_t mol, size_t n_atoms, const double *nuclear_charges,
+    double **basin_refs_out, int32_t *avail_out, int32_t *pseudo_out,
+    int32_t *fk_rep_out, int32_t *paw_rep_out, int32_t *paw_rest_out,
+    char charge_model_out[64]);
 #endif /* AIM_HAVE_HDF5 */
 
 #endif /* AIM_H5_INTERNAL_H */

@@ -2100,32 +2100,60 @@ static double aim_bcc_ws_radius(double a, const double dir[3])
     return (r100 < r111) ? r100 : r111;
 }
 
-/* Steepest-ascent periodic basin test for a specific Rock-Salt LiH nucleus at ctr[3]
- * (distinguishes ctr from periodic images ctr + R so H basins never bleed into neighboring H' images) */
-static int32_t aim_lih_belongs_to_center(const aim_crystal *cr, const double ctr[3], const double pt_in[3])
+/* Steepest-ascent periodic basin test for a crystal basis atom.
+ * When ctr_opt != NULL, requires convergence to the exact image at ctr_opt[3];
+ * when ctr_opt == NULL, returns the primitive-cell basis atom index 0..n_basis_atoms-1 modulo lattice. */
+static int32_t aim_cryst_ascend_atom(
+    const aim_crystal *cr, const double *ctr_opt, const double pt_in[3])
 {
-    double a = cr->a_bohr;
-    double h = 0.5 * a;
     double cur[3] = {pt_in[0], pt_in[1], pt_in[2]};
-    for (int st = 0; st < 140; ++st) {
-        int32_t ix = (int32_t)llround(cur[0] / h);
-        int32_t iy = (int32_t)llround(cur[1] / h);
-        int32_t iz = (int32_t)llround(cur[2] / h);
-        double sx = (double)ix * h, sy = (double)iy * h, sz = (double)iz * h;
-        double dx = cur[0] - sx, dy = cur[1] - sy, dz = cur[2] - sz;
-        double d = sqrt(dx * dx + dy * dy + dz * dz);
-        if (d < 0.14) {
-            double c_dist2 = (sx - ctr[0])*(sx - ctr[0]) + (sy - ctr[1])*(sy - ctr[1]) + (sz - ctr[2])*(sz - ctr[2]);
-            return (c_dist2 < 1e-6) ? 1 : 0;
+    double best_ctr[3] = {0.0, 0.0, 0.0};
+    int32_t best_ia = -1;
+    const double cap_r = (cr->n_basis_atoms == 1) ? 0.24 : 0.14;
+    for (int st = 0; st < 160; ++st) {
+        double dmin = 1e30;
+        best_ia = -1;
+        for (int32_t ja = 0; ja < cr->n_basis_atoms; ++ja) {
+            double rel[3] = {
+                cur[0] - cr->atom_pos[3 * ja + 0],
+                cur[1] - cr->atom_pos[3 * ja + 1],
+                cur[2] - cr->atom_pos[3 * ja + 2]
+            };
+            double s1 = (cr->rec_vec[0] * rel[0] + cr->rec_vec[1] * rel[1] + cr->rec_vec[2] * rel[2]) / AIM_TWO_PI;
+            double s2 = (cr->rec_vec[3] * rel[0] + cr->rec_vec[4] * rel[1] + cr->rec_vec[5] * rel[2]) / AIM_TWO_PI;
+            double s3 = (cr->rec_vec[6] * rel[0] + cr->rec_vec[7] * rel[1] + cr->rec_vec[8] * rel[2]) / AIM_TWO_PI;
+            double n1 = nearbyint(s1), n2 = nearbyint(s2), n3 = nearbyint(s3);
+            double cand[3] = {
+                cr->atom_pos[3 * ja + 0] + n1 * cr->lat_vec[0] + n2 * cr->lat_vec[3] + n3 * cr->lat_vec[6],
+                cr->atom_pos[3 * ja + 1] + n1 * cr->lat_vec[1] + n2 * cr->lat_vec[4] + n3 * cr->lat_vec[7],
+                cr->atom_pos[3 * ja + 2] + n1 * cr->lat_vec[2] + n2 * cr->lat_vec[5] + n3 * cr->lat_vec[8]
+            };
+            double dx = cur[0] - cand[0], dy = cur[1] - cand[1], dz = cur[2] - cand[2];
+            double d = sqrt(dx * dx + dy * dy + dz * dz);
+            if (d < dmin) {
+                dmin = d;
+                best_ia = ja;
+                memcpy(best_ctr, cand, sizeof(best_ctr));
+            }
+        }
+        if (dmin < cap_r && best_ia >= 0) {
+            if (!ctr_opt) return best_ia;
+            double c2 = (best_ctr[0] - ctr_opt[0]) * (best_ctr[0] - ctr_opt[0]) +
+                        (best_ctr[1] - ctr_opt[1]) * (best_ctr[1] - ctr_opt[1]) +
+                        (best_ctr[2] - ctr_opt[2]) * (best_ctr[2] - ctr_opt[2]);
+            return (c2 < 1e-6) ? 1 : 0;
         }
         double g1[3], g2[3];
         aim_crystal_eval_point(cr, cur, 1, NULL, g1, NULL, NULL, NULL, NULL);
         double gn1 = sqrt(g1[0] * g1[0] + g1[1] * g1[1] + g1[2] * g1[2]);
         if (gn1 < 1e-12) {
-            double c_dist2 = (sx - ctr[0])*(sx - ctr[0]) + (sy - ctr[1])*(sy - ctr[1]) + (sz - ctr[2])*(sz - ctr[2]);
-            return (c_dist2 < 1e-6) ? 1 : 0;
+            if (!ctr_opt) return -1;
+            double c2 = (best_ctr[0] - ctr_opt[0]) * (best_ctr[0] - ctr_opt[0]) +
+                        (best_ctr[1] - ctr_opt[1]) * (best_ctr[1] - ctr_opt[1]) +
+                        (best_ctr[2] - ctr_opt[2]) * (best_ctr[2] - ctr_opt[2]);
+            return (c2 < 1e-6) ? 1 : 0;
         }
-        double sl = (0.35 * d < 0.16) ? (0.35 * d) : 0.16;
+        double sl = (0.35 * dmin < 0.16) ? (0.35 * dmin) : 0.16;
         double mid[3] = {
             cur[0] + 0.5 * sl * (g1[0] / gn1),
             cur[1] + 0.5 * sl * (g1[1] / gn1),
@@ -2143,11 +2171,208 @@ static int32_t aim_lih_belongs_to_center(const aim_crystal *cr, const double ctr
             cur[2] += sl * (g1[2] / gn1);
         }
     }
-    double sx = (double)llround(cur[0] / h) * h;
-    double sy = (double)llround(cur[1] / h) * h;
-    double sz = (double)llround(cur[2] / h) * h;
-    double c_dist2 = (sx - ctr[0])*(sx - ctr[0]) + (sy - ctr[1])*(sy - ctr[1]) + (sz - ctr[2])*(sz - ctr[2]);
-    return (c_dist2 < 1e-6) ? 1 : 0;
+    if (!ctr_opt) return best_ia;
+    double c2 = (best_ctr[0] - ctr_opt[0]) * (best_ctr[0] - ctr_opt[0]) +
+                (best_ctr[1] - ctr_opt[1]) * (best_ctr[1] - ctr_opt[1]) +
+                (best_ctr[2] - ctr_opt[2]) * (best_ctr[2] - ctr_opt[2]);
+    return (c2 < 1e-6) ? 1 : 0;
+}
+
+static int32_t aim_lih_belongs_to_center(const aim_crystal *cr, const double ctr[3], const double pt_in[3])
+{
+    return aim_cryst_ascend_atom(cr, ctr, pt_in);
+}
+
+#define AIM_CRYST_VORONOI_MAX 48
+
+typedef struct aim_cryst_voronoi_face {
+    int32_t neighbor_ia;
+    double  normal[3];
+    double  h_plane;
+    double  dist_ab;
+    double  midpoint[3];
+    int32_t mirror_locked;
+} aim_cryst_voronoi_face;
+
+typedef struct aim_cryst_voronoi_cell {
+    int32_t n_faces;
+    aim_cryst_voronoi_face faces[AIM_CRYST_VORONOI_MAX];
+} aim_cryst_voronoi_cell;
+
+static void aim_cryst_build_voronoi_cell(
+    const aim_crystal *cr, int32_t ia, double sym_tol, aim_cryst_voronoi_cell *cell)
+{
+    memset(cell, 0, sizeof(*cell));
+    double w[2] = {0.0, 0.0};
+    double d_min = 1e30;
+    for (int32_t jb = 0; jb < cr->n_basis_atoms; ++jb) {
+        for (int n0 = -1; n0 <= 1; ++n0) {
+            for (int n1 = -1; n1 <= 1; ++n1) {
+                for (int n2 = -1; n2 <= 1; ++n2) {
+                    if (jb == ia && !n0 && !n1 && !n2) continue;
+                    double dx = (cr->atom_pos[3 * jb + 0] + n0 * cr->lat_vec[0] + n1 * cr->lat_vec[3] + n2 * cr->lat_vec[6]) - cr->atom_pos[3 * ia + 0];
+                    double dy = (cr->atom_pos[3 * jb + 1] + n0 * cr->lat_vec[1] + n1 * cr->lat_vec[4] + n2 * cr->lat_vec[7]) - cr->atom_pos[3 * ia + 1];
+                    double dz = (cr->atom_pos[3 * jb + 2] + n0 * cr->lat_vec[2] + n1 * cr->lat_vec[5] + n2 * cr->lat_vec[8]) - cr->atom_pos[3 * ia + 2];
+                    double L = sqrt(dx * dx + dy * dy + dz * dz);
+                    if (L > 1e-6 && L < d_min) d_min = L;
+                }
+            }
+        }
+    }
+    if (cr->n_basis_atoms == 2 && fabs(cr->atom_Z[0] - cr->atom_Z[1]) > 1e-6) {
+        double r0 = aim_bragg_slater_radius_bohr(cr->atom_Z[0]);
+        double r1 = aim_bragg_slater_radius_bohr(cr->atom_Z[1]);
+        double diff_w = r0 * r0 - r1 * r1;
+        double cap_w = 0.35 * d_min * d_min;
+        double sc = (fabs(diff_w) > cap_w && fabs(diff_w) > 1e-12) ? (cap_w / fabs(diff_w)) : 1.0;
+        w[0] = 0.5 * sc * diff_w;
+        w[1] = -w[0];
+    }
+
+    aim_cryst_voronoi_face cands[AIM_CRYST_VORONOI_MAX];
+    int32_t n_cands = 0;
+    for (int32_t jb = 0; jb < cr->n_basis_atoms; ++jb) {
+        for (int n0 = -2; n0 <= 2; ++n0) {
+            for (int n1 = -2; n1 <= 2; ++n1) {
+                for (int n2 = -2; n2 <= 2; ++n2) {
+                    if (jb == ia && !n0 && !n1 && !n2) continue;
+                    double dx = (cr->atom_pos[3 * jb + 0] + n0 * cr->lat_vec[0] + n1 * cr->lat_vec[3] + n2 * cr->lat_vec[6]) - cr->atom_pos[3 * ia + 0];
+                    double dy = (cr->atom_pos[3 * jb + 1] + n0 * cr->lat_vec[1] + n1 * cr->lat_vec[4] + n2 * cr->lat_vec[7]) - cr->atom_pos[3 * ia + 1];
+                    double dz = (cr->atom_pos[3 * jb + 2] + n0 * cr->lat_vec[2] + n1 * cr->lat_vec[5] + n2 * cr->lat_vec[8]) - cr->atom_pos[3 * ia + 2];
+                    double L = sqrt(dx * dx + dy * dy + dz * dz);
+                    if (!(L > 1e-8)) continue;
+                    double h_p = 0.5 * L + (w[ia] - w[jb]) / (2.0 * L);
+                    if (!(h_p > 1e-8)) continue;
+                    aim_cryst_voronoi_face it;
+                    it.neighbor_ia = jb;
+                    it.normal[0] = dx / L; it.normal[1] = dy / L; it.normal[2] = dz / L;
+                    it.h_plane = h_p;
+                    it.dist_ab = L;
+                    it.midpoint[0] = cr->atom_pos[3 * ia + 0] + h_p * it.normal[0];
+                    it.midpoint[1] = cr->atom_pos[3 * ia + 1] + h_p * it.normal[1];
+                    it.midpoint[2] = cr->atom_pos[3 * ia + 2] + h_p * it.normal[2];
+                    it.mirror_locked = 0;
+                    int32_t pos = n_cands;
+                    while (pos > 0 && cands[pos - 1].h_plane > h_p) {
+                        if (pos < AIM_CRYST_VORONOI_MAX) cands[pos] = cands[pos - 1];
+                        --pos;
+                    }
+                    if (pos < AIM_CRYST_VORONOI_MAX) {
+                        cands[pos] = it;
+                        if (n_cands < AIM_CRYST_VORONOI_MAX) ++n_cands;
+                    }
+                }
+            }
+        }
+    }
+
+    uint8_t active[AIM_CRYST_VORONOI_MAX] = {0};
+    for (int32_t f = 0; f < n_cands; ++f) {
+        double p[3] = {
+            cands[f].h_plane * cands[f].normal[0],
+            cands[f].h_plane * cands[f].normal[1],
+            cands[f].h_plane * cands[f].normal[2]
+        };
+        int inside = 1;
+        for (int32_t g = 0; g < n_cands; ++g) {
+            if (g == f) continue;
+            double dot = p[0] * cands[g].normal[0] + p[1] * cands[g].normal[1] + p[2] * cands[g].normal[2];
+            if (dot > cands[g].h_plane + 1e-6) { inside = 0; break; }
+        }
+        if (inside) active[f] = 1;
+    }
+
+    const double tol = (sym_tol > 0.0 && isfinite(sym_tol)) ? sym_tol : 1e-6;
+    for (int32_t f = 0; f < n_cands; ++f) {
+        if (!active[f]) continue;
+        aim_cryst_voronoi_face af = cands[f];
+        int locked = (af.neighbor_ia == ia) && (fabs(w[ia] - w[af.neighbor_ia]) <= 1e-12);
+        if (locked) {
+            double ax[3] = {1.0, 0.0, 0.0};
+            if (fabs(af.normal[0]) > 0.85) { ax[0] = 0.0; ax[1] = 1.0; }
+            double d_an = ax[0] * af.normal[0] + ax[1] * af.normal[1] + ax[2] * af.normal[2];
+            double t1[3] = {
+                ax[0] - d_an * af.normal[0],
+                ax[1] - d_an * af.normal[1],
+                ax[2] - d_an * af.normal[2]
+            };
+            double t1n = sqrt(t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2]);
+            t1[0] /= t1n; t1[1] /= t1n; t1[2] /= t1n;
+            double t2[3] = {
+                af.normal[1] * t1[2] - af.normal[2] * t1[1],
+                af.normal[2] * t1[0] - af.normal[0] * t1[2],
+                af.normal[0] * t1[1] - af.normal[1] * t1[0]
+            };
+            static const double angs[4] = {0.37, 1.19, 2.41, 3.88};
+            double s_tan = 0.12 * af.h_plane;
+            for (int k = 0; k < 4; ++k) {
+                double ca = cos(angs[k]), sa = sin(angs[k]);
+                double p_t[3] = {
+                    af.midpoint[0] + s_tan * (ca * t1[0] + sa * t2[0]),
+                    af.midpoint[1] + s_tan * (ca * t1[1] + sa * t2[1]),
+                    af.midpoint[2] + s_tan * (ca * t1[2] + sa * t2[2])
+                };
+                double g0[3];
+                aim_crystal_eval_point(cr, p_t, 1, NULL, g0, NULL, NULL, NULL, NULL);
+                double fn = fabs(g0[0] * af.normal[0] + g0[1] * af.normal[1] + g0[2] * af.normal[2]);
+                double dd = 0.08 * af.dist_ab;
+                double pp[3] = {p_t[0] + dd * af.normal[0], p_t[1] + dd * af.normal[1], p_t[2] + dd * af.normal[2]};
+                double pm[3] = {p_t[0] - dd * af.normal[0], p_t[1] - dd * af.normal[1], p_t[2] - dd * af.normal[2]};
+                double rp = 0.0, rm = 0.0;
+                aim_crystal_eval_point(cr, pp, 0, &rp, NULL, NULL, NULL, NULL, NULL);
+                aim_crystal_eval_point(cr, pm, 0, &rm, NULL, NULL, NULL, NULL, NULL);
+                if (!(fn <= tol) || !(fabs(rp - rm) <= tol)) {
+                    locked = 0;
+                    break;
+                }
+            }
+        }
+        af.mirror_locked = locked;
+        if (cell->n_faces < AIM_CRYST_VORONOI_MAX) cell->faces[cell->n_faces++] = af;
+    }
+}
+
+static double aim_cryst_voronoi_ray_radius(
+    const aim_cryst_voronoi_cell *cell, const double dir[3], int32_t *mirror_locked_out)
+{
+    double best_r = 1e30;
+    int32_t locked = 0;
+    for (int32_t f = 0; f < cell->n_faces; ++f) {
+        const aim_cryst_voronoi_face *af = &cell->faces[f];
+        double pr = dir[0] * af->normal[0] + dir[1] * af->normal[1] + dir[2] * af->normal[2];
+        if (pr > 1e-12) {
+            double r = af->h_plane / pr;
+            if (r < best_r) {
+                best_r = r;
+                locked = af->mirror_locked;
+            }
+        }
+    }
+    if (mirror_locked_out) *mirror_locked_out = locked;
+    return best_r;
+}
+
+static double aim_cryst_bcc_polish_radius(
+    const aim_crystal *cr, int32_t atom_id, const aim_cryst_voronoi_cell *cell, const double dir[3])
+{
+    int32_t mirror_locked = 0;
+    double r_vor = aim_cryst_voronoi_ray_radius(cell, dir, &mirror_locked);
+    if (mirror_locked) return r_vor;
+    const double *ctr = &cr->atom_pos[3 * atom_id];
+    double delta = 0.03 * r_vor;
+    double p_in[3] = {ctr[0] + (r_vor - delta) * dir[0], ctr[1] + (r_vor - delta) * dir[1], ctr[2] + (r_vor - delta) * dir[2]};
+    double p_out[3] = {ctr[0] + (r_vor + delta) * dir[0], ctr[1] + (r_vor + delta) * dir[1], ctr[2] + (r_vor + delta) * dir[2]};
+    int in_ok = aim_cryst_ascend_atom(cr, ctr, p_in);
+    int out_ok = aim_cryst_ascend_atom(cr, ctr, p_out);
+    if (!in_ok || out_ok) return r_vor;
+    double lo = r_vor - delta, hi = r_vor + delta;
+    for (int it = 0; it < 16; ++it) {
+        double mid = 0.5 * (lo + hi);
+        double pm[3] = {ctr[0] + mid * dir[0], ctr[1] + mid * dir[1], ctr[2] + mid * dir[2]};
+        if (aim_cryst_ascend_atom(cr, ctr, pm)) lo = mid;
+        else hi = mid;
+    }
+    return 0.5 * (lo + hi);
 }
 
 static double aim_lih_ray_radius(const aim_crystal *cr, int32_t atom_id, const double dir[3])
@@ -2184,6 +2409,8 @@ typedef struct aim_cell_job {
     const aim_crystal *cr;
     int32_t ia;
     int32_t n_rad;
+    int32_t ias_mode;
+    const aim_cryst_voronoi_cell *cell;
     const double *x_r;
     aim_cell_ray *rays;
     double *rho;
@@ -2197,9 +2424,54 @@ static void aim_cell_radius_worker(aim_int begin, aim_int end, int32_t tid, void
     aim_cell_job *jb = (aim_cell_job *)arg;
     for (aim_int i = begin; i < end; ++i) {
         aim_cell_ray *ray = &jb->rays[i];
-        ray->r_b = (jb->cr->kind == AIM_CRYST_BCC_LI)
-            ? aim_bcc_ws_radius(jb->cr->a_bohr, ray->dir)
-            : aim_lih_ray_radius(jb->cr, jb->ia, ray->dir);
+        if (jb->ias_mode == 1) {
+            ray->r_b = aim_cryst_voronoi_ray_radius(jb->cell, ray->dir, NULL);
+        } else if (jb->cr->kind == AIM_CRYST_BCC_LI) {
+            int32_t locked = 0;
+            double r_vor = aim_cryst_voronoi_ray_radius(jb->cell, ray->dir, &locked);
+            ray->r_b = locked ? r_vor : aim_cryst_bcc_polish_radius(jb->cr, jb->ia, jb->cell, ray->dir);
+            if (!(ray->r_b > 0.0) || ray->r_b > 1e20) {
+                ray->r_b = aim_bcc_ws_radius(jb->cr->a_bohr, ray->dir);
+            }
+        } else {
+            int32_t locked = 0;
+            double r_vor = aim_cryst_voronoi_ray_radius(jb->cell, ray->dir, &locked);
+            ray->r_b = locked ? r_vor : aim_lih_ray_radius(jb->cr, jb->ia, ray->dir);
+        }
+    }
+}
+
+typedef struct aim_cryst_og_job {
+    const aim_crystal *cr;
+    int32_t M;
+    int32_t *owner;
+    double  *rho;
+    double  *g;
+    double  *k;
+} aim_cryst_og_job;
+
+static void aim_cryst_owner_grid_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_cryst_og_job *jb = (aim_cryst_og_job *)arg;
+    const aim_crystal *cr = jb->cr;
+    const int32_t M = jb->M;
+    const int32_t M2 = M * M;
+    for (aim_int p = begin; p < end; ++p) {
+        int32_t i0 = (int32_t)(p / M2);
+        int32_t rem = (int32_t)(p - (aim_int)i0 * M2);
+        int32_t i1 = rem / M;
+        int32_t i2 = rem - i1 * M;
+        double f0 = ((double)i0 + 0.5) / (double)M;
+        double f1 = ((double)i1 + 0.5) / (double)M;
+        double f2 = ((double)i2 + 0.5) / (double)M;
+        double xyz[3] = {
+            f0 * cr->lat_vec[0] + f1 * cr->lat_vec[3] + f2 * cr->lat_vec[6],
+            f0 * cr->lat_vec[1] + f1 * cr->lat_vec[4] + f2 * cr->lat_vec[7],
+            f0 * cr->lat_vec[2] + f1 * cr->lat_vec[5] + f2 * cr->lat_vec[8]
+        };
+        jb->owner[p] = aim_cryst_ascend_atom(cr, NULL, xyz);
+        aim_crystal_eval_point(cr, xyz, 2, &jb->rho[p], NULL, NULL, NULL, &jb->g[p], &jb->k[p]);
     }
 }
 
@@ -2230,16 +2502,8 @@ int32_t aim_crystal_integrate_cell_flat(
     if (!cr || !out_atoms_flat || n_theta < 4 || n_phi < 8 || n_rad < 6) {
         return AIM_ERR_ARG;
     }
-    double *x_th = (double *)malloc((size_t)n_theta * sizeof(double));
-    double *w_th = (double *)malloc((size_t)n_theta * sizeof(double));
-    double *x_r  = (double *)malloc((size_t)n_rad * sizeof(double));
-    double *w_r  = (double *)malloc((size_t)n_rad * sizeof(double));
-    if (!x_th || !w_th || !x_r || !w_r) {
-        free(x_th); free(w_th); free(x_r); free(w_r);
-        return AIM_ERR_NOMEM;
-    }
-    aim_gauss_legendre(n_theta, x_th, w_th);
-    aim_gauss_legendre(n_rad, x_r, w_r);
+    const int32_t ias_mode = (int32_t)aim_ctx_param_i64_or(ctx, "crystal.ias_mode", 0);
+    const double sym_tol = aim_ctx_param_f64_or(ctx, "crystal.sym_tol", 1e-6);
 
     /* Locate bond critical point distance along nearest-neighbor bond axis */
     double r_bcp = 0.0;
@@ -2256,15 +2520,74 @@ int32_t aim_crystal_integrate_cell_flat(
         }
         r_bcp = 0.5 * (lo + hi);
     }
-    /* the octants and the bond point on the axis rest on the cubic group; without it the cell is integrated over
-     * the full sphere (as AIM_SYM_C1) and no bond point is reported */
-    const double sym_tol = aim_ctx_param_f64_or(ctx, "crystal.sym_tol", 1e-6);
     int cubic = aim_crystal_keeps_cubic_group_tol(cr, sym_tol);
     if (!cubic) r_bcp = NAN;
 
-    /* The angular grid, the same for every basis atom. With the cubic group: 8-octant O_h reflection symmetry
-     * (x >= 0, y >= 0, z >= 0 -> factor 8), which maps cos_th in [0, 1] and phi in [0, pi/2] with the exact octant
-     * factor 8.0. Otherwise explicit C1 ("dumb way"): the full 4*pi angular grid without octant symmetry. */
+    if (ias_mode == 2) {
+        double est = cbrt((double)n_theta * (double)n_phi * (double)n_rad * (double)cr->n_basis_atoms);
+        int32_t M = (int32_t)lround(est);
+        if (M < 10) M = 10;
+        if (M > 40) M = 40;
+        if ((M & 1) != 0) ++M;
+        aim_int n_grid = (aim_int)M * (aim_int)M * (aim_int)M;
+        int32_t *owner = (int32_t *)malloc((size_t)n_grid * sizeof(int32_t));
+        double *rho_g = (double *)malloc((size_t)n_grid * sizeof(double));
+        double *g_g = (double *)malloc((size_t)n_grid * sizeof(double));
+        double *k_g = (double *)malloc((size_t)n_grid * sizeof(double));
+        if (!owner || !rho_g || !g_g || !k_g) {
+            free(owner); free(rho_g); free(g_g); free(k_g);
+            return AIM_ERR_NOMEM;
+        }
+        aim_cryst_og_job og = {cr, M, owner, rho_g, g_g, k_g};
+        aim_parallel_for(ctx, n_grid, aim_cryst_owner_grid_worker, &og);
+        double dV = cr->vol_prim / (double)n_grid;
+        double sum_N = 0.0, sum_L = 0.0, max_abs_L = 0.0;
+        for (int32_t ia = 0; ia < cr->n_basis_atoms; ++ia) {
+            double acc_N = 0.0, acc_vol = 0.0, acc_G = 0.0, acc_K = 0.0;
+            for (aim_int p = 0; p < n_grid; ++p) {
+                if (owner[p] == ia) {
+                    acc_N += dV * rho_g[p];
+                    acc_vol += dV;
+                    acc_G += dV * g_g[p];
+                    acc_K += dV * k_g[p];
+                }
+            }
+            double L_val = acc_K - acc_G;
+            double *row = out_atoms_flat + 8 * ia;
+            row[0] = cr->atom_Z[ia];
+            row[1] = acc_N;
+            row[2] = cr->atom_Z[ia] - acc_N;
+            row[3] = acc_vol;
+            row[4] = acc_G;
+            row[5] = acc_K;
+            row[6] = L_val;
+            row[7] = (ia == 0) ? r_bcp : (0.5 * cr->a_bohr - r_bcp);
+            sum_N += acc_N;
+            sum_L += L_val;
+            if (fabs(L_val) > max_abs_L) max_abs_L = fabs(L_val);
+        }
+        if (summary_out3) {
+            summary_out3[0] = sum_N - cr->nelec_cell;
+            summary_out3[1] = sum_L;
+            summary_out3[2] = max_abs_L;
+        }
+        free(owner); free(rho_g); free(g_g); free(k_g);
+        return AIM_OK;
+    }
+
+    double *x_th = (double *)malloc((size_t)n_theta * sizeof(double));
+    double *w_th = (double *)malloc((size_t)n_theta * sizeof(double));
+    double *x_r  = (double *)malloc((size_t)n_rad * sizeof(double));
+    double *w_r  = (double *)malloc((size_t)n_rad * sizeof(double));
+    if (!x_th || !w_th || !x_r || !w_r) {
+        free(x_th); free(w_th); free(x_r); free(w_r);
+        return AIM_ERR_NOMEM;
+    }
+    aim_gauss_legendre(n_theta, x_th, w_th);
+    aim_gauss_legendre(n_rad, x_r, w_r);
+
+    /* the octants and the bond point on the axis rest on the cubic group; without it the cell is integrated over
+     * the full sphere (as AIM_SYM_C1) and no bond point is reported */
     int octants = (sym_mode == AIM_SYM_MAXIMAL && cubic);
     int32_t nt = octants ? (n_theta + 1) / 2 : n_theta;
     int32_t np = octants ? (n_phi + 3) / 4 : n_phi;
@@ -2319,8 +2642,9 @@ int32_t aim_crystal_integrate_cell_flat(
 
     double sum_N = 0.0, sum_L = 0.0, max_abs_L = 0.0;
     for (int32_t ia = 0; ia < cr->n_basis_atoms; ++ia) {
-        /* the radius of the basin along each ray, then the density at each point, each item on its own thread */
-        aim_cell_job jb = {cr, ia, n_rad, x_r, rays, rho, g, k};
+        aim_cryst_voronoi_cell cell;
+        aim_cryst_build_voronoi_cell(cr, ia, sym_tol, &cell);
+        aim_cell_job jb = {cr, ia, n_rad, ias_mode, &cell, x_r, rays, rho, g, k};
         memset(rho, 0, (size_t)n_pts * sizeof(double));
         memset(g, 0, (size_t)n_pts * sizeof(double));
         memset(k, 0, (size_t)n_pts * sizeof(double));

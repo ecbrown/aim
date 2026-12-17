@@ -1180,6 +1180,7 @@ AIM_INTERNAL int32_t aim_gaussian_df_kinetic_eval(
     double *scratch,
     double *G_out,
     double *K_out);
+AIM_INTERNAL double aim_bragg_slater_radius_bohr(double z);
 #ifdef AIM_HAVE_HDF5
 AIM_INTERNAL int32_t aim_gaussian_df_kinetic_n_scratch(
     const aim_gaussian_df *gdf,

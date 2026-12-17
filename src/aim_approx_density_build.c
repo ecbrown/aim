@@ -314,6 +314,11 @@ static double aim_mad_bragg_radius(double z)
     return aim_mad_bragg[k];
 }
 
+AIM_INTERNAL double aim_bragg_slater_radius_bohr(double z)
+{
+    return aim_mad_bragg_radius(z) / 0.529177210903;
+}
+
 static int32_t aim_mad_partition_init(aim_mad_partition *p, int32_t n, const double *xyz, const double *Z)
 {
     p->n = n;

@@ -4762,7 +4762,8 @@ static int32_t aim_h5_selector_report_set(
     const int is_dirac_4c = strcmp(representation_id, "dirac_4c") == 0;
     const int is_scalar_rho = strcmp(representation_id, "scalar") == 0 ||
                               strcmp(representation_id, "pauli_2c") == 0 ||
-                              strcmp(representation_id, "periodic_scalar") == 0;
+                              strcmp(representation_id, "periodic_scalar") == 0 ||
+                              strcmp(representation_id, "uniform_grid_scalar") == 0;
     const char *effective = NULL;
     const char *registry_id = NULL;
     if (strcmp(requested, "auto") == 0) {
@@ -6031,6 +6032,26 @@ static int32_t aim_h5_run_project_selected_core(
                 if (own_ctx) aim_ctx_destroy(own_ctx);
                 return rc4;
             }
+        }
+        if (aim_h5_uniform_grid_info(h5_path, NULL, NULL, NULL) == AIM_OK) {
+            int32_t select_rc = aim_h5_selector_report_set(
+                requested_selector, "uniform_grid_scalar", selector_report);
+            if (populate_integrals_auto) populate_integrals = 0;
+            opt.populate_integrals = populate_integrals;
+            selector_report->n_selected_basins = 0;
+            selector_report->populate_integrals = populate_integrals;
+            if (select_rc != AIM_OK) {
+                if (own_ctx) aim_ctx_destroy(own_ctx);
+                return select_rc;
+            }
+            int32_t rcu = AIM_ERR_UNSUPPORTED;
+            if (compute_iqa != AIM_H5_IQA_ON && populate_integrals == 0 && !opt.graph_only &&
+                !opt.store_cartesian_ias && !opt.n_selected_basins &&
+                !aim_ctx_has_df_options(use_ctx)) {
+                rcu = aim_h5_run_uniform_grid_project(use_ctx, h5_path, n_cps_out, n_atoms_out);
+            }
+            if (own_ctx) aim_ctx_destroy(own_ctx);
+            return rcu;
         }
         /* Standalone DF-only container (stripped /orbitals and /rdm) */
         gdf = aim_h5_load_gaussian_df(h5_path, NULL);
