@@ -1492,10 +1492,25 @@ AIM_INTERNAL int32_t aim_h5_write_approx_density_gid(
         approx, &n_atoms, &lmax, &nlm, &n_ang, &xyz, &n_node, &t_off, &t, &coef, &kappa);
     if (rc != AIM_OK) return rc;
 
+    if (n_atoms <= 0 || n_ang <= 0 || lmax < 0 || lmax > AIM_MAD_LMAX_MAX ||
+        nlm != (lmax + 1) * (lmax + 1) || !xyz || !n_node || !t_off || !t || !coef || !kappa ||
+        n_cartoon_cps < 0 || (n_cartoon_cps > 0 && !cartoon_cps_opt)) return AIM_ERR_ARG;
+    const size_t n_offsets = (size_t)n_atoms + 1u;
     aim_int total_nodes = t_off[n_atoms];
-    int32_t *t_off32 = (int32_t *)malloc(((size_t)n_atoms + 1u) * sizeof(int32_t));
+    size_t offsets_bytes, cp_xyz_bytes;
+    if (t_off[0] != 0 || total_nodes <= 0 || total_nodes > INT32_MAX ||
+        !aim_h5_size_mul(n_offsets, sizeof(int32_t), &offsets_bytes) ||
+        !aim_h5_size_mul((size_t)n_cartoon_cps, 3u * sizeof(double), &cp_xyz_bytes)) return AIM_ERR_RANGE;
+    int32_t *t_off32 = (int32_t *)malloc(offsets_bytes);
     if (!t_off32) return AIM_ERR_NOMEM;
-    for (int32_t a = 0; a <= n_atoms; ++a) t_off32[a] = (int32_t)t_off[a];
+    for (size_t a = 0; a < n_offsets; ++a) {
+        if (t_off[a] < 0 || t_off[a] > total_nodes ||
+            (a > 0 && (n_node[a - 1] < 2 || t_off[a] - t_off[a - 1] != n_node[a - 1]))) {
+            free(t_off32);
+            return AIM_ERR_RANGE;
+        }
+        t_off32[a] = (int32_t)t_off[a];
+    }
 
     hsize_t d_xyz[2] = {(hsize_t)n_atoms, 3};
     hsize_t d_na[1]  = {(hsize_t)n_atoms};
@@ -1503,7 +1518,7 @@ AIM_INTERNAL int32_t aim_h5_write_approx_density_gid(
     hsize_t d_tn[1]  = {(hsize_t)total_nodes};
     hsize_t d_cf[3]  = {(hsize_t)total_nodes, (hsize_t)nlm, 4};
 
-    int ok = aim_h5_h5_replace_i32_attr(g_ap, "present", 1) &&
+    int ok = aim_h5_h5_replace_i32_attr(g_ap, "present", 0) &&
              aim_h5_h5_replace_str_attr(g_ap, "model_kind", "becke_multipole_cubic_spline_v1") &&
              aim_h5_h5_replace_i32_attr(g_ap, "n_centers", n_atoms) &&
              aim_h5_h5_replace_i32_attr(g_ap, "lmax", lmax) &&
@@ -1523,7 +1538,6 @@ AIM_INTERNAL int32_t aim_h5_write_approx_density_gid(
     if (report_opt || (n_cartoon_cps > 0 && cartoon_cps_opt)) {
         hid_t gcp = aim_h5_h5_group_create(g_ap, "cartoon_cps");
         if (gcp < 0) return AIM_ERR_IO;
-        ok = 1;
         if (report_opt) {
             ok = aim_h5_h5_put_i32_attr(gcp, "report_present", 1) &&
                  aim_h5_h5_put_i32_attr(gcp, "used", report_opt->used) &&
@@ -1558,14 +1572,14 @@ AIM_INTERNAL int32_t aim_h5_write_approx_density_gid(
         if (ok) ok = aim_h5_h5_put_i32_attr(gcp, "count", n_cartoon_cps);
         if (ok && n_cartoon_cps > 0 && cartoon_cps_opt) {
             size_t nc = (size_t)n_cartoon_cps;
-            double *cxyz = (double *)malloc(nc * 3u * sizeof(double));
+            double *cxyz = (double *)malloc(cp_xyz_bytes);
             double *crho = (double *)malloc(nc * sizeof(double));
-            double *ceig = (double *)malloc(nc * 3u * sizeof(double));
+            double *ceig = (double *)malloc(cp_xyz_bytes);
             int32_t *ctyp = (int32_t *)malloc(nc * sizeof(int32_t));
             if (!cxyz || !crho || !ceig || !ctyp) {
                 ok = 0;
             } else {
-                for (int32_t i = 0; i < n_cartoon_cps; ++i) {
+                for (size_t i = 0; i < nc; ++i) {
                     memcpy(cxyz + 3 * i, cartoon_cps_opt[i].xyz, 3u * sizeof(double));
                     crho[i] = cartoon_cps_opt[i].rho;
                     memcpy(ceig + 3 * i, cartoon_cps_opt[i].hess_eig, 3u * sizeof(double));
@@ -1583,7 +1597,7 @@ AIM_INTERNAL int32_t aim_h5_write_approx_density_gid(
         H5Gclose(gcp);
         if (!ok) return AIM_ERR_IO;
     }
-    return AIM_OK;
+    return aim_h5_h5_replace_i32_attr(g_ap, "present", 1) ? AIM_OK : AIM_ERR_IO;
 }
 
 int32_t aim_h5_write_approx_density(
@@ -1610,6 +1624,19 @@ int32_t aim_h5_write_approx_density(
     return rc;
 }
 
+static int aim_h5_dataset_matches_shape(
+    hid_t group, const char *name, int expected_rank, const hsize_t *expected_dims)
+{
+    int rank = 0;
+    size_t n = 0;
+    hsize_t dims[8] = {0};
+    if (!aim_h5_h5_get_dset_dims(group, name, &rank, dims, &n) || rank != expected_rank) return 0;
+    for (int d = 0; d < expected_rank; ++d) {
+        if (dims[d] != expected_dims[d]) return 0;
+    }
+    return 1;
+}
+
 aim_multipole_approx_density *aim_h5_load_approx_density(
     const char *h5_path, aim_multipole_approx_density_report *report_out_opt, int32_t *status_out)
 {
@@ -1631,6 +1658,7 @@ aim_multipole_approx_density *aim_h5_load_approx_density(
         if (fid >= 0) rc = AIM_ERR_UNSUPPORTED;
     } else {
         int32_t present = 0, n_atoms = 0, lmax = 0, nlm = 0, n_ang = 0, n_tot = 0;
+        size_t xyz_count = 0, coef_count = 0, offset_bytes = 0;
         if (!aim_h5_h5_get_i32_attr(g_ap, "present", &present) || !present) {
             rc = AIM_ERR_UNSUPPORTED;
         } else if (!aim_h5_h5_get_i32_attr(g_ap, "n_centers", &n_atoms) ||
@@ -1639,30 +1667,53 @@ aim_multipole_approx_density *aim_h5_load_approx_density(
                    !aim_h5_h5_get_i32_attr(g_ap, "n_angular", &n_ang) ||
                    !aim_h5_h5_get_i32_attr(g_ap, "n_total_nodes", &n_tot)) {
             rc = AIM_ERR_PARSE;
+        } else if (n_atoms <= 0 || lmax < 0 || lmax > AIM_MAD_LMAX_MAX ||
+                   nlm != (lmax + 1) * (lmax + 1) || n_ang <= 0 || n_tot <= 0) {
+            rc = AIM_ERR_PARSE;
+        } else if (!aim_h5_size_mul((size_t)n_atoms, 3u, &xyz_count) ||
+                   !aim_h5_size_mul((size_t)n_tot, 4u * (size_t)nlm, &coef_count) ||
+                   !aim_h5_size_mul((size_t)n_atoms + 1u, sizeof(aim_int), &offset_bytes)) {
+            rc = AIM_ERR_RANGE;
         } else {
-            size_t n1 = 0, n2 = 0, n3 = 0, n4 = 0, n5 = 0, n6 = 0;
-            double *xyz = aim_h5_h5_read_f64_all(g_ap, "centers_bohr", NULL, NULL, &n1);
-            int32_t *n_node = aim_h5_h5_read_i32_all(g_ap, "n_nodes", NULL, NULL, &n2);
-            int32_t *t_off32 = aim_h5_h5_read_i32_all(g_ap, "t_offsets", NULL, NULL, &n3);
-            double *t = aim_h5_h5_read_f64_all(g_ap, "t_nodes", NULL, NULL, &n4);
-            double *coef = aim_h5_h5_read_f64_all(g_ap, "spline_coeffs", NULL, NULL, &n5);
-            double *kappa = aim_h5_h5_read_f64_all(g_ap, "tail_kappa", NULL, NULL, &n6);
-            if (!xyz || !n_node || !t_off32 || !t || !coef || !kappa ||
-                n_atoms <= 0 || n1 != (size_t)(3 * n_atoms) || n2 != (size_t)n_atoms ||
-                n3 != (size_t)n_atoms + 1u || n4 != (size_t)n_tot ||
-                n5 != (size_t)(4 * (aim_int)nlm * (aim_int)n_tot) || n6 != (size_t)n_atoms) {
+            const hsize_t dims_xyz[2] = {(hsize_t)n_atoms, 3};
+            const hsize_t dims_na[1] = {(hsize_t)n_atoms};
+            const hsize_t dims_no[1] = {(hsize_t)n_atoms + 1u};
+            const hsize_t dims_tn[1] = {(hsize_t)n_tot};
+            const hsize_t dims_cf[3] = {(hsize_t)n_tot, (hsize_t)nlm, 4};
+            const int shapes_ok =
+                aim_h5_dataset_matches_shape(g_ap, "centers_bohr", 2, dims_xyz) &&
+                aim_h5_dataset_matches_shape(g_ap, "n_nodes", 1, dims_na) &&
+                aim_h5_dataset_matches_shape(g_ap, "t_offsets", 1, dims_no) &&
+                aim_h5_dataset_matches_shape(g_ap, "t_nodes", 1, dims_tn) &&
+                aim_h5_dataset_matches_shape(g_ap, "spline_coeffs", 3, dims_cf) &&
+                aim_h5_dataset_matches_shape(g_ap, "tail_kappa", 1, dims_na);
+            if (!shapes_ok) {
                 rc = AIM_ERR_PARSE;
             } else {
-                aim_int *t_off = (aim_int *)malloc(((size_t)n_atoms + 1u) * sizeof(aim_int));
-                if (!t_off) {
-                    rc = AIM_ERR_NOMEM;
+                size_t n1 = 0, n2 = 0, n3 = 0, n4 = 0, n5 = 0, n6 = 0;
+                double *xyz = aim_h5_h5_read_f64_all(g_ap, "centers_bohr", NULL, NULL, &n1);
+                int32_t *n_node = aim_h5_h5_read_i32_all(g_ap, "n_nodes", NULL, NULL, &n2);
+                int32_t *t_off32 = aim_h5_h5_read_i32_all(g_ap, "t_offsets", NULL, NULL, &n3);
+                double *t = aim_h5_h5_read_f64_all(g_ap, "t_nodes", NULL, NULL, &n4);
+                double *coef = aim_h5_h5_read_f64_all(g_ap, "spline_coeffs", NULL, NULL, &n5);
+                double *kappa = aim_h5_h5_read_f64_all(g_ap, "tail_kappa", NULL, NULL, &n6);
+                if (!xyz || !n_node || !t_off32 || !t || !coef || !kappa ||
+                    n1 != xyz_count || n2 != (size_t)n_atoms ||
+                    n3 != (size_t)n_atoms + 1u || t_off32[n_atoms] != n_tot || n4 != (size_t)n_tot ||
+                    n5 != coef_count || n6 != (size_t)n_atoms) {
+                    rc = AIM_ERR_PARSE;
                 } else {
-                    for (int32_t a = 0; a <= n_atoms; ++a) t_off[a] = (aim_int)t_off32[a];
-                    res = aim_mad_import_raw(n_atoms, lmax, n_ang, xyz, n_node, t_off, t, coef, kappa, &rc);
-                    free(t_off);
+                    aim_int *t_off = (aim_int *)malloc(offset_bytes);
+                    if (!t_off) {
+                        rc = AIM_ERR_NOMEM;
+                    } else {
+                        for (size_t a = 0; a < n3; ++a) t_off[a] = (aim_int)t_off32[a];
+                        res = aim_mad_import_raw(n_atoms, lmax, n_ang, xyz, n_node, t_off, t, coef, kappa, &rc);
+                        free(t_off);
+                    }
                 }
+                free(xyz); free(n_node); free(t_off32); free(t); free(coef); free(kappa);
             }
-            free(xyz); free(n_node); free(t_off32); free(t); free(coef); free(kappa);
             if (res && report_out_opt) {
                 memset(report_out_opt, 0, sizeof(*report_out_opt));
                 hid_t gcp = aim_h5_h5_group_open_opt(g_ap, "cartoon_cps");
@@ -3864,7 +3915,9 @@ static int32_t aim_h5_run_1c_topological_bk(
     }
 
 cleanup_1c:
-    free(b_vne); free(b_vh); free(b_vxc); free(b_pts);
+    free(b_vne); free(b_vh); free(b_vxc);
+    free(b_err_vh); free(b_err_vxc); free(b_err_available);
+    free(b_vee_converged); free(b_method); free(b_pts);
     free(fb);
     return rc_bas;
 }

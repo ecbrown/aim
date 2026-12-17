@@ -398,6 +398,43 @@ static int scale_4c_h5_spinors(const char *path, double factor)
 #endif
 }
 
+static int reshape_approx_t_nodes_rank2(const char *path)
+{
+#ifdef AIM_HAVE_HDF5
+    const char *dataset_path = "/approx_density/t_nodes";
+    hid_t file = H5Fopen(path, H5F_ACC_RDWR, H5P_DEFAULT);
+    if (file < 0) return 0;
+    hid_t dataset = H5Dopen2(file, dataset_path, H5P_DEFAULT);
+    hid_t space = dataset >= 0 ? H5Dget_space(dataset) : -1;
+    hsize_t original_dims[1] = {0};
+    const int rank = space >= 0 ? H5Sget_simple_extent_ndims(space) : -1;
+    hssize_t count = rank == 1 ? H5Sget_simple_extent_npoints(space) : -1;
+    if (rank == 1 && H5Sget_simple_extent_dims(space, original_dims, NULL) != 1) count = -1;
+    int ok = count > 0 && (uintmax_t)count <= SIZE_MAX / sizeof(double);
+    double *values = ok ? (double *)malloc((size_t)count * sizeof(double)) : NULL;
+    if (ok && !values) ok = 0;
+    if (ok && H5Dread(dataset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, values) < 0) ok = 0;
+    if (space >= 0 && H5Sclose(space) < 0) ok = 0;
+    if (dataset >= 0 && H5Dclose(dataset) < 0) ok = 0;
+    if (ok && H5Ldelete(file, dataset_path, H5P_DEFAULT) < 0) ok = 0;
+    hsize_t malformed_dims[2] = {1, original_dims[0]};
+    hid_t malformed_space = ok ? H5Screate_simple(2, malformed_dims, NULL) : -1;
+    hid_t malformed_dataset = malformed_space >= 0
+                                  ? H5Dcreate2(file, dataset_path, H5T_IEEE_F64LE, malformed_space,
+                                               H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT) : -1;
+    if (malformed_dataset < 0 || H5Dwrite(malformed_dataset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL,
+                                          H5P_DEFAULT, values) < 0) ok = 0;
+    if (malformed_dataset >= 0 && H5Dclose(malformed_dataset) < 0) ok = 0;
+    if (malformed_space >= 0 && H5Sclose(malformed_space) < 0) ok = 0;
+    free(values);
+    if (H5Fclose(file) < 0) ok = 0;
+    return ok;
+#else
+    (void)path;
+    return 0;
+#endif
+}
+
 static int write_ecp_hollow_core_wfx(const char *path)
 {
     FILE *fp = fopen(path, "wb");
@@ -760,6 +797,14 @@ int main(void)
               "4c basin populations remain the raw integral of the supplied spinor field");
         (void)remove(h5_spinor);
     }
+
+    CHECK(reshape_approx_t_nodes_rank2(h5_he2), "reshape approximate-density nodes as malformed rank-2 data");
+    int32_t malformed_mad_status = AIM_OK;
+    aim_multipole_approx_density *malformed_mad =
+        aim_h5_load_approx_density(h5_he2, NULL, &malformed_mad_status);
+    const int malformed_mad_rejected = !malformed_mad && malformed_mad_status == AIM_ERR_PARSE;
+    aim_multipole_approx_density_destroy(malformed_mad);
+    CHECK(malformed_mad_rejected, "approximate-density loader rejects mismatched dataset rank before reading");
 
     (void)remove(wfx_hehp);
     (void)remove(wfx_unavail);

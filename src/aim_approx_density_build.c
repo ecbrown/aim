@@ -2047,13 +2047,24 @@ AIM_INTERNAL aim_multipole_approx_density *aim_mad_import_raw(
         if (status_out) *status_out = AIM_ERR_ARG;
         return NULL;
     }
+    const aim_int total = t_off[n_atoms];
+    const aim_int nlm = (lmax + 1) * (lmax + 1);
+    const int64_t count_limit = sizeof(aim_int) == sizeof(int32_t) ? INT32_MAX : INT64_MAX;
+    if (total <= 0 || (int64_t)n_atoms > count_limit / 3 || total > count_limit / (4 * nlm) ||
+        (uint64_t)n_atoms + 1 > SIZE_MAX / sizeof(aim_int) ||
+        (uint64_t)n_atoms > SIZE_MAX / (3u * sizeof(double)) ||
+        (uint64_t)total > SIZE_MAX / (4u * (size_t)nlm * sizeof(double))) {
+        if (status_out) *status_out = AIM_ERR_RANGE;
+        return NULL;
+    }
     for (int32_t a = 0; a < n_atoms; ++a) {
-        if (n_node[a] < 2 || t_off[a + 1] != t_off[a] + (aim_int)n_node[a] ||
+        const aim_int off = t_off[a];
+        if (off < 0 || off > total || n_node[a] < 2 || n_node[a] > total - off ||
+            t_off[a + 1] != off + (aim_int)n_node[a] ||
             !(kappa[a] > 0.0) || !isfinite(kappa[a])) {
             if (status_out) *status_out = AIM_ERR_PARSE;
             return NULL;
         }
-        const aim_int off = t_off[a];
         if (t[off] != 0.0) {
             if (status_out) *status_out = AIM_ERR_PARSE;
             return NULL;
@@ -2065,10 +2076,9 @@ AIM_INTERNAL aim_multipole_approx_density *aim_mad_import_raw(
             }
         }
     }
-    aim_int total = t_off[n_atoms];
-    aim_int nlm = (aim_int)(lmax + 1) * (aim_int)(lmax + 1);
-    if (!aim_all_finite(xyz, 3 * (aim_int)n_atoms) ||
-        !aim_all_finite(coef, 4 * nlm * total)) {
+    const aim_int xyz_count = 3 * (aim_int)n_atoms;
+    const aim_int coef_count = 4 * nlm * total;
+    if (!aim_all_finite(xyz, xyz_count) || !aim_all_finite(coef, coef_count)) {
         if (status_out) *status_out = AIM_ERR_PARSE;
         return NULL;
     }
@@ -2085,22 +2095,22 @@ AIM_INTERNAL aim_multipole_approx_density *aim_mad_import_raw(
     }
     c->n_atoms = n_atoms;
     c->n_angular = n_angular;
-    c->xyz = (double *)malloc((size_t)(3 * n_atoms) * sizeof(double));
+    c->xyz = (double *)malloc((size_t)xyz_count * sizeof(double));
     c->n_node = (int32_t *)malloc((size_t)n_atoms * sizeof(int32_t));
     c->t_off = (aim_int *)malloc(((size_t)n_atoms + 1u) * sizeof(aim_int));
     c->t = (double *)malloc((size_t)total * sizeof(double));
-    c->coef = (double *)malloc((size_t)(4 * nlm * total) * sizeof(double));
+    c->coef = (double *)malloc((size_t)coef_count * sizeof(double));
     c->kappa = (double *)malloc((size_t)n_atoms * sizeof(double));
     if (!c->xyz || !c->n_node || !c->t_off || !c->t || !c->coef || !c->kappa) {
         if (status_out) *status_out = AIM_ERR_NOMEM;
         aim_multipole_approx_density_destroy(c);
         return NULL;
     }
-    memcpy(c->xyz, xyz, (size_t)(3 * n_atoms) * sizeof(double));
+    memcpy(c->xyz, xyz, (size_t)xyz_count * sizeof(double));
     memcpy(c->n_node, n_node, (size_t)n_atoms * sizeof(int32_t));
     memcpy(c->t_off, t_off, ((size_t)n_atoms + 1u) * sizeof(aim_int));
     memcpy(c->t, t, (size_t)total * sizeof(double));
-    memcpy(c->coef, coef, (size_t)(4 * nlm * total) * sizeof(double));
+    memcpy(c->coef, coef, (size_t)coef_count * sizeof(double));
     memcpy(c->kappa, kappa, (size_t)n_atoms * sizeof(double));
     return c;
 }
