@@ -258,6 +258,173 @@ AIM_API int32_t aim_eval_magnetic_response(
     double *nmr_basin_matrix_ppm_out, /* nullable [n_atoms * n_atoms]: target N x source basin A */
     aim_magnetic_response_report *rep_out);
 
+/* Origin-invariant coupled-perturbed RHF / 1e electric polarizability with exact
+ * Leibniz-Reynolds moving-IAS boundary transport and 2D IAS conductance flux.
+ * Supports multi-attractor wavefunctions including non-nuclear attractors (NNAs). */
+typedef struct aim_electric_basin_result {
+    int32_t basin_index;
+    int32_t atom_index;              /* 0..n_atoms-1 for nuclear basin, -1 for NNA */
+    double  nuclear_charge;          /* Z_A for nuclear basin, 0.0 for NNA */
+    double  center[3];               /* R_A (nucleus or field-free NNA maximum) */
+    double  N;
+    double  q;
+    double  dipole_pol[3];           /* -int_{Omega_A} (r - R_A) rho dV */
+    double  dipole_bond_flux[3];     /* origin-invariant 2D IAS conductance charge-flux dipole */
+    double  dq_dE[3];                /* d q(Omega_A) / d E_j = -(dN_bulk_dE[j] + dN_ias_dE[j]) */
+    double  dN_bulk_dE[3];           /* int_{Omega_A} (d rho / d E_j) dV */
+    double  dN_ias_dE[3];            /* oint_{partial Omega_A} rho (dx_IAS / d E_j . n_A) dS */
+    double  alpha_bulk[9];           /* -int_{Omega_A} (r_i - R_{A,i}) (d rho / d E_j) dV */
+    double  alpha_ias_surface[9];    /* -oint_{partial Omega_A} (x_i - R_{A,i}) rho (dx_IAS / d E_j . n_A) dS */
+    double  alpha_pol[9];            /* alpha_bulk + alpha_ias_surface */
+    double  alpha_ct_flux[9];        /* origin-invariant 2D IAS / relative-vector charge-flux term */
+    double  alpha_total[9];          /* alpha_pol + alpha_ct_flux (strictly origin-invariant per basin) */
+    double  alpha_iso;               /* (alpha_total[0] + alpha_total[4] + alpha_total[8]) / 3 */
+} aim_electric_basin_result;
+
+typedef struct aim_electric_response_report {
+    int32_t n_atoms;
+    int32_t n_basins;
+    int32_t n_non_nuclear;
+    double  net_charge;
+    double  mu_mol_exact[3];
+    double  alpha_mol_exact[9];
+    double  alpha_iso_mol_exact;
+    double  alpha_aniso_mol_exact;
+    double  alpha_basin_sum[9];
+    double  alpha_pol_sum[9];
+    double  alpha_ct_flux_sum[9];
+    double  closure_error_alpha;
+    double  closure_error_charge_deriv;
+    double  smallest_rotation_curvature_ha;
+    int32_t n_negative_rotation_curvatures;
+} aim_electric_response_report;
+
+AIM_API int32_t aim_eval_electric_response(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    int32_t radial_n,
+    int32_t lebedev_n,
+    int32_t max_basins,
+    aim_electric_basin_result *basins_out, /* nullable [max_basins] */
+    double *ias_conductance_out,           /* nullable [max_basins * max_basins] */
+    aim_electric_response_report *rep_out);
+
+/* Five-Class Classic AIM Literature Benchmark Corpus (Bader, Laidig, Keith, & Oviedo Revisited) */
+enum aim_corpus_class {
+    AIM_CORPUS_CLASS_DIATOMICS_HYDRIDES = 1,
+    AIM_CORPUS_CLASS_MULTIPLE_BONDS     = 2,
+    AIM_CORPUS_CLASS_CH2_TRANSFER       = 3,
+    AIM_CORPUS_CLASS_NNA_IONIC          = 4,
+    AIM_CORPUS_CLASS_CHARGED_IONS       = 5
+};
+
+typedef struct aim_corpus_entry_spec {
+    int32_t index;
+    int32_t corpus_class;
+    int32_t n_atoms;
+    int32_t net_charge;
+    int32_t multiplicity;
+    int32_t expected_nna;
+    char    slug[32];
+    char    formula[32];
+    char    focus_note[128];
+    double  nuclear_charges[16];
+    double  coordinates_bohr[48];
+} aim_corpus_entry_spec;
+
+typedef struct aim_corpus_entry_result {
+    int32_t index;
+    int32_t corpus_class;
+    int32_t n_atoms;
+    int32_t n_basins;
+    int32_t n_non_nuclear;
+    int32_t n_unconverged_basins;
+    int32_t cp_counts_nbrc[4];
+    int32_t cp_euler;
+    double  scf_energy_ha;
+    double  n_electrons;
+    double  sum_N;
+    double  closure_residual_N;
+    double  sum_L_ha;
+    double  max_abs_L_ha;
+    double  sum_E_iqa_ha;
+    double  closure_residual_iqa_ha;
+    double  max_bcp_ellipticity;
+    double  min_bcp_laplacian;
+    double  max_bcp_laplacian;
+    double  zero_ode_rms_zf_cos;
+    double  zero_ode_N_elec;
+    double  zero_ode_closure_N;
+    double  alpha_iso_mol_au;
+    double  alpha_closure_err;
+    double  max_origin_shift_basin_diff;
+    double  mol_alpha_zz_from_scf;
+    double  iqa_internal_zz_curvature;
+    aim_atom_result basins[16];
+    aim_electric_basin_result electric_basins[16];
+} aim_corpus_entry_result;
+
+typedef struct aim_ch2_transferability_report {
+    double ch4_scf_ha;
+    double c2h6_scf_ha;
+    double c3h8_scf_ha;
+    double c4h10_scf_ha;
+    double c6h6_scf_ha;
+    double c3h8_ch2_N;
+    double c4h10_ch2_N;
+    double diff_32_N;
+    double diff_43_N;
+    double c3h8_ch2_G_ha;
+    double c4h10_ch2_G_ha;
+    double diff_32_G_ha;
+    double diff_43_G_ha;
+    double c3h8_ch2_E_iqa_ha;
+    double c4h10_ch2_E_iqa_ha;
+    double diff_32_E_iqa_ha;
+    double diff_43_E_iqa_ha;
+    double c3h8_ch2_alpha_iso;
+    double c4h10_ch2_alpha_iso;
+    double diff_32_alpha_iso;
+    double diff_43_alpha_iso;
+    double c6h6_ch_unit_N;
+    double c6h6_ch_unit_G_ha;
+    double c6h6_ch_unit_E_iqa_ha;
+    double c6h6_ch_unit_alpha_iso;
+    double transfer_spread_N;
+    double transfer_spread_G_ha;
+    double transfer_spread_alpha_iso;
+} aim_ch2_transferability_report;
+
+AIM_API int32_t aim_corpus_count(void);
+AIM_API int32_t aim_corpus_get(int32_t index, aim_corpus_entry_spec *spec_out);
+AIM_API int32_t aim_corpus_find(const char *slug, int32_t corpus_class_opt, aim_corpus_entry_spec *spec_out);
+
+AIM_API aim_wfn *aim_corpus_build_wfn(
+    aim_ctx *ctx,
+    int32_t index,
+    const double shift_bohr_opt[3],
+    const double electric_field_opt[3],
+    double *scf_energy_out);
+
+AIM_API int32_t aim_corpus_evaluate_entry(
+    aim_ctx *ctx,
+    int32_t index,
+    int32_t compute_iqa,
+    int32_t compute_zero_ode,
+    int32_t compute_electric,
+    int32_t verify_origin_shift,
+    int32_t compute_iqa_curvature,
+    int32_t radial_n,
+    int32_t lebedev_n,
+    aim_corpus_entry_result *res_out);
+
+AIM_API int32_t aim_corpus_eval_ch2_transferability(
+    aim_ctx *ctx,
+    int32_t compute_iqa,
+    int32_t radial_n,
+    int32_t lebedev_n,
+    aim_ch2_transferability_report *rep_out);
+
 #ifdef __cplusplus
 }
 #endif

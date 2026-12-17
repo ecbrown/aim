@@ -345,6 +345,7 @@ static void print_usage(FILE *fp)
             "     [--df-xc-tol <tol>] [--df-tier2 on|off|--df-no-tier2] [--df-tier2-tol <tol>] [--df-validate-samples <N>]\n"
             "     [--density-cutoff <au>] [--pop-tol <tol>] [--finer|--coarser|--scale <S>]\n"
             "     [--diagnostic <noether_current|ehrenfest_force|ias_current_flux>] [--diagnostic-boundary <stationary|moving>]\n"
+            "     [--legacy <bader-virial|oviedo-iqa|keith-response|all>]\n"
             "     [--iqa off|on|auto] [--ints 0|1|2] [--cpus N|--threads N|-j N] [-q|--quiet] [--json <summary.json>]\n"
             "  %s compute <seed.wfx|mol.xyz> [--driver internal] [--cpus N] [--graph-only] [--aimh5|--h5|--wfx|--json <out>]\n"
             "  %s inspect <path.aimh5|path.wfx|path.json|mol.xyz>\n"
@@ -360,11 +361,14 @@ static void print_usage(FILE *fp)
             "  %s params [--domain <name>] [--json]\n"
             "  %s energy <path> | gasscf <path> [--basins 1,2] [--max-active N] [--host dirac|pyscf|openmolcas]\n"
             "  %s magnetic [--qc-current-moment <iso|zz> <native_field_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
+            "  %s polarizability [--origin x,y,z] [--radial N] [--lebedev N] [--legacy <keith-response|all>] [--qc-polarizability <iso|zz> <native_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
+            "  %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-iqa] [--zero-ode] [--no-electric] [--origin-shift] [--iqa-curvature] [--radial N] [--lebedev N]\n"
             "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--rel] [--series] [--precision] [--codata 2018|2014] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
             "  %s mcp | serve --port <PORT> [--once] [--file <path>]\n",
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
-            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME);
+            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
+            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME);
 }
 
 static int file_exists_nonempty(const char *path)
@@ -1592,6 +1596,31 @@ static int cli_reserve_file(const char *path)
     return 0;
 }
 
+static int cli_parse_legacy_mask(const char *spec, int32_t *mask_out)
+{
+    if (!spec || !*spec || !mask_out) return 0;
+    int32_t mask = 0;
+    const char *p = spec;
+    while (*p) {
+        const char *comma = strchr(p, ',');
+        size_t len = comma ? (size_t)(comma - p) : strlen(p);
+        if (len == 0) return 0;
+        if (len == 3 && strncmp(p, "all", 3) == 0) mask |= 7;
+        else if ((len == 12 && strncmp(p, "bader-virial", 12) == 0) ||
+                 (len == 5 && strncmp(p, "bader", 5) == 0)) mask |= 1;
+        else if ((len == 10 && strncmp(p, "oviedo-iqa", 10) == 0) ||
+                 (len == 6 && strncmp(p, "oviedo", 6) == 0)) mask |= 2;
+        else if ((len == 14 && strncmp(p, "keith-response", 14) == 0) ||
+                 (len == 5 && strncmp(p, "keith", 5) == 0)) mask |= 4;
+        else return 0;
+        if (!comma) break;
+        p = comma + 1;
+    }
+    if (mask == 0) return 0;
+    *mask_out = mask;
+    return 1;
+}
+
 static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
 {
     const char *in_wfx = NULL;
@@ -1614,6 +1643,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     const char *selector_id = NULL;
     uint32_t diagnostics = 0;
     int32_t diagnostic_boundary = AIM_DIAGNOSTIC_BOUNDARY_UNSPECIFIED;
+    int32_t legacy_mask = 0;
     int suppress_cost = env_caps.quiet;
     int32_t df_mode = -1;
     aim_gaussian_df_options df_opt;
@@ -1743,6 +1773,11 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
                 fprintf(stderr, "ERROR: --diagnostic-boundary requires stationary or moving\n");
                 return 2;
             }
+        } else if (strcmp(arg, "--legacy") == 0 && i + 1 < argc) {
+            if (!cli_parse_legacy_mask(argv[++i], &legacy_mask)) {
+                fprintf(stderr, "ERROR: --legacy expects bader-virial, oviedo-iqa, keith-response, or all\n");
+                return 2;
+            }
         } else if (strcmp(arg, "--progress") == 0 && i + 1 < argc) {
             if (!parse_progress_mode(argv[++i], &prog_mode)) {
                 fprintf(stderr, "ERROR: invalid --progress mode (expected auto|tty|plain|off)\n");
@@ -1774,6 +1809,10 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         }
     }
 
+    if (legacy_mask != 0 && !aim_has_legacy_literature()) {
+        fprintf(stderr, "ERROR: --legacy literature comparisons require -DAIM_ENABLE_LEGACY_LITERATURE=ON at build time.\n");
+        return 2;
+    }
     if (selector_id) {
         aim_selector_info selector;
         if (aim_selector_get(aim_selector_find(selector_id), &selector) != AIM_OK) {
@@ -2002,6 +2041,103 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         }
     }
     aim_ctx_destroy(ctx);
+
+#ifdef AIM_ENABLE_LEGACY_LITERATURE
+    if (legacy_mask != 0) {
+        int32_t leg_nat = 0, leg_has_iqa = 0;
+        int32_t qrc = aim_h5_read_basins(out_h5, &leg_nat, &leg_has_iqa, 0, NULL, NULL);
+        if (qrc != AIM_OK || leg_nat <= 0) {
+            fprintf(stderr, "ERROR: reading canonical basins from %s failed for --legacy (rc=%d)\n",
+                    out_h5, (int)qrc);
+            if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+            return 1;
+        }
+        aim_atom_result *leg_atoms = (aim_atom_result *)calloc((size_t)leg_nat, sizeof(*leg_atoms));
+        aim_legacy_bader_reconcile *bader = (legacy_mask & 1)
+            ? (aim_legacy_bader_reconcile *)calloc((size_t)leg_nat, sizeof(*bader)) : NULL;
+        aim_legacy_oviedo_reconcile *oviedo = (legacy_mask & 2)
+            ? (aim_legacy_oviedo_reconcile *)calloc((size_t)leg_nat, sizeof(*oviedo)) : NULL;
+        aim_legacy_keith_reconcile *keith = (legacy_mask & 4)
+            ? (aim_legacy_keith_reconcile *)calloc((size_t)leg_nat, sizeof(*keith)) : NULL;
+        double *e_intra = (legacy_mask & 2) ? (double *)calloc((size_t)leg_nat, sizeof(double)) : NULL;
+        double *e_inter = (legacy_mask & 2)
+            ? (double *)calloc((size_t)leg_nat * (size_t)leg_nat, sizeof(double)) : NULL;
+        int alloc_ok = leg_atoms && (!(legacy_mask & 1) || bader) &&
+                       (!(legacy_mask & 2) || (oviedo && e_intra && e_inter)) &&
+                       (!(legacy_mask & 4) || keith);
+        int32_t lrc = alloc_ok
+            ? aim_h5_read_basins(out_h5, &leg_nat, &leg_has_iqa, leg_nat, leg_atoms, NULL)
+            : AIM_ERR_NOMEM;
+        int have_bader = 0, have_oviedo = 0, have_keith = 0;
+        if (lrc == AIM_OK && (legacy_mask & 1)) {
+            lrc = aim_legacy_reconcile_bader(1, leg_nat, leg_atoms, bader);
+            if (lrc == AIM_OK) have_bader = 1;
+        }
+        if (lrc == AIM_OK && (legacy_mask & 2)) {
+            int32_t ir1 = 0, ic1 = 0, ir2 = 0, ic2 = 0;
+            if (!leg_has_iqa ||
+                aim_h5_read_iqa_matrix(out_h5, "e_intra", &ir1, &ic1, (size_t)leg_nat, e_intra) != AIM_OK ||
+                aim_h5_read_iqa_matrix(out_h5, "e_inter", &ir2, &ic2, (size_t)leg_nat * (size_t)leg_nat, e_inter) != AIM_OK ||
+                ir1 != leg_nat || ic1 != 1 || ir2 != leg_nat || ic2 != leg_nat) {
+                fprintf(stderr, "ERROR: --legacy oviedo-iqa requires matching /aim/iqa datasets (run with --iqa on)\n");
+                lrc = AIM_ERR_UNSUPPORTED;
+            } else {
+                lrc = aim_legacy_reconcile_oviedo(1, leg_nat, leg_atoms, e_intra, e_inter, oviedo);
+                if (lrc == AIM_OK) have_oviedo = 1;
+            }
+        }
+        if (lrc == AIM_OK && (legacy_mask & 4)) {
+            lrc = aim_legacy_reconcile_keith(1, leg_nat, leg_atoms, NULL, 0, NULL, keith);
+            if (lrc == AIM_OK) have_keith = 1;
+        }
+        if (lrc == AIM_OK && !cleanup_temp_h5 && aim_has_hdf5()) {
+            lrc = aim_legacy_write_h5(1, out_h5, leg_nat,
+                                      have_bader ? bader : NULL,
+                                      have_oviedo ? oviedo : NULL,
+                                      have_keith ? keith : NULL);
+        }
+        if (lrc == AIM_OK) {
+            if (have_bader) {
+                double s_vir = 0.0, s_iqa = 0.0, s_def = 0.0;
+                for (int32_t a = 0; a < leg_nat; ++a) {
+                    s_vir += bader[a].E_virial_assumed;
+                    s_iqa += bader[a].E_iqa_canonical;
+                    s_def += bader[a].virial_defect;
+                }
+                printf("LEGACY_BADER_VIRIAL basins=%d sum_E_virial=%.9f sum_E_iqa=%.9f virial_defect=%.6g\n",
+                       (int)leg_nat, s_vir, s_iqa, s_def);
+            }
+            if (have_oviedo) {
+                double s_eff = 0.0, s_iqa = 0.0, max_dv = 0.0;
+                for (int32_t a = 0; a < leg_nat; ++a) {
+                    s_eff += oviedo[a].E_eff_oviedo;
+                    s_iqa += oviedo[a].E_iqa_canonical;
+                    if (fabs(oviedo[a].dV_maxwell_surface) > max_dv) max_dv = fabs(oviedo[a].dV_maxwell_surface);
+                }
+                printf("LEGACY_OVIEDO_IQA basins=%d sum_E_eff=%.9f sum_E_iqa=%.9f max_abs_dV_surf=%.6g\n",
+                       (int)leg_nat, s_eff, s_iqa, max_dv);
+            }
+            if (have_keith) {
+                double s_ct[3] = {0.0, 0.0, 0.0}, s_bf[3] = {0.0, 0.0, 0.0};
+                for (int32_t a = 0; a < leg_nat; ++a) {
+                    for (int k = 0; k < 3; ++k) {
+                        s_ct[k] += keith[a].mu_ct_legacy[k];
+                        s_bf[k] += keith[a].mu_bond_flux_aim[k];
+                    }
+                }
+                printf("LEGACY_KEITH_DIPOLE basins=%d sum_mu_ct=(%.6f,%.6f,%.6f) sum_mu_bond_flux=(%.6f,%.6f,%.6f)\n",
+                       (int)leg_nat, s_ct[0], s_ct[1], s_ct[2], s_bf[0], s_bf[1], s_bf[2]);
+            }
+        } else {
+            fprintf(stderr, "ERROR: --legacy reconciliation failed (rc=%d)\n", (int)lrc);
+        }
+        free(e_inter); free(e_intra); free(keith); free(oviedo); free(bader); free(leg_atoms);
+        if (lrc != AIM_OK) {
+            if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+            return 1;
+        }
+    }
+#endif
 
     if (out_wfx && *out_wfx) {
         if (in_wfx && file_exists_nonempty(in_wfx)) {
@@ -3960,6 +4096,325 @@ static int cmd_magnetic(int argc, char **argv)
     return (rc == AIM_OK) ? 0 : 1;
 }
 
+static int cmd_polarizability(int argc, char **argv)
+{
+    int qc = 0;
+    const char *comp_tok = NULL;
+    const char *path = NULL;
+    cli_qc_reference ref;
+    memset(&ref, 0, sizeof(ref));
+    double origin[3] = {0.0, 0.0, 0.0};
+    int has_origin = 0;
+    int32_t radial_n = -1;
+    int32_t lebedev_n = -1;
+    int32_t legacy_mask = 0;
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
+    for (int i = 2; i < argc; ++i) {
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS, argc, argv, &i);
+        if (prc < 0) { cli_param_bag_free(&bag); return 2; }
+        if (prc > 0) continue;
+        if (strcmp(argv[i], "--origin") == 0) {
+            if (i + 1 >= argc || !cli_parse_vector(argv[++i], origin)) {
+                cli_param_bag_free(&bag);
+                fprintf(stderr, "ERROR: --origin requires x,y,z bohr coordinates\n");
+                return 2;
+            }
+            has_origin = 1;
+        } else if (strcmp(argv[i], "--radial") == 0) {
+            if (i + 1 >= argc || !cli_parse_int_range(argv[++i], 4, 128, &radial_n)) {
+                cli_param_bag_free(&bag);
+                fprintf(stderr, "ERROR: --radial requires integer in 4..128\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--lebedev") == 0) {
+            if (i + 1 >= argc || !cli_parse_int_range(argv[++i], 6, 5810, &lebedev_n)) {
+                cli_param_bag_free(&bag);
+                fprintf(stderr, "ERROR: --lebedev requires integer in 6..5810\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--legacy") == 0) {
+            if (i + 1 >= argc || !cli_parse_legacy_mask(argv[++i], &legacy_mask)) {
+                cli_param_bag_free(&bag);
+                fprintf(stderr, "ERROR: --legacy expects keith-response or all\n");
+                return 2;
+            }
+            if ((legacy_mask & 4) == 0) {
+                cli_param_bag_free(&bag);
+                fprintf(stderr, "ERROR: polarizability --legacy supports keith-response or all\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--qc-polarizability") == 0) {
+            if (i + 5 >= argc || qc) { cli_param_bag_free(&bag); path = NULL; break; }
+            comp_tok = argv[++i];
+            if ((strcmp(comp_tok, "iso") != 0 && strcmp(comp_tok, "zz") != 0) ||
+                !cli_parse_qc_reference(argv + i + 1, &ref)) {
+                cli_param_bag_free(&bag);
+                fprintf(stderr, "ERROR: --qc-polarizability requires iso or zz, a finite reference, and three positive tolerances\n");
+                return 2;
+            }
+            i += 4;
+            qc = 1;
+        } else if (argv[i][0] != '-' && !path) {
+            path = argv[i];
+        } else {
+            cli_param_bag_free(&bag);
+            path = NULL;
+            break;
+        }
+    }
+    if (!path) {
+        cli_param_bag_free(&bag);
+        fprintf(stderr, "Usage: %s polarizability [--origin x,y,z] [--radial N] [--lebedev N]"
+                        " [--legacy <keith-response|all>] [--qc-polarizability <iso|zz> <native_au>"
+                        " <tol_mol> <tol_reg> <tol_end>] <path>\n", AIM_CLI_NAME);
+        return 2;
+    }
+    if (legacy_mask != 0 && !aim_has_legacy_literature()) {
+        cli_param_bag_free(&bag);
+        fprintf(stderr, "ERROR: --legacy literature comparisons require -DAIM_ENABLE_LEGACY_LITERATURE=ON at build time.\n");
+        return 2;
+    }
+    if (radial_n <= 0) radial_n = qc ? 42 : 24;
+    if (lebedev_n <= 0) lebedev_n = qc ? 194 : 110;
+    int zz = qc && strcmp(comp_tok, "zz") == 0;
+    aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, &bag);
+    cli_param_bag_free(&bag);
+    aim_wfn *w = cli_load_any_wfn(ctx, path);
+    if (!ctx || !w) {
+        if (w) aim_wfn_destroy(w);
+        if (ctx) aim_ctx_destroy(ctx);
+        return 1;
+    }
+    int32_t nat = aim_wfn_natoms(w);
+    int32_t max_basins = nat + 16;
+    aim_electric_basin_result *bas = (aim_electric_basin_result *)calloc((size_t)max_basins, sizeof(*bas));
+    aim_electric_response_report rep;
+    memset(&rep, 0, sizeof(rep));
+    int32_t rc = bas ? aim_eval_electric_response(ctx, w, radial_n, lebedev_n, max_basins, bas, NULL, &rep) : AIM_ERR_NOMEM;
+    if (rc == AIM_OK) {
+        double sum_iso = 0.0;
+        for (int32_t b = 0; b < rep.n_basins; ++b) sum_iso += bas[b].alpha_iso;
+        printf("CPHF_MOVING_IAS_POLARIZABILITY natoms=%d nbasins=%d n_non_nuclear=%d alpha_iso_mol=%.9g"
+               " basin_sum_iso=%.9g closure_alpha=%.2e closure_dq=%.2e n_negative_rotation_curvatures=%d",
+               (int)rep.n_atoms, (int)rep.n_basins, (int)rep.n_non_nuclear,
+               rep.alpha_iso_mol_exact, sum_iso, rep.closure_error_alpha,
+               rep.closure_error_charge_deriv, (int)rep.n_negative_rotation_curvatures);
+        if (has_origin) printf(" origin=(%.3f,%.3f,%.3f)", origin[0], origin[1], origin[2]);
+        putchar('\n');
+        for (int32_t b = 0; b < rep.n_basins; ++b) {
+            double pol_iso = (bas[b].alpha_pol[0] + bas[b].alpha_pol[4] + bas[b].alpha_pol[8]) / 3.0;
+            double flux_iso = (bas[b].alpha_ct_flux[0] + bas[b].alpha_ct_flux[4] + bas[b].alpha_ct_flux[8]) / 3.0;
+            double ias_iso = (bas[b].alpha_ias_surface[0] + bas[b].alpha_ias_surface[4] + bas[b].alpha_ias_surface[8]) / 3.0;
+            if (bas[b].atom_index >= 0) {
+                printf("  basin %d (atom %d Z=%.0f): q=%+.6f alpha_iso=%.6f (pol=%.6f [ias=%.6f] + flux=%.6f)\n",
+                       (int)(b + 1), (int)(bas[b].atom_index + 1), bas[b].nuclear_charge,
+                       bas[b].q, bas[b].alpha_iso, pol_iso, ias_iso, flux_iso);
+            } else {
+                printf("  basin %d (NNA): q=%+.6f alpha_iso=%.6f (pol=%.6f [ias=%.6f] + flux=%.6f)\n",
+                       (int)(b + 1), bas[b].q, bas[b].alpha_iso, pol_iso, ias_iso, flux_iso);
+            }
+        }
+#ifdef AIM_ENABLE_LEGACY_LITERATURE
+        if ((legacy_mask & 4) != 0 && rep.n_basins > 0) {
+            aim_legacy_keith_polarizability_reconcile *krec =
+                (aim_legacy_keith_polarizability_reconcile *)calloc((size_t)rep.n_basins, sizeof(*krec));
+            int32_t krc = krec
+                ? aim_legacy_reconcile_keith_polarizability(1, rep.n_basins, bas, has_origin ? origin : NULL, krec)
+                : AIM_ERR_NOMEM;
+            if (krc == AIM_OK) {
+                double sum_leg = 0.0, sum_aim = 0.0;
+                for (int32_t b = 0; b < rep.n_basins; ++b) {
+                    sum_leg += (krec[b].alpha_total_legacy[0] + krec[b].alpha_total_legacy[4] + krec[b].alpha_total_legacy[8]) / 3.0;
+                    sum_aim += (krec[b].alpha_total_aim[0] + krec[b].alpha_total_aim[4] + krec[b].alpha_total_aim[8]) / 3.0;
+                }
+                printf("LEGACY_KEITH_POLARIZABILITY nbasins=%d origin=(%.3f,%.3f,%.3f) sum_alpha_iso_legacy=%.6f sum_alpha_iso_aim=%.6f\n",
+                       (int)rep.n_basins, origin[0], origin[1], origin[2], sum_leg, sum_aim);
+            } else {
+                fprintf(stderr, "ERROR: legacy Keith polarizability reconciliation failed (rc=%d)\n", (int)krc);
+                rc = krc;
+            }
+            free(krec);
+        }
+#endif
+        if (rc == AIM_OK && qc) {
+            double regional = 0.0;
+            for (int32_t b = 0; b < rep.n_basins; ++b)
+                regional += zz ? bas[b].alpha_total[8] : bas[b].alpha_iso;
+            double molecular = zz ? rep.alpha_mol_exact[8] : rep.alpha_iso_mol_exact;
+            double residuals[3];
+            int pass = cli_qc_residuals(&ref, molecular, regional, residuals);
+            int stable = rep.n_negative_rotation_curvatures == 0 &&
+                         (isnan(rep.smallest_rotation_curvature_ha) || rep.smallest_rotation_curvature_ha > 0.0);
+            printf("QC_POLARIZABILITY status=%s component=%s units=au native_reference=caller_supplied"
+                   " native=%.17g AIM_molecular=%.17g AIM_regional=%.17g"
+                   " d_mol_native=%+.9g tol_mol=%.9g d_reg_mol=%+.9g tol_reg=%.9g"
+                   " d_reg_native=%+.9g tol_end=%.9g min_electric_rotation_curvature_Ha=%.9g\n",
+                   !stable ? "unresolved_electronic_instability" : pass ? "passed" : "failed",
+                   comp_tok, ref.native, molecular, regional, residuals[0], ref.molecular_tolerance,
+                   residuals[1], ref.regional_tolerance, residuals[2], ref.end_to_end_tolerance,
+                   rep.smallest_rotation_curvature_ha);
+            if (!stable || !pass) rc = AIM_ERR_CONVERGE;
+        }
+    } else {
+        fprintf(stderr, "ERROR: electric polarizability evaluation failed (rc=%d)\n", (int)rc);
+    }
+    free(bas);
+    aim_wfn_destroy(w);
+    aim_ctx_destroy(ctx);
+    return (rc == AIM_OK) ? 0 : 1;
+}
+
+static void cli_print_corpus_entry(const aim_corpus_entry_spec *sp, const aim_corpus_entry_result *res)
+{
+    printf("CORPUS_ENTRY class=%d slug=%s nat=%d nbas=%d nna=%d cp={%d,%d,%d,%d} euler=%d"
+           " scf=%.9f dN=%.2e max|L|=%.2e dE_IQA=%.2e bcp_ell=%.4f lap=[%.4f,%.4f]"
+           " z_rms=%.2e alpha_iso=%.6f alpha_err=%.2e shift_diff=%.2e\n",
+           (int)sp->corpus_class, sp->slug, (int)res->n_atoms, (int)res->n_basins, (int)res->n_non_nuclear,
+           (int)res->cp_counts_nbrc[0], (int)res->cp_counts_nbrc[1],
+           (int)res->cp_counts_nbrc[2], (int)res->cp_counts_nbrc[3], (int)res->cp_euler,
+           res->scf_energy_ha, res->closure_residual_N, res->max_abs_L_ha, res->closure_residual_iqa_ha,
+           res->max_bcp_ellipticity, res->min_bcp_laplacian, res->max_bcp_laplacian,
+           res->zero_ode_rms_zf_cos, res->alpha_iso_mol_au, res->alpha_closure_err,
+           res->max_origin_shift_basin_diff);
+}
+
+static int cmd_corpus(int argc, char **argv)
+{
+    int want_list = 0;
+    int32_t class_filter = 0;
+    const char *entry_slug = NULL;
+    int want_ch2 = 0;
+    int32_t compute_iqa = 1;
+    int32_t compute_zero_ode = 0;
+    int32_t compute_electric = 1;
+    int32_t verify_origin_shift = 0;
+    int32_t compute_iqa_curvature = 0;
+    int32_t radial_n = 20;
+    int32_t lebedev_n = 74;
+    cli_param_bag bag;
+    cli_param_bag_init(&bag);
+    for (int i = 2; i < argc; ++i) {
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS, argc, argv, &i);
+        if (prc < 0) { cli_param_bag_free(&bag); return 2; }
+        if (prc > 0) continue;
+        if (strcmp(argv[i], "--list") == 0) want_list = 1;
+        else if (strcmp(argv[i], "--ch2") == 0) want_ch2 = 1;
+        else if (strcmp(argv[i], "--no-iqa") == 0) compute_iqa = 0;
+        else if (strcmp(argv[i], "--zero-ode") == 0) compute_zero_ode = 1;
+        else if (strcmp(argv[i], "--no-electric") == 0) compute_electric = 0;
+        else if (strcmp(argv[i], "--origin-shift") == 0) verify_origin_shift = 1;
+        else if (strcmp(argv[i], "--iqa-curvature") == 0) compute_iqa_curvature = 1;
+        else if (strcmp(argv[i], "--class") == 0) {
+            if (i + 1 >= argc || !cli_parse_int_range(argv[++i], 1, 5, &class_filter)) {
+                cli_param_bag_free(&bag);
+                fprintf(stderr, "ERROR: --class requires integer in 1..5\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--entry") == 0) {
+            if (i + 1 >= argc) {
+                cli_param_bag_free(&bag);
+                fprintf(stderr, "ERROR: --entry requires a corpus slug\n");
+                return 2;
+            }
+            entry_slug = argv[++i];
+        } else if (strcmp(argv[i], "--radial") == 0) {
+            if (i + 1 >= argc || !cli_parse_int_range(argv[++i], 4, 128, &radial_n)) {
+                cli_param_bag_free(&bag);
+                fprintf(stderr, "ERROR: --radial requires integer in 4..128\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--lebedev") == 0) {
+            if (i + 1 >= argc || !cli_parse_int_range(argv[++i], 6, 5810, &lebedev_n)) {
+                cli_param_bag_free(&bag);
+                fprintf(stderr, "ERROR: --lebedev requires integer in 6..5810\n");
+                return 2;
+            }
+        } else {
+            cli_param_bag_free(&bag);
+            fprintf(stderr, "ERROR: unknown or incomplete corpus option %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!want_list && !want_ch2 && !entry_slug && class_filter == 0) {
+        cli_param_bag_free(&bag);
+        fprintf(stderr, "Usage: %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-iqa]"
+                        " [--zero-ode] [--no-electric] [--origin-shift] [--iqa-curvature]"
+                        " [--radial N] [--lebedev N]\n", AIM_CLI_NAME);
+        return 2;
+    }
+
+    int32_t total = aim_corpus_count();
+    if (want_list) {
+        cli_param_bag_free(&bag);
+        for (int32_t i = 0; i < total; ++i) {
+            aim_corpus_entry_spec sp;
+            if (aim_corpus_get(i, &sp) != AIM_OK) continue;
+            if (class_filter > 0 && sp.corpus_class != class_filter) continue;
+            printf("[%2d] class=%d slug=%-14s formula=%-10s nat=%2d q=%+d exp_nna=%d  %s\n",
+                   (int)sp.index, (int)sp.corpus_class, sp.slug, sp.formula,
+                   (int)sp.n_atoms, (int)sp.net_charge, (int)sp.expected_nna, sp.focus_note);
+        }
+        return 0;
+    }
+
+    aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, &bag);
+    cli_param_bag_free(&bag);
+    if (!ctx) return 1;
+
+    int32_t rc = AIM_OK;
+    if (want_ch2) {
+        aim_ch2_transferability_report ch2;
+        rc = aim_corpus_eval_ch2_transferability(ctx, compute_iqa, radial_n, lebedev_n, &ch2);
+        if (rc == AIM_OK) {
+            printf("CORPUS_CH2_TRANSFERABILITY SCF(CH4=%.6f C2H6=%.6f C3H8=%.6f C4H10=%.6f C6H6=%.6f Ha)\n",
+                   ch2.ch4_scf_ha, ch2.c2h6_scf_ha, ch2.c3h8_scf_ha, ch2.c4h10_scf_ha, ch2.c6h6_scf_ha);
+            printf("  CH2_propene N=%.6f | CH2_butane N=%.6f | dN_32=%.2e dN_43=%.2e | spread_N=%.2e\n",
+                   ch2.c3h8_ch2_N, ch2.c4h10_ch2_N, ch2.diff_32_N, ch2.diff_43_N, ch2.transfer_spread_N);
+            printf("  CH2_propene G=%.6f E_IQA=%.6f | CH2_butane G=%.6f E_IQA=%.6f | spread_G=%.2e\n",
+                   ch2.c3h8_ch2_G_ha, ch2.c3h8_ch2_E_iqa_ha, ch2.c4h10_ch2_G_ha, ch2.c4h10_ch2_E_iqa_ha,
+                   ch2.transfer_spread_G_ha);
+            printf("  CH2_propene alpha_iso=%.6f | CH2_butane alpha_iso=%.6f | spread_alpha=%.2e\n",
+                   ch2.c3h8_ch2_alpha_iso, ch2.c4h10_ch2_alpha_iso, ch2.transfer_spread_alpha_iso);
+            printf("  Benzene(CH) N=%.6f G=%.6f E_IQA=%.6f alpha_iso=%.6f\n",
+                   ch2.c6h6_ch_unit_N, ch2.c6h6_ch_unit_G_ha, ch2.c6h6_ch_unit_E_iqa_ha, ch2.c6h6_ch_unit_alpha_iso);
+        } else {
+            fprintf(stderr, "ERROR: CH2 transferability evaluation failed (rc=%d)\n", (int)rc);
+        }
+    } else if (entry_slug) {
+        aim_corpus_entry_spec sp;
+        if (aim_corpus_find(entry_slug, class_filter, &sp) != AIM_OK) {
+            fprintf(stderr, "ERROR: corpus entry %s not found\n", entry_slug);
+            aim_ctx_destroy(ctx);
+            return 2;
+        }
+        aim_corpus_entry_result *res = (aim_corpus_entry_result *)calloc(1, sizeof(*res));
+        rc = res ? aim_corpus_evaluate_entry(ctx, sp.index, compute_iqa, compute_zero_ode, compute_electric,
+                                             verify_origin_shift, compute_iqa_curvature,
+                                             radial_n, lebedev_n, res) : AIM_ERR_NOMEM;
+        if (rc == AIM_OK) cli_print_corpus_entry(&sp, res);
+        else fprintf(stderr, "ERROR: corpus evaluation of %s failed (rc=%d)\n", sp.slug, (int)rc);
+        free(res);
+    } else {
+        aim_corpus_entry_result *res = (aim_corpus_entry_result *)calloc(1, sizeof(*res));
+        if (!res) rc = AIM_ERR_NOMEM;
+        for (int32_t i = 0; i < total && rc == AIM_OK; ++i) {
+            aim_corpus_entry_spec sp;
+            if (aim_corpus_get(i, &sp) != AIM_OK || sp.corpus_class != class_filter) continue;
+            memset(res, 0, sizeof(*res));
+            rc = aim_corpus_evaluate_entry(ctx, i, compute_iqa, compute_zero_ode, compute_electric,
+                                           verify_origin_shift, compute_iqa_curvature,
+                                           radial_n, lebedev_n, res);
+            if (rc == AIM_OK) cli_print_corpus_entry(&sp, res);
+            else fprintf(stderr, "ERROR: corpus evaluation of %s failed (rc=%d)\n", sp.slug, (int)rc);
+        }
+        free(res);
+    }
+
+    aim_ctx_destroy(ctx);
+    return (rc == AIM_OK) ? 0 : 1;
+}
+
 static int cmd_scene(int argc, char **argv)
 {
     if (argc < 3) {
@@ -5012,6 +5467,8 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "fci") == 0) return cmd_fci(argc, argv);
     if (strcmp(argv[1], "transition") == 0) return cmd_transition(argc, argv);
     if (strcmp(argv[1], "magnetic") == 0) return cmd_magnetic(argc, argv);
+    if (strcmp(argv[1], "polarizability") == 0) return cmd_polarizability(argc, argv);
+    if (strcmp(argv[1], "corpus") == 0) return cmd_corpus(argc, argv);
     if (strcmp(argv[1], "compute") == 0) return cmd_compute(argc, argv);
     if (strcmp(argv[1], "inspect") == 0) return cmd_inspect(argc, argv);
     if (strcmp(argv[1], "graph") == 0) return cmd_graph(argc, argv);

@@ -15,6 +15,7 @@
 
 #include "aim/h5.h"
 #include "aim/fci.h"
+#include "aim/observables.h"
 
 #ifdef AIM_ENABLE_LEGACY_LITERATURE
 
@@ -98,6 +99,24 @@ AIM_API int32_t aim_legacy_reconcile_keith_bader_mc(
     int32_t legacy_opt_in,
     const aim_h2p_series_report *series,
     aim_legacy_keith_bader_mc_reconcile *out);
+
+typedef struct aim_legacy_keith_polarizability_reconcile {
+    int32_t basin_index;
+    int32_t atom_index;
+    double  dq_dE[3];
+    double  alpha_pol_aim[9];
+    double  alpha_ct_legacy[9];      /* (R_A - R_origin) * dq_dE^T: origin-dependent when Q_tot != 0 or dq_dE != 0 */
+    double  alpha_total_legacy[9];   /* alpha_pol_aim + alpha_ct_legacy */
+    double  alpha_ct_flux_aim[9];    /* canonical origin-invariant 2D IAS conductance charge-flux term */
+    double  alpha_total_aim[9];      /* alpha_pol_aim + alpha_ct_flux_aim */
+} aim_legacy_keith_polarizability_reconcile;
+
+AIM_API int32_t aim_legacy_reconcile_keith_polarizability(
+    int32_t legacy_opt_in,
+    int32_t n_basins,
+    const aim_electric_basin_result *basins,
+    const double *origin_xyz3,       /* nullable; defaults to {0, 0, 0} */
+    aim_legacy_keith_polarizability_reconcile *out);
 
 /* Persist quarantined legacy comparison strictly under /aim/legacy_literature/... */
 AIM_API int32_t aim_legacy_write_h5(

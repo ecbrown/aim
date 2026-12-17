@@ -975,6 +975,23 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     double *phi_e_p,
     double *E_e_p,
     double *u_iqa_p);
+AIM_INTERNAL aim_wfn *aim_wfn_scf_shells_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *atomic_Z,
+    const double *atom_xyz,
+    int32_t n_sh,
+    const int32_t *sh_a,
+    const int32_t *sh_l,
+    const int32_t *sh_n,
+    const double *exps,
+    const double *cfs,
+    int32_t is_cartesian,
+    int32_t coeffs_are_norm,
+    int32_t net_charge,
+    int32_t multiplicity,
+    const double electric_field_xyz[3],
+    double *scf_energy_out);
 #ifdef AIM_HAVE_HDF5
 AIM_INTERNAL void aim_eval_wfn_iqa_potentials_point(
     const aim_wfn *wfn,

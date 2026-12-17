@@ -1403,7 +1403,7 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     if (phi_tot_p) *phi_tot_p = phi_nuc + phi_e;
     if (E_tot_p)   { E_tot_p[0] = En_x + Ee_x; E_tot_p[1] = En_y + Ee_y; E_tot_p[2] = En_z + Ee_z; }
 
-    if (u_iqa_p && punctured_atom_A >= 0 && punctured_atom_A < wfn->n_atoms) {
+    if (u_iqa_p && punctured_atom_A >= -1 && punctured_atom_A < wfn->n_atoms) {
         double Ereg_x = Eother_x + Ee_x, Ereg_y = Eother_y + Ee_y, Ereg_z = Eother_z + Ee_z;
         double u_cl = 2.0 * (EA_x * Ereg_x + EA_y * Ereg_y + EA_z * Ereg_z)
                     + (Ereg_x * Ereg_x + Ereg_y * Ereg_y + Ereg_z * Ereg_z)
@@ -1873,8 +1873,9 @@ int32_t aim_eval_maxwell_fields_batch(
     double *u_iqa_A_out)
 {
     if (!wfn || n_pts < 0 || (n_pts > 0 && !xyz_pts)) return AIM_ERR_ARG;
-    if (u_iqa_A_out && punctured_atom_A >= 0 && punctured_atom_A < wfn->n_atoms && wfn->pair_unavailable) {
-        return AIM_ERR_UNSUPPORTED;
+    if (u_iqa_A_out) {
+        if (punctured_atom_A < -1 || punctured_atom_A >= wfn->n_atoms) return AIM_ERR_ARG;
+        if (wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
     }
     if (n_pts == 0) return AIM_OK;
     unsigned char *failed = aim_batch_failed_new(n_pts);

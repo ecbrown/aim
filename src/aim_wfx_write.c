@@ -1261,17 +1261,26 @@ out:
     return done;
 }
 
-aim_wfn *aim_wfn_from_geometry_field(
+aim_wfn *aim_wfn_scf_shells_field(
     aim_ctx *ctx,
     int32_t n_atoms,
     const double *atomic_Z,
     const double *atom_xyz,
+    int32_t n_sh,
+    const int32_t *sh_a,
+    const int32_t *sh_l,
+    const int32_t *sh_n,
+    const double *exps,
+    const double *cfs,
+    int32_t is_cartesian,
+    int32_t coeffs_are_norm,
     int32_t net_charge,
     int32_t multiplicity,
     const double electric_field_xyz[3],
     double *scf_energy_out)
 {
     if (!atomic_Z || !atom_xyz || n_atoms < 1 || n_atoms > AIM_MAX_SQUARE / 7 || multiplicity < 0 ||
+        n_sh < 1 || !sh_a || !sh_l || !sh_n || !exps || !cfs ||
         !aim_coords_ok(atom_xyz, 3 * (size_t)n_atoms) ||
         (electric_field_xyz && !aim_all_finite(electric_field_xyz, 3))) return NULL;
     double electrons = -(double)net_charge;
@@ -1290,85 +1299,26 @@ aim_wfn *aim_wfn_from_geometry_field(
     int32_t n_closed = (nelec - n_open) / 2;
     int32_t n_occ = n_closed + n_open;
 
-    /* Build compact Jensen-style tight-nucleus Spherical-Harmonic GTO basis per atom */
-    int32_t max_sh = 12 * n_atoms;
-    int32_t *sh_a = (int32_t *)calloc((size_t)max_sh, sizeof(int32_t));
-    int32_t *sh_l = (int32_t *)calloc((size_t)max_sh, sizeof(int32_t));
-    int32_t *sh_n = (int32_t *)calloc((size_t)max_sh, sizeof(int32_t));
-    double  *exps = (double *)calloc((size_t)(max_sh * 4), sizeof(double));
-    double  *cfs  = (double *)calloc((size_t)(max_sh * 4), sizeof(double));
-    if (!sh_a || !sh_l || !sh_n || !exps || !cfs) {
-        free(sh_a); free(sh_l); free(sh_n); free(exps); free(cfs);
-        return NULL;
+    int64_t nao64 = 0;
+    for (int32_t s = 0; s < n_sh; ++s) {
+        if (sh_a[s] < 0 || sh_a[s] >= n_atoms || sh_n[s] <= 0) return NULL;
+        int32_t ncomp = aim_shell_ncomp(sh_l[s], is_cartesian ? 1 : 0);
+        if (ncomp <= 0) return NULL;
+        nao64 += ncomp;
+        if (nao64 > AIM_MAX_SQUARE) return NULL;
     }
-
-    int32_t n_sh = 0, ip = 0, nao = 0;
-    for (int32_t a = 0; a < n_atoms; ++a) {
-        double z = atomic_Z[a];
-        if (z <= 2.5) {
-            /* H, He: tight Fermi-contact contracted core + 3 split valence s + 1p polarization */
-            double z2 = z * z;
-            sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 3;
-            exps[ip] = 260.0 * z2; cfs[ip++] = 0.0062;
-            exps[ip] =  39.0 * z2; cfs[ip++] = 0.0460;
-            exps[ip] =   8.8 * z2; cfs[ip++] = 0.2200;
-            ++n_sh; nao += 1;
-            const double val_s[3] = {2.10 * z2, 0.58 * z2, 0.165 * z2};
-            for (int k = 0; k < 3; ++k) {
-                sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 1;
-                exps[ip] = val_s[k]; cfs[ip++] = 1.0;
-                ++n_sh; nao += 1;
-            }
-            sh_a[n_sh] = a; sh_l[n_sh] = 1; sh_n[n_sh] = 1;
-            exps[ip] = 0.85 * z2; cfs[ip++] = 1.0;
-            ++n_sh; nao += 3;
-        } else {
-            /* Z >= 3 (Li..): tight 1s core + 2s/2p split valence + Spherical 5d polarization */
-            double z2 = z * z;
-            double zeff = (z > 2.0) ? (0.35 * (z - 2.0) + 0.65) : 1.0;
-            double zv2 = zeff * zeff;
-            sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 4;
-            exps[ip] = 180.0 * z2; cfs[ip++] = 0.0045;
-            exps[ip] =  27.0 * z2; cfs[ip++] = 0.0340;
-            exps[ip] =   5.8 * z2; cfs[ip++] = 0.1850;
-            exps[ip] =   1.4 * z2; cfs[ip++] = 0.5600;
-            ++n_sh; nao += 1;
-
-            sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 1;
-            exps[ip] = 0.45 * z2; cfs[ip++] = 1.0;
-            ++n_sh; nao += 1;
-
-            const double vs2[2] = {0.52 * zv2, 0.14 * zv2};
-            for (int k = 0; k < 2; ++k) {
-                sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 1;
-                exps[ip] = vs2[k]; cfs[ip++] = 1.0;
-                ++n_sh; nao += 1;
-            }
-            const double vp2[2] = {1.15 * zv2, 0.26 * zv2};
-            for (int k = 0; k < 2; ++k) {
-                sh_a[n_sh] = a; sh_l[n_sh] = 1; sh_n[n_sh] = 1;
-                exps[ip] = vp2[k]; cfs[ip++] = 1.0;
-                ++n_sh; nao += 3;
-            }
-            sh_a[n_sh] = a; sh_l[n_sh] = 2; sh_n[n_sh] = 1;
-            exps[ip] = 0.55 * zv2; cfs[ip++] = 1.0;
-            ++n_sh; nao += 5;
-        }
-    }
+    int32_t nao = (int32_t)nao64;
 
     double dummy_occ[1] = {1.0};
     double *dummy_C = (double *)calloc((size_t)nao, sizeof(double));
-    if (!dummy_C) {
-        free(sh_a); free(sh_l); free(sh_n); free(exps); free(cfs);
-        return NULL;
-    }
+    if (!dummy_C) return NULL;
     dummy_C[0] = 1.0;
     aim_wfn *seed = aim_wfn_create_gto(
-        n_atoms, atomic_Z, atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs, 0, 1, 1, dummy_occ, dummy_C);
+        n_atoms, atomic_Z, atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs,
+        is_cartesian ? 1 : 0, coeffs_are_norm ? 1 : 0, 1, dummy_occ, dummy_C);
     free(dummy_C);
     if (!seed || n_occ > nao) {
         aim_wfn_destroy(seed);
-        free(sh_a); free(sh_l); free(sh_n); free(exps); free(cfs);
         return NULL;
     }
 
@@ -1445,7 +1395,7 @@ aim_wfn *aim_wfn_from_geometry_field(
     e_scf += v_nn;
     if (!converged || !isfinite(e_scf)) {
         aim_wfn_destroy(seed);
-        free(C_orb); free(sh_a); free(sh_l); free(sh_n); free(exps); free(cfs);
+        free(C_orb);
         return NULL;
     }
 
@@ -1454,7 +1404,6 @@ aim_wfn *aim_wfn_from_geometry_field(
     if (!occ_out || !no_C) {
         free(occ_out); free(no_C); free(C_orb);
         aim_wfn_destroy(seed);
-        free(sh_a); free(sh_l); free(sh_n); free(exps); free(cfs);
         return NULL;
     }
     for (int32_t k = 0; k < n_occ; ++k) {
@@ -1464,7 +1413,8 @@ aim_wfn *aim_wfn_from_geometry_field(
         }
     }
     aim_wfn *res = aim_wfn_create_gto(
-        n_atoms, atomic_Z, atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs, 0, 1, n_occ, occ_out, no_C);
+        n_atoms, atomic_Z, atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs,
+        is_cartesian ? 1 : 0, coeffs_are_norm ? 1 : 0, n_occ, occ_out, no_C);
     if (res && nelec >= 2) {
         if (n_open > 0) {
             /* high-spin restricted open shell: every singly occupied orbital is alpha */
@@ -1486,6 +1436,156 @@ aim_wfn *aim_wfn_from_geometry_field(
 
     aim_wfn_destroy(seed);
     free(occ_out); free(no_C); free(C_orb);
+    return res;
+}
+
+aim_wfn *aim_wfn_from_geometry_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *atomic_Z,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    const double electric_field_xyz[3],
+    double *scf_energy_out)
+{
+    if (!atomic_Z || !atom_xyz || n_atoms < 1 || n_atoms > AIM_MAX_SQUARE / 7 || multiplicity < 0 ||
+        !aim_coords_ok(atom_xyz, 3 * (size_t)n_atoms) ||
+        (electric_field_xyz && !aim_all_finite(electric_field_xyz, 3))) return NULL;
+    double electrons = -(double)net_charge;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        if (!(atomic_Z[a] > 0.0 && atomic_Z[a] <= INT32_MAX)) return NULL;
+        electrons += atomic_Z[a];
+    }
+    double integer_electrons = round(electrons);
+    if (integer_electrons < 1 || integer_electrons > INT32_MAX || fabs(electrons - integer_electrons) > 1e-9) return NULL;
+
+    /* Build compact Jensen-style tight-nucleus Spherical-Harmonic GTO basis per atom */
+    int32_t max_sh = 16 * n_atoms;
+    int32_t *sh_a = (int32_t *)calloc((size_t)max_sh, sizeof(int32_t));
+    int32_t *sh_l = (int32_t *)calloc((size_t)max_sh, sizeof(int32_t));
+    int32_t *sh_n = (int32_t *)calloc((size_t)max_sh, sizeof(int32_t));
+    double  *exps = (double *)calloc((size_t)(max_sh * 4), sizeof(double));
+    double  *cfs  = (double *)calloc((size_t)(max_sh * 4), sizeof(double));
+    if (!sh_a || !sh_l || !sh_n || !exps || !cfs) {
+        free(sh_a); free(sh_l); free(sh_n); free(exps); free(cfs);
+        return NULL;
+    }
+
+    int32_t n_sh = 0, ip = 0;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        double z = atomic_Z[a];
+        if (z <= 2.5) {
+            /* H, He: tight Fermi-contact contracted core + 3 split valence s + 1p polarization */
+            double z2 = z * z;
+            sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 3;
+            exps[ip] = 260.0 * z2; cfs[ip++] = 0.0062;
+            exps[ip] =  39.0 * z2; cfs[ip++] = 0.0460;
+            exps[ip] =   8.8 * z2; cfs[ip++] = 0.2200;
+            ++n_sh;
+            const double val_s[3] = {2.10 * z2, 0.58 * z2, 0.165 * z2};
+            for (int k = 0; k < 3; ++k) {
+                sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 1;
+                exps[ip] = val_s[k]; cfs[ip++] = 1.0;
+                ++n_sh;
+            }
+            sh_a[n_sh] = a; sh_l[n_sh] = 1; sh_n[n_sh] = 1;
+            exps[ip] = 0.85 * z2; cfs[ip++] = 1.0;
+            ++n_sh;
+        } else if (z <= 10.5) {
+            /* Z in 3..10 (Li..Ne): tight 1s core + 2s/2p split valence + Spherical 5d polarization */
+            double z2 = z * z;
+            double zeff = (z > 2.0) ? (0.35 * (z - 2.0) + 0.65) : 1.0;
+            double zv2 = zeff * zeff;
+            sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 4;
+            exps[ip] = 180.0 * z2; cfs[ip++] = 0.0045;
+            exps[ip] =  27.0 * z2; cfs[ip++] = 0.0340;
+            exps[ip] =   5.8 * z2; cfs[ip++] = 0.1850;
+            exps[ip] =   1.4 * z2; cfs[ip++] = 0.5600;
+            ++n_sh;
+
+            sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 1;
+            exps[ip] = 0.45 * z2; cfs[ip++] = 1.0;
+            ++n_sh;
+
+            const double vs2[2] = {0.52 * zv2, 0.14 * zv2};
+            for (int k = 0; k < 2; ++k) {
+                sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 1;
+                exps[ip] = vs2[k]; cfs[ip++] = 1.0;
+                ++n_sh;
+            }
+            const double vp2[2] = {1.15 * zv2, 0.26 * zv2};
+            for (int k = 0; k < 2; ++k) {
+                sh_a[n_sh] = a; sh_l[n_sh] = 1; sh_n[n_sh] = 1;
+                exps[ip] = vp2[k]; cfs[ip++] = 1.0;
+                ++n_sh;
+            }
+            sh_a[n_sh] = a; sh_l[n_sh] = 2; sh_n[n_sh] = 1;
+            exps[ip] = 0.55 * zv2; cfs[ip++] = 1.0;
+            ++n_sh;
+        } else {
+            /* Z > 10.5 (Na..Ar+): tight 1s/2s/2p core + inner/split 3s/3p valence + Spherical 3d */
+            double z2 = z * z;
+            double zc = z - 3.85;
+            double z2c = zc * zc;
+            double zeff3 = 0.21 * (z - 10.0) + 0.59;
+            double zv3 = zeff3 * zeff3;
+
+            sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 4;
+            exps[ip] = 180.0 * z2; cfs[ip++] = 0.0045;
+            exps[ip] =  27.0 * z2; cfs[ip++] = 0.0340;
+            exps[ip] =   5.8 * z2; cfs[ip++] = 0.1850;
+            exps[ip] =   1.4 * z2; cfs[ip++] = 0.5600;
+            ++n_sh;
+
+            sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 1;
+            exps[ip] = 0.42 * z2; cfs[ip++] = 1.0;
+            ++n_sh;
+
+            sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 3;
+            exps[ip] = 0.220 * z2c; cfs[ip++] = 0.1600;
+            exps[ip] = 0.078 * z2c; cfs[ip++] = 0.5200;
+            exps[ip] = 0.028 * z2c; cfs[ip++] = 0.4400;
+            ++n_sh;
+
+            sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 1;
+            exps[ip] = 0.0105 * z2c; cfs[ip++] = 1.0;
+            ++n_sh;
+
+            const double vs3[2] = {0.12 * zv3, 0.040 * zv3};
+            for (int k = 0; k < 2; ++k) {
+                sh_a[n_sh] = a; sh_l[n_sh] = 0; sh_n[n_sh] = 1;
+                exps[ip] = vs3[k]; cfs[ip++] = 1.0;
+                ++n_sh;
+            }
+
+            sh_a[n_sh] = a; sh_l[n_sh] = 1; sh_n[n_sh] = 4;
+            exps[ip] = 0.680 * z2c; cfs[ip++] = 0.0320;
+            exps[ip] = 0.220 * z2c; cfs[ip++] = 0.1450;
+            exps[ip] = 0.078 * z2c; cfs[ip++] = 0.4200;
+            exps[ip] = 0.028 * z2c; cfs[ip++] = 0.5400;
+            ++n_sh;
+
+            sh_a[n_sh] = a; sh_l[n_sh] = 1; sh_n[n_sh] = 1;
+            exps[ip] = 0.0105 * z2c; cfs[ip++] = 1.0;
+            ++n_sh;
+
+            const double vp3[2] = {0.14 * zv3, 0.042 * zv3};
+            for (int k = 0; k < 2; ++k) {
+                sh_a[n_sh] = a; sh_l[n_sh] = 1; sh_n[n_sh] = 1;
+                exps[ip] = vp3[k]; cfs[ip++] = 1.0;
+                ++n_sh;
+            }
+
+            sh_a[n_sh] = a; sh_l[n_sh] = 2; sh_n[n_sh] = 1;
+            exps[ip] = 0.22 * zv3; cfs[ip++] = 1.0;
+            ++n_sh;
+        }
+    }
+
+    aim_wfn *res = aim_wfn_scf_shells_field(
+        ctx, n_atoms, atomic_Z, atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs,
+        0, 1, net_charge, multiplicity, electric_field_xyz, scf_energy_out);
     free(sh_a); free(sh_l); free(sh_n); free(exps); free(cfs);
     return res;
 }

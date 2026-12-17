@@ -297,6 +297,38 @@ int32_t aim_legacy_reconcile_keith_bader_mc(
     return AIM_OK;
 }
 
+int32_t aim_legacy_reconcile_keith_polarizability(
+    int32_t legacy_opt_in,
+    int32_t n_basins,
+    const aim_electric_basin_result *basins,
+    const double *origin_xyz3,
+    aim_legacy_keith_polarizability_reconcile *out)
+{
+    if (!legacy_opt_in) return AIM_ERR_LEGACY_WALLED;
+    if (n_basins <= 0 || !basins || !out) return AIM_ERR_ARG;
+
+    const double zero_orig[3] = {0.0, 0.0, 0.0};
+    const double *orig = origin_xyz3 ? origin_xyz3 : zero_orig;
+
+    for (int32_t a = 0; a < n_basins; ++a) {
+        out[a].basin_index = basins[a].basin_index;
+        out[a].atom_index = basins[a].atom_index;
+        for (int j = 0; j < 3; ++j) out[a].dq_dE[j] = basins[a].dq_dE[j];
+        for (int i = 0; i < 3; ++i) {
+            double ri = basins[a].center[i] - orig[i];
+            for (int j = 0; j < 3; ++j) {
+                int k = 3 * i + j;
+                out[a].alpha_pol_aim[k] = basins[a].alpha_pol[k];
+                out[a].alpha_ct_legacy[k] = ri * basins[a].dq_dE[j];
+                out[a].alpha_total_legacy[k] = basins[a].alpha_pol[k] + out[a].alpha_ct_legacy[k];
+                out[a].alpha_ct_flux_aim[k] = basins[a].alpha_ct_flux[k];
+                out[a].alpha_total_aim[k] = basins[a].alpha_total[k];
+            }
+        }
+    }
+    return AIM_OK;
+}
+
 #else
 
 typedef int aim_legacy_disabled_tu_anchor;

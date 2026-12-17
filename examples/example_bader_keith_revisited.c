@@ -205,6 +205,102 @@ int main(void)
         aim_wfn_destroy(ws);
     }
 
+    printf("\n=== Part III: Charged-Ion & NNA Origin-Invariant Moving-IAS Electric Polarizability ===\n");
+    printf("Ion    nbas  alpha_iso_mol   basin_sum_iso  closure_a    closure_dq   max_shift_diff\n");
+    {
+        static const char *const part3_ions[3] = {"OH-", "CN-", "HCO+"};
+        static const double part3_shift[3] = {7.0, -5.0, 10.0};
+        for (int m = 0; m < 3; ++m) {
+            aim_corpus_entry_spec sp;
+            if (aim_corpus_find(part3_ions[m], AIM_CORPUS_CLASS_CHARGED_IONS, &sp) != AIM_OK) {
+                aim_ctx_destroy(ctx);
+                return 1;
+            }
+            double e0 = 0.0, e1 = 0.0;
+            aim_wfn *w0 = aim_corpus_build_wfn(ctx, sp.index, NULL, NULL, &e0);
+            aim_wfn *w1 = aim_corpus_build_wfn(ctx, sp.index, part3_shift, NULL, &e1);
+            if (!w0 || !w1) {
+                aim_wfn_destroy(w0); aim_wfn_destroy(w1); aim_ctx_destroy(ctx);
+                return 1;
+            }
+            aim_electric_basin_result b0[8], b1[8];
+            aim_electric_response_report r0, r1;
+            memset(b0, 0, sizeof(b0));
+            memset(b1, 0, sizeof(b1));
+            if (aim_eval_electric_response(ctx, w0, 24, 110, 8, b0, NULL, &r0) != AIM_OK ||
+                aim_eval_electric_response(ctx, w1, 24, 110, 8, b1, NULL, &r1) != AIM_OK) {
+                aim_wfn_destroy(w0); aim_wfn_destroy(w1); aim_ctx_destroy(ctx);
+                return 1;
+            }
+            double sum_iso = 0.0, max_sdiff = 0.0;
+            for (int32_t b = 0; b < r0.n_basins; ++b) {
+                sum_iso += b0[b].alpha_iso;
+                for (int k = 0; k < 9; ++k) {
+                    double d = fabs(b1[b].alpha_total[k] - b0[b].alpha_total[k]);
+                    if (d > max_sdiff) max_sdiff = d;
+                }
+            }
+            printf("%-5s  %4d  %13.6f   %13.6f  %9.2e    %9.2e    %9.2e\n",
+                   sp.slug, (int)r0.n_basins, r0.alpha_iso_mol_exact, sum_iso,
+                   r0.closure_error_alpha, r0.closure_error_charge_deriv, max_sdiff);
+            if (!(r0.n_basins == sp.n_atoms && r1.n_basins == r0.n_basins &&
+                  r0.closure_error_alpha < 5e-3 && r1.closure_error_alpha < 5e-3 &&
+                  r0.closure_error_charge_deriv < 1e-3 && r1.closure_error_charge_deriv < 1e-3 &&
+                  max_sdiff < 5e-3)) {
+                aim_wfn_destroy(w0); aim_wfn_destroy(w1); aim_ctx_destroy(ctx);
+                return 1;
+            }
+#ifdef AIM_ENABLE_LEGACY_LITERATURE
+            {
+                const double orig0[3] = {0.0, 0.0, 0.0};
+                aim_legacy_keith_polarizability_reconcile k0[8], k1[8];
+                if (aim_legacy_reconcile_keith_polarizability(1, r0.n_basins, b0, orig0, k0) != AIM_OK ||
+                    aim_legacy_reconcile_keith_polarizability(1, r0.n_basins, b0, part3_shift, k1) != AIM_OK) {
+                    aim_wfn_destroy(w0); aim_wfn_destroy(w1); aim_ctx_destroy(ctx);
+                    return 1;
+                }
+                double max_leg_shift = 0.0, max_aim_diff = 0.0;
+                for (int32_t b = 0; b < r0.n_basins; ++b) {
+                    for (int k = 0; k < 9; ++k) {
+                        double dl = fabs(k1[b].alpha_total_legacy[k] - k0[b].alpha_total_legacy[k]);
+                        double da = fabs(k1[b].alpha_total_aim[k] - k0[b].alpha_total_aim[k]);
+                        if (dl > max_leg_shift) max_leg_shift = dl;
+                        if (da > max_aim_diff) max_aim_diff = da;
+                    }
+                }
+                if (!(max_leg_shift > 0.1 && max_aim_diff < 1e-10)) {
+                    aim_wfn_destroy(w0); aim_wfn_destroy(w1); aim_ctx_destroy(ctx);
+                    return 1;
+                }
+            }
+#endif
+            aim_wfn_destroy(w0);
+            aim_wfn_destroy(w1);
+        }
+
+        aim_corpus_entry_spec li2_sp;
+        if (aim_corpus_find("Li2", AIM_CORPUS_CLASS_NNA_IONIC, &li2_sp) != AIM_OK) {
+            aim_ctx_destroy(ctx);
+            return 1;
+        }
+        aim_wfn *w_li2 = aim_corpus_build_wfn(ctx, li2_sp.index, NULL, NULL, NULL);
+        aim_electric_basin_result b_li2[8];
+        aim_electric_response_report r_li2;
+        memset(b_li2, 0, sizeof(b_li2));
+        if (!w_li2 || aim_eval_electric_response(ctx, w_li2, 24, 110, 8, b_li2, NULL, &r_li2) != AIM_OK) {
+            aim_wfn_destroy(w_li2); aim_ctx_destroy(ctx);
+            return 1;
+        }
+        printf("Li2    %4d  %13.6f   n_non_nuclear=%d  closure_a=%.2e\n",
+               (int)r_li2.n_basins, r_li2.alpha_iso_mol_exact, (int)r_li2.n_non_nuclear,
+               r_li2.closure_error_alpha);
+        if (!(r_li2.n_non_nuclear >= 1 && r_li2.n_basins == 3 && r_li2.closure_error_alpha < 1e-2)) {
+            aim_wfn_destroy(w_li2); aim_ctx_destroy(ctx);
+            return 1;
+        }
+        aim_wfn_destroy(w_li2);
+    }
+
     printf("\n=== Part IV: H2+ / HD+ 4-Rung Series (Joint Manifold, Space/Spacetime CPs, Classical Comparator Line & Exp Convergence) ===\n");
     for (int is_hd = 0; is_hd <= 1; ++is_hd) {
         aim_h2p_series_report srep;

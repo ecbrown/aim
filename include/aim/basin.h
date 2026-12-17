@@ -237,6 +237,24 @@ AIM_API int32_t aim_integrate_attractor_basin_ray(
     aim_atom_result *atom_out,
     aim_basin_report *report_out /* may be NULL */);
 
+/* As aim_integrate_attractor_basin_ray with optional unforced Punctured-Maxwell IQA
+ * for both nuclear attractors and non-nuclear attractors (using punctured_atom_A = -1
+ * on NNA basins whose nucleus index is absent). */
+AIM_API int32_t aim_integrate_attractor_basin_iqa(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    int32_t n_attractors,
+    const double *attractor_xyz,
+    int32_t target,
+    int32_t n_theta,
+    int32_t n_phi,
+    double tol_N,
+    double tol_E,
+    int64_t max_rays,
+    int32_t compute_iqa,
+    aim_atom_result *atom_out,
+    aim_basin_report *report_out /* may be NULL */);
+
 /* Flat form of aim_integrate_attractor_basin; atom_out14 and report_out9 as aim_integrate_atom_adaptive_flat */
 AIM_API int32_t aim_integrate_attractor_basin_flat(
     aim_ctx *ctx,
@@ -397,6 +415,23 @@ AIM_API int32_t aim_integrate_density_basins_ray(
     int32_t n_phi,
     double tol_N,
     int64_t max_rays,
+    int32_t max_basins,
+    aim_atom_result *basins_out,
+    aim_basin_report *reports_out,
+    aim_density_basins_report *report);
+
+/* Whole-molecule critical-point-ordered attractor ray integration including optional
+ * unforced Punctured-Maxwell IQA on both nuclear and non-nuclear (NNA) basins. */
+AIM_API int32_t aim_integrate_density_basins_iqa(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    const aim_cp_search_options *options,
+    int32_t n_theta,
+    int32_t n_phi,
+    double tol_N,
+    double tol_E,
+    int64_t max_rays,
+    int32_t compute_iqa,
     int32_t max_basins,
     aim_atom_result *basins_out,
     aim_basin_report *reports_out,

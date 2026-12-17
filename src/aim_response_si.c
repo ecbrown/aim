@@ -1566,3 +1566,1264 @@ finish_response:
     aim_wfn_destroy(owned_response);
     return rc;
 }
+
+/* -------------------------------------------------------------------------
+ * Origin-Invariant Electric CPHF & Leibniz-Reynolds Moving-IAS Polarizability
+ * ------------------------------------------------------------------------- */
+
+static int32_t aim_rsp_real_rotation_density(
+    int n, const double *C, int p, int i, double coeff, double *D)
+{
+    const double *cp = C + (size_t)p * (size_t)n;
+    const double *ci = C + (size_t)i * (size_t)n;
+    int32_t rc = aim_dger(n, n, coeff, cp, ci, D, n);
+    if (rc == AIM_OK) rc = aim_dger(n, n, coeff, ci, cp, D, n);
+    return rc;
+}
+
+static int32_t aim_rsp_electric_cphf(
+    aim_ctx *ctx,
+    const aim_wfn *w,
+    const double origin[3],
+    double *C_mo_out,
+    double *C1_occ_out,
+    double *D1_out,
+    double mu_mol_out[3],
+    double alpha_mol_out[9],
+    double *min_curvature_out,
+    int32_t *n_negative_out,
+    int32_t *n_occ_out,
+    double *occ_val_out)
+{
+    int32_t n = w->nao;
+    int single = fabs(w->nelec - 1.0) < 1e-6;
+    if (!w->dm1_ao || !w->no_occ || w->wfx_is_spinor || w->mo_C_im || w->n_edf ||
+        w->no_exchange || (w->n_xc_modes &&
+                           !((single && aim_rsp_exact_one_electron_cumulant(w)) ||
+                             (!single && aim_rsp_exact_rhf_determinant_exchange(w)))) ||
+        w->n_freq1 || w->n_freq2 || w->nuclear_vel ||
+        w->em_n_pulse_modes || w->em_has_vec_potential || w->em_london_giao ||
+        w->em_has_gauge_origin || w->has_ext_field_frame)
+        return AIM_ERR_UNSUPPORTED;
+    if (!aim_rsp_spin_labels_supported(w, single)) return AIM_ERR_UNSUPPORTED;
+    for (int d = 0; d < 3; ++d)
+        if (w->ext_efield[d] != 0.0 || w->ext_bfield[d] != 0.0)
+            return AIM_ERR_UNSUPPORTED;
+    if (n <= 0 || (size_t)n > SIZE_MAX / (size_t)n / 16u) return AIM_ERR_ARG;
+
+    double occ = single ? 1.0 : 2.0;
+    int32_t no = 0;
+    for (int32_t i = 0; i < w->n_no; ++i) {
+        if (fabs(w->no_occ[i] - occ) < 1e-6) ++no;
+        else if (fabs(w->no_occ[i]) > 1e-6) return AIM_ERR_UNSUPPORTED;
+    }
+    if (no < 1 || no > n || fabs((double)no * occ - w->nelec) > 1e-6) return AIM_ERR_UNSUPPORTED;
+    int32_t nv = n - no;
+    int32_t nrot = no * nv;
+    size_t nn = (size_t)n * (size_t)n;
+    if (nn > (size_t)INT32_MAX) return AIM_ERR_RANGE;
+
+    double *S = calloc(nn, sizeof(double));
+    double *F = calloc(nn, sizeof(double));
+    double *V = calloc(nn, sizeof(double));
+    double *J = calloc(nn, sizeof(double));
+    double *K = calloc(nn, sizeof(double));
+    double *dip = calloc(3u * nn, sizeof(double));
+    double *eps = calloc((size_t)n, sizeof(double));
+    double *trial = calloc(nn, sizeof(double));
+    double *resp = calloc(nn, sizeof(double));
+    double *S_chk = calloc(nn, sizeof(double));
+    aim_ints *ints = NULL;
+    if (!S || !F || !V || !J || !K || !dip || !eps || !trial || !resp || !S_chk) {
+        free(S); free(F); free(V); free(J); free(K); free(dip); free(eps); free(trial); free(resp); free(S_chk);
+        return AIM_ERR_NOMEM;
+    }
+
+    int32_t rc = aim_md_int1e(w, S, F, V);
+    if (rc == AIM_OK) rc = aim_md_int1e_multipole(w, origin, 1, dip, NULL);
+    if (rc == AIM_OK && !single) {
+        ints = aim_ints_create(w);
+        if (!ints) rc = AIM_ERR_NOMEM;
+        if (rc == AIM_OK) rc = aim_ints_jk(ctx, ints, 1, w->dm1_ao, 0.0, J, K, NULL);
+    }
+    if (rc == AIM_OK) rc = aim_daxpy((int32_t)nn, 1.0, V, F);
+    if (rc == AIM_OK && !single) {
+        rc = aim_daxpy((int32_t)nn, 1.0, J, F);
+        if (rc == AIM_OK) rc = aim_daxpy((int32_t)nn, -0.5, K, F);
+    }
+    if (rc == AIM_OK) rc = aim_rsp_solve_mo_spectrum(w, F, C_mo_out, eps, S_chk);
+    /* Verify w->dm1_ao is a stationary RHF/1e eigen-projector in S_chk */
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, n, n, no, occ, C_mo_out, C_mo_out, 0.0, trial);
+    if (rc == AIM_OK) rc = aim_daxpy((int32_t)nn, -1.0, w->dm1_ao, trial);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, n, n, n, 1.0, trial, S_chk, 0.0, resp);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, n, n, n, 1.0, resp, resp, 0.0, trial);
+    if (rc == AIM_OK) {
+        double tr = 0.0;
+        for (int32_t mu = 0; mu < n; ++mu) tr += trial[(size_t)mu * (size_t)n + (size_t)mu];
+        if (!(tr <= 1e-10 * fmax(1.0, w->nelec)) || !isfinite(tr)) rc = AIM_ERR_UNSUPPORTED;
+    }
+
+    if (rc == AIM_OK) {
+        for (int a = 0; a < 3; ++a) {
+            double el_dip = 0.0;
+            aim_ddot((int32_t)nn, w->dm1_ao, dip + (size_t)a * nn, &el_dip);
+            double nuc_dip = 0.0;
+            for (int32_t c = 0; c < w->n_atoms; ++c) {
+                nuc_dip += w->atomic_Z[c] * (w->atom_xyz[3 * c + a] - origin[a]);
+            }
+            mu_mol_out[a] = nuc_dip - el_dip;
+        }
+    }
+
+    *min_curvature_out = NAN;
+    *n_negative_out = 0;
+    size_t nr = nrot > 0 ? (size_t)nrot : 1u;
+    double *rhs = calloc(3u * nr, sizeof(double));
+    double *U = calloc(3u * nr, sizeof(double));
+    if (!rhs || !U) {
+        rc = AIM_ERR_NOMEM;
+    }
+    if (rc == AIM_OK && nrot > 0) {
+        for (int b = 0; b < 3 && rc == AIM_OK; ++b) {
+            rc = aim_rsp_transform_mo(n, C_mo_out, dip + (size_t)b * nn, resp, trial);
+            if (rc != AIM_OK) break;
+            for (int32_t i = 0; i < no; ++i) {
+                for (int32_t a = no; a < n; ++a) {
+                    size_t row = (size_t)i * (size_t)nv + (size_t)(a - no);
+                    rhs[3u * row + (size_t)b] = -trial[(size_t)a * (size_t)n + (size_t)i];
+                }
+            }
+        }
+        if (rc == AIM_OK && single) {
+            double mcurv = DBL_MAX;
+            for (int32_t i = 0; i < no; ++i) {
+                for (int32_t a = no; a < n; ++a) {
+                    double de = eps[a] - eps[i];
+                    if (de < mcurv) mcurv = de;
+                    if (de < 0.0) ++(*n_negative_out);
+                    if (!(fabs(de) > 1e-12)) { rc = AIM_ERR_PRECISION; break; }
+                    size_t row = (size_t)i * (size_t)nv + (size_t)(a - no);
+                    for (int b = 0; b < 3; ++b) U[3u * row + (size_t)b] = rhs[3u * row + (size_t)b] / de;
+                }
+            }
+            *min_curvature_out = mcurv;
+        } else if (rc == AIM_OK && nrot <= 384) {
+            if (nr > SIZE_MAX / nr / sizeof(double)) rc = AIM_ERR_RANGE;
+            double *A = rc == AIM_OK ? calloc(nr * nr, sizeof(double)) : NULL;
+            double *eval = rc == AIM_OK ? malloc(nr * sizeof(double)) : NULL;
+            double *modes = rc == AIM_OK ? malloc(nr * nr * sizeof(double)) : NULL;
+            double *Xrot = rc == AIM_OK ? malloc(3u * nr * sizeof(double)) : NULL;
+            int32_t batch_cap = nrot < 32 ? nrot : 32;
+            double *D_bat = rc == AIM_OK ? calloc((size_t)batch_cap * nn, sizeof(double)) : NULL;
+            double *J_bat = rc == AIM_OK ? calloc((size_t)batch_cap * nn, sizeof(double)) : NULL;
+            double *K_bat = rc == AIM_OK ? calloc((size_t)batch_cap * nn, sizeof(double)) : NULL;
+            if (!A || !eval || !modes || !Xrot || !D_bat || !J_bat || !K_bat) {
+                rc = AIM_ERR_NOMEM;
+            } else {
+                for (int32_t c0 = 0; c0 < nrot && rc == AIM_OK; c0 += batch_cap) {
+                    int32_t nb = (c0 + batch_cap <= nrot) ? batch_cap : (nrot - c0);
+                    memset(D_bat, 0, (size_t)nb * nn * sizeof(double));
+                    for (int32_t q = 0; q < nb && rc == AIM_OK; ++q) {
+                        int32_t col = c0 + q;
+                        int32_t j = col / nv;
+                        int32_t p = no + (col % nv);
+                        A[(size_t)col * nr + (size_t)col] = eps[p] - eps[j];
+                        rc = aim_rsp_real_rotation_density(n, C_mo_out, p, j, occ, D_bat + (size_t)q * nn);
+                    }
+                    if (rc == AIM_OK) rc = aim_ints_jk(ctx, ints, nb, D_bat, 0.0, J_bat, K_bat, NULL);
+                    for (int32_t q = 0; q < nb && rc == AIM_OK; ++q) {
+                        int32_t col = c0 + q;
+                        for (size_t u = 0; u < nn; ++u) {
+                            trial[u] = J_bat[(size_t)q * nn + u] - 0.5 * K_bat[(size_t)q * nn + u];
+                        }
+                        rc = aim_rsp_transform_mo(n, C_mo_out, trial, resp, trial);
+                        if (rc != AIM_OK) break;
+                        for (int32_t i = 0; i < no; ++i) {
+                            for (int32_t a = no; a < n; ++a) {
+                                size_t row = (size_t)i * (size_t)nv + (size_t)(a - no);
+                                A[row * nr + (size_t)col] += trial[(size_t)a * (size_t)n + (size_t)i];
+                            }
+                        }
+                    }
+                }
+                /* Enforce exact floating symmetry before symmetric eigensolver */
+                for (size_t r = 0; r < nr && rc == AIM_OK; ++r) {
+                    for (size_t c = r + 1; c < nr; ++c) {
+                        double sym = 0.5 * (A[r * nr + c] + A[c * nr + r]);
+                        A[r * nr + c] = sym;
+                        A[c * nr + r] = sym;
+                    }
+                }
+                if (rc == AIM_OK) rc = aim_dsyev(nrot, A, eval, modes);
+                if (rc == AIM_OK) {
+                    double scale = fmax(fabs(eval[0]), fabs(eval[nrot - 1]));
+                    *min_curvature_out = eval[0];
+                    for (int32_t k = 0; k < nrot; ++k) {
+                        if (!(fabs(eval[k]) > 1e-12 * scale)) { rc = AIM_ERR_PRECISION; break; }
+                        if (eval[k] < 0.0) ++(*n_negative_out);
+                    }
+                    if (rc == AIM_OK) rc = aim_dgemm(1, 0, nrot, 3, nrot, 1.0, modes, rhs, 0.0, Xrot);
+                    for (int32_t k = 0; k < nrot && rc == AIM_OK; ++k) {
+                        rc = aim_dscal(3, 1.0 / eval[k], Xrot + 3u * (size_t)k);
+                    }
+                    if (rc == AIM_OK) rc = aim_dgemm(0, 0, nrot, 3, nrot, 1.0, modes, Xrot, 0.0, U);
+                }
+            }
+            free(A); free(eval); free(modes); free(Xrot); free(D_bat); free(J_bat); free(K_bat);
+        } else if (rc == AIM_OK) {
+            /* Preconditioned Conjugate Gradient for larger bases (C3H8, n-C4H10, C6H6) */
+            double *diag = calloc(nr, sizeof(double));
+            double *rvec = calloc(3u * nr, sizeof(double));
+            double *zvec = calloc(3u * nr, sizeof(double));
+            double *pvec = calloc(3u * nr, sizeof(double));
+            double *Ap = calloc(3u * nr, sizeof(double));
+            double *D3 = calloc(3u * nn, sizeof(double));
+            double *J3 = calloc(3u * nn, sizeof(double));
+            double *K3 = calloc(3u * nn, sizeof(double));
+            if (!diag || !rvec || !zvec || !pvec || !Ap || !D3 || !J3 || !K3) {
+                rc = AIM_ERR_NOMEM;
+            } else {
+                double mcurv = DBL_MAX;
+                for (int32_t i = 0; i < no; ++i) {
+                    for (int32_t a = no; a < n; ++a) {
+                        size_t row = (size_t)i * (size_t)nv + (size_t)(a - no);
+                        double de = eps[a] - eps[i];
+                        diag[row] = (fabs(de) > 1e-8) ? de : 1.0;
+                        if (de < mcurv) mcurv = de;
+                    }
+                }
+                double rz_old[3] = {0.0, 0.0, 0.0};
+                double rhs_nrm2 = 0.0;
+                for (size_t row = 0; row < nr; ++row) {
+                    for (int b = 0; b < 3; ++b) {
+                        double rv = rhs[3u * row + (size_t)b];
+                        rhs_nrm2 += rv * rv;
+                        rvec[3u * row + (size_t)b] = rv;
+                        zvec[3u * row + (size_t)b] = rv / diag[row];
+                        pvec[3u * row + (size_t)b] = zvec[3u * row + (size_t)b];
+                        rz_old[b] += rv * zvec[3u * row + (size_t)b];
+                    }
+                }
+                double tol_cg = 1e-11 * sqrt(fmax(rhs_nrm2, 1e-20));
+                int active[3] = {rz_old[0] > 0.0, rz_old[1] > 0.0, rz_old[2] > 0.0};
+                for (int it = 0; it < 64 && rc == AIM_OK && (active[0] || active[1] || active[2]); ++it) {
+                    memset(D3, 0, 3u * nn * sizeof(double));
+                    for (int b = 0; b < 3 && rc == AIM_OK; ++b) {
+                        if (!active[b]) continue;
+                        for (int32_t i = 0; i < no && rc == AIM_OK; ++i) {
+                            for (int32_t a = no; a < n && rc == AIM_OK; ++a) {
+                                double pv = pvec[3u * ((size_t)i * (size_t)nv + (size_t)(a - no)) + (size_t)b];
+                                if (fabs(pv) > 1e-18) {
+                                    rc = aim_rsp_real_rotation_density(n, C_mo_out, a, i, occ * pv, D3 + (size_t)b * nn);
+                                }
+                            }
+                        }
+                    }
+                    if (rc == AIM_OK) rc = aim_ints_jk(ctx, ints, 3, D3, 0.0, J3, K3, NULL);
+                    for (int b = 0; b < 3 && rc == AIM_OK; ++b) {
+                        if (!active[b]) continue;
+                        for (size_t u = 0; u < nn; ++u) {
+                            trial[u] = J3[(size_t)b * nn + u] - 0.5 * K3[(size_t)b * nn + u];
+                        }
+                        rc = aim_rsp_transform_mo(n, C_mo_out, trial, resp, trial);
+                        if (rc != AIM_OK) break;
+                        double pAp = 0.0, p2 = 0.0;
+                        for (int32_t i = 0; i < no; ++i) {
+                            for (int32_t a = no; a < n; ++a) {
+                                size_t row = (size_t)i * (size_t)nv + (size_t)(a - no);
+                                double pv = pvec[3u * row + (size_t)b];
+                                double av = (eps[a] - eps[i]) * pv + trial[(size_t)a * (size_t)n + (size_t)i];
+                                Ap[3u * row + (size_t)b] = av;
+                                pAp += pv * av;
+                                p2 += pv * pv;
+                            }
+                        }
+                        if (p2 > 0.0) {
+                            double rq = pAp / p2;
+                            if (rq < mcurv) mcurv = rq;
+                            if (rq <= 0.0) ++(*n_negative_out);
+                        }
+                        if (!(pAp > 1e-24)) { active[b] = 0; continue; }
+                        double alpha = rz_old[b] / pAp;
+                        double rz_new = 0.0, res2 = 0.0;
+                        for (size_t row = 0; row < nr; ++row) {
+                            size_t idx = 3u * row + (size_t)b;
+                            U[idx] += alpha * pvec[idx];
+                            rvec[idx] -= alpha * Ap[idx];
+                            zvec[idx] = rvec[idx] / diag[row];
+                            rz_new += rvec[idx] * zvec[idx];
+                            res2 += rvec[idx] * rvec[idx];
+                        }
+                        if (sqrt(res2) <= tol_cg || !(rz_new > 1e-32)) {
+                            active[b] = 0;
+                        } else {
+                            double beta = rz_new / rz_old[b];
+                            for (size_t row = 0; row < nr; ++row) {
+                                size_t idx = 3u * row + (size_t)b;
+                                pvec[idx] = zvec[idx] + beta * pvec[idx];
+                            }
+                            rz_old[b] = rz_new;
+                        }
+                    }
+                }
+                *min_curvature_out = mcurv;
+            }
+            free(diag); free(rvec); free(zvec); free(pvec); free(Ap); free(D3); free(J3); free(K3);
+        }
+    }
+
+    if (rc == AIM_OK) {
+        memset(C1_occ_out, 0, 3u * (size_t)no * (size_t)n * sizeof(double));
+        memset(D1_out, 0, 3u * nn * sizeof(double));
+        for (int b = 0; b < 3 && rc == AIM_OK; ++b) {
+            double *c1b = C1_occ_out + (size_t)b * (size_t)no * (size_t)n;
+            double *d1b = D1_out + (size_t)b * nn;
+            for (int32_t i = 0; i < no; ++i) {
+                for (int32_t a = no; a < n; ++a) {
+                    size_t row = (size_t)i * (size_t)nv + (size_t)(a - no);
+                    double uai = U[3u * row + (size_t)b];
+                    if (uai == 0.0) continue;
+                    const double *ca = C_mo_out + (size_t)a * (size_t)n;
+                    double *c1i = c1b + (size_t)i * (size_t)n;
+                    for (int32_t mu = 0; mu < n; ++mu) c1i[mu] += uai * ca[mu];
+                    rc = aim_rsp_real_rotation_density(n, C_mo_out, a, i, occ * uai, d1b);
+                    if (rc != AIM_OK) break;
+                }
+                if (rc != AIM_OK) break;
+            }
+            if (rc != AIM_OK) break;
+            for (int a = 0; a < 3; ++a) {
+                double dot = 0.0;
+                aim_ddot((int32_t)nn, dip + (size_t)a * nn, d1b, &dot);
+                alpha_mol_out[3 * a + b] = -dot;
+            }
+        }
+        *n_occ_out = no;
+        *occ_val_out = occ;
+    }
+
+    free(rhs); free(U);
+    aim_ints_destroy(ints);
+    free(S); free(F); free(V); free(J); free(K); free(dip); free(eps); free(trial); free(resp); free(S_chk);
+    return rc;
+}
+
+typedef struct aim_rsp_log_ctx {
+    const aim_wfn *wfn;
+    const int32_t *group;
+    const int32_t *lead;
+    int32_t        n_group;
+} aim_rsp_log_ctx;
+
+static void aim_rsp_log_density_cb(const void *user, const double x[3], double *scr, double *ln_rho, double g[3])
+{
+    const aim_rsp_log_ctx *lc = (const aim_rsp_log_ctx *)user;
+    (void)aim_eval_logdensity(lc->wfn, lc->group, lc->lead, lc->n_group, NULL, NULL, x, scr, ln_rho, g);
+}
+
+static int32_t aim_rsp_log_hessian_cb(const void *user, const double x[3], double *scr, double H[9])
+{
+    const aim_rsp_log_ctx *lc = (const aim_rsp_log_ctx *)user;
+    double rho = 0.0, g[3], hess[9];
+    aim_eval_density_point_buf(lc->wfn, x, 2, scr, &rho, g, hess, NULL, NULL, NULL);
+    if (!(rho > 1e-300) || !isfinite(rho)) return AIM_ERR_RANGE;
+    for (int i = 0; i < 3; ++i) {
+        double gi = g[i] / rho;
+        for (int j = 0; j < 3; ++j) H[3 * i + j] = hess[3 * i + j] / rho - gi * (g[j] / rho);
+    }
+    return aim_all_finite(H, 9) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+static double aim_rsp_density_cb(const void *user, const double x[3], double *scr)
+{
+    const aim_rsp_log_ctx *lc = (const aim_rsp_log_ctx *)user;
+    double rho = 0.0;
+    aim_eval_density_point_buf(lc->wfn, x, 0, scr, &rho, NULL, NULL, NULL, NULL, NULL);
+    return rho;
+}
+
+typedef struct aim_rsp_elec_grid_job {
+    int32_t          nb;
+    const double    *centers;
+    int32_t          n_rad;
+    int32_t          n_ang;
+    const double    *rad_x;
+    const double    *rad_w;
+    const double    *ang_dir3;
+    const double    *ang_w;
+    const aim_basin_field *bf;
+    const aim_wfn   *wfn;
+    int32_t          nao;
+    int32_t          no;
+    double           occ;
+    const double    *C_mo;
+    const double    *C1_occ;
+    double          *pts_xyz;
+    double          *pts_w;
+    double          *pts_rho0;
+    double          *pts_rho1;
+    int32_t         *pts_owner;
+} aim_rsp_elec_grid_job;
+
+static void aim_rsp_elec_grid_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_rsp_elec_grid_job *jb = (aim_rsp_elec_grid_job *)arg;
+    double *scr = malloc((size_t)jb->bf->n_scratch * sizeof(double));
+    double *ao = calloc((size_t)jb->nao, sizeof(double));
+    double *psi0 = calloc((size_t)jb->no, sizeof(double));
+    const int32_t n_per_center = jb->n_rad * jb->n_ang;
+    const double Rm = 0.85;
+    for (aim_int k = begin; k < end; ++k) {
+        int32_t b = (int32_t)(k / n_per_center);
+        int32_t rem = (int32_t)(k % n_per_center);
+        int32_t ir = rem / jb->n_ang;
+        int32_t ia = rem % jb->n_ang;
+        double x = jb->rad_x[ir];
+        double r_val = Rm * (1.0 + x) / fmax(1.0 - x, 1e-12);
+        double dr_dx = 2.0 * Rm / fmax((1.0 - x) * (1.0 - x), 1e-24);
+        double w_r = jb->rad_w[ir] * dr_dx * r_val * r_val;
+        const double *d3 = jb->ang_dir3 + 3u * (size_t)ia;
+        double pt[3] = {
+            jb->centers[3 * b + 0] + r_val * d3[0],
+            jb->centers[3 * b + 1] + r_val * d3[1],
+            jb->centers[3 * b + 2] + r_val * d3[2]
+        };
+        double w_bk = aim_rsp_becke_weight(jb->nb, jb->centers, b, pt);
+        double w_tot = w_r * jb->ang_w[ia] * w_bk;
+        jb->pts_xyz[3 * k + 0] = pt[0];
+        jb->pts_xyz[3 * k + 1] = pt[1];
+        jb->pts_xyz[3 * k + 2] = pt[2];
+        jb->pts_w[k] = w_tot;
+
+        if (!scr || !ao || !psi0) {
+            jb->pts_owner[k] = AIM_ERR_NOMEM;
+            continue;
+        }
+        int32_t own = 0;
+        if (jb->nb > 1) {
+            int unresolved = 0;
+            own = aim_basin_owner(jb->bf, pt, 1e-6, scr, NULL, &unresolved, NULL);
+            if (own < 0 || own >= jb->nb) own = AIM_ERR_CONVERGE;
+            if (unresolved) {
+                double rho_chk = jb->bf->density(jb->bf->user, pt, scr);
+                if (rho_chk == 0.0 || w_tot == 0.0) {
+                    jb->pts_w[k] = 0.0;
+                    own = 0;
+                } else {
+                    own = AIM_ERR_CONVERGE;
+                }
+            }
+        }
+        jb->pts_owner[k] = own;
+        if (own < 0 || jb->pts_w[k] == 0.0) continue;
+
+        if (aim_eval_ao_jet(jb->wfn, pt, 0, ao) != AIM_OK) {
+            jb->pts_owner[k] = AIM_ERR_RANGE;
+            continue;
+        }
+        double rho0 = 0.0;
+        for (int32_t i = 0; i < jb->no; ++i) {
+            const double *ci = jb->C_mo + (size_t)i * (size_t)jb->nao;
+            double v = 0.0;
+            for (int32_t mu = 0; mu < jb->nao; ++mu) v += ci[mu] * ao[mu];
+            psi0[i] = v;
+            rho0 += jb->occ * v * v;
+        }
+        jb->pts_rho0[k] = rho0;
+        for (int dir = 0; dir < 3; ++dir) {
+            const double *c1d = jb->C1_occ + (size_t)dir * (size_t)jb->no * (size_t)jb->nao;
+            double rho1 = 0.0;
+            for (int32_t i = 0; i < jb->no; ++i) {
+                const double *c1i = c1d + (size_t)i * (size_t)jb->nao;
+                double v1 = 0.0;
+                for (int32_t mu = 0; mu < jb->nao; ++mu) v1 += c1i[mu] * ao[mu];
+                rho1 += (2.0 * jb->occ) * psi0[i] * v1;
+            }
+            jb->pts_rho1[3 * k + dir] = rho1;
+        }
+    }
+    free(psi0);
+    free(ao);
+    free(scr);
+}
+
+static void aim_rsp_ortho_pair_basis(const double axis[3], double ex[3], double ey[3], double ez[3])
+{
+    double n = sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+    ez[0] = axis[0] / n; ez[1] = axis[1] / n; ez[2] = axis[2] / n;
+    double ax = fabs(ez[0]), ay = fabs(ez[1]), az = fabs(ez[2]);
+    double trial[3] = {0.0, 0.0, 0.0};
+    if (ax <= ay && ax <= az) trial[0] = 1.0;
+    else if (ay <= az) trial[1] = 1.0;
+    else trial[2] = 1.0;
+    ex[0] = trial[1] * ez[2] - trial[2] * ez[1];
+    ex[1] = trial[2] * ez[0] - trial[0] * ez[2];
+    ex[2] = trial[0] * ez[1] - trial[1] * ez[0];
+    double nx = sqrt(ex[0] * ex[0] + ex[1] * ex[1] + ex[2] * ex[2]);
+    ex[0] /= nx; ex[1] /= nx; ex[2] /= nx;
+    ey[0] = ez[1] * ex[2] - ez[2] * ex[1];
+    ey[1] = ez[2] * ex[0] - ez[0] * ex[2];
+    ey[2] = ez[0] * ex[1] - ez[1] * ex[0];
+}
+
+typedef struct aim_rsp_ias_pair_task {
+    int32_t A;
+    int32_t B;
+    double  dAB;
+    double  mid[3];
+    double  ex[3];
+    double  ey[3];
+    double  ez[3];
+} aim_rsp_ias_pair_task;
+
+static int aim_rsp_ias_cross_bisect(
+    const aim_basin_field *bf, const double orig[3], const double dir[3],
+    int32_t A, int32_t B, double z_lo, double z_hi, double *z_out, int *sign_out, double *scr)
+{
+    const int n_scan = 24;
+    double dz = (z_hi - z_lo) / (double)n_scan;
+    int32_t prev_own = -1;
+    double prev_z = z_lo;
+    for (int s = 0; s <= n_scan; ++s) {
+        double z = z_lo + (double)s * dz;
+        double pt[3] = {orig[0] + z * dir[0], orig[1] + z * dir[1], orig[2] + z * dir[2]};
+        int unl = 0;
+        int32_t own = aim_basin_owner(bf, pt, 1e-7, scr, NULL, &unl, NULL);
+        if (s > 0 && ((prev_own == A && own == B) || (prev_own == B && own == A))) {
+            int32_t left_own = prev_own;
+            double lo = prev_z, hi = z;
+            for (int it = 0; it < 36; ++it) {
+                double mid = 0.5 * (lo + hi);
+                double pm[3] = {orig[0] + mid * dir[0], orig[1] + mid * dir[1], orig[2] + mid * dir[2]};
+                int32_t mo = aim_basin_owner(bf, pm, 1e-8, scr, NULL, NULL, NULL);
+                if (mo == left_own) lo = mid;
+                else if (mo == (left_own == A ? B : A)) hi = mid;
+                else return 0; /* Third basin intervened during bisection */
+            }
+            *z_out = 0.5 * (lo + hi);
+            *sign_out = (left_own == A) ? 1 : -1;
+            return 1;
+        }
+        prev_own = own;
+        prev_z = z;
+    }
+    return 0;
+}
+
+static int aim_rsp_ias_local_bisect(
+    const aim_basin_field *bf, const double orig[3], const double dir[3],
+    int32_t A, int32_t B, int sign_AB, double z0, double half_span, double *z_out, double *scr)
+{
+    int32_t lo_expect = (sign_AB > 0) ? A : B;
+    int32_t hi_expect = (sign_AB > 0) ? B : A;
+    double span = half_span;
+    for (int retry = 0; retry < 3; ++retry) {
+        double lo = z0 - span, hi = z0 + span;
+        double plo[3] = {orig[0] + lo * dir[0], orig[1] + lo * dir[1], orig[2] + lo * dir[2]};
+        double phi[3] = {orig[0] + hi * dir[0], orig[1] + hi * dir[1], orig[2] + hi * dir[2]};
+        int32_t olo = aim_basin_owner(bf, plo, 1e-8, scr, NULL, NULL, NULL);
+        int32_t ohi = aim_basin_owner(bf, phi, 1e-8, scr, NULL, NULL, NULL);
+        if (olo == lo_expect && ohi == hi_expect) {
+            for (int it = 0; it < 34; ++it) {
+                double mid = 0.5 * (lo + hi);
+                double pm[3] = {orig[0] + mid * dir[0], orig[1] + mid * dir[1], orig[2] + mid * dir[2]};
+                int32_t mo = aim_basin_owner(bf, pm, 1e-9, scr, NULL, NULL, NULL);
+                if (mo == lo_expect) lo = mid;
+                else if (mo == hi_expect) hi = mid;
+                else break;
+            }
+            *z_out = 0.5 * (lo + hi);
+            return 1;
+        }
+        span *= 2.0;
+    }
+    return 0;
+}
+
+/* Per-point scratch buffer avoids data races across contiguous parallel_for chunks. */
+typedef struct aim_rsp_ias_pt_slot {
+    double G;
+    double dPhi[3];
+    double x0_rho_dPhi[9]; /* x0[i] * dPhi[b] summed on ring; converts to (x0 - R_A) and (x0 - R_B) on reduction */
+} aim_rsp_ias_pt_slot;
+
+typedef struct aim_rsp_ias_slot_job {
+    int32_t                n_pairs;
+    int32_t                n_rad;
+    int32_t                n_phi;
+    double                 eta;
+    double                 r_max;
+    const double          *rad_x;
+    const double          *rad_w;
+    const aim_basin_field *bf0;
+    const aim_basin_field *bfp;
+    const aim_basin_field *bfm;
+    const aim_rsp_ias_pair_task *tasks;
+    aim_rsp_ias_pt_slot   *slots;
+    int32_t               *err_flag;
+} aim_rsp_ias_slot_job;
+
+static void aim_rsp_ias_slot_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_rsp_ias_slot_job *jb = (aim_rsp_ias_slot_job *)arg;
+    double *scr = malloc((size_t)jb->bf0->n_scratch * sizeof(double));
+    if (!scr) { *jb->err_flag = 1; return; }
+    const int32_t n_pts_per_pair = jb->n_rad * jb->n_phi;
+    const double dphi = AIM_TWO_PI / (double)jb->n_phi;
+
+    for (aim_int idx = begin; idx < end; ++idx) {
+        int32_t p = (int32_t)(idx / n_pts_per_pair);
+        int32_t rem = (int32_t)(idx % n_pts_per_pair);
+        int32_t ir = rem / jb->n_phi;
+        int32_t ip = rem % jb->n_phi;
+        const aim_rsp_ias_pair_task *t = &jb->tasks[p];
+        aim_rsp_ias_pt_slot *sl = &jb->slots[idx];
+        memset(sl, 0, sizeof(*sl));
+
+        double u = 0.5 * (1.0 + jb->rad_x[ir]);
+        double r_perp = jb->r_max * u * u;
+        double dr_dx = jb->r_max * u;
+        double w_disk = r_perp * jb->rad_w[ir] * dr_dx * dphi;
+        double ang = (double)ip * dphi;
+        double ca = cos(ang), sa = sin(ang);
+        double orig[3] = {
+            t->mid[0] + r_perp * (ca * t->ex[0] + sa * t->ey[0]),
+            t->mid[1] + r_perp * (ca * t->ex[1] + sa * t->ey[1]),
+            t->mid[2] + r_perp * (ca * t->ex[2] + sa * t->ey[2])
+        };
+        double span_f = (r_perp > 0.35 * t->dAB) ? 0.65 : 0.48;
+        double z0 = 0.0;
+        int sgn = 1;
+        if (!aim_rsp_ias_cross_bisect(jb->bf0, orig, t->ez, t->A, t->B,
+                                      -span_f * t->dAB, +span_f * t->dAB, &z0, &sgn, scr)) {
+            continue;
+        }
+        double x0[3] = {
+            orig[0] + z0 * t->ez[0],
+            orig[1] + z0 * t->ez[1],
+            orig[2] + z0 * t->ez[2]
+        };
+        double rho0 = jb->bf0->density(jb->bf0->user, x0, scr);
+        if (!(rho0 > 1e-24)) continue;
+
+        double slope2 = 0.0;
+        if (ir + 1 < jb->n_rad && rho0 > 1e-12) {
+            double u2 = 0.5 * (1.0 + jb->rad_x[ir + 1]);
+            double r2 = jb->r_max * u2 * u2;
+            double orig2[3] = {
+                t->mid[0] + r2 * (ca * t->ex[0] + sa * t->ey[0]),
+                t->mid[1] + r2 * (ca * t->ex[1] + sa * t->ey[1]),
+                t->mid[2] + r2 * (ca * t->ex[2] + sa * t->ey[2])
+            };
+            double z2 = z0;
+            if (aim_rsp_ias_local_bisect(jb->bf0, orig2, t->ez, t->A, t->B, sgn, z0, 0.25, &z2, scr)) {
+                double dzr = (z2 - z0) / fmax(r2 - r_perp, 1e-8);
+                slope2 = dzr * dzr;
+            }
+        }
+        sl->G = (rho0 / t->dAB) * sqrt(1.0 + slope2) * w_disk;
+
+        for (int b = 0; b < 3; ++b) {
+            double zp = z0, zm = z0;
+            if (aim_rsp_ias_local_bisect(&jb->bfp[b], orig, t->ez, t->A, t->B, sgn, z0, 0.02, &zp, scr) &&
+                aim_rsp_ias_local_bisect(&jb->bfm[b], orig, t->ez, t->A, t->B, sgn, z0, 0.02, &zm, scr)) {
+                double dphi_b = (double)sgn * ((zp - zm) / (2.0 * jb->eta)) * w_disk * rho0;
+                sl->dPhi[b] = dphi_b;
+                for (int i = 0; i < 3; ++i) sl->x0_rho_dPhi[3 * i + b] = x0[i] * dphi_b;
+            }
+        }
+    }
+    free(scr);
+}
+
+int32_t aim_eval_electric_response(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    int32_t radial_n,
+    int32_t lebedev_n,
+    int32_t max_basins,
+    aim_electric_basin_result *basins_out,
+    double *ias_conductance_out,
+    aim_electric_response_report *rep_out)
+{
+    if (!wfn || wfn->n_atoms <= 0 || wfn->nao <= 0 || (basins_out && max_basins < 1)) return AIM_ERR_ARG;
+
+    aim_wfn *owned_response = NULL;
+    const aim_wfn *resp_wfn = wfn;
+    int32_t rc = aim_rsp_recontract_wfx_response_basis(wfn, &owned_response, &resp_wfn);
+    if (rc != AIM_OK) return rc;
+
+    int32_t nat = resp_wfn->n_atoms, nao = resp_wfn->nao;
+    int32_t n_rad = (radial_n > 0) ? radial_n : 20;
+    int32_t n_ang_target = (lebedev_n > 0) ? lebedev_n : 50;
+    int32_t n_mu = (int32_t)lround(sqrt((double)n_ang_target * 0.5));
+    if (n_mu < 3) n_mu = 3;
+    if (n_mu > 128) n_mu = 128;
+    int32_t n_phi_grid = 2 * n_mu;
+    int32_t n_ang = n_mu * n_phi_grid;
+
+    double coc[3] = {0.0, 0.0, 0.0};
+    aim_rsp_center_of_charge(resp_wfn, coc);
+
+    size_t nn = (size_t)nao * (size_t)nao;
+    double *C_mo = calloc(nn, sizeof(double));
+    double *C1_occ = calloc(3u * nn, sizeof(double));
+    double *D1 = calloc(3u * nn, sizeof(double));
+    if (!C_mo || !C1_occ || !D1) {
+        free(C_mo); free(C1_occ); free(D1); aim_wfn_destroy(owned_response);
+        return AIM_ERR_NOMEM;
+    }
+
+    double mu_mol[3] = {0.0}, alpha_mol[9] = {0.0}, min_curv = NAN, occ_val = 2.0;
+    int32_t n_neg = 0, no = 0;
+    rc = aim_rsp_electric_cphf(ctx, resp_wfn, coc, C_mo, C1_occ, D1, mu_mol, alpha_mol,
+                               &min_curv, &n_neg, &no, &occ_val);
+    if (rc != AIM_OK) {
+        free(C_mo); free(C1_occ); free(D1); aim_wfn_destroy(owned_response);
+        return rc;
+    }
+
+    /* 1. Discover nuclear + NNA attractors */
+    int32_t max_cps = 256 + 16 * nat;
+    aim_cp *cps = calloc((size_t)max_cps, sizeof(aim_cp));
+    aim_cp_search_report cp_rep;
+    memset(&cp_rep, 0, sizeof(cp_rep));
+    if (!cps) {
+        free(C_mo); free(C1_occ); free(D1); aim_wfn_destroy(owned_response);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t src_rc = aim_search_critical_points(ctx, resp_wfn, NULL, max_cps, cps, &cp_rep);
+    if (src_rc != AIM_OK && src_rc != AIM_ERR_CONVERGE) {
+        free(cps); free(C_mo); free(C1_occ); free(D1); aim_wfn_destroy(owned_response);
+        return src_rc;
+    }
+
+    const double capture_bohr = aim_ctx_param_f64_or(ctx, "cp.atom_capture_bohr", 0.3);
+    int32_t nb_cap = nat + cp_rep.n_written;
+    double *attr_xyz = calloc(3u * (size_t)nb_cap, sizeof(double));
+    double *basin_centers = calloc(3u * (size_t)nb_cap, sizeof(double));
+    double *attr_cap = calloc((size_t)nb_cap, sizeof(double));
+    double *attr_weight = calloc((size_t)nb_cap, sizeof(double));
+    int32_t *basin_atom = calloc((size_t)nb_cap, sizeof(int32_t));
+    double *basin_Z = calloc((size_t)nb_cap, sizeof(double));
+    unsigned char *cp_used = calloc((size_t)(cp_rep.n_written > 0 ? cp_rep.n_written : 1), 1);
+    if (!attr_xyz || !basin_centers || !attr_cap || !attr_weight || !basin_atom || !basin_Z || !cp_used) {
+        free(cps); free(attr_xyz); free(basin_centers); free(attr_cap); free(attr_weight);
+        free(basin_atom); free(basin_Z); free(cp_used);
+        free(C_mo); free(C1_occ); free(D1); aim_wfn_destroy(owned_response);
+        return AIM_ERR_NOMEM;
+    }
+
+    int32_t nb = 0;
+    for (int32_t k = 0; k < nat; ++k) {
+        int32_t best_j = -1;
+        double best_d2 = capture_bohr * capture_bohr;
+        for (int32_t j = 0; j < cp_rep.n_written; ++j) {
+            if (cps[j].type != AIM_CP_ATTRACTOR) continue;
+            double dx = cps[j].xyz[0] - resp_wfn->atom_xyz[3 * k + 0];
+            double dy = cps[j].xyz[1] - resp_wfn->atom_xyz[3 * k + 1];
+            double dz = cps[j].xyz[2] - resp_wfn->atom_xyz[3 * k + 2];
+            double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < best_d2) { best_d2 = d2; best_j = j; }
+        }
+        if (best_j >= 0) {
+            cp_used[best_j] = 1;
+            memcpy(attr_xyz + 3u * (size_t)nb, cps[best_j].xyz, 3u * sizeof(double));
+            memcpy(basin_centers + 3u * (size_t)nb, resp_wfn->atom_xyz + 3u * (size_t)k, 3u * sizeof(double));
+            basin_atom[nb] = k;
+            basin_Z[nb] = resp_wfn->atomic_Z[k];
+            attr_weight[nb] = fmax(resp_wfn->atomic_Z[k], 1.0);
+            ++nb;
+        }
+    }
+    for (int32_t j = 0; j < cp_rep.n_written; ++j) {
+        if (cps[j].type != AIM_CP_ATTRACTOR || cp_used[j]) continue;
+        memcpy(attr_xyz + 3u * (size_t)nb, cps[j].xyz, 3u * sizeof(double));
+        memcpy(basin_centers + 3u * (size_t)nb, cps[j].xyz, 3u * sizeof(double));
+        basin_atom[nb] = -1;
+        basin_Z[nb] = 0.0;
+        attr_weight[nb] = 1.0;
+        ++nb;
+    }
+    free(cp_used);
+
+    int32_t n_nna = 0;
+    for (int32_t b = 0; b < nb; ++b) if (basin_atom[b] < 0) ++n_nna;
+
+    if (nb == 0 || ((basins_out || ias_conductance_out) && max_basins < nb)) {
+        rc = (nb == 0) ? AIM_ERR_CONVERGE : AIM_ERR_RANGE;
+        free(cps); free(attr_xyz); free(basin_centers); free(attr_cap); free(attr_weight);
+        free(basin_atom); free(basin_Z);
+        free(C_mo); free(C1_occ); free(D1); aim_wfn_destroy(owned_response);
+        return rc;
+    }
+
+    double min_att = 1.0;
+    for (int32_t a = 0; a < nb; ++a) {
+        double nn_att = 1e30, nn_sad = 1e30;
+        for (int32_t b = 0; b < nb; ++b) {
+            if (a == b) continue;
+            double dx = attr_xyz[3 * a + 0] - attr_xyz[3 * b + 0];
+            double dy = attr_xyz[3 * a + 1] - attr_xyz[3 * b + 1];
+            double dz = attr_xyz[3 * a + 2] - attr_xyz[3 * b + 2];
+            double d = sqrt(dx * dx + dy * dy + dz * dz);
+            if (d < nn_att) nn_att = d;
+        }
+        for (int32_t j = 0; j < cp_rep.n_written; ++j) {
+            if (cps[j].type == AIM_CP_ATTRACTOR) continue;
+            double dx = attr_xyz[3 * a + 0] - cps[j].xyz[0];
+            double dy = attr_xyz[3 * a + 1] - cps[j].xyz[1];
+            double dz = attr_xyz[3 * a + 2] - cps[j].xyz[2];
+            double d = sqrt(dx * dx + dy * dy + dz * dz);
+            if (d < nn_sad) nn_sad = d;
+        }
+        if (nn_att < min_att) min_att = nn_att;
+        double u = min_att < 1.0 ? min_att : 1.0;
+        double r = 0.12 * nn_att;
+        double rmax = 0.04 * u, rmin = 0.008 * u;
+        if (r > rmax) r = rmax;
+        if (r < rmin) r = rmin;
+        if (0.1 * nn_sad < r) r = 0.1 * nn_sad;
+        attr_cap[a] = r;
+    }
+    free(cps);
+
+    /* 2. Build shared Gaussian group map for fast log-density basin tracing */
+    int32_t n_terms = resp_wfn->ao_term_off[nao];
+    int32_t *group = calloc((size_t)(n_terms > 0 ? n_terms : 1), sizeof(int32_t));
+    int32_t *lead = calloc((size_t)(n_terms > 0 ? n_terms : 1), sizeof(int32_t));
+    if (!group || !lead) {
+        free(group); free(lead);
+        free(attr_xyz); free(basin_centers); free(attr_cap); free(attr_weight);
+        free(basin_atom); free(basin_Z);
+        free(C_mo); free(C1_occ); free(D1); aim_wfn_destroy(owned_response);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t n_group = 0;
+    for (int32_t i = 0; i < n_terms; ++i) {
+        const aim_prim_term *t = &resp_wfn->terms[i];
+        int32_t k = 0;
+        for (; k < n_group; ++k) {
+            const aim_prim_term *s = &resp_wfn->terms[lead[k]];
+            if (s->alpha == t->alpha && s->center[0] == t->center[0] &&
+                s->center[1] == t->center[1] && s->center[2] == t->center[2]) break;
+        }
+        if (k == n_group) lead[n_group++] = i;
+        group[i] = k;
+    }
+
+    aim_rsp_log_ctx lc0 = {resp_wfn, group, lead, n_group};
+    aim_basin_field bf0;
+    memset(&bf0, 0, sizeof(bf0));
+    aim_int jet_scr = (aim_int)10 * (aim_int)nao + 64;
+    aim_int lnr_scr = (aim_int)4 * (aim_int)nao + (aim_int)n_group + 64;
+    bf0.user = &lc0;
+    bf0.n_scratch = jet_scr > lnr_scr ? jet_scr : lnr_scr;
+    bf0.log_density = aim_rsp_log_density_cb;
+    bf0.log_hessian = aim_rsp_log_hessian_cb;
+    bf0.density = aim_rsp_density_cb;
+    bf0.n_attr = nb;
+    bf0.attr_xyz = attr_xyz;
+    bf0.attr_cap = attr_cap;
+    bf0.attr_weight = attr_weight;
+    bf0.n_center = nb;
+    bf0.center_xyz = basin_centers;
+
+    if (nb > 1) {
+        int32_t cap_rc = aim_basin_fit_capture(&bf0, attr_cap);
+        if (cap_rc < 0) rc = cap_rc;
+    }
+
+    /* 3. Build perturbed wavefunctions (+eta, -eta) for moving-IAS surface tracing */
+    const double eta = 1e-4;
+    size_t occ_sz = (size_t)no * (size_t)nao;
+    double *pert_C = calloc(6u * occ_sz, sizeof(double));
+    double *pert_occ = malloc((size_t)no * sizeof(double));
+    aim_wfn pert_wp[3], pert_wm[3];
+    aim_rsp_log_ctx lcp[3], lcm[3];
+    aim_basin_field bfp[3], bfm[3];
+    if (!pert_C || !pert_occ) rc = AIM_ERR_NOMEM;
+    if (rc == AIM_OK) {
+        for (int32_t i = 0; i < no; ++i) pert_occ[i] = occ_val;
+        for (int b = 0; b < 3; ++b) {
+            double *cp = pert_C + (size_t)(2 * b + 0) * occ_sz;
+            double *cm = pert_C + (size_t)(2 * b + 1) * occ_sz;
+            const double *c1 = C1_occ + (size_t)b * occ_sz;
+            for (int32_t i = 0; i < no; ++i) {
+                double n2 = 0.0;
+                for (int32_t mu = 0; mu < nao; ++mu) {
+                    double v = eta * c1[(size_t)i * (size_t)nao + (size_t)mu];
+                    double ci = C_mo[(size_t)i * (size_t)nao + (size_t)mu];
+                    cp[(size_t)i * (size_t)nao + (size_t)mu] = ci + v;
+                    cm[(size_t)i * (size_t)nao + (size_t)mu] = ci - v;
+                    n2 += v * v;
+                }
+                /* First-order perturbed MOs stay orthogonal to O(eta); normalize cleanly in S metric is O(eta^2) */
+                (void)n2;
+            }
+            pert_wp[b] = *resp_wfn;
+            pert_wp[b].n_no = no;
+            pert_wp[b].no_occ = pert_occ;
+            pert_wp[b].no_C = cp;
+            pert_wm[b] = *resp_wfn;
+            pert_wm[b].n_no = no;
+            pert_wm[b].no_occ = pert_occ;
+            pert_wm[b].no_C = cm;
+            lcp[b] = (aim_rsp_log_ctx){&pert_wp[b], group, lead, n_group};
+            lcm[b] = (aim_rsp_log_ctx){&pert_wm[b], group, lead, n_group};
+            bfp[b] = bf0;
+            bfp[b].user = &lcp[b];
+            bfm[b] = bf0;
+            bfm[b].user = &lcm[b];
+        }
+    }
+
+    /* 4. Multi-center 3D Becke grid cubature for bulk integrals */
+    aim_int tot_pts = (aim_int)nb * (aim_int)n_rad * (aim_int)n_ang;
+    double *rad_x = malloc((size_t)n_rad * sizeof(double));
+    double *rad_w = malloc((size_t)n_rad * sizeof(double));
+    double *mu_x = malloc((size_t)n_mu * sizeof(double));
+    double *mu_w = malloc((size_t)n_mu * sizeof(double));
+    double *ang_d3 = malloc(3u * (size_t)n_ang * sizeof(double));
+    double *ang_w = malloc((size_t)n_ang * sizeof(double));
+    double *pts_xyz = malloc(3u * (size_t)tot_pts * sizeof(double));
+    double *pts_w = malloc((size_t)tot_pts * sizeof(double));
+    double *pts_rho0 = calloc((size_t)tot_pts, sizeof(double));
+    double *pts_rho1 = calloc(3u * (size_t)tot_pts, sizeof(double));
+    int32_t *pts_owner = calloc((size_t)tot_pts, sizeof(int32_t));
+    if (!rad_x || !rad_w || !mu_x || !mu_w || !ang_d3 || !ang_w ||
+        !pts_xyz || !pts_w || !pts_rho0 || !pts_rho1 || !pts_owner) {
+        rc = AIM_ERR_NOMEM;
+    }
+
+    if (rc == AIM_OK) {
+        aim_gauss_legendre(n_rad, rad_x, rad_w);
+        aim_gauss_legendre(n_mu, mu_x, mu_w);
+        for (int32_t im = 0; im < n_mu; ++im) {
+            double cz = mu_x[im];
+            double sz = sqrt(fmax(0.0, 1.0 - cz * cz));
+            double wth = mu_w[im] * (AIM_PI / (double)n_mu);
+            for (int32_t ip = 0; ip < n_phi_grid; ++ip) {
+                double phi = (AIM_TWO_PI * (double)ip) / (double)n_phi_grid;
+                int32_t ia = im * n_phi_grid + ip;
+                ang_d3[3u * (size_t)ia + 0] = sz * cos(phi);
+                ang_d3[3u * (size_t)ia + 1] = sz * sin(phi);
+                ang_d3[3u * (size_t)ia + 2] = cz;
+                ang_w[ia] = wth;
+            }
+        }
+        aim_rsp_elec_grid_job gj = {
+            nb, basin_centers, n_rad, n_ang, rad_x, rad_w, ang_d3, ang_w,
+            &bf0, resp_wfn, nao, no, occ_val, C_mo, C1_occ,
+            pts_xyz, pts_w, pts_rho0, pts_rho1, pts_owner
+        };
+        aim_parallel_for(ctx, tot_pts, aim_rsp_elec_grid_worker, &gj);
+        for (aim_int k = 0; k < tot_pts; ++k) {
+            if (pts_owner[k] < 0 || !isfinite(pts_w[k])) {
+                rc = pts_owner[k] < 0 ? pts_owner[k] : AIM_ERR_NOMEM;
+                break;
+            }
+        }
+    }
+
+    double *N_b = calloc((size_t)nb, sizeof(double));
+    double *dip_b = calloc(3u * (size_t)nb, sizeof(double));
+    double *dN_bulk = calloc(3u * (size_t)nb, sizeof(double));
+    double *dN_ias = calloc(3u * (size_t)nb, sizeof(double));
+    double *a_bulk = calloc(9u * (size_t)nb, sizeof(double));
+    double *a_ias = calloc(9u * (size_t)nb, sizeof(double));
+    double *a_ct = calloc(9u * (size_t)nb, sizeof(double));
+    double *dip_bf = calloc(3u * (size_t)nb, sizeof(double));
+    double *G_mat = calloc((size_t)nb * (size_t)nb, sizeof(double));
+    if (!N_b || !dip_b || !dN_bulk || !dN_ias || !a_bulk || !a_ias || !a_ct || !dip_bf || !G_mat) {
+        rc = AIM_ERR_NOMEM;
+    }
+
+    if (rc == AIM_OK) {
+        for (aim_int k = 0; k < tot_pts; ++k) {
+            double w = pts_w[k];
+            if (w == 0.0) continue;
+            int32_t b = pts_owner[k];
+            const double *pt = pts_xyz + 3u * (size_t)k;
+            const double *rb = basin_centers + 3u * (size_t)b;
+            double dr[3] = {pt[0] - rb[0], pt[1] - rb[1], pt[2] - rb[2]};
+            double rho0 = pts_rho0[k];
+            N_b[b] += w * rho0;
+            for (int i = 0; i < 3; ++i) {
+                dip_b[3u * (size_t)b + (size_t)i] -= w * dr[i] * rho0;
+            }
+            for (int dir = 0; dir < 3; ++dir) {
+                double rho1 = pts_rho1[3u * (size_t)k + (size_t)dir];
+                dN_bulk[3u * (size_t)b + (size_t)dir] += w * rho1;
+                for (int i = 0; i < 3; ++i) {
+                    a_bulk[9u * (size_t)b + 3u * (size_t)i + (size_t)dir] -= w * dr[i] * rho1;
+                }
+            }
+        }
+    }
+
+    /* 5. Exact 2D IAS moving-boundary surface integrals & 2D IAS conductance G_AB */
+    if (rc == AIM_OK && nb > 1) {
+        int32_t max_pairs = nb * (nb - 1) / 2;
+        aim_rsp_ias_pair_task *tasks = calloc((size_t)max_pairs, sizeof(*tasks));
+        if (!tasks) rc = AIM_ERR_NOMEM;
+        int32_t n_pairs = 0;
+        double *scr = malloc((size_t)bf0.n_scratch * sizeof(double));
+        if (!scr) rc = AIM_ERR_NOMEM;
+
+        for (int32_t A = 0; rc == AIM_OK && A < nb; ++A) {
+            for (int32_t B = A + 1; B < nb; ++B) {
+                double vec[3] = {
+                    basin_centers[3 * B + 0] - basin_centers[3 * A + 0],
+                    basin_centers[3 * B + 1] - basin_centers[3 * A + 1],
+                    basin_centers[3 * B + 2] - basin_centers[3 * A + 2]
+                };
+                double dAB = sqrt(vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2]);
+                if (!(dAB > 1e-6 && dAB < 9.0)) continue;
+                aim_rsp_ias_pair_task task;
+                memset(&task, 0, sizeof(task));
+                task.A = A;
+                task.B = B;
+                task.dAB = dAB;
+                for (int c = 0; c < 3; ++c) {
+                    task.mid[c] = 0.5 * (basin_centers[3 * A + c] + basin_centers[3 * B + c]);
+                }
+                aim_rsp_ortho_pair_basis(vec, task.ex, task.ey, task.ez);
+                /* Quick on-axis + inner-ring adjacency check */
+                int adjacent = 0;
+                double dummy_z = 0.0;
+                int dummy_s = 1;
+                if (aim_rsp_ias_cross_bisect(&bf0, task.mid, task.ez, A, B,
+                                             -0.48 * dAB, 0.48 * dAB, &dummy_z, &dummy_s, scr)) {
+                    adjacent = 1;
+                }
+                for (int r = 0; !adjacent && r < 4; ++r) {
+                    double ang = (double)r * (AIM_TWO_PI * 0.25);
+                    double ptest[3] = {
+                        task.mid[0] + 0.30 * (cos(ang) * task.ex[0] + sin(ang) * task.ey[0]),
+                        task.mid[1] + 0.30 * (cos(ang) * task.ex[1] + sin(ang) * task.ey[1]),
+                        task.mid[2] + 0.30 * (cos(ang) * task.ex[2] + sin(ang) * task.ey[2])
+                    };
+                    if (aim_rsp_ias_cross_bisect(&bf0, ptest, task.ez, A, B,
+                                                 -0.48 * dAB, 0.48 * dAB, &dummy_z, &dummy_s, scr)) {
+                        adjacent = 1;
+                    }
+                }
+                if (adjacent) tasks[n_pairs++] = task;
+            }
+        }
+        free(scr);
+
+        if (rc == AIM_OK && n_pairs > 0) {
+            const int32_t nr_ias = 14, np_ias = 16;
+            double ix[14], iw[14];
+            aim_gauss_legendre(nr_ias, ix, iw);
+            aim_int n_slots = (aim_int)n_pairs * (aim_int)nr_ias * (aim_int)np_ias;
+            aim_rsp_ias_pt_slot *slots = calloc((size_t)n_slots, sizeof(*slots));
+            if (!slots) {
+                rc = AIM_ERR_NOMEM;
+            } else {
+                int32_t err_flag = 0;
+                aim_rsp_ias_slot_job sj = {
+                    n_pairs, nr_ias, np_ias, eta, 7.5, ix, iw,
+                    &bf0, bfp, bfm, tasks, slots, &err_flag
+                };
+                aim_parallel_for(ctx, n_slots, aim_rsp_ias_slot_worker, &sj);
+                if (err_flag) rc = AIM_ERR_NOMEM;
+                for (int32_t p = 0; rc == AIM_OK && p < n_pairs; ++p) {
+                    int32_t A = tasks[p].A, B = tasks[p].B;
+                    const double *RA = basin_centers + 3u * (size_t)A;
+                    const double *RB = basin_centers + 3u * (size_t)B;
+                    double Gp = 0.0, dPhi[3] = {0.0}, x0_dPhi[9] = {0.0};
+                    aim_int base_s = (aim_int)p * (aim_int)(nr_ias * np_ias);
+                    for (int32_t s = 0; s < nr_ias * np_ias; ++s) {
+                        const aim_rsp_ias_pt_slot *sl = &slots[base_s + s];
+                        Gp += sl->G;
+                        for (int b = 0; b < 3; ++b) {
+                            dPhi[b] += sl->dPhi[b];
+                            for (int i = 0; i < 3; ++i) x0_dPhi[3 * i + b] += sl->x0_rho_dPhi[3 * i + b];
+                        }
+                    }
+                    G_mat[(size_t)A * (size_t)nb + (size_t)B] = Gp;
+                    G_mat[(size_t)B * (size_t)nb + (size_t)A] = Gp;
+                    for (int b = 0; b < 3; ++b) {
+                        dN_ias[3u * (size_t)A + (size_t)b] += dPhi[b];
+                        dN_ias[3u * (size_t)B + (size_t)b] -= dPhi[b];
+                        for (int i = 0; i < 3; ++i) {
+                            double xm = x0_dPhi[3 * i + b];
+                            a_ias[9u * (size_t)A + 3u * (size_t)i + (size_t)b] -= (xm - RA[i] * dPhi[b]);
+                            a_ias[9u * (size_t)B + 3u * (size_t)i + (size_t)b] += (xm - RB[i] * dPhi[b]);
+                        }
+                    }
+                }
+                free(slots);
+            }
+        }
+        free(tasks);
+    }
+
+    /* 6. Hodge / Kirchhoff Laplacian solves on 2D IAS conductance graph G_AB */
+    if (rc == AIM_OK && nb > 1) {
+        size_t nbb = (size_t)nb * (size_t)nb;
+        double *L_mat = calloc(nbb, sizeof(double));
+        double *L_eval = malloc((size_t)nb * sizeof(double));
+        double *L_evec = malloc(nbb * sizeof(double));
+        double *dq_rhs = malloc((size_t)nb * sizeof(double));
+        double *phi_sol = malloc((size_t)nb * sizeof(double));
+        if (!L_mat || !L_eval || !L_evec || !dq_rhs || !phi_sol) {
+            rc = AIM_ERR_NOMEM;
+        } else {
+            double *G_work = malloc(nbb * sizeof(double));
+            if (!G_work) {
+                rc = AIM_ERR_NOMEM;
+            } else {
+                memcpy(G_work, G_mat, nbb * sizeof(double));
+                for (int32_t a = 0; a < nb; ++a) {
+                    double deg = 0.0;
+                    for (int32_t b = 0; b < nb; ++b) {
+                        if (a != b) deg += G_work[(size_t)a * (size_t)nb + (size_t)b];
+                    }
+                    if (!(deg > 1e-14)) {
+                        for (int32_t b = 0; b < nb; ++b) {
+                            if (a == b) continue;
+                            double dx = basin_centers[3 * a + 0] - basin_centers[3 * b + 0];
+                            double dy = basin_centers[3 * a + 1] - basin_centers[3 * b + 1];
+                            double dz = basin_centers[3 * a + 2] - basin_centers[3 * b + 2];
+                            double w = 1e-10 / fmax(sqrt(dx * dx + dy * dy + dz * dz), 1.0);
+                            G_work[(size_t)a * (size_t)nb + (size_t)b] += w;
+                            G_work[(size_t)b * (size_t)nb + (size_t)a] += w;
+                        }
+                    }
+                }
+                for (int32_t a = 0; a < nb; ++a) {
+                    double deg = 0.0;
+                    for (int32_t b = 0; b < nb; ++b) {
+                        if (a == b) continue;
+                        double w = G_work[(size_t)a * (size_t)nb + (size_t)b];
+                        L_mat[(size_t)a * (size_t)nb + (size_t)b] = -w;
+                        deg += w;
+                    }
+                    L_mat[(size_t)a * (size_t)nb + (size_t)a] = deg;
+                }
+                rc = aim_dsyev(nb, L_mat, L_eval, L_evec);
+                double lmax = rc == AIM_OK ? L_eval[nb - 1] : 0.0;
+                /* Helper loop for channel ch=-1 (static q) and ch=0,1,2 (dq/dE_ch) */
+                for (int ch = -1; ch < 3 && rc == AIM_OK; ++ch) {
+                    double mean_rhs = 0.0;
+                    for (int32_t a = 0; a < nb; ++a) {
+                        double val = (ch < 0)
+                            ? (basin_Z[a] - N_b[a])
+                            : -(dN_bulk[3 * a + ch] + dN_ias[3 * a + ch]);
+                        dq_rhs[a] = val;
+                        mean_rhs += val;
+                    }
+                    mean_rhs /= (double)nb;
+                    for (int32_t a = 0; a < nb; ++a) dq_rhs[a] -= mean_rhs;
+                    memset(phi_sol, 0, (size_t)nb * sizeof(double));
+                    for (int32_t k = 0; k < nb; ++k) {
+                        if (!(L_eval[k] > 1e-13 * lmax)) continue;
+                        double proj = 0.0;
+                        for (int32_t a = 0; a < nb; ++a) proj += L_evec[(size_t)a * (size_t)nb + (size_t)k] * dq_rhs[a];
+                        double fac = proj / L_eval[k];
+                        for (int32_t a = 0; a < nb; ++a) phi_sol[a] += fac * L_evec[(size_t)a * (size_t)nb + (size_t)k];
+                    }
+                    for (int32_t a = 0; a < nb; ++a) {
+                        for (int32_t b = 0; b < nb; ++b) {
+                            if (a == b) continue;
+                            double w = G_work[(size_t)a * (size_t)nb + (size_t)b];
+                            if (!(w > 0.0)) continue;
+                            double f_ab = w * (phi_sol[a] - phi_sol[b]);
+                            for (int i = 0; i < 3; ++i) {
+                                double rel = 0.5 * f_ab * (basin_centers[3 * a + i] - basin_centers[3 * b + i]);
+                                if (ch < 0) dip_bf[3u * (size_t)a + (size_t)i] += rel;
+                                else a_ct[9u * (size_t)a + 3u * (size_t)i + (size_t)ch] += rel;
+                            }
+                        }
+                    }
+                }
+            }
+            free(G_work);
+        }
+        free(L_mat); free(L_eval); free(L_evec); free(dq_rhs); free(phi_sol);
+    }
+
+    if (rc == AIM_OK) {
+        double sum_tot[9] = {0.0}, sum_pol[9] = {0.0}, sum_ct[9] = {0.0}, sum_dq[3] = {0.0};
+        for (int32_t a = 0; a < nb; ++a) {
+            aim_electric_basin_result row;
+            memset(&row, 0, sizeof(row));
+            row.basin_index = a;
+            row.atom_index = basin_atom[a];
+            row.nuclear_charge = basin_Z[a];
+            memcpy(row.center, basin_centers + 3u * (size_t)a, sizeof(row.center));
+            row.N = N_b[a];
+            row.q = basin_Z[a] - N_b[a];
+            for (int i = 0; i < 3; ++i) {
+                row.dipole_pol[i] = dip_b[3u * (size_t)a + (size_t)i];
+                row.dipole_bond_flux[i] = dip_bf[3u * (size_t)a + (size_t)i];
+                row.dN_bulk_dE[i] = dN_bulk[3u * (size_t)a + (size_t)i];
+                row.dN_ias_dE[i] = dN_ias[3u * (size_t)a + (size_t)i];
+                row.dq_dE[i] = -(row.dN_bulk_dE[i] + row.dN_ias_dE[i]);
+                sum_dq[i] += row.dq_dE[i];
+            }
+            for (int k = 0; k < 9; ++k) {
+                row.alpha_bulk[k] = a_bulk[9u * (size_t)a + (size_t)k];
+                row.alpha_ias_surface[k] = a_ias[9u * (size_t)a + (size_t)k];
+                row.alpha_pol[k] = row.alpha_bulk[k] + row.alpha_ias_surface[k];
+                row.alpha_ct_flux[k] = a_ct[9u * (size_t)a + (size_t)k];
+                row.alpha_total[k] = row.alpha_pol[k] + row.alpha_ct_flux[k];
+                sum_pol[k] += row.alpha_pol[k];
+                sum_ct[k] += row.alpha_ct_flux[k];
+                sum_tot[k] += row.alpha_total[k];
+            }
+            row.alpha_iso = (row.alpha_total[0] + row.alpha_total[4] + row.alpha_total[8]) / 3.0;
+            if (basins_out) basins_out[a] = row;
+        }
+        if (ias_conductance_out) {
+            memcpy(ias_conductance_out, G_mat, (size_t)nb * (size_t)nb * sizeof(double));
+        }
+        if (rep_out) {
+            memset(rep_out, 0, sizeof(*rep_out));
+            double z_sum = 0.0;
+            for (int32_t c = 0; c < nat; ++c) z_sum += resp_wfn->atomic_Z[c];
+            rep_out->n_atoms = nat;
+            rep_out->n_basins = nb;
+            rep_out->n_non_nuclear = n_nna;
+            rep_out->net_charge = z_sum - resp_wfn->nelec;
+            memcpy(rep_out->mu_mol_exact, mu_mol, sizeof(mu_mol));
+            memcpy(rep_out->alpha_mol_exact, alpha_mol, sizeof(alpha_mol));
+            rep_out->alpha_iso_mol_exact = (alpha_mol[0] + alpha_mol[4] + alpha_mol[8]) / 3.0;
+            double axx = alpha_mol[0], ayy = alpha_mol[4], azz = alpha_mol[8];
+            double axy = 0.5 * (alpha_mol[1] + alpha_mol[3]);
+            double axz = 0.5 * (alpha_mol[2] + alpha_mol[6]);
+            double ayz = 0.5 * (alpha_mol[5] + alpha_mol[7]);
+            double an2 = 0.5 * ((axx - ayy) * (axx - ayy) + (ayy - azz) * (ayy - azz) +
+                                (azz - axx) * (azz - axx) + 6.0 * (axy * axy + axz * axz + ayz * ayz));
+            rep_out->alpha_aniso_mol_exact = sqrt(fmax(0.0, an2));
+            memcpy(rep_out->alpha_basin_sum, sum_tot, sizeof(sum_tot));
+            memcpy(rep_out->alpha_pol_sum, sum_pol, sizeof(sum_pol));
+            memcpy(rep_out->alpha_ct_flux_sum, sum_ct, sizeof(sum_ct));
+            double err_a = 0.0, err_dq = 0.0;
+            for (int k = 0; k < 9; ++k) err_a += fabs(sum_tot[k] - alpha_mol[k]);
+            for (int i = 0; i < 3; ++i) err_dq += fabs(sum_dq[i]);
+            rep_out->closure_error_alpha = err_a;
+            rep_out->closure_error_charge_deriv = err_dq;
+            rep_out->smallest_rotation_curvature_ha = min_curv;
+            rep_out->n_negative_rotation_curvatures = n_neg;
+        }
+    }
+
+    free(N_b); free(dip_b); free(dN_bulk); free(dN_ias); free(a_bulk); free(a_ias); free(a_ct);
+    free(dip_bf); free(G_mat);
+    free(rad_x); free(rad_w); free(mu_x); free(mu_w); free(ang_d3); free(ang_w);
+    free(pts_xyz); free(pts_w); free(pts_rho0); free(pts_rho1); free(pts_owner);
+    free(pert_C); free(pert_occ);
+    free(group); free(lead);
+    free(attr_xyz); free(basin_centers); free(attr_cap); free(attr_weight);
+    free(basin_atom); free(basin_Z);
+    free(C_mo); free(C1_occ); free(D1);
+    aim_wfn_destroy(owned_response);
+    return rc;
+}
