@@ -1793,7 +1793,8 @@ static int aim_wfx_identity_copy_text(char *destination, size_t capacity, const 
 
 static int aim_wfx_kind_from_token(const char *token)
 {
-    if (strcmp(token, "PRIMARY_ORBITALS") == 0) return AIM_WFX_DEFAULT_ORBITALS;
+    if (strcmp(token, "PRIMARY_ORBITALS") == 0 ||
+        strcmp(token, "DHF") == 0 || strcmp(token, "SCF") == 0) return AIM_WFX_DEFAULT_ORBITALS;
     if (strcmp(token, "CI_UNRELAXED") == 0) return AIM_WFX_CI_UNRELAXED;
     if (strcmp(token, "ZVEC_RELAXED") == 0) return AIM_WFX_ZVEC_RELAXED;
     return 0;

@@ -1552,17 +1552,54 @@ static int32_t aim_wfx_4c_catalog_link(
     const aim_rdm_archive *archive, int64_t state_id, const aim_wfx_state_selector *selector,
     int has_spinor_rdm, aim_rdm_wfx_link *one, aim_rdm_wfx_link *pair)
 {
+    int has_ci_pair = 0;
+    int seen_default = 0, seen_ci = 0, seen_zvec = 0;
+    int best_prio = 4;
+
+    if (!selector) {
+        for (size_t i = 0; i < aim_rdm_archive_wfx_link_count(archive); ++i) {
+            aim_rdm_wfx_link link;
+            if (aim_rdm_archive_wfx_link_info(archive, i, &link) != AIM_OK) return AIM_ERR_PARSE;
+            if (link.state_id == state_id && link.rank == 2 &&
+                strcmp(link.storage, "RDM_BLOCK") == 0 &&
+                aim_wfx_4c_pair_kind_matches(link.density_kind, "CI_UNRELAXED")) {
+                has_ci_pair = 1;
+                break;
+            }
+        }
+    }
+
     for (size_t i = 0; i < aim_rdm_archive_wfx_link_count(archive); ++i) {
         aim_rdm_wfx_link link;
         if (aim_rdm_archive_wfx_link_info(archive, i, &link) != AIM_OK) return AIM_ERR_PARSE;
         if (link.state_id != state_id || link.rank != 1) continue;
         int kind = aim_wfx_4c_kind(link.density_kind);
         if (strcmp(link.density_kind, "TRANSITION") == 0 ||
-            (selector && kind != selector->density_kind)) continue;
+            (selector ? (kind != selector->density_kind) : (kind < 0))) continue;
         if (has_spinor_rdm ? strcmp(link.storage, "RDM_BLOCK") != 0 :
                             strcmp(link.storage, "PRIMARY_ORBITALS") != 0) continue;
-        if (one->wfx_ordinal) return AIM_ERR_PARSE;
-        *one = link;
+        if (selector) {
+            if (one->wfx_ordinal) return AIM_ERR_PARSE;
+            *one = link;
+        } else {
+            int prio = 3;
+            if (kind == AIM_WFX_DEFAULT_ORBITALS) {
+                if (seen_default++) return AIM_ERR_PARSE;
+                prio = 1;
+            } else if (kind == AIM_WFX_ZVEC_RELAXED) {
+                if (seen_zvec++) return AIM_ERR_PARSE;
+                prio = 2;
+            } else if (kind == AIM_WFX_CI_UNRELAXED) {
+                if (seen_ci++) return AIM_ERR_PARSE;
+                prio = has_ci_pair ? 0 : 3;
+            } else {
+                continue;
+            }
+            if (prio < best_prio) {
+                best_prio = prio;
+                *one = link;
+            }
+        }
     }
     if (!one->wfx_ordinal) return AIM_ERR_UNSUPPORTED;
     if (aim_wfx_4c_density_kind_is_relaxed(one->density_kind)) return AIM_OK;

@@ -546,7 +546,8 @@ static int mcp_parse_run_request(const char *args, mcp_run_request *r)
         r->state_selector.native_root_index_base = (int32_t)root_base;
         r->state_selector.symmetry = r->symmetry;
     }
-    if (strcmp(density_kind, "PRIMARY_ORBITALS") == 0)
+    if (strcmp(density_kind, "PRIMARY_ORBITALS") == 0 ||
+        strcmp(density_kind, "DHF") == 0 || strcmp(density_kind, "SCF") == 0)
         r->state_selector.density_kind = AIM_WFX_DEFAULT_ORBITALS;
     else if (strcmp(density_kind, "CI_UNRELAXED") == 0)
         r->state_selector.density_kind = AIM_WFX_CI_UNRELAXED;
