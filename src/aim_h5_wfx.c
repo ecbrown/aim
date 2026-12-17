@@ -2952,7 +2952,7 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
 
     aim_h5_sbuf_printf(sb, "<AIM Results Summary>\n");
     aim_h5_sbuf_printf(sb, "status %s\n", status_str[0] ? status_str : "unknown");
-    aim_h5_sbuf_printf(sb, "engine_version %s\n", ver_str[0] ? ver_str : "0.0.1");
+    aim_h5_sbuf_printf(sb, "engine_version %s\n", ver_str[0] ? ver_str : "0.0.2");
     aim_h5_sbuf_printf(sb, "wall_time_sec");
     aim_h5_emit_f64_tok(sb, wall_s);
     aim_h5_sbuf_printf(sb, "\nhas_topology %d\nhas_basins %d\nhas_iqa %d\nis_four_component %d\nhas_approx_density %d\nhas_traced_paths %d\n",

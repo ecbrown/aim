@@ -1,4 +1,4 @@
-# aim (0.0.1-dev) — Atoms in Molecules
+# aim (0.0.2-dev) — Atoms in Molecules
 
 Eric C. Brown, Ph.D. (`ecbrown`), credited as Eric Brown in the source notices.
 

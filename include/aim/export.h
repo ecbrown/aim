@@ -29,7 +29,7 @@ extern "C" {
 /* Semantic version (mirrors CONVENTIONS.md aim.conventions.v1) */
 #define AIM_VERSION_MAJOR 0
 #define AIM_VERSION_MINOR 0
-#define AIM_VERSION_PATCH 1
+#define AIM_VERSION_PATCH 2
 
 /* Default integer width model: ILP64 (64-bit) by default, with explicit LP64 hosted compatibility. */
 #if defined(AIM_HOSTED_LP64) && !defined(AIM_INT_MODEL_ILP64)

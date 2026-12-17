@@ -18,7 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define AIM_WASM_VER_STR "0.0.1-dev"
+#define AIM_WASM_VER_STR "0.0.2-dev"
 
 #if defined(__wasm__)
 #  define AIM_WASM_EXPORT __attribute__((visibility("default")))

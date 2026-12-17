@@ -11,7 +11,7 @@ if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMA
    AND EXISTS "/usr/bin/clang")
   set(CMAKE_C_COMPILER "/usr/bin/clang" CACHE FILEPATH "C compiler")
 endif()
-project(aim VERSION 0.0.1 LANGUAGES C)
+project(aim VERSION 0.0.2 LANGUAGES C)
 
 # Strictly out-of-source build guard (CONVENTIONS.md Section 1: build products & .nb never in source)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
