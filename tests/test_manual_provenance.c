@@ -51,6 +51,24 @@ int main(int argc, char **argv)
     char *pj = read_text_alloc(prov_json);
     if (!expect(pj != NULL, "load generated/provenance.json (run aim_manual_gen target first)")) return 1;
 
+    /* The public site fetches the full snapshot manifest; its entries include wasm/aim.wasm. */
+    char playground_fp[2048];
+    int playground_n = snprintf(playground_fp, sizeof(playground_fp), "%s/docs/playground.html", src_root);
+    if (playground_n < 0 || (size_t)playground_n >= sizeof(playground_fp)) { free(pj); return 1; }
+    char *playground = read_text_alloc(playground_fp);
+    if (!expect(playground != NULL, "load browser analyzer page")) { free(pj); return 1; }
+    if (!expect(strstr(playground,
+                       "const manifestUrl=external?assetRoot+\"SHA256SUMS\":\"assets/SHA256SUMS\";") != NULL &&
+                strstr(playground,
+                       "fetch(assetRoot+\"wasm/aim.wasm?sha256=\"+match[1],{integrity})") != NULL &&
+                strstr(playground, "fetch(assets+\"assets/SHA256SUMS\")") == NULL,
+                "browser analyzer selects the root manifest for external snapshots and the local manifest for hosted builds")) {
+        free(playground);
+        free(pj);
+        return 1;
+    }
+    free(playground);
+
     /* 1. Verify cryptographic SHA-256 digests of canonical source files match live tree */
     const char *rels[3] = {
         "cmake/aim_qc_programs.cmake",
