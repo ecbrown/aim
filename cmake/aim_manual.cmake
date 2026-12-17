@@ -80,6 +80,7 @@ set(_guides_dir "${_out}/programs")
 set(_prov_json "${_prov_dir}/provenance.json")
 set(_prov_tables "${_prov_dir}/provenance-tables.adoc")
 set(_qc_appendices "${_prov_dir}/qc-appendices.adoc")
+set(_cli_params "${_prov_dir}/cli-parameters.adoc")
 add_executable(aim_manual_gen EXCLUDE_FROM_ALL "${_manual}/aim_manual_gen.c")
 target_link_libraries(aim_manual_gen PRIVATE aim)
 target_include_directories(aim_manual_gen PRIVATE "${_manual}")
@@ -97,12 +98,12 @@ endforeach()
 set(_scenes "${_prov_dir}/h2-scene.svg" "${_prov_dir}/h2o-scene.svg"
             "${_prov_dir}/h2o-scene.u3d" "${_prov_dir}/scenes.js")
 
-foreach(_artifact IN ITEMS provenance.json provenance-tables.adoc qc-appendices.adoc h2-scene.svg
-                           h2o-scene.svg h2o-scene.u3d scenes.js)
+foreach(_artifact IN ITEMS provenance.json provenance-tables.adoc qc-appendices.adoc cli-parameters.adoc
+                           h2-scene.svg h2o-scene.svg h2o-scene.u3d scenes.js)
   list(APPEND _draft_artifacts "${_out}/draft/generated/${_artifact}")
 endforeach()
 add_custom_command(
-  OUTPUT "${_prov_json}" "${_prov_tables}" "${_qc_appendices}"
+  OUTPUT "${_prov_json}" "${_prov_tables}" "${_qc_appendices}" "${_cli_params}"
          ${_guide_sources} ${_scenes}
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${_guides_dir}" "${_prov_dir}"
           "${_out}/draft/programs" "${_out}/draft/generated"
@@ -112,9 +113,10 @@ add_custom_command(
   DEPENDS aim aim_manual_gen "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_qc_programs.cmake"
           "${CMAKE_CURRENT_SOURCE_DIR}/schemas/selectors.json"
           "${CMAKE_CURRENT_SOURCE_DIR}/include/aim.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/params.h"
   COMMENT "Computing live C17 benchmarks, scenes, provenance, & QC appendices/guides"
   VERBATIM)
-add_custom_target(aim_manual_provenance_gen DEPENDS "${_prov_json}" "${_prov_tables}" "${_qc_appendices}")
+add_custom_target(aim_manual_provenance_gen DEPENDS "${_prov_json}" "${_prov_tables}" "${_qc_appendices}" "${_cli_params}")
 set(_source_manifest "${_prov_dir}/source-sha256.txt")
 set(_source_note "${_prov_dir}/source-provenance.adoc")
 set(_artifact_script "${CMAKE_CURRENT_LIST_DIR}/aim_manual_artifacts.cmake")
@@ -243,7 +245,7 @@ set(_example "${_manual}/examples/critical_points.c")
 set(_example_jet "${_manual}/examples/density_jet.c")
 set(_manual_sources "${_manual}/index.adoc" "${_manual}/first-principles.adoc"
     "${_manual}/aim-tests.adoc" "${_test_inventory_adoc}" "${_neo_table}" "${_series_table}"
-    "${_prov_tables}" "${_qc_appendices}")
+    "${_prov_tables}" "${_qc_appendices}" "${_cli_params}")
 if(AIM_HDF5_FOUND)
   set(_quickstart_dir "${_out}/quickstart-water")
   set(_quickstart_input "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfx")
@@ -327,6 +329,7 @@ add_custom_command(
           --attribute "aim-neo-comparison=${_neo_table}"
           --attribute "aim-series-table=${_series_table}"
           --attribute "aim-qc-appendices=${_qc_appendices}"
+          --attribute "aim-cli-parameters=${_cli_params}"
           ${_intro_graph_attribute_option} ${_test_graph_attribute_option} ${_quickstart_attribute}
           --out-file "${_docbook}.unchecked" "${_manual}/index.adoc"
   COMMAND "$<TARGET_FILE:aim_check_equations>" "${_docbook}.unchecked"

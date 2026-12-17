@@ -580,6 +580,10 @@ Use `aim_list_states` to discover the state identities, spin and symmetry labels
 
 Use `aim run --selector f_of_rho` to export the increasing scalar density descriptor while retaining the raw-density gradient partition. `--diagnostic noether_current` requests current components and IAS flux. `--diagnostic ehrenfest_force` requests the instantaneous kinetic stress contribution to the regional force where the state supplies the required derivatives. The AIM-H5 `/aim/diagnostics` group carries available values and identifies missing input. An explicitly stationary surface has zero normal velocity. To evaluate a moving-surface flux, supply the vertex velocities to the surface diagnostic API.
 
+==== Adjustable runtime parameters
+
+All adjustable solver, surface, DF, crystal, FCI, ETO, and precision-ion tolerances and buffer limits are validated centrally with closed/open physical bounds. Run `aim params`, `aim params --domain <dom>`, or `aim params --json` to inspect live defaults, bounds, and tuning notes; pass options via typed `--<flag> <value>` arguments, `-P <key>=<value>`, or `--param <key>=<value>`; and inspect persisted overrides in `/aim/parameters`. See <<app-cli-parameters,the adjustable parameter appendix>> for the complete catalog.
+
 [[sec-manual-build]]
 === Build, Provenance Gate, & Maintenance
 
@@ -637,4 +641,8 @@ include::aim-tests.adoc[]
 
 ifdef::aim-qc-appendices[]
 include::{aim-qc-appendices}[]
+endif::[]
+
+ifdef::aim-cli-parameters[]
+include::{aim-cli-parameters}[]
 endif::[]

@@ -95,6 +95,8 @@ int main(int argc, char **argv)
     if (!expect(strstr(pj, needle) != NULL, "n_selectors matches live aim_selector_count()")) { free(pj); return 1; }
     snprintf(needle, sizeof(needle), "\"n_int_operators\": %d,", (int)aim_ints_operator_count());
     if (!expect(strstr(pj, needle) != NULL, "n_int_operators matches live aim_ints_operator_count()")) { free(pj); return 1; }
+    snprintf(needle, sizeof(needle), "\"n_parameters\": %d,", (int)aim_param_count());
+    if (!expect(strstr(pj, needle) != NULL, "n_parameters matches live aim_param_count()")) { free(pj); return 1; }
 
     /* 3. Recompute live H2 sum_N benchmark and confirm provenance.json is up to date */
     const char *p_sum = strstr(pj, "\"h2_sum_N\":");

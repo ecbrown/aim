@@ -52,6 +52,15 @@ static void check_status(const char *name, int32_t status)
     }
 }
 
+static void fputs_adoc_cell(FILE *fp, const char *s)
+{
+    if (!s) return;
+    for (const char *c = s; *c; ++c) {
+        if (*c == '|') fputc('\\', fp);
+        fputc(*c, fp);
+    }
+}
+
 static void close_output(FILE *fp, const char *path)
 {
     int failed = ferror(fp);
@@ -2464,6 +2473,7 @@ int main(int argc, char **argv)
                 "  \"n_qc_programs\": %d,\n"
                 "  \"n_selectors\": %d,\n"
                 "  \"n_int_operators\": %d,\n"
+                "  \"n_parameters\": %d,\n"
                 "  \"live_benchmarks\": {\n"
                 "    \"h2_e_scf_au\": %.10f,\n"
                 "    \"h2_sum_N\": %.8f,\n"
@@ -2484,7 +2494,7 @@ int main(int argc, char **argv)
                 "}\n",
             aim_version_major(), aim_version_minor(), aim_version_patch(),
             sha_qc, sha_sel, sha_hdr,
-            n_progs, (int)aim_selector_count(), (int)aim_ints_operator_count(),
+            n_progs, (int)aim_selector_count(), (int)aim_ints_operator_count(), (int)aim_param_count(),
             e_h2_scf, drep_h2.sum_N, (int)rep_h2.euler,
             e_h2o_scf, (int)rep_h2o.n_found, (int)rep_h2o.euler, (int)gas_h2o.n_gas2_orb,
             h2o_mag_rep.chi_iso_mol_au, h2o_mag_rep.keith_local_fraction,
@@ -2554,6 +2564,93 @@ int main(int argc, char **argv)
     }
     fprintf(ft, "|===\n");
     close_output(ft, pt_path);
+
+    /* Write generated/cli-parameters.adoc across every live parameter domain. */
+    {
+        char cp_path[2048];
+        snprintf(cp_path, sizeof(cp_path), "%s/cli-parameters.adoc", gen_dir);
+        FILE *fpar = fopen(cp_path, "wb");
+        if (!fpar) return 1;
+        int32_t n_params = aim_param_count();
+        const char *domains[64];
+        int n_dom = 0;
+        for (int32_t i = 0; i < n_params; ++i) {
+            aim_param_spec sp;
+            check_status("aim_param_get_spec", aim_param_get_spec(i, &sp));
+            int seen = 0;
+            for (int d = 0; d < n_dom; ++d) {
+                if (strcmp(domains[d], sp.domain) == 0) { seen = 1; break; }
+            }
+            if (!seen && n_dom < 64) domains[n_dom++] = sp.domain;
+        }
+        fprintf(fpar, "[[app-cli-parameters]]\n"
+                      "[appendix]\n"
+                      "== Adjustable CLI and context parameters\n\n"
+                      "Every CLI flag, key, type, default, interval bound, unit, and tuning note below is generated "
+                      "directly from `libaim` (`aim_param_count() == %d` parameters across `%d` domains, "
+                      "provenance SHA-256 `%s`). Pass options via typed `--<flag> <value>` flags, "
+                      "`--param <key>=<value>`, or `-P <key>=<value>`, set them from C17 via "
+                      "`aim_ctx_set_param_*`, inspect live definitions with `aim params [--domain <dom>] [--json]`, "
+                      "and replay persisted runs from `.aimh5` (`/aim/parameters`).\n\n",
+                (int)n_params, n_dom, sha_hdr);
+
+        for (int d = 0; d < n_dom; ++d) {
+            fprintf(fpar, "[[app-params-%s]]\n"
+                          "=== Domain `%s`\n\n"
+                          "[cols=\"2,1,1,2,1,4\",options=\"header\"]\n"
+                          "|===\n"
+                          "| Key / CLI Flag | Type | Default | Bounds / Choices | Units | Summary & Tuning Guidance\n",
+                    domains[d], domains[d]);
+            for (int32_t i = 0; i < n_params; ++i) {
+                aim_param_spec sp;
+                check_status("aim_param_get_spec", aim_param_get_spec(i, &sp));
+                if (strcmp(sp.domain, domains[d]) != 0) continue;
+
+                const char *tname = "unknown";
+                if (sp.type == AIM_PARAM_INT64) tname = "int64";
+                else if (sp.type == AIM_PARAM_REAL) tname = "real";
+                else if (sp.type == AIM_PARAM_BOOL) tname = "bool";
+                else if (sp.type == AIM_PARAM_ENUM) tname = "enum";
+
+                char bbuf[512];
+                if (sp.type == AIM_PARAM_BOOL || sp.type == AIM_PARAM_ENUM) {
+                    snprintf(bbuf, sizeof(bbuf), "%s", sp.enum_choices ? sp.enum_choices : "");
+                } else if (sp.type == AIM_PARAM_INT64) {
+                    snprintf(bbuf, sizeof(bbuf), "%s%c%lld, %lld%c",
+                             (sp.bound_flags & AIM_PARAM_ZERO_AUTO) ? "0 (auto) or " : "",
+                             (sp.bound_flags & AIM_PARAM_MIN_OPEN) ? '(' : '[',
+                             (long long)sp.min_i64,
+                             (long long)sp.max_i64,
+                             (sp.bound_flags & AIM_PARAM_MAX_OPEN) ? ')' : ']');
+                } else {
+                    snprintf(bbuf, sizeof(bbuf), "%s%c%.15g, %.15g%c",
+                             (sp.bound_flags & AIM_PARAM_ZERO_AUTO) ? "0 (auto) or " : "",
+                             (sp.bound_flags & AIM_PARAM_MIN_OPEN) ? '(' : '[',
+                             sp.min_f64,
+                             sp.max_f64,
+                             (sp.bound_flags & AIM_PARAM_MAX_OPEN) ? ')' : ']');
+                }
+
+                fprintf(fpar, "| `");
+                fputs_adoc_cell(fpar, sp.key);
+                fprintf(fpar, "` +\n`");
+                fputs_adoc_cell(fpar, sp.cli_flag);
+                fprintf(fpar, "` | `%s` | `", tname);
+                fputs_adoc_cell(fpar, sp.default_str ? sp.default_str : "");
+                fprintf(fpar, "` | `");
+                fputs_adoc_cell(fpar, bbuf);
+                fprintf(fpar, "` | `");
+                fputs_adoc_cell(fpar, sp.units ? sp.units : "");
+                fprintf(fpar, "` | *");
+                fputs_adoc_cell(fpar, sp.summary ? sp.summary : "");
+                fprintf(fpar, "* — ");
+                fputs_adoc_cell(fpar, sp.advice ? sp.advice : "");
+                fputc('\n', fpar);
+            }
+            fprintf(fpar, "|===\n\n");
+        }
+        close_output(fpar, cp_path);
+    }
 
     /* Write the registry appendix and each standalone guide. */
     char qa_path[2048];
@@ -2655,6 +2752,7 @@ int main(int argc, char **argv)
     if (verify) {
         const char *files[] = {
             "generated/provenance.json", "generated/provenance-tables.adoc",
+            "generated/cli-parameters.adoc",
             "generated/qc-appendices.adoc", "generated/h2-scene.svg",
             "generated/h2o-scene.svg", "generated/h2o-scene.u3d", "generated/scenes.js"
         };

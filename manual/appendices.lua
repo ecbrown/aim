@@ -3,7 +3,8 @@
 local appendix_ids = {
   ["app-aim-benchmarks"] = true,
   ["appendix-aim-tests"] = true,
-  ["app-qc-hosts"] = true
+  ["app-qc-hosts"] = true,
+  ["app-cli-parameters"] = true
 }
 
 function Pandoc(doc)
