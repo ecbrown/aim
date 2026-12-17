@@ -99,16 +99,19 @@ static int set_pseudo_charge_metadata(
 {
     if (!path || !valence_charges || n_species == 0 || n_species > 2) return 0;
     hid_t file = H5Fopen(path, H5F_ACC_RDWR, H5P_DEFAULT);
-    hid_t fields = file >= 0 ? H5Gopen2(file, "fields", H5P_DEFAULT) : -1;
+    hid_t fields = (file >= 0 && H5Lexists(file, "fields", H5P_DEFAULT) > 0)
+        ? H5Gopen2(file, "fields", H5P_DEFAULT)
+        : (file >= 0 ? H5Gcreate2(file, "fields", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT) : -1);
     hid_t geometry = file >= 0 ? H5Gopen2(file, "geometry", H5P_DEFAULT) : -1;
-    hid_t basis = file >= 0 ? H5Gopen2(file, "basis", H5P_DEFAULT) : -1;
-    hid_t metadata = file >= 0 ? H5Gopen2(file, "metadata", H5P_DEFAULT) : -1;
-    if (metadata < 0 && file >= 0)
-        metadata = H5Gcreate2(file, "metadata", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
-    if (basis < 0 && file >= 0) basis = H5Gcreate2(file, "basis", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
-    hid_t species = basis >= 0 ? H5Gopen2(basis, "upf_species", H5P_DEFAULT) : -1;
-    if (species < 0 && basis >= 0)
-        species = H5Gcreate2(basis, "upf_species", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+    hid_t basis = (file >= 0 && H5Lexists(file, "basis", H5P_DEFAULT) > 0)
+        ? H5Gopen2(file, "basis", H5P_DEFAULT)
+        : (file >= 0 ? H5Gcreate2(file, "basis", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT) : -1);
+    hid_t metadata = (file >= 0 && H5Lexists(file, "metadata", H5P_DEFAULT) > 0)
+        ? H5Gopen2(file, "metadata", H5P_DEFAULT)
+        : (file >= 0 ? H5Gcreate2(file, "metadata", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT) : -1);
+    hid_t species = (basis >= 0 && H5Lexists(basis, "upf_species", H5P_DEFAULT) > 0)
+        ? H5Gopen2(basis, "upf_species", H5P_DEFAULT)
+        : (basis >= 0 ? H5Gcreate2(basis, "upf_species", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT) : -1);
     const double atomic_numbers[2] = {1.0, 1.0};
     char symbols[2][16] = {{0}};
     (void)snprintf(symbols[0], sizeof(symbols[0]), "H");
