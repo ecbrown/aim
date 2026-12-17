@@ -28,7 +28,7 @@
 extern "C" {
 #endif
 
-#define AIM_FCI_MAX_ROOTS 16
+#define AIM_FCI_MAX_ROOTS 1024
 
 enum aim_fci_relativistic_model {
     AIM_FCI_REL_NONE = 0,
@@ -60,10 +60,11 @@ typedef struct aim_fci_result {
     int32_t n_beta;
     int32_t n_det;
     int32_t n_roots;
+    int32_t roots_cap;
     int32_t n_quantum_nuclei;
     double  total_mass_me;
     double  net_charge_au;
-    double  energies_ha[AIM_FCI_MAX_ROOTS];
+    double *energies_ha;           /* owned [roots_cap] state energies, hartree */
     double  nuclear_repulsion_ha;
     double  electronic_kinetic_ha;
     double  nuclear_kinetic_ha;
@@ -79,7 +80,7 @@ typedef struct aim_fci_result {
     double  alpha_sos_au[9];
     double  transition_dipole_01_au[3];
     double  cusp_slope_ratio;      /* measured -(1 / 2 rho) d rho / dr|_{r->0.005} / Z_A */
-    aim_wfn *root_wfn[AIM_FCI_MAX_ROOTS]; /* electronic charge marginals; RKB_LL supplies ground-state large components */ /* electronic roots; NEO exports the ground-state marginal */
+    aim_wfn **root_wfn;            /* owned [roots_cap] electronic charge marginals; RKB_LL supplies ground-state large components */
     aim_mc_state *mc_state;        /* ground-state marginal species, available for NR and full DCG NEO-FCI */
     double *transition_rdm_01_ao;  /* owned [nao*nao] spin-summed real <0|a† a|1> in the AO basis */
 } aim_fci_result;

@@ -261,24 +261,29 @@ int main(void)
     aim_wfn *w_bz = aim_wfn_from_geometry(ctx, 12, z6, x6, 0, 0, &e6);
     if (!expect(w_bz != NULL, "benzene D6h RHF")) return 1;
 
-    aim_ring_aromaticity r_bz[4];
+    aim_ring_aromaticity r_bz[4] = {0};
     int32_t nr_bz = 0;
     if (!expect(aim_compute_aromaticity(ctx, w_bz, 10, 14, 4, r_bz, &nr_bz) == AIM_OK && nr_bz == 1,
                 "detect single 6-ring in benzene")) {
+        aim_ring_aromaticity_free(4, r_bz);
         return 1;
     }
     if (!expect(r_bz[0].n_members == 6 && r_bz[0].I_ring > 1e-3 && r_bz[0].I_ring_norm > 0.30 &&
                 r_bz[0].PDI > 0.04 && r_bz[0].E_arom_total < -0.01,
                 "benzene strongly Hückel aromatic with E_arom_total < 0")) {
+        aim_ring_aromaticity_free(4, r_bz);
         return 1;
     }
     for (int p = 0; p < 6; ++p) {
         if (!expect(fabs(r_bz[0].per_atom_weight[p] - (1.0 / 6.0)) < 2e-2 &&
                     fabs(r_bz[0].per_atom_eta_eq[p] - 1.0) < 2e-2,
                     "benzene symmetry gives equal 1/6 atomic aromaticity shares")) {
+            aim_ring_aromaticity_free(4, r_bz);
             return 1;
         }
     }
+    const double bz_e_arom_abs = fabs(r_bz[0].E_arom_total);
+    aim_ring_aromaticity_free(4, r_bz);
     aim_wfn_destroy(w_bz);
 
     /* [4]annulene D2h */
@@ -287,13 +292,15 @@ int main(void)
     double e4 = 0.0;
     aim_wfn *w_c4 = aim_wfn_from_geometry(ctx, 8, z4, x4, 0, 0, &e4);
     if (!expect(w_c4 != NULL, "[4]annulene D2h RHF")) return 1;
-    aim_ring_aromaticity r_c4[4];
+    aim_ring_aromaticity r_c4[4] = {0};
     int32_t nr_c4 = 0;
     if (!expect(aim_compute_aromaticity(ctx, w_c4, 10, 14, 4, r_c4, &nr_c4) == AIM_OK && nr_c4 == 1 &&
-                r_c4[0].n_members == 4 && fabs(r_c4[0].E_arom_total) < 0.7 * fabs(r_bz[0].E_arom_total),
+                r_c4[0].n_members == 4 && fabs(r_c4[0].E_arom_total) < 0.7 * bz_e_arom_abs,
                 "[4]annulene aromaticity sharply suppressed relative to benzene")) {
+        aim_ring_aromaticity_free(4, r_c4);
         return 1;
     }
+    aim_ring_aromaticity_free(4, r_c4);
     aim_wfn_destroy(w_c4);
 
     /* Heterocyclic pyridine C5H5N (remove H at N index 0 -> 11 atoms) */
@@ -310,14 +317,44 @@ int main(void)
     double e_pyr = 0.0;
     aim_wfn *w_pyr = aim_wfn_from_geometry(ctx, 11, z_pyr, x_pyr, 0, 0, &e_pyr);
     if (!expect(w_pyr != NULL, "pyridine C5H5N RHF")) return 1;
-    aim_ring_aromaticity r_pyr[4];
+    aim_ring_aromaticity r_pyr[4] = {0};
     int32_t nr_pyr = 0;
     if (!expect(aim_compute_aromaticity(ctx, w_pyr, 10, 14, 4, r_pyr, &nr_pyr) == AIM_OK && nr_pyr == 1 &&
                 r_pyr[0].n_members == 6 && r_pyr[0].E_arom_total < -0.01,
                 "pyridine 6-ring energy-tied aromaticity resolved")) {
+        aim_ring_aromaticity_free(4, r_pyr);
         return 1;
     }
+    aim_ring_aromaticity_free(4, r_pyr);
     aim_wfn_destroy(w_pyr);
+
+    /* Dynamic >12 ring support via obs.max_ring_size: [14]annulene D14h (28 atoms) */
+    double z14[28], x14[84];
+    build_ring_annulene(14, 0, 2.636, 2.636, 0.0, 2.05, z14, x14);
+    double e14 = 0.0;
+    aim_wfn *w_14 = aim_wfn_from_geometry(ctx, 28, z14, x14, 0, 0, &e14);
+    if (!expect(w_14 != NULL, "[14]annulene D14h RHF")) return 1;
+    aim_ring_aromaticity r14[4] = {0};
+    int32_t nr_14 = 0;
+    if (!expect(aim_compute_aromaticity(ctx, w_14, 6, 14, 4, r14, &nr_14) == AIM_ERR_CONVERGE,
+                "[14]annulene exceeds default obs.max_ring_size=12")) {
+        aim_ring_aromaticity_free(4, r14);
+        aim_wfn_destroy(w_14);
+        return 1;
+    }
+    aim_ring_aromaticity_free(4, r14);
+    if (!expect(aim_ctx_set_param_i64(ctx, "obs.max_ring_size", 16) == AIM_OK,
+                "raise obs.max_ring_size to 16") ||
+        !expect(aim_compute_aromaticity(ctx, w_14, 6, 14, 4, r14, &nr_14) == AIM_OK &&
+                nr_14 == 1 && r14[0].n_members == 14 && r14[0].member_cap == 14 &&
+                r14[0].I_ring_norm > 0.1 && r14[0].E_arom_total < -0.01,
+                "[14]annulene 14-member ring resolved dynamically")) {
+        aim_ring_aromaticity_free(4, r14);
+        aim_wfn_destroy(w_14);
+        return 1;
+    }
+    aim_ring_aromaticity_free(4, r14);
+    aim_wfn_destroy(w_14);
 
     aim_ctx_destroy(ctx);
     printf("PASS: Observatory (stress/Ehrenfest/ELF/DORI/ESP), AOM sum rules, and [n]annulene + pyridine aromaticity verified.\n");

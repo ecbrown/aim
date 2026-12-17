@@ -157,7 +157,12 @@ int32_t aim_select_gasscf_active_space(
         return AIM_ERR_NOMEM;
     }
 
-    rc = aim_compute_aom_localization(ctx, &full, nat, NULL, 28, 98, aom_res, aom_full, del_full, NULL);
+    int32_t gas_radial = aim_ctx_param_is_set_key(ctx, "obs.aom_radial")
+        ? (int32_t)aim_ctx_param_i64_or(ctx, "obs.aom_radial", 28) : 28;
+    int32_t gas_lebedev = aim_ctx_param_is_set_key(ctx, "obs.aom_lebedev")
+        ? (int32_t)aim_ctx_param_i64_or(ctx, "obs.aom_lebedev", 98) : 98;
+    rc = aim_compute_aom_localization(ctx, &full, nat, NULL, gas_radial, gas_lebedev,
+                                      aom_res, aom_full, del_full, NULL);
 
     aim_gasscf_orbital_entry *entries = (aim_gasscf_orbital_entry *)calloc((size_t)n_orb, sizeof(aim_gasscf_orbital_entry));
     double *scores = (double *)calloc((size_t)n_orb, sizeof(double));
@@ -209,8 +214,13 @@ int32_t aim_select_gasscf_active_space(
             scores[i] = w_norm + 0.55 * ent + 0.35 * frac;
         }
 
-        int32_t budget = (max_active_orb > 0 && max_active_orb <= n_orb) ? max_active_orb
-                       : ((n_orb >= 6) ? 6 : n_orb);
+        int use_cut = aim_ctx_param_is_set_key(ctx, "obs.gasscf_cutoff");
+        double loc_cutoff = use_cut ? aim_ctx_param_f64_or(ctx, "obs.gasscf_cutoff", 0.20) : 0.0;
+        int32_t eff_max_active = (max_active_orb > 0) ? max_active_orb
+            : (aim_ctx_param_is_set_key(ctx, "obs.gasscf_max_active")
+               ? (int32_t)aim_ctx_param_i64_or(ctx, "obs.gasscf_max_active", 6) : 0);
+        int32_t budget = (eff_max_active > 0 && eff_max_active <= n_orb) ? eff_max_active
+                       : ((eff_max_active > n_orb) ? n_orb : ((n_orb >= 6) ? 6 : n_orb));
         int32_t occ_budget = (budget + 1) / 2;
         int32_t virt_budget = budget - occ_budget;
 
@@ -220,9 +230,19 @@ int32_t aim_select_gasscf_active_space(
             double bval = -1.0;
             for (int32_t i = 0; i < n_orb; ++i) {
                 if (entries[i].occupation > 1e-3 && entries[i].gas_space == AIM_GAS_INACTIVE_CORE &&
+                    (!use_cut || entries[i].target_basin_weight >= loc_cutoff) &&
                     scores[i] > bval) {
                     bval = scores[i];
                     best = i;
+                }
+            }
+            if (best < 0 && use_cut) {
+                for (int32_t i = 0; i < n_orb; ++i) {
+                    if (entries[i].occupation > 1e-3 && entries[i].gas_space == AIM_GAS_INACTIVE_CORE &&
+                        scores[i] > bval) {
+                        bval = scores[i];
+                        best = i;
+                    }
                 }
             }
             if (best < 0) break;
@@ -235,9 +255,19 @@ int32_t aim_select_gasscf_active_space(
             double bval = -1.0;
             for (int32_t i = 0; i < n_orb; ++i) {
                 if (entries[i].occupation <= 1e-3 && entries[i].gas_space == AIM_GAS_SECONDARY_VIRT &&
+                    (!use_cut || entries[i].target_basin_weight >= loc_cutoff) &&
                     scores[i] > bval) {
                     bval = scores[i];
                     best = i;
+                }
+            }
+            if (best < 0 && use_cut) {
+                for (int32_t i = 0; i < n_orb; ++i) {
+                    if (entries[i].occupation <= 1e-3 && entries[i].gas_space == AIM_GAS_SECONDARY_VIRT &&
+                        scores[i] > bval) {
+                        bval = scores[i];
+                        best = i;
+                    }
                 }
             }
             if (best < 0) break;

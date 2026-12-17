@@ -552,22 +552,22 @@ static const aim_param_spec aim_param_registry[] = {
     /* ion (nonadiabatic 3-body H2+ / HD+ QED precision) */
     AIM_PARAM_INT("ion.nr_grid", "--ion-nr-grid", "ion",
                   AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
-                  48, 8, 256, "48", "points",
+                  38, 24, 64, "38", "points",
                   "Internuclear R quadrature/grid nodes in nonadiabatic H2+/HD+ QED solver",
                   "Controls vibrational coordinate resolution for finite-mass rovibrational eigenstates and transition frequencies."),
     AIM_PARAM_INT("ion.np_u", "--ion-np-u", "ion",
                   AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
-                  18, 4, 64, "18", "points",
+                  14, 10, 20, "14", "points",
                   "Prolate-spheroidal radial quadrature order in 3-body QED expectation values",
                   "Dynamically governs electronic coordinate quadrature accuracy around the two Coulomb centers."),
     AIM_PARAM_INT("ion.np_th", "--ion-np-th", "ion",
                   AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
-                  16, 4, 64, "16", "points",
+                  10, 8, 16, "10", "points",
                   "Angular quadrature order in 3-body H2+/HD+ precision basin expectation values",
                   "Controls angular resolution near the curved mass-conormal isotopic zero-flux surface in HD+."),
     AIM_PARAM_FLT("ion.ias_tol", "--ion-ias-tol", "ion",
                   AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
-                  1e-12, 1e-15, 1e-4, "1e-12", "bohr",
+                  1e-11, 1e-14, 1e-4, "1e-11", "bohr",
                   "Bisection/root tolerance on mass-conormal zero-flux surfaces in 3-body ions",
                   "Ensures sub-picobohr precision on z_BCP and isotopic polarization shifts in HD+.")
 };
@@ -614,9 +614,17 @@ static int aim_param_match_enum(const char *choices, const char *tok, size_t tok
     while (*p) {
         const char *bar = strchr(p, '|');
         size_t len = bar ? (size_t)(bar - p) : strlen(p);
-        if (len == tok_len && strncmp(p, tok, len) == 0) {
-            if (idx_out) *idx_out = idx;
-            return 1;
+        if (len == tok_len) {
+            size_t k = 0;
+            while (k < len &&
+                   aim_param_tolower_ascii((unsigned char)p[k]) ==
+                   aim_param_tolower_ascii((unsigned char)tok[k])) {
+                ++k;
+            }
+            if (k == len) {
+                if (idx_out) *idx_out = idx;
+                return 1;
+            }
         }
         if (!bar) break;
         p = bar + 1;
@@ -792,6 +800,10 @@ int32_t aim_ctx_reset_params(aim_ctx *ctx)
         ctx->params[i].f64 = sp->default_f64;
         ctx->params[i].is_set = 0u;
     }
+    ctx->df_mode = AIM_DF_MODE_EXACT;
+    ctx->df_mode_explicit = 0;
+    ctx->has_df_options = 0;
+    aim_gaussian_df_options_default(&ctx->df_options);
     return AIM_OK;
 }
 

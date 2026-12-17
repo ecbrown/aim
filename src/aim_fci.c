@@ -725,12 +725,37 @@ void aim_fci_config_default(aim_fci_config *cfg)
     cfg->finite_nucleus = 1;
 }
 
+static int32_t aim_fci_alloc_roots(aim_fci_result *out, int32_t nr)
+{
+    if (!out || nr < 0 || nr > AIM_FCI_MAX_ROOTS) return AIM_ERR_ARG;
+    free(out->energies_ha);
+    free(out->root_wfn);
+    out->energies_ha = (nr > 0) ? (double *)calloc((size_t)nr, sizeof(double)) : NULL;
+    out->root_wfn = (nr > 0) ? (aim_wfn **)calloc((size_t)nr, sizeof(aim_wfn *)) : NULL;
+    if (nr > 0 && (!out->energies_ha || !out->root_wfn)) {
+        free(out->energies_ha);
+        free(out->root_wfn);
+        out->energies_ha = NULL;
+        out->root_wfn = NULL;
+        out->roots_cap = 0;
+        out->n_roots = 0;
+        return AIM_ERR_NOMEM;
+    }
+    out->roots_cap = nr;
+    out->n_roots = nr;
+    return AIM_OK;
+}
+
 void aim_fci_result_free(aim_fci_result *res)
 {
     if (!res) return;
-    for (int32_t r = 0; r < AIM_FCI_MAX_ROOTS; ++r) {
-        if (res->root_wfn[r]) aim_wfn_destroy(res->root_wfn[r]);
+    if (res->root_wfn) {
+        for (int32_t r = 0; r < res->roots_cap; ++r) {
+            if (res->root_wfn[r]) aim_wfn_destroy(res->root_wfn[r]);
+        }
+        free(res->root_wfn);
     }
+    free(res->energies_ha);
     if (res->mc_state) aim_mc_state_destroy(res->mc_state);
     free(res->transition_rdm_01_ao);
     memset(res, 0, sizeof(*res));
@@ -1160,7 +1185,8 @@ static int32_t aim_run_neo_fci_internal(
         out->nuclear_repulsion_ha = V_nn_cl;
         int32_t nr = (cfg->n_roots > 0 && cfg->n_roots <= AIM_FCI_MAX_ROOTS) ? cfg->n_roots : 1;
         if (nr > dim) nr = dim;
-        out->n_roots = nr;
+        rc = aim_fci_alloc_roots(out, nr);
+        if (rc != AIM_OK) goto free_ci;
         for (int32_t r = 0; r < nr; ++r) out->energies_ha[r] = ev[r] + V_nn_cl + class_field;
 
         /* Ground-state properties: <T_e>, <T_nuc>, dipole, traced-out 1-RDMs & alpha_SOS */
@@ -1412,7 +1438,24 @@ int32_t aim_run_fci(
     if (n_atoms <= 0 || !nuclear_charges || !atom_xyz_bohr || !out) return AIM_ERR_ARG;
     aim_fci_config cfg;
     if (cfg_in) cfg = *cfg_in;
-    else aim_fci_config_default(&cfg);
+    else {
+        aim_fci_config_default(&cfg);
+        if (ctx) {
+            if (aim_ctx_param_is_set_key(ctx, "fci.charge"))
+                cfg.net_charge = (int32_t)aim_ctx_param_i64_or(ctx, "fci.charge", cfg.net_charge);
+            if (aim_ctx_param_is_set_key(ctx, "fci.multiplicity"))
+                cfg.multiplicity = (int32_t)aim_ctx_param_i64_or(ctx, "fci.multiplicity", cfg.multiplicity);
+            if (aim_ctx_param_is_set_key(ctx, "fci.n_roots"))
+                cfg.n_roots = (int32_t)aim_ctx_param_i64_or(ctx, "fci.n_roots", cfg.n_roots);
+            if (aim_ctx_param_is_set_key(ctx, "fci.c_au"))
+                cfg.c_au = aim_ctx_param_f64_or(ctx, "fci.c_au", cfg.c_au);
+            if (aim_ctx_param_is_set_key(ctx, "fci.finite_nucleus"))
+                cfg.finite_nucleus = (aim_ctx_param_i64_or(ctx, "fci.finite_nucleus", cfg.finite_nucleus) != 0);
+        }
+    }
+    if (ctx && cfg.n_roots <= 0 && aim_ctx_param_is_set_key(ctx, "fci.n_roots")) {
+        cfg.n_roots = (int32_t)aim_ctx_param_i64_or(ctx, "fci.n_roots", 1);
+    }
 
     memset(out, 0, sizeof(*out));
     out->two_rdm_energy_err_ha = NAN;
@@ -1773,7 +1816,10 @@ int32_t aim_run_fci(
     if (rc == AIM_OK) {
         int32_t nr = (cfg.n_roots > 0 && cfg.n_roots <= AIM_FCI_MAX_ROOTS) ? cfg.n_roots : 1;
         if (nr > n_det) nr = n_det;
-        out->n_roots = nr;
+        rc = aim_fci_alloc_roots(out, nr);
+    }
+    if (rc == AIM_OK) {
+        int32_t nr = out->n_roots;
         out->n_det = n_det;
         out->nuclear_repulsion_ha = V_nn;
         for (int32_t r = 0; r < nr; ++r) out->energies_ha[r] = ev[r] + E_core;
@@ -2308,7 +2354,7 @@ int32_t aim_eval_stark_closure(
         return AIM_ERR_UNSUPPORTED;
     memset(out, 0, sizeof(*out));
     if (field_step_au != 0.0 && !(field_step_au > 1e-6)) return AIM_ERR_ARG;
-    double F = field_step_au == 0.0 ? 0.002 : field_step_au;
+    double F = field_step_au == 0.0 ? aim_ctx_param_f64_or(ctx, "fci.field_step", 0.002) : field_step_au;
     out->c2_par_virial_identity = NAN;
     double dx = atom_xyz_bohr[3] - atom_xyz_bohr[0];
     double dy = atom_xyz_bohr[4] - atom_xyz_bohr[1];
@@ -3665,10 +3711,12 @@ static int32_t aim_fci_dirac_coulomb_gaunt(const aim_wfn *geom, int nsp, const i
             hi[(size_t)j * dim + i] = -im;
         }
     }
+    rc = aim_fci_alloc_roots(out, nr);
+    if (rc != AIM_OK)
+        goto cleanup;
     rc = aim_fci_low_roots(dim, nr, hr, hi, out->energies_ha, cr, ci);
     if (rc != AIM_OK)
         goto cleanup;
-    out->n_roots = nr;
     out->n_det = dim;
     out->n_quantum_nuclei = nsp - 1;
     out->nuclear_repulsion_ha = 0.0;
@@ -4410,7 +4458,8 @@ static int32_t aim_run_qrel_neo_fci_internal(
         out->nuclear_repulsion_ha = V_nn_cl;
         int32_t nr = (cfg->n_roots > 0 && cfg->n_roots <= AIM_FCI_MAX_ROOTS) ? cfg->n_roots : 1;
         if (nr > dim) nr = dim;
-        out->n_roots = nr;
+        rc = aim_fci_alloc_roots(out, nr);
+        if (rc != AIM_OK) goto pair_cleanup;
         for (int32_t r = 0; r < nr; ++r) out->energies_ha[r] = ev[r] + V_nn_cl;
 
         /* Traced complex electronic spatial 1-RDM, small component norms, and per-species nuclear kinetic energies */
@@ -4551,7 +4600,7 @@ species_cleanup:
         reference.enable_relativistic = AIM_FCI_REL_NONE;
         reference.finite_nucleus = 0;
         reference.n_roots = 1;
-        aim_fci_result nr_result;
+        aim_fci_result nr_result = {0};
         rc = aim_run_fci(ctx, n_atoms, Z, masses, xyz, &reference, &nr_result);
         if (rc == AIM_OK)
             out->rel_energy_shift_ha = out->energies_ha[0] - nr_result.energies_ha[0];
@@ -4737,7 +4786,7 @@ int32_t aim_eval_h2p_hd_series(
     if (R_bohr < 0.0 || field_step_au < 0.0 ||
         (field_step_au > 0.0 && field_step_au <= 1e-6)) return AIM_ERR_RANGE;
     double R_cl = R_bohr == 0.0 ? 2.0 : R_bohr;
-    double F = field_step_au == 0.0 ? 0.002 : field_step_au;
+    double F = field_step_au == 0.0 ? aim_ctx_param_f64_or(ctx, "fci.field_step", 0.002) : field_step_au;
     const char *eb = (e_basis_name && *e_basis_name) ? e_basis_name : "cc-pvdz";
     const char *nb = (neo_basis_name && *neo_basis_name) ? neo_basis_name : "prot-sp-iso";
     double mA = AIM_FCI_M_PROTON;
@@ -4782,7 +4831,7 @@ int32_t aim_eval_h2p_hd_series(
         fc.clamped_bo = 0;
         fc.enable_neo_fci = 1;
         fc.enable_relativistic = 0;
-        aim_fci_result rn;
+        aim_fci_result rn = {0};
         int32_t rc = aim_run_fci(ctx, 2, Z, m_vec, xyz, &fc, &rn);
         if (rc != AIM_OK) return rc;
         out->gto_neo_fci_nr_E0_ha = rn.energies_ha[0];

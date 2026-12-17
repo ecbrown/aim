@@ -74,10 +74,11 @@ int main(void)
             aim_ctx_destroy(ctx);
             return 1;
         }
-        aim_ring_aromaticity rings[4];
+        aim_ring_aromaticity rings[4] = {0};
         int32_t nr = 0;
         if (aim_compute_aromaticity(ctx, wfn, 12, 20, 4, rings, &nr) != AIM_OK || nr < 1) {
             fprintf(stderr, "Aromaticity analysis failed on %s\n", cases[c].label);
+            aim_ring_aromaticity_free(4, rings);
             aim_wfn_destroy(wfn);
             aim_ctx_destroy(ctx);
             return 1;
@@ -89,6 +90,7 @@ int main(void)
             printf("%s%.3f", p ? "," : "", rings[0].per_atom_weight[p]);
         }
         printf("]\n");
+        aim_ring_aromaticity_free(4, rings);
         aim_wfn_destroy(wfn);
     }
 

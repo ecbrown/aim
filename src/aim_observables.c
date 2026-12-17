@@ -634,10 +634,18 @@ static int32_t aim_aom_integrate(
             return AIM_ERR_UNSUPPORTED;
 
     const int32_t nno = wfn->n_no;
-    const int32_t n_rad = (radial_n > 0) ? radial_n : 24;
+    int32_t eff_radial = radial_n;
+    int32_t eff_lebedev = lebedev_n;
+    if (eff_radial <= 0 || aim_ctx_param_is_set_key(ctx, "obs.aom_radial")) {
+        eff_radial = (int32_t)aim_ctx_param_i64_or(ctx, "obs.aom_radial", 24);
+    }
+    if (eff_lebedev <= 0 || aim_ctx_param_is_set_key(ctx, "obs.aom_lebedev")) {
+        eff_lebedev = (int32_t)aim_ctx_param_i64_or(ctx, "obs.aom_lebedev", 50);
+    }
+    const int32_t n_rad = (eff_radial > 0) ? eff_radial : 24;
     int32_t n_mu = 5;
-    if (lebedev_n > 0) {
-        n_mu = (int32_t)lround(sqrt((double)lebedev_n * 0.5));
+    if (eff_lebedev > 0) {
+        n_mu = (int32_t)lround(sqrt((double)eff_lebedev * 0.5));
         if (n_mu < 3) n_mu = 3;
         if (n_mu > 32767) return AIM_ERR_RANGE;
     }
@@ -1062,6 +1070,27 @@ int32_t aim_compute_aom_localization(
     return rc;
 }
 
+void aim_ring_aromaticity_free(int32_t n_rings, aim_ring_aromaticity *rings)
+{
+    if (!rings || n_rings <= 0) return;
+    for (int32_t r = 0; r < n_rings; ++r) {
+        free(rings[r].member_atoms);
+        free(rings[r].per_atom_E_xc_12);
+        free(rings[r].per_atom_E_xc_trans);
+        free(rings[r].per_atom_eta_eq);
+        free(rings[r].per_atom_E_arom);
+        free(rings[r].per_atom_weight);
+        rings[r].member_atoms = NULL;
+        rings[r].per_atom_E_xc_12 = NULL;
+        rings[r].per_atom_E_xc_trans = NULL;
+        rings[r].per_atom_eta_eq = NULL;
+        rings[r].per_atom_E_arom = NULL;
+        rings[r].per_atom_weight = NULL;
+        rings[r].member_cap = 0;
+        rings[r].n_members = 0;
+    }
+}
+
 /* I_ring and MCI use the occupied spinorbital overlaps, including the
  * 2^(m-1) prefactor (Matito, PCCP 18 (2016), DOI 10.1039/C6CP00636A).
  * Fix the first atom by cyclicity. For each subset of the remaining atoms
@@ -1073,8 +1102,10 @@ static int32_t aim_obs_ring_indices(const aim_wfn *wfn, const int32_t *members,
     int32_t nmo = wfn->n_no;
     int32_t *ids = malloc((size_t)nmo * sizeof(*ids));
     if (!ids) return AIM_ERR_NOMEM;
-    *iring = *mci = 0.0;
-    size_t subsets = (size_t)1 << (m - 1);
+    const int do_mci = (m <= 20);
+    *iring = 0.0;
+    *mci = do_mci ? 0.0 : NAN;
+    size_t subsets = do_mci ? ((size_t)1 << (m - 1)) : 0u;
     int32_t rc = AIM_OK;
     for (int spin = AIM_SPIN_ALPHA; spin <= AIM_SPIN_BETA && rc == AIM_OK; ++spin) {
         int32_t n = 0;
@@ -1087,11 +1118,11 @@ static int32_t aim_obs_ring_indices(const aim_wfn *wfn, const int32_t *members,
         }
         if (n == 0) continue;
         size_t nn = (size_t)n * n;
-        if (nn > SIZE_MAX / sizeof(double) / subsets) { rc = AIM_ERR_RANGE; break; }
+        if (do_mci && nn > SIZE_MAX / sizeof(double) / subsets) { rc = AIM_ERR_RANGE; break; }
         double *overlaps = malloc((size_t)m * nn * sizeof(double));
         double *ordered = calloc(2u * nn, sizeof(double));
-        double *sum = calloc(subsets * nn, sizeof(double));
-        if (!overlaps || !ordered || !sum) rc = AIM_ERR_NOMEM;
+        double *sum = do_mci ? calloc(subsets * nn, sizeof(double)) : NULL;
+        if (!overlaps || !ordered || (do_mci && !sum)) rc = AIM_ERR_NOMEM;
         if (rc == AIM_OK) {
             for (int a = 0; a < m; ++a) {
                 const double *src = aom + (size_t)members[a] * nmo * nmo;
@@ -1105,21 +1136,27 @@ static int32_t aim_obs_ring_indices(const aim_wfn *wfn, const int32_t *members,
                 rc = aim_dgemm(0, 0, n, n, n, 1.0, left, overlaps + (size_t)a * nn, 0.0, right);
                 double *swap = left; left = right; right = swap;
             }
-            memcpy(sum, overlaps, nn * sizeof(double));
-            for (size_t mask = 1; mask < subsets && rc == AIM_OK; ++mask) {
-                for (int a = 1; a < m; ++a) {
-                    size_t bit = (size_t)1 << (a - 1);
-                    if (!(mask & bit)) continue;
-                    rc = aim_dgemm(0, 0, n, n, n, 1.0, sum + (mask ^ bit) * nn,
-                                   overlaps + (size_t)a * nn, 1.0, sum + mask * nn);
-                    if (rc != AIM_OK) break;
+            if (do_mci) {
+                memcpy(sum, overlaps, nn * sizeof(double));
+                for (size_t mask = 1; mask < subsets && rc == AIM_OK; ++mask) {
+                    for (int a = 1; a < m; ++a) {
+                        size_t bit = (size_t)1 << (a - 1);
+                        if (!(mask & bit)) continue;
+                        rc = aim_dgemm(0, 0, n, n, n, 1.0, sum + (mask ^ bit) * nn,
+                                       overlaps + (size_t)a * nn, 1.0, sum + mask * nn);
+                        if (rc != AIM_OK) break;
+                    }
                 }
             }
             if (rc == AIM_OK) {
-                const double *perm = sum + (subsets - 1) * nn;
                 for (int32_t i = 0; i < n; ++i) {
                     *iring += ldexp(left[(size_t)i * n + i], m - 1);
-                    *mci += ldexp(perm[(size_t)i * n + i], m - 2);
+                }
+                if (do_mci) {
+                    const double *perm = sum + (subsets - 1) * nn;
+                    for (int32_t i = 0; i < n; ++i) {
+                        *mci += ldexp(perm[(size_t)i * n + i], m - 2);
+                    }
                 }
             }
         }
@@ -1130,7 +1167,8 @@ static int32_t aim_obs_ring_indices(const aim_wfn *wfn, const int32_t *members,
 }
 
 static int aim_obs_find_shortest_cycle_through_edge(
-    int32_t nat, const uint8_t *adj, int32_t u, int32_t v, int32_t *scratch, int32_t *cycle_out)
+    int32_t nat, const uint8_t *adj, int32_t u, int32_t v,
+    int32_t max_ring_size, int32_t *scratch, int32_t *tmp, int32_t *cycle_out)
 {
     /* BFS in adj with edge (u, v) temporarily removed to find shortest chordless cycle closing (u, v) */
     int32_t *dist = scratch, *parent = dist + nat, *q = parent + nat;
@@ -1151,7 +1189,7 @@ static int aim_obs_find_shortest_cycle_through_edge(
             }
         }
     }
-    if (dist[v] >= 2 && dist[v] + 1 <= AIM_MAX_RING_MEMBERS) {
+    if (dist[v] >= 2 && dist[v] + 1 <= max_ring_size) {
         int32_t m = dist[v] + 1;
         int32_t cur = v;
         for (int32_t k = m - 1; k >= 0; --k) {
@@ -1163,7 +1201,6 @@ static int aim_obs_find_shortest_cycle_through_edge(
         for (int32_t k = 1; k < m; ++k) {
             if (cycle_out[k] < cycle_out[min_pos]) min_pos = k;
         }
-        int32_t tmp[AIM_MAX_RING_MEMBERS];
         for (int32_t k = 0; k < m; ++k) tmp[k] = cycle_out[(min_pos + k) % m];
         if (m >= 3 && tmp[m - 1] < tmp[1]) {
             for (int32_t k = 1; k < m; ++k) cycle_out[k] = tmp[m - k];
@@ -1187,9 +1224,18 @@ int32_t aim_compute_aromaticity(
 {
     if (!wfn || !n_rings_out || max_rings < 0 || (max_rings > 0 && !rings_out)) return AIM_ERR_ARG;
     *n_rings_out = 0;
+    if (max_rings > 0 && rings_out) {
+        memset(rings_out, 0, (size_t)max_rings * sizeof(*rings_out));
+    }
     const int32_t nat = wfn->n_atoms;
     if (nat < 3) return AIM_OK;
     if (wfn->mo_C_im || !wfn->xc_is_det_exchange) return AIM_ERR_UNSUPPORTED;
+
+    int32_t max_ring_size = (int32_t)aim_ctx_param_i64_or(
+        ctx, "obs.max_ring_size", AIM_DEFAULT_MAX_RING_MEMBERS);
+    if (max_ring_size < 3) max_ring_size = 3;
+    if (max_ring_size > AIM_MAX_RING_MEMBERS) max_ring_size = AIM_MAX_RING_MEMBERS;
+    const size_t stride = (size_t)max_ring_size + 1u;
 
     aim_cp *cps = NULL;
     aim_cp_search_report rep = {0};
@@ -1207,7 +1253,11 @@ int32_t aim_compute_aromaticity(
 
     int32_t nno = wfn->n_no;
     if (nno < 1 || (size_t)nat > SIZE_MAX / (size_t)nno / (size_t)nno / sizeof(double) ||
-        (size_t)nat > SIZE_MAX / (size_t)nat / sizeof(double)) { free(cps); return AIM_ERR_RANGE; }
+        (size_t)nat > SIZE_MAX / (size_t)nat / sizeof(double) ||
+        (size_t)n_rcp > SIZE_MAX / stride / sizeof(int32_t)) {
+        free(cps);
+        return AIM_ERR_RANGE;
+    }
 
     /* Reconstruct topological bond graph from all (3,-1) BCPs */
     uint8_t *adj = (uint8_t *)calloc((size_t)nat * (size_t)nat, sizeof(uint8_t));
@@ -1231,27 +1281,32 @@ int32_t aim_compute_aromaticity(
         return rc;
     }
 
-    int32_t (*cycles)[AIM_MAX_RING_MEMBERS + 1] = calloc((size_t)n_rcp, sizeof(*cycles));
-    int32_t *scratch = malloc(3u * (size_t)nat * sizeof(*scratch));
-    if (!cycles || !scratch) {
-        free(cycles); free(scratch);
+    int32_t *cycles = (int32_t *)calloc((size_t)n_rcp * stride, sizeof(*cycles));
+    int32_t *scratch = (int32_t *)malloc(3u * (size_t)nat * sizeof(*scratch));
+    int32_t *ring_work = (int32_t *)malloc(3u * (size_t)max_ring_size * sizeof(*ring_work));
+    if (!cycles || !scratch || !ring_work) {
+        free(cycles); free(scratch); free(ring_work);
         free(aom_atoms); free(aom_re); free(delta); free(vxc);
         free(adj); free(cps);
         return AIM_ERR_NOMEM;
     }
+    int32_t *mem = ring_work;
+    int32_t *candidate = ring_work + max_ring_size;
+    int32_t *tmp = candidate + max_ring_size;
+
     int32_t rcount = 0;
     for (int32_t k = 0; k < rep.n_written; ++k) {
         if (cps[k].type != AIM_CP_RING) continue;
         /* An RCP can be closest to an exocyclic bond or to the shared
          * edge of two fused rings. Compare the centers of the actual
          * chordless graph cycles, ignoring edges with no closing path. */
-        int32_t mem[AIM_MAX_RING_MEMBERS], m = 0;
+        int32_t m = 0;
         double best_d2 = INFINITY;
         for (int32_t u = 0; u < nat; ++u) {
             for (int32_t v = u + 1; v < nat; ++v) {
                 if (!adj[(size_t)u * (size_t)nat + (size_t)v]) continue;
-                int32_t candidate[AIM_MAX_RING_MEMBERS];
-                int32_t n = aim_obs_find_shortest_cycle_through_edge(nat, adj, u, v, scratch, candidate);
+                int32_t n = aim_obs_find_shortest_cycle_through_edge(
+                    nat, adj, u, v, max_ring_size, scratch, tmp, candidate);
                 if (!n) continue;
                 double center[3] = {0.0, 0.0, 0.0}, d2 = 0.0;
                 for (int32_t i = 0; i < n; ++i)
@@ -1271,26 +1326,45 @@ int32_t aim_compute_aromaticity(
         /* Check duplicate ring */
         int dup = 0;
         for (int32_t r = 0; r < rcount; ++r) {
-            if (cycles[r][0] == m &&
-                memcmp(cycles[r] + 1, mem, (size_t)m * sizeof(int32_t)) == 0) {
+            const int32_t *row = cycles + (size_t)r * stride;
+            if (row[0] == m && memcmp(row + 1, mem, (size_t)m * sizeof(int32_t)) == 0) {
                 dup = 1;
                 break;
             }
         }
         if (dup) continue;
-        cycles[rcount][0] = m;
-        memcpy(cycles[rcount]+1, mem, (size_t)m * sizeof(int32_t));
+        {
+            int32_t *dst_row = cycles + (size_t)rcount * stride;
+            dst_row[0] = m;
+            memcpy(dst_row + 1, mem, (size_t)m * sizeof(int32_t));
+        }
         if (rcount < max_rings && rings_out) {
             aim_ring_aromaticity ring;
             memset(&ring, 0, sizeof(ring));
             ring.n_members = m;
+            ring.member_cap = m;
+            ring.member_atoms = (int32_t *)calloc((size_t)m, sizeof(int32_t));
+            ring.per_atom_E_xc_12 = (double *)calloc((size_t)m, sizeof(double));
+            ring.per_atom_E_xc_trans = (double *)calloc((size_t)m, sizeof(double));
+            ring.per_atom_eta_eq = (double *)calloc((size_t)m, sizeof(double));
+            ring.per_atom_E_arom = (double *)calloc((size_t)m, sizeof(double));
+            ring.per_atom_weight = (double *)calloc((size_t)m, sizeof(double));
+            if (!ring.member_atoms || !ring.per_atom_E_xc_12 || !ring.per_atom_E_xc_trans ||
+                !ring.per_atom_eta_eq || !ring.per_atom_E_arom || !ring.per_atom_weight) {
+                aim_ring_aromaticity_free(1, &ring);
+                rc = AIM_ERR_NOMEM;
+                break;
+            }
             memcpy(ring.member_atoms, mem, (size_t)m * sizeof(int32_t));
             ring.rcp_index = k;
             memcpy(ring.ring_center, cps[k].xyz, 3u * sizeof(double));
             ring.PDI = NAN;
 
             rc = aim_obs_ring_indices(wfn, mem, m, aom_re, &ring.I_ring, &ring.MCI);
-            if (rc != AIM_OK) break;
+            if (rc != AIM_OK) {
+                aim_ring_aromaticity_free(1, &ring);
+                break;
+            }
             ring.I_ring_norm = pow(fabs(ring.I_ring), 1.0 / (double)m);
 
             if (m == 6) {
@@ -1341,7 +1415,7 @@ int32_t aim_compute_aromaticity(
         }
         ++rcount;
     }
-    free(scratch); free(cycles);
+    free(ring_work); free(scratch); free(cycles);
     *n_rings_out = rcount;
     if (rc == AIM_OK && max_rings > 0 && rcount > max_rings) rc = AIM_ERR_RANGE;
 
@@ -1431,27 +1505,37 @@ int32_t aim_h5_write_localization_and_aromaticity(
             ok = 0;
         } else {
             size_t nr = (size_t)n_rings;
+            size_t max_m = 1;
+            for (size_t r = 0; r < nr; ++r) {
+                if (rings_opt[r].n_members > (int32_t)max_m) max_m = (size_t)rings_opt[r].n_members;
+            }
             int32_t *nm  = (int32_t *)malloc(nr * sizeof(int32_t));
-            int32_t *mem = (int32_t *)malloc(nr * AIM_MAX_RING_MEMBERS * sizeof(int32_t));
+            int32_t *mem = (int32_t *)calloc(nr * max_m, sizeof(int32_t));
             double *ir   = (double *)malloc(nr * sizeof(double));
             double *mci  = (double *)malloc(nr * sizeof(double));
             double *pdi  = (double *)malloc(nr * sizeof(double));
             double *etot = (double *)malloc(nr * sizeof(double));
-            double *epa  = (double *)malloc(nr * AIM_MAX_RING_MEMBERS * sizeof(double));
-            double *wpa  = (double *)malloc(nr * AIM_MAX_RING_MEMBERS * sizeof(double));
+            double *epa  = (double *)calloc(nr * max_m, sizeof(double));
+            double *wpa  = (double *)calloc(nr * max_m, sizeof(double));
             if (nm && mem && ir && mci && pdi && etot && epa && wpa) {
                 for (size_t r = 0; r < nr; ++r) {
+                    int32_t m = rings_opt[r].n_members;
+                    if (m < 0) m = 0;
+                    if ((size_t)m > max_m) m = (int32_t)max_m;
                     nm[r] = rings_opt[r].n_members;
                     ir[r] = rings_opt[r].I_ring;
                     mci[r] = rings_opt[r].MCI;
                     pdi[r] = rings_opt[r].PDI;
                     etot[r] = rings_opt[r].E_arom_total;
-                    memcpy(mem + r * AIM_MAX_RING_MEMBERS, rings_opt[r].member_atoms, AIM_MAX_RING_MEMBERS * sizeof(int32_t));
-                    memcpy(epa + r * AIM_MAX_RING_MEMBERS, rings_opt[r].per_atom_E_arom, AIM_MAX_RING_MEMBERS * sizeof(double));
-                    memcpy(wpa + r * AIM_MAX_RING_MEMBERS, rings_opt[r].per_atom_weight, AIM_MAX_RING_MEMBERS * sizeof(double));
+                    if (m > 0 && rings_opt[r].member_atoms)
+                        memcpy(mem + r * max_m, rings_opt[r].member_atoms, (size_t)m * sizeof(int32_t));
+                    if (m > 0 && rings_opt[r].per_atom_E_arom)
+                        memcpy(epa + r * max_m, rings_opt[r].per_atom_E_arom, (size_t)m * sizeof(double));
+                    if (m > 0 && rings_opt[r].per_atom_weight)
+                        memcpy(wpa + r * max_m, rings_opt[r].per_atom_weight, (size_t)m * sizeof(double));
                 }
                 hsize_t dr1[1] = {(hsize_t)nr};
-                hsize_t dr2[2] = {(hsize_t)nr, AIM_MAX_RING_MEMBERS};
+                hsize_t dr2[2] = {(hsize_t)nr, (hsize_t)max_m};
                 ok = aim_h5_h5_replace_i32_scalar(g_ar, "n_rings", n_rings) &&
                      aim_h5_h5_replace_i32_arr(g_ar, "n_members", 1, dr1, nm) &&
                      aim_h5_h5_replace_i32_arr(g_ar, "member_atoms", 2, dr2, mem) &&

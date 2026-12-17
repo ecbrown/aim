@@ -262,7 +262,7 @@ int main(int argc, char **argv)
         aim_fci_config_default(&cfg);
         cfg.basis_name = "cc-pvdz";
         cfg.n_roots = 3;
-        aim_fci_result res;
+        aim_fci_result res = {0};
         CHECK(aim_run_fci(ctx, 2, Z_h2, NULL, xyz_h2, &cfg, &res) == AIM_OK, "H2 cc-pVDZ FCI");
         printf("H2 GTO cc-pVDZ FCI: ndet=%d E0=%.8f Ha E1=%.8f Ha | 2-RDM_err=%.2e | alpha_zz_sos=%.5f | mu01_z=%.5f\n",
                (int)res.n_det, res.energies_ha[0], res.energies_ha[1], res.two_rdm_energy_err_ha,
@@ -375,7 +375,7 @@ int main(int argc, char **argv)
         c_inf.c_au = 1e9;
         c_inf.finite_nucleus = 0;
 
-        aim_fci_result r_nr, r_inf, r_4c;
+        aim_fci_result r_nr = {0}, r_inf = {0}, r_4c = {0};
         CHECK(aim_run_fci(ctx, 2, Z_ion, m_hdp, xyz_ion, &c_nr, &r_nr) == AIM_OK, "HD+ GTO NR NEO-FCI");
         CHECK(aim_run_fci(ctx, 2, Z_ion, m_hdp, xyz_ion, &c_inf, &r_inf) == AIM_OK, "HD+ GTO 4c-NEO-FCI (c->inf)");
         double nr_inf_diff = fabs(r_inf.energies_ha[0] - r_nr.energies_ha[0]);
@@ -494,7 +494,7 @@ int main(int argc, char **argv)
             }
         }
         c_inf.enable_relativistic = AIM_FCI_REL_DIRAC_COULOMB_GAUNT;
-        aim_fci_result gaunt;
+        aim_fci_result gaunt = {0};
         CHECK(aim_run_fci(ctx, 2, Z_ion, m_hdp, xyz_ion, &c_inf, &gaunt) == AIM_OK,
               "finite-c Dirac-Coulomb-Gaunt multicomponent qualification");
         CHECK(isfinite(gaunt.energies_ha[0]) && gaunt.small_comp_elec > 0.0 &&

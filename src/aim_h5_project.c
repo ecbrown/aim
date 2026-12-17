@@ -6444,21 +6444,33 @@ static int32_t aim_h5_run_project_selected_core(
         aim_wfn_destroy(wfn);
         return rc_bas;
     }
-    if (wfn && !gdf_only && wfn->n_no > 0 && wfn->nelec > 1e-14 && n_out_basins == nat && nat <= 24 && wfn->n_no <= 200) {
-        aim_aom_atom_result *aom_res = (aim_aom_atom_result *)calloc((size_t)nat, sizeof(aim_aom_atom_result));
-        double *aom_mat = (double *)calloc((size_t)nat * (size_t)wfn->n_no * (size_t)wfn->n_no, sizeof(double));
-        double *del_mat = (double *)calloc((size_t)nat * (size_t)nat, sizeof(double));
-        if (aom_res && aom_mat && del_mat &&
-            aim_compute_aom_localization(use_ctx, wfn, nat, atoms, 18, 26, aom_res, aom_mat, del_mat, NULL) == AIM_OK) {
-            for (int32_t a = 0; a < nat; ++a) {
-                atoms[a].lambda_loc = aom_res[a].lambda_loc;
+    {
+        int64_t aom_mode = aim_ctx_param_i64_or(use_ctx, "obs.aom_mode", 0);
+        int32_t aom_max_atoms = (int32_t)aim_ctx_param_i64_or(use_ctx, "obs.aom_max_atoms", 24);
+        int32_t aom_max_orbitals = (int32_t)aim_ctx_param_i64_or(use_ctx, "obs.aom_max_orbitals", 200);
+        int32_t aom_radial = aim_ctx_param_is_set_key(use_ctx, "obs.aom_radial")
+            ? (int32_t)aim_ctx_param_i64_or(use_ctx, "obs.aom_radial", 18) : 18;
+        int32_t aom_lebedev = aim_ctx_param_is_set_key(use_ctx, "obs.aom_lebedev")
+            ? (int32_t)aim_ctx_param_i64_or(use_ctx, "obs.aom_lebedev", 26) : 26;
+        int run_aom = (aom_mode == 1) ||
+                      (aom_mode == 0 && nat <= aom_max_atoms && wfn && wfn->n_no <= aom_max_orbitals);
+        if (wfn && !gdf_only && run_aom && wfn->n_no > 0 && wfn->nelec > 1e-14 && n_out_basins == nat) {
+            aim_aom_atom_result *aom_res = (aim_aom_atom_result *)calloc((size_t)nat, sizeof(aim_aom_atom_result));
+            double *aom_mat = (double *)calloc((size_t)nat * (size_t)wfn->n_no * (size_t)wfn->n_no, sizeof(double));
+            double *del_mat = (double *)calloc((size_t)nat * (size_t)nat, sizeof(double));
+            if (aom_res && aom_mat && del_mat &&
+                aim_compute_aom_localization(use_ctx, wfn, nat, atoms, aom_radial, aom_lebedev,
+                                             aom_res, aom_mat, del_mat, NULL) == AIM_OK) {
+                for (int32_t a = 0; a < nat; ++a) {
+                    atoms[a].lambda_loc = aom_res[a].lambda_loc;
+                }
+                (void)aim_h5_write_localization_and_aromaticity(
+                    h5_path, nat, wfn->n_no, aom_res, aom_mat, del_mat, NULL, 0, NULL);
             }
-            (void)aim_h5_write_localization_and_aromaticity(
-                h5_path, nat, wfn->n_no, aom_res, aom_mat, del_mat, NULL, 0, NULL);
+            free(aom_res);
+            free(aom_mat);
+            free(del_mat);
         }
-        free(aom_res);
-        free(aom_mat);
-        free(del_mat);
     }
     rc = aim_h5_write_basins_with_energy_errors(
         h5_path, n_out_basins, atoms, errs, got_iqa, radial_error_E_estimate, angular_error_E_estimate);

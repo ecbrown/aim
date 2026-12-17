@@ -2200,11 +2200,21 @@ static int32_t cli_spinor_state_info(const aim_wfx_4c_density *d, cli_spinor_sta
     return rc;
 }
 
-static int cli_audit_energy(double basin_energy, double ref_energy, int32_t nat, const char *reference)
+static double cli_ctx_param_f64_or(const aim_ctx *ctx, const char *key, double fallback)
+{
+    double v = fallback;
+    if (ctx && aim_ctx_get_param_f64(ctx, key, &v) == AIM_OK && isfinite(v)) return v;
+    return fallback;
+}
+
+static int cli_audit_energy(
+    const aim_ctx *vctx, double basin_energy, double ref_energy, int32_t nat, const char *reference)
 {
     /* The adaptive basin integration requests a 0.003 hartree absolute energy tolerance per basin. */
     double delta = basin_energy - ref_energy;
-    double tolerance = 0.003 * nat;
+    double tolerance = (vctx && aim_ctx_param_is_set(vctx, aim_param_find("verify.audit_energy_tol")))
+        ? cli_ctx_param_f64_or(vctx, "verify.audit_energy_tol", 5e-2)
+        : (0.003 * nat);
     int ok = isfinite(delta) && fabs(delta) <= tolerance;
     printf(" energy_closure=%s energy_operator=%s E_ref=%.12g dE=%+.6g tol_E=%.6g",
            ok ? "passed" : "failed", reference, ref_energy, delta, tolerance);
@@ -2290,7 +2300,8 @@ static int cli_qc_energy_closure(const cli_qc_energy *qc, double molecular, doub
     return pass;
 }
 
-static int cli_verify_one(const char *spec, const char *label, int audit, const cli_qc_energy *qc)
+static int cli_verify_one(
+    const aim_ctx *vctx, const char *spec, const char *label, int audit, const cli_qc_energy *qc)
 {
     aim_cli_summary sum;
     if (collect_summary(spec, AIM_OK, &sum) != AIM_OK) {
@@ -2347,7 +2358,9 @@ static int cli_verify_one(const char *spec, const char *label, int audit, const 
         }
     }
     double residual = sum.sum_N - electrons;
-    double tol_n = fmax(0.005, 0.0002 * electrons);
+    double tol_n = (vctx && aim_ctx_param_is_set(vctx, aim_param_find("verify.audit_pop_tol")))
+        ? cli_ctx_param_f64_or(vctx, "verify.audit_pop_tol", 2e-2)
+        : fmax(0.005, 0.0002 * electrons);
     if (independent_count) printf(" electrons=%.9g dN=%+.6g tol_N=%.6g", electrons, residual, tol_n);
     else printf(" electrons=unavailable dN=unavailable");
     printf(" chi=%d cp_flags=%d", (int)sum.euler, (int)sum.cp_flags);
@@ -2378,7 +2391,9 @@ static int cli_verify_one(const char *spec, const char *label, int audit, const 
         }
         printf(" density_laplacian=unavailable");
     } else if (wfn && sum.n_kinetic == sum.nat) {
-        double tol_l = fmax(1e-3, 2e-5 * fmax(1.0, electrons));
+        double tol_l = (vctx && aim_ctx_param_is_set(vctx, aim_param_find("verify.audit_lap_tol")))
+            ? cli_ctx_param_f64_or(vctx, "verify.audit_lap_tol", 5e-2)
+            : fmax(1e-3, 2e-5 * fmax(1.0, electrons));
         printf(" sum_L=%+.6g tol_L=%.6g max_basin_K_minus_G_minus_L=%.6g",
                sum.sum_L, tol_l, sum.max_kinetic_residual);
         if (!isfinite(sum.sum_L) || fabs(sum.sum_L) > tol_l) ok = 0;
@@ -2402,7 +2417,7 @@ static int cli_verify_one(const char *spec, const char *label, int audit, const 
         aim_energy_breakdown energy;
         if (aim_recompute_total_energy(NULL, wfn, NULL, &energy) == AIM_OK) {
             molecular = energy.e_total - energy.e_uniform_electric;
-            if (!qc && !cli_audit_energy(sum.sum_E_IQA, molecular, sum.nat, "nonrelativistic_coulomb")) ok = 0;
+            if (!qc && !cli_audit_energy(vctx, sum.sum_E_IQA, molecular, sum.nat, "nonrelativistic_coulomb")) ok = 0;
             qc_issue = qc && qc->spinor_operator ? "operator_mismatch" : NULL;
         } else {
             printf(" energy_closure=unverified energy_reference=unavailable");
@@ -2417,7 +2432,7 @@ static int cli_verify_one(const char *spec, const char *label, int audit, const 
             qc_issue = "operator_mismatch";
         } else if (name && aim_4c_mol_ref_energy(NULL, d, op, &ref) == AIM_OK) {
             molecular = ref;
-            if (!qc && !cli_audit_energy(sum.sum_E_IQA, ref, sum.nat, name)) ok = 0;
+            if (!qc && !cli_audit_energy(vctx, sum.sum_E_IQA, ref, sum.nat, name)) ok = 0;
             qc_issue = NULL;
         } else {
             printf(" energy_closure=unverified energy_reference=%s",
@@ -2446,12 +2461,13 @@ static int cli_verify_one(const char *spec, const char *label, int audit, const 
     return !ok;
 }
 
-static int cli_verify_container(const char *target, const char *label, int audit, const cli_qc_energy *qc)
+static int cli_verify_container(
+    const aim_ctx *vctx, const char *target, const char *label, int audit, const cli_qc_energy *qc)
 {
-    if (strchr(target, '#')) return cli_verify_one(target, label, audit, qc);
+    if (strchr(target, '#')) return cli_verify_one(vctx, target, label, audit, qc);
     int32_t count = 0;
     if (aim_h5_molecule_count(target, &count) != AIM_OK) return 1;
-    if (count == 0) return cli_verify_one(target, label, audit, qc);
+    if (count == 0) return cli_verify_one(vctx, target, label, audit, qc);
     if (qc && count != 1) {
         fprintf(stderr, "ERROR: --qc-energy requires a single molecule. Select it with #id.\n");
         return 1;
@@ -2462,7 +2478,7 @@ static int cli_verify_container(const char *target, const char *label, int audit
         if (aim_h5_molecule_id(target, i, sizeof(id), id) != AIM_OK) return 1;
         int n = snprintf(spec, sizeof(spec), "%s#%s", target, id);
         if (n < 0 || (size_t)n >= sizeof(spec)) return 1;
-        if (cli_verify_one(spec, id, audit, qc)) failed = 1;
+        if (cli_verify_one(vctx, spec, id, audit, qc)) failed = 1;
     }
     return failed;
 }
@@ -2537,7 +2553,7 @@ static int cmd_verify(int argc, char **argv)
         if (n < 0 || (size_t)n >= sizeof(tmp_h5)) { aim_ctx_destroy(vctx); return 1; }
         if (!cli_reserve_file(tmp_h5)) { aim_ctx_destroy(vctx); return 1; }
         int32_t rc = json ? aim_json_import_to_h5(target, tmp_h5) : aim_wfx_to_h5(target, tmp_h5);
-        int failed = rc != AIM_OK || cli_verify_container(tmp_h5, target, audit, NULL);
+        int failed = rc != AIM_OK || cli_verify_container(vctx, tmp_h5, target, audit, NULL);
         (void)remove(tmp_h5);
         aim_ctx_destroy(vctx);
         return failed;
@@ -2547,7 +2563,7 @@ static int cmd_verify(int argc, char **argv)
         fprintf(stderr, "ERROR: %s is not an AIM HDF5 container\n", target);
         return 1;
     }
-    int failed = cli_verify_container(target, target, audit, qc);
+    int failed = cli_verify_container(vctx, target, target, audit, qc);
     aim_ctx_destroy(vctx);
     return failed;
 }
@@ -2810,6 +2826,28 @@ static int parse_basin_csv(const char *csv, int32_t cap, int32_t *out)
     }
 }
 
+static int parse_basin_csv_alloc(const char *csv, int32_t *n_out, int32_t **out_ptr)
+{
+    if (!csv || !*csv || !n_out || !out_ptr) return 0;
+    int32_t cap = 1;
+    for (const char *q = csv; *q; ++q) {
+        if (*q == ',') {
+            if (cap == INT32_MAX) return 0;
+            ++cap;
+        }
+    }
+    int32_t *arr = (int32_t *)malloc((size_t)cap * sizeof(*arr));
+    if (!arr) return 0;
+    int32_t n = parse_basin_csv(csv, cap, arr);
+    if (n < 1) {
+        free(arr);
+        return 0;
+    }
+    *n_out = n;
+    *out_ptr = arr;
+    return 1;
+}
+
 static int cmd_gasscf(int argc, char **argv)
 {
     if (argc < 3) {
@@ -2821,29 +2859,35 @@ static int cmd_gasscf(int argc, char **argv)
     aim_cli_probe_env(&caps);
     int32_t cpus = caps.default_cpus;
     int explicit_threads = 0;
-    int32_t sel[64] = {0}, n_sel = 0, max_act = 6;
+    int32_t *sel = NULL, n_sel = 0, max_act = 0;
     const char *host = "dirac";
     int suppress_cost = caps.quiet;
     cli_param_bag bag;
     cli_param_bag_init(&bag);
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--basins") == 0 && i + 1 < argc) {
-            n_sel = parse_basin_csv(argv[++i], 64, sel);
-            if (n_sel < 1) { cli_param_bag_free(&bag); return 2; }
+            free(sel);
+            sel = NULL;
+            n_sel = 0;
+            if (!parse_basin_csv_alloc(argv[++i], &n_sel, &sel)) {
+                cli_param_bag_free(&bag);
+                return 2;
+            }
         } else if (strcmp(argv[i], "--max-active") == 0 && i + 1 < argc) {
-            if (!cli_parse_count(argv[++i], &max_act) || !max_act) { cli_param_bag_free(&bag); return 2; }
+            if (!cli_parse_count(argv[++i], &max_act) || !max_act) { free(sel); cli_param_bag_free(&bag); return 2; }
         } else if (strcmp(argv[i], "--host") == 0 && i + 1 < argc) {
             host = argv[++i];
         } else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "--threads") == 0 || strcmp(argv[i], "-j") == 0) &&
                    i + 1 < argc) {
-            if (!cli_parse_count(argv[++i], &cpus)) { cli_param_bag_free(&bag); return 2; }
+            if (!cli_parse_count(argv[++i], &cpus)) { free(sel); cli_param_bag_free(&bag); return 2; }
             explicit_threads = 1;
         } else if (strcmp(argv[i], "-q") == 0 || strcmp(argv[i], "--quiet") == 0) {
             suppress_cost = 1;
         } else {
             int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS, argc, argv, &i);
-            if (prc < 0) { cli_param_bag_free(&bag); return 2; }
+            if (prc < 0) { free(sel); cli_param_bag_free(&bag); return 2; }
             if (prc > 0) continue;
+            free(sel);
             cli_param_bag_free(&bag);
             return 2;
         }
@@ -2853,14 +2897,25 @@ static int cmd_gasscf(int argc, char **argv)
     cli_param_bag_free(&bag);
     aim_wfn *wfn = cli_load_any_wfn(ctx, argv[2]);
     if (!ctx || !wfn) {
+        free(sel);
         if (wfn) aim_wfn_destroy(wfn);
         if (ctx) aim_ctx_destroy(ctx);
         fprintf(stderr, "ERROR: failed to load %s\n", argv[2]);
         return 1;
     }
     aim_gasscf_plan plan;
-    aim_gasscf_orbital_entry orbs[64];
-    int32_t rc = aim_select_gasscf_active_space(ctx, wfn, n_sel, sel, max_act, host, &plan, 64, orbs);
+    int32_t nao = aim_wfn_nao(wfn);
+    int32_t orb_cap = (nao > 0) ? nao : 1;
+    aim_gasscf_orbital_entry *orbs = (aim_gasscf_orbital_entry *)calloc((size_t)orb_cap, sizeof(*orbs));
+    if (!orbs) {
+        free(sel);
+        aim_wfn_destroy(wfn);
+        aim_ctx_destroy(ctx);
+        return 1;
+    }
+    int32_t rc = aim_select_gasscf_active_space(ctx, wfn, n_sel, sel, max_act, host, &plan, orb_cap, orbs);
+    free(orbs);
+    free(sel);
     aim_wfn_destroy(wfn);
     aim_ctx_destroy(ctx);
     if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
@@ -3152,7 +3207,7 @@ static int cmd_refine(int argc, char **argv)
     aim_gaussian_df_options df_opt;
     int32_t has_df_opt = 0;
     memset(&df_opt, 0, sizeof(df_opt));
-    int32_t sel[64] = {0};
+    int32_t *sel = NULL;
     aim_h5_project_options opt;
     memset(&opt, 0, sizeof(opt));
     opt.compute_iqa = AIM_H5_IQA_AUTO;
@@ -3168,33 +3223,39 @@ static int cmd_refine(int argc, char **argv)
 
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--basins") == 0 && i + 1 < argc) {
-            opt.n_selected_basins = parse_basin_csv(argv[++i], 64, sel);
-            if (opt.n_selected_basins < 1) { cli_param_bag_free(&bag); return 2; }
+            free(sel);
+            sel = NULL;
+            opt.n_selected_basins = 0;
+            if (!parse_basin_csv_alloc(argv[++i], &opt.n_selected_basins, &sel)) {
+                cli_param_bag_free(&bag);
+                return 2;
+            }
             opt.selected_basins = sel;
         } else if (strcmp(argv[i], "--c1") == 0) {
             const char *nxt = (i + 1 < argc) ? argv[i + 1] : NULL;
             const char *bval = (nxt && cli_is_bool_literal(nxt)) ? argv[++i] : "on";
-            if (!cli_param_bag_push(&bag, "basin.c1_symmetry", bval)) { cli_param_bag_free(&bag); return 2; }
+            if (!cli_param_bag_push(&bag, "basin.c1_symmetry", bval)) { free(sel); cli_param_bag_free(&bag); return 2; }
             opt.force_c1_symmetry = (strcmp(bval, "off") && strcmp(bval, "0") && strcmp(bval, "false") && strcmp(bval, "no")) ? 1 : 0;
         } else if (strcmp(argv[i], "--iqa") == 0 && i + 1 < argc) {
-            if (!parse_iqa_arg(argv[++i], &opt.compute_iqa)) { cli_param_bag_free(&bag); return 2; }
+            if (!parse_iqa_arg(argv[++i], &opt.compute_iqa)) { free(sel); cli_param_bag_free(&bag); return 2; }
             iqa_explicit = 1;
             {
                 const char *iqs = (opt.compute_iqa == AIM_H5_IQA_ON) ? "on"
                                 : (opt.compute_iqa == AIM_H5_IQA_OFF) ? "off" : "auto";
-                if (!cli_param_bag_push(&bag, "basin.iqa_mode", iqs)) { cli_param_bag_free(&bag); return 2; }
+                if (!cli_param_bag_push(&bag, "basin.iqa_mode", iqs)) { free(sel); cli_param_bag_free(&bag); return 2; }
             }
         } else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "-j") == 0 || strcmp(argv[i], "--threads") == 0) &&
                    i + 1 < argc) {
-            if (!cli_parse_count(argv[++i], &cpus)) { cli_param_bag_free(&bag); return 2; }
+            if (!cli_parse_count(argv[++i], &cpus)) { free(sel); cli_param_bag_free(&bag); return 2; }
             explicit_threads = 1;
         } else if (strcmp(argv[i], "-q") == 0 || strcmp(argv[i], "--quiet") == 0) {
             suppress_cost = 1;
         } else {
             int prc = cli_parse_project_opt_arg(argc, argv, &i, &opt, &df_mode, &df_opt, &has_df_opt,
                                                 &bag, ref_doms);
-            if (prc < 0) { cli_param_bag_free(&bag); return 2; }
+            if (prc < 0) { free(sel); cli_param_bag_free(&bag); return 2; }
             if (prc > 0) continue;
+            free(sel);
             cli_param_bag_free(&bag);
             return 2;
         }
@@ -3205,7 +3266,7 @@ static int cmd_refine(int argc, char **argv)
     (void)has_df_opt;
     aim_ctx *ctx = cli_ctx_create_with_bag(cpus, explicit_threads, &bag);
     cli_param_bag_free(&bag);
-    if (!ctx) return 1;
+    if (!ctx) { free(sel); return 1; }
     if (!iqa_explicit && aim_ctx_param_is_set(ctx, aim_param_find("basin.iqa_mode"))) {
         char iq_buf[16] = {0};
         if (aim_ctx_get_param_str(ctx, "basin.iqa_mode", iq_buf, (int32_t)sizeof(iq_buf)) == AIM_OK) {
@@ -3445,7 +3506,8 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         aim_ctx *sctx = cli_ctx_create_with_bag(0, 0, bag);
         if (!sctx) return 1;
         aim_h2p_series_report rep;
-        int32_t rc_s = aim_eval_h2p_hd_series(sctx, is_hd, R, basis, neo_basis, 0.002, &rep);
+        const double field_step = cli_ctx_param_f64_or(sctx, "fci.field_step", 0.002);
+        int32_t rc_s = aim_eval_h2p_hd_series(sctx, is_hd, R, basis, neo_basis, field_step, &rep);
         if (rc_s == AIM_OK) {
             printf("H2+/HD+ 4-Rung Series (%s) | Classical Comparator Line R_cl=%.4f (z_A=%.4f, z_B=%.4f) | E0 (spectroscopic threshold)=%.8f Ha <R> (variational reference)=%.5f bohr nu01 (measured)=%.4f cm^-1\n",
                    is_hd ? "HD+" : "H2+", rep.classical_R_bohr,
@@ -3598,9 +3660,16 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         return 0;
     }
     int32_t nat = 2, net_chg = 0, mult = 2;
-    double Z[16] = {1.0, 1.0};
-    double mass[16] = {1836.15267343, 1836.15267343};
-    double xyz[48] = {0.0, 0.0, -0.5 * R, 0.0, 0.0, 0.5 * R};
+    double *Z = (double *)calloc(2u, sizeof(double));
+    double *mass = (double *)calloc(2u, sizeof(double));
+    double *xyz = (double *)calloc(6u, sizeof(double));
+    if (!Z || !mass || !xyz) {
+        free(Z); free(mass); free(xyz);
+        return 1;
+    }
+    Z[0] = 1.0; Z[1] = 1.0;
+    mass[0] = 1836.15267343; mass[1] = 1836.15267343;
+    xyz[2] = -0.5 * R; xyz[5] = 0.5 * R;
     int preset = 0;
 
     if (strcmp(spec, "h") == 0 || strcmp(spec, "H") == 0) {
@@ -3623,7 +3692,10 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
     }
 
     aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, bag);
-    if (!ctx) return 1;
+    if (!ctx) {
+        free(Z); free(mass); free(xyz);
+        return 1;
+    }
     if (!c_set && aim_ctx_param_is_set(ctx, aim_param_find("fci.c_au"))) {
         (void)aim_ctx_get_param_f64(ctx, "fci.c_au", &c_au);
         c_set = 1;
@@ -3631,15 +3703,28 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
 
     if (!preset) {
         aim_xyz_geometry geo = {0};
-        if (aim_xyz_parse_file(spec, 0, &geo) != AIM_OK || geo.n_atoms <= 0 || geo.n_atoms > 16) {
+        if (aim_xyz_parse_file(spec, 0, &geo) != AIM_OK || geo.n_atoms <= 0) {
             aim_xyz_geometry_free(&geo);
             aim_ctx_destroy(ctx);
+            free(Z); free(mass); free(xyz);
             fprintf(stderr, "ERROR: cannot parse XYZ file %s\n", spec);
             return 1;
         }
         nat = geo.n_atoms;
         net_chg = geo.net_charge;
         mult = geo.multiplicity;
+        double *z_new = (double *)calloc((size_t)nat, sizeof(double));
+        double *m_new = (double *)calloc((size_t)nat, sizeof(double));
+        double *x_new = (double *)calloc(3u * (size_t)nat, sizeof(double));
+        if (!z_new || !m_new || !x_new) {
+            free(z_new); free(m_new); free(x_new);
+            aim_xyz_geometry_free(&geo);
+            aim_ctx_destroy(ctx);
+            free(Z); free(mass); free(xyz);
+            return 1;
+        }
+        free(Z); free(mass); free(xyz);
+        Z = z_new; mass = m_new; xyz = x_new;
         for (int32_t a = 0; a < nat; ++a) {
             Z[a] = geo.atomic_Z[a];
             mass[a] = geo.nuclear_mass_au[a];
@@ -3655,11 +3740,13 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         for (int32_t a = 0; a < nat; ++a) nelec += (int)Z[a];
         if (nat > 2 || use_neo || out_path || (nelec != 1 && nelec != 2)) {
             fprintf(stderr, "ERROR: unsupported ETO geometry, sector, or output request\n");
+            free(Z); free(mass); free(xyz);
             aim_ctx_destroy(ctx);
             return 2;
         }
         if (mult && mult != (nelec == 1 ? 2 : 1)) {
             fprintf(stderr, "ERROR: ETO requires a one-electron doublet or two-electron singlet\n");
+            free(Z); free(mass); free(xyz);
             aim_ctx_destroy(ctx);
             return 2;
         }
@@ -3671,6 +3758,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
             if ((ef[0] || ef[1] || ef[2] || bf[0] || bf[1] || bf[2]) &&
                 (dx || dy || dz < 0.0 || xyz[0] || xyz[1] || xyz[2] != -0.5 * dz)) {
                 fprintf(stderr, "ERROR: ETO field calculations require centered axial XYZ coordinates\n");
+                free(Z); free(mass); free(xyz);
                 aim_ctx_destroy(ctx);
                 return 2;
             }
@@ -3678,12 +3766,14 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         if (nelec == 2) {
             if (use_rel || !clamped || c_set || ef[0] || ef[1] || bf[0] || bf[1] || bf[2]) {
                 fprintf(stderr, "ERROR: two-electron ETO supports the clamped axial NR singlet only\n");
+                free(Z); free(mass); free(xyz);
                 aim_ctx_destroy(ctx);
                 return 2;
             }
             double energy = 0.0, cusp = 0.0;
             int32_t status = aim_run_eto_2e_fci(ctx, R, Z[0], nat == 2 ? Z[1] : 0.0, ef[2], 0, 0, &energy, &cusp);
             if (status == AIM_OK) printf("ETO_2E_FCI E=%.10f Ha | cusp=%.4f\n", energy, cusp);
+            free(Z); free(mass); free(xyz);
             aim_ctx_destroy(ctx);
             return status == AIM_OK ? 0 : 1;
         }
@@ -3697,11 +3787,17 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         ecfg.c_au = use_rel || c_set ? c_au : 1e8;
         ecfg.clamped_bo = clamped;
         ecfg.m_max = 1;
+        if (aim_ctx_param_is_set(ctx, aim_param_find("eto.m_max"))) {
+            int64_t mv = 1;
+            if (aim_ctx_get_param_i64(ctx, "eto.m_max", &mv) == AIM_OK) ecfg.m_max = (int32_t)mv;
+        }
         memcpy(ecfg.e_field_au, ef, sizeof(ef));
         memcpy(ecfg.b_field_au, bf, sizeof(bf));
 
         aim_eto_dm_result eres;
-        if (aim_run_eto_dirac_maxwell(ctx, &ecfg, &eres) != AIM_OK) {
+        int32_t erc = aim_run_eto_dirac_maxwell(ctx, &ecfg, &eres);
+        free(Z); free(mass); free(xyz);
+        if (erc != AIM_OK) {
             aim_ctx_destroy(ctx);
             return 1;
         }
@@ -3731,6 +3827,10 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
     fcfg.clamped_bo = clamped;
     fcfg.enable_neo_fci = use_neo;
     fcfg.enable_relativistic = use_rel;
+    if (aim_ctx_param_is_set(ctx, aim_param_find("fci.n_roots"))) {
+        int64_t nr = fcfg.n_roots;
+        if (aim_ctx_get_param_i64(ctx, "fci.n_roots", &nr) == AIM_OK) fcfg.n_roots = (int32_t)nr;
+    }
     if (aim_ctx_param_is_set(ctx, aim_param_find("fci.finite_nucleus"))) {
         int64_t fv = 0;
         if (aim_ctx_get_param_i64(ctx, "fci.finite_nucleus", &fv) == AIM_OK) fcfg.finite_nucleus = fv ? 1 : 0;
@@ -3740,6 +3840,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
 
     aim_fci_result fres = {0};
     int32_t rc = aim_run_fci(ctx, nat, Z, mass, xyz, &fcfg, &fres);
+    free(Z); free(mass); free(xyz);
     if (rc == AIM_OK) {
         printf("AIM_FCI basis=%s neo=%d rel=%d ndet=%d E0=%.10f Ha | mu_z=%.6f | alpha_zz_sos=%.5f | cusp=%.4f | sigma=(%.3f,%.3f) ppm\n",
                basis, use_neo, use_rel, (int)fres.n_det, fres.energies_ha[0],

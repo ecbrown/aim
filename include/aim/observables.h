@@ -90,27 +90,31 @@ AIM_API int32_t aim_compute_aom_localization(
     double *delta_out,                 /* nullable [n_atoms * n_atoms] */
     double *vxc_pair_out);             /* nullable [n_atoms * n_atoms] symmetric V_xc(A,B) in hartree */
 
-#define AIM_MAX_RING_MEMBERS 12
+#define AIM_DEFAULT_MAX_RING_MEMBERS 12
+#define AIM_MAX_RING_MEMBERS 256
 
 /* Fundamental topological ring & AIM energy-tied atomic aromaticity partition. */
 typedef struct aim_ring_aromaticity {
-    int32_t n_members;
-    int32_t member_atoms[AIM_MAX_RING_MEMBERS];
-    int32_t rcp_index;
-    double  ring_center[3];
-    double  I_ring;                               /* Giambiagi-Bultinck multicenter index */
-    double  I_ring_norm;                          /* |I_ring|^(1 / n_members) */
-    double  MCI;                                  /* multicenter delocalization index */
-    double  PDI;                                  /* para-delocalization index (n_members == 6; else NaN) */
-    double  E_xc_12_sum;                          /* summed 1,2-bonded ring XC energy in hartree */
-    double  E_xc_trans_sum;                       /* summed >=1,3 trans-annular XC stabilization in hartree */
-    double  E_arom_total;                         /* signed trans-annular exchange weighted by local bond equalization */
-    double  per_atom_E_xc_12[AIM_MAX_RING_MEMBERS];
-    double  per_atom_E_xc_trans[AIM_MAX_RING_MEMBERS];
-    double  per_atom_eta_eq[AIM_MAX_RING_MEMBERS];
-    double  per_atom_E_arom[AIM_MAX_RING_MEMBERS];/* local contribution to the exchange-based estimator (hartree) */
-    double  per_atom_weight[AIM_MAX_RING_MEMBERS];/* fraction of E_arom_total carried by atom A */
+    int32_t  n_members;
+    int32_t  member_cap;
+    int32_t *member_atoms;
+    int32_t  rcp_index;
+    double   ring_center[3];
+    double   I_ring;                               /* Giambiagi-Bultinck multicenter index */
+    double   I_ring_norm;                          /* |I_ring|^(1 / n_members) */
+    double   MCI;                                  /* multicenter delocalization index (NaN for n_members > 20) */
+    double   PDI;                                  /* para-delocalization index (n_members == 6; else NaN) */
+    double   E_xc_12_sum;                          /* summed 1,2-bonded ring XC energy in hartree */
+    double   E_xc_trans_sum;                       /* summed >=1,3 trans-annular XC stabilization in hartree */
+    double   E_arom_total;                         /* signed trans-annular exchange weighted by local bond equalization */
+    double  *per_atom_E_xc_12;
+    double  *per_atom_E_xc_trans;
+    double  *per_atom_eta_eq;
+    double  *per_atom_E_arom;                      /* local contribution to the exchange-based estimator (hartree) */
+    double  *per_atom_weight;                      /* fraction of E_arom_total carried by atom A */
 } aim_ring_aromaticity;
+
+AIM_API void aim_ring_aromaticity_free(int32_t n_rings, aim_ring_aromaticity *rings);
 
 AIM_API int32_t aim_compute_aromaticity(
     aim_ctx *ctx,

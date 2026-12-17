@@ -40,7 +40,7 @@ typedef struct aim_diagnostic_current_adaptive {
     int32_t max_depth_reached;
 } aim_diagnostic_current_adaptive;
 
-enum { AIM_DIAGNOSTIC_CURRENT_DEFAULT_MAX_DEPTH = 4, AIM_DIAGNOSTIC_CURRENT_MAX_DEPTH = 8 };
+enum { AIM_DIAGNOSTIC_CURRENT_DEFAULT_MAX_DEPTH = 4, AIM_DIAGNOSTIC_CURRENT_MAX_DEPTH = 12 };
 
 static int aim_diagnostic_all_finite(const double *x, size_t n);
 
@@ -333,7 +333,6 @@ static int32_t aim_diagnostic_integrate_current(
     const aim_diagnostic_surface *surface, const aim_diagnostic_current_options *options,
     double *vertex_current_xyz_au_out, aim_diagnostic_current_result *result_out)
 {
-    (void)ctx;
     if (!result_out) return AIM_ERR_ARG;
     aim_diagnostic_current_result_init(result_out);
     if (!eval) return AIM_ERR_ARG;
@@ -341,6 +340,21 @@ static int32_t aim_diagnostic_integrate_current(
     aim_diagnostic_current_options opt;
     memset(&opt, 0, sizeof(opt));
     if (options) opt = *options;
+    if (ctx) {
+        if (!options || aim_ctx_param_is_set_key(ctx, "diag.time_au"))
+            opt.time_au = aim_ctx_param_f64_or(ctx, "diag.time_au", opt.time_au);
+        if (!options || aim_ctx_param_is_set_key(ctx, "diag.flux_tol"))
+            opt.absolute_flux_tolerance_e_per_au =
+                aim_ctx_param_f64_or(ctx, "diag.flux_tol", opt.absolute_flux_tolerance_e_per_au);
+        if (!options || aim_ctx_param_is_set_key(ctx, "diag.cont_tol"))
+            opt.absolute_continuity_tolerance_e_per_bohr_au =
+                aim_ctx_param_f64_or(ctx, "diag.cont_tol", opt.absolute_continuity_tolerance_e_per_bohr_au);
+        if (!options || aim_ctx_param_is_set_key(ctx, "diag.rel_tol"))
+            opt.relative_tolerance = aim_ctx_param_f64_or(ctx, "diag.rel_tol", opt.relative_tolerance);
+        if (!options || aim_ctx_param_is_set_key(ctx, "diag.max_depth"))
+            opt.max_refinement_depth = (int32_t)aim_ctx_param_i64_or(
+                ctx, "diag.max_depth", opt.max_refinement_depth);
+    }
     if (!isfinite(opt.time_au) || opt.density_time_mode < AIM_DIAGNOSTIC_DENSITY_TIME_UNAVAILABLE ||
         opt.density_time_mode > AIM_DIAGNOSTIC_DENSITY_TIME_CALLBACK) return AIM_ERR_ARG;
     if ((opt.density_time_mode == AIM_DIAGNOSTIC_DENSITY_TIME_CALLBACK && !opt.density_dt_eval) ||
@@ -353,9 +367,10 @@ static int32_t aim_diagnostic_integrate_current(
     const double abs_cont_tol = opt.absolute_continuity_tolerance_e_per_bohr_au > 0.0
         ? opt.absolute_continuity_tolerance_e_per_bohr_au : 1e-8;
     const double rel_tol = opt.relative_tolerance > 0.0 ? opt.relative_tolerance : 1e-6;
-    int32_t max_depth = opt.max_refinement_depth > 0
+    const int depth_set = ctx && aim_ctx_param_is_set_key(ctx, "diag.max_depth");
+    int32_t max_depth = (opt.max_refinement_depth > 0 || depth_set)
         ? opt.max_refinement_depth : AIM_DIAGNOSTIC_CURRENT_DEFAULT_MAX_DEPTH;
-    if (max_depth > AIM_DIAGNOSTIC_CURRENT_MAX_DEPTH) return AIM_ERR_RANGE;
+    if (max_depth < 0 || max_depth > AIM_DIAGNOSTIC_CURRENT_MAX_DEPTH) return AIM_ERR_RANGE;
     int32_t rc = aim_diagnostic_validate_surface(surface, 0);
     if (rc != AIM_OK) return rc;
 

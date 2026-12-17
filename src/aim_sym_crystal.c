@@ -867,7 +867,8 @@ static int32_t aim_crystal_precompute_phases(aim_crystal *cr)
     return AIM_OK;
 }
 
-int32_t aim_select_kgrid_auto(
+static int32_t aim_select_kgrid_auto_ctx(
+    aim_ctx *ctx,
     int32_t n_atoms,
     const double *atom_xyz,
     const double *lat_vec9,
@@ -882,6 +883,7 @@ int32_t aim_select_kgrid_auto(
         return AIM_OK;
     }
 
+    const double vac_gap = aim_ctx_param_f64_or(ctx, "crystal.vacuum_gap", 12.0);
     double a_len[3] = {0.0, 0.0, 0.0};
     int active[3] = {0, 0, 0};
     int32_t dim = 0;
@@ -900,7 +902,7 @@ int32_t aim_select_kgrid_auto(
                 }
                 span = pmax - pmin;
             }
-            if (a_len[j] > 18.0 && (a_len[j] - span) > 12.0) {
+            if (a_len[j] > vac_gap + 6.0 && (a_len[j] - span) > vac_gap) {
                 active[j] = 0;
             } else {
                 active[j] = 1;
@@ -929,7 +931,9 @@ int32_t aim_select_kgrid_auto(
         }
     }
     double invM[9];
-    double r_k = is_metallic ? 50.0 : 30.0;
+    double r_k = is_metallic
+        ? aim_ctx_param_f64_or(ctx, "crystal.rk_metal", 50.0)
+        : aim_ctx_param_f64_or(ctx, "crystal.rk_insulator", 30.0);
     if (aim_inv3x3(M, invM) == 0) {
         for (int j = 0; j < 3; ++j) {
             if (!active[j]) {
@@ -957,6 +961,17 @@ int32_t aim_select_kgrid_auto(
 
     if (dim_periodic_out) *dim_periodic_out = dim;
     return AIM_OK;
+}
+
+int32_t aim_select_kgrid_auto(
+    int32_t n_atoms,
+    const double *atom_xyz,
+    const double *lat_vec9,
+    int32_t is_metallic,
+    int32_t *dim_periodic_out,
+    int32_t *nk_out3)
+{
+    return aim_select_kgrid_auto_ctx(NULL, n_atoms, atom_xyz, lat_vec9, is_metallic, dim_periodic_out, nk_out3);
 }
 
 int32_t aim_crystal_kgrid_info(
@@ -1910,20 +1925,21 @@ static int aim_crystal_integral_coords(const double v[3], const double dual9[9])
  * cubic lattice, a sphere of lattice vectors and s and p functions of one exponent per atom, and the constructors
  * refuse a cell whose lattice sums would be cut short. A Monkhorst-Pack set of the rock-salt cell with an even number
  * of points per axis is not mapped onto itself. */
-static int aim_crystal_keeps_cubic_group(const aim_crystal *cr)
+static int aim_crystal_keeps_cubic_group_tol(const aim_crystal *cr, double sym_tol)
 {
     static const double gen[3][9] = {
         {-1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 1.0}, /* x -> -x */
         { 0.0, 1.0, 0.0,  0.0, 0.0, 1.0,  1.0, 0.0, 0.0}, /* (x, y, z) -> (y, z, x) */
         { 0.0, 1.0, 0.0,  1.0, 0.0, 0.0,  0.0, 0.0, 1.0}  /* x <-> y */
     };
+    const double tol = (sym_tol > 0.0 && isfinite(sym_tol)) ? sym_tol : 1e-6;
     int32_t nk = cr->nk_mp, nb = cr->n_bands;
     if (nk < 1 || (int64_t)nk * nk * nk != (int64_t)cr->n_kpts) return 0;
     for (int i = 0; i < 3; ++i) { /* the reciprocal vectors are those of the lattice */
         for (int j = 0; j < 3; ++j) {
             double d = cr->lat_vec[3 * i] * cr->rec_vec[3 * j] + cr->lat_vec[3 * i + 1] * cr->rec_vec[3 * j + 1] +
                        cr->lat_vec[3 * i + 2] * cr->rec_vec[3 * j + 2];
-            if (!(fabs(d - (i == j ? AIM_TWO_PI : 0.0)) <= 1e-9)) return 0;
+            if (!(fabs(d - (i == j ? AIM_TWO_PI : 0.0)) <= tol)) return 0;
         }
     }
     for (int s = 0; s < 3; ++s) {
@@ -1949,7 +1965,7 @@ static int aim_crystal_keeps_cubic_group(const aim_crystal *cr)
                 /* the points have fractional coordinates (2 j + 1 - nk) / (2 nk), j = 0 .. nk - 1 */
                 const double *a = &cr->lat_vec[3 * i];
                 double m = (kp[0] * a[0] + kp[1] * a[1] + kp[2] * a[2]) / AIM_TWO_PI * 2.0 * nk + (nk - 1);
-                if (!(fabs(m - round(m)) <= 1e-6)) return 0;
+                if (!(fabs(m - round(m)) <= tol)) return 0;
                 int64_t t = (int64_t)llround(m) % (2 * (int64_t)nk);
                 if (t < 0) t += 2 * (int64_t)nk;
                 if (t % 2 != 0) return 0;
@@ -1962,6 +1978,11 @@ static int aim_crystal_keeps_cubic_group(const aim_crystal *cr)
         }
     }
     return 1;
+}
+
+static int aim_crystal_keeps_cubic_group(const aim_crystal *cr)
+{
+    return aim_crystal_keeps_cubic_group_tol(cr, 1e-6);
 }
 
 int32_t aim_crystal_torus_topology(
@@ -2237,7 +2258,8 @@ int32_t aim_crystal_integrate_cell_flat(
     }
     /* the octants and the bond point on the axis rest on the cubic group; without it the cell is integrated over
      * the full sphere (as AIM_SYM_C1) and no bond point is reported */
-    int cubic = aim_crystal_keeps_cubic_group(cr);
+    const double sym_tol = aim_ctx_param_f64_or(ctx, "crystal.sym_tol", 1e-6);
+    int cubic = aim_crystal_keeps_cubic_group_tol(cr, sym_tol);
     if (!cubic) r_bcp = NAN;
 
     /* The angular grid, the same for every basis atom. With the cubic group: 8-octant O_h reflection symmetry

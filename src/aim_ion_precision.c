@@ -27,9 +27,9 @@
 #include <string.h>
 
 enum {
-    AIM_IP_MAX_GRID = 44,
-    AIM_IP_MAX_XI = 16,
-    AIM_IP_MAX_ETA = 12,
+    AIM_IP_MAX_GRID = 64,
+    AIM_IP_MAX_XI = 20,
+    AIM_IP_MAX_ETA = 16,
     AIM_IP_ORDER = 12,
     AIM_IP_NU = 10 * AIM_IP_ORDER,
     AIM_IP_NT = 8 * AIM_IP_ORDER,
@@ -952,7 +952,7 @@ static double ip_ias_mass_flux_res(const aim_ip_consts *c, const aim_ip_j0_sol *
     return num;
 }
 
-static int32_t ip_solve_ias(const aim_ip_consts *c, const aim_ip_j0_sol *sol, aim_ip_ias *ias)
+static int32_t ip_solve_ias(const aim_ip_consts *c, const aim_ip_j0_sol *sol, double ias_tol, aim_ip_ias *ias)
 {
     memset(ias, 0, sizeof(*ias));
     ias->is_hd = c->is_hd;
@@ -992,7 +992,8 @@ static int32_t ip_solve_ias(const aim_ip_consts *c, const aim_ip_j0_sol *sol, ai
             jlist[m] = j;
         }
         ias->coeff[v][0] = 0.0001;
-        for (int32_t it = 0; it < 6; ++it) {
+        double tol = (ias_tol > 0.0 && isfinite(ias_tol)) ? ias_tol : 1.0e-11;
+        for (int32_t it = 0; it < 12; ++it) {
             for (int32_t m = 0; m < nj; ++m) {
                 int32_t j = jlist[m];
                 double R = sol->lo + sol->width * ((double)j + 1.0) / ((double)sol->grid + 1.0);
@@ -1046,7 +1047,12 @@ static int32_t ip_solve_ias(const aim_ip_consts *c, const aim_ip_j0_sol *sol, ai
             }
             rc = aim_cholesky_solve(AIM_IP_IAS_N, 1, A, rhs, step);
             if (rc != AIM_OK) break;
-            for (int32_t k = 0; k < AIM_IP_IAS_N; ++k) ias->coeff[v][k] += step[k];
+            double max_step = 0.0;
+            for (int32_t k = 0; k < AIM_IP_IAS_N; ++k) {
+                ias->coeff[v][k] += step[k];
+                if (fabs(step[k]) > max_step) max_step = fabs(step[k]);
+            }
+            if (it >= 5 && max_step <= tol) break;
         }
         if (rc == AIM_OK) {
             for (int32_t m = 0; m < nj; ++m)
@@ -2987,10 +2993,35 @@ AIM_API int32_t aim_eval_ion_precision_benchmark(aim_ctx *ctx,
          cfg->constants_preset != AIM_ION_CONSTANTS_CODATA2014)) {
         return AIM_ERR_ARG;
     }
+    aim_ion_precision_config eff = *cfg;
+    if (ctx) {
+        int64_t iv = 0;
+        double fv = 0.0;
+        if (aim_ctx_param_is_set(ctx, aim_param_find("ion.nr_grid")) &&
+            aim_ctx_get_param_i64(ctx, "ion.nr_grid", &iv) == AIM_OK) {
+            if (iv < 24 || iv > AIM_IP_MAX_GRID) return AIM_ERR_RANGE;
+            eff.nr_grid = (int32_t)iv;
+        }
+        if (aim_ctx_param_is_set(ctx, aim_param_find("ion.np_u")) &&
+            aim_ctx_get_param_i64(ctx, "ion.np_u", &iv) == AIM_OK) {
+            if (iv < 10 || iv > AIM_IP_MAX_XI) return AIM_ERR_RANGE;
+            eff.np_u = (int32_t)iv;
+        }
+        if (aim_ctx_param_is_set(ctx, aim_param_find("ion.np_th")) &&
+            aim_ctx_get_param_i64(ctx, "ion.np_th", &iv) == AIM_OK) {
+            if (iv < 8 || iv > AIM_IP_MAX_ETA) return AIM_ERR_RANGE;
+            eff.np_th = (int32_t)iv;
+        }
+        if (aim_ctx_param_is_set(ctx, aim_param_find("ion.ias_tol")) &&
+            aim_ctx_get_param_f64(ctx, "ion.ias_tol", &fv) == AIM_OK) {
+            if (!isfinite(fv) || fv < 1e-14 || fv > 1e-4) return AIM_ERR_RANGE;
+            eff.ias_tol = fv;
+        }
+    }
     memset(out, 0, sizeof(*out));
 
     aim_ip_consts c;
-    ip_init_consts(cfg, &c);
+    ip_init_consts(&eff, &c);
     out->constants_preset = c.preset;
     out->is_hd_plus = c.is_hd;
     out->m_a_au = c.mass[0];
@@ -3000,10 +3031,10 @@ AIM_API int32_t aim_eval_ion_precision_benchmark(aim_ctx *ctx,
     out->ha_to_mhz = c.ha_to_mhz;
     out->ha_to_cm1 = c.ha_to_cm1;
 
-    int32_t grid = (cfg->nr_grid >= 24 && cfg->nr_grid <= AIM_IP_MAX_GRID) ? cfg->nr_grid : 38;
+    int32_t grid = (eff.nr_grid >= 24 && eff.nr_grid <= AIM_IP_MAX_GRID) ? eff.nr_grid : 38;
     int32_t modes = (grid >= 36) ? 32 : ((grid >= 32) ? 28 : (grid - 5));
-    int32_t nxi = (cfg->np_u >= 10 && cfg->np_u <= AIM_IP_MAX_XI) ? cfg->np_u : 14;
-    int32_t neta = (cfg->np_th >= 8 && cfg->np_th <= AIM_IP_MAX_ETA) ? cfg->np_th : 10;
+    int32_t nxi = (eff.np_u >= 10 && eff.np_u <= AIM_IP_MAX_XI) ? eff.np_u : 14;
+    int32_t neta = (eff.np_th >= 8 && eff.np_th <= AIM_IP_MAX_ETA) ? eff.np_th : 10;
 
     aim_ip_quad quad;
     ip_init_quad(neta, &quad);
@@ -3018,11 +3049,11 @@ AIM_API int32_t aim_eval_ion_precision_benchmark(aim_ctx *ctx,
     }
 
     aim_ip_ias ias;
-    rc = ip_solve_ias(&c, &sol_fine, &ias);
+    rc = ip_solve_ias(&c, &sol_fine, eff.ias_tol, &ias);
     out->ias_max_flux_residual = ias.max_flux_res;
 
-    double rho1 = (cfg->araki_rho1_au > 1.0e-6 && cfg->araki_rho1_au < 1.0e-2) ? cfg->araki_rho1_au : 2.0e-4;
-    double rho2 = (cfg->araki_rho2_au > 1.0e-6 && cfg->araki_rho2_au < rho1) ? cfg->araki_rho2_au : 0.5 * rho1;
+    double rho1 = (eff.araki_rho1_au > 1.0e-6 && eff.araki_rho1_au < 1.0e-2) ? eff.araki_rho1_au : 2.0e-4;
+    double rho2 = (eff.araki_rho2_au > 1.0e-6 && eff.araki_rho2_au < rho1) ? eff.araki_rho2_au : 0.5 * rho1;
 
     for (int32_t v = 0; v < 2 && rc == AIM_OK; ++v) {
         aim_ion_level_report *lvl = &out->levels[v];

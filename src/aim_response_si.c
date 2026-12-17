@@ -450,6 +450,12 @@ int32_t aim_eval_state_interaction(
         }
     }
 
+    if (radial_n <= 0 || aim_ctx_param_is_set_key(ctx, "obs.transition_radial")) {
+        radial_n = (int32_t)aim_ctx_param_i64_or(ctx, "obs.transition_radial", 14);
+    }
+    if (lebedev_n <= 0 || aim_ctx_param_is_set_key(ctx, "obs.transition_lebedev")) {
+        lebedev_n = (int32_t)aim_ctx_param_i64_or(ctx, "obs.transition_lebedev", 38);
+    }
     int32_t nat = wfn_0->n_atoms;
     int32_t nao = wfn_0->nao;
     if ((size_t)nao > SIZE_MAX / (size_t)nao / (3u*sizeof(double)) ||
@@ -1384,6 +1390,12 @@ int32_t aim_eval_magnetic_response(
     if (rc != AIM_OK) {
         free(ext.terms); free(ext.ao_term_off); aim_wfn_destroy(owned_response);
         return rc;
+    }
+    if (radial_n <= 0 || aim_ctx_param_is_set_key(ctx, "obs.magnetic_radial")) {
+        radial_n = (int32_t)aim_ctx_param_i64_or(ctx, "obs.magnetic_radial", 14);
+    }
+    if (lebedev_n <= 0 || aim_ctx_param_is_set_key(ctx, "obs.magnetic_lebedev")) {
+        lebedev_n = (int32_t)aim_ctx_param_i64_or(ctx, "obs.magnetic_lebedev", 38);
     }
     int32_t m = ext.nao;
     size_t mm = (size_t)m*m;
