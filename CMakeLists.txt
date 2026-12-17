@@ -1504,6 +1504,30 @@ add_custom_target(aim_gallery_assets
           "${CMAKE_CURRENT_SOURCE_DIR}/docs/gallery.html"
   VERBATIM)
 
+if(TARGET aim_manual_assets AND TARGET aim_site)
+  add_dependencies(aim_manual_assets aim_gallery_assets)
+  add_custom_command(TARGET aim_manual_assets POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${_mirror}/gallery"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${_aim_gallery}/gallery.json" "${_aim_gallery}/water.svg"
+            "${_aim_gallery}/tetrahedrane.svg" "${_mirror}/gallery/"
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${_mirror}"
+            "-DGEN=$<TARGET_FILE:aim_manual_gen>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_manual_artifacts.cmake"
+    COMMENT "Adding reproducible molecular-gallery assets to the release mirror"
+    VERBATIM)
+  add_dependencies(aim_site aim_gallery_assets)
+  add_custom_command(TARGET aim_site POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_SITE_OUTPUT_DIR}/gallery"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${_aim_gallery}/gallery.json" "${_aim_gallery}/water.svg"
+            "${_aim_gallery}/tetrahedrane.svg" "${AIM_SITE_OUTPUT_DIR}/gallery/"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${_aim_gallery}/index.html" "${AIM_SITE_OUTPUT_DIR}/gallery/index.html"
+    COMMENT "Staging the interactive water and tetrahedrane gallery"
+    VERBATIM)
+endif()
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
 
 # Match each threaded verification executable to its CTest allocation.
