@@ -133,6 +133,14 @@ static int cli_parse_real(const char *arg, double *value)
     return end != arg && *end == '\0' && errno != ERANGE && isfinite(*value);
 }
 
+static int cli_parse_positive_real(const char *arg, double *value)
+{
+    double v = 0.0;
+    if (!cli_parse_real(arg, &v) || v <= 0.0) return 0;
+    *value = v;
+    return 1;
+}
+
 static int cli_parse_vector(const char *arg, double value[3])
 {
     const char *p = arg;
@@ -231,12 +239,13 @@ static void print_usage(FILE *fp)
             "  %s --version\n"
             "  %s run [<input.wfx|input.h5|mol.xyz>] [--in ...] [--h5|--aimh5|--aim_h5|--wfx [out]]\n"
             "     [--df exact|polish|only|cartoon|off] [--cartoon] [--selector <rho|f_of_rho|J0_space>]\n"
+            "     [--density-cutoff <au>] [--pop-tol <tol>] [--finer|--coarser|--scale <S>]\n"
             "     [--diagnostic <noether_current|ehrenfest_force|ias_current_flux>] [--diagnostic-boundary <stationary|moving>]\n"
             "     [--iqa off|on|auto] [--ints 0|1|2] [--cpus N|--threads N|-j N] [-q|--quiet] [--json <summary.json>]\n"
             "  %s compute <seed.wfx|mol.xyz> [--driver internal] [--cpus N] [--graph-only] [--aimh5|--h5|--wfx|--json <out>]\n"
             "  %s inspect <path.aimh5|path.wfx|path.json|mol.xyz>\n"
             "  %s graph <path.aimh5|path.h5> [--cpus N]\n"
-            "  %s refine <path.aimh5|path.h5> [--basins 1,2] [--finer|--coarser|--scale S] [--c1] [--iqa off|on|auto] [--cpus N]\n"
+            "  %s refine <path.aimh5|path.h5> [--basins 1,2] [--finer|--coarser|--scale S] [--density-cutoff <au>] [--pop-tol <tol>] [--df exact|polish|only|cartoon|off] [--cartoon] [--c1] [--iqa off|on|auto] [--cpus N]\n"
             "  %s grid <path.aimh5|path.h5> --field <rho|laplacian|negative_laplacian|grad_norm|elf|dori|esp|no_1> [--spacing h] [--name g] [--cube out.cube] [--df ...] [--cartoon]\n"
             "  %s scene <path> --format <js|json|svg|u3d> --out <file> [--title <title>] [--df exact|polish|only|cartoon|off] [--cartoon]\n"
             "  %s convert <src> <dst>\n"
@@ -389,6 +398,11 @@ typedef struct aim_cli_summary {
     double  wall_sec;
     int32_t eval_mode;
     int32_t research_grade;
+    double  density_cutoff;
+    double  population_tolerance;
+    double  scale_factor;
+    int32_t density_cutoff_override;
+    int32_t population_tolerance_override;
 } aim_cli_summary;
 
 static const char *cli_eval_mode_str(int32_t eval_mode)
@@ -416,6 +430,91 @@ static int parse_df_mode_arg(const char *s, int32_t *mode_out)
     return 0;
 }
 
+static int cli_parse_project_opt_arg(
+    int argc, char **argv, int *i_io, aim_h5_project_options *opt, int32_t *df_mode_io)
+{
+    const char *arg = argv[*i_io];
+    if (strcmp(arg, "--density-cutoff") == 0 && *i_io + 1 < argc) {
+        if (!cli_parse_positive_real(argv[++(*i_io)], &opt->density_cutoff)) {
+            fprintf(stderr, "ERROR: --density-cutoff requires a positive number\n");
+            return -1;
+        }
+        return 1;
+    }
+    if (strncmp(arg, "--density-cutoff=", 17) == 0) {
+        if (!cli_parse_positive_real(arg + 17, &opt->density_cutoff)) {
+            fprintf(stderr, "ERROR: --density-cutoff requires a positive number\n");
+            return -1;
+        }
+        return 1;
+    }
+    if ((strcmp(arg, "--pop-tol") == 0 || strcmp(arg, "--population-tolerance") == 0) &&
+        *i_io + 1 < argc) {
+        if (!cli_parse_positive_real(argv[++(*i_io)], &opt->population_tolerance)) {
+            fprintf(stderr, "ERROR: --pop-tol requires a positive number\n");
+            return -1;
+        }
+        return 1;
+    }
+    if (strncmp(arg, "--pop-tol=", 10) == 0) {
+        if (!cli_parse_positive_real(arg + 10, &opt->population_tolerance)) {
+            fprintf(stderr, "ERROR: --pop-tol requires a positive number\n");
+            return -1;
+        }
+        return 1;
+    }
+    if (strncmp(arg, "--population-tolerance=", 23) == 0) {
+        if (!cli_parse_positive_real(arg + 23, &opt->population_tolerance)) {
+            fprintf(stderr, "ERROR: --population-tolerance requires a positive number\n");
+            return -1;
+        }
+        return 1;
+    }
+    if (strcmp(arg, "--scale") == 0 && *i_io + 1 < argc) {
+        if (!cli_parse_positive_real(argv[++(*i_io)], &opt->scale_factor)) {
+            fprintf(stderr, "ERROR: --scale requires a positive number\n");
+            return -1;
+        }
+        return 1;
+    }
+    if (strncmp(arg, "--scale=", 8) == 0) {
+        if (!cli_parse_positive_real(arg + 8, &opt->scale_factor)) {
+            fprintf(stderr, "ERROR: --scale requires a positive number\n");
+            return -1;
+        }
+        return 1;
+    }
+    if (strcmp(arg, "--finer") == 0) {
+        opt->scale_factor = 1.5;
+        return 1;
+    }
+    if (strcmp(arg, "--coarser") == 0) {
+        opt->scale_factor = 0.6;
+        return 1;
+    }
+    if (df_mode_io) {
+        if (strcmp(arg, "--df") == 0 && *i_io + 1 < argc) {
+            if (!parse_df_mode_arg(argv[++(*i_io)], df_mode_io)) {
+                fprintf(stderr, "ERROR: invalid --df mode (expected exact|polish|only|cartoon|off)\n");
+                return -1;
+            }
+            return 1;
+        }
+        if (strncmp(arg, "--df=", 5) == 0) {
+            if (!parse_df_mode_arg(arg + 5, df_mode_io)) {
+                fprintf(stderr, "ERROR: invalid --df mode (expected exact|polish|only|cartoon|off)\n");
+                return -1;
+            }
+            return 1;
+        }
+        if (strcmp(arg, "--cartoon") == 0) {
+            *df_mode_io = AIM_DF_MODE_ONLY;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *sum)
 {
     memset(sum, 0, sizeof(*sum));
@@ -424,6 +523,9 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
     sum->wall_sec = NAN;
     sum->eval_mode = AIM_DF_MODE_EXACT;
     sum->research_grade = 1;
+    sum->density_cutoff = NAN;
+    sum->population_tolerance = NAN;
+    sum->scale_factor = 1.0;
 
     if (!aim_is_h5_file(spec)) return AIM_ERR_IO;
     if (aim_h5_get_file_libver(spec, &sum->lv_lo, &sum->lv_hi) != AIM_OK ||
@@ -523,6 +625,9 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
         }
     }
     (void)aim_h5_read_eval_mode(spec, &sum->eval_mode, &sum->research_grade);
+    (void)aim_h5_read_project_tolerances(
+        spec, &sum->density_cutoff, &sum->population_tolerance, &sum->scale_factor,
+        &sum->density_cutoff_override, &sum->population_tolerance_override);
 
     double ecore = NAN;
     if (aim_h5_read_core_energy(spec, &ecore) == AIM_OK) sum->has_integrals = 1;
@@ -648,6 +753,11 @@ static int write_run_json(
     fprintf(fp, "  \"has_integrals\": %d,\n", (int)s->has_integrals);
     fputs("  \"eval_mode\": ", fp); write_json_str(fp, cli_eval_mode_str(s->eval_mode)); fputs(",\n", fp);
     fprintf(fp, "  \"research_grade\": %d,\n", (int)s->research_grade);
+    fputs("  \"scale_factor\": ", fp); write_json_f64(fp, s->scale_factor); fputs(",\n", fp);
+    fputs("  \"density_cutoff\": ", fp); write_json_f64(fp, s->density_cutoff); fputs(",\n", fp);
+    fputs("  \"population_tolerance\": ", fp); write_json_f64(fp, s->population_tolerance); fputs(",\n", fp);
+    fprintf(fp, "  \"density_cutoff_override\": %d,\n", (int)s->density_cutoff_override);
+    fprintf(fp, "  \"population_tolerance_override\": %d,\n", (int)s->population_tolerance_override);
     fputs("  \"wall_sec\": ", fp); write_json_f64(fp, s->wall_sec); fputs("\n", fp);
     fputs("}\n", fp);
 
@@ -990,6 +1100,8 @@ static int cmd_run(int argc, char **argv)
     int32_t diagnostic_boundary = AIM_DIAGNOSTIC_BOUNDARY_UNSPECIFIED;
     int suppress_cost = env_caps.quiet;
     int32_t df_mode = -1;
+    aim_h5_project_options options = {0};
+    options.scale_factor = 1.0;
 
     int want_h5 = 0;
     int want_wfx = 0;
@@ -1082,18 +1194,6 @@ static int cmd_run(int argc, char **argv)
             }
         } else if (strcmp(arg, "--ints") == 0 && i + 1 < argc) {
             if (!cli_parse_count(argv[++i], &ints_mode) || ints_mode > 2) return 2;
-        } else if (strcmp(arg, "--df") == 0 && i + 1 < argc) {
-            if (!parse_df_mode_arg(argv[++i], &df_mode)) {
-                fprintf(stderr, "ERROR: invalid --df mode (expected exact|polish|only|cartoon|off)\n");
-                return 2;
-            }
-        } else if (strncmp(arg, "--df=", 5) == 0) {
-            if (!parse_df_mode_arg(arg + 5, &df_mode)) {
-                fprintf(stderr, "ERROR: invalid --df mode (expected exact|polish|only|cartoon|off)\n");
-                return 2;
-            }
-        } else if (strcmp(arg, "--cartoon") == 0) {
-            df_mode = AIM_DF_MODE_ONLY;
         } else if ((strcmp(arg, "--threads") == 0 || strcmp(arg, "--cpus") == 0 || strcmp(arg, "-j") == 0) &&
                    i + 1 < argc) {
             if (!cli_parse_count(argv[++i], &n_threads)) return 2;
@@ -1130,12 +1230,17 @@ static int cmd_run(int argc, char **argv)
         } else if (strcmp(arg, "-q") == 0 || strcmp(arg, "--quiet") == 0) {
             prog_mode = CLI_PROG_OFF;
             suppress_cost = 1;
-        } else if (arg[0] != '-' && !in_h5 && !in_wfx) {
-            if (is_h5_path_like(arg)) in_h5 = arg;
-            else in_wfx = arg;
         } else {
-            fprintf(stderr, "ERROR: unknown or incomplete option %s\n", arg);
-            return 2;
+            int prc = cli_parse_project_opt_arg(argc, argv, &i, &options, &df_mode);
+            if (prc < 0) return 2;
+            if (prc > 0) continue;
+            if (arg[0] != '-' && !in_h5 && !in_wfx) {
+                if (is_h5_path_like(arg)) in_h5 = arg;
+                else in_wfx = arg;
+            } else {
+                fprintf(stderr, "ERROR: unknown or incomplete option %s\n", arg);
+                return 2;
+            }
         }
     }
 
@@ -1320,10 +1425,9 @@ static int cmd_run(int argc, char **argv)
     struct timespec t0, t1;
     aim_now_ts(&t0);
     int32_t ncps = 0, nat = 0;
-    aim_h5_project_options options = {0};
     options.compute_iqa = iqa_mode;
     options.populate_integrals = ints_mode;
-    options.scale_factor = 1.0;
+    if (options.scale_factor <= 0.0) options.scale_factor = 1.0;
     aim_h5_selector_report selector = {0};
     int32_t run_rc = aim_h5_run_project_selected(ctx, out_h5, &options, selector_id, &selector, &ncps, &nat);
     aim_now_ts(&t1);
@@ -2240,7 +2344,7 @@ static int cmd_graph(int argc, char **argv)
 static int cmd_refine(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "ERROR: usage: %s refine <path.aimh5> [--basins 1,2] [--finer|--coarser|--scale S] [--c1] [--cpus N]\n",
+        fprintf(stderr, "ERROR: usage: %s refine <path.aimh5> [--basins 1,2] [--finer|--coarser|--scale S] [--density-cutoff <au>] [--pop-tol <tol>] [--df exact|polish|only|cartoon|off] [--cartoon] [--c1] [--cpus N]\n",
                 AIM_CLI_NAME);
         return 2;
     }
@@ -2251,6 +2355,7 @@ static int cmd_refine(int argc, char **argv)
     aim_cli_env_caps caps;
     aim_cli_probe_env(&caps);
     int32_t cpus = caps.default_cpus;
+    int32_t df_mode = -1;
     int32_t sel[64] = {0};
     aim_h5_project_options opt;
     memset(&opt, 0, sizeof(opt));
@@ -2260,16 +2365,13 @@ static int cmd_refine(int argc, char **argv)
     int suppress_cost = caps.quiet;
 
     for (int i = 3; i < argc; ++i) {
+        int prc = cli_parse_project_opt_arg(argc, argv, &i, &opt, &df_mode);
+        if (prc < 0) return 2;
+        if (prc > 0) continue;
         if (strcmp(argv[i], "--basins") == 0 && i + 1 < argc) {
             opt.n_selected_basins = parse_basin_csv(argv[++i], 64, sel);
             if (opt.n_selected_basins < 1) return 2;
             opt.selected_basins = sel;
-        } else if (strcmp(argv[i], "--finer") == 0) {
-            opt.scale_factor = 1.5;
-        } else if (strcmp(argv[i], "--coarser") == 0) {
-            opt.scale_factor = 0.6;
-        } else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
-            if (!cli_parse_real(argv[++i], &opt.scale_factor) || opt.scale_factor <= 0.0) return 2;
         } else if (strcmp(argv[i], "--c1") == 0) {
             opt.force_c1_symmetry = 1;
         } else if (strcmp(argv[i], "--iqa") == 0 && i + 1 < argc) {
@@ -2283,6 +2385,11 @@ static int cmd_refine(int argc, char **argv)
     }
     print_cost_notice(&caps, suppress_cost);
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    if (!ctx) return 1;
+    if (df_mode >= 0 && aim_ctx_set_df_mode(ctx, df_mode) != AIM_OK) {
+        aim_ctx_destroy(ctx);
+        return 2;
+    }
     int32_t ncps = 0, nat = 0;
     int32_t rc = aim_h5_run_project_ext(ctx, argv[2], &opt, &ncps, &nat);
     aim_ctx_destroy(ctx);

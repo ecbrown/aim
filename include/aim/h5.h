@@ -293,6 +293,16 @@ AIM_API int32_t aim_h5_read_eval_mode(
     int32_t *df_mode_out,
     int32_t *research_grade_out);
 
+/* Read effective /aim/density_cutoff, /aim/population_tolerance, /aim/scale_factor, and override flags
+ * (any output pointer may be NULL; at least one output pointer must be non-NULL). */
+AIM_API int32_t aim_h5_read_project_tolerances(
+    const char *h5_path,
+    double *density_cutoff_out_opt,
+    double *population_tolerance_out_opt,
+    double *scale_factor_out_opt,
+    int32_t *cutoff_override_out_opt,
+    int32_t *pop_tol_override_out_opt);
+
 AIM_API int32_t aim_h5_write_persistence_tree(
     const char *h5_path,
     int32_t n_peaks,
@@ -399,6 +409,8 @@ typedef struct aim_h5_project_options {
     const int32_t *selected_basins;      /* nullable [n_selected_basins], 1-based atom indices */
     double         scale_factor;         /* <= 0 selects 1.0; >1.0 finer, <1.0 coarser */
     int32_t        store_cartesian_ias;  /* 1 = persist angular + Cartesian IAS surface rays in /aim/ias */
+    double         density_cutoff;       /* <= 0 selects mode default (1e-12 exact/polish, 1e-4 df_only) */
+    double         population_tolerance; /* <= 0 selects mode default (1e-4 exact/polish, 5e-3 df_only; 2e-3 4c >=50e) */
 } aim_h5_project_options;
 
 AIM_API int32_t aim_h5_write_molecular_graph(

@@ -592,6 +592,27 @@ int32_t aim_h5_read_eval_mode(const char *h5_path, int32_t *df_mode_out, int32_t
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_read_project_tolerances(
+    const char *h5_path,
+    double *density_cutoff_out_opt,
+    double *population_tolerance_out_opt,
+    double *scale_factor_out_opt,
+    int32_t *cutoff_override_out_opt,
+    int32_t *pop_tol_override_out_opt)
+{
+    if (!h5_path || !*h5_path ||
+        (!density_cutoff_out_opt && !population_tolerance_out_opt && !scale_factor_out_opt &&
+         !cutoff_override_out_opt && !pop_tol_override_out_opt)) {
+        return AIM_ERR_ARG;
+    }
+    (void)density_cutoff_out_opt;
+    (void)population_tolerance_out_opt;
+    (void)scale_factor_out_opt;
+    (void)cutoff_override_out_opt;
+    (void)pop_tol_override_out_opt;
+    return AIM_ERR_UNSUPPORTED;
+}
+
 int32_t aim_h5_write_persistence_tree(
     const char *h5_path, int32_t n_peaks, const aim_persistence_peak *peaks,
     const aim_persistence_report *report_opt)

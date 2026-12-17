@@ -485,6 +485,17 @@ static int test_h5_three_modes_and_stripped(aim_ctx *ctx, const aim_gaussian_df 
     CHECK(aim_h5_read_eval_mode(p_only, &m_o, &r_o) == AIM_OK &&
           m_o == AIM_DF_MODE_ONLY && r_o == 0, "eval_mode df_only/research=0");
 
+    double dc_e = 0.0, pt_e = 0.0, sf_e = 0.0, dc_o = 0.0, pt_o = 0.0, sf_o = 0.0;
+    int32_t dcov_e = -1, ptov_e = -1, dcov_o = -1, ptov_o = -1;
+    CHECK(aim_h5_read_project_tolerances(p_exact, &dc_e, &pt_e, &sf_e, &dcov_e, &ptov_e) == AIM_OK &&
+          fabs(dc_e - 1e-12) < 1e-20 && fabs(pt_e - 1e-4) < 1e-15 && fabs(sf_e - 1.0) < 1e-15 &&
+          dcov_e == 0 && ptov_e == 0,
+          "default exact project tolerances recorded");
+    CHECK(aim_h5_read_project_tolerances(p_only, &dc_o, &pt_o, &sf_o, &dcov_o, &ptov_o) == AIM_OK &&
+          fabs(dc_o - 1e-4) < 1e-15 && fabs(pt_o - 5e-3) < 1e-15 && fabs(sf_o - 1.0) < 1e-15 &&
+          dcov_o == 0 && ptov_o == 0,
+          "default df_only project tolerances recorded");
+
     CHECK(nc_e == nc_p && na_e == 2 && na_p == 2 && na_o == 2, "CP & atom counts agree");
     aim_atom_result at_e[2], at_p[2];
     int32_t nqe = 0, iqe = 0, nqp = 0, iqp = 0;

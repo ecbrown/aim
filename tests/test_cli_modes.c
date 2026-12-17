@@ -438,6 +438,16 @@ int main(void)
             return 1;
         }
         {
+            double dc_c = 0.0, pt_c = 0.0, sf_c = 0.0;
+            int32_t dcov_c = -1, ptov_c = -1;
+            if (!expect(aim_h5_read_project_tolerances(cartoon_h5, &dc_c, &pt_c, &sf_c, &dcov_c, &ptov_c) == AIM_OK &&
+                        fabs(dc_c - 1e-4) < 1e-15 && fabs(pt_c - 5e-3) < 1e-15 &&
+                        fabs(sf_c - 1.0) < 1e-15 && dcov_c == 0 && ptov_c == 0,
+                        "aim run --cartoon records df_only default tolerances")) {
+                return 1;
+            }
+        }
+        {
             FILE *fc = fopen(err_log, "rb");
             char eb[4096] = {0};
             size_t en = fc ? fread(eb, 1u, sizeof(eb) - 1u, fc) : 0u;
@@ -494,6 +504,46 @@ int main(void)
                     strstr(out, "reason=non_research_df_only") != NULL,
                     "aim verify --qc-energy refuses df_only")) {
             return 1;
+        }
+
+        /* Explicit CLI tolerance and scale overrides on aim refine & aim run */
+        {
+            double dc_ov = 0.0, pt_ov = 0.0, sf_ov = 0.0;
+            int32_t dcov = 0, ptov = 0;
+            snprintf(cmd, sizeof(cmd),
+                     "\"%s\" refine \"%s\" --density-cutoff 2.5e-4 --pop-tol=1.25e-2 --scale=0.75 --iqa off --cpus 2 -q",
+                     aim_bin, stripped_h5);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
+                        aim_h5_read_project_tolerances(stripped_h5, &dc_ov, &pt_ov, &sf_ov, &dcov, &ptov) == AIM_OK &&
+                        fabs(dc_ov - 2.5e-4) < 1e-15 && fabs(pt_ov - 1.25e-2) < 1e-15 &&
+                        fabs(sf_ov - 0.75) < 1e-15 && dcov == 1 && ptov == 1,
+                        "aim refine --density-cutoff/--pop-tol/--scale override persisted")) {
+                return 1;
+            }
+
+            snprintf(cmd, sizeof(cmd),
+                     "\"%s\" run --in-h5 \"%s\" --out-aimh5 \"%s\" --density-cutoff=3e-4 --population-tolerance 9e-3 --coarser --iqa off --cpus 2 -q",
+                     aim_bin, stripped_h5, stripped_h5);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
+                        aim_h5_read_project_tolerances(stripped_h5, &dc_ov, &pt_ov, &sf_ov, &dcov, &ptov) == AIM_OK &&
+                        fabs(dc_ov - 3e-4) < 1e-15 && fabs(pt_ov - 9e-3) < 1e-15 &&
+                        fabs(sf_ov - 0.6) < 1e-15 && dcov == 1 && ptov == 1,
+                        "aim run --density-cutoff/--population-tolerance/--coarser override persisted")) {
+                return 1;
+            }
+
+            snprintf(cmd, sizeof(cmd), "\"%s\" run --in-h5 \"%s\" --density-cutoff 0 -q 2>\"%s\"",
+                     aim_bin, stripped_h5, err_log);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) != 0,
+                        "aim run rejects non-positive --density-cutoff")) {
+                return 1;
+            }
+            snprintf(cmd, sizeof(cmd), "\"%s\" run --in-h5 \"%s\" --pop-tol -1 -q 2>\"%s\"",
+                     aim_bin, stripped_h5, err_log);
+            if (!expect(run_cmd_capture(cmd, out, sizeof(out)) != 0,
+                        "aim run rejects negative --pop-tol")) {
+                return 1;
+            }
         }
 
         (void)remove(cartoon_h5); (void)remove(stripped_h5); (void)remove(cartoon_scene);

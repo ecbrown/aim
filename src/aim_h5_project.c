@@ -3138,6 +3138,69 @@ int32_t aim_h5_read_eval_mode(const char *h5_path, int32_t *df_mode_out, int32_t
     return rc;
 }
 
+int32_t aim_h5_read_project_tolerances(
+    const char *h5_path,
+    double *density_cutoff_out_opt,
+    double *population_tolerance_out_opt,
+    double *scale_factor_out_opt,
+    int32_t *cutoff_override_out_opt,
+    int32_t *pop_tol_override_out_opt)
+{
+    if (!h5_path || !*h5_path ||
+        (!density_cutoff_out_opt && !population_tolerance_out_opt && !scale_factor_out_opt &&
+         !cutoff_override_out_opt && !pop_tol_override_out_opt)) {
+        return AIM_ERR_ARG;
+    }
+    if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1, g_aim = -1; int close_mol = 0; int32_t rc = AIM_OK;
+    g_aim = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+
+    double dc = NAN, pt = NAN, sf = NAN;
+    int32_t dc_ov = 0, pt_ov = 0;
+    if (g_aim >= 0) {
+        rc = AIM_OK;
+        if (density_cutoff_out_opt && !aim_h5_h5_get_f64_scalar(g_aim, "density_cutoff", &dc)) {
+            rc = AIM_ERR_UNSUPPORTED;
+        }
+        if (rc == AIM_OK && population_tolerance_out_opt &&
+            !aim_h5_h5_get_f64_scalar(g_aim, "population_tolerance", &pt)) {
+            rc = AIM_ERR_UNSUPPORTED;
+        }
+        if (rc == AIM_OK && scale_factor_out_opt &&
+            !aim_h5_h5_get_f64_scalar(g_aim, "scale_factor", &sf)) {
+            rc = AIM_ERR_UNSUPPORTED;
+        }
+        if (rc == AIM_OK && cutoff_override_out_opt) {
+            int32_t v = 0;
+            if (aim_h5_h5_get_i32_scalar(g_aim, "density_cutoff_override", &v)) dc_ov = (v != 0);
+        }
+        if (rc == AIM_OK && pop_tol_override_out_opt) {
+            int32_t v = 0;
+            if (aim_h5_h5_get_i32_scalar(g_aim, "population_tolerance_override", &v)) pt_ov = (v != 0);
+        }
+    } else if (fid < 0) {
+        rc = AIM_ERR_IO;
+    } else {
+        rc = AIM_ERR_UNSUPPORTED;
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+
+    if (rc == AIM_OK) {
+        if (density_cutoff_out_opt) *density_cutoff_out_opt = dc;
+        if (population_tolerance_out_opt) *population_tolerance_out_opt = pt;
+        if (scale_factor_out_opt) *scale_factor_out_opt = sf;
+        if (cutoff_override_out_opt) *cutoff_override_out_opt = dc_ov;
+        if (pop_tol_override_out_opt) *pop_tol_override_out_opt = pt_ov;
+    }
+    return rc;
+}
+
 static double aim_h5_cp_box_margin_from_alpha(double alpha_min)
 {
     if (alpha_min > 0.0 && alpha_min < 0.11) {
@@ -3994,18 +4057,11 @@ static int32_t aim_h5_scaled_count(int32_t base, double scale, int32_t minimum, 
 }
 
 static int32_t aim_h5_run_1c_topological_bk(
-    aim_ctx *use_ctx,
-    const aim_wfn *wfn,
-    const aim_cp_search_options *cp_opt,
-    int32_t has_nna,
-    double scale,
-    int32_t try_iqa,
-    int32_t *got_iqa_io,
-    int32_t max_basins,
-    aim_atom_result *atoms_out,
-    aim_basin_error *errs_out,
-    aim_h5_1c_iqa_components *components_out,
-    int32_t *n_out_basins,
+    aim_ctx *use_ctx, const aim_wfn *wfn, const aim_cp_search_options *cp_opt,
+    int has_nna, double scale, double eff_density_cutoff, double eff_population_tolerance,
+    int32_t try_iqa, int32_t *got_iqa_io,
+    int32_t max_basins, aim_atom_result *atoms_out, aim_basin_error *errs_out,
+    aim_h5_1c_iqa_components *components_out, int32_t *n_out_basins,
     const aim_gaussian_df *gdf_only_opt)
 {
     if (components_out) memset(components_out, 0, sizeof(*components_out));
@@ -4022,8 +4078,8 @@ static int32_t aim_h5_run_1c_topological_bk(
     if (!fb) return AIM_ERR_NOMEM;
     aim_basin_flow_options fo1;
     memset(&fo1, 0, sizeof(fo1));
-    fo1.density_cutoff = gdf_only_opt ? 1e-4 : 1e-12;
-    fo1.population_tolerance = gdf_only_opt ? 5e-3 : 1e-4;
+    fo1.density_cutoff = eff_density_cutoff;
+    fo1.population_tolerance = eff_population_tolerance;
     fo1.max_angular_patches = aim_h5_scaled_count(
         gdf_only_opt ? 128 : ((do_iqa && !has_nna) ? 512 : 1024), scale, 32, 4096);
     aim_density_basins_report frep;
@@ -4050,7 +4106,7 @@ static int32_t aim_h5_run_1c_topological_bk(
             use_ctx->kinetic_n_scratch = kscr;
         }
     }
-    const double flow_scale = gdf_only_opt ? fmax(0.4, 0.5 * scale) : scale;
+    const double flow_scale = gdf_only_opt ? fmax(0.1, 0.5 * scale) : scale;
     int32_t rc_bas = do_iqa
         ? aim_integrate_wfn_basins_flow_sampled_scaled(
               use_ctx, wfn, cp_opt, &fo1, max_basins, fb, &frep,
@@ -4552,7 +4608,8 @@ static int32_t aim_h5_collect_df_seeds(
 
 static int32_t aim_h5_write_project_status(
     const char *h5_path, const char *status, const struct timespec *start,
-    const aim_h5_project_options *options, int32_t eff_df_mode)
+    const aim_h5_project_options *options, int32_t eff_df_mode,
+    double eff_density_cutoff, double eff_population_tolerance)
 {
     struct timespec now;
     aim_now_ts(&now);
@@ -4570,6 +4627,10 @@ static int32_t aim_h5_write_project_status(
                  aim_h5_h5_replace_f64_scalar(g, "wall_time_sec", aim_h5_elapsed_sec(start, &now)) &&
                  aim_h5_h5_replace_i32_scalar(g, "force_c1_symmetry", options->force_c1_symmetry != 0) &&
                  aim_h5_h5_replace_f64_scalar(g, "scale_factor", options->scale_factor) &&
+                 aim_h5_h5_replace_f64_scalar(g, "density_cutoff", eff_density_cutoff) &&
+                 aim_h5_h5_replace_f64_scalar(g, "population_tolerance", eff_population_tolerance) &&
+                 aim_h5_h5_replace_i32_scalar(g, "density_cutoff_override", options->density_cutoff > 0.0) &&
+                 aim_h5_h5_replace_i32_scalar(g, "population_tolerance_override", options->population_tolerance > 0.0) &&
                  aim_h5_h5_replace_str_scalar(g, "eval_mode", aim_h5_eval_mode_name(eff_df_mode)) &&
                  aim_h5_h5_replace_i32_scalar(g, "research_grade", eff_df_mode != AIM_DF_MODE_ONLY) &&
                  aim_h5_h5_replace_str_scalar(g, "status", status);
@@ -4872,6 +4933,10 @@ static int32_t aim_h5_run_project_4c(
         }
     }
     aim_density_source active_src = (eff_df_mode == AIM_DF_MODE_ONLY && gdf4) ? df4_src : src;
+    const double eff_density_cutoff = (opt->density_cutoff > 0.0) ? opt->density_cutoff
+        : ((eff_df_mode == AIM_DF_MODE_ONLY) ? 1e-4 : 1e-12);
+    const double eff_population_tolerance = (opt->population_tolerance > 0.0) ? opt->population_tolerance
+        : ((eff_df_mode == AIM_DF_MODE_ONLY) ? 5e-3 : ((n_elec_4c >= 50.0) ? 2e-3 : 1e-4));
 
     aim_ctx_set_progress_phase(use_ctx, 1, 4);
     aim_report_progress(use_ctx, "topology", 0.0, 0, 1,
@@ -4969,7 +5034,8 @@ static int32_t aim_h5_run_project_4c(
         int32_t graph_status = (rc_cp != AIM_OK) ? rc_cp : ias_status;
         if (rc == AIM_OK) {
             rc = aim_h5_write_project_status(h5_path,
-                graph_status == AIM_OK ? "graph_completed" : "graph_completed_with_warning", t0_total, opt, eff_df_mode);
+                graph_status == AIM_OK ? "graph_completed" : "graph_completed_with_warning",
+                t0_total, opt, eff_df_mode, eff_density_cutoff, eff_population_tolerance);
         }
         free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
         if (ap) aim_multipole_approx_density_destroy(ap);
@@ -4983,9 +5049,9 @@ static int32_t aim_h5_run_project_4c(
     aim_now_ts(&tb0);
     aim_basin_flow_options fo;
     memset(&fo, 0, sizeof(fo));
-    fo.density_cutoff = 1e-12;
+    fo.density_cutoff = eff_density_cutoff;
     fo.flow_step_tolerance = 0.0;
-    fo.population_tolerance = (n_elec_4c >= 50.0) ? 2e-3 : 1e-4;
+    fo.population_tolerance = eff_population_tolerance;
     fo.max_angular_patches = aim_h5_scaled_count(n_elec_4c >= 50.0 ? 512 : 1024, opt->scale_factor, 32, 4096);
     fo.max_radial_panels = aim_h5_scaled_count(2048, opt->scale_factor, 7, 8192);
 
@@ -5216,7 +5282,8 @@ static int32_t aim_h5_run_project_4c(
      * declared electron count.  A trace-normalized RDM does not prove that the
      * supplied spinor coefficients represent normalized orbitals. */
     const double population_residual = rep4c.sum_N - n_elec_4c;
-    const double population_tolerance = fmax(5e-3, 2e-4 * fabs(n_elec_4c));
+    const double population_tolerance = fmax(
+        eff_population_tolerance * (double)full_nat, fmax(5e-3, 2e-4 * fabs(n_elec_4c)));
     population_closure_ok = isfinite(population_residual) && isfinite(population_tolerance) &&
                             fabs(population_residual) <= population_tolerance;
 
@@ -5230,7 +5297,9 @@ static int32_t aim_h5_run_project_4c(
     if (rc == AIM_OK) {
         int complete = rc_cp == AIM_OK && rc_bas == AIM_OK && ias_status == AIM_OK &&
                        rep4c.n_unconverged_basins == 0 && population_closure_ok;
-        rc = aim_h5_write_project_status(h5_path, complete ? "completed" : "completed_with_warning", t0_total, opt, eff_df_mode);
+        rc = aim_h5_write_project_status(
+            h5_path, complete ? "completed" : "completed_with_warning",
+            t0_total, opt, eff_df_mode, eff_density_cutoff, eff_population_tolerance);
     }
 
 cleanup_4c:
@@ -5239,6 +5308,12 @@ cleanup_4c:
     aim_gaussian_df_destroy(gdf4);
     aim_wfx_4c_density_destroy(d4);
     if (rc != AIM_OK) return rc;
+    if (eff_df_mode == AIM_DF_MODE_ONLY) {
+        if (rc_bas != AIM_OK && rc_bas != AIM_ERR_CONVERGE) return rc_bas;
+        if (rc_cp != AIM_OK && rc_cp != AIM_ERR_CONVERGE) return rc_cp;
+        if (ias_status != AIM_OK && ias_status != AIM_ERR_CONVERGE) return ias_status;
+        return AIM_OK;
+    }
     if (rc_bas != AIM_OK) return rc_bas;
     if (!population_closure_ok) return AIM_ERR_CONVERGE;
     return rc_cp != AIM_OK ? rc_cp : ias_status;
@@ -5637,7 +5712,8 @@ static int32_t aim_h5_run_project_selected_core(
     else opt.compute_iqa = AIM_H5_IQA_AUTO;
     if (opt.compute_iqa < AIM_H5_IQA_OFF || opt.compute_iqa > AIM_H5_IQA_AUTO ||
         opt.populate_integrals < -1 || opt.populate_integrals > 2 ||
-        !isfinite(opt.scale_factor) || opt.n_selected_basins < 0 ||
+        !isfinite(opt.scale_factor) || !isfinite(opt.density_cutoff) ||
+        !isfinite(opt.population_tolerance) || opt.n_selected_basins < 0 ||
         (opt.n_selected_basins > 0 && !opt.selected_basins)) return AIM_ERR_ARG;
     if (opt.scale_factor <= 0.0) opt.scale_factor = 1.0;
 
@@ -5719,7 +5795,7 @@ static int32_t aim_h5_run_project_selected_core(
             int32_t rcp = AIM_ERR_UNSUPPORTED;
             if (compute_iqa != AIM_H5_IQA_ON && populate_integrals == 0 && !opt.graph_only &&
                 !opt.store_cartesian_ias && !opt.n_selected_basins && !opt.force_c1_symmetry &&
-                opt.scale_factor == 1.0) {
+                opt.scale_factor == 1.0 && opt.density_cutoff <= 0.0 && opt.population_tolerance <= 0.0) {
                 rcp = aim_h5_run_periodic_project(use_ctx, h5_path, n_cps_out, n_atoms_out);
             }
             if (own_ctx) aim_ctx_destroy(own_ctx);
@@ -5999,6 +6075,12 @@ static int32_t aim_h5_run_project_selected_core(
     aim_now_ts(&tp1);
     aim_report_progress(use_ctx, "paths", 1.0, 1, 1, NULL);
 
+    const double eff_density_cutoff = (opt.density_cutoff > 0.0) ? opt.density_cutoff
+        : ((eff_df_mode == AIM_DF_MODE_ONLY) ? 1e-4 : 1e-12);
+    const double eff_population_tolerance = (opt.population_tolerance > 0.0) ? opt.population_tolerance
+        : ((eff_df_mode == AIM_DF_MODE_ONLY) ? 5e-3
+           : ((opt.n_selected_basins > 0) ? 5e-3 : 1e-4));
+
     if (rc != AIM_OK || opt.graph_only) {
         int32_t graph_status = (rc_cp != AIM_OK) ? rc_cp : ias_status;
         if (rc == AIM_OK && wfn && !gdf_only && populate_integrals > 0) {
@@ -6006,7 +6088,8 @@ static int32_t aim_h5_run_project_selected_core(
         }
         if (rc == AIM_OK) {
             rc = aim_h5_write_project_status(h5_path,
-                graph_status == AIM_OK ? "graph_completed" : "graph_completed_with_warning", &t0, &opt, eff_df_mode);
+                graph_status == AIM_OK ? "graph_completed" : "graph_completed_with_warning",
+                &t0, &opt, eff_df_mode, eff_density_cutoff, eff_population_tolerance);
         }
         if (ap) aim_multipole_approx_density_destroy(ap);
         free(cps); free(atoms); free(errs); free(energy_error_estimates);
@@ -6052,10 +6135,10 @@ static int32_t aim_h5_run_project_selected_core(
             int32_t a0 = opt.selected_basins[si] - 1;
             aim_basin_report rep;
             memset(&rep, 0, sizeof(rep));
-            int32_t rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, nt, np, 5e-3, 1e-2, mr, try_iqa, &atoms[si], &rep);
+            int32_t rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, nt, np, eff_population_tolerance, 1e-2, mr, try_iqa, &atoms[si], &rep);
             if (rca == AIM_ERR_UNSUPPORTED && compute_iqa == AIM_H5_IQA_AUTO) {
                 got_iqa = 0;
-                rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, nt, np, 5e-3, 1e-2, mr, 0, &atoms[si], &rep);
+                rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, nt, np, eff_population_tolerance, 1e-2, mr, 0, &atoms[si], &rep);
             }
             if (rca != AIM_OK && rca != AIM_ERR_CONVERGE) {
                 rc_bas = rca;
@@ -6084,7 +6167,7 @@ static int32_t aim_h5_run_project_selected_core(
             atoms[a].E_IQA = got_iqa ? vnn_a : NAN;
             atoms[a].lambda_loc = NAN;
         }
-    } else if (gdf_only ||
+    } else if (gdf_only || opt.density_cutoff > 0.0 ||
                ((!aim_h5_wfn_is_hollow_ecp(eval_wfn)) &&
                 (((cp_rep.euler == 1 || expected_euler >= 2) &&
                   (cp_rep.counts_nbrc[0] != nat || n_real_atoms != nat)) ||
@@ -6104,7 +6187,8 @@ static int32_t aim_h5_run_project_selected_core(
             use_ctx->has_guide = 1;
         }
         rc_bas = aim_h5_run_1c_topological_bk(
-            use_ctx, eval_wfn, &cp_opt, has_nna, opt.scale_factor, try_iqa, &mode_flag, max_basins,
+            use_ctx, eval_wfn, &cp_opt, has_nna, opt.scale_factor, eff_density_cutoff,
+            eff_population_tolerance, try_iqa, &mode_flag, max_basins,
             atoms, errs, &iqa_components, &n_out_basins, gdf_only);
         use_ctx->has_guide = saved_has_guide;
         use_ctx->guide = saved_guide;
@@ -6120,12 +6204,12 @@ static int32_t aim_h5_run_project_selected_core(
             use_ctx->has_guide = 1;
         }
         rc_bas = aim_integrate_basins_tol_estimates(
-            use_ctx, eval_wfn, nt, np, 1e-4, 1e-4, try_iqa, atoms, errs,
+            use_ctx, eval_wfn, nt, np, eff_population_tolerance, 1e-4, try_iqa, atoms, errs,
             radial_error_E_estimate, angular_error_E_estimate);
         if (rc_bas == AIM_ERR_UNSUPPORTED && compute_iqa == AIM_H5_IQA_AUTO) {
             got_iqa = 0;
             rc_bas = aim_integrate_basins_tol_estimates(
-                use_ctx, eval_wfn, nt, np, 1e-4, 1e-4, 0, atoms, errs,
+                use_ctx, eval_wfn, nt, np, eff_population_tolerance, 1e-4, 0, atoms, errs,
                 radial_error_E_estimate, angular_error_E_estimate);
         }
         use_ctx->has_guide = saved_has_guide;
@@ -6147,7 +6231,8 @@ static int32_t aim_h5_run_project_selected_core(
                 use_ctx->has_guide = 1;
             }
             rc_bas = aim_h5_run_1c_topological_bk(
-                use_ctx, eval_wfn, &cp_opt, has_nna, opt.scale_factor, try_iqa, &mode_flag, max_basins,
+                use_ctx, eval_wfn, &cp_opt, has_nna, opt.scale_factor, eff_density_cutoff,
+                eff_population_tolerance, try_iqa, &mode_flag, max_basins,
                 atoms, errs, &iqa_components, &n_out_basins, NULL);
             use_ctx->has_guide = saved_has_guide;
             use_ctx->guide = saved_guide;
@@ -6219,7 +6304,9 @@ static int32_t aim_h5_run_project_selected_core(
 
     if (rc == AIM_OK) {
         int complete = rc_cp == AIM_OK && rc_bas == AIM_OK && ias_status == AIM_OK;
-        rc = aim_h5_write_project_status(h5_path, complete ? "completed" : "completed_with_warning", &t0, &opt, eff_df_mode);
+        rc = aim_h5_write_project_status(
+            h5_path, complete ? "completed" : "completed_with_warning",
+            &t0, &opt, eff_df_mode, eff_density_cutoff, eff_population_tolerance);
     }
 
     free(cps); free(atoms); free(errs); free(energy_error_estimates);
