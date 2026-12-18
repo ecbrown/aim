@@ -401,8 +401,11 @@ int32_t aim_recompute_total_energy(
 
         /* Each signed pair mode contributes lambda/2 times its Coulomb self integral.
          * The determinant and active 2-RDM constructors both use this representation. */
+        double *mode_scr = (!wfn->xc_ao_mats && wfn->n_xc_modes > 0) ? (double *)malloc(n2 * sizeof(double)) : NULL;
+        if (!wfn->xc_ao_mats && wfn->n_xc_modes > 0 && !mode_scr) rc = AIM_ERR_NOMEM;
         for (int32_t m = -1; m < wfn->n_xc_modes && rc == AIM_OK; ++m) {
-            const double *mode = m < 0 ? P : wfn->xc_ao_mats + (size_t)m * n2;
+            const double *mode = m < 0 ? P : aim_wfn_xc_mode_dense(wfn, m, mode_scr);
+            if (!mode) { rc = AIM_ERR_UNSUPPORTED; break; }
             rc = aim_ints_jk(ctx, use_ints, 1, mode, AIM_INTS_TAU_DEFAULT, J, NULL, NULL);
             if (rc != AIM_OK) break;
             double self = 0.0;
@@ -411,6 +414,7 @@ int32_t aim_recompute_total_energy(
             if (m < 0) out->e_coulomb_J = 0.5 * self;
             else out->e_xc_or_K += 0.5 * wfn->xc_lambdas[m] * self;
         }
+        free(mode_scr);
         out->e_2e = out->e_coulomb_J + out->e_xc_or_K;
     }
 

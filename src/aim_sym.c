@@ -1107,6 +1107,35 @@ static double sym_eval_spin_point(const aim_wfn *wfn, const double *ao_val)
     return 0.0;
 }
 
+
+/* c1^T X_m c2 for cumulant mode m, stored densely or as a factorized orbital pair (NAN if neither). */
+static double sym_xc_mode_bilinear(const aim_wfn *wfn, int32_t m, const double *c1, const double *c2)
+{
+    const int32_t nao = wfn->nao;
+    const double *va, *vb;
+    double fac;
+    if (!wfn->xc_ao_mats && aim_wfn_xc_mode_r1(wfn, m, &va, &vb, &fac)) {
+        double a1 = 0.0, b1 = 0.0, a2 = 0.0, b2 = 0.0;
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            a1 += va[mu] * c1[mu];
+            b1 += vb[mu] * c1[mu];
+            a2 += va[mu] * c2[mu];
+            b2 += vb[mu] * c2[mu];
+        }
+        return 0.5 * fac * (a1 * b2 + b1 * a2);
+    }
+    if (!wfn->xc_ao_mats) return NAN;
+    const double *X = wfn->xc_ao_mats + (size_t)m * (size_t)nao * (size_t)nao;
+    double v = 0.0;
+    for (int32_t mu = 0; mu < nao; ++mu) {
+        double s = 0.0;
+        const double *xrow = X + (size_t)mu * (size_t)nao;
+        for (int32_t nu = 0; nu < nao; ++nu) s += xrow[nu] * c2[nu];
+        v += c1[mu] * s;
+    }
+    return v;
+}
+
 static int sym_verify_wfn_op(
     const aim_wfn *wfn, const double com[3], const double R[9], const int32_t *atom_perm,
     int32_t n_pts, const double *pts, const double *rho_ref, const double *grad_ref,
@@ -1210,17 +1239,10 @@ static int sym_verify_wfn_op(
             }
             if (fabs(rho1_p - rho1_pair_ref[q]) > state_tol * 10.0 * (1.0 + fabs(rho1_pair_ref[q]))) return 0;
 
-            if (wfn->n_xc_modes > 0 && wfn->xc_ao_mats && wfn->xc_lambdas && xc_pair_ref) {
+            if (wfn->n_xc_modes > 0 && wfn->xc_lambdas && xc_pair_ref) {
                 double xc_p = 0.0;
                 for (int32_t m = 0; m < wfn->n_xc_modes; ++m) {
-                    const double *X = wfn->xc_ao_mats + (size_t)m * (size_t)nao * (size_t)nao;
-                    double v = 0.0;
-                    for (int32_t mu = 0; mu < nao; ++mu) {
-                        double s = 0.0;
-                        const double *xrow = X + (size_t)mu * (size_t)nao;
-                        for (int32_t nu = 0; nu < nao; ++nu) s += xrow[nu] * c2[nu];
-                        v += c1[mu] * s;
-                    }
+                    double v = sym_xc_mode_bilinear(wfn, m, c1, c2);
                     xc_p += wfn->xc_lambdas[m] * v * v;
                 }
                 if (fabs(xc_p - xc_pair_ref[q]) > state_tol * 10.0 * (1.0 + fabs(xc_pair_ref[q]))) return 0;
@@ -1360,17 +1382,10 @@ AIM_INTERNAL int32_t aim_sym_detect_wfn(
                 r1 += c1[mu] * s;
             }
             rho1_pair_ref[q] = r1;
-            if (wfn->n_xc_modes > 0 && wfn->xc_ao_mats && wfn->xc_lambdas && xc_pair_ref) {
+            if (wfn->n_xc_modes > 0 && wfn->xc_lambdas && xc_pair_ref) {
                 double xp = 0.0;
                 for (int32_t m = 0; m < wfn->n_xc_modes; ++m) {
-                    const double *X = wfn->xc_ao_mats + (size_t)m * (size_t)nao * (size_t)nao;
-                    double v = 0.0;
-                    for (int32_t mu = 0; mu < nao; ++mu) {
-                        double s = 0.0;
-                        const double *xrow = X + (size_t)mu * (size_t)nao;
-                        for (int32_t nu = 0; nu < nao; ++nu) s += xrow[nu] * c2[nu];
-                        v += c1[mu] * s;
-                    }
+                    double v = sym_xc_mode_bilinear(wfn, m, c1, c2);
                     xp += wfn->xc_lambdas[m] * v * v;
                 }
                 xc_pair_ref[q] = xp;

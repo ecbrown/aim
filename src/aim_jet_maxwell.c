@@ -1603,6 +1603,7 @@ static double aim_eval_xc_r1_or_dense_vxc(
         }
     }
 
+    if (use_r1 && !vr) return NAN; /* the factorized modes cannot be evaluated without their projections */
     double v_xc = 0.0;
     for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
         double rho_m = 0.0;
@@ -1880,8 +1881,20 @@ AIM_INTERNAL int32_t aim_eval_wfn_bie_vee_from_jet2_pair_point(
                 rho_modes[imode] = fac * (mo_re[ia] * mo_re[ib] + mo_im[ia] * mo_im[ib]);
             }
         } else if (nnz > 0) {
-            if (!wfn->xc_ao_mats) return AIM_ERR_UNSUPPORTED;
             for (int32_t imode = 0; imode < n_modes; ++imode) {
+                const double *va, *vb;
+                double fac;
+                if (!wfn->xc_ao_mats && aim_wfn_xc_mode_r1(wfn, imode, &va, &vb, &fac)) {
+                    double pa = 0.0, pb = 0.0;
+                    for (int32_t a = 0; a < nnz; ++a) {
+                        int32_t mu = ao_indices_scratch[a];
+                        pa += va[mu] * chi[mu];
+                        pb += vb[mu] * chi[mu];
+                    }
+                    rho_modes[imode] = fac * pa * pb;
+                    continue;
+                }
+                if (!wfn->xc_ao_mats) return AIM_ERR_UNSUPPORTED;
                 const double *M = wfn->xc_ao_mats + (size_t)imode * (size_t)nao * (size_t)nao;
                 double value = 0.0;
                 for (int32_t a = 0; a < nnz; ++a) {

@@ -659,6 +659,115 @@ int32_t aim_wfn_set_basis_shells(aim_wfn *wfn, const aim_wfn_basis_shells *basis
     return AIM_OK;
 }
 
+/* Hermite product centres are keyed by the exact bits of the exponent sum p and the centre P quantised to 1e-11
+ * bohr (the tolerance of the former linear search), so both passes find a centre in constant expected time. */
+typedef struct aim_hctr_slot {
+    uint64_t kp;
+    int64_t  q[3];
+    int32_t  idx;
+} aim_hctr_slot;
+
+typedef struct aim_hctr_map {
+    aim_hctr_slot *slots;
+    size_t cap;  /* power of two */
+    size_t n;
+} aim_hctr_map;
+
+static uint64_t aim_hctr_mix(uint64_t x)
+{
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+static int aim_hctr_key(double p, double Px, double Py, double Pz, uint64_t *kp, int64_t q[3])
+{
+    const double P[3] = {Px, Py, Pz};
+    memcpy(kp, &p, sizeof(*kp));
+    for (int c = 0; c < 3; ++c) {
+        double s = P[c] * 1e11;
+        if (!isfinite(s) || fabs(s) > 9.0e18) return 0;
+        q[c] = (int64_t)llround(s);
+    }
+    return 1;
+}
+
+static size_t aim_hctr_home(const aim_hctr_map *m, uint64_t kp, const int64_t q[3])
+{
+    uint64_t h = aim_hctr_mix(kp);
+    for (int c = 0; c < 3; ++c) h = aim_hctr_mix(h ^ (uint64_t)q[c]);
+    return (size_t)h & (m->cap - 1u);
+}
+
+static int32_t aim_hctr_find(const aim_hctr_map *m, uint64_t kp, const int64_t q[3])
+{
+    if (!m->slots) return -1;
+    size_t i = aim_hctr_home(m, kp, q);
+    for (;;) {
+        const aim_hctr_slot *s = &m->slots[i];
+        if (s->idx < 0) return -1;
+        if (s->kp == kp && s->q[0] == q[0] && s->q[1] == q[1] && s->q[2] == q[2]) return s->idx;
+        i = (i + 1u) & (m->cap - 1u);
+    }
+}
+
+static int32_t aim_hctr_insert(aim_hctr_map *m, uint64_t kp, const int64_t q[3], int32_t idx)
+{
+    if (!m->slots || 2u * (m->n + 1u) > m->cap) {
+        size_t ncap = m->cap ? 2u * m->cap : 1024u;
+        if (ncap > SIZE_MAX / sizeof(aim_hctr_slot)) return AIM_ERR_RANGE;
+        aim_hctr_slot *ns = (aim_hctr_slot *)malloc(ncap * sizeof(aim_hctr_slot));
+        if (!ns) return AIM_ERR_NOMEM;
+        for (size_t i = 0; i < ncap; ++i) ns[i].idx = -1;
+        aim_hctr_map grown = {ns, ncap, 0};
+        for (size_t i = 0; i < m->cap; ++i) {
+            const aim_hctr_slot *s = &m->slots[i];
+            if (s->idx < 0) continue;
+            size_t j = aim_hctr_home(&grown, s->kp, s->q);
+            while (ns[j].idx >= 0) j = (j + 1u) & (ncap - 1u);
+            ns[j] = *s;
+            ++grown.n;
+        }
+        free(m->slots);
+        *m = grown;
+    }
+    size_t i = aim_hctr_home(m, kp, q);
+    while (m->slots[i].idx >= 0) i = (i + 1u) & (m->cap - 1u);
+    m->slots[i].kp = kp;
+    m->slots[i].q[0] = q[0]; m->slots[i].q[1] = q[1]; m->slots[i].q[2] = q[2];
+    m->slots[i].idx = idx;
+    ++m->n;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int aim_wfn_xc_mode_r1(const aim_wfn *wfn, int32_t m, const double **va, const double **vb, double *fac)
+{
+    if (!wfn || m < 0 || m >= wfn->n_xc_modes || wfn->n_xc_r1_vecs <= 0 || !wfn->xc_r1_vecs ||
+        !wfn->xc_r1_mode_a || !wfn->xc_r1_mode_b) return 0;
+    int32_t a = wfn->xc_r1_mode_a[m], b = wfn->xc_r1_mode_b[m];
+    if (a < 0 || b < 0 || a >= wfn->n_xc_r1_vecs || b >= wfn->n_xc_r1_vecs) return 0;
+    if (va) *va = wfn->xc_r1_vecs + (size_t)a * (size_t)wfn->nao;
+    if (vb) *vb = wfn->xc_r1_vecs + (size_t)b * (size_t)wfn->nao;
+    if (fac) *fac = (a == b) ? 1.0 : 1.41421356237309504880;
+    return 1;
+}
+
+AIM_INTERNAL const double *aim_wfn_xc_mode_dense(const aim_wfn *wfn, int32_t m, double *scratch)
+{
+    if (!wfn || m < 0 || m >= wfn->n_xc_modes) return NULL;
+    size_t nao = (size_t)wfn->nao;
+    if (wfn->xc_ao_mats) return wfn->xc_ao_mats + (size_t)m * nao * nao;
+    const double *va = NULL, *vb = NULL;
+    double fac = 0.0;
+    if (!scratch || !aim_wfn_xc_mode_r1(wfn, m, &va, &vb, &fac)) return NULL;
+    const double hf = 0.5 * fac;
+    for (size_t i = 0; i < nao; ++i) {
+        for (size_t j = 0; j < nao; ++j) scratch[i * nao + j] = hf * (va[i] * vb[j] + vb[i] * va[j]);
+    }
+    return scratch;
+}
+
 AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn)
 {
     free(wfn->hcenters);
@@ -672,10 +781,15 @@ AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn)
     /* the constructors and setters refuse density on functions above the bound; this keeps the tables in range */
     if (wfn->dm1_ao && aim_matrix_above_density_l(wfn, wfn->dm1_ao)) return AIM_ERR_UNSUPPORTED;
     for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
+        if (!wfn->xc_ao_mats) {
+            if (aim_wfn_xc_mode_r1(wfn, im, NULL, NULL, NULL)) continue; /* vectors were checked when set */
+            return AIM_ERR_ARG;
+        }
         if (aim_matrix_above_density_l(wfn, wfn->xc_ao_mats + (size_t)im * (size_t)nao * (size_t)nao)) {
             return AIM_ERR_UNSUPPORTED;
         }
     }
+    aim_hctr_map cmap = {NULL, 0u, 0u};
     int32_t cap = 64;
     aim_hermite_ctr *ctrs = (aim_hermite_ctr *)calloc((size_t)cap, sizeof(aim_hermite_ctr));
     if (!ctrs) return AIM_ERR_NOMEM;
@@ -701,29 +815,25 @@ AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn)
             double Pz = (ta->alpha * ta->center[2] + tb->alpha * tb->center[2]) / p;
             int l_pair = la_tot + tb->exp_xyz[0] + tb->exp_xyz[1] + tb->exp_xyz[2];
 
-            int32_t found = -1;
-            for (int32_t ic = 0; ic < n_ctrs; ++ic) {
-                if (fabs(ctrs[ic].p - p) <= 1e-10 * (1.0 + p) &&
-                    fabs(ctrs[ic].P[0] - Px) <= 1e-11 &&
-                    fabs(ctrs[ic].P[1] - Py) <= 1e-11 &&
-                    fabs(ctrs[ic].P[2] - Pz) <= 1e-11) {
-                    found = ic;
-                    break;
-                }
-            }
+            uint64_t kp;
+            int64_t kq[3];
+            if (!aim_hctr_key(p, Px, Py, Pz, &kp, kq)) { free(ctrs); free(cmap.slots); return AIM_ERR_RANGE; }
+            int32_t found = aim_hctr_find(&cmap, kp, kq);
             if (found >= 0) {
                 if (l_pair > ctrs[found].L_max) ctrs[found].L_max = l_pair;
             } else {
                 if (n_ctrs == cap) {
                     if (cap > INT32_MAX / 2 || (uint64_t)cap * 2 > SIZE_MAX / sizeof(*ctrs)) {
-                        free(ctrs);
+                        free(ctrs); free(cmap.slots);
                         return AIM_ERR_RANGE;
                     }
                     cap *= 2;
                     aim_hermite_ctr *nc = (aim_hermite_ctr *)realloc(ctrs, (size_t)cap * sizeof(aim_hermite_ctr));
-                    if (!nc) { free(ctrs); return AIM_ERR_NOMEM; }
+                    if (!nc) { free(ctrs); free(cmap.slots); return AIM_ERR_NOMEM; }
                     ctrs = nc;
                 }
+                int32_t ins_rc = aim_hctr_insert(&cmap, kp, kq, n_ctrs);
+                if (ins_rc != AIM_OK) { free(ctrs); free(cmap.slots); return ins_rc; }
                 ctrs[n_ctrs].P[0] = Px;
                 ctrs[n_ctrs].P[1] = Py;
                 ctrs[n_ctrs].P[2] = Pz;
@@ -739,17 +849,25 @@ AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn)
         int Lc = ctrs[ic].L_max;
         ctrs[ic].n_tuv = ((Lc + 1) * (Lc + 2) * (Lc + 3)) / 6;
         if ((uint64_t)(total_tuv + ctrs[ic].n_tuv) > (SIZE_MAX / sizeof(double) - 1) / (uint64_t)n_tot_modes) {
-            free(ctrs);
+            free(ctrs); free(cmap.slots);
             return AIM_ERR_RANGE;
         }
         ctrs[ic].coeff_off = total_tuv * (aim_int)n_tot_modes;
         total_tuv += ctrs[ic].n_tuv;
     }
 
+    {
+        uint64_t need = ((uint64_t)total_tuv * (uint64_t)n_tot_modes + 1u) * (uint64_t)sizeof(double);
+        if (wfn->n_xc_modes > 0 && need > AIM_XC_HERM_MODE_BUDGET_BYTES) {
+            free(ctrs); free(cmap.slots);
+            wfn->xc_herm_bytes_refused = need;
+            return AIM_ERR_NOMEM;
+        }
+    }
     double *hcoeffs = (double *)calloc((size_t)(total_tuv * (aim_int)n_tot_modes + 1), sizeof(double));
     double *mvals = (double *)calloc((size_t)n_tot_modes, sizeof(double));
     if (!hcoeffs || !mvals) {
-        free(ctrs); free(hcoeffs); free(mvals);
+        free(ctrs); free(hcoeffs); free(mvals); free(cmap.slots);
         return AIM_ERR_NOMEM;
     }
 
@@ -762,7 +880,7 @@ AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn)
     size_t e1d_stride = (size_t)(max_prim_l + 1) * (size_t)(max_prim_l + 1) * (size_t)(2 * max_prim_l + 2);
     double *Ex = (double *)malloc(3u * e1d_stride * sizeof(double));
     if (!Ex) {
-        free(mvals); free(ctrs); free(hcoeffs);
+        free(mvals); free(ctrs); free(hcoeffs); free(cmap.slots);
         return AIM_ERR_NOMEM;
     }
     double *Ey = Ex + e1d_stride;
@@ -775,8 +893,14 @@ AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn)
             mvals[0] = sym * 0.5 * (wfn->dm1_ao[mu_ao * nao + nu_ao] + wfn->dm1_ao[nu_ao * nao + mu_ao]);
             int any_nz = (fabs(mvals[0]) > 1e-16);
             for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
-                const double *M = wfn->xc_ao_mats + (size_t)im * (size_t)(nao * nao);
-                mvals[1 + im] = sym * 0.5 * (M[mu_ao * nao + nu_ao] + M[nu_ao * nao + mu_ao]);
+                const double *va, *vb;
+                double fac;
+                if (!wfn->xc_ao_mats && aim_wfn_xc_mode_r1(wfn, im, &va, &vb, &fac)) {
+                    mvals[1 + im] = sym * 0.5 * fac * (va[mu_ao] * vb[nu_ao] + vb[mu_ao] * va[nu_ao]);
+                } else {
+                    const double *M = wfn->xc_ao_mats + (size_t)im * (size_t)(nao * nao);
+                    mvals[1 + im] = sym * 0.5 * (M[mu_ao * nao + nu_ao] + M[nu_ao * nao + mu_ao]);
+                }
                 if (fabs(mvals[1 + im]) > 1e-16) any_nz = 1;
             }
             if (!any_nz) continue;
@@ -796,16 +920,9 @@ AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn)
                     double Py = (ta->alpha * ta->center[1] + tb->alpha * tb->center[1]) / p;
                     double Pz = (ta->alpha * ta->center[2] + tb->alpha * tb->center[2]) / p;
 
-                    int32_t ic_match = -1;
-                    for (int32_t ic = 0; ic < n_ctrs; ++ic) {
-                        if (fabs(ctrs[ic].p - p) <= 1e-10 * (1.0 + p) &&
-                            fabs(ctrs[ic].P[0] - Px) <= 1e-11 &&
-                            fabs(ctrs[ic].P[1] - Py) <= 1e-11 &&
-                            fabs(ctrs[ic].P[2] - Pz) <= 1e-11) {
-                            ic_match = ic;
-                            break;
-                        }
-                    }
+                    uint64_t kp;
+                    int64_t kq[3];
+                    int32_t ic_match = aim_hctr_key(p, Px, Py, Pz, &kp, kq) ? aim_hctr_find(&cmap, kp, kq) : -1;
                     if (ic_match < 0) continue;
 
                     int lxa = ta->exp_xyz[0], lya = ta->exp_xyz[1], lza = ta->exp_xyz[2];
@@ -842,6 +959,7 @@ AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn)
 
     free(Ex);
     free(mvals);
+    free(cmap.slots);
     if (rc != AIM_OK) {
         free(ctrs);
         free(hcoeffs);
@@ -1198,6 +1316,7 @@ int32_t aim_wfn_set_cumulant_modes(
     free(wfn->xc_ao_mats);
     wfn->xc_lambdas = NULL;
     wfn->xc_ao_mats = NULL;
+    wfn->xc_herm_bytes_refused = 0;
     wfn->n_xc_modes = n_modes;
     if (n_modes > 0) {
         size_t n2 = (size_t)wfn->nao * (size_t)wfn->nao;
@@ -1213,6 +1332,12 @@ int32_t aim_wfn_set_cumulant_modes(
     }
     int32_t rc = aim_wfn_rebuild_hermite(wfn);
     wfn->pair_unavailable = (rc != AIM_OK);
+    if (rc != AIM_OK && wfn->xc_herm_bytes_refused) {
+        /* the modes alone exceed the budget: keep the density tables, withhold the pair density */
+        uint64_t refused = wfn->xc_herm_bytes_refused;
+        aim_wfn_mark_pair_unavailable(wfn);
+        wfn->xc_herm_bytes_refused = refused;
+    }
     return rc;
 }
 
@@ -1267,6 +1392,32 @@ int32_t aim_wfn_set_1e_exact_cumulant(aim_wfn *wfn)
     return aim_wfn_set_cumulant_modes(wfn, 1, &lam, wfn->dm1_ao);
 }
 
+/* Installs factorized cumulant modes (ownership of all arrays passes to the handle, also on failure). */
+static int32_t aim_wfn_install_r1_modes(aim_wfn *wfn, int32_t n_modes, double *lams, int32_t n_r1,
+                                       double *r1v, int32_t *r1a, int32_t *r1b)
+{
+    for (int32_t k = 0; k < n_r1; ++k) {
+        if (aim_vector_above_density_l(wfn, r1v + (size_t)k * (size_t)wfn->nao)) {
+            free(lams); free(r1v); free(r1a); free(r1b);
+            return AIM_ERR_UNSUPPORTED;
+        }
+    }
+    aim_wfn_clear_det_exchange(wfn);
+    free(wfn->xc_lambdas);
+    free(wfn->xc_ao_mats);
+    wfn->xc_ao_mats = NULL;
+    wfn->xc_lambdas = lams;
+    wfn->n_xc_modes = n_modes;
+    wfn->n_xc_r1_vecs = n_r1;
+    wfn->xc_r1_vecs = r1v;
+    wfn->xc_r1_mode_a = r1a;
+    wfn->xc_r1_mode_b = r1b;
+    wfn->xc_herm_bytes_refused = 0;
+    int32_t rc = aim_wfn_rebuild_hermite(wfn);
+    wfn->pair_unavailable = (rc != AIM_OK);
+    return rc;
+}
+
 int32_t aim_wfn_set_rhf_exchange_cumulant(aim_wfn *wfn)
 {
     if (!wfn) return AIM_ERR_ARG;
@@ -1293,6 +1444,66 @@ int32_t aim_wfn_set_rhf_exchange_cumulant(aim_wfn *wfn)
     }
     size_t max_modes = wfn->mo_C_im ? ((size_t)n_occ * (size_t)n_occ) : ((size_t)n_occ * ((size_t)n_occ + 1) / 2);
     size_t nao = (size_t)wfn->nao;
+    if (!wfn->mo_C_im) {
+        /* Real orbitals: each mode is the rank-2 pair of two occupied orbitals, so store the occupied coefficient
+         * vectors once (n_occ * nao) and index them; no dense nao * nao matrix per orbital pair. */
+        if (max_modes > (size_t)INT32_MAX || (size_t)n_occ > SIZE_MAX / sizeof(double) / nao)
+            return aim_setter_failed(wfn, AIM_ERR_RANGE);
+        double *rl = (double *)calloc(max_modes, sizeof(double));
+        double *rv = (double *)malloc((size_t)n_occ * nao * sizeof(double));
+        int32_t *ra = (int32_t *)malloc(max_modes * sizeof(int32_t));
+        int32_t *rb = (int32_t *)malloc(max_modes * sizeof(int32_t));
+        int32_t *da = (int32_t *)malloc(max_modes * sizeof(int32_t));
+        int32_t *db = (int32_t *)malloc(max_modes * sizeof(int32_t));
+        int32_t *oid = (int32_t *)malloc((size_t)n_occ * sizeof(int32_t));
+        if (!rl || !rv || !ra || !rb || !da || !db || !oid) {
+            free(rl); free(rv); free(ra); free(rb); free(da); free(db); free(oid);
+            return aim_setter_failed(wfn, AIM_ERR_NOMEM);
+        }
+        int32_t k_occ = 0;
+        for (int32_t i = 0; i < wfn->n_no; ++i) {
+            int na, nb;
+            aim_det_spin_occ(wfn, i, &na, &nb);
+            if (na + nb > 0) {
+                memcpy(rv + (size_t)k_occ * nao, wfn->no_C + (size_t)i * nao, nao * sizeof(double));
+                oid[k_occ++] = i;
+            }
+        }
+        int32_t nm = 0;
+        for (int32_t a = 0; a < n_occ; ++a) {
+            int na_a, nb_a;
+            aim_det_spin_occ(wfn, oid[a], &na_a, &nb_a);
+            for (int32_t b = a; b < n_occ; ++b) {
+                int na_b, nb_b;
+                aim_det_spin_occ(wfn, oid[b], &na_b, &nb_b);
+                int shared = na_a * na_b + nb_a * nb_b; /* spin channels holding both orbitals */
+                if (shared == 0) continue;
+                da[nm] = oid[a];
+                db[nm] = oid[b];
+                ra[nm] = a;
+                rb[nm] = b;
+                rl[nm] = -(double)shared;
+                ++nm;
+            }
+        }
+        free(oid);
+        wfn->xc_tier = AIM_XC_HF_EXCHANGE;
+        wfn->xc_trunc_residual = 0.0;
+        int32_t irc = aim_wfn_install_r1_modes(wfn, nm, rl, n_occ, rv, ra, rb);
+        if (irc == AIM_OK && nm > 0) {
+            wfn->xc_is_det_exchange = 1;
+            wfn->xc_det_mode_a = da;
+            wfn->xc_det_mode_b = db;
+            return AIM_OK;
+        }
+        free(da); free(db);
+        if (irc != AIM_OK) {
+            uint64_t refused = wfn->xc_herm_bytes_refused;
+            aim_wfn_mark_pair_unavailable(wfn);
+            wfn->xc_herm_bytes_refused = refused;
+        }
+        return irc;
+    }
     if (max_modes > SIZE_MAX / sizeof(double) / nao / nao)
         return aim_setter_failed(wfn, AIM_ERR_RANGE);
     double *lams = (double *)calloc(max_modes, sizeof(double));

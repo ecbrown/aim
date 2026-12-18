@@ -888,8 +888,8 @@ static int aim_rsp_exact_rhf_determinant_exchange(const aim_wfn *w)
 {
     if (!w || w->xc_is_det_exchange != 1 || w->xc_tier != AIM_XC_HF_EXCHANGE ||
         w->xc_trunc_residual != 0.0 || w->no_exchange || w->mo_C_im || !w->no_occ ||
-        !w->xc_lambdas || !w->xc_ao_mats || !w->xc_det_mode_a || !w->xc_det_mode_b ||
-        w->n_xc_r1_vecs != 0 || w->xc_r1_vecs)
+        !w->xc_lambdas || !w->xc_det_mode_a || !w->xc_det_mode_b ||
+        (!w->xc_ao_mats && !aim_wfn_xc_mode_r1(w, 0, NULL, NULL, NULL)))
         return 0;
     size_t n_doubly = 0;
     for (int32_t i = 0; i < w->n_no; ++i) {

@@ -903,7 +903,7 @@ static void aim_sb_mode_eval_worker(aim_int begin, aim_int end, int32_t tid, voi
     const int use_r1 = wfn->n_xc_r1_vecs > 0 && wfn->xc_r1_vecs &&
                        wfn->xc_r1_mode_a && wfn->xc_r1_mode_b;
     double *vr = use_r1 ? (double *)malloc((size_t)wfn->n_xc_r1_vecs * sizeof(double)) : NULL;
-    if (!chi || !work) {
+    if (!chi || !work || (use_r1 && !vr)) {
         for (aim_int i = begin; i < end; ++i) job->point_status[i] = AIM_ERR_NOMEM;
         free(chi);
         free(work);
@@ -938,6 +938,10 @@ static void aim_sb_mode_eval_worker(aim_int begin, aim_int end, int32_t tid, voi
                 const double factor = (ia == ib) ? 1.0 : 1.41421356237309504880;
                 rho_m = factor * vr[ia] * vr[ib];
             } else {
+                if (!wfn->xc_ao_mats) {
+                    job->point_status[i] = AIM_ERR_UNSUPPORTED;
+                    break;
+                }
                 const double *M = wfn->xc_ao_mats + (size_t)m * nao * nao;
                 int32_t lrc = aim_dgemv(0, wfn->nao, wfn->nao, 1.0, M, chi, 0.0, work);
                 if (lrc == AIM_OK) lrc = aim_ddot(wfn->nao, chi, work, &rho_m);
@@ -963,7 +967,7 @@ static int32_t aim_sb_cloud_eval_pair_modes(aim_ctx *ctx, const aim_wfn *wfn, ai
     if (!cloud || !wfn || wfn->n_xc_modes < 0) return AIM_ERR_ARG;
     cloud->n_pair_modes = wfn->n_xc_modes;
     if (cloud->n_pair_modes == 0 || cloud->n_pts == 0) return AIM_OK;
-    if (!wfn->xc_ao_mats || wfn->nao <= 0 ||
+    if ((!wfn->xc_ao_mats && !aim_wfn_xc_mode_r1(wfn, 0, NULL, NULL, NULL)) || wfn->nao <= 0 ||
         cloud->n_pts > SIZE_MAX / (size_t)cloud->n_pair_modes / sizeof(double) ||
         cloud->n_pts > (size_t)INT64_MAX) return AIM_ERR_RANGE;
     cloud->pair_modes = (double *)malloc(cloud->n_pts * (size_t)cloud->n_pair_modes * sizeof(double));

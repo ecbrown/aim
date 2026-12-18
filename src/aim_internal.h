@@ -267,6 +267,7 @@ struct aim_wfn {
     double  *xc_r1_vecs;   /* [n_xc_r1_vecs * nao] */
     int32_t *xc_r1_mode_a; /* [n_xc_modes], -1 for dense active-active mode */
     int32_t *xc_r1_mode_b; /* [n_xc_modes], -1 for dense active-active mode */
+    uint64_t xc_herm_bytes_refused; /* nonzero: pair density withheld because its Hermite tables exceed the budget */
     int32_t  herm_dirty;
     int32_t  n_hcenters;
     aim_hermite_ctr *hcenters;
@@ -616,6 +617,16 @@ AIM_INTERNAL void    aim_hermite_seeded_R(
     int L_top, double X_PC, double Y_PC, double Z_PC, const double *seed_n, double *R0_out);
 AIM_INTERNAL void    aim_hermite_coulomb_R0(int L_top, double p, double X_PC, double Y_PC, double Z_PC, double *R0_out);
 AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn);
+/* Cumulant mode m in factorized (rank-1 pair) form: g_m = fac * v_a v_b with fac = 1 (a == b) or sqrt(2).
+ * Returns 1 and the two coefficient vectors when the mode is stored that way, 0 otherwise. */
+AIM_INTERNAL int     aim_wfn_xc_mode_r1(const aim_wfn *wfn, int32_t m, const double **va, const double **vb,
+                                        double *fac);
+/* Dense symmetric AO matrix of cumulant mode m: the stored matrix, or the factorized pair expanded into
+ * scratch [nao * nao] as 0.5 * fac * (v_a v_b^T + v_b v_a^T). NULL when the mode has neither form. */
+AIM_INTERNAL const double *aim_wfn_xc_mode_dense(const aim_wfn *wfn, int32_t m, double *scratch);
+/* Bytes the Hermite tables of the density and the cumulant modes would occupy are refused above this budget;
+ * the pair density is then reported unavailable (reason recorded) instead of exhausting memory. */
+#define AIM_XC_HERM_MODE_BUDGET_BYTES ((uint64_t)8u << 30)
 AIM_INTERNAL int32_t aim_wfn_build_jet_plan(aim_wfn *wfn);
 AIM_INTERNAL void    aim_wfn_detect_mirror_planes(aim_wfn *wfn);
 AIM_INTERNAL void    aim_wfn_detect_bk_reflections(aim_wfn *wfn);

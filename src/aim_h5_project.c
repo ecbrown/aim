@@ -6664,6 +6664,13 @@ static int32_t aim_h5_run_project_selected_core(
     const int32_t n_phases = 4 + ((compute_bie != AIM_H5_BIE_OFF && !eval_wfn->pair_unavailable) ? 1 : 0) +
                              ((wfn && !gdf_only && populate_integrals > 0) ? 1 : 0);
     aim_ctx_set_progress_phase(use_ctx, 1, n_phases);
+    if (compute_bie != AIM_H5_BIE_OFF && eval_wfn->pair_unavailable && eval_wfn->xc_herm_bytes_refused) {
+        char why[160];
+        snprintf(why, sizeof(why), "basin interaction energies unavailable: exchange-mode Hermite tables need %.3g GB "
+                 "(budget %.3g GB)", (double)eval_wfn->xc_herm_bytes_refused / 1e9,
+                 (double)AIM_XC_HERM_MODE_BUDGET_BYTES / 1e9);
+        aim_report_progress(use_ctx, "bie", 0.0, 0, 1, why);
+    }
     aim_report_progress(use_ctx, "topology", 0.0, 0, 1, "starting critical-point search");
     aim_cp_search_report cp_rep;
     memset(&cp_rep, 0, sizeof(cp_rep));
