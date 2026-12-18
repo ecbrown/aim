@@ -575,7 +575,8 @@ AIM_INTERNAL int32_t aim_sym_group_filter_sites(
 static const char *sym_obs_name(int32_t obs)
 {
     static const char *const names[AIM_SYM_N_OBS] = {"frame", "rho", "grad rho", "Hessian", "G", "K", "current", "spin",
-                                                     "rho1", "pair density", "site sentinel"};
+                                                     "rho1", "pair density", "site sentinel", "orbital leakage",
+                                                     "orbital occupations"};
     return (obs >= 0 && obs < AIM_SYM_N_OBS) ? names[obs] : "?";
 }
 
@@ -590,6 +591,11 @@ static void sym_build_summary(aim_sym_state *st)
                           st->used.schoenflies, (int)st->n_used, (int)st->n_found);
     if (st->n_used != st->n_found) n += (size_t)snprintf(b + n, cap - n, " (the frame has %s)", st->found.schoenflies);
     n += (size_t)snprintf(b + n, cap - n, "; certificate %s%s", cert, st->sentinel ? " with site sentinel" : "");
+    if (st->certificate_kind == AIM_SYM_CERT_ORBITAL) {
+        n += (size_t)snprintf(b + n, cap - n, " (the occupied orbitals of each spin map onto themselves)");
+    } else if (st->orbital_why[0]) {
+        n += (size_t)snprintf(b + n, cap - n, " (no orbital proof: %s)", st->orbital_why);
+    }
     if (st->tols.state_tol_source == AIM_SYM_TOL_DECLARED) {
         n += (size_t)snprintf(b + n, cap - n, "; state tolerance %.1e (10 x the SCF convergence %.1e that the state declares)",
                               st->tols.state_tol, st->tols.declared_conv);
@@ -604,7 +610,18 @@ static void sym_build_summary(aim_sym_state *st)
         n += (size_t)snprintf(b + n, cap - n, "; worst certified residual %.2g of its tolerance", st->worst_kept_ratio);
     }
     if (st->n_rejected > 0) {
-        if (st->residuals) {
+        if (st->residuals && st->certificate_kind == AIM_SYM_CERT_ORBITAL) {
+            n += (size_t)snprintf(b + n, cap - n,
+                                  "; %d rejected, worst residual %.1e in the leakage of the occupied space (|U^T U - 1| "
+                                  "%.1e) and %.1e in the commutator with the occupations (largest over tolerance %.3g, in "
+                                  "%s)", (int)st->n_rejected, st->worst_rejected_leak, st->worst_rejected_unitary,
+                                  st->worst_rejected_occupation, st->worst_rejected_ratio,
+                                  sym_obs_name(st->worst_rejected_obs));
+            if (st->n_near_miss == st->n_rejected && st->worst_rejected_ratio > 1.0 && isfinite(st->worst_rejected_ratio)) {
+                n += (size_t)snprintf(b + n, cap - n, "; --sym-state-tol %.1e would certify them",
+                                      st->tols.state_tol * st->worst_rejected_ratio * 1.01);
+            }
+        } else if (st->residuals) {
             n += (size_t)snprintf(b + n, cap - n,
                                   "; %d rejected, worst residual %.1e in rho and %.1e in grad rho (largest over tolerance "
                                   "%.3g, in %s)", (int)st->n_rejected, st->worst_rejected_rho, st->worst_rejected_grad,
@@ -672,6 +689,7 @@ static void sym_state_finish(aim_sym_state *st, const aim_sym_op_report *rep, co
     st->n_rejected = 0;
     st->n_near_miss = 0;
     st->worst_rejected_ratio = st->worst_rejected_rho = st->worst_rejected_grad = st->worst_kept_ratio = 0.0;
+    st->worst_rejected_leak = st->worst_rejected_unitary = st->worst_rejected_occupation = 0.0;
     for (int32_t k = 1; k < st->n_found; ++k) {
         if (keep[k]) {
             if (isfinite(rep[k].ratio) && rep[k].ratio > st->worst_kept_ratio) st->worst_kept_ratio = rep[k].ratio;
@@ -684,6 +702,9 @@ static void sym_state_finish(aim_sym_state *st, const aim_sym_op_report *rep, co
             }
             if (rep[k].res_rho > st->worst_rejected_rho) st->worst_rejected_rho = rep[k].res_rho;
             if (rep[k].res_grad > st->worst_rejected_grad) st->worst_rejected_grad = rep[k].res_grad;
+            if (rep[k].res_leak > st->worst_rejected_leak) st->worst_rejected_leak = rep[k].res_leak;
+            if (rep[k].res_unitary > st->worst_rejected_unitary) st->worst_rejected_unitary = rep[k].res_unitary;
+            if (rep[k].res_occupation > st->worst_rejected_occupation) st->worst_rejected_occupation = rep[k].res_occupation;
         }
     }
     st->found.site_tol = st->tols.site_tol;
@@ -709,7 +730,16 @@ AIM_INTERNAL int32_t aim_sym_state_build_wfn(const aim_ctx *ctx, const aim_wfn *
     st->residuals = 1;
     st->sentinel = 1;
 
-    int32_t rc = aim_sym_certify_wfn(wfn, st->tols.geom_tol, st->tols.field_tol, st->tols.state_tol, &st->found, rep);
+    /* where the orbitals exist the proof is the representation matrix of each operation on the occupied space
+     * (aim_sym_orbital.c); the sampling stencil is for the states it does not cover, and the state says which */
+    int32_t rc = aim_sym_certify_wfn_orbital(wfn, st->tols.geom_tol, st->tols.field_tol, st->tols.state_tol, &st->found,
+                                             rep, st->orbital_why, sizeof(st->orbital_why));
+    if (rc == AIM_OK) {
+        st->certificate_kind = AIM_SYM_CERT_ORBITAL;
+        st->sentinel = 0;
+    } else if (rc == AIM_ERR_UNSUPPORTED) {
+        rc = aim_sym_certify_wfn(wfn, st->tols.geom_tol, st->tols.field_tol, st->tols.state_tol, &st->found, rep);
+    }
     if (rc != AIM_OK) { aim_sym_state_free(st); free(rep); return rc; }
     aim_sym_count_certificate(ctx);
     st->certificates = 1;
@@ -721,8 +751,10 @@ AIM_INTERNAL int32_t aim_sym_state_build_wfn(const aim_ctx *ctx, const aim_wfn *
     if (fegetround() != FE_TONEAREST) sym_note(st, "rounding mode is not to-nearest: no operation certified");
 #endif
     if (st->found.n_ops > 1) {
-        rc = sym_sentinel_wfn(wfn, &st->found, &st->tols, keep, rep);
-        if (rc != AIM_OK) { aim_sym_state_free(st); free(rep); return rc; }
+        if (st->certificate_kind != AIM_SYM_CERT_ORBITAL) {
+            rc = sym_sentinel_wfn(wfn, &st->found, &st->tols, keep, rep);
+            if (rc != AIM_OK) { aim_sym_state_free(st); free(rep); return rc; }
+        }
         double bad[AIM_SYM_MAX_OPS];
         for (int32_t k = 0; k < st->found.n_ops; ++k) bad[k] = isfinite(rep[k].ratio) ? rep[k].ratio : 0.0;
         if (aim_sym_keep_closure(&st->found, keep, bad) > 0) {
