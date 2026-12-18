@@ -960,6 +960,20 @@ if(AIM_BUILD_LINALG_BENCH)
   aim_apply_c_flags(aim_linalg_bench_internal FALSE)
 endif()
 
+# Large-molecule size ladder (n-alkanes, 11/50/101 atoms): wavefunction load and `aim run --bie auto` wall time and
+# peak memory. A release check, not a quick one: the built-in RHF of the longer chains alone takes minutes.
+if(UNIX AND NOT EMSCRIPTEN)
+  add_executable(aim_bench_scaling_ladder tools/bench_scaling_ladder.c)
+  target_link_libraries(aim_bench_scaling_ladder PRIVATE aim)
+  aim_apply_c_flags(aim_bench_scaling_ladder FALSE)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/scaling_ladder")
+  add_test(NAME bench_scaling_ladder
+           COMMAND aim_bench_scaling_ladder $<TARGET_FILE:aim_cli> "${CMAKE_CURRENT_BINARY_DIR}/scaling_ladder"
+                   --run-max-atoms 50 3 16 33)
+  set_tests_properties(bench_scaling_ladder PROPERTIES LABELS "release;slow" TIMEOUT 21600
+                       RESOURCE_LOCK scaling_ladder)
+endif()
+
 # Exercise the always-available pure-C17 fallback in addition to the hosted system-linalg path.
 add_executable(test_linalg_hosted_internal_c tests/test_linalg.c)
 target_link_libraries(test_linalg_hosted_internal_c PRIVATE aim_hosted_internal)
@@ -1589,7 +1603,7 @@ if(TEST manual_series_verify AND TEST manual_provenance_verify)
 endif()
 get_property(AIM_ALL_TESTS DIRECTORY PROPERTY TESTS)
 foreach(t IN LISTS AIM_ALL_TESTS)
-  if(t MATCHES "^vm_")
+  if(t MATCHES "^(vm_|bench_)") # VM targets and benchmarks keep their own labels and pools
     continue()
   endif()
   string(REGEX REPLACE "_hosted$" "" t_pair "${t}")
