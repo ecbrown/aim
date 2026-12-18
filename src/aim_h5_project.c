@@ -5744,7 +5744,7 @@ static int32_t aim_h5_write_ias_rays(
     if (ias_npolar > 512) ias_npolar = 512;
     if (ias_nazimuth < 4) ias_nazimuth = 4;
     if (ias_nazimuth > 1024) ias_nazimuth = 1024;
-    const size_t npts = (size_t)ias_npolar * (size_t)ias_nazimuth;
+    size_t npts = 0;
     const int32_t ias_ncheb = (int32_t)aim_ctx_param_i64_or(ctx, "ias.n_cheb", 8);
     const int32_t ias_mfourier = (int32_t)aim_ctx_param_i64_or(ctx, "ias.m_fourier", 6);
     const double ias_rball = aim_ctx_param_is_set_key(ctx, "ias.r_ball")
@@ -5752,19 +5752,14 @@ static int32_t aim_h5_write_ias_rays(
     int32_t ncps = 0, nbonds = 0;
     int32_t rc = aim_h5_read_molecular_graph(h5_path, &ncps, &nbonds, 0, NULL, NULL);
     if (rc != AIM_OK) return rc;
-    if ((size_t)nbonds > SIZE_MAX / (npts * 3u * sizeof(double))) return AIM_ERR_RANGE;
 
-    size_t coords = (size_t)nbonds * npts * 3u;
     int32_t *pairs = NULL;
     double *ang = NULL, *xyz = NULL, *normals = NULL, *bcp = NULL;
     int32_t n_written = 0;
     if (nbonds > 0) {
         pairs = calloc((size_t)nbonds * 2u, sizeof(*pairs));
         bcp = calloc((size_t)nbonds * 3u, sizeof(*bcp));
-        ang = calloc(coords, sizeof(*ang));
-        xyz = calloc(coords, sizeof(*xyz));
-        normals = calloc(coords, sizeof(*normals));
-        if (!pairs || !bcp || !ang || !xyz || !normals) { rc = AIM_ERR_NOMEM; goto cleanup; }
+        if (!pairs || !bcp) { rc = AIM_ERR_NOMEM; goto cleanup; }
         int32_t n_read = 0;
         rc = aim_h5_read_molecular_graph(h5_path, &ncps, &n_read, nbonds, pairs, NULL);
         if (rc != AIM_OK) goto cleanup;
@@ -5840,11 +5835,25 @@ static int32_t aim_h5_write_ias_rays(
         double radius = (ias_rball > 0.0) ? ias_rball : fmin(6.0, fmax(2.2, 1.4 * distance));
         aim_ias_patch_geometry geom = {0};
         rc = aim_ias_solve_patch_source(ctx, src, a, b, radius, ias_ncheb, ias_mfourier, &geom);
-        if (rc == AIM_ERR_CONVERGE) {
+        if (rc == AIM_ERR_CONVERGE || rc == AIM_ERR_UNSUPPORTED) {
             aim_ias_patch_geometry_free(&geom);
             continue;
         }
-        if (rc == AIM_OK && ((size_t)geom.nq_tot != npts || !geom.Pq_ias || !geom.Nq_ias)) rc = AIM_ERR_RANGE;
+        if (rc == AIM_OK && (geom.nq_tot <= 0 || !geom.Pq_ias || !geom.Nq_ias)) rc = AIM_ERR_RANGE;
+        if (rc == AIM_OK && npts == 0) {
+            npts = (size_t)geom.nq_tot;
+            if ((size_t)nbonds > SIZE_MAX / (npts * 3u * sizeof(double))) {
+                rc = AIM_ERR_RANGE;
+            } else {
+                const size_t coords = (size_t)nbonds * npts * 3u;
+                ang = calloc(coords, sizeof(*ang));
+                xyz = calloc(coords, sizeof(*xyz));
+                normals = calloc(coords, sizeof(*normals));
+                if (!ang || !xyz || !normals) rc = AIM_ERR_NOMEM;
+            }
+        } else if (rc == AIM_OK && (size_t)geom.nq_tot != npts) {
+            rc = AIM_ERR_RANGE;
+        }
         if (rc != AIM_OK) {
             aim_ias_patch_geometry_free(&geom);
             goto cleanup;
@@ -5883,7 +5892,9 @@ static int32_t aim_h5_write_ias_rays(
         int ok = gias >= 0 &&
                  aim_h5_h5_replace_i32_scalar(gias, "n_patches", n_written) &&
                  aim_h5_h5_replace_i32_scalar(gias, "n_unconverged", nbonds - n_written) &&
-                 aim_h5_h5_replace_i32_scalar(gias, "points_per_patch", (int32_t)npts) &&
+                 aim_h5_h5_replace_i32_scalar(
+                     gias, "points_per_patch",
+                     (int32_t)(npts > 0 ? npts : (size_t)ias_npolar * (size_t)ias_nazimuth)) &&
                  aim_h5_h5_replace_i32_scalar(gias, "has_cartesian_xyz", n_written > 0);
         if (ok && n_written > 0) {
             ok = aim_h5_h5_replace_i32_arr(gias, "atom_pairs", 2, dp2, pairs) &&

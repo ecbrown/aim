@@ -2703,7 +2703,9 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
     const char *p_ss_rdm = aim_find_xml_tag(buf, "<State Specific 1-RDMs>");
     int32_t effective_want_state = want_state;
     int32_t effective_want_kind = want_kind;
-    if (want_state == 0 && strstr(buf, "<AIM RDM State Catalog>")) {
+    /* Spinor RDM catalog links address Kramers spinor tensors (handled by aim_wfx_4c_*),
+     * while primary scalar MOs already hold the selected state's scalar natural orbitals. */
+    if (want_state == 0 && !spinor && strstr(buf, "<AIM RDM State Catalog>")) {
         aim_rdm_archive *selection_archive = NULL;
         int32_t selection_status = aim_wfx_parse_rdm_archive(buf, &selection_archive);
         if (selection_status != AIM_OK) {
@@ -2975,7 +2977,9 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
             }
         }
         /* Active pair data belong to the expectation density and the same WFX state. */
-        int pair_unavailable = density_kind == AIM_WFX_ZVEC_RELAXED;
+        int pair_unavailable = (density_kind == AIM_WFX_ZVEC_RELAXED) ||
+            (wfn->wfx_identity.identity_record_present &&
+             wfn->wfx_identity.density_kind == AIM_WFX_ZVEC_RELAXED);
         if (!pair_unavailable && strstr(buf, "<Active 2-RDMs>") && (!spinor || spin_free)) {
             pair_unavailable = !aim_wfx_apply_active_2rdm(
                 wfn, buf, mo_C_orig, rdm_override, wfx_state);
