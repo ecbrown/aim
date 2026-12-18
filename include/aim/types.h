@@ -49,7 +49,7 @@ typedef struct aim_cp {
     int32_t local_test_passed; /* 1 if the iteration converged and the sampled test passed; not a proof */
 } aim_cp;
 
-/* Per-atom basin & 3D punctured-Maxwell IQA result (honest unforced values) */
+/* Per-atom basin & 3D punctured-Maxwell BIE result (honest unforced values) */
 typedef struct aim_atom_result {
     int32_t atom_index;
     double  nuclear_charge;
@@ -62,8 +62,8 @@ typedef struct aim_atom_result {
     double  K;                /* Schrodinger Laplacian kinetic integral */
     double  L;                /* raw unforced Bader Lagrangian K(Omega_A) - G(Omega_A) */
     double  reserved_energy;  /* reserved for binary compatibility */
-    double  V_IQA;            /* local 3D punctured-Maxwell potential energy; NaN unless IQA was requested */
-    double  E_IQA;            /* G(Omega_A) + V_IQA(Omega_A); NaN unless IQA was requested */
+    double  V_BIE;            /* local 3D punctured-Maxwell potential energy; NaN unless BIE was requested */
+    double  E_BIE;            /* G(Omega_A) + V_BIE(Omega_A); NaN unless BIE was requested */
     double  dV_surf;          /* interatomic Maxwell surface flux across partial Omega_A */
     double  lambda_loc;       /* AOM/2-RDM localization index lambda(A); NaN when unavailable */
 } aim_atom_result;

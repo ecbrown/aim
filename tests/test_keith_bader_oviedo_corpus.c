@@ -1,6 +1,6 @@
 /*
- * test_bader_keith_oviedo_corpus.c — Five-class Bader / Laidig / Keith / Oviedo
- * benchmark corpus, unforced NNA Punctured-Maxwell IQA, and origin-invariant
+ * test_keith_bader_oviedo_corpus.c — Five-class Bader / Laidig / Keith / Oviedo
+ * benchmark corpus, unforced NNA Punctured-Maxwell BIE, and origin-invariant
  * moving-IAS electric polarizability verification.
  *
  * Copyright (C) 2026 Eric Brown
@@ -26,8 +26,8 @@ static int expect(int cond, const char *msg)
 
 static int run_corpus_slug(
     aim_ctx *ctx, const char *slug, int32_t cls,
-    int32_t compute_iqa, int32_t compute_zero_ode, int32_t compute_electric,
-    int32_t verify_origin_shift, int32_t compute_iqa_curvature,
+    int32_t compute_bie, int32_t compute_zero_ode, int32_t compute_electric,
+    int32_t verify_origin_shift, int32_t compute_bie_curvature,
     aim_corpus_entry_result *res)
 {
     aim_corpus_entry_spec sp;
@@ -36,8 +36,8 @@ static int run_corpus_slug(
         return 0;
     }
     int32_t rc = aim_corpus_evaluate_entry(
-        ctx, sp.index, compute_iqa, compute_zero_ode, compute_electric,
-        verify_origin_shift, compute_iqa_curvature, res);
+        ctx, sp.index, compute_bie, compute_zero_ode, compute_electric,
+        verify_origin_shift, compute_bie_curvature, res);
     if (rc != AIM_OK) {
         fprintf(stderr, "FAIL: corpus evaluate %s returned rc=%d\n", slug, (int)rc);
         return 0;
@@ -86,9 +86,9 @@ int main(void)
             }
             if (!expect(res->n_unconverged_basins == 0 &&
                         fabs(res->closure_residual_N) < 1e-2 &&
-                        fabs(res->closure_residual_iqa_ha) < 2.5e-2 &&
+                        fabs(res->closure_residual_bie_ha) < 2.5e-2 &&
                         res->alpha_closure_err < 1e-2,
-                        "Class 1 IQA, N, and polarizability closures hold")) {
+                        "Class 1 BIE, N, and polarizability closures hold")) {
                 free(res); free(res2); aim_ctx_destroy(ctx);
                 return 1;
             }
@@ -120,8 +120,8 @@ int main(void)
         }
 
         if (!run_corpus_slug(ctx, "CS2", AIM_CORPUS_CLASS_MULTIPLE_BONDS, 1, 0, 1, 0, 0, res) ||
-            !expect(fabs(res->closure_residual_iqa_ha) < 3e-2 && res->alpha_closure_err < 1.5e-2,
-                    "3rd-row CS2 IQA & polarizability closures hold")) {
+            !expect(fabs(res->closure_residual_bie_ha) < 3e-2 && res->alpha_closure_err < 1.5e-2,
+                    "3rd-row CS2 BIE & polarizability closures hold")) {
             free(res); free(res2); aim_ctx_destroy(ctx);
             return 1;
         }
@@ -154,7 +154,7 @@ int main(void)
         }
     }
 
-    /* Class 4: Unforced 3-basin NNA Punctured-Maxwell IQA (Li2, Na2) & ionic/charge-shift Laplacian (LiF, NaCl, F2) */
+    /* Class 4: Unforced 3-basin NNA Punctured-Maxwell BIE (Li2, Na2) & ionic/charge-shift Laplacian (LiF, NaCl, F2) */
     {
         static const char *const nna_slugs[2] = {"Li2", "Na2"};
         for (int k = 0; k < 2; ++k) {
@@ -174,9 +174,9 @@ int main(void)
             if (!expect(res->n_non_nuclear >= 1 && res->n_basins == 3 &&
                         found_nna >= 1 && nna_N > 0.3 &&
                         fabs(res->closure_residual_N) < 1e-2 &&
-                        fabs(res->closure_residual_iqa_ha) < 2.5e-2 &&
+                        fabs(res->closure_residual_bie_ha) < 2.5e-2 &&
                         res->alpha_closure_err < 1.5e-2,
-                        "NNA alkali dimer yields 3 basins with unforced Punctured-Maxwell E_IQA closure")) {
+                        "NNA alkali dimer yields 3 basins with unforced Punctured-Maxwell E_BIE closure")) {
                 free(res); free(res2); aim_ctx_destroy(ctx);
                 return 1;
             }
@@ -190,8 +190,8 @@ int main(void)
                 return 1;
             }
             if (!expect(isfinite(res->max_bcp_laplacian) && res->max_bcp_laplacian > 0.0 &&
-                        fabs(res->closure_residual_iqa_ha) < 3e-2,
-                        "ionic and charge-shift bonds show positive BCP Laplacian and E_IQA closure")) {
+                        fabs(res->closure_residual_bie_ha) < 3e-2,
+                        "ionic and charge-shift bonds show positive BCP Laplacian and E_BIE closure")) {
                 free(res); free(res2); aim_ctx_destroy(ctx);
                 return 1;
             }
@@ -212,9 +212,9 @@ int main(void)
             if (!expect(res->alpha_closure_err < 5e-3 &&
                         res->max_origin_shift_basin_diff < 5e-3 &&
                         res->mol_alpha_zz_from_scf > 0.0 &&
-                        res->iqa_internal_zz_curvature > 0.0 &&
+                        res->bie_internal_zz_curvature > 0.0 &&
                         fabs(res->mol_alpha_zz_from_scf - sum_zz) / fmax(1.0, fabs(res->mol_alpha_zz_from_scf)) < 0.05,
-                        "charged ion (+7,-5,+10) per-basin alpha_total origin invariance & SCF/IQA curvature sign")) {
+                        "charged ion (+7,-5,+10) per-basin alpha_total origin invariance & SCF/BIE curvature sign")) {
                 free(res); free(res2); aim_ctx_destroy(ctx);
                 return 1;
             }
@@ -268,6 +268,6 @@ int main(void)
     free(res);
     free(res2);
     aim_ctx_destroy(ctx);
-    printf("PASS: 5-class corpus, unforced NNA IQA, and origin-invariant moving-IAS polarizability verified.\n");
+    printf("PASS: 5-class corpus, unforced NNA BIE, and origin-invariant moving-IAS polarizability verified.\n");
     return 0;
 }

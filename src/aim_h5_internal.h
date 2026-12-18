@@ -84,6 +84,12 @@ AIM_INTERNAL hid_t aim_h5_h5_group_open_opt(hid_t loc, const char *name);
 AIM_INTERNAL hid_t aim_h5_h5_ensure_group(hid_t loc, const char *name);
 AIM_INTERNAL void  aim_h5_h5_delete_if_exists(hid_t loc, const char *name);
 AIM_INTERNAL int   aim_h5_h5_link_exists(hid_t loc, const char *name);
+/* Name of a basin-interaction-energy object to read at loc: `name` (BIE spelling) when it exists as a link or
+ * attribute, otherwise its pre-0.0.2 IQA spelling ("bie"->"iqa", "BIE"->"IQA") when that exists, otherwise
+ * `name`. One-way legacy read only; writers emit BIE names. buf receives the legacy spelling. */
+AIM_INTERNAL const char *aim_h5_compat_name(hid_t loc, const char *name, char *buf, size_t cap);
+/* "bie/<leaf>" below loc, or "iqa/<leaf>" when only the pre-0.0.2 group exists (one-way legacy read). */
+AIM_INTERNAL const char *aim_h5_bie_path(hid_t loc, const char *leaf, char *buf, size_t cap);
 
 AIM_INTERNAL int aim_h5_h5_put_str_attr(hid_t loc, const char *name, const char *val);
 AIM_INTERNAL int aim_h5_h5_replace_str_attr(hid_t loc, const char *name, const char *val);

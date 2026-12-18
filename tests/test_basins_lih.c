@@ -1,6 +1,6 @@
 /*
  * test_basins_lih.c -- Basin integration of LiH (RHF/6-31G*, PySCF), whose H rays leave and re-enter the basin: the
- * populations, the Li Lagrangian, the summed IQA energy, and the convergence failure reported for a maximum in the
+ * populations, the Li Lagrangian, the summed BIE energy, and the convergence failure reported for a maximum in the
  * tail of the basis.
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
@@ -17,7 +17,7 @@ int main(void)
 
     /* 9d'. LiH RHF/6-31G* (PySCF wfn, E_SCF = -7.9806512): the H rays leave and re-enter the basin, so the
      * first-segment rule lost electrons; |L(Li)| gates the crossing position (a loose ascent left 1e-5 hartree);
-     * and the sum of E_IQA of aim_integrate_basins. */
+     * and the sum of E_BIE of aim_integrate_basins. */
     {
         char path[1024];
         int32_t fmt = 0, rep = 0, st = 0;
@@ -32,11 +32,11 @@ int main(void)
             fprintf(stderr, "FAIL: LiH basin integration (%s)\n", path);
             return 1;
         }
-        printf("LiH IQA: N(Li)=%.6f N(H)=%.6f E=%.7f %.7f dE=%.2e\n", ar[0].N, ar[1].N, ar[0].E_IQA, ar[1].E_IQA,
+        printf("LiH BIE: N(Li)=%.6f N(H)=%.6f E=%.7f %.7f dE=%.2e\n", ar[0].N, ar[1].N, ar[0].E_BIE, ar[1].E_BIE,
                sum[2] + 7.980651244);
         if (fabs(sum[0]) > 1e-4 || fabs(ar[0].N - 2.094395) > 1e-4 || fabs(ar[1].N - 1.905604) > 1e-4 || fabs(ar[0].L) > 4e-6 ||
             fabs(sum[2] + 7.980651244) > 3e-3 ||
-            fabs(coarse.E_IQA - ar[1].E_IQA) > rc.angular_error_E + 3e-3) {
+            fabs(coarse.E_BIE - ar[1].E_BIE) > rc.angular_error_E + 3e-3) {
             fprintf(stderr, "FAIL: LiH gates\n");
             return 1;
         }

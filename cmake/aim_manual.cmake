@@ -258,7 +258,7 @@ if(AIM_HDF5_FOUND)
     COMMAND "${CMAKE_COMMAND}" -E rm -f "${_quickstart_dir}/h2o.aimh5"
     COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_cli>" run
             "${_quickstart_dir}/h2o.wfx" --out-h5 "${_quickstart_dir}/h2o.aimh5"
-            --iqa off --ints 0 --json "${_quickstart_dir}/h2o.json" --cpus "${AIM_TEST_THREAD_COUNT}"
+            --bie off --ints 0 --json "${_quickstart_dir}/h2o.json" --cpus "${AIM_TEST_THREAD_COUNT}"
     COMMAND "$<TARGET_FILE:aim_cli>" verify --audit "${_quickstart_dir}/h2o.aimh5"
     COMMAND "$<TARGET_FILE:aim_cli>" scene "${_quickstart_dir}/h2o.aimh5" --format svg
             --out "${_quickstart_dir}/h2o.svg" --title "Water RHF/6-31G*"

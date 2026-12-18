@@ -367,10 +367,10 @@ aim_wfn *aim_h5_load_molecule(
 }
 
 int32_t aim_h5_run_all_molecules(
-    aim_ctx *ctx, const char *h5_path, int32_t compute_iqa, int32_t populate_integrals,
+    aim_ctx *ctx, const char *h5_path, int32_t compute_bie, int32_t populate_integrals,
     int32_t *n_done_out)
 {
-    (void)ctx; (void)compute_iqa; (void)populate_integrals; (void)n_done_out;
+    (void)ctx; (void)compute_bie; (void)populate_integrals; (void)n_done_out;
     if (!h5_path || !*h5_path) return AIM_ERR_ARG;
     return AIM_ERR_UNSUPPORTED;
 }
@@ -520,29 +520,29 @@ int32_t aim_h5_read_topology(
 
 int32_t aim_h5_write_basins(
     const char *h5_path, int32_t n_atoms, const aim_atom_result *atoms,
-    const aim_basin_error *errors_opt, int32_t has_iqa)
+    const aim_basin_error *errors_opt, int32_t has_bie)
 {
-    (void)errors_opt; (void)has_iqa;
+    (void)errors_opt; (void)has_bie;
     if (!h5_path || !*h5_path || n_atoms <= 0 || !atoms) return AIM_ERR_ARG;
     return AIM_ERR_UNSUPPORTED;
 }
 
 int32_t aim_h5_read_basins(
-    const char *h5_path, int32_t *n_atoms_out, int32_t *has_iqa_out, int32_t max_atoms,
+    const char *h5_path, int32_t *n_atoms_out, int32_t *has_bie_out, int32_t max_atoms,
     aim_atom_result *atoms_out, aim_basin_error *errors_out)
 {
-    (void)has_iqa_out;
+    (void)has_bie_out;
     if (!h5_path || !*h5_path || !n_atoms_out || ((atoms_out || errors_out) && max_atoms < 0)) return AIM_ERR_ARG;
     return AIM_ERR_UNSUPPORTED;
 }
 
-int32_t aim_h5_write_iqa(const char *h5_path, const aim_h5_iqa_data *iqa)
+int32_t aim_h5_write_bie(const char *h5_path, const aim_h5_bie_data *bie)
 {
-    if (!h5_path || !*h5_path || !iqa || iqa->n_atoms <= 0) return AIM_ERR_ARG;
+    if (!h5_path || !*h5_path || !bie || bie->n_atoms <= 0) return AIM_ERR_ARG;
     return AIM_ERR_UNSUPPORTED;
 }
 
-int32_t aim_h5_read_iqa_matrix(
+int32_t aim_h5_read_bie_matrix(
     const char *h5_path, const char *name, int32_t *n_row_out, int32_t *n_col_out,
     size_t capacity, double *out)
 {
@@ -552,10 +552,10 @@ int32_t aim_h5_read_iqa_matrix(
 }
 
 int32_t aim_h5_run_project(
-    aim_ctx *ctx, const char *h5_path, int32_t compute_iqa, int32_t populate_integrals,
+    aim_ctx *ctx, const char *h5_path, int32_t compute_bie, int32_t populate_integrals,
     int32_t *n_cps_out, int32_t *n_atoms_out)
 {
-    (void)ctx; (void)compute_iqa; (void)populate_integrals; (void)n_cps_out; (void)n_atoms_out;
+    (void)ctx; (void)compute_bie; (void)populate_integrals; (void)n_cps_out; (void)n_atoms_out;
     if (!h5_path || !*h5_path) return AIM_ERR_ARG;
     return AIM_ERR_UNSUPPORTED;
 }
@@ -1091,6 +1091,33 @@ AIM_INTERNAL hid_t aim_h5_h5_group_open_opt(hid_t loc, const char *name)
 AIM_INTERNAL int aim_h5_h5_link_exists(hid_t loc, const char *name)
 {
     return H5Lexists(loc, name, H5P_DEFAULT) > 0;
+}
+
+AIM_INTERNAL const char *aim_h5_bie_path(hid_t loc, const char *leaf, char *buf, size_t cap)
+{
+    if (!leaf || !buf || cap == 0u) return leaf;
+    const char *grp = (H5Lexists(loc, "bie", H5P_DEFAULT) <= 0 && H5Lexists(loc, "iqa", H5P_DEFAULT) > 0) ? "iqa" : "bie";
+    int n = snprintf(buf, cap, "%s/%s", grp, leaf);
+    return (n > 0 && (size_t)n < cap) ? buf : leaf;
+}
+
+AIM_INTERNAL const char *aim_h5_compat_name(hid_t loc, const char *name, char *buf, size_t cap)
+{
+    if (!name || !buf || cap == 0u) return name;
+    if (H5Lexists(loc, name, H5P_DEFAULT) > 0 || H5Aexists(loc, name) > 0) return name;
+    size_t n = strlen(name);
+    if (n + 1u > cap) return name;
+    int changed = 0;
+    for (size_t i = 0; i <= n; ++i) buf[i] = name[i];
+    for (size_t i = 0; i + 2u < n; ++i) {
+        if (buf[i] == 'b' && buf[i + 1u] == 'i' && buf[i + 2u] == 'e') {
+            buf[i] = 'i'; buf[i + 1u] = 'q'; buf[i + 2u] = 'a'; changed = 1;
+        } else if (buf[i] == 'B' && buf[i + 1u] == 'I' && buf[i + 2u] == 'E') {
+            buf[i] = 'I'; buf[i + 1u] = 'Q'; buf[i + 2u] = 'A'; changed = 1;
+        }
+    }
+    if (changed && (H5Lexists(loc, buf, H5P_DEFAULT) > 0 || H5Aexists(loc, buf) > 0)) return buf;
+    return name;
 }
 
 AIM_INTERNAL hid_t aim_h5_h5_ensure_group(hid_t loc, const char *name)

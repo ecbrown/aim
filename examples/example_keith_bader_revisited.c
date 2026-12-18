@@ -1,5 +1,5 @@
 /*
- * example_bader_keith_revisited.c — Finite-field basin dipoles and partitions of
+ * example_keith_bader_revisited.c — Finite-field basin dipoles and partitions of
  * the induced current in H2, LiH, HF, CO and H2O.
  *
  * Copyright (C) 2026 Eric Brown

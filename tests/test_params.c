@@ -289,7 +289,7 @@ int main(void)
 
         aim_h5_project_options popt;
         memset(&popt, 0, sizeof(popt));
-        popt.compute_iqa = AIM_H5_IQA_OFF;
+        popt.compute_bie = AIM_H5_BIE_OFF;
         popt.populate_integrals = 0;
         popt.graph_only = 1;
 

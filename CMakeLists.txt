@@ -705,7 +705,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_ints_inventory.c"
   "src/aim_legacy.c"
   "src/aim_wfx_4c_engine.c"
-  "src/aim_wfx_4c_iqa.c"
+  "src/aim_wfx_4c_bie.c"
   "src/aim_mc.c"
   "src/aim_sym_crystal.c"
   "src/aim_ga44_plugin.c"
@@ -793,19 +793,19 @@ add_custom_command(
 add_custom_target(aim_hosted_bundle ALL DEPENDS "${AIM_HOSTED_H}" "${AIM_HOSTED_C}")
 
 # 4. Standalone C17 Example & First-Class CLI Binary (build/bin/aim)
-add_executable(example_h2_iqa_c examples/example_h2_iqa.c)
-target_link_libraries(example_h2_iqa_c PRIVATE aim)
-aim_apply_c_flags(example_h2_iqa_c FALSE)
+add_executable(example_h2_bie_c examples/example_h2_bie.c)
+target_link_libraries(example_h2_bie_c PRIVATE aim)
+aim_apply_c_flags(example_h2_bie_c FALSE)
 
 add_executable(example_annulene_aromaticity_c examples/example_annulene_aromaticity.c)
 target_link_libraries(example_annulene_aromaticity_c PRIVATE aim)
 target_compile_definitions(example_annulene_aromaticity_c PRIVATE AIM_EXAMPLE_THREAD_COUNT=${AIM_TEST_THREAD_COUNT})
 aim_apply_c_flags(example_annulene_aromaticity_c FALSE)
 
-add_executable(example_bader_keith_revisited_c examples/example_bader_keith_revisited.c)
-target_link_libraries(example_bader_keith_revisited_c PRIVATE aim)
-target_compile_definitions(example_bader_keith_revisited_c PRIVATE AIM_EXAMPLE_THREAD_COUNT=${AIM_TEST_THREAD_COUNT})
-aim_apply_c_flags(example_bader_keith_revisited_c FALSE)
+add_executable(example_keith_bader_revisited_c examples/example_keith_bader_revisited.c)
+target_link_libraries(example_keith_bader_revisited_c PRIVATE aim)
+target_compile_definitions(example_keith_bader_revisited_c PRIVATE AIM_EXAMPLE_THREAD_COUNT=${AIM_TEST_THREAD_COUNT})
+aim_apply_c_flags(example_keith_bader_revisited_c FALSE)
 
 add_executable(example_atomless_basins_vs_mulliken_c examples/example_atomless_basins_vs_mulliken.c)
 target_link_libraries(example_atomless_basins_vs_mulliken_c PRIVATE aim)
@@ -1086,7 +1086,7 @@ aim_add_c_test_pair(c_h5 h5 LOCK h5_scratch)
 aim_add_c_test_pair(c_solid_h5 solid_h5 LOCK solid_h5_scratch)
 aim_add_c_test_pair(c_legacy_wall legacy_wall)
 aim_add_c_test_pair(c_observables_aromaticity observables_aromaticity)
-aim_add_c_test_pair(c_bader_keith_oviedo_corpus bader_keith_oviedo_corpus)
+aim_add_c_test_pair(c_keith_bader_oviedo_corpus keith_bader_oviedo_corpus)
 aim_add_c_test_pair(c_spin_coupling_abx spin_coupling_abx)
 aim_add_c_test_pair(c_params params LOCK params_scratch)
 aim_add_c_test_pair(c_h5_workflows h5_workflows LOCK h5_workflows_scratch)
@@ -1118,9 +1118,9 @@ aim_add_c_test_pair(c_basins_he basins_he)
 aim_add_c_test_pair(c_zero_ode zero_ode LOCK zero_ode_wfx)
 aim_add_c_test_pair(c_zero_ode_h2co_critic2 zero_ode_h2co_critic2)
 
-add_test(NAME c_example_h2_iqa COMMAND example_h2_iqa_c)
+add_test(NAME c_example_h2_bie COMMAND example_h2_bie_c)
 add_test(NAME c_example_annulene_aromaticity COMMAND example_annulene_aromaticity_c)
-add_test(NAME c_example_bader_keith_revisited COMMAND example_bader_keith_revisited_c)
+add_test(NAME c_example_keith_bader_revisited COMMAND example_keith_bader_revisited_c)
 add_test(NAME c_example_atomless_basins_vs_mulliken COMMAND example_atomless_basins_vs_mulliken_c)
 
 # 6. Cross-Repo Hosted Synchronizer (DIRAC, Dalton, OpenMolcas, PySCF, CP2K)
@@ -1582,7 +1582,7 @@ set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_bas
     c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support
     c_symmetry_off c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
-    c_selector_fields c_spin_coupling_abx c_bader_keith_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
+    c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()
@@ -1598,9 +1598,9 @@ foreach(t IN LISTS AIM_ALL_TESTS)
     set(_workers "${AIM_TEST_THREAD_COUNT}")
   elseif(t_pair IN_LIST _aim_configurable_worker_tests)
     set(_workers "${AIM_TEST_THREAD_COUNT}")
-  elseif(t_pair MATCHES "^(c_example_h2_iqa|c_h5|c_basin_guide)$")
+  elseif(t_pair MATCHES "^(c_example_h2_bie|c_h5|c_basin_guide)$")
     set(_workers "${AIM_TEST_PROCESSORS}")
-  elseif(t_pair STREQUAL "c_example_bader_keith_revisited")
+  elseif(t_pair STREQUAL "c_example_keith_bader_revisited")
     set(_workers "${AIM_TEST_THREAD_COUNT}")
   elseif(t_pair MATCHES "^(manual_series_verify|c_manual_provenance|c_cli_modes)$")
     set(_workers 2)
@@ -1618,7 +1618,7 @@ foreach(t IN LISTS AIM_ALL_TESTS)
     set(_blas_workers "${AIM_TEST_BLAS_THREAD_COUNT}")
     set(_omp_workers 1)
   endif()
-  if(t_pair STREQUAL "c_example_bader_keith_revisited")
+  if(t_pair STREQUAL "c_example_keith_bader_revisited")
     # The example owns the configured AIM pool; nested OpenMP and BLAS stay
     # serial so 32/256-worker runs do not multiply into oversized thread teams.
     set(_omp_workers 1)

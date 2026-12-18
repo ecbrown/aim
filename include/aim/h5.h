@@ -64,7 +64,7 @@ AIM_API int32_t aim_h5_extract_molecule_wfx(
 AIM_API aim_wfn *aim_h5_load_molecule(
     const char *h5_path, const char *mol_id, double *ortho_err_out, int32_t *status_out);
 AIM_API int32_t aim_h5_run_all_molecules(
-    aim_ctx *ctx, const char *h5_path, int32_t compute_iqa, int32_t populate_integrals,
+    aim_ctx *ctx, const char *h5_path, int32_t compute_bie, int32_t populate_integrals,
     int32_t *n_done_out);
 
 typedef struct aim_h5_int1e {
@@ -161,9 +161,9 @@ AIM_API int32_t aim_h5_populate_md_integrals(
 /* -------------------------------------------------------------------------
  * 8b. aim_h5 v1.0 /aim Calculation Project Persistence & End-to-End Driver
  * ------------------------------------------------------------------------- */
-typedef struct aim_h5_iqa_data {
+typedef struct aim_h5_bie_data {
     int32_t n_atoms;
-    int32_t is_four_component;             /* 0 = NR/scalar IQA, 1 = 4c Dirac-Coulomb-(Gaunt/Breit) */
+    int32_t is_four_component;             /* 0 = NR/scalar BIE, 1 = 4c Dirac-Coulomb-(Gaunt/Breit) */
     const double *e_intra;                 /* [n_atoms], may be NULL */
     const double *e_inter_matrix;          /* [n_atoms * n_atoms], may be NULL */
     const double *v_coul_matrix;           /* [n_atoms * n_atoms], may be NULL */
@@ -171,9 +171,9 @@ typedef struct aim_h5_iqa_data {
     const double *v_gaunt_matrix;          /* [n_atoms * n_atoms], may be NULL */
     const double *v_breit_retard_matrix;   /* [n_atoms * n_atoms], may be NULL */
     const double *v_nuc_rep_matrix;        /* [n_atoms * n_atoms], may be NULL */
-    const aim_4c_atom_iqa *atoms_4c;     /* [n_atoms], may be NULL */
-    const aim_4c_iqa_report *report_4c;  /* may be NULL */
-} aim_h5_iqa_data;
+    const aim_4c_atom_bie *atoms_4c;     /* [n_atoms], may be NULL */
+    const aim_4c_bie_report *report_4c;  /* may be NULL */
+} aim_h5_bie_data;
 
 AIM_API int32_t aim_h5_write_topology(
     const char *h5_path,
@@ -194,14 +194,14 @@ AIM_API int32_t aim_h5_write_basins(
     int32_t n_atoms,
     const aim_atom_result *atoms,
     const aim_basin_error *errors_opt,
-    int32_t has_iqa);
+    int32_t has_bie);
 
-/* Pass NULL for both arrays to query *n_atoms_out (and optionally *has_iqa_out).
+/* Pass NULL for both arrays to query *n_atoms_out (and optionally *has_bie_out).
  * Each requested array must have at least max_atoms entries. */
 AIM_API int32_t aim_h5_read_basins(
     const char *h5_path,
     int32_t *n_atoms_out,
-    int32_t *has_iqa_out,
+    int32_t *has_bie_out,
     int32_t max_atoms,
     aim_atom_result *atoms_out,
     aim_basin_error *errors_out);
@@ -213,12 +213,12 @@ AIM_API int32_t aim_h5_read_spinor_basin_flag(const char *h5_path, int32_t *spin
 AIM_API int32_t aim_h5_read_basin_errors_present(const char *h5_path, int32_t *present_out);
 
 /* Source operator selected for the stored four-component basin energy.
- * Returns exactly one of AIM_4C_IQA_COULOMB, AIM_4C_IQA_GAUNT, AIM_4C_IQA_BREIT.
+ * Returns exactly one of AIM_4C_BIE_COULOMB, AIM_4C_BIE_GAUNT, AIM_4C_BIE_BREIT.
  * AIM_ERR_UNSUPPORTED indicates that no operator was recorded. */
 AIM_API int32_t aim_h5_read_4c_energy_operator(const char *h5_path, uint32_t *operator_out);
-/* Native host operator record of a 4c IQA project (/aim/iqa/4c_native_*, 4c_*_E_native). status 1:
+/* Native host operator record of a 4c BIE project (/aim/bie/4c_native_*, 4c_*_E_native). status 1:
  * AIM evaluated the operator the host SCF used; 0: the host gave no operator description; -1: its
- * model cannot be reproduced (reason names the cause). term_* follow aim_4c_iqa_report.native_term_*.
+ * model cannot be reproduced (reason names the cause). term_* follow aim_4c_bie_report.native_term_*.
  * AIM_ERR_UNSUPPORTED when the project has no native record. */
 typedef struct aim_h5_4c_native_record {
     int32_t status;
@@ -246,13 +246,13 @@ typedef struct aim_native_energy_terms {
 } aim_native_energy_terms;
 AIM_API int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_terms *out);
 
-AIM_API int32_t aim_h5_write_iqa(
+AIM_API int32_t aim_h5_write_bie(
     const char *h5_path,
-    const aim_h5_iqa_data *iqa);
+    const aim_h5_bie_data *bie);
 
-/* Read "e_intra" ([n_atoms, 1]) or any [n_atoms, n_atoms] IQA dataset from /aim/iqa.
+/* Read "e_intra" ([n_atoms, 1]) or any [n_atoms, n_atoms] BIE dataset from /aim/bie.
  * Pass out == NULL to query *n_row_out and *n_col_out. */
-AIM_API int32_t aim_h5_read_iqa_matrix(
+AIM_API int32_t aim_h5_read_bie_matrix(
     const char *h5_path,
     const char *name,
     int32_t *n_row_out,
@@ -260,14 +260,14 @@ AIM_API int32_t aim_h5_read_iqa_matrix(
     size_t capacity,
     double *out);
 
-/* IQA mode for aim_h5_run_project / aim_h5_run_all_molecules:
- *   AIM_H5_IQA_OFF  (0): skip IQA; compute topology, basins, approx_density & traced paths
- *   AIM_H5_IQA_ON   (1): require IQA; return AIM_ERR_UNSUPPORTED if pair density is unavailable
- *   AIM_H5_IQA_AUTO (2): compute 3D/4c IQA whenever supported; fall back to has_iqa=0 on AIM_ERR_UNSUPPORTED */
-enum aim_h5_iqa_mode {
-    AIM_H5_IQA_OFF  = 0,
-    AIM_H5_IQA_ON   = 1,
-    AIM_H5_IQA_AUTO = 2
+/* BIE mode for aim_h5_run_project / aim_h5_run_all_molecules:
+ *   AIM_H5_BIE_OFF  (0): skip BIE; compute topology, basins, approx_density & traced paths
+ *   AIM_H5_BIE_ON   (1): require BIE; return AIM_ERR_UNSUPPORTED if pair density is unavailable
+ *   AIM_H5_BIE_AUTO (2): compute 3D/4c BIE whenever supported; fall back to has_bie=0 on AIM_ERR_UNSUPPORTED */
+enum aim_h5_bie_mode {
+    AIM_H5_BIE_OFF  = 0,
+    AIM_H5_BIE_ON   = 1,
+    AIM_H5_BIE_AUTO = 2
 };
 
 /* Copy raw input WFX `in_wfx_path` (stripping any prior `<AIM ...>` result blocks and `<End of WFX File>`),
@@ -276,13 +276,13 @@ enum aim_h5_iqa_mode {
 AIM_API int32_t aim_wfx_augment_from_h5(
     const char *in_wfx_path, const char *h5_path, const char *out_wfx_path);
 
-/* Load h5_path, run critical-point search + adaptive basin integration (with optional IQA) + optional
+/* Load h5_path, run critical-point search + adaptive basin integration (with optional BIE) + optional
  * McMurchie-Davidson integral population (populate_integrals: 0=none, 1=1e, 2=1e+2e), and store results
  * in /aim and /integrals of h5_path. */
 AIM_API int32_t aim_h5_run_project(
     aim_ctx *ctx,
     const char *h5_path,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     int32_t populate_integrals,
     int32_t *n_cps_out,
     int32_t *n_atoms_out);
@@ -467,7 +467,7 @@ AIM_API int32_t aim_h5_eval_uniform_grid_density(
  * 8d. Molecular Graph, Subset Refine, Cartesian NO/Field Grids, 3-Way Codec & Seed Driver
  * ------------------------------------------------------------------------- */
 typedef struct aim_h5_project_options {
-    int32_t        compute_iqa;          /* enum aim_h5_iqa_mode */
+    int32_t        compute_bie;          /* enum aim_h5_bie_mode */
     int32_t        populate_integrals;   /* 0=none, 1=1e, 2=1e+2e */
     int32_t        graph_only;           /* 1 = stop after topology, traced paths & /aim/molecular_graph */
     int32_t        force_c1_symmetry;    /* 1 = explicit C1 evaluation */
@@ -592,7 +592,7 @@ AIM_API int32_t aim_qc_compute_from_seed_wfx(
     const char *seed_wfx_path,
     const char *driver_opt,
     const char *out_path,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     int32_t run_aim);
 
 /* Opt-in diagnostics persisted below /aim/diagnostics. A request replaces the

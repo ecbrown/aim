@@ -202,12 +202,12 @@ int main(void)
         char auto_h5[512], transformed_h5[512];
         snprintf(auto_h5, sizeof(auto_h5), "%s/cli_auto_%d.aimh5", AIM_BINARY_DIR, pid);
         snprintf(transformed_h5, sizeof(transformed_h5), "%s/cli_transform_%d.aimh5", AIM_BINARY_DIR, pid);
-        snprintf(cmd, sizeof(cmd), "\"%s\" run --in-aimh5 \"%s\" --out-aimh5 \"%s\" --iqa off --ints 0 --cpus 2 -q",
+        snprintf(cmd, sizeof(cmd), "\"%s\" run --in-aimh5 \"%s\" --out-aimh5 \"%s\" --bie off --ints 0 --cpus 2 -q",
                  aim_bin, out_h5, auto_h5);
         int auto_ok = run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
                       strstr(out, "SELECTOR requested=auto effective=rho") != NULL;
         snprintf(cmd, sizeof(cmd), "\"%s\" run --in-aimh5 \"%s\" --out-aimh5 \"%s\" --selector f_of_rho"
-                 " --diagnostic noether_current --diagnostic-boundary stationary --iqa off --ints 0 --cpus 2 -q",
+                 " --diagnostic noether_current --diagnostic-boundary stationary --bie off --ints 0 --cpus 2 -q",
                  aim_bin, out_h5, transformed_h5);
         int transformed_ok = run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
                              strstr(out, "SELECTOR requested=f_of_rho effective=rho") &&
@@ -219,7 +219,7 @@ int main(void)
             return 1;
 
         snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\""
-                 " --selector J0_space --iqa off --cpus 2 -q",
+                 " --selector J0_space --bie off --cpus 2 -q",
                  aim_bin, AIM_SOURCE_DIR "/tests/data/tilted_gaussian_pair_4c.wfx", transformed_h5);
         int spinor_ok = run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
                         strstr(out, "SELECTOR requested=J0_space effective=J0_space") &&
@@ -359,7 +359,7 @@ int main(void)
             basins[i].G = 0.5;
             basins[i].K = basins[i].G + basins[i].L;
             basins[i].reserved_energy = NAN;
-            basins[i].V_IQA = basins[i].E_IQA = basins[i].lambda_loc = NAN;
+            basins[i].V_BIE = basins[i].E_BIE = basins[i].lambda_loc = NAN;
             errors[i].n_points = 1;
         }
         snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\" 2>\"%s\"", aim_bin, out_h5, err_log);
@@ -386,8 +386,8 @@ int main(void)
         for (int i = 0; i < nbasins; ++i) {
             basins[i].N = 1.0;
             basins[i].q = 0.0;
-            basins[i].E_IQA = ref.e_total / 2.0;
-            basins[i].V_IQA = basins[i].E_IQA - basins[i].G;
+            basins[i].E_BIE = ref.e_total / 2.0;
+            basins[i].V_BIE = basins[i].E_BIE - basins[i].G;
         }
         if (!expect(aim_h5_write_basins(out_h5, nbasins, basins, errors, 1) == AIM_OK &&
                     run_cmd_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "energy_closure=passed"),
@@ -402,8 +402,8 @@ int main(void)
         if (!expect(run_cmd_capture(qc_cmd, out, sizeof(out)) != 0 && strstr(out, "reason=operator_mismatch"),
                     "refuse a different Hamiltonian even when energies coincide")) return 1;
         for (int i = 0; i < nbasins; ++i) {
-            basins[i].E_IQA += 0.125;
-            basins[i].V_IQA += 0.125;
+            basins[i].E_BIE += 0.125;
+            basins[i].V_BIE += 0.125;
         }
         snprintf(qc_cmd, sizeof(qc_cmd), qc_format, aim_bin, "nonrelativistic_coulomb", ref.e_total + 0.25, out_h5, err_log);
         if (!expect(aim_h5_write_basins(out_h5, nbasins, basins, errors, 1) == AIM_OK &&
@@ -411,14 +411,14 @@ int main(void)
                     strstr(out, "dE_mol_native=-0.25") && strstr(out, "dE_reg_mol=+0.25") &&
                     strstr(out, "dE_reg_native=+0"), "refuse cancellation of both intermediate residuals")) return 1;
         for (int i = 0; i < nbasins; ++i) {
-            basins[i].E_IQA = ref.e_total / 2.0;
-            basins[i].V_IQA = basins[i].E_IQA - basins[i].G;
+            basins[i].E_BIE = ref.e_total / 2.0;
+            basins[i].V_BIE = basins[i].E_BIE - basins[i].G;
         }
-        basins[0].V_IQA += 0.1;
-        basins[1].V_IQA -= 0.1;
+        basins[0].V_BIE += 0.1;
+        basins[1].V_BIE -= 0.1;
         if (!expect(aim_h5_write_basins(out_h5, nbasins, basins, errors, 1) == AIM_OK &&
                     run_cmd_capture(cmd, out, sizeof(out)) != 0,
-                    "reject incorrect individual IQA components despite total energy closure")) return 1;
+                    "reject incorrect individual BIE components despite total energy closure")) return 1;
 
         /* 6. Cartoon (df_only) CLI flow: --cartoon run, stripped-orbital scene/grid, & verify refusal */
         char cartoon_h5[512], stripped_h5[512], cartoon_scene[512];
@@ -428,7 +428,7 @@ int main(void)
         (void)remove(cartoon_h5); (void)remove(stripped_h5); (void)remove(cartoon_scene);
 
         snprintf(cmd, sizeof(cmd),
-                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --cartoon --iqa on --cpus 2 2>\"%s\"",
+                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --cartoon --bie on --cpus 2 2>\"%s\"",
                  aim_bin, AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", cartoon_h5, err_log);
         int32_t c_mode = -1, c_rg = -1;
         if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
@@ -511,7 +511,7 @@ int main(void)
             double dc_ov = 0.0, pt_ov = 0.0, sf_ov = 0.0;
             int32_t dcov = 0, ptov = 0;
             snprintf(cmd, sizeof(cmd),
-                     "\"%s\" refine \"%s\" --density-cutoff 2.5e-4 --pop-tol=1.25e-2 --scale=0.75 --iqa off --cpus 2 -q",
+                     "\"%s\" refine \"%s\" --density-cutoff 2.5e-4 --pop-tol=1.25e-2 --scale=0.75 --bie off --cpus 2 -q",
                      aim_bin, stripped_h5);
             if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
                         aim_h5_read_project_tolerances(stripped_h5, &dc_ov, &pt_ov, &sf_ov, &dcov, &ptov) == AIM_OK &&
@@ -522,7 +522,7 @@ int main(void)
             }
 
             snprintf(cmd, sizeof(cmd),
-                     "\"%s\" run --in-h5 \"%s\" --out-aimh5 \"%s\" --density-cutoff=3e-4 --population-tolerance 9e-3 --coarser --iqa off --cpus 2 -q",
+                     "\"%s\" run --in-h5 \"%s\" --out-aimh5 \"%s\" --density-cutoff=3e-4 --population-tolerance 9e-3 --coarser --bie off --cpus 2 -q",
                      aim_bin, stripped_h5, stripped_h5);
             if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
                         aim_h5_read_project_tolerances(stripped_h5, &dc_ov, &pt_ov, &sf_ov, &dcov, &ptov) == AIM_OK &&
@@ -559,7 +559,7 @@ int main(void)
                      "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --cartoon"
                      " --df-max-l 2 --df-aux-lindep=1e-5 --df-metric-lindep 1e-9"
                      " --df-tau=0.4 --df-xc-tol 1e-6 --df-tier2-tol=1e-6"
-                     " --df-validate-samples 16 --iqa off --coarser --json \"%s\" --cpus 2 -q",
+                     " --df-validate-samples 16 --bie off --coarser --json \"%s\" --cpus 2 -q",
                      aim_bin, AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", df_opt_h5, df_opt_json);
             if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0,
                         "aim run --cartoon with explicit --df-* construction options")) {
@@ -643,12 +643,12 @@ int main(void)
             }
             aim_gaussian_df_destroy(gdf_cached);
 
-            /* --df-no-tier2 across refine (--iqa auto drops IQA cleanly), grid (elf fails, rho ok), scene */
+            /* --df-no-tier2 across refine (--bie auto drops BIE cleanly), grid (elf fails, rho ok), scene */
             snprintf(cmd, sizeof(cmd),
-                     "\"%s\" refine \"%s\" --cartoon --df-no-tier2 --iqa auto --cpus 2 -q",
+                     "\"%s\" refine \"%s\" --cartoon --df-no-tier2 --bie auto --cpus 2 -q",
                      aim_bin, df_opt_h5);
             if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0,
-                        "aim refine --cartoon --df-no-tier2 --iqa auto succeeds")) {
+                        "aim refine --cartoon --df-no-tier2 --bie auto succeeds")) {
                 return 1;
             }
             aim_gaussian_df *gdf_nt = aim_h5_load_gaussian_df(df_opt_h5, NULL);
@@ -736,7 +736,7 @@ int main(void)
         char p_h5[512];
         snprintf(p_h5, sizeof(p_h5), "%s/cli_params_%d.aimh5", AIM_BINARY_DIR, pid);
         snprintf(cmd, sizeof(cmd),
-                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --max-l 16 --set basin.max_radial_panels=64 --iqa off --ints 0 --cpus 2 -q",
+                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --max-l 16 --set basin.max_radial_panels=64 --bie off --ints 0 --cpus 2 -q",
                  aim_bin, AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", p_h5);
         int prun = run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
                    strstr(out, "MOL root") != NULL;

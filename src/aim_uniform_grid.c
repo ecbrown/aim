@@ -468,7 +468,7 @@ int32_t aim_h5_write_uniform_grid(
                      aim_h5_h5_put_str_scalar(g_aim, "status", "pending") &&
                      aim_h5_h5_put_i32_scalar(g_aim, "has_topology", 0) &&
                      aim_h5_h5_put_i32_scalar(g_aim, "has_basins", 0) &&
-                     aim_h5_h5_put_i32_scalar(g_aim, "has_iqa", 0) &&
+                     aim_h5_h5_put_i32_scalar(g_aim, "has_bie", 0) &&
                      aim_h5_h5_put_str_scalar(g_meta, "producer", "libaim") &&
                      aim_h5_h5_put_str_scalar(g_meta, "format_version", "1.0.0");
             }
@@ -1230,7 +1230,7 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
         memcpy(atoms[b].center, atts[b].xyz, 3u * sizeof(double));
         atoms[b].dipole[0] = NAN; atoms[b].dipole[1] = NAN; atoms[b].dipole[2] = NAN;
         atoms[b].G = NAN; atoms[b].K = NAN; atoms[b].L = NAN;
-        atoms[b].V_IQA = NAN; atoms[b].E_IQA = NAN;
+        atoms[b].V_BIE = NAN; atoms[b].E_BIE = NAN;
         atoms[b].dV_surf = NAN; atoms[b].lambda_loc = NAN;
 
         double d_min_b = 1e30;

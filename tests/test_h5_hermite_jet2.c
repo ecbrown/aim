@@ -15,7 +15,7 @@ static int direct_electron_potential(
     double *rho_out, double *vxc_out)
 {
     double rho = 0.0, vne = 0.0, vh = 0.0, vxc = 0.0;
-    aim_eval_wfn_iqa_potentials_point(wfn, pt, scratch, &rho, &vne, &vh, &vxc);
+    aim_eval_wfn_bie_potentials_point(wfn, pt, scratch, &rho, &vne, &vh, &vxc);
     (void)vne;
     if (!(rho > 1e-14) || !isfinite(rho) || !isfinite(vh) || !isfinite(vxc)) return 0;
     if (potential_out) *potential_out = 2.0 * vh / rho;
@@ -77,16 +77,16 @@ int main(void)
     int32_t rc = aim_eval_wfn_hermite_potentials_jet2(wfn, center, jet);
     if (rc == AIM_OK) rc = aim_eval_wfn_hermite_potentials_jet2(wfn, child_center, fine_jet);
     double rho = 0.0, vne = 0.0, direct_vh = 0.0, direct_vxc = 0.0;
-    aim_eval_wfn_iqa_potentials_point(wfn, pt, direct_scratch, &rho, &vne, &direct_vh, &direct_vxc);
+    aim_eval_wfn_bie_potentials_point(wfn, pt, direct_scratch, &rho, &vne, &direct_vh, &direct_vxc);
     double fallback_rho = 0.0, fallback_vne = 0.0, fallback_vh = 0.0, fallback_vxc = 0.0;
-    aim_eval_wfn_iqa_potentials_point(wfn, pt, direct_scratch, &fallback_rho, &fallback_vne,
+    aim_eval_wfn_bie_potentials_point(wfn, pt, direct_scratch, &fallback_rho, &fallback_vne,
                                       &fallback_vh, &fallback_vxc);
     double exact_center = NAN, rho_center = 0.0, center_vxc = 0.0;
     int have_center = direct_electron_potential(wfn, center, direct_scratch,
                                                 &exact_center, &rho_center, &center_vxc);
     double parent_vh = 0.0, parent_vxc = 0.0, child_vh = 0.0, child_vxc = 0.0;
     if (rc == AIM_OK) {
-        rc = aim_eval_wfn_iqa_vee_from_jet2_pair_point(
+        rc = aim_eval_wfn_bie_vee_from_jet2_pair_point(
             wfn, pt, center, jet, child_center, fine_jet, rho, pair_scratch, indices,
             &parent_vh, &parent_vxc, &child_vh, &child_vxc);
     }

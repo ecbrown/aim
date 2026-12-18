@@ -387,8 +387,8 @@ typedef struct aim_corpus_entry_result {
     double  closure_residual_N;
     double  sum_L_ha;
     double  max_abs_L_ha;
-    double  sum_E_iqa_ha;
-    double  closure_residual_iqa_ha;
+    double  sum_E_bie_ha;
+    double  closure_residual_bie_ha;
     double  max_bcp_ellipticity;
     double  min_bcp_laplacian;
     double  max_bcp_laplacian;
@@ -399,7 +399,7 @@ typedef struct aim_corpus_entry_result {
     double  alpha_closure_err;
     double  max_origin_shift_basin_diff;
     double  mol_alpha_zz_from_scf;
-    double  iqa_internal_zz_curvature;
+    double  bie_internal_zz_curvature;
     aim_atom_result basins[16];
     aim_electric_basin_result electric_basins[16];
 } aim_corpus_entry_result;
@@ -418,17 +418,17 @@ typedef struct aim_ch2_transferability_report {
     double c4h10_ch2_G_ha;
     double diff_32_G_ha;
     double diff_43_G_ha;
-    double c3h8_ch2_E_iqa_ha;
-    double c4h10_ch2_E_iqa_ha;
-    double diff_32_E_iqa_ha;
-    double diff_43_E_iqa_ha;
+    double c3h8_ch2_E_bie_ha;
+    double c4h10_ch2_E_bie_ha;
+    double diff_32_E_bie_ha;
+    double diff_43_E_bie_ha;
     double c3h8_ch2_alpha_iso;
     double c4h10_ch2_alpha_iso;
     double diff_32_alpha_iso;
     double diff_43_alpha_iso;
     double c6h6_ch_unit_N;
     double c6h6_ch_unit_G_ha;
-    double c6h6_ch_unit_E_iqa_ha;
+    double c6h6_ch_unit_E_bie_ha;
     double c6h6_ch_unit_alpha_iso;
     double transfer_spread_N;
     double transfer_spread_G_ha;
@@ -449,16 +449,16 @@ AIM_API aim_wfn *aim_corpus_build_wfn(
 AIM_API int32_t aim_corpus_evaluate_entry(
     aim_ctx *ctx,
     int32_t index,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     int32_t compute_zero_ode,
     int32_t compute_electric,
     int32_t verify_origin_shift,
-    int32_t compute_iqa_curvature,
+    int32_t compute_bie_curvature,
     aim_corpus_entry_result *res_out);
 
 AIM_API int32_t aim_corpus_eval_ch2_transferability(
     aim_ctx *ctx,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_ch2_transferability_report *rep_out);
 
 /* Isotope Table, EPR Hyperfine A_N, Ramsey NMR J_AB, & Nuclear-Spin AB/ABX Spectra */

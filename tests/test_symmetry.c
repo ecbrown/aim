@@ -32,14 +32,14 @@ static double s_overlap(double a, double b, double r)
 }
 
 /* both modes on one wavefunction: certified orbits must match explicit C1 integration within numerical tolerance */
-static int both_modes(aim_ctx *ctx, const aim_wfn *w, int32_t iqa, int32_t exp_n_sym,
+static int both_modes(aim_ctx *ctx, const aim_wfn *w, int32_t bie, int32_t exp_n_sym,
                       aim_atom_result *sym, const char *what)
 {
     int32_t nat = aim_wfn_natoms(w), n_sym = -1, n_c1 = -1;
     aim_atom_result c1[8];
     double s_sym[4], s_c1[4];
-    int32_t r1 = aim_integrate_basins_sym(ctx, w, iqa, AIM_SYM_MAXIMAL, 1, sym, &n_sym, NULL, s_sym);
-    int32_t r2 = aim_integrate_basins_sym(ctx, w, iqa, AIM_SYM_C1, 1, c1, &n_c1, NULL, s_c1);
+    int32_t r1 = aim_integrate_basins_sym(ctx, w, bie, AIM_SYM_MAXIMAL, 1, sym, &n_sym, NULL, s_sym);
+    int32_t r2 = aim_integrate_basins_sym(ctx, w, bie, AIM_SYM_C1, 1, c1, &n_c1, NULL, s_c1);
     CHECK(r1 == AIM_OK || r1 == AIM_ERR_CONVERGE, "%s: maximal rc %d", what, (int)r1);
     CHECK(r1 == r2, "%s: rc %d (maximal) against %d (C1)", what, (int)r1, (int)r2);
     CHECK(n_sym == exp_n_sym && n_c1 == nat, "%s: %d (expected %d) and %d of %d atoms integrated",
@@ -52,7 +52,7 @@ static int both_modes(aim_ctx *ctx, const aim_wfn *w, int32_t iqa, int32_t exp_n
               fabs(sym[a].dipole[0] - c1[a].dipole[0]) < 1e-7 &&
               fabs(sym[a].dipole[1] - c1[a].dipole[1]) < 1e-7 &&
               fabs(sym[a].dipole[2] - c1[a].dipole[2]) < 1e-7 &&
-              (!iqa || fabs(sym[a].V_IQA - c1[a].V_IQA) < 1e-6),
+              (!bie || fabs(sym[a].V_BIE - c1[a].V_BIE) < 1e-6),
               "%s: AIM_SYM_MAXIMAL differs from AIM_SYM_C1 on atom %d", what, (int)a);
     }
     return 0;

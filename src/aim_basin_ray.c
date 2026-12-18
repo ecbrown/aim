@@ -391,8 +391,8 @@ AIM_INTERNAL int32_t aim_eval_logdensity(const aim_wfn *wfn, const int32_t *grou
 /* the density of a wavefunction as the basin integration sees it */
 typedef struct aim_wfn_field {
     const aim_wfn *wfn;
-    int32_t          a_idx; /* nucleus of the basin, for the IQA field */
-    int32_t          compute_iqa;
+    int32_t          a_idx; /* nucleus of the basin, for the BIE field */
+    int32_t          compute_bie;
     int32_t         *group; /* [n_terms]: the distinct (centre, exponent) of each term */
     int32_t         *lead;  /* [n_group]: one term of each */
     int32_t          n_group;
@@ -440,7 +440,7 @@ static void aim_wfn_sample(const void *user, const double x[3], double *scratch,
     const aim_wfn_field *u = (const aim_wfn_field *)user;
     out4[0] = out4[1] = out4[2] = out4[3] = 0.0;
     aim_eval_density_point_buf(u->wfn, x, 2, scratch, &out4[0], NULL, NULL, NULL, &out4[1], &out4[2]);
-    if (u->compute_iqa) {
+    if (u->compute_bie) {
         aim_eval_maxwell_point(u->wfn, x, u->a_idx, scratch + 10 * u->wfn->nao,
                                  NULL, NULL, NULL, NULL, &out4[3]);
     }
@@ -563,7 +563,7 @@ static void aim_wfn_field_pack_orbitals(aim_wfn_field *u)
 }
 
 /* the field of nucleus a_idx with one attractor per nucleus; att[4 nat] holds their positions and capture radii */
-static int32_t aim_wfn_basin_field(const aim_wfn *wfn, int32_t a_idx, int32_t compute_iqa, double *att,
+static int32_t aim_wfn_basin_field(const aim_wfn *wfn, int32_t a_idx, int32_t compute_bie, double *att,
                                      aim_wfn_field *u, aim_basin_field *fd)
 {
     int32_t n_terms = wfn->ao_term_off[wfn->nao];
@@ -587,7 +587,7 @@ static int32_t aim_wfn_basin_field(const aim_wfn *wfn, int32_t a_idx, int32_t co
     u->wfn = wfn;
     aim_wfn_field_pack_orbitals(u);
     u->a_idx = a_idx;
-    u->compute_iqa = compute_iqa;
+    u->compute_bie = compute_bie;
     u->ecp_core_terms = NULL;
     u->n_ecp_core = 0;
     aim_wfn_field_detect_ecp_core(u);
@@ -609,7 +609,7 @@ static int32_t aim_wfn_basin_field(const aim_wfn *wfn, int32_t a_idx, int32_t co
     fd->attr_weight = wfn->atomic_Z;
     for (int q = 0; q < 3; ++q) fd->origin[q] = wfn->atom_xyz[3 * a_idx + q];
     fd->origin_Z = wfn->atomic_Z[a_idx];
-    fd->compute_iqa = compute_iqa;
+    fd->compute_bie = compute_bie;
     fd->n_center = wfn->n_atoms;
     fd->center_xyz = wfn->atom_xyz;
     fd->n_mirror = wfn->n_mirror_planes;
@@ -683,7 +683,7 @@ static double aim_source_density(const void *user, const double x[3], double *sc
     return u->src->eval(u->src->user, x, 0, scratch, &rho, NULL, NULL) == AIM_OK && isfinite(rho) ? rho : 0.0;
 }
 
-/* density only: G, K and V_IQA are not available from a density source and are left at zero */
+/* density only: G, K and V_BIE are not available from a density source and are left at zero */
 static void aim_source_sample(const void *user, const double x[3], double *scratch, double out4[4])
 {
     out4[0] = aim_source_density(user, x, scratch);
@@ -905,7 +905,7 @@ static int32_t aim_basin_integrate(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_f
 }
 
 static void aim_atom_from_accum(int32_t index, const double center[3], double Z,
-                                  const aim_ray_accum *tot, int32_t compute_iqa, aim_atom_result *ar_out)
+                                  const aim_ray_accum *tot, int32_t compute_bie, aim_atom_result *ar_out)
 {
     memset(ar_out, 0, sizeof(*ar_out));
     ar_out->atom_index = index;
@@ -919,10 +919,10 @@ static void aim_atom_from_accum(int32_t index, const double center[3], double Z,
     ar_out->K = tot->K;
     ar_out->L = tot->K - tot->G;
     ar_out->reserved_energy = NAN;
-    /* values that were not computed are NaN, never a stand-in: the IQA energies need compute_iqa, and AOM
+    /* values that were not computed are NaN, never a stand-in: the BIE energies need compute_bie, and AOM
      * localization is populated when aim_compute_aom_localization runs on orbitals */
-    ar_out->V_IQA = compute_iqa ? tot->V_IQA : NAN;
-    ar_out->E_IQA = compute_iqa ? tot->G + tot->V_IQA : NAN;
+    ar_out->V_BIE = compute_bie ? tot->V_BIE : NAN;
+    ar_out->E_BIE = compute_bie ? tot->G + tot->V_BIE : NAN;
     ar_out->dV_surf = 0.0;
     ar_out->lambda_loc = NAN;
 }
@@ -935,16 +935,16 @@ static int32_t aim_integrate_atom_tol(
     double tol_L,
     double tol_E,
     int64_t max_rays,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_atom_result *ar_out,
     aim_basin_report *rep_out)
 {
-    if (compute_iqa && wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
+    if (compute_bie && wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
     double *att = (double *)malloc(4u * (size_t)(wfn->n_atoms > 0 ? wfn->n_atoms : 1) * sizeof(double));
     aim_wfn_field *u = (aim_wfn_field *)calloc(1, sizeof(aim_wfn_field));
     if (!att || !u) { free(att); free(u); return AIM_ERR_NOMEM; }
     aim_basin_field fd;
-    int32_t status = aim_wfn_basin_field(wfn, a_idx, compute_iqa, att, u, &fd);
+    int32_t status = aim_wfn_basin_field(wfn, a_idx, compute_bie, att, u, &fd);
     if (status == AIM_OK && ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry") &&
         aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) {
         fd.n_mirror = 0;
@@ -964,7 +964,7 @@ static int32_t aim_integrate_atom_tol(
     }
     if (status == AIM_OK && bad_balls > 0 && rep_out) rep_out->converged = 0;
     if (status == AIM_OK) {
-        aim_atom_from_accum(a_idx, &wfn->atom_xyz[3 * a_idx], wfn->atomic_Z[a_idx], &tot, compute_iqa, ar_out);
+        aim_atom_from_accum(a_idx, &wfn->atom_xyz[3 * a_idx], wfn->atomic_Z[a_idx], &tot, compute_bie, ar_out);
     }
     free(att);
     aim_wfn_field_free(u);
@@ -983,8 +983,8 @@ static void aim_atom_flat(const aim_atom_result *ar, double *row)
     row[7]  = ar->K;
     row[8]  = ar->L;
     row[9]  = NAN; /* slot reserved; regional virial estimate quarantined to AIM_ENABLE_LEGACY_LITERATURE */
-    row[10] = ar->V_IQA;
-    row[11] = ar->E_IQA;
+    row[10] = ar->V_BIE;
+    row[11] = ar->E_BIE;
     row[12] = ar->dV_surf;
     row[13] = ar->lambda_loc;
 }
@@ -993,7 +993,7 @@ AIM_INTERNAL int32_t aim_integrate_single_atom(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     int32_t a_idx,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_atom_result *ar_out)
 {
     aim_basin_report rep;
@@ -1006,7 +1006,7 @@ AIM_INTERNAL int32_t aim_integrate_single_atom(
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
         ? aim_ctx_param_i64_or(ctx, "basin.max_rays", AIM_BASIN_MAX_RAYS) : AIM_BASIN_MAX_RAYS;
     int32_t rc = aim_integrate_atom_tol(ctx, wfn, a_idx, tol_n, tol_l,
-                                        tol_e, use_max_rays, compute_iqa, ar_out, &rep);
+                                        tol_e, use_max_rays, compute_bie, ar_out, &rep);
     if (rc == AIM_OK && !rep.converged) rc = AIM_ERR_CONVERGE;
     return rc;
 }
@@ -1018,7 +1018,7 @@ int32_t aim_integrate_atom_adaptive(
     double tol_N,
     double tol_E,
     int64_t max_rays,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_atom_result *atom_out,
     aim_basin_report *report_out)
 {
@@ -1036,7 +1036,7 @@ int32_t aim_integrate_atom_adaptive(
     double tol_L = aim_ctx_param_is_set_key(ctx, "basin.laplacian_tol")
         ? aim_ctx_param_f64_or(ctx, "basin.laplacian_tol", def_tol_L) : def_tol_L;
     return aim_integrate_atom_tol(ctx, wfn, atom, use_tol_N, tol_L, use_tol_E, use_max_rays,
-                                  compute_iqa, atom_out, report_out);
+                                  compute_bie, atom_out, report_out);
 }
 
 #define AIM_NUCLEAR_MAXIMUM_RADIUS 0.3 /* bohr */
@@ -1140,7 +1140,7 @@ static int32_t aim_attractor_partition_prepare(
 
 static int32_t aim_integrate_prepared_attractor_ext(
     aim_ctx *ctx, const aim_attractor_partition *partition, int32_t target,
-    double tol_N, double tol_E, int64_t max_rays, int32_t compute_iqa,
+    double tol_N, double tol_E, int64_t max_rays, int32_t compute_bie,
     aim_atom_result *atom_out, aim_basin_report *report_out)
 {
     const aim_wfn *wfn = partition->wavefunction->wfn;
@@ -1155,11 +1155,11 @@ static int32_t aim_integrate_prepared_attractor_ext(
     }
     const double *maximum = &fd.attr_xyz[3 * target];
     int32_t nucleus = aim_nucleus_of_maximum_radius(wfn, maximum, capture_bohr);
-    int use_iqa = compute_iqa ? 1 : 0;
+    int use_bie = compute_bie ? 1 : 0;
     u_local.a_idx = nucleus >= 0 ? nucleus : -1;
-    u_local.compute_iqa = use_iqa;
+    u_local.compute_bie = use_bie;
     fd.user = &u_local;
-    fd.compute_iqa = use_iqa;
+    fd.compute_bie = use_bie;
     fd.target = target;
     for (int q = 0; q < 3; ++q) fd.origin[q] = maximum[q];
     fd.origin_Z = 0.0;
@@ -1173,7 +1173,7 @@ static int32_t aim_integrate_prepared_attractor_ext(
     int32_t status = aim_basin_integrate(ctx, wfn, &fd, nucleus >= 0 ? &wfn->atom_xyz[3 * nucleus] : NULL,
                                          nucleus >= 0 ? wfn->atomic_Z[nucleus] : 0.0, &tol,
                                          max_rays, NULL, &tot, report_out);
-    if (status == AIM_OK) aim_atom_from_accum(target, fd.origin, fd.origin_Z, &tot, use_iqa, atom_out);
+    if (status == AIM_OK) aim_atom_from_accum(target, fd.origin, fd.origin_Z, &tot, use_bie, atom_out);
     if (status == AIM_OK && partition->unverified_balls > 0 && report_out) report_out->converged = 0;
     return status;
 }
@@ -1200,7 +1200,7 @@ static int32_t aim_flow_options_from_budget(double tol_N, int64_t max_rays,
     return AIM_OK;
 }
 
-int32_t aim_integrate_attractor_basin_iqa(
+int32_t aim_integrate_attractor_basin_bie(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     int32_t n_attractors,
@@ -1209,13 +1209,13 @@ int32_t aim_integrate_attractor_basin_iqa(
     double tol_N,
     double tol_E,
     int64_t max_rays,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_atom_result *atom_out,
     aim_basin_report *report_out)
 {
     if (!wfn || !attractor_xyz || !atom_out || n_attractors < 1 || target < 0 || target >= n_attractors ||
         !(tol_N > 0.0) || !(tol_E > 0.0) || max_rays < 0) return AIM_ERR_ARG;
-    if (compute_iqa && wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
+    if (compute_bie && wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
     const double use_tol_N = aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")
         ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", tol_N) : tol_N;
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
@@ -1224,7 +1224,7 @@ int32_t aim_integrate_attractor_basin_iqa(
     int32_t status = aim_attractor_partition_prepare(wfn, n_attractors, attractor_xyz, NULL, &partition);
     if (status == AIM_OK) {
         status = aim_integrate_prepared_attractor_ext(ctx, &partition, target, use_tol_N, tol_E,
-                                                      use_max_rays, compute_iqa, atom_out, report_out);
+                                                      use_max_rays, compute_bie, atom_out, report_out);
     }
     aim_attractor_partition_free(&partition);
     return status;
@@ -1297,7 +1297,7 @@ static int32_t aim_integrate_density_basins_ray_core(
     double tol_N,
     double tol_E,
     int64_t max_rays,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     int32_t max_basins,
     aim_atom_result *basins_out,
     aim_basin_report *reports_out,
@@ -1307,7 +1307,7 @@ static int32_t aim_integrate_density_basins_ray_core(
         !(tol_N > 0.0) || !(tol_E > 0.0) || max_rays < 0) {
         return AIM_ERR_ARG;
     }
-    if (compute_iqa && wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
+    if (compute_bie && wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
     const double use_tol_N = aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")
         ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", tol_N) : tol_N;
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
@@ -1364,7 +1364,7 @@ static int32_t aim_integrate_density_basins_ray_core(
     for (int32_t a = 0; rc == AIM_OK && a < report->n_attractors; ++a) {
         aim_basin_report r;
         rc = aim_integrate_prepared_attractor_ext(
-            ctx, &partition, a, use_tol_N, tol_E, use_max_rays, compute_iqa,
+            ctx, &partition, a, use_tol_N, tol_E, use_max_rays, compute_bie,
             &basins_out[a], &r);
         if (rc != AIM_OK) break;
         if (reports_out) reports_out[a] = r;
@@ -1406,21 +1406,21 @@ int32_t aim_integrate_density_basins_ray(
         max_basins, basins_out, reports_out, report);
 }
 
-int32_t aim_integrate_density_basins_iqa(
+int32_t aim_integrate_density_basins_bie(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     const aim_cp_search_options *options,
     double tol_N,
     double tol_E,
     int64_t max_rays,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     int32_t max_basins,
     aim_atom_result *basins_out,
     aim_basin_report *reports_out,
     aim_density_basins_report *report)
 {
     return aim_integrate_density_basins_ray_core(
-        ctx, wfn, options, tol_N, tol_E, max_rays, compute_iqa,
+        ctx, wfn, options, tol_N, tol_E, max_rays, compute_bie,
         max_basins, basins_out, reports_out, report);
 }
 
@@ -1438,8 +1438,8 @@ static void aim_flow_result_to_atom(const aim_basin_flow_result *flow, aim_atom_
     atom->L = flow->L;
     atom->reserved_energy = NAN;
     atom->volume = NAN;
-    atom->V_IQA = NAN;
-    atom->E_IQA = NAN;
+    atom->V_BIE = NAN;
+    atom->E_BIE = NAN;
     atom->dV_surf = NAN;
     atom->lambda_loc = NAN;
 }
@@ -1715,20 +1715,20 @@ int32_t aim_ray_basin_integrals(
     const double *dir3,
     double tol_N,
     double tol_E,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     double *out11)
 {
     if (!wfn || !dir3 || !out11 || atom < 0 || atom >= wfn->n_atoms || !(tol_N > 0.0) || !(tol_E > 0.0)) {
         return AIM_ERR_ARG;
     }
-    if (compute_iqa && wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
+    if (compute_bie && wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
     double len = dir3[0] * dir3[0] + dir3[1] * dir3[1] + dir3[2] * dir3[2];
     if (!(len > 0.0 && len < 1e12)) return AIM_ERR_ARG;
     double *att = (double *)malloc(4u * (size_t)wfn->n_atoms * sizeof(double));
     aim_wfn_field *u = (aim_wfn_field *)calloc(1, sizeof(aim_wfn_field));
     if (!att || !u) { free(att); free(u); return AIM_ERR_NOMEM; }
     aim_basin_field fd;
-    int32_t rc = aim_wfn_basin_field(wfn, atom, compute_iqa, att, u, &fd);
+    int32_t rc = aim_wfn_basin_field(wfn, atom, compute_bie, att, u, &fd);
     aim_ray_tol tol = {tol_N, tol_N < AIM_BASIN_TOL_L ? tol_N : AIM_BASIN_TOL_L, tol_E};
     aim_ray_accum a;
     memset(&a, 0, sizeof(a));
@@ -1745,7 +1745,7 @@ int32_t aim_ray_basin_integrals(
     out11[4] = a.vol;
     out11[5] = a.G;
     out11[6] = a.K;
-    out11[7] = a.V_IQA;
+    out11[7] = a.V_BIE;
     out11[8] = a.err_N;
     out11[9] = a.err_L;
     out11[10] = a.err_V;
@@ -1814,7 +1814,7 @@ int32_t aim_ray_basin_source(
     out11[0] = a.N;
     out11[1] = a.dip[0]; out11[2] = a.dip[1]; out11[3] = a.dip[2];
     out11[4] = a.vol;
-    out11[5] = out11[6] = out11[7] = NAN; /* G, K and V_IQA need a wavefunction */
+    out11[5] = out11[6] = out11[7] = NAN; /* G, K and V_BIE need a wavefunction */
     out11[8] = a.err_N;
     out11[9] = out11[10] = NAN;
     return AIM_OK;
@@ -1827,14 +1827,14 @@ int32_t aim_integrate_atom_adaptive_flat(
     double tol_N,
     double tol_E,
     int64_t max_rays,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     double *atom_out14,
     double *report_out9)
 {
     if (!atom_out14 || !report_out9) return AIM_ERR_ARG;
     aim_atom_result ar;
     aim_basin_report r;
-    int32_t rc = aim_integrate_atom_adaptive(ctx, wfn, atom, tol_N, tol_E, max_rays, compute_iqa,
+    int32_t rc = aim_integrate_atom_adaptive(ctx, wfn, atom, tol_N, tol_E, max_rays, compute_bie,
                                              &ar, &r);
     if (rc != AIM_OK) return rc;
     aim_atom_flat(&ar, atom_out14);
@@ -1847,7 +1847,7 @@ int32_t aim_integrate_basins_tol_estimates(
     const aim_wfn *wfn,
     double tol_N,
     double tol_L,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_atom_result *atoms_out,
     aim_basin_error *errors_out,
     double *radial_error_E_estimate_out,
@@ -1885,13 +1885,13 @@ int32_t aim_integrate_basins_tol_estimates(
         if (angular_error_E_estimate_out) angular_error_E_estimate_out[a] = NAN;
         aim_basin_report r;
         int32_t rc = aim_integrate_atom_tol(ctx, wfn, a, use_tol_N, use_tol_L, tol_e,
-                                            use_max_rays, compute_iqa, &atoms_out[a], &r);
+                                            use_max_rays, compute_bie, &atoms_out[a], &r);
         if (rc != AIM_OK) {
             aim_sym_orbits_free(&sym_orb);
             aim_sym_group_free(&sym_grp);
             return rc;
         }
-        if (compute_iqa) {
+        if (compute_bie) {
             if (radial_error_E_estimate_out) radial_error_E_estimate_out[a] = r.radial_error_E;
             if (angular_error_E_estimate_out) angular_error_E_estimate_out[a] = r.angular_error_E;
         }
@@ -1920,7 +1920,7 @@ int32_t aim_integrate_basins_tol_estimates(
             if (wfn->atom_xyz) memcpy(atoms_out[a].center, wfn->atom_xyz + 3 * a, sizeof(atoms_out[a].center));
             atoms_out[a].q = atoms_out[a].nuclear_charge - atoms_out[a].N;
             aim_sym_apply_vec(&sym_grp.ops[sym_orb.site_rep_op[a]], atoms_out[rep].dipole, atoms_out[a].dipole);
-            if (compute_iqa) {
+            if (compute_bie) {
                 if (radial_error_E_estimate_out) radial_error_E_estimate_out[a] = radial_error_E_estimate_out[rep];
                 if (angular_error_E_estimate_out) angular_error_E_estimate_out[a] = angular_error_E_estimate_out[rep];
             }
@@ -1940,40 +1940,40 @@ int32_t aim_integrate_basins_tol(
     const aim_wfn *wfn,
     double tol_N,
     double tol_L,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_atom_result *atoms_out,
     aim_basin_error *errors_out)
 {
     return aim_integrate_basins_tol_estimates(
-        ctx, wfn, tol_N, tol_L, compute_iqa,
+        ctx, wfn, tol_N, tol_L, compute_bie,
         atoms_out, errors_out, NULL, NULL);
 }
 
 int32_t aim_integrate_basins(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_atom_result *atoms_out,
     double *delta_pair_out,
     double *summary_out)
 {
     /* AIM_SYM_MAXIMAL: exact O(3) orbit projection with C1 parity opt-in */
     return aim_integrate_basins_sym(
-        ctx, wfn, compute_iqa,
+        ctx, wfn, compute_bie,
         AIM_SYM_MAXIMAL, 1, atoms_out, NULL, delta_pair_out, summary_out);
 }
 
 int32_t aim_integrate_basins_flat(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     double *atoms_flat_out,
     double *summary_out4)
 {
     if (!wfn || !atoms_flat_out) return AIM_ERR_ARG;
     aim_atom_result *ar = (aim_atom_result *)calloc((size_t)wfn->n_atoms, sizeof(aim_atom_result));
     if (!ar) return AIM_ERR_NOMEM;
-    int32_t rc = aim_integrate_basins(ctx, wfn, compute_iqa, ar, NULL, summary_out4);
+    int32_t rc = aim_integrate_basins(ctx, wfn, compute_bie, ar, NULL, summary_out4);
     if (rc == AIM_OK || rc == AIM_ERR_CONVERGE) {
         for (int32_t a = 0; a < wfn->n_atoms; ++a) aim_atom_flat(&ar[a], atoms_flat_out + 14 * a);
     }

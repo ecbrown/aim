@@ -13,7 +13,7 @@
  *      result is a ball-bounded region, not in general a whole atomic basin.
  *   2) aim_integrate_basins_zero_ode:
  *      Despite its name, NOT trajectory-free: the ray integrator's atomic properties, with
- *      V_IQA from a multi-center Becke grid assigned by steepest ascent.
+ *      V_BIE from a multi-center Becke grid assigned by steepest ascent.
  *
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
@@ -1276,27 +1276,27 @@ int32_t aim_ias_gauss_maxwell_zero_ode_flat(
 int32_t aim_integrate_basins_zero_ode(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_atom_result *atoms_out,
     double *summary_out4)
 {
     if (!wfn || !atoms_out) {
         return AIM_ERR_ARG;
     }
-    return aim_integrate_basins(ctx, wfn, compute_iqa, atoms_out, NULL, summary_out4);
+    return aim_integrate_basins(ctx, wfn, compute_bie, atoms_out, NULL, summary_out4);
 }
 
 int32_t aim_integrate_basins_zero_ode_flat(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     double *atoms_flat_out,
     double *summary_out4)
 {
     if (!wfn || !atoms_flat_out) return AIM_ERR_ARG;
     aim_atom_result *ar = (aim_atom_result *)calloc((size_t)wfn->n_atoms, sizeof(aim_atom_result));
     if (!ar) return AIM_ERR_NOMEM;
-    int32_t rc = aim_integrate_basins_zero_ode(ctx, wfn, compute_iqa, ar, summary_out4);
+    int32_t rc = aim_integrate_basins_zero_ode(ctx, wfn, compute_bie, ar, summary_out4);
     if (rc == AIM_OK || rc == AIM_ERR_CONVERGE) {
         for (int32_t a = 0; a < wfn->n_atoms; ++a) {
             double *row = atoms_flat_out + 14 * a;
@@ -1310,8 +1310,8 @@ int32_t aim_integrate_basins_zero_ode_flat(
             row[7]  = ar[a].K;
             row[8]  = ar[a].L;
             row[9]  = NAN; /* slot reserved; regional virial estimate quarantined to AIM_ENABLE_LEGACY_LITERATURE */
-            row[10] = ar[a].V_IQA;
-            row[11] = ar[a].E_IQA;
+            row[10] = ar[a].V_BIE;
+            row[11] = ar[a].E_BIE;
             row[12] = ar[a].dV_surf;
             row[13] = ar[a].lambda_loc;
         }

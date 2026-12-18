@@ -1,15 +1,15 @@
 # Copyright (C) 2026 Eric Brown
 
 set(_aim_test_zoo_cases "${CMAKE_CURRENT_BINARY_DIR}/zoo/aim/tests")
-set(_aim_test_zoo_h2 "${_aim_test_zoo_cases}/c_example_h2_iqa")
+set(_aim_test_zoo_h2 "${_aim_test_zoo_cases}/c_example_h2_bie")
 set(_aim_test_zoo_water "${_aim_test_zoo_cases}/c_basins_h2o")
 set(_aim_test_zoo_response "${_aim_test_zoo_cases}/c_response_si")
 set(_aim_test_zoo_water_input "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfx")
 
 add_custom_command(OUTPUT "${_aim_test_zoo_h2}/input.wfx"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${_aim_test_zoo_h2}"
-  COMMAND $<TARGET_FILE:example_h2_iqa_c> --fixture-wfx "${_aim_test_zoo_h2}/input.wfx"
-  DEPENDS example_h2_iqa_c
+  COMMAND $<TARGET_FILE:example_h2_bie_c> --fixture-wfx "${_aim_test_zoo_h2}/input.wfx"
+  DEPENDS example_h2_bie_c
   VERBATIM)
 
 add_custom_command(OUTPUT "${_aim_test_zoo_water}/input.wfx"
@@ -25,7 +25,7 @@ add_custom_command(OUTPUT "${_aim_test_zoo_response}/input.wfx"
   VERBATIM)
 
 set(_aim_test_zoo_fixture_outputs)
-set(_aim_test_zoo_title_c_example_h2_iqa "H2+ two-Gaussian trial state")
+set(_aim_test_zoo_title_c_example_h2_bie "H2+ two-Gaussian trial state")
 set(_aim_test_zoo_title_c_basins_h2o "Water RHF/6-31G*")
 set(_aim_test_zoo_title_c_response_si "Water RHF GIAO current-response reference")
 foreach(_case_dir IN ITEMS "${_aim_test_zoo_h2}" "${_aim_test_zoo_water}" "${_aim_test_zoo_response}")

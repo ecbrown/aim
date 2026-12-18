@@ -15,7 +15,7 @@ AIM_INTERNAL size_t aim_wfx_strip_result_sections(char *buf, size_t len)
 {
     static const char *const strip_tags[] = {
         "AIM Results Summary", "AIM Critical Points", "AIM Atomic Basins",
-        "AIM IQA", "AIM Approximate Density Summary", "AIM Persistence Peaks",
+        "AIM BIE", "AIM Approximate Density Summary", "AIM Persistence Peaks",
         "AIM Traced Paths", "End of WFX File"
     };
     size_t cur_len = len;

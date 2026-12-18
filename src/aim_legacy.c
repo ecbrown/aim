@@ -20,13 +20,13 @@ int32_t aim_legacy_reconcile_bader(
 
     for (int32_t a = 0; a < n_atoms; ++a) {
         double ev = isfinite(atoms[a].G) ? (-atoms[a].G) : NAN;
-        double ei = atoms[a].E_IQA;
-        double vi = atoms[a].V_IQA;
+        double ei = atoms[a].E_BIE;
+        double vi = atoms[a].V_BIE;
         double def = (isfinite(atoms[a].G) && isfinite(vi)) ? (2.0 * atoms[a].G + vi) : NAN;
         double res = (isfinite(ei) && isfinite(ev) && isfinite(def)) ? fabs((ei - ev) - def) : NAN;
         out[a].atom_index = atoms[a].atom_index;
         out[a].E_virial_assumed = ev;
-        out[a].E_iqa_canonical = ei;
+        out[a].E_bie_canonical = ei;
         out[a].virial_defect = def;
         out[a].boundary_lagrangian_defect = atoms[a].L;
         out[a].reconciliation_residual = res;
@@ -55,8 +55,8 @@ int32_t aim_legacy_reconcile_oviedo(
         out[a].E_self_oviedo = e_intra[a];
         out[a].V_inter_oviedo_halfsum = v_inter_half;
         out[a].E_eff_oviedo = e_eff;
-        out[a].E_iqa_canonical = atoms[a].E_IQA;
-        out[a].dV_maxwell_surface = isfinite(atoms[a].E_IQA) ? (e_eff - atoms[a].E_IQA) : NAN;
+        out[a].E_bie_canonical = atoms[a].E_BIE;
+        out[a].dV_maxwell_surface = isfinite(atoms[a].E_BIE) ? (e_eff - atoms[a].E_BIE) : NAN;
     }
     return AIM_OK;
 }
@@ -205,12 +205,12 @@ int32_t aim_legacy_write_h5(
         if (gb >= 0 && ev && ei && vd && ld) {
             for (size_t i = 0; i < n; ++i) {
                 ev[i] = bader_opt[i].E_virial_assumed;
-                ei[i] = bader_opt[i].E_iqa_canonical;
+                ei[i] = bader_opt[i].E_bie_canonical;
                 vd[i] = bader_opt[i].virial_defect;
                 ld[i] = bader_opt[i].boundary_lagrangian_defect;
             }
             ok = aim_h5_h5_replace_f64_arr(gb, "E_virial_assumed", 1, d1, ev) &&
-                 aim_h5_h5_replace_f64_arr(gb, "E_iqa_canonical", 1, d1, ei) &&
+                 aim_h5_h5_replace_f64_arr(gb, "E_bie_canonical", 1, d1, ei) &&
                  aim_h5_h5_replace_f64_arr(gb, "virial_defect", 1, d1, vd) &&
                  aim_h5_h5_replace_f64_arr(gb, "boundary_lagrangian_defect", 1, d1, ld);
         } else {

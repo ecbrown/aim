@@ -256,7 +256,7 @@ AIM_API int32_t aim_recompute_total_energy(
 /* -------------------------------------------------------------------------
  * Two-Tier Analytical Gaussian Density Fitting (CONVENTIONS.md Section 2.2)
  *   Tier 1a: Charge- and dipole-constrained Coulomb-metric fit of rho & W^xc
- *            spectral modes for O(N_aux) Boys-Hermite Punctured-Maxwell IQA
+ *            spectral modes for O(N_aux) Boys-Hermite Punctured-Maxwell BIE
  *            with aim_df Cauchy-Schwarz bounds.
  *   Tier 1b: Charge-constrained H^1 Sobolev fit for C^infinity order-0..6
  *            local density jets (IAS / flow / cartoon scenes).
@@ -362,7 +362,7 @@ AIM_API int32_t aim_gaussian_df_eval_maxwell(
     double *E_tot_out3,
     double *phi_e_out,
     double *E_e_out3,
-    double *u_iqa_out);
+    double *u_bie_out);
 
 AIM_API int32_t aim_gaussian_df_eval_4c_current(
     const aim_gaussian_df *gdf,

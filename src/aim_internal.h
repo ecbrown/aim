@@ -484,7 +484,7 @@ typedef struct aim_basin_field {
     /* Optional row-major Hessian of ln(rho); NULL uses a numerical derivative of log_density. */
     int32_t      (*log_hessian)(const void *user, const double x[3], double *scratch, double H[9]);
     double       (*density)(const void *user, const double x[3], double *scratch);
-    /* out4 = {rho, G, K, V_IQA (0 without compute_iqa)} */
+    /* out4 = {rho, G, K, V_BIE (0 without compute_bie)} */
     void         (*sample)(const void *user, const double x[3], double *scratch, double out4[4]);
     int32_t        n_attr;
     int32_t        target;        /* the attractor whose basin is integrated */
@@ -493,7 +493,7 @@ typedef struct aim_basin_field {
     const double  *attr_weight;   /* [n_attr] or NULL: preference in the choice of the polar axis */
     double         origin[3];     /* the rays start here, inside the target basin: its nucleus or attractor */
     double         origin_Z;      /* nuclear charge there, for the radial break points; 0 where there is none */
-    int32_t        compute_iqa;
+    int32_t        compute_bie;
     int32_t        n_center;      /* further centres of the density (nuclei, basis centres); may be 0 */
     const double  *center_xyz;    /* [3 * n_center] */
     int32_t        n_mirror;      /* symmetry planes (r - mirror_point) . n = 0 that no ascent crosses */
@@ -516,7 +516,7 @@ typedef struct aim_basin_field {
 typedef struct aim_ray_tol {
     double N; /* electrons per basin */
     double L; /* hartree, for int (K - G) */
-    double E; /* hartree, for G + V_IQA */
+    double E; /* hartree, for G + V_BIE */
 } aim_ray_tol;
 
 typedef struct aim_ray_accum {
@@ -525,7 +525,7 @@ typedef struct aim_ray_accum {
     double vol;    /* where rho >= 0.001 */
     double G;
     double K;
-    double V_IQA;
+    double V_BIE;
     double err_N;      /* radial error estimates: sum of |Kronrod - Gauss| over accepted panels */
     double err_L;
     double err_V;
@@ -578,7 +578,7 @@ AIM_INTERNAL int32_t aim_basin_owner(const aim_basin_field *fd, const double pt[
  * 1e-5 bohr, or a negative status. */
 AIM_INTERNAL int32_t aim_basin_fit_capture(const aim_basin_field *fd, double *cap);
 /* The same field measured in another unit of length (bohr): densities times unit^3, so that N, int G, int K and the
- * IQA energy are the same numbers, and dipoles and volumes come back as unit and unit^3 times those of the view.
+ * BIE energy are the same numbers, and dipoles and volumes come back as unit and unit^3 times those of the view.
  * Returns NULL when out of memory; free with aim_basin_view_destroy. */
 typedef struct aim_basin_view aim_basin_view;
 AIM_INTERNAL aim_basin_view *aim_basin_view_create(const aim_basin_field *fd, double unit);
@@ -1156,13 +1156,13 @@ AIM_INTERNAL void aim_freq_rdm_blocks_free(void *blocks, int32_t count);
 AIM_INTERNAL int32_t aim_flow_center_for_attractor(const aim_density_source *source, const double xyz[3]);
 AIM_INTERNAL int32_t aim_integrate_basins_tol_estimates(
     aim_ctx *ctx, const aim_wfn *wfn,
-    double tol_N, double tol_L, int32_t compute_iqa,
+    double tol_N, double tol_L, int32_t compute_bie,
     aim_atom_result *atoms_out, aim_basin_error *errors_out,
     double *radial_error_E_estimate_out, double *angular_error_E_estimate_out);
-AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
-    aim_ctx *ctx, const aim_wfx_4c_density *density, const aim_4c_iqa_options *options,
-    int32_t max_atoms, aim_4c_atom_iqa *atoms_out, double *delta_ab_out,
-    aim_4c_iqa_report *report_out, aim_basin_error *errors_out);
+AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
+    aim_ctx *ctx, const aim_wfx_4c_density *density, const aim_4c_bie_options *options,
+    int32_t max_atoms, aim_4c_atom_bie *atoms_out, double *delta_ab_out,
+    aim_4c_bie_report *report_out, aim_basin_error *errors_out);
 AIM_INTERNAL int32_t aim_wfx_4c_eval_amplitudes(
     const aim_wfx_4c_density *density,
     const double xyz[3],
@@ -1423,7 +1423,7 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     double *E_tot_p,
     double *phi_e_p,
     double *E_e_p,
-    double *u_iqa_p);
+    double *u_bie_p);
 AIM_INTERNAL aim_wfn *aim_wfn_scf_shells_field(
     aim_ctx *ctx,
     int32_t n_atoms,
@@ -1464,7 +1464,7 @@ AIM_INTERNAL int32_t aim_rsp_recontract_wfx_basis_ext(
     aim_wfn **owned_out,
     const aim_wfn **basis_out);
 #ifdef AIM_HAVE_HDF5
-AIM_INTERNAL void aim_eval_wfn_iqa_potentials_point(
+AIM_INTERNAL void aim_eval_wfn_bie_potentials_point(
     const aim_wfn *wfn,
     const double *pt,
     double *ao_and_mode_scratch,
@@ -1472,7 +1472,7 @@ AIM_INTERNAL void aim_eval_wfn_iqa_potentials_point(
     double *vne_out,
     double *vh_out,
     double *vxc_out);
-AIM_INTERNAL void aim_eval_wfn_iqa_rho_vne_point(
+AIM_INTERNAL void aim_eval_wfn_bie_rho_vne_point(
     const aim_wfn *wfn,
     const double pt[3],
     double *ao_scratch,
@@ -1492,7 +1492,7 @@ AIM_INTERNAL int32_t aim_eval_wfn_hermite_potentials_jet2(
     const aim_wfn *wfn,
     const double pt[3],
     double *mode_pot_field_hessian10);
-AIM_INTERNAL int32_t aim_eval_wfn_iqa_vee_from_jet2_pair_point(
+AIM_INTERNAL int32_t aim_eval_wfn_bie_vee_from_jet2_pair_point(
     const aim_wfn *wfn,
     const double pt[3],
     const double coarse_center[3],
@@ -1692,7 +1692,7 @@ AIM_INTERNAL double aim_bragg_slater_radius_bohr(double z);
 AIM_INTERNAL int32_t aim_gaussian_df_kinetic_n_scratch(
     const aim_gaussian_df *gdf,
     aim_int *n_scratch_out);
-AIM_INTERNAL int32_t aim_gaussian_df_eval_iqa_point(
+AIM_INTERNAL int32_t aim_gaussian_df_eval_bie_point(
     const aim_gaussian_df *gdf,
     const double pt[3],
     double *rho_out,

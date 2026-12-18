@@ -1,6 +1,6 @@
 /*
  * test_loader.c — what the wavefunction loader may and may not turn into numbers: four-component files are refused,
- * and IQA exchange is computed only where the data determine the pair density.
+ * and BIE exchange is computed only where the data determine the pair density.
  *
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
@@ -303,7 +303,7 @@ static void test_large_only_spinor_operators(aim_ctx *ctx)
               isnan(t), "large-component N %.12f, Vne %.12f, T %.12f", n, vne, t);
         aim_kinetic_eval_fn eval = NULL;
         aim_int scratch = 0;
-        aim_4c_atom_iqa atoms[2];
+        aim_4c_atom_bie atoms[2];
         CHECK(aim_wfx_4c_density_as_kinetic_source(d, &eval, &scratch) == AIM_ERR_UNSUPPORTED && !eval,
               "large-component state cannot supply the Dirac kinetic callback");
         double pos[3] = {0}, j[3];
@@ -312,8 +312,8 @@ static void test_large_only_spinor_operators(aim_ctx *ctx)
               aim_wfx_4c_density_eval_current_batch(ctx, d, 1, pos, j) == AIM_ERR_UNSUPPORTED &&
               aim_wfx_4c_ias_current_flux(ctx, d, 0, 1, 1.0, 8, 8, &flux) == AIM_ERR_UNSUPPORTED,
               "large-component state cannot supply a Dirac current or its flux");
-        CHECK(aim_wfx_4c_iqa(ctx, d, NULL, 2, atoms, NULL, NULL) == AIM_ERR_UNSUPPORTED &&
-              aim_4c_mol_ref_energy(ctx, d, AIM_4C_IQA_COULOMB, &energy) == AIM_ERR_UNSUPPORTED && isnan(energy),
+        CHECK(aim_wfx_4c_bie(ctx, d, NULL, 2, atoms, NULL, NULL) == AIM_ERR_UNSUPPORTED &&
+              aim_4c_mol_ref_energy(ctx, d, AIM_4C_BIE_COULOMB, &energy) == AIM_ERR_UNSUPPORTED && isnan(energy),
               "large-component state cannot supply the Dirac Hamiltonian expectation");
         aim_wfx_4c_density_destroy(d);
     }
@@ -364,12 +364,12 @@ static void test_4c_nuclear_repulsion(aim_ctx *ctx)
         CHECK(d && status == AIM_OK, "load finite nuclei %zu, status %d", i, (int)status);
         if (!d) continue;
         double e;
-        status = aim_4c_mol_ref_energy(ctx, d, AIM_4C_IQA_COULOMB, &e);
+        status = aim_4c_mol_ref_energy(ctx, d, AIM_4C_BIE_COULOMB, &e);
         CHECK(status == cases[i].status && (status == AIM_OK ? e == cases[i].energy : isnan(e)),
               "nuclear energy %zu, status %d E %.12f", i, (int)status, e);
-        aim_4c_atom_iqa atoms[2];
-        aim_4c_iqa_report rep;
-        status = aim_wfx_4c_iqa(ctx, d, NULL, 2, atoms, NULL, &rep);
+        aim_4c_atom_bie atoms[2];
+        aim_4c_bie_report rep;
+        status = aim_wfx_4c_bie(ctx, d, NULL, 2, atoms, NULL, &rep);
         CHECK(status == cases[i].status && (status != AIM_OK || rep.sum_V_nn == cases[i].energy),
               "regional nuclear repulsion %zu, status %d", i, (int)status);
         aim_wfx_4c_density_destroy(d);
@@ -496,7 +496,7 @@ static int32_t tier_of(const aim_wfn *w)
 #define NPT 4
 static const double PTS[3 * NPT] = {0.13, 0.02, -0.07, 0.4, -0.3, 0.2, -0.9, 0.1, 0.5, 1.1, 1.2, -0.8};
 
-static int32_t u_iqa(aim_ctx *ctx, const aim_wfn *w, double *u)
+static int32_t u_bie(aim_ctx *ctx, const aim_wfn *w, double *u)
 {
     return aim_eval_maxwell_fields_batch(ctx, w, NPT, PTS, 0, NULL, NULL, NULL, NULL, u);
 }
@@ -504,8 +504,8 @@ static int32_t u_iqa(aim_ctx *ctx, const aim_wfn *w, double *u)
 static void check_same_u(aim_ctx *ctx, const aim_wfn *w, const double *ref, const char *tag)
 {
     double u[NPT] = {0};
-    int32_t rc = w ? u_iqa(ctx, w, u) : AIM_ERR_ARG;
-    CHECK(rc == AIM_OK, "%s: IQA integrand status %d", tag, (int)rc);
+    int32_t rc = w ? u_bie(ctx, w, u) : AIM_ERR_ARG;
+    CHECK(rc == AIM_OK, "%s: BIE integrand status %d", tag, (int)rc);
     for (int i = 0; rc == AIM_OK && i < NPT; ++i) {
         CHECK(fabs(u[i] - ref[i]) <= 1e-9 * (fabs(ref[i]) + 1e-3), "%s: u[%d] = %.15e, expected %.15e", tag, i, u[i],
               ref[i]);
@@ -519,13 +519,13 @@ static void check_unavailable(aim_ctx *ctx, aim_wfn *w, const char *tag)
     double u[NPT], rho[NPT];
     aim_atom_result ar[4];
     CHECK(tier_of(w) == AIM_XC_UNAVAILABLE, "%s: tier %d", tag, (int)tier_of(w));
-    CHECK(u_iqa(ctx, w, u) == AIM_ERR_UNSUPPORTED, "%s: IQA integrand not refused", tag);
+    CHECK(u_bie(ctx, w, u) == AIM_ERR_UNSUPPORTED, "%s: BIE integrand not refused", tag);
     CHECK(aim_integrate_basins(ctx, w, 1, ar, NULL, NULL) == AIM_ERR_UNSUPPORTED,
-          "%s: IQA basins not refused", tag);
+          "%s: BIE basins not refused", tag);
     CHECK(aim_integrate_atom_adaptive(ctx, w, 0, 1e-3, 1e-2, 0, 1, ar, NULL) == AIM_ERR_UNSUPPORTED,
-          "%s: IQA atom not refused", tag);
+          "%s: BIE atom not refused", tag);
     double dir[3] = {0.0, 0.0, 1.0}, out[11];
-    CHECK(aim_ray_basin_integrals(w, 0, dir, 1e-6, 1e-4, 1, out) == AIM_ERR_UNSUPPORTED, "%s: IQA ray not refused",
+    CHECK(aim_ray_basin_integrals(w, 0, dir, 1e-6, 1e-4, 1, out) == AIM_ERR_UNSUPPORTED, "%s: BIE ray not refused",
           tag);
     /* everything of the one-particle density stays available */
     CHECK(aim_ray_basin_integrals(w, 0, dir, 1e-6, 1e-4, 0, out) == AIM_OK, "%s: density ray refused", tag);
@@ -548,7 +548,7 @@ static void reference_u(aim_ctx *ctx, aim_wfn *w, const double *c1, const double
         }
     }
     CHECK(aim_wfn_set_cumulant_modes(w, 3, lam, m) == AIM_OK, "reference modes");
-    CHECK(u_iqa(ctx, w, u) == AIM_OK, "reference integrand");
+    CHECK(u_bie(ctx, w, u) == AIM_OK, "reference integrand");
     free(m);
 }
 
@@ -567,8 +567,8 @@ static void check_total_energy(aim_ctx *ctx, const aim_wfn *w, double e_ref, con
     aim_basin_report rep;
     memset(&ar, 0, sizeof(ar));
     int32_t rc = aim_integrate_atom_adaptive(ctx, w, 0, 5e-5, 3e-4, 400000, 1, &ar, &rep);
-    printf("%s: N = %.6f  E_IQA = %.7f  E_SCF = %.7f  diff = %.2e\n", tag, ar.N, ar.E_IQA, e_ref, ar.E_IQA - e_ref);
-    CHECK(rc == AIM_OK && fabs(ar.E_IQA - e_ref) < 1e-3, "%s: E_IQA %.7f vs SCF %.7f (rc %d)", tag, ar.E_IQA, e_ref,
+    printf("%s: N = %.6f  E_BIE = %.7f  E_SCF = %.7f  diff = %.2e\n", tag, ar.N, ar.E_BIE, e_ref, ar.E_BIE - e_ref);
+    CHECK(rc == AIM_OK && fabs(ar.E_BIE - e_ref) < 1e-3, "%s: E_BIE %.7f vs SCF %.7f (rc %d)", tag, ar.E_BIE, e_ref,
           (int)rc);
 }
 
@@ -578,7 +578,7 @@ static void test_open_shells(aim_ctx *ctx)
     double Z[1] = {2.0}, X[3] = {0.0, 0.0, 0.0}, e = 0.0;
     int32_t st = 0;
 
-    /* He triplet: two parallel spins, so E_IQA of the one atom is the Hartree-Fock energy */
+    /* He triplet: two parallel spins, so E_BIE of the one atom is the Hartree-Fock energy */
     aim_wfn *he = aim_wfn_from_geometry(ctx, 1, Z, X, 0, 3, &e);
     CHECK(he != NULL, "He triplet SCF");
     if (!he) return;
@@ -762,7 +762,7 @@ static void test_open_shells(aim_ctx *ctx)
 
     /* a closed shell written as a one-orbital active space (P2 = 2) is the same pair density */
     double u_hf[NPT];
-    CHECK(u_iqa(ctx, he, u_hf) == AIM_OK, "He singlet integrand");
+    CHECK(u_bie(ctx, he, u_hf) == AIM_OK, "He singlet integrand");
     char *closed_state = with_extended_state_blocks_n(
         closed, 1, "<RDM Block>\n 1 CI_UNRELAXED\n 2\n</RDM Block>\n");
     CHECK(closed_state != NULL, "state-linked closed-shell 1-RDM fixture");
@@ -1015,7 +1015,7 @@ static void test_wfx_state_identity(aim_ctx *ctx, const char *base_text)
     }
 
     /* A plain load uses a pair density only with the unrelaxed 1-RDM of the same state. With the relaxed block
-     * preferred, or with the pair block of another state, the pair density is not used and every IQA request is
+     * preferred, or with the pair block of another state, the pair density is not used and every BIE request is
      * refused; the one-particle density stays available. */
     static const char *pair_state1 = "<Active 2-RDMs>\n 1\n 1\n<2RDM Block>\n 1\n 2.0\n</2RDM Block>\n</Active 2-RDMs>\n";
     static const char *pair_state2 = "<Active 2-RDMs>\n 1\n 1\n<2RDM Block>\n 2\n 2.0\n</2RDM Block>\n</Active 2-RDMs>\n";
@@ -1079,7 +1079,7 @@ static void sweep_truncations(aim_ctx *ctx, const char *text, const char *path)
     fputs(text, fp);
     fclose(fp);
     aim_wfn *w = aim_wfn_load_file(path, NULL, NULL, NULL, &st);
-    CHECK(w && u_iqa(ctx, w, ref) == AIM_OK, "sweep reference %s: status %d", path, (int)st);
+    CHECK(w && u_bie(ctx, w, ref) == AIM_OK, "sweep reference %s: status %d", path, (int)st);
     if (!w) return;
     double ne = aim_wfn_nelec(w);
     aim_wfn_destroy(w);
@@ -1101,7 +1101,7 @@ static void sweep_truncations(aim_ctx *ctx, const char *text, const char *path)
             CHECK(fabs(aim_wfn_nelec(w) - ne) < 1e-6, "cut at %lld: %.8f electrons of %.8f", (long long)cut[k],
                   aim_wfn_nelec(w), ne);
             if (tier_of(w) != AIM_XC_UNAVAILABLE) {
-                CHECK(u_iqa(ctx, w, u) == AIM_OK, "cut at %lld: integrand", (long long)cut[k]);
+                CHECK(u_bie(ctx, w, u) == AIM_OK, "cut at %lld: integrand", (long long)cut[k]);
                 for (int p = 0; p < NPT; ++p) {
                     CHECK(fabs(u[p] - ref[p]) <= 1e-9 * (fabs(ref[p]) + 1e-3), "cut at %lld: u %.12e not %.12e",
                           (long long)cut[k], u[p], ref[p]);
@@ -1150,7 +1150,7 @@ static void test_incomplete(aim_ctx *ctx)
     CHECK(w && tier_of(w) == AIM_XC_EXACT_2RDM, "complete 2-RDM: status %d tier %d", (int)st, (int)tier_of(w));
     double ref[NPT] = {0};
     if (w) {
-        CHECK(u_iqa(ctx, w, ref) == AIM_OK, "2-RDM integrand");
+        CHECK(u_bie(ctx, w, ref) == AIM_OK, "2-RDM integrand");
         /* a refused setter leaves the exact 2-RDM in place */
         CHECK(aim_wfn_set_rhf_exchange_cumulant(w) == AIM_ERR_UNSUPPORTED, "set_rhf on fractional occupations");
         CHECK(tier_of(w) == AIM_XC_EXACT_2RDM, "tier after refused set_rhf");
@@ -1262,15 +1262,15 @@ static void test_incomplete(aim_ctx *ctx)
     free(trip);
 }
 
-/* Triplet H2: two atoms, parallel spins, E_IQA summed over the basins against the Hartree-Fock energy */
+/* Triplet H2: two atoms, parallel spins, E_BIE summed over the basins against the Hartree-Fock energy */
 static void test_open_shell_molecule(aim_ctx *ctx)
 {
     double Z[2] = {1.0, 1.0}, X[6] = {0.0, 0.0, -1.25, 0.0, 0.0, 1.25}, e = 0.0, sum[4] = {0.0};
     aim_wfn *w = aim_wfn_from_geometry(ctx, 2, Z, X, 0, 3, &e);
     aim_atom_result ar[2];
     CHECK(w && aim_integrate_basins(ctx, w, 1, ar, NULL, sum) == AIM_OK, "H2 triplet");
-    printf("H2 triplet: sum E_IQA = %.6f  E_SCF = %.6f  diff = %.1e  sum N - 2 = %.1e\n", sum[2], e, sum[2] - e, sum[0]);
-    CHECK(fabs(sum[2] - e) < 3e-3, "H2 triplet E_IQA %.6f vs %.6f", sum[2], e);
+    printf("H2 triplet: sum E_BIE = %.6f  E_SCF = %.6f  diff = %.1e  sum N - 2 = %.1e\n", sum[2], e, sum[2] - e, sum[0]);
+    CHECK(fabs(sum[2] - e) < 3e-3, "H2 triplet E_BIE %.6f vs %.6f", sum[2], e);
     aim_wfn_destroy(w);
 }
 
@@ -1534,7 +1534,7 @@ static void test_4c_dhf_flow_and_guide(aim_ctx *ctx)
     aim_wfx_4c_density_destroy(dhf);
 }
 
-static void test_4c_iqa_1e_self_interaction_and_complex(aim_ctx *ctx)
+static void test_4c_bie_1e_self_interaction_and_complex(aim_ctx *ctx)
 {
     /* Single complex 4c spinor on Z=1 atom (c=10.0), normalized across L (s, pz) and S (s, px, py). */
     const double alpha = 1.25;
@@ -1579,7 +1579,7 @@ static void test_4c_iqa_1e_self_interaction_and_complex(aim_ctx *ctx)
         alpha, alpha, alpha, alpha, alpha, alpha, alpha, alpha,
         cLs_r, cLpz_r, cLpz_i, cSs_i, cSpy_i, cSpx_r, cSpx_i);
 
-    const char *path = AIM_BINARY_DIR "/test_loader_4c_iqa_1e.wfx";
+    const char *path = AIM_BINARY_DIR "/test_loader_4c_bie_1e.wfx";
     CHECK(write_text_file(path, wfx) == AIM_OK, "write 1e complex 4c fixture");
     int32_t st = 0;
     aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(path, 1, "DHF", &st);
@@ -1601,11 +1601,11 @@ static void test_4c_iqa_1e_self_interaction_and_complex(aim_ctx *ctx)
     }
 
     aim_basin_flow_options fopts = {1e-12, 2e-8, 1e-6, 1024, 1024};
-    aim_4c_iqa_options iopts = {0, 0, AIM_SYM_C1, NULL, NULL, &fopts};
-    aim_4c_atom_iqa atom;
-    aim_4c_iqa_report rep;
-    CHECK(aim_wfx_4c_iqa(ctx, d, &iopts, 1, &atom, NULL, &rep) == AIM_OK, "1e 4c IQA");
-    CHECK(fabs(atom.N - 1.0) < 1e-6, "1e IQA N=%.9f", atom.N);
+    aim_4c_bie_options iopts = {0, 0, AIM_SYM_C1, NULL, NULL, &fopts};
+    aim_4c_atom_bie atom;
+    aim_4c_bie_report rep;
+    CHECK(aim_wfx_4c_bie(ctx, d, &iopts, 1, &atom, NULL, &rep) == AIM_OK, "1e 4c BIE");
+    CHECK(fabs(atom.N - 1.0) < 1e-6, "1e BIE N=%.9f", atom.N);
     CHECK(atom.V_ee_coulomb_hartree > 0.1 && fabs(atom.V_ee_coulomb_total) < 1e-11,
           "1e Coulomb H=%.9f total=%.3e", atom.V_ee_coulomb_hartree, atom.V_ee_coulomb_total);
     CHECK(atom.V_ee_gaunt_hartree < -1e-4 && fabs(atom.V_ee_gaunt_total) < 1e-11,
@@ -1618,7 +1618,7 @@ static void test_4c_iqa_1e_self_interaction_and_complex(aim_ctx *ctx)
     aim_wfx_4c_density_destroy(d);
 }
 
-static void test_4c_iqa_closed_shell_2e_analytical_breit(aim_ctx *ctx)
+static void test_4c_bie_closed_shell_2e_analytical_breit(aim_ctx *ctx)
 {
     /* Exact closed-form WL15 oracle (task-3997): 2 Kramers electrons, alpha=1.5, c=10.0, Z=2.0 */
     const double alpha = 1.5, kL = 1.0 / 3.0, kS1 = 0.25, kS2 = 1.0 / 6.0;
@@ -1663,7 +1663,7 @@ static void test_4c_iqa_closed_shell_2e_analytical_breit(aim_ctx *ctx)
         norm, norm * kL, norm * kS2, -norm * kS2, norm * kS1,
         norm, norm * kL, norm * kS2, norm * kS2, -norm * kS1);
 
-    const char *path = AIM_BINARY_DIR "/test_loader_4c_iqa_2e_breit.wfx";
+    const char *path = AIM_BINARY_DIR "/test_loader_4c_bie_2e_breit.wfx";
     CHECK(write_text_file(path, wfx) == AIM_OK, "write 2e DCB oracle fixture");
     int32_t st = 0;
     aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(path, 1, "DHF", &st);
@@ -1682,7 +1682,7 @@ static void test_4c_iqa_closed_shell_2e_analytical_breit(aim_ctx *ctx)
         double energy;
         CHECK(ks_density && aim_wfx_4c_density_xc_info(ks_density, &tier, NULL, NULL) == AIM_OK &&
               tier == AIM_XC_UNAVAILABLE &&
-              aim_4c_mol_ref_energy(ctx, ks_density, AIM_4C_IQA_COULOMB, &energy) == AIM_ERR_UNSUPPORTED,
+              aim_4c_mol_ref_energy(ctx, ks_density, AIM_4C_BIE_COULOMB, &energy) == AIM_ERR_UNSUPPORTED,
               "a KS projector alone cannot determine the interacting pair energy");
         aim_wfx_4c_density_destroy(ks_density);
         free(ks);
@@ -1690,10 +1690,10 @@ static void test_4c_iqa_closed_shell_2e_analytical_breit(aim_ctx *ctx)
     }
 
     aim_basin_flow_options fopts = {1e-12, 2e-8, 1e-6, 1024, 1024};
-    aim_4c_iqa_options iopts = {0, 0, AIM_SYM_C1, NULL, NULL, &fopts};
-    aim_4c_atom_iqa atom;
-    aim_4c_iqa_report rep;
-    CHECK(aim_wfx_4c_iqa(ctx, d, &iopts, 1, &atom, NULL, &rep) == AIM_OK, "2e DCB 4c IQA");
+    aim_4c_bie_options iopts = {0, 0, AIM_SYM_C1, NULL, NULL, &fopts};
+    aim_4c_atom_bie atom;
+    aim_4c_bie_report rep;
+    CHECK(aim_wfx_4c_bie(ctx, d, &iopts, 1, &atom, NULL, &rep) == AIM_OK, "2e DCB 4c BIE");
 
     const double ref_T = 3.656633221850613;
     const double ref_Vne = -7.721771693127974;
@@ -1704,13 +1704,13 @@ static void test_4c_iqa_closed_shell_2e_analytical_breit(aim_ctx *ctx)
     const double ref_breit = 0.03432481129700405;
     const double ref_dc = ref_T + ref_Vne + ref_coul_h + ref_coul_x;
     double energy;
-    CHECK(aim_4c_mol_ref_energy(ctx, d, AIM_4C_IQA_COULOMB, &energy) == AIM_OK &&
+    CHECK(aim_4c_mol_ref_energy(ctx, d, AIM_4C_BIE_COULOMB, &energy) == AIM_OK &&
           fabs(energy - ref_dc) < 1e-11, "analytic DC %.12f", energy);
-    CHECK(aim_4c_mol_ref_energy(ctx, d, AIM_4C_IQA_GAUNT, &energy) == AIM_OK &&
+    CHECK(aim_4c_mol_ref_energy(ctx, d, AIM_4C_BIE_GAUNT, &energy) == AIM_OK &&
           fabs(energy - (ref_dc + ref_gaunt)) < 1e-11, "analytic DCG %.12f", energy);
-    CHECK(aim_4c_mol_ref_energy(ctx, d, AIM_4C_IQA_BREIT, &energy) == AIM_OK &&
+    CHECK(aim_4c_mol_ref_energy(ctx, d, AIM_4C_BIE_BREIT, &energy) == AIM_OK &&
           fabs(energy - (ref_dc + ref_breit)) < 1e-11, "analytic DCB %.12f", energy);
-    CHECK(aim_4c_mol_ref_energy(ctx, d, AIM_4C_IQA_BREIT | AIM_4C_IQA_COULOMB, &energy) == AIM_ERR_ARG &&
+    CHECK(aim_4c_mol_ref_energy(ctx, d, AIM_4C_BIE_BREIT | AIM_4C_BIE_COULOMB, &energy) == AIM_ERR_ARG &&
           isnan(energy), "refuse a bitmask as the single whole-molecule operator selector");
 
     CHECK(fabs(atom.N - 2.0) < 1e-6, "2e N=%.9f vs 2.0", atom.N);
@@ -1955,15 +1955,15 @@ static void test_4c_fixed_number_ensemble(aim_ctx *ctx)
         double pair = NAN, hartree = NAN, xc = NAN, energy = NAN;
         CHECK(aim_wfx_4c_density_eval_pair_density(d, 1, p, q, &pair, &hartree, &xc) == AIM_OK &&
               pair == 0.0 && hartree > 0.0 && xc == -hartree, "fixed-N point pair %.9g, H %.9g, XC %.9g", pair, hartree, xc);
-        for (unsigned op = AIM_4C_IQA_COULOMB; op <= AIM_4C_IQA_BREIT; op *= 2u) {
+        for (unsigned op = AIM_4C_BIE_COULOMB; op <= AIM_4C_BIE_BREIT; op *= 2u) {
             CHECK(aim_4c_mol_ref_energy(ctx, d, op, &energy) == AIM_OK && fabs(energy - reference) < 1e-11,
                   "fixed-N spinor molecular energy %.15g vs %.15g", energy, reference);
         }
         if (i == 0) {
-            aim_4c_atom_iqa atom;
-            aim_4c_iqa_report report;
+            aim_4c_atom_bie atom;
+            aim_4c_bie_report report;
             memset(&atom, 0, sizeof(atom));
-            CHECK(aim_wfx_4c_iqa(ctx, d, NULL, 1, &atom, NULL, &report) == AIM_OK &&
+            CHECK(aim_wfx_4c_bie(ctx, d, NULL, 1, &atom, NULL, &report) == AIM_OK &&
                   fabs(atom.N - 1.0) < 1e-12 && fabs(atom.lambda_loc - 1.0) < 1e-12 &&
                   atom.V_ee_coulomb_hartree > 0.0 && atom.V_ee_coulomb_xc == -atom.V_ee_coulomb_hartree &&
                   atom.E_coulomb == atom.E_dcg && atom.E_dcg == atom.E_dcb && fabs(atom.E_dcb - reference) < 1e-11,
@@ -1973,7 +1973,7 @@ static void test_4c_fixed_number_ensemble(aim_ctx *ctx)
     }
     aim_wfx_4c_density *legacy = aim_wfx_4c_density_load_state(path, 2, "CI_UNRELAXED", NULL);
     double energy = NAN;
-    CHECK(legacy && aim_4c_mol_ref_energy(ctx, legacy, AIM_4C_IQA_COULOMB, &energy) == AIM_ERR_UNSUPPORTED,
+    CHECK(legacy && aim_4c_mol_ref_energy(ctx, legacy, AIM_4C_BIE_COULOMB, &energy) == AIM_ERR_UNSUPPORTED,
           "legacy ordinal selection leaves an unqualified fractional pair unavailable");
     aim_wfx_4c_density_destroy(legacy);
     remove(path);
@@ -2096,7 +2096,7 @@ fail:
     return NULL;
 }
 
-static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
+static void test_4c_bie_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
 {
     /* 2-center H2-like correlated 2e CI |Psi> = c0 |0,0bar> + c1 |2,2bar>, Z=1 at z=+/-0.7, c=10.0 */
     const double alpha = 2.0, kS = 0.2;
@@ -2187,9 +2187,9 @@ static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
         double r2v = 0.0;
         CHECK(aim_wfx_4c_density_eval_pair_density(du, 1, x0, x0, &r2v, NULL, NULL) == AIM_ERR_UNSUPPORTED,
               "fractional 1-RDM refuses pair density");
-        aim_4c_atom_iqa ua[2];
-        CHECK(aim_wfx_4c_iqa(ctx, du, NULL, 2, ua, NULL, NULL) == AIM_ERR_UNSUPPORTED,
-              "fractional 1-RDM refuses 4c IQA");
+        aim_4c_atom_bie ua[2];
+        CHECK(aim_wfx_4c_bie(ctx, du, NULL, 2, ua, NULL, NULL) == AIM_ERR_UNSUPPORTED,
+              "fractional 1-RDM refuses 4c BIE");
         aim_wfx_4c_density_destroy(du);
     }
     const char *original_diagonal = "0.9 0 0 0  0 0.9 0 0  0 0 0.1 0  0 0 0 0.1";
@@ -2209,7 +2209,7 @@ static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
               "classify pair density for projector %zu", k);
         if (du && projectors[k].tier == AIM_XC_UNAVAILABLE) {
             double energy;
-            CHECK(aim_4c_mol_ref_energy(ctx, du, AIM_4C_IQA_COULOMB, &energy) == AIM_ERR_UNSUPPORTED && isnan(energy),
+            CHECK(aim_4c_mol_ref_energy(ctx, du, AIM_4C_BIE_COULOMB, &energy) == AIM_ERR_UNSUPPORTED && isnan(energy),
                   "nearly occupied spinors do not fix the pair energy");
         }
         aim_wfx_4c_density_destroy(du);
@@ -2240,15 +2240,15 @@ static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
     CHECK(fabs(rho2 - 0.5069231980921238) < 1e-12, "K2RDM rho2=%.15f vs 0.5069231980921238", rho2);
 
     aim_basin_flow_options fopts = {1e-12, 2e-8, 2e-5, 1024, 1024};
-    aim_4c_iqa_options iopts = {0, 0, AIM_SYM_C1, NULL, NULL, &fopts};
-    aim_4c_atom_iqa atoms[2];
+    aim_4c_bie_options iopts = {0, 0, AIM_SYM_C1, NULL, NULL, &fopts};
+    aim_4c_atom_bie atoms[2];
     double delta[4];
-    aim_4c_iqa_report rep;
-    CHECK(aim_wfx_4c_iqa(ctx, dk, &iopts, 2, atoms, delta, &rep) == AIM_OK, "correlated K2RDM 4c IQA");
+    aim_4c_bie_report rep;
+    CHECK(aim_wfx_4c_bie(ctx, dk, &iopts, 2, atoms, delta, &rep) == AIM_OK, "correlated K2RDM 4c BIE");
     CHECK(rep.n_atoms == 2 && rep.n_basins == 2 && fabs(rep.sum_N - 2.0) < 1e-4,
-          "K2RDM IQA sum_N=%.9f", rep.sum_N);
+          "K2RDM BIE sum_N=%.9f", rep.sum_N);
     CHECK(fabs(atoms[0].N - 1.0) < 1e-4 && fabs(atoms[1].N - 1.0) < 1e-4,
-          "K2RDM IQA N=(%.6f, %.6f)", atoms[0].N, atoms[1].N);
+          "K2RDM BIE N=(%.6f, %.6f)", atoms[0].N, atoms[1].N);
     CHECK(fabs(atoms[0].V_nn_half - 0.5 * 0.7142857142857143) < 1e-12 &&
           fabs(rep.sum_V_nn - 0.7142857142857143) < 1e-12, "K2RDM V_nn=%.9f", rep.sum_V_nn);
     CHECK(fabs(rep.sum_V_ee_gaunt) > 1e-5 && fabs(rep.sum_V_ee_breit_retard) > 1e-7 &&
@@ -2266,27 +2266,27 @@ static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
           "K2RDM 2-center closure verified (dN=%.2e dT=%.2e dV=%.2e)",
           rep.closure_residual_N, rep.closure_residual_T_dirac, rep.closure_residual_V_ne);
 
-    /* Guide-assisted 4c IQA matches unguided cleanly */
-    aim_4c_iqa_options gopts = {0, 0, AIM_SYM_C1, dk, NULL, &fopts};
-    aim_4c_atom_iqa gatoms[2];
-    aim_4c_iqa_report grep;
-    CHECK(aim_wfx_4c_iqa(ctx, dk, &gopts, 2, gatoms, NULL, &grep) == AIM_OK &&
+    /* Guide-assisted 4c BIE matches unguided cleanly */
+    aim_4c_bie_options gopts = {0, 0, AIM_SYM_C1, dk, NULL, &fopts};
+    aim_4c_atom_bie gatoms[2];
+    aim_4c_bie_report grep;
+    CHECK(aim_wfx_4c_bie(ctx, dk, &gopts, 2, gatoms, NULL, &grep) == AIM_OK &&
           fabs(gatoms[0].E_dcb - atoms[0].E_dcb) < 1e-5 &&
           fabs(gatoms[0].N - atoms[0].N) < 1e-5,
-          "guided 4c K2RDM IQA matches unguided (dE=%.3e)", fabs(gatoms[0].E_dcb - atoms[0].E_dcb));
+          "guided 4c K2RDM BIE matches unguided (dE=%.3e)", fabs(gatoms[0].E_dcb - atoms[0].E_dcb));
 
     /* Maximal 4c symmetry projection matches explicit C1 cleanly */
-    aim_4c_iqa_options sopts = {0, 0, AIM_SYM_MAXIMAL, NULL, NULL, &fopts};
-    aim_4c_atom_iqa satoms[2];
-    aim_4c_iqa_report srep;
-    CHECK(aim_wfx_4c_iqa(ctx, dk, &sopts, 2, satoms, NULL, &srep) == AIM_OK &&
+    aim_4c_bie_options sopts = {0, 0, AIM_SYM_MAXIMAL, NULL, NULL, &fopts};
+    aim_4c_atom_bie satoms[2];
+    aim_4c_bie_report srep;
+    CHECK(aim_wfx_4c_bie(ctx, dk, &sopts, 2, satoms, NULL, &srep) == AIM_OK &&
           fabs(satoms[0].N - atoms[0].N) < 1e-6 &&
           fabs(satoms[1].N - atoms[1].N) < 1e-6 &&
           fabs(satoms[0].E_dcb - atoms[0].E_dcb) < 1e-5 &&
           fabs(satoms[1].E_dcb - atoms[1].E_dcb) < 1e-5,
           "4c K2RDM AIM_SYM_MAXIMAL matches AIM_SYM_C1 parity");
 
-    /* Corrupt-trace K2RDM block refuses pair density and IQA cleanly with AIM_XC_UNAVAILABLE */
+    /* Corrupt-trace K2RDM block refuses pair density and BIE cleanly with AIM_XC_UNAVAILABLE */
     gam[0] = 2.5;
     char *badk2 = make_k2rdm_fixture(hdr, gam, 0);
     CHECK(badk2 != NULL, "alloc corrupt K2RDM wfx");
@@ -2302,14 +2302,14 @@ static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
     CHECK(dkbad != NULL && st == AIM_OK &&
           aim_wfx_4c_density_xc_info(dkbad, &btier, NULL, NULL) == AIM_OK && btier == AIM_XC_UNAVAILABLE &&
           aim_wfx_4c_density_eval_pair_density(dkbad, 1, p1, p2, &rho2, NULL, NULL) == AIM_ERR_UNSUPPORTED &&
-          aim_wfx_4c_iqa(ctx, dkbad, NULL, 2, atoms, NULL, NULL) == AIM_ERR_UNSUPPORTED,
-          "corrupt-trace K2RDM reports AIM_XC_UNAVAILABLE (%d) and refuses IQA", (int)btier);
+          aim_wfx_4c_bie(ctx, dkbad, NULL, 2, atoms, NULL, NULL) == AIM_ERR_UNSUPPORTED,
+          "corrupt-trace K2RDM reports AIM_XC_UNAVAILABLE (%d) and refuses BIE", (int)btier);
     aim_wfx_4c_density_destroy(dkbad);
     (void)alpha; (void)rho2_h; (void)rho2_xc;
     aim_wfx_4c_density_destroy(dk);
 }
 
-static void test_4c_iqa_finite_nucleus_and_closure(aim_ctx *ctx)
+static void test_4c_bie_finite_nucleus_and_closure(aim_ctx *ctx)
 {
     const double alpha = 1.5, kL = 1.0 / 3.0, kS1 = 0.25, kS2 = 1.0 / 6.0;
     const double norm = 0.9480673409303200907;
@@ -2364,10 +2364,10 @@ static void test_4c_iqa_finite_nucleus_and_closure(aim_ctx *ctx)
     CHECK(d != NULL && st == AIM_OK, "load finite-nucleus 4c fixture");
     if (d) {
         aim_basin_flow_options fopts = {1e-12, 2e-8, 1e-6, 1024, 1024};
-        aim_4c_iqa_options iopts = {0, 0, AIM_SYM_C1, NULL, NULL, &fopts};
-        aim_4c_atom_iqa atom;
-        aim_4c_iqa_report rep;
-        CHECK(aim_wfx_4c_iqa(ctx, d, &iopts, 1, &atom, NULL, &rep) == AIM_OK, "finite-nucleus 4c IQA");
+        aim_4c_bie_options iopts = {0, 0, AIM_SYM_C1, NULL, NULL, &fopts};
+        aim_4c_atom_bie atom;
+        aim_4c_bie_report rep;
+        CHECK(aim_wfx_4c_bie(ctx, d, &iopts, 1, &atom, NULL, &rep) == AIM_OK, "finite-nucleus 4c BIE");
         CHECK(rep.finite_nucleus == 1 && rep.closure_verified == 1,
               "finite-nucleus flags (%d, %d)", (int)rep.finite_nucleus, (int)rep.closure_verified);
         CHECK(fabs(rep.ref_energy_total - (-2.718281828)) < 1e-12, "state energy parsed %.12f", rep.ref_energy_total);
@@ -2614,11 +2614,11 @@ int main(void)
     test_4c_selected_density();
     test_4c_dhf_and_ghost();
     test_4c_dhf_flow_and_guide(ctx);
-    test_4c_iqa_1e_self_interaction_and_complex(ctx);
+    test_4c_bie_1e_self_interaction_and_complex(ctx);
     test_4c_fixed_number_ensemble(ctx);
-    test_4c_iqa_closed_shell_2e_analytical_breit(ctx);
-    test_4c_iqa_correlated_k2rdm_and_unavailable(ctx);
-    test_4c_iqa_finite_nucleus_and_closure(ctx);
+    test_4c_bie_closed_shell_2e_analytical_breit(ctx);
+    test_4c_bie_correlated_k2rdm_and_unavailable(ctx);
+    test_4c_bie_finite_nucleus_and_closure(ctx);
     test_4c_em_and_multiframe();
     aim_ctx_destroy(ctx);
     printf("test_loader: %d failure(s)\n", n_fail);

@@ -692,10 +692,10 @@ int main(void)
         if (aim_integrate_basins(ctx, w_c2, 1, atoms_c2, delta_c2, sum_c2) != AIM_OK ||
             aim_integrate_basins(ctx, w_ref2, 1, atoms_r2, delta_r2, sum_r2) != AIM_OK ||
             fabs(atoms_c2[0].N - atoms_r2[0].N) > 1e-11 ||
-            fabs(atoms_c2[0].E_IQA - atoms_r2[0].E_IQA) > 1e-11 ||
+            fabs(atoms_c2[0].E_BIE - atoms_r2[0].E_BIE) > 1e-11 ||
             fabs(delta_c2[1] - delta_r2[1]) > 1e-11) {
-            fprintf(stderr, "FAIL: complex closed-shell IQA/DI mismatch E_IQA=(%.12e vs %.12e)\n",
-                    atoms_c2[0].E_IQA, atoms_r2[0].E_IQA);
+            fprintf(stderr, "FAIL: complex closed-shell BIE/DI mismatch E_BIE=(%.12e vs %.12e)\n",
+                    atoms_c2[0].E_BIE, atoms_r2[0].E_BIE);
             return 1;
         }
         aim_wfn_destroy(w_c2);

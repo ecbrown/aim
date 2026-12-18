@@ -3,7 +3,7 @@
  *                    Standalone Program Guides, Vector/3D Scenes, & CTest Oracle
  *
  * Strictly enforces the "no stale values" policy: every reported library version,
- * critical-point count, basin population, IQA/kinetic integral, selector table,
+ * critical-point count, basin population, BIE/kinetic integral, selector table,
  * integral operator catalog, GASSCF active-space weight, and QC program table is
  * computed live by libaim alongside cryptographic SHA-256 digests of source specs.
  *
@@ -1151,9 +1151,9 @@ static size_t test_fixture_names(const char *test_id, const char *const **names,
     static const char *const water_files[] = {
         "input.wfx", "topology.aimh5", "molecular-graph.svg", "scene.json"
     };
-    if (strcmp(test_id, "c_example_h2_iqa") == 0) {
+    if (strcmp(test_id, "c_example_h2_bie") == 0) {
         *names = h2_files;
-        *owner_id = "c_example_h2_iqa";
+        *owner_id = "c_example_h2_bie";
         return sizeof(h2_files) / sizeof(h2_files[0]);
     }
     if (strcmp(test_id, "c_basins_h2o") == 0 || strcmp(test_id, "c_basins_h2o_hosted") == 0) {
@@ -1856,7 +1856,7 @@ static void classify_qc_host(qc_prog_entry *e)
     const char *s = e->slug;
     e->domain = "Electronic Structure / Molecular DFT & Wavefunction";
     e->rep = "Orbital expansion or reduced density matrix, with centers, occupations, and normalization supplied by the host.";
-    e->workflow = "Transfer the molecular wavefunction or one-particle density matrix and verify its electron count. For IQA, specify the two-particle density or the single-determinant reconstruction.";
+    e->workflow = "Transfer the molecular wavefunction or one-particle density matrix and verify its electron count. For BIE, specify the two-particle density or the single-determinant reconstruction.";
     e->is_private = (strcmp(s, "columbus") == 0 || strcmp(s, "cpmd") == 0 || strcmp(s, "gamess") == 0);
 
     if (strcmp(s, "dirac") == 0 || strcmp(s, "chronusq") == 0) {
@@ -1866,7 +1866,7 @@ static void classify_qc_host(qc_prog_entry *e)
     } else if (strcmp(s, "bagel") == 0 || strcmp(s, "pyscf") == 0) {
         e->domain = "Molecular electronic structure and four-component multireference methods";
         e->rep = "Scalar orbitals or complex spinors with state-specific 1-RDMs and 2-RDMs for supported solvers.";
-        e->workflow = "Select the native root and density kind in the exported WFX or AIM-H5. For a four-component calculation, retain both spinor components and use `J0_space`. Match the pair density and Hamiltonian to the same root for the molecular and regional IQA comparison. An active-space pair needs a verified full-space reconstruction when inactive electrons contribute.";
+        e->workflow = "Select the native root and density kind in the exported WFX or AIM-H5. For a four-component calculation, retain both spinor components and use `J0_space`. Match the pair density and Hamiltonian to the same root for the molecular and regional BIE comparison. An active-space pair needs a verified full-space reconstruction when inactive electrons contribute.";
     } else if (strcmp(s, "respect") == 0) {
         e->domain = "Relativistic spectroscopy with two- and four-component Hamiltonians";
         e->rep = "Planned import of spatial density or spectroscopy output from a licensed local installation.";
@@ -1901,8 +1901,8 @@ static void classify_qc_host(qc_prog_entry *e)
                strcmp(s, "qcmaquis") == 0 || strcmp(s, "qp2") == 0 ||
                strcmp(s, "slowquant") == 0) {
         e->domain = "Multireference / Coupled-Cluster / DMRG / SA-GASSCF Quantum Chemistry";
-        e->rep = "State-specific natural orbitals & correlated 1-RDM + 2-RDM (`rho`, IQA, GASSCF selector)";
-        e->workflow = "Use `aim gasscf` (or `aim_select_gasscf_active_space`) to select active spaces directly from real-space basins, compute correlated 1-RDM/2-RDM states, and extract IQA + localization/delocalization indices.";
+        e->rep = "State-specific natural orbitals & correlated 1-RDM + 2-RDM (`rho`, BIE, GASSCF selector)";
+        e->workflow = "Use `aim gasscf` (or `aim_select_gasscf_active_space`) to select active spaces directly from real-space basins, compute correlated 1-RDM/2-RDM states, and extract BIE + localization/delocalization indices.";
     } else if (strcmp(s, "champ") == 0 || strcmp(s, "qmcpack") == 0 || strcmp(s, "turborvb") == 0) {
         e->domain = "Quantum Monte Carlo (VMC / DMC / Jastrow)";
         e->rep = "Stochastic / Jastrow-correlated 1-RDM + statistical error bars (`.aimh5`)";
@@ -2201,11 +2201,11 @@ static int write_water_quickstart(const char *wfx, const char *project, const ch
     aim_cp_search_report topology = {0};
     aim_atom_result atoms[3];
     aim_basin_error errors[3];
-    int32_t n_points = 0, n_basins = 0, has_iqa = 0;
+    int32_t n_points = 0, n_basins = 0, has_bie = 0;
     if (!isfinite(expected) ||
         aim_h5_read_topology(project, &n_points, 5, points, &topology) != AIM_OK || n_points != 5 ||
-        aim_h5_read_basins(project, &n_basins, &has_iqa, 3, atoms, errors) != AIM_OK ||
-        n_basins != 3 || has_iqa) return 1;
+        aim_h5_read_basins(project, &n_basins, &has_bie, 3, atoms, errors) != AIM_OK ||
+        n_basins != 3 || has_bie) return 1;
     double total = 0, charge = 0;
     for (int i = 0; i < n_basins; ++i) {
         if (!isfinite(atoms[i].N) || !isfinite(atoms[i].q) ||

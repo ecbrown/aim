@@ -738,9 +738,9 @@ static int32_t aim_h5_diag_sample_basin_currents(
     if ((size_t)n_stored_basins > SIZE_MAX / sizeof(aim_atom_result)) return AIM_ERR_RANGE;
     aim_atom_result *basins = (aim_atom_result *)calloc((size_t)n_stored_basins, sizeof(*basins));
     if (!basins) return AIM_ERR_NOMEM;
-    int32_t n_read = 0, has_iqa = 0;
-    int32_t rc = aim_h5_read_basins(h5_path, &n_read, &has_iqa, n_stored_basins, basins, NULL);
-    (void)has_iqa;
+    int32_t n_read = 0, has_bie = 0;
+    int32_t rc = aim_h5_read_basins(h5_path, &n_read, &has_bie, n_stored_basins, basins, NULL);
+    (void)has_bie;
     if (rc != AIM_OK || n_read != n_stored_basins) {
         free(basins);
         return rc == AIM_OK ? AIM_ERR_PARSE : rc;
@@ -943,8 +943,8 @@ int32_t aim_h5_run_project_diagnostics(
     if (!opt.components) return aim_h5_diag_clear(h5_path);
     if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
 
-    int32_t n_stored_basins = 0, has_iqa = 0;
-    int32_t basin_rc = aim_h5_read_basins(h5_path, &n_stored_basins, &has_iqa, 0, NULL, NULL);
+    int32_t n_stored_basins = 0, has_bie = 0;
+    int32_t basin_rc = aim_h5_read_basins(h5_path, &n_stored_basins, &has_bie, 0, NULL, NULL);
     if (basin_rc != AIM_OK) n_stored_basins = 0;
     int32_t *selected = NULL;
     int32_t n_selected = 0;

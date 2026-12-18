@@ -30,14 +30,14 @@ enum aim_legacy_wall_bits {
     AIM_LEGACY_WALL_ALL            = 7
 };
 
-/* Reconciliation with Bader (1990) equilibrium regional-virial definition (-G vs G + V_IQA). */
+/* Reconciliation with Bader (1990) equilibrium regional-virial definition (-G vs G + V_BIE). */
 typedef struct aim_legacy_bader_reconcile {
     int32_t atom_index;
     double  E_virial_assumed;           /* -G(Omega_A): exact only at stationary equilibrium with L=0 */
-    double  E_iqa_canonical;            /* G(Omega_A) + V_IQA(Omega_A): exact at all geometries */
-    double  virial_defect;              /* 2*G(Omega_A) + V_IQA(Omega_A) */
+    double  E_bie_canonical;            /* G(Omega_A) + V_BIE(Omega_A): exact at all geometries */
+    double  virial_defect;              /* 2*G(Omega_A) + V_BIE(Omega_A) */
     double  boundary_lagrangian_defect; /* raw K(Omega_A) - G(Omega_A) */
-    double  reconciliation_residual;    /* |(E_iqa - E_virial_assumed) - virial_defect| */
+    double  reconciliation_residual;    /* |(E_bie - E_virial_assumed) - virial_defect| */
 } aim_legacy_bader_reconcile;
 
 /* Reconciliation with Oviedo Group (Blanco, Martin Pendas, Francisco 2005) pairwise IQA partition. */
@@ -46,8 +46,8 @@ typedef struct aim_legacy_oviedo_reconcile {
     double  E_self_oviedo;              /* G(A) + V_ne_AA + V_ee_AA */
     double  V_inter_oviedo_halfsum;     /* 0.5 * sum_{B != A} V_inter(A, B) */
     double  E_eff_oviedo;               /* E_self_oviedo + V_inter_oviedo_halfsum */
-    double  E_iqa_canonical;            /* canonical local punctured-Maxwell E_IQA(Omega_A) */
-    double  dV_maxwell_surface;         /* local difference E_eff_oviedo - E_iqa_canonical = dV_surf */
+    double  E_bie_canonical;            /* canonical local punctured-Maxwell E_BIE(Omega_A) */
+    double  dV_maxwell_surface;         /* local difference E_eff_oviedo - E_bie_canonical = dV_surf */
 } aim_legacy_oviedo_reconcile;
 
 /* Reconciliation with Keith-Bader (IGAIM / CSGT / AIMPAC) CT + polarization dipole partition. */

@@ -1047,7 +1047,7 @@ int32_t aim_h2p_lchem_max_diag(
     aim_h2p_basins bas;
     memset(&bas, 0, sizeof(bas));
     double N1 = NAN, N2 = NAN, z_bcp = NAN, rho_bcp = NAN, lap_bcp = NAN;
-    double iqa_el_1 = NAN, iqa_el_2 = NAN, N_err = NAN, xi_frozen = NAN, eta_end = NAN;
+    double bie_el_1 = NAN, bie_el_2 = NAN, N_err = NAN, xi_frozen = NAN, eta_end = NAN;
     if (!no_asym) {
         int have_surface = 1;
         aim_h2p_surf surf;
@@ -1081,8 +1081,8 @@ int32_t aim_h2p_lchem_max_diag(
              * the field couples as -F_z z to the electron and +F_z z_A to nucleus A. */
             const double *a1 = bas.side[0], *a2 = bas.side[1];
             double inter = 0.5 * (a1[3] + a2[2]);
-            iqa_el_1 = a1[1] - a1[2] - inter + 0.5 / R - F_z * a1[4] - F_z * 0.5 * R;
-            iqa_el_2 = a2[1] - a2[3] - inter + 0.5 / R - F_z * a2[4] + F_z * 0.5 * R;
+            bie_el_1 = a1[1] - a1[2] - inter + 0.5 / R - F_z * a1[4] - F_z * 0.5 * R;
+            bie_el_2 = a2[1] - a2[3] - inter + 0.5 / R - F_z * a2[4] + F_z * 0.5 * R;
         }
     }
     const double psi_n1 = aim_eval_sigma_pt(alpha, 1.0, -1.0, c0g_n, cu_n);
@@ -1276,24 +1276,24 @@ int32_t aim_h2p_lchem_max_diag(
     const double E_total_max = E0_bo + E_stark_par + E_stark_perp + E_mag_dia + E_dboc + E_nonbo
                              + E_fns + E_dirac_shift + E_recoil_rel + E_rot + E_cavity_pf + E_qed_tot;
 
-    /* Atomic energies: the electronic IQA parts plus the nuclear contact terms of each atom. Terms with no
+    /* Atomic energies: the electronic BIE parts plus the nuclear contact terms of each atom. Terms with no
      * basin partition here (transverse field, diamagnetic, DBOC, mass-velocity, recoil, rotation, cavity)
      * make the atomic energies undefined; they are never apportioned by population. */
     const double E_unpartitioned = E_stark_perp + E_mag_dia + E_dboc + E_nonbo + E_mv + E_recoil_rel
                                  + E_rot + E_cavity_pf;
     const int partitioned = (E_unpartitioned == 0.0) && F_x == 0.0;
-    const double E_iqa_1 = partitioned ? iqa_el_1 + E_fns_1 + E_darwin_1 + E_qed_1 : NAN;
-    const double E_iqa_2 = partitioned ? iqa_el_2 + E_fns_2 + E_darwin_2 + E_qed_2 : NAN;
+    const double E_bie_1 = partitioned ? bie_el_1 + E_fns_1 + E_darwin_1 + E_qed_1 : NAN;
+    const double E_bie_2 = partitioned ? bie_el_2 + E_fns_2 + E_darwin_2 + E_qed_2 : NAN;
 
     if (no_asym) unsupported |= AIM_LCHEM_NUCLEI_3B;
     if (diag_out) {
         memset(diag_out, 0, sizeof(*diag_out));
         diag_out->N_residual = N1 + N2 - 1.0;
         diag_out->N_error_estimate = N_err;
-        diag_out->E_el_atom1 = iqa_el_1;
-        diag_out->E_el_atom2 = iqa_el_2;
-        diag_out->E_el_residual = iqa_el_1 + iqa_el_2 - (E0_bo - 0.5 * alpha_par * F_z * F_z);
-        diag_out->E_IQA_residual = E_iqa_1 + E_iqa_2 - E_total_max;
+        diag_out->E_el_atom1 = bie_el_1;
+        diag_out->E_el_atom2 = bie_el_2;
+        diag_out->E_el_residual = bie_el_1 + bie_el_2 - (E0_bo - 0.5 * alpha_par * F_z * F_z);
+        diag_out->E_BIE_residual = E_bie_1 + E_bie_2 - E_total_max;
         diag_out->surface_eta_end = eta_end;
         diag_out->surface_xi_frozen = xi_frozen;
         diag_out->unsupported_flags = unsupported;
@@ -1323,8 +1323,8 @@ int32_t aim_h2p_lchem_max_diag(
     out_res->E_QED_tot       = E_qed_tot;
     out_res->E_cavity_PF     = E_cavity_pf;
     out_res->E_total_max     = E_total_max;
-    out_res->E_IQA_atom1     = E_iqa_1;
-    out_res->E_IQA_atom2     = E_iqa_2;
+    out_res->E_BIE_atom1     = E_bie_1;
+    out_res->E_BIE_atom2     = E_bie_2;
     out_res->re_alpha_w      = re_alpha_w;
     out_res->im_alpha_w      = im_alpha_w;
     out_res->beta_zzz        = beta_zzz;
@@ -1368,7 +1368,7 @@ int32_t aim_h2p_lchem_max_diag_flat(
     out_diag10[2] = d.E_el_atom1;
     out_diag10[3] = d.E_el_atom2;
     out_diag10[4] = d.E_el_residual;
-    out_diag10[5] = d.E_IQA_residual;
+    out_diag10[5] = d.E_BIE_residual;
     out_diag10[6] = d.surface_eta_end;
     out_diag10[7] = d.surface_xi_frozen;
     out_diag10[8] = (double)d.unsupported_flags;
@@ -1419,8 +1419,8 @@ int32_t aim_h2p_lchem_max_flat(
     out_buf30[13] = r.E_QED_tot;
     out_buf30[14] = r.E_cavity_PF;
     out_buf30[15] = r.E_total_max;
-    out_buf30[16] = r.E_IQA_atom1;
-    out_buf30[17] = r.E_IQA_atom2;
+    out_buf30[16] = r.E_BIE_atom1;
+    out_buf30[17] = r.E_BIE_atom2;
     out_buf30[18] = r.re_alpha_w;
     out_buf30[19] = r.im_alpha_w;
     out_buf30[20] = r.beta_zzz;

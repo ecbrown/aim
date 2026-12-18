@@ -5,7 +5,7 @@
  *   - Dual-source spherical AutoAux / pivoted-Cholesky (aCD) or host-provided
  *     auxiliary basis with SO(3) rotational invariance.
  *   - Tier 1a: Charge- and dipole-constrained Coulomb-metric fit + spectral
- *     compression of W^xc modes for O(N_aux) Punctured-Maxwell IQA fields.
+ *     compression of W^xc modes for O(N_aux) Punctured-Maxwell BIE fields.
  *   - Tier 1b: Charge-constrained H^1 Sobolev (S + 2 tau T) fit using analytical
  *     1D 3-Gaussian Laplacian projections for C^infinity order-0..6 local jets.
  *   - Tier 2 : Overlap-whitened PSD low-rank auxiliary 1-RDM (tilde Gamma >= 0)
@@ -2721,7 +2721,7 @@ int32_t aim_gaussian_df_eval_maxwell(
     double *E_tot_out3,
     double *phi_e_out,
     double *E_e_out3,
-    double *u_iqa_out)
+    double *u_bie_out)
 {
     if (!gdf || !gdf->cartoon_wfn || !pt) return AIM_ERR_ARG;
     int32_t n_tot = 1 + gdf->cartoon_wfn->n_xc_modes;
@@ -2729,7 +2729,7 @@ int32_t aim_gaussian_df_eval_maxwell(
     if (!scr) return AIM_ERR_NOMEM;
     aim_eval_maxwell_point(
         gdf->cartoon_wfn, pt, punctured_atom_A, scr,
-        phi_tot_out, E_tot_out3, phi_e_out, E_e_out3, u_iqa_out);
+        phi_tot_out, E_tot_out3, phi_e_out, E_e_out3, u_bie_out);
     free(scr);
     return AIM_OK;
 }
@@ -2881,7 +2881,7 @@ AIM_INTERNAL int32_t aim_gaussian_df_kinetic_n_scratch(
     return AIM_OK;
 }
 
-AIM_INTERNAL int32_t aim_gaussian_df_eval_iqa_point(
+AIM_INTERNAL int32_t aim_gaussian_df_eval_bie_point(
     const aim_gaussian_df *gdf,
     const double pt[3],
     double *rho_out,

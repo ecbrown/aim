@@ -1,6 +1,6 @@
 /*
  * test_basins_h2p.c -- Basin integration of the minimal-basis H2+ model: aim_integrate_basins closes the
- * population and the Lagrangians, and the energy to 3e-3 hartree per atom; adaptive IQA atoms sum to the exact
+ * population and the Lagrangians, and the energy to 3e-3 hartree per atom; adaptive BIE atoms sum to the exact
  * energy within 5e-5 hartree.
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
@@ -55,18 +55,18 @@ int main(void)
         aim_basin_report r;
         if (aim_integrate_atom_adaptive(ctx, wfn_h, a, 5e-5, 3e-4, 400000, 1, &ar, &r) != AIM_OK ||
             !r.converged) {
-            fprintf(stderr, "FAIL: H2+ adaptive IQA, atom %d\n", (int)a);
+            fprintf(stderr, "FAIL: H2+ adaptive BIE, atom %d\n", (int)a);
             return 1;
         }
-        E_adaptive += ar.E_IQA;
+        E_adaptive += ar.E_BIE;
     }
     if (fabs(E_adaptive - E_bo_exact) > 5e-5) {
-        fprintf(stderr, "FAIL: H2+ 3D IQA closure error dE=%.3e\n", fabs(E_adaptive - E_bo_exact));
+        fprintf(stderr, "FAIL: H2+ 3D BIE closure error dE=%.3e\n", fabs(E_adaptive - E_bo_exact));
         return 1;
     }
 
     aim_wfn_destroy(wfn_h);
     aim_ctx_destroy(ctx);
-    printf("PASS: H2+ basin closure and adaptive IQA\n");
+    printf("PASS: H2+ basin closure and adaptive BIE\n");
     return 0;
 }

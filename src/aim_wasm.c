@@ -487,7 +487,7 @@ static char *aim_wasm_report_wfx(const char *input, const aim_cp *cps,
     size_t cap = strlen(out) + 1, len = aim_wfx_strip_result_sections(out, cap - 1);
     if (!aim_wasm_append(&out, &len, &cap,
             "\n<AIM Results Summary>\nstatus %s\nengine_version %s\n"
-            "has_topology %d\nhas_basins %d\nhas_iqa 0\nis_four_component 0\n"
+            "has_topology %d\nhas_basins %d\nhas_bie 0\nis_four_component 0\n"
             "has_approx_density 0\nhas_traced_paths 0\n</AIM Results Summary>\n",
             complete ? "completed" : "completed_with_warning", AIM_WASM_VER_STR,
             report->n_written > 0, n_basins > 0)) goto fail;
@@ -641,22 +641,22 @@ static char *aim_wasm_format_result_json(aim_ctx *ctx, const aim_wfn *wfn, int32
 
     if (bas_rc != AIM_OK && bas_rc != AIM_ERR_CONVERGE) n_basins = 0;
     if (atoms && n_basins > 0) {
-        double sum_N = 0.0, sum_IQA = 0.0;
+        double sum_N = 0.0, sum_BIE = 0.0;
         if (!aim_wasm_append(&out, &len, &cap, "  \"basin_status\": %d,\n  \"atoms\": [\n", (int)bas_rc)) goto fail;
         for (int32_t a = 0; a < n_basins; ++a) {
             const aim_atom_result *atom = &atoms[a];
             sum_N += atom->N;
-            sum_IQA += atom->E_IQA;
+            sum_BIE += atom->E_BIE;
             if (!aim_wasm_append(&out, &len, &cap,
-                "    {\"atom\": %d, \"Z\": %s, \"N\": %s, \"q\": %s, \"G\": %s, \"K\": %s, \"E_IQA\": %s, \"volume\": %s}%s\n",
+                "    {\"atom\": %d, \"Z\": %s, \"N\": %s, \"q\": %s, \"G\": %s, \"K\": %s, \"E_BIE\": %s, \"volume\": %s}%s\n",
                 (int)(atom->atom_index + 1), aim_wasm_number(atom->nuclear_charge, num[0]), aim_wasm_number(atom->N, num[1]),
                 aim_wasm_number(atom->q, num[2]), aim_wasm_number(atom->G, num[3]), aim_wasm_number(atom->K, num[4]),
-                aim_wasm_number(atom->E_IQA, num[5]), aim_wasm_number(atom->volume, num[6]),
+                aim_wasm_number(atom->E_BIE, num[5]), aim_wasm_number(atom->volume, num[6]),
                 (a + 1 < n_basins) ? "," : "")) goto fail;
         }
         if (!aim_wasm_append(&out, &len, &cap,
-            "  ],\n  \"sum_N\": %s,\n  \"sum_E_IQA\": %s",
-            aim_wasm_number(sum_N, num[0]), aim_wasm_number(sum_IQA, num[1]))) goto fail;
+            "  ],\n  \"sum_N\": %s,\n  \"sum_E_BIE\": %s",
+            aim_wasm_number(sum_N, num[0]), aim_wasm_number(sum_BIE, num[1]))) goto fail;
     } else {
         if (!aim_wasm_append(&out, &len, &cap, "  \"basin_status\": %d,\n  \"atoms\": []", (int)bas_rc)) goto fail;
     }

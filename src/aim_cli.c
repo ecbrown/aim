@@ -328,7 +328,7 @@ static void print_cost_notice(const aim_cli_env_caps *caps, int suppress)
 {
     if (suppress || (caps && caps->quiet)) return;
     fprintf(stderr,
-            "NOTICE [COMPUTATIONAL COST]: Full 3D AIM basin integration and IQA decomposition can be\n"
+            "NOTICE [COMPUTATIONAL COST]: Full 3D AIM basin integration and BIE decomposition can be\n"
             "  orders of magnitude more expensive than the underlying SCF step. Use --graph-only\n"
             "  first or --basins 1,2 --coarser for selective refinement; pass -q/--quiet to silence.\n");
     fflush(stderr);
@@ -346,15 +346,15 @@ static void print_usage(FILE *fp)
             "     [--density-cutoff <au>] [--pop-tol <tol>] [--finer|--coarser|--scale <S>]\n"
             "     [--diagnostic <noether_current|ehrenfest_force|ias_current_flux>] [--diagnostic-boundary <stationary|moving>]\n"
             "     [--legacy <bader-virial|oviedo-iqa|keith-response|all>]\n"
-            "     [--iqa off|on|auto] [--ints 0|1|2] [--cpus N|--threads N|-j N] [-q|--quiet] [--json <summary.json>]\n"
+            "     [--bie off|on|auto] [--ints 0|1|2] [--cpus N|--threads N|-j N] [-q|--quiet] [--json <summary.json>]\n"
             "  %s compute <seed.wfx|mol.xyz> [--driver internal] [--cpus N] [--graph-only] [--aimh5|--h5|--wfx|--json <out>]\n"
             "  %s inspect <path.aimh5|path.wfx|path.json|mol.xyz>\n"
             "  %s graph <path.aimh5|path.h5> [--df ...] [--df-* ...] [--cpus N]\n"
-            "  %s refine <path.aimh5|path.h5> [--basins 1,2] [--finer|--coarser|--scale S] [--density-cutoff <au>] [--pop-tol <tol>] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...] [--c1] [--iqa off|on|auto] [--cpus N]\n"
+            "  %s refine <path.aimh5|path.h5> [--basins 1,2] [--finer|--coarser|--scale S] [--density-cutoff <au>] [--pop-tol <tol>] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...] [--c1] [--bie off|on|auto] [--cpus N]\n"
             "  %s grid <path.aimh5|path.h5> --field <rho|laplacian|negative_laplacian|grad_norm|elf|dori|esp|no_1> [--spacing h] [--name g] [--cube out.cube] [--df ...] [--cartoon] [--df-* ...]\n"
             "  %s scene <path> --format <js|json|svg|u3d> --out <file> [--title <title>] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...]\n"
             "  %s convert <src> <dst>\n"
-            "  %s bundle <out.h5> <title> <mol_id> <in.wfx> <iqa_0_1_2> <ints_0_1_2> [...]\n"
+            "  %s bundle <out.h5> <title> <mol_id> <in.wfx> <bie_0_1_2> <ints_0_1_2> [...]\n"
             "  %s verify [--audit] <path.aimh5[#mol]|path.wfx|container.json>\n"
             "  %s verify --qc-energy <NATIVE|nonrelativistic_coulomb|DC|DCG|DCB> <native_Ha> <tol_mol> <tol_reg> <tol_end> <path.aimh5[#mol]>\n"
             "  %s drivers | selectors | integrals\n"
@@ -364,7 +364,7 @@ static void print_usage(FILE *fp)
             "  %s nmr-j <path> [--gasscf] [--inactive N] [--gas ...] [--isotopes m1,m2,...] [--field T] [--atoms 1,2,...] [--host-sigma s1,s2,...] [--host-j ...]\n"
             "  %s magnetic [--qc-current-moment <iso|zz> <native_field_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
             "  %s polarizability [--origin x,y,z] [--legacy <keith-response|all>] [--qc-polarizability <iso|zz> <native_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
-            "  %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-iqa] [--zero-ode] [--no-electric] [--origin-shift] [--iqa-curvature]\n"
+            "  %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-bie] [--zero-ode] [--no-electric] [--origin-shift] [--bie-curvature]\n"
             "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--rel] [--series] [--precision] [--codata 2018|2014] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
             "  %s mcp | serve --port <PORT> [--once] [--file <path>]\n",
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
@@ -467,12 +467,25 @@ static void write_json_f64(FILE *fp, double v)
     else fputs("null", fp);
 }
 
-static int parse_iqa_arg(const char *s, int32_t *out)
+/* Basin interaction energies were requested with --iqa before 0.0.2. IQA now names only the literature
+ * method behind --legacy oviedo-iqa, so the old spelling is refused rather than aliased. */
+static int cli_reject_iqa_flag(const char *arg)
+{
+    if (!arg || strncmp(arg, "--", 2) != 0) return 0;
+    const char *f = arg + 2;
+    if (strncmp(f, "no-", 3) == 0) f += 3;
+    if (strncmp(f, "iqa", 3) != 0 || (f[3] != '\0' && f[3] != '-' && f[3] != '=')) return 0;
+    fprintf(stderr, "ERROR: %s was renamed to the basin interaction energies flag (--bie, --no-bie, --bie-curvature); "
+                    "IQA now names only the literature method (--legacy oviedo-iqa)\n", arg);
+    return 1;
+}
+
+static int parse_bie_arg(const char *s, int32_t *out)
 {
     if (!s || !out) return 0;
-    if (strcmp(s, "off") == 0 || strcmp(s, "0") == 0) { *out = AIM_H5_IQA_OFF; return 1; }
-    if (strcmp(s, "on") == 0 || strcmp(s, "1") == 0) { *out = AIM_H5_IQA_ON; return 1; }
-    if (strcmp(s, "auto") == 0 || strcmp(s, "2") == 0) { *out = AIM_H5_IQA_AUTO; return 1; }
+    if (strcmp(s, "off") == 0 || strcmp(s, "0") == 0) { *out = AIM_H5_BIE_OFF; return 1; }
+    if (strcmp(s, "on") == 0 || strcmp(s, "1") == 0) { *out = AIM_H5_BIE_ON; return 1; }
+    if (strcmp(s, "auto") == 0 || strcmp(s, "2") == 0) { *out = AIM_H5_BIE_AUTO; return 1; }
     return 0;
 }
 
@@ -484,7 +497,7 @@ typedef struct aim_cli_summary {
     int32_t counts_nbrc[4];
     int32_t euler;
     int32_t nat;
-    int32_t has_iqa;
+    int32_t has_bie;
     int32_t is_4c;
     int32_t periodic_count_reported;
     int     periodic;
@@ -499,14 +512,14 @@ typedef struct aim_cli_summary {
     int     invalid_population;
     int32_t n_kinetic;
     int     invalid_kinetic;
-    int     invalid_iqa_components;
+    int     invalid_bie_components;
     double  max_kinetic_residual;
     double  max_abs_basin_L;
     double  sum_N;
     double  sum_L;
     double  sum_G;
     double  sum_K;
-    double  sum_E_IQA;
+    double  sum_E_BIE;
     int     has_native;                 /* 4c native host operator record present */
     aim_h5_4c_native_record native;
     double  wall_sec;
@@ -1030,7 +1043,7 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
 {
     memset(sum, 0, sizeof(*sum));
     sum->run_rc = run_rc;
-    sum->sum_E_IQA = NAN;
+    sum->sum_E_BIE = NAN;
     sum->wall_sec = NAN;
     sum->eval_mode = AIM_DF_MODE_EXACT;
     sum->research_grade = 1;
@@ -1044,9 +1057,9 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
         return AIM_ERR_PARSE;
     }
 
-    int32_t ncps_q = 0, nat_q = 0, has_iqa_q = 0, np_q = 0, npts_q = 0;
+    int32_t ncps_q = 0, nat_q = 0, has_bie_q = 0, np_q = 0, npts_q = 0;
     if (aim_h5_read_topology(spec, &ncps_q, 0, NULL, NULL) != AIM_OK) return AIM_ERR_PARSE;
-    if (aim_h5_read_basins(spec, &nat_q, &has_iqa_q, 0, NULL, NULL) != AIM_OK) return AIM_ERR_PARSE;
+    if (aim_h5_read_basins(spec, &nat_q, &has_bie_q, 0, NULL, NULL) != AIM_OK) return AIM_ERR_PARSE;
     if (ncps_q < 0 || nat_q <= 0) return AIM_ERR_PARSE;
 
     aim_cp *cps = (ncps_q > 0) ? (aim_cp *)calloc((size_t)ncps_q, sizeof(aim_cp)) : NULL;
@@ -1073,7 +1086,7 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
         sum->topology_consistent = (int64_t)observed[0] + observed[1] + observed[2] + observed[3] == sum->ncps &&
             (int64_t)observed[0] - observed[1] + observed[2] - observed[3] == sum->euler &&
             memcmp(observed, rep.counts_nbrc, sizeof(observed)) == 0;
-        rc = aim_h5_read_basins(spec, &sum->nat, &sum->has_iqa, nat_q, atoms, errs);
+        rc = aim_h5_read_basins(spec, &sum->nat, &sum->has_bie, nat_q, atoms, errs);
     }
     if (rc == AIM_OK) {
         double sum_n = 0.0, sum_l = 0.0, sum_g = 0.0, sum_k = 0.0, sum_ei = 0.0;
@@ -1094,14 +1107,14 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
                 if (!isfinite(residual) || residual > 1e-10 + 64.0 * DBL_EPSILON * scale)
                     sum->invalid_kinetic = 1;
             } else if (!(isnan(k) && isnan(g) && isnan(l))) sum->invalid_kinetic = 1;
-            if (sum->has_iqa && isfinite(atoms[i].E_IQA)) {
-                sum_ei += atoms[i].E_IQA;
+            if (sum->has_bie && isfinite(atoms[i].E_BIE)) {
+                sum_ei += atoms[i].E_BIE;
                 ++n_e_finite;
-                double v = atoms[i].V_IQA, e = atoms[i].E_IQA;
+                double v = atoms[i].V_BIE, e = atoms[i].E_BIE;
                 double de = (atoms[i].G + v) - e;
                 double scale = fmax(fabs(v), fmax(fabs(atoms[i].G), fabs(e)));
                 if (!isfinite(de) || fabs(de) > 1e-10 + 64.0 * DBL_EPSILON * scale)
-                    sum->invalid_iqa_components = 1;
+                    sum->invalid_bie_components = 1;
             }
             if (errs[i].n_unconverged_panels != 0) ++n_unc;
         }
@@ -1109,10 +1122,10 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
         sum->sum_L = sum_l;
         sum->sum_G = sum_g;
         sum->sum_K = sum_k;
-        sum->sum_E_IQA = (sum->has_iqa && n_e_finite == sum->nat) ? sum_ei : NAN;
+        sum->sum_E_BIE = (sum->has_bie && n_e_finite == sum->nat) ? sum_ei : NAN;
         sum->n_unconverged_basins = n_unc;
     }
-    sum->has_native = sum->has_iqa && aim_h5_read_4c_native(spec, &sum->native) == AIM_OK;
+    sum->has_native = sum->has_bie && aim_h5_read_4c_native(spec, &sum->native) == AIM_OK;
 
     free(cps); free(atoms); free(errs);
     if (rc != AIM_OK) return rc;
@@ -1149,7 +1162,7 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
     int32_t nr = 0, nc = 0;
     int32_t spin_rc = aim_h5_read_spinor_basin_flag(spec, &sum->is_4c);
     if (spin_rc == AIM_ERR_UNSUPPORTED) {
-        sum->is_4c = aim_h5_read_iqa_matrix(spec, "4c_delta_ab", &nr, &nc, 0, NULL) == AIM_OK;
+        sum->is_4c = aim_h5_read_bie_matrix(spec, "4c_delta_ab", &nr, &nc, 0, NULL) == AIM_OK;
         if (!sum->is_4c && aim_h5_periodic_grid_info(spec, NULL, NULL) == AIM_OK) {
             sum->periodic = 1;
             if (aim_h5_read_periodic_electron_count(spec, &sum->periodic_electrons,
@@ -1168,13 +1181,13 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
 
 static void print_mol_line(const char *label, const aim_cli_summary *s)
 {
-    printf("  MOL %-20s | CPs=%3d (%d,%d,%d,%d chi=%d) | atoms=%2d | sum_N=%12.6f | sum_L=%11.3e | has_iqa=%d is_4c=%d E_IQA=%.6f | paths=%2d (%4d pts) | approx=%d ints=%d\n",
+    printf("  MOL %-20s | CPs=%3d (%d,%d,%d,%d chi=%d) | atoms=%2d | sum_N=%12.6f | sum_L=%11.3e | has_bie=%d is_4c=%d E_BIE=%.6f | paths=%2d (%4d pts) | approx=%d ints=%d\n",
            label, (int)s->ncps,
            (int)s->counts_nbrc[0], (int)s->counts_nbrc[1],
            (int)s->counts_nbrc[2], (int)s->counts_nbrc[3],
            (int)s->euler, (int)s->nat, s->sum_N, s->sum_L,
-           (int)s->has_iqa, (int)s->is_4c,
-           isfinite(s->sum_E_IQA) ? s->sum_E_IQA : NAN,
+           (int)s->has_bie, (int)s->is_4c,
+           isfinite(s->sum_E_BIE) ? s->sum_E_BIE : NAN,
            (int)s->n_paths, (int)s->n_path_points,
            (int)s->has_approx_density, (int)s->has_integrals);
     if (s->has_native) {
@@ -1184,7 +1197,7 @@ static void print_mol_line(const char *label, const aim_cli_summary *s)
                    label, n->op, n->sum_E_native, n->ref_E_native, n->host_total, n->native_minus_host,
                    n->unevaluated[0] ? " | host terms not evaluated: " : "", n->unevaluated);
         } else {
-            printf("  NATIVE %-17s | unresolved (%s); E_IQA partitions the full operator\n",
+            printf("  NATIVE %-17s | unresolved (%s); E_BIE partitions the full operator\n",
                    label, n->reason[0] ? n->reason : "unknown");
         }
     }
@@ -1207,7 +1220,7 @@ static const char *cli_selector_tier_name(int32_t tier)
 
 static int write_run_json(
     const char *json_path, const char *in_wfx, const char *in_h5,
-    const char *out_h5, const char *out_wfx, int32_t iqa_req, int32_t ints_req,
+    const char *out_h5, const char *out_wfx, int32_t bie_req, int32_t ints_req,
     const aim_cli_summary *s, const aim_h5_selector_report *selector, uint32_t diagnostics)
 {
     char *tmp = NULL;
@@ -1231,7 +1244,7 @@ static int write_run_json(
     fputs("  \"engine_version\": ", fp); write_json_str(fp, ver); fputs(",\n", fp);
     fputs("  \"status\": ", fp); write_json_str(fp, status_str); fputs(",\n", fp);
     fprintf(fp, "  \"run_rc\": %d,\n", (int)s->run_rc);
-    fprintf(fp, "  \"iqa_requested\": %d,\n", (int)iqa_req);
+    fprintf(fp, "  \"bie_requested\": %d,\n", (int)bie_req);
     fprintf(fp, "  \"ints_requested\": %d,\n", (int)ints_req);
     fprintf(fp, "  \"ints_effective\": %d,\n", (int)selector->populate_integrals);
     fputs("  \"in_wfx\": ", fp); write_json_str(fp, in_wfx); fputs(",\n", fp);
@@ -1269,9 +1282,9 @@ static int write_run_json(
     fputs("  \"sum_L\": ", fp); write_json_f64(fp, s->sum_L); fputs(",\n", fp);
     fputs("  \"sum_G\": ", fp); write_json_f64(fp, s->sum_G); fputs(",\n", fp);
     fputs("  \"sum_K\": ", fp); write_json_f64(fp, s->sum_K); fputs(",\n", fp);
-    fprintf(fp, "  \"has_iqa\": %d,\n", (int)s->has_iqa);
+    fprintf(fp, "  \"has_bie\": %d,\n", (int)s->has_bie);
     fprintf(fp, "  \"is_4c\": %d,\n", (int)s->is_4c);
-    fputs("  \"sum_E_IQA\": ", fp); write_json_f64(fp, s->sum_E_IQA); fputs(",\n", fp);
+    fputs("  \"sum_E_BIE\": ", fp); write_json_f64(fp, s->sum_E_BIE); fputs(",\n", fp);
     if (s->has_native) {
         static const char *const tn[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
         const aim_h5_4c_native_record *n = &s->native;
@@ -1672,8 +1685,8 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     const char *out_h5 = NULL;
     const char *out_wfx = NULL;
     const char *json_path = NULL;
-    int32_t iqa_mode = AIM_H5_IQA_AUTO;
-    int iqa_explicit = 0;
+    int32_t bie_mode = AIM_H5_BIE_AUTO;
+    int bie_explicit = 0;
     int32_t ints_mode = -1;
     int32_t n_threads = 0;
     int explicit_threads = 0;
@@ -1780,16 +1793,18 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
             }
         } else if (strcmp(arg, "--json") == 0 && i + 1 < argc) {
             json_path = argv[++i];
-        } else if (strcmp(arg, "--iqa") == 0 && i + 1 < argc) {
-            if (!parse_iqa_arg(argv[++i], &iqa_mode)) {
-                fprintf(stderr, "ERROR: invalid --iqa mode\n");
+        } else if (cli_reject_iqa_flag(arg)) {
+            return 2;
+        } else if (strcmp(arg, "--bie") == 0 && i + 1 < argc) {
+            if (!parse_bie_arg(argv[++i], &bie_mode)) {
+                fprintf(stderr, "ERROR: invalid --bie mode\n");
                 return 2;
             }
-            iqa_explicit = 1;
+            bie_explicit = 1;
             {
-                const char *iqs = (iqa_mode == AIM_H5_IQA_ON) ? "on"
-                                : (iqa_mode == AIM_H5_IQA_OFF) ? "off" : "auto";
-                if (!cli_param_bag_push(bag, "basin.iqa_mode", iqs)) return 2;
+                const char *iqs = (bie_mode == AIM_H5_BIE_ON) ? "on"
+                                : (bie_mode == AIM_H5_BIE_OFF) ? "off" : "auto";
+                if (!cli_param_bag_push(bag, "basin.bie_mode", iqs)) return 2;
             }
         } else if (strcmp(arg, "--ints") == 0 && i + 1 < argc) {
             if (!cli_parse_count(argv[++i], &ints_mode) || ints_mode > 2) return 2;
@@ -2016,12 +2031,12 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         if (cleanup_temp_h5) (void)remove(temp_h5_buf);
         return 1;
     }
-    if (!iqa_explicit && aim_ctx_param_is_set(ctx, aim_param_find("basin.iqa_mode"))) {
+    if (!bie_explicit && aim_ctx_param_is_set(ctx, aim_param_find("basin.bie_mode"))) {
         char iq_buf[16] = {0};
-        if (aim_ctx_get_param_str(ctx, "basin.iqa_mode", iq_buf, (int32_t)sizeof(iq_buf)) == AIM_OK) {
-            if (strcmp(iq_buf, "on") == 0) iqa_mode = AIM_H5_IQA_ON;
-            else if (strcmp(iq_buf, "off") == 0) iqa_mode = AIM_H5_IQA_OFF;
-            else iqa_mode = AIM_H5_IQA_AUTO;
+        if (aim_ctx_get_param_str(ctx, "basin.bie_mode", iq_buf, (int32_t)sizeof(iq_buf)) == AIM_OK) {
+            if (strcmp(iq_buf, "on") == 0) bie_mode = AIM_H5_BIE_ON;
+            else if (strcmp(iq_buf, "off") == 0) bie_mode = AIM_H5_BIE_OFF;
+            else bie_mode = AIM_H5_BIE_AUTO;
         }
     }
     if (aim_ctx_param_is_set(ctx, aim_param_find("basin.scale_factor"))) {
@@ -2041,15 +2056,15 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     cli_progress_state prog;
     cli_progress_init(&prog, prog_mode, show_eta);
     if (prog.mode != CLI_PROG_OFF) {
-        const char *iqa_label = (iqa_mode == AIM_H5_IQA_OFF) ? "off"
-                              : (iqa_mode == AIM_H5_IQA_ON) ? "on" : "auto";
+        const char *bie_label = (bie_mode == AIM_H5_BIE_OFF) ? "off"
+                              : (bie_mode == AIM_H5_BIE_ON) ? "on" : "auto";
         char ints_label[12];
         if (ints_mode < 0) snprintf(ints_label, sizeof(ints_label), "auto");
         else snprintf(ints_label, sizeof(ints_label), "%d", (int)ints_mode);
-        fprintf(stderr, "aim %d.%d.%d | %s -> %s (threads=%d, iqa=%s, ints=%s)\n",
+        fprintf(stderr, "aim %d.%d.%d | %s -> %s (threads=%d, bie=%s, ints=%s)\n",
                 aim_version_major(), aim_version_minor(), aim_version_patch(),
                 in_h5 ? in_h5 : in_wfx, cleanup_temp_h5 ? out_wfx : out_h5,
-                (int)aim_ctx_num_threads(ctx), iqa_label, ints_label);
+                (int)aim_ctx_num_threads(ctx), bie_label, ints_label);
         fflush(stderr);
         (void)aim_ctx_set_progress(ctx, cli_progress_callback, &prog);
     }
@@ -2057,7 +2072,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     struct timespec t0, t1;
     aim_now_ts(&t0);
     int32_t ncps = 0, nat = 0;
-    options.compute_iqa = iqa_mode;
+    options.compute_bie = bie_mode;
     options.populate_integrals = ints_mode;
     if (options.scale_factor <= 0.0) options.scale_factor = 1.0;
     aim_h5_selector_report selector = {0};
@@ -2088,8 +2103,8 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
 
 #ifdef AIM_ENABLE_LEGACY_LITERATURE
     if (legacy_mask != 0) {
-        int32_t leg_nat = 0, leg_has_iqa = 0;
-        int32_t qrc = aim_h5_read_basins(out_h5, &leg_nat, &leg_has_iqa, 0, NULL, NULL);
+        int32_t leg_nat = 0, leg_has_bie = 0;
+        int32_t qrc = aim_h5_read_basins(out_h5, &leg_nat, &leg_has_bie, 0, NULL, NULL);
         if (qrc != AIM_OK || leg_nat <= 0) {
             fprintf(stderr, "ERROR: reading canonical basins from %s failed for --legacy (rc=%d)\n",
                     out_h5, (int)qrc);
@@ -2110,7 +2125,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
                        (!(legacy_mask & 2) || (oviedo && e_intra && e_inter)) &&
                        (!(legacy_mask & 4) || keith);
         int32_t lrc = alloc_ok
-            ? aim_h5_read_basins(out_h5, &leg_nat, &leg_has_iqa, leg_nat, leg_atoms, NULL)
+            ? aim_h5_read_basins(out_h5, &leg_nat, &leg_has_bie, leg_nat, leg_atoms, NULL)
             : AIM_ERR_NOMEM;
         int have_bader = 0, have_oviedo = 0, have_keith = 0;
         if (lrc == AIM_OK && (legacy_mask & 1)) {
@@ -2119,11 +2134,11 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         }
         if (lrc == AIM_OK && (legacy_mask & 2)) {
             int32_t ir1 = 0, ic1 = 0, ir2 = 0, ic2 = 0;
-            if (!leg_has_iqa ||
-                aim_h5_read_iqa_matrix(out_h5, "e_intra", &ir1, &ic1, (size_t)leg_nat, e_intra) != AIM_OK ||
-                aim_h5_read_iqa_matrix(out_h5, "e_inter", &ir2, &ic2, (size_t)leg_nat * (size_t)leg_nat, e_inter) != AIM_OK ||
+            if (!leg_has_bie ||
+                aim_h5_read_bie_matrix(out_h5, "e_intra", &ir1, &ic1, (size_t)leg_nat, e_intra) != AIM_OK ||
+                aim_h5_read_bie_matrix(out_h5, "e_inter", &ir2, &ic2, (size_t)leg_nat * (size_t)leg_nat, e_inter) != AIM_OK ||
                 ir1 != leg_nat || ic1 != 1 || ir2 != leg_nat || ic2 != leg_nat) {
-                fprintf(stderr, "ERROR: --legacy oviedo-iqa requires matching /aim/iqa datasets (run with --iqa on)\n");
+                fprintf(stderr, "ERROR: --legacy oviedo-iqa requires matching /aim/bie datasets (run with --bie on)\n");
                 lrc = AIM_ERR_UNSUPPORTED;
             } else {
                 lrc = aim_legacy_reconcile_oviedo(1, leg_nat, leg_atoms, e_intra, e_inter, oviedo);
@@ -2142,24 +2157,24 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         }
         if (lrc == AIM_OK) {
             if (have_bader) {
-                double s_vir = 0.0, s_iqa = 0.0, s_def = 0.0;
+                double s_vir = 0.0, s_bie = 0.0, s_def = 0.0;
                 for (int32_t a = 0; a < leg_nat; ++a) {
                     s_vir += bader[a].E_virial_assumed;
-                    s_iqa += bader[a].E_iqa_canonical;
+                    s_bie += bader[a].E_bie_canonical;
                     s_def += bader[a].virial_defect;
                 }
-                printf("LEGACY_BADER_VIRIAL basins=%d sum_E_virial=%.9f sum_E_iqa=%.9f virial_defect=%.6g\n",
-                       (int)leg_nat, s_vir, s_iqa, s_def);
+                printf("LEGACY_BADER_VIRIAL basins=%d sum_E_virial=%.9f sum_E_bie=%.9f virial_defect=%.6g\n",
+                       (int)leg_nat, s_vir, s_bie, s_def);
             }
             if (have_oviedo) {
-                double s_eff = 0.0, s_iqa = 0.0, max_dv = 0.0;
+                double s_eff = 0.0, s_bie = 0.0, max_dv = 0.0;
                 for (int32_t a = 0; a < leg_nat; ++a) {
                     s_eff += oviedo[a].E_eff_oviedo;
-                    s_iqa += oviedo[a].E_iqa_canonical;
+                    s_bie += oviedo[a].E_bie_canonical;
                     if (fabs(oviedo[a].dV_maxwell_surface) > max_dv) max_dv = fabs(oviedo[a].dV_maxwell_surface);
                 }
-                printf("LEGACY_OVIEDO_IQA basins=%d sum_E_eff=%.9f sum_E_iqa=%.9f max_abs_dV_surf=%.6g\n",
-                       (int)leg_nat, s_eff, s_iqa, max_dv);
+                printf("LEGACY_OVIEDO_IQA basins=%d sum_E_eff=%.9f sum_E_bie=%.9f max_abs_dV_surf=%.6g\n",
+                       (int)leg_nat, s_eff, s_bie, max_dv);
             }
             if (have_keith) {
                 double s_ct[3] = {0.0, 0.0, 0.0}, s_bf[3] = {0.0, 0.0, 0.0};
@@ -2224,7 +2239,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
 
     if (json_path && *json_path) {
         rc = write_run_json(json_path, in_wfx, in_h5, cleanup_temp_h5 ? NULL : out_h5, out_wfx,
-                            iqa_mode, ints_mode, &sum, &selector, diagnostics);
+                            bie_mode, ints_mode, &sum, &selector, diagnostics);
         if (rc != AIM_OK) {
             fprintf(stderr, "ERROR: failed to write %s (rc=%d)\n", json_path, (int)rc);
             return 1;
@@ -2284,8 +2299,8 @@ static int cmd_bundle(int argc, char **argv)
             fprintf(stderr, "bundle %s [%d/%d] %s\n", h5, k + 1, nmols, mid);
             fflush(stderr);
         }
-        int32_t do_iqa = AIM_H5_IQA_AUTO;
-        if (!parse_iqa_arg(argv[4 + 4 * k + 2], &do_iqa)) do_iqa = atoi(argv[4 + 4 * k + 2]);
+        int32_t do_bie = AIM_H5_BIE_AUTO;
+        if (!parse_bie_arg(argv[4 + 4 * k + 2], &do_bie)) do_bie = atoi(argv[4 + 4 * k + 2]);
         int32_t do_ints = atoi(argv[4 + 4 * k + 3]);
         char spec[2048];
         if (snprintf(spec, sizeof(spec), "%s#%s", h5, mid) >= (int)sizeof(spec)) {
@@ -2293,7 +2308,7 @@ static int cmd_bundle(int argc, char **argv)
             break;
         }
         int32_t ncps = 0, nat = 0;
-        int32_t rrc = aim_h5_run_project(ctx, spec, do_iqa, do_ints, &ncps, &nat);
+        int32_t rrc = aim_h5_run_project(ctx, spec, do_bie, do_ints, &ncps, &nat);
         cli_progress_finish(&prog);
         if (rrc != AIM_OK && rrc != AIM_ERR_CONVERGE) {
             fprintf(stderr, "ERROR: aim_h5_run_project(%s) rc=%d\n", spec, (int)rrc);
@@ -2435,9 +2450,9 @@ static int cli_qc_residuals(const cli_qc_reference *ref, double molecular, doubl
 
 static const char *cli_spinor_energy_operator_name(uint32_t op)
 {
-    if (op == AIM_4C_IQA_COULOMB) return "DC";
-    if (op == AIM_4C_IQA_GAUNT) return "DCG";
-    if (op == AIM_4C_IQA_BREIT) return "DCB";
+    if (op == AIM_4C_BIE_COULOMB) return "DC";
+    if (op == AIM_4C_BIE_GAUNT) return "DCG";
+    if (op == AIM_4C_BIE_BREIT) return "DCB";
     return NULL;
 }
 
@@ -2658,20 +2673,20 @@ static int cli_verify_one(
     double source_energy = NAN;
     if (!sum.periodic && aim_h5_read_source_energy(spec, &source_energy) == AIM_OK)
         printf(" source_energy=%.12g source_energy_comparison=unqualified", source_energy);
-    if (sum.has_iqa && sum.invalid_iqa_components) {
+    if (sum.has_bie && sum.invalid_bie_components) {
         printf(" basin_energy_components=failed");
         ok = 0;
     }
     double molecular = NAN;
     const char *qc_issue = "molecular_energy_unavailable";
-    if (!sum.has_iqa) {
+    if (!sum.has_bie) {
         printf(" energy_closure=unavailable");
         qc_issue = "regional_energy_unavailable";
     } else if (wfn) {
         aim_energy_breakdown energy;
         if (aim_recompute_total_energy(NULL, wfn, NULL, &energy) == AIM_OK) {
             molecular = energy.e_total - energy.e_uniform_electric;
-            if (!qc && !cli_audit_energy(vctx, sum.sum_E_IQA, molecular, sum.nat, "nonrelativistic_coulomb")) ok = 0;
+            if (!qc && !cli_audit_energy(vctx, sum.sum_E_BIE, molecular, sum.nat, "nonrelativistic_coulomb")) ok = 0;
             if (!qc) {
                 const double terms[4] = {energy.e_1e, energy.e_Vnn, energy.e_2e, 0.0};
                 if (!cli_native_term_audit(spec, terms, "analytic_nonrelativistic_coulomb")) ok = 0;
@@ -2701,7 +2716,7 @@ static int cli_verify_one(
                 molecular = total;
                 if (!qc) {
                     printf(" native_operator=%s native_reference=%s", nat.op, source);
-                    if (!cli_audit_energy(vctx, sum.sum_E_IQA, total, sum.nat, "NATIVE")) ok = 0;
+                    if (!cli_audit_energy(vctx, sum.sum_E_BIE, total, sum.nat, "NATIVE")) ok = 0;
                     if (!cli_native_term_audit(spec, terms, source)) ok = 0;
                 }
                 qc_issue = NULL;
@@ -2716,7 +2731,7 @@ static int cli_verify_one(
         } else if (name && aim_4c_mol_ref_energy(NULL, d, op, &ref) == AIM_OK) {
             molecular = ref;
             if (!qc) {
-                if (!cli_audit_energy(vctx, sum.sum_E_IQA, ref, sum.nat, name)) ok = 0;
+                if (!cli_audit_energy(vctx, sum.sum_E_BIE, ref, sum.nat, name)) ok = 0;
                 if (has_nat) printf(" native_energy=unresolved native_reason=%s", nat.reason[0] ? nat.reason : "unknown");
                 double terms[4] = {NAN, NAN, NAN, NAN};
                 (void)aim_4c_mol_ref_native_terms(NULL, d, terms);
@@ -2739,13 +2754,13 @@ static int cli_verify_one(
         if (!qc_issue) qc_issue = cli_qc_energy_state_error(qc, wfn, d);
         if (!qc_issue && !cli_energy_field_free(wfn, d)) qc_issue = "external_field_operator_unsupported";
         if (!qc_issue && !isfinite(molecular)) qc_issue = "molecular_energy_unavailable";
-        if (!qc_issue && (!isfinite(sum.sum_E_IQA) || sum.invalid_iqa_components))
+        if (!qc_issue && (!isfinite(sum.sum_E_BIE) || sum.invalid_bie_components))
             qc_issue = "regional_energy_unavailable_or_invalid";
         if (qc_issue) {
             printf(" qc_energy=unresolved qc_operator=%s units=Ha E_native=%.17g reason=%s",
                    qc->operator_name, qc->ref.native, qc_issue);
             ok = 0;
-        } else if (!cli_qc_energy_closure(qc, molecular, sum.sum_E_IQA)) ok = 0;
+        } else if (!cli_qc_energy_closure(qc, molecular, sum.sum_E_BIE)) ok = 0;
     }
     printf(" status=%s\n", ok ? "passed" : "failed");
     aim_wfn_destroy(wfn);
@@ -2799,9 +2814,9 @@ static int cmd_verify(int argc, char **argv)
             energy.operator_name = argv[++i];
             energy.native = 0;
             if (strcmp(energy.operator_name, "NATIVE") == 0) energy.native = 1;
-            else if (strcmp(energy.operator_name, "DC") == 0) energy.spinor_operator = AIM_4C_IQA_COULOMB;
-            else if (strcmp(energy.operator_name, "DCG") == 0) energy.spinor_operator = AIM_4C_IQA_GAUNT;
-            else if (strcmp(energy.operator_name, "DCB") == 0) energy.spinor_operator = AIM_4C_IQA_BREIT;
+            else if (strcmp(energy.operator_name, "DC") == 0) energy.spinor_operator = AIM_4C_BIE_COULOMB;
+            else if (strcmp(energy.operator_name, "DCG") == 0) energy.spinor_operator = AIM_4C_BIE_GAUNT;
+            else if (strcmp(energy.operator_name, "DCB") == 0) energy.spinor_operator = AIM_4C_BIE_BREIT;
             else if (strcmp(energy.operator_name, "nonrelativistic_coulomb") != 0) {
                 fprintf(stderr, "ERROR: unknown energy operator %s\n", energy.operator_name);
                 cli_param_bag_free(&bag);
@@ -3693,8 +3708,8 @@ static int cmd_compute(int argc, char **argv)
     char out_buf[2048] = {0};
     int32_t cpus = caps.default_cpus;
     int explicit_threads = 0;
-    int32_t iqa_mode = AIM_H5_IQA_AUTO;
-    int iqa_explicit = 0;
+    int32_t bie_mode = AIM_H5_BIE_AUTO;
+    int bie_explicit = 0;
     int graph_only = 0;
     int suppress_cost = caps.quiet;
     cli_param_bag bag;
@@ -3708,13 +3723,16 @@ static int cmd_compute(int argc, char **argv)
                    has_value) {
             if (!cli_parse_count(argv[++i], &cpus)) { cli_param_bag_free(&bag); return 2; }
             explicit_threads = 1;
-        } else if (strcmp(argv[i], "--iqa") == 0 && has_value) {
-            if (!parse_iqa_arg(argv[++i], &iqa_mode)) { cli_param_bag_free(&bag); return 2; }
-            iqa_explicit = 1;
+        } else if (cli_reject_iqa_flag(argv[i])) {
+            cli_param_bag_free(&bag);
+            return 2;
+        } else if (strcmp(argv[i], "--bie") == 0 && has_value) {
+            if (!parse_bie_arg(argv[++i], &bie_mode)) { cli_param_bag_free(&bag); return 2; }
+            bie_explicit = 1;
             {
-                const char *iqs = (iqa_mode == AIM_H5_IQA_ON) ? "on"
-                                : (iqa_mode == AIM_H5_IQA_OFF) ? "off" : "auto";
-                if (!cli_param_bag_push(&bag, "basin.iqa_mode", iqs)) { cli_param_bag_free(&bag); return 2; }
+                const char *iqs = (bie_mode == AIM_H5_BIE_ON) ? "on"
+                                : (bie_mode == AIM_H5_BIE_OFF) ? "off" : "auto";
+                if (!cli_param_bag_push(&bag, "basin.bie_mode", iqs)) { cli_param_bag_free(&bag); return 2; }
             }
         } else if (strcmp(argv[i], "--graph-only") == 0) {
             graph_only = 1;
@@ -3793,22 +3811,22 @@ static int cmd_compute(int argc, char **argv)
         if (cleanup_seed) (void)remove(seed_wfx);
         return 1;
     }
-    if (!iqa_explicit && aim_ctx_param_is_set(ctx, aim_param_find("basin.iqa_mode"))) {
+    if (!bie_explicit && aim_ctx_param_is_set(ctx, aim_param_find("basin.bie_mode"))) {
         char iq_buf[16] = {0};
-        if (aim_ctx_get_param_str(ctx, "basin.iqa_mode", iq_buf, (int32_t)sizeof(iq_buf)) == AIM_OK) {
-            if (strcmp(iq_buf, "on") == 0) iqa_mode = AIM_H5_IQA_ON;
-            else if (strcmp(iq_buf, "off") == 0) iqa_mode = AIM_H5_IQA_OFF;
-            else iqa_mode = AIM_H5_IQA_AUTO;
+        if (aim_ctx_get_param_str(ctx, "basin.bie_mode", iq_buf, (int32_t)sizeof(iq_buf)) == AIM_OK) {
+            if (strcmp(iq_buf, "on") == 0) bie_mode = AIM_H5_BIE_ON;
+            else if (strcmp(iq_buf, "off") == 0) bie_mode = AIM_H5_BIE_OFF;
+            else bie_mode = AIM_H5_BIE_AUTO;
         }
     }
     int32_t run_aim = !graph_only && aim_has_hdf5();
-    int32_t rc = aim_qc_compute_from_seed_wfx(ctx, seed_wfx, driver, out_path, iqa_mode, run_aim);
+    int32_t rc = aim_qc_compute_from_seed_wfx(ctx, seed_wfx, driver, out_path, bie_mode, run_aim);
     if (cleanup_seed) (void)remove(seed_wfx);
 
     if (rc == AIM_OK && graph_only && aim_has_hdf5() && aim_is_h5_file(out_path)) {
         aim_h5_project_options opt;
         memset(&opt, 0, sizeof(opt));
-        opt.compute_iqa = AIM_H5_IQA_OFF;
+        opt.compute_bie = AIM_H5_BIE_OFF;
         opt.graph_only = 1;
         opt.store_cartesian_ias = 1;
         opt.scale_factor = 1.0;
@@ -3920,7 +3938,7 @@ static int cmd_graph(int argc, char **argv)
     if (!ctx) return 1;
     aim_h5_project_options opt;
     memset(&opt, 0, sizeof(opt));
-    opt.compute_iqa = AIM_H5_IQA_OFF;
+    opt.compute_bie = AIM_H5_BIE_OFF;
     opt.graph_only = 1;
     opt.store_cartesian_ias = 1;
     opt.scale_factor = 1.0;
@@ -3959,11 +3977,11 @@ static int cmd_refine(int argc, char **argv)
     int32_t *sel = NULL;
     aim_h5_project_options opt;
     memset(&opt, 0, sizeof(opt));
-    opt.compute_iqa = AIM_H5_IQA_AUTO;
+    opt.compute_bie = AIM_H5_BIE_AUTO;
     opt.scale_factor = 1.0;
     opt.store_cartesian_ias = 1;
     int suppress_cost = caps.quiet;
-    int iqa_explicit = 0;
+    int bie_explicit = 0;
     cli_param_bag bag;
     cli_param_bag_init(&bag);
     const uint32_t ref_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_MAD |
@@ -3985,13 +4003,17 @@ static int cmd_refine(int argc, char **argv)
             const char *bval = (nxt && cli_is_bool_literal(nxt)) ? argv[++i] : "on";
             if (!cli_param_bag_push(&bag, "basin.c1_symmetry", bval)) { free(sel); cli_param_bag_free(&bag); return 2; }
             opt.force_c1_symmetry = (strcmp(bval, "off") && strcmp(bval, "0") && strcmp(bval, "false") && strcmp(bval, "no")) ? 1 : 0;
-        } else if (strcmp(argv[i], "--iqa") == 0 && i + 1 < argc) {
-            if (!parse_iqa_arg(argv[++i], &opt.compute_iqa)) { free(sel); cli_param_bag_free(&bag); return 2; }
-            iqa_explicit = 1;
+        } else if (cli_reject_iqa_flag(argv[i])) {
+            free(sel);
+            cli_param_bag_free(&bag);
+            return 2;
+        } else if (strcmp(argv[i], "--bie") == 0 && i + 1 < argc) {
+            if (!parse_bie_arg(argv[++i], &opt.compute_bie)) { free(sel); cli_param_bag_free(&bag); return 2; }
+            bie_explicit = 1;
             {
-                const char *iqs = (opt.compute_iqa == AIM_H5_IQA_ON) ? "on"
-                                : (opt.compute_iqa == AIM_H5_IQA_OFF) ? "off" : "auto";
-                if (!cli_param_bag_push(&bag, "basin.iqa_mode", iqs)) { free(sel); cli_param_bag_free(&bag); return 2; }
+                const char *iqs = (opt.compute_bie == AIM_H5_BIE_ON) ? "on"
+                                : (opt.compute_bie == AIM_H5_BIE_OFF) ? "off" : "auto";
+                if (!cli_param_bag_push(&bag, "basin.bie_mode", iqs)) { free(sel); cli_param_bag_free(&bag); return 2; }
             }
         } else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "-j") == 0 || strcmp(argv[i], "--threads") == 0) &&
                    i + 1 < argc) {
@@ -4016,12 +4038,12 @@ static int cmd_refine(int argc, char **argv)
     aim_ctx *ctx = cli_ctx_create_with_bag(cpus, explicit_threads, &bag);
     cli_param_bag_free(&bag);
     if (!ctx) { free(sel); return 1; }
-    if (!iqa_explicit && aim_ctx_param_is_set(ctx, aim_param_find("basin.iqa_mode"))) {
+    if (!bie_explicit && aim_ctx_param_is_set(ctx, aim_param_find("basin.bie_mode"))) {
         char iq_buf[16] = {0};
-        if (aim_ctx_get_param_str(ctx, "basin.iqa_mode", iq_buf, (int32_t)sizeof(iq_buf)) == AIM_OK) {
-            if (strcmp(iq_buf, "on") == 0) opt.compute_iqa = AIM_H5_IQA_ON;
-            else if (strcmp(iq_buf, "off") == 0) opt.compute_iqa = AIM_H5_IQA_OFF;
-            else opt.compute_iqa = AIM_H5_IQA_AUTO;
+        if (aim_ctx_get_param_str(ctx, "basin.bie_mode", iq_buf, (int32_t)sizeof(iq_buf)) == AIM_OK) {
+            if (strcmp(iq_buf, "on") == 0) opt.compute_bie = AIM_H5_BIE_ON;
+            else if (strcmp(iq_buf, "off") == 0) opt.compute_bie = AIM_H5_BIE_OFF;
+            else opt.compute_bie = AIM_H5_BIE_AUTO;
         }
     }
     if (aim_ctx_param_is_set(ctx, aim_param_find("basin.scale_factor"))) {
@@ -4864,12 +4886,12 @@ static int cmd_polarizability(int argc, char **argv)
 static void cli_print_corpus_entry(const aim_corpus_entry_spec *sp, const aim_corpus_entry_result *res)
 {
     printf("CORPUS_ENTRY class=%d slug=%s nat=%d nbas=%d nna=%d cp={%d,%d,%d,%d} euler=%d"
-           " scf=%.9f dN=%.2e max|L|=%.2e dE_IQA=%.2e bcp_ell=%.4f lap=[%.4f,%.4f]"
+           " scf=%.9f dN=%.2e max|L|=%.2e dE_BIE=%.2e bcp_ell=%.4f lap=[%.4f,%.4f]"
            " z_rms=%.2e alpha_iso=%.6f alpha_err=%.2e shift_diff=%.2e\n",
            (int)sp->corpus_class, sp->slug, (int)res->n_atoms, (int)res->n_basins, (int)res->n_non_nuclear,
            (int)res->cp_counts_nbrc[0], (int)res->cp_counts_nbrc[1],
            (int)res->cp_counts_nbrc[2], (int)res->cp_counts_nbrc[3], (int)res->cp_euler,
-           res->scf_energy_ha, res->closure_residual_N, res->max_abs_L_ha, res->closure_residual_iqa_ha,
+           res->scf_energy_ha, res->closure_residual_N, res->max_abs_L_ha, res->closure_residual_bie_ha,
            res->max_bcp_ellipticity, res->min_bcp_laplacian, res->max_bcp_laplacian,
            res->zero_ode_rms_zf_cos, res->alpha_iso_mol_au, res->alpha_closure_err,
            res->max_origin_shift_basin_diff);
@@ -4881,11 +4903,11 @@ static int cmd_corpus(int argc, char **argv)
     int32_t class_filter = 0;
     const char *entry_slug = NULL;
     int want_ch2 = 0;
-    int32_t compute_iqa = 1;
+    int32_t compute_bie = 1;
     int32_t compute_zero_ode = 0;
     int32_t compute_electric = 1;
     int32_t verify_origin_shift = 0;
-    int32_t compute_iqa_curvature = 0;
+    int32_t compute_bie_curvature = 0;
     cli_param_bag bag;
     cli_param_bag_init(&bag);
     for (int i = 2; i < argc; ++i) {
@@ -4894,11 +4916,12 @@ static int cmd_corpus(int argc, char **argv)
         if (prc > 0) continue;
         if (strcmp(argv[i], "--list") == 0) want_list = 1;
         else if (strcmp(argv[i], "--ch2") == 0) want_ch2 = 1;
-        else if (strcmp(argv[i], "--no-iqa") == 0) compute_iqa = 0;
+        else if (cli_reject_iqa_flag(argv[i])) { cli_param_bag_free(&bag); return 2; }
+        else if (strcmp(argv[i], "--no-bie") == 0) compute_bie = 0;
         else if (strcmp(argv[i], "--zero-ode") == 0) compute_zero_ode = 1;
         else if (strcmp(argv[i], "--no-electric") == 0) compute_electric = 0;
         else if (strcmp(argv[i], "--origin-shift") == 0) verify_origin_shift = 1;
-        else if (strcmp(argv[i], "--iqa-curvature") == 0) compute_iqa_curvature = 1;
+        else if (strcmp(argv[i], "--bie-curvature") == 0) compute_bie_curvature = 1;
         else if (strcmp(argv[i], "--class") == 0) {
             if (i + 1 >= argc || !cli_parse_int_range(argv[++i], 1, 5, &class_filter)) {
                 cli_param_bag_free(&bag);
@@ -4920,8 +4943,8 @@ static int cmd_corpus(int argc, char **argv)
     }
     if (!want_list && !want_ch2 && !entry_slug && class_filter == 0) {
         cli_param_bag_free(&bag);
-        fprintf(stderr, "Usage: %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-iqa]"
-                        " [--zero-ode] [--no-electric] [--origin-shift] [--iqa-curvature]\n", AIM_CLI_NAME);
+        fprintf(stderr, "Usage: %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-bie]"
+                        " [--zero-ode] [--no-electric] [--origin-shift] [--bie-curvature]\n", AIM_CLI_NAME);
         return 2;
     }
 
@@ -4946,19 +4969,19 @@ static int cmd_corpus(int argc, char **argv)
     int32_t rc = AIM_OK;
     if (want_ch2) {
         aim_ch2_transferability_report ch2;
-        rc = aim_corpus_eval_ch2_transferability(ctx, compute_iqa, &ch2);
+        rc = aim_corpus_eval_ch2_transferability(ctx, compute_bie, &ch2);
         if (rc == AIM_OK) {
             printf("CORPUS_CH2_TRANSFERABILITY SCF(CH4=%.6f C2H6=%.6f C3H8=%.6f C4H10=%.6f C6H6=%.6f Ha)\n",
                    ch2.ch4_scf_ha, ch2.c2h6_scf_ha, ch2.c3h8_scf_ha, ch2.c4h10_scf_ha, ch2.c6h6_scf_ha);
             printf("  CH2_propene N=%.6f | CH2_butane N=%.6f | dN_32=%.2e dN_43=%.2e | spread_N=%.2e\n",
                    ch2.c3h8_ch2_N, ch2.c4h10_ch2_N, ch2.diff_32_N, ch2.diff_43_N, ch2.transfer_spread_N);
-            printf("  CH2_propene G=%.6f E_IQA=%.6f | CH2_butane G=%.6f E_IQA=%.6f | spread_G=%.2e\n",
-                   ch2.c3h8_ch2_G_ha, ch2.c3h8_ch2_E_iqa_ha, ch2.c4h10_ch2_G_ha, ch2.c4h10_ch2_E_iqa_ha,
+            printf("  CH2_propene G=%.6f E_BIE=%.6f | CH2_butane G=%.6f E_BIE=%.6f | spread_G=%.2e\n",
+                   ch2.c3h8_ch2_G_ha, ch2.c3h8_ch2_E_bie_ha, ch2.c4h10_ch2_G_ha, ch2.c4h10_ch2_E_bie_ha,
                    ch2.transfer_spread_G_ha);
             printf("  CH2_propene alpha_iso=%.6f | CH2_butane alpha_iso=%.6f | spread_alpha=%.2e\n",
                    ch2.c3h8_ch2_alpha_iso, ch2.c4h10_ch2_alpha_iso, ch2.transfer_spread_alpha_iso);
-            printf("  Benzene(CH) N=%.6f G=%.6f E_IQA=%.6f alpha_iso=%.6f\n",
-                   ch2.c6h6_ch_unit_N, ch2.c6h6_ch_unit_G_ha, ch2.c6h6_ch_unit_E_iqa_ha, ch2.c6h6_ch_unit_alpha_iso);
+            printf("  Benzene(CH) N=%.6f G=%.6f E_BIE=%.6f alpha_iso=%.6f\n",
+                   ch2.c6h6_ch_unit_N, ch2.c6h6_ch_unit_G_ha, ch2.c6h6_ch_unit_E_bie_ha, ch2.c6h6_ch_unit_alpha_iso);
         } else {
             fprintf(stderr, "ERROR: CH2 transferability evaluation failed (rc=%d)\n", (int)rc);
         }
@@ -4970,8 +4993,8 @@ static int cmd_corpus(int argc, char **argv)
             return 2;
         }
         aim_corpus_entry_result *res = (aim_corpus_entry_result *)calloc(1, sizeof(*res));
-        rc = res ? aim_corpus_evaluate_entry(ctx, sp.index, compute_iqa, compute_zero_ode, compute_electric,
-                                             verify_origin_shift, compute_iqa_curvature, res) : AIM_ERR_NOMEM;
+        rc = res ? aim_corpus_evaluate_entry(ctx, sp.index, compute_bie, compute_zero_ode, compute_electric,
+                                             verify_origin_shift, compute_bie_curvature, res) : AIM_ERR_NOMEM;
         if (rc == AIM_OK) cli_print_corpus_entry(&sp, res);
         else fprintf(stderr, "ERROR: corpus evaluation of %s failed (rc=%d)\n", sp.slug, (int)rc);
         free(res);
@@ -4982,8 +5005,8 @@ static int cmd_corpus(int argc, char **argv)
             aim_corpus_entry_spec sp;
             if (aim_corpus_get(i, &sp) != AIM_OK || sp.corpus_class != class_filter) continue;
             memset(res, 0, sizeof(*res));
-            rc = aim_corpus_evaluate_entry(ctx, i, compute_iqa, compute_zero_ode, compute_electric,
-                                           verify_origin_shift, compute_iqa_curvature, res);
+            rc = aim_corpus_evaluate_entry(ctx, i, compute_bie, compute_zero_ode, compute_electric,
+                                           verify_origin_shift, compute_bie_curvature, res);
             if (rc == AIM_OK) cli_print_corpus_entry(&sp, res);
             else fprintf(stderr, "ERROR: corpus evaluation of %s failed (rc=%d)\n", sp.slug, (int)rc);
         }
@@ -5800,7 +5823,7 @@ static void mcp_list_tools(const char *id)
           "\"native_root_index_base\":{\"type\":\"integer\",\"enum\":[0,1]},\"symmetry\":{\"type\":\"string\",\"minLength\":1},"
           "\"density_kind\":{\"type\":\"string\",\"enum\":[\"PRIMARY_ORBITALS\",\"CI_UNRELAXED\"]},"
           "\"out_aimh5\":{\"type\":\"string\"},\"receipt_json\":{\"type\":\"string\"},\"reservation_id\":{\"type\":\"string\"},"
-          "\"iqa\":{\"type\":\"string\",\"enum\":[\"off\",\"on\",\"auto\"]},"
+          "\"bie\":{\"type\":\"string\",\"enum\":[\"off\",\"on\",\"auto\"]},"
           "\"integrals\":{\"type\":\"string\",\"enum\":[\"auto\",\"none\",\"one_electron\",\"one_electron_and_two_electron\"]},"
           "\"selector\":{\"type\":\"string\"},\"scale_factor\":{\"type\":\"number\",\"exclusiveMinimum\":0},"
           "\"force_c1_symmetry\":{\"type\":\"boolean\"},\"store_cartesian_ias\":{\"type\":\"boolean\"},"

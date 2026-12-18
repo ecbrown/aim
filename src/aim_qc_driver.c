@@ -188,7 +188,7 @@ int32_t aim_qc_compute_from_seed_wfx(
     const char *seed_wfx_path,
     const char *driver_opt,
     const char *out_path,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     int32_t run_aim)
 {
     if (!seed_wfx_path || !*seed_wfx_path || !out_path || !*out_path) return AIM_ERR_ARG;
@@ -320,7 +320,7 @@ int32_t aim_qc_compute_from_seed_wfx(
         if (rc == AIM_OK) rc = aim_h5_add_wfn_molecule(project, "root", wfn, title);
         if (rc == AIM_OK && run_aim) {
             int32_t nc = 0, na = 0;
-            rc = aim_h5_run_project(ctx, project, compute_iqa, 0, &nc, &na);
+            rc = aim_h5_run_project(ctx, project, compute_bie, 0, &nc, &na);
         }
         if (rc == AIM_OK || rc == AIM_ERR_CONVERGE) {
             int32_t convert = AIM_OK;

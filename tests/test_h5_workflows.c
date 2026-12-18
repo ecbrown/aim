@@ -3,11 +3,11 @@
  *
  * Verifies:
  *   1. Standalone per-test files (test_h5wf_he2.h5 and test_h5wf_lih.aimh5) with aim_is_h5_file,
- *      AIM_FMT_H5 detection, default libver (V110, V110), aim_h5_run_project(..., iqa=1, ints=2),
- *      /aim/{topology,basins,iqa,debug/traced_paths}, /approx_density(+/persistence), and /integrals.
+ *      AIM_FMT_H5 detection, default libver (V110, V110), aim_h5_run_project(..., bie=1, ints=2),
+ *      /aim/{topology,basins,bie,debug/traced_paths}, /approx_density(+/persistence), and /integrals.
  *   2. Multi-molecule .h5 library bundle (test_h5wf_bundle.h5 containing #he2 and #lih) via
  *      aim_h5_project_create, aim_h5_add_wfx_molecule, aim_h5_run_all_molecules, and
- *      "bundle.h5#mol_id" addressing, asserting identical topology, basins, IQA, and integrals
+ *      "bundle.h5#mol_id" addressing, asserting identical topology, basins, BIE, and integrals
  *      plus aim_h5_extract_molecule_wfx round-trip density parity (< 1e-13).
  *
  * Copyright (C) 2026 Eric Brown
@@ -40,7 +40,7 @@ typedef struct h5_mol_snapshot {
     aim_cp_search_report cp_rep;
 
     int32_t         n_atoms;
-    int32_t         has_iqa;
+    int32_t         has_bie;
     aim_atom_result atoms[4];
     aim_basin_error errors[4];
 
@@ -76,19 +76,19 @@ static int capture_snapshot(const char *spec, h5_mol_snapshot *out, double expec
         }
     }
 
-    if (aim_h5_read_basins(spec, &out->n_atoms, &out->has_iqa, 4, out->atoms, out->errors) != AIM_OK) {
+    if (aim_h5_read_basins(spec, &out->n_atoms, &out->has_bie, 4, out->atoms, out->errors) != AIM_OK) {
         fprintf(stderr, "FAIL: aim_h5_read_basins failed for %s\n", spec);
         return 0;
     }
-    if (out->n_atoms != 2 || out->has_iqa != 1) {
-        fprintf(stderr, "FAIL: expected 2 atoms with IQA for %s\n", spec);
+    if (out->n_atoms != 2 || out->has_bie != 1) {
+        fprintf(stderr, "FAIL: expected 2 atoms with BIE for %s\n", spec);
         return 0;
     }
     double sum_n = 0.0;
     for (int32_t a = 0; a < out->n_atoms; ++a) {
         sum_n += out->atoms[a].N;
-        if (!isfinite(out->atoms[a].E_IQA) || !isfinite(out->atoms[a].V_IQA)) {
-            fprintf(stderr, "FAIL: non-finite IQA for atom %d in %s\n", (int)a, spec);
+        if (!isfinite(out->atoms[a].E_BIE) || !isfinite(out->atoms[a].V_BIE)) {
+            fprintf(stderr, "FAIL: non-finite BIE for atom %d in %s\n", (int)a, spec);
             return 0;
         }
     }
@@ -98,10 +98,10 @@ static int capture_snapshot(const char *spec, h5_mol_snapshot *out, double expec
         return 0;
     }
 
-    int32_t iqa_r = 0, iqa_c = 0;
+    int32_t bie_r = 0, bie_c = 0;
     double e_intra[4] = {0.0, 0.0, 0.0, 0.0};
-    if (aim_h5_read_iqa_matrix(spec, "e_intra", &iqa_r, &iqa_c, 4, e_intra) != AIM_OK ||
-        iqa_r != 2 || iqa_c != 1 || !isfinite(e_intra[0]) || !isfinite(e_intra[1])) {
+    if (aim_h5_read_bie_matrix(spec, "e_intra", &bie_r, &bie_c, 4, e_intra) != AIM_OK ||
+        bie_r != 2 || bie_c != 1 || !isfinite(e_intra[0]) || !isfinite(e_intra[1])) {
         fprintf(stderr, "FAIL: e_intra invalid for %s\n", spec);
         return 0;
     }
@@ -569,7 +569,7 @@ int main(void)
               snap_he2.n_basis == bundle_he2.n_basis &&
               snap_he2.n_peaks == bundle_he2.n_peaks &&
               fabs(snap_he2.atoms[0].N - bundle_he2.atoms[0].N) < 1e-12 &&
-              fabs(snap_he2.atoms[0].E_IQA - bundle_he2.atoms[0].E_IQA) < 1e-12 &&
+              fabs(snap_he2.atoms[0].E_BIE - bundle_he2.atoms[0].E_BIE) < 1e-12 &&
               fabs(snap_he2.e_intra0 - bundle_he2.e_intra0) < 1e-12 &&
               fabs(snap_he2.core_energy - bundle_he2.core_energy) < 1e-13 &&
               fabs(snap_he2.overlap_diag0 - bundle_he2.overlap_diag0) < 1e-14 &&
@@ -582,7 +582,7 @@ int main(void)
               snap_hehp.n_peaks == bundle_hehp.n_peaks &&
               fabs(snap_hehp.atoms[0].N - bundle_hehp.atoms[0].N) < 1e-12 &&
               fabs(snap_hehp.atoms[1].N - bundle_hehp.atoms[1].N) < 1e-12 &&
-              fabs(snap_hehp.atoms[0].E_IQA - bundle_hehp.atoms[0].E_IQA) < 1e-12 &&
+              fabs(snap_hehp.atoms[0].E_BIE - bundle_hehp.atoms[0].E_BIE) < 1e-12 &&
               fabs(snap_hehp.e_intra0 - bundle_hehp.e_intra0) < 1e-12 &&
               fabs(snap_hehp.core_energy - bundle_hehp.core_energy) < 1e-13 &&
               fabs(snap_hehp.overlap_diag1 - bundle_hehp.overlap_diag1) < 1e-14 &&
@@ -622,7 +622,7 @@ int main(void)
     CHECK(aim_h5_to_wfx(h5_hehp, aug_wfx_hehp) == AIM_OK, "aim_h5_to_wfx with AIM blocks");
     static const char *const required_aim_tags[5] = {
         "<AIM Results Summary>", "<AIM Critical Points>", "<AIM Atomic Basins>",
-        "<AIM IQA>", "<AIM Traced Paths>"
+        "<AIM BIE>", "<AIM Traced Paths>"
     };
     CHECK(file_contains_all_tags(aug_wfx_he2, required_aim_tags, 5), "aug_wfx_he2 contains all <AIM ...> blocks");
     CHECK(file_contains_all_tags(aug_wfx_hehp, required_aim_tags, 5), "aug_wfx_hehp contains all <AIM ...> blocks");
@@ -633,7 +633,7 @@ int main(void)
 
     CHECK(aim_wfx_to_h5(aug_wfx_hehp, reimp_h5) == AIM_OK, "aim_wfx_to_h5 reimports <AIM ...> blocks");
     {
-        int32_t rcps = 0, rnat = 0, rhiqa = 0, rnp = 0, rnpts = 0, ri_r = 0, ri_c = 0;
+        int32_t rcps = 0, rnat = 0, rhbie = 0, rnp = 0, rnpts = 0, ri_r = 0, ri_c = 0;
         aim_cp rcps_arr[16];
         aim_cp_search_report rcp_rep;
         aim_atom_result ratoms[4];
@@ -651,14 +651,14 @@ int main(void)
                   rcp_rep.counts_nbrc[1] == snap_hehp.cp_rep.counts_nbrc[1] &&
                   rcp_rep.euler == snap_hehp.cp_rep.euler,
               "reimp_h5 topology parity");
-        CHECK(aim_h5_read_basins(reimp_h5, &rnat, &rhiqa, 4, ratoms, rerrs) == AIM_OK &&
-                  rnat == snap_hehp.n_atoms && rhiqa == 1 &&
+        CHECK(aim_h5_read_basins(reimp_h5, &rnat, &rhbie, 4, ratoms, rerrs) == AIM_OK &&
+                  rnat == snap_hehp.n_atoms && rhbie == 1 &&
                   fabs(ratoms[0].N - snap_hehp.atoms[0].N) < 1e-13 &&
                   fabs(ratoms[1].N - snap_hehp.atoms[1].N) < 1e-13 &&
                   fabs(ratoms[0].G - snap_hehp.atoms[0].G) < 1e-13 &&
-                  fabs(ratoms[0].E_IQA - snap_hehp.atoms[0].E_IQA) < 1e-13,
+                  fabs(ratoms[0].E_BIE - snap_hehp.atoms[0].E_BIE) < 1e-13,
               "reimp_h5 basins parity < 1e-13");
-        CHECK(aim_h5_read_iqa_matrix(reimp_h5, "e_intra", &ri_r, &ri_c, 4, re_intra) == AIM_OK &&
+        CHECK(aim_h5_read_bie_matrix(reimp_h5, "e_intra", &ri_r, &ri_c, 4, re_intra) == AIM_OK &&
                   ri_r == 2 && ri_c == 1 && fabs(re_intra[0] - snap_hehp.e_intra0) < 1e-13,
               "reimp_h5 e_intra parity < 1e-13");
         CHECK(aim_h5_read_traced_paths(reimp_h5, &rnp, &rnpts, 32, rpaths, 0, NULL, NULL, NULL) == AIM_OK &&
@@ -666,35 +666,35 @@ int main(void)
               "reimp_h5 traced_paths parity");
     }
 
-    /* 5. AIM_H5_IQA_AUTO fallback vs AIM_H5_IQA_ON strict refusal */
+    /* 5. AIM_H5_BIE_AUTO fallback vs AIM_H5_BIE_ON strict refusal */
     CHECK(write_unavail_pair_hehp_wfx(wfx_unavail), "write_unavail_pair_hehp_wfx");
     CHECK(aim_wfx_to_h5(wfx_unavail, unavail_h5) == AIM_OK, "wfx_to_h5 unavail pair");
-    CHECK(aim_h5_run_project(ctx, unavail_h5, AIM_H5_IQA_ON, 0, &ncps, &nat) == AIM_ERR_UNSUPPORTED,
-          "AIM_H5_IQA_ON returns AIM_ERR_UNSUPPORTED");
-    CHECK(aim_h5_run_project(ctx, unavail_h5, AIM_H5_IQA_AUTO, 0, &ncps, &nat) == AIM_OK &&
+    CHECK(aim_h5_run_project(ctx, unavail_h5, AIM_H5_BIE_ON, 0, &ncps, &nat) == AIM_ERR_UNSUPPORTED,
+          "AIM_H5_BIE_ON returns AIM_ERR_UNSUPPORTED");
+    CHECK(aim_h5_run_project(ctx, unavail_h5, AIM_H5_BIE_AUTO, 0, &ncps, &nat) == AIM_OK &&
               ncps > 0 && nat == 2,
-          "AIM_H5_IQA_AUTO succeeds cleanly");
+          "AIM_H5_BIE_AUTO succeeds cleanly");
     {
-        int32_t u_nat = 0, u_iqa = 1;
-        CHECK(aim_h5_read_basins(unavail_h5, &u_nat, &u_iqa, 0, NULL, NULL) == AIM_OK &&
-                  u_nat == 2 && u_iqa == 0,
-              "AIM_H5_IQA_AUTO records has_iqa == 0");
+        int32_t u_nat = 0, u_bie = 1;
+        CHECK(aim_h5_read_basins(unavail_h5, &u_nat, &u_bie, 0, NULL, NULL) == AIM_OK &&
+                  u_nat == 2 && u_bie == 0,
+              "AIM_H5_BIE_AUTO records has_bie == 0");
     }
 
     /* Missing attractors and zero-charge centers do not have basin panels. */
     CHECK(write_unassigned_centers_wfx(wfx_unassigned), "write_unassigned_centers_wfx");
     CHECK(aim_wfx_to_h5(wfx_unassigned, unassigned_h5) == AIM_OK,
           "wfx_to_h5 unassigned centers");
-    CHECK(aim_h5_run_project(ctx, unassigned_h5, AIM_H5_IQA_OFF, 0, &ncps, &nat) == AIM_ERR_CONVERGE &&
+    CHECK(aim_h5_run_project(ctx, unassigned_h5, AIM_H5_BIE_OFF, 0, &ncps, &nat) == AIM_ERR_CONVERGE &&
               ncps == 1 && nat == 3,
           "unassigned positive nucleus remains a project convergence warning");
     {
-        int32_t unassigned_nat = 0, unassigned_iqa = 1;
+        int32_t unassigned_nat = 0, unassigned_bie = 1;
         aim_atom_result unassigned_atoms[3];
         aim_basin_error unassigned_errors[3];
-        CHECK(aim_h5_read_basins(unassigned_h5, &unassigned_nat, &unassigned_iqa, 3,
+        CHECK(aim_h5_read_basins(unassigned_h5, &unassigned_nat, &unassigned_bie, 3,
                                  unassigned_atoms, unassigned_errors) == AIM_OK &&
-                  unassigned_nat == 3 && unassigned_iqa == 0 &&
+                  unassigned_nat == 3 && unassigned_bie == 0 &&
                   fabs(unassigned_atoms[0].N - 2.0) < 1e-8 &&
                   fabs(unassigned_atoms[1].N) < 1e-12 &&
                   fabs(unassigned_atoms[2].N) < 1e-12 &&
@@ -703,14 +703,14 @@ int main(void)
               "non-basin center rows do not inherit a basin integration failure");
         const int64_t base_points = unassigned_errors[0].n_points;
         aim_h5_project_options scaled_options = {0};
-        scaled_options.compute_iqa = AIM_H5_IQA_OFF;
+        scaled_options.compute_bie = AIM_H5_BIE_OFF;
         scaled_options.scale_factor = 1.5;
         CHECK(aim_h5_run_project_ext(ctx, unassigned_h5, &scaled_options, &ncps, &nat) == AIM_ERR_CONVERGE &&
                   ncps == 1 && nat == 3,
               "scaled Becke refinement preserves the topology warning");
-        CHECK(aim_h5_read_basins(unassigned_h5, &unassigned_nat, &unassigned_iqa, 3,
+        CHECK(aim_h5_read_basins(unassigned_h5, &unassigned_nat, &unassigned_bie, 3,
                                  unassigned_atoms, unassigned_errors) == AIM_OK &&
-                  unassigned_nat == 3 && unassigned_iqa == 0 && base_points > 0 &&
+                  unassigned_nat == 3 && unassigned_bie == 0 && base_points > 0 &&
                   unassigned_errors[0].n_points > base_points &&
                   unassigned_errors[1].n_unconverged_panels == 0 &&
                   unassigned_errors[2].n_unconverged_panels == 0,
@@ -723,8 +723,8 @@ int main(void)
         const char *h5_z4c  = "test_h5wf_zero4c.h5";
         const char *wfx_ecp = "test_h5wf_ecp_hollow.wfx";
         const char *h5_ecp  = "test_h5wf_ecp_hollow.h5";
-        int32_t z_ncps = -1, z_nat = 0, zb_nat = 0, zb_iqa = 0;
-        int32_t e_ncps = -1, e_nat = 0, eb_nat = 0, eb_iqa = 1;
+        int32_t z_ncps = -1, z_nat = 0, zb_nat = 0, zb_bie = 0;
+        int32_t e_ncps = -1, e_nat = 0, eb_nat = 0, eb_bie = 1;
         aim_atom_result zatoms[2], eatoms[2];
         aim_basin_error zerrs[2], eerrs[2];
 
@@ -738,13 +738,13 @@ int main(void)
         int32_t graph_cps = -1, graph_bonds = -1;
         CHECK(aim_h5_read_molecular_graph(h5_z4c, &graph_cps, &graph_bonds, 0, NULL, NULL) == AIM_OK &&
                   graph_cps == 0 && graph_bonds == 0, "zero-electron 4c graph records zero edges");
-        CHECK(aim_h5_run_project(ctx, h5_z4c, AIM_H5_IQA_AUTO, 0, &z_ncps, &z_nat) == AIM_OK &&
+        CHECK(aim_h5_run_project(ctx, h5_z4c, AIM_H5_BIE_AUTO, 0, &z_ncps, &z_nat) == AIM_OK &&
                   z_ncps == 0 && z_nat == 2,
               "zero-electron 4c project run succeeds cleanly");
-        CHECK(aim_h5_read_basins(h5_z4c, &zb_nat, &zb_iqa, 2, zatoms, zerrs) == AIM_OK &&
-                  zb_nat == 2 && zb_iqa == 1 &&
+        CHECK(aim_h5_read_basins(h5_z4c, &zb_nat, &zb_bie, 2, zatoms, zerrs) == AIM_OK &&
+                  zb_nat == 2 && zb_bie == 1 &&
                   fabs(zatoms[0].N) < 1e-14 && fabs(zatoms[1].N) < 1e-14 &&
-                  fabs((zatoms[0].E_IQA + zatoms[1].E_IQA) - (1.0 / 1.4)) < 1e-10,
+                  fabs((zatoms[0].E_BIE + zatoms[1].E_BIE) - (1.0 / 1.4)) < 1e-10,
               "zero-electron 4c basins preserve exact nuclear V_nn");
 
         CHECK(write_ecp_hollow_core_wfx(wfx_ecp), "write_ecp_hollow_core_wfx");
@@ -760,8 +760,8 @@ int main(void)
                       (AIM_CPS_DEGENERATE_POINTS | AIM_CPS_BELOW_FLOOR_ZEROS) &&
                   (ecp_rep.status_flags & AIM_CPS_LOCAL_TEST_FAILED) == 0,
               "hollow-core ECP topology records the degeneracy without a false local-test failure");
-        CHECK(aim_h5_read_basins(h5_ecp, &eb_nat, &eb_iqa, 2, eatoms, eerrs) == AIM_OK &&
-                  eb_nat == 2 && eb_iqa == 0 &&
+        CHECK(aim_h5_read_basins(h5_ecp, &eb_nat, &eb_bie, 2, eatoms, eerrs) == AIM_OK &&
+                  eb_nat == 2 && eb_bie == 0 &&
                   eerrs[0].n_unconverged_panels == 0 && eerrs[1].n_unconverged_panels == 0 &&
                   fabs((eatoms[0].N + eatoms[1].N) - 8.0) < 2e-3,
               "hollow-core ECP retains full-electron basin estimates with no unconverged panels");
@@ -780,16 +780,16 @@ int main(void)
         CHECK(aim_wfx_to_h5(wfx_spinor, h5_spinor) == AIM_OK, "wfx_to_h5 normalized 4c spinor fixture");
         CHECK(scale_4c_h5_spinors(h5_spinor, 0.5), "scale both 4c spinor components");
         aim_h5_project_options spinor_options = {0};
-        spinor_options.compute_iqa = AIM_H5_IQA_OFF;
+        spinor_options.compute_bie = AIM_H5_BIE_OFF;
         int32_t spinor_ncps = 0, spinor_nat = 0;
         CHECK(aim_h5_run_project_ext(ctx, h5_spinor, &spinor_options, &spinor_ncps, &spinor_nat) ==
                   AIM_ERR_CONVERGE && spinor_ncps > 0 && spinor_nat > 0,
               "4c project reports electron-count closure failure for under-normalized spinors");
-        int32_t spinor_rows = 0, spinor_iqa = 1;
+        int32_t spinor_rows = 0, spinor_bie = 1;
         aim_atom_result spinor_atoms[64];
         aim_basin_error spinor_errors[64];
-        CHECK(aim_h5_read_basins(h5_spinor, &spinor_rows, &spinor_iqa, 64,
-                                 spinor_atoms, spinor_errors) == AIM_OK && spinor_rows > 0 && spinor_iqa == 0,
+        CHECK(aim_h5_read_basins(h5_spinor, &spinor_rows, &spinor_bie, 64,
+                                 spinor_atoms, spinor_errors) == AIM_OK && spinor_rows > 0 && spinor_bie == 0,
               "4c population closure failure preserves the unscaled basin results");
         double spinor_sum_N = 0.0;
         for (int32_t i = 0; i < spinor_rows; ++i) spinor_sum_N += spinor_atoms[i].N;
@@ -820,6 +820,6 @@ int main(void)
     (void)remove(unassigned_h5);
     aim_ctx_destroy(ctx);
 
-    printf("PASS: test_h5_workflows (standalone .h5/.aimh5 + multi-molecule bundle + WFX<->H5 AIM round-trip + IQA_AUTO).\n");
+    printf("PASS: test_h5_workflows (standalone .h5/.aimh5 + multi-molecule bundle + WFX<->H5 AIM round-trip + BIE_AUTO).\n");
     return 0;
 }

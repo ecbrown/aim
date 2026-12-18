@@ -323,6 +323,10 @@ AIM_INTERNAL int aim_wfx_is_complete(const char *buf)
         "Kramers State Specific Spinor 1-RDMs", "Kramers State Specific Active 2-RDMs",
         "Active Spinor Map", "AIM Pair Density Unavailable", "AIM Exchange-Correlation Functional",
         "AIM Results Summary", "AIM Critical Points", "AIM Atomic Basins",
+        "AIM BIE", "AIM BIE e_intra", "AIM BIE e_inter_matrix", "AIM BIE v_coul_matrix",
+        "AIM BIE v_xc_matrix", "AIM BIE v_gaunt_matrix", "AIM BIE v_breit_retard_matrix",
+        "AIM BIE v_nuc_rep_matrix", "AIM BIE 4c Delta AB", "AIM BIE 4c Atoms", "AIM BIE 4c Report",
+        /* pre-0.0.2 spelling of the same blocks (one-way legacy read) */
         "AIM IQA", "AIM IQA e_intra", "AIM IQA e_inter_matrix", "AIM IQA v_coul_matrix",
         "AIM IQA v_xc_matrix", "AIM IQA v_gaunt_matrix", "AIM IQA v_breit_retard_matrix",
         "AIM IQA v_nuc_rep_matrix", "AIM IQA 4c Delta AB", "AIM IQA 4c Atoms", "AIM IQA 4c Report",

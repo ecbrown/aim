@@ -220,15 +220,15 @@ static int test_periodic_cosines(const char *path, const double cell[9])
     if (d >= 0) H5Dclose(d);
     if (f >= 0) H5Fclose(f);
     ok = ok && set_periodic_reference_count(path, 4.0 * cell[0] * cell[4] * cell[8], 1);
-    int32_t n = 0, basins = 0, iqa = 0;
+    int32_t n = 0, basins = 0, bie = 0;
     aim_cp_search_report rep;
     aim_cp cp[8];
     aim_atom_result atom;
-    if (!ok || aim_h5_run_project(NULL, path, AIM_H5_IQA_OFF, 0, &n, &basins) != AIM_ERR_CONVERGE ||
+    if (!ok || aim_h5_run_project(NULL, path, AIM_H5_BIE_OFF, 0, &n, &basins) != AIM_ERR_CONVERGE ||
         n != 8 || basins != 1 || aim_h5_read_topology(path, &n, 8, cp, &rep) != AIM_OK ||
         rep.status_flags != 0 || rep.euler != 0 || rep.counts_nbrc[0] != 1 || rep.counts_nbrc[1] != 3 ||
         rep.counts_nbrc[2] != 3 || rep.counts_nbrc[3] != 1 ||
-        aim_h5_read_basins(path, &basins, &iqa, 1, &atom, NULL) != AIM_OK ||
+        aim_h5_read_basins(path, &basins, &bie, 1, &atom, NULL) != AIM_OK ||
         fabs(atom.N - 4.0 * cell[0] * cell[4] * cell[8]) > 1e-9 ||
         fabs(atom.nuclear_charge - 2.0) > 1e-12) return 0;
     for (int i = 0; i < 8; ++i) {
@@ -272,18 +272,18 @@ static int test_periodic_degenerate(const char *path, const double cell[9])
     enum { N = 16 };
     double samples[N * N * N];
     const double angle = 2.0 * acos(-1.0) / N;
-    /* Seed an older, internally consistent basin/IQA result so the zero-
+    /* Seed an older, internally consistent basin/BIE result so the zero-
      * attractor rerun below proves stale partition data is removed. */
-    int32_t old_n_basins = 0, old_has_iqa = 0;
+    int32_t old_n_basins = 0, old_has_bie = 0;
     aim_atom_result old_atom;
-    if (aim_h5_read_basins(path, &old_n_basins, &old_has_iqa, 1, &old_atom, NULL) != AIM_OK ||
+    if (aim_h5_read_basins(path, &old_n_basins, &old_has_bie, 1, &old_atom, NULL) != AIM_OK ||
         old_n_basins != 1 || aim_h5_write_basins(path, 1, &old_atom, NULL, 1) != AIM_OK) return 0;
     const double old_e_intra[1] = {0.5};
-    aim_h5_iqa_data old_iqa;
-    memset(&old_iqa, 0, sizeof(old_iqa));
-    old_iqa.n_atoms = 1;
-    old_iqa.e_intra = old_e_intra;
-    if (aim_h5_write_iqa(path, &old_iqa) != AIM_OK) return 0;
+    aim_h5_bie_data old_bie;
+    memset(&old_bie, 0, sizeof(old_bie));
+    old_bie.n_atoms = 1;
+    old_bie.e_intra = old_e_intra;
+    if (aim_h5_write_bie(path, &old_bie) != AIM_OK) return 0;
 
     for (int x = 0; x < N; ++x)
         for (int y = 0; y < N; ++y)
@@ -297,30 +297,30 @@ static int test_periodic_degenerate(const char *path, const double cell[9])
     ok = ok && set_periodic_reference_count(path, 4.0 * cell[0] * cell[4] * cell[8], 1);
     int32_t n = -1, basins = -1, n_degenerate = 0, status_flags = 0;
     aim_cp_search_report rep;
-    if (!ok || aim_h5_run_project(NULL, path, AIM_H5_IQA_OFF, 0, &n, &basins) != AIM_ERR_CONVERGE ||
+    if (!ok || aim_h5_run_project(NULL, path, AIM_H5_BIE_OFF, 0, &n, &basins) != AIM_ERR_CONVERGE ||
         n != 0 || basins != 0 || aim_h5_read_topology(path, &n, 0, NULL, &rep) != AIM_OK ||
         rep.n_degenerate <= 0 || (rep.status_flags & AIM_CPS_DEGENERATE_POINTS) == 0 || rep.euler != 0)
         return 0;
-    int32_t cleared_basins = -1, cleared_iqa = -1, iqa_rows = -1, iqa_cols = -1;
-    if (aim_h5_read_basins(path, &cleared_basins, &cleared_iqa, 0, NULL, NULL) != AIM_ERR_UNSUPPORTED ||
-        cleared_basins != 0 || cleared_iqa != 0 ||
-        aim_h5_read_iqa_matrix(path, "e_intra", &iqa_rows, &iqa_cols, 0, NULL) != AIM_ERR_UNSUPPORTED)
+    int32_t cleared_basins = -1, cleared_bie = -1, bie_rows = -1, bie_cols = -1;
+    if (aim_h5_read_basins(path, &cleared_basins, &cleared_bie, 0, NULL, NULL) != AIM_ERR_UNSUPPORTED ||
+        cleared_basins != 0 || cleared_bie != 0 ||
+        aim_h5_read_bie_matrix(path, "e_intra", &bie_rows, &bie_cols, 0, NULL) != AIM_ERR_UNSUPPORTED)
         return 0;
     hid_t file = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);
     hid_t aim = file >= 0 ? H5Gopen2(file, "aim", H5P_DEFAULT) : -1;
     hid_t topology = file >= 0 ? H5Gopen2(file, "aim/topology", H5P_DEFAULT) : -1;
     int report_ok = topology >= 0 && read_i32_scalar(topology, "n_degenerate", &n_degenerate) &&
                     read_i32_scalar(topology, "status_flags", &status_flags);
-    int32_t has_topology = 0, has_basins = -1, has_iqa_flag = -1;
+    int32_t has_topology = 0, has_basins = -1, has_bie_flag = -1;
     char status[96] = {0};
     int invalidation_ok = aim >= 0 &&
         read_i32_scalar(aim, "has_topology", &has_topology) &&
         read_i32_scalar(aim, "has_basins", &has_basins) &&
-        read_i32_scalar(aim, "has_iqa", &has_iqa_flag) &&
+        read_i32_scalar(aim, "has_bie", &has_bie_flag) &&
         read_string_scalar(aim, "status", status, sizeof(status)) &&
-        has_topology == 1 && has_basins == 0 && has_iqa_flag == 0 &&
+        has_topology == 1 && has_basins == 0 && has_bie_flag == 0 &&
         H5Lexists(aim, "basins", H5P_DEFAULT) == 0 &&
-        H5Lexists(aim, "iqa", H5P_DEFAULT) == 0 &&
+        H5Lexists(aim, "bie", H5P_DEFAULT) == 0 &&
         strcmp(status, "completed_with_warning") == 0;
     hid_t coord_dset = topology >= 0
         ? H5Dopen2(topology, "degenerate_critical_points_xyz_bohr", H5P_DEFAULT) : -1;
@@ -374,12 +374,12 @@ static int test_periodic_pseudo_charges(
     const double valence[2] = {0.75, 0.50};
     ok = ok && set_pseudo_charge_metadata(path, ambiguous ? 2u : 1u, valence, paw_core_restored);
 
-    int32_t n_cps = 0, n_basins = 0, n_iqa = 0;
+    int32_t n_cps = 0, n_basins = 0, n_bie = 0;
     aim_atom_result basin;
-    int32_t rc = ok ? aim_h5_run_project(NULL, path, AIM_H5_IQA_OFF, 0, &n_cps, &n_basins) : AIM_ERR_IO;
+    int32_t rc = ok ? aim_h5_run_project(NULL, path, AIM_H5_BIE_OFF, 0, &n_cps, &n_basins) : AIM_ERR_IO;
     if (rc != AIM_ERR_CONVERGE ||
         n_cps != 8 || n_basins != 1 ||
-        aim_h5_read_basins(path, &n_basins, &n_iqa, 1, &basin, NULL) != AIM_OK ||
+        aim_h5_read_basins(path, &n_basins, &n_bie, 1, &basin, NULL) != AIM_OK ||
         !isfinite(basin.N)) return 0;
 
     file = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);

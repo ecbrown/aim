@@ -192,7 +192,7 @@ AIM_API int32_t aim_wfn_set_1e_exact_cumulant(aim_wfn *wfn);
  * non-orthonormal orbitals, unreadable pair data in the file) refuses this call as well. A refused call leaves a
  * handle with an exact 2-RDM unchanged. aim_wfn_set_1e_exact_cumulant refuses more than one electron.
  * aim_wfn_set_cumulant_modes is taken at the caller's word; with n_modes = 0 it asks for Hartree only.
- * While a handle is unavailable, aim_wfn_xc_info reports AIM_XC_UNAVAILABLE and every IQA request returns
+ * While a handle is unavailable, aim_wfn_xc_info reports AIM_XC_UNAVAILABLE and every BIE request returns
  * AIM_ERR_UNSUPPORTED; explicit aim_wfn_set_cumulant_modes or aim_wfn_set_active_2rdm supply a pair density.
  * A handle from aim_wfn_create_gto with more than one electron carries no cumulant (AIM_XC_NONE, Hartree only)
  * until one is set. */
@@ -248,13 +248,13 @@ AIM_API int32_t aim_wfn_get_spin_1rdm(
  * <Active 2-RDMs> section with values missing, non-finite or inconsistent is such a case.
  * A <2RDM Block> is used only with the unrelaxed (CI_UNRELAXED) 1-RDM of the same state ordinal. When the selected
  * 1-RDM is ZVEC_RELAXED (a plain load prefers it), or the ordinals differ, the file's pair density is not used: the
- * load succeeds, the handle is AIM_XC_UNAVAILABLE (aim_wfn_xc_info), and IQA requests return
+ * load succeeds, the handle is AIM_XC_UNAVAILABLE (aim_wfn_xc_info), and BIE requests return
  * AIM_ERR_UNSUPPORTED, while the density, its derivatives and the basins stay available.
  * Incomplete one-particle data are refused with AIM_ERR_PARSE: a block with too few or too many or non-finite
  * values, a block opened and not closed, a .wfn without END DATA, an extended .wfx without <End of WFX File>, or a
  * handle whose electron count differs from <Number of Electrons> by more than 1e-3. A file without the optional
  * markers that is cut exactly between blocks cannot be recognised. In spin-free X2C files the orbitals give the
- * determinant and its exchange, but G and E_IQA use non-relativistic operators: E_IQA is not the source energy.
+ * determinant and its exchange, but G and E_BIE use non-relativistic operators: E_BIE is not the source energy.
  * Known limits: a self-consistent .wfx that stores a density as non-orthonormal rows (for instance a picture-change
  * corrected density) is refused with AIM_ERR_PARSE, because the electron count is compared with the sum of the row
  * occupations. In a .wfn the mark of an unavailable pair density is the line after END DATA: a file cut there, or
@@ -361,7 +361,7 @@ AIM_API int32_t aim_wfn_get_wfx_state_identity(
  * case-sensitive token in that block. There is no implicit first-block or occupation-only selection. The handle
  * retains that identity; source root/symmetry are reported only when the WFX contains matching COSCI provenance.
  * The direct field API provides rho and analytic Cartesian derivatives through order two. It does not supply the
- * relativistic kinetic operator, G/K, exchange, IQA energy, or source-solver energy. */
+ * relativistic kinetic operator, G/K, exchange, BIE energy, or source-solver energy. */
 AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_state(
     const char *wfx_path, int32_t wfx_state, const char *density_kind, int32_t *status_out);
 /* Load a 4c density while selecting its matching active 2-RDM independently. wfx_state is positive

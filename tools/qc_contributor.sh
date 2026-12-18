@@ -129,7 +129,7 @@ if [ "${action}" = replay ]; then
     cmake -E sha256sum "${export_copy}" > "${receipt}/input.sha256"
     run_logged "${receipt}/input-inspect.log" "${aim_cli}" inspect "${export_copy}"
     run_logged "${receipt}/analysis.log" "${aim_cli}" run "${export_copy}" --cpus "${threads}" \
-        --iqa auto --aimh5 "${receipt}/result.aimh5" --json "${receipt}/result.json"
+        --bie auto --aimh5 "${receipt}/result.aimh5" --json "${receipt}/result.json"
     run_logged "${receipt}/result-audit.log" "${aim_cli}" verify --audit "${receipt}/result.aimh5"
     printf 'AIM analysis and audit complete. See %s/result.json\n' "${receipt}"
     exit 0

@@ -715,9 +715,9 @@ static int32_t aim_wfx_4c_parse_spinor_count(const char *buf, int32_t *n_spinors
 AIM_INTERNAL uint32_t aim_wfx_4c_operator(const char *h)
 {
     if (!h) return 0u;
-    if (!strcmp(h, "4C-DC") || !strcmp(h, "4C_DC") || !strcmp(h, "DIRAC-COULOMB")) return AIM_4C_IQA_COULOMB;
-    if (!strcmp(h, "4C-DCG") || !strcmp(h, "4C_DCG") || !strcmp(h, "DIRAC-COULOMB-GAUNT")) return AIM_4C_IQA_GAUNT;
-    if (!strcmp(h, "4C-DCB") || !strcmp(h, "4C_DCB") || !strcmp(h, "DIRAC-COULOMB-BREIT")) return AIM_4C_IQA_BREIT;
+    if (!strcmp(h, "4C-DC") || !strcmp(h, "4C_DC") || !strcmp(h, "DIRAC-COULOMB")) return AIM_4C_BIE_COULOMB;
+    if (!strcmp(h, "4C-DCG") || !strcmp(h, "4C_DCG") || !strcmp(h, "DIRAC-COULOMB-GAUNT")) return AIM_4C_BIE_GAUNT;
+    if (!strcmp(h, "4C-DCB") || !strcmp(h, "4C_DCB") || !strcmp(h, "DIRAC-COULOMB-BREIT")) return AIM_4C_BIE_BREIT;
     return 0u;
 }
 #endif

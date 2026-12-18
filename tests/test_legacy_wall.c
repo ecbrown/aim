@@ -38,7 +38,7 @@ int main(void)
         return 1;
     }
 
-    /* Compact 3-AO stretched polar LiH GTO (3 AOs -> ~1000x faster IQA cubature, non-equilibrium so 2G+V != 0) */
+    /* Compact 3-AO stretched polar LiH GTO (3 AOs -> ~1000x faster BIE cubature, non-equilibrium so 2G+V != 0) */
     const double z_lih[2] = {3.0, 1.0};
     const double xyz_lih[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 3.6};
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
@@ -88,31 +88,31 @@ int main(void)
                 "legacy bader reconciliation succeeds with explicit opt-in")) {
         return 1;
     }
-    double sum_virial_def = 0.0, sum_iqa = 0.0, sum_vir = 0.0;
+    double sum_virial_def = 0.0, sum_bie = 0.0, sum_vir = 0.0;
     for (int a = 0; a < 2; ++a) {
         if (!expect(isfinite(bad[a].reconciliation_residual) && bad[a].reconciliation_residual < 1e-12,
                     "Bader virial reconciliation identity exact")) {
             return 1;
         }
         sum_virial_def += bad[a].virial_defect;
-        sum_iqa += bad[a].E_iqa_canonical;
+        sum_bie += bad[a].E_bie_canonical;
         sum_vir += bad[a].E_virial_assumed;
     }
-    if (!expect(fabs((sum_iqa - sum_vir) - sum_virial_def) < 1e-12,
-                "molecular stretched virial defect sum matches E_IQA - (-G)")) {
+    if (!expect(fabs((sum_bie - sum_vir) - sum_virial_def) < 1e-12,
+                "molecular stretched virial defect sum matches E_BIE - (-G)")) {
         return 1;
     }
 
     /* Oviedo pairwise IQA reconciliation (molecular sum parity) */
-    const double e_intra[2] = {atoms[0].E_IQA - 0.12, atoms[1].E_IQA + 0.08};
+    const double e_intra[2] = {atoms[0].E_BIE - 0.12, atoms[1].E_BIE + 0.08};
     const double e_inter[4] = {0.0, 0.04, 0.04, 0.0};
     aim_legacy_oviedo_reconcile ov[2];
     if (!expect(aim_legacy_reconcile_oviedo(1, 2, atoms, e_intra, e_inter, ov) == AIM_OK,
                 "legacy oviedo reconciliation")) {
         return 1;
     }
-    if (!expect(fabs((ov[0].E_eff_oviedo + ov[1].E_eff_oviedo) - sum_iqa) < 1e-12,
-                "Oviedo half-sum molecular total matches canonical IQA")) {
+    if (!expect(fabs((ov[0].E_eff_oviedo + ov[1].E_eff_oviedo) - sum_bie) < 1e-12,
+                "Oviedo half-sum molecular total matches canonical BIE")) {
         return 1;
     }
 
@@ -155,7 +155,7 @@ int main(void)
         aim_atom_result rd[2];
         int32_t nr = 0, hi = 0;
         if (!expect(aim_h5_read_basins(h5p, &nr, &hi, 2, rd, NULL) == AIM_OK && nr == 2 &&
-                    fabs(rd[0].E_IQA - atoms[0].E_IQA) < 1e-12, "read canonical basins")) {
+                    fabs(rd[0].E_BIE - atoms[0].E_BIE) < 1e-12, "read canonical basins")) {
             aim_wfn_destroy(wfn); aim_ctx_destroy(ctx);
             return 1;
         }

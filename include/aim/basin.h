@@ -1,5 +1,5 @@
 /*
- * aim/basin.h — Adaptive ray/BK-flow basin integrators, Zero-ODE IAS & 3D/4c IQA
+ * aim/basin.h — Adaptive ray/BK-flow basin integrators, Zero-ODE IAS & 3D/4c BIE
  *
  * Part of the libaim public API (umbrella header: aim.h).
  * Copyright (C) 2026 Eric Brown
@@ -17,7 +17,7 @@ extern "C" {
 
 /* One ray of the basin of a listed attractor of a density source (for the four-component J^0 field, the source of
  * aim_wfx_4c_density_as_source), integrated per steradian from the attractor target: out11 = {N, dx, dy, dz, volume,
- * NaN, NaN, NaN, radial error of N, NaN, NaN}. The source gives the density only, so G, K and V_IQA, which need a
+ * NaN, NaN, NaN, radial error of N, NaN, NaN}. The source gives the density only, so G, K and V_BIE, which need a
  * wavefunction, are NaN. The attractors are the points that the caller lists (usually the nuclei or the maxima of
  * aim_search_critical_points_source), n_attractors of them, xyz in bohr; each is given a capture radius of 0.12 of the
  * distance to the nearest other one, between 0.008 and 0.04 bohr. A context with a guide
@@ -38,7 +38,7 @@ AIM_API int32_t aim_ray_basin_source(
  * 7. Analytical Boys-Hermite / McMurchie-Davidson 3D Punctured-Maxwell Fields
  * ------------------------------------------------------------------------- */
 /* Returns AIM_OK; AIM_ERR_ARG, with nothing written, for a NULL wfn, n_pts below 0 or NULL xyz_pts with points to
- * evaluate; AIM_ERR_UNSUPPORTED when u_iqa_A_out is asked of a handle whose pair density is unavailable;
+ * evaluate; AIM_ERR_UNSUPPORTED when u_bie_A_out is asked of a handle whose pair density is unavailable;
  * AIM_ERR_NOMEM when a worker could not allocate its scratch, or when the n_pts bytes that record this could not be
  * had: the outputs of the points of a worker that failed are then not written, and the others are. */
 AIM_API int32_t aim_eval_maxwell_fields_batch(
@@ -51,10 +51,10 @@ AIM_API int32_t aim_eval_maxwell_fields_batch(
     double *E_tot_out,
     double *phi_e_out,
     double *E_e_out,
-    double *u_iqa_A_out);
+    double *u_bie_A_out);
 
 /* -------------------------------------------------------------------------
- * 8. Symmetry-Projected & C1 Zero-Flux Basin + 3D Punctured-Maxwell IQA
+ * 8. Symmetry-Projected & C1 Zero-Flux Basin + 3D Punctured-Maxwell BIE
  * ------------------------------------------------------------------------- */
 /* The whole-molecule entry points of this section (aim_integrate_basins, _sym, _flat, _tol, _zero_ode and
  * _zero_ode_flat) partition space among one attractor per nucleus. They return AIM_ERR_CONVERGE, with every output
@@ -76,7 +76,7 @@ AIM_API int32_t aim_eval_maxwell_fields_batch(
 AIM_API int32_t aim_integrate_basins_sym(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     int32_t sym_mode,          /* AIM_SYM_MAXIMAL or AIM_SYM_C1 */
     int32_t unfold_full_orbit,
     aim_atom_result *atoms_out,
@@ -87,7 +87,7 @@ AIM_API int32_t aim_integrate_basins_sym(
 AIM_API int32_t aim_integrate_basins(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_atom_result *atoms_out,
     double *delta_pair_out,
     double *summary_out);
@@ -95,7 +95,7 @@ AIM_API int32_t aim_integrate_basins(
 AIM_API int32_t aim_integrate_basins_flat(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     double *atoms_flat_out,
     double *summary_out4);
 
@@ -118,7 +118,7 @@ typedef struct aim_basin_error {
  * n_unconverged_panels with converged 0. A segment or gap between probes can still be missed, and so can a
  * change of surfaces narrower than the meridian scan and the quadrature nodes. Further limits:
  *  - Radial panels accepted at the bisection limit are counted in n_unconverged_panels; converged = 1 then still says
- *    that the summed radial estimates meet tol_N (with compute_iqa tol_E) and, for int (K - G), 20 times
+ *    that the summed radial estimates meet tol_N (with compute_bie tol_E) and, for int (K - G), 20 times
  *    min(tol_N, 1e-5) hartree (20 tol_L in aim_integrate_basins_tol). The angular rule holds its own estimate for
  *    L = K - G to the same bound. The volume has no error control and converges more slowly than the population.
  *  - A single ray near tangency to an interatomic surface has been seen wrong by up to 4e-4 electron per steradian.
@@ -129,7 +129,7 @@ typedef struct aim_basin_error {
 typedef struct aim_basin_report {
     double  radial_error_N;
     double  radial_error_L;
-    double  radial_error_E;       /* hartree, for G + V_IQA; 0 without compute_iqa */
+    double  radial_error_E;       /* hartree, for G + V_BIE; 0 without compute_bie */
     double  angular_error_N;      /* electrons */
     double  angular_error_E;      /* hartree */
     int64_t n_rays;
@@ -160,15 +160,15 @@ typedef struct aim_basin_report {
  * Where two nuclei of positive charge, or two listed attractors, are closer than 1 bohr, the lengths built into the
  * integrator (capture radii, probe steps, ascent steps) are taken in units of that distance.
  *
- * Legacy ray cubature: every segment of every ray from the nucleus that ascends to it. With compute_iqa ownership is followed
+ * Legacy ray cubature: every segment of every ray from the nucleus that ascends to it. With compute_bie ownership is followed
  * to 1e4 bohr and a ray still inside there runs to infinity; without it a ray still inside ends once it has left
  * every nucleus by 4 bohr and the density is negligible. The directions are
  * (theta, phi) about a pole towards a neighbouring atom. Each meridian is split at the polar angles where the set of
  * interatomic surfaces met by the ray changes (the ray integral has a square-root onset there) and integrated with
  * adaptive Gauss-Kronrod 7/15 panels; the meridians are integrated over phi with the same rule, adaptively, until
- * the angular estimates meet tol_N electrons and, with compute_iqa, tol_E hartree, or max_rays is reached (0: first
+ * the angular estimates meet tol_N electrons and, with compute_bie, tol_E hartree, or max_rays is reached (0: first
  * mesh only). The angular estimate is the difference |Kronrod - Gauss| in phi plus that of the meridians.
- * Atomic IQA energies cover all of space exactly once: the ascent follows grad ln(rho), which remains defined
+ * Atomic BIE energies cover all of space exactly once: the ascent follows grad ln(rho), which remains defined
  * where rho underflows. aim_integrate_basins and the explicit *_ray entries use adaptive cubature with
  * tol_N = 5e-5, tol_E = 3e-3 and max_rays = 400000 per atom (overridable via ctx/tol parameters).
  *
@@ -183,7 +183,7 @@ AIM_API int32_t aim_integrate_atom_adaptive(
     double tol_N,
     double tol_E,
     int64_t max_rays,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_atom_result *atom_out,
     aim_basin_report *report_out /* may be NULL */);
 
@@ -198,7 +198,7 @@ AIM_API int32_t aim_integrate_basins_sym_tol(
     double tol_N,
     double tol_E,
     int64_t max_rays,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     int32_t sym_mode,
     int32_t unfold_full_orbit,
     aim_atom_result *atoms_out,
@@ -222,7 +222,7 @@ AIM_API int32_t aim_integrate_attractor_basin(
     aim_atom_result *atom_out,
     aim_basin_report *report_out /* may be NULL */);
 
-/* The previous steepest-ascent ray cubature on one listed maximum, as aim_integrate_atom_adaptive without IQA, for
+/* The previous steepest-ascent ray cubature on one listed maximum, as aim_integrate_atom_adaptive without BIE, for
  * the basin of attractor target in a list of the maxima of the density given by the caller (from a critical-point
  * search): attractor_xyz[3 n_attractors]. The maxima need not belong to nuclei. The list must hold them all: an
  * ascent that reaches none is assigned to the nearest one; when it ends on a maximum of density 1e-8 or more that is
@@ -243,10 +243,10 @@ AIM_API int32_t aim_integrate_attractor_basin_ray(
     aim_atom_result *atom_out,
     aim_basin_report *report_out /* may be NULL */);
 
-/* As aim_integrate_attractor_basin_ray with optional unforced Punctured-Maxwell IQA
+/* As aim_integrate_attractor_basin_ray with optional unforced Punctured-Maxwell BIE
  * for both nuclear attractors and non-nuclear attractors (using punctured_atom_A = -1
  * on NNA basins whose nucleus index is absent). */
-AIM_API int32_t aim_integrate_attractor_basin_iqa(
+AIM_API int32_t aim_integrate_attractor_basin_bie(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     int32_t n_attractors,
@@ -255,7 +255,7 @@ AIM_API int32_t aim_integrate_attractor_basin_iqa(
     double tol_N,
     double tol_E,
     int64_t max_rays,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_atom_result *atom_out,
     aim_basin_report *report_out /* may be NULL */);
 
@@ -414,15 +414,15 @@ AIM_API int32_t aim_integrate_density_basins_ray(
     aim_density_basins_report *report);
 
 /* Whole-molecule critical-point-ordered attractor ray integration including optional
- * unforced Punctured-Maxwell IQA on both nuclear and non-nuclear (NNA) basins. */
-AIM_API int32_t aim_integrate_density_basins_iqa(
+ * unforced Punctured-Maxwell BIE on both nuclear and non-nuclear (NNA) basins. */
+AIM_API int32_t aim_integrate_density_basins_bie(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     const aim_cp_search_options *options,
     double tol_N,
     double tol_E,
     int64_t max_rays,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     int32_t max_basins,
     aim_atom_result *basins_out,
     aim_basin_report *reports_out,
@@ -600,7 +600,7 @@ AIM_API int32_t aim_integrate_density_basins_flat(
     double *summary_out14);
 
 /* One direction (unit vector dir3) from the nucleus of an atom, integrated over all of its in-basin segments, per
- * steradian: out11 = {N, dx, dy, dz, volume, G, K, V_IQA, radial error of N, of K - G, of G + V_IQA}. No flag says
+ * steradian: out11 = {N, dx, dy, dz, volume, G, K, V_BIE, radial error of N, of K - G, of G + V_BIE}. No flag says
  * that the segments of the ray were left unresolved. */
 AIM_API int32_t aim_ray_basin_integrals(
     const aim_wfn *wfn,
@@ -608,7 +608,7 @@ AIM_API int32_t aim_ray_basin_integrals(
     const double *dir3,
     double tol_N,
     double tol_E,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     double *out11);
 
 /* atom_out14 as one row of aim_integrate_basins_flat; report_out9: the members of aim_basin_report in order */
@@ -619,7 +619,7 @@ AIM_API int32_t aim_integrate_atom_adaptive_flat(
     double tol_N,
     double tol_E,
     int64_t max_rays,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     double *atom_out14,
     double *report_out9);
 
@@ -630,7 +630,7 @@ AIM_API int32_t aim_integrate_basins_tol(
     const aim_wfn *wfn,
     double tol_N,
     double tol_L,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_atom_result *atoms_out,
     aim_basin_error *errors_out);
 
@@ -706,25 +706,25 @@ AIM_API int32_t aim_wfx_4c_ias_current_flux(
     int32_t m_fourier,
     aim_4c_ias_flux_result *res_out);
 
-enum aim_4c_iqa_flags {
-    AIM_4C_IQA_COULOMB = 1u << 0,
-    AIM_4C_IQA_GAUNT   = 1u << 1,
-    AIM_4C_IQA_BREIT   = 1u << 2,
-    AIM_4C_IQA_AOM     = 1u << 3
+enum aim_4c_bie_flags {
+    AIM_4C_BIE_COULOMB = 1u << 0,
+    AIM_4C_BIE_GAUNT   = 1u << 1,
+    AIM_4C_BIE_BREIT   = 1u << 2,
+    AIM_4C_BIE_AOM     = 1u << 3
 };
 
-typedef struct aim_4c_iqa_options {
+typedef struct aim_4c_bie_options {
     uint32_t flags;
     int32_t  horizon_mode;
     int32_t  sym_mode;
     const aim_wfx_4c_density *guide;
     const aim_cp_search_options *cp_options;
     const aim_basin_flow_options *flow_options;
-} aim_4c_iqa_options;
+} aim_4c_bie_options;
 
 /* Independent analytic whole-molecule operator expectation in Hartree, including
- * nuclear repulsion. Select exactly one of AIM_4C_IQA_COULOMB (DC),
- * AIM_4C_IQA_GAUNT (DC plus Gaunt), or AIM_4C_IQA_BREIT (DC plus full Breit).
+ * nuclear repulsion. Select exactly one of AIM_4C_BIE_COULOMB (DC),
+ * AIM_4C_BIE_GAUNT (DC plus Gaunt), or AIM_4C_BIE_BREIT (DC plus full Breit).
  * The selected state must supply both spinor components and a pair density.
  * AIM_ERR_UNSUPPORTED means an analytic contraction is unavailable. */
 AIM_API int32_t aim_4c_mol_ref_energy(
@@ -744,7 +744,7 @@ AIM_API int32_t aim_4c_mol_ref_energy_native(
 AIM_API int32_t aim_4c_mol_ref_native_terms(
     aim_ctx *ctx, const aim_wfx_4c_density *density, double terms_out[4]);
 
-typedef struct aim_4c_atom_iqa {
+typedef struct aim_4c_atom_bie {
     int32_t atom_index;
     int32_t converged;
     double  nuclear_charge;
@@ -780,7 +780,7 @@ typedef struct aim_4c_atom_iqa {
      * dropped (SS|SS) integrals (DIRAC LVCORR: q_A q_B / R_AB of small-component atomic
      * charges; a model term, not a density integral). E_native = T_dirac + V_ne_total +
      * V_nn_half + V_ee_native + V_ss_model_half. All are NAN when the native operator is
-     * unknown or unsupported (see aim_4c_iqa_report.native_status). */
+     * unknown or unsupported (see aim_4c_bie_report.native_status). */
     double  V_ee_coulomb_ll_hartree;
     double  V_ee_coulomb_ll_xc;
     double  V_ee_coulomb_ss_hartree;
@@ -789,9 +789,9 @@ typedef struct aim_4c_atom_iqa {
     double  V_ee_native;
     double  V_ss_model_half;
     double  E_native;
-} aim_4c_atom_iqa;
+} aim_4c_atom_bie;
 
-typedef struct aim_4c_iqa_report {
+typedef struct aim_4c_bie_report {
     int32_t xc_tier;
     int32_t n_atoms;
     int32_t n_basins;
@@ -855,34 +855,34 @@ typedef struct aim_4c_iqa_report {
     double  native_term_host[4];
     int32_t native_state_matches;       /* 1 host manifest describes the analysed state, 0 not, -1 no manifest */
     char    native_unevaluated[96];
-} aim_4c_iqa_report;
+} aim_4c_bie_report;
 
 /* Needs large and small spinor components. max_atoms must cover all nuclear
  * rows plus any non-nuclear attractors found, otherwise AIM_ERR_RANGE is
  * returned. A local integration failure returns AIM_ERR_CONVERGE with raw
  * populated rows and their convergence flags. */
-AIM_API int32_t aim_wfx_4c_iqa(
+AIM_API int32_t aim_wfx_4c_bie(
     aim_ctx *ctx,
     const aim_wfx_4c_density *density,
-    const aim_4c_iqa_options *options,
+    const aim_4c_bie_options *options,
     int32_t max_atoms,
-    aim_4c_atom_iqa *atoms_out,
+    aim_4c_atom_bie *atoms_out,
     double *delta_ab_out,
-    aim_4c_iqa_report *report_out);
+    aim_4c_bie_report *report_out);
 
 /* Compatibility basin entry point returning adaptive ray-integrated basins
  * without interatomic surface reconstruction artifacts. */
 AIM_API int32_t aim_integrate_basins_zero_ode(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_atom_result *atoms_out,
     double *summary_out4);
 
 AIM_API int32_t aim_integrate_basins_zero_ode_flat(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     double *atoms_flat_out,
     double *summary_out4);
 

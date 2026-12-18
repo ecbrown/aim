@@ -50,7 +50,7 @@ AIM_API void       aim_ctx_destroy(aim_ctx *ctx);
 
 /* Reentrant progress observation (silent by default when unset; invoked on the coordinating thread only). */
 typedef struct aim_progress_event {
-    const char *phase;       /* e.g. "topology", "approx", "paths", "graph", "basins", "iqa", "integrals" */
+    const char *phase;       /* e.g. "topology", "approx", "paths", "graph", "basins", "bie", "integrals" */
     const char *detail;      /* nullable human-readable status note */
     int32_t     phase_index; /* 1-based phase index when inside a multi-phase driver, or 0 */
     int32_t     phase_count; /* total phases in driver, or 0 */
@@ -63,7 +63,7 @@ typedef void (*aim_progress_fn)(const aim_progress_event *ev, void *user_data);
 
 AIM_API int32_t aim_ctx_set_progress(aim_ctx *ctx, aim_progress_fn fn, void *user_data);
 
-/* Three evaluation modes shared across topology, basin/IQA integration, scene & CLI drivers:
+/* Three evaluation modes shared across topology, basin/BIE integration, scene & CLI drivers:
  *   AIM_DF_MODE_POLISH (0): opt-in DF-guided mode (--df polish, or implicit when --df-* fit options
  *                           are supplied); seeds CPs and guides IAS/flow/cubature from Gaussian DF
  *                           while polishing every CP (Newton), every IAS/Zero-ODE boundary (exact

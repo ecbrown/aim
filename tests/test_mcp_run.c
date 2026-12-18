@@ -160,7 +160,7 @@ int main(void)
     n = snprintf(run_args, sizeof(run_args),
         "{\"input_path\":\"%s\",\"state_id\":42,\"density_kind\":\"PRIMARY_ORBITALS\","
         "\"out_aimh5\":\"%s\",\"receipt_json\":\"%s\",\"native_operator\":\"nonrelativistic_coulomb\","
-        "\"iqa\":\"auto\",\"integrals\":\"none\",\"threads\":1,"
+        "\"bie\":\"auto\",\"integrals\":\"none\",\"threads\":1,"
         "\"tol_molecular_hartree\":1e-10,\"tol_regional_hartree\":1e-6,\"tol_end_to_end_hartree\":1e-6}",
         fixture_path, out_path, receipt_path);
     if (n < 0 || (size_t)n >= sizeof(run_args)) return 2;

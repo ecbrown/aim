@@ -1,5 +1,5 @@
 /*
- * test_basins_h2o.c -- Basin integration of H2O (RHF/6-31G*, PySCF): adaptive IQA atoms sum to the SCF energy
+ * test_basins_h2o.c -- Basin integration of H2O (RHF/6-31G*, PySCF): adaptive BIE atoms sum to the SCF energy
  * within their error estimates, the populations hold to 1e-4 e, two thread counts agree bit for bit, and each O-H
  * bond point has bond paths that end on O and on that H.
  * Copyright (C) 2026 Eric Brown
@@ -17,7 +17,7 @@ int main(void)
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     aim_ctx *ctx_alt = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT_ALT);
 
-    /* 9d. Polyatomic H2O RHF/6-31G* (PySCF wfn, E_SCF = -76.0091080): the atomic IQA energies cover all of
+    /* 9d. Polyatomic H2O RHF/6-31G* (PySCF wfn, E_SCF = -76.0091080): the atomic BIE energies cover all of
      * space once. Sum against the SCF energy and the summed error estimates, per atom between two angular
      * levels, populations to 1e-4 e, and the first mesh bit for bit on two thread counts. */
     {
@@ -43,7 +43,7 @@ int main(void)
                     AIM_TEST_THREAD_COUNT);
             return 1;
         }
-        double sum_N = a1[0].N + 2.0 * a1[1].N, sum_E = a1[0].E_IQA + 2.0 * a1[1].E_IQA;
+        double sum_N = a1[0].N + 2.0 * a1[1].N, sum_E = a1[0].E_BIE + 2.0 * a1[1].E_BIE;
         aim_energy_breakdown molecular;
         if (aim_recompute_total_energy(ctx, w, NULL, &molecular) != AIM_OK) {
             fprintf(stderr, "FAIL: could not contract the molecular RHF Hamiltonian\n");
@@ -58,16 +58,16 @@ int main(void)
         const double d_native = sum_E - native_energy;
         double est_E = r1[0].angular_error_E + r1[0].radial_error_E +
                        2.0 * (r1[1].angular_error_E + r1[1].radial_error_E);
-        printf("H2O IQA: N(O)=%.6f N(H)=%.6f sumN-10=%.1e E(O)=%.6f E(H)=%.6f dE=%.2e estimate=%.2e\n", a1[0].N,
-               a1[1].N, sum_N - 10.0, a1[0].E_IQA, a1[1].E_IQA, d_native, est_E);
+        printf("H2O BIE: N(O)=%.6f N(H)=%.6f sumN-10=%.1e E(O)=%.6f E(H)=%.6f dE=%.2e estimate=%.2e\n", a1[0].N,
+               a1[1].N, sum_N - 10.0, a1[0].E_BIE, a1[1].E_BIE, d_native, est_E);
         printf("H2O RHF energy (Ha): native=%.10f molecular_AIM=%.10f regional_AIM=%.10f\n"
                "  molecular-native=%+.3e regional-molecular=%+.3e regional-native=%+.3e\n",
                native_energy, molecular.e_total, sum_E, d_molecular, d_regional, d_native);
         if (!r1[0].converged || !r1[1].converged || fabs(sum_N - 10.0) > 1e-4 || fabs(a1[0].N - 9.165775) > 1e-4 ||
             fabs(a1[1].N - 0.417113) > 1e-4 || !isfinite(d_molecular) || fabs(d_molecular) > 1e-6 ||
             !isfinite(d_regional) || fabs(d_regional) > 3e-3 || fabs(d_regional) > est_E || fabs(d_native) > 3e-3 ||
-            fabs(a1[1].E_IQA - a0.E_IQA) > r0.angular_error_E + r1[1].angular_error_E) {
-            fprintf(stderr, "FAIL: H2O adaptive IQA gates\n");
+            fabs(a1[1].E_BIE - a0.E_BIE) > r0.angular_error_E + r1[1].angular_error_E) {
+            fprintf(stderr, "FAIL: H2O adaptive BIE gates\n");
             return 1;
         }
         /* both bond paths from an O-H bond point must terminate: one on O, one on that H,
@@ -98,6 +98,6 @@ int main(void)
 
     aim_ctx_destroy(ctx_alt);
     aim_ctx_destroy(ctx);
-    printf("PASS: H2O adaptive IQA and bond paths\n");
+    printf("PASS: H2O adaptive BIE and bond paths\n");
     return 0;
 }

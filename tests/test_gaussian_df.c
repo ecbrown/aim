@@ -259,15 +259,15 @@ static int test_tier1_tier2_maxwell_edf_and_jets(aim_ctx *ctx, aim_wfn **wfn_lih
           rep.n_xc_compressed_modes <= rep.n_aux_funcs, "W^xc compressed modes valid");
 
     static const double pt_lih[3] = {0.45, -0.35, 1.35};
-    double phi_tot_df = 0.0, E_tot_df[3] = {0}, phi_e_df = 0.0, E_e_df[3] = {0}, u_iqa_df = 0.0;
-    double phi_tot_ex = 0.0, E_tot_ex[3] = {0}, phi_e_ex = 0.0, E_e_ex[3] = {0}, u_iqa_ex = 0.0;
-    CHECK(aim_gaussian_df_eval_maxwell(gdf, pt_lih, 0, &phi_tot_df, E_tot_df, &phi_e_df, E_e_df, &u_iqa_df) == AIM_OK,
+    double phi_tot_df = 0.0, E_tot_df[3] = {0}, phi_e_df = 0.0, E_e_df[3] = {0}, u_bie_df = 0.0;
+    double phi_tot_ex = 0.0, E_tot_ex[3] = {0}, phi_e_ex = 0.0, E_e_ex[3] = {0}, u_bie_ex = 0.0;
+    CHECK(aim_gaussian_df_eval_maxwell(gdf, pt_lih, 0, &phi_tot_df, E_tot_df, &phi_e_df, E_e_df, &u_bie_df) == AIM_OK,
           "DF eval_maxwell");
-    CHECK(aim_eval_maxwell_fields_batch(ctx, wfn_lih, 1, pt_lih, 0, &phi_tot_ex, E_tot_ex, &phi_e_ex, E_e_ex, &u_iqa_ex) == AIM_OK,
+    CHECK(aim_eval_maxwell_fields_batch(ctx, wfn_lih, 1, pt_lih, 0, &phi_tot_ex, E_tot_ex, &phi_e_ex, E_e_ex, &u_bie_ex) == AIM_OK,
           "exact eval_maxwell_fields_batch");
     CHECK(fabs(phi_tot_df - phi_tot_ex) < 2e-2, "DF Maxwell phi_tot matches exact");
     CHECK(fabs(phi_e_df - phi_e_ex) < 2e-2, "DF Maxwell phi_e matches exact");
-    CHECK(fabs(u_iqa_df - u_iqa_ex) < 2e-2, "DF Maxwell u_iqa matches exact");
+    CHECK(fabs(u_bie_df - u_bie_ex) < 2e-2, "DF Maxwell u_bie matches exact");
 
     /* EDF 2c Coulomb test on separate copy of LiH */
     aim_wfn *wfn_edf = aim_wfn_load_file(AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", NULL, NULL, NULL, &st);
@@ -465,7 +465,7 @@ static int test_h5_three_modes_and_stripped(aim_ctx *ctx, const aim_gaussian_df 
 
     aim_h5_project_options popt;
     memset(&popt, 0, sizeof(popt));
-    popt.compute_iqa = AIM_H5_IQA_ON;
+    popt.compute_bie = AIM_H5_BIE_ON;
     popt.populate_integrals = 0;
     popt.scale_factor = 1.0;
 
@@ -503,7 +503,7 @@ static int test_h5_three_modes_and_stripped(aim_ctx *ctx, const aim_gaussian_df 
     CHECK(aim_h5_read_basins(p_polish, &nqp, &iqp, 2, at_p, NULL) == AIM_OK && iqp == 1, "read polish basins");
     for (int a = 0; a < 2; ++a) {
         CHECK(fabs(at_e[a].N - at_p[a].N) < 1e-4, "polish N matches exact");
-        CHECK(fabs(at_e[a].E_IQA - at_p[a].E_IQA) < 1e-4, "polish E_IQA matches exact");
+        CHECK(fabs(at_e[a].E_BIE - at_p[a].E_BIE) < 1e-4, "polish E_BIE matches exact");
     }
 
     /* Standalone stripped-orbital .aimh5 roundtrip on LiH DF */
@@ -569,7 +569,7 @@ static int test_h5_three_modes_and_stripped(aim_ctx *ctx, const aim_gaussian_df 
         CHECK(ctx_h2o != NULL, "ctx_h2o");
         aim_h5_project_options hopt;
         memset(&hopt, 0, sizeof(hopt));
-        hopt.compute_iqa = AIM_H5_IQA_OFF;
+        hopt.compute_bie = AIM_H5_BIE_OFF;
         hopt.graph_only = 1;
         hopt.scale_factor = 1.0;
 

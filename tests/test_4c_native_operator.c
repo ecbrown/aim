@@ -145,7 +145,7 @@ int main(void)
 
     /* All classes: the native operator is full Dirac-Coulomb. */
     double e_dc = NAN, e_dcg = NAN, e_nat = NAN;
-    CHECK(aim_4c_mol_ref_energy(NULL, full, AIM_4C_IQA_COULOMB, &e_dc) == AIM_OK, "DC reference");
+    CHECK(aim_4c_mol_ref_energy(NULL, full, AIM_4C_BIE_COULOMB, &e_dc) == AIM_OK, "DC reference");
     CHECK(aim_4c_mol_ref_energy_native(NULL, full, &e_nat) == AIM_OK, "native reference (full)");
     CHECK(close_rel(e_nat, e_dc, 1e-13), "native(all classes) %.17g != DC %.17g", e_nat, e_dc);
 
@@ -161,7 +161,7 @@ int main(void)
               close_rel(e_nat, ts[0] + ts[1] + ts[2] + ts[3], 1e-14), "native total is the sum of its terms");
 
     /* Gaunt is LS-only and rides on the retained Coulomb classes. */
-    CHECK(aim_4c_mol_ref_energy(NULL, gnt, AIM_4C_IQA_GAUNT, &e_dcg) == AIM_OK, "DCG reference");
+    CHECK(aim_4c_mol_ref_energy(NULL, gnt, AIM_4C_BIE_GAUNT, &e_dcg) == AIM_OK, "DCG reference");
     CHECK(close_rel(tg[2], 0.75 * e2 + (e_dcg - e_dc), 1e-11), "DCG native %.17g != 3E2/4 + Gaunt %.17g",
           tg[2], 0.75 * e2 + (e_dcg - e_dc));
 
@@ -172,13 +172,13 @@ int main(void)
           "absent operator record must be unsupported");
 
     /* Regional partition of the native operator on the BK basins. */
-    aim_4c_atom_iqa atoms[66];
-    aim_4c_iqa_report rep;
+    aim_4c_atom_bie atoms[66];
+    aim_4c_bie_report rep;
     memset(atoms, 0, sizeof(atoms));
     memset(&rep, 0, sizeof(rep));
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
-    int32_t rc = aim_wfx_4c_iqa(ctx, lls, NULL, 66, atoms, NULL, &rep);
-    CHECK(rc == AIM_OK || rc == AIM_ERR_CONVERGE, "regional IQA rc=%d", (int)rc);
+    int32_t rc = aim_wfx_4c_bie(ctx, lls, NULL, 66, atoms, NULL, &rep);
+    CHECK(rc == AIM_OK || rc == AIM_ERR_CONVERGE, "regional BIE rc=%d", (int)rc);
     CHECK(rep.native_status == 1, "native status %d (%s)", (int)rep.native_status, rep.native_reason);
     CHECK(strcmp(rep.native_operator, "4C-DC[LL+LS]+LVCORR_TABULATED") == 0, "label %s", rep.native_operator);
     CHECK(close_rel(rep.sum_V_ss_model, model, 1e-14), "regional model channel %.17g", rep.sum_V_ss_model);

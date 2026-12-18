@@ -1,8 +1,8 @@
 /*
- * example_h2_iqa.c — Minimal C17 Quantum-Chemistry Linkage Example for libaim
+ * example_h2_bie.c — Minimal C17 Quantum-Chemistry Linkage Example for libaim
  *
  * Demonstrates constructing a Spherical-Harmonic GTO wavefunction in memory,
- * searching for critical points, and integrating zero-flux atomic basins + 3D IQA
+ * searching for critical points, and integrating zero-flux atomic basins + 3D BIE
  * across native OS threads.
  * Copyright (C) 2026 Eric Brown
  */
@@ -56,7 +56,7 @@ int main(int argc, char **argv)
     int32_t status_a = aim_integrate_atom_adaptive(ctx, wfn, 0, 1e-7, 1e-6, 0, 1, &atoms[0], &reports[0]);
     int32_t status_b = aim_integrate_atom_adaptive(ctx, wfn, 1, 1e-7, 1e-6, 0, 1, &atoms[1], &reports[1]);
     const double population_residual = atoms[0].N + atoms[1].N - 1.0;
-    const double energy_sum = atoms[0].E_IQA + atoms[1].E_IQA;
+    const double energy_sum = atoms[0].E_BIE + atoms[1].E_BIE;
 
     /* Independent total for this trial orbital. The Gaussian product theorem
      * puts the cross term at the bond midpoint. The one-electron pair term
@@ -79,11 +79,11 @@ int main(int argc, char **argv)
            (int)aim_version_major(), (int)aim_version_minor(), (int)aim_version_patch(),
            R, (int)ncps, (int)nbrc[0], (int)nbrc[1], (int)nbrc[2], (int)nbrc[3], (int)euler);
     for (int a = 0; a < 2; ++a) {
-        printf("  Atom %d: N = %.6f, q = %+.6f, G = %.6f, L = %+.2e, V_IQA = %.6f, E_IQA = %.6f Ha\n",
-               a, atoms[a].N, atoms[a].q, atoms[a].G, atoms[a].L, atoms[a].V_IQA, atoms[a].E_IQA);
+        printf("  Atom %d: N = %.6f, q = %+.6f, G = %.6f, L = %+.2e, V_BIE = %.6f, E_BIE = %.6f Ha\n",
+               a, atoms[a].N, atoms[a].q, atoms[a].G, atoms[a].L, atoms[a].V_BIE, atoms[a].E_BIE);
     }
-    printf("  Unforced closure: sum(N)-N = %+.2e, sum(E_IQA) = %.6f Ha\n", population_residual, energy_sum);
-    printf("  Analytic trial-state energy = %.10f Ha, IQA residual = %+.3e Ha\n",
+    printf("  Unforced closure: sum(N)-N = %+.2e, sum(E_BIE) = %.6f Ha\n", population_residual, energy_sum);
+    printf("  Analytic trial-state energy = %.10f Ha, BIE residual = %+.3e Ha\n",
            ref_energy, energy_sum - ref_energy);
     printf("  Summed radial and angular energy estimates = %.3e Ha, closure tolerance = 5e-6 Ha\n", energy_estimate);
     if (!passed) fprintf(stderr, "FAIL: H2+ topology, population or energy closure (basin statuses %d and %d)\n",

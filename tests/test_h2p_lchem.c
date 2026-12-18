@@ -75,7 +75,7 @@ int main(void)
         }
 #endif
         if (!isnan(rhd.N_atom1) || !isnan(rhd.E_DBOC) || !isnan(rhd.E_nonBO_shift) || !isnan(rhd.E_total_max) ||
-            !isnan(rhd.E_IQA_atom1) || !isnan(rhd.n_photon)) {
+            !isnan(rhd.E_BIE_atom1) || !isnan(rhd.n_photon)) {
             fprintf(stderr, "FAIL: HD+ all-rungs unsupported terms must be NaN\n");
             return 1;
         }
@@ -95,10 +95,10 @@ int main(void)
             double dNdF = (rp.N_atom2 - rm.N_atom2) / 0.001;
             double dzdF = (rp.z_bcp - rm.z_bcp) / 0.001;
             double stark = rp.E_total_max - r0.E_total_max + 0.5 * r0.alpha_par * 0.0005 * 0.0005;
-            printf("H2+ summit: dN/dF=%.7f dz/dF=%.6f Nres=%.2e IQAres=%.2e\n", dNdF, dzdF, dp.N_residual,
-                   dp.E_IQA_residual);
+            printf("H2+ summit: dN/dF=%.7f dz/dF=%.6f Nres=%.2e BIEres=%.2e\n", dNdF, dzdF, dp.N_residual,
+                   dp.E_BIE_residual);
             if (fabs(dNdF - 3.874138) > 2e-5 || fabs(fabs(dzdF) - 3.66190) > 2e-5 || fabs(dp.N_residual) > 1e-10 ||
-                fabs(dp.E_IQA_residual) > 1e-10 || fabs(stark) > 1e-14 || dp.unsupported_flags != 0u ||
+                fabs(dp.E_BIE_residual) > 1e-10 || fabs(stark) > 1e-14 || dp.unsupported_flags != 0u ||
                 fabs(r0.N_atom1 - 0.5) > 1e-10) {
                 fprintf(stderr, "FAIL: H2+ summit zero-flux gates\n");
                 return 1;
@@ -110,7 +110,7 @@ int main(void)
             aim_h2p_lchem_diag dh;
             if (aim_h2p_lchem_max_diag(&phd, &rhd, &dh) != AIM_OK || !(fabs(dh.N_residual) < 1e-10) ||
                 !(rhd.NQCC_D_kHz > 55.0 && rhd.NQCC_D_kHz < 62.0) || !isfinite(rhd.E_total_max) ||
-                !isnan(rhd.E_IQA_atom1) || !(rhd.n_photon > 1e-4) || dh.unsupported_flags != 0u || dh.empirical_flags == 0u) {
+                !isnan(rhd.E_BIE_atom1) || !(rhd.n_photon > 1e-4) || dh.unsupported_flags != 0u || dh.empirical_flags == 0u) {
                 fprintf(stderr, "FAIL: HD+ summit gate N res=%.3e NQCC=%.3f\n", dh.N_residual, rhd.NQCC_D_kHz);
                 return 1;
             }

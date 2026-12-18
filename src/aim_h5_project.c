@@ -16,7 +16,7 @@ static int aim_h5_size_mul(size_t a, size_t b, size_t *product_out)
     return 1;
 }
 
-typedef struct aim_h5_1c_iqa_components {
+typedef struct aim_h5_1c_bie_components {
     int32_t n_basins;
     double *v_ne_electron;
     double *v_ee_hartree;
@@ -27,9 +27,9 @@ typedef struct aim_h5_1c_iqa_components {
     int32_t *error_estimate_available;
     int32_t *vee_converged;
     int32_t *method;
-} aim_h5_1c_iqa_components;
+} aim_h5_1c_bie_components;
 
-static void aim_h5_1c_iqa_components_free(aim_h5_1c_iqa_components *c)
+static void aim_h5_1c_bie_components_free(aim_h5_1c_bie_components *c)
 {
     if (!c) return;
     free(c->v_ne_electron);
@@ -44,12 +44,12 @@ static void aim_h5_1c_iqa_components_free(aim_h5_1c_iqa_components *c)
     memset(c, 0, sizeof(*c));
 }
 
-static int32_t aim_h5_1c_iqa_components_alloc(aim_h5_1c_iqa_components *c, int32_t n_basins)
+static int32_t aim_h5_1c_bie_components_alloc(aim_h5_1c_bie_components *c, int32_t n_basins)
 {
     if (!c || n_basins <= 0) return AIM_ERR_ARG;
     if ((size_t)n_basins > SIZE_MAX / sizeof(double) ||
         (size_t)n_basins > SIZE_MAX / sizeof(int32_t)) return AIM_ERR_RANGE;
-    aim_h5_1c_iqa_components_free(c);
+    aim_h5_1c_bie_components_free(c);
     const size_t n = (size_t)n_basins;
     c->v_ne_electron = (double *)calloc(n, sizeof(double));
     c->v_ee_hartree = (double *)calloc(n, sizeof(double));
@@ -63,7 +63,7 @@ static int32_t aim_h5_1c_iqa_components_alloc(aim_h5_1c_iqa_components *c, int32
     if (!c->v_ne_electron || !c->v_ee_hartree || !c->v_ee_xc || !c->v_nn_half ||
         !c->error_v_ee_hartree || !c->error_v_ee_xc || !c->error_estimate_available ||
         !c->vee_converged || !c->method) {
-        aim_h5_1c_iqa_components_free(c);
+        aim_h5_1c_bie_components_free(c);
         return AIM_ERR_NOMEM;
     }
     c->n_basins = n_basins;
@@ -185,9 +185,9 @@ int32_t aim_h5_read_basin_errors_present(const char *h5_path, int32_t *present_o
 
 AIM_INTERNAL uint32_t aim_h5_4c_operator_flag(const char *label)
 {
-    if (strcmp(label, "4C-DC") == 0) return AIM_4C_IQA_COULOMB;
-    if (strcmp(label, "4C-DCG") == 0) return AIM_4C_IQA_GAUNT;
-    if (strcmp(label, "4C-DCB") == 0) return AIM_4C_IQA_BREIT;
+    if (strcmp(label, "4C-DC") == 0) return AIM_4C_BIE_COULOMB;
+    if (strcmp(label, "4C-DCG") == 0) return AIM_4C_BIE_GAUNT;
+    if (strcmp(label, "4C-DCB") == 0) return AIM_4C_BIE_BREIT;
     return 0;
 }
 
@@ -203,7 +203,8 @@ int32_t aim_h5_read_4c_energy_operator(const char *h5_path, uint32_t *operator_o
     int32_t rc = AIM_ERR_IO;
     hid_t group = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
     if (group >= 0) {
-        const char *field = "iqa/4c_energy_operator";
+        char bpath[96];
+        const char *field = aim_h5_bie_path(group, "4c_energy_operator", bpath, sizeof(bpath));
         rc = AIM_ERR_UNSUPPORTED;
         if (aim_h5_h5_link_exists(group, field)) {
             char label[32];
@@ -241,23 +242,24 @@ int32_t aim_h5_read_4c_native(const char *h5_path, aim_h5_4c_native_record *out)
     hid_t group = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
     if (group >= 0) {
         rc = AIM_ERR_UNSUPPORTED;
-        if (aim_h5_h5_link_exists(group, "iqa/4c_native_status")) {
-            rc = aim_h5_h5_get_i32_scalar(group, "iqa/4c_native_status", &out->status) ? AIM_OK : AIM_ERR_PARSE;
-            (void)aim_h5_h5_get_str_scalar(group, "iqa/4c_native_operator", out->op, sizeof(out->op));
-            (void)aim_h5_h5_get_str_scalar(group, "iqa/4c_native_reason", out->reason, sizeof(out->reason));
-            (void)aim_h5_h5_get_str_scalar(group, "iqa/4c_native_unevaluated", out->unevaluated, sizeof(out->unevaluated));
-            (void)aim_h5_h5_get_f64_scalar(group, "iqa/4c_host_native_total", &out->host_total);
-            (void)aim_h5_h5_get_f64_scalar(group, "iqa/4c_sum_E_native", &out->sum_E_native);
-            (void)aim_h5_h5_get_f64_scalar(group, "iqa/4c_ref_E_native", &out->ref_E_native);
-            (void)aim_h5_h5_get_f64_scalar(group, "iqa/4c_native_minus_host", &out->native_minus_host);
-            (void)aim_h5_h5_get_i32_scalar(group, "iqa/4c_native_state_matches", &out->state_matches);
+        char bpath[96];
+        if (aim_h5_h5_link_exists(group, aim_h5_bie_path(group, "4c_native_status", bpath, sizeof(bpath)))) {
+            rc = aim_h5_h5_get_i32_scalar(group, aim_h5_bie_path(group, "4c_native_status", bpath, sizeof(bpath)), &out->status) ? AIM_OK : AIM_ERR_PARSE;
+            (void)aim_h5_h5_get_str_scalar(group, aim_h5_bie_path(group, "4c_native_operator", bpath, sizeof(bpath)), out->op, sizeof(out->op));
+            (void)aim_h5_h5_get_str_scalar(group, aim_h5_bie_path(group, "4c_native_reason", bpath, sizeof(bpath)), out->reason, sizeof(out->reason));
+            (void)aim_h5_h5_get_str_scalar(group, aim_h5_bie_path(group, "4c_native_unevaluated", bpath, sizeof(bpath)), out->unevaluated, sizeof(out->unevaluated));
+            (void)aim_h5_h5_get_f64_scalar(group, aim_h5_bie_path(group, "4c_host_native_total", bpath, sizeof(bpath)), &out->host_total);
+            (void)aim_h5_h5_get_f64_scalar(group, aim_h5_bie_path(group, "4c_sum_E_native", bpath, sizeof(bpath)), &out->sum_E_native);
+            (void)aim_h5_h5_get_f64_scalar(group, aim_h5_bie_path(group, "4c_ref_E_native", bpath, sizeof(bpath)), &out->ref_E_native);
+            (void)aim_h5_h5_get_f64_scalar(group, aim_h5_bie_path(group, "4c_native_minus_host", bpath, sizeof(bpath)), &out->native_minus_host);
+            (void)aim_h5_h5_get_i32_scalar(group, aim_h5_bie_path(group, "4c_native_state_matches", bpath, sizeof(bpath)), &out->state_matches);
             size_t nv = 0;
-            double *ta = aim_h5_h5_link_exists(group, "iqa/4c_native_term_aim")
-                             ? aim_h5_read_f64_flat(group, "iqa/4c_native_term_aim", &nv) : NULL;
+            double *ta = aim_h5_h5_link_exists(group, aim_h5_bie_path(group, "4c_native_term_aim", bpath, sizeof(bpath)))
+                             ? aim_h5_read_f64_flat(group, aim_h5_bie_path(group, "4c_native_term_aim", bpath, sizeof(bpath)), &nv) : NULL;
             if (ta && nv == 4u) memcpy(out->term_aim, ta, sizeof(out->term_aim));
             free(ta);
-            double *th = aim_h5_h5_link_exists(group, "iqa/4c_native_term_host")
-                             ? aim_h5_read_f64_flat(group, "iqa/4c_native_term_host", &nv) : NULL;
+            double *th = aim_h5_h5_link_exists(group, aim_h5_bie_path(group, "4c_native_term_host", bpath, sizeof(bpath)))
+                             ? aim_h5_read_f64_flat(group, aim_h5_bie_path(group, "4c_native_term_host", bpath, sizeof(bpath)), &nv) : NULL;
             if (th && nv == 4u) memcpy(out->term_host, th, sizeof(out->term_host));
             free(th);
         }
@@ -1049,14 +1051,14 @@ int32_t aim_h5_read_topology(
 
 static int32_t aim_h5_write_basins_with_energy_errors(
     const char *h5_path, int32_t n_atoms, const aim_atom_result *atoms,
-    const aim_basin_error *errors_opt, int32_t has_iqa,
+    const aim_basin_error *errors_opt, int32_t has_bie,
     const double *radial_error_E, const double *angular_error_E)
 {
     if (!h5_path || !*h5_path || n_atoms <= 0 || !atoms || (!radial_error_E != !angular_error_E))
         return AIM_ERR_ARG;
     if ((size_t)n_atoms > SIZE_MAX / sizeof(*atoms) ||
         (errors_opt && (size_t)n_atoms > SIZE_MAX / sizeof(*errors_opt))) return AIM_ERR_RANGE;
-    int energy_errors_present = has_iqa && radial_error_E;
+    int energy_errors_present = has_bie && radial_error_E;
     if (energy_errors_present) {
         for (int32_t a = 0; a < n_atoms; ++a) {
             const double radial = radial_error_E[a], angular = angular_error_E[a];
@@ -1079,12 +1081,12 @@ static int32_t aim_h5_write_basins_with_energy_errors(
     }
     aim_h5_h5_delete_if_exists(g_aim, "basins");
     hid_t gbas = aim_h5_h5_group_create(g_aim, "basins");
-    int32_t iqa_flag = has_iqa ? 1 : 0;
+    int32_t bie_flag = has_bie ? 1 : 0;
     int ok = (gbas >= 0) &&
              aim_h5_h5_replace_i32_scalar(g_aim, "has_basins", 1) &&
-             aim_h5_h5_replace_i32_scalar(g_aim, "has_iqa", iqa_flag) &&
+             aim_h5_h5_replace_i32_scalar(g_aim, "has_bie", bie_flag) &&
              aim_h5_h5_replace_i32_scalar(gbas, "n_atoms", n_atoms) &&
-             aim_h5_h5_replace_i32_scalar(gbas, "has_iqa", iqa_flag) &&
+             aim_h5_h5_replace_i32_scalar(gbas, "has_bie", bie_flag) &&
              aim_h5_h5_replace_i32_scalar(gbas, "errors_present", errors_opt ? 1 : 0);
 
     size_t n = (size_t)n_atoms;
@@ -1119,8 +1121,8 @@ static int32_t aim_h5_write_basins_with_energy_errors(
             G[i] = atoms[i].G;
             K[i] = atoms[i].K;
             L[i] = atoms[i].L;
-            Vi[i] = atoms[i].V_IQA;
-            Ei[i] = atoms[i].E_IQA;
+            Vi[i] = atoms[i].V_BIE;
+            Ei[i] = atoms[i].E_BIE;
             dVs[i] = atoms[i].dV_surf;
             lam[i] = atoms[i].lambda_loc;
         }
@@ -1136,8 +1138,8 @@ static int32_t aim_h5_write_basins_with_energy_errors(
              aim_h5_h5_replace_f64_arr(gbas, "G", 1, d1, G) &&
              aim_h5_h5_replace_f64_arr(gbas, "K", 1, d1, K) &&
              aim_h5_h5_replace_f64_arr(gbas, "L", 1, d1, L) &&
-             aim_h5_h5_replace_f64_arr(gbas, "V_IQA", 1, d1, Vi) &&
-             aim_h5_h5_replace_f64_arr(gbas, "E_IQA", 1, d1, Ei) &&
+             aim_h5_h5_replace_f64_arr(gbas, "V_BIE", 1, d1, Vi) &&
+             aim_h5_h5_replace_f64_arr(gbas, "E_BIE", 1, d1, Ei) &&
              aim_h5_h5_replace_f64_arr(gbas, "dV_surf", 1, d1, dVs) &&
              aim_h5_h5_replace_f64_arr(gbas, "lambda_loc", 1, d1, lam);
     }
@@ -1176,8 +1178,10 @@ static int32_t aim_h5_write_basins_with_energy_errors(
              aim_h5_h5_replace_str_scalar(gbas, "energy_error_estimate_method", "embedded_gauss_kronrod_difference") &&
              aim_h5_h5_replace_i32_scalar(gbas, "energy_error_estimates_present", 1);
     }
-    if (ok && !iqa_flag && aim_h5_h5_link_exists(g_aim, "iqa"))
-        ok = H5Ldelete(g_aim, "iqa", H5P_DEFAULT) >= 0;
+    if (ok && !bie_flag && aim_h5_h5_link_exists(g_aim, "bie"))
+        ok = H5Ldelete(g_aim, "bie", H5P_DEFAULT) >= 0;
+    if (ok && aim_h5_h5_link_exists(g_aim, "iqa"))
+        ok = H5Ldelete(g_aim, "iqa", H5P_DEFAULT) >= 0; /* pre-0.0.2 name of the same group */
     if (gbas >= 0) H5Gclose(gbas);
     aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
     aim_h5_silence_h5_errors_end(old_func, old_client);
@@ -1188,9 +1192,9 @@ static int32_t aim_h5_write_basins_with_energy_errors(
 
 int32_t aim_h5_write_basins(
     const char *h5_path, int32_t n_atoms, const aim_atom_result *atoms,
-    const aim_basin_error *errors_opt, int32_t has_iqa)
+    const aim_basin_error *errors_opt, int32_t has_bie)
 {
-    return aim_h5_write_basins_with_energy_errors(h5_path, n_atoms, atoms, errors_opt, has_iqa, NULL, NULL);
+    return aim_h5_write_basins_with_energy_errors(h5_path, n_atoms, atoms, errors_opt, has_bie, NULL, NULL);
 }
 
 static int aim_h5_read_optional_flag(hid_t group, const char *field, int32_t *flag)
@@ -1232,12 +1236,12 @@ static int32_t aim_h5_read_basin_errors(hid_t group, size_t count, aim_basin_err
 }
 
 int32_t aim_h5_read_basins(
-    const char *h5_path, int32_t *n_atoms_out, int32_t *has_iqa_out, int32_t max_atoms,
+    const char *h5_path, int32_t *n_atoms_out, int32_t *has_bie_out, int32_t max_atoms,
     aim_atom_result *atoms_out, aim_basin_error *errors_out)
 {
     if (!h5_path || !*h5_path || !n_atoms_out || ((atoms_out || errors_out) && max_atoms < 0)) return AIM_ERR_ARG;
     *n_atoms_out = 0;
-    if (has_iqa_out) *has_iqa_out = 0;
+    if (has_bie_out) *has_bie_out = 0;
     if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
     aim_h5_io_lock();
     H5E_auto2_t old_func = NULL; void *old_client = NULL;
@@ -1252,14 +1256,15 @@ int32_t aim_h5_read_basins(
     int32_t rc = AIM_ERR_UNSUPPORTED;
     hid_t gbas = (g_aim >= 0) ? aim_h5_h5_group_open_opt(g_aim, "basins") : -1;
     if (gbas >= 0) {
-        int32_t nat = 0, hiqa = 0, epres = 0;
+        int32_t nat = 0, hbie = 0, epres = 0;
+        char cnb_hb[32], cnb_v[32], cnb_e[32];
         if (!aim_h5_h5_get_i32_scalar(gbas, "n_atoms", &nat) || nat <= 0 ||
-            !aim_h5_read_optional_flag(gbas, "has_iqa", &hiqa) ||
+            !aim_h5_read_optional_flag(gbas, aim_h5_compat_name(gbas, "has_bie", cnb_hb, sizeof(cnb_hb)), &hbie) ||
             !aim_h5_read_optional_flag(gbas, "errors_present", &epres)) {
             rc = AIM_ERR_PARSE;
         } else {
             *n_atoms_out = nat;
-            if (has_iqa_out) *has_iqa_out = hiqa ? 1 : 0;
+            if (has_bie_out) *has_bie_out = hbie ? 1 : 0;
             rc = AIM_OK;
             if (((atoms_out || errors_out) && max_atoms < nat) ||
                 (atoms_out && (size_t)nat > SIZE_MAX / sizeof(*atoms_out)) ||
@@ -1280,8 +1285,8 @@ int32_t aim_h5_read_basins(
                 double *G = aim_h5_h5_read_f64_all(gbas, "G", NULL, NULL, &n_G);
                 double *K = aim_h5_h5_read_f64_all(gbas, "K", NULL, NULL, &n_K);
                 double *L = aim_h5_h5_read_f64_all(gbas, "L", NULL, NULL, &n_L);
-                double *Vi = aim_h5_h5_read_f64_all(gbas, "V_IQA", NULL, NULL, &n_Vi);
-                double *Ei = aim_h5_h5_read_f64_all(gbas, "E_IQA", NULL, NULL, &n_Ei);
+                double *Vi = aim_h5_h5_read_f64_all(gbas, aim_h5_compat_name(gbas, "V_BIE", cnb_v, sizeof(cnb_v)), NULL, NULL, &n_Vi);
+                double *Ei = aim_h5_h5_read_f64_all(gbas, aim_h5_compat_name(gbas, "E_BIE", cnb_e, sizeof(cnb_e)), NULL, NULL, &n_Ei);
                 double *dVs = aim_h5_h5_read_f64_all(gbas, "dV_surf", NULL, NULL, &n_dV);
                 double *lam = aim_h5_h5_read_f64_all(gbas, "lambda_loc", NULL, NULL, &n_lam);
                 if (!aidx || !nz || !ctr || !N || !q || !dip || !vol || !G || !K || !L || !Vi || !Ei || !dVs || !lam ||
@@ -1304,8 +1309,8 @@ int32_t aim_h5_read_basins(
                         atoms_out[i].K = K[i];
                         atoms_out[i].L = L[i];
                         atoms_out[i].reserved_energy = NAN;
-                        atoms_out[i].V_IQA = Vi[i];
-                        atoms_out[i].E_IQA = Ei[i];
+                        atoms_out[i].V_BIE = Vi[i];
+                        atoms_out[i].E_BIE = Ei[i];
                         atoms_out[i].dV_surf = dVs[i];
                         atoms_out[i].lambda_loc = lam[i];
                     }
@@ -1326,9 +1331,9 @@ int32_t aim_h5_read_basins(
     return rc;
 }
 
-int32_t aim_h5_write_iqa(const char *h5_path, const aim_h5_iqa_data *iqa)
+int32_t aim_h5_write_bie(const char *h5_path, const aim_h5_bie_data *bie)
 {
-    if (!h5_path || !*h5_path || !iqa || iqa->n_atoms <= 0) return AIM_ERR_ARG;
+    if (!h5_path || !*h5_path || !bie || bie->n_atoms <= 0) return AIM_ERR_ARG;
 
     aim_h5_io_lock();
     H5E_auto2_t old_func = NULL; void *old_client = NULL;
@@ -1341,25 +1346,26 @@ int32_t aim_h5_write_iqa(const char *h5_path, const aim_h5_iqa_data *iqa)
         aim_h5_io_unlock();
         return rc;
     }
-    aim_h5_h5_delete_if_exists(g_aim, "iqa");
-    hid_t giqa = aim_h5_h5_group_create(g_aim, "iqa");
-    int ok = (giqa >= 0) &&
-             aim_h5_h5_replace_i32_scalar(g_aim, "has_iqa", 1) &&
-             aim_h5_h5_replace_i32_scalar(giqa, "n_atoms", iqa->n_atoms) &&
-             aim_h5_h5_replace_i32_scalar(giqa, "is_four_component", iqa->is_four_component ? 1 : 0);
+    aim_h5_h5_delete_if_exists(g_aim, "bie");
+    aim_h5_h5_delete_if_exists(g_aim, "iqa"); /* pre-0.0.2 name of the same group */
+    hid_t gbie = aim_h5_h5_group_create(g_aim, "bie");
+    int ok = (gbie >= 0) &&
+             aim_h5_h5_replace_i32_scalar(g_aim, "has_bie", 1) &&
+             aim_h5_h5_replace_i32_scalar(gbie, "n_atoms", bie->n_atoms) &&
+             aim_h5_h5_replace_i32_scalar(gbie, "is_four_component", bie->is_four_component ? 1 : 0);
 
-    size_t n = (size_t)iqa->n_atoms;
+    size_t n = (size_t)bie->n_atoms;
     hsize_t d1[1] = {(hsize_t)n};
     hsize_t d2[2] = {(hsize_t)n, (hsize_t)n};
-    if (ok && iqa->e_intra)               ok = aim_h5_h5_replace_f64_arr(giqa, "e_intra", 1, d1, iqa->e_intra);
-    if (ok && iqa->e_inter_matrix)        ok = aim_h5_h5_replace_f64_arr(giqa, "e_inter_matrix", 2, d2, iqa->e_inter_matrix);
-    if (ok && iqa->v_coul_matrix)         ok = aim_h5_h5_replace_f64_arr(giqa, "v_coul_matrix", 2, d2, iqa->v_coul_matrix);
-    if (ok && iqa->v_xc_matrix)           ok = aim_h5_h5_replace_f64_arr(giqa, "v_xc_matrix", 2, d2, iqa->v_xc_matrix);
-    if (ok && iqa->v_gaunt_matrix)        ok = aim_h5_h5_replace_f64_arr(giqa, "v_gaunt_matrix", 2, d2, iqa->v_gaunt_matrix);
-    if (ok && iqa->v_breit_retard_matrix) ok = aim_h5_h5_replace_f64_arr(giqa, "v_breit_retard_matrix", 2, d2, iqa->v_breit_retard_matrix);
-    if (ok && iqa->v_nuc_rep_matrix)      ok = aim_h5_h5_replace_f64_arr(giqa, "v_nuc_rep_matrix", 2, d2, iqa->v_nuc_rep_matrix);
+    if (ok && bie->e_intra)               ok = aim_h5_h5_replace_f64_arr(gbie, "e_intra", 1, d1, bie->e_intra);
+    if (ok && bie->e_inter_matrix)        ok = aim_h5_h5_replace_f64_arr(gbie, "e_inter_matrix", 2, d2, bie->e_inter_matrix);
+    if (ok && bie->v_coul_matrix)         ok = aim_h5_h5_replace_f64_arr(gbie, "v_coul_matrix", 2, d2, bie->v_coul_matrix);
+    if (ok && bie->v_xc_matrix)           ok = aim_h5_h5_replace_f64_arr(gbie, "v_xc_matrix", 2, d2, bie->v_xc_matrix);
+    if (ok && bie->v_gaunt_matrix)        ok = aim_h5_h5_replace_f64_arr(gbie, "v_gaunt_matrix", 2, d2, bie->v_gaunt_matrix);
+    if (ok && bie->v_breit_retard_matrix) ok = aim_h5_h5_replace_f64_arr(gbie, "v_breit_retard_matrix", 2, d2, bie->v_breit_retard_matrix);
+    if (ok && bie->v_nuc_rep_matrix)      ok = aim_h5_h5_replace_f64_arr(gbie, "v_nuc_rep_matrix", 2, d2, bie->v_nuc_rep_matrix);
 
-    if (ok && iqa->atoms_4c) {
+    if (ok && bie->atoms_4c) {
         int32_t *conv = (int32_t *)malloc(n * sizeof(int32_t));
         double *td = (double *)malloc(n * sizeof(double));
         double *vns = (double *)malloc(n * sizeof(double));
@@ -1386,7 +1392,7 @@ int32_t aim_h5_write_iqa(const char *h5_path, const aim_h5_iqa_data *iqa)
             rc = AIM_ERR_NOMEM;
         } else {
             for (size_t i = 0; i < n; ++i) {
-                const aim_4c_atom_iqa *a = &iqa->atoms_4c[i];
+                const aim_4c_atom_bie *a = &bie->atoms_4c[i];
                 conv[i] = a->converged;
                 td[i] = a->T_dirac;
                 vns[i] = a->V_ne_self;
@@ -1408,51 +1414,51 @@ int32_t aim_h5_write_iqa(const char *h5_path, const aim_h5_iqa_data *iqa)
                 edcb[i] = a->E_dcb;
                 lam[i] = a->lambda_loc;
             }
-            ok = aim_h5_h5_replace_i32_arr(giqa, "4c_converged", 1, d1, conv) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_T_dirac", 1, d1, td) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_V_ne_self", 1, d1, vns) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_V_ne_other", 1, d1, vno) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_V_ne_total", 1, d1, vnt) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_V_nn_half", 1, d1, vnn) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_coulomb_hartree", 1, d1, vch) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_coulomb_xc", 1, d1, vcx) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_coulomb_total", 1, d1, vct) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_gaunt_hartree", 1, d1, vgh) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_gaunt_xc", 1, d1, vgx) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_gaunt_total", 1, d1, vgt) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_breit_retard_hartree", 1, d1, vbh) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_breit_retard_xc", 1, d1, vbx) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_breit_retard_total", 1, d1, vbr) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_breit_total", 1, d1, vbt) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_E_coulomb", 1, d1, ec) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_E_dcg", 1, d1, edcg) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_E_dcb", 1, d1, edcb) &&
-                 aim_h5_h5_replace_f64_arr(giqa, "4c_lambda_loc", 1, d1, lam);
+            ok = aim_h5_h5_replace_i32_arr(gbie, "4c_converged", 1, d1, conv) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_T_dirac", 1, d1, td) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_V_ne_self", 1, d1, vns) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_V_ne_other", 1, d1, vno) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_V_ne_total", 1, d1, vnt) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_V_nn_half", 1, d1, vnn) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_coulomb_hartree", 1, d1, vch) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_coulomb_xc", 1, d1, vcx) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_coulomb_total", 1, d1, vct) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_gaunt_hartree", 1, d1, vgh) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_gaunt_xc", 1, d1, vgx) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_gaunt_total", 1, d1, vgt) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_breit_retard_hartree", 1, d1, vbh) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_breit_retard_xc", 1, d1, vbx) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_breit_retard_total", 1, d1, vbr) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_breit_total", 1, d1, vbt) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_E_coulomb", 1, d1, ec) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_E_dcg", 1, d1, edcg) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_E_dcb", 1, d1, edcb) &&
+                 aim_h5_h5_replace_f64_arr(gbie, "4c_lambda_loc", 1, d1, lam);
         }
         free(conv); free(td); free(vns); free(vno); free(vnt); free(vnn);
         free(vch); free(vcx); free(vct); free(vgh); free(vgx); free(vgt);
         free(vbh); free(vbx); free(vbr); free(vbt); free(ec); free(edcg); free(edcb); free(lam);
     }
 
-    if (ok && iqa->report_4c) {
-        const aim_4c_iqa_report *r = iqa->report_4c;
-        ok = aim_h5_h5_replace_i32_scalar(giqa, "4c_xc_tier", r->xc_tier) &&
-             aim_h5_h5_replace_i32_scalar(giqa, "4c_finite_nucleus", r->finite_nucleus) &&
-             aim_h5_h5_replace_i32_scalar(giqa, "4c_closure_verified", r->closure_verified) &&
-             aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_N", r->sum_N) &&
-             aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_T_dirac", r->sum_T_dirac) &&
-             aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_V_ne", r->sum_V_ne) &&
-             aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_V_nn", r->sum_V_nn) &&
-             aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_V_ee_coulomb", r->sum_V_ee_coulomb) &&
-             aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_V_ee_gaunt", r->sum_V_ee_gaunt) &&
-             aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_V_ee_breit_retard", r->sum_V_ee_breit_retard) &&
-             aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_V_ee_breit_total", r->sum_V_ee_breit_total) &&
-             aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_E_coulomb", r->sum_E_coulomb) &&
-             aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_E_dcg", r->sum_E_dcg) &&
-             aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_E_dcb", r->sum_E_dcb);
+    if (ok && bie->report_4c) {
+        const aim_4c_bie_report *r = bie->report_4c;
+        ok = aim_h5_h5_replace_i32_scalar(gbie, "4c_xc_tier", r->xc_tier) &&
+             aim_h5_h5_replace_i32_scalar(gbie, "4c_finite_nucleus", r->finite_nucleus) &&
+             aim_h5_h5_replace_i32_scalar(gbie, "4c_closure_verified", r->closure_verified) &&
+             aim_h5_h5_replace_f64_scalar(gbie, "4c_sum_N", r->sum_N) &&
+             aim_h5_h5_replace_f64_scalar(gbie, "4c_sum_T_dirac", r->sum_T_dirac) &&
+             aim_h5_h5_replace_f64_scalar(gbie, "4c_sum_V_ne", r->sum_V_ne) &&
+             aim_h5_h5_replace_f64_scalar(gbie, "4c_sum_V_nn", r->sum_V_nn) &&
+             aim_h5_h5_replace_f64_scalar(gbie, "4c_sum_V_ee_coulomb", r->sum_V_ee_coulomb) &&
+             aim_h5_h5_replace_f64_scalar(gbie, "4c_sum_V_ee_gaunt", r->sum_V_ee_gaunt) &&
+             aim_h5_h5_replace_f64_scalar(gbie, "4c_sum_V_ee_breit_retard", r->sum_V_ee_breit_retard) &&
+             aim_h5_h5_replace_f64_scalar(gbie, "4c_sum_V_ee_breit_total", r->sum_V_ee_breit_total) &&
+             aim_h5_h5_replace_f64_scalar(gbie, "4c_sum_E_coulomb", r->sum_E_coulomb) &&
+             aim_h5_h5_replace_f64_scalar(gbie, "4c_sum_E_dcg", r->sum_E_dcg) &&
+             aim_h5_h5_replace_f64_scalar(gbie, "4c_sum_E_dcb", r->sum_E_dcb);
     }
 
-    if (giqa >= 0) H5Gclose(giqa);
+    if (gbie >= 0) H5Gclose(gbie);
     aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
@@ -1460,8 +1466,8 @@ int32_t aim_h5_write_iqa(const char *h5_path, const aim_h5_iqa_data *iqa)
     return rc;
 }
 
-static int32_t aim_h5_write_1c_iqa_components(
-    const char *h5_path, const aim_h5_1c_iqa_components *components)
+static int32_t aim_h5_write_1c_bie_components(
+    const char *h5_path, const aim_h5_1c_bie_components *components)
 {
     if (!h5_path || !*h5_path || !components || components->n_basins <= 0 ||
         !components->v_ne_electron || !components->v_ee_hartree || !components->v_ee_xc ||
@@ -1473,39 +1479,40 @@ static int32_t aim_h5_write_1c_iqa_components(
     aim_h5_io_lock();
     H5E_auto2_t old_func = NULL; void *old_client = NULL;
     aim_h5_silence_h5_errors_begin(&old_func, &old_client);
-    hid_t fid = -1, mol = -1, g_aim = -1, giqa = -1;
+    hid_t fid = -1, mol = -1, g_aim = -1, gbie = -1;
     int close_mol = 0;
     int32_t rc = AIM_OK;
     g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
-    if (g_aim >= 0) giqa = aim_h5_h5_group_open_opt(g_aim, "iqa");
-    if (giqa < 0 && rc == AIM_OK) rc = AIM_ERR_PARSE;
-    int ok = giqa >= 0;
+    char cnb_grp[8];
+    if (g_aim >= 0) gbie = aim_h5_h5_group_open_opt(g_aim, aim_h5_compat_name(g_aim, "bie", cnb_grp, sizeof(cnb_grp)));
+    if (gbie < 0 && rc == AIM_OK) rc = AIM_ERR_PARSE;
+    int ok = gbie >= 0;
     if (ok) {
         const hsize_t d1[1] = {(hsize_t)components->n_basins};
-        int32_t n_iqa = 0;
-        ok = aim_h5_h5_get_i32_scalar(giqa, "n_atoms", &n_iqa) && n_iqa == components->n_basins &&
-             aim_h5_h5_replace_f64_arr(giqa, "V_ne_electron", 1, d1, components->v_ne_electron) &&
-             aim_h5_h5_replace_f64_arr(giqa, "V_ee_hartree", 1, d1, components->v_ee_hartree) &&
-             aim_h5_h5_replace_f64_arr(giqa, "V_ee_xc", 1, d1, components->v_ee_xc) &&
-             aim_h5_h5_replace_f64_arr(giqa, "V_nn_half", 1, d1, components->v_nn_half) &&
-             aim_h5_h5_replace_f64_arr(giqa, "error_estimate_V_ee_hartree", 1, d1,
+        int32_t n_bie = 0;
+        ok = aim_h5_h5_get_i32_scalar(gbie, "n_atoms", &n_bie) && n_bie == components->n_basins &&
+             aim_h5_h5_replace_f64_arr(gbie, "V_ne_electron", 1, d1, components->v_ne_electron) &&
+             aim_h5_h5_replace_f64_arr(gbie, "V_ee_hartree", 1, d1, components->v_ee_hartree) &&
+             aim_h5_h5_replace_f64_arr(gbie, "V_ee_xc", 1, d1, components->v_ee_xc) &&
+             aim_h5_h5_replace_f64_arr(gbie, "V_nn_half", 1, d1, components->v_nn_half) &&
+             aim_h5_h5_replace_f64_arr(gbie, "error_estimate_V_ee_hartree", 1, d1,
                                        components->error_v_ee_hartree) &&
-             aim_h5_h5_replace_f64_arr(giqa, "error_estimate_V_ee_xc", 1, d1,
+             aim_h5_h5_replace_f64_arr(gbie, "error_estimate_V_ee_xc", 1, d1,
                                        components->error_v_ee_xc) &&
-             aim_h5_h5_replace_i32_arr(giqa, "error_estimate_available", 1, d1,
+             aim_h5_h5_replace_i32_arr(gbie, "error_estimate_available", 1, d1,
                                        components->error_estimate_available) &&
-             aim_h5_h5_replace_i32_arr(giqa, "V_ee_converged", 1, d1, components->vee_converged) &&
-             aim_h5_h5_replace_i32_arr(giqa, "V_ee_quadrature_method", 1, d1, components->method) &&
-             aim_h5_h5_replace_str_scalar(giqa, "V_ee_quadrature_method_labels",
+             aim_h5_h5_replace_i32_arr(gbie, "V_ee_converged", 1, d1, components->vee_converged) &&
+             aim_h5_h5_replace_i32_arr(gbie, "V_ee_quadrature_method", 1, d1, components->method) &&
+             aim_h5_h5_replace_str_scalar(gbie, "V_ee_quadrature_method_labels",
                 "0=direct_point_path;1=quadratic_parent_child;2=exact_point_fallback;3=no_sampled_electron_basin") &&
-             aim_h5_h5_replace_str_scalar(giqa, "V_ee_error_estimator",
+             aim_h5_h5_replace_str_scalar(gbie, "V_ee_error_estimator",
                 "method 1: componentwise sum of absolute parent-child quadratic differences on identical samples; method 2: absolute exact-point correction to the quadratic result; estimates exclude basin-sample quadrature error") &&
-             aim_h5_h5_replace_str_scalar(giqa, "V_ee_convergence_scope",
+             aim_h5_h5_replace_str_scalar(gbie, "V_ee_convergence_scope",
                 "fixed basin samples and potential representation only; basin-sample error remains reported by the flow integrator") &&
-             aim_h5_h5_replace_str_scalar(giqa, "V_ee_regional_convention",
+             aim_h5_h5_replace_str_scalar(gbie, "V_ee_regional_convention",
                 "Hartree contribution is one half rho times the electron potential; exchange-correlation modes use the stored lambda-weighted pair density; V_ne_electron and V_nn_half are separate raw terms; no residual correction");
     }
-    if (giqa >= 0) H5Gclose(giqa);
+    if (gbie >= 0) H5Gclose(gbie);
     aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
@@ -1513,7 +1520,7 @@ static int32_t aim_h5_write_1c_iqa_components(
     return rc;
 }
 
-int32_t aim_h5_read_iqa_matrix(
+int32_t aim_h5_read_bie_matrix(
     const char *h5_path, const char *name, int32_t *n_row_out, int32_t *n_col_out,
     size_t capacity, double *out)
 {
@@ -1532,12 +1539,13 @@ int32_t aim_h5_read_iqa_matrix(
         return open_rc;
     }
     int32_t rc = AIM_ERR_UNSUPPORTED;
-    hid_t giqa = (g_aim >= 0) ? aim_h5_h5_group_open_opt(g_aim, "iqa") : -1;
-    if (giqa >= 0 && aim_h5_h5_link_exists(giqa, name)) {
+    char cnb_grp[8];
+    hid_t gbie = (g_aim >= 0) ? aim_h5_h5_group_open_opt(g_aim, aim_h5_compat_name(g_aim, "bie", cnb_grp, sizeof(cnb_grp))) : -1;
+    if (gbie >= 0 && aim_h5_h5_link_exists(gbie, name)) {
         int rank = 0;
         hsize_t dims[8] = {0};
         size_t total = 0;
-        double *vals = aim_h5_h5_read_f64_all(giqa, name, &rank, dims, &total);
+        double *vals = aim_h5_h5_read_f64_all(gbie, name, &rank, dims, &total);
         if (!vals || (rank != 1 && rank != 2)) {
             rc = AIM_ERR_PARSE;
         } else if (dims[0] > INT32_MAX || (rank == 2 && dims[1] > INT32_MAX)) {
@@ -1558,7 +1566,7 @@ int32_t aim_h5_read_iqa_matrix(
         }
         free(vals);
     }
-    if (giqa >= 0) H5Gclose(giqa);
+    if (gbie >= 0) H5Gclose(gbie);
     aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
@@ -2633,7 +2641,7 @@ static int32_t aim_h5_write_debug_telemetry(
     double t_paths,
     double t_basins,
     double t_tot,
-    const aim_4c_iqa_report *r4c_opt)
+    const aim_4c_bie_report *r4c_opt)
 {
     aim_h5_io_lock();
     H5E_auto2_t old_func = NULL; void *old_client = NULL;
@@ -2716,8 +2724,8 @@ static int32_t aim_h5_write_debug_telemetry(
     return ok ? AIM_OK : AIM_ERR_IO;
 }
 
-static int32_t aim_h5_write_4c_extra_iqa(
-    const char *h5_path, int32_t nat, const double *delta_ab, const aim_4c_iqa_report *r, const char *energy_operator)
+static int32_t aim_h5_write_4c_extra_bie(
+    const char *h5_path, int32_t nat, const double *delta_ab, const aim_4c_bie_report *r, const char *energy_operator)
 {
     if (!h5_path || nat <= 0) return AIM_ERR_ARG;
     aim_h5_io_lock();
@@ -2726,25 +2734,26 @@ static int32_t aim_h5_write_4c_extra_iqa(
     hid_t fid = -1, mol = -1, g_aim = -1; int close_mol = 0; int32_t rc = AIM_OK;
     g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
     if (g_aim >= 0) {
-        hid_t giqa = aim_h5_h5_group_open_opt(g_aim, "iqa");
-        if (giqa < 0) rc = AIM_ERR_IO;
+        char cnb_grp[8];
+        hid_t gbie = aim_h5_h5_group_open_opt(g_aim, aim_h5_compat_name(g_aim, "bie", cnb_grp, sizeof(cnb_grp)));
+        if (gbie < 0) rc = AIM_ERR_IO;
         else {
             if (delta_ab) {
                 hsize_t d2[2] = {(hsize_t)nat, (hsize_t)nat};
-                if (!aim_h5_h5_replace_f64_arr(giqa, "4c_delta_ab", 2, d2, delta_ab)) rc = AIM_ERR_IO;
+                if (!aim_h5_h5_replace_f64_arr(gbie, "4c_delta_ab", 2, d2, delta_ab)) rc = AIM_ERR_IO;
             }
             if (rc == AIM_OK && r) {
-                int ok = aim_h5_h5_replace_str_scalar(giqa, "4c_energy_operator", energy_operator) &&
-                         aim_h5_h5_replace_f64_scalar(giqa, "4c_ref_energy_total", r->ref_energy_total) &&
-                         aim_h5_h5_replace_f64_scalar(giqa, "4c_closure_residual_N", r->closure_residual_N) &&
-                         aim_h5_h5_replace_f64_scalar(giqa, "4c_closure_residual_T_dirac", r->closure_residual_T_dirac) &&
-                         aim_h5_h5_replace_f64_scalar(giqa, "4c_closure_residual_V_ne", r->closure_residual_V_ne) &&
-                         aim_h5_h5_replace_f64_scalar(giqa, "4c_closure_residual_V_ee_coulomb", r->closure_residual_V_ee_coulomb) &&
-                         aim_h5_h5_replace_f64_scalar(giqa, "4c_closure_residual_V_ee_gaunt", r->closure_residual_V_ee_gaunt) &&
-                         aim_h5_h5_replace_f64_scalar(giqa, "4c_closure_residual_V_ee_breit_retard", r->closure_residual_V_ee_breit_retard);
+                int ok = aim_h5_h5_replace_str_scalar(gbie, "4c_energy_operator", energy_operator) &&
+                         aim_h5_h5_replace_f64_scalar(gbie, "4c_ref_energy_total", r->ref_energy_total) &&
+                         aim_h5_h5_replace_f64_scalar(gbie, "4c_closure_residual_N", r->closure_residual_N) &&
+                         aim_h5_h5_replace_f64_scalar(gbie, "4c_closure_residual_T_dirac", r->closure_residual_T_dirac) &&
+                         aim_h5_h5_replace_f64_scalar(gbie, "4c_closure_residual_V_ne", r->closure_residual_V_ne) &&
+                         aim_h5_h5_replace_f64_scalar(gbie, "4c_closure_residual_V_ee_coulomb", r->closure_residual_V_ee_coulomb) &&
+                         aim_h5_h5_replace_f64_scalar(gbie, "4c_closure_residual_V_ee_gaunt", r->closure_residual_V_ee_gaunt) &&
+                         aim_h5_h5_replace_f64_scalar(gbie, "4c_closure_residual_V_ee_breit_retard", r->closure_residual_V_ee_breit_retard);
                 if (!ok) rc = AIM_ERR_IO;
             }
-            H5Gclose(giqa);
+            H5Gclose(gbie);
         }
     }
     aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
@@ -2753,12 +2762,12 @@ static int32_t aim_h5_write_4c_extra_iqa(
     return rc;
 }
 
-/* Native host operator datasets under /aim/iqa (CONVENTIONS.md 4.8). Rows follow the 4c IQA rows;
+/* Native host operator datasets under /aim/bie (CONVENTIONS.md 4.8). Rows follow the 4c BIE rows;
  * 4c_V_ss_model_pairs holds the full host small-small model pair terms q_A q_B / R_AB between
  * nuclear rows (zero for non-nuclear rows and on the diagonal); each row's 4c_V_ss_model_half is
  * half of its row sum. Quantities are NAN when the native operator was not evaluated. */
-static int32_t aim_h5_write_4c_native_iqa(
-    const char *h5_path, int32_t nat, const aim_4c_atom_iqa *a4c, const aim_4c_iqa_report *r,
+static int32_t aim_h5_write_4c_native_bie(
+    const char *h5_path, int32_t nat, const aim_4c_atom_bie *a4c, const aim_4c_bie_report *r,
     const aim_wfx_4c_density *d)
 {
     if (!h5_path || nat <= 0 || !a4c || !r || !d) return AIM_ERR_ARG;
@@ -2793,47 +2802,48 @@ static int32_t aim_h5_write_4c_native_iqa(
     hid_t fid = -1, mol = -1, g_aim = -1; int close_mol = 0; int32_t rc = AIM_OK;
     g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
     if (g_aim >= 0) {
-        hid_t giqa = aim_h5_h5_group_open_opt(g_aim, "iqa");
-        if (giqa < 0) rc = AIM_ERR_IO;
+        char cnb_grp[8];
+        hid_t gbie = aim_h5_h5_group_open_opt(g_aim, aim_h5_compat_name(g_aim, "bie", cnb_grp, sizeof(cnb_grp)));
+        if (gbie < 0) rc = AIM_ERR_IO;
         else {
             hsize_t d1[1] = {(hsize_t)n}, d2[2] = {(hsize_t)n, (hsize_t)n}, d4[1] = {4};
             int32_t cls[4];
             memcpy(cls, r->native_classes, sizeof(cls));
-            int ok = aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_coulomb_ll_hartree", 1, d1, llh) &&
-                     aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_coulomb_ll_xc", 1, d1, llx) &&
-                     aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_coulomb_ss_hartree", 1, d1, ssh) &&
-                     aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_coulomb_ss_xc", 1, d1, ssx) &&
-                     aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_coulomb_ls_total", 1, d1, ls) &&
-                     aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_native", 1, d1, vn) &&
-                     aim_h5_h5_replace_f64_arr(giqa, "4c_V_ss_model_half", 1, d1, vs) &&
-                     aim_h5_h5_replace_f64_arr(giqa, "4c_E_native", 1, d1, en) &&
-                     aim_h5_h5_replace_f64_arr(giqa, "4c_V_ss_model_pairs", 2, d2, pairs) &&
-                     aim_h5_h5_replace_i32_scalar(giqa, "4c_native_status", r->native_status) &&
-                     aim_h5_h5_replace_str_scalar(giqa, "4c_native_reason", r->native_reason) &&
-                     aim_h5_h5_replace_str_scalar(giqa, "4c_native_operator", r->native_operator) &&
-                     aim_h5_h5_replace_i32_arr(giqa, "4c_native_classes", 1, d4, cls) &&
-                     aim_h5_h5_replace_str_scalar(giqa, "4c_native_ss_model", r->native_ss_model) &&
-                     aim_h5_h5_replace_str_scalar(giqa, "4c_V_ss_model_label",
+            int ok = aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_coulomb_ll_hartree", 1, d1, llh) &&
+                     aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_coulomb_ll_xc", 1, d1, llx) &&
+                     aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_coulomb_ss_hartree", 1, d1, ssh) &&
+                     aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_coulomb_ss_xc", 1, d1, ssx) &&
+                     aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_coulomb_ls_total", 1, d1, ls) &&
+                     aim_h5_h5_replace_f64_arr(gbie, "4c_V_ee_native", 1, d1, vn) &&
+                     aim_h5_h5_replace_f64_arr(gbie, "4c_V_ss_model_half", 1, d1, vs) &&
+                     aim_h5_h5_replace_f64_arr(gbie, "4c_E_native", 1, d1, en) &&
+                     aim_h5_h5_replace_f64_arr(gbie, "4c_V_ss_model_pairs", 2, d2, pairs) &&
+                     aim_h5_h5_replace_i32_scalar(gbie, "4c_native_status", r->native_status) &&
+                     aim_h5_h5_replace_str_scalar(gbie, "4c_native_reason", r->native_reason) &&
+                     aim_h5_h5_replace_str_scalar(gbie, "4c_native_operator", r->native_operator) &&
+                     aim_h5_h5_replace_i32_arr(gbie, "4c_native_classes", 1, d4, cls) &&
+                     aim_h5_h5_replace_str_scalar(gbie, "4c_native_ss_model", r->native_ss_model) &&
+                     aim_h5_h5_replace_str_scalar(gbie, "4c_V_ss_model_label",
                                                   have_model ? "model-derived: host tabulated small-component charges" : "") &&
-                     aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_V_ee_native", r->sum_V_ee_native) &&
-                     aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_V_ss_model", r->sum_V_ss_model) &&
-                     aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_E_native", r->sum_E_native) &&
-                     aim_h5_h5_replace_f64_scalar(giqa, "4c_ref_V_ee_coulomb_ll", r->ref_V_ee_coulomb_ll) &&
-                     aim_h5_h5_replace_f64_scalar(giqa, "4c_ref_V_ee_coulomb_ss", r->ref_V_ee_coulomb_ss) &&
-                     aim_h5_h5_replace_f64_scalar(giqa, "4c_ref_V_ee_native", r->ref_V_ee_native) &&
-                     aim_h5_h5_replace_f64_scalar(giqa, "4c_ref_E_native", r->ref_E_native) &&
-                     aim_h5_h5_replace_f64_scalar(giqa, "4c_closure_residual_E_native", r->closure_residual_E_native) &&
-                     aim_h5_h5_replace_f64_scalar(giqa, "4c_host_ss_model_energy", r->host_ss_model_energy) &&
-                     aim_h5_h5_replace_f64_scalar(giqa, "4c_host_native_total", r->host_native_total) &&
-                     aim_h5_h5_replace_f64_scalar(giqa, "4c_native_minus_host", r->native_minus_host) &&
-                     aim_h5_h5_replace_str_scalar(giqa, "4c_basin_energy_operator",
+                     aim_h5_h5_replace_f64_scalar(gbie, "4c_sum_V_ee_native", r->sum_V_ee_native) &&
+                     aim_h5_h5_replace_f64_scalar(gbie, "4c_sum_V_ss_model", r->sum_V_ss_model) &&
+                     aim_h5_h5_replace_f64_scalar(gbie, "4c_sum_E_native", r->sum_E_native) &&
+                     aim_h5_h5_replace_f64_scalar(gbie, "4c_ref_V_ee_coulomb_ll", r->ref_V_ee_coulomb_ll) &&
+                     aim_h5_h5_replace_f64_scalar(gbie, "4c_ref_V_ee_coulomb_ss", r->ref_V_ee_coulomb_ss) &&
+                     aim_h5_h5_replace_f64_scalar(gbie, "4c_ref_V_ee_native", r->ref_V_ee_native) &&
+                     aim_h5_h5_replace_f64_scalar(gbie, "4c_ref_E_native", r->ref_E_native) &&
+                     aim_h5_h5_replace_f64_scalar(gbie, "4c_closure_residual_E_native", r->closure_residual_E_native) &&
+                     aim_h5_h5_replace_f64_scalar(gbie, "4c_host_ss_model_energy", r->host_ss_model_energy) &&
+                     aim_h5_h5_replace_f64_scalar(gbie, "4c_host_native_total", r->host_native_total) &&
+                     aim_h5_h5_replace_f64_scalar(gbie, "4c_native_minus_host", r->native_minus_host) &&
+                     aim_h5_h5_replace_str_scalar(gbie, "4c_basin_energy_operator",
                                                   r->native_status == 1 ? "NATIVE" : "FULL") &&
-                     aim_h5_h5_replace_f64_arr(giqa, "4c_native_term_aim", 1, d4, r->native_term_aim) &&
-                     aim_h5_h5_replace_f64_arr(giqa, "4c_native_term_host", 1, d4, r->native_term_host) &&
-                     aim_h5_h5_replace_i32_scalar(giqa, "4c_native_state_matches", r->native_state_matches) &&
-                     aim_h5_h5_replace_str_scalar(giqa, "4c_native_unevaluated", r->native_unevaluated);
+                     aim_h5_h5_replace_f64_arr(gbie, "4c_native_term_aim", 1, d4, r->native_term_aim) &&
+                     aim_h5_h5_replace_f64_arr(gbie, "4c_native_term_host", 1, d4, r->native_term_host) &&
+                     aim_h5_h5_replace_i32_scalar(gbie, "4c_native_state_matches", r->native_state_matches) &&
+                     aim_h5_h5_replace_str_scalar(gbie, "4c_native_unevaluated", r->native_unevaluated);
             if (!ok) rc = AIM_ERR_IO;
-            H5Gclose(giqa);
+            H5Gclose(gbie);
         }
     }
     aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
@@ -3105,7 +3115,7 @@ int32_t aim_h5_write_gaussian_df(const char *h5_path, const aim_gaussian_df *gdf
                      aim_h5_h5_put_str_scalar(g_aim, "status", "pending") &&
                      aim_h5_h5_put_i32_scalar(g_aim, "has_topology", 0) &&
                      aim_h5_h5_put_i32_scalar(g_aim, "has_basins", 0) &&
-                     aim_h5_h5_put_i32_scalar(g_aim, "has_iqa", 0) &&
+                     aim_h5_h5_put_i32_scalar(g_aim, "has_bie", 0) &&
                      aim_h5_h5_put_str_scalar(g_meta, "producer", "libaim") &&
                      aim_h5_h5_put_str_scalar(g_meta, "format_version", "1.0.0") &&
                      aim_h5_h5_put_i32_scalar(g_traj, "wfx_frame_count", 0);
@@ -4069,7 +4079,7 @@ static int32_t aim_h5_1c_sample_sink(
     return AIM_OK;
 }
 
-typedef struct aim_h5_1c_iqa_worker_ctx {
+typedef struct aim_h5_1c_bie_worker_ctx {
     const aim_wfn *wfn;
     const aim_gaussian_df *gdf_only;
     const double *xyz;
@@ -4079,11 +4089,11 @@ typedef struct aim_h5_1c_iqa_worker_ctx {
     double *t_vh;
     double *t_vxc;
     int32_t *status;
-} aim_h5_1c_iqa_worker_ctx;
+} aim_h5_1c_bie_worker_ctx;
 
-static void aim_h5_1c_iqa_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+static void aim_h5_1c_bie_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
 {
-    aim_h5_1c_iqa_worker_ctx *wc = (aim_h5_1c_iqa_worker_ctx *)arg;
+    aim_h5_1c_bie_worker_ctx *wc = (aim_h5_1c_bie_worker_ctx *)arg;
     const aim_wfn *wfn = wc->wfn;
     int32_t use_tid = (tid >= 0 && tid < wc->n_threads) ? tid : 0;
     double *scr = NULL;
@@ -4096,11 +4106,11 @@ static void aim_h5_1c_iqa_worker(aim_int begin, aim_int end, int32_t tid, void *
     for (aim_int i = begin; i < end; ++i) {
         double rho = 0.0, vne = 0.0, vh = 0.0, vxc = 0.0;
         if (wc->gdf_only) {
-            int32_t rcp = aim_gaussian_df_eval_iqa_point(
+            int32_t rcp = aim_gaussian_df_eval_bie_point(
                 wc->gdf_only, wc->xyz + 3u * (size_t)i, &rho, &vne, &vh, &vxc);
             if (rcp != AIM_OK) { wc->status[use_tid] = rcp; break; }
         } else {
-            aim_eval_wfn_iqa_potentials_point(
+            aim_eval_wfn_bie_potentials_point(
                 wfn, wc->xyz + 3u * (size_t)i, scr, &rho, &vne, &vh, &vxc);
         }
         double w = wc->wts[i];
@@ -4251,7 +4261,7 @@ static void aim_h5_1c_pass1_worker(aim_int begin, aim_int end, int32_t tid, void
     double acc_vne = 0.0;
     for (aim_int i = begin; i < end; ++i) {
         double rho = 0.0, vne = 0.0, mc2 = 0.0;
-        aim_eval_wfn_iqa_rho_vne_point(wfn, p1->xyz + 3u * (size_t)i, scr, &rho, &vne, &mc2);
+        aim_eval_wfn_bie_rho_vne_point(wfn, p1->xyz + 3u * (size_t)i, scr, &rho, &vne, &mc2);
         p1->pt_rho[i] = rho;
         p1->pt_mchi2[i] = mc2;
         acc_vne += p1->bw[i] * vne;
@@ -4344,7 +4354,7 @@ static void aim_h5_1c_pass2_worker(aim_int begin, aim_int end, int32_t tid, void
             for (size_t k = cell->beg; k < cell->end; ++k) {
                 size_t idx = p2->perm[k];
                 double vh_parent = 0.0, vxc_parent = 0.0, vh_fine = 0.0, vxc_fine = 0.0;
-                rc = aim_eval_wfn_iqa_vee_from_jet2_pair_point(
+                rc = aim_eval_wfn_bie_vee_from_jet2_pair_point(
                     wfn, p2->xyz + 3u * idx, parent->xyz, parent_jet, cell->xyz, fine_jet,
                     p2->pt_rho[idx], scr, ao_indices, &vh_parent, &vxc_parent, &vh_fine, &vxc_fine);
                 if (rc != AIM_OK) {
@@ -4378,9 +4388,9 @@ static int32_t aim_h5_scaled_count(int32_t base, double scale, int32_t minimum, 
 static int32_t aim_h5_run_1c_topological_bk(
     aim_ctx *use_ctx, const aim_wfn *wfn, const aim_cp_search_options *cp_opt,
     int has_nna, double scale, double eff_density_cutoff, double eff_population_tolerance,
-    int32_t try_iqa, int32_t *got_iqa_io,
+    int32_t try_bie, int32_t *got_bie_io,
     int32_t max_basins, aim_atom_result *atoms_out, aim_basin_error *errs_out,
-    aim_h5_1c_iqa_components *components_out, int32_t *n_out_basins,
+    aim_h5_1c_bie_components *components_out, int32_t *n_out_basins,
     int32_t force_c1_symmetry, const aim_gaussian_df *gdf_only_opt)
 {
     if (components_out) memset(components_out, 0, sizeof(*components_out));
@@ -4389,12 +4399,12 @@ static int32_t aim_h5_run_1c_topological_bk(
     aim_int df_kscr = 0;
     const int has_df_kin = (!gdf_only_opt) ||
         (aim_gaussian_df_kinetic_n_scratch(gdf_only_opt, &df_kscr) == AIM_OK);
-    int32_t do_iqa = try_iqa;
-    if (do_iqa && (wfn->pair_unavailable || !has_df_kin)) {
-        if (*got_iqa_io == -1) return AIM_ERR_UNSUPPORTED; /* strict ON caller indicated via *got_iqa_io == -1 */
-        do_iqa = 0;
+    int32_t do_bie = try_bie;
+    if (do_bie && (wfn->pair_unavailable || !has_df_kin)) {
+        if (*got_bie_io == -1) return AIM_ERR_UNSUPPORTED; /* strict ON caller indicated via *got_bie_io == -1 */
+        do_bie = 0;
     }
-    *got_iqa_io = do_iqa;
+    *got_bie_io = do_bie;
 
     aim_basin_flow_result *fb = (aim_basin_flow_result *)calloc((size_t)max_basins, sizeof(*fb));
     if (!fb) return AIM_ERR_NOMEM;
@@ -4403,7 +4413,7 @@ static int32_t aim_h5_run_1c_topological_bk(
     fo1.density_cutoff = eff_density_cutoff;
     fo1.population_tolerance = eff_population_tolerance;
     fo1.max_angular_patches = aim_h5_scaled_count(
-        gdf_only_opt ? 128 : ((do_iqa && !has_nna) ? 512 : 1024), scale, 32, 4096);
+        gdf_only_opt ? 128 : ((do_bie && !has_nna) ? 512 : 1024), scale, 32, 4096);
     aim_density_basins_report frep;
     memset(&frep, 0, sizeof(frep));
 
@@ -4412,7 +4422,7 @@ static int32_t aim_h5_run_1c_topological_bk(
     aim_h5_1c_collector col;
     memset(&col, 0, sizeof(col));
     col.n_threads = nth;
-    if (do_iqa) {
+    if (do_bie) {
         col.buckets = (aim_h5_1c_bucket *)calloc((size_t)nth, sizeof(aim_h5_1c_bucket));
         if (!col.buckets) { free(fb); return AIM_ERR_NOMEM; }
     }
@@ -4426,7 +4436,7 @@ static int32_t aim_h5_run_1c_topological_bk(
         use_ctx->kinetic_n_scratch = df_kscr;
     }
     const double flow_scale = gdf_only_opt ? fmax(0.1, 0.5 * scale) : scale;
-    int32_t rc_bas = do_iqa
+    int32_t rc_bas = do_bie
         ? aim_integrate_wfn_basins_flow_sampled_scaled(
               use_ctx, wfn, cp_opt, &fo1, max_basins, fb, &frep,
               aim_h5_1c_sample_sink, &col, flow_scale)
@@ -4444,11 +4454,11 @@ static int32_t aim_h5_run_1c_topological_bk(
     double *b_err_vh = NULL, *b_err_vxc = NULL;
     int32_t *b_err_available = NULL, *b_vee_converged = NULL, *b_method = NULL;
     size_t *b_pts = NULL;
-    if (do_iqa && nb > 0 && (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE)) {
+    if (do_bie && nb > 0 && (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE)) {
         int32_t saved_pidx = use_ctx->progress_phase_idx;
         int32_t saved_pcnt = use_ctx->progress_phase_cnt;
         aim_ctx_set_progress_phase(use_ctx, saved_pidx + 1, saved_pcnt);
-        aim_report_progress(use_ctx, "iqa", 0.0, 0, nb, "starting 3D IQA quadrature");
+        aim_report_progress(use_ctx, "bie", 0.0, 0, nb, "starting 3D BIE quadrature");
         b_vne = (double *)calloc((size_t)nb, sizeof(double));
         b_vh  = (double *)calloc((size_t)nb, sizeof(double));
         b_vxc = (double *)calloc((size_t)nb, sizeof(double));
@@ -4477,11 +4487,11 @@ static int32_t aim_h5_run_1c_topological_bk(
             memset(&grp1, 0, sizeof(grp1));
             memset(&orb1, 0, sizeof(orb1));
             int have_orb1 = 0;
-            const int32_t c1_iqa = (force_c1_symmetry != 0) ||
+            const int32_t c1_bie = (force_c1_symmetry != 0) ||
                 ((use_ctx && aim_ctx_param_is_set_key(use_ctx, "basin.c1_symmetry"))
                      ? (aim_ctx_param_i64_or(use_ctx, "basin.c1_symmetry", 0) != 0)
                      : 0);
-            if (!c1_iqa && nb > 1 && rc_bas == AIM_OK) {
+            if (!c1_bie && nb > 1 && rc_bas == AIM_OK) {
                 double *b_ctr = (double *)calloc((size_t)nb * 3u, sizeof(double));
                 if (b_ctr && aim_sym_detect_wfn(use_ctx, wfn, &grp1) == AIM_OK && grp1.n_ops > 1) {
                     for (int32_t kb = 0; kb < nb; ++kb) {
@@ -4522,20 +4532,20 @@ static int32_t aim_h5_run_1c_topological_bk(
                     b_err_available[b] = b_err_available[rep_b];
                     b_vee_converged[b] = b_vee_converged[rep_b];
                     b_method[b] = b_method[rep_b];
-                    aim_report_progress(use_ctx, "iqa", (double)(b + 1) / (double)nb, b + 1, nb, NULL);
+                    aim_report_progress(use_ctx, "bie", (double)(b + 1) / (double)nb, b + 1, nb, NULL);
                     continue;
                 }
                 if (b_pts[b] == 0u) {
                     b_vee_converged[b] = 1;
                     b_method[b] = 3;
-                    aim_report_progress(use_ctx, "iqa", (double)(b + 1) / (double)nb, b + 1, nb, NULL);
+                    aim_report_progress(use_ctx, "bie", (double)(b + 1) / (double)nb, b + 1, nb, NULL);
                     continue;
                 }
                 if (use_ctx && use_ctx->progress_fn) {
                     char ibuf[96];
                     (void)snprintf(ibuf, sizeof(ibuf), "basin %d/%d (%zu pts)",
                                    (int)(b + 1), (int)nb, b_pts[b]);
-                    aim_report_progress(use_ctx, "iqa", (double)b / (double)nb, b, nb, ibuf);
+                    aim_report_progress(use_ctx, "bie", (double)b / (double)nb, b, nb, ibuf);
                 }
                 if (b_pts[b] > SIZE_MAX / (3u * sizeof(double))) { rc_bas = AIM_ERR_RANGE; break; }
                 double *bx = (double *)malloc(3u * b_pts[b] * sizeof(double));
@@ -4554,10 +4564,10 @@ static int32_t aim_h5_run_1c_topological_bk(
                     memset(t_vh,  0, (size_t)nth * sizeof(double));
                     memset(t_vxc, 0, (size_t)nth * sizeof(double));
                     if (gdf_only_opt || pos <= 49152u) {
-                        aim_h5_1c_iqa_worker_ctx wc = {
+                        aim_h5_1c_bie_worker_ctx wc = {
                             wfn, gdf_only_opt, bx, bw, nth, t_vne, t_vh, t_vxc, status
                         };
-                        aim_parallel_for(use_ctx, (aim_int)pos, aim_h5_1c_iqa_worker, &wc);
+                        aim_parallel_for(use_ctx, (aim_int)pos, aim_h5_1c_bie_worker, &wc);
                         b_method[b] = gdf_only_opt ? 2 : 0;
                         b_vee_converged[b] = 1;
                     } else {
@@ -4589,7 +4599,7 @@ static int32_t aim_h5_run_1c_topological_bk(
                         if (pt_rho && pt_mc2 && perm && heap && leaves && rc_bas == AIM_OK) {
                             aim_h5_1c_pass1_ctx p1 = {wfn, bx, bw, pt_rho, pt_mc2, nth, t_vne, status};
                             aim_parallel_for(use_ctx, (aim_int)pos, aim_h5_1c_pass1_worker, &p1);
-                            aim_report_progress(use_ctx, "iqa", ((double)b + 0.35) / (double)nb, b, nb, "building KD-tree");
+                            aim_report_progress(use_ctx, "bie", ((double)b + 0.35) / (double)nb, b, nb, "building KD-tree");
                             size_t n_act = 0u;
                             for (size_t i = 0u; i < pos; ++i) {
                                 if (fabs(bw[i]) * (pt_rho[i] + pt_mc2[i]) > 1e-18) perm[n_act++] = i;
@@ -4688,7 +4698,7 @@ static int32_t aim_h5_run_1c_topological_bk(
                                             ? (double *)calloc(4u * fine_n, sizeof(double)) : NULL;
                                         if (rc_bas == AIM_OK && !fine_vals) rc_bas = AIM_ERR_NOMEM;
                                         if (rc_bas == AIM_OK) {
-                                            aim_report_progress(use_ctx, "iqa", ((double)b + 0.55) / (double)nb,
+                                            aim_report_progress(use_ctx, "bie", ((double)b + 0.55) / (double)nb,
                                                                 b, nb, "quadratic Vee refinement");
                                             aim_h5_1c_pass2_ctx p2;
                                             memset(&p2, 0, sizeof(p2));
@@ -4741,15 +4751,15 @@ static int32_t aim_h5_run_1c_topological_bk(
                                                     memset(t_vh, 0, (size_t)nth * sizeof(double));
                                                     memset(t_vxc, 0, (size_t)nth * sizeof(double));
                                                     memset(status, 0, (size_t)nth * sizeof(*status));
-                                                    aim_h5_1c_iqa_worker_ctx wc = {
+                                                    aim_h5_1c_bie_worker_ctx wc = {
                                                         wfn, NULL, bx, bw,
                                                         nth, t_vne, t_vh, t_vxc, status
                                                     };
-                                                    aim_report_progress(use_ctx, "iqa",
+                                                    aim_report_progress(use_ctx, "bie",
                                                         ((double)b + 0.75) / (double)nb, b, nb,
                                                         "exact Vee fallback on fixed basin samples");
                                                     aim_parallel_for(use_ctx, (aim_int)pos,
-                                                                     aim_h5_1c_iqa_worker, &wc);
+                                                                     aim_h5_1c_bie_worker, &wc);
                                                     double exact_vh = 0.0, exact_vxc = 0.0;
                                                     for (int32_t t = 0; t < nth; ++t) {
                                                         if (status[t] != AIM_OK) { rc_bas = status[t]; break; }
@@ -4786,10 +4796,10 @@ static int32_t aim_h5_run_1c_topological_bk(
                             memset(t_vh, 0, (size_t)nth * sizeof(double));
                             memset(t_vxc, 0, (size_t)nth * sizeof(double));
                             memset(status, 0, (size_t)nth * sizeof(*status));
-                            aim_h5_1c_iqa_worker_ctx wc = {
+                            aim_h5_1c_bie_worker_ctx wc = {
                                 wfn, NULL, bx, bw, nth, t_vne, t_vh, t_vxc, status
                             };
-                            aim_parallel_for(use_ctx, (aim_int)pos, aim_h5_1c_iqa_worker, &wc);
+                            aim_parallel_for(use_ctx, (aim_int)pos, aim_h5_1c_bie_worker, &wc);
                             b_err_vh[b] = NAN;
                             b_err_vxc[b] = NAN;
                             b_err_available[b] = 0;
@@ -4807,13 +4817,13 @@ static int32_t aim_h5_run_1c_topological_bk(
                 } else rc_bas = AIM_ERR_NOMEM;
                 free(bx); free(bw);
                 if (rc_bas != AIM_OK && rc_bas != AIM_ERR_CONVERGE) break;
-                aim_report_progress(use_ctx, "iqa", (double)(b + 1) / (double)nb, b + 1, nb, NULL);
+                aim_report_progress(use_ctx, "bie", (double)(b + 1) / (double)nb, b + 1, nb, NULL);
             }
             aim_sym_orbits_free(&orb1);
             aim_sym_group_free(&grp1);
         }
         free(status); free(t_vne); free(t_vh); free(t_vxc);
-        aim_report_progress(use_ctx, "iqa", 1.0, nb, nb, "IQA complete");
+        aim_report_progress(use_ctx, "bie", 1.0, nb, nb, "BIE complete");
         aim_ctx_set_progress_phase(use_ctx, saved_pidx, saved_pcnt);
     }
     if (col.buckets) {
@@ -4839,8 +4849,8 @@ static int32_t aim_h5_run_1c_topological_bk(
             free(atom_used); rc_bas = AIM_ERR_RANGE; goto cleanup_1c;
         }
         int32_t n_out = nat + n_nna;
-        if (do_iqa && components_out) {
-            int32_t component_rc = aim_h5_1c_iqa_components_alloc(components_out, n_out);
+        if (do_bie && components_out) {
+            int32_t component_rc = aim_h5_1c_bie_components_alloc(components_out, n_out);
             if (component_rc != AIM_OK) {
                 rc_bas = component_rc;
                 free(atom_used);
@@ -4856,11 +4866,11 @@ static int32_t aim_h5_run_1c_topological_bk(
             memcpy(atoms_out[a].center, &wfn->atom_xyz[3 * a], 3 * sizeof(double));
             atoms_out[a].q = wfn->atomic_Z[a];
             atoms_out[a].volume = NAN;
-            atoms_out[a].V_IQA = do_iqa ? vnn_a : NAN;
+            atoms_out[a].V_BIE = do_bie ? vnn_a : NAN;
             atoms_out[a].reserved_energy = NAN;
-            atoms_out[a].E_IQA = do_iqa ? vnn_a : NAN;
+            atoms_out[a].E_BIE = do_bie ? vnn_a : NAN;
             atoms_out[a].lambda_loc = NAN;
-            if (do_iqa && components_out) {
+            if (do_bie && components_out) {
                 components_out->v_nn_half[a] = vnn_a;
                 components_out->vee_converged[a] = 1;
                 components_out->method[a] = 3;
@@ -4886,10 +4896,10 @@ static int32_t aim_h5_run_1c_topological_bk(
             atoms_out[dst].K = has_df_kin ? fb[k].K : NAN;
             atoms_out[dst].L = has_df_kin ? fb[k].L : NAN;
             atoms_out[dst].lambda_loc = NAN;
-            if (do_iqa && b_vne) {
-                double viqa = b_vne[k] + b_vh[k] + b_vxc[k] + vnn_d;
-                atoms_out[dst].V_IQA = viqa;
-                atoms_out[dst].E_IQA = fb[k].G + viqa;
+            if (do_bie && b_vne) {
+                double vbie = b_vne[k] + b_vh[k] + b_vxc[k] + vnn_d;
+                atoms_out[dst].V_BIE = vbie;
+                atoms_out[dst].E_BIE = fb[k].G + vbie;
                 if (components_out) {
                     components_out->v_ne_electron[dst] = b_vne[k];
                     components_out->v_ee_hartree[dst] = b_vh[k];
@@ -4902,8 +4912,8 @@ static int32_t aim_h5_run_1c_topological_bk(
                     components_out->method[dst] = b_method[k];
                 }
             } else {
-                atoms_out[dst].V_IQA = NAN;
-                atoms_out[dst].E_IQA = NAN;
+                atoms_out[dst].V_BIE = NAN;
+                atoms_out[dst].E_BIE = NAN;
             }
             errs_out[dst].radial_error_N = fb[k].estimated_error[0];
             errs_out[dst].radial_error_L = fb[k].estimated_error[4] + fb[k].estimated_error[5];
@@ -5340,7 +5350,7 @@ static int32_t aim_h5_run_project_4c(
     aim_ctx *use_ctx, const char *h5_path, const aim_h5_project_options *opt,
     int32_t *n_cps_out, int32_t *n_atoms_out, const struct timespec *t0_total)
 {
-    int32_t compute_iqa = opt->compute_iqa;
+    int32_t compute_bie = opt->compute_bie;
     if (!opt->graph_only && opt->n_selected_basins) return AIM_ERR_UNSUPPORTED;
     int32_t st = AIM_OK;
     aim_wfx_4c_density *d4 = aim_wfx_4c_density_load_project_state(h5_path, &st);
@@ -5368,7 +5378,7 @@ static int32_t aim_h5_run_project_4c(
     }
     int32_t max_basins = full_nat + 64;
     aim_cp *cps = (aim_cp *)calloc((size_t)max_cps, sizeof(aim_cp));
-    aim_4c_atom_iqa *a4c = NULL;
+    aim_4c_atom_bie *a4c = NULL;
     double *delta_ab = NULL;
     aim_atom_result *atoms = NULL;
     aim_basin_error *errs = NULL;
@@ -5569,7 +5579,7 @@ static int32_t aim_h5_run_project_4c(
     }
 
     aim_ctx_set_progress_phase(use_ctx, 4, 4);
-    aim_report_progress(use_ctx, "basins", 0.0, 0, full_nat, "starting 4c basin/IQA integration");
+    aim_report_progress(use_ctx, "basins", 0.0, 0, full_nat, "starting 4c basin/BIE integration");
     aim_now_ts(&tb0);
     aim_basin_flow_options fo;
     memset(&fo, 0, sizeof(fo));
@@ -5579,14 +5589,14 @@ static int32_t aim_h5_run_project_4c(
     fo.max_angular_patches = aim_h5_scaled_count(n_elec_4c >= 50.0 ? 512 : 1024, opt->scale_factor, 32, 4096);
     fo.max_radial_panels = aim_h5_scaled_count(2048, opt->scale_factor, 7, 8192);
 
-    aim_4c_iqa_report rep4c;
+    aim_4c_bie_report rep4c;
     memset(&rep4c, 0, sizeof(rep4c));
     int32_t rc_bas = AIM_OK;
     uint32_t source_op = d4->n_prim_s ? aim_wfx_4c_operator(d4->hamiltonian) : 0u;
-    if (eff_df_mode == AIM_DF_MODE_ONLY && compute_iqa == AIM_H5_IQA_AUTO) {
-        compute_iqa = AIM_H5_IQA_OFF;
+    if (eff_df_mode == AIM_DF_MODE_ONLY && compute_bie == AIM_H5_BIE_AUTO) {
+        compute_bie = AIM_H5_BIE_OFF;
     }
-    if (eff_df_mode == AIM_DF_MODE_ONLY && compute_iqa == AIM_H5_IQA_ON) {
+    if (eff_df_mode == AIM_DF_MODE_ONLY && compute_bie == AIM_H5_BIE_ON) {
         free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
         if (ap) aim_multipole_approx_density_destroy(ap);
         aim_gaussian_df_destroy(gdf4);
@@ -5594,7 +5604,7 @@ static int32_t aim_h5_run_project_4c(
         return AIM_ERR_UNSUPPORTED;
     }
 
-    if (compute_iqa != AIM_H5_IQA_OFF) {
+    if (compute_bie != AIM_H5_BIE_OFF) {
         const int32_t saved_has_guide4 = use_ctx->has_guide;
         const aim_density_source saved_guide4 = use_ctx->guide;
         aim_density_source ap_gsrc4;
@@ -5604,10 +5614,10 @@ static int32_t aim_h5_run_project_4c(
             use_ctx->has_guide = 1;
         }
         for (int32_t k = 0; k < max_basins; ++k) a4c[k].atom_index = -2;
-        uint32_t iqa_flags = AIM_4C_IQA_COULOMB | AIM_4C_IQA_GAUNT | AIM_4C_IQA_BREIT | AIM_4C_IQA_AOM;
+        uint32_t bie_flags = AIM_4C_BIE_COULOMB | AIM_4C_BIE_GAUNT | AIM_4C_BIE_BREIT | AIM_4C_BIE_AOM;
         int32_t sym_4c = (opt && opt->force_c1_symmetry) ? AIM_SYM_C1 : AIM_SYM_MAXIMAL;
-        aim_4c_iqa_options iopt = {iqa_flags, 0, sym_4c, NULL, &cp_opt, &fo};
-        rc_bas = source_op ? aim_wfx_4c_iqa_basin_errors(use_ctx, d4, &iopt, max_basins, a4c, delta_ab, &rep4c, errs) : AIM_ERR_UNSUPPORTED;
+        aim_4c_bie_options iopt = {bie_flags, 0, sym_4c, NULL, &cp_opt, &fo};
+        rc_bas = source_op ? aim_wfx_4c_bie_basin_errors(use_ctx, d4, &iopt, max_basins, a4c, delta_ab, &rep4c, errs) : AIM_ERR_UNSUPPORTED;
         use_ctx->has_guide = saved_has_guide4;
         use_ctx->guide = saved_guide4;
         aim_now_ts(&tb1);
@@ -5631,13 +5641,13 @@ static int32_t aim_h5_run_project_4c(
                 atoms[a].K = a4c[a].T_dirac;
                 atoms[a].L = 0.0;
                 double energy = a4c[a].E_coulomb;
-                if (source_op == AIM_4C_IQA_GAUNT) energy = a4c[a].E_dcg;
-                if (source_op == AIM_4C_IQA_BREIT) energy = a4c[a].E_dcb;
+                if (source_op == AIM_4C_BIE_GAUNT) energy = a4c[a].E_dcg;
+                if (source_op == AIM_4C_BIE_BREIT) energy = a4c[a].E_dcb;
                 /* The primary basin energy partitions the operator the host SCF used. */
                 if (rep4c.native_status == 1) energy = a4c[a].E_native;
-                atoms[a].V_IQA = energy - a4c[a].T_dirac;
+                atoms[a].V_BIE = energy - a4c[a].T_dirac;
                 atoms[a].reserved_energy = NAN;
-                atoms[a].E_IQA = energy;
+                atoms[a].E_BIE = energy;
                 atoms[a].dV_surf = 0.0;
                 atoms[a].lambda_loc = a4c[a].lambda_loc;
                 e_intra[a] = energy;
@@ -5645,30 +5655,30 @@ static int32_t aim_h5_run_project_4c(
             rc = aim_h5_write_basins(h5_path, n_out, atoms, errs, 1);
             if (rc == AIM_OK && n_atoms_out) *n_atoms_out = n_out;
             if (rc == AIM_OK) {
-                aim_h5_iqa_data iqa4;
-                memset(&iqa4, 0, sizeof(iqa4));
-                iqa4.n_atoms = n_out;
-                iqa4.is_four_component = 1;
-                iqa4.e_intra = e_intra;
-                iqa4.atoms_4c = a4c;
-                iqa4.report_4c = &rep4c;
-                rc = aim_h5_write_iqa(h5_path, &iqa4);
+                aim_h5_bie_data bie4;
+                memset(&bie4, 0, sizeof(bie4));
+                bie4.n_atoms = n_out;
+                bie4.is_four_component = 1;
+                bie4.e_intra = e_intra;
+                bie4.atoms_4c = a4c;
+                bie4.report_4c = &rep4c;
+                rc = aim_h5_write_bie(h5_path, &bie4);
                 if (rc == AIM_OK) {
-                    const char *operator_name = source_op == AIM_4C_IQA_COULOMB ? "4C-DC" :
-                                                source_op == AIM_4C_IQA_GAUNT ? "4C-DCG" : "4C-DCB";
-                    rc = aim_h5_write_4c_extra_iqa(h5_path, n_out, delta_ab, &rep4c, operator_name);
+                    const char *operator_name = source_op == AIM_4C_BIE_COULOMB ? "4C-DC" :
+                                                source_op == AIM_4C_BIE_GAUNT ? "4C-DCG" : "4C-DCB";
+                    rc = aim_h5_write_4c_extra_bie(h5_path, n_out, delta_ab, &rep4c, operator_name);
                 }
-                if (rc == AIM_OK) rc = aim_h5_write_4c_native_iqa(h5_path, n_out, a4c, &rep4c, d4);
+                if (rc == AIM_OK) rc = aim_h5_write_4c_native_bie(h5_path, n_out, a4c, &rep4c, d4);
             }
             free(e_intra);
-        } else if (rc_bas == AIM_ERR_UNSUPPORTED && compute_iqa == AIM_H5_IQA_AUTO) {
-            compute_iqa = AIM_H5_IQA_OFF;
+        } else if (rc_bas == AIM_ERR_UNSUPPORTED && compute_bie == AIM_H5_BIE_AUTO) {
+            compute_bie = AIM_H5_BIE_OFF;
         } else {
             rc = rc_bas;
         }
     }
 
-    if (compute_iqa == AIM_H5_IQA_OFF) {
+    if (compute_bie == AIM_H5_BIE_OFF) {
         for (int32_t a = 0; a < full_nat; ++a) {
             atoms[a].atom_index = a;
             atoms[a].nuclear_charge = d4->atomic_Z ? d4->atomic_Z[a] : NAN;
@@ -5680,9 +5690,9 @@ static int32_t aim_h5_run_project_4c(
                 atoms[a].K = NAN;
                 atoms[a].L = NAN;
             }
-            atoms[a].V_IQA = NAN;
+            atoms[a].V_BIE = NAN;
             atoms[a].reserved_energy = NAN;
-            atoms[a].E_IQA = NAN;
+            atoms[a].E_BIE = NAN;
             atoms[a].lambda_loc = NAN;
         }
         if (n_elec_4c <= 1e-14) {
@@ -5798,9 +5808,9 @@ static int32_t aim_h5_run_project_4c(
                     atoms[dst].G = keval ? fb[k].G : NAN;
                     atoms[dst].K = atoms[dst].G;
                     atoms[dst].L = keval ? 0.0 : NAN;
-                    atoms[dst].V_IQA = NAN;
+                    atoms[dst].V_BIE = NAN;
                     atoms[dst].reserved_energy = NAN;
-                    atoms[dst].E_IQA = NAN;
+                    atoms[dst].E_BIE = NAN;
                     atoms[dst].lambda_loc = NAN;
                     errs[dst].radial_error_N = fb[k].estimated_error[0];
                     errs[dst].radial_error_L = fb[k].estimated_error[4] + fb[k].estimated_error[5];
@@ -6330,15 +6340,15 @@ static int32_t aim_h5_run_project_selected_core(
     aim_h5_project_options opt;
     memset(&opt, 0, sizeof(opt));
     if (options_opt) opt = *options_opt;
-    else opt.compute_iqa = AIM_H5_IQA_AUTO;
-    if (opt.compute_iqa < AIM_H5_IQA_OFF || opt.compute_iqa > AIM_H5_IQA_AUTO ||
+    else opt.compute_bie = AIM_H5_BIE_AUTO;
+    if (opt.compute_bie < AIM_H5_BIE_OFF || opt.compute_bie > AIM_H5_BIE_AUTO ||
         opt.populate_integrals < -1 || opt.populate_integrals > 2 ||
         !isfinite(opt.scale_factor) || !isfinite(opt.density_cutoff) ||
         !isfinite(opt.population_tolerance) || opt.n_selected_basins < 0 ||
         (opt.n_selected_basins > 0 && !opt.selected_basins)) return AIM_ERR_ARG;
     if (opt.scale_factor <= 0.0) opt.scale_factor = 1.0;
 
-    int32_t compute_iqa = opt.compute_iqa;
+    int32_t compute_bie = opt.compute_bie;
     const int populate_integrals_auto = opt.populate_integrals == -1;
     int32_t populate_integrals = populate_integrals_auto ? 0 : opt.populate_integrals;
     opt.populate_integrals = populate_integrals;
@@ -6371,10 +6381,10 @@ static int32_t aim_h5_run_project_selected_core(
     if (!opt.force_c1_symmetry && aim_ctx_param_is_set_key(use_ctx, "basin.c1_symmetry")) {
         opt.force_c1_symmetry = (aim_ctx_param_i64_or(use_ctx, "basin.c1_symmetry", 0) != 0);
     }
-    if (compute_iqa == AIM_H5_IQA_AUTO && aim_ctx_param_is_set_key(use_ctx, "basin.iqa_mode")) {
-        int64_t im = aim_ctx_param_i64_or(use_ctx, "basin.iqa_mode", 0);
-        compute_iqa = (im == 1) ? AIM_H5_IQA_ON : ((im == 2) ? AIM_H5_IQA_OFF : AIM_H5_IQA_AUTO);
-        opt.compute_iqa = compute_iqa;
+    if (compute_bie == AIM_H5_BIE_AUTO && aim_ctx_param_is_set_key(use_ctx, "basin.bie_mode")) {
+        int64_t im = aim_ctx_param_i64_or(use_ctx, "basin.bie_mode", 0);
+        compute_bie = (im == 1) ? AIM_H5_BIE_ON : ((im == 2) ? AIM_H5_BIE_OFF : AIM_H5_BIE_AUTO);
+        opt.compute_bie = compute_bie;
     }
     const int32_t store_ias = aim_ctx_param_is_set_key(use_ctx, "ias.store")
         ? (aim_ctx_param_i64_or(use_ctx, "ias.store", 1) != 0) : (opt.store_cartesian_ias != 0);
@@ -6460,7 +6470,7 @@ static int32_t aim_h5_run_project_selected_core(
                 return select_rc;
             }
             int32_t rcp = AIM_ERR_UNSUPPORTED;
-            if (compute_iqa != AIM_H5_IQA_ON && populate_integrals == 0 && !opt.graph_only &&
+            if (compute_bie != AIM_H5_BIE_ON && populate_integrals == 0 && !opt.graph_only &&
                 !opt.store_cartesian_ias && !opt.n_selected_basins && !opt.force_c1_symmetry &&
                 opt.scale_factor == 1.0 && opt.density_cutoff <= 0.0 && opt.population_tolerance <= 0.0 &&
                 !aim_ctx_has_df_options(use_ctx)) {
@@ -6528,7 +6538,7 @@ static int32_t aim_h5_run_project_selected_core(
                 return select_rc;
             }
             int32_t rcu = AIM_ERR_UNSUPPORTED;
-            if (compute_iqa != AIM_H5_IQA_ON && populate_integrals == 0 && !opt.graph_only &&
+            if (compute_bie != AIM_H5_BIE_ON && populate_integrals == 0 && !opt.graph_only &&
                 !opt.store_cartesian_ias && !opt.n_selected_basins &&
                 !aim_ctx_has_df_options(use_ctx)) {
                 rcu = aim_h5_run_uniform_grid_project(use_ctx, h5_path, n_cps_out, n_atoms_out);
@@ -6620,11 +6630,11 @@ static int32_t aim_h5_run_project_selected_core(
     aim_atom_result *atoms = (aim_atom_result *)calloc((size_t)max_basins, sizeof(aim_atom_result));
     aim_basin_error *errs = (aim_basin_error *)calloc((size_t)max_basins, sizeof(aim_basin_error));
     double *energy_error_estimates = (double *)malloc(2u * (size_t)max_basins * sizeof(double));
-    aim_h5_1c_iqa_components iqa_components;
-    memset(&iqa_components, 0, sizeof(iqa_components));
+    aim_h5_1c_bie_components bie_components;
+    memset(&bie_components, 0, sizeof(bie_components));
     if (!cps || !atoms || !errs || !energy_error_estimates) {
         free(cps); free(atoms); free(errs); free(energy_error_estimates);
-        aim_h5_1c_iqa_components_free(&iqa_components);
+        aim_h5_1c_bie_components_free(&bie_components);
         if (own_ctx) aim_ctx_destroy(own_ctx);
         aim_gaussian_df_destroy(gdf);
         aim_wfn_destroy(wfn);
@@ -6651,7 +6661,7 @@ static int32_t aim_h5_run_project_selected_core(
     aim_multipole_approx_density_report mad_rep;
     memset(&mad_rep, 0, sizeof(mad_rep));
 
-    const int32_t n_phases = 4 + ((compute_iqa != AIM_H5_IQA_OFF && !eval_wfn->pair_unavailable) ? 1 : 0) +
+    const int32_t n_phases = 4 + ((compute_bie != AIM_H5_BIE_OFF && !eval_wfn->pair_unavailable) ? 1 : 0) +
                              ((wfn && !gdf_only && populate_integrals > 0) ? 1 : 0);
     aim_ctx_set_progress_phase(use_ctx, 1, n_phases);
     aim_report_progress(use_ctx, "topology", 0.0, 0, 1, "starting critical-point search");
@@ -6694,7 +6704,7 @@ static int32_t aim_h5_run_project_selected_core(
     }
     if (rc_cp != AIM_OK && rc_cp != AIM_ERR_CONVERGE && rc_cp != AIM_ERR_RANGE) {
         free(cps); free(atoms); free(errs); free(energy_error_estimates);
-        aim_h5_1c_iqa_components_free(&iqa_components);
+        aim_h5_1c_bie_components_free(&bie_components);
         if (own_ctx) aim_ctx_destroy(own_ctx);
         aim_gaussian_df_destroy(gdf);
         aim_wfn_destroy(wfn);
@@ -6704,7 +6714,7 @@ static int32_t aim_h5_run_project_selected_core(
     if (rc == AIM_OK && n_cps_out) *n_cps_out = cp_rep.n_written;
     if (rc != AIM_OK) {
         free(cps); free(atoms); free(errs); free(energy_error_estimates);
-        aim_h5_1c_iqa_components_free(&iqa_components);
+        aim_h5_1c_bie_components_free(&bie_components);
         if (own_ctx) aim_ctx_destroy(own_ctx);
         aim_gaussian_df_destroy(gdf);
         aim_wfn_destroy(wfn);
@@ -6789,7 +6799,7 @@ static int32_t aim_h5_run_project_selected_core(
         }
         if (ap) aim_multipole_approx_density_destroy(ap);
         free(cps); free(atoms); free(errs); free(energy_error_estimates);
-        aim_h5_1c_iqa_components_free(&iqa_components);
+        aim_h5_1c_bie_components_free(&bie_components);
         if (own_ctx) aim_ctx_destroy(own_ctx);
         aim_gaussian_df_destroy(gdf);
         aim_wfn_destroy(wfn);
@@ -6799,8 +6809,8 @@ static int32_t aim_h5_run_project_selected_core(
 
     aim_ctx_set_progress_phase(use_ctx, 4, n_phases);
     aim_report_progress(use_ctx, "basins", 0.0, 0, nat, "starting basin integration");
-    int32_t try_iqa = (compute_iqa != AIM_H5_IQA_OFF) ? 1 : 0;
-    int32_t got_iqa = try_iqa;
+    int32_t try_bie = (compute_bie != AIM_H5_BIE_OFF) ? 1 : 0;
+    int32_t got_bie = try_bie;
     int32_t n_out_basins = nat;
     int32_t rc_bas = AIM_OK;
     aim_now_ts(&tb0);
@@ -6813,7 +6823,7 @@ static int32_t aim_h5_run_project_selected_core(
         if (opt.n_selected_basins > max_basins) {
             if (ap) aim_multipole_approx_density_destroy(ap);
             free(cps); free(atoms); free(errs); free(energy_error_estimates);
-            aim_h5_1c_iqa_components_free(&iqa_components);
+            aim_h5_1c_bie_components_free(&bie_components);
             if (own_ctx) aim_ctx_destroy(own_ctx);
             aim_gaussian_df_destroy(gdf);
             aim_wfn_destroy(wfn);
@@ -6829,9 +6839,9 @@ static int32_t aim_h5_run_project_selected_core(
             int32_t a0 = opt.selected_basins[si] - 1;
             aim_basin_report rep;
             memset(&rep, 0, sizeof(rep));
-            int32_t rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, eff_population_tolerance, 1e-2, mr, try_iqa, &atoms[si], &rep);
-            if (rca == AIM_ERR_UNSUPPORTED && compute_iqa == AIM_H5_IQA_AUTO) {
-                got_iqa = 0;
+            int32_t rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, eff_population_tolerance, 1e-2, mr, try_bie, &atoms[si], &rep);
+            if (rca == AIM_ERR_UNSUPPORTED && compute_bie == AIM_H5_BIE_AUTO) {
+                got_bie = 0;
                 rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, eff_population_tolerance, 1e-2, mr, 0, &atoms[si], &rep);
             }
             if (rca != AIM_OK && rca != AIM_ERR_CONVERGE) {
@@ -6843,7 +6853,7 @@ static int32_t aim_h5_run_project_selected_core(
             errs[si].radial_error_L = rep.radial_error_L;
             errs[si].n_points = rep.n_points;
             errs[si].n_unconverged_panels = rep.n_unconverged_panels;
-            if (got_iqa) {
+            if (got_bie) {
                 radial_error_E_estimate[si] = rep.radial_error_E;
                 angular_error_E_estimate[si] = rep.angular_error_E;
             }
@@ -6856,9 +6866,9 @@ static int32_t aim_h5_run_project_selected_core(
             memcpy(atoms[a].center, &eval_wfn->atom_xyz[3 * a], 3 * sizeof(double));
             atoms[a].q = eval_wfn->atomic_Z[a];
             atoms[a].volume = NAN;
-            atoms[a].V_IQA = got_iqa ? vnn_a : NAN;
+            atoms[a].V_BIE = got_bie ? vnn_a : NAN;
             atoms[a].reserved_energy = NAN;
-            atoms[a].E_IQA = got_iqa ? vnn_a : NAN;
+            atoms[a].E_BIE = got_bie ? vnn_a : NAN;
             atoms[a].lambda_loc = NAN;
         }
     } else if (gdf_only || opt.density_cutoff > 0.0 ||
@@ -6866,9 +6876,9 @@ static int32_t aim_h5_run_project_selected_core(
                 (((cp_rep.euler == 1 || expected_euler >= 2) &&
                   (cp_rep.counts_nbrc[0] != nat || n_real_atoms != nat)) ||
                  ((cp_rep.euler == 1 || expected_euler >= 2) && (nat > 2 || eval_wfn->n_hcenters >= 64)))) ||
-               (aim_h5_wfn_is_hollow_ecp(eval_wfn) && try_iqa && (nat > 2 || eval_wfn->n_hcenters >= 64) &&
+               (aim_h5_wfn_is_hollow_ecp(eval_wfn) && try_bie && (nat > 2 || eval_wfn->n_hcenters >= 64) &&
                 (cp_rep.euler == 1 || expected_euler >= 2) && cp_rep.n_degenerate == 0)) {
-        int32_t mode_flag = (compute_iqa == AIM_H5_IQA_ON) ? -1 : got_iqa;
+        int32_t mode_flag = (compute_bie == AIM_H5_BIE_ON) ? -1 : got_bie;
         int32_t saved_has_guide = use_ctx->has_guide;
         aim_density_source saved_guide = use_ctx->guide;
         aim_density_source ap_gsrc;
@@ -6882,11 +6892,11 @@ static int32_t aim_h5_run_project_selected_core(
         }
         rc_bas = aim_h5_run_1c_topological_bk(
             use_ctx, eval_wfn, &cp_opt, has_nna, opt.scale_factor, eff_density_cutoff,
-            eff_population_tolerance, try_iqa, &mode_flag, max_basins,
-            atoms, errs, &iqa_components, &n_out_basins, opt.force_c1_symmetry, gdf_only);
+            eff_population_tolerance, try_bie, &mode_flag, max_basins,
+            atoms, errs, &bie_components, &n_out_basins, opt.force_c1_symmetry, gdf_only);
         use_ctx->has_guide = saved_has_guide;
         use_ctx->guide = saved_guide;
-        got_iqa = mode_flag;
+        got_bie = mode_flag;
     } else {
         int32_t saved_has_guide = use_ctx->has_guide;
         aim_density_source saved_guide = use_ctx->guide;
@@ -6895,10 +6905,10 @@ static int32_t aim_h5_run_project_selected_core(
             use_ctx->has_guide = 1;
         }
         rc_bas = aim_integrate_basins_tol_estimates(
-            use_ctx, eval_wfn, eff_population_tolerance, 1e-4, try_iqa, atoms, errs,
+            use_ctx, eval_wfn, eff_population_tolerance, 1e-4, try_bie, atoms, errs,
             radial_error_E_estimate, angular_error_E_estimate);
-        if (rc_bas == AIM_ERR_UNSUPPORTED && compute_iqa == AIM_H5_IQA_AUTO) {
-            got_iqa = 0;
+        if (rc_bas == AIM_ERR_UNSUPPORTED && compute_bie == AIM_H5_BIE_AUTO) {
+            got_bie = 0;
             rc_bas = aim_integrate_basins_tol_estimates(
                 use_ctx, eval_wfn, eff_population_tolerance, 1e-4, 0, atoms, errs,
                 radial_error_E_estimate, angular_error_E_estimate);
@@ -6906,12 +6916,12 @@ static int32_t aim_h5_run_project_selected_core(
         use_ctx->has_guide = saved_has_guide;
         use_ctx->guide = saved_guide;
         if (rc_bas == AIM_ERR_CONVERGE && (cp_rep.euler == 1 || expected_euler >= 2) &&
-            (!aim_h5_wfn_is_hollow_ecp(eval_wfn) || (try_iqa && cp_rep.n_degenerate == 0))) {
+            (!aim_h5_wfn_is_hollow_ecp(eval_wfn) || (try_bie && cp_rep.n_degenerate == 0))) {
             for (int32_t a = 0; a < max_basins; ++a) {
                 radial_error_E_estimate[a] = NAN;
                 angular_error_E_estimate[a] = NAN;
             }
-            int32_t mode_flag = (compute_iqa == AIM_H5_IQA_ON) ? -1 : got_iqa;
+            int32_t mode_flag = (compute_bie == AIM_H5_BIE_ON) ? -1 : got_bie;
             aim_density_source ap_gsrc;
             if (!saved_has_guide && eff_df_mode == AIM_DF_MODE_POLISH && gdf && nat > 1) {
                 use_ctx->guide = df_src;
@@ -6923,18 +6933,18 @@ static int32_t aim_h5_run_project_selected_core(
             }
             rc_bas = aim_h5_run_1c_topological_bk(
                 use_ctx, eval_wfn, &cp_opt, has_nna, opt.scale_factor, eff_density_cutoff,
-                eff_population_tolerance, try_iqa, &mode_flag, max_basins,
-                atoms, errs, &iqa_components, &n_out_basins, opt.force_c1_symmetry, NULL);
+                eff_population_tolerance, try_bie, &mode_flag, max_basins,
+                atoms, errs, &bie_components, &n_out_basins, opt.force_c1_symmetry, NULL);
             use_ctx->has_guide = saved_has_guide;
             use_ctx->guide = saved_guide;
-            got_iqa = mode_flag;
+            got_bie = mode_flag;
         }
     }
     if (ap) aim_multipole_approx_density_destroy(ap);
     aim_now_ts(&tb1);
     if (rc_bas != AIM_OK && rc_bas != AIM_ERR_CONVERGE) {
         free(cps); free(atoms); free(errs); free(energy_error_estimates);
-        aim_h5_1c_iqa_components_free(&iqa_components);
+        aim_h5_1c_bie_components_free(&bie_components);
         if (own_ctx) aim_ctx_destroy(own_ctx);
         aim_gaussian_df_destroy(gdf);
         aim_wfn_destroy(wfn);
@@ -6965,24 +6975,24 @@ static int32_t aim_h5_run_project_selected_core(
         }
     }
     rc = aim_h5_write_basins_with_energy_errors(
-        h5_path, n_out_basins, atoms, errs, got_iqa, radial_error_E_estimate, angular_error_E_estimate);
+        h5_path, n_out_basins, atoms, errs, got_bie, radial_error_E_estimate, angular_error_E_estimate);
     if (rc == AIM_OK && n_atoms_out) *n_atoms_out = n_out_basins;
 
-    if (rc == AIM_OK && got_iqa) {
+    if (rc == AIM_OK && got_bie) {
         double *e_intra = (double *)malloc((size_t)n_out_basins * sizeof(double));
         if (!e_intra) {
             rc = AIM_ERR_NOMEM;
         } else {
-            for (int32_t a = 0; a < n_out_basins; ++a) e_intra[a] = atoms[a].E_IQA;
-            aim_h5_iqa_data iqa_d;
-            memset(&iqa_d, 0, sizeof(iqa_d));
-            iqa_d.n_atoms = n_out_basins;
-            iqa_d.is_four_component = 0;
-            iqa_d.e_intra = e_intra;
-            rc = aim_h5_write_iqa(h5_path, &iqa_d);
+            for (int32_t a = 0; a < n_out_basins; ++a) e_intra[a] = atoms[a].E_BIE;
+            aim_h5_bie_data bie_d;
+            memset(&bie_d, 0, sizeof(bie_d));
+            bie_d.n_atoms = n_out_basins;
+            bie_d.is_four_component = 0;
+            bie_d.e_intra = e_intra;
+            rc = aim_h5_write_bie(h5_path, &bie_d);
             free(e_intra);
-            if (rc == AIM_OK && iqa_components.n_basins > 0) {
-                rc = aim_h5_write_1c_iqa_components(h5_path, &iqa_components);
+            if (rc == AIM_OK && bie_components.n_basins > 0) {
+                rc = aim_h5_write_1c_bie_components(h5_path, &bie_components);
             }
         }
     }
@@ -7010,7 +7020,7 @@ static int32_t aim_h5_run_project_selected_core(
     }
 
     free(cps); free(atoms); free(errs); free(energy_error_estimates);
-    aim_h5_1c_iqa_components_free(&iqa_components);
+    aim_h5_1c_bie_components_free(&bie_components);
     if (own_ctx) aim_ctx_destroy(own_ctx);
     aim_gaussian_df_destroy(gdf);
     aim_wfn_destroy(wfn);
@@ -7039,7 +7049,7 @@ int32_t aim_h5_run_project_selected(
         aim_h5_project_options meta_options;
         memset(&meta_options, 0, sizeof(meta_options));
         if (options_opt) meta_options = *options_opt;
-        else meta_options.compute_iqa = AIM_H5_IQA_AUTO;
+        else meta_options.compute_bie = AIM_H5_BIE_AUTO;
         if (meta_options.scale_factor <= 0.0) meta_options.scale_factor = 1.0;
         rc = aim_h5_write_selector_result(h5_path, &meta_options, &report);
     }
@@ -7058,12 +7068,12 @@ int32_t aim_h5_run_project_ext(
 }
 
 int32_t aim_h5_run_project(
-    aim_ctx *ctx, const char *h5_path, int32_t compute_iqa, int32_t populate_integrals,
+    aim_ctx *ctx, const char *h5_path, int32_t compute_bie, int32_t populate_integrals,
     int32_t *n_cps_out, int32_t *n_atoms_out)
 {
     aim_h5_project_options opt;
     memset(&opt, 0, sizeof(opt));
-    opt.compute_iqa = compute_iqa;
+    opt.compute_bie = compute_bie;
     opt.populate_integrals = populate_integrals;
     opt.scale_factor = 1.0;
     return aim_h5_run_project_ext(ctx, h5_path, &opt, n_cps_out, n_atoms_out);
@@ -7359,7 +7369,7 @@ int32_t aim_h5_generate_grid(
 }
 
 int32_t aim_h5_run_all_molecules(
-    aim_ctx *ctx, const char *h5_path, int32_t compute_iqa, int32_t populate_integrals,
+    aim_ctx *ctx, const char *h5_path, int32_t compute_bie, int32_t populate_integrals,
     int32_t *n_done_out)
 {
     if (!h5_path || !*h5_path) return AIM_ERR_ARG;
@@ -7389,7 +7399,7 @@ int32_t aim_h5_run_all_molecules(
             snprintf(spec, sizeof(spec), "%s#%s", h5_path, mid);
         }
         int32_t ncps = 0, nat = 0;
-        int32_t rcm = aim_h5_run_project(use_ctx, spec, compute_iqa, populate_integrals, &ncps, &nat);
+        int32_t rcm = aim_h5_run_project(use_ctx, spec, compute_bie, populate_integrals, &ncps, &nat);
         if (rcm == AIM_OK || rcm == AIM_ERR_CONVERGE) {
             ++done;
         }

@@ -29,7 +29,7 @@ enum aim_xc_tier {
     AIM_XC_LOWRANK_MODES = 2, /* Low-rank Cholesky / DF / natural-geminal modes + honest residual */
     AIM_XC_KS_DFT        = 3, /* Semilocal/hybrid Kohn-Sham DFT adapter (never conflated with 2-RDM) */
     AIM_XC_HF_EXCHANGE   = 4, /* Single-determinant RHF/ROHF/UHF Fock exchange cumulant */
-    AIM_XC_UNAVAILABLE   = 5  /* The data do not determine the pair density: IQA requests return AIM_ERR_UNSUPPORTED */
+    AIM_XC_UNAVAILABLE   = 5  /* The data do not determine the pair density: BIE requests return AIM_ERR_UNSUPPORTED */
 };
 
 /* Auto-telescoping Schwinger-Bader horizon selector (lambda_C = 0 on L_BO; 1/c on L_chem) */
@@ -216,8 +216,8 @@ typedef struct aim_h2p_lchem_result {
     double E_QED_tot; /* fixed-nucleus electronic O(alpha^3) Bethe-log radiative contact term only */
     double E_cavity_PF;
     double E_total_max;
-    double E_IQA_atom1;
-    double E_IQA_atom2;
+    double E_BIE_atom1;
+    double E_BIE_atom2;
     double re_alpha_w;
     double im_alpha_w;
     double beta_zzz;
@@ -242,18 +242,18 @@ typedef struct aim_h2p_lchem_result {
  *  - F_x nonzero: no bond-critical-point values;
  *  - an F_z so strong (or R so large) that the first-order density has no bond critical point or no surface
  *    reaching the density tail: no BCP, populations or atomic energies;
- *  - E_IQA_atom1/2: whenever a requested term has no basin partition (transverse field, B^2 diamagnetic,
- *    DBOC, mass-velocity, recoil, rotation, cavity). Otherwise they are the one-electron IQA energies plus
+ *  - E_BIE_atom1/2: whenever a requested term has no basin partition (transverse field, B^2 diamagnetic,
+ *    DBOC, mass-velocity, recoil, rotation, cavity). Otherwise they are the one-electron BIE energies plus
  *    each nucleus' contact terms, and their sum is not forced onto E_total_max.
  * The B-field g-shift anisotropy (DIRAC_B), the rotational g factor (ROT_MAG) and the recoil expression
  * (DIRAC_NUC) contain coefficients with no cited derivation; aim_h2p_lchem_diag.empirical_flags marks them. */
 typedef struct aim_h2p_lchem_diag {
     double   N_residual;        /* N_atom1 + N_atom2 - 1, as computed */
     double   N_error_estimate;  /* embedded error estimate of the surface-direction quadrature */
-    double   E_el_atom1;        /* one-electron IQA energy of the density (NaN if F_x != 0) */
+    double   E_el_atom1;        /* one-electron BIE energy of the density (NaN if F_x != 0) */
     double   E_el_atom2;
     double   E_el_residual;     /* E_el_atom1 + E_el_atom2 - (E_BO - alpha_par F_z^2 / 2); O(F_z^4) */
-    double   E_IQA_residual;    /* E_IQA_atom1 + E_IQA_atom2 - E_total_max */
+    double   E_BIE_residual;    /* E_BIE_atom1 + E_BIE_atom2 - E_total_max */
     double   surface_eta_end;   /* eta of the surface at large xi */
     double   surface_xi_frozen; /* beyond this xi (negligible density) eta is held constant */
     uint32_t unsupported_flags; /* requested rungs with outputs returned as NaN */

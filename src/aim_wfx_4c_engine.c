@@ -7,7 +7,7 @@
 
 #include "aim_4c_internal.h"
 
-AIM_INTERNAL int32_t aim_4c_iqa_sample_sink(
+AIM_INTERNAL int32_t aim_4c_bie_sample_sink(
     int32_t basin_idx,
     int32_t atom_idx,
     int32_t tid,
@@ -17,10 +17,10 @@ AIM_INTERNAL int32_t aim_4c_iqa_sample_sink(
     void *user)
 {
     (void)atom_idx;
-    aim_4c_iqa_collector *col = (aim_4c_iqa_collector *)user;
+    aim_4c_bie_collector *col = (aim_4c_bie_collector *)user;
     if (!col || tid < 0 || tid >= col->n_threads || n_pts < 0) return AIM_ERR_ARG;
     if (n_pts == 0) return AIM_OK;
-    aim_4c_iqa_bucket *b = &col->buckets[tid];
+    aim_4c_bie_bucket *b = &col->buckets[tid];
     size_t add = (size_t)n_pts;
     if (add > SIZE_MAX - b->len) return AIM_ERR_RANGE;
     size_t need = b->len + add;
@@ -50,7 +50,7 @@ AIM_INTERNAL int32_t aim_4c_iqa_sample_sink(
 }
 
 
-AIM_INTERNAL void aim_4c_iqa_engine_free(aim_4c_iqa_engine *eng)
+AIM_INTERNAL void aim_4c_bie_engine_free(aim_4c_bie_engine *eng)
 {
     if (!eng) return;
     free(eng->sh_act_off);
@@ -80,12 +80,12 @@ AIM_INTERNAL void aim_4c_iqa_engine_free(aim_4c_iqa_engine *eng)
     memset(eng, 0, sizeof(*eng));
 }
 
-AIM_INTERNAL size_t aim_4c_iqa_e1d_stride(int32_t la, int32_t lb)
+AIM_INTERNAL size_t aim_4c_bie_e1d_stride(int32_t la, int32_t lb)
 {
     return (size_t)(la + 1) * (size_t)(lb + 1) * (size_t)(la + lb + 1);
 }
 
-static void aim_4c_iqa_pack_1d(const double *E, int32_t la, int32_t lb, double *dst)
+static void aim_4c_bie_pack_1d(const double *E, int32_t la, int32_t lb, double *dst)
 {
     int32_t nt = la + lb + 1;
     int32_t nt_src = la + lb + 2;
@@ -113,12 +113,12 @@ static int aim_4c_sp_pair_cmp(const void *pa, const void *pb)
     return 0;
 }
 
-AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
-    const aim_wfx_4c_density *d, uint32_t flags, aim_4c_iqa_engine *eng)
+AIM_INTERNAL int32_t aim_4c_bie_engine_build(
+    const aim_wfx_4c_density *d, uint32_t flags, aim_4c_bie_engine *eng)
 {
     memset(eng, 0, sizeof(*eng));
     eng->E_dimless[0][0] = 1.0;
-    for (int32_t n = 0; n < AIM_4C_IQA_SC_MAXL; ++n) {
+    for (int32_t n = 0; n < AIM_4C_BIE_SC_MAXL; ++n) {
         for (int32_t t = 0; t <= n; ++t) {
             double v = eng->E_dimless[n][t];
             if (v == 0.0) continue;
@@ -136,16 +136,16 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
     eng->d = d;
     eng->flags = flags;
     eng->comp_keep = 3u;
-    if (flags & (AIM_4C_IQA_INT_KEEP_L | AIM_4C_IQA_INT_KEEP_S)) {
+    if (flags & (AIM_4C_BIE_INT_KEEP_L | AIM_4C_BIE_INT_KEEP_S)) {
         /* A component mask is defined for the Coulomb operator only. */
-        if ((flags & (AIM_4C_IQA_GAUNT | AIM_4C_IQA_BREIT)) ||
-            ((flags & AIM_4C_IQA_INT_KEEP_L) && (flags & AIM_4C_IQA_INT_KEEP_S))) return AIM_ERR_ARG;
-        eng->comp_keep = (flags & AIM_4C_IQA_INT_KEEP_L) ? 1u : 2u;
+        if ((flags & (AIM_4C_BIE_GAUNT | AIM_4C_BIE_BREIT)) ||
+            ((flags & AIM_4C_BIE_INT_KEEP_L) && (flags & AIM_4C_BIE_INT_KEEP_S))) return AIM_ERR_ARG;
+        eng->comp_keep = (flags & AIM_4C_BIE_INT_KEEP_L) ? 1u : 2u;
     }
-    eng->need_coul = (flags & AIM_4C_IQA_COULOMB) != 0u;
-    eng->need_breit = (flags & AIM_4C_IQA_BREIT) != 0u;
-    eng->need_gaunt = ((flags & AIM_4C_IQA_GAUNT) != 0u) || eng->need_breit;
-    eng->need_aom = (flags & AIM_4C_IQA_AOM) != 0u;
+    eng->need_coul = (flags & AIM_4C_BIE_COULOMB) != 0u;
+    eng->need_breit = (flags & AIM_4C_BIE_BREIT) != 0u;
+    eng->need_gaunt = ((flags & AIM_4C_BIE_GAUNT) != 0u) || eng->need_breit;
+    eng->need_aom = (flags & AIM_4C_BIE_AOM) != 0u;
 
     const int32_t n_shells = d->n_shells;
     const int32_t n_prims = d->n_prims;
@@ -155,7 +155,7 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
     eng->sh_act_off = (int32_t *)calloc((size_t)n_shells + 1u, sizeof(int32_t));
     eng->prim_act_id = (int32_t *)malloc((size_t)n_prims * sizeof(int32_t));
     if (!eng->sh_act_off || !eng->prim_act_id) {
-        aim_4c_iqa_engine_free(eng);
+        aim_4c_bie_engine_free(eng);
         return AIM_ERR_NOMEM;
     }
 
@@ -175,7 +175,7 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
     eng->sh_act_off[n_shells] = n_act_prims;
     eng->n_act_prims = n_act_prims;
     eng->sh_act_prims = (int32_t *)malloc((n_act_prims > 0 ? (size_t)n_act_prims : 1u) * sizeof(int32_t));
-    if (!eng->sh_act_prims) { aim_4c_iqa_engine_free(eng); return AIM_ERR_NOMEM; }
+    if (!eng->sh_act_prims) { aim_4c_bie_engine_free(eng); return AIM_ERR_NOMEM; }
     for (int32_t mu = 0; mu < n_prims; ++mu) {
         if (eng->prim_act_id[mu] >= 0) eng->sh_act_prims[eng->prim_act_id[mu]] = mu;
     }
@@ -192,7 +192,7 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
     double *f_im = (double *)calloc(c_span, sizeof(double));
     if (!eng->d_dense_re || !eng->d_dense_im || !eng->c_act_re || !eng->c_act_im || !f_re || !f_im) {
         free(f_re); free(f_im);
-        aim_4c_iqa_engine_free(eng);
+        aim_4c_bie_engine_free(eng);
         return AIM_ERR_NOMEM;
     }
     for (size_t k = 0; k < d->n_nz; ++k) {
@@ -229,7 +229,7 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
         int32_t *ai_to_k2 = (int32_t *)malloc((size_t)n_act * sizeof(int32_t));
         if (!eng->prim_k2_id || !ai_to_k2) {
             free(ai_to_k2); free(f_re); free(f_im);
-            aim_4c_iqa_engine_free(eng);
+            aim_4c_bie_engine_free(eng);
             return AIM_ERR_NOMEM;
         }
         for (int32_t ai = 0; ai < n_act; ++ai) ai_to_k2[ai] = -1;
@@ -252,7 +252,7 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
         eng->sh_ck2_l2   = (double *)calloc((size_t)n_shells * 2u, sizeof(double));
         if (!eng->sh_ck2_comp || !eng->sh_ck2_l2) {
             free(ai_to_k2); free(f_re); free(f_im);
-            aim_4c_iqa_engine_free(eng);
+            aim_4c_bie_engine_free(eng);
             return AIM_ERR_NOMEM;
         }
         if (nk_prims > 0) {
@@ -264,7 +264,7 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
             }
             if (!eng->c_k2_pack || !eng->prim_ck2_l2 || (eng->need_breit && !eng->c_k2_xpack)) {
                 free(ai_to_k2); free(f_re); free(f_im);
-                aim_4c_iqa_engine_free(eng);
+                aim_4c_bie_engine_free(eng);
                 return AIM_ERR_NOMEM;
             }
             for (int32_t mu = 0; mu < n_prims; ++mu) {
@@ -331,7 +331,7 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
         eng->n_k2_nz = nz_k2;
         if (nz_k2 > 0) {
             eng->k2_nz = (aim_4c_k2_nz *)malloc(nz_k2 * sizeof(aim_4c_k2_nz));
-            if (!eng->k2_nz) { free(f_re); free(f_im); aim_4c_iqa_engine_free(eng); return AIM_ERR_NOMEM; }
+            if (!eng->k2_nz) { free(f_re); free(f_im); aim_4c_bie_engine_free(eng); return AIM_ERR_NOMEM; }
             size_t pos = 0, sk = (size_t)nk;
             for (int32_t u = 0; u < nk; ++u) {
                 for (int32_t v = 0; v < nk; ++v) {
@@ -369,7 +369,7 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
             double dy = ta->center[1] - tb->center[1];
             double dz = ta->center[2] - tb->center[2];
             double r2 = dx * dx + dy * dy + dz * dz;
-            if (mu_ab * r2 > AIM_4C_IQA_SCREEN_EXP) continue;
+            if (mu_ab * r2 > AIM_4C_BIE_SCREEN_EXP) continue;
 
             int32_t max_la[3] = {0, 0, 0}, max_lb[3] = {0, 0, 0};
             uint32_t pp_here = 0;
@@ -399,9 +399,9 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
             ++n_sp;
             n_pp += (size_t)pp_here;
             total_h += n_tuv;
-            total_e += aim_4c_iqa_e1d_stride(max_la[0], max_lb[0]) +
-                       aim_4c_iqa_e1d_stride(max_la[1], max_lb[1]) +
-                       aim_4c_iqa_e1d_stride(max_la[2], max_lb[2]);
+            total_e += aim_4c_bie_e1d_stride(max_la[0], max_lb[0]) +
+                       aim_4c_bie_e1d_stride(max_la[1], max_lb[1]) +
+                       aim_4c_bie_e1d_stride(max_la[2], max_lb[2]);
         }
     }
 
@@ -424,7 +424,7 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
         (eng->need_coul && !eng->h_coul_tab) ||
         (eng->need_gaunt && (!eng->h_jx_tab || !eng->h_jy_tab || !eng->h_jz_tab))) {
         free(f_re); free(f_im);
-        aim_4c_iqa_engine_free(eng);
+        aim_4c_bie_engine_free(eng);
         return AIM_ERR_NOMEM;
     }
 
@@ -438,7 +438,7 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
     double *Ex = (double *)malloc(3u * e_str * sizeof(double));
     if (!Ex) {
         free(f_re); free(f_im);
-        aim_4c_iqa_engine_free(eng);
+        aim_4c_bie_engine_free(eng);
         return AIM_ERR_NOMEM;
     }
     double *Ey = Ex + e_str, *Ez = Ex + 2u * e_str;
@@ -456,7 +456,7 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
             double dy = ta->center[1] - tb->center[1];
             double dz = ta->center[2] - tb->center[2];
             double r2 = dx * dx + dy * dy + dz * dz;
-            if (mu_ab * r2 > AIM_4C_IQA_SCREEN_EXP) continue;
+            if (mu_ab * r2 > AIM_4C_BIE_SCREEN_EXP) continue;
 
             int32_t max_la[3] = {0, 0, 0}, max_lb[3] = {0, 0, 0};
             int32_t max_c_la[3] = {0, 0, 0}, max_c_lb[3] = {0, 0, 0};
@@ -541,7 +541,7 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
                             int32_t nx = (int32_t)pp->lxa + (int32_t)pp->lxb;
                             int32_t ny = (int32_t)pp->lya + (int32_t)pp->lyb;
                             int32_t nz = (int32_t)pp->lza + (int32_t)pp->lzb;
-                            pp->n_idx = (nx + ny + nz <= AIM_4C_IQA_SC_MAXL)
+                            pp->n_idx = (nx + ny + nz <= AIM_4C_BIE_SC_MAXL)
                                             ? (uint16_t)aim_tuv_idx(nx, ny, nz) : 0u;
                             pp->n_m_base = (uint8_t)(((nx + 1) >> 1) + ((ny + 1) >> 1) + ((nz + 1) >> 1));
                             pp->n_m_max  = (uint8_t)((nx >> 1) + (ny >> 1) + (nz >> 1));
@@ -572,7 +572,7 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
             sp->inv_2p  = 0.5 / p;
             sp->sym_mult = sym_mult;
             sp->sc_center_idx = -1;
-            if (r2 == 0.0 && l_pair <= AIM_4C_IQA_SC_MAXL) {
+            if (r2 == 0.0 && l_pair <= AIM_4C_BIE_SC_MAXL) {
                 int32_t c_found = -1;
                 for (int32_t c = 0; c < eng->n_sc_centers; ++c) {
                     const double *cc = eng->sc_center_xyz + (size_t)c * 3u;
@@ -651,12 +651,12 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
                 }
             }
 
-            size_t sx = aim_4c_iqa_e1d_stride(max_la[0], max_lb[0]);
-            size_t sy = aim_4c_iqa_e1d_stride(max_la[1], max_lb[1]);
-            size_t sz = aim_4c_iqa_e1d_stride(max_la[2], max_lb[2]);
-            aim_4c_iqa_pack_1d(Ex, max_la[0], max_lb[0], eng->e_tab + e_pos);
-            aim_4c_iqa_pack_1d(Ey, max_la[1], max_lb[1], eng->e_tab + e_pos + sx);
-            aim_4c_iqa_pack_1d(Ez, max_la[2], max_lb[2], eng->e_tab + e_pos + sx + sy);
+            size_t sx = aim_4c_bie_e1d_stride(max_la[0], max_lb[0]);
+            size_t sy = aim_4c_bie_e1d_stride(max_la[1], max_lb[1]);
+            size_t sz = aim_4c_bie_e1d_stride(max_la[2], max_lb[2]);
+            aim_4c_bie_pack_1d(Ex, max_la[0], max_lb[0], eng->e_tab + e_pos);
+            aim_4c_bie_pack_1d(Ey, max_la[1], max_lb[1], eng->e_tab + e_pos + sx);
+            aim_4c_bie_pack_1d(Ez, max_la[2], max_lb[2], eng->e_tab + e_pos + sx + sy);
             e_pos += sx + sy + sz;
 
             /* Build Hartree Hermite densities H_coul and H_j[0..2] */
@@ -817,14 +817,14 @@ static inline double aim_4c_dot16(const double * restrict a, const double * rest
     return (s0 + s1) + (s2 + s3);
 }
 
-typedef struct aim_4c_iqa_1d_ws {
+typedef struct aim_4c_bie_1d_ws {
     double rc_vut[13][13][14];
     double cz[7][7][13][14];
     double czy[49][49][14];
     double (*rk_vut)[15][16];
     double (*kz)[7][3][15][16];
     double (*kzy)[6][14];
-} aim_4c_iqa_1d_ws;
+} aim_4c_bie_1d_ws;
 
 static inline void aim_4c_asymptotic_seeds(
     int32_t L_c, int32_t L_rk, double R, double invR2, double inv_p32, double inv_2p,
@@ -1022,14 +1022,14 @@ static inline void aim_4c_eval_wgb_k2(
     *wb_out = wb;
 }
 
-AIM_INTERNAL void aim_4c_iqa_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+AIM_INTERNAL void aim_4c_bie_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
 {
-    aim_4c_iqa_worker_ctx *w = (aim_4c_iqa_worker_ctx *)arg;
-    const aim_4c_iqa_engine *eng = w->eng;
+    aim_4c_bie_worker_ctx *w = (aim_4c_bie_worker_ctx *)arg;
+    const aim_4c_bie_engine *eng = w->eng;
     const aim_wfx_4c_density *d = eng->d;
     if (tid < 0 || tid >= w->n_threads) return;
 
-    aim_4c_atom_iqa *acc = &w->thread_acc[tid];
+    aim_4c_atom_bie *acc = &w->thread_acc[tid];
     const int32_t n_act = d->n_active_spinors;
     const int32_t nk = eng->n_k2_act;
     const int32_t n_act_prims = eng->n_act_prims;
@@ -1083,7 +1083,7 @@ AIM_INTERNAL void aim_4c_iqa_worker(aim_int begin, aim_int end, int32_t tid, voi
     double *sh_zb_l2 = (nk > 0 && nk_prims > 0 && eng->need_breit)
                            ? (double *)calloc(eng->n_shells > 0 ? (size_t)eng->n_shells * 2u : 2u, sizeof(double)) : NULL;
 
-    aim_4c_iqa_1d_ws *ws1d = (aim_4c_iqa_1d_ws *)malloc(sizeof(aim_4c_iqa_1d_ws));
+    aim_4c_bie_1d_ws *ws1d = (aim_4c_bie_1d_ws *)malloc(sizeof(aim_4c_bie_1d_ws));
     if (ws1d) {
         ws1d->rk_vut = NULL;
         ws1d->kz = NULL;
@@ -1581,7 +1581,7 @@ AIM_INTERNAL void aim_4c_iqa_worker(aim_int begin, aim_int end, int32_t tid, voi
                 continue;
             }
 
-            const int is_sc_far = (cur_sc >= 0) && (sc_R2c > 0.0) && ((sp->p * sc_R2c) >= AIM_4C_IQA_ASYM_T);
+            const int is_sc_far = (cur_sc >= 0) && (sc_R2c > 0.0) && ((sp->p * sc_R2c) >= AIM_4C_BIE_ASYM_T);
             double bound_c = 0.0, bound_ls_c = 0.0, bound_ls_k = 0.0;
             int need_ll_ex = 0, need_ll_k2 = 0, need_ss_ex = 0, need_ss_k2 = 0;
             int need_ls_ex_g = 0, need_ls_k2_g = 0, need_ls_ex_b = 0, need_ls_k2_b = 0;
@@ -1691,7 +1691,7 @@ AIM_INTERNAL void aim_4c_iqa_worker(aim_int begin, aim_int end, int32_t tid, voi
                 const int32_t need_rk_raw = eng->need_breit && (do_h_g || (eng->need_gaunt && (has_y_ls || has_z_ls_b)));
                 const int32_t L_top_rk = sp->L_ls + 2;
                 const int32_t L_rc_need = (do_h_g || has_y_ls || has_z_ls_g) ? sp->L_pair : sp->L_c;
-                if (T >= AIM_4C_IQA_ASYM_T && R2 > 0.0) {
+                if (T >= AIM_4C_BIE_ASYM_T && R2 > 0.0) {
                     aim_4c_asymptotic_seeds(L_rc_need, L_top_rk, sqrt(R2), 1.0 / R2, sp->inv_p32, sp->inv_2p,
                                               need_rk_raw, seed, seed_k);
                     aim_hermite_seeded_R(L_rc_need, X_PC, Y_PC, Z_PC, seed, RC);
@@ -1832,8 +1832,8 @@ AIM_INTERNAL void aim_4c_iqa_worker(aim_int begin, aim_int end, int32_t tid, voi
             const int need_ls   = need_ls_g || need_ls_b;
             if (!need_ll && !need_ss && !need_ls) continue;
 
-            size_t sx = aim_4c_iqa_e1d_stride(sp->max_la[0], sp->max_lb[0]);
-            size_t sy = aim_4c_iqa_e1d_stride(sp->max_la[1], sp->max_lb[1]);
+            size_t sx = aim_4c_bie_e1d_stride(sp->max_la[0], sp->max_lb[0]);
+            size_t sy = aim_4c_bie_e1d_stride(sp->max_la[1], sp->max_lb[1]);
             const double *ex_tab = eng->e_tab + sp->e_off;
             const double *ey_tab = ex_tab + sx;
             const double *ez_tab = ey_tab + sy;
@@ -2200,13 +2200,13 @@ AIM_INTERNAL void aim_4c_iqa_worker(aim_int begin, aim_int end, int32_t tid, voi
                         int32_t vmax = (int32_t)pp->lza + (int32_t)pp->lzb;
                         const int use_lut = (tmax + umax + vmax) <= 14;
                         for (int32_t t = 0; t <= tmax; ++t) {
-                            double ex = aim_4c_iqa_e1d(ex_tab, sp->max_lb[0], ntx, pp->lxa, pp->lxb, t);
+                            double ex = aim_4c_bie_e1d(ex_tab, sp->max_lb[0], ntx, pp->lxa, pp->lxb, t);
                             if (ex == 0.0) continue;
                             for (int32_t u = 0; u <= umax; ++u) {
-                                double exy = ex * aim_4c_iqa_e1d(ey_tab, sp->max_lb[1], nty, pp->lya, pp->lyb, u);
+                                double exy = ex * aim_4c_bie_e1d(ey_tab, sp->max_lb[1], nty, pp->lya, pp->lyb, u);
                                 if (exy == 0.0) continue;
                                 for (int32_t v = 0; v <= vmax; ++v) {
-                                    double e = exy * aim_4c_iqa_e1d(ez_tab, sp->max_lb[2], ntz, pp->lza, pp->lzb, v);
+                                    double e = exy * aim_4c_bie_e1d(ez_tab, sp->max_lb[2], ntz, pp->lza, pp->lzb, v);
                                     if (e != 0.0) ic += e * RC[use_lut ? eng->tuv_lut[t][u][v] : (uint16_t)aim_tuv_idx(t, u, v)];
                                 }
                             }
@@ -2300,13 +2300,13 @@ AIM_INTERNAL void aim_4c_iqa_worker(aim_int begin, aim_int end, int32_t tid, voi
                             const int32_t vmax = (int32_t)pp->lza + (int32_t)pp->lzb;
                             const int use_lut = (tmax + umax + vmax + 2) <= 14;
                             for (int32_t t = 0; t <= tmax; ++t) {
-                                double ex = aim_4c_iqa_e1d(ex_tab, sp->max_lb[0], ntx, pp->lxa, pp->lxb, t);
+                                double ex = aim_4c_bie_e1d(ex_tab, sp->max_lb[0], ntx, pp->lxa, pp->lxb, t);
                                 if (ex == 0.0) continue;
                                 for (int32_t u = 0; u <= umax; ++u) {
-                                    double exy = ex * aim_4c_iqa_e1d(ey_tab, sp->max_lb[1], nty, pp->lya, pp->lyb, u);
+                                    double exy = ex * aim_4c_bie_e1d(ey_tab, sp->max_lb[1], nty, pp->lya, pp->lyb, u);
                                     if (exy == 0.0) continue;
                                     for (int32_t v = 0; v <= vmax; ++v) {
-                                        double e = exy * aim_4c_iqa_e1d(ez_tab, sp->max_lb[2], ntz, pp->lza, pp->lzb, v);
+                                        double e = exy * aim_4c_bie_e1d(ez_tab, sp->max_lb[2], ntz, pp->lza, pp->lzb, v);
                                         if (e == 0.0) continue;
                                         if (use_lut) {
                                             if (d_c) ic += e * RC[eng->tuv_lut[t][u][v]];

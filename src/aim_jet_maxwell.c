@@ -1452,7 +1452,7 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     double *E_tot_p,
     double *phi_e_p,
     double *E_e_p,
-    double *u_iqa_p)
+    double *u_bie_p)
 {
     int32_t n_tot = 1 + wfn->n_xc_modes;
     aim_eval_hermite_potentials_core(wfn, pt, 1, mode_scratch);
@@ -1491,7 +1491,7 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     if (phi_tot_p) *phi_tot_p = phi_nuc + phi_e;
     if (E_tot_p)   { E_tot_p[0] = En_x + Ee_x; E_tot_p[1] = En_y + Ee_y; E_tot_p[2] = En_z + Ee_z; }
 
-    if (u_iqa_p && punctured_atom_A >= -1 && punctured_atom_A < wfn->n_atoms) {
+    if (u_bie_p && punctured_atom_A >= -1 && punctured_atom_A < wfn->n_atoms) {
         double Ereg_x = Eother_x + Ee_x, Ereg_y = Eother_y + Ee_y, Ereg_z = Eother_z + Ee_z;
         double u_cl = 2.0 * (EA_x * Ereg_x + EA_y * Ereg_y + EA_z * Ereg_z)
                     + (Ereg_x * Ereg_x + Ereg_y * Ereg_y + Ereg_z * Ereg_z)
@@ -1501,9 +1501,9 @@ AIM_INTERNAL void aim_eval_maxwell_point(
             double exm = ex_loc[1 + im], eym = ey_loc[1 + im], ezm = ez_loc[1 + im];
             u_xc += wfn->xc_lambdas[im] * (exm * exm + eym * eym + ezm * ezm);
         }
-        *u_iqa_p = (u_cl + u_xc) / AIM_MAXWELL_ENERGY_DIV;
-    } else if (u_iqa_p) {
-        *u_iqa_p = 0.0;
+        *u_bie_p = (u_cl + u_xc) / AIM_MAXWELL_ENERGY_DIV;
+    } else if (u_bie_p) {
+        *u_bie_p = 0.0;
     }
 }
 
@@ -1634,7 +1634,7 @@ static double aim_eval_xc_r1_or_dense_vxc(
     return v_xc;
 }
 
-AIM_INTERNAL void aim_eval_wfn_iqa_potentials_point(
+AIM_INTERNAL void aim_eval_wfn_bie_potentials_point(
     const aim_wfn *wfn,
     const double *pt,
     double *ao_and_mode_scratch,
@@ -1748,7 +1748,7 @@ AIM_INTERNAL void aim_eval_wfn_iqa_potentials_point(
     if (vxc_out) *vxc_out = v_xc;
 }
 
-AIM_INTERNAL void aim_eval_wfn_iqa_rho_vne_point(
+AIM_INTERNAL void aim_eval_wfn_bie_rho_vne_point(
     const aim_wfn *wfn,
     const double pt[3],
     double *ao_scratch,
@@ -1827,7 +1827,7 @@ static double aim_eval_jet2_scalar(const double *jet, int32_t n_tot, int32_t mod
 /* The quadratic large-grid contraction supplies an index buffer so this
  * point kernel has no per-sample allocation and cannot silently truncate a
  * large AO list after an allocation failure. */
-AIM_INTERNAL int32_t aim_eval_wfn_iqa_vee_from_jet2_pair_point(
+AIM_INTERNAL int32_t aim_eval_wfn_bie_vee_from_jet2_pair_point(
     const aim_wfn *wfn, const double pt[3],
     const double coarse_center[3], const double *coarse_jet,
     const double fine_center[3], const double *fine_jet,
@@ -1920,7 +1920,7 @@ typedef struct aim_maxwell_job {
     double          *E_tot_out;
     double          *phi_e_out;
     double          *E_e_out;
-    double          *u_iqa_out;
+    double          *u_bie_out;
     void          *(*alloc)(size_t);
     unsigned char   *failed;
 } aim_maxwell_job;
@@ -1943,7 +1943,7 @@ static void aim_maxwell_worker(aim_int begin, aim_int end, int32_t tid, void *ar
             jb->E_tot_out   ? &jb->E_tot_out[3 * i] : NULL,
             jb->phi_e_out   ? &jb->phi_e_out[i] : NULL,
             jb->E_e_out     ? &jb->E_e_out[3 * i] : NULL,
-            jb->u_iqa_out   ? &jb->u_iqa_out[i] : NULL);
+            jb->u_bie_out   ? &jb->u_bie_out[i] : NULL);
     }
     free(mscratch);
 }
@@ -1958,10 +1958,10 @@ int32_t aim_eval_maxwell_fields_batch(
     double *E_tot_out,
     double *phi_e_out,
     double *E_e_out,
-    double *u_iqa_A_out)
+    double *u_bie_A_out)
 {
     if (!wfn || n_pts < 0 || (n_pts > 0 && !xyz_pts)) return AIM_ERR_ARG;
-    if (u_iqa_A_out) {
+    if (u_bie_A_out) {
         if (punctured_atom_A < -1 || punctured_atom_A >= wfn->n_atoms) return AIM_ERR_ARG;
         if (wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
     }
@@ -1977,7 +1977,7 @@ int32_t aim_eval_maxwell_fields_batch(
     jb.E_tot_out = E_tot_out;
     jb.phi_e_out = phi_e_out;
     jb.E_e_out = E_e_out;
-    jb.u_iqa_out = u_iqa_A_out;
+    jb.u_bie_out = u_bie_A_out;
     jb.alloc = ctx ? ctx->scratch_alloc : NULL;
     jb.failed = failed;
 

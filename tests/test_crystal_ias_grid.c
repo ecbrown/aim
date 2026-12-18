@@ -286,15 +286,15 @@ int main(void)
         /* 2. Periodic heteroatomic 2-site .aimh5 across crystal.ias_mode */
         if (!expect_cond(write_periodic_heteroatomic_h5(per_path), "create periodic heteroatomic aimh5")) return 1;
         aim_atom_result res_pol[2], res_vor[2], res_og[2];
-        int32_t n_cp = 0, n_at = 0, has_iqa = 0;
+        int32_t n_cp = 0, n_at = 0, has_bie = 0;
 
         if (!expect_cond(aim_ctx_set_param_str(ctx, "crystal.ias_mode", "voronoi_only", NULL, 0) == AIM_OK &&
-                         aim_h5_run_project(ctx, per_path, AIM_H5_IQA_OFF, 0, &n_cp, &n_at) == AIM_ERR_CONVERGE &&
-                         n_at == 2 && aim_h5_read_basins(per_path, &n_at, &has_iqa, 2, res_vor, NULL) == AIM_OK,
+                         aim_h5_run_project(ctx, per_path, AIM_H5_BIE_OFF, 0, &n_cp, &n_at) == AIM_ERR_CONVERGE &&
+                         n_at == 2 && aim_h5_read_basins(per_path, &n_at, &has_bie, 2, res_vor, NULL) == AIM_OK,
                          "periodic heteroatomic voronoi_only run")) return 1;
         if (!expect_cond(aim_ctx_set_param_str(ctx, "crystal.ias_mode", "voronoi_polish", NULL, 0) == AIM_OK &&
-                         aim_h5_run_project(ctx, per_path, AIM_H5_IQA_OFF, 0, &n_cp, &n_at) == AIM_ERR_CONVERGE &&
-                         n_at == 2 && aim_h5_read_basins(per_path, &n_at, &has_iqa, 2, res_pol, NULL) == AIM_OK,
+                         aim_h5_run_project(ctx, per_path, AIM_H5_BIE_OFF, 0, &n_cp, &n_at) == AIM_ERR_CONVERGE &&
+                         n_at == 2 && aim_h5_read_basins(per_path, &n_at, &has_bie, 2, res_pol, NULL) == AIM_OK,
                          "periodic heteroatomic voronoi_polish run")) return 1;
         {
             hid_t f = H5Fopen(per_path, H5F_ACC_RDONLY, H5P_DEFAULT);
@@ -312,8 +312,8 @@ int main(void)
                              "periodic heteroatomic voronoi_polish metadata")) return 1;
         }
         if (!expect_cond(aim_ctx_set_param_str(ctx, "crystal.ias_mode", "owner_grid", NULL, 0) == AIM_OK &&
-                         aim_h5_run_project(ctx, per_path, AIM_H5_IQA_OFF, 0, &n_cp, &n_at) == AIM_ERR_CONVERGE &&
-                         n_at == 2 && aim_h5_read_basins(per_path, &n_at, &has_iqa, 2, res_og, NULL) == AIM_OK &&
+                         aim_h5_run_project(ctx, per_path, AIM_H5_BIE_OFF, 0, &n_cp, &n_at) == AIM_ERR_CONVERGE &&
+                         n_at == 2 && aim_h5_read_basins(per_path, &n_at, &has_bie, 2, res_og, NULL) == AIM_OK &&
                          fabs(res_pol[0].N - res_og[0].N) < 2e-2 &&
                          fabs(res_pol[1].N - res_og[1].N) < 2e-2,
                          "periodic voronoi_polish matches owner_grid")) return 1;
@@ -384,15 +384,15 @@ int main(void)
         }
 
         aim_ctx_reset_params(ctx);
-        int32_t u_cps = 0, u_atoms = 0, u_has_iqa = 0;
+        int32_t u_cps = 0, u_atoms = 0, u_has_bie = 0;
         aim_cp u_cp_arr[16];
         aim_cp_search_report u_rep;
         aim_atom_result u_res[2];
-        if (!expect_cond(aim_h5_run_project(ctx, ug_path, AIM_H5_IQA_OFF, 0, &u_cps, &u_atoms) == AIM_OK &&
+        if (!expect_cond(aim_h5_run_project(ctx, ug_path, AIM_H5_BIE_OFF, 0, &u_cps, &u_atoms) == AIM_OK &&
                          u_cps == 3 && u_atoms == 2 &&
                          aim_h5_read_topology(ug_path, &u_cps, 16, u_cp_arr, &u_rep) == AIM_OK &&
                          u_rep.euler == 1 && u_rep.counts_nbrc[0] == 2 && u_rep.counts_nbrc[1] == 1 &&
-                         aim_h5_read_basins(ug_path, &u_atoms, &u_has_iqa, 2, u_res, NULL) == AIM_OK &&
+                         aim_h5_read_basins(ug_path, &u_atoms, &u_has_bie, 2, u_res, NULL) == AIM_OK &&
                          fabs(u_res[0].N + u_res[1].N - utrap) < 5e-3 &&
                          fabs(u_res[0].N - u_res[1].N) < 5e-3,
                          "isolated uniform_grid H2-like chi=1 topology & zero-flux closure")) return 1;

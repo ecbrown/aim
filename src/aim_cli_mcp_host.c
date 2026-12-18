@@ -60,7 +60,7 @@ typedef struct mcp_run_request {
     int has_output_paths;
     int has_native_operator;
     int has_tolerances;
-    int32_t iqa_mode;
+    int32_t bie_mode;
     int32_t integrals_mode;
     int32_t n_threads;
     int32_t force_c1;
@@ -75,14 +75,14 @@ typedef struct mcp_run_request {
 typedef struct mcp_run_summary {
     int32_t n_cps;
     int32_t n_atoms;
-    int32_t has_iqa;
+    int32_t has_bie;
     int32_t has_basin_errors;
     int32_t unconverged;
     int32_t topology_flags;
     int32_t topology_euler;
     int32_t topology_consistent;
     double sum_population;
-    double sum_iqa;
+    double sum_bie;
 } mcp_run_summary;
 
 static void mcp_json_init(mcp_json_buf *b, char *data, size_t cap)
@@ -461,12 +461,12 @@ static int mcp_parse_run_request(const char *args, mcp_run_request *r)
 {
     static const char *const allowed[] = {
         "input_path", "state_id", "native_root", "native_root_index_base", "symmetry", "density_kind",
-        "out_aimh5", "receipt_json", "reservation_id", "selector", "native_operator", "iqa", "integrals",
+        "out_aimh5", "receipt_json", "reservation_id", "selector", "native_operator", "bie", "integrals",
         "scale_factor", "force_c1_symmetry", "store_cartesian_ias", "threads",
         "tol_molecular_hartree", "tol_regional_hartree", "tol_end_to_end_hartree"
     };
-    static const char *const iqa_names[] = {"off", "on", "auto"};
-    static const int32_t iqa_values[] = {AIM_H5_IQA_OFF, AIM_H5_IQA_ON, AIM_H5_IQA_AUTO};
+    static const char *const bie_names[] = {"off", "on", "auto"};
+    static const int32_t bie_values[] = {AIM_H5_BIE_OFF, AIM_H5_BIE_ON, AIM_H5_BIE_AUTO};
     static const char *const integral_names[] = {"none", "one_electron", "one_electron_and_two_electron", "auto"};
     static const int32_t integral_values[] = {0, 1, 2, -1};
     char density_kind[32] = "PRIMARY_ORBITALS";
@@ -478,7 +478,7 @@ static int mcp_parse_run_request(const char *args, mcp_run_request *r)
     int32_t bool_value = 0;
     memset(r, 0, sizeof(*r));
     if (!mcp_args_only(args, allowed, sizeof(allowed) / sizeof(allowed[0]))) return 0;
-    r->iqa_mode = AIM_H5_IQA_AUTO;
+    r->bie_mode = AIM_H5_BIE_AUTO;
     r->integrals_mode = -1;
     r->n_threads = 1;
     r->scale_factor = 1.0;
@@ -507,9 +507,9 @@ static int mcp_parse_run_request(const char *args, mcp_run_request *r)
     if (r->has_reservation_id && !r->has_output_paths) return 0;
     if (!mcp_arg_value(args, "native_operator", &v)) return 0;
     r->has_native_operator = v != NULL;
-    if (!mcp_read_enum(args, "iqa", iqa_names, iqa_values,
-                       sizeof(iqa_names) / sizeof(iqa_names[0]), AIM_H5_IQA_AUTO,
-                       &r->iqa_mode, NULL) ||
+    if (!mcp_read_enum(args, "bie", bie_names, bie_values,
+                       sizeof(bie_names) / sizeof(bie_names[0]), AIM_H5_BIE_AUTO,
+                       &r->bie_mode, NULL) ||
         !mcp_read_enum(args, "integrals", integral_names, integral_values,
                        sizeof(integral_names) / sizeof(integral_names[0]), -1,
                        &r->integrals_mode, NULL)) return 0;
@@ -573,10 +573,10 @@ static int mcp_identity_matches(const aim_wfx_state_identity *a, const aim_wfx_s
 
 static int mcp_read_summary(const char *h5_path, int32_t run_rc, mcp_run_summary *s)
 {
-    int32_t ncps = 0, nat = 0, has_iqa = 0;
+    int32_t ncps = 0, nat = 0, has_bie = 0;
     int32_t basin_errors = 0;
     if (!s || aim_h5_read_topology(h5_path, &ncps, 0, NULL, NULL) != AIM_OK ||
-        aim_h5_read_basins(h5_path, &nat, &has_iqa, 0, NULL, NULL) != AIM_OK ||
+        aim_h5_read_basins(h5_path, &nat, &has_bie, 0, NULL, NULL) != AIM_OK ||
         ncps < 0 || nat <= 0) return 0;
     aim_cp *cps = ncps ? calloc((size_t)ncps, sizeof(*cps)) : NULL;
     aim_atom_result *atoms = calloc((size_t)nat, sizeof(*atoms));
@@ -585,7 +585,7 @@ static int mcp_read_summary(const char *h5_path, int32_t run_rc, mcp_run_summary
     aim_cp_search_report report;
     memset(&report, 0, sizeof(report));
     int32_t rc = aim_h5_read_topology(h5_path, &s->n_cps, ncps, cps, &report);
-    if (rc == AIM_OK) rc = aim_h5_read_basins(h5_path, &s->n_atoms, &s->has_iqa, nat, atoms, errors);
+    if (rc == AIM_OK) rc = aim_h5_read_basins(h5_path, &s->n_atoms, &s->has_bie, nat, atoms, errors);
     if (rc == AIM_OK && aim_h5_read_basin_errors_present(h5_path, &basin_errors) == AIM_OK)
         s->has_basin_errors = basin_errors;
     if (rc != AIM_OK) { free(cps); free(atoms); free(errors); return 0; }
@@ -599,7 +599,7 @@ static int mcp_read_summary(const char *h5_path, int32_t run_rc, mcp_run_summary
     int32_t unconverged = 0;
     for (int32_t i = 0; i < s->n_atoms; ++i) {
         sum_n += atoms[i].N;
-        if (s->has_iqa && isfinite(atoms[i].E_IQA)) { sum_e += atoms[i].E_IQA; ++finite_energies; }
+        if (s->has_bie && isfinite(atoms[i].E_BIE)) { sum_e += atoms[i].E_BIE; ++finite_energies; }
         if (errors[i].n_unconverged_panels != 0) ++unconverged;
     }
     s->unconverged = unconverged;
@@ -609,7 +609,7 @@ static int mcp_read_summary(const char *h5_path, int32_t run_rc, mcp_run_summary
         (int64_t)observed[0] - observed[1] + observed[2] - observed[3] == s->topology_euler &&
         memcmp(observed, report.counts_nbrc, sizeof(observed)) == 0;
     s->sum_population = sum_n;
-    s->sum_iqa = (s->has_iqa && finite_energies == s->n_atoms) ? sum_e : NAN;
+    s->sum_bie = (s->has_bie && finite_energies == s->n_atoms) ? sum_e : NAN;
     (void)run_rc;
     free(cps); free(atoms); free(errors);
     return 1;
@@ -644,9 +644,9 @@ static int mcp_pair_density_is_full(const aim_wfn *wfn, int32_t *tier_out, doubl
     return 0;
 }
 
-static const char *mcp_iqa_name(int32_t mode)
+static const char *mcp_bie_name(int32_t mode)
 {
-    return mode == AIM_H5_IQA_OFF ? "off" : mode == AIM_H5_IQA_ON ? "on" : "auto";
+    return mode == AIM_H5_BIE_OFF ? "off" : mode == AIM_H5_BIE_ON ? "on" : "auto";
 }
 
 static const char *mcp_integrals_name(int32_t mode)
@@ -684,19 +684,19 @@ static int mcp_build_receipt(
     double native_energy, int native_available, const char *native_source,
     int native_state_match, double molecular_energy, int molecular_available,
     double population_electrons, const char *pair_status, int pair_full,
-    int32_t xc_tier, double xc_residual, int full_iqa_available)
+    int32_t xc_tier, double xc_residual, int full_bie_available)
 {
     mcp_json_buf b;
     mcp_json_init(&b, report, report_cap);
     int warning = run_rc == AIM_ERR_CONVERGE || summary->unconverged != 0;
     const char *run_status = warning ? "completed_with_warning" : "completed";
-    int has_regional = full_iqa_available && isfinite(summary->sum_iqa);
+    int has_regional = full_bie_available && isfinite(summary->sum_bie);
     double n_residual = summary->sum_population - population_electrons;
     double n_tolerance = fmax(0.005, 0.0002 * population_electrons);
     int n_pass = isfinite(n_residual) && fabs(n_residual) <= n_tolerance;
     double d_mol_native = molecular_available && native_available ? molecular_energy - native_energy : NAN;
-    double d_reg_mol = has_regional && molecular_available ? summary->sum_iqa - molecular_energy : NAN;
-    double d_reg_native = has_regional && native_available ? summary->sum_iqa - native_energy : NAN;
+    double d_reg_mol = has_regional && molecular_available ? summary->sum_bie - molecular_energy : NAN;
+    double d_reg_native = has_regional && native_available ? summary->sum_bie - native_energy : NAN;
     int operator_match = r->has_native_operator && strcmp(r->native_operator, "nonrelativistic_coulomb") == 0;
     int native_qualified = native_available && native_state_match && state->identity_record_present &&
                           state->solved && state->converged && state->selected && operator_match;
@@ -706,9 +706,9 @@ static int mcp_build_receipt(
         summary->has_basin_errors && summary->topology_consistent;
     int numeric_failure = (native_qualified && molecular_available && native_available && r->has_tolerances &&
                            fabs(d_mol_native) > r->tol_molecular) ||
-                          (full_iqa_available && has_regional && molecular_available && r->has_tolerances &&
+                          (full_bie_available && has_regional && molecular_available && r->has_tolerances &&
                            fabs(d_reg_mol) > r->tol_regional) ||
-                          (native_qualified && full_iqa_available && has_regional && native_available && r->has_tolerances &&
+                          (native_qualified && full_bie_available && has_regional && native_available && r->has_tolerances &&
                            fabs(d_reg_native) > r->tol_end_to_end);
     const char *scientific_status = full_closure ? "passed" :
                                     (numeric_failure || (isfinite(n_residual) && !n_pass)) ? "failed" : "unresolved";
@@ -758,8 +758,8 @@ static int mcp_build_receipt(
     mcp_json_bool(&b, state->has_energy);
     mcp_json_raw(&b, ",\"energy_hartree\":");
     mcp_json_f64(&b, state->has_energy ? state->energy_hartree : NAN);
-    mcp_json_raw(&b, "},\"settings\":{\"iqa\":");
-    mcp_json_quoted(&b, mcp_iqa_name(r->iqa_mode));
+    mcp_json_raw(&b, "},\"settings\":{\"bie\":");
+    mcp_json_quoted(&b, mcp_bie_name(r->bie_mode));
     mcp_json_raw(&b, ",\"integrals\":");
     mcp_json_quoted(&b, mcp_integrals_name(r->integrals_mode));
     mcp_json_raw(&b, ",\"integrals_effective\":");
@@ -793,21 +793,21 @@ static int mcp_build_receipt(
     mcp_json_raw(&b, ",\"regional_sum\":"); mcp_json_f64(&b, summary->sum_population);
     mcp_json_raw(&b, ",\"residual\":"); mcp_json_f64(&b, n_residual);
     mcp_json_raw(&b, ",\"tolerance\":"); mcp_json_f64(&b, n_tolerance);
-    mcp_json_raw(&b, "},\"iqa\":{\"requested\":");
-    mcp_json_quoted(&b, mcp_iqa_name(r->iqa_mode));
-    mcp_json_raw(&b, ",\"has_iqa\":"); mcp_json_bool(&b, summary->has_iqa);
+    mcp_json_raw(&b, "},\"bie\":{\"requested\":");
+    mcp_json_quoted(&b, mcp_bie_name(r->bie_mode));
+    mcp_json_raw(&b, ",\"has_bie\":"); mcp_json_bool(&b, summary->has_bie);
     mcp_json_raw(&b, ",\"pair_density_status\":"); mcp_json_quoted(&b, pair_status);
     mcp_json_raw(&b, ",\"pair_density_tier\":"); mcp_json_i32(&b, xc_tier);
     mcp_json_raw(&b, ",\"pair_density_truncation_residual\":"); mcp_json_f64(&b, xc_residual);
-    mcp_json_raw(&b, ",\"full_iqa_status\":");
-    if (r->iqa_mode == AIM_H5_IQA_OFF) mcp_json_quoted(&b, "not_requested");
-    else if (!summary->has_iqa) mcp_json_quoted(&b, "unavailable");
+    mcp_json_raw(&b, ",\"full_bie_status\":");
+    if (r->bie_mode == AIM_H5_BIE_OFF) mcp_json_quoted(&b, "not_requested");
+    else if (!summary->has_bie) mcp_json_quoted(&b, "unavailable");
     else if (!pair_full) mcp_json_quoted(&b, "unresolved_pair_density_provenance");
-    else if (full_iqa_available) mcp_json_quoted(&b, "computed");
+    else if (full_bie_available) mcp_json_quoted(&b, "computed");
     else if (!summary->has_basin_errors) mcp_json_quoted(&b, "unresolved_integration_evidence");
     else if (summary->unconverged != 0) mcp_json_quoted(&b, "unconverged_integration");
     else mcp_json_quoted(&b, "unavailable");
-    mcp_json_raw(&b, ",\"regional_energy_hartree\":"); mcp_json_f64(&b, has_regional ? summary->sum_iqa : NAN);
+    mcp_json_raw(&b, ",\"regional_energy_hartree\":"); mcp_json_f64(&b, has_regional ? summary->sum_bie : NAN);
     mcp_json_raw(&b, "},\"native_reference\":{\"status\":");
     mcp_json_quoted(&b, native_available ? "available" : "unavailable");
     mcp_json_raw(&b, ",\"artifact_path\":"); mcp_json_quoted(&b, native_available ? r->input_file : "");
@@ -832,12 +832,12 @@ static int mcp_build_receipt(
     mcp_energy_residual(&b, "aim_molecular_minus_native", molecular_energy, native_energy,
                         r->tol_molecular, r->has_tolerances, molecular_available && native_available,
                         native_qualified, 0);
-    mcp_energy_residual(&b, "aim_regional_minus_molecular", summary->sum_iqa, molecular_energy,
+    mcp_energy_residual(&b, "aim_regional_minus_molecular", summary->sum_bie, molecular_energy,
                         r->tol_regional, r->has_tolerances, has_regional && molecular_available,
-                        full_iqa_available, 1);
-    mcp_energy_residual(&b, "aim_regional_minus_native", summary->sum_iqa, native_energy,
+                        full_bie_available, 1);
+    mcp_energy_residual(&b, "aim_regional_minus_native", summary->sum_bie, native_energy,
                         r->tol_end_to_end, r->has_tolerances, has_regional && native_available,
-                        native_qualified && full_iqa_available, 1);
+                        native_qualified && full_bie_available, 1);
     mcp_json_raw(&b, "}},\"engine\":{\"version\":");
     char version[32];
     (void)snprintf(version, sizeof(version), "%d.%d.%d", aim_version_major(), aim_version_minor(), aim_version_patch());
@@ -1076,7 +1076,7 @@ static int mcp_run_tool(const char *args, char *result, size_t result_cap, int *
     if (!ctx) goto failed;
     aim_h5_project_options options;
     memset(&options, 0, sizeof(options));
-    options.compute_iqa = req.iqa_mode;
+    options.compute_bie = req.bie_mode;
     options.populate_integrals = req.integrals_mode;
     options.scale_factor = req.scale_factor;
     options.force_c1_symmetry = req.force_c1;
@@ -1122,7 +1122,7 @@ static int mcp_run_tool(const char *args, char *result, size_t result_cap, int *
     double xc_residual = NAN;
     const char *pair_status = "unavailable";
     int pair_full = mcp_pair_density_is_full(wfn, &xc_tier, &xc_residual, &pair_status);
-    int full_iqa_available = pair_full && summary.has_iqa && isfinite(summary.sum_iqa) &&
+    int full_bie_available = pair_full && summary.has_bie && isfinite(summary.sum_bie) &&
                              summary.unconverged == 0 && summary.has_basin_errors;
     char output_sha[65] = {0};
     if (aim_sha256_file_hex(stage_h5, output_sha) != 0) {
@@ -1133,7 +1133,7 @@ static int mcp_run_tool(const char *args, char *result, size_t result_cap, int *
     if (!mcp_build_receipt(receipt_text, sizeof(receipt_text), &req, reservation_id, input_sha, output_sha,
                            &state, &selector, &summary, wfn, run_rc, native_energy, native_available,
                            native_source, native_state_match, molecular_energy, molecular_available,
-                           electrons, pair_status, pair_full, xc_tier, xc_residual, full_iqa_available)) {
+                           electrons, pair_status, pair_full, xc_tier, xc_residual, full_bie_available)) {
         fail_stage = "receipt_serialize";
         fail_code = AIM_ERR_RANGE;
         goto failed;

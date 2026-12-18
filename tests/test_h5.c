@@ -198,11 +198,11 @@ static int add_unaccounted_rdm_state(const char *path)
 static int check_4c_operator_labels(const char *path)
 {
     const char *const labels[] = {"4C-DC", "4C-DCG", "4C-DCB", "UNKNOWN"};
-    const uint32_t expected[] = {AIM_4C_IQA_COULOMB, AIM_4C_IQA_GAUNT, AIM_4C_IQA_BREIT, 0};
+    const uint32_t expected[] = {AIM_4C_BIE_COULOMB, AIM_4C_BIE_GAUNT, AIM_4C_BIE_BREIT, 0};
     hid_t type = H5Tcopy(H5T_C_S1), space = H5Screate(H5S_SCALAR);
     int ok = type >= 0 && space >= 0 && H5Tset_size(type, H5T_VARIABLE) >= 0 && H5Tset_cset(type, H5T_CSET_UTF8) >= 0;
     for (size_t i = 0; ok && i < sizeof(labels)/sizeof(labels[0]); ++i) {
-        const char *field = "aim/iqa/4c_energy_operator";
+        const char *field = "aim/bie/4c_energy_operator";
         hid_t f = H5Fopen(path, H5F_ACC_RDWR, H5P_DEFAULT);
         hid_t d = f >= 0 && H5Ldelete(f, field, H5P_DEFAULT) >= 0
             ? H5Dcreate2(f, field, type, space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT) : -1;
@@ -1049,26 +1049,26 @@ int main(void)
      * Their real coefficients give zero alpha.p trace with the real s orbitals. */
     const double expected_T = -2.0 * 10.0 * 10.0 * 2.0 * 0.05 * 0.05 / (4.0 * 3.5);
     int32_t cp_count, atom_count;
-    if (aim_h5_run_project(ctx, h5_e, AIM_H5_IQA_ON, 0, &cp_count, &atom_count) != AIM_OK || atom_count != 1) {
+    if (aim_h5_run_project(ctx, h5_e, AIM_H5_BIE_ON, 0, &cp_count, &atom_count) != AIM_OK || atom_count != 1) {
         fprintf(stderr, "FAIL: reduced-speed spinor project\n");
         return 1;
     }
     aim_atom_result he_atom;
-    int32_t has_iqa, nr, nc;
+    int32_t has_bie, nr, nc;
     double dc_energy;
-    if (aim_h5_read_basins(h5_e, &atom_count, &has_iqa, 1, &he_atom, NULL) != AIM_OK || !has_iqa ||
+    if (aim_h5_read_basins(h5_e, &atom_count, &has_bie, 1, &he_atom, NULL) != AIM_OK || !has_bie ||
         aim_h5_read_spinor_basin_flag(h5_e, &spinor_basins) != AIM_OK || spinor_basins != 1 ||
-        aim_h5_read_4c_energy_operator(h5_e, &selected_operator) != AIM_OK || selected_operator != AIM_4C_IQA_COULOMB ||
-        aim_h5_read_iqa_matrix(h5_e, "4c_E_coulomb", &nr, &nc, 1, &dc_energy) != AIM_OK ||
+        aim_h5_read_4c_energy_operator(h5_e, &selected_operator) != AIM_OK || selected_operator != AIM_4C_BIE_COULOMB ||
+        aim_h5_read_bie_matrix(h5_e, "4c_E_coulomb", &nr, &nc, 1, &dc_energy) != AIM_OK ||
         !(fabs(he_atom.N - 2.0) < 1e-12 && fabs(he_atom.G - expected_T) < 1e-12 &&
-          fabs(he_atom.E_IQA - dc_energy) < 1e-12)) {
+          fabs(he_atom.E_BIE - dc_energy) < 1e-12)) {
         fprintf(stderr, "FAIL: structured Dirac-Coulomb energy or reduced-speed Gaussian kinetic trace\n");
         return 1;
     }
     aim_wfx_4c_density_destroy(d4_w); aim_wfx_4c_density_destroy(d4_h); aim_wfx_4c_density_destroy(d4_r);
     if (aim_h5_to_wfx(h5_e, wfx_e2) != AIM_OK || aim_wfx_to_h5(wfx_e2, h5_e) != AIM_OK ||
         aim_h5_read_spinor_basin_flag(h5_e, &spinor_basins) != AIM_OK || spinor_basins != 1 ||
-        aim_h5_read_4c_energy_operator(h5_e, &selected_operator) != AIM_OK || selected_operator != AIM_4C_IQA_COULOMB) {
+        aim_h5_read_4c_energy_operator(h5_e, &selected_operator) != AIM_OK || selected_operator != AIM_4C_BIE_COULOMB) {
         fprintf(stderr, "FAIL (e): WFX round trip of selected basin energy operator\n");
         return 1;
     }
@@ -1086,7 +1086,7 @@ int main(void)
         }
     }
     if (!check_4c_operator_labels(h5_e)) {
-        fprintf(stderr, "FAIL (e): UTF-8 IQA operator labels\n");
+        fprintf(stderr, "FAIL (e): UTF-8 BIE operator labels\n");
         return 1;
     }
     (void)remove(wfx_e); (void)remove(h5_e); (void)remove(wfx_e2);
@@ -1100,12 +1100,12 @@ int main(void)
         char path[1024];
         make_scratch_path(path, sizeof(path), "aim_h5_tilted_4c.aimh5");
         if (aim_wfx_to_h5(input, path) != AIM_OK) return 1;
-        for (int32_t mode = AIM_H5_IQA_OFF; mode <= AIM_H5_IQA_ON; ++mode) {
+        for (int32_t mode = AIM_H5_BIE_OFF; mode <= AIM_H5_BIE_ON; ++mode) {
             int32_t rc = aim_h5_run_project(ctx, path, mode, 0, &cp_count, &atom_count);
             aim_atom_result pair[2];
             aim_basin_error error[2];
             if ((rc != AIM_OK && rc != AIM_ERR_CONVERGE) || cp_count != 3 || atom_count != 2 ||
-                aim_h5_read_basins(path, &atom_count, &has_iqa, 2, pair, error) != AIM_OK || has_iqa != mode ||
+                aim_h5_read_basins(path, &atom_count, &has_bie, 2, pair, error) != AIM_OK || has_bie != mode ||
                 !(fabs(pair[0].N + pair[1].N - 2.0) < 1e-5)) {
                 fprintf(stderr, "FAIL: tilted spinor pair project status %d\n", (int)rc);
                 return 1;
@@ -1263,7 +1263,7 @@ int main(void)
         (void)remove(wfx_f); (void)remove(h5_f);
     }
 
-    /* Test (g): /aim calculation project runner + topology, basins, and 4c IQA persistence */
+    /* Test (g): /aim calculation project runner + topology, basins, and 4c BIE persistence */
     {
         char wfx_g[1024], h5_g[1024];
         make_scratch_path(wfx_g, sizeof(wfx_g), "aim_h5_test_proj.wfx");
@@ -1295,10 +1295,10 @@ int main(void)
             return 1;
         }
 
-        int32_t n_cps_q = 0, n_atoms_q = 0, has_iqa = 0;
+        int32_t n_cps_q = 0, n_atoms_q = 0, has_bie = 0;
         if (aim_h5_read_topology(h5_g, &n_cps_q, 0, NULL, NULL) != AIM_OK || n_cps_q != 3 ||
-            aim_h5_read_basins(h5_g, &n_atoms_q, &has_iqa, 0, NULL, NULL) != AIM_OK ||
-            n_atoms_q != 2 || has_iqa != 0) {
+            aim_h5_read_basins(h5_g, &n_atoms_q, &has_bie, 0, NULL, NULL) != AIM_OK ||
+            n_atoms_q != 2 || has_bie != 0) {
             fprintf(stderr, "FAIL (g): query topology/basins failed\n");
             return 1;
         }
@@ -1318,43 +1318,43 @@ int main(void)
         }
         if (aim_h5_read_topology(h5_g, &n_cps_q, 8, cps_r, &cp_rep) != AIM_OK ||
             cp_rep.euler != 1 || cp_rep.counts_nbrc[0] != 2 || cp_rep.counts_nbrc[1] != 1 ||
-            aim_h5_read_basins(h5_g, &n_atoms_q, &has_iqa, 2, at_r, err_r) != AIM_OK ||
+            aim_h5_read_basins(h5_g, &n_atoms_q, &has_bie, 2, at_r, err_r) != AIM_OK ||
             fabs((at_r[0].N + at_r[1].N) - 2.0) > 1e-3) {
             fprintf(stderr, "FAIL (g): readback topology/basins mismatch\n");
             return 1;
         }
         double e_intra_r[2] = {0};
-        int32_t nr_iqa = 0, nc_iqa = 0;
+        int32_t nr_bie = 0, nc_bie = 0;
 
-        /* Explicit 4c IQA + Gaunt/Breit channel persistence round-trip */
+        /* Explicit 4c BIE + Gaunt/Breit channel persistence round-trip */
         const double eint[2] = {-1.1, -1.2};
         const double vg[4] = {0.0, 0.004, 0.004, 0.0};
         const double vb[4] = {0.0, -0.001, -0.001, 0.0};
-        aim_4c_atom_iqa a4c[2];
+        aim_4c_atom_bie a4c[2];
         memset(a4c, 0, sizeof(a4c));
         a4c[0].atom_index = 0; a4c[0].converged = 1; a4c[0].E_dcb = -1.097;
         a4c[1].atom_index = 1; a4c[1].converged = 1; a4c[1].E_dcb = -1.197;
-        aim_4c_iqa_report r4c;
+        aim_4c_bie_report r4c;
         memset(&r4c, 0, sizeof(r4c));
         r4c.xc_tier = 1; r4c.closure_verified = 1; r4c.sum_E_dcb = -2.294;
-        aim_h5_iqa_data iqa4;
-        memset(&iqa4, 0, sizeof(iqa4));
-        iqa4.n_atoms = 2;
-        iqa4.is_four_component = 1;
-        iqa4.e_intra = eint;
-        iqa4.v_gaunt_matrix = vg;
-        iqa4.v_breit_retard_matrix = vb;
-        iqa4.atoms_4c = a4c;
-        iqa4.report_4c = &r4c;
+        aim_h5_bie_data bie4;
+        memset(&bie4, 0, sizeof(bie4));
+        bie4.n_atoms = 2;
+        bie4.is_four_component = 1;
+        bie4.e_intra = eint;
+        bie4.v_gaunt_matrix = vg;
+        bie4.v_breit_retard_matrix = vb;
+        bie4.atoms_4c = a4c;
+        bie4.report_4c = &r4c;
         double vg_r[4] = {0}, vb_r[4] = {0};
-        if (aim_h5_write_iqa(h5_g, &iqa4) != AIM_OK ||
-            aim_h5_read_iqa_matrix(h5_g, "e_intra", &nr_iqa, &nc_iqa, 2, e_intra_r) != AIM_OK ||
-            nr_iqa != 2 || nc_iqa != 1 || fabs(e_intra_r[0] + 1.1) > 1e-13 ||
-            aim_h5_read_iqa_matrix(h5_g, "v_gaunt_matrix", &nr_iqa, &nc_iqa, 4, vg_r) != AIM_OK ||
-            nr_iqa != 2 || nc_iqa != 2 || fabs(vg_r[1] - 0.004) > 1e-14 ||
-            aim_h5_read_iqa_matrix(h5_g, "v_breit_retard_matrix", &nr_iqa, &nc_iqa, 4, vb_r) != AIM_OK ||
+        if (aim_h5_write_bie(h5_g, &bie4) != AIM_OK ||
+            aim_h5_read_bie_matrix(h5_g, "e_intra", &nr_bie, &nc_bie, 2, e_intra_r) != AIM_OK ||
+            nr_bie != 2 || nc_bie != 1 || fabs(e_intra_r[0] + 1.1) > 1e-13 ||
+            aim_h5_read_bie_matrix(h5_g, "v_gaunt_matrix", &nr_bie, &nc_bie, 4, vg_r) != AIM_OK ||
+            nr_bie != 2 || nc_bie != 2 || fabs(vg_r[1] - 0.004) > 1e-14 ||
+            aim_h5_read_bie_matrix(h5_g, "v_breit_retard_matrix", &nr_bie, &nc_bie, 4, vb_r) != AIM_OK ||
             fabs(vb_r[2] + 0.001) > 1e-14) {
-            fprintf(stderr, "FAIL (g): 4c IQA Gaunt/Breit persistence failed\n");
+            fprintf(stderr, "FAIL (g): 4c BIE Gaunt/Breit persistence failed\n");
             return 1;
         }
 

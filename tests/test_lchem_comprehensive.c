@@ -4,7 +4,7 @@
  *   2. G_{4,4,0} Faraday stress, G_{3,3,0}^+ Witt dyadic Lie algebra, conformal dipole,
  *      MTH 4c polar spinor decomposition, and Compton Erf-Maxwell POVM horizon
  *   3. Finite-nucleus 4c-DCB + external EM fields + London gauge + correlated <K2RDM>
- *      yielding COULOMB|GAUNT|BREIT|AOM IQA closure, 4c pair density, and Zero-ODE 4c IAS flux
+ *      yielding COULOMB|GAUNT|BREIT|AOM BIE closure, 4c pair density, and Zero-ODE 4c IAS flux
  *   4. Non-BO <Non-BO Quantum Species> multicomponent Gamma_MC closure on HD+
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
@@ -426,7 +426,7 @@ int main(void)
               "Compton horizon Erf-Maxwell + Furry POVM");
     }
 
-    /* 3. Finite-nucleus EM London correlated <K2RDM> 4c-DCB IQA + Pair Density + Zero-ODE IAS current flux */
+    /* 3. Finite-nucleus EM London correlated <K2RDM> 4c-DCB BIE + Pair Density + Zero-ODE IAS current flux */
     const char *tmp_wfx = "lchem_comprehensive_4c_tmp.wfx";
     CHECK(build_4c_kitchen_wfx(tmp_wfx) == 0, "write 4c comprehensive WFX");
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
@@ -456,14 +456,14 @@ int main(void)
 
     aim_cp_search_options copt = {1e-8, 0.0, 0, 0};
     aim_basin_flow_options fopt = {1e-8, 1e-6, 1e-3, 128, 32};
-    aim_4c_iqa_options iopt = {
-        AIM_4C_IQA_COULOMB | AIM_4C_IQA_GAUNT | AIM_4C_IQA_BREIT | AIM_4C_IQA_AOM,
+    aim_4c_bie_options iopt = {
+        AIM_4C_BIE_COULOMB | AIM_4C_BIE_GAUNT | AIM_4C_BIE_BREIT | AIM_4C_BIE_AOM,
         0, AIM_SYM_C1, NULL, &copt, &fopt
     };
-    aim_4c_atom_iqa atoms[4] = {{0}};
+    aim_4c_atom_bie atoms[4] = {{0}};
     double delta_ab[16] = {0};
-    aim_4c_iqa_report irep = {0};
-    CHECK(aim_wfx_4c_iqa(ctx, d4, &iopt, 4, atoms, delta_ab, &irep) == AIM_OK &&
+    aim_4c_bie_report irep = {0};
+    CHECK(aim_wfx_4c_bie(ctx, d4, &iopt, 4, atoms, delta_ab, &irep) == AIM_OK &&
           irep.finite_nucleus == 1 && irep.closure_verified == 1 &&
           irep.ref_V_ee_exact_analytical == 1 &&
           fabs(irep.closure_residual_N) < 5e-3 && fabs(irep.closure_residual_T_dirac) < 5e-2 &&
@@ -473,7 +473,7 @@ int main(void)
           fabs(irep.closure_residual_V_ee_breit_retard) < 5e-4 &&
           fabs(irep.sum_V_ee_coulomb) > 1e-2 && fabs(irep.sum_V_ee_gaunt) > 1e-7 &&
           fabs(irep.sum_V_ee_breit_total) > 1e-7 && delta_ab[1] > 0.05,
-          "4c-DCB COULOMB|GAUNT|BREIT|AOM finite-nucleus IQA closure");
+          "4c-DCB COULOMB|GAUNT|BREIT|AOM finite-nucleus BIE closure");
     aim_wfx_4c_density_destroy(d4);
 
     /* 4. Multicomponent Non-BO Quantum Species Gamma_MC + Superbasin Persistence */

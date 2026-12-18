@@ -77,7 +77,7 @@ int main(void)
         return 1;
     }
 
-    /* 9c. aim_integrate_basins_zero_ode: bit-for-bit parallel determinism & IQA energy closure */
+    /* 9c. aim_integrate_basins_zero_ode: bit-for-bit parallel determinism & BIE energy closure */
     aim_ctx *ctx_alt = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT_ALT);
     aim_atom_result ar_z_alt[2], ar_z_ost[2];
     double sum_z_alt[4] = {0.0}, sum_z_ost[4] = {0.0};

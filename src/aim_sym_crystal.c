@@ -748,7 +748,7 @@ AIM_INTERNAL int32_t aim_integrate_single_atom(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     int32_t a_idx,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_atom_result *ar_out);
 
 static int32_t aim_integrate_basins_sym_impl(
@@ -758,7 +758,7 @@ static int32_t aim_integrate_basins_sym_impl(
     double tol_N,
     double tol_E,
     int64_t max_rays,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     int32_t sym_mode,
     int32_t unfold_full_orbit,
     aim_atom_result *atoms_out,
@@ -800,12 +800,12 @@ static int32_t aim_integrate_basins_sym_impl(
         if (has_explicit_tol) {
             aim_basin_report rep_tmp;
             memset(&rep_tmp, 0, sizeof(rep_tmp));
-            rc = aim_integrate_atom_adaptive(ctx, wfn, a, tol_N, tol_E, max_rays, compute_iqa,
+            rc = aim_integrate_atom_adaptive(ctx, wfn, a, tol_N, tol_E, max_rays, compute_bie,
                                              &atoms_out[a], &rep_tmp);
             if (reports_out) reports_out[a] = rep_tmp;
             if (rc == AIM_OK && !rep_tmp.converged) status = AIM_ERR_CONVERGE;
         } else {
-            rc = aim_integrate_single_atom(ctx, wfn, a, compute_iqa, &atoms_out[a]);
+            rc = aim_integrate_single_atom(ctx, wfn, a, compute_bie, &atoms_out[a]);
             if (rc == AIM_ERR_CONVERGE) status = rc;
         }
         if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
@@ -816,7 +816,7 @@ static int32_t aim_integrate_basins_sym_impl(
         ++n_computed;
     }
 
-    double sum_N = 0.0, sum_L = 0.0, sum_EIQA = 0.0, max_abs_L = 0.0;
+    double sum_N = 0.0, sum_L = 0.0, sum_EBIE = 0.0, max_abs_L = 0.0;
     for (int32_t a = 0; a < nat; ++a) {
         int32_t rep = have_orbits ? orb.site_rep[a] : a;
         if (have_orbits && rep != a) {
@@ -835,12 +835,12 @@ static int32_t aim_integrate_basins_sym_impl(
             }
             sum_N += unfolded.N;
             sum_L += unfolded.L;
-            sum_EIQA += unfolded.E_IQA;
+            sum_EBIE += unfolded.E_BIE;
             if (fabs(unfolded.L) > max_abs_L) max_abs_L = fabs(unfolded.L);
         } else {
             sum_N += atoms_out[a].N;
             sum_L += atoms_out[a].L;
-            sum_EIQA += atoms_out[a].E_IQA;
+            sum_EBIE += atoms_out[a].E_BIE;
             if (fabs(atoms_out[a].L) > max_abs_L) max_abs_L = fabs(atoms_out[a].L);
         }
     }
@@ -853,7 +853,7 @@ static int32_t aim_integrate_basins_sym_impl(
     if (summary_out) {
         summary_out[0] = sum_N - wfn->nelec;
         summary_out[1] = sum_L;
-        summary_out[2] = sum_EIQA;
+        summary_out[2] = sum_EBIE;
         summary_out[3] = max_abs_L;
     }
     return status;
@@ -862,7 +862,7 @@ static int32_t aim_integrate_basins_sym_impl(
 int32_t aim_integrate_basins_sym(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     int32_t sym_mode,
     int32_t unfold_full_orbit,
     aim_atom_result *atoms_out,
@@ -871,7 +871,7 @@ int32_t aim_integrate_basins_sym(
     double *summary_out)
 {
     return aim_integrate_basins_sym_impl(
-        ctx, wfn, 0, 0.0, 0.0, 0, compute_iqa, sym_mode, unfold_full_orbit,
+        ctx, wfn, 0, 0.0, 0.0, 0, compute_bie, sym_mode, unfold_full_orbit,
         atoms_out, NULL, n_unique_computed_out, delta_pair_out, summary_out);
 }
 
@@ -881,7 +881,7 @@ int32_t aim_integrate_basins_sym_tol(
     double tol_N,
     double tol_E,
     int64_t max_rays,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     int32_t sym_mode,
     int32_t unfold_full_orbit,
     aim_atom_result *atoms_out,
@@ -891,7 +891,7 @@ int32_t aim_integrate_basins_sym_tol(
     double *summary_out)
 {
     return aim_integrate_basins_sym_impl(
-        ctx, wfn, 1, tol_N, tol_E, max_rays, compute_iqa, sym_mode, unfold_full_orbit,
+        ctx, wfn, 1, tol_N, tol_E, max_rays, compute_bie, sym_mode, unfold_full_orbit,
         atoms_out, reports_out, n_unique_computed_out, delta_pair_out, summary_out);
 }
 

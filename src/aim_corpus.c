@@ -126,13 +126,13 @@ static void aim_corpus_build_catalog_item(int32_t index, aim_corpus_entry_spec *
     static const aim_corpus_def defs[36] = {
         /* Class 1 (0..10): Closed-shell diatomics & hydrides */
         {AIM_CORPUS_CLASS_DIATOMICS_HYDRIDES, 2, 0, 1, 0, "H2", "H2",
-         "Covalent homonuclear diatomic (Zero-ODE 2D IAS & IQA)",
+         "Covalent homonuclear diatomic (Zero-ODE 2D IAS & BIE)",
          {1, 1}, {0, 0, -0.70,  0, 0, 0.70}},
         {AIM_CORPUS_CLASS_DIATOMICS_HYDRIDES, 2, 0, 1, 0, "N2", "N2",
          "Triple-bond homonuclear diatomic (shared-shell IAS)",
          {7, 7}, {0, 0, -1.035,  0, 0, 1.035}},
         {AIM_CORPUS_CLASS_DIATOMICS_HYDRIDES, 2, 0, 1, 0, "CO", "CO",
-         "Polar triple-bond diatomic (curved IAS + Punctured-Maxwell IQA)",
+         "Polar triple-bond diatomic (curved IAS + Punctured-Maxwell BIE)",
          {6, 8}, {0, 0, 0.0,  0, 0, 2.13}},
         {AIM_CORPUS_CLASS_DIATOMICS_HYDRIDES, 2, 0, 1, 0, "HF", "HF",
          "Strongly polar hydride (curved IAS + Zero-ODE Gauss-Maxwell flux)",
@@ -207,7 +207,7 @@ static void aim_corpus_build_catalog_item(int32_t index, aim_corpus_entry_spec *
          "Alkane C2 baseline in CH2 transferability series",
          {6, 6, 1, 1, 1, 1, 1, 1}, {0}},
         {AIM_CORPUS_CLASS_CH2_TRANSFER, 11, 0, 1, 0, "C3H8", "C3H8",
-         "Propane single interior -CH2- group additivity (N, G, E_IQA, alpha)",
+         "Propane single interior -CH2- group additivity (N, G, E_BIE, alpha)",
          {6, 6, 6, 1, 1, 1, 1, 1, 1, 1, 1}, {0}},
         {AIM_CORPUS_CLASS_CH2_TRANSFER, 14, 0, 1, 0, "n-C4H10", "n-C4H10",
          "All-trans n-butane twin interior -CH2- group additivity",
@@ -222,13 +222,13 @@ static void aim_corpus_build_catalog_item(int32_t index, aim_corpus_entry_spec *
 
         /* Class 4 (26..30): Non-nuclear attractors & ionic/charge-shift classics */
         {AIM_CORPUS_CLASS_NNA_IONIC, 2, 0, 1, 1, "Li2", "Li2",
-         "Midpoint (3,-3) non-nuclear attractor (separate NNA basin + Punctured-Maxwell IQA)",
+         "Midpoint (3,-3) non-nuclear attractor (separate NNA basin + Punctured-Maxwell BIE)",
          {3, 3}, {0, 0, -2.5255,  0, 0, 2.5255}},
         {AIM_CORPUS_CLASS_NNA_IONIC, 2, 0, 1, 1, "Na2", "Na2",
          "Third-row alkali dimer with midpoint (3,-3) NNA",
          {11, 11}, {0, 0, -2.909,  0, 0, 2.909}},
         {AIM_CORPUS_CLASS_NNA_IONIC, 2, 0, 1, 0, "LiF", "LiF",
-         "Closed-shell ionic pair (sharp cation/anion IQA transfer)",
+         "Closed-shell ionic pair (sharp cation/anion BIE transfer)",
          {3, 9}, {0, 0, 0.0,  0, 0, 2.95}},
         {AIM_CORPUS_CLASS_NNA_IONIC, 2, 0, 1, 0, "NaCl", "NaCl",
          "Third-row closed-shell ionic halide",
@@ -375,11 +375,11 @@ aim_wfn *aim_corpus_build_wfn(
 int32_t aim_corpus_evaluate_entry(
     aim_ctx *ctx,
     int32_t index,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     int32_t compute_zero_ode,
     int32_t compute_electric,
     int32_t verify_origin_shift,
-    int32_t compute_iqa_curvature,
+    int32_t compute_bie_curvature,
     aim_corpus_entry_result *res_out)
 {
     if (!res_out) return AIM_ERR_ARG;
@@ -395,13 +395,13 @@ int32_t aim_corpus_evaluate_entry(
     res_out->zero_ode_rms_zf_cos = NAN;
     res_out->zero_ode_N_elec = NAN;
     res_out->zero_ode_closure_N = NAN;
-    res_out->sum_E_iqa_ha = NAN;
-    res_out->closure_residual_iqa_ha = NAN;
+    res_out->sum_E_bie_ha = NAN;
+    res_out->closure_residual_bie_ha = NAN;
     res_out->alpha_iso_mol_au = NAN;
     res_out->alpha_closure_err = NAN;
     res_out->max_origin_shift_basin_diff = NAN;
     res_out->mol_alpha_zz_from_scf = NAN;
-    res_out->iqa_internal_zz_curvature = NAN;
+    res_out->bie_internal_zz_curvature = NAN;
 
     aim_wfn *wfn = aim_corpus_build_wfn(ctx, index, NULL, NULL, &res_out->scf_energy_ha);
     if (!wfn) return AIM_ERR_CONVERGE;
@@ -431,11 +431,11 @@ int32_t aim_corpus_evaluate_entry(
 
     aim_density_basins_report drep;
     memset(&drep, 0, sizeof(drep));
-    if (compute_iqa || spec.expected_nna > 0) {
-        double tol_n = compute_iqa ? 1e-4 : 5e-4;
+    if (compute_bie || spec.expected_nna > 0) {
+        double tol_n = compute_bie ? 1e-4 : 5e-4;
         double tol_e = 5e-3;
-        rc = aim_integrate_density_basins_iqa(ctx, wfn, NULL, tol_n, tol_e, 200000,
-                                              compute_iqa ? 1 : 0, 16, res_out->basins, NULL, &drep);
+        rc = aim_integrate_density_basins_bie(ctx, wfn, NULL, tol_n, tol_e, 200000,
+                                              compute_bie ? 1 : 0, 16, res_out->basins, NULL, &drep);
     } else {
         rc = aim_integrate_density_basins(ctx, wfn, NULL, 1e-4, 0, 16,
                                           res_out->basins, NULL, &drep);
@@ -453,11 +453,11 @@ int32_t aim_corpus_evaluate_entry(
     res_out->sum_L_ha = drep.sum_L;
     res_out->max_abs_L_ha = drep.max_abs_L;
 
-    if (compute_iqa && drep.n_basins > 0) {
+    if (compute_bie && drep.n_basins > 0) {
         double sum_e = 0.0;
-        for (int32_t b = 0; b < drep.n_basins; ++b) sum_e += res_out->basins[b].E_IQA;
-        res_out->sum_E_iqa_ha = sum_e;
-        res_out->closure_residual_iqa_ha = sum_e - res_out->scf_energy_ha;
+        for (int32_t b = 0; b < drep.n_basins; ++b) sum_e += res_out->basins[b].E_BIE;
+        res_out->sum_E_bie_ha = sum_e;
+        res_out->closure_residual_bie_ha = sum_e - res_out->scf_energy_ha;
     }
 
     if (compute_zero_ode && spec.n_atoms == 2 && drep.n_non_nuclear == 0 && drep.n_basins == 2) {
@@ -510,7 +510,7 @@ int32_t aim_corpus_evaluate_entry(
         }
     }
 
-    if (compute_iqa_curvature) {
+    if (compute_bie_curvature) {
         if (!have_erep_cache) {
             int32_t erc = aim_eval_electric_response(ctx, wfn, 16,
                                                      res_out->electric_basins, NULL, &erep_cache);
@@ -518,12 +518,12 @@ int32_t aim_corpus_evaluate_entry(
             have_erep_cache = 1;
         }
         res_out->mol_alpha_zz_from_scf = erep_cache.alpha_mol_exact[8];
-        if (compute_iqa) {
+        if (compute_bie) {
             double sum_zz = 0.0;
             for (int32_t b = 0; b < erep_cache.n_basins && b < 16; ++b) {
                 sum_zz += res_out->electric_basins[b].alpha_total[8];
             }
-            res_out->iqa_internal_zz_curvature = sum_zz;
+            res_out->bie_internal_zz_curvature = sum_zz;
         }
     }
 
@@ -533,7 +533,7 @@ int32_t aim_corpus_evaluate_entry(
 
 static void aim_corpus_sum_subset(
     const aim_corpus_entry_result *er, int32_t n_idx, const int32_t *atom_ids,
-    int has_iqa, int has_elec, double *N_out, double *G_out, double *E_out, double *a_iso_out)
+    int has_bie, int has_elec, double *N_out, double *G_out, double *E_out, double *a_iso_out)
 {
     double sN = 0.0, sG = 0.0, sE = 0.0, sA = 0.0;
     for (int32_t q = 0; q < n_idx; ++q) {
@@ -541,19 +541,19 @@ static void aim_corpus_sum_subset(
         if (aid >= 0 && aid < er->n_basins) {
             sN += er->basins[aid].N;
             sG += er->basins[aid].G;
-            if (has_iqa) sE += er->basins[aid].E_IQA;
+            if (has_bie) sE += er->basins[aid].E_BIE;
             if (has_elec) sA += er->electric_basins[aid].alpha_iso;
         }
     }
     *N_out = sN;
     *G_out = sG;
-    if (has_iqa) *E_out = sE;
+    if (has_bie) *E_out = sE;
     if (has_elec) *a_iso_out = sA;
 }
 
 int32_t aim_corpus_eval_ch2_transferability(
     aim_ctx *ctx,
-    int32_t compute_iqa,
+    int32_t compute_bie,
     aim_ch2_transferability_report *rep_out)
 {
     if (!rep_out) return AIM_ERR_ARG;
@@ -573,7 +573,7 @@ int32_t aim_corpus_eval_ch2_transferability(
     const int32_t ids[5] = {s1.index, s2.index, s3.index, s4.index, sb.index};
     int32_t rc = AIM_OK;
     for (int k = 0; k < 5 && rc == AIM_OK; ++k) {
-        rc = aim_corpus_evaluate_entry(ctx, ids[k], compute_iqa, 0, 1, 0, 0, &r[k]);
+        rc = aim_corpus_evaluate_entry(ctx, ids[k], compute_bie, 0, 1, 0, 0, &r[k]);
     }
     if (rc != AIM_OK) {
         free(r);
@@ -590,46 +590,46 @@ int32_t aim_corpus_eval_ch2_transferability(
     for (int k = 0; k < 5; ++k) {
         for (int32_t b = 0; b < r[k].n_basins; ++b) {
             G_mol[k] += r[k].basins[b].G;
-            if (compute_iqa) E_mol[k] += r[k].basins[b].E_IQA;
+            if (compute_bie) E_mol[k] += r[k].basins[b].E_BIE;
             A_mol[k] += r[k].electric_basins[b].alpha_iso;
         }
     }
 
     /* C3H8 interior -CH2-: C2 (idx 1), H6, H7 (idx 6, 7) */
     const int32_t ch2_c3[3] = {1, 6, 7};
-    aim_corpus_sum_subset(&r[2], 3, ch2_c3, compute_iqa, 1,
+    aim_corpus_sum_subset(&r[2], 3, ch2_c3, compute_bie, 1,
                           &rep_out->c3h8_ch2_N, &rep_out->c3h8_ch2_G_ha,
-                          &rep_out->c3h8_ch2_E_iqa_ha, &rep_out->c3h8_ch2_alpha_iso);
+                          &rep_out->c3h8_ch2_E_bie_ha, &rep_out->c3h8_ch2_alpha_iso);
 
     /* n-C4H10 twin interior -CH2- groups: {1,7,8} and {2,9,10} */
     const int32_t ch2_c4a[3] = {1, 7, 8};
     const int32_t ch2_c4b[3] = {2, 9, 10};
     double n4a = 0, g4a = 0, e4a = 0, a4a = 0, n4b = 0, g4b = 0, e4b = 0, a4b = 0;
-    aim_corpus_sum_subset(&r[3], 3, ch2_c4a, compute_iqa, 1, &n4a, &g4a, &e4a, &a4a);
-    aim_corpus_sum_subset(&r[3], 3, ch2_c4b, compute_iqa, 1, &n4b, &g4b, &e4b, &a4b);
+    aim_corpus_sum_subset(&r[3], 3, ch2_c4a, compute_bie, 1, &n4a, &g4a, &e4a, &a4a);
+    aim_corpus_sum_subset(&r[3], 3, ch2_c4b, compute_bie, 1, &n4b, &g4b, &e4b, &a4b);
     rep_out->c4h10_ch2_N = 0.5 * (n4a + n4b);
     rep_out->c4h10_ch2_G_ha = 0.5 * (g4a + g4b);
-    rep_out->c4h10_ch2_E_iqa_ha = compute_iqa ? 0.5 * (e4a + e4b) : NAN;
+    rep_out->c4h10_ch2_E_bie_ha = compute_bie ? 0.5 * (e4a + e4b) : NAN;
     rep_out->c4h10_ch2_alpha_iso = 0.5 * (a4a + a4b);
 
     rep_out->diff_32_N = r[2].sum_N - r[1].sum_N;
     rep_out->diff_43_N = r[3].sum_N - r[2].sum_N;
     rep_out->diff_32_G_ha = G_mol[2] - G_mol[1];
     rep_out->diff_43_G_ha = G_mol[3] - G_mol[2];
-    rep_out->diff_32_E_iqa_ha = compute_iqa ? (E_mol[2] - E_mol[1]) : NAN;
-    rep_out->diff_43_E_iqa_ha = compute_iqa ? (E_mol[3] - E_mol[2]) : NAN;
+    rep_out->diff_32_E_bie_ha = compute_bie ? (E_mol[2] - E_mol[1]) : NAN;
+    rep_out->diff_43_E_bie_ha = compute_bie ? (E_mol[3] - E_mol[2]) : NAN;
     rep_out->diff_32_alpha_iso = A_mol[2] - A_mol[1];
     rep_out->diff_43_alpha_iso = A_mol[3] - A_mol[2];
-    if (!compute_iqa) {
-        rep_out->c3h8_ch2_E_iqa_ha = NAN;
-        rep_out->c4h10_ch2_E_iqa_ha = NAN;
+    if (!compute_bie) {
+        rep_out->c3h8_ch2_E_bie_ha = NAN;
+        rep_out->c4h10_ch2_E_bie_ha = NAN;
     }
 
     const int32_t bz_ch[2] = {0, 6};
-    aim_corpus_sum_subset(&r[4], 2, bz_ch, compute_iqa, 1,
+    aim_corpus_sum_subset(&r[4], 2, bz_ch, compute_bie, 1,
                           &rep_out->c6h6_ch_unit_N, &rep_out->c6h6_ch_unit_G_ha,
-                          &rep_out->c6h6_ch_unit_E_iqa_ha, &rep_out->c6h6_ch_unit_alpha_iso);
-    if (!compute_iqa) rep_out->c6h6_ch_unit_E_iqa_ha = NAN;
+                          &rep_out->c6h6_ch_unit_E_bie_ha, &rep_out->c6h6_ch_unit_alpha_iso);
+    if (!compute_bie) rep_out->c6h6_ch_unit_E_bie_ha = NAN;
 
     rep_out->transfer_spread_N = fabs(rep_out->c4h10_ch2_N - rep_out->c3h8_ch2_N);
     rep_out->transfer_spread_G_ha = fabs(rep_out->c4h10_ch2_G_ha - rep_out->c3h8_ch2_G_ha);

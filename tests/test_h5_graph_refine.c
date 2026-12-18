@@ -298,7 +298,7 @@ int main(void)
         /* 2. Early molecular graph phase (graph_only = 1 -> zero basins computed yet, but graph present) */
         aim_h5_project_options opt;
         memset(&opt, 0, sizeof(opt));
-        opt.compute_iqa = AIM_H5_IQA_OFF;
+        opt.compute_bie = AIM_H5_BIE_OFF;
         opt.graph_only = 1;
         opt.store_cartesian_ias = 1;
         opt.scale_factor = 1.0;
@@ -328,7 +328,7 @@ int main(void)
         /* 3. Subset basin refinement (only basin #2 -> 1-based index 2) + Cartesian & angular IAS + C1 flag */
         int32_t sel[1] = {2};
         opt.graph_only = 0;
-        opt.compute_iqa = AIM_H5_IQA_AUTO;
+        opt.compute_bie = AIM_H5_BIE_AUTO;
         opt.force_c1_symmetry = 1;
         opt.n_selected_basins = 1;
         opt.selected_basins = sel;

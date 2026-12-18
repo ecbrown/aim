@@ -8,7 +8,7 @@
 #include "aim_internal.h"
 
 #define AIM_RAY_FAR      1e4
-#define AIM_RAY_EMPTY    1e-10 /* beyond every centre, a ray without IQA ends once rho and rho r^2 are below */
+#define AIM_RAY_EMPTY    1e-10 /* beyond every centre, a ray without BIE ends once rho and rho r^2 are below */
 #define AIM_RAY_EMPTY_R2 1e-9
 #define AIM_UNLISTED     0.5   /* bohr: a maximum further than this from every attractor is not in the list */
 #define AIM_UNLISTED_RHO 1e-8  /* and counts from this density on (the tail maximum of LiF, 4e-6, holds 5e-4 e) */
@@ -749,9 +749,9 @@ AIM_INTERNAL const aim_basin_field *aim_basin_view_field(const aim_basin_view *v
 
 /* ---- all segments of one ray that lie in the basin ----
  * Ownership is probed outwards: 0.3 bohr steps to 8 bohr, then steps of 30 percent of r, shortened to 30 percent
- * of the distance to any centre more than 6 bohr from the origin (at least 0.3 bohr). With IQA probing goes on to
+ * of the distance to any centre more than 6 bohr from the origin (at least 0.3 bohr). With BIE probing goes on to
  * AIM_RAY_FAR, and a ray still inside there is inside to infinity: that far out the steepest-ascent partition
- * depends on the direction only. Without IQA probing ends past every centre once the density is negligible, and a
+ * depends on the direction only. Without BIE probing ends past every centre once the density is negligible, and a
  * ray still inside ends there: nothing is claimed beyond the last point whose owner is known. */
 /* The segment finder of one ray: the crossings of the ray's own basin.
  *
@@ -1335,9 +1335,9 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
 /* ---- composite adaptive radial quadrature of one ray (Gauss-Kronrod 7/15) ----
  * Panels: logarithmic in r from AIM_RAY_RMIN to 2/Z (the nuclear core, break points scaled by 1/Z), linear
  * above (logarithmic again beyond 7 bohr), and for an unbounded segment a last panel r = r0 + s v/(1 - v) with
- * s = max(2, r0), which maps the algebraic r^-4 tail of the IQA field energy onto a smooth integrand. A panel is
- * bisected until the Kronrod and Gauss values of the population, of the Lagrangian int (K - G) and, with IQA, of
- * G + V_IQA agree to its share of the tolerance. */
+ * s = max(2, r0), which maps the algebraic r^-4 tail of the BIE field energy onto a smooth integrand. A panel is
+ * bisected until the Kronrod and Gauss values of the population, of the Lagrangian int (K - G) and, with BIE, of
+ * G + V_BIE agree to its share of the tolerance. */
 #define AIM_RAY_RMIN  1e-8
 #define AIM_RAY_DEPTH 14
 
@@ -1385,9 +1385,9 @@ static void aim_ray_panel(const aim_basin_field *fd, const double *dir, const ai
         double pt[3] = {fd->origin[0] + rv * dir[0], fd->origin[1] + rv * dir[1], fd->origin[2] + rv * dir[2]};
         double jac = half * drdv * rv * rv;
         double w = wk[m] * jac;
-        double val[4]; /* rho, G, K, V_IQA */
+        double val[4]; /* rho, G, K, V_BIE */
         fd->sample(fd->user, pt, scratch, val);
-        double rho_v = val[0], g_v = val[1], k_v = val[2], u_iqa = val[3];
+        double rho_v = val[0], g_v = val[1], k_v = val[2], u_bie = val[3];
         acc.N += w * rho_v;
         acc.dip[0] -= w * (rv * dir[0]) * rho_v;
         acc.dip[1] -= w * (rv * dir[1]) * rho_v;
@@ -1395,18 +1395,18 @@ static void aim_ray_panel(const aim_basin_field *fd, const double *dir, const ai
         if (rho_v >= vol_floor) acc.vol += w;
         acc.G += w * g_v;
         acc.K += w * k_v;
-        acc.V_IQA += w * u_iqa;
+        acc.V_BIE += w * u_bie;
         if (m % 2 == 1) { /* the embedded 7-point Gauss rule */
             double q = wg[m / 2] * jac;
             gN += q * rho_v;
             gL += q * (k_v - g_v);
-            if (fd->compute_iqa) gE += q * (g_v + u_iqa);
+            if (fd->compute_bie) gE += q * (g_v + u_bie);
         }
     }
     acc.n_points = 15;
     *dN = fabs(acc.N - gN);
     *dL = fabs((acc.K - acc.G) - gL);
-    *dV = fd->compute_iqa ? fabs((acc.G + acc.V_IQA) - gE) : 0.0;
+    *dV = fd->compute_bie ? fabs((acc.G + acc.V_BIE) - gE) : 0.0;
     *k_out = acc;
 }
 
@@ -1417,7 +1417,7 @@ static void aim_ray_accum_add(aim_ray_accum *t, const aim_ray_accum *k, double w
     t->vol += w * k->vol;
     t->G += w * k->G;
     t->K += w * k->K;
-    t->V_IQA += w * k->V_IQA;
+    t->V_BIE += w * k->V_BIE;
     t->err_N += fabs(w) * k->err_N;
     t->err_L += fabs(w) * k->err_L;
     t->err_V += fabs(w) * k->err_V;
@@ -1528,7 +1528,7 @@ static void aim_ray_eval(const aim_basin_field *fd, const aim_ray_tol *tol, cons
         return;
     }
     int n_cross = 0, overflow = 0, unresolved = 0;
-    int ns = aim_ray_segments(fd, dir, fd->compute_iqa, scratch, theta, hint, max_seg, seg, cross, &n_cross,
+    int ns = aim_ray_segments(fd, dir, fd->compute_bie, scratch, theta, hint, max_seg, seg, cross, &n_cross,
                               &overflow, &unresolved);
     memset(out, 0, sizeof(*out));
     if (ns < 0) { /* no ray at all: the caller returns AIM_ERR_NOMEM */
@@ -1678,7 +1678,7 @@ static void aim_line_panel(const aim_cub *c, aim_line *ln, aim_tpanel *p, double
         aim_ray_accum_add(&k, &o.a, wk * jac);
         gN += wg * jac * o.a.N;
         gL += wg * jac * (o.a.K - o.a.G);
-        gE += wg * jac * (o.a.G + o.a.V_IQA);
+        gE += wg * jac * (o.a.G + o.a.V_BIE);
         if (i > 0 && o.sig != prev_sig && p->n_change++ == 0) {
             p->ch_t[0] = prev_t;
             p->ch_t[1] = theta;
@@ -1690,7 +1690,7 @@ static void aim_line_panel(const aim_cub *c, aim_line *ln, aim_tpanel *p, double
     p->val = k;
     p->err_N = fabs(k.N - gN);
     p->err_L = fabs((k.K - k.G) - gL);
-    p->err_E = c->fd->compute_iqa ? fabs((k.G + k.V_IQA) - gE) : 0.0;
+    p->err_E = c->fd->compute_bie ? fabs((k.G + k.V_BIE) - gE) : 0.0;
 }
 
 static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, aim_tpanel *pan,
@@ -1741,11 +1741,11 @@ static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, 
         }
         int over_L = eL > c->line_L; /* L joins the choice of panel only where it misses its own bound */
         for (int k = 0; k < np; ++k) {
-            double sc = pan[k].err_N / c->line_N + (c->fd->compute_iqa ? pan[k].err_E / c->line_E : 0.0) +
+            double sc = pan[k].err_N / c->line_N + (c->fd->compute_bie ? pan[k].err_E / c->line_E : 0.0) +
                         (over_L ? pan[k].err_L / c->line_L : 0.0);
             if (pan[k].b - pan[k].a > 4.0 * AIM_BREAK_TOL && sc > worst) { worst = sc; w = k; }
         }
-        int met = eN <= c->line_N && !over_L && (!c->fd->compute_iqa || eE <= c->line_E);
+        int met = eN <= c->line_N && !over_L && (!c->fd->compute_bie || eE <= c->line_E);
         if (met || w < 0 || np >= max_npanel) break;
         aim_tpanel p = pan[w];
         double m = 0.5 * (p.a + p.b);
@@ -1885,7 +1885,7 @@ static int32_t aim_pcells_evaluate(aim_ctx *ctx, const aim_cub *c, aim_pcell *ce
             aim_ray_accum_add(&q->val, &v, wk * half);
             gN += wg * half * ln->val.N;
             gL += wg * half * (ln->val.K - ln->val.G);
-            gE += wg * half * (ln->val.G + ln->val.V_IQA);
+            gE += wg * half * (ln->val.G + ln->val.V_BIE);
             q->in_N += wk * half * ln->err_N;
             q->in_L += wk * half * ln->err_L;
             q->in_E += wk * half * ln->err_E;
@@ -1894,7 +1894,7 @@ static int32_t aim_pcells_evaluate(aim_ctx *ctx, const aim_cub *c, aim_pcell *ce
         }
         q->out_N = fabs(q->val.N - gN);
         q->out_L = fabs((q->val.K - q->val.G) - gL);
-        q->out_E = c->fd->compute_iqa ? fabs((q->val.G + q->val.V_IQA) - gE) : 0.0;
+        q->out_E = c->fd->compute_bie ? fabs((q->val.G + q->val.V_BIE) - gE) : 0.0;
     }
     free(lines);
     return status;
@@ -1994,17 +1994,17 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
             inE += cells[k].in_E;
         }
         int over_L = eL + inL > c.tol_L;
-        converged = eN + inN <= c.tol_N && !over_L && (!fd->compute_iqa || eE + inE <= c.tol_E);
+        converged = eN + inN <= c.tol_N && !over_L && (!fd->compute_bie || eE + inE <= c.tol_E);
         if (converged) break;
         /* halving in phi cannot remove what the meridians leave */
-        if (eN <= 0.25 * c.tol_N && (!over_L || eL <= 0.25 * c.tol_L) && (!fd->compute_iqa || eE <= 0.25 * c.tol_E)) {
+        if (eN <= 0.25 * c.tol_N && (!over_L || eL <= 0.25 * c.tol_L) && (!fd->compute_bie || eE <= 0.25 * c.tol_E)) {
             break;
         }
         double total_score = 0.0;
         int32_t nr = 0;
         for (int32_t k = 0; k < n; ++k) {
             double sc = cells[k].out_N / c.tol_N + (over_L ? cells[k].out_L / c.tol_L : 0.0) +
-                        (fd->compute_iqa ? cells[k].out_E / c.tol_E : 0.0);
+                        (fd->compute_bie ? cells[k].out_E / c.tol_E : 0.0);
             if (sc > 0.0 && cells[k].b - cells[k].a > 1e-6) {
                 rank[nr].score = sc;
                 rank[nr].idx = k;
@@ -2062,7 +2062,7 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
             rep->n_unconverged_panels = bad > INT32_MAX ? INT32_MAX : (int32_t)bad;
             /* the radial rule has to have met its tolerances too, panels accepted at the bisection limit and all */
             rep->converged = converged && n_unresolved == 0 && total->err_N <= t->N && total->err_L <= c.tol_L &&
-                             (!fd->compute_iqa || total->err_V <= t->E);
+                             (!fd->compute_bie || total->err_V <= t->E);
         }
     }
     free(cells);

@@ -418,12 +418,12 @@ static int32_t aim_json_export_impl(const char *src_path, const char *json_out_p
     }
 
     /* Basins section (HDF5 builds) */
-    int32_t nb = 0, has_iqa = 0;
-    if (use_h5_meta && aim_h5_read_basins(work_h5, &nb, &has_iqa, 0, NULL, NULL) == AIM_OK && nb > 0) {
+    int32_t nb = 0, has_bie = 0;
+    if (use_h5_meta && aim_h5_read_basins(work_h5, &nb, &has_bie, 0, NULL, NULL) == AIM_OK && nb > 0) {
         aim_atom_result *at = (aim_atom_result *)calloc((size_t)nb, sizeof(aim_atom_result));
-        if (at && aim_h5_read_basins(work_h5, &nb, &has_iqa, nb, at, NULL) == AIM_OK) {
-            fprintf(fp, ",\n  \"basins\": {\n    \"n_atoms\": %d,\n    \"has_iqa\": %d,\n    \"atoms\": [\n",
-                    (int)nb, (int)has_iqa);
+        if (at && aim_h5_read_basins(work_h5, &nb, &has_bie, nb, at, NULL) == AIM_OK) {
+            fprintf(fp, ",\n  \"basins\": {\n    \"n_atoms\": %d,\n    \"has_bie\": %d,\n    \"atoms\": [\n",
+                    (int)nb, (int)has_bie);
             for (int32_t a = 0; a < nb; ++a) {
                 fprintf(fp, "      {\"atom_index\": %d, \"nuclear_charge\": ", (int)at[a].atom_index);
                 aim_json_fput_num(fp, at[a].nuclear_charge);
@@ -443,8 +443,8 @@ static int32_t aim_json_export_impl(const char *src_path, const char *json_out_p
                 fputs(", \"G\": ", fp); aim_json_fput_num(fp, at[a].G);
                 fputs(", \"K\": ", fp); aim_json_fput_num(fp, at[a].K);
                 fputs(", \"L\": ", fp); aim_json_fput_num(fp, at[a].L);
-                fputs(", \"V_IQA\": ", fp); aim_json_fput_num(fp, at[a].V_IQA);
-                fputs(", \"E_IQA\": ", fp); aim_json_fput_num(fp, at[a].E_IQA);
+                fputs(", \"V_BIE\": ", fp); aim_json_fput_num(fp, at[a].V_BIE);
+                fputs(", \"E_BIE\": ", fp); aim_json_fput_num(fp, at[a].E_BIE);
                 fputs(", \"dV_surf\": ", fp); aim_json_fput_num(fp, at[a].dV_surf);
                 fputs(", \"lambda_loc\": ", fp); aim_json_fput_num(fp, at[a].lambda_loc);
                 fprintf(fp, "}%s\n", (a + 1 < nb) ? "," : "");
@@ -709,6 +709,16 @@ static int32_t aim_json_scalar_wfn(const char *buf, size_t len, aim_wfn **out)
     return AIM_OK;
 }
 
+
+/* Key `name` in [p, end); a file written before 0.0.2 may carry the IQA spelling `legacy_name` instead. */
+static const char *aim_json_find_key_bie_compat(const char *p, const char *end, const char *name,
+                                                const char *legacy_name)
+{
+    const char *k = aim_json_find_key_in_section(p, end, name);
+    if (!k && legacy_name) k = aim_json_find_key_in_section(p, end, legacy_name);
+    return k;
+}
+
 static int32_t aim_json_import_impl(const char *json_path, const char *h5_out_path)
 {
     if (!json_path || !*json_path || !h5_out_path || !*h5_out_path) return AIM_ERR_ARG;
@@ -783,11 +793,11 @@ static int32_t aim_json_import_impl(const char *json_path, const char *h5_out_pa
     if (p_bas && rc == AIM_OK) {
         const char *end_bas = aim_json_find_matching_brace(p_bas);
         const char *list = aim_json_find_key_in_section(p_bas, end_bas, "atoms");
-        int32_t n = 0, has_iqa = 0;
+        int32_t n = 0, has_bie = 0;
         if (!end_bas || !list || *list != '[' ||
             !aim_json_read_i32_after(aim_json_find_key_in_section(p_bas, end_bas, "n_atoms"), &n) ||
             n <= 0 || (size_t)n > len ||
-            !aim_json_read_i32_after(aim_json_find_key_in_section(p_bas, end_bas, "has_iqa"), &has_iqa)) {
+            !aim_json_read_i32_after(aim_json_find_key_bie_compat(p_bas, end_bas, "has_bie", "has_iqa"), &has_bie)) {
             free(buf);
             return AIM_ERR_PARSE;
         }
@@ -806,15 +816,18 @@ static int32_t aim_json_import_impl(const char *json_path, const char *h5_out_pa
                 !aim_json_read_i32_after(aim_json_find_key_in_section(obj, end, "atom_index"), &at->atom_index))
                 rc = AIM_ERR_PARSE;
             const char *const names[] = {"nuclear_charge", "N", "q", "volume", "G", "K", "L",
-                                         "V_IQA", "E_IQA", "dV_surf", "lambda_loc"};
+                                         "V_BIE", "E_BIE", "dV_surf", "lambda_loc"};
+            /* pre-0.0.2 spelling of the two BIE keys (one-way legacy read) */
+            const char *const legacy[] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                                          "V_IQA", "E_IQA", NULL, NULL};
             double *const values[] = {&at->nuclear_charge, &at->N, &at->q, &at->volume, &at->G, &at->K,
-                                      &at->L, &at->V_IQA, &at->E_IQA, &at->dV_surf, &at->lambda_loc};
+                                      &at->L, &at->V_BIE, &at->E_BIE, &at->dV_surf, &at->lambda_loc};
             for (size_t j = 0; j < sizeof(names)/sizeof(names[0]); ++j)
-                if (!aim_json_read_f64_after(aim_json_find_key_in_section(obj, end, names[j]), values[j]))
+                if (!aim_json_read_f64_after(aim_json_find_key_bie_compat(obj, end, names[j], legacy[j]), values[j]))
                     rc = AIM_ERR_PARSE;
         }
         if (*cur != ']') rc = AIM_ERR_PARSE;
-        if (rc == AIM_OK) rc = aim_h5_write_basins(h5_out_path, n, atoms, NULL, has_iqa);
+        if (rc == AIM_OK) rc = aim_h5_write_basins(h5_out_path, n, atoms, NULL, has_bie);
         free(atoms);
     }
 

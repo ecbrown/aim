@@ -3692,7 +3692,7 @@ AIM_INTERNAL int32_t aim_h5_solid_write_degenerate_candidates(
 /* A periodic replay replaces the partition represented by /aim. Clear all
  * result groups owned by that partition before publishing its new topology;
  * otherwise a zero-attractor run (or a later write failure) can leave basins
- * and IQA from the previous density beside the new critical points. */
+ * and BIE from the previous density beside the new critical points. */
 static int32_t aim_solid_invalidate_periodic_results(const char *h5_path)
 {
     if (!h5_path || !*h5_path) return AIM_ERR_ARG;
@@ -3707,7 +3707,7 @@ static int32_t aim_solid_invalidate_periodic_results(const char *h5_path)
     int ok = g_aim >= 0;
     if (ok) {
         static const char *const result_groups[] = {
-            "topology", "basins", "iqa", "debug", "diagnostics", "selector",
+            "topology", "basins", "bie", "debug", "diagnostics", "selector",
             "contours", "arrays", "result_v1"};
         for (size_t i = 0; ok && i < sizeof(result_groups) / sizeof(result_groups[0]); ++i) {
             aim_h5_h5_delete_if_exists(g_aim, result_groups[i]);
@@ -3715,7 +3715,7 @@ static int32_t aim_solid_invalidate_periodic_results(const char *h5_path)
         }
         ok = ok && aim_h5_h5_replace_i32_scalar(g_aim, "has_topology", 0) &&
              aim_h5_h5_replace_i32_scalar(g_aim, "has_basins", 0) &&
-             aim_h5_h5_replace_i32_scalar(g_aim, "has_iqa", 0) &&
+             aim_h5_h5_replace_i32_scalar(g_aim, "has_bie", 0) &&
              aim_h5_h5_replace_i32_scalar(g_aim, "has_debug", 0) &&
              aim_h5_h5_replace_i32_scalar(g_aim, "has_result_v1", 0) &&
              aim_h5_h5_replace_str_scalar(g_aim, "status", "running");
@@ -4095,7 +4095,7 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
         memcpy(atoms[b].center, atts[b].xyz, 3u * sizeof(double));
         atoms[b].dipole[0] = NAN; atoms[b].dipole[1] = NAN; atoms[b].dipole[2] = NAN;
         atoms[b].G = NAN; atoms[b].K = NAN; atoms[b].L = NAN;
-        atoms[b].V_IQA = NAN; atoms[b].E_IQA = NAN;
+        atoms[b].V_BIE = NAN; atoms[b].E_BIE = NAN;
         atoms[b].dV_surf = NAN; atoms[b].lambda_loc = NAN;
     }
 

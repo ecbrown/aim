@@ -39,13 +39,13 @@ static aim_wfn *one(int32_t lx, int32_t ly, int32_t lz, double occ, double c, in
     return aim_wfn_create_raw_prims(1, Z1, X1, 1, cen, NULL, lxyz, e, 1, &occ, &c, NULL, 0, NULL, NULL, st);
 }
 
-/* density, electronic potential and, with iqa, the IQA integrand at one point (a handle without electrons has no pair
+/* density, electronic potential and, with bie, the BIE integrand at one point (a handle without electrons has no pair
  * density, so no integrand) */
-static int fields(aim_ctx *ctx, const aim_wfn *w, int iqa, double out[3])
+static int fields(aim_ctx *ctx, const aim_wfn *w, int bie, double out[3])
 {
     double rho[1], phi[1], E[3], phi_e[1], E_e[3], u[1] = {0.0};
     if (aim_eval_density_batch(ctx, w, 1, pt, 0, 0, rho, NULL, NULL, NULL, NULL, NULL) != AIM_OK) return 0;
-    if (aim_eval_maxwell_fields_batch(ctx, w, 1, pt, iqa ? 0 : -1, phi, E, phi_e, E_e, iqa ? u : NULL) != AIM_OK) {
+    if (aim_eval_maxwell_fields_batch(ctx, w, 1, pt, bie ? 0 : -1, phi, E, phi_e, E_e, bie ? u : NULL) != AIM_OK) {
         return 0;
     }
     out[0] = rho[0];
