@@ -77,9 +77,12 @@ enum aim_exec_backend {
 };
 
 /* Symmetry modes (CONVENTIONS.md Principle 1: Do not compute what you can project). The legacy atom-grid
- * aim_integrate_basins_sym path remains C1. aim_integrate_density_basins_flow_sym can use only exact supported
- * signed-coordinate operations on the represented scalar field; all other molecular paths retain C1 behavior.
- * Crystals keep the octant rule only where the cubic group passes the tests of aim_crystal_integrate_cell_flat. */
+ * aim_integrate_basins_sym path projects orbit representatives of the atoms. aim_integrate_density_basins_flow_sym
+ * takes its group from the symmetry state of the run (one certificate of the density, with the residual of every
+ * operation and a tolerance derived from the convergence the state declares; sym.mode / --symmetry auto|report|off,
+ * --c1 being off) and uses the largest subgroup under which its attractors form complete orbits; a representative
+ * fixed by one or two coordinate mirror planes integrates a hemisphere or quarter sphere. Crystals keep the octant rule
+ * only where the cubic group passes the tests of aim_crystal_integrate_cell_flat. */
 enum aim_sym_mode {
     AIM_SYM_C1      = 0, /* Explicit "dumb way" C1 reference evaluation */
     AIM_SYM_MAXIMAL = 1  /* Exact supported projection for the selected calculation path */
