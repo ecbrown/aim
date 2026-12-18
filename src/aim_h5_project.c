@@ -4087,6 +4087,7 @@ typedef struct aim_h5_1c_pass2_ctx {
     const size_t *perm;
     const aim_h5_1c_kd_cell *coarse_cells;
     const aim_h5_1c_kd_cell *fine_cells;
+    const size_t *coarse_fine_off;
     double *fine_vh;
     double *fine_vxc;
     double *fine_delta_vh;
@@ -4130,47 +4131,58 @@ static void aim_h5_1c_pass2_worker(aim_int begin, aim_int end, int32_t tid, void
         p2->status[use_tid] = AIM_ERR_NOMEM;
         return;
     }
+    double *parent_jet = jets;
+    double *fine_jet = jets + jet_len;
     for (aim_int c = begin; c < end; ++c) {
-        const size_t ci = (size_t)c;
-        if (ci >= p2->n_fine_cells) {
+        const size_t parent_idx = (size_t)c;
+        if (parent_idx >= p2->n_coarse_cells) {
             p2->status[use_tid] = AIM_ERR_RANGE;
             break;
         }
-        const aim_h5_1c_kd_cell *cell = &p2->fine_cells[ci];
-        if (cell->parent >= p2->n_coarse_cells) {
+        const size_t f_beg = p2->coarse_fine_off[parent_idx];
+        const size_t f_end = p2->coarse_fine_off[parent_idx + 1u];
+        if (f_beg >= f_end) continue;
+        if (f_end > p2->n_fine_cells) {
             p2->status[use_tid] = AIM_ERR_RANGE;
             break;
         }
-        const aim_h5_1c_kd_cell *parent = &p2->coarse_cells[cell->parent];
-        double *parent_jet = jets;
-        double *fine_jet = jets + jet_len;
+        const aim_h5_1c_kd_cell *parent = &p2->coarse_cells[parent_idx];
         int32_t rc = aim_eval_wfn_hermite_potentials_jet2(wfn, parent->xyz, parent_jet);
-        if (rc == AIM_OK) rc = aim_eval_wfn_hermite_potentials_jet2(wfn, cell->xyz, fine_jet);
         if (rc != AIM_OK) {
             p2->status[use_tid] = rc;
             break;
         }
-        double acc_vh = 0.0, acc_vxc = 0.0, acc_coarse_vh = 0.0, acc_coarse_vxc = 0.0;
-        for (size_t k = cell->beg; k < cell->end; ++k) {
-            size_t idx = p2->perm[k];
-            double vh_parent = 0.0, vxc_parent = 0.0, vh_fine = 0.0, vxc_fine = 0.0;
-            rc = aim_eval_wfn_iqa_vee_from_jet2_pair_point(
-                wfn, p2->xyz + 3u * idx, parent->xyz, parent_jet, cell->xyz, fine_jet,
-                p2->pt_rho[idx], scr, ao_indices, &vh_parent, &vxc_parent, &vh_fine, &vxc_fine);
+        for (size_t ci = f_beg; ci < f_end; ++ci) {
+            const aim_h5_1c_kd_cell *cell = &p2->fine_cells[ci];
+            rc = aim_eval_wfn_hermite_potentials_jet2(wfn, cell->xyz, fine_jet);
             if (rc != AIM_OK) {
                 p2->status[use_tid] = rc;
                 break;
             }
-            double w = p2->bw[idx];
-            acc_vh += w * vh_fine;
-            acc_vxc += w * vxc_fine;
-            acc_coarse_vh += w * vh_parent;
-            acc_coarse_vxc += w * vxc_parent;
+            double acc_vh = 0.0, acc_vxc = 0.0, acc_coarse_vh = 0.0, acc_coarse_vxc = 0.0;
+            for (size_t k = cell->beg; k < cell->end; ++k) {
+                size_t idx = p2->perm[k];
+                double vh_parent = 0.0, vxc_parent = 0.0, vh_fine = 0.0, vxc_fine = 0.0;
+                rc = aim_eval_wfn_iqa_vee_from_jet2_pair_point(
+                    wfn, p2->xyz + 3u * idx, parent->xyz, parent_jet, cell->xyz, fine_jet,
+                    p2->pt_rho[idx], scr, ao_indices, &vh_parent, &vxc_parent, &vh_fine, &vxc_fine);
+                if (rc != AIM_OK) {
+                    p2->status[use_tid] = rc;
+                    break;
+                }
+                double w = p2->bw[idx];
+                acc_vh += w * vh_fine;
+                acc_vxc += w * vxc_fine;
+                acc_coarse_vh += w * vh_parent;
+                acc_coarse_vxc += w * vxc_parent;
+            }
+            if (p2->status[use_tid] != AIM_OK) break;
+            p2->fine_vh[ci] = acc_vh;
+            p2->fine_vxc[ci] = acc_vxc;
+            p2->fine_delta_vh[ci] = acc_vh - acc_coarse_vh;
+            p2->fine_delta_vxc[ci] = acc_vxc - acc_coarse_vxc;
         }
-        p2->fine_vh[ci] = acc_vh;
-        p2->fine_vxc[ci] = acc_vxc;
-        p2->fine_delta_vh[ci] = acc_vh - acc_coarse_vh;
-        p2->fine_delta_vxc[ci] = acc_vxc - acc_coarse_vxc;
+        if (p2->status[use_tid] != AIM_OK) break;
     }
     free(jets);
     free(scr);
@@ -4188,7 +4200,7 @@ static int32_t aim_h5_run_1c_topological_bk(
     int32_t try_iqa, int32_t *got_iqa_io,
     int32_t max_basins, aim_atom_result *atoms_out, aim_basin_error *errs_out,
     aim_h5_1c_iqa_components *components_out, int32_t *n_out_basins,
-    const aim_gaussian_df *gdf_only_opt)
+    int32_t force_c1_symmetry, const aim_gaussian_df *gdf_only_opt)
 {
     if (components_out) memset(components_out, 0, sizeof(*components_out));
     const int32_t nat = aim_wfn_natoms(wfn);
@@ -4279,7 +4291,59 @@ static int32_t aim_h5_run_1c_topological_bk(
                     if (bi >= 0 && bi < nb) ++b_pts[bi];
                 }
             }
+            aim_sym_group grp1;
+            aim_sym_orbits orb1;
+            memset(&grp1, 0, sizeof(grp1));
+            memset(&orb1, 0, sizeof(orb1));
+            int have_orb1 = 0;
+            const int32_t c1_iqa = (force_c1_symmetry != 0) ||
+                ((use_ctx && aim_ctx_param_is_set_key(use_ctx, "basin.c1_symmetry"))
+                     ? (aim_ctx_param_i64_or(use_ctx, "basin.c1_symmetry", 0) != 0)
+                     : 0);
+            if (!c1_iqa && nb > 1 && rc_bas == AIM_OK) {
+                double *b_ctr = (double *)calloc((size_t)nb * 3u, sizeof(double));
+                if (b_ctr && aim_sym_detect_wfn(use_ctx, wfn, &grp1) == AIM_OK && grp1.n_ops > 1) {
+                    for (int32_t kb = 0; kb < nb; ++kb) {
+                        memcpy(b_ctr + 3u * (size_t)kb, fb[kb].attractor_xyz, 3u * sizeof(double));
+                    }
+                    if (aim_sym_build_orbits(&grp1, nb, b_ctr, 5e-5, &orb1) == AIM_OK && orb1.n_orbits < nb) {
+                        int valid_o = 1;
+                        const double n_tol = fmax(1e-3, 4.0 * eff_population_tolerance);
+                        for (int32_t kb = 0; kb < nb && valid_o; ++kb) {
+                            const int32_t rep = orb1.site_rep[kb];
+                            if (rep == kb) continue;
+                            if (rep < 0 || rep >= kb) { valid_o = 0; break; }
+                            const int32_t r_at = fb[rep].atom_index, k_at = fb[kb].atom_index;
+                            if ((r_at < 0) != (k_at < 0)) { valid_o = 0; break; }
+                            if (fabs(fb[rep].N - fb[kb].N) > n_tol) { valid_o = 0; break; }
+                            if (r_at >= 0) {
+                                const aim_sym_op *op = &grp1.ops[orb1.site_rep_op[kb]];
+                                if (!op->atom_perm || r_at >= grp1.n_atoms || op->atom_perm[r_at] != k_at ||
+                                    k_at >= nat || r_at >= nat ||
+                                    fabs(wfn->atomic_Z[r_at] - wfn->atomic_Z[k_at]) > 1e-12) {
+                                    valid_o = 0;
+                                }
+                            }
+                        }
+                        if (valid_o) have_orb1 = 1;
+                    }
+                }
+                free(b_ctr);
+            }
             for (int32_t b = 0; b < nb; ++b) {
+                const int32_t rep_b = have_orb1 ? orb1.site_rep[b] : b;
+                if (rep_b != b) {
+                    b_vne[b] = b_vne[rep_b];
+                    b_vh[b] = b_vh[rep_b];
+                    b_vxc[b] = b_vxc[rep_b];
+                    b_err_vh[b] = b_err_vh[rep_b];
+                    b_err_vxc[b] = b_err_vxc[rep_b];
+                    b_err_available[b] = b_err_available[rep_b];
+                    b_vee_converged[b] = b_vee_converged[rep_b];
+                    b_method[b] = b_method[rep_b];
+                    aim_report_progress(use_ctx, "iqa", (double)(b + 1) / (double)nb, b + 1, nb, NULL);
+                    continue;
+                }
                 if (b_pts[b] == 0u) {
                     b_vee_converged[b] = 1;
                     b_method[b] = 3;
@@ -4322,6 +4386,18 @@ static int32_t aim_h5_run_1c_topological_bk(
                         size_t max_coarse_cells = 16384u;
                         if (max_coarse_cells > pos / 4u) max_coarse_cells = pos / 4u;
                         if (max_coarse_cells < 64u) max_coarse_cells = 64u;
+                        size_t target_coarse_cells = max_coarse_cells;
+                        if (eff_population_tolerance >= 1e-4) {
+                            if (fb[b].nuclear_charge <= 0.0 && fabs(fb[b].N) < 1e-2) {
+                                target_coarse_cells = 512u;
+                            } else if (fb[b].nuclear_charge <= 2.0 && fabs(fb[b].N) <= 2.5) {
+                                target_coarse_cells = 4096u;
+                            } else if (fb[b].nuclear_charge <= 10.0 && fabs(fb[b].N) <= 12.0 && nb >= 4) {
+                                target_coarse_cells = 8192u;
+                            }
+                        }
+                        if (target_coarse_cells > max_coarse_cells) target_coarse_cells = max_coarse_cells;
+                        if (target_coarse_cells < 64u) target_coarse_cells = 64u;
                         if (max_coarse_cells > (SIZE_MAX / sizeof(aim_h5_1c_kd_cell) - 64u)) {
                             rc_bas = AIM_ERR_RANGE;
                         }
@@ -4338,151 +4414,188 @@ static int32_t aim_h5_run_1c_topological_bk(
                                 if (fabs(bw[i]) * (pt_rho[i] + pt_mc2[i]) > 1e-18) perm[n_act++] = i;
                             }
                             if (n_act > 0u) {
-                                size_t heap_n = 0u, leaf_n = 0u;
-                                aim_h5_1c_kd_cell root;
-                                aim_h5_1c_kd_eval_cell(bx, bw, pt_rho, pt_mc2, perm, 0u, n_act, &root);
-                                if (root.end - root.beg > 1u && root.score > 0.0) {
-                                    aim_h5_1c_kd_heap_push(heap, &heap_n, &root);
-                                } else {
-                                    leaves[leaf_n++] = root;
-                                }
-                                while (heap_n > 0u && (heap_n + leaf_n) < max_coarse_cells) {
-                                    aim_h5_1c_kd_cell c = aim_h5_1c_kd_heap_pop(heap, &heap_n);
-                                    aim_h5_1c_kd_cell lc, rc_c;
-                                    aim_h5_1c_kd_cell children[2];
-                                    size_t n_children = 0u;
-                                    if (aim_h5_1c_kd_split_cell(
-                                            bx, bw, pt_rho, pt_mc2, perm, &c, children, &n_children) != AIM_OK ||
-                                        n_children != 2u) {
-                                        leaves[leaf_n++] = c;
-                                        continue;
+                                const double tol_component = 3e-3 / (2.0 * (double)nb);
+                                const double early_score_tol = 1e-4 * tol_component;
+                                for (int attempt = 0; attempt < 2 && rc_bas == AIM_OK; ++attempt) {
+                                    if (attempt > 0) {
+                                        size_t n_act2 = 0u;
+                                        for (size_t i = 0u; i < pos; ++i) {
+                                            if (fabs(bw[i]) * (pt_rho[i] + pt_mc2[i]) > 1e-18) perm[n_act2++] = i;
+                                        }
                                     }
-                                    lc = children[0];
-                                    rc_c = children[1];
-                                    if (lc.end - lc.beg > 1u && lc.score > 0.0) aim_h5_1c_kd_heap_push(heap, &heap_n, &lc);
-                                    else leaves[leaf_n++] = lc;
-                                    if (rc_c.end - rc_c.beg > 1u && rc_c.score > 0.0) aim_h5_1c_kd_heap_push(heap, &heap_n, &rc_c);
-                                    else leaves[leaf_n++] = rc_c;
-                                }
-                                for (size_t i = 0u; i < heap_n; ++i) leaves[leaf_n++] = heap[i];
-                                size_t fine_cap = 0u;
-                                if (leaf_n > SIZE_MAX / 4u || leaf_n * 4u > SIZE_MAX / sizeof(aim_h5_1c_kd_cell)) {
-                                    rc_bas = AIM_ERR_RANGE;
-                                } else {
-                                    fine_cap = leaf_n * 4u;
-                                }
-                                aim_h5_1c_kd_cell *fine = (fine_cap > 0u)
-                                    ? (aim_h5_1c_kd_cell *)malloc(fine_cap * sizeof(*fine)) : NULL;
-                                size_t fine_n = 0u;
-                                if (fine && rc_bas == AIM_OK) {
-                                    for (size_t ci = 0u; ci < leaf_n && rc_bas == AIM_OK; ++ci) {
-                                        aim_h5_1c_kd_cell mid[2];
-                                        size_t n_mid = 0u;
-                                        rc_bas = aim_h5_1c_kd_split_cell(
-                                            bx, bw, pt_rho, pt_mc2, perm, &leaves[ci], mid, &n_mid);
-                                        for (size_t mi = 0u; mi < n_mid && rc_bas == AIM_OK; ++mi) {
-                                            aim_h5_1c_kd_cell child[2];
-                                            size_t n_child = 0u;
+                                    const size_t cap_cells = (attempt == 0) ? target_coarse_cells : max_coarse_cells;
+                                    const int use_early_stop = (attempt == 0 && eff_population_tolerance >= 1e-4) ? 1 : 0;
+                                    int stopped_early = 0;
+                                    size_t heap_n = 0u, leaf_n = 0u;
+                                    aim_h5_1c_kd_cell root;
+                                    aim_h5_1c_kd_eval_cell(bx, bw, pt_rho, pt_mc2, perm, 0u, n_act, &root);
+                                    double rem_score = 0.0;
+                                    if (root.end - root.beg > 1u && root.score > 0.0) {
+                                        aim_h5_1c_kd_heap_push(heap, &heap_n, &root);
+                                        rem_score += root.score;
+                                    } else {
+                                        leaves[leaf_n++] = root;
+                                    }
+                                    while (heap_n > 0u && (heap_n + leaf_n) < cap_cells) {
+                                        if (use_early_stop && (heap_n + leaf_n) >= 64u && rem_score <= early_score_tol) {
+                                            stopped_early = 1;
+                                            break;
+                                        }
+                                        aim_h5_1c_kd_cell c = aim_h5_1c_kd_heap_pop(heap, &heap_n);
+                                        rem_score -= c.score;
+                                        aim_h5_1c_kd_cell lc, rc_c;
+                                        aim_h5_1c_kd_cell children[2];
+                                        size_t n_children = 0u;
+                                        if (aim_h5_1c_kd_split_cell(
+                                                bx, bw, pt_rho, pt_mc2, perm, &c, children, &n_children) != AIM_OK ||
+                                            n_children != 2u) {
+                                            leaves[leaf_n++] = c;
+                                            continue;
+                                        }
+                                        lc = children[0];
+                                        rc_c = children[1];
+                                        if (lc.end - lc.beg > 1u && lc.score > 0.0) {
+                                            aim_h5_1c_kd_heap_push(heap, &heap_n, &lc);
+                                            rem_score += lc.score;
+                                        } else {
+                                            leaves[leaf_n++] = lc;
+                                        }
+                                        if (rc_c.end - rc_c.beg > 1u && rc_c.score > 0.0) {
+                                            aim_h5_1c_kd_heap_push(heap, &heap_n, &rc_c);
+                                            rem_score += rc_c.score;
+                                        } else {
+                                            leaves[leaf_n++] = rc_c;
+                                        }
+                                    }
+                                    for (size_t i = 0u; i < heap_n; ++i) leaves[leaf_n++] = heap[i];
+                                    size_t fine_cap = 0u;
+                                    if (leaf_n > SIZE_MAX / 4u || leaf_n * 4u > SIZE_MAX / sizeof(aim_h5_1c_kd_cell)) {
+                                        rc_bas = AIM_ERR_RANGE;
+                                    } else {
+                                        fine_cap = leaf_n * 4u;
+                                    }
+                                    aim_h5_1c_kd_cell *fine = (fine_cap > 0u)
+                                        ? (aim_h5_1c_kd_cell *)malloc(fine_cap * sizeof(*fine)) : NULL;
+                                    size_t *coarse_fine_off = (leaf_n > 0u)
+                                        ? (size_t *)malloc((leaf_n + 1u) * sizeof(size_t)) : NULL;
+                                    size_t fine_n = 0u;
+                                    if (fine && coarse_fine_off && rc_bas == AIM_OK) {
+                                        for (size_t ci = 0u; ci < leaf_n && rc_bas == AIM_OK; ++ci) {
+                                            coarse_fine_off[ci] = fine_n;
+                                            aim_h5_1c_kd_cell mid[2];
+                                            size_t n_mid = 0u;
                                             rc_bas = aim_h5_1c_kd_split_cell(
-                                                bx, bw, pt_rho, pt_mc2, perm, &mid[mi], child, &n_child);
-                                            for (size_t ki = 0u; ki < n_child; ++ki) {
-                                                if (fine_n >= fine_cap) { rc_bas = AIM_ERR_RANGE; break; }
-                                                child[ki].parent = ci;
-                                                fine[fine_n++] = child[ki];
-                                            }
-                                        }
-                                    }
-                                } else if (rc_bas == AIM_OK) rc_bas = AIM_ERR_NOMEM;
-                                if (rc_bas == AIM_OK && fine_n > 0u) {
-                                    if (fine_n > SIZE_MAX / (4u * sizeof(double))) rc_bas = AIM_ERR_RANGE;
-                                    double *fine_vals = (rc_bas == AIM_OK)
-                                        ? (double *)calloc(4u * fine_n, sizeof(double)) : NULL;
-                                    if (rc_bas == AIM_OK && !fine_vals) rc_bas = AIM_ERR_NOMEM;
-                                    if (rc_bas == AIM_OK) {
-                                        aim_report_progress(use_ctx, "iqa", ((double)b + 0.55) / (double)nb,
-                                                            b, nb, "quadratic Vee refinement");
-                                        aim_h5_1c_pass2_ctx p2;
-                                        memset(&p2, 0, sizeof(p2));
-                                        p2.wfn = wfn;
-                                        p2.xyz = bx;
-                                        p2.bw = bw;
-                                        p2.pt_rho = pt_rho;
-                                        p2.perm = perm;
-                                        p2.coarse_cells = leaves;
-                                        p2.fine_cells = fine;
-                                        p2.fine_vh = fine_vals;
-                                        p2.fine_vxc = fine_vals + fine_n;
-                                        p2.fine_delta_vh = fine_vals + 2u * fine_n;
-                                        p2.fine_delta_vxc = fine_vals + 3u * fine_n;
-                                        p2.n_coarse_cells = leaf_n;
-                                        p2.n_fine_cells = fine_n;
-                                        p2.n_threads = nth;
-                                        p2.status = status;
-                                        aim_parallel_for(use_ctx, (aim_int)fine_n, aim_h5_1c_pass2_worker, &p2);
-                                        for (int32_t t = 0; t < nth; ++t) {
-                                            if (status[t] != AIM_OK) { rc_bas = status[t]; break; }
-                                        }
-                                        if (rc_bas == AIM_OK) {
-                                            double err_h = 0.0, err_xc = 0.0;
-                                            double quad_vh = 0.0, quad_vxc = 0.0;
-                                            for (size_t fi = 0u; fi < fine_n; ++fi) {
-                                                quad_vh += p2.fine_vh[fi];
-                                                quad_vxc += p2.fine_vxc[fi];
-                                                err_h += fabs(p2.fine_delta_vh[fi]);
-                                                err_xc += fabs(p2.fine_delta_vxc[fi]);
-                                            }
-                                            const double tol_component = 3e-3 / (2.0 * (double)nb);
-                                            b_vee_converged[b] = (err_h <= tol_component && err_xc <= tol_component);
-                                            b_err_available[b] = 1;
-                                            if (b_vee_converged[b]) {
-                                                b_vh[b] = quad_vh;
-                                                b_vxc[b] = quad_vxc;
-                                                b_err_vh[b] = err_h;
-                                                b_err_vxc[b] = err_xc;
-                                                b_method[b] = 1;
-                                            } else {
-                                                /* The fixed basin samples are already in memory.  If the
-                                                 * quadratic parent/child comparison does not meet tolerance,
-                                                 * contract the same samples with the exact point potential. */
-                                                double pass1_vne = 0.0;
-                                                for (int32_t t = 0; t < nth; ++t) pass1_vne += t_vne[t];
-                                                memset(t_vne, 0, (size_t)nth * sizeof(double));
-                                                memset(t_vh, 0, (size_t)nth * sizeof(double));
-                                                memset(t_vxc, 0, (size_t)nth * sizeof(double));
-                                                memset(status, 0, (size_t)nth * sizeof(*status));
-                                                aim_h5_1c_iqa_worker_ctx wc = {
-                                                    wfn, NULL, bx, bw,
-                                                    nth, t_vne, t_vh, t_vxc, status
-                                                };
-                                                aim_report_progress(use_ctx, "iqa",
-                                                    ((double)b + 0.75) / (double)nb, b, nb,
-                                                    "exact Vee fallback on fixed basin samples");
-                                                aim_parallel_for(use_ctx, (aim_int)pos,
-                                                                 aim_h5_1c_iqa_worker, &wc);
-                                                double exact_vh = 0.0, exact_vxc = 0.0;
-                                                for (int32_t t = 0; t < nth; ++t) {
-                                                    if (status[t] != AIM_OK) { rc_bas = status[t]; break; }
-                                                    exact_vh += t_vh[t];
-                                                    exact_vxc += t_vxc[t];
+                                                bx, bw, pt_rho, pt_mc2, perm, &leaves[ci], mid, &n_mid);
+                                            for (size_t mi = 0u; mi < n_mid && rc_bas == AIM_OK; ++mi) {
+                                                aim_h5_1c_kd_cell child[2];
+                                                size_t n_child = 0u;
+                                                rc_bas = aim_h5_1c_kd_split_cell(
+                                                    bx, bw, pt_rho, pt_mc2, perm, &mid[mi], child, &n_child);
+                                                for (size_t ki = 0u; ki < n_child; ++ki) {
+                                                    if (fine_n >= fine_cap) { rc_bas = AIM_ERR_RANGE; break; }
+                                                    child[ki].parent = ci;
+                                                    fine[fine_n++] = child[ki];
                                                 }
-                                                if (rc_bas == AIM_OK) {
-                                                    b_vh[b] = exact_vh;
-                                                    b_vxc[b] = exact_vxc;
-                                                    b_err_vh[b] = fabs(exact_vh - quad_vh);
-                                                    b_err_vxc[b] = fabs(exact_vxc - quad_vxc);
-                                                    b_vee_converged[b] = 1;
-                                                    b_method[b] = 2;
+                                            }
+                                        }
+                                        coarse_fine_off[leaf_n] = fine_n;
+                                    } else if (rc_bas == AIM_OK) rc_bas = AIM_ERR_NOMEM;
+                                    int need_retry_full = 0;
+                                    if (rc_bas == AIM_OK && fine_n > 0u) {
+                                        if (fine_n > SIZE_MAX / (4u * sizeof(double))) rc_bas = AIM_ERR_RANGE;
+                                        double *fine_vals = (rc_bas == AIM_OK)
+                                            ? (double *)calloc(4u * fine_n, sizeof(double)) : NULL;
+                                        if (rc_bas == AIM_OK && !fine_vals) rc_bas = AIM_ERR_NOMEM;
+                                        if (rc_bas == AIM_OK) {
+                                            aim_report_progress(use_ctx, "iqa", ((double)b + 0.55) / (double)nb,
+                                                                b, nb, "quadratic Vee refinement");
+                                            aim_h5_1c_pass2_ctx p2;
+                                            memset(&p2, 0, sizeof(p2));
+                                            p2.wfn = wfn;
+                                            p2.xyz = bx;
+                                            p2.bw = bw;
+                                            p2.pt_rho = pt_rho;
+                                            p2.perm = perm;
+                                            p2.coarse_cells = leaves;
+                                            p2.fine_cells = fine;
+                                            p2.coarse_fine_off = coarse_fine_off;
+                                            p2.fine_vh = fine_vals;
+                                            p2.fine_vxc = fine_vals + fine_n;
+                                            p2.fine_delta_vh = fine_vals + 2u * fine_n;
+                                            p2.fine_delta_vxc = fine_vals + 3u * fine_n;
+                                            p2.n_coarse_cells = leaf_n;
+                                            p2.n_fine_cells = fine_n;
+                                            p2.n_threads = nth;
+                                            p2.status = status;
+                                            aim_parallel_for(use_ctx, (aim_int)leaf_n, aim_h5_1c_pass2_worker, &p2);
+                                            for (int32_t t = 0; t < nth; ++t) {
+                                                if (status[t] != AIM_OK) { rc_bas = status[t]; break; }
+                                            }
+                                            if (rc_bas == AIM_OK) {
+                                                double err_h = 0.0, err_xc = 0.0;
+                                                double quad_vh = 0.0, quad_vxc = 0.0;
+                                                for (size_t fi = 0u; fi < fine_n; ++fi) {
+                                                    quad_vh += p2.fine_vh[fi];
+                                                    quad_vxc += p2.fine_vxc[fi];
+                                                    err_h += fabs(p2.fine_delta_vh[fi]);
+                                                    err_xc += fabs(p2.fine_delta_vxc[fi]);
+                                                }
+                                                b_vee_converged[b] = (err_h <= tol_component && err_xc <= tol_component);
+                                                b_err_available[b] = 1;
+                                                if (b_vee_converged[b]) {
+                                                    b_vh[b] = quad_vh;
+                                                    b_vxc[b] = quad_vxc;
+                                                    b_err_vh[b] = err_h;
+                                                    b_err_vxc[b] = err_xc;
+                                                    b_method[b] = 1;
+                                                } else if (attempt == 0 && (cap_cells < max_coarse_cells || stopped_early)) {
+                                                    need_retry_full = 1;
+                                                } else {
+                                                    /* The fixed basin samples are already in memory.  If the
+                                                     * quadratic parent/child comparison does not meet tolerance,
+                                                     * contract the same samples with the exact point potential. */
+                                                    double pass1_vne = 0.0;
+                                                    for (int32_t t = 0; t < nth; ++t) pass1_vne += t_vne[t];
                                                     memset(t_vne, 0, (size_t)nth * sizeof(double));
-                                                    t_vne[0] = pass1_vne;
                                                     memset(t_vh, 0, (size_t)nth * sizeof(double));
                                                     memset(t_vxc, 0, (size_t)nth * sizeof(double));
+                                                    memset(status, 0, (size_t)nth * sizeof(*status));
+                                                    aim_h5_1c_iqa_worker_ctx wc = {
+                                                        wfn, NULL, bx, bw,
+                                                        nth, t_vne, t_vh, t_vxc, status
+                                                    };
+                                                    aim_report_progress(use_ctx, "iqa",
+                                                        ((double)b + 0.75) / (double)nb, b, nb,
+                                                        "exact Vee fallback on fixed basin samples");
+                                                    aim_parallel_for(use_ctx, (aim_int)pos,
+                                                                     aim_h5_1c_iqa_worker, &wc);
+                                                    double exact_vh = 0.0, exact_vxc = 0.0;
+                                                    for (int32_t t = 0; t < nth; ++t) {
+                                                        if (status[t] != AIM_OK) { rc_bas = status[t]; break; }
+                                                        exact_vh += t_vh[t];
+                                                        exact_vxc += t_vxc[t];
+                                                    }
+                                                    if (rc_bas == AIM_OK) {
+                                                        b_vh[b] = exact_vh;
+                                                        b_vxc[b] = exact_vxc;
+                                                        b_err_vh[b] = fabs(exact_vh - quad_vh);
+                                                        b_err_vxc[b] = fabs(exact_vxc - quad_vxc);
+                                                        b_vee_converged[b] = 1;
+                                                        b_method[b] = 2;
+                                                        memset(t_vne, 0, (size_t)nth * sizeof(double));
+                                                        t_vne[0] = pass1_vne;
+                                                        memset(t_vh, 0, (size_t)nth * sizeof(double));
+                                                        memset(t_vxc, 0, (size_t)nth * sizeof(double));
+                                                    }
                                                 }
                                             }
                                         }
+                                        free(fine_vals);
                                     }
-                                    free(fine_vals);
+                                    free(coarse_fine_off);
+                                    free(fine);
+                                    if (!need_retry_full) break;
                                 }
-                                free(fine);
                             } else {
                                 b_vee_converged[b] = 1;
                                 b_method[b] = 3;
@@ -4515,6 +4628,8 @@ static int32_t aim_h5_run_1c_topological_bk(
                 if (rc_bas != AIM_OK && rc_bas != AIM_ERR_CONVERGE) break;
                 aim_report_progress(use_ctx, "iqa", (double)(b + 1) / (double)nb, b + 1, nb, NULL);
             }
+            aim_sym_orbits_free(&orb1);
+            aim_sym_group_free(&grp1);
         }
         free(status); free(t_vne); free(t_vh); free(t_vxc);
         aim_report_progress(use_ctx, "iqa", 1.0, nb, nb, "IQA complete");
@@ -5156,6 +5271,7 @@ static int32_t aim_h5_run_project_4c(
     aim_report_progress(use_ctx, "topology", 0.0, 0, 1,
         (eff_df_mode == AIM_DF_MODE_ONLY) ? "4c gaussian-DF CP search" : "4c multipole-guided CP search");
     aim_now_ts(&tc0);
+    aim_multipole_approx_density *ap = NULL;
     int32_t rc_cp = AIM_OK;
     if (eff_df_mode == AIM_DF_MODE_ONLY) {
         rc_cp = aim_search_critical_points_source(use_ctx, &active_src, &cp_opt, max_cps, cps, &cp_rep);
@@ -5173,10 +5289,18 @@ static int32_t aim_h5_run_project_4c(
             use_ctx, &active_src, NULL, &mad_opt, n_elec_4c, max_cps, cps, &cp_opt, &cp_rep, &mad_rep, &rc_cp);
         free(df_seeds);
     } else {
-        rc_cp = aim_search_critical_points_multipole_approx_density_source(
-            use_ctx, &active_src, &cp_opt, &mad_opt, max_cps, cps, &cp_rep, &mad_rep);
+        const double pre_floor = cp_opt.rho_floor;
+        const double pre_margin = cp_opt.box_margin;
+        rc_cp = aim_mad_search_source_retain(
+            use_ctx, &active_src, &cp_opt, &mad_opt, max_cps, cps, &cp_rep, &mad_rep, &ap);
         aim_h5_retry_diffuse_cp_search(
             use_ctx, &active_src, NULL, &mad_opt, n_elec_4c, max_cps, cps, &cp_opt, &cp_rep, &mad_rep, &rc_cp);
+        if (ap && (cp_opt.rho_floor != pre_floor || cp_opt.box_margin != pre_margin)) {
+            aim_multipole_approx_density_destroy(ap);
+            ap = NULL;
+            mad_opt.rho_floor = cp_opt.rho_floor;
+            mad_opt.box_margin = cp_opt.box_margin;
+        }
     }
     aim_h5_resolve_spherical_shell_morse_bott(&active_src, NULL, cps, &cp_rep, &rc_cp);
     (void)aim_h5_resolve_disconnected_components(&active_src, NULL, cps, &cp_rep, &rc_cp);
@@ -5184,6 +5308,7 @@ static int32_t aim_h5_run_project_4c(
     aim_report_progress(use_ctx, "topology", 1.0, 1, 1, NULL);
     if (rc_cp != AIM_OK && rc_cp != AIM_ERR_CONVERGE && rc_cp != AIM_ERR_RANGE) {
         free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
+        if (ap) aim_multipole_approx_density_destroy(ap);
         aim_gaussian_df_destroy(gdf4);
         aim_wfx_4c_density_destroy(d4);
         return rc_cp;
@@ -5193,6 +5318,7 @@ static int32_t aim_h5_run_project_4c(
     if (rc == AIM_OK && n_cps_out) *n_cps_out = cp_rep.n_written;
     if (rc != AIM_OK) {
         free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
+        if (ap) aim_multipole_approx_density_destroy(ap);
         aim_gaussian_df_destroy(gdf4);
         aim_wfx_4c_density_destroy(d4);
         return rc;
@@ -5202,8 +5328,9 @@ static int32_t aim_h5_run_project_4c(
     aim_report_progress(use_ctx, "approx", 0.0, 0, 2, "multipole surrogate & persistence");
     aim_now_ts(&ta0);
     int32_t dummy_st = AIM_OK;
-    aim_multipole_approx_density *ap = (eff_df_mode == AIM_DF_MODE_ONLY)
-        ? NULL : aim_multipole_approx_density_build_source(use_ctx, &active_src, &mad_opt, &dummy_st);
+    if (!ap && eff_df_mode != AIM_DF_MODE_ONLY) {
+        ap = aim_multipole_approx_density_build_source(use_ctx, &active_src, &mad_opt, &dummy_st);
+    }
     if (ap || eff_df_mode == AIM_DF_MODE_ONLY) {
         if (ap) rc = aim_h5_write_approx_density(h5_path, ap, &mad_rep, cp_rep.n_written, cps);
         aim_report_progress(use_ctx, "approx", 0.5, 1, 2, "persistence superbasins");
@@ -5287,11 +5414,21 @@ static int32_t aim_h5_run_project_4c(
     }
 
     if (compute_iqa != AIM_H5_IQA_OFF) {
+        const int32_t saved_has_guide4 = use_ctx->has_guide;
+        const aim_density_source saved_guide4 = use_ctx->guide;
+        aim_density_source ap_gsrc4;
+        if (!saved_has_guide4 && ap && nat > 1 && d4->n_prims >= 64 &&
+            aim_multipole_approx_density_as_source(ap, &ap_gsrc4) == AIM_OK) {
+            use_ctx->guide = ap_gsrc4;
+            use_ctx->has_guide = 1;
+        }
         for (int32_t k = 0; k < max_basins; ++k) a4c[k].atom_index = -2;
         uint32_t iqa_flags = AIM_4C_IQA_COULOMB | AIM_4C_IQA_GAUNT | AIM_4C_IQA_BREIT | AIM_4C_IQA_AOM;
         int32_t sym_4c = (opt && opt->force_c1_symmetry) ? AIM_SYM_C1 : AIM_SYM_MAXIMAL;
         aim_4c_iqa_options iopt = {iqa_flags, 0, sym_4c, NULL, &cp_opt, &fo};
         rc_bas = source_op ? aim_wfx_4c_iqa_basin_errors(use_ctx, d4, &iopt, max_basins, a4c, delta_ab, &rep4c, errs) : AIM_ERR_UNSUPPORTED;
+        use_ctx->has_guide = saved_has_guide4;
+        use_ctx->guide = saved_guide4;
         aim_now_ts(&tb1);
         if (rc_bas == AIM_OK || (rc_bas == AIM_ERR_CONVERGE && rep4c.n_atoms == full_nat)) {
             int32_t n_out = full_nat;
@@ -6329,12 +6466,6 @@ static int32_t aim_h5_run_project_selected_core(
 
     aim_multipole_approx_density_report mad_rep;
     memset(&mad_rep, 0, sizeof(mad_rep));
-    aim_cp_search_report mad_cp_rep;
-    memset(&mad_cp_rep, 0, sizeof(mad_cp_rep));
-    if (eff_df_mode != AIM_DF_MODE_ONLY) {
-        (void)aim_search_critical_points_multipole_approx_density(
-            use_ctx, eval_wfn, &cp_opt, NULL, max_cps, cps, &mad_cp_rep, &mad_rep);
-    }
 
     const int32_t n_phases = 4 + ((compute_iqa != AIM_H5_IQA_OFF && !eval_wfn->pair_unavailable) ? 1 : 0) +
                              ((wfn && !gdf_only && populate_integrals > 0) ? 1 : 0);
@@ -6359,8 +6490,11 @@ static int32_t aim_h5_run_project_selected_core(
         wsrc.extra_seed_xyz = df_seeds;
         rc_cp = aim_search_critical_points_source(use_ctx, &wsrc, &cp_opt, max_cps, cps, &cp_rep);
         free(df_seeds);
-    } else {
+    } else if (eff_df_mode == AIM_DF_MODE_ONLY) {
         rc_cp = aim_search_critical_points(use_ctx, eval_wfn, &cp_opt, max_cps, cps, &cp_rep);
+    } else {
+        rc_cp = aim_search_critical_points_multipole_approx_density(
+            use_ctx, eval_wfn, &cp_opt, NULL, max_cps, cps, &cp_rep, &mad_rep);
     }
     aim_h5_retry_diffuse_cp_search(
         use_ctx, NULL, eval_wfn, NULL, eval_wfn->nelec, max_cps, cps, &cp_opt, &cp_rep, NULL, &rc_cp);
@@ -6565,7 +6699,7 @@ static int32_t aim_h5_run_project_selected_core(
         rc_bas = aim_h5_run_1c_topological_bk(
             use_ctx, eval_wfn, &cp_opt, has_nna, opt.scale_factor, eff_density_cutoff,
             eff_population_tolerance, try_iqa, &mode_flag, max_basins,
-            atoms, errs, &iqa_components, &n_out_basins, gdf_only);
+            atoms, errs, &iqa_components, &n_out_basins, opt.force_c1_symmetry, gdf_only);
         use_ctx->has_guide = saved_has_guide;
         use_ctx->guide = saved_guide;
         got_iqa = mode_flag;
@@ -6606,7 +6740,7 @@ static int32_t aim_h5_run_project_selected_core(
             rc_bas = aim_h5_run_1c_topological_bk(
                 use_ctx, eval_wfn, &cp_opt, has_nna, opt.scale_factor, eff_density_cutoff,
                 eff_population_tolerance, try_iqa, &mode_flag, max_basins,
-                atoms, errs, &iqa_components, &n_out_basins, NULL);
+                atoms, errs, &iqa_components, &n_out_basins, opt.force_c1_symmetry, NULL);
             use_ctx->has_guide = saved_has_guide;
             use_ctx->guide = saved_guide;
             got_iqa = mode_flag;

@@ -966,6 +966,19 @@ AIM_INTERNAL int32_t aim_multipole_approx_density_search_guide(
     aim_cp *cps_out,
     aim_cp_search_report *report);
 
+#ifdef AIM_HAVE_HDF5
+AIM_INTERNAL int32_t aim_mad_search_source_retain(
+    aim_ctx *ctx,
+    const aim_density_source *source,
+    const aim_cp_search_options *options,
+    const aim_multipole_approx_density_options *copts,
+    int32_t max_cps,
+    aim_cp *cps_out,
+    aim_cp_search_report *report,
+    aim_multipole_approx_density_report *crep_out,
+    aim_multipole_approx_density **retained_out);
+#endif
+
 /* Leaf quadrature sample emitter for Biegler-Koenig flow basins */
 typedef int32_t (*aim_flow_sample_sink_fn)(
     int32_t basin_idx,

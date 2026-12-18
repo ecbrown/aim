@@ -1646,8 +1646,10 @@ static void aim_mad_search_free(void **p, int n)
 static int32_t aim_mad_search_with_approx(aim_ctx *ctx, const aim_density_source *source, const aim_wfn *wfn,
                                               const aim_multipole_approx_density *existing_c, const aim_cp_search_options *options,
                                               const aim_multipole_approx_density_options *copts, int32_t max_cps, aim_cp *cps_out,
-                                              aim_cp_search_report *report, aim_multipole_approx_density_report *crep_out)
+                                              aim_cp_search_report *report, aim_multipole_approx_density_report *crep_out,
+                                              aim_multipole_approx_density **retained_out)
 {
+    if (retained_out) *retained_out = NULL;
     aim_multipole_approx_density_report crep;
     memset(&crep, 0, sizeof(crep));
     int32_t rc = AIM_OK, result = AIM_OK;
@@ -1973,7 +1975,10 @@ finish:
     }
     aim_mad_valid_free(&val);
     aim_mad_graph_free(&gr);
-    if (own_c) aim_multipole_approx_density_destroy(c);
+    if (own_c && c) {
+        if (retained_out && result == AIM_OK && !crep.fallback) *retained_out = c;
+        else aim_multipole_approx_density_destroy(c);
+    }
     if (crep_out) *crep_out = crep;
     return result;
 }
@@ -1983,8 +1988,19 @@ static int32_t aim_mad_search(aim_ctx *ctx, const aim_density_source *source, co
                                  int32_t max_cps, aim_cp *cps_out, aim_cp_search_report *report,
                                  aim_multipole_approx_density_report *crep_out)
 {
-    return aim_mad_search_with_approx(ctx, source, wfn, NULL, options, copts, max_cps, cps_out, report, crep_out);
+    return aim_mad_search_with_approx(ctx, source, wfn, NULL, options, copts, max_cps, cps_out, report, crep_out, NULL);
 }
+
+#ifdef AIM_HAVE_HDF5
+AIM_INTERNAL int32_t aim_mad_search_source_retain(
+    aim_ctx *ctx, const aim_density_source *source, const aim_cp_search_options *options,
+    const aim_multipole_approx_density_options *copts, int32_t max_cps, aim_cp *cps_out,
+    aim_cp_search_report *report, aim_multipole_approx_density_report *crep_out,
+    aim_multipole_approx_density **retained_out)
+{
+    return aim_mad_search_with_approx(ctx, source, NULL, NULL, options, copts, max_cps, cps_out, report, crep_out, retained_out);
+}
+#endif
 
 AIM_INTERNAL int32_t aim_multipole_approx_density_search_guide(aim_ctx *ctx, const aim_density_source *source,
                                                   const aim_density_source *guide,
@@ -1997,7 +2013,7 @@ AIM_INTERNAL int32_t aim_multipole_approx_density_search_guide(aim_ctx *ctx, con
     for (int32_t i = 0; i < 3 * c->n_atoms; ++i) {
         if (!(fabs(c->xyz[i] - source->center_xyz[i]) <= 1e-12)) return AIM_ERR_UNSUPPORTED;
     }
-    return aim_mad_search_with_approx(ctx, source, NULL, c, options, NULL, max_cps, cps_out, report, NULL);
+    return aim_mad_search_with_approx(ctx, source, NULL, c, options, NULL, max_cps, cps_out, report, NULL, NULL);
 }
 
 int32_t aim_search_critical_points_multipole_approx_density_source(aim_ctx *ctx, const aim_density_source *source,
