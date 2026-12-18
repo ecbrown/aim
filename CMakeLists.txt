@@ -1493,6 +1493,15 @@ if(AIM_ENABLE_GTAGS)
   endif()
 endif()
 
+add_executable(test_sym_cli_c tests/test_sym_cli.c)
+target_link_libraries(test_sym_cli_c PRIVATE aim)
+target_compile_definitions(test_sym_cli_c PRIVATE
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+aim_apply_c_flags(test_sym_cli_c FALSE)
+add_test(NAME c_sym_cli COMMAND test_sym_cli_c)
+add_dependencies(test_sym_cli_c aim_cli)
+
 add_executable(test_cli_modes_c tests/test_cli_modes.c)
 target_link_libraries(test_cli_modes_c PRIVATE aim)
 target_compile_definitions(test_cli_modes_c PRIVATE
@@ -1597,7 +1606,7 @@ endforeach()
 # 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
 # at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
 # and also gets the label hosted. Any other test is quick.
-set(AIM_SLOW_TESTS c_sym_state manual_series_verify manual_provenance_verify c_manual_provenance
+set(AIM_SLOW_TESTS c_sym_state c_sym_cli manual_series_verify manual_provenance_verify c_manual_provenance
     c_fci_stark c_fci_joint_shielding c_ion_precision c_mc_aim c_example_annulene_aromaticity
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o
