@@ -139,7 +139,8 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
         free(buf);
         return errs + 1;
     }
-    if (!strstr(buf, "Copyright (C) 2026 Eric Brown")) {
+    /* files added from the 0.0.2 cycle carry the full name; older headers keep theirs until one coordinated rewrite */
+    if (!strstr(buf, "Copyright (C) 2026 Eric C. Brown") && !strstr(buf, "Copyright (C) 2026 Eric Brown")) {
         fprintf(stderr, "LINT COPYRIGHT: %s missing copyright notice\n", path);
         ++errs;
     }
