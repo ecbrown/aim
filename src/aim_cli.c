@@ -356,7 +356,7 @@ static void print_usage(FILE *fp)
             "  %s convert <src> <dst>\n"
             "  %s bundle <out.h5> <title> <mol_id> <in.wfx> <iqa_0_1_2> <ints_0_1_2> [...]\n"
             "  %s verify [--audit] <path.aimh5[#mol]|path.wfx|container.json>\n"
-            "  %s verify --qc-energy <nonrelativistic_coulomb|DC|DCG|DCB> <native_Ha> <tol_mol> <tol_reg> <tol_end> <path.aimh5[#mol]>\n"
+            "  %s verify --qc-energy <NATIVE|nonrelativistic_coulomb|DC|DCG|DCB> <native_Ha> <tol_mol> <tol_reg> <tol_end> <path.aimh5[#mol]>\n"
             "  %s drivers | selectors | integrals\n"
             "  %s params [--domain <name>] [--json]\n"
             "  %s energy <path> | gasscf <path> [--basins 1,2] [--max-active N] [--host dirac|pyscf|openmolcas] | [--solve --charge Q --mult M --inactive N --gas n1:min1:max1,... --wfx out.wfx]\n"
@@ -507,6 +507,8 @@ typedef struct aim_cli_summary {
     double  sum_G;
     double  sum_K;
     double  sum_E_IQA;
+    int     has_native;                 /* 4c native host operator record present */
+    aim_h5_4c_native_record native;
     double  wall_sec;
     int32_t eval_mode;
     int32_t research_grade;
@@ -1110,6 +1112,7 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
         sum->sum_E_IQA = (sum->has_iqa && n_e_finite == sum->nat) ? sum_ei : NAN;
         sum->n_unconverged_basins = n_unc;
     }
+    sum->has_native = sum->has_iqa && aim_h5_read_4c_native(spec, &sum->native) == AIM_OK;
 
     free(cps); free(atoms); free(errs);
     if (rc != AIM_OK) return rc;
@@ -1174,6 +1177,17 @@ static void print_mol_line(const char *label, const aim_cli_summary *s)
            isfinite(s->sum_E_IQA) ? s->sum_E_IQA : NAN,
            (int)s->n_paths, (int)s->n_path_points,
            (int)s->has_approx_density, (int)s->has_integrals);
+    if (s->has_native) {
+        const aim_h5_4c_native_record *n = &s->native;
+        if (n->status == 1) {
+            printf("  NATIVE %-17s | operator=%s | E_native(regional)=%.9f molecular=%.9f host=%.9f molecular-host=%+.3e%s%s\n",
+                   label, n->op, n->sum_E_native, n->ref_E_native, n->host_total, n->native_minus_host,
+                   n->unevaluated[0] ? " | host terms not evaluated: " : "", n->unevaluated);
+        } else {
+            printf("  NATIVE %-17s | unresolved (%s); E_IQA partitions the full operator\n",
+                   label, n->reason[0] ? n->reason : "unknown");
+        }
+    }
 }
 
 static const char *cli_selector_mark_name(int32_t mark)
@@ -1258,6 +1272,29 @@ static int write_run_json(
     fprintf(fp, "  \"has_iqa\": %d,\n", (int)s->has_iqa);
     fprintf(fp, "  \"is_4c\": %d,\n", (int)s->is_4c);
     fputs("  \"sum_E_IQA\": ", fp); write_json_f64(fp, s->sum_E_IQA); fputs(",\n", fp);
+    if (s->has_native) {
+        static const char *const tn[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
+        const aim_h5_4c_native_record *n = &s->native;
+        fprintf(fp, "  \"native_status\": %d,\n", (int)n->status);
+        fputs("  \"native_operator\": ", fp); write_json_str(fp, n->op[0] ? n->op : NULL); fputs(",\n", fp);
+        fputs("  \"native_reason\": ", fp); write_json_str(fp, n->reason[0] ? n->reason : NULL); fputs(",\n", fp);
+        fputs("  \"sum_E_native\": ", fp); write_json_f64(fp, n->sum_E_native); fputs(",\n", fp);
+        fputs("  \"ref_E_native\": ", fp); write_json_f64(fp, n->ref_E_native); fputs(",\n", fp);
+        fputs("  \"host_native_total\": ", fp); write_json_f64(fp, n->host_total); fputs(",\n", fp);
+        fputs("  \"native_minus_host\": ", fp); write_json_f64(fp, n->native_minus_host); fputs(",\n", fp);
+        fprintf(fp, "  \"native_state_matches\": %d,\n", (int)n->state_matches);
+        fputs("  \"native_terms\": {", fp);
+        for (int q = 0; q < 4; ++q) {
+            fprintf(fp, "%s\"%s\": {\"aim\": ", q ? ", " : "", tn[q]);
+            write_json_f64(fp, n->term_aim[q]);
+            fputs(", \"host\": ", fp); write_json_f64(fp, n->term_host[q]);
+            fputs(", \"residual\": ", fp); write_json_f64(fp, n->term_aim[q] - n->term_host[q]);
+            fputs("}", fp);
+        }
+        fputs("},\n", fp);
+        fputs("  \"native_unevaluated\": ", fp); write_json_str(fp, n->unevaluated[0] ? n->unevaluated : NULL);
+        fputs(",\n", fp);
+    }
     fprintf(fp, "  \"n_traced_paths\": %d,\n", (int)s->n_paths);
     fprintf(fp, "  \"n_path_points\": %d,\n", (int)s->n_path_points);
     fprintf(fp, "  \"has_approx_density\": %d,\n", (int)s->has_approx_density);
@@ -2374,6 +2411,7 @@ typedef struct cli_qc_reference {
 typedef struct cli_qc_energy {
     const char *operator_name;
     uint32_t spinor_operator;  /* zero for the nonrelativistic Coulomb Hamiltonian */
+    int native;                /* NATIVE: the operator the host SCF used, from its operator record */
     cli_qc_reference ref;
 } cli_qc_energy;
 
@@ -2403,13 +2441,86 @@ static const char *cli_spinor_energy_operator_name(uint32_t op)
     return NULL;
 }
 
+/* Field-free means every applied amplitude is zero: static E, B and A, and every pulse or
+ * frequency mode. A gauge origin, the London-orbital flag and zero-amplitude response modes
+ * (response-property settings) do not change the ground-state Hamiltonian. */
 static int cli_energy_field_free(const aim_wfn *wfn, const aim_wfx_4c_density *d)
 {
     aim_em_field_spec em;
     int32_t rc = wfn ? aim_wfn_get_em_field(wfn, &em) : aim_wfx_4c_density_get_em_field(d, &em);
-    if (rc != AIM_OK || em.has_vec_potential || em.london_giao || em.n_pulse_modes) return 0;
-    for (int i = 0; i < 3; ++i) if (em.efield[i] != 0.0 || em.bfield[i] != 0.0) return 0;
+    if (rc != AIM_OK) return 0;
+    for (int i = 0; i < 3; ++i) {
+        if (em.efield[i] != 0.0 || em.bfield[i] != 0.0) return 0;
+        if (em.has_vec_potential && em.vec_potential[i] != 0.0) return 0;
+    }
+    if (em.n_pulse_modes > 0) {
+        aim_em_pulse_mode *modes = (aim_em_pulse_mode *)calloc((size_t)em.n_pulse_modes, sizeof(*modes));
+        int32_t nm = 0;
+        if (!modes) return 0;
+        rc = wfn ? aim_wfn_get_em_pulse_modes(wfn, &nm, em.n_pulse_modes, modes)
+                 : aim_wfx_4c_density_get_em_pulse_modes(d, &nm, em.n_pulse_modes, modes);
+        int free_of_field = rc == AIM_OK;
+        for (int32_t m = 0; m < nm && free_of_field; ++m) {
+            for (int i = 0; i < 3; ++i) {
+                if (modes[m].e_re[i] != 0.0 || modes[m].e_im[i] != 0.0 || modes[m].b_re[i] != 0.0 ||
+                    modes[m].b_im[i] != 0.0 || modes[m].a_re[i] != 0.0 || modes[m].a_im[i] != 0.0) free_of_field = 0;
+            }
+        }
+        free(modes);
+        if (!free_of_field) return 0;
+    }
     return 1;
+}
+
+/* Term-by-term comparison of AIM's molecular terms with the host energy manifest
+ * (one_electron, nuclear_repulsion, two_electron, small_small_model). A residual above 1e-6
+ * hartree fails; a nonzero host term AIM does not evaluate, or a term AIM cannot evaluate,
+ * leaves the comparison unresolved and names the term. Returns 0 when a term fails. */
+static int cli_native_term_audit(const char *spec, const double aim_terms[4], const char *aim_source)
+{
+    static const char *const names[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
+    aim_native_energy_terms man;
+    if (aim_h5_read_native_energy_terms(spec, &man) != AIM_OK || man.n_terms <= 0) {
+        /* Without a host manifest the native total cannot be localized term by term. */
+        printf(" native_terms=unresolved native_terms_reason=host_energy_manifest_absent");
+        return 1;
+    }
+    double host[4] = {NAN, NAN, NAN, NAN}, total = NAN;
+    char unevaluated[160] = "";
+    for (int32_t k = 0; k < man.n_terms; ++k) {
+        int audited = 0;
+        for (int q = 0; q < 4; ++q) if (strcmp(man.names[k], names[q]) == 0) { host[q] = man.values[k]; audited = 1; }
+        if (strcmp(man.names[k], "total") == 0) { total = man.values[k]; audited = 1; }
+        if (!audited && man.values[k] != 0.0) {
+            size_t used = strlen(unevaluated);
+            (void)snprintf(unevaluated + used, sizeof(unevaluated) - used, "%s%s", used ? "," : "", man.names[k]);
+        }
+    }
+    double state_e = NAN;
+    if (aim_h5_read_source_energy(spec, &state_e) != AIM_OK || !isfinite(state_e) || !isfinite(total) ||
+        fabs(total - state_e) > 1e-8 * fmax(1.0, fabs(state_e))) {
+        printf(" native_terms=unresolved native_terms_reason=manifest_state_%s E_manifest=%.12g",
+               isfinite(total) ? "differs_from_exported_state" : "total_absent", total);
+        return 1;
+    }
+    int failed = 0, unresolved = unevaluated[0] != '\0';
+    char missing[96] = "";
+    printf(" native_terms_source=%s", aim_source);
+    for (int q = 0; q < 4; ++q) {
+        double r = aim_terms[q] - host[q];
+        if (isfinite(r)) {
+            printf(" dE_%s=%+.3e", names[q], r);
+            if (fabs(r) > 1e-6) failed = 1;
+        } else if (isfinite(host[q]) && host[q] != 0.0) {
+            size_t used = strlen(missing);
+            (void)snprintf(missing + used, sizeof(missing) - used, "%s%s", used ? "," : "", names[q]);
+            unresolved = 1;
+        }
+    }
+    if (missing[0]) printf(" native_terms_aim_unavailable=%s", missing);
+    if (unevaluated[0]) printf(" native_terms_unevaluated=%s", unevaluated);
+    printf(" native_terms=%s", failed ? "failed" : (unresolved ? "unresolved" : "passed"));
+    return !failed;
 }
 
 static const char *cli_qc_energy_state_error(const cli_qc_energy *qc, const aim_wfn *wfn,
@@ -2561,7 +2672,11 @@ static int cli_verify_one(
         if (aim_recompute_total_energy(NULL, wfn, NULL, &energy) == AIM_OK) {
             molecular = energy.e_total - energy.e_uniform_electric;
             if (!qc && !cli_audit_energy(vctx, sum.sum_E_IQA, molecular, sum.nat, "nonrelativistic_coulomb")) ok = 0;
-            qc_issue = qc && qc->spinor_operator ? "operator_mismatch" : NULL;
+            if (!qc) {
+                const double terms[4] = {energy.e_1e, energy.e_Vnn, energy.e_2e, 0.0};
+                if (!cli_native_term_audit(spec, terms, "analytic_nonrelativistic_coulomb")) ok = 0;
+            }
+            qc_issue = qc && (qc->spinor_operator || qc->native) ? "operator_mismatch" : NULL;
         } else {
             printf(" energy_closure=unverified energy_reference=unavailable");
             ok = 0;
@@ -2571,15 +2686,49 @@ static int cli_verify_one(
         double ref = NAN;
         int32_t op_rc = aim_h5_read_4c_energy_operator(spec, &op);
         const char *name = op_rc == AIM_OK ? cli_spinor_energy_operator_name(op) : NULL;
-        if (qc && name && op != qc->spinor_operator) {
+        aim_h5_4c_native_record nat;
+        const int has_nat = aim_h5_read_4c_native(spec, &nat) == AIM_OK;
+        if (has_nat && nat.status == 1) {
+            /* Basin energies partition the operator the host SCF used. */
+            double terms[4];
+            const int analytic = aim_4c_mol_ref_native_terms(NULL, d, terms) == AIM_OK;
+            if (!analytic) memcpy(terms, nat.term_aim, sizeof(terms));
+            const double total = terms[0] + terms[1] + terms[2] + terms[3];
+            const char *source = analytic ? "analytic" : "run_reference";
+            if (qc && !qc->native) {
+                qc_issue = "operator_mismatch";
+            } else if (isfinite(total)) {
+                molecular = total;
+                if (!qc) {
+                    printf(" native_operator=%s native_reference=%s", nat.op, source);
+                    if (!cli_audit_energy(vctx, sum.sum_E_IQA, total, sum.nat, "NATIVE")) ok = 0;
+                    if (!cli_native_term_audit(spec, terms, source)) ok = 0;
+                }
+                qc_issue = NULL;
+            } else {
+                printf(" energy_closure=unresolved energy_operator=NATIVE energy_reference=native_reference_unavailable");
+                qc_issue = "native_reference_unavailable";
+            }
+        } else if (qc && qc->native) {
+            qc_issue = has_nat ? "native_operator_unresolved" : "native_operator_unknown";
+        } else if (qc && name && op != qc->spinor_operator) {
             qc_issue = "operator_mismatch";
         } else if (name && aim_4c_mol_ref_energy(NULL, d, op, &ref) == AIM_OK) {
             molecular = ref;
-            if (!qc && !cli_audit_energy(vctx, sum.sum_E_IQA, ref, sum.nat, name)) ok = 0;
+            if (!qc) {
+                if (!cli_audit_energy(vctx, sum.sum_E_IQA, ref, sum.nat, name)) ok = 0;
+                if (has_nat) printf(" native_energy=unresolved native_reason=%s", nat.reason[0] ? nat.reason : "unknown");
+                double terms[4] = {NAN, NAN, NAN, NAN};
+                (void)aim_4c_mol_ref_native_terms(NULL, d, terms);
+                if (!cli_native_term_audit(spec, terms, "analytic_partial")) ok = 0;
+            }
             qc_issue = NULL;
+        } else if (op_rc == AIM_OK && name) {
+            /* The operator is known but its analytic contraction is out of reach (size): unresolved, not failed. */
+            printf(" energy_closure=unresolved energy_operator=%s energy_reference=analytic_contraction_unavailable", name);
+            qc_issue = "analytic_contraction_unavailable";
         } else {
-            printf(" energy_closure=unverified energy_reference=%s",
-                   op_rc == AIM_OK ? "analytic_contraction_unavailable" : "operator_metadata_unavailable");
+            printf(" energy_closure=unverified energy_reference=operator_metadata_unavailable");
             ok = 0;
         }
     } else {
@@ -2648,7 +2797,9 @@ static int cmd_verify(int argc, char **argv)
                 break;
             }
             energy.operator_name = argv[++i];
-            if (strcmp(energy.operator_name, "DC") == 0) energy.spinor_operator = AIM_4C_IQA_COULOMB;
+            energy.native = 0;
+            if (strcmp(energy.operator_name, "NATIVE") == 0) energy.native = 1;
+            else if (strcmp(energy.operator_name, "DC") == 0) energy.spinor_operator = AIM_4C_IQA_COULOMB;
             else if (strcmp(energy.operator_name, "DCG") == 0) energy.spinor_operator = AIM_4C_IQA_GAUNT;
             else if (strcmp(energy.operator_name, "DCB") == 0) energy.spinor_operator = AIM_4C_IQA_BREIT;
             else if (strcmp(energy.operator_name, "nonrelativistic_coulomb") != 0) {
@@ -2675,7 +2826,7 @@ static int cmd_verify(int argc, char **argv)
     if (!target || !aim_has_hdf5()) {
         cli_param_bag_free(&bag);
         fprintf(stderr, "Usage: %s verify [--audit] <path.aimh5[#mol]|path.wfx|container.json>\n"
-                        "       %s verify --qc-energy <nonrelativistic_coulomb|DC|DCG|DCB>"
+                        "       %s verify --qc-energy <NATIVE|nonrelativistic_coulomb|DC|DCG|DCB>"
                         " <native_Ha> <tol_mol> <tol_reg> <tol_end> <path.aimh5[#mol]>\n",
                 AIM_CLI_NAME, AIM_CLI_NAME);
         return 2;

@@ -42,6 +42,7 @@ static void aim_wfx_4c_destroy_members(aim_wfx_4c_density *density)
     if (!density) return;
     free(density->atomic_Z);
     free(density->nuclear_zeta);
+    free(density->native_sc_charges);
     free(density->real_atomic_Z);
     free(density->atom_xyz);
     free(density->real_atom_xyz);
@@ -462,6 +463,110 @@ static int32_t aim_wfx_4c_parse_cosci_identity(const char *buf, int32_t wfx_stat
         if (!have_state || !have_root || !have_symmetry || stored_state != wfx_state) return AIM_ERR_PARSE;
         *root_out = root;
         *symmetry_out = symmetry;
+    }
+    return AIM_OK;
+}
+
+/* Text between <tag> and </tag> (both given without brackets); NULL when absent. */
+static const char *aim_wfx_4c_tag_span(const char *buf, const char *name, const char **end_out)
+{
+    char open[96], close[96];
+    (void)snprintf(open, sizeof(open), "<%s>", name);
+    (void)snprintf(close, sizeof(close), "</%s>", name);
+    const char *p = strstr(buf, open);
+    if (!p) return NULL;
+    p += strlen(open);
+    const char *e = strstr(p, close);
+    if (!e) return NULL;
+    *end_out = e;
+    return p;
+}
+
+/* Host description of the native SCF operator and its energy terms. Absent or malformed
+ * records leave the operator unknown; they never fail the density load. */
+static int32_t aim_wfx_4c_parse_native_operator(const char *buf, aim_wfx_4c_density *density)
+{
+    const char *e = NULL;
+    const char *p = aim_wfx_4c_tag_span(buf, "AIM Two-Electron Integral Classes", &e);
+    density->native_op_has_classes = 0;
+    for (int i = 0; i < 4; ++i) density->native_op_classes[i] = -1;
+    if (p) {
+        int32_t cls[4];
+        const char *q = p;
+        if (aim_read_ints(&q, 4u, cls)) {
+            while (q < e && isspace((unsigned char)*q)) ++q;
+            int ok = (q == e);
+            for (int i = 0; i < 4 && ok; ++i) ok = (cls[i] == 0 || cls[i] == 1);
+            if (ok) {
+                memcpy(density->native_op_classes, cls, sizeof(cls));
+                density->native_op_has_classes = 1;
+            }
+        }
+    }
+    density->native_ss_model[0] = '\0';
+    p = aim_wfx_4c_tag_span(buf, "AIM Small-Small Model", &e);
+    if (p) {
+        char tok[32], extra[8];
+        const char *q = p;
+        if (aim_wfx_4c_read_token(&q, e, tok, sizeof(tok)) && !aim_wfx_4c_read_token(&q, e, extra, sizeof(extra)) &&
+            (strcmp(tok, "NONE") == 0 || strcmp(tok, "LVCORR_TABULATED") == 0 ||
+             strcmp(tok, "LVCORR_MULLIKEN") == 0 || strcmp(tok, "ONECAP") == 0)) {
+            (void)snprintf(density->native_ss_model, sizeof(density->native_ss_model), "%s", tok);
+        }
+    }
+    density->native_has_ss_model_energy = 0;
+    density->native_ss_model_energy = NAN;
+    p = aim_wfx_4c_tag_span(buf, "AIM Small-Small Model Energy Hartree", &e);
+    if (p) {
+        double v = NAN;
+        const char *q = p;
+        if (aim_read_reals(&q, 1u, &v) && isfinite(v)) {
+            density->native_ss_model_energy = v;
+            density->native_has_ss_model_energy = 1;
+        }
+    }
+    p = aim_wfx_4c_tag_span(buf, "AIM Small Component Atomic Charges", &e);
+    if (p && density->n_atoms > 0) {
+        double *q_sc = (double *)calloc((size_t)density->n_atoms, sizeof(double));
+        if (!q_sc) return AIM_ERR_NOMEM;
+        const char *q = p;
+        if (aim_read_reals(&q, (size_t)density->n_atoms, q_sc) && aim_all_finite(q_sc, (size_t)density->n_atoms)) {
+            while (q < e && isspace((unsigned char)*q)) ++q;
+            if (q == e) { density->native_sc_charges = q_sc; q_sc = NULL; }
+        }
+        free(q_sc);
+    }
+    density->n_native_terms = 0;
+    density->native_terms_state[0] = '\0';
+    p = aim_wfx_4c_tag_span(buf, "AIM Native Energy Terms", &e);
+    if (p) {
+        int ok = 1;
+        while (p < e && ok) {
+            while (p < e && isspace((unsigned char)*p)) ++p;
+            if (p >= e) break;
+            const char *line_end = (const char *)memchr(p, '\n', (size_t)(e - p));
+            if (!line_end) line_end = e;
+            char key[40];
+            const char *c = p;
+            if (!aim_wfx_4c_read_token(&c, line_end, key, sizeof(key))) { ok = 0; break; }
+            if (strcmp(key, "STATE") == 0) {
+                char st[32];
+                if (!aim_wfx_4c_read_token(&c, line_end, st, sizeof(st))) ok = 0;
+                else (void)snprintf(density->native_terms_state, sizeof(density->native_terms_state), "%s", st);
+            } else if (strcmp(key, "IDENTITY") != 0) {
+                double v = NAN;
+                if (density->n_native_terms >= AIM_NATIVE_TERMS_MAX || strlen(key) >= 32 ||
+                    !aim_read_reals(&c, 1u, &v) || !isfinite(v)) {
+                    ok = 0;
+                } else {
+                    int32_t k = density->n_native_terms++;
+                    (void)snprintf(density->native_term_names[k], sizeof(density->native_term_names[k]), "%s", key);
+                    density->native_term_values[k] = v;
+                }
+            }
+            p = line_end;
+        }
+        if (!ok) { density->n_native_terms = 0; density->native_terms_state[0] = '\0'; }
     }
     return AIM_OK;
 }
@@ -1160,6 +1265,8 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
     if (!density->atomic_Z) { status = AIM_ERR_NOMEM; goto cleanup; }
     memcpy(density->atomic_Z, charges, (size_t)n_atoms * sizeof(double));
     status = aim_wfx_4c_parse_nuclear_and_energies(buf, density);
+    if (status != AIM_OK) goto cleanup;
+    status = aim_wfx_4c_parse_native_operator(buf, density);
     if (status != AIM_OK) goto cleanup;
 
     int32_t real_n = 0;

@@ -2156,6 +2156,261 @@ int32_t aim_4c_mol_ref_energy(
     return AIM_OK;
 }
 
+/* ---- Native host operator (CONVENTIONS.md 4.2, 4.4) ------------------------------------ */
+
+typedef struct aim_4c_native_plan {
+    int32_t status;      /* 1 evaluate, 0 unknown, -1 unsupported */
+    int need_ll;         /* native keeps (LL|LL) only: evaluate the large-only block */
+    int need_ss;         /* native drops (SS|SS): evaluate the small-only block */
+    int gaunt;           /* native includes the Gaunt interaction */
+    int lvcorr;          /* native adds the tabulated small-small model */
+    char reason[64];
+    char label[48];
+} aim_4c_native_plan;
+
+static void aim_4c_native_plan_make(const aim_wfx_4c_density *d, uint32_t flags, aim_4c_native_plan *pl)
+{
+    memset(pl, 0, sizeof(*pl));
+    if (!d->native_op_has_classes || d->native_ss_model[0] == '\0') {
+        (void)snprintf(pl->reason, sizeof(pl->reason), "host_operator_description_absent");
+        return;
+    }
+    const int32_t *c = d->native_op_classes;
+    pl->status = -1;
+    if (!(flags & AIM_4C_IQA_COULOMB)) {
+        (void)snprintf(pl->reason, sizeof(pl->reason), "coulomb_not_requested");
+        return;
+    }
+    if (c[0] != 1 || (c[1] == 0 && c[2] == 1)) {
+        (void)snprintf(pl->reason, sizeof(pl->reason), "integral_classes_unsupported");
+        return;
+    }
+    const int model_none = strcmp(d->native_ss_model, "NONE") == 0;
+    const int model_tab = strcmp(d->native_ss_model, "LVCORR_TABULATED") == 0;
+    if (!model_none && !model_tab) {
+        (void)snprintf(pl->reason, sizeof(pl->reason), "ss_model_%s_unsupported", d->native_ss_model);
+        return;
+    }
+    if (model_tab && (c[2] != 0 || !d->native_sc_charges)) {
+        (void)snprintf(pl->reason, sizeof(pl->reason),
+                       c[2] != 0 ? "ss_model_with_ss_integrals" : "ss_model_charges_absent");
+        return;
+    }
+    pl->gaunt = (c[3] == 1);
+    if (pl->gaunt && !(flags & (AIM_4C_IQA_GAUNT | AIM_4C_IQA_BREIT))) {
+        (void)snprintf(pl->reason, sizeof(pl->reason), "gaunt_not_requested");
+        return;
+    }
+    pl->need_ll = (c[1] == 0);
+    pl->need_ss = (c[1] == 1 && c[2] == 0);
+    pl->lvcorr = model_tab;
+    pl->status = 1;
+    (void)snprintf(pl->label, sizeof(pl->label), "4C-DC[%s]%s%s",
+                   pl->need_ll ? "LL" : (pl->need_ss ? "LL+LS" : "LL+LS+SS"),
+                   pl->gaunt ? "+G" : "", pl->lvcorr ? "+LVCORR_TABULATED" : "");
+}
+
+/* Half of atom a's pair terms q_a q_b / R_ab of the host small-small model. */
+static double aim_4c_ss_model_half_atom(const aim_wfx_4c_density *d, int32_t a)
+{
+    if (!d->native_sc_charges || a < 0 || a >= d->n_atoms) return 0.0;
+    double v = 0.0;
+    const double *ra = &d->atom_xyz[3 * a];
+    for (int32_t b = 0; b < d->n_atoms; ++b) {
+        if (b == a) continue;
+        const double *rb = &d->atom_xyz[3 * b];
+        double dx = ra[0] - rb[0], dy = ra[1] - rb[1], dz = ra[2] - rb[2];
+        double r = sqrt(dx * dx + dy * dy + dz * dz);
+        if (r > 0.0) v += 0.5 * d->native_sc_charges[a] * d->native_sc_charges[b] / r;
+    }
+    return v;
+}
+
+/* Analytic molecular reference of one spinor-component Coulomb block. */
+static int32_t aim_4c_masked_ref(aim_ctx *ctx, const aim_wfx_4c_density *d, uint32_t keep_flag,
+                                 double pop_tol, double *h_out, double *xc_out)
+{
+    aim_4c_iqa_engine meng;
+    *h_out = NAN; *xc_out = NAN;
+    int32_t st = aim_4c_iqa_engine_build(d, AIM_4C_IQA_COULOMB | keep_flag, &meng);
+    if (st != AIM_OK) return st;
+    int32_t exact = 1;
+    double c = 0.0, g = 0.0, b = 0.0, hc = 0.0, xcc = 0.0;
+    st = aim_4c_mol_ref_2e(ctx, d, &meng, pop_tol, 1, &exact, &c, &g, &b, &hc, &xcc, NULL, NULL, NULL, NULL);
+    aim_4c_iqa_engine_free(&meng);
+    if (st == AIM_OK || st == AIM_ERR_CONVERGE) { *h_out = hc; *xc_out = xcc; }
+    return st;
+}
+
+/* Regional Coulomb block of one basin on the given sample points under a component mask. */
+static void aim_4c_masked_pass(aim_ctx *ctx, const aim_4c_iqa_engine *meng, const aim_4c_iqa_worker_ctx *proto,
+                               aim_4c_atom_iqa *thread_acc, int32_t n_threads, double *h_out, double *xc_out)
+{
+    aim_4c_iqa_worker_ctx w = *proto;
+    w.eng = meng;
+    w.rho1_out = NULL;
+    w.thread_aom_re = NULL;
+    w.thread_aom_im = NULL;
+    w.thread_acc = thread_acc;
+    memset(thread_acc, 0, (size_t)n_threads * sizeof(aim_4c_atom_iqa));
+    aim_parallel_for(ctx, w.n_pts, aim_4c_iqa_worker, &w);
+    double h = 0.0, xc = 0.0;
+    for (int32_t t = 0; t < n_threads; ++t) { h += thread_acc[t].V_ee_coulomb_hartree; xc += thread_acc[t].V_ee_coulomb_xc; }
+    *h_out += h;
+    *xc_out += xc;
+}
+
+/* Native energy of one atom row from its full-operator terms and evaluated blocks. */
+static void aim_4c_native_finish_atom(const aim_wfx_4c_density *d, const aim_4c_native_plan *pl, aim_4c_atom_iqa *x)
+{
+    const double ll = x->V_ee_coulomb_ll_hartree + x->V_ee_coulomb_ll_xc;
+    const double ss = x->V_ee_coulomb_ss_hartree + x->V_ee_coulomb_ss_xc;
+    x->V_ee_coulomb_ls_total = (pl->need_ll || pl->need_ss) && isfinite(ll) && isfinite(ss)
+                                   ? x->V_ee_coulomb_total - ll - ss : NAN;
+    if (pl->status != 1) {
+        x->V_ee_native = NAN; x->V_ss_model_half = NAN; x->E_native = NAN;
+        return;
+    }
+    double vee = pl->need_ll ? ll : (pl->need_ss ? x->V_ee_coulomb_total - ss : x->V_ee_coulomb_total);
+    if (pl->gaunt) vee += x->V_ee_gaunt_total;
+    x->V_ee_native = vee;
+    x->V_ss_model_half = (pl->lvcorr && x->atom_index >= 0) ? aim_4c_ss_model_half_atom(d, x->atom_index) : 0.0;
+    x->E_native = x->T_dirac + x->V_ne_total + x->V_nn_half + x->V_ee_native + x->V_ss_model_half;
+}
+
+/* Host manifest terms in the audit order, the nonzero host terms AIM does not evaluate, and
+ * whether the manifest describes the analysed state (its total equals the state energy). */
+static void aim_4c_native_host_terms(const aim_wfx_4c_density *d, aim_4c_iqa_report *r)
+{
+    static const char *const audit_names[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
+    for (int k = 0; k < 4; ++k) r->native_term_host[k] = NAN;
+    r->native_unevaluated[0] = '\0';
+    if (d->n_native_terms <= 0) { r->native_state_matches = -1; return; }
+    double total = NAN;
+    for (int32_t k = 0; k < d->n_native_terms; ++k) {
+        const char *nm = d->native_term_names[k];
+        const double v = d->native_term_values[k];
+        int audited = 0;
+        for (int q = 0; q < 4; ++q) if (strcmp(nm, audit_names[q]) == 0) { r->native_term_host[q] = v; audited = 1; }
+        if (strcmp(nm, "total") == 0) { total = v; audited = 1; }
+        if (!audited && v != 0.0) {
+            size_t used = strlen(r->native_unevaluated);
+            (void)snprintf(r->native_unevaluated + used, sizeof(r->native_unevaluated) - used, "%s%s",
+                           used ? "," : "", nm);
+        }
+    }
+    const double state_e = isfinite(d->state_energy) ? d->state_energy : d->total_energy;
+    r->native_state_matches = (isfinite(total) && isfinite(state_e) &&
+                               fabs(total - state_e) <= 1e-8 * fmax(1.0, fabs(state_e))) ? 1 : 0;
+}
+
+/* Molecular native totals and residuals in the report. */
+static void aim_4c_native_finish_report(const aim_wfx_4c_density *d, const aim_4c_native_plan *pl,
+                                        double ref_T, double ref_Vne, double ref_vee_c, double ref_vee_g,
+                                        double ref_ll, double ref_ss, double sum_vee_native, double sum_E_native,
+                                        aim_4c_iqa_report *r)
+{
+    r->native_status = pl->status;
+    (void)snprintf(r->native_reason, sizeof(r->native_reason), "%s", pl->reason);
+    (void)snprintf(r->native_operator, sizeof(r->native_operator), "%s", pl->status == 1 ? pl->label : "");
+    memcpy(r->native_classes, d->native_op_classes, sizeof(r->native_classes));
+    (void)snprintf(r->native_ss_model, sizeof(r->native_ss_model), "%s", d->native_ss_model);
+    r->ref_V_ee_coulomb_ll = ref_ll;
+    r->ref_V_ee_coulomb_ss = ref_ss;
+    r->host_ss_model_energy = d->native_has_ss_model_energy ? d->native_ss_model_energy : NAN;
+    r->host_native_total = NAN;
+    for (int32_t k = 0; k < d->n_native_terms; ++k) {
+        if (strcmp(d->native_term_names[k], "total") == 0) r->host_native_total = d->native_term_values[k];
+    }
+    double model = 0.0;
+    if (pl->lvcorr) for (int32_t a = 0; a < d->n_atoms; ++a) model += aim_4c_ss_model_half_atom(d, a);
+    r->sum_V_ss_model = pl->status == 1 ? model : NAN;
+    aim_4c_native_host_terms(d, r);
+    double vnn_all = 0.0;
+    for (int32_t a = 0; a < d->n_atoms; ++a) vnn_all += aim_4c_vnn_half_atom(d, a);
+    r->native_term_aim[0] = ref_T + ref_Vne;
+    r->native_term_aim[1] = vnn_all;
+    r->native_term_aim[2] = NAN;
+    r->native_term_aim[3] = pl->status == 1 ? model : NAN;
+    if (pl->status == 1) {
+        double v2 = pl->need_ll ? ref_ll : (pl->need_ss ? ref_vee_c - ref_ss : ref_vee_c);
+        if (pl->gaunt) v2 += ref_vee_g;
+        r->native_term_aim[2] = v2;
+    }
+    if (pl->status != 1) {
+        r->sum_V_ee_native = NAN; r->sum_E_native = NAN; r->ref_V_ee_native = NAN;
+        r->ref_E_native = NAN; r->closure_residual_E_native = NAN; r->native_minus_host = NAN;
+        return;
+    }
+    double vee = pl->need_ll ? ref_ll : (pl->need_ss ? ref_vee_c - ref_ss : ref_vee_c);
+    if (pl->gaunt) vee += ref_vee_g;
+    double vnn = 0.0;
+    for (int32_t a = 0; a < d->n_atoms; ++a) vnn += aim_4c_vnn_half_atom(d, a);
+    r->sum_V_ee_native = sum_vee_native;
+    r->sum_E_native = sum_E_native;
+    r->ref_V_ee_native = vee;
+    r->ref_E_native = ref_T + ref_Vne + vnn + vee + model;
+    r->closure_residual_E_native = sum_E_native - r->ref_E_native;
+    r->native_minus_host = r->ref_E_native - r->host_native_total;
+}
+
+int32_t aim_4c_mol_ref_native_terms(aim_ctx *ctx, const aim_wfx_4c_density *d, double terms_out[4])
+{
+    if (!d || !terms_out) return AIM_ERR_ARG;
+    for (int k = 0; k < 4; ++k) terms_out[k] = NAN;
+    double n, t, vne, dipole[3];
+    int32_t st = aim_4c_mol_ref_1e(ctx, d, &n, &t, &vne, dipole);
+    if (st != AIM_OK) return st;
+    terms_out[0] = t + vne;
+    double vnn = 0.0;
+    for (int32_t a = 0; a < d->n_atoms; ++a) vnn += aim_4c_vnn_half_atom(d, a);
+    terms_out[1] = vnn;
+    aim_4c_native_plan pl;
+    aim_4c_native_plan_make(d, AIM_4C_IQA_COULOMB | AIM_4C_IQA_GAUNT, &pl);
+    if (pl.status != 1) return AIM_ERR_UNSUPPORTED;
+    double model = 0.0;
+    if (pl.lvcorr) for (int32_t a = 0; a < d->n_atoms; ++a) model += aim_4c_ss_model_half_atom(d, a);
+    terms_out[3] = model;
+    if (d->xc_tier == AIM_XC_NONE) { terms_out[2] = 0.0; return AIM_OK; }
+    if (!d->n_prim_s || d->pair_unavailable || d->xc_tier == AIM_XC_UNAVAILABLE) return AIM_ERR_UNSUPPORTED;
+    /* Full Coulomb (and Gaunt) contraction, then the masked component block. */
+    aim_4c_iqa_engine eng;
+    st = aim_4c_iqa_engine_build(d, AIM_4C_IQA_COULOMB | (pl.gaunt ? AIM_4C_IQA_GAUNT : 0u), &eng);
+    if (st != AIM_OK) return st;
+    int32_t exact;
+    double coul = 0.0, gaunt = 0.0, ret = 0.0;
+    st = aim_4c_mol_ref_2e(ctx, d, &eng, 0.0, 0, &exact, &coul, &gaunt, &ret, NULL, NULL, NULL, NULL, NULL, NULL);
+    aim_4c_iqa_engine_free(&eng);
+    if (st != AIM_OK) return st;
+    double block = 0.0;
+    if (pl.need_ll || pl.need_ss) {
+        st = aim_4c_iqa_engine_build(d, AIM_4C_IQA_COULOMB |
+                                     (pl.need_ll ? AIM_4C_IQA_INT_KEEP_L : AIM_4C_IQA_INT_KEEP_S), &eng);
+        if (st != AIM_OK) return st;
+        double mg = 0.0, mb = 0.0;
+        st = aim_4c_mol_ref_2e(ctx, d, &eng, 0.0, 0, &exact, &block, &mg, &mb, NULL, NULL, NULL, NULL, NULL, NULL);
+        aim_4c_iqa_engine_free(&eng);
+        if (st != AIM_OK) return st;
+    }
+    double vee = pl.need_ll ? block : (pl.need_ss ? coul - block : coul);
+    if (pl.gaunt) vee += gaunt;
+    terms_out[2] = vee;
+    return AIM_OK;
+}
+
+int32_t aim_4c_mol_ref_energy_native(aim_ctx *ctx, const aim_wfx_4c_density *d, double *energy_out)
+{
+    if (!d || !energy_out) return AIM_ERR_ARG;
+    *energy_out = NAN;
+    double t4[4];
+    int32_t st = aim_4c_mol_ref_native_terms(ctx, d, t4);
+    if (st != AIM_OK) return st;
+    double e = t4[0] + t4[1] + t4[2] + t4[3];
+    if (!isfinite(e)) return AIM_ERR_RANGE;
+    *energy_out = e;
+    return AIM_OK;
+}
+
 AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
     aim_ctx *ctx,
     const aim_wfx_4c_density *density,
@@ -2182,6 +2437,12 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
                          : (AIM_4C_IQA_COULOMB | AIM_4C_IQA_GAUNT | AIM_4C_IQA_BREIT | AIM_4C_IQA_AOM);
     int32_t horizon_mode = options ? options->horizon_mode : 0;
     if (horizon_mode != 0 && horizon_mode != AIM_HORIZON_SHARP) return AIM_ERR_UNSUPPORTED;
+    aim_4c_native_plan nplan;
+    aim_4c_native_plan_make(density, flags, &nplan);
+    aim_4c_iqa_engine eng_ll, eng_ss;     /* component-masked Coulomb engines for the native operator */
+    memset(&eng_ll, 0, sizeof(eng_ll));
+    memset(&eng_ss, 0, sizeof(eng_ss));
+    int have_ll = 0, have_ss = 0;
     const int32_t c1_param = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
         ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
     int32_t sym_mode = c1_param ? AIM_SYM_C1 : (options ? options->sym_mode : AIM_SYM_MAXIMAL);
@@ -2223,6 +2484,20 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
             report_out->sum_E_dcb = sum_vnn0;
             report_out->ref_energy_total = isfinite(density->state_energy) ? density->state_energy : density->total_energy;
             report_out->ref_V_ee_exact_analytical = 1;
+        }
+        double sum_en0 = 0.0;
+        for (int32_t a = 0; a < na0; ++a) {
+            if (nplan.need_ll) { atoms_out[a].V_ee_coulomb_ll_hartree = 0.0; atoms_out[a].V_ee_coulomb_ll_xc = 0.0; }
+            else { atoms_out[a].V_ee_coulomb_ll_hartree = NAN; atoms_out[a].V_ee_coulomb_ll_xc = NAN; }
+            if (nplan.need_ss) { atoms_out[a].V_ee_coulomb_ss_hartree = 0.0; atoms_out[a].V_ee_coulomb_ss_xc = 0.0; }
+            else { atoms_out[a].V_ee_coulomb_ss_hartree = NAN; atoms_out[a].V_ee_coulomb_ss_xc = NAN; }
+            aim_4c_native_finish_atom(density, &nplan, &atoms_out[a]);
+            sum_en0 += atoms_out[a].E_native;
+        }
+        if (report_out) {
+            aim_4c_native_finish_report(density, &nplan, 0.0, 0.0, 0.0, 0.0,
+                                        nplan.need_ll ? 0.0 : NAN, nplan.need_ss ? 0.0 : NAN,
+                                        nplan.status == 1 ? 0.0 : NAN, sum_en0, report_out);
         }
         return AIM_OK;
     }
@@ -2352,6 +2627,22 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
                     &ref_vee_c, &ref_vee_g, &ref_vee_b, &hc, &xcc, &hg, &xcg, &hb, &xcb);
                 if (reference_status != AIM_OK && reference_status != AIM_ERR_CONVERGE) {
                     status = reference_status; aim_4c_iqa_engine_free(&eng); free(basins); goto cleanup_ctx;
+                }
+            }
+            /* Omega = R^3: the analytic component blocks are the regional ones. */
+            double sa_ll_h = NAN, sa_ll_xc = NAN, sa_ss_h = NAN, sa_ss_xc = NAN;
+            if (nplan.status == 1 && nplan.need_ll) {
+                int32_t ms = aim_4c_masked_ref(use_ctx, density, AIM_4C_IQA_INT_KEEP_L, outer_tol, &sa_ll_h, &sa_ll_xc);
+                if (ms != AIM_OK && ms != AIM_ERR_CONVERGE) {
+                    nplan.status = -1;
+                    (void)snprintf(nplan.reason, sizeof(nplan.reason), "masked_reference_failed");
+                }
+            }
+            if (nplan.status == 1 && nplan.need_ss) {
+                int32_t ms = aim_4c_masked_ref(use_ctx, density, AIM_4C_IQA_INT_KEEP_S, outer_tol, &sa_ss_h, &sa_ss_xc);
+                if (ms != AIM_OK && ms != AIM_ERR_CONVERGE) {
+                    nplan.status = -1;
+                    (void)snprintf(nplan.reason, sizeof(nplan.reason), "masked_reference_failed");
                 }
             }
 
@@ -2610,6 +2901,18 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
             a0->E_dcg = a0->E_coulomb + a0->V_ee_gaunt_total;
             a0->E_dcb = a0->E_coulomb + a0->V_ee_breit_total;
             a0->lambda_loc = single_lambda;
+            double sa_sum_vee_native = 0.0, sa_sum_E_native = 0.0;
+            for (int32_t a = 0; a < n_atoms; ++a) {
+                aim_4c_atom_iqa *xa = &atoms_out[a];
+                const int is0 = (a == fa);
+                xa->V_ee_coulomb_ll_hartree = nplan.need_ll ? (is0 ? sa_ll_h : 0.0) : NAN;
+                xa->V_ee_coulomb_ll_xc      = nplan.need_ll ? (is0 ? sa_ll_xc : 0.0) : NAN;
+                xa->V_ee_coulomb_ss_hartree = nplan.need_ss ? (is0 ? sa_ss_h : 0.0) : NAN;
+                xa->V_ee_coulomb_ss_xc      = nplan.need_ss ? (is0 ? sa_ss_xc : 0.0) : NAN;
+                aim_4c_native_finish_atom(density, &nplan, xa);
+                sa_sum_vee_native += xa->V_ee_native;
+                sa_sum_E_native += xa->E_native;
+            }
 
             if (report_out) {
                 memset(report_out, 0, sizeof(*report_out));
@@ -2643,6 +2946,9 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
                 report_out->ref_V_ee_gaunt = ref_vee_g;
                 report_out->ref_V_ee_breit_retard = ref_vee_b;
                 report_out->ref_V_ee_breit_total = ref_vee_g + ref_vee_b;
+                aim_4c_native_finish_report(density, &nplan, ref_T, ref_Vne, ref_vee_c, ref_vee_g,
+                                            sa_ll_h + sa_ll_xc, sa_ss_h + sa_ss_xc,
+                                            sa_sum_vee_native, sa_sum_E_native, report_out);
             }
             aim_4c_iqa_engine_free(&eng);
             free(basins);
@@ -2749,6 +3055,16 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
         for (int32_t j = 0; j < n_basins; ++j) { free(b_xyz[j]); free(b_wts[j]); }
         free(b_counts); free(b_xyz); free(b_wts); free(basins);
         goto cleanup_ctx;
+    }
+    if (nplan.status == 1 && nplan.need_ll) {
+        have_ll = aim_4c_iqa_engine_build(density, AIM_4C_IQA_COULOMB | AIM_4C_IQA_INT_KEEP_L, &eng_ll) == AIM_OK;
+    }
+    if (nplan.status == 1 && nplan.need_ss) {
+        have_ss = aim_4c_iqa_engine_build(density, AIM_4C_IQA_COULOMB | AIM_4C_IQA_INT_KEEP_S, &eng_ss) == AIM_OK;
+    }
+    if (nplan.status == 1 && ((nplan.need_ll && !have_ll) || (nplan.need_ss && !have_ss))) {
+        nplan.status = -1;
+        (void)snprintf(nplan.reason, sizeof(nplan.reason), "masked_engine_failed");
     }
 
     const int32_t n_act = density->n_active_spinors;
@@ -2902,6 +3218,29 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
                 bi->V_ee_breit_retard_xc      = basin_iqa[rep_b].V_ee_breit_retard_xc;
             }
         }
+        if (!b_rho && (have_ll || have_ss)) {
+            if (is_rep && b_counts[b] > 0) {
+                aim_4c_iqa_worker_ctx mw;
+                memset(&mw, 0, sizeof(mw));
+                mw.target_basin = b;
+                mw.target_atom = basins[b].atom_index;
+                mw.n_pts = (aim_int)b_counts[b];
+                mw.xyz = b_xyz[b];
+                mw.wts = b_wts[b];
+                mw.pass_mode = 0;
+                mw.pop_tol = outer_pop_tol;
+                mw.n_threads = n_threads;
+                if (have_ll) aim_4c_masked_pass(use_ctx, &eng_ll, &mw, thread_acc, n_threads,
+                                                &bi->V_ee_coulomb_ll_hartree, &bi->V_ee_coulomb_ll_xc);
+                if (have_ss) aim_4c_masked_pass(use_ctx, &eng_ss, &mw, thread_acc, n_threads,
+                                                &bi->V_ee_coulomb_ss_hartree, &bi->V_ee_coulomb_ss_xc);
+            } else if (!is_rep) {
+                bi->V_ee_coulomb_ll_hartree = basin_iqa[rep_b].V_ee_coulomb_ll_hartree;
+                bi->V_ee_coulomb_ll_xc      = basin_iqa[rep_b].V_ee_coulomb_ll_xc;
+                bi->V_ee_coulomb_ss_hartree = basin_iqa[rep_b].V_ee_coulomb_ss_hartree;
+                bi->V_ee_coulomb_ss_xc      = basin_iqa[rep_b].V_ee_coulomb_ss_xc;
+            }
+        }
         if (basin_aom_re) {
             double *dst_r = basin_aom_re + (size_t)b * aom_mat_len;
             double *dst_i = basin_aom_im + (size_t)b * aom_mat_len;
@@ -2956,6 +3295,10 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
                 bi->V_ee_gaunt_xc             = basin_iqa[rep_b].V_ee_gaunt_xc;
                 bi->V_ee_breit_retard_hartree = basin_iqa[rep_b].V_ee_breit_retard_hartree;
                 bi->V_ee_breit_retard_xc      = basin_iqa[rep_b].V_ee_breit_retard_xc;
+                bi->V_ee_coulomb_ll_hartree   = basin_iqa[rep_b].V_ee_coulomb_ll_hartree;
+                bi->V_ee_coulomb_ll_xc        = basin_iqa[rep_b].V_ee_coulomb_ll_xc;
+                bi->V_ee_coulomb_ss_hartree   = basin_iqa[rep_b].V_ee_coulomb_ss_hartree;
+                bi->V_ee_coulomb_ss_xc        = basin_iqa[rep_b].V_ee_coulomb_ss_xc;
             } else if (c_counts[b] > 0u) {
                 memset(thread_acc, 0, (size_t)n_threads * sizeof(aim_4c_atom_iqa));
                 aim_4c_iqa_worker_ctx wctx2;
@@ -2982,6 +3325,10 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
                     bi->V_ee_breit_retard_hartree += thread_acc[t].V_ee_breit_retard_hartree;
                     bi->V_ee_breit_retard_xc      += thread_acc[t].V_ee_breit_retard_xc;
                 }
+                if (have_ll) aim_4c_masked_pass(use_ctx, &eng_ll, &wctx2, thread_acc, n_threads,
+                                                &bi->V_ee_coulomb_ll_hartree, &bi->V_ee_coulomb_ll_xc);
+                if (have_ss) aim_4c_masked_pass(use_ctx, &eng_ss, &wctx2, thread_acc, n_threads,
+                                                &bi->V_ee_coulomb_ss_hartree, &bi->V_ee_coulomb_ss_xc);
             }
             free(c_xyz[b]); free(c_q[b]);
         }
@@ -3121,6 +3468,25 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
         }
     }
     aim_4c_iqa_engine_free(&eng);
+    double ref_ll = NAN, ref_ss = NAN;
+    for (int k = 0; k < 2 && nplan.status == 1; ++k) {
+        aim_4c_iqa_engine *me = k == 0 ? &eng_ll : &eng_ss;
+        if (!(k == 0 ? have_ll : have_ss)) continue;
+        int32_t ex = 1;
+        double mc = 0.0, mg = 0.0, mb = 0.0;
+        int32_t ms = aim_4c_mol_ref_2e(use_ctx, density, me, outer_pop_tol, 1, &ex, &mc, &mg, &mb,
+                                       NULL, NULL, NULL, NULL, NULL, NULL);
+        if (ms != AIM_OK && ms != AIM_ERR_CONVERGE) {
+            nplan.status = -1;
+            (void)snprintf(nplan.reason, sizeof(nplan.reason), "masked_reference_failed");
+        } else if (k == 0) {
+            ref_ll = mc;
+        } else {
+            ref_ss = mc;
+        }
+    }
+    aim_4c_iqa_engine_free(&eng_ll);
+    aim_4c_iqa_engine_free(&eng_ss);
 
     const int32_t bk_topo_ok = bk_status == AIM_OK && bk_rep.n_unconverged_basins == 0;
 
@@ -3156,6 +3522,9 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
         bi->E_coulomb = bi->T_dirac + bi->V_ne_total + bi->V_nn_half + bi->V_ee_coulomb_total;
         bi->E_dcg     = bi->E_coulomb + bi->V_ee_gaunt_total;
         bi->E_dcb     = bi->E_coulomb + bi->V_ee_breit_total;
+        if (!have_ll) { bi->V_ee_coulomb_ll_hartree = NAN; bi->V_ee_coulomb_ll_xc = NAN; }
+        if (!have_ss) { bi->V_ee_coulomb_ss_hartree = NAN; bi->V_ee_coulomb_ss_xc = NAN; }
+        aim_4c_native_finish_atom(density, &nplan, bi);
     }
 
     memset(atoms_out, 0, (size_t)n_out * sizeof(aim_4c_atom_iqa));
@@ -3179,6 +3548,11 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
         atoms_out[a].E_dcg = vnn;
         atoms_out[a].E_dcb = vnn;
         atoms_out[a].lambda_loc = eng_need_aom ? 0.0 : NAN;
+        atoms_out[a].V_ee_coulomb_ll_hartree = have_ll ? 0.0 : NAN;
+        atoms_out[a].V_ee_coulomb_ll_xc = have_ll ? 0.0 : NAN;
+        atoms_out[a].V_ee_coulomb_ss_hartree = have_ss ? 0.0 : NAN;
+        atoms_out[a].V_ee_coulomb_ss_xc = have_ss ? 0.0 : NAN;
+        aim_4c_native_finish_atom(density, &nplan, &atoms_out[a]);
     }
     int32_t nna_pos = n_atoms;
     for (int32_t b = 0; b < n_basins; ++b) {
@@ -3196,6 +3570,10 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
                 basin_iqa[b].E_coulomb -= dvnn;
                 basin_iqa[b].E_dcg -= dvnn;
                 basin_iqa[b].E_dcb -= dvnn;
+                if (isfinite(basin_iqa[b].E_native)) {
+                    basin_iqa[b].E_native -= dvnn + basin_iqa[b].V_ss_model_half;
+                    basin_iqa[b].V_ss_model_half = 0.0;
+                }
             }
             basin_iqa[b].atom_index = -1;
             atoms_out[nna_pos] = basin_iqa[b];
@@ -3240,9 +3618,12 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
     double sum_N = 0.0, sum_T = 0.0, sum_Vne = 0.0, sum_Vnn = 0.0;
     double sum_Coul = 0.0, sum_Gaunt = 0.0, sum_Bret = 0.0, sum_Btot = 0.0;
     double sum_Ec = 0.0, sum_Edcg = 0.0, sum_Edcb = 0.0;
+    double sum_vee_native = 0.0, sum_E_native = 0.0;
     double sum_dip[3] = {0.0, 0.0, 0.0};
     for (int32_t b = 0; b < n_basins; ++b) {
         const aim_4c_atom_iqa *bi = &basin_iqa[b];
+        sum_vee_native += bi->V_ee_native;
+        sum_E_native   += bi->E_native;
         sum_N    += bi->N;
         sum_T    += bi->T_dirac;
         sum_Vne  += bi->V_ne_total;
@@ -3265,6 +3646,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
             sum_Ec   += vnn_a;
             sum_Edcg += vnn_a;
             sum_Edcb += vnn_a;
+            sum_E_native += atoms_out[a].E_native;
         }
     }
     free(nuc_has_basin);
@@ -3325,6 +3707,8 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
         report_out->closure_residual_V_ee_coulomb = res_Vee_c;
         report_out->closure_residual_V_ee_gaunt = res_Vee_g;
         report_out->closure_residual_V_ee_breit_retard = res_Vee_b;
+        aim_4c_native_finish_report(density, &nplan, ref_T, ref_Vne, ref_vee_c, ref_vee_g, ref_ll, ref_ss,
+                                    sum_vee_native, sum_E_native, report_out);
     }
 
     free(basin_iqa);
@@ -3332,6 +3716,8 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
     status = closure_ok ? AIM_OK : AIM_ERR_CONVERGE;
 
 cleanup_ctx:
+    aim_4c_iqa_engine_free(&eng_ll);
+    aim_4c_iqa_engine_free(&eng_ss);
     use_ctx->kinetic_eval = saved_kin;
     use_ctx->kinetic_user = saved_kin_user;
     use_ctx->kinetic_n_scratch = saved_kin_scratch;

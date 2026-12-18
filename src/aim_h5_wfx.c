@@ -984,6 +984,161 @@ static int aim_h5_rdm_write_archive(hid_t g_rdm, const char *wfx)
     return ok;
 }
 
+static void aim_h5_emit_real_list(aim_h5_sbuf *sb, const char *tag, size_t n, const double *arr);
+
+/* Host description of the native SCF operator and its energy manifest (CONVENTIONS.md 4.4, 4.8).
+ * Malformed records are not stored; the consumer then treats the operator as unknown. */
+static int aim_h5_store_native_operator(hid_t g_sys, const char *buf, const char *end)
+{
+    const char *close = NULL;
+    const char *v = aim_h5_find_tag_span(buf, end, "AIM Two-Electron Integral Classes", &close);
+    if (v) {
+        int32_t cls[4];
+        const char *q = v;
+        int ok = 1;
+        for (int k = 0; k < 4 && ok; ++k) {
+            char *e = NULL;
+            while (q < close && isspace((unsigned char)*q)) ++q;
+            long x = strtol(q, &e, 10);
+            ok = e != q && e <= close && (x == 0 || x == 1);
+            cls[k] = (int32_t)x;
+            q = e;
+        }
+        hsize_t d4[1] = {4};
+        if (ok && !aim_h5_h5_put_i32_arr(g_sys, "two_electron_integral_classes", 1, d4, cls)) return 0;
+    }
+    v = aim_h5_find_tag_span(buf, end, "AIM Small-Small Model", &close);
+    if (v) {
+        char model[32];
+        if (aim_h5_copy_trimmed_tag(buf, end, "AIM Small-Small Model", model, sizeof(model)) && model[0] &&
+            !aim_h5_h5_put_str_scalar(g_sys, "small_small_model", model)) return 0;
+    }
+    v = aim_h5_find_tag_span(buf, end, "AIM Small-Small Model Energy Hartree", &close);
+    if (v) {
+        char *e = NULL;
+        double x = strtod(v, &e);
+        if (e != v && e <= close && isfinite(x) &&
+            !aim_h5_h5_put_f64_scalar(g_sys, "small_small_model_energy_hartree", x)) return 0;
+    }
+    v = aim_h5_find_tag_span(buf, end, "AIM Small Component Atomic Charges", &close);
+    int32_t nn = 0;
+    if (v && aim_h5_block_ints_span(buf, end, "Number of Nuclei", 1, &nn) && nn > 0) {
+        double *qv = (double *)malloc((size_t)nn * sizeof(double));
+        if (!qv) return 0;
+        const char *q = v;
+        int ok = 1;
+        for (int32_t k = 0; k < nn && ok; ++k) {
+            char *e = NULL;
+            qv[k] = strtod(q, &e);
+            ok = e != q && e <= close && isfinite(qv[k]);
+            q = e;
+        }
+        hsize_t dn[1] = {(hsize_t)nn};
+        int wrote = !ok || aim_h5_h5_put_f64_arr(g_sys, "small_component_atomic_charges", 1, dn, qv);
+        free(qv);
+        if (!wrote) return 0;
+    }
+    v = aim_h5_find_tag_span(buf, end, "AIM Native Energy Terms", &close);
+    if (v) {
+        char state[32] = "", identity[256] = "";
+        char names[AIM_NATIVE_ENERGY_TERMS_MAX * 32];
+        double vals[AIM_NATIVE_ENERGY_TERMS_MAX];
+        size_t n = 0;
+        int ok = 1;
+        memset(names, 0, sizeof(names));
+        const char *p = v;
+        while (p < close && ok) {
+            while (p < close && isspace((unsigned char)*p)) ++p;
+            if (p >= close) break;
+            const char *le = memchr(p, '\n', (size_t)(close - p));
+            if (!le) le = close;
+            const char *k0 = p;
+            while (p < le && !isspace((unsigned char)*p)) ++p;
+            size_t klen = (size_t)(p - k0);
+            while (p < le && isspace((unsigned char)*p)) ++p;
+            size_t vlen = (size_t)(le - p);
+            while (vlen > 0 && isspace((unsigned char)p[vlen - 1])) --vlen;
+            if (klen == 5 && strncmp(k0, "STATE", 5) == 0) {
+                (void)snprintf(state, sizeof(state), "%.*s", (int)(vlen < 31 ? vlen : 31), p);
+            } else if (klen == 8 && strncmp(k0, "IDENTITY", 8) == 0) {
+                (void)snprintf(identity, sizeof(identity), "%.*s", (int)(vlen < 255 ? vlen : 255), p);
+            } else {
+                char *e = NULL;
+                double x = strtod(p, &e);
+                ok = klen > 0 && klen < 32 && n < AIM_NATIVE_ENERGY_TERMS_MAX && e != p && isfinite(x);
+                if (ok) { memcpy(names + n * 32u, k0, klen); vals[n++] = x; }
+            }
+            p = le;
+        }
+        if (ok && n > 0) {
+            hid_t g = aim_h5_h5_ensure_group(g_sys, "native_energy_terms");
+            hsize_t dn[1] = {(hsize_t)n};
+            int w = g >= 0 && aim_h5_h5_put_str_scalar(g, "state", state) &&
+                    aim_h5_h5_put_str_scalar(g, "identity", identity) &&
+                    aim_h5_h5_put_str_arr(g, "names", n, 32u, names) &&
+                    aim_h5_h5_put_f64_arr(g, "values_hartree", 1, dn, vals);
+            if (g >= 0) H5Gclose(g);
+            if (!w) return 0;
+        }
+    }
+    return 1;
+}
+
+/* Top-level <AIM Native Energy Terms> from /system/native_energy_terms. */
+static int aim_h5_emit_native_terms(hid_t g_sys, aim_h5_sbuf *sb)
+{
+    if (!aim_h5_h5_link_exists(g_sys, "native_energy_terms/values_hartree")) return 1;
+    size_t nv = 0, nn = 0, stride = 0;
+    double *vals = aim_h5_h5_read_f64_all(g_sys, "native_energy_terms/values_hartree", NULL, NULL, &nv);
+    char *names = aim_h5_h5_read_str_arr(g_sys, "native_energy_terms/names", &nn, &stride);
+    int ok = vals && names && nn == nv && stride > 0;
+    if (ok) {
+        char state[32] = "", identity[256] = "";
+        (void)aim_h5_h5_get_str_scalar(g_sys, "native_energy_terms/state", state, sizeof(state));
+        (void)aim_h5_h5_get_str_scalar(g_sys, "native_energy_terms/identity", identity, sizeof(identity));
+        aim_h5_sbuf_printf(sb, "<AIM Native Energy Terms>\n");
+        if (state[0]) aim_h5_sbuf_printf(sb, " STATE %s\n", state);
+        if (identity[0]) aim_h5_sbuf_printf(sb, " IDENTITY %s\n", identity);
+        for (size_t k = 0; k < nv; ++k) {
+            size_t len = strnlen(names + k * stride, stride);
+            while (len > 0 && names[k * stride + len - 1] == ' ') --len;
+            aim_h5_sbuf_printf(sb, " %.*s %.17e\n", (int)len, names + k * stride, vals[k]);
+        }
+        aim_h5_sbuf_printf(sb, "</AIM Native Energy Terms>\n");
+    }
+    free(vals); free(names);
+    return ok;
+}
+
+/* Operator record inside <Relativistic 4c and X2C Spinor Blocks>. */
+static int aim_h5_emit_native_operator(hid_t g_sys, int32_t n_atoms, aim_h5_sbuf *sb)
+{
+    if (aim_h5_h5_link_exists(g_sys, "two_electron_integral_classes")) {
+        size_t n = 0;
+        int64_t *cls = aim_h5_h5_read_i64_all(g_sys, "two_electron_integral_classes", NULL, NULL, &n);
+        if (cls && n == 4u) {
+            aim_h5_sbuf_printf(sb, "<AIM Two-Electron Integral Classes>\n %lld %lld %lld %lld\n</AIM Two-Electron Integral Classes>\n",
+                               (long long)cls[0], (long long)cls[1], (long long)cls[2], (long long)cls[3]);
+        }
+        free(cls);
+    }
+    char model[32] = "";
+    if (aim_h5_h5_get_str_scalar(g_sys, "small_small_model", model, sizeof(model)) && model[0]) {
+        aim_h5_sbuf_printf(sb, "<AIM Small-Small Model>\n %s\n</AIM Small-Small Model>\n", model);
+    }
+    double e = NAN;
+    if (aim_h5_h5_link_exists(g_sys, "small_small_model_energy_hartree") &&
+        aim_h5_h5_get_f64_scalar(g_sys, "small_small_model_energy_hartree", &e) && isfinite(e)) {
+        aim_h5_sbuf_printf(sb, "<AIM Small-Small Model Energy Hartree>\n %.17e\n</AIM Small-Small Model Energy Hartree>\n", e);
+    }
+    size_t nq = 0;
+    double *q = aim_h5_h5_link_exists(g_sys, "small_component_atomic_charges")
+                    ? aim_h5_h5_read_f64_all(g_sys, "small_component_atomic_charges", NULL, NULL, &nq) : NULL;
+    if (q && nq == (size_t)n_atoms) aim_h5_emit_real_list(sb, "AIM Small Component Atomic Charges", nq, q);
+    free(q);
+    return 1;
+}
+
 static int aim_h5_store_xc_functional(hid_t g_sys, const char *buf, const char *end)
 {
     const char *close = NULL;
@@ -1534,6 +1689,7 @@ static int aim_h5_write_four_component(
             ok = aim_h5_h5_put_i32_scalar(g_sys, "n_perturbations", npert);
         }
         if (ok) ok = aim_h5_store_xc_functional(g_sys, buf, end);
+        if (ok) ok = aim_h5_store_native_operator(g_sys, buf, end);
         if (ok && ham[0]) ok = aim_h5_h5_put_str_scalar(g_sys, "relativistic_hamiltonian", ham);
         if (ok && ksm[0]) ok = aim_h5_h5_put_str_scalar(g_sys, "kramers_symmetry_mode", ksm);
         if (ok && pga_ver[0]) ok = aim_h5_h5_put_str_scalar(g_sys, "pga_extended_wfx_version", pga_ver);
@@ -2113,6 +2269,7 @@ static int aim_h5_write_scalar_or_wide(
              aim_h5_h5_put_i32_scalar(g_sys, "pair_density_unavailable", file_has_pair_unavail ? 1 : 0) &&
              aim_h5_h5_put_i32_scalar(g_sys, "no_exchange", file_has_no_exch ? 1 : 0);
         if (ok && has_nuclei) ok = aim_h5_store_xc_functional(g_sys, buf, end);
+        if (ok && has_nuclei) ok = aim_h5_store_native_operator(g_sys, buf, end);
         if (ok && has_file_xc_tier) {
             ok = aim_h5_h5_put_i32_scalar(g_sys, "xc_tier", file_xc_tier);
         }
@@ -2858,6 +3015,9 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
     char energy_operator[32] = {0};
     int metadata_ok = 1;
     int32_t ap_ncent = 0, ap_lmax = 0, ap_nlm = 0, ap_nang = 0, ap_tnod = 0;
+    int32_t native_status = 0, has_native = 0;
+    char native_op[48] = {0}, basin_op[16] = {0};
+    double native_sum = NAN, native_ref = NAN, native_host = NAN;
 
     aim_h5_io_lock();
     H5E_auto2_t old_func = NULL; void *old_client = NULL;
@@ -2879,6 +3039,15 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
         if (aim_h5_h5_link_exists(g_aim, spinor_path))
             metadata_ok = metadata_ok && aim_h5_h5_get_i32_scalar(g_aim, spinor_path, &spinor_basins) &&
                           (spinor_basins == 0 || spinor_basins == 1);
+        if (aim_h5_h5_link_exists(g_aim, "iqa/4c_native_status") &&
+            aim_h5_h5_get_i32_scalar(g_aim, "iqa/4c_native_status", &native_status)) {
+            has_native = 1;
+            (void)aim_h5_h5_get_str_scalar(g_aim, "iqa/4c_native_operator", native_op, sizeof(native_op));
+            (void)aim_h5_h5_get_str_scalar(g_aim, "iqa/4c_basin_energy_operator", basin_op, sizeof(basin_op));
+            (void)aim_h5_h5_get_f64_scalar(g_aim, "iqa/4c_sum_E_native", &native_sum);
+            (void)aim_h5_h5_get_f64_scalar(g_aim, "iqa/4c_ref_E_native", &native_ref);
+            (void)aim_h5_h5_get_f64_scalar(g_aim, "iqa/4c_native_minus_host", &native_host);
+        }
         hid_t gtop = aim_h5_h5_group_open_opt(g_aim, "topology");
         if (gtop >= 0) {
             has_top = 1;
@@ -2960,6 +3129,18 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
     if (has_bas && spinor_basins >= 0) aim_h5_sbuf_printf(sb, "spinor_basins %d\n", (int)spinor_basins);
     if (has_iqa && is_4c_iqa && energy_operator[0])
         aim_h5_sbuf_printf(sb, "4c_energy_operator %s\n", energy_operator);
+    if (has_iqa && is_4c_iqa && has_native) {
+        aim_h5_sbuf_printf(sb, "4c_native_status %d\n", (int)native_status);
+        if (native_op[0]) aim_h5_sbuf_printf(sb, "4c_native_operator %s\n", native_op);
+        if (basin_op[0]) aim_h5_sbuf_printf(sb, "4c_basin_energy_operator %s\n", basin_op);
+        aim_h5_sbuf_printf(sb, "4c_sum_E_native");
+        aim_h5_emit_f64_tok(sb, native_sum);
+        aim_h5_sbuf_printf(sb, "\n4c_ref_E_native");
+        aim_h5_emit_f64_tok(sb, native_ref);
+        aim_h5_sbuf_printf(sb, "\n4c_native_minus_host");
+        aim_h5_emit_f64_tok(sb, native_host);
+        aim_h5_sbuf_printf(sb, "\n");
+    }
     aim_h5_sbuf_printf(sb, "</AIM Results Summary>\n");
 
     if (has_top) {
@@ -3599,6 +3780,9 @@ static int32_t aim_h5_parse_wfx_result_sections(
         char energy_operator[64] = {0};
         int32_t spinor_basins = -1;
         double wall_s = NAN;
+        int32_t sum_native_status = 0, sum_has_native = 0;
+        char sum_native_op[64] = {0}, sum_basin_op[64] = {0};
+        double sum_native_e = NAN, sum_native_ref = NAN, sum_native_host = NAN;
         const char *p = sum_span;
         char kbuf[64], vbuf[64];
         while (aim_h5_read_token_cur(&p, c_end, kbuf, sizeof(kbuf))) {
@@ -3618,9 +3802,27 @@ static int32_t aim_h5_parse_wfx_result_sections(
                 if (!parsed_has_iqa || !iqa_span || energy_operator[0] || !aim_h5_4c_operator_flag(vbuf))
                     return AIM_ERR_PARSE;
                 memcpy(energy_operator, vbuf, strlen(vbuf) + 1);
+            } else if (strcmp(kbuf, "4c_native_status") == 0) {
+                char *e = NULL;
+                long v = strtol(vbuf, &e, 10);
+                if (e == vbuf || *e || v < -1 || v > 1) return AIM_ERR_PARSE;
+                sum_native_status = (int32_t)v;
+                sum_has_native = 1;
+            } else if (strcmp(kbuf, "4c_native_operator") == 0) {
+                (void)snprintf(sum_native_op, sizeof(sum_native_op), "%s", vbuf);
+            } else if (strcmp(kbuf, "4c_basin_energy_operator") == 0) {
+                (void)snprintf(sum_basin_op, sizeof(sum_basin_op), "%s", vbuf);
+            } else if (strcmp(kbuf, "4c_sum_E_native") == 0 || strcmp(kbuf, "4c_ref_E_native") == 0 ||
+                       strcmp(kbuf, "4c_native_minus_host") == 0) {
+                double x = NAN;
+                const char *vp = vbuf;
+                (void)aim_h5_read_reals_allow_nan_cur(&vp, vbuf + strlen(vbuf), 1, &x);
+                if (kbuf[3] == 's') sum_native_e = x;
+                else if (kbuf[3] == 'r') sum_native_ref = x;
+                else sum_native_host = x;
             }
         }
-        if (st_tok[0] || ver_tok[0] || isfinite(wall_s) || spinor_basins >= 0 || energy_operator[0]) {
+        if (st_tok[0] || ver_tok[0] || isfinite(wall_s) || spinor_basins >= 0 || energy_operator[0] || sum_has_native) {
             aim_h5_io_lock();
             H5E_auto2_t old_func = NULL; void *old_client = NULL;
             aim_h5_silence_h5_errors_begin(&old_func, &old_client);
@@ -3645,6 +3847,17 @@ static int32_t aim_h5_parse_wfx_result_sections(
                 if (st_tok[0]) (void)aim_h5_h5_replace_str_scalar(g_aim, "status", st_tok);
                 if (ver_tok[0]) (void)aim_h5_h5_replace_str_scalar(g_aim, "engine_version", ver_tok);
                 if (isfinite(wall_s)) (void)aim_h5_h5_replace_f64_scalar(g_aim, "wall_time_sec", wall_s);
+                if (sum_has_native) {
+                    hid_t giqa = aim_h5_h5_ensure_group(g_aim, "iqa");
+                    if (giqa < 0 ||
+                        !aim_h5_h5_replace_i32_scalar(giqa, "4c_native_status", sum_native_status) ||
+                        !aim_h5_h5_replace_str_scalar(giqa, "4c_native_operator", sum_native_op) ||
+                        !aim_h5_h5_replace_str_scalar(giqa, "4c_basin_energy_operator", sum_basin_op) ||
+                        !aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_E_native", sum_native_e) ||
+                        !aim_h5_h5_replace_f64_scalar(giqa, "4c_ref_E_native", sum_native_ref) ||
+                        !aim_h5_h5_replace_f64_scalar(giqa, "4c_native_minus_host", sum_native_host)) orc = AIM_ERR_IO;
+                    if (giqa >= 0) H5Gclose(giqa);
+                }
             }
             aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
             aim_h5_silence_h5_errors_end(old_func, old_client);
@@ -4626,6 +4839,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
         double tmp_r = 0.0;
         int32_t tmp_i = 0;
         if (!aim_h5_emit_xc_functional(g_sys, &sb)) ok = 0;
+        if (!aim_h5_emit_native_terms(g_sys, &sb)) ok = 0;
         if (!is_spinor && aim_h5_h5_link_exists(g_sys, "c_au")) {
             aim_h5_sbuf_printf(&sb, "<Speed of Light au>\n %.17e\n</Speed of Light au>\n", c_au);
         }
@@ -4778,6 +4992,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
         if (aim_wfx_hamiltonian_c_light(metadata, &c_au) != AIM_OK) ok = 0;
         aim_wfx_hamiltonian(metadata, label, sizeof(label));
         aim_h5_sbuf_printf(&sb, "<Relativistic Hamiltonian>\n %s %.17e\n</Relativistic Hamiltonian>\n", label, c_au);
+        if (g_sys >= 0) (void)aim_h5_emit_native_operator(g_sys, n_atoms, &sb);
         if (g_geom >= 0) {
             char nmod[64] = {0};
             if (aim_h5_h5_get_str_scalar(g_geom, "nuclear_charge_model", nmod, sizeof(nmod))) {

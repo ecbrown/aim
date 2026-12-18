@@ -218,6 +218,97 @@ int32_t aim_h5_read_4c_energy_operator(const char *h5_path, uint32_t *operator_o
     return rc;
 }
 
+static double *aim_h5_read_f64_flat(hid_t loc, const char *name, size_t *n_out)
+{
+    int rank = 0;
+    hsize_t dims[8];
+    return aim_h5_h5_read_f64_all(loc, name, &rank, dims, n_out);
+}
+
+int32_t aim_h5_read_4c_native(const char *h5_path, aim_h5_4c_native_record *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    out->host_total = NAN; out->sum_E_native = NAN; out->ref_E_native = NAN; out->native_minus_host = NAN;
+    for (int k = 0; k < 4; ++k) { out->term_aim[k] = NAN; out->term_host[k] = NAN; }
+    out->state_matches = -1;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1;
+    int close_mol = 0;
+    int32_t rc = AIM_ERR_IO;
+    hid_t group = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    if (group >= 0) {
+        rc = AIM_ERR_UNSUPPORTED;
+        if (aim_h5_h5_link_exists(group, "iqa/4c_native_status")) {
+            rc = aim_h5_h5_get_i32_scalar(group, "iqa/4c_native_status", &out->status) ? AIM_OK : AIM_ERR_PARSE;
+            (void)aim_h5_h5_get_str_scalar(group, "iqa/4c_native_operator", out->op, sizeof(out->op));
+            (void)aim_h5_h5_get_str_scalar(group, "iqa/4c_native_reason", out->reason, sizeof(out->reason));
+            (void)aim_h5_h5_get_str_scalar(group, "iqa/4c_native_unevaluated", out->unevaluated, sizeof(out->unevaluated));
+            (void)aim_h5_h5_get_f64_scalar(group, "iqa/4c_host_native_total", &out->host_total);
+            (void)aim_h5_h5_get_f64_scalar(group, "iqa/4c_sum_E_native", &out->sum_E_native);
+            (void)aim_h5_h5_get_f64_scalar(group, "iqa/4c_ref_E_native", &out->ref_E_native);
+            (void)aim_h5_h5_get_f64_scalar(group, "iqa/4c_native_minus_host", &out->native_minus_host);
+            (void)aim_h5_h5_get_i32_scalar(group, "iqa/4c_native_state_matches", &out->state_matches);
+            size_t nv = 0;
+            double *ta = aim_h5_h5_link_exists(group, "iqa/4c_native_term_aim")
+                             ? aim_h5_read_f64_flat(group, "iqa/4c_native_term_aim", &nv) : NULL;
+            if (ta && nv == 4u) memcpy(out->term_aim, ta, sizeof(out->term_aim));
+            free(ta);
+            double *th = aim_h5_h5_link_exists(group, "iqa/4c_native_term_host")
+                             ? aim_h5_read_f64_flat(group, "iqa/4c_native_term_host", &nv) : NULL;
+            if (th && nv == 4u) memcpy(out->term_host, th, sizeof(out->term_host));
+            free(th);
+        }
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, group);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
+int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_terms *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1;
+    int close_mol = 0;
+    int32_t rc = AIM_ERR_IO;
+    hid_t group = aim_h5_open_mol_subgroup_ro_locked(h5_path, "system", &fid, &mol, &close_mol, &rc);
+    if (group >= 0) {
+        rc = AIM_ERR_UNSUPPORTED;
+        if (aim_h5_h5_link_exists(group, "native_energy_terms/values_hartree")) {
+            size_t nv = 0, nn = 0, stride = 0;
+            double *vals = aim_h5_read_f64_flat(group, "native_energy_terms/values_hartree", &nv);
+            char *names = aim_h5_h5_read_str_arr(group, "native_energy_terms/names", &nn, &stride);
+            if (vals && names && nn == nv && nv <= AIM_NATIVE_ENERGY_TERMS_MAX && stride > 0) {
+                out->n_terms = (int32_t)nv;
+                for (size_t k = 0; k < nv; ++k) {
+                    size_t len = strnlen(names + k * stride, stride);
+                    while (len > 0 && names[k * stride + len - 1] == ' ') --len;
+                    if (len >= sizeof(out->names[0])) len = sizeof(out->names[0]) - 1;
+                    memcpy(out->names[k], names + k * stride, len);
+                    out->names[k][len] = '\0';
+                    out->values[k] = vals[k];
+                }
+                (void)aim_h5_h5_get_str_scalar(group, "native_energy_terms/state", out->state, sizeof(out->state));
+                rc = AIM_OK;
+            } else {
+                rc = AIM_ERR_PARSE;
+            }
+            free(vals); free(names);
+        }
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, group);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
 int32_t aim_h5_read_int1e_matrix(
     const char *h5_path, const char *matrix_name,
     int32_t *n_comp_out, int32_t *n_row_out, int32_t *n_col_out, size_t capacity, double *out)
@@ -2659,6 +2750,96 @@ static int32_t aim_h5_write_4c_extra_iqa(
     aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
+    return rc;
+}
+
+/* Native host operator datasets under /aim/iqa (CONVENTIONS.md 4.8). Rows follow the 4c IQA rows;
+ * 4c_V_ss_model_pairs holds the full host small-small model pair terms q_A q_B / R_AB between
+ * nuclear rows (zero for non-nuclear rows and on the diagonal); each row's 4c_V_ss_model_half is
+ * half of its row sum. Quantities are NAN when the native operator was not evaluated. */
+static int32_t aim_h5_write_4c_native_iqa(
+    const char *h5_path, int32_t nat, const aim_4c_atom_iqa *a4c, const aim_4c_iqa_report *r,
+    const aim_wfx_4c_density *d)
+{
+    if (!h5_path || nat <= 0 || !a4c || !r || !d) return AIM_ERR_ARG;
+    const size_t n = (size_t)nat;
+    double *buf = (double *)malloc(8u * n * sizeof(double));
+    double *pairs = (double *)calloc(n * n, sizeof(double));
+    if (!buf || !pairs) { free(buf); free(pairs); return AIM_ERR_NOMEM; }
+    double *llh = buf, *llx = buf + n, *ssh = buf + 2u * n, *ssx = buf + 3u * n;
+    double *ls = buf + 4u * n, *vn = buf + 5u * n, *vs = buf + 6u * n, *en = buf + 7u * n;
+    for (size_t i = 0; i < n; ++i) {
+        llh[i] = a4c[i].V_ee_coulomb_ll_hartree; llx[i] = a4c[i].V_ee_coulomb_ll_xc;
+        ssh[i] = a4c[i].V_ee_coulomb_ss_hartree; ssx[i] = a4c[i].V_ee_coulomb_ss_xc;
+        ls[i] = a4c[i].V_ee_coulomb_ls_total; vn[i] = a4c[i].V_ee_native;
+        vs[i] = a4c[i].V_ss_model_half; en[i] = a4c[i].E_native;
+    }
+    const int have_model = r->native_status == 1 && d->native_sc_charges &&
+                           strcmp(r->native_ss_model, "LVCORR_TABULATED") == 0;
+    for (size_t i = 0; i < n; ++i) {
+        for (size_t j = 0; j < n; ++j) {
+            int32_t a = a4c[i].atom_index, b = a4c[j].atom_index;
+            if (!have_model) { pairs[i * n + j] = r->native_status == 1 ? 0.0 : NAN; continue; }
+            if (i == j || a < 0 || b < 0 || a >= d->n_atoms || b >= d->n_atoms) continue;
+            const double *ra = &d->atom_xyz[3 * a], *rb = &d->atom_xyz[3 * b];
+            double dx = ra[0] - rb[0], dy = ra[1] - rb[1], dz = ra[2] - rb[2];
+            double rr = sqrt(dx * dx + dy * dy + dz * dz);
+            if (rr > 0.0) pairs[i * n + j] = d->native_sc_charges[a] * d->native_sc_charges[b] / rr;
+        }
+    }
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1, g_aim = -1; int close_mol = 0; int32_t rc = AIM_OK;
+    g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    if (g_aim >= 0) {
+        hid_t giqa = aim_h5_h5_group_open_opt(g_aim, "iqa");
+        if (giqa < 0) rc = AIM_ERR_IO;
+        else {
+            hsize_t d1[1] = {(hsize_t)n}, d2[2] = {(hsize_t)n, (hsize_t)n}, d4[1] = {4};
+            int32_t cls[4];
+            memcpy(cls, r->native_classes, sizeof(cls));
+            int ok = aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_coulomb_ll_hartree", 1, d1, llh) &&
+                     aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_coulomb_ll_xc", 1, d1, llx) &&
+                     aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_coulomb_ss_hartree", 1, d1, ssh) &&
+                     aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_coulomb_ss_xc", 1, d1, ssx) &&
+                     aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_coulomb_ls_total", 1, d1, ls) &&
+                     aim_h5_h5_replace_f64_arr(giqa, "4c_V_ee_native", 1, d1, vn) &&
+                     aim_h5_h5_replace_f64_arr(giqa, "4c_V_ss_model_half", 1, d1, vs) &&
+                     aim_h5_h5_replace_f64_arr(giqa, "4c_E_native", 1, d1, en) &&
+                     aim_h5_h5_replace_f64_arr(giqa, "4c_V_ss_model_pairs", 2, d2, pairs) &&
+                     aim_h5_h5_replace_i32_scalar(giqa, "4c_native_status", r->native_status) &&
+                     aim_h5_h5_replace_str_scalar(giqa, "4c_native_reason", r->native_reason) &&
+                     aim_h5_h5_replace_str_scalar(giqa, "4c_native_operator", r->native_operator) &&
+                     aim_h5_h5_replace_i32_arr(giqa, "4c_native_classes", 1, d4, cls) &&
+                     aim_h5_h5_replace_str_scalar(giqa, "4c_native_ss_model", r->native_ss_model) &&
+                     aim_h5_h5_replace_str_scalar(giqa, "4c_V_ss_model_label",
+                                                  have_model ? "model-derived: host tabulated small-component charges" : "") &&
+                     aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_V_ee_native", r->sum_V_ee_native) &&
+                     aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_V_ss_model", r->sum_V_ss_model) &&
+                     aim_h5_h5_replace_f64_scalar(giqa, "4c_sum_E_native", r->sum_E_native) &&
+                     aim_h5_h5_replace_f64_scalar(giqa, "4c_ref_V_ee_coulomb_ll", r->ref_V_ee_coulomb_ll) &&
+                     aim_h5_h5_replace_f64_scalar(giqa, "4c_ref_V_ee_coulomb_ss", r->ref_V_ee_coulomb_ss) &&
+                     aim_h5_h5_replace_f64_scalar(giqa, "4c_ref_V_ee_native", r->ref_V_ee_native) &&
+                     aim_h5_h5_replace_f64_scalar(giqa, "4c_ref_E_native", r->ref_E_native) &&
+                     aim_h5_h5_replace_f64_scalar(giqa, "4c_closure_residual_E_native", r->closure_residual_E_native) &&
+                     aim_h5_h5_replace_f64_scalar(giqa, "4c_host_ss_model_energy", r->host_ss_model_energy) &&
+                     aim_h5_h5_replace_f64_scalar(giqa, "4c_host_native_total", r->host_native_total) &&
+                     aim_h5_h5_replace_f64_scalar(giqa, "4c_native_minus_host", r->native_minus_host) &&
+                     aim_h5_h5_replace_str_scalar(giqa, "4c_basin_energy_operator",
+                                                  r->native_status == 1 ? "NATIVE" : "FULL") &&
+                     aim_h5_h5_replace_f64_arr(giqa, "4c_native_term_aim", 1, d4, r->native_term_aim) &&
+                     aim_h5_h5_replace_f64_arr(giqa, "4c_native_term_host", 1, d4, r->native_term_host) &&
+                     aim_h5_h5_replace_i32_scalar(giqa, "4c_native_state_matches", r->native_state_matches) &&
+                     aim_h5_h5_replace_str_scalar(giqa, "4c_native_unevaluated", r->native_unevaluated);
+            if (!ok) rc = AIM_ERR_IO;
+            H5Gclose(giqa);
+        }
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    free(buf); free(pairs);
     return rc;
 }
 
@@ -5452,6 +5633,8 @@ static int32_t aim_h5_run_project_4c(
                 double energy = a4c[a].E_coulomb;
                 if (source_op == AIM_4C_IQA_GAUNT) energy = a4c[a].E_dcg;
                 if (source_op == AIM_4C_IQA_BREIT) energy = a4c[a].E_dcb;
+                /* The primary basin energy partitions the operator the host SCF used. */
+                if (rep4c.native_status == 1) energy = a4c[a].E_native;
                 atoms[a].V_IQA = energy - a4c[a].T_dirac;
                 atoms[a].reserved_energy = NAN;
                 atoms[a].E_IQA = energy;
@@ -5475,6 +5658,7 @@ static int32_t aim_h5_run_project_4c(
                                                 source_op == AIM_4C_IQA_GAUNT ? "4C-DCG" : "4C-DCB";
                     rc = aim_h5_write_4c_extra_iqa(h5_path, n_out, delta_ab, &rep4c, operator_name);
                 }
+                if (rc == AIM_OK) rc = aim_h5_write_4c_native_iqa(h5_path, n_out, a4c, &rep4c, d4);
             }
             free(e_intra);
         } else if (rc_bas == AIM_ERR_UNSUPPORTED && compute_iqa == AIM_H5_IQA_AUTO) {

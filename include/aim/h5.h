@@ -216,6 +216,35 @@ AIM_API int32_t aim_h5_read_basin_errors_present(const char *h5_path, int32_t *p
  * Returns exactly one of AIM_4C_IQA_COULOMB, AIM_4C_IQA_GAUNT, AIM_4C_IQA_BREIT.
  * AIM_ERR_UNSUPPORTED indicates that no operator was recorded. */
 AIM_API int32_t aim_h5_read_4c_energy_operator(const char *h5_path, uint32_t *operator_out);
+/* Native host operator record of a 4c IQA project (/aim/iqa/4c_native_*, 4c_*_E_native). status 1:
+ * AIM evaluated the operator the host SCF used; 0: the host gave no operator description; -1: its
+ * model cannot be reproduced (reason names the cause). term_* follow aim_4c_iqa_report.native_term_*.
+ * AIM_ERR_UNSUPPORTED when the project has no native record. */
+typedef struct aim_h5_4c_native_record {
+    int32_t status;
+    char    op[48];
+    char    reason[64];
+    double  host_total;
+    double  sum_E_native;
+    double  ref_E_native;
+    double  native_minus_host;
+    double  term_aim[4];
+    double  term_host[4];
+    int32_t state_matches;
+    char    unevaluated[96];
+} aim_h5_4c_native_record;
+AIM_API int32_t aim_h5_read_4c_native(const char *h5_path, aim_h5_4c_native_record *out);
+
+/* Host energy manifest (/system/native_energy_terms, AIM-WFX-3.0 <AIM Native Energy Terms>):
+ * the host's complete decomposition of its total energy for the named state. */
+#define AIM_NATIVE_ENERGY_TERMS_MAX 32
+typedef struct aim_native_energy_terms {
+    int32_t n_terms;
+    char    state[32];
+    char    names[AIM_NATIVE_ENERGY_TERMS_MAX][32];
+    double  values[AIM_NATIVE_ENERGY_TERMS_MAX];
+} aim_native_energy_terms;
+AIM_API int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_terms *out);
 
 AIM_API int32_t aim_h5_write_iqa(
     const char *h5_path,

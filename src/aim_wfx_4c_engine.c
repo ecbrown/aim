@@ -135,6 +135,13 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
     }
     eng->d = d;
     eng->flags = flags;
+    eng->comp_keep = 3u;
+    if (flags & (AIM_4C_IQA_INT_KEEP_L | AIM_4C_IQA_INT_KEEP_S)) {
+        /* A component mask is defined for the Coulomb operator only. */
+        if ((flags & (AIM_4C_IQA_GAUNT | AIM_4C_IQA_BREIT)) ||
+            ((flags & AIM_4C_IQA_INT_KEEP_L) && (flags & AIM_4C_IQA_INT_KEEP_S))) return AIM_ERR_ARG;
+        eng->comp_keep = (flags & AIM_4C_IQA_INT_KEEP_L) ? 1u : 2u;
+    }
     eng->need_coul = (flags & AIM_4C_IQA_COULOMB) != 0u;
     eng->need_breit = (flags & AIM_4C_IQA_BREIT) != 0u;
     eng->need_gaunt = ((flags & AIM_4C_IQA_GAUNT) != 0u) || eng->need_breit;
@@ -157,7 +164,8 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
         eng->sh_act_off[sh] = n_act_prims;
         size_t sb = d->shell_off[sh], se = d->shell_off[sh + 1];
         for (size_t mu = sb; mu < se; ++mu) {
-            if (d->nz_c_off[2u * mu] < d->nz_c_off[2u * mu + 2u]) {
+            const uint32_t comp_bit = (d->prim_comp_base && d->prim_comp_base[mu]) ? 2u : 1u;
+            if ((eng->comp_keep & comp_bit) && d->nz_c_off[2u * mu] < d->nz_c_off[2u * mu + 2u]) {
                 eng->prim_act_id[mu] = n_act_prims++;
             } else {
                 eng->prim_act_id[mu] = -1;
@@ -230,7 +238,8 @@ AIM_INTERNAL int32_t aim_4c_iqa_engine_build(
         int32_t nk_prims = 0;
         for (int32_t mu = 0; mu < n_prims; ++mu) {
             int k2_hit = 0;
-            for (int32_t sp = 0; sp < 2 && !k2_hit; ++sp) {
+            const uint32_t comp_bit_k2 = (d->prim_comp_base && d->prim_comp_base[mu]) ? 2u : 1u;
+            for (int32_t sp = 0; sp < 2 && !k2_hit && (eng->comp_keep & comp_bit_k2); ++sp) {
                 size_t ch = (size_t)mu * 2u + (size_t)sp;
                 for (size_t m = d->nz_c_off[ch]; m < d->nz_c_off[ch + 1u]; ++m) {
                     if (ai_to_k2[d->nz_c_ai[m]] >= 0) { k2_hit = 1; break; }
@@ -1145,6 +1154,28 @@ AIM_INTERNAL void aim_4c_iqa_worker(aim_int begin, aim_int end, int32_t tid, voi
         if (w_in == 0.0) continue;
 
         if (aim_wfx_4c_eval_amplitudes(d, pt, psi_re, psi_im, NULL) != AIM_OK) continue;
+        double rho_full = 0.0;
+        if (eng->comp_keep != 3u && w->q_override) {
+            /* Compressed points carry q = integral of the full density over their cell, so the
+             * volume weight q / rho uses the unmasked density. */
+            for (size_t k = 0; k < d->n_nz; ++k) {
+                int32_t p = d->nz_ai_p[k], s2 = d->nz_ai_q[k];
+                const double *pr = psi_re + (size_t)p * 4u, *pi = psi_im + (size_t)p * 4u;
+                const double *qr = psi_re + (size_t)s2 * 4u, *qi = psi_im + (size_t)s2 * 4u;
+                for (int32_t c = 0; c < 4; ++c) {
+                    rho_full += d->nz_re[k] * (pr[c] * qr[c] + pi[c] * qi[c]) -
+                                d->nz_im[k] * (pr[c] * qi[c] - pi[c] * qr[c]);
+                }
+            }
+        }
+        if (eng->comp_keep != 3u) {
+            /* Amplitude slots per spinor: large alpha, large beta, small alpha, small beta. */
+            const size_t c0 = (eng->comp_keep == 1u) ? 2u : 0u;
+            for (size_t p = 0; p < (size_t)n_act; ++p) {
+                psi_re[p * 4u + c0] = 0.0; psi_re[p * 4u + c0 + 1u] = 0.0;
+                psi_im[p * 4u + c0] = 0.0; psi_im[p * 4u + c0 + 1u] = 0.0;
+            }
+        }
         int any_psi_nz = 0;
         for (size_t p = 0; p < (size_t)n_act * 4u; ++p) {
             if (psi_re[p] != 0.0 || psi_im[p] != 0.0) { any_psi_nz = 1; break; }
@@ -1189,8 +1220,9 @@ AIM_INTERNAL void aim_4c_iqa_worker(aim_int begin, aim_int end, int32_t tid, voi
             }
         }
 
-        if (w->q_override && rho1 <= 0.0) continue;
-        const double w1 = w->q_override ? (w_in / rho1) : w_in;
+        const double rho_w = (eng->comp_keep != 3u && w->q_override) ? rho_full : rho1;
+        if (w->q_override && rho_w <= 0.0) continue;
+        const double w1 = w->q_override ? (w_in / rho_w) : w_in;
         if (w1 == 0.0) continue;
 
         if (w->pass_mode != 2) {

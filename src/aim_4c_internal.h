@@ -15,6 +15,15 @@
 #define AIM_4C_IQA_SC_MAXL    12
 #define AIM_4C_IQA_SC_NMONO   455 /* aim_tuv_idx(12 + 1, 0, 0) */
 
+/* Internal engine flags selecting one spinor component class for the Coulomb operator.
+ * The Dirac-Coulomb interaction is diagonal in components (psi^dagger psi = L^dagger L +
+ * S^dagger S), so an engine that keeps only large (or only small) primitives and zeroes the
+ * other component of every amplitude evaluates exactly the (LL|LL) (or (SS|SS)) integral class,
+ * Hartree and exchange-correlation alike; (LL|SS) is the full operator minus both. Gaunt and
+ * Breit couple L and S and are not defined under a mask. */
+#define AIM_4C_IQA_INT_KEEP_L (1u << 16)
+#define AIM_4C_IQA_INT_KEEP_S (1u << 17)
+
 /* Flat per-thread leaf sample accumulator filled by BK sample_sink. */
 typedef struct aim_4c_iqa_bucket {
     double *xyz;
@@ -100,6 +109,7 @@ typedef struct aim_4c_k2_nz {
 typedef struct aim_4c_iqa_engine {
     const aim_wfx_4c_density *d;
     uint32_t flags;
+    uint32_t comp_keep;   /* bit 0 keeps large, bit 1 keeps small primitives (3 = all) */
     int32_t need_coul;
     int32_t need_gaunt;
     int32_t need_breit;

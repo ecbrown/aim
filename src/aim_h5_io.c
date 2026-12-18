@@ -415,6 +415,20 @@ int32_t aim_h5_read_4c_energy_operator(const char *h5_path, uint32_t *operator_o
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_read_4c_native(const char *h5_path, aim_h5_4c_native_record *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    return AIM_ERR_UNSUPPORTED;
+}
+
+int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_terms *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    return AIM_ERR_UNSUPPORTED;
+}
+
 int32_t aim_h5_read_int1e_matrix(
     const char *h5_path, const char *matrix_name,
     int32_t *n_comp_out, int32_t *n_row_out, int32_t *n_col_out, size_t capacity, double *out)

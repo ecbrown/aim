@@ -1042,6 +1042,8 @@ AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_scaled(
     double becke_scale_factor);
 #endif
 
+#define AIM_NATIVE_TERMS_MAX 32
+
 struct aim_wfx_4c_density {
     int32_t n_atoms;
     int32_t real_n_atoms;
@@ -1123,6 +1125,19 @@ struct aim_wfx_4c_density {
     int32_t n_freq2;
     void   *freq2_blocks;
     double *nuclear_vel;
+    /* Native SCF operator description and energy-term manifest exported by the host
+     * (AIM-WFX-3.0 <AIM Two-Electron Integral Classes>, <AIM Small-Small Model>,
+     * <AIM Small Component Atomic Charges>, <AIM Native Energy Terms>; CONVENTIONS.md 4.4). */
+    int32_t native_op_has_classes;
+    int32_t native_op_classes[4];       /* LL, SL, SS, Gaunt flags (0/1); -1 when unknown */
+    char    native_ss_model[32];        /* NONE, LVCORR_TABULATED, LVCORR_MULLIKEN, ONECAP; "" unknown */
+    int32_t native_has_ss_model_energy;
+    double  native_ss_model_energy;     /* host value of the small-small model energy (hartree) */
+    double *native_sc_charges;          /* [n_atoms] small-component atomic charges, or NULL */
+    int32_t n_native_terms;
+    char    native_terms_state[32];
+    char    native_term_names[AIM_NATIVE_TERMS_MAX][32];
+    double  native_term_values[AIM_NATIVE_TERMS_MAX];
 };
 
 typedef struct aim_freq_rdm_block {

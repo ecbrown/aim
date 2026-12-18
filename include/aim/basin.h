@@ -730,6 +730,20 @@ typedef struct aim_4c_iqa_options {
 AIM_API int32_t aim_4c_mol_ref_energy(
     aim_ctx *ctx, const aim_wfx_4c_density *density, uint32_t operator_flag, double *energy_out);
 
+/* Independent analytic whole-molecule energy of the operator the host SCF used, as described by
+ * its AIM-WFX-3.0 operator record: the retained Dirac-Coulomb integral classes ((LL|LL),
+ * (LL|SS), (SS|SS)), Gaunt when included, nuclear repulsion, and the host small-small model
+ * (tabulated LVCORR charges). AIM_ERR_UNSUPPORTED when the record is absent or names a model
+ * AIM cannot reproduce, or when an analytic contraction is unavailable. */
+AIM_API int32_t aim_4c_mol_ref_energy_native(
+    aim_ctx *ctx, const aim_wfx_4c_density *density, double *energy_out);
+
+/* The four analytic molecular terms of the native operator, ordered one_electron (T + V_ne),
+ * nuclear_repulsion, two_electron (retained classes, + Gaunt), small_small_model. A term AIM
+ * cannot evaluate for this record is NAN and the call returns AIM_ERR_UNSUPPORTED. */
+AIM_API int32_t aim_4c_mol_ref_native_terms(
+    aim_ctx *ctx, const aim_wfx_4c_density *density, double terms_out[4]);
+
 typedef struct aim_4c_atom_iqa {
     int32_t atom_index;
     int32_t converged;
@@ -758,6 +772,23 @@ typedef struct aim_4c_atom_iqa {
     double  E_dcg;
     double  E_dcb;
     double  lambda_loc;
+    /* Native host operator (appended in 0.0.2). The Dirac-Coulomb pair energy splits into
+     * integral classes by spinor component: (LL|LL), (SS|SS) and the cross class (LL|SS).
+     * A block a host did not need is NAN. V_ee_native is the two-electron energy of the
+     * operator the host SCF used (its retained classes plus Gaunt when included);
+     * V_ss_model_half is half of this atom's pair terms of the host model that replaces
+     * dropped (SS|SS) integrals (DIRAC LVCORR: q_A q_B / R_AB of small-component atomic
+     * charges; a model term, not a density integral). E_native = T_dirac + V_ne_total +
+     * V_nn_half + V_ee_native + V_ss_model_half. All are NAN when the native operator is
+     * unknown or unsupported (see aim_4c_iqa_report.native_status). */
+    double  V_ee_coulomb_ll_hartree;
+    double  V_ee_coulomb_ll_xc;
+    double  V_ee_coulomb_ss_hartree;
+    double  V_ee_coulomb_ss_xc;
+    double  V_ee_coulomb_ls_total;
+    double  V_ee_native;
+    double  V_ss_model_half;
+    double  E_native;
 } aim_4c_atom_iqa;
 
 typedef struct aim_4c_iqa_report {
@@ -797,6 +828,33 @@ typedef struct aim_4c_iqa_report {
     double  closure_residual_V_ee_coulomb;       /* sum_V_ee_coulomb - ref_V_ee_coulomb */
     double  closure_residual_V_ee_gaunt;         /* sum_V_ee_gaunt - ref_V_ee_gaunt */
     double  closure_residual_V_ee_breit_retard;  /* sum_V_ee_breit_retard - ref_V_ee_breit_retard */
+    /* Native host operator (appended in 0.0.2). native_status: 1 evaluated; 0 unknown (no host
+     * operator description); -1 unsupported (the host model cannot be reproduced, e.g. Mulliken
+     * small-component charges not exported); native_reason names the cause. */
+    int32_t native_status;
+    char    native_reason[64];
+    char    native_operator[48];        /* e.g. "4C-DC[LL+LS]+LVCORR_TABULATED" */
+    int32_t native_classes[4];          /* LL, SL, SS, Gaunt flags from the host; -1 unknown */
+    char    native_ss_model[32];
+    double  sum_V_ee_native;
+    double  sum_V_ss_model;             /* full model energy (sum over atom pairs) */
+    double  sum_E_native;
+    double  ref_V_ee_coulomb_ll;        /* analytic (LL|LL) block, NAN when not evaluated */
+    double  ref_V_ee_coulomb_ss;        /* analytic (SS|SS) block, NAN when not evaluated */
+    double  ref_V_ee_native;            /* analytic molecular native two-electron energy */
+    double  ref_E_native;               /* analytic molecular native energy, independent of the partition */
+    double  closure_residual_E_native;  /* sum_E_native - ref_E_native */
+    double  host_ss_model_energy;       /* host value of the model energy, NAN if absent */
+    double  host_native_total;          /* host manifest total energy, NAN if absent */
+    double  native_minus_host;          /* ref_E_native - host_native_total */
+    /* Term-by-term comparison with the host energy manifest, in the order one_electron (T + V_ne),
+     * nuclear_repulsion, two_electron (retained classes, + Gaunt), small_small_model. AIM terms
+     * are analytic molecular values; NAN where AIM cannot evaluate the term or the host omits it.
+     * native_unevaluated lists nonzero host terms AIM does not evaluate (comma separated). */
+    double  native_term_aim[4];
+    double  native_term_host[4];
+    int32_t native_state_matches;       /* 1 host manifest describes the analysed state, 0 not, -1 no manifest */
+    char    native_unevaluated[96];
 } aim_4c_iqa_report;
 
 /* Needs large and small spinor components. max_atoms must cover all nuclear
