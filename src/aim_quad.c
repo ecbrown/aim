@@ -1606,8 +1606,9 @@ static void aim_quad_mc_leb_worker(aim_int begin, aim_int end, int32_t tid, void
     if (scr != scr_st) free(scr);
 }
 
-int32_t aim_quad_build_multicenter_grid(
+int32_t aim_quad_build_multicenter_grid_tol(
     aim_ctx *ctx,
+    double tol,
     int32_t map_kind,
     double R_mk,
     double cutoff_r,
@@ -1652,7 +1653,7 @@ int32_t aim_quad_build_multicenter_grid(
         }
     }
 
-    const double quad_tol = aim_quad_ctx_tol(ctx);
+    const double quad_tol = (isfinite(tol) && tol > 0.0) ? fmin(fmax(tol, 1e-13), 1e-2) : aim_quad_ctx_tol(ctx);
     const int32_t max_rad_panels = aim_quad_ctx_max_radial_panels(ctx);
     const double use_cutoff = (cutoff_r > 0.0) ? cutoff_r : 80.0;
     aim_quad_mc_rad_probe_ctx rprobe = {bf, n_centers, centers_xyz, n_reps, rep_sites, rep_mult};
@@ -1785,4 +1786,26 @@ int32_t aim_quad_build_multicenter_grid(
     *ang_d3_out = best_d3;
     *ang_w_out = best_w;
     return AIM_OK;
+}
+
+int32_t aim_quad_build_multicenter_grid(
+    aim_ctx *ctx,
+    int32_t map_kind,
+    double R_mk,
+    double cutoff_r,
+    const aim_basin_field *bf,
+    int32_t n_centers,
+    const double *centers_xyz,
+    const aim_sym_orbits *sym_orb_opt,
+    int32_t min_lebedev,
+    int32_t *n_r_pts_out,
+    double **rad_r_out,
+    double **rad_w_out,
+    int32_t *n_ang_out,
+    double **ang_d3_out,
+    double **ang_w_out)
+{
+    return aim_quad_build_multicenter_grid_tol(ctx, 0.0, map_kind, R_mk, cutoff_r, bf, n_centers, centers_xyz,
+                                               sym_orb_opt, min_lebedev, n_r_pts_out, rad_r_out, rad_w_out,
+                                               n_ang_out, ang_d3_out, ang_w_out);
 }

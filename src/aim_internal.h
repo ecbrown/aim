@@ -1398,6 +1398,23 @@ AIM_INTERNAL int32_t aim_quad_build_multicenter_grid(
     int32_t *n_ang_out,
     double **ang_d3_out,
     double **ang_w_out);
+AIM_INTERNAL int32_t aim_quad_build_multicenter_grid_tol(
+    aim_ctx *ctx,
+    double tol, /* <= 0: the context's quad.tol */
+    int32_t map_kind,
+    double R_mk,
+    double cutoff_r,
+    const aim_basin_field *bf,
+    int32_t n_centers,
+    const double *centers_xyz,
+    const aim_sym_orbits *sym_orb_opt,
+    int32_t min_lebedev,
+    int32_t *n_r_pts_out,
+    double **rad_r_out,
+    double **rad_w_out,
+    int32_t *n_ang_out,
+    double **ang_d3_out,
+    double **ang_w_out);
 
 AIM_INTERNAL char *aim_wfx_read_file_buf(const char *path, size_t *len_out, int32_t *status_out);
 AIM_INTERNAL char *aim_wfx_read_raw_file_buf(const char *path, size_t *len_out, int32_t *status_out);

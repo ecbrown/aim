@@ -681,6 +681,173 @@ static void aim_vxc_pair_worker(aim_int begin, aim_int end, int32_t tid, void *a
     }
 }
 
+/* Grid points with their Becke weights, basin owners and occupied-orbital values, built at a given adaptive
+ * quadrature tolerance. The interbasin pair term V_xc(A, B) uses its own, coarser point set: its accuracy target
+ * differs from that of the one-centre atomic overlap matrices. */
+typedef struct aim_aom_points {
+    aim_int  n;
+    double  *xyz;
+    double  *w;
+    int32_t *owner;
+    double  *psi_re; /* [n * n_occ_act] */
+    double  *psi_im; /* nullable */
+} aim_aom_points;
+
+static void aim_aom_points_free(aim_aom_points *pp)
+{
+    free(pp->xyz); free(pp->w); free(pp->owner); free(pp->psi_re); free(pp->psi_im);
+    memset(pp, 0, sizeof(*pp));
+}
+
+static int32_t aim_aom_points_build(
+    aim_ctx *ctx, const aim_wfn *wfn, const aim_basin_field *bf, int32_t n_atoms,
+    const aim_sym_group *sym_grp, const aim_sym_orbits *sym_orb, double tol,
+    int32_t n_occ_act, const int32_t *occ_idx, const double *occ_a, const double *occ_b, aim_aom_points *pp)
+{
+    memset(pp, 0, sizeof(*pp));
+    int32_t n_r = 0, n_ang = 0;
+    double *rad_r = NULL, *rad_w = NULL, *ang_d3 = NULL, *ang_w = NULL;
+    int32_t rc = aim_quad_build_multicenter_grid_tol(
+        ctx, tol, AIM_QUAD_RAD_BECKE, 0.85, 80.0, bf, n_atoms, wfn->atom_xyz,
+        sym_orb, 50, &n_r, &rad_r, &rad_w, &n_ang, &ang_d3, &ang_w);
+    if (rc != AIM_OK) return rc;
+    const size_t nocc = (size_t)(n_occ_act > 0 ? n_occ_act : 1);
+    if (n_r <= 0 || n_ang <= 0 || n_r > INT32_MAX / n_ang ||
+        (size_t)n_atoms > SIZE_MAX / (size_t)n_r / (size_t)n_ang / (3u * sizeof(double)) ||
+        (size_t)n_atoms * (size_t)n_r * (size_t)n_ang > SIZE_MAX / nocc / sizeof(double)) {
+        free(rad_r); free(rad_w); free(ang_d3); free(ang_w);
+        return AIM_ERR_RANGE;
+    }
+    const aim_int tot = (aim_int)n_atoms * (aim_int)n_r * (aim_int)n_ang;
+    pp->xyz = (double *)malloc(3u * (size_t)tot * sizeof(double));
+    pp->w = (double *)malloc((size_t)tot * sizeof(double));
+    pp->owner = (int32_t *)malloc((size_t)tot * sizeof(int32_t));
+    pp->psi_re = (double *)malloc((size_t)tot * nocc * sizeof(double));
+    pp->psi_im = wfn->mo_C_im ? (double *)malloc((size_t)tot * nocc * sizeof(double)) : NULL;
+    unsigned char *failed = (unsigned char *)calloc((size_t)tot, 1u);
+    if (!pp->xyz || !pp->w || !pp->owner || !pp->psi_re || (wfn->mo_C_im && !pp->psi_im) || !failed) {
+        free(rad_r); free(rad_w); free(ang_d3); free(ang_w); free(failed);
+        aim_aom_points_free(pp);
+        return AIM_ERR_NOMEM;
+    }
+    aim_aom_grid_job gj;
+    gj.wfn = wfn;
+    gj.bf = bf;
+    gj.nat = n_atoms;
+    gj.at_xyz = wfn->atom_xyz;
+    gj.n_r = n_r;
+    gj.n_ang = n_ang;
+    gj.rad_r = rad_r; gj.rad_w = rad_w;
+    gj.ang_dir3 = ang_d3; gj.ang_w = ang_w;
+    gj.n_occ_act = n_occ_act;
+    gj.occ_idx = occ_idx; gj.occ_alpha = occ_a; gj.occ_beta = occ_b;
+    gj.pts_xyz = pp->xyz; gj.pts_w = pp->w;
+    gj.pts_owner = pp->owner;
+    gj.pts_psi_re = pp->psi_re;
+    gj.pts_psi_im = pp->psi_im;
+    gj.failed = failed;
+    gj.sym_grp = sym_grp;
+    gj.sym_orb = sym_orb;
+    aim_parallel_for(ctx, tot, aim_aom_grid_worker, &gj);
+    if (sym_grp) aim_parallel_for(ctx, tot, aim_aom_partner_worker, &gj);
+    free(rad_r); free(rad_w); free(ang_d3); free(ang_w);
+    for (aim_int k = 0; rc == AIM_OK && k < tot; ++k) {
+        if (failed[k]) rc = failed[k] == 2 ? AIM_ERR_CONVERGE : AIM_ERR_NOMEM;
+    }
+    free(failed);
+    if (rc != AIM_OK) { aim_aom_points_free(pp); return rc; }
+    pp->n = tot;
+    return AIM_OK;
+}
+
+/* Basin moment matrices of the pair products u_{s,m} u_{s,n} (m <= n, spin s), Cartesian components
+ * 1, x, y, z, xx, xy, xz, yy, yz, zz about the basin centre, accumulated in fixed point order. */
+typedef struct aim_vxc_moment_job {
+    int32_t        n_rank;
+    const aim_int *atom_start;
+    const aim_int *sorted_pts;
+    const double  *centers;  /* [3 * n_atoms] */
+    const double  *pts_xyz;
+    const double  *pts_w;
+    const double  *u_a;      /* [n_pts * n_rank] */
+    const double  *u_b;
+    double        *mom;      /* [n_atoms * 2 * n_pairs_mn * 10] */
+} aim_vxc_moment_job;
+
+static void aim_vxc_moment_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_vxc_moment_job *jb = (aim_vxc_moment_job *)arg;
+    const int32_t r = jb->n_rank;
+    const size_t n_mn = (size_t)r * (size_t)(r + 1) / 2u;
+    for (aim_int a = begin; a < end; ++a) {
+        double *M = jb->mom + (size_t)a * 2u * n_mn * 10u;
+        memset(M, 0, 2u * n_mn * 10u * sizeof(double));
+        const double *c = jb->centers + 3 * a;
+        for (aim_int q = jb->atom_start[a]; q < jb->atom_start[a + 1]; ++q) {
+            aim_int k = jb->sorted_pts[q];
+            double w = jb->pts_w[k];
+            if (w == 0.0) continue;
+            double x = jb->pts_xyz[3 * k] - c[0], y = jb->pts_xyz[3 * k + 1] - c[1], z = jb->pts_xyz[3 * k + 2] - c[2];
+            const double comp[10] = {1.0, x, y, z, x * x, x * y, x * z, y * y, y * z, z * z};
+            for (int s = 0; s < 2; ++s) {
+                const double *u = (s == 0 ? jb->u_a : jb->u_b) + (size_t)k * (size_t)r;
+                double *Ms = M + (size_t)s * n_mn * 10u;
+                size_t mn = 0;
+                for (int32_t m = 0; m < r; ++m) {
+                    double wm = w * u[m];
+                    for (int32_t n = m; n < r; ++n, ++mn) {
+                        double v = wm * u[n];
+                        if (v == 0.0) continue;
+                        double *dst = Ms + mn * 10u;
+                        for (int t = 0; t < 10; ++t) dst[t] += v * comp[t];
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* Second-order multipole value of -sum_s sum_{m,n} <u_m u_n|1/r12|u_m u_n> between basins A and B with centres
+ * R_A, R_B (R = R_B - R_A, D = |R|). Returns the full value and, in *t2, the second-order part. */
+static double aim_vxc_far_pair(const double *MA, const double *MB, size_t n_mn, int32_t r,
+                               const double R[3], double *t2_out)
+{
+    const double D2 = R[0] * R[0] + R[1] * R[1] + R[2] * R[2];
+    const double D = sqrt(D2), D3 = D2 * D, D5 = D3 * D2;
+    double tot0 = 0.0, tot1 = 0.0, tot2 = 0.0;
+    for (int s = 0; s < 2; ++s) {
+        const double *A = MA + (size_t)s * n_mn * 10u;
+        const double *B = MB + (size_t)s * n_mn * 10u;
+        size_t mn = 0;
+        for (int32_t m = 0; m < r; ++m) {
+            for (int32_t n = m; n < r; ++n, ++mn) {
+                const double *a = A + mn * 10u, *b = B + mn * 10u;
+                const double mult = (m == n) ? 1.0 : 2.0;
+                const double qa = a[0], qb = b[0];
+                /* second moments as 3x3: xx xy xz / xy yy yz / xz yz zz */
+                const double Qa[3][3] = {{a[4], a[5], a[6]}, {a[5], a[7], a[8]}, {a[6], a[8], a[9]}};
+                const double Qb[3][3] = {{b[4], b[5], b[6]}, {b[5], b[7], b[8]}, {b[6], b[8], b[9]}};
+                double t0 = qa * qb / D;
+                double t1 = (R[0] * (a[1] * qb - b[1] * qa) + R[1] * (a[2] * qb - b[2] * qa) +
+                             R[2] * (a[3] * qb - b[3] * qa)) / D3;
+                double t2 = 0.0;
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = 0; j < 3; ++j) {
+                        double Tij = (3.0 * R[i] * R[j] - (i == j ? D2 : 0.0)) / (2.0 * D5);
+                        t2 += Tij * (qa * Qb[i][j] - a[1 + i] * b[1 + j] - b[1 + i] * a[1 + j] + Qa[i][j] * qb);
+                    }
+                }
+                tot0 += mult * t0;
+                tot1 += mult * t1;
+                tot2 += mult * t2;
+            }
+        }
+    }
+    if (t2_out) *t2_out = -tot2;
+    return -(tot0 + tot1 + tot2);
+}
+
 static int32_t aim_aom_integrate(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -841,6 +1008,22 @@ static int32_t aim_aom_integrate(
     aim_parallel_for(ctx, tot_pts, aim_aom_grid_worker, &gj);
     if (have_sym) aim_parallel_for(ctx, tot_pts, aim_aom_partner_worker, &gj);
     free(rad_r); free(rad_w); free(ang_d3); free(ang_w);
+
+    /* The pair term gets its own point set, built while the basin field (and its capture data) is alive. */
+    aim_aom_points pp;
+    memset(&pp, 0, sizeof(pp));
+    double *pp_ctr = NULL;
+    int32_t pp_rc = AIM_OK;
+    if (vxc_pair_out && n_atoms > 1 && n_occ_act > 0) {
+        const double ptol = aim_ctx_param_f64_or(ctx, "obs.vxc_pair_tol", 1e-4);
+        pp_rc = aim_aom_points_build(ctx, wfn, &bf, n_atoms, have_sym ? &sym_grp : NULL, have_sym ? &sym_orb : NULL,
+                                     ptol, n_occ_act, occ_idx, occ_a, occ_b, &pp);
+        if (pp_rc == AIM_OK) {
+            pp_ctr = (double *)malloc(3u * (size_t)n_atoms * sizeof(double));
+            if (pp_ctr) memcpy(pp_ctr, attr_xyz, 3u * (size_t)n_atoms * sizeof(double));
+            else pp_rc = AIM_ERR_NOMEM;
+        }
+    }
     free(att_cap);
 
     for (aim_int k = 0; rc == AIM_OK && k < tot_pts; ++k) {
@@ -852,6 +1035,7 @@ static int32_t aim_aom_integrate(
         aim_sym_group_free(&sym_grp);
         free(occ_idx); free(occ_a); free(occ_b);
         free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
+        aim_aom_points_free(&pp); free(pp_ctr);
         return rc;
     }
 
@@ -866,6 +1050,7 @@ static int32_t aim_aom_integrate(
         free(S_re); free(S_im); free(Q_acc); free(N_acc);
         free(occ_idx); free(occ_a); free(occ_b);
         free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
+        aim_aom_points_free(&pp); free(pp_ctr);
         return AIM_ERR_NOMEM;
     }
 
@@ -946,6 +1131,7 @@ static int32_t aim_aom_integrate(
         free(S_re); free(S_im); free(Q_acc); free(N_acc);
         free(occ_idx); free(occ_a); free(occ_b);
         free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
+        aim_aom_points_free(&pp); free(pp_ctr);
         return AIM_ERR_NOMEM;
     }
 
@@ -1007,14 +1193,20 @@ static int32_t aim_aom_integrate(
 
     if (vxc_pair_out) memset(vxc_pair_out, 0, (size_t)n_atoms * (size_t)n_atoms * sizeof(double));
 
-    /* Optional 6D interatomic exchange-correlation energy V_xc(A, B) */
-    if (vxc_pair_out && n_atoms > 1 && n_occ_act > 0) {
+    /* Interbasin exchange-correlation energy V_xc(A, B) = -sum_s int_A int_B |gamma_s(1,2)|^2 / r12 (two-way),
+     * on its own point set: points of negligible weighted density are pruned per basin (bounded mass), well-separated
+     * pairs use the second-order basin multipole expansion when its second-order term is below obs.vxc_far_tol,
+     * and the remaining pairs are summed directly. */
+    if (vxc_pair_out && n_atoms > 1 && n_occ_act > 0 && pp_rc != AIM_OK) rc = pp_rc;
+    if (vxc_pair_out && n_atoms > 1 && n_occ_act > 0 && pp_rc == AIM_OK) {
+        const aim_int np_tot = pp.n;
+        const int32_t pair_rank = one_electron ? 1 : n_occ_act;
+        const int pair_complex = !one_electron && pp.psi_im != NULL;
+        const size_t pair_count = (size_t)np_tot * (size_t)pair_rank;
         aim_int *atom_start = (aim_int *)calloc((size_t)n_atoms + 1u, sizeof(aim_int));
         aim_int *atom_count = (aim_int *)calloc((size_t)n_atoms, sizeof(aim_int));
-        aim_int *sorted_pts = (aim_int *)malloc((size_t)tot_pts * sizeof(aim_int));
-        const int32_t pair_rank = one_electron ? 1 : n_occ_act;
-        const int pair_complex = !one_electron && pts_psi_im != NULL;
-        const size_t pair_count = (size_t)tot_pts * (size_t)pair_rank;
+        aim_int *sorted_pts = (aim_int *)malloc((size_t)np_tot * sizeof(aim_int));
+        double *sig = (double *)malloc((size_t)np_tot * sizeof(double));
         double *u_a_re = malloc(pair_count * sizeof(double));
         double *u_b_re = malloc(pair_count * sizeof(double));
         double *u_a_im = pair_complex ? malloc(pair_count * sizeof(double)) : NULL;
@@ -1022,42 +1214,72 @@ static int32_t aim_aom_integrate(
         int32_t npairs = (n_atoms * (n_atoms - 1)) / 2;
         int32_t *pair_ab = (int32_t *)malloc(2u * (size_t)npairs * sizeof(int32_t));
         double *pair_vals = (double *)calloc((size_t)npairs, sizeof(double));
-        if (atom_start && atom_count && sorted_pts && u_a_re && u_b_re &&
+        if (atom_start && atom_count && sorted_pts && sig && u_a_re && u_b_re &&
             (!pair_complex || (u_a_im && u_b_im)) && pair_ab && pair_vals) {
-            for (aim_int k = 0; k < tot_pts; ++k) atom_count[pts_owner[k]] += 1;
+            /* orbital factors and weighted density w*rho per point */
+            for (aim_int k = 0; k < np_tot; ++k) {
+                double rho = 0.0;
+                if (one_electron) {
+                    for (int32_t m = 0; m < n_occ_act; ++m) {
+                        size_t j = (size_t)k * (size_t)n_occ_act + (size_t)m;
+                        double re = pp.psi_re[j], im = pp.psi_im ? pp.psi_im[j] : 0.0;
+                        rho += wfn->no_occ[occ_idx[m]] * (re * re + im * im);
+                    }
+                    u_a_re[k] = sqrt(rho);
+                    u_b_re[k] = 0.0;
+                } else {
+                    for (int32_t m = 0; m < n_occ_act; ++m) {
+                        double sa = sqrt(occ_a[m]), sb = sqrt(occ_b[m]);
+                        size_t idx = (size_t)k * (size_t)n_occ_act + (size_t)m;
+                        double re = pp.psi_re[idx], im = pp.psi_im ? pp.psi_im[idx] : 0.0;
+                        u_a_re[idx] = sa * re;
+                        u_b_re[idx] = sb * re;
+                        if (pair_complex) {
+                            u_a_im[idx] = sa * im;
+                            u_b_im[idx] = sb * im;
+                        }
+                        rho += (occ_a[m] + occ_b[m]) * (re * re + im * im);
+                    }
+                }
+                sig[k] = fabs(pp.w[k]) * rho;
+            }
+            /* group by basin, ordered by decreasing weighted density, and drop the smallest tail per basin */
+            for (aim_int k = 0; k < np_tot; ++k) atom_count[pp.owner[k]] += 1;
             for (int32_t a = 0; a < n_atoms; ++a) atom_start[a + 1] = atom_start[a] + atom_count[a];
             aim_int *cur_pos = (aim_int *)malloc((size_t)n_atoms * sizeof(aim_int));
             if (cur_pos) {
                 memcpy(cur_pos, atom_start, (size_t)n_atoms * sizeof(aim_int));
-                for (aim_int k = 0; k < tot_pts; ++k) {
-                    int32_t a = pts_owner[k];
-                    sorted_pts[cur_pos[a]++] = k;
-                    if (one_electron) {
-                        /* The exact one-electron hole has one separable
-                         * factor even when the natural orbitals are mixed. */
-                        double rho = 0.0;
-                        for (int32_t m = 0; m < n_occ_act; ++m) {
-                            size_t j = (size_t)k * (size_t)n_occ_act + (size_t)m;
-                            double re = pts_psi_re[j], im = pts_psi_im ? pts_psi_im[j] : 0.0;
-                            rho += wfn->no_occ[occ_idx[m]] * (re * re + im * im);
-                        }
-                        u_a_re[k] = sqrt(rho);
-                        u_b_re[k] = 0.0;
-                        continue;
-                    }
-                    for (int32_t m = 0; m < n_occ_act; ++m) {
-                        double sa = sqrt(occ_a[m]);
-                        double sb = sqrt(occ_b[m]);
-                        size_t idx = (size_t)k * (size_t)n_occ_act + (size_t)m;
-                        u_a_re[idx] = sa * pts_psi_re[idx];
-                        u_b_re[idx] = sb * pts_psi_re[idx];
-                        if (pts_psi_im) {
-                            u_a_im[idx] = sa * pts_psi_im[idx];
-                            u_b_im[idx] = sb * pts_psi_im[idx];
-                        }
-                    }
-                }
+                for (aim_int k = 0; k < np_tot; ++k) sorted_pts[cur_pos[pp.owner[k]]++] = k;
                 free(cur_pos);
+                const double prune_mass = aim_ctx_param_f64_or(ctx, "obs.vxc_prune_mass", 1e-8);
+                double pruned_max = 0.0;
+                aim_int kept_total = 0;
+                for (int32_t a = 0; a < n_atoms; ++a) {
+                    aim_int *seg = sorted_pts + atom_start[a];
+                    aim_int cnt = atom_count[a];
+                    /* sort the segment by decreasing w*rho (ties by index): deterministic shell sort */
+                    for (aim_int gap = cnt / 2; gap > 0; gap /= 2) {
+                        for (aim_int i = gap; i < cnt; ++i) {
+                            aim_int t = seg[i];
+                            aim_int j = i;
+                            while (j >= gap && (sig[seg[j - gap]] < sig[t] ||
+                                                (sig[seg[j - gap]] == sig[t] && seg[j - gap] > t))) {
+                                seg[j] = seg[j - gap];
+                                j -= gap;
+                            }
+                            seg[j] = t;
+                        }
+                    }
+                    double dropped = 0.0;
+                    aim_int keep = cnt;
+                    while (keep > 0 && dropped + sig[seg[keep - 1]] <= prune_mass) {
+                        dropped += sig[seg[keep - 1]];
+                        --keep;
+                    }
+                    atom_count[a] = keep;
+                    kept_total += keep;
+                    if (dropped > pruned_max) pruned_max = dropped;
+                }
                 aim_sym_pair_orbits porb;
                 memset(&porb, 0, sizeof(porb));
                 int use_porb = (have_sym &&
@@ -1065,9 +1287,9 @@ static int32_t aim_aom_integrate(
                                 porb.n_unique > 0 && porb.n_unique < npairs);
                 int32_t n_run = use_porb ? porb.n_unique : npairs;
                 if (use_porb) {
-                    for (int32_t p = 0; p < porb.n_unique; ++p) {
-                        pair_ab[2 * p + 0] = porb.unique_a[p];
-                        pair_ab[2 * p + 1] = porb.unique_b[p];
+                    for (int32_t q = 0; q < porb.n_unique; ++q) {
+                        pair_ab[2 * q + 0] = porb.unique_a[q];
+                        pair_ab[2 * q + 1] = porb.unique_b[q];
                     }
                 } else {
                     int32_t pid = 0;
@@ -1079,22 +1301,116 @@ static int32_t aim_aom_integrate(
                         }
                     }
                 }
-                aim_vxc_pair_job pj = {
-                    n_run, pair_ab, atom_start, atom_count, sorted_pts,
-                    pair_rank, pair_complex,
-                    pts_xyz, pts_w, u_a_re, u_a_im, u_b_re, u_b_im, pair_vals
-                };
-                aim_parallel_for(ctx, n_run, aim_vxc_pair_worker, &pj);
-                if (use_porb) {
+                /* far field: basin radii over kept points and second-order multipole moments */
+                const double far_tol = aim_ctx_param_f64_or(ctx, "obs.vxc_far_tol", 1e-6);
+                const double far_ratio = aim_ctx_param_f64_or(ctx, "obs.vxc_far_ratio", 2.5);
+                unsigned char *is_far = (unsigned char *)calloc((size_t)(n_run > 0 ? n_run : 1), 1u);
+                double *radius = (double *)calloc((size_t)n_atoms, sizeof(double));
+                const size_t n_mn = (size_t)pair_rank * (size_t)(pair_rank + 1) / 2u;
+                double *mom = NULL;
+                int any_far_candidate = 0;
+                if (is_far && radius && far_tol > 0.0 && !pair_complex && pp_ctr) {
+                    for (int32_t a = 0; a < n_atoms; ++a) {
+                        double rmax = 0.0;
+                        for (aim_int q = atom_start[a]; q < atom_start[a] + atom_count[a]; ++q) {
+                            aim_int k = sorted_pts[q];
+                            double dx = pp.xyz[3 * k] - pp_ctr[3 * a], dy = pp.xyz[3 * k + 1] - pp_ctr[3 * a + 1];
+                            double dz = pp.xyz[3 * k + 2] - pp_ctr[3 * a + 2];
+                            double d = sqrt(dx * dx + dy * dy + dz * dz);
+                            if (d > rmax) rmax = d;
+                        }
+                        radius[a] = rmax;
+                    }
+                    for (int32_t q = 0; q < n_run; ++q) {
+                        int32_t a = pair_ab[2 * q], b = pair_ab[2 * q + 1];
+                        double dx = pp_ctr[3 * b] - pp_ctr[3 * a], dy = pp_ctr[3 * b + 1] - pp_ctr[3 * a + 1];
+                        double dz = pp_ctr[3 * b + 2] - pp_ctr[3 * a + 2];
+                        if (sqrt(dx * dx + dy * dy + dz * dz) > far_ratio * (radius[a] + radius[b])) {
+                            is_far[q] = 1;
+                            any_far_candidate = 1;
+                        }
+                    }
+                    uint64_t mom_bytes = (uint64_t)n_atoms * 2u * (uint64_t)n_mn * 10u * sizeof(double);
+                    if (any_far_candidate && mom_bytes <= ((uint64_t)2u << 30)) {
+                        mom = (double *)malloc((size_t)mom_bytes);
+                        if (mom) {
+                            aim_vxc_moment_job mj = {pair_rank, atom_start, sorted_pts, pp_ctr, pp.xyz, pp.w,
+                                                     u_a_re, u_b_re, mom};
+                            /* the moments use only kept points: atom_count bounds each segment */
+                            aim_int *kept_start = (aim_int *)malloc(((size_t)n_atoms + 1u) * sizeof(aim_int));
+                            aim_int *kept_sorted = (aim_int *)malloc((size_t)np_tot * sizeof(aim_int));
+                            if (kept_start && kept_sorted) {
+                                kept_start[0] = 0;
+                                for (int32_t a = 0; a < n_atoms; ++a) {
+                                    memcpy(kept_sorted + kept_start[a], sorted_pts + atom_start[a],
+                                           (size_t)atom_count[a] * sizeof(aim_int));
+                                    kept_start[a + 1] = kept_start[a] + atom_count[a];
+                                }
+                                mj.atom_start = kept_start;
+                                mj.sorted_pts = kept_sorted;
+                                aim_parallel_for(ctx, (aim_int)n_atoms, aim_vxc_moment_worker, &mj);
+                            } else {
+                                free(mom);
+                                mom = NULL;
+                            }
+                            free(kept_start);
+                            free(kept_sorted);
+                        }
+                    }
+                    for (int32_t q = 0; q < n_run; ++q) {
+                        if (!is_far[q]) continue;
+                        if (!mom) { is_far[q] = 0; continue; }
+                        int32_t a = pair_ab[2 * q], b = pair_ab[2 * q + 1];
+                        const double R[3] = {pp_ctr[3 * b] - pp_ctr[3 * a], pp_ctr[3 * b + 1] - pp_ctr[3 * a + 1],
+                                             pp_ctr[3 * b + 2] - pp_ctr[3 * a + 2]};
+                        double t2 = 0.0;
+                        double v = aim_vxc_far_pair(mom + (size_t)a * 2u * n_mn * 10u,
+                                                    mom + (size_t)b * 2u * n_mn * 10u, n_mn, pair_rank, R, &t2);
+                        if (isfinite(v) && fabs(t2) <= far_tol) pair_vals[q] = v;
+                        else is_far[q] = 0;
+                    }
+                }
+                /* near pairs: direct sum over kept points */
+                int32_t n_near = 0;
+                int32_t *near_ab = (int32_t *)malloc(2u * (size_t)(n_run > 0 ? n_run : 1) * sizeof(int32_t));
+                int32_t *near_slot = (int32_t *)malloc((size_t)(n_run > 0 ? n_run : 1) * sizeof(int32_t));
+                double *near_vals = (double *)calloc((size_t)(n_run > 0 ? n_run : 1), sizeof(double));
+                if (near_ab && near_slot && near_vals && is_far && radius) {
+                    for (int32_t q = 0; q < n_run; ++q) {
+                        if (is_far[q]) continue;
+                        near_ab[2 * n_near] = pair_ab[2 * q];
+                        near_ab[2 * n_near + 1] = pair_ab[2 * q + 1];
+                        near_slot[n_near] = q;
+                        ++n_near;
+                    }
+                    aim_vxc_pair_job pj = {
+                        n_near, near_ab, atom_start, atom_count, sorted_pts,
+                        pair_rank, pair_complex,
+                        pp.xyz, pp.w, u_a_re, u_a_im, u_b_re, u_b_im, near_vals
+                    };
+                    if (n_near > 0) aim_parallel_for(ctx, n_near, aim_vxc_pair_worker, &pj);
+                    for (int32_t i = 0; i < n_near; ++i) pair_vals[near_slot[i]] = near_vals[i];
+                    char msg[256];
+                    snprintf(msg, sizeof msg,
+                             "V_xc pairs: %d multipole, %d direct; %lld of %lld pair points kept, "
+                             "pruned w*rho <= %.3e e per basin",
+                             (int)(n_run - n_near), (int)n_near, (long long)kept_total, (long long)np_tot, pruned_max);
+                    aim_report_progress(ctx, "vxc", 1.0, n_run, n_run, msg);
+                } else {
+                    rc = AIM_ERR_NOMEM;
+                }
+                free(near_ab); free(near_slot); free(near_vals);
+                free(is_far); free(radius); free(mom);
+                if (rc == AIM_OK && use_porb) {
                     int32_t *rep_slot = (int32_t *)malloc((size_t)n_atoms * (size_t)n_atoms * sizeof(int32_t));
                     if (!rep_slot) {
                         rc = AIM_ERR_NOMEM;
                     } else {
                         for (int32_t q = 0; q < n_atoms * n_atoms; ++q) rep_slot[q] = -1;
-                        for (int32_t p = 0; p < porb.n_unique; ++p) {
-                            int32_t ua = porb.unique_a[p], ub = porb.unique_b[p];
-                            rep_slot[(size_t)ua * (size_t)n_atoms + (size_t)ub] = p;
-                            rep_slot[(size_t)ub * (size_t)n_atoms + (size_t)ua] = p;
+                        for (int32_t q = 0; q < porb.n_unique; ++q) {
+                            int32_t ua = porb.unique_a[q], ub = porb.unique_b[q];
+                            rep_slot[(size_t)ua * (size_t)n_atoms + (size_t)ub] = q;
+                            rep_slot[(size_t)ub * (size_t)n_atoms + (size_t)ua] = q;
                         }
                         for (int32_t a = 0; a < n_atoms; ++a) {
                             for (int32_t b = a + 1; b < n_atoms; ++b) {
@@ -1109,18 +1425,18 @@ static int32_t aim_aom_integrate(
                         }
                         free(rep_slot);
                     }
-                } else {
-                    for (int32_t p = 0; p < n_run; ++p) {
-                        int32_t a = pair_ab[2 * p + 0], b = pair_ab[2 * p + 1];
-                        if (!isfinite(pair_vals[p])) rc = AIM_ERR_CONVERGE;
-                        vxc_pair_out[(size_t)a * (size_t)n_atoms + (size_t)b] = pair_vals[p];
-                        vxc_pair_out[(size_t)b * (size_t)n_atoms + (size_t)a] = pair_vals[p];
+                } else if (rc == AIM_OK) {
+                    for (int32_t q = 0; q < n_run; ++q) {
+                        int32_t a = pair_ab[2 * q + 0], b = pair_ab[2 * q + 1];
+                        if (!isfinite(pair_vals[q])) rc = AIM_ERR_CONVERGE;
+                        vxc_pair_out[(size_t)a * (size_t)n_atoms + (size_t)b] = pair_vals[q];
+                        vxc_pair_out[(size_t)b * (size_t)n_atoms + (size_t)a] = pair_vals[q];
                     }
                 }
                 aim_sym_pair_orbits_free(&porb);
             } else rc = AIM_ERR_NOMEM;
         } else rc = AIM_ERR_NOMEM;
-        free(atom_start); free(atom_count); free(sorted_pts);
+        free(atom_start); free(atom_count); free(sorted_pts); free(sig);
         free(u_a_re); free(u_b_re); free(u_a_im); free(u_b_im);
         free(pair_ab); free(pair_vals);
     }
@@ -1131,6 +1447,7 @@ static int32_t aim_aom_integrate(
     free(S_re); free(S_im); free(Q_acc); free(N_acc);
     free(occ_idx); free(occ_a); free(occ_b);
     free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
+    aim_aom_points_free(&pp); free(pp_ctr);
     return rc;
 }
 

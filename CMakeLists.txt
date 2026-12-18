@@ -1086,6 +1086,7 @@ aim_add_c_test_pair(c_h5 h5 LOCK h5_scratch)
 aim_add_c_test_pair(c_solid_h5 solid_h5 LOCK solid_h5_scratch)
 aim_add_c_test_pair(c_legacy_wall legacy_wall)
 aim_add_c_test_pair(c_observables_aromaticity observables_aromaticity)
+aim_add_c_test_pair(c_vxc_pair vxc_pair)
 aim_add_c_test_pair(c_keith_bader_oviedo_corpus keith_bader_oviedo_corpus)
 aim_add_c_test_pair(c_spin_coupling_abx spin_coupling_abx)
 aim_add_c_test_pair(c_params params LOCK params_scratch)
@@ -1579,7 +1580,7 @@ set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_bas
     c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
     c_density_jet_occupation c_ga44 c_h5_workflows c_integrals c_integrals_h2p c_integrals_provider_libcint
-    c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support
+    c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
     c_symmetry_off c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)

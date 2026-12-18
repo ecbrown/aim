@@ -31,9 +31,9 @@ int main(void)
     };
     int seen_domain[19] = {0};
 
-    /* 1. Verify full 98-parameter registry metadata, uniqueness, and lookup */
+    /* 1. Verify full 102-parameter registry metadata, uniqueness, and lookup */
     int32_t np = aim_param_count();
-    if (!expect(np == 98, "registry exposes all 98 documented parameters")) return 1;
+    if (!expect(np == 102, "registry exposes all 102 documented parameters")) return 1;
 
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     if (!expect(ctx != NULL, "create context")) return 1;
