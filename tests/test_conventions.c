@@ -5,7 +5,7 @@
  *   1. Version, physical constants, signs, Keith 1..84 table, and Spherical/Cartesian
  *      shell sizes (s..i, l = 0..6) in aim.h match aim.conventions.v1;
  *   2. Zero Wolfram Notebook/source (.nb, .wl, .wls) or Lean (.lean) files exist anywhere in source directories,
- *      zero Python files exist under tools/ outside gen_selector_registry.py and gen_ints_reference.py,
+ *      zero Python files exist under tools/ outside gen_selector_registry.py, gen_ints_reference.py, and gen_lebedev.py,
  *      all C/header filenames in include/src/tests/examples are lowercase without case collisions,
  *      CONVENTIONS.md specifies hosted/aim.{h,c} and ISO_C17, and zero qtaim identifiers appear in code/CMake;
  *   3. Principle 1: AIM_SYM_MAXIMAL matches explicit AIM_SYM_C1 ("dumb way") on homonuclear H2+; in 1.7.1,
@@ -120,7 +120,8 @@ static int check_language_entry(const char *name, const char *path, int director
     }
     if (has_ext_ci(name, ".py")) {
         if (parent == LANG_TOOLS && (strcmp(name, "gen_selector_registry.py") == 0 ||
-                                    strcmp(name, "gen_ints_reference.py") == 0)) return 0;
+                                    strcmp(name, "gen_ints_reference.py") == 0 ||
+                                    strcmp(name, "gen_lebedev.py") == 0)) return 0;
     } else if (!has_ext_ci(name, ".wl") && !has_ext_ci(name, ".wls") &&
                !has_ext_ci(name, ".nb") && !has_ext_ci(name, ".lean")) {
         return 0;
@@ -444,6 +445,12 @@ int main(void)
     double lmax = extract_json_number(jbeg, "max_angular_momentum", &ok);
     double kmax = extract_json_number(jbeg, "keith_wfx_max_type_id", &ok);
     double p_eu = extract_json_number(jbeg, "periodic_3d_euler_characteristic", &ok);
+    if (!strstr(raw, "Tsit5") || !strstr(raw, "Rodas5P") || !strstr(raw, "src/aim_ode.c") ||
+        strstr(raw, "Bogacki") != NULL || strstr(raw, "Dormand") != NULL) {
+        fprintf(stderr, "FAIL: CONVENTIONS.md violates mandatory Tsit5/Rodas5P ODE policy\n");
+        free(raw);
+        return 1;
+    }
     free(raw);
 
     if (!ok || fabs(c_au - AIM_C_AU) > 1e-9 || fabs(kato - AIM_KATO_SLOPE_PER_Z) > 1e-12 ||
@@ -464,6 +471,13 @@ int main(void)
     if (aim_shell_ncomp(-1, 0) != -1 || aim_shell_ncomp(AIM_MAX_ANGULAR_MOMENTUM + 1, 0) != -1 ||
         aim_shell_ncomp(AIM_MAX_ANGULAR_MOMENTUM + 1, 1) != -1) {
         fprintf(stderr, "FAIL: shell_ncomp out-of-range check failed\n");
+        return 1;
+    }
+    if (aim_param_find("cp.path_max_step") < 0 || aim_param_find("--path-max-step") < 0 ||
+        aim_param_find("scene.path_max_step") < 0 || aim_param_find("--scene-path-max-step") < 0 ||
+        aim_param_find("cp.path_step") >= 0 || aim_param_find("--path-step") >= 0 ||
+        aim_param_find("scene.path_step") >= 0 || aim_param_find("--scene-path-step") >= 0) {
+        fprintf(stderr, "FAIL: adaptive max-step parameter rename check failed\n");
         return 1;
     }
 

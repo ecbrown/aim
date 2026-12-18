@@ -33,180 +33,21 @@ static inline double aim_v3_dot(const double a[3], const double b[3])
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-static int32_t aim_topology_eval_rhs(
-    const aim_density_source *src, double *scratch, const double xyz[3], int32_t direction_sign,
-    double rho_out[1], double gradient[3], double derivative[3])
+typedef struct aim_topology_ode_ctx {
+    const aim_density_source *src;
+    double *scratch;
+} aim_topology_ode_ctx;
+
+static int32_t aim_topology_jet_cb(
+    void *user, const double xyz[3], int32_t order,
+    double *val_out, double grad_out[3], double hess_out[9])
 {
-    double rho = NAN, g[3] = {NAN, NAN, NAN};
-    int32_t rc = src->eval(src->user, xyz, 1, scratch, &rho, g, NULL);
+    const aim_topology_ode_ctx *tc = (const aim_topology_ode_ctx *)user;
+    double rho = NAN;
+    const int32_t rc = tc->src->eval(tc->src->user, xyz, order, tc->scratch, &rho, grad_out, hess_out);
     if (rc != AIM_OK) return rc < 0 ? rc : AIM_ERR_ARG;
-    const double norm = hypot(hypot(g[0], g[1]), g[2]);
-    if (!(rho > 0.0) || !isfinite(rho) || !(norm > 1e-14) || !isfinite(norm)) return AIM_ERR_CONVERGE;
-    for (int32_t d = 0; d < 3; ++d) {
-        if (!isfinite(g[d])) return AIM_ERR_RANGE;
-        if (gradient) gradient[d] = g[d];
-        derivative[d] = (double)direction_sign * g[d] / norm;
-    }
-    if (rho_out) rho_out[0] = rho;
-    return AIM_OK;
-}
-
-static int32_t aim_topology_rhs_jacobian(
-    const aim_density_source *src, double *scratch, const double xyz[3], int32_t direction_sign,
-    double jacobian[3][3], double *norm_inf_out)
-{
-    double rho = NAN, g[3] = {NAN, NAN, NAN}, hess[9] = {0.0};
-    int32_t rc = src->eval(src->user, xyz, 2, scratch, &rho, g, hess);
-    if (rc != AIM_OK) return rc < 0 ? rc : AIM_ERR_ARG;
-    const double norm = hypot(hypot(g[0], g[1]), g[2]);
-    if (!(rho > 0.0) || !isfinite(rho) || !(norm > 1e-14) || !isfinite(norm)) return AIM_ERR_CONVERGE;
-    double gth[3];
-    for (int32_t col = 0; col < 3; ++col) {
-        gth[col] = 0.0;
-        for (int32_t row = 0; row < 3; ++row) gth[col] += g[row] * hess[3 * row + col];
-    }
-    double norm_inf = 0.0;
-    for (int32_t row = 0; row < 3; ++row) {
-        double row_sum = 0.0;
-        for (int32_t col = 0; col < 3; ++col) {
-            const double value = (double)direction_sign *
-                                 (hess[3 * row + col] / norm - g[row] * gth[col] / (norm * norm * norm));
-            if (!isfinite(value)) return AIM_ERR_RANGE;
-            jacobian[row][col] = value;
-            row_sum += fabs(value);
-        }
-        norm_inf = fmax(norm_inf, row_sum);
-    }
-    if (norm_inf_out) *norm_inf_out = norm_inf;
-    return isfinite(norm_inf) ? AIM_OK : AIM_ERR_RANGE;
-}
-
-static int32_t aim_topology_tsit5_step(
-    const aim_density_source *src, double *scratch, const double xyz[3], int32_t direction_sign,
-    const double start_rhs[3], double h, double next[3], double error_vec[3])
-{
-    static const double A[6][6] = {
-        {0.161},
-        {-0.008480655492356989, 0.335480655492357},
-        {2.8971530571054935, -6.359448489975075, 4.3622954328695815},
-        {5.325864828439257, -11.748883564062828, 7.4955393428898365, -0.09249506636175525},
-        {5.86145544294642, -12.92096931784711, 8.159367898576159, -0.071584973281401,
-         -0.028269050394068383},
-        {0.09646076681806523, 0.01, 0.4798896504144996, 1.379008574103742,
-         -3.290069515436081, 2.324710524099774}
-    };
-    static const double btilde[7] = {
-        -0.0017800110522257714, -0.0008164344596567469, 0.007880878010261995,
-        -0.1447110071732629, 0.5823571654525552, -0.45808210592918697, 1.0 / 66.0
-    };
-    double k[7][3], stage[3];
-    memcpy(k[0], start_rhs, sizeof(k[0]));
-    for (int32_t i = 1; i <= 6; ++i) {
-        for (int32_t d = 0; d < 3; ++d) {
-            double sum = 0.0;
-            for (int32_t j = 0; j < i; ++j) sum += A[i - 1][j] * k[j][d];
-            stage[d] = xyz[d] + h * sum;
-        }
-        int32_t rc = aim_topology_eval_rhs(src, scratch, stage, direction_sign, NULL, NULL, k[i]);
-        if (rc != AIM_OK) return rc;
-    }
-    memcpy(next, stage, sizeof(stage));
-    for (int32_t d = 0; d < 3; ++d) {
-        double e = 0.0;
-        for (int32_t i = 0; i < 7; ++i) e += btilde[i] * k[i][d];
-        error_vec[d] = h * e;
-    }
-    return AIM_OK;
-}
-
-static int aim_topology_lu3_factor(double a[3][3], int32_t piv[3])
-{
-    return aim_dgetrf(3, &a[0][0], piv, NULL) == AIM_OK;
-}
-
-static int aim_topology_lu3_solve(double a[3][3], const int32_t piv[3],
-                                 const double rhs[3], double x[3])
-{
-    if (aim_dgetrs(3, 1, &a[0][0], piv, rhs, x) != AIM_OK) return 0;
-    return isfinite(x[0]) && isfinite(x[1]) && isfinite(x[2]);
-}
-
-static int32_t aim_topology_rodas5p_step(
-    const aim_density_source *src, double *scratch, const double xyz[3], int32_t direction_sign,
-    const double start_rhs[3], double jacobian[3][3], double h,
-    double next[3], double error_vec[3])
-{
-    static const double gamma = 0.21193756319429014;
-    static const double A[8][8] = {
-        {0.0},
-        {3.0},
-        {2.849394379747939, 0.45842242204463923},
-        {-6.954028509809101, 2.489845061869568, -10.358996098473584},
-        {2.8029986275628964, 0.5072464736228206, -0.3988312541770524, -0.04721187230404641},
-        {-7.502846399306121, 2.561846144803919, -11.627539656261098, -0.18268767659942256,
-         0.030198172008377946},
-        {-7.502846399306121, 2.561846144803919, -11.627539656261098, -0.18268767659942256,
-         0.030198172008377946, 1.0},
-        {-7.502846399306121, 2.561846144803919, -11.627539656261098, -0.18268767659942256,
-         0.030198172008377946, 1.0, 1.0}
-    };
-    static const double C[8][8] = {
-        {0.0},
-        {-14.155112264123755},
-        {-17.97296035885952, -2.859693295451294},
-        {147.12150275711716, -1.41221402718213, 71.68940251302358},
-        {165.43517024871676, -0.4592823456491126, 42.90938336958603, -5.961986721573306},
-        {24.854864614690072, -3.0009227002832186, 47.4931110020768, 5.5814197821558125,
-         -0.6610691825249471},
-        {30.91273214028599, -3.1208243349937974, 77.79954646070892, 34.28646028294783,
-         -19.097331116725623, -28.087943162872662},
-        {37.80277123390563, -3.2571969029072276, 112.26918849496327, 66.9347231244047,
-         -40.06618937091002, -54.66780262877968, -9.48861652309627}
-    };
-    double lu[3][3], k[8][3], stage[3], rhs[3];
-    int32_t piv[3];
-    for (int32_t r = 0; r < 3; ++r) {
-        for (int32_t c = 0; c < 3; ++c) lu[r][c] = (r == c ? 1.0 : 0.0) - gamma * h * jacobian[r][c];
-    }
-    if (!aim_topology_lu3_factor(lu, piv)) return AIM_ERR_CONVERGE;
-    for (int32_t d = 0; d < 3; ++d) rhs[d] = gamma * h * start_rhs[d];
-    if (!aim_topology_lu3_solve(lu, piv, rhs, k[0])) return AIM_ERR_CONVERGE;
-    for (int32_t i = 1; i < 8; ++i) {
-        for (int32_t d = 0; d < 3; ++d) {
-            double sum = 0.0;
-            for (int32_t j = 0; j < i; ++j) sum += A[i][j] * k[j][d];
-            stage[d] = xyz[d] + sum;
-        }
-        double deriv[3];
-        int32_t rc = aim_topology_eval_rhs(src, scratch, stage, direction_sign, NULL, NULL, deriv);
-        if (rc != AIM_OK) return rc;
-        for (int32_t d = 0; d < 3; ++d) {
-            double sum = gamma * h * deriv[d];
-            for (int32_t j = 0; j < i; ++j) sum += gamma * C[i][j] * k[j][d];
-            rhs[d] = sum;
-        }
-        if (!aim_topology_lu3_solve(lu, piv, rhs, k[i])) return AIM_ERR_CONVERGE;
-    }
-    for (int32_t d = 0; d < 3; ++d) {
-        double sum = k[7][d];
-        for (int32_t i = 0; i < 7; ++i) sum += A[7][i] * k[i][d];
-        next[d] = xyz[d] + sum;
-        error_vec[d] = k[7][d];
-        if (!isfinite(next[d]) || !isfinite(error_vec[d])) return AIM_ERR_CONVERGE;
-    }
-    return AIM_OK;
-}
-
-static double aim_topology_error_norm(const double xyz[3], const double next[3],
-                                      const double error_vec[3], double h)
-{
-    double sum2 = 0.0;
-    for (int32_t d = 0; d < 3; ++d) {
-        const double scale = 1e-10 + 1e-6 * fmax(h, fabs(next[d] - xyz[d]));
-        const double e = error_vec[d] / scale;
-        sum2 += e * e;
-    }
-    return sqrt(sum2 / 3.0);
+    *val_out = rho;
+    return (isfinite(rho) && rho > 0.0) ? AIM_OK : AIM_ERR_CONVERGE;
 }
 
 int32_t aim_topology_flow_advance(
@@ -217,62 +58,32 @@ int32_t aim_topology_flow_advance(
     if (!src || !src->eval || !scratch || !xyz || !xyz_next || !step_size_io ||
         direction_sign == 0 || !(max_step > 0.0) || !isfinite(max_step) ||
         !isfinite(*step_size_io)) return AIM_ERR_ARG;
-    if (accepted_step_out) *accepted_step_out = 0.0;
-    double h = *step_size_io > 0.0 ? fmin(*step_size_io, max_step) : max_step;
-    int32_t explicit_rejections = explicit_rejections_io ? *explicit_rejections_io : 0;
-    double start_rhs[3];
-    int32_t rc = aim_topology_eval_rhs(src, scratch, xyz, direction_sign, NULL, NULL, start_rhs);
-    if (rc != AIM_OK) return rc;
-
-    for (int32_t attempt = 0; attempt < 40; ++attempt) {
-        double fine[3], err[3];
-        rc = aim_topology_tsit5_step(src, scratch, xyz, direction_sign, start_rhs, h, fine, err);
-        if (rc != AIM_OK) return rc;
-        double error = aim_topology_error_norm(xyz, fine, err, h);
-        if (!isfinite(error)) error = INFINITY;
-        if (error <= 1.0) {
-            memcpy(xyz_next, fine, sizeof(fine));
-            const double factor = error > 1e-14 ? 0.9 * pow(error, -0.2) : 2.0;
-            *step_size_io = fmin(max_step, h * fmax(0.2, fmin(2.0, factor)));
-            if (explicit_rejections_io) *explicit_rejections_io = 0;
-            if (accepted_step_out) *accepted_step_out = h;
-            return AIM_OK;
-        }
-
-        if (explicit_rejections < INT32_MAX) ++explicit_rejections;
-        if (explicit_rejections >= 4) {
-            double jacobian[3][3], jacobian_norm = 0.0;
-            rc = aim_topology_rhs_jacobian(src, scratch, xyz, direction_sign, jacobian, &jacobian_norm);
-            if (rc != AIM_OK) return rc;
-            if (h * jacobian_norm >= 3.0) {
-                rc = aim_topology_rodas5p_step(src, scratch, xyz, direction_sign, start_rhs,
-                                               jacobian, h, fine, err);
-                if (rc == AIM_OK) {
-                    error = aim_topology_error_norm(xyz, fine, err, h);
-                    if (isfinite(error) && error <= 1.0) {
-                        memcpy(xyz_next, fine, sizeof(fine));
-                        const double factor = error > 1e-14 ? 0.9 * pow(error, -0.2) : 2.0;
-                        *step_size_io = fmin(max_step, h * fmax(0.2, fmin(2.0, factor)));
-                        if (explicit_rejections_io) *explicit_rejections_io = 0;
-                        if (accepted_step_out) *accepted_step_out = h;
-                        return AIM_OK;
-                    }
-                } else if (rc != AIM_ERR_CONVERGE) {
-                    return rc;
-                }
-            }
-        }
-
-        double factor = isfinite(error) && error > 0.0 ? 0.9 * pow(error, -0.2) : 0.2;
-        factor = fmax(0.1, fmin(0.5, factor));
-        h *= factor;
-        if (!(h > fmax(1e-12, max_step * 1e-9))) {
-            if (explicit_rejections_io) *explicit_rejections_io = explicit_rejections;
-            return AIM_ERR_CONVERGE;
-        }
-    }
-    if (explicit_rejections_io) *explicit_rejections_io = explicit_rejections;
-    return AIM_ERR_CONVERGE;
+    aim_topology_ode_ctx tctx = {src, scratch};
+    const aim_ode3_problem prob = {aim_topology_jet_cb, NULL, &tctx, direction_sign, 1e-14};
+    double cur[3] = {xyz[0], xyz[1], xyz[2]};
+    double u[3] = {0.0, 0.0, 0.0}, val = 0.0, g[3] = {0.0, 0.0, 0.0}, gn = 0.0;
+    const int32_t rc0 = aim_ode3_eval_unit(&prob, cur, u, &val, g, &gn, NULL);
+    if (rc0 != AIM_OK) return rc0;
+    const aim_ode3_ctrl ctrl = {
+        1.0,
+        1e-6,
+        0.0,
+        fmax(1e-12, max_step * 1e-9),
+        max_step,
+        -1.0,
+        0.0,
+        3.0,
+        4,
+        1,
+        0,
+        0,
+        0
+    };
+    const int32_t rc = aim_ode3_advance(
+        &prob, &ctrl, cur, cur, &val, g, &gn, u, step_size_io,
+        explicit_rejections_io, NULL, NULL, NULL, accepted_step_out, NULL);
+    if (rc == AIM_OK) memcpy(xyz_next, cur, sizeof(cur));
+    return rc;
 }
 
 /* Evaluate Chebyshev T_0..T_{nt-1}(x) and dT_n/dtau = 2 * dT_n/dx for x = 2*tau - 1 */
@@ -314,6 +125,7 @@ typedef struct aim_ias_col_ws {
     double         *B_tht;   /* [n_col * n_par] */
     double         *B_thp;   /* [n_col * n_par] */
     double         *reg_w;   /* [n_par] */
+    double         *ring_w;  /* [n_col] */
     double         *P_buf;   /* [3 * n_col] */
     double         *rho_buf; /* [n_col] */
     double         *grd_buf; /* [3 * n_col] */
@@ -402,16 +214,29 @@ static int32_t aim_ias_eval_source_batch(
     return status;
 }
 
+typedef struct aim_ias_leash_ctx {
+    aim_topology_ode_ctx base;
+    double leash2;
+} aim_ias_leash_ctx;
+
+static int32_t aim_ias_leash_guard(void *user, const double x_start[3], const double x_stage[3])
+{
+    const aim_ias_leash_ctx *lc = (const aim_ias_leash_ctx *)user;
+    (void)x_start;
+    const double dx = x_stage[0] - x_start[0], dy = x_stage[1] - x_start[1], dz = x_stage[2] - x_start[2];
+    return (dx * dx + dy * dy + dz * dz <= lc->leash2) ? 1 : 0;
+}
+
 static int32_t aim_ias_trace_bond_path_source(
     const aim_density_source *src,
     const double *bcp_xyz,
     int32_t direction_sign,
-    double step_bohr,
+    double max_step_bohr,
     int32_t max_steps,
     int32_t *termi_atom_out)
 {
     if (!src || !src->eval || !src->center_xyz || src->n_centers < 2 || !bcp_xyz ||
-        max_steps < 2 || step_bohr <= 0.0 || !termi_atom_out) {
+        max_steps < 2 || max_step_bohr <= 0.0 || !termi_atom_out) {
         return AIM_ERR_ARG;
     }
     const int32_t nat = src->n_centers;
@@ -451,31 +276,22 @@ static int32_t aim_ias_trace_bond_path_source(
         if (leash < 0.005 * u) leash = 0.005 * u;
 
         double cur_a[3] = {nuc[0], nuc[1], nuc[2]};
-        double rho_c = 0.0, g[3] = {0.0};
-        if (src->eval(src->user, cur_a, 1, scratch, &rho_c, g, NULL) == AIM_OK) {
+        double rho_c = 0.0, g_c[3] = {0.0}, u_c[3] = {0.0}, gn_c = 0.0;
+        aim_ias_leash_ctx lctx = {{src, scratch}, leash * leash};
+        const aim_ode3_problem lprob = {aim_topology_jet_cb, aim_ias_leash_guard, &lctx, +1, 1e-12};
+        if (aim_ode3_eval_unit(&lprob, cur_a, u_c, &rho_c, g_c, &gn_c, NULL) == AIM_OK) {
             double h = (0.25 * leash < 0.015 * u) ? (0.25 * leash) : 0.015 * u;
+            int32_t rej = 0, rleft = 0;
+            const aim_ode3_ctrl lctrl = {
+                1e-6 * fmax(leash, 1e-3), 0.0, 0.0, 1e-6 * u,
+                fmin(0.25 * leash, 0.02 * u), 0.0, 1e-12, 3.0, 3, 2, 0, 1, 0
+            };
             for (int it = 0; it < 120; ++it) {
-                double gn = sqrt(aim_v3_dot(g, g));
-                if (gn < 1e-12 || h < 1e-6 * u) break;
-                double cand[3] = {
-                    cur_a[0] + h * (g[0] / gn),
-                    cur_a[1] + h * (g[1] / gn),
-                    cur_a[2] + h * (g[2] / gn)
-                };
-                double d2 = (cand[0] - nuc[0]) * (cand[0] - nuc[0]) +
-                            (cand[1] - nuc[1]) * (cand[1] - nuc[1]) +
-                            (cand[2] - nuc[2]) * (cand[2] - nuc[2]);
-                if (d2 > leash * leash) {
-                    h *= 0.5;
-                    continue;
-                }
-                double rc = 0.0, gc[3] = {0.0};
-                if (src->eval(src->user, cand, 1, scratch, &rc, gc, NULL) == AIM_OK && rc > rho_c) {
-                    cur_a[0] = cand[0]; cur_a[1] = cand[1]; cur_a[2] = cand[2];
-                    rho_c = rc;
-                    g[0] = gc[0]; g[1] = gc[1]; g[2] = gc[2];
-                } else {
-                    h *= 0.5;
+                if (gn_c < 1e-12) break;
+                if (aim_ode3_advance(
+                        &lprob, &lctrl, nuc, cur_a, &rho_c, g_c, &gn_c, u_c,
+                        &h, &rej, &rleft, NULL, NULL, NULL, NULL) != AIM_OK) {
+                    break;
                 }
             }
         }
@@ -501,11 +317,13 @@ static int32_t aim_ias_trace_bond_path_source(
     }
     double sgn = (direction_sign >= 0) ? 1.0 : -1.0;
     double cur[3] = {
-        bcp_xyz[0] + sgn * step_bohr * vx,
-        bcp_xyz[1] + sgn * step_bohr * vy,
-        bcp_xyz[2] + sgn * step_bohr * vz
+        bcp_xyz[0] + sgn * max_step_bohr * vx,
+        bcp_xyz[1] + sgn * max_step_bohr * vy,
+        bcp_xyz[2] + sgn * max_step_bohr * vz
     };
     int32_t term_atom = -1;
+    double adaptive_step = max_step_bohr;
+    int32_t explicit_rejections = 0;
     for (int32_t st = 2; st < max_steps; ++st) {
         double best_d = 1e30;
         int32_t best_a = -1;
@@ -516,25 +334,17 @@ static int32_t aim_ias_trace_bond_path_source(
             double d = sqrt(dx * dx + dy * dy + dz * dz);
             if (d < best_d) { best_d = d; best_a = a; }
         }
-        if (best_d < 1.5 * step_bohr) {
+        if (best_d < 1.5 * max_step_bohr) {
             term_atom = best_a;
             break;
         }
-        double rho_tmp = 0.0, g1[3] = {0.0}, g2[3] = {0.0};
-        if (src->eval(src->user, cur, 1, scratch, &rho_tmp, g1, NULL) != AIM_OK) break;
-        double gn1 = sqrt(aim_v3_dot(g1, g1));
-        if (gn1 < 1e-12) break;
-        double mid[3] = {
-            cur[0] + 0.5 * step_bohr * (g1[0] / gn1),
-            cur[1] + 0.5 * step_bohr * (g1[1] / gn1),
-            cur[2] + 0.5 * step_bohr * (g1[2] / gn1)
-        };
-        if (src->eval(src->user, mid, 1, scratch, &rho_tmp, g2, NULL) != AIM_OK) break;
-        double gn2 = sqrt(aim_v3_dot(g2, g2));
-        if (gn2 < 1e-12) break;
-        cur[0] += step_bohr * (g2[0] / gn2);
-        cur[1] += step_bohr * (g2[1] / gn2);
-        cur[2] += step_bohr * (g2[2] / gn2);
+        double next[3], accepted_step = 0.0;
+        const int32_t rc_adv = aim_topology_flow_advance(
+            src, scratch, cur, 1, max_step_bohr, &adaptive_step,
+            &explicit_rejections, next, &accepted_step);
+        if (rc_adv != AIM_OK) break;
+        (void)accepted_step;
+        memcpy(cur, next, sizeof(cur));
     }
 
     free(scratch);
@@ -623,7 +433,8 @@ static int aim_ias_eval_res_jac(
         if (gn < 1e-15) gn = 1e-15;
         double g_hat[3] = {g_q[0] / gn, g_q[1] / gn, g_q[2] / gn};
 
-        double w_q = pow(rho_q, 0.15);
+        const double rw = ws->ring_w ? ws->ring_w[q] : 1.0;
+        double w_q = rw * pow(rho_q, 0.15);
         double g_dot_n = aim_v3_dot(g_hat, n_hat);
         f_out[q] = w_q * g_dot_n;
         sum_cos2 += g_dot_n * g_dot_n;
@@ -642,7 +453,7 @@ static int aim_ias_eval_res_jac(
                 (dgrad_dth[1] - g_hat[1] * proj_dg) / gn,
                 (dgrad_dth[2] - g_hat[2] * proj_dg) / gn
             };
-            double dw_dth = 0.15 * pow(rho_q, -0.85) * aim_v3_dot(g_q, r_ut);
+            double dw_dth = rw * 0.15 * pow(rho_q, -0.85) * aim_v3_dot(g_q, r_ut);
 
             double dPt_dth[3] = {
                 rpv * ut_v[0] - rv * tht * u_v[0],
@@ -701,6 +512,22 @@ AIM_INTERNAL void aim_ias_patch_geometry_free(aim_ias_patch_geometry *geom)
     free(geom->Pq_cap);
     free(geom->Nq_cap);
     memset(geom, 0, sizeof(*geom));
+}
+
+static double aim_ias_eval_s_rim(
+    const aim_ias_mode *modes, const double *c_vec, int32_t n_par, double phi)
+{
+    double s_val = 0.0;
+    for (int32_t k = 0; k < n_par; ++k) {
+        int32_t m = modes[k].m;
+        double ang = 1.0;
+        if (modes[k].kind == 1) ang = cos((double)m * phi);
+        else if (modes[k].kind == 2) ang = sin((double)m * phi);
+        s_val += c_vec[k] * ang;
+    }
+    if (s_val < 1e-5) s_val = 1e-5;
+    if (s_val > AIM_PI - 1e-4) s_val = AIM_PI - 1e-4;
+    return s_val;
 }
 
 static int32_t aim_ias_solve_patch_impl(
@@ -801,8 +628,8 @@ static int32_t aim_ias_solve_patch_impl(
 
     {
         /* the saddle must join the two atoms: its bond path ends at both of them */
-        const double step = aim_ctx_param_is_set_key(ctx, "cp.path_step")
-            ? aim_ctx_param_f64_or(ctx, "cp.path_step", 0.02) : 0.02;
+        const double step = aim_ctx_param_is_set_key(ctx, "cp.path_max_step")
+            ? aim_ctx_param_f64_or(ctx, "cp.path_max_step", 0.02) : 0.02;
         int32_t max_steps = (int32_t)(4.0 * d_ab / step) + 50;
         if (aim_ctx_param_is_set_key(ctx, "cp.path_max_steps")) {
             int32_t pms = (int32_t)aim_ctx_param_i64_or(ctx, "cp.path_max_steps", max_steps);
@@ -865,10 +692,9 @@ static int32_t aim_ias_solve_patch_impl(
     double *Nq_ias = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
     double *Pq_cap = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
     double *Nq_cap = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
-    double *S_rim  = (double *)calloc((size_t)nq_p, sizeof(double));
 
     int32_t status = AIM_OK;
-    if (!modes || !c_vec || !xtq || !wtq || !Pq_ias || !Nq_ias || !Pq_cap || !Nq_cap || !S_rim) {
+    if (!modes || !c_vec || !xtq || !wtq || !Pq_ias || !Nq_ias || !Pq_cap || !Nq_cap) {
         status = AIM_ERR_NOMEM;
         goto cleanup_outer;
     }
@@ -893,8 +719,29 @@ static int32_t aim_ias_solve_patch_impl(
     /* 3. Curved Chebyshev-Fourier Analytical-Hessian Gauss-Newton Collocation */
     if (!mirror_exact) {
         int32_t nt_c = nt + 6;
-        int32_t np_c = (2 * mp + 6 < 12) ? 12 : (2 * mp + 6);
-        int32_t n_col = nt_c * np_c;
+        int32_t np_c_max = (2 * mp + 8 < 16) ? 16 : (2 * mp + 8);
+        int32_t np_c_min = (2 * mp + 2 < 6) ? 6 : (2 * mp + 2);
+        if (np_c_min > np_c_max) np_c_min = np_c_max;
+
+        double *xtc   = (double *)calloc((size_t)nt_c, sizeof(double));
+        double *wtc   = (double *)calloc((size_t)nt_c, sizeof(double));
+        int32_t *col_np = (int32_t *)calloc((size_t)nt_c, sizeof(int32_t));
+        if (!xtc || !wtc || !col_np) {
+            free(xtc); free(wtc); free(col_np);
+            status = AIM_ERR_NOMEM;
+            goto cleanup_outer;
+        }
+        aim_gauss_legendre(nt_c, xtc, wtc);
+        int32_t n_col = 0;
+        for (int32_t it = 0; it < nt_c; ++it) {
+            double u_c = 0.5 * (xtc[it] + 1.0);
+            double tau = sqrt(fmax(1e-30, u_c));
+            int32_t rnp = 2 * (int32_t)ceil(0.5 * (double)np_c_max * tau);
+            if (rnp < np_c_min) rnp = np_c_min;
+            if (rnp > np_c_max) rnp = np_c_max;
+            col_np[it] = rnp;
+            n_col += rnp;
+        }
         int32_t n_rows = n_col + n_par;
 
         aim_ias_col_ws ws;
@@ -904,8 +751,6 @@ static int32_t aim_ias_solve_patch_impl(
         ws.R_c[0] = R_c[0]; ws.R_c[1] = R_c[1]; ws.R_c[2] = R_c[2];
         ws.ez[0]  = ez[0];  ws.ez[1]  = ez[1];  ws.ez[2]  = ez[2];
 
-        double *xtc   = (double *)calloc((size_t)nt_c, sizeof(double));
-        double *wtc   = (double *)calloc((size_t)nt_c, sizeof(double));
         ws.r_c        = (double *)calloc((size_t)n_col, sizeof(double));
         ws.rp_c       = (double *)calloc((size_t)n_col, sizeof(double));
         ws.erho_c     = (double *)calloc((size_t)(3 * n_col), sizeof(double));
@@ -914,6 +759,7 @@ static int32_t aim_ias_solve_patch_impl(
         ws.B_tht      = (double *)calloc((size_t)n_col * (size_t)n_par, sizeof(double));
         ws.B_thp      = (double *)calloc((size_t)n_col * (size_t)n_par, sizeof(double));
         ws.reg_w      = (double *)calloc((size_t)n_par, sizeof(double));
+        ws.ring_w     = (double *)calloc((size_t)n_col, sizeof(double));
         ws.P_buf      = (double *)calloc((size_t)(3 * n_col), sizeof(double));
         ws.rho_buf    = (double *)calloc((size_t)n_col, sizeof(double));
         ws.grd_buf    = (double *)calloc((size_t)(3 * n_col), sizeof(double));
@@ -926,19 +772,18 @@ static int32_t aim_ias_solve_patch_impl(
         double *dc    = (double *)calloc((size_t)n_par, sizeof(double));
         double *c_try = (double *)calloc((size_t)n_par, sizeof(double));
 
-        if (!xtc || !wtc || !ws.r_c || !ws.rp_c || !ws.erho_c || !ws.ephi_c ||
-            !ws.B_th || !ws.B_tht || !ws.B_thp || !ws.reg_w || !ws.P_buf ||
+        if (!ws.r_c || !ws.rp_c || !ws.erho_c || !ws.ephi_c ||
+            !ws.B_th || !ws.B_tht || !ws.B_thp || !ws.reg_w || !ws.ring_w || !ws.P_buf ||
             !ws.rho_buf || !ws.grd_buf || !ws.hes_buf || !f_vec || !f_try ||
             !J_mat || !A_spd || !rhs || !dc || !c_try) {
-            free(xtc); free(wtc); free(ws.r_c); free(ws.rp_c); free(ws.erho_c); free(ws.ephi_c);
-            free(ws.B_th); free(ws.B_tht); free(ws.B_thp); free(ws.reg_w); free(ws.P_buf);
+            free(xtc); free(wtc); free(col_np); free(ws.r_c); free(ws.rp_c); free(ws.erho_c); free(ws.ephi_c);
+            free(ws.B_th); free(ws.B_tht); free(ws.B_thp); free(ws.reg_w); free(ws.ring_w); free(ws.P_buf);
             free(ws.rho_buf); free(ws.grd_buf); free(ws.hes_buf); free(f_vec); free(f_try);
             free(J_mat); free(A_spd); free(rhs); free(dc); free(c_try);
             status = AIM_ERR_NOMEM;
             goto cleanup_outer;
         }
 
-        aim_gauss_legendre(nt_c, xtc, wtc);
         double log_rat = log(r_ball / r0);
         for (int32_t k = 0; k < n_par; ++k) {
             double nn = (double)modes[k].n;
@@ -947,18 +792,23 @@ static int32_t aim_ias_solve_patch_impl(
         }
 
         double T_b[64], dT_b[64];
+        int32_t q = 0;
         for (int32_t it = 0; it < nt_c; ++it) {
-            double tau = 0.5 * (xtc[it] + 1.0);
-            double rv  = r0 * exp(log_rat * tau * tau);
+            double u_c = 0.5 * (xtc[it] + 1.0);
+            double w_u = 0.5 * wtc[it];
+            double tau = sqrt(fmax(1e-30, u_c));
+            double rv  = r0 * exp(log_rat * u_c);
             double rpv = rv * (2.0 * log_rat * tau);
             aim_cheb_tau(nt, tau, T_b, dT_b);
+            const int32_t rnp = col_np[it];
+            const double rw_val = sqrt((double)n_col * w_u / (double)rnp);
 
-            for (int32_t ip = 0; ip < np_c; ++ip) {
-                int32_t q = it * np_c + ip;
-                double phi = AIM_TWO_PI * ((double)ip + 0.5) / (double)np_c;
+            for (int32_t ip = 0; ip < rnp; ++ip, ++q) {
+                double phi = AIM_TWO_PI * ((double)ip + 0.5) / (double)rnp;
                 double cp_v = cos(phi), sp_v = sin(phi);
                 ws.r_c[q]  = rv;
                 ws.rp_c[q] = rpv;
+                ws.ring_w[q] = rw_val;
                 ws.erho_c[3 * q + 0] = cp_v * ex[0] + sp_v * ey[0];
                 ws.erho_c[3 * q + 1] = cp_v * ex[1] + sp_v * ey[1];
                 ws.erho_c[3 * q + 2] = cp_v * ex[2] + sp_v * ey[2];
@@ -1052,40 +902,26 @@ static int32_t aim_ias_solve_patch_impl(
             }
         }
 
-        free(xtc); free(wtc); free(ws.r_c); free(ws.rp_c); free(ws.erho_c); free(ws.ephi_c);
-        free(ws.B_th); free(ws.B_tht); free(ws.B_thp); free(ws.reg_w); free(ws.P_buf);
+        free(xtc); free(wtc); free(col_np); free(ws.r_c); free(ws.rp_c); free(ws.erho_c); free(ws.ephi_c);
+        free(ws.B_th); free(ws.B_tht); free(ws.B_thp); free(ws.reg_w); free(ws.ring_w); free(ws.P_buf);
         free(ws.rho_buf); free(ws.grd_buf); free(ws.hes_buf); free(f_vec); free(f_try);
         free(J_mat); free(A_spd); free(rhs); free(dc); free(c_try);
         if (status != AIM_OK) goto cleanup_outer;
     }
 
-    /* 4. 2D Surface Quadrature on IAS Patch + Exact S_{R_ball} Spherical Cap */
+    /* 4. Equal-area disc IAS quadrature & Kurihara pole-free S_{R_ball} spherical cap */
     aim_gauss_legendre(nq_t, xtq, wtq);
     double wpq = AIM_TWO_PI / (double)nq_p;
     double log_rat = log(r_ball / r0);
     double ias_area = 0.0;
 
-    for (int32_t ip = 0; ip < nq_p; ++ip) {
-        double phi = AIM_TWO_PI * ((double)ip + 0.5) / (double)nq_p;
-        double s_val = 0.0;
-        for (int32_t k = 0; k < n_par; ++k) {
-            int32_t m = modes[k].m;
-            double ang = 1.0;
-            if (modes[k].kind == 1) ang = cos((double)m * phi);
-            else if (modes[k].kind == 2) ang = sin((double)m * phi);
-            s_val += c_vec[k] * ang;
-        }
-        if (s_val < 1e-5) s_val = 1e-5;
-        if (s_val > AIM_PI - 1e-4) s_val = AIM_PI - 1e-4;
-        S_rim[ip] = s_val;
-    }
-
     {
         double T_b[64], dT_b[64];
         for (int32_t it = 0; it < nq_t; ++it) {
-            double tau = 0.5 * (xtq[it] + 1.0);
-            double w_t = 0.5 * wtq[it];
-            double rv  = r0 * exp(log_rat * tau * tau);
+            double u_disc = 0.5 * (xtq[it] + 1.0);
+            double tau = sqrt(fmax(1e-30, u_disc));
+            double w_t = (0.5 * wtq[it]) / (2.0 * tau);
+            double rv  = r0 * exp(log_rat * u_disc);
             double rpv = rv * (2.0 * log_rat * tau);
             aim_cheb_tau(nt, tau, T_b, dT_b);
 
@@ -1135,15 +971,29 @@ static int32_t aim_ias_solve_patch_impl(
         }
     }
 
+    double s_bar = 0.0;
+    for (int32_t k = 0; k < n_par; ++k) {
+        if (modes[k].kind == 0) s_bar += c_vec[k];
+    }
+    if (s_bar < 1e-5) s_bar = 1e-5;
+    if (s_bar > AIM_PI - 1e-4) s_bar = AIM_PI - 1e-4;
+    int32_t cap_np_min = (2 * mp + 2 < 6) ? 6 : (2 * mp + 2);
+    if (cap_np_min > nq_p) cap_np_min = nq_p;
+    int32_t q_cap = 0;
     for (int32_t it = 0; it < nq_t; ++it) {
         double t01 = 0.5 * (xtq[it] + 1.0);
         double w_t = 0.5 * wtq[it];
-        for (int32_t ip = 0; ip < nq_p; ++ip) {
-            int32_t q = it * nq_p + ip;
-            double phi = AIM_TWO_PI * ((double)ip + 0.5) / (double)nq_p;
+        double th_bar = s_bar + (AIM_PI - s_bar) * t01;
+        int32_t rnp = 2 * (int32_t)ceil(0.5 * (double)nq_p * sin(th_bar));
+        if (rnp < cap_np_min) rnp = cap_np_min;
+        if (rnp > nq_p) rnp = nq_p;
+        double wpq_cap = AIM_TWO_PI / (double)rnp;
+        for (int32_t ip = 0; ip < rnp; ++ip, ++q_cap) {
+            double phi = AIM_TWO_PI * ((double)ip + 0.5) / (double)rnp;
             double cp_v = cos(phi), sp_v = sin(phi);
-            double span = AIM_PI - S_rim[ip];
-            double th   = S_rim[ip] + span * t01;
+            double s_phi = aim_ias_eval_s_rim(modes, c_vec, n_par, phi);
+            double span = AIM_PI - s_phi;
+            double th   = s_phi + span * t01;
             double st   = sin(th), ct = cos(th);
             double erx  = cp_v * ex[0] + sp_v * ey[0];
             double ery  = cp_v * ex[1] + sp_v * ey[1];
@@ -1151,13 +1001,13 @@ static int32_t aim_ias_solve_patch_impl(
             double ux   = st * erx + ct * ez[0];
             double uy   = st * ery + ct * ez[1];
             double uz   = st * erz + ct * ez[2];
-            double dS   = (w_t * span * wpq) * (r_ball * r_ball * st);
-            Pq_cap[3 * q + 0] = R_c[0] + r_ball * ux;
-            Pq_cap[3 * q + 1] = R_c[1] + r_ball * uy;
-            Pq_cap[3 * q + 2] = R_c[2] + r_ball * uz;
-            Nq_cap[3 * q + 0] = dS * ux;
-            Nq_cap[3 * q + 1] = dS * uy;
-            Nq_cap[3 * q + 2] = dS * uz;
+            double dS   = (w_t * span * wpq_cap) * (r_ball * r_ball * st);
+            Pq_cap[3 * q_cap + 0] = R_c[0] + r_ball * ux;
+            Pq_cap[3 * q_cap + 1] = R_c[1] + r_ball * uy;
+            Pq_cap[3 * q_cap + 2] = R_c[2] + r_ball * uz;
+            Nq_cap[3 * q_cap + 0] = dS * ux;
+            Nq_cap[3 * q_cap + 1] = dS * uy;
+            Nq_cap[3 * q_cap + 2] = dS * uz;
         }
     }
 
@@ -1172,6 +1022,7 @@ static int32_t aim_ias_solve_patch_impl(
     geom_out->n_iters           = n_iters;
     geom_out->mirror_exact      = mirror_exact;
     geom_out->nq_tot            = nq_tot;
+    geom_out->nq_cap            = q_cap;
     geom_out->Pq_ias            = Pq_ias; Pq_ias = NULL;
     geom_out->Nq_ias            = Nq_ias; Nq_ias = NULL;
     geom_out->Pq_cap            = Pq_cap; Pq_cap = NULL;
@@ -1186,7 +1037,6 @@ cleanup_outer:
     free(Nq_ias);
     free(Pq_cap);
     free(Nq_cap);
-    free(S_rim);
     return status;
 }
 
@@ -1226,9 +1076,11 @@ int32_t aim_ias_gauss_maxwell_zero_ode(
     if (status != AIM_OK) return status;
 
     const int32_t nq_tot = geom.nq_tot;
-    double *Eq = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
-    double *Gq = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
-    double *Rq = (double *)calloc((size_t)nq_tot, sizeof(double));
+    const int32_t nq_cap = geom.nq_cap;
+    const int32_t nq_alloc = (nq_tot >= nq_cap) ? nq_tot : nq_cap;
+    double *Eq = (double *)calloc((size_t)(3 * nq_alloc), sizeof(double));
+    double *Gq = (double *)calloc((size_t)(3 * nq_alloc), sizeof(double));
+    double *Rq = (double *)calloc((size_t)nq_alloc, sizeof(double));
     if (!Eq || !Gq || !Rq) {
         free(Eq); free(Gq); free(Rq);
         aim_ias_patch_geometry_free(&geom);
@@ -1255,10 +1107,10 @@ int32_t aim_ias_gauss_maxwell_zero_ode(
     flux_ias /= AIM_POISSON_RHS_FACTOR;
 
     rc_fields = aim_eval_maxwell_fields_batch(
-        ctx, wfn, (aim_int)nq_tot, geom.Pq_cap, -1, NULL, Eq, NULL, NULL, NULL);
+        ctx, wfn, (aim_int)nq_cap, geom.Pq_cap, -1, NULL, Eq, NULL, NULL, NULL);
     if (rc_fields == AIM_OK) {
         rc_fields = aim_eval_density_batch(
-            ctx, wfn, (aim_int)nq_tot, geom.Pq_cap, 1, 0, Rq, Gq, NULL, NULL, NULL, NULL);
+            ctx, wfn, (aim_int)nq_cap, geom.Pq_cap, 1, 0, Rq, Gq, NULL, NULL, NULL, NULL);
     }
     if (rc_fields != AIM_OK) {
         free(Eq); free(Gq); free(Rq);
@@ -1267,7 +1119,7 @@ int32_t aim_ias_gauss_maxwell_zero_ode(
     }
 
     double flux_cap = 0.0, grad_flux_cap = 0.0;
-    for (int32_t q = 0; q < nq_tot; ++q) {
+    for (int32_t q = 0; q < nq_cap; ++q) {
         flux_cap      += aim_v3_dot(&Eq[3 * q], &geom.Nq_cap[3 * q]);
         grad_flux_cap += aim_v3_dot(&Gq[3 * q], &geom.Nq_cap[3 * q]);
     }

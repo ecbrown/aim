@@ -2100,7 +2100,22 @@ static double aim_bcc_ws_radius(double a, const double dir[3])
     return (r100 < r111) ? r100 : r111;
 }
 
-/* Steepest-ascent periodic basin test for a crystal basis atom.
+typedef struct aim_cryst_ode_ctx {
+    const aim_crystal *cr;
+} aim_cryst_ode_ctx;
+
+static int32_t aim_cryst_ode_jet(
+    void *user, const double xyz[3], int32_t order,
+    double *val_out, double grad_out[3], double hess_out[9])
+{
+    const aim_cryst_ode_ctx *ctx = (const aim_cryst_ode_ctx *)user;
+    double rho = 0.0;
+    aim_crystal_eval_point(ctx->cr, xyz, order, &rho, grad_out, hess_out, NULL, NULL, NULL);
+    *val_out = rho;
+    return isfinite(rho) ? AIM_OK : AIM_ERR_CONVERGE;
+}
+
+/* Steepest-ascent periodic basin test for a crystal basis atom using Tsit5(4) + Rodas5P.
  * When ctr_opt != NULL, requires convergence to the exact image at ctr_opt[3];
  * when ctr_opt == NULL, returns the primitive-cell basis atom index 0..n_basis_atoms-1 modulo lattice. */
 static int32_t aim_cryst_ascend_atom(
@@ -2110,6 +2125,12 @@ static int32_t aim_cryst_ascend_atom(
     double best_ctr[3] = {0.0, 0.0, 0.0};
     int32_t best_ia = -1;
     const double cap_r = (cr->n_basis_atoms == 1) ? 0.24 : 0.14;
+    aim_cryst_ode_ctx octx = {cr};
+    const aim_ode3_problem prob = {aim_cryst_ode_jet, NULL, &octx, +1, 1e-12};
+    double val = 0.0, g[3] = {0.0, 0.0, 0.0}, u[3] = {0.0, 0.0, 0.0}, gn = 0.0;
+    double h = 0.08;
+    int32_t rej = 0, rleft = 0, started = 0;
+
     for (int st = 0; st < 160; ++st) {
         double dmin = 1e30;
         best_ia = -1;
@@ -2143,32 +2164,28 @@ static int32_t aim_cryst_ascend_atom(
                         (best_ctr[2] - ctr_opt[2]) * (best_ctr[2] - ctr_opt[2]);
             return (c2 < 1e-6) ? 1 : 0;
         }
-        double g1[3], g2[3];
-        aim_crystal_eval_point(cr, cur, 1, NULL, g1, NULL, NULL, NULL, NULL);
-        double gn1 = sqrt(g1[0] * g1[0] + g1[1] * g1[1] + g1[2] * g1[2]);
-        if (gn1 < 1e-12) {
+        if (!started) {
+            if (aim_ode3_eval_unit(&prob, cur, u, &val, g, &gn, NULL) != AIM_OK) {
+                if (!ctr_opt) return -1;
+                double c2 = (best_ctr[0] - ctr_opt[0]) * (best_ctr[0] - ctr_opt[0]) +
+                            (best_ctr[1] - ctr_opt[1]) * (best_ctr[1] - ctr_opt[1]) +
+                            (best_ctr[2] - ctr_opt[2]) * (best_ctr[2] - ctr_opt[2]);
+                return (c2 < 1e-6) ? 1 : 0;
+            }
+            started = 1;
+        }
+        const double h_max = (0.35 * dmin < 0.16) ? (0.35 * dmin) : 0.16;
+        const aim_ode3_ctrl ctrl = {
+            5e-5, 0.0, 0.0, 1e-6, fmax(1e-6, h_max),
+            -1.0, 0.0, 3.0, 3, 2, 0, 1, 0
+        };
+        if (aim_ode3_advance(
+                &prob, &ctrl, cur, cur, &val, g, &gn, u, &h, &rej, &rleft, NULL, NULL, NULL, NULL) != AIM_OK) {
             if (!ctr_opt) return -1;
             double c2 = (best_ctr[0] - ctr_opt[0]) * (best_ctr[0] - ctr_opt[0]) +
                         (best_ctr[1] - ctr_opt[1]) * (best_ctr[1] - ctr_opt[1]) +
                         (best_ctr[2] - ctr_opt[2]) * (best_ctr[2] - ctr_opt[2]);
             return (c2 < 1e-6) ? 1 : 0;
-        }
-        double sl = (0.35 * dmin < 0.16) ? (0.35 * dmin) : 0.16;
-        double mid[3] = {
-            cur[0] + 0.5 * sl * (g1[0] / gn1),
-            cur[1] + 0.5 * sl * (g1[1] / gn1),
-            cur[2] + 0.5 * sl * (g1[2] / gn1)
-        };
-        aim_crystal_eval_point(cr, mid, 1, NULL, g2, NULL, NULL, NULL, NULL);
-        double gn2 = sqrt(g2[0] * g2[0] + g2[1] * g2[1] + g2[2] * g2[2]);
-        if (gn2 > 1e-12) {
-            cur[0] += sl * (g2[0] / gn2);
-            cur[1] += sl * (g2[1] / gn2);
-            cur[2] += sl * (g2[2] / gn2);
-        } else {
-            cur[0] += sl * (g1[0] / gn1);
-            cur[1] += sl * (g1[1] / gn1);
-            cur[2] += sl * (g1[2] / gn1);
         }
     }
     if (!ctr_opt) return best_ia;
@@ -2591,33 +2608,57 @@ int32_t aim_crystal_integrate_cell_flat(
     int octants = (sym_mode == AIM_SYM_MAXIMAL && cubic);
     int32_t nt = octants ? (n_theta + 1) / 2 : n_theta;
     int32_t np = octants ? (n_phi + 3) / 4 : n_phi;
-    aim_int n_rays = (aim_int)nt * np;
+    double *xt_o = (double *)malloc((size_t)nt * sizeof(double));
+    double *wt_o = (double *)malloc((size_t)nt * sizeof(double));
+    int32_t *ring_np = (int32_t *)malloc((size_t)nt * sizeof(int32_t));
+    if (!xt_o || !wt_o || !ring_np) {
+        free(xt_o); free(wt_o); free(ring_np);
+        free(x_th); free(w_th); free(x_r); free(w_r);
+        return AIM_ERR_NOMEM;
+    }
+    if (octants) aim_gauss_legendre(nt, xt_o, wt_o);
+    aim_int n_rays = 0;
+    for (int32_t it = 0; it < nt; ++it) {
+        double cos_th = octants ? 0.5 * (xt_o[it] + 1.0) : x_th[it];
+        double sin_th = sqrt(fmax(0.0, 1.0 - cos_th * cos_th));
+        int32_t rnp;
+        if (octants) {
+            rnp = (int32_t)ceil((double)np * sin_th);
+            if (rnp < 2) rnp = 2;
+        } else {
+            rnp = 2 * (int32_t)ceil(0.5 * (double)np * sin_th);
+            if (rnp < 6) rnp = 6;
+        }
+        if (rnp > np) rnp = np;
+        ring_np[it] = rnp;
+        n_rays += (aim_int)rnp;
+    }
     aim_int n_pts = n_rays * n_rad;
     aim_cell_ray *rays = NULL;
-    double *rho = NULL, *g = NULL, *k = NULL, *xt_o = NULL, *wt_o = NULL;
-    if ((uint64_t)n_pts <= SIZE_MAX / sizeof(double)) {
+    double *rho = NULL, *g = NULL, *k = NULL;
+    if ((uint64_t)n_pts <= SIZE_MAX / sizeof(double) &&
+        (uint64_t)n_rays <= SIZE_MAX / sizeof(aim_cell_ray)) {
         rays = (aim_cell_ray *)malloc((size_t)n_rays * sizeof(aim_cell_ray));
         rho = (double *)malloc((size_t)n_pts * sizeof(double));
         g = (double *)malloc((size_t)n_pts * sizeof(double));
         k = (double *)malloc((size_t)n_pts * sizeof(double));
-        xt_o = (double *)malloc((size_t)nt * sizeof(double));
-        wt_o = (double *)malloc((size_t)nt * sizeof(double));
     }
-    if (!rays || !rho || !g || !k || !xt_o || !wt_o) {
-        free(rays); free(rho); free(g); free(k); free(xt_o); free(wt_o);
+    if (!rays || !rho || !g || !k) {
+        free(rays); free(rho); free(g); free(k); free(xt_o); free(wt_o); free(ring_np);
         free(x_th); free(w_th); free(x_r); free(w_r);
         return AIM_ERR_NOMEM;
     }
+    aim_int rpos = 0;
     if (octants) {
-        aim_gauss_legendre(nt, xt_o, wt_o);
-        double w_phi_oct = (0.5 * AIM_PI) / (double)np;
         for (int32_t it = 0; it < nt; ++it) {
+            int32_t rnp = ring_np[it];
+            double w_phi_oct = (0.5 * AIM_PI) / (double)rnp;
             double cos_th = 0.5 * (xt_o[it] + 1.0);
             double w_cth  = 0.5 * wt_o[it];
-            double sin_th = sqrt((1.0 - cos_th * cos_th > 0.0) ? (1.0 - cos_th * cos_th) : 0.0);
-            for (int32_t ip = 0; ip < np; ++ip) {
-                double phi = (0.5 * AIM_PI) * ((double)ip + 0.5) / (double)np;
-                aim_cell_ray *ray = &rays[(aim_int)it * np + ip];
+            double sin_th = sqrt(fmax(0.0, 1.0 - cos_th * cos_th));
+            for (int32_t ip = 0; ip < rnp; ++ip) {
+                double phi = (0.5 * AIM_PI) * ((double)ip + 0.5) / (double)rnp;
+                aim_cell_ray *ray = &rays[rpos++];
                 ray->dir[0] = sin_th * cos(phi);
                 ray->dir[1] = sin_th * sin(phi);
                 ray->dir[2] = cos_th;
@@ -2625,13 +2666,14 @@ int32_t aim_crystal_integrate_cell_flat(
             }
         }
     } else {
-        double w_phi = AIM_TWO_PI / (double)np;
         for (int32_t it = 0; it < nt; ++it) {
+            int32_t rnp = ring_np[it];
+            double w_phi = AIM_TWO_PI / (double)rnp;
             double cos_th = x_th[it];
-            double sin_th = sqrt((1.0 - cos_th * cos_th > 0.0) ? (1.0 - cos_th * cos_th) : 0.0);
-            for (int32_t ip = 0; ip < np; ++ip) {
-                double phi = AIM_TWO_PI * ((double)ip + 0.5) / (double)np;
-                aim_cell_ray *ray = &rays[(aim_int)it * np + ip];
+            double sin_th = sqrt(fmax(0.0, 1.0 - cos_th * cos_th));
+            for (int32_t ip = 0; ip < rnp; ++ip) {
+                double phi = AIM_TWO_PI * ((double)ip + 0.5) / (double)rnp;
+                aim_cell_ray *ray = &rays[rpos++];
                 ray->dir[0] = sin_th * cos(phi);
                 ray->dir[1] = sin_th * sin(phi);
                 ray->dir[2] = cos_th;
@@ -2691,7 +2733,7 @@ int32_t aim_crystal_integrate_cell_flat(
         summary_out3[2] = max_abs_L;
     }
 
-    free(rays); free(rho); free(g); free(k); free(xt_o); free(wt_o);
+    free(rays); free(rho); free(g); free(k); free(xt_o); free(wt_o); free(ring_np);
     free(x_th); free(w_th); free(x_r); free(w_r);
     return AIM_OK;
 }

@@ -581,7 +581,7 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
     int32_t *bcp_b = (int32_t *)calloc((size_t)max_pairs, sizeof(int32_t));
     int32_t *bcp_idx = (int32_t *)calloc((size_t)max_pairs, sizeof(int32_t));
     int32_t n_bonds = 0;
-    const double path_step = aim_ctx_param_f64_or(ctx, "scene.path_step", 0.04);
+    const double path_max_step = aim_ctx_param_f64_or(ctx, "scene.path_max_step", 0.04);
     int32_t path_max_steps = (int32_t)aim_ctx_param_i64_or(ctx, "scene.path_max_steps", 512);
     if (path_max_steps < 16) path_max_steps = 16;
     if (path_max_steps > 100000) path_max_steps = 100000;
@@ -597,8 +597,8 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
                 continue;
             }
             int32_t ap = -1, am = -1;
-            int32_t np = aim_trace_bond_path(eval_wfn, cps[i].xyz, 1, path_step, path_max_steps, pts_p, &ap);
-            int32_t nm = aim_trace_bond_path(eval_wfn, cps[i].xyz, -1, path_step, path_max_steps, pts_m, &am);
+            int32_t np = aim_trace_bond_path(eval_wfn, cps[i].xyz, 1, path_max_step, path_max_steps, pts_p, &ap);
+            int32_t nm = aim_trace_bond_path(eval_wfn, cps[i].xyz, -1, path_max_step, path_max_steps, pts_m, &am);
             if (np < 0 || nm < 0) {
                 if (eff_df_mode == AIM_DF_MODE_ONLY &&
                     (np >= 0 || np == AIM_ERR_CONVERGE) &&

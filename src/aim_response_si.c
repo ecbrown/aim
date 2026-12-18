@@ -246,56 +246,35 @@ static int32_t aim_rsp_build_grid(
     if (nat <= 0 || !w0->atom_xyz) return AIM_ERR_ARG;
 
     int32_t n_rad = (radial_n > 0) ? radial_n : 20;
-    int32_t n_mu = 5;
-    if (lebedev_n > 0) {
-        n_mu = (int32_t)lround(sqrt((double)lebedev_n * 0.5));
-        if (n_mu < 3) n_mu = 3;
-        if (n_mu > 32767) return AIM_ERR_RANGE;
-    }
-    int32_t n_phi = 2 * n_mu;
-    int32_t n_ang = n_mu * n_phi;
+    const int32_t req_leb = (lebedev_n > 0) ? lebedev_n : 50;
+    double *ang_d3 = NULL, *ang_w = NULL;
+    int32_t n_ang = 0;
+    int32_t leb_rc = aim_lebedev_sphere(req_leb, 1, &ang_d3, &ang_w, &n_ang);
+    if (leb_rc != AIM_OK) return leb_rc;
     if (n_rad > INT32_MAX / n_ang ||
         (size_t)nat > SIZE_MAX / (size_t)n_rad / (size_t)n_ang / (3u * sizeof(double))) {
+        free(ang_d3); free(ang_w);
         return AIM_ERR_RANGE;
     }
     aim_int tot_pts = (aim_int)nat * (aim_int)n_rad * (aim_int)n_ang;
 
     double *rad_x = (double *)malloc((size_t)n_rad * sizeof(double));
     double *rad_w = (double *)malloc((size_t)n_rad * sizeof(double));
-    double *mu_x = (double *)malloc((size_t)n_mu * sizeof(double));
-    double *mu_w = (double *)malloc((size_t)n_mu * sizeof(double));
-    double *ang_d3 = (double *)malloc(3u * (size_t)n_ang * sizeof(double));
-    double *ang_w = (double *)malloc((size_t)n_ang * sizeof(double));
     double *att_cap = (double *)malloc(4u*(size_t)nat*sizeof(double));
     double *pts_xyz = (double *)malloc(3u * (size_t)tot_pts * sizeof(double));
     double *pts_w = (double *)malloc((size_t)tot_pts * sizeof(double));
     int32_t *pts_owner = (int32_t *)malloc((size_t)tot_pts * sizeof(int32_t));
-    if (!rad_x || !rad_w || !mu_x || !mu_w || !ang_d3 || !ang_w || !att_cap ||
-        !pts_xyz || !pts_w || !pts_owner) {
-        free(rad_x); free(rad_w); free(mu_x); free(mu_w); free(ang_d3); free(ang_w);
+    if (!rad_x || !rad_w || !att_cap || !pts_xyz || !pts_w || !pts_owner) {
+        free(rad_x); free(rad_w); free(ang_d3); free(ang_w);
         free(att_cap); free(pts_xyz); free(pts_w); free(pts_owner);
         return AIM_ERR_NOMEM;
     }
 
     aim_gauss_legendre(n_rad, rad_x, rad_w);
-    aim_gauss_legendre(n_mu, mu_x, mu_w);
-    for (int32_t im = 0; im < n_mu; ++im) {
-        double cz = mu_x[im];
-        double sz = sqrt(fmax(0.0, 1.0 - cz * cz));
-        double wth = mu_w[im] * (AIM_PI / (double)n_mu);
-        for (int32_t ip = 0; ip < n_phi; ++ip) {
-            double phi = (AIM_TWO_PI * (double)ip) / (double)n_phi;
-            int32_t ia = im * n_phi + ip;
-            ang_d3[3u * (size_t)ia + 0] = sz * cos(phi);
-            ang_d3[3u * (size_t)ia + 1] = sz * sin(phi);
-            ang_d3[3u * (size_t)ia + 2] = cz;
-            ang_w[ia] = wth;
-        }
-    }
     double *attractors = att_cap + nat;
     int32_t status = aim_rsp_find_attractors(w0, w1, attractors, att_cap);
     if (status != AIM_OK) {
-        free(rad_x); free(rad_w); free(mu_x); free(mu_w);
+        free(rad_x); free(rad_w);
         free(ang_d3); free(ang_w); free(att_cap); free(pts_xyz); free(pts_w); free(pts_owner);
         return status;
     }
@@ -325,7 +304,7 @@ static int32_t aim_rsp_build_grid(
     status = capture > 0 ? AIM_ERR_CONVERGE : capture;
     if (status == AIM_OK) aim_parallel_for(ctx, tot_pts, aim_rsp_grid_worker, &jb);
 
-    free(rad_x); free(rad_w); free(mu_x); free(mu_w);
+    free(rad_x); free(rad_w);
     free(ang_d3); free(ang_w); free(att_cap);
 
     if (status != AIM_OK) {
@@ -2248,11 +2227,13 @@ typedef struct aim_rsp_ias_pt_slot {
 typedef struct aim_rsp_ias_slot_job {
     int32_t                n_pairs;
     int32_t                n_rad;
-    int32_t                n_phi;
+    int32_t                n_pts_per_pair;
     double                 eta;
     double                 r_max;
     const double          *rad_x;
     const double          *rad_w;
+    const int32_t         *ring_np;
+    const int32_t         *ring_off;
     const aim_basin_field *bf0;
     const aim_basin_field *bfp;
     const aim_basin_field *bfm;
@@ -2267,23 +2248,30 @@ static void aim_rsp_ias_slot_worker(aim_int begin, aim_int end, int32_t tid, voi
     aim_rsp_ias_slot_job *jb = (aim_rsp_ias_slot_job *)arg;
     double *scr = malloc((size_t)jb->bf0->n_scratch * sizeof(double));
     if (!scr) { *jb->err_flag = 1; return; }
-    const int32_t n_pts_per_pair = jb->n_rad * jb->n_phi;
-    const double dphi = AIM_TWO_PI / (double)jb->n_phi;
+    const int32_t n_pts_per_pair = jb->n_pts_per_pair;
 
     for (aim_int idx = begin; idx < end; ++idx) {
         int32_t p = (int32_t)(idx / n_pts_per_pair);
         int32_t rem = (int32_t)(idx % n_pts_per_pair);
-        int32_t ir = rem / jb->n_phi;
-        int32_t ip = rem % jb->n_phi;
+        int32_t lo_r = 0, hi_r = jb->n_rad;
+        while (lo_r + 1 < hi_r) {
+            int32_t mid_r = lo_r + (hi_r - lo_r) / 2;
+            if (jb->ring_off[mid_r] <= rem) lo_r = mid_r;
+            else hi_r = mid_r;
+        }
+        int32_t ir = lo_r;
+        int32_t ip = rem - jb->ring_off[ir];
+        int32_t rnp = jb->ring_np[ir];
+        double dphi = AIM_TWO_PI / (double)rnp;
         const aim_rsp_ias_pair_task *t = &jb->tasks[p];
         aim_rsp_ias_pt_slot *sl = &jb->slots[idx];
         memset(sl, 0, sizeof(*sl));
 
         double u = 0.5 * (1.0 + jb->rad_x[ir]);
-        double r_perp = jb->r_max * u * u;
-        double dr_dx = jb->r_max * u;
+        double r_perp = jb->r_max * (0.25 * u + 0.75 * u * u);
+        double dr_dx = 0.5 * jb->r_max * (0.25 + 1.5 * u);
         double w_disk = r_perp * jb->rad_w[ir] * dr_dx * dphi;
-        double ang = (double)ip * dphi;
+        double ang = ((double)ip + 0.5) * dphi;
         double ca = cos(ang), sa = sin(ang);
         double orig[3] = {
             t->mid[0] + r_perp * (ca * t->ex[0] + sa * t->ey[0]),
@@ -2308,7 +2296,7 @@ static void aim_rsp_ias_slot_worker(aim_int begin, aim_int end, int32_t tid, voi
         double slope2 = 0.0;
         if (ir + 1 < jb->n_rad && rho0 > 1e-12) {
             double u2 = 0.5 * (1.0 + jb->rad_x[ir + 1]);
-            double r2 = jb->r_max * u2 * u2;
+            double r2 = jb->r_max * (0.25 * u2 + 0.75 * u2 * u2);
             double orig2[3] = {
                 t->mid[0] + r2 * (ca * t->ex[0] + sa * t->ey[0]),
                 t->mid[1] + r2 * (ca * t->ex[1] + sa * t->ey[1]),
@@ -2355,11 +2343,7 @@ int32_t aim_eval_electric_response(
     int32_t nat = resp_wfn->n_atoms, nao = resp_wfn->nao;
     int32_t n_rad = (radial_n > 0) ? radial_n : 20;
     int32_t n_ang_target = (lebedev_n > 0) ? lebedev_n : 50;
-    int32_t n_mu = (int32_t)lround(sqrt((double)n_ang_target * 0.5));
-    if (n_mu < 3) n_mu = 3;
-    if (n_mu > 128) n_mu = 128;
-    int32_t n_phi_grid = 2 * n_mu;
-    int32_t n_ang = n_mu * n_phi_grid;
+    int32_t n_ang = aim_lebedev_select_count(n_ang_target, 1);
 
     double coc[3] = {0.0, 0.0, 0.0};
     aim_rsp_center_of_charge(resp_wfn, coc);
@@ -2578,39 +2562,33 @@ int32_t aim_eval_electric_response(
     }
 
     /* 4. Multi-center 3D Becke grid cubature for bulk integrals */
-    aim_int tot_pts = (aim_int)nb * (aim_int)n_rad * (aim_int)n_ang;
-    double *rad_x = malloc((size_t)n_rad * sizeof(double));
-    double *rad_w = malloc((size_t)n_rad * sizeof(double));
-    double *mu_x = malloc((size_t)n_mu * sizeof(double));
-    double *mu_w = malloc((size_t)n_mu * sizeof(double));
-    double *ang_d3 = malloc(3u * (size_t)n_ang * sizeof(double));
-    double *ang_w = malloc((size_t)n_ang * sizeof(double));
-    double *pts_xyz = malloc(3u * (size_t)tot_pts * sizeof(double));
-    double *pts_w = malloc((size_t)tot_pts * sizeof(double));
-    double *pts_rho0 = calloc((size_t)tot_pts, sizeof(double));
-    double *pts_rho1 = calloc(3u * (size_t)tot_pts, sizeof(double));
-    int32_t *pts_owner = calloc((size_t)tot_pts, sizeof(int32_t));
-    if (!rad_x || !rad_w || !mu_x || !mu_w || !ang_d3 || !ang_w ||
-        !pts_xyz || !pts_w || !pts_rho0 || !pts_rho1 || !pts_owner) {
-        rc = AIM_ERR_NOMEM;
+    aim_int tot_pts = 0;
+    double *rad_x = NULL, *rad_w = NULL, *ang_d3 = NULL, *ang_w = NULL;
+    double *pts_xyz = NULL, *pts_w = NULL, *pts_rho0 = NULL, *pts_rho1 = NULL;
+    int32_t *pts_owner = NULL;
+    if (rc == AIM_OK) {
+        rc = aim_lebedev_sphere(n_ang_target, 1, &ang_d3, &ang_w, &n_ang);
+    }
+    if (rc == AIM_OK && (n_rad > INT32_MAX / n_ang ||
+        (size_t)nb > SIZE_MAX / (size_t)n_rad / (size_t)n_ang / (3u * sizeof(double)))) {
+        rc = AIM_ERR_RANGE;
+    }
+    if (rc == AIM_OK) {
+        tot_pts = (aim_int)nb * (aim_int)n_rad * (aim_int)n_ang;
+        rad_x = malloc((size_t)n_rad * sizeof(double));
+        rad_w = malloc((size_t)n_rad * sizeof(double));
+        pts_xyz = malloc(3u * (size_t)tot_pts * sizeof(double));
+        pts_w = malloc((size_t)tot_pts * sizeof(double));
+        pts_rho0 = calloc((size_t)tot_pts, sizeof(double));
+        pts_rho1 = calloc(3u * (size_t)tot_pts, sizeof(double));
+        pts_owner = calloc((size_t)tot_pts, sizeof(int32_t));
+        if (!rad_x || !rad_w || !pts_xyz || !pts_w || !pts_rho0 || !pts_rho1 || !pts_owner) {
+            rc = AIM_ERR_NOMEM;
+        }
     }
 
     if (rc == AIM_OK) {
         aim_gauss_legendre(n_rad, rad_x, rad_w);
-        aim_gauss_legendre(n_mu, mu_x, mu_w);
-        for (int32_t im = 0; im < n_mu; ++im) {
-            double cz = mu_x[im];
-            double sz = sqrt(fmax(0.0, 1.0 - cz * cz));
-            double wth = mu_w[im] * (AIM_PI / (double)n_mu);
-            for (int32_t ip = 0; ip < n_phi_grid; ++ip) {
-                double phi = (AIM_TWO_PI * (double)ip) / (double)n_phi_grid;
-                int32_t ia = im * n_phi_grid + ip;
-                ang_d3[3u * (size_t)ia + 0] = sz * cos(phi);
-                ang_d3[3u * (size_t)ia + 1] = sz * sin(phi);
-                ang_d3[3u * (size_t)ia + 2] = cz;
-                ang_w[ia] = wth;
-            }
-        }
         aim_rsp_elec_grid_job gj = {
             nb, basin_centers, n_rad, n_ang, rad_x, rad_w, ang_d3, ang_w,
             &bf0, resp_wfn, nao, no, occ_val, C_mo, C1_occ,
@@ -2714,17 +2692,30 @@ int32_t aim_eval_electric_response(
         free(scr);
 
         if (rc == AIM_OK && n_pairs > 0) {
-            const int32_t nr_ias = 14, np_ias = 16;
-            double ix[14], iw[14];
+            const int32_t nr_ias = 16, np_ias_max = 24;
+            const double r_max_ias = 7.5;
+            double ix[16], iw[16];
+            int32_t ring_np[16], ring_off[17];
             aim_gauss_legendre(nr_ias, ix, iw);
-            aim_int n_slots = (aim_int)n_pairs * (aim_int)nr_ias * (aim_int)np_ias;
+            ring_off[0] = 0;
+            for (int32_t ir = 0; ir < nr_ias; ++ir) {
+                double u = 0.5 * (1.0 + ix[ir]);
+                double r_perp = r_max_ias * (0.25 * u + 0.75 * u * u);
+                int32_t rnp = 2 * (int32_t)ceil(0.5 * (double)np_ias_max * (r_perp / 2.0));
+                if (rnp < 6) rnp = 6;
+                if (rnp > np_ias_max) rnp = np_ias_max;
+                ring_np[ir] = rnp;
+                ring_off[ir + 1] = ring_off[ir] + rnp;
+            }
+            const int32_t n_pts_pair = ring_off[nr_ias];
+            aim_int n_slots = (aim_int)n_pairs * (aim_int)n_pts_pair;
             aim_rsp_ias_pt_slot *slots = calloc((size_t)n_slots, sizeof(*slots));
             if (!slots) {
                 rc = AIM_ERR_NOMEM;
             } else {
                 int32_t err_flag = 0;
                 aim_rsp_ias_slot_job sj = {
-                    n_pairs, nr_ias, np_ias, eta, 7.5, ix, iw,
+                    n_pairs, nr_ias, n_pts_pair, eta, r_max_ias, ix, iw, ring_np, ring_off,
                     &bf0, bfp, bfm, tasks, slots, &err_flag
                 };
                 aim_parallel_for(ctx, n_slots, aim_rsp_ias_slot_worker, &sj);
@@ -2734,8 +2725,8 @@ int32_t aim_eval_electric_response(
                     const double *RA = basin_centers + 3u * (size_t)A;
                     const double *RB = basin_centers + 3u * (size_t)B;
                     double Gp = 0.0, dPhi[3] = {0.0}, x0_dPhi[9] = {0.0};
-                    aim_int base_s = (aim_int)p * (aim_int)(nr_ias * np_ias);
-                    for (int32_t s = 0; s < nr_ias * np_ias; ++s) {
+                    aim_int base_s = (aim_int)p * (aim_int)n_pts_pair;
+                    for (int32_t s = 0; s < n_pts_pair; ++s) {
                         const aim_rsp_ias_pt_slot *sl = &slots[base_s + s];
                         Gp += sl->G;
                         for (int b = 0; b < 3; ++b) {
@@ -2914,7 +2905,7 @@ int32_t aim_eval_electric_response(
 
     free(N_b); free(dip_b); free(dN_bulk); free(dN_ias); free(a_bulk); free(a_ias); free(a_ct);
     free(dip_bf); free(G_mat);
-    free(rad_x); free(rad_w); free(mu_x); free(mu_w); free(ang_d3); free(ang_w);
+    free(rad_x); free(rad_w); free(ang_d3); free(ang_w);
     free(pts_xyz); free(pts_w); free(pts_rho0); free(pts_rho1); free(pts_owner);
     free(pert_C); free(pert_occ);
     free(group); free(lead);

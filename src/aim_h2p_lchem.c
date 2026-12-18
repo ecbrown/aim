@@ -449,7 +449,7 @@ static int aim_solve_prolate_channel(
  * psi(xi, eta) = sum_p sum_n c_pn f_p(xi) P_n(eta). The interatomic surface is the surface of revolution
  * eta = eta_s(xi) made of the gradient paths that leave the bond critical point (1, eta0):
  *     d eta_s / d xi = (1 - eta^2) psi_eta / ((xi^2 - 1) psi_xi).
- * It is followed from the BCP outwards (the stable direction) with the adaptive Dormand-Prince 5(4) pair in
+ * It is followed from the BCP outwards (the stable direction) with the adaptive Tsit5(4) + Rodas5P ODE solver in
  * t = ln(xi - 1), and the integrals of BOTH basins are carried in the same state vector, each with its own
  * Gauss-Legendre rule in eta.  Nothing is obtained by subtraction from a total.
  * ------------------------------------------------------------------------- */
@@ -468,28 +468,44 @@ typedef struct aim_h2p_surf {
     int frozen;                /* 1: the surface is continued at constant eta in the negligible tail */
 } aim_h2p_surf;
 
-/* radial functions of one xi: A[n] = sum_p c_pn f_p(xi) and dA/dxi, for sigma (A, dA) and pi (B, dB) */
-static void aim_h2p_radial(const aim_h2p_surf *s, double u, double *A, double *dA, double *B, double *dB)
+/* radial functions of one u = xi - 1: A, dA/du, optionally d2A/du2, B, dB/du */
+static void aim_h2p_radial_ex(
+    const aim_h2p_surf *s, double u, double *A, double *dA, double *ddA, double *B, double *dB)
 {
     double eu = exp(-s->alpha * u), y = 2.0 * s->alpha * u;
-    double f[AIM_H2P_NXI], df[AIM_H2P_NXI];
+    double f[AIM_H2P_NXI], df[AIM_H2P_NXI], ddf[AIM_H2P_NXI];
     for (int p = 0; p < AIM_H2P_NXI; ++p) {
         double lp = aim_laguerre_gen(p, 0.0, y);
         double dlp = (p == 0) ? 0.0 : (-2.0 * s->alpha * aim_laguerre_gen(p - 1, 1.0, y));
         f[p] = lp * eu;
         df[p] = (-s->alpha * lp + dlp) * eu;
+        if (ddA) {
+            double ddlp = (p < 2) ? 0.0 : (4.0 * s->alpha * s->alpha * aim_laguerre_gen(p - 2, 2.0, y));
+            ddf[p] = (s->alpha * s->alpha * lp - 2.0 * s->alpha * dlp + ddlp) * eu;
+        }
     }
     for (int q = 0; q < AIM_H2P_NETA; ++q) {
-        double ag = 0.0, dg = 0.0, au = 0.0, du = 0.0, bp = 0.0, dbp = 0.0;
+        double ag = 0.0, dg = 0.0, ddg = 0.0, au = 0.0, du = 0.0, ddu = 0.0, bp = 0.0, dbp = 0.0;
         for (int p = 0; p < AIM_H2P_NXI; ++p) {
             int id = p * AIM_H2P_NETA + q;
             ag += s->c_g[id] * f[p];  dg += s->c_g[id] * df[p];
             au += s->c_u[id] * f[p];  du += s->c_u[id] * df[p];
             bp += s->c_pi[id] * f[p]; dbp += s->c_pi[id] * df[p];
+            if (ddA) {
+                ddg += s->c_g[id] * ddf[p];
+                ddu += s->c_u[id] * ddf[p];
+            }
         }
         A[2 * q] = ag; dA[2 * q] = dg; A[2 * q + 1] = au; dA[2 * q + 1] = du;
-        if (B) { B[q] = bp; dB[q] = dbp; }
+        if (ddA) { ddA[2 * q] = ddg; ddA[2 * q + 1] = ddu; }
+        if (B) B[q] = bp;
+        if (dB) dB[q] = dbp;
     }
+}
+
+static void aim_h2p_radial(const aim_h2p_surf *s, double u, double *A, double *dA, double *B, double *dB)
+{
+    aim_h2p_radial_ex(s, u, A, dA, NULL, B, dB);
 }
 
 /* Legendre P_n, P'_n, P''_n for n = 0..15 by stable upward recurrences */
@@ -519,13 +535,60 @@ static void aim_h2p_psi(const double *A, const double *dA, double eta, double ou
     }
 }
 
+static void aim_h2p_integrand(
+    double R, double u, double xi, double eta,
+    const double *A, const double *dA, const double *ddA_opt,
+    const double *B, const double *dB_opt,
+    double f_out[AIM_H2P_NINT], double df_du_out_opt[AIM_H2P_NINT])
+{
+    double P[AIM_H2P_NPN], D[AIM_H2P_NPN], DD[AIM_H2P_NPN];
+    aim_h2p_legendre_all(eta, P, D, DD);
+    double psi = 0.0, px = 0.0, pe = 0.0, pi_a = 0.0;
+    double px_u = 0.0, pe_u = 0.0, pi_u = 0.0;
+    for (int n = 0; n < AIM_H2P_NPN; ++n) {
+        psi += A[n] * P[n];
+        px += dA[n] * P[n];
+        pe += A[n] * D[n];
+        if (df_du_out_opt && ddA_opt) {
+            px_u += ddA_opt[n] * P[n];
+            pe_u += dA[n] * D[n];
+        }
+    }
+    for (int q = 0; q < AIM_H2P_NETA; ++q) {
+        pi_a += B[q] * P[2 * q];
+        if (df_du_out_opt && dB_opt) pi_u += dB_opt[q] * P[2 * q];
+    }
+    double one_e2 = 1.0 - eta * eta;
+    double ux1 = u * (xi + 1.0);
+    double rho = psi * psi + pi_a * pi_a * ux1 * one_e2;
+    double dV = 0.125 * R * R * R * (xi * xi - eta * eta);
+    double f0 = rho * dV;
+    f_out[0] = f0;
+    f_out[1] = 0.25 * R * (ux1 * px * px + one_e2 * pe * pe);
+    f_out[2] = rho * 0.25 * R * R * (xi - eta);
+    f_out[3] = rho * 0.25 * R * R * (xi + eta);
+    f_out[4] = f0 * 0.5 * R * xi * eta;
+    if (df_du_out_opt) {
+        double rho_u = 2.0 * psi * px +
+                       (2.0 * pi_a * pi_u * ux1 + pi_a * pi_a * (2.0 * xi)) * one_e2;
+        double dV_u = 0.25 * R * R * R * xi;
+        double f0_u = rho_u * dV + rho * dV_u;
+        df_du_out_opt[0] = f0_u;
+        df_du_out_opt[1] = 0.25 * R * (2.0 * xi * px * px + 2.0 * ux1 * px * px_u +
+                                       2.0 * one_e2 * pe * pe_u);
+        df_du_out_opt[2] = rho_u * 0.25 * R * R * (xi - eta) + rho * 0.25 * R * R;
+        df_du_out_opt[3] = rho_u * 0.25 * R * R * (xi + eta) + rho * 0.25 * R * R;
+        df_du_out_opt[4] = f0_u * 0.5 * R * xi * eta + f0 * 0.5 * R * eta;
+    }
+}
+
 /* derivative of the state y = {eta_s, side 1 integrals, side 2 integrals} with respect to t = ln(xi - 1) */
 static int aim_h2p_rhs(const aim_h2p_surf *s, double t, const double *y, double *dy)
 {
     double u = exp(t), xi = 1.0 + u, R = s->R, es = y[0];
-    double A[AIM_H2P_NPN], dA[AIM_H2P_NPN], B[AIM_H2P_NETA], dB[AIM_H2P_NETA], v[5];
+    double A[AIM_H2P_NPN], dA[AIM_H2P_NPN], B[AIM_H2P_NETA], v[5];
     if (!(es > -1.0 && es < 1.0)) return 0;
-    aim_h2p_radial(s, u, A, dA, B, dB);
+    aim_h2p_radial_ex(s, u, A, dA, NULL, B, NULL);
     aim_h2p_psi(A, dA, es, v);
     dy[0] = 0.0;
     if (!s->frozen) {
@@ -537,81 +600,103 @@ static int aim_h2p_rhs(const aim_h2p_surf *s, double t, const double *y, double 
         double acc[AIM_H2P_NINT] = {0.0};
         for (int k = 0; k < AIM_H2P_NGE; ++k) {
             double eta = mid + half * s->x_ge[k], w = half * s->w_ge[k] * AIM_TWO_PI;
-            double P[AIM_H2P_NPN], D[AIM_H2P_NPN], DD[AIM_H2P_NPN];
-            aim_h2p_legendre_all(eta, P, D, DD);
-            double psi = 0.0, px = 0.0, pe = 0.0, pi_a = 0.0;
-            for (int n = 0; n < AIM_H2P_NPN; ++n) {
-                psi += A[n] * P[n];
-                px += dA[n] * P[n];
-                pe += A[n] * D[n];
-            }
-            for (int q = 0; q < AIM_H2P_NETA; ++q) pi_a += B[q] * P[2 * q];
-            double rho = psi * psi + pi_a * pi_a * (u * (xi + 1.0)) * (1.0 - eta * eta);
-            double dV = 0.125 * R * R * R * (xi * xi - eta * eta);
-            acc[0] += w * rho * dV;
-            acc[1] += w * 0.25 * R * (u * (xi + 1.0) * px * px + (1.0 - eta * eta) * pe * pe); /* sigma part */
-            acc[2] += w * rho * 0.25 * R * R * (xi - eta);
-            acc[3] += w * rho * 0.25 * R * R * (xi + eta);
-            acc[4] += w * rho * dV * 0.5 * R * xi * eta;
+            double f_loc[AIM_H2P_NINT];
+            aim_h2p_integrand(R, u, xi, eta, A, dA, NULL, B, NULL, f_loc, NULL);
+            for (int m = 0; m < AIM_H2P_NINT; ++m) acc[m] += w * f_loc[m];
         }
         for (int m = 0; m < AIM_H2P_NINT; ++m) dy[1 + side * AIM_H2P_NINT + m] = u * acc[m];
     }
     return 1;
 }
 
-/* adaptive Dormand-Prince 5(4) from t0 to t1; err_N accumulates the embedded error of N1 + N2 */
-static int aim_h2p_dopri(const aim_h2p_surf *s, double t0, double t1, double *y, double *err_N)
+static int32_t aim_h2p_ode_rhs_cb(void *user, const double *Y, double *dY, double *aux_out)
 {
-    static const double c[7] = {0.0, 1.0 / 5.0, 3.0 / 10.0, 4.0 / 5.0, 8.0 / 9.0, 1.0, 1.0};
-    static const double a[7][6] = {
-        {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-        {1.0 / 5.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-        {3.0 / 40.0, 9.0 / 40.0, 0.0, 0.0, 0.0, 0.0},
-        {44.0 / 45.0, -56.0 / 15.0, 32.0 / 9.0, 0.0, 0.0, 0.0},
-        {19372.0 / 6561.0, -25360.0 / 2187.0, 64448.0 / 6561.0, -212.0 / 729.0, 0.0, 0.0},
-        {9017.0 / 3168.0, -355.0 / 33.0, 46732.0 / 5247.0, 49.0 / 176.0, -5103.0 / 18656.0, 0.0},
-        {35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0}};
-    static const double e[7] = {71.0 / 57600.0, 0.0, -71.0 / 16695.0, 71.0 / 1920.0, -17253.0 / 339200.0,
-                                22.0 / 525.0, -1.0 / 40.0};
-    double k[7][AIM_H2P_NY], yt[AIM_H2P_NY];
-    double t = t0, h = (t1 - t0) / 64.0;
-    if (!aim_h2p_rhs(s, t, y, k[0])) return 0;
-    for (int step = 0; step < 100000 && t < t1; ++step) {
-        int last = 0;
-        if (t + h >= t1) { h = t1 - t; last = 1; }
-        int ok = 1;
-        for (int i = 1; i < 7 && ok; ++i) {
-            for (int m = 0; m < AIM_H2P_NY; ++m) {
-                double acc = 0.0;
-                for (int j = 0; j < i; ++j) acc += a[i][j] * k[j][m];
-                yt[m] = y[m] + h * acc;
-            }
-            ok = aim_h2p_rhs(s, t + c[i] * h, yt, k[i]);
+    const aim_h2p_surf *s = (const aim_h2p_surf *)user;
+    (void)aux_out;
+    if (!isfinite(Y[AIM_H2P_NY])) return AIM_ERR_CONVERGE;
+    if (!aim_h2p_rhs(s, Y[AIM_H2P_NY], Y, dY)) return AIM_ERR_CONVERGE;
+    dY[AIM_H2P_NY] = 1.0;
+    return AIM_OK;
+}
+
+static int32_t aim_h2p_ode_jac_cb(
+    void *user, const double *Y, const double *dY, double *jac_rowmajor, double *norm_out)
+{
+    const aim_h2p_surf *s = (const aim_h2p_surf *)user;
+    enum { H2P_DIM = AIM_H2P_NY + 1 };
+    double u = exp(Y[AIM_H2P_NY]), xi = 1.0 + u, R = s->R, es = Y[0];
+    if (!(es > -1.0 && es < 1.0) || !isfinite(u)) return AIM_ERR_CONVERGE;
+    double A[AIM_H2P_NPN], dA[AIM_H2P_NPN], ddA[AIM_H2P_NPN], B[AIM_H2P_NETA], dB[AIM_H2P_NETA], v[5];
+    aim_h2p_radial_ex(s, u, A, dA, ddA, B, dB);
+    aim_h2p_psi(A, dA, es, v);
+    memset(jac_rowmajor, 0, (size_t)H2P_DIM * (size_t)H2P_DIM * sizeof(double));
+    if (!s->frozen) {
+        if (!(v[1] != 0.0)) return AIM_ERR_CONVERGE;
+        double denom = (xi + 1.0) * v[1];
+        double num_es = -2.0 * es * v[2] + (1.0 - es * es) * v[3];
+        double den_es = (xi + 1.0) * v[4];
+        jac_rowmajor[0] = (num_es - dY[0] * den_es) / denom;
+        double P_es[AIM_H2P_NPN], D_es[AIM_H2P_NPN], DD_es[AIM_H2P_NPN], psi_xixi = 0.0;
+        aim_h2p_legendre_all(es, P_es, D_es, DD_es);
+        for (int n = 0; n < AIM_H2P_NPN; ++n) psi_xixi += ddA[n] * P_es[n];
+        double num_t = (1.0 - es * es) * u * v[4];
+        double den_t = u * v[1] + (xi + 1.0) * u * psi_xixi;
+        jac_rowmajor[AIM_H2P_NY] = (num_t - dY[0] * den_t) / denom;
+    }
+    double f_es[AIM_H2P_NINT];
+    aim_h2p_integrand(R, u, xi, es, A, dA, ddA, B, dB, f_es, NULL);
+    for (int side = 0; side < 2; ++side) {
+        double lo = side ? es : -1.0, hi = side ? 1.0 : es, half = 0.5 * (hi - lo), mid = 0.5 * (hi + lo);
+        double acc_u[AIM_H2P_NINT] = {0.0};
+        for (int k = 0; k < AIM_H2P_NGE; ++k) {
+            double eta = mid + half * s->x_ge[k], w = half * s->w_ge[k] * AIM_TWO_PI;
+            double f_loc[AIM_H2P_NINT], df_du[AIM_H2P_NINT];
+            aim_h2p_integrand(R, u, xi, eta, A, dA, ddA, B, dB, f_loc, df_du);
+            for (int m = 0; m < AIM_H2P_NINT; ++m) acc_u[m] += w * df_du[m];
         }
-        double err = 1e300, en = 0.0;
-        if (ok) {
-            err = 0.0;
-            for (int m = 0; m < AIM_H2P_NY; ++m) {
-                double d = 0.0;
-                for (int j = 0; j < 7; ++j) d += e[j] * k[j][m];
-                d = fabs(h * d);
-                if (d > err) err = d;
-                if (m == 1 || m == 1 + AIM_H2P_NINT) en += d;
-            }
-        }
-        if (err <= AIM_H2P_RTOL) {
-            t = last ? t1 : t + h;
-            memcpy(y, yt, sizeof(yt));        /* stage 7 is the accepted solution (FSAL) */
-            memcpy(k[0], k[6], sizeof(k[0]));
-            *err_N += en;
-            double fac = (err > 0.0) ? 0.9 * pow(AIM_H2P_RTOL / err, 0.2) : 4.0;
-            h *= fac > 4.0 ? 4.0 : (fac < 0.5 ? 0.5 : fac);
-        } else {
-            h *= ok ? fmax(0.2, 0.9 * pow(AIM_H2P_RTOL / err, 0.2)) : 0.25;
-            if (h < 1e-12) return 0;
+        double sgn_es = side ? -1.0 : 1.0;
+        for (int m = 0; m < AIM_H2P_NINT; ++m) {
+            int row = 1 + side * AIM_H2P_NINT + m;
+            jac_rowmajor[(size_t)row * H2P_DIM + 0u] = sgn_es * AIM_TWO_PI * u * f_es[m];
+            jac_rowmajor[(size_t)row * H2P_DIM + (size_t)AIM_H2P_NY] = dY[row] + u * u * acc_u[m];
         }
     }
-    return t >= t1;
+    double norm_inf = 0.0;
+    for (int r = 0; r < H2P_DIM; ++r) {
+        double rs = 0.0;
+        for (int c = 0; c < H2P_DIM; ++c) rs += fabs(jac_rowmajor[(size_t)r * H2P_DIM + (size_t)c]);
+        if (!isfinite(rs)) return AIM_ERR_CONVERGE;
+        if (rs > norm_inf) norm_inf = rs;
+    }
+    if (norm_out) *norm_out = norm_inf;
+    return AIM_OK;
+}
+
+/* adaptive Tsit5(4) + Rodas5P from t0 to t1; err_N accumulates the embedded error of N1 + N2 */
+static int aim_h2p_integrate_ode(const aim_h2p_surf *s, double t0, double t1, double *y, double *err_N)
+{
+    double Y[AIM_H2P_NY + 1], dY[AIM_H2P_NY + 1], err_loc[AIM_H2P_NY + 1];
+    memcpy(Y, y, (size_t)AIM_H2P_NY * sizeof(double));
+    Y[AIM_H2P_NY] = t0;
+    if (aim_h2p_ode_rhs_cb((void *)s, Y, dY, NULL) != AIM_OK) return 0;
+    double h_cur = (t1 - t0) / 64.0;
+    int32_t rej = 0, rleft = 0;
+    for (int step = 0; step < 100000 && Y[AIM_H2P_NY] < t1 - 1e-13 * fmax(1.0, fabs(t1)); ++step) {
+        double rem = t1 - Y[AIM_H2P_NY];
+        double h_try = fmin(h_cur, rem);
+        int clamp_end = (h_try >= rem * (1.0 - 1e-12));
+        double acc = 0.0;
+        if (aim_oden_advance_step(
+                AIM_H2P_NY + 1, aim_h2p_ode_rhs_cb, aim_h2p_ode_jac_cb, (void *)s,
+                AIM_H2P_RTOL, 0.0, 1e-12, rem, 3, 2.5, 3,
+                Y, dY, &h_try, &rej, &rleft, err_loc, &acc, NULL) != AIM_OK) {
+            return 0;
+        }
+        *err_N += err_loc[1] + err_loc[1 + AIM_H2P_NINT];
+        if (!clamp_end || h_try > h_cur) h_cur = h_try;
+    }
+    memcpy(y, Y, (size_t)AIM_H2P_NY * sizeof(double));
+    return Y[AIM_H2P_NY] >= t1 - 1e-12 * fmax(1.0, fabs(t1));
 }
 
 typedef struct aim_h2p_basins {
@@ -676,7 +761,7 @@ static int32_t aim_h2p_solve_basins(aim_h2p_surf *s, aim_h2p_basins *b)
         if (t1 > t_max) t1 = t_max;
         double y_prev[AIM_H2P_NY], err_prev = b->err_N;
         memcpy(y_prev, y, sizeof(y));
-        if (!aim_h2p_dopri(s, t, t1, y, &b->err_N)) {
+        if (!aim_h2p_integrate_ode(s, t, t1, y, &b->err_N)) {
             /* the truncated basis loses the surface far out; acceptable only where hardly any density is left */
             double dy[AIM_H2P_NY];
             memcpy(y, y_prev, sizeof(y));

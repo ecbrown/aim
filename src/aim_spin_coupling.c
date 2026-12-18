@@ -727,47 +727,28 @@ static int32_t aim_sc_build_grid_common(
     }
 
     int32_t n_rad = (radial_n > 0) ? radial_n : 28;
-    int32_t n_mu = 7;
-    if (lebedev_n > 0) {
-        n_mu = (int32_t)lround(sqrt((double)lebedev_n * 0.5));
-        if (n_mu < 3) n_mu = 3;
-        if (n_mu > 32767) n_mu = 32767;
+    const int32_t req_leb = (lebedev_n > 0) ? lebedev_n : 110;
+    double *ang_d3 = NULL, *ang_w = NULL;
+    int32_t n_ang = 0;
+    if (rc == AIM_OK) {
+        rc = aim_lebedev_sphere(req_leb, 1, &ang_d3, &ang_w, &n_ang);
     }
-    int32_t n_phi = 2 * n_mu;
-    int32_t n_ang = n_mu * n_phi;
-    if (n_rad > INT32_MAX / n_ang || (size_t)nb > SIZE_MAX / (size_t)n_rad / (size_t)n_ang / (3u * sizeof(double))) {
+    if (rc == AIM_OK &&
+        (n_rad > INT32_MAX / n_ang || (size_t)nb > SIZE_MAX / (size_t)n_rad / (size_t)n_ang / (3u * sizeof(double)))) {
         rc = AIM_ERR_RANGE;
     }
-    aim_int tot_pts = (aim_int)nb * (aim_int)n_rad * (aim_int)n_ang;
-    double *rad_x = (double *)malloc((size_t)n_rad * sizeof(double));
-    double *rad_w = (double *)malloc((size_t)n_rad * sizeof(double));
-    double *mu_x = (double *)malloc((size_t)n_mu * sizeof(double));
-    double *mu_w = (double *)malloc((size_t)n_mu * sizeof(double));
-    double *ang_d3 = (double *)malloc(3u * (size_t)n_ang * sizeof(double));
-    double *ang_w = (double *)malloc((size_t)n_ang * sizeof(double));
-    double *pts_xyz = (double *)malloc(3u * (size_t)tot_pts * sizeof(double));
-    double *pts_w = (double *)malloc((size_t)tot_pts * sizeof(double));
-    int32_t *pts_owner = (int32_t *)malloc((size_t)tot_pts * sizeof(int32_t));
-    if (!rad_x || !rad_w || !mu_x || !mu_w || !ang_d3 || !ang_w || !pts_xyz || !pts_w || !pts_owner) {
+    aim_int tot_pts = (rc == AIM_OK) ? (aim_int)nb * (aim_int)n_rad * (aim_int)n_ang : 0;
+    double *rad_x = (rc == AIM_OK) ? (double *)malloc((size_t)n_rad * sizeof(double)) : NULL;
+    double *rad_w = (rc == AIM_OK) ? (double *)malloc((size_t)n_rad * sizeof(double)) : NULL;
+    double *pts_xyz = (rc == AIM_OK) ? (double *)malloc(3u * (size_t)tot_pts * sizeof(double)) : NULL;
+    double *pts_w = (rc == AIM_OK) ? (double *)malloc((size_t)tot_pts * sizeof(double)) : NULL;
+    int32_t *pts_owner = (rc == AIM_OK) ? (int32_t *)malloc((size_t)tot_pts * sizeof(int32_t)) : NULL;
+    if (rc == AIM_OK && (!rad_x || !rad_w || !pts_xyz || !pts_w || !pts_owner)) {
         rc = AIM_ERR_NOMEM;
     }
 
     if (rc == AIM_OK) {
         aim_gauss_legendre(n_rad, rad_x, rad_w);
-        aim_gauss_legendre(n_mu, mu_x, mu_w);
-        for (int32_t im = 0; im < n_mu; ++im) {
-            double cz = mu_x[im];
-            double sz = sqrt(fmax(0.0, 1.0 - cz * cz));
-            double wth = mu_w[im] * (AIM_SC_PI / (double)n_mu);
-            for (int32_t ip = 0; ip < n_phi; ++ip) {
-                double phi = (AIM_SC_TWO_PI * (double)ip) / (double)n_phi;
-                int32_t ia = im * n_phi + ip;
-                ang_d3[3u * (size_t)ia + 0] = sz * cos(phi);
-                ang_d3[3u * (size_t)ia + 1] = sz * sin(phi);
-                ang_d3[3u * (size_t)ia + 2] = cz;
-                ang_w[ia] = wth;
-            }
-        }
         aim_sc_grid_job gj = {nb, basin_centers, n_rad, n_ang, rad_x, rad_w, ang_d3, ang_w, &bf, pts_xyz, pts_w, pts_owner};
         aim_parallel_for(ctx, tot_pts, aim_sc_grid_worker, &gj);
         for (aim_int k = 0; k < tot_pts; ++k) {
@@ -780,7 +761,7 @@ static int32_t aim_sc_build_grid_common(
 
     free(group); free(lead);
     free(attr_xyz); free(attr_cap); free(attr_weight);
-    free(rad_x); free(rad_w); free(mu_x); free(mu_w); free(ang_d3); free(ang_w);
+    free(rad_x); free(rad_w); free(ang_d3); free(ang_w);
     if (rc != AIM_OK) {
         free(basin_centers); free(basin_atom);
         free(pts_xyz); free(pts_w); free(pts_owner);

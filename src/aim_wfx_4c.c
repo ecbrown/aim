@@ -2616,6 +2616,31 @@ static int32_t aim_wfx_4c_kinetic_from_scratch(
     for (size_t k = 0; k < density->n_nz; ++k) {
         int32_t p = density->nz_ai_p[k], q = density->nz_ai_q[k];
         double d_re = density->nz_re[k], d_im = density->nz_im[k];
+        if (p == q && d_im == 0.0) {
+            const size_t nj = (size_t)n_jets;
+            const double *pr = psi_re + (size_t)p * 4u * nj;
+            const double *pi = psi_im + (size_t)p * 4u * nj;
+            const double *pr0 = pr,           *pi0 = pi;
+            const double *pr1 = pr + nj,      *pi1 = pi + nj;
+            const double *pr2 = pr + 2u * nj, *pi2 = pi + 2u * nj;
+            const double *pr3 = pr + 3u * nj, *pi3 = pi + 3u * nj;
+            t_dirac -= 2.0 * c * c * d_re *
+                       (pr2[0] * pr2[0] + pi2[0] * pi2[0] + pr3[0] * pr3[0] + pi3[0] * pi3[0]);
+            const double k0_re = pr3[1] + pi3[2] + pr2[3];
+            const double k0_im = pi3[1] - pr3[2] + pi2[3];
+            const double k1_re = pr2[1] - pi2[2] - pr3[3];
+            const double k1_im = pi2[1] + pr2[2] - pi3[3];
+            const double l0_re = pr1[1] + pi1[2] + pr0[3];
+            const double l0_im = pi1[1] - pr1[2] + pi0[3];
+            const double l1_re = pr0[1] - pi0[2] - pr1[3];
+            const double l1_im = pi0[1] + pr0[2] - pi1[3];
+            const double pk_im_sum = (pr0[0] * k0_im - pi0[0] * k0_re) +
+                                     (pr1[0] * k1_im - pi1[0] * k1_re) +
+                                     (pr2[0] * l0_im - pi2[0] * l0_re) +
+                                     (pr3[0] * l1_im - pi3[0] * l1_re);
+            t_dirac += c * d_re * pk_im_sum;
+            continue;
+        }
 
         /* -2 c^2 (psi_{p,S}^dagger psi_{q,S}) */
         for (int32_t sc = 2; sc < 4; ++sc) {

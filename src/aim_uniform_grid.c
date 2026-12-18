@@ -742,6 +742,31 @@ static int32_t aim_ugrid_nearest_att(const aim_cp *atts, int32_t n_att, const do
     return best;
 }
 
+typedef struct aim_ugrid_ode_ctx {
+    const aim_ugrid_field *ug;
+    int32_t                field_error;
+} aim_ugrid_ode_ctx;
+
+static int32_t aim_ugrid_ode_jet(
+    void *user, const double xyz[3], int32_t order,
+    double *val_out, double grad_out[3], double hess_out[9])
+{
+    aim_ugrid_ode_ctx *ctx = (aim_ugrid_ode_ctx *)user;
+    if (aim_ugrid_eval_point(ctx->ug, xyz, order, val_out, grad_out, hess_out) != AIM_OK ||
+        !isfinite(*val_out)) {
+        ctx->field_error = 1;
+        return AIM_ERR_RANGE;
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_ugrid_ode_guard(void *user, const double x_start[3], const double x_stage[3])
+{
+    const aim_ugrid_ode_ctx *ctx = (const aim_ugrid_ode_ctx *)user;
+    (void)x_start;
+    return aim_ugrid_inside_interior(ctx->ug, x_stage, 0.0) ? 1 : 0;
+}
+
 static int32_t aim_ugrid_basin_owner(
     const aim_ugrid_field *ug, const aim_cp *atts, int32_t n_att,
     const double *r_cap_opt, const double xyz[3], double rho_start, int32_t *status_out)
@@ -752,6 +777,12 @@ static int32_t aim_ugrid_basin_owner(
     }
     double cur[3] = {xyz[0], xyz[1], xyz[2]};
     const double monotone_slack = 128.0 * DBL_EPSILON * fmax(1.0, ug->max_rho);
+    aim_ugrid_ode_ctx octx = {ug, 0};
+    const aim_ode3_problem prob = {aim_ugrid_ode_jet, aim_ugrid_ode_guard, &octx, +1, 0.0};
+    double rho = 0.0, g[3] = {0.0, 0.0, 0.0}, u[3] = {0.0, 0.0, 0.0}, gn = 0.0;
+    double h = 0.08;
+    int32_t rej = 0, rleft = 0, started = 0;
+
     for (int it = 0; it < 4096; ++it) {
         double dmin = HUGE_VAL, dsecond = HUGE_VAL;
         int32_t nearest = -1;
@@ -768,62 +799,37 @@ static int32_t aim_ugrid_basin_owner(
         if (r_cap_opt && r_cap_opt[nearest] > capture) capture = r_cap_opt[nearest];
         if (dmin <= capture) return nearest;
 
-        double rho = 0.0, g[3];
-        if (aim_ugrid_eval_point(ug, cur, 1, &rho, g, NULL) != AIM_OK || !isfinite(rho)) {
+        if (!started) {
+            const int32_t rc0 = aim_ode3_eval_unit(&prob, cur, u, &rho, g, &gn, NULL);
+            if (octx.field_error || (rc0 != AIM_OK && rc0 != AIM_ERR_CONVERGE)) {
+                if (status_out) *status_out = AIM_UGRID_OWNER_FIELD_FAILURE;
+                return -1;
+            }
+            if (rc0 != AIM_OK) {
+                if (rho_start < 1e-10) return aim_ugrid_nearest_att(atts, n_att, xyz);
+                if (status_out) *status_out = AIM_UGRID_OWNER_SEPARATRIX;
+                return -1;
+            }
+            started = 1;
+        }
+        double prev[3] = {cur[0], cur[1], cur[2]};
+        const aim_ode3_ctrl ctrl = {
+            1e-4, 0.0, 0.0, 1e-6, fmax(1e-6, fmin(0.15, 0.35 * dmin)),
+            monotone_slack, 0.0, 3.0, 3, 2, 0, 1, 0
+        };
+        const int32_t rc = aim_ode3_advance(
+            &prob, &ctrl, cur, cur, &rho, g, &gn, u, &h, &rej, &rleft, NULL, NULL, NULL, NULL);
+        if (octx.field_error || (rc != AIM_OK && rc != AIM_ERR_CONVERGE)) {
             if (status_out) *status_out = AIM_UGRID_OWNER_FIELD_FAILURE;
             return -1;
         }
-        double norm = hypot(hypot(g[0], g[1]), g[2]);
-        if (!(norm > 0.0) || !isfinite(norm)) {
+        if (rc != AIM_OK) {
             if (rho_start < 1e-10) return aim_ugrid_nearest_att(atts, n_att, xyz);
             if (status_out) *status_out = AIM_UGRID_OWNER_SEPARATRIX;
             return -1;
         }
-        double step = fmin(0.15, 0.35 * dmin);
-        int advanced = 0;
-        for (int backtrack = 0; backtrack < 16; ++backtrack) {
-            double mid[3] = {
-                cur[0] + 0.5 * step * g[0] / norm,
-                cur[1] + 0.5 * step * g[1] / norm,
-                cur[2] + 0.5 * step * g[2] / norm
-            };
-            double rho_mid = 0.0, g_mid[3];
-            if (!aim_ugrid_inside_interior(ug, mid, 0.0) ||
-                aim_ugrid_eval_point(ug, mid, 1, &rho_mid, g_mid, NULL) != AIM_OK) {
-                step *= 0.5;
-                continue;
-            }
-            double mid_norm = hypot(hypot(g_mid[0], g_mid[1]), g_mid[2]);
-            if (!(mid_norm > 0.0) || !isfinite(mid_norm)) {
-                step *= 0.5;
-                continue;
-            }
-            double next[3] = {
-                cur[0] + step * g_mid[0] / mid_norm,
-                cur[1] + step * g_mid[1] / mid_norm,
-                cur[2] + step * g_mid[2] / mid_norm
-            };
-            double rho_next = 0.0;
-            if (!aim_ugrid_inside_interior(ug, next, 0.0) ||
-                aim_ugrid_eval_point(ug, next, 0, &rho_next, NULL, NULL) != AIM_OK ||
-                !isfinite(rho_next)) {
-                step *= 0.5;
-                continue;
-            }
-            if (rho_next + monotone_slack >= rho) {
-                double move = aim_ugrid_dist(cur, next);
-                if (!(move > 64.0 * DBL_EPSILON * fmax(1.0, hypot(hypot(cur[0], cur[1]), cur[2])))) {
-                    if (rho_start < 1e-10) return aim_ugrid_nearest_att(atts, n_att, xyz);
-                    if (status_out) *status_out = AIM_UGRID_OWNER_SEPARATRIX;
-                    return -1;
-                }
-                memcpy(cur, next, sizeof(cur));
-                advanced = 1;
-                break;
-            }
-            step *= 0.5;
-        }
-        if (!advanced) {
+        double move = aim_ugrid_dist(prev, cur);
+        if (!(move > 64.0 * DBL_EPSILON * fmax(1.0, hypot(hypot(prev[0], prev[1]), prev[2])))) {
             if (rho_start < 1e-10) return aim_ugrid_nearest_att(atts, n_att, xyz);
             if (status_out) *status_out = AIM_UGRID_OWNER_SEPARATRIX;
             return -1;

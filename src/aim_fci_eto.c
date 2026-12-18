@@ -1131,25 +1131,391 @@ static void aim_eto_eval_axis_j0(const aim_eto_state_ctx *sc, const double *c_re
     }
 }
 
-/* In prolate (u,theta) coordinates the two scale factors are equal.
- * An axial separatrix therefore satisfies dtheta/du = rho_theta/rho_u
- * along the downhill trajectory from the bond critical point. */
-static double aim_eto_meridian_density(const aim_eto_state_ctx *sc, const double *ar,
-    const double *ai, double u, double th)
+typedef struct aim_eto_j2 {
+    double v[6]; /* f, f_u, f_th, f_uu, f_uth, f_thth */
+} aim_eto_j2;
+
+static aim_eto_j2 aim_eto_j2_const(double c)
 {
-    double x = sc->a * sinh(u) * sin(th), z = sc->a * cosh(u) * cos(th);
-    return aim_eto_density_at(sc, ar, ai, x, 0.0, z);
+    aim_eto_j2 r = {{c, 0.0, 0.0, 0.0, 0.0, 0.0}};
+    return r;
 }
 
-static double aim_eto_separatrix_slope(const aim_eto_state_ctx *sc, const double *ar,
-    const double *ai, double u, double th)
+static aim_eto_j2 aim_eto_j2_add(aim_eto_j2 a, aim_eto_j2 b)
 {
-    double h = fmin(1e-5, 0.25*u);
-    double du = aim_eto_meridian_density(sc, ar, ai, u+h, th) -
-                aim_eto_meridian_density(sc, ar, ai, u-h, th);
-    double dt = aim_eto_meridian_density(sc, ar, ai, u, th+h) -
-                aim_eto_meridian_density(sc, ar, ai, u, th-h);
-    return du < 0.0 ? dt / du : NAN;
+    aim_eto_j2 r;
+    for (int i = 0; i < 6; ++i) r.v[i] = a.v[i] + b.v[i];
+    return r;
+}
+
+static aim_eto_j2 aim_eto_j2_sub(aim_eto_j2 a, aim_eto_j2 b)
+{
+    aim_eto_j2 r;
+    for (int i = 0; i < 6; ++i) r.v[i] = a.v[i] - b.v[i];
+    return r;
+}
+
+static aim_eto_j2 aim_eto_j2_scale(double s, aim_eto_j2 a)
+{
+    aim_eto_j2 r;
+    for (int i = 0; i < 6; ++i) r.v[i] = s * a.v[i];
+    return r;
+}
+
+static aim_eto_j2 aim_eto_j2_mul(aim_eto_j2 a, aim_eto_j2 b)
+{
+    aim_eto_j2 r;
+    r.v[0] = a.v[0] * b.v[0];
+    r.v[1] = a.v[1] * b.v[0] + a.v[0] * b.v[1];
+    r.v[2] = a.v[2] * b.v[0] + a.v[0] * b.v[2];
+    r.v[3] = a.v[3] * b.v[0] + 2.0 * a.v[1] * b.v[1] + a.v[0] * b.v[3];
+    r.v[4] = a.v[4] * b.v[0] + a.v[1] * b.v[2] + a.v[2] * b.v[1] + a.v[0] * b.v[4];
+    r.v[5] = a.v[5] * b.v[0] + 2.0 * a.v[2] * b.v[2] + a.v[0] * b.v[5];
+    return r;
+}
+
+static aim_eto_j2 aim_eto_j2_compose1(double F0, double F1, double F2, aim_eto_j2 a)
+{
+    aim_eto_j2 r;
+    r.v[0] = F0;
+    r.v[1] = F1 * a.v[1];
+    r.v[2] = F1 * a.v[2];
+    r.v[3] = F2 * a.v[1] * a.v[1] + F1 * a.v[3];
+    r.v[4] = F2 * a.v[1] * a.v[2] + F1 * a.v[4];
+    r.v[5] = F2 * a.v[2] * a.v[2] + F1 * a.v[5];
+    return r;
+}
+
+static aim_eto_j2 aim_eto_j2_inv(aim_eto_j2 a)
+{
+    const double inv = 1.0 / a.v[0];
+    const double inv2 = inv * inv;
+    return aim_eto_j2_compose1(inv, -inv2, 2.0 * inv * inv2, a);
+}
+
+static aim_eto_j2 aim_eto_j2_pow_int(aim_eto_j2 a, int p)
+{
+    aim_eto_j2 r = aim_eto_j2_const(1.0);
+    for (int i = 0; i < p; ++i) r = aim_eto_j2_mul(r, a);
+    return r;
+}
+
+static void aim_eto_jet1d_compose(
+    const double F[4], const double y[4], double out[4])
+{
+    out[0] = F[0];
+    out[1] = F[1] * y[1];
+    out[2] = F[2] * y[1] * y[1] + F[1] * y[2];
+    out[3] = F[3] * y[1] * y[1] * y[1] + 3.0 * F[2] * y[1] * y[2] + F[1] * y[3];
+}
+
+static void aim_eto_assoc_poly_jet3(int ell, int m_abs, double eta, double out[4])
+{
+    out[0] = out[1] = out[2] = out[3] = 0.0;
+    if (m_abs < 0) m_abs = -m_abs;
+    if (ell < m_abs) return;
+    double a0[4] = {1.0, 0.0, 0.0, 0.0};
+    for (int j = 1; j <= m_abs; ++j) a0[0] *= (double)(2 * j - 1);
+    if (ell == m_abs) {
+        memcpy(out, a0, 4u * sizeof(double));
+        return;
+    }
+    double a1[4] = {
+        (double)(2 * m_abs + 1) * a0[0] * eta,
+        (double)(2 * m_abs + 1) * a0[0],
+        0.0,
+        0.0
+    };
+    if (ell == m_abs + 1) {
+        memcpy(out, a1, 4u * sizeof(double));
+        return;
+    }
+    for (int k = m_abs + 2; k <= ell; ++k) {
+        double ak[4];
+        const double inv = 1.0 / (double)(k - m_abs);
+        const double c1 = (double)(2 * k - 1);
+        const double c2 = (double)(k + m_abs - 1);
+        for (int r = 0; r <= 3; ++r) {
+            const double prod = eta * a1[r] + (r > 0 ? (double)r * a1[r - 1] : 0.0);
+            ak[r] = (c1 * prod - c2 * a0[r]) * inv;
+        }
+        memcpy(a0, a1, 4u * sizeof(double));
+        memcpy(a1, ak, 4u * sizeof(double));
+    }
+    memcpy(out, a1, 4u * sizeof(double));
+}
+
+static void aim_eto_prolate_radial_jet3(
+    int n, int m, double zeta, double u, double (*out)[4])
+{
+    const double cu = cosh(u), su = sinh(u);
+    const double y = 2.0 * zeta * (cu - 1.0);
+    const double y_jet[4] = {y, 2.0 * zeta * su, 2.0 * zeta * cu, 2.0 * zeta * su};
+    const double ex = exp(-0.5 * y);
+    for (int p = 0; p < n; ++p) {
+        const double l0 = aim_eto_laguerre(p, (double)m, y);
+        const double l1 = (p >= 1) ? -aim_eto_laguerre(p - 1, (double)(m + 1), y) : 0.0;
+        const double l2 = (p >= 2) ?  aim_eto_laguerre(p - 2, (double)(m + 2), y) : 0.0;
+        const double l3 = (p >= 3) ? -aim_eto_laguerre(p - 3, (double)(m + 3), y) : 0.0;
+        const double Fy[4] = {
+            ex * l0,
+            ex * (-0.5 * l0 + l1),
+            ex * (0.25 * l0 - l1 + l2),
+            ex * (-0.125 * l0 + 0.75 * l1 - 1.5 * l2 + l3)
+        };
+        aim_eto_jet1d_compose(Fy, y_jet, out[p]);
+    }
+}
+
+static void aim_eto_prolate_angular_jet3(
+    int n, int m, double th, double (*out)[4])
+{
+    const double ct = cos(th), st = sin(th);
+    const double eta_jet[4] = {ct, -st, -ct, st};
+    for (int q = 0; q < n; ++q) {
+        double fp[4];
+        aim_eto_assoc_poly_jet3(m + q, m, ct, fp);
+        const double norm = aim_eto_norm_plm(m + q, m);
+        for (int r = 0; r < 4; ++r) fp[r] *= norm;
+        aim_eto_jet1d_compose(fp, eta_jet, out[q]);
+    }
+}
+
+static aim_eto_j2 aim_eto_j2_nuc_term(double Z, int finite_nuc, double r_rms, aim_eto_j2 rj)
+{
+    if (!(Z > 0.0)) return aim_eto_j2_const(0.0);
+    if (finite_nuc && r_rms > 0.0) {
+        const double s = sqrt(1.5) / r_rms;
+        const aim_eto_j2 xj = aim_eto_j2_scale(s, rj);
+        const double x = xj.v[0];
+        const double c0 = 2.0 / sqrt(AIM_ETO_PI);
+        double f0, f1, f2;
+        if (fabs(x) < 1e-3) {
+            const double x2 = x * x;
+            f0 = c0 * (1.0 - x2 / 3.0 + x2 * x2 / 10.0 - x2 * x2 * x2 / 42.0);
+            f1 = c0 * x * (-2.0 / 3.0 + 4.0 * x2 / 10.0 - 6.0 * x2 * x2 / 42.0);
+            f2 = c0 * (-2.0 / 3.0 + 12.0 * x2 / 10.0 - 30.0 * x2 * x2 / 42.0);
+        } else {
+            const double inv_x = 1.0 / x;
+            const double ex = exp(-x * x);
+            f0 = erf(x) * inv_x;
+            f1 = (c0 * ex - f0) * inv_x;
+            f2 = (-2.0 * c0 * x * ex - 2.0 * f1) * inv_x;
+        }
+        return aim_eto_j2_scale(-Z * s, aim_eto_j2_compose1(f0, f1, f2, xj));
+    }
+    return aim_eto_j2_scale(-Z, aim_eto_j2_inv(rj));
+}
+
+/* Analytic degree-2 (u, th) jet of the density j0 along the phi = 0 meridian. */
+static int32_t aim_eto_meridian_jet2(
+    const aim_eto_state_ctx *sc, const double *c_re, const double *c_im,
+    double u, double th, aim_eto_j2 *j0_out)
+{
+    if (!isfinite(u) || !isfinite(th) || !(u > 0.0) || !(th > 0.0 && th < AIM_ETO_PI)) {
+        return AIM_ERR_CONVERGE;
+    }
+    const double cu = cosh(u), su = sinh(u), ct = cos(th), st = sin(th);
+    const aim_eto_j2 cu_j = {{cu, su, 0.0, cu, 0.0, 0.0}};
+    const aim_eto_j2 su_j = {{su, cu, 0.0, su, 0.0, 0.0}};
+    const aim_eto_j2 ct_j = {{ct, 0.0, -st, 0.0, 0.0, -ct}};
+    const aim_eto_j2 st_j = {{st, 0.0,  ct, 0.0, 0.0, -st}};
+
+    const aim_eto_j2 cu_st_j = aim_eto_j2_mul(cu_j, st_j);
+    const aim_eto_j2 su_ct_j = aim_eto_j2_mul(su_j, ct_j);
+    const aim_eto_j2 rho_a_j = aim_eto_j2_mul(su_j, st_j);
+    const aim_eto_j2 cu2_ct2_j = aim_eto_j2_sub(
+        aim_eto_j2_mul(cu_j, cu_j), aim_eto_j2_mul(ct_j, ct_j));
+    const double denom_val = sc->a * cu2_ct2_j.v[0];
+    if (!(denom_val > 1e-18)) return AIM_ERR_CONVERGE;
+    const aim_eto_j2 inv_denom_j = aim_eto_j2_inv(aim_eto_j2_scale(sc->a, cu2_ct2_j));
+
+    const aim_eto_j2 x_j = aim_eto_j2_scale(sc->a, rho_a_j);
+    const aim_eto_j2 z_j = aim_eto_j2_scale(sc->a, aim_eto_j2_mul(cu_j, ct_j));
+    const aim_eto_j2 rA_j = aim_eto_j2_scale(sc->a, aim_eto_j2_add(cu_j, ct_j));
+    const aim_eto_j2 rB_j = aim_eto_j2_scale(sc->a, aim_eto_j2_sub(cu_j, ct_j));
+
+    aim_eto_j2 V_j = aim_eto_j2_add(
+        aim_eto_j2_nuc_term(sc->cfg.Z_A, sc->cfg.finite_nucleus, sc->r_rms_A, rA_j),
+        aim_eto_j2_nuc_term(sc->cfg.Z_B, sc->cfg.finite_nucleus, sc->r_rms_B, rB_j));
+    V_j = aim_eto_j2_sub(V_j, aim_eto_j2_add(
+        aim_eto_j2_scale(sc->qe_eff * sc->cfg.e_field_au[0], x_j),
+        aim_eto_j2_scale(sc->qe_eff * sc->cfg.e_field_au[2], z_j)));
+
+    const double rt_kin = sqrt(sc->kin_scale);
+    const double Bx = sc->cfg.b_field_au[0], By = sc->cfg.b_field_au[1], Bz = sc->cfg.b_field_au[2];
+    const double *origin = sc->cfg.gauge_origin_bohr;
+    const double kx = 0.5 * (By * origin[2] - Bz * origin[1]);
+    const double ky = 0.5 * (Bz * origin[0] - Bx * origin[2]);
+    const double kz = 0.5 * (Bx * origin[1] - By * origin[0]);
+    const aim_eto_j2 dx_j = aim_eto_j2_sub(x_j, aim_eto_j2_const(origin[0]));
+    const aim_eto_j2 dz_j = aim_eto_j2_sub(z_j, aim_eto_j2_const(origin[2]));
+    const aim_eto_j2 Ax_j = aim_eto_j2_scale(rt_kin, aim_eto_j2_add(
+        aim_eto_j2_scale(0.5 * By, dz_j), aim_eto_j2_const(kx)));
+    const aim_eto_j2 Ay_j = aim_eto_j2_scale(rt_kin, aim_eto_j2_add(
+        aim_eto_j2_sub(aim_eto_j2_scale(0.5 * Bz, dx_j), aim_eto_j2_scale(0.5 * Bx, dz_j)),
+        aim_eto_j2_const(ky)));
+    const aim_eto_j2 Az_j = aim_eto_j2_scale(rt_kin, aim_eto_j2_add(
+        aim_eto_j2_scale(-0.5 * By, dx_j), aim_eto_j2_const(kz)));
+
+    aim_eto_j2 l_re[2] = {aim_eto_j2_const(0.0), aim_eto_j2_const(0.0)};
+    aim_eto_j2 l_im[2] = {aim_eto_j2_const(0.0), aim_eto_j2_const(0.0)};
+    aim_eto_j2 sp_re[2] = {aim_eto_j2_const(0.0), aim_eto_j2_const(0.0)};
+    aim_eto_j2 sp_im[2] = {aim_eto_j2_const(0.0), aim_eto_j2_const(0.0)};
+
+    const double inv_sqrt_2pi = 1.0 / sqrt(2.0 * AIM_ETO_PI);
+    const int32_t n_sp = sc->n_xi * sc->n_eta;
+    const int32_t n_m = 2 * sc->m_max + 1;
+    double rad_jet[AIM_ETO_MAX_XI][4];
+    double ang_jet[AIM_ETO_MAX_ETA][4];
+
+    for (int32_t mi = 0; mi < n_m; ++mi) {
+        const int32_t m = mi - sc->m_max;
+        const int32_t ma = (m < 0) ? -m : m;
+        aim_eto_prolate_radial_jet3(sc->n_xi, ma, sc->zeta, u, rad_jet);
+        aim_eto_prolate_angular_jet3(sc->n_eta, ma, th, ang_jet);
+        const aim_eto_j2 rad_m1 = (ma == 0) ? aim_eto_j2_const(0.0)
+            : aim_eto_j2_scale(1.0 / sc->a, aim_eto_j2_pow_int(rho_a_j, ma - 1));
+        const aim_eto_j2 rad_pow = (ma == 0) ? aim_eto_j2_const(1.0)
+            : aim_eto_j2_mul(rad_m1, x_j);
+
+        for (int32_t p = 0; p < sc->n_xi; ++p) {
+            for (int32_t q = 0; q < sc->n_eta; ++q) {
+                const aim_eto_j2 g_j = {{
+                    rad_jet[p][0] * ang_jet[q][0],
+                    rad_jet[p][1] * ang_jet[q][0],
+                    rad_jet[p][0] * ang_jet[q][1],
+                    rad_jet[p][2] * ang_jet[q][0],
+                    rad_jet[p][1] * ang_jet[q][1],
+                    rad_jet[p][0] * ang_jet[q][2]
+                }};
+                const aim_eto_j2 gu_j = {{
+                    rad_jet[p][1] * ang_jet[q][0],
+                    rad_jet[p][2] * ang_jet[q][0],
+                    rad_jet[p][1] * ang_jet[q][1],
+                    rad_jet[p][3] * ang_jet[q][0],
+                    rad_jet[p][2] * ang_jet[q][1],
+                    rad_jet[p][1] * ang_jet[q][2]
+                }};
+                const aim_eto_j2 gt_j = {{
+                    rad_jet[p][0] * ang_jet[q][1],
+                    rad_jet[p][1] * ang_jet[q][1],
+                    rad_jet[p][0] * ang_jet[q][2],
+                    rad_jet[p][2] * ang_jet[q][1],
+                    rad_jet[p][1] * ang_jet[q][2],
+                    rad_jet[p][0] * ang_jet[q][3]
+                }};
+                const aim_eto_j2 dg_drho = aim_eto_j2_mul(aim_eto_j2_add(
+                    aim_eto_j2_mul(cu_st_j, gu_j), aim_eto_j2_mul(su_ct_j, gt_j)), inv_denom_j);
+                const aim_eto_j2 dg_dz = aim_eto_j2_mul(aim_eto_j2_sub(
+                    aim_eto_j2_mul(su_ct_j, gu_j), aim_eto_j2_mul(cu_st_j, gt_j)), inv_denom_j);
+
+                const aim_eto_j2 val = aim_eto_j2_mul(rad_pow, g_j);
+                const aim_eto_j2 dval_dz = aim_eto_j2_mul(rad_pow, dg_dz);
+                const aim_eto_j2 rp_dgr = aim_eto_j2_mul(rad_pow, dg_drho);
+                const aim_eto_j2 cent = aim_eto_j2_scale(2.0 * (double)ma, aim_eto_j2_mul(rad_m1, g_j));
+                const aim_eto_j2 op_plus = (m >= 0) ? rp_dgr : aim_eto_j2_add(rp_dgr, cent);
+                const aim_eto_j2 op_minus = (m <= 0) ? rp_dgr : aim_eto_j2_add(rp_dgr, cent);
+
+                const aim_eto_j2 ph_re = aim_eto_j2_scale(inv_sqrt_2pi, val);
+                const aim_eto_j2 piz_re = aim_eto_j2_mul(Az_j, ph_re);
+                const aim_eto_j2 piz_im = aim_eto_j2_scale(-rt_kin * inv_sqrt_2pi, dval_dz);
+                const aim_eto_j2 Ax_ph = aim_eto_j2_mul(Ax_j, ph_re);
+                const aim_eto_j2 Ay_ph = aim_eto_j2_mul(Ay_j, ph_re);
+                const aim_eto_j2 pip_im = aim_eto_j2_add(
+                    aim_eto_j2_scale(-rt_kin * inv_sqrt_2pi, op_plus), Ay_ph);
+                const aim_eto_j2 pim_im = aim_eto_j2_sub(
+                    aim_eto_j2_scale(-rt_kin * inv_sqrt_2pi, op_minus), Ay_ph);
+
+                const int32_t pq = p * sc->n_eta + q;
+                const size_t j_up = (size_t)(mi * n_sp + pq) * 2u;
+                const size_t j_dn = j_up + 1u;
+                const double cu_r = c_re[j_up], cu_i = c_im[j_up];
+                const double cd_r = c_re[j_dn], cd_i = c_im[j_dn];
+
+                l_re[0] = aim_eto_j2_add(l_re[0], aim_eto_j2_scale(cu_r, ph_re));
+                l_im[0] = aim_eto_j2_add(l_im[0], aim_eto_j2_scale(cu_i, ph_re));
+                l_re[1] = aim_eto_j2_add(l_re[1], aim_eto_j2_scale(cd_r, ph_re));
+                l_im[1] = aim_eto_j2_add(l_im[1], aim_eto_j2_scale(cd_i, ph_re));
+
+                sp_re[0] = aim_eto_j2_add(sp_re[0], aim_eto_j2_add(
+                    aim_eto_j2_sub(aim_eto_j2_scale(cu_r, piz_re), aim_eto_j2_scale(cu_i, piz_im)),
+                    aim_eto_j2_sub(aim_eto_j2_scale(cd_r, Ax_ph), aim_eto_j2_scale(cd_i, pim_im))));
+                sp_im[0] = aim_eto_j2_add(sp_im[0], aim_eto_j2_add(
+                    aim_eto_j2_add(aim_eto_j2_scale(cu_r, piz_im), aim_eto_j2_scale(cu_i, piz_re)),
+                    aim_eto_j2_add(aim_eto_j2_scale(cd_r, pim_im), aim_eto_j2_scale(cd_i, Ax_ph))));
+                sp_re[1] = aim_eto_j2_add(sp_re[1], aim_eto_j2_sub(
+                    aim_eto_j2_sub(aim_eto_j2_scale(cu_r, Ax_ph), aim_eto_j2_scale(cu_i, pip_im)),
+                    aim_eto_j2_sub(aim_eto_j2_scale(cd_r, piz_re), aim_eto_j2_scale(cd_i, piz_im))));
+                sp_im[1] = aim_eto_j2_add(sp_im[1], aim_eto_j2_sub(
+                    aim_eto_j2_add(aim_eto_j2_scale(cu_r, pip_im), aim_eto_j2_scale(cu_i, Ax_ph)),
+                    aim_eto_j2_add(aim_eto_j2_scale(cd_r, piz_im), aim_eto_j2_scale(cd_i, piz_re))));
+            }
+        }
+    }
+
+    aim_eto_j2 j0 = aim_eto_j2_const(0.0);
+    aim_eto_j2 inv_j = aim_eto_j2_const(0.5);
+    if (!sc->is_nr) {
+        const aim_eto_j2 denom_d = aim_eto_j2_sub(
+            aim_eto_j2_const(sc->E_elec + 2.0 * sc->c_eff * sc->c_eff), V_j);
+        inv_j = aim_eto_j2_scale(sc->c_eff, aim_eto_j2_inv(denom_d));
+    }
+    for (int k = 0; k < 2; ++k) {
+        j0 = aim_eto_j2_add(j0, aim_eto_j2_add(
+            aim_eto_j2_mul(l_re[k], l_re[k]), aim_eto_j2_mul(l_im[k], l_im[k])));
+        if (!sc->is_nr) {
+            const aim_eto_j2 cr = aim_eto_j2_mul(inv_j, sp_re[k]);
+            const aim_eto_j2 ci = aim_eto_j2_mul(inv_j, sp_im[k]);
+            j0 = aim_eto_j2_add(j0, aim_eto_j2_add(aim_eto_j2_mul(cr, cr), aim_eto_j2_mul(ci, ci)));
+        }
+    }
+    for (int i = 0; i < 6; ++i) {
+        if (!isfinite(j0.v[i])) return AIM_ERR_CONVERGE;
+    }
+    *j0_out = j0;
+    return AIM_OK;
+}
+
+typedef struct aim_eto_sep_ode {
+    const aim_eto_state_ctx *sc;
+    const double            *c_re;
+    const double            *c_im;
+} aim_eto_sep_ode;
+
+static int32_t aim_eto_sep_ode_rhs(void *user, const double *y, double *dy_out, double *aux_out)
+{
+    (void)aux_out;
+    const aim_eto_sep_ode *ctx = (const aim_eto_sep_ode *)user;
+    aim_eto_j2 j0;
+    const int32_t rc = aim_eto_meridian_jet2(ctx->sc, ctx->c_re, ctx->c_im, y[0], y[1], &j0);
+    if (rc != AIM_OK) return rc;
+    if (!(j0.v[1] < 0.0) || !isfinite(j0.v[2] / j0.v[1])) return AIM_ERR_CONVERGE;
+    dy_out[0] = 1.0;
+    dy_out[1] = j0.v[2] / j0.v[1];
+    return AIM_OK;
+}
+
+static int32_t aim_eto_sep_ode_jac(
+    void *user, const double *y, const double *dy, double *jac_rowmajor, double *norm_out)
+{
+    (void)dy;
+    const aim_eto_sep_ode *ctx = (const aim_eto_sep_ode *)user;
+    aim_eto_j2 j0;
+    const int32_t rc = aim_eto_meridian_jet2(ctx->sc, ctx->c_re, ctx->c_im, y[0], y[1], &j0);
+    if (rc != AIM_OK) return rc;
+    const double du = j0.v[1], dt = j0.v[2];
+    if (!(du < 0.0)) return AIM_ERR_CONVERGE;
+    const double slope = dt / du;
+    const double dsu = (j0.v[4] - slope * j0.v[3]) / du;
+    const double dst = (j0.v[5] - slope * j0.v[4]) / du;
+    if (!isfinite(dsu) || !isfinite(dst)) return AIM_ERR_CONVERGE;
+    jac_rowmajor[0] = 0.0;
+    jac_rowmajor[1] = 0.0;
+    jac_rowmajor[2] = dsu;
+    jac_rowmajor[3] = dst;
+    if (norm_out) *norm_out = fabs(dsu) + fabs(dst);
+    return AIM_OK;
 }
 
 static double aim_eto_split_theta(double th, double boundary, double *weight)
@@ -1285,22 +1651,42 @@ AIM_INTERNAL int32_t aim_eto_run_dm_internal(
     int basins = reflection || isfinite(z_bcp);
     double last_u = 1e-4;
     double boundary_th = isfinite(z_bcp) ? acos(z_bcp/sc.a) : 0.5*AIM_ETO_PI;
+    aim_eto_sep_ode sep_ctx = {&sc, cp_re, cp_im};
+    double sep_y[2] = {last_u, boundary_th}, sep_dy[2] = {1.0, 0.0}, sep_h = 0.01;
+    int32_t sep_rej = 0, sep_rleft = 0;
+    int sep_init = 0;
     for (int iu = 0; iu < sc.nu_q; ++iu) {
-        if (reflection) boundary_th = 0.5*AIM_ETO_PI;
+        if (reflection) boundary_th = 0.5 * AIM_ETO_PI;
         else if (basins && iu < tail_start) {
-            while (last_u < sc.u_q[iu]) {
-                double du = fmin(sc.u_q[iu] - last_u, fmin(0.01, 0.25*last_u));
-                double s0 = aim_eto_separatrix_slope(&sc, cp_re, cp_im, last_u, boundary_th);
-                double sm = aim_eto_separatrix_slope(&sc, cp_re, cp_im, last_u + 0.5*du, boundary_th + 0.5*du*s0);
-                if (!isfinite(sm) || !isfinite(s0) || boundary_th <= 0.0 || boundary_th >= AIM_ETO_PI) {
+            if (!sep_init) {
+                if (aim_eto_sep_ode_rhs(&sep_ctx, sep_y, sep_dy, NULL) != AIM_OK) {
+                    tail_start = iu;
+                } else {
+                    sep_init = 1;
+                }
+            }
+            for (int32_t step = 0; basins && iu < tail_start && sep_y[0] < sc.u_q[iu] - 1e-13 * fmax(1.0, sc.u_q[iu]); ++step) {
+                if (step >= 20000) {
+                    tail_start = iu;
+                    break;
+                }
+                const double rem = sc.u_q[iu] - sep_y[0];
+                const double h_min = fmin(1e-12, 0.25 * rem);
+                double h_try = fmin(sep_h, rem), acc_h = 0.0;
+                const double prev_h = sep_h;
+                int32_t orc = aim_oden_advance_step(
+                    2, aim_eto_sep_ode_rhs, aim_eto_sep_ode_jac, &sep_ctx,
+                    1e-10, 1e-10, h_min, rem, 3, 2.0, 3,
+                    sep_y, sep_dy, &h_try, &sep_rej, &sep_rleft, NULL, &acc_h, NULL);
+                if (orc != AIM_OK || !(sep_y[1] > 0.0 && sep_y[1] < AIM_ETO_PI)) {
                     /* Diffuse ETO tails can have radial extrema. Bound the
                      * omitted regional population by integrating the entire
                      * remaining shell, independently of its assignment. */
                     tail_start = iu;
                     break;
                 }
-                boundary_th += du * sm;
-                last_u += du;
+                sep_h = (prev_h > rem && fabs(acc_h - rem) <= 1e-14 * fmax(1.0, rem)) ? prev_h : h_try;
+                boundary_th = sep_y[1];
             }
         }
         boundary[iu] = boundary_th;

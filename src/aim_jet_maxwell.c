@@ -338,25 +338,36 @@ AIM_INTERNAL void aim_eval_density_point_buf(
     int need_grad = order >= 1 && (grad_p || need_hess || need_gkin || need_lap);
     int need_second = order >= 2 && (need_hess || need_lap || need_kkin);
     int32_t ao_order = need_second ? 2 : (need_grad ? 1 : 0);
-    int has_occ = 0;
-    for (int32_t i = 0; i < n_no; ++i) {
-        if (wfn->no_occ && wfn->no_occ[i] != 0.0) {
-            has_occ = 1;
-            break;
+    int32_t n_no_act = 0;
+    if (wfn->no_occ) {
+        for (int32_t i = n_no; i > 0; --i) {
+            if (wfn->no_occ[i - 1] != 0.0) {
+                n_no_act = i;
+                break;
+            }
         }
     }
 
     double rho = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
     double hxx = 0.0, hxy = 0.0, hxz = 0.0, hyy = 0.0, hyz = 0.0, hzz = 0.0;
     double g_kin = 0.0, k_kin = 0.0;
-    if (has_occ) {
+    if (n_no_act > 0) {
         (void)aim_eval_ao_jet(wfn, xyz, ao_order, ao_scratch);
+        double *ao_lap = ao_scratch + 4u * (size_t)nao;
+        if (need_second && !need_hess) {
+            const double *ao_yy = ao_scratch + 7u * (size_t)nao;
+            const double *ao_zz = ao_scratch + 9u * (size_t)nao;
+            for (int32_t mu = 0; mu < nao; ++mu) {
+                ao_lap[mu] += ao_yy[mu] + ao_zz[mu];
+            }
+        }
         enum { AIM_MO_BATCH = 32 };
         double mo_value[AIM_MO_BATCH], mo_value_im[AIM_MO_BATCH];
         double mo_grad[3 * AIM_MO_BATCH], mo_grad_im[3 * AIM_MO_BATCH];
         double mo_hess[6 * AIM_MO_BATCH];
-        for (int32_t first = 0; first < n_no; first += AIM_MO_BATCH) {
-            int32_t count = n_no - first;
+        double mo_lap[AIM_MO_BATCH];
+        for (int32_t first = 0; first < n_no_act; first += AIM_MO_BATCH) {
+            int32_t count = n_no_act - first;
             if (count > AIM_MO_BATCH) count = AIM_MO_BATCH;
             const double *coeff = wfn->no_C + (size_t)first * (size_t)nao;
             /* Keep the shared value and gradient contractions at fixed matrix shapes across requested derivative orders.
@@ -372,7 +383,11 @@ AIM_INTERNAL void aim_eval_density_point_buf(
                 aim_density_contract_mo_batch(count, nao, 3, coeff, ao_grad, mo_grad);
                 if (coeff_im) aim_density_contract_mo_batch(count, nao, 3, coeff_im, ao_grad, mo_grad_im);
             }
-            if (need_second) aim_density_contract_mo_batch(count, nao, 6, coeff, ao_scratch + 4u * (size_t)nao, mo_hess);
+            if (need_hess) {
+                aim_density_contract_mo_batch(count, nao, 6, coeff, ao_scratch + 4u * (size_t)nao, mo_hess);
+            } else if (need_second) {
+                aim_density_contract_mo_batch(count, nao, 1, coeff, ao_lap, mo_lap);
+            }
             for (int32_t i = 0; i < count; ++i) {
                 double occ = wfn->no_occ[first + i];
                 if (occ == 0.0) continue;
@@ -387,22 +402,26 @@ AIM_INTERNAL void aim_eval_density_point_buf(
                 }
                 if (rho_p) rho += occ * p0 * p0;
                 if (need_gkin) g_kin += 0.5 * occ * (px * px + py * py + pz * pz);
-                if (need_second) {
+                if (need_hess) {
                     double pxx = mo_hess[6 * i], pxy = mo_hess[6 * i + 1], pxz = mo_hess[6 * i + 2];
                     double pyy = mo_hess[6 * i + 3], pyz = mo_hess[6 * i + 4], pzz = mo_hess[6 * i + 5];
                     if (need_kkin) k_kin += -0.5 * occ * p0 * (pxx + pyy + pzz);
-                    if (need_hess) {
-                        hxx += 2.0 * occ * (px * px + p0 * pxx);
-                        hxy += 2.0 * occ * (px * py + p0 * pxy);
-                        hxz += 2.0 * occ * (px * pz + p0 * pxz);
-                        hyy += 2.0 * occ * (py * py + p0 * pyy);
-                        hyz += 2.0 * occ * (py * pz + p0 * pyz);
-                        hzz += 2.0 * occ * (pz * pz + p0 * pzz);
-                    }
+                    hxx += 2.0 * occ * (px * px + p0 * pxx);
+                    hxy += 2.0 * occ * (px * py + p0 * pxy);
+                    hxz += 2.0 * occ * (px * pz + p0 * pxz);
+                    hyy += 2.0 * occ * (py * py + p0 * pyy);
+                    hyz += 2.0 * occ * (py * pz + p0 * pyz);
+                    hzz += 2.0 * occ * (pz * pz + p0 * pzz);
+                } else if (need_second && need_kkin) {
+                    k_kin += -0.5 * occ * p0 * mo_lap[i];
                 }
             }
             if (coeff_im) {
-                if (need_second) aim_density_contract_mo_batch(count, nao, 6, coeff_im, ao_scratch + 4u * (size_t)nao, mo_hess);
+                if (need_hess) {
+                    aim_density_contract_mo_batch(count, nao, 6, coeff_im, ao_scratch + 4u * (size_t)nao, mo_hess);
+                } else if (need_second) {
+                    aim_density_contract_mo_batch(count, nao, 1, coeff_im, ao_lap, mo_lap);
+                }
                 for (int32_t i = 0; i < count; ++i) {
                     double occ = wfn->no_occ[first + i];
                     if (occ == 0.0) continue;
@@ -415,18 +434,18 @@ AIM_INTERNAL void aim_eval_density_point_buf(
                         gz += 2.0 * occ * p0 * pz;
                     }
                     if (need_gkin) g_kin += 0.5 * occ * (px * px + py * py + pz * pz);
-                    if (need_second) {
+                    if (need_hess) {
                         double pxx = mo_hess[6 * i], pxy = mo_hess[6 * i + 1], pxz = mo_hess[6 * i + 2];
                         double pyy = mo_hess[6 * i + 3], pyz = mo_hess[6 * i + 4], pzz = mo_hess[6 * i + 5];
                         if (need_kkin) k_kin += -0.5 * occ * p0 * (pxx + pyy + pzz);
-                        if (need_hess) {
-                            hxx += 2.0 * occ * (px * px + p0 * pxx);
-                            hxy += 2.0 * occ * (px * py + p0 * pxy);
-                            hxz += 2.0 * occ * (px * pz + p0 * pxz);
-                            hyy += 2.0 * occ * (py * py + p0 * pyy);
-                            hyz += 2.0 * occ * (py * pz + p0 * pyz);
-                            hzz += 2.0 * occ * (pz * pz + p0 * pzz);
-                        }
+                        hxx += 2.0 * occ * (px * px + p0 * pxx);
+                        hxy += 2.0 * occ * (px * py + p0 * pxy);
+                        hxz += 2.0 * occ * (px * pz + p0 * pxz);
+                        hyy += 2.0 * occ * (py * py + p0 * pyy);
+                        hyz += 2.0 * occ * (py * pz + p0 * pyz);
+                        hzz += 2.0 * occ * (pz * pz + p0 * pzz);
+                    } else if (need_second && need_kkin) {
+                        k_kin += -0.5 * occ * p0 * mo_lap[i];
                     }
                 }
             }
@@ -1118,13 +1137,13 @@ int32_t aim_trace_bond_path(
     const aim_wfn *wfn,
     const double *bcp_xyz,
     int32_t direction_sign,
-    double step_bohr,
+    double max_step_bohr,
     int32_t max_steps,
     double *path_xyz_out,
     int32_t *termi_atom_out)
 {
-    if (!wfn || !bcp_xyz || !path_xyz_out || max_steps < 2 || !(step_bohr > 0.0) ||
-        !isfinite(step_bohr) || wfn->nao <= 0 || wfn->n_atoms <= 0 ||
+    if (!wfn || !bcp_xyz || !path_xyz_out || max_steps < 2 || !(max_step_bohr > 0.0) ||
+        !isfinite(max_step_bohr) || wfn->nao <= 0 || wfn->n_atoms <= 0 ||
         (size_t)wfn->nao > SIZE_MAX / (10u * sizeof(double)) ||
         (size_t)wfn->n_atoms > SIZE_MAX / (3u * sizeof(double))) {
         return AIM_ERR_ARG;
@@ -1159,13 +1178,13 @@ int32_t aim_trace_bond_path(
     double sgn = (direction_sign >= 0) ? 1.0 : -1.0;
     path_xyz_out[0] = bcp_xyz[0]; path_xyz_out[1] = bcp_xyz[1]; path_xyz_out[2] = bcp_xyz[2];
     double cur[3] = {
-        bcp_xyz[0] + sgn * step_bohr * vx,
-        bcp_xyz[1] + sgn * step_bohr * vy,
-        bcp_xyz[2] + sgn * step_bohr * vz
+        bcp_xyz[0] + sgn * max_step_bohr * vx,
+        bcp_xyz[1] + sgn * max_step_bohr * vy,
+        bcp_xyz[2] + sgn * max_step_bohr * vz
     };
     path_xyz_out[3] = cur[0]; path_xyz_out[4] = cur[1]; path_xyz_out[5] = cur[2];
     int32_t n_pts = 2, term_atom = -1;
-    double adaptive_step = step_bohr;
+    double adaptive_step = max_step_bohr;
     int32_t explicit_rejections = 0;
 
     for (int32_t st = 2; st < max_steps; ++st) {
@@ -1178,7 +1197,7 @@ int32_t aim_trace_bond_path(
             double d = sqrt(dx * dx + dy * dy + dz * dz);
             if (d < best_d) { best_d = d; best_a = a; }
         }
-        if (best_d < 1.5 * step_bohr) {
+        if (best_d < 1.5 * max_step_bohr) {
             term_atom = best_a;
             path_xyz_out[3 * n_pts + 0] = att_xyz[3 * best_a + 0];
             path_xyz_out[3 * n_pts + 1] = att_xyz[3 * best_a + 1];
@@ -1188,7 +1207,7 @@ int32_t aim_trace_bond_path(
         }
         double next[3], accepted_step = 0.0;
         const int32_t rc = aim_topology_flow_advance(
-            &path_source, scratch, cur, 1, step_bohr, &adaptive_step,
+            &path_source, scratch, cur, 1, max_step_bohr, &adaptive_step,
             &explicit_rejections, next, &accepted_step);
         if (rc == AIM_ERR_CONVERGE) break;
         if (rc != AIM_OK) {

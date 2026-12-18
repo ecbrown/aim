@@ -671,6 +671,8 @@ endfunction()
 
 set(AIM_MODULE_RELPATHS
   "src/aim_linalg.c"
+  "src/aim_lebedev.c"
+  "src/aim_ode.c"
   "src/aim_ctx.c"
   "src/aim_params.c"
   "src/aim_wfn_core.c"
@@ -1095,6 +1097,8 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
   add_test(NAME py_selector_registry_check
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_selector_registry.py" --check)
+  add_test(NAME py_lebedev_table_check
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_lebedev.py" --check)
 endif()
 aim_add_c_test_pair(c_crystals crystals)
 aim_add_c_test_pair(c_crystal_ias_grid crystal_ias_grid LOCK crystal_ias_grid_scratch)

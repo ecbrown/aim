@@ -24,6 +24,42 @@ static int ci_contains_word(const char *buf, size_t len, const char *word)
     return 0;
 }
 
+static int ci_contains_bounded(const char *buf, size_t len, const char *word)
+{
+    size_t wn = strlen(word);
+    if (wn == 0 || len < wn) return 0;
+    for (size_t i = 0; i <= len - wn; ++i) {
+        if (i > 0 && isalnum((unsigned char)buf[i - 1])) continue;
+        if (i + wn < len && isalnum((unsigned char)buf[i + wn])) continue;
+        size_t j = 0;
+        while (j < wn && tolower((unsigned char)buf[i + j]) == tolower((unsigned char)word[j])) ++j;
+        if (j == wn) return 1;
+    }
+    return 0;
+}
+
+static int str_eq_ci_or_underscore_suffix(const char *ident, size_t n, const char *suffix)
+{
+    size_t sn = strlen(suffix);
+    if (n == sn && memcmp(ident, suffix, sn) == 0) return 1;
+    if (n > sn && ident[n - sn - 1u] == '_' && memcmp(ident + (n - sn), suffix, sn) == 0) return 1;
+    return 0;
+}
+
+static int is_banned_ode_subtoken(const char *tok, size_t n)
+{
+    static const char *const banned[] = {
+        "rk2", "rk3", "rk4", "rk23", "rk45", "rk54", "rkf45",
+        "dopri", "dopri5", "bs23", "dormand", "bogacki", "shampine",
+        "fehlberg", "heun", "verlet"
+    };
+    for (size_t i = 0; i < sizeof(banned) / sizeof(banned[0]); ++i) {
+        size_t bn = strlen(banned[i]);
+        if (n == bn && memcmp(tok, banned[i], bn) == 0) return 1;
+    }
+    return 0;
+}
+
 /* C removes backslash-newline pairs before recognizing comments and literals. */
 static void strip_comments(char *buf)
 {
@@ -108,6 +144,25 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
         ++errs;
     }
     if (strict_runtime) {
+        static const char *const banned_phrases[] = {
+            "runge-kutta", "runge_kutta", "runge kutta",
+            "dormand-prince", "dormand_prince", "dormand prince",
+            "dopri", "bogacki-shampine", "bogacki_shampine", "bogacki shampine",
+            "cash-karp", "cash_karp", "cash karp",
+            "fehlberg", "heun", "verlet",
+            "fixed-step", "fixed_step", "fixed step",
+            "forward euler", "backward euler", "explicit euler", "implicit euler",
+            "euler step", "euler half-step", "euler half step",
+            "midpoint step", "midpoint method", "midpoint ode", "exponential midpoint",
+            "aim_ascent_stiff"
+        };
+        int ode_policy = 0, ode_tableau = 0;
+        for (size_t i = 0; i < sizeof(banned_phrases) / sizeof(banned_phrases[0]); ++i) {
+            if (ci_contains_bounded(buf, nr, banned_phrases[i])) {
+                ode_policy = 1;
+                break;
+            }
+        }
         strip_comments(buf);
         int portability = 0, complex_type = 0, threads = 0, tmp_path = 0;
         for (char *line = buf; *line; ) {
@@ -124,10 +179,19 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
             fprintf(stderr, "LINT NAMING: %s contains legacy identifier\n", path);
             ++errs;
         }
+        const int is_ode_core = (strcmp(rel, "src/aim_ode.c") == 0);
         for (const char *p = buf; *p;) {
             if (*p == '"' || *p == '\'') {
                 char quote = *p++;
-                if (quote == '"' && strncmp(p, "/tmp/", 5) == 0) tmp_path = 1;
+                if (quote == '"') {
+                    if (strncmp(p, "/tmp/", 5) == 0) tmp_path = 1;
+                    static const char *const old_flags[] = {
+                        "cp.path_step\"", "--path-step\"", "scene.path_step\"", "--scene-path-step\""
+                    };
+                    for (size_t k = 0; k < sizeof(old_flags) / sizeof(old_flags[0]); ++k) {
+                        if (strncmp(p, old_flags[k], strlen(old_flags[k])) == 0) ode_policy = 1;
+                    }
+                }
                 while (*p && *p != quote) {
                     if (*p == '\\' && p[1]) ++p;
                     ++p;
@@ -140,7 +204,38 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
                 if ((n == 11 && memcmp(start, "strncasecmp", n) == 0) ||
                     (n == 10 && memcmp(start, "strcasecmp", n) == 0)) portability = 1;
                 if (n == 8 && memcmp(start, "_Complex", n) == 0) complex_type = 1;
+                if (n < 256u) {
+                    char lower_id[256];
+                    for (size_t i = 0; i < n; ++i) lower_id[i] = (char)tolower((unsigned char)start[i]);
+                    lower_id[n] = '\0';
+                    if (strcmp(lower_id, "step_bohr") == 0) ode_policy = 1;
+                    size_t seg = 0;
+                    for (size_t i = 0; i <= n; ++i) {
+                        if (i == n || lower_id[i] == '_') {
+                            if (i > seg && is_banned_ode_subtoken(lower_id + seg, i - seg)) ode_policy = 1;
+                            seg = i + 1u;
+                        }
+                    }
+                    if (!is_ode_core) {
+                        static const char *const tableau_syms[] = {
+                            "tsit_a", "tsit_b", "tsit_btilde",
+                            "rodas_a", "rodas_c", "rodas_gamma"
+                        };
+                        for (size_t k = 0; k < sizeof(tableau_syms) / sizeof(tableau_syms[0]); ++k) {
+                            if (str_eq_ci_or_underscore_suffix(lower_id, n, tableau_syms[k])) ode_tableau = 1;
+                        }
+                    }
+                }
             } else ++p;
+        }
+        if (ode_policy) {
+            fprintf(stderr, "LINT ODE_POLICY: %s uses banned ODE stepper, legacy step flag, or fixed-step method\n",
+                    path);
+            ++errs;
+        }
+        if (ode_tableau) {
+            fprintf(stderr, "LINT ODE_TABLEAU: %s defines ODE tableau symbols outside src/aim_ode.c\n", path);
+            ++errs;
         }
         if (portability) {
             fprintf(stderr, "LINT PORTABILITY: %s uses non-ISO strings.h functions\n", path);

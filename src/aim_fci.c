@@ -2097,42 +2097,119 @@ int32_t aim_run_fci(
  * equal nuclei the reflection plane itself is a separatrix. */
 /* The density and its derivatives include every occupied natural orbital of
  * an electronic marginal. The kinetic density is the positive gradient form. */
-static int32_t aim_stark_density(const aim_wfn *w, const double xyz[3], double *ao,
-                                 double *orbital_f, double v[4], double *G)
+static int32_t aim_stark_density_jet2(const aim_wfn *w, const double xyz[3], double *ao,
+                                       double *orbital_f, double v[4], double *G,
+                                       double *hess_xx_xz_zz)
 {
     if (!w || !xyz || !ao || !v || w->nao <= 0 || w->n_no < 0) return AIM_ERR_ARG;
-    if ((size_t)w->nao > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
+    const int32_t order = hess_xx_xz_zz ? 2 : 1;
+    const size_t ncomp = (size_t)AIM_AO_JET_NCOMP(order);
+    if ((size_t)w->nao > SIZE_MAX / (ncomp * sizeof(double))) return AIM_ERR_RANGE;
     if (w->n_no > 0 && (!w->no_C || !w->no_occ || !orbital_f)) return AIM_ERR_ARG;
-    if ((size_t)w->n_no > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
-    int32_t rc = aim_eval_ao_jet(w, xyz, 1, ao);
+    if ((size_t)w->n_no > SIZE_MAX / (ncomp * sizeof(double))) return AIM_ERR_RANGE;
+    int32_t rc = aim_eval_ao_jet(w, xyz, order, ao);
     if (rc != AIM_OK) return rc;
-    rc = aim_dgemm(0, 1, w->n_no, 4, w->nao, 1.0, w->no_C, ao, 0.0, orbital_f);
+    rc = aim_dgemm(0, 1, w->n_no, (int32_t)ncomp, w->nao, 1.0, w->no_C, ao, 0.0, orbital_f);
     if (rc != AIM_OK) return rc;
-    memset(v,0,4*sizeof(*v));
+    memset(v, 0, 4 * sizeof(*v));
     if (G) *G = 0.0;
+    if (hess_xx_xz_zz) memset(hess_xx_xz_zz, 0, 3u * sizeof(double));
     for (int32_t orb = 0; orb < w->n_no; ++orb) {
         double occ = w->no_occ[orb];
         if (occ == 0.0) continue;
-        const double *f = orbital_f + (size_t)orb * 4u;
-        v[0] += occ*f[0]*f[0];
+        const double *f = orbital_f + (size_t)orb * ncomp;
+        v[0] += occ * f[0] * f[0];
         for (int k = 1; k < 4; ++k) {
-            v[k] += 2.0*occ*f[0]*f[k];
-            if (G) *G += 0.5*occ*f[k]*f[k];
+            v[k] += 2.0 * occ * f[0] * f[k];
+            if (G) *G += 0.5 * occ * f[k] * f[k];
+        }
+        if (hess_xx_xz_zz) {
+            hess_xx_xz_zz[0] += 2.0 * occ * (f[1] * f[1] + f[0] * f[4]);
+            hess_xx_xz_zz[1] += 2.0 * occ * (f[1] * f[3] + f[0] * f[6]);
+            hess_xx_xz_zz[2] += 2.0 * occ * (f[3] * f[3] + f[0] * f[9]);
         }
     }
     return AIM_OK;
 }
 
-static double aim_stark_meridian_slope(const aim_wfn *w, double a, double mid, double u,
-                                       double th, double *ao, double *orbital_f)
+static int32_t aim_stark_density(const aim_wfn *w, const double xyz[3], double *ao,
+                                 double *orbital_f, double v[4], double *G)
 {
-    double su = sinh(u), cu = cosh(u), st = sin(th), ct = cos(th);
-    double xyz[3] = {w->atom_xyz[0]+a*su*st, w->atom_xyz[1], mid+a*cu*ct}, v[4];
-    if (aim_stark_density(w, xyz, ao, orbital_f, v, NULL) != AIM_OK) return NAN;
-    double du = cu*st*v[1]+su*ct*v[3], dt = su*ct*v[1]-cu*st*v[3];
-    /* The density gradient reverses across an orbital node. Its integral
-     * curves on either side have the same tangent as the orbital gradient. */
-    return du != 0.0 ? dt/du : NAN;
+    return aim_stark_density_jet2(w, xyz, ao, orbital_f, v, G, NULL);
+}
+
+typedef struct aim_stark_meridian_ode {
+    const aim_wfn *w;
+    double         a;
+    double         mid;
+    double        *ao;
+    double        *orbital_f;
+} aim_stark_meridian_ode;
+
+static int32_t aim_stark_meridian_eval(
+    const aim_stark_meridian_ode *ctx, double u, double th, int need_jac,
+    double *slope_out, double *dslope_du_out, double *dslope_dth_out)
+{
+    if (!isfinite(u) || !isfinite(th) || !(th > 0.0 && th < AIM_FCI_PI)) return AIM_ERR_CONVERGE;
+    const double su = sinh(u), cu = cosh(u), st = sin(th), ct = cos(th);
+    const double xyz[3] = {
+        ctx->w->atom_xyz[0] + ctx->a * su * st,
+        ctx->w->atom_xyz[1],
+        ctx->mid + ctx->a * cu * ct
+    };
+    double v[4], hxz[3];
+    const int32_t rc = aim_stark_density_jet2(
+        ctx->w, xyz, ctx->ao, ctx->orbital_f, v, NULL, need_jac ? hxz : NULL);
+    if (rc != AIM_OK) return rc;
+    const double xu = cu * st, zu = su * ct;
+    const double xt = zu, zt = -xu;
+    const double fu = xu * v[1] + zu * v[3];
+    const double ft = xt * v[1] + zt * v[3];
+    if (!(fabs(fu) > 1e-300) || !isfinite(ft / fu)) return AIM_ERR_CONVERGE;
+    const double slope = ft / fu;
+    *slope_out = slope;
+    if (need_jac) {
+        const double fuu = su * st * v[1] + cu * ct * v[3] +
+            ctx->a * (xu * xu * hxz[0] + 2.0 * xu * zu * hxz[1] + zu * zu * hxz[2]);
+        const double fut = cu * ct * v[1] - su * st * v[3] +
+            ctx->a * (xu * xt * hxz[0] + (xu * zt + zu * xt) * hxz[1] + zu * zt * hxz[2]);
+        const double ftt = -su * st * v[1] - cu * ct * v[3] +
+            ctx->a * (xt * xt * hxz[0] + 2.0 * xt * zt * hxz[1] + zt * zt * hxz[2]);
+        const double ds_du = (fut - slope * fuu) / fu;
+        const double ds_dt = (ftt - slope * fut) / fu;
+        if (!isfinite(ds_du) || !isfinite(ds_dt)) return AIM_ERR_CONVERGE;
+        *dslope_du_out = ds_du;
+        *dslope_dth_out = ds_dt;
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_stark_meridian_rhs(void *user, const double *y, double *dy_out, double *aux_out)
+{
+    (void)aux_out;
+    const aim_stark_meridian_ode *ctx = (const aim_stark_meridian_ode *)user;
+    double slope = 0.0;
+    const int32_t rc = aim_stark_meridian_eval(ctx, y[0], y[1], 0, &slope, NULL, NULL);
+    if (rc != AIM_OK) return rc;
+    dy_out[0] = 1.0;
+    dy_out[1] = slope;
+    return AIM_OK;
+}
+
+static int32_t aim_stark_meridian_jac(
+    void *user, const double *y, const double *dy, double *jac_rowmajor, double *norm_out)
+{
+    (void)dy;
+    const aim_stark_meridian_ode *ctx = (const aim_stark_meridian_ode *)user;
+    double slope = 0.0, dsu = 0.0, dst = 0.0;
+    const int32_t rc = aim_stark_meridian_eval(ctx, y[0], y[1], 1, &slope, &dsu, &dst);
+    if (rc != AIM_OK) return rc;
+    jac_rowmajor[0] = 0.0;
+    jac_rowmajor[1] = 0.0;
+    jac_rowmajor[2] = dsu;
+    jac_rowmajor[3] = dst;
+    if (norm_out) *norm_out = fabs(dsu) + fabs(dst);
+    return AIM_OK;
 }
 
 static int32_t aim_stark_one_electron_basins(const aim_wfn *w, const aim_fci_config *cfg,
@@ -2141,11 +2218,12 @@ static int32_t aim_stark_one_electron_basins(const aim_wfn *w, const aim_fci_con
 {
     const double *xyz = w->atom_xyz, *field = cfg->e_field_au, *origin = cfg->gauge_origin_bohr;
     double a = 0.5*fabs(xyz[5]-xyz[2]), mid = 0.5*(xyz[2]+xyz[5]);
+    const size_t ncomp2 = (size_t)AIM_AO_JET_NCOMP(2);
     if (w->nao <= 0 || w->n_no < 0 ||
-        (size_t)w->nao > SIZE_MAX / (4u * sizeof(double)) ||
-        (size_t)w->n_no > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
-    size_t ao_count = 4u * (size_t)w->nao;
-    size_t orbital_f_count = 4u * (size_t)w->n_no;
+        (size_t)w->nao > SIZE_MAX / (ncomp2 * sizeof(double)) ||
+        (size_t)w->n_no > SIZE_MAX / (ncomp2 * sizeof(double))) return AIM_ERR_RANGE;
+    size_t ao_count = ncomp2 * (size_t)w->nao;
+    size_t orbital_f_count = ncomp2 * (size_t)w->n_no;
     double *ao = calloc(ao_count, sizeof(double));
     if (!ao) return AIM_ERR_NOMEM;
     double *orbital_f = w->n_no > 0 ? calloc(orbital_f_count, sizeof(double)) : NULL;
@@ -2176,18 +2254,35 @@ static int32_t aim_stark_one_electron_basins(const aim_wfn *w, const aim_fci_con
     double u0 = 1e-6;
     const int trace_surface = field[2] != 0.0 || fabs(theta-0.5*AIM_FCI_PI) > 1e-10;
     const int nphi = (field[0] != 0.0 || field[1] != 0.0) ? 12 : 1;
+    aim_stark_meridian_ode mctx = {w, a, mid, ao, orbital_f};
+    double ode_y[2] = {u0, theta}, ode_dy[2] = {1.0, 0.0}, ode_h = 0.005;
+    int32_t ode_rej = 0, ode_rleft = 0;
+    int ode_init = 0;
     for (int iu = 0; iu < 80; ++iu) {
         double u = umax*(1.0+x[iu])*0.5, su = sinh(u), cu = cosh(u);
         if (trace_surface) {
-            while (u0 < u) {
-                double h = fmin(u-u0, fmin(0.001, 0.05*u0));
-                double k = aim_stark_meridian_slope(w,a,mid,u0,theta,ao,orbital_f);
-                double km = aim_stark_meridian_slope(w,a,mid,u0+0.5*h,theta+0.5*h*k,ao,orbital_f);
-                if (!isfinite(km) || !isfinite(k)) { rc = AIM_ERR_CONVERGE; goto done; }
-                theta += h*km;
-                if (!(theta > 0.0 && theta < AIM_FCI_PI)) { rc = AIM_ERR_CONVERGE; goto done; }
-                u0 += h;
+            if (!ode_init) {
+                rc = aim_stark_meridian_rhs(&mctx, ode_y, ode_dy, NULL);
+                if (rc != AIM_OK) goto done;
+                ode_init = 1;
             }
+            for (int32_t step = 0; ode_y[0] < u - 1e-13 * fmax(1.0, u); ++step) {
+                if (step >= 20000) { rc = AIM_ERR_CONVERGE; goto done; }
+                const double rem = u - ode_y[0];
+                const double h_min = fmin(1e-12, 0.25 * rem);
+                double h_try = fmin(ode_h, rem), acc_h = 0.0;
+                const double prev_h = ode_h;
+                rc = aim_oden_advance_step(
+                    2, aim_stark_meridian_rhs, aim_stark_meridian_jac, &mctx,
+                    1e-10, 1e-10, h_min, rem, 3, 2.0, 3,
+                    ode_y, ode_dy, &h_try, &ode_rej, &ode_rleft, NULL, &acc_h, NULL);
+                if (rc != AIM_OK || !(ode_y[1] > 0.0 && ode_y[1] < AIM_FCI_PI)) {
+                    if (rc == AIM_OK) rc = AIM_ERR_CONVERGE;
+                    goto done;
+                }
+                ode_h = (prev_h > rem && fabs(acc_h - rem) <= 1e-14 * fmax(1.0, rem)) ? prev_h : h_try;
+            }
+            theta = ode_y[1];
         }
         /* eta = cos(theta) increases from the lower to the upper focus. */
         for (int side = 0; side < 2; ++side) {

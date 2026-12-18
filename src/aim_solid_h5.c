@@ -2722,10 +2722,28 @@ enum {
     AIM_PERIODIC_OWNER_FIELD_FAILURE = 3
 };
 
+typedef struct aim_solid_ode_ctx {
+    const aim_periodic_field *pf;
+    int32_t                   field_error;
+} aim_solid_ode_ctx;
+
+static int32_t aim_solid_ode_jet(
+    void *user, const double xyz[3], int32_t order,
+    double *val_out, double grad_out[3], double hess_out[9])
+{
+    aim_solid_ode_ctx *ctx = (aim_solid_ode_ctx *)user;
+    if (aim_periodic_field_eval_point(ctx->pf, xyz, order, val_out, grad_out, hess_out) != AIM_OK ||
+        !isfinite(*val_out)) {
+        ctx->field_error = 1;
+        return AIM_ERR_RANGE;
+    }
+    return AIM_OK;
+}
+
 /* A quadrature point belongs to an attractor only after its periodic gradient
  * ascent reaches that maximum (or enters a certified monotonic capture ball around it).
- * Midpoint stepping and a density-increase line search prevent a fixed Euler step
- * from jumping across a nearby separatrix. */
+ * Adaptive Tsit5(4) + Rodas5P in unwrapped coordinates with torus wrapping after each
+ * accepted step prevents crossing nearby separatrices. */
 static int32_t aim_solid_basin_owner_cap(
     const aim_periodic_field *pf, const aim_cp *atts, int32_t n_att,
     const double xyz[3], const double *r_cap_opt, int32_t *status_out)
@@ -2733,6 +2751,12 @@ static int32_t aim_solid_basin_owner_cap(
     if (status_out) *status_out = AIM_PERIODIC_OWNER_OK;
     double cur[3] = {xyz[0], xyz[1], xyz[2]};
     const double monotone_slack = 128.0 * DBL_EPSILON * fmax(1.0, pf->max_rho);
+    aim_solid_ode_ctx octx = {pf, 0};
+    const aim_ode3_problem prob = {aim_solid_ode_jet, NULL, &octx, +1, 0.0};
+    double rho = 0.0, g[3] = {0.0, 0.0, 0.0}, u[3] = {0.0, 0.0, 0.0}, gn = 0.0;
+    double h = 0.08;
+    int32_t rej = 0, rleft = 0, started = 0;
+
     for (int it = 0; it < 4096; ++it) {
         double dmin = HUGE_VAL, dsecond = HUGE_VAL;
         int32_t nearest = -1;
@@ -2749,57 +2773,39 @@ static int32_t aim_solid_basin_owner_cap(
         if (r_cap_opt && r_cap_opt[nearest] > capture) capture = r_cap_opt[nearest];
         if (dmin <= capture) return nearest;
 
-        double rho = 0.0, g[3];
-        if (aim_periodic_field_eval_point(pf, cur, 1, &rho, g, NULL) != AIM_OK || !isfinite(rho)) {
+        if (!started) {
+            const int32_t rc0 = aim_ode3_eval_unit(&prob, cur, u, &rho, g, &gn, NULL);
+            if (octx.field_error || (rc0 != AIM_OK && rc0 != AIM_ERR_CONVERGE)) {
+                if (status_out) *status_out = AIM_PERIODIC_OWNER_FIELD_FAILURE;
+                return -1;
+            }
+            if (rc0 != AIM_OK) {
+                if (status_out) *status_out = AIM_PERIODIC_OWNER_SEPARATRIX;
+                return -1;
+            }
+            started = 1;
+        }
+        double prev[3] = {cur[0], cur[1], cur[2]};
+        const aim_ode3_ctrl ctrl = {
+            1e-4, 0.0, 0.0, 1e-6, fmax(1e-6, fmin(0.15, 0.35 * dmin)),
+            monotone_slack, 0.0, 3.0, 3, 2, 0, 1, 0
+        };
+        const int32_t rc = aim_ode3_advance(
+            &prob, &ctrl, cur, cur, &rho, g, &gn, u, &h, &rej, &rleft, NULL, NULL, NULL, NULL);
+        if (octx.field_error || (rc != AIM_OK && rc != AIM_ERR_CONVERGE)) {
             if (status_out) *status_out = AIM_PERIODIC_OWNER_FIELD_FAILURE;
             return -1;
         }
-        double norm = hypot(hypot(g[0], g[1]), g[2]);
-        if (!(norm > 0.0) || !isfinite(norm)) {
+        if (rc != AIM_OK) {
             if (status_out) *status_out = AIM_PERIODIC_OWNER_SEPARATRIX;
             return -1;
         }
-        double step = fmin(0.15, 0.35 * dmin);
-        int advanced = 0;
-        for (int backtrack = 0; backtrack < 16; ++backtrack) {
-            double mid[3] = {cur[0], cur[1], cur[2]};
-            for (int j = 0; j < 3; ++j) mid[j] += 0.5 * step * g[j] / norm;
-            aim_solid_wrap_cart(pf, mid, mid);
-            double rho_mid = 0.0, g_mid[3];
-            if (aim_periodic_field_eval_point(pf, mid, 1, &rho_mid, g_mid, NULL) != AIM_OK) {
-                if (status_out) *status_out = AIM_PERIODIC_OWNER_FIELD_FAILURE;
-                return -1;
-            }
-            double mid_norm = hypot(hypot(g_mid[0], g_mid[1]), g_mid[2]);
-            if (!(mid_norm > 0.0) || !isfinite(mid_norm)) {
-                step *= 0.5;
-                continue;
-            }
-            double next[3] = {cur[0], cur[1], cur[2]};
-            for (int j = 0; j < 3; ++j) next[j] += step * g_mid[j] / mid_norm;
-            aim_solid_wrap_cart(pf, next, next);
-            double rho_next = 0.0;
-            if (aim_periodic_field_eval_point(pf, next, 0, &rho_next, NULL, NULL) != AIM_OK ||
-                !isfinite(rho_next)) {
-                if (status_out) *status_out = AIM_PERIODIC_OWNER_FIELD_FAILURE;
-                return -1;
-            }
-            if (rho_next + monotone_slack >= rho) {
-                double move = aim_solid_torus_dist(pf, cur, next);
-                if (!(move > 64.0 * DBL_EPSILON * fmax(1.0, hypot(hypot(cur[0], cur[1]), cur[2])))) {
-                    if (status_out) *status_out = AIM_PERIODIC_OWNER_SEPARATRIX;
-                    return -1;
-                }
-                memcpy(cur, next, sizeof(cur));
-                advanced = 1;
-                break;
-            }
-            step *= 0.5;
-        }
-        if (!advanced) {
+        double move = aim_solid_torus_dist(pf, prev, cur);
+        if (!(move > 64.0 * DBL_EPSILON * fmax(1.0, hypot(hypot(prev[0], prev[1]), prev[2])))) {
             if (status_out) *status_out = AIM_PERIODIC_OWNER_SEPARATRIX;
             return -1;
         }
+        aim_solid_wrap_cart(pf, cur, cur);
     }
     if (status_out) *status_out = AIM_PERIODIC_OWNER_STEP_LIMIT;
     return -1;

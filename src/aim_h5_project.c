@@ -2351,8 +2351,8 @@ static int32_t aim_h5_trace_source_paths_and_write(
     double *scr = (double *)calloc(nscr, sizeof(double));
     if (!scr) return AIM_ERR_NOMEM;
 
-    const double path_step = aim_ctx_param_is_set_key(ctx, "cp.path_step")
-        ? aim_ctx_param_f64_or(ctx, "cp.path_step", 0.02) : 0.02;
+    const double path_max_step = aim_ctx_param_is_set_key(ctx, "cp.path_max_step")
+        ? aim_ctx_param_f64_or(ctx, "cp.path_max_step", 0.02) : 0.02;
     const int32_t path_max_steps = aim_ctx_param_is_set_key(ctx, "cp.path_max_steps")
         ? (int32_t)aim_ctx_param_i64_or(ctx, "cp.path_max_steps", 2000) : 2000;
 
@@ -2374,7 +2374,7 @@ static int32_t aim_h5_trace_source_paths_and_write(
             int32_t bsgn = (sgn_i == 0) ? -1 : 1;
             double dvec[3] = {bsgn * dir[0], bsgn * dir[1], bsgn * dir[2]};
             pb.status = aim_h5_trace_one_adaptive(
-                ctx, src, scr, cps[i].xyz, dvec, path_step, path_max_steps,
+                ctx, src, scr, cps[i].xyz, dvec, path_max_step, path_max_steps,
                 n_atoms, atom_xyz, n_cps, cps,
                 AIM_H5_PATH_BOND_BRANCH, i, bsgn, &pb);
         }

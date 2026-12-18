@@ -787,7 +787,7 @@ AIM_INTERNAL int32_t aim_cps_fit_ball(const aim_density_source *src, const doubl
 }
 
 /* Steps from critical point x (density rho >= floor) along unit eigenvector v of eigenvalue e2 > 0, halving step d
- * from step0 down to 1e-9 until both midpoint and endpoint lie inside [lo, hi] with density >= floor and rise from
+ * from step0 down to 1e-9 until both half-step and endpoint lie inside [lo, hi] with density >= floor and rise from
  * rho. Sets *ok = 1 and writes y, *ry_out and gy on success, else *ok = 0. Returns AIM_OK or the source error. */
 AIM_INTERNAL int32_t aim_cps_eig_step(const aim_density_source *src, const double x[3], double rho,
                                           const double v[3], double e2, double step0, double floor,
@@ -828,12 +828,36 @@ AIM_INTERNAL int32_t aim_cps_eig_step(const aim_density_source *src, const doubl
     return AIM_OK;
 }
 
+typedef struct aim_cps_ode_ctx {
+    const aim_density_source *src;
+    double                    floor;
+    const double             *lo;
+    const double             *hi;
+    double                   *scratch;
+} aim_cps_ode_ctx;
+
+static int32_t aim_cps_ode_jet(
+    void *user, const double xyz[3], int32_t order,
+    double *val_out, double grad_out[3], double hess_out[9])
+{
+    const aim_cps_ode_ctx *ctx = (const aim_cps_ode_ctx *)user;
+    const int32_t rc = aim_cps_jet(ctx->src, xyz, order, ctx->scratch, val_out, grad_out, hess_out);
+    if (rc != AIM_OK) return rc;
+    return (*val_out >= ctx->floor) ? AIM_OK : AIM_ERR_CONVERGE;
+}
+
+static int32_t aim_cps_ode_guard(void *user, const double x_start[3], const double x_stage[3])
+{
+    const aim_cps_ode_ctx *ctx = (const aim_cps_ode_ctx *)user;
+    (void)x_start;
+    return aim_cps_inside(x_stage, ctx->lo, ctx->hi) ? 1 : 0;
+}
+
 /* A rising path from x0 to a listed maximum: *end receives the point whose ball (ball[a] > 0, the maxima at or above
  * the floor) it comes into without crossing below floor, or -1 when x0 is below floor, leaves the box, stalls where
- * rho has no way up above floor, or runs out of steps. Midpoint steps along grad rho / |grad rho|, halved until
- * midpoint and endpoint stay at or above floor, rho rises (or does not fall beyond a few ulp at rounding level) and
- * the direction turns little over the step. A path that stalls on a saddle, as along a symmetry axis from a bond point
- * into a ring point, leaves it along an ascending eigenvector. Returns AIM_OK or the density's error. */
+ * rho has no way up above floor, or runs out of steps. Adaptive Tsit5(4) + Rodas5P follows grad rho / |grad rho| while
+ * staying inside [lo, hi] and at or above floor. A path that stalls on a saddle, as along a symmetry axis from a bond
+ * point into a ring point, leaves it along an ascending eigenvector. Returns AIM_OK or the density's error. */
 static int32_t aim_cps_ascend(const aim_density_source *src, double floor, int32_t n, const aim_cp *cp,
                                 const double *ball, const double lo[3], const double hi[3], const double x0[3],
                                 double *scratch, int32_t *end)
@@ -845,6 +869,16 @@ static int32_t aim_cps_ascend(const aim_density_source *src, double floor, int32
     int32_t rc = aim_cps_jet(src, x, 2, scratch, &rho, g, H);
     if (rc != AIM_OK) return rc;
     if (!(rho >= floor)) return AIM_OK;
+
+    aim_cps_ode_ctx octx = {src, floor, lo, hi, scratch};
+    const aim_ode3_problem prob = {aim_cps_ode_jet, aim_cps_ode_guard, &octx, +1, 1e-13};
+    double gn = aim_cps_norm3(g);
+    double u[3] = {0.0, 0.0, 0.0};
+    if (gn > 1e-13 && isfinite(gn)) {
+        u[0] = g[0] / gn; u[1] = g[1] / gn; u[2] = g[2] / gn;
+    }
+    int32_t rej = 0, rleft = 0;
+
     for (int it = 0; it < AIM_CPS_ASCENT_STEPS; ++it) {
         double d_near = 1e300;
         for (int32_t a = 0; a < n; ++a) {
@@ -867,10 +901,27 @@ static int32_t aim_cps_ascend(const aim_density_source *src, double floor, int32
             }
             if (d < d_near) d_near = d;
         }
-        double gn = aim_cps_norm3(g);
-        if (!(gn > 0.0) || h < 1e-9) {
-            /* stalled: leave along the eigenvector of the largest eigenvalue, if rho rises above floor that way */
-            double rk = 0.0, ry = 0.0, gk[3], e[3], V[9], y[3];
+        int need_kick = !(gn > 1e-13) || !isfinite(gn);
+        if (!need_kick) {
+            double dc = 1e30;
+            for (int32_t a = 0; a < src->n_centers; ++a) {
+                dc = fmin(dc, aim_cps_distance(x, &src->center_xyz[3 * a]));
+            }
+            double l = (dc < 0.025) ? fmax(1e-5, 0.15 * dc) : fmin(0.3, fmax(0.01, 0.4 * dc));
+            if (d_near < 1e300) l = fmin(l, 0.5 * d_near);
+            const aim_ode3_ctrl ctrl = {
+                1e-4, 0.0, 0.25, 1e-9, fmax(1e-9, l),
+                64.0 * DBL_EPSILON, 64.0 * DBL_EPSILON, 3.0, 3, 2, 0, 1, 0
+            };
+            rc = aim_ode3_advance(
+                &prob, &ctrl, x, x, &rho, g, &gn, u, &h, &rej, &rleft, NULL, NULL, NULL, NULL);
+            if (rc == AIM_OK) continue;
+            if (rc != AIM_ERR_CONVERGE) return rc;
+            need_kick = 1;
+        }
+        if (need_kick) {
+            /* stalled on a saddle or boundary: leave along ascending eigenvector of H */
+            double rk = 0.0, ry = 0.0, gk[3], e[3], y[3], V[9];
             int up = 0;
             rc = aim_cps_jet(src, x, 2, scratch, &rk, g, H);
             if (rc != AIM_OK) return rc;
@@ -887,49 +938,13 @@ static int32_t aim_cps_ascend(const aim_density_source *src, double floor, int32
             memcpy(x, y, sizeof(x));
             memcpy(g, gk, sizeof(g));
             rho = ry;
+            gn = aim_cps_norm3(g);
+            if (!(gn > 1e-13) || !isfinite(gn)) return AIM_OK;
+            u[0] = g[0] / gn; u[1] = g[1] / gn; u[2] = g[2] / gn;
             h = 0.02;
-            continue;
+            rej = 0;
+            rleft = 0;
         }
-        /* short next to a center, as in the Newton search, and no longer than half the way to the nearest maximum */
-        double dc = 1e30;
-        for (int32_t a = 0; a < src->n_centers; ++a) dc = fmin(dc, aim_cps_distance(x, &src->center_xyz[3 * a]));
-        double l = fmin(h, (dc < 0.025) ? fmax(1e-5, 0.15 * dc) : fmin(0.3, fmax(0.01, 0.4 * dc)));
-        if (d_near < 1e300) l = fmin(l, 0.5 * d_near);
-        double m[3], y[3], gm[3], gy[3], rm = 0.0, ry = 0.0;
-        for (int i = 0; i < 3; ++i) m[i] = x[i] + 0.5 * l * (g[i] / gn); /* normalize first: l * g[i] can underflow */
-        if (!aim_cps_inside(m, lo, hi)) return AIM_OK;
-        rc = aim_cps_jet(src, m, 2, scratch, &rm, gm, H);
-        if (rc != AIM_OK) return rc;
-        if (!(rm >= floor)) {
-            h = 0.5 * l;
-            continue;
-        }
-        double gmn = aim_cps_norm3(gm);
-        if (!(gmn > 0.0)) {
-            if (aim_cps_step_up(rho, rm, 0.25 * l * gn, 1)) {
-                memcpy(x, m, sizeof(x));
-                memcpy(g, gm, sizeof(g));
-                rho = rm;
-            } else {
-                h = 0.5 * l;
-            }
-            continue;
-        }
-        for (int i = 0; i < 3; ++i) y[i] = x[i] + l * (gm[i] / gmn);
-        if (!aim_cps_inside(y, lo, hi)) return AIM_OK;
-        rc = aim_cps_jet(src, y, 2, scratch, &ry, gy, H);
-        if (rc != AIM_OK) return rc;
-        double turn2 = 0.0;
-        for (int i = 0; i < 3; ++i) turn2 += (gm[i] / gmn - g[i] / gn) * (gm[i] / gmn - g[i] / gn);
-        int up = aim_cps_cosine(gy, gm) > 0.0;
-        if (!(ry >= floor) || !aim_cps_step_up(rho, ry, l * gmn, up) || turn2 > 0.04) {
-            h = 0.5 * l;
-            continue;
-        }
-        memcpy(x, y, sizeof(x));
-        memcpy(g, gy, sizeof(g));
-        rho = ry;
-        h = (turn2 < 0.0025) ? 2.0 * l : l;
     }
     return AIM_OK;
 }

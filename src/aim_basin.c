@@ -18,7 +18,7 @@
 #define AIM_BRACKET_TOL  3e-7 /* lateral error for ascents that only propose a bracket */
 #define AIM_PROBE_TOL    1.2e-4 /* the same, for the samples along a ray (owners at a change are confirmed) */
 #define AIM_L_SLACK      20.0   /* converged holds int (K - G) to this many times the tolerance of its radial rule */
-#define AIM_ASCENT_STEPS 6000   /* unit-speed steps before an ascent is continued by aim_ascent_stiff */
+#define AIM_ASCENT_STEPS 6000   /* adaptive Tsit5(4) ascent step budget per path */
 
 /* The unit of length of the field, bohr. The lengths in this file are in that unit; the thresholds on densities are
  * tied back to atomic units here, so that a field in a smaller unit than the bohr never gets looser ones. */
@@ -91,11 +91,10 @@ static int32_t aim_nearest_attractor(const aim_basin_field *fd, const double x[3
     return best;
 }
 
-/* the Hessian of ln rho by central differences of its gradient, decomposed */
-static void aim_log_hessian(const aim_basin_field *fd, const double x[3], double *scratch, double lam[3],
-                              double V[9])
+/* Row-major Hessian of ln rho (analytic when supplied, else central differences of log_density). */
+static int32_t aim_basin_eval_hessian_raw(
+    const aim_basin_field *fd, const double x[3], double *scratch, double H[9])
 {
-    double H[9];
     int have_analytic = fd->log_hessian &&
         fd->log_hessian(fd->user, x, scratch, H) == AIM_OK && aim_all_finite(H, 9);
     if (!have_analytic) {
@@ -109,21 +108,15 @@ static void aim_log_hessian(const aim_basin_field *fd, const double x[3], double
             for (int q = 0; q < 3; ++q) H[3 * q + k] = (gp[q] - gm[q]) / (xp[k] - xm[k]);
         }
     }
-    aim_jacobi_sym(3, H, lam, V);
+    return aim_all_finite(H, 9) ? AIM_OK : AIM_ERR_CONVERGE;
 }
 
-/* c[i]: the gradient along eigenvector i. e[i]: how far along it dx/ds = g + H (x - x0) has gone after the time tau.
- * Returns the squared length. */
-static double aim_exponential_parts(const double c[3], const double lam[3], double tau, double e[3])
+static void aim_log_hessian(const aim_basin_field *fd, const double x[3], double *scratch, double lam[3],
+                              double V[9])
 {
-    double s = 0.0;
-    for (int i = 0; i < 3; ++i) {
-        double z = lam[i] * tau;
-        if (z > 500.0) z = 500.0;
-        e[i] = c[i] * (fabs(z) < 1e-12 ? tau : expm1(z) / lam[i]);
-        s += e[i] * e[i];
-    }
-    return s;
+    double H[9];
+    (void)aim_basin_eval_hessian_raw(fd, x, scratch, H);
+    aim_jacobi_sym(3, H, lam, V);
 }
 
 static void aim_eigen_parts(const double g[3], const double V[9], double c[3])
@@ -136,144 +129,185 @@ static void aim_eigen_vector(const double V[9], const double e[3], double d[3])
     for (int q = 0; q < 3; ++q) d[q] = V[3 * q] * e[0] + V[3 * q + 1] * e[1] + V[3 * q + 2] * e[2];
 }
 
-/* the time at which the displacement reaches the length len, at most 1e30; e: the displacement at that time */
-static double aim_exponential_time(const double c[3], const double lam[3], double len, double e[3])
-{
-    if (aim_exponential_parts(c, lam, 1e30, e) <= len * len) return 1e30;
-    double lo = -92.0, hi = 69.0; /* ln tau */
-    for (int it = 0; it < 24; ++it) {
-        double mid = 0.5 * (lo + hi);
-        if (aim_exponential_parts(c, lam, exp(mid), e) > len * len) hi = mid; else lo = mid;
-    }
-    double tau = exp(lo);
-    aim_exponential_parts(c, lam, tau, e);
-    return tau;
-}
-
 #define AIM_STIFF_STEPS      3000
-#define AIM_RESUME_GRADIENT  0.02 /* |grad ln rho| from which a stiff path goes back to the unit-speed rule */
-#define AIM_ASCENT_LEGS      4
-#define AIM_STIFF_TOL        3e-7 /* bohr: the finest lateral tolerance of a step of aim_ascent_stiff */
 
-/* Finishes an ascent that the unit-speed rule cannot: beside a nearly degenerate pair of critical points the density
- * is flat along one axis by many orders of magnitude, ln rho no longer rises by more than its rounding in a step that
- * the rule would accept, and the path creeps or stops. Here dx/ds = grad ln rho is advanced by exponential steps of
- * the linearized field, which are exact in a stiff linear region, and checked against two half steps. unresolved_out
- * is set when the ascent still ends nowhere that can be named: it converged on a maximum that is no listed attractor,
- * or ran out of steps. A maximum of density 1e-8 or more further than AIM_UNLISTED from every attractor goes to the
- * listed attractor nearest to the start pt_in, as for an ascent that the unit-speed rule left there. A point of
- * vanishing gradient that is not a maximum lies on an interatomic surface and has no owner; the nearest attractor is
- * returned for it. With may_resume the path is handed back (-1) once it has left the flat region, where the unit-speed
- * rule is much cheaper. captured_out, when given, is set where the path enters a capture ball. The lateral tolerance of
- * a step is lat_tol, but not below AIM_STIFF_TOL, the value at which the routine was written and tested: where the
- * density is flat for a bohr or more (|grad ln rho| below 1e-3 on the path of pitchfork_3e-6_x10 in
- * tests/test_basin_exact.c) its steps are limited by the tolerance, and at 3e-9 the path needs more than
- * AIM_STIFF_STEPS of them and is reported unresolved. */
-static int32_t aim_ascent_stiff(const aim_basin_field *fd, const double pt_in[3], double cur[3], double lat_tol,
-                                  int may_resume, double *scratch, double *gmin_out, int *unresolved_out,
-                                  int *captured_out)
+typedef struct aim_basin_ode_ctx {
+    const aim_basin_field *fd;
+    double                *scratch;
+} aim_basin_ode_ctx;
+
+static int32_t aim_basin_ode_jet(
+    void *user, const double xyz[3], int32_t order,
+    double *val_out, double grad_out[3], double hess_out[9])
 {
-    double ln = 0.0, g[3], len = 1e-3, g0 = -1.0;
-    if (lat_tol < AIM_STIFF_TOL) lat_tol = AIM_STIFF_TOL;
-    const int32_t max_stiff_steps = (fd->stiff_max_steps > 0) ? fd->stiff_max_steps : AIM_STIFF_STEPS;
-    fd->log_density(fd->user, cur, scratch, &ln, g);
-    for (int32_t step = 0; step < max_stiff_steps; ++step) {
-        double d1;
-        int32_t a = aim_nearest_attractor(fd, cur, &d1);
-        if (d1 < fd->attr_cap[a]) {
-            if (captured_out) *captured_out = 1;
-            return a;
-        }
-        double gn = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
-        if (g0 < 0.0) g0 = gn;
-        if (may_resume && step >= 8 && gn > AIM_RESUME_GRADIENT && gn > 10.0 * g0) return -1;
-        double lam[3], V[9], full[3];
-        aim_log_hessian(fd, cur, scratch, lam, V);
-        int concave = lam[0] < 0.0 && lam[1] < 0.0 && lam[2] < 0.0;
-        double h_max = d1 > 4.0 ? 0.18 * d1 : (0.35 * d1 < 0.22 ? 0.35 * d1 : 0.22);
-        if (len > h_max) len = h_max;
-        double c[3], e[3];
-        aim_eigen_parts(g, V, c);
-        double tau = aim_exponential_time(c, lam, len, e);
-        aim_eigen_vector(V, e, full);
-        double moved = sqrt(full[0] * full[0] + full[1] * full[1] + full[2] * full[2]);
-        if (gn < 2e-15 || (concave && tau >= 1e30 && moved < 1e-11)) {
-            /* at a critical point */
-            if (concave && ln >= log(aim_unlisted_rho(fd))) {
-                if (unresolved_out) *unresolved_out = 1;
-                if (d1 > AIM_UNLISTED) return aim_nearest_attractor(fd, pt_in, NULL);
-            }
-            return a;
-        }
-        /* two halves, the second with the gradient at the midpoint and the same Hessian */
-        double half[3], mid[3], gm[3], lnm, second[3];
-        double t2 = tau >= 1e30 ? tau : 0.5 * tau;
-        aim_exponential_parts(c, lam, t2, e);
-        aim_eigen_vector(V, e, half);
-        for (int q = 0; q < 3; ++q) mid[q] = cur[q] + half[q];
-        fd->log_density(fd->user, mid, scratch, &lnm, gm);
-        aim_eigen_parts(gm, V, c);
-        aim_exponential_parts(c, lam, t2, e);
-        aim_eigen_vector(V, e, second);
-        double cand[3], err = 0.0;
-        for (int q = 0; q < 3; ++q) {
-            cand[q] = mid[q] + second[q];
-            double dq = cand[q] - (cur[q] + full[q]);
-            err += dq * dq;
-        }
-        err = sqrt(err);
-        double tol = 0.02 * moved < lat_tol ? 0.02 * moved : lat_tol;
-        if (tol < 1e-12) tol = 1e-12;
-        double lnc, gc[3];
-        fd->log_density(fd->user, cand, scratch, &lnc, gc);
-        if (err <= tol && lnc >= ln - 1e-14 * (1.0 + fabs(ln)) && !aim_crossed_any_mirror(fd, pt_in, cand)) {
-            for (int q = 0; q < 3; ++q) cur[q] = cand[q];
-            ln = lnc;
-            if (gmin_out) aim_gradient_minimum(g, gc, gmin_out);
-            for (int q = 0; q < 3; ++q) g[q] = gc[q];
-            len *= err < 0.1 * tol ? 3.0 : 1.3;
-        } else {
-            len = 0.4 * (moved < len ? moved : len);
-            if (len < 1e-13) break;
+    const aim_basin_ode_ctx *ctx = (const aim_basin_ode_ctx *)user;
+    double ln = 0.0, g[3] = {0.0, 0.0, 0.0};
+    ctx->fd->log_density(ctx->fd->user, xyz, ctx->scratch, &ln, g);
+    if (!isfinite(ln) || !aim_all_finite(g, 3)) return AIM_ERR_CONVERGE;
+    if (val_out) *val_out = ln;
+    if (grad_out) {
+        grad_out[0] = g[0];
+        grad_out[1] = g[1];
+        grad_out[2] = g[2];
+    }
+    if (order >= 2 && hess_out) {
+        if (aim_basin_eval_hessian_raw(ctx->fd, xyz, ctx->scratch, hess_out) != AIM_OK) {
+            return AIM_ERR_CONVERGE;
         }
     }
-    if (unresolved_out) *unresolved_out = 1;
-    return aim_nearest_attractor(fd, cur, NULL);
+    return AIM_OK;
 }
 
-/* An ascent from start that stopped at cur, d from the nearest attractor. If it stopped on a maximum of density 1e-8
- * or more that the list lacks (further than AIM_UNLISTED from every attractor), start goes to the listed attractor
- * nearest to start: the basin of such a maximum is shared among the listed attractors by distance from them, on
- * every call path. The attractor nearest to the stopping point would be decided by rounding where that maximum is
- * equally far from two of them, as midway between the nuclei of Li2. *unlisted_out, when given, is then set. Any
- * other stop is carried on by aim_ascent_stiff from cur, whose owner is returned, or -1 where the path is to go on
- * with the unit-speed rule (may_resume). */
-static int32_t aim_ascent_stopped(const aim_basin_field *fd, const double start[3], double cur[3], double d,
-                                    double lat_tol, int may_resume, double *scratch, double *gmin_out,
-                                    int *unlisted_out, int *captured_out)
+static int32_t aim_basin_ode_guard(void *user, const double x_start[3], const double x_stage[3])
 {
-    if (d > AIM_UNLISTED) {
-        double top, g[3];
-        fd->log_density(fd->user, cur, scratch, &top, g);
-        int maximum = top >= log(aim_unlisted_rho(fd));
+    const aim_basin_ode_ctx *ctx = (const aim_basin_ode_ctx *)user;
+    return !aim_crossed_any_mirror(ctx->fd, x_start, x_stage);
+}
+
+/* Adaptive Tsit5(4) + Rodas5P steepest-ascent trajectory engine over aim_basin_field.
+ * When fast_only != 0, proposes a capture using pure Tsit5(4) and returns -1 on any miss or stall. */
+static int32_t aim_basin_trace_ode(
+    const aim_basin_field *fd,
+    const double pt_in[3],
+    double lat_tol,
+    int fast_only,
+    double *scratch,
+    double *gmin_out,
+    int *unlisted_out,
+    int *captured_out)
+{
+    const double *att_xyz = fd->attr_xyz, *att_cap = fd->attr_cap;
+    if (gmin_out) *gmin_out = 1e30;
+    if (captured_out) *captured_out = 0;
+    if (!fast_only && fd->n_attr <= 1 && aim_basin_reach(fd) == 0.0) {
+        if (captured_out) *captured_out = 1;
+        return 0;
+    }
+
+    double cur[3] = {pt_in[0], pt_in[1], pt_in[2]};
+    double ln_rho = 0.0, g[3] = {0.0, 0.0, 0.0};
+    fd->log_density(fd->user, cur, scratch, &ln_rho, g);
+    double gn = hypot(hypot(g[0], g[1]), g[2]);
+    if (gmin_out && isfinite(gn)) *gmin_out = gn;
+
+    const int32_t max_ascent = (fd->ascent_max_steps > 0) ? fd->ascent_max_steps : AIM_ASCENT_STEPS;
+    const int32_t max_stiff = (fd->stiff_max_steps > 0) ? fd->stiff_max_steps : AIM_STIFF_STEPS;
+    const int32_t max_steps = fast_only
+        ? 1000
+        : ((max_ascent <= INT32_MAX - max_stiff) ? (max_ascent + max_stiff) : INT32_MAX);
+
+    aim_basin_ode_ctx ode_ctx = {fd, scratch};
+    const aim_ode3_problem prob = {
+        aim_basin_ode_jet,
+        (fd->n_mirror > 0) ? aim_basin_ode_guard : NULL,
+        &ode_ctx,
+        1,
+        1e-14
+    };
+
+    double h = 0.035;
+    int32_t rej = 0, rleft = 0, rcnt = 0;
+    int stopped_at_cp = 0, unfinished = 0;
+    double d_stop = 1e30;
+    int32_t min_stop = 0;
+
+    for (int32_t step = 0;; ++step) {
+        double d1 = 1e30;
+        int32_t min_a = 0;
+        for (int32_t a = 0; a < fd->n_attr; ++a) {
+            const double dx = cur[0] - att_xyz[3 * a + 0];
+            const double dy = cur[1] - att_xyz[3 * a + 1];
+            const double dz = cur[2] - att_xyz[3 * a + 2];
+            const double d = sqrt(dx * dx + dy * dy + dz * dz);
+            if (d < d1) { d1 = d; min_a = a; }
+        }
+        if (d1 < att_cap[min_a]) {
+            if (captured_out) *captured_out = 1;
+            return min_a;
+        }
+        min_stop = min_a;
+        d_stop = d1;
+
+        if (step >= max_steps) {
+            unfinished = 1;
+            break;
+        }
+        if (!isfinite(ln_rho) || !isfinite(gn) || !(gn > 1e-14)) {
+            stopped_at_cp = 1;
+            break;
+        }
+
+        double u[3] = {g[0] / gn, g[1] / gn, g[2] / gn};
+        const double h_max = (d1 > 4.0)
+            ? (0.18 * d1)
+            : ((0.35 * d1 < 0.22) ? (0.35 * d1) : 0.22);
+        const double step_tol = (d1 > 4.0) ? (lat_tol * 0.25 * d1) : lat_tol;
+        const double h_min = fast_only
+            ? fmin(1e-7, 0.1 * h_max)
+            : fmin(1e-10, 0.1 * h_max);
+        const aim_ode3_ctrl ctrl = {
+            step_tol,
+            0.0,
+            1.2,
+            h_min,
+            fmax(h_min, h_max),
+            1e-14,
+            1e-14,
+            2.0,
+            2,
+            fast_only ? 0 : 8,
+            fast_only ? 0 : max_stiff,
+            fast_only ? 0 : 1,
+            0
+        };
+        double g_prev[3] = {g[0], g[1], g[2]};
+        const int32_t rc = aim_ode3_advance(
+            &prob, &ctrl, pt_in, cur, &ln_rho, g, &gn, u, &h, &rej, &rleft, &rcnt, NULL, NULL, NULL);
+        if (rc != AIM_OK) {
+            gn = hypot(hypot(g[0], g[1]), g[2]);
+            if (isfinite(gn) && !(gn > 1e-14)) {
+                stopped_at_cp = 1;
+            } else {
+                unfinished = 1;
+            }
+            break;
+        }
+        if (gmin_out) aim_gradient_minimum(g_prev, g, gmin_out);
+    }
+
+    if (fast_only) return -1;
+
+    if (d_stop > AIM_UNLISTED) {
+        double top = 0.0, gtmp[3] = {0.0, 0.0, 0.0};
+        fd->log_density(fd->user, cur, scratch, &top, gtmp);
+        int maximum = isfinite(top) && top >= log(aim_unlisted_rho(fd));
         for (int k = 0; k < 6 && maximum; ++k) {
-            double x[3] = {cur[0], cur[1], cur[2]}, v;
+            double x[3] = {cur[0], cur[1], cur[2]}, v = 0.0;
             x[k / 2] += (k % 2) ? 0.05 : -0.05;
-            fd->log_density(fd->user, x, scratch, &v, g);
-            maximum = v < top;
+            fd->log_density(fd->user, x, scratch, &v, gtmp);
+            maximum = isfinite(v) && (v < top);
         }
         if (maximum) {
             if (unlisted_out) *unlisted_out = 1;
-            return aim_nearest_attractor(fd, start, NULL);
+            return aim_nearest_attractor(fd, pt_in, NULL);
         }
     }
-    return aim_ascent_stiff(fd, start, cur, lat_tol, may_resume, scratch, gmin_out, unlisted_out, captured_out);
+    if (stopped_at_cp) {
+        double lam[3], V[9];
+        aim_log_hessian(fd, cur, scratch, lam, V);
+        int concave = lam[0] < 0.0 && lam[1] < 0.0 && lam[2] < 0.0;
+        if (concave && isfinite(ln_rho) && ln_rho >= log(aim_unlisted_rho(fd))) {
+            if (unlisted_out) *unlisted_out = 1;
+            if (d_stop > AIM_UNLISTED) return aim_nearest_attractor(fd, pt_in, NULL);
+        }
+        return min_stop;
+    }
+    if (unfinished && unlisted_out) *unlisted_out = 1;
+    return min_stop;
 }
 
-/* Adaptive 3rd-order Bogacki-Shampine RK23 (FSAL) steepest-ascent basin owner
- * with embedded 2nd-order curvature/lateral error control, Pin(4,4) mirror guards,
- * and scale-proportional vacuum tail acceleration. An ascent that the unit-speed rule cannot finish within
- * AIM_ASCENT_STEPS steps, or that it stops short of every attractor, is carried on by aim_ascent_stiff. */
+/* Adaptive 5th-order Tsit5(4) + stiffly-accurate Rodas5P steepest-ascent basin owner
+ * with mirror plane stage guards and scale-proportional vacuum tail acceleration. */
 AIM_INTERNAL int32_t aim_basin_owner(
     const aim_basin_field *fd,
     const double pt_in[3],
@@ -283,162 +317,7 @@ AIM_INTERNAL int32_t aim_basin_owner(
     int *unlisted_out,
     int *captured_out)
 {
-    const double *att_xyz = fd->attr_xyz, *att_cap = fd->attr_cap;
-    if (gmin_out) *gmin_out = 1e30;
-    if (captured_out) *captured_out = 0;
-    if (fd->n_attr <= 1 && aim_basin_reach(fd) == 0.0) {
-        if (captured_out) *captured_out = 1;
-        return 0;
-    }
-    double cur[3] = {pt_in[0], pt_in[1], pt_in[2]};
-    double rho_cur = 0.0, g1[3] = {0.0}; /* ln(rho), grad(rho)/rho */
-    fd->log_density(fd->user, cur, scratch, &rho_cur, g1);
-
-    if (gmin_out) *gmin_out = sqrt(g1[0] * g1[0] + g1[1] * g1[1] + g1[2] * g1[2]);
-
-    const int32_t max_ascent_steps = (fd->ascent_max_steps > 0) ? fd->ascent_max_steps : AIM_ASCENT_STEPS;
-    /* the legs of the unit-speed rule, between which aim_ascent_stiff carries the path through flat regions */
-    for (int leg = 0;; ++leg) {
-        /* Start cautiously near probed IAS points; grow smoothly in straight funnels */
-        double h = 0.035;
-        double d_stop = 1e30; /* distance from the nearest attractor where the unit-speed rule stopped */
-        int stopped = 0;
-        for (int32_t step = 0; step < max_ascent_steps; ++step) {
-            double d1 = 1e30;
-            int32_t min_a = 0;
-            for (int32_t a = 0; a < fd->n_attr; ++a) {
-                double dx = cur[0] - att_xyz[3 * a + 0];
-                double dy = cur[1] - att_xyz[3 * a + 1];
-                double dz = cur[2] - att_xyz[3 * a + 2];
-                double d = sqrt(dx * dx + dy * dy + dz * dz);
-                if (d < d1) { d1 = d; min_a = a; }
-            }
-            if (d1 < att_cap[min_a]) {
-                if (captured_out) *captured_out = 1;
-                return min_a;
-            }
-
-            double gn1 = sqrt(g1[0] * g1[0] + g1[1] * g1[1] + g1[2] * g1[2]);
-            if (gn1 < 1e-14) {
-                d_stop = d1;
-                stopped = 1;
-                break;
-            }
-            double k1[3] = {g1[0] / gn1, g1[1] / gn1, g1[2] / gn1};
-
-            double h_max = (d1 > 4.0)
-                ? 0.18 * d1
-                : ((0.35 * d1 < 0.22) ? (0.35 * d1) : 0.22);
-            double step_tol = (d1 > 4.0) ? (lat_tol * 0.25 * d1) : lat_tol;
-            double sl = (h < h_max) ? h : h_max;
-
-            int accepted = 0;
-            for (int bt = 0; bt < 24; ++bt) {
-                double p2[3] = {cur[0] + 0.5 * sl * k1[0], cur[1] + 0.5 * sl * k1[1], cur[2] + 0.5 * sl * k1[2]};
-                if (aim_crossed_any_mirror(fd, pt_in, p2) && sl > 1e-6) {
-                    sl *= 0.45; h = sl; continue;
-                }
-                double g2[3] = {0.0};
-                double ln_p2;
-                fd->log_density(fd->user, p2, scratch, &ln_p2, g2);
-                double gn2 = sqrt(g2[0] * g2[0] + g2[1] * g2[1] + g2[2] * g2[2]);
-                if ((gn2 < 1e-14 || (g2[0] * k1[0] + g2[1] * k1[1] + g2[2] * k1[2]) < 0.25 * gn2) && sl > 1e-4) {
-                    sl *= 0.45; h = sl; continue;
-                }
-                double k2[3] = {
-                    (gn2 > 1e-14) ? (g2[0] / gn2) : k1[0],
-                    (gn2 > 1e-14) ? (g2[1] / gn2) : k1[1],
-                    (gn2 > 1e-14) ? (g2[2] / gn2) : k1[2]
-                };
-
-                double p3[3] = {cur[0] + 0.75 * sl * k2[0], cur[1] + 0.75 * sl * k2[1], cur[2] + 0.75 * sl * k2[2]};
-                if (aim_crossed_any_mirror(fd, pt_in, p3) && sl > 1e-6) {
-                    sl *= 0.45; h = sl; continue;
-                }
-                double g3[3] = {0.0};
-                double ln_p3;
-                fd->log_density(fd->user, p3, scratch, &ln_p3, g3);
-                double gn3 = sqrt(g3[0] * g3[0] + g3[1] * g3[1] + g3[2] * g3[2]);
-                double k3[3] = {
-                    (gn3 > 1e-14) ? (g3[0] / gn3) : k2[0],
-                    (gn3 > 1e-14) ? (g3[1] / gn3) : k2[1],
-                    (gn3 > 1e-14) ? (g3[2] / gn3) : k2[2]
-                };
-
-                double dx = (2.0 * k1[0] + 3.0 * k2[0] + 4.0 * k3[0]) / 9.0;
-                double dy = (2.0 * k1[1] + 3.0 * k2[1] + 4.0 * k3[1]) / 9.0;
-                double dz = (2.0 * k1[2] + 3.0 * k2[2] + 4.0 * k3[2]) / 9.0;
-                double cand[3] = {cur[0] + sl * dx, cur[1] + sl * dy, cur[2] + sl * dz};
-                if (aim_crossed_any_mirror(fd, pt_in, cand)) {
-                    sl *= 0.45; h = sl; continue;
-                }
-
-                double rho_cand = 0.0, g4[3] = {0.0};
-                fd->log_density(fd->user, cand, scratch, &rho_cand, g4);
-                double gn4 = sqrt(g4[0] * g4[0] + g4[1] * g4[1] + g4[2] * g4[2]);
-                double k4[3] = {
-                    (gn4 > 1e-14) ? (g4[0] / gn4) : k3[0],
-                    (gn4 > 1e-14) ? (g4[1] / gn4) : k3[1],
-                    (gn4 > 1e-14) ? (g4[2] / gn4) : k3[2]
-                };
-
-                double ex = sl * (-5.0 * k1[0] + 6.0 * k2[0] + 8.0 * k3[0] - 9.0 * k4[0]) / 72.0;
-                double ey = sl * (-5.0 * k1[1] + 6.0 * k2[1] + 8.0 * k3[1] - 9.0 * k4[1]) / 72.0;
-                double ez = sl * (-5.0 * k1[2] + 6.0 * k2[2] + 8.0 * k3[2] - 9.0 * k4[2]) / 72.0;
-                double err = sqrt(ex * ex + ey * ey + ez * ez);
-
-                double g_proj = g4[0] * dx + g4[1] * dy + g4[2] * dz;
-                int mono_ok = rho_cand > rho_cur; /* rho_cur, rho_cand are ln(rho) */
-                if (mono_ok && g_proj >= 0.0 && (err <= step_tol || sl <= 1e-4)) {
-                    cur[0] = cand[0]; cur[1] = cand[1]; cur[2] = cand[2];
-                    rho_cur = rho_cand;
-                    if (gmin_out) aim_gradient_minimum(g1, g4, gmin_out);
-                    g1[0] = g4[0]; g1[1] = g4[1]; g1[2] = g4[2];
-                    if (err < 1e-12) {
-                        h = (sl * 2.2 < h_max) ? (sl * 2.2) : h_max;
-                    } else {
-                        double fac = 0.88 * cbrt(step_tol / err);
-                        if (fac < 0.8) fac = 0.8;
-                        if (fac > 2.2) fac = 2.2;
-                        h = (sl * fac < h_max) ? (sl * fac) : h_max;
-                    }
-                    accepted = 1;
-                    break;
-                }
-                if (err > step_tol && sl > 1e-4) {
-                    double fac = 0.85 * cbrt(step_tol / err);
-                    if (fac < 0.25) fac = 0.25;
-                    if (fac > 0.70) fac = 0.70;
-                    sl *= fac;
-                    h = sl;
-                    continue;
-                }
-                /* The fallback Euler half-step is the already evaluated second stage. */
-                if (sl <= 2e-4 && ln_p2 > rho_cur && !aim_crossed_any_mirror(fd, pt_in, p2)) {
-                    memcpy(cur, p2, sizeof(cur));
-                    rho_cur = ln_p2;
-                    if (gmin_out) aim_gradient_minimum(g1, g2, gmin_out);
-                    memcpy(g1, g2, sizeof(g1));
-                    h = 0.5 * sl;
-                    accepted = 1;
-                    break;
-                }
-                sl *= 0.5;
-                h = sl;
-            }
-            if (!accepted) {
-                d_stop = d1;
-                stopped = 1;
-                break;
-            }
-        }
-        /* the steps ran out */
-        if (!stopped) (void)aim_nearest_attractor(fd, cur, &d_stop);
-        int32_t owner = aim_ascent_stopped(fd, pt_in, cur, d_stop, lat_tol, leg + 1 < AIM_ASCENT_LEGS, scratch,
-                                             gmin_out, unlisted_out, captured_out);
-        if (owner >= 0) return owner;
-        fd->log_density(fd->user, cur, scratch, &rho_cur, g1);
-    }
+    return aim_basin_trace_ode(fd, pt_in, lat_tol, 0, scratch, gmin_out, unlisted_out, captured_out);
 }
 
 /* ---- capture radii ---- */
@@ -564,81 +443,12 @@ AIM_INTERNAL int32_t aim_basin_fit_capture(const aim_basin_field *fd, double *ca
     return bad;
 }
 
-/* Dormand-Prince 5(4) proposes a basin owner when only the endpoint is used.
- * The final derivative becomes the first derivative of the next accepted step.
+/* Fast Tsit5(4) trace proposes a basin owner when only the capture endpoint is used.
  * Return -1 if the trace never reaches a capture ball. */
-static int32_t aim_basin_owner_dp(const aim_basin_field *fd, const double start[3], double lat_tol,
-                                    double *scratch)
+static int32_t aim_basin_owner_fast(const aim_basin_field *fd, const double start[3], double lat_tol,
+                                      double *scratch)
 {
-    static const double stages[6][6] = {
-        {1.0 / 5.0},
-        {3.0 / 40.0, 9.0 / 40.0},
-        {44.0 / 45.0, -56.0 / 15.0, 32.0 / 9.0},
-        {19372.0 / 6561.0, -25360.0 / 2187.0, 64448.0 / 6561.0, -212.0 / 729.0},
-        {9017.0 / 3168.0, -355.0 / 33.0, 46732.0 / 5247.0, 49.0 / 176.0, -5103.0 / 18656.0},
-        {35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0}
-    };
-    static const double difference[7] = {
-        71.0 / 57600.0, 0.0, -71.0 / 16695.0, 71.0 / 1920.0, -17253.0 / 339200.0, 22.0 / 525.0, -1.0 / 40.0
-    };
-    double cur[3] = {start[0], start[1], start[2]};
-    double h = 0.035, rho, grad[3];
-    fd->log_density(fd->user, cur, scratch, &rho, grad);
-    double grad_norm = sqrt(grad[0] * grad[0] + grad[1] * grad[1] + grad[2] * grad[2]);
-    if (!(grad_norm > 1e-14) || !isfinite(grad_norm) || !isfinite(rho)) return -1;
-    double k[7][3];
-    for (int q = 0; q < 3; ++q) k[0][q] = grad[q] / grad_norm;
-
-    for (int step = 0; step < 1000; ++step) {
-        int32_t nearest = aim_nearest_attractor(fd, cur, NULL);
-        const double *center = &fd->attr_xyz[3 * nearest];
-        double dx = cur[0] - center[0], dy = cur[1] - center[1], dz = cur[2] - center[2];
-        double distance = sqrt(dx * dx + dy * dy + dz * dz);
-        if (distance < fd->attr_cap[nearest]) return nearest;
-        double step_maximum = distance > 4.0 ? 0.18 * distance : fmin(0.35 * distance, 0.22);
-        double tolerance = distance > 4.0 ? lat_tol * 0.25 * distance : lat_tol;
-        h = fmin(h, step_maximum);
-        int accepted = 0;
-        for (int retry = 0; retry < 24 && h > 1e-7; ++retry) {
-            double point[3], trial_rho = rho;
-            int invalid = 0;
-            for (int j = 1; j < 7; ++j) {
-                for (int q = 0; q < 3; ++q) {
-                    double direction = 0.0;
-                    for (int i = 0; i < j; ++i) direction += stages[j - 1][i] * k[i][q];
-                    point[q] = cur[q] + h * direction;
-                }
-                if (aim_crossed_any_mirror(fd, start, point)) { invalid = 1; break; }
-                fd->log_density(fd->user, point, scratch, &trial_rho, grad);
-                grad_norm = sqrt(grad[0] * grad[0] + grad[1] * grad[1] + grad[2] * grad[2]);
-                if (!(grad_norm > 1e-14) || !isfinite(grad_norm) || !isfinite(trial_rho)) { invalid = 1; break; }
-                for (int q = 0; q < 3; ++q) k[j][q] = grad[q] / grad_norm;
-                double alignment = k[j][0] * k[0][0] + k[j][1] * k[0][1] + k[j][2] * k[0][2];
-                if (alignment < 0.25) { invalid = 1; break; }
-            }
-            if (invalid || !(trial_rho > rho)) { h *= 0.45; continue; }
-
-            double error_squared = 0.0;
-            for (int q = 0; q < 3; ++q) {
-                double error = 0.0;
-                for (int i = 0; i < 7; ++i) error += difference[i] * k[i][q];
-                error_squared += error * error;
-            }
-            double error = h * sqrt(error_squared);
-            double factor = error > 0.0 ? 0.88 * pow(tolerance / error, 0.2) : 2.2;
-            if (error > tolerance) { h *= fmax(0.25, fmin(0.70, factor)); continue; }
-            for (int q = 0; q < 3; ++q) {
-                cur[q] = point[q];
-                k[0][q] = k[6][q];
-            }
-            rho = trial_rho;
-            h *= fmax(0.8, fmin(2.2, factor));
-            accepted = 1;
-            break;
-        }
-        if (!accepted) return -1;
-    }
-    return -1;
+    return aim_basin_trace_ode(fd, start, lat_tol, 1, scratch, NULL, NULL, NULL);
 }
 
 /* ---- counters (1.12.0): off unless a test or a measurement turns them on; plain integers for a serial context ---- */
@@ -787,7 +597,7 @@ typedef struct aim_probe {
     double  r;
     double  g;     /* smallest |grad ln rho| on the ascent from r */
     int32_t owner;
-    int32_t fine;  /* the ascent ran at AIM_BOUNDARY_TOL (aim_ascent_stiff, where used, at AIM_STIFF_TOL) */
+    int32_t fine;  /* the ascent ran at AIM_BOUNDARY_TOL with Tsit5(4) + Rodas5P */
     int     captured; /* terminal capture, rather than the fallback owner */
 } aim_probe;
 
@@ -1006,16 +816,16 @@ static int aim_ray_guide_bracket(aim_ray_scan *s, aim_probe lo, aim_probe hi)
     return 0;
 }
 
-/* Use the higher-order trace only to propose a bracket. Verify the endpoints
- * with the original fine ascent before changing the ray's probe list. */
-static int aim_ray_dp_bracket(aim_ray_scan *s, aim_probe lo, aim_probe hi)
+/* Use the fast Tsit5(4) trace only to propose a bracket. Verify the endpoints
+ * with the full fine ascent before changing the ray's probe list. */
+static int aim_ray_fast_bracket(aim_ray_scan *s, aim_probe lo, aim_probe hi)
 {
     if (s->n > s->cap - 2 || hi.r - lo.r < 8.0 * aim_ray_bracket_width(lo.r)) return 0;
     double a = lo.r, b = hi.r;
     for (int step = 0; step < 32 && b - a > aim_ray_bracket_width(a); ++step) {
         double mid = 0.5 * (a + b), x[3];
         for (int q = 0; q < 3; ++q) x[q] = s->fd->origin[q] + mid * s->dir[q];
-        int32_t owner = aim_basin_owner_dp(s->fd, x, AIM_BOUNDARY_TOL, s->scratch);
+        int32_t owner = aim_basin_owner_fast(s->fd, x, AIM_BOUNDARY_TOL, s->scratch);
         if (owner == lo.owner) a = mid;
         else if (owner == hi.owner) b = mid;
         else if (owner < 0) break;
@@ -1073,7 +883,7 @@ static void aim_ray_settle(aim_ray_scan *s, double theta, const aim_ray_hint hin
             }
             if (bisected && !trial_done && !s->unlisted && (lo.owner == target || hi.owner == target)) {
                 trial_done = 1;
-                if (aim_ray_only_change(s) == i && aim_ray_dp_bracket(s, lo, hi)) {
+                if (aim_ray_only_change(s) == i && aim_ray_fast_bracket(s, lo, hi)) {
                     changed = 1;
                     break;
                 }

@@ -509,7 +509,7 @@ AIM_API int32_t aim_trace_bond_path(
     const aim_wfn *wfn,
     const double *bcp_xyz,
     int32_t direction_sign,
-    double step_bohr,
+    double max_step_bohr,
     int32_t max_steps,
     double *path_xyz_out,
     int32_t *termi_atom_out);

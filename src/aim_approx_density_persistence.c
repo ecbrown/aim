@@ -11,12 +11,33 @@
  * Persistence superbasins & multipole-multipole pair operator <Omega_A | Op | Omega_B>                              *
  * ------------------------------------------------------------------------------------------------------------ */
 
+typedef struct aim_pers_ode_ctx {
+    const aim_density_source *src;
+    double                   *scratch;
+} aim_pers_ode_ctx;
+
+static int32_t aim_pers_ode_jet(
+    void *user, const double xyz[3], int32_t order,
+    double *val_out, double grad_out[3], double hess_out[9])
+{
+    const aim_pers_ode_ctx *ctx = (const aim_pers_ode_ctx *)user;
+    const int32_t rc = ctx->src->eval(ctx->src->user, xyz, order, ctx->scratch, val_out, grad_out, hess_out);
+    if (rc != AIM_OK) return rc < 0 ? rc : AIM_ERR_CONVERGE;
+    return isfinite(*val_out) ? AIM_OK : AIM_ERR_CONVERGE;
+}
+
 static int32_t aim_pers_ascend_to_peak(
     const aim_density_source *src, double *scratch,
     const double x0[3], const double dir[3], double d0,
     int32_t nmax, const double *pk_xyz, const double *stop_rad)
 {
     double x[3] = {x0[0] + d0 * dir[0], x0[1] + d0 * dir[1], x0[2] + d0 * dir[2]};
+    aim_pers_ode_ctx octx = {src, scratch};
+    const aim_ode3_problem prob = {aim_pers_ode_jet, NULL, &octx, +1, 1e-13};
+    double rho = 0.0, g[3] = {0.0, 0.0, 0.0}, u[3] = {0.0, 0.0, 0.0}, gn = 0.0;
+    double h = 0.04;
+    int32_t rej = 0, rleft = 0, started = 0;
+
     for (int step = 0; step < 20000; ++step) {
         double dmin = 1e300;
         for (int32_t j = 0; j < nmax; ++j) {
@@ -27,26 +48,18 @@ static int32_t aim_pers_ascend_to_peak(
             if (d <= stop_rad[j]) return j;
             if (d < dmin) dmin = d;
         }
-        double rho = 0.0, g[3] = {0.0, 0.0, 0.0};
-        if (src->eval(src->user, x, 1, scratch, &rho, g, NULL) != AIM_OK) return -1;
-        double gn = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
-        if (!(gn > 0.0) || !isfinite(gn)) return -1;
-        double h = (dmin >= 0.08) ? fmin(0.15, 0.12 * dmin) : fmax(1e-4, 0.25 * dmin);
-        double xmid[3] = {
-            x[0] + 0.5 * h * g[0] / gn,
-            x[1] + 0.5 * h * g[1] / gn,
-            x[2] + 0.5 * h * g[2] / gn
-        };
-        double r2 = 0.0, g2[3] = {0.0, 0.0, 0.0};
-        if (src->eval(src->user, xmid, 1, scratch, &r2, g2, NULL) != AIM_OK) {
-            x[0] += h * g[0] / gn; x[1] += h * g[1] / gn; x[2] += h * g[2] / gn;
-            continue;
+        if (!started) {
+            if (aim_ode3_eval_unit(&prob, x, u, &rho, g, &gn, NULL) != AIM_OK) return -1;
+            started = 1;
         }
-        double gn2 = sqrt(g2[0] * g2[0] + g2[1] * g2[1] + g2[2] * g2[2]);
-        if (gn2 > 0.0 && isfinite(gn2)) {
-            x[0] += h * g2[0] / gn2; x[1] += h * g2[1] / gn2; x[2] += h * g2[2] / gn2;
-        } else {
-            x[0] += h * g[0] / gn; x[1] += h * g[1] / gn; x[2] += h * g[2] / gn;
+        const double h_max = (dmin >= 0.08) ? fmin(0.15, 0.12 * dmin) : fmax(1e-4, 0.25 * dmin);
+        const aim_ode3_ctrl ctrl = {
+            5e-5, 0.0, 0.0, 1e-6, fmax(1e-6, h_max),
+            0.0, 1e-12, 3.0, 3, 2, 0, 1, 0
+        };
+        if (aim_ode3_advance(
+                &prob, &ctrl, x, x, &rho, g, &gn, u, &h, &rej, &rleft, NULL, NULL, NULL, NULL) != AIM_OK) {
+            return -1;
         }
     }
     return -1;

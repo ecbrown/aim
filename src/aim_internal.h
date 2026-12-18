@@ -510,8 +510,8 @@ typedef struct aim_basin_field {
     int32_t        ray_max_segments; /* 0 uses default 16 */
     int32_t        ray_max_depth;    /* 0 uses default 14 */
     int32_t        line_npanel;      /* 0 uses default 64 */
-    int32_t        ascent_max_steps; /* 0 uses default 6000 */
-    int32_t        stiff_max_steps;  /* 0 uses default 3000 */
+    int32_t        ascent_max_steps; /* 0 uses default 6000 (Tsit5 explicit step budget) */
+    int32_t        stiff_max_steps;  /* 0 uses default 3000 (Rodas5P stiff-step budget) */
 } aim_basin_field;
 
 typedef struct aim_ray_tol {
@@ -545,10 +545,10 @@ typedef struct aim_crossing {
  * |grad ln rho| met on the way, which vanishes on an interatomic surface. An ascent that ends on a maximum of
  * density 1e-8 or more further than 0.5 bohr from every listed attractor gives pt to the listed attractor nearest to
  * pt, whether or not unlisted_out is given; unlisted_out (may be NULL) is then set to 1, and left alone otherwise.
- * captured_out (may be NULL) distinguishes terminal capture from the fallback owner at an early stop. An ascent that
- * the unit-speed rule cannot finish (beside a nearly degenerate pair of critical points) is carried on by exponential
- * steps of the linearized gradient field; unlisted_out is then also set where it ends on a maximum no listed attractor
- * holds, or runs out of steps. */
+ * captured_out (may be NULL) distinguishes terminal capture from the fallback owner at an early stop. An ascent
+ * in stiff regions near a nearly degenerate pair of critical points switches automatically from Tsit5(4) to
+ * stiffly-accurate Rodas5P using the exact unit-gradient Jacobian; unlisted_out is then also set where it ends on a
+ * maximum no listed attractor holds, or runs out of steps. */
 /* Counters of the ray integrator, for tests and for measuring the guide (1.12.0). Plain integers: meant for a serial
  * context. Off by default; aim_basin_stats_enable(1) also makes the integrator count its calls of the density. */
 enum {
@@ -730,6 +730,79 @@ AIM_INTERNAL int32_t aim_cps_refine_point(const aim_density_source *src, double 
 /* The arguments of a density source that the searches take as given: the callback, at least one center, and the extra
  * seeds and the mirror planes with their data, all finite. AIM_OK or AIM_ERR_ARG. */
 AIM_INTERNAL int32_t aim_cps_check_source(const aim_density_source *src);
+
+/* Centralized Tsit5(4) + Rodas5P adaptive ODE engine (src/aim_ode.c). */
+enum { AIM_ODE_MAX_DIM = 66 };
+
+typedef int32_t (*aim_ode3_jet_fn)(
+    void *user, const double xyz[3], int32_t order,
+    double *val_out, double grad_out[3], double hess_out[9]);
+
+typedef int32_t (*aim_ode3_guard_fn)(
+    void *user, const double x_start[3], const double x_stage[3]);
+
+typedef struct aim_ode3_problem {
+    aim_ode3_jet_fn   eval_jet;
+    aim_ode3_guard_fn stage_guard;    /* optional: returns 1 if allowed, 0 to reject/shrink */
+    void             *user;
+    int32_t           direction_sign; /* +1 ascent, -1 descent */
+    double            grad_floor;     /* e.g. 1e-13 */
+} aim_ode3_problem;
+
+typedef struct aim_ode3_ctrl {
+    double  pos_tol;
+    double  rel_scale;                  /* 0.0 -> Euclidean ||err||_2 <= pos_tol; >0 -> componentwise RMS */
+    double  du_lim;                     /* <= 0 disables tangent-turn gate; > 0 caps ||end_u - u0||_2 */
+    double  h_min;
+    double  h_max;
+    double  mono_abs_slack;             /* < 0 disables monotonicity gate */
+    double  mono_rel_slack;
+    double  rodas_jac_thresh;
+    int32_t reject_thresh;
+    int32_t rodas_burst;
+    int32_t rodas_budget;               /* <= 0 unlimited */
+    int32_t allow_stiff_stall_fallback; /* 1 tries Rodas5P when explicit Tsit5 stalls at h_min */
+    int32_t accept_at_h_min;            /* 1 accepts monotonic step at h <= 1.5*h_min if error exceeds tol */
+} aim_ode3_ctrl;
+
+AIM_INTERNAL int32_t aim_ode3_unit_jacobian(
+    const double g[3], const double hess[9], int32_t direction_sign, double grad_floor,
+    double jac_out[3][3], double *norm_inf_out);
+
+AIM_INTERNAL int32_t aim_ode3_eval_unit(
+    const aim_ode3_problem *prob, const double xyz[3], double u_out[3],
+    double *val_out, double grad_out[3], double *gn_out, int32_t *evals_io);
+
+AIM_INTERNAL int32_t aim_ode3_advance(
+    const aim_ode3_problem *prob, const aim_ode3_ctrl *ctrl, const double x_guard[3],
+    double x_io[3], double *val_io, double g_io[3], double *gn_io, double u_io[3],
+    double *h_io, int32_t *explicit_rejections_io, int32_t *rodas_steps_left_io,
+    int32_t *rodas_count_io, int32_t *evals_io, double *accepted_step_out,
+    int32_t *used_rodas_out);
+
+typedef int32_t (*aim_oden_rhs_fn)(
+    void *user, const double *y, double *dy_out, double *aux_scalar_out);
+
+typedef int32_t (*aim_oden_jac_fn)(
+    void *user, const double *y, const double *dy, double *jac_rowmajor, double *norm_out);
+
+AIM_INTERNAL int32_t aim_oden_tsit5_step(
+    int32_t dim, aim_oden_rhs_fn rhs_fn, void *user, const double *y, const double *dy0,
+    double h, double *fine, double *coarse_opt, double *end_dy_opt,
+    double *end_aux_opt, int32_t weight_row, double *weighted_inc_out);
+
+AIM_INTERNAL int32_t aim_oden_rodas5p_step(
+    int32_t dim, aim_oden_rhs_fn rhs_fn, void *user, const double *y, const double *dy0,
+    const double *jac_rowmajor, double h, double *fine, double *coarse_opt,
+    double *end_dy_opt, double *end_aux_opt, int32_t weight_row, double *weighted_inc_out);
+
+AIM_INTERNAL int32_t aim_oden_advance_step(
+    int32_t dim, aim_oden_rhs_fn rhs_fn, aim_oden_jac_fn jac_fn, void *user,
+    double abs_tol, double rel_tol, double h_min, double h_max,
+    int32_t reject_thresh, double rodas_jac_thresh, int32_t rodas_burst,
+    double *y_io, double *dy_io, double *h_io,
+    int32_t *explicit_rejections_io, int32_t *rodas_steps_left_io,
+    double *err_out, double *accepted_step_out, int32_t *used_rodas_out);
 
 /* One adaptive unit-speed steepest-ascent step for a topology path. Tsit5 is
  * the workhorse; Rodas5P is tried after repeated explicit rejections where the
@@ -954,6 +1027,7 @@ typedef struct aim_ias_patch_geometry {
     int32_t n_iters;
     int32_t mirror_exact;
     int32_t nq_tot;
+    int32_t nq_cap;
     double *Pq_ias; /* [3 * nq_tot] */
     double *Nq_ias; /* [3 * nq_tot] */
     double *Pq_cap; /* [3 * nq_tot] */
@@ -972,6 +1046,16 @@ AIM_INTERNAL int32_t aim_ias_solve_patch_source(
 
 AIM_INTERNAL void aim_ias_patch_geometry_free(aim_ias_patch_geometry *geom);
 AIM_INTERNAL int aim_scene_water_axes(const aim_scene *sc, double right[3], double up[3], double origin[3]);
+
+/* True O_h-symmetric Lebedev-Laikov quadrature rules on S^2 (N = 6..5810, L = 3..131).
+ * Weights sum to 4 * pi on the unit sphere. */
+AIM_INTERNAL int32_t aim_lebedev_select_count(int32_t requested_n, int32_t positive_only);
+AIM_INTERNAL int32_t aim_lebedev_sphere(
+    int32_t requested_n,
+    int32_t positive_only,
+    double **ang_d3_out,
+    double **ang_w_out,
+    int32_t *n_ang_out);
 
 AIM_INTERNAL char *aim_wfx_read_file_buf(const char *path, size_t *len_out, int32_t *status_out);
 AIM_INTERNAL char *aim_wfx_read_raw_file_buf(const char *path, size_t *len_out, int32_t *status_out);
