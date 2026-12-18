@@ -361,9 +361,12 @@ int32_t aim_ode3_advance(
             }
         }
 
+        const double u_dot = (step_rc == AIM_OK)
+            ? (end_u[0] * u_io[0] + end_u[1] * u_io[1] + end_u[2] * u_io[2])
+            : -1.0;
         const int can_accept = (step_rc == AIM_OK) && mono_ok &&
                                ((err_norm <= 1.0 && (ctrl->du_lim <= 0.0 || du <= ctrl->du_lim)) ||
-                                (ctrl->accept_at_h_min && h <= 1.5 * ctrl->h_min));
+                                (ctrl->accept_at_h_min && h <= 1.5 * ctrl->h_min && u_dot > 0.0));
         if (can_accept) {
             x_io[0] = fine[0]; x_io[1] = fine[1]; x_io[2] = fine[2];
             if (val_io) *val_io = end_val;
