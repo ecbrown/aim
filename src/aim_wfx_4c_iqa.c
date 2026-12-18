@@ -1173,12 +1173,43 @@ static void aim_4c_ref_eri_worker(aim_int begin, aim_int end, int32_t tid, void 
     free(F); free(seed); free(RC); free(RK);
 }
 
+typedef struct aim_4c_rad_probe_ctx {
+    double        z_max;
+    int32_t       n_alpha;
+    const double *alphas;
+} aim_4c_rad_probe_ctx;
+
+static int aim_4c_double_asc_cmp(const void *a, const void *b)
+{
+    const double da = *(const double *)a;
+    const double db = *(const double *)b;
+    return (da > db) - (da < db);
+}
+
 static int32_t aim_4c_rad_probe(double r, double *f_out, void *user)
 {
-    double z_max = *(const double *)user;
+    const aim_4c_rad_probe_ctx *pc = (const aim_4c_rad_probe_ctx *)user;
+    const double z_max = pc->z_max;
     const double r_mk = 5.0;
     f_out[0] = (z_max * z_max * z_max) * exp(-2.0 * z_max * r)
              + exp(-1.5 * r / r_mk) + 10.0 * exp(-r);
+    if (pc->n_alpha > 0 && pc->alphas) {
+        const double r2 = r * r;
+        double sum_all = 0.0;
+        double sum_core = 0.0;
+        const int32_t core_beg = (pc->n_alpha >= 2) ? (pc->n_alpha - 2) : 0;
+        for (int32_t i = 0; i < pc->n_alpha; ++i) {
+            const double aa = 2.0 * pc->alphas[i];
+            const double u = aa * r2;
+            if (u >= 700.0) continue;
+            const double s32 = aa * sqrt(aa);
+            const double term = (s32 + (aa * aa) * r + (s32 * aa) * r2) * exp(-u);
+            sum_all += term;
+            if (i >= core_beg) sum_core += term;
+        }
+        f_out[1] = sum_all;
+        f_out[2] = sum_core;
+    }
     return AIM_OK;
 }
 
@@ -1277,6 +1308,37 @@ static int32_t aim_4c_mol_ref_2e_becke_xc(
         }
     }
 
+    double *probe_alphas = NULL;
+    int32_t n_probe_alphas = 0;
+    if (eng->n_shells > 0 && d->terms) {
+        probe_alphas = (double *)malloc((size_t)eng->n_shells * sizeof(double));
+        if (!probe_alphas) {
+            if (wedges) {
+                for (int32_t i = 0; i < n_orb; ++i) aim_sym_site_wedge_free(&wedges[i]);
+            }
+            free(wedges); free(has_wedge); free(orb_n_ang); free(orb_d3); free(orb_w);
+            aim_sym_orbits_free(&sym_orb); aim_sym_group_free(&sym_grp);
+            free(thread_acc); free(rab); free(aab); free(dist); free(P_w);
+            return AIM_ERR_NOMEM;
+        }
+        int32_t raw_cnt = 0;
+        for (int32_t sh = 0; sh < eng->n_shells; ++sh) {
+            if (eng->sh_act_off[sh] >= eng->sh_act_off[sh + 1]) continue;
+            const int32_t mu = eng->sh_act_prims[eng->sh_act_off[sh]];
+            const double alpha = d->terms[mu].alpha;
+            if (isfinite(alpha) && alpha > 0.0) probe_alphas[raw_cnt++] = alpha;
+        }
+        if (raw_cnt > 1) qsort(probe_alphas, (size_t)raw_cnt, sizeof(double), aim_4c_double_asc_cmp);
+        for (int32_t i = 0; i < raw_cnt; ++i) {
+            if (n_probe_alphas == 0 ||
+                fabs(probe_alphas[i] - probe_alphas[n_probe_alphas - 1]) > 1e-6 * probe_alphas[n_probe_alphas - 1]) {
+                probe_alphas[n_probe_alphas++] = probe_alphas[i];
+            }
+        }
+    }
+    aim_4c_rad_probe_ctx rprobe = {z_max, n_probe_alphas, probe_alphas};
+    const int32_t n_rad_probe = (n_probe_alphas > 0) ? 3 : 1;
+
     const int32_t max_leb = aim_quad_ctx_max_lebedev(ctx);
     const int32_t max_rad_pan = aim_quad_ctx_max_radial_panels(ctx);
     int32_t leb_n = (max_leb > 0 && max_leb < 110) ? max_leb : 110;
@@ -1287,11 +1349,11 @@ static int32_t aim_4c_mol_ref_2e_becke_xc(
 
     for (int level = 0; level < 6; ++level) {
         const double rad_tol = fmax(1e-8, pow(10.0, -(4 + level)));
-        const aim_quad_1d_opts rad_opts = {rad_tol, rad_tol, max_rad_pan, 12, 0, 0, NULL};
+        const aim_quad_1d_opts rad_opts = {rad_tol, rad_tol, max_rad_pan, 16, 0, 0, NULL};
         int32_t n_r = 0;
         double *rad_r = NULL, *rad_w = NULL;
         rc = aim_quad_build_becke_rad_rule(
-            ctx, AIM_QUAD_RAD_MK, 5.0, 100.0, 1, aim_4c_rad_probe, &z_max,
+            ctx, AIM_QUAD_RAD_MK, 5.0, 100.0, n_rad_probe, aim_4c_rad_probe, &rprobe,
             &rad_opts, &n_r, &rad_r, &rad_w, NULL);
         if (rc != AIM_OK || n_r <= 0) {
             free(rad_r); free(rad_w);
@@ -1442,6 +1504,7 @@ static int32_t aim_4c_mol_ref_2e_becke_xc(
     if (wedges) {
         for (int32_t i = 0; i < n_orb; ++i) aim_sym_site_wedge_free(&wedges[i]);
     }
+    free(probe_alphas);
     free(wedges); free(has_wedge); free(orb_n_ang); free(orb_d3); free(orb_w);
     aim_sym_orbits_free(&sym_orb); aim_sym_group_free(&sym_grp);
     free(thread_acc); free(rab); free(aab); free(dist); free(P_w);
