@@ -33,24 +33,6 @@ static double aim_unlisted_rho(const aim_basin_field *fd)
     return u < 1.0 ? AIM_UNLISTED_RHO * u * u * u : AIM_UNLISTED_RHO;
 }
 
-static inline int aim_crossed_any_mirror(const aim_basin_field *fd, const double pt_in[3], const double cand[3])
-{
-    for (int32_t im = 0; im < fd->n_mirror; ++im) {
-        const double *nm = &fd->mirror_normals[3 * im];
-        double s0 = (pt_in[0] - fd->mirror_point[0]) * nm[0]
-                  + (pt_in[1] - fd->mirror_point[1]) * nm[1]
-                  + (pt_in[2] - fd->mirror_point[2]) * nm[2];
-        if (fabs(s0) > 1e-13) {
-            double sc = (cand[0] - fd->mirror_point[0]) * nm[0]
-                      + (cand[1] - fd->mirror_point[1]) * nm[1]
-                      + (cand[2] - fd->mirror_point[2]) * nm[2];
-            if (s0 * sc <= 0.0) return 1;
-        }
-    }
-    return 0;
-}
-
-/* lowers *gmin to the smallest length on the straight segment between the gradients of two successive points */
 static void aim_gradient_minimum(const double a[3], const double b[3], double *gmin)
 {
     double d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
@@ -134,6 +116,8 @@ static void aim_eigen_vector(const double V[9], const double e[3], double d[3])
 typedef struct aim_basin_ode_ctx {
     const aim_basin_field *fd;
     double                *scratch;
+    uint32_t               active_mirror_mask;
+    int8_t                 mirror_side[32];
 } aim_basin_ode_ctx;
 
 static int32_t aim_basin_ode_jet(
@@ -144,6 +128,24 @@ static int32_t aim_basin_ode_jet(
     double ln = 0.0, g[3] = {0.0, 0.0, 0.0};
     ctx->fd->log_density(ctx->fd->user, xyz, ctx->scratch, &ln, g);
     if (!isfinite(ln) || !aim_all_finite(g, 3)) return AIM_ERR_CONVERGE;
+    if (ctx->active_mirror_mask != 0u && ctx->fd->mirror_normals && ctx->fd->mirror_point) {
+        const int32_t nmir = (ctx->fd->n_mirror < 32) ? ctx->fd->n_mirror : 32;
+        for (int32_t im = 0; im < nmir; ++im) {
+            if (!(ctx->active_mirror_mask & (1u << (uint32_t)im))) continue;
+            const double *nm = &ctx->fd->mirror_normals[3 * im];
+            const double s = (xyz[0] - ctx->fd->mirror_point[0]) * nm[0]
+                           + (xyz[1] - ctx->fd->mirror_point[1]) * nm[1]
+                           + (xyz[2] - ctx->fd->mirror_point[2]) * nm[2];
+            if (fabs(s) <= 1e-11) {
+                const double gn_perp = g[0] * nm[0] + g[1] * nm[1] + g[2] * nm[2];
+                if ((double)ctx->mirror_side[im] * gn_perp < 0.0) {
+                    g[0] -= gn_perp * nm[0];
+                    g[1] -= gn_perp * nm[1];
+                    g[2] -= gn_perp * nm[2];
+                }
+            }
+        }
+    }
     if (val_out) *val_out = ln;
     if (grad_out) {
         grad_out[0] = g[0];
@@ -160,11 +162,154 @@ static int32_t aim_basin_ode_jet(
 
 static int32_t aim_basin_ode_guard(void *user, const double x_start[3], const double x_stage[3])
 {
+    (void)x_start;
     const aim_basin_ode_ctx *ctx = (const aim_basin_ode_ctx *)user;
-    return !aim_crossed_any_mirror(ctx->fd, x_start, x_stage);
+    if (ctx->active_mirror_mask == 0u || !ctx->fd->mirror_normals || !ctx->fd->mirror_point) return 1;
+    const int32_t nmir = (ctx->fd->n_mirror < 32) ? ctx->fd->n_mirror : 32;
+    for (int32_t im = 0; im < nmir; ++im) {
+        if (!(ctx->active_mirror_mask & (1u << (uint32_t)im))) continue;
+        const double *nm = &ctx->fd->mirror_normals[3 * im];
+        const double sc = (x_stage[0] - ctx->fd->mirror_point[0]) * nm[0]
+                        + (x_stage[1] - ctx->fd->mirror_point[1]) * nm[1]
+                        + (x_stage[2] - ctx->fd->mirror_point[2]) * nm[2];
+        if ((double)ctx->mirror_side[im] * sc < -1e-11) return 0;
+    }
+    return 1;
 }
 
-/* Adaptive Tsit5(4) + Rodas5P steepest-ascent trajectory engine over aim_basin_field.
+static int32_t aim_basin_tau_rhs(void *user, const double *y, double *dy_out, double *ln_out)
+{
+    return aim_basin_ode_jet(user, y, 1, ln_out, dy_out, NULL);
+}
+
+static int32_t aim_basin_tau_jac(
+    void *user, const double *y, const double *dy, double *jac_rowmajor, double *norm_inf_out)
+{
+    (void)dy;
+    const int32_t rc = aim_basin_ode_jet(user, y, 2, NULL, NULL, jac_rowmajor);
+    if (rc != AIM_OK) return rc;
+    double norm_inf = 0.0;
+    for (int r = 0; r < 3; ++r) {
+        const double row_sum = fabs(jac_rowmajor[3 * r + 0])
+                             + fabs(jac_rowmajor[3 * r + 1])
+                             + fabs(jac_rowmajor[3 * r + 2]);
+        if (!isfinite(row_sum)) return AIM_ERR_CONVERGE;
+        if (row_sum > norm_inf) norm_inf = row_sum;
+    }
+    if (norm_inf_out) *norm_inf_out = norm_inf;
+    return AIM_OK;
+}
+
+static void aim_basin_project_active_mirrors(const aim_basin_ode_ctx *ode_ctx, double cur[3])
+{
+    const aim_basin_field *fd = ode_ctx->fd;
+    if (ode_ctx->active_mirror_mask == 0u || !fd->mirror_normals || !fd->mirror_point) return;
+    const int32_t nmir = (fd->n_mirror < 32) ? fd->n_mirror : 32;
+    for (int32_t im = 0; im < nmir; ++im) {
+        if (!(ode_ctx->active_mirror_mask & (1u << (uint32_t)im))) continue;
+        const double *nm = &fd->mirror_normals[3 * im];
+        const double s_cur = (cur[0] - fd->mirror_point[0]) * nm[0]
+                           + (cur[1] - fd->mirror_point[1]) * nm[1]
+                           + (cur[2] - fd->mirror_point[2]) * nm[2];
+        if ((double)ode_ctx->mirror_side[im] * s_cur < 0.0) {
+            cur[0] -= s_cur * nm[0];
+            cur[1] -= s_cur * nm[1];
+            cur[2] -= s_cur * nm[2];
+        }
+    }
+}
+
+/* Natural-time gradient continuation dy/dtau = grad ln rho using centralized Tsit5(4) + Rodas5P
+ * through low-gradient / saddle-neighborhood regions where unit-speed |grad|^-1 stiffens.
+ * Returns >=0 on capture (*captured_out=1), -2 to resume unit-speed Tsit5(4), -1 at CP, -3 unfinished. */
+static int32_t aim_basin_trace_stiff_tau(
+    const aim_basin_ode_ctx *ode_ctx,
+    double lat_tol,
+    int may_resume,
+    int32_t max_steps_rem,
+    double cur[3],
+    double *ln_io,
+    double g_io[3],
+    double *gn_io,
+    double *gmin_out,
+    int32_t *min_a_out,
+    double *d1_out,
+    int *captured_out,
+    int32_t *steps_taken_io)
+{
+    const aim_basin_field *fd = ode_ctx->fd;
+    const double *att_xyz = fd->attr_xyz, *att_cap = fd->attr_cap;
+    const double gn0 = *gn_io;
+    const double tol_tau = fmax(lat_tol, 3e-7);
+    double h_tau = fmax(1e-7, fmin(0.05, 0.01 / fmax(gn0, 1e-4)));
+    int32_t rej_tau = 0, rleft_tau = 0;
+
+    for (int32_t st = 0; st < max_steps_rem; ++st) {
+        double d1 = 1e30;
+        int32_t min_a = 0;
+        for (int32_t a = 0; a < fd->n_attr; ++a) {
+            const double dx = cur[0] - att_xyz[3 * a + 0];
+            const double dy = cur[1] - att_xyz[3 * a + 1];
+            const double dz = cur[2] - att_xyz[3 * a + 2];
+            const double d = sqrt(dx * dx + dy * dy + dz * dz);
+            if (d < d1) { d1 = d; min_a = a; }
+        }
+        *d1_out = d1;
+        *min_a_out = min_a;
+        if (d1 < att_cap[min_a]) {
+            if (captured_out) *captured_out = 1;
+            return min_a;
+        }
+        *gn_io = hypot(hypot(g_io[0], g_io[1]), g_io[2]);
+        if (!isfinite(*ln_io) || !isfinite(*gn_io) || !(*gn_io > 2e-15)) return -1;
+        if (may_resume && st >= 4 && *gn_io > 0.02 && *gn_io > 8.0 * gn0) return -2;
+
+        double h_max_tau = fmin(1e6, 0.15 / fmax(*gn_io, 1e-12));
+        if (d1 <= 4.0) {
+            const double cap_h = fmax(1e-8, 0.35 * d1 / fmax(*gn_io, 1e-12));
+            if (cap_h < h_max_tau) h_max_tau = cap_h;
+        }
+        if (h_tau > h_max_tau) h_tau = h_max_tau;
+
+        double y_prev[3] = {cur[0], cur[1], cur[2]};
+        double g_prev[3] = {g_io[0], g_io[1], g_io[2]};
+        const double ln_prev = *ln_io;
+        const int32_t rc = aim_oden_advance_step(
+            3, aim_basin_tau_rhs, aim_basin_tau_jac, (void *)ode_ctx,
+            tol_tau, 1e-4, 1e-9, fmax(1e-8, h_max_tau), 2, 2.0, 4,
+            cur, g_io, &h_tau, &rej_tau, &rleft_tau, NULL, NULL, NULL);
+        if (steps_taken_io) ++(*steps_taken_io);
+        if (rc != AIM_OK) {
+            *gn_io = hypot(hypot(g_io[0], g_io[1]), g_io[2]);
+            return (isfinite(*gn_io) && !(*gn_io > 2e-15)) ? -1 : -3;
+        }
+        if (!aim_basin_ode_guard((void *)ode_ctx, y_prev, cur)) {
+            memcpy(cur, y_prev, sizeof(y_prev));
+            memcpy(g_io, g_prev, sizeof(g_prev));
+            h_tau *= 0.25;
+            if (h_tau < 1e-9) return -3;
+            continue;
+        }
+        aim_basin_project_active_mirrors(ode_ctx, cur);
+        double ln_new = ln_prev;
+        if (aim_basin_ode_jet((void *)ode_ctx, cur, 1, &ln_new, g_io, NULL) != AIM_OK ||
+            ln_new < ln_prev - 1e-13 * (1.0 + fabs(ln_prev))) {
+            memcpy(cur, y_prev, sizeof(y_prev));
+            memcpy(g_io, g_prev, sizeof(g_prev));
+            h_tau *= 0.25;
+            if (h_tau < 1e-9) return -3;
+            continue;
+        }
+        *ln_io = ln_new;
+        *gn_io = hypot(hypot(g_io[0], g_io[1]), g_io[2]);
+        if (gmin_out) aim_gradient_minimum(g_prev, g_io, gmin_out);
+        const double disp = hypot(hypot(cur[0] - y_prev[0], cur[1] - y_prev[1]), cur[2] - y_prev[2]);
+        if (disp < 1e-12 && *gn_io < 1e-10) return -1;
+    }
+    return -3;
+}
+
+/* Adaptive Tsit5(4) + natural-time Rodas5P steepest-ascent trajectory engine over aim_basin_field.
  * When fast_only != 0, proposes a capture using pure Tsit5(4) and returns -1 on any miss or stall. */
 static int32_t aim_basin_trace_ode(
     const aim_basin_field *fd,
@@ -192,14 +337,40 @@ static int32_t aim_basin_trace_ode(
 
     const int32_t max_ascent = (fd->ascent_max_steps > 0) ? fd->ascent_max_steps : AIM_ASCENT_STEPS;
     const int32_t max_stiff = (fd->stiff_max_steps > 0) ? fd->stiff_max_steps : AIM_STIFF_STEPS;
-    const int32_t max_steps = fast_only
-        ? 1000
-        : ((max_ascent <= INT32_MAX - max_stiff) ? (max_ascent + max_stiff) : INT32_MAX);
+    const int32_t max_steps = fast_only ? 250 : max_ascent;
 
-    aim_basin_ode_ctx ode_ctx = {fd, scratch};
+    aim_basin_ode_ctx ode_ctx;
+    ode_ctx.fd = fd;
+    ode_ctx.scratch = scratch;
+    ode_ctx.active_mirror_mask = 0u;
+    memset(ode_ctx.mirror_side, 0, sizeof(ode_ctx.mirror_side));
+    if (fd->n_mirror > 0 && fd->mirror_normals && fd->mirror_point) {
+        const int32_t nmir = (fd->n_mirror < 32) ? fd->n_mirror : 32;
+        for (int32_t im = 0; im < nmir; ++im) {
+            const double *nm = &fd->mirror_normals[3 * im];
+            int has_off_plane_attr = 0;
+            for (int32_t a = 0; a < fd->n_attr; ++a) {
+                const double sa = (att_xyz[3 * a + 0] - fd->mirror_point[0]) * nm[0]
+                                + (att_xyz[3 * a + 1] - fd->mirror_point[1]) * nm[1]
+                                + (att_xyz[3 * a + 2] - fd->mirror_point[2]) * nm[2];
+                if (fabs(sa) > 1e-6) {
+                    has_off_plane_attr = 1;
+                    break;
+                }
+            }
+            if (!has_off_plane_attr) continue;
+            const double s0 = (pt_in[0] - fd->mirror_point[0]) * nm[0]
+                            + (pt_in[1] - fd->mirror_point[1]) * nm[1]
+                            + (pt_in[2] - fd->mirror_point[2]) * nm[2];
+            if (fabs(s0) > 1e-11) {
+                ode_ctx.active_mirror_mask |= (uint32_t)(1u << (uint32_t)im);
+                ode_ctx.mirror_side[im] = (s0 > 0.0) ? 1 : -1;
+            }
+        }
+    }
     const aim_ode3_problem prob = {
         aim_basin_ode_jet,
-        (fd->n_mirror > 0) ? aim_basin_ode_guard : NULL,
+        (ode_ctx.active_mirror_mask != 0u) ? aim_basin_ode_guard : NULL,
         &ode_ctx,
         1,
         1e-14
@@ -207,6 +378,7 @@ static int32_t aim_basin_trace_ode(
 
     double h = 0.035;
     int32_t rej = 0, rleft = 0, rcnt = 0;
+    int32_t legs_used = 0, stiff_used = 0;
     int stopped_at_cp = 0, unfinished = 0;
     double d_stop = 1e30;
     int32_t min_stop = 0;
@@ -228,51 +400,68 @@ static int32_t aim_basin_trace_ode(
         min_stop = min_a;
         d_stop = d1;
 
-        if (step >= max_steps) {
-            unfinished = 1;
-            break;
-        }
         if (!isfinite(ln_rho) || !isfinite(gn) || !(gn > 1e-14)) {
             stopped_at_cp = 1;
             break;
         }
 
-        double u[3] = {g[0] / gn, g[1] / gn, g[2] / gn};
-        const double h_max = (d1 > 4.0)
-            ? (0.18 * d1)
-            : ((0.35 * d1 < 0.22) ? (0.35 * d1) : 0.22);
-        const double step_tol = (d1 > 4.0) ? (lat_tol * 0.25 * d1) : lat_tol;
-        const double h_min = fast_only
-            ? fmin(1e-7, 0.1 * h_max)
-            : fmin(1e-10, 0.1 * h_max);
-        const aim_ode3_ctrl ctrl = {
-            step_tol,
-            0.0,
-            1.2,
-            h_min,
-            fmax(h_min, h_max),
-            1e-14,
-            1e-14,
-            2.0,
-            2,
-            fast_only ? 0 : 8,
-            fast_only ? 0 : max_stiff,
-            fast_only ? 0 : 1,
-            0
-        };
-        double g_prev[3] = {g[0], g[1], g[2]};
-        const int32_t rc = aim_ode3_advance(
-            &prob, &ctrl, pt_in, cur, &ln_rho, g, &gn, u, &h, &rej, &rleft, &rcnt, NULL, NULL, NULL);
-        if (rc != AIM_OK) {
-            gn = hypot(hypot(g[0], g[1]), g[2]);
-            if (isfinite(gn) && !(gn > 1e-14)) {
-                stopped_at_cp = 1;
-            } else {
-                unfinished = 1;
+        int switch_stiff = (step >= max_steps) || (!fast_only && gn < 1e-3 && legs_used == 0);
+        int32_t rc = AIM_ERR_CONVERGE;
+        if (!switch_stiff) {
+            double u[3] = {g[0] / gn, g[1] / gn, g[2] / gn};
+            const double h_max = (d1 > 4.0)
+                ? (0.18 * d1)
+                : ((0.35 * d1 < 0.22) ? (0.35 * d1) : 0.22);
+            const double step_tol = (d1 > 4.0) ? (lat_tol * 0.25 * d1) : lat_tol;
+            const double h_min = fmin(1e-5, 0.1 * h_max);
+            const aim_ode3_ctrl ctrl = {
+                step_tol,
+                0.0,
+                1.2,
+                h_min,
+                fmax(h_min, h_max),
+                1e-14,
+                1e-14,
+                2.0,
+                0,
+                0,
+                -1,
+                0,
+                0
+            };
+            double g_prev[3] = {g[0], g[1], g[2]};
+            rc = aim_ode3_advance(
+                &prob, &ctrl, pt_in, cur, &ln_rho, g, &gn, u, &h, &rej, &rleft, &rcnt, NULL, NULL, NULL);
+            if (rc == AIM_OK) {
+                aim_basin_project_active_mirrors(&ode_ctx, cur);
+                if (gmin_out) aim_gradient_minimum(g_prev, g, gmin_out);
+                continue;
             }
+        }
+
+        if (fast_only) return -1;
+        gn = hypot(hypot(g[0], g[1]), g[2]);
+        if (isfinite(gn) && !(gn > 1e-14)) {
+            stopped_at_cp = 1;
             break;
         }
-        if (gmin_out) aim_gradient_minimum(g_prev, g, gmin_out);
+        if (legs_used < 4 && stiff_used < max_stiff) {
+            const int32_t st_rc = aim_basin_trace_stiff_tau(
+                &ode_ctx, lat_tol, (legs_used + 1 < 4), max_stiff - stiff_used,
+                cur, &ln_rho, g, &gn, gmin_out, &min_stop, &d_stop, captured_out, &stiff_used);
+            ++legs_used;
+            if (st_rc >= 0) return st_rc;
+            if (st_rc == -2) {
+                h = 0.02;
+                rej = 0;
+                continue;
+            }
+            if (st_rc == -1) stopped_at_cp = 1;
+            else unfinished = 1;
+            break;
+        }
+        unfinished = 1;
+        break;
     }
 
     if (fast_only) return -1;
@@ -775,9 +964,7 @@ static int aim_ray_guide_bracket(aim_ray_scan *s, aim_probe lo, aim_probe hi)
     while (b - a > stop && depth < 78) {
         double mid = 0.5 * (a + b), x[3];
         for (int q = 0; q < 3; ++q) x[q] = s->fd->origin[q] + mid * s->dir[q];
-        int unlisted = 0, captured = 0;
-        int32_t owner = aim_basin_owner(g, x, AIM_BOUNDARY_TOL, s->scratch, NULL, &unlisted, &captured);
-        if (!captured || unlisted) return 0;
+        int32_t owner = aim_basin_owner_fast(g, x, AIM_BRACKET_TOL, s->scratch);
         if (owner == lo.owner) a = mid;
         else if (owner == hi.owner) b = mid;
         else return 0;

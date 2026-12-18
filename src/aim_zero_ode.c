@@ -661,6 +661,33 @@ static int32_t aim_ias_solve_patch_impl(
     if (r_ball < 1.25 * r0) r_ball = 1.25 * r0;
 
     double ez[3] = {r0_vec[0] / r0, r0_vec[1] / r0, r0_vec[2] / r0};
+
+    /* 2. Certify exact mirror equivalence between atom_cup and atom_other; when the mirror
+     *    plane bisects R_c -> bcp orthogonally, the flat mirror disk is the exact IAS (n_iters = 0). */
+    int32_t mirror_exact = 0;
+    {
+        const int32_t c1_param = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
+            ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+        aim_sym_group grp;
+        if (!c1_param && aim_sym_detect_source(ctx, source, &grp) == AIM_OK) {
+            double mir_n[3], mir_mid[3];
+            if (aim_sym_pair_is_mirror_equivalent(&grp, source->center_xyz, atom_cup, atom_other, mir_n, mir_mid)) {
+                aim_sym_project_point_to_group(&grp, bcp, bcp);
+                double d_plane = fabs((bcp[0] - mir_mid[0]) * mir_n[0] +
+                                      (bcp[1] - mir_mid[1]) * mir_n[1] +
+                                      (bcp[2] - mir_mid[2]) * mir_n[2]);
+                double align = fabs(ez[0] * mir_n[0] + ez[1] * mir_n[1] + ez[2] * mir_n[2]);
+                if (d_plane <= 1e-5 && fabs(align - 1.0) <= 1e-5) {
+                    mirror_exact = 1;
+                    r0_vec[0] = bcp[0] - R_c[0]; r0_vec[1] = bcp[1] - R_c[1]; r0_vec[2] = bcp[2] - R_c[2];
+                    r0 = sqrt(aim_v3_dot(r0_vec, r0_vec));
+                    ez[0] = r0_vec[0] / r0; ez[1] = r0_vec[1] / r0; ez[2] = r0_vec[2] / r0;
+                }
+            }
+            aim_sym_group_free(&grp);
+        }
+    }
+
     double uref[3] = {fabs(ez[0]) < 0.9 ? 1.0 : 0.0, fabs(ez[0]) < 0.9 ? 0.0 : 1.0, 0.0};
     double ey[3], ex[3];
     aim_v3_cross(ez, uref, ey);
@@ -669,11 +696,6 @@ static int32_t aim_ias_solve_patch_impl(
     aim_v3_cross(ey, ez, ex);
     double exn = sqrt(aim_v3_dot(ex, ex));
     ex[0] /= exn; ex[1] /= exn; ex[2] /= exn;
-
-    /* 2. 1.7.1: the closed-form mirror disk of symmetric diatomics is not taken, because the mirror symmetry of the
-     *    density is not proven (up to 1.7.0 two sample points decided it); the surface is always found by the
-     *    collocation below, and mirror_exact is 0 */
-    const int32_t mirror_exact = 0;
 
     int32_t nq_t = (int32_t)aim_ctx_param_i64_or(ctx, "ias.n_polar", 24);
     int32_t nq_p = (int32_t)aim_ctx_param_i64_or(ctx, "ias.n_azimuth", 32);
@@ -915,7 +937,29 @@ static int32_t aim_ias_solve_patch_impl(
     double log_rat = log(r_ball / r0);
     double ias_area = 0.0;
 
-    {
+    if (mirror_exact) {
+        double rho_max2 = fmax(0.0, r_ball * r_ball - r0 * r0);
+        double rho_max = sqrt(rho_max2);
+        for (int32_t it = 0; it < nq_t; ++it) {
+            double u_disc = 0.5 * (xtq[it] + 1.0);
+            double w_u = 0.5 * wtq[it];
+            double rho_d = rho_max * sqrt(fmax(0.0, u_disc));
+            double dA_factor = w_u * wpq * (0.5 * rho_max2);
+            for (int32_t ip = 0; ip < nq_p; ++ip) {
+                int32_t q = it * nq_p + ip;
+                double phi = AIM_TWO_PI * ((double)ip + 0.5) / (double)nq_p;
+                double cp_v = cos(phi), sp_v = sin(phi);
+                double er[3] = {cp_v * ex[0] + sp_v * ey[0], cp_v * ex[1] + sp_v * ey[1], cp_v * ex[2] + sp_v * ey[2]};
+                Pq_ias[3 * q + 0] = bcp[0] + rho_d * er[0];
+                Pq_ias[3 * q + 1] = bcp[1] + rho_d * er[1];
+                Pq_ias[3 * q + 2] = bcp[2] + rho_d * er[2];
+                Nq_ias[3 * q + 0] = dA_factor * ez[0];
+                Nq_ias[3 * q + 1] = dA_factor * ez[1];
+                Nq_ias[3 * q + 2] = dA_factor * ez[2];
+                ias_area += dA_factor;
+            }
+        }
+    } else {
         double T_b[64], dT_b[64];
         for (int32_t it = 0; it < nq_t; ++it) {
             double u_disc = 0.5 * (xtq[it] + 1.0);
@@ -971,9 +1015,14 @@ static int32_t aim_ias_solve_patch_impl(
         }
     }
 
+    double s_mirror = acos(fmax(-1.0, fmin(1.0, r0 / r_ball)));
     double s_bar = 0.0;
-    for (int32_t k = 0; k < n_par; ++k) {
-        if (modes[k].kind == 0) s_bar += c_vec[k];
+    if (mirror_exact) {
+        s_bar = s_mirror;
+    } else {
+        for (int32_t k = 0; k < n_par; ++k) {
+            if (modes[k].kind == 0) s_bar += c_vec[k];
+        }
     }
     if (s_bar < 1e-5) s_bar = 1e-5;
     if (s_bar > AIM_PI - 1e-4) s_bar = AIM_PI - 1e-4;
@@ -991,7 +1040,7 @@ static int32_t aim_ias_solve_patch_impl(
         for (int32_t ip = 0; ip < rnp; ++ip, ++q_cap) {
             double phi = AIM_TWO_PI * ((double)ip + 0.5) / (double)rnp;
             double cp_v = cos(phi), sp_v = sin(phi);
-            double s_phi = aim_ias_eval_s_rim(modes, c_vec, n_par, phi);
+            double s_phi = mirror_exact ? s_mirror : aim_ias_eval_s_rim(modes, c_vec, n_par, phi);
             double span = AIM_PI - s_phi;
             double th   = s_phi + span * t01;
             double st   = sin(th), ct = cos(th);

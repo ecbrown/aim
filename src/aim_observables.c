@@ -447,6 +447,8 @@ typedef struct aim_aom_grid_job {
     double                 *pts_psi_re;  /* [total_pts * n_occ_act] */
     double                 *pts_psi_im;  /* nullable */
     unsigned char          *failed;
+    const aim_sym_group    *sym_grp;
+    const aim_sym_orbits   *sym_orb;
 } aim_aom_grid_job;
 
 static void aim_aom_grid_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
@@ -468,6 +470,7 @@ static void aim_aom_grid_worker(aim_int begin, aim_int end, int32_t tid, void *a
     const double Rm = 0.85;
     for (aim_int k = begin; k < end; ++k) {
         int32_t a = (int32_t)(k / n_per_atom);
+        if (jb->sym_orb && jb->sym_orb->site_rep[a] != a) continue;
         int32_t rem = (int32_t)(k % n_per_atom);
         int32_t ir = rem / jb->n_ang;
         int32_t ia = rem % jb->n_ang;
@@ -525,6 +528,76 @@ static void aim_aom_grid_worker(aim_int begin, aim_int end, int32_t tid, void *a
         }
     }
     free(scratch);
+    free(ao);
+}
+
+static void aim_aom_partner_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_aom_grid_job *jb = (aim_aom_grid_job *)arg;
+    if (!jb->sym_grp || !jb->sym_orb) return;
+    const aim_wfn *wfn = jb->wfn;
+    const int32_t nao = wfn->nao;
+    const int32_t has_im = (wfn->mo_C_im != NULL);
+    double *ao = (double *)malloc((size_t)nao * sizeof(double));
+    if (!ao) {
+        const int32_t n_per_atom = jb->n_rad * jb->n_ang;
+        for (aim_int k = begin; k < end; ++k) {
+            int32_t a = (int32_t)(k / n_per_atom);
+            if (jb->sym_orb->site_rep[a] != a) jb->failed[k] = 1;
+        }
+        return;
+    }
+
+    const int32_t n_per_atom = jb->n_rad * jb->n_ang;
+    for (aim_int k = begin; k < end; ++k) {
+        int32_t a = (int32_t)(k / n_per_atom);
+        int32_t rep = jb->sym_orb->site_rep[a];
+        if (rep == a) continue;
+        int32_t rem = (int32_t)(k % n_per_atom);
+        aim_int k_rep = (aim_int)rep * (aim_int)n_per_atom + (aim_int)rem;
+        if (jb->failed[k_rep]) {
+            jb->failed[k] = jb->failed[k_rep];
+            continue;
+        }
+        const aim_sym_op *op = &jb->sym_grp->ops[jb->sym_orb->site_rep_op[a]];
+        double pt[3];
+        aim_sym_apply_point(op, jb->sym_grp->com, jb->pts_xyz + 3 * k_rep, pt);
+        jb->pts_xyz[3 * k + 0] = pt[0];
+        jb->pts_xyz[3 * k + 1] = pt[1];
+        jb->pts_xyz[3 * k + 2] = pt[2];
+        double w_tot = jb->pts_w[k_rep];
+        jb->pts_w[k] = w_tot;
+
+        int32_t own_rep = jb->pts_owner[k_rep];
+        int32_t own = (jb->nat > 1 && op->atom_perm && own_rep >= 0 && own_rep < jb->nat)
+                    ? op->atom_perm[own_rep] : own_rep;
+        if (own < 0 || own >= jb->nat) {
+            jb->failed[k] = 2;
+            continue;
+        }
+        jb->pts_owner[k] = own;
+
+        if (aim_eval_ao_jet(wfn, pt, 0, ao) != AIM_OK) {
+            jb->failed[k] = 1;
+            continue;
+        }
+        double *pr = jb->pts_psi_re + (size_t)k * (size_t)jb->n_occ_act;
+        double *pim = has_im ? (jb->pts_psi_im + (size_t)k * (size_t)jb->n_occ_act) : NULL;
+        for (int32_t m = 0; m < jb->n_occ_act; ++m) {
+            int32_t i = jb->occ_idx[m];
+            const double *cre = wfn->no_C + (size_t)i * (size_t)nao;
+            const double *cim = has_im ? (wfn->mo_C_im + (size_t)i * (size_t)nao) : NULL;
+            double sr = 0.0, si = 0.0;
+            for (int32_t mu = 0; mu < nao; ++mu) {
+                double v = ao[mu];
+                sr += cre[mu] * v;
+                if (cim) si += cim[mu] * v;
+            }
+            pr[m] = sr;
+            if (pim) pim[m] = si;
+        }
+    }
     free(ao);
 }
 
@@ -727,6 +800,21 @@ static int32_t aim_aom_integrate(
     bf.n_center = n_atoms;
     bf.center_xyz = wfn->atom_xyz;
 
+    const int32_t c1_sym = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
+        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+    aim_sym_group sym_grp;
+    aim_sym_orbits sym_orb;
+    memset(&sym_grp, 0, sizeof(sym_grp));
+    memset(&sym_orb, 0, sizeof(sym_orb));
+    int have_sym = 0;
+    if (!c1_sym && n_atoms > 1 &&
+        aim_sym_detect_wfn(ctx, wfn, &sym_grp) == AIM_OK && sym_grp.n_ops > 1 &&
+        aim_sym_build_orbits(&sym_grp, n_atoms, wfn->atom_xyz,
+                             aim_ctx_param_f64_or(ctx, "sym.geom_tol", 1e-7), &sym_orb) == AIM_OK &&
+        sym_orb.n_orbits < n_atoms) {
+        have_sym = 1;
+    }
+
     aim_aom_grid_job gj;
     gj.wfn = wfn;
     gj.bf = &bf;
@@ -743,10 +831,13 @@ static int32_t aim_aom_integrate(
     gj.pts_psi_re = pts_psi_re;
     gj.pts_psi_im = pts_psi_im;
     gj.failed = failed;
+    gj.sym_grp = have_sym ? &sym_grp : NULL;
+    gj.sym_orb = have_sym ? &sym_orb : NULL;
 
     int32_t capture = aim_basin_fit_capture(&bf, att_cap);
     int32_t rc = capture > 0 ? AIM_ERR_CONVERGE : capture;
     if (rc == AIM_OK) aim_parallel_for(ctx, tot_pts, aim_aom_grid_worker, &gj);
+    if (rc == AIM_OK && have_sym) aim_parallel_for(ctx, tot_pts, aim_aom_partner_worker, &gj);
     free(rad_x); free(rad_w); free(ang_d3); free(ang_w);
     free(att_cap);
 
@@ -755,6 +846,8 @@ static int32_t aim_aom_integrate(
     }
     free(failed);
     if (rc != AIM_OK) {
+        aim_sym_orbits_free(&sym_orb);
+        aim_sym_group_free(&sym_grp);
         free(occ_idx); free(occ_a); free(occ_b);
         free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
         return rc;
@@ -766,6 +859,8 @@ static int32_t aim_aom_integrate(
     double *Q_acc = (double *)calloc(9u * (size_t)n_atoms, sizeof(double));
     double *N_acc = (double *)calloc(2u*(size_t)n_atoms, sizeof(double));
     if (!S_re || (wfn->mo_C_im && !S_im) || !Q_acc || !N_acc) {
+        aim_sym_orbits_free(&sym_orb);
+        aim_sym_group_free(&sym_grp);
         free(S_re); free(S_im); free(Q_acc); free(N_acc);
         free(occ_idx); free(occ_a); free(occ_b);
         free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
@@ -817,6 +912,17 @@ static int32_t aim_aom_integrate(
         }
     }
 
+    if (have_sym) {
+        for (int32_t a = 0; a < n_atoms; ++a) {
+            int32_t rep = sym_orb.site_rep[a];
+            if (rep == a) continue;
+            N_acc[a] = N_acc[rep];
+            volumes[a] = volumes[rep];
+            aim_sym_apply_tensor2(&sym_grp.ops[sym_orb.site_rep_op[a]], 0,
+                                  Q_acc + 9 * rep, Q_acc + 9 * a);
+        }
+    }
+
     if (aom_re_out) {
         memset(aom_re_out, 0, (size_t)n_atoms * (size_t)nno * (size_t)nno * sizeof(double));
         for (int32_t a = 0; a < n_atoms; ++a) {
@@ -833,6 +939,8 @@ static int32_t aim_aom_integrate(
 
     double *del = (double *)calloc((size_t)n_atoms * (size_t)n_atoms, sizeof(double));
     if (!del) {
+        aim_sym_orbits_free(&sym_orb);
+        aim_sym_group_free(&sym_grp);
         free(S_re); free(S_im); free(Q_acc); free(N_acc);
         free(occ_idx); free(occ_a); free(occ_b);
         free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
@@ -948,26 +1056,66 @@ static int32_t aim_aom_integrate(
                     }
                 }
                 free(cur_pos);
-                int32_t pid = 0;
-                for (int32_t a = 0; a < n_atoms; ++a) {
-                    for (int32_t b = a + 1; b < n_atoms; ++b) {
-                        pair_ab[2 * pid + 0] = a;
-                        pair_ab[2 * pid + 1] = b;
-                        ++pid;
+                aim_sym_pair_orbits porb;
+                memset(&porb, 0, sizeof(porb));
+                int use_porb = (have_sym &&
+                                aim_sym_build_pair_orbits(&sym_grp, n_atoms, &porb) == AIM_OK &&
+                                porb.n_unique > 0 && porb.n_unique < npairs);
+                int32_t n_run = use_porb ? porb.n_unique : npairs;
+                if (use_porb) {
+                    for (int32_t p = 0; p < porb.n_unique; ++p) {
+                        pair_ab[2 * p + 0] = porb.unique_a[p];
+                        pair_ab[2 * p + 1] = porb.unique_b[p];
+                    }
+                } else {
+                    int32_t pid = 0;
+                    for (int32_t a = 0; a < n_atoms; ++a) {
+                        for (int32_t b = a + 1; b < n_atoms; ++b) {
+                            pair_ab[2 * pid + 0] = a;
+                            pair_ab[2 * pid + 1] = b;
+                            ++pid;
+                        }
                     }
                 }
                 aim_vxc_pair_job pj = {
-                    npairs, pair_ab, atom_start, atom_count, sorted_pts,
+                    n_run, pair_ab, atom_start, atom_count, sorted_pts,
                     pair_rank, pair_complex,
                     pts_xyz, pts_w, u_a_re, u_a_im, u_b_re, u_b_im, pair_vals
                 };
-                aim_parallel_for(ctx, npairs, aim_vxc_pair_worker, &pj);
-                for (int32_t p = 0; p < npairs; ++p) {
-                    int32_t a = pair_ab[2 * p + 0], b = pair_ab[2 * p + 1];
-                    if (!isfinite(pair_vals[p])) rc = AIM_ERR_CONVERGE;
-                    vxc_pair_out[(size_t)a * (size_t)n_atoms + (size_t)b] = pair_vals[p];
-                    vxc_pair_out[(size_t)b * (size_t)n_atoms + (size_t)a] = pair_vals[p];
+                aim_parallel_for(ctx, n_run, aim_vxc_pair_worker, &pj);
+                if (use_porb) {
+                    int32_t *rep_slot = (int32_t *)malloc((size_t)n_atoms * (size_t)n_atoms * sizeof(int32_t));
+                    if (!rep_slot) {
+                        rc = AIM_ERR_NOMEM;
+                    } else {
+                        for (int32_t q = 0; q < n_atoms * n_atoms; ++q) rep_slot[q] = -1;
+                        for (int32_t p = 0; p < porb.n_unique; ++p) {
+                            int32_t ua = porb.unique_a[p], ub = porb.unique_b[p];
+                            rep_slot[(size_t)ua * (size_t)n_atoms + (size_t)ub] = p;
+                            rep_slot[(size_t)ub * (size_t)n_atoms + (size_t)ua] = p;
+                        }
+                        for (int32_t a = 0; a < n_atoms; ++a) {
+                            for (int32_t b = a + 1; b < n_atoms; ++b) {
+                                int32_t ra = porb.pair_rep_a[(size_t)a * (size_t)n_atoms + (size_t)b];
+                                int32_t rb = porb.pair_rep_b[(size_t)a * (size_t)n_atoms + (size_t)b];
+                                int32_t slot = rep_slot[(size_t)ra * (size_t)n_atoms + (size_t)rb];
+                                double val = (slot >= 0) ? pair_vals[slot] : NAN;
+                                if (!isfinite(val)) rc = AIM_ERR_CONVERGE;
+                                vxc_pair_out[(size_t)a * (size_t)n_atoms + (size_t)b] = val;
+                                vxc_pair_out[(size_t)b * (size_t)n_atoms + (size_t)a] = val;
+                            }
+                        }
+                        free(rep_slot);
+                    }
+                } else {
+                    for (int32_t p = 0; p < n_run; ++p) {
+                        int32_t a = pair_ab[2 * p + 0], b = pair_ab[2 * p + 1];
+                        if (!isfinite(pair_vals[p])) rc = AIM_ERR_CONVERGE;
+                        vxc_pair_out[(size_t)a * (size_t)n_atoms + (size_t)b] = pair_vals[p];
+                        vxc_pair_out[(size_t)b * (size_t)n_atoms + (size_t)a] = pair_vals[p];
+                    }
                 }
+                aim_sym_pair_orbits_free(&porb);
             } else rc = AIM_ERR_NOMEM;
         } else rc = AIM_ERR_NOMEM;
         free(atom_start); free(atom_count); free(sorted_pts);
@@ -975,6 +1123,8 @@ static int32_t aim_aom_integrate(
         free(pair_ab); free(pair_vals);
     }
 
+    aim_sym_orbits_free(&sym_orb);
+    aim_sym_group_free(&sym_grp);
     free(del);
     free(S_re); free(S_im); free(Q_acc); free(N_acc);
     free(occ_idx); free(occ_a); free(occ_b);

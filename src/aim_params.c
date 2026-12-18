@@ -569,7 +569,19 @@ static const aim_param_spec aim_param_registry[] = {
                   AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
                   1e-11, 1e-14, 1e-4, "1e-11", "bohr",
                   "Bisection/root tolerance on mass-conormal zero-flux surfaces in 3-body ions",
-                  "Ensures sub-picobohr precision on z_BCP and isotopic polarization shifts in HD+.")
+                  "Ensures sub-picobohr precision on z_BCP and isotopic polarization shifts in HD+."),
+
+    /* sym */
+    AIM_PARAM_FLT("sym.geom_tol", "--sym-geom-tol", "sym",
+                  AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
+                  1e-7, 1e-14, 1e-2, "1e-7", "bohr",
+                  "Geometric symmetry nuclear-position tolerance for O(3) and space-group detection",
+                  "Tighten to 1e-10 for pristine idealized coordinates or relax slightly only for noisily rounded Cartesian inputs."),
+    AIM_PARAM_FLT("sym.state_tol", "--sym-state-tol", "sym",
+                  AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
+                  1e-8, 1e-14, 1e-3, "1e-8", "dimensionless",
+                  "Quantum-state symmetry certification tolerance on Wigner-rotated orbitals, RDMs, jets, and fields",
+                  "Every symmetry operation must pass this exact quantum-state invariance check before projection is enabled.")
 };
 
 static int aim_param_tolower_ascii(int c)

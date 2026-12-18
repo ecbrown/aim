@@ -591,11 +591,42 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
     if (!bcp_a || !bcp_b || !bcp_idx || !pts_p || !pts_m || !combined) {
         status = AIM_ERR_NOMEM;
     }
+    aim_sym_group sc_grp;
+    aim_sym_orbits sc_bcp_orb;
+    memset(&sc_grp, 0, sizeof(sc_grp));
+    memset(&sc_bcp_orb, 0, sizeof(sc_bcp_orb));
+    int have_sc_sym = 0;
+    const int32_t sc_c1 = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
+        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+    if (!sc_c1 && eval_wfn && aim_sym_detect_wfn(ctx, eval_wfn, &sc_grp) == AIM_OK && sc_grp.n_ops > 1) {
+        have_sc_sym = 1;
+    }
+
     if (status == AIM_OK && (flags & (AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_IAS))) {
-        for (int32_t i = 0; i < n_cps; ++i) {
-            if (cps[i].type != AIM_CP_BOND) {
-                continue;
+        int32_t *bcp_ids = (int32_t *)malloc((size_t)(n_cps > 0 ? n_cps : 1) * sizeof(int32_t));
+        double *bcp_xyz = (double *)malloc((size_t)(n_cps > 0 ? n_cps : 1) * 3u * sizeof(double));
+        int32_t n_bcp = 0;
+        int have_bcp_orb = 0;
+        if (have_sc_sym && bcp_ids && bcp_xyz && n_cps > 1) {
+            for (int32_t i = 0; i < n_cps; ++i) {
+                if (cps[i].type == AIM_CP_BOND) {
+                    bcp_ids[n_bcp] = i;
+                    memcpy(bcp_xyz + 3 * n_bcp, cps[i].xyz, 3u * sizeof(double));
+                    ++n_bcp;
+                }
             }
+            if (n_bcp > 1 &&
+                aim_sym_build_orbits(&sc_grp, n_bcp, bcp_xyz, 1e-4, &sc_bcp_orb) == AIM_OK &&
+                sc_bcp_orb.n_orbits < n_bcp) {
+                have_bcp_orb = 1;
+            }
+        }
+        free(bcp_xyz);
+
+        for (int32_t bi_loop = 0; bi_loop < (have_bcp_orb ? n_bcp : n_cps); ++bi_loop) {
+            int32_t i = have_bcp_orb ? bcp_ids[bi_loop] : bi_loop;
+            if (cps[i].type != AIM_CP_BOND) continue;
+            if (have_bcp_orb && sc_bcp_orb.site_rep[bi_loop] != bi_loop) continue;
             int32_t ap = -1, am = -1;
             int32_t np = aim_trace_bond_path(eval_wfn, cps[i].xyz, 1, path_max_step, path_max_steps, pts_p, &ap);
             int32_t nm = aim_trace_bond_path(eval_wfn, cps[i].xyz, -1, path_max_step, path_max_steps, pts_m, &am);
@@ -631,7 +662,38 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
                 bcp_idx[n_bonds] = i;
                 ++n_bonds;
             }
+            if (have_bcp_orb) {
+                double *unfolded = (tot >= 2) ? (double *)malloc((size_t)tot * 3u * sizeof(double)) : NULL;
+                for (int32_t bj = 0; bj < n_bcp; ++bj) {
+                    if (bj == bi_loop || sc_bcp_orb.site_rep[bj] != bi_loop) continue;
+                    int32_t cp_j = bcp_ids[bj];
+                    const aim_sym_op *op = &sc_grp.ops[sc_bcp_orb.site_rep_op[bj]];
+                    int32_t am_j = (am >= 0 && op->atom_perm && am < sc_grp.n_atoms) ? op->atom_perm[am] : -1;
+                    int32_t ap_j = (ap >= 0 && op->atom_perm && ap < sc_grp.n_atoms) ? op->atom_perm[ap] : -1;
+                    if ((flags & AIM_SCENE_INCLUDE_BONDS) && tot >= 2 && unfolded) {
+                        for (int32_t k = 0; k < tot; ++k) {
+                            aim_sym_apply_point(op, sc_grp.com, combined + 3 * k, unfolded + 3 * k);
+                        }
+                        if (!aim_scene_append_line(out, AIM_SCENE_LINE_BOND_PATH, am_j, ap_j,
+                                                   cps[cp_j].rho, tot, unfolded)) {
+                            free(unfolded);
+                            status = AIM_ERR_NOMEM;
+                            break;
+                        }
+                    }
+                    if (am_j >= 0 && ap_j >= 0 && am_j != ap_j && n_bonds < max_pairs) {
+                        bcp_a[n_bonds] = am_j;
+                        bcp_b[n_bonds] = ap_j;
+                        bcp_idx[n_bonds] = cp_j;
+                        ++n_bonds;
+                    }
+                }
+                free(unfolded);
+                if (status != AIM_OK) break;
+            }
         }
+        free(bcp_ids);
+        aim_sym_orbits_free(&sc_bcp_orb);
     }
     free(pts_p);
     free(pts_m);
@@ -705,6 +767,49 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
         out->meshes = meshes;
         for (int32_t bi = 0; bi < n_bonds; ++bi) {
             int32_t n_m = out->n_meshes;
+            int reused_mesh = 0;
+            if (have_sc_sym && sc_grp.n_ops > 1) {
+                for (int32_t pm = 0; pm < n_m && !reused_mesh; ++pm) {
+                    int32_t pa = meshes[pm].atom_a, pb_at = meshes[pm].atom_b;
+                    int32_t op_found = -1;
+                    for (int32_t g = 0; g < sc_grp.n_ops; ++g) {
+                        const int32_t *ap = sc_grp.ops[g].atom_perm;
+                        if (!ap || pa < 0 || pb_at < 0 || pa >= sc_grp.n_atoms || pb_at >= sc_grp.n_atoms) continue;
+                        if ((ap[pa] == bcp_a[bi] && ap[pb_at] == bcp_b[bi]) ||
+                            (ap[pa] == bcp_b[bi] && ap[pb_at] == bcp_a[bi])) {
+                            op_found = g;
+                            break;
+                        }
+                    }
+                    if (op_found >= 0) {
+                        const aim_sym_op *op = &sc_grp.ops[op_found];
+                        int32_t nv = meshes[pm].n_verts, ntr = meshes[pm].n_tris;
+                        double *verts = (double *)malloc((size_t)nv * 3u * sizeof(double));
+                        int32_t *tris = (int32_t *)malloc((size_t)ntr * 3u * sizeof(int32_t));
+                        if (!verts || !tris) {
+                            free(verts); free(tris);
+                            status = AIM_ERR_NOMEM;
+                            goto finish_scene;
+                        }
+                        for (int32_t v = 0; v < nv; ++v) {
+                            aim_sym_apply_point(op, sc_grp.com, meshes[pm].verts_xyz + 3 * v, verts + 3 * v);
+                            aim_scene_expand_bounds(out, verts + 3 * v);
+                        }
+                        memcpy(tris, meshes[pm].tris_idx, (size_t)ntr * 3u * sizeof(int32_t));
+                        meshes[n_m].atom_a = bcp_a[bi];
+                        meshes[n_m].atom_b = bcp_b[bi];
+                        meshes[n_m].bcp_index = out->cps ? bcp_idx[bi] : -1;
+                        meshes[n_m].n_verts = nv;
+                        meshes[n_m].n_tris = ntr;
+                        meshes[n_m].verts_xyz = verts;
+                        meshes[n_m].tris_idx = tris;
+                        ++out->n_meshes;
+                        reused_mesh = 1;
+                    }
+                }
+            }
+            if (reused_mesh) continue;
+
             aim_ias_patch_geometry geom;
             memset(&geom, 0, sizeof(geom));
             double dx = out->atom_xyz[3 * bcp_a[bi] + 0] - out->atom_xyz[3 * bcp_b[bi] + 0];
@@ -808,6 +913,7 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
     }
 
 finish_scene:
+    aim_sym_group_free(&sc_grp);
     free(bcp_a);
     free(bcp_b);
     free(bcp_idx);

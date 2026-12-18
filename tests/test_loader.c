@@ -2275,6 +2275,17 @@ static void test_4c_iqa_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
           fabs(gatoms[0].N - atoms[0].N) < 1e-5,
           "guided 4c K2RDM IQA matches unguided (dE=%.3e)", fabs(gatoms[0].E_dcb - atoms[0].E_dcb));
 
+    /* Maximal 4c symmetry projection matches explicit C1 cleanly */
+    aim_4c_iqa_options sopts = {0, 0, AIM_SYM_MAXIMAL, NULL, NULL, &fopts};
+    aim_4c_atom_iqa satoms[2];
+    aim_4c_iqa_report srep;
+    CHECK(aim_wfx_4c_iqa(ctx, dk, &sopts, 2, satoms, NULL, &srep) == AIM_OK &&
+          fabs(satoms[0].N - atoms[0].N) < 1e-6 &&
+          fabs(satoms[1].N - atoms[1].N) < 1e-6 &&
+          fabs(satoms[0].E_dcb - atoms[0].E_dcb) < 1e-5 &&
+          fabs(satoms[1].E_dcb - atoms[1].E_dcb) < 1e-5,
+          "4c K2RDM AIM_SYM_MAXIMAL matches AIM_SYM_C1 parity");
+
     /* Corrupt-trace K2RDM block refuses pair density and IQA cleanly with AIM_XC_UNAVAILABLE */
     gam[0] = 2.5;
     char *badk2 = make_k2rdm_fixture(hdr, gam, 0);

@@ -561,8 +561,78 @@ static aim_wfn *aim_gdf_build_autoaux(
         return NULL;
     }
 
+    int32_t *ctr_sh_start = (int32_t *)calloc((size_t)n_ctr, sizeof(int32_t));
+    int32_t *ctr_sh_count = (int32_t *)calloc((size_t)n_ctr, sizeof(int32_t));
+    if (!ctr_sh_start || !ctr_sh_count) {
+        free(ctr_sh_start); free(ctr_sh_count);
+        free(cand); free(diag); free(K); free(Lcol);
+        free(ctrs); free(sh_ctr); free(sh_l); free(sh_np); free(sh_exp); free(sh_coef);
+        free(all_Z); free(all_xyz);
+        if (status_out) *status_out = AIM_ERR_NOMEM;
+        return NULL;
+    }
+    aim_sym_group sym_grp;
+    aim_sym_orbits sym_orb;
+    memset(&sym_grp, 0, sizeof(sym_grp));
+    memset(&sym_orb, 0, sizeof(sym_orb));
+    int have_sym = 0;
+    if (n_ctr > 1 &&
+        aim_sym_detect_atoms(all_Z, NULL, NULL, NULL, n_ctr, all_xyz, 1e-7, 1e-8, &sym_grp) == AIM_OK &&
+        sym_grp.n_ops > 1 &&
+        aim_sym_build_orbits(&sym_grp, n_ctr, all_xyz, 1e-7, &sym_orb) == AIM_OK &&
+        sym_orb.n_orbits < n_ctr) {
+        have_sym = 1;
+    }
+
     int32_t nao_est = 0;
     for (int32_t c = 0; c < n_ctr; ++c) {
+        ctr_sh_start[c] = n_sh;
+        if (have_sym && sym_orb.site_rep[c] != c) {
+            int32_t rep = sym_orb.site_rep[c];
+            int match_spec = (ctrs[c].has_prims == ctrs[rep].has_prims &&
+                              ctrs[c].l_max == ctrs[rep].l_max &&
+                              fabs(ctrs[c].alpha_min - ctrs[rep].alpha_min) <=
+                                  1e-12 * (1.0 + fabs(ctrs[rep].alpha_min)) &&
+                              fabs(ctrs[c].alpha_max - ctrs[rep].alpha_max) <=
+                                  1e-12 * (1.0 + fabs(ctrs[rep].alpha_max)));
+            if (match_spec && ctr_sh_count[rep] > 0) {
+                int32_t rep_start = ctr_sh_start[rep];
+                int32_t rep_cnt = ctr_sh_count[rep];
+                if (n_sh + rep_cnt > sh_cap) {
+                    int32_t new_cap = sh_cap * 2;
+                    while (new_cap < n_sh + rep_cnt) new_cap *= 2;
+                    int32_t *nc = (int32_t *)realloc(sh_ctr, (size_t)new_cap * sizeof(int32_t));
+                    int32_t *nl = (int32_t *)realloc(sh_l, (size_t)new_cap * sizeof(int32_t));
+                    int32_t *nn = (int32_t *)realloc(sh_np, (size_t)new_cap * sizeof(int32_t));
+                    double *ne = (double *)realloc(sh_exp, (size_t)new_cap * sizeof(double));
+                    double *nf = (double *)realloc(sh_coef, (size_t)new_cap * sizeof(double));
+                    if (!nc || !nl || !nn || !ne || !nf) {
+                        free(nc ? nc : sh_ctr); free(nl ? nl : sh_l); free(nn ? nn : sh_np);
+                        free(ne ? ne : sh_exp); free(nf ? nf : sh_coef);
+                        free(ctr_sh_start); free(ctr_sh_count);
+                        aim_sym_orbits_free(&sym_orb); aim_sym_group_free(&sym_grp);
+                        free(cand); free(diag); free(K); free(Lcol);
+                        free(ctrs); free(all_Z); free(all_xyz);
+                        if (status_out) *status_out = AIM_ERR_NOMEM;
+                        return NULL;
+                    }
+                    sh_ctr = nc; sh_l = nl; sh_np = nn; sh_exp = ne; sh_coef = nf;
+                    sh_cap = new_cap;
+                }
+                for (int32_t q = 0; q < rep_cnt; ++q) {
+                    int32_t src_i = rep_start + q;
+                    sh_ctr[n_sh] = c;
+                    sh_l[n_sh] = sh_l[src_i];
+                    sh_np[n_sh] = sh_np[src_i];
+                    sh_exp[n_sh] = sh_exp[src_i];
+                    sh_coef[n_sh] = sh_coef[src_i];
+                    nao_est += 2 * sh_l[n_sh] + 1;
+                    ++n_sh;
+                }
+                ctr_sh_count[c] = n_sh - ctr_sh_start[c];
+                continue;
+            }
+        }
         double amin = ctrs[c].has_prims ? ctrs[c].alpha_min : 0.2;
         double amax = ctrs[c].has_prims ? ctrs[c].alpha_max : 2.0;
         if (amin < 1e-6) amin = 1e-6;
@@ -634,6 +704,8 @@ static aim_wfn *aim_gdf_build_autoaux(
                     if (!nc || !nl || !nn || !ne || !nf) {
                         free(nc ? nc : sh_ctr); free(nl ? nl : sh_l); free(nn ? nn : sh_np);
                         free(ne ? ne : sh_exp); free(nf ? nf : sh_coef);
+                        free(ctr_sh_start); free(ctr_sh_count);
+                        aim_sym_orbits_free(&sym_orb); aim_sym_group_free(&sym_grp);
                         free(cand); free(diag); free(K); free(Lcol);
                         free(ctrs); free(all_Z); free(all_xyz);
                         if (status_out) *status_out = AIM_ERR_NOMEM;
@@ -651,7 +723,10 @@ static aim_wfn *aim_gdf_build_autoaux(
                 ++n_kept;
             }
         }
+        ctr_sh_count[c] = n_sh - ctr_sh_start[c];
     }
+    free(ctr_sh_start); free(ctr_sh_count);
+    aim_sym_orbits_free(&sym_orb); aim_sym_group_free(&sym_grp);
     free(cand); free(diag); free(K); free(Lcol);
 
     if (nao_est <= 0 || nao_est > AIM_MAX_SQUARE) {

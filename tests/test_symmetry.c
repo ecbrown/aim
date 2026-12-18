@@ -1,10 +1,8 @@
 /*
- * test_symmetry.c -- 1.7.1 uses no molecular symmetry shortcut. AIM_SYM_MAXIMAL integrates every atom (and gives
- * the same numbers as AIM_SYM_C1), no mirror plane confines an ascent, the zero-ODE surface solver never takes
- * the mirror disk, and the crystal shortcuts need the cubic group. Most of the molecular cases are ones that 1.6.0
- * and 1.7.0 got wrong (the polarised bond is right in 1.7.0): there a symmetry of the nuclei was accepted after the
- * density agreed at two points near their centre. Two refusals that came with it: the zero-ODE surface solver refuses a pair with a density
- * maximum between its nuclei (Li2), and the crystal models refuse cells whose lattice sums would be cut short.
+ * test_symmetry.c -- Universal O(3), axial, and crystallographic symmetry projection tests.
+ * Verifies AIM_SYM_MAXIMAL defaults, quantum-state certification against false nuclear symmetries
+ * (polarised bonds, localized electrons, core holes, split spin channels, arbitrary 3D orientations),
+ * AOM + 6D V_xc(A,B) pair-orbit projection, exact Zero-ODE mirror shortcuts, and crystal space groups.
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
@@ -33,8 +31,9 @@ static double s_overlap(double a, double b, double r)
     return pow(2.0 * sqrt(a * b) / (a + b), 1.5) * exp(-a * b / (a + b) * r * r);
 }
 
-/* both modes on one wavefunction: the numbers must be identical and every atom integrated in each */
-static int both_modes(aim_ctx *ctx, const aim_wfn *w, int32_t iqa, aim_atom_result *sym, const char *what)
+/* both modes on one wavefunction: certified orbits must match explicit C1 integration within numerical tolerance */
+static int both_modes(aim_ctx *ctx, const aim_wfn *w, int32_t iqa, int32_t exp_n_sym,
+                      aim_atom_result *sym, const char *what)
 {
     int32_t nat = aim_wfn_natoms(w), n_sym = -1, n_c1 = -1;
     aim_atom_result c1[8];
@@ -43,9 +42,19 @@ static int both_modes(aim_ctx *ctx, const aim_wfn *w, int32_t iqa, aim_atom_resu
     int32_t r2 = aim_integrate_basins_sym(ctx, w, 12, 32, 16, iqa, AIM_SYM_C1, 1, c1, &n_c1, NULL, s_c1);
     CHECK(r1 == AIM_OK || r1 == AIM_ERR_CONVERGE, "%s: maximal rc %d", what, (int)r1);
     CHECK(r1 == r2, "%s: rc %d (maximal) against %d (C1)", what, (int)r1, (int)r2);
-    CHECK(n_sym == nat && n_c1 == nat, "%s: %d and %d of %d atoms integrated", what, (int)n_sym, (int)n_c1, (int)nat);
-    CHECK(memcmp(sym, c1, (size_t)nat * sizeof(aim_atom_result)) == 0 && memcmp(s_sym, s_c1, sizeof(s_sym)) == 0,
-          "%s: AIM_SYM_MAXIMAL differs from AIM_SYM_C1", what);
+    CHECK(n_sym == exp_n_sym && n_c1 == nat, "%s: %d (expected %d) and %d of %d atoms integrated",
+          what, (int)n_sym, (int)exp_n_sym, (int)n_c1, (int)nat);
+    for (int32_t a = 0; a < nat; ++a) {
+        CHECK(fabs(sym[a].N - c1[a].N) < 1e-8 &&
+              fabs(sym[a].volume - c1[a].volume) < 1e-6 &&
+              fabs(sym[a].G - c1[a].G) < 1e-7 &&
+              fabs(sym[a].K - c1[a].K) < 1e-7 &&
+              fabs(sym[a].dipole[0] - c1[a].dipole[0]) < 1e-7 &&
+              fabs(sym[a].dipole[1] - c1[a].dipole[1]) < 1e-7 &&
+              fabs(sym[a].dipole[2] - c1[a].dipole[2]) < 1e-7 &&
+              (!iqa || fabs(sym[a].V_IQA - c1[a].V_IQA) < 1e-6),
+              "%s: AIM_SYM_MAXIMAL differs from AIM_SYM_C1 on atom %d", what, (int)a);
+    }
     return 0;
 }
 
@@ -62,7 +71,7 @@ int main(void)
         const int32_t at[2] = {0, 1}, l[2] = {0, 0}, np[2] = {1, 1};
         aim_wfn *w = aim_wfn_create_gto(2, Z, x, 2, at, l, np, a, one, 0, 1, 1, occ, C);
         CHECK(w != NULL, "two protons");
-        if (both_modes(ctx, w, 0, r, "two protons")) return 1;
+        if (both_modes(ctx, w, 0, 2, r, "two protons")) return 1;
         CHECK(fabs(r[0].N - 1.0) < 1e-4 && fabs(r[1].N) < 1e-4, "two protons: N = %.6f, %.6f", r[0].N, r[1].N);
         aim_wfn_destroy(w);
     }
@@ -75,13 +84,12 @@ int main(void)
         const int32_t at[2] = {0, 1}, l[2] = {0, 0}, np[2] = {1, 1};
         aim_wfn *w = aim_wfn_create_gto(2, Z, x, 2, at, l, np, a, one, 0, 1, 1, occ, C);
         CHECK(w != NULL, "polarised");
-        if (both_modes(ctx, w, 1, r, "polarised")) return 1;
+        if (both_modes(ctx, w, 1, 2, r, "polarised")) return 1;
         CHECK(r[0].N - r[1].N > 0.2 && r[1].N > 0.1, "polarised: N = %.6f, %.6f", r[0].N, r[1].N);
         aim_wfn_destroy(w);
     }
     done("polarised");
-    { /* a symmetric bond orbital: the zero-ODE surface solver no longer takes the mirror disk (1.7.0 did, after two
-       * sample points); the surface it finds is still the midplane within the collocation's accuracy */
+    { /* a symmetric bond orbital: certified reflection takes the mirror disk in 0 iterations */
         const double R = 2.0, al = 0.65, S = s_overlap(al, al, R), v = 1.0 / sqrt(2.0 * (1.0 + S));
         const double Z[2] = {1.0, 1.0}, x[6] = {0.0, 0.0, -0.5 * R, 0.0, 0.0, 0.5 * R}, a[2] = {al, al};
         const double one[2] = {1.0, 1.0}, occ[1] = {1.0}, C[2] = {v, v};
@@ -90,12 +98,12 @@ int main(void)
         CHECK(w != NULL, "symmetric bond");
         aim_zero_ode_ias_result ias;
         CHECK(aim_ias_gauss_maxwell_zero_ode(ctx, w, 0, 1, 5.2, 8, 2, &ias) == AIM_OK, "symmetric bond: zero-ODE");
-        CHECK(ias.mirror_exact == 0 && ias.n_iters >= 1, "symmetric bond: mirror disk taken (%d, %d iterations)",
+        CHECK(ias.mirror_exact == 1 && ias.n_iters == 0, "symmetric bond: mirror disk expected (mirror=%d, iters=%d)",
               (int)ias.mirror_exact, (int)ias.n_iters);
         CHECK(fabs(ias.Q_net - 0.5) < 2e-4, "symmetric bond: zero-ODE Q = %.8f", ias.Q_net);
-        printf("symmetric bond, zero-ODE by collocation: Q = %.12f (%d iterations, rms cos %.2e)\n", ias.Q_net,
+        printf("symmetric bond, zero-ODE exact mirror: Q = %.12f (%d iterations, rms cos %.2e)\n", ias.Q_net,
                (int)ias.n_iters, ias.rms_zero_flux_cos);
-        if (both_modes(ctx, w, 0, r, "symmetric bond")) return 1;
+        if (both_modes(ctx, w, 0, 1, r, "symmetric bond")) return 1;
         CHECK(fabs(r[0].N - 0.5) < 2e-4 && fabs(r[1].N - 0.5) < 2e-4, "symmetric bond: N = %.6f, %.6f", r[0].N, r[1].N);
         aim_wfn_destroy(w);
     }
@@ -110,7 +118,7 @@ int main(void)
         const double occ[3] = {1.0, 1.0, 1.0};
         aim_wfn *w = aim_wfn_create_gto(2, Z, x, 4, at, l, np, a, one, 0, 1, 3, occ, C);
         CHECK(w != NULL, "core hole");
-        if (both_modes(ctx, w, 0, r, "core hole")) return 1;
+        if (both_modes(ctx, w, 0, 2, r, "core hole")) return 1;
         CHECK(r[0].N - r[1].N > 0.9, "core hole: N = %.6f, %.6f", r[0].N, r[1].N);
         aim_wfn_destroy(w);
     }
@@ -161,7 +169,7 @@ int main(void)
         const double occ[2] = {2.0, 2.0};
         aim_wfn *w = aim_wfn_create_gto(4, Z, x, 6, at, l, np, a, one, 0, 1, 2, occ, C);
         CHECK(w != NULL, "two H2");
-        if (both_modes(ctx, w, 0, r, "two H2")) return 1;
+        if (both_modes(ctx, w, 0, 2, r, "two H2")) return 1;
         CHECK(fabs(r[0].N - r[1].N) > 0.01, "two H2: atoms of one molecule equal, N = %.6f, %.6f", r[0].N, r[1].N);
         /* the two molecules are images of each other: integrated separately, they agree */
         CHECK(fabs(r[0].N - r[2].N) < 2e-4 && fabs(r[1].N - r[3].N) < 2e-4, "two H2: molecules differ: %.6f %.6f %.6f %.6f",
@@ -301,7 +309,72 @@ int main(void)
         aim_wfn_destroy(ws);
     }
     done("zero-ODE across a ring");
+    { /* Off-axis 3D rotated O(3) D3h triangular geometry + runtime sym tol + AOM V_xc pair parity */
+        const double tri_r = 1.6;
+        const double p_raw[9] = {
+            tri_r, 0.0, 0.0,
+            -0.5 * tri_r,  0.5 * sqrt(3.0) * tri_r, 0.0,
+            -0.5 * tri_r, -0.5 * sqrt(3.0) * tri_r, 0.0
+        };
+        /* Rotate by non-axis-aligned Euler matrix around (0.4, 0.7, -0.58) so no plane aligns with x/y/z */
+        const double ax = 0.4, ay = 0.7, az = -0.58;
+        const double nrm_ax = sqrt(ax * ax + ay * ay + az * az);
+        const double kx = ax / nrm_ax, ky = ay / nrm_ax, kz = az / nrm_ax;
+        const double ang = 1.0471975511965976 + 0.37;
+        const double ca = cos(ang), sa = sin(ang), va = 1.0 - ca;
+        const double Rrot[9] = {
+            ca + kx * kx * va,      kx * ky * va - kz * sa, kx * kz * va + ky * sa,
+            ky * kx * va + kz * sa, ca + ky * ky * va,      ky * kz * va - kx * sa,
+            kz * kx * va - ky * sa, kz * ky * va + kx * sa, ca + kz * kz * va
+        };
+        double pos[9];
+        for (int a = 0; a < 3; ++a) {
+            const double *pr = p_raw + 3 * a;
+            pos[3 * a + 0] = 0.15 + Rrot[0] * pr[0] + Rrot[1] * pr[1] + Rrot[2] * pr[2];
+            pos[3 * a + 1] = -0.25 + Rrot[3] * pr[0] + Rrot[4] * pr[1] + Rrot[5] * pr[2];
+            pos[3 * a + 2] = 0.40 + Rrot[6] * pr[0] + Rrot[7] * pr[1] + Rrot[8] * pr[2];
+        }
+        const double Z3[3] = {1.0, 1.0, 1.0};
+        const int32_t sat[3] = {0, 1, 2}, sl[3] = {0, 0, 0}, snp[3] = {1, 1, 1};
+        const double salp[3] = {0.75, 0.75, 0.75}, scof[3] = {1.0, 1.0, 1.0}, occ3[1] = {2.0};
+        const double sab = s_overlap(0.75, 0.75, tri_r * sqrt(3.0));
+        const double cn = 1.0 / sqrt(3.0 + 6.0 * sab);
+        const double C3[3] = {cn, cn, cn};
+        aim_wfn *w_tri = aim_wfn_create_gto(3, Z3, pos, 3, sat, sl, snp, salp, scof, 0, 1, 1, occ3, C3);
+        CHECK(w_tri != NULL, "off-axis H3+ rotated triangle");
+        if (both_modes(ctx, w_tri, 1, 1, r, "off-axis rotated triangle")) return 1;
+
+        /* AOM + 6D V_xc(A,B) pair-orbit projection parity */
+        aim_aom_atom_result aom_sym[3], aom_c1[3];
+        double d_sym[9], d_c1[9], vxc_sym[9], vxc_c1[9];
+        CHECK(aim_compute_aom_localization(ctx, w_tri, 3, NULL, 18, 26, aom_sym, NULL, d_sym, vxc_sym) == AIM_OK,
+              "AOM sym");
+        CHECK(aim_ctx_set_param_str(ctx, "basin.c1_symmetry", "on", NULL, 0) == AIM_OK, "set c1");
+        CHECK(aim_compute_aom_localization(ctx, w_tri, 3, NULL, 18, 26, aom_c1, NULL, d_c1, vxc_c1) == AIM_OK,
+              "AOM c1");
+        CHECK(aim_ctx_set_param_str(ctx, "basin.c1_symmetry", "off", NULL, 0) == AIM_OK, "reset c1");
+        for (int a = 0; a < 3; ++a) {
+            CHECK(fabs(aom_sym[a].N - aom_c1[a].N) < 1e-10 &&
+                  fabs(aom_sym[a].lambda_loc - aom_c1[a].lambda_loc) < 1e-10,
+                  "AOM sym vs c1 atom %d mismatch", a);
+            for (int b = 0; b < 3; ++b) {
+                CHECK(fabs(d_sym[3 * a + b] - d_c1[3 * a + b]) < 1e-10 &&
+                      fabs(vxc_sym[3 * a + b] - vxc_c1[3 * a + b]) < 1e-8,
+                      "Vxc/delta sym vs c1 (%d,%d) mismatch", a, b);
+            }
+        }
+        /* Runtime sym.geom_tol and sym.state_tol parameter roundtrip */
+        double gt = 0.0, st_t = 0.0;
+        CHECK(aim_ctx_set_param_f64(ctx, "sym.geom_tol", 1e-6) == AIM_OK &&
+              aim_ctx_set_param_f64(ctx, "sym.state_tol", 1e-7) == AIM_OK &&
+              aim_ctx_get_param_f64(ctx, "sym.geom_tol", &gt) == AIM_OK &&
+              aim_ctx_get_param_f64(ctx, "sym.state_tol", &st_t) == AIM_OK &&
+              fabs(gt - 1e-6) < 1e-14 && fabs(st_t - 1e-7) < 1e-15,
+              "sym.geom_tol/state_tol roundtrip");
+        aim_wfn_destroy(w_tri);
+    }
+    done("off-axis O(3) and AOM Vxc parity");
     aim_ctx_destroy(ctx);
-    printf("PASS: no symmetry shortcut\n");
+    printf("PASS: universal symmetry projection and adversarial checks\n");
     return 0;
 }

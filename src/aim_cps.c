@@ -334,6 +334,70 @@ static int32_t aim_cps_source_failure(aim_cp_search_report *rep, int32_t code)
     return (code < 0) ? code : AIM_ERR_ARG;
 }
 
+static int aim_cps_seed_in_domain(const aim_sym_group *grp, const double x[3], double margin)
+{
+    if (!grp || grp->n_ops <= 1) return 1;
+    static const double v0_raw[3] = {0.4139, 0.7281, 0.5463};
+    double vn = sqrt(v0_raw[0] * v0_raw[0] + v0_raw[1] * v0_raw[1] + v0_raw[2] * v0_raw[2]);
+    double v0[3] = {v0_raw[0] / vn, v0_raw[1] / vn, v0_raw[2] / vn};
+    double dx[3] = {x[0] - grp->com[0], x[1] - grp->com[1], x[2] - grp->com[2]};
+    double s0 = dx[0] * v0[0] + dx[1] * v0[1] + dx[2] * v0[2];
+    for (int32_t g = 1; g < grp->n_ops; ++g) {
+        double dimg[3];
+        aim_sym_apply_vec(&grp->ops[g], dx, dimg);
+        double sg = dimg[0] * v0[0] + dimg[1] * v0[1] + dimg[2] * v0[2];
+        if (sg > s0 + margin) return 0;
+    }
+    return 1;
+}
+
+static int32_t aim_cps_unfold_sym_orbits(
+    const aim_sym_group *grp, const double lo[3], const double hi[3], double merge_dist,
+    int32_t start_idx, aim_cps_list *list)
+{
+    if (!grp || grp->n_ops <= 1 || !list || start_idx >= list->n) return AIM_OK;
+    double merge_d = (merge_dist > 0.0) ? merge_dist : AIM_CPS_MERGE_DIST;
+    double merge_d2 = merge_d * merge_d;
+    int32_t orig_end = list->n;
+    for (int32_t j = start_idx; j < orig_end; ++j) {
+        double snapped[3];
+        aim_sym_project_point_to_group(grp, list->cp[j].xyz, snapped);
+        double ds2 = (snapped[0] - list->cp[j].xyz[0]) * (snapped[0] - list->cp[j].xyz[0]) +
+                     (snapped[1] - list->cp[j].xyz[1]) * (snapped[1] - list->cp[j].xyz[1]) +
+                     (snapped[2] - list->cp[j].xyz[2]) * (snapped[2] - list->cp[j].xyz[2]);
+        if (ds2 <= merge_d2) memcpy(list->cp[j].xyz, snapped, sizeof(snapped));
+    }
+    for (int32_t j = start_idx; j < orig_end; ++j) {
+        aim_cp base_cp = list->cp[j];
+        for (int32_t g = 1; g < grp->n_ops; ++g) {
+            double img[3];
+            aim_sym_apply_point(&grp->ops[g], grp->com, base_cp.xyz, img);
+            if (img[0] < lo[0] || img[0] > hi[0] ||
+                img[1] < lo[1] || img[1] > hi[1] ||
+                img[2] < lo[2] || img[2] > hi[2]) continue;
+            int dup = 0;
+            for (int32_t q = 0; q < list->n; ++q) {
+                double dx = img[0] - list->cp[q].xyz[0];
+                double dy = img[1] - list->cp[q].xyz[1];
+                double dz = img[2] - list->cp[q].xyz[2];
+                if (dx * dx + dy * dy + dz * dz < merge_d2) { dup = 1; break; }
+            }
+            if (dup) continue;
+            if (list->n == list->cap) {
+                int32_t ncap = list->cap ? 2 * list->cap : 64;
+                aim_cp *p = (aim_cp *)realloc(list->cp, (size_t)ncap * sizeof(aim_cp));
+                if (!p) return AIM_ERR_NOMEM;
+                list->cp = p;
+                list->cap = ncap;
+            }
+            aim_cp new_cp = base_cp;
+            memcpy(new_cp.xyz, img, sizeof(img));
+            list->cp[list->n++] = new_cp;
+        }
+    }
+    return AIM_OK;
+}
+
 /* Largest density on a mesh over the six faces of the box. The main thread walks the mesh in a fixed order, one point after
  * another, so the count of the points that the screen refused needs no reduction. */
 static int32_t aim_cps_box_faces(const aim_density_source *src, const double lo[3], const double hi[3],
@@ -1114,8 +1178,14 @@ int32_t aim_cps_search_ext(
         jb.hi[i] = rep.box_hi[i] = hi + margin;
     }
 
+    const int32_t c1_sym = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
+        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+    aim_sym_group sym_grp;
+    memset(&sym_grp, 0, sizeof(sym_grp));
+    if (!c1_sym) (void)aim_sym_detect_source(ctx, src, &sym_grp);
+
     double *scratch = aim_cps_scratch(src);
-    if (!scratch) return AIM_ERR_NOMEM;
+    if (!scratch) { aim_sym_group_free(&sym_grp); return AIM_ERR_NOMEM; }
     aim_cps_list list = {NULL, 0, 0};
     aim_cps_seeds s = {NULL, 0, 0, 0};
     aim_cps_geometry_seeds(src, &s);
@@ -1123,6 +1193,9 @@ int32_t aim_cps_search_ext(
     jb.n_exempt = (aim_int)src->n_centers + (aim_int)src->n_extra_seeds;
     aim_report_progress(ctx, "topology", 0.02, 0, max_rounds + 1, "seeding initial geometry");
     int32_t rc = aim_cps_run(ctx, &jb, &s, &list, scratch, &rep);
+    if (rc == AIM_OK && sym_grp.n_ops > 1) {
+        rc = aim_cps_unfold_sym_orbits(&sym_grp, jb.lo, jb.hi, jb.merge_dist, 0, &list);
+    }
     jb.n_exempt = 0;
 
     int32_t first_new = 0, quiet = 0, n_deg = 0, n_failed = 0, counts[4];
@@ -1131,6 +1204,7 @@ int32_t aim_cps_search_ext(
                         ? max_rounds - AIM_CPS_QUIET_ROUNDS : AIM_CPS_MIN_ROUNDS;
     aim_int h_index = 1;
     aim_int batch = 1000 * (aim_int)((src->n_centers + 3) / 4);
+    double seed_margin = 0.05 * fmax(1.0, jb.hi[0] - jb.lo[0]);
     for (int32_t round = 1; rc == AIM_OK && round <= max_rounds; ++round) {
         s.n = 0;
         rc = aim_cps_graph_seeds(src, &list, first_new, scratch, &s);
@@ -1139,14 +1213,21 @@ int32_t aim_cps_search_ext(
             break;
         }
         for (aim_int k = 0; k < batch; ++k, ++h_index) {
-            aim_cps_push(&s, jb.lo[0] + (jb.hi[0] - jb.lo[0]) * aim_cps_halton(h_index, 2),
-                           jb.lo[1] + (jb.hi[1] - jb.lo[1]) * aim_cps_halton(h_index, 3),
-                           jb.lo[2] + (jb.hi[2] - jb.lo[2]) * aim_cps_halton(h_index, 5));
+            double hx = jb.lo[0] + (jb.hi[0] - jb.lo[0]) * aim_cps_halton(h_index, 2);
+            double hy = jb.lo[1] + (jb.hi[1] - jb.lo[1]) * aim_cps_halton(h_index, 3);
+            double hz = jb.lo[2] + (jb.hi[2] - jb.lo[2]) * aim_cps_halton(h_index, 5);
+            double hp[3] = {hx, hy, hz};
+            if (sym_grp.n_ops > 1 && !aim_cps_seed_in_domain(&sym_grp, hp, seed_margin)) continue;
+            aim_cps_push(&s, hx, hy, hz);
         }
         batch *= 2;
         first_new = list.n;
         rc = aim_cps_run(ctx, &jb, &s, &list, scratch, &rep);
         if (rc != AIM_OK) break;
+        if (sym_grp.n_ops > 1) {
+            rc = aim_cps_unfold_sym_orbits(&sym_grp, jb.lo, jb.hi, jb.merge_dist, first_new, &list);
+            if (rc != AIM_OK) break;
+        }
         rep.rounds = round;
         aim_cps_count(&list, counts, &n_deg, &n_failed);
         if (ctx && ctx->progress_fn) {
@@ -1158,10 +1239,15 @@ int32_t aim_cps_search_ext(
         }
         if (round == frame_round && n_deg == 0 &&
             (list.n > first_new || counts[0] - counts[1] + counts[2] - counts[3] != 1)) {
+            int32_t pre_frame = list.n;
             s.n = 0;
             aim_cps_frame_seeds(&jb, &list, &s);
             rc = aim_cps_run(ctx, &jb, &s, &list, scratch, &rep);
             if (rc != AIM_OK) break;
+            if (sym_grp.n_ops > 1) {
+                rc = aim_cps_unfold_sym_orbits(&sym_grp, jb.lo, jb.hi, jb.merge_dist, pre_frame, &list);
+                if (rc != AIM_OK) break;
+            }
             aim_cps_count(&list, counts, &n_deg, &n_failed);
         }
         rep.n_new_last_round = 0;
@@ -1176,6 +1262,7 @@ int32_t aim_cps_search_ext(
         }
         if (ext && ext->stop_on_sum && round >= AIM_CPS_MIN_ROUNDS && counts[0] - counts[1] + counts[2] - counts[3] != 1) break;
     }
+    aim_sym_group_free(&sym_grp);
     if (rc == AIM_OK) {
         aim_report_progress(ctx, "topology", 0.85, max_rounds, max_rounds + 1, "checking box faces");
         rc = aim_cps_box_faces(src, jb.lo, jb.hi, scratch, &rep.box_face_rho_max, ext);

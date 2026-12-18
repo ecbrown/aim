@@ -2042,7 +2042,9 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
                          : (AIM_4C_IQA_COULOMB | AIM_4C_IQA_GAUNT | AIM_4C_IQA_BREIT | AIM_4C_IQA_AOM);
     int32_t horizon_mode = options ? options->horizon_mode : 0;
     if (horizon_mode != 0 && horizon_mode != AIM_HORIZON_SHARP) return AIM_ERR_UNSUPPORTED;
-    int32_t sym_mode = options ? options->sym_mode : AIM_SYM_C1;
+    const int32_t c1_param = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
+        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+    int32_t sym_mode = c1_param ? AIM_SYM_C1 : (options ? options->sym_mode : AIM_SYM_MAXIMAL);
     if (sym_mode != AIM_SYM_C1 && sym_mode != AIM_SYM_MAXIMAL) return AIM_ERR_ARG;
 
     if (density->rdm_trace <= 1e-14) {
@@ -2518,8 +2520,8 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
     col.buckets = (aim_4c_iqa_bucket *)calloc((size_t)n_threads, sizeof(aim_4c_iqa_bucket));
     if (!col.buckets) { free(basins); status = AIM_ERR_NOMEM; goto cleanup_ctx; }
 
-    int32_t bk_status = aim_integrate_density_basins_flow_sampled(
-        use_ctx, &src, cp_opt_use, flow_opt_use,
+    int32_t bk_status = aim_integrate_density_basins_flow_sampled_sym(
+        use_ctx, &src, cp_opt_use, flow_opt_use, sym_mode,
         max_basins, basins, &bk_rep, aim_4c_iqa_sample_sink, &col);
     if (bk_status != AIM_OK && bk_status != AIM_ERR_CONVERGE) {
         for (int32_t t = 0; t < n_threads; ++t) {
@@ -2654,29 +2656,65 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
         }
     }
 
+    aim_sym_group grp4;
+    aim_sym_orbits orb4;
+    memset(&grp4, 0, sizeof(grp4));
+    memset(&orb4, 0, sizeof(orb4));
+    int have_orb4 = 0;
+    if (sym_mode == AIM_SYM_MAXIMAL && n_basins > 1) {
+        double *b_ctr = (double *)calloc((size_t)n_basins * 3u, sizeof(double));
+        if (b_ctr && aim_sym_detect_4c(use_ctx, density, &grp4) == AIM_OK && grp4.n_ops > 1) {
+            for (int32_t b = 0; b < n_basins; ++b) memcpy(b_ctr + 3 * b, basins[b].attractor_xyz, 3u * sizeof(double));
+            if (aim_sym_build_orbits(&grp4, n_basins, b_ctr, 5e-5, &orb4) == AIM_OK && orb4.n_orbits < n_basins) {
+                int valid_o = 1;
+                for (int32_t b = 0; b < n_basins && valid_o; ++b) {
+                    int32_t rep = orb4.site_rep[b];
+                    if (rep == b) continue;
+                    int32_t r_at = basins[rep].atom_index, b_at = basins[b].atom_index;
+                    if ((r_at < 0) != (b_at < 0)) { valid_o = 0; break; }
+                    if (r_at >= 0) {
+                        const aim_sym_op *op = &grp4.ops[orb4.site_rep_op[b]];
+                        if (!op->atom_perm || r_at >= grp4.n_atoms || op->atom_perm[r_at] != b_at) valid_o = 0;
+                    }
+                }
+                if (valid_o) have_orb4 = 1;
+            }
+        }
+        free(b_ctr);
+    }
+
     for (int32_t b = 0; b < n_basins; ++b) {
+        int32_t rep_b = have_orb4 ? orb4.site_rep[b] : b;
+        int is_rep = (rep_b == b);
         memset(thread_acc, 0, (size_t)n_threads * sizeof(aim_4c_atom_iqa));
         if (thread_aom_re) {
             memset(thread_aom_re, 0, (size_t)n_threads * aom_mat_len * sizeof(double));
             memset(thread_aom_im, 0, (size_t)n_threads * aom_mat_len * sizeof(double));
         }
-        aim_4c_iqa_worker_ctx wctx;
-        wctx.eng = &eng;
-        wctx.target_basin = b;
-        wctx.target_atom = basins[b].atom_index;
-        wctx.n_pts = (aim_int)b_counts[b];
-        wctx.xyz = b_xyz[b];
-        wctx.wts = b_wts[b];
-        wctx.q_override = NULL;
-        wctx.rho1_out = b_rho ? b_rho[b] : NULL;
-        wctx.pass_mode = b_rho ? 1 : 0;
-        wctx.pop_tol = outer_pop_tol;
-        wctx.n_threads = n_threads;
-        wctx.thread_acc = thread_acc;
-        wctx.thread_aom_re = thread_aom_re;
-        wctx.thread_aom_im = thread_aom_im;
-
-        if (b_counts[b] > 0) aim_parallel_for(use_ctx, (aim_int)b_counts[b], aim_4c_iqa_worker, &wctx);
+        if (b_counts[b] > 0 && (is_rep || b_rho != NULL || eng.need_aom)) {
+            aim_4c_iqa_engine eng_local = eng;
+            if (!is_rep && !b_rho) {
+                eng_local.need_coul = 0;
+                eng_local.need_gaunt = 0;
+                eng_local.need_breit = 0;
+            }
+            aim_4c_iqa_worker_ctx wctx;
+            wctx.eng = (!is_rep && !b_rho) ? &eng_local : &eng;
+            wctx.target_basin = b;
+            wctx.target_atom = basins[b].atom_index;
+            wctx.n_pts = (aim_int)b_counts[b];
+            wctx.xyz = b_xyz[b];
+            wctx.wts = b_wts[b];
+            wctx.q_override = NULL;
+            wctx.rho1_out = b_rho ? b_rho[b] : NULL;
+            wctx.pass_mode = b_rho ? 1 : 0;
+            wctx.pop_tol = outer_pop_tol;
+            wctx.n_threads = n_threads;
+            wctx.thread_acc = thread_acc;
+            wctx.thread_aom_re = thread_aom_re;
+            wctx.thread_aom_im = thread_aom_im;
+            aim_parallel_for(use_ctx, (aim_int)b_counts[b], aim_4c_iqa_worker, &wctx);
+        }
 
         aim_4c_atom_iqa *bi = &basin_iqa[b];
         int32_t real_a = basins[b].atom_index;
@@ -2694,16 +2732,34 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
         memcpy(bi->dipole, basins[b].dipole, 3 * sizeof(double));
         bi->volume = NAN;
         bi->T_dirac = basins[b].G;
-        for (int32_t t = 0; t < n_threads; ++t) {
-            bi->V_ne_self  += thread_acc[t].V_ne_self;
-            bi->V_ne_other += thread_acc[t].V_ne_other;
-            if (!b_rho) {
-                bi->V_ee_coulomb_hartree      += thread_acc[t].V_ee_coulomb_hartree;
-                bi->V_ee_coulomb_xc           += thread_acc[t].V_ee_coulomb_xc;
-                bi->V_ee_gaunt_hartree        += thread_acc[t].V_ee_gaunt_hartree;
-                bi->V_ee_gaunt_xc             += thread_acc[t].V_ee_gaunt_xc;
-                bi->V_ee_breit_retard_hartree += thread_acc[t].V_ee_breit_retard_hartree;
-                bi->V_ee_breit_retard_xc      += thread_acc[t].V_ee_breit_retard_xc;
+        if (is_rep) {
+            for (int32_t t = 0; t < n_threads; ++t) {
+                bi->V_ne_self  += thread_acc[t].V_ne_self;
+                bi->V_ne_other += thread_acc[t].V_ne_other;
+                if (!b_rho) {
+                    bi->V_ee_coulomb_hartree      += thread_acc[t].V_ee_coulomb_hartree;
+                    bi->V_ee_coulomb_xc           += thread_acc[t].V_ee_coulomb_xc;
+                    bi->V_ee_gaunt_hartree        += thread_acc[t].V_ee_gaunt_hartree;
+                    bi->V_ee_gaunt_xc             += thread_acc[t].V_ee_gaunt_xc;
+                    bi->V_ee_breit_retard_hartree += thread_acc[t].V_ee_breit_retard_hartree;
+                    bi->V_ee_breit_retard_xc      += thread_acc[t].V_ee_breit_retard_xc;
+                }
+            }
+        } else {
+            if (b_rho) {
+                for (int32_t t = 0; t < n_threads; ++t) {
+                    bi->V_ne_self  += thread_acc[t].V_ne_self;
+                    bi->V_ne_other += thread_acc[t].V_ne_other;
+                }
+            } else {
+                bi->V_ne_self  = basin_iqa[rep_b].V_ne_self;
+                bi->V_ne_other = basin_iqa[rep_b].V_ne_other;
+                bi->V_ee_coulomb_hartree      = basin_iqa[rep_b].V_ee_coulomb_hartree;
+                bi->V_ee_coulomb_xc           = basin_iqa[rep_b].V_ee_coulomb_xc;
+                bi->V_ee_gaunt_hartree        = basin_iqa[rep_b].V_ee_gaunt_hartree;
+                bi->V_ee_gaunt_xc             = basin_iqa[rep_b].V_ee_gaunt_xc;
+                bi->V_ee_breit_retard_hartree = basin_iqa[rep_b].V_ee_breit_retard_hartree;
+                bi->V_ee_breit_retard_xc      = basin_iqa[rep_b].V_ee_breit_retard_xc;
             }
         }
         if (basin_aom_re) {
@@ -2743,6 +2799,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
         }
         free(b_rho);
         if (cstat != AIM_OK) {
+            aim_sym_orbits_free(&orb4); aim_sym_group_free(&grp4);
             free(b_counts); free(b_xyz); free(b_wts);
             free(thread_acc); free(thread_aom_re); free(thread_aom_im);
             free(basin_aom_re); free(basin_aom_im); free(basin_iqa);
@@ -2750,7 +2807,16 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
             status = cstat; goto cleanup_ctx;
         }
         for (int32_t b = 0; b < n_basins; ++b) {
-            if (c_counts[b] > 0u) {
+            int32_t rep_b = have_orb4 ? orb4.site_rep[b] : b;
+            aim_4c_atom_iqa *bi = &basin_iqa[b];
+            if (rep_b != b) {
+                bi->V_ee_coulomb_hartree      = basin_iqa[rep_b].V_ee_coulomb_hartree;
+                bi->V_ee_coulomb_xc           = basin_iqa[rep_b].V_ee_coulomb_xc;
+                bi->V_ee_gaunt_hartree        = basin_iqa[rep_b].V_ee_gaunt_hartree;
+                bi->V_ee_gaunt_xc             = basin_iqa[rep_b].V_ee_gaunt_xc;
+                bi->V_ee_breit_retard_hartree = basin_iqa[rep_b].V_ee_breit_retard_hartree;
+                bi->V_ee_breit_retard_xc      = basin_iqa[rep_b].V_ee_breit_retard_xc;
+            } else if (c_counts[b] > 0u) {
                 memset(thread_acc, 0, (size_t)n_threads * sizeof(aim_4c_atom_iqa));
                 aim_4c_iqa_worker_ctx wctx2;
                 wctx2.eng = &eng;
@@ -2768,7 +2834,6 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
                 wctx2.thread_aom_re = NULL;
                 wctx2.thread_aom_im = NULL;
                 aim_parallel_for(use_ctx, (aim_int)c_counts[b], aim_4c_iqa_worker, &wctx2);
-                aim_4c_atom_iqa *bi = &basin_iqa[b];
                 for (int32_t t = 0; t < n_threads; ++t) {
                     bi->V_ee_coulomb_hartree      += thread_acc[t].V_ee_coulomb_hartree;
                     bi->V_ee_coulomb_xc           += thread_acc[t].V_ee_coulomb_xc;
@@ -2782,6 +2847,8 @@ AIM_INTERNAL int32_t aim_wfx_4c_iqa_basin_errors(
         }
         free(c_counts); free(c_xyz); free(c_q);
     }
+    aim_sym_orbits_free(&orb4);
+    aim_sym_group_free(&grp4);
     free(b_counts); free(b_xyz); free(b_wts);
     free(thread_acc); free(thread_aom_re); free(thread_aom_im);
 

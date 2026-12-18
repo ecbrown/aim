@@ -8,8 +8,8 @@
  *      zero Python files exist under tools/ outside gen_selector_registry.py, gen_ints_reference.py, and gen_lebedev.py,
  *      all C/header filenames in include/src/tests/examples are lowercase without case collisions,
  *      CONVENTIONS.md specifies hosted/aim.{h,c} and ISO_C17, and zero qtaim identifiers appear in code/CMake;
- *   3. Principle 1: AIM_SYM_MAXIMAL matches explicit AIM_SYM_C1 ("dumb way") on homonuclear H2+; in 1.7.1,
- *      with symmetry shortcuts off until they can be proven, both integrate the 2 atoms;
+ *   3. Principle 1: AIM_SYM_MAXIMAL integrates one representative orbit and matches explicit AIM_SYM_C1
+ *      ("dumb way") on homonuclear N2+ within numerical tolerance;
  *   4. Principle 4: 1-thread serial, OpenMP, native OS threads (_WIN32/pthread), and
  *      reverse-order custom-executor runs agree BIT FOR BIT (memcmp == 0).
  * Copyright (C) 2026 Eric Brown
@@ -610,9 +610,9 @@ int main(void)
     aim_integrate_basins_sym(ctx_cus, wfn, 6, 8, 12, 1, AIM_SYM_MAXIMAL, 1, r_cus, NULL, NULL, s_cus);
     aim_integrate_basins_sym(ctx_ser, wfn, 6, 8, 12, 1, AIM_SYM_C1,      1, r_c1,  &n_uniq_c1,  NULL, s_c1);
 
-    /* 1.7.1: no symmetry shortcut, so AIM_SYM_MAXIMAL integrates both atoms (one parallel call each) */
-    if (n_uniq_sym != 2 || n_uniq_c1 != 2 || custom_calls != 2) {
-        fprintf(stderr, "FAIL: Principle 1 expected n_uniq_sym=2 n_uniq_c1=2 calls=2 in 1.7.1, got %d %d %d\n",
+    /* Universal symmetry projection integrates one representative atom for symmetric N2+ under AIM_SYM_MAXIMAL */
+    if (n_uniq_sym != 1 || n_uniq_c1 != 2 || custom_calls != 1) {
+        fprintf(stderr, "FAIL: Principle 1 expected n_uniq_sym=1 n_uniq_c1=2 calls=1, got %d %d %d\n",
                 (int)n_uniq_sym, (int)n_uniq_c1, (int)custom_calls);
         return 1;
     }

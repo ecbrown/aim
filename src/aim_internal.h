@@ -621,6 +621,151 @@ AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn);
 AIM_INTERNAL int32_t aim_wfn_build_jet_plan(aim_wfn *wfn);
 AIM_INTERNAL void    aim_wfn_detect_mirror_planes(aim_wfn *wfn);
 AIM_INTERNAL void    aim_wfn_detect_bk_reflections(aim_wfn *wfn);
+
+/* ---- Centralized Universal Symmetry Projection Engine (src/aim_sym.c) ---- */
+enum { AIM_SYM_MAX_OPS = 256 };
+
+typedef struct aim_sym_op {
+    double   R[9];        /* Orthogonal 3x3 rotation/improper matrix around com[3], row-major */
+    double   t[3];        /* Translation shift in bohr (0 for point-group operations) */
+    double   det;         /* +1 (proper) or -1 (improper) */
+    int32_t  inv_op;      /* index of inverse op in group->ops */
+    int32_t  is_identity; /* 1 for identity op 0 */
+    int32_t  is_mirror;   /* 1 if R^2 = I and det = -1 (eigenvalues +1,+1,-1) */
+    double   mirror_n[3]; /* unit normal when is_mirror == 1 */
+    int32_t *atom_perm;   /* [n_atoms], mapped atom index in group->atom_perm_buf */
+} aim_sym_op;
+
+typedef struct aim_sym_group {
+    int32_t     n_ops;
+    int32_t     n_atoms;
+    int32_t     is_linear;      /* 1 if nuclei & state are collinear along linear_dir[3] */
+    int32_t     is_axial_exact; /* 1 if continuous C_inf_v or D_inf_h invariance holds */
+    int32_t     is_centrosym;   /* 1 if spatial inversion around com[3] is certified */
+    double      com[3];         /* symmetry pivot center in bohr */
+    double      linear_dir[3];  /* unit molecular axis when is_linear == 1 */
+    double      geom_tol;
+    double      state_tol;
+    char        schoenflies[16];
+    aim_sym_op *ops;
+    int32_t    *atom_perm_buf;
+} aim_sym_group;
+
+typedef struct aim_sym_orbits {
+    int32_t  n_sites;
+    int32_t  n_orbits;
+    int32_t *site_rep;      /* [n_sites] representative site index */
+    int32_t *site_rep_op;   /* [n_sites] op index g mapping rep -> site */
+    int32_t *rep_sites;     /* [n_orbits] list of representative indices */
+    int32_t *orbit_mult;    /* [n_orbits] orbit size >= 1 */
+    int32_t *site_orbit_id; /* [n_sites] orbit id in [0..n_orbits) */
+} aim_sym_orbits;
+
+typedef struct aim_sym_pair_orbits {
+    int32_t  n_atoms;
+    int32_t  n_unique;
+    int32_t *pair_rep_a;   /* [n_atoms * n_atoms] canonical a <= b representative */
+    int32_t *pair_rep_b;   /* [n_atoms * n_atoms] */
+    int32_t *pair_rep_op;  /* [n_atoms * n_atoms] op index mapping (rep_a, rep_b) -> (a, b) */
+    int32_t *pair_swapped; /* [n_atoms * n_atoms] 1 if g maps rep_a->b and rep_b->a */
+    int32_t *unique_a;     /* [n_unique] */
+    int32_t *unique_b;     /* [n_unique] */
+    int32_t *unique_mult;  /* [n_unique] number of unordered pairs i<j in this orbit */
+} aim_sym_pair_orbits;
+
+typedef struct aim_sym_site_wedge {
+    int32_t  site_index;
+    int32_t  n_stab_ops;
+    int32_t *stab_op_indices;
+    double  *stab_loc_mats;    /* [9 * n_stab_ops]: frame * R_k * frame^T in local adapted frame */
+    int32_t  is_axial_1d;      /* 1 if site lies on continuous C_inf_v/D_inf_h axis */
+    int32_t  axial_half_z;     /* 1 if D_inf_h and site == com -> z in [0, 1] */
+    double   weight_mult;      /* |G_A| for discrete wedge; 2*pi or 4*pi for axial 1D */
+    double   frame[9];         /* local orthonormal rows [e1; e2; e3] adapted to G_A */
+    int32_t  has_wedge_sector; /* 1 if uniaxial wedge z in [z_min,z_max], phi in [phi_min,phi_max] */
+    double   phi_min;
+    double   phi_max;
+    double   z_min;
+    double   z_max;
+    int32_t  n_fold_phi;
+    int32_t  mirror_phi;
+    int32_t  mirror_z;
+    int32_t  n_clip_planes;
+    double   clip_normals[24][3];
+    int32_t  use_oh_lebedev;   /* 1 if all G_A ops in frame are signed permutations */
+} aim_sym_site_wedge;
+
+AIM_INTERNAL int32_t aim_sym_detect_atoms(
+    const double *atomic_Z_opt,
+    const double *masses_opt,
+    const double *efield_opt,
+    const double *bfield_opt,
+    int32_t n_atoms,
+    const double *atom_xyz,
+    double geom_tol,
+    double state_tol,
+    aim_sym_group *out);
+AIM_INTERNAL int32_t aim_sym_detect_wfn(
+    const aim_ctx *ctx,
+    const aim_wfn *wfn,
+    aim_sym_group *out);
+AIM_INTERNAL int32_t aim_sym_detect_source(
+    const aim_ctx *ctx,
+    const aim_density_source *src,
+    aim_sym_group *out);
+AIM_INTERNAL int32_t aim_sym_detect_4c(
+    const aim_ctx *ctx,
+    const aim_wfx_4c_density *density,
+    aim_sym_group *out);
+AIM_INTERNAL void    aim_sym_group_free(aim_sym_group *grp);
+AIM_INTERNAL int32_t aim_sym_build_orbits(
+    const aim_sym_group *grp,
+    int32_t n_sites,
+    const double *site_xyz,
+    double tol,
+    aim_sym_orbits *out);
+AIM_INTERNAL void    aim_sym_orbits_free(aim_sym_orbits *orb);
+AIM_INTERNAL int32_t aim_sym_build_pair_orbits(
+    const aim_sym_group *grp,
+    int32_t n_atoms,
+    aim_sym_pair_orbits *out);
+AIM_INTERNAL void    aim_sym_pair_orbits_free(aim_sym_pair_orbits *porb);
+AIM_INTERNAL int32_t aim_sym_pair_is_mirror_equivalent(
+    const aim_sym_group *grp,
+    const double *atom_xyz,
+    int32_t atom_a,
+    int32_t atom_b,
+    double n_out[3],
+    double mid_out[3]);
+AIM_INTERNAL int32_t aim_sym_build_site_wedge(
+    const aim_sym_group *grp,
+    int32_t site_idx,
+    const double site_xyz[3],
+    aim_sym_site_wedge *out);
+AIM_INTERNAL void    aim_sym_site_wedge_free(aim_sym_site_wedge *w);
+AIM_INTERNAL int32_t aim_sym_reduce_sphere_rule(
+    const aim_sym_site_wedge *wedge,
+    int32_t n_pts,
+    const double *pts_d3,
+    const double *wts,
+    int32_t *n_red_out,
+    double **red_pts_d3_out,
+    double **red_wts_out);
+AIM_INTERNAL void    aim_sym_apply_point(
+    const aim_sym_op *op, const double com[3], const double x[3], double out[3]);
+AIM_INTERNAL void    aim_sym_apply_vec(const aim_sym_op *op, const double v[3], double out[3]);
+AIM_INTERNAL void    aim_sym_apply_axial_vec(const aim_sym_op *op, const double v[3], double out[3]);
+AIM_INTERNAL void    aim_sym_apply_tensor2(
+    const aim_sym_op *op, int32_t is_pseudotensor, const double T[9], double out[9]);
+AIM_INTERNAL void    aim_sym_project_point_to_group(
+    const aim_sym_group *grp, const double x[3], double out[3]);
+AIM_INTERNAL int32_t aim_sym_crystal_space_group(
+    const double lattice_bohr[9],
+    int32_t n_atoms,
+    const double *atomic_Z,
+    const double *atom_frac,
+    double geom_tol,
+    aim_sym_group *out);
 AIM_INTERNAL void    aim_density_contract_mo_batch(
     int32_t n_mo, int32_t n_ao, int32_t n_comp,
     const double *coeff, const double *ao, double *mo_jet);
@@ -760,7 +905,7 @@ typedef struct aim_ode3_ctrl {
     double  rodas_jac_thresh;
     int32_t reject_thresh;
     int32_t rodas_burst;
-    int32_t rodas_budget;               /* <= 0 unlimited */
+    int32_t rodas_budget;               /* 0 unlimited, < 0 disabled, > 0 cap */
     int32_t allow_stiff_stall_fallback; /* 1 tries Rodas5P when explicit Tsit5 stalls at h_min */
     int32_t accept_at_h_min;            /* 1 accepts monotonic step at h <= 1.5*h_min if error exceeds tol */
 } aim_ode3_ctrl;
@@ -838,6 +983,17 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled(
     const aim_density_source *source,
     const aim_cp_search_options *cp_options,
     const aim_basin_flow_options *flow_options,
+    int32_t max_basins,
+    aim_basin_flow_result *basins_out,
+    aim_density_basins_report *report,
+    aim_flow_sample_sink_fn sample_sink,
+    void *sample_user);
+AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled_sym(
+    aim_ctx *ctx,
+    const aim_density_source *source,
+    const aim_cp_search_options *cp_options,
+    const aim_basin_flow_options *flow_options,
+    int32_t sym_mode,
     int32_t max_basins,
     aim_basin_flow_result *basins_out,
     aim_density_basins_report *report,

@@ -787,6 +787,8 @@ static int32_t aim_basin_integrate(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_f
     /* the guide, if the context has one: a field of its own with the same attractors, hung on fd for this call */
     aim_guide_user guide_user;
     aim_basin_field guide_field;
+    double *guide_att_xyz = NULL;
+    double *guide_att_cap = NULL;
     aim_int saved_n_scratch = fd->n_scratch;
     const aim_basin_field *saved_guide = fd->guide;
     if (ctx && ctx->has_guide) {
@@ -799,7 +801,82 @@ static int32_t aim_basin_integrate(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_f
         guide_field.log_hessian = aim_guide_log_hessian;
         guide_field.density = aim_guide_density;
         guide_field.sample = NULL;
-        fd->guide = &guide_field;
+        int guide_ok = (fd->n_attr > 0);
+        if (guide_ok) {
+            guide_att_xyz = (double *)malloc(3u * (size_t)fd->n_attr * sizeof(double));
+            guide_att_cap = (double *)malloc((size_t)fd->n_attr * sizeof(double));
+            double *g_scr = (double *)malloc((size_t)(ctx->guide.n_scratch > 0 ? ctx->guide.n_scratch : 1) * sizeof(double));
+            if (!guide_att_xyz || !guide_att_cap || !g_scr) {
+                guide_ok = 0;
+            } else {
+                const double leash = 0.15 * unit;
+                for (int32_t a = 0; a < fd->n_attr && guide_ok; ++a) {
+                    const double *orig_a = &fd->attr_xyz[3 * a];
+                    const double rho_check = aim_source_density(&guide_user, orig_a, g_scr);
+                    if (!(rho_check > 0.0) || !isfinite(rho_check)) {
+                        guide_ok = 0;
+                        break;
+                    }
+                    double cur[3] = {orig_a[0], orig_a[1], orig_a[2]};
+                    double ln0 = -1e300, gg[3] = {0.0, 0.0, 0.0};
+                    aim_source_log_density(&guide_user, cur, g_scr, &ln0, gg);
+                    double step_h = 0.25 * leash;
+                    if (step_h > 0.015 * unit) step_h = 0.015 * unit;
+                    for (int it = 0; it < 30; ++it) {
+                        const double gn = sqrt(gg[0] * gg[0] + gg[1] * gg[1] + gg[2] * gg[2]);
+                        if (!(gn > 1e-12) || step_h < 1e-5 * unit) break;
+                        const double cand[3] = {
+                            cur[0] + step_h * (gg[0] / gn),
+                            cur[1] + step_h * (gg[1] / gn),
+                            cur[2] + step_h * (gg[2] / gn)
+                        };
+                        const double sx = cand[0] - orig_a[0];
+                        const double sy = cand[1] - orig_a[1];
+                        const double sz = cand[2] - orig_a[2];
+                        if (sx * sx + sy * sy + sz * sz > leash * leash) {
+                            step_h *= 0.5;
+                            continue;
+                        }
+                        double lnc = -1e300, gc[3] = {0.0, 0.0, 0.0};
+                        aim_source_log_density(&guide_user, cand, g_scr, &lnc, gc);
+                        if (isfinite(lnc) && lnc > ln0) {
+                            cur[0] = cand[0]; cur[1] = cand[1]; cur[2] = cand[2];
+                            ln0 = lnc;
+                            gg[0] = gc[0]; gg[1] = gc[1]; gg[2] = gc[2];
+                        } else {
+                            step_h *= 0.5;
+                        }
+                    }
+                    guide_att_xyz[3 * a + 0] = cur[0];
+                    guide_att_xyz[3 * a + 1] = cur[1];
+                    guide_att_xyz[3 * a + 2] = cur[2];
+                }
+                if (guide_ok) {
+                    for (int32_t a = 0; a < fd->n_attr; ++a) {
+                        double min_nn = 1e30;
+                        for (int32_t b = 0; b < fd->n_attr; ++b) {
+                            if (b == a) continue;
+                            const double dx = guide_att_xyz[3 * a + 0] - guide_att_xyz[3 * b + 0];
+                            const double dy = guide_att_xyz[3 * a + 1] - guide_att_xyz[3 * b + 1];
+                            const double dz = guide_att_xyz[3 * a + 2] - guide_att_xyz[3 * b + 2];
+                            const double d = sqrt(dx * dx + dy * dy + dz * dz);
+                            if (d < min_nn) min_nn = d;
+                        }
+                        double r_cap = (fd->n_attr > 1) ? (0.12 * min_nn) : (0.04 * unit);
+                        if (r_cap > 0.04 * unit) r_cap = 0.04 * unit;
+                        if (r_cap < 0.008 * unit) r_cap = 0.008 * unit;
+                        if (fd->attr_cap && fd->attr_cap[a] > 0.0 && fd->attr_cap[a] < r_cap) {
+                            r_cap = fd->attr_cap[a];
+                        }
+                        guide_att_cap[a] = r_cap;
+                    }
+                    guide_field.attr_xyz = guide_att_xyz;
+                    guide_field.attr_cap = guide_att_cap;
+                    fd->guide = &guide_field;
+                }
+            }
+            free(g_scr);
+        }
     }
     aim_basin_view *view = NULL;
     aim_basin_field in_unit = *fd;
@@ -846,6 +923,8 @@ static int32_t aim_basin_integrate(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_f
         tot->vol *= unit * unit * unit;
     }
     aim_basin_view_destroy(view);
+    free(guide_att_xyz);
+    free(guide_att_cap);
     fd->guide = saved_guide;
     fd->n_scratch = saved_n_scratch;
     return status;
@@ -894,6 +973,12 @@ static int32_t aim_integrate_atom_tol(
     if (!att || !u) { free(att); free(u); return AIM_ERR_NOMEM; }
     aim_basin_field fd;
     int32_t status = aim_wfn_basin_field(wfn, a_idx, compute_iqa, att, u, &fd);
+    if (status == AIM_OK && ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry") &&
+        aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) {
+        fd.n_mirror = 0;
+        fd.mirror_normals = NULL;
+        fd.mirror_point = NULL;
+    }
     aim_ray_tol tol = {tol_N, tol_L, tol_E};
     aim_ray_accum tot;
     int32_t bad_balls = 0;
@@ -1104,6 +1189,12 @@ static int32_t aim_integrate_prepared_attractor_ext(
     const double capture_bohr = aim_ctx_param_f64_or(ctx, "cp.atom_capture_bohr", AIM_NUCLEAR_MAXIMUM_RADIUS);
     aim_wfn_field u_local = *partition->wavefunction;
     aim_basin_field fd = partition->field;
+    if (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry") &&
+        aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) {
+        fd.n_mirror = 0;
+        fd.mirror_normals = NULL;
+        fd.mirror_point = NULL;
+    }
     const double *maximum = &fd.attr_xyz[3 * target];
     int32_t nucleus = aim_nucleus_of_maximum_radius(wfn, maximum, capture_bohr);
     int use_iqa = compute_iqa ? 1 : 0;
@@ -1857,13 +1948,33 @@ int32_t aim_integrate_basins_tol_estimates(
         ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", tol_N) : tol_N;
     const double use_tol_L = aim_ctx_param_is_set_key(ctx, "basin.laplacian_tol")
         ? aim_ctx_param_f64_or(ctx, "basin.laplacian_tol", tol_L) : tol_L;
+    const int32_t c1_param = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
+        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+    aim_sym_group sym_grp;
+    aim_sym_orbits sym_orb;
+    memset(&sym_grp, 0, sizeof(sym_grp));
+    memset(&sym_orb, 0, sizeof(sym_orb));
+    int have_orbits = 0;
+    if (!c1_param && wfn->n_atoms > 1 &&
+        aim_sym_detect_wfn(ctx, wfn, &sym_grp) == AIM_OK &&
+        sym_grp.n_ops > 1 &&
+        aim_sym_build_orbits(&sym_grp, wfn->n_atoms, wfn->atom_xyz, 0.0, &sym_orb) == AIM_OK &&
+        sym_orb.n_orbits < wfn->n_atoms) {
+        have_orbits = 1;
+    }
+
     for (int32_t a = 0; a < wfn->n_atoms; ++a) {
+        if (have_orbits && sym_orb.site_rep[a] != a) continue;
         if (radial_error_E_estimate_out) radial_error_E_estimate_out[a] = NAN;
         if (angular_error_E_estimate_out) angular_error_E_estimate_out[a] = NAN;
         aim_basin_report r;
         int32_t rc = aim_integrate_atom_tol(ctx, wfn, a, use_nt, use_np, use_tol_N, use_tol_L, tol_e,
                                               use_max_rays, compute_iqa, &atoms_out[a], &r);
-        if (rc != AIM_OK) return rc;
+        if (rc != AIM_OK) {
+            aim_sym_orbits_free(&sym_orb);
+            aim_sym_group_free(&sym_grp);
+            return rc;
+        }
         if (compute_iqa) {
             if (radial_error_E_estimate_out) radial_error_E_estimate_out[a] = r.radial_error_E;
             if (angular_error_E_estimate_out) angular_error_E_estimate_out[a] = r.angular_error_E;
@@ -1883,6 +1994,28 @@ int32_t aim_integrate_basins_tol_estimates(
                                 a + 1, wfn->n_atoms, dbuf);
         }
     }
+    if (have_orbits) {
+        for (int32_t a = 0; a < wfn->n_atoms; ++a) {
+            int32_t rep = sym_orb.site_rep[a];
+            if (rep == a) continue;
+            atoms_out[a] = atoms_out[rep];
+            atoms_out[a].atom_index = a;
+            atoms_out[a].nuclear_charge = wfn->atomic_Z ? wfn->atomic_Z[a] : atoms_out[rep].nuclear_charge;
+            if (wfn->atom_xyz) memcpy(atoms_out[a].center, wfn->atom_xyz + 3 * a, sizeof(atoms_out[a].center));
+            atoms_out[a].q = atoms_out[a].nuclear_charge - atoms_out[a].N;
+            aim_sym_apply_vec(&sym_grp.ops[sym_orb.site_rep_op[a]], atoms_out[rep].dipole, atoms_out[a].dipole);
+            if (compute_iqa) {
+                if (radial_error_E_estimate_out) radial_error_E_estimate_out[a] = radial_error_E_estimate_out[rep];
+                if (angular_error_E_estimate_out) angular_error_E_estimate_out[a] = angular_error_E_estimate_out[rep];
+            }
+            if (errors_out) {
+                errors_out[a] = errors_out[rep];
+                errors_out[a].n_points = 0;
+            }
+        }
+    }
+    aim_sym_orbits_free(&sym_orb);
+    aim_sym_group_free(&sym_grp);
     return status;
 }
 
@@ -1913,7 +2046,7 @@ int32_t aim_integrate_basins(
     double *delta_pair_out,
     double *summary_out)
 {
-    /* AIM_SYM_MAXIMAL: in 1.7.1 every atom is integrated, as in AIM_SYM_C1 */
+    /* AIM_SYM_MAXIMAL: exact O(3) orbit projection with C1 parity opt-in */
     return aim_integrate_basins_sym(
         ctx, wfn, n_theta, n_phi, n_rad, compute_iqa,
         AIM_SYM_MAXIMAL, 1, atoms_out, NULL, delta_pair_out, summary_out);

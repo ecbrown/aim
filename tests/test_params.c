@@ -25,15 +25,15 @@ static int expect(int cond, const char *msg)
 
 int main(void)
 {
-    static const char *const k_domains[16] = {
+    static const char *const k_domains[17] = {
         "exec", "ints", "cp", "mad", "df", "basin", "ias", "diag",
-        "obs", "grid", "scene", "crystal", "verify", "fci", "eto", "ion"
+        "obs", "grid", "scene", "crystal", "verify", "fci", "eto", "ion", "sym"
     };
-    int seen_domain[16] = {0};
+    int seen_domain[17] = {0};
 
-    /* 1. Verify full 104-parameter registry metadata, uniqueness, and lookup */
+    /* 1. Verify full 106-parameter registry metadata, uniqueness, and lookup */
     int32_t np = aim_param_count();
-    if (!expect(np == 104, "registry exposes all 104 documented parameters")) return 1;
+    if (!expect(np == 106, "registry exposes all 106 documented parameters")) return 1;
 
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     if (!expect(ctx != NULL, "create context")) return 1;
@@ -58,7 +58,7 @@ int main(void)
             return 1;
         }
         int matched = 0;
-        for (int d = 0; d < 16; ++d) {
+        for (int d = 0; d < 17; ++d) {
             if (strcmp(si.domain, k_domains[d]) == 0) {
                 seen_domain[d] += 1;
                 matched = 1;
@@ -80,7 +80,7 @@ int main(void)
             }
         }
     }
-    for (int d = 0; d < 16; ++d) {
+    for (int d = 0; d < 17; ++d) {
         if (!expect(seen_domain[d] > 0, "each parameter domain has >=1 entry")) {
             aim_ctx_destroy(ctx);
             return 1;

@@ -138,19 +138,59 @@ static double aim_rsp_avg_density(
     return 0.5 * (j0[0] + j1[0]);
 }
 
+static int32_t *aim_rsp_build_site_perm(
+    const aim_sym_group *grp, int32_t n_sites, const double *site_xyz, double geom_tol)
+{
+    if (!grp || grp->n_ops <= 0 || n_sites <= 0 || !site_xyz) return NULL;
+    int32_t *perm = (int32_t *)malloc((size_t)grp->n_ops * (size_t)n_sites * sizeof(int32_t));
+    int32_t *used = (int32_t *)calloc((size_t)n_sites, sizeof(int32_t));
+    if (!perm || !used) {
+        free(perm); free(used);
+        return NULL;
+    }
+    const double tol = fmax(geom_tol * 20.0, 1e-5);
+    const double tol2 = tol * tol;
+    for (int32_t g = 0; g < grp->n_ops; ++g) {
+        memset(used, 0, (size_t)n_sites * sizeof(int32_t));
+        const aim_sym_op *op = &grp->ops[g];
+        for (int32_t b = 0; b < n_sites; ++b) {
+            double r[3];
+            aim_sym_apply_point(op, grp->com, site_xyz + 3 * b, r);
+            int32_t best = -1;
+            double best_d2 = tol2;
+            for (int32_t c = 0; c < n_sites; ++c) {
+                double dx = r[0] - site_xyz[3 * c + 0];
+                double dy = r[1] - site_xyz[3 * c + 1];
+                double dz = r[2] - site_xyz[3 * c + 2];
+                double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 <= best_d2) { best_d2 = d2; best = c; }
+            }
+            if (best < 0 || used[best]) {
+                free(perm); free(used);
+                return NULL;
+            }
+            used[best] = 1;
+            perm[(size_t)g * (size_t)n_sites + (size_t)b] = best;
+        }
+    }
+    free(used);
+    return perm;
+}
+
 typedef struct aim_rsp_grid_job {
-    int32_t          nat;
-    const double    *at_xyz;
-    int32_t          n_rad;
-    int32_t          n_ang;
-    const double    *rad_x;
-    const double    *rad_w;
-    const double    *ang_dir3;
-    const double    *ang_w;
-    aim_basin_field *bf;
-    double          *pts_xyz;
-    double          *pts_w;
-    int32_t         *pts_owner;
+    int32_t               nat;
+    const double         *at_xyz;
+    int32_t               n_rad;
+    int32_t               n_ang;
+    const double         *rad_x;
+    const double         *rad_w;
+    const double         *ang_dir3;
+    const double         *ang_w;
+    aim_basin_field      *bf;
+    double               *pts_xyz;
+    double               *pts_w;
+    int32_t              *pts_owner;
+    const aim_sym_orbits *sym_orb;
 } aim_rsp_grid_job;
 
 static void aim_rsp_grid_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
@@ -162,6 +202,7 @@ static void aim_rsp_grid_worker(aim_int begin, aim_int end, int32_t tid, void *a
     const double Rm = 0.85;
     for (aim_int k = begin; k < end; ++k) {
         int32_t a = (int32_t)(k / n_per_atom);
+        if (jb->sym_orb && jb->sym_orb->site_rep[a] != a) continue;
         int32_t rem = (int32_t)(k % n_per_atom);
         int32_t ir = rem / jb->n_ang;
         int32_t ia = rem % jb->n_ang;
@@ -293,6 +334,21 @@ static int32_t aim_rsp_build_grid(
     bf.attr_cap = att_cap;
     bf.n_center = nat;
     bf.center_xyz = w0->atom_xyz;
+    const int32_t c1_sym = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
+        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+    const double geom_tol = ctx ? aim_ctx_param_f64_or(ctx, "sym.geom_tol", 1e-7) : 1e-7;
+    aim_sym_group sym_grp;
+    aim_sym_orbits sym_orb;
+    memset(&sym_grp, 0, sizeof(sym_grp));
+    memset(&sym_orb, 0, sizeof(sym_orb));
+    int have_sym = 0;
+    if ((!w1 || w1 == w0) && !c1_sym && nat > 1 &&
+        aim_sym_detect_wfn(ctx, w0, &sym_grp) == AIM_OK && sym_grp.n_ops > 1 &&
+        aim_sym_build_orbits(&sym_grp, nat, w0->atom_xyz, geom_tol, &sym_orb) == AIM_OK &&
+        sym_orb.n_orbits < nat) {
+        have_sym = 1;
+    }
+
     aim_rsp_grid_job jb;
     jb.nat = nat; jb.at_xyz = w0->atom_xyz;
     jb.n_rad = n_rad; jb.n_ang = n_ang;
@@ -300,6 +356,7 @@ static int32_t aim_rsp_build_grid(
     jb.ang_dir3 = ang_d3; jb.ang_w = ang_w;
     jb.bf = &bf;
     jb.pts_xyz = pts_xyz; jb.pts_w = pts_w; jb.pts_owner = pts_owner;
+    jb.sym_orb = have_sym ? &sym_orb : NULL;
     int32_t capture = aim_basin_fit_capture(&bf, att_cap);
     status = capture > 0 ? AIM_ERR_CONVERGE : capture;
     if (status == AIM_OK) aim_parallel_for(ctx, tot_pts, aim_rsp_grid_worker, &jb);
@@ -308,16 +365,51 @@ static int32_t aim_rsp_build_grid(
     free(ang_d3); free(ang_w); free(att_cap);
 
     if (status != AIM_OK) {
+        aim_sym_orbits_free(&sym_orb);
+        aim_sym_group_free(&sym_grp);
         free(pts_xyz); free(pts_w); free(pts_owner);
         return status;
     }
+    const aim_int n_per_atom = (aim_int)n_rad * (aim_int)n_ang;
     for (aim_int k = 0; k < tot_pts; ++k) {
+        int32_t a = (int32_t)(k / n_per_atom);
+        if (have_sym && sym_orb.site_rep[a] != a) continue;
         if (pts_owner[k] < 0 || !isfinite(pts_w[k])) {
             status = pts_owner[k] < 0 ? pts_owner[k] : AIM_ERR_NOMEM;
+            aim_sym_orbits_free(&sym_orb);
+            aim_sym_group_free(&sym_grp);
             free(pts_xyz); free(pts_w); free(pts_owner);
             return status;
         }
     }
+    if (have_sym) {
+        for (int32_t a = 0; a < nat; ++a) {
+            int32_t rep = sym_orb.site_rep[a];
+            if (rep == a) continue;
+            const aim_sym_op *op = &sym_grp.ops[sym_orb.site_rep_op[a]];
+            for (aim_int q = 0; q < n_per_atom; ++q) {
+                aim_int k = (aim_int)a * n_per_atom + q;
+                aim_int k_rep = (aim_int)rep * n_per_atom + q;
+                aim_sym_apply_point(op, sym_grp.com, pts_xyz + 3 * k_rep, pts_xyz + 3 * k);
+                pts_w[k] = pts_w[k_rep];
+                int32_t own_rep = pts_owner[k_rep];
+                int32_t own = (op->atom_perm && own_rep >= 0 && own_rep < nat) ? op->atom_perm[own_rep] : own_rep;
+                if (own < 0 || own >= nat) own = AIM_ERR_CONVERGE;
+                pts_owner[k] = own;
+            }
+        }
+        for (aim_int k = 0; k < tot_pts; ++k) {
+            if (pts_owner[k] < 0 || !isfinite(pts_w[k])) {
+                status = pts_owner[k] < 0 ? pts_owner[k] : AIM_ERR_NOMEM;
+                aim_sym_orbits_free(&sym_orb);
+                aim_sym_group_free(&sym_grp);
+                free(pts_xyz); free(pts_w); free(pts_owner);
+                return status;
+            }
+        }
+    }
+    aim_sym_orbits_free(&sym_orb);
+    aim_sym_group_free(&sym_grp);
     out->n_atoms = nat;
     out->n_pts = tot_pts;
     out->pts_xyz = pts_xyz;
@@ -2039,6 +2131,9 @@ typedef struct aim_rsp_elec_grid_job {
     double          *pts_rho0;
     double          *pts_rho1;
     int32_t         *pts_owner;
+    const aim_sym_group  *sym_grp;
+    const aim_sym_orbits *sym_orb;
+    const int32_t        *basin_perm;
 } aim_rsp_elec_grid_job;
 
 static void aim_rsp_elec_grid_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
@@ -2052,6 +2147,7 @@ static void aim_rsp_elec_grid_worker(aim_int begin, aim_int end, int32_t tid, vo
     const double Rm = 0.85;
     for (aim_int k = begin; k < end; ++k) {
         int32_t b = (int32_t)(k / n_per_center);
+        if (jb->sym_orb && jb->sym_orb->site_rep[b] != b) continue;
         int32_t rem = (int32_t)(k % n_per_center);
         int32_t ir = rem / jb->n_ang;
         int32_t ia = rem % jb->n_ang;
@@ -2122,6 +2218,70 @@ static void aim_rsp_elec_grid_worker(aim_int begin, aim_int end, int32_t tid, vo
     free(psi0);
     free(ao);
     free(scr);
+}
+
+static void aim_rsp_elec_partner_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_rsp_elec_grid_job *jb = (aim_rsp_elec_grid_job *)arg;
+    if (!jb->sym_grp || !jb->sym_orb || !jb->basin_perm) return;
+    double *ao = calloc((size_t)jb->nao, sizeof(double));
+    double *psi0 = calloc((size_t)jb->no, sizeof(double));
+    const int32_t n_per_center = jb->n_rad * jb->n_ang;
+    for (aim_int k = begin; k < end; ++k) {
+        int32_t b = (int32_t)(k / n_per_center);
+        int32_t rep = jb->sym_orb->site_rep[b];
+        if (rep == b) continue;
+        int32_t rem = (int32_t)(k % n_per_center);
+        aim_int k_rep = (aim_int)rep * (aim_int)n_per_center + (aim_int)rem;
+        int32_t g_idx = jb->sym_orb->site_rep_op[b];
+        const aim_sym_op *op = &jb->sym_grp->ops[g_idx];
+        double pt[3];
+        aim_sym_apply_point(op, jb->sym_grp->com, jb->pts_xyz + 3 * k_rep, pt);
+        jb->pts_xyz[3 * k + 0] = pt[0];
+        jb->pts_xyz[3 * k + 1] = pt[1];
+        jb->pts_xyz[3 * k + 2] = pt[2];
+        jb->pts_w[k] = jb->pts_w[k_rep];
+
+        int32_t own_rep = jb->pts_owner[k_rep];
+        if (own_rep < 0 || own_rep >= jb->nb) {
+            jb->pts_owner[k] = own_rep;
+            continue;
+        }
+        int32_t own = jb->basin_perm[(size_t)g_idx * (size_t)jb->nb + (size_t)own_rep];
+        jb->pts_owner[k] = own;
+        if (own < 0 || jb->pts_w[k] == 0.0) continue;
+        if (!ao || !psi0) {
+            jb->pts_owner[k] = AIM_ERR_NOMEM;
+            continue;
+        }
+        if (aim_eval_ao_jet(jb->wfn, pt, 0, ao) != AIM_OK) {
+            jb->pts_owner[k] = AIM_ERR_RANGE;
+            continue;
+        }
+        double rho0 = 0.0;
+        for (int32_t i = 0; i < jb->no; ++i) {
+            const double *ci = jb->C_mo + (size_t)i * (size_t)jb->nao;
+            double v = 0.0;
+            for (int32_t mu = 0; mu < jb->nao; ++mu) v += ci[mu] * ao[mu];
+            psi0[i] = v;
+            rho0 += jb->occ * v * v;
+        }
+        jb->pts_rho0[k] = rho0;
+        for (int dir = 0; dir < 3; ++dir) {
+            const double *c1d = jb->C1_occ + (size_t)dir * (size_t)jb->no * (size_t)jb->nao;
+            double rho1 = 0.0;
+            for (int32_t i = 0; i < jb->no; ++i) {
+                const double *c1i = c1d + (size_t)i * (size_t)jb->nao;
+                double v1 = 0.0;
+                for (int32_t mu = 0; mu < jb->nao; ++mu) v1 += c1i[mu] * ao[mu];
+                rho1 += (2.0 * jb->occ) * psi0[i] * v1;
+            }
+            jb->pts_rho1[3 * k + dir] = rho1;
+        }
+    }
+    free(psi0);
+    free(ao);
 }
 
 static void aim_rsp_ortho_pair_basis(const double axis[3], double ex[3], double ey[3], double ez[3])
@@ -2588,13 +2748,35 @@ int32_t aim_eval_electric_response(
     }
 
     if (rc == AIM_OK) {
+        const int32_t c1_sym = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
+            ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+        const double geom_tol = ctx ? aim_ctx_param_f64_or(ctx, "sym.geom_tol", 1e-7) : 1e-7;
+        aim_sym_group sym_grp;
+        aim_sym_orbits sym_orb;
+        memset(&sym_grp, 0, sizeof(sym_grp));
+        memset(&sym_orb, 0, sizeof(sym_orb));
+        int32_t *basin_perm = NULL;
+        int have_sym = 0;
+        if (!c1_sym && nb > 1 &&
+            aim_sym_detect_wfn(ctx, resp_wfn, &sym_grp) == AIM_OK && sym_grp.n_ops > 1 &&
+            aim_sym_build_orbits(&sym_grp, nb, attr_xyz, geom_tol, &sym_orb) == AIM_OK &&
+            sym_orb.n_orbits < nb) {
+            basin_perm = aim_rsp_build_site_perm(&sym_grp, nb, attr_xyz, geom_tol);
+            if (basin_perm) have_sym = 1;
+        }
+
         aim_gauss_legendre(n_rad, rad_x, rad_w);
         aim_rsp_elec_grid_job gj = {
             nb, basin_centers, n_rad, n_ang, rad_x, rad_w, ang_d3, ang_w,
             &bf0, resp_wfn, nao, no, occ_val, C_mo, C1_occ,
-            pts_xyz, pts_w, pts_rho0, pts_rho1, pts_owner
+            pts_xyz, pts_w, pts_rho0, pts_rho1, pts_owner,
+            have_sym ? &sym_grp : NULL, have_sym ? &sym_orb : NULL, basin_perm
         };
         aim_parallel_for(ctx, tot_pts, aim_rsp_elec_grid_worker, &gj);
+        if (have_sym) aim_parallel_for(ctx, tot_pts, aim_rsp_elec_partner_worker, &gj);
+        free(basin_perm);
+        aim_sym_orbits_free(&sym_orb);
+        aim_sym_group_free(&sym_grp);
         for (aim_int k = 0; k < tot_pts; ++k) {
             if (pts_owner[k] < 0 || !isfinite(pts_w[k])) {
                 rc = pts_owner[k] < 0 ? pts_owner[k] : AIM_ERR_NOMEM;

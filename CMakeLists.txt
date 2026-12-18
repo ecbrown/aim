@@ -724,6 +724,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_ion_precision.c"
   "src/aim_fci.c"
   "src/aim_rdm.c"
+  "src/aim_sym.c"
 )
 
 # 1. Shared library (linked by external QC codes)

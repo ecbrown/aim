@@ -2356,12 +2356,52 @@ static int32_t aim_h5_trace_source_paths_and_write(
     const int32_t path_max_steps = aim_ctx_param_is_set_key(ctx, "cp.path_max_steps")
         ? (int32_t)aim_ctx_param_i64_or(ctx, "cp.path_max_steps", 2000) : 2000;
 
+    const int32_t c1_sym = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
+        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+    aim_sym_group sym_grp;
+    aim_sym_orbits bcp_orb, at_orb;
+    memset(&sym_grp, 0, sizeof(sym_grp));
+    memset(&bcp_orb, 0, sizeof(bcp_orb));
+    memset(&at_orb, 0, sizeof(at_orb));
+    int have_bcp_orb = 0, have_at_orb = 0;
+    int32_t *bcp_cp_ids = NULL;
+    int32_t n_bcp = 0;
+    if (!c1_sym && aim_sym_detect_source(ctx, src, &sym_grp) == AIM_OK && sym_grp.n_ops > 1) {
+        if (atom_xyz && n_atoms > 1 &&
+            aim_sym_build_orbits(&sym_grp, n_atoms, atom_xyz, 0.0, &at_orb) == AIM_OK &&
+            at_orb.n_orbits < n_atoms) {
+            have_at_orb = 1;
+        }
+        if (cps && n_cps > 1) {
+            bcp_cp_ids = (int32_t *)malloc((size_t)n_cps * sizeof(int32_t));
+            double *bcp_xyz = (double *)malloc((size_t)n_cps * 3u * sizeof(double));
+            if (bcp_cp_ids && bcp_xyz) {
+                for (int32_t i = 0; i < n_cps; ++i) {
+                    if (cps[i].type == AIM_CP_BOND) {
+                        bcp_cp_ids[n_bcp] = i;
+                        memcpy(bcp_xyz + 3 * n_bcp, cps[i].xyz, 3u * sizeof(double));
+                        ++n_bcp;
+                    }
+                }
+                if (n_bcp > 1 &&
+                    aim_sym_build_orbits(&sym_grp, n_bcp, bcp_xyz, 1e-4, &bcp_orb) == AIM_OK &&
+                    bcp_orb.n_orbits < n_bcp) {
+                    have_bcp_orb = 1;
+                }
+            }
+            free(bcp_xyz);
+        }
+    }
+
     h5_path_buf pb;
     memset(&pb, 0, sizeof(pb));
 
-    /* 1. Trace both ascending branches (-1 and +1) from every (3,-1) bond critical point */
-    for (int32_t i = 0; i < n_cps && !pb.status; ++i) {
+    /* 1. Trace both ascending branches (-1 and +1) per representative (3,-1) BCP and unfold orbits */
+    for (int32_t bi = 0; bi < (have_bcp_orb ? n_bcp : n_cps) && !pb.status; ++bi) {
+        int32_t i = have_bcp_orb ? bcp_cp_ids[bi] : bi;
         if (cps[i].type != AIM_CP_BOND) continue;
+        if (have_bcp_orb && bcp_orb.site_rep[bi] != bi) continue;
+        int32_t path_start = pb.n_paths;
         double r_bcp = 0.0, g_bcp[3] = {0.0}, H[9] = {0.0}, eigs[3] = {0.0}, V[9] = {0.0};
         pb.status = src->eval(src->user, cps[i].xyz, 2, scr, &r_bcp, g_bcp, H);
         if (pb.status != AIM_OK) break;
@@ -2378,14 +2418,60 @@ static int32_t aim_h5_trace_source_paths_and_write(
                 n_atoms, atom_xyz, n_cps, cps,
                 AIM_H5_PATH_BOND_BRANCH, i, bsgn, &pb);
         }
+        if (have_bcp_orb && !pb.status) {
+            int32_t path_end = pb.n_paths;
+            for (int32_t bj = 0; bj < n_bcp && !pb.status; ++bj) {
+                if (bj == bi || bcp_orb.site_rep[bj] != bi) continue;
+                int32_t cp_j = bcp_cp_ids[bj];
+                const aim_sym_op *op = &sym_grp.ops[bcp_orb.site_rep_op[bj]];
+                for (int32_t pi = path_start; pi < path_end && !pb.status; ++pi) {
+                    if (pb.n_paths >= pb.cap_paths) {
+                        int32_t ncap = pb.cap_paths ? pb.cap_paths * 2 : 64;
+                        aim_h5_traced_path_meta *np = (aim_h5_traced_path_meta *)realloc(
+                            pb.paths, (size_t)ncap * sizeof(*pb.paths));
+                        if (!np) { pb.status = AIM_ERR_NOMEM; break; }
+                        pb.paths = np;
+                        pb.cap_paths = ncap;
+                    }
+                    aim_h5_traced_path_meta orig = pb.paths[pi];
+                    int32_t new_off = pb.n_pts;
+                    for (int32_t q = 0; q < orig.n_points && !pb.status; ++q) {
+                        double img[3];
+                        aim_sym_apply_point(op, sym_grp.com, pb.xyz + 3u * (size_t)(orig.point_offset + q), img);
+                        h5_path_buf_push_pt(&pb, img, pb.rho[orig.point_offset + q], pb.gn[orig.point_offset + q]);
+                    }
+                    if (pb.status) break;
+                    aim_h5_traced_path_meta m = orig;
+                    m.source_cp_index = cp_j;
+                    m.point_offset = new_off;
+                    if (orig.terminus_atom_index >= 0 && op->atom_perm &&
+                        orig.terminus_atom_index < sym_grp.n_atoms) {
+                        m.terminus_atom_index = op->atom_perm[orig.terminus_atom_index];
+                    }
+                    if (orig.terminus_cp_index >= 0 && orig.terminus_cp_index < n_cps) {
+                        double cimg[3];
+                        aim_sym_apply_point(op, sym_grp.com, cps[orig.terminus_cp_index].xyz, cimg);
+                        int32_t best_c = -1; double best_d = 1e30;
+                        for (int32_t ci = 0; ci < n_cps; ++ci) {
+                            double d = hypot(hypot(cimg[0]-cps[ci].xyz[0], cimg[1]-cps[ci].xyz[1]),
+                                             cimg[2]-cps[ci].xyz[2]);
+                            if (d < best_d) { best_d = d; best_c = ci; }
+                        }
+                        m.terminus_cp_index = (best_d < 1e-2) ? best_c : -1;
+                    }
+                    pb.paths[pb.n_paths++] = m;
+                }
+            }
+        }
     }
 
-    /* 2. Trace 6 cardinal basin-flow diagnostic rays around each nucleus */
+    /* 2. Trace 6 cardinal basin-flow diagnostic rays per unique orbit atom */
     static const double dirs6[6][3] = {
         {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1}
     };
     if (atom_xyz && n_atoms > 0) {
         for (int32_t a = 0; a < n_atoms && !pb.status; ++a) {
+            if (have_at_orb && at_orb.site_rep[a] != a) continue;
             for (int d = 0; d < 6 && !pb.status; ++d) {
                 double x0[3] = {
                     atom_xyz[3 * a + 0] + 0.40 * dirs6[d][0],
@@ -2399,6 +2485,10 @@ static int32_t aim_h5_trace_source_paths_and_write(
             }
         }
     }
+    free(bcp_cp_ids);
+    aim_sym_orbits_free(&bcp_orb);
+    aim_sym_orbits_free(&at_orb);
+    aim_sym_group_free(&sym_grp);
 
     int32_t rc = AIM_OK;
     if (pb.status) {
@@ -5199,7 +5289,8 @@ static int32_t aim_h5_run_project_4c(
     if (compute_iqa != AIM_H5_IQA_OFF) {
         for (int32_t k = 0; k < max_basins; ++k) a4c[k].atom_index = -2;
         uint32_t iqa_flags = AIM_4C_IQA_COULOMB | AIM_4C_IQA_GAUNT | AIM_4C_IQA_BREIT | AIM_4C_IQA_AOM;
-        aim_4c_iqa_options iopt = {iqa_flags, 0, AIM_SYM_C1, NULL, &cp_opt, &fo};
+        int32_t sym_4c = (opt && opt->force_c1_symmetry) ? AIM_SYM_C1 : AIM_SYM_MAXIMAL;
+        aim_4c_iqa_options iopt = {iqa_flags, 0, sym_4c, NULL, &cp_opt, &fo};
         rc_bas = source_op ? aim_wfx_4c_iqa_basin_errors(use_ctx, d4, &iopt, max_basins, a4c, delta_ab, &rep4c, errs) : AIM_ERR_UNSUPPORTED;
         aim_now_ts(&tb1);
         if (rc_bas == AIM_OK || (rc_bas == AIM_ERR_CONVERGE && rep4c.n_atoms == full_nat)) {
@@ -5679,6 +5770,19 @@ static int32_t aim_h5_write_ias_rays(
         if (rc != AIM_OK) goto cleanup;
         if (n_read != nbonds) { rc = AIM_ERR_PARSE; goto cleanup; }
     }
+    const int32_t c1_ias = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
+        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+    aim_sym_group ias_grp;
+    aim_sym_pair_orbits ias_porb;
+    memset(&ias_grp, 0, sizeof(ias_grp));
+    memset(&ias_porb, 0, sizeof(ias_porb));
+    int have_ias_porb = 0;
+    if (!c1_ias && nbonds > 1 && src && src->n_centers > 1 &&
+        aim_sym_detect_source(ctx, src, &ias_grp) == AIM_OK && ias_grp.n_ops > 1 &&
+        aim_sym_build_pair_orbits(&ias_grp, src->n_centers, &ias_porb) == AIM_OK) {
+        have_ias_porb = 1;
+    }
+
     for (int32_t i = 0; i < nbonds; ++i) {
         int32_t a = pairs[2u * (size_t)i], b = pairs[2u * (size_t)i + 1];
         if (a < 0 || a >= src->n_centers || b < 0 || b >= src->n_centers || a == b) {
@@ -5686,6 +5790,51 @@ static int32_t aim_h5_write_ias_rays(
             goto cleanup;
         }
         const double *ra = src->center_xyz + 3u * (size_t)a;
+        /* Reuse already-solved IAS patch from an earlier symmetry-equivalent bond if available */
+        int reused = 0;
+        if (have_ias_porb) {
+            size_t ab_ij = (size_t)a * (size_t)src->n_centers + (size_t)b;
+            int32_t rep_a = ias_porb.pair_rep_a[ab_ij], rep_b = ias_porb.pair_rep_b[ab_ij];
+            for (int32_t prev = 0; prev < n_written && !reused; ++prev) {
+                int32_t pa = pairs[2u * (size_t)prev], pb_at = pairs[2u * (size_t)prev + 1];
+                size_t prev_ij = (size_t)pa * (size_t)src->n_centers + (size_t)pb_at;
+                if (ias_porb.pair_rep_a[prev_ij] != rep_a || ias_porb.pair_rep_b[prev_ij] != rep_b) continue;
+                int32_t match_op = -1, swapped_from_prev = 0;
+                for (int32_t g = 0; g < ias_grp.n_ops; ++g) {
+                    const int32_t *ap = ias_grp.ops[g].atom_perm;
+                    if (!ap) continue;
+                    if (ap[pa] == a && ap[pb_at] == b) { match_op = g; swapped_from_prev = 0; break; }
+                    if (ap[pa] == b && ap[pb_at] == a) { match_op = g; swapped_from_prev = 1; break; }
+                }
+                if (match_op >= 0) {
+                    const aim_sym_op *op = &ias_grp.ops[match_op];
+                    size_t dst_off = 3u * (size_t)n_written * npts;
+                    size_t src_off = 3u * (size_t)prev * npts;
+                    pairs[2u * (size_t)n_written] = a;
+                    pairs[2u * (size_t)n_written + 1u] = b;
+                    aim_sym_apply_point(op, ias_grp.com, bcp + 3u * (size_t)prev, bcp + 3u * (size_t)n_written);
+                    for (size_t q = 0; q < npts; ++q) {
+                        aim_sym_apply_point(op, ias_grp.com, xyz + src_off + 3u * q, xyz + dst_off + 3u * q);
+                        aim_sym_apply_vec(op, normals + src_off + 3u * q, normals + dst_off + 3u * q);
+                        if (swapped_from_prev) {
+                            normals[dst_off + 3u * q + 0] = -normals[dst_off + 3u * q + 0];
+                            normals[dst_off + 3u * q + 1] = -normals[dst_off + 3u * q + 1];
+                            normals[dst_off + 3u * q + 2] = -normals[dst_off + 3u * q + 2];
+                        }
+                        const double *point = xyz + dst_off + 3u * q;
+                        double vx = point[0] - ra[0], vy = point[1] - ra[1], vz = point[2] - ra[2];
+                        double rxy = hypot(vx, vy);
+                        ang[dst_off + 3u * q] = atan2(rxy, vz);
+                        ang[dst_off + 3u * q + 1u] = atan2(vy, vx);
+                        ang[dst_off + 3u * q + 2u] = hypot(rxy, vz);
+                    }
+                    ++n_written;
+                    reused = 1;
+                }
+            }
+        }
+        if (reused) continue;
+
         const double *rb = src->center_xyz + 3u * (size_t)b;
         double distance = hypot(hypot(ra[0] - rb[0], ra[1] - rb[1]), ra[2] - rb[2]);
         double radius = (ias_rball > 0.0) ? ias_rball : fmin(6.0, fmax(2.2, 1.4 * distance));
@@ -5717,6 +5866,8 @@ static int32_t aim_h5_write_ias_rays(
         ++n_written;
         aim_ias_patch_geometry_free(&geom);
     }
+    aim_sym_pair_orbits_free(&ias_porb);
+    aim_sym_group_free(&ias_grp);
 
     aim_h5_io_lock();
     H5E_auto2_t old_func = NULL; void *old_client = NULL;
@@ -6387,7 +6538,7 @@ static int32_t aim_h5_run_project_selected_core(
                ((!aim_h5_wfn_is_hollow_ecp(eval_wfn)) &&
                 (((cp_rep.euler == 1 || expected_euler >= 2) &&
                   (cp_rep.counts_nbrc[0] != nat || n_real_atoms != nat)) ||
-                 (try_iqa && (nat > 2 || eval_wfn->n_hcenters >= 64)))) ||
+                 ((cp_rep.euler == 1 || expected_euler >= 2) && (nat > 2 || eval_wfn->n_hcenters >= 64)))) ||
                (aim_h5_wfn_is_hollow_ecp(eval_wfn) && try_iqa && (nat > 2 || eval_wfn->n_hcenters >= 64) &&
                 (cp_rep.euler == 1 || expected_euler >= 2) && cp_rep.n_degenerate == 0)) {
         int32_t mode_flag = (compute_iqa == AIM_H5_IQA_ON) ? -1 : got_iqa;

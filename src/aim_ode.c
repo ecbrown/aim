@@ -267,21 +267,27 @@ int32_t aim_ode3_advance(
     const int32_t rej_thresh = (ctrl->reject_thresh > 0) ? ctrl->reject_thresh : 3;
     const int32_t rburst = (ctrl->rodas_burst > 0) ? ctrl->rodas_burst : 1;
 
+    double jac[3][3];
+    double jac_norm = 0.0;
+    int have_jac = 0;
+
     for (int32_t attempt = 0; attempt < 32; ++attempt) {
         double fine[3] = {x_io[0], x_io[1], x_io[2]};
         double err_vec[3] = {0.0, 0.0, 0.0};
         double end_u[3] = {u_io[0], u_io[1], u_io[2]};
         double end_g[3] = {0.0, 0.0, 0.0};
         double end_val = cur_val, end_gn = 0.0;
-        double jac[3][3];
-        int32_t used_rodas = (*rleft_ptr > 0) &&
-                             (ctrl->rodas_budget <= 0 || *rcnt_ptr < ctrl->rodas_budget);
+        int32_t used_rodas = (*rleft_ptr > 0) && (ctrl->rodas_budget >= 0) &&
+                             (ctrl->rodas_budget == 0 || *rcnt_ptr < ctrl->rodas_budget);
+        int fallback_rodas = 0;
         int32_t step_rc = AIM_OK;
 
         if (used_rodas) {
-            double jac_norm = 0.0;
-            step_rc = aim_ode3_eval_jacobian(prob, x_io, jac, &jac_norm, evals_io);
-            if (step_rc != AIM_OK && step_rc != AIM_ERR_CONVERGE) return step_rc;
+            if (!have_jac) {
+                step_rc = aim_ode3_eval_jacobian(prob, x_io, jac, &jac_norm, evals_io);
+                if (step_rc != AIM_OK && step_rc != AIM_ERR_CONVERGE) return step_rc;
+                if (step_rc == AIM_OK) have_jac = 1;
+            }
             if (step_rc == AIM_OK) {
                 ++(*rcnt_ptr);
                 step_rc = aim_ode3_rodas5p_step(
@@ -322,10 +328,14 @@ int32_t aim_ode3_advance(
             if (*rej_ptr < INT32_MAX) ++(*rej_ptr);
             const int try_stall_rodas = ctrl->allow_stiff_stall_fallback && (h <= 1.5 * ctrl->h_min);
             if ((*rej_ptr >= rej_thresh || try_stall_rodas) &&
-                (ctrl->rodas_budget <= 0 || *rcnt_ptr < ctrl->rodas_budget)) {
-                double jac_norm = 0.0;
-                const int32_t jrc = aim_ode3_eval_jacobian(prob, x_io, jac, &jac_norm, evals_io);
-                if (jrc != AIM_OK && jrc != AIM_ERR_CONVERGE) return jrc;
+                (ctrl->rodas_budget >= 0) &&
+                (ctrl->rodas_budget == 0 || *rcnt_ptr < ctrl->rodas_budget)) {
+                int32_t jrc = AIM_OK;
+                if (!have_jac) {
+                    jrc = aim_ode3_eval_jacobian(prob, x_io, jac, &jac_norm, evals_io);
+                    if (jrc != AIM_OK && jrc != AIM_ERR_CONVERGE) return jrc;
+                    if (jrc == AIM_OK) have_jac = 1;
+                }
                 if (jrc == AIM_OK && (h * jac_norm >= ctrl->rodas_jac_thresh || try_stall_rodas)) {
                     ++(*rcnt_ptr);
                     const int32_t rrc = aim_ode3_rodas5p_step(
@@ -334,7 +344,7 @@ int32_t aim_ode3_advance(
                     if (rrc != AIM_OK && rrc != AIM_ERR_CONVERGE) return rrc;
                     if (rrc == AIM_OK) {
                         used_rodas = 1;
-                        *rleft_ptr = rburst;
+                        fallback_rodas = 1;
                         step_rc = AIM_OK;
                         err_norm = aim_ode3_error_ratio(ctrl, x_io, fine, err_vec, h);
                         if (!isfinite(err_norm)) err_norm = INFINITY;
@@ -363,7 +373,8 @@ int32_t aim_ode3_advance(
             const double grow = (err_norm > 1e-14) ? (0.88 * pow(err_norm, -0.2)) : 2.2;
             *h_io = fmin(ctrl->h_max, fmax(ctrl->h_min, h * fmax(1.0, fmin(2.2, grow))));
             if (used_rodas) {
-                if (*rleft_ptr > 0) --(*rleft_ptr);
+                if (fallback_rodas) *rleft_ptr = rburst;
+                else if (*rleft_ptr > 0) --(*rleft_ptr);
             } else {
                 *rej_ptr = 0;
             }

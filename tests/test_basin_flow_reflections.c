@@ -59,8 +59,9 @@ int main(void)
     aim_wfn *wfn = aim_wfn_load_wfx(path, &st);
     CHECK(wfn != NULL && st == AIM_OK, "reload symmetric WFX fixture (%d)", (int)st);
     CHECK(aim_wfn_natoms(wfn) == 3, "unused zero-charge ghost was not retained on reload");
-    CHECK(wfn->n_mirror_planes == 0 && wfn->n_bk_mirror_planes == 3,
-          "WFX reflections leaked into legacy ray/IAS state or were not certified for BK");
+    CHECK(wfn->n_mirror_planes == 3 && wfn->n_bk_mirror_planes == 3,
+          "certified WFX reflections were not populated cleanly (mirror=%d bk=%d)",
+          (int)wfn->n_mirror_planes, (int)wfn->n_bk_mirror_planes);
 
     aim_basin_flow_options options = {1e-9, 2e-6, 2e-3, 128, 96};
     aim_basin_flow_result projected[8], reference[8], ordinary[8];
@@ -76,10 +77,17 @@ int main(void)
           "projected BK status %d", (int)projected_status);
     CHECK(reference_status == AIM_OK || reference_status == AIM_ERR_CONVERGE,
           "C1 BK status %d", (int)reference_status);
-    CHECK(ordinary_status == reference_status &&
-              memcmp(ordinary, reference, (size_t)reference_report.n_basins * sizeof(*reference)) == 0 &&
-              memcmp(&ordinary_report, &reference_report, sizeof(ordinary_report)) == 0,
-          "ordinary BK API no longer matches its explicit C1 behavior");
+    CHECK(ordinary_status == projected_status &&
+              ordinary_report.n_basins == projected_report.n_basins &&
+              memcmp(ordinary, projected, (size_t)projected_report.n_basins * sizeof(*projected)) == 0 &&
+              memcmp(&ordinary_report, &projected_report, sizeof(ordinary_report)) == 0,
+          "ordinary BK API no longer matches certified AIM_SYM_MAXIMAL projection");
+    for (int32_t b = 0; b < reference_report.n_basins; ++b) {
+        CHECK(fabs(projected[b].N - reference[b].N) < 1e-9 &&
+              fabs(projected[b].G - reference[b].G) < 1e-8 &&
+              fabs(projected[b].K - reference[b].K) < 1e-8,
+              "BK symmetry vs C1 basin %d parity failed", (int)b);
+    }
     CHECK(projected_report.n_basins == 2 && reference_report.n_basins == 2,
           "expected two attractor basins, got %d and %d", (int)projected_report.n_basins,
           (int)reference_report.n_basins);

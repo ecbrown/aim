@@ -164,7 +164,7 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
             }
         }
         strip_comments(buf);
-        int portability = 0, complex_type = 0, threads = 0, tmp_path = 0;
+        int portability = 0, complex_type = 0, threads = 0, tmp_path = 0, sym_policy = 0;
         for (char *line = buf; *line; ) {
             portability |= includes(line, "strings.h");
             complex_type |= includes(line, "complex.h");
@@ -204,6 +204,13 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
                 if ((n == 11 && memcmp(start, "strncasecmp", n) == 0) ||
                     (n == 10 && memcmp(start, "strcasecmp", n) == 0)) portability = 1;
                 if (n == 8 && memcmp(start, "_Complex", n) == 0) complex_type = 1;
+                if (n == 10 && memcmp(start, "AIM_SYM_C1", n) == 0) {
+                    const char *q = start;
+                    while (q > buf && isspace((unsigned char)q[-1])) --q;
+                    if (q > buf && q[-1] == '=' && !(q - buf >= 2 && (q[-2] == '=' || q[-2] == '!'))) {
+                        sym_policy = 1;
+                    }
+                }
                 if (n < 256u) {
                     char lower_id[256];
                     for (size_t i = 0; i < n; ++i) lower_id[i] = (char)tolower((unsigned char)start[i]);
@@ -235,6 +242,11 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
         }
         if (ode_tableau) {
             fprintf(stderr, "LINT ODE_TABLEAU: %s defines ODE tableau symbols outside src/aim_ode.c\n", path);
+            ++errs;
+        }
+        if (sym_policy) {
+            fprintf(stderr, "LINT SYM_POLICY: %s hardcodes AIM_SYM_C1 assignment instead of AIM_SYM_MAXIMAL default\n",
+                    path);
             ++errs;
         }
         if (portability) {
