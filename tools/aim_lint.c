@@ -139,7 +139,7 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
         free(buf);
         return errs + 1;
     }
-    if (!strstr(buf, "Copyright (C) 2026 Eric Brown")) {
+    if (!strstr(buf, "Copyright (C) 2026 Eric Brown") && !strstr(buf, "Copyright (C) 2026 Eric C. Brown")) {
         fprintf(stderr, "LINT COPYRIGHT: %s missing copyright notice\n", path);
         ++errs;
     }
