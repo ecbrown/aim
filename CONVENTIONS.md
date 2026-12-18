@@ -89,6 +89,25 @@ Automated engineering agents and verification workflows are first-class citizens
      one atom onto an inequivalent one. Before 0.0.2 the inversion was classified as an $x$ mirror (every centrosymmetric
      molecule lost its true $x$ plane, and an atom at an inversion centre had its dipole multiplied by the fold and its BIE
      samples reflected about one plane); a mirror has eigenvalues $(+1,+1,-1)$ and trace $+1$.
+   - **Native SCF and integrals** (`src/aim_ints_sym.c`, `src/aim_ints_md.c`). The Coulomb and exchange matrices of
+     `aim_wfn_from_geometry` come from one shell quartet per orbit of the group that the nuclei, the field, the basis, $S$ and
+     the core Hamiltonian share. The group is that of the nuclear frame and the field (the engine of the symmetry state),
+     cut to the operations that map the basis onto itself and leave $S$ and $H$ invariant to $10^{-10}$ of each element's
+     own scale (the geometric mean of its two diagonal elements): a geometry that is symmetric to `sym.geom_tol` and not to
+     that is not symmetric for the integrals, and the operations that need the atom are dropped, with the reason in the
+     report. An operation acts on the AOs by the Wigner matrices of each shell, computed from the shell's own function
+     table (rotation of the Cartesian monomials restricted to the span of its functions: real or Cartesian shells, any
+     normalisation, any orientation). A quartet stands for its orbit with the weight $|G|/|\mathrm{stab}|$ and the finished
+     $J$ and $K$ are projected, $P[X] = |G|^{-1}\sum_g T(g)^t X T(g)$. Every iteration measures the invariance defect of its
+     density under each operation ($10^{-9}$) and builds in the largest group under which it is invariant, and in $C_1$ when
+     that is the identity or when the operations move no shell (the plane of a planar molecule acts only inside blocks):
+     nothing is symmetrized, and the trajectory of the SCF is that of `--symmetry off` to rounding. The first reduced build
+     of each group is compared with explicit integrals on a few shell-pair blocks and a difference drops the group.
+     `--symmetry report` and `off` (`--c1`) build in $C_1$. The work is counted in shell quartets that pass the
+     Cauchy–Schwarz screen (`aim_wfn.scf_sym`): it shrinks by the order of the group that acts on the *shells*, not by
+     $|G|$ (water $C_{2v}$ by 2, ethylene $D_{2h}$ by 4, methane $T_d$ by 9.7, benzene $D_{6h}$ by 11.4 per build), and a
+     core-Hamiltonian guess that occupies one component of a degenerate pair (benzene, triplet O$_2$) leaves the density
+     invariant under a subgroup until the SCF converges.
 2. **Principle 2 — Analytic Derivatives and Analytic Integrals Over Finite Differences and Fixed Quadrature:**
    - Spatial derivatives of the basis functions (orders `0..64`, `AIM_AO_JET_MAX_ORDER = 64`, `AIM_AO_JET_NCOMP(64) = 47905`, `aim_eval_ao_jet`, Section 4.5), of the densities of molecular and two-component handles (orders `0..2` in batches, `0..64` judged at one point capped optionally via `jet.max_order` / `--jet-max-order`, `aim_eval_density_jet`, Section 4.6) and of periodic densities (orders `0..2`), McMurchie–Davidson 1-electron ($S, T, V_{\mathrm{ne}}, V_{\mathrm{EDF}}$) and 2-electron ($(\mu\nu|\kappa\lambda)$, $\varphi_e$, $𝐄_e$, $𝐄_\nu$) Gaussian integrals, Melnikov zero-flux surface transport derivatives, coupled-perturbed analytic response (`d^2 E / dF^2`, nuclear magnetic shieldings, cusp derivatives, and 1-electron Hylleraas `d alpha / dR`), and `KS/KR-SA-GASSCF` Z-vector orbital-response gradients are evaluated strictly analytically. Runtime finite differences are banned in library and header sources (`src/`, `include/`) and statically rejected by `aim_lint` (`LINT FD_POLICY`), being permitted solely inside validation tests. Numerical integrations that lack closed-form analytic integrals route exclusively through the centralized error-controlled adaptive quadrature engine in `src/aim_quad.c` (`quad.tol`, `quad.max_radial_panels`, `quad.max_lebedev`); standalone fixed-step or fixed-order quadrature rules (trapezoidal, Simpson, composite midpoint, hardcoded Gauss–Legendre / Gauss–Laguerre / Lebedev counts) are forbidden and statically rejected by `aim_lint`.
    - **Two-tier analytical Gaussian density-fitting accelerator and 3-mode evaluation ladder (`exact`, `polish`, `only`):** Every quantitative and graphical entry point obeys an explicit three-mode evaluation switch (`--df <exact|polish|only>`, with `--df=off` aliasing `exact` and `--cartoon` / `--df=cartoon` aliasing `only`; C ABI `AIM_DF_MODE_{EXACT,POLISH,ONLY}`):

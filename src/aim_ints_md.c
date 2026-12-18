@@ -1034,6 +1034,9 @@ int32_t aim_md_int1e(
 typedef struct qints_tally {
     aim_ints_stats st;
     int32_t          fail;      /* AIM_OK or the first error */
+    int64_t          n_images;  /* quartets that a representative of the group's orbit stands for */
+    int64_t          n_computed;/* evaluated quartets */
+    int64_t          n_equivalent; /* the sum of their orbit sizes: what the build in C1 evaluates */
 } qints_tally;
 
 static void qints_tally_sum(const qints_tally *t, int32_t n, aim_ints_stats *out)
@@ -1181,9 +1184,11 @@ typedef struct qints_jk_job {
     const double     *Ds;      /* [nsh * nsh] largest |D| of a shell block, both triangles, all densities */
     double            tau;
     qints_jk_slot    *slot;
+    const aim_ints_sym_view *sv; /* the group in use (point-group reduction of the quartets), or NULL: C1 */
 } qints_jk_job;
 
-static void qints_digest(const qints_jk_job *jb, const qints_pair *bra, const qints_pair *ket, qints_jk_slot *sl)
+static void qints_digest(const qints_jk_job *jb, const qints_pair *bra, const qints_pair *ket, qints_jk_slot *sl,
+                         double wq)
 {
     const aim_ints *in = jb->in;
     const qints_shell *sa = &in->sh[bra->A], *sb = &in->sh[bra->B];
@@ -1198,6 +1203,7 @@ static void qints_digest(const qints_jk_job *jb, const qints_pair *bra, const qi
             if (bra == ket && ij < kl) continue;
             size_t m = (size_t)sa->ao[i], q = (size_t)sb->ao[j], r = (size_t)sc->ao[k], s = (size_t)sd->ao[l];
             double v = sl->w.out[(size_t)ij * ket->nab + kl];
+            if (wq != 1.0) v *= wq;
             if (m == q) v *= 0.5;
             if (r == s) v *= 0.5;
             if (bra == ket && ij == kl) v *= 0.5;
@@ -1243,40 +1249,77 @@ static void qints_digest(const qints_jk_job *jb, const qints_pair *bra, const qi
     }
 }
 
+/* The larger of two finite numbers, without the call that fmax makes in this loop */
+static inline double qints_dmax(double a, double b) { return a > b ? a : b; }
+
+/* One canonical shell quartet of the direct build: with a group the orbit test (most quartets are the image of another
+ * and go no further), then screening, then the integrals and their digestion. */
+static void qints_jk_quartet(const qints_jk_job *jb, qints_jk_slot *sl, int32_t pb, int32_t pk)
+{
+    const aim_ints *in = jb->in;
+    const size_t ns = (size_t)in->nsh;
+    const qints_pair *bra = &in->pair[pb], *ket = &in->pair[pk];
+    ++sl->t.st.n_quartets;
+    double wq = 1.0;
+    int32_t orbit = 1;
+    if (jb->sv) {
+        /* one canonical quartet per orbit of the group: this one stands for its images when no operation takes it to a
+         * canonical quartet that comes before it, and then for as many as the orbit holds */
+        const aim_ints_sym_view *sv = jb->sv;
+        int32_t stab = 1;
+        for (int32_t op = 1; op < sv->n_act; ++op) {
+            const int32_t *sp = sv->sperm + (size_t)op * (size_t)sv->nsh;
+            int32_t a = sp[bra->A], b = sp[bra->B], c = sp[ket->A], e = sp[ket->B];
+            int32_t p1 = a >= b ? qints_pair_id(a, b) : qints_pair_id(b, a);
+            int32_t p2 = c >= e ? qints_pair_id(c, e) : qints_pair_id(e, c);
+            if (p1 < p2) { const int32_t t = p1; p1 = p2; p2 = t; }
+            if (p1 < pb || (p1 == pb && p2 < pk)) {
+                ++sl->t.n_images;
+                return;
+            }
+            if (p1 == pb && p2 == pk) ++stab;
+        }
+        orbit = sv->n_act / stab;
+        wq = (double)orbit;
+    }
+    double tau = 0.0;
+    if (jb->tau > 0.0) {
+        size_t A = (size_t)bra->A, B = (size_t)bra->B, C = (size_t)ket->A, E = (size_t)ket->B;
+        double dm = 0.0;
+        if (jb->want_j) dm = qints_dmax(jb->Ds[A * ns + B], jb->Ds[C * ns + E]);
+        if (jb->want_k) {
+            dm = qints_dmax(dm, qints_dmax(qints_dmax(jb->Ds[A * ns + C], jb->Ds[A * ns + E]),
+                                           qints_dmax(jb->Ds[B * ns + C], jb->Ds[B * ns + E])));
+        }
+        double bound = bra->Q * ket->Q * dm;
+        if (bound < jb->tau) {
+            ++sl->t.st.n_screened;
+            sl->t.st.screened_bound = qints_dmax(sl->t.st.screened_bound, bound);
+            return;
+        }
+        tau = jb->tau / dm;
+    }
+    sl->t.n_equivalent += orbit;
+    ++sl->t.n_computed;
+    qints_quartet(in, bra, ket, tau, &sl->w, sl->w.out);
+    qints_digest(jb, bra, ket, sl, wq);
+}
+
+/* The quartets are numbered count = pb (pb + 1) / 2 + pk (pk <= pb) and dealt to the batches by count modulo
+ * QINTS_NBATCH; a batch walks its own numbers, in increasing order, and not all of them. */
 static void qints_jk_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
 {
     (void)tid;
     qints_jk_job *jb = (qints_jk_job *)arg;
     const aim_ints *in = jb->in;
-    size_t ns = (size_t)in->nsh;
     for (aim_int is = begin; is < end; ++is) {
         qints_jk_slot *sl = &jb->slot[is];
-        int64_t batch = jb->batch0 + is, count = 0;
-        for (int32_t pb = 0; pb < in->npair; ++pb) {
-            for (int32_t pk = 0; pk <= pb; ++pk, ++count) {
-                if (count % QINTS_NBATCH != batch) continue;
-                const qints_pair *bra = &in->pair[pb], *ket = &in->pair[pk];
-                ++sl->t.st.n_quartets;
-                double tau = 0.0;
-                if (jb->tau > 0.0) {
-                    size_t A = (size_t)bra->A, B = (size_t)bra->B, C = (size_t)ket->A, E = (size_t)ket->B;
-                    double dm = 0.0;
-                    if (jb->want_j) dm = fmax(jb->Ds[A * ns + B], jb->Ds[C * ns + E]);
-                    if (jb->want_k) {
-                        dm = fmax(dm, fmax(fmax(jb->Ds[A * ns + C], jb->Ds[A * ns + E]),
-                                           fmax(jb->Ds[B * ns + C], jb->Ds[B * ns + E])));
-                    }
-                    double bound = bra->Q * ket->Q * dm;
-                    if (bound < jb->tau) {
-                        ++sl->t.st.n_screened;
-                        sl->t.st.screened_bound = fmax(sl->t.st.screened_bound, bound);
-                        continue;
-                    }
-                    tau = jb->tau / dm;
-                }
-                qints_quartet(in, bra, ket, tau, &sl->w, sl->w.out);
-                qints_digest(jb, bra, ket, sl);
-            }
+        int64_t pb = 0, pk = jb->batch0 + is;
+        while (pk > pb) { pk -= pb + 1; ++pb; }
+        while (pb < (int64_t)in->npair) {
+            qints_jk_quartet(jb, sl, (int32_t)pb, (int32_t)pk);
+            pk += QINTS_NBATCH;
+            while (pk > pb) { pk -= pb + 1; ++pb; }
         }
     }
 }
@@ -1296,17 +1339,23 @@ static void qints_add_transpose(double *M, int32_t n_dm, size_t n)
     }
 }
 
-int32_t aim_ints_jk(
+/* The direct build; sv (nullable) is the group in use: only the representatives of the orbits of its operations on the
+ * shell quartets are evaluated, each with the weight of its orbit, and the caller projects the result (aim_ints_jk_sym).
+ * counts_out (nullable) receives what the build did. */
+static int32_t qints_jk_run(
     aim_ctx *ctx,
     const aim_ints *in,
+    const aim_ints_sym_view *sv,
     int32_t n_dm,
     const double *D,
     double tau,
     double *J_out,
     double *K_out,
-    aim_ints_stats *stats_out)
+    aim_ints_stats *stats_out,
+    aim_ints_sym_counts *counts_out)
 {
     if (!in || n_dm < 1 || !D || !(tau >= 0.0) || (!J_out && !K_out)) return AIM_ERR_ARG;
+    if (sv && (sv->nsh != in->nsh || sv->n_act < 1 || !sv->sperm)) return AIM_ERR_ARG;
     if (ctx && aim_ctx_param_is_set_key(ctx, "ints.max_angular_momentum")) {
         int32_t max_l = (int32_t)aim_ctx_param_i64_or(ctx, "ints.max_angular_momentum", AIM_MAX_ANGULAR_MOMENTUM);
         if (in->lmax > max_l) return AIM_ERR_UNSUPPORTED;
@@ -1369,7 +1418,7 @@ int32_t aim_ints_jk(
                 memset(&slot[s].t, 0, sizeof(slot[s].t));
                 slot[s].w.n_prim_skipped = 0;
             }
-            qints_jk_job jb = {in, n_dm, J_out != NULL, K_out != NULL, b0, symmetric, D, Ds, tau, slot};
+            qints_jk_job jb = {in, n_dm, J_out != NULL, K_out != NULL, b0, symmetric, D, Ds, tau, slot, sv};
             aim_parallel_for(ctx, (aim_int)nw, qints_jk_worker, &jb);
             for (int32_t s = 0; s < nw; ++s) {
                 if (J_out) {
@@ -1391,6 +1440,16 @@ int32_t aim_ints_jk(
             qints_tally_sum(tally, QINTS_NBATCH, stats_out);
             memcpy(stats_out->provider, in->provider, sizeof(stats_out->provider));
         }
+        if (counts_out) {
+            memset(counts_out, 0, sizeof(*counts_out));
+            for (int32_t b = 0; b < QINTS_NBATCH; ++b) {
+                counts_out->n_quartets += tally[b].st.n_quartets;
+                counts_out->n_screened += tally[b].st.n_screened;
+                counts_out->n_images += tally[b].n_images;
+                counts_out->n_computed += tally[b].n_computed;
+                counts_out->n_equivalent += tally[b].n_equivalent;
+            }
+        }
     }
     for (int32_t s = 0; slot && s < nslot; ++s) {
         qints_work_free(&slot[s].w);
@@ -1399,6 +1458,52 @@ int32_t aim_ints_jk(
     }
     free(Ds); free(slot); free(tally);
     return rc;
+}
+
+int32_t aim_ints_jk(
+    aim_ctx *ctx,
+    const aim_ints *in,
+    int32_t n_dm,
+    const double *D,
+    double tau,
+    double *J_out,
+    double *K_out,
+    aim_ints_stats *stats_out)
+{
+    return qints_jk_run(ctx, in, NULL, n_dm, D, tau, J_out, K_out, stats_out, NULL);
+}
+
+AIM_INTERNAL int32_t aim_ints_jk_sym(
+    aim_ctx *ctx, const aim_ints *in, const aim_ints_sym *sy, const uint8_t *active, int32_t n_dm, const double *D,
+    double tau, double *J_out, double *K_out, aim_ints_sym_counts *counts_out)
+{
+    if (!in || !sy) return AIM_ERR_ARG;
+    aim_ints_sym_view view;
+    int32_t rc = aim_ints_sym_view_make(sy, active, &view);
+    if (rc != AIM_OK) return rc;
+    rc = qints_jk_run(ctx, in, &view, n_dm, D, tau, J_out, K_out, NULL, counts_out);
+    if (rc == AIM_OK && view.n_act > 1) {
+        if (J_out) rc = aim_ints_sym_project(sy, active, n_dm, J_out);
+        if (rc == AIM_OK && K_out) rc = aim_ints_sym_project(sy, active, n_dm, K_out);
+    }
+    aim_ints_sym_view_free(&view);
+    return rc;
+}
+
+/* What the symmetry code reads of a shell. */
+AIM_INTERNAL int32_t aim_ints_shell_data_get(const aim_ints *in, int32_t shell, aim_ints_shell_data *out)
+{
+    if (!in || !out || shell < 0 || shell >= in->nsh) return AIM_ERR_ARG;
+    const qints_shell *sh = &in->sh[shell];
+    out->l = sh->l;
+    out->ncart = sh->ncart;
+    out->nfunc = sh->nfunc;
+    out->nprim = sh->nprim;
+    out->center = sh->center;
+    out->alpha = sh->alpha;
+    out->W = sh->W;
+    out->ao = sh->ao;
+    return AIM_OK;
 }
 
 /* -------------------------------------------------------------------------

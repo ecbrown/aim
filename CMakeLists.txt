@@ -682,6 +682,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_basin.c"
   "src/aim_basin_flow.c"
   "src/aim_ints_md.c"
+  "src/aim_ints_sym.c"
   "src/aim_wfx_parse.c"
   "src/aim_wfx_4c.c"
   "src/aim_wfx_write.c"
@@ -1602,6 +1603,19 @@ endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
 
+# 9b. Symmetry item J. The point group in the native SCF (src/aim_ints_sym.c): one shell quartet per orbit of the group
+#     in the direct Fock build, verified at run time, against the same SCF in C1 (the test calls internal functions, so it
+#     links the static library and has no hosted twin).
+add_executable(test_scf_sym_c tests/test_scf_sym.c)
+target_link_libraries(test_scf_sym_c PRIVATE aim_static)
+target_include_directories(test_scf_sym_c PRIVATE src)
+aim_apply_c_flags(test_scf_sym_c FALSE)
+foreach(_aim_scf_sym_case water methane ethylene benzene linear openshell field noisy report alkane)
+  add_test(NAME c_scf_sym_${_aim_scf_sym_case} COMMAND test_scf_sym_c ${_aim_scf_sym_case})
+  list(APPEND AIM_SCF_SYM_TESTS c_scf_sym_${_aim_scf_sym_case})
+endforeach()
+unset(_aim_scf_sym_case)
+
 # Match each threaded verification executable to its CTest allocation.
 get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(tgt IN LISTS AIM_ALL_TARGETS)
@@ -1630,6 +1644,9 @@ set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_bas
     c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
+# symmetry item J: these tests own the configured AIM pool; the larger ones are slow
+list(APPEND _aim_worker_tests ${AIM_SCF_SYM_TESTS})
+list(APPEND AIM_SLOW_TESTS c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshell c_scf_sym_alkane)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()
