@@ -1942,19 +1942,29 @@ static int32_t aim_4c_bie_compress_mol(
     const double * const *b_wts,
     const double * const *b_rho,
     double outer_pop_tol,
+    size_t points_all,
     size_t **c_counts_out,
     double ***c_xyz_out,
     double ***c_q_out)
 {
+    /* A basin without a density array takes no part: it is the verified image of a basin that does, and its values are
+     * that basin's. The cells of the budget are the share of the points that take part, so that a representative has
+     * the cells it would have in the full calculation (points_all: the points of all basins, 0: those that take part). */
     size_t total_pts = 0u;
-    for (int32_t b = 0; b < n_basins; ++b) total_pts += b_counts[b];
+    int32_t n_skipped = 0;
+    for (int32_t b = 0; b < n_basins; ++b) {
+        if (!b_rho[b] && b_counts[b] > 0u) { ++n_skipped; continue; }
+        total_pts += b_counts[b];
+    }
+    if (points_all < total_pts) points_all = total_pts;
 
     double rel = 1e-3 / ((outer_pop_tol > 0.0) ? outer_pop_tol : 5e-5);
     if (rel < 0.5) rel = 0.5;
     if (rel > 4.0) rel = 4.0;
-    size_t max_cells = (size_t)(49152.0 * rel);
+    const double share = (points_all > 0u) ? (double)total_pts / (double)points_all : 1.0;
+    size_t max_cells = (size_t)(49152.0 * rel * share);
     if (max_cells > total_pts / 4u) max_cells = total_pts / 4u;
-    if (max_cells < (size_t)n_basins * 64u) max_cells = (size_t)n_basins * 64u;
+    if (max_cells < (size_t)(n_basins - n_skipped) * 64u) max_cells = (size_t)(n_basins - n_skipped) * 64u;
 
     size_t **perms = (size_t **)calloc((size_t)n_basins, sizeof(size_t *));
     size_t *m_pos = (size_t *)calloc((size_t)n_basins, sizeof(size_t));
@@ -1976,6 +1986,7 @@ static int32_t aim_4c_bie_compress_mol(
     double total_G = 0.0;
     for (int32_t b = 0; b < n_basins; ++b) {
         size_t pos_cnt = 0u, neg_cnt = 0u;
+        if (!b_rho[b]) { m_pos[b] = 0u; neg_counts[b] = 0u; continue; }
         for (size_t i = 0; i < b_counts[b]; ++i) {
             double w = b_wts[b][i], r = b_rho[b][i];
             if (w > 0.0 && r > 0.0) {
@@ -2411,7 +2422,7 @@ int32_t aim_4c_mol_ref_energy_native(aim_ctx *ctx, const aim_wfx_4c_density *d, 
     return AIM_OK;
 }
 
-AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
+AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
     aim_ctx *ctx,
     const aim_wfx_4c_density *density,
     const aim_4c_bie_options *options,
@@ -2419,8 +2430,12 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
     aim_4c_atom_bie *atoms_out,
     double *delta_ab_out,
     aim_4c_bie_report *report_out,
-    aim_basin_error *errors_out)
+    aim_basin_error *errors_out,
+    aim_4c_bie_work *work_out)
 {
+    aim_4c_bie_work wk;
+    memset(&wk, 0, sizeof(wk));
+    if (work_out) memset(work_out, 0, sizeof(*work_out));
     if (!density || density->n_atoms <= 0 || max_atoms < 1 || !atoms_out) return AIM_ERR_ARG;
     if (max_atoms < density->n_atoms || density->n_atoms > INT32_MAX - 64 ||
         (errors_out && (size_t)max_atoms > SIZE_MAX / sizeof(*errors_out)) ||
@@ -2515,6 +2530,20 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
         own_ctx = aim_ctx_create(AIM_EXEC_OPENMP, 0);
         if (!own_ctx) return AIM_ERR_NOMEM;
         use_ctx = own_ctx;
+    }
+
+    /* One certificate for the call. A run installs its state before it gets here; a library caller outside a run has
+     * none, and the flow (with the weaker test of rho and grad rho alone), the orbits and the molecular reference would
+     * each certify the group for themselves. The call certifies once with the four-component test, installs the state
+     * for the stages below, and removes it when it returns. */
+    int own_sym_state = 0;
+    if (sym_mode == AIM_SYM_MAXIMAL && aim_sym_mode(use_ctx) == AIM_SYM_MODE_AUTO && !aim_sym_state_installed(use_ctx)) {
+        aim_sym_state *st4 = NULL;
+        if (aim_sym_state_build_4c(use_ctx, density, &st4) == AIM_OK) {
+            aim_sym_state_install(use_ctx, st4);
+            own_sym_state = 1;
+            wk.installed_state = 1;
+        }
     }
 
     int32_t saved_has_guide = use_ctx->has_guide;
@@ -3092,13 +3121,44 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
     const double outer_pop_tol = (flow_opt_use && flow_opt_use->population_tolerance > 0.0)
                                      ? flow_opt_use->population_tolerance : 5e-5;
     const int32_t need_2e = (eng.need_coul || eng.need_gaunt || eng.need_breit);
+
+    /* Which basin is the image of which under the group of the run's state (one certificate: the flow's, the orbits',
+     * and the reference's), and whether the sample points of an image are the representative's, imaged and in order. A
+     * partner has the values of its representative; a verified partner also has its points' density, which it does not
+     * evaluate. What is its own is S_A(p,q): it rotates with the spinor representation (item H) and is accumulated on the
+     * partner's own points. */
+    aim_4c_partner_plan plan;
+    {
+        aim_sym_group grp4;
+        memset(&grp4, 0, sizeof(grp4));
+        const int32_t grc = (sym_mode == AIM_SYM_MAXIMAL && n_basins > 1) ? aim_sym_get_4c(use_ctx, density, &grp4) : AIM_ERR_ARG;
+        const int32_t prc = aim_4c_partner_plan_build(density, grc == AIM_OK ? &grp4 : NULL, n_basins, basins, outer_pop_tol,
+                                                      b_counts, (const double *const *)b_xyz,
+                                                      (const double *const *)b_wts, &plan);
+        aim_sym_group_free(&grp4);
+        if (prc != AIM_OK) {
+            free(thread_acc); free(thread_aom_re); free(thread_aom_im);
+            free(basin_aom_re); free(basin_aom_im); free(basin_bie);
+            aim_4c_bie_engine_free(&eng);
+            for (int32_t j = 0; j < n_basins; ++j) { free(b_xyz[j]); free(b_wts[j]); }
+            free(b_counts); free(b_xyz); free(b_wts); free(basins);
+            status = prc; goto cleanup_ctx;
+        }
+    }
+    wk.n_basins = n_basins;
+    wk.n_points_flow = (int64_t)total_pts;
+    wk.n_partners = plan.n_partners;
+    wk.n_partners_verified = plan.n_verified;
+    wk.n_partners_refused = plan.n_refused;
+    wk.n_representatives = n_basins - plan.n_partners;
+
     double **b_rho = NULL;
     if (need_2e && total_pts > 40000u && outer_pop_tol >= 1e-4) {
         b_rho = (double **)calloc((size_t)n_basins, sizeof(double *));
         if (b_rho) {
             int rho_mem_ok = 1;
             for (int32_t b = 0; b < n_basins; ++b) {
-                if (b_counts[b] > 0u) {
+                if (b_counts[b] > 0u && !plan.verified[b]) {
                     b_rho[b] = (double *)calloc(b_counts[b], sizeof(double));
                     if (!b_rho[b]) { rho_mem_ok = 0; break; }
                 }
@@ -3110,65 +3170,48 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
             }
         }
     }
-
-    aim_sym_group grp4;
-    aim_sym_orbits orb4;
-    memset(&grp4, 0, sizeof(grp4));
-    memset(&orb4, 0, sizeof(orb4));
-    int have_orb4 = 0;
-    if (sym_mode == AIM_SYM_MAXIMAL && n_basins > 1) {
-        double *b_ctr = (double *)calloc((size_t)n_basins * 3u, sizeof(double));
-        if (b_ctr && aim_sym_get_4c(use_ctx, density, &grp4) == AIM_OK && grp4.n_ops > 1) {
-            for (int32_t b = 0; b < n_basins; ++b) memcpy(b_ctr + 3 * b, basins[b].attractor_xyz, 3u * sizeof(double));
-            if (aim_sym_build_orbits(&grp4, n_basins, b_ctr, 0.0, &orb4) == AIM_OK && orb4.n_orbits < n_basins) {
-                int valid_o = 1;
-                for (int32_t b = 0; b < n_basins && valid_o; ++b) {
-                    int32_t rep = orb4.site_rep[b];
-                    if (rep == b) continue;
-                    int32_t r_at = basins[rep].atom_index, b_at = basins[b].atom_index;
-                    if ((r_at < 0) != (b_at < 0)) { valid_o = 0; break; }
-                    if (r_at >= 0) {
-                        const aim_sym_op *op = &grp4.ops[orb4.site_rep_op[b]];
-                        if (!op->atom_perm || r_at >= grp4.n_atoms || op->atom_perm[r_at] != b_at) valid_o = 0;
-                    }
-                }
-                if (valid_o) have_orb4 = 1;
-            }
-        }
-        free(b_ctr);
-    }
+    wk.used_compression = b_rho != NULL;
 
     for (int32_t b = 0; b < n_basins; ++b) {
-        int32_t rep_b = have_orb4 ? orb4.site_rep[b] : b;
-        int is_rep = (rep_b == b);
+        const int32_t rep_b = plan.rep[b];
+        const int is_rep = (rep_b == b);
+        /* a partner that copies V_ne and V_ee and, when the density pass runs, has the representative's density at its
+         * points: it keeps only S_A(p,q), the one quantity that is its own */
+        const int aom_only = !is_rep && (plan.verified[b] || !b_rho);
         memset(thread_acc, 0, (size_t)n_threads * sizeof(aim_4c_atom_bie));
         if (thread_aom_re) {
             memset(thread_aom_re, 0, (size_t)n_threads * aom_mat_len * sizeof(double));
             memset(thread_aom_im, 0, (size_t)n_threads * aom_mat_len * sizeof(double));
         }
-        if (b_counts[b] > 0 && (is_rep || b_rho != NULL || eng.need_aom)) {
-            aim_4c_bie_engine eng_local = eng;
-            if (!is_rep && !b_rho) {
-                eng_local.need_coul = 0;
-                eng_local.need_gaunt = 0;
-                eng_local.need_breit = 0;
-            }
+        if (b_counts[b] > 0 && (aom_only ? (eng.need_aom && thread_aom_re != NULL) : 1)) {
             aim_4c_bie_worker_ctx wctx;
-            wctx.eng = (!is_rep && !b_rho) ? &eng_local : &eng;
+            wctx.eng = &eng;
             wctx.target_basin = b;
-            wctx.target_atom = basins[b].atom_index;
+            {
+                /* the nucleus of the basin among all the centres of the state (the worker's V_ne loop runs over them) */
+                const int32_t real_a0 = basins[b].atom_index;
+                wctx.target_atom = (real_a0 >= 0 && real_a0 < density->real_n_atoms && density->real_atom_map)
+                                       ? density->real_atom_map[real_a0] : -1;
+            }
             wctx.n_pts = (aim_int)b_counts[b];
             wctx.xyz = b_xyz[b];
             wctx.wts = b_wts[b];
             wctx.q_override = NULL;
-            wctx.rho1_out = b_rho ? b_rho[b] : NULL;
-            wctx.pass_mode = b_rho ? 1 : 0;
+            wctx.rho1_out = (!aom_only && b_rho) ? b_rho[b] : NULL;
+            wctx.pass_mode = aom_only ? AIM_4C_PASS_AOM_ONLY : (b_rho ? 1 : 0);
             wctx.pop_tol = outer_pop_tol;
             wctx.n_threads = n_threads;
             wctx.thread_acc = thread_acc;
             wctx.thread_aom_re = thread_aom_re;
             wctx.thread_aom_im = thread_aom_im;
             aim_parallel_for(use_ctx, (aim_int)b_counts[b], aim_4c_bie_worker, &wctx);
+            if (aom_only) {
+                wk.n_points_aom_only += (int64_t)b_counts[b];
+            } else {
+                wk.n_points_density += (int64_t)b_counts[b];
+                if (!b_rho && need_2e) wk.n_points_2e += (int64_t)b_counts[b]; /* the unified pass carries the 2e terms */
+            }
+            if (eng.need_aom && thread_aom_re) wk.n_points_aom += (int64_t)b_counts[b];
         }
 
         aim_4c_atom_bie *bi = &basin_bie[b];
@@ -3201,7 +3244,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
                 }
             }
         } else {
-            if (b_rho) {
+            if (!aom_only) {
                 for (int32_t t = 0; t < n_threads; ++t) {
                     bi->V_ne_self  += thread_acc[t].V_ne_self;
                     bi->V_ne_other += thread_acc[t].V_ne_other;
@@ -3209,6 +3252,8 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
             } else {
                 bi->V_ne_self  = basin_bie[rep_b].V_ne_self;
                 bi->V_ne_other = basin_bie[rep_b].V_ne_other;
+            }
+            if (!b_rho) {
                 bi->V_ee_coulomb_hartree      = basin_bie[rep_b].V_ee_coulomb_hartree;
                 bi->V_ee_coulomb_xc           = basin_bie[rep_b].V_ee_coulomb_xc;
                 bi->V_ee_gaunt_hartree        = basin_bie[rep_b].V_ee_gaunt_hartree;
@@ -3233,6 +3278,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
                                                 &bi->V_ee_coulomb_ll_hartree, &bi->V_ee_coulomb_ll_xc);
                 if (have_ss) aim_4c_masked_pass(use_ctx, &eng_ss, &mw, thread_acc, n_threads,
                                                 &bi->V_ee_coulomb_ss_hartree, &bi->V_ee_coulomb_ss_xc);
+                wk.n_points_masked += (int64_t)b_counts[b] * ((have_ll ? 1 : 0) + (have_ss ? 1 : 0));
             } else if (!is_rep) {
                 bi->V_ee_coulomb_ll_hartree = basin_bie[rep_b].V_ee_coulomb_ll_hartree;
                 bi->V_ee_coulomb_ll_xc      = basin_bie[rep_b].V_ee_coulomb_ll_xc;
@@ -3260,7 +3306,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
                 }
             }
         }
-        if (!b_rho) {
+        if (!b_rho || plan.verified[b]) {
             free(b_xyz[b]); free(b_wts[b]);
             b_xyz[b] = NULL; b_wts[b] = NULL;
         }
@@ -3270,22 +3316,23 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
         double **c_xyz = NULL, **c_q = NULL;
         int32_t cstat = aim_4c_bie_compress_mol(
             n_basins, b_counts, (const double * const *)b_xyz, (const double * const *)b_wts,
-            (const double * const *)b_rho, outer_pop_tol, &c_counts, &c_xyz, &c_q);
+            (const double * const *)b_rho, outer_pop_tol, (size_t)total_pts, &c_counts, &c_xyz, &c_q);
         for (int32_t b = 0; b < n_basins; ++b) {
             free(b_rho[b]); free(b_xyz[b]); free(b_wts[b]);
             b_rho[b] = NULL; b_xyz[b] = NULL; b_wts[b] = NULL;
         }
         free(b_rho);
         if (cstat != AIM_OK) {
-            aim_sym_orbits_free(&orb4); aim_sym_group_free(&grp4);
+            aim_4c_partner_plan_free(&plan);
             free(b_counts); free(b_xyz); free(b_wts);
             free(thread_acc); free(thread_aom_re); free(thread_aom_im);
             free(basin_aom_re); free(basin_aom_im); free(basin_bie);
             aim_4c_bie_engine_free(&eng); free(basins);
             status = cstat; goto cleanup_ctx;
         }
+        for (int32_t b = 0; b < n_basins; ++b) wk.n_cells_compressed += (int64_t)c_counts[b];
         for (int32_t b = 0; b < n_basins; ++b) {
-            int32_t rep_b = have_orb4 ? orb4.site_rep[b] : b;
+            const int32_t rep_b = plan.rep[b];
             aim_4c_atom_bie *bi = &basin_bie[b];
             if (rep_b != b) {
                 bi->V_ee_coulomb_hartree      = basin_bie[rep_b].V_ee_coulomb_hartree;
@@ -3299,6 +3346,8 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
                 bi->V_ee_coulomb_ss_hartree   = basin_bie[rep_b].V_ee_coulomb_ss_hartree;
                 bi->V_ee_coulomb_ss_xc        = basin_bie[rep_b].V_ee_coulomb_ss_xc;
             } else if (c_counts[b] > 0u) {
+                wk.n_points_2e += (int64_t)c_counts[b];
+                wk.n_points_masked += (int64_t)c_counts[b] * ((have_ll ? 1 : 0) + (have_ss ? 1 : 0));
                 memset(thread_acc, 0, (size_t)n_threads * sizeof(aim_4c_atom_bie));
                 aim_4c_bie_worker_ctx wctx2;
                 wctx2.eng = &eng;
@@ -3333,8 +3382,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
         }
         free(c_counts); free(c_xyz); free(c_q);
     }
-    aim_sym_orbits_free(&orb4);
-    aim_sym_group_free(&grp4);
+    aim_4c_partner_plan_free(&plan);
     free(b_counts); free(b_xyz); free(b_wts);
     free(thread_acc); free(thread_aom_re); free(thread_aom_im);
 
@@ -3717,6 +3765,8 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
 cleanup_ctx:
     aim_4c_bie_engine_free(&eng_ll);
     aim_4c_bie_engine_free(&eng_ss);
+    if (own_sym_state) aim_sym_state_clear(use_ctx);
+    if (work_out) *work_out = wk;
     use_ctx->kinetic_eval = saved_kin;
     use_ctx->kinetic_user = saved_kin_user;
     use_ctx->kinetic_n_scratch = saved_kin_scratch;
@@ -3725,6 +3775,20 @@ cleanup_ctx:
     if (auto_mad) aim_multipole_approx_density_destroy(auto_mad);
     if (own_ctx) aim_ctx_destroy(own_ctx);
     return status;
+}
+
+AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
+    aim_ctx *ctx,
+    const aim_wfx_4c_density *density,
+    const aim_4c_bie_options *options,
+    int32_t max_atoms,
+    aim_4c_atom_bie *atoms_out,
+    double *delta_ab_out,
+    aim_4c_bie_report *report_out,
+    aim_basin_error *errors_out)
+{
+    return aim_wfx_4c_bie_basin_errors_work(ctx, density, options, max_atoms, atoms_out, delta_ab_out, report_out,
+                                            errors_out, NULL);
 }
 
 int32_t aim_wfx_4c_bie(

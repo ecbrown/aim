@@ -330,14 +330,12 @@ AIM_INTERNAL void aim_sym_state_free(aim_sym_state *st)
     free(st);
 }
 
-#ifdef AIM_HAVE_HDF5
 AIM_INTERNAL void aim_sym_state_install(aim_ctx *ctx, aim_sym_state *st)
 {
     if (!ctx) { aim_sym_state_free(st); return; }
     if (ctx->sym_state != st) aim_sym_state_free(ctx->sym_state);
     ctx->sym_state = st;
 }
-#endif
 
 AIM_INTERNAL void aim_sym_state_clear(aim_ctx *ctx)
 {
@@ -747,7 +745,6 @@ AIM_INTERNAL int32_t aim_sym_state_build_wfn(const aim_ctx *ctx, const aim_wfn *
     return AIM_OK;
 }
 
-#ifdef AIM_HAVE_HDF5 /* built by the four-component run driver */
 AIM_INTERNAL int32_t aim_sym_state_build_4c(const aim_ctx *ctx, const aim_wfx_4c_density *density, aim_sym_state **out)
 {
     if (!out) return AIM_ERR_ARG;
@@ -818,7 +815,6 @@ AIM_INTERNAL int32_t aim_sym_state_build_4c(const aim_ctx *ctx, const aim_wfx_4c
     *out = st;
     return AIM_OK;
 }
-#endif
 
 /* ---------------------------------------------------------------------------------------------------------------
  * what the stages ask for
@@ -830,6 +826,49 @@ static int32_t sym_group_for_mode(const aim_ctx *ctx, const aim_sym_state *st, i
     aim_sym_tols t;
     if (st) t = st->tols; else (void)aim_sym_tolerances(ctx, declared_conv, &t);
     return aim_sym_group_trivial(n_atoms, xyz, t.geom_tol, t.state_tol, t.site_tol, out);
+}
+
+/* The group of a four-component state is certified on all its centres, ghost centres included. The flow's source lists
+ * the real centres only; an operation matches centres of equal charge, so it carries real centres onto real centres, and
+ * the group acts on them with its permutation read through the map of real centres. */
+static int32_t sym_group_restrict_real(const aim_sym_group *full, const aim_wfx_4c_density *d, aim_sym_group *out)
+{
+    const int32_t nr = d->real_n_atoms;
+    if (!d->real_atom_map || nr <= 0 || full->n_atoms != d->n_atoms || full->n_ops > AIM_SYM_MAX_OPS) return AIM_ERR_ARG;
+    int32_t *inv = (int32_t *)malloc((size_t)full->n_atoms * sizeof(int32_t));
+    if (!inv) return AIM_ERR_NOMEM;
+    for (int32_t a = 0; a < full->n_atoms; ++a) inv[a] = -1;
+    for (int32_t k = 0; k < nr; ++k) {
+        if (d->real_atom_map[k] < 0 || d->real_atom_map[k] >= full->n_atoms) { free(inv); return AIM_ERR_ARG; }
+        inv[d->real_atom_map[k]] = k;
+    }
+    uint8_t keep[AIM_SYM_MAX_OPS];
+    memset(keep, 0, sizeof(keep));
+    for (int32_t g = 0; g < full->n_ops; ++g) {
+        int ok = full->ops[g].atom_perm != NULL;
+        for (int32_t k = 0; ok && k < nr; ++k) {
+            const int32_t img = full->ops[g].atom_perm[d->real_atom_map[k]];
+            if (img < 0 || img >= full->n_atoms || inv[img] < 0) ok = 0;
+        }
+        keep[g] = (uint8_t)ok;
+    }
+    keep[0] = 1;
+    (void)aim_sym_keep_closure(full, keep, NULL);
+    aim_sym_group sub;
+    int32_t rc = aim_sym_group_subset(full, keep, &sub);
+    if (rc != AIM_OK) { free(inv); return rc; }
+    int32_t *buf = (int32_t *)malloc((size_t)sub.n_ops * (size_t)nr * sizeof(int32_t));
+    if (!buf) { aim_sym_group_free(&sub); free(inv); return AIM_ERR_NOMEM; }
+    for (int32_t g = 0; g < sub.n_ops; ++g) {
+        for (int32_t k = 0; k < nr; ++k) buf[(size_t)g * (size_t)nr + (size_t)k] = inv[sub.ops[g].atom_perm[d->real_atom_map[k]]];
+    }
+    free(sub.atom_perm_buf);
+    sub.atom_perm_buf = buf;
+    for (int32_t g = 0; g < sub.n_ops; ++g) sub.ops[g].atom_perm = buf + (size_t)g * (size_t)nr;
+    sub.n_atoms = nr;
+    free(inv);
+    *out = sub;
+    return AIM_OK;
 }
 
 AIM_INTERNAL int32_t aim_sym_get_wfn(const aim_ctx *ctx, const aim_wfn *wfn, aim_sym_group *out)
@@ -875,6 +914,8 @@ AIM_INTERNAL int32_t aim_sym_get_source(const aim_ctx *ctx, const aim_density_so
                 sym_state_matches(ctx, st, AIM_SYM_KIND_4C, d, sym_fingerprint_4c(d), 0.0)) {
                 /* the groups of a four-component state are built on its n_atoms centres, the source's on the real ones */
                 if (d->n_atoms == d->real_n_atoms) return aim_sym_group_copy(&st->used, out);
+                if (sym_group_restrict_real(&st->used, d, out) == AIM_OK) return AIM_OK;
+                memset(out, 0, sizeof(*out));
             }
         }
     }

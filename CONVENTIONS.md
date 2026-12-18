@@ -80,11 +80,20 @@ Automated engineering agents and verification workflows are first-class citizens
      mirrors, cubic sites) are not yet reduced. The projection copies scalar basin integrals and transforms the Cartesian
      dipole as a vector. The scalar BIE takes each basin's sector samples once, with the weight of their images, and copies the
      values of a basin that is the image of another from the flow's own map (`basin.bie_sector_fold`, default on;
-     `/aim/basins/n_points` of an image is its representative's); the four-component BIE and the AOM use the points as sources or
-     accumulate orbital-resolved matrices and always take the full image set. Currents and tensor fields require
-     their own invariance checks. Crystals keep the octant rule and torus topology only where the cubic group maps the lattice,
-     atoms, and k set (including weights and occupations) onto themselves, and constructors refuse cells whose lattice
-     sums would be cut short or whose constants are not positive finite numbers, without substituting a default cell.
+     `/aim/basins/n_points` of an image is its representative's); the four-component BIE and the AOM always take the full image
+     set, and the AOM accumulates the orbital-resolved overlap $S_A(p,q)$ on the points of every basin, because it rotates with
+     the spinor representation, which the state does not yet certify. A four-component run takes its group from one
+     four-component certificate for the flow, the orbits of its basins and its molecular reference (a library call certifies
+     once, installs the state for the call and removes it; with ghost centres the group acts on the real centres, which are
+     those the flow sees). A basin that is the image of another has the $V_{\mathrm{ne}}$, $V_{\mathrm{ee}}$ and energies of its
+     representative; its density pass, its $V_{\mathrm{ne}}$ and its share of the compression are skipped when its sample points
+     are verified, point by point, to be the images of the representative's under an operation of the group, and are computed
+     as before when they are not; an orbit member whose population differs from its representative's by more than the flow's
+     tolerance, that is a nucleus where the representative is not, whose nucleus the operation does not carry onto its own, or
+     whose charge differs, is computed on its own. Currents and tensor fields require their own invariance checks. Crystals
+     keep the octant rule and torus topology only where the cubic group maps the lattice, atoms, and k set (including weights
+     and occupations) onto themselves, and constructors refuse cells whose lattice sums would be cut short or whose
+     constants are not positive finite numbers, without substituting a default cell.
      In 1.6.0 and 1.7.0 a symmetry was accepted after the density agreed at two points near the nuclei, which could copy
      one atom onto an inequivalent one. Before 0.0.2 the inversion was classified as an $x$ mirror (every centrosymmetric
      molecule lost its true $x$ plane, and an atom at an inversion centre had its dipole multiplied by the fold and its BIE

@@ -892,10 +892,12 @@ AIM_INTERNAL int32_t aim_sym_tolerances(const aim_ctx *ctx, double declared_conv
 AIM_INTERNAL int32_t aim_sym_state_build_wfn(const aim_ctx *ctx, const aim_wfn *wfn, aim_sym_state **out);
 AIM_INTERNAL void    aim_sym_state_free(aim_sym_state *st);
 AIM_INTERNAL void    aim_sym_state_clear(aim_ctx *ctx);
-#ifdef AIM_HAVE_HDF5 /* the run drivers, their report and the tests that count are built with the HDF5 code */
-AIM_INTERNAL void    aim_sym_run_mode_set(aim_ctx *ctx, int32_t mode_or_minus1);
+/* the four-component certificate and the install of a state are also what a library call of the four-component BIE
+ * uses to certify once for the flow and for itself, with or without the HDF5 code */
 AIM_INTERNAL int32_t aim_sym_state_build_4c(const aim_ctx *ctx, const aim_wfx_4c_density *density, aim_sym_state **out);
 AIM_INTERNAL void    aim_sym_state_install(aim_ctx *ctx, aim_sym_state *st); /* takes ownership, frees the previous one */
+#ifdef AIM_HAVE_HDF5 /* the run drivers, their report and the tests that count are built with the HDF5 code */
+AIM_INTERNAL void    aim_sym_run_mode_set(aim_ctx *ctx, int32_t mode_or_minus1);
 AIM_INTERNAL int64_t aim_sym_certificate_count(const aim_ctx *ctx);
 AIM_INTERNAL const char *aim_sym_mode_name(int32_t mode);
 #endif

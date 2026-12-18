@@ -728,6 +728,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_rdm.c"
   "src/aim_sym.c"
   "src/aim_sym_state.c"
+  "src/aim_wfx_4c_partner.c"
 )
 
 # 1. Shared library (linked by external QC codes)
@@ -1539,6 +1540,15 @@ aim_apply_c_flags(test_mcp_state_c FALSE)
 add_test(NAME c_mcp_state COMMAND test_mcp_state_c)
 add_dependencies(test_mcp_state_c aim_cli)
 
+if(AIM_HDF5_FOUND) # counts the run's certificates and runs the driver, which are built with the HDF5 code
+  add_executable(test_sym_4c_partner_c tests/test_sym_4c_partner.c)
+  target_link_libraries(test_sym_4c_partner_c PRIVATE aim_static)
+  target_include_directories(test_sym_4c_partner_c PRIVATE src)
+  target_compile_definitions(test_sym_4c_partner_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+  aim_apply_c_flags(test_sym_4c_partner_c FALSE)
+  add_test(NAME c_sym_4c_partner COMMAND test_sym_4c_partner_c)
+endif()
+
 # 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_integral_providers.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_qc_programs.cmake")
@@ -1630,6 +1640,9 @@ set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_bas
     c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
+# the four-component partner test runs the BIE of a four-centre state six times
+list(APPEND AIM_SLOW_TESTS c_sym_4c_partner)
+list(APPEND _aim_worker_tests c_sym_4c_partner)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()
