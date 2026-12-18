@@ -155,20 +155,20 @@ image::figures/schrodinger-vs-dirac-h2p-hdp.{figure-format}[H2+ vs HD+ selector 
 include::first-principles.adoc[]
 
 [[sec-density-derivatives]]
-=== Derivatives to sixth order at one point
+=== Analytic spatial derivatives to arbitrary order (`0..64`) at one point
 
-`aim_eval_density_batch` gives the density and its derivatives of orders 0 to 2 at many points and judges nothing. Two other functions give derivatives to order 6 at one point. `aim_eval_ao_jet` returns every basis function and its derivatives. `aim_eval_density_jet` returns the density and its derivatives with a bound of their rounding error and a judgment of the orders that keep their digits.
+`aim_eval_density_batch` gives the density and its derivatives of orders 0 to 2 at many points and judges nothing. Two other functions give analytic spatial derivatives up to order `AIM_AO_JET_MAX_ORDER` (`64`, `AIM_AO_JET_NCOMP(64) = 47905`; configurable runtime cap via `jet.max_order` / `--jet-max-order`, `[2, 64]`, default `64`) at one point, eliminating runtime finite differences across all orders (`aim_lint` enforces `LINT FD_POLICY`). `aim_eval_ao_jet` returns every basis function and its derivatives. `aim_eval_density_jet` returns the density and its derivatives with a bound of their rounding error and a judgment of the orders that keep their digits.
 
 ==== Basis-function jets
 
-`aim_eval_ao_jet` takes the order `deriv_order` from 0 to `AIM_AO_JET_MAX_ORDER`, which is 6, and writes the jet to `ao_out`. A jet of order latexmath:[d] has latexmath:[N_d=(d+1)(d+2)(d+3)/6] components, the value of `AIM_AO_JET_NCOMP(d)`. The output is `ao_out[comp * nao + mu]` for `comp` below latexmath:[N_d], where `nao` comes from `aim_wfn_nao`. The components run by total order, then by the power of latexmath:[\partial/\partial x] falling, then by the power of latexmath:[\partial/\partial y] falling: the value; x, y, z; xx, xy, xz, yy, yz, zz; xxx, xxy, and so on. The macro `AIM_AO_JET_INDEX(lx, ly, lz)` gives the component of latexmath:[\partial_x^{l_x}\partial_y^{l_y}\partial_z^{l_z}]:
+`aim_eval_ao_jet` takes the order `deriv_order` from 0 to `AIM_AO_JET_MAX_ORDER`, which is 64, and writes the jet to `ao_out`. A jet of order latexmath:[d] has latexmath:[N_d=(d+1)(d+2)(d+3)/6] components, the value of `AIM_AO_JET_NCOMP(d)`. The output is `ao_out[comp * nao + mu]` for `comp` below latexmath:[N_d], where `nao` comes from `aim_wfn_nao`. The components run by total order, then by the power of latexmath:[\partial/\partial x] falling, then by the power of latexmath:[\partial/\partial y] falling: the value; x, y, z; xx, xy, xz, yy, yz, zz; xxx, xxy, and so on. The macro `AIM_AO_JET_INDEX(lx, ly, lz)` gives the component of latexmath:[\partial_x^{l_x}\partial_y^{l_y}\partial_z^{l_z}]:
 
 [stem]
 ++++
 \mathrm{index}(l_x,l_y,l_z)=\frac{n(n+1)(n+2)}{6}+\frac{(l_y+l_z)(l_y+l_z+1)}{2}+l_z,\qquad n=l_x+l_y+l_z.
 ++++
 
-The components of orders 0 to 2 are computed as for order 2 whatever order is asked, so they do not depend on it. Orders 3 to 6, new in 1.11.0, apply Leibniz's rule to each Cartesian factor latexmath:[x^k e^{-\alpha x^2}] with the derivatives of the exponential, latexmath:[g_0=e^{-\alpha x^2}], latexmath:[g_1=-2\alpha x\,g_0] and latexmath:[g_{m+1}=-2\alpha\,(x\,g_m+m\,g_{m-1})]. The function judges no precision: `AIM_OK` does not say how many digits survive where terms cancel. A null pointer or an order outside 0 to 6 returns `AIM_ERR_ARG` and writes nothing.
+The components of orders 0 to 2 are computed as for order 2 whatever order is asked, so they do not depend on it. Orders 3 to `AIM_AO_JET_MAX_ORDER` (`64`) apply Leibniz's rule to each Cartesian factor latexmath:[x^k e^{-\alpha x^2}] with the derivatives of the exponential, latexmath:[g_0=e^{-\alpha x^2}], latexmath:[g_1=-2\alpha x\,g_0] and latexmath:[g_{m+1}=-2\alpha\,(x\,g_m+m\,g_{m-1})], using stack scratch up to `AIM_AO_JET_STACK_ORDER` (`6`) and overflow-checked heap workspaces for higher orders. The function judges no precision: `AIM_OK` does not say how many digits survive where terms cancel. A null pointer or an order outside 0 to `AIM_AO_JET_MAX_ORDER` returns `AIM_ERR_ARG` and writes nothing.
 
 ==== The density and a bound of its error
 
@@ -183,7 +183,7 @@ The derivatives of the density follow from those of the orbitals by the product 
 
 which loses digits where terms cancel: among the orbital coefficients, at a critical point, at a node. `bound_out`, when not null, holds for each component a bound of latexmath:[|\text{computed}-\text{exact}|] to first order in latexmath:[u=\mathrm{DBL\_EPSILON}/2]. It charges the basis functions, the orbital contraction and the product rule, and CONVENTIONS.md, Section 4.6, gives it term by term. `estimate_out`, also optional, charges less to each term. It is not a bound, and errors exceed it.
 
-`imprecise_out`, when not null, receives a mask with bit latexmath:[n] set when order latexmath:[n] is imprecise. The size latexmath:[T_n] of an order is the Frobenius norm of the tensor of its derivatives at the point. Order latexmath:[n] is imprecise when some derivative of the order or its bound is not finite, or when some bound latexmath:[E_a] of the order exceeds
+`imprecise_out`, when not null, receives a mask with bit latexmath:[n] set when order latexmath:[n] is imprecise (`0..29`, with orders latexmath:[n \ge 30] saturated into bit 30 so masks stay within 32-bit unsigned integers). The size latexmath:[T_n] of an order is the Frobenius norm of the tensor of its derivatives at the point. Order latexmath:[n] is imprecise when some derivative of the order or its bound is not finite, or when some bound latexmath:[E_a] of the order exceeds
 
 [stem]
 ++++
@@ -192,7 +192,7 @@ which loses digits where terms cancel: among the orbital coefficients, at a crit
 
 where the second number is `AIM_DENSITY_JET_FLOOR` and latexmath:[J_n] is the size judged against. It equals latexmath:[T_n] except for an order that vanishes as a whole, whose size is not above the size of its own bounds, as at a critical point, an inversion center or a node. That order is judged against latexmath:[T_m\ell^{\,m-n}] of the higher orders latexmath:[m] that keep their digits, with latexmath:[\ell=10^{-3}] bohr, `AIM_DENSITY_JET_LENGTH`. The exact zeros there are not imprecise. An order that is resolvably not zero is judged against itself, so the gradient beside a critical point can be imprecise.
 
-The return value is `AIM_OK`, or `AIM_ERR_PRECISION` (-9) with every output written when some order up to `deriv_order` is imprecise. `AIM_ERR_ARG`, with nothing written, means a null `wfn`, `xyz` or `rho_out`, an order outside 0 to 6, or a coordinate that is not finite. `AIM_ERR_NOMEM` reports a failed allocation.
+The return value is `AIM_OK`, or `AIM_ERR_PRECISION` (-9) with every output written when some order up to `deriv_order` is imprecise. `AIM_ERR_ARG`, with nothing written, means a null `wfn`, `xyz` or `rho_out`, an order outside 0 to `AIM_AO_JET_MAX_ORDER`, or a coordinate that is not finite. `AIM_ERR_NOMEM` reports a failed allocation.
 
 ==== Floating point and the limits of the bound
 

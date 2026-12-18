@@ -2011,7 +2011,7 @@ static int generate_series(const char *out_dir, int require_both)
     int32_t status[2];
     int pauli_missing = 0;
     for (int i = 0; i < 2; ++i)
-        status[i] = aim_eval_h2p_hd_series(ctx, i, 2.0, "cc-pvdz", "prot-sp-iso", 0.002, reports+i);
+        status[i] = aim_eval_h2p_hd_series(ctx, i, 2.0, "cc-pvdz", "prot-sp-iso", reports+i);
     aim_ctx_destroy(ctx);
     FILE *ft = fopen(table_path, "wb");
     if (!ft) { perror(table_path); return 1; }
@@ -2022,7 +2022,7 @@ static int generate_series(const char *out_dir, int require_both)
     for (size_t i = 0; i < sizeof(thread_controls)/sizeof(thread_controls[0]); ++i)
         fprintf(fr, "all\tsetup\t%s\trequested threads\t%s\n", thread_controls[i], thread_setting(thread_controls[i]));
     fputs("=== Molecular-ion comparison\n\n"
-          "Calculations use the same axial field step (0.002 a.u.) and classical "
+          "Calculations use exact analytic response at zero field and classical "
           "comparison geometry (2 bohr) for both ions. A dash marks an unavailable quantity. "
           "The clamped electronic energies and quantum ground-state energies use different nuclear measures. "
           "The absolute energy differences compare each energy to the registered dissociation-threshold reference. "
@@ -2030,7 +2030,7 @@ static int generate_series(const char *out_dir, int require_both)
           "three-knot complementary electronic term. Transverse electronic polarizability and clamped "
           "shieldings are averages over the radial distribution. A Pauli diamagnetic term is one "
           "contribution to the shielding. The projected energy residual checks the Rayleigh energy at "
-          "zero field and at both field steps. For each coherent event the body-fixed origin "
+          "zero field and analytic second-order response. For each coherent event the body-fixed origin "
           "is the nuclear midpoint and x = y = 0. The normalized state is "
           "latexmath:[(\\lvert 0\\rangle + 0.1 e^{-i \\Delta E t} \\lvert 1\\rangle)/\\sqrt{1.01}]. "
           "States 0 and 1 are electronic channels for clamped nuclei and radial eigenstates "

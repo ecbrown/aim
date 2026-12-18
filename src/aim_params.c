@@ -493,11 +493,13 @@ static const aim_param_spec aim_param_registry[] = {
                   0, "off",
                   "Enable Gaussian finite nuclear charge radius in relativistic FCI/ETO",
                   "Uses CODATA proton/deuteron RMS radii or empirical RMS formula for heavy nuclei."),
-    AIM_PARAM_FLT("fci.field_step", "--fci-field-step", "fci",
+
+    /* jet */
+    AIM_PARAM_INT("jet.max_order", "--jet-max-order", "jet",
                   AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
-                  0.002, 1e-6, 0.5, "0.002", "a.u.",
-                  "Finite-field perturbation step verifying analytical polarizability and shielding",
-                  "Small enough for linear response while avoiding binary64 subtraction noise in sum-over-states cross-checks."),
+                  64, 2, 64, "64", "order",
+                  "Maximum Cartesian spatial derivative jet order for analytic AO and density evaluators",
+                  "Supports 0..64 dynamically; orders <=6 use fast stack scratch while 7..64 allocate heap tables."),
 
     /* eto */
     AIM_PARAM_INT("eto.n_xi", "--eto-n-xi", "eto",

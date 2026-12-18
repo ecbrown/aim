@@ -16,9 +16,12 @@
 #define CHECK(c, ...) \
     do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
 
-_Static_assert(AIM_AO_JET_NCOMP(0) == 1 && AIM_AO_JET_NCOMP(2) == 10 && AIM_AO_JET_NCOMP(6) == 84,
+_Static_assert(AIM_AO_JET_MAX_ORDER == 64 &&
+               AIM_AO_JET_NCOMP(0) == 1 && AIM_AO_JET_NCOMP(2) == 10 &&
+               AIM_AO_JET_NCOMP(6) == 84 && AIM_AO_JET_NCOMP(64) == 47905,
                "component counts");
 
+#define N6   AIM_AO_JET_NCOMP(6)
 #define NMAX AIM_AO_JET_NCOMP(AIM_AO_JET_MAX_ORDER)
 
 static int check_indices(void)
@@ -40,12 +43,19 @@ static int check_status(const aim_wfn *w)
     CHECK(a != NULL, "memory");
     const double r[3] = {0.4, -0.3, 0.2};
     for (int i = 0; i < NMAX * nao; ++i) a[i] = 7.25;
-    CHECK(aim_eval_ao_jet(w, r, -1, a) == AIM_ERR_ARG && aim_eval_ao_jet(w, r, 7, a) == AIM_ERR_ARG &&
+    CHECK(aim_eval_ao_jet(w, r, -1, a) == AIM_ERR_ARG &&
+              aim_eval_ao_jet(w, r, AIM_AO_JET_MAX_ORDER + 1, a) == AIM_ERR_ARG &&
               aim_eval_ao_jet(NULL, r, 0, a) == AIM_ERR_ARG && aim_eval_ao_jet(w, NULL, 0, a) == AIM_ERR_ARG &&
               aim_eval_ao_jet(w, r, 3, NULL) == AIM_ERR_ARG,
           "refusals");
     for (int i = 0; i < NMAX * nao; ++i) CHECK(a[i] == 7.25, "a refused call wrote output");
-    for (int d = 0; d <= AIM_AO_JET_MAX_ORDER; ++d) CHECK(aim_eval_ao_jet(w, r, d, a) == AIM_OK, "order %d", d);
+    if (nao == 1) {
+        for (int d = 0; d <= AIM_AO_JET_MAX_ORDER; ++d) CHECK(aim_eval_ao_jet(w, r, d, a) == AIM_OK, "order %d", d);
+    } else {
+        static const int probe[4] = {7, 16, 32, AIM_AO_JET_MAX_ORDER};
+        for (int d = 0; d <= 6; ++d) CHECK(aim_eval_ao_jet(w, r, d, a) == AIM_OK, "order %d", d);
+        for (int k = 0; k < 4; ++k) CHECK(aim_eval_ao_jet(w, r, probe[k], a) == AIM_OK, "order %d", probe[k]);
+    }
     free(a);
     return 0;
 }
@@ -54,7 +64,7 @@ static int check_status(const aim_wfn *w)
 static int check_bits(const aim_wfn *w, const double r[3], const char *what)
 {
     int32_t nao = aim_wfn_nao(w);
-    double *full = malloc((size_t)NMAX * (size_t)nao * sizeof(double)), *part = malloc((size_t)NMAX * (size_t)nao * sizeof(double));
+    double *full = malloc((size_t)N6 * (size_t)nao * sizeof(double)), *part = malloc((size_t)N6 * (size_t)nao * sizeof(double));
     CHECK(full && part, "memory");
     CHECK(aim_eval_ao_jet(w, r, 6, full) == AIM_OK, "%s: order 6", what);
     for (int d = 0; d <= 5; ++d) {
@@ -71,8 +81,8 @@ static int check_bits(const aim_wfn *w, const double r[3], const char *what)
 static int check_differences(const aim_wfn *w, const double r[3], double h, double *worst, const char *what)
 {
     int32_t nao = aim_wfn_nao(w);
-    double *a = malloc((size_t)NMAX * (size_t)nao * sizeof(double)),
-           *b = malloc(12u * (size_t)NMAX * (size_t)nao * sizeof(double));
+    double *a = malloc((size_t)N6 * (size_t)nao * sizeof(double)),
+           *b = malloc(12u * (size_t)N6 * (size_t)nao * sizeof(double));
     CHECK(a && b, "memory");
     static const double off[4] = {-2.0, -1.0, 1.0, 2.0};
     for (int n = 3; n <= 6; ++n) {
@@ -81,7 +91,7 @@ static int check_differences(const aim_wfn *w, const double r[3], double h, doub
             for (int j = 0; j < 4; ++j) {
                 double q[3] = {r[0], r[1], r[2]};
                 q[i] += off[j] * h;
-                CHECK(aim_eval_ao_jet(w, q, n - 1, b + (size_t)(4 * i + j) * NMAX * (size_t)nao) == AIM_OK, "%s", what);
+                CHECK(aim_eval_ao_jet(w, q, n - 1, b + (size_t)(4 * i + j) * N6 * (size_t)nao) == AIM_OK, "%s", what);
             }
         double largest = 0.0;
         for (int k = AIM_AO_JET_NCOMP(n - 1); k < AIM_AO_JET_NCOMP(n); ++k)
@@ -98,8 +108,8 @@ static int check_differences(const aim_wfn *w, const double r[3], double h, doub
                         --e[i];
                         int low = AIM_AO_JET_INDEX(e[0], e[1], e[2]);
                         ++e[i];
-                        const double *p = b + (size_t)(4 * i) * NMAX * (size_t)nao + (size_t)low * (size_t)nao + mu;
-                        size_t step = (size_t)NMAX * (size_t)nao;
+                        const double *p = b + (size_t)(4 * i) * N6 * (size_t)nao + (size_t)low * (size_t)nao + mu;
+                        size_t step = (size_t)N6 * (size_t)nao;
                         double fd = (p[0] - 8.0 * p[step] + 8.0 * p[2 * step] - p[3 * step]) / (12.0 * h);
                         double err = fabs(fd - a[(size_t)AIM_AO_JET_INDEX(e[0], e[1], e[2]) * (size_t)nao + mu]) / scale;
                         *worst = fmax(*worst, err);
@@ -148,18 +158,18 @@ static aim_wfn *primitives(int32_t lxyz[3 * NRAW], double ex[NRAW], const double
 /* d^n/dx^n x^k exp(-a x^2) = P_n(x) exp(-a x^2), P_0 = x^k, P_(n+1) = P_n' - 2 a x P_n, in long double */
 static long double poly_derivative(int k, double a, double x, int n)
 {
-    long double c[20] = {0.0L}, d[20];
+    long double c[80] = {0.0L}, d[80];
     c[k] = 1.0L;
     for (int m = 0; m < n; ++m) {
         memset(d, 0, sizeof d);
-        for (int i = 0; i < 19; ++i) {
+        for (int i = 0; i < 79; ++i) {
             if (i > 0) d[i - 1] += i * c[i];
             d[i + 1] += -2.0L * (long double)a * c[i];
         }
         memcpy(c, d, sizeof c);
     }
     long double s = 0.0L;
-    for (int i = 19; i >= 0; --i) s = s * (long double)x + c[i];
+    for (int i = 79; i >= 0; --i) s = s * (long double)x + c[i];
     return s * expl(-(long double)a * (long double)x * (long double)x);
 }
 
@@ -170,7 +180,7 @@ static int check_primitives(void)
     const double X[3] = {0.2, -0.1, 0.15};
     aim_wfn *w = primitives(lxyz, ex, X);
     CHECK(w != NULL && aim_wfn_nao(w) == NRAW, "raw primitives");
-    double *a = malloc((size_t)NMAX * NRAW * sizeof(double));
+    double *a = malloc((size_t)N6 * NRAW * sizeof(double));
     CHECK(a != NULL, "memory");
     const double pts[3][3] = {{0.9, 0.55, -0.45}, {-0.6, 0.8, 1.05}, {1.3, -1.1, 0.7}};
     double worst = 0.0, norm_spread = 0.0, N[NRAW];
@@ -233,6 +243,63 @@ static int check_large_order_zero_cache(void)
     return 0;
 }
 
+static int check_high_orders(void)
+{
+    aim_wfn *wsh = shells(2, 1);
+    CHECK(wsh != NULL, "high-order d shell");
+    int32_t nao = aim_wfn_nao(wsh);
+    double *a64 = malloc((size_t)NMAX * (size_t)nao * sizeof(double));
+    double *aprt = malloc((size_t)AIM_AO_JET_NCOMP(16) * (size_t)nao * sizeof(double));
+    CHECK(a64 && aprt, "high-order shell memory");
+    const double pt[3] = {0.37, -0.21, 0.19};
+    CHECK(aim_eval_ao_jet(wsh, pt, AIM_AO_JET_MAX_ORDER, a64) == AIM_OK, "d-shell order 64");
+    static const int prefix_orders[4] = {0, 2, 6, 16};
+    for (int k = 0; k < 4; ++k) {
+        int ord = prefix_orders[k];
+        CHECK(aim_eval_ao_jet(wsh, pt, ord, aprt) == AIM_OK, "d-shell order %d", ord);
+        CHECK(memcmp(aprt, a64, (size_t)AIM_AO_JET_NCOMP(ord) * (size_t)nao * sizeof(double)) == 0,
+              "d-shell prefix mismatch at order %d", ord);
+    }
+    free(aprt);
+    free(a64);
+    aim_wfn_destroy(wsh);
+
+    const double Z = 6.0, X[3] = {0.1, -0.2, 0.3}, ex[2] = {0.42, 0.37}, occ[2] = {1.0, 1.0};
+    const int32_t cen[2] = {0, 0}, lxyz[6] = {1, 0, 0, 0, 1, 1};
+    const double C[4] = {1.0, 0.0, 0.0, 1.0};
+    aim_wfn *wp = aim_wfn_create_raw_prims(1, &Z, X, 2, cen, NULL, lxyz, ex, 2, occ, C, NULL, 0, NULL, NULL, NULL);
+    CHECK(wp != NULL, "high-order raw p/d primitives");
+    double *raw = malloc((size_t)NMAX * 2u * sizeof(double));
+    CHECK(raw != NULL, "high-order raw memory");
+    const double r[3] = {0.45, -0.35, 0.25};
+    CHECK(aim_eval_ao_jet(wp, r, AIM_AO_JET_MAX_ORDER, raw) == AIM_OK, "raw order 64");
+    double d[3] = {r[0] - X[0], r[1] - X[1], r[2] - X[2]};
+    double worst = 0.0;
+    static const int hi[3] = {7, 16, 64};
+    for (int mu = 0; mu < 2; ++mu) {
+        long double v0 = 1.0L;
+        for (int i = 0; i < 3; ++i) v0 *= poly_derivative(lxyz[3 * mu + i], ex[mu], d[i], 0);
+        long double norm = (long double)raw[mu] / v0;
+        for (int hi_i = 0; hi_i < 3; ++hi_i) {
+            int ord = hi[hi_i];
+            int probes[3][3] = {{ord, 0, 0}, {ord / 2, ord - ord / 2, 0}, {ord - 2, 1, 1}};
+            for (int pi = 0; pi < 3; ++pi) {
+                int lx = probes[pi][0], ly = probes[pi][1], lz = probes[pi][2];
+                long double ref = norm * poly_derivative(lxyz[3 * mu], ex[mu], d[0], lx) *
+                                  poly_derivative(lxyz[3 * mu + 1], ex[mu], d[1], ly) *
+                                  poly_derivative(lxyz[3 * mu + 2], ex[mu], d[2], lz);
+                double got = raw[(size_t)AIM_AO_JET_INDEX(lx, ly, lz) * 2u + (size_t)mu];
+                long double den = fabsl(ref) > 1e-30L ? fabsl(ref) : 1.0L;
+                worst = fmax(worst, (double)(fabsl((long double)got - ref) / den));
+            }
+        }
+    }
+    CHECK(worst < 1e-10, "high-order AO jet vs polynomial recursion: %.2e", worst);
+    free(raw);
+    aim_wfn_destroy(wp);
+    return 0;
+}
+
 int main(void)
 {
     CHECK(check_indices() == 0, "indices");
@@ -272,5 +339,6 @@ int main(void)
         aim_wfn_destroy(w);
     }
     CHECK(check_primitives() == 0, "primitives");
+    CHECK(check_high_orders() == 0, "high orders");
     return 0;
 }

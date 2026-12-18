@@ -208,15 +208,20 @@ static void aim_monom_jetn(int k, double a, double x, int order, double *out)
 }
 
 /* the components of orders 3 to order, in the order of AIM_AO_JET_INDEX */
-static void aim_ao_jet_higher(const aim_wfn *wfn, const double *xyz, int order, double *ao_out,
-                              const double *gaussian_cache, int cache_order)
+static int32_t aim_ao_jet_higher(const aim_wfn *wfn, const double *xyz, int order, double *ao_out,
+                                 const double *gaussian_cache, int cache_order)
 {
     int32_t nao = wfn->nao;
     int n_comp = AIM_AO_JET_NCOMP(order);
     double fx[AIM_AO_JET_MAX_ORDER + 1], fy[AIM_AO_JET_MAX_ORDER + 1], fz[AIM_AO_JET_MAX_ORDER + 1];
+    double acc_stack[AIM_AO_JET_NCOMP(AIM_AO_JET_STACK_ORDER)];
+    double *acc = (n_comp <= AIM_AO_JET_NCOMP(AIM_AO_JET_STACK_ORDER))
+        ? acc_stack
+        : (double *)malloc((size_t)n_comp * sizeof(double));
+    if (!acc) return AIM_ERR_NOMEM;
     size_t stride = (size_t)cache_order + 1u;
     for (int32_t mu = 0; mu < nao; ++mu) {
-        double acc[AIM_AO_JET_NCOMP(AIM_AO_JET_MAX_ORDER)] = {0.0};
+        memset(acc, 0, (size_t)n_comp * sizeof(double));
         for (int32_t it = wfn->ao_term_off[mu]; it < wfn->ao_term_off[mu + 1]; ++it) {
             const aim_prim_term *trm = &wfn->terms[it];
             if (gaussian_cache) {
@@ -241,6 +246,8 @@ static void aim_ao_jet_higher(const aim_wfn *wfn, const double *xyz, int order, 
         }
         for (int c = AIM_AO_JET_NCOMP(2); c < n_comp; ++c) ao_out[(size_t)c * (size_t)nao + (size_t)mu] = acc[c];
     }
+    if (acc != acc_stack) free(acc);
+    return AIM_OK;
 }
 
 int32_t aim_eval_ao_jet(const aim_wfn *wfn, const double *xyz, int32_t deriv_order, double *ao_out)
@@ -250,7 +257,7 @@ int32_t aim_eval_ao_jet(const aim_wfn *wfn, const double *xyz, int32_t deriv_ord
     }
     /* Dispatch once so the compiler can specialize the inner loops by order. Above order 2 the components of orders 0
      * to 2 are those of order 2, and aim_ao_jet_higher adds the others. */
-    double cache_stack[3u * (AIM_AO_JET_MAX_ORDER + 1u) * 64u];
+    double cache_stack[3u * (AIM_AO_JET_STACK_ORDER + 1u) * 64u];
     double *gaussian_cache = NULL;
     int cache_owned = 0;
     if (wfn->jet_group_rep && wfn->jet_term_group && wfn->jet_group_count > 0) {
@@ -275,9 +282,10 @@ int32_t aim_eval_ao_jet(const aim_wfn *wfn, const double *xyz, int32_t deriv_ord
     case 1: aim_eval_ao_jet_order(wfn, xyz, 1, ao_out, gaussian_cache, deriv_order); break;
     default: aim_eval_ao_jet_order(wfn, xyz, 2, ao_out, gaussian_cache, deriv_order); break;
     }
-    if (deriv_order > 2) aim_ao_jet_higher(wfn, xyz, deriv_order, ao_out, gaussian_cache, deriv_order);
+    int32_t rc = AIM_OK;
+    if (deriv_order > 2) rc = aim_ao_jet_higher(wfn, xyz, deriv_order, ao_out, gaussian_cache, deriv_order);
     if (cache_owned) free(gaussian_cache);
-    return AIM_OK;
+    return rc;
 }
 
 AIM_INTERNAL void aim_density_contract_mo_batch(int32_t n_mo, int32_t n_ao, int32_t n_comp,
@@ -625,7 +633,7 @@ int32_t aim_eval_density_batch(
 
 #define AIM_JET_UNIT_ROUNDOFF   (0.5 * DBL_EPSILON)
 #define AIM_JET_EXPONENT_CUT    2000.0 /* a |r - center|^2 beyond which a term is below the double range */
-#define AIM_JET_NCOMP_MAX       AIM_AO_JET_NCOMP(AIM_AO_JET_MAX_ORDER)
+#define AIM_JET_STACK_NCOMP     AIM_AO_JET_NCOMP(AIM_AO_JET_STACK_ORDER)
 
 /* the sums of aim_monom_jetn with the exponential set aside and every term taken in absolute value */
 static void aim_monom_absn(int k, double a, double x, int order, double *out)
@@ -670,13 +678,19 @@ static int aim_jet_term(const double *center, const int32_t *k, double a, const 
  * DBL_EPSILON / 2, |w| b (4 a |d|^2 + 5 n + 2 l + 40) at total order n, b the product of its 1D factors in absolute
  * value, and each addition |partial sum|. The estimate charges a |d|^2 + 2 in place of that factor and is not a bound.
  */
-static void aim_ao_jet_rounding(const aim_wfn *wfn, const double *xyz, int order, double *bound, double *estimate)
+static int32_t aim_ao_jet_rounding(const aim_wfn *wfn, const double *xyz, int order, double *bound, double *estimate)
 {
     int32_t nao = wfn->nao;
     int nc = AIM_AO_JET_NCOMP(order);
     double f[3][AIM_AO_JET_MAX_ORDER + 1], b[3][AIM_AO_JET_MAX_ORDER + 1], ar2;
+    double buf_stack[3u * AIM_JET_STACK_NCOMP];
+    double *buf = (nc <= AIM_JET_STACK_NCOMP)
+        ? buf_stack
+        : (double *)malloc(3u * (size_t)nc * sizeof(double));
+    if (!buf) return AIM_ERR_NOMEM;
+    double *acc = buf, *bnd = buf + nc, *est = buf + 2u * (size_t)nc;
     for (int32_t mu = 0; mu < nao; ++mu) {
-        double acc[AIM_JET_NCOMP_MAX] = {0.0}, bnd[AIM_JET_NCOMP_MAX] = {0.0}, est[AIM_JET_NCOMP_MAX] = {0.0};
+        memset(buf, 0, 3u * (size_t)nc * sizeof(double));
         for (int32_t it = wfn->ao_term_off[mu]; it < wfn->ao_term_off[mu + 1]; ++it) {
             const aim_prim_term *t = &wfn->terms[it];
             if (!aim_jet_term(t->center, t->exp_xyz, t->alpha, xyz, order, f, b, &ar2)) continue;
@@ -696,23 +710,58 @@ static void aim_ao_jet_rounding(const aim_wfn *wfn, const double *xyz, int order
             estimate[(size_t)c * (size_t)nao + (size_t)mu] = AIM_JET_UNIT_ROUNDOFF * est[c];
         }
     }
+    if (buf != buf_stack) free(buf);
+    return AIM_OK;
 }
 
 /* The density's derivatives to order, with their bound E and estimate S (AIM_AO_JET_NCOMP(order) each). work holds
  * 3 * AIM_AO_JET_NCOMP(order) * nao doubles. */
-static void aim_density_jet_eval(const aim_wfn *wfn, const double *xyz, int order, double *work, double *D,
-                                   double *E, double *S)
+static int32_t aim_density_jet_eval(const aim_wfn *wfn, const double *xyz, int order, double *work, double *D,
+                                      double *E, double *S)
 {
-    static const double binom[AIM_AO_JET_MAX_ORDER + 1][AIM_AO_JET_MAX_ORDER + 1] = {
-        {1}, {1, 1}, {1, 2, 1}, {1, 3, 3, 1}, {1, 4, 6, 4, 1}, {1, 5, 10, 10, 5, 1}, {1, 6, 15, 20, 15, 6, 1}};
     int32_t nao = wfn->nao;
     int nc = AIM_AO_JET_NCOMP(order);
     size_t m = (size_t)nc * (size_t)nao;
     double *v = work, *bv = work + m, *ev = work + 2 * m;
-    aim_eval_ao_jet(wfn, xyz, order, v);
-    aim_ao_jet_rounding(wfn, xyz, order, bv, ev);
 
-    int ax[AIM_JET_NCOMP_MAX], ay[AIM_JET_NCOMP_MAX], az[AIM_JET_NCOMP_MAX];
+    int ax_st[AIM_JET_STACK_NCOMP], ay_st[AIM_JET_STACK_NCOMP], az_st[AIM_JET_STACK_NCOMP];
+    double d_st[4u * AIM_JET_STACK_NCOMP];
+    double b_st[(AIM_AO_JET_STACK_ORDER + 1) * (AIM_AO_JET_STACK_ORDER + 1)];
+    const int use_stack = (order <= AIM_AO_JET_STACK_ORDER);
+    const size_t b_stride = (size_t)order + 1u;
+
+    int *ibuf = use_stack ? NULL : (int *)malloc(3u * (size_t)nc * sizeof(int));
+    double *dbuf = use_stack ? NULL : (double *)malloc((4u * (size_t)nc + b_stride * b_stride) * sizeof(double));
+    if (!use_stack && (!ibuf || !dbuf)) {
+        free(ibuf);
+        free(dbuf);
+        return AIM_ERR_NOMEM;
+    }
+    int *ax = use_stack ? ax_st : ibuf;
+    int *ay = use_stack ? ay_st : (ibuf + nc);
+    int *az = use_stack ? az_st : (ibuf + 2 * nc);
+    double *R = use_stack ? d_st : dbuf;
+    double *psi = R + nc, *del = R + 2 * nc, *eta = R + 3 * nc;
+    double *binom = use_stack ? b_st : (dbuf + 4u * (size_t)nc);
+
+    int32_t rc = aim_eval_ao_jet(wfn, xyz, order, v);
+    if (rc == AIM_OK) rc = aim_ao_jet_rounding(wfn, xyz, order, bv, ev);
+    if (rc != AIM_OK) {
+        free(ibuf);
+        free(dbuf);
+        return rc;
+    }
+
+    for (int i = 0; i <= order; ++i) {
+        binom[(size_t)i * b_stride + 0u] = 1.0;
+        for (int j = 1; j < i; ++j) {
+            binom[(size_t)i * b_stride + (size_t)j] =
+                binom[(size_t)(i - 1) * b_stride + (size_t)(j - 1)] +
+                binom[(size_t)(i - 1) * b_stride + (size_t)j];
+        }
+        binom[(size_t)i * b_stride + (size_t)i] = 1.0;
+    }
+
     for (int n = 0, c = 0; n <= order; ++n)
         for (int lx = n; lx >= 0; --lx)
             for (int ly = n - lx; ly >= 0; --ly, ++c) {
@@ -720,7 +769,7 @@ static void aim_density_jet_eval(const aim_wfn *wfn, const double *xyz, int orde
                 ay[c] = ly;
                 az[c] = n - lx - ly;
             }
-    double R[AIM_JET_NCOMP_MAX] = {0.0}; /* the rounding of the product rule and of its sums, in units */
+    memset(R, 0, (size_t)nc * sizeof(double)); /* the rounding of the product rule and of its sums, in units */
     for (int c = 0; c < nc; ++c) D[c] = E[c] = S[c] = 0.0;
 
     for (int32_t i = 0; i < wfn->n_no; ++i) {
@@ -729,7 +778,6 @@ static void aim_density_jet_eval(const aim_wfn *wfn, const double *xyz, int orde
         for (int comp = 0; comp < (wfn->mo_C_im ? 2 : 1); ++comp) {
             const double *ci = (comp == 0 ? wfn->no_C : wfn->mo_C_im) + (size_t)i * (size_t)nao;
             /* the orbital's derivatives, and the errors of each from the basis functions and from the contraction */
-            double psi[AIM_JET_NCOMP_MAX], del[AIM_JET_NCOMP_MAX], eta[AIM_JET_NCOMP_MAX];
             for (int k = 0; k < nc; ++k) {
                 double p = 0.0, rnd = 0.0, eb = 0.0, es = 0.0;
                 for (int32_t mu = 0; mu < nao; ++mu) {
@@ -752,7 +800,9 @@ static void aim_density_jet_eval(const aim_wfn *wfn, const double *xyz, int orde
                         for (int z = 0; z <= az[k]; ++z) {
                             int p = AIM_AO_JET_INDEX(x, y, z);
                             int q = AIM_AO_JET_INDEX(ax[k] - x, ay[k] - y, az[k] - z);
-                            double cm = binom[ax[k]][x] * binom[ay[k]][y] * binom[az[k]][z];
+                            double cm = binom[(size_t)ax[k] * b_stride + (size_t)x] *
+                                        binom[(size_t)ay[k] * b_stride + (size_t)y] *
+                                        binom[(size_t)az[k] * b_stride + (size_t)z];
                             double t = cm * psi[p] * psi[q];
                             s += t;
                             rnd += 2.0 * fabs(t) + fabs(s);
@@ -793,12 +843,16 @@ static void aim_density_jet_eval(const aim_wfn *wfn, const double *xyz, int orde
     D[0] = rho;
     if (order >= 1) { D[1] = g[0]; D[2] = g[1]; D[3] = g[2]; }
     if (order >= 2) { D[4] = H[0]; D[5] = H[1]; D[6] = H[2]; D[7] = H[4]; D[8] = H[5]; D[9] = H[8]; }
+    free(ibuf);
+    free(dbuf);
+    return AIM_OK;
 }
 
 /* the Frobenius norm of the tensor of all derivatives of order n */
 static double aim_jet_norm(const double *D, int n)
 {
-    static const double fact[AIM_AO_JET_MAX_ORDER + 1] = {1, 1, 2, 6, 24, 120, 720};
+    double fact[AIM_AO_JET_MAX_ORDER + 1] = {1, 1, 2, 6, 24, 120, 720};
+    for (int k = 7; k <= n; ++k) fact[k] = fact[k - 1] * (double)k;
     int first = n ? AIM_AO_JET_NCOMP(n - 1) : 0;
     double big = 0.0;
     for (int c = first; c < AIM_AO_JET_NCOMP(n); ++c) big = fmax(big, fabs(D[c]));
@@ -850,7 +904,7 @@ static int32_t aim_jet_mask(const double *D, const double *E, int deriv_order, i
             }
             if (!aim_jet_imprecise(D, E, n, size)) continue;
         }
-        mask |= (int32_t)1 << n;
+        mask |= (int32_t)(1u << (n < 31 ? n : 30));
     }
     return mask;
 }
@@ -863,24 +917,39 @@ AIM_INTERNAL int32_t aim_eval_density_jet_with_len(const aim_wfn *wfn, const dou
         !aim_all_finite(xyz, 3) || !(jet_length_bohr > 0.0) || !isfinite(jet_length_bohr)) {
         return AIM_ERR_ARG;
     }
-    double D[AIM_JET_NCOMP_MAX], E[AIM_JET_NCOMP_MAX], S[AIM_JET_NCOMP_MAX];
+    const int judge_order = (deriv_order <= AIM_AO_JET_STACK_ORDER)
+        ? AIM_AO_JET_STACK_ORDER
+        : ((deriv_order + 4 <= AIM_AO_JET_MAX_ORDER) ? (deriv_order + 4) : AIM_AO_JET_MAX_ORDER);
+    const size_t judge_nc = (size_t)AIM_AO_JET_NCOMP(judge_order);
+    double des_st[3u * AIM_JET_STACK_NCOMP];
+    double *des = (judge_order <= AIM_AO_JET_STACK_ORDER) ? des_st : (double *)malloc(3u * judge_nc * sizeof(double));
+    if (!des) return AIM_ERR_NOMEM;
+    double *D = des, *E = des + judge_nc, *S = des + 2u * judge_nc;
     int computed = deriv_order, vanishing = 0;
     int32_t mask = 0;
     for (;;) {
         size_t m = 3u * (size_t)AIM_AO_JET_NCOMP(computed) * (size_t)wfn->nao;
         double *work = (double *)malloc((m ? m : 1) * sizeof(double));
-        if (!work) return AIM_ERR_NOMEM;
-        aim_density_jet_eval(wfn, xyz, computed, work, D, E, S);
+        if (!work) {
+            if (des != des_st) free(des);
+            return AIM_ERR_NOMEM;
+        }
+        int32_t rc = aim_density_jet_eval(wfn, xyz, computed, work, D, E, S);
         free(work);
+        if (rc != AIM_OK) {
+            if (des != des_st) free(des);
+            return rc;
+        }
         mask = aim_jet_mask(D, E, deriv_order, computed, jet_length_bohr, &vanishing);
-        if (!vanishing || computed == AIM_AO_JET_MAX_ORDER) break;
-        computed = AIM_AO_JET_MAX_ORDER; /* an order vanishes as a whole: all the higher ones judge it */
+        if (!vanishing || computed >= judge_order) break;
+        computed = judge_order; /* an order vanishes as a whole: judge against higher orders up to judge_order */
     }
     size_t nc = (size_t)AIM_AO_JET_NCOMP(deriv_order);
     memcpy(rho_out, D, nc * sizeof(double));
     if (bound_out) memcpy(bound_out, E, nc * sizeof(double));
     if (estimate_out) memcpy(estimate_out, S, nc * sizeof(double));
     if (imprecise_out) *imprecise_out = mask;
+    if (des != des_st) free(des);
     return mask ? AIM_ERR_PRECISION : AIM_OK;
 }
 

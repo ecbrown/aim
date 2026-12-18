@@ -157,12 +157,7 @@ typedef struct aim_eto_vib_result {
 
 typedef struct aim_stark_closure_report {
     double  R_bohr;
-    double  field_step_au;
     double  E0_ha;
-    double  E_par_plus_ha;
-    double  E_par_minus_ha;
-    double  E_perp_plus_ha;
-    double  E_perp_minus_ha;
     double  mu_z0_au;
     double  alpha_par_ff;
     double  alpha_par_sos;
@@ -335,7 +330,6 @@ typedef struct aim_h2p_series_report {
     double  nu01_exp_cm1;            /* published experimental v=0 -> v=1 fundamental (cm^-1) */
     double  gto_neo_fci_nr_E0_ha;    /* lab-pinned GTO NR NEO-FCI benchmark (for openLOWDIN/ChronusQ parity) */
     double  gto_neo_fci_4c_E0_ha;    /* field-free Dirac-Coulomb-Gaunt; distinguishable quantum nuclear sites */
-    double  field_step_au;
     aim_h2p_series_rung rungs[4];
     /* Independent spin-averaged three-body Pauli benchmark, through order
      * alpha^2 with finite masses. Its variational scalar J=0 ground state
@@ -348,8 +342,9 @@ typedef struct aim_h2p_series_report {
     int32_t sigma_pauli_neta;          /* electronic prolate angular functions */
 } aim_h2p_series_report;
 
-/* Diatomic aligned along z. A zero step selects 0.002 a.u. Nonzero steps
- * must exceed 1e-6. Regional properties unavailable for a model are NaN. */
+/* Diatomic aligned along z. Evaluates exact analytic response and closures at
+ * F = 0 via Rayleigh-Schrodinger perturbation theory. Regional properties
+ * unavailable for a model are NaN. */
 AIM_API int32_t aim_eval_stark_closure(
     aim_ctx *ctx,
     int32_t n_atoms,
@@ -357,21 +352,19 @@ AIM_API int32_t aim_eval_stark_closure(
     const double *nuclear_masses_me,
     const double *atom_xyz_bohr,
     const char *basis_name,
-    double field_step_au,
     int32_t clamped_bo,
     int32_t enable_neo_fci,
     aim_stark_closure_report *out);
 
-/* Zero R and field step request the defaults 2 bohr and 0.002 a.u.
- * A positive comparator radius must lie inside the radial DVR knot interval.
- * A nonzero finite-difference step must exceed 1e-6 a.u. */
+/* Zero R requests the default 2 bohr. A positive comparator radius must lie
+ * inside the radial DVR knot interval. Analytic perturbation response is used
+ * across all four rungs without finite-difference field steps. */
 AIM_API int32_t aim_eval_h2p_hd_series(
     aim_ctx *ctx,
     int32_t is_hd_plus,
     double R_bohr,
     const char *e_basis_name,
     const char *neo_basis_name,
-    double field_step_au,
     aim_h2p_series_report *out);
 
 typedef enum aim_ion_constants_preset {

@@ -36,7 +36,7 @@ static int require_joint_pauli_shielding(aim_ctx *ctx)
     for (int hd = 0; hd <= 1; ++hd) {
         aim_h2p_series_report rep;
         const char *ion = hd ? "HD+" : "H2+";
-        int32_t rc = aim_eval_h2p_hd_series(ctx, hd, 2.0, "cc-pvdz", "prot-sp-iso", 0.002, &rep);
+        int32_t rc = aim_eval_h2p_hd_series(ctx, hd, 2.0, "cc-pvdz", "prot-sp-iso", &rep);
         if (rc != AIM_OK) {
             fprintf(stderr, "%s joint Pauli shielding: series failed (%d)\n", ion, (int)rc);
             failed = 1;
@@ -313,7 +313,7 @@ int main(int argc, char **argv)
         const double xyz_ion[6] = {0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
 
         aim_stark_closure_report st_epriii, st_neo_h2p, st_neo_hdp;
-        CHECK(aim_eval_stark_closure(ctx, 2, Z_ion, m_h2p, xyz_ion, "epr-iii", 0.002, 1, 0, &st_epriii) == AIM_OK,
+        CHECK(aim_eval_stark_closure(ctx, 2, Z_ion, m_h2p, xyz_ion, "epr-iii", 1, 0, &st_epriii) == AIM_OK,
               "H2+ EPR-III Stark closure");
         printf("H2+ EPR-III GTO FCI: E0=%.7f alpha_par=%.4f (SOS=%.4f) | Bader -T=%.4f vs exact=%.4f | CT_closure=%.2e | cusp=%.4f\n",
                st_epriii.E0_ha, st_epriii.alpha_par_ff, st_epriii.alpha_par_sos,
@@ -324,9 +324,9 @@ int main(int argc, char **argv)
         CHECK(st_epriii.c2_par_exact < -2.3 && st_epriii.c2_par_bader_negT > 0.2,
               "EPR-III Bader -T wrong sign matches ETO");
 
-        CHECK(aim_eval_stark_closure(ctx, 2, Z_ion, m_h2p, xyz_ion, "cc-pvdz", 0.002, 0, 1, &st_neo_h2p) == AIM_OK,
+        CHECK(aim_eval_stark_closure(ctx, 2, Z_ion, m_h2p, xyz_ion, "cc-pvdz", 0, 1, &st_neo_h2p) == AIM_OK,
               "H2+ NEO-FCI Stark closure");
-        CHECK(aim_eval_stark_closure(ctx, 2, Z_ion, m_hdp, xyz_ion, "cc-pvdz", 0.002, 0, 1, &st_neo_hdp) == AIM_OK,
+        CHECK(aim_eval_stark_closure(ctx, 2, Z_ion, m_hdp, xyz_ion, "cc-pvdz", 0, 1, &st_neo_hdp) == AIM_OK,
               "HD+ NEO-FCI Stark closure");
         (void)m_d2p;
         printf("NEO-FCI CM-frame: H2+ E0=%.6f T_nuc=%.5f mu_z0=%.5f | HD+ E0=%.6f T_nuc=%.5f mu_z0=%.5f shift_err=%.2e\n",
@@ -406,7 +406,7 @@ int main(int argc, char **argv)
 
         for (int is_hd = 0; is_hd <= 1; ++is_hd) {
             aim_h2p_series_report rep;
-            CHECK(aim_eval_h2p_hd_series(ctx, is_hd, 2.0, "cc-pvdz", "prot-sp-iso", 0.002, &rep) == AIM_OK,
+            CHECK(aim_eval_h2p_hd_series(ctx, is_hd, 2.0, "cc-pvdz", "prot-sp-iso", &rep) == AIM_OK,
                   "aim_eval_h2p_hd_series");
             const aim_h2p_series_rung *r0 = &rep.rungs[0];
             const aim_h2p_series_rung *r1 = &rep.rungs[1];

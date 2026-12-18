@@ -161,7 +161,12 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
             "trapezoid_rule", "trapezoidal_rule", "trapezoidal rule",
             "composite_midpoint", "midpoint_rule", "simpson_rule"
         };
-        int ode_policy = 0, ode_tableau = 0, quad_policy = 0;
+        static const char *const fd_banned_phrases[] = {
+            "finite_diff", "central_diff", "central difference",
+            "central-difference", "secant_deriv",
+            "finite-field step", "finite field step"
+        };
+        int ode_policy = 0, ode_tableau = 0, quad_policy = 0, fd_policy = 0;
         for (size_t i = 0; i < sizeof(banned_phrases) / sizeof(banned_phrases[0]); ++i) {
             if (ci_contains_bounded(buf, nr, banned_phrases[i])) {
                 ode_policy = 1;
@@ -171,6 +176,12 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
         for (size_t i = 0; i < sizeof(quad_banned_phrases) / sizeof(quad_banned_phrases[0]); ++i) {
             if (ci_contains_bounded(buf, nr, quad_banned_phrases[i])) {
                 quad_policy = 1;
+                break;
+            }
+        }
+        for (size_t i = 0; i < sizeof(fd_banned_phrases) / sizeof(fd_banned_phrases[0]); ++i) {
+            if (ci_contains_bounded(buf, nr, fd_banned_phrases[i])) {
+                fd_policy = 1;
                 break;
             }
         }
@@ -215,6 +226,13 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
                     };
                     for (size_t k = 0; k < sizeof(old_quad_exact) / sizeof(old_quad_exact[0]); ++k) {
                         if (strncmp(p, old_quad_exact[k], strlen(old_quad_exact[k])) == 0) quad_policy = 1;
+                    }
+                    static const char *const old_fd_flags[] = {
+                        "fci.field_step\"", "--field-step\"",
+                        "eto.b_step\"", "--b-step\""
+                    };
+                    for (size_t k = 0; k < sizeof(old_fd_flags) / sizeof(old_fd_flags[0]); ++k) {
+                        if (strncmp(p, old_fd_flags[k], strlen(old_fd_flags[k])) == 0) fd_policy = 1;
                     }
                     static const char *const old_quad_prefix[] = {
                         "box_trapezoidal", "composite_midpoint"
@@ -270,6 +288,16 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
                     for (size_t k = 0; k < sizeof(banned_quad_ids) / sizeof(banned_quad_ids[0]); ++k) {
                         if (strcmp(lower_id, banned_quad_ids[k]) == 0) quad_policy = 1;
                     }
+                    static const char *const banned_fd_ids[] = {
+                        "field_step", "field_step_au", "b_step", "fd_step",
+                        "finite_diff", "central_diff", "secant_deriv",
+                        "aim_fci_series_c2",
+                        "e_par_plus_ha", "e_par_minus_ha",
+                        "e_perp_plus_ha", "e_perp_minus_ha"
+                    };
+                    for (size_t k = 0; k < sizeof(banned_fd_ids) / sizeof(banned_fd_ids[0]); ++k) {
+                        if (strcmp(lower_id, banned_fd_ids[k]) == 0) fd_policy = 1;
+                    }
                     if (!is_quad_core && strcmp(lower_id, "aim_lebedev_sphere") == 0) {
                         quad_policy = 1;
                     }
@@ -288,6 +316,12 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
         if (quad_policy) {
             fprintf(stderr,
                     "LINT QUAD_POLICY: %s uses banned fixed quadrature, fixed grid count, legacy quad flag, or unguarded aim_lebedev_sphere\n",
+                    path);
+            ++errs;
+        }
+        if (fd_policy) {
+            fprintf(stderr,
+                    "LINT FD_POLICY: %s uses banned runtime finite-difference step, identifier, or flag\n",
                     path);
             ++errs;
         }

@@ -93,46 +93,158 @@ static void aim_sel_chain_rule(
     (void)val_out;
 }
 
-static double aim_sel_eval_scalar_only(
-    const aim_selector_eval_handle *h, const double xyz[3], double *ao_scr)
+static void aim_sel_ao_jet_contract_mo(
+    const double *ao_jet, int32_t nao, int32_t ord_max, const double *c_mo, double *out20)
 {
-    double rL = 0.0, rS = 0.0;
-    if (aim_sel_eval_wfn_jet_mat(h->primary_wfn, xyz, 0, &rL, NULL, NULL) != AIM_OK) return NAN;
+    int32_t idx = 0;
+    for (int32_t k = 0; k <= ord_max; ++k) {
+        for (int32_t lx = k; lx >= 0; --lx) {
+            for (int32_t ly = k - lx; ly >= 0; --ly) {
+                const double *col = ao_jet + (size_t)idx * (size_t)nao;
+                double s = 0.0;
+                for (int32_t mu = 0; mu < nao; ++mu) s += c_mo[mu] * col[mu];
+                out20[idx++] = s;
+            }
+        }
+    }
+}
+
+static int32_t aim_sel_eval_current_jet2(
+    const aim_selector_eval_handle *h, const double xyz[3], int32_t ord, double *ao_scr,
+    double *J0_out, double gJ0_out[3], double HJ0_out[9],
+    double j3_out[3], double gj_out[3][3], double Hj_out[3][9])
+{
+    double rL = 0.0, gL[3] = {0.0, 0.0, 0.0}, HL[9] = {0.0};
+    double rS = 0.0, gS[3] = {0.0, 0.0, 0.0}, HS[9] = {0.0};
+    int32_t rc = aim_sel_eval_wfn_jet_mat(h->primary_wfn, xyz, ord, &rL, gL, HL);
+    if (rc != AIM_OK) return rc;
     if (h->small_wfn) {
-        if (aim_sel_eval_wfn_jet_mat(h->small_wfn, xyz, 0, &rS, NULL, NULL) != AIM_OK) return NAN;
+        rc = aim_sel_eval_wfn_jet_mat(h->small_wfn, xyz, ord, &rS, gS, HS);
+        if (rc != AIM_OK) return rc;
     }
-    double J0 = rL + rS;
-    if (h->kind == AIM_SEL_KIND_J0_SPACE) {
-        double j3[3] = {0.0, 0.0, 0.0};
-        if (h->primary_wfn->n_no > 0 &&
-            (fabs(h->current_vel[0]) + fabs(h->current_vel[1]) + fabs(h->current_vel[2]) < 1e-14)) {
-            double r_tmp = 0.0;
-            if (aim_eval_wfn_current_point(h->primary_wfn, h->time_au, xyz, ao_scr, &r_tmp, NULL, j3, NULL) != AIM_OK) return NAN;
-        } else {
-            j3[0] = J0 * h->current_vel[0];
-            j3[1] = J0 * h->current_vel[1];
-            j3[2] = J0 * h->current_vel[2];
+
+    const double J0 = rL + rS;
+    *J0_out = J0;
+    if (ord >= 1 && gJ0_out) {
+        for (int a = 0; a < 3; ++a) gJ0_out[a] = gL[a] + gS[a];
+    }
+    if (ord >= 2 && HJ0_out) {
+        for (int q = 0; q < 9; ++q) HJ0_out[q] = HL[q] + HS[q];
+    }
+
+    for (int k = 0; k < 3; ++k) {
+        j3_out[k] = 0.0;
+        if (ord >= 1 && gj_out) memset(gj_out[k], 0, 3u * sizeof(double));
+        if (ord >= 2 && Hj_out) memset(Hj_out[k], 0, 9u * sizeof(double));
+    }
+
+    const double c2_drift = h->current_vel[0] * h->current_vel[0]
+                          + h->current_vel[1] * h->current_vel[1]
+                          + h->current_vel[2] * h->current_vel[2];
+    if (c2_drift >= 1e-28) {
+        for (int k = 0; k < 3; ++k) {
+            const double vk = h->current_vel[k];
+            j3_out[k] = J0 * vk;
+            if (ord >= 1 && gj_out) {
+                for (int a = 0; a < 3; ++a) gj_out[k][a] = vk * gJ0_out[a];
+            }
+            if (ord >= 2 && Hj_out) {
+                for (int q = 0; q < 9; ++q) Hj_out[k][q] = vk * HJ0_out[q];
+            }
         }
-        double vdotj = h->frame_vel[0] * j3[0] + h->frame_vel[1] * j3[1] + h->frame_vel[2] * j3[2];
-        double ru = h->lorentz_lambda * (J0 - vdotj / (AIM_C_AU * AIM_C_AU));
-        return ru >= 0.0 ? ru : NAN;
+        return AIM_OK;
     }
-    if (h->kind == AIM_SEL_KIND_RHO_PROP) {
-        double j3[3] = {0.0, 0.0, 0.0};
-        if (h->primary_wfn->n_no > 0 &&
-            (fabs(h->current_vel[0]) + fabs(h->current_vel[1]) + fabs(h->current_vel[2]) < 1e-14)) {
-            double r_tmp = 0.0;
-            if (aim_eval_wfn_current_point(h->primary_wfn, h->time_au, xyz, ao_scr, &r_tmp, NULL, j3, NULL) != AIM_OK) return NAN;
-        } else {
-            j3[0] = J0 * h->current_vel[0];
-            j3[1] = J0 * h->current_vel[1];
-            j3[2] = J0 * h->current_vel[2];
+
+    if (h->primary_wfn->n_no > 0) {
+        const aim_wfn *w = h->primary_wfn;
+        const int32_t nao = w->nao;
+        if (w->mo_C_im && nao > 0 && w->no_C && w->no_occ) {
+            if (!ao_scr) return AIM_ERR_ARG;
+            rc = aim_eval_ao_jet(w, xyz, ord + 1, ao_scr);
+            if (rc != AIM_OK) return rc;
+            static const int d1_idx[3] = {1, 2, 3};
+            static const int d2_idx[3][3] = {
+                {4, 5, 6},
+                {5, 7, 8},
+                {6, 8, 9}
+            };
+            for (int32_t i = 0; i < w->n_no; ++i) {
+                const double occ = w->no_occ[i];
+                if (occ == 0.0) continue;
+                double ur[20], ui[20];
+                aim_sel_ao_jet_contract_mo(ao_scr, nao, ord + 1, w->no_C + (size_t)i * (size_t)nao, ur);
+                aim_sel_ao_jet_contract_mo(ao_scr, nao, ord + 1, w->mo_C_im + (size_t)i * (size_t)nao, ui);
+                for (int k = 0; k < 3; ++k) {
+                    const int ik = d1_idx[k];
+                    j3_out[k] += occ * (ur[0] * ui[ik] - ui[0] * ur[ik]);
+                    if (ord >= 1 && gj_out) {
+                        for (int a = 0; a < 3; ++a) {
+                            const int ia = d1_idx[a];
+                            const int ika = d2_idx[k][a];
+                            gj_out[k][a] += occ * (
+                                ur[ia] * ui[ik] + ur[0] * ui[ika]
+                              - ui[ia] * ur[ik] - ui[0] * ur[ika]);
+                        }
+                    }
+                    if (ord >= 2 && Hj_out) {
+                        for (int a = 0; a < 3; ++a) {
+                            const int ia = d1_idx[a];
+                            const int ika = d2_idx[k][a];
+                            for (int b = a; b < 3; ++b) {
+                                const int ib = d1_idx[b];
+                                const int ikb = d2_idx[k][b];
+                                const int iab = d2_idx[a][b];
+                                const int lx = (k == 0) + (a == 0) + (b == 0);
+                                const int ly = (k == 1) + (a == 1) + (b == 1);
+                                const int lz = (k == 2) + (a == 2) + (b == 2);
+                                const int ikab = AIM_AO_JET_INDEX(lx, ly, lz);
+                                const double val = occ * (
+                                    ur[iab] * ui[ik] + ur[ia] * ui[ikb] + ur[ib] * ui[ika] + ur[0] * ui[ikab]
+                                  - ui[iab] * ur[ik] - ui[ia] * ur[ikb] - ui[ib] * ur[ika] - ui[0] * ur[ikab]);
+                                Hj_out[k][3 * a + b] += val;
+                                if (a != b) Hj_out[k][3 * b + a] += val;
+                            }
+                        }
+                    }
+                }
+            }
         }
-        double j2 = j3[0] * j3[0] + j3[1] * j3[1] + j3[2] * j3[2];
-        double diff = J0 * J0 - j2 / (AIM_C_AU * AIM_C_AU);
-        return diff >= 0.0 ? sqrt(diff) : NAN;
+
+        aim_em_field_spec em;
+        memset(&em, 0, sizeof(em));
+        if (aim_wfn_get_em_field(w, &em) == AIM_OK &&
+            (em.has_vec_potential || w->em_n_pulse_modes > 0 ||
+             em.bfield[0] != 0.0 || em.bfield[1] != 0.0 || em.bfield[2] != 0.0)) {
+            double a_vec[3] = {0.0, 0.0, 0.0}, b_vec[3] = {0.0, 0.0, 0.0};
+            if (aim_em_field_eval_point(&em, w->em_n_pulse_modes, w->em_pulse_modes,
+                                        h->time_au, xyz, NULL, b_vec, a_vec) == AIM_OK) {
+                const double c_au = (w->c_light > 0.0) ? w->c_light : AIM_C_AU;
+                const double inv_c = 1.0 / c_au;
+                const double dA[3][3] = {
+                    { 0.0,          -0.5 * b_vec[2],  0.5 * b_vec[1]},
+                    { 0.5 * b_vec[2],  0.0,          -0.5 * b_vec[0]},
+                    {-0.5 * b_vec[1],  0.5 * b_vec[0],  0.0}
+                };
+                for (int k = 0; k < 3; ++k) {
+                    j3_out[k] += inv_c * a_vec[k] * rL;
+                    if (ord >= 1 && gj_out) {
+                        for (int a = 0; a < 3; ++a) {
+                            gj_out[k][a] += inv_c * (dA[k][a] * rL + a_vec[k] * gL[a]);
+                        }
+                    }
+                    if (ord >= 2 && Hj_out) {
+                        for (int a = 0; a < 3; ++a) {
+                            for (int b = 0; b < 3; ++b) {
+                                Hj_out[k][3 * a + b] += inv_c * (
+                                    dA[k][a] * gL[b] + dA[k][b] * gL[a] + a_vec[k] * HL[3 * a + b]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
-    return J0;
+    return AIM_OK;
 }
 
 static int32_t aim_selector_eval_callback(
@@ -241,96 +353,63 @@ static int32_t aim_selector_eval_callback(
 
     case AIM_SEL_KIND_J0_SPACE:
     case AIM_SEL_KIND_RHO_PROP: {
-        /* When boost/drift velocities are analytical proportionality, compute exact analytic derivatives */
-        int use_exact_analytic = 1;
-        double boost_scale = 1.0;
-        if (h->kind == AIM_SEL_KIND_J0_SPACE) {
-            double f2 = h->frame_vel[0] * h->frame_vel[0] +
-                        h->frame_vel[1] * h->frame_vel[1] +
-                        h->frame_vel[2] * h->frame_vel[2];
-            double c2 = h->current_vel[0] * h->current_vel[0] +
-                        h->current_vel[1] * h->current_vel[1] +
-                        h->current_vel[2] * h->current_vel[2];
-            if (f2 > 1e-24 && c2 < 1e-24) {
-                use_exact_analytic = 0;
-            } else {
-                double vj = h->frame_vel[0] * h->current_vel[0] +
-                            h->frame_vel[1] * h->current_vel[1] +
-                            h->frame_vel[2] * h->current_vel[2];
-                boost_scale = h->lorentz_lambda * (1.0 - vj / (AIM_C_AU * AIM_C_AU));
-            }
-        } else {
-            double c2 = h->current_vel[0] * h->current_vel[0] +
-                        h->current_vel[1] * h->current_vel[1] +
-                        h->current_vel[2] * h->current_vel[2];
-            if (c2 < 1e-24) {
-                /* Check if wfn has a genuine intrinsic current; if not, rho_prop reduces cleanly to J0 */
-                boost_scale = 1.0;
-                aim_em_field_spec ems;
-                memset(&ems, 0, sizeof(ems));
-                if (h->primary_wfn->mo_C_im) use_exact_analytic = 0;
-                if (aim_wfn_get_em_field(h->primary_wfn, &ems) == AIM_OK &&
-                    (ems.has_vec_potential || ems.n_pulse_modes > 0 || ems.bfield[0] || ems.bfield[1] || ems.bfield[2])) {
-                    use_exact_analytic = 0;
-                }
-            } else {
-                double beta2 = c2 / (AIM_C_AU * AIM_C_AU);
-                boost_scale = (beta2 < 1.0) ? sqrt(1.0 - beta2) : 0.0;
-            }
-        }
+        double J0 = 0.0, gJ0[3] = {0.0, 0.0, 0.0}, HJ0[9] = {0.0};
+        double j3[3] = {0.0, 0.0, 0.0}, gj[3][3] = {{0.0}}, Hj[3][9] = {{0.0}};
+        rc = aim_sel_eval_current_jet2(h, xyz, ord, scratch, &J0, gJ0, HJ0, j3, gj, Hj);
+        if (rc != AIM_OK) return rc;
 
-        if (use_exact_analytic) {
-            double rS = 0.0, gS[3] = {0.0}, HS[9] = {0.0};
-            rc = aim_sel_eval_wfn_jet_mat(h->primary_wfn, xyz, ord, &rho, gr, Hr);
-            if (rc != AIM_OK) return rc;
-            if (h->small_wfn) {
-                rc = aim_sel_eval_wfn_jet_mat(h->small_wfn, xyz, ord, &rS, gS, HS);
-                if (rc != AIM_OK) return rc;
-            }
-            *val_out = boost_scale * (rho + rS);
+        const double inv_c2 = 1.0 / (AIM_C_AU * AIM_C_AU);
+        if (h->kind == AIM_SEL_KIND_J0_SPACE) {
+            double vdotj = h->frame_vel[0] * j3[0] + h->frame_vel[1] * j3[1] + h->frame_vel[2] * j3[2];
+            double ru = h->lorentz_lambda * (J0 - vdotj * inv_c2);
+            if (!isfinite(ru) || ru < 0.0) return AIM_ERR_PRECISION;
+            *val_out = ru;
             if (ord >= 1 && grad_out) {
-                for (int i = 0; i < 3; ++i) grad_out[i] = boost_scale * (gr[i] + gS[i]);
+                for (int a = 0; a < 3; ++a) {
+                    double dv = h->frame_vel[0] * gj[0][a] + h->frame_vel[1] * gj[1][a] + h->frame_vel[2] * gj[2][a];
+                    grad_out[a] = h->lorentz_lambda * (gJ0[a] - dv * inv_c2);
+                }
             }
             if (ord >= 2 && hess_out) {
-                for (int i = 0; i < 9; ++i) hess_out[i] = boost_scale * (Hr[i] + HS[i]);
+                for (int q = 0; q < 9; ++q) {
+                    double d2v = h->frame_vel[0] * Hj[0][q] + h->frame_vel[1] * Hj[1][q] + h->frame_vel[2] * Hj[2][q];
+                    hess_out[q] = h->lorentz_lambda * (HJ0[q] - d2v * inv_c2);
+                }
             }
             return AIM_OK;
         }
 
-        if (!scratch) return AIM_ERR_ARG;
-        *val_out = aim_sel_eval_scalar_only(h, xyz, scratch);
-        if (!isfinite(*val_out)) return AIM_ERR_PRECISION;
+        double j2 = j3[0] * j3[0] + j3[1] * j3[1] + j3[2] * j3[2];
+        double D = J0 * J0 - j2 * inv_c2;
+        if (!isfinite(D) || D < 0.0) return AIM_ERR_PRECISION;
+        if (D == 0.0) {
+            *val_out = 0.0;
+            return AIM_OK;
+        }
+        double f = sqrt(D);
+        *val_out = f;
+        double dD[3] = {0.0, 0.0, 0.0};
         if (ord >= 1) {
-            const double d = 1e-4;
-            for (int i = 0; i < 3; ++i) {
-                double xp[3] = {xyz[0], xyz[1], xyz[2]}, xm[3] = {xyz[0], xyz[1], xyz[2]};
-                xp[i] += d; xm[i] -= d;
-                double vp = aim_sel_eval_scalar_only(h, xp, scratch);
-                double vm = aim_sel_eval_scalar_only(h, xm, scratch);
-                if (!isfinite(vp) || !isfinite(vm)) return AIM_ERR_PRECISION;
-                if (grad_out) grad_out[i] = (vp - vm) / (2.0 * d);
-                if (ord >= 2 && hess_out) {
-                    hess_out[3 * i + i] = (vp - 2.0 * (*val_out) + vm) / (d * d);
-                }
+            for (int a = 0; a < 3; ++a) {
+                double jdotdj = j3[0] * gj[0][a] + j3[1] * gj[1][a] + j3[2] * gj[2][a];
+                dD[a] = 2.0 * (J0 * gJ0[a] - jdotdj * inv_c2);
+                if (grad_out) grad_out[a] = 0.5 * dD[a] / f;
             }
-            if (ord >= 2 && hess_out) {
-                for (int i = 0; i < 3; ++i) {
-                    for (int j = i + 1; j < 3; ++j) {
-                        double xpp[3] = {xyz[0], xyz[1], xyz[2]}, xpm[3] = {xyz[0], xyz[1], xyz[2]};
-                        double xmp[3] = {xyz[0], xyz[1], xyz[2]}, xmm[3] = {xyz[0], xyz[1], xyz[2]};
-                        xpp[i] += d; xpp[j] += d;
-                        xpm[i] += d; xpm[j] -= d;
-                        xmp[i] -= d; xmp[j] += d;
-                        xmm[i] -= d; xmm[j] -= d;
-                        double vpp = aim_sel_eval_scalar_only(h, xpp, scratch);
-                        double vpm = aim_sel_eval_scalar_only(h, xpm, scratch);
-                        double vmp = aim_sel_eval_scalar_only(h, xmp, scratch);
-                        double vmm = aim_sel_eval_scalar_only(h, xmm, scratch);
-                        double hij = (vpp - vpm - vmp + vmm) / (4.0 * d * d);
-                        if (!isfinite(hij)) return AIM_ERR_PRECISION;
-                        hess_out[3 * i + j] = hij;
-                        hess_out[3 * j + i] = hij;
+        }
+        if (ord >= 2 && hess_out) {
+            const double inv_2f = 0.5 / f;
+            const double inv_4Df = 0.25 / (D * f);
+            for (int a = 0; a < 3; ++a) {
+                for (int b = a; b < 3; ++b) {
+                    double djdot = 0.0, jdotd2j = 0.0;
+                    for (int k = 0; k < 3; ++k) {
+                        djdot += gj[k][a] * gj[k][b];
+                        jdotd2j += j3[k] * Hj[k][3 * a + b];
                     }
+                    double d2D = 2.0 * (gJ0[a] * gJ0[b] + J0 * HJ0[3 * a + b] - (djdot + jdotd2j) * inv_c2);
+                    double val = inv_2f * d2D - inv_4Df * dD[a] * dD[b];
+                    hess_out[3 * a + b] = val;
+                    hess_out[3 * b + a] = val;
                 }
             }
         }
@@ -458,7 +537,7 @@ int32_t aim_selector_source_create(
     memset(src_out, 0, sizeof(*src_out));
     src_out->eval = aim_selector_eval_callback;
     src_out->user = h;
-    src_out->n_scratch = (aim_int)(h->max_nao > 0 ? h->max_nao : 1) * 12 + 32;
+    src_out->n_scratch = (aim_int)(h->max_nao > 0 ? h->max_nao : 1) * 24 + 64;
     src_out->n_centers = h->n_centers;
     src_out->center_xyz = h->center_xyz_copy;
 

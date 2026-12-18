@@ -37,21 +37,6 @@ typedef struct aim_eto_u_probe_ctx {
     int32_t n_xi;
 } aim_eto_u_probe_ctx;
 
-static int32_t aim_eto_u_probe(double u, double *f_out, void *user)
-{
-    const aim_eto_u_probe_ctx *c = (const aim_eto_u_probe_ctx *)user;
-    double cu = cosh(u);
-    f_out[0] = (1.0 + cu) * exp(-c->zeta * (cu - 1.0)) * cos((double)(2 * c->n_xi + 4) * u);
-    return AIM_OK;
-}
-
-static int32_t aim_eto_th_probe(double theta, double *f_out, void *user)
-{
-    int32_t deg = *(const int32_t *)user;
-    f_out[0] = cos((double)deg * theta) + sin((double)deg * theta);
-    return AIM_OK;
-}
-
 static int32_t aim_eto_t_probe(double t, double *f_out, void *user)
 {
     int32_t deg = *(const int32_t *)user;
@@ -114,6 +99,30 @@ static double aim_eto_legendre_dp(int n, double x)
         return s * 0.5 * (double)n * (double)(n + 1);
     }
     return (double)n * (x * aim_eto_legendre_p(n, x) - aim_eto_legendre_p(n - 1, x)) / d;
+}
+
+static int32_t aim_eto_u_probe(double u, double *f_out, void *user)
+{
+    const aim_eto_u_probe_ctx *c = (const aim_eto_u_probe_ctx *)user;
+    int nxi = (c->n_xi > 1) ? c->n_xi : 2;
+    double cu = cosh(u), su = sinh(u);
+    double y = 2.0 * c->zeta * (cu - 1.0);
+    double ex = exp(-0.5 * y);
+    double r_top = ex * aim_eto_laguerre(nxi - 1, 0.0, y);
+    double r_mid = ex * aim_eto_laguerre(nxi / 2, 0.0, y);
+    f_out[0] = su * (cu * cu) * (r_top * r_top + r_mid * r_mid + exp(-8.0 * y));
+    return AIM_OK;
+}
+
+static int32_t aim_eto_th_probe(double theta, double *f_out, void *user)
+{
+    int neta = *(const int32_t *)user;
+    if (neta < 2) neta = 2;
+    double ct = cos(theta), st = sin(theta);
+    double p_top = aim_eto_legendre_p(neta - 1, ct);
+    double p_mid = aim_eto_legendre_p(neta / 2, ct);
+    f_out[0] = st * (p_top * p_top + p_mid * p_mid + 0.02 / (1.05 - ct) + 0.02 / (1.05 + ct));
+    return AIM_OK;
 }
 
 /* Associated Legendre P_l^m(x) without the (1 - x^2)^{m/2} factor: i.e. d^m/dx^m P_l(x),
@@ -441,82 +450,36 @@ static void aim_eto_eval_spinor_pt(
     free(heap_buf);
 }
 
-/* Assemble and solve Dirac-Maxwell min-max pencil S(E) = <sp|w(E)|sp> + <phi|V-E|phi>, B = <phi|phi> */
-static int32_t aim_eto_solve_system(aim_eto_state_ctx *sc, int32_t Kramers_which)
+/* Evaluate basis and (sigma.pi) spinor rows over radial index slab [iu0, iu1). */
+static void aim_eto_eval_u_tile(
+    const aim_eto_state_ctx *sc,
+    int scalar,
+    int spin_count,
+    int nphi,
+    double Bx,
+    double By,
+    double Bz,
+    double rt_kin,
+    int32_t iu0,
+    int32_t iu1,
+    double *g_buf,
+    double *gu_buf,
+    double *gth_buf,
+    double *w_buf,
+    double *V_buf,
+    double *P_re,
+    double *P_im,
+    double *sp0_re,
+    double *sp0_im,
+    double *sp1_re,
+    double *sp1_im,
+    size_t *tile_pts_out)
 {
-    if (!sc) return AIM_ERR_ARG;
-    /* The two spin projections have identical diagonal blocks in the zero-field
-     * m=0 subspace.  Choose a real spin-up representative so radial derivatives
-     * between knots do not differentiate arbitrary Kramers rotations. */
-    int scalar = sc->m_max == 0 &&
-        sc->cfg.b_field_au[0] == 0.0 && sc->cfg.b_field_au[1] == 0.0 && sc->cfg.b_field_au[2] == 0.0;
-    int spin_count = scalar ? 1 : 2;
-    int nphi = scalar ? 1 : sc->nphi_q;
-    if (sc->nb_spatial <= 0 || sc->nb_spatial > INT32_MAX / spin_count ||
-        sc->n_xi <= 0 || sc->n_eta <= 0 || sc->n_xi > INT32_MAX / sc->n_eta ||
-        sc->m_max < 0 || sc->m_max > (INT32_MAX - 1) / 2 || sc->nu_q <= 0 || sc->nt_q <= 0 || nphi <= 0)
-        return AIM_ERR_RANGE;
     int32_t ns = sc->nb_spatial * spin_count;
     int32_t n_sp = sc->n_xi * sc->n_eta;
     int32_t n_m = 2 * sc->m_max + 1;
-    size_t ns_size = (size_t)ns, nsp_size = (size_t)sc->nb_spatial;
-    size_t nux = (size_t)sc->nu_q, nt = (size_t)sc->nt_q, nphi_size = (size_t)nphi;
-    if (nux > SIZE_MAX / nt) return AIM_ERR_RANGE;
-    size_t npts = nux * nt;
-    if (npts > SIZE_MAX / nphi_size) return AIM_ERR_RANGE;
-    npts *= nphi_size;
-    if (npts > (size_t)INT32_MAX || npts > SIZE_MAX / ns_size ||
-        npts * ns_size > SIZE_MAX / sizeof(double) || npts > SIZE_MAX / nsp_size ||
-        npts * nsp_size > SIZE_MAX / sizeof(double) ||
-        ns_size > SIZE_MAX / ns_size || ns_size * ns_size > SIZE_MAX / sizeof(double) ||
-        nsp_size > SIZE_MAX / nsp_size || nsp_size * nsp_size > SIZE_MAX / sizeof(double))
-        return AIM_ERR_RANGE;
-    size_t npts_ns = npts * ns_size, npts_nsp = npts * nsp_size;
-    size_t n2 = ns_size * ns_size, nsp2 = nsp_size * nsp_size;
-
-    double *sp0_re = (double *)calloc(npts_ns, sizeof(double));
-    double *sp0_im = (double *)calloc(npts_ns, sizeof(double));
-    double *sp1_re = (double *)calloc(npts_ns, sizeof(double));
-    double *sp1_im = (double *)calloc(npts_ns, sizeof(double));
-    double *w_pt = (double *)calloc(npts, sizeof(double));
-    double *V_pt = (double *)calloc(npts, sizeof(double));
-    double *P_re  = (double *)calloc(npts_nsp, sizeof(double));
-    double *P_im  = (double *)calloc(npts_nsp, sizeof(double));
-    double *WP_re = (double *)calloc(npts_nsp, sizeof(double));
-    double *WP_im = (double *)calloc(npts_nsp, sizeof(double));
-    double *Vsp_re = (double *)calloc(nsp2, sizeof(double));
-    double *Vsp_im = (double *)calloc(nsp2, sizeof(double));
-    double *W_re = (double *)calloc(npts_ns, sizeof(double));
-    double *W_im = (double *)calloc(npts_ns, sizeof(double));
-    double *S_re = (double *)calloc(n2, sizeof(double));
-    double *S_im = (double *)calloc(n2, sizeof(double));
-    if (!sp0_re || !sp0_im || !sp1_re || !sp1_im || !w_pt || !V_pt ||
-        !P_re || !P_im || !WP_re || !WP_im || !Vsp_re || !Vsp_im || !W_re || !W_im || !S_re || !S_im) {
-        free(sp0_re); free(sp0_im); free(sp1_re); free(sp1_im);
-        free(w_pt); free(V_pt);
-        free(P_re); free(P_im); free(WP_re); free(WP_im); free(Vsp_re); free(Vsp_im);
-        free(W_re); free(W_im); free(S_re); free(S_im);
-        return AIM_ERR_NOMEM;
-    }
-
-    double Bx = sc->cfg.b_field_au[0], By = sc->cfg.b_field_au[1], Bz = sc->cfg.b_field_au[2];
-    double rt_kin = sqrt(sc->kin_scale);
-
-    size_t n2d = (size_t)(sc->m_max + 1) * (size_t)n_sp;
-    double *g_buf = (double *)calloc(n2d, sizeof(double));
-    double *gu_buf = (double *)calloc(n2d, sizeof(double));
-    double *gth_buf = (double *)calloc(n2d, sizeof(double));
-    if (!g_buf || !gu_buf || !gth_buf) {
-        free(g_buf); free(gu_buf); free(gth_buf);
-        free(sp0_re); free(sp0_im); free(sp1_re); free(sp1_im);
-        free(w_pt); free(V_pt);
-        free(P_re); free(P_im); free(WP_re); free(WP_im); free(Vsp_re); free(Vsp_im);
-        free(W_re); free(W_im); free(S_re); free(S_im);
-        return AIM_ERR_NOMEM;
-    }
-
     size_t pt = 0;
-    for (int32_t iu = 0; iu < sc->nu_q; ++iu) {
+    for (int32_t iu = iu0; iu < iu1; ++iu) {
         double u = sc->u_q[iu];
         double cu = cosh(u), su = sinh(u);
         for (int32_t it = 0; it < sc->nt_q; ++it) {
@@ -539,8 +502,8 @@ static int32_t aim_eto_solve_system(aim_eto_state_ctx *sc, int32_t Kramers_which
                 double Ay = rt_kin * 0.5 * (Bz * x - Bx * z);
                 double Az = rt_kin * 0.5 * (Bx * y - By * x);
 
-                w_pt[pt] = dV_2d * (2.0*AIM_ETO_PI / nphi);
-                V_pt[pt] = aim_eto_eval_nuc_pot(sc, x, y, z, rA, rB);
+                w_buf[pt] = dV_2d * (2.0 * AIM_ETO_PI / nphi);
+                V_buf[pt] = aim_eto_eval_nuc_pot(sc, x, y, z, rA, rB);
 
                 for (int32_t mi = 0; mi < n_m; ++mi) {
                     int32_t m = mi - sc->m_max;
@@ -570,26 +533,26 @@ static int32_t aim_eto_solve_system(aim_eto_state_ctx *sc, int32_t Kramers_which
 
                         double ph_re = val * ep0_re;
                         double ph_im = val * ep0_im;
-                        double piz_re = rt_kin * (dval_dz * ep0_im) + Az * ph_re;
-                        double piz_im = rt_kin * (-dval_dz * ep0_re) + Az * ph_im;
-                        double pip_re = rt_kin * (op_plus * epp_im) + Ax * ph_re - Ay * ph_im;
-                        double pip_im = rt_kin * (-op_plus * epp_re) + Ax * ph_im + Ay * ph_re;
-                        double pim_re = rt_kin * (op_minus * epm_im) + Ax * ph_re + Ay * ph_im;
-                        double pim_im = rt_kin * (-op_minus * epm_re) + Ax * ph_im - Ay * ph_re;
-
-                        size_t j_up = pt * (size_t)ns + (size_t)(mi * n_sp + pq) * (size_t)spin_count;
-                        size_t j_dn = j_up + 1u;
-
-                        size_t j_sp = pt * (size_t)sc->nb_spatial + (size_t)(mi*n_sp+pq);
-                        P_re[j_sp] = ph_re;
-                        P_im[j_sp] = ph_im;
-
-                        sp0_re[j_up] = piz_re; sp0_im[j_up] = piz_im;
-                        sp1_re[j_up] = pip_re; sp1_im[j_up] = pip_im;
-
-                        if (!scalar) {
-                            sp0_re[j_dn] = pim_re; sp0_im[j_dn] = pim_im;
-                            sp1_re[j_dn] = -piz_re; sp1_im[j_dn] = -piz_im;
+                        if (P_re) {
+                            size_t j_sp = pt * (size_t)sc->nb_spatial + (size_t)(mi * n_sp + pq);
+                            P_re[j_sp] = ph_re;
+                            P_im[j_sp] = ph_im;
+                        }
+                        if (sp0_re) {
+                            double piz_re = rt_kin * (dval_dz * ep0_im) + Az * ph_re;
+                            double piz_im = rt_kin * (-dval_dz * ep0_re) + Az * ph_im;
+                            double pip_re = rt_kin * (op_plus * epp_im) + Ax * ph_re - Ay * ph_im;
+                            double pip_im = rt_kin * (-op_plus * epp_re) + Ax * ph_im + Ay * ph_re;
+                            double pim_re = rt_kin * (op_minus * epm_im) + Ax * ph_re + Ay * ph_im;
+                            double pim_im = rt_kin * (-op_minus * epm_re) + Ax * ph_im - Ay * ph_re;
+                            size_t j_up = pt * (size_t)ns + (size_t)(mi * n_sp + pq) * (size_t)spin_count;
+                            sp0_re[j_up] = piz_re; sp0_im[j_up] = piz_im;
+                            sp1_re[j_up] = pip_re; sp1_im[j_up] = pip_im;
+                            if (!scalar) {
+                                size_t j_dn = j_up + 1u;
+                                sp0_re[j_dn] = pim_re; sp0_im[j_dn] = pim_im;
+                                sp1_re[j_dn] = -piz_re; sp1_im[j_dn] = -piz_im;
+                            }
                         }
                     }
                 }
@@ -597,19 +560,108 @@ static int32_t aim_eto_solve_system(aim_eto_state_ctx *sc, int32_t Kramers_which
             }
         }
     }
-    free(g_buf);
-    free(gu_buf);
-    free(gth_buf);
+    *tile_pts_out = pt;
+}
 
-    /* Assemble spatial overlap Bsp and potential Vsp via BLAS3 aim_dgemm */
+typedef struct aim_eto_eigenspace {
+    int32_t scalar;
+    int32_t spin_count;
+    int32_t nphi;
+    int32_t ns;
+    int32_t nk;
+    int32_t sel_idx;
+    double  E0;
+    double  small_norm;
+    double *evals;  /* [nk] */
+    double *vec_re; /* [ns * nk] row i, col mode k */
+    double *vec_im; /* [ns * nk] */
+} aim_eto_eigenspace;
+
+static void aim_eto_eigenspace_free(aim_eto_eigenspace *e)
+{
+    if (!e) return;
+    free(e->evals);
+    free(e->vec_re);
+    free(e->vec_im);
+    memset(e, 0, sizeof(*e));
+}
+
+/* Assemble and solve Dirac-Maxwell min-max pencil S(E) = <sp|w(E)|sp> + <phi|V-E|phi>, B = <phi|phi> */
+static int32_t aim_eto_solve_system_eig(
+    aim_eto_state_ctx *sc, int32_t Kramers_which, aim_eto_eigenspace *eig_out)
+{
+    if (!sc) return AIM_ERR_ARG;
+    /* The two spin projections have identical diagonal blocks in the zero-field
+     * m=0 subspace.  Choose a real spin-up representative so radial derivatives
+     * between knots do not differentiate arbitrary Kramers rotations. */
+    int scalar = sc->m_max == 0 &&
+        sc->cfg.b_field_au[0] == 0.0 && sc->cfg.b_field_au[1] == 0.0 && sc->cfg.b_field_au[2] == 0.0;
+    int spin_count = scalar ? 1 : 2;
+    int nphi = scalar ? 1 : sc->nphi_q;
+    if (sc->nb_spatial <= 0 || sc->nb_spatial > INT32_MAX / spin_count ||
+        sc->n_xi <= 0 || sc->n_eta <= 0 || sc->n_xi > INT32_MAX / sc->n_eta ||
+        sc->m_max < 0 || sc->m_max > (INT32_MAX - 1) / 2 || sc->nu_q <= 0 || sc->nt_q <= 0 || nphi <= 0)
+        return AIM_ERR_RANGE;
+    int32_t ns = sc->nb_spatial * spin_count;
+    int32_t n_sp = sc->n_xi * sc->n_eta;
+    size_t ns_size = (size_t)ns, nsp_size = (size_t)sc->nb_spatial;
+    size_t nux = (size_t)sc->nu_q, nt = (size_t)sc->nt_q, nphi_size = (size_t)nphi;
+    if (nux > SIZE_MAX / nt) return AIM_ERR_RANGE;
+    size_t npts = nux * nt;
+    if (npts > SIZE_MAX / nphi_size) return AIM_ERR_RANGE;
+    npts *= nphi_size;
+    if (npts > (size_t)INT32_MAX || npts > SIZE_MAX / ns_size ||
+        npts * ns_size > SIZE_MAX / sizeof(double) || npts > SIZE_MAX / nsp_size ||
+        npts * nsp_size > SIZE_MAX / sizeof(double) ||
+        ns_size > SIZE_MAX / ns_size || ns_size * ns_size > SIZE_MAX / sizeof(double) ||
+        nsp_size > SIZE_MAX / nsp_size || nsp_size * nsp_size > SIZE_MAX / sizeof(double))
+        return AIM_ERR_RANGE;
+    size_t npts_ns = npts * ns_size;
+    size_t n2 = ns_size * ns_size, nsp2 = nsp_size * nsp_size;
+
+    size_t pts_per_u = nt * nphi_size;
+    int32_t tile_u = (pts_per_u > 0u && pts_per_u < 4096u) ? (int32_t)(4096u / pts_per_u) : 1;
+    if (tile_u > sc->nu_q) tile_u = sc->nu_q;
+    size_t max_tile_pts = (size_t)tile_u * pts_per_u;
+    if (max_tile_pts > (size_t)INT32_MAX) return AIM_ERR_RANGE;
+    size_t tile_ns = max_tile_pts * ns_size;
+    size_t tile_nsp = max_tile_pts * nsp_size;
+
+    /* Cache full spinor tables only when <= 96 MiB total; otherwise stream by u-tile. */
+    int cache_spinor = (npts_ns <= 3000000u) ? 1 : 0;
+    size_t sp_alloc_pts = cache_spinor ? npts : max_tile_pts;
+    size_t sp_alloc_len = sp_alloc_pts * ns_size;
+
+    double *sp0_re = (double *)calloc(sp_alloc_len, sizeof(double));
+    double *sp0_im = (double *)calloc(sp_alloc_len, sizeof(double));
+    double *sp1_re = (double *)calloc(sp_alloc_len, sizeof(double));
+    double *sp1_im = (double *)calloc(sp_alloc_len, sizeof(double));
+    double *w_pt = (double *)calloc(sp_alloc_pts, sizeof(double));
+    double *V_pt = (double *)calloc(sp_alloc_pts, sizeof(double));
+    double *P_re  = (double *)calloc(tile_nsp, sizeof(double));
+    double *P_im  = (double *)calloc(tile_nsp, sizeof(double));
+    double *WP_re = (double *)calloc(tile_nsp, sizeof(double));
+    double *WP_im = (double *)calloc(tile_nsp, sizeof(double));
+    double *Vsp_re = (double *)calloc(nsp2, sizeof(double));
+    double *Vsp_im = (double *)calloc(nsp2, sizeof(double));
+    double *W_re = (double *)calloc(tile_ns, sizeof(double));
+    double *W_im = (double *)calloc(tile_ns, sizeof(double));
+    double *S_re = (double *)calloc(n2, sizeof(double));
+    double *S_im = (double *)calloc(n2, sizeof(double));
     int32_t nsp = sc->nb_spatial;
-    int32_t np_i = (int32_t)npts;
-    double *Bsp_re = (double *)calloc((size_t)nsp * (size_t)nsp, sizeof(double));
-    double *Bsp_im = (double *)calloc((size_t)nsp * (size_t)nsp, sizeof(double));
+    double *Bsp_re = (double *)calloc(nsp2, sizeof(double));
+    double *Bsp_im = (double *)calloc(nsp2, sizeof(double));
     double *ev_b = (double *)calloc((size_t)nsp, sizeof(double));
-    double *U_re = (double *)calloc((size_t)nsp * (size_t)nsp, sizeof(double));
-    double *U_im = (double *)calloc((size_t)nsp * (size_t)nsp, sizeof(double));
-    if (!Bsp_re || !Bsp_im || !ev_b || !U_re || !U_im) {
+    double *U_re = (double *)calloc(nsp2, sizeof(double));
+    double *U_im = (double *)calloc(nsp2, sizeof(double));
+    size_t n2d = (size_t)(sc->m_max + 1) * (size_t)n_sp;
+    double *g_buf = (double *)calloc(n2d, sizeof(double));
+    double *gu_buf = (double *)calloc(n2d, sizeof(double));
+    double *gth_buf = (double *)calloc(n2d, sizeof(double));
+    if (!sp0_re || !sp0_im || !sp1_re || !sp1_im || !w_pt || !V_pt ||
+        !P_re || !P_im || !WP_re || !WP_im || !Vsp_re || !Vsp_im || !W_re || !W_im || !S_re || !S_im ||
+        !Bsp_re || !Bsp_im || !ev_b || !U_re || !U_im || !g_buf || !gu_buf || !gth_buf) {
+        free(g_buf); free(gu_buf); free(gth_buf);
         free(sp0_re); free(sp0_im); free(sp1_re); free(sp1_im);
         free(w_pt); free(V_pt);
         free(P_re); free(P_im); free(WP_re); free(WP_im); free(Vsp_re); free(Vsp_im);
@@ -617,35 +669,68 @@ static int32_t aim_eto_solve_system(aim_eto_state_ctx *sc, int32_t Kramers_which
         free(Bsp_re); free(Bsp_im); free(ev_b); free(U_re); free(U_im);
         return AIM_ERR_NOMEM;
     }
-    for (size_t p = 0; p < npts; ++p) {
-        double w = w_pt[p];
-        for (int32_t a = 0; a < nsp; ++a) {
-            double pr = P_re[p * (size_t)nsp + (size_t)a];
-            double pi = P_im[p * (size_t)nsp + (size_t)a];
-            WP_re[p * (size_t)nsp + (size_t)a] = w * pr;
-            WP_im[p * (size_t)nsp + (size_t)a] = w * pi;
-        }
-    }
-    int32_t rc = aim_dgemm(1, 0, nsp, nsp, np_i, 1.0, P_re, WP_re, 0.0, Bsp_re);
-    if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, nsp, nsp, np_i, 1.0, P_im, WP_im, 1.0, Bsp_re);
-    if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, nsp, nsp, np_i, 1.0, P_re, WP_im, 0.0, Bsp_im);
-    if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, nsp, nsp, np_i, -1.0, P_im, WP_re, 1.0, Bsp_im);
 
-    for (size_t p = 0; p < npts; ++p) {
-        double wv = w_pt[p] * V_pt[p];
-        for (int32_t a = 0; a < nsp; ++a) {
-            WP_re[p * (size_t)nsp + (size_t)a] = wv * P_re[p * (size_t)nsp + (size_t)a];
-            WP_im[p * (size_t)nsp + (size_t)a] = wv * P_im[p * (size_t)nsp + (size_t)a];
+    double Bx = sc->cfg.b_field_au[0], By = sc->cfg.b_field_au[1], Bz = sc->cfg.b_field_au[2];
+    double rt_kin = sqrt(sc->kin_scale);
+
+    int32_t rc = AIM_OK;
+    for (int32_t iu0 = 0; iu0 < sc->nu_q && rc == AIM_OK; iu0 += tile_u) {
+        int32_t iu1 = (iu0 + tile_u < sc->nu_q) ? (iu0 + tile_u) : sc->nu_q;
+        size_t pt_off = cache_spinor ? ((size_t)iu0 * pts_per_u) : 0u;
+        size_t npt_t = 0;
+        aim_eto_eval_u_tile(
+            sc, scalar, spin_count, nphi, Bx, By, Bz, rt_kin, iu0, iu1,
+            g_buf, gu_buf, gth_buf,
+            w_pt + pt_off, V_pt + pt_off, P_re, P_im,
+            cache_spinor ? (sp0_re + pt_off * ns_size) : NULL,
+            cache_spinor ? (sp0_im + pt_off * ns_size) : NULL,
+            cache_spinor ? (sp1_re + pt_off * ns_size) : NULL,
+            cache_spinor ? (sp1_im + pt_off * ns_size) : NULL,
+            &npt_t);
+        int32_t np_t = (int32_t)npt_t;
+        const double *wt = w_pt + pt_off;
+        const double *Vt = V_pt + pt_off;
+
+        for (size_t p = 0; p < npt_t; ++p) {
+            double w = wt[p];
+            for (int32_t a = 0; a < nsp; ++a) {
+                double pr = P_re[p * (size_t)nsp + (size_t)a];
+                double pi = P_im[p * (size_t)nsp + (size_t)a];
+                WP_re[p * (size_t)nsp + (size_t)a] = w * pr;
+                WP_im[p * (size_t)nsp + (size_t)a] = w * pi;
+            }
         }
+        rc = aim_dgemm(1, 0, nsp, nsp, np_t, 1.0, P_re, WP_re, 1.0, Bsp_re);
+        if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, nsp, nsp, np_t, 1.0, P_im, WP_im, 1.0, Bsp_re);
+        if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, nsp, nsp, np_t, 1.0, P_re, WP_im, 1.0, Bsp_im);
+        if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, nsp, nsp, np_t, -1.0, P_im, WP_re, 1.0, Bsp_im);
+
+        for (size_t p = 0; p < npt_t; ++p) {
+            double wv = wt[p] * Vt[p];
+            for (int32_t a = 0; a < nsp; ++a) {
+                WP_re[p * (size_t)nsp + (size_t)a] = wv * P_re[p * (size_t)nsp + (size_t)a];
+                WP_im[p * (size_t)nsp + (size_t)a] = wv * P_im[p * (size_t)nsp + (size_t)a];
+            }
+        }
+        if (rc == AIM_OK) rc = aim_dgemm(1, 0, nsp, nsp, np_t, 1.0, P_re, WP_re, 1.0, Vsp_re);
+        if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, nsp, nsp, np_t, 1.0, P_im, WP_im, 1.0, Vsp_re);
+        if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, nsp, nsp, np_t, 1.0, P_re, WP_im, 1.0, Vsp_im);
+        if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, nsp, nsp, np_t, -1.0, P_im, WP_re, 1.0, Vsp_im);
     }
-    if (rc == AIM_OK) rc = aim_dgemm(1, 0, nsp, nsp, np_i, 1.0, P_re, WP_re, 0.0, Vsp_re);
-    if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, nsp, nsp, np_i, 1.0, P_im, WP_im, 1.0, Vsp_re);
-    if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, nsp, nsp, np_i, 1.0, P_re, WP_im, 0.0, Vsp_im);
-    if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, nsp, nsp, np_i, -1.0, P_im, WP_re, 1.0, Vsp_im);
+    free(P_re); P_re = NULL;
+    free(P_im); P_im = NULL;
+    free(WP_re); WP_re = NULL;
+    free(WP_im); WP_im = NULL;
+    if (cache_spinor) {
+        free(g_buf); g_buf = NULL;
+        free(gu_buf); gu_buf = NULL;
+        free(gth_buf); gth_buf = NULL;
+    }
     if (rc != AIM_OK) {
+        free(g_buf); free(gu_buf); free(gth_buf);
         free(sp0_re); free(sp0_im); free(sp1_re); free(sp1_im);
         free(w_pt); free(V_pt);
-        free(P_re); free(P_im); free(WP_re); free(WP_im); free(Vsp_re); free(Vsp_im);
+        free(Vsp_re); free(Vsp_im);
         free(W_re); free(W_im); free(S_re); free(S_im);
         free(Bsp_re); free(Bsp_im); free(ev_b); free(U_re); free(U_im);
         return rc;
@@ -656,9 +741,10 @@ static int32_t aim_eto_solve_system(aim_eto_state_ctx *sc, int32_t Kramers_which
      * scales across R and m. */
     double *inv_norm = (double *)calloc((size_t)nsp, sizeof(double));
     if (!inv_norm) {
+        free(g_buf); free(gu_buf); free(gth_buf);
         free(sp0_re); free(sp0_im); free(sp1_re); free(sp1_im);
         free(w_pt); free(V_pt);
-        free(P_re); free(P_im); free(WP_re); free(WP_im); free(Vsp_re); free(Vsp_im);
+        free(Vsp_re); free(Vsp_im);
         free(W_re); free(W_im); free(S_re); free(S_im);
         free(Bsp_re); free(Bsp_im); free(ev_b); free(U_re); free(U_im);
         return AIM_ERR_NOMEM;
@@ -679,9 +765,10 @@ static int32_t aim_eto_solve_system(aim_eto_state_ctx *sc, int32_t Kramers_which
     if (rc == AIM_OK && (!(ev_b[nsp - 1] > 0.0) || !isfinite(ev_b[nsp - 1]))) rc = AIM_ERR_CONVERGE;
     if (rc != AIM_OK) {
         free(inv_norm);
+        free(g_buf); free(gu_buf); free(gth_buf);
         free(sp0_re); free(sp0_im); free(sp1_re); free(sp1_im);
         free(w_pt); free(V_pt);
-        free(P_re); free(P_im); free(WP_re); free(WP_im); free(Vsp_re); free(Vsp_im);
+        free(Vsp_re); free(Vsp_im);
         free(W_re); free(W_im); free(S_re); free(S_im);
         free(Bsp_re); free(Bsp_im); free(ev_b); free(U_re); free(U_im);
         return rc;
@@ -704,9 +791,10 @@ static int32_t aim_eto_solve_system(aim_eto_state_ctx *sc, int32_t Kramers_which
     double *ev_h = (double *)calloc((size_t)nk, sizeof(double));
     if (!X_re || !X_im || !H_re || !H_im || !T_re || !T_im || !C_re || !C_im || !ev_h) {
         free(inv_norm);
+        free(g_buf); free(gu_buf); free(gth_buf);
         free(sp0_re); free(sp0_im); free(sp1_re); free(sp1_im);
         free(w_pt); free(V_pt);
-        free(P_re); free(P_im); free(WP_re); free(WP_im); free(Vsp_re); free(Vsp_im);
+        free(Vsp_re); free(Vsp_im);
         free(W_re); free(W_im); free(S_re); free(S_im);
         free(Bsp_re); free(Bsp_im); free(ev_b); free(U_re); free(U_im);
         free(X_re); free(X_im); free(H_re); free(H_im); free(T_re); free(T_im); free(C_re); free(C_im); free(ev_h);
@@ -751,37 +839,58 @@ static int32_t aim_eto_solve_system(aim_eto_state_ctx *sc, int32_t Kramers_which
             }
         }
 
-        for (size_t p = 0; p < npts; ++p) {
-            double w = w_pt[p];
-            double V = V_pt[p];
-            double gap = E_cur + 2.0 * sc->c_eff * sc->c_eff - V;
-            if (!sc->is_nr && (!(gap > 0.0) || !isfinite(gap))) { rc = AIM_ERR_RANGE; break; }
-            double w_kb = sc->is_nr ? 0.5*w : w*(sc->c_eff*sc->c_eff)/gap;
-            for (int32_t i = 0; i < ns; ++i) {
-                W_re[p * (size_t)ns + (size_t)i] = w_kb * sp0_re[p * (size_t)ns + (size_t)i];
-                W_im[p * (size_t)ns + (size_t)i] = w_kb * sp0_im[p * (size_t)ns + (size_t)i];
+        for (int32_t iu0 = 0; iu0 < sc->nu_q && rc == AIM_OK; iu0 += tile_u) {
+            int32_t iu1 = (iu0 + tile_u < sc->nu_q) ? (iu0 + tile_u) : sc->nu_q;
+            size_t pt_off = cache_spinor ? ((size_t)iu0 * pts_per_u) : 0u;
+            size_t npt_t = (size_t)(iu1 - iu0) * pts_per_u;
+            if (!cache_spinor) {
+                aim_eto_eval_u_tile(
+                    sc, scalar, spin_count, nphi, Bx, By, Bz, rt_kin, iu0, iu1,
+                    g_buf, gu_buf, gth_buf,
+                    w_pt, V_pt, NULL, NULL,
+                    sp0_re, sp0_im, sp1_re, sp1_im, &npt_t);
             }
-        }
-        if (rc != AIM_OK) break;
-        rc = aim_dgemm(1, 0, ns, ns, np_i, 1.0, sp0_im, W_im, 1.0, S_re);
-        if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, ns, ns, np_i, 1.0, sp0_re, W_re, 1.0, S_re);
-        if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, ns, ns, np_i, 1.0, sp0_re, W_im, 1.0, S_im);
-        if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, ns, ns, np_i, -1.0, sp0_im, W_re, 1.0, S_im);
-        if (rc != AIM_OK) break;
+            int32_t np_t = (int32_t)npt_t;
+            const double *wt = w_pt + pt_off;
+            const double *Vt = V_pt + pt_off;
+            const double *s0r = sp0_re + pt_off * ns_size;
+            const double *s0i = sp0_im + pt_off * ns_size;
+            const double *s1r = sp1_re + pt_off * ns_size;
+            const double *s1i = sp1_im + pt_off * ns_size;
 
-        for (size_t p = 0; p < npts; ++p) {
-            double w = w_pt[p];
-            double V = V_pt[p];
-            double w_kb = sc->is_nr ? (0.5 * w) : (w * (sc->c_eff * sc->c_eff) / (E_cur + 2.0 * sc->c_eff * sc->c_eff - V));
-            for (int32_t i = 0; i < ns; ++i) {
-                W_re[p * (size_t)ns + (size_t)i] = w_kb * sp1_re[p * (size_t)ns + (size_t)i];
-                W_im[p * (size_t)ns + (size_t)i] = w_kb * sp1_im[p * (size_t)ns + (size_t)i];
+            for (size_t p = 0; p < npt_t; ++p) {
+                double w = wt[p];
+                double V = Vt[p];
+                double gap = E_cur + 2.0 * sc->c_eff * sc->c_eff - V;
+                if (!sc->is_nr && (!(gap > 0.0) || !isfinite(gap))) { rc = AIM_ERR_RANGE; break; }
+                double w_kb = sc->is_nr ? (0.5 * w) : (w * (sc->c_eff * sc->c_eff) / gap);
+                for (int32_t i = 0; i < ns; ++i) {
+                    W_re[p * ns_size + (size_t)i] = w_kb * s0r[p * ns_size + (size_t)i];
+                    W_im[p * ns_size + (size_t)i] = w_kb * s0i[p * ns_size + (size_t)i];
+                }
             }
+            if (rc != AIM_OK) break;
+            rc = aim_dgemm(1, 0, ns, ns, np_t, 1.0, s0i, W_im, 1.0, S_re);
+            if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, ns, ns, np_t, 1.0, s0r, W_re, 1.0, S_re);
+            if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, ns, ns, np_t, 1.0, s0r, W_im, 1.0, S_im);
+            if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, ns, ns, np_t, -1.0, s0i, W_re, 1.0, S_im);
+            if (rc != AIM_OK) break;
+
+            for (size_t p = 0; p < npt_t; ++p) {
+                double w = wt[p];
+                double V = Vt[p];
+                double gap = E_cur + 2.0 * sc->c_eff * sc->c_eff - V;
+                double w_kb = sc->is_nr ? (0.5 * w) : (w * (sc->c_eff * sc->c_eff) / gap);
+                for (int32_t i = 0; i < ns; ++i) {
+                    W_re[p * ns_size + (size_t)i] = w_kb * s1r[p * ns_size + (size_t)i];
+                    W_im[p * ns_size + (size_t)i] = w_kb * s1i[p * ns_size + (size_t)i];
+                }
+            }
+            rc = aim_dgemm(1, 0, ns, ns, np_t, 1.0, s1i, W_im, 1.0, S_re);
+            if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, ns, ns, np_t, 1.0, s1r, W_re, 1.0, S_re);
+            if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, ns, ns, np_t, 1.0, s1r, W_im, 1.0, S_im);
+            if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, ns, ns, np_t, -1.0, s1i, W_re, 1.0, S_im);
         }
-        rc = aim_dgemm(1, 0, ns, ns, np_i, 1.0, sp1_im, W_im, 1.0, S_re);
-        if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, ns, ns, np_i, 1.0, sp1_re, W_re, 1.0, S_re);
-        if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, ns, ns, np_i, 1.0, sp1_re, W_im, 1.0, S_im);
-        if (rc == AIM_OK && !scalar) rc = aim_dgemm(1, 0, ns, ns, np_i, -1.0, sp1_im, W_re, 1.0, S_im);
         if (rc != AIM_OK) break;
 
         for (int32_t i = 0; i < ns; ++i) {
@@ -871,39 +980,90 @@ static int32_t aim_eto_solve_system(aim_eto_state_ctx *sc, int32_t Kramers_which
             sc->c_re[idx] = zr;
             sc->c_im[idx] = zi;
         }
-        if (!sc->is_nr) {
-            /* The reduced pencil normalizes the large component. Restore the
-             * eliminated small component before taking Dirac expectations. */
-            double small_norm = 0.0;
-            for (size_t p = 0; p < npts; ++p) {
-                double a0 = 0.0, b0 = 0.0, a1 = 0.0, b1 = 0.0;
-                for (int i = 0; i < ns; ++i) {
-                    size_t j = p * (size_t)ns + (size_t)i;
-                    int idx = scalar ? 2*i : i;
-                    double ar = sc->c_re[idx], ai = sc->c_im[idx];
-                    a0 += ar * sp0_re[j] - ai * sp0_im[j];
-                    b0 += ar * sp0_im[j] + ai * sp0_re[j];
-                    a1 += ar * sp1_re[j] - ai * sp1_im[j];
-                    b1 += ar * sp1_im[j] + ai * sp1_re[j];
+        double small_norm = 0.0;
+        if (!sc->is_nr || eig_out) {
+            for (int32_t iu0 = 0; iu0 < sc->nu_q; iu0 += tile_u) {
+                int32_t iu1 = (iu0 + tile_u < sc->nu_q) ? (iu0 + tile_u) : sc->nu_q;
+                size_t pt_off = cache_spinor ? ((size_t)iu0 * pts_per_u) : 0u;
+                size_t npt_t = (size_t)(iu1 - iu0) * pts_per_u;
+                if (!cache_spinor) {
+                    aim_eto_eval_u_tile(
+                        sc, scalar, spin_count, nphi, Bx, By, Bz, rt_kin, iu0, iu1,
+                        g_buf, gu_buf, gth_buf,
+                        w_pt, V_pt, NULL, NULL,
+                        sp0_re, sp0_im, sp1_re, sp1_im, &npt_t);
                 }
-                double factor = sc->c_eff / (E_cur + 2.0 * sc->c_eff * sc->c_eff - V_pt[p]);
-                small_norm += w_pt[p] * factor * factor * (a0*a0 + b0*b0 + a1*a1 + b1*b1);
+                const double *wt = w_pt + pt_off;
+                const double *Vt = V_pt + pt_off;
+                const double *s0r = sp0_re + pt_off * ns_size;
+                const double *s0i = sp0_im + pt_off * ns_size;
+                const double *s1r = sp1_re + pt_off * ns_size;
+                const double *s1i = sp1_im + pt_off * ns_size;
+                for (size_t p = 0; p < npt_t; ++p) {
+                    double a0 = 0.0, b0 = 0.0, a1 = 0.0, b1 = 0.0;
+                    for (int i = 0; i < ns; ++i) {
+                        size_t j = p * ns_size + (size_t)i;
+                        int idx = scalar ? 2 * i : i;
+                        double ar = sc->c_re[idx], ai = sc->c_im[idx];
+                        a0 += ar * s0r[j] - ai * s0i[j];
+                        b0 += ar * s0i[j] + ai * s0r[j];
+                        a1 += ar * s1r[j] - ai * s1i[j];
+                        b1 += ar * s1i[j] + ai * s1r[j];
+                    }
+                    double factor = sc->is_nr ? 0.0 : sc->c_eff / (E_cur + 2.0 * sc->c_eff * sc->c_eff - Vt[p]);
+                    small_norm += wt[p] * factor * factor * (a0 * a0 + b0 * b0 + a1 * a1 + b1 * b1);
+                }
             }
-            double scale = 1.0 / sqrt(1.0 + small_norm);
-            for (int i = 0; i < sc->n_spinor; ++i) {
-                sc->c_re[i] *= scale;
-                sc->c_im[i] *= scale;
+            if (!sc->is_nr) {
+                double scale = 1.0 / sqrt(1.0 + small_norm);
+                for (int i = 0; i < sc->n_spinor; ++i) {
+                    sc->c_re[i] *= scale;
+                    sc->c_im[i] *= scale;
+                }
+            }
+        }
+        if (eig_out) {
+            memset(eig_out, 0, sizeof(*eig_out));
+            eig_out->scalar = scalar;
+            eig_out->spin_count = spin_count;
+            eig_out->nphi = nphi;
+            eig_out->ns = ns;
+            eig_out->nk = nk;
+            eig_out->sel_idx = sel_idx;
+            eig_out->E0 = E_cur;
+            eig_out->small_norm = small_norm;
+            eig_out->evals = (double *)malloc((size_t)nk * sizeof(double));
+            eig_out->vec_re = (double *)calloc((size_t)ns * (size_t)nk, sizeof(double));
+            eig_out->vec_im = (double *)calloc((size_t)ns * (size_t)nk, sizeof(double));
+            if (!eig_out->evals || !eig_out->vec_re || !eig_out->vec_im) {
+                aim_eto_eigenspace_free(eig_out);
+                rc = AIM_ERR_NOMEM;
+            } else {
+                memcpy(eig_out->evals, ev_h, (size_t)nk * sizeof(double));
+                rc = aim_dgemm(0, 0, ns, nk, nk, 1.0, X_re, C_re, 0.0, eig_out->vec_re);
+                if (rc == AIM_OK && !scalar) {
+                    rc = aim_dgemm(0, 0, ns, nk, nk, -1.0, X_im, C_im, 1.0, eig_out->vec_re);
+                    if (rc == AIM_OK) rc = aim_dgemm(0, 0, ns, nk, nk, 1.0, X_re, C_im, 0.0, eig_out->vec_im);
+                    if (rc == AIM_OK) rc = aim_dgemm(0, 0, ns, nk, nk, 1.0, X_im, C_re, 1.0, eig_out->vec_im);
+                }
+                if (rc != AIM_OK) aim_eto_eigenspace_free(eig_out);
             }
         }
     }
 
+    free(g_buf); free(gu_buf); free(gth_buf);
     free(sp0_re); free(sp0_im); free(sp1_re); free(sp1_im);
     free(w_pt); free(V_pt);
-    free(P_re); free(P_im); free(WP_re); free(WP_im); free(Vsp_re); free(Vsp_im);
+    free(Vsp_re); free(Vsp_im);
     free(W_re); free(W_im); free(S_re); free(S_im);
     free(Bsp_re); free(Bsp_im); free(ev_b); free(U_re); free(U_im);
     free(X_re); free(X_im); free(H_re); free(H_im); free(T_re); free(T_im); free(C_re); free(C_im); free(ev_h);
     return rc;
+}
+
+static int32_t aim_eto_solve_system(aim_eto_state_ctx *sc, int32_t Kramers_which)
+{
+    return aim_eto_solve_system_eig(sc, Kramers_which, NULL);
 }
 
 void aim_eto_dm_config_default(aim_eto_dm_config *cfg)
@@ -1046,14 +1206,15 @@ static int32_t aim_eto_setup_ctx(const aim_ctx *ctx, const aim_eto_dm_config *cf
     /* In t=zeta*(xi-1) the radial functions are exp(-t) times
      * polynomials up to degree n_xi-1. Panels near zero resolve the foci
      * and t=70 includes the outer lobes of the highest supported Laguerres. */
-    static const double t_edge[] = {0.0, 0.0001, 0.04, 0.5, 2.0, 6.0, 18.0, 40.0, 70.0};
-    double u_splits[7];
-    for (int s = 0; s < 7; ++s) {
+    const double qtol = (ctx && aim_ctx_param_is_set(ctx, aim_param_find("quad.tol"))) ? 0.0 : 1e-7;
+    static const double t_edge[6] = {0.0, 0.01, 0.3, 3.0, 15.0, 70.0};
+    double u_splits[4];
+    for (int s = 0; s < 4; ++s) {
         u_splits[s] = 2.0 * asinh(sqrt(0.5 * t_edge[s + 1] / sc->zeta));
     }
-    const double u_max = 2.0 * asinh(sqrt(0.5 * t_edge[8] / sc->zeta));
+    const double u_max = 2.0 * asinh(sqrt(0.5 * t_edge[5] / sc->zeta));
     aim_eto_u_probe_ctx u_pc = {sc->zeta, sc->n_xi};
-    const aim_quad_1d_opts u_opts = {1e-12, 1e-12, 128, 10, 1, 7, u_splits};
+    const aim_quad_1d_opts u_opts = {qtol, qtol, 7, 4, 0, 4, u_splits};
     int32_t qrc = aim_quad_build_rule_1d(
         ctx, 0.0, u_max, 1, aim_eto_u_probe, &u_pc, &u_opts,
         &sc->nu_q, &sc->u_q, &sc->w_u, NULL);
@@ -1066,10 +1227,9 @@ static int32_t aim_eto_setup_ctx(const aim_ctx *ctx, const aim_eto_dm_config *cf
 
     /* Adaptive quadrature in theta in [0, pi] resolving polar focus cones */
     const double th_splits[3] = {0.25, 0.5 * AIM_ETO_PI, AIM_ETO_PI - 0.25};
-    int32_t th_deg = 2 * sc->n_eta + 6;
-    const aim_quad_1d_opts th_opts = {1e-12, 1e-12, 64, 8, 0, 3, th_splits};
+    const aim_quad_1d_opts th_opts = {qtol, qtol, 6, 4, 0, 3, th_splits};
     qrc = aim_quad_build_rule_1d(
-        ctx, 0.0, AIM_ETO_PI, 1, aim_eto_th_probe, &th_deg, &th_opts,
+        ctx, 0.0, AIM_ETO_PI, 1, aim_eto_th_probe, &sc->n_eta, &th_opts,
         &sc->nt_q, &sc->th_q, &sc->w_th, NULL);
     if (qrc != AIM_OK || sc->nt_q <= 0) {
         free(sc->c_re); free(sc->c_im); free(sc->u_q); free(sc->w_u);
@@ -1130,18 +1290,6 @@ static double aim_eto_density_at(const aim_eto_state_ctx *sc, const double *c_re
         if (!sc->is_nr) j0 += cr[k]*cr[k] + ci[k]*ci[k];
     }
     return j0;
-}
-
-static void aim_eto_eval_axis_j0(const aim_eto_state_ctx *sc, const double *c_re,
-    const double *c_im, double z, double *j0_out, double *dj0_dz_out)
-{
-    *j0_out = aim_eto_density_at(sc, c_re, c_im, 0.0, 0.0, z);
-    if (dj0_dz_out) {
-        double h = 1e-5 * fmin(sc->a, 1.0);
-        double jp = aim_eto_density_at(sc, c_re, c_im, 0.0, 0.0, z+h);
-        double jm = aim_eto_density_at(sc, c_re, c_im, 0.0, 0.0, z-h);
-        *dj0_dz_out = (jp - jm) / (2.0*h);
-    }
 }
 
 typedef struct aim_eto_j2 {
@@ -1325,7 +1473,7 @@ static int32_t aim_eto_meridian_jet2(
     const aim_eto_state_ctx *sc, const double *c_re, const double *c_im,
     double u, double th, aim_eto_j2 *j0_out)
 {
-    if (!isfinite(u) || !isfinite(th) || !(u > 0.0) || !(th > 0.0 && th < AIM_ETO_PI)) {
+    if (!isfinite(u) || !isfinite(th) || !(u >= 0.0) || !(th >= 0.0 && th <= AIM_ETO_PI)) {
         return AIM_ERR_CONVERGE;
     }
     const double cu = cosh(u), su = sinh(u), ct = cos(th), st = sin(th);
@@ -1490,6 +1638,61 @@ static int32_t aim_eto_meridian_jet2(
     return AIM_OK;
 }
 
+static void aim_eto_axis_prolate_jet(
+    const aim_eto_state_ctx *sc,
+    const double *c_re,
+    const double *c_im,
+    double z,
+    double *f0_out,
+    double *fz_out,
+    double *fzz_out,
+    double *fxx_out)
+{
+    double u, th, scale, trig_ratio;
+    int between = fabs(z) < sc->a;
+    if (between) {
+        double eta = z / sc->a;
+        double st2 = 1.0 - eta * eta;
+        double st = (st2 > 1e-18) ? sqrt(st2) : 1e-9;
+        u = 0.0;
+        th = acos(fmax(-1.0, fmin(1.0, eta)));
+        scale = sc->a * st;
+        trig_ratio = eta / st;
+    } else {
+        double xi = fabs(z) / sc->a;
+        u = (xi > 1.0) ? acosh(xi) : 0.0;
+        double su = sinh(u);
+        th = (z >= 0.0) ? 0.0 : AIM_ETO_PI;
+        scale = sc->a * ((su > 1e-9) ? su : 1e-9);
+        trig_ratio = cosh(u) / ((su > 1e-9) ? su : 1e-9);
+    }
+    aim_eto_j2 j2;
+    if (aim_eto_meridian_jet2(sc, c_re, c_im, u, th, &j2) != AIM_OK) {
+        *f0_out = aim_eto_density_at(sc, c_re, c_im, 0.0, 0.0, z);
+        if (fz_out) *fz_out = 0.0;
+        if (fzz_out) *fzz_out = 0.0;
+        if (fxx_out) *fxx_out = 0.0;
+        return;
+    }
+    *f0_out = j2.v[0];
+    if (between) {
+        if (fz_out) *fz_out = -j2.v[2] / scale;
+        if (fzz_out) *fzz_out = (j2.v[5] - trig_ratio * j2.v[2]) / (scale * scale);
+        if (fxx_out) *fxx_out = (j2.v[3] + trig_ratio * j2.v[2]) / (scale * scale);
+    } else {
+        double sgn = (z >= 0.0) ? 1.0 : -1.0;
+        if (fz_out) *fz_out = sgn * j2.v[1] / scale;
+        if (fzz_out) *fzz_out = (j2.v[3] - trig_ratio * j2.v[1]) / (scale * scale);
+        if (fxx_out) *fxx_out = (j2.v[5] + trig_ratio * j2.v[1]) / (scale * scale);
+    }
+}
+
+static void aim_eto_eval_axis_j0(const aim_eto_state_ctx *sc, const double *c_re,
+    const double *c_im, double z, double *j0_out, double *dj0_dz_out)
+{
+    aim_eto_axis_prolate_jet(sc, c_re, c_im, z, j0_out, dj0_dz_out, NULL, NULL);
+}
+
 typedef struct aim_eto_sep_ode {
     const aim_eto_state_ctx *sc;
     const double            *c_re;
@@ -1539,25 +1742,683 @@ static double aim_eto_split_theta(double th, double boundary, double *weight)
     return (th < mid) ? th * scale : boundary + (th-mid)*scale;
 }
 
-static void aim_eto_add_spin_current(const aim_eto_state_ctx *sc, const double *ar,
-    const double *ai, double x, double y, double z, double u, double th, double phi,
-    double V, double j[3])
-{
-    double pr[2], pi[2], cr[2], ci[2];
-    aim_eto_eval_spinor_pt(sc, x, y, z, u, th, phi, ar, ai, V, pr, pi, cr, ci);
-    /* Half of the current of this spin branch: both branches enter with
-     * equal weights, for the Pauli or the full Dirac velocity operator. */
-    double fac = sqrt(sc->kin_scale) * (sc->is_nr ? 1.0 : sc->c_eff);
-    j[0] += fac * (pr[0]*cr[1] + pi[0]*ci[1] + pr[1]*cr[0] + pi[1]*ci[0]);
-    j[1] += fac * (pr[0]*ci[1] - pi[0]*cr[1] - pr[1]*ci[0] + pi[1]*cr[0]);
-    j[2] += fac * (pr[0]*cr[0] + pi[0]*ci[0] - pr[1]*cr[1] - pi[1]*ci[1]);
-}
-
 static double aim_eto_biot_savart(int dir, double x, double y, double z, const double j[3])
 {
     if (dir == 0) return y*j[2] - z*j[1];
     if (dir == 1) return z*j[0] - x*j[2];
     return x*j[1] - y*j[0];
+}
+
+typedef struct aim_eto_mode_work {
+    int32_t scalar;
+    int32_t spin_count;
+    int32_t nphi;
+    int32_t ns;
+    int32_t nsp;
+    int32_t nk;
+    int32_t tile_u;
+    size_t  pts_per_u;
+    size_t  max_tile_pts;
+    double *U_up_re, *U_up_im;
+    double *U_dn_re, *U_dn_im;
+    double *w_buf, *V_buf;
+    double *x_buf, *y_buf, *z_buf, *rA_buf, *rB_buf;
+    double *P_re, *P_im;
+    double *sp0_re, *sp0_im, *sp1_re, *sp1_im;
+    double *Phi_up_re, *Phi_up_im, *Phi_dn_re, *Phi_dn_im;
+    double *Sp0_re, *Sp0_im, *Sp1_re, *Sp1_im;
+    double *g_buf, *gu_buf, *gth_buf;
+} aim_eto_mode_work;
+
+static void aim_eto_mode_work_free(aim_eto_mode_work *w)
+{
+    if (!w) return;
+    free(w->U_up_re); free(w->U_up_im);
+    free(w->U_dn_re); free(w->U_dn_im);
+    free(w->w_buf); free(w->V_buf);
+    free(w->x_buf); free(w->y_buf); free(w->z_buf); free(w->rA_buf); free(w->rB_buf);
+    free(w->P_re); free(w->P_im);
+    free(w->sp0_re); free(w->sp0_im); free(w->sp1_re); free(w->sp1_im);
+    free(w->Phi_up_re); free(w->Phi_up_im); free(w->Phi_dn_re); free(w->Phi_dn_im);
+    free(w->Sp0_re); free(w->Sp0_im); free(w->Sp1_re); free(w->Sp1_im);
+    free(w->g_buf); free(w->gu_buf); free(w->gth_buf);
+    memset(w, 0, sizeof(*w));
+}
+
+static int32_t aim_eto_mode_work_init(
+    aim_eto_mode_work *w, const aim_eto_state_ctx *sc, const aim_eto_eigenspace *eig)
+{
+    memset(w, 0, sizeof(*w));
+    w->scalar = eig->scalar;
+    w->spin_count = eig->spin_count;
+    w->nphi = eig->nphi;
+    w->ns = eig->ns;
+    w->nsp = sc->nb_spatial;
+    w->nk = eig->nk;
+    w->pts_per_u = (size_t)sc->nt_q * (size_t)w->nphi;
+    w->tile_u = (w->pts_per_u > 0u && w->pts_per_u < 1024u)
+        ? (int32_t)(1024u / w->pts_per_u) : 1;
+    if (w->tile_u > sc->nu_q) w->tile_u = sc->nu_q;
+    w->max_tile_pts = (size_t)w->tile_u * w->pts_per_u;
+    size_t tp = w->max_tile_pts;
+    size_t nsp_nk = (size_t)w->nsp * (size_t)w->nk;
+    size_t n2d = (size_t)(sc->m_max + 1) * (size_t)(sc->n_xi * sc->n_eta);
+
+    w->U_up_re = (double *)calloc(nsp_nk, sizeof(double));
+    w->U_up_im = (double *)calloc(nsp_nk, sizeof(double));
+    w->U_dn_re = (double *)calloc(nsp_nk, sizeof(double));
+    w->U_dn_im = (double *)calloc(nsp_nk, sizeof(double));
+    w->w_buf = (double *)calloc(tp, sizeof(double));
+    w->V_buf = (double *)calloc(tp, sizeof(double));
+    w->x_buf = (double *)calloc(tp, sizeof(double));
+    w->y_buf = (double *)calloc(tp, sizeof(double));
+    w->z_buf = (double *)calloc(tp, sizeof(double));
+    w->rA_buf = (double *)calloc(tp, sizeof(double));
+    w->rB_buf = (double *)calloc(tp, sizeof(double));
+    w->P_re = (double *)calloc(tp * (size_t)w->nsp, sizeof(double));
+    w->P_im = (double *)calloc(tp * (size_t)w->nsp, sizeof(double));
+    w->sp0_re = (double *)calloc(tp * (size_t)w->ns, sizeof(double));
+    w->sp0_im = (double *)calloc(tp * (size_t)w->ns, sizeof(double));
+    w->sp1_re = (double *)calloc(tp * (size_t)w->ns, sizeof(double));
+    w->sp1_im = (double *)calloc(tp * (size_t)w->ns, sizeof(double));
+    w->Phi_up_re = (double *)calloc(tp * (size_t)w->nk, sizeof(double));
+    w->Phi_up_im = (double *)calloc(tp * (size_t)w->nk, sizeof(double));
+    w->Phi_dn_re = (double *)calloc(tp * (size_t)w->nk, sizeof(double));
+    w->Phi_dn_im = (double *)calloc(tp * (size_t)w->nk, sizeof(double));
+    w->Sp0_re = (double *)calloc(tp * (size_t)w->nk, sizeof(double));
+    w->Sp0_im = (double *)calloc(tp * (size_t)w->nk, sizeof(double));
+    w->Sp1_re = (double *)calloc(tp * (size_t)w->nk, sizeof(double));
+    w->Sp1_im = (double *)calloc(tp * (size_t)w->nk, sizeof(double));
+    w->g_buf = (double *)calloc(n2d, sizeof(double));
+    w->gu_buf = (double *)calloc(n2d, sizeof(double));
+    w->gth_buf = (double *)calloc(n2d, sizeof(double));
+    if (!w->U_up_re || !w->U_up_im || !w->U_dn_re || !w->U_dn_im ||
+        !w->w_buf || !w->V_buf || !w->x_buf || !w->y_buf || !w->z_buf || !w->rA_buf || !w->rB_buf ||
+        !w->P_re || !w->P_im || !w->sp0_re || !w->sp0_im || !w->sp1_re || !w->sp1_im ||
+        !w->Phi_up_re || !w->Phi_up_im || !w->Phi_dn_re || !w->Phi_dn_im ||
+        !w->Sp0_re || !w->Sp0_im || !w->Sp1_re || !w->Sp1_im ||
+        !w->g_buf || !w->gu_buf || !w->gth_buf) {
+        aim_eto_mode_work_free(w);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t j = 0; j < w->nsp; ++j) {
+        int32_t row_up = w->scalar ? j : (2 * j);
+        for (int32_t k = 0; k < w->nk; ++k) {
+            size_t dst = (size_t)j * (size_t)w->nk + (size_t)k;
+            size_t src_u = (size_t)row_up * (size_t)w->nk + (size_t)k;
+            w->U_up_re[dst] = eig->vec_re[src_u];
+            w->U_up_im[dst] = eig->vec_im[src_u];
+            if (!w->scalar) {
+                size_t src_d = (size_t)(2 * j + 1) * (size_t)w->nk + (size_t)k;
+                w->U_dn_re[dst] = eig->vec_re[src_d];
+                w->U_dn_im[dst] = eig->vec_im[src_d];
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_eto_mode_work_eval(
+    aim_eto_mode_work *w,
+    const aim_eto_state_ctx *sc,
+    const aim_eto_eigenspace *eig,
+    int32_t iu0,
+    int32_t iu1,
+    size_t *npt_out)
+{
+    double Bx = sc->cfg.b_field_au[0], By = sc->cfg.b_field_au[1], Bz = sc->cfg.b_field_au[2];
+    double rt_kin = sqrt(sc->kin_scale);
+    size_t npt_t = 0;
+    aim_eto_eval_u_tile(
+        sc, w->scalar, w->spin_count, w->nphi, Bx, By, Bz, rt_kin, iu0, iu1,
+        w->g_buf, w->gu_buf, w->gth_buf,
+        w->w_buf, w->V_buf, w->P_re, w->P_im,
+        w->sp0_re, w->sp0_im, w->sp1_re, w->sp1_im, &npt_t);
+    size_t pt = 0;
+    for (int32_t iu = iu0; iu < iu1; ++iu) {
+        double u = sc->u_q[iu], cu = cosh(u), su = sinh(u);
+        for (int32_t it = 0; it < sc->nt_q; ++it) {
+            double th = sc->th_q[it], ct = cos(th), st = sin(th);
+            double rA = sc->a * (cu + ct), rB = sc->a * (cu - ct);
+            double r_cyl = sc->a * su * st, z = sc->a * cu * ct;
+            for (int32_t ip = 0; ip < w->nphi; ++ip, ++pt) {
+                double phi = sc->phi_q[ip];
+                w->x_buf[pt] = r_cyl * cos(phi);
+                w->y_buf[pt] = r_cyl * sin(phi);
+                w->z_buf[pt] = z;
+                w->rA_buf[pt] = rA;
+                w->rB_buf[pt] = rB;
+            }
+        }
+    }
+    int32_t np = (int32_t)npt_t;
+    int32_t rc = aim_dgemm(0, 0, np, w->nk, w->nsp, 1.0, w->P_re, w->U_up_re, 0.0, w->Phi_up_re);
+    if (rc == AIM_OK && !w->scalar) {
+        rc = aim_dgemm(0, 0, np, w->nk, w->nsp, -1.0, w->P_im, w->U_up_im, 1.0, w->Phi_up_re);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, np, w->nk, w->nsp, 1.0, w->P_re, w->U_up_im, 0.0, w->Phi_up_im);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, np, w->nk, w->nsp, 1.0, w->P_im, w->U_up_re, 1.0, w->Phi_up_im);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, np, w->nk, w->nsp, 1.0, w->P_re, w->U_dn_re, 0.0, w->Phi_dn_re);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, np, w->nk, w->nsp, -1.0, w->P_im, w->U_dn_im, 1.0, w->Phi_dn_re);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, np, w->nk, w->nsp, 1.0, w->P_re, w->U_dn_im, 0.0, w->Phi_dn_im);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, np, w->nk, w->nsp, 1.0, w->P_im, w->U_dn_re, 1.0, w->Phi_dn_im);
+    }
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, np, w->nk, w->ns, 1.0, w->sp0_re, eig->vec_re, 0.0, w->Sp0_re);
+    if (rc == AIM_OK && !w->scalar) rc = aim_dgemm(0, 0, np, w->nk, w->ns, -1.0, w->sp0_im, eig->vec_im, 1.0, w->Sp0_re);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, np, w->nk, w->ns, 1.0, w->sp0_im, eig->vec_re, 0.0, w->Sp0_im);
+    if (rc == AIM_OK && !w->scalar) rc = aim_dgemm(0, 0, np, w->nk, w->ns, 1.0, w->sp0_re, eig->vec_im, 1.0, w->Sp0_im);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, np, w->nk, w->ns, 1.0, w->sp1_re, eig->vec_re, 0.0, w->Sp1_re);
+    if (rc == AIM_OK && !w->scalar) rc = aim_dgemm(0, 0, np, w->nk, w->ns, -1.0, w->sp1_im, eig->vec_im, 1.0, w->Sp1_re);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, np, w->nk, w->ns, 1.0, w->sp1_im, eig->vec_re, 0.0, w->Sp1_im);
+    if (rc == AIM_OK && !w->scalar) rc = aim_dgemm(0, 0, np, w->nk, w->ns, 1.0, w->sp1_re, eig->vec_im, 1.0, w->Sp1_im);
+    *npt_out = npt_t;
+    return rc;
+}
+
+static int32_t aim_eto_nmr_analytic(
+    aim_ctx *ctx,
+    const aim_eto_dm_config *cfg,
+    const double *boundary,
+    int tail_start,
+    int basins,
+    int reflection,
+    aim_eto_dm_result *out)
+{
+    aim_eto_dm_config c0 = *cfg;
+    memset(c0.b_field_au, 0, sizeof(c0.b_field_au));
+    c0.m_max = (cfg->m_max > 1) ? cfg->m_max : 1;
+
+    aim_eto_state_ctx s0;
+    int32_t rc = aim_eto_setup_ctx(ctx, &c0, &s0);
+    if (rc != AIM_OK) return rc;
+
+    aim_eto_eigenspace eig0;
+    memset(&eig0, 0, sizeof(eig0));
+    rc = aim_eto_solve_system_eig(&s0, 0, &eig0);
+    if (rc != AIM_OK) {
+        aim_eto_free_ctx(&s0);
+        return rc;
+    }
+    if (eig0.nk < 2 || eig0.scalar) {
+        aim_eto_eigenspace_free(&eig0);
+        aim_eto_free_ctx(&s0);
+        return AIM_ERR_CONVERGE;
+    }
+    s0.E_elec = eig0.E0;
+
+    aim_eto_mode_work wk;
+    rc = aim_eto_mode_work_init(&wk, &s0, &eig0);
+    if (rc != AIM_OK) {
+        aim_eto_eigenspace_free(&eig0);
+        aim_eto_free_ctx(&s0);
+        return rc;
+    }
+
+    int32_t nk = eig0.nk, ns = eig0.ns;
+    int cyl_sym = (fabs(cfg->e_field_au[0]) < 1e-13 && fabs(cfg->e_field_au[1]) < 1e-13 &&
+                   fabs(cfg->b_field_au[0]) < 1e-13 && fabs(cfg->b_field_au[1]) < 1e-13);
+
+    double *K1_re = (double *)calloc((size_t)nk * 2u, sizeof(double));
+    double *K1_im = (double *)calloc((size_t)nk * 2u, sizeof(double));
+    double *H1_re = (double *)calloc(3u * (size_t)nk * 2u, sizeof(double));
+    double *H1_im = (double *)calloc(3u * (size_t)nk * 2u, sizeof(double));
+    double *Q0_re = (double *)calloc(wk.max_tile_pts * 2u, sizeof(double));
+    double *Q0_im = (double *)calloc(wk.max_tile_pts * 2u, sizeof(double));
+    double *Q1_re = (double *)calloc(wk.max_tile_pts * 2u, sizeof(double));
+    double *Q1_im = (double *)calloc(wk.max_tile_pts * 2u, sizeof(double));
+    double *R0_re = (double *)calloc(wk.max_tile_pts * 2u, sizeof(double));
+    double *R0_im = (double *)calloc(wk.max_tile_pts * 2u, sizeof(double));
+    double *R1_re = (double *)calloc(wk.max_tile_pts * 2u, sizeof(double));
+    double *R1_im = (double *)calloc(wk.max_tile_pts * 2u, sizeof(double));
+    double *v_raw_re = (double *)calloc(2u * (size_t)ns, sizeof(double));
+    double *v_raw_im = (double *)calloc(2u * (size_t)ns, sizeof(double));
+    double *p1_raw_re = (double *)calloc(2u * (size_t)ns, sizeof(double));
+    double *p1_raw_im = (double *)calloc(2u * (size_t)ns, sizeof(double));
+    if (!K1_re || !K1_im || !H1_re || !H1_im || !Q0_re || !Q0_im || !Q1_re || !Q1_im ||
+        !R0_re || !R0_im || !R1_re || !R1_im || !v_raw_re || !v_raw_im || !p1_raw_re || !p1_raw_im) {
+        free(K1_re); free(K1_im); free(H1_re); free(H1_im);
+        free(Q0_re); free(Q0_im); free(Q1_re); free(Q1_im);
+        free(R0_re); free(R0_im); free(R1_re); free(R1_im);
+        free(v_raw_re); free(v_raw_im); free(p1_raw_re); free(p1_raw_im);
+        aim_eto_mode_work_free(&wk);
+        aim_eto_eigenspace_free(&eig0);
+        aim_eto_free_ctx(&s0);
+        return AIM_ERR_NOMEM;
+    }
+
+    double K2_sub_re[2][2] = {{0}}, K2_sub_im[2][2] = {{0}};
+    double M11_sub_re[3][2][2] = {{{0}}}, M11_sub_im[3][2][2] = {{{0}}};
+    double H2_sub_re[3][2][2] = {{{0}}}, H2_sub_im[3][2][2] = {{{0}}};
+    const double rt_kin = sqrt(s0.kin_scale);
+
+    for (int32_t iu0 = 0; iu0 < s0.nu_q && rc == AIM_OK; iu0 += wk.tile_u) {
+        int32_t iu1 = (iu0 + wk.tile_u < s0.nu_q) ? (iu0 + wk.tile_u) : s0.nu_q;
+        size_t npt_t = 0;
+        rc = aim_eto_mode_work_eval(&wk, &s0, &eig0, iu0, iu1, &npt_t);
+        if (rc != AIM_OK) break;
+        int32_t np_t = (int32_t)npt_t;
+
+        for (size_t p = 0; p < npt_t; ++p) {
+            double w = wk.w_buf[p], V = wk.V_buf[p];
+            double gap = eig0.E0 + 2.0 * s0.c_eff * s0.c_eff - V;
+            if (!s0.is_nr && (!(gap > 0.0) || !isfinite(gap))) { rc = AIM_ERR_RANGE; break; }
+            double b0 = s0.is_nr ? 0.0 : (1.0 / gap);
+            double w2 = s0.is_nr ? 0.0 : (s0.c_eff * s0.c_eff * b0 * b0);
+            double w3 = w2 * b0;
+            for (int a = 0; a < 2; ++a) {
+                double s0a_r = wk.Sp0_re[p * (size_t)nk + (size_t)a];
+                double s0a_i = wk.Sp0_im[p * (size_t)nk + (size_t)a];
+                double s1a_r = wk.Sp1_re[p * (size_t)nk + (size_t)a];
+                double s1a_i = wk.Sp1_im[p * (size_t)nk + (size_t)a];
+                Q0_re[p * 2u + (size_t)a] = w * w2 * s0a_r;
+                Q0_im[p * 2u + (size_t)a] = w * w2 * s0a_i;
+                Q1_re[p * 2u + (size_t)a] = w * w2 * s1a_r;
+                Q1_im[p * 2u + (size_t)a] = w * w2 * s1a_i;
+                for (int b = 0; b < 2; ++b) {
+                    double s0b_r = wk.Sp0_re[p * (size_t)nk + (size_t)b];
+                    double s0b_i = wk.Sp0_im[p * (size_t)nk + (size_t)b];
+                    double s1b_r = wk.Sp1_re[p * (size_t)nk + (size_t)b];
+                    double s1b_i = wk.Sp1_im[p * (size_t)nk + (size_t)b];
+                    double pr_ab = (s0a_r * s0b_r + s0a_i * s0b_i) + (s1a_r * s1b_r + s1a_i * s1b_i);
+                    double pi_ab = (s0a_r * s0b_i - s0a_i * s0b_r) + (s1a_r * s1b_i - s1a_i * s1b_r);
+                    K2_sub_re[a][b] += w * w3 * pr_ab;
+                    K2_sub_im[a][b] += w * w3 * pi_ab;
+                }
+            }
+        }
+        if (rc != AIM_OK) break;
+
+        if (!s0.is_nr) {
+            rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Sp0_re, Q0_re, 1.0, K1_re);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Sp0_im, Q0_im, 1.0, K1_re);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Sp0_re, Q0_im, 1.0, K1_im);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, -1.0, wk.Sp0_im, Q0_re, 1.0, K1_im);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Sp1_re, Q1_re, 1.0, K1_re);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Sp1_im, Q1_im, 1.0, K1_re);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Sp1_re, Q1_im, 1.0, K1_im);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, -1.0, wk.Sp1_im, Q1_re, 1.0, K1_im);
+            if (rc != AIM_OK) break;
+        }
+
+        for (int dir = 0; dir < 3 && rc == AIM_OK; ++dir) {
+            if (cyl_sym && dir == 1) continue;
+            double *H1r = H1_re + (size_t)dir * (size_t)nk * 2u;
+            double *H1i = H1_im + (size_t)dir * (size_t)nk * 2u;
+            for (size_t p = 0; p < npt_t; ++p) {
+                double w = wk.w_buf[p], V = wk.V_buf[p];
+                double w1 = s0.is_nr ? 0.5 : (s0.c_eff * s0.c_eff / (eig0.E0 + 2.0 * s0.c_eff * s0.c_eff - V));
+                double w2 = s0.is_nr ? 0.0 : (w1 / (eig0.E0 + 2.0 * s0.c_eff * s0.c_eff - V));
+                double x = wk.x_buf[p], y = wk.y_buf[p], z = wk.z_buf[p];
+                double Ax = (dir == 1) ? (0.5 * rt_kin * z) : ((dir == 2) ? (-0.5 * rt_kin * y) : 0.0);
+                double Ay = (dir == 0) ? (-0.5 * rt_kin * z) : ((dir == 2) ? (0.5 * rt_kin * x) : 0.0);
+                double Az = (dir == 0) ? (0.5 * rt_kin * y) : ((dir == 1) ? (-0.5 * rt_kin * x) : 0.0);
+
+                double s1v_r[2][2], s1v_i[2][2];
+                for (int a = 0; a < 2; ++a) {
+                    size_t pa = p * (size_t)nk + (size_t)a;
+                    double ur = wk.Phi_up_re[pa], ui = wk.Phi_up_im[pa];
+                    double dr = wk.Phi_dn_re[pa], di = wk.Phi_dn_im[pa];
+                    double sp0r = wk.Sp0_re[pa], sp0i = wk.Sp0_im[pa];
+                    double sp1r = wk.Sp1_re[pa], sp1i = wk.Sp1_im[pa];
+
+                    /* S1 * phi_a: spin0 = Az*up + (Ax-iAy)*dn; spin1 = (Ax+iAy)*up - Az*dn */
+                    s1v_r[a][0] = Az * ur + Ax * dr + Ay * di;
+                    s1v_i[a][0] = Az * ui + Ax * di - Ay * dr;
+                    s1v_r[a][1] = Ax * ur - Ay * ui - Az * dr;
+                    s1v_i[a][1] = Ax * ui + Ay * ur - Az * di;
+
+                    /* S1 * S0_a for <S1 u_k | S0 u_a> = <u_k | S1 S0 u_a> */
+                    double sa0r = Az * sp0r + Ax * sp1r + Ay * sp1i;
+                    double sa0i = Az * sp0i + Ax * sp1i - Ay * sp1r;
+                    double sa1r = Ax * sp0r - Ay * sp0i - Az * sp1r;
+                    double sa1i = Ax * sp0i + Ay * sp0r - Az * sp1i;
+
+                    size_t qpa = p * 2u + (size_t)a;
+                    Q0_re[qpa] = w * w1 * s1v_r[a][0];
+                    Q0_im[qpa] = w * w1 * s1v_i[a][0];
+                    Q1_re[qpa] = w * w1 * s1v_r[a][1];
+                    Q1_im[qpa] = w * w1 * s1v_i[a][1];
+                    R0_re[qpa] = w * w1 * sa0r;
+                    R0_im[qpa] = w * w1 * sa0i;
+                    R1_re[qpa] = w * w1 * sa1r;
+                    R1_im[qpa] = w * w1 * sa1i;
+                }
+                for (int a = 0; a < 2; ++a) {
+                    size_t pa = p * (size_t)nk + (size_t)a;
+                    double s0a_r = wk.Sp0_re[pa], s0a_i = wk.Sp0_im[pa];
+                    double s1a_r = wk.Sp1_re[pa], s1a_i = wk.Sp1_im[pa];
+                    for (int b = 0; b < 2; ++b) {
+                        size_t pb = p * (size_t)nk + (size_t)b;
+                        double s0b_r = wk.Sp0_re[pb], s0b_i = wk.Sp0_im[pb];
+                        double s1b_r = wk.Sp1_re[pb], s1b_i = wk.Sp1_im[pb];
+                        double h2r = (s1v_r[a][0] * s1v_r[b][0] + s1v_i[a][0] * s1v_i[b][0]) +
+                                     (s1v_r[a][1] * s1v_r[b][1] + s1v_i[a][1] * s1v_i[b][1]);
+                        double h2i = (s1v_r[a][0] * s1v_i[b][0] - s1v_i[a][0] * s1v_r[b][0]) +
+                                     (s1v_r[a][1] * s1v_i[b][1] - s1v_i[a][1] * s1v_r[b][1]);
+                        H2_sub_re[dir][a][b] += w * w1 * h2r;
+                        H2_sub_im[dir][a][b] += w * w1 * h2i;
+
+                        double m1r = (s0a_r * s1v_r[b][0] + s0a_i * s1v_i[b][0]) +
+                                     (s0a_r * s1v_i[b][0] * 0.0) +
+                                     (s1a_r * s1v_r[b][1] + s1a_i * s1v_i[b][1]) +
+                                     (s1v_r[a][0] * s0b_r + s1v_i[a][0] * s0b_i) +
+                                     (s1v_r[a][1] * s1b_r + s1v_i[a][1] * s1b_i);
+                        double m1i = (s0a_r * s1v_i[b][0] - s0a_i * s1v_r[b][0]) +
+                                     (s1a_r * s1v_i[b][1] - s1a_i * s1v_r[b][1]) +
+                                     (s1v_r[a][0] * s0b_i - s1v_i[a][0] * s0b_r) +
+                                     (s1v_r[a][1] * s1b_i - s1v_i[a][1] * s1b_r);
+                        M11_sub_re[dir][a][b] += w * w2 * m1r;
+                        M11_sub_im[dir][a][b] += w * w2 * m1i;
+                    }
+                }
+            }
+            rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Sp0_re, Q0_re, 1.0, H1r);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Sp0_im, Q0_im, 1.0, H1r);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Sp0_re, Q0_im, 1.0, H1i);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, -1.0, wk.Sp0_im, Q0_re, 1.0, H1i);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Sp1_re, Q1_re, 1.0, H1r);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Sp1_im, Q1_im, 1.0, H1r);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Sp1_re, Q1_im, 1.0, H1i);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, -1.0, wk.Sp1_im, Q1_re, 1.0, H1i);
+
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Phi_up_re, R0_re, 1.0, H1r);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Phi_up_im, R0_im, 1.0, H1r);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Phi_up_re, R0_im, 1.0, H1i);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, -1.0, wk.Phi_up_im, R0_re, 1.0, H1i);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Phi_dn_re, R1_re, 1.0, H1r);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Phi_dn_im, R1_im, 1.0, H1r);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, 1.0, wk.Phi_dn_re, R1_im, 1.0, H1i);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, 2, np_t, -1.0, wk.Phi_dn_im, R1_re, 1.0, H1i);
+        }
+    }
+
+    double magnetic_c = s0.is_nr ? AIM_ETO_C_AU : s0.c_eff;
+    const double ppm_scale = 1e6 / (magnetic_c * magnetic_c);
+    const double bs_fac = rt_kin * (s0.is_nr ? 1.0 : s0.c_eff);
+    double sigA_inA = 0.0, sigA_inB = 0.0, sigB_inA = 0.0, sigB_inB = 0.0;
+    double sigA = 0.0, sigB = 0.0, shiftA = 0.0, shiftB = 0.0, chi_tot = 0.0;
+
+    for (int dir = 0; dir < 3 && rc == AIM_OK; ++dir) {
+        if (cyl_sym && dir == 1) continue;
+        double dir_w = (cyl_sym && dir == 0) ? 2.0 : 1.0;
+        const double *H1r = H1_re + (size_t)dir * (size_t)nk * 2u;
+        const double *H1i = H1_im + (size_t)dir * (size_t)nk * 2u;
+
+        double G2r[4], G2i[4], G_ev[2], GU_r[4], GU_i[4];
+        for (int a = 0; a < 2; ++a) {
+            for (int b = 0; b < 2; ++b) {
+                G2r[2 * a + b] = (a == b ? 1.0 : 0.0) + K1_re[(size_t)a * 2u + (size_t)b];
+                G2i[2 * a + b] = (a == b) ? 0.0 : K1_im[(size_t)a * 2u + (size_t)b];
+            }
+        }
+        rc = aim_hermitian_eig(2, G2r, G2i, G_ev, GU_r, GU_i);
+        if (rc != AIM_OK || !(G_ev[0] > 0.0)) { rc = (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc; break; }
+
+        double Gih_r[4] = {0}, Gih_i[4] = {0};
+        for (int a = 0; a < 2; ++a) {
+            for (int b = 0; b < 2; ++b) {
+                for (int k = 0; k < 2; ++k) {
+                    double iv = 1.0 / sqrt(G_ev[k]);
+                    double ar = GU_r[2 * a + k], ai = GU_i[2 * a + k];
+                    double br = GU_r[2 * b + k], bi = -GU_i[2 * b + k];
+                    Gih_r[2 * a + b] += iv * (ar * br - ai * bi);
+                    Gih_i[2 * a + b] += iv * (ar * bi + ai * br);
+                }
+            }
+        }
+
+        double H2r[4], H2i[4], Mtmp_r[4], Mtmp_i[4], Morth_r[4], Morth_i[4], E1[2], Y_r[4], Y_i[4];
+        for (int a = 0; a < 2; ++a) {
+            for (int b = 0; b < 2; ++b) {
+                H2r[2 * a + b] = H1r[(size_t)a * 2u + (size_t)b];
+                H2i[2 * a + b] = (a == b) ? 0.0 : H1i[(size_t)a * 2u + (size_t)b];
+            }
+        }
+        for (int a = 0; a < 2; ++a) {
+            for (int b = 0; b < 2; ++b) {
+                double sr = 0.0, si = 0.0;
+                for (int k = 0; k < 2; ++k) {
+                    sr += H2r[2 * a + k] * Gih_r[2 * k + b] - H2i[2 * a + k] * Gih_i[2 * k + b];
+                    si += H2r[2 * a + k] * Gih_i[2 * k + b] + H2i[2 * a + k] * Gih_r[2 * k + b];
+                }
+                Mtmp_r[2 * a + b] = sr;
+                Mtmp_i[2 * a + b] = si;
+            }
+        }
+        for (int a = 0; a < 2; ++a) {
+            for (int b = 0; b < 2; ++b) {
+                double sr = 0.0, si = 0.0;
+                for (int k = 0; k < 2; ++k) {
+                    sr += Gih_r[2 * k + a] * Mtmp_r[2 * k + b] + Gih_i[2 * k + a] * Mtmp_i[2 * k + b];
+                    si += Gih_r[2 * k + a] * Mtmp_i[2 * k + b] - Gih_i[2 * k + a] * Mtmp_r[2 * k + b];
+                }
+                Morth_r[2 * a + b] = sr;
+                Morth_i[2 * a + b] = si;
+            }
+        }
+        Morth_i[0] = Morth_i[3] = 0.0;
+        double avg_i12 = 0.5 * (Morth_i[1] - Morth_i[2]);
+        Morth_i[1] = avg_i12; Morth_i[2] = -avg_i12;
+        double avg_r12 = 0.5 * (Morth_r[1] + Morth_r[2]);
+        Morth_r[1] = Morth_r[2] = avg_r12;
+        rc = aim_hermitian_eig(2, Morth_r, Morth_i, E1, Y_r, Y_i);
+        if (rc != AIM_OK) break;
+
+        double Crot_r[2][2], Crot_i[2][2];
+        for (int a = 0; a < 2; ++a) {
+            double nr2 = 0.0;
+            for (int g = 0; g < 2; ++g) {
+                double cr = 0.0, ci = 0.0;
+                for (int k = 0; k < 2; ++k) {
+                    cr += Gih_r[2 * g + k] * Y_r[2 * k + a] - Gih_i[2 * g + k] * Y_i[2 * k + a];
+                    ci += Gih_r[2 * g + k] * Y_i[2 * k + a] + Gih_i[2 * g + k] * Y_r[2 * k + a];
+                }
+                Crot_r[g][a] = cr;
+                Crot_i[g][a] = ci;
+                nr2 += cr * cr + ci * ci;
+            }
+            double inv_n = (nr2 > 0.0) ? (1.0 / sqrt(nr2)) : 1.0;
+            for (int g = 0; g < 2; ++g) {
+                Crot_r[g][a] *= inv_n;
+                Crot_i[g][a] *= inv_n;
+            }
+        }
+
+        double N0[2], N1[2];
+        memset(v_raw_re, 0, 2u * (size_t)ns * sizeof(double));
+        memset(v_raw_im, 0, 2u * (size_t)ns * sizeof(double));
+        memset(p1_raw_re, 0, 2u * (size_t)ns * sizeof(double));
+        memset(p1_raw_im, 0, 2u * (size_t)ns * sizeof(double));
+
+        for (int a = 0; a < 2; ++a) {
+            for (int32_t i = 0; i < ns; ++i) {
+                double vr = 0.0, vi = 0.0;
+                for (int g = 0; g < 2; ++g) {
+                    double ur = eig0.vec_re[(size_t)i * (size_t)nk + (size_t)g];
+                    double ui = eig0.vec_im[(size_t)i * (size_t)nk + (size_t)g];
+                    vr += ur * Crot_r[g][a] - ui * Crot_i[g][a];
+                    vi += ur * Crot_i[g][a] + ui * Crot_r[g][a];
+                }
+                v_raw_re[(size_t)a * (size_t)ns + (size_t)i] = vr;
+                v_raw_im[(size_t)a * (size_t)ns + (size_t)i] = vi;
+            }
+
+            double h2_aa = 0.0, m11_aa = 0.0, k2_aa = 0.0, s0_aa = 0.0;
+            for (int g = 0; g < 2; ++g) {
+                for (int d = 0; d < 2; ++d) {
+                    double c_gr = Crot_r[g][a], c_gi = Crot_i[g][a];
+                    double c_dr = Crot_r[d][a], c_di = Crot_i[d][a];
+                    double w_re = c_gr * c_dr + c_gi * c_di;
+                    double w_im = c_gr * c_di - c_gi * c_dr;
+                    h2_aa += H2_sub_re[dir][g][d] * w_re - H2_sub_im[dir][g][d] * w_im;
+                    m11_aa += M11_sub_re[dir][g][d] * w_re - M11_sub_im[dir][g][d] * w_im;
+                    k2_aa += K2_sub_re[g][d] * w_re - K2_sub_im[g][d] * w_im;
+                    s0_aa += K1_re[(size_t)g * 2u + (size_t)d] * w_re - K1_im[(size_t)g * 2u + (size_t)d] * w_im;
+                }
+            }
+
+            double sum_sos = 0.0, s1_mode = 0.0;
+            for (int32_t k = 2; k < nk; ++k) {
+                double dE = eig0.evals[k] - eig0.E0;
+                if (!(dE > 1e-10)) continue;
+                double H1ka_r = 0.0, H1ka_i = 0.0, K1ka_r = 0.0, K1ka_i = 0.0;
+                for (int g = 0; g < 2; ++g) {
+                    size_t idx = (size_t)k * 2u + (size_t)g;
+                    H1ka_r += H1r[idx] * Crot_r[g][a] - H1i[idx] * Crot_i[g][a];
+                    H1ka_i += H1r[idx] * Crot_i[g][a] + H1i[idx] * Crot_r[g][a];
+                    K1ka_r += K1_re[idx] * Crot_r[g][a] - K1_im[idx] * Crot_i[g][a];
+                    K1ka_i += K1_re[idx] * Crot_i[g][a] + K1_im[idx] * Crot_r[g][a];
+                }
+                double W1r = H1ka_r - E1[a] * K1ka_r;
+                double W1i = H1ka_i - E1[a] * K1ka_i;
+                double c1r = -W1r / dE, c1i = -W1i / dE;
+                sum_sos += W1r * c1r + W1i * c1i;
+                s1_mode += 2.0 * (K1ka_r * c1r + K1ka_i * c1i);
+                for (int32_t i = 0; i < ns; ++i) {
+                    double ur = eig0.vec_re[(size_t)i * (size_t)nk + (size_t)k];
+                    double ui = eig0.vec_im[(size_t)i * (size_t)nk + (size_t)k];
+                    p1_raw_re[(size_t)a * (size_t)ns + (size_t)i] += ur * c1r - ui * c1i;
+                    p1_raw_im[(size_t)a * (size_t)ns + (size_t)i] += ur * c1i + ui * c1r;
+                }
+            }
+            double E2_a = (h2_aa - E1[a] * m11_aa + E1[a] * E1[a] * k2_aa + sum_sos) / (1.0 + s0_aa);
+            double S1_a = s0.is_nr ? 0.0 : (s1_mode + m11_aa - 2.0 * E1[a] * k2_aa);
+            chi_tot += -dir_w * E2_a / 3.0;
+            N0[a] = s0.is_nr ? 1.0 : (1.0 / sqrt(1.0 + s0_aa));
+            N1[a] = -0.5 * N0[a] * N0[a] * N0[a] * S1_a;
+        }
+
+        const double shift[3] = {7.0, -5.0, 10.0};
+        for (int32_t iu = 0; iu < s0.nu_q; ++iu) {
+            double u = s0.u_q[iu], cu = cosh(u), su = sinh(u);
+            for (int32_t it = 0; it < s0.nt_q; ++it) {
+                double wth = s0.w_th[it], th = s0.th_q[it];
+                if (basins && iu < tail_start && !reflection) th = aim_eto_split_theta(th, boundary[iu], &wth);
+                double ct = cos(th), st = sin(th);
+                double dV_2d = (s0.a * s0.a * s0.a) * (cu * cu - ct * ct) * su * st * s0.w_u[iu] * wth;
+                double rA = s0.a * (cu + ct), rB = s0.a * (cu - ct);
+                double r_cyl = s0.a * su * st, z = s0.a * cu * ct;
+                for (int32_t ip = 0; ip < s0.nphi_q; ++ip) {
+                    double phi = s0.phi_q[ip];
+                    double x = r_cyl * cos(phi), y = r_cyl * sin(phi);
+                    double w = dV_2d * s0.w_phi[ip];
+                    double V = aim_eto_eval_nuc_pot(&s0, x, y, z, rA, rB);
+                    double Ax = (dir == 1) ? (0.5 * rt_kin * z) : ((dir == 2) ? (-0.5 * rt_kin * y) : 0.0);
+                    double Ay = (dir == 0) ? (-0.5 * rt_kin * z) : ((dir == 2) ? (0.5 * rt_kin * x) : 0.0);
+                    double Az = (dir == 0) ? (0.5 * rt_kin * y) : ((dir == 1) ? (-0.5 * rt_kin * x) : 0.0);
+
+                    double L0r[2][2], L0i[2][2], S0r[2][2], S0i[2][2];
+                    double L1r[2][2], L1i[2][2], S1r[2][2], S1i[2][2];
+                    double b0 = s0.is_nr ? 0.0 : (1.0 / (eig0.E0 + 2.0 * s0.c_eff * s0.c_eff - V));
+                    double ws = s0.is_nr ? 0.5 : (s0.c_eff * b0);
+                    for (int a = 0; a < 2; ++a) {
+                        double pr0[2], pi0[2], cr0[2], ci0[2];
+                        double pr1[2], pi1[2], cr1[2], ci1[2];
+                        aim_eto_eval_spinor_pt(&s0, x, y, z, u, th, phi,
+                            v_raw_re + (size_t)a * (size_t)ns, v_raw_im + (size_t)a * (size_t)ns, V,
+                            pr0, pi0, cr0, ci0);
+                        aim_eto_eval_spinor_pt(&s0, x, y, z, u, th, phi,
+                            p1_raw_re + (size_t)a * (size_t)ns, p1_raw_im + (size_t)a * (size_t)ns, V,
+                            pr1, pi1, cr1, ci1);
+
+                        /* Add w_s * (sigma.A1) phi0 - E1_a * b0 * chi0 */
+                        double sa0r = Az * pr0[0] + Ax * pr0[1] + Ay * pi0[1];
+                        double sa0i = Az * pi0[0] + Ax * pi0[1] - Ay * pr0[1];
+                        double sa1r = Ax * pr0[0] - Ay * pi0[0] - Az * pr0[1];
+                        double sa1i = Ax * pi0[0] + Ay * pr0[0] - Az * pi0[1];
+                        cr1[0] += ws * sa0r - (s0.is_nr ? 0.0 : E1[a] * b0 * cr0[0]);
+                        ci1[0] += ws * sa0i - (s0.is_nr ? 0.0 : E1[a] * b0 * ci0[0]);
+                        cr1[1] += ws * sa1r - (s0.is_nr ? 0.0 : E1[a] * b0 * cr0[1]);
+                        ci1[1] += ws * sa1i - (s0.is_nr ? 0.0 : E1[a] * b0 * ci0[1]);
+
+                        for (int sp = 0; sp < 2; ++sp) {
+                            L0r[a][sp] = N0[a] * pr0[sp];
+                            L0i[a][sp] = N0[a] * pi0[sp];
+                            S0r[a][sp] = N0[a] * cr0[sp];
+                            S0i[a][sp] = N0[a] * ci0[sp];
+                            L1r[a][sp] = N0[a] * pr1[sp] + N1[a] * pr0[sp];
+                            L1i[a][sp] = N0[a] * pi1[sp] + N1[a] * pi0[sp];
+                            S1r[a][sp] = N0[a] * cr1[sp] + N1[a] * cr0[sp];
+                            S1i[a][sp] = N0[a] * ci1[sp] + N1[a] * ci0[sp];
+                        }
+                    }
+
+                    double j[2][3] = {{0.0}};
+                    for (int gauge = 0; gauge <= 1; ++gauge) {
+                        double Gx = cfg->gauge_origin_bohr[0] + gauge * shift[0];
+                        double Gy = cfg->gauge_origin_bohr[1] + gauge * shift[1];
+                        double Gz = cfg->gauge_origin_bohr[2] + gauge * shift[2];
+                        double th1 = 0.5 * ((dir == 0) ? (Gy * z - Gz * y)
+                                          : ((dir == 1) ? (Gz * x - Gx * z) : (Gx * y - Gy * x)));
+                        for (int a = 0; a < 2; ++a) {
+                            double alr[2], ali[2], asr[2], asi[2];
+                            for (int sp = 0; sp < 2; ++sp) {
+                                alr[sp] = L1r[a][sp] - th1 * L0i[a][sp];
+                                ali[sp] = L1i[a][sp] + th1 * L0r[a][sp];
+                                asr[sp] = S1r[a][sp] - th1 * S0i[a][sp];
+                                asi[sp] = S1i[a][sp] + th1 * S0r[a][sp];
+                            }
+                            j[gauge][0] += bs_fac * (alr[0]*S0r[a][1] + ali[0]*S0i[a][1] + alr[1]*S0r[a][0] + ali[1]*S0i[a][0]
+                                                   + L0r[a][0]*asr[1] + L0i[a][0]*asi[1] + L0r[a][1]*asr[0] + L0i[a][1]*asi[0]);
+                            j[gauge][1] += bs_fac * (alr[0]*S0i[a][1] - ali[0]*S0r[a][1] - alr[1]*S0i[a][0] + ali[1]*S0r[a][0]
+                                                   + L0r[a][0]*asi[1] - L0i[a][0]*asr[1] - L0r[a][1]*asi[0] + L0i[a][1]*asr[0]);
+                            j[gauge][2] += bs_fac * (alr[0]*S0r[a][0] + ali[0]*S0i[a][0] - alr[1]*S0r[a][1] - ali[1]*S0i[a][1]
+                                                   + L0r[a][0]*asr[0] + L0i[a][0]*asi[0] - L0r[a][1]*asr[1] - L0i[a][1]*asi[1]);
+                        }
+                    }
+
+                    double rA3 = rA * rA * rA;
+                    if (rA3 > 1e-18) {
+                        double weight = dir_w * w * ppm_scale / (3.0 * rA3);
+                        double termA = weight * aim_eto_biot_savart(dir, x, y, z + s0.a, j[0]);
+                        shiftA += weight * aim_eto_biot_savart(dir, x, y, z + s0.a, j[1]);
+                        sigA += termA;
+                        if (iu < tail_start) {
+                            if (cfg->Z_B <= 0.0 || th > boundary[iu]) sigA_inA += termA;
+                            else sigA_inB += termA;
+                        }
+                    }
+                    if (cfg->Z_B > 0.0) {
+                        double rB3 = rB * rB * rB;
+                        if (rB3 > 1e-18) {
+                            double weight = dir_w * w * ppm_scale / (3.0 * rB3);
+                            double termB = weight * aim_eto_biot_savart(dir, x, y, z - s0.a, j[0]);
+                            shiftB += weight * aim_eto_biot_savart(dir, x, y, z - s0.a, j[1]);
+                            sigB += termB;
+                            if (iu < tail_start) {
+                                if (th > boundary[iu]) sigB_inA += termB;
+                                else sigB_inB += termB;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (rc == AIM_OK) {
+        out->sigma_A_in_A_ppm = sigA_inA;
+        out->sigma_A_in_B_ppm = sigA_inB;
+        out->sigma_iso_A_ppm = sigA;
+        out->sigma_B_in_A_ppm = sigB_inA;
+        out->sigma_B_in_B_ppm = sigB_inB;
+        out->sigma_iso_B_ppm = sigB;
+        out->chi_iso_au = chi_tot;
+        out->sigma_A_shift_err_ppm = fabs(sigA - shiftA);
+        out->sigma_B_shift_err_ppm = cfg->Z_B > 0.0 ? fabs(sigB - shiftB) : NAN;
+        if (cfg->Z_B > 0.0 && !basins) {
+            out->sigma_A_in_A_ppm = out->sigma_A_in_B_ppm = NAN;
+            out->sigma_B_in_A_ppm = out->sigma_B_in_B_ppm = NAN;
+        }
+    }
+
+    free(K1_re); free(K1_im); free(H1_re); free(H1_im);
+    free(Q0_re); free(Q0_im); free(Q1_re); free(Q1_im);
+    free(R0_re); free(R0_im); free(R1_re); free(R1_im);
+    free(v_raw_re); free(v_raw_im); free(p1_raw_re); free(p1_raw_im);
+    aim_eto_mode_work_free(&wk);
+    aim_eto_eigenspace_free(&eig0);
+    aim_eto_free_ctx(&s0);
+    return rc;
 }
 
 AIM_INTERNAL int32_t aim_eto_run_dm_internal(
@@ -1635,11 +2496,8 @@ AIM_INTERNAL int32_t aim_eto_run_dm_internal(
                 else za = zm;
             }
             double zm = 0.5 * (za + zb);
-            double h = 1e-4 * fmin(sc.a - fabs(zm), 1.0);
-            rho = aim_eto_density_at(&sc, cp_re, cp_im, 0.0, 0.0, zm);
-            double dh_r = (aim_eto_density_at(&sc, cp_re, cp_im, h, 0.0, zm) - rho) * 2.0/(h*h);
-            double dh_z = (aim_eto_density_at(&sc, cp_re, cp_im, 0.0, 0.0, zm+h) - 2.0*rho +
-                           aim_eto_density_at(&sc, cp_re, cp_im, 0.0, 0.0, zm-h))/(h*h);
+            double dh_z = 0.0, dh_r = 0.0, dz_b = 0.0;
+            aim_eto_axis_prolate_jet(&sc, cp_re, cp_im, zm, &rho, &dz_b, &dh_z, &dh_r);
             if (dh_r < 0.0 && dh_z > 0.0) {
                 z_bcp = out->z_bcp_bohr = zm;
                 out->rho_bcp = rho;
@@ -1822,174 +2680,786 @@ AIM_INTERNAL int32_t aim_eto_run_dm_internal(
         out->E_aim_closure_err = fabs(out->E_aim_sum - out->E_total_ha);
     }
 
-    /* 4-Component Biot-Savart NMR Shielding sigma_iso for nuclei A and B via central B-difference */
+    /* 4-Component Biot-Savart NMR Shielding sigma_iso for nuclei A and B via analytic perturbation */
     if (compute_nmr) {
-        /* Compute the zero-field response at fixed electric field. Use a
-         * common orbital space for the three directions and their reference. */
-        const double b_step = 0.005;
-        double E_ref = Ep;
-        if (sc.m_max == 0 || Bnorm > 0.0) {
-            aim_eto_dm_config c0 = cfg;
-            memset(c0.b_field_au, 0, sizeof(c0.b_field_au));
-            c0.m_max = (cfg.m_max > 1) ? cfg.m_max : 1;
-            aim_eto_state_ctx s0;
-            rc = aim_eto_setup_ctx(ctx, &c0, &s0);
-            if (rc != AIM_OK) goto done;
-            rc = aim_eto_solve_system(&s0, 0);
-            E_ref = s0.E_elec;
-            aim_eto_free_ctx(&s0);
-            if (rc != AIM_OK) goto done;
-        }
-        /* Schrödinger shieldings retain the conventional physical alpha².
-         * A finite-c Dirac current instead uses the model's magnetic coupling. */
-        double magnetic_c = sc.is_nr ? AIM_ETO_C_AU : sc.c_eff;
-        const double ppm_scale = 1e6 / (magnetic_c * magnetic_c);
-        double sigA_inA = 0.0, sigA_inB = 0.0, sigB_inA = 0.0, sigB_inB = 0.0;
-        double sigA = 0.0, sigB = 0.0, shiftA = 0.0, shiftB = 0.0;
-        double chi_tot = 0.0;
-
-        /* Loop over Cartesian B directions 0=x, 1=y, 2=z (cylindrical x=y symmetry halves 3D transverse solves) */
-        int cyl_sym = (fabs(cfg.e_field_au[0]) < 1e-13 && fabs(cfg.e_field_au[1]) < 1e-13 &&
-                       fabs(cfg.b_field_au[0]) < 1e-13 && fabs(cfg.b_field_au[1]) < 1e-13);
-        for (int dir = 0; dir < 3; ++dir) {
-            if (cyl_sym && dir == 1) continue;
-            double dir_w = (cyl_sym && dir == 0) ? 2.0 : 1.0;
-            aim_eto_dm_config c_b = cfg;
-            c_b.m_max = (cfg.m_max > 1) ? cfg.m_max : 1;
-            c_b.b_field_au[0] = (dir == 0) ? b_step : 0.0;
-            c_b.b_field_au[1] = (dir == 1) ? b_step : 0.0;
-            c_b.b_field_au[2] = (dir == 2) ? b_step : 0.0;
-
-            aim_eto_state_ctx sb;
-            rc = aim_eto_setup_ctx(ctx, &c_b, &sb);
-            if (rc != AIM_OK) goto done;
-            rc = aim_eto_solve_system(&sb, 0);
-            if (rc != AIM_OK) { aim_eto_free_ctx(&sb); goto done; }
-            double *bp_re = (double *)malloc((size_t)sb.n_spinor * sizeof(double));
-            double *bp_im = (double *)malloc((size_t)sb.n_spinor * sizeof(double));
-            double *bm_re = (double *)malloc((size_t)sb.n_spinor * sizeof(double));
-            double *bm_im = (double *)malloc((size_t)sb.n_spinor * sizeof(double));
-            if (!bp_re || !bp_im || !bm_re || !bm_im) {
-                free(bp_re); free(bp_im); free(bm_re); free(bm_im);
-                aim_eto_free_ctx(&sb);
-                rc = AIM_ERR_NOMEM;
-                goto done;
-            }
-            memcpy(bp_re, sb.c_re, (size_t)sb.n_spinor * sizeof(double));
-            memcpy(bp_im, sb.c_im, (size_t)sb.n_spinor * sizeof(double));
-            double E_bp = sb.E_elec;
-            rc = aim_eto_solve_system(&sb, 1);
-            if (rc != AIM_OK) {
-                free(bp_re); free(bp_im); free(bm_re); free(bm_im);
-                aim_eto_free_ctx(&sb);
-                goto done;
-            }
-            memcpy(bm_re, sb.c_re, (size_t)sb.n_spinor * sizeof(double));
-            memcpy(bm_im, sb.c_im, (size_t)sb.n_spinor * sizeof(double));
-            double E_bm = sb.E_elec;
-            /* Magnetic susceptibility from second-order spin-averaged energy shift */
-            double d2E = 0.5 * (E_bp + E_bm) - E_ref;
-            chi_tot += -dir_w * (2.0 * d2E) / (3.0 * b_step * b_step);
-
-            for (int32_t iu = 0; iu < sb.nu_q; ++iu) {
-                double u = sb.u_q[iu], cu = cosh(u), su = sinh(u);
-                for (int32_t it = 0; it < sb.nt_q; ++it) {
-                    double wth = sb.w_th[it], th = sb.th_q[it];
-                    if (basins && iu < tail_start && !reflection) th = aim_eto_split_theta(th, boundary[iu], &wth);
-                    double ct = cos(th), st = sin(th);
-                    double dV_2d = (sb.a * sb.a * sb.a) * (cu * cu - ct * ct) * su * st * sb.w_u[iu] * wth;
-                    double rA = sb.a * (cu + ct), rB = sb.a * (cu - ct);
-                    double r_cyl = sb.a * su * st, z = sb.a * cu * ct;
-                    for (int32_t ip = 0; ip < sb.nphi_q; ++ip) {
-                        double phi = sb.phi_q[ip];
-                        double x = r_cyl * cos(phi), y = r_cyl * sin(phi);
-                        double w = dV_2d * sb.w_phi[ip];
-                        double V = aim_eto_eval_nuc_pot(&sb, x, y, z, rA, rB);
-
-                        double j[2][3] = {{0.0}};
-                        const double shift[3] = {7.0, -5.0, 10.0};
-                        for (int gauge = 0; gauge <= 1; ++gauge) {
-                            for (int k = 0; k < 3; ++k)
-                                sb.cfg.gauge_origin_bohr[k] = cfg.gauge_origin_bohr[k] + gauge*shift[k];
-                            sb.E_elec = E_bp;
-                            aim_eto_add_spin_current(&sb, bp_re, bp_im, x, y, z, u, th, phi, V, j[gauge]);
-                            sb.E_elec = E_bm;
-                            aim_eto_add_spin_current(&sb, bm_re, bm_im, x, y, z, u, th, phi, V, j[gauge]);
-                        }
-                        memcpy(sb.cfg.gauge_origin_bohr, cfg.gauge_origin_bohr, sizeof(cfg.gauge_origin_bohr));
-                        double rA3 = rA * rA * rA;
-                        if (rA3 > 1e-18) {
-                            double weight = dir_w*w*ppm_scale/(3.0*b_step*rA3);
-                            double termA = weight*aim_eto_biot_savart(dir, x, y, z+sb.a, j[0]);
-                            shiftA += weight*aim_eto_biot_savart(dir, x, y, z+sb.a, j[1]);
-                            sigA += termA;
-                            if (iu < tail_start) {
-                                if (cfg.Z_B <= 0.0 || th > boundary[iu]) sigA_inA += termA;
-                                else sigA_inB += termA;
-                            }
-                        }
-                        if (cfg.Z_B > 0.0) {
-                            double rB3 = rB * rB * rB;
-                            if (rB3 > 1e-18) {
-                                double weight = dir_w*w*ppm_scale/(3.0*b_step*rB3);
-                                double termB = weight*aim_eto_biot_savart(dir, x, y, z-sb.a, j[0]);
-                                shiftB += weight*aim_eto_biot_savart(dir, x, y, z-sb.a, j[1]);
-                                sigB += termB;
-                                if (iu < tail_start) {
-                                    if (th > boundary[iu]) sigB_inA += termB;
-                                    else sigB_inB += termB;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            free(bp_re); free(bp_im); free(bm_re); free(bm_im);
-            aim_eto_free_ctx(&sb);
-        }
-        out->sigma_A_in_A_ppm = sigA_inA;
-        out->sigma_A_in_B_ppm = sigA_inB;
-        out->sigma_iso_A_ppm = sigA;
-        out->sigma_B_in_A_ppm = sigB_inA;
-        out->sigma_B_in_B_ppm = sigB_inB;
-        out->sigma_iso_B_ppm = sigB;
-        out->chi_iso_au = chi_tot;
-        out->sigma_A_shift_err_ppm = fabs(sigA - shiftA);
-        out->sigma_B_shift_err_ppm = cfg.Z_B > 0.0 ? fabs(sigB - shiftB) : NAN;
-        if (cfg.Z_B > 0.0 && !basins) {
-            out->sigma_A_in_A_ppm = out->sigma_A_in_B_ppm = NAN;
-            out->sigma_B_in_A_ppm = out->sigma_B_in_B_ppm = NAN;
-        }
-
+        rc = aim_eto_nmr_analytic(ctx, &cfg, boundary, tail_start, basins, reflection, out);
+        if (rc != AIM_OK) goto done;
     }
 
     /* Project onto the spherical average before differentiating. A single
      * outer ray contains a smooth bond-direction gradient as well as the cusp.
      * The point-charge NR cusp theorem does not apply to a smooth nucleus or
      * to the Dirac point-charge density. */
+    /* Closed-form spherical average cusp slope at focus A (0, 0, -a).
+     * All |m| > 0 terms and cos(beta) anisotropy vanish under S^2 averaging. */
     out->cusp_slope_ratio_A = NAN;
     if (sc.is_nr && !cfg.finite_nucleus) {
-        const double h = fmin(1e-3 / cfg.Z_A, 1e-3 * sc.a);
-        double rho[3] = {0.0, 0.0, 0.0};
-        for (int j = 0; j < 3; ++j) {
-            double r = (j + 1) * h;
-            for (int k = 0; k < 3; ++k) {
-                for (int sign = -1; sign <= 1; sign += 2) {
-                    double pos[3] = {0.0, 0.0, -sc.a};
-                    pos[k] += sign * r;
-                    rho[j] += aim_eto_density_at(&sc, cp_re, cp_im, pos[0], pos[1], pos[2]) / 6.0;
+        double psi_r[2] = {0.0, 0.0}, psi_i[2] = {0.0, 0.0};
+        double dp_r[2] = {0.0, 0.0}, dp_i[2] = {0.0, 0.0};
+        const int32_t n_sp = sc.n_xi * sc.n_eta;
+        const int32_t mi = sc.m_max;
+        const double inv2a = 0.5 / sc.a;
+        for (int32_t q = 0; q < sc.n_eta; ++q) {
+            double norm_q = aim_eto_norm_plm(q, 0);
+            double sgn = (q & 1) ? -1.0 : 1.0;
+            double th_val = norm_q * sgn;
+            double th_der = norm_q * (-sgn) * 0.5 * (double)q * (double)(q + 1);
+            for (int32_t p = 0; p < sc.n_xi; ++p) {
+                double d_xi = -sc.zeta * (double)(2 * p + 1);
+                double rad_der = inv2a * (d_xi * th_val + th_der);
+                int32_t pq = p * sc.n_eta + q;
+                size_t j_up = (size_t)(mi * n_sp + pq) * 2u;
+                for (int sp = 0; sp < 2; ++sp) {
+                    double cr = cp_re[j_up + (size_t)sp];
+                    double ci = cp_im[j_up + (size_t)sp];
+                    psi_r[sp] += cr * th_val;
+                    psi_i[sp] += ci * th_val;
+                    dp_r[sp] += cr * rad_der;
+                    dp_i[sp] += ci * rad_der;
                 }
             }
         }
-        double rho0 = 3.0*rho[0] - 3.0*rho[1] + rho[2];
-        double drho = (-5.0*rho[0] + 8.0*rho[1] - 3.0*rho[2]) / (2.0*h);
-        if (rho0 > 0.0) out->cusp_slope_ratio_A = -drho / (2.0*rho0*cfg.Z_A);
+        double rho0 = 0.0, slope_num = 0.0;
+        for (int sp = 0; sp < 2; ++sp) {
+            rho0 += psi_r[sp] * psi_r[sp] + psi_i[sp] * psi_i[sp];
+            slope_num += psi_r[sp] * dp_r[sp] + psi_i[sp] * dp_i[sp];
+        }
+        if (rho0 > 0.0) out->cusp_slope_ratio_A = -slope_num / (cfg.Z_A * rho0);
     }
 
 done:
     free(boundary);
     free(cp_re); free(cp_im);
+    aim_eto_free_ctx(&sc);
+    return rc;
+}
+
+typedef struct aim_eto_sep1_ode {
+    const aim_eto_state_ctx *sc;
+    const double            *c0_re;
+    const double            *c0_im;
+    const double            *c1_re;
+    const double            *c1_im;
+    double                   E0;
+    double                   E1;
+    int                      axis;
+    double                   N0;
+    double                   N1;
+    int                      hit_tail;
+} aim_eto_sep1_ode;
+
+/* First-order (u, th) meridian density jet of Psi_0 and Psi_1 at phi = 0 for axis = 2 (m_max = 0). */
+static int32_t aim_eto_meridian_rho1_jet(
+    const aim_eto_sep1_ode *ctx,
+    double u,
+    double th,
+    double *rho0_out,
+    double *rho1_out,
+    double *r1_u_out,
+    double *r1_th_out)
+{
+    const aim_eto_state_ctx *sc = ctx->sc;
+    if (!isfinite(u) || !isfinite(th) || !(u >= 0.0) || !(th > 0.0 && th < AIM_ETO_PI)) {
+        return AIM_ERR_CONVERGE;
+    }
+    const double cu = cosh(u), su = sinh(u), ct = cos(th), st = sin(th);
+    const double cu2_ct2 = cu * cu - ct * ct;
+    const double denom_val = sc->a * cu2_ct2;
+    if (!(denom_val > 1e-18)) return AIM_ERR_CONVERGE;
+    const aim_eto_j2 cu_j = {{cu, su, 0.0, cu, 0.0, 0.0}};
+    const aim_eto_j2 su_j = {{su, cu, 0.0, su, 0.0, 0.0}};
+    const aim_eto_j2 ct_j = {{ct, 0.0, -st, 0.0, 0.0, -ct}};
+    const aim_eto_j2 st_j = {{st, 0.0,  ct, 0.0, 0.0, -st}};
+    const aim_eto_j2 cu_st_j = aim_eto_j2_mul(cu_j, st_j);
+    const aim_eto_j2 su_ct_j = aim_eto_j2_mul(su_j, ct_j);
+    const aim_eto_j2 inv_denom_j = aim_eto_j2_inv(aim_eto_j2_scale(
+        sc->a, aim_eto_j2_sub(aim_eto_j2_mul(cu_j, cu_j), aim_eto_j2_mul(ct_j, ct_j))));
+    const aim_eto_j2 rA_j = aim_eto_j2_scale(sc->a, aim_eto_j2_add(cu_j, ct_j));
+    const aim_eto_j2 rB_j = aim_eto_j2_scale(sc->a, aim_eto_j2_sub(cu_j, ct_j));
+    const aim_eto_j2 V0_j = aim_eto_j2_add(
+        aim_eto_j2_nuc_term(sc->cfg.Z_A, sc->cfg.finite_nucleus, sc->r_rms_A, rA_j),
+        aim_eto_j2_nuc_term(sc->cfg.Z_B, sc->cfg.finite_nucleus, sc->r_rms_B, rB_j));
+    const aim_eto_j2 z_j = aim_eto_j2_scale(sc->a, aim_eto_j2_mul(cu_j, ct_j));
+    const aim_eto_j2 V1_j = aim_eto_j2_scale(-sc->qe_eff, z_j);
+    const double inv_sqrt_2pi = 1.0 / sqrt(2.0 * AIM_ETO_PI);
+    const double rt_kin = sqrt(sc->kin_scale);
+
+    double rad_jet[AIM_ETO_MAX_XI][4];
+    double ang_jet[AIM_ETO_MAX_ETA][4];
+    aim_eto_prolate_radial_jet3(sc->n_xi, 0, sc->zeta, u, rad_jet);
+    aim_eto_prolate_angular_jet3(sc->n_eta, 0, th, ang_jet);
+
+    aim_eto_j2 l0_r = aim_eto_j2_const(0.0), l0_i = aim_eto_j2_const(0.0);
+    aim_eto_j2 s0z_r = aim_eto_j2_const(0.0), s0z_i = aim_eto_j2_const(0.0);
+    aim_eto_j2 s0x_r = aim_eto_j2_const(0.0), s0x_i = aim_eto_j2_const(0.0);
+    aim_eto_j2 l1_r = aim_eto_j2_const(0.0), l1_i = aim_eto_j2_const(0.0);
+    aim_eto_j2 s1z_r = aim_eto_j2_const(0.0), s1z_i = aim_eto_j2_const(0.0);
+    aim_eto_j2 s1x_r = aim_eto_j2_const(0.0), s1x_i = aim_eto_j2_const(0.0);
+
+    for (int32_t p = 0; p < sc->n_xi; ++p) {
+        for (int32_t q = 0; q < sc->n_eta; ++q) {
+            const aim_eto_j2 g_j = {{
+                rad_jet[p][0] * ang_jet[q][0], rad_jet[p][1] * ang_jet[q][0],
+                rad_jet[p][0] * ang_jet[q][1], 0.0, 0.0, 0.0
+            }};
+            const aim_eto_j2 gu_j = {{
+                rad_jet[p][1] * ang_jet[q][0], rad_jet[p][2] * ang_jet[q][0],
+                rad_jet[p][1] * ang_jet[q][1], 0.0, 0.0, 0.0
+            }};
+            const aim_eto_j2 gt_j = {{
+                rad_jet[p][0] * ang_jet[q][1], rad_jet[p][1] * ang_jet[q][1],
+                rad_jet[p][0] * ang_jet[q][2], 0.0, 0.0, 0.0
+            }};
+            const aim_eto_j2 dg_drho = aim_eto_j2_mul(aim_eto_j2_add(
+                aim_eto_j2_mul(cu_st_j, gu_j), aim_eto_j2_mul(su_ct_j, gt_j)), inv_denom_j);
+            const aim_eto_j2 dg_dz = aim_eto_j2_mul(aim_eto_j2_sub(
+                aim_eto_j2_mul(su_ct_j, gu_j), aim_eto_j2_mul(cu_st_j, gt_j)), inv_denom_j);
+            const aim_eto_j2 ph = aim_eto_j2_scale(inv_sqrt_2pi, g_j);
+            const aim_eto_j2 piz = aim_eto_j2_scale(-rt_kin * inv_sqrt_2pi, dg_dz);
+            const aim_eto_j2 pix = aim_eto_j2_scale(-rt_kin * inv_sqrt_2pi, dg_drho);
+            size_t j_up = (size_t)(p * sc->n_eta + q) * 2u;
+            double c0r = ctx->c0_re[j_up], c0i = ctx->c0_im[j_up];
+            double c1r = ctx->c1_re[j_up], c1i = ctx->c1_im[j_up];
+            l0_r = aim_eto_j2_add(l0_r, aim_eto_j2_scale(c0r, ph));
+            l0_i = aim_eto_j2_add(l0_i, aim_eto_j2_scale(c0i, ph));
+            s0z_r = aim_eto_j2_add(s0z_r, aim_eto_j2_scale(-c0i, piz));
+            s0z_i = aim_eto_j2_add(s0z_i, aim_eto_j2_scale(c0r, piz));
+            s0x_r = aim_eto_j2_add(s0x_r, aim_eto_j2_scale(-c0i, pix));
+            s0x_i = aim_eto_j2_add(s0x_i, aim_eto_j2_scale(c0r, pix));
+            l1_r = aim_eto_j2_add(l1_r, aim_eto_j2_scale(c1r, ph));
+            l1_i = aim_eto_j2_add(l1_i, aim_eto_j2_scale(c1i, ph));
+            s1z_r = aim_eto_j2_add(s1z_r, aim_eto_j2_scale(-c1i, piz));
+            s1z_i = aim_eto_j2_add(s1z_i, aim_eto_j2_scale(c1r, piz));
+            s1x_r = aim_eto_j2_add(s1x_r, aim_eto_j2_scale(-c1i, pix));
+            s1x_i = aim_eto_j2_add(s1x_i, aim_eto_j2_scale(c1r, pix));
+        }
+    }
+
+    aim_eto_j2 inv_j = aim_eto_j2_const(0.5);
+    aim_eto_j2 b1_j = aim_eto_j2_const(0.0);
+    if (!sc->is_nr) {
+        const aim_eto_j2 d_j = aim_eto_j2_sub(aim_eto_j2_const(ctx->E0 + 2.0 * sc->c_eff * sc->c_eff), V0_j);
+        const aim_eto_j2 b0_j = aim_eto_j2_inv(d_j);
+        inv_j = aim_eto_j2_scale(sc->c_eff, b0_j);
+        const aim_eto_j2 del1_j = aim_eto_j2_sub(V1_j, aim_eto_j2_const(ctx->E1));
+        b1_j = aim_eto_j2_mul(inv_j, aim_eto_j2_mul(b0_j, del1_j));
+    }
+
+    const aim_eto_j2 L0r = aim_eto_j2_scale(ctx->N0, l0_r), L0i = aim_eto_j2_scale(ctx->N0, l0_i);
+    const aim_eto_j2 L1r = aim_eto_j2_add(aim_eto_j2_scale(ctx->N0, l1_r), aim_eto_j2_scale(ctx->N1, l0_r));
+    const aim_eto_j2 L1i = aim_eto_j2_add(aim_eto_j2_scale(ctx->N0, l1_i), aim_eto_j2_scale(ctx->N1, l0_i));
+
+    const aim_eto_j2 chi0z_r = aim_eto_j2_mul(inv_j, s0z_r), chi0z_i = aim_eto_j2_mul(inv_j, s0z_i);
+    const aim_eto_j2 chi0x_r = aim_eto_j2_mul(inv_j, s0x_r), chi0x_i = aim_eto_j2_mul(inv_j, s0x_i);
+    const aim_eto_j2 chi1z_r = aim_eto_j2_add(aim_eto_j2_mul(inv_j, s1z_r), aim_eto_j2_mul(b1_j, s0z_r));
+    const aim_eto_j2 chi1z_i = aim_eto_j2_add(aim_eto_j2_mul(inv_j, s1z_i), aim_eto_j2_mul(b1_j, s0z_i));
+    const aim_eto_j2 chi1x_r = aim_eto_j2_add(aim_eto_j2_mul(inv_j, s1x_r), aim_eto_j2_mul(b1_j, s0x_r));
+    const aim_eto_j2 chi1x_i = aim_eto_j2_add(aim_eto_j2_mul(inv_j, s1x_i), aim_eto_j2_mul(b1_j, s0x_i));
+
+    const aim_eto_j2 S0zr = aim_eto_j2_scale(ctx->N0, chi0z_r), S0zi = aim_eto_j2_scale(ctx->N0, chi0z_i);
+    const aim_eto_j2 S0xr = aim_eto_j2_scale(ctx->N0, chi0x_r), S0xi = aim_eto_j2_scale(ctx->N0, chi0x_i);
+    const aim_eto_j2 S1zr = aim_eto_j2_add(aim_eto_j2_scale(ctx->N0, chi1z_r), aim_eto_j2_scale(ctx->N1, chi0z_r));
+    const aim_eto_j2 S1zi = aim_eto_j2_add(aim_eto_j2_scale(ctx->N0, chi1z_i), aim_eto_j2_scale(ctx->N1, chi0z_i));
+    const aim_eto_j2 S1xr = aim_eto_j2_add(aim_eto_j2_scale(ctx->N0, chi1x_r), aim_eto_j2_scale(ctx->N1, chi0x_r));
+    const aim_eto_j2 S1xi = aim_eto_j2_add(aim_eto_j2_scale(ctx->N0, chi1x_i), aim_eto_j2_scale(ctx->N1, chi0x_i));
+
+    aim_eto_j2 rho0_j = aim_eto_j2_add(aim_eto_j2_mul(L0r, L0r), aim_eto_j2_mul(L0i, L0i));
+    aim_eto_j2 rho1_j = aim_eto_j2_scale(2.0, aim_eto_j2_add(aim_eto_j2_mul(L0r, L1r), aim_eto_j2_mul(L0i, L1i)));
+    if (!sc->is_nr) {
+        rho0_j = aim_eto_j2_add(rho0_j, aim_eto_j2_add(
+            aim_eto_j2_add(aim_eto_j2_mul(S0zr, S0zr), aim_eto_j2_mul(S0zi, S0zi)),
+            aim_eto_j2_add(aim_eto_j2_mul(S0xr, S0xr), aim_eto_j2_mul(S0xi, S0xi))));
+        rho1_j = aim_eto_j2_add(rho1_j, aim_eto_j2_scale(2.0, aim_eto_j2_add(
+            aim_eto_j2_add(aim_eto_j2_mul(S0zr, S1zr), aim_eto_j2_mul(S0zi, S1zi)),
+            aim_eto_j2_add(aim_eto_j2_mul(S0xr, S1xr), aim_eto_j2_mul(S0xi, S1xi)))));
+    }
+    if (!isfinite(rho0_j.v[0]) || !isfinite(rho1_j.v[0]) || !isfinite(rho1_j.v[1]) || !isfinite(rho1_j.v[2]))
+        return AIM_ERR_CONVERGE;
+    *rho0_out = rho0_j.v[0];
+    *rho1_out = rho1_j.v[0];
+    *r1_u_out = rho1_j.v[1];
+    *r1_th_out = rho1_j.v[2];
+    return AIM_OK;
+}
+
+static int32_t aim_eto_sep1_ode_rhs(void *user, const double *y, double *dy_out, double *aux_out)
+{
+    (void)aux_out;
+    aim_eto_sep1_ode *ctx = (aim_eto_sep1_ode *)user;
+    aim_eto_j2 j0;
+    const int32_t rc = aim_eto_meridian_jet2(ctx->sc, ctx->c0_re, ctx->c0_im, y[0], y[1], &j0);
+    if (rc != AIM_OK) return rc;
+    if (!(j0.v[0] >= 1e-20)) { ctx->hit_tail = 1; return AIM_ERR_CONVERGE; }
+    const double du = j0.v[1], dt = j0.v[2];
+    if (!(du < 0.0) || !isfinite(dt / du)) return AIM_ERR_CONVERGE;
+    const double slope = dt / du;
+    const double dst = (j0.v[5] - slope * j0.v[4]) / du;
+    double rho0 = 0.0, rho1 = 0.0, r1u = 0.0, r1t = 0.0;
+    if (aim_eto_meridian_rho1_jet(ctx, y[0], y[1], &rho0, &rho1, &r1u, &r1t) != AIM_OK) return AIM_ERR_CONVERGE;
+    dy_out[0] = 1.0;
+    dy_out[1] = slope;
+    dy_out[2] = dst * y[2] + (r1t - slope * r1u) / du;
+    return isfinite(dy_out[2]) ? AIM_OK : AIM_ERR_CONVERGE;
+}
+
+AIM_INTERNAL int32_t aim_eto_eval_stark_response(
+    aim_ctx *ctx,
+    const aim_eto_dm_config *cfg_in,
+    int axis,
+    aim_eto_stark_result *out)
+{
+    if (!out || axis < 0 || axis > 2) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    aim_eto_dm_config cfg;
+    if (cfg_in) cfg = *cfg_in;
+    else aim_eto_dm_config_default(&cfg);
+    memset(cfg.e_field_au, 0, sizeof(cfg.e_field_au));
+    cfg.m_max = (axis != 2 && cfg.m_max < 1) ? 1 : ((axis == 2) ? 0 : cfg.m_max);
+
+    aim_eto_state_ctx sc;
+    int32_t rc = aim_eto_setup_ctx(ctx, &cfg, &sc);
+    if (rc != AIM_OK) return rc;
+
+    aim_eto_eigenspace eig;
+    memset(&eig, 0, sizeof(eig));
+    rc = aim_eto_solve_system_eig(&sc, 0, &eig);
+    if (rc != AIM_OK) {
+        aim_eto_free_ctx(&sc);
+        return rc;
+    }
+    sc.E_elec = eig.E0;
+    int32_t nk = eig.nk, ns = eig.ns, sel = eig.sel_idx;
+    if (sel < 0 || sel >= nk) {
+        aim_eto_eigenspace_free(&eig);
+        aim_eto_free_ctx(&sc);
+        return AIM_ERR_CONVERGE;
+    }
+
+    aim_eto_mode_work wk;
+    rc = aim_eto_mode_work_init(&wk, &sc, &eig);
+    if (rc != AIM_OK) {
+        aim_eto_eigenspace_free(&eig);
+        aim_eto_free_ctx(&sc);
+        return rc;
+    }
+
+    double *W_V1 = (double *)calloc((size_t)nk, sizeof(double));
+    double *W_B0 = (double *)calloc((size_t)nk, sizeof(double));
+    double *K1_sel = (double *)calloc((size_t)nk, sizeof(double));
+    double *W2_rhs = (double *)calloc((size_t)nk, sizeof(double));
+    double *c1_coef = (double *)calloc((size_t)nk, sizeof(double));
+    double *c2_coef = (double *)calloc((size_t)nk, sizeof(double));
+    double *c1_raw_re = (double *)calloc((size_t)sc.n_spinor, sizeof(double));
+    double *c1_raw_im = (double *)calloc((size_t)sc.n_spinor, sizeof(double));
+    double *c2_raw_re = (double *)calloc((size_t)sc.n_spinor, sizeof(double));
+    double *c2_raw_im = (double *)calloc((size_t)sc.n_spinor, sizeof(double));
+    double *c0_raw_re = (double *)calloc((size_t)sc.n_spinor, sizeof(double));
+    double *c0_raw_im = (double *)calloc((size_t)sc.n_spinor, sizeof(double));
+    /* Im part workspace kept separate for complex mode sums (scalar gives imag == 0) */
+    double *W_V1_im = (double *)calloc((size_t)nk, sizeof(double));
+    double *W_B0_im = (double *)calloc((size_t)nk, sizeof(double));
+    double *K1_sel_im = (double *)calloc((size_t)nk, sizeof(double));
+    double *W2_rhs_im = (double *)calloc((size_t)nk, sizeof(double));
+    double *c1_coef_im = (double *)calloc((size_t)nk, sizeof(double));
+    double *c2_coef_im = (double *)calloc((size_t)nk, sizeof(double));
+    double *bnd_th0 = (double *)calloc((size_t)sc.nu_q, sizeof(double));
+    double *bnd_th1 = (double *)calloc((size_t)sc.nu_q, sizeof(double));
+    if (!W_V1 || !W_B0 || !K1_sel || !W2_rhs || !c1_coef || !c2_coef ||
+        !c1_raw_re || !c1_raw_im || !c2_raw_re || !c2_raw_im || !c0_raw_re || !c0_raw_im ||
+        !W_V1_im || !W_B0_im || !K1_sel_im || !W2_rhs_im || !c1_coef_im || !c2_coef_im ||
+        !bnd_th0 || !bnd_th1) {
+        rc = AIM_ERR_NOMEM;
+        goto stark_cleanup;
+    }
+
+    for (int32_t i = 0; i < ns; ++i) {
+        int dst = eig.scalar ? 2 * i : i;
+        c0_raw_re[dst] = eig.vec_re[(size_t)i * (size_t)nk + (size_t)sel];
+        c0_raw_im[dst] = eig.vec_im[(size_t)i * (size_t)nk + (size_t)sel];
+    }
+
+    double I_vv = 0.0, I_v0 = 0.0, I_00 = 0.0;
+    double I_vv_sh = 0.0, I_v0_sh = 0.0;
+    const double shift_off = 10.0 * sc.qe_eff;
+
+    for (int32_t iu0 = 0; iu0 < sc.nu_q && rc == AIM_OK; iu0 += wk.tile_u) {
+        int32_t iu1 = (iu0 + wk.tile_u < sc.nu_q) ? (iu0 + wk.tile_u) : sc.nu_q;
+        size_t npt_t = 0;
+        rc = aim_eto_mode_work_eval(&wk, &sc, &eig, iu0, iu1, &npt_t);
+        if (rc != AIM_OK) break;
+
+        for (size_t p = 0; p < npt_t; ++p) {
+            double w = wk.w_buf[p], V = wk.V_buf[p];
+            double r_ax = (axis == 0) ? wk.x_buf[p] : ((axis == 1) ? wk.y_buf[p] : wk.z_buf[p]);
+            double V1 = -sc.qe_eff * r_ax;
+            double V1_sh = V1 + shift_off;
+            double gap = eig.E0 + 2.0 * sc.c_eff * sc.c_eff - V;
+            if (!sc.is_nr && (!(gap > 0.0) || !isfinite(gap))) { rc = AIM_ERR_RANGE; break; }
+            double b0 = sc.is_nr ? 0.0 : (1.0 / gap);
+            double w2 = sc.is_nr ? 0.0 : (sc.c_eff * sc.c_eff * b0 * b0);
+            double w3 = w2 * b0;
+
+            size_t ps = p * (size_t)nk + (size_t)sel;
+            double u_r = wk.Phi_up_re[ps], u_i = wk.Phi_up_im[ps];
+            double d_r = wk.Phi_dn_re[ps], d_i = wk.Phi_dn_im[ps];
+            double s0r = wk.Sp0_re[ps], s0i = wk.Sp0_im[ps];
+            double s1r = wk.Sp1_re[ps], s1i = wk.Sp1_im[ps];
+
+            double sp_norm = (s0r * s0r + s0i * s0i) + (s1r * s1r + s1i * s1i);
+            I_00 += w * w3 * sp_norm;
+            I_v0 += w * w3 * V1 * sp_norm;
+            I_vv += w * w3 * V1 * V1 * sp_norm;
+            I_v0_sh += w * w3 * V1_sh * sp_norm;
+            I_vv_sh += w * w3 * V1_sh * V1_sh * sp_norm;
+
+            for (int32_t k = 0; k < nk; ++k) {
+                size_t pk = p * (size_t)nk + (size_t)k;
+                double b_r = (wk.Phi_up_re[pk] * u_r + wk.Phi_up_im[pk] * u_i) +
+                             (wk.Phi_dn_re[pk] * d_r + wk.Phi_dn_im[pk] * d_i);
+                double b_i = (wk.Phi_up_re[pk] * u_i - wk.Phi_up_im[pk] * u_r) +
+                             (wk.Phi_dn_re[pk] * d_i - wk.Phi_dn_im[pk] * d_r);
+                double k_r = (wk.Sp0_re[pk] * s0r + wk.Sp0_im[pk] * s0i) +
+                             (wk.Sp1_re[pk] * s1r + wk.Sp1_im[pk] * s1i);
+                double k_i = (wk.Sp0_re[pk] * s0i - wk.Sp0_im[pk] * s0r) +
+                             (wk.Sp1_re[pk] * s1i - wk.Sp1_im[pk] * s1r);
+                W_B0[k] += w * b_r;
+                W_B0_im[k] += w * b_i;
+                K1_sel[k] += w * w2 * k_r;
+                K1_sel_im[k] += w * w2 * k_i;
+                W_V1[k] += w * V1 * (b_r + w2 * k_r);
+                W_V1_im[k] += w * V1 * (b_i + w2 * k_i);
+            }
+        }
+    }
+    if (rc != AIM_OK) goto stark_cleanup;
+
+    double S0 = eig.small_norm;
+    double N0 = sc.is_nr ? 1.0 : (1.0 / sqrt(1.0 + S0));
+    double E1 = W_V1[sel] / (1.0 + S0);
+    double E2 = 0.0;
+    for (int32_t k = 0; k < nk; ++k) {
+        double w1r = W_V1[k] - E1 * (W_B0[k] + K1_sel[k]);
+        double w1i = W_V1_im[k] - E1 * (W_B0_im[k] + K1_sel_im[k]);
+        double dE = eig.evals[k] - eig.E0;
+        if (fabs(dE) > 1e-10) {
+            double c1r = -w1r / dE, c1i = -w1i / dE;
+            c1_coef[k] = c1r;
+            c1_coef_im[k] = c1i;
+            E2 += w1r * c1r + w1i * c1i;
+        }
+    }
+    double H2_00 = I_vv - 2.0 * E1 * I_v0 + E1 * E1 * I_00;
+    E2 = (E2 + H2_00) / (1.0 + S0);
+
+    double E1_sh = (W_V1[sel] + shift_off * (W_B0[sel] + K1_sel[sel])) / (1.0 + S0);
+    double E2_sh = 0.0;
+    for (int32_t k = 0; k < nk; ++k) {
+        double w1r = (W_V1[k] + shift_off * (W_B0[k] + K1_sel[k])) - E1_sh * (W_B0[k] + K1_sel[k]);
+        double w1i = (W_V1_im[k] + shift_off * (W_B0_im[k] + K1_sel_im[k])) - E1_sh * (W_B0_im[k] + K1_sel_im[k]);
+        double dE = eig.evals[k] - eig.E0;
+        if (fabs(dE) > 1e-10) E2_sh += -(w1r * w1r + w1i * w1i) / dE;
+    }
+    double H2_00_sh = I_vv_sh - 2.0 * E1_sh * I_v0_sh + E1_sh * E1_sh * I_00;
+    E2_sh = (E2_sh + H2_00_sh) / (1.0 + S0);
+
+    double v_nn = (sc.cfg.Z_B > 0.0) ? (sc.cfg.Z_A * sc.cfg.Z_B / sc.R) : 0.0;
+    out->E0_ha = eig.E0 + v_nn;
+    out->c2_exact_ha = E2;
+    out->alpha_au = -2.0 * E2;
+    out->origin_shift_10bohr_err = 2.0 * fabs(E2_sh - E2);
+    out->c2_model_ha = E2;
+    out->regional_c2_ha[0] = out->regional_c2_ha[1] = NAN;
+    out->kinetic_c2_ha = NAN;
+
+    for (int32_t i = 0; i < ns; ++i) {
+        int dst = eig.scalar ? 2 * i : i;
+        double rr = 0.0, ri = 0.0;
+        for (int32_t k = 0; k < nk; ++k) {
+            double ur = eig.vec_re[(size_t)i * (size_t)nk + (size_t)k];
+            double ui = eig.vec_im[(size_t)i * (size_t)nk + (size_t)k];
+            rr += ur * c1_coef[k] - ui * c1_coef_im[k];
+            ri += ur * c1_coef_im[k] + ui * c1_coef[k];
+        }
+        c1_raw_re[dst] = rr;
+        c1_raw_im[dst] = ri;
+    }
+
+    /* Second-order wavepacket phi2 and norm response S1, S2 for regional/kinetic closures */
+    double S1 = 0.0, chi1_sq = 0.0, phi1_sq = 0.0;
+    for (int32_t k = 0; k < nk; ++k) phi1_sq += c1_coef[k] * c1_coef[k] + c1_coef_im[k] * c1_coef_im[k];
+
+    for (int32_t iu0 = 0; iu0 < sc.nu_q && rc == AIM_OK; iu0 += wk.tile_u) {
+        int32_t iu1 = (iu0 + wk.tile_u < sc.nu_q) ? (iu0 + wk.tile_u) : sc.nu_q;
+        size_t npt_t = 0;
+        rc = aim_eto_mode_work_eval(&wk, &sc, &eig, iu0, iu1, &npt_t);
+        if (rc != AIM_OK) break;
+
+        for (size_t p = 0; p < npt_t; ++p) {
+            double w = wk.w_buf[p], V = wk.V_buf[p];
+            double r_ax = (axis == 0) ? wk.x_buf[p] : ((axis == 1) ? wk.y_buf[p] : wk.z_buf[p]);
+            double del1 = -sc.qe_eff * r_ax - E1;
+            double gap = eig.E0 + 2.0 * sc.c_eff * sc.c_eff - V;
+            double b0 = sc.is_nr ? 0.0 : (1.0 / gap);
+            double w2 = sc.is_nr ? 0.0 : (sc.c_eff * sc.c_eff * b0 * b0);
+            double w3 = w2 * b0;
+
+            double p1ur = 0.0, p1ui = 0.0, p1dr = 0.0, p1di = 0.0;
+            double sp0_1r = 0.0, sp0_1i = 0.0, sp1_1r = 0.0, sp1_1i = 0.0;
+            for (int32_t k = 0; k < nk; ++k) {
+                size_t pk = p * (size_t)nk + (size_t)k;
+                double c1r = c1_coef[k], c1i = c1_coef_im[k];
+                p1ur += wk.Phi_up_re[pk] * c1r - wk.Phi_up_im[pk] * c1i;
+                p1ui += wk.Phi_up_re[pk] * c1i + wk.Phi_up_im[pk] * c1r;
+                p1dr += wk.Phi_dn_re[pk] * c1r - wk.Phi_dn_im[pk] * c1i;
+                p1di += wk.Phi_dn_re[pk] * c1i + wk.Phi_dn_im[pk] * c1r;
+                sp0_1r += wk.Sp0_re[pk] * c1r - wk.Sp0_im[pk] * c1i;
+                sp0_1i += wk.Sp0_re[pk] * c1i + wk.Sp0_im[pk] * c1r;
+                sp1_1r += wk.Sp1_re[pk] * c1r - wk.Sp1_im[pk] * c1i;
+                sp1_1i += wk.Sp1_re[pk] * c1i + wk.Sp1_im[pk] * c1r;
+            }
+            size_t ps = p * (size_t)nk + (size_t)sel;
+            double s0r = wk.Sp0_re[ps], s0i = wk.Sp0_im[ps];
+            double s1r = wk.Sp1_re[ps], s1i = wk.Sp1_im[ps];
+
+            if (!sc.is_nr) {
+                double c0_0r = sc.c_eff * b0 * s0r, c0_0i = sc.c_eff * b0 * s0i;
+                double c0_1r = sc.c_eff * b0 * s1r, c0_1i = sc.c_eff * b0 * s1i;
+                double c1_0r = sc.c_eff * b0 * (sp0_1r + b0 * del1 * s0r);
+                double c1_0i = sc.c_eff * b0 * (sp0_1i + b0 * del1 * s0i);
+                double c1_1r = sc.c_eff * b0 * (sp1_1r + b0 * del1 * s1r);
+                double c1_1i = sc.c_eff * b0 * (sp1_1i + b0 * del1 * s1i);
+                S1 += 2.0 * w * ((c0_0r * c1_0r + c0_0i * c1_0i) + (c0_1r * c1_1r + c0_1i * c1_1i));
+                chi1_sq += w * ((c1_0r * c1_0r + c1_0i * c1_0i) + (c1_1r * c1_1r + c1_1i * c1_1i));
+            }
+
+            double c_s0_mix = w3 * del1 * del1 - E2 * w2;
+            for (int32_t k = 0; k < nk; ++k) {
+                size_t pk = p * (size_t)nk + (size_t)k;
+                double b1r = (wk.Phi_up_re[pk] * p1ur + wk.Phi_up_im[pk] * p1ui) +
+                             (wk.Phi_dn_re[pk] * p1dr + wk.Phi_dn_im[pk] * p1di);
+                double b1i = (wk.Phi_up_re[pk] * p1ui - wk.Phi_up_im[pk] * p1ur) +
+                             (wk.Phi_dn_re[pk] * p1di - wk.Phi_dn_im[pk] * p1dr);
+                double s1mr = (wk.Sp0_re[pk] * sp0_1r + wk.Sp0_im[pk] * sp0_1i) +
+                              (wk.Sp1_re[pk] * sp1_1r + wk.Sp1_im[pk] * sp1_1i);
+                double s1mi = (wk.Sp0_re[pk] * sp0_1i - wk.Sp0_im[pk] * sp0_1r) +
+                              (wk.Sp1_re[pk] * sp1_1i - wk.Sp1_im[pk] * sp1_1r);
+                double s0mr = (wk.Sp0_re[pk] * s0r + wk.Sp0_im[pk] * s0i) +
+                              (wk.Sp1_re[pk] * s1r + wk.Sp1_im[pk] * s1i);
+                double s0mi = (wk.Sp0_re[pk] * s0i - wk.Sp0_im[pk] * s0r) +
+                              (wk.Sp1_re[pk] * s1i - wk.Sp1_im[pk] * s1r);
+                W2_rhs[k] += w * (del1 * (b1r + w2 * s1mr) + c_s0_mix * s0mr);
+                W2_rhs_im[k] += w * (del1 * (b1i + w2 * s1mi) + c_s0_mix * s0mi);
+            }
+        }
+    }
+    if (rc != AIM_OK) goto stark_cleanup;
+
+    for (int32_t k = 0; k < nk; ++k) {
+        double dE = eig.evals[k] - eig.E0;
+        if (fabs(dE) > 1e-10) {
+            c2_coef[k] = -W2_rhs[k] / dE;
+            c2_coef_im[k] = -W2_rhs_im[k] / dE;
+        }
+    }
+    for (int32_t i = 0; i < ns; ++i) {
+        int dst = eig.scalar ? 2 * i : i;
+        double rr = 0.0, ri = 0.0;
+        for (int32_t k = 0; k < nk; ++k) {
+            double ur = eig.vec_re[(size_t)i * (size_t)nk + (size_t)k];
+            double ui = eig.vec_im[(size_t)i * (size_t)nk + (size_t)k];
+            rr += ur * c2_coef[k] - ui * c2_coef_im[k];
+            ri += ur * c2_coef_im[k] + ui * c2_coef[k];
+        }
+        c2_raw_re[dst] = rr;
+        c2_raw_im[dst] = ri;
+    }
+
+    double chi0_chi2 = 0.0;
+    if (!sc.is_nr) {
+        for (int32_t iu = 0; iu < sc.nu_q; ++iu) {
+            double u = sc.u_q[iu], cu = cosh(u), su = sinh(u);
+            for (int32_t it = 0; it < sc.nt_q; ++it) {
+                double th = sc.th_q[it], ct = cos(th), st = sin(th);
+                double dV_2d = (sc.a * sc.a * sc.a) * (cu * cu - ct * ct) * su * st * sc.w_u[iu] * sc.w_th[it];
+                double rA = sc.a * (cu + ct), rB = sc.a * (cu - ct);
+                double r_cyl = sc.a * su * st, z = sc.a * cu * ct;
+                for (int32_t ip = 0; ip < wk.nphi; ++ip) {
+                    double phi = sc.phi_q[ip];
+                    double x = r_cyl * cos(phi), y = r_cyl * sin(phi);
+                    double w = dV_2d * (2.0 * AIM_ETO_PI / wk.nphi);
+                    double V = aim_eto_eval_nuc_pot(&sc, x, y, z, rA, rB);
+                    double r_ax = (axis == 0) ? x : ((axis == 1) ? y : z);
+                    double del1 = -sc.qe_eff * r_ax - E1;
+                    double b0 = 1.0 / (eig.E0 + 2.0 * sc.c_eff * sc.c_eff - V);
+                    double pr0[2], pi0[2], cr0[2], ci0[2];
+                    double pr1[2], pi1[2], cr1[2], ci1[2];
+                    double pr2[2], pi2[2], cr2[2], ci2[2];
+                    aim_eto_eval_spinor_pt(&sc, x, y, z, u, th, phi, c0_raw_re, c0_raw_im, V, pr0, pi0, cr0, ci0);
+                    aim_eto_eval_spinor_pt(&sc, x, y, z, u, th, phi, c1_raw_re, c1_raw_im, V, pr1, pi1, cr1, ci1);
+                    aim_eto_eval_spinor_pt(&sc, x, y, z, u, th, phi, c2_raw_re, c2_raw_im, V, pr2, pi2, cr2, ci2);
+                    double b2fac = (b0 * b0 * del1 * del1 - b0 * E2);
+                    for (int sp = 0; sp < 2; ++sp) {
+                        double c2r = cr2[sp] + b0 * del1 * cr1[sp] + b2fac * cr0[sp];
+                        double c2i = ci2[sp] + b0 * del1 * ci1[sp] + b2fac * ci0[sp];
+                        chi0_chi2 += w * (cr0[sp] * c2r + ci0[sp] * c2i);
+                    }
+                }
+            }
+        }
+    }
+    double S2 = phi1_sq + chi1_sq + 2.0 * chi0_chi2;
+    double N1 = sc.is_nr ? 0.0 : (-0.5 * N0 * N0 * N0 * S1);
+    double N2 = sc.is_nr ? (-0.5 * phi1_sq) : (-0.5 * N0 * N0 * N0 * S2 + 0.375 * N0 * N0 * N0 * N0 * N0 * S1 * S1);
+
+    /* Separable regional zero-flux integration and linear meridian shift theta_1(u) */
+    int reflection = sc.cfg.Z_A == sc.cfg.Z_B && (!sc.cfg.finite_nucleus || sc.r_rms_A == sc.r_rms_B) &&
+                     axis != 2;
+    double z_bcp = NAN;
+    if (sc.cfg.Z_B > 0.0) {
+        double za = -0.999 * sc.a, zb = 0.999 * sc.a, rhot, da, db;
+        aim_eto_eval_axis_j0(&sc, c0_raw_re, c0_raw_im, za, &rhot, &da);
+        aim_eto_eval_axis_j0(&sc, c0_raw_re, c0_raw_im, zb, &rhot, &db);
+        if (da < 0.0 && db > 0.0) {
+            for (int it = 0; it < 40; ++it) {
+                double zm = 0.5 * (za + zb), drv;
+                aim_eto_eval_axis_j0(&sc, c0_raw_re, c0_raw_im, zm, &rhot, &drv);
+                if (drv > 0.0) zb = zm; else za = zm;
+            }
+            z_bcp = 0.5 * (za + zb);
+        }
+    }
+
+    int basins = (sc.cfg.Z_B > 0.0) && (reflection || isfinite(z_bcp));
+    int tail_start = sc.nu_q;
+    double dN_A = 0.0, t_beta_2 = 0.0, ea_A_2 = 0.0, ea_B_2 = 0.0;
+    double dz_bcp_dF = NAN;
+    if (basins && axis == 2) {
+        double r0b = 0.0, r0z = 0.0, r0zz = 0.0, r0xx = 0.0;
+        aim_eto_axis_prolate_jet(&sc, c0_raw_re, c0_raw_im, z_bcp, &r0b, &r0z, &r0zz, &r0xx);
+        /* rho1_z on axis (|z| < a) from analytic Psi0, Psi1 meridian jet wrt theta */
+        aim_eto_sep1_ode s1_ctx = {&sc, c0_raw_re, c0_raw_im, c1_raw_re, c1_raw_im, eig.E0, E1, axis, N0, N1, 0};
+        double th_bcp = acos(z_bcp / sc.a);
+        double rr0 = 0.0, rr1 = 0.0, rr1u = 0.0, rr1t = 0.0;
+        if (aim_eto_meridian_rho1_jet(&s1_ctx, 0.0, th_bcp, &rr0, &rr1, &rr1u, &rr1t) == AIM_OK && r0zz > 0.0) {
+            double r1_z = -rr1t / (sc.a * sin(th_bcp));
+            dz_bcp_dF = -r1_z / r0zz;
+            double th1_0 = -dz_bcp_dF / (sc.a * sin(th_bcp));
+            double y[3] = {1e-4, th_bcp, th1_0}, dy[3] = {1.0, 0.0, 0.0}, h_ode = 0.01;
+            int32_t rej = 0, rleft = 0;
+            int init = 0, froze_tail = 0;
+            double last_th0 = th_bcp, last_th1 = th1_0;
+            for (int32_t iu = 0; iu < sc.nu_q; ++iu) {
+                if (froze_tail) {
+                    bnd_th0[iu] = last_th0;
+                    bnd_th1[iu] = last_th1;
+                    continue;
+                }
+                if (!init) {
+                    s1_ctx.hit_tail = 0;
+                    if (aim_eto_sep1_ode_rhs(&s1_ctx, y, dy, NULL) != AIM_OK) {
+                        if (s1_ctx.hit_tail) {
+                            froze_tail = 1;
+                            bnd_th0[iu] = last_th0;
+                            bnd_th1[iu] = last_th1;
+                            continue;
+                        }
+                        tail_start = iu;
+                        break;
+                    }
+                    init = 1;
+                }
+                for (int32_t step = 0; iu < tail_start && y[0] < sc.u_q[iu] - 1e-13 * fmax(1.0, sc.u_q[iu]); ++step) {
+                    if (step >= 20000) { tail_start = iu; break; }
+                    double rem = sc.u_q[iu] - y[0];
+                    double h_min = fmin(1e-12, 0.25 * rem);
+                    double h_try = fmin(h_ode, rem), acc_h = 0.0, prev_h = h_ode;
+                    s1_ctx.hit_tail = 0;
+                    int32_t orc = aim_oden_advance_step(
+                        3, aim_eto_sep1_ode_rhs, NULL, &s1_ctx,
+                        1e-9, 1e-9, h_min, rem, 3, 2.0, 3,
+                        y, dy, &h_try, &rej, &rleft, NULL, &acc_h, NULL);
+                    if (s1_ctx.hit_tail) {
+                        froze_tail = 1;
+                        break;
+                    }
+                    if (orc != AIM_OK || !(y[1] > 0.0 && y[1] < AIM_ETO_PI)) {
+                        tail_start = iu;
+                        break;
+                    }
+                    h_ode = (prev_h > rem && fabs(acc_h - rem) <= 1e-14 * fmax(1.0, rem)) ? prev_h : h_try;
+                    last_th0 = y[1];
+                    last_th1 = y[2];
+                }
+                if (iu >= tail_start) break;
+                bnd_th0[iu] = last_th0;
+                bnd_th1[iu] = last_th1;
+            }
+        } else {
+            for (int32_t iu = 0; iu < sc.nu_q; ++iu) bnd_th0[iu] = 0.5 * AIM_ETO_PI;
+        }
+    } else if (sc.cfg.Z_B > 0.0 && reflection) {
+        for (int32_t iu = 0; iu < sc.nu_q; ++iu) bnd_th0[iu] = 0.5 * AIM_ETO_PI;
+    } else if (sc.cfg.Z_B > 0.0 && basins) {
+        double last_th0 = isfinite(z_bcp) ? acos(z_bcp / sc.a) : 0.5 * AIM_ETO_PI;
+        aim_eto_sep_ode sep_ctx = {&sc, c0_raw_re, c0_raw_im};
+        double sep_y[2] = {1e-4, last_th0}, sep_dy[2] = {1.0, 0.0}, sep_h = 0.01;
+        int32_t sep_rej = 0, sep_rleft = 0;
+        int sep_init = 0, froze_tail = 0;
+        for (int32_t iu = 0; iu < sc.nu_q; ++iu) {
+            if (!froze_tail) {
+                if (!sep_init) {
+                    if (aim_eto_sep_ode_rhs(&sep_ctx, sep_y, sep_dy, NULL) != AIM_OK) {
+                        froze_tail = 1;
+                    } else {
+                        sep_init = 1;
+                    }
+                }
+                for (int32_t step = 0; !froze_tail && sep_y[0] < sc.u_q[iu] - 1e-13 * fmax(1.0, sc.u_q[iu]); ++step) {
+                    if (step >= 20000) {
+                        froze_tail = 1;
+                        break;
+                    }
+                    const double rem = sc.u_q[iu] - sep_y[0];
+                    const double h_min = fmin(1e-12, 0.25 * rem);
+                    double h_try = fmin(sep_h, rem), acc_h = 0.0;
+                    const double prev_h = sep_h;
+                    int32_t orc = aim_oden_advance_step(
+                        2, aim_eto_sep_ode_rhs, aim_eto_sep_ode_jac, &sep_ctx,
+                        1e-10, 1e-10, h_min, rem, 3, 2.0, 3,
+                        sep_y, sep_dy, &h_try, &sep_rej, &sep_rleft, NULL, &acc_h, NULL);
+                    if (orc != AIM_OK || !(sep_y[1] > 0.0 && sep_y[1] < AIM_ETO_PI)) {
+                        froze_tail = 1;
+                        break;
+                    }
+                    sep_h = (prev_h > rem && fabs(acc_h - rem) <= 1e-14 * fmax(1.0, rem)) ? prev_h : h_try;
+                    last_th0 = sep_y[1];
+                }
+            }
+            bnd_th0[iu] = last_th0;
+        }
+    }
+
+    for (int32_t iu = 0; iu < sc.nu_q; ++iu) {
+        double u = sc.u_q[iu], cu = cosh(u), su = sinh(u);
+        for (int32_t it = 0; it < sc.nt_q; ++it) {
+            double wth = sc.w_th[it], th = sc.th_q[it];
+            if (basins && iu < tail_start && !reflection) th = aim_eto_split_theta(th, bnd_th0[iu], &wth);
+            double ct = cos(th), st = sin(th);
+            double dV_2d = (sc.a * sc.a * sc.a) * (cu * cu - ct * ct) * su * st * sc.w_u[iu] * wth;
+            double rA = sc.a * (cu + ct), rB = sc.a * (cu - ct);
+            double r_cyl = sc.a * su * st, z = sc.a * cu * ct;
+            for (int32_t ip = 0; ip < wk.nphi; ++ip) {
+                double phi = sc.phi_q[ip];
+                double x = r_cyl * cos(phi), y = r_cyl * sin(phi);
+                double w = dV_2d * (2.0 * AIM_ETO_PI / wk.nphi);
+                double V = aim_eto_eval_nuc_pot(&sc, x, y, z, rA, rB);
+                double r_ax = (axis == 0) ? x : ((axis == 1) ? y : z);
+                double V1 = -sc.qe_eff * r_ax;
+                double del1 = V1 - E1;
+                double b0 = sc.is_nr ? 0.0 : (1.0 / (eig.E0 + 2.0 * sc.c_eff * sc.c_eff - V));
+                double pr0[2], pi0[2], cr0[2], ci0[2];
+                double pr1[2], pi1[2], cr1[2], ci1[2];
+                double pr2[2], pi2[2], cr2[2], ci2[2];
+                aim_eto_eval_spinor_pt(&sc, x, y, z, u, th, phi, c0_raw_re, c0_raw_im, V, pr0, pi0, cr0, ci0);
+                aim_eto_eval_spinor_pt(&sc, x, y, z, u, th, phi, c1_raw_re, c1_raw_im, V, pr1, pi1, cr1, ci1);
+                aim_eto_eval_spinor_pt(&sc, x, y, z, u, th, phi, c2_raw_re, c2_raw_im, V, pr2, pi2, cr2, ci2);
+                double j00 = 0.0, j01 = 0.0, j02 = 0.0, js0 = 0.0, js1 = 0.0, js2 = 0.0;
+                double b2fac = sc.is_nr ? 0.0 : (b0 * b0 * del1 * del1 - b0 * E2);
+                for (int sp = 0; sp < 2; ++sp) {
+                    double L0r = N0 * pr0[sp], L0i = N0 * pi0[sp];
+                    double L1r = N0 * pr1[sp] + N1 * pr0[sp], L1i = N0 * pi1[sp] + N1 * pi0[sp];
+                    double L2r = N0 * pr2[sp] + N1 * pr1[sp] + N2 * pr0[sp];
+                    double L2i = N0 * pi2[sp] + N1 * pi1[sp] + N2 * pi0[sp];
+                    j00 += L0r * L0r + L0i * L0i;
+                    j01 += 2.0 * (L0r * L1r + L0i * L1i);
+                    j02 += (L1r * L1r + L1i * L1i) + 2.0 * (L0r * L2r + L0i * L2i);
+
+                    double c1_tot_r = cr1[sp] + (sc.is_nr ? 0.0 : (b0 * del1 * cr0[sp]));
+                    double c1_tot_i = ci1[sp] + (sc.is_nr ? 0.0 : (b0 * del1 * ci0[sp]));
+                    double c2_tot_r = cr2[sp] + (sc.is_nr ? 0.0 : (b0 * del1 * cr1[sp] + b2fac * cr0[sp]));
+                    double c2_tot_i = ci2[sp] + (sc.is_nr ? 0.0 : (b0 * del1 * ci1[sp] + b2fac * ci0[sp]));
+                    double S0r = N0 * cr0[sp], S0i = N0 * ci0[sp];
+                    double S1r = N0 * c1_tot_r + N1 * cr0[sp], S1i = N0 * c1_tot_i + N1 * ci0[sp];
+                    double S2r = N0 * c2_tot_r + N1 * c1_tot_r + N2 * cr0[sp];
+                    double S2i = N0 * c2_tot_i + N1 * c1_tot_i + N2 * ci0[sp];
+                    js0 += S0r * S0r + S0i * S0i;
+                    js1 += 2.0 * (S0r * S1r + S0i * S1i);
+                    js2 += (S1r * S1r + S1i * S1i) + 2.0 * (S0r * S2r + S0i * S2i);
+                    if (!sc.is_nr) {
+                        j00 += S0r * S0r + S0i * S0i;
+                        j01 += 2.0 * (S0r * S1r + S0i * S1i);
+                        j02 += (S1r * S1r + S1i * S1i) + 2.0 * (S0r * S2r + S0i * S2i);
+                    }
+                }
+                double tb_2 = (sc.is_nr ? 2.0 : 2.0 * sc.c_eff * sc.c_eff) * js2;
+                double td_1 = sc.is_nr ? (2.0 * js1) : (2.0 * ((eig.E0 + sc.c_eff * sc.c_eff - V) * js1 + (E1 - V1) * js0));
+                double td_2 = sc.is_nr ? tb_2 : (2.0 * ((eig.E0 + sc.c_eff * sc.c_eff - V) * js2 + (E1 - V1) * js1 + E2 * js0));
+                double e_loc_1 = td_1 + V * j01 + V1 * j00;
+                double e_loc_2 = td_2 + V * j02 + V1 * j01;
+                (void)e_loc_1;
+                t_beta_2 += w * tb_2;
+                if (sc.cfg.Z_B > 0.0 && basins && iu < tail_start) {
+                    if (th > bnd_th0[iu]) {
+                        dN_A += w * j01;
+                        ea_A_2 += w * e_loc_2;
+                    } else {
+                        ea_B_2 += w * e_loc_2;
+                    }
+                }
+            }
+        }
+        if (sc.cfg.Z_B > 0.0 && basins && iu < tail_start && axis == 2 && fabs(bnd_th1[iu]) > 0.0) {
+            double th = bnd_th0[iu], ct = cos(th), st = sin(th);
+            double w_bnd = 2.0 * AIM_ETO_PI * (sc.a * sc.a * sc.a) * (cu * cu - ct * ct) * su * st * sc.w_u[iu];
+            double rA = sc.a * (cu + ct), rB = sc.a * (cu - ct), z = sc.a * cu * ct, r_cyl = sc.a * su * st;
+            double V = aim_eto_eval_nuc_pot(&sc, r_cyl, 0.0, z, rA, rB);
+            double V1 = -sc.qe_eff * z, del1 = V1 - E1;
+            double b0 = sc.is_nr ? 0.0 : (1.0 / (eig.E0 + 2.0 * sc.c_eff * sc.c_eff - V));
+            double pr0[2], pi0[2], cr0[2], ci0[2], pr1[2], pi1[2], cr1[2], ci1[2];
+            aim_eto_eval_spinor_pt(&sc, r_cyl, 0.0, z, u, th, 0.0, c0_raw_re, c0_raw_im, V, pr0, pi0, cr0, ci0);
+            aim_eto_eval_spinor_pt(&sc, r_cyl, 0.0, z, u, th, 0.0, c1_raw_re, c1_raw_im, V, pr1, pi1, cr1, ci1);
+            double j00 = 0.0, j01 = 0.0, js0 = 0.0, js1 = 0.0;
+            for (int sp = 0; sp < 2; ++sp) {
+                double L0r = N0 * pr0[sp], L0i = N0 * pi0[sp];
+                double L1r = N0 * pr1[sp] + N1 * pr0[sp], L1i = N0 * pi1[sp] + N1 * pi0[sp];
+                double c1_r = cr1[sp] + (sc.is_nr ? 0.0 : (b0 * del1 * cr0[sp]));
+                double c1_i = ci1[sp] + (sc.is_nr ? 0.0 : (b0 * del1 * ci0[sp]));
+                double S0r = N0 * cr0[sp], S0i = N0 * ci0[sp];
+                double S1r = N0 * c1_r + N1 * cr0[sp], S1i = N0 * c1_i + N1 * ci0[sp];
+                j00 += L0r * L0r + L0i * L0i + (sc.is_nr ? 0.0 : (S0r * S0r + S0i * S0i));
+                j01 += 2.0 * (L0r * L1r + L0i * L1i + (sc.is_nr ? 0.0 : (S0r * S1r + S0i * S1i)));
+                js0 += S0r * S0r + S0i * S0i;
+                js1 += 2.0 * (S0r * S1r + S0i * S1i);
+            }
+            double td_1 = sc.is_nr ? (2.0 * js1) : (2.0 * ((eig.E0 + sc.c_eff * sc.c_eff - V) * js1 + (E1 - V1) * js0));
+            double e1_bnd = td_1 + V * j01 + V1 * j00;
+            dN_A -= w_bnd * bnd_th1[iu] * j00;
+            ea_A_2 -= w_bnd * bnd_th1[iu] * e1_bnd;
+            ea_B_2 += w_bnd * bnd_th1[iu] * e1_bnd;
+        }
+    }
+
+    out->kinetic_c2_ha = t_beta_2;
+    out->dN_A_dF = (basins && axis == 2) ? dN_A : NAN;
+    out->dz_bcp_dF = (basins && axis == 2) ? dz_bcp_dF : NAN;
+    if (basins && sc.cfg.Z_B > 0.0) {
+        out->regional_c2_ha[0] = ea_A_2;
+        out->regional_c2_ha[1] = ea_B_2;
+        out->c2_model_ha = ea_A_2 + ea_B_2;
+        out->lchem_energy_closure_err = fabs(out->c2_model_ha - E2);
+    } else {
+        out->regional_c2_ha[0] = out->regional_c2_ha[1] = NAN;
+        out->c2_model_ha = NAN;
+        out->lchem_energy_closure_err = NAN;
+    }
+
+stark_cleanup:
+    free(W_V1); free(W_B0); free(K1_sel); free(W2_rhs); free(c1_coef); free(c2_coef);
+    free(W_V1_im); free(W_B0_im); free(K1_sel_im); free(W2_rhs_im); free(c1_coef_im); free(c2_coef_im);
+    free(c1_raw_re); free(c1_raw_im); free(c2_raw_re); free(c2_raw_im); free(c0_raw_re); free(c0_raw_im);
+    free(bnd_th0); free(bnd_th1);
+    aim_eto_mode_work_free(&wk);
+    aim_eto_eigenspace_free(&eig);
     aim_eto_free_ctx(&sc);
     return rc;
 }
@@ -2527,16 +3997,63 @@ int32_t aim_run_eto_2e_fci(aim_ctx *ctx, double R_bohr, double Z_A, double Z_B, 
     return rc;
 }
 
-/* Interpolate the observable to the fitted minimum. To leading order in the
- * nuclear vibrational amplitude, <R-Re> = -V'''(Re) Var(R)/(2 V''(Re)).
- * Terms quadratic in this shift would require fourth-order oscillator data. */
-static void aim_eto_vib_average(const double values[3], double step, double eq_offset, double mean_shift,
-                                double variance, double *clamped, double *averaged)
+/* Evaluate Chebyshev expansion and its first three derivatives wrt x in [-1, 1]
+ * on N_CGL = N + 1 Chebyshev-Gauss-Lobatto nodes x_m = cos(m * pi / N). */
+static void aim_eto_cheb_fit(int n_nodes, const double *vals, double *coeffs_out)
 {
-    double slope = (values[2] - values[0]) / (2.0 * step);
-    double curve = (values[2] - 2.0 * values[1] + values[0]) / (step * step);
-    *clamped = values[1] + eq_offset * (slope + 0.5 * eq_offset * curve);
-    *averaged = *clamped + (slope + curve * eq_offset) * mean_shift + 0.5 * curve * variance;
+    int N = n_nodes - 1;
+    for (int k = 0; k <= N; ++k) {
+        double ck = (k == 0 || k == N) ? 2.0 : 1.0;
+        double sum = 0.0;
+        for (int m = 0; m <= N; ++m) {
+            double cm = (m == 0 || m == N) ? 2.0 : 1.0;
+            sum += vals[m] * cos(AIM_ETO_PI * (double)k * (double)m / (double)N) / cm;
+        }
+        coeffs_out[k] = (2.0 / (ck * (double)N)) * sum;
+    }
+}
+
+static void aim_eto_cheb_eval3(int n_nodes, const double *c, double x,
+                               double *f0, double *f1, double *f2, double *f3)
+{
+    double T0 = 1.0, T1 = x;
+    double D0 = 0.0, D1 = 1.0;
+    double S0 = 0.0, S1 = 0.0;
+    double Q0 = 0.0, Q1 = 0.0;
+    double r0 = c[0] + c[1] * x, r1 = c[1], r2 = 0.0, r3 = 0.0;
+    for (int n = 2; n < n_nodes; ++n) {
+        double Tn = 2.0 * x * T1 - T0;
+        double Dn = 2.0 * T1 + 2.0 * x * D1 - D0;
+        double Sn = 4.0 * D1 + 2.0 * x * S1 - S0;
+        double Qn = 6.0 * S1 + 2.0 * x * Q1 - Q0;
+        r0 += c[n] * Tn;
+        r1 += c[n] * Dn;
+        r2 += c[n] * Sn;
+        r3 += c[n] * Qn;
+        T0 = T1; T1 = Tn;
+        D0 = D1; D1 = Dn;
+        S0 = S1; S1 = Sn;
+        Q0 = Q1; Q1 = Qn;
+    }
+    if (f0) *f0 = r0;
+    if (f1) *f1 = r1;
+    if (f2) *f2 = r2;
+    if (f3) *f3 = r3;
+}
+
+static void aim_eto_vib_average(int n_nodes, const double *vals, double center, double half,
+                                double r_eq, double mean_shift, double variance,
+                                double *clamped, double *averaged)
+{
+    double c[9] = {0.0};
+    aim_eto_cheb_fit(n_nodes, vals, c);
+    double x_eq = (r_eq - center) / half;
+    double v0 = 0.0, v1 = 0.0, v2 = 0.0;
+    aim_eto_cheb_eval3(n_nodes, c, x_eq, &v0, &v1, &v2, NULL);
+    double slope = v1 / half;
+    double curve = v2 / (half * half);
+    *clamped = v0;
+    *averaged = v0 + slope * mean_shift + 0.5 * curve * variance;
 }
 
 int32_t aim_eval_eto_vibrational_isotope(aim_ctx *ctx, double mass_A_me, double mass_B_me, double c_au,
@@ -2548,77 +4065,67 @@ int32_t aim_eval_eto_vibrational_isotope(aim_ctx *ctx, double mass_A_me, double 
     double mA = mass_A_me > 0.0 ? mass_A_me : AIM_ETO_M_PROTON;
     double mB = mass_B_me > 0.0 ? mass_B_me : AIM_ETO_M_PROTON;
     double mu = 1.0 / (1.0 / mA + 1.0 / mB);
-    const double h = 0.05, field = 0.002, center = 2.0;
-    double energy[5], axial[3], transverse[3], shield_A[3], shield_B[3];
-    for (int k = 0; k < 5; ++k) {
+    enum { N_VIB = 7 };
+    const double center = 2.0, half = 0.20;
+    double energy[N_VIB], axial[N_VIB], transverse[N_VIB], shield_A[N_VIB], shield_B[N_VIB];
+    for (int m = 0; m < N_VIB; ++m) {
+        double x = cos(AIM_ETO_PI * (double)m / (double)(N_VIB - 1));
         aim_eto_dm_config cfg;
         aim_eto_dm_config_default(&cfg);
-        cfg.R_bohr = center + (k - 2) * h;
+        cfg.R_bohr = center + half * x;
         cfg.mass_A_me = mA;
         cfg.mass_B_me = mB;
         cfg.c_au = c_au;
         cfg.finite_nucleus = finite_nucleus;
         cfg.clamped_bo = 1;
-        cfg.m_max = 0;
-        aim_eto_dm_result zero, plus, minus;
-        int32_t rc = aim_eto_run_dm_internal(ctx, &cfg, 0, &zero);
-        if (rc != AIM_OK)
-            return rc;
-        energy[k] = zero.E_total_ha;
-        if (k == 0 || k == 4)
-            continue;
-        cfg.e_field_au[2] = field;
-        rc = aim_eto_run_dm_internal(ctx, &cfg, 0, &plus);
-        if (rc != AIM_OK)
-            return rc;
-        cfg.e_field_au[2] = -field;
-        rc = aim_eto_run_dm_internal(ctx, &cfg, 0, &minus);
-        if (rc != AIM_OK)
-            return rc;
-        axial[k - 1] =
-            -((plus.E_total_ha - zero.E_total_ha) + (minus.E_total_ha - zero.E_total_ha)) / (field * field);
-
-        /* The transverse field couples |m|=1. Use this same space at zero
-         * and finite field so the basis shift cannot appear as curvature. */
         cfg.m_max = 1;
-        cfg.e_field_au[2] = 0.0;
-        rc = aim_eto_run_dm_internal(ctx, &cfg, 1, &zero);
-        if (rc != AIM_OK)
-            return rc;
-        shield_A[k - 1] = zero.sigma_iso_A_ppm;
-        shield_B[k - 1] = zero.sigma_iso_B_ppm;
-        cfg.e_field_au[0] = field;
-        rc = aim_eto_run_dm_internal(ctx, &cfg, 0, &plus);
-        if (rc != AIM_OK)
-            return rc;
-        /* Rotation by pi around the bond maps +Fx to -Fx for both isotopes. */
-        transverse[k - 1] = -2.0 * (plus.E_total_ha - zero.E_total_ha) / (field * field);
+        aim_eto_dm_result zero;
+        int32_t rc = aim_eto_run_dm_internal(ctx, &cfg, 1, &zero);
+        if (rc != AIM_OK) return rc;
+        energy[m] = zero.E_total_ha;
+        shield_A[m] = zero.sigma_iso_A_ppm;
+        shield_B[m] = zero.sigma_iso_B_ppm;
+
+        aim_eto_stark_result sr;
+        rc = aim_eto_eval_stark_response(ctx, &cfg, 2, &sr);
+        if (rc != AIM_OK) return rc;
+        axial[m] = sr.alpha_au;
+
+        rc = aim_eto_eval_stark_response(ctx, &cfg, 0, &sr);
+        if (rc != AIM_OK) return rc;
+        transverse[m] = sr.alpha_au;
     }
 
-    double d1 = (energy[0] - 8 * energy[1] + 8 * energy[3] - energy[4]) / (12 * h);
-    double k2 = (-energy[0] + 16 * energy[1] - 30 * energy[2] + 16 * energy[3] - energy[4]) / (12 * h * h);
-    double k3 = (energy[4] - 2 * energy[3] + 2 * energy[1] - energy[0]) / (2 * h * h * h);
-    double disc = k2 * k2 - 2 * k3 * d1;
-    if (!(k2 > 0.0 && disc > 0.0))
-        return AIM_ERR_CONVERGE;
-    double curvature = sqrt(disc);
-    double dx = -2 * d1 / (k2 + curvature);
-    if (!isfinite(dx) || fabs(dx) > h)
-        return AIM_ERR_CONVERGE;
-    double omega = sqrt(curvature / mu);
+    double ec[N_VIB];
+    aim_eto_cheb_fit(N_VIB, energy, ec);
+    double x_eq = 0.0;
+    for (int it = 0; it < 16; ++it) {
+        double f0, f1, f2;
+        aim_eto_cheb_eval3(N_VIB, ec, x_eq, &f0, &f1, &f2, NULL);
+        if (!(fabs(f2) > 1e-12)) return AIM_ERR_CONVERGE;
+        double dx = -f1 / f2;
+        x_eq += dx;
+        if (fabs(dx) < 1e-13) break;
+    }
+    if (!isfinite(x_eq) || fabs(x_eq) > 1.0) return AIM_ERR_CONVERGE;
+    double e0 = 0.0, e1 = 0.0, e2 = 0.0, e3 = 0.0;
+    aim_eto_cheb_eval3(N_VIB, ec, x_eq, &e0, &e1, &e2, &e3);
+    double k2 = e2 / (half * half);
+    double k3 = e3 / (half * half * half);
+    if (!(k2 > 0.0)) return AIM_ERR_CONVERGE;
+    double omega = sqrt(k2 / mu);
     double variance = 0.5 / (mu * omega);
-    double shift = -0.5 * k3 * variance / curvature;
-    if (!isfinite(omega) || !isfinite(shift))
-        return AIM_ERR_RANGE;
+    double shift = -0.5 * k3 * variance / k2;
+    if (!isfinite(omega) || !isfinite(shift)) return AIM_ERR_RANGE;
 
-    out->R_eq_bohr = center + dx;
+    out->R_eq_bohr = center + half * x_eq;
     out->omega_vib_au = omega;
     out->zpe_ha = 0.5 * omega;
-    out->E_v0_ha = energy[2] + dx * (d1 + dx * (0.5 * k2 + dx * k3 / 6)) + out->zpe_ha;
-    aim_eto_vib_average(axial, h, dx, shift, variance, &out->alpha_par_bo, &out->alpha_par_v0);
-    aim_eto_vib_average(transverse, h, dx, shift, variance, &out->alpha_perp_bo, &out->alpha_perp_v0);
-    aim_eto_vib_average(shield_A, h, dx, shift, variance, &out->sigma_A_bo_ppm, &out->sigma_A_v0_ppm);
-    aim_eto_vib_average(shield_B, h, dx, shift, variance, &out->sigma_B_bo_ppm, &out->sigma_B_v0_ppm);
+    out->E_v0_ha = e0 + out->zpe_ha;
+    aim_eto_vib_average(N_VIB, axial, center, half, out->R_eq_bohr, shift, variance, &out->alpha_par_bo, &out->alpha_par_v0);
+    aim_eto_vib_average(N_VIB, transverse, center, half, out->R_eq_bohr, shift, variance, &out->alpha_perp_bo, &out->alpha_perp_v0);
+    aim_eto_vib_average(N_VIB, shield_A, center, half, out->R_eq_bohr, shift, variance, &out->sigma_A_bo_ppm, &out->sigma_A_v0_ppm);
+    aim_eto_vib_average(N_VIB, shield_B, center, half, out->R_eq_bohr, shift, variance, &out->sigma_B_bo_ppm, &out->sigma_B_v0_ppm);
     return AIM_OK;
 }
 
@@ -2629,12 +4136,14 @@ int32_t aim_eval_eto_vibrational_isotope(aim_ctx *ctx, double mass_A_me, double 
 enum { AIM_ETO_COEFS = AIM_ETO_MAX_XI * AIM_ETO_MAX_ETA };
 typedef struct aim_eto_rknot {
     double R, Eg, Eu;
+    double dE_elec_dR[2];
     double Te[2], Ve[2], z_diag[2], dboc[2], small_frac[2];
     double Te_gu, Ve_gu, small_gu;
     double z_gu, p_gu, w_gu_sym;
     double ap_rest, at_tot, sigA, sigB;
     double inv_radius[2][3]; /* nuclear center, gg/gu/uu channel product */
     double coeff[2][AIM_ETO_COEFS];
+    double dcoeff_dR[2][AIM_ETO_COEFS];
 } aim_eto_rknot;
 
 static double aim_joint_dot(const double a[4], const double b[4])
@@ -2642,57 +4151,220 @@ static double aim_joint_dot(const double a[4], const double b[4])
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
 }
 
+static double aim_eto_zeta_dR(const aim_eto_state_ctx *sc)
+{
+    if (sc->cfg.zeta_scale > 0.0) return 0.0;
+    if (sc->cfg.Z_B <= 0.0) return 0.5 * sc->cfg.Z_A;
+    double za = fmax(sc->cfg.Z_A, sc->cfg.Z_B);
+    double zb = fmin(sc->cfg.Z_A, sc->cfg.Z_B);
+    double s = za + zb;
+    return 0.5 * (za + zb * (1.0 - 0.5 * s * sc->a) * exp(-0.5 * s * sc->a));
+}
+
+static void aim_eto_nuc_pot_jet(
+    const aim_eto_state_ctx *sc, double x, double z, double a, aim_eto_j2 *V_j, double *dV_dR_ut)
+{
+    double rA = hypot(x, z + a), rB = hypot(x, z - a);
+    double v = aim_eto_eval_nuc_pot(sc, x, 0.0, z, rA, rB);
+    if (V_j) {
+        *V_j = aim_eto_j2_const(v);
+    }
+    if (dV_dR_ut) {
+        if (!sc->cfg.finite_nucleus) {
+            *dV_dR_ut = -v / sc->R;
+        } else {
+            double dv = 0.0;
+            double charges[2] = {sc->cfg.Z_A, sc->cfg.Z_B};
+            double radii[2] = {rA, rB};
+            double rms[2] = {sc->r_rms_A, sc->r_rms_B};
+            for (int c = 0; c < 2; ++c) {
+                if (!(charges[c] > 0.0)) continue;
+                double rc = radii[c];
+                if (rms[c] > 0.0) {
+                    double rt = sqrt(1.5) / rms[c];
+                    double xr = rt * rc;
+                    if (xr < 1e-6) {
+                        double fac = (2.0 * rt / sqrt(AIM_ETO_PI)) * (-2.0 * xr * xr / 3.0);
+                        dv -= charges[c] * fac / sc->R;
+                    } else {
+                        double df = (2.0 * rt / sqrt(AIM_ETO_PI)) * exp(-xr * xr) - erf(xr) / rc;
+                        dv -= charges[c] * df / sc->R;
+                    }
+                } else {
+                    dv -= charges[c] * (-1.0 / ((rc > 1e-13) ? rc : 1e-13)) / sc->R;
+                }
+            }
+            *dV_dR_ut = dv;
+        }
+    }
+}
+
+/* Values and exact analytic derivatives at cylindrical coordinates (x, 0, z); x may be signed. */
+static void aim_joint_point_jet(
+    const aim_eto_state_ctx *sc, const aim_eto_rknot *k, double x, double z, int need_derivs,
+    double v[2][4], double grad[2][2],
+    double dx_out[2][4], double dy_out[2][4], double dz_out[2][4], double dr_out[2][4])
+{
+    double ax = fabs(x), sx = (x < 0.0) ? -1.0 : 1.0;
+    double u, th, phi;
+    aim_eto_xyz_to_uthphi(sc->a, ax, 0.0, z, &u, &th, &phi);
+    double cu = cosh(u), su = sinh(u), ct = cos(th), st = sin(th);
+    double dn = sc->a * (cu * cu - ct * ct);
+    double cu_st = cu * st, su_ct = su * ct;
+    double rA = sc->a * (cu + ct), rB = sc->a * (cu - ct);
+    double V = aim_eto_eval_nuc_pot(sc, x, 0.0, z, rA, rB);
+
+    size_t n2d = (size_t)(sc->m_max + 1) * (size_t)sc->n_xi * (size_t)sc->n_eta;
+    double local_rad[AIM_ETO_MAX_XI][4];
+    double local_rad_dz[AIM_ETO_MAX_XI][2];
+    double local_ang[AIM_ETO_MAX_ETA][4];
+    if (n2d > (size_t)(AIM_ETO_MAX_XI * AIM_ETO_MAX_ETA)) return;
+
+    double y_rad = 2.0 * sc->zeta * (cu - 1.0), ex = exp(-0.5 * y_rad);
+    for (int p = 0; p < sc->n_xi; ++p) {
+        double l0 = aim_eto_laguerre(p, 0.0, y_rad);
+        double l1 = (p >= 1) ? -aim_eto_laguerre(p - 1, 1.0, y_rad) : 0.0;
+        double l2 = (p >= 2) ?  aim_eto_laguerre(p - 2, 2.0, y_rad) : 0.0;
+        double Fy0 = ex * l0;
+        double Fy1 = ex * (-0.5 * l0 + l1);
+        double Fy2 = ex * (0.25 * l0 - l1 + l2);
+        double Fy3 = 0.0;
+        if (need_derivs) {
+            double l3 = (p >= 3) ? -aim_eto_laguerre(p - 3, 3.0, y_rad) : 0.0;
+            Fy3 = ex * (-0.125 * l0 + 0.75 * l1 - 1.5 * l2 + l3);
+        }
+        const double y_jet[4] = {y_rad, 2.0 * sc->zeta * su, 2.0 * sc->zeta * cu, 2.0 * sc->zeta * su};
+        const double Fy[4] = {Fy0, Fy1, Fy2, Fy3};
+        aim_eto_jet1d_compose(Fy, y_jet, local_rad[p]);
+        local_rad_dz[p][0] = 2.0 * (cu - 1.0) * Fy1;
+        local_rad_dz[p][1] = 2.0 * su * (Fy1 + y_rad * Fy2);
+        /* d/du of rad_dz0 wrt u not needed; instead notice dtheta of g_dz0 is zero, while du is local_rad_dz[p][1]! */
+    }
+    aim_eto_prolate_angular_jet3(sc->n_eta, 0, th, local_ang);
+
+    const aim_eto_j2 cu_j = {{cu, su, 0.0, cu, 0.0, 0.0}};
+    const aim_eto_j2 su_j = {{su, cu, 0.0, su, 0.0, 0.0}};
+    const aim_eto_j2 ct_j = {{ct, 0.0, -st, 0.0, 0.0, -ct}};
+    const aim_eto_j2 st_j = {{st, 0.0,  ct, 0.0, 0.0, -st}};
+    const aim_eto_j2 cu_st_j = aim_eto_j2_mul(cu_j, st_j);
+    const aim_eto_j2 su_ct_j = aim_eto_j2_mul(su_j, ct_j);
+    const aim_eto_j2 inv_D_j = (dn > 1e-18)
+        ? aim_eto_j2_inv(aim_eto_j2_scale(sc->a, aim_eto_j2_sub(
+              aim_eto_j2_mul(cu_j, cu_j), aim_eto_j2_mul(ct_j, ct_j))))
+        : aim_eto_j2_const(0.0);
+
+    aim_eto_j2 V_j = aim_eto_j2_const(V);
+    double dV_dR_ut = 0.0;
+    if (need_derivs) {
+        const aim_eto_j2 rA_j = aim_eto_j2_scale(sc->a, aim_eto_j2_add(cu_j, ct_j));
+        const aim_eto_j2 rB_j = aim_eto_j2_scale(sc->a, aim_eto_j2_sub(cu_j, ct_j));
+        V_j = aim_eto_j2_add(
+            aim_eto_j2_nuc_term(sc->cfg.Z_A, sc->cfg.finite_nucleus, sc->r_rms_A, rA_j),
+            aim_eto_j2_nuc_term(sc->cfg.Z_B, sc->cfg.finite_nucleus, sc->r_rms_B, rB_j));
+        aim_eto_nuc_pot_jet(sc, ax, z, sc->a, NULL, &dV_dR_ut);
+    }
+    double Vx_abs = (dn > 1e-18) ? (cu_st * V_j.v[1] + su_ct * V_j.v[2]) / dn : 0.0;
+    double Vz_pt = (dn > 1e-18) ? (su_ct * V_j.v[1] - cu_st * V_j.v[2]) / dn : 0.0;
+    double dV_dR_xz = dV_dR_ut - (ax * Vx_abs + z * Vz_pt) / sc->R;
+    double dz_dR = aim_eto_zeta_dR(sc);
+    double norm = 1.0 / sqrt(2.0 * AIM_ETO_PI);
+
+    for (int ch = 0; ch < 2; ++ch) {
+        aim_eto_j2 p0_j = aim_eto_j2_const(0.0);
+        double dR_ut = 0.0, dRu_ut = 0.0, dRt_ut = 0.0;
+        for (int p = 0; p < sc->n_xi; ++p) {
+            for (int q = 0; q < sc->n_eta; ++q) {
+                int j = p * sc->n_eta + q;
+                double a0 = k->coeff[ch][j];
+                aim_eto_j2 g_j = {{
+                    local_rad[p][0] * local_ang[q][0],
+                    local_rad[p][1] * local_ang[q][0],
+                    local_rad[p][0] * local_ang[q][1],
+                    local_rad[p][2] * local_ang[q][0],
+                    local_rad[p][1] * local_ang[q][1],
+                    local_rad[p][0] * local_ang[q][2]
+                }};
+                p0_j = aim_eto_j2_add(p0_j, aim_eto_j2_scale(norm * a0, g_j));
+                if (need_derivs) {
+                    double da = k->dcoeff_dR[ch][j];
+                    double r_dR = a0 * dz_dR * local_rad_dz[p][0] + da * local_rad[p][0];
+                    double ru_dR = a0 * dz_dR * local_rad_dz[p][1] + da * local_rad[p][1];
+                    dR_ut += norm * r_dR * local_ang[q][0];
+                    dRu_ut += norm * ru_dR * local_ang[q][0];
+                    dRt_ut += norm * r_dR * local_ang[q][1];
+                }
+            }
+        }
+        const aim_eto_j2 pu_j = {{p0_j.v[1], p0_j.v[3], p0_j.v[4], 0.0, 0.0, 0.0}};
+        const aim_eto_j2 pt_j = {{p0_j.v[2], p0_j.v[4], p0_j.v[5], 0.0, 0.0, 0.0}};
+        const aim_eto_j2 gx_j = aim_eto_j2_mul(aim_eto_j2_add(
+            aim_eto_j2_mul(cu_st_j, pu_j), aim_eto_j2_mul(su_ct_j, pt_j)), inv_D_j);
+        const aim_eto_j2 gz_j = aim_eto_j2_mul(aim_eto_j2_sub(
+            aim_eto_j2_mul(su_ct_j, pu_j), aim_eto_j2_mul(cu_st_j, pt_j)), inv_D_j);
+
+        double val = p0_j.v[0];
+        double dx_abs = gx_j.v[0];
+        double dx0 = sx * dx_abs;
+        double dz0 = gz_j.v[0];
+        if (grad) {
+            grad[ch][0] = dx0;
+            grad[ch][1] = dz0;
+        }
+        double E = (ch == 0 ? k->Eg : k->Eu) - 1.0 / k->R;
+        double gap = E + 2.0 * sc->c_eff * sc->c_eff - V;
+        double b0 = sc->is_nr ? 0.0 : sc->c_eff / gap;
+        v[ch][0] = val;
+        v[ch][1] = b0 * dx0;
+        v[ch][2] = 0.0;
+        v[ch][3] = b0 * dz0;
+
+        if (need_derivs) {
+            double gxx = (dn > 1e-18) ? (cu_st * gx_j.v[1] + su_ct * gx_j.v[2]) / dn : 0.0;
+            double gxz_abs = (dn > 1e-18) ? (su_ct * gx_j.v[1] - cu_st * gx_j.v[2]) / dn : 0.0;
+            double gzz = (dn > 1e-18) ? (su_ct * gz_j.v[1] - cu_st * gz_j.v[2]) / dn : 0.0;
+            double gxz = sx * gxz_abs;
+
+            double bx = sc->is_nr ? 0.0 : (b0 / gap) * sx * Vx_abs;
+            double bz = sc->is_nr ? 0.0 : (b0 / gap) * Vz_pt;
+            double db_dR = sc->is_nr ? 0.0 : -(b0 / gap) * (k->dE_elec_dR[ch] - dV_dR_xz);
+
+            double dR_gx_abs = ((dn > 1e-18) ? (cu_st * dRu_ut + su_ct * dRt_ut) / dn : 0.0) - dx_abs / sc->R;
+            double dR_gz = ((dn > 1e-18) ? (su_ct * dRu_ut - cu_st * dRt_ut) / dn : 0.0) - dz0 / sc->R;
+            double dR_v0 = dR_ut - (ax * dx_abs + z * dz0) / sc->R;
+            double dR_vx = sx * (dR_gx_abs - (ax * gxx + z * gxz_abs) / sc->R);
+            double dR_vz = dR_gz - (ax * gxz_abs + z * gzz) / sc->R;
+
+            if (dx_out) {
+                dx_out[ch][0] = dx0;
+                dx_out[ch][1] = bx * dx0 + b0 * gxx;
+                dx_out[ch][2] = 0.0;
+                dx_out[ch][3] = bx * dz0 + b0 * gxz;
+            }
+            if (dy_out) {
+                memset(dy_out[ch], 0, 4u * sizeof(double));
+                dy_out[ch][2] = b0 * gxx;
+            }
+            if (dz_out) {
+                dz_out[ch][0] = dz0;
+                dz_out[ch][1] = bz * dx0 + b0 * gxz;
+                dz_out[ch][2] = 0.0;
+                dz_out[ch][3] = bz * dz0 + b0 * gzz;
+            }
+            if (dr_out) {
+                dr_out[ch][0] = dR_v0;
+                dr_out[ch][1] = db_dR * dx0 + b0 * dR_vx;
+                dr_out[ch][2] = 0.0;
+                dr_out[ch][3] = db_dR * dz0 + b0 * dR_vz;
+            }
+        }
+    }
+}
+
 /* Values at cylindrical coordinates (x,0,z); x may be signed. */
 static void aim_joint_values(const aim_eto_state_ctx *sc, const aim_eto_rknot *k, double x, double z,
                              double v[2][4], double grad[2][2])
 {
-    double u, th, phi;
-    aim_eto_xyz_to_uthphi(sc->a, x, 0.0, z, &u, &th, &phi);
-    size_t n2d = (size_t)(sc->m_max + 1) * (size_t)sc->n_xi * (size_t)sc->n_eta;
-    double local_buf[3 * AIM_ETO_LOCAL_BASIS_CAP];
-    double *heap_buf = (n2d > AIM_ETO_LOCAL_BASIS_CAP)
-        ? (double *)malloc(3u * n2d * sizeof(double))
-        : NULL;
-    double *g = heap_buf ? heap_buf : local_buf;
-    double *gu = g + n2d;
-    double *gt = gu + n2d;
-    if (n2d > AIM_ETO_LOCAL_BASIS_CAP && !heap_buf) {
-        memset(v, 0, sizeof(double) * 8u);
-        if (grad) memset(grad, 0, sizeof(double) * 4u);
-        return;
-    }
-    aim_eto_eval_basis_2d_pt(sc, u, th, g, gu, gt);
-    double cu = cosh(u), su = sinh(u), ct = cos(th), st = sin(th);
-    double dn = sc->a * (cu * cu - ct * ct);
-    double V = aim_eto_eval_nuc_pot(sc, x, 0, z, sc->a * (cu + ct), sc->a * (cu - ct));
-    for (int ch = 0; ch < 2; ++ch) {
-        double val = 0.0, du = 0.0, dt = 0.0;
-        for (int j = 0; j < sc->nb_spatial; ++j) {
-            double a = k->coeff[ch][j];
-            val += a * g[j];
-            du += a * gu[j];
-            dt += a * gt[j];
-        }
-        double norm = 1.0 / sqrt(2.0 * AIM_ETO_PI);
-        double dx = 0.0, dz = 0.0;
-        if (dn > 0.0) {
-            dx = norm * (cu * st * du + su * ct * dt) / dn;
-            if (x < 0)
-                dx = -dx;
-            dz = norm * (su * ct * du - cu * st * dt) / dn;
-        }
-        if (grad) {
-            grad[ch][0] = dx;
-            grad[ch][1] = dz;
-        }
-        double E = (ch == 0 ? k->Eg : k->Eu) - 1.0 / k->R;
-        double b = sc->is_nr ? 0.0 : sc->c_eff / (E + 2.0 * sc->c_eff * sc->c_eff - V);
-        v[ch][0] = norm * val;
-        v[ch][1] = b * dx;
-        v[ch][2] = 0;
-        v[ch][3] = b * dz;
-    }
-    free(heap_buf);
+    aim_joint_point_jet(sc, k, x, z, 0, v, grad, NULL, NULL, NULL, NULL);
 }
 
 static double aim_joint_density(const aim_eto_state_ctx *s, const aim_eto_rknot *k, double cg, double cu,
@@ -2708,92 +4380,290 @@ static double aim_joint_density(const aim_eto_state_ctx *s, const aim_eto_rknot 
 static int32_t aim_joint_states(aim_eto_state_ctx *s, aim_eto_rknot *k)
 {
     k->R = s->R;
+    aim_eto_eigenspace eig[2];
+    memset(eig, 0, sizeof(eig));
+    double E_elec[2] = {0.0, 0.0};
+    int32_t rc = AIM_OK;
     for (int ch = 0; ch < 2; ++ch) {
-        int32_t rc = aim_eto_solve_system(s, 2 * ch);
-        if (rc != AIM_OK)
+        rc = aim_eto_solve_system_eig(s, 2 * ch, &eig[ch]);
+        if (rc != AIM_OK) {
+            aim_eto_eigenspace_free(&eig[0]);
+            aim_eto_eigenspace_free(&eig[1]);
             return rc;
-        if (ch == 0)
-            k->Eg = s->E_elec + 1.0 / s->R;
-        else
-            k->Eu = s->E_elec + 1.0 / s->R;
-        /* The axial zero-field min-max solver selects the real spin-up
-         * member of each doublet and normalizes the full spinor. */
+        }
+        E_elec[ch] = s->E_elec;
+        if (ch == 0) k->Eg = s->E_elec + 1.0 / s->R;
+        else k->Eu = s->E_elec + 1.0 / s->R;
         for (int j = 0; j < s->nb_spatial; ++j)
             k->coeff[ch][j] = s->c_re[2 * j];
     }
-    if (!(k->Eu > k->Eg))
+    if (!(k->Eu > k->Eg)) {
+        aim_eto_eigenspace_free(&eig[0]);
+        aim_eto_eigenspace_free(&eig[1]);
         return AIM_ERR_CONVERGE;
-    /* Check the normalization and orthogonality in the integration metric
-     * before fixing the relative phase used in nuclear derivatives. */
+    }
+
     double norm[2] = {0, 0}, mid[2][4], pos[2][4];
     double overlap = 0.0;
+    double ch_sgn[2] = {1.0, 1.0};
     for (int iu = 0; iu < s->nu_q; ++iu) {
         double cx = cosh(s->u_q[iu]), sx = sinh(s->u_q[iu]);
         for (int it = 0; it < s->nt_q; ++it) {
             double ct = cos(s->th_q[it]), st = sin(s->th_q[it]);
             double v[2][4];
             aim_joint_values(s, k, s->a * sx * st, s->a * cx * ct, v, NULL);
-            double w =
-                2.0 * AIM_ETO_PI * pow(s->a, 3) * (cx * cx - ct * ct) * sx * st * s->w_u[iu] * s->w_th[it];
-            for (int ch = 0; ch < 2; ++ch)
-                norm[ch] += w * aim_joint_dot(v[ch], v[ch]);
+            double w = 2.0 * AIM_ETO_PI * pow(s->a, 3) * (cx * cx - ct * ct) * sx * st * s->w_u[iu] * s->w_th[it];
+            for (int ch = 0; ch < 2; ++ch) norm[ch] += w * aim_joint_dot(v[ch], v[ch]);
             overlap += w * aim_joint_dot(v[0], v[1]);
         }
     }
     aim_joint_values(s, k, 0, 0, mid, NULL);
     aim_joint_values(s, k, 0, 0.4 * k->R, pos, NULL);
     for (int ch = 0; ch < 2; ++ch) {
-        if (!isfinite(norm[ch]) || fabs(norm[ch] - 1) > 1e-7 || fabs(overlap) > 1e-7)
+        if (!isfinite(norm[ch]) || fabs(norm[ch] - 1) > 1e-7 || fabs(overlap) > 1e-7) {
+            aim_eto_eigenspace_free(&eig[0]);
+            aim_eto_eigenspace_free(&eig[1]);
             return AIM_ERR_CONVERGE;
+        }
         double sign_probe = ch == 0 ? mid[0][0] : pos[1][0];
-        if (fabs(sign_probe) < 1e-12)
+        if (fabs(sign_probe) < 1e-12) {
+            aim_eto_eigenspace_free(&eig[0]);
+            aim_eto_eigenspace_free(&eig[1]);
             return AIM_ERR_CONVERGE;
-        if (sign_probe < 0)
-            for (int j = 0; j < s->nb_spatial; ++j)
-                k->coeff[ch][j] = -k->coeff[ch][j];
+        }
+        if (sign_probe < 0) {
+            ch_sgn[ch] = -1.0;
+            for (int j = 0; j < s->nb_spatial; ++j) k->coeff[ch][j] = -k->coeff[ch][j];
+        }
     }
+
+    /* Exact coupled-perturbed R derivatives dE_elec/dR and dc/dR at fixed (u, th) */
+    int32_t nsp = s->nb_spatial;
+    size_t nsp2 = (size_t)nsp * (size_t)nsp;
+    double *Bp = (double *)calloc(nsp2, sizeof(double));
+    double *Vp = (double *)calloc(nsp2, sizeof(double));
+    double *B0 = (double *)calloc(nsp2, sizeof(double));
+    double *Kp0 = (double *)calloc(nsp2, sizeof(double));
+    double *Knorm0 = (double *)calloc(nsp2, sizeof(double));
+    double *Kp1 = (double *)calloc(nsp2, sizeof(double));
+    double *Knorm1 = (double *)calloc(nsp2, sizeof(double));
+    double *Knorm_p0 = (double *)calloc(nsp2, sizeof(double));
+    double *Knorm_p1 = (double *)calloc(nsp2, sizeof(double));
+    double *P_b = (double *)calloc((size_t)nsp, sizeof(double));
+    double *PdR_b = (double *)calloc((size_t)nsp, sizeof(double));
+    double *Sz_b = (double *)calloc((size_t)nsp, sizeof(double));
+    double *Sx_b = (double *)calloc((size_t)nsp, sizeof(double));
+    double *SzdR_b = (double *)calloc((size_t)nsp, sizeof(double));
+    double *SxdR_b = (double *)calloc((size_t)nsp, sizeof(double));
+    if (!Bp || !Vp || !B0 || !Kp0 || !Knorm0 || !Kp1 || !Knorm1 ||
+        !Knorm_p0 || !Knorm_p1 || !P_b || !PdR_b || !Sz_b || !Sx_b || !SzdR_b || !SxdR_b) {
+        free(Bp); free(Vp); free(B0); free(Kp0); free(Knorm0); free(Kp1); free(Knorm1);
+        free(Knorm_p0); free(Knorm_p1); free(P_b); free(PdR_b); free(Sz_b); free(Sx_b); free(SzdR_b); free(SxdR_b);
+        aim_eto_eigenspace_free(&eig[0]);
+        aim_eto_eigenspace_free(&eig[1]);
+        return AIM_ERR_NOMEM;
+    }
+
+    double dz_dR = aim_eto_zeta_dR(s);
+    double inv_sqrt_2pi = 1.0 / sqrt(2.0 * AIM_ETO_PI);
+    double rt_kin = sqrt(s->kin_scale);
+    for (int32_t iu = 0; iu < s->nu_q; ++iu) {
+        double u = s->u_q[iu], cu = cosh(u), su = sinh(u);
+        double y_rad = 2.0 * s->zeta * (cu - 1.0), ex = exp(-0.5 * y_rad);
+        double rad[AIM_ETO_MAX_XI], rad_u[AIM_ETO_MAX_XI], rad_dz[AIM_ETO_MAX_XI], rad_du_dz[AIM_ETO_MAX_XI];
+        for (int p = 0; p < s->n_xi; ++p) {
+            double l0 = aim_eto_laguerre(p, 0.0, y_rad);
+            double l1 = (p >= 1) ? -aim_eto_laguerre(p - 1, 1.0, y_rad) : 0.0;
+            double l2 = (p >= 2) ?  aim_eto_laguerre(p - 2, 2.0, y_rad) : 0.0;
+            double F0 = ex * l0, F1 = ex * (-0.5 * l0 + l1), F2 = ex * (0.25 * l0 - l1 + l2);
+            rad[p] = F0;
+            rad_u[p] = 2.0 * s->zeta * su * F1;
+            rad_dz[p] = 2.0 * (cu - 1.0) * F1;
+            rad_du_dz[p] = 2.0 * su * (F1 + y_rad * F2);
+        }
+        for (int32_t it = 0; it < s->nt_q; ++it) {
+            double th = s->th_q[it], ct = cos(th), st = sin(th);
+            double ang[AIM_ETO_MAX_ETA], ang_t[AIM_ETO_MAX_ETA];
+            aim_eto_prolate_angular(s->n_eta, 0, th, ang, ang_t);
+            double dn = s->a * (cu * cu - ct * ct);
+            double w = 2.0 * AIM_ETO_PI * (s->a * s->a * s->a) * (cu * cu - ct * ct) * su * st * s->w_u[iu] * s->w_th[it];
+            double rA = s->a * (cu + ct), rB = s->a * (cu - ct);
+            double V = aim_eto_eval_nuc_pot(s, s->a * su * st, 0.0, s->a * cu * ct, rA, rB);
+            double dV_dR = 0.0;
+            aim_eto_nuc_pot_jet(s, s->a * su * st, s->a * cu * ct, s->a, NULL, &dV_dR);
+
+            double gap0 = E_elec[0] + 2.0 * s->c_eff * s->c_eff - V;
+            double gap1 = E_elec[1] + 2.0 * s->c_eff * s->c_eff - V;
+            double w1_0 = s->is_nr ? 0.5 : (s->c_eff * s->c_eff / gap0);
+            double w2_0 = s->is_nr ? 0.0 : (w1_0 / gap0);
+            double w3_0 = s->is_nr ? 0.0 : (w2_0 / gap0);
+            double w1_1 = s->is_nr ? 0.5 : (s->c_eff * s->c_eff / gap1);
+            double w2_1 = s->is_nr ? 0.0 : (w1_1 / gap1);
+            double w3_1 = s->is_nr ? 0.0 : (w2_1 / gap1);
+
+            for (int p = 0; p < s->n_xi; ++p) {
+                for (int q = 0; q < s->n_eta; ++q) {
+                    int idx = p * s->n_eta + q;
+                    double g = rad[p] * ang[q];
+                    double gu = rad_u[p] * ang[q];
+                    double gt = rad[p] * ang_t[q];
+                    double gdR = dz_dR * rad_dz[p] * ang[q];
+                    double gu_dR = dz_dR * rad_du_dz[p] * ang[q];
+                    double gt_dR = dz_dR * rad_dz[p] * ang_t[q];
+                    double gx = (cu * st * gu + su * ct * gt) / dn;
+                    double gz = (su * ct * gu - cu * st * gt) / dn;
+                    double gx_dR = (cu * st * gu_dR + su * ct * gt_dR) / dn - gx / s->R;
+                    double gz_dR = (su * ct * gu_dR - cu * st * gt_dR) / dn - gz / s->R;
+                    P_b[idx] = g * inv_sqrt_2pi;
+                    PdR_b[idx] = gdR * inv_sqrt_2pi;
+                    Sx_b[idx] = -rt_kin * gx * inv_sqrt_2pi;
+                    Sz_b[idx] = -rt_kin * gz * inv_sqrt_2pi;
+                    SxdR_b[idx] = -rt_kin * gx_dR * inv_sqrt_2pi;
+                    SzdR_b[idx] = -rt_kin * gz_dR * inv_sqrt_2pi;
+                }
+            }
+            for (int a = 0; a < nsp; ++a) {
+                for (int b = a; b < nsp; ++b) {
+                    size_t ab = (size_t)a * (size_t)nsp + (size_t)b;
+                    size_t ba = (size_t)b * (size_t)nsp + (size_t)a;
+                    double pp = P_b[a] * P_b[b];
+                    double ppd = PdR_b[a] * P_b[b] + P_b[a] * PdR_b[b];
+                    double ss = Sx_b[a] * Sx_b[b] + Sz_b[a] * Sz_b[b];
+                    double ssd = SxdR_b[a] * Sx_b[b] + Sx_b[a] * SxdR_b[b] +
+                                 SzdR_b[a] * Sz_b[b] + Sz_b[a] * SzdR_b[b];
+                    double bp_val = w * ((3.0 / s->R) * pp + ppd);
+                    double vp_val = w * ((3.0 / s->R * V + dV_dR) * pp + V * ppd);
+                    double kp0_v = w * ((3.0 / s->R * w1_0 + w2_0 * dV_dR) * ss + w1_0 * ssd);
+                    double kp1_v = w * ((3.0 / s->R * w1_1 + w2_1 * dV_dR) * ss + w1_1 * ssd);
+                    B0[ab] = B0[ba] = B0[ab] + w * pp;
+                    Bp[ab] = Bp[ba] = Bp[ab] + bp_val;
+                    Vp[ab] = Vp[ba] = Vp[ab] + vp_val;
+                    Kp0[ab] = Kp0[ba] = Kp0[ab] + kp0_v;
+                    Kp1[ab] = Kp1[ba] = Kp1[ab] + kp1_v;
+                    if (!s->is_nr) {
+                        Knorm0[ab] = Knorm0[ba] = Knorm0[ab] + w * w2_0 * ss;
+                        Knorm1[ab] = Knorm1[ba] = Knorm1[ab] + w * w2_1 * ss;
+                        Knorm_p0[ab] = Knorm_p0[ba] = Knorm_p0[ab] + w * ((3.0 / s->R * w2_0 + 2.0 * w3_0 * dV_dR) * ss + w2_0 * ssd);
+                        Knorm_p1[ab] = Knorm_p1[ba] = Knorm_p1[ab] + w * ((3.0 / s->R * w2_1 + 2.0 * w3_1 * dV_dR) * ss + w2_1 * ssd);
+                    }
+                }
+            }
+        }
+    }
+
+    for (int ch = 0; ch < 2; ++ch) {
+        const double *Kp = (ch == 0) ? Kp0 : Kp1;
+        const double *Knorm = (ch == 0) ? Knorm0 : Knorm1;
+        const double *Knorm_p = (ch == 0) ? Knorm_p0 : Knorm_p1;
+        double *rhs_vec = P_b;
+        double *c_perp = PdR_b;
+        const double *c_ch = k->coeff[ch];
+        double E0_ch = E_elec[ch];
+
+        double E_dR_num = 0.0;
+        for (int a = 0; a < nsp; ++a) {
+            double row = 0.0;
+            for (int b = 0; b < nsp; ++b) {
+                size_t ab = (size_t)a * (size_t)nsp + (size_t)b;
+                row += (Vp[ab] + Kp[ab] - E0_ch * Bp[ab]) * c_ch[b];
+            }
+            E_dR_num += c_ch[a] * row;
+        }
+        k->dE_elec_dR[ch] = E_dR_num;
+
+        for (int a = 0; a < nsp; ++a) {
+            double val = 0.0;
+            for (int b = 0; b < nsp; ++b) {
+                size_t ab = (size_t)a * (size_t)nsp + (size_t)b;
+                val += (Vp[ab] + Kp[ab] - E0_ch * Bp[ab] - E_dR_num * Knorm[ab]) * c_ch[b];
+            }
+            rhs_vec[a] = val;
+        }
+
+        int32_t nk_ch = eig[ch].nk, sel = eig[ch].sel_idx;
+        memset(c_perp, 0, (size_t)nsp * sizeof(double));
+        for (int32_t m = 0; m < nk_ch; ++m) {
+            if (m == sel) continue;
+            double dE = eig[ch].evals[m] - E0_ch;
+            if (fabs(dE) <= 1e-12) continue;
+            double proj = 0.0;
+            for (int a = 0; a < nsp; ++a) {
+                proj += eig[ch].vec_re[(size_t)a * (size_t)nk_ch + (size_t)m] * rhs_vec[a];
+            }
+            double alpha_m = -proj / dE;
+            for (int a = 0; a < nsp; ++a) {
+                c_perp[a] += alpha_m * eig[ch].vec_re[(size_t)a * (size_t)nk_ch + (size_t)m];
+            }
+        }
+
+        double u_sel_norm = 1.0 / sqrt(1.0 + eig[ch].small_norm);
+        double term1 = 0.0, term2 = 0.0;
+        for (int a = 0; a < nsp; ++a) {
+            double rc_v = 0.0, rn = 0.0;
+            for (int b = 0; b < nsp; ++b) {
+                size_t ab = (size_t)a * (size_t)nsp + (size_t)b;
+                rc_v += (B0[ab] + Knorm[ab]) * c_perp[b];
+                rn += (Bp[ab] + Knorm_p[ab]) * c_ch[b];
+            }
+            term1 += c_ch[a] * rc_v;
+            term2 += 0.5 * c_ch[a] * rn;
+        }
+        /* For Dirac K2 exact channel trace, subtract E_dR_num * sum w*w3*|sp|^2 directly via point check if !is_nr */
+        if (!s->is_nr) {
+            double cKc = 0.0;
+            for (int32_t iu = 0; iu < s->nu_q; ++iu) {
+                double u = s->u_q[iu], cu = cosh(u), su = sinh(u);
+                for (int32_t it = 0; it < s->nt_q; ++it) {
+                    double th = s->th_q[it], ct = cos(th), st = sin(th);
+                    double r_cyl = s->a * su * st, z = s->a * cu * ct;
+                    double V = aim_eto_eval_nuc_pot(s, r_cyl, 0.0, z, s->a * (cu + ct), s->a * (cu - ct));
+                    double w = 2.0 * AIM_ETO_PI * (s->a * s->a * s->a) * (cu * cu - ct * ct) * su * st * s->w_u[iu] * s->w_th[it];
+                    double v_pt[2][4], gr_pt[2][2];
+                    aim_joint_values(s, k, r_cyl, z, v_pt, gr_pt);
+                    double gap = E0_ch + 2.0 * s->c_eff * s->c_eff - V;
+                    double s2_v = v_pt[ch][1] * v_pt[ch][1] + v_pt[ch][3] * v_pt[ch][3];
+                    cKc += w * (s2_v / gap);
+                }
+            }
+            term2 -= E_dR_num * cKc;
+        }
+        double alpha_sel = -u_sel_norm * (term1 + term2);
+        for (int a = 0; a < nsp; ++a) {
+            double u_s = ch_sgn[ch] * eig[ch].vec_re[(size_t)a * (size_t)nk_ch + (size_t)sel];
+            k->dcoeff_dR[ch][a] = c_perp[a] + alpha_sel * u_s;
+        }
+    }
+
+    free(Bp); free(Vp); free(B0); free(Kp0); free(Knorm0); free(Kp1); free(Knorm1);
+    free(Knorm_p0); free(Knorm_p1); free(P_b); free(PdR_b); free(Sz_b); free(Sx_b); free(SzdR_b); free(SxdR_b);
+    aim_eto_eigenspace_free(&eig[0]);
+    aim_eto_eigenspace_free(&eig[1]);
     return AIM_OK;
 }
 
-static int32_t aim_joint_probe_response(aim_ctx *ctx, aim_eto_dm_config cfg, double F, double qe,
-                                        aim_eto_rknot *k)
+static int32_t aim_joint_probe_response(aim_ctx *ctx, aim_eto_dm_config cfg, double qe, aim_eto_rknot *k)
 {
-    aim_eto_dm_result r0, rp, rm;
+    aim_eto_dm_result r0;
     cfg.m_max = 1;
     cfg.n_xi = 8;
     cfg.n_eta = 5;
     int32_t rc = aim_eto_run_dm_internal(ctx, &cfg, 1, &r0);
-    if (rc != AIM_OK)
-        return rc;
+    if (rc != AIM_OK) return rc;
     k->sigA = r0.sigma_iso_A_ppm;
     k->sigB = r0.sigma_iso_B_ppm;
-    for (int ax = 0; ax <= 2; ax += 2) {
-        if (ax == 2) {
-            cfg.m_max = 0;
-            cfg.n_xi = 9;
-            cfg.n_eta = 6;
-        }
-        double E0 = ax == 2 ? k->Eg : r0.E_total_ha;
-        cfg.e_field_au[ax] = F * qe;
-        rc = aim_eto_run_dm_internal(ctx, &cfg, 0, &rp);
-        if (rc != AIM_OK)
-            return rc;
-        if (ax == 0) {
-            /* A pi rotation around z reverses a transverse electric field. */
-            rm = rp;
-        } else {
-            cfg.e_field_au[ax] = -F * qe;
-            rc = aim_eto_run_dm_internal(ctx, &cfg, 0, &rm);
-            if (rc != AIM_OK)
-                return rc;
-        }
-        cfg.e_field_au[ax] = 0;
-        double alpha = -(rp.E_total_ha + rm.E_total_ha - 2 * E0) / (F * F);
-        if (ax == 0)
-            k->at_tot = alpha;
-        else
-            k->ap_rest = alpha - 2 * qe * qe * k->z_gu * k->z_gu / (k->Eu - k->Eg);
-    }
+
+    aim_eto_stark_result sr;
+    rc = aim_eto_eval_stark_response(ctx, &cfg, 0, &sr);
+    if (rc != AIM_OK) return rc;
+    k->at_tot = qe * qe * sr.alpha_au;
+
+    cfg.m_max = 0;
+    cfg.n_xi = 9;
+    cfg.n_eta = 6;
+    rc = aim_eto_eval_stark_response(ctx, &cfg, 2, &sr);
+    if (rc != AIM_OK) return rc;
+    double alpha_par = qe * qe * sr.alpha_au;
+    k->ap_rest = alpha_par - 2.0 * qe * qe * k->z_gu * k->z_gu / (k->Eu - k->Eg);
     return AIM_OK;
 }
 
@@ -2802,34 +4672,11 @@ typedef struct {
     double dr[2][4], tx[2][4], ty[2][4];
 } aim_joint_derivatives;
 
-static void aim_joint_derivs(const aim_eto_state_ctx *s, const aim_eto_rknot *kn, const aim_eto_state_ctx *sp,
-                             const aim_eto_rknot *kp, const aim_eto_state_ctx *sm, const aim_eto_rknot *km,
+static void aim_joint_derivs(const aim_eto_state_ctx *s, const aim_eto_rknot *kn,
                              double x, double z, aim_joint_derivatives *d)
 {
     memset(d, 0, sizeof(*d));
-    double vp[2][4], vm[2][4], df[2][2];
-    aim_joint_values(s, kn, x, z, d->v, df);
-    aim_joint_values(sp, kp, x, z, vp, NULL);
-    aim_joint_values(sm, km, x, z, vm, NULL);
-    for (int ch = 0; ch < 2; ++ch) {
-        d->dx[ch][0] = df[ch][0];
-        d->dz[ch][0] = df[ch][1];
-        for (int j = 0; j < 4; ++j)
-            d->dr[ch][j] = (vp[ch][j] - vm[ch][j]) / (sp->R - sm->R);
-    }
-    if (!s->is_nr) {
-        const double h = 1e-4;
-        for (int ax = 0; ax < 2; ++ax) {
-            aim_joint_values(s, kn, x + (ax == 0 ? h : 0), z + (ax == 1 ? h : 0), vp, NULL);
-            aim_joint_values(s, kn, x - (ax == 0 ? h : 0), z - (ax == 1 ? h : 0), vm, NULL);
-            for (int ch = 0; ch < 2; ++ch)
-                for (int j = 1; j < 4; ++j) {
-                    (ax == 0 ? d->dx : d->dz)[ch][j] = (vp[ch][j] - vm[ch][j]) / (2 * h);
-                }
-        }
-        for (int ch = 0; ch < 2; ++ch)
-            d->dy[ch][2] = d->v[ch][1] / x;
-    }
+    aim_joint_point_jet(s, kn, x, z, 1, d->v, NULL, d->dx, d->dy, d->dz, d->dr);
     for (int ch = 0; ch < 2; ++ch) {
         /* Rotation of the internuclear axis towards x or y at fixed
          * electron position. Rotate the lower-component vector too. */
@@ -2842,13 +4689,14 @@ static void aim_joint_derivs(const aim_eto_state_ctx *s, const aim_eto_rknot *kn
 }
 
 static int32_t aim_eto_compute_rknot(aim_ctx *ctx, double R, double mA, double mB, double c_au,
-                                     int32_t finite_nucleus, double field_step, aim_eto_rknot *kn,
-                                     aim_eto_rknot *kp, aim_eto_rknot *km, aim_eto_state_ctx *state,
-                                     aim_eto_state_ctx *state_plus, aim_eto_state_ctx *state_minus)
+                                     int32_t finite_nucleus, int32_t compute_response,
+                                     aim_eto_rknot *kn, aim_eto_state_ctx *state)
 {
     memset(kn, 0, sizeof(*kn));
+    memset(state, 0, sizeof(*state));
     aim_eto_dm_config cfg;
     aim_eto_dm_config_default(&cfg);
+    cfg.R_bohr = R;
     cfg.mass_A_me = mA;
     cfg.mass_B_me = mB;
     cfg.c_au = c_au;
@@ -2857,33 +4705,21 @@ static int32_t aim_eto_compute_rknot(aim_ctx *ctx, double R, double mA, double m
     cfg.n_xi = 9;
     cfg.n_eta = 6;
     double mu = mA * mB / (mA + mB);
-    const double dR = 0.001;
-    aim_eto_rknot *ks[3] = {kn, kp, km};
-    aim_eto_state_ctx *states[3] = {state, state_plus, state_minus};
-    memset(kp, 0, sizeof(*kp));
-    memset(km, 0, sizeof(*km));
-    for (int i = 0; i < 3; ++i)
-        memset(states[i], 0, sizeof(*states[i]));
-    int32_t rc = AIM_OK;
-    for (int i = 0; i < 3; ++i) {
-        cfg.R_bohr = R + (i == 1 ? dR : i == 2 ? -dR : 0);
-        rc = aim_eto_setup_ctx(ctx, &cfg, states[i]);
-        if (rc != AIM_OK)
-            break;
-        rc = aim_joint_states(states[i], ks[i]);
-        if (rc != AIM_OK)
-            break;
+    int32_t rc = aim_eto_setup_ctx(ctx, &cfg, state);
+    if (rc == AIM_OK) rc = aim_joint_states(state, kn);
+    if (rc != AIM_OK) {
+        aim_eto_free_ctx(state);
+        return rc;
     }
-    const aim_eto_state_ctx *s = states[0];
-    for (int iu = 0; rc == AIM_OK && iu < s->nu_q; ++iu) {
+    const aim_eto_state_ctx *s = state;
+    for (int iu = 0; iu < s->nu_q; ++iu) {
         double cx = cosh(s->u_q[iu]), sx = sinh(s->u_q[iu]);
         for (int it = 0; it < s->nt_q; ++it) {
             double ct = cos(s->th_q[it]), st = sin(s->th_q[it]);
             double x = s->a * sx * st, z = s->a * cx * ct;
-            double w =
-                2 * AIM_ETO_PI * pow(s->a, 3) * (cx * cx - ct * ct) * sx * st * s->w_u[iu] * s->w_th[it];
+            double w = 2.0 * AIM_ETO_PI * pow(s->a, 3) * (cx * cx - ct * ct) * sx * st * s->w_u[iu] * s->w_th[it];
             aim_joint_derivatives d;
-            aim_joint_derivs(s, kn, states[1], kp, states[2], km, x, z, &d);
+            aim_joint_derivs(s, kn, x, z, &d);
             double V = aim_eto_eval_nuc_pot(s, x, 0, z, s->a * (cx + ct), s->a * (cx - ct));
             for (int ch = 0; ch < 2; ++ch) {
                 double rho = aim_joint_dot(d.v[ch], d.v[ch]);
@@ -2904,13 +4740,13 @@ static int32_t aim_eto_compute_rknot(aim_ctx *ctx, double R, double mA, double m
                 kn->dboc[ch] += w * (0.25 * p2 + d2) / (2 * mu);
             }
             double overlap_gu = aim_joint_dot(d.v[0], d.v[1]);
-            double lower_gu=d.v[0][1]*d.v[1][1]+d.v[0][3]*d.v[1][3];
-            double kinetic_gu=s->is_nr ? 0.5*(d.dx[0][0]*d.dx[1][0]+d.dz[0][0]*d.dz[1][0]) :
-                s->c_eff*(d.v[0][1]*d.dx[1][0]+d.v[1][1]*d.dx[0][0]+
-                    d.v[0][3]*d.dz[1][0]+d.v[1][3]*d.dz[0][0]-2*s->c_eff*lower_gu);
-            kn->Te_gu+=w*kinetic_gu;
-            kn->Ve_gu+=w*V*overlap_gu;
-            kn->small_gu+=w*lower_gu;
+            double lower_gu = d.v[0][1] * d.v[1][1] + d.v[0][3] * d.v[1][3];
+            double kinetic_gu = s->is_nr ? 0.5 * (d.dx[0][0] * d.dx[1][0] + d.dz[0][0] * d.dz[1][0]) :
+                s->c_eff * (d.v[0][1] * d.dx[1][0] + d.v[1][1] * d.dx[0][0] +
+                    d.v[0][3] * d.dz[1][0] + d.v[1][3] * d.dz[0][0] - 2 * s->c_eff * lower_gu);
+            kn->Te_gu += w * kinetic_gu;
+            kn->Ve_gu += w * V * overlap_gu;
+            kn->small_gu += w * lower_gu;
             kn->z_gu += w * z * overlap_gu;
             for (int atom = 0; atom < 2; ++atom) {
                 double inv_r = 1.0 / (s->a * (atom == 0 ? cx + ct : cx - ct));
@@ -2926,63 +4762,329 @@ static int32_t aim_eto_compute_rknot(aim_ctx *ctx, double R, double mA, double m
                                  R);
         }
     }
-    if (rc != AIM_OK) {
-        for (int i = 0; i < 3; ++i)
-            aim_eto_free_ctx(states[i]);
-        return rc;
-    }
-    if (field_step <= 0.0) return AIM_OK;
-    cfg.R_bohr = R;
-    rc = aim_joint_probe_response(ctx, cfg, field_step, 1.0 + 1.0 / (mA + mB + 1.0), kn);
-    if (rc != AIM_OK)
-        for (int i = 0; i < 3; ++i)
-            aim_eto_free_ctx(states[i]);
+    if (!compute_response) return AIM_OK;
+    rc = aim_joint_probe_response(ctx, cfg, 1.0 + 1.0 / (mA + mB + 1.0), kn);
+    if (rc != AIM_OK) aim_eto_free_ctx(state);
     return rc;
 }
 
-/* Interpolate the wavepacket at fixed physical electron coordinates. The
- * radial sine basis uses the measure dR so the Cartesian amplitude is u/R. */
-static double aim_joint_log_density(int n, const aim_eto_state_ctx *s, const aim_eto_rknot *k,
-                                    const double *cg, const double *cu, double R, double x, double z)
+/* Non-singular closed-form on-axis (x = 0, z) spinor jet in prolate coordinates
+ * (xi, eta) for arbitrary channel states.  force_branch < 0 chooses |z| < a
+ * automatically; 1 forces the inner foci-segment branch (xi = 1) and 0 forces
+ * the outer axial ray branch (|eta| = 1). */
+typedef struct aim_joint_ax_spinor {
+    double v0, v0_z, v0_zz, v0_xx;
+    double v1_x;
+    double v3, v3_z, v3_zz, v3_xx;
+} aim_joint_ax_spinor;
+
+typedef struct aim_joint_ax_pair {
+    double val, dz, dzz, dxx;
+} aim_joint_ax_pair;
+
+static void aim_joint_axis_nuc_pot(
+    const aim_eto_state_ctx *sc, double z,
+    double *V_out, double *Vz_out, double *Vzz_out, double *Vxx_out)
+{
+    double V = 0.0, Vz = 0.0, Vzz = 0.0, Vxx = 0.0;
+    const double charges[2] = {sc->cfg.Z_A, sc->cfg.Z_B};
+    const double z_pos[2] = {-sc->a, sc->a};
+    const double rms[2] = {sc->r_rms_A, sc->r_rms_B};
+    const double inv_sqrt_pi = 1.0 / sqrt(AIM_ETO_PI);
+    for (int c = 0; c < 2; ++c) {
+        if (!(charges[c] > 0.0)) continue;
+        double dz_c = z - z_pos[c];
+        double r0 = fabs(dz_c);
+        double sgn_c = (dz_c >= 0.0) ? 1.0 : -1.0;
+        double fc = 0.0, fc_p = 0.0, fc_p_r = 0.0, fc_pp = 0.0;
+        if (sc->cfg.finite_nucleus && rms[c] > 0.0) {
+            double rt = sqrt(1.5) / rms[c];
+            double u = rt * r0;
+            if (u < 1e-4) {
+                double u2 = u * u, u4 = u2 * u2, u6 = u4 * u2;
+                double c1 = 2.0 * rt * inv_sqrt_pi;
+                double c3 = c1 * rt * rt;
+                fc = c1 * (1.0 - u2 / 3.0 + u4 / 10.0 - u6 / 42.0);
+                fc_p_r = c3 * (-2.0 / 3.0 + 2.0 * u2 / 5.0 - u4 / 7.0);
+                fc_p = dz_c * fc_p_r;
+                fc_pp = c3 * (-2.0 / 3.0 + 6.0 * u2 / 5.0 - 5.0 * u4 / 7.0);
+                /* fc_p already includes dz_c sign when u < 1e-4 */
+                V   -= charges[c] * fc;
+                Vz  -= charges[c] * fc_p;
+                Vzz -= charges[c] * fc_pp;
+                Vxx -= charges[c] * fc_p_r;
+                continue;
+            }
+            double r_safe = (r0 > 1e-13) ? r0 : 1e-13;
+            double e = 2.0 * rt * inv_sqrt_pi * exp(-u * u);
+            fc = erf(rt * r_safe) / r_safe;
+            fc_p = (e - fc) / r_safe;
+            fc_p_r = fc_p / r_safe;
+            fc_pp = (-2.0 * rt * rt * e - 2.0 * fc_p) / r_safe;
+        } else {
+            double r_safe = (r0 > 1e-13) ? r0 : 1e-13;
+            double inv_r = 1.0 / r_safe;
+            double inv_r2 = inv_r * inv_r;
+            fc = inv_r;
+            fc_p = -inv_r2;
+            fc_p_r = -inv_r2 * inv_r;
+            fc_pp = 2.0 * inv_r2 * inv_r;
+        }
+        V   -= charges[c] * fc;
+        Vz  -= charges[c] * sgn_c * fc_p;
+        Vzz -= charges[c] * fc_pp;
+        Vxx -= charges[c] * fc_p_r;
+    }
+    *V_out = V;
+    *Vz_out = Vz;
+    *Vzz_out = Vzz;
+    *Vxx_out = Vxx;
+}
+
+static void aim_joint_axis_ch_jet(
+    const aim_eto_state_ctx *sc, const aim_eto_rknot *k,
+    double z, int force_branch, aim_joint_ax_spinor out[2])
+{
+    int between = (force_branch < 0) ? (fabs(z) < sc->a) : (force_branch != 0);
+    double xi = between ? 1.0 : fmax(1.0, fabs(z) / sc->a);
+    double eta = between ? fmax(-1.0, fmin(1.0, z / sc->a)) : (z >= 0.0 ? 1.0 : -1.0);
+
+    double R[AIM_ETO_MAX_XI][4];
+    double y = 2.0 * sc->zeta * (xi - 1.0), ex = exp(-0.5 * y);
+    double z2 = 2.0 * sc->zeta, z4 = z2 * z2, z8 = z4 * z2;
+    for (int p = 0; p < sc->n_xi; ++p) {
+        double l0 = aim_eto_laguerre(p, 0.0, y);
+        double l1 = (p >= 1) ? -aim_eto_laguerre(p - 1, 1.0, y) : 0.0;
+        double l2 = (p >= 2) ?  aim_eto_laguerre(p - 2, 2.0, y) : 0.0;
+        double l3 = (p >= 3) ? -aim_eto_laguerre(p - 3, 3.0, y) : 0.0;
+        R[p][0] = ex * l0;
+        R[p][1] = z2 * ex * (-0.5 * l0 + l1);
+        R[p][2] = z4 * ex * (0.25 * l0 - l1 + l2);
+        R[p][3] = z8 * ex * (-0.125 * l0 + 0.75 * l1 - 1.5 * l2 + l3);
+    }
+
+    double P[AIM_ETO_MAX_ETA][4];
+    double p0 = 1.0, dp0 = 0.0, ddp0 = 0.0, tdp0 = 0.0;
+    double p1 = eta, dp1 = 1.0, ddp1 = 0.0, tdp1 = 0.0;
+    for (int q = 0; q < sc->n_eta; ++q) {
+        double pq, dq, ddq, tdq;
+        if (q == 0) {
+            pq = p0; dq = dp0; ddq = ddp0; tdq = tdp0;
+        } else if (q == 1) {
+            pq = p1; dq = dp1; ddq = ddp1; tdq = tdp1;
+        } else {
+            double c1 = (double)(2 * q - 1), c2 = (double)(q - 1), inv_q = 1.0 / (double)q;
+            pq  = (c1 * eta * p1 - c2 * p0) * inv_q;
+            dq  = (c1 * (p1 + eta * dp1) - c2 * dp0) * inv_q;
+            ddq = (c1 * (2.0 * dp1 + eta * ddp1) - c2 * ddp0) * inv_q;
+            tdq = (c1 * (3.0 * ddp1 + eta * tdp1) - c2 * tdp0) * inv_q;
+            p0 = p1; dp0 = dp1; ddp0 = ddp1; tdp0 = tdp1;
+            p1 = pq; dp1 = dq;  ddp1 = ddq;  tdp1 = tdq;
+        }
+        double nrm = aim_eto_norm_plm(q, 0);
+        P[q][0] = nrm * pq;
+        P[q][1] = nrm * dq;
+        P[q][2] = nrm * ddq;
+        P[q][3] = nrm * tdq;
+    }
+
+    double V = 0.0, Vz = 0.0, Vzz = 0.0, Vxx = 0.0;
+    if (!sc->is_nr) {
+        aim_joint_axis_nuc_pot(sc, z, &V, &Vz, &Vzz, &Vxx);
+    }
+
+    double norm = 1.0 / sqrt(2.0 * AIM_ETO_PI);
+    double inv_a = 1.0 / sc->a, inv_a2 = inv_a * inv_a, inv_a3 = inv_a2 * inv_a;
+    double d_reg = between ? (1.0 - eta * eta) : (xi * xi - 1.0);
+    double d_safe = (d_reg > 1e-14) ? d_reg : 1e-14;
+
+    for (int ch = 0; ch < 2; ++ch) {
+        double p = 0.0, px = 0.0, pe = 0.0, pxx = 0.0, pxe = 0.0, pee = 0.0, pxxx = 0.0, peee = 0.0;
+        for (int ip = 0; ip < sc->n_xi; ++ip) {
+            for (int iq = 0; iq < sc->n_eta; ++iq) {
+                double c = norm * k->coeff[ch][ip * sc->n_eta + iq];
+                p    += c * R[ip][0] * P[iq][0];
+                px   += c * R[ip][1] * P[iq][0];
+                pe   += c * R[ip][0] * P[iq][1];
+                pxx  += c * R[ip][2] * P[iq][0];
+                pxe  += c * R[ip][1] * P[iq][1];
+                pee  += c * R[ip][0] * P[iq][2];
+                pxxx += c * R[ip][3] * P[iq][0];
+                peee += c * R[ip][0] * P[iq][3];
+            }
+        }
+        double psi_z, psi_zz, psi_zzz, psi_xx, psi_zxx;
+        if (between) {
+            double num_xx = px - eta * pe;
+            psi_z   = pe * inv_a;
+            psi_zz  = pee * inv_a2;
+            psi_zzz = peee * inv_a3;
+            psi_xx  = num_xx * inv_a2 / d_safe;
+            psi_zxx = ((pxe - pe - eta * pee) / d_safe + 2.0 * eta * num_xx / (d_safe * d_safe)) * inv_a3;
+        } else {
+            double num_xx = xi * px - eta * pe;
+            psi_z   = eta * px * inv_a;
+            psi_zz  = pxx * inv_a2;
+            psi_zzz = eta * pxxx * inv_a3;
+            psi_xx  = num_xx * inv_a2 / d_safe;
+            psi_zxx = ((eta * (px + xi * pxx) - pxe) / d_safe -
+                       2.0 * eta * xi * num_xx / (d_safe * d_safe)) * inv_a3;
+        }
+        double E = (ch == 0 ? k->Eg : k->Eu) - 1.0 / k->R;
+        double gap = E + 2.0 * sc->c_eff * sc->c_eff - V;
+        double b0 = sc->is_nr ? 0.0 : sc->c_eff / gap;
+        double bz = sc->is_nr ? 0.0 : (b0 / gap) * Vz;
+        double bzz = sc->is_nr ? 0.0 : (b0 / gap) * (Vzz + 2.0 * Vz * Vz / gap);
+        double bxx = sc->is_nr ? 0.0 : (b0 / gap) * Vxx;
+
+        out[ch].v0    = p;
+        out[ch].v0_z  = psi_z;
+        out[ch].v0_zz = psi_zz;
+        out[ch].v0_xx = psi_xx;
+        out[ch].v1_x  = b0 * psi_xx;
+        out[ch].v3    = b0 * psi_z;
+        out[ch].v3_z  = bz * psi_z + b0 * psi_zz;
+        out[ch].v3_zz = bzz * psi_z + 2.0 * bz * psi_zz + b0 * psi_zzz;
+        out[ch].v3_xx = bxx * psi_z + b0 * psi_zxx;
+    }
+}
+
+static aim_joint_ax_pair aim_joint_axis_dot_jet(
+    const aim_joint_ax_spinor ch[2], double ga, double ua, double gb, double ub)
+{
+    aim_joint_ax_spinor a = {
+        ga * ch[0].v0    + ua * ch[1].v0,
+        ga * ch[0].v0_z  + ua * ch[1].v0_z,
+        ga * ch[0].v0_zz + ua * ch[1].v0_zz,
+        ga * ch[0].v0_xx + ua * ch[1].v0_xx,
+        ga * ch[0].v1_x  + ua * ch[1].v1_x,
+        ga * ch[0].v3    + ua * ch[1].v3,
+        ga * ch[0].v3_z  + ua * ch[1].v3_z,
+        ga * ch[0].v3_zz + ua * ch[1].v3_zz,
+        ga * ch[0].v3_xx + ua * ch[1].v3_xx
+    };
+    aim_joint_ax_spinor b = {
+        gb * ch[0].v0    + ub * ch[1].v0,
+        gb * ch[0].v0_z  + ub * ch[1].v0_z,
+        gb * ch[0].v0_zz + ub * ch[1].v0_zz,
+        gb * ch[0].v0_xx + ub * ch[1].v0_xx,
+        gb * ch[0].v1_x  + ub * ch[1].v1_x,
+        gb * ch[0].v3    + ub * ch[1].v3,
+        gb * ch[0].v3_z  + ub * ch[1].v3_z,
+        gb * ch[0].v3_zz + ub * ch[1].v3_zz,
+        gb * ch[0].v3_xx + ub * ch[1].v3_xx
+    };
+    aim_joint_ax_pair r;
+    r.val = a.v0 * b.v0 + a.v3 * b.v3;
+    r.dz  = a.v0_z * b.v0 + a.v0 * b.v0_z + a.v3_z * b.v3 + a.v3 * b.v3_z;
+    r.dzz = a.v0_zz * b.v0 + 2.0 * a.v0_z * b.v0_z + a.v0 * b.v0_zz +
+            a.v3_zz * b.v3 + 2.0 * a.v3_z * b.v3_z + a.v3 * b.v3_zz;
+    r.dxx = a.v0_xx * b.v0 + a.v0 * b.v0_xx + 2.0 * a.v1_x * b.v1_x +
+            a.v3_xx * b.v3 + a.v3 * b.v3_xx;
+    return r;
+}
+
+static void aim_joint_lagrange_R(int n, const aim_eto_rknot *k, double R, int *first_out,
+                                 double c0[4], double c1[4], double c2[4])
 {
     double h = k[1].R - k[0].R;
     int first = (int)floor((R - k[0].R) / h) - 1;
-    if (first < 0)
-        first = 0;
-    if (first > n - 4)
-        first = n - 4;
-    double v[4] = {0};
-    for (int j = first; j < first + 4; ++j) {
-        double c = 1.0 / k[j].R;
-        for (int i = first; i < first + 4; ++i)
-            if (i != j)
-                c *= (R - k[i].R) / (k[j].R - k[i].R);
-        double val[2][4];
-        aim_joint_values(&s[j], &k[j], x, z, val, NULL);
-        for (int i = 0; i < 4; ++i)
-            v[i] += c * (cg[j] * val[0][i] + cu[j] * val[1][i]);
+    if (first < 0) first = 0;
+    if (first > n - 4) first = n - 4;
+    *first_out = first;
+    for (int j = 0; j < 4; ++j) {
+        double r[3], denom = k[first + j].R;
+        int m = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (i == j) continue;
+            r[m++] = R - k[first + i].R;
+            denom *= (k[first + j].R - k[first + i].R);
+        }
+        double inv_d = 1.0 / denom;
+        c0[j] = (r[0] * r[1] * r[2]) * inv_d;
+        c1[j] = (r[1] * r[2] + r[0] * r[2] + r[0] * r[1]) * inv_d;
+        c2[j] = 2.0 * (r[0] + r[1] + r[2]) * inv_d;
     }
-    return log(fmax(aim_joint_dot(v, v), 1e-300));
+}
+
+static void aim_joint_axis_log_rho_jet(
+    int n, const aim_eto_state_ctx *s, const aim_eto_rknot *k,
+    const double *cg, const double *cu, double R, double z,
+    double *fR_out, double *fz_out, double *fRR_out, double *fRz_out, double *fzz_out, double *fxx_out)
+{
+    int first = 0;
+    double c0[4], c1[4], c2[4];
+    aim_joint_lagrange_R(n, k, R, &first, c0, c1, c2);
+
+    double W0 = 0.0, W0_R = 0.0, W0_RR = 0.0, W0_z = 0.0, W0_Rz = 0.0, W0_zz = 0.0, W0_xx = 0.0;
+    double W1_x = 0.0;
+    double W3 = 0.0, W3_R = 0.0, W3_RR = 0.0, W3_z = 0.0, W3_Rz = 0.0, W3_zz = 0.0, W3_xx = 0.0;
+    for (int j = 0; j < 4; ++j) {
+        int idx = first + j;
+        aim_joint_ax_spinor sp[2];
+        aim_joint_axis_ch_jet(&s[idx], &k[idx], z, -1, sp);
+        double g = cg[idx], u = cu[idx];
+        double v0    = g * sp[0].v0    + u * sp[1].v0;
+        double v0_z  = g * sp[0].v0_z  + u * sp[1].v0_z;
+        double v0_zz = g * sp[0].v0_zz + u * sp[1].v0_zz;
+        double v0_xx = g * sp[0].v0_xx + u * sp[1].v0_xx;
+        double v1_x  = g * sp[0].v1_x  + u * sp[1].v1_x;
+        double v3    = g * sp[0].v3    + u * sp[1].v3;
+        double v3_z  = g * sp[0].v3_z  + u * sp[1].v3_z;
+        double v3_zz = g * sp[0].v3_zz + u * sp[1].v3_zz;
+        double v3_xx = g * sp[0].v3_xx + u * sp[1].v3_xx;
+        W0    += c0[j] * v0;
+        W0_R  += c1[j] * v0;
+        W0_RR += c2[j] * v0;
+        W0_z  += c0[j] * v0_z;
+        W0_Rz += c1[j] * v0_z;
+        W0_zz += c0[j] * v0_zz;
+        W0_xx += c0[j] * v0_xx;
+        W1_x  += c0[j] * v1_x;
+        W3    += c0[j] * v3;
+        W3_R  += c1[j] * v3;
+        W3_RR += c2[j] * v3;
+        W3_z  += c0[j] * v3_z;
+        W3_Rz += c1[j] * v3_z;
+        W3_zz += c0[j] * v3_zz;
+        W3_xx += c0[j] * v3_xx;
+    }
+    double rho    = fmax(W0 * W0 + W3 * W3, 1e-300);
+    double rho_R  = 2.0 * (W0 * W0_R + W3 * W3_R);
+    double rho_RR = 2.0 * (W0_R * W0_R + W3_R * W3_R + W0 * W0_RR + W3 * W3_RR);
+    double rho_z  = 2.0 * (W0 * W0_z + W3 * W3_z);
+    double rho_Rz = 2.0 * (W0_R * W0_z + W3_R * W3_z + W0 * W0_Rz + W3 * W3_Rz);
+    double rho_zz = 2.0 * (W0_z * W0_z + W3_z * W3_z + W0 * W0_zz + W3 * W3_zz);
+    double rho_xx = 2.0 * (W0 * W0_xx + W3 * W3_xx + W1_x * W1_x);
+
+    double fR = rho_R / rho, fz = rho_z / rho;
+    *fR_out  = fR;
+    *fz_out  = fz;
+    *fRR_out = rho_RR / rho - fR * fR;
+    *fRz_out = rho_Rz / rho - fR * fz;
+    *fzz_out = rho_zz / rho - fz * fz;
+    *fxx_out = rho_xx / rho;
 }
 
 /* The surface z=b(R,x) is invariant under ascent of the joint Cartesian
  * density in the inverse mass metric. x is the cylindrical radius around
  * the instantaneous internuclear axis. For a clamped slice n=1, only the
  * electron coordinates contribute. */
-enum { AIM_SURF_X = 193, AIM_SURF_Z = 65 };
+enum { AIM_SURF_X = 193, AIM_SURF_CHEB = 13 };
 typedef struct {
     int n;
     double x[AIM_SURF_X];
     double *z;
+    double *z1;
+    double *z2;
 } aim_joint_surface;
 
 /* The radial electronic channels depend on R but are independent of the
- * applied field. Cache their three real spinor density products so each
- * field-specific nuclear amplitude can form rho without reevaluating the
- * ETO basis on the separatrix grid. */
+ * applied field. Cache their three real spinor density products and exact
+ * x/R partial derivatives on 13 Chebyshev-Gauss-Lobatto z-nodes in [-0.4, 0.4]. */
 typedef struct {
     int n;
-    double *terms; /* [n, AIM_SURF_X, AIM_SURF_Z, {gg, gu, uu}] */
+    double *terms; /* [n, AIM_SURF_X, AIM_SURF_CHEB, 9: {gg,gu,uu}, d_x{..}, d_R{..}] */
 } aim_joint_density_cache;
 
 static void aim_joint_density_cache_free(aim_joint_density_cache *cache)
@@ -2997,30 +5099,36 @@ static int32_t aim_joint_density_cache_build(int n, const aim_eto_state_ctx *s, 
 {
     if (!cache || n <= 0 || !s || !k) return AIM_ERR_ARG;
     memset(cache, 0, sizeof(*cache));
-    size_t nx = (size_t)AIM_SURF_X, nz = (size_t)AIM_SURF_Z;
+    size_t nx = (size_t)AIM_SURF_X, nz = (size_t)AIM_SURF_CHEB;
     if ((size_t)n > SIZE_MAX / nx || (size_t)n * nx > SIZE_MAX / nz) return AIM_ERR_RANGE;
     size_t n_grid = (size_t)n * nx * nz;
-    if (n_grid > SIZE_MAX / (3 * sizeof(double))) return AIM_ERR_RANGE;
-    double *terms = (double *)malloc(n_grid * 3 * sizeof(double));
+    if (n_grid > SIZE_MAX / (9u * sizeof(double))) return AIM_ERR_RANGE;
+    double *terms = (double *)malloc(n_grid * 9u * sizeof(double));
     if (!terms) return AIM_ERR_NOMEM;
 
     double umax = asinh(18.0);
-    const double z_step = 0.8 / (AIM_SURF_Z - 1);
     for (int i = 0; i < n; ++i) {
         for (int j = 0; j < AIM_SURF_X; ++j) {
             double x = sinh(umax * j / (AIM_SURF_X - 1));
-            for (int p = 0; p < AIM_SURF_Z; ++p) {
-                double z = z_step * (p - (AIM_SURF_Z - 1) / 2);
-                double v[2][4];
-                aim_joint_values(s + i, k + i, x, z, v, NULL);
-                size_t cell = ((size_t)i * nx + (size_t)j) * nz + (size_t)p;
-                terms[3 * cell + 0] = aim_joint_dot(v[0], v[0]);
-                terms[3 * cell + 1] = aim_joint_dot(v[0], v[1]);
-                terms[3 * cell + 2] = aim_joint_dot(v[1], v[1]);
-                if (!isfinite(terms[3 * cell + 0]) || !isfinite(terms[3 * cell + 1]) ||
-                    !isfinite(terms[3 * cell + 2])) {
-                    free(terms);
-                    return AIM_ERR_RANGE;
+            for (int p = 0; p < AIM_SURF_CHEB; ++p) {
+                double z = 0.4 * cos(AIM_ETO_PI * (double)p / (double)(AIM_SURF_CHEB - 1));
+                double v[2][4], dx[2][4], dr[2][4];
+                aim_joint_point_jet(s + i, k + i, x, z, 1, v, NULL, dx, NULL, NULL, dr);
+                size_t cell = (((size_t)i * nx + (size_t)j) * nz + (size_t)p) * 9u;
+                terms[cell + 0] = aim_joint_dot(v[0], v[0]);
+                terms[cell + 1] = aim_joint_dot(v[0], v[1]);
+                terms[cell + 2] = aim_joint_dot(v[1], v[1]);
+                terms[cell + 3] = 2.0 * aim_joint_dot(v[0], dx[0]);
+                terms[cell + 4] = aim_joint_dot(dx[0], v[1]) + aim_joint_dot(v[0], dx[1]);
+                terms[cell + 5] = 2.0 * aim_joint_dot(v[1], dx[1]);
+                terms[cell + 6] = 2.0 * aim_joint_dot(v[0], dr[0]);
+                terms[cell + 7] = aim_joint_dot(dr[0], v[1]) + aim_joint_dot(v[0], dr[1]);
+                terms[cell + 8] = 2.0 * aim_joint_dot(v[1], dr[1]);
+                for (int c = 0; c < 9; ++c) {
+                    if (!isfinite(terms[cell + c])) {
+                        free(terms);
+                        return AIM_ERR_RANGE;
+                    }
                 }
             }
         }
@@ -3030,64 +5138,69 @@ static int32_t aim_joint_density_cache_build(int n, const aim_eto_state_ctx *s, 
     return AIM_OK;
 }
 
-static void aim_joint_z_interp(const double *f, double z, double *val, double *der)
+static void aim_joint_surface_cheb_z(const double *c, double z, double *f0, double *fz, double *fzz, double *fzzz)
 {
-    const double step = 0.8 / (AIM_SURF_Z - 1);
-    double q = z / step + 0.5 * (AIM_SURF_Z - 1);
-    int i = (int)floor(q) - 1;
-    if (i < 0)
-        i = 0;
-    if (i > AIM_SURF_Z - 4)
-        i = AIM_SURF_Z - 4;
-    q -= i;
-    double a = f[i + 1] - f[i], b = 0.5 * (f[i + 2] - 2 * f[i + 1] + f[i]);
-    double c = (f[i + 3] - 3 * f[i + 2] + 3 * f[i + 1] - f[i]) / 6;
-    *val = f[i] + q * (a + (q - 1) * (b + (q - 2) * c));
-    *der = (a + (2 * q - 1) * b + (3 * q * q - 6 * q + 2) * c) / step;
+    double u = z * 2.5;
+    double v0 = 0.0, v1 = 0.0, v2 = 0.0, v3 = 0.0;
+    aim_eto_cheb_eval3(AIM_SURF_CHEB, c, u, f0 ? &v0 : NULL, fz ? &v1 : NULL, fzz ? &v2 : NULL, fzzz ? &v3 : NULL);
+    if (f0)   *f0   = v0;
+    if (fz)   *fz   = v1 * 2.5;
+    if (fzz)  *fzz  = v2 * 6.25;
+    if (fzzz) *fzzz = v3 * 15.625;
 }
 
-static int32_t aim_joint_surface_solve(int n, const aim_eto_state_ctx *s, const aim_eto_rknot *k,
-                                       const double *cg, const double *cu, int hd, int marginal,
-                                       const aim_joint_density_cache *cache, aim_joint_surface *surf)
+static int32_t aim_joint_surface_solve(
+    int n, const aim_eto_state_ctx *s, const aim_eto_rknot *k,
+    const double *cg, const double *cu, const double *dg, const double *du,
+    const double *cg1, const double *cu1, const double *dg1, const double *du1,
+    const double *cg2, const double *cu2, const double *dg2, const double *du2,
+    int hd, int marginal, const aim_joint_density_cache *cache, aim_joint_surface *surf)
 {
     if (cache && (!cache->terms || cache->n != n)) return AIM_ERR_ARG;
+    memset(surf, 0, sizeof(*surf));
     surf->n = marginal ? 1 : n;
     size_t count = (size_t)surf->n * AIM_SURF_X;
     surf->z = (double *)calloc(count, sizeof(double));
-    if (!surf->z)
-        return AIM_ERR_NOMEM;
+    if (!surf->z) return AIM_ERR_NOMEM;
     double umax = asinh(18.0);
     for (int j = 0; j < AIM_SURF_X; ++j)
         surf->x[j] = sinh(umax * j / (AIM_SURF_X - 1));
-    if (!hd)
-        return AIM_OK;
+    if (!hd) return AIM_OK;
 
-    double *f = malloc(count * AIM_SURF_Z * sizeof(double));
-    if (!f)
-        return AIM_ERR_NOMEM;
-    double mA = s[0].mA, mB = s[0].mB;
-    double d = surf->n > 1 ? 1 / mA + 1 / mB : 0, b = surf->n > 1 ? 0.5 * (1 / mA - 1 / mB) : 0;
-    double a = 1 + 0.25 * d;
-    int lo = 0, hi = surf->n - 1;
-    /* Tails below this DVR weight cannot move a population by more than
-     * the omitted total tail weight. Continue the nearest solved surface
-     * through those tails when integrating the full normalized density. */
-    const double tail_budget = 1e-8 / n;
-    while (lo < hi && cg[lo] * cg[lo] + cu[lo] * cu[lo] < tail_budget)
-        ++lo;
-    while (hi > lo && cg[hi] * cg[hi] + cu[hi] * cu[hi] < tail_budget)
-        --hi;
-    int *jmax = calloc((size_t)surf->n, sizeof(*jmax));
-    double *shell = calloc(count, sizeof(*shell));
-    if (!jmax || !shell) {
-        free(jmax);
-        free(shell);
-        free(f);
+    const int want_resp = (hd && !marginal && surf->n > 1 &&
+                           cg1 && cu1 && dg1 && du1 && cg2 && cu2 && dg2 && du2) ? 1 : 0;
+    if (want_resp) {
+        surf->z1 = (double *)calloc(count, sizeof(double));
+        surf->z2 = (double *)calloc(count, sizeof(double));
+        if (!surf->z1 || !surf->z2) {
+            free(surf->z1); free(surf->z2); free(surf->z);
+            surf->z = surf->z1 = surf->z2 = NULL;
+            return AIM_ERR_NOMEM;
+        }
+    }
+
+    size_t cheb_sz = count * (size_t)AIM_SURF_CHEB;
+    double *c_f0 = (double *)calloc(cheb_sz, sizeof(double));
+    double *c_fx0 = (double *)calloc(cheb_sz, sizeof(double));
+    double *c_fR0 = (surf->n > 1) ? (double *)calloc(cheb_sz, sizeof(double)) : NULL;
+    double *c_resp = want_resp ? (double *)calloc(6u * cheb_sz, sizeof(double)) : NULL;
+    int *jmax = (int *)calloc((size_t)surf->n, sizeof(*jmax));
+    double *shell = (double *)calloc(count, sizeof(*shell));
+    if (!c_f0 || !c_fx0 || (surf->n > 1 && !c_fR0) || (want_resp && !c_resp) || !jmax || !shell) {
+        free(c_f0); free(c_fx0); free(c_fR0); free(c_resp); free(jmax); free(shell);
+        free(surf->z1); free(surf->z2); free(surf->z);
+        surf->z = surf->z1 = surf->z2 = NULL;
         return AIM_ERR_NOMEM;
     }
-    /* Bound the mass whose separatrix is continued through the electron
-     * tail. Each cell receives its actual spinor probability with the
-     * cylindrical volume element and both nuclear channel amplitudes. */
+
+    double mA = s[0].mA, mB = s[0].mB;
+    double d = surf->n > 1 ? 1.0 / mA + 1.0 / mB : 0.0, b = surf->n > 1 ? 0.5 * (1.0 / mA - 1.0 / mB) : 0.0;
+    double a = 1.0 + 0.25 * d;
+    int lo = 0, hi = surf->n - 1;
+    const double tail_budget = 1e-8 / n;
+    while (lo < hi && cg[lo] * cg[lo] + cu[lo] * cu[lo] < tail_budget) ++lo;
+    while (hi > lo && cg[hi] * cg[hi] + cu[hi] * cu[hi] < tail_budget) --hi;
+
     for (int i = 0; i < n; ++i)
         for (int u = 0; u < s[i].nu_q; ++u) {
             double sx = sinh(s[i].u_q[u]), cx = cosh(s[i].u_q[u]);
@@ -3095,117 +5208,360 @@ static int32_t aim_joint_surface_solve(int n, const aim_eto_state_ctx *s, const 
                 double ct = cos(s[i].th_q[it]), st = sin(s[i].th_q[it]);
                 double x = s[i].a * sx * st, z = s[i].a * cx * ct;
                 int j = (int)(asinh(x) * (AIM_SURF_X - 1) / umax);
-                if (j >= AIM_SURF_X)
-                    j = AIM_SURF_X - 1;
-                double w = 2 * AIM_ETO_PI * pow(s[i].a, 3) * (cx * cx - ct * ct) * sx * st * s[i].w_u[u] *
+                if (j >= AIM_SURF_X) j = AIM_SURF_X - 1;
+                double w = 2.0 * AIM_ETO_PI * pow(s[i].a, 3) * (cx * cx - ct * ct) * sx * st * s[i].w_u[u] *
                            s[i].w_th[it];
-                shell[(size_t)(marginal ? 0 : i) * AIM_SURF_X + j] +=
+                shell[(size_t)(marginal ? 0 : i) * AIM_SURF_X + (size_t)j] +=
                     w * aim_joint_density(s + i, k + i, cg[i], cu[i], x, z);
             }
         }
     for (int i = lo; i <= hi; ++i) {
         double tail = 0.0;
         int j = AIM_SURF_X - 1;
-        if (shell[(size_t)i * AIM_SURF_X + j] > tail_budget) {
-            free(jmax);
-            free(shell);
-            free(f);
+        if (shell[(size_t)i * AIM_SURF_X + (size_t)j] > tail_budget) {
+            free(c_f0); free(c_fx0); free(c_fR0); free(c_resp); free(jmax); free(shell);
+            free(surf->z1); free(surf->z2); free(surf->z);
+            surf->z = surf->z1 = surf->z2 = NULL;
             return AIM_ERR_CONVERGE;
         }
-        while (j > 0 && tail + shell[(size_t)i * AIM_SURF_X + j] <= tail_budget) {
-            tail += shell[(size_t)i * AIM_SURF_X + j--];
+        while (j > 0 && tail + shell[(size_t)i * AIM_SURF_X + (size_t)j] <= tail_budget) {
+            tail += shell[(size_t)i * AIM_SURF_X + (size_t)j--];
         }
         jmax[i] = j + 2 < AIM_SURF_X ? j + 2 : AIM_SURF_X - 1;
     }
     free(shell);
-    for (int i = lo; i <= hi; ++i)
+
+    for (int i = lo; i <= hi; ++i) {
         for (int j = 0; j < AIM_SURF_X; ++j) {
-            double *fj = f + ((size_t)i * AIM_SURF_X + j) * AIM_SURF_Z;
-            for (int p = 0; p < AIM_SURF_Z; ++p) {
-                double z = (0.8 / (AIM_SURF_Z - 1)) * (p - (AIM_SURF_Z - 1) / 2);
-                double rho = 0.0;
-                int first = marginal ? 0 : i, last = marginal ? n - 1 : i;
-                for (int a0 = first; a0 <= last; ++a0) {
+            double nf0[AIM_SURF_CHEB], nfx0[AIM_SURF_CHEB], nfR0[AIM_SURF_CHEB];
+            double nf1[AIM_SURF_CHEB], nfx1[AIM_SURF_CHEB], nfR1[AIM_SURF_CHEB];
+            double nf2[AIM_SURF_CHEB], nfx2[AIM_SURF_CHEB], nfR2[AIM_SURF_CHEB];
+            for (int p = 0; p < AIM_SURF_CHEB; ++p) {
+                double z = 0.4 * cos(AIM_ETO_PI * (double)p / (double)(AIM_SURF_CHEB - 1));
+                double rho0 = 0.0, rhox0 = 0.0, rhoR0 = 0.0;
+                double rho1 = 0.0, rhox1 = 0.0, rhoR1 = 0.0;
+                double rho2 = 0.0, rhox2 = 0.0, rhoR2 = 0.0;
+                int first = marginal ? 0 : i, last_a = marginal ? n - 1 : i;
+                for (int a0 = first; a0 <= last_a; ++a0) {
+                    double t9[9];
                     if (cache) {
-                        size_t cell = (((size_t)a0 * AIM_SURF_X + (size_t)j) * AIM_SURF_Z + (size_t)p) * 3;
-                        double g = cg[a0], u = cu[a0];
-                        rho += g * g * cache->terms[cell] + 2.0 * g * u * cache->terms[cell + 1] +
-                               u * u * cache->terms[cell + 2];
+                        size_t cell = (((size_t)a0 * AIM_SURF_X + (size_t)j) * (size_t)AIM_SURF_CHEB + (size_t)p) * 9u;
+                        memcpy(t9, cache->terms + cell, sizeof(t9));
                     } else {
-                        rho += aim_joint_density(s + a0, k + a0, cg[a0], cu[a0], surf->x[j], z);
+                        double v[2][4], dx[2][4];
+                        aim_joint_point_jet(s + a0, k + a0, surf->x[j], z, 1, v, NULL, dx, NULL, NULL, NULL);
+                        t9[0] = aim_joint_dot(v[0], v[0]);
+                        t9[1] = aim_joint_dot(v[0], v[1]);
+                        t9[2] = aim_joint_dot(v[1], v[1]);
+                        t9[3] = 2.0 * aim_joint_dot(v[0], dx[0]);
+                        t9[4] = aim_joint_dot(dx[0], v[1]) + aim_joint_dot(v[0], dx[1]);
+                        t9[5] = 2.0 * aim_joint_dot(v[1], dx[1]);
+                        t9[6] = t9[7] = t9[8] = 0.0;
+                    }
+                    double g0 = cg[a0], u0 = cu[a0];
+                    double wgg0 = g0 * g0, wgu0 = 2.0 * g0 * u0, wuu0 = u0 * u0;
+                    rho0  += wgg0 * t9[0] + wgu0 * t9[1] + wuu0 * t9[2];
+                    rhox0 += wgg0 * t9[3] + wgu0 * t9[4] + wuu0 * t9[5];
+                    if (surf->n > 1 && dg && du) {
+                        double dg0 = dg[a0], du0 = du[a0];
+                        rhoR0 += (wgg0 * t9[6] + wgu0 * t9[7] + wuu0 * t9[8]) +
+                                 2.0 * (g0 * dg0 * t9[0] + (g0 * du0 + dg0 * u0) * t9[1] + u0 * du0 * t9[2]);
+                    }
+                    if (want_resp) {
+                        double g1 = cg1[a0], u1 = cu1[a0], d1g = dg1[a0], d1u = du1[a0];
+                        double g2 = cg2[a0], u2 = cu2[a0], d2g = dg2[a0], d2u = du2[a0];
+                        double wgg1 = 2.0 * g0 * g1;
+                        double wgu1 = 2.0 * (g0 * u1 + g1 * u0);
+                        double wuu1 = 2.0 * u0 * u1;
+                        double wgg2 = g1 * g1 + 2.0 * g0 * g2;
+                        double wgu2 = 2.0 * (g1 * u1 + g0 * u2 + g2 * u0);
+                        double wuu2 = u1 * u1 + 2.0 * u0 * u2;
+                        double dwgg1 = 2.0 * (g0 * d1g + g1 * dg[a0]);
+                        double dwgu1 = 2.0 * (g0 * d1u + d1g * u0 + g1 * du[a0] + dg[a0] * u1);
+                        double dwuu1 = 2.0 * (u0 * d1u + u1 * du[a0]);
+                        double dwgg2 = 2.0 * (g1 * d1g + g0 * d2g + g2 * dg[a0]);
+                        double dwgu2 = 2.0 * (g1 * d1u + d1g * u1 + g0 * d2u + d2g * u0 + g2 * du[a0] + dg[a0] * u2);
+                        double dwuu2 = 2.0 * (u1 * d1u + u0 * d2u + u2 * du[a0]);
+                        rho1  += wgg1 * t9[0] + wgu1 * t9[1] + wuu1 * t9[2];
+                        rhox1 += wgg1 * t9[3] + wgu1 * t9[4] + wuu1 * t9[5];
+                        rhoR1 += (wgg1 * t9[6] + wgu1 * t9[7] + wuu1 * t9[8]) +
+                                 (dwgg1 * t9[0] + dwgu1 * t9[1] + dwuu1 * t9[2]);
+                        rho2  += wgg2 * t9[0] + wgu2 * t9[1] + wuu2 * t9[2];
+                        rhox2 += wgg2 * t9[3] + wgu2 * t9[4] + wuu2 * t9[5];
+                        rhoR2 += (wgg2 * t9[6] + wgu2 * t9[7] + wuu2 * t9[8]) +
+                                 (dwgg2 * t9[0] + dwgu2 * t9[1] + dwuu2 * t9[2]);
                     }
                 }
-                fj[p] = log(fmax(rho, 1e-300)) - (surf->n > 1 ? 2 * log(k[i].R) : 0);
+                double rho_safe = fmax(rho0, 1e-300);
+                double inv_rho = 1.0 / rho_safe;
+                nf0[p] = log(rho_safe) - (surf->n > 1 ? 2.0 * log(k[i].R) : 0.0);
+                nfx0[p] = (j > 0) ? (rhox0 * inv_rho) : 0.0;
+                nfR0[p] = (surf->n > 1 && dg && du) ? (rhoR0 * inv_rho - 2.0 / k[i].R) : 0.0;
+                if (want_resp) {
+                    double q1 = rho1 * inv_rho;
+                    double q1x = (j > 0) ? ((rhox1 * inv_rho) - q1 * nfx0[p]) : 0.0;
+                    double q1R = (rhoR1 * inv_rho) - q1 * (rhoR0 * inv_rho);
+                    double q2 = rho2 * inv_rho - 0.5 * q1 * q1;
+                    double q2x = (j > 0) ? ((rhox2 * inv_rho) - (rho2 * inv_rho) * nfx0[p] - q1 * q1x) : 0.0;
+                    double q2R = (rhoR2 * inv_rho) - (rho2 * inv_rho) * (rhoR0 * inv_rho) - q1 * q1R;
+                    nf1[p] = q1; nfx1[p] = q1x; nfR1[p] = q1R;
+                    nf2[p] = q2; nfx2[p] = q2x; nfR2[p] = q2R;
+                }
+            }
+            size_t cell_ij = (size_t)i * AIM_SURF_X + (size_t)j;
+            aim_eto_cheb_fit(AIM_SURF_CHEB, nf0,  c_f0 + cell_ij * AIM_SURF_CHEB);
+            aim_eto_cheb_fit(AIM_SURF_CHEB, nfx0, c_fx0 + cell_ij * AIM_SURF_CHEB);
+            if (surf->n > 1) aim_eto_cheb_fit(AIM_SURF_CHEB, nfR0, c_fR0 + cell_ij * AIM_SURF_CHEB);
+            if (want_resp) {
+                double *dst = c_resp + cell_ij * 6u * AIM_SURF_CHEB;
+                aim_eto_cheb_fit(AIM_SURF_CHEB, nf1,  dst + 0u * AIM_SURF_CHEB);
+                aim_eto_cheb_fit(AIM_SURF_CHEB, nfx1, dst + 1u * AIM_SURF_CHEB);
+                aim_eto_cheb_fit(AIM_SURF_CHEB, nfR1, dst + 2u * AIM_SURF_CHEB);
+                aim_eto_cheb_fit(AIM_SURF_CHEB, nf2,  dst + 3u * AIM_SURF_CHEB);
+                aim_eto_cheb_fit(AIM_SURF_CHEB, nfx2, dst + 4u * AIM_SURF_CHEB);
+                aim_eto_cheb_fit(AIM_SURF_CHEB, nfR2, dst + 5u * AIM_SURF_CHEB);
             }
         }
-    /* Relax the normal velocity to zero. Upwind differences carry the
-     * dividing surface away from the saddle along its stable directions. */
+    }
+
     double last = 0.0;
+    const double sweep_tol = want_resp ? 1e-10 : 1e-8;
     for (int sweep = 0; sweep < 1500; ++sweep) {
         last = 0.0;
         for (int j = 0; j < AIM_SURF_X; ++j)
             for (int i0 = lo; i0 <= hi; ++i0) {
                 int i = sweep % 2 ? hi + lo - i0 : i0;
-                size_t idx = (size_t)i * AIM_SURF_X + j;
+                size_t idx = (size_t)i * AIM_SURF_X + (size_t)j;
                 if (j > jmax[i]) {
-                    surf->z[idx] = surf->z[(size_t)i * AIM_SURF_X + jmax[i]];
+                    surf->z[idx] = surf->z[(size_t)i * AIM_SURF_X + (size_t)jmax[i]];
                     continue;
                 }
-                int jm = j > 0 ? j - 1 : j, jp = j + 1 < AIM_SURF_X ? j + 1 : j;
+                int jp = (j + 1 <= jmax[i]) ? j + 1 : j;
+                int jm = j > 0 ? j - 1 : j;
                 int im = i > lo ? i - 1 : i, ip = i < hi ? i + 1 : i;
                 double z = surf->z[idx], x = surf->x[j], R = k[i].R;
-                const double *fj = f + idx * AIM_SURF_Z;
-                double f0, fz, fl, fr, unused;
-                aim_joint_z_interp(fj, z, &f0, &fz);
-                aim_joint_z_interp(f + ((size_t)i * AIM_SURF_X + jm) * AIM_SURF_Z, z, &fl, &unused);
-                aim_joint_z_interp(f + ((size_t)i * AIM_SURF_X + jp) * AIM_SURF_Z, z, &fr, &unused);
-                double fx = j > 0 ? (fr - fl) / (surf->x[jp] - surf->x[jm]) : 0;
-                double fR = 0;
-                if (im != ip) {
-                    aim_joint_z_interp(f + ((size_t)im * AIM_SURF_X + j) * AIM_SURF_Z, z, &fl, &unused);
-                    aim_joint_z_interp(f + ((size_t)ip * AIM_SURF_X + j) * AIM_SURF_Z, z, &fr, &unused);
-                    fR = (fr - fl) / (k[ip].R - k[im].R);
-                }
+                double f0, fz, fzz, fx, fR = 0.0;
+                aim_joint_surface_cheb_z(c_f0 + idx * AIM_SURF_CHEB, z, &f0, &fz, &fzz, NULL);
+                aim_joint_surface_cheb_z(c_fx0 + idx * AIM_SURF_CHEB, z, &fx, NULL, NULL, NULL);
+                if (im != ip) aim_joint_surface_cheb_z(c_fR0 + idx * AIM_SURF_CHEB, z, &fR, NULL, NULL, NULL);
+                (void)f0;
                 double zx = z / R, xx = x / R, mxz = xx * (b - d * zx);
-                double vx = (a + d * zx * zx - 2 * b * zx) * fx + mxz * fz;
+                double vx = (a + d * zx * zx - 2.0 * b * zx) * fx + mxz * fz;
                 double vz = mxz * fx + (a + d * xx * xx) * fz + b * fR;
                 double vR = b * fz + d * fR;
                 int jup = vx > 0 ? jp : jm, iup = vR > 0 ? ip : im;
-                double wx = jup != j ? vx / (surf->x[jup] - x) : 0;
-                double wr = iup != i ? vR / (k[iup].R - R) : 0;
-                double res = -vz + wx * (surf->z[(size_t)i * AIM_SURF_X + jup] - z) +
-                             wr * (surf->z[(size_t)iup * AIM_SURF_X + j] - z);
-                double d1, d2;
-                aim_joint_z_interp(fj, z + 1e-4, &unused, &d1);
-                aim_joint_z_interp(fj, z - 1e-4, &unused, &d2);
-                double shift = res / (wx + wr + fabs((a + d * xx * xx) * (d1 - d2) / 2e-4) + 0.1);
+                double wx = jup != j ? vx / (surf->x[jup] - x) : 0.0;
+                double wr = iup != i ? vR / (k[iup].R - R) : 0.0;
+                double res = -vz + wx * (surf->z[(size_t)i * AIM_SURF_X + (size_t)jup] - z) +
+                             wr * (surf->z[(size_t)iup * AIM_SURF_X + (size_t)j] - z);
+                double shift = res / (wx + wr + fabs((a + d * xx * xx) * fzz) + 0.1);
                 if (!isfinite(shift)) {
-                    free(jmax);
-                    free(f);
+                    free(c_f0); free(c_fx0); free(c_fR0); free(c_resp); free(jmax);
+                    free(surf->z1); free(surf->z2); free(surf->z);
+                    surf->z = surf->z1 = surf->z2 = NULL;
                     return AIM_ERR_CONVERGE;
                 }
                 shift = fmax(-0.02, fmin(0.02, shift)) * 0.8;
                 surf->z[idx] += shift;
                 if (fabs(surf->z[idx]) > 0.38) {
-                    free(jmax);
-                    free(f);
+                    free(c_f0); free(c_fx0); free(c_fR0); free(c_resp); free(jmax);
+                    free(surf->z1); free(surf->z2); free(surf->z);
+                    surf->z = surf->z1 = surf->z2 = NULL;
                     return AIM_ERR_CONVERGE;
                 }
                 last = fmax(last, fabs(shift));
             }
-        if (last < 1e-8)
-            break;
+        if (last < sweep_tol) break;
     }
-    free(jmax);
-    free(f);
-    if (last >= 1e-8)
+    if (last >= sweep_tol) {
+        free(c_f0); free(c_fx0); free(c_fR0); free(c_resp); free(jmax);
+        free(surf->z1); free(surf->z2); free(surf->z);
+        surf->z = surf->z1 = surf->z2 = NULL;
         return AIM_ERR_CONVERGE;
-    for (int i = 0; i < lo; ++i)
-        memcpy(surf->z + (size_t)i * AIM_SURF_X, surf->z + (size_t)lo * AIM_SURF_X,
-               AIM_SURF_X * sizeof(double));
-    for (int i = hi + 1; i < surf->n; ++i)
-        memcpy(surf->z + (size_t)i * AIM_SURF_X, surf->z + (size_t)hi * AIM_SURF_X,
-               AIM_SURF_X * sizeof(double));
+    }
+
+    if (want_resp) {
+        double *A_eff = (double *)calloc(count, sizeof(double));
+        double *wx_arr = (double *)calloc(count, sizeof(double));
+        double *wr_arr = (double *)calloc(count, sizeof(double));
+        double *rhs1 = (double *)calloc(count, sizeof(double));
+        double *rhs2 = (double *)calloc(count, sizeof(double));
+        int *jup_arr = (int *)calloc(count, sizeof(int));
+        int *iup_arr = (int *)calloc(count, sizeof(int));
+        if (!A_eff || !wx_arr || !wr_arr || !rhs1 || !rhs2 || !jup_arr || !iup_arr) {
+            free(A_eff); free(wx_arr); free(wr_arr); free(rhs1); free(rhs2); free(jup_arr); free(iup_arr);
+            free(c_f0); free(c_fx0); free(c_fR0); free(c_resp); free(jmax);
+            free(surf->z1); free(surf->z2); free(surf->z);
+            surf->z = surf->z1 = surf->z2 = NULL;
+            return AIM_ERR_NOMEM;
+        }
+        for (int i = lo; i <= hi; ++i) {
+            for (int j = 0; j <= jmax[i]; ++j) {
+                size_t idx = (size_t)i * AIM_SURF_X + (size_t)j;
+                int jp = (j + 1 <= jmax[i]) ? j + 1 : j;
+                int jm = j > 0 ? j - 1 : j;
+                int im = i > lo ? i - 1 : i, ip = i < hi ? i + 1 : i;
+                double z = surf->z[idx], x = surf->x[j], R = k[i].R;
+                double f0, fz0, fzz0, fx0, fxz0, fR0 = 0.0, fRz0 = 0.0;
+                aim_joint_surface_cheb_z(c_f0  + idx * AIM_SURF_CHEB, z, &f0, &fz0, &fzz0, NULL);
+                aim_joint_surface_cheb_z(c_fx0 + idx * AIM_SURF_CHEB, z, &fx0, &fxz0, NULL, NULL);
+                if (im != ip) aim_joint_surface_cheb_z(c_fR0 + idx * AIM_SURF_CHEB, z, &fR0, &fRz0, NULL, NULL);
+                (void)f0;
+                const double *rc = c_resp + idx * 6u * AIM_SURF_CHEB;
+                double f1, f1z, f1x, f1R = 0.0;
+                aim_joint_surface_cheb_z(rc + 0u * AIM_SURF_CHEB, z, &f1, &f1z, NULL, NULL);
+                aim_joint_surface_cheb_z(rc + 1u * AIM_SURF_CHEB, z, &f1x, NULL, NULL, NULL);
+                if (im != ip) aim_joint_surface_cheb_z(rc + 2u * AIM_SURF_CHEB, z, &f1R, NULL, NULL, NULL);
+                (void)f1;
+
+                double zx = z / R, xx = x / R;
+                double Kxx0 = a + d * zx * zx - 2.0 * b * zx;
+                double Kxz0 = xx * (b - d * zx);
+                double Kzz0 = a + d * xx * xx;
+                double vx = Kxx0 * fx0 + Kxz0 * fz0;
+                double vR = b * fz0 + d * fR0;
+                int jup = vx > 0 ? jp : jm, iup = vR > 0 ? ip : im;
+                double dx_up = (jup != j) ? (surf->x[jup] - x) : 0.0;
+                double dR_up = (iup != i) ? (k[iup].R - R) : 0.0;
+                double wx = (jup != j) ? vx / dx_up : 0.0;
+                double wr = (iup != i) ? vR / dR_up : 0.0;
+                double b0x = (jup != j) ? (surf->z[(size_t)i * AIM_SURF_X + (size_t)jup] - z) / dx_up : 0.0;
+                double b0R = (iup != i) ? (surf->z[(size_t)iup * AIM_SURF_X + (size_t)j] - z) / dR_up : 0.0;
+
+                double dvx_dz = ((2.0 * d * zx - 2.0 * b) / R) * fx0 + Kxx0 * fxz0 - (d * xx / R) * fz0 + Kxz0 * fzz0;
+                double dvz_dz = -(d * xx / R) * fx0 + Kxz0 * fxz0 + Kzz0 * fzz0 + b * fRz0;
+                double dvR_dz = b * fzz0 + d * fRz0;
+                double A0 = dvz_dz - dvx_dz * b0x - dvR_dz * b0R;
+                double vx1_src = Kxx0 * f1x + Kxz0 * f1z;
+                double vz1_src = Kxz0 * f1x + Kzz0 * f1z + b * f1R;
+                double vR1_src = b * f1z + d * f1R;
+                double B1 = vz1_src - vx1_src * b0x - vR1_src * b0R;
+                double diag = A0 + wx + wr;
+                if (!isfinite(diag) || fabs(diag) <= 1e-12) {
+                    free(A_eff); free(wx_arr); free(wr_arr); free(rhs1); free(rhs2); free(jup_arr); free(iup_arr);
+                    free(c_f0); free(c_fx0); free(c_fR0); free(c_resp); free(jmax);
+                    free(surf->z1); free(surf->z2); free(surf->z);
+                    surf->z = surf->z1 = surf->z2 = NULL;
+                    return AIM_ERR_CONVERGE;
+                }
+                A_eff[idx] = diag;
+                wx_arr[idx] = wx;
+                wr_arr[idx] = wr;
+                jup_arr[idx] = jup;
+                iup_arr[idx] = iup;
+                rhs1[idx] = B1;
+            }
+        }
+        for (int sweep = 0; sweep < 1500; ++sweep) {
+            last = 0.0;
+            for (int j = 0; j < AIM_SURF_X; ++j)
+                for (int i0 = lo; i0 <= hi; ++i0) {
+                    int i = sweep % 2 ? hi + lo - i0 : i0;
+                    size_t idx = (size_t)i * AIM_SURF_X + (size_t)j;
+                    if (j > jmax[i]) continue;
+                    double target = (wx_arr[idx] * surf->z1[(size_t)i * AIM_SURF_X + (size_t)jup_arr[idx]] +
+                                     wr_arr[idx] * surf->z1[(size_t)iup_arr[idx] * AIM_SURF_X + (size_t)j] -
+                                     rhs1[idx]) / A_eff[idx];
+                    double diff = target - surf->z1[idx];
+                    surf->z1[idx] += 0.9 * diff;
+                    last = fmax(last, fabs(diff));
+                }
+            if (last < 1e-11) break;
+        }
+        for (int i = lo; i <= hi; ++i) {
+            for (int j = 0; j <= jmax[i]; ++j) {
+                size_t idx = (size_t)i * AIM_SURF_X + (size_t)j;
+                int jup = jup_arr[idx], iup = iup_arr[idx];
+                int has_R = (i > lo && i < hi) || (hi > lo);
+                double z = surf->z[idx], x = surf->x[j], R = k[i].R;
+                double b1 = surf->z1[idx];
+                double dx_up = (jup != j) ? (surf->x[jup] - x) : 0.0;
+                double dR_up = (iup != i) ? (k[iup].R - R) : 0.0;
+                double b0x = (jup != j) ? (surf->z[(size_t)i * AIM_SURF_X + (size_t)jup] - z) / dx_up : 0.0;
+                double b0R = (iup != i) ? (surf->z[(size_t)iup * AIM_SURF_X + (size_t)j] - z) / dR_up : 0.0;
+                double b1x = (jup != j) ? (surf->z1[(size_t)i * AIM_SURF_X + (size_t)jup] - b1) / dx_up : 0.0;
+                double b1R = (iup != i) ? (surf->z1[(size_t)iup * AIM_SURF_X + (size_t)j] - b1) / dR_up : 0.0;
+
+                double f0_v, fz0, fzz0, fzzz0, fx0, fxz0, fxzz0, fR0 = 0.0, fRz0 = 0.0, fRzz0 = 0.0;
+                aim_joint_surface_cheb_z(c_f0  + idx * AIM_SURF_CHEB, z, &f0_v, &fz0, &fzz0, &fzzz0);
+                aim_joint_surface_cheb_z(c_fx0 + idx * AIM_SURF_CHEB, z, &fx0,  &fxz0, &fxzz0, NULL);
+                if (has_R) aim_joint_surface_cheb_z(c_fR0 + idx * AIM_SURF_CHEB, z, &fR0, &fRz0, &fRzz0, NULL);
+                (void)f0_v; (void)fR0;
+
+                const double *rc = c_resp + idx * 6u * AIM_SURF_CHEB;
+                double f1, f1z, f1zz, f1x, f1xz, f1R = 0.0, f1Rz = 0.0;
+                double f2, f2z, f2x, f2R = 0.0;
+                aim_joint_surface_cheb_z(rc + 0u * AIM_SURF_CHEB, z, &f1, &f1z, &f1zz, NULL);
+                aim_joint_surface_cheb_z(rc + 1u * AIM_SURF_CHEB, z, &f1x, &f1xz, NULL, NULL);
+                if (has_R) aim_joint_surface_cheb_z(rc + 2u * AIM_SURF_CHEB, z, &f1R, &f1Rz, NULL, NULL);
+                aim_joint_surface_cheb_z(rc + 3u * AIM_SURF_CHEB, z, &f2, &f2z, NULL, NULL);
+                aim_joint_surface_cheb_z(rc + 4u * AIM_SURF_CHEB, z, &f2x, NULL, NULL, NULL);
+                if (has_R) aim_joint_surface_cheb_z(rc + 5u * AIM_SURF_CHEB, z, &f2R, NULL, NULL, NULL);
+                (void)f1; (void)f2;
+
+                double zx = z / R, xx = x / R;
+                double Kxx0 = a + d * zx * zx - 2.0 * b * zx;
+                double Kxz0 = xx * (b - d * zx);
+                double Kzz0 = a + d * xx * xx;
+                double Kxx1 = (2.0 * (d * zx - b) / R) * b1;
+                double Kxz1 = -(d * xx / R) * b1;
+
+                double tf1x = fxz0 * b1 + f1x;
+                double tf1z = fzz0 * b1 + f1z;
+                double tf1R = fRz0 * b1 + f1R;
+                double tvx1 = Kxx1 * fx0 + Kxz1 * fz0 + Kxx0 * tf1x + Kxz0 * tf1z;
+                double tvR1 = b * tf1z + d * tf1R;
+
+                double hf2x = 0.5 * fxzz0 * b1 * b1 + f1xz * b1 + f2x;
+                double hf2z = 0.5 * fzzz0 * b1 * b1 + f1zz * b1 + f2z;
+                double hf2R = 0.5 * fRzz0 * b1 * b1 + f1Rz * b1 + f2R;
+
+                double hvx2 = (d / (R * R)) * (b1 * b1) * fx0 + Kxx1 * tf1x + Kxz1 * tf1z + Kxx0 * hf2x + Kxz0 * hf2z;
+                double hvz2 = Kxz1 * tf1x + Kxz0 * hf2x + Kzz0 * hf2z + b * hf2R;
+                double hvR2 = b * hf2z + d * hf2R;
+
+                rhs2[idx] = hvz2 - hvx2 * b0x - hvR2 * b0R - tvx1 * b1x - tvR1 * b1R;
+            }
+        }
+        for (int sweep = 0; sweep < 1500; ++sweep) {
+            last = 0.0;
+            for (int j = 0; j < AIM_SURF_X; ++j)
+                for (int i0 = lo; i0 <= hi; ++i0) {
+                    int i = sweep % 2 ? hi + lo - i0 : i0;
+                    size_t idx = (size_t)i * AIM_SURF_X + (size_t)j;
+                    if (j > jmax[i]) continue;
+                    double target = (wx_arr[idx] * surf->z2[(size_t)i * AIM_SURF_X + (size_t)jup_arr[idx]] +
+                                     wr_arr[idx] * surf->z2[(size_t)iup_arr[idx] * AIM_SURF_X + (size_t)j] -
+                                     rhs2[idx]) / A_eff[idx];
+                    double diff = target - surf->z2[idx];
+                    surf->z2[idx] += 0.9 * diff;
+                    last = fmax(last, fabs(diff));
+                }
+            if (last < 1e-11) break;
+        }
+        free(A_eff); free(wx_arr); free(wr_arr); free(rhs1); free(rhs2); free(jup_arr); free(iup_arr);
+    }
+
+    for (int i = lo; i <= hi; ++i)
+        for (int j = jmax[i] + 1; j < AIM_SURF_X; ++j) {
+            size_t idx = (size_t)i * AIM_SURF_X + (size_t)j;
+            size_t jref = (size_t)i * AIM_SURF_X + (size_t)jmax[i];
+            surf->z[idx] = surf->z[jref];
+            if (surf->z1) surf->z1[idx] = surf->z1[jref];
+            if (surf->z2) surf->z2[idx] = surf->z2[jref];
+        }
+    for (int i = 0; i < lo; ++i) {
+        memcpy(surf->z + (size_t)i * AIM_SURF_X, surf->z + (size_t)lo * AIM_SURF_X, AIM_SURF_X * sizeof(double));
+        if (surf->z1) memcpy(surf->z1 + (size_t)i * AIM_SURF_X, surf->z1 + (size_t)lo * AIM_SURF_X, AIM_SURF_X * sizeof(double));
+        if (surf->z2) memcpy(surf->z2 + (size_t)i * AIM_SURF_X, surf->z2 + (size_t)lo * AIM_SURF_X, AIM_SURF_X * sizeof(double));
+    }
+    for (int i = hi + 1; i < surf->n; ++i) {
+        memcpy(surf->z + (size_t)i * AIM_SURF_X, surf->z + (size_t)hi * AIM_SURF_X, AIM_SURF_X * sizeof(double));
+        if (surf->z1) memcpy(surf->z1 + (size_t)i * AIM_SURF_X, surf->z1 + (size_t)hi * AIM_SURF_X, AIM_SURF_X * sizeof(double));
+        if (surf->z2) memcpy(surf->z2 + (size_t)i * AIM_SURF_X, surf->z2 + (size_t)hi * AIM_SURF_X, AIM_SURF_X * sizeof(double));
+    }
+
+    free(c_f0); free(c_fx0); free(c_fR0); free(c_resp); free(jmax);
     return AIM_OK;
 }
 
@@ -3213,67 +5569,147 @@ static double aim_joint_surface_z(const aim_joint_surface *s, int i, double x)
 {
     int j = (int)(asinh(x) * (AIM_SURF_X - 1) / asinh(18.0));
     const double *z = s->z + (size_t)i * AIM_SURF_X;
-    if (j >= AIM_SURF_X - 1)
-        return z[AIM_SURF_X - 1];
+    if (j >= AIM_SURF_X - 1) return z[AIM_SURF_X - 1];
     double t = (x - s->x[j]) / (s->x[j + 1] - s->x[j]);
-    return (1 - t) * z[j] + t * z[j + 1];
+    return (1.0 - t) * z[j] + t * z[j + 1];
+}
+
+static void aim_joint_surface_eval(
+    const aim_joint_surface *s, int i, double x,
+    double *b0, double *b0p, double *b1, double *b1p, double *b2)
+{
+    int j = (int)(asinh(x) * (AIM_SURF_X - 1) / asinh(18.0));
+    size_t row = (size_t)i * AIM_SURF_X;
+    const double *z0 = s->z + row;
+    const double *z1 = s->z1 + row;
+    const double *z2 = s->z2 + row;
+    if (j >= AIM_SURF_X - 1) {
+        int last = AIM_SURF_X - 1;
+        *b0 = z0[last]; *b0p = 0.0;
+        *b1 = z1[last]; *b1p = 0.0;
+        *b2 = z2[last];
+        return;
+    }
+    double inv_dx = 1.0 / (s->x[j + 1] - s->x[j]);
+    double t = (x - s->x[j]) * inv_dx;
+    *b0  = (1.0 - t) * z0[j] + t * z0[j + 1];
+    *b0p = (z0[j + 1] - z0[j]) * inv_dx;
+    *b1  = (1.0 - t) * z1[j] + t * z1[j + 1];
+    *b1p = (z1[j + 1] - z1[j]) * inv_dx;
+    *b2  = (1.0 - t) * z2[j] + t * z2[j + 1];
 }
 
 typedef struct {
-    const double *dg, *du;
-    const aim_eto_state_ctx *sp, *sm;
-    const aim_eto_rknot *kp, *km;
-    double field, energy[2];
+    const double *dg0, *du0;
+    const double *cg1, *cu1, *dg1, *du1;
+    const double *cg2, *cu2, *dg2, *du2;
+    double energy[2];
+    double c2_energy[2];
 } aim_joint_energy_measure;
 
-/* Weak kinetic energy of the projected body-fixed wavepacket in dR d^3r.
- * The physical radial amplitude is u/R, hence the -u/R term in grad_R.
- * In midpoint coordinates the two nuclear gradients are -grad_R-grad_r/2
- * and +grad_R-grad_r/2. This local density permits a regional integration
- * without assigning a global matrix residual to either basin. */
-static double aim_joint_energy_density(const aim_eto_state_ctx *s, const aim_eto_rknot *k, int i, double g,
-                                       double u, double x, double z, const aim_joint_energy_measure *m)
+typedef struct {
+    double W[4];
+    double ge[3][4];
+    double gR[3][4];
+    double dx, dz;
+} aim_joint_order_grad;
+
+static void aim_joint_order_grad_build(
+    const aim_joint_derivatives *d, double R, double g, double u, double dg, double du,
+    aim_joint_order_grad *og)
 {
-    aim_joint_derivatives d;
-    aim_joint_derivs(s + i, k + i, m->sp + i, m->kp + i, m->sm + i, m->km + i, x, z, &d);
-    double R = k[i].R, mA = s[i].mA, mB = s[i].mB;
-    double W[4], nuc = 0;
     for (int j = 0; j < 4; ++j) {
-        W[j] = g * d.v[0][j] + u * d.v[1][j];
-        const double grad_e[3] = {g * d.dx[0][j] + u * d.dx[1][j], g * d.dy[0][j] + u * d.dy[1][j],
-                                  g * d.dz[0][j] + u * d.dz[1][j]};
-        const double grad_R[3] = {
-            (g * d.tx[0][j] + u * d.tx[1][j]) / R, (g * d.ty[0][j] + u * d.ty[1][j]) / R,
-            g * d.dr[0][j] + u * d.dr[1][j] + m->dg[i] * d.v[0][j] + m->du[i] * d.v[1][j] - W[j] / R};
-        for (int a = 0; a < 3; ++a) {
-            double pA = grad_R[a] + 0.5 * grad_e[a], pB = grad_R[a] - 0.5 * grad_e[a];
-            nuc += 0.5 * (pA * pA / mA + pB * pB / mB);
-        }
+        og->W[j] = g * d->v[0][j] + u * d->v[1][j];
+        og->ge[0][j] = g * d->dx[0][j] + u * d->dx[1][j];
+        og->ge[1][j] = g * d->dy[0][j] + u * d->dy[1][j];
+        og->ge[2][j] = g * d->dz[0][j] + u * d->dz[1][j];
+        og->gR[0][j] = (g * d->tx[0][j] + u * d->tx[1][j]) / R;
+        og->gR[1][j] = (g * d->ty[0][j] + u * d->ty[1][j]) / R;
+        og->gR[2][j] = g * d->dr[0][j] + u * d->dr[1][j] + dg * d->v[0][j] + du * d->v[1][j] - og->W[j] / R;
     }
-    double dx = g * d.dx[0][0] + u * d.dx[1][0], dz = g * d.dz[0][0] + u * d.dz[1][0];
-    double c = s[i].c_eff;
-    double Te = s[i].is_nr ? 0.5 * (dx * dx + dz * dz)
-                           : 2 * c * (W[1] * dx + W[3] * dz - c * (W[1] * W[1] + W[3] * W[3]));
-    double V = aim_eto_eval_nuc_pot(s + i, x, 0, z, hypot(x, z + 0.5 * R), hypot(x, z - 0.5 * R));
-    double cm = (0.5 * (mB - mA) * R + z) / (mA + mB + 1);
-    double U = V + 1 / R + m->field * (z + cm) - 0.5 * m->field * m->field * k[i].ap_rest;
-    return nuc + Te + U * aim_joint_dot(W, W);
+    og->dx = g * d->dx[0][0] + u * d->dx[1][0];
+    og->dz = g * d->dz[0][0] + u * d->dz[1][0];
 }
 
-static int32_t aim_joint_populations(int n, const aim_eto_state_ctx *s, const aim_eto_rknot *k,
-                                     const double *cg, const double *cu, int hd, int marginal, double *left,
-                                     double *right, aim_joint_energy_measure *measure,
-                                     const aim_joint_density_cache *cache)
+static void aim_joint_energy_bilinear(
+    const aim_eto_state_ctx *s, const aim_eto_rknot *k, double U0,
+    const aim_joint_order_grad *a, const aim_joint_order_grad *b,
+    double *rho_out, double *h0_out)
+{
+    double nuc = 0.0;
+    for (int j = 0; j < 4; ++j) {
+        for (int ax = 0; ax < 3; ++ax) {
+            double pAa = a->gR[ax][j] + 0.5 * a->ge[ax][j];
+            double pBa = a->gR[ax][j] - 0.5 * a->ge[ax][j];
+            double pAb = b->gR[ax][j] + 0.5 * b->ge[ax][j];
+            double pBb = b->gR[ax][j] - 0.5 * b->ge[ax][j];
+            nuc += 0.5 * (pAa * pAb / s->mA + pBa * pBb / s->mB);
+        }
+    }
+    double c = s->c_eff;
+    double Te = s->is_nr
+        ? 0.5 * (a->dx * b->dx + a->dz * b->dz)
+        : c * (a->W[1] * b->dx + b->W[1] * a->dx + a->W[3] * b->dz + b->W[3] * a->dz -
+               2.0 * c * (a->W[1] * b->W[1] + a->W[3] * b->W[3]));
+    double rho = aim_joint_dot(a->W, b->W);
+    (void)k;
+    *rho_out = rho;
+    *h0_out = nuc + Te + U0 * rho;
+}
+
+static void aim_joint_energy_point_jet(
+    const aim_eto_state_ctx *s, const aim_eto_rknot *k, int i,
+    double g0, double u0, const aim_joint_energy_measure *m, double x, double z,
+    double *eps0_out, double *eps1_out, double *eps2_out)
+{
+    aim_joint_derivatives d;
+    aim_joint_derivs(s + i, k + i, x, z, &d);
+    double R = k[i].R, mA = s[i].mA, mB = s[i].mB;
+    double V = aim_eto_eval_nuc_pot(s + i, x, 0.0, z, hypot(x, z + 0.5 * R), hypot(x, z - 0.5 * R));
+    double U0 = V + 1.0 / R;
+    aim_joint_order_grad o0;
+    aim_joint_order_grad_build(&d, R, g0, u0, m->dg0[i], m->du0[i], &o0);
+    double rho00 = 0.0, h00 = 0.0;
+    aim_joint_energy_bilinear(s + i, k + i, U0, &o0, &o0, &rho00, &h00);
+    if (eps0_out) *eps0_out = h00;
+    if (!eps1_out && !eps2_out) return;
+
+    double cm = (0.5 * (mB - mA) * R + z) / (mA + mB + 1.0);
+    double dip_fac = z + cm;
+    aim_joint_order_grad o1, o2;
+    aim_joint_order_grad_build(&d, R, m->cg1[i], m->cu1[i], m->dg1[i], m->du1[i], &o1);
+    double rho01 = 0.0, h01 = 0.0;
+    aim_joint_energy_bilinear(s + i, k + i, U0, &o0, &o1, &rho01, &h01);
+    if (eps1_out) *eps1_out = 2.0 * h01 + dip_fac * rho00;
+    if (!eps2_out) return;
+
+    aim_joint_order_grad_build(&d, R, m->cg2[i], m->cu2[i], m->dg2[i], m->du2[i], &o2);
+    double rho11 = 0.0, h11 = 0.0, rho02 = 0.0, h02 = 0.0;
+    aim_joint_energy_bilinear(s + i, k + i, U0, &o1, &o1, &rho11, &h11);
+    aim_joint_energy_bilinear(s + i, k + i, U0, &o0, &o2, &rho02, &h02);
+    *eps2_out = h11 + 2.0 * h02 + 2.0 * dip_fac * rho01 - 0.5 * k[i].ap_rest * rho00;
+}
+
+static int32_t aim_joint_populations(
+    int n, const aim_eto_state_ctx *s, const aim_eto_rknot *k,
+    const double *cg, const double *cu, const double *dg, const double *du,
+    int hd, int marginal, double *left, double *right,
+    aim_joint_energy_measure *measure, const aim_joint_density_cache *cache)
 {
     aim_joint_surface surf = {0};
-    int32_t rc = aim_joint_surface_solve(n, s, k, cg, cu, hd, marginal, cache, &surf);
+    int32_t rc = aim_joint_surface_solve(
+        n, s, k, cg, cu, dg, du,
+        measure ? measure->cg1 : NULL, measure ? measure->cu1 : NULL,
+        measure ? measure->dg1 : NULL, measure ? measure->du1 : NULL,
+        measure ? measure->cg2 : NULL, measure ? measure->cu2 : NULL,
+        measure ? measure->dg2 : NULL, measure ? measure->du2 : NULL,
+        hd, marginal, cache, &surf);
     if (rc != AIM_OK) {
-        free(surf.z);
+        free(surf.z1); free(surf.z2); free(surf.z);
         return rc;
     }
-    *left = 0;
-    *right = 0;
-    /* Split the angular quadrature exactly at the separatrix. */
+    *left = 0.0;
+    *right = 0.0;
     int32_t max_eta = 0;
     for (int i = 0; i < n; ++i) {
         if (s[i].n_eta > max_eta) max_eta = s[i].n_eta;
@@ -3286,115 +5722,141 @@ static int32_t aim_joint_populations(int n, const aim_eto_state_ctx *s, const ai
         NULL, 0.0, 1.0, 1, aim_eto_cheb_01_probe, &eta_deg, &eta_opts,
         &n_eta_q, &eta_q, &w_q, NULL);
     if (rc != AIM_OK || n_eta_q <= 0) {
-        free(eta_q); free(w_q); free(surf.z);
+        free(eta_q); free(w_q); free(surf.z1); free(surf.z2); free(surf.z);
         return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
     }
-    for (int i = 0; i < n; ++i)
+    const int have_resp = (measure && measure->cg1) ? 1 : 0;
+    for (int i = 0; i < n; ++i) {
         for (int iu = 0; iu < s[i].nu_q; ++iu) {
             double cx = cosh(s[i].u_q[iu]), sx = sinh(s[i].u_q[iu]);
-            double lo = -1, hi = 1;
-            if (hd)
-                for (int it = 0; it < 35; ++it) {
-                    double m = (lo + hi) / 2, x = s[i].a * sx * sqrt(1 - m * m);
+            double lo = -1.0, hi = 1.0;
+            if (hd) {
+                for (int it = 0; it < 44; ++it) {
+                    double m = 0.5 * (lo + hi);
+                    double x = s[i].a * sx * sqrt(fmax(0.0, 1.0 - m * m));
                     if (s[i].a * cx * m < aim_joint_surface_z(&surf, marginal ? 0 : i, x))
                         lo = m;
                     else
                         hi = m;
                 }
-            double edge[3] = {-1, (lo + hi) / 2, 1};
-            for (int side = 0; side < 2; ++side)
+            }
+            double eta0 = hd ? 0.5 * (lo + hi) : 0.0;
+            double edge[3] = {-1.0, eta0, 1.0};
+            for (int side = 0; side < 2; ++side) {
                 for (int32_t j = 0; j < n_eta_q; ++j) {
                     double width = edge[side + 1] - edge[side], eta = edge[side] + width * eta_q[j];
-                    double x = s[i].a * sx * sqrt(1 - eta * eta), z = s[i].a * cx * eta;
-                    double w = 2 * AIM_ETO_PI * pow(s[i].a, 3) * (cx * cx - eta * eta) * sx * s[i].w_u[iu] *
-                               width * w_q[j];
-                    if (measure)
-                        measure->energy[side] +=
-                            w * aim_joint_energy_density(s, k, i, cg[i], cu[i], x, z, measure);
+                    double x = s[i].a * sx * sqrt(fmax(0.0, 1.0 - eta * eta));
+                    double z = s[i].a * cx * eta;
+                    double w = 2.0 * AIM_ETO_PI * pow(s[i].a, 3) * (cx * cx - eta * eta) * sx *
+                               s[i].w_u[iu] * width * w_q[j];
+                    if (measure) {
+                        double e0 = 0.0, e2 = 0.0;
+                        aim_joint_energy_point_jet(s, k, i, cg[i], cu[i], measure, x, z,
+                                                   &e0, NULL, have_resp ? &e2 : NULL);
+                        measure->energy[side] += w * e0;
+                        if (have_resp) measure->c2_energy[side] += w * e2;
+                    }
                     double dn = w * aim_joint_density(s + i, k + i, cg[i], cu[i], x, z);
-                    if (side == 0)
-                        *left += dn;
-                    else
-                        *right += dn;
+                    if (side == 0) *left += dn;
+                    else *right += dn;
                 }
+            }
+            if (have_resp && hd && !marginal && sx > 0.0 && surf.z1 && surf.z2) {
+                double om2 = fmax(1.0 - eta0 * eta0, 1e-14);
+                double rt_om2 = sqrt(om2);
+                double x0 = s[i].a * sx * rt_om2;
+                double b0, b0p, b1, b1p, b2;
+                aim_joint_surface_eval(&surf, i, x0, &b0, &b0p, &b1, &b1p, &b2);
+                (void)b0;
+                double xp = -s[i].a * sx * eta0 / rt_om2;
+                double xpp = -s[i].a * sx / (om2 * rt_om2);
+                double gp = s[i].a * cx - b0p * xp;
+                double gpp = -b0p * xpp;
+                double eta1 = b1 / gp;
+                double eta2 = (b2 + b1p * xp * eta1 - 0.5 * gpp * eta1 * eta1) / gp;
+
+                double phi0_nodes[AIM_SURF_CHEB], cheb_phi0[AIM_SURF_CHEB];
+                for (int p = 0; p < AIM_SURF_CHEB; ++p) {
+                    double eta_p = cos(AIM_ETO_PI * (double)p / (double)(AIM_SURF_CHEB - 1));
+                    double x_p = s[i].a * sx * sqrt(fmax(0.0, 1.0 - eta_p * eta_p));
+                    double z_p = s[i].a * cx * eta_p;
+                    double jac_p = 2.0 * AIM_ETO_PI * pow(s[i].a, 3) * (cx * cx - eta_p * eta_p) * sx * s[i].w_u[iu];
+                    double eps0_p = 0.0;
+                    aim_joint_energy_point_jet(s, k, i, cg[i], cu[i], measure, x_p, z_p, &eps0_p, NULL, NULL);
+                    phi0_nodes[p] = jac_p * eps0_p;
+                }
+                aim_eto_cheb_fit(AIM_SURF_CHEB, phi0_nodes, cheb_phi0);
+                double phi0_val = 0.0, dphi0_deta = 0.0;
+                aim_eto_cheb_eval3(AIM_SURF_CHEB, cheb_phi0, eta0, &phi0_val, &dphi0_deta, NULL, NULL);
+
+                double z0 = s[i].a * cx * eta0;
+                double jac_0 = 2.0 * AIM_ETO_PI * pow(s[i].a, 3) * (cx * cx - eta0 * eta0) * sx * s[i].w_u[iu];
+                double eps1_0 = 0.0;
+                aim_joint_energy_point_jet(s, k, i, cg[i], cu[i], measure, x0, z0, NULL, &eps1_0, NULL);
+                double phi1_val = jac_0 * eps1_0;
+                double bdy = eta1 * phi1_val + eta2 * phi0_val + 0.5 * eta1 * eta1 * dphi0_deta;
+                measure->c2_energy[0] += bdy;
+                measure->c2_energy[1] -= bdy;
+            }
         }
+    }
     free(eta_q);
     free(w_q);
+    free(surf.z1);
+    free(surf.z2);
     free(surf.z);
-    return fabs(*left + *right - 1) < 1e-6 ? AIM_OK : AIM_ERR_CONVERGE;
+    return fabs(*left + *right - 1.0) < 1e-6 ? AIM_OK : AIM_ERR_CONVERGE;
 }
 
 static int32_t aim_joint_marginal_events(int n, const aim_eto_state_ctx *s, const aim_eto_rknot *k,
                                          const double *U, double gap, aim_eto_joint3_summary *out);
 
-static int32_t aim_joint_topology(int n, const aim_eto_state_ctx *s, const aim_eto_rknot *k, const double *cg,
-                                  const double *cu, double Rcl, int hd,
-                                  const aim_joint_density_cache *cache, aim_eto_joint3_summary *out)
+static int32_t aim_joint_topology(
+    int n, const aim_eto_state_ctx *s, const aim_eto_rknot *k,
+    const double *cg, const double *cu, double Rcl, int hd,
+    const aim_joint_density_cache *cache, aim_eto_joint3_summary *out)
 {
-    /* Locate the stationary point in (R,z) and diagonalize its full normal
-     * Hessian. Axial cylindrical symmetry gives a repeated transverse root. */
     double R = out->exp_R_bohr, z = 0.0;
-    const double h = 0.001;
     double fRR = 0.0, fzz = 0.0, fRz = 0.0, fxx = 0.0;
     int converged = 0;
     for (int it = 0; it < 20; ++it) {
-        double center = aim_joint_log_density(n, s, k, cg, cu, R, 0, z);
-        double rp = aim_joint_log_density(n, s, k, cg, cu, R + h, 0, z),
-               rm = aim_joint_log_density(n, s, k, cg, cu, R - h, 0, z);
-        double zp = aim_joint_log_density(n, s, k, cg, cu, R, 0, z + h),
-               zm = aim_joint_log_density(n, s, k, cg, cu, R, 0, z - h);
-        fRR = (rp + rm - 2 * center) / (h * h);
-        fzz = (zp + zm - 2 * center) / (h * h);
-        fRz = (aim_joint_log_density(n, s, k, cg, cu, R + h, 0, z + h) -
-               aim_joint_log_density(n, s, k, cg, cu, R + h, 0, z - h) -
-               aim_joint_log_density(n, s, k, cg, cu, R - h, 0, z + h) +
-               aim_joint_log_density(n, s, k, cg, cu, R - h, 0, z - h)) /
-              (4 * h * h);
-        fxx = 2 * (aim_joint_log_density(n, s, k, cg, cu, R, h, z) - center) / (h * h);
+        double fR = 0.0, fz = 0.0;
+        aim_joint_axis_log_rho_jet(n, s, k, cg, cu, R, z, &fR, &fz, &fRR, &fRz, &fzz, &fxx);
         double det = fRR * fzz - fRz * fRz;
-        if (fabs(det) < 1e-12)
-            break;
-        double grad_R = (rp - rm) / (2 * h), grad_z = (zp - zm) / (2 * h);
-        if (fabs(grad_R) + fabs(grad_z) < 1e-7) {
+        if (!isfinite(det) || fabs(det) < 1e-12) break;
+        if (fabs(fR) + fabs(fz) < 1e-9) {
             converged = 1;
             break;
         }
-        R -= (fzz * grad_R - fRz * grad_z) / det;
-        z -= (fRR * grad_z - fRz * grad_R) / det;
-        if (!(R > k[0].R && R < k[n - 1].R && fabs(z) < 0.4 * R))
-            break;
+        R -= (fzz * fR - fRz * fz) / det;
+        z -= (fRR * fz - fRz * fR) / det;
+        if (!(R > k[0].R && R < k[n - 1].R && fabs(z) < 0.4 * R)) break;
     }
-    if (!converged)
-        return AIM_ERR_CONVERGE;
+    if (!converged) return AIM_ERR_CONVERGE;
     out->joint_R_star_bohr = R;
     out->joint_ze_rel_star_bohr = z;
-    double halfdiff = hypot(fRR - fzz, 2 * fRz) / 2;
-    double e[4] = {fxx, fxx, (fRR + fzz) / 2 + halfdiff, (fRR + fzz) / 2 - halfdiff};
+    double halfdiff = hypot(fRR - fzz, 2.0 * fRz) * 0.5;
+    double e[4] = {fxx, fxx, 0.5 * (fRR + fzz) + halfdiff, 0.5 * (fRR + fzz) - halfdiff};
     for (int j = 0; j < 4; ++j) {
-        if (fabs(e[j]) <= 1e-8)
-            continue;
+        if (fabs(e[j]) <= 1e-8) continue;
         ++out->joint_hess_rank;
         out->joint_hess_sig += e[j] > 0 ? 1 : -1;
     }
 
     if (hd) {
-        int32_t basin_rc = aim_joint_populations(n, s, k, cg, cu, hd, 1, &out->N_A, &out->N_B, NULL, cache);
-        if (basin_rc != AIM_OK)
-            return basin_rc;
+        int32_t basin_rc = aim_joint_populations(
+            n, s, k, cg, cu, NULL, NULL, hd, 1, &out->N_A, &out->N_B, NULL, cache);
+        if (basin_rc != AIM_OK) return basin_rc;
     } else {
         out->N_A = out->joint_N_A;
         out->N_B = out->joint_N_B;
     }
 
-    if (!(Rcl >= k[0].R && Rcl <= k[n - 1].R))
-        return AIM_ERR_RANGE;
+    if (!(Rcl >= k[0].R && Rcl <= k[n - 1].R)) return AIM_ERR_RANGE;
     int i = 0;
-    while (i + 2 < n && Rcl > k[i + 1].R)
-        ++i;
-    /* Evaluate the very same sine-DVR cardinal basis used in the
-     * Hamiltonian, including the relative phase of the two channels. */
+    while (i + 2 < n && Rcl > k[i + 1].R) ++i;
     double hR = k[1].R - k[0].R, length = (n + 1) * hR, lower = k[0].R - hR;
-    double wg = 0, wu = 0;
+    double wg = 0.0, wu = 0.0;
     for (int j = 0; j < n; ++j) {
         double cardinal = 0.0;
         for (int p = 1; p <= n; ++p) {
@@ -3406,16 +5868,15 @@ static int32_t aim_joint_topology(int n, const aim_eto_state_ctx *s, const aim_e
         wu += cardinal * cu[j];
     }
     double norm = hypot(wg, wu);
-    if (!(norm > 0))
-        return AIM_ERR_CONVERGE;
+    if (!(norm > 0.0)) return AIM_ERR_CONVERGE;
     wg /= norm;
     wu /= norm;
+
     aim_eto_state_ctx s0;
     aim_eto_dm_config cfg = s[i].cfg;
     cfg.R_bohr = Rcl;
     int32_t rc = aim_eto_setup_ctx(NULL, &cfg, &s0);
-    if (rc != AIM_OK)
-        return rc;
+    if (rc != AIM_OK) return rc;
     aim_eto_rknot *k0 = (aim_eto_rknot *)calloc(1, sizeof(*k0));
     if (!k0) {
         aim_eto_free_ctx(&s0);
@@ -3424,137 +5885,211 @@ static int32_t aim_joint_topology(int n, const aim_eto_state_ctx *s, const aim_e
     rc = aim_joint_states(&s0, k0);
     if (rc == AIM_OK) {
         double za = -0.3 * Rcl, zb = 0.3 * Rcl;
-        if (aim_joint_density(&s0, k0, wg, wu, 0, za + h) >=
-                aim_joint_density(&s0, k0, wg, wu, 0, za - h) ||
-            aim_joint_density(&s0, k0, wg, wu, 0, zb + h) <=
-                aim_joint_density(&s0, k0, wg, wu, 0, zb - h)) {
+        aim_joint_ax_spinor spa[2], spb[2];
+        aim_joint_axis_ch_jet(&s0, k0, za, -1, spa);
+        aim_joint_axis_ch_jet(&s0, k0, zb, -1, spb);
+        double dza = aim_joint_axis_dot_jet(spa, wg, wu, wg, wu).dz;
+        double dzb = aim_joint_axis_dot_jet(spb, wg, wu, wg, wu).dz;
+        if (!(dza < 0.0 && dzb > 0.0)) {
             free(k0);
             aim_eto_free_ctx(&s0);
             return AIM_ERR_CONVERGE;
         }
-        for (int it = 0; it < 32; ++it) {
-            double zz = (za + zb) / 2;
-            if (aim_joint_density(&s0, k0, wg, wu, 0, zz + h) >
-                aim_joint_density(&s0, k0, wg, wu, 0, zz - h))
-                zb = zz;
-            else
-                za = zz;
+        for (int it = 0; it < 52; ++it) {
+            double zz = 0.5 * (za + zb);
+            aim_joint_ax_spinor spm[2];
+            aim_joint_axis_ch_jet(&s0, k0, zz, -1, spm);
+            double dzm = aim_joint_axis_dot_jet(spm, wg, wu, wg, wu).dz;
+            if (dzm == 0.0) { za = zb = zz; break; }
+            if (dzm > 0.0) zb = zz;
+            else za = zz;
+            if (zb - za < 1e-14) break;
         }
-        out->z_bcp_bohr = out->comp_line_z_bcp_bohr = (za + zb) / 2;
+        out->z_bcp_bohr = out->comp_line_z_bcp_bohr = 0.5 * (za + zb);
         out->cusp_slope_ratio_A = NAN;
         if (s0.is_nr && !s0.cfg.finite_nucleus) {
-            /* Derivative of the spherical average on the conditional slice.
-             * A single axial ray includes the regular anisotropic gradient. */
-            double rho[3] = {0};
-            int32_t sph_deg = 20, n_sph = 0;
-            double *node = NULL, *weight = NULL;
-            const aim_quad_1d_opts sph_opts = {1e-12, 1e-12, 32, 6, 0, 0, NULL};
-            rc = aim_quad_build_rule_1d(
-                NULL, -1.0, 1.0, 1, aim_eto_cheb_m11_probe, &sph_deg, &sph_opts,
-                &n_sph, &node, &weight, NULL);
-            if (rc != AIM_OK || n_sph <= 0) {
-                free(node); free(weight); free(k0); aim_eto_free_ctx(&s0);
-                return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
-            }
-            double step = fmin(1e-3, 1e-3 * s0.a);
-            for (int j = 0; j < 3; ++j)
-                for (int32_t p = 0; p < n_sph; ++p) {
-                    double r = (j + 1) * step;
-                    rho[j] += 0.5 * weight[p] *
-                              aim_joint_density(&s0, k0, wg, wu, r * sqrt(1 - node[p] * node[p]),
-                                                -s0.a + r * node[p]);
+            double psi0 = 0.0, dpsi = 0.0;
+            const double inv2a = 0.5 / s0.a;
+            for (int32_t q = 0; q < s0.n_eta; ++q) {
+                double norm_q = aim_eto_norm_plm(q, 0);
+                double sgn = (q & 1) ? -1.0 : 1.0;
+                double th_val = norm_q * sgn;
+                double th_der = norm_q * (-sgn) * 0.5 * (double)q * (double)(q + 1);
+                for (int32_t p = 0; p < s0.n_xi; ++p) {
+                    int32_t pq = p * s0.n_eta + q;
+                    double cpq = wg * k0->coeff[0][pq] + wu * k0->coeff[1][pq];
+                    double d_xi = -s0.zeta * (double)(2 * p + 1);
+                    double rad_der = inv2a * (d_xi * th_val + th_der);
+                    psi0 += cpq * th_val;
+                    dpsi += cpq * rad_der;
                 }
-            free(node); free(weight);
-            double rho0 = 3 * rho[0] - 3 * rho[1] + rho[2];
-            if (rho0 > 0)
-                out->cusp_slope_ratio_A = (5 * rho[0] - 8 * rho[1] + 3 * rho[2]) / (4 * step * rho0);
+            }
+            if (fabs(psi0) > 1e-300) {
+                out->cusp_slope_ratio_A = -dpsi / (s0.cfg.Z_A * psi0);
+            }
         }
-        rc = aim_joint_populations(1, &s0, k0, &wg, &wu, hd, 0, &out->comp_line_N_A, &out->comp_line_N_B,
-                                   NULL, NULL);
+        rc = aim_joint_populations(1, &s0, k0, &wg, &wu, NULL, NULL,
+                                   hd, 0, &out->comp_line_N_A, &out->comp_line_N_B, NULL, NULL);
     }
     free(k0);
     aim_eto_free_ctx(&s0);
     return rc;
 }
 
-int32_t aim_eto_solve_joint_3body(aim_ctx *ctx, int32_t is_hd_plus, double R_cl, double c_au,
-                                  int32_t finite_nucleus, double field_step_au, aim_eto_joint3_summary *out)
+static void aim_joint_indep_terms(
+    int M_DVR, const aim_eto_rknot *knots, const double *T_dvr, const double *D_dvr,
+    double d_mass, double mA, double mB, double M_nuc,
+    const double *a, const double *b,
+    double *h0_out, double *h1_out, double *h2_out)
 {
-    if (!out)
-        return AIM_ERR_ARG;
+    const double qe = -1.0 - 1.0 / (M_nuc + 1.0);
+    const double qR = (mA - mB) / (2.0 * (M_nuc + 1.0));
+    double h0 = 0.0, h1 = 0.0, h2 = 0.0;
+    for (int i = 0; i < M_DVR; ++i) {
+        const aim_eto_rknot *k = knots + i;
+        double ag = a[i], au = a[M_DVR + i], bg = b[i], bu = b[M_DVR + i];
+        double w_gg = ag * bg, w_uu = au * bu, w_gu = ag * bu + au * bg, w = w_gg + w_uu;
+        double ze = w_gg * k->z_diag[0] + w_gu * k->z_gu + w_uu * k->z_diag[1];
+        h0 += w_gg * (k->Te[0] + k->Ve[0] + k->dboc[0]) + w_uu * (k->Te[1] + k->Ve[1] + k->dboc[1]);
+        h0 += w / k->R + d_mass * w_gu * k->w_gu_sym + w_gu * (k->Te_gu + k->Ve_gu);
+        h1 -= qe * ze + w * qR * k->R;
+        h2 -= 0.5 * w * k->ap_rest;
+        for (int j = 0; j < M_DVR; ++j) {
+            double bgj = b[j], buj = b[M_DVR + j];
+            double agj = a[j], auj = a[M_DVR + j];
+            h0 += T_dvr[(size_t)i * (size_t)M_DVR + (size_t)j] * (ag * bgj + au * buj);
+            h0 += 0.5 * d_mass * k->p_gu * D_dvr[(size_t)i * (size_t)M_DVR + (size_t)j] *
+                  ((au * bgj - ag * buj) + (bu * agj - bg * auj));
+        }
+    }
+    if (h0_out) *h0_out = h0;
+    if (h1_out) *h1_out = h1;
+    if (h2_out) *h2_out = h2;
+}
+
+static void aim_joint_rspt_solve(
+    int M_DVR, int dim, const aim_eto_rknot *knots, double mA, double mB, double M_nuc,
+    double origin, const double *ev_zero, const double *U_zero,
+    double *E1_out, double *E2_out, double *c1_out, double *c2_out)
+{
+    const double qe_star = 1.0 + 1.0 / (M_nuc + 1.0);
+    /* Form v1 = H1 * c0 where U_zero[row * dim + col] gives mode col */
+    double v1[56];
+    for (int i = 0; i < M_DVR; ++i) {
+        double zA = -0.5 * knots[i].R - origin, zB = 0.5 * knots[i].R - origin;
+        double e_stark[2];
+        for (int ch = 0; ch < 2; ++ch) {
+            double ze = knots[i].z_diag[ch] - origin;
+            double cm = (mA * zA + mB * zB + ze) / (M_nuc + 1.0);
+            e_stark[ch] = -(zA + zB - ze - cm);
+        }
+        double hgu = qe_star * knots[i].z_gu;
+        double cg0 = U_zero[(size_t)i * (size_t)dim];
+        double cu0 = U_zero[(size_t)(M_DVR + i) * (size_t)dim];
+        v1[i] = e_stark[0] * cg0 + hgu * cu0;
+        v1[M_DVR + i] = hgu * cg0 + e_stark[1] * cu0;
+    }
+
+    double E1 = 0.0, E2_h1 = 0.0, E2_h2 = 0.0;
+    double c1[56] = {0.0};
+    for (int i = 0; i < M_DVR; ++i) {
+        double cg0 = U_zero[(size_t)i * (size_t)dim];
+        double cu0 = U_zero[(size_t)(M_DVR + i) * (size_t)dim];
+        E1 += cg0 * v1[i] + cu0 * v1[M_DVR + i];
+        E2_h2 -= 0.5 * knots[i].ap_rest * (cg0 * cg0 + cu0 * cu0);
+    }
+    for (int m = 1; m < dim; ++m) {
+        double qm = 0.0;
+        for (int r = 0; r < dim; ++r) qm += U_zero[(size_t)r * (size_t)dim + (size_t)m] * v1[r];
+        double denom = ev_zero[m] - ev_zero[0];
+        if (fabs(denom) <= 1e-12) continue;
+        double a1 = -qm / denom;
+        E2_h1 -= qm * qm / denom;
+        for (int r = 0; r < dim; ++r) c1[r] += a1 * U_zero[(size_t)r * (size_t)dim + (size_t)m];
+    }
+    *E1_out = E1;
+    *E2_out = E2_h1 + E2_h2;
+    if (c1_out) memcpy(c1_out, c1, (size_t)dim * sizeof(double));
+    if (!c2_out) return;
+
+    double w2[56], n1 = 0.0;
+    for (int r = 0; r < dim; ++r) n1 += c1[r] * c1[r];
+    for (int i = 0; i < M_DVR; ++i) {
+        double zA = -0.5 * knots[i].R - origin, zB = 0.5 * knots[i].R - origin;
+        double e_stark[2];
+        for (int ch = 0; ch < 2; ++ch) {
+            double ze = knots[i].z_diag[ch] - origin;
+            double cm = (mA * zA + mB * zB + ze) / (M_nuc + 1.0);
+            e_stark[ch] = -(zA + zB - ze - cm);
+        }
+        double hgu = qe_star * knots[i].z_gu;
+        double h2 = -0.5 * knots[i].ap_rest;
+        double cg0 = U_zero[(size_t)i * (size_t)dim], cu0 = U_zero[(size_t)(M_DVR + i) * (size_t)dim];
+        double cg1 = c1[i], cu1 = c1[M_DVR + i];
+        w2[i]         = e_stark[0] * cg1 + hgu * cu1 - E1 * cg1 + h2 * cg0;
+        w2[M_DVR + i] = hgu * cg1 + e_stark[1] * cu1 - E1 * cu1 + h2 * cu0;
+    }
+    for (int r = 0; r < dim; ++r) c2_out[r] = -0.5 * n1 * U_zero[(size_t)r * (size_t)dim];
+    for (int m = 1; m < dim; ++m) {
+        double pm = 0.0;
+        for (int r = 0; r < dim; ++r) pm += U_zero[(size_t)r * (size_t)dim + (size_t)m] * w2[r];
+        double denom = ev_zero[m] - ev_zero[0];
+        if (fabs(denom) <= 1e-12) continue;
+        double a2 = -pm / denom;
+        for (int r = 0; r < dim; ++r) c2_out[r] += a2 * U_zero[(size_t)r * (size_t)dim + (size_t)m];
+    }
+}
+
+int32_t aim_eto_solve_joint_3body(aim_ctx *ctx, int32_t is_hd_plus, double R_cl, double c_au,
+                                  int32_t finite_nucleus, int32_t compute_response, aim_eto_joint3_summary *out)
+{
+    if (!out) return AIM_ERR_ARG;
     memset(out, 0, sizeof(*out));
     double mA = AIM_ETO_M_PROTON;
     double mB = is_hd_plus ? AIM_ETO_M_DEUT : AIM_ETO_M_PROTON;
     double M_nuc = mA + mB;
     double mu_nuc = (mA * mB) / M_nuc;
     double d_mass = 0.5 * (1.0 / mA - 1.0 / mB);
-    double F = (field_step_au > 1e-6) ? field_step_au : 0.002;
 
-    /* Radial Colbert-Miller sine-DVR on R in [0.65, 4.95] with M = 28 grid points */
     enum { M_DVR = 28 };
     const double R_min = 0.65, R_max = 4.95;
     const double hR = (R_max - R_min) / (double)(M_DVR + 1);
-    if (!isfinite(R_cl) || !isfinite(field_step_au) || isnan(c_au))
-        return AIM_ERR_ARG;
-    if (!isfinite(F*F) || R_cl < R_min + hR || R_cl > R_max - hR)
-        return AIM_ERR_RANGE;
+    if (!isfinite(R_cl) || isnan(c_au)) return AIM_ERR_ARG;
+    if (R_cl < R_min + hR || R_cl > R_max - hR) return AIM_ERR_RANGE;
 
-    aim_eto_rknot *knots = (aim_eto_rknot *)calloc(3 * (size_t)M_DVR, sizeof(aim_eto_rknot));
-    aim_eto_state_ctx *states = (aim_eto_state_ctx *)calloc(3 * (size_t)M_DVR, sizeof(*states));
+    aim_eto_rknot *knots = (aim_eto_rknot *)calloc((size_t)M_DVR, sizeof(aim_eto_rknot));
+    aim_eto_state_ctx *states = (aim_eto_state_ctx *)calloc((size_t)M_DVR, sizeof(*states));
     double *T_dvr = (double *)calloc((size_t)M_DVR * (size_t)M_DVR, sizeof(double));
     double *D_dvr = (double *)calloc((size_t)M_DVR * (size_t)M_DVR, sizeof(double));
     const int32_t dim = 2 * M_DVR;
     double *H = (double *)calloc((size_t)dim * (size_t)dim, sizeof(double));
-    double *ev = (double *)calloc((size_t)dim, sizeof(double));
-    double *U = (double *)calloc((size_t)dim * (size_t)dim, sizeof(double));
-    if (!knots || !states || !T_dvr || !D_dvr || !H || !ev || !U) {
-        free(knots);
-        free(states);
-        free(T_dvr);
-        free(D_dvr);
-        free(H);
-        free(ev);
-        free(U);
+    double *ev_zero = (double *)calloc((size_t)dim, sizeof(double));
+    double *U_zero = (double *)calloc((size_t)dim * (size_t)dim, sizeof(double));
+    if (!knots || !states || !T_dvr || !D_dvr || !H || !ev_zero || !U_zero) {
+        free(knots); free(states); free(T_dvr); free(D_dvr); free(H); free(ev_zero); free(U_zero);
         return AIM_ERR_NOMEM;
     }
 
     for (int i = 0; i < M_DVR; ++i) {
         double Ri = R_min + (double)(i + 1) * hR;
-        /* Compute m_max=1 transverse alpha + NMR at 3 core wavepacket knots & interpolate smoothly */
-        double f_probe = (i == 6 || i == 8 || i == 11) ? F : 0.0;
-        int32_t rc = aim_eto_compute_rknot(ctx, Ri, mA, mB, c_au, finite_nucleus, f_probe, knots + i,
-                                           knots + M_DVR + i, knots + 2 * M_DVR + i, states + i,
-                                           states + M_DVR + i, states + 2 * M_DVR + i);
+        int32_t do_resp = compute_response && (i == 6 || i == 8 || i == 11);
+        int32_t rc = aim_eto_compute_rknot(ctx, Ri, mA, mB, c_au, finite_nucleus, do_resp, knots + i, states + i);
         if (rc != AIM_OK) {
-            aim_eto_free_ctx_array(states, 3 * (size_t)M_DVR);
-            free(knots);
-            free(states);
-            free(T_dvr);
-            free(D_dvr);
-            free(H);
-            free(ev);
-            free(U);
+            aim_eto_free_ctx_array(states, (size_t)M_DVR);
+            free(knots); free(states); free(T_dvr); free(D_dvr); free(H); free(ev_zero); free(U_zero);
             return rc;
         }
     }
-    /* Dirichlet sine basis on [R_min,R_max]. U_{ik} is its orthogonal
-     * transform to the interior knots. In the radial measure dR the
-     * channel amplitudes represent R times the molecular wavefunction. */
+
     double L = R_max - R_min;
-    double p[M_DVR], sine[M_DVR][M_DVR], dp_sine[M_DVR][M_DVR];
-    for (int k = 0; k < M_DVR; ++k)
-        p[k] = AIM_ETO_PI * (k + 1) / L;
+    double p[M_DVR], sine[M_DVR][M_DVR], dp_sine[M_DVR][M_DVR], weighted_sine[M_DVR][M_DVR];
+    for (int k = 0; k < M_DVR; ++k) p[k] = AIM_ETO_PI * (k + 1) / L;
     for (int i = 0; i < M_DVR; ++i)
         for (int k = 0; k < M_DVR; ++k) {
-            /* Keep the original product order to preserve the matrix entries
-             * bit for bit while reusing the trigonometric evaluations. */
             sine[i][k] = sin((i + 1) * hR * p[k]);
             dp_sine[i][k] = p[k] * cos((i + 1) * hR * p[k]);
-        }
-    double weighted_sine[M_DVR][M_DVR];
-    for (int i = 0; i < M_DVR; ++i)
-        for (int k = 0; k < M_DVR; ++k)
             weighted_sine[i][k] = p[k] * p[k] * sine[i][k];
+        }
     int32_t operator_status = aim_dgemm(0, 1, M_DVR, M_DVR, M_DVR,
                                         1.0 / (mu_nuc * (M_DVR + 1)),
                                         &weighted_sine[0][0], &sine[0][0], 0.0, T_dvr);
@@ -3562,146 +6097,100 @@ int32_t aim_eto_solve_joint_3body(aim_ctx *ctx, int32_t is_hd_plus, double R_cl,
         operator_status = aim_dgemm(0, 1, M_DVR, M_DVR, M_DVR, 2.0 / (M_DVR + 1),
                                     &dp_sine[0][0], &sine[0][0], 0.0, D_dvr);
     if (operator_status != AIM_OK) {
-        aim_eto_free_ctx_array(states, 3 * (size_t)M_DVR);
-        free(knots);
-        free(states);
-        free(T_dvr);
-        free(D_dvr);
-        free(H);
-        free(ev);
-        free(U);
+        aim_eto_free_ctx_array(states, (size_t)M_DVR);
+        free(knots); free(states); free(T_dvr); free(D_dvr); free(H); free(ev_zero); free(U_zero);
         return operator_status;
     }
-    const int probes[3] = {6, 8, 11};
-    for (int i = 0; i < M_DVR; ++i) {
-        int a = i <= probes[1] ? probes[0] : probes[1];
-        int b = i <= probes[1] ? probes[1] : probes[2];
-        if (i == a || i == b)
-            continue;
-        double t = fmin(1.0, fmax(0.0, (double)(i - a) / (b - a)));
-        knots[i].ap_rest = (1 - t) * knots[a].ap_rest + t * knots[b].ap_rest;
-        knots[i].at_tot = (1 - t) * knots[a].at_tot + t * knots[b].at_tot;
-        knots[i].sigA = (1 - t) * knots[a].sigA + t * knots[b].sigA;
-        knots[i].sigB = (1 - t) * knots[a].sigB + t * knots[b].sigB;
-    }
 
-    /* Assemble Coupled-Channel {g, u} Hamiltonian at F_z = 0, +F, -F */
-    double E_field_res[5] = {0.0};
-    double ground_g[3][M_DVR], ground_u[3][M_DVR];
-    double *U_zero = (double *)calloc((size_t)dim * (size_t)dim, sizeof(double));
-    double *ev_zero = (double *)calloc((size_t)dim, sizeof(double));
-    if (!U_zero || !ev_zero) {
-        free(U_zero);
-        free(ev_zero);
-        aim_eto_free_ctx_array(states, 3 * (size_t)M_DVR);
-        free(knots);
-        free(states);
-        free(T_dvr);
-        free(D_dvr);
-        free(H);
-        free(ev);
-        free(U);
-        return AIM_ERR_NOMEM;
-    }
-
-    const double f_vals[5] = {0.0, +F, -F, +F, -F};
-    for (int fi = 0; fi < 5; ++fi) {
-        double fz = f_vals[fi];
-        double origin = fi >= 3 ? 10.0 : 0.0;
-        memset(H, 0, (size_t)dim * (size_t)dim * sizeof(double));
+    if (compute_response) {
+        const int probes[3] = {6, 8, 11};
         for (int i = 0; i < M_DVR; ++i) {
-            double e_dress = -0.5 * knots[i].ap_rest * fz * fz;
-            double zA = -0.5 * knots[i].R - origin, zB = 0.5 * knots[i].R - origin;
-            double e_stark[2];
-            for (int ch = 0; ch < 2; ++ch) {
-                double ze = knots[i].z_diag[ch] - origin;
-                double cm = (mA * zA + mB * zB + ze) / (M_nuc + 1.0);
-                e_stark[ch] = -fz * (zA + zB - ze - cm);
-            }
-            for (int j = 0; j < M_DVR; ++j) {
-                double tij = T_dvr[(size_t)i * (size_t)M_DVR + (size_t)j];
-                double v_g = (i == j) ? (knots[i].Eg + knots[i].dboc[0] + e_dress + e_stark[0]) : 0.0;
-                double v_u = (i == j) ? (knots[i].Eu + knots[i].dboc[1] + e_dress + e_stark[1]) : 0.0;
-                H[(size_t)i * (size_t)dim + (size_t)j] = tij + v_g;
-                H[(size_t)(M_DVR + i) * (size_t)dim + (size_t)(M_DVR + j)] = tij + v_u;
-
-                /* g <-> u mass polarization d_mass * (-grad_r . grad_R) + electric field coupling fz * z_gu
-                 */
-                double w_na = 0.5 * d_mass *
-                              (D_dvr[j * M_DVR + i] * knots[j].p_gu - knots[i].p_gu * D_dvr[i * M_DVR + j]);
-                double w_diag = (i == j) ? (d_mass * knots[i].w_gu_sym) : 0.0;
-                double w_st = (i == j) ? (fz * (1.0 + 1.0 / (M_nuc + 1.0)) * knots[i].z_gu) : 0.0;
-                H[(size_t)i * (size_t)dim + (size_t)(M_DVR + j)] = w_na + w_diag + w_st;
-                H[(size_t)(M_DVR + j) * (size_t)dim + (size_t)i] = w_na + w_diag + w_st;
-            }
-        }
-        if (aim_dsyev(dim, H, ev, U) != AIM_OK) {
-            free(U_zero);
-            free(ev_zero);
-            aim_eto_free_ctx_array(states, 3 * (size_t)M_DVR);
-            free(knots);
-            free(states);
-            free(T_dvr);
-            free(D_dvr);
-            free(H);
-            free(ev);
-            free(U);
-            return AIM_ERR_CONVERGE;
-        }
-        E_field_res[fi] = ev[0];
-        if (fi < 3) {
-            for (int i = 0; i < M_DVR; ++i) {
-                ground_g[fi][i] = U[i * dim];
-                ground_u[fi][i] = U[(M_DVR + i) * dim];
-            }
-            /* Independent expectation in the selected eigenvector. Integrate
-             * the electronic kinetic and potential terms at the quadrature
-             * points, and apply the nuclear derivatives to its amplitudes. */
-            double sum = 0.0, qe = -1.0 - 1.0 / (M_nuc + 1.0);
-            for (int i = 0; i < M_DVR; ++i) {
-                const aim_eto_rknot *k = knots + i;
-                double g = U[i * dim], u = U[(M_DVR + i) * dim], w = g * g + u * u;
-                double ze = g * g * k->z_diag[0] + 2 * g * u * k->z_gu + u * u * k->z_diag[1];
-                sum +=
-                    g * g * (k->Te[0] + k->Ve[0] + k->dboc[0]) + u * u * (k->Te[1] + k->Ve[1] + k->dboc[1]);
-                sum += w * (1 / k->R - 0.5 * fz * fz * k->ap_rest) + 2 * d_mass * g * u * k->w_gu_sym;
-                sum += 2*g*u*(k->Te_gu+k->Ve_gu);
-                sum -= fz * (qe * ze + w * (mA - mB) * k->R / (2 * (M_nuc + 1.0)));
-                for (int j = 0; j < M_DVR; ++j) {
-                    double gj = U[j * dim], uj = U[(M_DVR + j) * dim];
-                    sum += T_dvr[i * M_DVR + j] * (g * gj + u * uj);
-                    sum += d_mass * k->p_gu * D_dvr[i * M_DVR + j] * (u * gj - g * uj);
-                }
-            }
-            out->matrix_energy_closure_err_ha = fmax(out->matrix_energy_closure_err_ha, fabs(sum - ev[0]));
-        }
-        if (fi == 0) {
-            memcpy(ev_zero, ev, (size_t)dim * sizeof(double));
-            memcpy(U_zero, U, (size_t)dim * (size_t)dim * sizeof(double));
+            int a = i <= probes[1] ? probes[0] : probes[1];
+            int b = i <= probes[1] ? probes[1] : probes[2];
+            if (i == a || i == b) continue;
+            double t = fmin(1.0, fmax(0.0, (double)(i - a) / (b - a)));
+            knots[i].ap_rest = (1.0 - t) * knots[a].ap_rest + t * knots[b].ap_rest;
+            knots[i].at_tot = (1.0 - t) * knots[a].at_tot + t * knots[b].at_tot;
+            knots[i].sigA = (1.0 - t) * knots[a].sigA + t * knots[b].sigA;
+            knots[i].sigB = (1.0 - t) * knots[a].sigB + t * knots[b].sigB;
         }
     }
 
-    /* Extract F = 0 Joint-3-Body Ground State expectations */
+    memset(H, 0, (size_t)dim * (size_t)dim * sizeof(double));
+    for (int i = 0; i < M_DVR; ++i) {
+        for (int j = 0; j < M_DVR; ++j) {
+            double tij = T_dvr[(size_t)i * (size_t)M_DVR + (size_t)j];
+            double v_g = (i == j) ? (knots[i].Eg + knots[i].dboc[0]) : 0.0;
+            double v_u = (i == j) ? (knots[i].Eu + knots[i].dboc[1]) : 0.0;
+            H[(size_t)i * (size_t)dim + (size_t)j] = tij + v_g;
+            H[(size_t)(M_DVR + i) * (size_t)dim + (size_t)(M_DVR + j)] = tij + v_u;
+            double w_na = 0.5 * d_mass *
+                          (D_dvr[(size_t)j * (size_t)M_DVR + (size_t)i] * knots[j].p_gu -
+                           knots[i].p_gu * D_dvr[(size_t)i * (size_t)M_DVR + (size_t)j]);
+            double w_diag = (i == j) ? (d_mass * knots[i].w_gu_sym) : 0.0;
+            H[(size_t)i * (size_t)dim + (size_t)(M_DVR + j)] = w_na + w_diag;
+            H[(size_t)(M_DVR + j) * (size_t)dim + (size_t)i] = w_na + w_diag;
+        }
+    }
+    if (aim_dsyev(dim, H, ev_zero, U_zero) != AIM_OK) {
+        aim_eto_free_ctx_array(states, (size_t)M_DVR);
+        free(knots); free(states); free(T_dvr); free(D_dvr); free(H); free(ev_zero); free(U_zero);
+        return AIM_ERR_CONVERGE;
+    }
+
     out->E0_ha = ev_zero[0];
     out->nu01_cm1 = (ev_zero[1] - ev_zero[0]) * 219474.63136320;
-    out->alpha_par_au = -2.0 * (0.5 * (E_field_res[1] + E_field_res[2]) - E_field_res[0]) / (F * F);
-    out->origin_shift_10bohr_err =
-        fabs((E_field_res[3] - E_field_res[1]) + (E_field_res[4] - E_field_res[2])) / (F * F);
 
     double cg[M_DVR], cu[M_DVR];
+    for (int i = 0; i < M_DVR; ++i) {
+        cg[i] = U_zero[(size_t)i * (size_t)dim];
+        cu[i] = U_zero[(size_t)(M_DVR + i) * (size_t)dim];
+    }
+
+    double c0_vec[2 * M_DVR], c1_vec[2 * M_DVR], c2_vec[2 * M_DVR];
+    for (int i = 0; i < M_DVR; ++i) {
+        c0_vec[i] = cg[i];
+        c0_vec[M_DVR + i] = cu[i];
+    }
+    double sum0_ind = 0.0;
+    aim_joint_indep_terms(M_DVR, knots, T_dvr, D_dvr, d_mass, mA, mB, M_nuc, c0_vec, c0_vec, &sum0_ind, NULL, NULL);
+    out->matrix_energy_closure_err_ha = fabs(sum0_ind - ev_zero[0]);
+
+    double E2_0 = NAN;
+    if (compute_response) {
+        double E1_0 = 0.0, E1_10 = 0.0, E2_10 = 0.0;
+        aim_joint_rspt_solve(M_DVR, dim, knots, mA, mB, M_nuc, 0.0, ev_zero, U_zero, &E1_0, &E2_0, c1_vec, c2_vec);
+        aim_joint_rspt_solve(M_DVR, dim, knots, mA, mB, M_nuc, 10.0, ev_zero, U_zero, &E1_10, &E2_10, NULL, NULL);
+        (void)E1_10;
+        out->alpha_par_au = -2.0 * E2_0;
+        out->origin_shift_10bohr_err = 2.0 * fabs(E2_10 - E2_0);
+
+        double h0_01 = 0.0, h1_00 = 0.0, h0_11 = 0.0, h0_02 = 0.0, h1_01 = 0.0, h2_00 = 0.0;
+        aim_joint_indep_terms(M_DVR, knots, T_dvr, D_dvr, d_mass, mA, mB, M_nuc, c0_vec, c1_vec, &h0_01, NULL, NULL);
+        aim_joint_indep_terms(M_DVR, knots, T_dvr, D_dvr, d_mass, mA, mB, M_nuc, c0_vec, c0_vec, NULL, &h1_00, &h2_00);
+        aim_joint_indep_terms(M_DVR, knots, T_dvr, D_dvr, d_mass, mA, mB, M_nuc, c1_vec, c1_vec, &h0_11, NULL, NULL);
+        aim_joint_indep_terms(M_DVR, knots, T_dvr, D_dvr, d_mass, mA, mB, M_nuc, c0_vec, c2_vec, &h0_02, NULL, NULL);
+        aim_joint_indep_terms(M_DVR, knots, T_dvr, D_dvr, d_mass, mA, mB, M_nuc, c0_vec, c1_vec, NULL, &h1_01, NULL);
+        double sum1_ind = 2.0 * h0_01 + h1_00;
+        double sum2_ind = h0_11 + 2.0 * h0_02 + 2.0 * h1_01 + h2_00;
+        out->matrix_energy_closure_err_ha = fmax(out->matrix_energy_closure_err_ha, fabs(sum1_ind - E1_0));
+        out->matrix_energy_closure_err_ha = fmax(out->matrix_energy_closure_err_ha, fabs(sum2_ind - E2_0));
+    } else {
+        out->alpha_par_au = NAN;
+        out->origin_shift_10bohr_err = NAN;
+    }
+
     double norm_chk = 0.0, t_rad = 0.0, t_diag = 0.0, cross = 0.0;
     double M_total = M_nuc + 1.0;
     const double qR = (mA - mB) / (2.0 * M_total);
     const double qe = -1.0 - 1.0 / M_total;
     for (int i = 0; i < M_DVR; ++i) {
-        cg[i] = U_zero[i * dim];
-        cu[i] = U_zero[(M_DVR + i) * dim];
         double wg = cg[i] * cg[i], wu = cu[i] * cu[i], wi = wg + wu;
         norm_chk += wi;
-        out->T_elec_ha += wg * knots[i].Te[0] + wu * knots[i].Te[1] + 2*cg[i]*cu[i]*knots[i].Te_gu;
+        out->T_elec_ha += wg * knots[i].Te[0] + wu * knots[i].Te[1] + 2.0 * cg[i] * cu[i] * knots[i].Te_gu;
         t_diag += wg * knots[i].dboc[0] + wu * knots[i].dboc[1];
         out->small_comp_elec += wg * knots[i].small_frac[0] + wu * knots[i].small_frac[1] +
-                                2*cg[i]*cu[i]*knots[i].small_gu;
+                                2.0 * cg[i] * cu[i] * knots[i].small_gu;
         out->exp_R_bohr += wi * knots[i].R;
         out->exp_inv_R_au += wi / knots[i].R;
         out->exp_ze_rel_bohr +=
@@ -3709,29 +6198,20 @@ int32_t aim_eto_solve_joint_3body(aim_ctx *ctx, int32_t is_hd_plus, double R_cl,
         out->alpha_perp_au += wi * knots[i].at_tot;
         out->sigma_A_ppm += wi * knots[i].sigA;
         out->sigma_B_ppm += wi * knots[i].sigB;
-        /* Leading Pauli diamagnetic shielding in the gauge centered at
-         * each nucleus: 10^6 <1/|r_e-R_A|>/(3 c^2), in ppm. */
         for (int atom = 0; atom < 2; ++atom) {
             const double *inv_r = knots[i].inv_radius[atom];
-            double expectation = wg * inv_r[0] + 2 * cg[i] * cu[i] * inv_r[1] + wu * inv_r[2];
+            double expectation = wg * inv_r[0] + 2.0 * cg[i] * cu[i] * inv_r[1] + wu * inv_r[2];
             double *sigma = atom == 0 ? &out->sigma_dia_A_ppm : &out->sigma_dia_B_ppm;
-            double magnetic_c=c_au>0.0 && c_au<1e7 ? c_au : AIM_ETO_C_AU;
+            double magnetic_c = c_au > 0.0 && c_au < 1e7 ? c_au : AIM_ETO_C_AU;
             *sigma += 1e6 * expectation / (3.0 * magnetic_c * magnetic_c);
         }
     }
     if (fabs(norm_chk - 1.0) > 1e-9) {
-        free(U_zero);
-        free(ev_zero);
-        aim_eto_free_ctx_array(states, 3 * (size_t)M_DVR);
-        free(knots);
-        free(states);
-        free(T_dvr);
-        free(D_dvr);
-        free(H);
-        free(ev);
-        free(U);
+        aim_eto_free_ctx_array(states, (size_t)M_DVR);
+        free(knots); free(states); free(T_dvr); free(D_dvr); free(H); free(ev_zero); free(U_zero);
         return AIM_ERR_CONVERGE;
     }
+
     double Tcg[M_DVR], Tcu[M_DVR], Dcg[M_DVR], Dcu[M_DVR];
     double pcu[M_DVR], pcg[M_DVR], dot_cg_Tcg = 0.0, dot_cu_Tcu = 0.0;
     double dot_pcu_Dcg = 0.0, dot_pcg_Dcu = 0.0;
@@ -3749,69 +6229,70 @@ int32_t aim_eto_solve_joint_3body(aim_ctx *ctx, int32_t is_hd_plus, double R_cl,
     if (linalg_status == AIM_OK) linalg_status = aim_ddot(M_DVR, pcu, Dcg, &dot_pcu_Dcg);
     if (linalg_status == AIM_OK) linalg_status = aim_ddot(M_DVR, pcg, Dcu, &dot_pcg_Dcu);
     if (linalg_status != AIM_OK) {
-        free(U_zero);
-        free(ev_zero);
-        aim_eto_free_ctx_array(states, 3 * (size_t)M_DVR);
-        free(knots);
-        free(states);
-        free(T_dvr);
-        free(D_dvr);
-        free(H);
-        free(ev);
-        free(U);
+        aim_eto_free_ctx_array(states, (size_t)M_DVR);
+        free(knots); free(states); free(T_dvr); free(D_dvr); free(H); free(ev_zero); free(U_zero);
         return linalg_status;
     }
     t_rad = dot_cg_Tcg + dot_cu_Tcu;
     cross += dot_pcu_Dcg - dot_pcg_Dcu;
-    out->T_nuc_A_ha = mu_nuc / mA * (t_rad + t_diag) + cross / (2 * mA);
-    out->T_nuc_B_ha = mu_nuc / mB * (t_rad + t_diag) - cross / (2 * mB);
+    out->T_nuc_A_ha = mu_nuc / mA * (t_rad + t_diag) + cross / (2.0 * mA);
+    out->T_nuc_B_ha = mu_nuc / mB * (t_rad + t_diag) - cross / (2.0 * mB);
     double cm = ((mB - mA) * 0.5 * out->exp_R_bohr + out->exp_ze_rel_bohr) / M_total;
     out->exp_z_A_bohr = -0.5 * out->exp_R_bohr - cm;
     out->exp_z_B_bohr = 0.5 * out->exp_R_bohr - cm;
     out->mu_z_cm_au = qR * out->exp_R_bohr + qe * out->exp_ze_rel_bohr;
 
     aim_joint_density_cache density_cache = {0};
-    int32_t status = aim_joint_density_cache_build(M_DVR, states, knots, &density_cache);
-    double regional[3][2] = {{0}};
-    for (int fi = 0; fi < 3 && status == AIM_OK; ++fi) {
-        double dg[M_DVR] = {0}, du[M_DVR] = {0}, na, nb;
-        status = aim_dgemv(0, M_DVR, M_DVR, 1.0, D_dvr, ground_g[fi], 0.0, dg);
-        if (status == AIM_OK)
-            status = aim_dgemv(0, M_DVR, M_DVR, 1.0, D_dvr, ground_u[fi], 0.0, du);
-        if (status != AIM_OK) break;
+    int32_t status = is_hd_plus ? aim_joint_density_cache_build(M_DVR, states, knots, &density_cache) : AIM_OK;
+    double dg0[M_DVR] = {0}, du0[M_DVR] = {0};
+    double dg1[M_DVR] = {0}, du1[M_DVR] = {0};
+    double dg2[M_DVR] = {0}, du2[M_DVR] = {0};
+    if (status == AIM_OK) status = aim_dgemv(0, M_DVR, M_DVR, 1.0, D_dvr, cg, 0.0, dg0);
+    if (status == AIM_OK) status = aim_dgemv(0, M_DVR, M_DVR, 1.0, D_dvr, cu, 0.0, du0);
+    if (compute_response && status == AIM_OK) {
+        status = aim_dgemv(0, M_DVR, M_DVR, 1.0, D_dvr, c1_vec, 0.0, dg1);
+        if (status == AIM_OK) status = aim_dgemv(0, M_DVR, M_DVR, 1.0, D_dvr, c1_vec + M_DVR, 0.0, du1);
+        if (status == AIM_OK) status = aim_dgemv(0, M_DVR, M_DVR, 1.0, D_dvr, c2_vec, 0.0, dg2);
+        if (status == AIM_OK) status = aim_dgemv(0, M_DVR, M_DVR, 1.0, D_dvr, c2_vec + M_DVR, 0.0, du2);
+    }
+    if (status == AIM_OK) {
         aim_joint_energy_measure m = {
-            dg, du, states + M_DVR, states + 2 * M_DVR, knots + M_DVR, knots + 2 * M_DVR, f_vals[fi], {0, 0}};
-        status = aim_joint_populations(M_DVR, states, knots, ground_g[fi], ground_u[fi], is_hd_plus || fi, 0,
-                                       &na, &nb, &m, &density_cache);
-        if (status != AIM_OK)
-            break;
-        if (fi == 0) {
+            dg0, du0,
+            compute_response ? c1_vec : NULL, compute_response ? (c1_vec + M_DVR) : NULL,
+            compute_response ? dg1 : NULL, compute_response ? du1 : NULL,
+            compute_response ? c2_vec : NULL, compute_response ? (c2_vec + M_DVR) : NULL,
+            compute_response ? dg2 : NULL, compute_response ? du2 : NULL,
+            {0.0, 0.0}, {0.0, 0.0}
+        };
+        double na = 0.0, nb = 0.0;
+        status = aim_joint_populations(
+            M_DVR, states, knots, cg, cu, dg0, du0, is_hd_plus ? 1 : 0, 0,
+            &na, &nb, &m, is_hd_plus ? &density_cache : NULL);
+        if (status == AIM_OK) {
             out->joint_N_A = na;
             out->joint_N_B = nb;
+            out->regional_energy_closure_err_ha = fabs(m.energy[0] + m.energy[1] - ev_zero[0]);
+            if (compute_response) {
+                out->regional_c2_par_ha[0] = m.c2_energy[0];
+                out->regional_c2_par_ha[1] = m.c2_energy[1];
+                out->regional_energy_closure_err_ha = fmax(
+                    out->regional_energy_closure_err_ha,
+                    fabs((m.c2_energy[0] + m.c2_energy[1]) - E2_0));
+            } else {
+                out->regional_c2_par_ha[0] = NAN;
+                out->regional_c2_par_ha[1] = NAN;
+            }
         }
-        for (int atom = 0; atom < 2; ++atom)
-            regional[fi][atom] = m.energy[atom];
-        out->regional_energy_closure_err_ha =
-            fmax(out->regional_energy_closure_err_ha, fabs(m.energy[0] + m.energy[1] - E_field_res[fi]));
     }
-    for (int atom = 0; atom < 2; ++atom)
-        out->regional_c2_par_ha[atom] =
-            ((regional[1][atom] - regional[0][atom]) + (regional[2][atom] - regional[0][atom])) / (2 * F * F);
     if (status == AIM_OK)
-        status = aim_joint_topology(M_DVR, states, knots, cg, cu, R_cl, is_hd_plus, &density_cache, out);
+        status = aim_joint_topology(M_DVR, states, knots, cg, cu, R_cl, is_hd_plus,
+                                    is_hd_plus ? &density_cache : NULL, out);
     if (status == AIM_OK)
         status = aim_joint_marginal_events(M_DVR, states, knots, U_zero, ev_zero[1] - ev_zero[0], out);
-    free(U_zero);
-    free(ev_zero);
+
     aim_joint_density_cache_free(&density_cache);
-    aim_eto_free_ctx_array(states, 3 * (size_t)M_DVR);
-    free(knots);
-    free(states);
-    free(T_dvr);
-    free(D_dvr);
-    free(H);
-    free(ev);
-    free(U);
+    aim_eto_free_ctx_array(states, (size_t)M_DVR);
+    free(knots); free(states); free(T_dvr); free(D_dvr); free(H); free(ev_zero); free(U_zero);
     return status;
 }
 
@@ -3836,27 +6317,23 @@ typedef struct aim_eto_beat {
     const aim_eto_state_ctx *s;
     const aim_eto_rknot *k;
     const double *U;
-    double gap, h;
+    double gap;
     const aim_eto_marginal_rule *rule;
 } aim_eto_beat;
 
-typedef struct aim_eto_beat_point {
-    double ground, mean, interference;
-} aim_eto_beat_point;
+typedef struct aim_eto_beat_jet_data {
+    aim_joint_ax_pair ground;
+    aim_joint_ax_pair mean;
+    aim_joint_ax_pair inter;
+} aim_eto_beat_jet_data;
 
-/* Sine DVR reconstructs each normalized reduced nuclear amplitude in dR.
- * Interpolate the electronic density matrix in fixed prolate coordinates,
- * with the volume Jacobian (R_i/R)^3. Linear interpolation preserves both
- * positivity and the integrated overlaps of the two electronic states. */
 static void aim_eto_radial_sample_at(const aim_eto_beat *b, double R, double w, aim_eto_radial_sample *q)
 {
     const aim_eto_marginal_rule *rule = b->rule;
     double grid = (R - b->k[0].R) / rule->hR;
     int left = (int)floor(grid);
-    if (left < 0)
-        left = 0;
-    if (left >= b->n - 1)
-        left = b->n - 2;
+    if (left < 0) left = 0;
+    if (left >= b->n - 1) left = b->n - 2;
     q->left = left;
     q->right = left + 1;
     q->R = R;
@@ -3878,8 +6355,7 @@ static void aim_eto_radial_panel(const aim_eto_beat *b, double a, double d, aim_
     const double node[4] = {-0.8611363115940526, -0.3399810435848563, 0.3399810435848563, 0.8611363115940526};
     const double weight[4] = {0.3478548451374539, 0.6521451548625461, 0.6521451548625461, 0.3478548451374539};
     for (int j = 0; j < 4; ++j)
-        aim_eto_radial_sample_at(b, (a + d) / 2 + (d - a) / 2 * node[j], (d - a) / 2 * weight[j],
-                                 &samples[j]);
+        aim_eto_radial_sample_at(b, 0.5 * (a + d) + 0.5 * (d - a) * node[j], 0.5 * (d - a) * weight[j], &samples[j]);
 }
 
 static int32_t aim_eto_marginal_rule_init(aim_eto_beat *b, int subdivisions, aim_eto_marginal_rule *rule)
@@ -3888,8 +6364,8 @@ static int32_t aim_eto_marginal_rule_init(aim_eto_beat *b, int subdivisions, aim
     rule->start = b->k[0].R - rule->hR;
     rule->subdivisions = subdivisions;
     int panels = (b->n + 1) * subdivisions;
-    rule->sine_coeff = calloc((size_t)b->n * 4, sizeof(*rule->sine_coeff));
-    rule->samples = calloc((size_t)panels * 4, sizeof(*rule->samples));
+    rule->sine_coeff = calloc((size_t)b->n * 4u, sizeof(*rule->sine_coeff));
+    rule->samples = calloc((size_t)panels * 4u, sizeof(*rule->samples));
     if (!rule->sine_coeff || !rule->samples) {
         free(rule->sine_coeff);
         free(rule->samples);
@@ -3898,8 +6374,6 @@ static int32_t aim_eto_marginal_rule_init(aim_eto_beat *b, int subdivisions, aim
     b->rule = rule;
     double scale = 2.0 / ((b->n + 1) * sqrt(rule->hR));
     int dim = 2 * b->n;
-    /* Fix the relative vibrational eigenvector sign so that <0|R|1>
-     * is positive. This fixes the time origin of the specified beat. */
     double moment = 0.0;
     for (int i = 0; i < b->n; ++i)
         for (int ch = 0; ch < 2; ++ch) {
@@ -3917,39 +6391,45 @@ static int32_t aim_eto_marginal_rule_init(aim_eto_beat *b, int subdivisions, aim
         }
     double width = rule->hR / subdivisions;
     for (int j = 0; j < panels; ++j)
-        aim_eto_radial_panel(b, rule->start + j * width, rule->start + (j + 1) * width,
-                             &rule->samples[4 * j]);
+        aim_eto_radial_panel(b, rule->start + j * width, rule->start + (j + 1) * width, &rule->samples[4 * j]);
     return AIM_OK;
 }
 
-static void aim_eto_accumulate_marginal(const aim_eto_beat *b, double x, double z,
-                                        const aim_eto_radial_sample *q, double d[3])
+static void aim_eto_accumulate_marginal_jet(
+    const aim_eto_beat *b, double z, const aim_eto_radial_sample *q, int force_branch,
+    aim_joint_ax_pair d[3])
 {
     for (int j = 0; j < 2; ++j) {
-        if (q->weight[j] == 0.0)
-            continue;
+        if (q->weight[j] == 0.0) continue;
         int i = j == 0 ? q->left : q->right;
-        double v[2][4], scale = b->k[i].R / q->R;
-        aim_joint_values(&b->s[i], &b->k[i], scale * x, scale * z, v, NULL);
-        for (int k = 0; k < 4; ++k) {
-            double v0 = q->channel[0][0] * v[0][k] + q->channel[1][0] * v[1][k];
-            double v1 = q->channel[0][1] * v[0][k] + q->channel[1][1] * v[1][k];
-            d[0] += q->weight[j] * v0 * v0;
-            d[1] += q->weight[j] * v1 * v1;
-            d[2] += q->weight[j] * v0 * v1;
+        double scale = b->k[i].R / q->R, scale2 = scale * scale;
+        aim_joint_ax_spinor sp[2];
+        aim_joint_axis_ch_jet(&b->s[i], &b->k[i], scale * z, force_branch, sp);
+        double g0 = q->channel[0][0], u0 = q->channel[1][0];
+        double g1 = q->channel[0][1], u1 = q->channel[1][1];
+        aim_joint_ax_pair p00 = aim_joint_axis_dot_jet(sp, g0, u0, g0, u0);
+        aim_joint_ax_pair p11 = aim_joint_axis_dot_jet(sp, g1, u1, g1, u1);
+        aim_joint_ax_pair p01 = aim_joint_axis_dot_jet(sp, g0, u0, g1, u1);
+        const aim_joint_ax_pair *arr[3] = {&p00, &p11, &p01};
+        double w = q->weight[j];
+        for (int k = 0; k < 3; ++k) {
+            d[k].val += w * arr[k]->val;
+            d[k].dz  += w * scale * arr[k]->dz;
+            d[k].dzz += w * scale2 * arr[k]->dzz;
+            d[k].dxx += w * scale2 * arr[k]->dxx;
         }
     }
 }
 
-static aim_eto_beat_point aim_eto_beat_at(const aim_eto_beat *b, double x, double z)
+static aim_eto_beat_jet_data aim_eto_beat_jet(const aim_eto_beat *b, double z, int need_hess)
 {
-    double d[3] = {0.0, 0.0, 0.0};
+    (void)need_hess;
+    aim_joint_ax_pair d[3];
+    memset(d, 0, sizeof(d));
     if (b->rule) {
-        /* Split precisely at the moving focus R=2|z| to integrate both
-         * one-sided cusp branches. An unsplit rule leaves spurious maxima
-         * at the radial nodes even when its energy has converged. */
         double cusp = 2.0 * fabs(z), width = b->rule->hR / b->rule->subdivisions;
         int panels = (b->n + 1) * b->rule->subdivisions;
+        double total_end = b->rule->start + (double)panels * width;
         for (int i = 0; i < panels; ++i) {
             double a = b->rule->start + i * width, end = a + width;
             aim_eto_radial_sample split[8];
@@ -3962,18 +6442,39 @@ static aim_eto_beat_point aim_eto_beat_at(const aim_eto_beat *b, double x, doubl
                 n = 8;
             }
             for (int j = 0; j < n; ++j)
-                aim_eto_accumulate_marginal(b, x, z, &nodes[j], d);
+                aim_eto_accumulate_marginal_jet(b, z, &nodes[j], -1, d);
+        }
+        if (cusp > b->rule->start && cusp < total_end) {
+            aim_eto_radial_sample q;
+            aim_eto_radial_sample_at(b, cusp, 1.0, &q);
+            aim_joint_ax_pair dout[3], din[3];
+            memset(dout, 0, sizeof(dout));
+            memset(din, 0, sizeof(din));
+            aim_eto_accumulate_marginal_jet(b, z, &q, 0, dout);
+            aim_eto_accumulate_marginal_jet(b, z, &q, 1, din);
+            double sgn_z = (z >= 0.0) ? 1.0 : -1.0;
+            for (int k = 0; k < 3; ++k) {
+                d[k].dzz += 2.0 * sgn_z * (dout[k].dz - din[k].dz);
+            }
         }
     } else {
-        double v[2][4];
-        aim_joint_values(b->s, b->k, x, z, v, NULL);
-        d[0] = aim_joint_dot(v[0], v[0]);
-        d[1] = aim_joint_dot(v[1], v[1]);
-        d[2] = aim_joint_dot(v[0], v[1]);
+        aim_joint_ax_spinor sp[2];
+        aim_joint_axis_ch_jet(b->s, b->k, z, -1, sp);
+        d[0] = aim_joint_axis_dot_jet(sp, 1.0, 0.0, 1.0, 0.0);
+        d[1] = aim_joint_axis_dot_jet(sp, 0.0, 1.0, 0.0, 1.0);
+        d[2] = aim_joint_axis_dot_jet(sp, 1.0, 0.0, 0.0, 1.0);
     }
-    /* Normalized state [|0> + 0.1 exp(-i gap t)|1>]/sqrt(1.01). */
-    aim_eto_beat_point p = {d[0], (d[0] + 0.01 * d[1]) / 1.01, 0.2 * d[2] / 1.01};
-    return p;
+    aim_eto_beat_jet_data out;
+    out.ground = d[0];
+    out.mean.val = (d[0].val + 0.01 * d[1].val) / 1.01;
+    out.mean.dz  = (d[0].dz  + 0.01 * d[1].dz)  / 1.01;
+    out.mean.dzz = (d[0].dzz + 0.01 * d[1].dzz) / 1.01;
+    out.mean.dxx = (d[0].dxx + 0.01 * d[1].dxx) / 1.01;
+    out.inter.val = 0.2 * d[2].val / 1.01;
+    out.inter.dz  = 0.2 * d[2].dz  / 1.01;
+    out.inter.dzz = 0.2 * d[2].dzz / 1.01;
+    out.inter.dxx = 0.2 * d[2].dxx / 1.01;
+    return out;
 }
 
 typedef enum aim_eto_beat_field {
@@ -3982,24 +6483,12 @@ typedef enum aim_eto_beat_field {
     AIM_ETO_BEAT_NODE
 } aim_eto_beat_field;
 
-static double aim_eto_beat_value(aim_eto_beat_point p, aim_eto_beat_field field, double c)
-{
-    if (field == AIM_ETO_BEAT_GROUND)
-        return p.ground;
-    if (field == AIM_ETO_BEAT_NODE)
-        return p.interference;
-    return p.mean + c * p.interference;
-}
-
-/* A coherent spacetime critical point either lies on the transition-density
- * node, or has sin(gap*t)=0. All transverse gradients vanish on the axis. */
 static double aim_eto_beat_rootfun(const aim_eto_beat *b, double z, aim_eto_beat_field field, double c)
 {
-    if (field == AIM_ETO_BEAT_NODE)
-        return aim_eto_beat_at(b, 0, z).interference;
-    return (aim_eto_beat_value(aim_eto_beat_at(b, 0, z + b->h), field, c) -
-            aim_eto_beat_value(aim_eto_beat_at(b, 0, z - b->h), field, c)) /
-           (2 * b->h);
+    aim_eto_beat_jet_data j = aim_eto_beat_jet(b, z, 0);
+    if (field == AIM_ETO_BEAT_NODE) return j.inter.val;
+    if (field == AIM_ETO_BEAT_GROUND) return j.ground.dz;
+    return j.mean.dz + c * j.inter.dz;
 }
 
 static int aim_eto_beat_root(const aim_eto_beat *b, double a, double d, aim_eto_beat_field field, double c,
@@ -4013,20 +6502,14 @@ static int aim_eto_beat_root(const aim_eto_beat *b, double a, double d, aim_eto_
         *z = fa == 0 ? a : d;
         return 1;
     }
-    for (int i = 0; i < 36; ++i) {
-        double m = (a + d) / 2, fm = aim_eto_beat_rootfun(b, m, field, c);
-        if (!isfinite(fm))
-            return 0;
-        if (fm == 0.0) {
-            *z = m;
-            return 1;
-        }
-        if ((fm > 0) == (fa > 0))
-            a = m;
-        else
-            d = m;
+    for (int i = 0; i < 48; ++i) {
+        double m = 0.5 * (a + d), fm = aim_eto_beat_rootfun(b, m, field, c);
+        if (!isfinite(fm)) return 0;
+        if (fm == 0.0) { *z = m; return 1; }
+        if ((fm > 0) == (fa > 0)) { a = m; fa = fm; }
+        else d = m;
     }
-    *z = (a + d) / 2;
+    *z = 0.5 * (a + d);
     return 1;
 }
 
@@ -4038,39 +6521,35 @@ static int aim_eto_beat_sign(double x, double tol)
 static int aim_eto_beat_event(const aim_eto_beat *b, double extent, aim_eto_beat_field field, double c,
                               aim_eto_series_topology *t)
 {
-    double z;
+    double z = 0.0;
     if (!aim_eto_beat_root(b, -extent, extent, field, c, &z))
         return 0;
-    aim_eto_beat_point p = aim_eto_beat_at(b, 0, z), xp = aim_eto_beat_at(b, b->h, z);
-    aim_eto_beat_point zp = aim_eto_beat_at(b, 0, z + b->h), zm = aim_eto_beat_at(b, 0, z - b->h);
-    double dzA = (zp.mean - zm.mean) / (2 * b->h);
-    double dzB = (zp.interference - zm.interference) / (2 * b->h);
+    aim_eto_beat_jet_data j = aim_eto_beat_jet(b, z, 1);
+    double dzA = j.mean.dz;
+    double dzB = j.inter.dz;
     if (field == AIM_ETO_BEAT_NODE) {
-        if (fabs(dzB) <= 1e-12)
-            return 0;
+        if (fabs(dzB) <= 1e-12) return 0;
         c = -dzA / dzB;
-        if (!isfinite(c) || fabs(c) > 1.0)
-            return 0;
+        if (!isfinite(c) || fabs(c) > 1.0) return 0;
     }
     double sine = sqrt(fmax(0.0, 1.0 - c * c));
-    if (fabs(dzA + c * dzB) > 1e-8 || fabs(b->gap * sine * p.interference) > 1e-8)
+    if (fabs(dzA + c * dzB) > 1e-8 || fabs(b->gap * sine * j.inter.val) > 1e-8)
         return 0;
-    double f = p.mean + c * p.interference;
-    double xx = 2 * (xp.mean + c * xp.interference - f) / (b->h * b->h);
-    double zz = (zp.mean + zm.mean + c * (zp.interference + zm.interference) - 2 * f) / (b->h * b->h);
-    double tt = -b->gap * b->gap * p.interference * c;
+    double xx = j.mean.dxx + c * j.inter.dxx;
+    double zz = j.mean.dzz + c * j.inter.dzz;
+    double tt = -b->gap * b->gap * j.inter.val * c;
     double tz = -b->gap * sine * dzB;
-    double radius = hypot(tt - zz, 2 * tz) / 2, center = (tt + zz) / 2;
+    double radius = hypot(tt - zz, 2.0 * tz) * 0.5, center = 0.5 * (tt + zz);
     double roots[4] = {xx, xx, center + radius, center - radius};
     double scale = fmax(fabs(xx), fabs(center) + radius);
     double tol = fmax(1e-14, scale * 1e-10);
     int rank = 0, sig = 0;
-    for (int j = 0; j < 4; ++j) {
-        int sgn = aim_eto_beat_sign(roots[j], tol);
+    for (int k = 0; k < 4; ++k) {
+        int sgn = aim_eto_beat_sign(roots[k], tol);
         rank += sgn != 0;
         sig += sgn;
     }
-    if (rank != 4 || xx >= 0 || zz <= 0)
+    if (rank != 4 || xx >= 0.0 || zz <= 0.0)
         return 0;
     t->event_rank = rank;
     t->event_sig = sig;
@@ -4079,31 +6558,28 @@ static int aim_eto_beat_event(const aim_eto_beat *b, double extent, aim_eto_beat
     return 1;
 }
 
-/* In an axially symmetric field, every isolated CP lies on the axis; any
- * off-axis stationary point generates a degenerate circle. Resolve axial
- * changes of slope and classify the two equal transverse curvatures. */
 enum { AIM_ETO_AXIAL_STEPS = 1024 };
 
 static int aim_eto_axial_counts(const aim_eto_beat *b, double limit, const double *slopes,
                                 int stride, int32_t counts[4])
 {
     const double floor_rho = 1e-8;
-    double za = -limit, last = -2 * limit;
+    double za = -limit, last = -2.0 * limit;
     double slope = slopes[0];
-    memset(counts, 0, 4 * sizeof(*counts));
+    memset(counts, 0, 4u * sizeof(*counts));
     for (int i = stride; i <= AIM_ETO_AXIAL_STEPS; i += stride) {
-        double zb = limit * (2.0 * i / AIM_ETO_AXIAL_STEPS - 1);
+        double zb = limit * (2.0 * i / AIM_ETO_AXIAL_STEPS - 1.0);
         double next = slopes[i];
-        if ((slope > 0) != (next > 0)) {
-            double z;
-            if (!aim_eto_beat_root(b, za, zb, AIM_ETO_BEAT_GROUND, 0, &z))
+        if ((slope > 0.0) != (next > 0.0)) {
+            double z = 0.0;
+            if (!aim_eto_beat_root(b, za, zb, AIM_ETO_BEAT_GROUND, 0.0, &z))
                 return 0;
-            double f = aim_eto_beat_at(b, 0, z).ground;
-            if (f > floor_rho && fabs(z - last) > 2 * b->h) {
-                double xx = 2 * (aim_eto_beat_at(b, b->h, z).ground - f) / (b->h * b->h);
+            aim_eto_beat_jet_data gj = aim_eto_beat_jet(b, z, 1);
+            double f = gj.ground.val;
+            if (f > floor_rho && fabs(z - last) > 1e-6 * limit) {
+                double xx = gj.ground.dxx;
                 int sx = aim_eto_beat_sign(xx, 1e-8 * f);
-                if (!sx)
-                    return 0;
+                if (!sx) return 0;
                 int positive_axes = 2 * (sx > 0) + (next > slope);
                 counts[positive_axes]++;
                 last = z;
@@ -4117,45 +6593,42 @@ static int aim_eto_axial_counts(const aim_eto_beat *b, double limit, const doubl
 
 static void aim_eto_measure_topology(const aim_eto_beat *b, double R, aim_eto_series_topology *t)
 {
-    for (int j = 0; j < 4; ++j)
-        t->counts[j] = -1;
+    for (int j = 0; j < 4; ++j) t->counts[j] = -1;
     t->stationary_rank = t->event_rank = -1;
     t->event_sig = 0;
     t->bcp_z = t->event_z = t->event_t = NAN;
     t->gap = b->gap;
-    double z, extent = 0.3 * R;
-    if (aim_eto_beat_root(b, -extent, extent, AIM_ETO_BEAT_GROUND, 0, &z)) {
-        double f = aim_eto_beat_at(b, 0, z).ground;
-        double dx = aim_eto_beat_at(b, b->h, z).ground - f;
-        double dz = aim_eto_beat_at(b, 0, z + b->h).ground + aim_eto_beat_at(b, 0, z - b->h).ground - 2 * f;
+    double z = 0.0, extent = 0.3 * R;
+    if (aim_eto_beat_root(b, -extent, extent, AIM_ETO_BEAT_GROUND, 0.0, &z)) {
+        aim_eto_beat_jet_data j = aim_eto_beat_jet(b, z, 1);
+        double f = j.ground.val, dx = j.ground.dxx, dz = j.ground.dzz;
         if (dx < -1e-12 * f && dz > 1e-12 * f) {
             t->stationary_rank = 3;
             t->bcp_z = z;
         }
     }
     if (isfinite(b->gap) && b->gap > 0.0) {
-        if (!aim_eto_beat_event(b, extent, AIM_ETO_BEAT_NODE, 0, t)) {
-            /* Choose the first time extremum giving a local temporal maximum
-             * of the density at the BCP. Record the measured signature. */
-            double c = aim_eto_beat_at(b, 0, isfinite(t->bcp_z) ? t->bcp_z : 0).interference >= 0 ? 1 : -1;
+        if (!aim_eto_beat_event(b, extent, AIM_ETO_BEAT_NODE, 0.0, t)) {
+            double c = aim_eto_beat_jet(b, isfinite(t->bcp_z) ? t->bcp_z : 0.0, 0).inter.val >= 0.0 ? 1.0 : -1.0;
             if (!aim_eto_beat_event(b, extent, AIM_ETO_BEAT_COHERENT, c, t))
                 (void)aim_eto_beat_event(b, extent, AIM_ETO_BEAT_COHERENT, -c, t);
         }
     }
-    double limit = R / 2 + 10;
-    if (aim_eto_beat_at(b, 0, limit).ground >= 1e-8 || aim_eto_beat_at(b, 0, -limit).ground >= 1e-8 ||
-        aim_eto_beat_at(b, limit, 0).ground >= 1e-8)
+    double limit = 0.5 * R + 10.0;
+    if (aim_eto_beat_jet(b, limit, 0).ground.val >= 1e-8 ||
+        aim_eto_beat_jet(b, -limit, 0).ground.val >= 1e-8)
         return;
     double slopes[AIM_ETO_AXIAL_STEPS + 1];
     for (int i = 0; i <= AIM_ETO_AXIAL_STEPS; ++i) {
-        double point = limit * (2.0 * i / AIM_ETO_AXIAL_STEPS - 1);
-        slopes[i] = aim_eto_beat_rootfun(b, point, AIM_ETO_BEAT_GROUND, 0);
-        if (!isfinite(slopes[i]))
-            return;
+        double point = limit * (2.0 * i / AIM_ETO_AXIAL_STEPS - 1.0);
+        slopes[i] = aim_eto_beat_rootfun(b, point, AIM_ETO_BEAT_GROUND, 0.0);
+        if (!isfinite(slopes[i])) return;
     }
     int32_t coarse[4], fine[4];
-    if (!aim_eto_axial_counts(b, limit, slopes, 2, coarse) || !aim_eto_axial_counts(b, limit, slopes, 1, fine) ||
-        memcmp(coarse, fine, sizeof(fine)) != 0 || fine[0] - fine[1] + fine[2] - fine[3] != 1)
+    if (!aim_eto_axial_counts(b, limit, slopes, 2, coarse) ||
+        !aim_eto_axial_counts(b, limit, slopes, 1, fine) ||
+        memcmp(coarse, fine, sizeof(fine)) != 0 ||
+        fine[0] - fine[1] + fine[2] - fine[3] != 1)
         return;
     memcpy(t->counts, fine, sizeof(fine));
 }
@@ -4164,21 +6637,19 @@ static int32_t aim_joint_marginal_events(int n, const aim_eto_state_ctx *s, cons
                                          const double *U, double gap, aim_eto_joint3_summary *out)
 {
     double mean_R = out->exp_R_bohr;
-    aim_eto_beat b = {n, s, k, U, gap, 0.0002 * fmin(1.0, mean_R), NULL};
+    aim_eto_beat b = {n, s, k, U, gap, NULL};
     aim_eto_series_topology coarse;
     for (int sub = 1; sub <= 2; ++sub) {
         aim_eto_marginal_rule rule;
         int32_t rc = aim_eto_marginal_rule_init(&b, sub, &rule);
-        if (rc != AIM_OK)
-            return rc;
+        if (rc != AIM_OK) return rc;
         aim_eto_measure_topology(&b, mean_R, sub == 1 ? &coarse : &out->marginal_topology);
         free(rule.sine_coeff);
         free(rule.samples);
     }
     aim_eto_series_topology *t = &out->marginal_topology;
     if (memcmp(t->counts, coarse.counts, sizeof(t->counts)) != 0)
-        for (int i = 0; i < 4; ++i)
-            t->counts[i] = -1;
+        for (int i = 0; i < 4; ++i) t->counts[i] = -1;
     if (t->stationary_rank != coarse.stationary_rank || fabs(t->bcp_z - coarse.bcp_z) > 1e-5) {
         t->stationary_rank = -1;
         t->bcp_z = NAN;
@@ -4200,8 +6671,7 @@ AIM_INTERNAL int32_t aim_eto_clamped_series_topology(const aim_eto_dm_config *cf
     cfg.m_max = 0;
     aim_eto_state_ctx s;
     int32_t rc = aim_eto_setup_ctx(NULL, &cfg, &s);
-    if (rc != AIM_OK)
-        return rc;
+    if (rc != AIM_OK) return rc;
     aim_eto_rknot *k = (aim_eto_rknot *)calloc(1, sizeof(*k));
     if (!k) {
         aim_eto_free_ctx(&s);
@@ -4209,7 +6679,7 @@ AIM_INTERNAL int32_t aim_eto_clamped_series_topology(const aim_eto_dm_config *cf
     }
     rc = aim_joint_states(&s, k);
     if (rc == AIM_OK) {
-        aim_eto_beat b = {1, &s, k, NULL, k->Eu - k->Eg, 0.0002 * fmin(1.0, cfg.R_bohr), NULL};
+        aim_eto_beat b = {1, &s, k, NULL, k->Eu - k->Eg, NULL};
         aim_eto_measure_topology(&b, cfg.R_bohr, out);
     }
     free(k);

@@ -31,6 +31,24 @@ static void toy_log_density(const void *user, const double x[3], double *scratch
     }
 }
 
+static int32_t toy_log_hessian(const void *user, const double x[3], double *scratch, double H[9])
+{
+    const toy_snapshot *s = (const toy_snapshot *)user;
+    (void)scratch;
+    qtoy_jet j;
+    qtoy_eval(s->md, x, s->t, 2, 0, 1, &j);
+    if (!(j.rho > 1e-280) || !isfinite(j.rho)) return AIM_ERR_RANGE;
+    double Hrho[9];
+    qtoy_hessian3(&j, Hrho);
+    for (int a = 0; a < 3; ++a) {
+        const double ga = j.g[a] / j.rho;
+        for (int b = 0; b < 3; ++b) {
+            H[3 * a + b] = Hrho[3 * a + b] / j.rho - ga * (j.g[b] / j.rho);
+        }
+    }
+    return AIM_OK;
+}
+
 static double toy_density(const void *user, const double x[3], double *scratch)
 {
     const toy_snapshot *s = (const toy_snapshot *)user;
@@ -163,6 +181,7 @@ static void integrate(bed *B, const qtoy_model *md, const opts *o, run *r)
         fd.user = &snap;
         fd.n_scratch = 1;
         fd.log_density = toy_log_density;
+        fd.log_hessian = toy_log_hessian;
         fd.density = toy_density;
         fd.sample = toy_sample;
         fd.n_attr = n;

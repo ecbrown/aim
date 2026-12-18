@@ -25,11 +25,11 @@ static int expect(int cond, const char *msg)
 
 int main(void)
 {
-    static const char *const k_domains[18] = {
+    static const char *const k_domains[19] = {
         "exec", "ints", "cp", "mad", "df", "basin", "ias", "diag",
-        "obs", "quad", "grid", "scene", "crystal", "verify", "fci", "eto", "ion", "sym"
+        "obs", "quad", "grid", "scene", "crystal", "verify", "fci", "eto", "ion", "sym", "jet"
     };
-    int seen_domain[18] = {0};
+    int seen_domain[19] = {0};
 
     /* 1. Verify full 98-parameter registry metadata, uniqueness, and lookup */
     int32_t np = aim_param_count();
@@ -58,7 +58,7 @@ int main(void)
             return 1;
         }
         int matched = 0;
-        for (int d = 0; d < 18; ++d) {
+        for (int d = 0; d < 19; ++d) {
             if (strcmp(si.domain, k_domains[d]) == 0) {
                 seen_domain[d] += 1;
                 matched = 1;
@@ -80,7 +80,7 @@ int main(void)
             }
         }
     }
-    for (int d = 0; d < 18; ++d) {
+    for (int d = 0; d < 19; ++d) {
         if (!expect(seen_domain[d] > 0, "each parameter domain has >=1 entry")) {
             aim_ctx_destroy(ctx);
             return 1;
@@ -117,6 +117,12 @@ int main(void)
                 aim_ctx_set_param_i64(ctx, "ion.nr_grid", 24) == AIM_OK &&
                 aim_ctx_set_param_i64(ctx, "ion.nr_grid", 64) == AIM_OK,
                 "enforce ion.nr_grid bounds [24,64]") ||
+        !expect(aim_ctx_set_param_i64(ctx, "jet.max_order", 1) == AIM_ERR_RANGE &&
+                aim_ctx_set_param_i64(ctx, "jet.max_order", 65) == AIM_ERR_RANGE &&
+                aim_ctx_set_param_i64(ctx, "jet.max_order", 2) == AIM_OK &&
+                aim_ctx_set_param_i64(ctx, "jet.max_order", 6) == AIM_OK &&
+                aim_ctx_set_param_i64(ctx, "jet.max_order", 64) == AIM_OK,
+                "enforce jet.max_order bounds [2,64]") ||
         !expect(aim_ctx_set_param_f64(ctx, "basin.population_tolerance", -1e-4) == AIM_ERR_RANGE &&
                 aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 0.0) == AIM_ERR_RANGE &&
                 aim_ctx_set_param_f64(ctx, "basin.population_tolerance", NAN) == AIM_ERR_ARG &&

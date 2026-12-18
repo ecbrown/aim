@@ -17,6 +17,7 @@
 #define CHECK(c, ...) \
     do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
 
+#define N6   AIM_AO_JET_NCOMP(6)
 #define NMAX AIM_AO_JET_NCOMP(AIM_AO_JET_MAX_ORDER)
 
 static int first_of(int n) { return n ? AIM_AO_JET_NCOMP(n - 1) : 0; }
@@ -68,12 +69,12 @@ static int32_t spec_mask(const double *D, const double *E)
  * criterion's; the estimate does not exceed the bound. Returns the mask of order 6. */
 static int check_point(const aim_wfn *w, const double r[3], int32_t *mask_out, const char *what)
 {
-    double D[NMAX], E[NMAX], S[NMAX], d[NMAX], e[NMAX], s[NMAX];
+    double D[N6], E[N6], S[N6], d[N6], e[N6], s[N6];
     int32_t mask = -1;
     int32_t st = aim_eval_density_jet(w, r, 6, D, E, S, &mask);
     CHECK(st == (mask ? AIM_ERR_PRECISION : AIM_OK), "%s: status %d with mask 0x%02x", what, (int)st, (unsigned)mask);
     CHECK(mask == spec_mask(D, E), "%s: mask 0x%02x, criterion 0x%02x", what, (unsigned)mask, (unsigned)spec_mask(D, E));
-    for (int c = 0; c < NMAX; ++c) CHECK(!(S[c] > E[c]), "%s: estimate above bound at %d", what, c);
+    for (int c = 0; c < N6; ++c) CHECK(!(S[c] > E[c]), "%s: estimate above bound at %d", what, c);
     for (int n = 0; n <= 6; ++n) {
         int32_t m = -1;
         st = aim_eval_density_jet(w, r, n, d, e, s, &m);
@@ -81,7 +82,7 @@ static int check_point(const aim_wfn *w, const double r[3], int32_t *mask_out, c
               what, n, (unsigned)m, (unsigned)mask);
         size_t sz = (size_t)AIM_AO_JET_NCOMP(n) * sizeof(double);
         CHECK(!memcmp(d, D, sz) && !memcmp(e, E, sz) && !memcmp(s, S, sz), "%s: order %d: other bits", what, n);
-        double only[NMAX];
+        double only[N6];
         CHECK(aim_eval_density_jet(w, r, n, only, NULL, NULL, NULL) == st && !memcmp(only, D, sz), "%s: order %d: no outputs",
               what, n);
     }
@@ -97,7 +98,7 @@ static int check_point(const aim_wfn *w, const double r[3], int32_t *mask_out, c
 static int check_differences(const aim_wfn *w, const double r[3], double h, double *worst, const char *what)
 {
     static const double off[4] = {-2.0, -1.0, 1.0, 2.0};
-    double D[NMAX], q[12][NMAX];
+    double D[N6], q[12][N6];
     CHECK(aim_eval_density_jet(w, r, 6, D, NULL, NULL, NULL) == AIM_OK, "%s", what);
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 4; ++j) {
@@ -165,19 +166,19 @@ static aim_wfn *raw_with_core(void)
 
 static int check_statuses(const aim_wfn *w)
 {
-    double D[NMAX], E[NMAX], S[NMAX];
+    double D[N6], E[N6], S[N6];
     int32_t m = 99;
     const double r[3] = {0.3, 0.2, -0.1}, bad[2][3] = {{NAN, 0.0, 0.0}, {0.0, INFINITY, 0.0}};
-    for (int c = 0; c < NMAX; ++c) D[c] = E[c] = S[c] = 7.25;
+    for (int c = 0; c < N6; ++c) D[c] = E[c] = S[c] = 7.25;
     CHECK(aim_eval_density_jet(NULL, r, 0, D, E, S, &m) == AIM_ERR_ARG &&
               aim_eval_density_jet(w, NULL, 0, D, E, S, &m) == AIM_ERR_ARG &&
               aim_eval_density_jet(w, r, 0, NULL, E, S, &m) == AIM_ERR_ARG &&
               aim_eval_density_jet(w, r, -1, D, E, S, &m) == AIM_ERR_ARG &&
-              aim_eval_density_jet(w, r, 7, D, E, S, &m) == AIM_ERR_ARG &&
+              aim_eval_density_jet(w, r, AIM_AO_JET_MAX_ORDER + 1, D, E, S, &m) == AIM_ERR_ARG &&
               aim_eval_density_jet(w, bad[0], 2, D, E, S, &m) == AIM_ERR_ARG &&
               aim_eval_density_jet(w, bad[1], 2, D, E, S, &m) == AIM_ERR_ARG,
           "refusals");
-    for (int c = 0; c < NMAX; ++c) CHECK(D[c] == 7.25 && E[c] == 7.25 && S[c] == 7.25, "a refused call wrote output");
+    for (int c = 0; c < N6; ++c) CHECK(D[c] == 7.25 && E[c] == 7.25 && S[c] == 7.25, "a refused call wrote output");
     CHECK(m == 99, "a refused call wrote the mask");
     return 0;
 }
@@ -232,7 +233,7 @@ static int check_cancellation(void)
         CHECK(w != NULL, "the cancelling pair");
         double d = ex[1] - ex[0];
         for (int p = 0; p < 6; ++p) {
-            double r[3] = {rad[p] * dir[0], rad[p] * dir[1], rad[p] * dir[2]}, D[NMAX], E[NMAX], psi[NMAX], rho;
+            double r[3] = {rad[p] * dir[0], rad[p] * dir[1], rad[p] * dir[2]}, D[N6], E[N6], psi[N6], rho;
             int32_t mask = 0;
             char what[64];
             snprintf(what, sizeof what, "delta %.0e at %.2f", dl[m], rad[p]);
@@ -240,7 +241,7 @@ static int check_cancellation(void)
             CHECK(mask == 0x7f, "%s: mask 0x%02x", what, (unsigned)mask);
             CHECK(aim_eval_density_batch(NULL, w, 1, r, 0, 0, &rho, NULL, NULL, NULL, NULL, NULL) == AIM_OK, "%s", what);
             CHECK(aim_eval_density_jet(w, r, 6, D, E, NULL, NULL) == AIM_ERR_PRECISION, "%s", what);
-            int ax[NMAX][3], c = 0;
+            int ax[N6][3], c = 0;
             for (int n = 0; n <= 6; ++n)
                 for (int lx = n; lx >= 0; --lx)
                     for (int ly = n - lx; ly >= 0; --ly, ++c) {
@@ -349,7 +350,7 @@ static int check_files_and_core(void)
             CHECK(check_differences(w, pts[p], 3e-4, &worst, files[f]) == 0, "%s", files[f]);
         }
         const double huge[3] = {1e200, 0.0, 0.0};
-        double D[NMAX];
+        double D[N6];
         CHECK(aim_eval_density_jet(w, huge, 6, D, NULL, NULL, NULL) == AIM_ERR_PRECISION || isfinite(D[0]),
               "%s: a value that is not finite is not precise", files[f]);
         aim_wfn_destroy(w);
@@ -371,11 +372,11 @@ static int check_files_and_core(void)
     }
     {
         const double far[3] = {1e3, -2e3, 3e3};
-        double D[NMAX];
+        double D[N6];
         int32_t mask = -1;
         CHECK(aim_eval_density_jet(w, far, 6, D, NULL, NULL, &mask) == AIM_OK && mask == 0, "far point: 0x%02x",
               (unsigned)mask);
-        for (int c = 0; c < NMAX; ++c) CHECK(D[c] == 0.0, "far point: not zero");
+        for (int c = 0; c < N6; ++c) CHECK(D[c] == 0.0, "far point: not zero");
     }
     CHECK(check_statuses(w) == 0, "statuses");
     aim_wfn_destroy(w);
@@ -407,11 +408,53 @@ static int check_multiple_orbital_batches(void)
     return status;
 }
 
+static int check_high_orders(void)
+{
+    double *D = malloc((size_t)NMAX * sizeof(double));
+    double *E = malloc((size_t)NMAX * sizeof(double));
+    double *S = malloc((size_t)NMAX * sizeof(double));
+    double *D16 = malloc((size_t)AIM_AO_JET_NCOMP(16) * sizeof(double));
+    CHECK(D && E && S && D16, "high-order density jet memory");
+
+    const double Z = 1.0, X[3] = {0.0, 0.0, 0.0}, alpha = 0.35, occ = 1.0, C = 1.0;
+    const int32_t cen = 0, lxyz[3] = {0, 0, 0};
+    aim_wfn *ws = aim_wfn_create_raw_prims(1, &Z, X, 1, &cen, NULL, lxyz, &alpha, 1, &occ, &C, NULL, 0, NULL, NULL, NULL);
+    CHECK(ws != NULL, "high-order single s-Gaussian");
+    const double rs[3] = {0.37, -0.21, 0.19};
+    int32_t mask = -1;
+    CHECK(aim_eval_density_jet(ws, rs, 16, D16, NULL, NULL, &mask) == AIM_OK && mask == 0, "single Gaussian order 16");
+    CHECK(aim_eval_density_jet(ws, rs, AIM_AO_JET_MAX_ORDER, D, E, S, &mask) == AIM_OK && mask == 0,
+          "single Gaussian order 64 (mask 0x%x)", (unsigned)mask);
+    CHECK(!memcmp(D16, D, (size_t)AIM_AO_JET_NCOMP(16) * sizeof(double)), "order 16 prefix inside order 64");
+    for (int c = 0; c < NMAX; ++c) CHECK(!(S[c] > E[c]), "order 64 estimate exceeds bound");
+    int c64x = AIM_AO_JET_INDEX(64, 0, 0);
+    double ref64 = hermite(2.0 * alpha, rs[0], 64) *
+                   exp(-2.0 * alpha * (rs[0] * rs[0] + rs[1] * rs[1] + rs[2] * rs[2]));
+    CHECK(fabs(D[c64x] - ref64) <= E[c64x] + 1e-12 * fabs(ref64), "order 64 exact Hermite check");
+    aim_wfn_destroy(ws);
+
+    aim_wfn *wsh = shells(0);
+    CHECK(wsh != NULL, "shells(0) for high orders");
+    const double pts[3] = {0.42, -0.31, 0.27};
+    CHECK(aim_eval_density_jet(wsh, pts, 7, D, E, S, &mask) == AIM_OK && mask == 0, "shells order 7");
+    CHECK(aim_eval_density_jet(wsh, pts, 16, D16, NULL, NULL, &mask) == AIM_OK && mask == 0, "shells order 16");
+    CHECK(aim_eval_density_jet(wsh, pts, AIM_AO_JET_MAX_ORDER, D, E, S, &mask) != AIM_ERR_ARG, "shells order 64");
+    CHECK(!memcmp(D16, D, (size_t)AIM_AO_JET_NCOMP(16) * sizeof(double)), "shells order 16 prefix matches order 64");
+    aim_wfn_destroy(wsh);
+
+    free(D);
+    free(E);
+    free(S);
+    free(D16);
+    return 0;
+}
+
 int main(void)
 {
     CHECK(check_cancellation() == 0, "cancellation");
     CHECK(check_zeros() == 0, "zeros");
     CHECK(check_multiple_orbital_batches() == 0, "multiple orbital batches");
     CHECK(check_files_and_core() == 0, "files");
+    CHECK(check_high_orders() == 0, "high orders");
     return 0;
 }

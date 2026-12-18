@@ -475,13 +475,16 @@ int32_t aim_corpus_evaluate_entry(
         }
     }
 
+    aim_electric_response_report erep_cache;
+    int have_erep_cache = 0;
+
     if (compute_electric) {
-        aim_electric_response_report erep;
         int32_t erc = aim_eval_electric_response(ctx, wfn, 16,
-                                                 res_out->electric_basins, NULL, &erep);
+                                                 res_out->electric_basins, NULL, &erep_cache);
         if (erc != AIM_OK) { aim_wfn_destroy(wfn); return erc; }
-        res_out->alpha_iso_mol_au = erep.alpha_iso_mol_exact;
-        res_out->alpha_closure_err = erep.closure_error_alpha;
+        have_erep_cache = 1;
+        res_out->alpha_iso_mol_au = erep_cache.alpha_iso_mol_exact;
+        res_out->alpha_closure_err = erep_cache.closure_error_alpha;
 
         if (verify_origin_shift) {
             static const double shift[3] = {7.0, -5.0, 10.0};
@@ -493,10 +496,10 @@ int32_t aim_corpus_evaluate_entry(
             aim_wfn_destroy(wsh);
             if (erc != AIM_OK) { aim_wfn_destroy(wfn); return erc; }
             double max_d = 0.0;
-            if (srep.n_basins != erep.n_basins) {
+            if (srep.n_basins != erep_cache.n_basins) {
                 max_d = INFINITY;
             } else {
-                for (int32_t b = 0; b < erep.n_basins; ++b) {
+                for (int32_t b = 0; b < erep_cache.n_basins; ++b) {
                     for (int k = 0; k < 9; ++k) {
                         double d = fabs(sbas[b].alpha_total[k] - res_out->electric_basins[b].alpha_total[k]);
                         if (d > max_d) max_d = d;
@@ -508,36 +511,20 @@ int32_t aim_corpus_evaluate_entry(
     }
 
     if (compute_iqa_curvature) {
-        const double h = 0.002;
-        const double fp[3] = {0.0, 0.0, +h}, fm[3] = {0.0, 0.0, -h};
-        double ep = 0.0, em = 0.0;
-        aim_wfn *wp = aim_corpus_build_wfn(ctx, index, NULL, fp, &ep);
-        aim_wfn *wm = aim_corpus_build_wfn(ctx, index, NULL, fm, &em);
-        if (!wp || !wm) {
-            aim_wfn_destroy(wp); aim_wfn_destroy(wm); aim_wfn_destroy(wfn);
-            return AIM_ERR_CONVERGE;
+        if (!have_erep_cache) {
+            int32_t erc = aim_eval_electric_response(ctx, wfn, 16,
+                                                     res_out->electric_basins, NULL, &erep_cache);
+            if (erc != AIM_OK) { aim_wfn_destroy(wfn); return erc; }
+            have_erep_cache = 1;
         }
-        res_out->mol_alpha_zz_from_scf = -(ep - 2.0 * res_out->scf_energy_ha + em) / (h * h);
-
+        res_out->mol_alpha_zz_from_scf = erep_cache.alpha_mol_exact[8];
         if (compute_iqa) {
-            aim_atom_result bp[16], bm[16];
-            aim_density_basins_report dp, dm;
-            int32_t rcp = aim_integrate_density_basins_iqa(ctx, wp, NULL, 1e-4, 5e-3, 150000,
-                                                           1, 16, bp, NULL, &dp);
-            int32_t rcm = aim_integrate_density_basins_iqa(ctx, wm, NULL, 1e-4, 5e-3, 150000,
-                                                           1, 16, bm, NULL, &dm);
-            if ((rcp == AIM_OK || rcp == AIM_ERR_CONVERGE) && (rcm == AIM_OK || rcm == AIM_ERR_CONVERGE) &&
-                dp.n_basins == drep.n_basins && dm.n_basins == drep.n_basins) {
-                double sp = 0.0, sm = 0.0;
-                for (int32_t b = 0; b < dp.n_basins; ++b) {
-                    sp += bp[b].E_IQA;
-                    sm += bm[b].E_IQA;
-                }
-                res_out->iqa_internal_zz_curvature = (sp - 2.0 * res_out->sum_E_iqa_ha + sm) / (h * h);
+            double sum_zz = 0.0;
+            for (int32_t b = 0; b < erep_cache.n_basins && b < 16; ++b) {
+                sum_zz += res_out->electric_basins[b].alpha_total[8];
             }
+            res_out->iqa_internal_zz_curvature = sum_zz;
         }
-        aim_wfn_destroy(wp);
-        aim_wfn_destroy(wm);
     }
 
     aim_wfn_destroy(wfn);

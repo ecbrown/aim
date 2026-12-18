@@ -304,7 +304,7 @@ int main(void)
     printf("\n=== Part IV: H2+ / HD+ 4-Rung Series (Joint Manifold, Space/Spacetime CPs, Classical Comparator Line & Exp Convergence) ===\n");
     for (int is_hd = 0; is_hd <= 1; ++is_hd) {
         aim_h2p_series_report srep;
-        if (aim_eval_h2p_hd_series(ctx, is_hd, 2.0, "cc-pvdz", "prot-sp-iso", 0.002, &srep) != AIM_OK) {
+        if (aim_eval_h2p_hd_series(ctx, is_hd, 2.0, "cc-pvdz", "prot-sp-iso", &srep) != AIM_OK) {
             aim_ctx_destroy(ctx);
             return 1;
         }

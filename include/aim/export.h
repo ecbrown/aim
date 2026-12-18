@@ -55,7 +55,8 @@ typedef int64_t aim_host_int;
 /* Jets of the basis functions (aim_eval_ao_jet, Section 5): the highest derivative order, the number of components
  * of a jet to order d, and the component of d^lx/dx^lx d^ly/dy^ly d^lz/dz^lz. Arguments are evaluated more than
  * once. */
-#define AIM_AO_JET_MAX_ORDER      6
+#define AIM_AO_JET_STACK_ORDER    6
+#define AIM_AO_JET_MAX_ORDER      64
 #define AIM_AO_JET_NCOMP(d)       (((d) + 1) * ((d) + 2) * ((d) + 3) / 6)
 #define AIM_AO_JET_INDEX(lx, ly, lz)                                                                   \
     (((lx) + (ly) + (lz)) * ((lx) + (ly) + (lz) + 1) * ((lx) + (ly) + (lz) + 2) / 6 +                   \

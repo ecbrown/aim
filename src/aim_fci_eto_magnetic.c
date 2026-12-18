@@ -37,16 +37,22 @@ typedef struct {
 static int32_t aim_mag_theta_probe(double theta, double *f_out, void *user)
 {
     (void)user;
-    double deg = (double)(2 * AIM_MAG_ETA + 4);
-    f_out[0] = sin(deg * theta) + cos(deg * theta);
+    double ang[AIM_MAG_ETA], dang[AIM_MAG_ETA];
+    aim_eto_prolate_angular(AIM_MAG_ETA, 0, theta, ang, dang);
+    double st = sin(theta), ct = cos(theta);
+    double p_top = ang[AIM_MAG_ETA - 1], p_mid = ang[AIM_MAG_ETA / 2];
+    f_out[0] = st * (p_top * p_top + p_mid * p_mid + 0.05 / (1.002 - ct) + 0.05 / (1.002 + ct));
     return AIM_OK;
 }
 
 static int32_t aim_mag_u_probe(double u, double *f_out, void *user)
 {
     double zeta = *(const double *)user;
-    double cu = cosh(u);
-    f_out[0] = (1.0 + cu) * exp(-zeta * (cu - 1.0)) * cos(12.0 * u);
+    double rad[AIM_MAG_XI], du[AIM_MAG_XI];
+    aim_eto_prolate_radial(AIM_MAG_XI, 0, zeta, u, rad, du);
+    double su = sinh(u), cu = cosh(u);
+    double r_top = rad[AIM_MAG_XI - 1], r_mid = rad[AIM_MAG_XI / 2];
+    f_out[0] = su * (cu * cu) * (r_top * r_top + r_mid * r_mid + exp(-30.0 * (cu - 1.0)));
     return AIM_OK;
 }
 
@@ -80,8 +86,8 @@ static int32_t aim_mag_setup(int hd, aim_magnetic_quadrature *quad)
      * spin 1 and its tabulated magnetic moment is in nuclear magnetons. */
     quad->spin_g[1] = hd ? 0.8574382338 * deuteron / proton : quad->spin_g[0];
     quad->spin_g[2] = 2.0;
-    static const double splits[] = {.002, .03, .25, .5 * AIM_PI, AIM_PI - .25, AIM_PI - .03, AIM_PI - .002};
-    const aim_quad_1d_opts th_opts = {1e-12, 1e-12, 64, 10, 1, 7, splits};
+    static const double splits[] = {0.025, 0.5 * AIM_PI, AIM_PI - 0.025};
+    const aim_quad_1d_opts th_opts = {1e-11, 1e-11, 12, 10, 1, 3, splits};
     int32_t rc = aim_quad_build_rule_1d(
         NULL, 0.0, AIM_PI, 1, aim_mag_theta_probe, NULL, &th_opts,
         &quad->nt, &quad->theta, &quad->tw, NULL);
@@ -683,15 +689,15 @@ static int32_t aim_mag_slice(const aim_magnetic_quadrature *quad, int sector, do
                              double direct[3], int endpoint)
 {
     double a = .5 * R, zeta = a * (1. + exp(-a));
-    const double t_edges[] = {0, .000005, .0004, .025, .15, .5, 2., 6., 18., 40., 70.};
-    double edges[11];
-    for (int j = 0; j <= 10; j++)
+    const double t_edges[] = {0.0, 2.0e-4, 0.03, 0.8, 10.0, 70.0};
+    double edges[6];
+    for (int j = 0; j <= 5; j++)
         edges[j] = 2. * asinh(sqrt(.5 * t_edges[j] / zeta));
-    const aim_quad_1d_opts u_opts = {1e-12, 1e-12, 128, 10, 1, 9, edges + 1};
+    const aim_quad_1d_opts u_opts = {1e-11, 1e-11, 12, 10, 1, 4, edges + 1};
     int32_t n_u = 0;
     double *u = NULL, *uw = NULL;
     int32_t rc = aim_quad_build_rule_1d(
-        NULL, edges[0], edges[10], 1, aim_mag_u_probe, &zeta, &u_opts, &n_u, &u, &uw, NULL);
+        NULL, edges[0], edges[5], 1, aim_mag_u_probe, &zeta, &u_opts, &n_u, &u, &uw, NULL);
     if (rc != AIM_OK || n_u <= 0) {
         free(u); free(uw);
         return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;

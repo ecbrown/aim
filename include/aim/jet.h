@@ -1,5 +1,5 @@
 /*
- * aim/jet.h — Analytical AO & density jets (up to 6th order) and batch evaluators
+ * aim/jet.h — Analytical AO & density jets (orders 0..64) and batch evaluators
  *
  * Part of the libaim public API (umbrella header: aim.h).
  * Copyright (C) 2026 Eric Brown

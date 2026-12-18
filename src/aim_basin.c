@@ -73,24 +73,15 @@ static int32_t aim_nearest_attractor(const aim_basin_field *fd, const double x[3
     return best;
 }
 
-/* Row-major Hessian of ln rho (analytic when supplied, else central differences of log_density). */
+/* Analytic row-major Hessian of ln rho (zero finite differences). */
 static int32_t aim_basin_eval_hessian_raw(
     const aim_basin_field *fd, const double x[3], double *scratch, double H[9])
 {
-    int have_analytic = fd->log_hessian &&
-        fd->log_hessian(fd->user, x, scratch, H) == AIM_OK && aim_all_finite(H, 9);
-    if (!have_analytic) {
-        const double e = 1e-6;
-        for (int k = 0; k < 3; ++k) {
-            double xp[3] = {x[0], x[1], x[2]}, xm[3] = {x[0], x[1], x[2]}, gp[3], gm[3], v;
-            xp[k] += e;
-            xm[k] -= e;
-            fd->log_density(fd->user, xp, scratch, &v, gp);
-            fd->log_density(fd->user, xm, scratch, &v, gm);
-            for (int q = 0; q < 3; ++q) H[3 * q + k] = (gp[q] - gm[q]) / (xp[k] - xm[k]);
-        }
+    if (!fd || !fd->log_hessian) return AIM_ERR_UNSUPPORTED;
+    if (fd->log_hessian(fd->user, x, scratch, H) != AIM_OK || !aim_all_finite(H, 9)) {
+        return AIM_ERR_CONVERGE;
     }
-    return aim_all_finite(H, 9) ? AIM_OK : AIM_ERR_CONVERGE;
+    return AIM_OK;
 }
 
 static void aim_log_hessian(const aim_basin_field *fd, const double x[3], double *scratch, double lam[3],

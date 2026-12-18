@@ -607,7 +607,8 @@ enum cli_param_domain_mask {
     CLI_DOM_ION     = 1u << 15,
     CLI_DOM_SYM     = 1u << 16,
     CLI_DOM_QUAD    = 1u << 17,
-    CLI_DOM_ALL     = 0x3FFFFu
+    CLI_DOM_JET     = 1u << 18,
+    CLI_DOM_ALL     = 0x7FFFFu
 };
 
 static uint32_t cli_domain_bit(const char *domain)
@@ -615,12 +616,12 @@ static uint32_t cli_domain_bit(const char *domain)
     static const struct {
         const char *name;
         uint32_t    bit;
-    } map[18] = {
+    } map[19] = {
         {"exec", CLI_DOM_EXEC}, {"ints", CLI_DOM_INTS}, {"cp", CLI_DOM_CP}, {"mad", CLI_DOM_MAD},
         {"df", CLI_DOM_DF}, {"basin", CLI_DOM_BASIN}, {"ias", CLI_DOM_IAS}, {"diag", CLI_DOM_DIAG},
         {"obs", CLI_DOM_OBS}, {"grid", CLI_DOM_GRID}, {"scene", CLI_DOM_SCENE}, {"crystal", CLI_DOM_CRYSTAL},
         {"verify", CLI_DOM_VERIFY}, {"fci", CLI_DOM_FCI}, {"eto", CLI_DOM_ETO}, {"ion", CLI_DOM_ION},
-        {"sym", CLI_DOM_SYM}, {"quad", CLI_DOM_QUAD}
+        {"sym", CLI_DOM_SYM}, {"quad", CLI_DOM_QUAD}, {"jet", CLI_DOM_JET}
     };
     if (!domain) return 0u;
     for (size_t k = 0; k < sizeof(map) / sizeof(map[0]); ++k) {
@@ -1800,7 +1801,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         } else {
             const uint32_t run_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_MAD |
                                       CLI_DOM_DF | CLI_DOM_BASIN | CLI_DOM_IAS | CLI_DOM_DIAG |
-                                      CLI_DOM_OBS | CLI_DOM_CRYSTAL | CLI_DOM_SYM | CLI_DOM_QUAD;
+                                      CLI_DOM_OBS | CLI_DOM_CRYSTAL | CLI_DOM_SYM | CLI_DOM_QUAD | CLI_DOM_JET;
             int prc = cli_parse_project_opt_arg(argc, argv, &i, &options, &df_mode, &df_opt, &has_df_opt,
                                                 bag, run_doms);
             if (prc < 0) return 2;
@@ -2635,7 +2636,7 @@ static int cmd_verify(int argc, char **argv)
     cli_param_bag_init(&bag);
 
     for (int i = 2; i < argc; ++i) {
-        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_VERIFY | CLI_DOM_SYM, argc, argv, &i);
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_VERIFY | CLI_DOM_SYM | CLI_DOM_JET, argc, argv, &i);
         if (prc < 0) { cli_param_bag_free(&bag); return 2; }
         if (prc > 0) continue;
         if (strcmp(argv[i], "--audit") == 0) {
@@ -3135,7 +3136,7 @@ static int cmd_gasscf(int argc, char **argv)
         } else if (strcmp(argv[i], "-q") == 0 || strcmp(argv[i], "--quiet") == 0) {
             suppress_cost = 1;
         } else {
-            int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD, argc, argv, &i);
+            int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD | CLI_DOM_JET, argc, argv, &i);
             if (prc < 0) { free(sel); cli_param_bag_free(&bag); return 2; }
             if (prc > 0) continue;
             free(sel);
@@ -3242,7 +3243,7 @@ static int cmd_epr(int argc, char **argv)
     cli_param_bag_init(&bag);
 
     for (int i = 2; i < argc; ++i) {
-        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD, argc, argv, &i);
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD | CLI_DOM_JET, argc, argv, &i);
         if (prc < 0) { free(masses); cli_param_bag_free(&bag); return 2; }
         if (prc > 0) continue;
         if (strcmp(argv[i], "--gasscf") == 0) {
@@ -3365,7 +3366,7 @@ static int cmd_nmr_j(int argc, char **argv)
     cli_param_bag_init(&bag);
 
     for (int i = 2; i < argc; ++i) {
-        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD, argc, argv, &i);
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD | CLI_DOM_JET, argc, argv, &i);
         if (prc < 0) { free(masses); free(sel_atoms); free(host_sigma); free(host_j); cli_param_bag_free(&bag); return 2; }
         if (prc > 0) continue;
         if (strcmp(argv[i], "--gasscf") == 0) {
@@ -3575,7 +3576,7 @@ static int cmd_compute(int argc, char **argv)
         } else {
             const uint32_t cmp_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_MAD |
                                       CLI_DOM_DF | CLI_DOM_BASIN | CLI_DOM_IAS | CLI_DOM_OBS |
-                                      CLI_DOM_CRYSTAL | CLI_DOM_SYM | CLI_DOM_QUAD;
+                                      CLI_DOM_CRYSTAL | CLI_DOM_SYM | CLI_DOM_QUAD | CLI_DOM_JET;
             int prc = cli_param_bag_try_parse(&bag, cmp_doms, argc, argv, &i);
             if (prc < 0) { cli_param_bag_free(&bag); return 2; }
             if (prc > 0) continue;
@@ -3743,7 +3744,7 @@ static int cmd_graph(int argc, char **argv)
     cli_param_bag bag;
     cli_param_bag_init(&bag);
     const uint32_t graph_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_MAD |
-                                CLI_DOM_DF | CLI_DOM_IAS | CLI_DOM_CRYSTAL | CLI_DOM_SYM;
+                                CLI_DOM_DF | CLI_DOM_IAS | CLI_DOM_CRYSTAL | CLI_DOM_SYM | CLI_DOM_JET;
     for (int i = 3; i < argc; ++i) {
         int drc = cli_parse_df_arg(argc, argv, &i, &df_mode, &df_opt, &has_df_opt, &bag);
         if (drc < 0) { cli_param_bag_free(&bag); return 2; }
@@ -3816,7 +3817,7 @@ static int cmd_refine(int argc, char **argv)
     cli_param_bag_init(&bag);
     const uint32_t ref_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_MAD |
                               CLI_DOM_DF | CLI_DOM_BASIN | CLI_DOM_IAS | CLI_DOM_OBS |
-                              CLI_DOM_CRYSTAL | CLI_DOM_SYM | CLI_DOM_QUAD;
+                              CLI_DOM_CRYSTAL | CLI_DOM_SYM | CLI_DOM_QUAD | CLI_DOM_JET;
 
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--basins") == 0 && i + 1 < argc) {
@@ -3921,7 +3922,7 @@ static int cmd_grid(int argc, char **argv)
     memset(&df_opt, 0, sizeof(df_opt));
     cli_param_bag bag;
     cli_param_bag_init(&bag);
-    const uint32_t grid_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_DF | CLI_DOM_GRID | CLI_DOM_CRYSTAL | CLI_DOM_SYM;
+    const uint32_t grid_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_DF | CLI_DOM_GRID | CLI_DOM_CRYSTAL | CLI_DOM_SYM | CLI_DOM_JET;
     for (int i = 3; i < argc; ++i) {
         int drc = cli_parse_df_arg(argc, argv, &i, &df_mode, &df_opt, &has_df_opt, &bag);
         if (drc < 0) { cli_param_bag_free(&bag); return 2; }
@@ -3990,7 +3991,7 @@ static int cmd_transition(int argc, char **argv)
         if (strcmp(argv[i], "--de") == 0 && i + 1 < argc) {
             if (!cli_parse_real(argv[++i], &de)) { cli_param_bag_free(&bag); return 2; }
         } else {
-            int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD, argc, argv, &i);
+            int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD | CLI_DOM_JET, argc, argv, &i);
             if (prc < 0) { cli_param_bag_free(&bag); return 2; }
             if (prc > 0) continue;
             if (!p1 && argv[i][0] != '-') p1 = argv[i];
@@ -4046,7 +4047,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
     double R = 2.0;
     int r_set = 0, c_set = 0;
     const uint32_t fci_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_BASIN |
-                              CLI_DOM_FCI | CLI_DOM_ETO | CLI_DOM_ION | CLI_DOM_SYM | CLI_DOM_QUAD;
+                              CLI_DOM_FCI | CLI_DOM_ETO | CLI_DOM_ION | CLI_DOM_SYM | CLI_DOM_QUAD | CLI_DOM_JET;
 
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--basis") == 0 && i + 1 < argc) basis = argv[++i];
@@ -4103,8 +4104,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         aim_ctx *sctx = cli_ctx_create_with_bag(0, 0, bag);
         if (!sctx) return 1;
         aim_h2p_series_report rep;
-        const double field_step = cli_ctx_param_f64_or(sctx, "fci.field_step", 0.002);
-        int32_t rc_s = aim_eval_h2p_hd_series(sctx, is_hd, R, basis, neo_basis, field_step, &rep);
+        int32_t rc_s = aim_eval_h2p_hd_series(sctx, is_hd, R, basis, neo_basis, &rep);
         if (rc_s == AIM_OK) {
             printf("H2+/HD+ 4-Rung Series (%s) | Classical Comparator Line R_cl=%.4f (z_A=%.4f, z_B=%.4f) | E0 (spectroscopic threshold)=%.8f Ha <R> (variational reference)=%.5f bohr nu01 (measured)=%.4f cm^-1\n",
                    is_hd ? "HD+" : "H2+", rep.classical_R_bohr,
@@ -4479,7 +4479,7 @@ static int cmd_magnetic(int argc, char **argv)
     cli_param_bag bag;
     cli_param_bag_init(&bag);
     for (int i = 2; i < argc; ++i) {
-        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD, argc, argv, &i);
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD | CLI_DOM_JET, argc, argv, &i);
         if (prc < 0) { cli_param_bag_free(&bag); return 2; }
         if (prc > 0) continue;
         if (strcmp(argv[i], "--qc-current-moment") == 0) {
@@ -4570,7 +4570,7 @@ static int cmd_polarizability(int argc, char **argv)
     cli_param_bag bag;
     cli_param_bag_init(&bag);
     for (int i = 2; i < argc; ++i) {
-        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD, argc, argv, &i);
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD | CLI_DOM_JET, argc, argv, &i);
         if (prc < 0) { cli_param_bag_free(&bag); return 2; }
         if (prc > 0) continue;
         if (strcmp(argv[i], "--origin") == 0) {
@@ -4738,7 +4738,7 @@ static int cmd_corpus(int argc, char **argv)
     cli_param_bag bag;
     cli_param_bag_init(&bag);
     for (int i = 2; i < argc; ++i) {
-        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD, argc, argv, &i);
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD | CLI_DOM_JET, argc, argv, &i);
         if (prc < 0) { cli_param_bag_free(&bag); return 2; }
         if (prc > 0) continue;
         if (strcmp(argv[i], "--list") == 0) want_list = 1;
@@ -4861,7 +4861,7 @@ static int cmd_scene(int argc, char **argv)
     cli_param_bag bag;
     cli_param_bag_init(&bag);
     const uint32_t scene_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_MAD |
-                                CLI_DOM_DF | CLI_DOM_IAS | CLI_DOM_SCENE | CLI_DOM_CRYSTAL | CLI_DOM_SYM;
+                                CLI_DOM_DF | CLI_DOM_IAS | CLI_DOM_SCENE | CLI_DOM_CRYSTAL | CLI_DOM_SYM | CLI_DOM_JET;
     for (int i = 3; i < argc; ++i) {
         int drc = cli_parse_df_arg(argc, argv, &i, &df_mode, &df_opt, &has_df_opt, &bag);
         if (drc < 0) { cli_param_bag_free(&bag); return 2; }

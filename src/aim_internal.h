@@ -1574,6 +1574,25 @@ typedef struct aim_eto_series_topology {
 AIM_INTERNAL int32_t aim_eto_clamped_series_topology(
     const aim_eto_dm_config *cfg, aim_eto_series_topology *topology);
 
+typedef struct aim_eto_stark_result {
+    double E0_ha;
+    double c2_exact_ha;
+    double c2_model_ha;
+    double regional_c2_ha[2];
+    double kinetic_c2_ha;
+    double alpha_au;
+    double dN_A_dF;
+    double dz_bcp_dF;
+    double origin_shift_10bohr_err;
+    double lchem_energy_closure_err;
+} aim_eto_stark_result;
+
+AIM_INTERNAL int32_t aim_eto_eval_stark_response(
+    aim_ctx *ctx,
+    const aim_eto_dm_config *cfg_in,
+    int axis,
+    aim_eto_stark_result *out);
+
 AIM_INTERNAL void aim_eto_prolate_radial(int n, int m, double zeta, double u,
                                          double *value, double *derivative);
 AIM_INTERNAL void aim_eto_prolate_angular(int n, int m, double theta,
@@ -1631,7 +1650,7 @@ AIM_INTERNAL int32_t aim_eto_solve_joint_3body(
     double R_cl,
     double c_au,
     int32_t finite_nucleus,
-    double field_step_au,
+    int32_t compute_response,
     aim_eto_joint3_summary *out);
 
 AIM_INTERNAL int32_t aim_gaussian_df_kinetic_eval(

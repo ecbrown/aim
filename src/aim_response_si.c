@@ -2311,10 +2311,10 @@ static int aim_rsp_ias_cross_bisect(
         if (s > 0 && ((prev_own == A && own == B) || (prev_own == B && own == A))) {
             int32_t left_own = prev_own;
             double lo = prev_z, hi = z;
-            for (int it = 0; it < 36; ++it) {
+            for (int it = 0; it < 42; ++it) {
                 double mid = 0.5 * (lo + hi);
                 double pm[3] = {orig[0] + mid * dir[0], orig[1] + mid * dir[1], orig[2] + mid * dir[2]};
-                int32_t mo = aim_basin_owner(bf, pm, 1e-8, scr, NULL, NULL, NULL);
+                int32_t mo = aim_basin_owner(bf, pm, 1e-10, scr, NULL, NULL, NULL);
                 if (mo == left_own) lo = mid;
                 else if (mo == (left_own == A ? B : A)) hi = mid;
                 else return 0; /* Third basin intervened during bisection */
@@ -2325,36 +2325,6 @@ static int aim_rsp_ias_cross_bisect(
         }
         prev_own = own;
         prev_z = z;
-    }
-    return 0;
-}
-
-static int aim_rsp_ias_local_bisect(
-    const aim_basin_field *bf, const double orig[3], const double dir[3],
-    int32_t A, int32_t B, int sign_AB, double z0, double half_span, double *z_out, double *scr)
-{
-    int32_t lo_expect = (sign_AB > 0) ? A : B;
-    int32_t hi_expect = (sign_AB > 0) ? B : A;
-    double span = half_span;
-    for (int retry = 0; retry < 3; ++retry) {
-        double lo = z0 - span, hi = z0 + span;
-        double plo[3] = {orig[0] + lo * dir[0], orig[1] + lo * dir[1], orig[2] + lo * dir[2]};
-        double phi[3] = {orig[0] + hi * dir[0], orig[1] + hi * dir[1], orig[2] + hi * dir[2]};
-        int32_t olo = aim_basin_owner(bf, plo, 1e-8, scr, NULL, NULL, NULL);
-        int32_t ohi = aim_basin_owner(bf, phi, 1e-8, scr, NULL, NULL, NULL);
-        if (olo == lo_expect && ohi == hi_expect) {
-            for (int it = 0; it < 34; ++it) {
-                double mid = 0.5 * (lo + hi);
-                double pm[3] = {orig[0] + mid * dir[0], orig[1] + mid * dir[1], orig[2] + mid * dir[2]};
-                int32_t mo = aim_basin_owner(bf, pm, 1e-9, scr, NULL, NULL, NULL);
-                if (mo == lo_expect) lo = mid;
-                else if (mo == hi_expect) hi = mid;
-                else break;
-            }
-            *z_out = 0.5 * (lo + hi);
-            return 1;
-        }
-        span *= 2.0;
     }
     return 0;
 }
@@ -2370,19 +2340,396 @@ typedef struct aim_rsp_ias_slot_job {
     int32_t                n_pairs;
     int32_t                n_r;
     int32_t                n_pts_per_pair;
-    double                 eta;
     double                 r_max;
     const double          *rad_u;
     const double          *rad_w;
     const int32_t         *ring_np;
     const int32_t         *ring_off;
     const aim_basin_field *bf0;
-    const aim_basin_field *bfp;
-    const aim_basin_field *bfm;
+    const aim_wfn         *wfn;
+    int32_t                nao;
+    int32_t                no;
+    double                 occ;
+    const double          *C_mo;
+    const double          *C1_occ;
     const aim_rsp_ias_pair_task *tasks;
     aim_rsp_ias_pt_slot   *slots;
     int32_t               *err_flag;
 } aim_rsp_ias_slot_job;
+
+enum { AIM_RSP_IAS_MAX_PATH = 512 };
+
+typedef struct aim_rsp_ias_path_pt {
+    double pos[3];
+    double tang[3];
+    double s;
+} aim_rsp_ias_path_pt;
+
+static int aim_rsp_eval_log_jet2_g1(
+    const aim_rsp_ias_slot_job *jb, const double x[3], int need_g1,
+    double *ao_buf, double *rho0_out, double g_ln[3], double H_ln[9], double g1_ln[3][3])
+{
+    if (aim_eval_ao_jet(jb->wfn, x, 2, ao_buf) != AIM_OK) return 0;
+    const int32_t nao = jb->nao;
+    const int32_t no = jb->no;
+    const double occ = jb->occ;
+    const double *c0 = ao_buf;
+    const double *c1[3] = {
+        ao_buf + 1u * (size_t)nao,
+        ao_buf + 2u * (size_t)nao,
+        ao_buf + 3u * (size_t)nao
+    };
+    const double *c2[6] = {
+        ao_buf + 4u * (size_t)nao,
+        ao_buf + 5u * (size_t)nao,
+        ao_buf + 6u * (size_t)nao,
+        ao_buf + 7u * (size_t)nao,
+        ao_buf + 8u * (size_t)nao,
+        ao_buf + 9u * (size_t)nao
+    };
+
+    double rho0 = 0.0, g0[3] = {0.0, 0.0, 0.0}, H0[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    double rho1[3] = {0.0, 0.0, 0.0}, g1[3][3] = {{0.0}};
+
+    for (int32_t i = 0; i < no; ++i) {
+        const double *cm = jb->C_mo + (size_t)i * (size_t)nao;
+        double p0 = 0.0, dp0[3] = {0.0, 0.0, 0.0}, h0[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            const double w = cm[mu];
+            p0 += w * c0[mu];
+            dp0[0] += w * c1[0][mu];
+            dp0[1] += w * c1[1][mu];
+            dp0[2] += w * c1[2][mu];
+            for (int q = 0; q < 6; ++q) h0[q] += w * c2[q][mu];
+        }
+        rho0 += occ * p0 * p0;
+        for (int a = 0; a < 3; ++a) g0[a] += 2.0 * occ * p0 * dp0[a];
+        H0[0] += 2.0 * occ * (dp0[0] * dp0[0] + p0 * h0[0]);
+        H0[1] += 2.0 * occ * (dp0[0] * dp0[1] + p0 * h0[1]);
+        H0[2] += 2.0 * occ * (dp0[0] * dp0[2] + p0 * h0[2]);
+        H0[3] += 2.0 * occ * (dp0[1] * dp0[1] + p0 * h0[3]);
+        H0[4] += 2.0 * occ * (dp0[1] * dp0[2] + p0 * h0[4]);
+        H0[5] += 2.0 * occ * (dp0[2] * dp0[2] + p0 * h0[5]);
+
+        if (need_g1) {
+            for (int b = 0; b < 3; ++b) {
+                const double *c1i = jb->C1_occ + ((size_t)b * (size_t)no + (size_t)i) * (size_t)nao;
+                double p1 = 0.0, dp1[3] = {0.0, 0.0, 0.0};
+                for (int32_t mu = 0; mu < nao; ++mu) {
+                    const double w1 = c1i[mu];
+                    p1 += w1 * c0[mu];
+                    dp1[0] += w1 * c1[0][mu];
+                    dp1[1] += w1 * c1[1][mu];
+                    dp1[2] += w1 * c1[2][mu];
+                }
+                rho1[b] += 2.0 * occ * p0 * p1;
+                for (int a = 0; a < 3; ++a) g1[b][a] += 2.0 * occ * (dp0[a] * p1 + p0 * dp1[a]);
+            }
+        }
+    }
+
+    if (!(rho0 > 1e-290) || !isfinite(rho0)) return 0;
+    *rho0_out = rho0;
+    const double inv_r = 1.0 / rho0;
+    for (int a = 0; a < 3; ++a) g_ln[a] = g0[a] * inv_r;
+    static const int map2[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
+    for (int a = 0; a < 3; ++a) {
+        for (int b = 0; b < 3; ++b) {
+            H_ln[3 * a + b] = H0[map2[a][b]] * inv_r - g_ln[a] * g_ln[b];
+        }
+    }
+    if (!aim_all_finite(g_ln, 3) || !aim_all_finite(H_ln, 9)) return 0;
+    if (need_g1) {
+        for (int b = 0; b < 3; ++b) {
+            const double r1_r = rho1[b] * inv_r;
+            for (int a = 0; a < 3; ++a) g1_ln[b][a] = g1[b][a] * inv_r - r1_r * g_ln[a];
+            if (!aim_all_finite(g1_ln[b], 3)) return 0;
+        }
+    }
+    return 1;
+}
+
+typedef struct aim_rsp_ias_fwd_ctx {
+    const aim_rsp_ias_slot_job *jb;
+    double                     *ao_buf;
+} aim_rsp_ias_fwd_ctx;
+
+static int32_t aim_rsp_ias_fwd_rhs(void *user, const double *y, double *dy_out, double *aux_out)
+{
+    const aim_rsp_ias_fwd_ctx *fc = (const aim_rsp_ias_fwd_ctx *)user;
+    double rho0 = 0.0, g_ln[3], H_ln[9];
+    if (!aim_rsp_eval_log_jet2_g1(fc->jb, y, 0, fc->ao_buf, &rho0, g_ln, H_ln, NULL)) return AIM_ERR_CONVERGE;
+    double gn = sqrt(g_ln[0] * g_ln[0] + g_ln[1] * g_ln[1] + g_ln[2] * g_ln[2]);
+    if (!(gn > 1e-14) || !isfinite(gn)) return AIM_ERR_CONVERGE;
+    dy_out[0] = g_ln[0] / gn;
+    dy_out[1] = g_ln[1] / gn;
+    dy_out[2] = g_ln[2] / gn;
+    if (aux_out) *aux_out = gn;
+    return AIM_OK;
+}
+
+static int32_t aim_rsp_ias_fwd_jac(
+    void *user, const double *y, const double *dy, double *jac_rowmajor, double *norm_out)
+{
+    (void)dy;
+    const aim_rsp_ias_fwd_ctx *fc = (const aim_rsp_ias_fwd_ctx *)user;
+    double rho0 = 0.0, g_ln[3], H_ln[9];
+    if (!aim_rsp_eval_log_jet2_g1(fc->jb, y, 0, fc->ao_buf, &rho0, g_ln, H_ln, NULL)) return AIM_ERR_CONVERGE;
+    return aim_ode3_unit_jacobian(g_ln, H_ln, 1, 1e-14, (double (*)[3])jac_rowmajor, norm_out);
+}
+
+typedef struct aim_rsp_ias_bwd_ctx {
+    const aim_rsp_ias_slot_job *jb;
+    const aim_rsp_ias_path_pt  *path;
+    int32_t                     n_pts;
+    double                      s_end;
+    double                     *ao_buf;
+} aim_rsp_ias_bwd_ctx;
+
+static void aim_rsp_ias_eval_hermite(
+    const aim_rsp_ias_bwd_ctx *bc, double s, double r_out[3])
+{
+    if (s <= bc->path[0].s) {
+        memcpy(r_out, bc->path[0].pos, 3u * sizeof(double));
+        return;
+    }
+    if (s >= bc->s_end || bc->n_pts < 2) {
+        memcpy(r_out, bc->path[bc->n_pts - 1].pos, 3u * sizeof(double));
+        return;
+    }
+    int32_t lo = 0, hi = bc->n_pts - 1;
+    while (lo + 1 < hi) {
+        int32_t mid = lo + (hi - lo) / 2;
+        if (bc->path[mid].s <= s) lo = mid;
+        else hi = mid;
+    }
+    const aim_rsp_ias_path_pt *p0 = &bc->path[lo];
+    const aim_rsp_ias_path_pt *p1 = &bc->path[hi];
+    double ds = p1->s - p0->s;
+    if (!(ds > 1e-14)) {
+        memcpy(r_out, p0->pos, 3u * sizeof(double));
+        return;
+    }
+    double u = (s - p0->s) / ds;
+    double u2 = u * u, om = 1.0 - u, om2 = om * om;
+    double h00 = (1.0 + 2.0 * u) * om2;
+    double h10 = u * om2;
+    double h01 = u2 * (3.0 - 2.0 * u);
+    double h11 = -u2 * om;
+    for (int i = 0; i < 3; ++i) {
+        r_out[i] = h00 * p0->pos[i] + h10 * ds * p0->tang[i]
+                 + h01 * p1->pos[i] + h11 * ds * p1->tang[i];
+    }
+}
+
+static int32_t aim_rsp_ias_bwd_rhs(void *user, const double *y, double *dy_out, double *aux_out)
+{
+    (void)aux_out;
+    const aim_rsp_ias_bwd_ctx *bc = (const aim_rsp_ias_bwd_ctx *)user;
+    double s = bc->s_end - y[6];
+    if (s < 0.0) s = 0.0;
+    if (s > bc->s_end) s = bc->s_end;
+    double r[3];
+    aim_rsp_ias_eval_hermite(bc, s, r);
+    double rho0 = 0.0, g_ln[3], H_ln[9], g1_ln[3][3];
+    if (!aim_rsp_eval_log_jet2_g1(bc->jb, r, 1, bc->ao_buf, &rho0, g_ln, H_ln, g1_ln)) return AIM_ERR_CONVERGE;
+    double gn = sqrt(g_ln[0] * g_ln[0] + g_ln[1] * g_ln[1] + g_ln[2] * g_ln[2]);
+    dy_out[6] = 1.0;
+    if (!(gn > 1e-6)) {
+        for (int k = 0; k < 6; ++k) dy_out[k] = 0.0;
+        return AIM_OK;
+    }
+    double nrm = sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]);
+    if (!(nrm > 1e-14)) return AIM_ERR_CONVERGE;
+    double u[3] = {y[0] / nrm, y[1] / nrm, y[2] / nrm};
+    double Hu[3] = {
+        H_ln[0] * u[0] + H_ln[1] * u[1] + H_ln[2] * u[2],
+        H_ln[3] * u[0] + H_ln[4] * u[1] + H_ln[5] * u[2],
+        H_ln[6] * u[0] + H_ln[7] * u[1] + H_ln[8] * u[2]
+    };
+    double kappa = u[0] * Hu[0] + u[1] * Hu[1] + u[2] * Hu[2];
+    double inv_gn = 1.0 / gn;
+    for (int a = 0; a < 3; ++a) dy_out[a] = (Hu[a] - kappa * u[a]) * inv_gn;
+    for (int b = 0; b < 3; ++b) {
+        double g1_proj = u[0] * g1_ln[b][0] + u[1] * g1_ln[b][1] + u[2] * g1_ln[b][2];
+        dy_out[3 + b] = (-kappa * y[3 + b] - g1_proj) * inv_gn;
+    }
+    return AIM_OK;
+}
+
+static int aim_rsp_ias_bcp_and_transport(
+    const aim_rsp_ias_slot_job *jb, const aim_rsp_ias_pair_task *t, const double x0[3], int sgn,
+    aim_rsp_ias_path_pt *path, double *ao_buf, double *nz_abs_out, double q0_out[3])
+{
+    double rho0 = 0.0, g_ln[3], H_ln[9];
+    if (!aim_rsp_eval_log_jet2_g1(jb, x0, 0, ao_buf, &rho0, g_ln, H_ln, NULL)) return 0;
+    double cur[3] = {x0[0], x0[1], x0[2]};
+    double gn_init = sqrt(g_ln[0] * g_ln[0] + g_ln[1] * g_ln[1] + g_ln[2] * g_ln[2]);
+    double s_cur = 0.0;
+    int32_t k_cnt = 0;
+    path[k_cnt].pos[0] = cur[0]; path[k_cnt].pos[1] = cur[1]; path[k_cnt].pos[2] = cur[2];
+    if (gn_init > 1e-14) {
+        path[k_cnt].tang[0] = g_ln[0] / gn_init;
+        path[k_cnt].tang[1] = g_ln[1] / gn_init;
+        path[k_cnt].tang[2] = g_ln[2] / gn_init;
+    } else {
+        path[k_cnt].tang[0] = path[k_cnt].tang[1] = path[k_cnt].tang[2] = 0.0;
+    }
+    path[k_cnt].s = 0.0;
+    ++k_cnt;
+
+    double g_min = gn_init;
+    int32_t k_min = 0;
+    double ra[3] = {t->mid[0] - 0.5 * t->dAB * t->ez[0], t->mid[1] - 0.5 * t->dAB * t->ez[1], t->mid[2] - 0.5 * t->dAB * t->ez[2]};
+    double rb[3] = {t->mid[0] + 0.5 * t->dAB * t->ez[0], t->mid[1] + 0.5 * t->dAB * t->ez[1], t->mid[2] + 0.5 * t->dAB * t->ez[2]};
+    const double s_limit = fmax(12.0, 4.0 * t->dAB);
+    const double att_guard = 0.08 * t->dAB;
+
+    if (gn_init > 1e-6) {
+        aim_rsp_ias_fwd_ctx fc = {jb, ao_buf};
+        double dy[3] = {path[0].tang[0], path[0].tang[1], path[0].tang[2]};
+        double h = fmin(0.08, 0.08 * t->dAB);
+        int32_t rej = 0, rleft = 0;
+        for (int32_t step = 0; step < AIM_RSP_IAS_MAX_PATH - 2 && s_cur < s_limit; ++step) {
+            double acc = 0.0;
+            if (aim_oden_advance_step(3, aim_rsp_ias_fwd_rhs, aim_rsp_ias_fwd_jac, &fc,
+                                      1e-9, 1e-9, 1e-6, 0.25, 3, 2.0, 3,
+                                      cur, dy, &h, &rej, &rleft, NULL, &acc, NULL) != AIM_OK ||
+                !(acc > 0.0)) {
+                break;
+            }
+            s_cur += acc;
+            if (!aim_rsp_eval_log_jet2_g1(jb, cur, 0, ao_buf, &rho0, g_ln, H_ln, NULL)) break;
+            double gn = sqrt(g_ln[0] * g_ln[0] + g_ln[1] * g_ln[1] + g_ln[2] * g_ln[2]);
+            double dyn = sqrt(dy[0] * dy[0] + dy[1] * dy[1] + dy[2] * dy[2]);
+            if (dyn > 1e-14) { dy[0] /= dyn; dy[1] /= dyn; dy[2] /= dyn; }
+            path[k_cnt].pos[0] = cur[0]; path[k_cnt].pos[1] = cur[1]; path[k_cnt].pos[2] = cur[2];
+            path[k_cnt].tang[0] = dy[0]; path[k_cnt].tang[1] = dy[1]; path[k_cnt].tang[2] = dy[2];
+            path[k_cnt].s = s_cur;
+            ++k_cnt;
+
+            if (gn < g_min) { g_min = gn; k_min = k_cnt - 1; }
+            if (gn < 1e-6) break;
+            if (step >= 3 && gn > 1.25 * g_min && g_min < 0.75 * gn_init) break;
+            double da = sqrt((cur[0] - ra[0]) * (cur[0] - ra[0]) + (cur[1] - ra[1]) * (cur[1] - ra[1]) + (cur[2] - ra[2]) * (cur[2] - ra[2]));
+            double db = sqrt((cur[0] - rb[0]) * (cur[0] - rb[0]) + (cur[1] - rb[1]) * (cur[1] - rb[1]) + (cur[2] - rb[2]) * (cur[2] - rb[2]));
+            if (da < att_guard || db < att_guard) break;
+        }
+    }
+
+    int32_t k_end = k_min;
+    double rc_pt[3] = {path[k_end].pos[0], path[k_end].pos[1], path[k_end].pos[2]};
+    double g1_rc[3][3], evals[3], evecs[9];
+    int bcp_ok = 0;
+    for (int it = 0; it < 28; ++it) {
+        if (!aim_rsp_eval_log_jet2_g1(jb, rc_pt, 0, ao_buf, &rho0, g_ln, H_ln, NULL)) break;
+        double gn = sqrt(g_ln[0] * g_ln[0] + g_ln[1] * g_ln[1] + g_ln[2] * g_ln[2]);
+        if (gn < 1e-11) { bcp_ok = 1; break; }
+        double step3[3];
+        if (!aim_newton_step3(H_ln, g_ln, step3)) break;
+        double sn = sqrt(step3[0] * step3[0] + step3[1] * step3[1] + step3[2] * step3[2]);
+        double cap = 0.25 * fmin(1.0, t->dAB);
+        if (sn > cap) {
+            double sc = cap / sn;
+            step3[0] *= sc; step3[1] *= sc; step3[2] *= sc;
+        }
+        double alpha = 1.0, next_pt[3];
+        int accepted = 0;
+        for (int ls = 0; ls < 8; ++ls) {
+            next_pt[0] = rc_pt[0] + alpha * step3[0];
+            next_pt[1] = rc_pt[1] + alpha * step3[1];
+            next_pt[2] = rc_pt[2] + alpha * step3[2];
+            double g_try[3], H_try[9], r_try = 0.0;
+            if (aim_rsp_eval_log_jet2_g1(jb, next_pt, 0, ao_buf, &r_try, g_try, H_try, NULL)) {
+                double gtn = sqrt(g_try[0] * g_try[0] + g_try[1] * g_try[1] + g_try[2] * g_try[2]);
+                if (gtn < gn) {
+                    memcpy(rc_pt, next_pt, 3u * sizeof(double));
+                    accepted = 1;
+                    break;
+                }
+            }
+            alpha *= 0.5;
+        }
+        if (!accepted) break;
+    }
+    if (!bcp_ok) {
+        if (aim_rsp_eval_log_jet2_g1(jb, rc_pt, 0, ao_buf, &rho0, g_ln, H_ln, NULL)) {
+            double gn = sqrt(g_ln[0] * g_ln[0] + g_ln[1] * g_ln[1] + g_ln[2] * g_ln[2]);
+            if (gn < 1e-8) bcp_ok = 1;
+        }
+    }
+    if (!bcp_ok) return 0;
+
+    if (!aim_rsp_eval_log_jet2_g1(jb, rc_pt, 1, ao_buf, &rho0, g_ln, H_ln, g1_rc)) return 0;
+    aim_jacobi_sym(3, H_ln, evals, evecs);
+    int n_pos = 0, pos_col = -1;
+    for (int col = 0; col < 3; ++col) {
+        if (evals[col] > 1e-10) { ++n_pos; pos_col = col; }
+    }
+    if (n_pos != 1 || pos_col < 0) return 0;
+
+    const double lam_pos = evals[pos_col];
+    double y[7] = {
+        evecs[0 * 3 + pos_col], evecs[1 * 3 + pos_col], evecs[2 * 3 + pos_col],
+        0.0, 0.0, 0.0, 0.0
+    };
+    double un = sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]);
+    if (!(un > 1e-14)) return 0;
+    y[0] /= un; y[1] /= un; y[2] /= un;
+    for (int b = 0; b < 3; ++b) {
+        y[3 + b] = -(y[0] * g1_rc[b][0] + y[1] * g1_rc[b][1] + y[2] * g1_rc[b][2]) / lam_pos;
+    }
+
+    int32_t n_bwd = k_end + 1;
+    double drc = sqrt((rc_pt[0] - path[k_end].pos[0]) * (rc_pt[0] - path[k_end].pos[0])
+                    + (rc_pt[1] - path[k_end].pos[1]) * (rc_pt[1] - path[k_end].pos[1])
+                    + (rc_pt[2] - path[k_end].pos[2]) * (rc_pt[2] - path[k_end].pos[2]));
+    if (drc > 1e-5 && drc <= 0.25 * t->dAB && n_bwd < AIM_RSP_IAS_MAX_PATH) {
+        path[n_bwd].pos[0] = rc_pt[0]; path[n_bwd].pos[1] = rc_pt[1]; path[n_bwd].pos[2] = rc_pt[2];
+        path[n_bwd].tang[0] = (rc_pt[0] - path[k_end].pos[0]) / drc;
+        path[n_bwd].tang[1] = (rc_pt[1] - path[k_end].pos[1]) / drc;
+        path[n_bwd].tang[2] = (rc_pt[2] - path[k_end].pos[2]) / drc;
+        path[n_bwd].s = path[k_end].s + drc;
+        ++n_bwd;
+    }
+    const double s_end = path[n_bwd - 1].s;
+
+    if (s_end > 1e-6) {
+        aim_rsp_ias_bwd_ctx bc = {jb, path, n_bwd, s_end, ao_buf};
+        double dy[7];
+        if (aim_rsp_ias_bwd_rhs(&bc, y, dy, NULL) != AIM_OK) return 0;
+        double h = fmin(0.05, s_end);
+        int32_t rej = 0, rleft = 0;
+        for (int32_t seg = n_bwd - 2; seg >= 0; --seg) {
+            double sigma_target = s_end - path[seg].s;
+            for (int32_t step = 0; step < 512 && y[6] < sigma_target - 1e-12 * fmax(1.0, s_end); ++step) {
+                double rem = sigma_target - y[6];
+                double h_min = fmin(1e-8, 0.25 * rem);
+                double h_try = fmin(h, rem), acc = 0.0;
+                const double prev_h = h;
+                if (aim_oden_advance_step(7, aim_rsp_ias_bwd_rhs, NULL, &bc,
+                                          1e-7, 1e-6, h_min, rem, 3, 2.0, 3,
+                                          y, dy, &h_try, &rej, &rleft, NULL, &acc, NULL) != AIM_OK) {
+                    return 0;
+                }
+                double nn = sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]);
+                if (!(nn > 1e-14)) return 0;
+                y[0] /= nn; y[1] /= nn; y[2] /= nn;
+                if (aim_rsp_ias_bwd_rhs(&bc, y, dy, NULL) != AIM_OK) return 0;
+                h = (prev_h > rem && fabs(acc - rem) <= 1e-13 * fmax(1.0, rem)) ? prev_h : h_try;
+            }
+        }
+    }
+
+    double ndez = y[0] * t->ez[0] + y[1] * t->ez[1] + y[2] * t->ez[2];
+    if ((double)sgn * ndez < 0.0) {
+        for (int k = 0; k < 6; ++k) y[k] = -y[k];
+        ndez = -ndez;
+    }
+    *nz_abs_out = fmax(fabs(ndez), 1e-6);
+    q0_out[0] = y[3]; q0_out[1] = y[4]; q0_out[2] = y[5];
+    return aim_all_finite(q0_out, 3) && isfinite(*nz_abs_out);
+}
 
 typedef struct aim_rsp_ias_probe_ctx {
     const aim_basin_field       *bf0;
@@ -2422,7 +2769,13 @@ static void aim_rsp_ias_slot_worker(aim_int begin, aim_int end, int32_t tid, voi
     (void)tid;
     aim_rsp_ias_slot_job *jb = (aim_rsp_ias_slot_job *)arg;
     double *scr = malloc((size_t)jb->bf0->n_scratch * sizeof(double));
-    if (!scr) { *jb->err_flag = 1; return; }
+    double *ao_buf = malloc(10u * (size_t)jb->nao * sizeof(double));
+    aim_rsp_ias_path_pt *path = malloc((size_t)AIM_RSP_IAS_MAX_PATH * sizeof(*path));
+    if (!scr || !ao_buf || !path) {
+        free(scr); free(ao_buf); free(path);
+        *jb->err_flag = 1;
+        return;
+    }
     const int32_t n_pts_per_pair = jb->n_pts_per_pair;
 
     for (aim_int idx = begin; idx < end; ++idx) {
@@ -2468,33 +2821,20 @@ static void aim_rsp_ias_slot_worker(aim_int begin, aim_int end, int32_t tid, voi
         double rho0 = jb->bf0->density(jb->bf0->user, x0, scr);
         if (!(rho0 > 1e-24)) continue;
 
-        double slope2 = 0.0;
-        if (ir + 1 < jb->n_r && rho0 > 1e-12) {
-            double u2 = jb->rad_u[ir + 1];
-            double r2 = jb->r_max * (0.25 * u2 + 0.75 * u2 * u2);
-            double orig2[3] = {
-                t->mid[0] + r2 * (ca * t->ex[0] + sa * t->ey[0]),
-                t->mid[1] + r2 * (ca * t->ex[1] + sa * t->ey[1]),
-                t->mid[2] + r2 * (ca * t->ex[2] + sa * t->ey[2])
-            };
-            double z2 = z0;
-            if (aim_rsp_ias_local_bisect(jb->bf0, orig2, t->ez, t->A, t->B, sgn, z0, 0.25, &z2, scr)) {
-                double dzr = (z2 - z0) / fmax(r2 - r_perp, 1e-8);
-                slope2 = dzr * dzr;
-            }
-        }
-        sl->G = (rho0 / t->dAB) * sqrt(1.0 + slope2) * w_disk;
-
-        for (int b = 0; b < 3; ++b) {
-            double zp = z0, zm = z0;
-            if (aim_rsp_ias_local_bisect(&jb->bfp[b], orig, t->ez, t->A, t->B, sgn, z0, 0.02, &zp, scr) &&
-                aim_rsp_ias_local_bisect(&jb->bfm[b], orig, t->ez, t->A, t->B, sgn, z0, 0.02, &zm, scr)) {
-                double dphi_b = (double)sgn * ((zp - zm) / (2.0 * jb->eta)) * w_disk * rho0;
+        double nz_abs = 1.0, q0[3] = {0.0, 0.0, 0.0};
+        if (aim_rsp_ias_bcp_and_transport(jb, t, x0, sgn, path, ao_buf, &nz_abs, q0)) {
+            sl->G = (rho0 / (t->dAB * nz_abs)) * w_disk;
+            for (int b = 0; b < 3; ++b) {
+                double dphi_b = (q0[b] / nz_abs) * w_disk * rho0;
                 sl->dPhi[b] = dphi_b;
                 for (int i = 0; i < 3; ++i) sl->x0_rho_dPhi[3 * i + b] = x0[i] * dphi_b;
             }
+        } else {
+            sl->G = (rho0 / t->dAB) * w_disk;
         }
     }
+    free(path);
+    free(ao_buf);
     free(scr);
 }
 
@@ -2688,49 +3028,7 @@ int32_t aim_eval_electric_response(
         if (cap_rc < 0) rc = cap_rc;
     }
 
-    /* 3. Build perturbed wavefunctions (+eta, -eta) for moving-IAS surface tracing */
-    const double eta = 1e-4;
-    size_t occ_sz = (size_t)no * (size_t)nao;
-    double *pert_C = calloc(6u * occ_sz, sizeof(double));
-    double *pert_occ = malloc((size_t)no * sizeof(double));
-    aim_wfn pert_wp[3], pert_wm[3];
-    aim_rsp_log_ctx lcp[3], lcm[3];
-    aim_basin_field bfp[3], bfm[3];
-    if (!pert_C || !pert_occ) rc = AIM_ERR_NOMEM;
-    if (rc == AIM_OK) {
-        for (int32_t i = 0; i < no; ++i) pert_occ[i] = occ_val;
-        for (int b = 0; b < 3; ++b) {
-            double *cp = pert_C + (size_t)(2 * b + 0) * occ_sz;
-            double *cm = pert_C + (size_t)(2 * b + 1) * occ_sz;
-            const double *c1 = C1_occ + (size_t)b * occ_sz;
-            for (int32_t i = 0; i < no; ++i) {
-                double n2 = 0.0;
-                for (int32_t mu = 0; mu < nao; ++mu) {
-                    double v = eta * c1[(size_t)i * (size_t)nao + (size_t)mu];
-                    double ci = C_mo[(size_t)i * (size_t)nao + (size_t)mu];
-                    cp[(size_t)i * (size_t)nao + (size_t)mu] = ci + v;
-                    cm[(size_t)i * (size_t)nao + (size_t)mu] = ci - v;
-                    n2 += v * v;
-                }
-                /* First-order perturbed MOs stay orthogonal to O(eta); normalize cleanly in S metric is O(eta^2) */
-                (void)n2;
-            }
-            pert_wp[b] = *resp_wfn;
-            pert_wp[b].n_no = no;
-            pert_wp[b].no_occ = pert_occ;
-            pert_wp[b].no_C = cp;
-            pert_wm[b] = *resp_wfn;
-            pert_wm[b].n_no = no;
-            pert_wm[b].no_occ = pert_occ;
-            pert_wm[b].no_C = cm;
-            lcp[b] = (aim_rsp_log_ctx){&pert_wp[b], group, lead, n_group};
-            lcm[b] = (aim_rsp_log_ctx){&pert_wm[b], group, lead, n_group};
-            bfp[b] = bf0;
-            bfp[b].user = &lcp[b];
-            bfm[b] = bf0;
-            bfm[b].user = &lcm[b];
-        }
-    }
+    /* 3. Analytic first-order IAS normal-velocity transport along unperturbed separatrix */
 
     /* 4. Multi-center 3D Becke grid cubature for bulk integrals */
     aim_int tot_pts = 0;
@@ -2924,8 +3222,8 @@ int32_t aim_eval_electric_response(
                     } else {
                         int32_t err_flag = 0;
                         aim_rsp_ias_slot_job sj = {
-                            n_pairs, nr_ias, n_pts_pair, eta, r_max_ias, u_ias, wu_ias, ring_np, ring_off,
-                            &bf0, bfp, bfm, tasks, slots, &err_flag
+                            n_pairs, nr_ias, n_pts_pair, r_max_ias, u_ias, wu_ias, ring_np, ring_off,
+                            &bf0, resp_wfn, nao, no, occ_val, C_mo, C1_occ, tasks, slots, &err_flag
                         };
                         aim_parallel_for(ctx, n_slots, aim_rsp_ias_slot_worker, &sj);
                         if (err_flag) rc = AIM_ERR_NOMEM;
@@ -3120,7 +3418,6 @@ int32_t aim_eval_electric_response(
     free(dip_bf); free(G_mat);
     free(rad_r); free(rad_w); free(ang_d3); free(ang_w);
     free(pts_xyz); free(pts_w); free(pts_rho0); free(pts_rho1); free(pts_owner);
-    free(pert_C); free(pert_occ);
     free(group); free(lead);
     free(attr_xyz); free(basin_centers); free(attr_cap); free(attr_weight);
     free(basin_atom); free(basin_Z);
