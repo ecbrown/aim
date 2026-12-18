@@ -347,6 +347,10 @@ static void aim_wfx_write_em_and_meta(aim_wfx_output *out, const aim_wfn *wfn)
     if (wfn->c_light > 0.0 && wfn->c_light != AIM_C_AU) {
         aim_wfx_output_printf(out, "<Speed of Light au>\n %.17g\n</Speed of Light au>\n", wfn->c_light);
     }
+    if (wfn->scf_conv > 0.0) {
+        aim_wfx_output_printf(out, "<AIM SCF Density Convergence>\n %.17g\n</AIM SCF Density Convergence>\n",
+                              wfn->scf_conv);
+    }
     int any_eb = 0;
     for (int k = 0; k < 3; ++k) {
         if (wfn->ext_efield[k] != 0.0 || wfn->ext_bfield[k] != 0.0) any_eb = 1;
@@ -1064,7 +1068,7 @@ static int32_t qcave_triple(int m, int ta, const double *A, const double *B, int
 
 /* RHF / ROHF (Roothaan effective Fock operator) with direct J and K and DIIS. ints may be NULL for one electron.
  * C_out[nao * nao]: orbitals in columns, occupied first. e_out: electronic energy. Returns 1 only if the orbital
- * gradient fell below 1e-7 and the energy change below 1e-10. */
+ * gradient fell below AIM_NATIVE_SCF_GRADIENT_TOL (1e-7) and the energy change below 1e-10. */
 static int aim_geometry_scf(
     aim_ctx *ctx,
     const aim_ints *ints,
@@ -1176,7 +1180,7 @@ static int aim_geometry_scf(
                 if (ca != cb) g_max = fmax(g_max, fabs(v));
             }
         }
-        if (iter > 0 && g_max < 1e-7 && fabs(e - e_prev) < 1e-10) {
+        if (iter > 0 && g_max < AIM_NATIVE_SCF_GRADIENT_TOL && fabs(e - e_prev) < 1e-10) {
             *e_out = e;
             for (int32_t mu = 0; mu < nao; ++mu) {
                 rc = aim_dcopy(m, C + (size_t)mu * (size_t)m, C_out + (size_t)mu * n);
@@ -1432,6 +1436,8 @@ aim_wfn *aim_wfn_scf_shells_field(
         memcpy(spec.efield, electric_field_xyz, sizeof(spec.efield));
         aim_wfn_set_em_field(res, &spec);
     }
+    /* a wavefunction that came out of the SCF loop declares how far it was converged; one electron is exact */
+    if (res && nelec >= 2) res->scf_conv = AIM_NATIVE_SCF_GRADIENT_TOL;
     if (res && scf_energy_out) *scf_energy_out = e_scf;
 
     aim_wfn_destroy(seed);

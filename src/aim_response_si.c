@@ -138,8 +138,7 @@ static double aim_rsp_avg_density(
     return 0.5 * (j0[0] + j1[0]);
 }
 
-static int32_t *aim_rsp_build_site_perm(
-    const aim_sym_group *grp, int32_t n_sites, const double *site_xyz, double geom_tol)
+static int32_t *aim_rsp_build_site_perm(const aim_sym_group *grp, int32_t n_sites, const double *site_xyz)
 {
     if (!grp || grp->n_ops <= 0 || n_sites <= 0 || !site_xyz) return NULL;
     int32_t *perm = (int32_t *)malloc((size_t)grp->n_ops * (size_t)n_sites * sizeof(int32_t));
@@ -148,7 +147,8 @@ static int32_t *aim_rsp_build_site_perm(
         free(perm); free(used);
         return NULL;
     }
-    const double tol = fmax(geom_tol * 20.0, 1e-5);
+    /* the sites are matched at the tolerance of the run's symmetry state (aim_sym_tolerances) */
+    const double tol = (grp->site_tol > 0.0) ? grp->site_tol : ((grp->geom_tol > 0.0) ? 10.0 * grp->geom_tol : 1e-5);
     const double tol2 = tol * tol;
     for (int32_t g = 0; g < grp->n_ops; ++g) {
         memset(used, 0, (size_t)n_sites * sizeof(int32_t));
@@ -313,17 +313,14 @@ static int32_t aim_rsp_build_grid(
         return status;
     }
 
-    const int32_t c1_sym = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
-    const double geom_tol = ctx ? aim_ctx_param_f64_or(ctx, "sym.geom_tol", 1e-7) : 1e-7;
     aim_sym_group sym_grp;
     aim_sym_orbits sym_orb;
     memset(&sym_grp, 0, sizeof(sym_grp));
     memset(&sym_orb, 0, sizeof(sym_orb));
     int have_sym = 0;
-    if ((!w1 || w1 == w0) && !c1_sym && nat > 1 &&
-        aim_sym_detect_wfn(ctx, w0, &sym_grp) == AIM_OK && sym_grp.n_ops > 1 &&
-        aim_sym_build_orbits(&sym_grp, nat, w0->atom_xyz, geom_tol, &sym_orb) == AIM_OK &&
+    if ((!w1 || w1 == w0) && nat > 1 &&
+        aim_sym_get_wfn(ctx, w0, &sym_grp) == AIM_OK && sym_grp.n_ops > 1 &&
+        aim_sym_build_orbits(&sym_grp, nat, w0->atom_xyz, 0.0, &sym_orb) == AIM_OK &&
         sym_orb.n_orbits < nat) {
         have_sym = 1;
     }
@@ -3035,20 +3032,17 @@ int32_t aim_eval_electric_response(
     double *rad_r = NULL, *rad_w = NULL, *ang_d3 = NULL, *ang_w = NULL;
     double *pts_xyz = NULL, *pts_w = NULL, *pts_rho0 = NULL, *pts_rho1 = NULL;
     int32_t *pts_owner = NULL;
-    const int32_t c1_sym = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
-    const double geom_tol = ctx ? aim_ctx_param_f64_or(ctx, "sym.geom_tol", 1e-7) : 1e-7;
     aim_sym_group sym_grp;
     aim_sym_orbits sym_orb;
     memset(&sym_grp, 0, sizeof(sym_grp));
     memset(&sym_orb, 0, sizeof(sym_orb));
     int32_t *basin_perm = NULL;
     int have_sym = 0;
-    if (rc == AIM_OK && !c1_sym && nb > 1 &&
-        aim_sym_detect_wfn(ctx, resp_wfn, &sym_grp) == AIM_OK && sym_grp.n_ops > 1 &&
-        aim_sym_build_orbits(&sym_grp, nb, attr_xyz, geom_tol, &sym_orb) == AIM_OK &&
+    if (rc == AIM_OK && nb > 1 &&
+        aim_sym_get_wfn(ctx, resp_wfn, &sym_grp) == AIM_OK && sym_grp.n_ops > 1 &&
+        aim_sym_build_orbits(&sym_grp, nb, attr_xyz, 0.0, &sym_orb) == AIM_OK &&
         sym_orb.n_orbits < nb) {
-        basin_perm = aim_rsp_build_site_perm(&sym_grp, nb, attr_xyz, geom_tol);
+        basin_perm = aim_rsp_build_site_perm(&sym_grp, nb, attr_xyz);
         if (basin_perm) have_sym = 1;
     }
 
@@ -3320,7 +3314,7 @@ int32_t aim_eval_electric_response(
                     }
                     mean_rhs /= (double)nb;
                     for (int32_t a = 0; a < nb; ++a) dq_rhs[a] -= mean_rhs;
-                    memset(phi_sol, 0, (size_t)nb * sizeof(double));
+                    memset(phi_sol, 0, (size_t)(nb > 0 ? nb : 0) * sizeof(double));
                     for (int32_t k = 0; k < nb; ++k) {
                         if (!(L_eval[k] > 1e-13 * lmax)) continue;
                         double proj = 0.0;

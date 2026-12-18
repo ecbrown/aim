@@ -136,6 +136,9 @@ AIM_INTERNAL char *aim_h5_h5_read_str_arr(hid_t loc, const char *name, size_t *n
 AIM_INTERNAL const char *aim_h5_envelope_name(int32_t env);
 AIM_INTERNAL int32_t aim_h5_parse_envelope_name(const char *s);
 AIM_INTERNAL int aim_h5_write_wfn_fields(hid_t gf, const aim_wfn *wfn);
+/* /aim/symmetry of a run: the state (NULL when the mode is off), the mode, and the certificates evaluated for the run */
+AIM_INTERNAL int32_t aim_h5_write_symmetry(
+    const char *h5_path, const aim_sym_state *st, int32_t mode, int64_t certificate_evaluations);
 
 AIM_INTERNAL int32_t aim_h5_init_project_root_nolock(hid_t fid, const char *title_opt);
 AIM_INTERNAL int32_t aim_h5_is_root_single_mol_nolock(hid_t fid);

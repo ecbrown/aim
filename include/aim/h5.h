@@ -246,6 +246,41 @@ typedef struct aim_native_energy_terms {
 } aim_native_energy_terms;
 AIM_API int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_terms *out);
 
+/* The symmetry the run used and what it measured (/aim/symmetry): the group of the nuclear frame and the declared
+ * fields, the subgroup that the state certifies, the tolerances and where the state tolerance came from, and the
+ * residual of every operation. mode: 0 auto, 1 report (certified, every stage computed in C1), 2 off (no certificate).
+ * certificate_kind: 0 none, 1 geometry, 2 sampling (a stencil of probe points and a site sentinel; not a proof),
+ * 3 orbital (the representation matrices of the occupied space). state_tol_source: 0 default, 1 ten times the SCF
+ * convergence that the state declares, 2 set by --sym-state-tol. residual_*: the worst residual of the rejected
+ * operations (relative density and gradient), ratio the largest residual over the tolerance it was held to.
+ * certificate_evaluations is the number of state certificates the run made. AIM_ERR_UNSUPPORTED when the file has no
+ * /aim/symmetry (a run before it was written). */
+typedef struct aim_h5_symmetry_report {
+    int32_t mode;
+    int32_t n_found, n_used, n_rejected, n_near_miss;
+    int32_t certificate_kind, sentinel, residuals_measured, state_tol_source;
+    int32_t n_antiunitary, hamiltonian_pv, closure_repaired;
+    int64_t certificate_evaluations;
+    double  geom_tol, field_tol, state_tol, site_tol, declared_scf_convergence;
+    double  worst_rejected_ratio, worst_rejected_rho, worst_rejected_grad, worst_certified_ratio;
+    char    label_found[16];
+    char    label_used[16];
+    char    summary[768];
+    char    not_evaluated[256];
+} aim_h5_symmetry_report;
+AIM_API int32_t aim_h5_read_symmetry(const char *h5_path, aim_h5_symmetry_report *out);
+
+/* One operation of the nuclear frame with its verdict (/aim/symmetry/operations). worst_observable: 0 frame/fields,
+ * 1 rho, 2 grad rho, 3 Hessian, 4 G, 5 K, 6 current, 7 spin, 8 rho1, 9 pair density, 10 site sentinel. Pass out == NULL to
+ * query the count. */
+typedef struct aim_h5_symmetry_op {
+    char    name[24];
+    double  det;
+    int32_t kept, near_miss, lower_bound, worst_observable;
+    double  residual_rho, residual_grad, residual_ratio;
+} aim_h5_symmetry_op;
+AIM_API int32_t aim_h5_read_symmetry_ops(const char *h5_path, int32_t max_ops, aim_h5_symmetry_op *out, int32_t *n_out);
+
 AIM_API int32_t aim_h5_write_bie(
     const char *h5_path,
     const aim_h5_bie_data *bie);

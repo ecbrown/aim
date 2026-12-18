@@ -290,7 +290,7 @@ AIM_INTERNAL int aim_wfx_is_complete(const char *buf)
         "AIM Basis Shell Record Count", "AIM Basis Shell Records", "AIM Basis Shell Primitive Offsets",
         "AIM Basis Shell Primitive Exponents", "AIM Basis Shell Contraction Coefficients",
         "AIM RDM State Catalog", "AIM State Identity Record", "AIM RDM Block Link", "AIM WFX State Ordinal",
-        "AIM Density Kind", "AIM State ID", "AIM Producer", "AIM Method", "AIM Has Native Root",
+        "AIM SCF Density Convergence", "AIM Density Kind", "AIM State ID", "AIM Producer", "AIM Method", "AIM Has Native Root",
         "AIM Native Root", "AIM Native Root Index Base", "AIM Native Root Resolved",
         "AIM Has State Multiplicity", "AIM State Multiplicity", "AIM Has State Spin Projection",
         "AIM State Spin Projection", "AIM Has State Energy", "AIM State Symmetry", "AIM State Spin Sector",
@@ -2997,6 +2997,20 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         {
             aim_em_target em = aim_wfx_bind_wfn_em(wfn);
             fail = aim_wfx_parse_em_extensions(buf, buf_len, &em);
+        }
+        /* Optional <AIM SCF Density Convergence>: the bound the producer declares on the residual of its converged
+         * density matrix (a.u.); the symmetry certificate is held to ten times it (aim_sym_tolerances) */
+        if (fail == AIM_OK) {
+            const char *s_scf = aim_find_xml_tag(buf, "<AIM SCF Density Convergence>");
+            if (s_scf) {
+                double v = 0.0;
+                if (!aim_read_reals(&s_scf, 1, &v) || !aim_expect(&s_scf, "</AIM SCF Density Convergence>") ||
+                    !isfinite(v) || v < 0.0) {
+                    fail = AIM_ERR_PARSE;
+                } else {
+                    wfn->scf_conv = v;
+                }
+            }
         }
         if (fail == AIM_OK && has_frames && !strstr(buf, "<Time Step Index>")) {
             wfn->em_time_step_index = local_meta.time_step_index;

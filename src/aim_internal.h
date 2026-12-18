@@ -97,6 +97,10 @@ struct aim_ctx {
     void             *progress_user;
     int32_t           progress_phase_idx;
     int32_t           progress_phase_cnt;
+    struct aim_sym_state *sym_state;     /* the symmetry state of the run in progress (aim_sym_state.c), owned; or NULL */
+    int32_t           sym_mode_override; /* 1 + AIM_SYM_MODE_* of the run in progress, or 0 for none */
+    struct aim_sym_counters *sym_count;  /* certificate evaluations made through this context, owned (a pointer so that
+                                          * the detectors, which take a const context, can count) */
 };
 
 #ifdef AIM_HAVE_HDF5
@@ -186,6 +190,10 @@ typedef struct aim_gasscf_state {
     double *gamma_spin_act;  /* [n_act * n_act] active spin 1-RDM */
 } aim_gasscf_state;
 
+/* The native RHF/ROHF stops when the largest orbital-gradient element is below this and the energy changes by less than
+ * 1e-10; the wavefunction it returns declares it as its SCF convergence (aim_wfn.scf_conv). */
+#define AIM_NATIVE_SCF_GRADIENT_TOL 1e-7
+
 struct aim_wfn {
     int32_t  wfx_state;
     int32_t  wfx_density_kind;
@@ -235,6 +243,10 @@ struct aim_wfn {
     int32_t  xc_tier;
     double   xc_trunc_residual;
     double   horizon_lambda_c;
+    double   scf_conv;         /* the SCF convergence the producer declares for the density, a.u.: the bound on the largest
+                                * residual of the one-particle density matrix at exit (a host that converges on the orbital
+                                * gradient gives its gradient threshold; the native RHF declares AIM_NATIVE_SCF_GRADIENT_TOL).
+                                * 0: none declared. The symmetry certificate tolerance is derived from it (aim_sym_state.c). */
     int32_t  pair_unavailable; /* 1: the data do not determine the pair density (AIM_XC_UNAVAILABLE) */
     uint8_t *no_spin;          /* nullable [n_no]: AIM_SPIN_ANY, _ALPHA or _BETA */
     int32_t  no_exchange;      /* 1: the occupations do not describe a determinant here, whatever they are */
@@ -655,6 +667,8 @@ typedef struct aim_sym_group {
     double      linear_dir[3];  /* unit molecular axis when is_linear == 1 */
     double      geom_tol;
     double      state_tol;
+    double      site_tol;       /* bohr: a derived site (attractor, bond point, ...) matches an image within this; 0: 10 x geom_tol */
+    double      op_tol;         /* two operation matrices closer than this (max element) are one operation: 1e-5, or 4 geom_tol over the extent; 0: 1e-5 */
     char        schoenflies[16];
     aim_sym_op *ops;
     int32_t    *atom_perm_buf;
@@ -704,6 +718,23 @@ typedef struct aim_sym_site_wedge {
     int32_t  use_oh_lebedev;   /* 1 if all G_A ops in frame are signed permutations */
 } aim_sym_site_wedge;
 
+/* The density the sampling certificate tests, per observable (aim_sym_op_report.worst_obs). */
+enum { AIM_SYM_OBS_FRAME = 0, AIM_SYM_OBS_RHO, AIM_SYM_OBS_GRAD, AIM_SYM_OBS_HESS, AIM_SYM_OBS_G, AIM_SYM_OBS_K,
+       AIM_SYM_OBS_CURRENT, AIM_SYM_OBS_SPIN, AIM_SYM_OBS_RHO1, AIM_SYM_OBS_PAIR, AIM_SYM_OBS_SENTINEL, AIM_SYM_N_OBS };
+
+/* What the certificate of one operation measured on the state. */
+typedef struct aim_sym_op_report {
+    int32_t found_index;   /* index in the group of the nuclear frame and the declared fields (state->found) */
+    int32_t kept;          /* the operation is in the certified group */
+    int32_t near_miss;     /* rejected, with a residual within 1e3 x its tolerance */
+    int32_t lower_bound;   /* the evaluation stopped at a gross failure: the residuals are lower bounds */
+    int32_t worst_obs;     /* AIM_SYM_OBS_* that has the largest residual over its tolerance */
+    double  res_rho;       /* worst |rho(g x) - rho(x)| / (1 + |rho(x)|) over the probes */
+    double  res_grad;      /* worst |grad rho(g x) - R grad rho(x)| / (1 + |grad rho(x)|) */
+    double  ratio;         /* worst residual over the tolerance it is held to: the operation is certified iff <= 1 */
+    char    name[24];      /* "E", "C3", "S4", "i", "sigma" ... */
+} aim_sym_op_report;
+
 AIM_INTERNAL int32_t aim_sym_detect_atoms(
     const double *atomic_Z_opt,
     const double *masses_opt,
@@ -718,6 +749,18 @@ AIM_INTERNAL int32_t aim_sym_detect_wfn(
     const aim_ctx *ctx,
     const aim_wfn *wfn,
     aim_sym_group *out);
+/* The sampling certificate of a wavefunction with the residual of every operation of the nuclear frame. found_out
+ * receives the operations of the frame (fields included) before the state test; reports (nullable, one entry per
+ * found operation, at most AIM_SYM_MAX_OPS) says which of them the state certifies and by how much. density_tol is
+ * the tolerance of the density tests (the state tolerance of the run); field_tol, that of the declared fields.
+ * The certified subgroup is aim_sym_group_subset of the kept entries. */
+AIM_INTERNAL int32_t aim_sym_certify_wfn(
+    const aim_wfn *wfn,
+    double geom_tol,
+    double field_tol,
+    double density_tol,
+    aim_sym_group *found_out,
+    aim_sym_op_report *reports);
 AIM_INTERNAL int32_t aim_sym_detect_source(
     const aim_ctx *ctx,
     const aim_density_source *src,
@@ -727,6 +770,15 @@ AIM_INTERNAL int32_t aim_sym_detect_4c(
     const aim_wfx_4c_density *density,
     aim_sym_group *out);
 AIM_INTERNAL void    aim_sym_group_free(aim_sym_group *grp);
+AIM_INTERNAL void    aim_sym_assign_label(aim_sym_group *grp);
+AIM_INTERNAL int32_t aim_sym_group_copy(const aim_sym_group *src, aim_sym_group *dst);
+/* the subgroup of the operations flagged in keep[n_ops] (operation 0 always); the flagged set must be closed */
+AIM_INTERNAL int32_t aim_sym_group_subset(const aim_sym_group *grp, const uint8_t *keep, aim_sym_group *out);
+/* clear flags of keep[n_ops] until the flagged operations are a group; the member of a violating pair with the larger
+ * badness goes (badness NULL: the later one). Returns the number removed. */
+AIM_INTERNAL int32_t aim_sym_keep_closure(const aim_sym_group *grp, uint8_t *keep, const double *badness);
+AIM_INTERNAL int32_t aim_sym_group_trivial(
+    int32_t n_atoms, const double *atom_xyz, double geom_tol, double state_tol, double site_tol, aim_sym_group *out);
 AIM_INTERNAL int32_t aim_sym_build_orbits(
     const aim_sym_group *grp,
     int32_t n_sites,
@@ -775,6 +827,91 @@ AIM_INTERNAL int32_t aim_sym_crystal_space_group(
     const double *atom_frac,
     double geom_tol,
     aim_sym_group *out);
+/* ---- The shared symmetry state of a run (src/aim_sym_state.c) ----
+ * One certificate per run: the driver (aim_h5_run_project_*) builds the state once after the load, installs it on the
+ * context, and every stage asks aim_sym_get_* for its group, which is a copy of the certified group while the installed
+ * state describes the same object and tolerances, and a fresh certificate otherwise (library calls outside a run). The
+ * mode (auto, report, off) is looked up per call: report and off hand every stage the trivial group. */
+enum { AIM_SYM_MODE_AUTO = 0, AIM_SYM_MODE_REPORT = 1, AIM_SYM_MODE_OFF = 2 };
+/* what proves the group on the state: the sampling stencil with its site sentinel today; AIM_SYM_CERT_ORBITAL is the hook
+ * for the representation matrices U_mn = <phi_m | g phi_n> on the occupied space (unitary within the tolerance) */
+enum { AIM_SYM_CERT_NONE = 0, AIM_SYM_CERT_GEOMETRY = 1, AIM_SYM_CERT_SAMPLING = 2, AIM_SYM_CERT_ORBITAL = 3 };
+enum { AIM_SYM_TOL_DEFAULT = 0, AIM_SYM_TOL_DECLARED = 1, AIM_SYM_TOL_USER = 2 };
+enum { AIM_SYM_KIND_WFN = 1, AIM_SYM_KIND_SOURCE = 2, AIM_SYM_KIND_4C = 3 };
+
+typedef struct aim_sym_counters {
+    int64_t n_certificates; /* full state certificates evaluated (wavefunction, source, four-component) */
+} aim_sym_counters;
+
+/* The tolerances of one run, derived once from sym.geom_tol, sym.state_tol, sym.site_tol and what the state declares. */
+typedef struct aim_sym_tols {
+    double  geom_tol;          /* bohr: an atom maps to an atom within this */
+    double  field_tol;         /* declared fields, nuclear velocities and the like: the sym.state_tol parameter */
+    double  state_tol;         /* density tests: field_tol, or 10 x the declared SCF convergence when that is larger */
+    double  site_tol;          /* bohr: a derived site (attractor, bond point, ...) matches an image within this */
+    double  declared_conv;     /* the SCF convergence the state declares (0: none) */
+    int32_t state_tol_source;  /* AIM_SYM_TOL_* */
+    int32_t site_tol_user;     /* 1: sym.site_tol was set */
+} aim_sym_tols;
+
+/* a stage that used a subgroup of the certified group because its sites did not close under all of it */
+typedef struct aim_sym_site_note {
+    char    stage[24];
+    int32_t n_before, n_after;
+    double  worst_dev;  /* bohr: the largest miss of an image from a site, among the operations dropped */
+    double  site_tol;
+} aim_sym_site_note;
+
+typedef struct aim_sym_state {
+    int32_t        kind;               /* AIM_SYM_KIND_* */
+    const void    *object;             /* the wavefunction or density described (compared, dereferenced only when live) */
+    uint64_t       fingerprint;        /* geometry and a few density values: tells a new object at an old address */
+    int32_t        n_atoms;
+    aim_sym_tols   tols;
+    int32_t        certificate_kind;   /* AIM_SYM_CERT_* */
+    int32_t        sentinel;           /* the site-local sentinel is part of the certificate */
+    int32_t        residuals;          /* per-operation residuals were measured (0: pass/fail only) */
+    aim_sym_group  found;              /* the nuclear frame, the fields and the declared Hamiltonian, before the state test */
+    aim_sym_group  used;               /* the certified subgroup */
+    int32_t        n_found, n_used, n_rejected, n_near_miss;
+    aim_sym_op_report *ops;            /* [n_found] */
+    double         worst_rejected_ratio, worst_rejected_rho, worst_rejected_grad, worst_kept_ratio;
+    int32_t        worst_rejected_obs; /* AIM_SYM_OBS_* of the worst rejected residual */
+    int32_t        n_antiunitary;      /* operations that reverse B: symmetries only with time reversal, not evaluated */
+    int32_t        hamiltonian_pv;     /* the declared Hamiltonian names a parity-violating term: improper operations removed */
+    int32_t        closure_repaired;   /* the certified set was not closed under multiplication and was reduced */
+    int32_t        n_site_notes;       /* stages that dropped operations at the site tolerance (aim_sym_state_note_site_closure) */
+    aim_sym_site_note site_notes[4];
+    int64_t        certificates;       /* state certificates evaluated to build this state */
+    char           not_evaluated[256]; /* what the metadata cannot show, in words */
+    char           summary[768];       /* the one-line report */
+} aim_sym_state;
+
+AIM_INTERNAL int32_t aim_sym_mode(const aim_ctx *ctx);
+AIM_INTERNAL int32_t aim_sym_tolerances(const aim_ctx *ctx, double declared_conv, aim_sym_tols *out);
+AIM_INTERNAL int32_t aim_sym_state_build_wfn(const aim_ctx *ctx, const aim_wfn *wfn, aim_sym_state **out);
+AIM_INTERNAL void    aim_sym_state_free(aim_sym_state *st);
+AIM_INTERNAL void    aim_sym_state_clear(aim_ctx *ctx);
+#ifdef AIM_HAVE_HDF5 /* the run drivers, their report and the tests that count are built with the HDF5 code */
+AIM_INTERNAL void    aim_sym_run_mode_set(aim_ctx *ctx, int32_t mode_or_minus1);
+AIM_INTERNAL int32_t aim_sym_state_build_4c(const aim_ctx *ctx, const aim_wfx_4c_density *density, aim_sym_state **out);
+AIM_INTERNAL void    aim_sym_state_install(aim_ctx *ctx, aim_sym_state *st); /* takes ownership, frees the previous one */
+AIM_INTERNAL int64_t aim_sym_certificate_count(const aim_ctx *ctx);
+AIM_INTERNAL const char *aim_sym_mode_name(int32_t mode);
+#endif
+AIM_INTERNAL const aim_sym_state *aim_sym_state_installed(const aim_ctx *ctx);
+/* the operations of grp that take the given sites onto the sites within grp->site_tol, closed to a group, replace grp;
+ * what was left out is recorded in the run's state under the stage's name */
+AIM_INTERNAL int32_t aim_sym_group_filter_sites(
+    const aim_ctx *ctx, aim_sym_group *grp, int32_t n_sites, const double *xyz, const char *stage);
+/* a stage that works with sites reports the subgroup it had to use (n_after < n_before) */
+AIM_INTERNAL void aim_sym_state_note_site_closure(
+    const aim_ctx *ctx, const char *stage, int32_t n_before, int32_t n_after, double worst_dev, double site_tol);
+AIM_INTERNAL int32_t aim_sym_get_wfn(const aim_ctx *ctx, const aim_wfn *wfn, aim_sym_group *out);
+AIM_INTERNAL int32_t aim_sym_get_source(const aim_ctx *ctx, const aim_density_source *src, aim_sym_group *out);
+AIM_INTERNAL int32_t aim_sym_get_4c(const aim_ctx *ctx, const aim_wfx_4c_density *density, aim_sym_group *out);
+AIM_INTERNAL void    aim_sym_count_certificate(const aim_ctx *ctx);
+
 AIM_INTERNAL void    aim_density_contract_mo_batch(
     int32_t n_mo, int32_t n_ao, int32_t n_comp,
     const double *coeff, const double *ao, double *mo_jet);

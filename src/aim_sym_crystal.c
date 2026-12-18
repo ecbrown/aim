@@ -773,8 +773,7 @@ static int32_t aim_integrate_basins_sym_impl(
     if (has_explicit_tol && (!(tol_N > 0.0) || !isfinite(tol_N) || !(tol_E > 0.0) || !isfinite(tol_E) || max_rays < 0)) {
         return AIM_ERR_ARG;
     }
-    const int32_t c1_param = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+    const int32_t c1_param = (aim_sym_mode(ctx) != AIM_SYM_MODE_AUTO);
     const int use_sym = (sym_mode == AIM_SYM_MAXIMAL && !c1_param);
     int32_t nat = wfn->n_atoms;
     int32_t n_computed = 0, status = AIM_OK;
@@ -2773,8 +2772,7 @@ int32_t aim_crystal_integrate_cell_flat(
     memset(&cgrp, 0, sizeof(cgrp));
     memset(&corb, 0, sizeof(corb));
     int have_cgrp = 0, have_corb = 0;
-    const int32_t c1_cryst = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+    const int32_t c1_cryst = (aim_sym_mode(ctx) != AIM_SYM_MODE_AUTO);
     if (sym_mode == AIM_SYM_MAXIMAL && !c1_cryst && cubic && cr->n_basis_atoms >= 1) {
         double At[9], At_inv[9];
         for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) At[3 * r + c] = cr->lat_vec[3 * c + r];

@@ -2455,8 +2455,6 @@ static int32_t aim_h5_trace_source_paths_and_write(
     const int32_t path_max_steps = aim_ctx_param_is_set_key(ctx, "cp.path_max_steps")
         ? (int32_t)aim_ctx_param_i64_or(ctx, "cp.path_max_steps", 2000) : 2000;
 
-    const int32_t c1_sym = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
     aim_sym_group sym_grp;
     aim_sym_orbits bcp_orb, at_orb;
     memset(&sym_grp, 0, sizeof(sym_grp));
@@ -2465,7 +2463,7 @@ static int32_t aim_h5_trace_source_paths_and_write(
     int have_bcp_orb = 0, have_at_orb = 0;
     int32_t *bcp_cp_ids = NULL;
     int32_t n_bcp = 0;
-    if (!c1_sym && aim_sym_detect_source(ctx, src, &sym_grp) == AIM_OK && sym_grp.n_ops > 1) {
+    if (aim_sym_get_source(ctx, src, &sym_grp) == AIM_OK && sym_grp.n_ops > 1) {
         if (atom_xyz && n_atoms > 1 &&
             aim_sym_build_orbits(&sym_grp, n_atoms, atom_xyz, 0.0, &at_orb) == AIM_OK &&
             at_orb.n_orbits < n_atoms) {
@@ -2483,7 +2481,7 @@ static int32_t aim_h5_trace_source_paths_and_write(
                     }
                 }
                 if (n_bcp > 1 &&
-                    aim_sym_build_orbits(&sym_grp, n_bcp, bcp_xyz, 1e-4, &bcp_orb) == AIM_OK &&
+                    aim_sym_build_orbits(&sym_grp, n_bcp, bcp_xyz, 0.0, &bcp_orb) == AIM_OK &&
                     bcp_orb.n_orbits < n_bcp) {
                     have_bcp_orb = 1;
                 }
@@ -4487,17 +4485,14 @@ static int32_t aim_h5_run_1c_topological_bk(
             memset(&grp1, 0, sizeof(grp1));
             memset(&orb1, 0, sizeof(orb1));
             int have_orb1 = 0;
-            const int32_t c1_bie = (force_c1_symmetry != 0) ||
-                ((use_ctx && aim_ctx_param_is_set_key(use_ctx, "basin.c1_symmetry"))
-                     ? (aim_ctx_param_i64_or(use_ctx, "basin.c1_symmetry", 0) != 0)
-                     : 0);
+            const int32_t c1_bie = (force_c1_symmetry != 0) || (aim_sym_mode(use_ctx) != AIM_SYM_MODE_AUTO);
             if (!c1_bie && nb > 1 && rc_bas == AIM_OK) {
                 double *b_ctr = (double *)calloc((size_t)nb * 3u, sizeof(double));
-                if (b_ctr && aim_sym_detect_wfn(use_ctx, wfn, &grp1) == AIM_OK && grp1.n_ops > 1) {
+                if (b_ctr && aim_sym_get_wfn(use_ctx, wfn, &grp1) == AIM_OK && grp1.n_ops > 1) {
                     for (int32_t kb = 0; kb < nb; ++kb) {
                         memcpy(b_ctr + 3u * (size_t)kb, fb[kb].attractor_xyz, 3u * sizeof(double));
                     }
-                    if (aim_sym_build_orbits(&grp1, nb, b_ctr, 5e-5, &orb1) == AIM_OK && orb1.n_orbits < nb) {
+                    if (aim_sym_build_orbits(&grp1, nb, b_ctr, 0.0, &orb1) == AIM_OK && orb1.n_orbits < nb) {
                         int valid_o = 1;
                         const double n_tol = fmax(1e-3, 4.0 * eff_population_tolerance);
                         for (int32_t kb = 0; kb < nb && valid_o; ++kb) {
@@ -5364,6 +5359,14 @@ static int32_t aim_h5_run_project_4c(
         return AIM_ERR_PARSE;
     }
 
+    /* one symmetry certificate for the run: installed on the context, every stage takes its group from it */
+    const int32_t sym_mode_run = aim_sym_mode(use_ctx);
+    const int64_t sym_cert0 = aim_sym_certificate_count(use_ctx);
+    if (sym_mode_run != AIM_SYM_MODE_OFF) {
+        aim_sym_state *sym4 = NULL;
+        if (aim_sym_state_build_4c(use_ctx, d4, &sym4) == AIM_OK) aim_sym_state_install(use_ctx, sym4);
+    }
+
     int32_t nat = src.n_centers;
     int32_t full_nat = (d4->n_atoms > 0) ? d4->n_atoms : nat;
     if (nat > (INT32_MAX - 256) / 64 || full_nat > INT32_MAX / 3 ||
@@ -5566,6 +5569,10 @@ static int32_t aim_h5_run_project_4c(
 
     if (rc != AIM_OK || opt->graph_only) {
         int32_t graph_status = (rc_cp != AIM_OK) ? rc_cp : ias_status;
+        if (rc == AIM_OK) {
+            rc = aim_h5_write_symmetry(h5_path, aim_sym_state_installed(use_ctx), sym_mode_run,
+                                       aim_sym_certificate_count(use_ctx) - sym_cert0);
+        }
         if (rc == AIM_OK) {
             rc = aim_h5_write_project_status(use_ctx, h5_path,
                 graph_status == AIM_OK ? "graph_completed" : "graph_completed_with_warning",
@@ -5838,6 +5845,10 @@ static int32_t aim_h5_run_project_4c(
 
     aim_now_ts(&t1);
     double wall_s = aim_h5_elapsed_sec(t0_total, &t1);
+    if (rc == AIM_OK) {
+        rc = aim_h5_write_symmetry(h5_path, aim_sym_state_installed(use_ctx), sym_mode_run,
+                                   aim_sym_certificate_count(use_ctx) - sym_cert0);
+    }
     if (rc == AIM_OK) rc = aim_h5_write_debug_telemetry(
         h5_path, &cp_rep, &mad_rep, 1, aim_ctx_num_threads(use_ctx),
         aim_h5_elapsed_sec(&tc0, &tc1), aim_h5_elapsed_sec(&ta0, &ta1),
@@ -6096,15 +6107,13 @@ static int32_t aim_h5_write_ias_rays(
         if (rc != AIM_OK) goto cleanup;
         if (n_read != nbonds) { rc = AIM_ERR_PARSE; goto cleanup; }
     }
-    const int32_t c1_ias = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
     aim_sym_group ias_grp;
     aim_sym_pair_orbits ias_porb;
     memset(&ias_grp, 0, sizeof(ias_grp));
     memset(&ias_porb, 0, sizeof(ias_porb));
     int have_ias_porb = 0;
-    if (!c1_ias && nbonds > 1 && src && src->n_centers > 1 &&
-        aim_sym_detect_source(ctx, src, &ias_grp) == AIM_OK && ias_grp.n_ops > 1 &&
+    if (nbonds > 1 && src && src->n_centers > 1 &&
+        aim_sym_get_source(ctx, src, &ias_grp) == AIM_OK && ias_grp.n_ops > 1 &&
         aim_sym_build_pair_orbits(&ias_grp, src->n_centers, &ias_porb) == AIM_OK) {
         have_ias_porb = 1;
     }
@@ -6330,7 +6339,7 @@ int32_t aim_h5_generate_cartesian_ias(aim_ctx *ctx, const char *h5_path)
     return rc;
 }
 
-static int32_t aim_h5_run_project_selected_core(
+static int32_t aim_h5_run_project_selected_core_impl(
     aim_ctx *ctx, const char *h5_path, const aim_h5_project_options *options_opt,
     const char *requested_selector, aim_h5_selector_report *selector_report,
     int32_t *n_cps_out, int32_t *n_atoms_out)
@@ -6381,6 +6390,15 @@ static int32_t aim_h5_run_project_selected_core(
     if (!opt.force_c1_symmetry && aim_ctx_param_is_set_key(use_ctx, "basin.c1_symmetry")) {
         opt.force_c1_symmetry = (aim_ctx_param_i64_or(use_ctx, "basin.c1_symmetry", 0) != 0);
     }
+    /* The mode of the run: the project option force_c1_symmetry is the explicit request for the independent C1
+     * calculation, which is --symmetry off; report computes in C1 as well. Every stage reads the mode from the context. */
+    {
+        const int32_t sym_mode_req = aim_sym_mode(use_ctx);
+        if (opt.force_c1_symmetry && sym_mode_req == AIM_SYM_MODE_AUTO) aim_sym_run_mode_set(use_ctx, AIM_SYM_MODE_OFF);
+        else if (sym_mode_req != AIM_SYM_MODE_AUTO) opt.force_c1_symmetry = 1;
+    }
+    const int32_t sym_mode_run = aim_sym_mode(use_ctx);
+    const int64_t sym_cert0 = aim_sym_certificate_count(use_ctx);
     if (compute_bie == AIM_H5_BIE_AUTO && aim_ctx_param_is_set_key(use_ctx, "basin.bie_mode")) {
         int64_t im = aim_ctx_param_i64_or(use_ctx, "basin.bie_mode", 0);
         compute_bie = (im == 1) ? AIM_H5_BIE_ON : ((im == 2) ? AIM_H5_BIE_OFF : AIM_H5_BIE_AUTO);
@@ -6607,6 +6625,11 @@ static int32_t aim_h5_run_project_selected_core(
         aim_wfn_destroy(wfn);
         return AIM_ERR_PARSE;
     }
+    /* one symmetry certificate for the run: installed on the context, every stage takes its group from it */
+    if (sym_mode_run != AIM_SYM_MODE_OFF) {
+        aim_sym_state *sym_built = NULL;
+        if (aim_sym_state_build_wfn(use_ctx, eval_wfn, &sym_built) == AIM_OK) aim_sym_state_install(use_ctx, sym_built);
+    }
 
     if (nat > (INT32_MAX - 256) / 64) {
         if (own_ctx) aim_ctx_destroy(own_ctx);
@@ -6795,6 +6818,10 @@ static int32_t aim_h5_run_project_selected_core(
 
     if (rc != AIM_OK || opt.graph_only) {
         int32_t graph_status = (rc_cp != AIM_OK) ? rc_cp : ias_status;
+        if (rc == AIM_OK) {
+            rc = aim_h5_write_symmetry(h5_path, aim_sym_state_installed(use_ctx), sym_mode_run,
+                                       aim_sym_certificate_count(use_ctx) - sym_cert0);
+        }
         if (rc == AIM_OK && wfn && !gdf_only && populate_integrals > 0) {
             rc = aim_h5_populate_md_integrals(use_ctx, wfn, h5_path, (populate_integrals > 1) ? 1 : 0, 1,
                 aim_ctx_param_f64_or(use_ctx, "ints.eri_threshold", 1e-13));
@@ -7013,6 +7040,10 @@ static int32_t aim_h5_run_project_selected_core(
     aim_now_ts(&t1);
     double wall_s = aim_h5_elapsed_sec(&t0, &t1);
     if (rc == AIM_OK) {
+        rc = aim_h5_write_symmetry(h5_path, aim_sym_state_installed(use_ctx), sym_mode_run,
+                                   aim_sym_certificate_count(use_ctx) - sym_cert0);
+    }
+    if (rc == AIM_OK) {
         rc = aim_h5_write_debug_telemetry(
             h5_path, &cp_rep, &mad_rep, 0, aim_ctx_num_threads(use_ctx),
             aim_h5_elapsed_sec(&tc0, &tc1), aim_h5_elapsed_sec(&ta0, &ta1),
@@ -7040,6 +7071,23 @@ static int32_t aim_h5_run_project_selected_core(
     }
     if (rc_bas != AIM_OK) return rc_bas;
     return rc_cp != AIM_OK ? rc_cp : ias_status;
+}
+
+/* The run owns the symmetry state of the context while it lasts: it is built after the load, installed for the stages,
+ * and removed with the run's mode override when the run ends, so that a later call on the same context starts clean. */
+static int32_t aim_h5_run_project_selected_core(
+    aim_ctx *ctx, const char *h5_path, const aim_h5_project_options *options_opt,
+    const char *requested_selector, aim_h5_selector_report *selector_report,
+    int32_t *n_cps_out, int32_t *n_atoms_out)
+{
+    if (ctx) aim_sym_state_clear(ctx);
+    int32_t rc = aim_h5_run_project_selected_core_impl(
+        ctx, h5_path, options_opt, requested_selector, selector_report, n_cps_out, n_atoms_out);
+    if (ctx) {
+        aim_sym_run_mode_set(ctx, -1);
+        aim_sym_state_clear(ctx);
+    }
+    return rc;
 }
 
 int32_t aim_h5_run_project_selected(

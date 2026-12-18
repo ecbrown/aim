@@ -358,6 +358,11 @@ static int32_t aim_cps_unfold_sym_orbits(
     if (!grp || grp->n_ops <= 1 || !list || start_idx >= list->n) return AIM_OK;
     double merge_d = (merge_dist > 0.0) ? merge_dist : AIM_CPS_MERGE_DIST;
     double merge_d2 = merge_d * merge_d;
+    /* The image of a point is a point of the same kind within the site tolerance of the state: a density that is
+     * symmetric to 1e-3 puts the image of a maximum 1e-4 bohr from the maximum that the search found there, and that
+     * is one maximum. A point of another kind that close is another point. */
+    const double site_d = (grp->site_tol > merge_d) ? grp->site_tol : merge_d;
+    const double site_d2 = site_d * site_d;
     int32_t orig_end = list->n;
     for (int32_t j = start_idx; j < orig_end; ++j) {
         double snapped[3];
@@ -380,7 +385,12 @@ static int32_t aim_cps_unfold_sym_orbits(
                 double dx = img[0] - list->cp[q].xyz[0];
                 double dy = img[1] - list->cp[q].xyz[1];
                 double dz = img[2] - list->cp[q].xyz[2];
-                if (dx * dx + dy * dy + dz * dz < merge_d2) { dup = 1; break; }
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < merge_d2 ||
+                    (d2 < site_d2 && list->cp[q].rank == base_cp.rank && list->cp[q].signature == base_cp.signature)) {
+                    dup = 1;
+                    break;
+                }
             }
             if (dup) continue;
             if (list->n == list->cap) {
@@ -1178,11 +1188,11 @@ int32_t aim_cps_search_ext(
         jb.hi[i] = rep.box_hi[i] = hi + margin;
     }
 
-    const int32_t c1_sym = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
     aim_sym_group sym_grp;
     memset(&sym_grp, 0, sizeof(sym_grp));
-    if (!c1_sym) (void)aim_sym_detect_source(ctx, src, &sym_grp);
+    (void)aim_sym_get_source(ctx, src, &sym_grp); /* the trivial group in report and off mode */
+    /* the images of the points found are points of the search: only operations that take the nuclei onto the nuclei */
+    (void)aim_sym_group_filter_sites(ctx, &sym_grp, (int32_t)src->n_centers, src->center_xyz, "critical-point search");
 
     double *scratch = aim_cps_scratch(src);
     if (!scratch) { aim_sym_group_free(&sym_grp); return AIM_ERR_NOMEM; }

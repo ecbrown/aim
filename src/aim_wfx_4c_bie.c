@@ -1280,9 +1280,9 @@ static int32_t aim_4c_mol_ref_2e_becke_xc(
     aim_sym_orbits sym_orb;
     memset(&sym_grp, 0, sizeof(sym_grp));
     memset(&sym_orb, 0, sizeof(sym_orb));
-    int has_sym = (aim_sym_detect_4c(ctx, d, &sym_grp) == AIM_OK &&
+    int has_sym = (aim_sym_get_4c(ctx, d, &sym_grp) == AIM_OK &&
                    sym_grp.n_ops > 1 &&
-                   aim_sym_build_orbits(&sym_grp, na, d->atom_xyz, 5e-5, &sym_orb) == AIM_OK &&
+                   aim_sym_build_orbits(&sym_grp, na, d->atom_xyz, 0.0, &sym_orb) == AIM_OK &&
                    sym_orb.n_orbits > 0);
     const int32_t n_orb = has_sym ? sym_orb.n_orbits : na;
     aim_sym_site_wedge *wedges = has_sym ? (aim_sym_site_wedge *)calloc((size_t)n_orb, sizeof(*wedges)) : NULL;
@@ -2443,8 +2443,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
     memset(&eng_ll, 0, sizeof(eng_ll));
     memset(&eng_ss, 0, sizeof(eng_ss));
     int have_ll = 0, have_ss = 0;
-    const int32_t c1_param = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+    const int32_t c1_param = (aim_sym_mode(ctx) != AIM_SYM_MODE_AUTO);
     int32_t sym_mode = c1_param ? AIM_SYM_C1 : (options ? options->sym_mode : AIM_SYM_MAXIMAL);
     if (sym_mode != AIM_SYM_C1 && sym_mode != AIM_SYM_MAXIMAL) return AIM_ERR_ARG;
 
@@ -3119,9 +3118,9 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
     int have_orb4 = 0;
     if (sym_mode == AIM_SYM_MAXIMAL && n_basins > 1) {
         double *b_ctr = (double *)calloc((size_t)n_basins * 3u, sizeof(double));
-        if (b_ctr && aim_sym_detect_4c(use_ctx, density, &grp4) == AIM_OK && grp4.n_ops > 1) {
+        if (b_ctr && aim_sym_get_4c(use_ctx, density, &grp4) == AIM_OK && grp4.n_ops > 1) {
             for (int32_t b = 0; b < n_basins; ++b) memcpy(b_ctr + 3 * b, basins[b].attractor_xyz, 3u * sizeof(double));
-            if (aim_sym_build_orbits(&grp4, n_basins, b_ctr, 5e-5, &orb4) == AIM_OK && orb4.n_orbits < n_basins) {
+            if (aim_sym_build_orbits(&grp4, n_basins, b_ctr, 0.0, &orb4) == AIM_OK && orb4.n_orbits < n_basins) {
                 int valid_o = 1;
                 for (int32_t b = 0; b < n_basins && valid_o; ++b) {
                     int32_t rep = orb4.site_rep[b];

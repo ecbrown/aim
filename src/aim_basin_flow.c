@@ -2076,6 +2076,52 @@ static void aim_flow_launch_plan(const aim_cp *cps, int32_t n_cp, int32_t target
     }
 }
 
+/* The images of the attractors under every operation of grp: image[op * n + a] is the attractor that op takes a to
+ * (a nucleus to the attractor of its image nucleus, a non-nuclear attractor to a non-nuclear one), dev[op] the largest
+ * distance of an image from the attractor it was matched with (the nearest label-compatible one, whether or not that is
+ * within tol), valid[op] whether every attractor has a match within tol and the matches are a permutation. */
+static void aim_flow_attractor_images(
+    const aim_sym_group *grp, const aim_wfn *wfn, const aim_density_source *source, const aim_cp *cps,
+    const int32_t *order, const int32_t *nucleus, int32_t n_att, double tol,
+    int32_t *image, double *dev, uint8_t *valid)
+{
+    (void)wfn; (void)source;
+    uint8_t *seen = (uint8_t *)calloc((size_t)n_att, sizeof(*seen));
+    for (int32_t op = 0; op < grp->n_ops; ++op) {
+        valid[op] = 1;
+        dev[op] = 0.0;
+        for (int32_t a = 0; a < n_att; ++a) {
+            double target_xyz[3];
+            aim_sym_apply_point(&grp->ops[op], grp->com, cps[order[a]].xyz, target_xyz);
+            int32_t target_atom = -1;
+            if (nucleus[a] >= 0) {
+                if (!grp->ops[op].atom_perm || nucleus[a] >= grp->n_atoms) { valid[op] = 0; dev[op] = INFINITY; }
+                else target_atom = grp->ops[op].atom_perm[nucleus[a]];
+            }
+            int32_t match = -1;
+            double best_d = INFINITY;
+            for (int32_t b = 0; b < n_att; ++b) {
+                if ((nucleus[b] < 0) != (nucleus[a] < 0)) continue;
+                if (nucleus[a] >= 0 && nucleus[b] != target_atom) continue;
+                const double d = aim_flow_distance(cps[order[b]].xyz, target_xyz);
+                if (d < best_d) { best_d = d; match = b; }
+            }
+            if (match < 0 || best_d > tol) valid[op] = 0;
+            if (best_d > dev[op]) dev[op] = best_d;
+            image[(size_t)op * (size_t)n_att + (size_t)a] = (match >= 0 && best_d <= tol) ? match : -1;
+        }
+        if (valid[op]) {
+            memset(seen, 0, (size_t)n_att * sizeof(*seen));
+            for (int32_t a = 0; a < n_att; ++a) {
+                const int32_t b = image[(size_t)op * (size_t)n_att + (size_t)a];
+                if (b < 0 || b >= n_att || seen[b]) { valid[op] = 0; break; }
+                seen[b] = 1;
+            }
+        }
+    }
+    free(seen);
+}
+
 static int32_t aim_flow_general_orbits(
     const aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -2111,16 +2157,67 @@ static int32_t aim_flow_general_orbits(
     *enabled_out = 0;
     if (!use_symmetry) return AIM_OK;
 
-    int32_t drc = source ? aim_sym_detect_source(ctx, source, grp_out)
-                         : (wfn ? aim_sym_detect_wfn(ctx, wfn, grp_out) : AIM_ERR_ARG);
+    int32_t drc = source ? aim_sym_get_source(ctx, source, grp_out)
+                         : (wfn ? aim_sym_get_wfn(ctx, wfn, grp_out) : AIM_ERR_ARG);
     if (drc != AIM_OK) return drc;
     if (grp_out->n_ops <= 1) return AIM_OK;
 
+    /* An operation is used only if it takes the attractors onto the attractors (a nucleus onto the attractor of its
+     * image nucleus), each within the site tolerance of the run. One that does not is dropped and the rest, closed to
+     * a group, are used: a symmetry that holds for the density and the nuclei but not for one non-nuclear attractor
+     * costs that operation, not the whole group, and the state records what was dropped. */
+    const double site_tol = grp_out->site_tol > 0.0 ? grp_out->site_tol
+                                                   : (grp_out->geom_tol > 0.0 ? 10.0 * grp_out->geom_tol : 1e-5);
+    int32_t n_ops_found = grp_out->n_ops;
+    int32_t *image = (int32_t *)malloc((size_t)n_ops_found * (size_t)n_attractors * sizeof(*image));
+    double *dev = (double *)malloc((size_t)n_ops_found * sizeof(*dev));
+    uint8_t *valid = (uint8_t *)malloc((size_t)n_ops_found * sizeof(*valid));
+    if (!image || !dev || !valid) { free(image); free(dev); free(valid); return AIM_ERR_NOMEM; }
+    aim_flow_attractor_images(grp_out, wfn, source, cps, order, nucleus, n_attractors, site_tol, image, dev, valid);
+    int32_t n_valid = 0;
+    for (int32_t op = 0; op < n_ops_found; ++op) n_valid += valid[op] ? 1 : 0;
+    if (n_valid < n_ops_found) {
+        double worst_dev = 0.0;
+        for (int32_t op = 0; op < n_ops_found; ++op) if (!valid[op] && dev[op] > worst_dev) worst_dev = dev[op];
+        uint8_t keep[AIM_SYM_MAX_OPS];
+        memset(keep, 0, sizeof(keep));
+        for (int32_t op = 0; op < n_ops_found; ++op) keep[op] = valid[op];
+        keep[0] = 1;
+        (void)aim_sym_keep_closure(grp_out, keep, dev);
+        aim_sym_group sub;
+        if (aim_sym_group_subset(grp_out, keep, &sub) != AIM_OK) {
+            free(image); free(dev); free(valid);
+            aim_sym_group_free(grp_out);
+            return AIM_ERR_NOMEM;
+        }
+        const int32_t n_kept = sub.n_ops;
+        aim_sym_state_note_site_closure(ctx, "flow attractors", n_ops_found, n_kept, worst_dev, site_tol);
+        aim_sym_group_free(grp_out);
+        *grp_out = sub;
+        grp_out->site_tol = site_tol;
+        free(image); free(dev); free(valid);
+        if (grp_out->n_ops <= 1) {
+            aim_sym_group_free(grp_out);
+            return AIM_OK;
+        }
+        n_ops_found = grp_out->n_ops;
+        image = (int32_t *)malloc((size_t)n_ops_found * (size_t)n_attractors * sizeof(*image));
+        dev = (double *)malloc((size_t)n_ops_found * sizeof(*dev));
+        valid = (uint8_t *)malloc((size_t)n_ops_found * sizeof(*valid));
+        if (!image || !dev || !valid) { free(image); free(dev); free(valid); aim_sym_group_free(grp_out); return AIM_ERR_NOMEM; }
+        aim_flow_attractor_images(grp_out, wfn, source, cps, order, nucleus, n_attractors, site_tol, image, dev, valid);
+        for (int32_t op = 0; op < n_ops_found; ++op) {
+            if (!valid[op]) { /* the kept operations were each valid: this cannot happen, and the identity alone is safe */
+                free(image); free(dev); free(valid);
+                aim_sym_group_free(grp_out);
+                return AIM_OK;
+            }
+        }
+    }
+    free(dev);
+    free(valid);
+
     const int32_t n_operations = grp_out->n_ops;
-    const size_t map_size = (size_t)n_operations * (size_t)n_attractors;
-    int32_t *image = (int32_t *)malloc(map_size * sizeof(*image));
-    uint8_t *seen = (uint8_t *)calloc((size_t)n_attractors, sizeof(*seen));
-    if (!image || !seen) { free(image); free(seen); return AIM_ERR_NOMEM; }
 
     /* Detect up to 3 Cartesian-axis-aligned mirror planes for intra-basin octant sector reduction */
     int32_t axis_plane_op[3] = {-1, -1, -1};
@@ -2136,78 +2233,46 @@ static int32_t aim_flow_general_orbits(
         }
     }
 
-    int valid = 1;
-    for (int32_t op = 0; op < n_operations && valid; ++op) {
-        for (int32_t a = 0; a < n_attractors && valid; ++a) {
-            double target_xyz[3];
-            aim_sym_apply_point(&grp_out->ops[op], grp_out->com, cps[order[a]].xyz, target_xyz);
-            int32_t target_atom = -1;
-            if (nucleus[a] >= 0) {
-                if (!grp_out->ops[op].atom_perm || nucleus[a] >= grp_out->n_atoms) { valid = 0; break; }
-                target_atom = grp_out->ops[op].atom_perm[nucleus[a]];
+    int valid_all = 1;
+    int32_t n_unique = 0;
+    for (int32_t a = 0; a < n_attractors; ++a) {
+        for (int32_t p = 0; p < n_axis_planes; ++p) {
+            const int32_t axis = plane_axes[p];
+            const int32_t p_op = axis_plane_op[axis];
+            const double *cp_xyz = cps[order[a]].xyz;
+            const double *orig_xyz = nucleus[a] >= 0
+                ? (source ? &source->center_xyz[3 * (size_t)nucleus[a]] : &wfn->atom_xyz[3 * (size_t)nucleus[a]])
+                : cps[order[a]].xyz;
+            if (image[(size_t)p_op * (size_t)n_attractors + (size_t)a] == a &&
+                fabs(cp_xyz[axis] - grp_out->com[axis]) <= site_tol &&
+                fabs(orig_xyz[axis] - grp_out->com[axis]) <= site_tol) {
+                fixed_planes[a] |= (uint8_t)(1u << p);
             }
-            int32_t match = -1;
-            double best_d = 5e-5;
-            for (int32_t b = 0; b < n_attractors; ++b) {
-                if ((nucleus[b] < 0) != (nucleus[a] < 0)) continue;
-                if (nucleus[a] >= 0 && nucleus[b] != target_atom) continue;
-                double d = aim_flow_distance(cps[order[b]].xyz, target_xyz);
-                if (d < best_d) { best_d = d; match = b; }
-            }
-            if (match < 0) valid = 0;
-            image[(size_t)op * (size_t)n_attractors + (size_t)a] = match;
         }
-        if (!valid) break;
-        memset(seen, 0, (size_t)n_attractors * sizeof(*seen));
-        for (int32_t a = 0; a < n_attractors; ++a) {
+        int32_t best = n_attractors;
+        for (int32_t op = 0; op < n_operations; ++op) {
             const int32_t b = image[(size_t)op * (size_t)n_attractors + (size_t)a];
-            if (b < 0 || b >= n_attractors || seen[b]) { valid = 0; break; }
-            seen[b] = 1;
+            if (b < best) best = b;
         }
+        if (best >= n_attractors) { valid_all = 0; break; }
+        representative[a] = best;
+        operation_index[a] = -1;
+        for (int32_t op = 0; op < n_operations; ++op) {
+            if (image[(size_t)op * (size_t)n_attractors + (size_t)best] == a) {
+                operation_index[a] = op;
+                break;
+            }
+        }
+        if (operation_index[a] < 0) { valid_all = 0; break; }
+        if (best == a) ++n_unique;
     }
-
-    if (valid) {
-        int32_t n_unique = 0;
-        for (int32_t a = 0; a < n_attractors; ++a) {
-            for (int32_t p = 0; p < n_axis_planes; ++p) {
-                const int32_t axis = plane_axes[p];
-                const int32_t p_op = axis_plane_op[axis];
-                const double *cp_xyz = cps[order[a]].xyz;
-                const double *orig_xyz = nucleus[a] >= 0
-                    ? (source ? &source->center_xyz[3 * (size_t)nucleus[a]] : &wfn->atom_xyz[3 * (size_t)nucleus[a]])
-                    : cps[order[a]].xyz;
-                if (image[(size_t)p_op * (size_t)n_attractors + (size_t)a] == a &&
-                    fabs(cp_xyz[axis] - grp_out->com[axis]) <= 1e-6 &&
-                    fabs(orig_xyz[axis] - grp_out->com[axis]) <= 1e-6) {
-                    fixed_planes[a] |= (uint8_t)(1u << p);
-                }
-            }
-            int32_t best = n_attractors;
-            for (int32_t op = 0; op < n_operations; ++op) {
-                const int32_t b = image[(size_t)op * (size_t)n_attractors + (size_t)a];
-                if (b < best) best = b;
-            }
-            if (best >= n_attractors) { valid = 0; break; }
-            representative[a] = best;
-            operation_index[a] = -1;
-            for (int32_t op = 0; op < n_operations; ++op) {
-                if (image[(size_t)op * (size_t)n_attractors + (size_t)best] == a) {
-                    operation_index[a] = op;
-                    break;
-                }
-            }
-            if (operation_index[a] < 0) { valid = 0; break; }
-            if (best == a) ++n_unique;
-        }
-        if (valid) {
-            *n_planes_out = n_axis_planes;
-            *n_unique_out = n_unique;
-            *enabled_out = 1;
-        }
+    if (valid_all) {
+        *n_planes_out = n_axis_planes;
+        *n_unique_out = n_unique;
+        *enabled_out = 1;
     }
     free(image);
-    free(seen);
-    if (!valid) {
+    if (!valid_all) {
         for (int32_t p = 0; p < 3; ++p) plane_axes[p] = -1;
         for (int32_t a = 0; a < n_attractors; ++a) {
             representative[a] = a;
@@ -2968,6 +3033,7 @@ typedef struct aim_flow_becke_sym_plan {
     const double *com;
     const aim_sym_op *ops;
     int32_t n_ops;
+    aim_sym_group grp;      /* the operations that the sites and the partition parameters are closed under */
     aim_sym_orbits mc_orb;
     int32_t *att_perm;
     int32_t *rep_off;
@@ -2978,13 +3044,43 @@ static void aim_flow_becke_sym_plan_free(aim_flow_becke_sym_plan *plan)
 {
     if (!plan) return;
     aim_sym_orbits_free(&plan->mc_orb);
+    aim_sym_group_free(&plan->grp);
     free(plan->att_perm);
     free(plan->rep_off);
     free(plan->rep_coset_ops);
     memset(plan, 0, sizeof(*plan));
 }
 
+/* perm[i] = the site of xyz[0..n) that op takes site i to, within tol; 0 if some site has no image or two share one.
+ * dev: the largest distance of an image from the nearest site. */
+static int aim_flow_becke_site_perm(
+    const aim_sym_group *grp, int32_t op, int32_t n, const double *xyz, double tol, int32_t *perm, uint8_t *used,
+    double *dev)
+{
+    memset(used, 0, (size_t)n);
+    int ok = 1;
+    for (int32_t c = 0; c < n; ++c) {
+        double img[3];
+        aim_sym_apply_point(&grp->ops[op], grp->com, &xyz[3 * c], img);
+        int32_t best = -1;
+        double best_d = INFINITY;
+        for (int32_t j = 0; j < n; ++j) {
+            const double d = aim_flow_distance(img, &xyz[3 * j]);
+            if (d < best_d) { best_d = d; best = j; }
+        }
+        if (best_d > *dev) *dev = best_d;
+        if (best < 0 || best_d > tol || used[best]) { ok = 0; perm[c] = -1; continue; }
+        used[best] = 1;
+        perm[c] = best;
+    }
+    return ok;
+}
+
+/* The plan folds the cells of the partition by the operations that take the partition's sites (the centres, the
+ * attractors) and its size parameters onto themselves. An operation that does not is left out and the rest, closed to
+ * a group, are used; the state records what was left out. */
 static void aim_flow_becke_sym_plan_init(
+    const aim_ctx *ctx,
     aim_flow_becke_sym_plan *plan,
     const aim_sym_group *sym_grp,
     int32_t n_mc,
@@ -2997,21 +3093,68 @@ static void aim_flow_becke_sym_plan_init(
     if (!sym_grp || sym_grp->n_ops <= 1 || !sym_grp->ops || n_mc < 1 || !mc_xyz || n_attractors < 1 || !basins_out) {
         return;
     }
-    if (aim_sym_build_orbits(sym_grp, n_mc, mc_xyz, 1e-3, &plan->mc_orb) != AIM_OK ||
-        plan->mc_orb.n_orbits < 1 || plan->mc_orb.n_orbits >= n_mc) {
-        aim_sym_orbits_free(&plan->mc_orb);
+    const double site_tol = sym_grp->site_tol > 0.0 ? sym_grp->site_tol
+                                                    : (sym_grp->geom_tol > 0.0 ? 10.0 * sym_grp->geom_tol : 1e-5);
+    const int32_t n_found = sym_grp->n_ops;
+    double *att_xyz = (double *)malloc((size_t)n_attractors * 3u * sizeof(double));
+    int32_t *perm = (int32_t *)malloc((size_t)(n_mc > n_attractors ? n_mc : n_attractors) * sizeof(int32_t));
+    uint8_t *used = (uint8_t *)malloc((size_t)(n_mc > n_attractors ? n_mc : n_attractors));
+    double *dev = (double *)calloc((size_t)n_found, sizeof(double));
+    uint8_t keep[AIM_SYM_MAX_OPS];
+    if (!att_xyz || !perm || !used || !dev || n_found > AIM_SYM_MAX_OPS) {
+        free(att_xyz); free(perm); free(used); free(dev);
         return;
     }
-    const int32_t n_ops = sym_grp->n_ops;
+    for (int32_t b = 0; b < n_attractors; ++b) memcpy(&att_xyz[3 * b], basins_out[b].attractor_xyz, 3u * sizeof(double));
+    memset(keep, 0, sizeof(keep));
+    keep[0] = 1;
+    for (int32_t op = 1; op < n_found; ++op) {
+        double d = 0.0;
+        int ok = aim_flow_becke_site_perm(sym_grp, op, n_attractors, att_xyz, site_tol, perm, used, &d);
+        if (ok) ok = aim_flow_becke_site_perm(sym_grp, op, n_mc, mc_xyz, site_tol, perm, used, &d);
+        if (ok && aij) {
+            /* the size parameters follow from the positions of the saddles: they agree to the site tolerance in length
+             * over the bond length of the pair, about one bohr */
+            for (int32_t i = 0; i < n_mc && ok; ++i) {
+                for (int32_t j = 0; j < n_mc; ++j) {
+                    if (fabs(aij[(size_t)i * (size_t)n_mc + (size_t)j] -
+                             aij[(size_t)perm[i] * (size_t)n_mc + (size_t)perm[j]]) > site_tol) {
+                        ok = 0;
+                        break;
+                    }
+                }
+            }
+        }
+        keep[op] = (uint8_t)(ok ? 1 : 0);
+        dev[op] = d;
+    }
+    free(att_xyz); free(perm); free(used);
+    int32_t n_valid = 0;
+    for (int32_t op = 0; op < n_found; ++op) n_valid += keep[op] ? 1 : 0;
+    (void)aim_sym_keep_closure(sym_grp, keep, dev);
+    double worst_dev = 0.0;
+    for (int32_t op = 1; op < n_found; ++op) if (!keep[op] && dev[op] > worst_dev) worst_dev = dev[op];
+    free(dev);
+    (void)n_valid;
+    if (aim_sym_group_subset(sym_grp, keep, &plan->grp) != AIM_OK) { memset(plan, 0, sizeof(*plan)); return; }
+    plan->grp.site_tol = site_tol;
+    if (plan->grp.n_ops < n_found) {
+        aim_sym_state_note_site_closure(ctx, "Becke partition", n_found, plan->grp.n_ops, worst_dev, site_tol);
+    }
+    if (plan->grp.n_ops <= 1) { aim_flow_becke_sym_plan_free(plan); return; }
+    const aim_sym_group *g = &plan->grp;
+
+    if (aim_sym_build_orbits(g, n_mc, mc_xyz, 0.0, &plan->mc_orb) != AIM_OK ||
+        plan->mc_orb.n_orbits < 1 || plan->mc_orb.n_orbits >= n_mc) {
+        aim_flow_becke_sym_plan_free(plan);
+        return;
+    }
+    const int32_t n_ops = g->n_ops;
     const int32_t n_orb = plan->mc_orb.n_orbits;
     plan->att_perm = (int32_t *)malloc((size_t)n_ops * (size_t)n_attractors * sizeof(int32_t));
     plan->rep_off = (int32_t *)calloc((size_t)(n_orb + 1), sizeof(int32_t));
     plan->rep_coset_ops = (int32_t *)malloc((size_t)n_mc * sizeof(int32_t));
-    int32_t *mc_perm = (int32_t *)malloc((size_t)n_mc * sizeof(int32_t));
-    uint8_t *used_b = (uint8_t *)malloc((size_t)n_attractors * sizeof(uint8_t));
-    uint8_t *used_c = (uint8_t *)malloc((size_t)n_mc * sizeof(uint8_t));
-    if (!plan->att_perm || !plan->rep_off || !plan->rep_coset_ops || !mc_perm || !used_b || !used_c) {
-        free(mc_perm); free(used_b); free(used_c);
+    if (!plan->att_perm || !plan->rep_off || !plan->rep_coset_ops) {
         aim_flow_becke_sym_plan_free(plan);
         return;
     }
@@ -3032,64 +3175,38 @@ static void aim_flow_becke_sym_plan_init(
             const int32_t op = plan->mc_orb.site_rep_op[s];
             if (op <= 0 || op >= n_ops || pos >= n_mc) { ok = 0; break; }
             double img[3];
-            aim_sym_apply_point(&sym_grp->ops[op], sym_grp->com, &mc_xyz[3 * rep], img);
-            if (aim_flow_distance(img, &mc_xyz[3 * s]) > 1e-3) { ok = 0; break; }
+            aim_sym_apply_point(&g->ops[op], g->com, &mc_xyz[3 * rep], img);
+            if (aim_flow_distance(img, &mc_xyz[3 * s]) > site_tol) { ok = 0; break; }
             plan->rep_coset_ops[pos++] = op;
         }
         if (pos - plan->rep_off[oid] != mult) ok = 0;
     }
     plan->rep_off[n_orb] = pos;
     if (pos != n_mc) ok = 0;
-
     for (int32_t b = 0; b < n_attractors; ++b) plan->att_perm[b] = b;
-    for (int32_t op = 1; op < n_ops && ok; ++op) {
-        memset(used_b, 0, (size_t)n_attractors);
-        memset(used_c, 0, (size_t)n_mc);
-        for (int32_t b = 0; b < n_attractors && ok; ++b) {
-            double img[3];
-            aim_sym_apply_point(&sym_grp->ops[op], sym_grp->com, basins_out[b].attractor_xyz, img);
-            int32_t best = -1;
-            double best_d = 1e-3;
-            for (int32_t j = 0; j < n_attractors; ++j) {
-                const double d = aim_flow_distance(img, basins_out[j].attractor_xyz);
-                if (d < best_d) { best_d = d; best = j; }
-            }
-            if (best < 0 || used_b[best]) ok = 0;
-            else { used_b[best] = 1; plan->att_perm[(size_t)op * (size_t)n_attractors + (size_t)b] = best; }
-        }
-        for (int32_t c = 0; c < n_mc && ok; ++c) {
-            double img[3];
-            aim_sym_apply_point(&sym_grp->ops[op], sym_grp->com, &mc_xyz[3 * c], img);
-            int32_t best = -1;
-            double best_d = 1e-3;
-            for (int32_t j = 0; j < n_mc; ++j) {
-                const double d = aim_flow_distance(img, &mc_xyz[3 * j]);
-                if (d < best_d) { best_d = d; best = j; }
-            }
-            if (best < 0 || used_c[best]) ok = 0;
-            else { used_c[best] = 1; mc_perm[c] = best; }
-        }
-        if (ok && aij) {
-            for (int32_t i = 0; i < n_mc && ok; ++i) {
-                for (int32_t j = 0; j < n_mc; ++j) {
-                    if (fabs(aij[(size_t)i * (size_t)n_mc + (size_t)j] -
-                             aij[(size_t)mc_perm[i] * (size_t)n_mc + (size_t)mc_perm[j]]) > 1e-4) {
-                        ok = 0;
-                        break;
-                    }
-                }
+    if (ok) {
+        double *ax = (double *)malloc((size_t)n_attractors * 3u * sizeof(double));
+        int32_t *ap = (int32_t *)malloc((size_t)n_attractors * sizeof(int32_t));
+        uint8_t *au = (uint8_t *)malloc((size_t)n_attractors);
+        if (!ax || !ap || !au) ok = 0;
+        else {
+            for (int32_t b = 0; b < n_attractors; ++b) memcpy(&ax[3 * b], basins_out[b].attractor_xyz, 3u * sizeof(double));
+            for (int32_t op = 1; op < n_ops && ok; ++op) {
+                double d = 0.0;
+                ok = aim_flow_becke_site_perm(g, op, n_attractors, ax, site_tol, ap, au, &d);
+                if (ok) memcpy(&plan->att_perm[(size_t)op * (size_t)n_attractors], ap, (size_t)n_attractors * sizeof(int32_t));
             }
         }
+        free(ax); free(ap); free(au);
     }
-    free(mc_perm); free(used_b); free(used_c);
     if (!ok) {
         aim_flow_becke_sym_plan_free(plan);
         return;
     }
     plan->enabled = 1;
     plan->n_rep_mc = n_orb;
-    plan->com = sym_grp->com;
-    plan->ops = sym_grp->ops;
+    plan->com = g->com;
+    plan->ops = g->ops;
     plan->n_ops = n_ops;
 }
 
@@ -4042,7 +4159,7 @@ static int32_t aim_flow_integrate_superbasins_becke(
     const double angular_scale = sqrt(scale_factor);
     int32_t build_rc = AIM_OK;
     aim_flow_becke_sym_plan sym_plan;
-    aim_flow_becke_sym_plan_init(&sym_plan, sym_grp_opt, n_mc, mc_xyz, aij, n_attractors, basins_out);
+    aim_flow_becke_sym_plan_init(ctx, &sym_plan, sym_grp_opt, n_mc, mc_xyz, aij, n_attractors, basins_out);
 
     aim_report_progress(ctx, "basins", 0.05, 0, n_attractors, "Becke superbasin quadrature");
 
@@ -4366,9 +4483,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
         ? aim_ctx_param_f64_or(ctx, "basin.scale_factor", becke_scale_factor) : becke_scale_factor;
     if ((sym_mode != AIM_SYM_C1 && sym_mode != AIM_SYM_MAXIMAL) ||
         !isfinite(use_becke_scale) || !(use_becke_scale > 0.0)) return AIM_ERR_ARG;
-    const int32_t c1_param = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
-    const int32_t sym_mode_use = c1_param ? AIM_SYM_C1 : sym_mode;
+    const int32_t sym_mode_use = (aim_sym_mode(ctx) != AIM_SYM_MODE_AUTO) ? AIM_SYM_C1 : sym_mode;
     if ((!wfn && !source) || (wfn && source) || max_basins < 1 || !basins_out || !report) return AIM_ERR_ARG;
     const int32_t n_centers = source ? source->n_centers : wfn->n_atoms;
     if (n_centers < 1) return AIM_ERR_ARG;

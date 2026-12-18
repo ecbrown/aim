@@ -674,12 +674,9 @@ static int32_t aim_ias_solve_patch_impl(
      *    plane bisects R_c -> bcp orthogonally, the flat mirror disk is the exact IAS (n_iters = 0). */
     int32_t mirror_exact = 0;
     {
-        const int32_t c1_param = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-            ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
         aim_sym_group grp;
         /* a wavefunction is certified directly: the source of its own is built by the callers that have none */
-        if (!c1_param &&
-            (wfn_opt ? aim_sym_detect_wfn(ctx, wfn_opt, &grp) : aim_sym_detect_source(ctx, source, &grp)) == AIM_OK) {
+        if ((wfn_opt ? aim_sym_get_wfn(ctx, wfn_opt, &grp) : aim_sym_get_source(ctx, source, &grp)) == AIM_OK) {
             double mir_n[3], mir_mid[3];
             if (aim_sym_pair_is_mirror_equivalent(&grp, center_xyz, atom_cup, atom_other, mir_n, mir_mid)) {
                 aim_sym_project_point_to_group(&grp, bcp, bcp);

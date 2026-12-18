@@ -887,17 +887,14 @@ static int32_t aim_aom_integrate(
     bf.n_center = n_atoms;
     bf.center_xyz = wfn->atom_xyz;
 
-    const int32_t c1_sym = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
     aim_sym_group sym_grp;
     aim_sym_orbits sym_orb;
     memset(&sym_grp, 0, sizeof(sym_grp));
     memset(&sym_orb, 0, sizeof(sym_orb));
     int have_sym = 0;
-    if (!c1_sym && n_atoms > 1 &&
-        aim_sym_detect_wfn(ctx, wfn, &sym_grp) == AIM_OK && sym_grp.n_ops > 1 &&
-        aim_sym_build_orbits(&sym_grp, n_atoms, wfn->atom_xyz,
-                             aim_ctx_param_f64_or(ctx, "sym.geom_tol", 1e-7), &sym_orb) == AIM_OK &&
+    if (n_atoms > 1 &&
+        aim_sym_get_wfn(ctx, wfn, &sym_grp) == AIM_OK && sym_grp.n_ops > 1 &&
+        aim_sym_build_orbits(&sym_grp, n_atoms, wfn->atom_xyz, 0.0, &sym_orb) == AIM_OK &&
         sym_orb.n_orbits < n_atoms) {
         have_sym = 1;
     }

@@ -473,7 +473,7 @@ typedef struct sym_axis_rec {
  * operation counts alone do not decide a group: 24 operations with 12 proper rotations are Td, Th, D6h, D6d, C12v or
  * C12h, and 24 proper rotations are O or C24 or D12. The polyhedral groups are told by their distinct C3 axes (four
  * for T, Td, Th, O and Oh; ten for I and Ih), the axial groups by the principal axis and the planes about it. */
-static void sym_assign_schoenflies(aim_sym_group *grp)
+AIM_INTERNAL void aim_sym_assign_label(aim_sym_group *grp)
 {
     if (!grp) return;
     if (grp->n_ops <= 1) {
@@ -620,6 +620,21 @@ static int32_t sym_finalize_group_from_candidates(
     }
     out->n_ops = 1;
 
+    /* Two operations that move every atom by less than the geometric tolerance of each other are one operation at that
+     * tolerance. Their matrices differ by about geom_tol over the extent of the molecule, which is below the 1e-5 that
+     * tells exact operations apart for the default geom_tol of 1e-7, and is not below it for a loose one: the refined
+     * fits of a nearly symmetric geometry (1e-4 bohr off, geom_tol 1e-3) are rotations by 120 degrees and an error of
+     * 5e-5, and their products are rotations by that error, which a fixed 1e-5 counts as new operations without end
+     * (146 and 256 operations for ammonia). */
+    double rmax = 0.0;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        const double dx = atom_xyz[3 * a + 0] - com[0], dy = atom_xyz[3 * a + 1] - com[1], dz = atom_xyz[3 * a + 2] - com[2];
+        const double r = sqrt(dx * dx + dy * dy + dz * dz);
+        if (r > rmax) rmax = r;
+    }
+    const double dup_tol = fmax(1e-5, 4.0 * geom_tol / fmax(rmax, 1.0));
+    out->op_tol = dup_tol;
+
     int32_t tmp_perm_stack[4096];
     int32_t *tmp_perm = tmp_perm_stack;
     int32_t *tmp_perm_heap = NULL;
@@ -638,7 +653,7 @@ static int32_t sym_finalize_group_from_candidates(
         }
         int dup = 0;
         for (int32_t k = 0; k < out->n_ops; ++k) {
-            if (sym_mat3_diff_inf(out->ops[k].R, Rref) < 1e-5) { dup = 1; break; }
+            if (sym_mat3_diff_inf(out->ops[k].R, Rref) < dup_tol) { dup = 1; break; }
         }
         if (dup) continue;
         if (out->n_ops >= AIM_SYM_MAX_OPS) break;
@@ -662,7 +677,7 @@ static int32_t sym_finalize_group_from_candidates(
             sym_polar_orthogonalize(P);
             int dup = 0;
             for (int32_t k = 0; k < out->n_ops; ++k) {
-                if (sym_mat3_diff_inf(out->ops[k].R, P) < 1e-5) { dup = 1; break; }
+                if (sym_mat3_diff_inf(out->ops[k].R, P) < dup_tol) { dup = 1; break; }
             }
             if (dup) continue;
             double Rref[9];
@@ -704,7 +719,7 @@ static int32_t sym_finalize_group_from_candidates(
         }
     }
 
-    sym_assign_schoenflies(out);
+    aim_sym_assign_label(out);
     return AIM_OK;
 }
 
@@ -1166,15 +1181,40 @@ static double sym_xc_mode_bilinear(const aim_wfn *wfn, int32_t m, const double *
     return v;
 }
 
+/* The residual of one operation on the state: for every probe the difference of each observable from the image of its
+ * reference, over the tolerance that the observable is held to (a bound that scales with the size of the reference). */
+typedef struct sym_resid {
+    double  rho, grad;   /* worst relative residuals of the density and of its gradient, as they are quoted */
+    double  ratio;       /* worst difference over its bound: the operation passes iff ratio <= 1 */
+    int32_t obs;         /* AIM_SYM_OBS_* of that worst ratio */
+    int32_t gross;       /* a residual a million times its bound ended the evaluation: the numbers are lower bounds */
+} sym_resid;
+
+static void sym_resid_init(sym_resid *r)
+{
+    r->rho = 0.0; r->grad = 0.0; r->ratio = 0.0; r->obs = AIM_SYM_OBS_RHO; r->gross = 0;
+}
+
+static void sym_resid_note(sym_resid *r, int32_t obs, double diff, double bound)
+{
+    const double ratio = isfinite(diff) ? diff / bound : INFINITY;
+    if (ratio > r->ratio) { r->ratio = ratio; r->obs = obs; }
+    if (ratio > 1e6) r->gross = 1;
+}
+
+/* A gross failure stops the evaluation: the report then carries lower bounds. A passing operation, and one that is
+ * rejected within a factor 1e6 of its tolerance, is measured on every probe. */
 static int sym_verify_wfn_op(
     const aim_wfn *wfn, const double com[3], const double R[9], const int32_t *atom_perm,
     int32_t n_pts, const double *pts, const double *rho_ref, const double *grad_ref,
     const double *hess_ref, const double *G_ref, const double *K_ref,
     const double *spin_ref, const double *curr_ref, const double *ao_ref,
-    const double *rho1_pair_ref, const double *xc_pair_ref, double state_tol,
-    double *ao_scratch, double *ao_tmp, double *ao_rot)
+    const double *rho1_pair_ref, const double *xc_pair_ref, double field_tol, double state_tol,
+    double *ao_scratch, double *ao_tmp, double *ao_rot, sym_resid *res)
 {
-    double det = sym_det3(R);
+    sym_resid local;
+    if (!res) res = &local;
+    sym_resid_init(res);
     if (wfn->nuclear_vel) {
         for (int32_t a = 0; a < wfn->n_atoms; ++a) {
             int32_t b = atom_perm[a];
@@ -1184,7 +1224,7 @@ static int sym_verify_wfn_op(
             sym_mat3_vec(R, va, Rva);
             double nva = sym_norm3(va);
             double d = sqrt((Rva[0]-vb[0])*(Rva[0]-vb[0]) + (Rva[1]-vb[1])*(Rva[1]-vb[1]) + (Rva[2]-vb[2])*(Rva[2]-vb[2]));
-            if (d > state_tol * (1.0 + nva)) return 0;
+            sym_resid_note(res, AIM_SYM_OBS_FRAME, d, field_tol * (1.0 + nva));
         }
     }
     if (wfn->em_has_vec_potential) {
@@ -1194,19 +1234,20 @@ static int sym_verify_wfn_op(
         double d = sqrt((RA[0]-wfn->em_vec_potential[0])*(RA[0]-wfn->em_vec_potential[0]) +
                         (RA[1]-wfn->em_vec_potential[1])*(RA[1]-wfn->em_vec_potential[1]) +
                         (RA[2]-wfn->em_vec_potential[2])*(RA[2]-wfn->em_vec_potential[2]));
-        if (d > state_tol * (1.0 + nA)) return 0;
+        sym_resid_note(res, AIM_SYM_OBS_FRAME, d, field_tol * (1.0 + nA));
     }
     if (wfn->em_has_gauge_origin && !wfn->em_london_giao && sym_norm3(wfn->ext_bfield) > 1e-12) {
         double g0[3] = {wfn->em_gauge_origin[0]-com[0], wfn->em_gauge_origin[1]-com[1], wfn->em_gauge_origin[2]-com[2]};
         double Rg0[3];
         sym_mat3_vec(R, g0, Rg0);
         double d = sqrt((Rg0[0]-g0[0])*(Rg0[0]-g0[0]) + (Rg0[1]-g0[1])*(Rg0[1]-g0[1]) + (Rg0[2]-g0[2])*(Rg0[2]-g0[2]));
-        if (d > state_tol * (1.0 + sym_norm3(g0))) return 0;
+        sym_resid_note(res, AIM_SYM_OBS_FRAME, d, field_tol * (1.0 + sym_norm3(g0)));
     }
+    if (res->gross) return 0;
 
     const int32_t nao = wfn->nao;
     int32_t n_pair_check = n_pts < 12 ? n_pts : 12;
-    for (int32_t q = 0; q < n_pts; ++q) {
+    for (int32_t q = 0; q < n_pts && !res->gross; ++q) {
         const double *x = pts + 3 * q;
         double d_in[3] = {x[0] - com[0], x[1] - com[1], x[2] - com[2]};
         double Rd[3];
@@ -1215,46 +1256,58 @@ static int sym_verify_wfn_op(
 
         double rho = 0.0, g[3] = {0}, H[9] = {0}, lap = 0.0, Gv = 0.0, Kv = 0.0;
         aim_eval_density_point_buf(wfn, xp, 2, ao_scratch, &rho, g, H, &lap, &Gv, &Kv);
-        if (fabs(rho - rho_ref[q]) > state_tol * (1.0 + fabs(rho_ref[q]))) return 0;
+        {
+            const double d_rho = fabs(rho - rho_ref[q]);
+            const double scale = 1.0 + fabs(rho_ref[q]);
+            if (d_rho / scale > res->rho) res->rho = d_rho / scale;
+            sym_resid_note(res, AIM_SYM_OBS_RHO, d_rho, state_tol * scale);
+        }
         double Rg[3];
         sym_mat3_vec(R, grad_ref + 3 * q, Rg);
         double gn = sym_norm3(grad_ref + 3 * q);
         double gd = sqrt((g[0]-Rg[0])*(g[0]-Rg[0]) + (g[1]-Rg[1])*(g[1]-Rg[1]) + (g[2]-Rg[2])*(g[2]-Rg[2]));
-        if (gd > state_tol * 10.0 * (1.0 + gn)) return 0;
+        if (gd / (1.0 + gn) > res->grad) res->grad = gd / (1.0 + gn);
+        sym_resid_note(res, AIM_SYM_OBS_GRAD, gd, state_tol * 10.0 * (1.0 + gn));
         double RH[9], HRt[9];
         sym_mul3x3(R, hess_ref + 9 * q, RH);
         double Rt[9] = {R[0],R[3],R[6], R[1],R[4],R[7], R[2],R[5],R[8]};
         sym_mul3x3(RH, Rt, HRt);
         double hscale = 1.0;
         for (int m = 0; m < 9; ++m) hscale += fabs(hess_ref[9 * q + m]);
-        if (sym_mat3_diff_inf(H, HRt) > state_tol * 100.0 * hscale) return 0;
-        if (fabs(Gv - G_ref[q]) > state_tol * 10.0 * (1.0 + fabs(G_ref[q]))) return 0;
-        if (fabs(Kv - K_ref[q]) > state_tol * 10.0 * (1.0 + fabs(K_ref[q]))) return 0;
+        sym_resid_note(res, AIM_SYM_OBS_HESS, sym_mat3_diff_inf(H, HRt), state_tol * 100.0 * hscale);
+        sym_resid_note(res, AIM_SYM_OBS_G, fabs(Gv - G_ref[q]), state_tol * 10.0 * (1.0 + fabs(G_ref[q])));
+        sym_resid_note(res, AIM_SYM_OBS_K, fabs(Kv - K_ref[q]), state_tol * 10.0 * (1.0 + fabs(K_ref[q])));
 
         if (wfn->mo_C_im && curr_ref) {
             double r2, g2[3], j2[3] = {0}, divj2 = 0.0;
-            if (aim_eval_wfn_current_point(wfn, wfn->em_time_au, xp, ao_scratch, &r2, g2, j2, &divj2) != AIM_OK) return 0;
+            if (aim_eval_wfn_current_point(wfn, wfn->em_time_au, xp, ao_scratch, &r2, g2, j2, &divj2) != AIM_OK) {
+                res->ratio = INFINITY; res->obs = AIM_SYM_OBS_CURRENT; res->gross = 1;
+                return 0;
+            }
             double Rj[3];
             sym_mat3_vec(R, curr_ref + 3 * q, Rj);
             double jd = sqrt((j2[0]-Rj[0])*(j2[0]-Rj[0]) + (j2[1]-Rj[1])*(j2[1]-Rj[1]) + (j2[2]-Rj[2])*(j2[2]-Rj[2]));
-            if (jd > state_tol * 10.0 * (1.0 + sym_norm3(curr_ref + 3 * q))) return 0;
+            sym_resid_note(res, AIM_SYM_OBS_CURRENT, jd, state_tol * 10.0 * (1.0 + sym_norm3(curr_ref + 3 * q)));
         }
 
         const int check_spin = sym_wfn_has_spin_channels(wfn) && spin_ref != NULL;
         if (check_spin || q < n_pair_check) {
-            if (aim_eval_ao_jet(wfn, xp, 0, ao_tmp) != AIM_OK) return 0;
+            if (aim_eval_ao_jet(wfn, xp, 0, ao_tmp) != AIM_OK) {
+                res->ratio = INFINITY; res->obs = AIM_SYM_OBS_RHO; res->gross = 1;
+                return 0;
+            }
             if (check_spin) {
                 double sp = sym_eval_spin_point(wfn, ao_tmp);
-                if (fabs(sp - spin_ref[q]) > state_tol * (1.0 + fabs(spin_ref[q]))) return 0;
+                sym_resid_note(res, AIM_SYM_OBS_SPIN, fabs(sp - spin_ref[q]), state_tol * (1.0 + fabs(spin_ref[q])));
             }
             if (q < n_pair_check) {
                 memcpy(ao_rot + (size_t)q * (size_t)nao, ao_tmp, (size_t)nao * sizeof(double));
             }
         }
     }
+    if (res->gross) return 0;
 
     /* Check two-point 1-RDM rho1(x, y) and XC/cumulant pair density rho_xc(x, y) invariance */
-    (void)det;
     if (wfn->dm1_ao && n_pair_check >= 2) {
         for (int32_t q = 0; q < n_pair_check; ++q) {
             int32_t q2 = (q + 5) % n_pair_check;
@@ -1267,7 +1320,8 @@ static int sym_verify_wfn_op(
                 for (int32_t nu = 0; nu < nao; ++nu) s += drow[nu] * c2[nu];
                 rho1_p += c1[mu] * s;
             }
-            if (fabs(rho1_p - rho1_pair_ref[q]) > state_tol * 10.0 * (1.0 + fabs(rho1_pair_ref[q]))) return 0;
+            sym_resid_note(res, AIM_SYM_OBS_RHO1, fabs(rho1_p - rho1_pair_ref[q]),
+                           state_tol * 10.0 * (1.0 + fabs(rho1_pair_ref[q])));
 
             if (wfn->n_xc_modes > 0 && wfn->xc_lambdas && xc_pair_ref) {
                 double xc_p = 0.0;
@@ -1275,12 +1329,13 @@ static int sym_verify_wfn_op(
                     double v = sym_xc_mode_bilinear(wfn, m, c1, c2);
                     xc_p += wfn->xc_lambdas[m] * v * v;
                 }
-                if (fabs(xc_p - xc_pair_ref[q]) > state_tol * 10.0 * (1.0 + fabs(xc_pair_ref[q]))) return 0;
+                sym_resid_note(res, AIM_SYM_OBS_PAIR, fabs(xc_p - xc_pair_ref[q]),
+                               state_tol * 10.0 * (1.0 + fabs(xc_pair_ref[q])));
             }
         }
     }
     (void)ao_ref;
-    return 1;
+    return res->ratio <= 1.0;
 }
 
 static void sym_prune_ops_and_reclose(aim_sym_group *grp, const uint8_t *keep_mask)
@@ -1316,42 +1371,69 @@ static void sym_prune_ops_and_reclose(aim_sym_group *grp, const uint8_t *keep_ma
             if (err < best_err) { best_err = err; grp->ops[k].inv_op = m; }
         }
     }
-    sym_assign_schoenflies(grp);
+    aim_sym_assign_label(grp);
 }
 
-AIM_INTERNAL int32_t aim_sym_detect_wfn(
-    const aim_ctx *ctx,
-    const aim_wfn *wfn,
-    aim_sym_group *out)
+/* A short name for the report: E, i, sigma, C<n> (n the order of the element), S<n> (the rotoreflection angle 2 pi / n). */
+static void sym_op_name(const aim_sym_op *op, char *buf, size_t cap)
 {
-    if (!out) return AIM_ERR_ARG;
-    memset(out, 0, sizeof(*out));
-    if (!wfn) return AIM_ERR_ARG;
-
-    double geom_tol = 1e-7, state_tol = 1e-8;
-    if (ctx) {
-        (void)aim_ctx_get_param_f64(ctx, "sym.geom_tol", &geom_tol);
-        (void)aim_ctx_get_param_f64(ctx, "sym.state_tol", &state_tol);
+    if (op->is_identity) { snprintf(buf, cap, "E"); return; }
+    const double tr = op->R[0] + op->R[4] + op->R[8];
+    if (op->det > 0.0) {
+        snprintf(buf, cap, "C%d", (int)sym_element_order(op->R));
+        return;
     }
+    if (op->is_mirror) { snprintf(buf, cap, "sigma"); return; }
+    if (fabs(tr + 3.0) < 1e-4) { snprintf(buf, cap, "i"); return; }
+    /* R = -P with P a proper rotation by psi: R is the rotoreflection S(pi - psi) about the same axis */
+    const double ca = fmax(-1.0, fmin(1.0, 0.5 * (-tr - 1.0)));
+    const double phi = M_PI - acos(ca);
+    snprintf(buf, cap, "S%d", phi > 1e-6 ? (int)floor(2.0 * M_PI / phi + 0.5) : 0);
+}
+
+AIM_INTERNAL int32_t aim_sym_certify_wfn(
+    const aim_wfn *wfn,
+    double geom_tol,
+    double field_tol,
+    double density_tol,
+    aim_sym_group *found_out,
+    aim_sym_op_report *reports)
+{
+    if (!found_out) return AIM_ERR_ARG;
+    memset(found_out, 0, sizeof(*found_out));
+    if (!wfn) return AIM_ERR_ARG;
 
     int32_t rc = aim_sym_detect_atoms(
         wfn->atomic_Z, NULL, wfn->ext_efield, wfn->ext_bfield,
-        wfn->n_atoms, wfn->atom_xyz, geom_tol, state_tol, out);
-    if (rc != AIM_OK || out->n_ops <= 1) return rc;
+        wfn->n_atoms, wfn->atom_xyz, geom_tol, field_tol, found_out);
+    if (rc != AIM_OK) return rc;
+    const int32_t n_found = found_out->n_ops;
+    if (reports) {
+        for (int32_t k = 0; k < n_found; ++k) {
+            memset(&reports[k], 0, sizeof(reports[k]));
+            reports[k].found_index = k;
+            reports[k].kept = (k == 0);
+            reports[k].worst_obs = AIM_SYM_OBS_RHO;
+            sym_op_name(&found_out->ops[k], reports[k].name, sizeof(reports[k].name));
+        }
+    }
+    if (n_found <= 1) return AIM_OK;
 #ifdef FE_TONEAREST
     if (fegetround() != FE_TONEAREST) {
-        uint8_t keep_id[AIM_SYM_MAX_OPS] = {1u};
-        sym_prune_ops_and_reclose(out, keep_id);
-        out->is_linear = 0;
-        out->is_axial_exact = 0;
+        /* the certificate is not evaluated: nothing is certified but the identity */
+        if (reports) {
+            for (int32_t k = 1; k < n_found; ++k) { reports[k].ratio = INFINITY; reports[k].lower_bound = 1; }
+        }
+        found_out->is_linear = 0;
+        found_out->is_axial_exact = 0;
         return AIM_OK;
     }
 #endif
 
     double *pts = NULL;
     int32_t n_pts = 0;
-    sym_build_probe_stencil(out->com, wfn->n_atoms, wfn->atom_xyz, &pts, &n_pts);
-    if (!pts || n_pts <= 0) { free(pts); return AIM_ERR_NOMEM; }
+    sym_build_probe_stencil(found_out->com, wfn->n_atoms, wfn->atom_xyz, &pts, &n_pts);
+    if (!pts || n_pts <= 0) { free(pts); aim_sym_group_free(found_out); return AIM_ERR_NOMEM; }
 
     const int32_t nao = wfn->nao;
     const int have_spin = sym_wfn_has_spin_channels(wfn);
@@ -1370,16 +1452,15 @@ AIM_INTERNAL int32_t aim_sym_detect_wfn(
     double *ao_tmp = (double *)calloc((size_t)(nao > 0 ? nao : 1), sizeof(double));
     double *rho1_pair_ref = (double *)calloc((size_t)n_pair_check, sizeof(double));
     double *xc_pair_ref = (wfn->n_xc_modes > 0) ? (double *)calloc((size_t)n_pair_check, sizeof(double)) : NULL;
-    uint8_t *keep = (uint8_t *)calloc((size_t)out->n_ops, sizeof(uint8_t));
 
     if (!ao_scratch || !rho_ref || !grad_ref || !hess_ref || !G_ref || !K_ref ||
-        !ao_ref || !ao_rot || !ao_tmp || !rho1_pair_ref || !keep ||
+        !ao_ref || !ao_rot || !ao_tmp || !rho1_pair_ref ||
         (have_spin && !spin_ref) ||
         (wfn->mo_C_im && !curr_ref) || (wfn->n_xc_modes > 0 && !xc_pair_ref)) {
         free(pts); free(ao_scratch); free(rho_ref); free(grad_ref); free(hess_ref);
         free(G_ref); free(K_ref); free(spin_ref); free(curr_ref); free(ao_ref);
-        free(ao_rot); free(ao_tmp); free(rho1_pair_ref); free(xc_pair_ref); free(keep);
-        aim_sym_group_free(out);
+        free(ao_rot); free(ao_tmp); free(rho1_pair_ref); free(xc_pair_ref);
+        aim_sym_group_free(found_out);
         return AIM_ERR_NOMEM;
     }
 
@@ -1423,20 +1504,27 @@ AIM_INTERNAL int32_t aim_sym_detect_wfn(
         }
     }
 
-    keep[0] = 1u;
-    for (int32_t k = 1; k < out->n_ops; ++k) {
-        if (sym_verify_wfn_op(wfn, out->com, out->ops[k].R, out->ops[k].atom_perm,
-                              n_pts, pts, rho_ref, grad_ref, hess_ref, G_ref, K_ref,
-                              spin_ref, curr_ref, ao_ref, rho1_pair_ref, xc_pair_ref,
-                              state_tol, ao_scratch, ao_tmp, ao_rot)) {
-            keep[k] = 1u;
+    for (int32_t k = 1; k < n_found; ++k) {
+        sym_resid rs;
+        sym_verify_wfn_op(wfn, found_out->com, found_out->ops[k].R, found_out->ops[k].atom_perm,
+                          n_pts, pts, rho_ref, grad_ref, hess_ref, G_ref, K_ref,
+                          spin_ref, curr_ref, ao_ref, rho1_pair_ref, xc_pair_ref,
+                          field_tol, density_tol, ao_scratch, ao_tmp, ao_rot, &rs);
+        if (reports) {
+            reports[k].kept = (rs.ratio <= 1.0);
+            reports[k].near_miss = (rs.ratio > 1.0 && rs.ratio <= 1e3);
+            reports[k].lower_bound = rs.gross;
+            reports[k].worst_obs = rs.obs;
+            reports[k].res_rho = rs.rho;
+            reports[k].res_grad = rs.grad;
+            reports[k].ratio = rs.ratio;
         }
     }
 
     /* Certify continuous axial invariance using an irrational angle rotation around linear_dir */
-    if (out->is_linear && out->is_axial_exact) {
+    if (found_out->is_linear && found_out->is_axial_exact) {
         double R_irrat[9];
-        sym_axis_angle_rot(out->linear_dir, 0.731829405193728, R_irrat);
+        sym_axis_angle_rot(found_out->linear_dir, 0.731829405193728, R_irrat);
         int32_t *perm_lin = (wfn->n_atoms > 0) ? (int32_t *)malloc((size_t)wfn->n_atoms * sizeof(int32_t)) : NULL;
         for (int32_t a = 0; a < wfn->n_atoms; ++a) if (perm_lin) perm_lin[a] = a;
         double R_ef[3], R_bf[3];
@@ -1448,23 +1536,52 @@ AIM_INTERNAL int32_t aim_sym_detect_wfn(
         double db = sqrt((R_bf[0]-wfn->ext_bfield[0])*(R_bf[0]-wfn->ext_bfield[0]) +
                          (R_bf[1]-wfn->ext_bfield[1])*(R_bf[1]-wfn->ext_bfield[1]) +
                          (R_bf[2]-wfn->ext_bfield[2])*(R_bf[2]-wfn->ext_bfield[2]));
-        if (de > state_tol * (1.0 + sym_norm3(wfn->ext_efield)) ||
-            db > state_tol * (1.0 + sym_norm3(wfn->ext_bfield)) ||
-            !sym_verify_wfn_op(wfn, out->com, R_irrat, perm_lin,
+        if (de > field_tol * (1.0 + sym_norm3(wfn->ext_efield)) ||
+            db > field_tol * (1.0 + sym_norm3(wfn->ext_bfield)) ||
+            !perm_lin ||
+            !sym_verify_wfn_op(wfn, found_out->com, R_irrat, perm_lin,
                                n_pts, pts, rho_ref, grad_ref, hess_ref, G_ref, K_ref,
                                spin_ref, curr_ref, ao_ref, rho1_pair_ref, xc_pair_ref,
-                               state_tol, ao_scratch, ao_tmp, ao_rot)) {
-            out->is_axial_exact = 0;
+                               field_tol, density_tol, ao_scratch, ao_tmp, ao_rot, NULL)) {
+            found_out->is_axial_exact = 0;
         }
         free(perm_lin);
     }
 
-    sym_prune_ops_and_reclose(out, keep);
-
     free(pts); free(ao_scratch); free(rho_ref); free(grad_ref); free(hess_ref);
     free(G_ref); free(K_ref); free(spin_ref); free(curr_ref); free(ao_ref);
-    free(ao_rot); free(ao_tmp); free(rho1_pair_ref); free(xc_pair_ref); free(keep);
+    free(ao_rot); free(ao_tmp); free(rho1_pair_ref); free(xc_pair_ref);
     return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_sym_detect_wfn(
+    const aim_ctx *ctx,
+    const aim_wfn *wfn,
+    aim_sym_group *out)
+{
+    if (!out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    if (!wfn) return AIM_ERR_ARG;
+
+    double geom_tol = 1e-7, state_tol = 1e-8;
+    if (ctx) {
+        (void)aim_ctx_get_param_f64(ctx, "sym.geom_tol", &geom_tol);
+        (void)aim_ctx_get_param_f64(ctx, "sym.state_tol", &state_tol);
+    }
+    aim_sym_group found;
+    aim_sym_op_report *reports = (aim_sym_op_report *)calloc(AIM_SYM_MAX_OPS, sizeof(*reports));
+    if (!reports) return AIM_ERR_NOMEM;
+    int32_t rc = aim_sym_certify_wfn(wfn, geom_tol, state_tol, state_tol, &found, reports);
+    if (rc == AIM_OK) {
+        aim_sym_count_certificate(ctx);
+        uint8_t keep[AIM_SYM_MAX_OPS];
+        memset(keep, 0, sizeof(keep));
+        for (int32_t k = 0; k < found.n_ops; ++k) keep[k] = (uint8_t)(reports[k].kept != 0);
+        rc = aim_sym_group_subset(&found, keep, out);
+    }
+    aim_sym_group_free(&found);
+    free(reports);
+    return rc;
 }
 
 AIM_INTERNAL int32_t aim_sym_detect_source(
@@ -1791,7 +1908,13 @@ AIM_INTERNAL int32_t aim_sym_build_orbits(
     memset(out, 0, sizeof(*out));
     if (n_sites < 0 || (n_sites > 0 && !site_xyz)) return AIM_ERR_ARG;
     if (n_sites == 0) return AIM_OK;
-    if (tol <= 0.0) tol = (grp && grp->geom_tol > 0.0) ? grp->geom_tol * 10.0 : 1e-5;
+    /* A site is the image of another within `match`. tol <= 0 takes the tolerance of the run's symmetry state
+     * (grp->site_tol, aim_sym_tolerances), or 10 x the geometry tolerance when the group has none; an explicit
+     * positive tol keeps its old meaning, a radius of 5 x tol. */
+    double match;
+    if (tol > 0.0) match = 5.0 * tol;
+    else if (grp && grp->site_tol > 0.0) match = grp->site_tol;
+    else match = (grp && grp->geom_tol > 0.0) ? grp->geom_tol * 10.0 : 1e-5;
 
     out->n_sites = n_sites;
     out->site_rep = (int32_t *)calloc((size_t)n_sites, sizeof(int32_t));
@@ -1829,7 +1952,7 @@ AIM_INTERNAL int32_t aim_sym_build_orbits(
                         double dd = sqrt((rimg[0]-rperm[0])*(rimg[0]-rperm[0]) +
                                          (rimg[1]-rperm[1])*(rimg[1]-rperm[1]) +
                                          (rimg[2]-rperm[2])*(rimg[2]-rperm[2]));
-                        if (dd <= tol * 5.0) mapped = grp->ops[g].atom_perm[a];
+                        if (dd <= match) mapped = grp->ops[g].atom_perm[a];
                     } else {
                         mapped = grp->ops[g].atom_perm[a];
                     }
@@ -1837,7 +1960,7 @@ AIM_INTERNAL int32_t aim_sym_build_orbits(
                 if (mapped < 0) {
                     double rimg[3];
                     aim_sym_apply_point(&grp->ops[g], grp->com, site_xyz + 3 * a, rimg);
-                    double best_d2 = tol * tol * 25.0;
+                    double best_d2 = match * match;
                     for (int32_t b = 0; b < n_sites; ++b) {
                         double dx = rimg[0] - site_xyz[3 * b + 0];
                         double dy = rimg[1] - site_xyz[3 * b + 1];
@@ -2770,6 +2893,6 @@ AIM_INTERNAL int32_t aim_sym_crystal_space_group(
     }
     free(found);
     free(perm_pool);
-    sym_assign_schoenflies(out);
+    aim_sym_assign_label(out);
     return AIM_OK;
 }
