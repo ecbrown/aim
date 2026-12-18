@@ -677,9 +677,11 @@ static int32_t aim_ias_solve_patch_impl(
         const int32_t c1_param = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
             ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
         aim_sym_group grp;
-        if (!c1_param && aim_sym_detect_source(ctx, source, &grp) == AIM_OK) {
+        /* a wavefunction is certified directly: the source of its own is built by the callers that have none */
+        if (!c1_param &&
+            (wfn_opt ? aim_sym_detect_wfn(ctx, wfn_opt, &grp) : aim_sym_detect_source(ctx, source, &grp)) == AIM_OK) {
             double mir_n[3], mir_mid[3];
-            if (aim_sym_pair_is_mirror_equivalent(&grp, source->center_xyz, atom_cup, atom_other, mir_n, mir_mid)) {
+            if (aim_sym_pair_is_mirror_equivalent(&grp, center_xyz, atom_cup, atom_other, mir_n, mir_mid)) {
                 aim_sym_project_point_to_group(&grp, bcp, bcp);
                 double d_plane = fabs((bcp[0] - mir_mid[0]) * mir_n[0] +
                                       (bcp[1] - mir_mid[1]) * mir_n[1] +
