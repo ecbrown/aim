@@ -1258,6 +1258,13 @@ target_compile_definitions(test_symmetry_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRE
 aim_apply_c_flags(test_symmetry_c FALSE)
 add_test(NAME c_symmetry_off COMMAND test_symmetry_c)
 
+add_executable(test_sym_inversion_c tests/test_sym_inversion.c)
+target_link_libraries(test_sym_inversion_c PRIVATE aim_static)
+target_include_directories(test_sym_inversion_c PRIVATE src)
+target_compile_definitions(test_sym_inversion_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_sym_inversion_c FALSE)
+add_test(NAME c_sym_inversion COMMAND test_sym_inversion_c)
+
 # 14. Hermitian and quaternion eigensolvers on matrices with repeated eigenvalues (three of them crystal overlap
 #     matrices that the selection of 1.7.0 decomposed wrongly with AIM_OK)
 add_executable(test_eigensolvers_c tests/test_eigensolvers.c)
@@ -1595,7 +1602,7 @@ set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_bas
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
     c_density_jet_occupation c_ga44 c_h5_workflows c_integrals c_integrals_h2p c_integrals_provider_libcint
     c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
-    c_symmetry_off c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
+    c_symmetry_off c_sym_inversion c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)

@@ -210,6 +210,9 @@ static int sym_classify_mirror(const double R[9], double n_out[3])
     double R2[9], I[9] = {1,0,0, 0,1,0, 0,0,1};
     sym_mul3x3(R, R, R2);
     if (sym_mat3_diff_inf(R2, I) > 1e-5) return 0;
+    /* An improper involution has eigenvalues (+1,+1,-1), a mirror, with trace +1, or (-1,-1,-1), the inversion,
+     * with trace -3. The inversion is not a mirror: it has no normal and fixes no plane. */
+    if (fabs(R[0] + R[4] + R[8] - 1.0) > 1e-4) return 0;
     /* Eigenvector for eigenvalue -1 is proportional to column/row of (I - R) / 2 */
     double P[9] = {
         0.5 * (1.0 - R[0]), -0.5 * R[1],        -0.5 * R[2],
@@ -443,9 +446,37 @@ static int sym_check_geom_op(
     return ok;
 }
 
+/* Order of an element: the smallest k >= 1 with R^k = I, or 0 when no power up to 512 returns to the identity. */
+static int32_t sym_element_order(const double R[9])
+{
+    static const double I9[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    double P[9];
+    memcpy(P, R, sizeof(P));
+    for (int32_t k = 1; k <= 512; ++k) {
+        if (sym_mat3_diff_inf(P, I9) < 1e-4) return k;
+        double Q[9];
+        sym_mul3x3(P, R, Q);
+        memcpy(P, Q, sizeof(P));
+    }
+    return 0;
+}
+
+/* One line of proper rotations about a common axis, as met while the group is classified. */
+typedef struct sym_axis_rec {
+    double  dir[3];
+    int32_t max_order;      /* highest element order about this axis */
+    int32_t has_c3, has_c4, has_c5;
+} sym_axis_rec;
+
+/* Schoenflies symbol from the group's own invariants: the proper rotation axes with the orders found about them, the
+ * number of proper elements, the mirrors with their normals against the principal axis, and the inversion. The
+ * operation counts alone do not decide a group: 24 operations with 12 proper rotations are Td, Th, D6h, D6d, C12v or
+ * C12h, and 24 proper rotations are O or C24 or D12. The polyhedral groups are told by their distinct C3 axes (four
+ * for T, Td, Th, O and Oh; ten for I and Ih), the axial groups by the principal axis and the planes about it. */
 static void sym_assign_schoenflies(aim_sym_group *grp)
 {
-    if (!grp || grp->n_ops <= 1) {
+    if (!grp) return;
+    if (grp->n_ops <= 1) {
         snprintf(grp->schoenflies, sizeof(grp->schoenflies), "C1");
         return;
     }
@@ -453,96 +484,95 @@ static void sym_assign_schoenflies(aim_sym_group *grp)
         snprintf(grp->schoenflies, sizeof(grp->schoenflies), "%s", grp->is_centrosym ? "Dinfh" : "Cinfv");
         return;
     }
-    int32_t n_ops = grp->n_ops;
-    int32_t n_proper = 0, n_mir = 0, max_cn = 1, n_c2 = 0, has_s2n = 0;
-    int32_t max_cn_axes = 0;
-    double prim_axis[3] = {0.0, 0.0, 1.0};
-    double c5_axes[12][3];
-    int32_t n_c5 = 0;
+    const int32_t n_ops = grp->n_ops;
+    sym_axis_rec axes[AIM_SYM_MAX_OPS];
+    int32_t n_axes = 0, n_proper = 0, n_mirror = 0, has_inv = 0, max_cn = 1;
     for (int32_t k = 0; k < n_ops; ++k) {
         const aim_sym_op *op = &grp->ops[k];
         if (op->det > 0.0) {
             ++n_proper;
-            double ax[3] = {0, 0, 0}, ang = 0.0;
-            int32_t ord = sym_proper_axis_order(op->R, ax, &ang);
-            if (ord == 2) ++n_c2;
-            if (ord == 5 && n_c5 < 12) {
-                int dup = 0;
-                for (int32_t j = 0; j < n_c5; ++j) {
-                    if (fabs(sym_dot3(c5_axes[j], ax)) > 0.999) { dup = 1; break; }
-                }
-                if (!dup) { memcpy(c5_axes[n_c5++], ax, sizeof(ax)); }
+            if (k == 0 || op->is_identity) continue;
+            const int32_t ord = sym_element_order(op->R);
+            if (ord < 2) continue;
+            double ax[3] = {0.0, 0.0, 1.0}, ang = 0.0;
+            (void)sym_proper_axis_order(op->R, ax, &ang);
+            int32_t j = 0;
+            for (; j < n_axes; ++j) {
+                if (fabs(sym_dot3(axes[j].dir, ax)) > 0.9999) break;
             }
-            if (ord > max_cn) {
-                max_cn = ord;
-                max_cn_axes = 1;
-                memcpy(prim_axis, ax, sizeof(ax));
-            } else if (ord == max_cn && ord >= 3) {
-                /* count distinct axis lines */
-                if (fabs(fabs(sym_dot3(prim_axis, ax)) - 1.0) > 1e-3) ++max_cn_axes;
+            if (j == n_axes) {
+                if (n_axes >= AIM_SYM_MAX_OPS) continue;
+                memset(&axes[n_axes], 0, sizeof(axes[n_axes]));
+                memcpy(axes[n_axes].dir, ax, sizeof(ax));
+                ++n_axes;
             }
-        } else {
-            if (op->is_mirror) ++n_mir;
-            else {
-                double negR[9];
-                for (int i = 0; i < 9; ++i) negR[i] = -op->R[i];
-                if (sym_proper_axis_order(negR, NULL, NULL) >= 2) has_s2n = 1;
-            }
+            if (ord > axes[j].max_order) axes[j].max_order = ord;
+            if (ord == 3) axes[j].has_c3 = 1;
+            if (ord == 4) axes[j].has_c4 = 1;
+            if (ord == 5) axes[j].has_c5 = 1;
+            if (ord > max_cn) max_cn = ord;
+        } else if (op->is_mirror) {
+            ++n_mirror;
+        } else if (fabs(op->R[0] + op->R[4] + op->R[8] + 3.0) < 1e-4) {
+            has_inv = 1;
         }
     }
-    if (n_ops == 2) {
-        if (grp->is_centrosym) snprintf(grp->schoenflies, sizeof(grp->schoenflies), "Ci");
-        else if (n_mir == 1) snprintf(grp->schoenflies, sizeof(grp->schoenflies), "Cs");
-        else snprintf(grp->schoenflies, sizeof(grp->schoenflies), "C2");
+    int32_t n_ax3 = 0, n_ax4 = 0, n_ax5 = 0;
+    for (int32_t j = 0; j < n_axes; ++j) {
+        n_ax3 += axes[j].has_c3;
+        n_ax4 += axes[j].has_c4;
+        n_ax5 += axes[j].has_c5;
+    }
+    char *lab = grp->schoenflies;
+    const size_t cap = sizeof(grp->schoenflies);
+    if (n_ax5 >= 6) {
+        snprintf(lab, cap, "%s", has_inv ? "Ih" : "I");
         return;
     }
-    if (n_c5 >= 6) {
-        snprintf(grp->schoenflies, sizeof(grp->schoenflies), "%s", grp->is_centrosym ? "Ih" : "I");
+    if (n_ax3 >= 4) {
+        if (n_ax4 >= 3) snprintf(lab, cap, "%s", has_inv ? "Oh" : "O");
+        else if (has_inv) snprintf(lab, cap, "Th");
+        else snprintf(lab, cap, "%s", n_mirror > 0 ? "Td" : "T");
         return;
     }
-    if (n_proper == 24 && (n_ops == 48 || n_ops == 24)) {
-        if (n_ops == 48) snprintf(grp->schoenflies, sizeof(grp->schoenflies), "Oh");
-        else snprintf(grp->schoenflies, sizeof(grp->schoenflies), "O");
+    if (max_cn == 1) {
+        if (n_ops == 2 && has_inv) snprintf(lab, cap, "Ci");
+        else if (n_ops == 2 && n_mirror == 1) snprintf(lab, cap, "Cs");
+        else snprintf(lab, cap, "G%d", (int)n_ops);
         return;
     }
-    if (n_proper == 12) {
-        if (n_ops == 24) snprintf(grp->schoenflies, sizeof(grp->schoenflies), "%s", grp->is_centrosym ? "Th" : "Td");
-        else snprintf(grp->schoenflies, sizeof(grp->schoenflies), "T");
-        return;
+    /* the principal axis: the axis of the highest order; unique except for D2, D2h and D2d, which need no axis */
+    const double *prin = NULL;
+    for (int32_t j = 0; j < n_axes; ++j) {
+        if (axes[j].max_order == max_cn) { prin = axes[j].dir; break; }
     }
-    if (n_mir > 0 && max_cn == 1 && !has_s2n) {
-        snprintf(grp->schoenflies, sizeof(grp->schoenflies), "Cs");
-        return;
-    }
-    /* Uniaxial classification */
-    if (max_cn_axes > 1 && max_cn == 2) {
-        /* D2 or D2h */
-        snprintf(grp->schoenflies, sizeof(grp->schoenflies), "%s", (n_mir > 0) ? "D2h" : "D2");
-        return;
-    }
-    /* Count horizontal mirror perpendicular to prim_axis */
-    int has_sh = 0, n_sv = 0;
-    for (int32_t k = 0; k < n_ops; ++k) {
-        if (grp->ops[k].is_mirror) {
-            double d = fabs(sym_dot3(grp->ops[k].mirror_n, prim_axis));
-            if (fabs(d - 1.0) < 1e-4) has_sh = 1;
-            else if (d < 1e-4) ++n_sv;
+    int32_t n_sh = 0, n_sv = 0;
+    if (prin) {
+        for (int32_t k = 1; k < n_ops; ++k) {
+            if (!grp->ops[k].is_mirror) continue;
+            const double d = fabs(sym_dot3(grp->ops[k].mirror_n, prin));
+            if (d > 0.9999) ++n_sh;
+            else if (d < 1e-3) ++n_sv;
         }
+    }
+    if (n_proper == 2 * max_cn) {
+        /* D_n family: n two-fold axes perpendicular to the principal axis */
+        if (n_ops == n_proper) snprintf(lab, cap, "D%d", (int)max_cn);
+        else if (max_cn == 2) snprintf(lab, cap, "%s", has_inv ? "D2h" : "D2d");
+        else if (n_sh > 0) snprintf(lab, cap, "D%dh", (int)max_cn);
+        else snprintf(lab, cap, "D%dd", (int)max_cn);
+        return;
     }
     if (n_proper == max_cn) {
-        if (n_ops == n_proper) snprintf(grp->schoenflies, sizeof(grp->schoenflies), "C%d", (int)max_cn);
-        else if (has_sh) snprintf(grp->schoenflies, sizeof(grp->schoenflies), "C%dh", (int)max_cn);
-        else if (n_sv > 0) snprintf(grp->schoenflies, sizeof(grp->schoenflies), "C%dv", (int)max_cn);
-        else snprintf(grp->schoenflies, sizeof(grp->schoenflies), "S%d", (int)n_ops);
+        /* cyclic proper subgroup: C_n, C_nh, C_nv or S_2n */
+        if (n_ops == n_proper) snprintf(lab, cap, "C%d", (int)max_cn);
+        else if (n_sh > 0 && n_sv == 0) snprintf(lab, cap, "C%dh", (int)max_cn);
+        else if (n_sv > 0 && n_sh == 0) snprintf(lab, cap, "C%dv", (int)max_cn);
+        else if (n_mirror == 0) snprintf(lab, cap, "S%d", (int)n_ops);
+        else snprintf(lab, cap, "G%d", (int)n_ops);
         return;
     }
-    if (n_proper == 2 * max_cn || n_c2 >= max_cn) {
-        if (n_ops == n_proper) snprintf(grp->schoenflies, sizeof(grp->schoenflies), "D%d", (int)max_cn);
-        else if (has_sh) snprintf(grp->schoenflies, sizeof(grp->schoenflies), "D%dh", (int)max_cn);
-        else snprintf(grp->schoenflies, sizeof(grp->schoenflies), "D%dd", (int)max_cn);
-        return;
-    }
-    snprintf(grp->schoenflies, sizeof(grp->schoenflies), "G%d", (int)n_ops);
+    snprintf(lab, cap, "G%d", (int)n_ops);
 }
 
 static int32_t sym_finalize_group_from_candidates(
