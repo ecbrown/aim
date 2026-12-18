@@ -86,6 +86,36 @@ weight where supplied. Keep the WFX block ordinal as a separate file-local selec
 unresolved; it must not silently fall back to another root, state average, determinant exchange, or product of
 marginals.
 
+## Silent-failure classes in host exports
+
+Every host surveyed for 0.0.2 had at least one way to hand AIM a result that looked valid and was not. Each class below
+names what went wrong, an observed instance, and the export record or check that turns it into a named, testable gap.
+A host integration is checked against every class before qualification; a class that does not apply is stated as such.
+
+| Class | Observed instances | Required record or check |
+| --- | --- | --- |
+| 1. Operator label does not match the operator the solver used | DIRAC default 4c Hamiltonian drops (SS\|SS) and adds the classical LVCORR correction, and `.INTFLG` can drop (LL\|SS), all labelled `4C-DC` (8.1 Ha at c = 10, about 1e-5 Ha for light atoms at the default c); ChronusQ `DiracCoulombSSSS = false` and LLLL-only runs labelled `4C-DC` | `<AIM Two-Electron Integral Classes>` (LL SL SS GT) and `<AIM Small-Small Model>` with model charges and energy, written from the solver's final-iteration flags; operators the four classes cannot express get a non-DC label and no class record |
+| 2. Native total contains terms no record names | DIRAC `.ASHIFT` level shift (18.6 Ha), `.ONESYS` dropping e-e repulsion (0.63 Ha), point-charge pair repulsion counted by AIM but not the host (0.43 Ha); Dalton DKH (0.044 Ha), ECP (1.47 Ha), Gaussian nucleus, polarizable embedding; openLOWDIN quantum-nucleus kinetic, e-n and n-n terms (73.2 mHa) | `<AIM Native Energy Terms>` manifest (STATE, IDENTITY, `name value` lines summing exactly to the reported total, written only for the state it describes); AIM reconciles it term by term and reports every unevaluated nonzero term as unresolved by name |
+| 3. Approximated integrals not declared | BAGEL 4c integrals are always density fitted (6.7e-5 Ha on HF/SVP); RI, Cholesky and ADMM in other hosts | `<AIM Two-Electron Approximation>` (method, auxiliary basis identity, robust flag); exact-integral terms gate at the molecular tolerance and the approximated term against a tolerance fixed beforehand from a convergence ladder |
+| 4. State mislabelled or convergence asserted | DIRAC 2c KR-MCSCF state exported as an average-of-configuration SCF ensemble without its 2-RDM; Dalton MP2/CCSD labels on the SCF density; BAGEL and ChronusQ writing `converged = 1` unconditionally; Kohn-Sham exported as `RHF` | state catalog from solver flags (method, root, symmetry, energy, converged from the solver); correlated states export their own 1-RDM/2-RDM or keep the reference label; KS states carry the pair-density-unavailable tag |
+| 5. Exported density is not the native density | PyBERTHA export up to 11 % off BERTHA's density with the check skipped on the plain-export path; pseudopotential valence densities (Quantum ESPRESSO) presented without the core; point-sampled all-electron grids (Elk) that cannot close the population at the cusp | a mandatory export-time comparison with the native density at off-nucleus points that refuses to write on failure; the core treatment declared (valence-only, PAW reconstruction, all-electron); native evaluators (analytic LAPW, multiwavelet callbacks) instead of sampled grids where cusps matter |
+| 6. Format defects that block or corrupt loading | Dalton free-text and EFG rows inside the numeric `<External Electromagnetic Fields>` block; Elk grid datasets under names no AIM loader reads; response-property settings (`.LONDON`, `.B FREQ`) written as Hamiltonian fields | exact AIM-WFX-3.0 / AIM-H5 layouts, numeric-only numeric blocks, field records that describe Hamiltonian perturbations only; `aim inspect` and an `.aimh5` -> WFX -> `.aimh5` round trip in the host's own tests |
+
+A campaign marks a molecule `completed` only if `aim verify --audit` reconciles every manifest term or names the
+unresolved ones. Regional closure against AIM's own molecular value cannot detect classes 1-3, because both sides omit
+the same term; only comparison with the native value can.
+
+### What each wavefunction representation can supply
+
+| Representation (examples) | Exact density route | What AIM can claim once the classes above are closed |
+| --- | --- | --- |
+| Gaussian scalar orbitals or density matrix (PySCF, Dalton, LSDalton, openLOWDIN BOA, CP2K molecular) | primitives + MO coefficients or AO density matrix | topology, basins, populations, kinetic energies; basin interaction energies when a pair density is exported (determinant, or the state's 2-RDM) |
+| Gaussian two- and four-component spinors (DIRAC, ChronusQ, BAGEL, PyBERTHA) | large and small component spinors, Kramers 1-RDM | J0 topology and basins; native-operator basin interaction energies when the operator record and manifest are present; X2C picture-changed states are density-only unless the picture-change operator is exported |
+| Multicomponent quantum nuclei (openLOWDIN APMO/NEO) | electronic and nuclear species orbitals and RDMs | species marginals and Gamma_MC topology; multicomponent basin interaction energies with the four-part reporting of AGENTS.md item 9 |
+| Multiwavelet density (MADNESS) | in-process `aim_density_source` with derivatives | density observables directly; energies need exported orbitals and exchange data |
+| Plane-wave valence grids (Quantum ESPRESSO, CP2K periodic) | FFT grid density with cell and k-point weights | valence-only observables declared as such; all-electron claims need PAW reconstruction |
+| All-electron LAPW (Elk) | muffin-tin radial functions x spherical harmonics + interstitial plane waves | all-electron periodic topology and closure through a native evaluator; sampled grids are not sufficient |
+
 ## Common WFX writer adoption
 
 The molecular target is [AIM-WFX-3.0](CONVENTIONS.md#44-aim-wfx-30-extended-tags). Assess each native and
