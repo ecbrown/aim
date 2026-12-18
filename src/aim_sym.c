@@ -148,34 +148,19 @@ static void sym_orthonormal_basis_from_z(const double z_in[3], double frame[9])
     frame[6] = e3[0]; frame[7] = e3[1]; frame[8] = e3[2];
 }
 
-/* Gauss-Legendre rule on [-1, 1] using symmetric Newton polishing of P_n roots */
-static void sym_gl_rule_01(int32_t n, double a, double b, double *x_out, double *w_out)
+static int32_t sym_z_cheb_probe(double z, double *f_out, void *user)
 {
-    if (n <= 0 || !x_out || !w_out) return;
-    const int32_t m = (n + 1) / 2;
-    const double xm = 0.5 * (b + a);
-    const double xl = 0.5 * (b - a);
-    for (int32_t i = 0; i < m; ++i) {
-        double z = cos(M_PI * ((double)i + 0.75) / ((double)n + 0.5));
-        double pp = 0.0;
-        for (int it = 0; it < 64; ++it) {
-            double p1 = 1.0, p2 = 0.0;
-            for (int32_t j = 1; j <= n; ++j) {
-                double p3 = p2;
-                p2 = p1;
-                p1 = ((2.0 * (double)j - 1.0) * z * p2 - ((double)j - 1.0) * p3) / (double)j;
-            }
-            pp = (double)n * (z * p1 - p2) / (z * z - 1.0);
-            double z1 = z;
-            z = z1 - p1 / pp;
-            if (fabs(z - z1) <= 1e-15 * (1.0 + fabs(z))) break;
-        }
-        x_out[i] = xm - xl * z;
-        x_out[n - 1 - i] = xm + xl * z;
-        double w = 2.0 * xl / ((1.0 - z * z) * pp * pp);
-        w_out[i] = w;
-        w_out[n - 1 - i] = w;
-    }
+    int32_t L = *(const int32_t *)user;
+    double cz = (z < -1.0) ? -1.0 : ((z > 1.0) ? 1.0 : z);
+    f_out[0] = cos((double)L * acos(cz));
+    return AIM_OK;
+}
+
+static int32_t sym_phi_trig_probe(double phi, double *f_out, void *user)
+{
+    int32_t L = *(const int32_t *)user;
+    f_out[0] = cos((double)L * phi);
+    return AIM_OK;
 }
 
 static int sym_is_signed_perm_mat(const double M[9], double tol)
@@ -2280,17 +2265,23 @@ AIM_INTERNAL int32_t aim_sym_reduce_sphere_rule(
     if (est_L < 7) est_L = 7;
 
     if (wedge->is_axial_1d) {
-        int32_t nz = est_L + 4;
-        if (wedge->axial_half_z) nz = (nz + 1) / 2 + 2;
-        if (nz < 8) nz = 8;
-        double *z = (double *)malloc((size_t)nz * sizeof(double));
-        double *wz = (double *)malloc((size_t)nz * sizeof(double));
+        int32_t probe_deg = est_L + 4;
+        if (wedge->axial_half_z) probe_deg = (probe_deg + 1) / 2 + 2;
+        if (probe_deg < 8) probe_deg = 8;
+        const aim_quad_1d_opts z_opts = {
+            1e-12, 1e-12, 64, 8, (est_L >= 29 ? 1 : 0), 0, NULL
+        };
+        int32_t nz = 0;
+        double *z = NULL, *wz = NULL;
+        int32_t rc = aim_quad_build_rule_1d(
+            NULL, wedge->z_min, wedge->z_max, 1, sym_z_cheb_probe, &probe_deg,
+            &z_opts, &nz, &z, &wz, NULL);
+        if (rc != AIM_OK) { free(z); free(wz); return rc; }
         double *rp = (double *)malloc((size_t)nz * 3u * sizeof(double));
         double *rw = (double *)malloc((size_t)nz * sizeof(double));
-        if (!z || !wz || !rp || !rw) {
+        if (!rp || !rw) {
             free(z); free(wz); free(rp); free(rw); return AIM_ERR_NOMEM;
         }
-        sym_gl_rule_01(nz, wedge->z_min, wedge->z_max, z, wz);
         double scale = wedge->axial_half_z ? (4.0 * M_PI) : (2.0 * M_PI);
         for (int32_t i = 0; i < nz; ++i) {
             double st = sqrt(fmax(0.0, 1.0 - z[i] * z[i]));
@@ -2366,28 +2357,40 @@ AIM_INTERNAL int32_t aim_sym_reduce_sphere_rule(
     }
 
     if (wedge->has_wedge_sector) {
-        int32_t nz = est_L / 2 + 4;
-        if (wedge->mirror_z) nz = (nz + 1) / 2 + 3;
-        if (nz < 6) nz = 6;
+        int32_t z_deg = est_L / 2 + 4;
+        if (wedge->mirror_z) z_deg = (z_deg + 1) / 2 + 3;
+        if (z_deg < 6) z_deg = 6;
         double dphi = wedge->phi_max - wedge->phi_min;
-        int32_t nphi = (int32_t)ceil((double)(est_L + 4) * dphi / (2.0 * M_PI)) + 2;
-        if (nphi < 4) nphi = 4;
-        int32_t ntot = nz * nphi;
-        double *z = (double *)malloc((size_t)nz * sizeof(double));
-        double *wz = (double *)malloc((size_t)nz * sizeof(double));
-        double *ph = (double *)malloc((size_t)nphi * sizeof(double));
-        double *wph = (double *)malloc((size_t)nphi * sizeof(double));
+        int32_t phi_deg = (int32_t)ceil((double)(est_L + 4) * dphi / (2.0 * M_PI)) + 2;
+        if (phi_deg < 4) phi_deg = 4;
+        const aim_quad_1d_opts w_opts = {
+            1e-12, 1e-12, 64, 8, (est_L >= 29 ? 1 : 0), 0, NULL
+        };
+        int32_t nz = 0, n_az = 0;
+        double *z = NULL, *wz = NULL, *ph = NULL, *wph = NULL;
+        int32_t rc = aim_quad_build_rule_1d(
+            NULL, wedge->z_min, wedge->z_max, 1, sym_z_cheb_probe, &z_deg,
+            &w_opts, &nz, &z, &wz, NULL);
+        if (rc == AIM_OK) {
+            rc = aim_quad_build_rule_1d(
+                NULL, wedge->phi_min, wedge->phi_max, 1, sym_phi_trig_probe, &phi_deg,
+                &w_opts, &n_az, &ph, &wph, NULL);
+        }
+        if (rc != AIM_OK) {
+            free(z); free(wz); free(ph); free(wph);
+            return rc;
+        }
+        int32_t ntot = nz * n_az;
         double *rp = (double *)malloc((size_t)ntot * 3u * sizeof(double));
         double *rw = (double *)malloc((size_t)ntot * sizeof(double));
-        if (!z || !wz || !ph || !wph || !rp || !rw) {
-            free(z); free(wz); free(ph); free(wph); free(rp); free(rw); return AIM_ERR_NOMEM;
+        if (!rp || !rw) {
+            free(z); free(wz); free(ph); free(wph); free(rp); free(rw);
+            return AIM_ERR_NOMEM;
         }
-        sym_gl_rule_01(nz, wedge->z_min, wedge->z_max, z, wz);
-        sym_gl_rule_01(nphi, wedge->phi_min, wedge->phi_max, ph, wph);
         int32_t idx = 0;
         for (int32_t iz = 0; iz < nz; ++iz) {
             double st = sqrt(fmax(0.0, 1.0 - z[iz] * z[iz]));
-            for (int32_t ip = 0; ip < nphi; ++ip) {
+            for (int32_t ip = 0; ip < n_az; ++ip) {
                 double uloc[3] = {st * cos(ph[ip]), st * sin(ph[ip]), z[iz]};
                 sym_mat3_vec(ft, uloc, rp + 3 * idx);
                 rw[idx] = wz[iz] * wph[ip] * wedge->weight_mult;

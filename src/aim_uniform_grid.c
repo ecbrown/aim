@@ -67,7 +67,7 @@ typedef struct aim_ugrid_field {
     double  cell_vol;     /* |det(axes)| = voxel volume */
     double  nelec;
     int32_t nelec_source_reported;
-    double  box_trapezoidal_integral;
+    double  box_reference_integral;
     double  boundary_max_rho;
     double  max_rho;
     int32_t pseudo_density;
@@ -102,7 +102,7 @@ static int32_t aim_ugrid_clamp_idx(int32_t idx, int32_t n)
 
 static void aim_ugrid_grid_metrics(
     const int32_t mesh[3], double voxel_vol, const double *rho,
-    double *trapz_out, double *bnd_max_out, double *max_out)
+    double *ref_integral_out, double *bnd_max_out, double *max_out)
 {
     double sum = 0.0, comp = 0.0, bmax = 0.0, gmax = 0.0;
     const size_t n12 = (size_t)mesh[1] * (size_t)mesh[2];
@@ -125,7 +125,7 @@ static void aim_ugrid_grid_metrics(
             }
         }
     }
-    if (trapz_out) *trapz_out = sum * voxel_vol;
+    if (ref_integral_out) *ref_integral_out = sum * voxel_vol;
     if (bnd_max_out) *bnd_max_out = bmax;
     if (max_out) *max_out = gmax;
 }
@@ -371,12 +371,12 @@ static int32_t aim_ugrid_load_field(const char *aimh5_path, aim_ugrid_field *ug)
                     rg = NULL;
                     aim_ugrid_grid_metrics(
                         ug->mesh, ug->cell_vol, ug->rho,
-                        &ug->box_trapezoidal_integral, &ug->boundary_max_rho, &ug->max_rho);
-                    if (!isfinite(ne)) ne = ug->box_trapezoidal_integral;
+                        &ug->box_reference_integral, &ug->boundary_max_rho, &ug->max_rho);
+                    if (!isfinite(ne)) ne = ug->box_reference_integral;
                     ug->nelec = ne;
                     ug->nelec_source_reported = count_reported;
-                    ok = isfinite(ne) && isfinite(ug->box_trapezoidal_integral) &&
-                         ug->box_trapezoidal_integral >= 0.0;
+                    ok = isfinite(ne) && isfinite(ug->box_reference_integral) &&
+                         ug->box_reference_integral >= 0.0;
                 }
             }
             free(ms); free(orig); free(ax); free(rg);
@@ -416,10 +416,10 @@ int32_t aim_h5_write_uniform_grid(
     if (!aim_h5_solid_inv3(axes_bohr9, inv_axes, &det)) return AIM_ERR_ARG;
     if (!aim_all_finite(rho_grid, ntot)) return AIM_ERR_PARSE;
 
-    double trapz = 0.0, bmax = 0.0, gmax = 0.0;
-    aim_ugrid_grid_metrics(mesh3, fabs(det), rho_grid, &trapz, &bmax, &gmax);
-    if (!isfinite(trapz) || trapz < 0.0) return AIM_ERR_PARSE;
-    const double ne_val = isfinite(nelec_opt) ? nelec_opt : trapz;
+    double ref_integral = 0.0, bmax = 0.0, gmax = 0.0;
+    aim_ugrid_grid_metrics(mesh3, fabs(det), rho_grid, &ref_integral, &bmax, &gmax);
+    if (!isfinite(ref_integral) || ref_integral < 0.0) return AIM_ERR_PARSE;
+    const double ne_val = isfinite(nelec_opt) ? nelec_opt : ref_integral;
 
     int create_standalone = 0;
     if (strchr(aimh5_path, '#') != NULL) {
@@ -510,7 +510,7 @@ int32_t aim_h5_write_uniform_grid(
                  aim_h5_h5_put_f64_arr(g_ug, "rho_grid", 3, d_grid, rho_grid) &&
                  aim_h5_h5_put_f64_scalar(g_ug, "nelec", ne_val) &&
                  aim_h5_h5_put_i32_scalar(g_ug, "nelec_source_reported", nelec_source_reported) &&
-                 aim_h5_h5_put_f64_scalar(g_ug, "box_trapezoidal_integral_electrons", trapz) &&
+                 aim_h5_h5_put_f64_scalar(g_ug, "box_reference_integral_electrons", ref_integral) &&
                  aim_h5_h5_put_f64_scalar(g_ug, "boundary_max_density", bmax);
             H5Gclose(g_ug);
         }
@@ -841,6 +841,7 @@ static int32_t aim_ugrid_basin_owner(
 
 typedef struct aim_ugrid_sample {
     double  rho;
+    double  w;
     int32_t owner;
     int32_t status;
 } aim_ugrid_sample;
@@ -865,27 +866,34 @@ static void aim_ugrid_quad_worker(aim_int begin, aim_int end, int32_t tid, void 
     const double sz = (double)(ug->mesh[2] - 1) / (double)jb->mesh[2];
     for (aim_int p = begin; p < end; ++p) {
         const size_t q = (size_t)p;
-        const int32_t i0 = (int32_t)(q / n1n2);
-        const size_t rem = q - (size_t)i0 * n1n2;
+        const size_t cell = q >> 3;
+        const int32_t g = (int32_t)(q & 7u);
+        const int32_t i0 = (int32_t)(cell / n1n2);
+        const size_t rem = cell - (size_t)i0 * n1n2;
         const int32_t i1 = (int32_t)(rem / (size_t)jb->mesh[2]);
         const int32_t i2 = (int32_t)(rem - (size_t)i1 * (size_t)jb->mesh[2]);
+        double gx = 0.0, gy = 0.0, gz = 0.0, wx = 0.0, wy = 0.0, wz = 0.0;
+        aim_quad_unit_gauss_node(2, (g >> 2) & 1, &gx, &wx);
+        aim_quad_unit_gauss_node(2, (g >> 1) & 1, &gy, &wy);
+        aim_quad_unit_gauss_node(2, g & 1, &gz, &wz);
         const double u[3] = {
-            ((double)i0 + 0.5) * sx,
-            ((double)i1 + 0.5) * sy,
-            ((double)i2 + 0.5) * sz
+            ((double)i0 + gx) * sx,
+            ((double)i1 + gy) * sy,
+            ((double)i2 + gz) * sz
         };
         double xyz[3];
         aim_ugrid_from_grid_coords(ug, u, xyz);
         aim_ugrid_sample *sp = &jb->samples[q];
         sp->rho = NAN;
-        double g[3] = {0.0, 0.0, 0.0};
-        if (aim_ugrid_eval_point(ug, xyz, 1, &sp->rho, g, NULL) != AIM_OK || !isfinite(sp->rho)) {
+        sp->w = wx * wy * wz;
+        double grad[3] = {0.0, 0.0, 0.0};
+        if (aim_ugrid_eval_point(ug, xyz, 1, &sp->rho, grad, NULL) != AIM_OK || !isfinite(sp->rho)) {
             sp->rho = NAN;
             sp->owner = -1;
             sp->status = AIM_UGRID_OWNER_FIELD_FAILURE;
             continue;
         }
-        double gnorm = hypot(hypot(g[0], g[1]), g[2]);
+        double gnorm = hypot(hypot(grad[0], grad[1]), grad[2]);
         if (fabs(sp->rho) < 1e-12 && gnorm < 1e-12) {
             sp->owner = aim_ugrid_nearest_att(jb->atts, jb->n_att, xyz);
             sp->status = AIM_UGRID_OWNER_OK;
@@ -972,7 +980,7 @@ static int32_t aim_ugrid_write_report(const char *h5_path, const aim_ugrid_repor
              aim_h5_h5_replace_i64_scalar(g_ug, "n_unresolved_step_limit", report->n_step_limit) &&
              aim_h5_h5_replace_i64_scalar(g_ug, "n_unresolved_field_failure", report->n_field_failure) &&
              aim_h5_h5_replace_f64_scalar(g_ug, "reference_electrons", report->native_count) &&
-             aim_h5_h5_replace_f64_scalar(g_ug, "box_trapezoidal_integral_electrons", report->box_integral) &&
+             aim_h5_h5_replace_f64_scalar(g_ug, "box_reference_integral_electrons", report->box_integral) &&
              aim_h5_h5_replace_f64_scalar(g_ug, "boundary_max_density", report->boundary_max_rho) &&
              aim_h5_h5_replace_f64_scalar(g_ug, "quadrature_integral_electrons", report->quadrature_integral) &&
              aim_h5_h5_replace_f64_scalar(g_ug, "raw_population_sum_electrons", report->population_sum) &&
@@ -995,14 +1003,16 @@ static int32_t aim_ugrid_integrate_level(
     int32_t n_att, const int32_t mesh[3], double *pop_out, double *vol_out,
     int64_t *pts_out, aim_ugrid_report *report)
 {
-    size_t n_samples = 1;
+    size_t n_cells = 1;
     for (int d = 0; d < 3; ++d) {
-        if (mesh[d] <= 0 || (size_t)mesh[d] > SIZE_MAX / n_samples) return AIM_ERR_RANGE;
-        n_samples *= (size_t)mesh[d];
+        if (mesh[d] <= 0 || (size_t)mesh[d] > SIZE_MAX / n_cells) return AIM_ERR_RANGE;
+        n_cells *= (size_t)mesh[d];
     }
-    if (n_samples > SIZE_MAX / sizeof(aim_ugrid_sample) || n_samples > (size_t)INT64_MAX) {
+    if (n_cells > SIZE_MAX / 8u || n_cells * 8u > SIZE_MAX / sizeof(aim_ugrid_sample) ||
+        n_cells * 8u > (size_t)INT64_MAX) {
         return AIM_ERR_RANGE;
     }
+    const size_t n_samples = n_cells * 8u;
     aim_ugrid_sample *samples = (aim_ugrid_sample *)malloc(n_samples * sizeof(*samples));
     double *n_comp = (double *)calloc((size_t)n_att, sizeof(double));
     double *v_comp = (double *)calloc((size_t)n_att, sizeof(double));
@@ -1018,7 +1028,7 @@ static int32_t aim_ugrid_integrate_level(
     memset(pts_out, 0, (size_t)n_att * sizeof(int64_t));
     double box_total_vol = ug->cell_vol *
         ((double)(ug->mesh[0] - 1) * (double)(ug->mesh[1] - 1) * (double)(ug->mesh[2] - 1));
-    const double dV = box_total_vol / (double)n_samples;
+    const double dV_cell = box_total_vol / (double)n_cells;
     double sum_tot = 0.0, tot_comp = 0.0, sum_pop = 0.0, pop_comp = 0.0;
     int64_t unres = 0, sep = 0, slim = 0, ffail = 0;
     for (size_t p = 0; p < n_samples; ++p) {
@@ -1028,10 +1038,11 @@ static int32_t aim_ugrid_integrate_level(
             ++ffail;
             continue;
         }
-        aim_h5_solid_kahan_add(dV * sp->rho, &sum_tot, &tot_comp);
+        const double w_pt = dV_cell * sp->w;
+        aim_h5_solid_kahan_add(w_pt * sp->rho, &sum_tot, &tot_comp);
         if (sp->owner >= 0 && sp->owner < n_att && sp->status == AIM_UGRID_OWNER_OK) {
-            aim_h5_solid_kahan_add(dV * sp->rho, &pop_out[sp->owner], &n_comp[sp->owner]);
-            aim_h5_solid_kahan_add(dV, &vol_out[sp->owner], &v_comp[sp->owner]);
+            aim_h5_solid_kahan_add(w_pt * sp->rho, &pop_out[sp->owner], &n_comp[sp->owner]);
+            aim_h5_solid_kahan_add(w_pt, &vol_out[sp->owner], &v_comp[sp->owner]);
             ++pts_out[sp->owner];
         } else {
             ++unres;
@@ -1234,7 +1245,7 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
     aim_ugrid_report report = {0};
     report.native_count_reported = ug.nelec_source_reported;
     report.native_count = ug.nelec_source_reported ? ug.nelec : NAN;
-    report.box_integral = ug.box_trapezoidal_integral;
+    report.box_integral = ug.box_reference_integral;
     report.boundary_max_rho = ug.boundary_max_rho;
     report.vacuum_box_contained_ok = (ug.boundary_max_rho <= fmax(1e-4, 1e-3 * ug.max_rho)) ? 1 : 0;
     report.tolerance = fmax(5e-3, 2e-4 * fmax(0.0, ug.nelec));
@@ -1272,9 +1283,9 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
     int32_t target_mesh[3], level_mesh[3];
     for (int d = 0; d < 3; ++d) {
         int32_t span = 2 * (ug.mesh[d] - 1);
-        target_mesh[d] = (span < 128) ? span : 128;
+        target_mesh[d] = (span < 64) ? span : 64;
         if (target_mesh[d] < 8) target_mesh[d] = 8;
-        level_mesh[d] = (target_mesh[d] < 16) ? target_mesh[d] : 16;
+        level_mesh[d] = (target_mesh[d] < 8) ? target_mesh[d] : 8;
     }
     double previous_integral = NAN;
     int have_previous = 0;
@@ -1284,7 +1295,7 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
         rc = aim_ugrid_integrate_level(
             ctx, &ug, atts, r_cap, n_bas, level_mesh, cur_pop, cur_vol, cur_pts, &report);
         if (rc != AIM_OK) break;
-        report.grid_residual = report.quadrature_integral - ug.box_trapezoidal_integral;
+        report.grid_residual = report.quadrature_integral - ug.box_reference_integral;
         report.closure_residual = ug.nelec_source_reported
             ? (report.population_sum - ug.nelec) : NAN;
         report.refinement_error = HUGE_VAL;

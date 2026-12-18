@@ -10,7 +10,7 @@
  * r_i = r_min q^i (and t = 0): g_{A,00} as exp of a spline of its logarithm, g_{A,lm} as a spline of the ratio
  * g_{A,lm} / g_{A,00}, with an exponential tail beyond the last node (the multipole approximate density is continuous there; its gradient and
  * Hessian are not in general, for the ratios stay at their last values). Everything is built from values of rho
- * (order 0) on atom-centered grids (a product Gauss-Legendre by trapezoid rule on each sphere), and evaluated, with its
+ * (order 0) on atom-centered grids (radial logarithmic nodes with adaptive positive-weight Lebedev spherical quadrature on each sphere), and evaluated, with its
  * first and second derivatives, in closed form. The multipole approximate density is cheap, and wrong by an amount that the search
  * estimates by sampling; no reported result ever comes from it. The search uses it only to propose starting points
  * (Newton on the exact density decides every point) and to say where the exact search can be skipped.
@@ -248,33 +248,10 @@ static int32_t aim_mad_tables(aim_multipole_approx_density *c, int32_t lmax)
 }
 
 /* ------------------------------------------------------------------------------------------------------------ *
- * Angular rule: Gauss-Legendre in cos(theta) by an equally spaced rule in phi. n_theta = lmax + 2 and n_phi =      *
- * 2 (lmax + 2) make it exact for every polynomial of degree 2 lmax + 3 on the sphere, so that the projection on    *
- * the harmonics of degree lmax is exact for a density that the harmonics of degree lmax + 3 describe. `shifted`    *
- * moves the phi grid by half a step: the validation points are not the quadrature points. Weights sum to 4 pi.    *
+ * Spherical angular rule: positive-weight Lebedev-Laikov quadrature of exact polynomial degree >= 2 lmax + 3   *
+ * via aim_quad_s2_rule_for_degree. `shifted` applies a deterministic proper SO(3) rotation so validation       *
+ * points do not coincide with construction nodes. Weights sum to 4 pi.                                        *
  * ------------------------------------------------------------------------------------------------------------ */
-
-static int32_t aim_mad_angular_count(int32_t lmax) { return 2 * (lmax + 2) * (lmax + 2); }
-
-static int32_t aim_mad_angular(int32_t lmax, int shifted, double *dir, double *w)
-{
-    const int nt = lmax + 2, np = 2 * (lmax + 2);
-    double x[AIM_MAD_LMAX_MAX + 2], wt[AIM_MAD_LMAX_MAX + 2];
-    aim_gauss_legendre(nt, x, wt);
-    int32_t n = 0;
-    for (int i = 0; i < nt; ++i) {
-        const double st = sqrt(fmax(0.0, 1.0 - x[i] * x[i]));
-        for (int j = 0; j < np; ++j) {
-            const double ph = AIM_TWO_PI * ((double)j + (shifted ? 0.0 : 0.5)) / (double)np;
-            dir[3 * n] = st * cos(ph);
-            dir[3 * n + 1] = st * sin(ph);
-            dir[3 * n + 2] = x[i];
-            w[n] = wt[i] * AIM_TWO_PI / (double)np;
-            ++n;
-        }
-    }
-    return n;
-}
 
 /* ------------------------------------------------------------------------------------------------------------ *
  * Becke's partition of unity, with size adjustment from the Bragg-Slater radii (Becke, J. Chem. Phys. 88, 2547,    *
@@ -727,13 +704,12 @@ static aim_multipole_approx_density *aim_mad_build(aim_ctx *ctx, const aim_densi
     if (rc != AIM_OK) goto fail;
 
     const int32_t nlm = c->nlm;
-    const int32_t n_ang = aim_mad_angular_count(lmax);
+    int32_t n_ang = 0;
+    rc = aim_quad_s2_rule_for_degree(2 * lmax + 3, 0, &n_ang, &dir, &wang);
+    if (rc != AIM_OK) goto fail;
     c->n_angular = n_ang;
-    dir = (double *)malloc((size_t)(3 * n_ang) * sizeof(double));
-    wang = (double *)malloc((size_t)n_ang * sizeof(double));
     Y = (double *)malloc((size_t)n_ang * (size_t)nlm * sizeof(double));
     if (!dir || !wang || !Y) { rc = AIM_ERR_NOMEM; goto fail; }
-    aim_mad_angular(lmax, 0, dir, wang);
     for (int32_t j = 0; j < n_ang; ++j) {
         double mon[AIM_MAD_NMON_MAX];
         for (int32_t k = 0; k < c->nmon; ++k) {
@@ -1113,6 +1089,14 @@ static int32_t aim_mad_valid_points(const aim_multipole_approx_density *c, aim_m
     const int32_t n_pair = (nat - 1 < AIM_MAD_NEIGHBORS) ? nat - 1 : AIM_MAD_NEIGHBORS;
     const int32_t n_dir = n_ang + 6 + 2 * n_pair;
     static const double axes[6][3] = {{1.0, 0.0, 0.0}, {-1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, -1.0, 0.0}, {0.0, 0.0, 1.0}, {0.0, 0.0, -1.0}};
+    int32_t n_val_ang = 0;
+    double *val_dir = NULL, *val_w = NULL;
+    if (aim_quad_s2_rule_for_degree(2 * c->lmax + 3, 1, &n_val_ang, &val_dir, &val_w) != AIM_OK ||
+        n_val_ang != n_ang) {
+        free(val_dir);
+        free(val_w);
+        return AIM_ERR_NOMEM;
+    }
     double *dir = (double *)malloc((size_t)(3 * n_dir) * sizeof(double));
     double *w = (double *)malloc((size_t)n_ang * sizeof(double));
     int32_t *nbr = (int32_t *)malloc((size_t)(n_pair + 1) * sizeof(int32_t)); /* not "near": a windows.h macro */
@@ -1126,6 +1110,8 @@ static int32_t aim_mad_valid_points(const aim_multipole_approx_density *c, aim_m
     v->status = (int32_t *)malloc((size_t)n * sizeof(int32_t));
     v->oom = (char *)calloc((size_t)n + 1, 1);
     if (!dir || !w || !nbr || !nbr_d || !v->x || !v->rho || !v->grad || !v->status || !v->oom) {
+        free(val_dir);
+        free(val_w);
         free(dir);
         free(w);
         free(nbr);
@@ -1133,7 +1119,10 @@ static int32_t aim_mad_valid_points(const aim_multipole_approx_density *c, aim_m
         aim_mad_valid_free(v);
         return AIM_ERR_NOMEM;
     }
-    aim_mad_angular(c->lmax, 1, dir, w);
+    memcpy(dir, val_dir, (size_t)(3 * n_ang) * sizeof(double));
+    memcpy(w, val_w, (size_t)n_ang * sizeof(double));
+    free(val_dir);
+    free(val_w);
     memcpy(dir + 3 * n_ang, axes, sizeof(axes));
     aim_int k = 0;
     for (int32_t A = 0; A < nat; ++A) {

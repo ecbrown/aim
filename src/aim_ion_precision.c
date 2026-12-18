@@ -30,19 +30,11 @@ enum {
     AIM_IP_MAX_GRID = 64,
     AIM_IP_MAX_XI = 20,
     AIM_IP_MAX_ETA = 16,
-    AIM_IP_ORDER = 12,
-    AIM_IP_NU = 10 * AIM_IP_ORDER,
-    AIM_IP_NT = 8 * AIM_IP_ORDER,
-    AIM_IP_J1_ORD_U = 8,
-    AIM_IP_J1_NU = 11 * AIM_IP_J1_ORD_U,
-    AIM_IP_J1_ORD_T = 7,
-    AIM_IP_J1_NT = 12 * AIM_IP_J1_ORD_T,
     AIM_IP_MRAD = 8,
     AIM_IP_J1_XI = 11,
     AIM_IP_J1_ETA = 8,
     AIM_IP_MAX_CUSP = 12,
-    AIM_IP_IAS_N = 25,
-    AIM_IP_BETHE_ORDER = 24
+    AIM_IP_IAS_N = 25
 };
 
 #define AIM_IP_EULER_GAMMA 0.57721566490153286060651209
@@ -147,89 +139,146 @@ static void ip_init_consts(const aim_ion_precision_config *cfg, aim_ip_consts *c
 }
 
 /* --------------------------------------------------------------------------
- * Gauss-Legendre rule & prolate quadrature grids
+ * Adaptive quadrature probes & prolate angular/radial rule builders
  * -------------------------------------------------------------------------- */
 typedef struct aim_ip_quad {
-    double th[AIM_IP_NT];
-    double tw[AIM_IP_NT];
-    double ang0[AIM_IP_NT][AIM_IP_MAX_ETA];
-    double dang0[AIM_IP_NT][AIM_IP_MAX_ETA];
-    double ang1_reg[AIM_IP_NT][AIM_IP_MAX_ETA];
-    double ang1[AIM_IP_NT][AIM_IP_MAX_ETA];
-    double dang1[AIM_IP_NT][AIM_IP_MAX_ETA];
+    int32_t nt;
     int32_t neta;
+    double *th;
+    double *tw;
+    double *ang0;
+    double *dang0;
+    double *ang1_reg;
+    double *ang1;
+    double *dang1;
 } aim_ip_quad;
 
-static void ip_build_rule_ord(int32_t panels, int32_t ord, const double *edges,
-                              double *nodes, double *weights)
+typedef struct ip_u_probe_ctx {
+    double  zeta;
+    int32_t deg;
+} ip_u_probe_ctx;
+
+static int32_t ip_u_probe(double u, double *f_out, void *user)
 {
-    double x[24], w[24];
-    aim_gauss_legendre(ord, x, w);
-    for (int32_t j = 0; j < panels; ++j) {
-        double mid = 0.5 * (edges[j + 1] + edges[j]);
-        double half = 0.5 * (edges[j + 1] - edges[j]);
-        for (int32_t i = 0; i < ord; ++i) {
-            nodes[(size_t)j * (size_t)ord + (size_t)i] = mid + half * x[i];
-            weights[(size_t)j * (size_t)ord + (size_t)i] = half * w[i];
-        }
-    }
+    const ip_u_probe_ctx *c = (const ip_u_probe_ctx *)user;
+    double cu = cosh(u);
+    f_out[0] = (1.0 + cu) * exp(-c->zeta * (cu - 1.0)) * cos((double)c->deg * u);
+    return AIM_OK;
 }
 
-static void ip_build_rule(int32_t panels, const double *edges, double *nodes, double *weights)
+static int32_t ip_th_probe(double th, double *f_out, void *user)
 {
-    ip_build_rule_ord(panels, AIM_IP_ORDER, edges, nodes, weights);
+    int32_t deg = *(const int32_t *)user;
+    f_out[0] = cos((double)deg * th) + sin((double)deg * th);
+    return AIM_OK;
 }
 
-static void ip_init_quad(int32_t neta, aim_ip_quad *q)
+static int32_t ip_cheb_m11_probe(double x, double *f_out, void *user)
+{
+    int32_t deg = *(const int32_t *)user;
+    double cx = (x < -1.0) ? -1.0 : ((x > 1.0) ? 1.0 : x);
+    f_out[0] = cos((double)deg * acos(cx));
+    return AIM_OK;
+}
+
+static void ip_quad_free(aim_ip_quad *q)
+{
+    if (!q) return;
+    free(q->th);
+    free(q->tw);
+    free(q->ang0);
+    free(q->dang0);
+    free(q->ang1_reg);
+    free(q->ang1);
+    free(q->dang1);
+    memset(q, 0, sizeof(*q));
+}
+
+static int32_t ip_init_ang_table(int32_t neta, int32_t n_edges, const double *edges,
+                                 int32_t high_order, aim_ip_quad *q)
 {
     memset(q, 0, sizeof(*q));
     q->neta = neta;
-    const double th_edges[9] = {
-        0.0, 0.002, 0.03, 0.25, 0.5 * AIM_PI, AIM_PI - 0.25, AIM_PI - 0.03, AIM_PI - 0.002, AIM_PI};
-    ip_build_rule(8, th_edges, q->th, q->tw);
-    for (int32_t it = 0; it < AIM_IP_NT; ++it) {
+    int32_t deg = 2 * neta + 8;
+    const aim_quad_1d_opts opts = {
+        1e-13, 1e-13, 128, 10, high_order,
+        (n_edges > 2) ? (n_edges - 2) : 0, (n_edges > 2) ? (edges + 1) : NULL
+    };
+    int32_t rc = aim_quad_build_rule_1d(
+        NULL, edges[0], edges[n_edges - 1], 1, ip_th_probe, &deg, &opts,
+        &q->nt, &q->th, &q->tw, NULL);
+    if (rc != AIM_OK || q->nt <= 0) {
+        ip_quad_free(q);
+        return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+    }
+    const size_t sz = (size_t)q->nt * (size_t)AIM_IP_MAX_ETA;
+    q->ang0 = (double *)calloc(sz, sizeof(double));
+    q->dang0 = (double *)calloc(sz, sizeof(double));
+    q->ang1_reg = (double *)calloc(sz, sizeof(double));
+    q->ang1 = (double *)calloc(sz, sizeof(double));
+    q->dang1 = (double *)calloc(sz, sizeof(double));
+    if (!q->ang0 || !q->dang0 || !q->ang1_reg || !q->ang1 || !q->dang1) {
+        ip_quad_free(q);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t it = 0; it < q->nt; ++it) {
         double th = q->th[it];
-        aim_eto_prolate_angular(neta, 0, th, q->ang0[it], q->dang0[it]);
-        aim_eto_prolate_angular(neta, 1, th, q->ang1_reg[it], q->dang1[it]);
+        size_t off = (size_t)it * (size_t)AIM_IP_MAX_ETA;
+        aim_eto_prolate_angular(neta, 0, th, q->ang0 + off, q->dang0 + off);
+        aim_eto_prolate_angular(neta, 1, th, q->ang1_reg + off, q->dang1 + off);
         double ct = cos(th), st = sin(th);
         for (int32_t l = 0; l < neta; ++l) {
-            double reg = q->ang1_reg[it][l], dreg = q->dang1[it][l];
-            q->ang1[it][l] = st * reg;
-            q->dang1[it][l] = ct * reg + st * dreg;
+            double reg = q->ang1_reg[off + l], dreg = q->dang1[off + l];
+            q->ang1[off + l] = st * reg;
+            q->dang1[off + l] = ct * reg + st * dreg;
         }
     }
+    return AIM_OK;
 }
 
-static void ip_radial_u_grid_ord(double R, int32_t ord, double *u_out, double *uw_out, double *zeta_out)
+static int32_t ip_init_quad(int32_t neta, aim_ip_quad *q)
+{
+    static const double th_edges[9] = {
+        0.0, 0.002, 0.03, 0.25, 0.5 * AIM_PI, AIM_PI - 0.25, AIM_PI - 0.03, AIM_PI - 0.002, AIM_PI};
+    return ip_init_ang_table(neta, 9, th_edges, 1, q);
+}
+
+static int32_t ip_build_u_grid_from_t(double R, int32_t n_t_edges, const double *t_edges,
+                                      int32_t deg, int32_t high_order,
+                                      int32_t *nu_out, double **u_out, double **uw_out, double *zeta_out)
 {
     double a = 0.5 * R;
     double zeta = a * (1.0 + exp(-a));
     if (zeta_out) *zeta_out = zeta;
-    const double t_edges[11] = {0.0, 5.0e-6, 4.0e-4, 0.025, 0.15, 0.5, 2.0, 6.0, 18.0, 40.0, 75.0};
-    double u_edges[11];
-    for (int32_t j = 0; j <= 10; ++j) {
+    double u_edges[16];
+    for (int32_t j = 0; j < n_t_edges; ++j) {
         u_edges[j] = 2.0 * asinh(sqrt(0.5 * t_edges[j] / zeta));
     }
-    ip_build_rule_ord(10, ord, u_edges, u_out, uw_out);
+    ip_u_probe_ctx pc = {zeta, deg};
+    const aim_quad_1d_opts opts = {1e-13, 1e-13, 128, 10, high_order, n_t_edges - 2, u_edges + 1};
+    int32_t rc = aim_quad_build_rule_1d(
+        NULL, u_edges[0], u_edges[n_t_edges - 1], 1, ip_u_probe, &pc, &opts,
+        nu_out, u_out, uw_out, NULL);
+    if (rc != AIM_OK || *nu_out <= 0) {
+        free(*u_out); free(*uw_out); *u_out = NULL; *uw_out = NULL; *nu_out = 0;
+        return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+    }
+    return AIM_OK;
 }
 
-static void ip_radial_u_grid(double R, double *u_out, double *uw_out, double *zeta_out)
+static int32_t ip_radial_u_grid(double R, int32_t nxi, int32_t *nu_out,
+                                double **u_out, double **uw_out, double *zeta_out)
 {
-    ip_radial_u_grid_ord(R, AIM_IP_ORDER, u_out, uw_out, zeta_out);
+    static const double t_edges[11] = {0.0, 5.0e-6, 4.0e-4, 0.025, 0.15, 0.5, 2.0, 6.0, 18.0, 40.0, 75.0};
+    return ip_build_u_grid_from_t(R, 11, t_edges, 2 * nxi + 6, 1, nu_out, u_out, uw_out, zeta_out);
 }
 
-static void ip_j1_radial_u_grid(double R, double *u_out, double *uw_out, double *zeta_out)
+static int32_t ip_j1_radial_u_grid(double R, int32_t nxi, int32_t *nu_out,
+                                   double **u_out, double **uw_out, double *zeta_out)
 {
-    double a = 0.5 * R;
-    double zeta = a * (1.0 + exp(-a));
-    if (zeta_out) *zeta_out = zeta;
-    const double t_edges[12] = {
+    static const double t_edges[12] = {
         0.0, 2.0e-6, 4.0e-5, 6.0e-4, 0.006, 0.04, 0.18, 0.6, 2.0, 6.5, 20.0, 65.0};
-    double u_edges[12];
-    for (int32_t j = 0; j <= 11; ++j) {
-        u_edges[j] = 2.0 * asinh(sqrt(0.5 * t_edges[j] / zeta));
-    }
-    ip_build_rule_ord(11, AIM_IP_J1_ORD_U, u_edges, u_out, uw_out);
+    return ip_build_u_grid_from_t(R, 12, t_edges, 2 * nxi + 4, 0, nu_out, u_out, uw_out, zeta_out);
 }
 
 static void ip_eval_rad0_full(int32_t nxi, double zeta, double u,
@@ -416,10 +465,9 @@ static void ip_j0_free(aim_ip_j0_sol *s)
     }
 }
 
-static void ip_dot_tensor_acc(int32_t nx, int32_t na, const double *rv, const double *du,
-                              const double ang[AIM_IP_NT][AIM_IP_MAX_ETA],
-                              const double dang[AIM_IP_NT][AIM_IP_MAX_ETA],
-                              const double m[AIM_IP_NT][10], double *blocks)
+static void ip_dot_tensor_acc(int32_t nx, int32_t na, int32_t nt, const double *rv, const double *du,
+                              const double *ang, const double *dang,
+                              const double *m, double *blocks)
 {
     double vv[AIM_IP_MAX_ETA][AIM_IP_MAX_ETA] = {{0}};
     double uv[AIM_IP_MAX_ETA][AIM_IP_MAX_ETA] = {{0}};
@@ -428,8 +476,10 @@ static void ip_dot_tensor_acc(int32_t nx, int32_t na, const double *rv, const do
     double ur[AIM_IP_MAX_ETA][AIM_IP_MAX_ETA] = {{0}};
     double rr[AIM_IP_MAX_ETA][AIM_IP_MAX_ETA] = {{0}};
 
-    for (int32_t t = 0; t < AIM_IP_NT; ++t) {
-        const double *y = ang[t], *dy = dang[t], *mt = m[t];
+    for (int32_t t = 0; t < nt; ++t) {
+        const double *y = ang + (size_t)t * (size_t)AIM_IP_MAX_ETA;
+        const double *dy = dang + (size_t)t * (size_t)AIM_IP_MAX_ETA;
+        const double *mt = m + (size_t)t * 10u;
         for (int32_t a = 0; a < na; ++a) {
             double vv_y = mt[0] * y[a] + mt[2] * dy[a];
             double vv_dy = mt[2] * y[a] + mt[5] * dy[a];
@@ -463,29 +513,34 @@ static void ip_dot_tensor_acc(int32_t nx, int32_t na, const double *rv, const do
     }
 }
 
-static void ip_j0_slice(const aim_ip_consts *c, const aim_ip_quad *quad, int32_t nxi, int32_t neta,
-                        double R, int32_t endpoint, double *local)
+static int32_t ip_j0_slice(const aim_ip_consts *c, const aim_ip_quad *quad, int32_t nxi, int32_t neta,
+                           double R, int32_t endpoint, double *local)
 {
     const double eg_r[3] = {-0.5, -0.5, 1.0};
     const double ng_r[3] = {-1.0, 1.0, 0.0};
     double a = 0.5 * R, zeta = 0.0;
-    double u[AIM_IP_NU], uw[AIM_IP_NU];
-    ip_radial_u_grid(R, u, uw, &zeta);
+    int32_t nu = 0;
+    double *u = NULL, *uw = NULL;
+    int32_t rc = ip_radial_u_grid(R, nxi, &nu, &u, &uw, &zeta);
+    if (rc != AIM_OK) return rc;
+    double *metrics = (double *)malloc((size_t)quad->nt * 10u * sizeof(double));
+    if (!metrics) { free(u); free(uw); return AIM_ERR_NOMEM; }
     double rscale = 0.5 * (1.0 + (1.0 - a) * exp(-a)) / zeta;
     double inv_m_ab = 0.5 / c->mass[0] + 0.5 / c->mass[1];
 
-    for (int32_t iu = 0; iu < AIM_IP_NU; ++iu) {
+    for (int32_t iu = 0; iu < nu; ++iu) {
         double cu = cosh(u[iu]), su = sinh(u[iu]);
         double rad[AIM_IP_MAX_XI], du[AIM_IP_MAX_XI];
         aim_eto_prolate_radial(nxi, 0, zeta, u[iu], rad, du);
         double rad_sc = rscale * (cu - 1.0) / su;
-        double metrics[AIM_IP_NT][10] = {{0}};
-        for (int32_t it = 0; it < AIM_IP_NT; ++it) {
+        memset(metrics, 0, (size_t)quad->nt * 10u * sizeof(double));
+        for (int32_t it = 0; it < quad->nt; ++it) {
             double th = quad->th[it], ct = cos(th), st = sin(th);
             double rho = a * su * st, z = a * cu * ct;
             double weight = 2.0 * AIM_PI * (a * a * a) * (cu * cu - ct * ct) * su * st * uw[iu] * quad->tw[it];
+            double *mt = metrics + (size_t)it * 10u;
             if (endpoint) {
-                metrics[it][9] = weight * inv_m_ab;
+                mt[9] = weight * inv_m_ab;
             } else {
                 double rA = a * (cu + ct), rB = a * (cu - ct);
                 double V = 1.0 / R - 1.0 / rA - 1.0 / rB;
@@ -506,24 +561,28 @@ static void ip_j0_slice(const aim_ip_consts *c, const aim_ip_quad *quad, int32_t
                     for (int32_t h = 0; h < 3; ++h) {
                         dx[h] = e * erho[h] + r * tilt[h];
                         dz[h] = e * ez[h] + r * radg[h];
-                        metrics[it][6 + h] += f * r * dz[h];
+                        mt[6 + h] += f * r * dz[h];
                     }
                     for (int32_t h = 0; h < 3; ++h)
                         for (int32_t k = h; k < 3; ++k)
                             gram[h][k] += f * (dx[h] * dx[k] + dz[h] * dz[k]);
-                    metrics[it][9] += f * r * r;
+                    mt[9] += f * r * r;
                 }
-                metrics[it][0] = gram[0][0] + weight * V;
-                metrics[it][1] = gram[0][1];
-                metrics[it][2] = gram[0][2];
-                metrics[it][3] = gram[1][1];
-                metrics[it][4] = gram[1][2];
-                metrics[it][5] = gram[2][2];
+                mt[0] = gram[0][0] + weight * V;
+                mt[1] = gram[0][1];
+                mt[2] = gram[0][2];
+                mt[3] = gram[1][1];
+                mt[4] = gram[1][2];
+                mt[5] = gram[2][2];
             }
         }
-        ip_dot_tensor_acc(nxi, neta, rad, du, quad->ang0, quad->dang0,
-                          (const double (*)[10])metrics, local);
+        ip_dot_tensor_acc(nxi, neta, quad->nt, rad, du, quad->ang0, quad->dang0,
+                          metrics, local);
     }
+    free(metrics);
+    free(u);
+    free(uw);
+    return AIM_OK;
 }
 
 static int32_t ip_assemble_sine_mat(int32_t grid, int32_t modes, int32_t nb, double width,
@@ -656,17 +715,20 @@ static int32_t ip_solve_j0(const aim_ip_consts *c, const aim_ip_quad *quad,
         free(sx);
         return AIM_ERR_NOMEM;
     }
-    for (int32_t e = 0; e < 2; ++e) {
+    int32_t rc = AIM_OK;
+    for (int32_t e = 0; e < 2 && rc == AIM_OK; ++e) {
         memset(local, 0, 3 * block * sizeof(*local));
-        ip_j0_slice(c, quad, nxi, neta, sol->lo + (double)e * sol->width, 1, local);
+        rc = ip_j0_slice(c, quad, nxi, neta, sol->lo + (double)e * sol->width, 1, local);
         memcpy(endpoint + (size_t)e * block, local + 2 * block, block * sizeof(*local));
     }
     memset(local, 0, 3 * (size_t)grid * block * sizeof(*local));
-    for (int32_t j = 0; j < grid; ++j) {
+    for (int32_t j = 0; j < grid && rc == AIM_OK; ++j) {
         double R = sol->lo + sol->width * ((double)j + 1.0) / ((double)grid + 1.0);
-        ip_j0_slice(c, quad, nxi, neta, R, 0, local + (size_t)j * 3 * block);
+        rc = ip_j0_slice(c, quad, nxi, neta, R, 0, local + (size_t)j * 3 * block);
     }
-    int32_t rc = ip_assemble_sine_mat(grid, modes, nb, sol->width, inv_mass, local, endpoint, h, s);
+    if (rc == AIM_OK) {
+        rc = ip_assemble_sine_mat(grid, modes, nb, sol->width, inv_mass, local, endpoint, h, s);
+    }
     free(local);
     free(endpoint);
 
@@ -1110,6 +1172,102 @@ static void ip_set_closure(aim_ion_operator_closure *cl, double om0, double om1,
     cl->geom_omega[1] = geom1;
 }
 
+typedef struct ip_row12_ctx {
+    const aim_ip_consts *c;
+    const aim_ip_j0_sol *sol;
+    int32_t              j;
+    int32_t              v;
+    double               u;
+    double               a;
+    double               uw_iu;
+    const double        *rad;
+    const double        *du;
+    const double        *lu;
+    const double        *dz;
+    const double        *dzz;
+    const double        *dzu;
+} ip_row12_ctx;
+
+static int32_t ip_row12_theta_fn(double th, double *f_out, void *user)
+{
+    const ip_row12_ctx *rcx = (const ip_row12_ctx *)user;
+    const aim_ip_consts *c = rcx->c;
+    const aim_ip_j0_sol *sol = rcx->sol;
+    const double u_v = rcx->u, a = rcx->a;
+    const double cu = cosh(u_v), su = sinh(u_v);
+    const double ct = cos(th), st = sin(th);
+    const double weight = 2.0 * AIM_PI * (a * a * a) * (cu * cu - ct * ct) * su * st * rcx->uw_iu;
+    double ang[AIM_IP_MAX_ETA], dang[AIM_IP_MAX_ETA];
+    aim_eto_prolate_angular(sol->neta, 0, th, ang, dang);
+    aim_ip_pt6d pt;
+    ip_eval_pt6d(sol, rcx->j, u_v, th, rcx->rad, rcx->du, rcx->lu,
+                 rcx->dz, rcx->dzz, rcx->dzu, ang, dang, rcx->v, 1, &pt);
+
+    const double psi = pt.psi, psi2 = psi * psi;
+    const double rA = pt.rA, rB = pt.rB, R = sol->lo + sol->width * ((double)rcx->j + 1.0) / ((double)sol->grid + 1.0);
+    const double V = 1.0 / R - 1.0 / rA - 1.0 / rB;
+    const double ge2 = pt.g[2][0] * pt.g[2][0] + pt.g[2][1] * pt.g[2][1];
+    const double ga2 = pt.g[0][0] * pt.g[0][0] + pt.g[0][1] * pt.g[0][1];
+    const double gb2 = pt.g[1][0] * pt.g[1][0] + pt.g[1][1] * pt.g[1][1];
+    const double ge = (0.5 / c->mass[2]) * ge2;
+    const double ga = (0.5 / c->mass[0]) * ga2;
+    const double gb = (0.5 / c->mass[1]) * gb2;
+    const double ke = -(0.5 / c->mass[2]) * psi * pt.lap_s[2];
+    const double ka = -(0.5 / c->mass[0]) * psi * pt.lap_s[0];
+    const double kb = -(0.5 / c->mass[1]) * psi * pt.lap_s[1];
+    const double gtot = ge + ga + gb;
+    const double pe4_dr_w = 2.0 * (sol->E[rcx->v] - V) * psi +
+                            pt.lap_s[0] / c->mass[0] + pt.lap_s[1] / c->mass[1];
+
+    const double dAe_rho = pt.rho, dAe_z = pt.z + a;
+    const double dBe_rho = pt.rho, dBe_z = pt.z - a;
+    const double dot_e_A = pt.g[2][0] * pt.g[0][0] + pt.g[2][1] * pt.g[0][1];
+    const double r_eA_ge = dAe_rho * pt.g[2][0] + dAe_z * pt.g[2][1];
+    const double r_eA_gA = dAe_rho * pt.g[0][0] + dAe_z * pt.g[0][1];
+    const double val_rae = -(dot_e_A / rA + (r_eA_ge * r_eA_gA) / (rA * rA * rA));
+
+    const double dot_e_B = pt.g[2][0] * pt.g[1][0] + pt.g[2][1] * pt.g[1][1];
+    const double r_eB_ge = dBe_rho * pt.g[2][0] + dBe_z * pt.g[2][1];
+    const double r_eB_gB = dBe_rho * pt.g[1][0] + dBe_z * pt.g[1][1];
+    const double val_rbe = -(dot_e_B / rB + (r_eB_ge * r_eB_gB) / (rB * rB * rB));
+
+    const double dot_AB = pt.g[0][0] * pt.g[1][0] + pt.g[0][1] * pt.g[1][1];
+    const double val_rab = -(dot_AB / R + (pt.g[0][1] * pt.g[1][1]) / R);
+
+    const double mu_ea = c->mass[0] / (1.0 + c->mass[0]);
+    const double mu_eb = c->mass[1] / (1.0 + c->mass[1]);
+    const double val_dr_ea = (mu_ea / AIM_PI) * ((sol->E[rcx->v] - V) * psi2 - gtot) / rA;
+    const double val_dr_eb = (mu_eb / AIM_PI) * ((sol->E[rcx->v] - V) * psi2 - gtot) / rB;
+    const double val_qea = -(2.0 * psi * r_eA_ge * log(rA)) / (4.0 * AIM_PI * rA * rA * rA);
+    const double val_qeb = -(2.0 * psi * r_eB_ge * log(rB)) / (4.0 * AIM_PI * rB * rB * rB);
+
+    f_out[0]  = weight * psi2;
+    f_out[1]  = weight * ge;
+    f_out[2]  = weight * ga;
+    f_out[3]  = weight * gb;
+    f_out[4]  = weight * ke;
+    f_out[5]  = weight * ka;
+    f_out[6]  = weight * kb;
+    f_out[7]  = weight * (-psi2 / rA);
+    f_out[8]  = weight * (-psi2 / rB);
+    f_out[9]  = weight * (psi2 / R);
+    f_out[10] = weight * (pt.lap_s[2] * pt.lap_s[2]);
+    f_out[11] = weight * (pt.lap_s[0] * pt.lap_s[0]);
+    f_out[12] = weight * (pt.lap_s[1] * pt.lap_s[1]);
+    f_out[13] = weight * val_rae;
+    f_out[14] = weight * val_rbe;
+    f_out[15] = weight * val_rab;
+    f_out[16] = weight * val_dr_ea;
+    f_out[17] = weight * val_dr_eb;
+    f_out[18] = weight * (pe4_dr_w * pe4_dr_w);
+    f_out[19] = weight * val_qea;
+    f_out[20] = weight * val_qeb;
+    f_out[21] = weight * (psi2 / (4.0 * AIM_PI * R * R * R));
+    f_out[22] = weight * (psi2 * R);
+    f_out[23] = weight * (psi2 / R);
+    return AIM_OK;
+}
+
 static int32_t ip_integrate_row12(const aim_ip_consts *c, const aim_ip_j0_sol *sol,
                                   const aim_ip_ias *ias, aim_ion_level_report *lvl)
 {
@@ -1129,23 +1287,24 @@ static int32_t ip_integrate_row12(const aim_ip_consts *c, const aim_ip_j0_sol *s
     aim_dd acc[4][OP_COUNT];
     memset(acc, 0, sizeof(acc));
 
-    double gl_x[AIM_IP_ORDER], gl_w[AIM_IP_ORDER];
-    aim_gauss_legendre(AIM_IP_ORDER, gl_x, gl_w);
     const double base_edges[9] = {
         0.0, 0.002, 0.03, 0.25, 0.5 * AIM_PI, AIM_PI - 0.25, AIM_PI - 0.03, AIM_PI - 0.002, AIM_PI};
+    const aim_quad_1d_opts row12_opts = {1e-12, 1e-11, 64, 8, 0, 0, NULL};
 
     for (int32_t j = 0; j < sol->grid; ++j) {
         double R = sol->lo + sol->width * ((double)j + 1.0) / ((double)sol->grid + 1.0);
         double a = 0.5 * R, zeta = 0.0;
-        double u[AIM_IP_NU], uw[AIM_IP_NU];
-        ip_radial_u_grid(R, u, uw, &zeta);
-        double ias_vals[AIM_IP_NU];
-        for (int32_t iu = 0; iu < AIM_IP_NU; ++iu) {
+        int32_t n_u = 0;
+        double *u = NULL, *uw = NULL;
+        int32_t rcu = ip_radial_u_grid(R, sol->nxi, &n_u, &u, &uw, &zeta);
+        if (rcu != AIM_OK) return rcu;
+        double *ias_vals = (double *)malloc((size_t)n_u * sizeof(double));
+        if (!ias_vals) { free(u); free(uw); return AIM_ERR_NOMEM; }
+        for (int32_t iu = 0; iu < n_u; ++iu) {
             ias_vals[iu] = ip_ias_theta_split(ias, v, R, u[iu]);
         }
 
-        for (int32_t iu = 0; iu < AIM_IP_NU; ++iu) {
-            double cu = cosh(u[iu]), su = sinh(u[iu]);
+        for (int32_t iu = 0; iu < n_u; ++iu) {
             double rad[AIM_IP_MAX_XI], du[AIM_IP_MAX_XI], lu[AIM_IP_MAX_XI];
             double dz[AIM_IP_MAX_XI], dzz[AIM_IP_MAX_XI], dzu[AIM_IP_MAX_XI];
             ip_eval_rad0_full(sol->nxi, zeta, u[iu], rad, du, lu, dz, dzz, dzu);
@@ -1167,96 +1326,29 @@ static int32_t ip_integrate_row12(const aim_ip_consts *c, const aim_ip_j0_sol *s
             edges[np++] = base_edges[7];
             edges[np++] = base_edges[8];
 
+            ip_row12_ctx rcx = {c, sol, j, v, u[iu], a, uw[iu], rad, du, lu, dz, dzz, dzu};
             for (int32_t ip = 0; ip < np - 1; ++ip) {
                 double p0 = edges[ip], p1 = edges[ip + 1];
-                double pmid = 0.5 * (p0 + p1), phalf = 0.5 * (p1 - p0);
+                double pmid = 0.5 * (p0 + p1);
                 int32_t regs[2] = {(pmid < th_mid) ? 1 : 0, (pmid < th_ias) ? 3 : 2};
-
-                for (int32_t iq = 0; iq < AIM_IP_ORDER; ++iq) {
-                    double th = pmid + phalf * gl_x[iq];
-                    double tw = phalf * gl_w[iq];
-                    double ct = cos(th), st = sin(th);
-                    double weight = 2.0 * AIM_PI * (a * a * a) * (cu * cu - ct * ct) * su * st * uw[iu] * tw;
-                    double ang[AIM_IP_MAX_ETA], dang[AIM_IP_MAX_ETA];
-                    aim_eto_prolate_angular(sol->neta, 0, th, ang, dang);
-                    aim_ip_pt6d pt;
-                    ip_eval_pt6d(sol, j, u[iu], th, rad, du, lu, dz, dzz, dzu, ang, dang, v, 1, &pt);
-
-                    double psi = pt.psi, psi2 = psi * psi;
-                    double rA = pt.rA, rB = pt.rB;
-                    double V = 1.0 / R - 1.0 / rA - 1.0 / rB;
-                    double ge2 = pt.g[2][0] * pt.g[2][0] + pt.g[2][1] * pt.g[2][1];
-                    double ga2 = pt.g[0][0] * pt.g[0][0] + pt.g[0][1] * pt.g[0][1];
-                    double gb2 = pt.g[1][0] * pt.g[1][0] + pt.g[1][1] * pt.g[1][1];
-                    double ge = (0.5 / c->mass[2]) * ge2;
-                    double ga = (0.5 / c->mass[0]) * ga2;
-                    double gb = (0.5 / c->mass[1]) * gb2;
-                    double ke = -(0.5 / c->mass[2]) * psi * pt.lap_s[2];
-                    double ka = -(0.5 / c->mass[0]) * psi * pt.lap_s[0];
-                    double kb = -(0.5 / c->mass[1]) * psi * pt.lap_s[1];
-                    double gtot = ge + ga + gb;
-
-                    double pe4_dr_w = 2.0 * (sol->E[v] - V) * psi +
-                                      pt.lap_s[0] / c->mass[0] + pt.lap_s[1] / c->mass[1];
-
-                    double dAe_rho = pt.rho, dAe_z = pt.z + a;
-                    double dBe_rho = pt.rho, dBe_z = pt.z - a;
-                    double dot_e_A = pt.g[2][0] * pt.g[0][0] + pt.g[2][1] * pt.g[0][1];
-                    double r_eA_ge = dAe_rho * pt.g[2][0] + dAe_z * pt.g[2][1];
-                    double r_eA_gA = dAe_rho * pt.g[0][0] + dAe_z * pt.g[0][1];
-                    double val_rae = -(dot_e_A / rA + (r_eA_ge * r_eA_gA) / (rA * rA * rA));
-
-                    double dot_e_B = pt.g[2][0] * pt.g[1][0] + pt.g[2][1] * pt.g[1][1];
-                    double r_eB_ge = dBe_rho * pt.g[2][0] + dBe_z * pt.g[2][1];
-                    double r_eB_gB = dBe_rho * pt.g[1][0] + dBe_z * pt.g[1][1];
-                    double val_rbe = -(dot_e_B / rB + (r_eB_ge * r_eB_gB) / (rB * rB * rB));
-
-                    double dot_AB = pt.g[0][0] * pt.g[1][0] + pt.g[0][1] * pt.g[1][1];
-                    double val_rab = -(dot_AB / R + (pt.g[0][1] * pt.g[1][1]) / R);
-
-                    double mu_ea = c->mass[0] / (1.0 + c->mass[0]);
-                    double mu_eb = c->mass[1] / (1.0 + c->mass[1]);
-                    double val_dr_ea = (mu_ea / AIM_PI) * ((sol->E[v] - V) * psi2 - gtot) / rA;
-                    double val_dr_eb = (mu_eb / AIM_PI) * ((sol->E[v] - V) * psi2 - gtot) / rB;
-
-                    double val_qea = -(2.0 * psi * r_eA_ge * log(rA)) / (4.0 * AIM_PI * rA * rA * rA);
-                    double val_qeb = -(2.0 * psi * r_eB_ge * log(rB)) / (4.0 * AIM_PI * rB * rB * rB);
-
-                    double obs[OP_COUNT];
-                    obs[OP_NORM] = psi2;
-                    obs[OP_GE] = ge;
-                    obs[OP_GA] = ga;
-                    obs[OP_GB] = gb;
-                    obs[OP_KE] = ke;
-                    obs[OP_KA] = ka;
-                    obs[OP_KB] = kb;
-                    obs[OP_VEA] = -psi2 / rA;
-                    obs[OP_VEB] = -psi2 / rB;
-                    obs[OP_VAB] = psi2 / R;
-                    obs[OP_PE4] = pt.lap_s[2] * pt.lap_s[2];
-                    obs[OP_PA4] = pt.lap_s[0] * pt.lap_s[0];
-                    obs[OP_PB4] = pt.lap_s[1] * pt.lap_s[1];
-                    obs[OP_RAE] = val_rae;
-                    obs[OP_RBE] = val_rbe;
-                    obs[OP_RAB] = val_rab;
-                    obs[OP_DR_EA] = val_dr_ea;
-                    obs[OP_DR_EB] = val_dr_eb;
-                    obs[OP_DR_PE4] = pe4_dr_w * pe4_dr_w;
-                    obs[OP_QEA] = val_qea;
-                    obs[OP_QEB] = val_qeb;
-                    obs[OP_QAB] = psi2 / (4.0 * AIM_PI * R * R * R);
-                    obs[OP_R] = psi2 * R;
-                    obs[OP_INVR] = psi2 / R;
-
-                    for (int32_t ridx = 0; ridx < 2; ++ridx) {
-                        int32_t bucket = regs[ridx];
-                        for (int32_t k = 0; k < OP_COUNT; ++k) {
-                            ip_dd_add_prod(&acc[bucket][k], weight, obs[k]);
-                        }
+                double pan_val[OP_COUNT] = {0};
+                int32_t qrc = aim_quad_1d_vec(
+                    NULL, p0, p1, OP_COUNT, ip_row12_theta_fn, &rcx, &row12_opts, pan_val, NULL);
+                if (qrc != AIM_OK) {
+                    free(ias_vals); free(u); free(uw);
+                    return qrc;
+                }
+                for (int32_t ridx = 0; ridx < 2; ++ridx) {
+                    int32_t bucket = regs[ridx];
+                    for (int32_t k = 0; k < OP_COUNT; ++k) {
+                        ip_dd_add_d(&acc[bucket][k], pan_val[k]);
                     }
                 }
             }
         }
+        free(ias_vals);
+        free(u);
+        free(uw);
     }
 
     aim_dd dd_delta_a = {0.0, 0.0}, dd_delta_b = {0.0, 0.0};
@@ -1370,6 +1462,13 @@ static int32_t ip_integrate_row12(const aim_ip_consts *c, const aim_ip_j0_sol *s
     return AIM_OK;
 }
 
+static int32_t ip_araki_r_probe(double r, double *f_out, void *user)
+{
+    (void)user;
+    f_out[0] = exp(-2.0 * r) / fmax(r, 1e-8);
+    return AIM_OK;
+}
+
 static double ip_araki_punctured_ball(const aim_ip_consts *c, const aim_ip_j0_sol *sol,
                                       int32_t v, int32_t atom, double delta_val, double rho_cut)
 {
@@ -1377,21 +1476,32 @@ static double ip_araki_punctured_ball(const aim_ip_consts *c, const aim_ip_j0_so
     for (int32_t k = 1; k < 10; ++k) {
         if (r_edges[k] <= r_edges[k - 1]) r_edges[k] = 1.5 * r_edges[k - 1];
     }
-    const int32_t r_ord = 6, mu_ord = 8;
-    double rn[10 * 6], rw[10 * 6];
-    double xmu[8], wmu[8];
-    ip_build_rule_ord(10, r_ord, r_edges, rn, rw);
-    aim_gauss_legendre(mu_ord, xmu, wmu);
+    const aim_quad_1d_opts r_opts = {1e-12, 1e-12, 128, 10, 0, 9, r_edges + 1};
+    int32_t n_r_araki = 0, n_mu = 0, mu_deg = 2 * sol->neta + 6;
+    double *rn = NULL, *rw = NULL, *xmu = NULL, *wmu = NULL;
+    int32_t rc = aim_quad_build_rule_1d(
+        NULL, r_edges[0], r_edges[10], 1, ip_araki_r_probe, NULL, &r_opts,
+        &n_r_araki, &rn, &rw, NULL);
+    const aim_quad_1d_opts mu_opts = {1e-12, 1e-12, 32, 6, 0, 0, NULL};
+    if (rc == AIM_OK && n_r_araki > 0) {
+        rc = aim_quad_build_rule_1d(
+            NULL, -1.0, 1.0, 1, ip_cheb_m11_probe, &mu_deg, &mu_opts,
+            &n_mu, &xmu, &wmu, NULL);
+    }
+    if (rc != AIM_OK || n_r_araki <= 0 || n_mu <= 0) {
+        free(rn); free(rw); free(xmu); free(wmu);
+        return NAN;
+    }
 
     aim_dd sum = {0.0, 0.0};
     const double sgn = (atom == 0) ? -1.0 : 1.0;
     for (int32_t j = 0; j < sol->grid; ++j) {
         double R = sol->lo + sol->width * ((double)j + 1.0) / ((double)sol->grid + 1.0);
         double z0 = 0.5 * sgn * R;
-        for (int32_t ir = 0; ir < 10 * r_ord; ++ir) {
+        for (int32_t ir = 0; ir < n_r_araki; ++ir) {
             double r_k = rn[ir];
             double rfac = 0.5 * rw[ir] / r_k;
-            for (int32_t im = 0; im < mu_ord; ++im) {
+            for (int32_t im = 0; im < n_mu; ++im) {
                 double mu = xmu[im];
                 double rho_cyl = r_k * sqrt(fmax(0.0, 1.0 - mu * mu));
                 double z_cyl = z0 + r_k * mu;
@@ -1401,6 +1511,10 @@ static double ip_araki_punctured_ball(const aim_ip_consts *c, const aim_ip_j0_so
             }
         }
     }
+    free(rn);
+    free(rw);
+    free(xmu);
+    free(wmu);
     return ip_dd_val(sum) + (log(rho_cut) + AIM_IP_EULER_GAMMA) * delta_val;
 }
 
@@ -1427,27 +1541,61 @@ static void ip_cusp_profile(double mu, double r, double *alpha_perp, double *alp
     }
 }
 
-static void ip_eval_j1_quad(int32_t neta, double th_j1[AIM_IP_J1_NT], double tw_j1[AIM_IP_J1_NT],
-                            double ang0[AIM_IP_J1_NT][AIM_IP_MAX_ETA],
-                            double dang0[AIM_IP_J1_NT][AIM_IP_MAX_ETA],
-                            double ang1_reg[AIM_IP_J1_NT][AIM_IP_MAX_ETA],
-                            double ang1[AIM_IP_J1_NT][AIM_IP_MAX_ETA],
-                            double dang1[AIM_IP_J1_NT][AIM_IP_MAX_ETA])
+static int32_t ip_init_j1_quad(int32_t neta, aim_ip_quad *q)
 {
-    const double th_edges[13] = {
+    static const double th_edges[13] = {
         0.0, 0.0015, 0.012, 0.06, 0.22, 0.65, 0.5 * AIM_PI,
         AIM_PI - 0.65, AIM_PI - 0.22, AIM_PI - 0.06, AIM_PI - 0.012, AIM_PI - 0.0015, AIM_PI};
-    ip_build_rule_ord(12, AIM_IP_J1_ORD_T, th_edges, th_j1, tw_j1);
-    for (int32_t it = 0; it < AIM_IP_J1_NT; ++it) {
-        double th = th_j1[it], ct = cos(th), st = sin(th);
-        aim_eto_prolate_angular(neta, 0, th, ang0[it], dang0[it]);
-        aim_eto_prolate_angular(neta, 1, th, ang1_reg[it], dang1[it]);
-        for (int32_t l = 0; l < neta; ++l) {
-            double reg = ang1_reg[it][l], dreg = dang1[it][l];
-            ang1[it][l] = st * reg;
-            dang1[it][l] = ct * reg + st * dreg;
+    return ip_init_ang_table(neta, 13, th_edges, 0, q);
+}
+
+typedef struct ip_bethe_k_ctx {
+    int32_t       m_orth;
+    double        E_ref;
+    double        dE_min;
+    const double *E1;
+    const double *g0;
+    const double *g1;
+    int32_t       n_comp;
+    int32_t       sub_dv;
+    double        j2[4];
+    double        dv[4];
+} ip_bethe_k_ctx;
+
+static int32_t ip_bethe_k_fn(double k, double *f_out, void *user)
+{
+    const ip_bethe_k_ctx *bc = (const ip_bethe_k_ctx *)user;
+    if (bc->n_comp == 1) {
+        double jk = 0.0;
+        for (int32_t m = 0; m < bc->m_orth; ++m) {
+            double dE = bc->E1[m] - bc->E_ref;
+            if (dE > bc->dE_min) jk -= (bc->g0[m] * bc->g0[m]) / (dE + k);
+        }
+        double val = bc->j2[0] + k * jk;
+        if (bc->sub_dv) val -= bc->dv[0] / k;
+        f_out[0] = val;
+        return AIM_OK;
+    }
+    double jk[2][2] = {{0}};
+    for (int32_t m = 0; m < bc->m_orth; ++m) {
+        double dE = bc->E1[m] - bc->E_ref;
+        if (dE <= bc->dE_min) continue;
+        double inv = -1.0 / (dE + k);
+        double gm0 = bc->g0[m], gm1 = bc->g1[m];
+        jk[0][0] += inv * gm0 * gm0;
+        jk[0][1] += inv * gm0 * gm1;
+        jk[1][0] += inv * gm1 * gm0;
+        jk[1][1] += inv * gm1 * gm1;
+    }
+    for (int32_t x = 0; x < 2; ++x) {
+        for (int32_t y = 0; y < 2; ++y) {
+            int32_t idx = 2 * x + y;
+            double val = bc->j2[idx] + k * jk[x][y];
+            if (bc->sub_dv) val -= bc->dv[idx] / k;
+            f_out[idx] = val;
         }
     }
+    return AIM_OK;
 }
 
 static void ip_qr_fit4(int32_t m, const double *A_in, const double *y_in, double d_out[4])
@@ -1592,9 +1740,7 @@ static int32_t ip_eval_bethe_log(const aim_ip_consts *c, const aim_ip_j0_sol *so
                                  aim_ion_level_report levels[2])
 {
     const int32_t n_cusp = (cfg->n_j1_cusp >= 4 && cfg->n_j1_cusp <= 12) ? cfg->n_j1_cusp : 9;
-    const int32_t nq_bethe = (cfg->n_quad_bethe >= 12 && cfg->n_quad_bethe <= 24)
-                                 ? cfg->n_quad_bethe
-                                 : AIM_IP_BETHE_ORDER;
+    (void)cfg->n_quad_bethe;
     const int32_t nb = sol->nb, modes = sol->modes, grid = sol->grid;
     const int32_t mrad = AIM_IP_MRAD;
     const int32_t n_elec_sp = AIM_IP_J1_XI * AIM_IP_J1_ETA;
@@ -1689,30 +1835,20 @@ static int32_t ip_eval_bethe_log(const aim_ip_consts *c, const aim_ip_j0_sol *so
     /* 2. Build J=1^- angular tables + slice-packed feature BLAS buffers */
     int32_t neta_j1 = (sol->neta > AIM_IP_J1_ETA) ? sol->neta : AIM_IP_J1_ETA;
     int32_t nxi_j1 = (sol->nxi > AIM_IP_J1_XI) ? sol->nxi : AIM_IP_J1_XI;
-    double th_j1[AIM_IP_J1_NT], tw_j1[AIM_IP_J1_NT];
-    double ang0_j1[AIM_IP_J1_NT][AIM_IP_MAX_ETA], dang0_j1[AIM_IP_J1_NT][AIM_IP_MAX_ETA];
-    double ang1_reg_j1[AIM_IP_J1_NT][AIM_IP_MAX_ETA], ang1_j1[AIM_IP_J1_NT][AIM_IP_MAX_ETA], dang1_j1[AIM_IP_J1_NT][AIM_IP_MAX_ETA];
-    ip_eval_j1_quad(neta_j1, th_j1, tw_j1, ang0_j1, dang0_j1, ang1_reg_j1, ang1_j1, dang1_j1);
+    aim_ip_quad qj1;
+    rc = ip_init_j1_quad(neta_j1, &qj1);
+    if (rc != AIM_OK) {
+        free(W_rad); free(dW_rad);
+        return rc;
+    }
 
-    const int32_t npt = AIM_IP_J1_NU * AIM_IP_J1_NT;
-    const int32_t kh_cols = 15 * npt;
-    const int32_t ks_cols = 2 * npt;
-    const int32_t kr_cols = 3 * npt;
-
+    int32_t cap_pt = 0;
     double *H1 = (double *)calloc((size_t)n_bas * (size_t)n_bas, sizeof(*H1));
     double *S1 = (double *)calloc((size_t)n_bas * (size_t)n_bas, sizeof(*S1));
     double *rhs_reg = (double *)calloc(4 * (size_t)n_bas, sizeof(*rhs_reg));
 
-    double *Fe_H0 = (double *)malloc((size_t)n_e * (size_t)kh_cols * sizeof(*Fe_H0));
-    double *Fe_H1 = (double *)malloc((size_t)n_e * (size_t)kr_cols * sizeof(*Fe_H1));
-    double *Fe_H0_slot = (double *)malloc((size_t)n_e * (size_t)kr_cols * sizeof(*Fe_H0_slot));
-    double *Fe_S = (double *)malloc((size_t)n_e * (size_t)ks_cols * sizeof(*Fe_S));
-    double *Ve = (double *)malloc((size_t)n_e * (size_t)ks_cols * sizeof(*Ve));
-    double *Fc_H = (double *)malloc((size_t)n_c * (size_t)kh_cols * sizeof(*Fc_H));
-    double *Fc_H_s0 = (double *)malloc((size_t)n_c * (size_t)kr_cols * sizeof(*Fc_H_s0));
-    double *Fc_H_s1 = (double *)malloc((size_t)n_c * (size_t)kr_cols * sizeof(*Fc_H_s1));
-    double *Fc_S = (double *)malloc((size_t)n_c * (size_t)ks_cols * sizeof(*Fc_S));
-    double *Vc = (double *)malloc((size_t)n_c * (size_t)ks_cols * sizeof(*Vc));
+    double *Fe_H0 = NULL, *Fe_H1 = NULL, *Fe_H0_slot = NULL, *Fe_S = NULL, *Ve = NULL;
+    double *Fc_H = NULL, *Fc_H_s0 = NULL, *Fc_H_s1 = NULL, *Fc_S = NULL, *Vc = NULL;
 
     double *L00 = (double *)malloc((size_t)n_e * (size_t)n_e * sizeof(*L00));
     double *L10 = (double *)malloc((size_t)n_e * (size_t)n_e * sizeof(*L10));
@@ -1727,13 +1863,11 @@ static int32_t ip_eval_bethe_log(const aim_ip_consts *c, const aim_ip_j0_sol *so
     double *S_cc = (double *)malloc((size_t)n_c * (size_t)n_c * sizeof(*S_cc));
     double *rhs_slice = (double *)malloc(4 * (size_t)n_e * sizeof(*rhs_slice));
 
-    if (!H1 || !S1 || !rhs_reg || !Fe_H0 || !Fe_H1 || !Fe_H0_slot || !Fe_S || !Ve ||
-        !Fc_H || !Fc_H_s0 || !Fc_H_s1 || !Fc_S || !Vc ||
+    if (!H1 || !S1 || !rhs_reg ||
         !L00 || !L10 || !L11 || !See || !L11_blk ||
         !K0_ce || !K1_ce || !S_ce || !K1_blk || !H_cc || !S_cc || !rhs_slice) {
+        ip_quad_free(&qj1);
         free(W_rad); free(dW_rad); free(H1); free(S1); free(rhs_reg);
-        free(Fe_H0); free(Fe_H1); free(Fe_H0_slot); free(Fe_S); free(Ve);
-        free(Fc_H); free(Fc_H_s0); free(Fc_H_s1); free(Fc_S); free(Vc);
         free(L00); free(L10); free(L11); free(See); free(L11_blk);
         free(K0_ce); free(K1_ce); free(S_ce); free(K1_blk);
         free(H_cc); free(S_cc); free(rhs_slice);
@@ -1756,8 +1890,35 @@ static int32_t ip_eval_bethe_log(const aim_ip_consts *c, const aim_ip_j0_sol *so
         int32_t is_end = (j < 0 || j >= grid);
         double R = sol->lo + sol->width * ((double)j + 1.0) / ((double)grid + 1.0);
         double a = 0.5 * R, zeta = 0.0;
-        double u[AIM_IP_J1_NU], uw[AIM_IP_J1_NU];
-        ip_j1_radial_u_grid(R, u, uw, &zeta);
+        int32_t n_u_j1 = 0;
+        double *u = NULL, *uw = NULL;
+        rc = ip_j1_radial_u_grid(R, nxi_j1, &n_u_j1, &u, &uw, &zeta);
+        if (rc != AIM_OK) break;
+        const int32_t npt = n_u_j1 * qj1.nt;
+        const int32_t kh_cols = 15 * npt;
+        const int32_t ks_cols = 2 * npt;
+        const int32_t kr_cols = 3 * npt;
+        if (npt > cap_pt) {
+            free(Fe_H0); free(Fe_H1); free(Fe_H0_slot); free(Fe_S); free(Ve);
+            free(Fc_H); free(Fc_H_s0); free(Fc_H_s1); free(Fc_S); free(Vc);
+            Fe_H0 = (double *)malloc((size_t)n_e * (size_t)kh_cols * sizeof(*Fe_H0));
+            Fe_H1 = (double *)malloc((size_t)n_e * (size_t)kr_cols * sizeof(*Fe_H1));
+            Fe_H0_slot = (double *)malloc((size_t)n_e * (size_t)kr_cols * sizeof(*Fe_H0_slot));
+            Fe_S = (double *)malloc((size_t)n_e * (size_t)ks_cols * sizeof(*Fe_S));
+            Ve = (double *)malloc((size_t)n_e * (size_t)ks_cols * sizeof(*Ve));
+            Fc_H = (double *)malloc((size_t)n_c * (size_t)kh_cols * sizeof(*Fc_H));
+            Fc_H_s0 = (double *)malloc((size_t)n_c * (size_t)kr_cols * sizeof(*Fc_H_s0));
+            Fc_H_s1 = (double *)malloc((size_t)n_c * (size_t)kr_cols * sizeof(*Fc_H_s1));
+            Fc_S = (double *)malloc((size_t)n_c * (size_t)ks_cols * sizeof(*Fc_S));
+            Vc = (double *)malloc((size_t)n_c * (size_t)ks_cols * sizeof(*Vc));
+            if (!Fe_H0 || !Fe_H1 || !Fe_H0_slot || !Fe_S || !Ve ||
+                !Fc_H || !Fc_H_s0 || !Fc_H_s1 || !Fc_S || !Vc) {
+                free(u); free(uw);
+                rc = AIM_ERR_NOMEM;
+                break;
+            }
+            cap_pt = npt;
+        }
         double zeta1 = 0.5 * (1.0 + (1.0 - a) * exp(-a));
         double h_end = is_end ? 0.5 : 1.0;
 
@@ -1765,7 +1926,7 @@ static int32_t ip_eval_bethe_log(const aim_ip_consts *c, const aim_ip_j0_sol *so
         memset(L11, 0, (size_t)n_e * (size_t)n_e * sizeof(*L11));
         if (!is_end) memset(rhs_slice, 0, 4 * (size_t)n_e * sizeof(*rhs_slice));
 
-        for (int32_t iu = 0; iu < AIM_IP_J1_NU && rc == AIM_OK; ++iu) {
+        for (int32_t iu = 0; iu < n_u_j1 && rc == AIM_OK; ++iu) {
             double cu = cosh(u[iu]), su = sinh(u[iu]);
             double thalf = (u[iu] < 1.0e-4) ? (0.5 * u[iu] - (u[iu] * u[iu] * u[iu]) / 24.0) : tanh(0.5 * u[iu]);
             double rad0[AIM_IP_MAX_XI], du0[AIM_IP_MAX_XI], dz0[AIM_IP_MAX_XI];
@@ -1773,12 +1934,13 @@ static int32_t ip_eval_bethe_log(const aim_ip_consts *c, const aim_ip_j0_sol *so
             ip_eval_rad0_full(nxi_j1, zeta, u[iu], rad0, du0, NULL, dz0, NULL, NULL);
             aim_eto_prolate_radial(AIM_IP_J1_XI, 1, zeta, u[iu], rad1, du1);
 
-            for (int32_t it = 0; it < AIM_IP_J1_NT; ++it) {
-                size_t pid = (size_t)iu * (size_t)AIM_IP_J1_NT + (size_t)it;
-                double th = th_j1[it], ct = cos(th), st = sin(th);
+            for (int32_t it = 0; it < qj1.nt; ++it) {
+                size_t pid = (size_t)iu * (size_t)qj1.nt + (size_t)it;
+                size_t aoff = (size_t)it * (size_t)AIM_IP_MAX_ETA;
+                double th = qj1.th[it], ct = cos(th), st = sin(th);
                 double rho = a * su * st, z = a * cu * ct;
                 double den = a * (cu * cu - ct * ct);
-                double weight = h_end * 2.0 * AIM_PI * (a * a * a) * (cu * cu - ct * ct) * su * st * uw[iu] * tw_j1[it];
+                double weight = h_end * 2.0 * AIM_PI * (a * a * a) * (cu * cu - ct * ct) * su * st * uw[iu] * qj1.tw[it];
                 double rA = a * (cu + ct), rB = a * (cu - ct);
                 double V = 1.0 / R - 1.0 / rA - 1.0 / rB;
                 double sw = sqrt(weight);
@@ -1791,7 +1953,7 @@ static int32_t ip_eval_bethe_log(const aim_ip_consts *c, const aim_ip_j0_sol *so
                     double rp = rad0[p], drp = du0[p], dzp = dz0[p];
                     for (int32_t q = 0; q < AIM_IP_J1_ETA; ++q) {
                         int32_t idx = p * AIM_IP_J1_ETA + q;
-                        double y = ang0_j1[it][q], dy = dang0_j1[it][q];
+                        double y = qj1.ang0[aoff + (size_t)q], dy = qj1.dang0[aoff + (size_t)q];
                         double A = rp * y;
                         double *h1 = Fe_H1 + (size_t)idx * (size_t)kr_cols + pid * 3;
                         for (int32_t s = 0; s < 3; ++s) {
@@ -1832,14 +1994,14 @@ static int32_t ip_eval_bethe_log(const aim_ip_consts *c, const aim_ip_j0_sol *so
                     double dzp = su * (thalf / zeta) * du1[p];
                     for (int32_t q = 0; q < AIM_IP_J1_ETA; ++q) {
                         int32_t idx = n_elec_sp + p * AIM_IP_J1_ETA + q;
-                        double y = ang1_j1[it][q], dy = dang1_j1[it][q];
+                        double y = qj1.ang1[aoff + (size_t)q], dy = qj1.dang1[aoff + (size_t)q];
                         double B = rp * y;
                         double *h1 = Fe_H1 + (size_t)idx * (size_t)kr_cols + pid * 3;
                         for (int32_t s = 0; s < 3; ++s) {
                             h1[s] = (sw * srt2m[s]) * (nr[s] * B);
                         }
                         if (!is_end) {
-                            double B_over_rho = rad1[p] * ang1_reg_j1[it][q] / a;
+                            double B_over_rho = rad1[p] * qj1.ang1_reg[aoff + (size_t)q] / a;
                             double bu = drp * y, bt = rp * dy;
                             double dBr = u_rho * bu + t_rho * bt;
                             double dBz = u_z * bu + t_z * bt;
@@ -1871,9 +2033,9 @@ static int32_t ip_eval_bethe_log(const aim_ip_consts *c, const aim_ip_j0_sol *so
                 if (!is_end) {
                     aim_ip_pt6d pt0, pt1;
                     ip_eval_pt6d(sol, j, u[iu], th, rad0, du0, NULL, dz0, NULL, NULL,
-                                 ang0_j1[it], dang0_j1[it], 0, 0, &pt0);
+                                 qj1.ang0 + aoff, qj1.dang0 + aoff, 0, 0, &pt0);
                     ip_eval_pt6d(sol, j, u[iu], th, rad0, du0, NULL, dz0, NULL, NULL,
-                                 ang0_j1[it], dang0_j1[it], 1, 0, &pt1);
+                                 qj1.ang0 + aoff, qj1.dang0 + aoff, 1, 0, &pt1);
                     double th_ias0 = ip_ias_theta_split(ias, 0, R, u[iu]);
                     double th_ias1 = ip_ias_theta_split(ias, 1, R, u[iu]);
 
@@ -1963,6 +2125,8 @@ static int32_t ip_eval_bethe_log(const aim_ip_consts *c, const aim_ip_j0_sol *so
                 }
             }
         }
+        free(u);
+        free(uw);
 
         /* Slice-level BLAS dgemm contractions across all npt quadrature points */
         rc = aim_dgemm(0, 1, n_elec_sp, n_elec_sp, kr_cols, 1.0, Fe_H1, Fe_H1, 0.0, L11_blk);
@@ -2097,6 +2261,7 @@ static int32_t ip_eval_bethe_log(const aim_ip_consts *c, const aim_ip_j0_sol *so
         }
     }
 
+    ip_quad_free(&qj1);
     free(Fe_H0); free(Fe_H1); free(Fe_H0_slot); free(Fe_S); free(Ve);
     free(Fc_H); free(Fc_H_s0); free(Fc_H_s1); free(Fc_S); free(Vc);
     free(L00); free(L10); free(L11); free(See); free(L11_blk);
@@ -2254,8 +2419,6 @@ static int32_t ip_eval_bethe_log(const aim_ip_consts *c, const aim_ip_j0_sol *so
     }
 
     /* 4. Photon-energy quadrature + exact UV counterterm & tail fit */
-    double qk_x[24], qk_w[24];
-    aim_gauss_legendre(nq_bethe, qk_x, qk_w);
     const double E_h = 0.5;
     const double l1_def = (cfg->bethe_lambda1_au > 5.0) ? cfg->bethe_lambda1_au : 30.0;
     const double l2_def = (cfg->bethe_lambda2_au > l1_def + 5.0) ? cfg->bethe_lambda2_au : (2.0 * l1_def);
@@ -2334,44 +2497,32 @@ static int32_t ip_eval_bethe_log(const aim_ip_consts *c, const aim_ip_j0_sol *so
                 for (int32_t y = 0; y < 2; ++y)
                     num_low[x][y] = pole_num[x][y];
 
-            for (int32_t ip = 0; ip < 3; ++ip) {
-                double mid = 0.5 * (low_edges[ip] + low_edges[ip + 1]);
-                double half = 0.5 * (low_edges[ip + 1] - low_edges[ip]);
-                for (int32_t iq = 0; iq < nq_bethe; ++iq) {
-                    double k = mid + half * qk_x[iq], wk = half * qk_w[iq];
-                    double jk[2][2] = {{0}};
-                    for (int32_t m = 0; m < m_orth; ++m) {
-                        double dE = E1[m] - Ev;
-                        if (dE <= 0.05) continue;
-                        double inv = -1.0 / (dE + k);
-                        for (int32_t x = 0; x < 2; ++x)
-                            for (int32_t y = 0; y < 2; ++y)
-                                jk[x][y] += inv * gX[x][m] * gX[y][m];
+            ip_bethe_k_ctx bk = {
+                m_orth, Ev, 0.05, E1, gA, gB, 4, 0,
+                {j2_pair[0][0], j2_pair[0][1], j2_pair[1][0], j2_pair[1][1]},
+                {dv_pair[0][0], dv_pair[0][1], dv_pair[1][0], dv_pair[1][1]}
+            };
+            const aim_quad_1d_opts bk_low_opts = {1e-12, 1e-12, 64, 8, 1, 2, low_edges + 1};
+            double k_low_res[4] = {0};
+            rc = aim_quad_1d_vec(NULL, 0.0, E_h, 4, ip_bethe_k_fn, &bk, &bk_low_opts, k_low_res, NULL);
+            if (rc == AIM_OK) {
+                bk.sub_dv = 1;
+                const aim_quad_1d_opts bk_med_opts = {1e-12, 1e-12, 64, 8, 1, 5, med_edges + 1};
+                double k_med_res[4] = {0};
+                rc = aim_quad_1d_vec(NULL, E_h, Lambda, 4, ip_bethe_k_fn, &bk, &bk_med_opts, k_med_res, NULL);
+                if (rc == AIM_OK) {
+                    for (int32_t x = 0; x < 2; ++x) {
+                        for (int32_t y = 0; y < 2; ++y) {
+                            num_low[x][y] += k_low_res[2 * x + y];
+                            num_med[x][y] += k_med_res[2 * x + y];
+                        }
                     }
-                    for (int32_t x = 0; x < 2; ++x)
-                        for (int32_t y = 0; y < 2; ++y)
-                            num_low[x][y] += wk * (j2_pair[x][y] + k * jk[x][y]);
                 }
             }
-
-            for (int32_t ip = 0; ip < 6; ++ip) {
-                double mid = 0.5 * (med_edges[ip] + med_edges[ip + 1]);
-                double half = 0.5 * (med_edges[ip + 1] - med_edges[ip]);
-                for (int32_t iq = 0; iq < nq_bethe; ++iq) {
-                    double k = mid + half * qk_x[iq], wk = half * qk_w[iq];
-                    double jk[2][2] = {{0}};
-                    for (int32_t m = 0; m < m_orth; ++m) {
-                        double dE = E1[m] - Ev;
-                        if (dE <= 0.05) continue;
-                        double inv = -1.0 / (dE + k);
-                        for (int32_t x = 0; x < 2; ++x)
-                            for (int32_t y = 0; y < 2; ++y)
-                                jk[x][y] += inv * gX[x][m] * gX[y][m];
-                    }
-                    for (int32_t x = 0; x < 2; ++x)
-                        for (int32_t y = 0; y < 2; ++y)
-                            num_med[x][y] += wk * (j2_pair[x][y] + k * jk[x][y] - dv_pair[x][y] / k);
-                }
+            if (rc != AIM_OK) {
+                free(E1);
+                free(proj_g);
+                return rc;
             }
 
             const int32_t nfit = 24;
@@ -2465,12 +2616,13 @@ static int32_t ip_eval_fixed_bo_bethe(double R_cl, int32_t n_cusp_in, double *be
     const int32_t nxi1 = 11, neta1 = 8, n_cusp = (n_cusp_in >= 4 && n_cusp_in <= 12) ? n_cusp_in : 9;
     const int32_t n_bas = nxi1 * neta1 + nxi1 * neta1 + 2 * n_cusp;
     double a = 0.5 * R_cl, zeta = 0.0;
-    double u[AIM_IP_J1_NU], uw[AIM_IP_J1_NU];
-    ip_j1_radial_u_grid(R_cl, u, uw, &zeta);
-    double th_j1[AIM_IP_J1_NT], tw_j1[AIM_IP_J1_NT];
-    double ang0[AIM_IP_J1_NT][AIM_IP_MAX_ETA], dang0[AIM_IP_J1_NT][AIM_IP_MAX_ETA];
-    double ang1_reg[AIM_IP_J1_NT][AIM_IP_MAX_ETA], ang1[AIM_IP_J1_NT][AIM_IP_MAX_ETA], dang1[AIM_IP_J1_NT][AIM_IP_MAX_ETA];
-    ip_eval_j1_quad(neta0, th_j1, tw_j1, ang0, dang0, ang1_reg, ang1, dang1);
+    int32_t n_u_j1 = 0;
+    double *u = NULL, *uw = NULL;
+    int32_t rc = ip_j1_radial_u_grid(R_cl, nxi1, &n_u_j1, &u, &uw, &zeta);
+    if (rc != AIM_OK) return rc;
+    aim_ip_quad qj1;
+    rc = ip_init_j1_quad(neta0, &qj1);
+    if (rc != AIM_OK) { free(u); free(uw); return rc; }
 
     double *H0 = (double *)calloc((size_t)nb0 * (size_t)nb0, sizeof(*H0));
     double *S0 = (double *)calloc((size_t)nb0 * (size_t)nb0, sizeof(*S0));
@@ -2479,20 +2631,22 @@ static int32_t ip_eval_fixed_bo_bethe(double R_cl, int32_t n_cusp_in, double *be
     double *S1 = (double *)malloc((size_t)n_bas * (size_t)n_bas * sizeof(*S1));
     double *rhs = (double *)calloc((size_t)n_bas, sizeof(*rhs));
     if (!H0 || !S0 || !c0 || !H1 || !S1 || !rhs) {
+        free(u); free(uw); ip_quad_free(&qj1);
         free(H0); free(S0); free(c0); free(H1); free(S1); free(rhs);
         return AIM_ERR_NOMEM;
     }
 
-    for (int32_t iu = 0; iu < AIM_IP_J1_NU; ++iu) {
+    for (int32_t iu = 0; iu < n_u_j1; ++iu) {
         double cu = cosh(u[iu]), su = sinh(u[iu]);
         double rad[AIM_IP_MAX_XI], du[AIM_IP_MAX_XI];
         aim_eto_prolate_radial(nxi0, 0, zeta, u[iu], rad, du);
-        for (int32_t it = 0; it < AIM_IP_J1_NT; ++it) {
-            double th = th_j1[it], ct = cos(th), st = sin(th);
+        for (int32_t it = 0; it < qj1.nt; ++it) {
+            size_t aoff = (size_t)it * (size_t)AIM_IP_MAX_ETA;
+            double th = qj1.th[it], ct = cos(th), st = sin(th);
             double den = a * (cu * cu - ct * ct);
             double rA = a * (cu + ct), rB = a * (cu - ct);
             double V = -1.0 / rA - 1.0 / rB;
-            double w = 2.0 * AIM_PI * (a * a * a) * (cu * cu - ct * ct) * su * st * uw[iu] * tw_j1[it];
+            double w = 2.0 * AIM_PI * (a * a * a) * (cu * cu - ct * ct) * su * st * uw[iu] * qj1.tw[it];
             double u_rho = cu * st / den, t_rho = su * ct / den;
             double u_z = su * ct / den, t_z = -cu * st / den;
             double guu = 0.5 * (u_rho * u_rho + u_z * u_z);
@@ -2503,11 +2657,11 @@ static int32_t ip_eval_fixed_bo_bethe(double R_cl, int32_t n_cusp_in, double *be
                     int32_t row = p * neta0 + l;
                     for (int32_t q = 0; q <= row; ++q) {
                         int32_t pp = q / neta0, ll = q % neta0;
-                        double vv = rad[p] * rad[pp] * ang0[it][l] * ang0[it][ll];
-                        double ddu = du[p] * du[pp] * ang0[it][l] * ang0[it][ll];
-                        double ddt = rad[p] * rad[pp] * dang0[it][l] * dang0[it][ll];
-                        double dut = du[p] * rad[pp] * ang0[it][l] * dang0[it][ll] +
-                                     rad[p] * du[pp] * dang0[it][l] * ang0[it][ll];
+                        double vv = rad[p] * rad[pp] * qj1.ang0[aoff + (size_t)l] * qj1.ang0[aoff + (size_t)ll];
+                        double ddu = du[p] * du[pp] * qj1.ang0[aoff + (size_t)l] * qj1.ang0[aoff + (size_t)ll];
+                        double ddt = rad[p] * rad[pp] * qj1.dang0[aoff + (size_t)l] * qj1.dang0[aoff + (size_t)ll];
+                        double dut = du[p] * rad[pp] * qj1.ang0[aoff + (size_t)l] * qj1.dang0[aoff + (size_t)ll] +
+                                     rad[p] * du[pp] * qj1.dang0[aoff + (size_t)l] * qj1.ang0[aoff + (size_t)ll];
                         H0[row * nb0 + q] += w * (V * vv + guu * ddu + gtt * ddt + gut * dut);
                         S0[row * nb0 + q] += w * vv;
                     }
@@ -2520,10 +2674,11 @@ static int32_t ip_eval_fixed_bo_bethe(double R_cl, int32_t n_cusp_in, double *be
             S0[i * nb0 + j] = S0[j * nb0 + i];
         }
     double E0_el = 0.0;
-    int32_t rc = ip_solve_lowest(nb0, H0, S0, -1.11, 1.0e-12, &E0_el, c0);
+    rc = ip_solve_lowest(nb0, H0, S0, -1.11, 1.0e-12, &E0_el, c0);
     free(H0);
     free(S0);
     if (rc != AIM_OK) {
+        free(u); free(uw); ip_quad_free(&qj1);
         free(c0); free(H1); free(S1); free(rhs);
         return rc;
     }
@@ -2544,32 +2699,34 @@ static int32_t ip_eval_fixed_bo_bethe(double R_cl, int32_t n_cusp_in, double *be
         delta_tot = pA * pA + pB * pB;
     }
 
-    const int32_t npt = AIM_IP_J1_NU * AIM_IP_J1_NT;
+    const int32_t npt = n_u_j1 * qj1.nt;
     const int32_t k5 = 5 * npt, k2 = 2 * npt;
     double *F_kin = (double *)malloc((size_t)n_bas * (size_t)k5 * sizeof(*F_kin));
     double *F_S = (double *)malloc((size_t)n_bas * (size_t)k2 * sizeof(*F_S));
     double *F_V = (double *)malloc((size_t)n_bas * (size_t)k2 * sizeof(*F_V));
     double *rhs_pts = (double *)malloc((size_t)k2 * sizeof(*rhs_pts));
     if (!F_kin || !F_S || !F_V || !rhs_pts) {
+        free(u); free(uw); ip_quad_free(&qj1);
         free(c0); free(H1); free(S1); free(rhs);
         free(F_kin); free(F_S); free(F_V); free(rhs_pts);
         return AIM_ERR_NOMEM;
     }
     const double mu_lo = 0.70, mu_hi = 95.0;
     double j2_exact_bo = 0.0;
-    for (int32_t iu = 0; iu < AIM_IP_J1_NU; ++iu) {
+    for (int32_t iu = 0; iu < n_u_j1; ++iu) {
         double cu = cosh(u[iu]), su = sinh(u[iu]);
         double rad0[AIM_IP_MAX_XI], du0[AIM_IP_MAX_XI], rad1[AIM_IP_MAX_XI], du1[AIM_IP_MAX_XI];
         aim_eto_prolate_radial(nxi0, 0, zeta, u[iu], rad0, du0);
         aim_eto_prolate_radial(nxi1, 1, zeta, u[iu], rad1, du1);
-        for (int32_t it = 0; it < AIM_IP_J1_NT; ++it) {
-            size_t pid = (size_t)iu * (size_t)AIM_IP_J1_NT + (size_t)it;
-            double th = th_j1[it], ct = cos(th), st = sin(th);
+        for (int32_t it = 0; it < qj1.nt; ++it) {
+            size_t pid = (size_t)iu * (size_t)qj1.nt + (size_t)it;
+            size_t aoff = (size_t)it * (size_t)AIM_IP_MAX_ETA;
+            double th = qj1.th[it], ct = cos(th), st = sin(th);
             double rho = a * su * st, z = a * cu * ct;
             double den = a * (cu * cu - ct * ct);
             double rA = a * (cu + ct), rB = a * (cu - ct);
             double V = -1.0 / rA - 1.0 / rB;
-            double w = 2.0 * AIM_PI * (a * a * a) * (cu * cu - ct * ct) * su * st * uw[iu] * tw_j1[it];
+            double w = 2.0 * AIM_PI * (a * a * a) * (cu * cu - ct * ct) * su * st * uw[iu] * qj1.tw[it];
             double sw = sqrt(w);
             double u_rho = cu * st / den, t_rho = su * ct / den;
             double u_z = su * ct / den, t_z = -cu * st / den;
@@ -2577,9 +2734,9 @@ static int32_t ip_eval_fixed_bo_bethe(double R_cl, int32_t n_cusp_in, double *be
             for (int32_t p = 0; p < nxi0; ++p)
                 for (int32_t l = 0; l < neta0; ++l) {
                     double cf = c0[p * neta0 + l];
-                    phi += cf * rad0[p] * ang0[it][l];
-                    phi_u += cf * du0[p] * ang0[it][l];
-                    phi_t += cf * rad0[p] * dang0[it][l];
+                    phi += cf * rad0[p] * qj1.ang0[aoff + (size_t)l];
+                    phi_u += cf * du0[p] * qj1.ang0[aoff + (size_t)l];
+                    phi_t += cf * rad0[p] * qj1.dang0[aoff + (size_t)l];
                 }
             double prho = u_rho * phi_u + t_rho * phi_t;
             double pz = u_z * phi_u + t_z * phi_t;
@@ -2590,7 +2747,7 @@ static int32_t ip_eval_fixed_bo_bethe(double R_cl, int32_t n_cusp_in, double *be
             int32_t bi = 0;
             for (int32_t p = 0; p < nxi1; ++p)
                 for (int32_t q = 0; q < neta1; ++q, ++bi) {
-                    double y = ang0[it][q], dy = dang0[it][q];
+                    double y = qj1.ang0[aoff + (size_t)q], dy = qj1.dang0[aoff + (size_t)q];
                     double *fs = F_S + (size_t)bi * (size_t)k2 + pid * 2;
                     double *fv = F_V + (size_t)bi * (size_t)k2 + pid * 2;
                     double *fk = F_kin + (size_t)bi * (size_t)k5 + pid * 5;
@@ -2607,7 +2764,7 @@ static int32_t ip_eval_fixed_bo_bethe(double R_cl, int32_t n_cusp_in, double *be
             for (int32_t p = 0; p < nxi1; ++p)
                 for (int32_t q = 0; q < neta1; ++q, ++bi) {
                     double rp = su * rad1[p], drp = cu * rad1[p] + su * du1[p];
-                    double y = ang1[it][q], dy = dang1[it][q];
+                    double y = qj1.ang1[aoff + (size_t)q], dy = qj1.dang1[aoff + (size_t)q];
                     double *fs = F_S + (size_t)bi * (size_t)k2 + pid * 2;
                     double *fv = F_V + (size_t)bi * (size_t)k2 + pid * 2;
                     double *fk = F_kin + (size_t)bi * (size_t)k5 + pid * 5;
@@ -2619,7 +2776,7 @@ static int32_t ip_eval_fixed_bo_bethe(double R_cl, int32_t n_cusp_in, double *be
                     fk[1] = sw * (u_z * drp * y + t_z * rp * dy);
                     fk[2] = 0.0;
                     fk[3] = sw * (u_rho * drp * y + t_rho * rp * dy);
-                    fk[4] = sw * (rad1[p] * ang1_reg[it][q] / a);
+                    fk[4] = sw * (rad1[p] * qj1.ang1_reg[aoff + (size_t)q] / a);
                 }
             for (int32_t at = 0; at < 2; ++at) {
                 double r_a = (at == 0) ? rA : rB;
@@ -2649,6 +2806,9 @@ static int32_t ip_eval_fixed_bo_bethe(double R_cl, int32_t n_cusp_in, double *be
             }
         }
     }
+    free(u);
+    free(uw);
+    ip_quad_free(&qj1);
     free(c0);
 
     rc = aim_dgemm(0, 1, n_bas, n_bas, k5, 0.5, F_kin, F_kin, 0.0, H1);
@@ -2744,36 +2904,23 @@ static int32_t ip_eval_fixed_bo_bethe(double R_cl, int32_t n_cusp_in, double *be
 
     const double E_h = 0.5, Lambda = 60.0;
     const double dv = 2.0 * AIM_PI * delta_tot;
-    double xk[AIM_IP_BETHE_ORDER], wk[AIM_IP_BETHE_ORDER];
-    aim_gauss_legendre(AIM_IP_BETHE_ORDER, xk, wk);
-    double nlow = 0.0, nmed = 0.0;
     const double le[4] = {0.0, 0.01, 0.08, E_h};
-    for (int32_t ip = 0; ip < 3; ++ip) {
-        double mid = 0.5 * (le[ip + 1] + le[ip]), half = 0.5 * (le[ip + 1] - le[ip]);
-        for (int32_t iq = 0; iq < AIM_IP_BETHE_ORDER; ++iq) {
-            double k = mid + half * xk[iq], w = half * wk[iq];
-            double jk = 0.0;
-            for (int32_t m = 0; m < m_orth; ++m) {
-                double dE = E1[m] - E0_el;
-                if (dE > 0.0) jk -= (gm[m] * gm[m]) / (dE + k);
-            }
-            nlow += w * (j2_exact_bo + k * jk);
-        }
-    }
     double me[7];
     me[0] = E_h;
     for (int32_t ip = 1; ip <= 6; ++ip) me[ip] = E_h * pow(Lambda / E_h, (double)ip / 6.0);
-    for (int32_t ip = 0; ip < 6; ++ip) {
-        double mid = 0.5 * (me[ip + 1] + me[ip]), half = 0.5 * (me[ip + 1] - me[ip]);
-        for (int32_t iq = 0; iq < AIM_IP_BETHE_ORDER; ++iq) {
-            double k = mid + half * xk[iq], w = half * wk[iq];
-            double jk = 0.0;
-            for (int32_t m = 0; m < m_orth; ++m) {
-                double dE = E1[m] - E0_el;
-                if (dE > 0.0) jk -= (gm[m] * gm[m]) / (dE + k);
-            }
-            nmed += w * (j2_exact_bo + k * jk - dv / k);
-        }
+    ip_bethe_k_ctx bk_bo = {m_orth, E0_el, 0.0, E1, gm, NULL, 1, 0, {j2_exact_bo, 0, 0, 0}, {dv, 0, 0, 0}};
+    const aim_quad_1d_opts bk_bo_low_opts = {1e-12, 1e-12, 64, 8, 1, 2, le + 1};
+    double nlow = 0.0, nmed = 0.0;
+    rc = aim_quad_1d_vec(NULL, 0.0, E_h, 1, ip_bethe_k_fn, &bk_bo, &bk_bo_low_opts, &nlow, NULL);
+    if (rc == AIM_OK) {
+        bk_bo.sub_dv = 1;
+        const aim_quad_1d_opts bk_bo_med_opts = {1e-12, 1e-12, 64, 8, 1, 5, me + 1};
+        rc = aim_quad_1d_vec(NULL, E_h, Lambda, 1, ip_bethe_k_fn, &bk_bo, &bk_bo_med_opts, &nmed, NULL);
+    }
+    if (rc != AIM_OK) {
+        free(gm);
+        free(E1);
+        return rc;
     }
     const double c_half = 2.0 * sqrt(2.0) * dv, c_ln = -2.0 * dv;
     const int32_t nfit = 24;
@@ -3002,16 +3149,6 @@ AIM_API int32_t aim_eval_ion_precision_benchmark(aim_ctx *ctx,
             if (iv < 24 || iv > AIM_IP_MAX_GRID) return AIM_ERR_RANGE;
             eff.nr_grid = (int32_t)iv;
         }
-        if (aim_ctx_param_is_set(ctx, aim_param_find("ion.np_u")) &&
-            aim_ctx_get_param_i64(ctx, "ion.np_u", &iv) == AIM_OK) {
-            if (iv < 10 || iv > AIM_IP_MAX_XI) return AIM_ERR_RANGE;
-            eff.np_u = (int32_t)iv;
-        }
-        if (aim_ctx_param_is_set(ctx, aim_param_find("ion.np_th")) &&
-            aim_ctx_get_param_i64(ctx, "ion.np_th", &iv) == AIM_OK) {
-            if (iv < 8 || iv > AIM_IP_MAX_ETA) return AIM_ERR_RANGE;
-            eff.np_th = (int32_t)iv;
-        }
         if (aim_ctx_param_is_set(ctx, aim_param_find("ion.ias_tol")) &&
             aim_ctx_get_param_f64(ctx, "ion.ias_tol", &fv) == AIM_OK) {
             if (!isfinite(fv) || fv < 1e-14 || fv > 1e-4) return AIM_ERR_RANGE;
@@ -3037,12 +3174,17 @@ AIM_API int32_t aim_eval_ion_precision_benchmark(aim_ctx *ctx,
     int32_t neta = (eff.np_th >= 8 && eff.np_th <= AIM_IP_MAX_ETA) ? eff.np_th : 10;
 
     aim_ip_quad quad;
-    ip_init_quad(neta, &quad);
+    int32_t rc = ip_init_quad(neta, &quad);
+    if (rc != AIM_OK) return rc;
 
     aim_ip_j0_sol sol_coarse, sol_fine;
-    int32_t rc = ip_solve_j0(&c, &quad, 24, 19, 10, 8, &sol_coarse);
-    if (rc != AIM_OK) return rc;
+    rc = ip_solve_j0(&c, &quad, 24, 19, 10, 8, &sol_coarse);
+    if (rc != AIM_OK) {
+        ip_quad_free(&quad);
+        return rc;
+    }
     rc = ip_solve_j0(&c, &quad, grid, modes, nxi, neta, &sol_fine);
+    ip_quad_free(&quad);
     if (rc != AIM_OK) {
         ip_j0_free(&sol_coarse);
         return rc;

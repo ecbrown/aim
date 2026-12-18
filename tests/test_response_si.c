@@ -105,7 +105,7 @@ int main(int argc, char **argv)
         double tdm[16] = {0.0};
         tdm[1] = 1.0;
         aim_state_interaction_report r;
-        if (!expect(atom && aim_eval_state_interaction(ctx, atom, atom, tdm, 1.0, 96, 50, NULL, &r) == AIM_OK &&
+        if (!expect(atom && aim_eval_state_interaction(ctx, atom, atom, tdm, 1.0, NULL, &r) == AIM_OK &&
                     fabs(r.sum_q_trans) < 1e-10 && r.closure_error_mu < 1e-10 && r.closure_error_mag < 1e-10 &&
                     fabs(r.oscillator_strength_len - 1.0/6.0) < 1e-10,
                     "one-center s-p analytic dipole, oscillator strength and uncorrected quadrature")) return 1;
@@ -115,8 +115,8 @@ int main(int argc, char **argv)
         aim_magnetic_atom_result mag;
         double sigma_ppm = 1e6 * 2.0 * sqrt(2.0 / acos(-1.0)) / (3.0 * AIM_C_AU * AIM_C_AU);
         if (!expect(atom &&
-                    aim_eval_state_interaction(ctx, atom, atom, NULL, 0.0, 8, 18, NULL, &r) == AIM_ERR_UNSUPPORTED &&
-                    aim_eval_magnetic_response(ctx, atom, 96, 50, &mag, NULL, NULL) == AIM_OK &&
+                    aim_eval_state_interaction(ctx, atom, atom, NULL, 0.0, NULL, &r) == AIM_ERR_UNSUPPORTED &&
+                    aim_eval_magnetic_response(ctx, atom, &mag, NULL, NULL) == AIM_OK &&
                     fabs(mag.nmr_sigma_iso_ppm - sigma_ppm) < 1e-8,
                     "one-orbital atom has no frontier transition and has analytic diamagnetic shielding")) return 1;
         aim_wfn_destroy(atom);
@@ -129,8 +129,10 @@ int main(int argc, char **argv)
     aim_state_interaction_atom si_at[3];
     aim_state_interaction_report si_rep;
     aim_state_interaction_report coarse;
-    if (!expect(aim_eval_state_interaction(ctx, w_h2o, w_h2o, NULL, 0.0, 14, 38, NULL, &coarse) == AIM_OK &&
-                aim_eval_state_interaction(ctx, w_h2o, w_h2o, NULL, 0.0, 42, 242, si_at, &si_rep) == AIM_OK &&
+    if (!expect(aim_ctx_set_param_f64(ctx, "quad.tol", 1e-3) == AIM_OK &&
+                aim_eval_state_interaction(ctx, w_h2o, w_h2o, NULL, 0.0, NULL, &coarse) == AIM_OK &&
+                aim_ctx_set_param_f64(ctx, "quad.tol", 1e-7) == AIM_OK &&
+                aim_eval_state_interaction(ctx, w_h2o, w_h2o, NULL, 0.0, si_at, &si_rep) == AIM_OK &&
                 si_rep.closure_error_mu < 0.1 * coarse.closure_error_mu &&
                 si_rep.n_atoms == 3 &&
                 fabs(si_rep.overlap_01) < 1e-10 &&
@@ -153,7 +155,7 @@ int main(int argc, char **argv)
 
     aim_state_interaction_atom si_sh[3];
     aim_state_interaction_report si_rep_sh;
-    if (!expect(aim_eval_state_interaction(ctx, w_shift, w_shift, NULL, 0.0, 42, 242, si_sh, &si_rep_sh) == AIM_OK &&
+    if (!expect(aim_eval_state_interaction(ctx, w_shift, w_shift, NULL, 0.0, si_sh, &si_rep_sh) == AIM_OK &&
                 fabs(si_rep_sh.oscillator_strength_len - si_rep.oscillator_strength_len) < 1e-7 &&
                 fabs(si_rep_sh.closure_error_mu - si_rep.closure_error_mu) < 1e-10,
                 "<Psi_0|Op|Psi_1> oscillator strength & basin closure invariant under (+7,-5,+10) shift")) {
@@ -164,8 +166,9 @@ int main(int argc, char **argv)
     aim_magnetic_atom_result mag_at[3], mag_sh[3];
     double nmr_mat[9], nmr_mat_sh[9];
     aim_magnetic_response_report mrep, mrep_sh;
-    if (!expect(aim_eval_magnetic_response(ctx, w_h2o, 42, 242, mag_at, nmr_mat, &mrep) == AIM_OK &&
-                aim_eval_magnetic_response(ctx, w_shift, 42, 242, mag_sh, nmr_mat_sh, &mrep_sh) == AIM_OK,
+    if (!expect(aim_eval_magnetic_response(ctx, w_h2o, mag_at, nmr_mat, &mrep) == AIM_OK &&
+                aim_eval_magnetic_response(ctx, w_shift, mag_sh, nmr_mat_sh, &mrep_sh) == AIM_OK &&
+                aim_ctx_set_param_f64(ctx, "quad.tol", 1e-6) == AIM_OK,
                 "evaluate GIAO magnetic susceptibility and NMR shielding")) {
         return 1;
     }
@@ -236,8 +239,9 @@ int main(int argc, char **argv)
         aim_magnetic_atom_result direct_coarse_atoms[3], wfx_atoms[3];
         aim_magnetic_response_report direct_coarse, wfx_rep;
         int wfx_ok = from_wfx && aim_wfn_get_basis_shells(from_wfx, &basis) == AIM_OK && basis.n_shells > 0 &&
-                     aim_eval_magnetic_response(ctx, w_h2o, 14, 38, direct_coarse_atoms, NULL, &direct_coarse) == AIM_OK &&
-                     aim_eval_magnetic_response(ctx, from_wfx, 14, 38, wfx_atoms, NULL, &wfx_rep) == AIM_OK &&
+                     aim_ctx_set_param_f64(ctx, "quad.tol", 1e-3) == AIM_OK &&
+                     aim_eval_magnetic_response(ctx, w_h2o, direct_coarse_atoms, NULL, &direct_coarse) == AIM_OK &&
+                     aim_eval_magnetic_response(ctx, from_wfx, wfx_atoms, NULL, &wfx_rep) == AIM_OK &&
                      fabs(wfx_rep.chi_iso_mol_au - direct_coarse.chi_iso_mol_au) < 1e-10 &&
                      fabs(wfx_rep.chi_zz_mol_au - direct_coarse.chi_zz_mol_au) < 1e-10 &&
                      fabs(wfx_rep.closure_error_chi - direct_coarse.closure_error_chi) < 1e-9;
@@ -255,7 +259,7 @@ int main(int argc, char **argv)
         aim_wfn *without_archive = aim_wfn_load_file(bare_wfx_path, NULL, NULL, NULL, NULL);
         aim_magnetic_response_report rejected_rep;
         int reject_ok = without_archive &&
-            aim_eval_magnetic_response(ctx, without_archive, 14, 38, NULL, NULL, &rejected_rep) == AIM_ERR_UNSUPPORTED;
+            aim_eval_magnetic_response(ctx, without_archive, NULL, NULL, &rejected_rep) == AIM_ERR_UNSUPPORTED;
         if (!expect(reject_ok, "reject imported raw WFX response when its contracted shell archive is absent"))
             return 1;
         aim_wfn_destroy(without_archive);
@@ -267,7 +271,7 @@ int main(int argc, char **argv)
             aim_magnetic_atom_result h5_atoms[3];
             aim_magnetic_response_report h5_rep;
             int h5_ok = from_h5 && aim_wfn_get_basis_shells(from_h5, &basis) == AIM_OK && basis.n_shells > 0 &&
-                        aim_eval_magnetic_response(ctx, from_h5, 14, 38, h5_atoms, NULL, &h5_rep) == AIM_OK &&
+                        aim_eval_magnetic_response(ctx, from_h5, h5_atoms, NULL, &h5_rep) == AIM_OK &&
                         fabs(h5_rep.chi_iso_mol_au - direct_coarse.chi_iso_mol_au) < 1e-10 &&
                         fabs(h5_rep.chi_zz_mol_au - direct_coarse.chi_zz_mol_au) < 1e-10 &&
                         fabs(h5_rep.closure_error_chi - direct_coarse.closure_error_chi) < 1e-9;

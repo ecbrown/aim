@@ -27,8 +27,8 @@ int main(void)
         aim_basin_report r1, r2;
         snprintf(path, sizeof(path), "%s/tests/data/li2_rhf_def2tzvp.wfx", AIM_SOURCE_DIR);
         aim_wfn *w = aim_wfn_load_file(path, &fmt, &oerr, &rep, &st);
-        if (!w || aim_integrate_attractor_basin(ctx, w, 3, att, 0, 48, 48, 5e-5, 400000, &li, &r1) != AIM_OK ||
-            aim_integrate_attractor_basin(ctx, w, 3, att, 2, 48, 48, 5e-5, 400000, &nna, &r2) != AIM_OK) {
+        if (!w || aim_integrate_attractor_basin(ctx, w, 3, att, 0, 5e-5, 400000, &li, &r1) != AIM_OK ||
+            aim_integrate_attractor_basin(ctx, w, 3, att, 2, 5e-5, 400000, &nna, &r2) != AIM_OK) {
             fprintf(stderr, "FAIL: Li2 attractor basins (%s)\n", path);
             return 1;
         }
@@ -37,8 +37,8 @@ int main(void)
             memcpy(bad, att, sizeof(bad));
             bad[6] = nan("");
             aim_atom_result x;
-            if (aim_integrate_attractor_basin(ctx, w, 3, bad, 2, 48, 48, 5e-5, 0, &x, NULL) != AIM_ERR_ARG ||
-                aim_integrate_attractor_basin(ctx, w, 3, bad, 0, 48, 48, 5e-5, 0, &x, NULL) != AIM_ERR_ARG) {
+            if (aim_integrate_attractor_basin(ctx, w, 3, bad, 2, 5e-5, 0, &x, NULL) != AIM_ERR_ARG ||
+                aim_integrate_attractor_basin(ctx, w, 3, bad, 0, 5e-5, 0, &x, NULL) != AIM_ERR_ARG) {
                 fprintf(stderr, "FAIL: a non-finite attractor was accepted\n");
                 return 1;
             }
@@ -66,7 +66,7 @@ int main(void)
         memset(&r, 0, sizeof(r));
         snprintf(path, sizeof(path), "%s/tests/data/li2_rhf_def2tzvp.wfx", AIM_SOURCE_DIR);
         aim_wfn *w = aim_wfn_load_file(path, &fmt, &oerr, &rep, &st);
-        if (!w || aim_integrate_atom_adaptive(ctx, w, 0, 24, 48, 5e-5, 3e-3, 0, 0, &ar, &r) != AIM_OK ||
+        if (!w || aim_integrate_atom_adaptive(ctx, w, 0, 5e-5, 3e-3, 0, 0, &ar, &r) != AIM_OK ||
             r.converged || r.n_unconverged_panels == 0) {
             fprintf(stderr, "FAIL: Li2 with a missing attractor reports converged=%d unresolved=%d\n", r.converged,
                     r.n_unconverged_panels);

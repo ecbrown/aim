@@ -156,10 +156,21 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
             "midpoint step", "midpoint method", "midpoint ode", "exponential midpoint",
             "aim_ascent_stiff"
         };
-        int ode_policy = 0, ode_tableau = 0;
+        static const char *const quad_banned_phrases[] = {
+            "gauss_legendre", "gauss_laguerre", "sym_gl_rule",
+            "trapezoid_rule", "trapezoidal_rule", "trapezoidal rule",
+            "composite_midpoint", "midpoint_rule", "simpson_rule"
+        };
+        int ode_policy = 0, ode_tableau = 0, quad_policy = 0;
         for (size_t i = 0; i < sizeof(banned_phrases) / sizeof(banned_phrases[0]); ++i) {
             if (ci_contains_bounded(buf, nr, banned_phrases[i])) {
                 ode_policy = 1;
+                break;
+            }
+        }
+        for (size_t i = 0; i < sizeof(quad_banned_phrases) / sizeof(quad_banned_phrases[0]); ++i) {
+            if (ci_contains_bounded(buf, nr, quad_banned_phrases[i])) {
+                quad_policy = 1;
                 break;
             }
         }
@@ -180,6 +191,9 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
             ++errs;
         }
         const int is_ode_core = (strcmp(rel, "src/aim_ode.c") == 0);
+        const int is_quad_core = (strcmp(rel, "src/aim_lebedev.c") == 0 ||
+                                  strcmp(rel, "src/aim_quad.c") == 0 ||
+                                  strcmp(rel, "src/aim_internal.h") == 0);
         for (const char *p = buf; *p;) {
             if (*p == '"' || *p == '\'') {
                 char quote = *p++;
@@ -190,6 +204,23 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
                     };
                     for (size_t k = 0; k < sizeof(old_flags) / sizeof(old_flags[0]); ++k) {
                         if (strncmp(p, old_flags[k], strlen(old_flags[k])) == 0) ode_policy = 1;
+                    }
+                    static const char *const old_quad_exact[] = {
+                        "--radial\"", "--lebedev\"",
+                        "basin.ray_ntheta\"", "basin.ray_nphi\"",
+                        "obs.aom_radial\"", "obs.aom_lebedev\"",
+                        "obs.transition_radial\"", "obs.transition_lebedev\"",
+                        "obs.magnetic_radial\"", "obs.magnetic_lebedev\"",
+                        "eto.radial_points\"", "ion.np_u\"", "ion.np_th\""
+                    };
+                    for (size_t k = 0; k < sizeof(old_quad_exact) / sizeof(old_quad_exact[0]); ++k) {
+                        if (strncmp(p, old_quad_exact[k], strlen(old_quad_exact[k])) == 0) quad_policy = 1;
+                    }
+                    static const char *const old_quad_prefix[] = {
+                        "box_trapezoidal", "composite_midpoint"
+                    };
+                    for (size_t k = 0; k < sizeof(old_quad_prefix) / sizeof(old_quad_prefix[0]); ++k) {
+                        if (strncmp(p, old_quad_prefix[k], strlen(old_quad_prefix[k])) == 0) quad_policy = 1;
                     }
                 }
                 while (*p && *p != quote) {
@@ -232,6 +263,16 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
                             if (str_eq_ci_or_underscore_suffix(lower_id, n, tableau_syms[k])) ode_tableau = 1;
                         }
                     }
+                    static const char *const banned_quad_ids[] = {
+                        "radial_n", "lebedev_n", "n_theta", "n_phi",
+                        "n_rad", "n_grid_per_face", "box_trapezoidal_integral"
+                    };
+                    for (size_t k = 0; k < sizeof(banned_quad_ids) / sizeof(banned_quad_ids[0]); ++k) {
+                        if (strcmp(lower_id, banned_quad_ids[k]) == 0) quad_policy = 1;
+                    }
+                    if (!is_quad_core && strcmp(lower_id, "aim_lebedev_sphere") == 0) {
+                        quad_policy = 1;
+                    }
                 }
             } else ++p;
         }
@@ -242,6 +283,12 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
         }
         if (ode_tableau) {
             fprintf(stderr, "LINT ODE_TABLEAU: %s defines ODE tableau symbols outside src/aim_ode.c\n", path);
+            ++errs;
+        }
+        if (quad_policy) {
+            fprintf(stderr,
+                    "LINT QUAD_POLICY: %s uses banned fixed quadrature, fixed grid count, legacy quad flag, or unguarded aim_lebedev_sphere\n",
+                    path);
             ++errs;
         }
         if (sym_policy) {

@@ -2212,6 +2212,132 @@ static int32_t aim_stark_meridian_jac(
     return AIM_OK;
 }
 
+typedef struct aim_stark_eta_ctx {
+    const aim_wfn        *w;
+    const aim_fci_config *cfg;
+    const double         *xyz;
+    const double         *field;
+    const double         *origin;
+    double               *ao;
+    double               *orbital_f;
+    double                a;
+    double                mid;
+    double                u;
+    double                su;
+    double                cu;
+    int                   nphi;
+} aim_stark_eta_ctx;
+
+typedef struct aim_stark_u_state {
+    double  ode_y[2];
+    double  ode_dy[2];
+    double  ode_h;
+    int32_t ode_rej;
+    int32_t ode_rleft;
+    int     ode_init;
+    double  theta;
+} aim_stark_u_state;
+
+typedef struct aim_stark_u_ctx {
+    aim_stark_meridian_ode mctx;
+    aim_stark_eta_ctx      eta_ctx;
+    int                    trace_surface;
+    aim_quad_1d_opts       eta_opts;
+    aim_stark_u_state      state;
+} aim_stark_u_ctx;
+
+static int32_t aim_stark_u_save(void *buf, void *user)
+{
+    const aim_stark_u_ctx *u = (const aim_stark_u_ctx *)user;
+    memcpy(buf, &u->state, sizeof(u->state));
+    return AIM_OK;
+}
+
+static int32_t aim_stark_u_restore(const void *buf, void *user)
+{
+    aim_stark_u_ctx *u = (aim_stark_u_ctx *)user;
+    memcpy(&u->state, buf, sizeof(u->state));
+    return AIM_OK;
+}
+
+static int32_t aim_stark_eta_fn(double ct, double *f_out, void *user)
+{
+    aim_stark_eta_ctx *c = (aim_stark_eta_ctx *)user;
+    double onemct2 = (1.0 - ct) * (1.0 + ct);
+    double st = (onemct2 > 0.0) ? sqrt(onemct2) : 0.0;
+    double z = c->mid + c->a * c->cu * ct;
+    double r = c->a * c->su * st;
+    double fac = (2.0 * AIM_FCI_PI / (double)c->nphi)
+               * (c->a * c->a * c->a) * c->su * (c->cu * c->cu - ct * ct);
+    f_out[0] = 0.0;
+    f_out[1] = 0.0;
+    f_out[2] = 0.0;
+    for (int ip = 0; ip < c->nphi; ++ip) {
+        double phi = 2.0 * AIM_FCI_PI * (double)ip / (double)c->nphi;
+        double pt[3] = {c->xyz[0] + r * cos(phi), c->xyz[1] + r * sin(phi), z};
+        double v[4], G = 0.0;
+        int32_t rc = aim_stark_density(c->w, pt, c->ao, c->orbital_f, v, &G);
+        if (rc != AIM_OK) return rc;
+        double rho = v[0];
+        double potential = -1.0 / (c->a * (c->cu - ct)) - 1.0 / (c->a * (c->cu + ct));
+        for (int k = 0; k < 3; ++k) potential += c->field[k] * (pt[k] - c->origin[k]);
+        f_out[0] += fac * rho;
+        f_out[1] += fac * rho * (z - c->origin[2]);
+        if (!c->cfg->enable_neo_fci) f_out[2] += fac * (G + potential * rho);
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_stark_u_fn(double u, double *f_out, void *user)
+{
+    aim_stark_u_ctx *ctx = (aim_stark_u_ctx *)user;
+    aim_stark_u_state *s = &ctx->state;
+    int32_t rc = AIM_OK;
+    if (ctx->trace_surface) {
+        if (!s->ode_init) {
+            rc = aim_stark_meridian_rhs(&ctx->mctx, s->ode_y, s->ode_dy, NULL);
+            if (rc != AIM_OK) return rc;
+            s->ode_init = 1;
+        }
+        for (int32_t step = 0; s->ode_y[0] < u - 1e-13 * fmax(1.0, u); ++step) {
+            if (step >= 20000) return AIM_ERR_CONVERGE;
+            const double rem = u - s->ode_y[0];
+            const double h_min = fmin(1e-12, 0.25 * rem);
+            double h_try = fmin(s->ode_h, rem), acc_h = 0.0;
+            const double prev_h = s->ode_h;
+            rc = aim_oden_advance_step(
+                2, aim_stark_meridian_rhs, aim_stark_meridian_jac, &ctx->mctx,
+                1e-10, 1e-10, h_min, rem, 3, 2.0, 3,
+                s->ode_y, s->ode_dy, &h_try, &s->ode_rej, &s->ode_rleft, NULL, &acc_h, NULL);
+            if (rc != AIM_OK || !(s->ode_y[1] > 0.0 && s->ode_y[1] < AIM_FCI_PI)) {
+                return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+            }
+            s->ode_h = (prev_h > rem && fabs(acc_h - rem) <= 1e-14 * fmax(1.0, rem))
+                       ? prev_h : h_try;
+        }
+        s->theta = s->ode_y[1];
+    }
+
+    ctx->eta_ctx.u = u;
+    ctx->eta_ctx.su = sinh(u);
+    ctx->eta_ctx.cu = cosh(u);
+    memset(f_out, 0, 5u * sizeof(double));
+    const double cos_theta = cos(s->theta);
+    for (int side = 0; side < 2; ++side) {
+        double eta0 = side ? cos_theta : -1.0;
+        double eta1 = side ? 1.0 : cos_theta;
+        int atom = (ctx->eta_ctx.xyz[2] < ctx->eta_ctx.xyz[5]) ? side : (1 - side);
+        double val[3] = {0.0, 0.0, 0.0};
+        rc = aim_quad_1d_vec(NULL, eta0, eta1, 3, aim_stark_eta_fn, &ctx->eta_ctx,
+                             &ctx->eta_opts, val, NULL);
+        if (rc != AIM_OK) return rc;
+        f_out[atom]     += val[0];
+        f_out[2 + atom] += val[1];
+        if (!ctx->eta_ctx.cfg->enable_neo_fci) f_out[4] += val[2];
+    }
+    return AIM_OK;
+}
+
 static int32_t aim_stark_one_electron_basins(const aim_wfn *w, const aim_fci_config *cfg,
                                              double *N_A, double *mu_A, double *mu_B,
                                              double *z_bcp, double *energy)
@@ -2249,66 +2375,36 @@ static int32_t aim_stark_one_electron_basins(const aim_wfn *w, const aim_fci_con
     double min_exp = w->terms[0].alpha;
     for (int32_t k = 1; k < w->ao_term_off[w->nao]; ++k) min_exp = fmin(min_exp, w->terms[k].alpha);
     double umax = acosh(1.0+sqrt(55.0/min_exp)/a);
-    double x[80], weight[80], pop[2] = {0}, moment[2] = {0}, E = 1.0/(2.0*a);
-    aim_gauss_legendre(80, x, weight);
+    double pop[2] = {0}, moment[2] = {0}, E = 1.0/(2.0*a);
     double u0 = 1e-6;
     const int trace_surface = field[2] != 0.0 || fabs(theta-0.5*AIM_FCI_PI) > 1e-10;
     const int nphi = (field[0] != 0.0 || field[1] != 0.0) ? 12 : 1;
-    aim_stark_meridian_ode mctx = {w, a, mid, ao, orbital_f};
-    double ode_y[2] = {u0, theta}, ode_dy[2] = {1.0, 0.0}, ode_h = 0.005;
-    int32_t ode_rej = 0, ode_rleft = 0;
-    int ode_init = 0;
-    for (int iu = 0; iu < 80; ++iu) {
-        double u = umax*(1.0+x[iu])*0.5, su = sinh(u), cu = cosh(u);
-        if (trace_surface) {
-            if (!ode_init) {
-                rc = aim_stark_meridian_rhs(&mctx, ode_y, ode_dy, NULL);
-                if (rc != AIM_OK) goto done;
-                ode_init = 1;
-            }
-            for (int32_t step = 0; ode_y[0] < u - 1e-13 * fmax(1.0, u); ++step) {
-                if (step >= 20000) { rc = AIM_ERR_CONVERGE; goto done; }
-                const double rem = u - ode_y[0];
-                const double h_min = fmin(1e-12, 0.25 * rem);
-                double h_try = fmin(ode_h, rem), acc_h = 0.0;
-                const double prev_h = ode_h;
-                rc = aim_oden_advance_step(
-                    2, aim_stark_meridian_rhs, aim_stark_meridian_jac, &mctx,
-                    1e-10, 1e-10, h_min, rem, 3, 2.0, 3,
-                    ode_y, ode_dy, &h_try, &ode_rej, &ode_rleft, NULL, &acc_h, NULL);
-                if (rc != AIM_OK || !(ode_y[1] > 0.0 && ode_y[1] < AIM_FCI_PI)) {
-                    if (rc == AIM_OK) rc = AIM_ERR_CONVERGE;
-                    goto done;
-                }
-                ode_h = (prev_h > rem && fabs(acc_h - rem) <= 1e-14 * fmax(1.0, rem)) ? prev_h : h_try;
-            }
-            theta = ode_y[1];
-        }
-        /* eta = cos(theta) increases from the lower to the upper focus. */
-        for (int side = 0; side < 2; ++side) {
-            double eta0 = side ? cos(theta) : -1.0, eta1 = side ? 1.0 : cos(theta);
-            int atom = xyz[2] < xyz[5] ? side : 1-side;
-            for (int it = 0; it < 80; ++it) {
-                double ct = eta0+0.5*(eta1-eta0)*(1.0+x[it]), st = sqrt((1.0-ct)*(1.0+ct));
-                double z = mid+a*cu*ct, r = a*su*st;
-                double volume = AIM_FCI_PI*0.5*umax*(eta1-eta0)*weight[it]*weight[iu]
-                              * a*a*a*su*(cu*cu-ct*ct)/nphi;
-                for (int ip = 0; ip < nphi; ++ip) {
-                    double phi = 2.0*AIM_FCI_PI*ip/nphi;
-                    double pt[3] = {xyz[0]+r*cos(phi), xyz[1]+r*sin(phi), z}, v[4];
-                    double G;
-                    rc = aim_stark_density(w,pt,ao,orbital_f,v,&G);
-                    if (rc != AIM_OK) goto done;
-                    double rho = v[0];
-                    double potential = -1.0/(a*(cu-ct))-1.0/(a*(cu+ct));
-                    for (int k = 0; k < 3; ++k) potential += field[k]*(pt[k]-origin[k]);
-                    pop[atom] += volume*rho;
-                    moment[atom] += volume*rho*(z-origin[2]);
-                    if (!cfg->enable_neo_fci) E += volume*(G+potential*rho);
-                }
-            }
-        }
-    }
+    aim_stark_u_ctx uctx;
+    memset(&uctx, 0, sizeof(uctx));
+    uctx.mctx = (aim_stark_meridian_ode){w, a, mid, ao, orbital_f};
+    uctx.eta_ctx = (aim_stark_eta_ctx){
+        w, cfg, xyz, field, origin, ao, orbital_f, a, mid, 0.0, 0.0, 1.0, nphi
+    };
+    uctx.trace_surface = trace_surface;
+    uctx.eta_opts = (aim_quad_1d_opts){1e-11, 1e-11, 128, 12, 0, 0, NULL};
+    uctx.state.ode_y[0] = u0;
+    uctx.state.ode_y[1] = theta;
+    uctx.state.ode_dy[0] = 1.0;
+    uctx.state.ode_dy[1] = 0.0;
+    uctx.state.ode_h = 0.005;
+    uctx.state.theta = theta;
+    const aim_quad_1d_opts u_opts = {1e-11, 1e-11, 256, 12, 0, 0, NULL};
+    double u_int[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+    rc = aim_quad_1d_mono(
+        NULL, 0.0, umax, 5,
+        sizeof(aim_stark_u_state), aim_stark_u_save, aim_stark_u_restore,
+        aim_stark_u_fn, &uctx, &u_opts, u_int, NULL);
+    if (rc != AIM_OK) goto done;
+    pop[0] = u_int[0];
+    pop[1] = u_int[1];
+    moment[0] = u_int[2];
+    moment[1] = u_int[3];
+    if (!cfg->enable_neo_fci) E += u_int[4];
     if (fabs(pop[0]+pop[1]-1.0) > 1e-7) { rc = AIM_ERR_CONVERGE; goto done; }
     if (N_A) *N_A = pop[0];
     if (mu_A) *mu_A = cfg->enable_neo_fci ? NAN : (xyz[2]-origin[2])-moment[0];

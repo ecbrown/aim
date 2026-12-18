@@ -520,9 +520,9 @@ static void check_unavailable(aim_ctx *ctx, aim_wfn *w, const char *tag)
     aim_atom_result ar[4];
     CHECK(tier_of(w) == AIM_XC_UNAVAILABLE, "%s: tier %d", tag, (int)tier_of(w));
     CHECK(u_iqa(ctx, w, u) == AIM_ERR_UNSUPPORTED, "%s: IQA integrand not refused", tag);
-    CHECK(aim_integrate_basins(ctx, w, 12, 24, 24, 1, ar, NULL, NULL) == AIM_ERR_UNSUPPORTED,
+    CHECK(aim_integrate_basins(ctx, w, 1, ar, NULL, NULL) == AIM_ERR_UNSUPPORTED,
           "%s: IQA basins not refused", tag);
-    CHECK(aim_integrate_atom_adaptive(ctx, w, 0, 12, 24, 1e-3, 1e-2, 0, 1, ar, NULL) == AIM_ERR_UNSUPPORTED,
+    CHECK(aim_integrate_atom_adaptive(ctx, w, 0, 1e-3, 1e-2, 0, 1, ar, NULL) == AIM_ERR_UNSUPPORTED,
           "%s: IQA atom not refused", tag);
     double dir[3] = {0.0, 0.0, 1.0}, out[11];
     CHECK(aim_ray_basin_integrals(w, 0, dir, 1e-6, 1e-4, 1, out) == AIM_ERR_UNSUPPORTED, "%s: IQA ray not refused",
@@ -566,7 +566,7 @@ static void check_total_energy(aim_ctx *ctx, const aim_wfn *w, double e_ref, con
     aim_atom_result ar;
     aim_basin_report rep;
     memset(&ar, 0, sizeof(ar));
-    int32_t rc = aim_integrate_atom_adaptive(ctx, w, 0, 24, 48, 5e-5, 3e-4, 400000, 1, &ar, &rep);
+    int32_t rc = aim_integrate_atom_adaptive(ctx, w, 0, 5e-5, 3e-4, 400000, 1, &ar, &rep);
     printf("%s: N = %.6f  E_IQA = %.7f  E_SCF = %.7f  diff = %.2e\n", tag, ar.N, ar.E_IQA, e_ref, ar.E_IQA - e_ref);
     CHECK(rc == AIM_OK && fabs(ar.E_IQA - e_ref) < 1e-3, "%s: E_IQA %.7f vs SCF %.7f (rc %d)", tag, ar.E_IQA, e_ref,
           (int)rc);
@@ -1268,7 +1268,7 @@ static void test_open_shell_molecule(aim_ctx *ctx)
     double Z[2] = {1.0, 1.0}, X[6] = {0.0, 0.0, -1.25, 0.0, 0.0, 1.25}, e = 0.0, sum[4] = {0.0};
     aim_wfn *w = aim_wfn_from_geometry(ctx, 2, Z, X, 0, 3, &e);
     aim_atom_result ar[2];
-    CHECK(w && aim_integrate_basins(ctx, w, 24, 48, 40, 1, ar, NULL, sum) == AIM_OK, "H2 triplet");
+    CHECK(w && aim_integrate_basins(ctx, w, 1, ar, NULL, sum) == AIM_OK, "H2 triplet");
     printf("H2 triplet: sum E_IQA = %.6f  E_SCF = %.6f  diff = %.1e  sum N - 2 = %.1e\n", sum[2], e, sum[2] - e, sum[0]);
     CHECK(fabs(sum[2] - e) < 3e-3, "H2 triplet E_IQA %.6f vs %.6f", sum[2], e);
     aim_wfn_destroy(w);

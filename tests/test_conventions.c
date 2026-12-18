@@ -604,11 +604,11 @@ int main(void)
     double s_ser[4], s_omp[4], s_ost[4], s_cus[4], s_c1[4];
     int32_t n_uniq_sym = 0, n_uniq_c1 = 0;
 
-    aim_integrate_basins_sym(ctx_ser, wfn, 6, 8, 12, 1, AIM_SYM_MAXIMAL, 1, r_ser, &n_uniq_sym, NULL, s_ser);
-    aim_integrate_basins_sym(ctx_omp, wfn, 6, 8, 12, 1, AIM_SYM_MAXIMAL, 1, r_omp, NULL, NULL, s_omp);
-    aim_integrate_basins_sym(ctx_ost, wfn, 6, 8, 12, 1, AIM_SYM_MAXIMAL, 1, r_ost, NULL, NULL, s_ost);
-    aim_integrate_basins_sym(ctx_cus, wfn, 6, 8, 12, 1, AIM_SYM_MAXIMAL, 1, r_cus, NULL, NULL, s_cus);
-    aim_integrate_basins_sym(ctx_ser, wfn, 6, 8, 12, 1, AIM_SYM_C1,      1, r_c1,  &n_uniq_c1,  NULL, s_c1);
+    aim_integrate_basins_sym(ctx_ser, wfn, 1, AIM_SYM_MAXIMAL, 1, r_ser, &n_uniq_sym, NULL, s_ser);
+    aim_integrate_basins_sym(ctx_omp, wfn, 1, AIM_SYM_MAXIMAL, 1, r_omp, NULL, NULL, s_omp);
+    aim_integrate_basins_sym(ctx_ost, wfn, 1, AIM_SYM_MAXIMAL, 1, r_ost, NULL, NULL, s_ost);
+    aim_integrate_basins_sym(ctx_cus, wfn, 1, AIM_SYM_MAXIMAL, 1, r_cus, NULL, NULL, s_cus);
+    aim_integrate_basins_sym(ctx_ser, wfn, 1, AIM_SYM_C1,      1, r_c1,  &n_uniq_c1,  NULL, s_c1);
 
     /* Universal symmetry projection integrates one representative atom for symmetric N2+ under AIM_SYM_MAXIMAL */
     if (n_uniq_sym != 1 || n_uniq_c1 != 2 || custom_calls != 1) {

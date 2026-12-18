@@ -38,8 +38,8 @@ static int both_modes(aim_ctx *ctx, const aim_wfn *w, int32_t iqa, int32_t exp_n
     int32_t nat = aim_wfn_natoms(w), n_sym = -1, n_c1 = -1;
     aim_atom_result c1[8];
     double s_sym[4], s_c1[4];
-    int32_t r1 = aim_integrate_basins_sym(ctx, w, 12, 32, 16, iqa, AIM_SYM_MAXIMAL, 1, sym, &n_sym, NULL, s_sym);
-    int32_t r2 = aim_integrate_basins_sym(ctx, w, 12, 32, 16, iqa, AIM_SYM_C1, 1, c1, &n_c1, NULL, s_c1);
+    int32_t r1 = aim_integrate_basins_sym(ctx, w, iqa, AIM_SYM_MAXIMAL, 1, sym, &n_sym, NULL, s_sym);
+    int32_t r2 = aim_integrate_basins_sym(ctx, w, iqa, AIM_SYM_C1, 1, c1, &n_c1, NULL, s_c1);
     CHECK(r1 == AIM_OK || r1 == AIM_ERR_CONVERGE, "%s: maximal rc %d", what, (int)r1);
     CHECK(r1 == r2, "%s: rc %d (maximal) against %d (C1)", what, (int)r1, (int)r2);
     CHECK(n_sym == exp_n_sym && n_c1 == nat, "%s: %d (expected %d) and %d of %d atoms integrated",
@@ -139,7 +139,7 @@ int main(void)
             for (int k = 0; k < 2; ++k) {
                 aim_basin_report rep;
                 aim_atom_result ar;
-                int32_t rc = aim_integrate_atom_adaptive(ctx, w, 2 + k, 16, 32, 1e-3, 1e-1, 6000, 0, &ar, &rep);
+                int32_t rc = aim_integrate_atom_adaptive(ctx, w, 2 + k, 1e-3, 1e-1, 6000, 0, &ar, &rep);
                 CHECK(rc == AIM_OK, "four centres: atom %d rc %d", 2 + k, (int)rc);
                 (pass ? N_split : N_eq)[k] = ar.N;
             }
@@ -182,8 +182,8 @@ int main(void)
         int32_t nbrc[4], euler;
         aim_crystal *cr = aim_crystal_create_rocksalt_lih(7.716, 4);
         CHECK(cr != NULL, "crystal");
-        CHECK(aim_crystal_integrate_cell_flat(ctx, cr, 12, 20, 20, AIM_SYM_MAXIMAL, mx, sm) == AIM_OK, "max");
-        CHECK(aim_crystal_integrate_cell_flat(ctx, cr, 12, 20, 20, AIM_SYM_C1, c1, sc) == AIM_OK, "c1");
+        CHECK(aim_crystal_integrate_cell_flat(ctx, cr, AIM_SYM_MAXIMAL, mx, sm) == AIM_OK, "max");
+        CHECK(aim_crystal_integrate_cell_flat(ctx, cr, AIM_SYM_C1, c1, sc) == AIM_OK, "c1");
         CHECK(memcmp(mx, c1, 7 * sizeof(double)) == 0 && memcmp(mx + 8, c1 + 8, 7 * sizeof(double)) == 0,
               "even grid: AIM_SYM_MAXIMAL is not integrated as AIM_SYM_C1");
         CHECK(isnan(mx[7]) && isnan(mx[15]), "even grid: a bond point is reported");
@@ -192,8 +192,8 @@ int main(void)
         cr = aim_crystal_create_rocksalt_lih(7.716, 3);
         CHECK(cr != NULL && aim_crystal_torus_topology(cr, nbrc, &euler) == AIM_OK && euler == 0,
               "odd grid: topology");
-        CHECK(aim_crystal_integrate_cell_flat(ctx, cr, 12, 20, 20, AIM_SYM_MAXIMAL, mx, sm) == AIM_OK, "max");
-        CHECK(aim_crystal_integrate_cell_flat(ctx, cr, 12, 20, 20, AIM_SYM_C1, c1, sc) == AIM_OK, "c1");
+        CHECK(aim_crystal_integrate_cell_flat(ctx, cr, AIM_SYM_MAXIMAL, mx, sm) == AIM_OK, "max");
+        CHECK(aim_crystal_integrate_cell_flat(ctx, cr, AIM_SYM_C1, c1, sc) == AIM_OK, "c1");
         CHECK(!isnan(mx[7]) && fabs(mx[1] - c1[1]) < 1.5e-2 && fabs(mx[9] - c1[9]) < 1.5e-2, "odd grid: octants");
         aim_crystal_destroy(cr);
         cr = aim_crystal_create_bcc_li(6.597, 4);
@@ -347,10 +347,10 @@ int main(void)
         /* AOM + 6D V_xc(A,B) pair-orbit projection parity */
         aim_aom_atom_result aom_sym[3], aom_c1[3];
         double d_sym[9], d_c1[9], vxc_sym[9], vxc_c1[9];
-        CHECK(aim_compute_aom_localization(ctx, w_tri, 3, NULL, 18, 26, aom_sym, NULL, d_sym, vxc_sym) == AIM_OK,
+        CHECK(aim_compute_aom_localization(ctx, w_tri, 3, NULL, aom_sym, NULL, d_sym, vxc_sym) == AIM_OK,
               "AOM sym");
         CHECK(aim_ctx_set_param_str(ctx, "basin.c1_symmetry", "on", NULL, 0) == AIM_OK, "set c1");
-        CHECK(aim_compute_aom_localization(ctx, w_tri, 3, NULL, 18, 26, aom_c1, NULL, d_c1, vxc_c1) == AIM_OK,
+        CHECK(aim_compute_aom_localization(ctx, w_tri, 3, NULL, aom_c1, NULL, d_c1, vxc_c1) == AIM_OK,
               "AOM c1");
         CHECK(aim_ctx_set_param_str(ctx, "basin.c1_symmetry", "off", NULL, 0) == AIM_OK, "reset c1");
         for (int a = 0; a < 3; ++a) {

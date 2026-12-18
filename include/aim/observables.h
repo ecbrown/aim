@@ -83,8 +83,6 @@ AIM_API int32_t aim_compute_aom_localization(
     const aim_wfn *wfn,
     int32_t n_atoms,
     const aim_atom_result *atoms_opt,  /* nullable per-atom isodensity volumes in atom order */
-    int32_t radial_n,                  /* <= 0 selects 24 */
-    int32_t lebedev_n,                 /* <= 0 selects 50 */
     aim_aom_atom_result *aom_out,      /* [n_atoms] */
     double *aom_re_out,                /* nullable [n_atoms * n_no * n_no] */
     double *delta_out,                 /* nullable [n_atoms * n_atoms] */
@@ -119,8 +117,6 @@ AIM_API void aim_ring_aromaticity_free(int32_t n_rings, aim_ring_aromaticity *ri
 AIM_API int32_t aim_compute_aromaticity(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t radial_n,
-    int32_t lebedev_n,
     int32_t max_rings,
     aim_ring_aromaticity *rings_out,
     int32_t *n_rings_out); /* required capacity; positive insufficient max_rings returns AIM_ERR_RANGE */
@@ -261,8 +257,6 @@ AIM_API int32_t aim_eval_state_interaction(
     const aim_wfn *wfn_1,
     const double *tdm_ao_opt, /* nullable [nao * nao]; NULL constructs a model frontier transition of the one-electron core Hamiltonian */
     double delta_E_au,
-    int32_t radial_n,         /* <= 0 selects 20 */
-    int32_t lebedev_n,        /* <= 0 selects 50 */
     aim_state_interaction_atom *atoms_out,
     aim_state_interaction_report *rep_out);
 
@@ -302,8 +296,6 @@ typedef struct aim_magnetic_response_report {
 AIM_API int32_t aim_eval_magnetic_response(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t radial_n,
-    int32_t lebedev_n,
     aim_magnetic_atom_result *atoms_out,
     double *nmr_basin_matrix_ppm_out, /* nullable [n_atoms * n_atoms]: target N x source basin A */
     aim_magnetic_response_report *rep_out);
@@ -352,8 +344,6 @@ typedef struct aim_electric_response_report {
 AIM_API int32_t aim_eval_electric_response(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t radial_n,
-    int32_t lebedev_n,
     int32_t max_basins,
     aim_electric_basin_result *basins_out, /* nullable [max_basins] */
     double *ias_conductance_out,           /* nullable [max_basins * max_basins] */
@@ -464,15 +454,11 @@ AIM_API int32_t aim_corpus_evaluate_entry(
     int32_t compute_electric,
     int32_t verify_origin_shift,
     int32_t compute_iqa_curvature,
-    int32_t radial_n,
-    int32_t lebedev_n,
     aim_corpus_entry_result *res_out);
 
 AIM_API int32_t aim_corpus_eval_ch2_transferability(
     aim_ctx *ctx,
     int32_t compute_iqa,
-    int32_t radial_n,
-    int32_t lebedev_n,
     aim_ch2_transferability_report *rep_out);
 
 /* Isotope Table, EPR Hyperfine A_N, Ramsey NMR J_AB, & Nuclear-Spin AB/ABX Spectra */
@@ -523,8 +509,6 @@ AIM_API int32_t aim_eval_epr_hyperfine(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     const int32_t *mass_numbers_opt, /* nullable [n_atoms] */
-    int32_t radial_n,
-    int32_t lebedev_n,
     int32_t max_basins,
     aim_epr_nucleus_result *nuclei_out, /* [n_atoms] */
     double *basin_matrix_iso_mhz_out,   /* nullable [n_atoms * max_basins] */
@@ -551,8 +535,6 @@ AIM_API int32_t aim_eval_4c_epr_hyperfine(
     double effective_spin_S,
     const int32_t *mass_numbers_opt, /* nullable [real_n_atoms] */
     const double *host_A_mhz_9n_opt, /* nullable [9 * real_n_atoms] */
-    int32_t radial_n,
-    int32_t lebedev_n,
     int32_t max_basins,
     aim_4c_epr_nucleus_result *nuclei_out, /* [real_n_atoms] */
     double *basin_matrix_iso_mhz_out,      /* nullable [real_n_atoms * max_basins] */
@@ -596,8 +578,6 @@ AIM_API int32_t aim_eval_nmr_j_coupling(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     const int32_t *mass_numbers_opt, /* nullable [n_atoms] */
-    int32_t radial_n,
-    int32_t lebedev_n,
     int32_t max_pairs,
     int32_t max_basins,
     aim_nmr_j_pair_result *pairs_out,   /* nullable [max_pairs] */
@@ -652,8 +632,6 @@ AIM_API int32_t aim_eval_nmr_abx_molecule(
     const double *host_sigma_ppm_opt,
     const double *host_j_iso_hz_opt,
     double field_tesla,
-    int32_t radial_n,
-    int32_t lebedev_n,
     int32_t max_lines,
     aim_nmr_spin_site *sites_out,
     aim_nmr_transition_line *lines_out,

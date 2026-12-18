@@ -276,7 +276,7 @@ int main(int argc, char **argv)
         CHECK(res.transition_rdm_01_ao != NULL, "FCI roots supply their transition density matrix");
         CHECK(aim_eval_state_interaction(ctx, res.root_wfn[0], res.root_wfn[1], res.transition_rdm_01_ao,
                                          res.energies_ha[1] - res.energies_ha[0],
-                                         14, 38, si_at, &si_rep) == AIM_OK,
+                                         si_at, &si_rep) == AIM_OK,
               "FCI root0-root1 state interaction");
         for (int axis = 0; axis < 3; ++axis) {
             CHECK(fabs(si_rep.mu_length_exact[axis] - res.transition_dipole_01_au[axis]) < 1e-10,
@@ -296,7 +296,7 @@ int main(int argc, char **argv)
               res.transition_rdm_01_ao != NULL, "one-electron ion supplies its bright transition density");
         CHECK(aim_eval_state_interaction(ctx, res.root_wfn[0], res.root_wfn[1], res.transition_rdm_01_ao,
                                          res.energies_ha[1] - res.energies_ha[0],
-                                         48, 288, si_at, &si_rep) == AIM_OK, "H2+ resolved g-to-u transition");
+                                         si_at, &si_rep) == AIM_OK, "H2+ resolved g-to-u transition");
         CHECK(fabs(fabs(si_rep.mu_length_exact[2]) - 1.08520503) < 1e-6 &&
               fabs(si_rep.mu_length_exact[2] - res.transition_dipole_01_au[2]) < 1e-10 &&
               si_rep.closure_error_mu < 1e-5 && fabs(si_rep.overlap_01) < 1e-10,

@@ -41,7 +41,7 @@ int main(void)
             return 1;
         }
         double ws_flux[2] = {1.0, 1.0};
-        aim_crystal_verify_ws_zero_flux(bcc, 4, ws_flux);
+        aim_crystal_verify_ws_zero_flux(bcc, ws_flux);
         if (ws_flux[0] > 1e-13 || ws_flux[1] > 1e-13) {
             fprintf(stderr, "FAIL: BCC Li Wigner-Seitz zero-flux violated: {111}=%.3e {100}=%.3e\n", ws_flux[0], ws_flux[1]);
             return 1;
@@ -54,8 +54,8 @@ int main(void)
             return 1;
         }
         double bcc_sym[8], bcc_c1[8], sum_sym[3], sum_c1[3];
-        aim_crystal_integrate_cell_flat(ctx, bcc, 14, 24, 24, AIM_SYM_MAXIMAL, bcc_sym, sum_sym);
-        aim_crystal_integrate_cell_flat(ctx, bcc, 14, 24, 24, AIM_SYM_C1,      bcc_c1,  sum_c1);
+        aim_crystal_integrate_cell_flat(ctx, bcc, AIM_SYM_MAXIMAL, bcc_sym, sum_sym);
+        aim_crystal_integrate_cell_flat(ctx, bcc, AIM_SYM_C1,      bcc_c1,  sum_c1);
         if (fabs(bcc_sym[1] - 3.0) > 2e-2 || fabs(bcc_sym[1] - bcc_c1[1]) > 5e-3 || fabs(bcc_sym[6]) > 5e-3) {
             fprintf(stderr, "FAIL: BCC Li cell integration N_sym=%.5f N_c1=%.5f L=%.2e\n", bcc_sym[1], bcc_c1[1], bcc_sym[6]);
             return 1;
@@ -71,8 +71,8 @@ int main(void)
                 pts[3 * i + 1] = 0.3 * (double)((i / 4) % 4);
                 pts[3 * i + 2] = 0.2 * (double)(i / 16);
             }
-            if (aim_crystal_integrate_cell_flat(ctx, bcc, 4, 8, 6, AIM_SYM_C1, c_t, cs_t) != AIM_OK ||
-                aim_crystal_integrate_cell_flat(ctx_ser, bcc, 4, 8, 6, AIM_SYM_C1, c_s, cs_s) != AIM_OK ||
+            if (aim_crystal_integrate_cell_flat(ctx, bcc, AIM_SYM_C1, c_t, cs_t) != AIM_OK ||
+                aim_crystal_integrate_cell_flat(ctx_ser, bcc, AIM_SYM_C1, c_s, cs_s) != AIM_OK ||
                 aim_crystal_eval_density_batch(ctx, bcc, NB, pts, 2, rho_t, g_t, h_t, l_t) != AIM_OK ||
                 aim_crystal_eval_density_batch(ctx_ser, bcc, NB, pts, 2, rho_s, g_s, h_s, l_s) != AIM_OK ||
                 memcmp(c_t, c_s, sizeof(c_t)) || memcmp(cs_t, cs_s, sizeof(cs_t)) || memcmp(rho_t, rho_s, sizeof(rho_t)) ||
@@ -94,7 +94,7 @@ int main(void)
             return 1;
         }
         double lih_flux[2] = {1.0, 1.0};
-        aim_crystal_verify_ws_zero_flux(lih, 4, lih_flux);
+        aim_crystal_verify_ws_zero_flux(lih, lih_flux);
         if (lih_flux[0] > 1e-13 || lih_flux[1] > 1e-13) {
             fprintf(stderr, "FAIL: Rock-Salt LiH mirror zero-flux violated: %.3e %.3e\n", lih_flux[0], lih_flux[1]);
             return 1;
@@ -107,8 +107,8 @@ int main(void)
             return 1;
         }
         double lih_sym[16], lih_c1[16], lsum_sym[3], lsum_c1[3];
-        aim_crystal_integrate_cell_flat(ctx, lih, 12, 20, 20, AIM_SYM_MAXIMAL, lih_sym, lsum_sym);
-        aim_crystal_integrate_cell_flat(ctx, lih, 12, 20, 20, AIM_SYM_C1,      lih_c1,  lsum_c1);
+        aim_crystal_integrate_cell_flat(ctx, lih, AIM_SYM_MAXIMAL, lih_sym, lsum_sym);
+        aim_crystal_integrate_cell_flat(ctx, lih, AIM_SYM_C1,      lih_c1,  lsum_c1);
         /* Verify ionic charge transfer q(Li) > +0.5, neutral Li+H cell closure, inward BCP < a/4, and Symmetry == C1 on BOTH Li and H */
         if (!(lih_sym[2] > 0.5) || !(lih_sym[7] < 0.25 * 7.716) ||
             fabs(lih_sym[1] + lih_sym[9] - 4.0) > 4e-2 ||

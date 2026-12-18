@@ -27,8 +27,8 @@ int main(void)
         aim_atom_result ar[2], coarse;
         aim_basin_report rc;
         /* a maximum in the tail of the basis behind Li makes the one-attractor-per-nucleus basins unconverged */
-        if (!w || aim_integrate_basins(ctx, w, 24, 48, 40, 1, ar, NULL, sum) != AIM_ERR_CONVERGE ||
-            aim_integrate_atom_adaptive(ctx, w, 1, 24, 48, 5e-4, 3e-2, 400000, 1, &coarse, &rc) != AIM_OK) {
+        if (!w || aim_integrate_basins(ctx, w, 1, ar, NULL, sum) != AIM_ERR_CONVERGE ||
+            aim_integrate_atom_adaptive(ctx, w, 1, 5e-4, 3e-2, 400000, 1, &coarse, &rc) != AIM_OK) {
             fprintf(stderr, "FAIL: LiH basin integration (%s)\n", path);
             return 1;
         }

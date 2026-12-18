@@ -33,7 +33,7 @@ int main(void)
                 for (int iqa = 0; iqa <= (m == 1 && a == 0); ++iqa) {
                     aim_atom_result ar;
                     aim_basin_report r;
-                    if (aim_integrate_atom_adaptive(ctx, w, a, 24, 48, 5e-5, 3e-3, 400000, iqa, &ar, &r) !=
+                    if (aim_integrate_atom_adaptive(ctx, w, a, 5e-5, 3e-3, 400000, iqa, &ar, &r) !=
                             AIM_OK ||
                         !r.converged || r.n_unconverged_panels != 0 || fabs(ar.N - 2.0) > 1e-5) {
                         fprintf(stderr, "FAIL: %s atom %d iqa %d N=%.7f converged=%d\n", file[m], a, iqa, ar.N,

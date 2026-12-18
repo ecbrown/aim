@@ -673,6 +673,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_linalg.c"
   "src/aim_lebedev.c"
   "src/aim_ode.c"
+  "src/aim_quad.c"
   "src/aim_ctx.c"
   "src/aim_params.c"
   "src/aim_wfn_core.c"

@@ -63,7 +63,7 @@ int main(void)
         return 1;
     }
     aim_atom_result ar_hehp_ref[2];
-    aim_integrate_basins(ctx, w_hehp, 24, 32, 40, 0, ar_hehp_ref, NULL, NULL);
+    aim_integrate_basins(ctx, w_hehp, 0, ar_hehp_ref, NULL, NULL);
 
     aim_zero_ode_ias_result ias_heh;
     if (aim_ias_gauss_maxwell_zero_ode(ctx, w_hehp, 1, 0, 4.6, 12, 2, &ias_heh) != AIM_OK) {
@@ -81,8 +81,8 @@ int main(void)
     aim_ctx *ctx_alt = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT_ALT);
     aim_atom_result ar_z_alt[2], ar_z_ost[2];
     double sum_z_alt[4] = {0.0}, sum_z_ost[4] = {0.0};
-    if (aim_integrate_basins_zero_ode(ctx_alt, wfn_h, 16, 28, 36, 1, ar_z_alt, sum_z_alt) != AIM_OK ||
-        aim_integrate_basins_zero_ode(ctx,     wfn_h, 16, 28, 36, 1, ar_z_ost, sum_z_ost) != AIM_OK) {
+    if (aim_integrate_basins_zero_ode(ctx_alt, wfn_h, 1, ar_z_alt, sum_z_alt) != AIM_OK ||
+        aim_integrate_basins_zero_ode(ctx,     wfn_h, 1, ar_z_ost, sum_z_ost) != AIM_OK) {
         fprintf(stderr, "FAIL: aim_integrate_basins_zero_ode failed on H2+\n");
         return 1;
     }
@@ -100,7 +100,7 @@ int main(void)
 
     aim_atom_result ar_hehp_z[2];
     double sum_hehp_z[4] = {0.0};
-    aim_integrate_basins_zero_ode(ctx, w_hehp, 24, 28, 40, 0, ar_hehp_z, sum_hehp_z);
+    aim_integrate_basins_zero_ode(ctx, w_hehp, 0, ar_hehp_z, sum_hehp_z);
     if (fabs(sum_hehp_z[0]) > 1e-3 || fabs(ar_hehp_z[1].q - ar_hehp_ref[1].q) > 1e-3 ||
         fabs(ar_hehp_z[0].q - ar_hehp_ref[0].q) > 1e-3) {
         fprintf(stderr, "FAIL: HeH+ basins_zero_ode dN=%.2e q(H)=%.5f vs %.5f\n",

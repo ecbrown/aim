@@ -108,7 +108,7 @@ static int test_planar_pair(aim_ctx *ctx, double lambda)
     for (int a = 0; a < 2; ++a) {
         aim_atom_result r;
         aim_basin_report rep;
-        int32_t rc = aim_integrate_attractor_basin_ray(ctx, wfn, 2, att, a, 24, 48, 1e-5, 400000, &r, &rep);
+        int32_t rc = aim_integrate_attractor_basin_ray(ctx, wfn, 2, att, a, 1e-5, 400000, &r, &rep);
         CHECK(rc == AIM_OK, "planar pair %g: rc=%d", lambda, rc);
         printf("planar pair, lengths x %g, basin %d: N=%.9f exact %.9f L=%.1e converged=%d\n", lambda, a, r.N,
                exact[a], r.L, rep.converged);
@@ -135,7 +135,7 @@ static int test_planar_pitchfork(aim_ctx *ctx, double delta)
     double att[9] = {0.0, 0.0, -top, 0.0, 0.0, top, 0.0, 0.0, 0.0};
     aim_atom_result r;
     aim_basin_report rep;
-    int32_t rc = aim_integrate_attractor_basin_ray(ctx, wfn, 3, att, 2, 24, 48, 1e-5, 400000, &r, &rep);
+    int32_t rc = aim_integrate_attractor_basin_ray(ctx, wfn, 3, att, 2, 1e-5, 400000, &r, &rep);
     CHECK(rc == AIM_OK, "planar pitchfork: rc=%d", rc);
     printf("planar pitchfork delta %g (saddles at %.4g): N=%.9f exact %.9f L=%.1e converged=%d\n", delta, cut, r.N,
            exact, r.L, rep.converged);
@@ -161,7 +161,7 @@ static int test_unequal_pair(aim_ctx *ctx, double distance)
     for (int a = 0; a < 2; ++a) {
         aim_atom_result r;
         aim_basin_report rep;
-        int32_t rc = aim_integrate_atom_adaptive(ctx, wfn, a, 24, 48, 1e-5, 3e-3, 400000, 0, &r, &rep);
+        int32_t rc = aim_integrate_atom_adaptive(ctx, wfn, a, 1e-5, 3e-3, 400000, 0, &r, &rep);
         CHECK(rc == AIM_OK, "unequal pair %g: rc=%d", distance, rc);
         printf("unequal pair %g bohr, atom %d: N=%.7f L=%.1e converged=%d\n", distance, a, r.N, r.L, rep.converged);
         double exact = a ? 1.8 - 0.983589 : 0.983589;
@@ -206,8 +206,8 @@ static int test_pitchfork(aim_ctx *ctx, double delta, double lambda, double tilt
     }
     aim_atom_result r;
     aim_basin_report rep;
-    int32_t rc = entry == 0 ? aim_integrate_attractor_basin_ray(ctx, wfn, 3, att, 2, 24, 48, 1e-5, 400000, &r, &rep)
-                            : aim_integrate_atom_adaptive(ctx, wfn, 2, 24, 48, 1e-5, 3e-3, 400000, 0, &r, &rep);
+    int32_t rc = entry == 0 ? aim_integrate_attractor_basin_ray(ctx, wfn, 3, att, 2, 1e-5, 400000, &r, &rep)
+                            : aim_integrate_atom_adaptive(ctx, wfn, 2, 1e-5, 3e-3, 400000, 0, &r, &rep);
     CHECK(rc == AIM_OK, "pitchfork %g: rc=%d", delta, rc);
     printf("pitchfork delta %g, lengths x %g, tilt %g, entry %d: N=%.7f reference %.7f converged=%d\n", delta, lambda,
            tilt_degrees, entry, r.N, exact, rep.converged);
@@ -229,10 +229,10 @@ static int test_no_maximum(aim_ctx *ctx)
     aim_atom_result r;
     aim_basin_report rep;
     double on[3] = {0.0, 0.0, 0.0}, off[3] = {0.3, 0.0, 0.0};
-    CHECK(aim_integrate_attractor_basin_ray(ctx, one, 1, on, 0, 24, 48, 1e-5, 400000, &r, &rep) == AIM_OK &&
+    CHECK(aim_integrate_attractor_basin_ray(ctx, one, 1, on, 0, 1e-5, 400000, &r, &rep) == AIM_OK &&
               rep.converged,
           "one maximum, listed: converged=%d", rep.converged);
-    CHECK(aim_integrate_attractor_basin_ray(ctx, one, 1, off, 0, 24, 48, 1e-5, 400000, &r, &rep) == AIM_OK &&
+    CHECK(aim_integrate_attractor_basin_ray(ctx, one, 1, off, 0, 1e-5, 400000, &r, &rep) == AIM_OK &&
               !rep.converged,
           "a point 0.3 bohr off the only maximum: converged=%d", rep.converged);
     double lists[4][9] = {{0.3, 0.0, 0.0, 0.0, 0.0, 4.0},                                /* one entry off its maximum */
@@ -242,7 +242,7 @@ static int test_no_maximum(aim_ctx *ctx)
     int count[4] = {2, 3, 3, 3};
     for (int l = 0; l < 4; ++l) {
         for (int a = 0; a < 2; ++a) {
-            int32_t rc = aim_integrate_attractor_basin_ray(ctx, two, count[l], lists[l], a, 24, 48, 1e-4, 400000, &r,
+            int32_t rc = aim_integrate_attractor_basin_ray(ctx, two, count[l], lists[l], a, 1e-4, 400000, &r,
                                                              &rep);
             CHECK(rc == AIM_OK && !rep.converged, "bad list %d, basin %d: rc=%d N=%.7f converged=%d", l, a, rc, r.N,
                   rep.converged);

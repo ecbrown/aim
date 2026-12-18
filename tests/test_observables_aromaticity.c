@@ -106,9 +106,12 @@ int main(void)
 
         /* Exact AOM localization/delocalization sum rule: lambda(A) + 0.5 sum_{B!=A} delta(A,B) == N(A) */
         aim_aom_atom_result coarse[2], fine[2];
-        if (!expect(aim_compute_aom_localization(ctx, wfn, 2, NULL, 16, 26, coarse, NULL, NULL, NULL) == AIM_OK &&
-                    aim_compute_aom_localization(ctx, wfn, 2, NULL, 58, 512, fine, NULL, NULL, NULL) == AIM_OK,
-                    "AOM localization on LiH at two grid resolutions")) return 1;
+        if (!expect(aim_ctx_set_param_f64(ctx, "quad.tol", 1e-3) == AIM_OK &&
+                    aim_compute_aom_localization(ctx, wfn, 2, NULL, coarse, NULL, NULL, NULL) == AIM_OK &&
+                    aim_ctx_set_param_f64(ctx, "quad.tol", 1e-7) == AIM_OK &&
+                    aim_compute_aom_localization(ctx, wfn, 2, NULL, fine, NULL, NULL, NULL) == AIM_OK &&
+                    aim_ctx_set_param_f64(ctx, "quad.tol", 1e-6) == AIM_OK,
+                    "AOM localization on LiH at two adaptive quadrature tolerances")) return 1;
         for (int a = 0; a < 2; ++a) {
             if (!expect(fabs(fine[a].sum_rule_residual) < 1e-6 &&
                         fabs(fine[a].sum_rule_residual) < 0.01 * fabs(coarse[a].sum_rule_residual),
@@ -126,7 +129,7 @@ int main(void)
         aim_wfn *he = aim_wfn_create_gto(1, &z, center, 1, &atom, &l, &np, &alpha, &coeff,
                                          0, 1, 1, &occ, &coeff);
         aim_aom_atom_result basin;
-        if (!expect(he && aim_compute_aom_localization(ctx, he, 1, NULL, 80, 14, &basin, NULL, NULL, NULL) == AIM_OK &&
+        if (!expect(he && aim_compute_aom_localization(ctx, he, 1, NULL, &basin, NULL, NULL, NULL) == AIM_OK &&
                     fabs(basin.N - 1.0) < 1e-10 && fabs(basin.sum_rule_residual) < 1e-10,
                     "normalized single-center Gaussian saturates the localization sum rule")) return 1;
         const int32_t edf_atom = 0, edf_type = 1;
@@ -145,7 +148,7 @@ int main(void)
         const double pz[3] = {0.0,0.0,1.0};
         aim_wfn *node = aim_wfn_create_gto(1, &z, center, 1, &atom, &p_shell, &np, &alpha, &coeff,
                                            1, 1, 1, &occ, pz);
-        if (!expect(node && aim_compute_aom_localization(ctx, node, 1, NULL, 8, 18, &basin, NULL, NULL, NULL)
+        if (!expect(node && aim_compute_aom_localization(ctx, node, 1, NULL, &basin, NULL, NULL, NULL)
                          == AIM_ERR_CONVERGE, "a node at a listed nucleus cannot serve as a density attractor")) return 1;
         aim_wfn_destroy(node);
     }
@@ -161,7 +164,7 @@ int main(void)
         aim_aom_atom_result basins[2];
         double delta[4], vxc[4];
         if (!expect(mixed && aim_wfn_set_1e_exact_cumulant(mixed) == AIM_OK &&
-                    aim_compute_aom_localization(ctx, mixed, 2, NULL, 56, 288, basins, NULL, delta, vxc) == AIM_OK &&
+                    aim_compute_aom_localization(ctx, mixed, 2, NULL, basins, NULL, delta, vxc) == AIM_OK &&
                     fabs(basins[0].N-.5) < 1e-5 && fabs(basins[0].lambda_loc-.25) < 1e-5 &&
                     fabs(delta[1]-.5) < 1e-5 && fabs(vxc[1]+.25/6.) < 1e-4,
                     "one-electron ensemble has exact number variance and interbasin Hartree cancellation")) return 1;
@@ -263,7 +266,7 @@ int main(void)
 
     aim_ring_aromaticity r_bz[4] = {0};
     int32_t nr_bz = 0;
-    if (!expect(aim_compute_aromaticity(ctx, w_bz, 10, 14, 4, r_bz, &nr_bz) == AIM_OK && nr_bz == 1,
+    if (!expect(aim_compute_aromaticity(ctx, w_bz, 4, r_bz, &nr_bz) == AIM_OK && nr_bz == 1,
                 "detect single 6-ring in benzene")) {
         aim_ring_aromaticity_free(4, r_bz);
         return 1;
@@ -294,7 +297,7 @@ int main(void)
     if (!expect(w_c4 != NULL, "[4]annulene D2h RHF")) return 1;
     aim_ring_aromaticity r_c4[4] = {0};
     int32_t nr_c4 = 0;
-    if (!expect(aim_compute_aromaticity(ctx, w_c4, 10, 14, 4, r_c4, &nr_c4) == AIM_OK && nr_c4 == 1 &&
+    if (!expect(aim_compute_aromaticity(ctx, w_c4, 4, r_c4, &nr_c4) == AIM_OK && nr_c4 == 1 &&
                 r_c4[0].n_members == 4 && fabs(r_c4[0].E_arom_total) < 0.7 * bz_e_arom_abs,
                 "[4]annulene aromaticity sharply suppressed relative to benzene")) {
         aim_ring_aromaticity_free(4, r_c4);
@@ -319,7 +322,7 @@ int main(void)
     if (!expect(w_pyr != NULL, "pyridine C5H5N RHF")) return 1;
     aim_ring_aromaticity r_pyr[4] = {0};
     int32_t nr_pyr = 0;
-    if (!expect(aim_compute_aromaticity(ctx, w_pyr, 10, 14, 4, r_pyr, &nr_pyr) == AIM_OK && nr_pyr == 1 &&
+    if (!expect(aim_compute_aromaticity(ctx, w_pyr, 4, r_pyr, &nr_pyr) == AIM_OK && nr_pyr == 1 &&
                 r_pyr[0].n_members == 6 && r_pyr[0].E_arom_total < -0.01,
                 "pyridine 6-ring energy-tied aromaticity resolved")) {
         aim_ring_aromaticity_free(4, r_pyr);
@@ -336,7 +339,7 @@ int main(void)
     if (!expect(w_14 != NULL, "[14]annulene D14h RHF")) return 1;
     aim_ring_aromaticity r14[4] = {0};
     int32_t nr_14 = 0;
-    if (!expect(aim_compute_aromaticity(ctx, w_14, 6, 14, 4, r14, &nr_14) == AIM_ERR_CONVERGE,
+    if (!expect(aim_compute_aromaticity(ctx, w_14, 4, r14, &nr_14) == AIM_ERR_CONVERGE,
                 "[14]annulene exceeds default obs.max_ring_size=12")) {
         aim_ring_aromaticity_free(4, r14);
         aim_wfn_destroy(w_14);
@@ -345,7 +348,7 @@ int main(void)
     aim_ring_aromaticity_free(4, r14);
     if (!expect(aim_ctx_set_param_i64(ctx, "obs.max_ring_size", 16) == AIM_OK,
                 "raise obs.max_ring_size to 16") ||
-        !expect(aim_compute_aromaticity(ctx, w_14, 6, 14, 4, r14, &nr_14) == AIM_OK &&
+        !expect(aim_compute_aromaticity(ctx, w_14, 4, r14, &nr_14) == AIM_OK &&
                 nr_14 == 1 && r14[0].n_members == 14 && r14[0].member_cap == 14 &&
                 r14[0].I_ring_norm > 0.1 && r14[0].E_arom_total < -0.01,
                 "[14]annulene 14-member ring resolved dynamically")) {

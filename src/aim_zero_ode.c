@@ -530,6 +530,14 @@ static double aim_ias_eval_s_rim(
     return s_val;
 }
 
+static int32_t aim_zode_cheb_probe(double x, double *f_out, void *user)
+{
+    int32_t deg = *(const int32_t *)user;
+    double cx = (x < -1.0) ? -1.0 : ((x > 1.0) ? 1.0 : x);
+    f_out[0] = cos((double)deg * acos(cx));
+    return AIM_OK;
+}
+
 static int32_t aim_ias_solve_patch_impl(
     aim_ctx *ctx,
     const aim_density_source *source,
@@ -703,20 +711,20 @@ static int32_t aim_ias_solve_patch_impl(
     if (nq_t > 512) nq_t = 512;
     if (nq_p < 4) nq_p = 4;
     if (nq_p > 1024) nq_p = 1024;
-    const int32_t nq_tot = nq_t * nq_p;
+    int32_t nq_tot = 0;
 
     int32_t n_par = nt * (1 + 2 * mp);
     aim_ias_mode *modes = (aim_ias_mode *)calloc((size_t)n_par, sizeof(aim_ias_mode));
     double *c_vec  = (double *)calloc((size_t)n_par, sizeof(double));
-    double *xtq    = (double *)calloc((size_t)nq_t, sizeof(double));
-    double *wtq    = (double *)calloc((size_t)nq_t, sizeof(double));
-    double *Pq_ias = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
-    double *Nq_ias = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
-    double *Pq_cap = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
-    double *Nq_cap = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
+    double *xtq    = NULL;
+    double *wtq    = NULL;
+    double *Pq_ias = NULL;
+    double *Nq_ias = NULL;
+    double *Pq_cap = NULL;
+    double *Nq_cap = NULL;
 
     int32_t status = AIM_OK;
-    if (!modes || !c_vec || !xtq || !wtq || !Pq_ias || !Nq_ias || !Pq_cap || !Nq_cap) {
+    if (!modes || !c_vec) {
         status = AIM_ERR_NOMEM;
         goto cleanup_outer;
     }
@@ -740,20 +748,27 @@ static int32_t aim_ias_solve_patch_impl(
 
     /* 3. Curved Chebyshev-Fourier Analytical-Hessian Gauss-Newton Collocation */
     if (!mirror_exact) {
-        int32_t nt_c = nt + 6;
+        int32_t col_deg = nt + 6;
+        const aim_quad_1d_opts col_opts = {1e-12, 1e-12, 32, 6, 0, 0, NULL};
+        int32_t nt_c = 0;
+        double *xtc = NULL, *wtc = NULL;
+        status = aim_quad_build_rule_1d(ctx, -1.0, 1.0, 1, aim_zode_cheb_probe, &col_deg,
+                                        &col_opts, &nt_c, &xtc, &wtc, NULL);
+        if (status != AIM_OK || nt_c <= 0) {
+            free(xtc); free(wtc);
+            if (status == AIM_OK) status = AIM_ERR_CONVERGE;
+            goto cleanup_outer;
+        }
         int32_t np_c_max = (2 * mp + 8 < 16) ? 16 : (2 * mp + 8);
         int32_t np_c_min = (2 * mp + 2 < 6) ? 6 : (2 * mp + 2);
         if (np_c_min > np_c_max) np_c_min = np_c_max;
 
-        double *xtc   = (double *)calloc((size_t)nt_c, sizeof(double));
-        double *wtc   = (double *)calloc((size_t)nt_c, sizeof(double));
         int32_t *col_np = (int32_t *)calloc((size_t)nt_c, sizeof(int32_t));
-        if (!xtc || !wtc || !col_np) {
-            free(xtc); free(wtc); free(col_np);
+        if (!col_np) {
+            free(xtc); free(wtc);
             status = AIM_ERR_NOMEM;
             goto cleanup_outer;
         }
-        aim_gauss_legendre(nt_c, xtc, wtc);
         int32_t n_col = 0;
         for (int32_t it = 0; it < nt_c; ++it) {
             double u_c = 0.5 * (xtc[it] + 1.0);
@@ -932,7 +947,28 @@ static int32_t aim_ias_solve_patch_impl(
     }
 
     /* 4. Equal-area disc IAS quadrature & Kurihara pole-free S_{R_ball} spherical cap */
-    aim_gauss_legendre(nq_t, xtq, wtq);
+    int32_t disc_deg = (nq_t > 2 * nt + 8) ? nq_t : (2 * nt + 8);
+    const aim_quad_1d_opts disc_opts = {1e-12, 1e-12, 64, 8, 0, 0, NULL};
+    status = aim_quad_build_rule_1d(ctx, -1.0, 1.0, 1, aim_zode_cheb_probe, &disc_deg,
+                                    &disc_opts, &nq_t, &xtq, &wtq, NULL);
+    if (status != AIM_OK || nq_t <= 0) {
+        if (status == AIM_OK) status = AIM_ERR_CONVERGE;
+        goto cleanup_outer;
+    }
+    if ((size_t)nq_t > SIZE_MAX / (size_t)nq_p ||
+        (size_t)nq_t * (size_t)nq_p > (size_t)INT32_MAX / 3u) {
+        status = AIM_ERR_RANGE;
+        goto cleanup_outer;
+    }
+    nq_tot = nq_t * nq_p;
+    Pq_ias = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
+    Nq_ias = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
+    Pq_cap = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
+    Nq_cap = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
+    if (!Pq_ias || !Nq_ias || !Pq_cap || !Nq_cap) {
+        status = AIM_ERR_NOMEM;
+        goto cleanup_outer;
+    }
     double wpq = AIM_TWO_PI / (double)nq_p;
     double log_rat = log(r_ball / r0);
     double ias_area = 0.0;
@@ -1240,25 +1276,19 @@ int32_t aim_ias_gauss_maxwell_zero_ode_flat(
 int32_t aim_integrate_basins_zero_ode(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t n_theta,
-    int32_t n_phi,
-    int32_t n_rad,
     int32_t compute_iqa,
     aim_atom_result *atoms_out,
     double *summary_out4)
 {
-    if (!wfn || !atoms_out || n_theta < 2 || n_phi < 4 || n_rad < 4) {
+    if (!wfn || !atoms_out) {
         return AIM_ERR_ARG;
     }
-    return aim_integrate_basins(ctx, wfn, n_theta, n_phi, n_rad, compute_iqa, atoms_out, NULL, summary_out4);
+    return aim_integrate_basins(ctx, wfn, compute_iqa, atoms_out, NULL, summary_out4);
 }
 
 int32_t aim_integrate_basins_zero_ode_flat(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t n_theta,
-    int32_t n_phi,
-    int32_t n_rad,
     int32_t compute_iqa,
     double *atoms_flat_out,
     double *summary_out4)
@@ -1266,7 +1296,7 @@ int32_t aim_integrate_basins_zero_ode_flat(
     if (!wfn || !atoms_flat_out) return AIM_ERR_ARG;
     aim_atom_result *ar = (aim_atom_result *)calloc((size_t)wfn->n_atoms, sizeof(aim_atom_result));
     if (!ar) return AIM_ERR_NOMEM;
-    int32_t rc = aim_integrate_basins_zero_ode(ctx, wfn, n_theta, n_phi, n_rad, compute_iqa, ar, summary_out4);
+    int32_t rc = aim_integrate_basins_zero_ode(ctx, wfn, compute_iqa, ar, summary_out4);
     if (rc == AIM_OK || rc == AIM_ERR_CONVERGE) {
         for (int32_t a = 0; a < wfn->n_atoms; ++a) {
             double *row = atoms_flat_out + 14 * a;

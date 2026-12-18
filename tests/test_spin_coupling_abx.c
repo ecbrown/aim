@@ -120,7 +120,7 @@ static int test_epr_h_ch3_and_oh(aim_ctx *ctx)
     aim_epr_nucleus_result h_nuc;
     aim_epr_hyperfine_report h_rep;
     double h_bmat[16] = {0.0};
-    int ok_h = w_h && aim_eval_epr_hyperfine(ctx, w_h, NULL, 32, 110, 16, &h_nuc, h_bmat, &h_rep) == AIM_OK &&
+    int ok_h = w_h && aim_eval_epr_hyperfine(ctx, w_h, NULL, 16, &h_nuc, h_bmat, &h_rep) == AIM_OK &&
                h_rep.two_spin_S == 1 && h_rep.spin_contamination < 1e-12 &&
                h_nuc.A_fc_mhz > 800.0 && fabs(h_nuc.A_sd_mhz[0] + h_nuc.A_sd_mhz[4] + h_nuc.A_sd_mhz[8]) < 1e-10 &&
                h_rep.hsf_vs_cusp_max_err_mhz < 15.0 && h_rep.max_closure_error_mhz < 15.0;
@@ -144,7 +144,7 @@ static int test_epr_h_ch3_and_oh(aim_ctx *ctx)
     int ok_ch3_gas = g_ch3 && grep.two_spin_S == 1 && grep.spin_contamination < 1e-10 &&
                      fabs(grep.s2_expectation - 0.75) < 1e-10 &&
                      grep.correlation_energy_ha < -1e-4 &&
-                     aim_eval_epr_hyperfine(ctx, g_ch3, NULL, 24, 110, 20, ch3_nucs, ch3_bmat, &ch3_rep) == AIM_OK &&
+                     aim_eval_epr_hyperfine(ctx, g_ch3, NULL, 20, ch3_nucs, ch3_bmat, &ch3_rep) == AIM_OK &&
                      ch3_rep.spin_contamination < 1e-10 &&
                      ch3_nucs[0].A_fc_mhz > 0.0 &&
                      ch3_nucs[1].A_fc_mhz < 0.0 && ch3_nucs[2].A_fc_mhz < 0.0 && ch3_nucs[3].A_fc_mhz < 0.0 &&
@@ -156,7 +156,7 @@ static int test_epr_h_ch3_and_oh(aim_ctx *ctx)
     aim_epr_nucleus_result rohf_nucs[4];
     aim_epr_hyperfine_report rohf_rep;
     int ok_ch3_rohf = rohf_ch3 &&
-                      aim_eval_epr_hyperfine(ctx, rohf_ch3, NULL, 20, 74, 16, rohf_nucs, NULL, &rohf_rep) == AIM_OK &&
+                      aim_eval_epr_hyperfine(ctx, rohf_ch3, NULL, 16, rohf_nucs, NULL, &rohf_rep) == AIM_OK &&
                       rohf_nucs[0].A_fc_mhz > 0.0;
 
     aim_wfn_destroy(g_ch3);
@@ -175,8 +175,8 @@ static int test_epr_h_ch3_and_oh(aim_ctx *ctx)
     aim_epr_nucleus_result on1[2], on2[2];
     aim_epr_hyperfine_report or1, or2;
     int ok_oh = oh1 && oh2 &&
-                aim_eval_epr_hyperfine(ctx, oh1, NULL, 20, 74, 12, on1, NULL, &or1) == AIM_OK &&
-                aim_eval_epr_hyperfine(ctx, oh2, NULL, 20, 74, 12, on2, NULL, &or2) == AIM_OK &&
+                aim_eval_epr_hyperfine(ctx, oh1, NULL, 12, on1, NULL, &or1) == AIM_OK &&
+                aim_eval_epr_hyperfine(ctx, oh2, NULL, 12, on2, NULL, &or2) == AIM_OK &&
                 or1.spin_contamination < 1e-10 && or2.spin_contamination < 1e-10;
     for (int a = 0; a < 2 && ok_oh; ++a) {
         if (fabs(on1[a].A_fc_mhz - on2[a].A_fc_mhz) > 1e-5 ||
@@ -206,9 +206,9 @@ static int test_nmr_j_h2_hd_h2o_and_abx_hook(aim_ctx *ctx)
     aim_nmr_j_report r_rhf, r_hd_rhf, r_gas;
     double b_rhf[12], b_gas[12];
     int ok_h2 = h2_rhf && h2_gas &&
-                aim_eval_nmr_j_coupling(ctx, h2_rhf, m_h2, 22, 74, 1, 12, &p_rhf, b_rhf, &r_rhf) == AIM_OK &&
-                aim_eval_nmr_j_coupling(ctx, h2_rhf, m_hd, 22, 74, 1, 12, &p_hd_rhf, NULL, &r_hd_rhf) == AIM_OK &&
-                aim_eval_nmr_j_coupling(ctx, h2_gas, m_h2, 22, 74, 1, 12, &p_gas, b_gas, &r_gas) == AIM_OK &&
+                aim_eval_nmr_j_coupling(ctx, h2_rhf, m_h2, 1, 12, &p_rhf, b_rhf, &r_rhf) == AIM_OK &&
+                aim_eval_nmr_j_coupling(ctx, h2_rhf, m_hd, 1, 12, &p_hd_rhf, NULL, &r_hd_rhf) == AIM_OK &&
+                aim_eval_nmr_j_coupling(ctx, h2_gas, m_h2, 1, 12, &p_gas, b_gas, &r_gas) == AIM_OK &&
                 p_rhf.J_iso_hz > 0.0 && p_gas.J_iso_hz > 0.0 &&
                 fabs(p_gas.J_fc_sd_cross_hz[0] + p_gas.J_fc_sd_cross_hz[4] + p_gas.J_fc_sd_cross_hz[8]) < 1e-10 &&
                 fabs(p_rhf.K_iso_si_1e19 - p_hd_rhf.K_iso_si_1e19) < 1e-6 &&
@@ -224,7 +224,7 @@ static int test_nmr_j_h2_hd_h2o_and_abx_hook(aim_ctx *ctx)
     aim_wfn *w_h2o = aim_wfn_from_geometry(ctx, 3, z_w, xyz_w, 0, 1, NULL);
     aim_nmr_j_pair_result pairs_w[3];
     aim_nmr_j_report rep_w;
-    int ok_h2o = w_h2o && aim_eval_nmr_j_coupling(ctx, w_h2o, NULL, 20, 74, 3, 12, pairs_w, NULL, &rep_w) == AIM_OK &&
+    int ok_h2o = w_h2o && aim_eval_nmr_j_coupling(ctx, w_h2o, NULL, 3, 12, pairs_w, NULL, &rep_w) == AIM_OK &&
                  rep_w.n_pairs == 3 && fabs(pairs_w[2].J_bridge_other_iso_hz) > 1e-3 &&
                  rep_w.max_closure_error_hz < 2.0;
 
@@ -234,7 +234,7 @@ static int test_nmr_j_h2_hd_h2o_and_abx_hook(aim_ctx *ctx)
     aim_nmr_spectrum_report h_srep;
     int ok_mol_int = ok_h2o &&
                      aim_eval_nmr_abx_molecule(ctx, w_h2o, 2, sel_h, NULL, NULL, NULL,
-                                               14.1, 18, 50, 32, h_sites, h_lines, &h_srep) == AIM_OK &&
+                                               14.1, 32, h_sites, h_lines, &h_srep) == AIM_OK &&
                      strcmp(h_srep.regime_label, "A2") == 0;
     aim_wfn_destroy(w_h2o);
     if (!expect(ok_mol_int, "H2O bridge J(H1-H2) through Omega_O and internal A2 ABX call")) return 0;
@@ -251,7 +251,7 @@ static int test_nmr_j_h2_hd_h2o_and_abx_hook(aim_ctx *ctx)
     aim_nmr_transition_line hook_lines[64];
     aim_nmr_spectrum_report hook_rep;
     int ok_hook = aim_eval_nmr_abx_molecule(ctx, NULL, 3, idx3, NULL, h_sig, h_j,
-                                            14.1, 0, 0, 64, hook_sites, hook_lines, &hook_rep) == AIM_OK &&
+                                            14.1, 64, hook_sites, hook_lines, &hook_rep) == AIM_OK &&
                   strcmp(hook_rep.regime_label, "ABX") == 0 &&
                   hook_rep.n_lines == 14 && fabs(hook_rep.total_intensity - 3.0) < 1e-9;
     if (!expect(ok_hook, "Host-tensor hook aim_eval_nmr_abx_molecule solves ABX cleanly")) return 0;

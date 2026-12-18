@@ -1480,6 +1480,18 @@ int32_t aim_lebedev_select_count(int32_t requested_n, int32_t positive_only)
     return aim_leb_find_rule(requested_n, positive_only)->n_points;
 }
 
+int32_t aim_lebedev_select_for_degree(int32_t min_degree, int32_t positive_only)
+{
+    const aim_leb_rule *last_ok = &aim_leb_rules[0];
+    for (int32_t i = 0; i < AIM_LEB_NUM_RULES; ++i) {
+        const aim_leb_rule *r = &aim_leb_rules[i];
+        if (positive_only && !r->positive_only) continue;
+        last_ok = r;
+        if (r->degree >= min_degree) return r->n_points;
+    }
+    return last_ok->n_points;
+}
+
 int32_t aim_lebedev_sphere(
     int32_t requested_n,
     int32_t positive_only,

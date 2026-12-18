@@ -183,7 +183,7 @@ static void integrate(bed *B, const qtoy_model *md, const opts *o, run *r)
         aim_basin_report rep;
         memset(&rep, 0, sizeof(rep));
         double a0 = wall();
-        int32_t rc = aim_basin_cubature(B->ctx, &fd, &tol, 16, 2, o->max_rays, &tot, &rep);
+        int32_t rc = aim_basin_cubature(B->ctx, &fd, &tol, o->max_rays, &tot, &rep);
         basin *b = &r->b[a];
         b->seconds = wall() - a0;
         memcpy(b->at, &att[3 * a], 3 * sizeof(double));

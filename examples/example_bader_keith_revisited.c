@@ -153,12 +153,12 @@ int main(void)
 
         aim_magnetic_atom_result at[3], ats[3];
         aim_magnetic_response_report rep, reps;
-        int32_t response_rc = aim_eval_magnetic_response(ctx, w, 80, 800, at, NULL, &rep);
+        int32_t response_rc = aim_eval_magnetic_response(ctx, w, at, NULL, &rep);
         if (response_rc != AIM_OK) {
             fprintf(stderr, "%s unshifted magnetic response failed: status=%d\n", mols[m].name, (int)response_rc);
             aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
         }
-        response_rc = aim_eval_magnetic_response(ctx, ws, 80, 800, ats, NULL, &reps);
+        response_rc = aim_eval_magnetic_response(ctx, ws, ats, NULL, &reps);
         if (response_rc != AIM_OK) {
             fprintf(stderr, "%s shifted magnetic response failed: status=%d\n", mols[m].name, (int)response_rc);
             aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
@@ -227,8 +227,8 @@ int main(void)
             aim_electric_response_report r0, r1;
             memset(b0, 0, sizeof(b0));
             memset(b1, 0, sizeof(b1));
-            if (aim_eval_electric_response(ctx, w0, 24, 110, 8, b0, NULL, &r0) != AIM_OK ||
-                aim_eval_electric_response(ctx, w1, 24, 110, 8, b1, NULL, &r1) != AIM_OK) {
+            if (aim_eval_electric_response(ctx, w0, 8, b0, NULL, &r0) != AIM_OK ||
+                aim_eval_electric_response(ctx, w1, 8, b1, NULL, &r1) != AIM_OK) {
                 aim_wfn_destroy(w0); aim_wfn_destroy(w1); aim_ctx_destroy(ctx);
                 return 1;
             }
@@ -287,7 +287,7 @@ int main(void)
         aim_electric_basin_result b_li2[8];
         aim_electric_response_report r_li2;
         memset(b_li2, 0, sizeof(b_li2));
-        if (!w_li2 || aim_eval_electric_response(ctx, w_li2, 24, 110, 8, b_li2, NULL, &r_li2) != AIM_OK) {
+        if (!w_li2 || aim_eval_electric_response(ctx, w_li2, 8, b_li2, NULL, &r_li2) != AIM_OK) {
             aim_wfn_destroy(w_li2); aim_ctx_destroy(ctx);
             return 1;
         }

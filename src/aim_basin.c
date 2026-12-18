@@ -1594,26 +1594,6 @@ int32_t aim_basin_ray(const aim_basin_field *fd, const aim_ray_tol *t, const dou
 #define AIM_BREAK_TOL    1e-6 /* placement of a change of surfaces, radians */
 #define AIM_THETA_END    1e-6
 
-static const double aim_k15x[8] = {0.991455371120812639206854697526329, 0.949107912342758524526189684047851,
-                                     0.864864423359769072789712788640926, 0.741531185599394439863864773280788,
-                                     0.586087235467691130294144845693013, 0.405845151377397166906606412076961,
-                                     0.207784955007898467600689403773245, 0.000000000000000000000000000000000};
-static const double aim_k15w[8] = {0.022935322010529224963732008058970, 0.063092092629978553290700663189204,
-                                     0.104790010322250183839876322541518, 0.140653259715525918745189590510238,
-                                     0.169004726639267902826583426598550, 0.190350578064785409913256402421014,
-                                     0.204432940075298892414161999234649, 0.209482141084727828012999174891714};
-static const double aim_g7w[4] = {0.129484966168869693270611432679082, 0.279705391489276667901467771423780,
-                                    0.381830050505118944950369775488975, 0.417959183673469387755102040816327};
-
-/* node i of the 15-point Kronrod rule on [-1, 1] and the weight of the embedded Gauss rule (0 where it has none) */
-static void aim_k15(int i, double *x, double *wk, double *wg)
-{
-    int m = i < 8 ? i : 14 - i;
-    *x = i < 7 ? -aim_k15x[m] : aim_k15x[m];
-    *wk = aim_k15w[m];
-    *wg = (m % 2) ? aim_g7w[m / 2] : 0.0;
-}
-
 typedef struct aim_tpanel {
     double          a, b;
     int32_t         ba, bb; /* the end is a change of surfaces */
@@ -1697,7 +1677,7 @@ static void aim_line_panel(const aim_cub *c, aim_line *ln, aim_tpanel *p, double
     p->n_change = 0;
     for (int i = 0; i < 15; ++i) {
         double x, wk, wg;
-        aim_k15(i, &x, &wk, &wg);
+        aim_quad_g7k15_node(i, &x, &wk, &wg);
         double dh, h = aim_end_map(0.5 + 0.5 * x, p->ba, p->bb, &dh);
         double theta = p->a + (p->b - p->a) * h;
         double jac = 0.5 * (p->b - p->a) * dh * sin(theta);
@@ -1880,7 +1860,7 @@ static int32_t aim_pcells_evaluate(aim_ctx *ctx, const aim_cub *c, aim_pcell *ce
         const aim_pcell *q = &cells[idx[k]];
         for (int i = 0; i < 15; ++i) {
             double x, wk, wg;
-            aim_k15(i, &x, &wk, &wg);
+            aim_quad_g7k15_node(i, &x, &wk, &wg);
             lines[15 * k + i].phi = 0.5 * (q->a + q->b) + 0.5 * (q->b - q->a) * x;
             lines[15 * k + i].status = AIM_ERR_NOMEM;
         }
@@ -1907,7 +1887,7 @@ static int32_t aim_pcells_evaluate(aim_ctx *ctx, const aim_cub *c, aim_pcell *ce
         for (int i = 0; i < 15; ++i) {
             const aim_line *ln = &lines[15 * k + i];
             double x, wk, wg;
-            aim_k15(i, &x, &wk, &wg);
+            aim_quad_g7k15_node(i, &x, &wk, &wg);
             aim_ray_accum v = ln->val;
             *n_points += v.n_points;
             v.n_points = 0;
@@ -1981,8 +1961,8 @@ static void aim_basin_frame(const aim_basin_field *fd, double e[3][3])
     e[1][2] = e[2][0] * e[0][1] - e[2][1] * e[0][0];
 }
 
-int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *t, int32_t n_scan,
-                             int32_t n_sectors, int64_t max_rays, aim_ray_accum *total, aim_basin_report *rep)
+int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *t, int64_t max_rays,
+                             aim_ray_accum *total, aim_basin_report *rep)
 {
     aim_cub c;
     memset(&c, 0, sizeof(c));
@@ -1994,10 +1974,10 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
     c.line_E = t->E / (4.0 * AIM_PI);
     c.tol_L = AIM_L_SLACK * t->L;
     c.line_L = c.tol_L / (4.0 * AIM_PI);
-    c.n_scan = n_scan < 8 ? 8 : (n_scan > AIM_LINE_NSCAN ? AIM_LINE_NSCAN : n_scan);
+    c.n_scan = 8;
     aim_basin_frame(fd, c.frame);
 
-    int32_t n0 = n_sectors < 2 ? 2 : (n_sectors > 64 ? 64 : n_sectors), n = n0, cap = 4 * n0 + 64;
+    int32_t n0 = 2, n = n0, cap = 4 * n0 + 64;
     aim_pcell *cells = (aim_pcell *)calloc((size_t)cap, sizeof(aim_pcell));
     int32_t *idx = (int32_t *)malloc(2u * (size_t)cap * sizeof(int32_t));
     aim_rank *rank = (aim_rank *)malloc((size_t)cap * sizeof(aim_rank));

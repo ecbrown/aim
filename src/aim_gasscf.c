@@ -157,11 +157,7 @@ int32_t aim_select_gasscf_active_space(
         return AIM_ERR_NOMEM;
     }
 
-    int32_t gas_radial = aim_ctx_param_is_set_key(ctx, "obs.aom_radial")
-        ? (int32_t)aim_ctx_param_i64_or(ctx, "obs.aom_radial", 28) : 28;
-    int32_t gas_lebedev = aim_ctx_param_is_set_key(ctx, "obs.aom_lebedev")
-        ? (int32_t)aim_ctx_param_i64_or(ctx, "obs.aom_lebedev", 98) : 98;
-    rc = aim_compute_aom_localization(ctx, &full, nat, NULL, gas_radial, gas_lebedev,
+    rc = aim_compute_aom_localization(ctx, &full, nat, NULL,
                                       aom_res, aom_full, del_full, NULL);
 
     aim_gasscf_orbital_entry *entries = (aim_gasscf_orbital_entry *)calloc((size_t)n_orb, sizeof(aim_gasscf_orbital_entry));

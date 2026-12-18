@@ -3386,6 +3386,7 @@ static int32_t aim_solid_voronoi_build(
 
 typedef struct aim_periodic_quadrature_sample {
     double rho;
+    double w;
     int32_t owner;
     int32_t status;
 } aim_periodic_quadrature_sample;
@@ -3413,20 +3414,27 @@ static void aim_solid_periodic_quadrature_worker(
     const size_t n1n2 = (size_t)job->mesh[1] * (size_t)job->mesh[2];
     for (aim_int p = begin; p < end; ++p) {
         const size_t q = (size_t)p;
-        const int32_t i0 = (int32_t)(q / n1n2);
-        const size_t rem = q - (size_t)i0 * n1n2;
+        const size_t cell = q >> 3;
+        const int32_t g = (int32_t)(q & 7u);
+        const int32_t i0 = (int32_t)(cell / n1n2);
+        const size_t rem = cell - (size_t)i0 * n1n2;
         const int32_t i1 = (int32_t)(rem / (size_t)job->mesh[2]);
         const int32_t i2 = (int32_t)(rem - (size_t)i1 * (size_t)job->mesh[2]);
+        double gx = 0.0, gy = 0.0, gz = 0.0, wx = 0.0, wy = 0.0, wz = 0.0;
+        aim_quad_unit_gauss_node(2, (g >> 2) & 1, &gx, &wx);
+        aim_quad_unit_gauss_node(2, (g >> 1) & 1, &gy, &wy);
+        aim_quad_unit_gauss_node(2, g & 1, &gz, &wz);
         const double frac[3] = {
-            ((double)i0 + 0.5) / (double)job->mesh[0],
-            ((double)i1 + 0.5) / (double)job->mesh[1],
-            ((double)i2 + 0.5) / (double)job->mesh[2]};
+            ((double)i0 + gx) / (double)job->mesh[0],
+            ((double)i1 + gy) / (double)job->mesh[1],
+            ((double)i2 + gz) / (double)job->mesh[2]};
         double xyz[3] = {0.0, 0.0, 0.0};
         for (int i = 0; i < 3; ++i)
             for (int j = 0; j < 3; ++j)
                 xyz[j] += frac[i] * pf->lat[3 * i + j];
         aim_periodic_quadrature_sample *sample = &job->samples[q];
         sample->rho = NAN;
+        sample->w = wx * wy * wz;
 
         if (ias_mode == AIM_CRYSTAL_IAS_VORONOI_ONLY && vor) {
             sample->owner = aim_solid_voronoi_owner(pf, atts, n_att, vor->power_w, xyz);
@@ -3531,7 +3539,7 @@ static const char *aim_solid_ias_mode_name(int32_t ias_mode)
 static const char *aim_solid_integration_method_name(int32_t ias_mode)
 {
     if (ias_mode == AIM_CRYSTAL_IAS_VORONOI_ONLY) return "periodic_voronoi_polyhedron";
-    if (ias_mode == AIM_CRYSTAL_IAS_OWNER_GRID) return "periodic_gradient_flow_composite_midpoint";
+    if (ias_mode == AIM_CRYSTAL_IAS_OWNER_GRID) return "periodic_gradient_flow_adaptive_quad";
     return "periodic_voronoi_mirror_polished";
 }
 
@@ -3743,14 +3751,15 @@ static int32_t aim_solid_periodic_integrate_level(
     const int32_t mesh[3], double *population_out, double *volume_out,
     int64_t *point_count_out, aim_periodic_basin_report *report)
 {
-    size_t n_samples = 1;
+    size_t n_cells = 1;
     for (int d = 0; d < 3; ++d) {
-        if (mesh[d] <= 0 || (size_t)mesh[d] > SIZE_MAX / n_samples) return AIM_ERR_RANGE;
-        n_samples *= (size_t)mesh[d];
+        if (mesh[d] <= 0 || (size_t)mesh[d] > SIZE_MAX / n_cells) return AIM_ERR_RANGE;
+        n_cells *= (size_t)mesh[d];
     }
-    if (n_samples > SIZE_MAX / sizeof(aim_periodic_quadrature_sample) ||
-        n_samples > (size_t)INT64_MAX || n_samples > (size_t)INT64_MAX / sizeof(aim_periodic_quadrature_sample))
+    if (n_cells > SIZE_MAX / 8u || n_cells * 8u > SIZE_MAX / sizeof(aim_periodic_quadrature_sample) ||
+        n_cells * 8u > (size_t)INT64_MAX || n_cells * 8u > (size_t)INT64_MAX / sizeof(aim_periodic_quadrature_sample))
         return AIM_ERR_RANGE;
+    const size_t n_samples = n_cells * 8u;
     aim_periodic_quadrature_sample *samples =
         (aim_periodic_quadrature_sample *)malloc(n_samples * sizeof(*samples));
     double *n_comp = (double *)calloc((size_t)n_attractors, sizeof(double));
@@ -3768,7 +3777,7 @@ static int32_t aim_solid_periodic_integrate_level(
     double sum_total = 0.0, total_comp = 0.0, sum_population = 0.0, population_comp = 0.0;
     double sum_volume = 0.0, volume_comp = 0.0;
     int64_t unresolved = 0, separatrix = 0, step_limit = 0, field_failure = 0;
-    const double dV = pf->vol / (double)n_samples;
+    const double dV_cell = pf->vol / (double)n_cells;
     for (size_t p = 0; p < n_samples; ++p) {
         const aim_periodic_quadrature_sample *sample = &samples[p];
         if (!isfinite(sample->rho)) {
@@ -3776,12 +3785,13 @@ static int32_t aim_solid_periodic_integrate_level(
             ++field_failure;
             continue;
         }
-        aim_solid_kahan_add(dV * sample->rho, &sum_total, &total_comp);
+        const double w_pt = dV_cell * sample->w;
+        aim_solid_kahan_add(w_pt * sample->rho, &sum_total, &total_comp);
         if (sample->owner >= 0 && sample->owner < n_attractors &&
             sample->status == AIM_PERIODIC_OWNER_OK) {
             const int32_t owner = sample->owner;
-            aim_solid_kahan_add(dV * sample->rho, &population_out[owner], &n_comp[owner]);
-            aim_solid_kahan_add(dV, &volume_out[owner], &v_comp[owner]);
+            aim_solid_kahan_add(w_pt * sample->rho, &population_out[owner], &n_comp[owner]);
+            aim_solid_kahan_add(w_pt, &volume_out[owner], &v_comp[owner]);
             ++point_count_out[owner];
         } else {
             ++unresolved;
@@ -4149,8 +4159,8 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
 
     int32_t target_mesh[3], level_mesh[3];
     for (int d = 0; d < 3; ++d) {
-        target_mesh[d] = pf.mesh[d] < 128 ? pf.mesh[d] : 128;
-        level_mesh[d] = target_mesh[d] < 8 ? target_mesh[d] : 8;
+        target_mesh[d] = pf.mesh[d] < 64 ? pf.mesh[d] : 64;
+        level_mesh[d] = target_mesh[d] < 4 ? target_mesh[d] : 4;
     }
     double previous_integral = NAN;
     int have_previous = 0;

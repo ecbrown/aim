@@ -467,7 +467,6 @@ static inline void aim_boys_vec(int m_max, double T, double *F)
 /* Cross-module internal functions */
 AIM_INTERNAL void    aim_wfn_mark_pair_unavailable(aim_wfn *wfn);
 AIM_INTERNAL void    aim_parallel_for(const aim_ctx *ctx, aim_int n_items, aim_range_fn fn, void *arg);
-AIM_INTERNAL void    aim_gauss_legendre(int n, double *x_out, double *w_out);
 
 /* (3,-3) attractors near the nuclei and their capture radii: att_xyz[3 nat], att_cap[nat]; symmetrised only over the
  * mirror planes of the wavefunction, of which 1.7.1 records none */
@@ -588,10 +587,9 @@ AIM_INTERNAL const aim_basin_field *aim_basin_view_field(const aim_basin_view *v
 /* one direction (unit vector) from the origin, over all of its in-basin segments, per steradian */
 AIM_INTERNAL int32_t aim_basin_ray(const aim_basin_field *fd, const aim_ray_tol *tol, const double dir[3],
                                        aim_ray_accum *out);
-/* the whole basin: n_scan intervals of each meridian scan, n_sectors initial intervals in phi */
+/* the whole basin: adaptive meridian scan & azimuthal sector cubature */
 AIM_INTERNAL int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *tol,
-                                            int32_t n_scan, int32_t n_sectors, int64_t max_rays,
-                                            aim_ray_accum *total, aim_basin_report *report /* may be NULL */);
+                                            int64_t max_rays, aim_ray_accum *total, aim_basin_report *report /* may be NULL */);
 
 AIM_INTERNAL int32_t aim_dgetrf(int32_t n, double *A_lu, int32_t *pivots, int32_t *bad_pivot_out);
 AIM_INTERNAL int32_t aim_dgetrs(int32_t n, int32_t nrhs, const double *A_lu, const int32_t *pivots,
@@ -1129,7 +1127,7 @@ AIM_INTERNAL void aim_freq_rdm_blocks_free(void *blocks, int32_t count);
 
 AIM_INTERNAL int32_t aim_flow_center_for_attractor(const aim_density_source *source, const double xyz[3]);
 AIM_INTERNAL int32_t aim_integrate_basins_tol_estimates(
-    aim_ctx *ctx, const aim_wfn *wfn, int32_t n_theta, int32_t n_phi,
+    aim_ctx *ctx, const aim_wfn *wfn,
     double tol_N, double tol_L, int32_t compute_iqa,
     aim_atom_result *atoms_out, aim_basin_error *errors_out,
     double *radial_error_E_estimate_out, double *angular_error_E_estimate_out);
@@ -1206,12 +1204,161 @@ AIM_INTERNAL int aim_scene_water_axes(const aim_scene *sc, double right[3], doub
 /* True O_h-symmetric Lebedev-Laikov quadrature rules on S^2 (N = 6..5810, L = 3..131).
  * Weights sum to 4 * pi on the unit sphere. */
 AIM_INTERNAL int32_t aim_lebedev_select_count(int32_t requested_n, int32_t positive_only);
+AIM_INTERNAL int32_t aim_lebedev_select_for_degree(int32_t min_degree, int32_t positive_only);
 AIM_INTERNAL int32_t aim_lebedev_sphere(
     int32_t requested_n,
     int32_t positive_only,
     double **ang_d3_out,
     double **ang_w_out,
     int32_t *n_ang_out);
+
+/* ---- Mandatory Centralized Adaptive Quadrature Engine (src/aim_quad.c) ---- */
+enum aim_quad_rad_map_kind {
+    AIM_QUAD_RAD_MK       = 0,
+    AIM_QUAD_RAD_TREUTLER = 1,
+    AIM_QUAD_RAD_BECKE    = 2
+};
+
+typedef int32_t (*aim_quad_fn1d)(double x, double *f_out, void *user);
+typedef int32_t (*aim_quad_fn2d)(double u, double v, double *f_out, void *user);
+typedef int32_t (*aim_quad_save_fn)(void *state_buf, void *user);
+typedef int32_t (*aim_quad_restore_fn)(const void *state_buf, void *user);
+
+typedef struct aim_quad_1d_opts {
+    double         abs_tol;
+    double         rel_tol;
+    int32_t        max_panels;
+    int32_t        max_depth;
+    int32_t        high_order;
+    int32_t        n_splits;
+    const double  *splits;
+} aim_quad_1d_opts;
+
+typedef struct aim_quad_1d_report {
+    double  err_est;
+    int32_t n_panels;
+    int32_t n_evals;
+    int32_t unconverged;
+} aim_quad_1d_report;
+
+AIM_INTERNAL double  aim_quad_ctx_tol(const aim_ctx *ctx);
+AIM_INTERNAL int32_t aim_quad_ctx_max_radial_panels(const aim_ctx *ctx);
+AIM_INTERNAL int32_t aim_quad_ctx_max_lebedev(const aim_ctx *ctx);
+AIM_INTERNAL void    aim_quad_g7k15_node(int32_t i, double *x_out, double *wk_out, double *wg_out);
+AIM_INTERNAL void    aim_quad_g15k31_node(int32_t i, double *x_out, double *wk_out, double *wg_out);
+#ifdef AIM_HAVE_HDF5
+AIM_INTERNAL void    aim_quad_unit_gauss_node(int32_t order, int32_t idx, double *u_out, double *w_out);
+#endif
+
+AIM_INTERNAL int32_t aim_quad_1d_vec(
+    const aim_ctx *ctx,
+    double a,
+    double b,
+    int32_t n_comp,
+    aim_quad_fn1d fn,
+    void *user,
+    const aim_quad_1d_opts *opts_opt,
+    double *integral_out,
+    aim_quad_1d_report *report_out);
+
+AIM_INTERNAL int32_t aim_quad_1d_mono(
+    const aim_ctx *ctx,
+    double a,
+    double b,
+    int32_t n_comp,
+    size_t state_bytes,
+    aim_quad_save_fn save_state,
+    aim_quad_restore_fn restore_state,
+    aim_quad_fn1d fn,
+    void *user,
+    const aim_quad_1d_opts *opts_opt,
+    double *integral_out,
+    aim_quad_1d_report *report_out);
+
+AIM_INTERNAL int32_t aim_quad_build_rule_1d(
+    const aim_ctx *ctx,
+    double a,
+    double b,
+    int32_t n_probe,
+    aim_quad_fn1d probe_fn,
+    void *probe_user,
+    const aim_quad_1d_opts *opts_opt,
+    int32_t *n_pts_out,
+    double **x_out,
+    double **wk_out,
+    double **wg_opt_out);
+
+AIM_INTERNAL int32_t aim_quad_build_rule_inf(
+    const aim_ctx *ctx,
+    double a,
+    double alpha_scale,
+    int32_t n_probe,
+    aim_quad_fn1d probe_fn,
+    void *probe_user,
+    const aim_quad_1d_opts *opts_opt,
+    int32_t *n_pts_out,
+    double **x_out,
+    double **wk_out,
+    double **wg_opt_out);
+
+AIM_INTERNAL int32_t aim_quad_build_becke_rad_rule(
+    const aim_ctx *ctx,
+    int32_t map_kind,
+    double R_mk,
+    double cutoff_r,
+    int32_t n_probe,
+    aim_quad_fn1d probe_r_fn,
+    void *probe_user,
+    const aim_quad_1d_opts *opts_opt,
+    int32_t *n_r_pts_out,
+    double **r_out,
+    double **w_r_k15_out,
+    double **w_r_g7_out);
+
+AIM_INTERNAL int32_t aim_quad_2d_vec(
+    const aim_ctx *ctx,
+    double ua, double ub,
+    double va, double vb,
+    int32_t n_comp,
+    aim_quad_fn2d fn,
+    void *user,
+    const aim_quad_1d_opts *opts_opt,
+    double *integral_out,
+    aim_quad_1d_report *report_out);
+
+AIM_INTERNAL int32_t aim_quad_s2_next_level(int32_t current_n, int32_t max_n);
+
+AIM_INTERNAL int32_t aim_quad_s2_rule(
+    const aim_sym_site_wedge *wedge_opt,
+    int32_t requested_n,
+    int32_t positive_only,
+    int32_t *n_pts_out,
+    double **dir3_out,
+    double **wts_out);
+
+AIM_INTERNAL int32_t aim_quad_s2_rule_for_degree(
+    int32_t min_degree,
+    int32_t shifted,
+    int32_t *n_pts_out,
+    double **dir3_out,
+    double **wts_out);
+
+AIM_INTERNAL int32_t aim_quad_build_multicenter_grid(
+    aim_ctx *ctx,
+    int32_t map_kind,
+    double R_mk,
+    double cutoff_r,
+    const aim_basin_field *bf,
+    int32_t n_centers,
+    const double *centers_xyz,
+    const aim_sym_orbits *sym_orb_opt,
+    int32_t min_lebedev,
+    int32_t *n_r_pts_out,
+    double **rad_r_out,
+    double **rad_w_out,
+    int32_t *n_ang_out,
+    double **ang_d3_out,
+    double **ang_w_out);
 
 AIM_INTERNAL char *aim_wfx_read_file_buf(const char *path, size_t *len_out, int32_t *status_out);
 AIM_INTERNAL char *aim_wfx_read_raw_file_buf(const char *path, size_t *len_out, int32_t *status_out);

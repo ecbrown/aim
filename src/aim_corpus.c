@@ -380,8 +380,6 @@ int32_t aim_corpus_evaluate_entry(
     int32_t compute_electric,
     int32_t verify_origin_shift,
     int32_t compute_iqa_curvature,
-    int32_t radial_n,
-    int32_t lebedev_n,
     aim_corpus_entry_result *res_out)
 {
     if (!res_out) return AIM_ERR_ARG;
@@ -434,14 +432,12 @@ int32_t aim_corpus_evaluate_entry(
     aim_density_basins_report drep;
     memset(&drep, 0, sizeof(drep));
     if (compute_iqa || spec.expected_nna > 0) {
-        int32_t nt = compute_iqa ? 16 : 12;
-        int32_t np = compute_iqa ? 32 : 24;
         double tol_n = compute_iqa ? 1e-4 : 5e-4;
         double tol_e = 5e-3;
-        rc = aim_integrate_density_basins_iqa(ctx, wfn, NULL, nt, np, tol_n, tol_e, 200000,
+        rc = aim_integrate_density_basins_iqa(ctx, wfn, NULL, tol_n, tol_e, 200000,
                                               compute_iqa ? 1 : 0, 16, res_out->basins, NULL, &drep);
     } else {
-        rc = aim_integrate_density_basins(ctx, wfn, NULL, 12, 24, 1e-4, 0, 16,
+        rc = aim_integrate_density_basins(ctx, wfn, NULL, 1e-4, 0, 16,
                                           res_out->basins, NULL, &drep);
     }
     if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
@@ -479,12 +475,9 @@ int32_t aim_corpus_evaluate_entry(
         }
     }
 
-    int32_t rn = (radial_n > 0) ? radial_n : 20;
-    int32_t ln = (lebedev_n > 0) ? lebedev_n : 50;
-
     if (compute_electric) {
         aim_electric_response_report erep;
-        int32_t erc = aim_eval_electric_response(ctx, wfn, rn, ln, 16,
+        int32_t erc = aim_eval_electric_response(ctx, wfn, 16,
                                                  res_out->electric_basins, NULL, &erep);
         if (erc != AIM_OK) { aim_wfn_destroy(wfn); return erc; }
         res_out->alpha_iso_mol_au = erep.alpha_iso_mol_exact;
@@ -496,7 +489,7 @@ int32_t aim_corpus_evaluate_entry(
             if (!wsh) { aim_wfn_destroy(wfn); return AIM_ERR_CONVERGE; }
             aim_electric_basin_result sbas[16];
             aim_electric_response_report srep;
-            erc = aim_eval_electric_response(ctx, wsh, rn, ln, 16, sbas, NULL, &srep);
+            erc = aim_eval_electric_response(ctx, wsh, 16, sbas, NULL, &srep);
             aim_wfn_destroy(wsh);
             if (erc != AIM_OK) { aim_wfn_destroy(wfn); return erc; }
             double max_d = 0.0;
@@ -529,9 +522,9 @@ int32_t aim_corpus_evaluate_entry(
         if (compute_iqa) {
             aim_atom_result bp[16], bm[16];
             aim_density_basins_report dp, dm;
-            int32_t rcp = aim_integrate_density_basins_iqa(ctx, wp, NULL, 14, 28, 1e-4, 5e-3, 150000,
+            int32_t rcp = aim_integrate_density_basins_iqa(ctx, wp, NULL, 1e-4, 5e-3, 150000,
                                                            1, 16, bp, NULL, &dp);
-            int32_t rcm = aim_integrate_density_basins_iqa(ctx, wm, NULL, 14, 28, 1e-4, 5e-3, 150000,
+            int32_t rcm = aim_integrate_density_basins_iqa(ctx, wm, NULL, 1e-4, 5e-3, 150000,
                                                            1, 16, bm, NULL, &dm);
             if ((rcp == AIM_OK || rcp == AIM_ERR_CONVERGE) && (rcm == AIM_OK || rcm == AIM_ERR_CONVERGE) &&
                 dp.n_basins == drep.n_basins && dm.n_basins == drep.n_basins) {
@@ -574,8 +567,6 @@ static void aim_corpus_sum_subset(
 int32_t aim_corpus_eval_ch2_transferability(
     aim_ctx *ctx,
     int32_t compute_iqa,
-    int32_t radial_n,
-    int32_t lebedev_n,
     aim_ch2_transferability_report *rep_out)
 {
     if (!rep_out) return AIM_ERR_ARG;
@@ -595,7 +586,7 @@ int32_t aim_corpus_eval_ch2_transferability(
     const int32_t ids[5] = {s1.index, s2.index, s3.index, s4.index, sb.index};
     int32_t rc = AIM_OK;
     for (int k = 0; k < 5 && rc == AIM_OK; ++k) {
-        rc = aim_corpus_evaluate_entry(ctx, ids[k], compute_iqa, 0, 1, 0, 0, radial_n, lebedev_n, &r[k]);
+        rc = aim_corpus_evaluate_entry(ctx, ids[k], compute_iqa, 0, 1, 0, 0, &r[k]);
     }
     if (rc != AIM_OK) {
         free(r);

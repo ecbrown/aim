@@ -7,32 +7,6 @@
 
 #include "aim_internal.h"
 
-AIM_INTERNAL void aim_gauss_legendre(int n, double *x_out, double *w_out)
-{
-    int m = (n + 1) / 2;
-    for (int i = 0; i < m; ++i) {
-        double z = cos(AIM_PI * ((double)i + 0.75) / ((double)n + 0.5));
-        double pp = 0.0;
-        for (int it = 0; it < 30; ++it) {
-            double p1 = 1.0, p2 = 0.0;
-            for (int j = 1; j <= n; ++j) {
-                double p3 = p2;
-                p2 = p1;
-                p1 = ((2.0 * (double)j - 1.0) * z * p2 - ((double)j - 1.0) * p3) / (double)j;
-            }
-            pp = (double)n * (z * p1 - p2) / (z * z - 1.0);
-            double dz = p1 / pp;
-            z -= dz;
-            if (fabs(dz) < 1e-15) break;
-        }
-        x_out[i] = -z;
-        x_out[n - 1 - i] = z;
-        double w = 2.0 / ((1.0 - z * z) * pp * pp);
-        w_out[i] = w;
-        w_out[n - 1 - i] = w;
-    }
-}
-
 /* The unit of length of the basin integration, bohr: 1 for ordinary molecules. Where two nuclei, or two of the
  * attractors (n_attr may be 0), are closer than 1 bohr it is their distance, so that the lengths built into the
  * integrator shrink with the structure (muonic and other exotic cases, densities scaled down). */
@@ -779,7 +753,7 @@ static void aim_apply_ctx_basin_field_params(aim_ctx *ctx, aim_basin_field *fd)
 
 static int32_t aim_basin_integrate(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_field *fd,
                                      const double *nucleus, double nucleus_Z, const aim_ray_tol *tol,
-                                     int32_t n_scan, int32_t n_sectors, int64_t max_rays, const double *dir3,
+                                     int64_t max_rays, const double *dir3,
                                      aim_ray_accum *tot, aim_basin_report *rep)
 {
     aim_apply_ctx_basin_field_params(ctx, fd);
@@ -916,7 +890,7 @@ static int32_t aim_basin_integrate(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_f
     }
     if (status == AIM_OK) {
         status = dir3 ? aim_basin_ray(&in_unit, tol, dir3, tot)
-                      : aim_basin_cubature(ctx, &in_unit, tol, n_scan, n_sectors, max_rays, tot, rep);
+                      : aim_basin_cubature(ctx, &in_unit, tol, max_rays, tot, rep);
     }
     if (status == AIM_OK && unit < 1.0) {
         for (int q = 0; q < 3; ++q) tot->dip[q] *= unit;
@@ -957,8 +931,6 @@ static int32_t aim_integrate_atom_tol(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     int32_t a_idx,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     double tol_L,
     double tol_E,
@@ -987,8 +959,8 @@ static int32_t aim_integrate_atom_tol(
         if (bad_balls < 0) status = bad_balls;
     }
     if (status == AIM_OK) {
-        status = aim_basin_integrate(ctx, wfn, &fd, NULL, 0.0, &tol, 1 + (n_theta - 1) / 4, 1 + (n_phi - 1) / 32, max_rays,
-                                       NULL, &tot, rep_out);
+        status = aim_basin_integrate(ctx, wfn, &fd, NULL, 0.0, &tol, max_rays,
+                                     NULL, &tot, rep_out);
     }
     if (status == AIM_OK && bad_balls > 0 && rep_out) rep_out->converged = 0;
     if (status == AIM_OK) {
@@ -1021,13 +993,9 @@ AIM_INTERNAL int32_t aim_integrate_single_atom(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     int32_t a_idx,
-    int32_t n_theta,
-    int32_t n_phi,
-    int32_t n_rad,
     int32_t compute_iqa,
     aim_atom_result *ar_out)
 {
-    (void)n_rad; /* the radial rule is adaptive */
     aim_basin_report rep;
     const double tol_n = aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")
         ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", AIM_BASIN_TOL_N) : AIM_BASIN_TOL_N;
@@ -1037,12 +1005,8 @@ AIM_INTERNAL int32_t aim_integrate_single_atom(
         ? aim_ctx_param_f64_or(ctx, "basin.energy_tol", AIM_BASIN_TOL_E) : AIM_BASIN_TOL_E;
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
         ? aim_ctx_param_i64_or(ctx, "basin.max_rays", AIM_BASIN_MAX_RAYS) : AIM_BASIN_MAX_RAYS;
-    const int32_t use_nt = (n_theta <= 0 || aim_ctx_param_is_set_key(ctx, "basin.ray_ntheta"))
-        ? (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_ntheta", n_theta > 0 ? n_theta : 14) : n_theta;
-    const int32_t use_np = (n_phi <= 0 || aim_ctx_param_is_set_key(ctx, "basin.ray_nphi"))
-        ? (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_nphi", n_phi > 0 ? n_phi : 28) : n_phi;
-    int32_t rc = aim_integrate_atom_tol(ctx, wfn, a_idx, use_nt, use_np, tol_n, tol_l,
-                                          tol_e, use_max_rays, compute_iqa, ar_out, &rep);
+    int32_t rc = aim_integrate_atom_tol(ctx, wfn, a_idx, tol_n, tol_l,
+                                        tol_e, use_max_rays, compute_iqa, ar_out, &rep);
     if (rc == AIM_OK && !rep.converged) rc = AIM_ERR_CONVERGE;
     return rc;
 }
@@ -1051,8 +1015,6 @@ int32_t aim_integrate_atom_adaptive(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     int32_t atom,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     double tol_E,
     int64_t max_rays,
@@ -1060,7 +1022,7 @@ int32_t aim_integrate_atom_adaptive(
     aim_atom_result *atom_out,
     aim_basin_report *report_out)
 {
-    if (!wfn || !atom_out || atom < 0 || atom >= wfn->n_atoms || n_theta < 2 || n_phi < 4 || !(tol_N > 0.0) ||
+    if (!wfn || !atom_out || atom < 0 || atom >= wfn->n_atoms || !(tol_N > 0.0) ||
         !(tol_E > 0.0) || max_rays < 0) {
         return AIM_ERR_ARG;
     }
@@ -1070,14 +1032,10 @@ int32_t aim_integrate_atom_adaptive(
         ? aim_ctx_param_f64_or(ctx, "basin.energy_tol", tol_E) : tol_E;
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
         ? aim_ctx_param_i64_or(ctx, "basin.max_rays", max_rays) : max_rays;
-    const int32_t use_nt = aim_ctx_param_is_set_key(ctx, "basin.ray_ntheta")
-        ? (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_ntheta", n_theta) : n_theta;
-    const int32_t use_np = aim_ctx_param_is_set_key(ctx, "basin.ray_nphi")
-        ? (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_nphi", n_phi) : n_phi;
     double def_tol_L = use_tol_N < AIM_BASIN_TOL_L ? use_tol_N : AIM_BASIN_TOL_L;
     double tol_L = aim_ctx_param_is_set_key(ctx, "basin.laplacian_tol")
         ? aim_ctx_param_f64_or(ctx, "basin.laplacian_tol", def_tol_L) : def_tol_L;
-    return aim_integrate_atom_tol(ctx, wfn, atom, use_nt, use_np, use_tol_N, tol_L, use_tol_E, use_max_rays,
+    return aim_integrate_atom_tol(ctx, wfn, atom, use_tol_N, tol_L, use_tol_E, use_max_rays,
                                   compute_iqa, atom_out, report_out);
 }
 
@@ -1181,7 +1139,7 @@ static int32_t aim_attractor_partition_prepare(
 }
 
 static int32_t aim_integrate_prepared_attractor_ext(
-    aim_ctx *ctx, const aim_attractor_partition *partition, int32_t target, int32_t n_theta, int32_t n_phi,
+    aim_ctx *ctx, const aim_attractor_partition *partition, int32_t target,
     double tol_N, double tol_E, int64_t max_rays, int32_t compute_iqa,
     aim_atom_result *atom_out, aim_basin_report *report_out)
 {
@@ -1213,25 +1171,25 @@ static int32_t aim_integrate_prepared_attractor_ext(
     aim_ray_tol tol = {tol_N, tol_l, use_tol_e};
     aim_ray_accum tot;
     int32_t status = aim_basin_integrate(ctx, wfn, &fd, nucleus >= 0 ? &wfn->atom_xyz[3 * nucleus] : NULL,
-                                         nucleus >= 0 ? wfn->atomic_Z[nucleus] : 0.0, &tol, 1 + (n_theta - 1) / 4,
-                                         1 + (n_phi - 1) / 32, max_rays, NULL, &tot, report_out);
+                                         nucleus >= 0 ? wfn->atomic_Z[nucleus] : 0.0, &tol,
+                                         max_rays, NULL, &tot, report_out);
     if (status == AIM_OK) aim_atom_from_accum(target, fd.origin, fd.origin_Z, &tot, use_iqa, atom_out);
     if (status == AIM_OK && partition->unverified_balls > 0 && report_out) report_out->converged = 0;
     return status;
 }
 
 static int32_t aim_integrate_prepared_attractor(
-    aim_ctx *ctx, const aim_attractor_partition *partition, int32_t target, int32_t n_theta, int32_t n_phi,
+    aim_ctx *ctx, const aim_attractor_partition *partition, int32_t target,
     double tol_N, int64_t max_rays, aim_atom_result *atom_out, aim_basin_report *report_out)
 {
     return aim_integrate_prepared_attractor_ext(
-        ctx, partition, target, n_theta, n_phi, tol_N, AIM_BASIN_TOL_E, max_rays, 0, atom_out, report_out);
+        ctx, partition, target, tol_N, AIM_BASIN_TOL_E, max_rays, 0, atom_out, report_out);
 }
 
-static int32_t aim_flow_options_from_legacy(int32_t n_theta, int32_t n_phi, double tol_N, int64_t max_rays,
-                                               aim_basin_flow_options *flow_options)
+static int32_t aim_flow_options_from_budget(double tol_N, int64_t max_rays,
+                                            aim_basin_flow_options *flow_options)
 {
-    if (!flow_options || n_theta < 2 || n_phi < 4 || !(tol_N > 0.0) || !isfinite(tol_N) || max_rays < 0)
+    if (!flow_options || !(tol_N > 0.0) || !isfinite(tol_N) || max_rays < 0)
         return AIM_ERR_ARG;
     int32_t max_patches = 32;
     if (max_rays > 32 * 49) {
@@ -1248,8 +1206,6 @@ int32_t aim_integrate_attractor_basin_iqa(
     int32_t n_attractors,
     const double *attractor_xyz,
     int32_t target,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     double tol_E,
     int64_t max_rays,
@@ -1258,12 +1214,8 @@ int32_t aim_integrate_attractor_basin_iqa(
     aim_basin_report *report_out)
 {
     if (!wfn || !attractor_xyz || !atom_out || n_attractors < 1 || target < 0 || target >= n_attractors ||
-        n_theta < 2 || n_phi < 4 || !(tol_N > 0.0) || !(tol_E > 0.0) || max_rays < 0) return AIM_ERR_ARG;
+        !(tol_N > 0.0) || !(tol_E > 0.0) || max_rays < 0) return AIM_ERR_ARG;
     if (compute_iqa && wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
-    const int32_t use_nt = aim_ctx_param_is_set_key(ctx, "basin.ray_ntheta")
-        ? (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_ntheta", n_theta) : n_theta;
-    const int32_t use_np = aim_ctx_param_is_set_key(ctx, "basin.ray_nphi")
-        ? (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_nphi", n_phi) : n_phi;
     const double use_tol_N = aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")
         ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", tol_N) : tol_N;
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
@@ -1271,7 +1223,7 @@ int32_t aim_integrate_attractor_basin_iqa(
     aim_attractor_partition partition = {0};
     int32_t status = aim_attractor_partition_prepare(wfn, n_attractors, attractor_xyz, NULL, &partition);
     if (status == AIM_OK) {
-        status = aim_integrate_prepared_attractor_ext(ctx, &partition, target, use_nt, use_np, use_tol_N, tol_E,
+        status = aim_integrate_prepared_attractor_ext(ctx, &partition, target, use_tol_N, tol_E,
                                                       use_max_rays, compute_iqa, atom_out, report_out);
     }
     aim_attractor_partition_free(&partition);
@@ -1284,20 +1236,18 @@ int32_t aim_integrate_attractor_basin_ray(
     int32_t n_attractors,
     const double *attractor_xyz,
     int32_t target,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     aim_atom_result *atom_out,
     aim_basin_report *report_out)
 {
     if (!wfn || !attractor_xyz || !atom_out || n_attractors < 1 || target < 0 || target >= n_attractors ||
-        n_theta < 2 || n_phi < 4 || !(tol_N > 0.0) || max_rays < 0) return AIM_ERR_ARG;
+        !(tol_N > 0.0) || max_rays < 0) return AIM_ERR_ARG;
     aim_attractor_partition partition = {0};
     int32_t status = aim_attractor_partition_prepare(wfn, n_attractors, attractor_xyz, NULL, &partition);
     if (status == AIM_OK) {
-        status = aim_integrate_prepared_attractor(ctx, &partition, target, n_theta, n_phi, tol_N, max_rays,
-                                                    atom_out, report_out);
+        status = aim_integrate_prepared_attractor(ctx, &partition, target, tol_N, max_rays,
+                                                  atom_out, report_out);
     }
     aim_attractor_partition_free(&partition);
     return status;
@@ -1344,8 +1294,6 @@ static int32_t aim_integrate_density_basins_ray_core(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     const aim_cp_search_options *options,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     double tol_E,
     int64_t max_rays,
@@ -1355,15 +1303,11 @@ static int32_t aim_integrate_density_basins_ray_core(
     aim_basin_report *reports_out,
     aim_density_basins_report *report)
 {
-    if (!wfn || wfn->n_atoms < 1 || !basins_out || !report || max_basins < 1 || n_theta < 2 || n_phi < 4 ||
+    if (!wfn || wfn->n_atoms < 1 || !basins_out || !report || max_basins < 1 ||
         !(tol_N > 0.0) || !(tol_E > 0.0) || max_rays < 0) {
         return AIM_ERR_ARG;
     }
     if (compute_iqa && wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
-    const int32_t use_nt = aim_ctx_param_is_set_key(ctx, "basin.ray_ntheta")
-        ? (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_ntheta", n_theta) : n_theta;
-    const int32_t use_np = aim_ctx_param_is_set_key(ctx, "basin.ray_nphi")
-        ? (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_nphi", n_phi) : n_phi;
     const double use_tol_N = aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")
         ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", tol_N) : tol_N;
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
@@ -1420,7 +1364,7 @@ static int32_t aim_integrate_density_basins_ray_core(
     for (int32_t a = 0; rc == AIM_OK && a < report->n_attractors; ++a) {
         aim_basin_report r;
         rc = aim_integrate_prepared_attractor_ext(
-            ctx, &partition, a, use_nt, use_np, use_tol_N, tol_E, use_max_rays, compute_iqa,
+            ctx, &partition, a, use_tol_N, tol_E, use_max_rays, compute_iqa,
             &basins_out[a], &r);
         if (rc != AIM_OK) break;
         if (reports_out) reports_out[a] = r;
@@ -1450,8 +1394,6 @@ int32_t aim_integrate_density_basins_ray(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     const aim_cp_search_options *options,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     int32_t max_basins,
@@ -1460,7 +1402,7 @@ int32_t aim_integrate_density_basins_ray(
     aim_density_basins_report *report)
 {
     return aim_integrate_density_basins_ray_core(
-        ctx, wfn, options, n_theta, n_phi, tol_N, AIM_BASIN_TOL_E, max_rays, 0,
+        ctx, wfn, options, tol_N, AIM_BASIN_TOL_E, max_rays, 0,
         max_basins, basins_out, reports_out, report);
 }
 
@@ -1468,8 +1410,6 @@ int32_t aim_integrate_density_basins_iqa(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     const aim_cp_search_options *options,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     double tol_E,
     int64_t max_rays,
@@ -1480,7 +1420,7 @@ int32_t aim_integrate_density_basins_iqa(
     aim_density_basins_report *report)
 {
     return aim_integrate_density_basins_ray_core(
-        ctx, wfn, options, n_theta, n_phi, tol_N, tol_E, max_rays, compute_iqa,
+        ctx, wfn, options, tol_N, tol_E, max_rays, compute_iqa,
         max_basins, basins_out, reports_out, report);
 }
 
@@ -1522,8 +1462,6 @@ int32_t aim_integrate_density_basins(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     const aim_cp_search_options *options,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     int32_t max_basins,
@@ -1531,21 +1469,17 @@ int32_t aim_integrate_density_basins(
     aim_basin_report *reports_out,
     aim_density_basins_report *report)
 {
-    if (!wfn || wfn->n_atoms < 1 || !basins_out || !report || max_basins < 1 || n_theta < 2 || n_phi < 4 ||
+    if (!wfn || wfn->n_atoms < 1 || !basins_out || !report || max_basins < 1 ||
         !(tol_N > 0.0) || max_rays < 0) return AIM_ERR_ARG;
     aim_basin_flow_result *flow = (aim_basin_flow_result *)calloc((size_t)max_basins, sizeof(*flow));
     if (!flow) return AIM_ERR_NOMEM;
 
-    const int32_t use_nt = aim_ctx_param_is_set_key(ctx, "basin.ray_ntheta")
-        ? (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_ntheta", n_theta) : n_theta;
-    const int32_t use_np = aim_ctx_param_is_set_key(ctx, "basin.ray_nphi")
-        ? (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_nphi", n_phi) : n_phi;
     const double use_tol_N = aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")
         ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", tol_N) : tol_N;
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
         ? aim_ctx_param_i64_or(ctx, "basin.max_rays", max_rays) : max_rays;
     aim_basin_flow_options flow_options;
-    const int32_t option_status = aim_flow_options_from_legacy(use_nt, use_np, use_tol_N, use_max_rays, &flow_options);
+    const int32_t option_status = aim_flow_options_from_budget(use_tol_N, use_max_rays, &flow_options);
     if (option_status != AIM_OK) { free(flow); return option_status; }
     int32_t status = aim_integrate_density_basins_flow(ctx, wfn, options, &flow_options, max_basins, flow, report);
     const aim_density_basins_report flow_report = *report;
@@ -1554,7 +1488,7 @@ int32_t aim_integrate_density_basins(
                              (report->search.status_flags & fatal_search_flags) == 0 &&
                              report->status_flags == AIM_DBAS_UNCONVERGED_BASIN && report->n_basins > 0;
     if (may_fallback) {
-        const int32_t ray_status = aim_integrate_density_basins_ray(ctx, wfn, options, use_nt, use_np, use_tol_N,
+        const int32_t ray_status = aim_integrate_density_basins_ray(ctx, wfn, options, use_tol_N,
                                                                       use_max_rays, max_basins, basins_out, reports_out,
                                                                       report);
         if (ray_status == AIM_OK) {
@@ -1610,8 +1544,6 @@ int32_t aim_integrate_attractor_basin(
     int32_t n_attractors,
     const double *attractor_xyz,
     int32_t target,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     aim_atom_result *atom_out,
@@ -1620,7 +1552,7 @@ int32_t aim_integrate_attractor_basin(
     if (!wfn || !attractor_xyz || !atom_out || n_attractors < 1 || target < 0 || target >= n_attractors ||
         wfn->n_atoms < 1) return AIM_ERR_ARG;
     aim_basin_flow_options flow_options;
-    const int32_t option_status = aim_flow_options_from_legacy(n_theta, n_phi, tol_N, max_rays, &flow_options);
+    const int32_t option_status = aim_flow_options_from_budget(tol_N, max_rays, &flow_options);
     if (option_status != AIM_OK) return option_status;
     for (int32_t i = 0; i < n_attractors; ++i) {
         for (int32_t k = 0; k < 3; ++k) {
@@ -1638,7 +1570,7 @@ int32_t aim_integrate_attractor_basin(
     aim_basin_report *reports = (aim_basin_report *)calloc((size_t)n_attractors, sizeof(*reports));
     if (!basins || !reports) { free(basins); free(reports); return AIM_ERR_NOMEM; }
     aim_density_basins_report summary;
-    const int32_t status = aim_integrate_density_basins(ctx, wfn, NULL, n_theta, n_phi, tol_N, max_rays,
+    const int32_t status = aim_integrate_density_basins(ctx, wfn, NULL, tol_N, max_rays,
                                                           n_attractors, basins, reports, &summary);
     if (summary.n_attractors != n_attractors || summary.n_basins == 0) {
         free(basins); free(reports);
@@ -1688,8 +1620,6 @@ static int32_t aim_integrate_attractor_basin_flat_impl(
     int32_t n_attractors,
     const double *attractor_xyz,
     int32_t target,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     double *atom_out14,
@@ -1700,10 +1630,10 @@ static int32_t aim_integrate_attractor_basin_flat_impl(
     aim_atom_result ar;
     aim_basin_report r;
     const int32_t rc = use_ray
-                           ? aim_integrate_attractor_basin_ray(ctx, wfn, n_attractors, attractor_xyz, target, n_theta,
-                                                                 n_phi, tol_N, max_rays, &ar, &r)
-                           : aim_integrate_attractor_basin(ctx, wfn, n_attractors, attractor_xyz, target, n_theta,
-                                                             n_phi, tol_N, max_rays, &ar, &r);
+                           ? aim_integrate_attractor_basin_ray(ctx, wfn, n_attractors, attractor_xyz, target,
+                                                                 tol_N, max_rays, &ar, &r)
+                           : aim_integrate_attractor_basin(ctx, wfn, n_attractors, attractor_xyz, target,
+                                                             tol_N, max_rays, &ar, &r);
     if (rc != AIM_OK) return rc;
     aim_atom_flat(&ar, atom_out14);
     aim_report_flat(&r, report_out9);
@@ -1716,14 +1646,12 @@ int32_t aim_integrate_attractor_basin_flat(
     int32_t n_attractors,
     const double *attractor_xyz,
     int32_t target,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     double *atom_out14,
     double *report_out9)
 {
-    return aim_integrate_attractor_basin_flat_impl(ctx, wfn, n_attractors, attractor_xyz, target, n_theta, n_phi,
+    return aim_integrate_attractor_basin_flat_impl(ctx, wfn, n_attractors, attractor_xyz, target,
                                                      tol_N, max_rays, atom_out14, report_out9, 0);
 }
 
@@ -1733,22 +1661,18 @@ int32_t aim_integrate_attractor_basin_ray_flat(
     int32_t n_attractors,
     const double *attractor_xyz,
     int32_t target,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     double *atom_out14,
     double *report_out9)
 {
-    return aim_integrate_attractor_basin_flat_impl(ctx, wfn, n_attractors, attractor_xyz, target, n_theta, n_phi,
+    return aim_integrate_attractor_basin_flat_impl(ctx, wfn, n_attractors, attractor_xyz, target,
                                                      tol_N, max_rays, atom_out14, report_out9, 1);
 }
 
 int32_t aim_integrate_density_basins_flat(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     int32_t max_basins,
@@ -1767,7 +1691,7 @@ int32_t aim_integrate_density_basins_flat(
     }
     aim_density_basins_report s;
     memset(&s, 0, sizeof(s));
-    int32_t rc = aim_integrate_density_basins(ctx, wfn, NULL, n_theta, n_phi, tol_N, max_rays, max_basins, ar, r, &s);
+    int32_t rc = aim_integrate_density_basins(ctx, wfn, NULL, tol_N, max_rays, max_basins, ar, r, &s);
     if (rc != AIM_ERR_ARG) {
         for (int32_t a = 0; a < s.n_basins; ++a) {
             aim_atom_flat(&ar[a], &basins_out14[14 * a]);
@@ -1812,7 +1736,7 @@ int32_t aim_ray_basin_integrals(
         int32_t bad_balls = aim_basin_fit(wfn, &fd, att + 3 * wfn->n_atoms);
         if (bad_balls < 0) rc = bad_balls;
     }
-    if (rc == AIM_OK) rc = aim_basin_integrate(NULL, wfn, &fd, NULL, 0.0, &tol, 0, 0, 0, dir3, &a, NULL);
+    if (rc == AIM_OK) rc = aim_basin_integrate(NULL, wfn, &fd, NULL, 0.0, &tol, 0, dir3, &a, NULL);
     free(att);
     aim_wfn_field_free(u);
     if (rc != AIM_OK) return rc;
@@ -1884,7 +1808,7 @@ int32_t aim_ray_basin_source(
     aim_ray_tol tol = {tol_N, tol_N < AIM_BASIN_TOL_L ? tol_N : AIM_BASIN_TOL_L, 1.0};
     aim_ray_accum a;
     memset(&a, 0, sizeof(a));
-    if (rc == AIM_OK) rc = aim_basin_integrate(ctx, NULL, &fd, NULL, 0.0, &tol, 0, 0, 0, dir3, &a, NULL);
+    if (rc == AIM_OK) rc = aim_basin_integrate(ctx, NULL, &fd, NULL, 0.0, &tol, 0, dir3, &a, NULL);
     free(att);
     if (rc != AIM_OK) return rc;
     out11[0] = a.N;
@@ -1900,8 +1824,6 @@ int32_t aim_integrate_atom_adaptive_flat(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     int32_t atom,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     double tol_E,
     int64_t max_rays,
@@ -1912,8 +1834,8 @@ int32_t aim_integrate_atom_adaptive_flat(
     if (!atom_out14 || !report_out9) return AIM_ERR_ARG;
     aim_atom_result ar;
     aim_basin_report r;
-    int32_t rc = aim_integrate_atom_adaptive(ctx, wfn, atom, n_theta, n_phi, tol_N, tol_E, max_rays, compute_iqa,
-                                               &ar, &r);
+    int32_t rc = aim_integrate_atom_adaptive(ctx, wfn, atom, tol_N, tol_E, max_rays, compute_iqa,
+                                             &ar, &r);
     if (rc != AIM_OK) return rc;
     aim_atom_flat(&ar, atom_out14);
     aim_report_flat(&r, report_out9);
@@ -1923,8 +1845,6 @@ int32_t aim_integrate_atom_adaptive_flat(
 int32_t aim_integrate_basins_tol_estimates(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     double tol_L,
     int32_t compute_iqa,
@@ -1933,17 +1853,13 @@ int32_t aim_integrate_basins_tol_estimates(
     double *radial_error_E_estimate_out,
     double *angular_error_E_estimate_out)
 {
-    if (!wfn || !atoms_out || n_theta < 2 || n_phi < 4 || !(tol_N > 0.0) || !(tol_L > 0.0)) return AIM_ERR_ARG;
+    if (!wfn || !atoms_out || !(tol_N > 0.0) || !(tol_L > 0.0)) return AIM_ERR_ARG;
     int32_t status = AIM_OK;
     aim_report_progress(ctx, "basins", 0.0, 0, wfn->n_atoms, "starting ray integration");
     const double tol_e = aim_ctx_param_is_set_key(ctx, "basin.energy_tol")
         ? aim_ctx_param_f64_or(ctx, "basin.energy_tol", AIM_BASIN_TOL_E) : AIM_BASIN_TOL_E;
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
         ? aim_ctx_param_i64_or(ctx, "basin.max_rays", AIM_BASIN_MAX_RAYS) : AIM_BASIN_MAX_RAYS;
-    const int32_t use_nt = aim_ctx_param_is_set_key(ctx, "basin.ray_ntheta")
-        ? (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_ntheta", n_theta) : n_theta;
-    const int32_t use_np = aim_ctx_param_is_set_key(ctx, "basin.ray_nphi")
-        ? (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_nphi", n_phi) : n_phi;
     const double use_tol_N = aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")
         ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", tol_N) : tol_N;
     const double use_tol_L = aim_ctx_param_is_set_key(ctx, "basin.laplacian_tol")
@@ -1968,8 +1884,8 @@ int32_t aim_integrate_basins_tol_estimates(
         if (radial_error_E_estimate_out) radial_error_E_estimate_out[a] = NAN;
         if (angular_error_E_estimate_out) angular_error_E_estimate_out[a] = NAN;
         aim_basin_report r;
-        int32_t rc = aim_integrate_atom_tol(ctx, wfn, a, use_nt, use_np, use_tol_N, use_tol_L, tol_e,
-                                              use_max_rays, compute_iqa, &atoms_out[a], &r);
+        int32_t rc = aim_integrate_atom_tol(ctx, wfn, a, use_tol_N, use_tol_L, tol_e,
+                                            use_max_rays, compute_iqa, &atoms_out[a], &r);
         if (rc != AIM_OK) {
             aim_sym_orbits_free(&sym_orb);
             aim_sym_group_free(&sym_grp);
@@ -2022,8 +1938,6 @@ int32_t aim_integrate_basins_tol_estimates(
 int32_t aim_integrate_basins_tol(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     double tol_L,
     int32_t compute_iqa,
@@ -2031,16 +1945,13 @@ int32_t aim_integrate_basins_tol(
     aim_basin_error *errors_out)
 {
     return aim_integrate_basins_tol_estimates(
-        ctx, wfn, n_theta, n_phi, tol_N, tol_L, compute_iqa,
+        ctx, wfn, tol_N, tol_L, compute_iqa,
         atoms_out, errors_out, NULL, NULL);
 }
 
 int32_t aim_integrate_basins(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t n_theta,
-    int32_t n_phi,
-    int32_t n_rad,
     int32_t compute_iqa,
     aim_atom_result *atoms_out,
     double *delta_pair_out,
@@ -2048,16 +1959,13 @@ int32_t aim_integrate_basins(
 {
     /* AIM_SYM_MAXIMAL: exact O(3) orbit projection with C1 parity opt-in */
     return aim_integrate_basins_sym(
-        ctx, wfn, n_theta, n_phi, n_rad, compute_iqa,
+        ctx, wfn, compute_iqa,
         AIM_SYM_MAXIMAL, 1, atoms_out, NULL, delta_pair_out, summary_out);
 }
 
 int32_t aim_integrate_basins_flat(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t n_theta,
-    int32_t n_phi,
-    int32_t n_rad,
     int32_t compute_iqa,
     double *atoms_flat_out,
     double *summary_out4)
@@ -2065,7 +1973,7 @@ int32_t aim_integrate_basins_flat(
     if (!wfn || !atoms_flat_out) return AIM_ERR_ARG;
     aim_atom_result *ar = (aim_atom_result *)calloc((size_t)wfn->n_atoms, sizeof(aim_atom_result));
     if (!ar) return AIM_ERR_NOMEM;
-    int32_t rc = aim_integrate_basins(ctx, wfn, n_theta, n_phi, n_rad, compute_iqa, ar, NULL, summary_out4);
+    int32_t rc = aim_integrate_basins(ctx, wfn, compute_iqa, ar, NULL, summary_out4);
     if (rc == AIM_OK || rc == AIM_ERR_CONVERGE) {
         for (int32_t a = 0; a < wfn->n_atoms; ++a) aim_atom_flat(&ar[a], atoms_flat_out + 14 * a);
     }

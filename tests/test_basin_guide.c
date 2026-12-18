@@ -62,7 +62,7 @@ static run_result run(aim_ctx *ctx, const aim_wfn *w, int atom)
     aim_basin_stats_reset();
     aim_basin_stats_enable(1);
     double t0 = now_s();
-    r.rc = aim_integrate_atom_adaptive_flat(ctx, w, atom, 8, 16, 2e-3, 3e-3, 5000, 0, r.out, r.rep);
+    r.rc = aim_integrate_atom_adaptive_flat(ctx, w, atom, 2e-3, 3e-3, 5000, 0, r.out, r.rep);
     r.seconds = now_s() - t0;
     aim_basin_stats_enable(0);
     r.exact_calls = aim_basin_stats_get(AIM_STAT_EXACT_LOGRHO) + aim_basin_stats_get(AIM_STAT_EXACT_DENSITY);

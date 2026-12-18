@@ -53,8 +53,8 @@ int main(int argc, char **argv)
 
     aim_atom_result atoms[2] = {0};
     aim_basin_report reports[2] = {0};
-    int32_t status_a = aim_integrate_atom_adaptive(ctx, wfn, 0, 18, 32, 1e-7, 1e-6, 0, 1, &atoms[0], &reports[0]);
-    int32_t status_b = aim_integrate_atom_adaptive(ctx, wfn, 1, 18, 32, 1e-7, 1e-6, 0, 1, &atoms[1], &reports[1]);
+    int32_t status_a = aim_integrate_atom_adaptive(ctx, wfn, 0, 1e-7, 1e-6, 0, 1, &atoms[0], &reports[0]);
+    int32_t status_b = aim_integrate_atom_adaptive(ctx, wfn, 1, 1e-7, 1e-6, 0, 1, &atoms[1], &reports[1]);
     const double population_residual = atoms[0].N + atoms[1].N - 1.0;
     const double energy_sum = atoms[0].E_IQA + atoms[1].E_IQA;
 

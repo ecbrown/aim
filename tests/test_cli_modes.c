@@ -744,11 +744,11 @@ int main(void)
         if (!expect(prun, "aim run accepts --max-l 16 and --set basin.max_radial_panels=64")) return 1;
 
         snprintf(cmd, sizeof(cmd),
-                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --set basin.ray_ntheta=3.5 -q 2>\"%s\"",
+                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --set quad.max_radial_panels=3.5 -q 2>\"%s\"",
                  aim_bin, AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", p_h5, err_log);
         int rfloat = run_cmd_capture(cmd, out, sizeof(out)) == 2;
         snprintf(cmd, sizeof(cmd),
-                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --ray-ntheta -1 -q 2>\"%s\"",
+                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --quad-max-radial-panels -1 -q 2>\"%s\"",
                  aim_bin, AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", p_h5, err_log);
         int rneg = run_cmd_capture(cmd, out, sizeof(out)) == 2;
         (void)remove(p_h5);

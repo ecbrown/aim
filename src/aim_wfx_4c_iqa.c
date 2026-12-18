@@ -1173,6 +1173,15 @@ static void aim_4c_ref_eri_worker(aim_int begin, aim_int end, int32_t tid, void 
     free(F); free(seed); free(RC); free(RK);
 }
 
+static int32_t aim_4c_rad_probe(double r, double *f_out, void *user)
+{
+    double z_max = *(const double *)user;
+    const double r_mk = 5.0;
+    f_out[0] = (z_max * z_max * z_max) * exp(-2.0 * z_max * r)
+             + exp(-1.5 * r / r_mk) + 10.0 * exp(-r);
+    return AIM_OK;
+}
+
 static int32_t aim_4c_mol_ref_2e_becke_xc(
     const aim_ctx *ctx, const aim_wfx_4c_density *d,
     const aim_4c_iqa_engine *eng, double h_coul_exact, double pop_tol,
@@ -1194,8 +1203,7 @@ static int32_t aim_4c_mol_ref_2e_becke_xc(
         3.31, 3.31, 3.31, 3.31, 3.31, 3.31, 3.31, 3.31, 3.31, 3.31, 3.31
     };
     const int32_t na = d->n_atoms;
-    if (na <= 0 || (size_t)na > SIZE_MAX / sizeof(double) / (size_t)na ||
-        (size_t)na > SIZE_MAX / (76u * 15u * 30u * 3u * sizeof(double))) return AIM_ERR_RANGE;
+    if (na <= 0 || (size_t)na > SIZE_MAX / sizeof(double) / (size_t)na) return AIM_ERR_RANGE;
     double *rab = (double *)calloc((size_t)na * (size_t)na, sizeof(double));
     double *aab = (double *)calloc((size_t)na * (size_t)na, sizeof(double));
     double *dist = (double *)malloc((size_t)na * sizeof(double));
@@ -1204,7 +1212,9 @@ static int32_t aim_4c_mol_ref_2e_becke_xc(
         free(rab); free(aab); free(dist); free(P_w);
         return AIM_ERR_NOMEM;
     }
+    double z_max = 1.0;
     for (int32_t i = 0; i < na; ++i) {
+        if (d->atomic_Z[i] > z_max) z_max = d->atomic_Z[i];
         int zi = (int)llround(d->atomic_Z[i]);
         double ri = bragg_bohr[(zi >= 0 && zi <= 130) ? zi : 0];
         for (int32_t j = 0; j < na; ++j) {
@@ -1235,91 +1245,147 @@ static int32_t aim_4c_mol_ref_2e_becke_xc(
         return AIM_ERR_NOMEM;
     }
 
-    static const int32_t grid_nrad[4] = {28, 40, 56, 76};
-    static const int32_t grid_ntheta[4] = {6, 8, 11, 15};
+    aim_sym_group sym_grp;
+    aim_sym_orbits sym_orb;
+    memset(&sym_grp, 0, sizeof(sym_grp));
+    memset(&sym_orb, 0, sizeof(sym_orb));
+    int has_sym = (aim_sym_detect_4c(ctx, d, &sym_grp) == AIM_OK &&
+                   sym_grp.n_ops > 1 &&
+                   aim_sym_build_orbits(&sym_grp, na, d->atom_xyz, 5e-5, &sym_orb) == AIM_OK &&
+                   sym_orb.n_orbits > 0);
+    const int32_t n_orb = has_sym ? sym_orb.n_orbits : na;
+    aim_sym_site_wedge *wedges = has_sym ? (aim_sym_site_wedge *)calloc((size_t)n_orb, sizeof(*wedges)) : NULL;
+    uint8_t *has_wedge = has_sym ? (uint8_t *)calloc((size_t)n_orb, sizeof(*has_wedge)) : NULL;
+    int32_t *orb_n_ang = (int32_t *)calloc((size_t)n_orb, sizeof(int32_t));
+    double **orb_d3 = (double **)calloc((size_t)n_orb, sizeof(double *));
+    double **orb_w = (double **)calloc((size_t)n_orb, sizeof(double *));
+    if ((has_sym && (!wedges || !has_wedge)) || !orb_n_ang || !orb_d3 || !orb_w) {
+        if (wedges) {
+            for (int32_t i = 0; i < n_orb; ++i) aim_sym_site_wedge_free(&wedges[i]);
+        }
+        free(wedges); free(has_wedge); free(orb_n_ang); free(orb_d3); free(orb_w);
+        aim_sym_orbits_free(&sym_orb); aim_sym_group_free(&sym_grp);
+        free(thread_acc); free(rab); free(aab); free(dist); free(P_w);
+        return AIM_ERR_NOMEM;
+    }
+    if (has_sym) {
+        for (int32_t iorb = 0; iorb < n_orb; ++iorb) {
+            int32_t a = sym_orb.rep_sites[iorb];
+            if (aim_sym_build_site_wedge(&sym_grp, a, &d->atom_xyz[3 * a], &wedges[iorb]) == AIM_OK) {
+                has_wedge[iorb] = 1u;
+            }
+        }
+    }
+
+    const int32_t max_leb = aim_quad_ctx_max_lebedev(ctx);
+    const int32_t max_rad_pan = aim_quad_ctx_max_radial_panels(ctx);
+    int32_t leb_n = (max_leb > 0 && max_leb < 110) ? max_leb : 110;
     double prev_c = 0.0, prev_g = 0.0, prev_b = 0.0;
     double best_c = 0.0, best_g = 0.0, best_b = 0.0;
     int converged = 0;
+    int32_t rc = AIM_OK;
 
-    for (int level = 0; level < 4; ++level) {
-        const int32_t nrad = grid_nrad[level];
-        const int32_t nt = grid_ntheta[level];
-        const int32_t np = 2 * nt;
-        const int32_t n_ang = nt * np;
-        const size_t n_tot = (size_t)na * (size_t)nrad * (size_t)n_ang;
-
-        double *x_rad = (double *)malloc((size_t)nrad * sizeof(double));
-        double *w_rad = (double *)malloc((size_t)nrad * sizeof(double));
-        double *x_th = (double *)malloc((size_t)nt * sizeof(double));
-        double *w_th = (double *)malloc((size_t)nt * sizeof(double));
-        double *xyz = (double *)malloc(n_tot * 3u * sizeof(double));
-        double *wts = (double *)malloc(n_tot * sizeof(double));
-        if (!x_rad || !w_rad || !x_th || !w_th || !xyz || !wts) {
-            free(x_rad); free(w_rad); free(x_th); free(w_th); free(xyz); free(wts);
-            free(thread_acc); free(rab); free(aab); free(dist); free(P_w);
-            return AIM_ERR_NOMEM;
+    for (int level = 0; level < 6; ++level) {
+        const double rad_tol = fmax(1e-8, pow(10.0, -(4 + level)));
+        const aim_quad_1d_opts rad_opts = {rad_tol, rad_tol, max_rad_pan, 12, 0, 0, NULL};
+        int32_t n_r = 0;
+        double *rad_r = NULL, *rad_w = NULL;
+        rc = aim_quad_build_becke_rad_rule(
+            ctx, AIM_QUAD_RAD_MK, 5.0, 100.0, 1, aim_4c_rad_probe, &z_max,
+            &rad_opts, &n_r, &rad_r, &rad_w, NULL);
+        if (rc != AIM_OK || n_r <= 0) {
+            free(rad_r); free(rad_w);
+            if (rc == AIM_OK) rc = AIM_ERR_CONVERGE;
+            break;
         }
-        aim_gauss_legendre(nrad, x_rad, w_rad);
-        aim_gauss_legendre(nt, x_th, w_th);
+
+        size_t n_ang_sum = 0u;
+        for (int32_t iorb = 0; iorb < n_orb; ++iorb) {
+            rc = aim_quad_s2_rule(
+                (has_sym && has_wedge[iorb]) ? &wedges[iorb] : NULL,
+                leb_n, 1, &orb_n_ang[iorb], &orb_d3[iorb], &orb_w[iorb]);
+            if (rc != AIM_OK) break;
+            if (n_ang_sum > SIZE_MAX - (size_t)orb_n_ang[iorb]) { rc = AIM_ERR_RANGE; break; }
+            n_ang_sum += (size_t)orb_n_ang[iorb];
+        }
+        size_t n_tot = 0u;
+        if (rc == AIM_OK) {
+            if (n_ang_sum > SIZE_MAX / (size_t)n_r ||
+                (size_t)n_r * n_ang_sum > SIZE_MAX / (3u * sizeof(double))) {
+                rc = AIM_ERR_RANGE;
+            } else {
+                n_tot = (size_t)n_r * n_ang_sum;
+            }
+        }
+        double *xyz = (rc == AIM_OK) ? (double *)malloc(n_tot * 3u * sizeof(double)) : NULL;
+        double *wts = (rc == AIM_OK) ? (double *)malloc(n_tot * sizeof(double)) : NULL;
+        if (rc == AIM_OK && (!xyz || !wts)) rc = AIM_ERR_NOMEM;
+        if (rc != AIM_OK) {
+            free(xyz); free(wts); free(rad_r); free(rad_w);
+            for (int32_t iorb = 0; iorb < n_orb; ++iorb) {
+                free(orb_d3[iorb]); free(orb_w[iorb]);
+                orb_d3[iorb] = NULL; orb_w[iorb] = NULL; orb_n_ang[iorb] = 0;
+            }
+            break;
+        }
 
         size_t pos = 0;
-        const double R_mk = 5.0;
-        for (int32_t a = 0; a < na; ++a) {
+        for (int32_t iorb = 0; iorb < n_orb; ++iorb) {
+            const int32_t a = has_sym ? sym_orb.rep_sites[iorb] : iorb;
+            const double orb_mult = has_sym ? (double)sym_orb.orbit_mult[iorb] : 1.0;
             const double *Ac = &d->atom_xyz[3 * a];
-            for (int32_t ir = 0; ir < nrad; ++ir) {
-                const double xm = 0.5 * (1.0 + x_rad[ir]);
-                const double wx = 0.5 * w_rad[ir];
-                const double x3 = xm * xm * xm;
-                if (x3 >= 1.0 - 1e-15) continue;
-                const double r = -R_mk * log(1.0 - x3);
-                const double dr_dx = (3.0 * R_mk * xm * xm) / (1.0 - x3);
-                const double wr_shell = wx * dr_dx * r * r;
-                for (int32_t it = 0; it < nt; ++it) {
-                    const double ct = x_th[it];
-                    const double st = sqrt(fmax(0.0, 1.0 - ct * ct));
-                    const double wt_a = w_th[it] * (AIM_TWO_PI / (double)np);
-                    for (int32_t ip = 0; ip < np; ++ip) {
-                        const double phi = AIM_TWO_PI * ((double)ip + 0.5) / (double)np;
-                        const double pt[3] = {
-                            Ac[0] + r * st * cos(phi),
-                            Ac[1] + r * st * sin(phi),
-                            Ac[2] + r * ct
-                        };
-                        double wb = 1.0;
-                        if (na > 1) {
-                            for (int32_t b = 0; b < na; ++b) {
-                                const double dx = pt[0] - d->atom_xyz[3 * b + 0];
-                                const double dy = pt[1] - d->atom_xyz[3 * b + 1];
-                                const double dz = pt[2] - d->atom_xyz[3 * b + 2];
-                                dist[b] = sqrt(dx * dx + dy * dy + dz * dz);
-                                P_w[b] = 1.0;
-                            }
-                            for (int32_t i = 0; i < na; ++i) {
-                                for (int32_t j = i + 1; j < na; ++j) {
-                                    const double mu = (dist[i] - dist[j]) / rab[(size_t)i * (size_t)na + (size_t)j];
-                                    const double nu = mu + aab[(size_t)i * (size_t)na + (size_t)j] * (1.0 - mu * mu);
-                                    double f1 = 1.5 * nu - 0.5 * nu * nu * nu;
-                                    double f2 = 1.5 * f1 - 0.5 * f1 * f1 * f1;
-                                    double f3 = 1.5 * f2 - 0.5 * f2 * f2 * f2;
-                                    const double s = 0.5 * (1.0 - f3);
-                                    P_w[i] *= s;
-                                    P_w[j] *= 1.0 - s;
-                                }
-                            }
-                            double sum_pw = 0.0;
-                            for (int32_t b = 0; b < na; ++b) sum_pw += P_w[b];
-                            wb = (sum_pw > 0.0) ? (P_w[a] / sum_pw) : 0.0;
+            const int32_t n_ang = orb_n_ang[iorb];
+            const double *ang_d3 = orb_d3[iorb];
+            const double *ang_w = orb_w[iorb];
+            for (int32_t ir = 0; ir < n_r; ++ir) {
+                const double r = rad_r[ir];
+                const double wr_shell = rad_w[ir] * orb_mult;
+                for (int32_t ia = 0; ia < n_ang; ++ia) {
+                    const double *u = ang_d3 + 3 * ia;
+                    const double pt[3] = {
+                        Ac[0] + r * u[0],
+                        Ac[1] + r * u[1],
+                        Ac[2] + r * u[2]
+                    };
+                    double wb = 1.0;
+                    if (na > 1) {
+                        for (int32_t b = 0; b < na; ++b) {
+                            const double dx = pt[0] - d->atom_xyz[3 * b + 0];
+                            const double dy = pt[1] - d->atom_xyz[3 * b + 1];
+                            const double dz = pt[2] - d->atom_xyz[3 * b + 2];
+                            dist[b] = sqrt(dx * dx + dy * dy + dz * dz);
+                            P_w[b] = 1.0;
                         }
-                        if (wb > 1e-18) {
-                            xyz[3u * pos + 0u] = pt[0];
-                            xyz[3u * pos + 1u] = pt[1];
-                            xyz[3u * pos + 2u] = pt[2];
-                            wts[pos] = wr_shell * wt_a * wb;
-                            ++pos;
+                        for (int32_t i = 0; i < na; ++i) {
+                            for (int32_t j = i + 1; j < na; ++j) {
+                                const double mu = (dist[i] - dist[j]) / rab[(size_t)i * (size_t)na + (size_t)j];
+                                const double nu = mu + aab[(size_t)i * (size_t)na + (size_t)j] * (1.0 - mu * mu);
+                                double f1 = 1.5 * nu - 0.5 * nu * nu * nu;
+                                double f2 = 1.5 * f1 - 0.5 * f1 * f1 * f1;
+                                double f3 = 1.5 * f2 - 0.5 * f2 * f2 * f2;
+                                const double s = 0.5 * (1.0 - f3);
+                                P_w[i] *= s;
+                                P_w[j] *= 1.0 - s;
+                            }
                         }
+                        double sum_pw = 0.0;
+                        for (int32_t b = 0; b < na; ++b) sum_pw += P_w[b];
+                        wb = (sum_pw > 0.0) ? (P_w[a] / sum_pw) : 0.0;
+                    }
+                    if (wb > 1e-18) {
+                        xyz[3u * pos + 0u] = pt[0];
+                        xyz[3u * pos + 1u] = pt[1];
+                        xyz[3u * pos + 2u] = pt[2];
+                        wts[pos] = wr_shell * ang_w[ia] * wb;
+                        ++pos;
                     }
                 }
             }
+        }
+        free(rad_r); free(rad_w);
+        for (int32_t iorb = 0; iorb < n_orb; ++iorb) {
+            free(orb_d3[iorb]); free(orb_w[iorb]);
+            orb_d3[iorb] = NULL; orb_w[iorb] = NULL; orb_n_ang[iorb] = 0;
         }
 
         memset(thread_acc, 0, (size_t)n_threads * sizeof(aim_4c_atom_iqa));
@@ -1343,7 +1409,7 @@ static int32_t aim_4c_mol_ref_2e_becke_xc(
             gg += thread_acc[t].V_ee_gaunt_xc;
             gb += thread_acc[t].V_ee_breit_retard_xc;
         }
-        free(x_rad); free(w_rad); free(x_th); free(w_th); free(xyz); free(wts);
+        free(xyz); free(wts);
         best_c = gc; best_g = gg; best_b = gb;
 
         if (level > 0) {
@@ -1363,12 +1429,23 @@ static int32_t aim_4c_mol_ref_2e_becke_xc(
             }
         }
         prev_c = gc; prev_g = gg; prev_b = gb;
+        {
+            int32_t next_leb = aim_quad_s2_next_level(leb_n, max_leb);
+            if (next_leb > 0) leb_n = next_leb;
+            else if (level >= 3) break;
+        }
     }
 
     *xc_coul_out = best_c;
     *xc_gaunt_out = best_g;
     *xc_breit_out = best_b;
+    if (wedges) {
+        for (int32_t i = 0; i < n_orb; ++i) aim_sym_site_wedge_free(&wedges[i]);
+    }
+    free(wedges); free(has_wedge); free(orb_n_ang); free(orb_d3); free(orb_w);
+    aim_sym_orbits_free(&sym_orb); aim_sym_group_free(&sym_grp);
     free(thread_acc); free(rab); free(aab); free(dist); free(P_w);
+    if (rc != AIM_OK) return rc;
     return converged ? AIM_OK : AIM_ERR_CONVERGE;
 }
 

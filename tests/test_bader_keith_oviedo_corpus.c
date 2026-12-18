@@ -28,7 +28,7 @@ static int run_corpus_slug(
     aim_ctx *ctx, const char *slug, int32_t cls,
     int32_t compute_iqa, int32_t compute_zero_ode, int32_t compute_electric,
     int32_t verify_origin_shift, int32_t compute_iqa_curvature,
-    int32_t radial_n, int32_t lebedev_n, aim_corpus_entry_result *res)
+    aim_corpus_entry_result *res)
 {
     aim_corpus_entry_spec sp;
     if (aim_corpus_find(slug, cls, &sp) != AIM_OK) {
@@ -37,7 +37,7 @@ static int run_corpus_slug(
     }
     int32_t rc = aim_corpus_evaluate_entry(
         ctx, sp.index, compute_iqa, compute_zero_ode, compute_electric,
-        verify_origin_shift, compute_iqa_curvature, radial_n, lebedev_n, res);
+        verify_origin_shift, compute_iqa_curvature, res);
     if (rc != AIM_OK) {
         fprintf(stderr, "FAIL: corpus evaluate %s returned rc=%d\n", slug, (int)rc);
         return 0;
@@ -80,7 +80,7 @@ int main(void)
         static const char *const c1_slugs[5] = {"H2", "LiH", "HF", "HCl", "H2O"};
         for (int k = 0; k < 5; ++k) {
             if (!run_corpus_slug(ctx, c1_slugs[k], AIM_CORPUS_CLASS_DIATOMICS_HYDRIDES,
-                                 1, 1, 1, 0, 0, 20, 74, res)) {
+                                 1, 1, 1, 0, 0, res)) {
                 free(res); free(res2); aim_ctx_destroy(ctx);
                 return 1;
             }
@@ -108,8 +108,8 @@ int main(void)
 
     /* Class 2: Multiple bonds, BCP ellipticity (C2H4 vs C2H2), 3rd-row CS2, and HCN/HNC isomerism */
     {
-        if (!run_corpus_slug(ctx, "C2H4", AIM_CORPUS_CLASS_MULTIPLE_BONDS, 0, 0, 1, 0, 0, 20, 74, res) ||
-            !run_corpus_slug(ctx, "C2H2", AIM_CORPUS_CLASS_MULTIPLE_BONDS, 0, 0, 1, 0, 0, 20, 74, res2)) {
+        if (!run_corpus_slug(ctx, "C2H4", AIM_CORPUS_CLASS_MULTIPLE_BONDS, 0, 0, 1, 0, 0, res) ||
+            !run_corpus_slug(ctx, "C2H2", AIM_CORPUS_CLASS_MULTIPLE_BONDS, 0, 0, 1, 0, 0, res2)) {
             free(res); free(res2); aim_ctx_destroy(ctx);
             return 1;
         }
@@ -119,15 +119,15 @@ int main(void)
             return 1;
         }
 
-        if (!run_corpus_slug(ctx, "CS2", AIM_CORPUS_CLASS_MULTIPLE_BONDS, 1, 0, 1, 0, 0, 20, 74, res) ||
+        if (!run_corpus_slug(ctx, "CS2", AIM_CORPUS_CLASS_MULTIPLE_BONDS, 1, 0, 1, 0, 0, res) ||
             !expect(fabs(res->closure_residual_iqa_ha) < 3e-2 && res->alpha_closure_err < 1.5e-2,
                     "3rd-row CS2 IQA & polarizability closures hold")) {
             free(res); free(res2); aim_ctx_destroy(ctx);
             return 1;
         }
 
-        if (!run_corpus_slug(ctx, "HCN", AIM_CORPUS_CLASS_MULTIPLE_BONDS, 1, 0, 1, 0, 0, 20, 74, res) ||
-            !run_corpus_slug(ctx, "HNC", AIM_CORPUS_CLASS_MULTIPLE_BONDS, 1, 0, 1, 0, 0, 20, 74, res2)) {
+        if (!run_corpus_slug(ctx, "HCN", AIM_CORPUS_CLASS_MULTIPLE_BONDS, 1, 0, 1, 0, 0, res) ||
+            !run_corpus_slug(ctx, "HNC", AIM_CORPUS_CLASS_MULTIPLE_BONDS, 1, 0, 1, 0, 0, res2)) {
             free(res); free(res2); aim_ctx_destroy(ctx);
             return 1;
         }
@@ -142,7 +142,7 @@ int main(void)
     /* Class 3: Homologous CH2 transferability (CH4 -> C2H6 -> C3H8 -> n-C4H10 vs C6H6) */
     {
         aim_ch2_transferability_report ch2;
-        if (!expect(aim_corpus_eval_ch2_transferability(ctx, 1, 20, 74, &ch2) == AIM_OK,
+        if (!expect(aim_corpus_eval_ch2_transferability(ctx, 1, &ch2) == AIM_OK,
                     "evaluate CH2 transferability series") ||
             !expect(isfinite(ch2.c3h8_ch2_N) && isfinite(ch2.c4h10_ch2_N) &&
                     fabs(ch2.c3h8_ch2_N - 8.0) < 0.25 && fabs(ch2.c4h10_ch2_N - 8.0) < 0.25 &&
@@ -159,7 +159,7 @@ int main(void)
         static const char *const nna_slugs[2] = {"Li2", "Na2"};
         for (int k = 0; k < 2; ++k) {
             if (!run_corpus_slug(ctx, nna_slugs[k], AIM_CORPUS_CLASS_NNA_IONIC,
-                                 1, 0, 1, 0, 0, 20, 74, res)) {
+                                 1, 0, 1, 0, 0, res)) {
                 free(res); free(res2); aim_ctx_destroy(ctx);
                 return 1;
             }
@@ -185,7 +185,7 @@ int main(void)
         static const char *const pos_lap_slugs[3] = {"LiF", "NaCl", "F2"};
         for (int k = 0; k < 3; ++k) {
             if (!run_corpus_slug(ctx, pos_lap_slugs[k], AIM_CORPUS_CLASS_NNA_IONIC,
-                                 1, 0, 1, 0, 0, 20, 74, res)) {
+                                 1, 0, 1, 0, 0, res)) {
                 free(res); free(res2); aim_ctx_destroy(ctx);
                 return 1;
             }
@@ -203,7 +203,7 @@ int main(void)
         static const char *const ion_slugs[5] = {"OH-", "NH4+", "H3O+", "CN-", "HCO+"};
         for (int k = 0; k < 5; ++k) {
             if (!run_corpus_slug(ctx, ion_slugs[k], AIM_CORPUS_CLASS_CHARGED_IONS,
-                                 1, 0, 1, 1, 1, 24, 110, res)) {
+                                 1, 0, 1, 1, 1, res)) {
                 free(res); free(res2); aim_ctx_destroy(ctx);
                 return 1;
             }
@@ -231,7 +231,7 @@ int main(void)
         aim_electric_response_report rep_oh;
         memset(bas_oh, 0, sizeof(bas_oh));
         if (!expect(w_oh != NULL &&
-                    aim_eval_electric_response(ctx, w_oh, 24, 110, 8, bas_oh, NULL, &rep_oh) == AIM_OK &&
+                    aim_eval_electric_response(ctx, w_oh, 8, bas_oh, NULL, &rep_oh) == AIM_OK &&
                     rep_oh.n_basins >= 2,
                     "evaluate OH- polarizability for legacy comparator")) {
             aim_wfn_destroy(w_oh); free(res); free(res2); aim_ctx_destroy(ctx);

@@ -20,37 +20,57 @@ enum {
     AIM_MAG_MODES = 23,
     AIM_MAG_XI = 12,
     AIM_MAG_ETA = 8,
-    AIM_MAG_NB = AIM_MAG_XI * AIM_MAG_ETA,
-    AIM_MAG_ORDER = 12,
-    AIM_MAG_NU = 10 * AIM_MAG_ORDER,
-    AIM_MAG_NT = 8 * AIM_MAG_ORDER
+    AIM_MAG_NB = AIM_MAG_XI * AIM_MAG_ETA
 };
 
 typedef struct {
     double mass[3], spin_g[3];
-    double theta[AIM_MAG_NT], tw[AIM_MAG_NT];
-    double angular[2][AIM_MAG_NT][AIM_MAG_ETA], angular_dt[2][AIM_MAG_NT][AIM_MAG_ETA];
+    int32_t nt;
+    double *theta, *tw;
+    double *angular[2], *angular_dt[2];
 } aim_magnetic_quadrature;
 
 typedef struct {
     double electron_rho[3], electron_z[3], tilt[3], radial[3];
 } aim_magnetic_gradient;
 
-static void aim_mag_rule(int panels, const double *edges, double *nodes, double *weights)
+static int32_t aim_mag_theta_probe(double theta, double *f_out, void *user)
 {
-    double x[AIM_MAG_ORDER], w[AIM_MAG_ORDER];
-    aim_gauss_legendre(AIM_MAG_ORDER, x, w);
-    for (int j = 0; j < panels; j++) {
-        double mid = 0.5 * (edges[j + 1] + edges[j]), half = 0.5 * (edges[j + 1] - edges[j]);
-        for (int i = 0; i < AIM_MAG_ORDER; i++) {
-            nodes[j * AIM_MAG_ORDER + i] = mid + half * x[i];
-            weights[j * AIM_MAG_ORDER + i] = half * w[i];
-        }
-    }
+    (void)user;
+    double deg = (double)(2 * AIM_MAG_ETA + 4);
+    f_out[0] = sin(deg * theta) + cos(deg * theta);
+    return AIM_OK;
 }
 
-static void aim_mag_setup(int hd, aim_magnetic_quadrature *quad)
+static int32_t aim_mag_u_probe(double u, double *f_out, void *user)
 {
+    double zeta = *(const double *)user;
+    double cu = cosh(u);
+    f_out[0] = (1.0 + cu) * exp(-zeta * (cu - 1.0)) * cos(12.0 * u);
+    return AIM_OK;
+}
+
+static void aim_mag_quad_free(aim_magnetic_quadrature *quad)
+{
+    if (!quad) return;
+    free(quad->theta);
+    free(quad->tw);
+    free(quad->angular[0]);
+    free(quad->angular[1]);
+    free(quad->angular_dt[0]);
+    free(quad->angular_dt[1]);
+    quad->theta = NULL;
+    quad->tw = NULL;
+    quad->angular[0] = NULL;
+    quad->angular[1] = NULL;
+    quad->angular_dt[0] = NULL;
+    quad->angular_dt[1] = NULL;
+    quad->nt = 0;
+}
+
+static int32_t aim_mag_setup(int hd, aim_magnetic_quadrature *quad)
+{
+    memset(quad, 0, sizeof(*quad));
     const double proton = 1836.15267343, deuteron = 3670.48296788;
     quad->mass[0] = proton;
     quad->mass[1] = hd ? deuteron : proton;
@@ -60,12 +80,29 @@ static void aim_mag_setup(int hd, aim_magnetic_quadrature *quad)
      * spin 1 and its tabulated magnetic moment is in nuclear magnetons. */
     quad->spin_g[1] = hd ? 0.8574382338 * deuteron / proton : quad->spin_g[0];
     quad->spin_g[2] = 2.0;
-    const double edges[] = {0., .002, .03, .25, .5 * AIM_PI, AIM_PI - .25, AIM_PI - .03, AIM_PI - .002, AIM_PI};
-    aim_mag_rule(8, edges, quad->theta, quad->tw);
+    static const double splits[] = {.002, .03, .25, .5 * AIM_PI, AIM_PI - .25, AIM_PI - .03, AIM_PI - .002};
+    const aim_quad_1d_opts th_opts = {1e-12, 1e-12, 64, 10, 1, 7, splits};
+    int32_t rc = aim_quad_build_rule_1d(
+        NULL, 0.0, AIM_PI, 1, aim_mag_theta_probe, NULL, &th_opts,
+        &quad->nt, &quad->theta, &quad->tw, NULL);
+    if (rc != AIM_OK || quad->nt <= 0) {
+        aim_mag_quad_free(quad);
+        return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+    }
+    const size_t ang_sz = (size_t)quad->nt * (size_t)AIM_MAG_ETA;
+    for (int m = 0; m < 2; ++m) {
+        quad->angular[m] = (double *)calloc(ang_sz, sizeof(double));
+        quad->angular_dt[m] = (double *)calloc(ang_sz, sizeof(double));
+        if (!quad->angular[m] || !quad->angular_dt[m]) {
+            aim_mag_quad_free(quad);
+            return AIM_ERR_NOMEM;
+        }
+    }
     for (int m = 0; m <= 1; m++)
-        for (int i = 0; i < AIM_MAG_NT; i++) {
+        for (int32_t i = 0; i < quad->nt; i++) {
             double theta = quad->theta[i];
-            double *a = quad->angular[m][i], *dt = quad->angular_dt[m][i];
+            double *a = quad->angular[m] + (size_t)i * AIM_MAG_ETA;
+            double *dt = quad->angular_dt[m] + (size_t)i * AIM_MAG_ETA;
             aim_eto_prolate_angular(AIM_MAG_ETA, m, theta, a, dt);
             if (m)
                 for (int j = 0; j < AIM_MAG_ETA; j++) {
@@ -73,6 +110,7 @@ static void aim_mag_setup(int hd, aim_magnetic_quadrature *quad)
                     a[j] *= sin(theta);
                 }
         }
+    return AIM_OK;
 }
 
 /* Components multiply {b,d_u b,d_theta b}. The physical wavefunction
@@ -588,10 +626,10 @@ done:
  * The caller includes the integration weights in metrics. The basis index
  * is radial*na + angular. Regular vector factors are included by the caller
  * in the separated values, derivatives and metric. */
-static void aim_mag_tensor_accumulate(int nx, int na, const double *radial_value, const double *radial_du,
-                                      const double angular[AIM_MAG_NT][AIM_MAG_ETA],
-                                      const double angular_dt[AIM_MAG_NT][AIM_MAG_ETA],
-                                      const double metrics[AIM_MAG_NT][10], double *blocks)
+static void aim_mag_tensor_accumulate(int nx, int na, int32_t nt,
+                                      const double *radial_value, const double *radial_du,
+                                      const double *angular, const double *angular_dt,
+                                      const double *metrics, double *blocks)
 {
     double vv[8][8] = {{0}}, uv[8][8] = {{0}}, uu[8][8] = {{0}};
     double vr[8][8] = {{0}}, ur[8][8] = {{0}}, rr[8][8] = {{0}};
@@ -600,8 +638,10 @@ static void aim_mag_tensor_accumulate(int nx, int na, const double *radial_value
      * row and column dt terms here, since dt preserves the radial factor.
      * uv stores the left-du/right-value combination; its transpose gives vu.
      * H01 has a derivative only on the left and need not be symmetric. */
-    for (int t = 0; t < AIM_MAG_NT; ++t) {
-        const double *y = angular[t], *dy = angular_dt[t], *m = metrics[t];
+    for (int32_t t = 0; t < nt; ++t) {
+        const double *y = angular + (size_t)t * (size_t)na;
+        const double *dy = angular_dt + (size_t)t * (size_t)na;
+        const double *m = metrics + (size_t)t * 10u;
         for (int a = 0; a < na; ++a) {
             double vv_y = m[0] * y[a] + m[2] * dy[a];
             double vv_dy = m[2] * y[a] + m[5] * dy[a];
@@ -638,17 +678,30 @@ static void aim_mag_tensor_accumulate(int nx, int na, const double *radial_value
 
 /* The ten radial panels follow the Coulomb foci in zeta*(xi-1).
  * The two endpoint evaluations supply only the radial kinetic metric. */
-static void aim_mag_slice(const aim_magnetic_quadrature *quad, int sector, double R, double energy,
-                          const double *wf, const double *dwf, double *local, double *source, double direct[3],
-                          int endpoint)
+static int32_t aim_mag_slice(const aim_magnetic_quadrature *quad, int sector, double R, double energy,
+                             const double *wf, const double *dwf, double *local, double *source,
+                             double direct[3], int endpoint)
 {
     double a = .5 * R, zeta = a * (1. + exp(-a));
     const double t_edges[] = {0, .000005, .0004, .025, .15, .5, 2., 6., 18., 40., 70.};
-    double edges[11], u[AIM_MAG_NU], uw[AIM_MAG_NU];
+    double edges[11];
     for (int j = 0; j <= 10; j++)
         edges[j] = 2. * asinh(sqrt(.5 * t_edges[j] / zeta));
-    aim_mag_rule(10, edges, u, uw);
-    for (int iu = 0; iu < AIM_MAG_NU; iu++) {
+    const aim_quad_1d_opts u_opts = {1e-12, 1e-12, 128, 10, 1, 9, edges + 1};
+    int32_t n_u = 0;
+    double *u = NULL, *uw = NULL;
+    int32_t rc = aim_quad_build_rule_1d(
+        NULL, edges[0], edges[10], 1, aim_mag_u_probe, &zeta, &u_opts, &n_u, &u, &uw, NULL);
+    if (rc != AIM_OK || n_u <= 0) {
+        free(u); free(uw);
+        return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+    }
+    double *metrics = (double *)malloc((size_t)quad->nt * 10u * sizeof(double));
+    if (!metrics) {
+        free(u); free(uw);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t iu = 0; iu < n_u; iu++) {
         double cu = cosh(u[iu]), su = sinh(u[iu]), rad[AIM_MAG_XI], du[AIM_MAG_XI];
         double row[3][AIM_MAG_ETA] = {{0}};
         if (source) {
@@ -661,42 +714,52 @@ static void aim_mag_slice(const aim_magnetic_quadrature *quad, int sector, doubl
                 du[p] = cu * rad[p] + su * du[p];
                 rad[p] *= su;
             }
-        double metrics[AIM_MAG_NT][10] = {{0}}, angular_source[4][AIM_MAG_ETA] = {{0}};
-        for (int it = 0; it < AIM_MAG_NT; it++) {
+        memset(metrics, 0, (size_t)quad->nt * 10u * sizeof(double));
+        double angular_source[4][AIM_MAG_ETA] = {{0}};
+        for (int32_t it = 0; it < quad->nt; it++) {
             double th = quad->theta[it], ct = cos(th), st = sin(th);
             double rho = a * su * st, z = a * cu * ct,
                    weight = 2. * AIM_PI * (a * a * a) * (cu * cu - ct * ct) * su * st * uw[iu] * quad->tw[it];
             double V = 1. / R - 1. / (a * (cu + ct)) - 1. / (a * (cu - ct));
             aim_magnetic_gradient g = aim_mag_gradient(sector, R, zeta, u[iu], th);
+            double *mp = metrics + (size_t)it * 10u;
             if (endpoint) {
-                metrics[it][9] = weight * (.5 / quad->mass[0] + .5 / quad->mass[1]);
+                mp[9] = weight * (.5 / quad->mass[0] + .5 / quad->mass[1]);
             } else {
-                aim_mag_metric(sector, R, rho, z, weight, V - energy, quad->mass, &g, metrics[it]);
+                aim_mag_metric(sector, R, rho, z, weight, V - energy, quad->mass, &g, mp);
             }
             if (source) {
                 double values[4] = {0}, fields[4] = {0};
+                const double *y0 = quad->angular[0] + (size_t)it * AIM_MAG_ETA;
+                const double *dy0 = quad->angular_dt[0] + (size_t)it * AIM_MAG_ETA;
+                const double *y1 = quad->angular[1] + (size_t)it * AIM_MAG_ETA;
                 for (int l = 0; l < AIM_MAG_ETA; l++) {
-                    double y = quad->angular[0][it][l];
+                    double y = y0[l];
                     values[0] += row[0][l] * y;
                     values[1] += row[1][l] * y;
-                    values[2] += row[0][l] * quad->angular_dt[0][it][l];
+                    values[2] += row[0][l] * dy0[l];
                     values[3] += row[2][l] * y;
                 }
                 g = aim_mag_gradient(0, R, zeta, u[iu], th);
                 aim_mag_operators(quad, R, rho, z, weight, &g, values, direct, fields);
                 for (int field = 0; field < 4; field++)
                     for (int l = 0; l < AIM_MAG_ETA; l++)
-                        angular_source[field][l] += weight * fields[field] * quad->angular[1][it][l];
+                        angular_source[field][l] += weight * fields[field] * y1[l];
             }
         }
-        aim_mag_tensor_accumulate(AIM_MAG_XI, AIM_MAG_ETA, rad, du, quad->angular[sector],
-                                  quad->angular_dt[sector], (const double (*)[10])metrics, local);
+        aim_mag_tensor_accumulate(AIM_MAG_XI, AIM_MAG_ETA, quad->nt, rad, du,
+                                  quad->angular[sector], quad->angular_dt[sector],
+                                  metrics, local);
         if (source)
             for (int f = 0; f < 4; f++)
                 for (int p = 0; p < AIM_MAG_XI; p++)
                     for (int l = 0; l < AIM_MAG_ETA; l++)
                         source[f * AIM_MAG_NB + p * AIM_MAG_ETA + l] += rad[p] * angular_source[f][l];
     }
+    free(metrics);
+    free(u);
+    free(uw);
+    return AIM_OK;
 }
 
 static int32_t aim_eto_joint_pauli(int32_t is_hd_plus, aim_eto_joint3_summary *out, double *fundamental_cm1)
@@ -704,7 +767,9 @@ static int32_t aim_eto_joint_pauli(int32_t is_hd_plus, aim_eto_joint3_summary *o
     if (!out || (is_hd_plus != 0 && is_hd_plus != 1))
         return AIM_ERR_ARG;
     aim_magnetic_quadrature quad;
-    aim_mag_setup(is_hd_plus, &quad);
+    int32_t rc = aim_mag_setup(is_hd_plus, &quad);
+    if (rc != AIM_OK)
+        return rc;
     const size_t block = AIM_MAG_NB * AIM_MAG_NB, grid_basis = AIM_MAG_GRID * AIM_MAG_NB;
     double *local = calloc(3 * AIM_MAG_GRID * block, sizeof(*local));
     double *endpoint = malloc(2 * block * sizeof(*endpoint));
@@ -716,28 +781,30 @@ static int32_t aim_eto_joint_pauli(int32_t is_hd_plus, aim_eto_joint3_summary *o
         free(wf);
         free(endpoint);
         free(local);
+        aim_mag_quad_free(&quad);
         return AIM_ERR_NOMEM;
     }
     const double lo = .65, width = 4.30, inv_mass = .5 / quad.mass[0] + .5 / quad.mass[1];
     double energy = 0., direct[3] = {0}, response[3] = {0};
-    int32_t rc = AIM_OK;
     const int last_sector = fundamental_cm1 ? 0 : 1;
     for (int sector = 0; sector <= last_sector && rc == AIM_OK; sector++) {
-        for (int e = 0; e < 2; e++) {
+        for (int e = 0; e < 2 && rc == AIM_OK; e++) {
             memset(local, 0, 3 * block * sizeof(*local));
-            aim_mag_slice(&quad, sector, lo + e * width, energy, NULL, NULL, local, NULL, direct, 1);
+            rc = aim_mag_slice(&quad, sector, lo + e * width, energy, NULL, NULL, local, NULL, direct, 1);
             memcpy(endpoint + (size_t)e * block, local + 2 * block, block * sizeof(*local));
         }
         memset(local, 0, 3 * AIM_MAG_GRID * block * sizeof(*local));
-        for (int j = 0; j < AIM_MAG_GRID; j++) {
+        for (int j = 0; j < AIM_MAG_GRID && rc == AIM_OK; j++) {
             double R = lo + width * (j + 1.) / (AIM_MAG_GRID + 1.);
-            aim_mag_slice(&quad, sector, R, energy, wf + j * AIM_MAG_NB, dwf + j * AIM_MAG_NB,
-                          local + (size_t)j * 3 * block, sector ? source + j * 4 * AIM_MAG_NB : NULL, direct,
-                          0);
+            rc = aim_mag_slice(&quad, sector, R, energy, wf + j * AIM_MAG_NB, dwf + j * AIM_MAG_NB,
+                               local + (size_t)j * 3 * block, sector ? source + j * 4 * AIM_MAG_NB : NULL,
+                               direct, 0);
         }
-        rc = aim_joint_magnetic_radial(AIM_MAG_GRID, AIM_MAG_MODES, AIM_MAG_NB, width, inv_mass, local,
-                                       endpoint, sector ? source : NULL, &energy, wf, dwf, response,
-                                       fundamental_cm1);
+        if (rc == AIM_OK) {
+            rc = aim_joint_magnetic_radial(AIM_MAG_GRID, AIM_MAG_MODES, AIM_MAG_NB, width, inv_mass, local,
+                                           endpoint, sector ? source : NULL, &energy, wf, dwf, response,
+                                           fundamental_cm1);
+        }
     }
     if (rc == AIM_OK && fundamental_cm1)
         out->sigma_pauli_ground_energy_ha = energy;
@@ -764,6 +831,7 @@ static int32_t aim_eto_joint_pauli(int32_t is_hd_plus, aim_eto_joint3_summary *o
     free(wf);
     free(endpoint);
     free(local);
+    aim_mag_quad_free(&quad);
     return rc;
 }
 

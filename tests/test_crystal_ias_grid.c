@@ -225,11 +225,11 @@ int main(void)
 
         double bcc_pol[8], bcc_vor[8], bcc_og[8], sum_pol[3], sum_vor[3], sum_og[3];
         if (!expect_cond(aim_ctx_set_param_str(ctx, "crystal.ias_mode", "voronoi_polish", NULL, 0) == AIM_OK &&
-                         aim_crystal_integrate_cell_flat(ctx, bcc, 12, 20, 20, AIM_SYM_MAXIMAL, bcc_pol, sum_pol) == AIM_OK &&
+                         aim_crystal_integrate_cell_flat(ctx, bcc, AIM_SYM_MAXIMAL, bcc_pol, sum_pol) == AIM_OK &&
                          aim_ctx_set_param_str(ctx, "crystal.ias_mode", "voronoi_only", NULL, 0) == AIM_OK &&
-                         aim_crystal_integrate_cell_flat(ctx, bcc, 12, 20, 20, AIM_SYM_MAXIMAL, bcc_vor, sum_vor) == AIM_OK &&
+                         aim_crystal_integrate_cell_flat(ctx, bcc, AIM_SYM_MAXIMAL, bcc_vor, sum_vor) == AIM_OK &&
                          aim_ctx_set_param_str(ctx, "crystal.ias_mode", "owner_grid", NULL, 0) == AIM_OK &&
-                         aim_crystal_integrate_cell_flat(ctx, bcc, 12, 20, 20, AIM_SYM_MAXIMAL, bcc_og, sum_og) == AIM_OK &&
+                         aim_crystal_integrate_cell_flat(ctx, bcc, AIM_SYM_MAXIMAL, bcc_og, sum_og) == AIM_OK &&
                          fabs(bcc_pol[1] - 3.0) < 2e-2 && fabs(bcc_pol[6]) < 5e-3 &&
                          fabs(bcc_vor[1] - 3.0) < 2e-2 && fabs(bcc_og[1] - 3.0) < 6e-2,
                          "BCC Li crystal integration across voronoi_polish/voronoi_only/owner_grid")) {
@@ -238,8 +238,8 @@ int main(void)
 
         double og_t[8], og_s[8], ogs_t[3], ogs_s[3];
         if (!expect_cond(aim_ctx_set_param_str(ctx_ser, "crystal.ias_mode", "owner_grid", NULL, 0) == AIM_OK &&
-                         aim_crystal_integrate_cell_flat(ctx, bcc, 6, 10, 8, AIM_SYM_C1, og_t, ogs_t) == AIM_OK &&
-                         aim_crystal_integrate_cell_flat(ctx_ser, bcc, 6, 10, 8, AIM_SYM_C1, og_s, ogs_s) == AIM_OK &&
+                         aim_crystal_integrate_cell_flat(ctx, bcc, AIM_SYM_C1, og_t, ogs_t) == AIM_OK &&
+                         aim_crystal_integrate_cell_flat(ctx_ser, bcc, AIM_SYM_C1, og_s, ogs_s) == AIM_OK &&
                          memcmp(og_t, og_s, sizeof(og_t)) == 0 && memcmp(ogs_t, ogs_s, sizeof(ogs_t)) == 0,
                          "owner_grid bit-exact serial vs threaded deterministic parity")) {
             return 1;
@@ -247,11 +247,11 @@ int main(void)
 
         double lih_pol[16], lih_vor[16], lih_og[16], lsum_pol[3], lsum_vor[3], lsum_og[3];
         if (!expect_cond(aim_ctx_set_param_str(ctx, "crystal.ias_mode", "voronoi_polish", NULL, 0) == AIM_OK &&
-                         aim_crystal_integrate_cell_flat(ctx, lih, 12, 20, 20, AIM_SYM_MAXIMAL, lih_pol, lsum_pol) == AIM_OK &&
+                         aim_crystal_integrate_cell_flat(ctx, lih, AIM_SYM_MAXIMAL, lih_pol, lsum_pol) == AIM_OK &&
                          aim_ctx_set_param_str(ctx, "crystal.ias_mode", "voronoi_only", NULL, 0) == AIM_OK &&
-                         aim_crystal_integrate_cell_flat(ctx, lih, 12, 20, 20, AIM_SYM_MAXIMAL, lih_vor, lsum_vor) == AIM_OK &&
+                         aim_crystal_integrate_cell_flat(ctx, lih, AIM_SYM_MAXIMAL, lih_vor, lsum_vor) == AIM_OK &&
                          aim_ctx_set_param_str(ctx, "crystal.ias_mode", "owner_grid", NULL, 0) == AIM_OK &&
-                         aim_crystal_integrate_cell_flat(ctx, lih, 12, 20, 20, AIM_SYM_MAXIMAL, lih_og, lsum_og) == AIM_OK &&
+                         aim_crystal_integrate_cell_flat(ctx, lih, AIM_SYM_MAXIMAL, lih_og, lsum_og) == AIM_OK &&
                          lih_pol[2] > 0.5 && fabs(lih_pol[1] + lih_pol[9] - 4.0) < 4e-2 &&
                          fabs(lih_vor[1] + lih_vor[9] - 4.0) < 4e-2 &&
                          lih_og[2] > 0.5 && fabs(lih_og[1] + lih_og[9] - 4.0) < 8e-2,

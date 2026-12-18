@@ -76,7 +76,7 @@ int main(void)
         }
         aim_ring_aromaticity rings[4] = {0};
         int32_t nr = 0;
-        if (aim_compute_aromaticity(ctx, wfn, 12, 20, 4, rings, &nr) != AIM_OK || nr < 1) {
+        if (aim_compute_aromaticity(ctx, wfn, 4, rings, &nr) != AIM_OK || nr < 1) {
             fprintf(stderr, "Aromaticity analysis failed on %s\n", cases[c].label);
             aim_ring_aromaticity_free(4, rings);
             aim_wfn_destroy(wfn);

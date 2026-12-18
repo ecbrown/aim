@@ -6490,8 +6490,6 @@ static int32_t aim_h5_run_project_selected_core(
             aim_wfn_destroy(wfn);
             return AIM_ERR_RANGE;
         }
-        int32_t nt = aim_h5_scaled_count(12, opt.scale_factor, 6, 32);
-        int32_t np = aim_h5_scaled_count(16, opt.scale_factor, 8, 48);
         int64_t mr = aim_h5_scaled_count(96, opt.scale_factor, 32, 512);
         n_out_basins = opt.n_selected_basins;
         for (int32_t si = 0; si < opt.n_selected_basins; ++si) {
@@ -6502,10 +6500,10 @@ static int32_t aim_h5_run_project_selected_core(
             int32_t a0 = opt.selected_basins[si] - 1;
             aim_basin_report rep;
             memset(&rep, 0, sizeof(rep));
-            int32_t rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, nt, np, eff_population_tolerance, 1e-2, mr, try_iqa, &atoms[si], &rep);
+            int32_t rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, eff_population_tolerance, 1e-2, mr, try_iqa, &atoms[si], &rep);
             if (rca == AIM_ERR_UNSUPPORTED && compute_iqa == AIM_H5_IQA_AUTO) {
                 got_iqa = 0;
-                rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, nt, np, eff_population_tolerance, 1e-2, mr, 0, &atoms[si], &rep);
+                rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, eff_population_tolerance, 1e-2, mr, 0, &atoms[si], &rep);
             }
             if (rca != AIM_OK && rca != AIM_ERR_CONVERGE) {
                 rc_bas = rca;
@@ -6561,9 +6559,6 @@ static int32_t aim_h5_run_project_selected_core(
         use_ctx->guide = saved_guide;
         got_iqa = mode_flag;
     } else {
-        /* The ray cubature supports 64 polar scan intervals and 64 azimuthal sectors. */
-        int32_t nt = aim_h5_scaled_count(14, opt.scale_factor, 6, 4 * 64);
-        int32_t np = aim_h5_scaled_count(28, opt.scale_factor, 8, 32 * 64);
         int32_t saved_has_guide = use_ctx->has_guide;
         aim_density_source saved_guide = use_ctx->guide;
         if (!saved_has_guide && eff_df_mode == AIM_DF_MODE_POLISH && gdf && nat > 1) {
@@ -6571,12 +6566,12 @@ static int32_t aim_h5_run_project_selected_core(
             use_ctx->has_guide = 1;
         }
         rc_bas = aim_integrate_basins_tol_estimates(
-            use_ctx, eval_wfn, nt, np, eff_population_tolerance, 1e-4, try_iqa, atoms, errs,
+            use_ctx, eval_wfn, eff_population_tolerance, 1e-4, try_iqa, atoms, errs,
             radial_error_E_estimate, angular_error_E_estimate);
         if (rc_bas == AIM_ERR_UNSUPPORTED && compute_iqa == AIM_H5_IQA_AUTO) {
             got_iqa = 0;
             rc_bas = aim_integrate_basins_tol_estimates(
-                use_ctx, eval_wfn, nt, np, eff_population_tolerance, 1e-4, 0, atoms, errs,
+                use_ctx, eval_wfn, eff_population_tolerance, 1e-4, 0, atoms, errs,
                 radial_error_E_estimate, angular_error_E_estimate);
         }
         use_ctx->has_guide = saved_has_guide;
@@ -6620,10 +6615,6 @@ static int32_t aim_h5_run_project_selected_core(
         int64_t aom_mode = aim_ctx_param_i64_or(use_ctx, "obs.aom_mode", 0);
         int32_t aom_max_atoms = (int32_t)aim_ctx_param_i64_or(use_ctx, "obs.aom_max_atoms", 24);
         int32_t aom_max_orbitals = (int32_t)aim_ctx_param_i64_or(use_ctx, "obs.aom_max_orbitals", 200);
-        int32_t aom_radial = aim_ctx_param_is_set_key(use_ctx, "obs.aom_radial")
-            ? (int32_t)aim_ctx_param_i64_or(use_ctx, "obs.aom_radial", 18) : 18;
-        int32_t aom_lebedev = aim_ctx_param_is_set_key(use_ctx, "obs.aom_lebedev")
-            ? (int32_t)aim_ctx_param_i64_or(use_ctx, "obs.aom_lebedev", 26) : 26;
         int run_aom = (aom_mode == 1) ||
                       (aom_mode == 0 && nat <= aom_max_atoms && wfn && wfn->n_no <= aom_max_orbitals);
         if (wfn && !gdf_only && run_aom && wfn->n_no > 0 && wfn->nelec > 1e-14 && n_out_basins == nat) {
@@ -6631,7 +6622,7 @@ static int32_t aim_h5_run_project_selected_core(
             double *aom_mat = (double *)calloc((size_t)nat * (size_t)wfn->n_no * (size_t)wfn->n_no, sizeof(double));
             double *del_mat = (double *)calloc((size_t)nat * (size_t)nat, sizeof(double));
             if (aom_res && aom_mat && del_mat &&
-                aim_compute_aom_localization(use_ctx, wfn, nat, atoms, aom_radial, aom_lebedev,
+                aim_compute_aom_localization(use_ctx, wfn, nat, atoms,
                                              aom_res, aom_mat, del_mat, NULL) == AIM_OK) {
                 for (int32_t a = 0; a < nat; ++a) {
                     atoms[a].lambda_loc = aom_res[a].lambda_loc;

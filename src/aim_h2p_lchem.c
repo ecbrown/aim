@@ -21,8 +21,6 @@
 #define AIM_H2P_NXI   10
 #define AIM_H2P_NETA   8
 #define AIM_H2P_NB    (AIM_H2P_NXI * AIM_H2P_NETA)
-#define AIM_H2P_NQ    48
-#define AIM_H2P_NDUFF 36
 
 #define AIM_M_PROTON_AU    1836.15267343
 #define AIM_M_DEUTERON_AU  3670.48296788
@@ -79,35 +77,34 @@ static inline double aim_legendre_dp(int n, double x)
     return (double)n * (x * pn - pm1) / denom;
 }
 
-/* Exact Golub-Welsch Gauss-Laguerre quadrature on [0, inf) mapped to xi = 1 + u / scale */
-static int aim_gauss_laguerre_scaled(int n, double scale, double *xi_out, double *w_xi_out)
+static int32_t aim_h2p_xi_probe(double xi, double *f_out, void *user)
 {
-    size_t nn = (size_t)n * (size_t)n;
-    double *J = (double *)calloc(nn, sizeof(double));
-    double *V = (double *)calloc(nn, sizeof(double));
-    double *u = (double *)calloc((size_t)n, sizeof(double));
-    if (!J || !V || !u) {
-        free(J); free(V); free(u);
-        return AIM_ERR_NOMEM;
-    }
-    for (int k = 0; k < n; ++k) {
-        J[(size_t)k * (size_t)n + (size_t)k] = 2.0 * (double)k + 1.0;
-        if (k + 1 < n) {
-            J[(size_t)k * (size_t)n + (size_t)(k + 1)] = (double)(k + 1);
-            J[(size_t)(k + 1) * (size_t)n + (size_t)k] = (double)(k + 1);
-        }
-    }
-    int32_t rc = aim_dsyev(n, J, u, V);
-    if (rc == AIM_OK) {
-        for (int j = 0; j < n; ++j) {
-            double v0 = V[j];
-            double w_lag = v0 * v0;
-            xi_out[j] = 1.0 + u[j] / scale;
-            w_xi_out[j] = (w_lag * exp(u[j])) / scale;
-        }
-    }
-    free(J); free(V); free(u);
-    return rc;
+    double scale = *(const double *)user;
+    double u = fmax(0.0, xi - 1.0);
+    f_out[0] = (1.0 + u * u) * exp(-scale * u) * cos((double)(2 * AIM_H2P_NXI) * sqrt(u));
+    return AIM_OK;
+}
+
+static int32_t aim_h2p_cheb_probe(double x, double *f_out, void *user)
+{
+    int32_t deg = *(const int32_t *)user;
+    double cx = (x < -1.0) ? -1.0 : ((x > 1.0) ? 1.0 : x);
+    f_out[0] = cos((double)deg * acos(cx));
+    return AIM_OK;
+}
+
+static int32_t aim_h2p_duff_t_probe(double t, double *f_out, void *user)
+{
+    (void)user;
+    f_out[0] = cos(24.0 * t);
+    return AIM_OK;
+}
+
+static int32_t aim_h2p_duff_s_probe(double s, double *f_out, void *user)
+{
+    double scale = *(const double *)user;
+    f_out[0] = exp(-scale * s) * cos(16.0 * s);
+    return AIM_OK;
 }
 
 /* Korobov-Hilico-Karr H2+ 1s sigma_g nonrelativistic Bethe logarithm beta_nr(R),
@@ -160,14 +157,18 @@ static double aim_eval_sigma_pt(double alpha, double xi, double eta, const doubl
 }
 
 typedef struct aim_h2p_ws {
-    double xi_q[AIM_H2P_NQ];
-    double w_xi[AIM_H2P_NQ];
-    double eta_q[AIM_H2P_NQ];
-    double w_eta[AIM_H2P_NQ];
-    double t_duff[AIM_H2P_NDUFF];
-    double wt_duff[AIM_H2P_NDUFF];
-    double s_duff[AIM_H2P_NDUFF];
-    double ws_duff[AIM_H2P_NDUFF];
+    int32_t n_xi_q;
+    int32_t n_eta_q;
+    int32_t n_duff_s;
+    int32_t n_duff_t;
+    double *xi_q;
+    double *w_xi;
+    double *eta_q;
+    double *w_eta;
+    double *t_duff;
+    double *wt_duff;
+    double *s_duff;
+    double *ws_duff;
     double S[AIM_H2P_NB * AIM_H2P_NB];
     double T[AIM_H2P_NB * AIM_H2P_NB];
     double V[AIM_H2P_NB * AIM_H2P_NB];
@@ -190,6 +191,20 @@ typedef struct aim_h2p_ws {
     int32_t n_keep_pig;
 } aim_h2p_ws;
 
+static void aim_h2p_ws_free(aim_h2p_ws *ws)
+{
+    if (!ws) return;
+    free(ws->xi_q);
+    free(ws->w_xi);
+    free(ws->eta_q);
+    free(ws->w_eta);
+    free(ws->t_duff);
+    free(ws->wt_duff);
+    free(ws->s_duff);
+    free(ws->ws_duff);
+    free(ws);
+}
+
 static int aim_solve_prolate_channel(
     aim_h2p_ws *ws,
     double R,
@@ -203,12 +218,13 @@ static int aim_solve_prolate_channel(
     double *V0_out)
 {
     const int nb = AIM_H2P_NB;
-    const int nq = AIM_H2P_NQ;
+    const int32_t n_xi_q = ws->n_xi_q;
+    const int32_t n_eta_q = ws->n_eta_q;
     memset(ws->S, 0, sizeof(ws->S));
     memset(ws->T, 0, sizeof(ws->T));
     memset(ws->V, 0, sizeof(ws->V));
 
-    const size_t n_pts = (size_t)nq * (size_t)nq;
+    const size_t n_pts = (size_t)n_xi_q * (size_t)n_eta_q;
     const size_t n_basis = n_pts * (size_t)nb;
     double *scratch = (double *)calloc(3u * n_basis + 5u * n_pts, sizeof(double));
     if (!scratch) return AIM_ERR_NOMEM;
@@ -227,7 +243,7 @@ static int aim_solve_prolate_channel(
         return AIM_ERR_NOMEM;
     }
 
-    for (int ix = 0; ix < nq; ++ix) {
+    for (int32_t ix = 0; ix < n_xi_q; ++ix) {
         double xi = ws->xi_q[ix];
         double u = xi - 1.0;
         double eu = exp(-alpha * u);
@@ -248,8 +264,8 @@ static int aim_solve_prolate_channel(
             }
         }
 
-        for (int ie = 0; ie < nq; ++ie) {
-            size_t pt = (size_t)ix * (size_t)nq + (size_t)ie;
+        for (int32_t ie = 0; ie < n_eta_q; ++ie) {
+            size_t pt = (size_t)ix * (size_t)n_eta_q + (size_t)ie;
             double eta = ws->eta_q[ie];
             double rad_eta = (m_abs > 0) ? sqrt((1.0 - eta * eta > 0.0) ? (1.0 - eta * eta) : 0.0) : 1.0;
             double g_eta[AIM_H2P_NETA], dg_eta[AIM_H2P_NETA];
@@ -454,7 +470,6 @@ static int aim_solve_prolate_channel(
  * Gauss-Legendre rule in eta.  Nothing is obtained by subtraction from a total.
  * ------------------------------------------------------------------------- */
 #define AIM_H2P_NPN    (2 * AIM_H2P_NETA)  /* Legendre degrees 0..15 */
-#define AIM_H2P_NGE    24                    /* exact in eta for the polynomial integrands */
 #define AIM_H2P_NINT   5                     /* per basin: N, T, <1/r1>, <1/r2>, <z> */
 #define AIM_H2P_NY     (1 + 2 * AIM_H2P_NINT)
 #define AIM_H2P_RTOL   1e-13
@@ -464,7 +479,8 @@ typedef struct aim_h2p_surf {
     double R, alpha;
     const double *c_g, *c_u;   /* normalized sigma coefficients (c_u may be zero) */
     const double *c_pi;        /* normalized pi_u coefficients, density averaged over phi (may be zero) */
-    double x_ge[AIM_H2P_NGE], w_ge[AIM_H2P_NGE];
+    int32_t n_ge;
+    double *x_ge, *w_ge;
     int frozen;                /* 1: the surface is continued at constant eta in the negligible tail */
 } aim_h2p_surf;
 
@@ -598,7 +614,7 @@ static int aim_h2p_rhs(const aim_h2p_surf *s, double t, const double *y, double 
     for (int side = 0; side < 2; ++side) {
         double lo = side ? es : -1.0, hi = side ? 1.0 : es, half = 0.5 * (hi - lo), mid = 0.5 * (hi + lo);
         double acc[AIM_H2P_NINT] = {0.0};
-        for (int k = 0; k < AIM_H2P_NGE; ++k) {
+        for (int32_t k = 0; k < s->n_ge; ++k) {
             double eta = mid + half * s->x_ge[k], w = half * s->w_ge[k] * AIM_TWO_PI;
             double f_loc[AIM_H2P_NINT];
             aim_h2p_integrand(R, u, xi, eta, A, dA, NULL, B, NULL, f_loc, NULL);
@@ -648,7 +664,7 @@ static int32_t aim_h2p_ode_jac_cb(
     for (int side = 0; side < 2; ++side) {
         double lo = side ? es : -1.0, hi = side ? 1.0 : es, half = 0.5 * (hi - lo), mid = 0.5 * (hi + lo);
         double acc_u[AIM_H2P_NINT] = {0.0};
-        for (int k = 0; k < AIM_H2P_NGE; ++k) {
+        for (int32_t k = 0; k < s->n_ge; ++k) {
             double eta = mid + half * s->x_ge[k], w = half * s->w_ge[k] * AIM_TWO_PI;
             double f_loc[AIM_H2P_NINT], df_du[AIM_H2P_NINT];
             aim_h2p_integrand(R, u, xi, eta, A, dA, ddA, B, dB, f_loc, df_du);
@@ -708,7 +724,14 @@ typedef struct aim_h2p_basins {
 static int32_t aim_h2p_solve_basins(aim_h2p_surf *s, aim_h2p_basins *b)
 {
     double A[AIM_H2P_NPN], dA[AIM_H2P_NPN], v[5];
-    aim_gauss_legendre(AIM_H2P_NGE, s->x_ge, s->w_ge);
+    int32_t ge_deg = 2 * AIM_H2P_NPN + 6;
+    const aim_quad_1d_opts ge_opts = {1e-12, 1e-12, 32, 6, 1, 0, NULL};
+    int32_t rc = aim_quad_build_rule_1d(
+        NULL, -1.0, 1.0, 1, aim_h2p_cheb_probe, &ge_deg, &ge_opts, &s->n_ge, &s->x_ge, &s->w_ge, NULL);
+    if (rc != AIM_OK || s->n_ge <= 0) {
+        free(s->x_ge); free(s->w_ge); s->x_ge = NULL; s->w_ge = NULL; s->n_ge = 0;
+        return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+    }
     /* bond critical point on the axis: d psi / d eta (1, eta0) = 0, a minimum of psi along the axis */
     aim_h2p_radial(s, 0.0, A, dA, NULL, NULL);
     double eta = 0.0;
@@ -724,7 +747,10 @@ static int32_t aim_h2p_solve_basins(aim_h2p_surf *s, aim_h2p_basins *b)
             }
             prev_x = x; prev_g = g;
         }
-        if (best > 1.0) return AIM_ERR_RANGE; /* no bond critical point: beyond linear response */
+        if (best > 1.0) {
+            rc = AIM_ERR_RANGE; /* no bond critical point: beyond linear response */
+            goto done;
+        }
         for (int it = 0; it < 60; ++it) {
             eta = 0.5 * (lo + hi);
             aim_h2p_psi(A, dA, eta, v);
@@ -743,7 +769,7 @@ static int32_t aim_h2p_solve_basins(aim_h2p_surf *s, aim_h2p_basins *b)
 
     /* regular solution of the surface equation at xi = 1 (l'Hopital): its initial slope */
     double den = 2.0 * v[1] - (1.0 - eta * eta) * v[3];
-    if (!(den != 0.0)) return AIM_ERR_CONVERGE;
+    if (!(den != 0.0)) { rc = AIM_ERR_CONVERGE; goto done; }
     double slope = (1.0 - eta * eta) * v[4] / den;
     const double u0 = 1e-13;
     double y[AIM_H2P_NY] = {0.0};
@@ -767,9 +793,9 @@ static int32_t aim_h2p_solve_basins(aim_h2p_surf *s, aim_h2p_basins *b)
             memcpy(y, y_prev, sizeof(y));
             b->err_N = err_prev;
             s->frozen = 1;
-            if (!aim_h2p_rhs(s, t, y, dy)) return AIM_ERR_CONVERGE;
+            if (!aim_h2p_rhs(s, t, y, dy)) { rc = AIM_ERR_CONVERGE; goto done; }
             double tail = (dy[1] + dy[1 + AIM_H2P_NINT]) / (exp(t) * 2.0 * s->alpha);
-            if (!(tail < 1e2 * AIM_H2P_TAIL)) return AIM_ERR_CONVERGE;
+            if (!(tail < 1e2 * AIM_H2P_TAIL)) { rc = AIM_ERR_CONVERGE; goto done; }
             b->err_N += tail;
             b->xi_frozen = 1.0 + exp(t);
             continue;
@@ -777,7 +803,7 @@ static int32_t aim_h2p_solve_basins(aim_h2p_surf *s, aim_h2p_basins *b)
         t = t1;
         if (!s->frozen) {
             double dy[AIM_H2P_NY];
-            if (!aim_h2p_rhs(s, t, y, dy)) return AIM_ERR_CONVERGE;
+            if (!aim_h2p_rhs(s, t, y, dy)) { rc = AIM_ERR_CONVERGE; goto done; }
             /* dy/dt = u dN/dxi; the exponential tail beyond u holds about (dN/dxi) / (2 alpha) */
             if (exp(t) > 4.0 / s->alpha &&
                 (dy[1] + dy[1 + AIM_H2P_NINT]) / (exp(t) * 2.0 * s->alpha) < AIM_H2P_TAIL) {
@@ -790,7 +816,13 @@ static int32_t aim_h2p_solve_basins(aim_h2p_surf *s, aim_h2p_basins *b)
     for (int side = 0; side < 2; ++side) {
         for (int m = 0; m < AIM_H2P_NINT; ++m) b->side[side][m] = y[1 + side * AIM_H2P_NINT + m];
     }
-    return AIM_OK;
+done:
+    free(s->x_ge);
+    free(s->w_ge);
+    s->x_ge = NULL;
+    s->w_ge = NULL;
+    s->n_ge = 0;
+    return rc;
 }
 
 int32_t aim_h2p_lchem_max_diag(
@@ -814,17 +846,37 @@ int32_t aim_h2p_lchem_max_diag(
                           ? (1.0 / c_val) : 0.0;
 
     const double alpha = 0.5 * R * (1.0 + 0.92 * exp(-0.58 * R));
-    int32_t rc = aim_gauss_laguerre_scaled(AIM_H2P_NQ, 2.0 * ((alpha > 0.45) ? alpha : 0.45), ws->xi_q, ws->w_xi);
-    if (rc != AIM_OK) { free(ws); return rc; }
-    aim_gauss_legendre(AIM_H2P_NQ, ws->eta_q, ws->w_eta);
-
-    double x_d[AIM_H2P_NDUFF], w_d[AIM_H2P_NDUFF];
-    aim_gauss_legendre(AIM_H2P_NDUFF, x_d, w_d);
-    for (int i = 0; i < AIM_H2P_NDUFF; ++i) {
-        ws->t_duff[i]  = 0.5 * (x_d[i] + 1.0);
-        ws->wt_duff[i] = 0.5 * w_d[i];
-        ws->s_duff[i]  = 1.0 * (x_d[i] + 1.0);
-        ws->ws_duff[i] = 1.0 * w_d[i];
+    double xi_scale = 2.0 * ((alpha > 0.45) ? alpha : 0.45);
+    const aim_quad_1d_opts xi_opts = {1e-12, 1e-12, 64, 8, 1, 0, NULL};
+    int32_t rc = aim_quad_build_rule_inf(
+        NULL, 1.0, xi_scale, 1, aim_h2p_xi_probe, &xi_scale, &xi_opts,
+        &ws->n_xi_q, &ws->xi_q, &ws->w_xi, NULL);
+    if (rc != AIM_OK || ws->n_xi_q <= 0) {
+        aim_h2p_ws_free(ws);
+        return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+    }
+    int32_t eta_deg = 2 * AIM_H2P_NETA + 8;
+    const aim_quad_1d_opts eta_opts = {1e-12, 1e-12, 32, 6, 1, 0, NULL};
+    rc = aim_quad_build_rule_1d(
+        NULL, -1.0, 1.0, 1, aim_h2p_cheb_probe, &eta_deg, &eta_opts,
+        &ws->n_eta_q, &ws->eta_q, &ws->w_eta, NULL);
+    if (rc != AIM_OK || ws->n_eta_q <= 0) {
+        aim_h2p_ws_free(ws);
+        return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+    }
+    const aim_quad_1d_opts duff_opts = {1e-12, 1e-12, 32, 6, 1, 0, NULL};
+    rc = aim_quad_build_rule_1d(
+        NULL, 0.0, 1.0, 1, aim_h2p_duff_t_probe, NULL, &duff_opts,
+        &ws->n_duff_t, &ws->t_duff, &ws->wt_duff, NULL);
+    if (rc == AIM_OK && ws->n_duff_t > 0) {
+        double s_scale = xi_scale;
+        rc = aim_quad_build_rule_1d(
+            NULL, 0.0, 2.0, 1, aim_h2p_duff_s_probe, &s_scale, &duff_opts,
+            &ws->n_duff_s, &ws->s_duff, &ws->ws_duff, NULL);
+    }
+    if (rc != AIM_OK || ws->n_duff_t <= 0 || ws->n_duff_s <= 0) {
+        aim_h2p_ws_free(ws);
+        return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
     }
 
     double T0_bo = 0.0, Vne0_bo = 0.0;
@@ -832,7 +884,7 @@ int32_t aim_h2p_lchem_max_diag(
         (rc = aim_solve_prolate_channel(ws, R, alpha, 0, 1, ws->Cu, ws->Eu_el, &ws->n_keep_u, NULL, NULL)) != AIM_OK ||
         (rc = aim_solve_prolate_channel(ws, R, alpha, 1, 0, ws->Cpi_u, ws->Epi_u_el, &ws->n_keep_piu, NULL, NULL)) != AIM_OK ||
         (rc = aim_solve_prolate_channel(ws, R, alpha, 1, 1, ws->Cpi_g, ws->Epi_g_el, &ws->n_keep_pig, NULL, NULL)) != AIM_OK) {
-        free(ws);
+        aim_h2p_ws_free(ws);
         return rc;
     }
 
@@ -851,7 +903,7 @@ int32_t aim_h2p_lchem_max_diag(
 
     double r_perp2_mean = 0.0, z2_mean = 0.0, z2_uu = 0.0, ang_aniso = 0.0;
 
-    for (int ix = 0; ix < AIM_H2P_NQ; ++ix) {
+    for (int32_t ix = 0; ix < ws->n_xi_q; ++ix) {
         double xi = ws->xi_q[ix];
         double u = xi - 1.0;
         double eu = exp(-alpha * u);
@@ -860,7 +912,7 @@ int32_t aim_h2p_lchem_max_diag(
         double f_s[AIM_H2P_NXI];
         for (int p = 0; p < AIM_H2P_NXI; ++p) f_s[p] = eu * aim_laguerre_gen(p, 0.0, y);
 
-        for (int ie = 0; ie < AIM_H2P_NQ; ++ie) {
+        for (int32_t ie = 0; ie < ws->n_eta_q; ++ie) {
             double eta = ws->eta_q[ie];
             double rad_eta = sqrt((1.0 - eta * eta > 0.0) ? (1.0 - eta * eta) : 0.0);
             double w2d = AIM_TWO_PI * ws->w_xi[ix] * ws->w_eta[ie];
@@ -1007,7 +1059,7 @@ int32_t aim_h2p_lchem_max_diag(
             have_surface = 0;
             rc = AIM_OK;
         } else if (rc != AIM_OK) {
-            free(ws);
+            aim_h2p_ws_free(ws);
             return rc;
         }
         if (have_surface && F_x == 0.0) {
@@ -1047,9 +1099,9 @@ int32_t aim_h2p_lchem_max_diag(
 
     /* Two-triangle Duffy <1/r^2> for Breit-Pauli <p^4> and cusp-subtracted EFG q_zz(R_2) */
     double I_r2_2 = 0.0, I_r2_1 = 0.0, J_efg = 0.0;
-    for (int is = 0; is < AIM_H2P_NDUFF; ++is) {
+    for (int32_t is = 0; is < ws->n_duff_s; ++is) {
         double s = ws->s_duff[is], ws_s = ws->ws_duff[is];
-        for (int it = 0; it < AIM_H2P_NDUFF; ++it) {
+        for (int32_t it = 0; it < ws->n_duff_t; ++it) {
             double t = ws->t_duff[it], wt_t = ws->wt_duff[it];
             double w_st = ws_s * wt_t;
 
@@ -1080,9 +1132,9 @@ int32_t aim_h2p_lchem_max_diag(
     }
 
     double inv_r1r2 = 0.0;
-    for (int ix = 0; ix < AIM_H2P_NQ; ++ix) {
+    for (int32_t ix = 0; ix < ws->n_xi_q; ++ix) {
         double u_tl = 2.0 + (ws->xi_q[ix] - 1.0);
-        for (int ie = 0; ie < AIM_H2P_NQ; ++ie) {
+        for (int32_t ie = 0; ie < ws->n_eta_q; ++ie) {
             double v_tl = 1.0 - ws->eta_q[ie];
             double w_tl = ws->w_xi[ix] * ws->w_eta[ie];
             double p2_tl = aim_eval_sigma_pt(alpha, 1.0 + u_tl, 1.0 - v_tl, c0g_n, cu_n);
@@ -1286,7 +1338,7 @@ int32_t aim_h2p_lchem_max_diag(
     out_res->n_photon        = n_photon;
     out_res->g_super_norm    = g_super_norm;
 
-    free(ws);
+    aim_h2p_ws_free(ws);
     return AIM_OK;
 }
 

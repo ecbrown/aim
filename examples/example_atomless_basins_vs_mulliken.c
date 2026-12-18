@@ -79,7 +79,7 @@ int main(void)
         aim_atom_result bas[8];
         aim_density_basins_report brep;
         memset(&brep, 0, sizeof(brep));
-        int32_t rc = aim_integrate_density_basins(ctx, w, NULL, 10, 14, 1e-4, 0, 8, bas, NULL, &brep);
+        int32_t rc = aim_integrate_density_basins(ctx, w, NULL, 1e-4, 0, 8, bas, NULL, &brep);
         if (!expect(rc == AIM_OK || rc == AIM_ERR_CONVERGE, "density basins")) return 1;
 
         printf("Part 1 (Ghost counterpoise center Z=0 at H2 midpoint):\n");
@@ -125,7 +125,7 @@ int main(void)
         aim_atom_result bas[8];
         aim_density_basins_report brep;
         memset(&brep, 0, sizeof(brep));
-        int32_t rc = aim_integrate_density_basins(ctx, w, NULL, 10, 14, 1e-4, 0, 8, bas, NULL, &brep);
+        int32_t rc = aim_integrate_density_basins(ctx, w, NULL, 1e-4, 0, 8, bas, NULL, &brep);
         if (!expect((rc == AIM_OK || rc == AIM_ERR_CONVERGE) && brep.n_basins == 3 && brep.n_non_nuclear >= 1,
                     "electride atomless basin integrated with Z=0, N~2.0")) {
             return 1;

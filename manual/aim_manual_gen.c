@@ -2386,13 +2386,13 @@ int main(int argc, char **argv)
     aim_state_interaction_atom h2o_si_at[3];
     aim_state_interaction_report h2o_si_rep;
     memset(&h2o_si_rep, 0, sizeof(h2o_si_rep));
-    check_status("aim_eval_state_interaction", aim_eval_state_interaction(ctx, w_h2o, w_h2o, NULL, 0.0, 12, 32, h2o_si_at, &h2o_si_rep));
+    check_status("aim_eval_state_interaction", aim_eval_state_interaction(ctx, w_h2o, w_h2o, NULL, 0.0, h2o_si_at, &h2o_si_rep));
 
     aim_magnetic_atom_result h2o_mag_at[3];
     aim_magnetic_response_report h2o_mag_rep;
     memset(h2o_mag_at, 0, sizeof(h2o_mag_at));
     memset(&h2o_mag_rep, 0, sizeof(h2o_mag_rep));
-    check_status("aim_eval_magnetic_response", aim_eval_magnetic_response(ctx, w_h2o, 12, 32, h2o_mag_at, NULL, &h2o_mag_rep));
+    check_status("aim_eval_magnetic_response", aim_eval_magnetic_response(ctx, w_h2o, h2o_mag_at, NULL, &h2o_mag_rep));
 
     /* Live Model 3: H2+ vs HD+ Gamma_MC isotope symmetry breaking */
     aim_wfn *h2p = make_symmetric_h2p_model();

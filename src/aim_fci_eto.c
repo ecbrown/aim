@@ -30,34 +30,51 @@
 #define AIM_ETO_MAX_XI            64
 #define AIM_ETO_MAX_ETA           64
 #define AIM_ETO_MAX_M             16
-#define AIM_ETO_RADIAL_POINTS     56
-#define AIM_ETO_RADIAL_POINTS_MIN 12
-#define AIM_ETO_RADIAL_POINTS_MAX 512
 #define AIM_ETO_LOCAL_BASIS_CAP   128
 
-static void aim_eto_gauss_legendre_01(int n, double a, double b, double *x_out, double *w_out)
+typedef struct aim_eto_u_probe_ctx {
+    double  zeta;
+    int32_t n_xi;
+} aim_eto_u_probe_ctx;
+
+static int32_t aim_eto_u_probe(double u, double *f_out, void *user)
 {
-    const double half = 0.5 * (b - a);
-    const double mid = a + half;
-    for (int i = 0; i < (n + 1) / 2; ++i) {
-        double x = cos(AIM_ETO_PI * (i + 0.75) / (n + 0.5));
-        double dp = 0.0;
-        for (int iter = 0; iter < 16; ++iter) {
-            double prev = 1.0, pn = x;
-            for (int k = 2; k <= n; ++k) {
-                double next = ((2.0*k - 1.0)*x*pn - (k - 1.0)*prev) / k;
-                prev = pn;
-                pn = next;
-            }
-            dp = n * (prev - x * pn) / (1.0 - x*x);
-            double step = pn / dp;
-            x -= step;
-            if (fabs(step) <= 2.0 * DBL_EPSILON) break;
-        }
-        x_out[i] = mid - half*x;
-        x_out[n-1-i] = mid + half*x;
-        w_out[i] = w_out[n-1-i] = 2.0 * half / ((1.0 - x*x)*dp*dp);
-    }
+    const aim_eto_u_probe_ctx *c = (const aim_eto_u_probe_ctx *)user;
+    double cu = cosh(u);
+    f_out[0] = (1.0 + cu) * exp(-c->zeta * (cu - 1.0)) * cos((double)(2 * c->n_xi + 4) * u);
+    return AIM_OK;
+}
+
+static int32_t aim_eto_th_probe(double theta, double *f_out, void *user)
+{
+    int32_t deg = *(const int32_t *)user;
+    f_out[0] = cos((double)deg * theta) + sin((double)deg * theta);
+    return AIM_OK;
+}
+
+static int32_t aim_eto_t_probe(double t, double *f_out, void *user)
+{
+    int32_t deg = *(const int32_t *)user;
+    f_out[0] = exp(-0.5 * t * t) * cos((double)deg * t);
+    return AIM_OK;
+}
+
+static int32_t aim_eto_cheb_m11_probe(double x, double *f_out, void *user)
+{
+    int32_t deg = *(const int32_t *)user;
+    double cx = (x < -1.0) ? -1.0 : ((x > 1.0) ? 1.0 : x);
+    f_out[0] = cos((double)deg * acos(cx));
+    return AIM_OK;
+}
+
+static int32_t aim_eto_cheb_01_probe(double u, double *f_out, void *user)
+{
+    int32_t deg = *(const int32_t *)user;
+    double cx = 2.0 * u - 1.0;
+    if (cx < -1.0) cx = -1.0;
+    if (cx > 1.0) cx = 1.0;
+    f_out[0] = cos((double)deg * acos(cx));
+    return AIM_OK;
 }
 
 static double aim_eto_laguerre(int n, double alpha, double x)
@@ -940,11 +957,9 @@ static int32_t aim_eto_setup_ctx(const aim_ctx *ctx, const aim_eto_dm_config *cf
         isnan(cfg->c_au) || cfg->c_au == -INFINITY || !isfinite(cfg->zeta_scale)) return AIM_ERR_ARG;
     int32_t cfg_n_xi = cfg->n_xi;
     int32_t cfg_n_eta = cfg->n_eta;
-    int32_t cfg_nu_q = AIM_ETO_RADIAL_POINTS;
     double cfg_zeta = cfg->zeta_scale;
     if (aim_eto_ctx_i32(ctx, "eto.n_xi", &cfg_n_xi) != AIM_OK) return AIM_ERR_RANGE;
     if (aim_eto_ctx_i32(ctx, "eto.n_eta", &cfg_n_eta) != AIM_OK) return AIM_ERR_RANGE;
-    if (aim_eto_ctx_i32(ctx, "eto.radial_points", &cfg_nu_q) != AIM_OK) return AIM_ERR_RANGE;
     if (ctx && aim_ctx_param_is_set(ctx, aim_param_find("eto.zeta_scale"))) {
         double zv = 0.0;
         if (aim_ctx_get_param_f64(ctx, "eto.zeta_scale", &zv) != AIM_OK) return AIM_ERR_RANGE;
@@ -952,8 +967,7 @@ static int32_t aim_eto_setup_ctx(const aim_ctx *ctx, const aim_eto_dm_config *cf
     }
     if (cfg->m_max < 0 || cfg->m_max > AIM_ETO_MAX_M ||
         cfg_n_xi < 0 || cfg_n_xi > AIM_ETO_MAX_XI ||
-        cfg_n_eta < 0 || cfg_n_eta > AIM_ETO_MAX_ETA ||
-        cfg_nu_q < AIM_ETO_RADIAL_POINTS_MIN || cfg_nu_q > AIM_ETO_RADIAL_POINTS_MAX)
+        cfg_n_eta < 0 || cfg_n_eta > AIM_ETO_MAX_ETA)
         return AIM_ERR_RANGE;
     for (int k = 0; k < 3; ++k) {
         if (!isfinite(cfg->e_field_au[k]) || !isfinite(cfg->b_field_au[k]) ||
@@ -1015,23 +1029,16 @@ static int32_t aim_eto_setup_ctx(const aim_ctx *ctx, const aim_eto_dm_config *cf
     sc->nb_spatial = (2 * sc->m_max + 1) * sc->n_xi * sc->n_eta;
     sc->n_spinor = 2 * sc->nb_spatial;
 
-    sc->nu_q = cfg_nu_q;
-    sc->nt_q = 32;
     /* With |m| <= m_max, sigma.pi has Fourier orders +-(m_max + 1), so products
      * require >= 4*m_max + 1 azimuths (8*m_max + 4 when transverse E enters Dirac). */
     int transverse_scalar = cfg->e_field_au[0] != 0.0 || cfg->e_field_au[1] != 0.0;
     sc->nphi_q = sc->m_max == 0 ? 2 : (!sc->is_nr && transverse_scalar ? (8 * sc->m_max + 4) : (4 * sc->m_max + 1));
     sc->c_re = (double *)calloc((size_t)sc->n_spinor, sizeof(double));
     sc->c_im = (double *)calloc((size_t)sc->n_spinor, sizeof(double));
-    sc->u_q = (double *)calloc((size_t)sc->nu_q, sizeof(double));
-    sc->w_u = (double *)calloc((size_t)sc->nu_q, sizeof(double));
-    sc->th_q = (double *)calloc((size_t)sc->nt_q, sizeof(double));
-    sc->w_th = (double *)calloc((size_t)sc->nt_q, sizeof(double));
     sc->phi_q = (double *)calloc((size_t)sc->nphi_q, sizeof(double));
     sc->w_phi = (double *)calloc((size_t)sc->nphi_q, sizeof(double));
-    if (!sc->c_re || !sc->c_im || !sc->u_q || !sc->w_u || !sc->th_q || !sc->w_th || !sc->phi_q || !sc->w_phi) {
-        free(sc->c_re); free(sc->c_im); free(sc->u_q); free(sc->w_u);
-        free(sc->th_q); free(sc->w_th); free(sc->phi_q); free(sc->w_phi);
+    if (!sc->c_re || !sc->c_im || !sc->phi_q || !sc->w_phi) {
+        free(sc->c_re); free(sc->c_im); free(sc->phi_q); free(sc->w_phi);
         memset(sc, 0, sizeof(*sc));
         return AIM_ERR_NOMEM;
     }
@@ -1040,30 +1047,36 @@ static int32_t aim_eto_setup_ctx(const aim_ctx *ctx, const aim_eto_dm_config *cf
      * polynomials up to degree n_xi-1. Panels near zero resolve the foci
      * and t=70 includes the outer lobes of the highest supported Laguerres. */
     static const double t_edge[] = {0.0, 0.0001, 0.04, 0.5, 2.0, 6.0, 18.0, 40.0, 70.0};
-    static const int order_default[] = {6, 6, 6, 8, 8, 8, 8, 6};
-    static const int panel_prio[] = {3, 4, 5, 6, 2, 1, 7, 0};
-    int order[8];
-    if (sc->nu_q == AIM_ETO_RADIAL_POINTS) {
-        memcpy(order, order_default, sizeof(order));
-    } else {
-        int base = sc->nu_q / 8;
-        int rem = sc->nu_q % 8;
-        for (int p = 0; p < 8; ++p) order[p] = base;
-        for (int r = 0; r < rem; ++r) order[panel_prio[r]] += 1;
+    double u_splits[7];
+    for (int s = 0; s < 7; ++s) {
+        u_splits[s] = 2.0 * asinh(sqrt(0.5 * t_edge[s + 1] / sc->zeta));
     }
-    int off = 0;
-    for (size_t panel = 0; panel < sizeof(order)/sizeof(order[0]); ++panel) {
-        double lo = 2.0 * asinh(sqrt(0.5*t_edge[panel]/sc->zeta));
-        double hi = 2.0 * asinh(sqrt(0.5*t_edge[panel+1]/sc->zeta));
-        aim_eto_gauss_legendre_01(order[panel], lo, hi, sc->u_q + off, sc->w_u + off);
-        off += order[panel];
+    const double u_max = 2.0 * asinh(sqrt(0.5 * t_edge[8] / sc->zeta));
+    aim_eto_u_probe_ctx u_pc = {sc->zeta, sc->n_xi};
+    const aim_quad_1d_opts u_opts = {1e-12, 1e-12, 128, 10, 1, 7, u_splits};
+    int32_t qrc = aim_quad_build_rule_1d(
+        ctx, 0.0, u_max, 1, aim_eto_u_probe, &u_pc, &u_opts,
+        &sc->nu_q, &sc->u_q, &sc->w_u, NULL);
+    if (qrc != AIM_OK || sc->nu_q <= 0) {
+        free(sc->c_re); free(sc->c_im); free(sc->u_q); free(sc->w_u);
+        free(sc->phi_q); free(sc->w_phi);
+        memset(sc, 0, sizeof(*sc));
+        return (qrc == AIM_OK) ? AIM_ERR_CONVERGE : qrc;
     }
 
-    /* Piecewise Gauss-Legendre in theta in [0, pi] resolving polar focus cones */
-    aim_eto_gauss_legendre_01(8, 0.0, 0.25, sc->th_q, sc->w_th);
-    aim_eto_gauss_legendre_01(8, 0.25, 0.5*AIM_ETO_PI, sc->th_q + 8, sc->w_th + 8);
-    aim_eto_gauss_legendre_01(8, 0.5*AIM_ETO_PI, AIM_ETO_PI - 0.25, sc->th_q + 16, sc->w_th + 16);
-    aim_eto_gauss_legendre_01(8, AIM_ETO_PI - 0.25, AIM_ETO_PI, sc->th_q + 24, sc->w_th + 24);
+    /* Adaptive quadrature in theta in [0, pi] resolving polar focus cones */
+    const double th_splits[3] = {0.25, 0.5 * AIM_ETO_PI, AIM_ETO_PI - 0.25};
+    int32_t th_deg = 2 * sc->n_eta + 6;
+    const aim_quad_1d_opts th_opts = {1e-12, 1e-12, 64, 8, 0, 3, th_splits};
+    qrc = aim_quad_build_rule_1d(
+        ctx, 0.0, AIM_ETO_PI, 1, aim_eto_th_probe, &th_deg, &th_opts,
+        &sc->nt_q, &sc->th_q, &sc->w_th, NULL);
+    if (qrc != AIM_OK || sc->nt_q <= 0) {
+        free(sc->c_re); free(sc->c_im); free(sc->u_q); free(sc->w_u);
+        free(sc->th_q); free(sc->w_th); free(sc->phi_q); free(sc->w_phi);
+        memset(sc, 0, sizeof(*sc));
+        return (qrc == AIM_OK) ? AIM_ERR_CONVERGE : qrc;
+    }
 
     for (int32_t ip = 0; ip < sc->nphi_q; ++ip) {
         sc->phi_q[ip] = (2.0 * AIM_ETO_PI * (double)ip) / (double)sc->nphi_q;
@@ -2053,19 +2066,27 @@ static void aim_eto_pair_moments(double xi, double a, double zeta, int nxi, int 
 
 /* Integrate separately over xi_1 < xi_2 and its transpose. The kernel's
  * derivative jumps across the diagonal of a rectangular quadrature grid. */
-static void aim_eto_assemble_eri(double a, double zeta, int nxi, int neta, int nk, const double *X,
-                                 const double *xi, const double *wx, int nx, const double *eta,
-                                 const double *we, int ne, double *eri)
+static int32_t aim_eto_assemble_eri(double a, double zeta, int nxi, int neta, int nk, const double *X,
+                                    const double *xi, const double *wx, int nx, const double *eta,
+                                    const double *we, int ne, double *eri)
 {
     int np = nk * nk;
-    double gauss[10], weight[10];
-    aim_eto_gauss_legendre_01(10, 0, 1, gauss, weight);
+    int32_t seg_deg = 2 * neta + 6;
+    const aim_quad_1d_opts seg_opts = {1e-12, 1e-12, 16, 6, 0, 0, NULL};
+    int32_t n_seg = 0;
+    double *gauss = NULL, *weight = NULL;
+    int32_t rc = aim_quad_build_rule_1d(
+        NULL, 0.0, 1.0, 1, aim_eto_cheb_01_probe, &seg_deg, &seg_opts, &n_seg, &gauss, &weight, NULL);
+    if (rc != AIM_OK || n_seg <= 0) {
+        free(gauss); free(weight);
+        return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+    }
     for (int ell = 0; ell <= 2 * neta; ++ell) {
         double integral[AIM_ETO_CI_MAX_PRODUCTS] = {0}, moments[AIM_ETO_CI_MAX_PRODUCTS];
         double previous = 1.0;
         for (int i = 0; i < nx; ++i) {
             double dx = xi[i] - previous;
-            for (int g = 0; g < 10; ++g) {
+            for (int32_t g = 0; g < n_seg; ++g) {
                 double t = previous + dx * gauss[g];
                 aim_eto_pair_moments(t, a, zeta, nxi, neta, nk, X, ell, eta, we, ne, moments);
                 double w = dx * weight[g] * aim_eto_legendre_p(ell, t);
@@ -2087,6 +2108,9 @@ static void aim_eto_assemble_eri(double a, double zeta, int nxi, int neta, int n
                 }
         }
     }
+    free(gauss);
+    free(weight);
+    return AIM_OK;
 }
 
 /* For the normalized symmetric spatial wavefunction C(p,q) the one-particle
@@ -2147,25 +2171,43 @@ int32_t aim_run_eto_2e_fci(aim_ctx *ctx, double R_bohr, double Z_A, double Z_B, 
     double zeta = 1.45 * a * (0.5 * (Z_A + Z_B));
     if (!isfinite(zeta) || zeta <= 0.0)
         return AIM_ERR_RANGE;
-    enum { nx = 40, ne = 12 };
-    double xi_q[nx], w_xi[nx], eta_q[ne], w_eta[ne];
+    int32_t nx = 0, ne = 0;
+    double *xi_q = NULL, *w_xi = NULL, *eta_q = NULL, *w_eta = NULL;
     /* t=sqrt(2*zeta*(xi-1)) resolves the logarithmic endpoint of Q_l.
      * Exponential tails beyond t^2 = 100 are negligible through n_xi=6. */
-    aim_eto_gauss_legendre_01(nx, 0.0, 10.0, xi_q, w_xi);
-    for (int i = 0; i < nx; ++i) {
+    int32_t t_deg = 2 * nxi + 4;
+    const aim_quad_1d_opts t_opts = {1e-12, 1e-12, 64, 8, 1, 0, NULL};
+    int32_t rc = aim_quad_build_rule_1d(
+        ctx, 0.0, 10.0, 1, aim_eto_t_probe, &t_deg, &t_opts, &nx, &xi_q, &w_xi, NULL);
+    if (rc != AIM_OK || nx <= 0) {
+        free(xi_q); free(w_xi);
+        return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+    }
+    for (int32_t i = 0; i < nx; ++i) {
         double t = xi_q[i];
         w_xi[i] *= t / zeta;
         xi_q[i] = 1.0 + 0.5 * t * t / zeta;
-        if (!isfinite(xi_q[i]) || xi_q[i] <= 1.0)
+        if (!isfinite(xi_q[i]) || xi_q[i] <= 1.0) {
+            free(xi_q); free(w_xi);
             return AIM_ERR_RANGE;
+        }
     }
-    aim_eto_gauss_legendre_01(ne, -1.0, 1.0, eta_q, w_eta);
+    int32_t eta_deg = 2 * neta + 6;
+    const aim_quad_1d_opts eta_opts = {1e-12, 1e-12, 32, 6, 0, 0, NULL};
+    rc = aim_quad_build_rule_1d(
+        ctx, -1.0, 1.0, 1, aim_eto_cheb_m11_probe, &eta_deg, &eta_opts, &ne, &eta_q, &w_eta, NULL);
+    if (rc != AIM_OK || ne <= 0) {
+        free(xi_q); free(w_xi); free(eta_q); free(w_eta);
+        return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+    }
     size_t npts = (size_t)nx * (size_t)ne;
     size_t nb_size = (size_t)nb;
     if (npts > (size_t)INT32_MAX || nb_size == 0 || npts > SIZE_MAX / nb_size ||
         npts * nb_size > SIZE_MAX / sizeof(double) ||
-        nb_size > SIZE_MAX / nb_size || nb_size * nb_size > SIZE_MAX / sizeof(double))
+        nb_size > SIZE_MAX / nb_size || nb_size * nb_size > SIZE_MAX / sizeof(double)) {
+        free(xi_q); free(w_xi); free(eta_q); free(w_eta);
         return AIM_ERR_RANGE;
+    }
     size_t n_sample_basis = npts * nb_size, n_basis_sq = nb_size * nb_size;
     double *b_val = (double *)calloc(n_sample_basis, sizeof(double));
     double *b_dxi = (double *)calloc(n_sample_basis, sizeof(double));
@@ -2184,6 +2226,7 @@ int32_t aim_run_eto_2e_fci(aim_ctx *ctx, double R_bohr, double Z_A, double Z_B, 
         free(H1);
         free(ev);
         free(V);
+        free(xi_q); free(w_xi); free(eta_q); free(w_eta);
         return AIM_ERR_NOMEM;
     }
 
@@ -2221,7 +2264,7 @@ int32_t aim_run_eto_2e_fci(aim_ctx *ctx, double R_bohr, double Z_A, double Z_B, 
      * functions are columns, and the weights include the prolate Jacobian.
      * This preserves the original kinetic, nuclear, field, and overlap terms
      * while exposing the dense contractions to tuned BLAS providers. */
-    int32_t rc = AIM_OK;
+    rc = AIM_OK;
     for (int ix = 0; ix < nx; ++ix) {
         double xi = xi_q[ix], wx = w_xi[ix];
         for (int ie = 0; ie < ne; ++ie) {
@@ -2283,6 +2326,7 @@ int32_t aim_run_eto_2e_fci(aim_ctx *ctx, double R_bohr, double Z_A, double Z_B, 
     if (rc != AIM_OK) {
         free(b_val); free(b_dxi); free(b_det); free(b_weighted);
         free(S); free(H1); free(ev); free(V);
+        free(xi_q); free(w_xi); free(eta_q); free(w_eta);
         return rc;
     }
     /* BLAS may accumulate the two triangles in a different order. Average
@@ -2308,6 +2352,7 @@ int32_t aim_run_eto_2e_fci(aim_ctx *ctx, double R_bohr, double Z_A, double Z_B, 
             free(H1);
             free(ev);
             free(V);
+            free(xi_q); free(w_xi); free(eta_q); free(w_eta);
             return AIM_ERR_RANGE;
         }
     }
@@ -2320,6 +2365,7 @@ int32_t aim_run_eto_2e_fci(aim_ctx *ctx, double R_bohr, double Z_A, double Z_B, 
         free(H1);
         free(ev);
         free(V);
+        free(xi_q); free(w_xi); free(eta_q); free(w_eta);
         return rc;
     }
     double smax = ev[nb - 1];
@@ -2335,6 +2381,7 @@ int32_t aim_run_eto_2e_fci(aim_ctx *ctx, double R_bohr, double Z_A, double Z_B, 
         free(H1);
         free(ev);
         free(V);
+        free(xi_q); free(w_xi); free(eta_q); free(w_eta);
         return AIM_ERR_CONVERGE;
     }
     double *X = (double *)calloc((size_t)nb * (size_t)nk, sizeof(double));
@@ -2349,6 +2396,7 @@ int32_t aim_run_eto_2e_fci(aim_ctx *ctx, double R_bohr, double Z_A, double Z_B, 
         free(V);
         free(X);
         free(h_mo);
+        free(xi_q); free(w_xi); free(eta_q); free(w_eta);
         return AIM_ERR_NOMEM;
     }
     for (int k = 0, c = 0; k < nb; ++k) {
@@ -2363,6 +2411,7 @@ int32_t aim_run_eto_2e_fci(aim_ctx *ctx, double R_bohr, double Z_A, double Z_B, 
     if (rc == AIM_OK) rc = aim_dgemm(1, 0, nk, nk, nb, 1.0, X, S, 0.0, h_mo);
     if (rc != AIM_OK) {
         free(b_val); free(b_dxi); free(b_det); free(S); free(H1); free(ev); free(V); free(X); free(h_mo);
+        free(xi_q); free(w_xi); free(eta_q); free(w_eta);
         return rc;
     }
     /* H1 is symmetric; retain one triangle exactly as the prior contraction did. */
@@ -2381,9 +2430,15 @@ int32_t aim_run_eto_2e_fci(aim_ctx *ctx, double R_bohr, double Z_A, double Z_B, 
         free(V);
         free(X);
         free(h_mo);
+        free(xi_q); free(w_xi); free(eta_q); free(w_eta);
         return AIM_ERR_NOMEM;
     }
-    aim_eto_assemble_eri(a, zeta, nxi, neta, nk, X, xi_q, w_xi, nx, eta_q, w_eta, ne, eri);
+    rc = aim_eto_assemble_eri(a, zeta, nxi, neta, nk, X, xi_q, w_xi, nx, eta_q, w_eta, ne, eri);
+    free(xi_q); free(w_xi); free(eta_q); free(w_eta);
+    if (rc != AIM_OK) {
+        free(b_val); free(b_dxi); free(b_det); free(S); free(H1); free(ev); free(V); free(X); free(h_mo); free(eri);
+        return rc;
+    }
     /* Symmetrize chemists' (pq|rs) */
     for (int p = 0; p < nk; ++p) {
         for (int q = p; q < nk; ++q) {
@@ -3218,11 +3273,22 @@ static int32_t aim_joint_populations(int n, const aim_eto_state_ctx *s, const ai
     }
     *left = 0;
     *right = 0;
-    /* Split the angular quadrature exactly at the separatrix. A single
-     * unsplit Gaussian rule cannot resolve a small isotope displacement. */
-    enum { N_ETA = 24 };
-    double eta_q[N_ETA], w_q[N_ETA];
-    aim_eto_gauss_legendre_01(N_ETA, 0, 1, eta_q, w_q);
+    /* Split the angular quadrature exactly at the separatrix. */
+    int32_t max_eta = 0;
+    for (int i = 0; i < n; ++i) {
+        if (s[i].n_eta > max_eta) max_eta = s[i].n_eta;
+    }
+    int32_t eta_deg = 2 * max_eta + 8;
+    const aim_quad_1d_opts eta_opts = {1e-12, 1e-12, 32, 6, 1, 0, NULL};
+    int32_t n_eta_q = 0;
+    double *eta_q = NULL, *w_q = NULL;
+    rc = aim_quad_build_rule_1d(
+        NULL, 0.0, 1.0, 1, aim_eto_cheb_01_probe, &eta_deg, &eta_opts,
+        &n_eta_q, &eta_q, &w_q, NULL);
+    if (rc != AIM_OK || n_eta_q <= 0) {
+        free(eta_q); free(w_q); free(surf.z);
+        return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+    }
     for (int i = 0; i < n; ++i)
         for (int iu = 0; iu < s[i].nu_q; ++iu) {
             double cx = cosh(s[i].u_q[iu]), sx = sinh(s[i].u_q[iu]);
@@ -3237,7 +3303,7 @@ static int32_t aim_joint_populations(int n, const aim_eto_state_ctx *s, const ai
                 }
             double edge[3] = {-1, (lo + hi) / 2, 1};
             for (int side = 0; side < 2; ++side)
-                for (int j = 0; j < N_ETA; ++j) {
+                for (int32_t j = 0; j < n_eta_q; ++j) {
                     double width = edge[side + 1] - edge[side], eta = edge[side] + width * eta_q[j];
                     double x = s[i].a * sx * sqrt(1 - eta * eta), z = s[i].a * cx * eta;
                     double w = 2 * AIM_ETO_PI * pow(s[i].a, 3) * (cx * cx - eta * eta) * sx * s[i].w_u[iu] *
@@ -3252,6 +3318,8 @@ static int32_t aim_joint_populations(int n, const aim_eto_state_ctx *s, const ai
                         *right += dn;
                 }
         }
+    free(eta_q);
+    free(w_q);
     free(surf.z);
     return fabs(*left + *right - 1) < 1e-6 ? AIM_OK : AIM_ERR_CONVERGE;
 }
@@ -3377,16 +3445,26 @@ static int32_t aim_joint_topology(int n, const aim_eto_state_ctx *s, const aim_e
         if (s0.is_nr && !s0.cfg.finite_nucleus) {
             /* Derivative of the spherical average on the conditional slice.
              * A single axial ray includes the regular anisotropic gradient. */
-            double rho[3] = {0}, node[12], weight[12];
-            aim_eto_gauss_legendre_01(12, -1, 1, node, weight);
+            double rho[3] = {0};
+            int32_t sph_deg = 20, n_sph = 0;
+            double *node = NULL, *weight = NULL;
+            const aim_quad_1d_opts sph_opts = {1e-12, 1e-12, 32, 6, 0, 0, NULL};
+            rc = aim_quad_build_rule_1d(
+                NULL, -1.0, 1.0, 1, aim_eto_cheb_m11_probe, &sph_deg, &sph_opts,
+                &n_sph, &node, &weight, NULL);
+            if (rc != AIM_OK || n_sph <= 0) {
+                free(node); free(weight); free(k0); aim_eto_free_ctx(&s0);
+                return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+            }
             double step = fmin(1e-3, 1e-3 * s0.a);
             for (int j = 0; j < 3; ++j)
-                for (int p = 0; p < 12; ++p) {
+                for (int32_t p = 0; p < n_sph; ++p) {
                     double r = (j + 1) * step;
                     rho[j] += 0.5 * weight[p] *
                               aim_joint_density(&s0, k0, wg, wu, r * sqrt(1 - node[p] * node[p]),
                                                 -s0.a + r * node[p]);
                 }
+            free(node); free(weight);
             double rho0 = 3 * rho[0] - 3 * rho[1] + rho[2];
             if (rho0 > 0)
                 out->cusp_slope_ratio_A = (5 * rho[0] - 8 * rho[1] + 3 * rho[2]) / (4 * step * rho0);

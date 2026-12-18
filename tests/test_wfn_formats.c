@@ -689,8 +689,8 @@ int main(void)
         }
         aim_atom_result atoms_c2[2], atoms_r2[2];
         double delta_c2[4], delta_r2[4], sum_c2[8], sum_r2[8];
-        if (aim_integrate_basins(ctx, w_c2, 8, 12, 16, 1, atoms_c2, delta_c2, sum_c2) != AIM_OK ||
-            aim_integrate_basins(ctx, w_ref2, 8, 12, 16, 1, atoms_r2, delta_r2, sum_r2) != AIM_OK ||
+        if (aim_integrate_basins(ctx, w_c2, 1, atoms_c2, delta_c2, sum_c2) != AIM_OK ||
+            aim_integrate_basins(ctx, w_ref2, 1, atoms_r2, delta_r2, sum_r2) != AIM_OK ||
             fabs(atoms_c2[0].N - atoms_r2[0].N) > 1e-11 ||
             fabs(atoms_c2[0].E_IQA - atoms_r2[0].E_IQA) > 1e-11 ||
             fabs(delta_c2[1] - delta_r2[1]) > 1e-11) {

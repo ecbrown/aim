@@ -74,7 +74,7 @@ int main(void)
 
     aim_atom_result atoms[2];
     for (int32_t a = 0; a < 2; ++a) {
-        int32_t rc = aim_integrate_atom_adaptive(ctx, wfn, a, 6, 8, 5e-3, 1e-2, 200, 1, &atoms[a], NULL);
+        int32_t rc = aim_integrate_atom_adaptive(ctx, wfn, a, 5e-3, 1e-2, 200, 1, &atoms[a], NULL);
         if (!expect(rc == AIM_OK || rc == AIM_ERR_CONVERGE, "integrate stretched LiH basin")) return 1;
     }
 

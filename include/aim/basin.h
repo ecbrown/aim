@@ -68,18 +68,17 @@ AIM_API int32_t aim_eval_maxwell_fields_batch(
  * atom, also where its population is not affected). aim_integrate_density_basins gives each such non-nuclear maximum that the critical-point search lists
  * its own basin.
  *
- * The legacy atom-grid path remains C1. AIM_SYM_MAXIMAL integrates every atom there, as AIM_SYM_C1 does, with the
- * same numbers; n_unique_computed_out is the number of atoms, and unfold_full_orbit has no effect because nothing is
- * copied. The BK `_flow_sym` entry point has its own strict exact coefficient-level certificate. */
+ * `aim_integrate_basins_sym` and `aim_integrate_basins_sym_tol` detect exact point-group symmetry on the
+ * geometry and wavefunction: under `AIM_SYM_MAXIMAL`, only certified symmetry-unique orbit representatives
+ * are integrated, and when `unfold_full_orbit != 0` partner rows are unfolded via exact orthogonal site
+ * rotations; under `AIM_SYM_C1`, every atom is integrated independently (`n_unique_computed_out == natoms`).
+ * The BK `_flow_sym` entry point likewise enforces an exact coefficient-level certificate. */
 AIM_API int32_t aim_integrate_basins_sym(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t n_theta,
-    int32_t n_phi,
-    int32_t n_rad,
     int32_t compute_iqa,
-    int32_t sym_mode,          /* AIM_SYM_MAXIMAL or AIM_SYM_C1; the same in 1.7.1 */
-    int32_t unfold_full_orbit, /* no effect in 1.7.1: every atom is integrated and written */
+    int32_t sym_mode,          /* AIM_SYM_MAXIMAL or AIM_SYM_C1 */
+    int32_t unfold_full_orbit,
     aim_atom_result *atoms_out,
     int32_t *n_unique_computed_out,
     double *delta_pair_out,
@@ -88,9 +87,6 @@ AIM_API int32_t aim_integrate_basins_sym(
 AIM_API int32_t aim_integrate_basins(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t n_theta,
-    int32_t n_phi,
-    int32_t n_rad,
     int32_t compute_iqa,
     aim_atom_result *atoms_out,
     double *delta_pair_out,
@@ -99,9 +95,6 @@ AIM_API int32_t aim_integrate_basins(
 AIM_API int32_t aim_integrate_basins_flat(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t n_theta,
-    int32_t n_phi,
-    int32_t n_rad,
     int32_t compute_iqa,
     double *atoms_flat_out,
     double *summary_out4);
@@ -174,22 +167,19 @@ typedef struct aim_basin_report {
  * interatomic surfaces met by the ray changes (the ray integral has a square-root onset there) and integrated with
  * adaptive Gauss-Kronrod 7/15 panels; the meridians are integrated over phi with the same rule, adaptively, until
  * the angular estimates meet tol_N electrons and, with compute_iqa, tol_E hartree, or max_rays is reached (0: first
- * mesh only). The angular estimate is the difference |Kronrod - Gauss| in phi plus that of the meridians. n_theta
- * sizes the meridian scan (one interval per 4 points, 8 to 64) and n_phi the first mesh in phi (one sector per 32
- * points, at least 2). Atomic IQA energies cover all of space exactly once: the ascent follows grad ln(rho), which
- * remains defined where rho underflows. aim_integrate_basins and the explicit *_ray entries use the same rule with tol_N = 5e-5, tol_E = 3e-3
- * and max_rays = 400000 per atom.
+ * mesh only). The angular estimate is the difference |Kronrod - Gauss| in phi plus that of the meridians.
+ * Atomic IQA energies cover all of space exactly once: the ascent follows grad ln(rho), which remains defined
+ * where rho underflows. aim_integrate_basins and the explicit *_ray entries use adaptive cubature with
+ * tol_N = 5e-5, tol_E = 3e-3 and max_rays = 400000 per atom (overridable via ctx/tol parameters).
  *
- * max_rays limits refinement only: the first mesh is always evaluated in full, and it grows as tol_N falls (a call
- * with max_rays = 1 can take thousands of rays). n_theta and n_phi must be moderate; values near INT32_MAX overflow.
+ * max_rays limits refinement only: the initial adaptive mesh is always evaluated in full, and it grows as tol_N
+ * falls (a call with max_rays = 1 can take thousands of rays).
  * AIM_OK does not mean converged: this call and aim_integrate_attractor_basin_ray return AIM_OK with
  * report_out->converged = 0, and say nothing when report_out is NULL. */
 AIM_API int32_t aim_integrate_atom_adaptive(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     int32_t atom,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     double tol_E,
     int64_t max_rays,
@@ -197,18 +187,36 @@ AIM_API int32_t aim_integrate_atom_adaptive(
     aim_atom_result *atom_out,
     aim_basin_report *report_out /* may be NULL */);
 
+/* Whole-molecule symmetry-aware adaptive basin integration with explicit
+ * tolerances, optional per-basin quadrature reports, and orbit unfolding.
+ * Under AIM_SYM_MAXIMAL, integrates each certified unique orbit representative
+ * once via aim_integrate_atom_adaptive and unfolds symmetry-equivalent atoms
+ * when unfold_full_orbit != 0. */
+AIM_API int32_t aim_integrate_basins_sym_tol(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    double tol_N,
+    double tol_E,
+    int64_t max_rays,
+    int32_t compute_iqa,
+    int32_t sym_mode,
+    int32_t unfold_full_orbit,
+    aim_atom_result *atoms_out,
+    aim_basin_report *reports_out, /* may be NULL */
+    int32_t *n_unique_computed_out,
+    double *delta_pair_out,
+    double *summary_out);
+
 /* BK single-basin convenience call. attractor_xyz must list every density maximum and target selects one by its
  * coordinate, including non-nuclear maxima. The implementation searches the complete critical-point list and
- * integrates all listed basins before returning the requested result. Legacy angular-grid arguments remain for source
- * compatibility; see aim_integrate_density_basins. Unavailable fields in atom_out and report_out are NaN. */
+ * integrates all listed basins before returning the requested result via adaptive cubature.
+ * Unavailable fields in atom_out and report_out are NaN. */
 AIM_API int32_t aim_integrate_attractor_basin(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     int32_t n_attractors,
     const double *attractor_xyz,
     int32_t target,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     aim_atom_result *atom_out,
@@ -230,8 +238,6 @@ AIM_API int32_t aim_integrate_attractor_basin_ray(
     int32_t n_attractors,
     const double *attractor_xyz,
     int32_t target,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     aim_atom_result *atom_out,
@@ -246,8 +252,6 @@ AIM_API int32_t aim_integrate_attractor_basin_iqa(
     int32_t n_attractors,
     const double *attractor_xyz,
     int32_t target,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     double tol_E,
     int64_t max_rays,
@@ -262,8 +266,6 @@ AIM_API int32_t aim_integrate_attractor_basin_flat(
     int32_t n_attractors,
     const double *attractor_xyz,
     int32_t target,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     double *atom_out14,
@@ -277,8 +279,6 @@ AIM_API int32_t aim_integrate_attractor_basin_ray_flat(
     int32_t n_attractors,
     const double *attractor_xyz,
     int32_t target,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     double *atom_out14,
@@ -305,13 +305,11 @@ AIM_API int32_t aim_integrate_attractor_basin_ray_flat(
  * and aim_basin_report are NaN.
  *
  * The previous steepest-ascent ray cubature remains available explicitly as
- * aim_integrate_density_basins_ray. n_theta and n_phi are retained in the
- * default function signature for source compatibility. tol_N is the absolute
- * population tolerance and also controls the scaled errors of the other five
- * integrals. max_rays sets an approximate flow-ray refinement budget; zero
- * selects the initial angular mesh only. Use the _flow entry point below for
- * direct control of the cutoff, trajectory tolerance, radial/angular error
- * budget, and patch count.
+ * aim_integrate_density_basins_ray. tol_N is the absolute population tolerance
+ * and also controls the scaled errors of the other five integrals. max_rays sets
+ * an approximate flow-ray refinement budget; zero selects the initial adaptive
+ * angular mesh only. Use the _flow entry point below for direct control of the
+ * cutoff, trajectory tolerance, radial/angular error budget, and patch count.
  * ------------------------------------------------------------------------- */
 enum aim_density_basins_flag {
     AIM_DBAS_PH_MISMATCH               = 1,  /* the search's n - b + r - c != 1: points are missing */
@@ -388,15 +386,13 @@ typedef struct aim_basin_flow_options {
     int32_t max_radial_panels;             /* <= 0 selects 1024; range 7..8192; exhausting this budget reports unconverged */
 } aim_basin_flow_options;
 
-/* Results are ordered nuclear basins first in atom order, followed by non-nuclear maxima in search order. The legacy
- * angular-grid arguments are ignored by the BK path; the remaining budget and tolerance semantics are documented
- * above. The flow calculation writes raw results even on AIM_ERR_CONVERGE. */
+/* Results are ordered nuclear basins first in atom order, followed by non-nuclear maxima in search order.
+ * Budget and tolerance semantics are documented above. The flow calculation writes raw results even on
+ * AIM_ERR_CONVERGE. */
 AIM_API int32_t aim_integrate_density_basins(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     const aim_cp_search_options *options,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     int32_t max_basins,
@@ -404,15 +400,12 @@ AIM_API int32_t aim_integrate_density_basins(
     aim_basin_report *reports_out,     /* [max_basins], may be NULL */
     aim_density_basins_report *report);
 
-/* Compatibility entry point for the previous steepest-ascent ray cubature. New whole-molecule calculations should
- * use aim_integrate_density_basins or aim_integrate_density_basins_flow. Its angular-grid and ray-budget controls
- * retain their historical meanings. */
+/* Compatibility entry point for the previous adaptive steepest-ascent ray cubature. New whole-molecule
+ * calculations should use aim_integrate_density_basins or aim_integrate_density_basins_flow. */
 AIM_API int32_t aim_integrate_density_basins_ray(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     const aim_cp_search_options *options,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     int32_t max_basins,
@@ -426,8 +419,6 @@ AIM_API int32_t aim_integrate_density_basins_iqa(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     const aim_cp_search_options *options,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     double tol_E,
     int64_t max_rays,
@@ -600,8 +591,6 @@ AIM_API int32_t aim_superbasin_pair_operator(
 AIM_API int32_t aim_integrate_density_basins_flat(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     int64_t max_rays,
     int32_t max_basins,
@@ -627,8 +616,6 @@ AIM_API int32_t aim_integrate_atom_adaptive_flat(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     int32_t atom,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     double tol_E,
     int64_t max_rays,
@@ -637,13 +624,10 @@ AIM_API int32_t aim_integrate_atom_adaptive_flat(
     double *report_out9);
 
 /* All atoms without symmetry reuse, adaptive in angle and radius to tol_N electrons and tol_L hartree per atom
- * (the angular rule of aim_integrate_atom_adaptive, with tol_N and tol_E = 3e-3; n_rad of the other entry
- * points is validated but unused). */
+ * (with tol_E = 3e-3). */
 AIM_API int32_t aim_integrate_basins_tol(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t n_theta,
-    int32_t n_phi,
     double tol_N,
     double tol_L,
     int32_t compute_iqa,
@@ -828,14 +812,11 @@ AIM_API int32_t aim_wfx_4c_iqa(
     double *delta_ab_out,
     aim_4c_iqa_report *report_out);
 
-/* Compatibility basin entry point. Despite its historical name it is NOT trajectory-free: it returns the results
- * of aim_integrate_basins. (Its earlier Becke-grid V_IQA is gone: the ray integrator now covers all of space.) */
+/* Compatibility basin entry point returning adaptive ray-integrated basins
+ * without interatomic surface reconstruction artifacts. */
 AIM_API int32_t aim_integrate_basins_zero_ode(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t n_theta,
-    int32_t n_phi,
-    int32_t n_rad,
     int32_t compute_iqa,
     aim_atom_result *atoms_out,
     double *summary_out4);
@@ -843,9 +824,6 @@ AIM_API int32_t aim_integrate_basins_zero_ode(
 AIM_API int32_t aim_integrate_basins_zero_ode_flat(
     aim_ctx *ctx,
     const aim_wfn *wfn,
-    int32_t n_theta,
-    int32_t n_phi,
-    int32_t n_rad,
     int32_t compute_iqa,
     double *atoms_flat_out,
     double *summary_out4);

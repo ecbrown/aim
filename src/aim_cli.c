@@ -360,11 +360,11 @@ static void print_usage(FILE *fp)
             "  %s drivers | selectors | integrals\n"
             "  %s params [--domain <name>] [--json]\n"
             "  %s energy <path> | gasscf <path> [--basins 1,2] [--max-active N] [--host dirac|pyscf|openmolcas] | [--solve --charge Q --mult M --inactive N --gas n1:min1:max1,... --wfx out.wfx]\n"
-            "  %s epr <path> [--gasscf] [--mult M] [--charge Q] [--inactive N] [--gas ...] [--isotopes m1,m2,...] [--radial N] [--lebedev N]\n"
-            "  %s nmr-j <path> [--gasscf] [--inactive N] [--gas ...] [--isotopes m1,m2,...] [--field T] [--atoms 1,2,...] [--host-sigma s1,s2,...] [--host-j ...] [--radial N] [--lebedev N]\n"
+            "  %s epr <path> [--gasscf] [--mult M] [--charge Q] [--inactive N] [--gas ...] [--isotopes m1,m2,...]\n"
+            "  %s nmr-j <path> [--gasscf] [--inactive N] [--gas ...] [--isotopes m1,m2,...] [--field T] [--atoms 1,2,...] [--host-sigma s1,s2,...] [--host-j ...]\n"
             "  %s magnetic [--qc-current-moment <iso|zz> <native_field_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
-            "  %s polarizability [--origin x,y,z] [--radial N] [--lebedev N] [--legacy <keith-response|all>] [--qc-polarizability <iso|zz> <native_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
-            "  %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-iqa] [--zero-ode] [--no-electric] [--origin-shift] [--iqa-curvature] [--radial N] [--lebedev N]\n"
+            "  %s polarizability [--origin x,y,z] [--legacy <keith-response|all>] [--qc-polarizability <iso|zz> <native_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
+            "  %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-iqa] [--zero-ode] [--no-electric] [--origin-shift] [--iqa-curvature]\n"
             "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--rel] [--series] [--precision] [--codata 2018|2014] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
             "  %s mcp | serve --port <PORT> [--once] [--file <path>]\n",
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
@@ -606,7 +606,8 @@ enum cli_param_domain_mask {
     CLI_DOM_ETO     = 1u << 14,
     CLI_DOM_ION     = 1u << 15,
     CLI_DOM_SYM     = 1u << 16,
-    CLI_DOM_ALL     = 0x1FFFFu
+    CLI_DOM_QUAD    = 1u << 17,
+    CLI_DOM_ALL     = 0x3FFFFu
 };
 
 static uint32_t cli_domain_bit(const char *domain)
@@ -614,12 +615,12 @@ static uint32_t cli_domain_bit(const char *domain)
     static const struct {
         const char *name;
         uint32_t    bit;
-    } map[17] = {
+    } map[18] = {
         {"exec", CLI_DOM_EXEC}, {"ints", CLI_DOM_INTS}, {"cp", CLI_DOM_CP}, {"mad", CLI_DOM_MAD},
         {"df", CLI_DOM_DF}, {"basin", CLI_DOM_BASIN}, {"ias", CLI_DOM_IAS}, {"diag", CLI_DOM_DIAG},
         {"obs", CLI_DOM_OBS}, {"grid", CLI_DOM_GRID}, {"scene", CLI_DOM_SCENE}, {"crystal", CLI_DOM_CRYSTAL},
         {"verify", CLI_DOM_VERIFY}, {"fci", CLI_DOM_FCI}, {"eto", CLI_DOM_ETO}, {"ion", CLI_DOM_ION},
-        {"sym", CLI_DOM_SYM}
+        {"sym", CLI_DOM_SYM}, {"quad", CLI_DOM_QUAD}
     };
     if (!domain) return 0u;
     for (size_t k = 0; k < sizeof(map) / sizeof(map[0]); ++k) {
@@ -1799,7 +1800,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         } else {
             const uint32_t run_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_MAD |
                                       CLI_DOM_DF | CLI_DOM_BASIN | CLI_DOM_IAS | CLI_DOM_DIAG |
-                                      CLI_DOM_OBS | CLI_DOM_CRYSTAL | CLI_DOM_SYM;
+                                      CLI_DOM_OBS | CLI_DOM_CRYSTAL | CLI_DOM_SYM | CLI_DOM_QUAD;
             int prc = cli_parse_project_opt_arg(argc, argv, &i, &options, &df_mode, &df_opt, &has_df_opt,
                                                 bag, run_doms);
             if (prc < 0) return 2;
@@ -3134,7 +3135,7 @@ static int cmd_gasscf(int argc, char **argv)
         } else if (strcmp(argv[i], "-q") == 0 || strcmp(argv[i], "--quiet") == 0) {
             suppress_cost = 1;
         } else {
-            int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM, argc, argv, &i);
+            int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD, argc, argv, &i);
             if (prc < 0) { free(sel); cli_param_bag_free(&bag); return 2; }
             if (prc > 0) continue;
             free(sel);
@@ -3232,7 +3233,7 @@ static int cmd_epr(int argc, char **argv)
 {
     const char *path = NULL;
     int use_gasscf = 0, has_charge = 0;
-    int32_t charge = 0, radial_n = -1, lebedev_n = -1;
+    int32_t charge = 0;
     int32_t *masses = NULL, n_masses = 0;
     aim_gasscf_spec spec;
     memset(&spec, 0, sizeof(spec));
@@ -3241,7 +3242,7 @@ static int cmd_epr(int argc, char **argv)
     cli_param_bag_init(&bag);
 
     for (int i = 2; i < argc; ++i) {
-        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM, argc, argv, &i);
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD, argc, argv, &i);
         if (prc < 0) { free(masses); cli_param_bag_free(&bag); return 2; }
         if (prc > 0) continue;
         if (strcmp(argv[i], "--gasscf") == 0) {
@@ -3263,10 +3264,6 @@ static int cmd_epr(int argc, char **argv)
                 cli_param_bag_free(&bag);
                 return 2;
             }
-        } else if (strcmp(argv[i], "--radial") == 0 && i + 1 < argc) {
-            if (!cli_parse_int_range(argv[++i], 4, 128, &radial_n)) { free(masses); cli_param_bag_free(&bag); return 2; }
-        } else if (strcmp(argv[i], "--lebedev") == 0 && i + 1 < argc) {
-            if (!cli_parse_int_range(argv[++i], 6, 5810, &lebedev_n)) { free(masses); cli_param_bag_free(&bag); return 2; }
         } else if (argv[i][0] != '-' && !path) {
             path = argv[i];
         } else {
@@ -3276,7 +3273,7 @@ static int cmd_epr(int argc, char **argv)
     if (!path) {
         free(masses);
         cli_param_bag_free(&bag);
-        fprintf(stderr, "Usage: %s epr <path> [--gasscf] [--mult M] [--charge Q] [--inactive N] [--gas ...] [--isotopes m1,m2,...] [--radial N] [--lebedev N]\n",
+        fprintf(stderr, "Usage: %s epr <path> [--gasscf] [--mult M] [--charge Q] [--inactive N] [--gas ...] [--isotopes m1,m2,...]\n",
                 AIM_CLI_NAME);
         return 2;
     }
@@ -3325,7 +3322,7 @@ static int cmd_epr(int argc, char **argv)
     aim_epr_hyperfine_report rep;
     memset(&rep, 0, sizeof(rep));
     int32_t rc = (nucs && bmat)
-        ? aim_eval_epr_hyperfine(ctx, w, masses, radial_n, lebedev_n, max_b, nucs, bmat, &rep)
+        ? aim_eval_epr_hyperfine(ctx, w, masses, max_b, nucs, bmat, &rep)
         : AIM_ERR_NOMEM;
     if (rc == AIM_OK) {
         printf("EPR_HYPERFINE natoms=%d nbasins=%d twoS=%d S2=%.10f spin_contam=%.2e"
@@ -3355,7 +3352,6 @@ static int cmd_nmr_j(int argc, char **argv)
 {
     const char *path = NULL;
     int use_gasscf = 0;
-    int32_t radial_n = -1, lebedev_n = -1;
     int32_t *masses = NULL, n_masses = 0;
     int32_t *sel_atoms = NULL, n_sel = 0;
     double *host_sigma = NULL, *host_j = NULL;
@@ -3369,7 +3365,7 @@ static int cmd_nmr_j(int argc, char **argv)
     cli_param_bag_init(&bag);
 
     for (int i = 2; i < argc; ++i) {
-        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM, argc, argv, &i);
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD, argc, argv, &i);
         if (prc < 0) { free(masses); free(sel_atoms); free(host_sigma); free(host_j); cli_param_bag_free(&bag); return 2; }
         if (prc > 0) continue;
         if (strcmp(argv[i], "--gasscf") == 0) {
@@ -3408,14 +3404,6 @@ static int cmd_nmr_j(int argc, char **argv)
             if (!cli_parse_positive_real(argv[++i], &field_tesla)) {
                 free(masses); free(sel_atoms); free(host_sigma); free(host_j); cli_param_bag_free(&bag); return 2;
             }
-        } else if (strcmp(argv[i], "--radial") == 0 && i + 1 < argc) {
-            if (!cli_parse_int_range(argv[++i], 4, 128, &radial_n)) {
-                free(masses); free(sel_atoms); free(host_sigma); free(host_j); cli_param_bag_free(&bag); return 2;
-            }
-        } else if (strcmp(argv[i], "--lebedev") == 0 && i + 1 < argc) {
-            if (!cli_parse_int_range(argv[++i], 6, 5810, &lebedev_n)) {
-                free(masses); free(sel_atoms); free(host_sigma); free(host_j); cli_param_bag_free(&bag); return 2;
-            }
         } else if (argv[i][0] != '-' && !path) {
             path = argv[i];
         } else {
@@ -3426,7 +3414,7 @@ static int cmd_nmr_j(int argc, char **argv)
     if (!path) {
         free(masses); free(sel_atoms); free(host_sigma); free(host_j);
         cli_param_bag_free(&bag);
-        fprintf(stderr, "Usage: %s nmr-j <path> [--gasscf] [--inactive N] [--gas ...] [--isotopes m1,m2,...] [--field T] [--atoms 1,2,...] [--host-sigma s1,s2,...] [--host-j ...] [--radial N] [--lebedev N]\n",
+        fprintf(stderr, "Usage: %s nmr-j <path> [--gasscf] [--inactive N] [--gas ...] [--isotopes m1,m2,...] [--field T] [--atoms 1,2,...] [--host-sigma s1,s2,...] [--host-j ...]\n",
                 AIM_CLI_NAME);
         return 2;
     }
@@ -3480,7 +3468,7 @@ static int cmd_nmr_j(int argc, char **argv)
     aim_nmr_j_report rep;
     memset(&rep, 0, sizeof(rep));
     int32_t rc = (n_pairs == 0 || (pairs && pbm))
-        ? aim_eval_nmr_j_coupling(ctx, w, masses, radial_n, lebedev_n, n_pairs, max_b, pairs, pbm, &rep)
+        ? aim_eval_nmr_j_coupling(ctx, w, masses, n_pairs, max_b, pairs, pbm, &rep)
         : AIM_ERR_NOMEM;
     if (rc == AIM_OK) {
         printf("NMR_J_COUPLING natoms=%d nbasins=%d npairs=%d max_closure_hz=%.3e min_s=%.4f min_t=%.4f n_neg=%d\n",
@@ -3515,7 +3503,7 @@ static int cmd_nmr_j(int argc, char **argv)
             }
             if (rc == AIM_OK) {
                 rc = aim_eval_nmr_abx_molecule(ctx, w, n_sel, idx0, sel_m, host_sigma, host_j,
-                                               field_tesla, radial_n, lebedev_n, 256, sites, lines, &srep);
+                                               field_tesla, 256, sites, lines, &srep);
             }
             if (rc == AIM_OK) {
                 printf("NMR_ABX_SPECTRUM regime=%s B0=%.3fT hilbert=%d nlines=%d total_int=%.4f min_dnu_J=%.3f\n",
@@ -3587,7 +3575,7 @@ static int cmd_compute(int argc, char **argv)
         } else {
             const uint32_t cmp_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_MAD |
                                       CLI_DOM_DF | CLI_DOM_BASIN | CLI_DOM_IAS | CLI_DOM_OBS |
-                                      CLI_DOM_CRYSTAL | CLI_DOM_SYM;
+                                      CLI_DOM_CRYSTAL | CLI_DOM_SYM | CLI_DOM_QUAD;
             int prc = cli_param_bag_try_parse(&bag, cmp_doms, argc, argv, &i);
             if (prc < 0) { cli_param_bag_free(&bag); return 2; }
             if (prc > 0) continue;
@@ -3828,7 +3816,7 @@ static int cmd_refine(int argc, char **argv)
     cli_param_bag_init(&bag);
     const uint32_t ref_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_MAD |
                               CLI_DOM_DF | CLI_DOM_BASIN | CLI_DOM_IAS | CLI_DOM_OBS |
-                              CLI_DOM_CRYSTAL | CLI_DOM_SYM;
+                              CLI_DOM_CRYSTAL | CLI_DOM_SYM | CLI_DOM_QUAD;
 
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--basins") == 0 && i + 1 < argc) {
@@ -4002,7 +3990,7 @@ static int cmd_transition(int argc, char **argv)
         if (strcmp(argv[i], "--de") == 0 && i + 1 < argc) {
             if (!cli_parse_real(argv[++i], &de)) { cli_param_bag_free(&bag); return 2; }
         } else {
-            int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM, argc, argv, &i);
+            int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD, argc, argv, &i);
             if (prc < 0) { cli_param_bag_free(&bag); return 2; }
             if (prc > 0) continue;
             if (!p1 && argv[i][0] != '-') p1 = argv[i];
@@ -4022,7 +4010,7 @@ static int cmd_transition(int argc, char **argv)
     int32_t nat = aim_wfn_natoms(w0);
     aim_state_interaction_atom *ats = (aim_state_interaction_atom *)calloc((size_t)(nat > 0 ? nat : 1), sizeof(*ats));
     aim_state_interaction_report rep;
-    int32_t rc = ats ? aim_eval_state_interaction(ctx, w0, w1, NULL, de, 14, 38, ats, &rep) : AIM_ERR_NOMEM;
+    int32_t rc = ats ? aim_eval_state_interaction(ctx, w0, w1, NULL, de, ats, &rep) : AIM_ERR_NOMEM;
     if (rc == AIM_OK) {
         printf("TRANSITION <Psi0|Op|Psi1> dE=%.6f Ha ov=%.2e sum_q=%.2e f=%.6f R=%.6e closure_mu=%.2e closure_mag=%.2e\n",
                rep.delta_E_au, rep.overlap_01, rep.sum_q_trans, rep.oscillator_strength_len,
@@ -4058,7 +4046,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
     double R = 2.0;
     int r_set = 0, c_set = 0;
     const uint32_t fci_doms = CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_CP | CLI_DOM_BASIN |
-                              CLI_DOM_FCI | CLI_DOM_ETO | CLI_DOM_ION | CLI_DOM_SYM;
+                              CLI_DOM_FCI | CLI_DOM_ETO | CLI_DOM_ION | CLI_DOM_SYM | CLI_DOM_QUAD;
 
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--basis") == 0 && i + 1 < argc) basis = argv[++i];
@@ -4491,7 +4479,7 @@ static int cmd_magnetic(int argc, char **argv)
     cli_param_bag bag;
     cli_param_bag_init(&bag);
     for (int i = 2; i < argc; ++i) {
-        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM, argc, argv, &i);
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD, argc, argv, &i);
         if (prc < 0) { cli_param_bag_free(&bag); return 2; }
         if (prc > 0) continue;
         if (strcmp(argv[i], "--qc-current-moment") == 0) {
@@ -4531,7 +4519,7 @@ static int cmd_magnetic(int argc, char **argv)
     int32_t nat = aim_wfn_natoms(w);
     aim_magnetic_atom_result *ats = (aim_magnetic_atom_result *)calloc((size_t)(nat > 0 ? nat : 1), sizeof(*ats));
     aim_magnetic_response_report rep;
-    int32_t rc = ats ? aim_eval_magnetic_response(ctx, w, qc ? 42 : 14, qc ? 242 : 38, ats, NULL, &rep) : AIM_ERR_NOMEM;
+    int32_t rc = ats ? aim_eval_magnetic_response(ctx, w, ats, NULL, &rep) : AIM_ERR_NOMEM;
     if (rc == AIM_OK) {
         printf("GIAO_CPHF_CURRENT_MOMENT chi_iso=%.9g Gaussian_au (local=%.9g + flux=%.9g) keith_frac=%.3f closure=%.2e n_negative_rotation_curvatures=%d\n",
                rep.chi_iso_mol_au, rep.chi_iso_keith_local_sum_au, rep.chi_iso_flux_corr_sum_au,
@@ -4578,13 +4566,11 @@ static int cmd_polarizability(int argc, char **argv)
     memset(&ref, 0, sizeof(ref));
     double origin[3] = {0.0, 0.0, 0.0};
     int has_origin = 0;
-    int32_t radial_n = -1;
-    int32_t lebedev_n = -1;
     int32_t legacy_mask = 0;
     cli_param_bag bag;
     cli_param_bag_init(&bag);
     for (int i = 2; i < argc; ++i) {
-        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM, argc, argv, &i);
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD, argc, argv, &i);
         if (prc < 0) { cli_param_bag_free(&bag); return 2; }
         if (prc > 0) continue;
         if (strcmp(argv[i], "--origin") == 0) {
@@ -4594,18 +4580,6 @@ static int cmd_polarizability(int argc, char **argv)
                 return 2;
             }
             has_origin = 1;
-        } else if (strcmp(argv[i], "--radial") == 0) {
-            if (i + 1 >= argc || !cli_parse_int_range(argv[++i], 4, 128, &radial_n)) {
-                cli_param_bag_free(&bag);
-                fprintf(stderr, "ERROR: --radial requires integer in 4..128\n");
-                return 2;
-            }
-        } else if (strcmp(argv[i], "--lebedev") == 0) {
-            if (i + 1 >= argc || !cli_parse_int_range(argv[++i], 6, 5810, &lebedev_n)) {
-                cli_param_bag_free(&bag);
-                fprintf(stderr, "ERROR: --lebedev requires integer in 6..5810\n");
-                return 2;
-            }
         } else if (strcmp(argv[i], "--legacy") == 0) {
             if (i + 1 >= argc || !cli_parse_legacy_mask(argv[++i], &legacy_mask)) {
                 cli_param_bag_free(&bag);
@@ -4638,7 +4612,7 @@ static int cmd_polarizability(int argc, char **argv)
     }
     if (!path) {
         cli_param_bag_free(&bag);
-        fprintf(stderr, "Usage: %s polarizability [--origin x,y,z] [--radial N] [--lebedev N]"
+        fprintf(stderr, "Usage: %s polarizability [--origin x,y,z]"
                         " [--legacy <keith-response|all>] [--qc-polarizability <iso|zz> <native_au>"
                         " <tol_mol> <tol_reg> <tol_end>] <path>\n", AIM_CLI_NAME);
         return 2;
@@ -4648,8 +4622,6 @@ static int cmd_polarizability(int argc, char **argv)
         fprintf(stderr, "ERROR: --legacy literature comparisons require -DAIM_ENABLE_LEGACY_LITERATURE=ON at build time.\n");
         return 2;
     }
-    if (radial_n <= 0) radial_n = qc ? 42 : 24;
-    if (lebedev_n <= 0) lebedev_n = qc ? 194 : 110;
     int zz = qc && strcmp(comp_tok, "zz") == 0;
     aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, &bag);
     cli_param_bag_free(&bag);
@@ -4664,7 +4636,7 @@ static int cmd_polarizability(int argc, char **argv)
     aim_electric_basin_result *bas = (aim_electric_basin_result *)calloc((size_t)max_basins, sizeof(*bas));
     aim_electric_response_report rep;
     memset(&rep, 0, sizeof(rep));
-    int32_t rc = bas ? aim_eval_electric_response(ctx, w, radial_n, lebedev_n, max_basins, bas, NULL, &rep) : AIM_ERR_NOMEM;
+    int32_t rc = bas ? aim_eval_electric_response(ctx, w, max_basins, bas, NULL, &rep) : AIM_ERR_NOMEM;
     if (rc == AIM_OK) {
         double sum_iso = 0.0;
         for (int32_t b = 0; b < rep.n_basins; ++b) sum_iso += bas[b].alpha_iso;
@@ -4763,12 +4735,10 @@ static int cmd_corpus(int argc, char **argv)
     int32_t compute_electric = 1;
     int32_t verify_origin_shift = 0;
     int32_t compute_iqa_curvature = 0;
-    int32_t radial_n = 20;
-    int32_t lebedev_n = 74;
     cli_param_bag bag;
     cli_param_bag_init(&bag);
     for (int i = 2; i < argc; ++i) {
-        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM, argc, argv, &i);
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_INTS | CLI_DOM_OBS | CLI_DOM_SYM | CLI_DOM_QUAD, argc, argv, &i);
         if (prc < 0) { cli_param_bag_free(&bag); return 2; }
         if (prc > 0) continue;
         if (strcmp(argv[i], "--list") == 0) want_list = 1;
@@ -4791,18 +4761,6 @@ static int cmd_corpus(int argc, char **argv)
                 return 2;
             }
             entry_slug = argv[++i];
-        } else if (strcmp(argv[i], "--radial") == 0) {
-            if (i + 1 >= argc || !cli_parse_int_range(argv[++i], 4, 128, &radial_n)) {
-                cli_param_bag_free(&bag);
-                fprintf(stderr, "ERROR: --radial requires integer in 4..128\n");
-                return 2;
-            }
-        } else if (strcmp(argv[i], "--lebedev") == 0) {
-            if (i + 1 >= argc || !cli_parse_int_range(argv[++i], 6, 5810, &lebedev_n)) {
-                cli_param_bag_free(&bag);
-                fprintf(stderr, "ERROR: --lebedev requires integer in 6..5810\n");
-                return 2;
-            }
         } else {
             cli_param_bag_free(&bag);
             fprintf(stderr, "ERROR: unknown or incomplete corpus option %s\n", argv[i]);
@@ -4812,8 +4770,7 @@ static int cmd_corpus(int argc, char **argv)
     if (!want_list && !want_ch2 && !entry_slug && class_filter == 0) {
         cli_param_bag_free(&bag);
         fprintf(stderr, "Usage: %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-iqa]"
-                        " [--zero-ode] [--no-electric] [--origin-shift] [--iqa-curvature]"
-                        " [--radial N] [--lebedev N]\n", AIM_CLI_NAME);
+                        " [--zero-ode] [--no-electric] [--origin-shift] [--iqa-curvature]\n", AIM_CLI_NAME);
         return 2;
     }
 
@@ -4838,7 +4795,7 @@ static int cmd_corpus(int argc, char **argv)
     int32_t rc = AIM_OK;
     if (want_ch2) {
         aim_ch2_transferability_report ch2;
-        rc = aim_corpus_eval_ch2_transferability(ctx, compute_iqa, radial_n, lebedev_n, &ch2);
+        rc = aim_corpus_eval_ch2_transferability(ctx, compute_iqa, &ch2);
         if (rc == AIM_OK) {
             printf("CORPUS_CH2_TRANSFERABILITY SCF(CH4=%.6f C2H6=%.6f C3H8=%.6f C4H10=%.6f C6H6=%.6f Ha)\n",
                    ch2.ch4_scf_ha, ch2.c2h6_scf_ha, ch2.c3h8_scf_ha, ch2.c4h10_scf_ha, ch2.c6h6_scf_ha);
@@ -4863,8 +4820,7 @@ static int cmd_corpus(int argc, char **argv)
         }
         aim_corpus_entry_result *res = (aim_corpus_entry_result *)calloc(1, sizeof(*res));
         rc = res ? aim_corpus_evaluate_entry(ctx, sp.index, compute_iqa, compute_zero_ode, compute_electric,
-                                             verify_origin_shift, compute_iqa_curvature,
-                                             radial_n, lebedev_n, res) : AIM_ERR_NOMEM;
+                                             verify_origin_shift, compute_iqa_curvature, res) : AIM_ERR_NOMEM;
         if (rc == AIM_OK) cli_print_corpus_entry(&sp, res);
         else fprintf(stderr, "ERROR: corpus evaluation of %s failed (rc=%d)\n", sp.slug, (int)rc);
         free(res);
@@ -4876,8 +4832,7 @@ static int cmd_corpus(int argc, char **argv)
             if (aim_corpus_get(i, &sp) != AIM_OK || sp.corpus_class != class_filter) continue;
             memset(res, 0, sizeof(*res));
             rc = aim_corpus_evaluate_entry(ctx, i, compute_iqa, compute_zero_ode, compute_electric,
-                                           verify_origin_shift, compute_iqa_curvature,
-                                           radial_n, lebedev_n, res);
+                                           verify_origin_shift, compute_iqa_curvature, res);
             if (rc == AIM_OK) cli_print_corpus_entry(&sp, res);
             else fprintf(stderr, "ERROR: corpus evaluation of %s failed (rc=%d)\n", sp.slug, (int)rc);
         }

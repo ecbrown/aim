@@ -31,10 +31,10 @@ int main(void)
         memset(&r0_alt, 0, sizeof(r0_alt));
         memset(&r0, 0, sizeof(r0));
         if (!w ||
-            aim_integrate_atom_adaptive(ctx_alt, w, 1, 24, 48, 5e-5, 3e-3, 0, 1, &a0_alt, &r0_alt) != AIM_OK ||
-            aim_integrate_atom_adaptive(ctx, w, 1, 24, 48, 5e-5, 3e-3, 0, 1, &a0, &r0) != AIM_OK ||
-            aim_integrate_atom_adaptive(ctx, w, 0, 24, 48, 5e-5, 3e-3, 400000, 1, &a1[0], &r1[0]) != AIM_OK ||
-            aim_integrate_atom_adaptive(ctx, w, 1, 24, 48, 5e-5, 3e-3, 400000, 1, &a1[1], &r1[1]) != AIM_OK) {
+            aim_integrate_atom_adaptive(ctx_alt, w, 1, 5e-5, 3e-3, 0, 1, &a0_alt, &r0_alt) != AIM_OK ||
+            aim_integrate_atom_adaptive(ctx, w, 1, 5e-5, 3e-3, 0, 1, &a0, &r0) != AIM_OK ||
+            aim_integrate_atom_adaptive(ctx, w, 0, 5e-5, 3e-3, 400000, 1, &a1[0], &r1[0]) != AIM_OK ||
+            aim_integrate_atom_adaptive(ctx, w, 1, 5e-5, 3e-3, 400000, 1, &a1[1], &r1[1]) != AIM_OK) {
             fprintf(stderr, "FAIL: H2O basin integration (%s)\n", path);
             return 1;
         }

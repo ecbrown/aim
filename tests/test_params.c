@@ -25,15 +25,15 @@ static int expect(int cond, const char *msg)
 
 int main(void)
 {
-    static const char *const k_domains[17] = {
+    static const char *const k_domains[18] = {
         "exec", "ints", "cp", "mad", "df", "basin", "ias", "diag",
-        "obs", "grid", "scene", "crystal", "verify", "fci", "eto", "ion", "sym"
+        "obs", "quad", "grid", "scene", "crystal", "verify", "fci", "eto", "ion", "sym"
     };
-    int seen_domain[17] = {0};
+    int seen_domain[18] = {0};
 
-    /* 1. Verify full 106-parameter registry metadata, uniqueness, and lookup */
+    /* 1. Verify full 98-parameter registry metadata, uniqueness, and lookup */
     int32_t np = aim_param_count();
-    if (!expect(np == 106, "registry exposes all 106 documented parameters")) return 1;
+    if (!expect(np == 98, "registry exposes all 98 documented parameters")) return 1;
 
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     if (!expect(ctx != NULL, "create context")) return 1;
@@ -58,7 +58,7 @@ int main(void)
             return 1;
         }
         int matched = 0;
-        for (int d = 0; d < 17; ++d) {
+        for (int d = 0; d < 18; ++d) {
             if (strcmp(si.domain, k_domains[d]) == 0) {
                 seen_domain[d] += 1;
                 matched = 1;
@@ -80,7 +80,7 @@ int main(void)
             }
         }
     }
-    for (int d = 0; d < 17; ++d) {
+    for (int d = 0; d < 18; ++d) {
         if (!expect(seen_domain[d] > 0, "each parameter domain has >=1 entry")) {
             aim_ctx_destroy(ctx);
             return 1;
@@ -98,6 +98,15 @@ int main(void)
                 "reject non-integer string on integer parameter") ||
         !expect(aim_ctx_set_param_i64(ctx, "basin.max_radial_panels", 4) == AIM_OK,
                 "accept in-bounds panel count") ||
+        !expect(aim_ctx_set_param_f64(ctx, "quad.tol", 1e-14) == AIM_ERR_RANGE &&
+                aim_ctx_set_param_f64(ctx, "quad.tol", 0.1) == AIM_ERR_RANGE &&
+                aim_ctx_set_param_f64(ctx, "quad.tol", 1e-6) == AIM_OK &&
+                aim_ctx_set_param_i64(ctx, "quad.max_radial_panels", 7) == AIM_ERR_RANGE &&
+                aim_ctx_set_param_i64(ctx, "quad.max_radial_panels", 256) == AIM_OK &&
+                aim_ctx_set_param_i64(ctx, "quad.max_lebedev", 13) == AIM_ERR_RANGE &&
+                aim_ctx_set_param_i64(ctx, "quad.max_lebedev", 5811) == AIM_ERR_RANGE &&
+                aim_ctx_set_param_i64(ctx, "quad.max_lebedev", 1454) == AIM_OK,
+                "enforce quad.tol, quad.max_radial_panels, and quad.max_lebedev bounds") ||
         !expect(aim_ctx_set_param_i64(ctx, "eto.n_xi", 1) == AIM_ERR_RANGE &&
                 aim_ctx_set_param_i64(ctx, "eto.n_xi", 65) == AIM_ERR_RANGE &&
                 aim_ctx_set_param_i64(ctx, "eto.n_xi", 2) == AIM_OK &&
@@ -159,7 +168,7 @@ int main(void)
         if (!expect(aim_ctx_set_param_i64(wctx, "eto.n_xi", 4) == AIM_OK &&
                     aim_ctx_set_param_i64(wctx, "eto.n_eta", 2) == AIM_OK &&
                     aim_ctx_set_param_i64(wctx, "eto.m_max", 3) == AIM_OK &&
-                    aim_ctx_set_param_i64(wctx, "eto.radial_points", 24) == AIM_OK &&
+                    aim_ctx_set_param_f64(wctx, "quad.tol", 1e-7) == AIM_OK &&
                     aim_ctx_set_param_f64(wctx, "eto.zeta_scale", 1.2) == AIM_OK,
                     "configure dynamic ETO parameters including |m|=3")) {
             aim_ctx_destroy(wctx);
@@ -176,7 +185,7 @@ int main(void)
         aim_eto_dm_result eres;
         int32_t erc = aim_run_eto_dirac_maxwell(wctx, &ecfg, &eres);
         if (!expect(erc == AIM_OK && isfinite(eres.E_total_ha) && fabs(eres.E_total_ha - (-0.5)) < 5e-2,
-                    "ETO H-atom with overridden n_xi=4, n_eta=2, m_max=3, radial_points=24")) {
+                    "ETO H-atom with overridden n_xi=4, n_eta=2, m_max=3, quad.tol=1e-7")) {
             aim_ctx_destroy(wctx);
             aim_ctx_destroy(ctx);
             return 1;
@@ -185,7 +194,7 @@ int main(void)
         if (!expect(aim_ctx_set_param_i64(wctx, "eto.n_xi", 11) == AIM_OK &&
                     aim_ctx_set_param_i64(wctx, "eto.n_eta", 6) == AIM_OK &&
                     aim_ctx_set_param_i64(wctx, "eto.m_max", 0) == AIM_OK &&
-                    aim_ctx_set_param_i64(wctx, "eto.radial_points", 24) == AIM_OK,
+                    aim_ctx_set_param_f64(wctx, "quad.tol", 1e-7) == AIM_OK,
                     "configure heap-fallback ETO parameters (sb n2d=132 > 128)")) {
             aim_ctx_destroy(wctx);
             aim_ctx_destroy(ctx);
@@ -224,10 +233,10 @@ int main(void)
         (void)aim_ctx_reset_params(wctx);
 
         if (!expect(aim_ctx_set_param_i64(wctx, "ion.nr_grid", 26) == AIM_OK &&
-                    aim_ctx_set_param_i64(wctx, "ion.np_u", 10) == AIM_OK &&
-                    aim_ctx_set_param_i64(wctx, "ion.np_th", 8) == AIM_OK &&
+                    aim_ctx_set_param_f64(wctx, "quad.tol", 1e-8) == AIM_OK &&
+                    aim_ctx_set_param_i64(wctx, "quad.max_radial_panels", 128) == AIM_OK &&
                     aim_ctx_set_param_f64(wctx, "ion.ias_tol", 1e-8) == AIM_OK,
-                    "configure ion.* overrides")) {
+                    "configure ion.* and quad.* overrides")) {
             aim_ctx_destroy(wctx);
             aim_ctx_destroy(ctx);
             return 1;

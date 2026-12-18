@@ -24,7 +24,7 @@ int main(void)
         snprintf(path, sizeof(path), "%s/tests/data/h2co_pbe0_def2tzvp.wfx", AIM_SOURCE_DIR);
         aim_wfn *w = aim_wfn_load_file(path, &fmt, &oerr, &rep, &st);
         aim_atom_result ar[4];
-        if (!w || aim_integrate_basins_zero_ode(ctx, w, 24, 48, 40, 0, ar, NULL) != AIM_OK) {
+        if (!w || aim_integrate_basins_zero_ode(ctx, w, 0, ar, NULL) != AIM_OK) {
             fprintf(stderr, "FAIL: H2CO basin integration (%s)\n", path);
             return 1;
         }

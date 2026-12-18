@@ -401,7 +401,7 @@ AIM_API int32_t aim_h5_eval_periodic_density(
 enum aim_crystal_ias_mode {
     AIM_CRYSTAL_IAS_VORONOI_POLISH = 0, /* lock crystallographic mirror faces; polish curved faces */
     AIM_CRYSTAL_IAS_VORONOI_ONLY   = 1, /* fast analytical Wigner-Seitz / radical-Voronoi polyhedra */
-    AIM_CRYSTAL_IAS_OWNER_GRID     = 2  /* composite-midpoint 3D periodic gradient-ascent owner grid */
+    AIM_CRYSTAL_IAS_OWNER_GRID     = 2  /* adaptive 2x2x2 Gauss subcell 3D periodic gradient-ascent owner grid */
 };
 
 /* Write or replace /fields/uniform_grid on an isolated aim_h5 molecule container:

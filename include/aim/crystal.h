@@ -72,11 +72,11 @@ AIM_API int32_t aim_crystal_eval_density_batch(
     double *hess_out,
     double *lap_out);
 
-/* Verify zero-flux nabla(rho) . n == 0 across crystallographic Wigner-Seitz / mirror faces:
- * writes max |nabla(rho) . n| on {111} and {100} faces into face_flux_out[2]. */
+/* Verify zero-flux nabla(rho) . n == 0 across crystallographic Wigner-Seitz / mirror faces
+ * using adaptive 2D Gauss-Kronrod quadrature: writes max |nabla(rho) . n| on {111} and {100} faces
+ * into face_flux_out2[2]. */
 AIM_API int32_t aim_crystal_verify_ws_zero_flux(
     const aim_crystal *crystalystal,
-    int32_t n_grid_per_face,
     double *face_flux_out2);
 
 /* Classify torus critical points per primitive cell and verify chi(T^3) = n - b + r - c == 0:
@@ -91,18 +91,15 @@ AIM_API int32_t aim_crystal_torus_topology(
     int32_t *counts_nbrc_out4,
     int32_t *euler_torus_out);
 
-/* Integrate primitive-cell atomic basins in either AIM_SYM_MAXIMAL (one octant times eight)
- * or explicit AIM_SYM_C1 ("dumb way" full 4*pi rays), reporting honest N(Omega), q, G, K, L:
+/* Integrate primitive-cell atomic basins adaptively in either AIM_SYM_MAXIMAL (certified orbit &
+ * irreducible site-wedge projection) or explicit AIM_SYM_C1, reporting honest N(Omega), q, G, K, L:
  * out_atoms_flat[n_basis_atoms * 8] = {Z, N, q, volume, G, K, L, r_bcp_along_bond}
- * summary_out[3] = {N_sum - N_cell_exact, sum_L, max_abs_L}. AIM_SYM_MAXIMAL uses the octants only where the
- * cubic group passes the tests of aim_crystal_torus_topology; otherwise it integrates as AIM_SYM_C1, and
- * r_bcp_along_bond, which rests on that group, is NaN in both modes. */
+ * summary_out[3] = {N_sum - N_cell_exact, sum_L, max_abs_L}. AIM_SYM_MAXIMAL uses the symmetry wedge
+ * only where the cubic group passes aim_crystal_torus_topology; otherwise it falls back to AIM_SYM_C1
+ * and sets r_bcp_along_bond to NaN in both modes. */
 AIM_API int32_t aim_crystal_integrate_cell_flat(
     aim_ctx *ctx,
     const aim_crystal *crystalystal,
-    int32_t n_theta,
-    int32_t n_phi,
-    int32_t n_rad,
     int32_t sym_mode,
     double *out_atoms_flat,
     double *summary_out3);

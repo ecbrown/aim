@@ -598,7 +598,7 @@ static char *aim_wasm_format_result_json(aim_ctx *ctx, const aim_wfn *wfn, int32
                 bas_rc = AIM_OK;
                 n_basins = nat;
                 for (int32_t a = 0; a < nat; ++a) {
-                    int32_t rc = aim_integrate_atom_adaptive(ctx, wfn, a, 6, 8, 3e-3, 2e-2, 160, 1, &atoms[a], NULL);
+                    int32_t rc = aim_integrate_atom_adaptive(ctx, wfn, a, 3e-3, 2e-2, 160, 1, &atoms[a], NULL);
                     if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
                         bas_rc = rc;
                         break;
@@ -608,7 +608,7 @@ static char *aim_wasm_format_result_json(aim_ctx *ctx, const aim_wfn *wfn, int32
             } else {
                 aim_density_basins_report brep;
                 memset(&brep, 0, sizeof(brep));
-                bas_rc = aim_integrate_density_basins(ctx, wfn, &opt, 6, 8, 5e-3, 0, max_bas, atoms, errors, &brep);
+                bas_rc = aim_integrate_density_basins(ctx, wfn, &opt, 5e-3, 0, max_bas, atoms, errors, &brep);
                 n_basins = brep.n_basins;
             }
         }

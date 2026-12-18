@@ -429,14 +429,44 @@ static void aim_mad_poisson_free(aim_mad_poisson_ctr *tabs, int32_t n_atoms)
     free(tabs);
 }
 
+typedef struct aim_mad_poisson_ctx {
+    const aim_multipole_approx_density *c;
+    int32_t A;
+    int32_t mode; /* 0 = in_tab (r^{2l+2}), 1 = out_tab (r), 2 = both */
+    double *gl;
+} aim_mad_poisson_ctx;
+
+static int32_t aim_mad_poisson_fn(double u, double *f_out, void *user)
+{
+    aim_mad_poisson_ctx *pc = (aim_mad_poisson_ctx *)user;
+    const aim_multipole_approx_density *c = pc->c;
+    const int32_t nlm = c->nlm;
+    aim_mad_eval_rad_lm(c, pc->A, u, pc->gl);
+    if (pc->mode == 0 || pc->mode == 2) {
+        double upow = u * u;
+        for (int32_t l = 0, lm = 0; l <= c->lmax; ++l) {
+            const int n_m = 2 * l + 1;
+            for (int m = 0; m < n_m; ++m, ++lm) f_out[lm] = upow * pc->gl[lm];
+            upow *= u * u;
+        }
+        if (pc->mode == 2) {
+            for (int32_t lm = 0; lm < nlm; ++lm) f_out[nlm + lm] = u * pc->gl[lm];
+        }
+    } else {
+        for (int32_t lm = 0; lm < nlm; ++lm) f_out[lm] = u * pc->gl[lm];
+    }
+    return AIM_OK;
+}
+
 static int32_t aim_mad_poisson_build(const aim_multipole_approx_density *c, aim_mad_poisson_ctr **tabs_out)
 {
     const int32_t na = c->n_atoms, nlm = c->nlm;
     aim_mad_poisson_ctr *tabs = (aim_mad_poisson_ctr *)calloc((size_t)na, sizeof(*tabs));
     if (!tabs) return AIM_ERR_NOMEM;
-    double xq[8], wq[8], *gl = (double *)malloc((size_t)nlm * sizeof(double));
-    if (!gl) { free(tabs); return AIM_ERR_NOMEM; }
-    aim_gauss_legendre(8, xq, wq);
+    double *gl = (double *)malloc((size_t)nlm * sizeof(double));
+    double *seg = (double *)malloc((size_t)nlm * sizeof(double));
+    if (!gl || !seg) { free(gl); free(seg); free(tabs); return AIM_ERR_NOMEM; }
+    const aim_quad_1d_opts popts = {1e-11, 1e-10, 64, 8, 0, 0, NULL};
 
     for (int32_t A = 0; A < na; ++A) {
         const int32_t N = c->n_node[A];
@@ -446,28 +476,19 @@ static int32_t aim_mad_poisson_build(const aim_multipole_approx_density *c, aim_
         tabs[A].in_tab = (double *)calloc((size_t)(nlm * N), sizeof(double));
         tabs[A].out_tab = (double *)calloc((size_t)(nlm * N), sizeof(double));
         if (!tabs[A].r_nodes || !tabs[A].in_tab || !tabs[A].out_tab) {
-            free(gl); aim_mad_poisson_free(tabs, na); return AIM_ERR_NOMEM;
+            free(gl); free(seg); aim_mad_poisson_free(tabs, na); return AIM_ERR_NOMEM;
         }
         for (int32_t i = 0; i < N; ++i) tabs[A].r_nodes[i] = sqrt(tn[i]);
         tabs[A].r_last = tabs[A].r_nodes[N - 1];
+        aim_mad_poisson_ctx pctx = {c, A, 0, gl};
         for (int32_t i = 0; i < N - 1; ++i) {
             const double ra = tabs[A].r_nodes[i], rb = tabs[A].r_nodes[i + 1];
-            const double mid = 0.5 * (ra + rb), half = 0.5 * (rb - ra);
-            for (int32_t lm = 0; lm < nlm; ++lm) {
-                tabs[A].in_tab[(size_t)lm * N + (i + 1)] = tabs[A].in_tab[(size_t)lm * N + i];
+            int32_t rc = aim_quad_1d_vec(NULL, ra, rb, nlm, aim_mad_poisson_fn, &pctx, &popts, seg, NULL);
+            if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
+                free(gl); free(seg); aim_mad_poisson_free(tabs, na); return rc;
             }
-            for (int q = 0; q < 8; ++q) {
-                const double u = mid + half * xq[q];
-                const double wt = half * wq[q];
-                aim_mad_eval_rad_lm(c, A, u, gl);
-                double upow = u * u;
-                for (int32_t l = 0, lm = 0; l <= c->lmax; ++l) {
-                    const int n_m = 2 * l + 1;
-                    for (int m = 0; m < n_m; ++m, ++lm) {
-                        tabs[A].in_tab[(size_t)lm * N + (i + 1)] += wt * upow * gl[lm];
-                    }
-                    upow *= u * u;
-                }
+            for (int32_t lm = 0; lm < nlm; ++lm) {
+                tabs[A].in_tab[(size_t)lm * N + (i + 1)] = tabs[A].in_tab[(size_t)lm * N + i] + seg[lm];
             }
         }
         aim_mad_eval_rad_lm(c, A, tabs[A].r_last, gl);
@@ -475,23 +496,20 @@ static int32_t aim_mad_poisson_build(const aim_multipole_approx_density *c, aim_
         for (int32_t lm = 0; lm < nlm; ++lm) {
             tabs[A].out_tab[(size_t)lm * N + (N - 1)] = gl[lm] * inv2k;
         }
+        pctx.mode = 1;
         for (int32_t i = N - 2; i >= 0; --i) {
             const double ra = tabs[A].r_nodes[i], rb = tabs[A].r_nodes[i + 1];
-            const double mid = 0.5 * (ra + rb), half = 0.5 * (rb - ra);
-            for (int32_t lm = 0; lm < nlm; ++lm) {
-                tabs[A].out_tab[(size_t)lm * N + i] = tabs[A].out_tab[(size_t)lm * N + (i + 1)];
+            int32_t rc = aim_quad_1d_vec(NULL, ra, rb, nlm, aim_mad_poisson_fn, &pctx, &popts, seg, NULL);
+            if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
+                free(gl); free(seg); aim_mad_poisson_free(tabs, na); return rc;
             }
-            for (int q = 0; q < 8; ++q) {
-                const double u = mid + half * xq[q];
-                const double wt = half * wq[q];
-                aim_mad_eval_rad_lm(c, A, u, gl);
-                for (int32_t lm = 0; lm < nlm; ++lm) {
-                    tabs[A].out_tab[(size_t)lm * N + i] += wt * u * gl[lm];
-                }
+            for (int32_t lm = 0; lm < nlm; ++lm) {
+                tabs[A].out_tab[(size_t)lm * N + i] = tabs[A].out_tab[(size_t)lm * N + (i + 1)] + seg[lm];
             }
         }
     }
     free(gl);
+    free(seg);
     *tabs_out = tabs;
     return AIM_OK;
 }
@@ -499,34 +517,25 @@ static int32_t aim_mad_poisson_build(const aim_multipole_approx_density *c, aim_
 static double aim_mad_poisson_eval_ctr(
     const aim_multipole_approx_density *c, const aim_mad_poisson_ctr *tab, int32_t A, const double xyz[3])
 {
-    static const double x4[4] = {-0.8611363115940526, -0.3399810435848563, 0.3399810435848563, 0.8611363115940526};
-    static const double w4[4] = {0.3478548451374538, 0.6521451548625461, 0.6521451548625461, 0.3478548451374538};
     const double *R = c->xyz + 3 * A;
     const double x[3] = {xyz[0] - R[0], xyz[1] - R[1], xyz[2] - R[2]};
     const double r = sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
     const int32_t N = tab->N, nlm = c->nlm;
-    double in_v[81], out_v[81], gl[81];
+    double in_v[81], out_v[81], gl[81], seg2[162];
     if (nlm > 81) return 0.0;
+    const aim_quad_1d_opts popts = {1e-11, 1e-10, 32, 6, 0, 0, NULL};
 
     if (r >= tab->r_last) {
         const double exp_tail = exp(-c->kappa[A] * (r * r - tab->r_last * tab->r_last));
         const double r_top = fmin(r, tab->r_last + 8.0 / sqrt(c->kappa[A]));
-        const double mid = 0.5 * (tab->r_last + r_top), half = 0.5 * (r_top - tab->r_last);
         for (int32_t lm = 0; lm < nlm; ++lm) {
             in_v[lm] = tab->in_tab[(size_t)lm * N + (N - 1)];
             out_v[lm] = tab->out_tab[(size_t)lm * N + (N - 1)] * exp_tail;
         }
-        if (half > 0.0) {
-            for (int q = 0; q < 4; ++q) {
-                const double u = mid + half * x4[q];
-                const double wt = half * w4[q];
-                aim_mad_eval_rad_lm(c, A, u, gl);
-                double upow = u * u;
-                for (int32_t l = 0, lm = 0; l <= c->lmax; ++l) {
-                    const int n_m = 2 * l + 1;
-                    for (int m = 0; m < n_m; ++m, ++lm) in_v[lm] += wt * upow * gl[lm];
-                    upow *= u * u;
-                }
+        if (r_top > tab->r_last) {
+            aim_mad_poisson_ctx pctx = {c, A, 0, gl};
+            if (aim_quad_1d_vec(NULL, tab->r_last, r_top, nlm, aim_mad_poisson_fn, &pctx, &popts, seg2, NULL) == AIM_OK) {
+                for (int32_t lm = 0; lm < nlm; ++lm) in_v[lm] += seg2[lm];
             }
         }
     } else {
@@ -536,24 +545,16 @@ static double aim_mad_poisson_eval_ctr(
             if (tab->r_nodes[mid] <= r) lo = mid; else hi = mid;
         }
         const double ra = tab->r_nodes[lo];
-        const double mid = 0.5 * (ra + r), half = 0.5 * (r - ra);
         for (int32_t lm = 0; lm < nlm; ++lm) {
             in_v[lm] = tab->in_tab[(size_t)lm * N + lo];
             out_v[lm] = tab->out_tab[(size_t)lm * N + lo];
         }
-        if (half > 0.0) {
-            for (int q = 0; q < 4; ++q) {
-                const double u = mid + half * x4[q];
-                const double wt = half * w4[q];
-                aim_mad_eval_rad_lm(c, A, u, gl);
-                double upow = u * u;
-                for (int32_t l = 0, lm = 0; l <= c->lmax; ++l) {
-                    const int n_m = 2 * l + 1;
-                    for (int m = 0; m < n_m; ++m, ++lm) {
-                        in_v[lm] += wt * upow * gl[lm];
-                        out_v[lm] -= wt * u * gl[lm];
-                    }
-                    upow *= u * u;
+        if (r > ra) {
+            aim_mad_poisson_ctx pctx = {c, A, 2, gl};
+            if (aim_quad_1d_vec(NULL, ra, r, 2 * nlm, aim_mad_poisson_fn, &pctx, &popts, seg2, NULL) == AIM_OK) {
+                for (int32_t lm = 0; lm < nlm; ++lm) {
+                    in_v[lm] += seg2[lm];
+                    out_v[lm] -= seg2[nlm + lm];
                 }
             }
         }

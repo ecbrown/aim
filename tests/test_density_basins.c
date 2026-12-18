@@ -74,12 +74,12 @@ static int test_li2(aim_ctx *other, aim_ctx *threaded)
 
     /* too small a list is refused whole */
     memset(b, 0, sizeof(b));
-    int32_t rc = aim_integrate_density_basins(threaded, w, NULL, 48, 48, 5e-5, 400000, 2, b, NULL, &s);
+    int32_t rc = aim_integrate_density_basins(threaded, w, NULL, 5e-5, 400000, 2, b, NULL, &s);
     CHECK(rc == AIM_ERR_RANGE && (s.status_flags & AIM_DBAS_NO_ROOM) && s.n_attractors == 3 && s.n_basins == 0 &&
               b[0].N == 0.0,
           "Li2 with room for two basins: rc=%d flags=%d n=%d", rc, s.status_flags, s.n_attractors);
 
-    rc = aim_integrate_density_basins(threaded, w, NULL, 48, 48, 5e-5, 400000, 3, b, r, &s);
+    rc = aim_integrate_density_basins(threaded, w, NULL, 5e-5, 400000, 3, b, r, &s);
     CHECK(rc == AIM_OK, "Li2 density basins rc=%d flags=%d", rc, s.status_flags);
     printf("Li2: n=%d (%d nuclear) N=%.6f %.6f %.6f residual=%.1e max|L|=%.1e euler=%d flags=%d\n", s.n_basins,
            s.n_nuclear, b[0].N, b[1].N, b[2].N, s.closure_residual, s.max_abs_L, s.search.euler, s.status_flags);
@@ -94,12 +94,12 @@ static int test_li2(aim_ctx *other, aim_ctx *threaded)
               s.sum_N == b[0].N + b[1].N + b[2].N,
           "Li2 closure");
 
-    rc = aim_integrate_density_basins(other, w, NULL, 48, 48, 5e-5, 400000, 3, b1, NULL, &s1);
+    rc = aim_integrate_density_basins(other, w, NULL, 5e-5, 400000, 3, b1, NULL, &s1);
     CHECK(rc == AIM_OK && memcmp(b, b1, sizeof(b)) == 0 && s1.sum_N == s.sum_N,
           "Li2 basins differ between %d and %d threads", AIM_TEST_THREAD_COUNT_ALT, AIM_TEST_THREAD_COUNT);
 
     double flat[42], cen[9], rep[27], sum[14];
-    rc = aim_integrate_density_basins_flat(threaded, w, 48, 48, 5e-5, 400000, 3, flat, cen, rep, sum);
+    rc = aim_integrate_density_basins_flat(threaded, w, 5e-5, 400000, 3, flat, cen, rep, sum);
     CHECK(rc == AIM_OK && sum[4] == 3.0 && sum[8] == s.sum_N && flat[0] == b[0].N && flat[28] == b[2].N &&
               cen[8] == b[2].center[2] && rep[5] == (double)r[0].n_rays,
           "Li2 flat density basins");
@@ -125,14 +125,14 @@ static int test_li2(aim_ctx *other, aim_ctx *threaded)
             att[3 + q] = t;
         }
     }
-    CHECK(aim_integrate_attractor_basin_flat(threaded, w, 3, att, 2, 48, 48, 5e-5, 400000, one, one_rep) == AIM_OK &&
+    CHECK(aim_integrate_attractor_basin_flat(threaded, w, 3, att, 2, 5e-5, 400000, one, one_rep) == AIM_OK &&
               one[0] == b[2].N && one[8] == b[2].L && one_rep[5] == (double)r[2].n_rays,
           "Li2 flat attractor basin N=%.15f %.15f", one[0], b[2].N);
 
     /* the older entry point still returns one result per nucleus, and says that the partition is not topological */
     aim_atom_result old[3];
     memset(old, 0, sizeof(old));
-    CHECK(aim_integrate_basins(threaded, w, 24, 48, 40, 0, old, NULL, NULL) == AIM_ERR_CONVERGE && old[2].N == 0.0,
+    CHECK(aim_integrate_basins(threaded, w, 0, old, NULL, NULL) == AIM_ERR_CONVERGE && old[2].N == 0.0,
           "Li2 aim_integrate_basins");
     printf("Li2 nuclear partition: N=%.6f %.6f\n", old[0].N, old[1].N);
     CHECK(fabs(old[0].N + old[1].N - 6.0) < 2e-4 && fabs(old[0].N - 3.0) < 2e-4, "Li2 nuclear partition");
@@ -147,7 +147,7 @@ static int test_h2o(aim_ctx *threaded)
     aim_atom_result b[3], a;
     aim_basin_report r[3], ra;
     aim_density_basins_report s;
-    int32_t rc = aim_integrate_density_basins(threaded, w, NULL, 24, 48, 5e-5, 400000, 3, b, r, &s);
+    int32_t rc = aim_integrate_density_basins(threaded, w, NULL, 5e-5, 400000, 3, b, r, &s);
     CHECK(rc == AIM_OK && s.n_basins == 3 && s.n_nuclear == 3 && s.n_non_nuclear == 0,
           "H2O density basins rc=%d flags=%d n=%d", rc, s.status_flags, s.n_attractors);
     CHECK(fabs(s.closure_residual) < 2e-4, "H2O closure %.2e", s.closure_residual);
@@ -155,7 +155,7 @@ static int test_h2o(aim_ctx *threaded)
      * would also pass if narrowing a bracket moved charge between basins. */
     const double ref_N[3] = {9.16582179, 0.417124423, 0.417125463};
     for (int k = 0; k < 3; ++k) {
-        CHECK(aim_integrate_atom_adaptive(threaded, w, k, 24, 48, 5e-5, 3e-3, 400000, 0, &a, &ra) == AIM_OK,
+        CHECK(aim_integrate_atom_adaptive(threaded, w, k, 5e-5, 3e-3, 400000, 0, &a, &ra) == AIM_OK,
               "H2O atom %d", k);
         printf("H2O atom %d: N=%.7f adaptive %.7f\n", k, b[k].N, a.N);
         CHECK(b[k].nuclear_charge == a.nuclear_charge && fabs(b[k].N - a.N) < 1e-4 && fabs(b[k].L - a.L) < 1e-4,
@@ -178,21 +178,21 @@ static int test_tail(aim_ctx *threaded, const char *name, double n_tail, double 
 
     /* one attractor per nucleus: every result is written, and the status says that the basins are not converged */
     memset(old, 0, sizeof(old));
-    int32_t rc = aim_integrate_basins(threaded, w, 24, 48, 40, 0, old, NULL, sum);
+    int32_t rc = aim_integrate_basins(threaded, w, 0, old, NULL, sum);
     CHECK(rc == AIM_ERR_CONVERGE && old[0].N > 1.0 && old[1].N > 1.0 &&
               sum[0] == old[0].N + old[1].N - aim_wfn_nelec(w),
           "%s aim_integrate_basins rc=%d", name, rc);
-    CHECK(aim_integrate_basins_flat(threaded, w, 24, 48, 40, 0, flat, flat_sum) == AIM_ERR_CONVERGE &&
+    CHECK(aim_integrate_basins_flat(threaded, w, 0, flat, flat_sum) == AIM_ERR_CONVERGE &&
               flat[0] == old[0].N && flat[14] == old[1].N && flat_sum[0] == sum[0],
           "%s flat results under AIM_ERR_CONVERGE", name);
     aim_atom_result a;
-    CHECK(aim_integrate_atom_adaptive(threaded, w, 0, 24, 48, 5e-5, 3e-3, 400000, 0, &a, &ra) == AIM_OK &&
+    CHECK(aim_integrate_atom_adaptive(threaded, w, 0, 5e-5, 3e-3, 400000, 0, &a, &ra) == AIM_OK &&
               !ra.converged && ra.n_unconverged_panels > 0,
           "%s adaptive Li converged=%d", name, ra.converged);
 
     /* Request the same absolute tolerance used to judge the small tail basin; 5e-5 e allowed its NNA estimate to stop
      * at the initial angular mesh, well before this regression's 2e-6 to 2e-5 e reference tolerance. */
-    rc = aim_integrate_density_basins(threaded, w, NULL, 24, 48, tol_tail, 400000, 3, b, r, &s);
+    rc = aim_integrate_density_basins(threaded, w, NULL, tol_tail, 400000, 3, b, r, &s);
     const int32_t fell_back = (s.status_flags & AIM_DBAS_FLOW_FALLBACK) != 0;
     CHECK(rc == AIM_OK && s.n_basins == 3 && s.n_nuclear == 2 && s.n_non_nuclear == 1 &&
               s.n_unconverged_basins == 0 && (s.status_flags & ~AIM_DBAS_FLOW_FALLBACK) == 0 &&
@@ -214,7 +214,7 @@ static int test_separated(aim_ctx *threaded, const char *name, int natom, int32_
     aim_atom_result b[3];
     memset(b, 0, sizeof(b));
     aim_density_basins_report s;
-    int32_t rc = aim_integrate_density_basins(threaded, w, NULL, 24, 48, 5e-5, 400000, 3, b, NULL, &s);
+    int32_t rc = aim_integrate_density_basins(threaded, w, NULL, 5e-5, 400000, 3, b, NULL, &s);
     CHECK(rc == expected && s.n_basins == natom && s.n_nuclear == natom && s.n_unconverged_basins == 0 &&
               ((s.status_flags & AIM_DBAS_PH_MISMATCH) != 0) == (expected == AIM_ERR_CONVERGE),
           "%s rc=%d flags=%d n=%d euler=%d", name, rc, s.status_flags, s.n_basins, s.search.euler);
@@ -225,7 +225,7 @@ static int test_separated(aim_ctx *threaded, const char *name, int natom, int32_
         aim_atom_result omp_basins[3];
         aim_density_basins_report omp_report;
         memset(omp_basins, 0, sizeof(omp_basins));
-        int32_t omp_rc = aim_integrate_density_basins(omp, w, NULL, 24, 48, 5e-5, 400000, 3,
+        int32_t omp_rc = aim_integrate_density_basins(omp, w, NULL, 5e-5, 400000, 3,
                                                        omp_basins, NULL, &omp_report);
         aim_ctx_destroy(omp);
         CHECK(omp_rc == expected && memcmp(omp_basins, b, sizeof(b)) == 0 && omp_report.sum_N == s.sum_N,
@@ -246,7 +246,7 @@ static int test_pitchfork(aim_ctx *threaded, const char *name, double n_central,
     aim_atom_result b[3], one, whole;
     aim_basin_report rb[3], r1, r2;
     aim_density_basins_report s;
-    int32_t rc = aim_integrate_density_basins(threaded, w, NULL, 24, 48, 5e-5, 400000, 3, b, rb, &s);
+    int32_t rc = aim_integrate_density_basins(threaded, w, NULL, 5e-5, 400000, 3, b, rb, &s);
     CHECK((rc == AIM_OK || rc == AIM_ERR_CONVERGE) && s.n_basins == 3 && (s.status_flags & AIM_DBAS_FLOW_FALLBACK),
           "%s density basins rc=%d flags=%d n=%d", name, rc, s.status_flags, s.n_basins);
     printf("%s: rc=%d central N=%.7f converged=%d total error=%.1e flags=%d\n", name, rc, b[2].N, rb[2].converged,
@@ -261,11 +261,11 @@ static int test_pitchfork(aim_ctx *threaded, const char *name, double n_central,
     /* the same maxima handed to the single-basin entry, which uses the default path, and the nuclear partition */
     double att[9];
     for (int a = 0; a < 3; ++a) memcpy(&att[3 * a], b[a].center, sizeof(b[a].center));
-    rc = aim_integrate_attractor_basin(threaded, w, 3, att, 2, 24, 48, 5e-5, 400000, &one, &r1);
+    rc = aim_integrate_attractor_basin(threaded, w, 3, att, 2, 5e-5, 400000, &one, &r1);
     CHECK((rc == AIM_OK || rc == AIM_ERR_CONVERGE) && (rc == AIM_OK) == (r1.converged != 0) &&
               fabs(one.N - n_central) < 5e-5,
           "%s attractor basin rc=%d N=%.7f converged=%d", name, rc, one.N, r1.converged);
-    CHECK(aim_integrate_atom_adaptive(threaded, w, 2, 24, 48, 5e-5, 3e-3, 400000, 0, &whole, &r2) == AIM_OK &&
+    CHECK(aim_integrate_atom_adaptive(threaded, w, 2, 5e-5, 3e-3, 400000, 0, &whole, &r2) == AIM_OK &&
               r2.converged && fabs(whole.N - n_central) < 5e-5,
           "%s atom basin N=%.7f converged=%d", name, whole.N, r2.converged);
     aim_wfn_destroy(w);
@@ -291,7 +291,7 @@ static int test_pitchfork_near(aim_ctx *threaded)
     aim_atom_result b[3];
     aim_basin_report rb[3];
     aim_density_basins_report s;
-    int32_t rc = aim_integrate_density_basins(threaded, w, NULL, 24, 48, 1e-5, 400000, 3, b, rb, &s);
+    int32_t rc = aim_integrate_density_basins(threaded, w, NULL, 1e-5, 400000, 3, b, rb, &s);
     CHECK((rc == AIM_OK || rc == AIM_ERR_CONVERGE) && s.n_basins == 3, "near pitchfork: rc=%d n=%d", rc,
           s.n_basins);
     printf("near pitchfork: rc=%d central N=%.7f (reference %.6f) converged=%d flags=%d\n", rc, b[2].N, exact,

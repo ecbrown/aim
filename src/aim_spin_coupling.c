@@ -545,9 +545,9 @@ static int32_t *aim_sc_build_site_perm(
 typedef struct aim_sc_grid_job {
     int32_t               nb;
     const double         *centers;
-    int32_t               n_rad;
+    int32_t               n_r;
     int32_t               n_ang;
-    const double         *rad_x;
+    const double         *rad_r;
     const double         *rad_w;
     const double         *ang_dir3;
     const double         *ang_w;
@@ -563,19 +563,15 @@ static void aim_sc_grid_worker(aim_int begin, aim_int end, int32_t tid, void *ar
     (void)tid;
     const aim_sc_grid_job *jb = (const aim_sc_grid_job *)arg;
     double *scr = (double *)malloc((size_t)jb->bf->n_scratch * sizeof(double));
-    const int32_t n_per = jb->n_rad * jb->n_ang;
-    const double Rm = 1.5;
+    const int32_t n_per = jb->n_r * jb->n_ang;
     for (aim_int k = begin; k < end; ++k) {
         int32_t b = (int32_t)(k / n_per);
         if (jb->sym_orb && jb->sym_orb->site_rep[b] != b) continue;
         int32_t rem = (int32_t)(k % n_per);
         int32_t ir = rem / jb->n_ang;
         int32_t ia = rem % jb->n_ang;
-        double t = 0.5 * (1.0 + jb->rad_x[ir]);
-        double one_m = (1.0 - t > 1e-12) ? (1.0 - t) : 1e-12;
-        double r_val = Rm * (t * t) / one_m;
-        double dr_dx = 0.5 * Rm * t * (2.0 - t) / (one_m * one_m);
-        double w_r = jb->rad_w[ir] * dr_dx * r_val * r_val;
+        double r_val = jb->rad_r[ir];
+        double w_r = jb->rad_w[ir];
         const double *d3 = jb->ang_dir3 + 3u * (size_t)ia;
         double pt[3] = {
             jb->centers[3 * b + 0] + r_val * d3[0],
@@ -612,7 +608,7 @@ static void aim_sc_grid_worker(aim_int begin, aim_int end, int32_t tid, void *ar
 static int32_t aim_sc_build_grid_common(
     aim_ctx *ctx, const aim_wfn *wfn_opt, const aim_density_source *src_opt,
     int32_t nat, const double *atomic_Z, const double *atom_xyz,
-    int32_t radial_n, int32_t lebedev_n, int32_t max_basins, aim_sc_grid *out)
+    int32_t max_basins, aim_sc_grid *out)
 {
     memset(out, 0, sizeof(*out));
     if (nat <= 0 || !atomic_Z || !atom_xyz) return AIM_ERR_ARG;
@@ -767,55 +763,52 @@ static int32_t aim_sc_build_grid_common(
         if (cap_rc < 0) rc = cap_rc;
     }
 
-    int32_t n_rad = (radial_n > 0) ? radial_n : 28;
-    const int32_t req_leb = (lebedev_n > 0) ? lebedev_n : 110;
-    double *ang_d3 = NULL, *ang_w = NULL;
-    int32_t n_ang = 0;
+    const int32_t c1_sym = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
+        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
+    const double geom_tol = ctx ? aim_ctx_param_f64_or(ctx, "sym.geom_tol", 1e-7) : 1e-7;
+    aim_sym_group sym_grp;
+    aim_sym_orbits sym_orb;
+    memset(&sym_grp, 0, sizeof(sym_grp));
+    memset(&sym_orb, 0, sizeof(sym_orb));
+    int32_t *basin_perm = NULL;
+    int have_sym = 0;
+    if (rc == AIM_OK && !c1_sym && nb > 1) {
+        int32_t drc = src_opt ? aim_sym_detect_source(ctx, src_opt, &sym_grp)
+                              : aim_sym_detect_wfn(ctx, wfn_opt, &sym_grp);
+        if (drc == AIM_OK && sym_grp.n_ops > 1 &&
+            aim_sym_build_orbits(&sym_grp, nb, attr_xyz, geom_tol, &sym_orb) == AIM_OK &&
+            sym_orb.n_orbits < nb) {
+            basin_perm = aim_sc_build_site_perm(&sym_grp, nb, attr_xyz, geom_tol);
+            if (basin_perm) have_sym = 1;
+        }
+    }
+
+    int32_t n_r = 0, n_ang = 0;
+    double *rad_r = NULL, *rad_w = NULL, *ang_d3 = NULL, *ang_w = NULL;
     if (rc == AIM_OK) {
-        rc = aim_lebedev_sphere(req_leb, 1, &ang_d3, &ang_w, &n_ang);
+        rc = aim_quad_build_multicenter_grid(
+            ctx, AIM_QUAD_RAD_TREUTLER, 1.5, 80.0, &bf, nb, basin_centers,
+            have_sym ? &sym_orb : NULL, 110, &n_r, &rad_r, &rad_w, &n_ang, &ang_d3, &ang_w);
     }
     if (rc == AIM_OK &&
-        (n_rad > INT32_MAX / n_ang || (size_t)nb > SIZE_MAX / (size_t)n_rad / (size_t)n_ang / (3u * sizeof(double)))) {
+        (n_r > INT32_MAX / n_ang || (size_t)nb > SIZE_MAX / (size_t)n_r / (size_t)n_ang / (3u * sizeof(double)))) {
         rc = AIM_ERR_RANGE;
     }
-    aim_int tot_pts = (rc == AIM_OK) ? (aim_int)nb * (aim_int)n_rad * (aim_int)n_ang : 0;
-    double *rad_x = (rc == AIM_OK) ? (double *)malloc((size_t)n_rad * sizeof(double)) : NULL;
-    double *rad_w = (rc == AIM_OK) ? (double *)malloc((size_t)n_rad * sizeof(double)) : NULL;
+    aim_int tot_pts = (rc == AIM_OK) ? (aim_int)nb * (aim_int)n_r * (aim_int)n_ang : 0;
     double *pts_xyz = (rc == AIM_OK) ? (double *)malloc(3u * (size_t)tot_pts * sizeof(double)) : NULL;
     double *pts_w = (rc == AIM_OK) ? (double *)malloc((size_t)tot_pts * sizeof(double)) : NULL;
     int32_t *pts_owner = (rc == AIM_OK) ? (int32_t *)malloc((size_t)tot_pts * sizeof(int32_t)) : NULL;
-    if (rc == AIM_OK && (!rad_x || !rad_w || !pts_xyz || !pts_w || !pts_owner)) {
+    if (rc == AIM_OK && (!pts_xyz || !pts_w || !pts_owner)) {
         rc = AIM_ERR_NOMEM;
     }
 
     if (rc == AIM_OK) {
-        const int32_t c1_sym = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-            ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
-        const double geom_tol = ctx ? aim_ctx_param_f64_or(ctx, "sym.geom_tol", 1e-7) : 1e-7;
-        aim_sym_group sym_grp;
-        aim_sym_orbits sym_orb;
-        memset(&sym_grp, 0, sizeof(sym_grp));
-        memset(&sym_orb, 0, sizeof(sym_orb));
-        int32_t *basin_perm = NULL;
-        int have_sym = 0;
-        if (!c1_sym && nb > 1) {
-            int32_t drc = src_opt ? aim_sym_detect_source(ctx, src_opt, &sym_grp)
-                                  : aim_sym_detect_wfn(ctx, wfn_opt, &sym_grp);
-            if (drc == AIM_OK && sym_grp.n_ops > 1 &&
-                aim_sym_build_orbits(&sym_grp, nb, attr_xyz, geom_tol, &sym_orb) == AIM_OK &&
-                sym_orb.n_orbits < nb) {
-                basin_perm = aim_sc_build_site_perm(&sym_grp, nb, attr_xyz, geom_tol);
-                if (basin_perm) have_sym = 1;
-            }
-        }
-
-        aim_gauss_legendre(n_rad, rad_x, rad_w);
         aim_sc_grid_job gj = {
-            nb, basin_centers, n_rad, n_ang, rad_x, rad_w, ang_d3, ang_w,
+            nb, basin_centers, n_r, n_ang, rad_r, rad_w, ang_d3, ang_w,
             &bf, pts_xyz, pts_w, pts_owner, have_sym ? &sym_orb : NULL
         };
         aim_parallel_for(ctx, tot_pts, aim_sc_grid_worker, &gj);
-        const aim_int n_per = (aim_int)n_rad * (aim_int)n_ang;
+        const aim_int n_per = (aim_int)n_r * (aim_int)n_ang;
         for (aim_int k = 0; k < tot_pts; ++k) {
             int32_t b = (int32_t)(k / n_per);
             if (have_sym && sym_orb.site_rep[b] != b) continue;
@@ -846,14 +839,14 @@ static int32_t aim_sc_build_grid_common(
                 }
             }
         }
-        free(basin_perm);
-        aim_sym_orbits_free(&sym_orb);
-        aim_sym_group_free(&sym_grp);
     }
+    free(basin_perm);
+    aim_sym_orbits_free(&sym_orb);
+    aim_sym_group_free(&sym_grp);
 
     free(group); free(lead);
     free(attr_xyz); free(attr_cap); free(attr_weight);
-    free(rad_x); free(rad_w); free(ang_d3); free(ang_w);
+    free(rad_r); free(rad_w); free(ang_d3); free(ang_w);
     if (rc != AIM_OK) {
         free(basin_centers); free(basin_atom);
         free(pts_xyz); free(pts_w); free(pts_owner);
@@ -1161,7 +1154,7 @@ static int32_t aim_sc_extract_spin_1rdm(
 
 int32_t aim_eval_epr_hyperfine(
     aim_ctx *ctx, const aim_wfn *wfn, const int32_t *mass_numbers_opt,
-    int32_t radial_n, int32_t lebedev_n, int32_t max_basins,
+    int32_t max_basins,
     aim_epr_nucleus_result *nuclei_out, double *basin_matrix_iso_mhz_out,
     aim_epr_hyperfine_report *rep_out)
 {
@@ -1206,7 +1199,7 @@ int32_t aim_eval_epr_hyperfine(
     aim_sc_grid grid;
     memset(&grid, 0, sizeof(grid));
     rc = aim_sc_build_grid_common(ctx, rw, NULL, nat, rw->atomic_Z, rw->atom_xyz,
-                                  radial_n, lebedev_n, max_basins, &grid);
+                                  max_basins, &grid);
     if (rc != AIM_OK) {
         free(D_spin); free(fc_mat); free(sd_mat6); free(pso_mat3);
         aim_sc_grid_free(&grid);
@@ -1497,7 +1490,7 @@ int32_t aim_eval_epr_hyperfine(
 int32_t aim_eval_4c_epr_hyperfine(
     aim_ctx *ctx, const aim_wfx_4c_density *d4, double effective_spin_S,
     const int32_t *mass_numbers_opt, const double *host_A_mhz_9n_opt,
-    int32_t radial_n, int32_t lebedev_n, int32_t max_basins,
+    int32_t max_basins,
     aim_4c_epr_nucleus_result *nuclei_out, double *basin_matrix_iso_mhz_out,
     aim_epr_hyperfine_report *rep_out)
 {
@@ -1513,7 +1506,7 @@ int32_t aim_eval_4c_epr_hyperfine(
     aim_sc_grid grid;
     memset(&grid, 0, sizeof(grid));
     rc = aim_sc_build_grid_common(ctx, NULL, &src4, nat, d4->real_atomic_Z, d4->real_atom_xyz,
-                                  radial_n, lebedev_n, max_basins, &grid);
+                                  max_basins, &grid);
     if (rc != AIM_OK) {
         aim_sc_grid_free(&grid);
         return rc;
@@ -1782,7 +1775,7 @@ static int32_t aim_sc_rhf_cphf_system(
 
 int32_t aim_eval_nmr_j_coupling(
     aim_ctx *ctx, const aim_wfn *wfn, const int32_t *mass_numbers_opt,
-    int32_t radial_n, int32_t lebedev_n, int32_t max_pairs, int32_t max_basins,
+    int32_t max_pairs, int32_t max_basins,
     aim_nmr_j_pair_result *pairs_out, double *pair_basin_iso_hz_out,
     aim_nmr_j_report *rep_out)
 {
@@ -1816,7 +1809,7 @@ int32_t aim_eval_nmr_j_coupling(
     aim_sc_grid grid;
     memset(&grid, 0, sizeof(grid));
     int32_t rc = aim_sc_build_grid_common(ctx, rw, NULL, nat, rw->atomic_Z, rw->atom_xyz,
-                                          radial_n, lebedev_n, max_basins, &grid);
+                                          max_basins, &grid);
     if (rc != AIM_OK) {
         aim_sc_grid_free(&grid);
         aim_wfn_destroy(owned);
@@ -2459,7 +2452,7 @@ int32_t aim_eval_nmr_abx_molecule(
     int32_t n_selected_atoms, const int32_t *atom_indices_0based,
     const int32_t *mass_numbers_opt,
     const double *host_sigma_ppm_opt, const double *host_j_iso_hz_opt,
-    double field_tesla, int32_t radial_n, int32_t lebedev_n,
+    double field_tesla,
     int32_t max_lines, aim_nmr_spin_site *sites_out,
     aim_nmr_transition_line *lines_out, aim_nmr_spectrum_report *rep_out)
 {
@@ -2516,7 +2509,7 @@ int32_t aim_eval_nmr_abx_molecule(
             aim_magnetic_atom_result *m_res = (aim_magnetic_atom_result *)calloc((size_t)nat, sizeof(*m_res));
             aim_magnetic_response_report m_rep;
             if (!m_res) return AIM_ERR_NOMEM;
-            int32_t mrc = aim_eval_magnetic_response(ctx, wfn_opt, radial_n, lebedev_n, m_res, NULL, &m_rep);
+            int32_t mrc = aim_eval_magnetic_response(ctx, wfn_opt, m_res, NULL, &m_rep);
             if (mrc == AIM_OK) {
                 for (int32_t k = 0; k < n_selected_atoms; ++k) {
                     int32_t idx = atom_indices_0based[k];
@@ -2549,7 +2542,7 @@ int32_t aim_eval_nmr_abx_molecule(
                 ? (aim_nmr_j_pair_result *)calloc((size_t)n_pairs, sizeof(*j_pairs)) : NULL;
             aim_nmr_j_report j_rep;
             if (n_pairs > 0 && !j_pairs) { free(full_masses); return AIM_ERR_NOMEM; }
-            int32_t jrc = aim_eval_nmr_j_coupling(ctx, wfn_opt, full_masses, radial_n, lebedev_n,
+            int32_t jrc = aim_eval_nmr_j_coupling(ctx, wfn_opt, full_masses,
                                                   n_pairs, 0, j_pairs, NULL, &j_rep);
             free(full_masses);
             if (jrc == AIM_OK) {

@@ -40,7 +40,7 @@ int main(void)
 
     aim_atom_result atoms[2];
     double summary[4] = {0.0};
-    aim_integrate_basins(ctx, wfn_h, 32, 32, 48, 1, atoms, NULL, summary);
+    aim_integrate_basins(ctx, wfn_h, 1, atoms, NULL, summary);
     /* its energy, at the 3e-3 hartree per atom it converges to */
     if (fabs(summary[0]) > 1e-5 || summary[3] > 2e-4 || fabs(summary[2] - E_bo_exact) > 3e-3) {
         fprintf(stderr, "FAIL: H2+ basin closure dN=%.3e max|L|=%.3e dE=%.3e\n", summary[0], summary[3],
@@ -53,7 +53,7 @@ int main(void)
     for (int32_t a = 0; a < 2; ++a) {
         aim_atom_result ar;
         aim_basin_report r;
-        if (aim_integrate_atom_adaptive(ctx, wfn_h, a, 32, 32, 5e-5, 3e-4, 400000, 1, &ar, &r) != AIM_OK ||
+        if (aim_integrate_atom_adaptive(ctx, wfn_h, a, 5e-5, 3e-4, 400000, 1, &ar, &r) != AIM_OK ||
             !r.converged) {
             fprintf(stderr, "FAIL: H2+ adaptive IQA, atom %d\n", (int)a);
             return 1;
