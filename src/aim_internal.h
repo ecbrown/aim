@@ -1137,6 +1137,26 @@ typedef int32_t (*aim_flow_sample_sink_fn)(
     const double *weights,
     void *user);
 
+/* What a sample sink declares to the flow and what the flow reports back. The default (no contract) is every basin's
+ * full image set, which is what a sink that uses the points as sources, or accumulates anything orbital, needs.
+ *
+ * sector_folded = 1 is for a sink that integrates scalar invariants of the stabilizer and uses the points as targets
+ * only: the flow then gives it every sector sample once, with the weight of the 2^n_mirror mirror images that it would
+ * otherwise push, and no samples at all for a basin that is the image of another (its values are the representative's:
+ * representative[] and operation_index[] are the flow's own map, written after the retries and the Becke fallback, and
+ * the only map that a sink may use for the copy). The basins that the Becke partition integrated carry full images
+ * (fold[b] == 1) and the map of the operations that the partition used. */
+typedef struct aim_flow_sink_contract {
+    int32_t  sector_folded;      /* in */
+    int32_t  capacity;           /* in: length of the arrays that follow */
+    int32_t *representative;     /* out [capacity]: the basin whose values stand for basin b (b: computed) */
+    int32_t *operation_index;    /* out [capacity]: the flow's operation that takes the representative to b (0: identity) */
+    int32_t *fold;               /* out [capacity]: images that each sample of basin b stands for (1: the full set) */
+    int32_t  n_basins;           /* out: attractors that the map covers */
+    int32_t  map_valid;          /* out: 1 once the arrays are written */
+    int32_t  n_computed;         /* out: representatives that the flow integrated */
+} aim_flow_sink_contract;
+
 AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled(
     aim_ctx *ctx,
     const aim_density_source *source,
@@ -1177,7 +1197,8 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_source_scaled(
     aim_basin_flow_result *basins_out,
     aim_density_basins_report *report,
     double becke_scale_factor);
-AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_scaled(
+/* the wavefunction flow with a sample sink and its contract (NULL: the default, every basin's full image set) */
+AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_contract(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     const aim_cp_search_options *cp_options,
@@ -1187,7 +1208,8 @@ AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_scaled(
     aim_density_basins_report *report,
     aim_flow_sample_sink_fn sample_sink,
     void *sample_user,
-    double becke_scale_factor);
+    double becke_scale_factor,
+    aim_flow_sink_contract *contract);
 #endif
 
 #define AIM_NATIVE_TERMS_MAX 32

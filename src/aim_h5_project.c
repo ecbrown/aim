@@ -4087,6 +4087,7 @@ typedef struct aim_h5_1c_bie_worker_ctx {
     double *t_vh;
     double *t_vxc;
     int32_t *status;
+    double *t_n;        /* per thread: the sum of w rho, which is the basin's population when the weights are right; may be NULL */
 } aim_h5_1c_bie_worker_ctx;
 
 static void aim_h5_1c_bie_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
@@ -4100,7 +4101,7 @@ static void aim_h5_1c_bie_worker(aim_int begin, aim_int end, int32_t tid, void *
         scr = (double *)calloc(scr_len, sizeof(double));
         if (!scr) { wc->status[use_tid] = AIM_ERR_NOMEM; return; }
     }
-    double acc_vne = 0.0, acc_vh = 0.0, acc_vxc = 0.0;
+    double acc_vne = 0.0, acc_vh = 0.0, acc_vxc = 0.0, acc_n = 0.0;
     for (aim_int i = begin; i < end; ++i) {
         double rho = 0.0, vne = 0.0, vh = 0.0, vxc = 0.0;
         if (wc->gdf_only) {
@@ -4115,10 +4116,12 @@ static void aim_h5_1c_bie_worker(aim_int begin, aim_int end, int32_t tid, void *
         acc_vne += w * vne;
         acc_vh  += w * vh;
         acc_vxc += w * vxc;
+        acc_n   += w * rho;
     }
     wc->t_vne[use_tid] += acc_vne;
     wc->t_vh[use_tid]  += acc_vh;
     wc->t_vxc[use_tid] += acc_vxc;
+    if (wc->t_n) wc->t_n[use_tid] += acc_n;
     free(scr);
 }
 
@@ -4378,6 +4381,32 @@ static void aim_h5_1c_pass2_worker(aim_int begin, aim_int end, int32_t tid, void
     free(ao_indices);
 }
 
+/* The map by which the scalar BIE stage gives a basin that is the image of another that basin's values, and the guard
+ * that nothing else is ever zero. rep_out[b] is the basin whose values basin b takes: the flow's own map when it covers
+ * the nb basins (a basin that the flow integrated on its own takes its own), and b itself when the flow wrote none. A
+ * basin that takes its own values and has a population (more than 1e-3 electrons) must have samples: if it has none, and
+ * no basin stands for it, the flow did not deliver its points, and writing the zero potentials of "no electrons here" as
+ * its energy would be silent. bad_out[b] marks such a basin; the return is AIM_ERR_CONVERGE when there is one. */
+AIM_INTERNAL int32_t aim_h5_1c_bie_resolve_map(
+    const aim_flow_sink_contract *contract, int32_t nb, const double *pop, const size_t *n_pts,
+    int32_t *rep_out, uint8_t *bad_out, int32_t *n_bad_out)
+{
+    if (nb < 0 || (nb > 0 && (!pop || !n_pts || !rep_out))) return AIM_ERR_ARG;
+    const int map_ok = contract && contract->map_valid && contract->n_basins == nb && contract->representative;
+    int32_t n_bad = 0;
+    for (int32_t b = 0; b < nb; ++b) {
+        int32_t rep = map_ok ? contract->representative[b] : b;
+        if (rep < 0 || rep > b) rep = b; /* the flow maps an image to its lowest-numbered representative */
+        if (rep != b && contract->representative[rep] != rep) rep = b; /* a representative is a basin of its own */
+        rep_out[b] = rep;
+        const int bad = (rep == b && n_pts[b] == 0u && fabs(pop[b]) > 1e-3) ? 1 : 0;
+        if (bad_out) bad_out[b] = (uint8_t)bad;
+        n_bad += bad;
+    }
+    if (n_bad_out) *n_bad_out = n_bad;
+    return n_bad > 0 ? AIM_ERR_CONVERGE : AIM_OK;
+}
+
 static int32_t aim_h5_scaled_count(int32_t base, double scale, int32_t minimum, int32_t maximum)
 {
     return (int32_t)llround(fmin((double)maximum, fmax((double)minimum, (double)base * scale)));
@@ -4391,6 +4420,7 @@ static int32_t aim_h5_run_1c_topological_bk(
     aim_h5_1c_bie_components *components_out, int32_t *n_out_basins,
     int32_t force_c1_symmetry, const aim_gaussian_df *gdf_only_opt)
 {
+    (void)force_c1_symmetry; /* the run's symmetry mode reaches the flow, whose map this stage uses */
     if (components_out) memset(components_out, 0, sizeof(*components_out));
     const int32_t nat = aim_wfn_natoms(wfn);
     *n_out_basins = nat;
@@ -4434,10 +4464,33 @@ static int32_t aim_h5_run_1c_topological_bk(
         use_ctx->kinetic_n_scratch = df_kscr;
     }
     const double flow_scale = gdf_only_opt ? fmax(0.1, 0.5 * scale) : scale;
+    /* The scalar BIE takes each basin's sector samples once, with the weight of their images (V_ne, V_H and V_xc of a
+     * basin are scalar invariants of its stabilizer and the points are targets only), and copies the values of a basin
+     * that is the image of another from the flow's own map. basin.bie_sector_fold off asks for the full image set of
+     * every basin instead, which is the reference that the folded set is tested against. */
+    aim_flow_sink_contract contract;
+    memset(&contract, 0, sizeof(contract));
+    int32_t *map_rep = NULL, *map_op = NULL, *map_fold = NULL;
+    if (do_bie) {
+        map_rep = (int32_t *)calloc((size_t)max_basins, sizeof(*map_rep));
+        map_op = (int32_t *)calloc((size_t)max_basins, sizeof(*map_op));
+        map_fold = (int32_t *)calloc((size_t)max_basins, sizeof(*map_fold));
+        if (!map_rep || !map_op || !map_fold) {
+            free(map_rep); free(map_op); free(map_fold);
+            if (col.buckets) free(col.buckets);
+            free(fb);
+            return AIM_ERR_NOMEM;
+        }
+        contract.sector_folded = (aim_ctx_param_i64_or(use_ctx, "basin.bie_sector_fold", 1) != 0) ? 1 : 0;
+        contract.capacity = max_basins;
+        contract.representative = map_rep;
+        contract.operation_index = map_op;
+        contract.fold = map_fold;
+    }
     int32_t rc_bas = do_bie
-        ? aim_integrate_wfn_basins_flow_sampled_scaled(
+        ? aim_integrate_wfn_basins_flow_sampled_contract(
               use_ctx, wfn, cp_opt, &fo1, max_basins, fb, &frep,
-              aim_h5_1c_sample_sink, &col, flow_scale)
+              aim_h5_1c_sample_sink, &col, flow_scale, &contract)
         : aim_integrate_density_basins_flow_scaled(
               use_ctx, wfn, cp_opt, &fo1, max_basins, fb, &frep, flow_scale);
     use_ctx->kinetic_eval = saved_kin;
@@ -4469,9 +4522,10 @@ static int32_t aim_h5_run_1c_topological_bk(
         double *t_vne = (double *)calloc((size_t)nth, sizeof(double));
         double *t_vh  = (double *)calloc((size_t)nth, sizeof(double));
         double *t_vxc = (double *)calloc((size_t)nth, sizeof(double));
+        double *t_n = (double *)calloc((size_t)nth, sizeof(double));
         int32_t *status = calloc((size_t)nth, sizeof(*status));
         if (!b_vne || !b_vh || !b_vxc || !b_err_vh || !b_err_vxc || !b_err_available ||
-            !b_vee_converged || !b_method || !b_pts || !t_vne || !t_vh || !t_vxc || !status) rc_bas = AIM_ERR_NOMEM;
+            !b_vee_converged || !b_method || !b_pts || !t_vne || !t_vh || !t_vxc || !t_n || !status) rc_bas = AIM_ERR_NOMEM;
         else {
             for (int32_t b = 0; b < nb; ++b) b_err_vh[b] = b_err_vxc[b] = NAN;
             for (int32_t t = 0; t < nth; ++t) {
@@ -4480,45 +4534,26 @@ static int32_t aim_h5_run_1c_topological_bk(
                     if (bi >= 0 && bi < nb) ++b_pts[bi];
                 }
             }
-            aim_sym_group grp1;
-            aim_sym_orbits orb1;
-            memset(&grp1, 0, sizeof(grp1));
-            memset(&orb1, 0, sizeof(orb1));
-            int have_orb1 = 0;
-            const int32_t c1_bie = (force_c1_symmetry != 0) || (aim_sym_mode(use_ctx) != AIM_SYM_MODE_AUTO);
-            if (!c1_bie && nb > 1 && rc_bas == AIM_OK) {
-                double *b_ctr = (double *)calloc((size_t)nb * 3u, sizeof(double));
-                if (b_ctr && aim_sym_get_wfn(use_ctx, wfn, &grp1) == AIM_OK && grp1.n_ops > 1) {
-                    for (int32_t kb = 0; kb < nb; ++kb) {
-                        memcpy(b_ctr + 3u * (size_t)kb, fb[kb].attractor_xyz, 3u * sizeof(double));
-                    }
-                    if (aim_sym_build_orbits(&grp1, nb, b_ctr, 0.0, &orb1) == AIM_OK && orb1.n_orbits < nb) {
-                        int valid_o = 1;
-                        const double n_tol = fmax(1e-3, 4.0 * eff_population_tolerance);
-                        for (int32_t kb = 0; kb < nb && valid_o; ++kb) {
-                            const int32_t rep = orb1.site_rep[kb];
-                            if (rep == kb) continue;
-                            if (rep < 0 || rep >= kb) { valid_o = 0; break; }
-                            const int32_t r_at = fb[rep].atom_index, k_at = fb[kb].atom_index;
-                            if ((r_at < 0) != (k_at < 0)) { valid_o = 0; break; }
-                            if (fabs(fb[rep].N - fb[kb].N) > n_tol) { valid_o = 0; break; }
-                            if (r_at >= 0) {
-                                const aim_sym_op *op = &grp1.ops[orb1.site_rep_op[kb]];
-                                if (!op->atom_perm || r_at >= grp1.n_atoms || op->atom_perm[r_at] != k_at ||
-                                    k_at >= nat || r_at >= nat ||
-                                    fabs(wfn->atomic_Z[r_at] - wfn->atomic_Z[k_at]) > 1e-12) {
-                                    valid_o = 0;
-                                }
-                            }
-                        }
-                        if (valid_o) have_orb1 = 1;
-                    }
-                }
-                free(b_ctr);
+            /* The flow's own map and nothing else: a basin that is the image of another takes that basin's values. The map
+             * is the one the flow used to decide which basins to integrate, so there is no second derivation that can
+             * disagree with it and leave an image without samples and without a source. */
+            int32_t *rep_map = (int32_t *)malloc((size_t)nb * sizeof(int32_t));
+            uint8_t *bad_map = (uint8_t *)calloc((size_t)nb, sizeof(uint8_t));
+            double *pop_map = (double *)malloc((size_t)nb * sizeof(double));
+            if (!rep_map || !bad_map || !pop_map) {
+                free(rep_map); free(bad_map); free(pop_map);
+                rep_map = NULL; bad_map = NULL;
+                rc_bas = AIM_ERR_NOMEM;
+            } else {
+                for (int32_t b = 0; b < nb; ++b) pop_map[b] = fb[b].N;
+                int32_t n_bad_map = 0;
+                (void)aim_h5_1c_bie_resolve_map(&contract, nb, pop_map, b_pts, rep_map, bad_map, &n_bad_map);
+                free(pop_map);
             }
-            for (int32_t b = 0; b < nb; ++b) {
-                const int32_t rep_b = have_orb1 ? orb1.site_rep[b] : b;
+            for (int32_t b = 0; rc_bas != AIM_ERR_NOMEM && b < nb; ++b) {
+                const int32_t rep_b = rep_map[b];
                 if (rep_b != b) {
+                    b_pts[b] = b_pts[rep_b];
                     b_vne[b] = b_vne[rep_b];
                     b_vh[b] = b_vh[rep_b];
                     b_vxc[b] = b_vxc[rep_b];
@@ -4531,6 +4566,22 @@ static int32_t aim_h5_run_1c_topological_bk(
                     continue;
                 }
                 if (b_pts[b] == 0u) {
+                    if (bad_map[b]) {
+                        /* A population without a single sample and without a representative: the flow did not
+                         * deliver this basin's points. Zeros would be written as a converged energy; they are not. */
+                        char mbuf[160];
+                        (void)snprintf(mbuf, sizeof(mbuf),
+                                       "ERROR: basin %d has N = %.6f and no samples and is the image of no basin: BIE not computed",
+                                       (int)(b + 1), fb[b].N);
+                        aim_report_progress(use_ctx, "bie", (double)b / (double)nb, b, nb, mbuf);
+                        b_vne[b] = b_vh[b] = b_vxc[b] = NAN;
+                        b_err_vh[b] = b_err_vxc[b] = NAN;
+                        b_err_available[b] = 0;
+                        b_vee_converged[b] = 0;
+                        b_method[b] = 3;
+                        rc_bas = AIM_ERR_CONVERGE;
+                        continue;
+                    }
                     b_vee_converged[b] = 1;
                     b_method[b] = 3;
                     aim_report_progress(use_ctx, "bie", (double)(b + 1) / (double)nb, b + 1, nb, NULL);
@@ -4558,11 +4609,15 @@ static int32_t aim_h5_run_1c_topological_bk(
                     memset(t_vne, 0, (size_t)nth * sizeof(double));
                     memset(t_vh,  0, (size_t)nth * sizeof(double));
                     memset(t_vxc, 0, (size_t)nth * sizeof(double));
+                    memset(t_n, 0, (size_t)nth * sizeof(double));
+                    double wsum_rho = NAN; /* the sum of w rho over this basin's samples: its population if the weights are right */
                     if (gdf_only_opt || pos <= 49152u) {
                         aim_h5_1c_bie_worker_ctx wc = {
-                            wfn, gdf_only_opt, bx, bw, nth, t_vne, t_vh, t_vxc, status
+                            wfn, gdf_only_opt, bx, bw, nth, t_vne, t_vh, t_vxc, status, t_n
                         };
                         aim_parallel_for(use_ctx, (aim_int)pos, aim_h5_1c_bie_worker, &wc);
+                        wsum_rho = 0.0;
+                        for (int32_t t = 0; t < nth; ++t) wsum_rho += t_n[t];
                         b_method[b] = gdf_only_opt ? 2 : 0;
                         b_vee_converged[b] = 1;
                     } else {
@@ -4594,6 +4649,8 @@ static int32_t aim_h5_run_1c_topological_bk(
                         if (pt_rho && pt_mc2 && perm && heap && leaves && rc_bas == AIM_OK) {
                             aim_h5_1c_pass1_ctx p1 = {wfn, bx, bw, pt_rho, pt_mc2, nth, t_vne, status};
                             aim_parallel_for(use_ctx, (aim_int)pos, aim_h5_1c_pass1_worker, &p1);
+                            wsum_rho = 0.0;
+                            for (size_t i = 0u; i < pos; ++i) wsum_rho += bw[i] * pt_rho[i];
                             aim_report_progress(use_ctx, "bie", ((double)b + 0.35) / (double)nb, b, nb, "building KD-tree");
                             size_t n_act = 0u;
                             for (size_t i = 0u; i < pos; ++i) {
@@ -4748,7 +4805,7 @@ static int32_t aim_h5_run_1c_topological_bk(
                                                     memset(status, 0, (size_t)nth * sizeof(*status));
                                                     aim_h5_1c_bie_worker_ctx wc = {
                                                         wfn, NULL, bx, bw,
-                                                        nth, t_vne, t_vh, t_vxc, status
+                                                        nth, t_vne, t_vh, t_vxc, status, NULL
                                                     };
                                                     aim_report_progress(use_ctx, "bie",
                                                         ((double)b + 0.75) / (double)nb, b, nb,
@@ -4792,7 +4849,7 @@ static int32_t aim_h5_run_1c_topological_bk(
                             memset(t_vxc, 0, (size_t)nth * sizeof(double));
                             memset(status, 0, (size_t)nth * sizeof(*status));
                             aim_h5_1c_bie_worker_ctx wc = {
-                                wfn, NULL, bx, bw, nth, t_vne, t_vh, t_vxc, status
+                                wfn, NULL, bx, bw, nth, t_vne, t_vh, t_vxc, status, NULL
                             };
                             aim_parallel_for(use_ctx, (aim_int)pos, aim_h5_1c_bie_worker, &wc);
                             b_err_vh[b] = NAN;
@@ -4809,15 +4866,31 @@ static int32_t aim_h5_run_1c_topological_bk(
                         b_vh[b]  += t_vh[t];
                         b_vxc[b] += t_vxc[t];
                     }
+                    /* The weights must integrate the density over the basin to its population: a sector sample that
+                     * lost the weight of its images, or kept it twice, is caught here, where it would otherwise become
+                     * a wrong energy. The sum and the flow's N are the same integral with two evaluations of the
+                     * density; they agree to 1e-5 relative at the coarsest tolerance, and a missing image is 25 to
+                     * 100 percent, so the threshold is 1e-3. */
+                    if (isfinite(wsum_rho) && !(fabs(wsum_rho - fb[b].N) <= 1e-3 * fmax(1.0, fabs(fb[b].N)))) {
+                        char mbuf[192];
+                        (void)snprintf(mbuf, sizeof(mbuf),
+                                       "ERROR: basin %d: the sample weights integrate the density to %.6f, its population is %.6f: BIE not computed",
+                                       (int)(b + 1), wsum_rho, fb[b].N);
+                        aim_report_progress(use_ctx, "bie", (double)b / (double)nb, b, nb, mbuf);
+                        b_vne[b] = b_vh[b] = b_vxc[b] = NAN;
+                        b_err_vh[b] = b_err_vxc[b] = NAN;
+                        b_err_available[b] = 0;
+                        b_vee_converged[b] = 0;
+                        if (rc_bas == AIM_OK) rc_bas = AIM_ERR_CONVERGE;
+                    }
                 } else rc_bas = AIM_ERR_NOMEM;
                 free(bx); free(bw);
                 if (rc_bas != AIM_OK && rc_bas != AIM_ERR_CONVERGE) break;
                 aim_report_progress(use_ctx, "bie", (double)(b + 1) / (double)nb, b + 1, nb, NULL);
             }
-            aim_sym_orbits_free(&orb1);
-            aim_sym_group_free(&grp1);
+            free(rep_map); free(bad_map);
         }
-        free(status); free(t_vne); free(t_vh); free(t_vxc);
+        free(status); free(t_vne); free(t_vh); free(t_vxc); free(t_n);
         aim_report_progress(use_ctx, "bie", 1.0, nb, nb, "BIE complete");
         aim_ctx_set_progress_phase(use_ctx, saved_pidx, saved_pcnt);
     }
@@ -4920,6 +4993,7 @@ static int32_t aim_h5_run_1c_topological_bk(
     }
 
 cleanup_1c:
+    free(map_rep); free(map_op); free(map_fold);
     free(b_vne); free(b_vh); free(b_vxc);
     free(b_err_vh); free(b_err_vxc); free(b_err_available);
     free(b_vee_converged); free(b_method); free(b_pts);

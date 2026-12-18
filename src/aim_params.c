@@ -287,6 +287,14 @@ static const aim_param_spec aim_param_registry[] = {
                   "Force explicit C1 integration bypassing mirror/permutation symmetry (the alias of --symmetry off)",
                   "Useful for verifying exact symmetry-projection equivalence against full-sphere reference integration."),
 
+    AIM_PARAM_BLN("basin.bie_sector_fold", "--bie-sector-fold", "basin",
+                  1, "on",
+                  "Integrate the scalar BIE on each basin's sector samples, weighted by their stabilizer images",
+                  "on gives the BIE the samples of a basin's symmetry-reduced sector once, each with the weight of the "
+                  "images it stands for, and copies the values of a basin that is the image of another; off gives it "
+                  "every basin's full image set, which is what it integrated before and what the folded set is tested "
+                  "against. The four-component route and the AOM always take the full set."),
+
     /* ias & diag */
     AIM_PARAM_BLN("ias.store", "--store-ias", "ias",
                   1, "on",

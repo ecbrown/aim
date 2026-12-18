@@ -24,6 +24,9 @@ AIM_INTERNAL int32_t aim_h5_split_path_target(
     const char *spec, char **file_path_out, char **mol_id_out);
 
 #ifdef AIM_HAVE_HDF5
+AIM_INTERNAL int32_t aim_h5_1c_bie_resolve_map(
+    const aim_flow_sink_contract *contract, int32_t nb, const double *pop, const size_t *n_pts,
+    int32_t *rep_out, uint8_t *bad_out, int32_t *n_bad_out);
 AIM_INTERNAL int32_t aim_h5_run_periodic_project(
     aim_ctx *ctx, const char *h5_path, int32_t *n_cps_out, int32_t *n_atoms_out);
 AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(

@@ -89,6 +89,7 @@ typedef struct aim_flow_eval_job {
     aim_flow_sample_sink_fn sample_sink;
     void *sample_user;
     int32_t collect_samples;
+    int32_t fold_samples;      /* 1: a sector sample is pushed once with the weight of its mirror images, which are not pushed */
     const aim_flow_patch *patches;
     const size_t *indices;
     size_t patch_count;
@@ -1213,6 +1214,12 @@ static void aim_flow_eval_range(aim_int begin, aim_int end, int32_t tid, void *a
     aim_flow_sample_vec ray_vec = {NULL, NULL, 0, 0};
     aim_flow_sample_vec sym_vec = {NULL, NULL, 0, 0};
     const int32_t n_mirror = aim_flow_mirror_count(job->mirror_axes);
+    /* A sink that integrates scalar invariants of the stabilizer takes the sector samples once, each with the weight of
+     * the 2^n_mirror images that it would otherwise be given: the sum of w f over the images of a point is
+     * 2^n_mirror w f for an invariant f. Every other sink is given the images. */
+    const int32_t fold = (job->fold_samples != 0 && n_mirror > 0) ? 1 : 0;
+    const double fold_w = fold ? (double)(1u << (uint32_t)n_mirror) : 1.0;
+    const int32_t push_images = (n_mirror > 0 && !fold) ? 1 : 0;
     const size_t rays_per_patch = AIM_FLOW_ANGULAR_ORDER * AIM_FLOW_ANGULAR_ORDER;
     for (aim_int index = begin; index < end; ++index) {
         aim_flow_stream *stream = &job->streams[index];
@@ -1258,9 +1265,9 @@ static void aim_flow_eval_range(aim_int begin, aim_int end, int32_t tid, void *a
             if (do_collect && stream->samples.len > 0) {
                 const double base_measure = 0.25 * (patch->hi[0] - patch->lo[0]) * (patch->hi[1] - patch->lo[1]);
                 const double ray_unit_w = base_measure * aim_flow_angular_k[polar_node] *
-                                          aim_flow_angular_k[azimuth_node] * angular_jacobian;
+                                          aim_flow_angular_k[azimuth_node] * angular_jacobian * fold_w;
                 for (size_t u = 0; u < stream->samples.len; ++u) stream->samples.wts[u] *= ray_unit_w;
-                if (n_mirror > 0) {
+                if (push_images) {
                     const uint32_t n_images = 1u << (uint32_t)n_mirror;
                     int32_t mir_axes[3] = {0, 0, 0};
                     int32_t mi = 0;
@@ -1290,9 +1297,9 @@ static void aim_flow_eval_range(aim_int begin, aim_int end, int32_t tid, void *a
             } else if (job->sample_sink && ray_vec.len > 0) {
                 const double base_measure = 0.25 * (patch->hi[0] - patch->lo[0]) * (patch->hi[1] - patch->lo[1]);
                 const double ray_unit_w = base_measure * aim_flow_angular_k[polar_node] *
-                                          aim_flow_angular_k[azimuth_node] * angular_jacobian;
+                                          aim_flow_angular_k[azimuth_node] * angular_jacobian * fold_w;
                 for (size_t u = 0; u < ray_vec.len; ++u) ray_vec.wts[u] *= ray_unit_w;
-                if (n_mirror == 0) {
+                if (!push_images) {
                     int32_t rc = job->sample_sink(job->basin_idx, job->atom_idx, tid, (aim_int)ray_vec.len,
                                                   ray_vec.xyz, ray_vec.wts, job->sample_user);
                     if (rc != AIM_OK) stream->sink_status = rc;
@@ -1346,7 +1353,7 @@ static int aim_flow_evaluate_patches_ext(aim_ctx *ctx, const aim_wfn *wfn,
                                            uint8_t mirror_axes, const double sym_center_opt[3],
                                            int32_t basin_idx, int32_t atom_idx,
                                            aim_flow_sample_sink_fn sample_sink, void *sample_user,
-                                           int32_t collect_samples,
+                                           int32_t collect_samples, int32_t fold_samples,
                                            aim_flow_patch *patches, size_t patch_count, const size_t *indices,
                                            double counts[4])
 {
@@ -1380,6 +1387,7 @@ static int aim_flow_evaluate_patches_ext(aim_ctx *ctx, const aim_wfn *wfn,
     job.sample_sink = sample_sink;
     job.sample_user = sample_user;
     job.collect_samples = collect_samples;
+    job.fold_samples = fold_samples;
     job.max_radial_panels = max_radial_panels;
     job.patches = patches; job.indices = indices; job.patch_count = patch_count; job.streams = streams;
     const int32_t n_mirror = aim_flow_mirror_count(mirror_axes);
@@ -1542,14 +1550,15 @@ static int aim_flow_evaluate_patches(aim_ctx *ctx, const aim_wfn *wfn,
                                        double step_tolerance, double radial_tolerance, int32_t max_radial_panels,
                                        uint8_t mirror_axes, const double sym_center_opt[3],
                                        int32_t basin_idx, int32_t atom_idx,
-                                       aim_flow_sample_sink_fn sample_sink, void *sample_user,
+                                       aim_flow_sample_sink_fn sample_sink, void *sample_user, int32_t fold_samples,
                                        aim_flow_patch *patches, size_t patch_count, const size_t *indices,
                                        double counts[4])
 {
     return aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, rotation, chart_direction,
                                            cutoff, step_tolerance, radial_tolerance, max_radial_panels,
                                            mirror_axes, sym_center_opt, basin_idx, atom_idx,
-                                           sample_sink, sample_user, 0, patches, patch_count, indices, counts);
+                                           sample_sink, sample_user, 0, fold_samples, patches, patch_count, indices,
+                                           counts);
 }
 
 static void aim_flow_init_uniform_patches(int32_t initial_polar_patches, int32_t initial_azimuth_patches,
@@ -1763,7 +1772,7 @@ static void aim_flow_guide_prerefine(aim_ctx *ctx, const double center[3], const
     double gcounts[4] = {0.0, 0.0, 1.0, 0.0};
     int status = aim_flow_evaluate_patches(ctx, NULL, &ctx->guide, center, origin, beta, 0.0, chart,
                                              cutoff, guide_step, guide_radial, guide_radial_panels,
-                                             mirror_axes, sym_center_opt, 0, -1, NULL, NULL,
+                                             mirror_axes, sym_center_opt, 0, -1, NULL, NULL, 0,
                                              patches, *patch_count_io, init_indices, gcounts);
     free(init_indices);
     while (status == AIM_OK) {
@@ -1784,7 +1793,7 @@ static void aim_flow_guide_prerefine(aim_ctx *ctx, const double center[3], const
         if (status != AIM_OK) break;
         status = aim_flow_evaluate_patches(ctx, NULL, &ctx->guide, center, origin, beta, 0.0, chart,
                                              cutoff, guide_step, guide_radial, guide_radial_panels,
-                                             mirror_axes, sym_center_opt, 0, -1, NULL, NULL,
+                                             mirror_axes, sym_center_opt, 0, -1, NULL, NULL, 0,
                                              patches, 2u * batch, indices, gcounts);
     }
     aim_flow_init_uniform_patches(initial_polar_patches, initial_azimuth_patches, mirror_axes,
@@ -1798,7 +1807,7 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
                                     double population_tolerance, int32_t max_patches, int32_t max_radial_panels,
                                     uint8_t mirror_axes, const double sym_center_opt[3],
                                     int32_t basin_idx, int32_t n_attractors,
-                                    aim_flow_sample_sink_fn sample_sink, void *sample_user,
+                                    aim_flow_sample_sink_fn sample_sink, void *sample_user, int32_t fold_samples,
                                     aim_basin_flow_result *result)
 {
     const int32_t n_mirror = aim_flow_mirror_count(mirror_axes);
@@ -1874,7 +1883,7 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
     int status = aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, 0.0, chart,
                                                    cutoff, step_tolerance, radial_tolerance, max_radial_panels,
                                                    mirror_axes, sym_center_opt, basin_idx, result->atom_index,
-                                                   NULL, NULL, do_cache, patches, patch_count, work_indices, counts);
+                                                   NULL, NULL, do_cache, fold_samples, patches, patch_count, work_indices, counts);
     const int32_t has_kinetic = !source || (ctx && ctx->kinetic_eval);
     const int32_t n_props = has_kinetic ? AIM_FLOW_PROPERTIES : 4;
     double value[AIM_FLOW_PROPERTIES] = {0.0};
@@ -1915,7 +1924,7 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
                 status = aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, 0.0, chart,
                                                            cutoff, step_tolerance, radial_tolerance, max_radial_panels,
                                                            mirror_axes, sym_center_opt, basin_idx, result->atom_index,
-                                                           NULL, NULL, do_cache, patches, radial_batch,
+                                                           NULL, NULL, do_cache, fold_samples, patches, radial_batch,
                                                            work_indices, counts);
                 continue;
             }
@@ -1930,7 +1939,7 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
         status = aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, 0.0, chart,
                                                    cutoff, step_tolerance, radial_tolerance, max_radial_panels,
                                                    mirror_axes, sym_center_opt, basin_idx, result->atom_index,
-                                                   NULL, NULL, do_cache, patches, 2 * batch, indices, counts);
+                                                   NULL, NULL, do_cache, fold_samples, patches, 2 * batch, indices, counts);
     }
     if (sample_sink && (status == AIM_OK || status == AIM_ERR_CONVERGE)) {
         int all_cached = do_cache;
@@ -1965,8 +1974,8 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
             int sink_rc = aim_flow_evaluate_patches(ctx, wfn, source, center, origin, beta, 0.0, chart,
                                                       cutoff, step_tolerance, radial_tolerance, max_radial_panels,
                                                       mirror_axes, sym_center_opt, basin_idx, result->atom_index,
-                                                      sample_sink, sample_user, patches, patch_count, work_indices,
-                                                      leaf_counts);
+                                                      sample_sink, sample_user, fold_samples, patches, patch_count,
+                                                      work_indices, leaf_counts);
             if (sink_rc != AIM_OK) {
                 for (size_t i = 0; i < patch_count; ++i) {
                     free(patches[i].sample_xyz);
@@ -4476,9 +4485,17 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                                                         int32_t *n_unique_computed_out,
                                                         aim_flow_sample_sink_fn sample_sink,
                                                         void *sample_user,
-                                                        double becke_scale_factor)
+                                                        double becke_scale_factor,
+                                                        aim_flow_sink_contract *contract)
 {
     if (n_unique_computed_out) *n_unique_computed_out = 0;
+    if (contract) {
+        contract->map_valid = 0;
+        contract->n_basins = 0;
+        contract->n_computed = 0;
+    }
+    /* a sink that folds takes sector samples once; only a sink can fold */
+    const int32_t fold_enabled = (contract && contract->sector_folded && sample_sink) ? 1 : 0;
     const double use_becke_scale = (ctx && aim_ctx_param_is_set_key(ctx, "basin.scale_factor") && becke_scale_factor == 1.0)
         ? aim_ctx_param_f64_or(ctx, "basin.scale_factor", becke_scale_factor) : becke_scale_factor;
     if ((sym_mode != AIM_SYM_C1 && sym_mode != AIM_SYM_MAXIMAL) ||
@@ -4819,7 +4836,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                                                        : 0,
                                                    symmetry_enabled ? sym_grp.com : NULL,
                                                    a, n_attractors, stream_sink, stream_sink_user,
-                                                   result);
+                                                   fold_enabled && symmetry_enabled, result);
         aim_report_progress(ctx, "basins", (double)(a + 1) / (double)(n_attractors > 0 ? n_attractors : 1),
                             a + 1, n_attractors, "basin finished");
         if (rc != AIM_OK) {
@@ -4834,7 +4851,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             aim_flow_project_result(wfn, source, cps, order, nucleus,
                                     &sym_grp.ops[operation_index[a]], a,
                                     &basins_out[representative[a]], &basins_out[a]);
-            if (sbuf.buckets && fatal_status == AIM_OK) {
+            if (sbuf.buckets && fatal_status == AIM_OK && !fold_enabled) {
                 const int32_t urc = aim_flow_sink_buf_unfold_partner(
                     &sbuf, representative[a], a, nucleus[a],
                     sym_grp.com,
@@ -4885,7 +4902,8 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                         ? aim_flow_fixed_sector_axes(fixed_planes[a], n_planes, plane_axes)
                         : 0,
                     symmetry_enabled ? sym_grp.com : NULL,
-                    a, n_attractors, stream_sink, stream_sink_user, &basins_out[a]);
+                    a, n_attractors, stream_sink, stream_sink_user, fold_enabled && symmetry_enabled,
+                    &basins_out[a]);
                 if (rc != AIM_OK) {
                     basins_out[a].status = rc;
                     basins_out[a].converged = 0;
@@ -4897,7 +4915,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                             aim_flow_project_result(wfn, source, cps, order, nucleus,
                                                     &sym_grp.ops[operation_index[p]], p,
                                                     &basins_out[a], &basins_out[p]);
-                            if (sbuf.buckets && fatal_status == AIM_OK) {
+                            if (sbuf.buckets && fatal_status == AIM_OK && !fold_enabled) {
                                 const int32_t urc = aim_flow_sink_buf_unfold_partner(
                                     &sbuf, a, p, nucleus[p],
                                     sym_grp.com,
@@ -4947,6 +4965,26 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             aim_flow_sink_buf_free(&sbuf);
         }
     }
+    /* The sink's contract, written once everything that can change a basin's samples has run: the retries of the
+     * unresolved basins and the Becke partition. A basin the partition integrated carries full images; a basin the
+     * zero-flux flow integrated on a sector carries the weight of its images; a basin that is the image of another
+     * carries no samples when the sink folds, and its representative's values otherwise. */
+    if (contract && contract->capacity >= n_attractors && contract->representative && contract->operation_index &&
+        contract->fold) {
+        for (int32_t a = 0; a < n_attractors; ++a) {
+            const int mapped = symmetry_enabled && representative[a] != a;
+            contract->representative[a] = symmetry_enabled ? representative[a] : a;
+            contract->operation_index[a] = symmetry_enabled ? operation_index[a] : 0;
+            int32_t fold_a = 1;
+            if (fold_enabled && symmetry_enabled && !use_becke_super && !mapped) {
+                fold_a = 1 << aim_flow_mirror_count(aim_flow_fixed_sector_axes(fixed_planes[a], n_planes, plane_axes));
+            }
+            contract->fold[a] = fold_a;
+        }
+        contract->n_basins = n_attractors;
+        contract->n_computed = symmetry_enabled ? n_orbit_representatives : n_attractors;
+        contract->map_valid = 1;
+    }
     for (int32_t a = 0; a < n_attractors; ++a) {
         aim_basin_flow_result *result = &basins_out[a];
         if (source && !(ctx && ctx->kinetic_eval)) {
@@ -4981,7 +5019,7 @@ int32_t aim_integrate_density_basins_flow(aim_ctx *ctx, const aim_wfn *wfn,
                                             aim_density_basins_report *report)
 {
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, AIM_SYM_MAXIMAL,
-                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0);
+                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL);
 }
 
 #ifdef AIM_HAVE_HDF5
@@ -4993,7 +5031,7 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_scaled(
 {
     if (!wfn) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, AIM_SYM_MAXIMAL,
-        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor);
+        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor, NULL);
 }
 #endif
 
@@ -5004,7 +5042,7 @@ int32_t aim_integrate_density_basins_flow_source(aim_ctx *ctx, const aim_density
                                                    aim_density_basins_report *report)
 {
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, AIM_SYM_MAXIMAL,
-                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0);
+                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL);
 }
 
 #ifdef AIM_HAVE_HDF5
@@ -5016,7 +5054,7 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_source_scaled(
 {
     if (!source) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, AIM_SYM_MAXIMAL,
-        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor);
+        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor, NULL);
 }
 #endif
 
@@ -5029,7 +5067,7 @@ int32_t aim_integrate_density_basins_flow_sym(aim_ctx *ctx, const aim_wfn *wfn,
                                                 int32_t *n_unique_computed_out)
 {
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, sym_mode, max_basins,
-                                                    basins_out, report, n_unique_computed_out, NULL, NULL, 1.0);
+                                                    basins_out, report, n_unique_computed_out, NULL, NULL, 1.0, NULL);
 }
 
 AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled(
@@ -5045,7 +5083,7 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled(
 {
     if (!source || !sample_sink) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, AIM_SYM_MAXIMAL,
-                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0);
+                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0, NULL);
 }
 
 AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled_sym(
@@ -5062,19 +5100,20 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled_sym(
 {
     if (!source || !sample_sink) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, sym_mode,
-                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0);
+                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0, NULL);
 }
 
 #ifdef AIM_HAVE_HDF5
-AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_scaled(
+AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_contract(
     aim_ctx *ctx, const aim_wfn *wfn, const aim_cp_search_options *cp_options,
     const aim_basin_flow_options *flow_options, int32_t max_basins,
     aim_basin_flow_result *basins_out, aim_density_basins_report *report,
-    aim_flow_sample_sink_fn sample_sink, void *sample_user, double becke_scale_factor)
+    aim_flow_sample_sink_fn sample_sink, void *sample_user, double becke_scale_factor,
+    aim_flow_sink_contract *contract)
 {
     if (!wfn || !sample_sink) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, AIM_SYM_MAXIMAL,
-        max_basins, basins_out, report, NULL, sample_sink, sample_user, becke_scale_factor);
+        max_basins, basins_out, report, NULL, sample_sink, sample_user, becke_scale_factor, contract);
 }
 #endif
 
