@@ -1,6 +1,6 @@
 ---
 name: aim-verification-harness
-description: Verify pure-C17 libaim builds, modular and hosted CTest suites, Linux + BSD VM builds, physical basin/IQA closure tolerances, and aim CLI/serve/mcp outputs before committing changes.
+description: Verify pure-C17 libaim builds, modular and hosted CTest suites, Linux + BSD VM builds, physical basin/BIE closure tolerances, and aim CLI/serve/mcp outputs before committing changes.
 ---
 
 # AIM Verification Harness
@@ -28,7 +28,7 @@ Verify CLI, container, and QC-host deliverables using `build-dev/bin/aim verify 
 
 - **Poincare-Hopf Euler check:** Non-degenerate finite molecules satisfy $n - b + r - c = \chi$ (`1` on connected $\rho \ge \rho_{\text{floor}}$ regions). Inspect `AIM_CPS_SEPARATE_REGIONS` and `AIM_CPS_DEGENERATE_POINTS` flags when $\chi \ne 1$.
 - **Unforced integrated closure:** Verify $|\sum_A N(\Omega_A) - N_{\text{elec}}| \le \max(5\times 10^{-3}, 2\times 10^{-4} N_{\text{elec}})$ and $|\sum_A L(\Omega_A)|$ near zero. Post-hoc residual rescaling is forbidden.
-- **Valid `IQA`, Walled-Off `Keith–Bader` / `Oviedo` Baselines, & Closure:** Check $K(\Omega_A) - G(\Omega_A) = L(\Omega_A)$ and $\sum_A E_{\text{IQA}}(A) \approx E_{\text{tot}}$ when pair density is determined (`AIM_ERR_UNSUPPORTED` otherwise). Core `aim` APIs refuse ill-posed response/virial constructs; literature comparisons (`Keith–Bader` Stark/GIAO/MC-QTAIM and `Oviedo` IQA) run strictly through `include/aim/legacy.h` (`c_legacy_wall`, `c_legacy_wall_hosted`) and must prove reconciliation by exact sum closure.
+- **Valid `BIE`, Walled-Off `Keith–Bader` / `Oviedo` Baselines, & Closure:** Check $K(\Omega_A) - G(\Omega_A) = L(\Omega_A)$ and $\sum_A E_{\text{BIE}}(A) \approx E_{\text{tot}}$ when pair density is determined (`AIM_ERR_UNSUPPORTED` otherwise). Core `aim` APIs refuse ill-posed response/virial constructs; literature comparisons (`Keith–Bader` Stark/GIAO/MC-QTAIM and `Oviedo` IQA) run strictly through `include/aim/legacy.h` (`c_legacy_wall`, `c_legacy_wall_hosted`) and must prove reconciliation by exact sum closure.
 
 ## 3. Multicomponent, Relativistic, & Spacetime Reporting Gate
 
@@ -54,6 +54,6 @@ Every multicomponent (`MC-AIM` / `NEO-FCI` / joint 3-body ETO) and relativistic 
 
 ## 5. Debugging Slow or Unconverged Basin Runs
 
-- Keep `max_angular_patches=512` for non-NNA runs with IQA enabled and `1024` for NNA-rich / non-IQA runs when setting the C integration options. For a saved calculation use `aim refine <file.aimh5> --finer` or choose an explicit `--scale S`.
+- Keep `max_angular_patches=512` for non-NNA runs with BIE enabled and `1024` for NNA-rich / non-BIE runs when setting the C integration options. For a saved calculation use `aim refine <file.aimh5> --finer` or choose an explicit `--scale S`.
 - Only activate the multipole density guide at large primitive/AO counts (`nao >= 256` or `n_prims >= 256` for 4c).
 - Inspect the saved basin table before selective refinement. The CLI takes one-based basin numbers, for example `aim refine <file.aimh5> --basins 1,2 --finer`. Use `--coarser` to reduce resolution.

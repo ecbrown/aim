@@ -2,7 +2,7 @@
 
 ## 1. Scientific Scope, Canonical Specs, & Local Handoff State
 
-`aim` implements proper Atoms in Molecules (AIM) and Interacting Quantum Atoms (`IQA`) topology, adaptive zero-flux basin integration, natural-orbital/AOM analysis, punctured-Maxwell Coulomb/exchange-correlation/Gaunt/Breit energy decomposition, four-component relativistic and multicomponent (`MC-AIM`) field partitioning, and WFX-driven QC computation driving.
+`aim` implements proper Atoms in Molecules (AIM) and basin interaction energies (`BIE`; formerly called IQA, a name now reserved for the legacy Oviedo method) topology, adaptive zero-flux basin integration, natural-orbital/AOM analysis, punctured-Maxwell Coulomb/exchange-correlation/Gaunt/Breit energy decomposition, four-component relativistic and multicomponent (`MC-AIM`) field partitioning, and WFX-driven QC computation driving.
 
 - **Authoritative technical contracts:** Read [CONVENTIONS.md](CONVENTIONS.md) (hard requirement; all exceptions must be recorded there), [HOST_SYNC_SPEC.md](HOST_SYNC_SPEC.md), and [QC_INTEGRATION_ROADMAP.md](QC_INTEGRATION_ROADMAP.md) before modifying public headers, signs, units, file formats, or QC bridges.
 - **Canonical zero-flux boundary condition:** Field-variational regional stationarity on the density/four-current ($\nabla J^0 \cdot \mathbf{n} = 0$ on an instantaneous spatial slice and covariant dilation-flux vanishing on spacetime tubes). Core `aim` APIs refuse ill-posed partitioning and post-hoc residual rescaling; historical QTAIM / MC-QTAIM (`Keith–Bader`) and `Oviedo` IQA formulas live strictly behind walled-off literature-comparison APIs (`include/aim/legacy.h`, `AIM_ENABLE_LEGACY_LITERATURE`) paired with exact sum-closure reconciliation.
@@ -43,7 +43,7 @@ Automated engineering tools, independent reviewers, and verifiers operate cleanl
   ```bash
   cmake --build build-dev --parallel
   AIM_CTEST_JOBS=1 tools/run_ctest.sh build-dev -L quick --output-on-failure
-  AIM_CTEST_JOBS=1 tools/run_ctest.sh build-dev -R "^(c_conventions|c_lint|c_etags|c_header_cxx17|c_header_cxx17_hosted|c_wasm_node|c_legacy_wall|c_legacy_wall_hosted|c_fci_stark|c_fci_stark_hosted|c_example_bader_keith_revisited|c_response_si|c_selector_fields)$" --output-on-failure
+  AIM_CTEST_JOBS=1 tools/run_ctest.sh build-dev -R "^(c_conventions|c_lint|c_etags|c_header_cxx17|c_header_cxx17_hosted|c_wasm_node|c_legacy_wall|c_legacy_wall_hosted|c_fci_stark|c_fci_stark_hosted|c_example_keith_bader_revisited|c_response_si|c_selector_fields)$" --output-on-failure
   build-dev/bin/aim fci h2+ --series && build-dev/bin/aim fci hd+ --series
   ```
 - **ASan & Valgrind Sanitizers (delete `build-asan` before commit):**

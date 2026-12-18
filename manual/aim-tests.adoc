@@ -6,12 +6,12 @@ An AIM test starts with a specified state and observable. It asks whether AIM fi
 
 === Start with a one-electron bond
 
-Run `c_example_h2_iqa` for H~2~^&#43;^ at two bohr. The fixture puts one electron in the normalized sum of two identical Gaussian orbitals. Reflection about the midpoint fixes the interatomic surface (IAS) to the plane perpendicular to the bond axis. A gradient trajectory on that plane stays on it. The molecular graph should have two maxima joined through one bond critical point. In the notation `(n,b,r,c)` this is `(2,1,0,0)`, which gives an index sum of one.
+Run `c_example_h2_bie` for H~2~^&#43;^ at two bohr. The fixture puts one electron in the normalized sum of two identical Gaussian orbitals. Reflection about the midpoint fixes the interatomic surface (IAS) to the plane perpendicular to the bond axis. A gradient trajectory on that plane stays on it. The molecular graph should have two maxima joined through one bond critical point. In the notation `(n,b,r,c)` this is `(2,1,0,0)`, which gives an index sum of one.
 
 .Gradient paths and the separating surface. In the symmetric test the plane lies at the midpoint, where the normal derivative of the density vanishes.
 image::figures/basin-flow-symmetric.{figure-format}[Two attractors with ascent paths on opposite sides of their shared interatomic surface]
 
-By symmetry each half-space contains exactly half an electron. The energy has an independent check because the one-electron pair density vanishes. Evaluate the kinetic and nuclear attraction integrals for the two-Gaussian trial orbital and add the classical nuclear repulsion. Compare that total with the sum of the atomic IQA energies in the test output. The test requests an adaptive energy tolerance of latexmath:[10^{-6}] hartree per basin, prints the sum of the radial and angular error estimates, and requires raw energy closure within latexmath:[5\times10^{-6}] hartree. The benchmark uses the same trial orbital for both totals. A calculation with a larger basis could give a different energy while passing the same closure check.
+By symmetry each half-space contains exactly half an electron. The energy has an independent check because the one-electron pair density vanishes. Evaluate the kinetic and nuclear attraction integrals for the two-Gaussian trial orbital and add the classical nuclear repulsion. Compare that total with the sum of the atomic BIE energies in the test output. The test requests an adaptive energy tolerance of latexmath:[10^{-6}] hartree per basin, prints the sum of the radial and angular error estimates, and requires raw energy closure within latexmath:[5\times10^{-6}] hartree. The benchmark uses the same trial orbital for both totals. A calculation with a larger basis could give a different energy while passing the same closure check.
 
 === Follow both water bond paths and close its energy
 
@@ -82,7 +82,7 @@ For later MADNESS qualification, use the same converged multiwavelet state for t
 | End-to-end closure. Report it even if either intermediate check fails. Opposite errors in the first two rows can cancel here.
 |===
 
-For an energy, compare total energies for the same Hamiltonian, including whichever nuclear, spinor, and pair terms are present. For an electric or magnetic response, compare the same tensor component at the same geometry and field convention. `c_response_si` and `c_example_bader_keith_revisited` illustrate why a matched operator and choice of origin matter. A host energy alone cannot qualify the AIM decomposition of a response tensor. When a required input or AIM operator is unavailable, record the missing coverage for that observable.
+For an energy, compare total energies for the same Hamiltonian, including whichever nuclear, spinor, and pair terms are present. For an electric or magnetic response, compare the same tensor component at the same geometry and field convention. `c_response_si` and `c_example_keith_bader_revisited` illustrate why a matched operator and choice of origin matter. A host energy alone cannot qualify the AIM decomposition of a response tensor. When a required input or AIM operator is unavailable, record the missing coverage for that observable.
 
 In `c_response_si` the observable is the isotropic or axial component of the GIAO induced-current moment for a specified RHF water model. Its analytic whole-space AO contraction and the sum of the basin current moments are independently evaluated. Each basin total includes the local moment and the current-transfer term that shifts it to the molecular origin. The test uses the matching PySCF current-moment reference and prints the three signed differences in conventional field atomic units. A finite-basis magnetic energy curvature includes additional London-basis derivative terms. An excitation or a magnetic-dipole-only response does not supply the current moment used here.
 
@@ -102,7 +102,7 @@ For the corresponding field-free GIAO current moment, `aim magnetic --qc-current
 
 [source,sh]
 ----
-ctest --test-dir build-dev -j1 -V -R '^c_example_h2_iqa$'
+ctest --test-dir build-dev -j1 -V -R '^c_example_h2_bie$'
 ctest --test-dir build-dev -j1 -V -R '^c_basins_h2o(_hosted)?$'
 ctest --test-dir build-dev -j1 -V -R '^c_rdm_archive(_hosted)?$'
 ctest --test-dir build-dev -j1 -V -R '^c_response_si(_hosted)?$'
