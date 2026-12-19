@@ -2517,6 +2517,7 @@ static int cmd_bundle(int argc, char **argv)
             break;
         }
         print_mol_line(mid, &sum);
+        print_multinuclear(&sum);
     }
     aim_ctx_destroy(ctx);
     return exit_rc;
@@ -4061,6 +4062,7 @@ static int cmd_inspect(int argc, char **argv)
         aim_cli_summary sum;
         if (collect_summary(path, AIM_OK, &sum) == AIM_OK) {
             print_mol_line(path, &sum);
+            print_multinuclear(&sum);
             return 0;
         }
         int32_t g_cps = 0, g_bonds = 0;

@@ -6,6 +6,7 @@
  *     basins (blocker B26).
  *   * A nucleus on the zero-flux surface between two basins: `aim run` reports it as unassigned on the terminal and in
  *     the JSON summary, and the run is a warning.
+ *   * `aim inspect` names the multi-nuclear basin too.
  *   * `aim verify --audit` does not call a nucleus of a system without electrons an empty basin that carries energy.
  *   * `aim refine --basins` asks for the proton alone: the basin that holds it is refined too, and the table names the
  *     multi-nuclear basin, with the proton's row empty.
@@ -99,6 +100,9 @@ int main(void)
     CHECK(strstr(file, "\"held\": [{\"nucleus\": 2, \"rho\": ") != NULL &&
           strstr(file, "\"exact_density_has_maximum\": true}]}") != NULL,
           "the JSON summary gives the cusp test at the held nucleus");
+    snprintf(cmd, sizeof(cmd), "\"%s\" inspect \"%s\" 2>&1", bin, h5);
+    CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "MULTINUCLEAR basin 1 (He1+H2)") != NULL,
+          "aim inspect names the multi-nuclear basin");
     snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\" 2>&1", bin, h5);
     CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "energy_closure=passed") != NULL &&
           strstr(out, "status=passed") != NULL && strstr(out, "MULTINUCLEAR basin 1 (He1+H2)") != NULL,
