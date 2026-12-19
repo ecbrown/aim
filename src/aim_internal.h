@@ -1013,8 +1013,9 @@ AIM_INTERNAL int32_t aim_cps_eig_step(
  * calls that the certificate of a source makes when the search has to certify it (outside a run). The counts below the
  * line are results too: the operations used, the orbits unfolded and the ones searched explicitly, the seeds that
  * started, and the parts of n_eval made by the Newton iterations from the seeds, by the box-face mesh and by the check
- * at the images (the rest is the description of the points found, the seeds from their Hessians, and the connectivity of
- * the maxima); n_eval_attractors counts the calls of the near-nuclear ascents that aim_cps_search_wfn_ext makes before
+ * at the images, and by the scan of the axes of rotation (n_eval_scan, n_axes_scanned: the one-dimensional search on the
+ * axes that the most operations fix; the rest is the description of the points found, the seeds from their Hessians, and the
+ * connectivity of the maxima); n_eval_attractors counts the calls of the near-nuclear ascents that aim_cps_search_wfn_ext makes before
  * the search (not in n_eval). */
 typedef struct aim_cps_ext {
     int32_t (*admit)(void *user, const double x[3]);
@@ -1038,6 +1039,8 @@ typedef struct aim_cps_ext {
     int64_t   n_eval_faces;
     int64_t   n_eval_verify;
     int64_t   n_eval_attractors;
+    int64_t   n_eval_scan;
+    int32_t   n_axes_scanned;
 } aim_cps_ext;
 
 AIM_INTERNAL int32_t aim_cps_search_ext(aim_ctx *ctx, const aim_density_source *src,

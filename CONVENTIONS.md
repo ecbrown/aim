@@ -95,25 +95,36 @@ Automated engineering agents and verification workflows are first-class citizens
      found, the midpoint of two points found) is started once for each orbit of such places, and a seed that fills space
      (the shells about a nucleus of each orbit, the micro-shell about a point near a nucleus, the axes of a degenerate
      eigenvalue of the Hessian, the Halton points of the box) is kept in the fundamental domain of the group, or of the
-     stabilizer of the point it surrounds, which leaves it the density per unit of volume that the full set has. The
-     points a Newton iteration reaches are unfolded by the group, one point of an orbit being the representative of the
-     others (a point that a seed reaches at an image of a point already found is not a second representative). One image
-     of every orbit is evaluated before the others are listed: the Newton step there is at most the site tolerance of the
-     state, and the density and the eigenvalues of the Hessian agree with the representative's to the larger of $10^{-6}$
-     and ten times the state tolerance. An orbit that fails is not unfolded; its images are started as seeds, and the
-     search counts it (`aim_cps_ext.n_orbits_explicit`). The mesh of 41 x 41 points on each face of the box is evaluated
-     once for each orbit of its points under the group, and the connectivity paths of the maxima are followed from one
-     bond point of each orbit. A box that the group does not map onto itself (the bounding box of a ring of three
-     hydrogens is not invariant under $C_3$) leaves most of that mesh in orbits of one point, so that the mesh, which is
-     10 086 of the density calls of a search of water without symmetry, is the one part of the search that the group
-     divides by less than its order. The multipole approximate density samples one center of each orbit and rotates the
-     real-harmonic coefficients of the others ($D^l(R)$, $l \le l_{\max}$, built from the harmonics of the module itself,
-     so that improper operations are included), projects the coefficients of a sampled center onto the harmonics that its
-     stabilizer leaves invariant (the angular rule of the build is invariant under the signed permutations of the axes and
-     under no other operation) and so is invariant under the group to rounding; the seeded search refines one candidate of
-     each orbit on the density, checks one image as above, and starts the zone search from the representatives.
-     `--symmetry off` and the `report` mode run the search as it was, and `c_cps_orbit` gives the work of the two for six
-     molecules.
+     stabilizer of the point it surrounds, which leaves it the density per unit of volume that the full set has. A point
+     that every operation of a subgroup fixes lies in a fixed subspace, and its basin holds 1/|G| as many of those seeds
+     as the full set puts in it: where the subspace is an axis of rotation that at least half of the operations fix
+     pointwise (the axis of a linear molecule, the principal axis of $C_{nv}$, $D_{nh}$ and $D_{nd}$, each axis of
+     $D_{2h}$), the search looks for such points there, in one dimension. It evaluates the component of the gradient along
+     the axis on a grid of 0.25 bohr over the part of the line in the box (half of it when an operation reverses the axis)
+     and starts a Newton iteration at each interval in which it changes sign (`aim_cps_ext.n_axes_scanned`,
+     `n_eval_scan`); the tail of LiH in the def2-TZVP basis has a bond point, a maximum, a cage and a ring on its axis
+     that no seed of the shells or of the Halton sequence in the fundamental domain reaches, and the scan finds them. The
+     search remains a seeded search, in either mode: a point on no such axis is reached by the seeds that name places, by
+     the graph seeds from the points found and by 1/|G| of the seeds that fill space, and the Poincaré–Hopf sum cannot
+     tell that a maximum and its saddle are missing. The points a Newton iteration reaches are unfolded by the group, one
+     point of an orbit being the representative of the others (a point that a seed reaches at an image of a point already
+     found is not a second representative). One image of every orbit is evaluated before the others are listed: the Newton
+     step there is at most the site tolerance of the state, and the density and the eigenvalues of the Hessian agree with
+     the representative's to the larger of $10^{-6}$ and ten times the state tolerance. An orbit that fails is not
+     unfolded; its images are started as seeds, and the search counts it (`aim_cps_ext.n_orbits_explicit`). The mesh of 41
+     x 41 points on each face of the box is evaluated once for each orbit of its points under the group, and the
+     connectivity paths of the maxima are followed from one bond point of each orbit. A box that the group does not map
+     onto itself (the bounding box of a ring of three hydrogens is not invariant under $C_3$) leaves most of that mesh in
+     orbits of one point, so that the mesh, which is 10 086 of the density calls of a search of water without symmetry, is
+     the one part of the search that the group divides by less than its order. The multipole approximate density samples
+     one center of each orbit and rotates the real-harmonic coefficients of the others ($D^l(R)$, $l \le l_{\max}$, built
+     from the harmonics of the module itself, so that improper operations are included), projects the coefficients of a
+     sampled center onto the harmonics that its stabilizer leaves invariant (the angular rule of the build is invariant
+     under the signed permutations of the axes and under no other operation) and so is invariant under the group to
+     rounding; the seeded search refines one candidate of each orbit on the density, checks one image as above, and starts
+     the zone search from the representatives. `--symmetry off` and the `report` mode run the search as it was, and
+     `c_cps_orbit` gives the work of the two for six molecules and compares their points for the wavefunctions of
+     `tests/data`.
 2. **Principle 2 — Analytic Derivatives and Analytic Integrals Over Finite Differences and Fixed Quadrature:**
    - Spatial derivatives of the basis functions (orders `0..64`, `AIM_AO_JET_MAX_ORDER = 64`, `AIM_AO_JET_NCOMP(64) = 47905`, `aim_eval_ao_jet`, Section 4.5), of the densities of molecular and two-component handles (orders `0..2` in batches, `0..64` judged at one point capped optionally via `jet.max_order` / `--jet-max-order`, `aim_eval_density_jet`, Section 4.6) and of periodic densities (orders `0..2`), McMurchie–Davidson 1-electron ($S, T, V_{\mathrm{ne}}, V_{\mathrm{EDF}}$) and 2-electron ($(\mu\nu|\kappa\lambda)$, $\varphi_e$, $𝐄_e$, $𝐄_\nu$) Gaussian integrals, Melnikov zero-flux surface transport derivatives, coupled-perturbed analytic response (`d^2 E / dF^2`, nuclear magnetic shieldings, cusp derivatives, and 1-electron Hylleraas `d alpha / dR`), and `KS/KR-SA-GASSCF` Z-vector orbital-response gradients are evaluated strictly analytically. Runtime finite differences are banned in library and header sources (`src/`, `include/`) and statically rejected by `aim_lint` (`LINT FD_POLICY`), being permitted solely inside validation tests. Numerical integrations that lack closed-form analytic integrals route exclusively through the centralized error-controlled adaptive quadrature engine in `src/aim_quad.c` (`quad.tol`, `quad.max_radial_panels`, `quad.max_lebedev`); standalone fixed-step or fixed-order quadrature rules (trapezoidal, Simpson, composite midpoint, hardcoded Gauss–Legendre / Gauss–Laguerre / Lebedev counts) are forbidden and statically rejected by `aim_lint`.
    - **Two-tier analytical Gaussian density-fitting accelerator and 3-mode evaluation ladder (`exact`, `polish`, `only`):** Every quantitative and graphical entry point obeys an explicit three-mode evaluation switch (`--df <exact|polish|only>`, with `--df=off` aliasing `exact` and `--cartoon` / `--df=cartoon` aliasing `only`; C ABI `AIM_DF_MODE_{EXACT,POLISH,ONLY}`):
