@@ -37,11 +37,21 @@ AIM_INTERNAL int aim_wfx_4c_mul_size(size_t a, size_t b, size_t *out)
     return 1;
 }
 
+int32_t aim_wfx_4c_density_external_charge_self_energy(
+    const aim_wfx_4c_density *density, double *energy_out, int32_t *n_external_out)
+{
+    if (!density || !energy_out || !density->atomic_Z || !density->atom_xyz) return AIM_ERR_ARG;
+    double kept = 0.0;
+    return aim_center_repulsion(density->n_atoms, density->atomic_Z, density->atom_xyz, density->center_role, &kept,
+                                energy_out, n_external_out);
+}
+
 static void aim_wfx_4c_destroy_members(aim_wfx_4c_density *density)
 {
     if (!density) return;
     free(density->atomic_Z);
     free(density->nuclear_zeta);
+    free(density->center_role);
     free(density->native_sc_charges);
     free(density->real_atomic_Z);
     free(density->atom_xyz);
@@ -1281,6 +1291,13 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
     status = aim_wfx_4c_parse_nuclear_and_energies(buf, density);
     if (status != AIM_OK) goto cleanup;
     status = aim_wfx_4c_parse_native_operator(buf, density);
+    if (status != AIM_OK) goto cleanup;
+
+    /* roles of the centres (a large or small component function on a centre makes it a nucleus) */
+    density->center_role = (uint8_t *)malloc((size_t)n_atoms * sizeof(uint8_t));
+    if (!density->center_role) { status = AIM_ERR_NOMEM; goto cleanup; }
+    status = aim_center_roles_from_terms(n_atoms, density->atomic_Z, density->atom_xyz,
+                                         (size_t)density->n_prims, density->terms, 0, NULL, density->center_role);
     if (status != AIM_OK) goto cleanup;
 
     int32_t real_n = 0;

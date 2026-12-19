@@ -248,8 +248,13 @@ typedef struct aim_energy_breakdown {
     double e_mvd_rel_corr;
     char   provider[40];
     double e_uniform_electric; /* -E dot mu, total electronic and nuclear dipole about the coordinate origin */
+    double e_external_charge_self; /* repulsion among external point charges, signed: NOT in e_Vnn or e_total (aim_wfn_center_role) */
+    int32_t n_external_charges;    /* centres with charge and no function centred on them */
 } aim_energy_breakdown;
 
+/* e_Vnn is the repulsion of the nuclei with each other and with the external point charges; the repulsion among
+ * the external point charges themselves is not part of the Hamiltonian the host solved and is reported apart, as
+ * e_external_charge_self (CONVENTIONS.md 4.2). */
 AIM_API int32_t aim_recompute_total_energy(
     aim_ctx *ctx,
     const aim_wfn *wfn,

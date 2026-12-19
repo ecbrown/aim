@@ -122,7 +122,7 @@ int32_t aim_wfn_set_edf_primitives(
         wfn->edf_terms = NULL;
         wfn->n_edf = 0;
         aim_wfn_detect_mirror_planes(wfn);
-        return AIM_OK;
+        return aim_wfn_assign_center_roles(wfn);
     }
     aim_edf_term *et = (aim_edf_term *)calloc((size_t)n_edf, sizeof(aim_edf_term));
     if (!et) return AIM_ERR_NOMEM;
@@ -146,7 +146,7 @@ int32_t aim_wfn_set_edf_primitives(
     wfn->edf_terms = et;
     wfn->n_edf = n_edf;
     aim_wfn_detect_mirror_planes(wfn);
-    return AIM_OK;
+    return aim_wfn_assign_center_roles(wfn);
 }
 
 int32_t aim_wfn_set_nuclear_gaussian_exponents(aim_wfn *wfn, const double *zeta)
@@ -701,6 +701,12 @@ AIM_INTERNAL aim_wfn *aim_finalize_raw_prim_wfn(
         aim_wfn_mark_pair_unavailable(wfn);
     }
     (void)aim_wfn_build_jet_plan(wfn);
+    int32_t role_rc = aim_wfn_assign_center_roles(wfn);
+    if (role_rc != AIM_OK) {
+        aim_wfn_destroy(wfn);
+        if (status_out) *status_out = role_rc;
+        return NULL;
+    }
     if (status_out) *status_out = AIM_OK;
     return wfn;
 }

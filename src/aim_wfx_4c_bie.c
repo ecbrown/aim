@@ -2104,17 +2104,20 @@ static int32_t aim_4c_bie_compress_mol(
     return AIM_OK;
 }
 
-/* The source Hamiltonian uses classical center-center repulsion (DIRAC GETPOT).
- * Gaussian nuclear widths enter the electron-nuclear potential. */
+/* The source Hamiltonian uses classical center-center repulsion (DIRAC GETPOT), without the repulsion among external
+ * point charges (centres without functions; CONVENTIONS.md 4.2). Gaussian nuclear widths enter the electron-nuclear
+ * potential. */
 static double aim_4c_vnn_half_atom(const aim_wfx_4c_density *density, int32_t a)
 {
     if (!density || !density->atomic_Z || !density->atom_xyz || a < 0 || a >= density->n_atoms) return 0.0;
     double za = density->atomic_Z[a], vnn = 0.0;
     if (za == 0.0) return 0.0;
+    const int a_external = density->center_role && density->center_role[a] == AIM_CENTER_EXTERNAL_CHARGE;
     for (int32_t other = 0; other < density->n_atoms; ++other) {
         if (other == a) continue;
         double zb = density->atomic_Z[other];
         if (zb == 0.0) continue;
+        if (a_external && density->center_role[other] == AIM_CENTER_EXTERNAL_CHARGE) continue;
         double dx = density->atom_xyz[3 * a + 0] - density->atom_xyz[3 * other + 0];
         double dy = density->atom_xyz[3 * a + 1] - density->atom_xyz[3 * other + 1];
         double dz = density->atom_xyz[3 * a + 2] - density->atom_xyz[3 * other + 2];

@@ -250,6 +250,13 @@ AIM_API int32_t aim_h5_write_bie(
     const char *h5_path,
     const aim_h5_bie_data *bie);
 
+/* The repulsion among external point charges (centres with charge and no basis function; aim_wfn_center_role), which
+ * the molecular and the basin energies of the same file omit as the host's energy does: /aim/bie/
+ * external_charge_self_energy, the signed sum over pairs of q_k q_l / R_kl in hartree, and n_external_charges.
+ * AIM_ERR_UNSUPPORTED when the file records no basin energies (or was written before the term was recorded). */
+AIM_API int32_t aim_h5_read_external_charge_self_energy(
+    const char *h5_path, double *energy_out, int32_t *n_external_out);
+
 /* Read "e_intra" ([n_atoms, 1]) or any [n_atoms, n_atoms] BIE dataset from /aim/bie.
  * Pass out == NULL to query *n_row_out and *n_col_out. */
 AIM_API int32_t aim_h5_read_bie_matrix(

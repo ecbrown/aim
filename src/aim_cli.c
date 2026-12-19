@@ -520,6 +520,8 @@ typedef struct aim_cli_summary {
     double  sum_G;
     double  sum_K;
     double  sum_E_BIE;
+    int32_t n_external_charges;         /* external point charges recorded with the basin energies */
+    double  external_charge_self_energy; /* their omitted repulsion, signed hartree; NaN without the record */
     int     has_native;                 /* 4c native host operator record present */
     aim_h5_4c_native_record native;
     double  wall_sec;
@@ -1044,6 +1046,7 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
     memset(sum, 0, sizeof(*sum));
     sum->run_rc = run_rc;
     sum->sum_E_BIE = NAN;
+    sum->external_charge_self_energy = NAN;
     sum->wall_sec = NAN;
     sum->eval_mode = AIM_DF_MODE_EXACT;
     sum->research_grade = 1;
@@ -1126,6 +1129,12 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
         sum->n_unconverged_basins = n_unc;
     }
     sum->has_native = sum->has_bie && aim_h5_read_4c_native(spec, &sum->native) == AIM_OK;
+    if (sum->has_bie &&
+        aim_h5_read_external_charge_self_energy(spec, &sum->external_charge_self_energy,
+                                                &sum->n_external_charges) != AIM_OK) {
+        sum->external_charge_self_energy = NAN;
+        sum->n_external_charges = 0;
+    }
 
     free(cps); free(atoms); free(errs);
     if (rc != AIM_OK) return rc;
@@ -1285,6 +1294,13 @@ static int write_run_json(
     fprintf(fp, "  \"has_bie\": %d,\n", (int)s->has_bie);
     fprintf(fp, "  \"is_4c\": %d,\n", (int)s->is_4c);
     fputs("  \"sum_E_BIE\": ", fp); write_json_f64(fp, s->sum_E_BIE); fputs(",\n", fp);
+    if (s->n_external_charges > 0 && isfinite(s->external_charge_self_energy)) {
+        /* omitted from sum_E_BIE and from the molecular energy, as the host omits it; reported so it does not vanish */
+        fprintf(fp, "  \"n_external_charges\": %d,\n", (int)s->n_external_charges);
+        fputs("  \"external_charge_self_energy\": ", fp);
+        write_json_f64(fp, s->external_charge_self_energy);
+        fputs(",\n", fp);
+    }
     if (s->has_native) {
         static const char *const tn[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
         const aim_h5_4c_native_record *n = &s->native;
@@ -2687,6 +2703,11 @@ static int cli_verify_one(
         if (aim_recompute_total_energy(NULL, wfn, NULL, &energy) == AIM_OK) {
             molecular = energy.e_total - energy.e_uniform_electric;
             if (!qc && !cli_audit_energy(vctx, sum.sum_E_BIE, molecular, sum.nat, "nonrelativistic_coulomb")) ok = 0;
+            if (!qc && energy.n_external_charges > 0) {
+                /* the repulsion among the external point charges is in neither this energy nor the basin energies */
+                printf(" external_charges=%d external_charge_self_energy=%+.12f",
+                       (int)energy.n_external_charges, energy.e_external_charge_self);
+            }
             if (!qc) {
                 const double terms[4] = {energy.e_1e, energy.e_Vnn, energy.e_2e, 0.0};
                 if (!cli_native_term_audit(spec, terms, "analytic_nonrelativistic_coulomb")) ok = 0;
@@ -2710,6 +2731,11 @@ static int cli_verify_one(
             if (!analytic) memcpy(terms, nat.term_aim, sizeof(terms));
             const double total = terms[0] + terms[1] + terms[2] + terms[3];
             const char *source = analytic ? "analytic" : "run_reference";
+            double e_ext = 0.0;
+            int32_t n_ext = 0;
+            if (!qc && aim_wfx_4c_density_external_charge_self_energy(d, &e_ext, &n_ext) == AIM_OK && n_ext > 0) {
+                printf(" external_charges=%d external_charge_self_energy=%+.12f", (int)n_ext, e_ext);
+            }
             if (qc && !qc->native) {
                 qc_issue = "operator_mismatch";
             } else if (isfinite(total)) {
@@ -3114,6 +3140,10 @@ static int cmd_energy(int argc, char **argv)
            "  E_total=%.10f  E_MVD_rel=%.10f\n",
            argv[2], eb.provider, eb.e_kinetic, eb.e_Vnuc, eb.e_1e,
            eb.e_coulomb_J, eb.e_xc_or_K, eb.e_Vnn, eb.e_uniform_electric, eb.e_total, eb.e_mvd_rel_corr);
+    if (eb.n_external_charges > 0) {
+        printf("  external_charge_self_energy=%+.10f (%d external point charges; not in V_nn or E_total)\n",
+               eb.e_external_charge_self, (int)eb.n_external_charges);
+    }
     return 0;
 }
 

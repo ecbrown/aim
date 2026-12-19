@@ -775,7 +775,9 @@ int32_t aim_h5_populate_md_integrals(
     int32_t nat = wfn->n_atoms;
     if (nao <= 0 || nat <= 0) return AIM_ERR_ARG;
 
-    double vnn = 0.0;
+    /* the core energy is the classical repulsion of the Hamiltonian the host solved: the nuclei with each other and
+     * with the external point charges, not the charges among themselves (CONVENTIONS.md 4.2) */
+    double vnn = 0.0, vnn_external = 0.0;
     for (int32_t a = 0; a < nat; ++a) {
         for (int32_t b = a + 1; b < nat; ++b) {
             double dx = wfn->atom_xyz[3 * a + 0] - wfn->atom_xyz[3 * b + 0];
@@ -783,8 +785,12 @@ int32_t aim_h5_populate_md_integrals(
             double dz = wfn->atom_xyz[3 * a + 2] - wfn->atom_xyz[3 * b + 2];
             double r = sqrt(dx * dx + dy * dy + dz * dz);
             if (!(r > 1e-12)) return AIM_ERR_RANGE;
-            vnn += (wfn->atomic_Z[a] * wfn->atomic_Z[b]) / r;
         }
+    }
+    {
+        int32_t rep_rc = aim_center_repulsion(nat, wfn->atomic_Z, wfn->atom_xyz, wfn->center_role, &vnn,
+                                              &vnn_external, NULL);
+        if (rep_rc != AIM_OK) return rep_rc;
     }
 
     size_t n2 = (size_t)nao * (size_t)nao;
@@ -1517,6 +1523,73 @@ static int32_t aim_h5_write_1c_bie_components(
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
     if (!ok && rc == AIM_OK) rc = AIM_ERR_IO;
+    return rc;
+}
+
+/* The repulsion among external point charges, omitted from the basin energies of this file like the host's energy
+ * omits it, is recorded next to them so no term disappears (CONVENTIONS.md 4.2). */
+static int32_t aim_h5_write_external_charge_self_energy(const char *h5_path, double energy, int32_t n_external)
+{
+    if (!h5_path || !*h5_path || !isfinite(energy) || n_external < 0) return AIM_ERR_ARG;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1, g_aim = -1, gbie = -1;
+    int close_mol = 0;
+    int32_t rc = AIM_OK;
+    g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    char cnb_grp[8];
+    if (g_aim >= 0) gbie = aim_h5_h5_group_open_opt(g_aim, aim_h5_compat_name(g_aim, "bie", cnb_grp, sizeof(cnb_grp)));
+    if (gbie < 0 && rc == AIM_OK) rc = AIM_ERR_PARSE;
+    int ok = gbie >= 0 &&
+             aim_h5_h5_replace_f64_scalar(gbie, "external_charge_self_energy", energy) &&
+             aim_h5_h5_replace_i32_scalar(gbie, "n_external_charges", n_external) &&
+             aim_h5_h5_replace_str_scalar(gbie, "external_charge_self_energy_convention",
+                "signed sum over pairs of external point charges of q_k q_l / R_kl in hartree; a centre with charge and no function centred on it is an external point charge; excluded from E_BIE and from the molecular energy, as the host's nuclear repulsion excludes it");
+    if (gbie >= 0) H5Gclose(gbie);
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    if (!ok && rc == AIM_OK) rc = AIM_ERR_IO;
+    return rc;
+}
+
+int32_t aim_h5_read_external_charge_self_energy(
+    const char *h5_path, double *energy_out, int32_t *n_external_out)
+{
+    if (!h5_path || !*h5_path || !energy_out) return AIM_ERR_ARG;
+    *energy_out = NAN;
+    if (n_external_out) *n_external_out = 0;
+    if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0; int32_t open_rc = AIM_ERR_IO;
+    hid_t g_aim = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &open_rc);
+    if (g_aim < 0 && fid < 0) {
+        aim_h5_silence_h5_errors_end(old_func, old_client);
+        aim_h5_io_unlock();
+        return open_rc;
+    }
+    int32_t rc = AIM_ERR_UNSUPPORTED;
+    char cnb_grp[8];
+    hid_t gbie = (g_aim >= 0) ? aim_h5_h5_group_open_opt(g_aim, aim_h5_compat_name(g_aim, "bie", cnb_grp, sizeof(cnb_grp))) : -1;
+    if (gbie >= 0 && aim_h5_h5_link_exists(gbie, "external_charge_self_energy")) {
+        double e = NAN;
+        int32_t n = 0;
+        if (aim_h5_h5_get_f64_scalar(gbie, "external_charge_self_energy", &e) &&
+            aim_h5_h5_get_i32_scalar(gbie, "n_external_charges", &n) && isfinite(e) && n >= 0) {
+            *energy_out = e;
+            if (n_external_out) *n_external_out = n;
+            rc = AIM_OK;
+        } else {
+            rc = AIM_ERR_PARSE;
+        }
+    }
+    if (gbie >= 0) H5Gclose(gbie);
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
     return rc;
 }
 
@@ -3578,12 +3651,16 @@ static int aim_h5_wfn_is_hollow_ecp(const aim_wfn *wfn)
     return hollow;
 }
 
+/* Half of the repulsion of centre a with every other charged centre, without the repulsion between two external point
+ * charges (CONVENTIONS.md 4.2): the sum over centres is the nuclear repulsion of the host's energy. */
 static double aim_h5_vnn_half_wfn(const aim_wfn *wfn, int32_t a)
 {
     if (!wfn || a < 0 || a >= wfn->n_atoms || wfn->atomic_Z[a] == 0.0) return 0.0;
     double za = wfn->atomic_Z[a], vnn = 0.0;
+    const int a_external = aim_wfn_is_external_charge(wfn, a);
     for (int32_t b = 0; b < wfn->n_atoms; ++b) {
         if (b == a || wfn->atomic_Z[b] == 0.0) continue;
+        if (a_external && aim_wfn_is_external_charge(wfn, b)) continue;
         double dx = wfn->atom_xyz[3 * a + 0] - wfn->atom_xyz[3 * b + 0];
         double dy = wfn->atom_xyz[3 * a + 1] - wfn->atom_xyz[3 * b + 1];
         double dz = wfn->atom_xyz[3 * a + 2] - wfn->atom_xyz[3 * b + 2];
@@ -5669,6 +5746,13 @@ static int32_t aim_h5_run_project_4c(
                     rc = aim_h5_write_4c_extra_bie(h5_path, n_out, delta_ab, &rep4c, operator_name);
                 }
                 if (rc == AIM_OK) rc = aim_h5_write_4c_native_bie(h5_path, n_out, a4c, &rep4c, d4);
+                if (rc == AIM_OK && d4) {
+                    double e_ext = 0.0;
+                    int32_t n_ext = 0;
+                    if (aim_wfx_4c_density_external_charge_self_energy(d4, &e_ext, &n_ext) == AIM_OK && n_ext > 0) {
+                        rc = aim_h5_write_external_charge_self_energy(h5_path, e_ext, n_ext);
+                    }
+                }
             }
             free(e_intra);
         } else if (rc_bas == AIM_ERR_UNSUPPORTED && compute_bie == AIM_H5_BIE_AUTO) {
@@ -6993,6 +7077,13 @@ static int32_t aim_h5_run_project_selected_core(
             free(e_intra);
             if (rc == AIM_OK && bie_components.n_basins > 0) {
                 rc = aim_h5_write_1c_bie_components(h5_path, &bie_components);
+            }
+            if (rc == AIM_OK && wfn) {
+                double e_ext = 0.0;
+                int32_t n_ext = 0;
+                if (aim_wfn_external_charge_self_energy(wfn, &e_ext, &n_ext) == AIM_OK && n_ext > 0) {
+                    rc = aim_h5_write_external_charge_self_energy(h5_path, e_ext, n_ext);
+                }
             }
         }
     }

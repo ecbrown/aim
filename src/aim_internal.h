@@ -195,6 +195,7 @@ struct aim_wfn {
     int32_t  n_atoms;
     double  *atomic_Z;
     double  *nuclear_zeta; /* nullable [n_atoms]: Gaussian nuclear exponent in bohr^-2 (0 = point nucleus); NULL = all point */
+    uint8_t *center_role;  /* nullable [n_atoms]: AIM_CENTER_* of each centre, set once the basis and EDF primitives are known */
     double  *atom_xyz;     /* [n_atoms * 3] */
     int32_t  cart;
     int32_t  nao;
@@ -521,6 +522,27 @@ static inline double aim_wfn_nuclear_field_factor(const aim_wfn *wfn, int32_t a,
     if (zeta > 0.0 && Z != 0.0) return aim_nuclear_gaussian_field_factor(Z, zeta, r);
     return (r > 1e-15) ? (Z / (r2 * r)) : 0.0;
 }
+
+/* Roles of the centres in the energy accounting (CONVENTIONS.md 4.2): a ghost has no charge; an external point charge
+ * has charge and no function (basis or EDF primitive) centred on it, as DIRAC's NOORBT centres; every other charged
+ * centre is a nucleus. The roles are assigned once the functions of the handle are known; without them every centre is
+ * read as a nucleus, so no repulsion is dropped. */
+AIM_INTERNAL int32_t aim_center_roles_from_terms(
+    int32_t n_atoms, const double *Z, const double *xyz,
+    size_t n_terms, const aim_prim_term *terms, int32_t n_edf, const aim_edf_term *edf, uint8_t *roles_out);
+AIM_INTERNAL int32_t aim_wfn_assign_center_roles(aim_wfn *wfn);
+static inline int aim_wfn_is_external_charge(const aim_wfn *wfn, int32_t a)
+{
+    return wfn && wfn->center_role && a >= 0 && a < wfn->n_atoms && wfn->center_role[a] == AIM_CENTER_EXTERNAL_CHARGE;
+}
+
+/* Classical repulsion of the charged centres, sum over pairs of Z_a Z_b / R_ab. The repulsion among external point
+ * charges is not part of the energy of the Hamiltonian the host solved (DIRAC, PySCF QM/MM and Gaussian omit it):
+ * *e_kept is the sum over every other pair, *e_external_self the omitted sum, signed. role may be NULL (no centre is
+ * an external charge). Two charged centres at one point return AIM_ERR_RANGE. */
+AIM_INTERNAL int32_t aim_center_repulsion(
+    int32_t n_atoms, const double *Z, const double *xyz, const uint8_t *role,
+    double *e_kept, double *e_external_self, int32_t *n_external);
 
 /* Cross-module internal functions */
 AIM_INTERNAL void    aim_wfn_mark_pair_unavailable(aim_wfn *wfn);
@@ -1132,6 +1154,7 @@ struct aim_wfx_4c_density {
     double  *k2_cum_im;
     double *atomic_Z;
     double *nuclear_zeta;
+    uint8_t *center_role;  /* nullable [n_atoms]: AIM_CENTER_* of each centre */
     double *real_atomic_Z;
     double state_energy;
     double total_energy;

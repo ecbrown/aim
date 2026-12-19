@@ -190,6 +190,22 @@ AIM_API int32_t aim_wfn_set_nuclear_gaussian_exponents(aim_wfn *wfn, const doubl
 AIM_API int32_t aim_wfn_get_nuclear_gaussian_exponents(
     const aim_wfn *wfn, int32_t capacity, double *zeta_out, int32_t *n_out);
 
+/* Role of a centre in the energy accounting. A centre without charge is a ghost, whether or not it carries basis
+ * functions. A centre with charge and no function centred on it (no basis function, large or small component, and
+ * no <EDF> primitive) is an external point charge, as the centres DIRAC marks NOORBT (.NUCLEUS ... NOBASIS, the
+ * *.PC centres of an embedding): its attraction of the electrons and its repulsion with the nuclei are part of the
+ * Hamiltonian, but the repulsion among external point charges is not, in the energy of the host and in AIM's molecular
+ * and basin energies alike (CONVENTIONS.md 4.2). Every other charged centre is a nucleus. A handle assigns the roles
+ * when its functions are known; aim_wfn_center_role returns the role (AIM_CENTER_*) or a negative status for a bad
+ * handle or index. aim_wfn_external_charge_self_energy returns the omitted repulsion, the signed sum over pairs of
+ * external charges of q_k q_l / R_kl (negative for a solvent of opposite charges), and the number of such centres
+ * (nullable); zero for none. */
+#define AIM_CENTER_NUCLEUS 0
+#define AIM_CENTER_GHOST 1
+#define AIM_CENTER_EXTERNAL_CHARGE 2
+AIM_API int32_t aim_wfn_center_role(const aim_wfn *wfn, int32_t atom);
+AIM_API int32_t aim_wfn_external_charge_self_energy(const aim_wfn *wfn, double *energy_out, int32_t *n_external_out);
+
 AIM_API int32_t aim_wfn_set_cumulant_modes(
     aim_wfn *wfn,
     int32_t n_modes,
@@ -398,6 +414,10 @@ AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_state_identity(
  * then state 1 CI_UNRELAXED, then the first block or explicit DHF occupations. */
 AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_project_state(const char *path, int32_t *status_out);
 AIM_API void aim_wfx_4c_density_destroy(aim_wfx_4c_density *density);
+/* The omitted repulsion among external point charges of a four-component density: as
+ * aim_wfn_external_charge_self_energy (the roles are those of aim_wfn_center_role). */
+AIM_API int32_t aim_wfx_4c_density_external_charge_self_energy(
+    const aim_wfx_4c_density *density, double *energy_out, int32_t *n_external_out);
 /* Return the catalog identity of the density actually loaded. Legacy selection
  * reports identity_record_present == 0 and retains the file ordinal and kind. */
 AIM_API int32_t aim_wfx_4c_density_get_state_identity(

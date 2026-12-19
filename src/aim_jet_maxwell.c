@@ -1467,6 +1467,9 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     double EA_x = 0.0, EA_y = 0.0, EA_z = 0.0;
     double Eother_x = 0.0, Eother_y = 0.0, Eother_z = 0.0;
     double sum_other_sq = 0.0;
+    /* 2 sum_{k<l} E_k . E_l over the external point charges: the field-energy density of their repulsion, which the
+     * Hamiltonian of the host does not contain (CONVENTIONS.md 4.2) */
+    double Epc_x = 0.0, Epc_y = 0.0, Epc_z = 0.0, pc_cross = 0.0;
 
     for (int32_t c = 0; c < wfn->n_atoms; ++c) {
         double dx = pt[0] - wfn->atom_xyz[3 * c + 0];
@@ -1478,6 +1481,10 @@ AIM_INTERNAL void aim_eval_maxwell_point(
         double ecx = dx * inv_r3, ecy = dy * inv_r3, ecz = dz * inv_r3;
         phi_nuc += aim_wfn_nuclear_phi(wfn, c, r);
         En_x += ecx; En_y += ecy; En_z += ecz;
+        if (aim_wfn_is_external_charge(wfn, c)) {
+            pc_cross += 2.0 * (Epc_x * ecx + Epc_y * ecy + Epc_z * ecz);
+            Epc_x += ecx; Epc_y += ecy; Epc_z += ecz;
+        }
         if (c == punctured_atom_A) {
             EA_x = ecx; EA_y = ecy; EA_z = ecz;
         } else {
@@ -1495,7 +1502,7 @@ AIM_INTERNAL void aim_eval_maxwell_point(
         double Ereg_x = Eother_x + Ee_x, Ereg_y = Eother_y + Ee_y, Ereg_z = Eother_z + Ee_z;
         double u_cl = 2.0 * (EA_x * Ereg_x + EA_y * Ereg_y + EA_z * Ereg_z)
                     + (Ereg_x * Ereg_x + Ereg_y * Ereg_y + Ereg_z * Ereg_z)
-                    - sum_other_sq;
+                    - sum_other_sq - pc_cross;
         double u_xc = 0.0;
         for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
             double exm = ex_loc[1 + im], eym = ey_loc[1 + im], ezm = ez_loc[1 + im];

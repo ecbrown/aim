@@ -1102,6 +1102,7 @@ aim_wfn *aim_wfn_create_gto(
     if (rc == AIM_OK) rc = fabs(nelec - 1.0) < 1e-12
                ? aim_wfn_set_1e_exact_cumulant(wfn) : aim_wfn_rebuild_hermite(wfn);
     if (rc == AIM_OK) (void)aim_wfn_build_jet_plan(wfn);
+    if (rc == AIM_OK) rc = aim_wfn_assign_center_roles(wfn);
     if (rc != AIM_OK) {
         aim_wfn_destroy(wfn);
         return NULL;
@@ -1757,12 +1758,108 @@ int32_t aim_wfn_nao(const aim_wfn *wfn)    { return wfn ? wfn->nao : AIM_ERR_ARG
 int32_t aim_wfn_natoms(const aim_wfn *wfn) { return wfn ? wfn->n_atoms : AIM_ERR_ARG; }
 double  aim_wfn_nelec(const aim_wfn *wfn)  { return wfn ? wfn->nelec : 0.0; }
 
+/* Roles of the centres: no charge, ghost; charge with no function centred on it, external point charge; else nucleus.
+ * A function sits on a centre when a basis term or an <EDF> primitive has exactly the coordinates of the centre (every
+ * term of a shell is built from the coordinates of its centre). */
+AIM_INTERNAL int32_t aim_center_roles_from_terms(
+    int32_t n_atoms, const double *Z, const double *xyz,
+    size_t n_terms, const aim_prim_term *terms, int32_t n_edf, const aim_edf_term *edf, uint8_t *roles_out)
+{
+    if (n_atoms < 1 || !Z || !xyz || !roles_out || (n_terms > 0 && !terms) || (n_edf > 0 && !edf)) return AIM_ERR_ARG;
+    uint8_t *has_function = (uint8_t *)calloc((size_t)n_atoms, sizeof(uint8_t));
+    if (!has_function) return AIM_ERR_NOMEM;
+    int32_t last = 0;
+    for (size_t k = 0; k < n_terms + (size_t)(n_edf > 0 ? n_edf : 0); ++k) {
+        const double *c = k < n_terms ? terms[k].center : edf[k - n_terms].center;
+        int32_t hit = -1;
+        for (int32_t probe = 0; probe < n_atoms && hit < 0; ++probe) {
+            const int32_t a = (last + probe) % n_atoms;
+            if (c[0] == xyz[3 * (size_t)a] && c[1] == xyz[3 * (size_t)a + 1] && c[2] == xyz[3 * (size_t)a + 2]) hit = a;
+        }
+        if (hit >= 0) {
+            has_function[hit] = 1;
+            last = hit;
+        }
+    }
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        roles_out[a] = Z[a] == 0.0 ? (uint8_t)AIM_CENTER_GHOST
+                                   : (has_function[a] ? (uint8_t)AIM_CENTER_NUCLEUS
+                                                      : (uint8_t)AIM_CENTER_EXTERNAL_CHARGE);
+    }
+    free(has_function);
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_wfn_assign_center_roles(aim_wfn *wfn)
+{
+    if (!wfn || wfn->n_atoms < 1 || !wfn->atomic_Z || !wfn->atom_xyz) return AIM_ERR_ARG;
+    uint8_t *roles = (uint8_t *)malloc((size_t)wfn->n_atoms * sizeof(uint8_t));
+    if (!roles) return AIM_ERR_NOMEM;
+    size_t n_terms = (wfn->ao_term_off && wfn->nao > 0 && wfn->terms) ? (size_t)wfn->ao_term_off[wfn->nao] : 0u;
+    int32_t rc = aim_center_roles_from_terms(wfn->n_atoms, wfn->atomic_Z, wfn->atom_xyz, n_terms, wfn->terms,
+                                             wfn->n_edf, wfn->edf_terms, roles);
+    if (rc != AIM_OK) {
+        free(roles);
+        return rc;
+    }
+    free(wfn->center_role);
+    wfn->center_role = roles;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_center_repulsion(
+    int32_t n_atoms, const double *Z, const double *xyz, const uint8_t *role,
+    double *e_kept, double *e_external_self, int32_t *n_external)
+{
+    if (n_atoms < 0 || (n_atoms > 0 && (!Z || !xyz)) || !e_kept || !e_external_self) return AIM_ERR_ARG;
+    double kept = 0.0, external = 0.0;
+    int32_t n_ext = 0;
+    int32_t rc = AIM_OK;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        if (role && role[a] == AIM_CENTER_EXTERNAL_CHARGE) ++n_ext;
+        for (int32_t b = a + 1; b < n_atoms; ++b) {
+            const double zz = Z[a] * Z[b];
+            if (zz == 0.0) continue;
+            const double dx = xyz[3 * (size_t)a + 0] - xyz[3 * (size_t)b + 0];
+            const double dy = xyz[3 * (size_t)a + 1] - xyz[3 * (size_t)b + 1];
+            const double dz = xyz[3 * (size_t)a + 2] - xyz[3 * (size_t)b + 2];
+            const double r = sqrt(dx * dx + dy * dy + dz * dz);
+            if (r == 0.0) {
+                rc = AIM_ERR_RANGE;
+                continue;
+            }
+            if (role && role[a] == AIM_CENTER_EXTERNAL_CHARGE && role[b] == AIM_CENTER_EXTERNAL_CHARGE) external += zz / r;
+            else kept += zz / r;
+        }
+    }
+    *e_kept = kept;
+    *e_external_self = external;
+    if (n_external) *n_external = n_ext;
+    return rc;
+}
+
+int32_t aim_wfn_center_role(const aim_wfn *wfn, int32_t atom)
+{
+    if (!wfn || atom < 0 || atom >= wfn->n_atoms) return AIM_ERR_ARG;
+    if (wfn->center_role) return (int32_t)wfn->center_role[atom];
+    return wfn->atomic_Z[atom] == 0.0 ? AIM_CENTER_GHOST : AIM_CENTER_NUCLEUS;
+}
+
+int32_t aim_wfn_external_charge_self_energy(const aim_wfn *wfn, double *energy_out, int32_t *n_external_out)
+{
+    if (!wfn || !energy_out) return AIM_ERR_ARG;
+    double kept = 0.0;
+    return aim_center_repulsion(wfn->n_atoms, wfn->atomic_Z, wfn->atom_xyz, wfn->center_role, &kept, energy_out,
+                                n_external_out);
+}
+
 void aim_wfn_destroy(aim_wfn *wfn)
 {
     if (!wfn) return;
     aim_rdm_archive_destroy(wfn->rdm_archive);
     free(wfn->atomic_Z);
     free(wfn->nuclear_zeta);
+    free(wfn->center_role);
     free(wfn->atom_xyz);
     free(wfn->ao_term_off);
     free(wfn->terms);

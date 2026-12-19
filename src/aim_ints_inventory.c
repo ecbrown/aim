@@ -415,17 +415,9 @@ int32_t aim_recompute_total_energy(
     }
 
     if (rc == AIM_OK) {
-        for (int32_t a = 0; a < nat; ++a) {
-            for (int32_t b = a + 1; b < nat; ++b) {
-                double dx = wfn->atom_xyz[3 * a + 0] - wfn->atom_xyz[3 * b + 0];
-                double dy = wfn->atom_xyz[3 * a + 1] - wfn->atom_xyz[3 * b + 1];
-                double dz = wfn->atom_xyz[3 * a + 2] - wfn->atom_xyz[3 * b + 2];
-                double r = sqrt(dx * dx + dy * dy + dz * dz);
-                double zz = wfn->atomic_Z[a] * wfn->atomic_Z[b];
-                if (zz != 0.0 && r == 0.0) rc = AIM_ERR_RANGE;
-                else if (zz != 0.0) out->e_Vnn += zz / r;
-            }
-        }
+        /* nuclei with nuclei and with the external point charges; the charges among themselves are reported apart */
+        rc = aim_center_repulsion(nat, wfn->atomic_Z, wfn->atom_xyz, wfn->center_role,
+                                  &out->e_Vnn, &out->e_external_charge_self, &out->n_external_charges);
         if (rc == AIM_OK && (wfn->ext_efield[0] || wfn->ext_efield[1] || wfn->ext_efield[2])) {
             double dipole[3];
             rc = aim_md_molecular_dipole(wfn, NULL, dipole);
