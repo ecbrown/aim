@@ -112,6 +112,66 @@ static int test_ab_and_abx_spectra(void)
     return 1;
 }
 
+/* eigenvalues, ascending, of the symmetric part of a 3x3 tensor, by cyclic Jacobi rotations; and the size of its antisymmetric part */
+static void tensor_eigenvalues(const double A[9], double ev[3])
+{
+    double a[3][3];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) a[i][j] = 0.5 * (A[3 * i + j] + A[3 * j + i]);
+    for (int sweep = 0; sweep < 60; ++sweep) {
+        if (fabs(a[0][1]) + fabs(a[0][2]) + fabs(a[1][2]) < 1e-14) break;
+        for (int p = 0; p < 2; ++p) {
+            for (int q = p + 1; q < 3; ++q) {
+                if (fabs(a[p][q]) < 1e-300) continue;
+                const double th = 0.5 * atan2(2.0 * a[p][q], a[q][q] - a[p][p]);
+                const double c = cos(th), sn = sin(th);
+                for (int k = 0; k < 3; ++k) {
+                    const double akp = a[k][p], akq = a[k][q];
+                    a[k][p] = c * akp - sn * akq;
+                    a[k][q] = sn * akp + c * akq;
+                }
+                for (int k = 0; k < 3; ++k) {
+                    const double apk = a[p][k], aqk = a[q][k];
+                    a[p][k] = c * apk - sn * aqk;
+                    a[q][k] = sn * apk + c * aqk;
+                }
+            }
+        }
+    }
+    ev[0] = a[0][0]; ev[1] = a[1][1]; ev[2] = a[2][2];
+    for (int i = 0; i < 2; ++i) {
+        for (int j = i + 1; j < 3; ++j) {
+            if (ev[j] < ev[i]) { const double t = ev[i]; ev[i] = ev[j]; ev[j] = t; }
+        }
+    }
+}
+
+static double tensor_antisymmetric_norm(const double A[9])
+{
+    double s = 0.0;
+    for (int i = 0; i < 3; ++i)
+        for (int j = i + 1; j < 3; ++j) s += pow(0.5 * (A[3 * i + j] - A[3 * j + i]), 2);
+    return sqrt(s);
+}
+
+/* The components of a hyperfine tensor in the frame of the lab are those of one of the two degenerate components of a 2Pi radical:
+ * which of them the SOMO is (pi_x or pi_y, or any combination of the two) is set by rounding, so two runs of the same molecule
+ * differ by a rotation about the axis. What a translation must leave alone is what the rotation leaves alone: the contact term, the
+ * isotropic coupling, the eigenvalues of the dipolar and the paramagnetic tensors, and the size of the antisymmetric part. */
+static int hyperfine_invariants_agree(const aim_epr_nucleus_result *a, const aim_epr_nucleus_result *b, double tol)
+{
+    if (fabs(a->A_fc_mhz - b->A_fc_mhz) > tol || fabs(a->A_iso_mhz - b->A_iso_mhz) > tol) return 0;
+    double ea[3], eb[3];
+    tensor_eigenvalues(a->A_sd_mhz, ea);
+    tensor_eigenvalues(b->A_sd_mhz, eb);
+    for (int k = 0; k < 3; ++k) if (fabs(ea[k] - eb[k]) > tol) return 0;
+    tensor_eigenvalues(a->A_pso_mhz, ea);
+    tensor_eigenvalues(b->A_pso_mhz, eb);
+    for (int k = 0; k < 3; ++k) if (fabs(ea[k] - eb[k]) > tol) return 0;
+    return fabs(tensor_antisymmetric_norm(a->A_sd_mhz) - tensor_antisymmetric_norm(b->A_sd_mhz)) <= tol &&
+           fabs(tensor_antisymmetric_norm(a->A_pso_mhz) - tensor_antisymmetric_norm(b->A_pso_mhz)) <= tol;
+}
+
 static int test_epr_h_ch3_and_oh(aim_ctx *ctx)
 {
     /* 1. H(1s) doublet EPR hyperfine */
@@ -141,7 +201,7 @@ static int test_epr_h_ch3_and_oh(aim_ctx *ctx)
     aim_epr_nucleus_result ch3_nucs[4];
     double ch3_bmat[4 * 20];
     aim_epr_hyperfine_report ch3_rep;
-    int ok_ch3_gas = g_ch3 && grep.two_spin_S == 1 && grep.spin_contamination < 1e-10 &&
+    int ok_ch3_gas = g_ch3 && grep.converged == 1 && grep.two_spin_S == 1 && grep.spin_contamination < 1e-10 &&
                      fabs(grep.s2_expectation - 0.75) < 1e-10 &&
                      grep.correlation_energy_ha < -1e-4 &&
                      aim_eval_epr_hyperfine(ctx, g_ch3, NULL, 20, ch3_nucs, ch3_bmat, &ch3_rep) == AIM_OK &&
@@ -179,16 +239,11 @@ static int test_epr_h_ch3_and_oh(aim_ctx *ctx)
                 aim_eval_epr_hyperfine(ctx, oh2, NULL, 12, on2, NULL, &or2) == AIM_OK &&
                 or1.spin_contamination < 1e-10 && or2.spin_contamination < 1e-10;
     for (int a = 0; a < 2 && ok_oh; ++a) {
-        if (fabs(on1[a].A_fc_mhz - on2[a].A_fc_mhz) > 1e-5 ||
-            fabs(on1[a].A_iso_mhz - on2[a].A_iso_mhz) > 1e-5) ok_oh = 0;
-        for (int k = 0; k < 9 && ok_oh; ++k) {
-            if (fabs(on1[a].A_sd_mhz[k] - on2[a].A_sd_mhz[k]) > 1e-5 ||
-                fabs(on1[a].A_pso_mhz[k] - on2[a].A_pso_mhz[k]) > 1e-5) ok_oh = 0;
-        }
+        if (!hyperfine_invariants_agree(&on1[a], &on2[a], 1e-5)) ok_oh = 0;
     }
     aim_wfn_destroy(oh1);
     aim_wfn_destroy(oh2);
-    if (!expect(ok_oh, "OH radical GASSCF EPR hyperfine (FC/SD/PSO) is translationally invariant")) return 0;
+    if (!expect(ok_oh, "OH radical GASSCF EPR hyperfine (FC, isotropic, and the invariants of the SD and PSO tensors) is translationally invariant")) return 0;
     return 1;
 }
 
