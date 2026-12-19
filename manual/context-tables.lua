@@ -8,8 +8,11 @@
 -- of a page and, with \setupxtable[header=repeat] of context-setup.tex, repeats the header row on each page, as the longtable
 -- of the LaTeX edition does. The shorter tables stay as pandoc writes them, a float that moves to the next page whole. A
 -- table with a caption keeps it: each part carries the caption, numbered a, b, c as ConTeXt numbers the parts of a split float.
+-- A split float does not register the reference that pandoc gives its table (a link to the table is then an undefined
+-- reference), so the reference is made as an anchor in front of the float and taken from the float.
 local LONG_LINES = 30 -- of about 50 that a page holds
 local CHARS_PER_LINE = 84 -- of the body font across the whole text width
+local OPENER = "\\startplacetable["
 
 -- the lines that the text of a cell takes in the share of the text width that its column has
 local function cell_lines(cell, share)
@@ -39,15 +42,37 @@ local function table_lines(tbl)
     return lines
 end
 
+-- the index of the ] that ends the keys of the opener, the first one that is not inside braces (a title has braces)
+local function keys_end(text, from)
+    local depth = 0
+    for i = from, #text do
+        local c = text:sub(i, i)
+        if c == "{" then depth = depth + 1
+        elseif c == "}" then depth = depth - 1
+        elseif c == "]" and depth == 0 then return i end
+    end
+    return nil
+end
+
 function Table(tbl)
     if table_lines(tbl) <= LONG_LINES then return nil end
     local text = pandoc.write(pandoc.Pandoc({tbl}), "context")
-    -- a table without a caption is written with location=none; one with a caption has no location, which is where the text is
-    local split, n = text:gsub("^\\startplacetable%[location=none%]", "\\startplacetable[location={split,none}]", 1)
-    if n == 0 then split, n = text:gsub("^\\startplacetable%[", "\\startplacetable[location=split,", 1) end
-    if n == 0 then
+    local last = text:sub(1, #OPENER) == OPENER and keys_end(text, #OPENER + 1)
+    if not last then
         io.stderr:write("context-tables.lua: a long table is not written as a float of the form that this filter splits\n")
         return nil
     end
-    return pandoc.RawBlock("context", split)
+    local keys, anchor = text:sub(#OPENER + 1, last - 1), ""
+    if keys == "location=none" then -- no caption
+        keys = "location={split,none}"
+    else -- a caption has no location, which is where the text is; a reference goes in front of the float
+        local s, e = keys:find("reference=%b{}")
+        if s then
+            anchor = "\\reference[" .. keys:sub(s + #"reference={", e - 1) .. "]{}\n"
+            if keys:sub(s - 1, s - 1) == "," then s = s - 1 elseif keys:sub(e + 1, e + 1) == "," then e = e + 1 end
+            keys = keys:sub(1, s - 1) .. keys:sub(e + 1)
+        end
+        keys = "location=split" .. (keys ~= "" and "," or "") .. keys
+    end
+    return pandoc.RawBlock("context", anchor .. OPENER .. keys .. text:sub(last))
 end
