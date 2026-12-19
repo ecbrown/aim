@@ -1091,6 +1091,8 @@ aim_add_c_test_pair(c_spin_coupling_abx spin_coupling_abx)
 aim_add_c_test_pair(c_params params LOCK params_scratch)
 aim_add_c_test_pair(c_h5_workflows h5_workflows LOCK h5_workflows_scratch)
 aim_add_c_test_pair(c_4c_native_operator 4c_native_operator)
+aim_add_c_test_pair(c_nuclear_model nuclear_model LOCK nuclear_model_scratch)
+
 aim_add_c_test_pair(c_gaussian_df gaussian_df LOCK gaussian_df_scratch)
 aim_add_c_test_pair(c_auto_scf auto_scf)
 aim_add_c_test_pair(c_state_checks state_checks CASES accessor rdm spectral scf scf_gauge scf_ties scf_input)
@@ -1575,7 +1577,7 @@ set(AIM_SLOW_TESTS manual_series_verify manual_provenance_verify c_manual_proven
     c_density_basins_tail_lih_631gs c_density_basins_tail_lih_def2tzvp
     c_basin_exact_planar_pitchfork_0.001 c_basin_exact_pitchfork_2.5e-4_x3.5_tilted
     c_basin_exact_pitchfork_3e-5 c_basin_exact_pitchfork_3e-6 c_basin_exact_pitchfork_3e-6_x10)
-set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_basin_flow_signed_permutations
+set(_aim_worker_tests c_angular_bounds c_auto_scf c_nuclear_model c_basin_flow_reflections c_basin_flow_signed_permutations
     c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
     c_density_jet_occupation c_ga44 c_h5_workflows c_integrals c_integrals_h2p c_integrals_provider_libcint

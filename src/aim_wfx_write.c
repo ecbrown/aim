@@ -781,7 +781,14 @@ static int32_t aim_wfx_write(const aim_wfn *wfn, const char *path, char **buffer
         aim_wfx_output_printf(out, " %.16e %.16e %.16e\n",
                 wfn->atom_xyz[3 * (size_t)a + 0], wfn->atom_xyz[3 * (size_t)a + 1], wfn->atom_xyz[3 * (size_t)a + 2]);
     }
-    aim_wfx_output_printf(out, "</Nuclear Cartesian Coordinates>\n<Primitive Centers>\n");
+    aim_wfx_output_printf(out, "</Nuclear Cartesian Coordinates>\n");
+    if (wfn->nuclear_zeta) {
+        aim_wfx_output_printf(out, "<Nuclear Charge Distribution>\n GAUSSIAN\n</Nuclear Charge Distribution>\n"
+                                   "<Nuclear Gaussian Exponents>\n");
+        for (int32_t a = 0; a < wfn->n_atoms; ++a) aim_wfx_output_printf(out, " %.16e\n", wfn->nuclear_zeta[a]);
+        aim_wfx_output_printf(out, "</Nuclear Gaussian Exponents>\n");
+    }
+    aim_wfx_output_printf(out, "<Primitive Centers>\n");
     for (int32_t i = 0; i < n_raw; ++i) {
         aim_wfx_output_printf(out, " %d%s", ctr[i] + 1, (i % 5 == 4 || i == n_raw - 1) ? "\n" : "");
     }

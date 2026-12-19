@@ -272,7 +272,8 @@ static int aim_sym_active_atoms_closed(const aim_wfn *wfn, const uint8_t *active
         image[axis] = coordinate_sum - image[axis];
         int32_t matches = 0;
         for (int32_t b = 0; b < wfn->n_atoms; ++b) {
-            if (!active[b] || wfn->atomic_Z[a] != wfn->atomic_Z[b]) continue;
+            if (!active[b] || wfn->atomic_Z[a] != wfn->atomic_Z[b] ||
+                aim_wfn_nuclear_zeta(wfn, a) != aim_wfn_nuclear_zeta(wfn, b)) continue;
             if (image[0] == wfn->atom_xyz[3 * (size_t)b] && image[1] == wfn->atom_xyz[3 * (size_t)b + 1] &&
                 image[2] == wfn->atom_xyz[3 * (size_t)b + 2]) ++matches;
         }
@@ -428,7 +429,8 @@ static int aim_sym_active_atoms_closed_signed(const aim_wfn *wfn, const uint8_t 
         if (!active[a]) continue;
         int32_t matches = 0;
         for (int32_t b = 0; b < wfn->n_atoms; ++b) {
-            if (!active[b] || wfn->atomic_Z[a] != wfn->atomic_Z[b]) continue;
+            if (!active[b] || wfn->atomic_Z[a] != wfn->atomic_Z[b] ||
+                aim_wfn_nuclear_zeta(wfn, a) != aim_wfn_nuclear_zeta(wfn, b)) continue;
             int exact_match = 1;
             for (int32_t source = 0; source < 3; ++source) {
                 const int32_t target = operation->target_axis[source];

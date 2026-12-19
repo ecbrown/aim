@@ -46,6 +46,7 @@ struct aim_gaussian_df {
     int32_t                 n_centers;
     double                 *centers_xyz;   /* [3 * n_centers] */
     double                  sobolev_tau;
+    double                 *nuclear_zeta;  /* nullable [aux_wfn->n_atoms]: Gaussian nuclear exponents of the source */
 };
 
 /* -------------------------------------------------------------------------
@@ -1295,6 +1296,19 @@ static int aim_gdf_edf_cmp(const void *pa, const void *pb)
     return 0;
 }
 
+/* The nuclear charge model of the source state, kept so the fitted field sees the same nuclear potential */
+static int32_t aim_gdf_keep_nuclear_model(aim_gaussian_df *gdf, const double *zeta, int32_t n_atoms)
+{
+    if (!zeta || n_atoms <= 0) return AIM_OK;
+    int any = 0;
+    for (int32_t a = 0; a < n_atoms; ++a) if (zeta[a] > 0.0) any = 1;
+    if (!any) return AIM_OK;
+    gdf->nuclear_zeta = (double *)malloc((size_t)n_atoms * sizeof(double));
+    if (!gdf->nuclear_zeta) return AIM_ERR_NOMEM;
+    memcpy(gdf->nuclear_zeta, zeta, (size_t)n_atoms * sizeof(double));
+    return AIM_OK;
+}
+
 static int32_t aim_gdf_populate_cartoon_wfn(aim_gaussian_df *gdf)
 {
     if (!gdf || !gdf->aux_wfn || !gdf->c_coul || !gdf->c_sob) return AIM_ERR_ARG;
@@ -1313,6 +1327,13 @@ static int32_t aim_gdf_populate_cartoon_wfn(aim_gaussian_df *gdf)
     free(zero_C);
     if (!cw) return (rc != AIM_OK) ? rc : AIM_ERR_NOMEM;
     cw->c_light = (gdf->c_light > 0.0) ? gdf->c_light : AIM_C_AU;
+    if (gdf->nuclear_zeta) {
+        rc = aim_wfn_set_nuclear_gaussian_exponents(cw, gdf->nuclear_zeta);
+        if (rc != AIM_OK) {
+            aim_wfn_destroy(cw);
+            return rc;
+        }
+    }
 
     /* 1. Populate edf_terms from (aux_wfn, c_sob) for C^inf order-0..6 jets. */
     int32_t total_terms = aux->ao_term_off[naux];
@@ -1973,6 +1994,7 @@ aim_gaussian_df *aim_gaussian_df_build_wfn(
             &gdf->n_centers, &gdf->centers_xyz, &gdf->report.n_aux_shells, &rc);
         gdf->report.used_host_aux = 0;
     }
+    if (rc == AIM_OK && gdf->aux_wfn) rc = aim_gdf_keep_nuclear_model(gdf, wfn->nuclear_zeta, wfn->n_atoms);
     if (!gdf->aux_wfn || rc != AIM_OK) {
         aim_gaussian_df_destroy(gdf);
         if (status_out_opt) *status_out_opt = (rc != AIM_OK) ? rc : AIM_ERR_NOMEM;
@@ -2322,6 +2344,7 @@ aim_gaussian_df *aim_gaussian_df_build_4c(
             &gdf->n_centers, &gdf->centers_xyz, &gdf->report.n_aux_shells, &rc);
         gdf->report.used_host_aux = 0;
     }
+    if (rc == AIM_OK && gdf->aux_wfn) rc = aim_gdf_keep_nuclear_model(gdf, d4->nuclear_zeta, d4->n_atoms);
     if (!gdf->aux_wfn || rc != AIM_OK) {
         aim_gaussian_df_destroy(gdf);
         if (status_out_opt) *status_out_opt = (rc != AIM_OK) ? rc : AIM_ERR_NOMEM;
@@ -2528,6 +2551,7 @@ void aim_gaussian_df_destroy(aim_gaussian_df *gdf)
     free(gdf->tier2_coeffs);
     free(gdf->c_current_4c);
     free(gdf->centers_xyz);
+    free(gdf->nuclear_zeta);
     free(gdf);
 }
 
@@ -2949,7 +2973,7 @@ AIM_INTERNAL int32_t aim_gaussian_df_eval_bie_point(
         double dy = pt[1] - cw->atom_xyz[3 * a + 1];
         double dz = pt[2] - cw->atom_xyz[3 * a + 2];
         double r = sqrt(dx * dx + dy * dy + dz * dz);
-        if (r > 1e-15) phi_nuc += cw->atomic_Z[a] / r;
+        phi_nuc += aim_wfn_nuclear_phi(cw, a, r);
     }
     double vxc = 0.0;
     for (int32_t nu = 0; nu < cw->n_xc_modes; ++nu) {

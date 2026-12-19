@@ -2222,6 +2222,29 @@ static int aim_h5_write_scalar_or_wide(
             if (ok && wfn->nuclear_vel) {
                 ok = aim_h5_h5_put_f64_arr(g_geom, "nuclear_velocities_au", 2, dc, wfn->nuclear_vel);
             }
+            /* The nuclear charge model travels with the geometry, as the four-component converter stores it. */
+            if (ok) {
+                double *gnu = (double *)calloc((size_t)n_atoms, sizeof(double));
+                char nuc_mod[64] = {0};
+                int have_exponents = 0;
+                if (!gnu) {
+                    ok = 0;
+                } else if (has_nuclei &&
+                           aim_h5_block_reals_span(buf, end, "Nuclear Gaussian Exponents", (size_t)n_atoms, gnu)) {
+                    have_exponents = 1;
+                } else if (wfn->nuclear_zeta) {
+                    memcpy(gnu, wfn->nuclear_zeta, (size_t)n_atoms * sizeof(double));
+                    have_exponents = 1;
+                }
+                if (ok && have_exponents) ok = aim_h5_h5_put_f64_arr(g_geom, "nuclear_gaussian_exponents", 1, da, gnu);
+                if (ok && has_nuclei && aim_h5_copy_trimmed_tag(buf, end, "Nuclear Charge Distribution",
+                                                                nuc_mod, sizeof(nuc_mod))) {
+                    ok = aim_h5_h5_put_str_scalar(g_geom, "nuclear_charge_model", nuc_mod);
+                } else if (ok && wfn->nuclear_zeta) {
+                    ok = aim_h5_h5_put_str_scalar(g_geom, "nuclear_charge_model", "GAUSSIAN");
+                }
+                free(gnu);
+            }
             free(at_num);
         }
     }
@@ -4769,6 +4792,17 @@ static char *aim_h5_read_as_wfx_buf_ex(
                           xyz[3 * (size_t)a + 0], xyz[3 * (size_t)a + 1], xyz[3 * (size_t)a + 2]);
     }
     aim_h5_sbuf_printf(&sb, "</Nuclear Cartesian Coordinates>\n");
+    /* A spinor export states its nuclear model inside the relativistic block, below; a scalar one here. */
+    if (!is_spinor && g_geom >= 0) {
+        char nmod[64] = {0};
+        if (aim_h5_h5_get_str_scalar(g_geom, "nuclear_charge_model", nmod, sizeof(nmod))) {
+            aim_h5_sbuf_printf(&sb, "<Nuclear Charge Distribution>\n %s\n</Nuclear Charge Distribution>\n", nmod);
+        }
+        size_t ng = 0;
+        double *gnu = aim_h5_h5_read_f64_all(g_geom, "nuclear_gaussian_exponents", NULL, NULL, &ng);
+        if (gnu && ng == (size_t)n_atoms) aim_h5_emit_real_list(&sb, "Nuclear Gaussian Exponents", ng, gnu);
+        free(gnu);
+    }
     if (g_geom >= 0 && aim_h5_h5_link_exists(g_geom, "nuclear_velocities_au")) {
         size_t nvel = 0;
         double *vel = aim_h5_h5_read_f64_all(g_geom, "nuclear_velocities_au", NULL, NULL, &nvel);

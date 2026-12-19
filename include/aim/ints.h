@@ -132,7 +132,8 @@ AIM_API int32_t aim_df_jk(
  * T = 36, erf and upward recursion above). */
 AIM_API int32_t aim_ints_boys(const aim_ints *ints, int32_t m_max, double T, double *F_out);
 
-/* S, T and V_ne (each [nao * nao], nullable) from the handle's provider */
+/* S, T and V_ne (each [nao * nao], nullable) from the handle's provider. V_ne is the attraction of the nuclear
+ * charge model the wavefunction declared: Z/r for a point nucleus, Z erf(sqrt(zeta) r)/r for a Gaussian one. */
 AIM_API int32_t aim_ints_int1e(const aim_ints *ints, double *S_out, double *T_out, double *Vnuc_out);
 
 /* Optional external providers of the shell integrals. The internal engine is the default and the reference; a
@@ -147,7 +148,9 @@ AIM_API int32_t aim_ints_int1e(const aim_ints *ints, double *S_out, double *T_ou
  * normalisation is in the weights. Integral blocks are row-major in shell function order: pair_1e writes [na * nb]
  * blocks (nullable), eri_shells writes (ab|cd) into [na * nb * nc * nd]. Both must be callable concurrently on one
  * state and deterministic, and return AIM_OK or an error code. create returns NULL and sets *status on failure;
- * the views are valid only during the call. */
+ * the views are valid only during the call. The ABI carries point nuclear charges only, so a wavefunction that
+ * declares Gaussian nuclei (aim_wfn_set_nuclear_gaussian_exponents) is refused with AIM_ERR_UNSUPPORTED; the internal
+ * engine, whose handles from aim_ints_create follow the declared model, evaluates its nuclear attraction. */
 #define AIM_INTS_PROVIDER_ABI 1u
 
 typedef struct aim_ints_shell_view {

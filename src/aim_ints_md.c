@@ -44,6 +44,7 @@ typedef struct qints_pair {
 struct aim_ints {
     int32_t      nao, nsh, natom, lmax;
     double      *Z, *xyz;
+    double      *zeta;       /* nullable [natom]: Gaussian nuclear exponents, NULL = every nucleus a point */
     qints_shell *sh;
     int32_t      npair;      /* nsh (nsh + 1) / 2, pair (A >= B) at A (A + 1) / 2 + B */
     qints_pair  *pair;
@@ -276,7 +277,7 @@ void aim_ints_destroy(aim_ints *in)
     free(in->pair);
     if (in->pstate) in->prov.destroy(in->pstate);
     qints_free_shells(in);
-    free(in->Z); free(in->xyz);
+    free(in->Z); free(in->xyz); free(in->zeta);
     free(in->rec_i1); free(in->rec_i2); free(in->rec_axis); free(in->rec_c);
     free(in->sumidx); free(in->sgn); free(in->boys);
     free(in);
@@ -360,6 +361,11 @@ static aim_ints *qints_create_shells(const aim_wfn *w)
     if (!in->Z || !in->xyz) goto fail;
     memcpy(in->Z, w->atomic_Z, (size_t)w->n_atoms * sizeof(double));
     memcpy(in->xyz, w->atom_xyz, (size_t)w->n_atoms * 3 * sizeof(double));
+    if (w->nuclear_zeta) {
+        in->zeta = (double *)malloc((size_t)w->n_atoms * sizeof(double));
+        if (!in->zeta) goto fail;
+        memcpy(in->zeta, w->nuclear_zeta, (size_t)w->n_atoms * sizeof(double));
+    }
     qints_aoinfo_free(&a); qints_aoinfo_free(&b);
     free(owner); free(first); free(count);
     return in;
@@ -378,6 +384,7 @@ AIM_INTERNAL int aim_ints_matches_wfn(const aim_ints *in, const aim_wfn *w)
     if (!in || !w || in->nao != w->nao || in->natom != w->n_atoms) return 0;
     for (int32_t a = 0; a < w->n_atoms; ++a) {
         if (in->Z[a] != w->atomic_Z[a]) return 0;
+        if ((in->zeta ? in->zeta[a] : 0.0) != aim_wfn_nuclear_zeta(w, a)) return 0;
         for (int d = 0; d < 3; ++d) if (in->xyz[3*a+d] != w->atom_xyz[3*a+d]) return 0;
     }
     size_t max_w = 1;
@@ -773,6 +780,13 @@ aim_ints *aim_ints_create_with_provider(
     if (wfn && provider && provider->abi_version == AIM_INTS_PROVIDER_ABI && provider->name && provider->version &&
         provider->create && provider->destroy && provider->pair_1e && provider->eri_shells) {
         in = qints_create_shells(wfn);
+        if (in && in->zeta) {
+            /* The provider ABI carries point charges only; its nuclear attraction would silently ignore the
+             * Gaussian nuclei the handle declares. */
+            aim_ints_destroy(in);
+            in = NULL;
+            rc = AIM_ERR_UNSUPPORTED;
+        }
     }
     if (in) {
         aim_ints_shell_view *view = (aim_ints_shell_view *)calloc((size_t)in->nsh, sizeof(*view));
@@ -923,7 +937,16 @@ static int qints_pair_1e(
                 for (int c = 0; c < in->natom; ++c) {
                     if (in->Z[c] == 0.0) continue;
                     double X[3] = {P[0] - in->xyz[3 * c], P[1] - in->xyz[3 * c + 1], P[2] - in->xyz[3 * c + 2]};
-                    qints_hermite_R(in, pr.L, p, X, -in->Z[c] * AIM_TWO_PI / p, R);
+                    const double zeta = in->zeta ? in->zeta[c] : 0.0;
+                    if (zeta > 0.0) {
+                        /* A Gaussian nucleus (zeta/pi)^(3/2) exp(-zeta r^2): the potential Z erf(sqrt(zeta) r)/r
+                         * replaces Z/r, which turns the point-charge Hermite tensor into the same tensor at the
+                         * Boys exponent p zeta/(p + zeta) with the prefactor scaled by sqrt(zeta/(p + zeta)). */
+                        qints_hermite_R(in, pr.L, p * zeta / (p + zeta), X,
+                                        -in->Z[c] * AIM_TWO_PI / p * sqrt(zeta / (p + zeta)), R);
+                    } else {
+                        qints_hermite_R(in, pr.L, p, X, -in->Z[c] * AIM_TWO_PI / p, R);
+                    }
                     for (int h = 0; h < pr.nh; ++h) {
                         for (int m = 0; m < nab; ++m) V[m] += R[h] * H[(size_t)h * nab + m];
                     }

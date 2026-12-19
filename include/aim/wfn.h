@@ -176,6 +176,20 @@ AIM_API int32_t aim_wfn_set_edf_primitives(
     const double *edf_exp,
     const double *edf_coeff);
 
+/* Nuclear charge model of the Hamiltonian the handle was solved with. zeta[a] = 0 is a point nucleus (the default);
+ * zeta[a] > 0 is the Gaussian charge density (zeta/pi)^(3/2) exp(-zeta r^2) of nucleus a, in bohr^-2 (the
+ * Visscher-Dyall model of AIM-WFX <Nuclear Gaussian Exponents>), whose potential is Z erf(sqrt(zeta) r)/r. The model
+ * enters the nuclear attraction integrals, the molecular energy and the nuclear potential and field of the regional
+ * (basin) energies; the nuclear repulsion stays Z_A Z_B / R_AB for distinct centres. A NULL zeta, or one that is zero
+ * everywhere, restores point nuclei. Entries must be finite and not negative; a refused call changes nothing. Set the
+ * model before computing anything from the handle: integral handles created earlier no longer match it
+ * (aim_ints_create_with_provider refuses a handle whose model has a Gaussian nucleus, for the provider ABI carries only
+ * point charges). aim_wfn_get_nuclear_gaussian_exponents writes min(n_atoms, capacity) values (zeros for point
+ * nuclei) and returns the number of atoms in *n_out (nullable). */
+AIM_API int32_t aim_wfn_set_nuclear_gaussian_exponents(aim_wfn *wfn, const double *zeta);
+AIM_API int32_t aim_wfn_get_nuclear_gaussian_exponents(
+    const aim_wfn *wfn, int32_t capacity, double *zeta_out, int32_t *n_out);
+
 AIM_API int32_t aim_wfn_set_cumulant_modes(
     aim_wfn *wfn,
     int32_t n_modes,

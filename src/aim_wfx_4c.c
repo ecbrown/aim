@@ -571,13 +571,15 @@ static int32_t aim_wfx_4c_parse_native_operator(const char *buf, aim_wfx_4c_dens
     return AIM_OK;
 }
 
-static int32_t aim_wfx_4c_parse_nuclear_and_energies(const char *buf, aim_wfx_4c_density *density)
+/* The nuclear charge model a file declares, for the scalar and the four-component loaders alike: zeta_out[a] is the
+ * Gaussian exponent (bohr^-2) of nucleus a, zero for a point nucleus. <Nuclear Charge Distribution> is POINT or
+ * GAUSSIAN; GAUSSIAN needs <Nuclear Gaussian Exponents> (one finite, non-negative value per nucleus, a centre with
+ * no extended charge, such as a ghost or an external point charge, carries zero), POINT admits none above zero.
+ * Without the distribution tag the exponents alone decide. Each tag occurs at most once. */
+AIM_INTERNAL int32_t aim_wfx_parse_nuclear_model(const char *buf, int32_t n_atoms, double *zeta_out)
 {
-    if (!buf || !density || density->n_atoms < 1) return AIM_ERR_PARSE;
-    density->state_energy = NAN;
-    density->total_energy = NAN;
-    density->nuclear_zeta = (double *)calloc((size_t)density->n_atoms, sizeof(double));
-    if (!density->nuclear_zeta) return AIM_ERR_NOMEM;
+    if (!buf || n_atoms < 1 || !zeta_out) return AIM_ERR_PARSE;
+    memset(zeta_out, 0, (size_t)n_atoms * sizeof(double));
 
     int has_dist = 0, dist_gaussian = 0;
     const char *d_open = "<Nuclear Charge Distribution>";
@@ -605,18 +607,30 @@ static int32_t aim_wfx_4c_parse_nuclear_and_energies(const char *buf, aim_wfx_4c
     const char *z_open = "<Nuclear Gaussian Exponents>";
     const char *z_close = "</Nuclear Gaussian Exponents>";
     if (strstr(buf, z_open)) {
-        if (!aim_wfx_4c_validate_block(buf, z_open, z_close, (size_t)density->n_atoms, 1) ||
-            !aim_block_reals(buf, z_open, z_close, (size_t)density->n_atoms, density->nuclear_zeta) ||
-            !aim_all_finite(density->nuclear_zeta, (size_t)density->n_atoms)) {
+        if (!aim_wfx_4c_validate_block(buf, z_open, z_close, (size_t)n_atoms, 1) ||
+            !aim_block_reals(buf, z_open, z_close, (size_t)n_atoms, zeta_out) ||
+            !aim_all_finite(zeta_out, (size_t)n_atoms)) {
             return AIM_ERR_PARSE;
         }
-        for (int32_t a = 0; a < density->n_atoms; ++a) {
-            if (density->nuclear_zeta[a] < 0.0) return AIM_ERR_PARSE;
-            if (has_dist && !dist_gaussian && density->nuclear_zeta[a] > 0.0) return AIM_ERR_PARSE;
+        for (int32_t a = 0; a < n_atoms; ++a) {
+            if (zeta_out[a] < 0.0) return AIM_ERR_PARSE;
+            if (has_dist && !dist_gaussian && zeta_out[a] > 0.0) return AIM_ERR_PARSE;
         }
     } else if (has_dist && dist_gaussian) {
         return AIM_ERR_PARSE;
     }
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_4c_parse_nuclear_and_energies(const char *buf, aim_wfx_4c_density *density)
+{
+    if (!buf || !density || density->n_atoms < 1) return AIM_ERR_PARSE;
+    density->state_energy = NAN;
+    density->total_energy = NAN;
+    density->nuclear_zeta = (double *)calloc((size_t)density->n_atoms, sizeof(double));
+    if (!density->nuclear_zeta) return AIM_ERR_NOMEM;
+    int32_t model_status = aim_wfx_parse_nuclear_model(buf, density->n_atoms, density->nuclear_zeta);
+    if (model_status != AIM_OK) return model_status;
 
     const char *e_open = "<Energy = T + Vne + Vee + Vnn>";
     const char *e_close = "</Energy = T + Vne + Vee + Vnn>";

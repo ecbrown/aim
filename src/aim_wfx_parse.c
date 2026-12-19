@@ -149,6 +149,34 @@ int32_t aim_wfn_set_edf_primitives(
     return AIM_OK;
 }
 
+int32_t aim_wfn_set_nuclear_gaussian_exponents(aim_wfn *wfn, const double *zeta)
+{
+    if (!wfn || wfn->n_atoms < 1) return AIM_ERR_ARG;
+    int any = 0;
+    for (int32_t a = 0; zeta && a < wfn->n_atoms; ++a) {
+        if (!isfinite(zeta[a]) || zeta[a] < 0.0) return AIM_ERR_ARG;
+        if (zeta[a] > 0.0) any = 1;
+    }
+    double *copy = NULL;
+    if (any) {
+        copy = (double *)malloc((size_t)wfn->n_atoms * sizeof(double));
+        if (!copy) return AIM_ERR_NOMEM;
+        memcpy(copy, zeta, (size_t)wfn->n_atoms * sizeof(double));
+    }
+    free(wfn->nuclear_zeta);
+    wfn->nuclear_zeta = copy;
+    return AIM_OK;
+}
+
+int32_t aim_wfn_get_nuclear_gaussian_exponents(
+    const aim_wfn *wfn, int32_t capacity, double *zeta_out, int32_t *n_out)
+{
+    if (!wfn || capacity < 0 || (capacity > 0 && !zeta_out)) return AIM_ERR_ARG;
+    for (int32_t a = 0; a < wfn->n_atoms && a < capacity; ++a) zeta_out[a] = aim_wfn_nuclear_zeta(wfn, a);
+    if (n_out) *n_out = wfn->n_atoms;
+    return AIM_OK;
+}
+
 /* Parse Fortran D/d exponent floats cleanly alongside standard C E/e floats */
 AIM_INTERNAL double aim_strtod_fortran(const char *s, char **endptr)
 {
@@ -2935,6 +2963,20 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
 
     if (wfn) {
         fail = aim_wfx_apply_basis_shell_archive(wfn, buf);
+        if (fail != AIM_OK) {
+            aim_wfn_destroy(wfn);
+            wfn = NULL;
+            if (status_out) *status_out = fail;
+        }
+    }
+
+    /* The nuclear charge model the host solved with: the molecular energy and the regional nuclear potential of
+     * the handle follow it (a file without the tags declares point nuclei). */
+    if (wfn) {
+        double *zeta = (double *)calloc((size_t)n_atoms, sizeof(double));
+        fail = zeta ? aim_wfx_parse_nuclear_model(buf, n_atoms, zeta) : AIM_ERR_NOMEM;
+        if (fail == AIM_OK) fail = aim_wfn_set_nuclear_gaussian_exponents(wfn, zeta);
+        free(zeta);
         if (fail != AIM_OK) {
             aim_wfn_destroy(wfn);
             wfn = NULL;

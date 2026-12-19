@@ -1474,9 +1474,9 @@ AIM_INTERNAL void aim_eval_maxwell_point(
         double dz = pt[2] - wfn->atom_xyz[3 * c + 2];
         double r2 = dx * dx + dy * dy + dz * dz;
         double r = sqrt(r2);
-        double inv_r3 = (r > 1e-15) ? (wfn->atomic_Z[c] / (r2 * r)) : 0.0;
+        double inv_r3 = aim_wfn_nuclear_field_factor(wfn, c, r2, r);
         double ecx = dx * inv_r3, ecy = dy * inv_r3, ecz = dz * inv_r3;
-        if (r > 1e-15) phi_nuc += wfn->atomic_Z[c] / r;
+        phi_nuc += aim_wfn_nuclear_phi(wfn, c, r);
         En_x += ecx; En_y += ecy; En_z += ecz;
         if (c == punctured_atom_A) {
             EA_x = ecx; EA_y = ecy; EA_z = ecz;
@@ -1669,7 +1669,7 @@ AIM_INTERNAL void aim_eval_wfn_bie_potentials_point(
         double dy = pt[1] - wfn->atom_xyz[3 * c + 1];
         double dz = pt[2] - wfn->atom_xyz[3 * c + 2];
         double r = sqrt(dx * dx + dy * dy + dz * dz);
-        if (r > 1e-15) phi_nuc += wfn->atomic_Z[c] / r;
+        phi_nuc += aim_wfn_nuclear_phi(wfn, c, r);
     }
 
     double v_xc = 0.0;
@@ -1792,7 +1792,7 @@ AIM_INTERNAL void aim_eval_wfn_bie_rho_vne_point(
         double dy = pt[1] - wfn->atom_xyz[3 * c + 1];
         double dz = pt[2] - wfn->atom_xyz[3 * c + 2];
         double r = sqrt(dx * dx + dy * dy + dz * dz);
-        if (r > 1e-15) phi_nuc += wfn->atomic_Z[c] / r;
+        phi_nuc += aim_wfn_nuclear_phi(wfn, c, r);
     }
     if (rho_out) *rho_out = rho;
     if (vne_out) *vne_out = -rho * phi_nuc;

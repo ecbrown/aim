@@ -57,6 +57,8 @@ AIM_INTERNAL aim_wfn *aim_finalize_raw_prim_wfn(
     double *ortho_err_out, int32_t *perm_repaired_out, int32_t *status_out);
 AIM_INTERNAL int32_t aim_wfx_hamiltonian_c_light(const char *buf, double *c_out);
 AIM_INTERNAL void aim_wfx_hamiltonian(const char *buf, char *word, size_t cap);
+/* Declared nuclear charge model (CONVENTIONS.md 4.4): zeta_out[n_atoms], zero for a point nucleus. */
+AIM_INTERNAL int32_t aim_wfx_parse_nuclear_model(const char *buf, int32_t n_atoms, double *zeta_out);
 AIM_INTERNAL int aim_wfx_is_four_component(const char *buf);
 AIM_INTERNAL aim_em_target aim_wfx_bind_wfn_em(aim_wfn *wfn);
 AIM_INTERNAL aim_em_target aim_wfx_bind_4c_em(aim_wfx_4c_density *density);

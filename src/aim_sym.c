@@ -1282,8 +1282,9 @@ AIM_INTERNAL int32_t aim_sym_detect_wfn(
         (void)aim_ctx_get_param_f64(ctx, "sym.state_tol", &state_tol);
     }
 
+    /* the nuclear Gaussian exponents travel as the per-atom label that a symmetry operation must preserve */
     int32_t rc = aim_sym_detect_atoms(
-        wfn->atomic_Z, NULL, wfn->ext_efield, wfn->ext_bfield,
+        wfn->atomic_Z, wfn->nuclear_zeta, wfn->ext_efield, wfn->ext_bfield,
         wfn->n_atoms, wfn->atom_xyz, geom_tol, state_tol, out);
     if (rc != AIM_OK || out->n_ops <= 1) return rc;
 #ifdef FE_TONEAREST

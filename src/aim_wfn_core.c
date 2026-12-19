@@ -1762,6 +1762,7 @@ void aim_wfn_destroy(aim_wfn *wfn)
     if (!wfn) return;
     aim_rdm_archive_destroy(wfn->rdm_archive);
     free(wfn->atomic_Z);
+    free(wfn->nuclear_zeta);
     free(wfn->atom_xyz);
     free(wfn->ao_term_off);
     free(wfn->terms);

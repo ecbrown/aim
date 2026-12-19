@@ -194,6 +194,7 @@ struct aim_wfn {
     aim_rdm_archive *rdm_archive;
     int32_t  n_atoms;
     double  *atomic_Z;
+    double  *nuclear_zeta; /* nullable [n_atoms]: Gaussian nuclear exponent in bohr^-2 (0 = point nucleus); NULL = all point */
     double  *atom_xyz;     /* [n_atoms * 3] */
     int32_t  cart;
     int32_t  nao;
@@ -462,6 +463,63 @@ static inline void aim_boys_vec(int m_max, double T, double *F)
             F[m + 1] = ((double)(2 * m + 1) * F[m] - exp_mT) * inv_2T;
         }
     }
+}
+
+/* Nuclear charge model. A nucleus of charge Z and Gaussian exponent zeta > 0 carries the charge density
+ * (zeta/pi)^(3/2) exp(-zeta r^2) (Visscher-Dyall, the model of the host's Gaussian nuclei); zeta = 0 is a point
+ * nucleus. With x = sqrt(zeta) r its potential is Z erf(x)/r, and the charge inside radius r is Z m(x) with
+ * m(x) = erf(x) - (2/sqrt(pi)) x exp(-x^2). The point branch stays with the caller, whose guard at r = 0 differs. */
+static inline double aim_nuclear_gaussian_potential(double Z, double zeta, double r)
+{
+    const double s = sqrt(zeta), x = s * r;
+    if (x < 1e-5) {
+        const double x2 = x * x;
+        return Z * (2.0 / AIM_SQRT_PI) * s *
+               (1.0 - x2 * (1.0 / 3.0) + x2 * x2 * (1.0 / 10.0) - x2 * x2 * x2 * (1.0 / 42.0));
+    }
+    return Z * erf(x) / r;
+}
+
+/* Z m(x) / r^3, so that the nuclear electric field at displacement d from the centre is d times this factor.
+ * Below x = 1 the series m(x)/x^3 = (2/sqrt(pi)) sum_k (-1)^k 2 x^(2k) / ((2k + 3) k!) avoids the cancellation of
+ * the closed form; the factor is finite at the centre, where the field vanishes with d. */
+static inline double aim_nuclear_gaussian_field_factor(double Z, double zeta, double r)
+{
+    const double s = sqrt(zeta), x = s * r;
+    if (x < 1.0) {
+        const double x2 = x * x;
+        double term = 1.0, sum = 0.0;
+        for (int k = 0; k < 40; ++k) {
+            const double t = term * 2.0 / (double)(2 * k + 3);
+            sum += (k & 1) ? -t : t;
+            if (t <= 1e-17 * fabs(sum)) break;
+            term *= x2 / (double)(k + 1);
+        }
+        return Z * (2.0 / AIM_SQRT_PI) * s * s * s * sum;
+    }
+    return Z * (erf(x) - (2.0 / AIM_SQRT_PI) * x * exp(-x * x)) / (r * r * r);
+}
+
+static inline double aim_wfn_nuclear_zeta(const aim_wfn *wfn, int32_t a)
+{
+    return (wfn && wfn->nuclear_zeta && a >= 0 && a < wfn->n_atoms) ? wfn->nuclear_zeta[a] : 0.0;
+}
+
+/* Electrostatic potential of the nuclear charge of centre a at distance r, in the declared charge model (the point
+ * branch gives zero at r = 0), and the factor f with which the nuclear electric field at displacement d is d f
+ * (r2 = |d|^2, r = |d|). */
+static inline double aim_wfn_nuclear_phi(const aim_wfn *wfn, int32_t a, double r)
+{
+    const double Z = wfn->atomic_Z[a], zeta = aim_wfn_nuclear_zeta(wfn, a);
+    if (zeta > 0.0 && Z != 0.0) return aim_nuclear_gaussian_potential(Z, zeta, r);
+    return (r > 1e-15) ? Z / r : 0.0;
+}
+
+static inline double aim_wfn_nuclear_field_factor(const aim_wfn *wfn, int32_t a, double r2, double r)
+{
+    const double Z = wfn->atomic_Z[a], zeta = aim_wfn_nuclear_zeta(wfn, a);
+    if (zeta > 0.0 && Z != 0.0) return aim_nuclear_gaussian_field_factor(Z, zeta, r);
+    return (r > 1e-15) ? (Z / (r2 * r)) : 0.0;
 }
 
 /* Cross-module internal functions */
