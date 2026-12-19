@@ -70,7 +70,13 @@ AIM_INTERNAL int32_t aim_h5_write_symmetry(
              aim_h5_h5_put_i32_scalar(g, "n_antiunitary", st ? st->n_antiunitary : zero) &&
              aim_h5_h5_put_i32_scalar(g, "hamiltonian_pv", st ? st->hamiltonian_pv : zero) &&
              aim_h5_h5_put_i32_scalar(g, "closure_repaired", st ? st->closure_repaired : zero) &&
-             aim_h5_h5_put_str_scalar(g, "not_evaluated", st ? st->not_evaluated : "everything: the mode is off");
+             aim_h5_h5_put_str_scalar(g, "not_evaluated", st ? st->not_evaluated : "everything: the mode is off") &&
+             aim_h5_h5_put_i32_scalar(g, "notice_n_window", st ? st->notice_n_window : zero) &&
+             aim_h5_h5_put_i32_scalar(g, "notice_n_used", st ? st->notice_n_used : zero) &&
+             aim_h5_h5_put_f64_scalar(g, "notice_ratio", st ? st->notice_ratio : 0.0) &&
+             aim_h5_h5_put_f64_scalar(g, "notice_tol", st ? st->notice_tol : 0.0) &&
+             aim_h5_h5_put_str_scalar(g, "notice_group", st ? st->notice_group : "") &&
+             aim_h5_h5_put_str_scalar(g, "notice", st ? st->notice : "");
     }
     if (ok && st && st->n_found > 0 && st->ops) {
         hid_t go = aim_h5_h5_group_create(g, "operations");
@@ -168,6 +174,13 @@ int32_t aim_h5_read_symmetry(const char *h5_path, aim_h5_symmetry_report *out)
             (void)aim_h5_h5_get_str_scalar(g, "label_found", out->label_found, sizeof(out->label_found));
             (void)aim_h5_h5_get_str_scalar(g, "label_used", out->label_used, sizeof(out->label_used));
             (void)aim_h5_h5_get_str_scalar(g, "not_evaluated", out->not_evaluated, sizeof(out->not_evaluated));
+            /* a file written before the notice has none of these */
+            (void)aim_h5_h5_get_i32_scalar(g, "notice_n_window", &out->notice_n_window);
+            (void)aim_h5_h5_get_i32_scalar(g, "notice_n_used", &out->notice_n_used);
+            (void)aim_h5_h5_get_f64_scalar(g, "notice_ratio", &out->notice_ratio);
+            (void)aim_h5_h5_get_f64_scalar(g, "notice_tol", &out->notice_tol);
+            (void)aim_h5_h5_get_str_scalar(g, "notice_group", out->notice_group, sizeof(out->notice_group));
+            (void)aim_h5_h5_get_str_scalar(g, "notice", out->notice, sizeof(out->notice));
             if (aim_h5_h5_get_i64_attr(g, "certificate_evaluations", &n_cert)) out->certificate_evaluations = n_cert;
             rc = AIM_OK;
         } else {

@@ -19,6 +19,7 @@
 #include <fenv.h>
 #include <float.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -212,19 +213,10 @@ AIM_INTERNAL int64_t aim_sym_certificate_count(const aim_ctx *ctx)
  * fields are compared at the sym.state_tol value and never at the loosened one: a field is exact data. A site that is
  * found numerically (attractor, bond point) is compared at sym.site_tol, or at 10 x geom_tol and 100 x the density
  * tolerance, whichever is larger: the position of a critical point moves with the density residual. */
-AIM_INTERNAL int32_t aim_sym_tolerances(const aim_ctx *ctx, double declared_conv, aim_sym_tols *out)
+static void sym_tols_fill(double geom_tol, double field_tol, int explicit_state, double declared_conv, double site_user,
+                          aim_sym_tols *out)
 {
-    if (!out) return AIM_ERR_ARG;
     memset(out, 0, sizeof(*out));
-    double geom_tol = 1e-7, field_tol = 1e-8;
-    int explicit_state = 0;
-    double site_user = 0.0;
-    if (ctx) {
-        (void)aim_ctx_get_param_f64(ctx, "sym.geom_tol", &geom_tol);
-        (void)aim_ctx_get_param_f64(ctx, "sym.state_tol", &field_tol);
-        explicit_state = aim_ctx_param_is_set_key(ctx, "sym.state_tol") != 0;
-        if (aim_ctx_param_is_set_key(ctx, "sym.site_tol")) site_user = aim_ctx_param_f64_or(ctx, "sym.site_tol", 0.0);
-    }
     if (!(geom_tol > 0.0) || !isfinite(geom_tol)) geom_tol = 1e-7;
     if (!(field_tol > 0.0) || !isfinite(field_tol)) field_tol = 1e-8;
     out->geom_tol = geom_tol;
@@ -243,6 +235,21 @@ AIM_INTERNAL int32_t aim_sym_tolerances(const aim_ctx *ctx, double declared_conv
         const double a = 10.0 * geom_tol, b = 100.0 * out->state_tol;
         out->site_tol = a > b ? a : b;
     }
+}
+
+AIM_INTERNAL int32_t aim_sym_tolerances(const aim_ctx *ctx, double declared_conv, aim_sym_tols *out)
+{
+    if (!out) return AIM_ERR_ARG;
+    double geom_tol = 1e-7, field_tol = 1e-8;
+    int explicit_state = 0;
+    double site_user = 0.0;
+    if (ctx) {
+        (void)aim_ctx_get_param_f64(ctx, "sym.geom_tol", &geom_tol);
+        (void)aim_ctx_get_param_f64(ctx, "sym.state_tol", &field_tol);
+        explicit_state = aim_ctx_param_is_set_key(ctx, "sym.state_tol") != 0;
+        if (aim_ctx_param_is_set_key(ctx, "sym.site_tol")) site_user = aim_ctx_param_f64_or(ctx, "sym.site_tol", 0.0);
+    }
+    sym_tols_fill(geom_tol, field_tol, explicit_state, declared_conv, site_user, out);
     return AIM_OK;
 }
 
@@ -603,6 +610,17 @@ static const char *sym_obs_name(int32_t obs)
     return (obs >= 0 && obs < AIM_SYM_N_OBS) ? names[obs] : "?";
 }
 
+/* append to a line of fixed capacity: what does not fit is cut, never written past the end */
+static void sym_catf(char *b, size_t cap, size_t *n, const char *fmt, ...)
+{
+    if (*n + 1 >= cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    const int w = vsnprintf(b + *n, cap - *n, fmt, ap);
+    va_end(ap);
+    if (w > 0) *n += ((size_t)w < cap - *n) ? (size_t)w : cap - *n - 1;
+}
+
 static void sym_build_summary(aim_sym_state *st)
 {
     char *b = st->summary;
@@ -610,56 +628,56 @@ static void sym_build_summary(aim_sym_state *st)
     size_t n = 0;
     const char *cert = st->certificate_kind == AIM_SYM_CERT_ORBITAL ? "orbital"
                      : (st->certificate_kind == AIM_SYM_CERT_SAMPLING ? "sampling" : "geometry");
-    n += (size_t)snprintf(b + n, cap - n, "%s, %d of %d operations used",
-                          st->used.schoenflies, (int)st->n_used, (int)st->n_found);
-    if (st->n_used != st->n_found) n += (size_t)snprintf(b + n, cap - n, " (the frame has %s)", st->found.schoenflies);
-    n += (size_t)snprintf(b + n, cap - n, "; certificate %s%s", cert, st->sentinel ? " with site sentinel" : "");
+    sym_catf(b, cap, &n, "%s, %d of %d operations used",
+         st->used.schoenflies, (int)st->n_used, (int)st->n_found);
+    if (st->n_used != st->n_found) sym_catf(b, cap, &n, " (the frame has %s)", st->found.schoenflies);
+    sym_catf(b, cap, &n, "; certificate %s%s", cert, st->sentinel ? " with site sentinel" : "");
     if (st->tols.state_tol_source == AIM_SYM_TOL_DECLARED) {
-        n += (size_t)snprintf(b + n, cap - n, "; state tolerance %.1e (10 x the SCF convergence %.1e that the state declares)",
-                              st->tols.state_tol, st->tols.declared_conv);
+        sym_catf(b, cap, &n, "; state tolerance %.1e (10 x the SCF convergence %.1e that the state declares)",
+             st->tols.state_tol, st->tols.declared_conv);
     } else if (st->tols.state_tol_source == AIM_SYM_TOL_USER) {
-        n += (size_t)snprintf(b + n, cap - n, "; state tolerance %.1e (set by --sym-state-tol)", st->tols.state_tol);
+        sym_catf(b, cap, &n, "; state tolerance %.1e (set by --sym-state-tol)", st->tols.state_tol);
     } else {
-        n += (size_t)snprintf(b + n, cap - n, "; state tolerance %.1e (default, no SCF convergence declared)",
-                              st->tols.state_tol);
+        sym_catf(b, cap, &n, "; state tolerance %.1e (default, no SCF convergence declared)",
+             st->tols.state_tol);
     }
-    n += (size_t)snprintf(b + n, cap - n, ", geometry %.1e bohr, sites %.1e bohr", st->tols.geom_tol, st->tols.site_tol);
+    sym_catf(b, cap, &n, ", geometry %.1e bohr, sites %.1e bohr", st->tols.geom_tol, st->tols.site_tol);
     if (st->residuals && st->n_used > 1) {
-        n += (size_t)snprintf(b + n, cap - n, "; worst certified residual %.2g of its tolerance", st->worst_kept_ratio);
+        sym_catf(b, cap, &n, "; worst certified residual %.2g of its tolerance", st->worst_kept_ratio);
     }
     if (st->n_rejected > 0) {
         if (st->residuals) {
-            n += (size_t)snprintf(b + n, cap - n,
-                                  "; %d rejected, worst residual %.1e in rho and %.1e in grad rho (largest over tolerance "
-                                  "%.3g, in %s)", (int)st->n_rejected, st->worst_rejected_rho, st->worst_rejected_grad,
-                                  st->worst_rejected_ratio, sym_obs_name(st->worst_rejected_obs));
-            if (st->n_near_miss == st->n_rejected && st->worst_rejected_ratio > 1.0 && isfinite(st->worst_rejected_ratio)) {
-                n += (size_t)snprintf(b + n, cap - n, "; --sym-state-tol %.1e would certify them",
-                                      st->tols.state_tol * st->worst_rejected_ratio * 1.01);
+            sym_catf(b, cap, &n,
+                 "; %d rejected, worst residual %.1e in rho and %.1e in grad rho (largest over tolerance "
+                 "%.3g, in %s)", (int)st->n_rejected, st->worst_rejected_rho, st->worst_rejected_grad,
+                 st->worst_rejected_ratio, sym_obs_name(st->worst_rejected_obs));
+            if (st->notice_n_window > 0 && st->notice_tol > 0.0) {
+                sym_catf(b, cap, &n, "; --sym-state-tol %.1e certifies %s (%d operations)", st->notice_tol,
+                         st->notice_group, (int)st->notice_n_used);
             }
         } else {
-            n += (size_t)snprintf(b + n, cap - n, "; %d rejected (the certificate of this state is pass/fail only)",
-                                  (int)st->n_rejected);
+            sym_catf(b, cap, &n, "; %d rejected (the certificate of this state is pass/fail only)",
+                 (int)st->n_rejected);
         }
     }
     if (st->n_antiunitary > 0) {
-        n += (size_t)snprintf(b + n, cap - n, "; %d operations hold only with time reversal (not evaluated)",
-                              (int)st->n_antiunitary);
+        sym_catf(b, cap, &n, "; %d operations hold only with time reversal (not evaluated)",
+             (int)st->n_antiunitary);
     }
     if (st->hamiltonian_pv) {
-        n += (size_t)snprintf(b + n, cap - n, "; parity-violating Hamiltonian: improper operations removed");
+        sym_catf(b, cap, &n, "; parity-violating Hamiltonian: improper operations removed");
     }
-    if (st->closure_repaired) n += (size_t)snprintf(b + n, cap - n, "; the certified set was reduced to a group");
+    if (st->closure_repaired) sym_catf(b, cap, &n, "; the certified set was reduced to a group");
     for (int32_t i = 0; i < st->n_site_notes && n + 1 < cap; ++i) {
         const aim_sym_site_note *nt = &st->site_notes[i];
         if (nt->site_tol < 0.0) {
-            n += (size_t)snprintf(b + n, cap - n, "; %s: streams along the images of a direction under %d of %d operations of a "
-                                  "site's stabilizer disagree (relative, up to %.2g) and a subgroup is used there",
-                                  nt->stage, (int)(nt->n_before - nt->n_after), (int)nt->n_before, nt->worst_dev);
+            sym_catf(b, cap, &n, "; %s: streams along the images of a direction under %d of %d operations of a "
+                 "site's stabilizer disagree (relative, up to %.2g) and a subgroup is used there",
+                 nt->stage, (int)(nt->n_before - nt->n_after), (int)nt->n_before, nt->worst_dev);
         } else {
-            n += (size_t)snprintf(b + n, cap - n, "; %s: %d of %d operations take the sites onto sites within %.1e bohr "
-                                  "(the others miss by up to %.2g bohr) and only those are used",
-                                  nt->stage, (int)nt->n_after, (int)nt->n_before, nt->site_tol, nt->worst_dev);
+            sym_catf(b, cap, &n, "; %s: %d of %d operations take the sites onto sites within %.1e bohr "
+                 "(the others miss by up to %.2g bohr) and only those are used",
+                 nt->stage, (int)nt->n_after, (int)nt->n_before, nt->site_tol, nt->worst_dev);
         }
     }
     (void)n;
@@ -722,7 +740,8 @@ static void sym_state_finish(aim_sym_state *st, const aim_sym_op_report *rep, co
     sym_build_summary(st);
 }
 
-AIM_INTERNAL int32_t aim_sym_state_build_wfn(const aim_ctx *ctx, const aim_wfn *wfn, aim_sym_state **out)
+/* the state of a wavefunction at the tolerances given; the context only counts the certificate (NULL: not counted) */
+static int32_t sym_state_build_wfn_at(const aim_ctx *ctx, const aim_wfn *wfn, const aim_sym_tols *tols, aim_sym_state **out)
 {
     if (!out) return AIM_ERR_ARG;
     *out = NULL;
@@ -733,7 +752,7 @@ AIM_INTERNAL int32_t aim_sym_state_build_wfn(const aim_ctx *ctx, const aim_wfn *
     st->kind = AIM_SYM_KIND_WFN;
     st->object = wfn;
     st->n_atoms = wfn->n_atoms;
-    (void)aim_sym_tolerances(ctx, wfn->scf_conv, &st->tols);
+    st->tols = *tols;
     st->fingerprint = sym_fingerprint_wfn(wfn);
     st->certificate_kind = AIM_SYM_CERT_SAMPLING;
     st->residuals = 1;
@@ -775,6 +794,118 @@ AIM_INTERNAL int32_t aim_sym_state_build_wfn(const aim_ctx *ctx, const aim_wfn *
     *out = st;
     free(rep);
     return AIM_OK;
+}
+
+/* The tolerance that admits operations whose residual is ratio times the one in use, as the user would type it: two
+ * significant digits, rounded up, with one percent to spare, so that --sym-state-tol of the text certifies them. */
+static double sym_notice_tolerance(double tol, double ratio)
+{
+    const double need = tol * ratio * 1.01;
+    if (!(need > 0.0) || !isfinite(need)) return 0.0;
+    const double step = pow(10.0, floor(log10(need)) - 1.0);
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%.1e", ceil(need / step) * step);
+    return strtod(buf, NULL);
+}
+
+static void sym_notice_clear(aim_sym_state *st)
+{
+    st->notice_n_window = st->notice_n_used = 0;
+    st->notice_ratio = st->notice_rho = st->notice_grad = st->notice_tol = 0.0;
+    st->notice_group[0] = '\0';
+    st->notice[0] = '\0';
+}
+
+/* The certified group is a proper subgroup of the group of the nuclear frame, and some of the operations that it left
+ * out miss their tolerance by less than a factor AIM_SYM_NOTICE_RATIO: a density that is symmetric to the SCF residual
+ * of the host that wrote it and not to the default tolerance (a state that declares no convergence) loses the
+ * operations the frame has, and the run goes on with a smaller group without anyone seeing why. The state is certified
+ * again at the tolerance that admits them (the way the user would set it: sym.state_tol, two digits, rounded up), and
+ * the notice says which group that gives. The residuals of the first certificate are not the whole story: an operation
+ * that the sampling test passes at the larger tolerance can fail the site sentinel there, which was not evaluated for it
+ * before, so the tolerance is raised again to what the operations still rejected need, up to the window, and the notice
+ * names the largest group found and the smallest tolerance of the search that gave it. Nothing is symmetrized, and
+ * nothing is changed: the run keeps the group it certified. */
+static void sym_state_notice(const aim_ctx *ctx, const aim_wfn *wfn, aim_sym_state *st)
+{
+    sym_notice_clear(st);
+    if (!wfn || !st->residuals || !st->ops || st->n_used >= st->n_found) return;
+    for (int32_t k = 1; k < st->n_found; ++k) {
+        const aim_sym_op_report *r = &st->ops[k];
+        if (r->kept || r->lower_bound || !isfinite(r->ratio) || !(r->ratio > 1.0) || r->ratio > AIM_SYM_NOTICE_RATIO) continue;
+        ++st->notice_n_window;
+        if (r->ratio > st->notice_ratio) st->notice_ratio = r->ratio;
+        if (r->res_rho > st->notice_rho) st->notice_rho = r->res_rho;
+        if (r->res_grad > st->notice_grad) st->notice_grad = r->res_grad;
+    }
+    if (st->notice_n_window == 0) return;
+    const double window_tol = AIM_SYM_NOTICE_RATIO * st->tols.state_tol;
+    const double max_tol = window_tol < 1e-3 ? window_tol : 1e-3; /* 1e-3 is the largest sym.state_tol */
+    double tol = sym_notice_tolerance(st->tols.state_tol, st->notice_ratio);
+    int32_t best_n = st->n_used;
+    double best_tol = 0.0;
+    char best_group[sizeof(st->notice_group)] = "";
+    for (int it = 0; it < 6 && tol > st->tols.state_tol && tol <= max_tol; ++it) {
+        aim_sym_tols again;
+        aim_sym_state *trial = NULL;
+        sym_tols_fill(st->tols.geom_tol, tol, 1, st->tols.declared_conv, st->tols.site_tol_user ? st->tols.site_tol : 0.0, &again);
+        if (sym_state_build_wfn_at(NULL, wfn, &again, &trial) != AIM_OK || !trial) break;
+        if (trial->n_used > best_n) {
+            best_n = trial->n_used;
+            best_tol = tol;
+            snprintf(best_group, sizeof(best_group), "%s", trial->used.schoenflies);
+        }
+        double need = 0.0; /* what the operations still rejected within the window ask of the tolerance, as a ratio */
+        if (trial->ops && trial->n_used < st->n_found) {
+            for (int32_t k = 1; k < trial->n_found; ++k) {
+                const aim_sym_op_report *r = &trial->ops[k];
+                if (r->kept || r->lower_bound || !isfinite(r->ratio) || !(r->ratio > 1.0) || tol * r->ratio > max_tol) continue;
+                if (r->ratio > need) need = r->ratio;
+            }
+        }
+        aim_sym_state_free(trial);
+        if (best_n == st->n_found || !(need > 1.0)) break;
+        tol = sym_notice_tolerance(tol, need);
+    }
+    if (!(best_tol > 0.0)) { sym_notice_clear(st); return; }
+    st->notice_tol = best_tol;
+    st->notice_n_used = best_n;
+    snprintf(st->notice_group, sizeof(st->notice_group), "%s", best_group);
+
+    char *b = st->notice;
+    const size_t cap = sizeof(st->notice);
+    size_t n = 0;
+    sym_catf(b, cap, &n, "the nuclear frame has group %s (%d operations) but the state is certified for %s (%d); "
+             "%d of the %d rejected operations miss the tolerance %.1e by at most a factor %.3g (residual up to %.1e in rho and "
+             "%.1e in grad rho)", st->found.schoenflies, (int)st->n_found, st->used.schoenflies, (int)st->n_used,
+             (int)st->notice_n_window, (int)st->n_rejected, st->tols.state_tol, st->notice_ratio, st->notice_rho,
+             st->notice_grad);
+    if (st->tols.state_tol_source == AIM_SYM_TOL_DECLARED) {
+        sym_catf(b, cap, &n, "; the tolerance is ten times the SCF convergence %.1e that the state declares", st->tols.declared_conv);
+    } else if (st->tols.state_tol_source == AIM_SYM_TOL_USER) {
+        sym_catf(b, cap, &n, "; the tolerance was set by --sym-state-tol");
+    } else {
+        sym_catf(b, cap, &n, "; the host declares no SCF convergence, so the default tolerance applies");
+    }
+    sym_catf(b, cap, &n, "; --sym-state-tol %.1e certifies %s (%d operations)", st->notice_tol, st->notice_group,
+             (int)st->notice_n_used);
+    /* a report run computes in C1 whatever it certifies */
+    if (aim_sym_mode(ctx) == AIM_SYM_MODE_AUTO) sym_catf(b, cap, &n, ", and the run then uses that group");
+}
+
+AIM_INTERNAL int32_t aim_sym_state_build_wfn(const aim_ctx *ctx, const aim_wfn *wfn, aim_sym_state **out)
+{
+    if (!out) return AIM_ERR_ARG;
+    *out = NULL;
+    if (!wfn) return AIM_ERR_ARG;
+    aim_sym_tols tols;
+    (void)aim_sym_tolerances(ctx, wfn->scf_conv, &tols);
+    const int32_t rc = sym_state_build_wfn_at(ctx, wfn, &tols, out);
+    if (rc == AIM_OK && *out) {
+        sym_state_notice(ctx, wfn, *out);
+        sym_build_summary(*out);
+    }
+    return rc;
 }
 
 #ifdef AIM_HAVE_HDF5 /* built by the four-component run driver */

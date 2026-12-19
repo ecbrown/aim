@@ -844,6 +844,8 @@ enum { AIM_SYM_MODE_AUTO = 0, AIM_SYM_MODE_REPORT = 1, AIM_SYM_MODE_OFF = 2 };
  * for the representation matrices U_mn = <phi_m | g phi_n> on the occupied space (unitary within the tolerance) */
 enum { AIM_SYM_CERT_NONE = 0, AIM_SYM_CERT_GEOMETRY = 1, AIM_SYM_CERT_SAMPLING = 2, AIM_SYM_CERT_ORBITAL = 3 };
 enum { AIM_SYM_TOL_DEFAULT = 0, AIM_SYM_TOL_DECLARED = 1, AIM_SYM_TOL_USER = 2 };
+/* a rejected operation whose residual is within this factor of its tolerance is a near miss worth a notice */
+#define AIM_SYM_NOTICE_RATIO 100.0
 enum { AIM_SYM_KIND_WFN = 1, AIM_SYM_KIND_SOURCE = 2, AIM_SYM_KIND_4C = 3 };
 
 typedef struct aim_sym_counters {
@@ -889,6 +891,16 @@ typedef struct aim_sym_state {
     int32_t        closure_repaired;   /* the certified set was not closed under multiplication and was reduced */
     int32_t        n_site_notes;       /* stages that dropped operations at the site tolerance (aim_sym_state_note_site_closure) */
     aim_sym_site_note site_notes[4];
+    /* the notice: the certified group is a proper subgroup of the frame's and some of the operations it left out miss
+     * their tolerance by less than AIM_SYM_NOTICE_RATIO; the state is certified again at the tolerance that admits them
+     * (not counted among the run's certificates) and the notice names the group that gives */
+    int32_t        notice_n_window;    /* rejected operations within AIM_SYM_NOTICE_RATIO x their tolerance (0: no notice) */
+    int32_t        notice_n_used;      /* operations certified at notice_tol */
+    double         notice_ratio;       /* the largest residual over tolerance among those operations */
+    double         notice_rho, notice_grad; /* their largest residuals in rho and grad rho */
+    double         notice_tol;         /* the sym.state_tol (--sym-state-tol) that certifies them, two digits, rounded up */
+    char           notice_group[16];   /* the group it certifies */
+    char           notice[640];        /* the notice in words, one line; empty when there is none */
     int64_t        certificates;       /* state certificates evaluated to build this state */
     char           not_evaluated[256]; /* what the metadata cannot show, in words */
     char           summary[768];       /* the one-line report */

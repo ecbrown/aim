@@ -8,6 +8,11 @@
  *      convergence, so the certificate is held to ten times it and all 24 operations of D6h stay; without the
  *      declaration (the default 1e-8) 20 are rejected, each with its residual and the report says that they are within
  *      a factor 1e3 of the tolerance; --sym-state-tol 5e-7 certifies all 24 again. Nothing is symmetrized.
+ *      The notice: the frame has D6h and the state is certified for less, the rejected operations miss by a small
+ *      factor, so the state says so in one sentence (the two groups, the largest residual, that no convergence is
+ *      declared, the --sym-state-tol that certifies the larger group, found by certifying again), and /aim/symmetry
+ *      and the JSON carry it; a declared state, a tolerance the user set, and a density that misses by more than a
+ *      factor of 100 each give the notice that fits or none.
  *   3. the mode: report certifies and reports and hands every stage the trivial group; off evaluates no certificate.
  *   4. the declaration travels: WFX, AIM-H5 and the native SCF carry the convergence.
  *   5. one site off its image costs the operations that need it, not the group: ammonia with one hydrogen moved by
@@ -177,6 +182,7 @@ int main(void)
         aim_sym_state *st = NULL;
         CHECK(aim_sym_state_build_wfn(ctx, w, &st) == AIM_OK && st, "state of benzene");
         printf("benzene, declared: %s\n", st->summary);
+        CHECK(st->notice[0] == '\0' && st->notice_n_window == 0 && st->notice_tol == 0.0, "a state that is certified for its whole frame has no notice");
         CHECK(st->n_found == 24 && st->n_used == 24 && st->n_rejected == 0 && strcmp(st->used.schoenflies, "D6h") == 0 &&
                   st->tols.state_tol_source == AIM_SYM_TOL_DECLARED && fabs(st->tols.state_tol - 1e-6) < 1e-12 &&
                   st->worst_kept_ratio <= 1.0,
@@ -214,7 +220,83 @@ int main(void)
                   st->worst_rejected_rho <= max_rho_declared,
               "the residuals do not depend on the tolerance: %.3e vs %.3e", st->worst_rejected_rho, max_rho_declared);
         const int32_t n_rejected_default = st->n_rejected;
+
+        /* the notice: it names the two groups, the largest residual, the missing declaration and the option; the option
+         * certifies the group the notice says, and the run keeps the group it certified */
+        printf("benzene, notice: %s\n", st->notice);
+        CHECK(st->notice[0] != '\0' && st->notice_n_window >= 1 && st->notice_n_window <= st->n_rejected,
+              "notice for %d rejected operations within a factor 100 (worst ratio %.3g)", (int)st->notice_n_window,
+              st->worst_rejected_ratio);
+        CHECK(fabs(st->notice_ratio - st->worst_rejected_ratio) <= 1e-12 * st->worst_rejected_ratio,
+              "the notice's ratio %.6g is the worst rejected ratio %.6g (every rejected operation is within a factor 100)",
+              st->notice_ratio, st->worst_rejected_ratio);
+        CHECK(strstr(st->notice, "group D6h (24 operations)") != NULL && strstr(st->notice, st->used.schoenflies) != NULL &&
+                  strstr(st->notice, "the host declares no SCF convergence") != NULL && strstr(st->notice, "--sym-state-tol") != NULL &&
+                  strstr(st->notice, "certifies D6h (24 operations)") != NULL,
+              "the notice names the frame group, the certified group, the missing declaration and the option:\n%s", st->notice);
+        CHECK(st->notice_n_used == 24 && strcmp(st->notice_group, "D6h") == 0 && st->notice_tol > st->tols.state_tol * st->notice_ratio &&
+                  st->notice_tol <= AIM_SYM_NOTICE_RATIO * st->tols.state_tol,
+              "the tolerance of the notice (%.2e) admits the worst residual (%.2e x %.3g) within a factor of %.0f of the tolerance",
+              st->notice_tol, st->tols.state_tol, st->notice_ratio, AIM_SYM_NOTICE_RATIO);
+        CHECK(strstr(st->summary, "certifies D6h (24 operations)") != NULL, "the summary line carries the checked option");
+        {
+            char want[32];
+            snprintf(want, sizeof(want), "%.1e", st->notice_tol);
+            CHECK(strstr(st->notice, want) != NULL, "the notice prints the tolerance %s", want);
+        }
+        const double notice_tol = st->notice_tol;
         aim_sym_state_free(st);
+
+        /* the proof: the option of the notice, set, certifies the group it names and then there is nothing to notice */
+        CHECK(aim_ctx_set_param_f64(ctx, "sym.state_tol", notice_tol) == AIM_OK, "the tolerance of the notice");
+        st = NULL;
+        CHECK(aim_sym_state_build_wfn(ctx, w, &st) == AIM_OK && st, "state at the tolerance of the notice");
+        CHECK(st->n_used == 24 && strcmp(st->used.schoenflies, "D6h") == 0 && st->n_rejected == 0 && st->notice[0] == '\0',
+              "--sym-state-tol %.1e gives %s with %d of 24 operations and no notice", notice_tol, st->used.schoenflies,
+              (int)st->n_used);
+        aim_sym_state_free(st);
+
+        /* a tolerance the user set that the density misses by a small factor: the notice says it was set */
+        CHECK(aim_ctx_set_param_f64(ctx, "sym.state_tol", 2e-8) == AIM_OK, "--sym-state-tol 2e-8");
+        st = NULL;
+        CHECK(aim_sym_state_build_wfn(ctx, w, &st) == AIM_OK && st, "state at 2e-8");
+        CHECK(st->n_used < 24 && st->notice[0] != '\0' && strstr(st->notice, "set by --sym-state-tol") != NULL &&
+                  strstr(st->notice, "declares no SCF") == NULL,
+              "a user's tolerance is named as such (%d of 24 used):\n%s", (int)st->n_used, st->notice);
+        aim_sym_state_free(st);
+
+        /* a density that misses by more than a factor of 100 is not a near miss of a convergence: no notice, and the
+         * summary has no suggestion either */
+        CHECK(aim_ctx_set_param_f64(ctx, "sym.state_tol", 1e-10) == AIM_OK, "--sym-state-tol 1e-10");
+        st = NULL;
+        CHECK(aim_sym_state_build_wfn(ctx, w, &st) == AIM_OK && st, "state at 1e-10");
+        CHECK(st->n_rejected > 0 && st->notice[0] == '\0' && st->notice_n_window == 0 && strstr(st->summary, "certifies") == NULL,
+              "a miss by up to a factor %.3g of the tolerance is not noticed", st->worst_rejected_ratio);
+        aim_sym_state_free(st);
+
+        /* a declaration that is tighter than the density: the notice quotes it */
+        aim_ctx *dctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        CHECK(dctx != NULL, "context");
+        w->scf_conv = 2e-9;
+        st = NULL;
+        CHECK(aim_sym_state_build_wfn(dctx, w, &st) == AIM_OK && st, "state with a declared convergence of 2e-9");
+        CHECK(st->tols.state_tol_source == AIM_SYM_TOL_DECLARED && st->n_used < 24 && st->notice[0] != '\0' &&
+                  strstr(st->notice, "ten times the SCF convergence 2.0e-09 that the state declares") != NULL,
+              "a declaration is quoted (%d of 24 used):\n%s", (int)st->n_used, st->notice);
+        aim_sym_state_free(st);
+        aim_ctx_destroy(dctx);
+        w->scf_conv = 0.0;
+
+        /* a report run computes in C1 whatever it certifies: the notice does not say that the run would use the group */
+        aim_ctx *rctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        CHECK(rctx != NULL && aim_ctx_set_param_str(rctx, "sym.mode", "report", NULL, 0) == AIM_OK, "report context");
+        st = NULL;
+        CHECK(aim_sym_state_build_wfn(rctx, w, &st) == AIM_OK && st, "state in report mode");
+        CHECK(st->notice[0] != '\0' && strstr(st->notice, "certifies D6h (24 operations)") != NULL &&
+                  strstr(st->notice, "the run then uses") == NULL,
+              "the notice of a report run does not promise the group:\n%s", st->notice);
+        aim_sym_state_free(st);
+        aim_ctx_destroy(rctx);
 
         /* the user's tolerance overrides the declaration and the default */
         /* the SCF noise of the density is a few 1e-8 to 1.5e-7 from run to run (the reductions of the threaded SCF are not
@@ -227,6 +309,53 @@ int main(void)
               "--sym-state-tol 5e-7 certifies all 24 (used %d; %d were rejected at the default)", (int)st->n_used,
               (int)n_rejected_default);
         aim_sym_state_free(st);
+#ifdef AIM_HAVE_HDF5
+        /* the record: a run on the benzene without its declaration writes the notice into /aim/symmetry, the JSON of that
+         * file shows it, and the file read back from the JSON has it */
+        {
+            char bwfx[512], bh5[512], bjson[512], bh5b[512];
+            snprintf(bwfx, sizeof(bwfx), "%s", AIM_BINARY_DIR "/test_sym_state_benzene.wfx");
+            snprintf(bh5, sizeof(bh5), "%s", AIM_BINARY_DIR "/test_sym_state_benzene.aimh5");
+            snprintf(bjson, sizeof(bjson), "%s", AIM_BINARY_DIR "/test_sym_state_benzene.json");
+            snprintf(bh5b, sizeof(bh5b), "%s", AIM_BINARY_DIR "/test_sym_state_benzene_again.aimh5");
+            CHECK(aim_wfn_write_wfx3(w, bwfx) == AIM_OK && aim_wfx_to_h5(bwfx, bh5) == AIM_OK, "benzene without its declaration, as a file");
+            aim_ctx *run = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+            CHECK(run != NULL, "context");
+            aim_h5_project_options po;
+            memset(&po, 0, sizeof(po));
+            po.graph_only = 1;
+            int32_t ncp = 0, nat = 0;
+            const int32_t rc = aim_h5_run_project_ext(run, bh5, &po, &ncp, &nat);
+            CHECK(rc == AIM_OK || rc == AIM_ERR_CONVERGE, "graph run of benzene: rc %d", (int)rc);
+            aim_ctx_destroy(run);
+            aim_h5_symmetry_report sr;
+            CHECK(aim_h5_read_symmetry(bh5, &sr) == AIM_OK, "read /aim/symmetry of benzene");
+            printf("benzene, /aim/symmetry: %s\n  notice: %s\n", sr.summary, sr.notice);
+            CHECK(sr.n_found == 24 && sr.n_used < 24 && sr.state_tol_source == AIM_SYM_TOL_DEFAULT && sr.notice_n_window >= 1 &&
+                      sr.notice_n_used == 24 && strcmp(sr.notice_group, "D6h") == 0 && sr.notice_tol > sr.state_tol &&
+                      strstr(sr.notice, "group D6h (24 operations)") != NULL &&
+                      strstr(sr.notice, "the host declares no SCF convergence") != NULL &&
+                      strstr(sr.summary, "certifies D6h (24 operations)") != NULL,
+                  "the file records the notice: %d of %d used, %d near, group %s:\n%s", (int)sr.n_used, (int)sr.n_found,
+                  (int)sr.notice_n_window, sr.notice_group, sr.notice);
+            CHECK(aim_json_export_file(bh5, bjson) == AIM_OK, "JSON of the file");
+            static char text[1 << 18];
+            FILE *fp = fopen(bjson, "rb");
+            CHECK(fp != NULL, "open the JSON");
+            const size_t got = fread(text, 1u, sizeof(text) - 1u, fp);
+            text[got] = '\0';
+            fclose(fp);
+            CHECK(strstr(text, "\"symmetry\": {") != NULL && strstr(text, "\"frame_group\": \"D6h\"") != NULL &&
+                      strstr(text, "\"notice\": {\"text\": \"the nuclear frame has group D6h (24 operations)") != NULL &&
+                      strstr(text, "\"sym_state_tol\": ") != NULL && strstr(text, "\"group\": \"D6h\"") != NULL,
+                  "the JSON carries the symmetry section and its notice");
+            CHECK(aim_json_import_to_h5(bjson, bh5b) == AIM_OK, "the file back from the JSON");
+            aim_h5_symmetry_report sr2;
+            CHECK(aim_h5_read_symmetry(bh5b, &sr2) == AIM_OK && strcmp(sr2.notice, sr.notice) == 0 &&
+                      sr2.notice_n_used == sr.notice_n_used && sr2.notice_tol == sr.notice_tol,
+                  "the notice survives the JSON round trip");
+        }
+#endif
         aim_wfn_destroy(w);
         aim_ctx_destroy(ctx);
     }

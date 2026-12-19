@@ -7,6 +7,10 @@
  *   line of off; --c1 with --symmetry auto is refused; `aim refine` prints the line too; --sym-state-tol is named as the
  *   source of the tolerance.
  *
+ *   benzene whose WFX declares no SCF convergence (the declaration cut out of the file): `aim graph` prints the summary line
+ *   with C2h for the D6h frame, and after it the NOTICE [SYMMETRY] line that names both groups, the missing declaration and the
+ *   --sym-state-tol that certifies D6h; that option, given to the same command, certifies D6h and prints no notice.
+ *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
@@ -16,6 +20,7 @@
 #include "aim.h"
 #include "aim_test_threads.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -120,6 +125,67 @@ int main(void)
     CHECK(run_to_log(cmd, log) == 0, "aim refine --symmetry report");
     CHECK(read_log(log, text, sizeof(text)) && summary_of(text, line, sizeof(line)) &&
               strstr(line, "reported only") != NULL, "aim refine prints the summary line:\n%s", text);
+    /* the notice: benzene from a host that declares no SCF convergence */
+    {
+        char bwfx[512], bh5[512], file[400000];
+        snprintf(bwfx, sizeof(bwfx), "%s", AIM_BINARY_DIR "/test_sym_cli_benzene.wfx");
+        snprintf(bh5, sizeof(bh5), "%s", AIM_BINARY_DIR "/test_sym_cli_benzene.aimh5");
+        aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        CHECK(ctx != NULL, "context");
+        double Z[12], xyz[36], e = 0.0;
+        for (int k = 0; k < 6; ++k) {
+            const double a = 2.0 * 3.14159265358979323846 * (double)k / 6.0;
+            Z[k] = 6.0;
+            xyz[3 * k] = 2.64 * cos(a); xyz[3 * k + 1] = 2.64 * sin(a); xyz[3 * k + 2] = 0.0;
+            Z[6 + k] = 1.0;
+            xyz[3 * (6 + k)] = 4.69 * cos(a); xyz[3 * (6 + k) + 1] = 4.69 * sin(a); xyz[3 * (6 + k) + 2] = 0.0;
+        }
+        aim_wfn *w = aim_wfn_from_geometry(ctx, 12, Z, xyz, 0, 1, &e);
+        CHECK(w != NULL && aim_wfn_write_wfx3(w, bwfx) == AIM_OK, "benzene WFX");
+        aim_wfn_destroy(w);
+        aim_ctx_destroy(ctx);
+        /* cut the declaration out of the file */
+        FILE *fp = fopen(bwfx, "rb");
+        CHECK(fp != NULL, "open the benzene WFX");
+        const size_t got = fread(file, 1u, sizeof(file) - 1u, fp);
+        file[got] = '\0';
+        fclose(fp);
+        CHECK(got + 1u < sizeof(file), "the benzene WFX fits the buffer");
+        char *open_tag = strstr(file, "<AIM SCF Density Convergence>");
+        const char close_text[] = "</AIM SCF Density Convergence>";
+        char *close_tag = open_tag ? strstr(open_tag, close_text) : NULL;
+        CHECK(open_tag && close_tag, "the native SCF declares its convergence in the WFX");
+        close_tag += sizeof(close_text) - 1u;
+        if (*close_tag == '\n') ++close_tag;
+        memmove(open_tag, close_tag, strlen(close_tag) + 1u);
+        fp = fopen(bwfx, "wb");
+        CHECK(fp != NULL && fwrite(file, 1u, strlen(file), fp) == strlen(file) && fclose(fp) == 0, "write the benzene WFX");
+        CHECK(aim_wfx_to_h5(bwfx, bh5) == AIM_OK, "benzene AIM-H5");
+
+        snprintf(cmd, sizeof(cmd), "\"%s\" graph \"%s\" --cpus 16", bin, bh5);
+        CHECK(run_to_log(cmd, log) == 0, "aim graph of benzene");
+        CHECK(read_log(log, text, sizeof(text)) && summary_of(text, line, sizeof(line)) != NULL, "the summary line:\n%s", text);
+        CHECK(strstr(line, "(the frame has D6h)") != NULL && strstr(line, "default, no SCF convergence declared") != NULL,
+              "benzene without its declaration is certified for less than D6h:\n%s", line);
+        const char *note = strstr(text, "NOTICE [SYMMETRY]: ");
+        CHECK(note != NULL, "the notice is printed:\n%s", text);
+        CHECK(note > strstr(text, "symmetry: ") && strstr(note + 1, "NOTICE [SYMMETRY]: ") == NULL, "after the summary line, once");
+        aim_h5_symmetry_report sr;
+        CHECK(aim_h5_read_symmetry(bh5, &sr) == AIM_OK && sr.notice[0] != '\0' && strstr(note, sr.notice) != NULL,
+              "the line is the notice of the file");
+        CHECK(strstr(note, "the nuclear frame has group D6h (24 operations)") != NULL &&
+                  strstr(note, "the host declares no SCF convergence") != NULL && strstr(note, "certifies D6h (24 operations)") != NULL,
+              "the notice names the groups, the missing declaration and the option:\n%s", note);
+        /* the option it names: the same command with it certifies D6h and has nothing to notice */
+        char tolbuf[32];
+        snprintf(tolbuf, sizeof(tolbuf), "%.1e", sr.notice_tol);
+        CHECK(strstr(note, tolbuf) != NULL, "the notice prints the tolerance %s", tolbuf);
+        snprintf(cmd, sizeof(cmd), "\"%s\" graph \"%s\" --cpus 16 --sym-state-tol %s", bin, bh5, tolbuf);
+        CHECK(run_to_log(cmd, log) == 0, "aim graph of benzene with the tolerance of the notice");
+        CHECK(read_log(log, text, sizeof(text)) && summary_of(text, line, sizeof(line)) != NULL &&
+                  strstr(line, "D6h, 24 of 24 operations used") != NULL && strstr(text, "NOTICE [SYMMETRY]") == NULL,
+              "--sym-state-tol %s gives D6h with 24 of 24 operations and no notice:\n%s", tolbuf, text);
+    }
     printf("PASS: symmetry command line\n");
     return 0;
 }

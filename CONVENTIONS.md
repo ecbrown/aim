@@ -58,8 +58,14 @@ Automated engineering agents and verification workflows are first-class citizens
      the native SCF declares its gradient tolerance), to `1e-8` when none is declared, and `--sym-state-tol` overrides both.
      Declared fields and masses are held to `sym.state_tol` and the atoms to `sym.geom_tol`. Nothing is symmetrized: an
      operation passes at its tolerance or is rejected, and every rejected operation is reported with its worst relative
-     residual, flagged as a near miss when it is within a factor $10^3$ of the tolerance, with the `--sym-state-tol` that
-     would certify it.
+     residual, flagged as a near miss when it is within a factor $10^3$ of the tolerance. When the certified group is a proper
+     subgroup of the group of the nuclear frame and some of the rejected operations miss their tolerance by less than a factor of
+     100, the run prints `NOTICE [SYMMETRY]` after its summary line and records the same sentence in `/aim/symmetry/notice` and
+     in the `symmetry` section of the JSON: the two groups, the largest residual, whether the state declares its SCF
+     convergence (a state that declares none is held to `1e-8`, which a density converged to `1e-7` does not meet: the native
+     benzene without its declaration is certified C2h, 4 of 24 operations), and the `--sym-state-tol` that certifies a larger
+     group, found by certifying the state again at that tolerance (two digits, rounded up) and not counted among the run's
+     certificates. The run keeps the group it certified.
    - **The group is chosen from the declared Hamiltonian first and verified on the state.** Parity-violating terms remove
      improper operations; a magnetic field keeps the field-preserving operations (time reversal is antiunitary and is
      reported as not evaluated); point charges, ghosts and embedding that are not listed as centres, and the spinor double

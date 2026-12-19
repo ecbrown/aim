@@ -807,6 +807,8 @@ static void cli_print_symmetry_summary(const char *h5_path)
     aim_h5_symmetry_report sr;
     if (h5_path && aim_h5_read_symmetry(h5_path, &sr) == AIM_OK && sr.summary[0] != '\0') {
         fprintf(stderr, "symmetry: %s\n", sr.summary);
+        /* the group is smaller than the nuclear frame's because the density misses the tolerance by a little: say so */
+        if (sr.notice[0] != '\0') fprintf(stderr, "NOTICE [SYMMETRY]: %s\n", sr.notice);
     } else {
         fprintf(stderr, "symmetry: not recorded in %s\n", h5_path ? h5_path : "(no file)");
     }

@@ -575,7 +575,9 @@ static const aim_param_spec aim_param_registry[] = {
                   "Quantum-state symmetry certification tolerance on Wigner-rotated orbitals, RDMs, jets, and fields",
                   "Every symmetry operation must pass this quantum-state invariance check before projection is enabled. "
                   "When unset, a state that declares its SCF convergence is certified at 10 x that convergence if larger; "
-                  "setting it overrides the declaration. Declared fields are always held to this value."),
+                  "setting it overrides the declaration. Declared fields are always held to this value. When the certified group is smaller than "
+                  "the nuclear frame's because the density misses this tolerance by less than a factor of 100, the run prints a NOTICE "
+                  "with the value that certifies the larger group."),
     AIM_PARAM_FLT("sym.site_tol", "--sym-site-tol", "sym",
                   AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
                   0.0, 0.0, 1.0, "0 (derived)", "bohr",

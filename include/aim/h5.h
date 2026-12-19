@@ -267,6 +267,16 @@ typedef struct aim_h5_symmetry_report {
     char    label_used[16];
     char    summary[768];
     char    not_evaluated[256];
+    /* the notice (0.0.2): when the certified group is a proper subgroup of the nuclear frame's group and some of the
+     * operations it left out miss their tolerance by less than a factor of 100, the state was certified again at
+     * notice_tol (the sym.state_tol that admits them) and gave notice_n_used operations of the group notice_group.
+     * notice is the sentence the command prints after "NOTICE [SYMMETRY]: "; all of it is empty or 0 when there is no notice. */
+    int32_t notice_n_window;  /* rejected operations within a factor of 100 of their tolerance */
+    int32_t notice_n_used;    /* operations certified at notice_tol */
+    double  notice_ratio;     /* the largest residual over tolerance among them */
+    double  notice_tol;       /* --sym-state-tol that certifies them */
+    char    notice_group[16];
+    char    notice[640];
 } aim_h5_symmetry_report;
 AIM_API int32_t aim_h5_read_symmetry(const char *h5_path, aim_h5_symmetry_report *out);
 

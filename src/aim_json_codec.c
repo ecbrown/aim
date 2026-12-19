@@ -277,6 +277,69 @@ static void aim_json_preview_h5_geometry(FILE *fp, const char *path)
 }
 #endif
 
+#ifdef AIM_HAVE_HDF5
+/* a JSON string: the quote, the backslash and the control characters escaped, anything else as it is (UTF-8) */
+static void aim_json_fput_str(FILE *fp, const char *text)
+{
+    fputc('"', fp);
+    for (const unsigned char *c = (const unsigned char *)(text ? text : ""); *c; ++c) {
+        if (*c == '"' || *c == '\\') {
+            fputc('\\', fp);
+            fputc((int)*c, fp);
+        } else if (*c < 0x20) {
+            fprintf(fp, "\\u%04x", (unsigned)*c);
+        } else {
+            fputc((int)*c, fp);
+        }
+    }
+    fputc('"', fp);
+}
+
+/* The symmetry record of a run (/aim/symmetry): the groups, the tolerance and its source, the line the run printed and
+ * the notice that says why the certified group is smaller than the nuclear frame's, when it is. Written only for a file
+ * that has the record; the image below carries the whole of it. */
+static void aim_json_symmetry(FILE *fp, const char *h5_path)
+{
+    aim_h5_symmetry_report sr;
+    if (aim_h5_read_symmetry(h5_path, &sr) != AIM_OK) return;
+    static const char *const mode_name[3] = {"auto", "report", "off"};
+    static const char *const tol_name[3] = {"default", "declared", "user"};
+    fputs(",\n  \"symmetry\": {\n    \"mode\": ", fp);
+    aim_json_fput_str(fp, (sr.mode >= 0 && sr.mode <= 2) ? mode_name[sr.mode] : "");
+    fputs(",\n    \"frame_group\": ", fp);
+    aim_json_fput_str(fp, sr.label_found);
+    fputs(",\n    \"certified_group\": ", fp);
+    aim_json_fput_str(fp, sr.label_used);
+    fprintf(fp, ",\n    \"n_operations_frame\": %d,\n    \"n_operations_certified\": %d,\n    \"n_rejected\": %d",
+            (int)sr.n_found, (int)sr.n_used, (int)sr.n_rejected);
+    fputs(",\n    \"state_tolerance\": ", fp);
+    aim_json_fput_num(fp, sr.state_tol);
+    fputs(",\n    \"state_tolerance_source\": ", fp);
+    aim_json_fput_str(fp, (sr.state_tol_source >= 0 && sr.state_tol_source <= 2) ? tol_name[sr.state_tol_source] : "");
+    fputs(",\n    \"declared_scf_convergence\": ", fp);
+    aim_json_fput_num(fp, sr.declared_scf_convergence);
+    fputs(",\n    \"worst_rejected_ratio\": ", fp);
+    aim_json_fput_num(fp, sr.worst_rejected_ratio);
+    fputs(",\n    \"summary\": ", fp);
+    aim_json_fput_str(fp, sr.summary);
+    fputs(",\n    \"notice\": ", fp);
+    if (sr.notice[0] == '\0') {
+        fputs("null", fp);
+    } else {
+        fputs("{\"text\": ", fp);
+        aim_json_fput_str(fp, sr.notice);
+        fprintf(fp, ", \"n_operations_near\": %d, \"worst_ratio\": ", (int)sr.notice_n_window);
+        aim_json_fput_num(fp, sr.notice_ratio);
+        fputs(", \"sym_state_tol\": ", fp);
+        aim_json_fput_num(fp, sr.notice_tol);
+        fputs(", \"group\": ", fp);
+        aim_json_fput_str(fp, sr.notice_group);
+        fprintf(fp, ", \"n_operations\": %d}", (int)sr.notice_n_used);
+    }
+    fputs("\n  }", fp);
+}
+#endif
+
 static int32_t aim_json_export_impl(const char *src_path, const char *json_out_path)
 {
     if (!src_path || !*src_path || !json_out_path || !*json_out_path) return AIM_ERR_ARG;
@@ -453,6 +516,10 @@ static int32_t aim_json_export_impl(const char *src_path, const char *json_out_p
         }
         free(at);
     }
+
+#ifdef AIM_HAVE_HDF5
+    if (use_h5_meta && is_h5_src) aim_json_symmetry(fp, work_h5);
+#endif
 
     const char *kind = "aimh5";
     if (!is_h5_src) {
