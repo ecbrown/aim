@@ -25,7 +25,7 @@
  *     is a mismatch and still ends in status=failed (exit 1), label or not.
  *
  *   The return code AIM_ERR_CONVERGE of the periodic runs, research_grade = 0 and status=partial are pinned here, as in c_solid_h5
- *   and c_crystal_ias_grid; they change with B18 and B19 in 0.0.2.x, and then the record says so (b18 = 0).
+ *   and c_crystal_ias_grid; they change with B18 and B19 in a later release, and then the record says so (b18 = 0).
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT

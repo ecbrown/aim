@@ -2,7 +2,7 @@
 
 Each bridge targets WFX export for representable states, AIM-H5 export where the host supports HDF5, and hosted C17 analysis of native data. Planned solver feedback lets a host use an AIM result in a later calculation step. For active-space proposals, the host supplies candidate orbitals, state and symmetry constraints, and the basins of interest. AIM supplies the regional overlap information. The host chooses a valid GASSCF occupation model, including the CASSCF case, and owns the next electronic-structure calculation. Verify and report these capabilities separately for each host and method.
 
-AIM 0.0.1 is a standalone release. AIM 0.0.2 is the core release of the library and CLI: every external QC bridge ships with it as a preview, and each host is qualified in its own patch release on the `v0.0.2` base, in the order LSDalton (0.0.2.1), Dalton (0.0.2.2), DIRAC (0.0.2.3) and ChronusQ (0.0.2.4), then the remaining hosts. At integration signoff, use the exact host commit named by its passing end-to-end acceptance receipt for the signed annotated tag and verify it on GitHub, GitLab, and Gitea. For integration development, use host-specific AIM branches including `aim-dirac`, `aim-chronusq`, `aim-qcmaquis`, `aim-elemco`, `aim-lsdalton`, `aim-elk`, `aim-quantum-espresso`, and `aim-cp2k` for the full suite campaigns. Merge verified AIM changes into `master` and continue the host forks' development on `aim`.
+AIM 0.0.1 is a standalone release. AIM 0.0.2 is the core release of the library and CLI: every external QC bridge ships with it as a preview, and host qualification comes after the core releases: ChronusQ first, then LSDalton, the other hosts later. At integration signoff, use the exact host commit named by its passing end-to-end acceptance receipt for the signed annotated tag and verify it on GitHub, GitLab, and Gitea. For integration development, use host-specific AIM branches including `aim-dirac`, `aim-chronusq`, `aim-qcmaquis`, `aim-elemco`, `aim-lsdalton`, `aim-elk`, `aim-quantum-espresso`, and `aim-cp2k` for the full suite campaigns. Merge verified AIM changes into `master` and continue the host forks' development on `aim`.
 
 The [contributor workflow](docs/qc-contributing.md) gives each documented host a clean-checkout command. It records separate native and AIM results and accepts pull requests on the relevant AIM or host integration branch.
 
@@ -158,7 +158,7 @@ and merge the new release into `aim` so downstream changes can be compared again
 ## Interface version and migration from 0.0.1
 
 Hosts branch from the `v0.0.2` tag and freeze the interfaces they use there. `include/aim/export.h` (and the hosted
-`aim.h`) define `AIM_VERSION_MAJOR`, `_MINOR`, `_PATCH` and `_TWEAK` (0 for a release, `n` for the host-qualification patch
+`aim.h`) define `AIM_VERSION_MAJOR`, `_MINOR`, `_PATCH` and `_TWEAK` (0 for a release, `n` for a patch
 release `0.0.2.n`), `AIM_VERSION_NUMBER` (`1000000 * MAJOR + 10000 * MINOR + 100 * PATCH + TWEAK`: 0.0.2 is 200, 0.0.2.1 is
 201), `AIM_VERSION_AT_LEAST(major, minor, patch)` and `AIM_VERSION_STRING` as plain literals that work in `#if`,
 `static_assert` and `_Static_assert`, in a modular and in a hosted build and in C++17. At run time `aim_version()` returns the
@@ -177,7 +177,7 @@ which the layout defines. A bridge pins the oldest release it was written for an
 if (aim_version() != AIM_VERSION_NUMBER) { /* report both numbers and stop */ }
 ```
 
-A host that qualifies in a patch release records the `AIM_VERSION_STRING` it ran against in its receipts. The edit list for a
+A host that qualifies records the `AIM_VERSION_STRING` it ran against in its receipts. The edit list for a
 bridge written against 0.0.1 (changed argument lists, the IQA to BIE renames, structures that changed layout, new defaults) is
 [docs/migration-0.0.1-to-0.0.2.md](docs/migration-0.0.1-to-0.0.2.md); a Fortran `interface` block is not checked by a compiler
 and needs the same edits.
@@ -348,7 +348,7 @@ the term comparison is the check that can. `aim verify --qc-energy <operator> <n
 exits 0: an `unresolved` comparison carries `reason=` (an operator that does not match, a state that is not selected and converged, a
 declared approximation, no regional energy, a multicomponent state: `multicomponent_operator_not_consumed`) and also ends the line with `status=failed`.
 
-A state with quantum species (a `<Non-BO Quantum Species>` block, `/multicomponent/n_species`) has a host total that contains the species' own terms and their coupling with the electrons, which aim's electronic energies do not (`aim_h5_read_species_count` reads the number; `AIM_ERR_UNSUPPORTED` for an electronic-only state). The audit compares no term with it: `native_terms=unresolved native_terms_reason=multicomponent_operator_not_consumed`, `unresolved=multicomponent_operator_not_consumed`, `status=partial`, whatever the manifest says; `--qc-energy` ends `qc_energy=unresolved ... reason=multicomponent_operator_not_consumed` and prints no residual. The closure of the electronic basin sum against the electronic molecular energy, which compares like with like, is unchanged. The reason gives way to a comparison when aim consumes the multicomponent operator (0.0.2.x).
+A state with quantum species (a `<Non-BO Quantum Species>` block, `/multicomponent/n_species`) has a host total that contains the species' own terms and their coupling with the electrons, which aim's electronic energies do not (`aim_h5_read_species_count` reads the number; `AIM_ERR_UNSUPPORTED` for an electronic-only state). The audit compares no term with it: `native_terms=unresolved native_terms_reason=multicomponent_operator_not_consumed`, `unresolved=multicomponent_operator_not_consumed`, `status=partial`, whatever the manifest says; `--qc-energy` ends `qc_energy=unresolved ... reason=multicomponent_operator_not_consumed` and prints no residual. The closure of the electronic basin sum against the electronic molecular energy, which compares like with like, is unchanged. The reason gives way to a comparison when aim consumes the multicomponent operator (planned for a later release).
 
 ### Experimental density-grid routes
 
@@ -438,7 +438,7 @@ integration is converged with its errors recorded; it is `failed` when a residua
 
 ## Qualification receipt template
 
-A host's qualification in its `0.0.2.n` patch release is one document, `QUALIFICATION.md` in the host's `aim-<host>` branch, and the receipts
+A host's qualification is one document, `QUALIFICATION.md` in the host's `aim-<host>` branch, and the receipts
 it cites. This section says what the document must contain; a host copies the skeleton below and fills every field, or states why a field
 does not apply. It uses the evidence tags **[M]** measured by a command whose output is a file named here, **[C]** read from code at the
 file and line cited, and **[P]** pending (a run that has not been made). A statement without a tag is not evidence. Nothing in a receipt is
@@ -449,7 +449,7 @@ copied from another run: a number that is cited comes from a file whose digest t
 | Field | Content |
 | --- | --- |
 | Host | name, repository, branch `aim-<host>`, HEAD commit, upstream base commit and the number of commits above it |
-| aim | the `v0.0.2.n` tag and commit, `aim --version`, sha256 of the CLI, `AIM_VERSION_STRING` of the bundle |
+| aim | the tag and commit of the aim release the host ran against, `aim --version`, sha256 of the CLI, `AIM_VERSION_STRING` of the bundle |
 | Hosted bundle | sha256 of the vendored `aim.h` and `aim.c` and of `aim.LICENSE`, the `aim.manifest` of the host tree, and whether the digests equal those of the aim build under test (`tools/vendor_hosted_aim.sh --verify`) |
 | Host build | build directory, generator, build type, compiler and version, BLAS and integer model, options that enable the bridge, sha256 of the executable under test |
 | Binaries | one row per binary that carries results (a regression suite may run on one build while a fix is built in another): name, file, source commit, sha256, the results taken with it; and the baseline build before the host's aim commits |

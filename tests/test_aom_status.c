@@ -3,7 +3,7 @@
  *
  * 0.0.2 ships the AOM, lambda(A), delta(A,B), the AOM quadrupoles, V_xc(A,B), the ring indices and the four-component lambda
  * and delta as approximations: the quadrature of an integrand that is discontinuous at the zero-flux surfaces has no error
- * estimate yet (the adaptive quadrature with one is a 0.0.2.x item), and the status says so where the numbers are. This test
+ * estimate yet (the adaptive quadrature with one is planned for a later release), and the status says so where the numbers are. This test
  * requires the label
  *
  *   1. in the library: aim_aom_status() and AIM_AOM_STATUS; in the .aimh5 as the attribute "status" of every AOM-derived

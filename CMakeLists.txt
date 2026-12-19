@@ -1622,7 +1622,7 @@ if(AIM_HEADER_CXX_CMD)
            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_version_cxx17.h")
 endif()
 
-# A host-qualification patch release 0.0.2.n has a tweak n and a version string of four parts. The real header of a release has tweak 0, so
+# A patch release 0.0.2.n has a tweak n and a version string of four parts. The real header of a release has tweak 0, so
 # copies of it with the tweak set are compiled against tests/test_version_tweak.c (the macros that only a tweak reaches), and
 # a script finds any source that formats the version itself, which drops the tweak: the library, the CLI and the manual
 # generator print AIM_VERSION_STRING through aim_version_string() and nothing else.

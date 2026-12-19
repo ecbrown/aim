@@ -129,7 +129,7 @@ int main(int argc, char **argv)
      * (one pi component doubly occupied, the displaced pair in a 4sigma continuum-like orbital at +0.56 Ha). The
      * rotations of that solution about the axis form an exact null mode of the response Hessian (HOMO into the first
      * virtual orbital), computed at 1e-12 of the largest eigenvalue with either sign, so the response is refused. A diffuse
-     * basis (0.0.2.x) binds the electron in pi and restores the closed-shell 1Sigma+ state. */
+     * basis binds the electron in pi and restores the closed-shell 1Sigma+ state. */
     {
         static const double bond[7] = {1.60, 1.70, 1.80, 1.83, 1.86, 1.90, 2.00};
         const double z_oh[2] = {8.0, 1.0};

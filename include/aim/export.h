@@ -53,7 +53,7 @@ extern "C" {
  * bridge can test them at compile time in the preprocessor (#if) and in static_assert / _Static_assert, in the modular
  * headers (include/aim.h) and in the hosted bundle (hosted/aim.h) alike:
  *   AIM_VERSION_MAJOR, _MINOR, _PATCH   the release; 0.0.2 is the core release
- *   AIM_VERSION_TWEAK                   0 for a release, n for the host-qualification patch release 0.0.2.n
+ *   AIM_VERSION_TWEAK                   0 for a release, n for a patch release 0.0.2.n
  *   AIM_VERSION_NUMBER                  1000000 * MAJOR + 10000 * MINOR + 100 * PATCH + TWEAK, each part below 100:
  *                                       0.0.2 is 200, 0.0.2.1 is 201, 0.1.0 is 10000, 1.0.0 is 1000000
  *   AIM_VERSION_ENCODE(ma, mi, pa, tw)  the same encoding of four parts

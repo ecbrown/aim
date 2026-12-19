@@ -261,7 +261,7 @@ int main(void)
          * filled 1pi shell, which a closed-shell determinant cannot represent; RHF therefore pairs the electrons as
          * sigma^8 pi^2, breaking the cylindrical symmetry (one pi component doubly occupied, the displaced pair in a 4sigma
          * continuum-like orbital at +0.56 Ha). The rotations of that solution about the axis form an exact null mode of the
-         * response Hessian, so the response is refused. A diffuse basis (0.0.2.x) binds the electron in pi and restores the
+         * response Hessian, so the response is refused. A diffuse basis binds the electron in pi and restores the
          * closed-shell 1Sigma+ state. HCO+ is the same case in this basis: its two pi orbitals have different energies
          * (-0.132 and -0.043 Ha) and the density differs by 3.6e-2 between the x and y directions, so the mode is null as well
          * (5.8e-8 Ha, 2.6e-10 of the largest eigenvalue, left over from the convergence of the density). */

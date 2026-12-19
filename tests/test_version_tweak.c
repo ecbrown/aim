@@ -1,7 +1,7 @@
 /*
  * test_version_tweak.c — The version macros of a header whose AIM_VERSION_TWEAK is not 0
  *
- * A host-qualification patch release 0.0.2.n has a tweak n. The real header has tweak 0, so this test is compiled by
+ * A patch release 0.0.2.n has a tweak n. The real header has tweak 0, so this test is compiled by
  * CMake (CTest c_version_tweak_1 and c_version_tweak_12) against a copy of include/aim/export.h whose tweak is set, and
  * checks the part of the header that only a tweak reaches: AIM_VERSION_STRING has four parts (the one formatter that
  * every place which prints the version uses, through aim_version_string()), AIM_VERSION_NUMBER carries the tweak in

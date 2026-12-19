@@ -70,7 +70,7 @@ AIM_API int32_t aim_eval_observables_batch(
  * V_xc(A,B), the ring indices, the four-component lambda and delta, the basin-resolved terms of the NMR couplings that are
  * traced with the AOM, and the AOM weights of the GASSCF active-space plan) is an approximation: the quadrature of an integrand
  * that is discontinuous at the zero-flux surfaces has no error estimate in this release. The adaptive quadrature with an error
- * estimate is a 0.0.2.x item. Every such output is labelled with this string: in the summary lines of the command line, in the
+ * estimate is planned for a later release. Every such output is labelled with this string: in the summary lines of the command line, in the
  * JSON ("approximation", one field per quantity group), and as the attribute "status" of the datasets of the .aimh5
  * (aim_h5_read_aom_status lists them). Nothing is changed numerically.
  *

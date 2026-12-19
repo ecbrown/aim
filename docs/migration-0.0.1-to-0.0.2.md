@@ -3,7 +3,7 @@
 
 This note is for the author of a bridge that calls `libaim` or the hosted `aim.h` / `aim.c` pair (C, C++, or Fortran through
 `ISO_C_BINDING`), or that reads and writes AIM-H5, AIM-WFX-3.0 and the CLI's text and JSON output. Hosts branch from the
-`v0.0.2` tag, so every interface named here is frozen at that tag; later changes arrive in the `0.0.2.x` patch releases.
+`v0.0.2` tag, so every interface named here is frozen at that tag; later changes arrive in later releases.
 
 Basis of the lists below: the difference of `include/` (and of the CLI, AIM-H5, WFX and JSON names) between the tag `v0.0.1`
 and the commit `d431550`, the base of `release-0.0.2`. Branches merged after that commit and before the tag change headers
@@ -18,7 +18,7 @@ repeat it, so that one document is enough for a migration.
 | Macro | Meaning |
 | --- | --- |
 | `AIM_VERSION_MAJOR`, `AIM_VERSION_MINOR`, `AIM_VERSION_PATCH` | the release; 0.0.2 is the core release |
-| `AIM_VERSION_TWEAK` | 0 for a release, `n` for the patch release `0.0.2.n` that qualifies one host |
+| `AIM_VERSION_TWEAK` | 0 for a release, `n` for a patch release `0.0.2.n` |
 | `AIM_VERSION_NUMBER` | `1000000 * MAJOR + 10000 * MINOR + 100 * PATCH + TWEAK`, each part below 100: 0.0.2 is 200, 0.0.2.1 is 201 |
 | `AIM_VERSION_ENCODE(ma, mi, pa, tw)` | the same encoding of four parts |
 | `AIM_VERSION_AT_LEAST(ma, mi, pa)` | 1 when the header is of release `ma.mi.pa` or later |
@@ -135,7 +135,7 @@ Recompile everything that includes the headers; a structure is not binary compat
 | `aim_atom_result`, `aim_4c_atom_bie` | | appended `int32_t host_basin` (K3): 0 for a basin; `h > 0` for a nucleus that has no attractor of its own and lies in the basin of row `h - 1`; `h < 0` for a nucleus that no basin could be shown to contain. A row with `host_basin != 0` is not a basin: it has no population and no energy of its own, and a sum over basins skips it |
 | `aim_stark_closure_report` | | also appended `N_outer`, `dN_outer_dFz`, `alpha_par_outer` and `u_zero_surface`: the electrons beyond the zero surfaces of a one-electron density, which the closure adds and no atom receives |
 | `AIM_C_AU`, `AIM_LAMBDA_COMPTON_AU` | `137.035999084` (CODATA 2018) and its inverse | `137.035999177` (CODATA 2022) and its inverse, defined with every other constant in the new `aim/constants.h`: the speed of light that aim uses for a state that declares none (a state that declares `c` in `<Relativistic Hamiltonian>`, `<Speed of Light au>` or `/system/c_au` keeps it; `aim_wfn_speed_of_light` reads the value in use) |
-| `aim_ion_constants_preset` | `AIM_ION_CONSTANTS_CODATA2018`, `AIM_ION_CONSTANTS_CODATA2014` | appended `AIM_ION_CONSTANTS_CODATA2022`, the default of the H2+ and HD+ benchmark; it has no published reference frequency, so the `nu01_*_ref_*` fields are NaN under it |
+| `aim_ion_constants_preset` | `AIM_ION_CONSTANTS_CODATA2018`, `AIM_ION_CONSTANTS_CODATA2014` | appended `AIM_ION_CONSTANTS_CODATA2022`, which `--codata 2022` selects; the default of the H2+ and HD+ benchmark (`aim_ion_precision_config_default`) stays `AIM_ION_CONSTANTS_CODATA2018`, the set of its published references, because no reference frequency exists for 2022 and the `nu01_*_ref_*` fields are NaN under it |
 
 ## 5. Behaviour that changed with the same signature
 
@@ -196,17 +196,18 @@ CLI writes are specified in HOST_SYNC_SPEC.md, section "The CLI and result contr
 ### 6.1 Inputs that are now refused
 
 A reader that took an input it could not read as written, and went on with another one, now stops and says so. Nothing is written when
-one of these is refused. The list is not final: it is what `blk/input` has by B40 (`9c90cd3`), and it is finalised at integration.
+one of these is refused. The list is that of the input review of 0.0.2 (B38 to B40).
 
 | Input | 0.0.1 and before | 0.0.2 | Blocker |
 | --- | --- | --- | --- |
 | `aim bundle <out> <title> <id> <in.wfx> <bie> <ints> ...` with a BIE argument that is not `off`, `on`, `auto`, `0`, `1` or `2`, or an integrals argument that is not an integer from 0 to 2 | read with `atoi`: `banana` ran as 0, `3` and `-1` went on to the run | usage error, exit status 2, naming the molecule and the argument; every molecule is read before the bundle file is created, so a typo in the last one leaves no bundle | B38 |
-| `/geometry/atomic_numbers` of an AIM-H5 file that is not finite, is below 0 or above 118, or is not an integer to 1e-6 (through `aim_h5_to_wfx`, `aim_wfn_load_file` of an `.aimh5`, and the four-component project loaders) | cast to `int` whatever it held (`NaN` gave -2147483648, 2.5 gave 3) | `AIM_ERR_PARSE`, nothing written. The converters from a WFX with no `<Atomic Numbers>` now record the nearest integer when it is 0 to 118 and 0 otherwise (a point charge of -0.8 was -1): a container written earlier with such a number is refused on reading, convert the WFX again | B39 |
+| `/geometry/atomic_numbers` of an AIM-H5 file that is not finite, is not an integer to 1e-6, or is above 118 in magnitude (a negative number is a point charge with no basis functions, as DIRAC writes it for its embedding points; through `aim_h5_to_wfx`, `aim_wfn_load_file` of an `.aimh5`, and the four-component project loaders) | cast to `int` whatever it held (`NaN` gave -2147483648, 2.5 gave 3) | `AIM_ERR_PARSE`, nothing written. The converters from a WFX with no `<Atomic Numbers>` now record the nearest integer when it is at most 118 in magnitude and 0 otherwise (a point charge of -0.8 is -1 as before): a container written earlier with such a number is refused on reading, convert the WFX again | B39 |
 | a classic or wide `.wfn` whose lines disagree with its counts: a repeated or missing line in the header, `CENTRE ASSIGNMENTS`, `TYPE ASSIGNMENTS` or `EXPONENTS`, an atom line without its `(CENTRE k)`, a value after the last one of a section | the reader skipped lines of another kind, a repeated line shifted what followed, and the file loaded as another molecule with `AIM_OK` | `AIM_ERR_PARSE`; the first offending line is kept for `aim_last_error_detail` | B40 |
 | an `<AIM RDM Axis Dimension>` whose extents, or their running product, exceed what the tensor block can hold | `AIM_ERR_PARSE` or `AIM_ERR_NOMEM`, after sizing a buffer from the product (16 GiB for a block of a few hundred bytes) | `AIM_ERR_RANGE`, before anything is allocated | B40 |
+| a classic `.wfn` atom line without `CHARGE = q`, or with no number after the `=` | the reader gave the atom the charge 1.0 (no `=`) or 0.0, a ghost centre (no number), and the file loaded as another molecule with `AIM_OK` | `AIM_ERR_PARSE`; a written charge of 0.0 is a ghost centre and still loads, `CHARGE=q` without spaces is the same file, and the free-form atom line of the Wide-WFN is not changed | B40 |
+| an `<AIM RDM Basis Map>` whose counts (`<AIM RDM Parent Function Count>` times `<AIM RDM Function Count>`) exceed what the block can hold | `AIM_ERR_NOMEM` or `AIM_ERR_PARSE`, after sizing a buffer from the product (16 GiB for a block of a few hundred bytes) | `AIM_ERR_RANGE`, before anything is allocated; counts that do not fit in 64 bits are refused as before | B40b |
 
-None of the 3,095 `.wfn` files, 400 RDM exports and 15,367 WFX files that the `blk/input` author found on the machine changed status. The
-reader of `<AIM Basis Map>` (`aim_wfx_parse_basis_maps`) sizes a buffer from its extents in the same way and is not changed yet.
+None of the 3,095 `.wfn` files, 477 RDM exports (450 load and 27 are refused, both before and after) and 15,367 WFX files found on the development machine changed status.
 
 ## 7. New in 0.0.2 (nothing to migrate; listed so that a bridge can use it)
 
