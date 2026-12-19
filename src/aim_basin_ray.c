@@ -57,7 +57,9 @@ static void aim_find_basin_attractors_ext(
     int32_t n_extra_edf,
     const aim_edf_term *extra_edf,
     double *att_xyz,
-    double *att_cap)
+    double *att_cap,
+    const uint8_t *only,
+    int64_t *n_calls)
 {
     int32_t nat = wfn->n_atoms;
     for (int32_t a = 0; a < nat; ++a) {
@@ -77,6 +79,7 @@ static void aim_find_basin_attractors_ext(
             att_cap[a] = 0.0;
             continue;
         }
+        if (only && !only[a]) continue; /* the ascent of an atom that is the image of another is that atom's, moved */
         const double *nuc = &wfn->atom_xyz[3 * a];
         double min_nn = 1e30;
         for (int32_t b = 0; b < nat; ++b) {
@@ -94,6 +97,7 @@ static void aim_find_basin_attractors_ext(
         double cur[3] = {nuc[0], nuc[1], nuc[2]};
         double rho_c = 0.0, g[3] = {0.0};
         aim_eval_density_point_buf(wfn, cur, 1, scratch, &rho_c, g, NULL, NULL, NULL, NULL);
+        if (n_calls) ++*n_calls;
         if (n_extra_edf > 0 && extra_edf) aim_eval_extra_edf_pt(n_extra_edf, extra_edf, cur, &rho_c, g);
         double h = (0.25 * leash < 0.015 * u) ? (0.25 * leash) : 0.015 * u;
         for (int it = 0; it < 120; ++it) {
@@ -107,6 +111,7 @@ static void aim_find_basin_attractors_ext(
             }
             double rc = 0.0, gc[3] = {0.0};
             aim_eval_density_point_buf(wfn, cand, 1, scratch, &rc, gc, NULL, NULL, NULL, NULL);
+            if (n_calls) ++*n_calls;
             if (n_extra_edf > 0 && extra_edf) aim_eval_extra_edf_pt(n_extra_edf, extra_edf, cand, &rc, gc);
             if (rc > rho_c) {
                 cur[0] = cand[0]; cur[1] = cand[1]; cur[2] = cand[2];
@@ -187,7 +192,17 @@ AIM_INTERNAL void aim_find_basin_attractors(
     double *att_xyz,
     double *att_cap)
 {
-    aim_find_basin_attractors_ext(wfn, 0, NULL, att_xyz, att_cap);
+    aim_find_basin_attractors_ext(wfn, 0, NULL, att_xyz, att_cap, NULL, NULL);
+}
+
+AIM_INTERNAL void aim_find_basin_attractors_sel(
+    const aim_wfn *wfn,
+    const uint8_t *only,
+    double *att_xyz,
+    double *att_cap,
+    int64_t *n_calls)
+{
+    aim_find_basin_attractors_ext(wfn, 0, NULL, att_xyz, att_cap, only, n_calls);
 }
 
 /* ln(rho) and grad(rho)/rho, finite far into the vacuum where rho itself underflows: every Gaussian is
@@ -592,7 +607,7 @@ static int32_t aim_wfn_basin_field(const aim_wfn *wfn, int32_t a_idx, int32_t co
     u->n_ecp_core = 0;
     aim_wfn_field_detect_ecp_core(u);
     double *att_cap = att + 3 * wfn->n_atoms;
-    aim_find_basin_attractors_ext(wfn, u->n_ecp_core, u->ecp_core_terms, att, att_cap);
+    aim_find_basin_attractors_ext(wfn, u->n_ecp_core, u->ecp_core_terms, att, att_cap, NULL, NULL);
     memset(fd, 0, sizeof(*fd));
     fd->user = u;
     aim_int jet = (aim_int)10 * wfn->nao + 4 * (1 + wfn->n_xc_modes);

@@ -484,6 +484,10 @@ AIM_INTERNAL void    aim_parallel_for(const aim_ctx *ctx, aim_int n_items, aim_r
 /* (3,-3) attractors near the nuclei and their capture radii: att_xyz[3 nat], att_cap[nat]; symmetrised only over the
  * mirror planes of the wavefunction, of which 1.7.1 records none */
 AIM_INTERNAL void    aim_find_basin_attractors(const aim_wfn *wfn, double *att_xyz, double *att_cap);
+/* as aim_find_basin_attractors for the atoms flagged in only[n_atoms] (NULL: all); the others keep their nuclear position.
+ * The calls of the density that the ascents made are added to *n_calls (may be NULL). */
+AIM_INTERNAL void    aim_find_basin_attractors_sel(const aim_wfn *wfn, const uint8_t *only, double *att_xyz, double *att_cap,
+                                                   int64_t *n_calls);
 /* ---- integration over one atomic basin (src/aim_basin.c) ----
  * The density enters only through the callbacks, so any real density with a gradient can use it. The callbacks run
  * concurrently, each caller with its own scratch of n_scratch doubles, and must be deterministic. The attractors are
@@ -909,6 +913,11 @@ AIM_INTERNAL void aim_sym_state_note_site_closure(
     const aim_ctx *ctx, const char *stage, int32_t n_before, int32_t n_after, double worst_dev, double site_tol);
 AIM_INTERNAL int32_t aim_sym_get_wfn(const aim_ctx *ctx, const aim_wfn *wfn, aim_sym_group *out);
 AIM_INTERNAL int32_t aim_sym_get_source(const aim_ctx *ctx, const aim_density_source *src, aim_sym_group *out);
+/* as aim_sym_get_source; the calls of the source callback that a certificate made here (none when the run's state answers) are
+ * added to *n_calls (may be NULL), so that a search can count every call it caused */
+AIM_INTERNAL int32_t aim_sym_get_source_n(const aim_ctx *ctx, const aim_density_source *src, aim_sym_group *out, int64_t *n_calls);
+/* the group of the run's state if it describes src, the trivial group if not (the density is never called) */
+AIM_INTERNAL int32_t aim_sym_get_source_installed(const aim_ctx *ctx, const aim_density_source *src, aim_sym_group *out);
 AIM_INTERNAL int32_t aim_sym_get_4c(const aim_ctx *ctx, const aim_wfx_4c_density *density, aim_sym_group *out);
 AIM_INTERNAL void    aim_sym_count_certificate(const aim_ctx *ctx);
 
@@ -990,7 +999,23 @@ AIM_INTERNAL int32_t aim_cps_eig_step(
  * count; n_seed_refused and n_face_refused count what admit and screen_face refused. With stop_on_sum
  * the search stops at the end of its third round if the Poincare-Hopf sum of the points found is not 1, where it would
  * go on to its last round to look for the points that are missing (a caller that falls back to the full search
- * anyway has no use for those rounds). */
+ * anyway has no use for those rounds).
+ *
+ * The group. group (may be NULL) is the certified group of the density, which the search copies instead of asking the
+ * run's state (aim_sym_get_source) for one; group_sites_filtered says that the caller has already restricted it to the
+ * centers (aim_sym_group_filter_sites). With a group of more than one operation the search works on orbit
+ * representatives: it seeds and refines one point of each orbit of nuclei, pair lines, centroids and shell directions,
+ * one Halton point of each orbit, follows graph seeds from the representatives only, and unfolds the points it finds by
+ * the group; it evaluates the density at one image of every orbit it unfolds and falls back to explicit seeds at the
+ * images of an orbit that fails (CONVENTIONS.md Principle 1). out_rep and out_op (may be NULL, out_cap entries each) receive,
+ * for each point the search writes, the output index of the representative whose image it is (its own index for a
+ * representative) and the index of the operation of group that takes the representative onto it. n_eval also counts the
+ * calls that the certificate of a source makes when the search has to certify it (outside a run). The counts below the
+ * line are results too: the operations used, the orbits unfolded and the ones searched explicitly, the seeds that
+ * started, and the parts of n_eval made by the Newton iterations from the seeds, by the box-face mesh and by the check
+ * at the images (the rest is the description of the points found, the seeds from their Hessians, and the connectivity of
+ * the maxima); n_eval_attractors counts the calls of the near-nuclear ascents that aim_cps_search_wfn_ext makes before
+ * the search (not in n_eval). */
 typedef struct aim_cps_ext {
     int32_t (*admit)(void *user, const double x[3]);
     void     *admit_user;
@@ -1000,6 +1025,19 @@ typedef struct aim_cps_ext {
     int64_t   n_eval;
     int64_t   n_seed_refused;
     int64_t   n_face_refused;
+    const aim_sym_group *group;
+    int32_t   group_sites_filtered;
+    int32_t  *out_rep;
+    int32_t  *out_op;
+    int32_t   out_cap;
+    int32_t   n_ops_used;
+    int32_t   n_orbits_unfolded;
+    int32_t   n_orbits_explicit;
+    int64_t   n_seeds_started;
+    int64_t   n_eval_seeds;
+    int64_t   n_eval_faces;
+    int64_t   n_eval_verify;
+    int64_t   n_eval_attractors;
 } aim_cps_ext;
 
 AIM_INTERNAL int32_t aim_cps_search_ext(aim_ctx *ctx, const aim_density_source *src,
@@ -1021,6 +1059,21 @@ AIM_INTERNAL int32_t aim_cps_refine_point(const aim_density_source *src, double 
 /* The arguments of a density source that the searches take as given: the callback, at least one center, and the extra
  * seeds and the mirror planes with their data, all finite. AIM_OK or AIM_ERR_ARG. */
 AIM_INTERNAL int32_t aim_cps_check_source(const aim_density_source *src);
+/* Is img (the image of a critical point under an operation of the group) a critical point of the density of the same kind?
+ * One call of the density callback at img: the Newton step there is at most pos_tol bohr, the density and the eigenvalues
+ * of the Hessian agree with rho_ref and eig_ref (ascending; rank_ref = 3 is required) to rel_tol (of the density, and of
+ * the largest eigenvalue). *ok = 1 when they do, 0 otherwise (a Hessian without rank 3 has no step to take: 0). */
+AIM_INTERNAL int32_t aim_cps_check_image(const aim_density_source *src, const double img[3], double rho_ref,
+                                         const double eig_ref[3], int32_t rank_ref, double pos_tol, double rel_tol,
+                                         double eigen_tol, double *scratch, int *ok);
+/* The tolerances of that check for a group: the Newton step at an image, the relative agreement of the density and the Hessian. */
+AIM_INTERNAL void aim_cps_image_tolerances(const aim_sym_group *grp, double *pos_tol, double *rel_tol);
+/* The check for a critical point rep_xyz of the density and the point img that the group takes it to: two calls of the
+ * density (added to *n_calls), at the two points. *from_source = 0 when the status AIM_ERR_NOMEM is the library's (no call
+ * was made), 1 when any status other than AIM_OK is the callback's. */
+AIM_INTERNAL int32_t aim_cps_verify_image_of(const aim_density_source *src, const double rep_xyz[3], const double img[3],
+                                             double pos_tol, double rel_tol, double eigen_tol, int64_t *n_calls, int *ok,
+                                             int *from_source);
 
 /* Centralized Tsit5(4) + Rodas5P adaptive ODE engine (src/aim_ode.c). */
 enum { AIM_ODE_MAX_DIM = 66 };
@@ -1713,6 +1766,7 @@ struct aim_multipole_approx_density {
     int32_t   *mi;        /* [nterm] */
     double    *cf;        /* [nterm] */
     int32_t    n_angular; /* points of the angular rule of the build */
+    int32_t   *rep;       /* [n_atoms] or NULL: the center whose shells this center's are the rotation of (itself: it was sampled) */
 };
 
 AIM_INTERNAL int32_t aim_mad_check_source(const aim_density_source *src);

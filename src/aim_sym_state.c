@@ -852,7 +852,23 @@ AIM_INTERNAL int32_t aim_sym_get_wfn(const aim_ctx *ctx, const aim_wfn *wfn, aim
     return rc;
 }
 
-AIM_INTERNAL int32_t aim_sym_get_source(const aim_ctx *ctx, const aim_density_source *src, aim_sym_group *out)
+/* a source whose calls are counted: the certificate of a source (aim_sym_detect_source) calls the density at its probe
+ * points, and a search that asks for the group counts those calls among its own */
+typedef struct sym_counted_source {
+    const aim_density_source *src;
+    int64_t                  *n_calls;
+} sym_counted_source;
+
+static int32_t sym_counted_eval(void *user, const double xyz[3], int32_t order, double *scratch, double *rho,
+                                double grad[3], double hess[9])
+{
+    sym_counted_source *c = (sym_counted_source *)user;
+    ++*c->n_calls;
+    return c->src->eval(c->src->user, xyz, order, scratch, rho, grad, hess);
+}
+
+static int32_t sym_get_source_impl(const aim_ctx *ctx, const aim_density_source *src, aim_sym_group *out, int64_t *n_calls,
+                                   int certify)
 {
     if (!out) return AIM_ERR_ARG;
     memset(out, 0, sizeof(*out));
@@ -878,7 +894,33 @@ AIM_INTERNAL int32_t aim_sym_get_source(const aim_ctx *ctx, const aim_density_so
             }
         }
     }
+    if (!certify) return sym_group_for_mode(ctx, NULL, src->n_centers, src->center_xyz, 0.0, out);
+    if (n_calls) {
+        sym_counted_source cs = {src, n_calls};
+        aim_density_source counted = *src;
+        counted.eval = sym_counted_eval;
+        counted.user = &cs;
+        return aim_sym_detect_source(ctx, &counted, out);
+    }
     return aim_sym_detect_source(ctx, src, out);
+}
+
+AIM_INTERNAL int32_t aim_sym_get_source_n(const aim_ctx *ctx, const aim_density_source *src, aim_sym_group *out,
+                                          int64_t *n_calls)
+{
+    return sym_get_source_impl(ctx, src, out, n_calls, 1);
+}
+
+AIM_INTERNAL int32_t aim_sym_get_source(const aim_ctx *ctx, const aim_density_source *src, aim_sym_group *out)
+{
+    return sym_get_source_impl(ctx, src, out, NULL, 1);
+}
+
+/* the group of the run's state when the state describes this source, the trivial group otherwise: the density is never
+ * called (a certificate probes it at points that a caller that limits where it can be asked for does not allow) */
+AIM_INTERNAL int32_t aim_sym_get_source_installed(const aim_ctx *ctx, const aim_density_source *src, aim_sym_group *out)
+{
+    return sym_get_source_impl(ctx, src, out, NULL, 0);
 }
 
 AIM_INTERNAL int32_t aim_sym_get_4c(const aim_ctx *ctx, const aim_wfx_4c_density *density, aim_sym_group *out)

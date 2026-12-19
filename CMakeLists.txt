@@ -1539,6 +1539,13 @@ aim_apply_c_flags(test_mcp_state_c FALSE)
 add_test(NAME c_mcp_state COMMAND test_mcp_state_c)
 add_dependencies(test_mcp_state_c aim_cli)
 
+# Symmetry item F: the critical-point search on orbit representatives (the points of the C1 search at 1.3/|G| of its work)
+add_executable(test_cps_orbit_c tests/test_cps_orbit.c)
+target_link_libraries(test_cps_orbit_c PRIVATE aim_static)
+target_include_directories(test_cps_orbit_c PRIVATE src)
+aim_apply_c_flags(test_cps_orbit_c FALSE)
+add_test(NAME c_cps_orbit COMMAND test_cps_orbit_c)
+
 # 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_integral_providers.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_qc_programs.cmake")
@@ -1622,12 +1629,14 @@ set(AIM_SLOW_TESTS c_sym_state c_sym_cli c_bie_sector manual_series_verify manua
     c_density_basins_tail_lih_631gs c_density_basins_tail_lih_def2tzvp
     c_basin_exact_planar_pitchfork_0.001 c_basin_exact_pitchfork_2.5e-4_x3.5_tilted
     c_basin_exact_pitchfork_3e-5 c_basin_exact_pitchfork_3e-6 c_basin_exact_pitchfork_3e-6_x10)
+list(APPEND AIM_SLOW_TESTS c_cps_orbit)
 set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_basin_flow_signed_permutations
     c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
     c_density_jet_occupation c_ga44 c_h5_workflows c_integrals c_integrals_h2p c_integrals_provider_libcint
     c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
     c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
+list(APPEND _aim_worker_tests c_cps_orbit)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
