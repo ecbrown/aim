@@ -2796,7 +2796,7 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
             }
             if (selected_count > 1u) selection_status = AIM_ERR_PARSE;
             else if (selected_count == 1u) {
-                size_t primary_count = 0u, rdm1_count = 0u;
+                size_t primary_count = 0u, rdm1_count = 0u, scf_block_count = 0u;
                 int32_t selected_ordinal = 0, selected_kind = 0;
                 for (size_t i = 0u; i < aim_rdm_archive_wfx_link_count(selection_archive); ++i) {
                     aim_rdm_wfx_link link;
@@ -2812,6 +2812,8 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
                             selected_ordinal = link.wfx_ordinal;
                             selected_kind = kind;
                             ++rdm1_count;
+                        } else if (strcmp(link.density_kind, "SCF") == 0 || strcmp(link.density_kind, "DHF") == 0) {
+                            ++scf_block_count;
                         }
                     }
                 }
@@ -2820,6 +2822,11 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
                     else if (primary_count == 0u && rdm1_count == 1u) {
                         effective_want_state = selected_ordinal;
                         effective_want_kind = selected_kind;
+                    } else if (primary_count == 0u && rdm1_count == 0u && scf_block_count > 0u) {
+                        /* The selected state's one-particle tensor is its SCF density in a basis of its own (the Kramers
+                         * spinors of a DIRAC export): no scalar density comes from it and nothing is selected, the file
+                         * is read as a plain load. That is how the same catalog is read in the file that still has its
+                         * spinor blocks (the rule is skipped for it), and in that file rewritten without them. */
                     } else selection_status = AIM_ERR_PARSE;
                 }
             }

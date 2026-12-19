@@ -1595,6 +1595,10 @@ aim_add_c_test_pair(c_h5_atomic_numbers h5_atomic_numbers LOCK h5_atomic_numbers
 # whose declared extents the block cannot hold.
 aim_add_c_test_pair(c_input_layout input_layout LOCK input_layout_scratch CASES wfn_lines rdm_axis)
 
+# What aim_wfn_write_wfx3 writes reads back as the same handle: the DIRAC HeH+ export (spinor blocks and a state catalog),
+# a scalar file, and the refusals that must stay.
+aim_add_c_test_pair(c_wfx_roundtrip wfx_roundtrip LOCK wfx_roundtrip_scratch)
+
 # 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
 # at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
 # and also gets the label hosted. Any other test is quick.
