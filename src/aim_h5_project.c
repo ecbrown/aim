@@ -287,20 +287,30 @@ int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_t
             size_t nv = 0, nn = 0, stride = 0;
             double *vals = aim_h5_read_f64_flat(group, "native_energy_terms/values_hartree", &nv);
             char *names = aim_h5_h5_read_str_arr(group, "native_energy_terms/names", &nn, &stride);
-            if (vals && names && nn == nv && nv <= AIM_NATIVE_ENERGY_TERMS_MAX && stride > 0) {
-                out->n_terms = (int32_t)nv;
-                for (size_t k = 0; k < nv; ++k) {
-                    size_t len = strnlen(names + k * stride, stride);
-                    while (len > 0 && names[k * stride + len - 1] == ' ') --len;
-                    if (len >= sizeof(out->names[0])) len = sizeof(out->names[0]) - 1;
-                    memcpy(out->names[k], names + k * stride, len);
-                    out->names[k][len] = '\0';
-                    out->values[k] = vals[k];
+            rc = AIM_ERR_PARSE;
+            if (vals && names && nn == nv && nv > 0 && nv <= (size_t)INT32_MAX && stride > 0 &&
+                nv <= (SIZE_MAX / (stride + 1u + sizeof(char *)))) {
+                /* the names and their rows in one block: any number of terms, a name of any length */
+                const size_t row = stride + 1u;
+                char **ptrs = (char **)calloc(1u, nv * sizeof(char *) + nv * row);
+                if (!ptrs) {
+                    rc = AIM_ERR_NOMEM;
+                } else {
+                    char *chars = (char *)(ptrs + nv);
+                    for (size_t k = 0; k < nv; ++k) {
+                        size_t len = strnlen(names + k * stride, stride);
+                        while (len > 0 && names[k * stride + len - 1] == ' ') --len;
+                        ptrs[k] = chars + k * row;
+                        memcpy(ptrs[k], names + k * stride, len);
+                        ptrs[k][len] = '\0';
+                    }
+                    out->n_terms = (int32_t)nv;
+                    out->names = ptrs;
+                    out->values = vals;
+                    vals = NULL;
+                    (void)aim_h5_h5_get_str_scalar(group, "native_energy_terms/state", out->state, sizeof(out->state));
+                    rc = AIM_OK;
                 }
-                (void)aim_h5_h5_get_str_scalar(group, "native_energy_terms/state", out->state, sizeof(out->state));
-                rc = AIM_OK;
-            } else {
-                rc = AIM_ERR_PARSE;
             }
             free(vals); free(names);
         }
@@ -329,32 +339,25 @@ int32_t aim_h5_read_two_electron_approximation(const char *h5_path, aim_two_elec
     return rc;
 }
 
-int32_t aim_h5_audit_native_terms(
-    const char *h5_path, const double aim_terms[4], const char *one_electron_reason, aim_native_terms_audit *out)
+/* The comparison, once the host's manifest is read */
+static int32_t aim_h5_audit_manifest(const char *h5_path, const double aim_terms[4], const char *one_electron_reason,
+                                     const aim_native_energy_terms *man, aim_native_terms_audit *out)
 {
     static const char *const names[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
-    if (!h5_path || !*h5_path || !aim_terms || !out) return AIM_ERR_ARG;
-    memset(out, 0, sizeof(*out));
-    out->manifest_total = NAN;
-    out->approximation_difference = NAN;
-    for (int q = 0; q < 4; ++q) out->residual[q] = NAN;
-    out->status = AIM_NATIVE_TERMS_UNRESOLVED;
-
-    aim_native_energy_terms man;
-    if (aim_h5_read_native_energy_terms(h5_path, &man) != AIM_OK || man.n_terms <= 0) {
-        /* without a host manifest the native total cannot be localized term by term */
-        (void)snprintf(out->reason, sizeof(out->reason), "host_energy_manifest_absent");
-        return AIM_OK;
-    }
     double host[4] = {NAN, NAN, NAN, NAN}, total = NAN;
-    for (int32_t k = 0; k < man.n_terms; ++k) {
+    for (int32_t k = 0; k < man->n_terms; ++k) {
         int audited = 0;
-        for (int q = 0; q < 4; ++q) if (strcmp(man.names[k], names[q]) == 0) { host[q] = man.values[k]; audited = 1; }
-        if (strcmp(man.names[k], "total") == 0) { total = man.values[k]; audited = 1; }
-        if (!audited && man.values[k] != 0.0) {
-            size_t used = strlen(out->unevaluated);
-            (void)snprintf(out->unevaluated + used, sizeof(out->unevaluated) - used, "%s%s", used ? "," : "",
-                           man.names[k]);
+        for (int q = 0; q < 4; ++q) if (strcmp(man->names[k], names[q]) == 0) { host[q] = man->values[k]; audited = 1; }
+        if (strcmp(man->names[k], "total") == 0) { total = man->values[k]; audited = 1; }
+        if (!audited && man->values[k] != 0.0) {
+            const size_t used = strlen(out->unevaluated), cap = sizeof(out->unevaluated);
+            const size_t need = strlen(man->names[k]) + (used ? 1u : 0u);
+            if (used + need + 4u <= cap) {
+                (void)snprintf(out->unevaluated + used, cap - used, "%s%s", used ? "," : "", man->names[k]);
+            } else if (!strstr(out->unevaluated, "...") && used + 4u <= cap) {
+                /* a list that does not fit says so */
+                (void)snprintf(out->unevaluated + used, cap - used, "%s...", used ? "," : "");
+            }
         }
     }
     out->manifest_total = total;
@@ -413,6 +416,28 @@ int32_t aim_h5_audit_native_terms(
     }
     out->status = failed ? AIM_NATIVE_TERMS_FAILED : (unresolved ? AIM_NATIVE_TERMS_UNRESOLVED : AIM_NATIVE_TERMS_PASSED);
     return AIM_OK;
+}
+
+int32_t aim_h5_audit_native_terms(
+    const char *h5_path, const double aim_terms[4], const char *one_electron_reason, aim_native_terms_audit *out)
+{
+    if (!h5_path || !*h5_path || !aim_terms || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    out->manifest_total = NAN;
+    out->approximation_difference = NAN;
+    for (int q = 0; q < 4; ++q) out->residual[q] = NAN;
+    out->status = AIM_NATIVE_TERMS_UNRESOLVED;
+
+    aim_native_energy_terms man;
+    if (aim_h5_read_native_energy_terms(h5_path, &man) != AIM_OK || man.n_terms <= 0) {
+        /* without a host manifest the native total cannot be localized term by term */
+        aim_native_energy_terms_free(&man);
+        (void)snprintf(out->reason, sizeof(out->reason), "host_energy_manifest_absent");
+        return AIM_OK;
+    }
+    const int32_t rc = aim_h5_audit_manifest(h5_path, aim_terms, one_electron_reason, &man, out);
+    aim_native_energy_terms_free(&man);
+    return rc;
 }
 
 int32_t aim_h5_read_int1e_matrix(

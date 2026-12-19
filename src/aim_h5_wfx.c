@@ -1080,8 +1080,9 @@ static int aim_h5_store_two_electron_approximation(hid_t g_sys, const char *buf,
     return ok;
 }
 
-/* Host description of the native SCF operator and its energy manifest (CONVENTIONS.md 4.4, 4.8).
- * Malformed records are not stored; the consumer then treats the operator as unknown. */
+/* Host description of the native SCF operator and its energy manifest (CONVENTIONS.md 4.4, 4.8). A malformed energy
+ * manifest fails the conversion and aim_last_error_detail names the line; the other malformed operator records are not
+ * stored, and the consumer then treats the operator as unknown. */
 static int aim_h5_store_native_operator(hid_t g_sys, const char *buf, const char *end)
 {
     const char *close = NULL;
@@ -1134,45 +1135,20 @@ static int aim_h5_store_native_operator(hid_t g_sys, const char *buf, const char
     }
     v = aim_h5_find_tag_span(buf, end, "AIM Native Energy Terms", &close);
     if (v) {
-        char state[32] = "", identity[256] = "";
-        char names[AIM_NATIVE_ENERGY_TERMS_MAX * 32];
-        double vals[AIM_NATIVE_ENERGY_TERMS_MAX];
-        size_t n = 0;
-        int ok = 1;
-        memset(names, 0, sizeof(names));
-        const char *p = v;
-        while (p < close && ok) {
-            while (p < close && isspace((unsigned char)*p)) ++p;
-            if (p >= close) break;
-            const char *le = memchr(p, '\n', (size_t)(close - p));
-            if (!le) le = close;
-            const char *k0 = p;
-            while (p < le && !isspace((unsigned char)*p)) ++p;
-            size_t klen = (size_t)(p - k0);
-            while (p < le && isspace((unsigned char)*p)) ++p;
-            size_t vlen = (size_t)(le - p);
-            while (vlen > 0 && isspace((unsigned char)p[vlen - 1])) --vlen;
-            if (klen == 5 && strncmp(k0, "STATE", 5) == 0) {
-                (void)snprintf(state, sizeof(state), "%.*s", (int)(vlen < 31 ? vlen : 31), p);
-            } else if (klen == 8 && strncmp(k0, "IDENTITY", 8) == 0) {
-                (void)snprintf(identity, sizeof(identity), "%.*s", (int)(vlen < 255 ? vlen : 255), p);
-            } else {
-                char *e = NULL;
-                double x = strtod(p, &e);
-                ok = klen > 0 && klen < 32 && n < AIM_NATIVE_ENERGY_TERMS_MAX && e != p && isfinite(x);
-                if (ok) { memcpy(names + n * 32u, k0, klen); vals[n++] = x; }
-            }
-            p = le;
-        }
-        if (ok && n > 0) {
-            hid_t g = aim_h5_h5_ensure_group(g_sys, "native_energy_terms");
-            hsize_t dn[1] = {(hsize_t)n};
-            int w = g >= 0 && aim_h5_h5_put_str_scalar(g, "state", state) &&
-                    aim_h5_h5_put_str_scalar(g, "identity", identity) &&
-                    aim_h5_h5_put_str_arr(g, "names", n, 32u, names) &&
-                    aim_h5_h5_put_f64_arr(g, "values_hartree", 1, dn, vals);
-            if (g >= 0) H5Gclose(g);
-            if (!w) return 0;
+        /* the whole manifest or a refusal naming the line: a part of it, or none, would read as an absent one */
+        aim_native_terms_text t;
+        if (aim_wfx_parse_native_terms(v, close, &t) != AIM_OK) return 0; /* aim_last_error_detail has the line */
+        hid_t g = aim_h5_h5_ensure_group(g_sys, "native_energy_terms");
+        hsize_t dn[1] = {(hsize_t)t.n};
+        int w = g >= 0 && aim_h5_h5_put_str_scalar(g, "state", t.state) &&
+                aim_h5_h5_put_str_scalar(g, "identity", t.identity) &&
+                aim_h5_h5_put_str_arr(g, "names", t.n, t.stride, t.names) &&
+                aim_h5_h5_put_f64_arr(g, "values_hartree", 1, dn, t.values);
+        if (g >= 0) H5Gclose(g);
+        aim_native_terms_text_free(&t);
+        if (!w) {
+            aim_error_detail_set("native energy terms: the manifest could not be written to /system/native_energy_terms");
+            return 0;
         }
     }
     return aim_h5_store_two_electron_approximation(g_sys, buf, end);
@@ -4103,6 +4079,7 @@ int32_t aim_h5_add_wfn_molecule(
 
 int32_t aim_wfx_to_h5(const char *wfx_path, const char *h5_path)
 {
+    aim_error_detail_clear();
     if (!wfx_path || !*wfx_path || !h5_path || !*h5_path) return AIM_ERR_ARG;
     if (aim_h5_file_has_magic(wfx_path)) return AIM_ERR_PARSE;
 

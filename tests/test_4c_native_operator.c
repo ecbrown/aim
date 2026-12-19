@@ -56,11 +56,25 @@ static char *build_wfx(const char *classes, const char *model, int with_charges,
     const char *rel = strstr(src, "<Relativistic 4c and X2C Spinor Blocks>");
     memcpy(out, src, (size_t)(rel - src));
     pos = (size_t)(rel - src);
-    if (with_terms) {
+    if (with_terms == 1) {
         pos += (size_t)snprintf(out + pos, 32768 - pos,
                                 "<AIM Native Energy Terms>\n STATE SCF\n IDENTITY total = test\n"
                                 " total -1.0\n one_electron -2.0\n nuclear_repulsion 0.5\n two_electron 0.5\n"
                                 " exchange_correlation 0.0\n</AIM Native Energy Terms>\n");
+    } else if (with_terms == 2) {
+        /* 40 terms, one of them with a 47-character name and a nonzero value: no cap on either (B20) */
+        pos += (size_t)snprintf(out + pos, 32768 - pos,
+                                "<AIM Native Energy Terms>\n STATE SCF\n IDENTITY total = test\n"
+                                " total -1.0\n one_electron -2.0\n nuclear_repulsion 0.5\n two_electron 0.5\n"
+                                " exchange_correlation 0.0\n");
+        for (int i = 0; i < 34; ++i) pos += (size_t)snprintf(out + pos, 32768 - pos, " zero_term_%02d 0.0\n", i);
+        pos += (size_t)snprintf(out + pos, 32768 - pos, " solvent_cavity_free_energy_with_a_long_name_x 1.25D-03\n"
+                                "</AIM Native Energy Terms>\n");
+    } else if (with_terms == 3) {
+        pos += (size_t)snprintf(out + pos, 32768 - pos,
+                                "<AIM Native Energy Terms>\n STATE SCF\n IDENTITY total = test\n"
+                                " total -1.0\n one_electron -2.0x\n nuclear_repulsion 0.5\n"
+                                "</AIM Native Energy Terms>\n");
     }
     size_t head = (size_t)(ham_end - rel) + strlen("</Relativistic Hamiltonian>\n");
     memcpy(out + pos, rel, head);
@@ -129,10 +143,11 @@ int main(void)
     aim_wfx_4c_density *full = load_variant("full", "1 1 1 0", "NONE", 0, 0);
     aim_wfx_4c_density *ll = load_variant("ll", "1 0 0 0", "NONE", 0, 0);
     aim_wfx_4c_density *lls = load_variant("lls", "1 1 0 0", "LVCORR_TABULATED", 1, 1);
+    aim_wfx_4c_density *big = load_variant("big_manifest", "1 1 0 0", "LVCORR_TABULATED", 1, 2);
     aim_wfx_4c_density *gnt = load_variant("gaunt", "1 1 0 1", "NONE", 0, 0);
     aim_wfx_4c_density *mull = load_variant("mulliken", "1 1 0 0", "LVCORR_MULLIKEN", 0, 0);
     aim_wfx_4c_density *none = load_variant("absent", NULL, NULL, 0, 0);
-    CHECK(full && ll && lls && gnt && mull && none, "variant load");
+    CHECK(full && ll && lls && big && gnt && mull && none, "variant load");
     if (g_fail) return 1;
 
     double tf[4], tl[4], ts[4], tg[4];
@@ -190,11 +205,48 @@ int main(void)
     for (int32_t a = 0; a < 2; ++a) half_sum += atoms[a].V_ss_model_half;
     CHECK(close_rel(half_sum, model, 1e-14), "per-atom model halves %.17g", half_sum);
     CHECK(rep.native_state_matches == 0, "manifest total -1.0 does not describe this state");
+
+    /* A manifest of 40 terms with a 47-character name is kept whole: the long nonzero term is named as one the audit
+     * does not evaluate, where a cap of 32 terms and 31 characters dropped the whole manifest without a word (B20) */
+    aim_4c_bie_report rep_big;
+    memset(&rep_big, 0, sizeof(rep_big));
+    rc = aim_wfx_4c_bie(ctx, big, NULL, 66, atoms, NULL, &rep_big);
+    CHECK(rc == AIM_OK || rc == AIM_ERR_CONVERGE, "regional BIE rc=%d with the 40-term manifest", (int)rc);
+    CHECK(rep_big.native_state_matches == 0 &&
+              strstr(rep_big.native_unevaluated, "solvent_cavity_free_energy_with_a_long_name_x") != NULL,
+          "the 40-term manifest was read (matches %d, unevaluated '%s')", (int)rep_big.native_state_matches,
+          rep_big.native_unevaluated);
+    CHECK(close_rel(rep_big.native_term_host[0], -2.0, 1e-15) && close_rel(rep_big.native_term_host[1], 0.5, 1e-15) &&
+              close_rel(rep_big.native_term_host[2], 0.5, 1e-15), "its audited terms: %.17g %.17g %.17g",
+          rep_big.native_term_host[0], rep_big.native_term_host[1], rep_big.native_term_host[2]);
     aim_ctx_destroy(ctx);
+
+    /* A malformed line is refused with the line named; the old reader dropped the manifest and loaded the state */
+    {
+        char *bad = build_wfx("1 1 0 0", "NONE", 0, 3);
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/test_4c_native_malformed.wfx", AIM_BINARY_DIR);
+        FILE *fp = bad ? fopen(path, "wb") : NULL;
+        CHECK(fp != NULL, "write the malformed manifest variant");
+        if (fp) {
+            fputs(bad, fp);
+            fclose(fp);
+            int32_t st = AIM_OK;
+            aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(path, 1, "CI_UNRELAXED", &st);
+            CHECK(d == NULL && st == AIM_ERR_PARSE, "a malformed manifest is refused (%d)", (int)st);
+            const char *detail = aim_last_error_detail();
+            CHECK(strstr(detail, "native energy terms") != NULL && strstr(detail, "one_electron") != NULL &&
+                      strstr(detail, "-2.0x") != NULL && strstr(detail, "line 4") != NULL,
+                  "the detail names the line: '%s'", detail);
+            aim_wfx_4c_density_destroy(d);
+        }
+        free(bad);
+    }
 
     aim_wfx_4c_density_destroy(full);
     aim_wfx_4c_density_destroy(ll);
     aim_wfx_4c_density_destroy(lls);
+    aim_wfx_4c_density_destroy(big);
     aim_wfx_4c_density_destroy(gnt);
     aim_wfx_4c_density_destroy(mull);
     aim_wfx_4c_density_destroy(none);

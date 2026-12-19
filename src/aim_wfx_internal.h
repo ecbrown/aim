@@ -44,6 +44,22 @@ typedef struct aim_wfx_4c_prim_sort {
 AIM_INTERNAL double aim_strtod_fortran(const char *s, char **endptr);
 AIM_INTERNAL const char *aim_find_xml_tag(const char *buf, const char *tag);
 AIM_INTERNAL int aim_read_reals(const char **pp, size_t n, double *out);
+
+/* <AIM Native Energy Terms> of a file: STATE, IDENTITY and the terms, with no cap on their number or on the length
+ * of a name (CONVENTIONS 4.4 item 5). aim_wfx_parse_native_terms reads the text between the tags and refuses a block
+ * with any malformed line (a term without a value, a value that is not a finite number, text after the value, a name
+ * listed twice, no term at all) with AIM_ERR_PARSE and aim_last_error_detail naming the line; it never keeps part of
+ * a manifest. */
+typedef struct aim_native_terms_text {
+    char   *state;     /* "" when absent */
+    char   *identity;  /* "" when absent */
+    size_t  n;         /* terms */
+    size_t  stride;    /* bytes of a name row, the NUL included */
+    char   *names;     /* n rows of stride bytes */
+    double *values;    /* n values, hartree */
+} aim_native_terms_text;
+AIM_INTERNAL int32_t aim_wfx_parse_native_terms(const char *begin, const char *end, aim_native_terms_text *out);
+AIM_INTERNAL void aim_native_terms_text_free(aim_native_terms_text *t);
 AIM_INTERNAL int aim_read_ints(const char **pp, size_t n, int32_t *out);
 AIM_INTERNAL int aim_expect(const char **pp, const char *text);
 AIM_INTERNAL int aim_block_reals(const char *buf, const char *open, const char *close, size_t n, double *out);

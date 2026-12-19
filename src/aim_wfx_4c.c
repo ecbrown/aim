@@ -53,6 +53,8 @@ static void aim_wfx_4c_destroy_members(aim_wfx_4c_density *density)
     free(density->nuclear_zeta);
     free(density->center_role);
     free(density->native_sc_charges);
+    free(density->native_term_names);
+    free(density->native_term_values);
     free(density->real_atomic_Z);
     free(density->atom_xyz);
     free(density->real_atom_xyz);
@@ -546,37 +548,32 @@ static int32_t aim_wfx_4c_parse_native_operator(const char *buf, aim_wfx_4c_dens
         }
         free(q_sc);
     }
+    free(density->native_term_names);
+    free(density->native_term_values);
+    density->native_term_names = NULL;
+    density->native_term_values = NULL;
+    density->native_term_stride = 0;
     density->n_native_terms = 0;
     density->native_terms_state[0] = '\0';
     p = aim_wfx_4c_tag_span(buf, "AIM Native Energy Terms", &e);
     if (p) {
-        int ok = 1;
-        while (p < e && ok) {
-            while (p < e && isspace((unsigned char)*p)) ++p;
-            if (p >= e) break;
-            const char *line_end = (const char *)memchr(p, '\n', (size_t)(e - p));
-            if (!line_end) line_end = e;
-            char key[40];
-            const char *c = p;
-            if (!aim_wfx_4c_read_token(&c, line_end, key, sizeof(key))) { ok = 0; break; }
-            if (strcmp(key, "STATE") == 0) {
-                char st[32];
-                if (!aim_wfx_4c_read_token(&c, line_end, st, sizeof(st))) ok = 0;
-                else (void)snprintf(density->native_terms_state, sizeof(density->native_terms_state), "%s", st);
-            } else if (strcmp(key, "IDENTITY") != 0) {
-                double v = NAN;
-                if (density->n_native_terms >= AIM_NATIVE_TERMS_MAX || strlen(key) >= 32 ||
-                    !aim_read_reals(&c, 1u, &v) || !isfinite(v)) {
-                    ok = 0;
-                } else {
-                    int32_t k = density->n_native_terms++;
-                    (void)snprintf(density->native_term_names[k], sizeof(density->native_term_names[k]), "%s", key);
-                    density->native_term_values[k] = v;
-                }
-            }
-            p = line_end;
+        /* the whole manifest, whatever its size, or a refusal that names the line */
+        aim_native_terms_text t;
+        const int32_t trc = aim_wfx_parse_native_terms(p, e, &t);
+        if (trc != AIM_OK) return trc;
+        if (t.n > (size_t)INT32_MAX) {
+            aim_native_terms_text_free(&t);
+            aim_error_detail_set("native energy terms: more terms than a manifest can hold");
+            return AIM_ERR_RANGE;
         }
-        if (!ok) { density->n_native_terms = 0; density->native_terms_state[0] = '\0'; }
+        density->n_native_terms = (int32_t)t.n;
+        (void)snprintf(density->native_terms_state, sizeof(density->native_terms_state), "%s", t.state);
+        density->native_term_names = t.names;
+        density->native_term_stride = t.stride;
+        density->native_term_values = t.values;
+        t.names = NULL;
+        t.values = NULL;
+        aim_native_terms_text_free(&t);
     }
     return AIM_OK;
 }
@@ -1911,6 +1908,7 @@ static aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame_pair(
     const aim_wfx_state_selector *selector, aim_wfx_state_identity *identity_out,
     aim_wfx_frame_meta *meta_out, int32_t *status_out)
 {
+    aim_error_detail_clear();
     if (status_out) *status_out = AIM_OK;
     if (!aim_wfx_is_four_component(raw_buf) &&
         !(strstr(raw_buf, "<Quaternion Kramers Spinor Basis>") != NULL &&

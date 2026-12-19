@@ -810,6 +810,95 @@ static void test_ks_verdicts(void)
           "an X2C Kohn-Sham state: one-electron not evaluated (status %d, '%s')", (int)a.status, a.one_electron_reason);
 }
 
+/* The host's manifest has no cap on the number of terms or on the length of a name, and a malformed line is refused with
+ * its line named: it used to be dropped whole and silently, which every later audit read as an absent manifest (B20) */
+static char *with_manifest(const host_terms *h, const char *block)
+{
+    char *t = fixture(h, NULL, 0, NULL, NULL, 0);
+    return replace_block(t, "<AIM Native Energy Terms>", "</AIM Native Energy Terms>", block);
+}
+
+static void test_manifest_size_and_errors(void)
+{
+    static const char long_name[] = "solvent_cavity_free_energy_with_a_long_name_x"; /* 46 characters */
+    char path[1024], h5[1024];
+    snprintf(path, sizeof(path), "%s/test_native_terms_wide.wfx", AIM_BINARY_DIR);
+    snprintf(h5, sizeof(h5), "%s/test_native_terms_wide.aimh5", AIM_BINARY_DIR);
+
+    /* 40 terms, the last with a 46-character name: kept whole, read back whole, and audited */
+    for (int nonzero = 0; nonzero < 2; ++nonzero) {
+        const double v_long = nonzero ? -1.0e-3 : 0.0;
+        host_terms wide = k_real_host;
+        wide.total += v_long;
+        char block[8192];
+        int used = snprintf(block, sizeof(block),
+                            "\n STATE SCF\n IDENTITY total = the sum of the terms below\n total %.17g\n"
+                            " nuclear_repulsion %.17g\n one_electron %.17g\n two_electron %.17g\n exchange_correlation 0\n",
+                            wide.total, wide.nuclear_repulsion, wide.one_electron, wide.two_electron);
+        for (int i = 0; i < 34; ++i) used += snprintf(block + used, sizeof(block) - (size_t)used, " zero_term_%02d 0\n", i);
+        snprintf(block + used, sizeof(block) - (size_t)used, " %s %.17g\n", long_name, v_long);
+        char *text = with_manifest(&wide, block);
+        CHECK(text && write_text(path, text), "write the 40-term manifest");
+        free(text);
+        remove(h5);
+        const int32_t rc = aim_convert_container(path, h5);
+        if (rc == AIM_ERR_UNSUPPORTED) { remove(path); return; } /* no HDF5 */
+        CHECK(rc == AIM_OK, "convert the 40-term manifest (%d): %s", (int)rc, aim_last_error_detail());
+        aim_native_energy_terms man;
+        CHECK(aim_h5_read_native_energy_terms(h5, &man) == AIM_OK && man.n_terms == 40 &&
+                  strcmp(man.names[0], "total") == 0 && strcmp(man.names[39], long_name) == 0 &&
+                  man.values[39] == v_long && strcmp(man.state, "SCF") == 0,
+              "all 40 terms are stored and read back (%d terms, last '%s')", (int)man.n_terms,
+              man.n_terms > 0 ? man.names[man.n_terms - 1] : "");
+        aim_native_energy_terms_free(&man);
+        aim_view v = terms_of(h5);
+        aim_native_terms_audit a;
+        CHECK(v.ok && aim_h5_audit_native_terms(h5, v.terms, NULL, &a) == AIM_OK, "audit the 40-term manifest");
+        if (nonzero) {
+            CHECK(a.status == AIM_NATIVE_TERMS_UNRESOLVED && strcmp(a.unevaluated, long_name) == 0,
+                  "the nonzero term with the long name is named unevaluated (status %d, '%s')", (int)a.status, a.unevaluated);
+        } else {
+            CHECK(a.status == AIM_NATIVE_TERMS_PASSED && a.unevaluated[0] == '\0',
+                  "the manifest of 40 terms with zero extras passes (status %d, '%s')", (int)a.status, a.unevaluated);
+        }
+    }
+
+    /* a malformed line fails the conversion, naming the line, the term and the reason */
+    static const struct { const char *body; const char *line; const char *reason; } bad[] = {
+        {" one_electron abc\n", "line 4", "is not a finite number"},
+        {" one_electron\n", "line 4", "has no value"},
+        {" one_electron -5.6 extra\n", "line 4", "text after the value"},
+        {" one_electron nan\n", "line 4", "is not a finite number"},
+        {" one_electron -5.6\n one_electron -5.7\n", "line 5", "is listed twice"},
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        char block[1024];
+        snprintf(block, sizeof(block), "\n STATE SCF\n IDENTITY total = test\n total %.17g\n%s nuclear_repulsion 2.0\n",
+                 k_real_host.total, bad[i].body);
+        char *text = with_manifest(&k_real_host, block);
+        CHECK(text && write_text(path, text), "write the malformed manifest %zu", i);
+        free(text);
+        remove(h5);
+        const int32_t rc = aim_convert_container(path, h5);
+        const char *detail = aim_last_error_detail();
+        CHECK(rc == AIM_ERR_PARSE && strstr(detail, "native energy terms") != NULL && strstr(detail, bad[i].line) != NULL &&
+                  strstr(detail, "one_electron") != NULL && strstr(detail, bad[i].reason) != NULL,
+              "malformed manifest %zu: rc %d, detail '%s' (expected %s, %s)", i, (int)rc, detail, bad[i].line, bad[i].reason);
+        remove(h5);
+    }
+    {
+        char *text = with_manifest(&k_real_host, "\n STATE SCF\n IDENTITY total = test\n");
+        CHECK(text && write_text(path, text), "write the empty manifest");
+        free(text);
+        remove(h5);
+        const int32_t rc = aim_convert_container(path, h5);
+        CHECK(rc == AIM_ERR_PARSE && strstr(aim_last_error_detail(), "lists no term") != NULL,
+              "an empty manifest is refused (%d, '%s')", (int)rc, aim_last_error_detail());
+        remove(h5);
+    }
+    remove(path);
+}
+
 #ifdef AIM_CLI_BIN_PATH
 /* The CLI prints the verdicts and the overall status: passed, partial (exit 0, the unresolved items named) or failed
  * (non-zero exit). Each case is one aim run of a variant of the fixture and one aim verify --audit. */
@@ -1042,6 +1131,25 @@ static void test_cli_statuses(void)
     CHECK(line && rc != 0 && rc != -1 && strstr(line, "native_terms=failed") && strstr(line, "status=failed"),
           "an exact export with the same difference fails: exit %d: %s", rc, out);
 
+    /* a malformed manifest is refused by aim convert with the line named, not dropped */
+    {
+        char bad_wfx[1024], bad_h5[1024], cmd2[4096];
+        snprintf(bad_wfx, sizeof(bad_wfx), "%s/test_native_terms_cli_bad.wfx", AIM_BINARY_DIR);
+        snprintf(bad_h5, sizeof(bad_h5), "%s/test_native_terms_cli_bad.aimh5", AIM_BINARY_DIR);
+        char *t = with_manifest(&k_real_host,
+                                "\n STATE SCF\n IDENTITY total = test\n total -2.6\n one_electron -5.6x\n nuclear_repulsion 2.0\n");
+        CHECK(t && write_text(bad_wfx, t), "write the malformed manifest for the CLI");
+        free(t);
+        remove(bad_h5);
+        snprintf(cmd2, sizeof(cmd2), "\"%s\" convert \"%s\" \"%s\" 2>&1", AIM_CLI_BIN_PATH, bad_wfx, bad_h5);
+        rc = run_capture(cmd2, out, sizeof(out));
+        CHECK(rc != 0 && rc != -1 && strstr(out, "native energy terms: line 4") != NULL && strstr(out, "one_electron") != NULL &&
+                  strstr(out, "is not a finite number") != NULL,
+              "aim convert names the malformed line: exit %d: %s", rc, out);
+        remove(bad_wfx);
+        remove(bad_h5);
+    }
+
     /* --qc-energy against a native energy of an approximated operator names the approximation */
     df.approx = k_approx_bagel;
     text = fixture(&df, NULL, 0, NULL, NULL, 0);
@@ -1063,6 +1171,7 @@ int main(void)
     test_approximation_verdicts();
     test_approximation_records();
     test_ks_verdicts();
+    test_manifest_size_and_errors();
 #ifdef AIM_CLI_BIN_PATH
     test_cli_statuses();
 #endif

@@ -980,6 +980,7 @@ int32_t aim_json_import_to_h5(const char *src, const char *dst)
 
 int32_t aim_convert_container(const char *src, const char *dst)
 {
+    aim_error_detail_clear();
     const char *const extensions[] = {".wfn", ".wfx", ".json", ".aimh5", ".h5"};
     for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i) {
         if (aim_json_ends_ci(dst, extensions[i]))

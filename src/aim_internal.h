@@ -548,6 +548,9 @@ AIM_INTERNAL int32_t aim_center_repulsion(
 
 /* Cross-module internal functions */
 AIM_INTERNAL void    aim_wfn_mark_pair_unavailable(aim_wfn *wfn);
+/* aim_last_error_detail: set (printf form) by the parser that refuses an input, cleared by the entries that load or convert */
+AIM_INTERNAL void    aim_error_detail_set(const char *fmt, ...);
+AIM_INTERNAL void    aim_error_detail_clear(void);
 AIM_INTERNAL void    aim_parallel_for(const aim_ctx *ctx, aim_int n_items, aim_range_fn fn, void *arg);
 
 /* (3,-3) attractors near the nuclei and their capture radii: att_xyz[3 nat], att_cap[nat]; symmetrised only over the
@@ -1124,7 +1127,6 @@ AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_scaled(
     double becke_scale_factor);
 #endif
 
-#define AIM_NATIVE_TERMS_MAX 32
 
 struct aim_wfx_4c_density {
     int32_t n_atoms;
@@ -1219,8 +1221,9 @@ struct aim_wfx_4c_density {
     double *native_sc_charges;          /* [n_atoms] small-component atomic charges, or NULL */
     int32_t n_native_terms;
     char    native_terms_state[32];
-    char    native_term_names[AIM_NATIVE_TERMS_MAX][32];
-    double  native_term_values[AIM_NATIVE_TERMS_MAX];
+    char   *native_term_names;          /* n_native_terms rows of native_term_stride bytes, any length of name */
+    size_t  native_term_stride;
+    double *native_term_values;         /* [n_native_terms] */
 };
 
 typedef struct aim_freq_rdm_block {

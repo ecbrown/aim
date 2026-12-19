@@ -91,6 +91,13 @@ static int32_t aim_cli_reserve_sibling(const char *dst, const char *suffix, char
     return AIM_ERR_IO;
 }
 
+/* What the last parser or converter refused, for the line after the ERROR that names the file (aim_last_error_detail) */
+static void cli_print_error_detail(void)
+{
+    const char *detail = aim_last_error_detail();
+    if (detail && *detail) fprintf(stderr, "       %s\n", detail);
+}
+
 static int32_t aim_cli_replace_file(const char *stage, const char *dst)
 {
 #if defined(_WIN32)
@@ -2370,6 +2377,7 @@ static int cmd_bundle(int argc, char **argv)
         cli_progress_finish(&prog);
         if (rrc != AIM_OK && rrc != AIM_ERR_CONVERGE) {
             fprintf(stderr, "ERROR: aim_h5_run_project(%s) rc=%d\n", spec, (int)rrc);
+            cli_print_error_detail();
             exit_rc = 1;
             break;
         }
@@ -2420,6 +2428,7 @@ static int cmd_convert(int argc, char **argv)
         (void)remove(tmp_wfx);
         if (rc != AIM_OK) {
             fprintf(stderr, "ERROR: aim_convert_container(%s -> %s) rc=%d\n", src, dst, (int)rc);
+            cli_print_error_detail();
             return 1;
         }
         printf("CONVERTED %s -> %s\n", src, dst);
@@ -2429,6 +2438,7 @@ static int cmd_convert(int argc, char **argv)
     int32_t rc = aim_convert_container(src, dst);
     if (rc != AIM_OK) {
         fprintf(stderr, "ERROR: aim_convert_container(%s -> %s) rc=%d\n", src, dst, (int)rc);
+        cli_print_error_detail();
         return 1;
     }
     printf("CONVERTED %s -> %s\n", src, dst);
@@ -2653,7 +2663,9 @@ static int cli_native_term_audit(const char *spec, const double aim_terms[4], co
 static int cli_host_manifest_present(const char *spec)
 {
     aim_native_energy_terms man;
-    return aim_h5_read_native_energy_terms(spec, &man) == AIM_OK && man.n_terms > 0;
+    const int present = aim_h5_read_native_energy_terms(spec, &man) == AIM_OK && man.n_terms > 0;
+    aim_native_energy_terms_free(&man);
+    return present;
 }
 
 /* Whether the file declares a two-electron approximation (density fitting, ADMM, ...) that AIM does not evaluate */
@@ -3099,6 +3111,10 @@ static int cmd_verify(int argc, char **argv)
             return 1;
         }
         int32_t rc = json ? aim_json_import_to_h5(target, tmp_h5) : aim_wfx_to_h5(target, tmp_h5);
+        if (rc != AIM_OK) {
+            fprintf(stderr, "ERROR: cannot import %s (rc=%d)\n", target, (int)rc);
+            cli_print_error_detail();
+        }
         int failed = rc != AIM_OK || cli_verify_container(vctx, tmp_h5, target, audit, NULL);
         aim_cli_scratch_remove(scratch, tmp_h5);
         aim_ctx_destroy(vctx);
@@ -3335,6 +3351,7 @@ static int cmd_energy(int argc, char **argv)
         if (wfn) aim_wfn_destroy(wfn);
         if (ctx) aim_ctx_destroy(ctx);
         fprintf(stderr, "ERROR: failed to load wavefunction from %s\n", argv[2]);
+        cli_print_error_detail();
         return 1;
     }
     aim_energy_breakdown eb;
@@ -3578,6 +3595,7 @@ static int cmd_gasscf(int argc, char **argv)
             if (!seed) {
                 aim_ctx_destroy(ctx);
                 fprintf(stderr, "ERROR: failed to load %s\n", argv[2]);
+                cli_print_error_detail();
                 return 1;
             }
             gw = aim_wfn_run_gasscf(ctx, seed, &spec, &rep);
@@ -3609,6 +3627,7 @@ static int cmd_gasscf(int argc, char **argv)
         free(sel);
         aim_ctx_destroy(ctx);
         fprintf(stderr, "ERROR: failed to load %s\n", argv[2]);
+        cli_print_error_detail();
         return 1;
     }
     aim_gasscf_plan plan;
@@ -3859,6 +3878,7 @@ static int cmd_nmr_j(int argc, char **argv)
     if (!w) {
         free(masses); free(sel_atoms); free(host_sigma); free(host_j); aim_ctx_destroy(ctx);
         fprintf(stderr, "ERROR: failed to load %s\n", path);
+        cli_print_error_detail();
         return 1;
     }
     int32_t nat = aim_wfn_natoms(w);
@@ -4124,6 +4144,7 @@ static int cmd_inspect(int argc, char **argv)
     aim_wfn *w = cli_load_any_wfn(NULL, path);
     if (!w) {
         fprintf(stderr, "ERROR: failed to load %s\n", path);
+        cli_print_error_detail();
         return 1;
     }
     printf("INSPECT %s (atoms=%d, nao=%d, nelec=%.4f)\n",

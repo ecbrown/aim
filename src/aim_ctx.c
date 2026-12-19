@@ -7,6 +7,8 @@
 
 #include "aim_internal.h"
 
+#include <stdarg.h>
+
 #if defined(AIM_HAVE_GCD)
 #  include <dispatch/dispatch.h>
 #endif
@@ -14,6 +16,26 @@
 /* -------------------------------------------------------------------------
  * 1. Version, Conventions Metadata, & Reentrant Parallel Executor Pool
  * ------------------------------------------------------------------------- */
+
+/* The detail of the last failure on this thread (aim_last_error_detail) */
+#if defined(_MSC_VER)
+#  define AIM_THREAD_LOCAL __declspec(thread)
+#else
+#  define AIM_THREAD_LOCAL _Thread_local
+#endif
+static AIM_THREAD_LOCAL char g_aim_error_detail[512];
+
+void aim_error_detail_set(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    (void)vsnprintf(g_aim_error_detail, sizeof(g_aim_error_detail), fmt, ap);
+    va_end(ap);
+}
+
+void aim_error_detail_clear(void) { g_aim_error_detail[0] = '\0'; }
+
+const char *aim_last_error_detail(void) { return g_aim_error_detail; }
 
 int32_t aim_version_major(void) { return AIM_VERSION_MAJOR; }
 int32_t aim_version_minor(void) { return AIM_VERSION_MINOR; }

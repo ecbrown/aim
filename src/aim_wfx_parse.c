@@ -736,6 +736,165 @@ AIM_INTERNAL void aim_wfx_hamiltonian(const char *buf, char *word, size_t cap)
     word[k] = '\0';
 }
 
+/* One finite real from a token (a Fortran exponent letter D is read as E); false for anything else, NaN and Inf included */
+static int aim_wfx_real_token(const char *s, size_t n, double *out)
+{
+    char tmp[64];
+    if (n == 0 || n >= sizeof(tmp)) return 0;
+    for (size_t i = 0; i < n; ++i) tmp[i] = (s[i] == 'D' || s[i] == 'd') ? 'E' : s[i];
+    tmp[n] = '\0';
+    char *e = NULL;
+    const double v = strtod(tmp, &e);
+    if (e == tmp || *e != '\0' || !isfinite(v)) return 0;
+    *out = v;
+    return 1;
+}
+
+AIM_INTERNAL void aim_native_terms_text_free(aim_native_terms_text *t)
+{
+    if (!t) return;
+    free(t->state);
+    free(t->identity);
+    free(t->names);
+    free(t->values);
+    memset(t, 0, sizeof(*t));
+}
+
+/* The text of a line for a message: trimmed, at most 80 characters */
+static void aim_wfx_line_excerpt(const char *a, const char *b, char *out, size_t cap)
+{
+    while (a < b && isspace((unsigned char)*a)) ++a;
+    while (b > a && isspace((unsigned char)b[-1])) --b;
+    size_t n = (size_t)(b - a);
+    if (n > 80u) n = 80u;
+    if (n >= cap) n = cap - 1u;
+    memcpy(out, a, n);
+    out[n] = '\0';
+}
+
+AIM_INTERNAL int32_t aim_wfx_parse_native_terms(const char *begin, const char *end, aim_native_terms_text *out)
+{
+    if (!out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    aim_error_detail_clear();
+    if (!begin || !end || end < begin) return AIM_ERR_ARG;
+    char **nm = NULL;
+    double *val = NULL;
+    size_t n = 0, cap = 0, max_name = 0, line_no = 0;
+    int32_t rc = AIM_OK;
+    out->state = (char *)calloc(1u, 1u);
+    out->identity = (char *)calloc(1u, 1u);
+    if (!out->state || !out->identity) rc = AIM_ERR_NOMEM;
+    int have_state = 0, have_identity = 0;
+    const char *p = begin;
+    while (rc == AIM_OK && p < end) {
+        const char *le = (const char *)memchr(p, '\n', (size_t)(end - p));
+        const char *next = le ? le + 1 : end;
+        if (!le) le = end;
+        const char *line = p;
+        p = next;
+        const size_t this_line = line_no++; /* line 0 is the rest of the tag's own line, line 1 the first one after it */
+        const char *k0 = line;
+        while (k0 < le && isspace((unsigned char)*k0)) ++k0;
+        if (k0 >= le) continue;
+        const char *k1 = k0;
+        while (k1 < le && !isspace((unsigned char)*k1)) ++k1;
+        const char *v0 = k1;
+        while (v0 < le && isspace((unsigned char)*v0)) ++v0;
+        const char *v1 = le;
+        while (v1 > v0 && isspace((unsigned char)v1[-1])) --v1;
+        const size_t klen = (size_t)(k1 - k0), vlen = (size_t)(v1 - v0);
+        char excerpt[96];
+        aim_wfx_line_excerpt(k0, le, excerpt, sizeof(excerpt));
+        if ((klen == 5 && memcmp(k0, "STATE", 5) == 0) || (klen == 8 && memcmp(k0, "IDENTITY", 8) == 0)) {
+            const int is_state = klen == 5;
+            if (is_state ? have_state++ : have_identity++) {
+                aim_error_detail_set("native energy terms: line %zu \"%s\": %s is given twice", this_line, excerpt,
+                                     is_state ? "STATE" : "IDENTITY");
+                rc = AIM_ERR_PARSE;
+                break;
+            }
+            char *copy = (char *)malloc(vlen + 1u);
+            if (!copy) { rc = AIM_ERR_NOMEM; break; }
+            memcpy(copy, v0, vlen);
+            copy[vlen] = '\0';
+            if (is_state) { free(out->state); out->state = copy; }
+            else { free(out->identity); out->identity = copy; }
+            continue;
+        }
+        double x = 0.0;
+        if (vlen == 0) {
+            aim_error_detail_set("native energy terms: line %zu \"%s\": the term \"%.*s\" has no value", this_line,
+                                 excerpt, (int)(klen < 60u ? klen : 60u), k0);
+            rc = AIM_ERR_PARSE;
+            break;
+        }
+        const char *t1 = v0;
+        while (t1 < v1 && !isspace((unsigned char)*t1)) ++t1;
+        if (!aim_wfx_real_token(v0, (size_t)(t1 - v0), &x)) {
+            aim_error_detail_set("native energy terms: line %zu \"%s\": the value of \"%.*s\" is not a finite number",
+                                 this_line, excerpt, (int)(klen < 60u ? klen : 60u), k0);
+            rc = AIM_ERR_PARSE;
+            break;
+        }
+        if (t1 < v1) {
+            aim_error_detail_set("native energy terms: line %zu \"%s\": text after the value of \"%.*s\"", this_line,
+                                 excerpt, (int)(klen < 60u ? klen : 60u), k0);
+            rc = AIM_ERR_PARSE;
+            break;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            if (strlen(nm[i]) == klen && memcmp(nm[i], k0, klen) == 0) {
+                aim_error_detail_set("native energy terms: line %zu \"%s\": the term \"%.*s\" is listed twice", this_line,
+                                     excerpt, (int)(klen < 60u ? klen : 60u), k0);
+                rc = AIM_ERR_PARSE;
+                break;
+            }
+        }
+        if (rc != AIM_OK) break;
+        if (n == cap) {
+            const size_t ncap = cap ? 2u * cap : 64u;
+            char **nn = (char **)realloc(nm, ncap * sizeof(char *));
+            if (!nn) { rc = AIM_ERR_NOMEM; break; }
+            nm = nn;
+            double *nv = (double *)realloc(val, ncap * sizeof(double));
+            if (!nv) { rc = AIM_ERR_NOMEM; break; }
+            val = nv;
+            cap = ncap;
+        }
+        nm[n] = (char *)malloc(klen + 1u);
+        if (!nm[n]) { rc = AIM_ERR_NOMEM; break; }
+        memcpy(nm[n], k0, klen);
+        nm[n][klen] = '\0';
+        val[n] = x;
+        if (klen > max_name) max_name = klen;
+        ++n;
+    }
+    if (rc == AIM_OK && n == 0) {
+        aim_error_detail_set("native energy terms: the block lists no term");
+        rc = AIM_ERR_PARSE;
+    }
+    if (rc == AIM_OK) {
+        out->stride = max_name + 1u > 32u ? max_name + 1u : 32u;
+        out->names = (char *)calloc(n, out->stride);
+        if (!out->names) rc = AIM_ERR_NOMEM;
+        else {
+            for (size_t i = 0; i < n; ++i) memcpy(out->names + i * out->stride, nm[i], strlen(nm[i]));
+            out->values = val;
+            val = NULL;
+            out->n = n;
+        }
+    }
+    for (size_t i = 0; i < n; ++i) free(nm[i]);
+    free(nm);
+    free(val);
+    if (rc != AIM_OK) {
+        if (rc == AIM_ERR_NOMEM) aim_error_detail_set("native energy terms: out of memory");
+        aim_native_terms_text_free(out);
+    }
+    return rc;
+}
+
 /* Text of a tag, trimmed (the model name, the title); empty without the tag */
 static void aim_wfx_tag_text(const char *buf, const char *open_tag, char *out, size_t cap)
 {

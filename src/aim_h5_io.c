@@ -209,6 +209,14 @@ AIM_INTERNAL int aim_h5_file_has_magic(const char *path)
     return matched;
 }
 
+void aim_native_energy_terms_free(aim_native_energy_terms *terms)
+{
+    if (!terms) return;
+    free(terms->names);
+    free(terms->values);
+    memset(terms, 0, sizeof(*terms));
+}
+
 int32_t aim_has_hdf5(void)
 {
 #ifdef AIM_HAVE_HDF5
