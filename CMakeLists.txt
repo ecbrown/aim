@@ -1751,7 +1751,7 @@ aim_add_c_test_pair(c_fci_dirac_shielding fci_dirac_shielding)
 aim_add_c_test_pair(c_ion_precision ion_precision)
 # The table of physical constants (CODATA 2022), its copy in CONVENTIONS.md, the scan for second copies, and the speed of
 # light that a state declares
-aim_add_c_test_pair(c_constants constants)
+aim_add_c_test_pair(c_constants constants LOCK constants_scratch)
 # the modular twin also runs the command-line notice for a relativistic file without a declared speed of light
 target_compile_definitions(test_constants_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
 add_dependencies(test_constants_c aim_cli)
