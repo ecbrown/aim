@@ -4,7 +4,8 @@
  * Sole definition of embedded Gauss-Kronrod G7K15 / G15K31 1D/2D adaptive
  * integrators, monotonic left-to-right stack Kronrod integration for coupled
  * forward-state ODE integrands, adaptive probe-driven composite node/weight
- * builders on finite and semi-infinite domains, adaptive positive-weight
+ * builders on finite domains (a semi-infinite one is cut where its integrand is
+ * negligible: the map of a half line truncates the polynomial tails), adaptive positive-weight
  * Lebedev spherical ladders honoring point-group site symmetry, and adaptive
  * atom-centered radial shell cubatures.
  *
@@ -697,31 +698,10 @@ static int aim_quad_panel_lo_cmp(const void *a, const void *b)
     return 0;
 }
 
-typedef struct aim_quad_default_probe_ctx {
-    double a;
-    double alpha;
-    int    is_inf;
-} aim_quad_default_probe_ctx;
-
 static int32_t aim_quad_default_probe_1d(double x, double *f_out, void *user)
 {
     (void)user;
     f_out[0] = 1.0 + x * x;
-    return AIM_OK;
-}
-
-static int32_t aim_quad_default_probe_inf(double t, double *f_out, void *user)
-{
-    const aim_quad_default_probe_ctx *pc = (const aim_quad_default_probe_ctx *)user;
-    if (t >= 1.0 - 1e-14) {
-        f_out[0] = 0.0;
-        f_out[1] = 0.0;
-        return AIM_OK;
-    }
-    double r = -log(1.0 - t) / pc->alpha;
-    double jac = 1.0 / (pc->alpha * (1.0 - t));
-    f_out[0] = exp(-pc->alpha * r) * jac;
-    f_out[1] = (1.0 + r * r) * exp(-2.0 * pc->alpha * r) * jac;
     return AIM_OK;
 }
 
@@ -929,94 +909,6 @@ int32_t aim_quad_build_rule_1d(
     *x_out = xs;
     *wk_out = wks;
     if (wg_opt_out) *wg_opt_out = wgs;
-    return AIM_OK;
-}
-
-typedef struct aim_quad_inf_wrap {
-    double        a;
-    double        alpha;
-    int32_t       n_probe;
-    aim_quad_fn1d fn;
-    void         *user;
-} aim_quad_inf_wrap;
-
-static int32_t aim_quad_inf_probe_eval(double t, double *f_out, void *user)
-{
-    const aim_quad_inf_wrap *iw = (const aim_quad_inf_wrap *)user;
-    if (t >= 1.0 - 1e-15) {
-        memset(f_out, 0, (size_t)iw->n_probe * sizeof(double));
-        return AIM_OK;
-    }
-    double one_m = 1.0 - t;
-    double x = iw->a - log(one_m) / iw->alpha;
-    double jac = 1.0 / (iw->alpha * one_m);
-    int32_t rc = iw->fn(x, f_out, iw->user);
-    if (rc != AIM_OK) return rc;
-    for (int32_t c = 0; c < iw->n_probe; ++c) f_out[c] *= jac;
-    return AIM_OK;
-}
-
-int32_t aim_quad_build_rule_inf(
-    const aim_ctx *ctx,
-    double a,
-    double alpha_scale,
-    int32_t n_probe,
-    aim_quad_fn1d probe_fn,
-    void *probe_user,
-    const aim_quad_1d_opts *opts_opt,
-    int32_t *n_pts_out,
-    double **x_out,
-    double **wk_out,
-    double **wg_opt_out)
-{
-    if (!n_pts_out || !x_out || !wk_out || !isfinite(a) || !(alpha_scale > 0.0)) {
-        return AIM_ERR_ARG;
-    }
-    double *t_splits = NULL;
-    aim_quad_1d_opts local_opts;
-    if (opts_opt) local_opts = *opts_opt;
-    else memset(&local_opts, 0, sizeof(local_opts));
-
-    if (local_opts.n_splits > 0 && local_opts.splits) {
-        t_splits = (double *)malloc((size_t)local_opts.n_splits * sizeof(double));
-        if (!t_splits) return AIM_ERR_NOMEM;
-        int32_t nt = 0;
-        for (int32_t i = 0; i < local_opts.n_splits; ++i) {
-            if (local_opts.splits[i] > a) {
-                double tv = 1.0 - exp(-alpha_scale * (local_opts.splits[i] - a));
-                if (tv > 0.0 && tv < 1.0 - 1e-12) t_splits[nt++] = tv;
-            }
-        }
-        local_opts.n_splits = nt;
-        local_opts.splits = t_splits;
-    }
-
-    int32_t n_pts = 0;
-    double *ts = NULL, *wtk = NULL, *wtg = NULL;
-    int32_t rc;
-    if (probe_fn && n_probe > 0) {
-        aim_quad_inf_wrap iw = {a, alpha_scale, n_probe, probe_fn, probe_user};
-        rc = aim_quad_build_rule_1d(ctx, 0.0, 1.0 - 1e-12, n_probe, aim_quad_inf_probe_eval, &iw,
-                                    &local_opts, &n_pts, &ts, &wtk, wg_opt_out ? &wtg : NULL);
-    } else {
-        aim_quad_default_probe_ctx dc = {a, alpha_scale, 1};
-        rc = aim_quad_build_rule_1d(ctx, 0.0, 1.0 - 1e-12, 2, aim_quad_default_probe_inf, &dc,
-                                    &local_opts, &n_pts, &ts, &wtk, wg_opt_out ? &wtg : NULL);
-    }
-    free(t_splits);
-    if (rc != AIM_OK) return rc;
-
-    for (int32_t i = 0; i < n_pts; ++i) {
-        double one_m = fmax(1.0 - ts[i], 1e-14);
-        double jac = 1.0 / (alpha_scale * one_m);
-        ts[i] = a - log(one_m) / alpha_scale;
-        wtk[i] *= jac;
-        if (wtg) wtg[i] *= jac;
-    }
-    *n_pts_out = n_pts;
-    *x_out = ts;
-    *wk_out = wtk;
-    if (wg_opt_out) *wg_opt_out = wtg;
     return AIM_OK;
 }
 

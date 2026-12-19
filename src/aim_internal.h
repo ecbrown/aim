@@ -1331,19 +1331,6 @@ AIM_INTERNAL int32_t aim_quad_build_rule_1d(
     double **wk_out,
     double **wg_opt_out);
 
-AIM_INTERNAL int32_t aim_quad_build_rule_inf(
-    const aim_ctx *ctx,
-    double a,
-    double alpha_scale,
-    int32_t n_probe,
-    aim_quad_fn1d probe_fn,
-    void *probe_user,
-    const aim_quad_1d_opts *opts_opt,
-    int32_t *n_pts_out,
-    double **x_out,
-    double **wk_out,
-    double **wg_opt_out);
-
 AIM_INTERNAL int32_t aim_quad_build_becke_rad_rule(
     const aim_ctx *ctx,
     int32_t map_kind,
