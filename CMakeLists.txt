@@ -1578,6 +1578,15 @@ add_test(NAME c_params_subsystems COMMAND test_params_c subsystems)
 add_test(NAME c_params_subsystems_hosted COMMAND test_params_hosted_c subsystems)
 set_tests_properties(c_params_subsystems c_params_subsystems_hosted PROPERTIES RESOURCE_LOCK params_scratch TIMEOUT 3600)
 
+# c_loader_4c_li2 is the check of test_loader on a real DIRAC export of Li2 (selected state COSCI_GOSCIP_UNRELAXED, ordinal 1;
+# direct-complex jets of its J0 field at three points to 2e-11). The export is not in tests/data: give its path as
+# AIM_TEST_4C_LI2_WFX (cache variable or environment); without it the case is Skipped, with the reason, and listed as such
+# by CTest. The case used to be a branch of c_loader that returned early and left c_loader Passed.
+set(AIM_TEST_4C_LI2_WFX "$ENV{AIM_TEST_4C_LI2_WFX}" CACHE FILEPATH
+    "DIRAC 4c Li2 export (state COSCI_GOSCIP_UNRELAXED, ordinal 1) for c_loader_4c_li2; the case is Skipped without it")
+add_test(NAME c_loader_4c_li2 COMMAND test_loader_c 4c_li2_external)
+set_tests_properties(c_loader_4c_li2 PROPERTIES ENVIRONMENT "AIM_TEST_4C_LI2_WFX=${AIM_TEST_4C_LI2_WFX}")
+
 # Match each threaded verification executable to its CTest allocation.
 get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(tgt IN LISTS AIM_ALL_TARGETS)
@@ -1601,8 +1610,8 @@ set(AIM_SLOW_TESTS manual_series_verify manual_provenance_verify c_manual_proven
 set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_basin_flow_signed_permutations
     c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
-    c_density_jet_occupation c_ga44 c_h5_workflows c_integrals c_integrals_h2p c_integrals_provider_libcint
-    c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
+    c_density_jet_occupation c_ga44 c_h2p_lchem c_h5_workflows c_integrals c_integrals_h2p c_integrals_provider_libcint
+    c_lchem_comprehensive c_loader c_loader_4c_li2 c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
     c_symmetry_off c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
@@ -1611,6 +1620,9 @@ if(TEST manual_series_verify AND TEST manual_provenance_verify)
 endif()
 get_property(AIM_ALL_TESTS DIRECTORY PROPERTY TESTS)
 foreach(t IN LISTS AIM_ALL_TESTS)
+  # A case that leaves a check out (no HDF5, a fixture that is not there, one worker where two are compared) says so on
+  # stderr and exits 77 (tests/aim_test_skip.h): CTest lists it as Skipped, not Passed, and the release record counts them.
+  set_tests_properties(${t} PROPERTIES SKIP_RETURN_CODE 77)
   if(t MATCHES "^(vm_|bench_)") # VM targets and benchmarks keep their own labels and pools
     continue()
   endif()

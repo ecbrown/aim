@@ -12,6 +12,7 @@
 #endif
 
 #include "aim.h"
+#include "aim_test_skip.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -710,10 +711,14 @@ int main(void)
         }
 
         (void)remove(cartoon_h5); (void)remove(stripped_h5); (void)remove(cartoon_scene);
+    } else {
+        aim_test_skip("test_cli_modes: every .aimh5 behaviour of the CLI (compute, graph, refine, grid, scene, convert, DF modes) needs HDF5");
     }
 
     remove(seed_wfx); remove(out_h5); remove(out_json); remove(out_wfx);
     remove(out_cube); remove(out_js); remove(err_log);
+#else
+    aim_test_skip("test_cli_modes: the CLI process checks are not run on Windows");
 #endif
 
     /* Parameter registry CLI inspection, overrides, and strict validation */
@@ -754,9 +759,11 @@ int main(void)
         (void)remove(p_h5);
         (void)remove(err_log);
         if (!expect(rfloat && rneg, "aim run rejects float and negative integer counts with exit 2")) return 1;
+    } else {
+        aim_test_skip("test_cli_modes: the aim run parameter-rejection checks need HDF5");
     }
 #endif
 
     printf("PASS: Full-flex CLI modes (drivers, params, compute, --cpus, graph/refine/grid/scene/convert, mcp, serve) verified.\n");
-    return 0;
+    return aim_test_status(0);
 }

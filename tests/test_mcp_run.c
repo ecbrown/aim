@@ -7,6 +7,7 @@
 
 #include "aim_cli_mcp_host.h"
 #include "aim.h"
+#include "aim_test_skip.h"
 
 #include <inttypes.h>
 #include <math.h>
@@ -148,8 +149,9 @@ int main(void)
         return 7;
     }
     if (!aim_has_hdf5()) {
+        aim_test_skip("test_mcp_run: the HDF5 runtime case needs HDF5 (libaim built without it)");
         puts("MCP local run/reservation helper contract passed (HDF5 runtime case skipped)");
-        return 0;
+        return aim_test_status(0);
     }
 
     if (!write_state_fixture(fixture_path)) {

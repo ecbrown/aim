@@ -16,6 +16,7 @@
 
 #include "aim.h"
 #include "aim_test_threads.h"
+#include "aim_test_skip.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -447,7 +448,10 @@ static int test_4c_spinor_current(aim_ctx *ctx)
 
 static int test_h5_three_modes_and_stripped(aim_ctx *ctx, const aim_gaussian_df *gdf_lih)
 {
-    if (!aim_has_hdf5()) return 0;
+    if (!aim_has_hdf5()) {
+        aim_test_skip("test_gaussian_df: the three-mode .aimh5 pipeline needs HDF5 (libaim built without it)");
+        return 0;
+    }
 
     char p_exact[512], p_polish[512], p_only[512], p_strip[512], p_strip_lih[512];
     snprintf(p_exact,     sizeof(p_exact),     "%s/test_gdf_exact.aimh5",        AIM_BINARY_DIR);
@@ -734,5 +738,5 @@ int main(void)
     if (rc != 0) return 1;
 
     printf("PASS: Analytical Gaussian DF two-tier engine, 4c spinor current, 3-mode pipeline, and stripped .aimh5 verified.\n");
-    return 0;
+    return aim_test_status(0);
 }

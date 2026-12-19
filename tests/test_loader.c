@@ -7,6 +7,7 @@
  */
 
 #include "aim.h"
+#include "aim_test_skip.h"
 #include "aim_test_threads.h"
 
 #include <math.h>
@@ -381,9 +382,16 @@ static void test_4c_selected_density(void)
 {
     const char *path = getenv("AIM_TEST_4C_LI2_WFX");
     if (!path || !*path) {
-        puts("test_loader: skip external selected 4C Li2 fixture (set AIM_TEST_4C_LI2_WFX)");
+        aim_test_skip("c_loader_4c_li2: the real DIRAC 4c Li2 export (state COSCI_GOSCIP_UNRELAXED, ordinal 1) is not "
+                      "available: set AIM_TEST_4C_LI2_WFX; the fixture is not in tests/data");
         return;
     }
+    FILE *probe = fopen(path, "rb");
+    if (!probe) {
+        aim_test_skip("c_loader_4c_li2: AIM_TEST_4C_LI2_WFX names a file that cannot be opened");
+        return;
+    }
+    fclose(probe);
 
     int32_t st = 0;
     aim_wfn *scalar = aim_wfn_load_wfx(path, &st);
@@ -2601,8 +2609,19 @@ static void test_4c_em_and_multiframe(void)
     aim_wfx_4c_density_destroy(d1);
 }
 
-int main(void)
+/* c_loader runs every check but the one on the real DIRAC export of Li2, which the case c_loader_4c_li2 (argument
+ * 4c_li2_external) runs: without the file that case is Skipped and says so, and c_loader is not made to pass or skip by it. */
+int main(int argc, char **argv)
 {
+    if (argc > 1 && strcmp(argv[1], "4c_li2_external") == 0) {
+        test_4c_selected_density();
+        printf("test_loader 4c_li2_external: %d failure(s)\n", n_fail);
+        return n_fail ? 1 : aim_test_status(0);
+    }
+    if (argc > 1) {
+        fprintf(stderr, "usage: test_loader [4c_li2_external]\n");
+        return 2;
+    }
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     test_open_shells(ctx);
     test_raw_channels(ctx);
@@ -2611,7 +2630,6 @@ int main(void)
     test_4c_imaginary_density_oracle();
     test_large_only_spinor_operators(ctx);
     test_4c_nuclear_repulsion(ctx);
-    test_4c_selected_density();
     test_4c_dhf_and_ghost();
     test_4c_dhf_flow_and_guide(ctx);
     test_4c_bie_1e_self_interaction_and_complex(ctx);

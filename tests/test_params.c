@@ -7,6 +7,7 @@
  */
 
 #include "aim.h"
+#include "aim_test_skip.h"
 #include "aim_test_threads.h"
 
 #include <math.h>
@@ -344,9 +345,11 @@ int main(int argc, char **argv)
         }
         aim_ctx_destroy(ctx3);
         remove(h5_path);
+    } else {
+        aim_test_skip("test_params: /aim/parameters persistence needs HDF5 (libaim built without it)");
     }
 
     aim_ctx_destroy(ctx);
-    printf("test_params: PASS\n");
-    return 0;
+    printf("test_params: %s\n", aim_test_n_skipped ? "PASS with skipped checks" : "PASS");
+    return aim_test_status(0);
 }

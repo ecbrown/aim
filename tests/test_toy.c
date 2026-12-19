@@ -419,6 +419,7 @@ static void test_text(void)
     qtoy_model md, back;
     mixed_model(&md);
     FILE *f = tmpfile();
+    expect(f != NULL, "tmpfile for the text round trip", 0, 1);
     if (!f) return;
     fprintf(f, "# a comment\n");
     qtoy_model_write(&md, f);

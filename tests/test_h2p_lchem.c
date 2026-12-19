@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"
+#include "aim_test_skip.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -71,8 +72,12 @@ int main(void)
                     fprintf(stderr, "FAIL: H2+ OpenMP and serial summit results differ\n");
                     return 1;
                 }
+            } else {
+                aim_test_skip("test_h2p_lchem: the OpenMP-against-serial comparison needs more than one OpenMP thread");
             }
         }
+#else
+        aim_test_skip("test_h2p_lchem: the OpenMP-against-serial comparison needs an OpenMP build");
 #endif
         if (!isnan(rhd.N_atom1) || !isnan(rhd.E_DBOC) || !isnan(rhd.E_nonBO_shift) || !isnan(rhd.E_total_max) ||
             !isnan(rhd.E_BIE_atom1) || !isnan(rhd.n_photon)) {
@@ -135,5 +140,5 @@ int main(void)
     }
 
     printf("PASS: H2+ and HD+ L_chem summit model\n");
-    return 0;
+    return aim_test_status(0);
 }
