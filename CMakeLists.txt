@@ -1876,6 +1876,7 @@ add_dependencies(test_mcp_state_c aim_cli)
 add_executable(test_cps_orbit_c tests/test_cps_orbit.c)
 target_link_libraries(test_cps_orbit_c PRIVATE aim_static)
 target_include_directories(test_cps_orbit_c PRIVATE src)
+target_compile_definitions(test_cps_orbit_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 aim_apply_c_flags(test_cps_orbit_c FALSE)
 add_test(NAME c_cps_orbit COMMAND test_cps_orbit_c)
 

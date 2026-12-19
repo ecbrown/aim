@@ -1404,7 +1404,8 @@ AIM_INTERNAL int32_t aim_cps_eig_step(
  * go on to its last round to look for the points that are missing (a caller that falls back to the full search
  * anyway has no use for those rounds).
  *
- * The group. group (may be NULL) is the certified group of the density, which the search copies instead of asking the
+ * The group, only where cp.seed_thinning is on (off by default: the search has no group and starts every seed of the C1
+ * search). group (may be NULL) is the certified group of the density, which the search copies instead of asking the
  * run's state (aim_sym_get_source) for one; group_sites_filtered says that the caller has already restricted it to the
  * centers (aim_sym_group_filter_sites). With a group of more than one operation the search works on orbit
  * representatives: it seeds and refines one point of each orbit of nuclei, pair lines, centroids and shell directions,
@@ -1416,8 +1417,9 @@ AIM_INTERNAL int32_t aim_cps_eig_step(
  * calls that the certificate of a source makes when the search has to certify it (outside a run). The counts below the
  * line are results too: the operations used, the orbits unfolded and the ones searched explicitly, the seeds that
  * started, and the parts of n_eval made by the Newton iterations from the seeds, by the box-face mesh and by the check
- * at the images (the rest is the description of the points found, the seeds from their Hessians, and the connectivity of
- * the maxima); n_eval_attractors counts the calls of the near-nuclear ascents that aim_cps_search_wfn_ext makes before
+ * at the images, and by the scan of the axes of rotation (n_eval_scan, n_axes_scanned: the one-dimensional search on the
+ * axes that the most operations fix; the rest is the description of the points found, the seeds from their Hessians, and the
+ * connectivity of the maxima); n_eval_attractors counts the calls of the near-nuclear ascents that aim_cps_search_wfn_ext makes before
  * the search (not in n_eval). */
 typedef struct aim_cps_ext {
     int32_t (*admit)(void *user, const double x[3]);
@@ -1441,6 +1443,8 @@ typedef struct aim_cps_ext {
     int64_t   n_eval_faces;
     int64_t   n_eval_verify;
     int64_t   n_eval_attractors;
+    int64_t   n_eval_scan;
+    int32_t   n_axes_scanned;
 } aim_cps_ext;
 
 AIM_INTERNAL int32_t aim_cps_search_ext(aim_ctx *ctx, const aim_density_source *src,
@@ -1462,6 +1466,9 @@ AIM_INTERNAL int32_t aim_cps_refine_point(const aim_density_source *src, double 
 /* The arguments of a density source that the searches take as given: the callback, at least one center, and the extra
  * seeds and the mirror planes with their data, all finite. AIM_OK or AIM_ERR_ARG. */
 AIM_INTERNAL int32_t aim_cps_check_source(const aim_density_source *src);
+/* Whether the critical-point search and the multipole approximate density work on orbit representatives of the certified group:
+ * the parameter cp.seed_thinning, off by default. Off, they have no group and the search is the search of --symmetry off. */
+AIM_INTERNAL int32_t aim_cps_seed_thinning(const aim_ctx *ctx);
 /* Is img (the image of a critical point under an operation of the group) a critical point of the density of the same kind?
  * One call of the density callback at img: the Newton step there is at most pos_tol bohr, the density and the eigenvalues
  * of the Hessian agree with rho_ref and eig_ref (ascending; rank_ref = 3 is required) to rel_tol (of the density, and of

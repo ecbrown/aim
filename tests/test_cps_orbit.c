@@ -15,6 +15,13 @@
  *      cost): the Newton iterations from the seeds, and the search without the mesh of the box faces. The mesh is evaluated
  *      once for each of its orbits, which is all that the group can give (a box that the group does not map onto itself
  *      leaves most of its mesh in orbits of one point): the table says what the mesh costs.
+ *      The axes that at least half of the operations fix pointwise are scanned in one dimension (water, ammonia, ethane, benzene:
+ *      one; ethylene: three; methane: none), which is how the symmetric search finds the maximum behind the lithium of LiH in
+ *      the def2-TZVP basis, and the bond point before it, that no seed in the fundamental domain reaches.
+ *   1b. the wavefunctions of tests/data (diatomics, helium, water, formaldehyde, ethane, tetrahedrane, a model of three
+ *      Gaussians): the points, statuses and Poincare-Hopf sums of the two searches are the same, and the axes that are scanned.
+ *   1c. a chain of Gaussians on an axis that is not an axis of the laboratory, and a density callback that fails on the axis
+ *      where only the scan calls it.
  *   2. a rigidly rotated methane: the group is found in its frame, the points are those of C1, and the work is that of the
  *      aligned molecule (the box mesh excepted).
  *   3. eight Gaussians on a cube with a group forced on a density that breaks it: the check at one image of an orbit fails,
@@ -34,6 +41,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef AIM_SOURCE_DIR
+#define AIM_SOURCE_DIR "."
+#endif
 
 #define CHECK(c, ...) \
     do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
@@ -161,11 +172,16 @@ typedef struct {
     int32_t              rc;
 } run_t;
 
+/* A context in a symmetry mode: "off", "report" and "auto" (the default of the run: cp.seed_thinning is off, so that the search
+ * has no group), and "thin": sym.mode auto with cp.seed_thinning on, the search on orbit representatives that this test
+ * measures */
 static aim_ctx *make_ctx(const char *mode)
 {
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     if (!ctx) return NULL;
-    if (aim_ctx_set_param_str(ctx, "sym.mode", mode, NULL, 0) != AIM_OK) {
+    const int thin = (strcmp(mode, "thin") == 0);
+    if (aim_ctx_set_param_str(ctx, "sym.mode", thin ? "auto" : mode, NULL, 0) != AIM_OK ||
+        (thin && aim_ctx_set_param_i64(ctx, "cp.seed_thinning", 1) != AIM_OK)) {
         aim_ctx_destroy(ctx);
         return NULL;
     }
@@ -342,7 +358,7 @@ static int test_molecule(const char *name, int expect_ops, int rotated, counters
     aim_wfn *w = molecule_wfn(name, rotated);
     CHECK(w != NULL, "%s: native RHF", name);
     /* the group the search is given: the certified group of the wavefunction, restricted to its centers */
-    aim_ctx *ctx = make_ctx("auto");
+    aim_ctx *ctx = make_ctx("thin");
     CHECK(ctx != NULL, "context");
     aim_sym_group grp;
     CHECK(aim_sym_get_wfn(ctx, w, &grp) == AIM_OK, "%s: the group", name);
@@ -352,8 +368,20 @@ static int test_molecule(const char *name, int expect_ops, int rotated, counters
     run_t *off = (run_t *)malloc(sizeof(run_t)), *sym = (run_t *)malloc(sizeof(run_t));
     CHECK(off && sym, "memory");
     exact_search(w, "off", off);
-    exact_search(w, "auto", sym);
+    exact_search(w, "thin", sym);
     CHECK(off->rc == AIM_OK && sym->rc == AIM_OK, "%s: search status %d (off) %d (sym)", name, (int)off->rc, (int)sym->rc);
+    if (!rotated) {
+        /* the default (cp.seed_thinning off): the group plays no part, and the search is that of --symmetry off, call for call */
+        run_t *def = (run_t *)malloc(sizeof(run_t));
+        CHECK(def != NULL, "memory");
+        exact_search(w, "auto", def);
+        CHECK(def->rc == off->rc && def->ext.n_ops_used == 1 && def->ext.n_eval == off->ext.n_eval && def->ext.n_axes_scanned == 0 &&
+                  def->rep.n_written == off->rep.n_written &&
+                  memcmp(def->cp, off->cp, sizeof(aim_cp) * (size_t)off->rep.n_written) == 0,
+              "%s: the default search is not that of --symmetry off: %lld evaluations against %lld, %d operations used", name,
+              (long long)def->ext.n_eval, (long long)off->ext.n_eval, (int)def->ext.n_ops_used);
+        free(def);
+    }
     CHECK(off->rep.euler == 1 && sym->rep.euler == 1, "%s: Poincare-Hopf sum %d (off) %d (sym)", name, (int)off->rep.euler,
           (int)sym->rep.euler);
     double wp = 0.0, we = 0.0;
@@ -363,6 +391,13 @@ static int test_molecule(const char *name, int expect_ops, int rotated, counters
           (int)sym->ext.n_ops_used, (int)grp.n_ops, expect_ops);
     CHECK(off->ext.n_ops_used == 1, "%s: the C1 search used %d operations", name, (int)off->ext.n_ops_used);
     CHECK(sym->ext.n_orbits_explicit == 0, "%s: %d orbits failed their check", name, (int)sym->ext.n_orbits_explicit);
+    /* the axes that at least half of the operations fix pointwise: the C2 axis of water, the C3 axis of ammonia and of ethane, the
+     * C6 axis of benzene, the three C2 axes of ethylene; none in methane (C3 axes: 6 of 24 operations) */
+    {
+        const int want = !strcmp(name, "ethylene") ? 3 : (!strcmp(name, "methane") ? 0 : 1);
+        CHECK(sym->ext.n_axes_scanned == want && off->ext.n_axes_scanned == 0, "%s: %d axes scanned (expected %d), %d in the C1 search", name,
+              (int)sym->ext.n_axes_scanned, want, (int)off->ext.n_axes_scanned);
+    }
     CHECK(sym->ext.n_orbits_unfolded > 0 && sym->ext.n_eval_verify > 0, "%s: no orbit was unfolded and checked", name);
 
     const int64_t eo = off->ext.n_eval, es = sym->ext.n_eval;
@@ -409,6 +444,213 @@ static int test_molecule(const char *name, int expect_ops, int rotated, counters
     aim_sym_group_free(&grp);
     free(off);
     free(sym);
+    return 0;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
+ * 1b. the wavefunctions of tests/data (diatomics whose tails have points that only a few seeds of the C1 search reach, small
+ *     molecules with diffuse functions, the clusters of helium, a model of three Gaussians): the points of the symmetric search
+ *     are those of the C1 search, and the statuses are the same
+ * ------------------------------------------------------------------------------------------------------------ */
+
+/* the flags that describe the density and not the seeds that happened to reach below the floor or a point without a Hessian */
+#define STRUCTURAL_FLAGS (AIM_CPS_PH_MISMATCH | AIM_CPS_TRUNCATED | AIM_CPS_DENSITY_AT_BOX | AIM_CPS_SOURCE_FAILED | AIM_CPS_SEPARATE_REGIONS)
+
+static int test_data_file(const char *file, int expect_n, int expect_axes, int *n_eval_off, int *n_eval_sym)
+{
+    char path[1024];
+    int32_t fmt = 0, perm = 0, st = 0;
+    double oerr = 1.0;
+    snprintf(path, sizeof(path), "%s/tests/data/%s", AIM_SOURCE_DIR, file);
+    aim_wfn *w = aim_wfn_load_file(path, &fmt, &oerr, &perm, &st);
+    CHECK(w != NULL, "%s: cannot load (status %d)", file, (int)st);
+    run_t *off = (run_t *)malloc(sizeof(run_t)), *sym = (run_t *)malloc(sizeof(run_t)), *def = (run_t *)malloc(sizeof(run_t));
+    CHECK(off && sym && def, "memory");
+    exact_search(w, "off", off);
+    exact_search(w, "thin", sym);
+    exact_search(w, "auto", def);
+    /* the default: the search of --symmetry off, call for call (cp.seed_thinning is off) */
+    CHECK(def->rc == off->rc && def->ext.n_ops_used == 1 && def->ext.n_eval == off->ext.n_eval && def->rep.n_written == off->rep.n_written &&
+              memcmp(def->cp, off->cp, sizeof(aim_cp) * (size_t)off->rep.n_written) == 0,
+          "%s: the default search is not that of --symmetry off: %lld evaluations against %lld, %d operations used", file, (long long)def->ext.n_eval,
+          (long long)off->ext.n_eval, (int)def->ext.n_ops_used);
+    CHECK(off->rc == sym->rc && ((off->rep.status_flags ^ sym->rep.status_flags) & STRUCTURAL_FLAGS) == 0 && off->rep.euler == sym->rep.euler,
+          "%s: status %d against %d, flags %d against %d, Poincare-Hopf sum %d against %d", file, (int)sym->rc, (int)off->rc,
+          (int)sym->rep.status_flags, (int)off->rep.status_flags, (int)sym->rep.euler, (int)off->rep.euler);
+    CHECK(expect_n < 0 || off->rep.n_written == expect_n, "%s: the C1 search lists %d points, expected %d", file, (int)off->rep.n_written, expect_n);
+    double wp = 0.0, we = 0.0;
+    CHECK(same_points(off->cp, off->rep.n_written, sym->cp, sym->rep.n_written, 1e-5, file, &wp, &we),
+          "%s: the points of the symmetric search are not those of the C1 search", file);
+    CHECK(off->ext.n_ops_used == 1 && sym->ext.n_ops_used >= 1 && sym->ext.n_axes_scanned == expect_axes && off->ext.n_axes_scanned == 0,
+          "%s: %d operations, %d axes scanned (expected %d)", file, (int)sym->ext.n_ops_used, (int)sym->ext.n_axes_scanned, expect_axes);
+    printf("%-30s %2d operations | %2d points (%d,%d,%d,%d) | evaluations %7lld -> %6lld (%.4f) | scan %d axes, %lld | worst %.1e bohr, %.1e\n", file,
+           (int)sym->ext.n_ops_used, (int)off->rep.n_written, (int)off->rep.counts_nbrc[0], (int)off->rep.counts_nbrc[1],
+           (int)off->rep.counts_nbrc[2], (int)off->rep.counts_nbrc[3], (long long)off->ext.n_eval, (long long)sym->ext.n_eval,
+           (double)sym->ext.n_eval / (double)off->ext.n_eval, (int)sym->ext.n_axes_scanned, (long long)sym->ext.n_eval_scan, wp, we);
+    if (n_eval_off) *n_eval_off = (int)off->ext.n_eval;
+    if (n_eval_sym) *n_eval_sym = (int)sym->ext.n_eval;
+    free(off);
+    free(sym);
+    free(def);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+/* B48. LiH in the def2-TZVP basis has 7 critical points, (n,b,r,c) = (3,2,1,1), with the default of the run: the maximum behind the
+ * lithium (z = -5.7556 bohr, rho 9.3e-7) and its bond point (z = -4.6646) are reached by 2 of the 7787 starts of the full set of
+ * seeds, and by none of the thinned set, which found 5 points with the Poincare-Hopf sum still 1. The public entry point of the
+ * library, a context with no parameter set. */
+static int test_b48(void)
+{
+    char path[1024];
+    int32_t fmt = 0, perm = 0, st = 0;
+    double oerr = 1.0;
+    snprintf(path, sizeof(path), "%s/tests/data/lih_rhf_def2tzvp.wfx", AIM_SOURCE_DIR);
+    aim_wfn *w = aim_wfn_load_file(path, &fmt, &oerr, &perm, &st);
+    CHECK(w != NULL, "lih_rhf_def2tzvp.wfx: cannot load (status %d)", (int)st);
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx != NULL, "context");
+    static aim_cp cps[MAXCP];
+    int32_t counts[4] = {0}, euler = 0;
+    const int32_t n = aim_find_critical_points(ctx, w, MAXCP, cps, counts, &euler);
+    CHECK(n == 7 && counts[0] == 3 && counts[1] == 2 && counts[2] == 1 && counts[3] == 1 && euler == 1,
+          "LiH def2-TZVP, the default: %d points, (n,b,r,c) = (%d,%d,%d,%d), Poincare-Hopf sum %d", (int)n, (int)counts[0], (int)counts[1], (int)counts[2],
+          (int)counts[3], (int)euler);
+    int have_max = 0, have_bond = 0;
+    for (int k = 0; k < n; ++k) {
+        const double z = cps[k].xyz[2];
+        have_max += (cps[k].type == AIM_CP_ATTRACTOR && fabs(z + 5.7556307) < 1e-4 && fabs(cps[k].rho - 9.2935e-7) < 1e-10);
+        have_bond += (cps[k].type == AIM_CP_BOND && fabs(z + 4.6646272) < 1e-4);
+    }
+    CHECK(have_max == 1 && have_bond == 1, "LiH def2-TZVP, the default: the maximum at z = -5.7556 (%d) and its bond point at z = -4.6646 (%d)", have_max, have_bond);
+    printf("LiH def2-TZVP, the default of the run (every seed of the C1 search): %d points (%d,%d,%d,%d), the maximum at z = -5.7556 and the bond point at z = -4.6646\n",
+           (int)n, (int)counts[0], (int)counts[1], (int)counts[2], (int)counts[3]);
+    aim_ctx_destroy(ctx);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
+ * 1c. a chain of Gaussians on an axis that is not an axis of the laboratory: a maximum 7 bohr behind the first, in a tail that
+ *     no seed of the full set is likely to reach, and the points between; the axis is scanned in its own direction
+ * ------------------------------------------------------------------------------------------------------------ */
+
+typedef struct {
+    double  c0[3], u[3];  /* the origin of the chain and its direction */
+    double  xyz[9];
+    double  amp[3], alpha[3];
+    long    calls, hits;
+    int     fail;         /* the order 2 call on the axis beyond fail_t from c0 fails with code */
+    int32_t code;
+    double  fail_t;
+} chain_model;
+
+static int32_t chain_eval(void *user, const double x[3], int32_t order, double *scratch, double *rho, double grad[3], double hess[9])
+{
+    chain_model *m = (chain_model *)user;
+    (void)scratch;
+    AIM_TEST_COUNT(m->calls);
+    if (m->fail && order == 2) {
+        const double d[3] = {x[0] - m->c0[0], x[1] - m->c0[1], x[2] - m->c0[2]};
+        const double t = d[0] * m->u[0] + d[1] * m->u[1] + d[2] * m->u[2];
+        const double p[3] = {d[0] - t * m->u[0], d[1] - t * m->u[1], d[2] - t * m->u[2]};
+        if (t > m->fail_t && fabs(p[0]) + fabs(p[1]) + fabs(p[2]) < 1e-9) {
+            AIM_TEST_COUNT(m->hits);
+            return m->code;
+        }
+    }
+    *rho = 0.0;
+    if (order >= 1) memset(grad, 0, 3 * sizeof(double));
+    if (order >= 2) memset(hess, 0, 9 * sizeof(double));
+    for (int a = 0; a < 3; ++a) {
+        double d[3], r2 = 0.0;
+        for (int i = 0; i < 3; ++i) {
+            d[i] = x[i] - m->xyz[3 * a + i];
+            r2 += d[i] * d[i];
+        }
+        const double k = m->alpha[a], v = m->amp[a] * exp(-k * r2);
+        *rho += v;
+        if (order < 1) continue;
+        for (int i = 0; i < 3; ++i) {
+            grad[i] += -2.0 * k * d[i] * v;
+            if (order < 2) continue;
+            for (int j = 0; j < 3; ++j) hess[3 * i + j] += (4.0 * k * k * d[i] * d[j] - (i == j ? 2.0 * k : 0.0)) * v;
+        }
+    }
+    return AIM_OK;
+}
+
+static int test_chain(void)
+{
+    static const int32_t codes[3] = {AIM_ERR_RANGE, AIM_ERR_NOMEM, 7};
+    chain_model m;
+    memset(&m, 0, sizeof(m));
+    const double un = sqrt(0.37 * 0.37 + 0.52 * 0.52 + 0.77 * 0.77);
+    m.u[0] = 0.37 / un;
+    m.u[1] = -0.52 / un;
+    m.u[2] = 0.77 / un;
+    m.c0[0] = 0.3;
+    m.c0[1] = -0.7;
+    m.c0[2] = 0.2;
+    static const double tc[3] = {0.0, 3.0, -7.0}; /* two strong Gaussians, and a weak diffuse one in their tail */
+    m.amp[0] = 1.0;
+    m.amp[1] = 0.8;
+    m.amp[2] = 3e-3;
+    m.alpha[0] = 1.2;
+    m.alpha[1] = 1.0;
+    m.alpha[2] = 0.12;
+    for (int a = 0; a < 3; ++a)
+        for (int i = 0; i < 3; ++i) m.xyz[3 * a + i] = m.c0[i] + tc[a] * m.u[i];
+    aim_density_source src;
+    memset(&src, 0, sizeof(src));
+    src.eval = chain_eval;
+    src.user = &m;
+    src.n_centers = 3;
+    src.center_xyz = m.xyz;
+    static run_t off, sym;
+    aim_ctx *c0 = make_ctx("off"), *c1 = make_ctx("thin");
+    CHECK(c0 && c1, "contexts");
+    off.rc = aim_cps_search_ext(c0, &src, NULL, MAXCP, off.cp, &off.rep, &off.ext);
+    sym.rc = aim_cps_search_ext(c1, &src, NULL, MAXCP, sym.cp, &sym.rep, &sym.ext);
+    CHECK(off.rc == AIM_OK && sym.rc == AIM_OK && off.rep.euler == 1 && sym.rep.euler == 1, "chain: status %d (off) %d (sym), sums %d, %d", (int)off.rc,
+          (int)sym.rc, (int)off.rep.euler, (int)sym.rep.euler);
+    CHECK(off.rep.n_written == 5 && off.rep.counts_nbrc[0] == 3 && off.rep.counts_nbrc[1] == 2, "chain: the C1 search lists %d points (%d,%d,%d,%d)",
+          (int)off.rep.n_written, (int)off.rep.counts_nbrc[0], (int)off.rep.counts_nbrc[1], (int)off.rep.counts_nbrc[2], (int)off.rep.counts_nbrc[3]);
+    double wp = 0.0, we = 0.0;
+    CHECK(same_points(off.cp, off.rep.n_written, sym.cp, sym.rep.n_written, 1e-5, "chain", &wp, &we), "chain: the points of the symmetric search are not those of C1");
+    CHECK(sym.ext.n_ops_used == 16 && sym.ext.n_axes_scanned == 1 && sym.ext.n_eval_scan > 50, "chain: %d operations, %d axes, %lld calls of the scan",
+          (int)sym.ext.n_ops_used, (int)sym.ext.n_axes_scanned, (long long)sym.ext.n_eval_scan);
+    printf("chain on an oblique axis: %d points, evaluations %lld -> %lld, scan %lld calls, worst %.1e bohr\n", (int)sym.rep.n_written,
+           (long long)off.ext.n_eval, (long long)sym.ext.n_eval, (long long)sym.ext.n_eval_scan, wp);
+    /* a density callback that fails on the axis, beyond the last point that any other seed reaches: the scan is the only search
+     * that calls it there, and its failure is the failure of the source (the C1 search never meets it) */
+    for (int c = 0; c < 3; ++c) {
+        for (int mode = 0; mode < 2; ++mode) {
+            m.fail = 1;
+            m.code = codes[c];
+            m.fail_t = 14.0;
+            m.calls = 0;
+            m.hits = 0;
+            run_t *r = mode ? &sym : &off;
+            memset(&r->rep, 0, sizeof(r->rep));
+            memset(&r->ext, 0, sizeof(r->ext));
+            r->rc = aim_cps_search_ext(mode ? c1 : c0, &src, NULL, MAXCP, r->cp, &r->rep, &r->ext);
+            m.fail = 0;
+            if (mode == 0) {
+                CHECK(m.hits == 0 && r->rc == AIM_OK && r->rep.n_written == 5, "chain: the C1 search met the failing region %ld times (status %d)", m.hits, (int)r->rc);
+                CHECK(r->ext.n_eval == m.calls, "chain: %lld calls counted, %ld made", (long long)r->ext.n_eval, m.calls);
+            } else {
+                CHECK(m.hits > 0, "chain: the scan did not reach the failing region");
+                const int32_t want = (m.code < 0) ? m.code : AIM_ERR_ARG;
+                CHECK(r->rc == want && (r->rep.status_flags & AIM_CPS_SOURCE_FAILED) && r->rep.source_status == m.code && r->rep.n_written == 0,
+                      "chain: status %d, flags %d, source status %d, %d points after a callback that fails with %d", (int)r->rc, (int)r->rep.status_flags,
+                      (int)r->rep.source_status, (int)r->rep.n_written, (int)m.code);
+                CHECK(r->ext.n_eval == m.calls, "chain: %lld calls counted, %ld made", (long long)r->ext.n_eval, m.calls);
+            }
+        }
+    }
+    aim_ctx_destroy(c0);
+    aim_ctx_destroy(c1);
     return 0;
 }
 
@@ -461,7 +703,7 @@ static int32_t cube_eval(void *user, const double x[3], int32_t order, double *s
 
 static int test_cube(void)
 {
-    aim_ctx *ctx = make_ctx("auto");
+    aim_ctx *ctx = make_ctx("thin");
     CHECK(ctx != NULL, "context");
     cube_model m;
     memset(&m, 0, sizeof(m));
@@ -556,7 +798,7 @@ static int failure_contract(const char *label, int k, int32_t code, long hits, l
 static int test_cube_failures(void)
 {
     static const int32_t codes[3] = {AIM_ERR_RANGE, AIM_ERR_NOMEM, 7};
-    aim_ctx *ctx = make_ctx("auto");
+    aim_ctx *ctx = make_ctx("thin");
     CHECK(ctx != NULL, "context");
     cube_model m;
     memset(&m, 0, sizeof(m));
@@ -664,7 +906,7 @@ static double lcg(uint64_t *s)
 
 static int test_surrogate(const char *name, int lmax, int exact_equal)
 {
-    aim_ctx *c_off = make_ctx("off"), *c_sym = make_ctx("auto");
+    aim_ctx *c_off = make_ctx("off"), *c_sym = make_ctx("thin");
     CHECK(c_off && c_sym, "contexts");
     aim_wfn *w = molecule_wfn(name, 0);
     CHECK(w != NULL, "%s: native RHF", name);
@@ -723,7 +965,7 @@ static int test_surrogate(const char *name, int lmax, int exact_equal)
 
 static int test_guided(const char *name, int lmax)
 {
-    aim_ctx *c_off = make_ctx("off"), *c_sym = make_ctx("auto");
+    aim_ctx *c_off = make_ctx("off"), *c_sym = make_ctx("thin");
     CHECK(c_off && c_sym, "contexts");
     aim_wfn *w = molecule_wfn(name, 0);
     CHECK(w != NULL, "%s: native RHF", name);
@@ -764,6 +1006,8 @@ int main(void)
         {"water", 4}, {"ammonia", 6}, {"methane", 24}, {"ethylene", 8}, {"ethane", 12}, {"benzene", 24}};
     counters c[6];
     memset(c, 0, sizeof(c));
+    if (test_b48()) return 1;
+    fflush(stdout);
     printf("the exhaustive search of the exact density, --symmetry off against auto (evaluations of the density; * rotated)\n");
     for (int i = 0; i < 6; ++i) {
         if (test_molecule(mols[i].name, mols[i].ops, 0, &c[i])) return 1;
@@ -783,6 +1027,21 @@ int main(void)
               "the rotated methane takes %lld iterations from its seeds, the aligned one %lld", (long long)rot.seeds_sym,
               (long long)aligned.seeds_sym);
     }
+    {
+        /* the wavefunctions of tests/data: name, points, axes scanned */
+        static const struct { const char *file; int n; int axes; } files[] = {
+            {"lih_rhf_def2tzvp.wfx", 7, 1}, {"lih_rhf_631gs.wfx", 7, 1},  {"li2_rhf_def2tzvp.wfx", 5, 1}, {"lif_rhf_631gd.wfx", 5, 1},
+            {"h2p_augccpvqz.wfx", 5, 1},    {"he2_8bohr_631g.wfx", 3, 1}, {"he2_34bohr_631g.wfx", 2, 1},   {"he3_far_631g.wfx", 3, 0},
+            {"h2o_rhf_631gs.wfx", 5, 1},    {"toy_nna_0.0003.wfx", 5, 1}, {"toy_nna_0.002.wfx", 5, 1},     {"ethane_pyscf.wfx", 15, 1},
+            {"h2co_pbe0_def2tzvp.wfx", 7, 1}, {"tetrahedrane_rhf_def2tzvp.wfx", 23, 0}};
+        printf("the wavefunctions of tests/data, the exhaustive search --symmetry off against auto\n");
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+            if (test_data_file(files[i].file, files[i].n, files[i].axes, NULL, NULL)) return 1;
+            fflush(stdout);
+        }
+    }
+    if (test_chain()) return 1;
+    fflush(stdout);
     {
         /* report certifies and searches in C1: the search of --symmetry off, call for call */
         aim_wfn *w = molecule_wfn("water", 0);

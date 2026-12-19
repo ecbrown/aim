@@ -36,6 +36,9 @@
 #define AIM_CPS_STEP_TOL      1e-8   /* Newton step length in bohr: independent of the density's magnitude */
 #define AIM_CPS_MERGE_DIST    1e-4   /* converged points closer than this are one point */
 #define AIM_CPS_NSHELL_DIR    32
+#define AIM_CPS_AXIS_STEP     0.25   /* bohr between the grid points of the scan of an axis of rotation */
+#define AIM_CPS_AXIS_MAX      4000   /* most grid points of one axis */
+#define AIM_CPS_AXIS_CLASSES  3      /* most classes of axes that are scanned */
 #define AIM_CPS_PAIR_CUT      12.0
 #define AIM_CPS_CLUSTER_CUT   9.0
 #define AIM_CPS_NEIGHBOURS    8
@@ -375,6 +378,15 @@ static int32_t aim_cps_source_failure(aim_cp_search_report *rep, int32_t code)
     return (code < 0) ? code : AIM_ERR_ARG;
 }
 
+/* Whether the critical-point search and the multipole approximate density work on orbit representatives of the certified group
+ * (cp.seed_thinning, off by default). Off, the search starts every seed of the search without symmetry and the group plays no
+ * part in it: B48, a maximum and its bond point in the tail of LiH (def2-TZVP) that 2 of the 7787 starts of the full set reach and
+ * that no start of the thinned set reaches, was missed with the Poincare-Hopf sum still 1. */
+AIM_INTERNAL int32_t aim_cps_seed_thinning(const aim_ctx *ctx)
+{
+    return (ctx && aim_ctx_param_i64_or(ctx, "cp.seed_thinning", 0) != 0) ? 1 : 0;
+}
+
 /* ---------------------------------------------------------------------------------------------------------------
  * The search on orbit representatives (CONVENTIONS.md Principle 1)
  *
@@ -384,7 +396,9 @@ static int32_t aim_cps_source_failure(aim_cp_search_report *rep, int32_t code)
  * places, because the Newton iteration from the image of a seed ends at the image of what it reaches from the seed, and
  * a seed that fills space (the shells about the nuclei, the Halton points of the box) is thinned to the fundamental domain
  * of G, or of the stabilizer of the point that it surrounds, which keeps the density of the seeds per unit of volume
- * of the domain that the full set has. The points the iterations reach are unfolded by G; one image of each orbit is
+ * of the domain that the full set has. The axes of rotation that at least half of the operations fix pointwise are
+ * searched in one dimension as well: the points on them have 1/|G| of the starts there, in a basin that the group
+ * leaves invariant. The points the iterations reach are unfolded by G; one image of each orbit is
  * checked against the density (the Newton step there, the density and the eigenvalues of the Hessian, at the tolerances of
  * the state that certified G), and an orbit whose image fails is not unfolded: its images are searched as seeds.
  * ------------------------------------------------------------------------------------------------------------ */
@@ -1199,6 +1213,163 @@ static void aim_cps_geometry_seeds_sym(const aim_density_source *src, const aim_
     }
 }
 
+/* ---------------------------------------------------------------------------------------------------------------
+ * The axes of rotation
+ *
+ * A critical point that every operation of a subgroup H fixes lies in the fixed subspace of H, and the seeds that fill space
+ * give it only 1/|G| of the starts that the full set gives: the basin of such a point is invariant under H, and the
+ * fundamental domain of G holds 1/|G| of it. Where the subspace is a line, the axis of a rotation (with the mirror planes that
+ * contain it), the points on it are looked for there, in one dimension: the component of the gradient along the axis is
+ * evaluated on a grid of AIM_CPS_AXIS_STEP bohr over the part of the line that is in the box, and a Newton iteration starts at
+ * every interval in which it changes sign. The axes are those that at least half of the operations fix pointwise (the axis of
+ * a linear molecule, the principal axis of C_nv, D_nh and D_nd, each axis of D_2h), one for each class under the group: a point
+ * on one has an orbit of one or two points, so that its basin is sampled by 1/|G| or 2/|G| of the seeds of the full set.
+ * ------------------------------------------------------------------------------------------------------------ */
+
+/* an axis that the search scans: a unit vector (a line through the center of the group), and whether an operation reverses it
+ * (then the density is the same at t and -t from the center, and half of the line is scanned) */
+typedef struct aim_cps_axis {
+    double  a[3];
+    int32_t flip;
+} aim_cps_axis;
+
+/* The axes that the search scans: one for each class of the axes of rotation that at least half of the operations fix pointwise
+ * (the identity, the rotations about the axis and the mirrors that contain it): the axis of a linear molecule, the principal
+ * axis of C_nv, D_nh and D_nd, each axis of D_2h. A point on such an axis has an orbit of one or two points. Returns how
+ * many, at most cap. */
+static int32_t aim_cps_sym_axes(const aim_cps_sym *sx, aim_cps_axis *axes, int32_t cap)
+{
+    const aim_sym_group *g = &sx->grp;
+    enum { MAXAX = 64 };
+    double a[MAXAX][3];
+    int32_t nfix[MAXAX], cls[MAXAX], n = 0;
+    for (int32_t k = 1; k < g->n_ops && n < MAXAX; ++k) {
+        const double *R = g->ops[k].R;
+        if (!(g->ops[k].det > 0.0) || R[0] + R[4] + R[8] > 3.0 - 1e-6) continue; /* a rotation that is not the identity */
+        double v[3] = {R[7] - R[5], R[2] - R[6], R[3] - R[1]};
+        double nv = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (nv <= 1e-6) { /* a half turn: R = 2 v v^T - I, v v^T = (R + I) / 2 */
+            int c = 0;
+            for (int i = 1; i < 3; ++i) if (R[4 * i] > R[4 * c]) c = i;
+            const double d = 0.5 * (R[4 * c] + 1.0);
+            if (!(d > 0.25)) continue;
+            for (int j = 0; j < 3; ++j) v[j] = 0.5 * (R[3 * c + j] + (j == c ? 1.0 : 0.0));
+            nv = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        }
+        if (!(nv > 0.0)) continue;
+        for (int i = 0; i < 3; ++i) v[i] /= nv;
+        for (int i = 0; i < 3; ++i) { /* the line has no sign: the first component that is not zero is positive */
+            if (fabs(v[i]) <= 1e-6) continue;
+            if (v[i] < 0.0) { v[0] = -v[0]; v[1] = -v[1]; v[2] = -v[2]; }
+            break;
+        }
+        int dup = 0;
+        for (int32_t m = 0; m < n && !dup; ++m) dup = (fabs(v[0] * a[m][0] + v[1] * a[m][1] + v[2] * a[m][2]) > 1.0 - 1e-7);
+        if (!dup) memcpy(a[n++], v, sizeof(v));
+    }
+    int32_t flips[MAXAX];
+    for (int32_t m = 0; m < n; ++m) {
+        nfix[m] = 0;
+        flips[m] = 0;
+        cls[m] = m;
+        for (int32_t k = 0; k < g->n_ops; ++k) {
+            double r[3];
+            aim_sym_apply_vec(&g->ops[k], a[m], r);
+            if (fabs(r[0] - a[m][0]) + fabs(r[1] - a[m][1]) + fabs(r[2] - a[m][2]) <= 1e-4) ++nfix[m];
+            if (fabs(r[0] + a[m][0]) + fabs(r[1] + a[m][1]) + fabs(r[2] + a[m][2]) <= 1e-4) flips[m] = 1;
+        }
+    }
+    for (int32_t m = 0; m < n; ++m) { /* the classes: a line is the image of another under an operation */
+        if (cls[m] != m) continue;
+        for (int32_t k = 0; k < g->n_ops; ++k) {
+            double r[3];
+            aim_sym_apply_vec(&g->ops[k], a[m], r);
+            for (int32_t q = m + 1; q < n; ++q) {
+                if (cls[q] == q && fabs(r[0] * a[q][0] + r[1] * a[q][1] + r[2] * a[q][2]) > 1.0 - 1e-7) cls[q] = m;
+            }
+        }
+    }
+    int32_t out = 0;
+    for (int32_t m = 0; m < n && out < cap; ++m) {
+        if (cls[m] != m || 2 * nfix[m] < g->n_ops) continue;
+        memcpy(axes[out].a, a[m], 3 * sizeof(double));
+        axes[out].flip = flips[m];
+        ++out;
+    }
+    return out;
+}
+
+/* The seeds on the axes: a seed where the component of the gradient along an axis changes sign between two points of its grid
+ * that are both at or above the floor (at the root of the line through them), or at a grid point where it is zero. The
+ * calls of the density are the scan's (ext->n_eval_scan); a callback that fails is the failure of the source (rep). */
+static int32_t aim_cps_axis_seeds_sym(const aim_density_source *src, const aim_cps_sym *sx, const aim_cps_job *jb, double *scratch,
+                                      aim_cps_seeds *s, aim_cp_search_report *rep, aim_cps_ext *ext)
+{
+    aim_cps_axis axes[AIM_CPS_AXIS_CLASSES];
+    const int32_t na = aim_cps_sym_axes(sx, axes, AIM_CPS_AXIS_CLASSES);
+    const aim_int from = s->n;
+    const double *c = sx->grp.com;
+    const double before = scratch[AIM_CPS_NCALL(src)];
+    for (int32_t q = 0; q < na; ++q) {
+        const double *a = axes[q].a;
+        double t_lo = axes[q].flip ? 0.0 : -1e300, t_hi = 1e300;
+        int inside = 1;
+        for (int i = 0; i < 3; ++i) { /* the part of the line in the box */
+            if (fabs(a[i]) < 1e-12) {
+                if (c[i] < jb->lo[i] || c[i] > jb->hi[i]) inside = 0;
+                continue;
+            }
+            double t1 = (jb->lo[i] - c[i]) / a[i], t2 = (jb->hi[i] - c[i]) / a[i];
+            if (t1 > t2) { const double t = t1; t1 = t2; t2 = t; }
+            if (t1 > t_lo) t_lo = t1;
+            if (t2 < t_hi) t_hi = t2;
+        }
+        if (!inside || !(t_hi > t_lo)) continue;
+        aim_int n = (aim_int)ceil((t_hi - t_lo) / AIM_CPS_AXIS_STEP);
+        if (n < 1) n = 1;
+        if (n > AIM_CPS_AXIS_MAX) n = AIM_CPS_AXIS_MAX;
+        const double step = (t_hi - t_lo) / (double)n;
+        double sp = 0.0, tp = 0.0;
+        int vp = 0;
+        for (aim_int i = 0; i <= n; ++i) {
+            const double t = t_lo + step * (double)i;
+            const double x[3] = {c[0] + t * a[0], c[1] + t * a[1], c[2] + t * a[2]};
+            double rho = 0.0, g[3], H[9];
+            const int32_t rc = aim_cps_jet(src, x, 2, scratch, &rho, g, H);
+            if (rc != AIM_OK) {
+                if (ext) ext->n_eval_scan += (int64_t)(scratch[AIM_CPS_NCALL(src)] - before);
+                return aim_cps_source_failure(rep, rc);
+            }
+            const double sc = g[0] * a[0] + g[1] * a[1] + g[2] * a[2];
+            const int v = (rho >= jb->rho_floor);
+            if (v && sc == 0.0) {
+                aim_cps_push(s, x[0], x[1], x[2]);
+            } else if (v && vp && sp != 0.0 && ((sp < 0.0) != (sc < 0.0))) {
+                const double tr = tp + (t - tp) * sp / (sp - sc);
+                const double xr[3] = {c[0] + tr * a[0], c[1] + tr * a[1], c[2] + tr * a[2]};
+                /* the gradient changes sign across a nucleus (its cusp): the nuclei are seeds of their own */
+                int cusp = 0;
+                for (int32_t k = 0; k < src->n_centers && !cusp; ++k) {
+                    const double *Rk = &src->center_xyz[3 * k];
+                    const double d2 = (xr[0] - Rk[0]) * (xr[0] - Rk[0]) + (xr[1] - Rk[1]) * (xr[1] - Rk[1]) + (xr[2] - Rk[2]) * (xr[2] - Rk[2]);
+                    cusp = (d2 <= step * step);
+                }
+                if (!cusp) aim_cps_push(s, xr[0], xr[1], xr[2]);
+            }
+            sp = sc;
+            tp = t;
+            vp = v;
+        }
+    }
+    if (s->oom) return AIM_ERR_NOMEM;
+    aim_cps_sym_dedupe_seeds(sx, s, from);
+    if (ext) {
+        ext->n_axes_scanned += na;
+        ext->n_eval_scan += (int64_t)(scratch[AIM_CPS_NCALL(src)] - before);
+    }
+    return s->oom ? AIM_ERR_NOMEM : AIM_OK;
+}
+
 /* Longest centre pair and most distant centre from its line define a geometry frame. Keep the first pair or
  * centre on a near tie to avoid swapping symmetric axes solely because a rotation changed rounding. */
 static int aim_cps_geometry_frame(const aim_density_source *src, double frame[3][3])
@@ -1897,6 +2068,8 @@ int32_t aim_cps_search_ext(
         ext->n_eval_seeds = 0;
         ext->n_eval_faces = 0;
         ext->n_eval_verify = 0;
+        ext->n_eval_scan = 0;
+        ext->n_axes_scanned = 0;
     }
     if (max_cps < 0 || (max_cps > 0 && !cps_out) || !report || aim_cps_check_source(src) != AIM_OK) {
         return AIM_ERR_ARG;
@@ -1943,11 +2116,13 @@ int32_t aim_cps_search_ext(
     aim_sym_group sym_grp;
     int64_t n_cert_calls = 0;
     memset(&sym_grp, 0, sizeof(sym_grp));
-    if (ext && ext->group) (void)aim_sym_group_copy(ext->group, &sym_grp);
-    else (void)aim_sym_get_source_n(ctx, src, &sym_grp, &n_cert_calls);
-    if (!(ext && ext->group && ext->group_sites_filtered)) {
-        /* the images of the points found are points of the search: only operations that take the nuclei onto the nuclei */
-        (void)aim_sym_group_filter_sites(ctx, &sym_grp, (int32_t)src->n_centers, src->center_xyz, "critical-point search");
+    if (aim_cps_seed_thinning(ctx)) { /* without it the group plays no part: the search of --symmetry off */
+        if (ext && ext->group) (void)aim_sym_group_copy(ext->group, &sym_grp);
+        else (void)aim_sym_get_source_n(ctx, src, &sym_grp, &n_cert_calls);
+        if (!(ext && ext->group && ext->group_sites_filtered)) {
+            /* the images of the points found are points of the search: only operations that take the nuclei onto the nuclei */
+            (void)aim_sym_group_filter_sites(ctx, &sym_grp, (int32_t)src->n_centers, src->center_xyz, "critical-point search");
+        }
     }
     aim_cps_sym sx;
     int32_t rc = aim_cps_sym_init(&sx, &sym_grp, src);
@@ -1972,10 +2147,14 @@ int32_t aim_cps_search_ext(
     aim_int n_named = (aim_int)src->n_centers + (aim_int)src->n_extra_seeds;
     if (sx.active) aim_cps_geometry_seeds_sym(src, &sx, &s, &n_named);
     else aim_cps_geometry_seeds(src, &s);
+    /* the axes of rotation, where the points that every operation of a subgroup fixes are looked for in one dimension */
+    if (sx.active) {
+        rc = aim_cps_axis_seeds_sym(src, &sx, &jb, scratch, &s, &rep, ext);
+    }
     /* the nuclei and the caller's own seeds name places: the admit function is not asked about them */
     jb.n_exempt = n_named;
     aim_report_progress(ctx, "topology", 0.02, 0, max_rounds + 1, "seeding initial geometry");
-    rc = aim_cps_run(ctx, &jb, &s, &list, scratch, &rep, &sx, &oh);
+    if (rc == AIM_OK) rc = aim_cps_run(ctx, &jb, &s, &list, scratch, &rep, &sx, &oh);
     if (rc == AIM_OK) rc = aim_cps_unfold_stage(ctx, &jb, &sx, &oh, scratch, 0, &list, &ex, &rep, ext);
     jb.n_exempt = 0;
 
@@ -2239,10 +2418,12 @@ int32_t aim_cps_search_wfn_ext(
      * others by the group. The state of the run holds the group (a library call outside a run certifies the wavefunction). */
     aim_sym_group grp;
     memset(&grp, 0, sizeof(grp));
-    if (x->group) (void)aim_sym_group_copy(x->group, &grp);
-    else (void)aim_sym_get_wfn(ctx, wfn, &grp);
-    if (!(x->group && x->group_sites_filtered)) {
-        (void)aim_sym_group_filter_sites(ctx, &grp, wfn->n_atoms, wfn->atom_xyz, "critical-point search");
+    if (aim_cps_seed_thinning(ctx)) { /* without it the ascents are made at every nucleus and the search has no group */
+        if (x->group) (void)aim_sym_group_copy(x->group, &grp);
+        else (void)aim_sym_get_wfn(ctx, wfn, &grp);
+        if (!(x->group && x->group_sites_filtered)) {
+            (void)aim_sym_group_filter_sites(ctx, &grp, wfn->n_atoms, wfn->atom_xyz, "critical-point search");
+        }
     }
     aim_sym_orbits orb;
     uint8_t *only = NULL;

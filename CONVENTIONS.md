@@ -180,31 +180,48 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      one atom onto an inequivalent one. Before 0.0.2 the inversion was classified as an $x$ mirror (every centrosymmetric
      molecule lost its true $x$ plane, and an atom at an inversion centre had its dipole multiplied by the fold and its BIE
      samples reflected about one plane); a mirror has eigenvalues $(+1,+1,-1)$ and trace $+1$.
-   - **Critical points.** With a group of more than one operation the search of the exact density (`aim_cps_search_ext`)
-     looks for one point of each orbit. A seed that names a place (a nucleus, the near-nuclear maximum, a point on a line
-     between two nuclei of a unique pair, the centroid of a triple or quadruple, a point on the Hessian axes of a point
-     found, the midpoint of two points found) is started once for each orbit of such places, and a seed that fills space
-     (the shells about a nucleus of each orbit, the micro-shell about a point near a nucleus, the axes of a degenerate
-     eigenvalue of the Hessian, the Halton points of the box) is kept in the fundamental domain of the group, or of the
-     stabilizer of the point it surrounds, which leaves it the density per unit of volume that the full set has. The
-     points a Newton iteration reaches are unfolded by the group, one point of an orbit being the representative of the
-     others (a point that a seed reaches at an image of a point already found is not a second representative). One image
-     of every orbit is evaluated before the others are listed: the Newton step there is at most the site tolerance of the
-     state, and the density and the eigenvalues of the Hessian agree with the representative's to the larger of $10^{-6}$
-     and ten times the state tolerance. An orbit that fails is not unfolded; its images are started as seeds, and the
-     search counts it (`aim_cps_ext.n_orbits_explicit`). The mesh of 41 x 41 points on each face of the box is evaluated
-     once for each orbit of its points under the group, and the connectivity paths of the maxima are followed from one
-     bond point of each orbit. A box that the group does not map onto itself (the bounding box of a ring of three
-     hydrogens is not invariant under $C_3$) leaves most of that mesh in orbits of one point, so that the mesh, which is
-     10 086 of the density calls of a search of water without symmetry, is the one part of the search that the group
-     divides by less than its order. The multipole approximate density samples one center of each orbit and rotates the
-     real-harmonic coefficients of the others ($D^l(R)$, $l \le l_{\max}$, built from the harmonics of the module itself,
-     so that improper operations are included), projects the coefficients of a sampled center onto the harmonics that its
+   - **Critical points.** In 0.0.2 the search has no group by default (`cp.seed_thinning`, `--cp-seed-thinning`, off): it
+     starts every seed of the search without symmetry, and `--symmetry auto` does not shorten it, because the thinned
+     search missed a maximum and its bond point in the tail of LiH in the def2-TZVP basis (B48: 2 of the 7787 starts of
+     the full set reach them, none of the thinned set) with the Poincaré–Hopf sum still 1, which nothing in the search can
+     detect; the cost is the time of the critical-point search (benzene: about 1 s). The rest of this paragraph is what
+     the search does with `cp.seed_thinning` on, which is kept reachable and tested (`c_cps_orbit`), and which 0.0.3
+     restores as the default with a complete fix. With a group of more than one operation the search of the exact density
+     (`aim_cps_search_ext`) then looks for one point of each orbit. A seed that names a place (a nucleus, the near-nuclear
+     maximum, a point on a line between two nuclei of a unique pair, the centroid of a triple or quadruple, a point on the
+     Hessian axes of a point found, the midpoint of two points found) is started once for each orbit of such places, and a
+     seed that fills space (the shells about a nucleus of each orbit, the micro-shell about a point near a nucleus, the
+     axes of a degenerate eigenvalue of the Hessian, the Halton points of the box) is kept in the fundamental domain of
+     the group, or of the stabilizer of the point it surrounds, which leaves it the density per unit of volume that the
+     full set has. A point that every operation of a subgroup fixes lies in a fixed subspace, and its basin holds 1/|G| as
+     many of those seeds as the full set puts in it: where the subspace is an axis of rotation that at least half of the
+     operations fix pointwise (the axis of a linear molecule, the principal axis of $C_{nv}$, $D_{nh}$ and $D_{nd}$, each
+     axis of $D_{2h}$), the search looks for such points there, in one dimension. It evaluates the component of the
+     gradient along the axis on a grid of 0.25 bohr over the part of the line in the box (half of it when an operation
+     reverses the axis) and starts a Newton iteration at each interval in which it changes sign
+     (`aim_cps_ext.n_axes_scanned`, `n_eval_scan`); the tail of LiH in the def2-TZVP basis has a bond point, a maximum, a
+     cage and a ring on its axis that no seed of the shells or of the Halton sequence in the fundamental domain reaches,
+     and the scan finds them. The search remains a seeded search, in either mode: a point on no such axis is reached by
+     the seeds that name places, by the graph seeds from the points found and by 1/|G| of the seeds that fill space, and
+     the Poincaré–Hopf sum cannot tell that a maximum and its saddle are missing. The points a Newton iteration reaches
+     are unfolded by the group, one point of an orbit being the representative of the others (a point that a seed reaches
+     at an image of a point already found is not a second representative). One image of every orbit is evaluated before
+     the others are listed: the Newton step there is at most the site tolerance of the state, and the density and the
+     eigenvalues of the Hessian agree with the representative's to the larger of $10^{-6}$ and ten times the state
+     tolerance. An orbit that fails is not unfolded; its images are started as seeds, and the search counts it
+     (`aim_cps_ext.n_orbits_explicit`). The mesh of 41 x 41 points on each face of the box is evaluated once for each
+     orbit of its points under the group, and the connectivity paths of the maxima are followed from one bond point of
+     each orbit. A box that the group does not map onto itself (the bounding box of a ring of three hydrogens is not
+     invariant under $C_3$) leaves most of that mesh in orbits of one point, so that the mesh, which is 10 086 of the
+     density calls of a search of water without symmetry, is the one part of the search that the group divides by less
+     than its order. The multipole approximate density samples one center of each orbit and rotates the real-harmonic
+     coefficients of the others ($D^l(R)$, $l \le l_{\max}$, built from the harmonics of the module itself, so that
+     improper operations are included), projects the coefficients of a sampled center onto the harmonics that its
      stabilizer leaves invariant (the angular rule of the build is invariant under the signed permutations of the axes and
      under no other operation) and so is invariant under the group to rounding; the seeded search refines one candidate of
      each orbit on the density, checks one image as above, and starts the zone search from the representatives.
-     `--symmetry off` and the `report` mode run the search as it was, and `c_cps_orbit` gives the work of the two for six
-     molecules.
+     `--symmetry off`, the `report` mode and the default run the search as it was, and `c_cps_orbit` gives the work of the
+     two for six molecules and compares their points for the wavefunctions of `tests/data`.
    - **Four-component runs.** A four-component run takes its group from one four-component certificate for the flow, the
      orbits of its basins and its molecular reference. A library call certifies once, installs the state for the call and
      removes it; with ghost centres the group of the state acts on the real centres, which are those the flow sees. A basin
