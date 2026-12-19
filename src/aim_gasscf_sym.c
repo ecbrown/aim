@@ -1079,26 +1079,34 @@ AIM_INTERNAL double aim_gas_sym_state_tol(const aim_gas_sym *gs)
     return (gs && gs->state_tol > 0.0) ? gs->state_tol : 1e-8;
 }
 
-AIM_INTERNAL void aim_gas_sym_proj_apply(const aim_gas_sym *gs, double *K)
+AIM_INTERNAL int32_t aim_gas_sym_proj_apply(const aim_gas_sym *gs, double *K)
 {
-    if (!gs || !K || gs->proj_n < 1 || !gs->proj_t1 || !gs->proj_t2) return;
+    if (!gs || !K || gs->proj_n < 1 || gs->proj_n > AIM_SYM_MAX_OPS || gs->proj_m < 1 ||
+        !gs->proj_t1 || !gs->proj_t2) return AIM_ERR_ARG;
     const int32_t m = gs->proj_m;
+    if ((size_t)m > SIZE_MAX / (size_t)m) return AIM_ERR_RANGE;
     const size_t mm = (size_t)m * (size_t)m;
+    if (mm > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    for (int32_t k = 0; k < gs->proj_n; ++k) {
+        if (!gs->proj_U[k]) return AIM_ERR_ARG;
+    }
     double *acc = (double *)malloc(mm * sizeof(double));
-    if (!acc) return;
+    if (!acc) return AIM_ERR_NOMEM;
     memcpy(acc, K, mm * sizeof(double));
+    int32_t rc = AIM_OK;
     for (int32_t k = 0; k < gs->proj_n; ++k) {
         /* U K U^t */
-        if (aim_dgemm(0, 0, m, m, m, 1.0, gs->proj_U[k], K, 0.0, gs->proj_t1) != AIM_OK ||
-            aim_dgemm(0, 1, m, m, m, 1.0, gs->proj_t1, gs->proj_U[k], 0.0, gs->proj_t2) != AIM_OK) {
-            free(acc);
-            return;
-        }
+        rc = aim_dgemm(0, 0, m, m, m, 1.0, gs->proj_U[k], K, 0.0, gs->proj_t1);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, m, 1.0, gs->proj_t1, gs->proj_U[k], 0.0, gs->proj_t2);
+        if (rc != AIM_OK) break;
         for (size_t i = 0; i < mm; ++i) acc[i] += gs->proj_t2[i];
     }
-    const double inv = 1.0 / (double)(gs->proj_n + 1);
-    for (size_t i = 0; i < mm; ++i) K[i] = acc[i] * inv;
+    if (rc == AIM_OK) {
+        const double inv = 1.0 / (double)(gs->proj_n + 1);
+        for (size_t i = 0; i < mm; ++i) K[i] = acc[i] * inv;
+    }
     free(acc);
+    return rc;
 }
 
 /* What the point group did to the optimization, in words. With the group (--symmetry auto) and orbital spaces that it leaves closed

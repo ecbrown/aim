@@ -1915,16 +1915,30 @@ static void aim_gas_qn_direction(aim_gas_qn *q, const double *g, const double *h
 }
 
 /* a vector over the pairs of rotations, projected on the rotations that commute with the point group of the spaces */
-static void aim_gas_project_pairs(const aim_gas_sym *gs, int32_t m, size_t n_pair, const int32_t *pp, const int32_t *pq, double *Kbuf,
-                                  double *vec)
+static int32_t aim_gas_project_pairs(const aim_gas_sym *gs, int32_t m, size_t n_pair, const int32_t *pp, const int32_t *pq, double *Kbuf,
+                                     double *vec)
 {
+    if (m < 1 || !pp || !pq || !Kbuf || !vec) return AIM_ERR_ARG;
     memset(Kbuf, 0, (size_t)m * (size_t)m * sizeof(double));
     for (size_t k = 0; k < n_pair; ++k) {
         Kbuf[(size_t)pp[k] * (size_t)m + (size_t)pq[k]] = vec[k];
         Kbuf[(size_t)pq[k] * (size_t)m + (size_t)pp[k]] = -vec[k];
     }
-    aim_gas_sym_proj_apply(gs, Kbuf);
+    const int32_t rc = aim_gas_sym_proj_apply(gs, Kbuf);
+    if (rc != AIM_OK) return rc;
     for (size_t k = 0; k < n_pair; ++k) vec[k] = Kbuf[(size_t)pp[k] * (size_t)m + (size_t)pq[k]];
+    return AIM_OK;
+}
+
+static void aim_gas_projection_error(aim_gasscf_solve_report *report_out, int32_t status)
+{
+    char detail[96];
+    snprintf(detail, sizeof(detail), "GASSCF symmetry projection failed with status %d", (int)status);
+    aim_error_detail_set("%s", detail);
+    if (report_out) {
+        report_out->status = status;
+        snprintf(report_out->detail, sizeof(report_out->detail), "%s", detail);
+    }
 }
 
 /* the diagonal of the orbital Hessian for the rotation of the orbitals p and q, kept at or above the floor and where the step of
@@ -2545,7 +2559,8 @@ static aim_wfn *aim_gasscf_run_impl(
             if (dfx > proj_defect) proj_defect = dfx;
             if (nops > 1) {
                 memcpy(g_raw, g_vec, n_pair * sizeof(double));
-                aim_gas_project_pairs(gs, m, n_pair, pair_p, pair_q, K_step, g_vec);
+                rc = aim_gas_project_pairs(gs, m, n_pair, pair_p, pair_q, K_step, g_vec);
+                if (rc != AIM_OK) { aim_gas_projection_error(report_out, rc); break; }
                 double removed = 0.0;
                 for (size_t k = 0; k < n_pair; ++k) removed = fmax(removed, fabs(g_raw[k] - g_vec[k]));
                 if (removed > proj_defect) proj_defect = removed;
@@ -2584,7 +2599,10 @@ static aim_wfn *aim_gasscf_run_impl(
         for (int attempt = 0; attempt < 2 && !accepted; ++attempt) {
             if (attempt == 1) aim_gas_qn_reset(qn);   /* the quasi-Newton direction failed: the preconditioned gradient */
             aim_gas_qn_direction(qn, g_vec, h_vec, d_vec);
-            if (proj_now) aim_gas_project_pairs(gs, m, n_pair, pair_p, pair_q, K_step, d_vec);
+            if (proj_now) {
+                rc = aim_gas_project_pairs(gs, m, n_pair, pair_p, pair_q, K_step, d_vec);
+                if (rc != AIM_OK) { aim_gas_projection_error(report_out, rc); break; }
+            }
             double gd = 0.0, dmax = 0.0;
             for (size_t k = 0; k < n_pair; ++k) {
                 gd += g_vec[k] * d_vec[k];
@@ -2594,7 +2612,10 @@ static aim_wfn *aim_gasscf_run_impl(
                 /* not a descent direction (rounding): the preconditioned gradient */
                 aim_gas_qn_reset(qn);
                 aim_gas_qn_direction(qn, g_vec, h_vec, d_vec);
-                if (proj_now) aim_gas_project_pairs(gs, m, n_pair, pair_p, pair_q, K_step, d_vec);
+                if (proj_now) {
+                    rc = aim_gas_project_pairs(gs, m, n_pair, pair_p, pair_q, K_step, d_vec);
+                    if (rc != AIM_OK) { aim_gas_projection_error(report_out, rc); break; }
+                }
                 gd = 0.0; dmax = 0.0;
                 for (size_t k = 0; k < n_pair; ++k) {
                     gd += g_vec[k] * d_vec[k];
@@ -2812,6 +2833,7 @@ static aim_wfn *aim_gasscf_run_impl(
     /* an unconverged state is not handed back as if it were a solution */
     const int refuse = res && !converged && !(spec_opt && spec_opt->accept_unconverged);
     if (refuse) { aim_wfn_destroy(res); res = NULL; }
+    if (!res && rc != AIM_OK && report_out && report_out->status == AIM_OK) report_out->status = rc;
 
     free(orb_space); free(C_mo); free(C_try); free(F_in); free(F_ac); free(h_eff); free(eri_act);
     free(J_ap); free(c0); free(c0_try); free(gamma1); free(gspin); free(gamma2);

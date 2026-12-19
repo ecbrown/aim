@@ -1081,15 +1081,26 @@ static int run_constraint_io(void)
     return 0;
 }
 
+static int run_projection_error(void)
+{
+    double matrix = 0.0;
+    CHECK(aim_gas_sym_proj_apply(NULL, &matrix) == AIM_ERR_ARG,
+          "a null symmetry state must return an error instead of silently skipping projection");
+    CHECK(aim_gas_sym_proj_apply(NULL, NULL) == AIM_ERR_ARG,
+          "a null matrix must return an error instead of silently skipping projection");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s water|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model|ch3_converged|honest|constraint_io\n", argv[0]);
+        fprintf(stderr, "usage: %s water|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model|ch3_converged|honest|constraint_io|projection_error\n", argv[0]);
         return 2;
     }
     if (strcmp(argv[1], "ci_model") == 0) return run_ci_model();
     if (strcmp(argv[1], "ch3_converged") == 0) return run_converged();
     if (strcmp(argv[1], "honest") == 0) return run_honest();
     if (strcmp(argv[1], "constraint_io") == 0) return run_constraint_io();
+    if (strcmp(argv[1], "projection_error") == 0) return run_projection_error();
     return run_case(argv[1]);
 }

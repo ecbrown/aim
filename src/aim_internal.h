@@ -2337,7 +2337,7 @@ AIM_INTERNAL void aim_gas_sym_final_check(aim_gas_sym *gs, const double *S, int3
 AIM_INTERNAL int32_t aim_gas_sym_proj_prepare(
     aim_gas_sym *gs, const double *S, int32_t m, int32_t n_inact, int32_t n_act, const int32_t *orb_space, const double *C,
     const double *gamma1_act, double *defect_out);
-AIM_INTERNAL void aim_gas_sym_proj_apply(const aim_gas_sym *gs, double *K);
+AIM_INTERNAL int32_t aim_gas_sym_proj_apply(const aim_gas_sym *gs, double *K);
 /* the tolerance of the run for the symmetry of the state (ten times the convergence of the seed, at least 1e-8) */
 AIM_INTERNAL double aim_gas_sym_state_tol(const aim_gas_sym *gs);
 /* the report's constrained flag and words, from its mode, group, labels and projection: a symmetry-adapted GASSCF is a constrained
