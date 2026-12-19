@@ -666,7 +666,9 @@ int32_t aim_quad_1d_mono(
     if (rc == AIM_OK) {
         double max_tot_err = 0.0;
         for (int32_t c = 0; c < n_comp; ++c) {
-            double target = fmax(abs_tol, rel_tol * fabs(tot_val[c]));
+            /* the target the panels were accepted against: the relative tolerance is that of the largest component, and
+             * no smaller than that of an integral of order one (scale_est), not that of this component alone */
+            double target = fmax(abs_tol, rel_tol * fmax(scale_est, fabs(tot_val[c])));
             if (tot_err[c] > target) unconverged = 1;
             if (tot_err[c] > max_tot_err) max_tot_err = tot_err[c];
             integral_out[c] = tot_val[c];
