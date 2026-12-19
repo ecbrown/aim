@@ -870,6 +870,7 @@ enum {
     AIM_SYM_WORK_AOM_ROTATED,   /* atomic overlap blocks made as U M U^T from the block of the atom they are the image of */
     AIM_SYM_WORK_RSP_PSI,       /* grid points at which the electric response evaluated the (response) orbitals */
     AIM_SYM_WORK_PAIRS,         /* pairs of atoms or basins whose coupling or F(A, B) was computed (the others are copied) */
+    AIM_SYM_WORK_VXC_OWNER,     /* points of the V_xc pair term whose owner an ascent found (the others are images of those) */
     AIM_SYM_WORK_N = 8
 };
 

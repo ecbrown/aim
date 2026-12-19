@@ -426,437 +426,6 @@ static double aim_obs_becke_weight(int32_t nat, const double *at_xyz, int32_t ta
     return ans;
 }
 
-typedef struct aim_aom_grid_job {
-    const aim_wfn          *wfn;
-    const aim_basin_field  *bf;
-    int32_t                 nat;
-    const double           *at_xyz;
-    int32_t                 n_r;
-    int32_t                 n_ang;
-    const double           *rad_r;
-    const double           *rad_w;
-    const double           *ang_dir3;
-    const double           *ang_w;
-    int32_t                 n_occ_act;
-    const int32_t          *occ_idx;
-    const double           *occ_alpha;
-    const double           *occ_beta;
-    double                 *pts_xyz;
-    double                 *pts_w;
-    int32_t                *pts_owner;
-    double                 *pts_psi_re;  /* [total_pts * n_occ_act] */
-    double                 *pts_psi_im;  /* nullable */
-    unsigned char          *failed;
-    const aim_sym_group    *sym_grp;
-    const aim_sym_orbits   *sym_orb;
-    const double           *atom_dirs;  /* nullable [nat * 3 * n_ang]: the angular rule of a representative in the frame of its stabilizer */
-    const unsigned char    *dir_skip;   /* nullable [nat * n_ang]: 1 where the point is an image of another under the stabilizer */
-} aim_aom_grid_job;
-
-static void aim_aom_grid_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
-{
-    (void)tid;
-    aim_aom_grid_job *jb = (aim_aom_grid_job *)arg;
-    const aim_wfn *wfn = jb->wfn;
-    const int32_t nao = wfn->nao;
-    const int32_t has_im = (wfn->mo_C_im != NULL);
-    double *scratch = (double *)malloc((size_t)jb->bf->n_scratch * sizeof(double));
-    double *ao = (double *)malloc((size_t)nao * sizeof(double));
-    if (!scratch || !ao) {
-        free(scratch); free(ao);
-        for (aim_int k = begin; k < end; ++k) jb->failed[k] = 1;
-        return;
-    }
-
-    const int32_t n_per_atom = jb->n_r * jb->n_ang;
-    for (aim_int k = begin; k < end; ++k) {
-        int32_t a = (int32_t)(k / n_per_atom);
-        if (jb->sym_orb && jb->sym_orb->site_rep[a] != a) continue;
-        int32_t rem = (int32_t)(k % n_per_atom);
-        int32_t ir = rem / jb->n_ang;
-        int32_t ia = rem % jb->n_ang;
-        if (jb->dir_skip && jb->dir_skip[(size_t)a * (size_t)jb->n_ang + (size_t)ia]) {
-            jb->pts_w[k] = 0.0;
-            jb->pts_owner[k] = 0;
-            continue;
-        }
-
-        double r_val = jb->rad_r[ir];
-        double w_r = jb->rad_w[ir];
-
-        const double *d3 = (jb->atom_dirs ? jb->atom_dirs + 3u * (size_t)jb->n_ang * (size_t)a : jb->ang_dir3) + 3u * (size_t)ia;
-        double pt[3] = {
-            jb->at_xyz[3 * a + 0] + r_val * d3[0],
-            jb->at_xyz[3 * a + 1] + r_val * d3[1],
-            jb->at_xyz[3 * a + 2] + r_val * d3[2]
-        };
-        double w_bk = aim_obs_becke_weight(jb->nat, jb->at_xyz, a, pt);
-        if (!isfinite(w_bk)) {
-            jb->failed[k] = 1;
-            continue;
-        }
-        double w_tot = w_r * jb->ang_w[ia] * w_bk;
-
-        jb->pts_xyz[3 * k + 0] = pt[0];
-        jb->pts_xyz[3 * k + 1] = pt[1];
-        jb->pts_xyz[3 * k + 2] = pt[2];
-        jb->pts_w[k] = w_tot;
-
-        int32_t own = a;
-        int unresolved = 0;
-        if (jb->nat > 1) {
-            own = aim_basin_owner(jb->bf, pt, 1e-6, scratch, NULL, &unresolved, NULL);
-            if (own < 0 || own >= jb->nat) { jb->failed[k] = 2; continue; }
-        }
-        jb->pts_owner[k] = own;
-
-        if (aim_eval_ao_jet(wfn, pt, 0, ao) != AIM_OK) {
-            jb->failed[k] = 1;
-            continue;
-        }
-        double *pr = jb->pts_psi_re + (size_t)k * (size_t)jb->n_occ_act;
-        double *pim = has_im ? (jb->pts_psi_im + (size_t)k * (size_t)jb->n_occ_act) : NULL;
-        for (int32_t m = 0; m < jb->n_occ_act; ++m) {
-            int32_t i = jb->occ_idx[m];
-            const double *cre = wfn->no_C + (size_t)i * (size_t)nao;
-            const double *cim = has_im ? (wfn->mo_C_im + (size_t)i * (size_t)nao) : NULL;
-            double sr = 0.0, si = 0.0;
-            for (int32_t mu = 0; mu < nao; ++mu) {
-                double v = ao[mu];
-                sr += cre[mu] * v;
-                if (cim) si += cim[mu] * v;
-            }
-            pr[m] = sr;
-            if (pim) pim[m] = si;
-            if (unresolved && w_tot != 0.0 && (sr != 0.0 || si != 0.0)) jb->failed[k] = 2;
-        }
-    }
-    free(scratch);
-    free(ao);
-}
-
-static void aim_aom_partner_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
-{
-    (void)tid;
-    aim_aom_grid_job *jb = (aim_aom_grid_job *)arg;
-    if (!jb->sym_grp || !jb->sym_orb) return;
-    const aim_wfn *wfn = jb->wfn;
-    const int32_t nao = wfn->nao;
-    const int32_t has_im = (wfn->mo_C_im != NULL);
-    double *ao = (double *)malloc((size_t)nao * sizeof(double));
-    if (!ao) {
-        const int32_t n_per_atom = jb->n_r * jb->n_ang;
-        for (aim_int k = begin; k < end; ++k) {
-            int32_t a = (int32_t)(k / n_per_atom);
-            if (jb->sym_orb->site_rep[a] != a) jb->failed[k] = 1;
-        }
-        return;
-    }
-
-    const int32_t n_per_atom = jb->n_r * jb->n_ang;
-    for (aim_int k = begin; k < end; ++k) {
-        int32_t a = (int32_t)(k / n_per_atom);
-        int32_t rep = jb->sym_orb->site_rep[a];
-        if (rep == a) continue;
-        int32_t rem = (int32_t)(k % n_per_atom);
-        aim_int k_rep = (aim_int)rep * (aim_int)n_per_atom + (aim_int)rem;
-        if (jb->failed[k_rep]) {
-            jb->failed[k] = jb->failed[k_rep];
-            continue;
-        }
-        const aim_sym_op *op = &jb->sym_grp->ops[jb->sym_orb->site_rep_op[a]];
-        double pt[3];
-        aim_sym_apply_point(op, jb->sym_grp->com, jb->pts_xyz + 3 * k_rep, pt);
-        jb->pts_xyz[3 * k + 0] = pt[0];
-        jb->pts_xyz[3 * k + 1] = pt[1];
-        jb->pts_xyz[3 * k + 2] = pt[2];
-        double w_tot = jb->pts_w[k_rep];
-        jb->pts_w[k] = w_tot;
-
-        int32_t own_rep = jb->pts_owner[k_rep];
-        int32_t own = (jb->nat > 1 && op->atom_perm && own_rep >= 0 && own_rep < jb->nat)
-                    ? op->atom_perm[own_rep] : own_rep;
-        if (own < 0 || own >= jb->nat) {
-            jb->failed[k] = 2;
-            continue;
-        }
-        jb->pts_owner[k] = own;
-
-        if (aim_eval_ao_jet(wfn, pt, 0, ao) != AIM_OK) {
-            jb->failed[k] = 1;
-            continue;
-        }
-        double *pr = jb->pts_psi_re + (size_t)k * (size_t)jb->n_occ_act;
-        double *pim = has_im ? (jb->pts_psi_im + (size_t)k * (size_t)jb->n_occ_act) : NULL;
-        for (int32_t m = 0; m < jb->n_occ_act; ++m) {
-            int32_t i = jb->occ_idx[m];
-            const double *cre = wfn->no_C + (size_t)i * (size_t)nao;
-            const double *cim = has_im ? (wfn->mo_C_im + (size_t)i * (size_t)nao) : NULL;
-            double sr = 0.0, si = 0.0;
-            for (int32_t mu = 0; mu < nao; ++mu) {
-                double v = ao[mu];
-                sr += cre[mu] * v;
-                if (cim) si += cim[mu] * v;
-            }
-            pr[m] = sr;
-            if (pim) pim[m] = si;
-        }
-    }
-    free(ao);
-}
-
-typedef struct aim_vxc_pair_job {
-    int32_t         n_pairs;
-    const int32_t  *pair_ab;       /* [2 * n_pairs] */
-    const aim_int  *atom_start;
-    const aim_int  *atom_count;
-    const aim_int  *sorted_pts;
-    int32_t         n_occ;
-    int32_t         has_im;
-    const double   *pts_xyz;
-    const double   *pts_w;
-    const double   *u_a_re;        /* sqrt(n_{i,alpha}) * psi_i */
-    const double   *u_a_im;
-    const double   *u_b_re;
-    const double   *u_b_im;
-    double         *vxc_pair_vals; /* symmetric 2-way V_xc(A,B) + V_xc(B,A) */
-} aim_vxc_pair_job;
-
-static void aim_vxc_pair_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
-{
-    (void)tid;
-    aim_vxc_pair_job *jb = (aim_vxc_pair_job *)arg;
-    const int32_t no = jb->n_occ;
-
-    for (aim_int p = begin; p < end; ++p) {
-        int32_t a = jb->pair_ab[2 * p + 0];
-        int32_t b = jb->pair_ab[2 * p + 1];
-        aim_int ca = jb->atom_count[a], cb = jb->atom_count[b];
-        const aim_int *idx_a = jb->sorted_pts + jb->atom_start[a];
-        const aim_int *idx_b = jb->sorted_pts + jb->atom_start[b];
-
-        double sum_x = 0.0;
-        for (aim_int ia = 0; ia < ca; ++ia) {
-            aim_int ka = idx_a[ia];
-            double wa = jb->pts_w[ka];
-            if (wa == 0.0) continue;
-            const double *xa = jb->pts_xyz + 3 * ka;
-            const double *uar = jb->u_a_re + (size_t)ka * (size_t)no;
-            const double *uai = jb->has_im ? (jb->u_a_im + (size_t)ka * (size_t)no) : NULL;
-            const double *ubr = jb->u_b_re + (size_t)ka * (size_t)no;
-            const double *ubi = jb->has_im ? (jb->u_b_im + (size_t)ka * (size_t)no) : NULL;
-
-            for (aim_int ib = 0; ib < cb; ++ib) {
-                aim_int kb = idx_b[ib];
-                double wb = jb->pts_w[kb];
-                if (wb == 0.0) continue;
-                const double *xb = jb->pts_xyz + 3 * kb;
-                double dx = xa[0] - xb[0];
-                double dy = xa[1] - xb[1];
-                double dz = xa[2] - xb[2];
-                double r12 = sqrt(dx * dx + dy * dy + dz * dz);
-                if (r12 == 0.0) {
-                    sum_x = NAN; /* A shared quadrature point cannot have two basin owners. */
-                    break;
-                }
-
-                const double *var = jb->u_a_re + (size_t)kb * (size_t)no;
-                const double *vai = jb->has_im ? (jb->u_a_im + (size_t)kb * (size_t)no) : NULL;
-                const double *vbr = jb->u_b_re + (size_t)kb * (size_t)no;
-                const double *vbi = jb->has_im ? (jb->u_b_im + (size_t)kb * (size_t)no) : NULL;
-
-                double ga_r = 0.0, ga_i = 0.0, gb_r = 0.0, gb_i = 0.0;
-                for (int32_t m = 0; m < no; ++m) {
-                    ga_r += uar[m] * var[m];
-                    gb_r += ubr[m] * vbr[m];
-                    if (uai && vai) {
-                        ga_r += uai[m] * vai[m];
-                        ga_i += uar[m] * vai[m] - uai[m] * var[m];
-                    }
-                    if (ubi && vbi) {
-                        gb_r += ubi[m] * vbi[m];
-                        gb_i += ubr[m] * vbi[m] - ubi[m] * vbr[m];
-                    }
-                }
-                double ga2 = ga_r * ga_r + ga_i * ga_i;
-                double gb2 = gb_r * gb_r + gb_i * gb_i;
-                sum_x -= (wa * wb) * 0.5 * (ga2 + gb2) / r12;
-            }
-        }
-        /* Two-way interatomic XC energy V_xc(A, B) = - (1/2) * 2 sum_sigma int int |gamma|^2 / r12 */
-        jb->vxc_pair_vals[p] = 2.0 * sum_x;
-    }
-}
-
-/* Grid points with their Becke weights, basin owners and occupied-orbital values, built at a given adaptive
- * quadrature tolerance. The interbasin pair term V_xc(A, B) uses its own, coarser point set: its accuracy target
- * differs from that of the one-centre atomic overlap matrices. */
-typedef struct aim_aom_points {
-    aim_int  n;
-    double  *xyz;
-    double  *w;
-    int32_t *owner;
-    double  *psi_re; /* [n * n_occ_act] */
-    double  *psi_im; /* nullable */
-} aim_aom_points;
-
-static void aim_aom_points_free(aim_aom_points *pp)
-{
-    free(pp->xyz); free(pp->w); free(pp->owner); free(pp->psi_re); free(pp->psi_im);
-    memset(pp, 0, sizeof(*pp));
-}
-
-static int32_t aim_aom_points_build(
-    aim_ctx *ctx, const aim_wfn *wfn, const aim_basin_field *bf, int32_t n_atoms,
-    const aim_sym_group *sym_grp, const aim_sym_orbits *sym_orb, double tol,
-    int32_t n_occ_act, const int32_t *occ_idx, const double *occ_a, const double *occ_b, aim_aom_points *pp)
-{
-    memset(pp, 0, sizeof(*pp));
-    int32_t n_r = 0, n_ang = 0;
-    double *rad_r = NULL, *rad_w = NULL, *ang_d3 = NULL, *ang_w = NULL;
-    int32_t rc = aim_quad_build_multicenter_grid_tol(
-        ctx, tol, AIM_QUAD_RAD_BECKE, 0.85, 80.0, bf, n_atoms, wfn->atom_xyz,
-        sym_orb, 50, &n_r, &rad_r, &rad_w, &n_ang, &ang_d3, &ang_w);
-    if (rc != AIM_OK) return rc;
-    const size_t nocc = (size_t)(n_occ_act > 0 ? n_occ_act : 1);
-    if (n_r <= 0 || n_ang <= 0 || n_r > INT32_MAX / n_ang ||
-        (size_t)n_atoms > SIZE_MAX / (size_t)n_r / (size_t)n_ang / (3u * sizeof(double)) ||
-        (size_t)n_atoms * (size_t)n_r * (size_t)n_ang > SIZE_MAX / nocc / sizeof(double)) {
-        free(rad_r); free(rad_w); free(ang_d3); free(ang_w);
-        return AIM_ERR_RANGE;
-    }
-    const aim_int tot = (aim_int)n_atoms * (aim_int)n_r * (aim_int)n_ang;
-    pp->xyz = (double *)malloc(3u * (size_t)tot * sizeof(double));
-    pp->w = (double *)malloc((size_t)tot * sizeof(double));
-    pp->owner = (int32_t *)malloc((size_t)tot * sizeof(int32_t));
-    pp->psi_re = (double *)malloc((size_t)tot * nocc * sizeof(double));
-    pp->psi_im = wfn->mo_C_im ? (double *)malloc((size_t)tot * nocc * sizeof(double)) : NULL;
-    unsigned char *failed = (unsigned char *)calloc((size_t)tot, 1u);
-    if (!pp->xyz || !pp->w || !pp->owner || !pp->psi_re || (wfn->mo_C_im && !pp->psi_im) || !failed) {
-        free(rad_r); free(rad_w); free(ang_d3); free(ang_w); free(failed);
-        aim_aom_points_free(pp);
-        return AIM_ERR_NOMEM;
-    }
-    aim_aom_grid_job gj;
-    gj.wfn = wfn;
-    gj.bf = bf;
-    gj.nat = n_atoms;
-    gj.at_xyz = wfn->atom_xyz;
-    gj.n_r = n_r;
-    gj.n_ang = n_ang;
-    gj.rad_r = rad_r; gj.rad_w = rad_w;
-    gj.ang_dir3 = ang_d3; gj.ang_w = ang_w;
-    gj.n_occ_act = n_occ_act;
-    gj.occ_idx = occ_idx; gj.occ_alpha = occ_a; gj.occ_beta = occ_b;
-    gj.pts_xyz = pp->xyz; gj.pts_w = pp->w;
-    gj.pts_owner = pp->owner;
-    gj.pts_psi_re = pp->psi_re;
-    gj.pts_psi_im = pp->psi_im;
-    gj.failed = failed;
-    gj.sym_grp = sym_grp;
-    gj.sym_orb = sym_orb;
-    gj.atom_dirs = NULL;
-    gj.dir_skip = NULL;
-    aim_parallel_for(ctx, tot, aim_aom_grid_worker, &gj);
-    if (sym_grp) aim_parallel_for(ctx, tot, aim_aom_partner_worker, &gj);
-    free(rad_r); free(rad_w); free(ang_d3); free(ang_w);
-    for (aim_int k = 0; rc == AIM_OK && k < tot; ++k) {
-        if (failed[k]) rc = failed[k] == 2 ? AIM_ERR_CONVERGE : AIM_ERR_NOMEM;
-    }
-    free(failed);
-    if (rc != AIM_OK) { aim_aom_points_free(pp); return rc; }
-    pp->n = tot;
-    return AIM_OK;
-}
-
-/* Basin moment matrices of the pair products u_{s,m} u_{s,n} (m <= n, spin s), Cartesian components
- * 1, x, y, z, xx, xy, xz, yy, yz, zz about the basin centre, accumulated in fixed point order. */
-typedef struct aim_vxc_moment_job {
-    int32_t        n_rank;
-    const aim_int *atom_start;
-    const aim_int *sorted_pts;
-    const double  *centers;  /* [3 * n_atoms] */
-    const double  *pts_xyz;
-    const double  *pts_w;
-    const double  *u_a;      /* [n_pts * n_rank] */
-    const double  *u_b;
-    double        *mom;      /* [n_atoms * 2 * n_pairs_mn * 10] */
-} aim_vxc_moment_job;
-
-static void aim_vxc_moment_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
-{
-    (void)tid;
-    aim_vxc_moment_job *jb = (aim_vxc_moment_job *)arg;
-    const int32_t r = jb->n_rank;
-    const size_t n_mn = (size_t)r * (size_t)(r + 1) / 2u;
-    for (aim_int a = begin; a < end; ++a) {
-        double *M = jb->mom + (size_t)a * 2u * n_mn * 10u;
-        memset(M, 0, 2u * n_mn * 10u * sizeof(double));
-        const double *c = jb->centers + 3 * a;
-        for (aim_int q = jb->atom_start[a]; q < jb->atom_start[a + 1]; ++q) {
-            aim_int k = jb->sorted_pts[q];
-            double w = jb->pts_w[k];
-            if (w == 0.0) continue;
-            double x = jb->pts_xyz[3 * k] - c[0], y = jb->pts_xyz[3 * k + 1] - c[1], z = jb->pts_xyz[3 * k + 2] - c[2];
-            const double comp[10] = {1.0, x, y, z, x * x, x * y, x * z, y * y, y * z, z * z};
-            for (int s = 0; s < 2; ++s) {
-                const double *u = (s == 0 ? jb->u_a : jb->u_b) + (size_t)k * (size_t)r;
-                double *Ms = M + (size_t)s * n_mn * 10u;
-                size_t mn = 0;
-                for (int32_t m = 0; m < r; ++m) {
-                    double wm = w * u[m];
-                    for (int32_t n = m; n < r; ++n, ++mn) {
-                        double v = wm * u[n];
-                        if (v == 0.0) continue;
-                        double *dst = Ms + mn * 10u;
-                        for (int t = 0; t < 10; ++t) dst[t] += v * comp[t];
-                    }
-                }
-            }
-        }
-    }
-}
-
-/* Second-order multipole value of -sum_s sum_{m,n} <u_m u_n|1/r12|u_m u_n> between basins A and B with centres
- * R_A, R_B (R = R_B - R_A, D = |R|). Returns the full value and, in *t2, the second-order part. */
-static double aim_vxc_far_pair(const double *MA, const double *MB, size_t n_mn, int32_t r,
-                               const double R[3], double *t2_out)
-{
-    const double D2 = R[0] * R[0] + R[1] * R[1] + R[2] * R[2];
-    const double D = sqrt(D2), D3 = D2 * D, D5 = D3 * D2;
-    double tot0 = 0.0, tot1 = 0.0, tot2 = 0.0;
-    for (int s = 0; s < 2; ++s) {
-        const double *A = MA + (size_t)s * n_mn * 10u;
-        const double *B = MB + (size_t)s * n_mn * 10u;
-        size_t mn = 0;
-        for (int32_t m = 0; m < r; ++m) {
-            for (int32_t n = m; n < r; ++n, ++mn) {
-                const double *a = A + mn * 10u, *b = B + mn * 10u;
-                const double mult = (m == n) ? 1.0 : 2.0;
-                const double qa = a[0], qb = b[0];
-                /* second moments as 3x3: xx xy xz / xy yy yz / xz yz zz */
-                const double Qa[3][3] = {{a[4], a[5], a[6]}, {a[5], a[7], a[8]}, {a[6], a[8], a[9]}};
-                const double Qb[3][3] = {{b[4], b[5], b[6]}, {b[5], b[7], b[8]}, {b[6], b[8], b[9]}};
-                double t0 = qa * qb / D;
-                double t1 = (R[0] * (a[1] * qb - b[1] * qa) + R[1] * (a[2] * qb - b[2] * qa) +
-                             R[2] * (a[3] * qb - b[3] * qa)) / D3;
-                double t2 = 0.0;
-                for (int i = 0; i < 3; ++i) {
-                    for (int j = 0; j < 3; ++j) {
-                        double Tij = (3.0 * R[i] * R[j] - (i == j ? D2 : 0.0)) / (2.0 * D5);
-                        t2 += Tij * (qa * Qb[i][j] - a[1 + i] * b[1 + j] - b[1 + i] * a[1 + j] + Qa[i][j] * qb);
-                    }
-                }
-                tot0 += mult * t0;
-                tot1 += mult * t1;
-                tot2 += mult * t2;
-            }
-        }
-    }
-    if (t2_out) *t2_out = -tot2;
-    return -(tot0 + tot1 + tot2);
-}
-
 /* ---------------------------------------------------------------------------------------------------------------
  * The AOM of all atoms from the grids of the orbit representatives, and of those only on the wedge of the stabilizer
  *
@@ -1188,6 +757,502 @@ static int32_t aim_aom_wedge_verify(const aim_basin_field *bf, const aim_aom_wed
     }
     free(scr);
     return rc;
+}
+
+typedef struct aim_aom_grid_job {
+    const aim_wfn          *wfn;
+    const aim_basin_field  *bf;
+    int32_t                 nat;
+    const double           *at_xyz;
+    int32_t                 n_r;
+    int32_t                 n_ang;
+    const double           *rad_r;
+    const double           *rad_w;
+    const double           *ang_dir3;
+    const double           *ang_w;
+    int32_t                 n_occ_act;
+    const int32_t          *occ_idx;
+    const double           *occ_alpha;
+    const double           *occ_beta;
+    double                 *pts_xyz;
+    double                 *pts_w;
+    int32_t                *pts_owner;
+    double                 *pts_psi_re;  /* [total_pts * n_occ_act] */
+    double                 *pts_psi_im;  /* nullable */
+    unsigned char          *failed;
+    const aim_sym_group    *sym_grp;
+    const aim_sym_orbits   *sym_orb;
+    const double           *atom_dirs;  /* nullable [nat * 3 * n_ang]: the angular rule of a representative in the frame of its stabilizer */
+    const unsigned char    *dir_skip;   /* nullable [nat * n_ang]: 1 where the point is an image of another under the stabilizer */
+    const aim_aom_wedge    *img_wedge;  /* nullable: the points the wedge skips take their owner from their representative's, which is
+                                         * an image under the stabilizer, instead of an ascent (the pair-term points, which need them) */
+    int32_t                 phase;      /* with img_wedge: 1 the points that are classified, 2 the images (the others of the job) */
+} aim_aom_grid_job;
+
+static void aim_aom_grid_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_aom_grid_job *jb = (aim_aom_grid_job *)arg;
+    const aim_wfn *wfn = jb->wfn;
+    const int32_t nao = wfn->nao;
+    const int32_t has_im = (wfn->mo_C_im != NULL);
+    double *scratch = (double *)malloc((size_t)jb->bf->n_scratch * sizeof(double));
+    double *ao = (double *)malloc((size_t)nao * sizeof(double));
+    if (!scratch || !ao) {
+        free(scratch); free(ao);
+        for (aim_int k = begin; k < end; ++k) jb->failed[k] = 1;
+        return;
+    }
+
+    const int32_t n_per_atom = jb->n_r * jb->n_ang;
+    for (aim_int k = begin; k < end; ++k) {
+        int32_t a = (int32_t)(k / n_per_atom);
+        if (jb->sym_orb && jb->sym_orb->site_rep[a] != a) continue;
+        int32_t rem = (int32_t)(k % n_per_atom);
+        int32_t ir = rem / jb->n_ang;
+        int32_t ia = rem % jb->n_ang;
+        if (jb->dir_skip && jb->dir_skip[(size_t)a * (size_t)jb->n_ang + (size_t)ia]) {
+            jb->pts_w[k] = 0.0;
+            jb->pts_owner[k] = 0;
+            continue;
+        }
+        int is_img = 0;
+        if (jb->img_wedge) {
+            is_img = jb->img_wedge->skip[(size_t)a * (size_t)jb->n_ang + (size_t)ia] != 0;
+            if ((jb->phase == 1 && is_img) || (jb->phase == 2 && !is_img)) continue;
+        }
+
+        double r_val = jb->rad_r[ir];
+        double w_r = jb->rad_w[ir];
+
+        const double *d3 = (jb->atom_dirs ? jb->atom_dirs + 3u * (size_t)jb->n_ang * (size_t)a : jb->ang_dir3) + 3u * (size_t)ia;
+        double pt[3] = {
+            jb->at_xyz[3 * a + 0] + r_val * d3[0],
+            jb->at_xyz[3 * a + 1] + r_val * d3[1],
+            jb->at_xyz[3 * a + 2] + r_val * d3[2]
+        };
+        double w_bk = aim_obs_becke_weight(jb->nat, jb->at_xyz, a, pt);
+        if (!isfinite(w_bk)) {
+            jb->failed[k] = 1;
+            continue;
+        }
+        double w_tot = w_r * jb->ang_w[ia] * w_bk;
+
+        jb->pts_xyz[3 * k + 0] = pt[0];
+        jb->pts_xyz[3 * k + 1] = pt[1];
+        jb->pts_xyz[3 * k + 2] = pt[2];
+        jb->pts_w[k] = w_tot;
+
+        int32_t own = a;
+        int unresolved = 0;
+        if (jb->nat > 1 && is_img) {
+            /* the image under an operation h of the stabilizer of a point that phase 1 classified: the owner of the image
+             * is the image of the owner (verified at run time on a sample by the caller) */
+            const aim_aom_wedge *wg = jb->img_wedge;
+            const size_t ad = (size_t)a * (size_t)jb->n_ang + (size_t)ia;
+            const aim_int k_rep = (aim_int)a * (aim_int)n_per_atom + (aim_int)ir * (aim_int)jb->n_ang + (aim_int)wg->rep_dir[ad];
+            if (jb->failed[k_rep]) { jb->failed[k] = jb->failed[k_rep]; continue; }
+            const int32_t own_rep = jb->pts_owner[k_rep];
+            const aim_sym_op *h = &jb->sym_grp->ops[wg->h_ops[jb->sym_orb->site_orbit_id[a]][wg->op_of[ad]]];
+            own = (h->atom_perm && own_rep >= 0 && own_rep < jb->nat) ? h->atom_perm[own_rep] : own_rep;
+            if (own < 0 || own >= jb->nat) { jb->failed[k] = 2; continue; }
+        } else if (jb->nat > 1) {
+            own = aim_basin_owner(jb->bf, pt, 1e-6, scratch, NULL, &unresolved, NULL);
+            if (own < 0 || own >= jb->nat) { jb->failed[k] = 2; continue; }
+        }
+        jb->pts_owner[k] = own;
+
+        if (aim_eval_ao_jet(wfn, pt, 0, ao) != AIM_OK) {
+            jb->failed[k] = 1;
+            continue;
+        }
+        double *pr = jb->pts_psi_re + (size_t)k * (size_t)jb->n_occ_act;
+        double *pim = has_im ? (jb->pts_psi_im + (size_t)k * (size_t)jb->n_occ_act) : NULL;
+        for (int32_t m = 0; m < jb->n_occ_act; ++m) {
+            int32_t i = jb->occ_idx[m];
+            const double *cre = wfn->no_C + (size_t)i * (size_t)nao;
+            const double *cim = has_im ? (wfn->mo_C_im + (size_t)i * (size_t)nao) : NULL;
+            double sr = 0.0, si = 0.0;
+            for (int32_t mu = 0; mu < nao; ++mu) {
+                double v = ao[mu];
+                sr += cre[mu] * v;
+                if (cim) si += cim[mu] * v;
+            }
+            pr[m] = sr;
+            if (pim) pim[m] = si;
+            if (unresolved && w_tot != 0.0 && (sr != 0.0 || si != 0.0)) jb->failed[k] = 2;
+        }
+    }
+    free(scratch);
+    free(ao);
+}
+
+static void aim_aom_partner_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_aom_grid_job *jb = (aim_aom_grid_job *)arg;
+    if (!jb->sym_grp || !jb->sym_orb) return;
+    const aim_wfn *wfn = jb->wfn;
+    const int32_t nao = wfn->nao;
+    const int32_t has_im = (wfn->mo_C_im != NULL);
+    double *ao = (double *)malloc((size_t)nao * sizeof(double));
+    if (!ao) {
+        const int32_t n_per_atom = jb->n_r * jb->n_ang;
+        for (aim_int k = begin; k < end; ++k) {
+            int32_t a = (int32_t)(k / n_per_atom);
+            if (jb->sym_orb->site_rep[a] != a) jb->failed[k] = 1;
+        }
+        return;
+    }
+
+    const int32_t n_per_atom = jb->n_r * jb->n_ang;
+    for (aim_int k = begin; k < end; ++k) {
+        int32_t a = (int32_t)(k / n_per_atom);
+        int32_t rep = jb->sym_orb->site_rep[a];
+        if (rep == a) continue;
+        int32_t rem = (int32_t)(k % n_per_atom);
+        aim_int k_rep = (aim_int)rep * (aim_int)n_per_atom + (aim_int)rem;
+        if (jb->failed[k_rep]) {
+            jb->failed[k] = jb->failed[k_rep];
+            continue;
+        }
+        const aim_sym_op *op = &jb->sym_grp->ops[jb->sym_orb->site_rep_op[a]];
+        double pt[3];
+        aim_sym_apply_point(op, jb->sym_grp->com, jb->pts_xyz + 3 * k_rep, pt);
+        jb->pts_xyz[3 * k + 0] = pt[0];
+        jb->pts_xyz[3 * k + 1] = pt[1];
+        jb->pts_xyz[3 * k + 2] = pt[2];
+        double w_tot = jb->pts_w[k_rep];
+        jb->pts_w[k] = w_tot;
+
+        int32_t own_rep = jb->pts_owner[k_rep];
+        int32_t own = (jb->nat > 1 && op->atom_perm && own_rep >= 0 && own_rep < jb->nat)
+                    ? op->atom_perm[own_rep] : own_rep;
+        if (own < 0 || own >= jb->nat) {
+            jb->failed[k] = 2;
+            continue;
+        }
+        jb->pts_owner[k] = own;
+
+        if (aim_eval_ao_jet(wfn, pt, 0, ao) != AIM_OK) {
+            jb->failed[k] = 1;
+            continue;
+        }
+        double *pr = jb->pts_psi_re + (size_t)k * (size_t)jb->n_occ_act;
+        double *pim = has_im ? (jb->pts_psi_im + (size_t)k * (size_t)jb->n_occ_act) : NULL;
+        for (int32_t m = 0; m < jb->n_occ_act; ++m) {
+            int32_t i = jb->occ_idx[m];
+            const double *cre = wfn->no_C + (size_t)i * (size_t)nao;
+            const double *cim = has_im ? (wfn->mo_C_im + (size_t)i * (size_t)nao) : NULL;
+            double sr = 0.0, si = 0.0;
+            for (int32_t mu = 0; mu < nao; ++mu) {
+                double v = ao[mu];
+                sr += cre[mu] * v;
+                if (cim) si += cim[mu] * v;
+            }
+            pr[m] = sr;
+            if (pim) pim[m] = si;
+        }
+    }
+    free(ao);
+}
+
+typedef struct aim_vxc_pair_job {
+    int32_t         n_pairs;
+    const int32_t  *pair_ab;       /* [2 * n_pairs] */
+    const aim_int  *atom_start;
+    const aim_int  *atom_count;
+    const aim_int  *sorted_pts;
+    int32_t         n_occ;
+    int32_t         has_im;
+    const double   *pts_xyz;
+    const double   *pts_w;
+    const double   *u_a_re;        /* sqrt(n_{i,alpha}) * psi_i */
+    const double   *u_a_im;
+    const double   *u_b_re;
+    const double   *u_b_im;
+    double         *vxc_pair_vals; /* symmetric 2-way V_xc(A,B) + V_xc(B,A) */
+} aim_vxc_pair_job;
+
+static void aim_vxc_pair_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_vxc_pair_job *jb = (aim_vxc_pair_job *)arg;
+    const int32_t no = jb->n_occ;
+
+    for (aim_int p = begin; p < end; ++p) {
+        int32_t a = jb->pair_ab[2 * p + 0];
+        int32_t b = jb->pair_ab[2 * p + 1];
+        aim_int ca = jb->atom_count[a], cb = jb->atom_count[b];
+        const aim_int *idx_a = jb->sorted_pts + jb->atom_start[a];
+        const aim_int *idx_b = jb->sorted_pts + jb->atom_start[b];
+
+        double sum_x = 0.0;
+        for (aim_int ia = 0; ia < ca; ++ia) {
+            aim_int ka = idx_a[ia];
+            double wa = jb->pts_w[ka];
+            if (wa == 0.0) continue;
+            const double *xa = jb->pts_xyz + 3 * ka;
+            const double *uar = jb->u_a_re + (size_t)ka * (size_t)no;
+            const double *uai = jb->has_im ? (jb->u_a_im + (size_t)ka * (size_t)no) : NULL;
+            const double *ubr = jb->u_b_re + (size_t)ka * (size_t)no;
+            const double *ubi = jb->has_im ? (jb->u_b_im + (size_t)ka * (size_t)no) : NULL;
+
+            for (aim_int ib = 0; ib < cb; ++ib) {
+                aim_int kb = idx_b[ib];
+                double wb = jb->pts_w[kb];
+                if (wb == 0.0) continue;
+                const double *xb = jb->pts_xyz + 3 * kb;
+                double dx = xa[0] - xb[0];
+                double dy = xa[1] - xb[1];
+                double dz = xa[2] - xb[2];
+                double r12 = sqrt(dx * dx + dy * dy + dz * dz);
+                if (r12 == 0.0) {
+                    sum_x = NAN; /* A shared quadrature point cannot have two basin owners. */
+                    break;
+                }
+
+                const double *var = jb->u_a_re + (size_t)kb * (size_t)no;
+                const double *vai = jb->has_im ? (jb->u_a_im + (size_t)kb * (size_t)no) : NULL;
+                const double *vbr = jb->u_b_re + (size_t)kb * (size_t)no;
+                const double *vbi = jb->has_im ? (jb->u_b_im + (size_t)kb * (size_t)no) : NULL;
+
+                double ga_r = 0.0, ga_i = 0.0, gb_r = 0.0, gb_i = 0.0;
+                for (int32_t m = 0; m < no; ++m) {
+                    ga_r += uar[m] * var[m];
+                    gb_r += ubr[m] * vbr[m];
+                    if (uai && vai) {
+                        ga_r += uai[m] * vai[m];
+                        ga_i += uar[m] * vai[m] - uai[m] * var[m];
+                    }
+                    if (ubi && vbi) {
+                        gb_r += ubi[m] * vbi[m];
+                        gb_i += ubr[m] * vbi[m] - ubi[m] * vbr[m];
+                    }
+                }
+                double ga2 = ga_r * ga_r + ga_i * ga_i;
+                double gb2 = gb_r * gb_r + gb_i * gb_i;
+                sum_x -= (wa * wb) * 0.5 * (ga2 + gb2) / r12;
+            }
+        }
+        /* Two-way interatomic XC energy V_xc(A, B) = - (1/2) * 2 sum_sigma int int |gamma|^2 / r12 */
+        jb->vxc_pair_vals[p] = 2.0 * sum_x;
+    }
+}
+
+/* Grid points with their Becke weights, basin owners and occupied-orbital values, built at a given adaptive
+ * quadrature tolerance. The interbasin pair term V_xc(A, B) uses its own, coarser point set: its accuracy target
+ * differs from that of the one-centre atomic overlap matrices. */
+typedef struct aim_aom_points {
+    aim_int  n;
+    double  *xyz;
+    double  *w;
+    int32_t *owner;
+    double  *psi_re; /* [n * n_occ_act] */
+    double  *psi_im; /* nullable */
+} aim_aom_points;
+
+static void aim_aom_points_free(aim_aom_points *pp)
+{
+    free(pp->xyz); free(pp->w); free(pp->owner); free(pp->psi_re); free(pp->psi_im);
+    memset(pp, 0, sizeof(*pp));
+}
+
+static int32_t aim_aom_points_build(
+    aim_ctx *ctx, const aim_wfn *wfn, const aim_basin_field *bf, int32_t n_atoms,
+    const aim_sym_group *sym_grp, const aim_sym_orbits *sym_orb, double tol,
+    int32_t n_occ_act, const int32_t *occ_idx, const double *occ_a, const double *occ_b, aim_aom_points *pp)
+{
+    memset(pp, 0, sizeof(*pp));
+    int32_t n_r = 0, n_ang = 0;
+    double *rad_r = NULL, *rad_w = NULL, *ang_d3 = NULL, *ang_w = NULL;
+    int32_t rc = aim_quad_build_multicenter_grid_tol(
+        ctx, tol, AIM_QUAD_RAD_BECKE, 0.85, 80.0, bf, n_atoms, wfn->atom_xyz,
+        sym_orb, 50, &n_r, &rad_r, &rad_w, &n_ang, &ang_d3, &ang_w);
+    if (rc != AIM_OK) return rc;
+    const size_t nocc = (size_t)(n_occ_act > 0 ? n_occ_act : 1);
+    if (n_r <= 0 || n_ang <= 0 || n_r > INT32_MAX / n_ang ||
+        (size_t)n_atoms > SIZE_MAX / (size_t)n_r / (size_t)n_ang / (3u * sizeof(double)) ||
+        (size_t)n_atoms * (size_t)n_r * (size_t)n_ang > SIZE_MAX / nocc / sizeof(double)) {
+        free(rad_r); free(rad_w); free(ang_d3); free(ang_w);
+        return AIM_ERR_RANGE;
+    }
+    const aim_int tot = (aim_int)n_atoms * (aim_int)n_r * (aim_int)n_ang;
+    pp->xyz = (double *)malloc(3u * (size_t)tot * sizeof(double));
+    pp->w = (double *)malloc((size_t)tot * sizeof(double));
+    pp->owner = (int32_t *)malloc((size_t)tot * sizeof(int32_t));
+    pp->psi_re = (double *)malloc((size_t)tot * nocc * sizeof(double));
+    pp->psi_im = wfn->mo_C_im ? (double *)malloc((size_t)tot * nocc * sizeof(double)) : NULL;
+    unsigned char *failed = (unsigned char *)calloc((size_t)tot, 1u);
+    if (!pp->xyz || !pp->w || !pp->owner || !pp->psi_re || (wfn->mo_C_im && !pp->psi_im) || !failed) {
+        free(rad_r); free(rad_w); free(ang_d3); free(ang_w); free(failed);
+        aim_aom_points_free(pp);
+        return AIM_ERR_NOMEM;
+    }
+    aim_aom_grid_job gj;
+    gj.wfn = wfn;
+    gj.bf = bf;
+    gj.nat = n_atoms;
+    gj.at_xyz = wfn->atom_xyz;
+    gj.n_r = n_r;
+    gj.n_ang = n_ang;
+    gj.rad_r = rad_r; gj.rad_w = rad_w;
+    gj.ang_dir3 = ang_d3; gj.ang_w = ang_w;
+    gj.n_occ_act = n_occ_act;
+    gj.occ_idx = occ_idx; gj.occ_alpha = occ_a; gj.occ_beta = occ_b;
+    gj.pts_xyz = pp->xyz; gj.pts_w = pp->w;
+    gj.pts_owner = pp->owner;
+    gj.pts_psi_re = pp->psi_re;
+    gj.pts_psi_im = pp->psi_im;
+    gj.failed = failed;
+    gj.sym_grp = sym_grp;
+    gj.sym_orb = sym_orb;
+    gj.atom_dirs = NULL;
+    gj.dir_skip = NULL;
+    gj.img_wedge = NULL;
+    gj.phase = 0;
+    /* the representatives' grids in the frames of their stabilizers; with obs.partner_rotation the points that are images of
+     * another under it take their owner from that point's (the ascent is what the points cost), verified on a sample, and the
+     * partners' grids are images of the representatives' as before */
+    aim_aom_wedge wg;
+    memset(&wg, 0, sizeof(wg));
+    int have_wg = 0;
+    int64_t n_asc = 0;
+    if (sym_grp && sym_orb && sym_grp->n_ops > 1) {
+        have_wg = aim_aom_wedge_build(sym_grp, sym_orb, n_atoms, wfn->atom_xyz, n_ang, ang_d3, ang_w,
+                                      aim_ctx_param_i64_or(ctx, "obs.partner_rotation", 1) != 0, &wg) == AIM_OK;
+    }
+    gj.atom_dirs = have_wg ? wg.dirs : NULL;
+    if (have_wg && wg.reduced) {
+        gj.img_wedge = &wg;
+        gj.phase = 1;
+        aim_parallel_for(ctx, tot, aim_aom_grid_worker, &gj);
+        gj.phase = 2;
+        aim_parallel_for(ctx, tot, aim_aom_grid_worker, &gj);
+        int64_t n_cls = 0;
+        if (aim_aom_wedge_verify(bf, &wg, sym_grp, sym_orb, wfn->atom_xyz, n_r, rad_r, (aim_int)n_r * (aim_int)n_ang, pp->w,
+                                 pp->owner, &n_cls) != AIM_OK) {
+            aim_aom_wedge_free(&wg);
+            have_wg = aim_aom_wedge_build(sym_grp, sym_orb, n_atoms, wfn->atom_xyz, n_ang, ang_d3, ang_w, 0, &wg) == AIM_OK;
+            gj.atom_dirs = have_wg ? wg.dirs : NULL;
+            gj.img_wedge = NULL;
+            gj.phase = 0;
+            memset(failed, 0, (size_t)tot);
+            aim_parallel_for(ctx, tot, aim_aom_grid_worker, &gj);
+            n_asc = (int64_t)sym_orb->n_orbits * (int64_t)n_r * (int64_t)n_ang;
+        }
+        n_asc += n_cls;
+        if (gj.img_wedge) {
+            for (int32_t o = 0; o < sym_orb->n_orbits; ++o) {
+                const size_t a = (size_t)sym_orb->rep_sites[o];
+                for (int32_t j = 0; j < n_ang; ++j) n_asc += wg.skip[a * (size_t)n_ang + (size_t)j] ? 0 : (int64_t)n_r;
+            }
+        }
+    } else {
+        aim_parallel_for(ctx, tot, aim_aom_grid_worker, &gj);
+        n_asc = (int64_t)(sym_orb ? sym_orb->n_orbits : n_atoms) * (int64_t)n_r * (int64_t)n_ang;
+    }
+    if (n_atoms > 1) aim_sym_work_add(ctx, AIM_SYM_WORK_VXC_OWNER, n_asc);
+    gj.img_wedge = NULL;
+    gj.phase = 0;
+    if (sym_grp) aim_parallel_for(ctx, tot, aim_aom_partner_worker, &gj);
+    aim_aom_wedge_free(&wg);
+    free(rad_r); free(rad_w); free(ang_d3); free(ang_w);
+    for (aim_int k = 0; rc == AIM_OK && k < tot; ++k) {
+        if (failed[k]) rc = failed[k] == 2 ? AIM_ERR_CONVERGE : AIM_ERR_NOMEM;
+    }
+    free(failed);
+    if (rc != AIM_OK) { aim_aom_points_free(pp); return rc; }
+    pp->n = tot;
+    return AIM_OK;
+}
+
+/* Basin moment matrices of the pair products u_{s,m} u_{s,n} (m <= n, spin s), Cartesian components
+ * 1, x, y, z, xx, xy, xz, yy, yz, zz about the basin centre, accumulated in fixed point order. */
+typedef struct aim_vxc_moment_job {
+    int32_t        n_rank;
+    const aim_int *atom_start;
+    const aim_int *sorted_pts;
+    const double  *centers;  /* [3 * n_atoms] */
+    const double  *pts_xyz;
+    const double  *pts_w;
+    const double  *u_a;      /* [n_pts * n_rank] */
+    const double  *u_b;
+    double        *mom;      /* [n_atoms * 2 * n_pairs_mn * 10] */
+} aim_vxc_moment_job;
+
+static void aim_vxc_moment_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_vxc_moment_job *jb = (aim_vxc_moment_job *)arg;
+    const int32_t r = jb->n_rank;
+    const size_t n_mn = (size_t)r * (size_t)(r + 1) / 2u;
+    for (aim_int a = begin; a < end; ++a) {
+        double *M = jb->mom + (size_t)a * 2u * n_mn * 10u;
+        memset(M, 0, 2u * n_mn * 10u * sizeof(double));
+        const double *c = jb->centers + 3 * a;
+        for (aim_int q = jb->atom_start[a]; q < jb->atom_start[a + 1]; ++q) {
+            aim_int k = jb->sorted_pts[q];
+            double w = jb->pts_w[k];
+            if (w == 0.0) continue;
+            double x = jb->pts_xyz[3 * k] - c[0], y = jb->pts_xyz[3 * k + 1] - c[1], z = jb->pts_xyz[3 * k + 2] - c[2];
+            const double comp[10] = {1.0, x, y, z, x * x, x * y, x * z, y * y, y * z, z * z};
+            for (int s = 0; s < 2; ++s) {
+                const double *u = (s == 0 ? jb->u_a : jb->u_b) + (size_t)k * (size_t)r;
+                double *Ms = M + (size_t)s * n_mn * 10u;
+                size_t mn = 0;
+                for (int32_t m = 0; m < r; ++m) {
+                    double wm = w * u[m];
+                    for (int32_t n = m; n < r; ++n, ++mn) {
+                        double v = wm * u[n];
+                        if (v == 0.0) continue;
+                        double *dst = Ms + mn * 10u;
+                        for (int t = 0; t < 10; ++t) dst[t] += v * comp[t];
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* Second-order multipole value of -sum_s sum_{m,n} <u_m u_n|1/r12|u_m u_n> between basins A and B with centres
+ * R_A, R_B (R = R_B - R_A, D = |R|). Returns the full value and, in *t2, the second-order part. */
+static double aim_vxc_far_pair(const double *MA, const double *MB, size_t n_mn, int32_t r,
+                               const double R[3], double *t2_out)
+{
+    const double D2 = R[0] * R[0] + R[1] * R[1] + R[2] * R[2];
+    const double D = sqrt(D2), D3 = D2 * D, D5 = D3 * D2;
+    double tot0 = 0.0, tot1 = 0.0, tot2 = 0.0;
+    for (int s = 0; s < 2; ++s) {
+        const double *A = MA + (size_t)s * n_mn * 10u;
+        const double *B = MB + (size_t)s * n_mn * 10u;
+        size_t mn = 0;
+        for (int32_t m = 0; m < r; ++m) {
+            for (int32_t n = m; n < r; ++n, ++mn) {
+                const double *a = A + mn * 10u, *b = B + mn * 10u;
+                const double mult = (m == n) ? 1.0 : 2.0;
+                const double qa = a[0], qb = b[0];
+                /* second moments as 3x3: xx xy xz / xy yy yz / xz yz zz */
+                const double Qa[3][3] = {{a[4], a[5], a[6]}, {a[5], a[7], a[8]}, {a[6], a[8], a[9]}};
+                const double Qb[3][3] = {{b[4], b[5], b[6]}, {b[5], b[7], b[8]}, {b[6], b[8], b[9]}};
+                double t0 = qa * qb / D;
+                double t1 = (R[0] * (a[1] * qb - b[1] * qa) + R[1] * (a[2] * qb - b[2] * qa) +
+                             R[2] * (a[3] * qb - b[3] * qa)) / D3;
+                double t2 = 0.0;
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = 0; j < 3; ++j) {
+                        double Tij = (3.0 * R[i] * R[j] - (i == j ? D2 : 0.0)) / (2.0 * D5);
+                        t2 += Tij * (qa * Qb[i][j] - a[1 + i] * b[1 + j] - b[1 + i] * a[1 + j] + Qa[i][j] * qb);
+                    }
+                }
+                tot0 += mult * t0;
+                tot1 += mult * t1;
+                tot2 += mult * t2;
+            }
+        }
+    }
+    if (t2_out) *t2_out = -tot2;
+    return -(tot0 + tot1 + tot2);
 }
 
 typedef struct aim_aom_rot {
@@ -1564,6 +1629,8 @@ static int32_t aim_aom_integrate(
     gj.sym_orb = have_sym ? &sym_orb : NULL;
     gj.atom_dirs = (have_sym && rot.have_wg) ? rot.wg.dirs : NULL;
     gj.dir_skip = (use_rot && rot.have_wg && rot.wg.reduced) ? rot.wg.skip : NULL;
+    gj.img_wedge = NULL;
+    gj.phase = 0;
 
     t_stage = aim_sym_now_ns();
     aim_parallel_for(ctx, tot_pts, aim_aom_grid_worker, &gj);

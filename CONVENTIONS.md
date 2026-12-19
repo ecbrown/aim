@@ -107,7 +107,9 @@ Automated engineering agents and verification workflows are first-class citizens
      operations that are signed permutations in that frame is classified (the ascent that dominates the stage) and given orbital
      values, a sample of the points left out is classified and compared with the image of the owner at run time, and the grid
      is sorted in full if one differs (`obs.partner_rotation`, default on; off sums every point of the same oriented grids,
-     which is what the rotated matrices are tested against). Pair terms, the spin-spin coupling tensors $J(A,B)$ with their
+     which is what the rotated matrices are tested against). The points of the pair term $V_{xc}(A,B)$ are built the same way
+     (the owner of an image point is the image of its representative's owner, checked on a sample; the pair sum needs the
+     orbitals at every point, so they are evaluated there). Pair terms, the spin-spin coupling tensors $J(A,B)$ with their
      terms on each basin and the four-component $F(A,B)$ behind $\delta(A,B)$, are formed for one pair of each orbit of the
      pairs under the group and copied to the others (rotated, and transposed when the operation exchanges the two sites; the
      same switch). Currents and tensor fields require their own invariance checks. Crystals keep the octant rule and torus topology only where the cubic group maps the lattice,

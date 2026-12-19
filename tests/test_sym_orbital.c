@@ -303,8 +303,9 @@ static int test_aom(const mol *m, int rotated)
 
     const int32_t nat = m->n, nno = w->n_no;
     aim_aom_atom_result res[2][8];
-    double *mat[2], *del[2];
-    int64_t psi[2], owner[2], rotated_blocks[2];
+    double *mat[2], *del[2], *vxc[2] = {NULL, NULL};
+    int64_t psi[2], owner[2], rotated_blocks[2], vxc_owner[2] = {0, 0};
+    const int with_vxc = !rotated; /* the pair term V_xc(A, B) on its own points: the same grid in both runs */
     double secs[2];
     for (int mode = 0; mode < 2; ++mode) { /* 0: from U, 1: the sum over every point */
         aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
@@ -314,13 +315,15 @@ static int test_aom(const mol *m, int rotated)
         mat[mode] = (double *)calloc((size_t)nat * (size_t)nno * (size_t)nno, sizeof(double));
         del[mode] = (double *)calloc((size_t)nat * (size_t)nat, sizeof(double));
         memset(res[mode], 0, sizeof(res[mode]));
+        if (with_vxc) vxc[mode] = (double *)calloc((size_t)nat * (size_t)nat, sizeof(double));
         clock_t t0 = clock();
-        const int32_t rc = aim_compute_aom_localization(ctx, w, nat, NULL, res[mode], mat[mode], del[mode], NULL);
+        const int32_t rc = aim_compute_aom_localization(ctx, w, nat, NULL, res[mode], mat[mode], del[mode], vxc[mode]);
         secs[mode] = (double)(clock() - t0) / (double)CLOCKS_PER_SEC;
         CHECK(rc == AIM_OK, "%s: AOM rc %d (mode %d)", m->name, (int)rc, mode);
         psi[mode] = aim_sym_work_count(ctx, AIM_SYM_WORK_AOM_PSI);
         owner[mode] = aim_sym_work_count(ctx, AIM_SYM_WORK_AOM_OWNER);
         rotated_blocks[mode] = aim_sym_work_count(ctx, AIM_SYM_WORK_AOM_ROTATED);
+        vxc_owner[mode] = aim_sym_work_count(ctx, AIM_SYM_WORK_VXC_OWNER);
         aim_ctx_destroy(ctx);
     }
     double d_mat = max_abs_diff(mat[0], mat[1], (size_t)nat * (size_t)nno * (size_t)nno);
@@ -349,7 +352,16 @@ static int test_aom(const mol *m, int rotated)
           (long long)psi[0], (long long)rep_pts);
     CHECK(rotated_blocks[0] > 0 && rotated_blocks[1] == 0, "rotated blocks: %lld, %lld", (long long)rotated_blocks[0],
           (long long)rotated_blocks[1]);
-    for (int mode = 0; mode < 2; ++mode) { free(mat[mode]); free(del[mode]); }
+    if (with_vxc) {
+        const double d_vxc = max_abs_diff(vxc[0], vxc[1], (size_t)nat * (size_t)nat);
+        double vmax = 0.0;
+        for (int i = 0; i < nat * nat; ++i) if (fabs(vxc[1][i]) > vmax) vmax = fabs(vxc[1][i]);
+        printf("   V_xc(A,B) pair term, points classified on the wedge vs every point: %.2e (largest %.3f); ownership ascents %lld vs %lld\n",
+               d_vxc, vmax, (long long)vxc_owner[0], (long long)vxc_owner[1]);
+        CHECK(vmax > 1e-3 && d_vxc < 1e-8 * (1.0 + vmax), "%s: the pair term differs: %.2e", m->name, d_vxc);
+        CHECK(vxc_owner[0] > 0 && vxc_owner[0] < vxc_owner[1], "pair-term ascents: %lld vs %lld", (long long)vxc_owner[0], (long long)vxc_owner[1]);
+    }
+    for (int mode = 0; mode < 2; ++mode) { free(mat[mode]); free(del[mode]); free(vxc[mode]); }
     aim_wfn_destroy(w);
     (void)secs;
     return 0;
