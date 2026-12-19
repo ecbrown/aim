@@ -358,6 +358,136 @@ residuals, each with `residual_hartree`, `tolerance_hartree`, `numeric_status` a
 integration is converged with its errors recorded; it is `failed` when a residual or the population is outside its tolerance, and
 `unresolved` otherwise.
 
+## Qualification receipt template
+
+A host's qualification in its `0.0.2.n` patch release is one document, `QUALIFICATION.md` in the host's `aim-<host>` branch, and the receipts
+it cites. This section says what the document must contain; a host copies the skeleton below and fills every field, or states why a field
+does not apply. It uses the evidence tags **[M]** measured by a command whose output is a file named here, **[C]** read from code at the
+file and line cited, and **[P]** pending (a run that has not been made). A statement without a tag is not evidence. Nothing in a receipt is
+copied from another run: a number that is cited comes from a file whose digest the receipt records.
+
+### 1. Header, binaries and conditions
+
+| Field | Content |
+| --- | --- |
+| Host | name, repository, branch `aim-<host>`, HEAD commit, upstream base commit and the number of commits above it |
+| aim | the `v0.0.2.n` tag and commit, `aim --version`, sha256 of the CLI, `AIM_VERSION_STRING` of the bundle |
+| Hosted bundle | sha256 of the vendored `aim.h` and `aim.c` and of `aim.LICENSE`, the `aim.manifest` of the host tree, and whether the digests equal those of the aim build under test (`tools/vendor_hosted_aim.sh --verify`) |
+| Host build | build directory, generator, build type, compiler and version, BLAS and integer model, options that enable the bridge, sha256 of the executable under test |
+| Binaries | one row per binary that carries results (a regression suite may run on one build while a fix is built in another): name, file, source commit, sha256, the results taken with it; and the baseline build before the host's aim commits |
+| Conditions | threads and scheduling of the host and of aim, whether a shared lock was held, pauses, and which results ran under which conditions; a test that fails under a restricted scheduling is rerun at normal priority on the same binary before it is called a failure |
+
+### 2. State of the qualification
+
+One table with a row for each deliverable (exporter honesty, energy-term manifest, approximation record, refusals, the seven acceptance
+items, the six silent-failure classes, the per-observable verdicts, the upstream suite, the zoo campaign, the receipts, the size ladder,
+the direct route) and its state: done, pending [P], or open with the item number of section 8.
+
+### 3. Acceptance items 1 to 7
+
+Answer each item of "Acceptance for an electronic state exported to AIM" above, in order, with its evidence and one of **Met**, **Partly met**
+or **Open**:
+
+1. native density dataset, basis and orbital ordering; 2. the reconstructed field against the native one (the tolerance stated before the run,
+the matrix-level checks, and the density at off-nucleus points on every export path, refusing to write on failure, with the points and the
+tolerances); 3. the RDM hierarchy as a table, one row per rank and species sector, labelled `exact full`, `exact with explicit reconstruction`,
+`active-space only`, `model-derived` or `unavailable`, with the label that the file carries; 4. container and digest binding: solver
+checkpoint, state identity, exported field, aim library and raw evidence by digest; 5. a successful run is not proof: what the exporter does
+when the density is absent or unverifiable; 6. each observable against the RDM sectors it uses, and whether aim evaluated an instantaneous 3D
+field, a stationary ridge, a time-dependent 4D event or a joint density; 7. the three signed residuals with their tolerances fixed beforehand:
+
+| State | native E (hartree) | AIM molecular minus native | regional minus molecular | regional minus native | per term: one-electron, nuclear, two-electron | verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+
+with the reference precision of the native number and the integration evidence (`unconverged=`, the per-basin errors). Agreement through
+cancellation, a native number copied into an aim result, or a regional sum normalized to a target does not qualify.
+
+### 4. The six silent-failure classes
+
+For every class of "Silent-failure classes in host exports" above, in order (operator label against the operator solved; native total with
+terms no record names; approximated integrals not declared; state mislabelled or convergence asserted; exported density not the native
+density; format defects), a row: does the class apply to this host; the record or check the host writes; the evidence (a test, a receipt,
+a commit); the verdict (met, partly met, open). A class that does not apply says why.
+
+### 5. Verdicts per observable
+
+One row for each method the host exports and one column for each observable, each cell **Q** qualified, **U** unresolved (reason in a lettered
+note), **N** unavailable (reason) or **P** pending:
+
+| Method | topology | N | L, G, K | point density | multipoles | BIE | molecular energy | per-term native reconciliation |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+Rows to include where the host has them: the closed-shell and open-shell references, Kohn-Sham states, a declared density fitting or other
+approximation, a dispersion or embedding term, point charges, the direct route (in-process bridge) against the file route, and each correlated
+method. A Kohn-Sham or approximated state is **U** or **N** in the energy columns with the terms named, never **Q**.
+
+### 6. Evidence
+
+**6.1 Routes.** The file route and the direct route on the same state: the largest difference of a population and of each regional quantity.
+**6.2 Defects found in the host while qualifying**, with the commit that fixed each. **6.3 The host's own regression suite**, on the binary named
+in section 1, one row per test:
+
+| Test | Set | Result | Seconds | Scheduling | First run | Baseline build | Rerun | Note |
+| --- | --- | --- | ---: | --- | --- | --- | --- | --- |
+
+Result is **passed**, **failed-preexisting** (it fails on the baseline build too, at the same place; the note names the place), **failed-regression**
+(it passes on the baseline and fails now) or **not run**; every failure is rerun on the baseline before it is classified, and a regression is a
+blocker. The table is generated from the suite's own results file, never typed. **6.4 The test-molecule (zoo) campaign** run with
+`--stop-on-problem`, one row per molecule:
+
+| Molecule | Method | Export | `native_terms` | `status` | `unresolved=` | Problem and its disposition |
+| --- | --- | --- | --- | --- | --- | --- |
+
+A molecule is `completed` only when `aim verify --audit` ends in `status=passed`, or in `status=partial` with every name after `unresolved=`
+accounted for in section 5; a `failed` stops the campaign and is diagnosed before the next case. **6.5 Acceptance receipts**, below. **6.6 The size
+ladder:** water and the all-trans n-alkanes in the same deck, per member the host's wall time and peak memory, the export sizes, aim's load
+time and peak memory, the run time, `sum_N` and its residual, whether basin interaction energies were formed, and the residuals of the audit;
+the first member that fails, and why.
+
+### 7. Receipts
+
+One receipt per unit, a unit being a canary through one route or one refusal. A command reruns every unit from an aim build and a host build
+and writes, below one directory per unit, the inputs, the host's output, the WFX and AIM-H5 files, the logs of every aim command, the audit
+and the energy comparison as text, `aim.result.v1.json` (the envelope of `schemas/aim-result-v1.schema.json`, assembled by the host's tooling
+and checked against the schema) and `receipt.json`; then `index.json`, `RECEIPTS.md` and `SHA256SUMS` of the whole tree. `receipt.json`:
+
+```
+{
+  "receipt": "<host>-aim-<version>-unit-v1",
+  "canary": "<name>", "route": "wfx" | "direct" | "refusal", "what": "<one line>", "method": "<RHF | UHF | KS-DFT ...>",
+  "created_utc": "<RFC 3339>",
+  "inputs": { "<file>": { "file": "<name>", "sha256": "<64 hex>" } },
+  "input_for_aim_sha256": "<64 hex>",
+  "solver_checkpoint": { "file": "<name>" | null, "sha256": "<64 hex>", "bytes": <n> },
+  "native": { "energy_hartree": <number>, "kind": "<HF | DFT ...>" },
+  "provenance": {
+    "host": { "head": "<commit>", "binary_sha256": "<64 hex>", "banner": { ... }, "banner_commit_is_head": <bool> },
+    "bundle": { "aim_build_hosted_sha256": { "aim.h": "...", "aim.c": "..." }, "vendored_in_host_sha256": { "aim.h": "...", "aim.c": "..." } },
+    "aim_cli": { "version": "<AIM_VERSION_STRING>", "sha256": "<64 hex>" }
+  },
+  "commands": [ { "argv": [ ... ], "status": <n>, "seconds": <number> } ],
+  "files": { "<name>": { "sha256": "<64 hex>", "bytes": <n> } },
+  "checks": [ { "name": "...", "value": <number>, "tolerance": <number>, "pass": <bool>, "note": "..." } ],
+  "verdict": { "<observable>": { "status": "qualified" | "unresolved" | "unavailable" | "failed", "reason": "..." } },
+  "status": "passed" | "partial" | "failed"
+}
+```
+
+The tolerances in `checks` are constants of the receipt tool, set before the first run, and the unit's `status` is `passed` only when every
+verdict is `qualified`, `partial` when none failed, and `failed` otherwise. Each receipt includes a negative control that the host's export or
+check refuses (a manifest tampered by 1e-4 must turn `native_terms` into `failed`; an interchanged pair of primitives must be flagged by the
+density comparison), and a refusal unit for each system the exporter refuses (point charges, counterpoise, an approximation it cannot declare):
+the exit status, the reason, and no file written.
+
+### 8. Open items, not claimed, reproduction
+
+**Open items**: numbered, each with what is missing, who owns it (the host or aim), and the receipt that closes it; the template's section 2 refers
+to them by number. **Not claimed**: every state, method, basis class, operator and size the qualification does not cover, stated as a
+sentence, with the limits of each comparison (the precision of the native evaluator, the points compared, the functions not covered).
+**Reproduction**: the commands, from a clean checkout of the host's `aim-<host>` branch and the aim tag, that rebuild the host with the
+vendored bundle, rerun the suite, the campaign, the receipts and the ladder, and regenerate the tables of sections 6.3 to 6.6 from their results
+files.
+
 ## Historical host sync notes through 2026-12-05
 
 State 2026-12-04: DIRAC, Dalton, OpenMolcas, PySCF carried hosted v1.4.0 (branch ecbrown, clean, level with the
