@@ -10,6 +10,13 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(_WIN32)
+#  include <process.h>
+#  define AIM_TEST_PID() ((int)_getpid())
+#else
+#  include <unistd.h>
+#  define AIM_TEST_PID() ((int)getpid())
+#endif
 
 static int expect(int condition, const char *message)
 {
@@ -57,6 +64,404 @@ static int check_active_pair(void)
                     "matched RDMs enable exact pair density");
     aim_wfn_destroy(w);
     return ok;
+}
+
+/* ---- the archive as a structure: counts, borrowed views, deep copies, clone, selection, maps, coverage, load ---- */
+
+static int str_is(const char *s, const char *want)
+{
+    return s != NULL && strcmp(s, want) == 0;
+}
+
+#define CHECKA(cond, msg)                                                                                  \
+    do {                                                                                                   \
+        if (!(cond)) {                                                                                     \
+            fprintf(stderr, "FAIL: %s (line %d)\n", (msg), __LINE__);                                      \
+            return 0;                                                                                      \
+        }                                                                                                  \
+    } while (0)
+
+/* A one-atom helium WFX with a one-state RDM catalog: state 42 with a primary-orbital link (the file of c_mcp_run). */
+static int write_archive_wfx(const char *path)
+{
+    const double coefficient = pow(1.0 / 3.14159265358979323846, 0.75);
+    char text[10000];
+    int n = snprintf(text, sizeof(text),
+        "<Title>\n Synthetic He with an RDM state catalog\n</Title>\n<Keywords>\n GTO\n</Keywords>\n"
+        "<Number of Nuclei>\n 1\n</Number of Nuclei>\n<Number of Primitives>\n 1\n</Number of Primitives>\n"
+        "<Number of Occupied Molecular Orbitals>\n 1\n</Number of Occupied Molecular Orbitals>\n"
+        "<Net Charge>\n 0.0\n</Net Charge>\n<Number of Electrons>\n 2\n</Number of Electrons>\n"
+        "<Nuclear Charges>\n 2.0\n</Nuclear Charges>\n"
+        "<Nuclear Cartesian Coordinates>\n 0.0 0.0 0.0\n</Nuclear Cartesian Coordinates>\n"
+        "<Primitive Centers>\n 1\n</Primitive Centers>\n<Primitive Types>\n 1\n</Primitive Types>\n"
+        "<Primitive Exponents>\n 0.5\n</Primitive Exponents>\n"
+        "<Molecular Orbital Occupation Numbers>\n 2.0\n</Molecular Orbital Occupation Numbers>\n"
+        "<Molecular Orbital Primitive Coefficients>\n<MO Number>\n 1\n</MO Number>\n %.17e\n"
+        "</Molecular Orbital Primitive Coefficients>\n"
+        "<AIM Extended WFX Version>\n AIM-WFX-3.0 archive test\n</AIM Extended WFX Version>\n"
+        "<Extended MO Count>\n 1\n</Extended MO Count>\n"
+        "<Extended MO Primitive Coefficients>\n<MO Number>\n 1\n</MO Number>\n %.17e\n"
+        "</Extended MO Primitive Coefficients>\n"
+        "<AIM RDM State Catalog>\n<AIM State Identity Record>\n<AIM State ID>\n 42\n</AIM State ID>\n"
+        "<AIM Has Native Root>\n 1\n</AIM Has Native Root>\n<AIM Native Root>\n 0\n</AIM Native Root>\n"
+        "<AIM Native Root Index Base>\n 0\n</AIM Native Root Index Base>\n"
+        "<AIM Native Root Resolved>\n 1\n</AIM Native Root Resolved>\n<AIM State Symmetry>\n A1\n</AIM State Symmetry>\n"
+        "<AIM State Spin Sector>\n closed_shell\n</AIM State Spin Sector>\n"
+        "<AIM Has State Multiplicity>\n 1\n</AIM Has State Multiplicity>\n<AIM State Multiplicity>\n 1\n</AIM State Multiplicity>\n"
+        "<AIM Has State Spin Projection>\n 1\n</AIM Has State Spin Projection>\n<AIM State Spin Projection>\n 0.0\n</AIM State Spin Projection>\n"
+        "<AIM Has State Energy>\n 1\n</AIM Has State Energy>\n<AIM State Energy Hartree>\n -1.0\n</AIM State Energy Hartree>\n"
+        "<AIM Has Ensemble ID>\n 0\n</AIM Has Ensemble ID>\n<AIM Has Ensemble Member>\n 0\n</AIM Has Ensemble Member>\n"
+        "<AIM Has Ensemble Weight>\n 0\n</AIM Has Ensemble Weight>\n"
+        "<AIM Producer>\n synthetic_test_fixture\n</AIM Producer>\n"
+        "<AIM Method>\n RHF\n</AIM Method>\n<AIM State Label>\n He test state\n</AIM State Label>\n"
+        "<AIM State Solved>\n 1\n</AIM State Solved>\n<AIM State Converged>\n 1\n</AIM State Converged>\n"
+        "<AIM State Selected>\n 1\n</AIM State Selected>\n<AIM RDM Block Link>\n"
+        "<AIM RDM Record ID>\n -1\n</AIM RDM Record ID>\n<AIM RDM Rank>\n 1\n</AIM RDM Rank>\n"
+        "<AIM WFX State Ordinal>\n 1\n</AIM WFX State Ordinal>\n<AIM Density Kind>\n PRIMARY_ORBITALS\n</AIM Density Kind>\n"
+        "<AIM RDM Storage>\n PRIMARY_ORBITALS\n</AIM RDM Storage>\n</AIM RDM Block Link>\n"
+        "</AIM State Identity Record>\n</AIM RDM State Catalog>\n<End of WFX File>\n",
+        coefficient, coefficient);
+    if (n < 0 || (size_t)n >= sizeof(text)) return 0;
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return 0;
+    const size_t length = (size_t)n;
+    const int write_error = fwrite(text, 1u, length, fp) != length;
+    const int close_error = fclose(fp) != 0;
+    return !write_error && !close_error;
+}
+
+static int check_archive_accessors(void)
+{
+    aim_rdm_archive *a = NULL, *b = NULL;
+    const char *electron2[2] = {"electron", "electron"};
+    const char *basis_orth4[4] = {"orthonormal", "orthonormal", "orthonormal", "orthonormal"};
+    const char *basis_orth2[2] = {"orthonormal", "orthonormal"};
+    const char *species4[4] = {"electron", "electron", "electron", "electron"};
+    const char *species2[2] = {"electron", "electron"};
+    const char *spin4[4] = {NULL, NULL, NULL, NULL}, *spin2[2] = {NULL, NULL};
+    const uint64_t dims4[4] = {2u, 2u, 2u, 2u}, dims2[2] = {2u, 2u};
+    double pair[16] = {0.0}, one[4] = {1.0, 0.0, 0.0, 1.0};
+    pair[offset4(0u, 1u, 0u, 1u)] = pair[offset4(1u, 0u, 1u, 0u)] = 1.0;
+    pair[offset4(0u, 1u, 1u, 0u)] = pair[offset4(1u, 0u, 0u, 1u)] = -1.0;
+
+    aim_rdm_state s0, s1, st;
+    memset(&s0, 0, sizeof(s0));
+    s0.state_id = 0; s0.producer = "unit"; s0.method = "CI"; s0.has_native_root = 1; s0.native_root = 1;
+    s0.root_index_base = 0; s0.root_resolved = 1; s0.symmetry = "A1"; s0.spin_sector = "singlet";
+    s0.has_multiplicity = 1; s0.multiplicity = 1; s0.has_spin_projection = 1; s0.spin_projection = 0.0;
+    s0.label = "ground"; s0.has_energy = 1; s0.energy = -1.25; s0.solved = 1; s0.converged = 1; s0.selected = 1;
+    memset(&s1, 0, sizeof(s1));
+    s1.state_id = 1; s1.label = "excited"; s1.has_energy = 1; s1.energy = -0.75; s1.solved = 1;
+    s1.has_ensemble_id = 1; s1.ensemble_id = 7; s1.ensemble_label = "avg"; s1.has_ensemble_member = 1;
+    s1.ensemble_member = 1; s1.has_ensemble_weight = 1; s1.ensemble_weight = 0.5;
+
+    aim_rdm_basis_root root = {"orthonormal", 2u};
+    const double identity[4] = {1.0, 0.0, 0.0, 1.0};
+    const uint64_t active[2] = {0u, 1u};
+    aim_rdm_basis_map map;
+    memset(&map, 0, sizeof(map));
+    map.basis_id = "active"; map.parent_basis_id = "orthonormal"; map.state_id = -1; map.n_parent_functions = 2u;
+    map.n_functions = 2u; map.coefficients_real = identity; map.active_to_parent = active;
+
+    aim_rdm_record r2, r1;
+    memset(&r2, 0, sizeof(r2));
+    r2.record_id = 9; r2.bra_state_id = 0; r2.ket_state_id = 0; r2.rank = 2u; r2.n_axes = 4u; r2.species_by_axis = species4;
+    r2.basis_by_axis = basis_orth4; r2.spin_component_by_axis = spin4; r2.dimensions = dims4; r2.value_count = 16u;
+    r2.real_values = pair; r2.density_kind = "CI_UNRELAXED"; r2.normalization = "particle_counting"; r2.basis_scope = "full";
+    r2.representation = "real"; r2.index_convention = AIM_RDM_INDEX_CANONICAL_V1;
+    r2.metric_convention = AIM_RDM_METRIC_ORTHONORMAL_DELTA; r2.label = "pair"; r2.has_expected_trace = 1;
+    r2.expected_trace_real = 2.0; r2.trace_tolerance = 1e-12;
+    r1 = r2;
+    r1.record_id = 10; r1.rank = 1u; r1.n_axes = 2u; r1.species_by_axis = species2; r1.basis_by_axis = basis_orth2;
+    r1.spin_component_by_axis = spin2; r1.dimensions = dims2; r1.value_count = 4u; r1.real_values = one;
+    r1.density_kind = "PRIMARY_ORBITALS"; r1.label = NULL;
+
+    aim_rdm_wfx_link prim = {0, -1, 1u, 1, "PRIMARY_ORBITALS", "PRIMARY_ORBITALS"};
+    aim_rdm_wfx_link block = {0, 9, 2u, 1, "CI_UNRELAXED", "RDM_BLOCK"};
+    aim_rdm_coverage cov_a = {0, 2u, 2u, electron2, "CI_UNRELAXED", AIM_RDM_COVERAGE_AVAILABLE, "pair tensor present"};
+    aim_rdm_coverage cov_b = {1, 2u, 2u, electron2, "CI_UNRELAXED", AIM_RDM_COVERAGE_NOT_EXPORTED, "not exported by the host"};
+
+    /* counts of nothing and of a missing archive */
+    CHECKA(aim_rdm_archive_state_count(NULL) == 0u && aim_rdm_archive_record_count(NULL) == 0u &&
+           aim_rdm_archive_wfx_link_count(NULL) == 0u && aim_rdm_archive_basis_root_count(NULL) == 0u &&
+           aim_rdm_archive_basis_map_count(NULL) == 0u && aim_rdm_archive_coverage_count(NULL) == 0u,
+           "the counts of a missing archive are 0");
+    CHECKA(aim_rdm_archive_create(&a) == AIM_OK && a != NULL && aim_rdm_archive_state_count(a) == 0u &&
+           aim_rdm_archive_record_count(a) == 0u && aim_rdm_archive_wfx_link_count(a) == 0u &&
+           aim_rdm_archive_basis_root_count(a) == 0u && aim_rdm_archive_basis_map_count(a) == 0u &&
+           aim_rdm_archive_coverage_count(a) == 0u, "a new archive is empty");
+    CHECKA(aim_rdm_archive_create(NULL) == AIM_ERR_ARG, "create into no pointer");
+    {
+        const char *id = (const char *)&a;
+        CHECKA(aim_rdm_archive_get_wfx_orbital_basis_id(a, &id) == AIM_ERR_UNSUPPORTED &&
+               aim_rdm_archive_get_wfx_orbital_basis_id(NULL, &id) == AIM_ERR_ARG &&
+               aim_rdm_archive_get_wfx_orbital_basis_id(a, NULL) == AIM_ERR_ARG,
+               "no orbital basis id before one is set: unsupported; a missing argument is refused");
+    }
+
+    /* build: two states, a root, a shared map, the two records, the two links, the two coverage statements */
+    CHECKA(aim_rdm_archive_add_state(a, &s0) == AIM_OK && aim_rdm_archive_add_state(a, &s1) == AIM_OK &&
+           aim_rdm_archive_add_basis_root(a, &root) == AIM_OK && aim_rdm_archive_add_basis_map(a, &map) == AIM_OK &&
+           aim_rdm_archive_add_record(a, &r2) == AIM_OK && aim_rdm_archive_add_record(a, &r1) == AIM_OK &&
+           aim_rdm_archive_add_wfx_link(a, &prim) == AIM_OK && aim_rdm_archive_add_wfx_link(a, &block) == AIM_OK &&
+           aim_rdm_archive_add_coverage(a, &cov_a) == AIM_OK && aim_rdm_archive_add_coverage(a, &cov_b) == AIM_OK,
+           "build the archive");
+    CHECKA(aim_rdm_archive_state_count(a) == 2u && aim_rdm_archive_record_count(a) == 2u &&
+           aim_rdm_archive_wfx_link_count(a) == 2u && aim_rdm_archive_basis_root_count(a) == 1u &&
+           aim_rdm_archive_basis_map_count(a) == 1u && aim_rdm_archive_coverage_count(a) == 2u, "counts of the built archive");
+
+    /* the orbital basis id names a map, not a root */
+    {
+        const char *id = NULL;
+        CHECKA(aim_rdm_archive_set_wfx_orbital_basis_id(a, "orthonormal") == AIM_ERR_ARG &&
+               aim_rdm_archive_set_wfx_orbital_basis_id(a, "nothing") == AIM_ERR_ARG &&
+               aim_rdm_archive_set_wfx_orbital_basis_id(a, "") == AIM_ERR_ARG &&
+               aim_rdm_archive_set_wfx_orbital_basis_id(NULL, "active") == AIM_ERR_ARG &&
+               aim_rdm_archive_get_wfx_orbital_basis_id(a, &id) == AIM_ERR_UNSUPPORTED,
+               "the orbital basis id must be a basis map of the archive");
+        CHECKA(aim_rdm_archive_set_wfx_orbital_basis_id(a, "active") == AIM_OK &&
+               aim_rdm_archive_get_wfx_orbital_basis_id(a, &id) == AIM_OK && id != NULL && str_is(id, "active"),
+               "set and get the orbital basis id");
+    }
+
+    /* the borrowed views: out-of-range index, missing arguments, and what was put in */
+    aim_rdm_record rec;
+    aim_rdm_wfx_link lk;
+    aim_rdm_basis_root br;
+    aim_rdm_basis_map bm;
+    aim_rdm_coverage cv;
+    CHECKA(aim_rdm_archive_state_info(a, 2u, &st) == AIM_ERR_RANGE && aim_rdm_archive_state_info(NULL, 0u, &st) == AIM_ERR_ARG &&
+           aim_rdm_archive_state_info(a, 0u, NULL) == AIM_ERR_ARG && aim_rdm_archive_record_info(a, 2u, &rec) == AIM_ERR_RANGE &&
+           aim_rdm_archive_record_info(NULL, 0u, &rec) == AIM_ERR_ARG && aim_rdm_archive_wfx_link_info(a, 2u, &lk) == AIM_ERR_RANGE &&
+           aim_rdm_archive_wfx_link_info(a, 0u, NULL) == AIM_ERR_ARG && aim_rdm_archive_basis_root_info(a, 1u, &br) == AIM_ERR_RANGE &&
+           aim_rdm_archive_basis_root_info(NULL, 0u, &br) == AIM_ERR_ARG && aim_rdm_archive_basis_map_info(a, 1u, &bm) == AIM_ERR_RANGE &&
+           aim_rdm_archive_basis_map_info(a, 0u, NULL) == AIM_ERR_ARG && aim_rdm_archive_coverage_info(a, 2u, &cv) == AIM_ERR_RANGE &&
+           aim_rdm_archive_coverage_info(NULL, 0u, &cv) == AIM_ERR_ARG,
+           "info accessors: an index past the count is AIM_ERR_RANGE, a missing archive or output AIM_ERR_ARG");
+    CHECKA(aim_rdm_archive_state_info(a, 0u, &st) == AIM_OK && st.state_id == 0 && str_is(st.producer, "unit") &&
+           str_is(st.method, "CI") && st.has_native_root && st.native_root == 1 && st.root_resolved &&
+           str_is(st.symmetry, "A1") && str_is(st.spin_sector, "singlet") && st.has_multiplicity &&
+           st.multiplicity == 1 && str_is(st.label, "ground") && st.has_energy && st.energy == -1.25 && st.solved &&
+           st.converged && st.selected, "state 0 as given");
+    CHECKA(aim_rdm_archive_state_info(a, 1u, &st) == AIM_OK && st.state_id == 1 && st.has_ensemble_id && st.ensemble_id == 7 &&
+           str_is(st.ensemble_label, "avg") && st.has_ensemble_member && st.ensemble_member == 1 &&
+           st.has_ensemble_weight && st.ensemble_weight == 0.5 && st.solved && !st.converged && !st.selected, "state 1 as given");
+    CHECKA(aim_rdm_archive_record_info(a, 0u, &rec) == AIM_OK && rec.record_id == 9 && rec.rank == 2u && rec.n_axes == 4u &&
+           rec.value_count == 16u && rec.dimensions[3] == 2u && str_is(rec.density_kind, "CI_UNRELAXED") &&
+           str_is(rec.label, "pair") && memcmp(rec.real_values, pair, sizeof(pair)) == 0 && rec.real_values != pair &&
+           rec.has_trace && fabs(rec.trace_real - 2.0) < 1e-14, "record 9 as given, its trace computed, its values stored by the archive");
+    CHECKA(aim_rdm_archive_record_info(a, 1u, &rec) == AIM_OK && rec.record_id == 10 && rec.rank == 1u && rec.value_count == 4u &&
+           rec.has_trace && fabs(rec.trace_real - 2.0) < 1e-14, "record 10: the trace of the 1-RDM is 2");
+    CHECKA(aim_rdm_archive_wfx_link_info(a, 0u, &lk) == AIM_OK && lk.state_id == 0 && lk.record_id == -1 && lk.rank == 1u &&
+           lk.wfx_ordinal == 1 && str_is(lk.storage, "PRIMARY_ORBITALS") &&
+           aim_rdm_archive_wfx_link_info(a, 1u, &lk) == AIM_OK && lk.record_id == 9 && lk.rank == 2u &&
+           str_is(lk.density_kind, "CI_UNRELAXED") && str_is(lk.storage, "RDM_BLOCK"), "the two links as given");
+    CHECKA(aim_rdm_archive_basis_root_info(a, 0u, &br) == AIM_OK && str_is(br.basis_id, "orthonormal") && br.n_functions == 2u,
+           "the basis root as given");
+    CHECKA(aim_rdm_archive_basis_map_info(a, 0u, &bm) == AIM_OK && str_is(bm.basis_id, "active") &&
+           str_is(bm.parent_basis_id, "orthonormal") && bm.state_id == -1 && bm.n_parent_functions == 2u &&
+           bm.n_functions == 2u && memcmp(bm.coefficients_real, identity, sizeof(identity)) == 0 && bm.coefficients_imag == NULL &&
+           bm.active_to_parent != NULL && bm.active_to_parent[1] == 1u, "the basis map as given");
+    CHECKA(aim_rdm_archive_coverage_info(a, 0u, &cv) == AIM_OK && cv.state_id == 0 && cv.rank == 2u && cv.species_count == 2u &&
+           str_is(cv.species_by_leg[1], "electron") && str_is(cv.status, AIM_RDM_COVERAGE_AVAILABLE) &&
+           aim_rdm_archive_coverage_info(a, 1u, &cv) == AIM_OK && cv.state_id == 1 &&
+           str_is(cv.status, AIM_RDM_COVERAGE_NOT_EXPORTED) && str_is(cv.reason, "not exported by the host"),
+           "the two coverage statements as given");
+
+    /* the deep copies: the same content in memory the archive does not own; a bad index leaves the pointer NULL */
+    {
+        aim_rdm_state *cs = (aim_rdm_state *)&a;
+        aim_rdm_record *cr = (aim_rdm_record *)&a;
+        aim_rdm_wfx_link *cl = (aim_rdm_wfx_link *)&a;
+        aim_rdm_basis_map *cm = (aim_rdm_basis_map *)&a;
+        aim_rdm_coverage *cc = (aim_rdm_coverage *)&a;
+        aim_rdm_archive_state_info(a, 0u, &st);
+        CHECKA(aim_rdm_archive_state_copy(a, 2u, &cs) == AIM_ERR_RANGE && cs == NULL &&
+               aim_rdm_archive_state_copy(NULL, 0u, &cs) == AIM_ERR_ARG && cs == NULL &&
+               aim_rdm_archive_state_copy(a, 0u, NULL) == AIM_ERR_ARG, "state copy: bad index, archive or output");
+        CHECKA(aim_rdm_archive_state_copy(a, 0u, &cs) == AIM_OK && cs != NULL && cs->state_id == 0 && cs->label != st.label &&
+               str_is(cs->label, "ground") && cs->producer != st.producer && str_is(cs->symmetry, "A1") &&
+               cs->energy == -1.25, "state copy is deep");
+        CHECKA(aim_rdm_archive_record_copy(a, 2u, &cr) == AIM_ERR_RANGE && cr == NULL &&
+               aim_rdm_archive_record_copy(NULL, 0u, &cr) == AIM_ERR_ARG && aim_rdm_archive_record_copy(a, 0u, NULL) == AIM_ERR_ARG,
+               "record copy: bad index, archive or output");
+        CHECKA(aim_rdm_archive_record_copy(a, 0u, &cr) == AIM_OK && cr != NULL && cr->record_id == 9 && cr->real_values != rec.real_values &&
+               cr->real_values != NULL && memcmp(cr->real_values, pair, sizeof(pair)) == 0 && cr->dimensions != NULL &&
+               cr->dimensions[0] == 2u && cr->species_by_axis[3] != NULL && str_is(cr->species_by_axis[3], "electron") &&
+               str_is(cr->index_convention, AIM_RDM_INDEX_CANONICAL_V1), "record copy is deep, tensor included");
+        CHECKA(aim_rdm_archive_wfx_link_copy(a, 2u, &cl) == AIM_ERR_RANGE && cl == NULL &&
+               aim_rdm_archive_wfx_link_copy(NULL, 0u, &cl) == AIM_ERR_ARG && aim_rdm_archive_wfx_link_copy(a, 0u, NULL) == AIM_ERR_ARG,
+               "link copy: bad index, archive or output");
+        CHECKA(aim_rdm_archive_wfx_link_copy(a, 1u, &cl) == AIM_OK && cl != NULL && cl->record_id == 9 && cl->density_kind != lk.density_kind &&
+               str_is(cl->storage, "RDM_BLOCK"), "link copy is deep");
+        CHECKA(aim_rdm_archive_basis_map_copy(a, 1u, &cm) == AIM_ERR_RANGE && cm == NULL &&
+               aim_rdm_archive_basis_map_copy(NULL, 0u, &cm) == AIM_ERR_ARG && aim_rdm_archive_basis_map_copy(a, 0u, NULL) == AIM_ERR_ARG,
+               "basis map copy: bad index, archive or output");
+        CHECKA(aim_rdm_archive_basis_map_copy(a, 0u, &cm) == AIM_OK && cm != NULL && cm->coefficients_real != bm.coefficients_real &&
+               memcmp(cm->coefficients_real, identity, sizeof(identity)) == 0 && cm->active_to_parent != bm.active_to_parent &&
+               cm->active_to_parent[0] == 0u && str_is(cm->parent_basis_id, "orthonormal"), "basis map copy is deep");
+        CHECKA(aim_rdm_archive_coverage_copy(a, 2u, &cc) == AIM_ERR_RANGE && cc == NULL &&
+               aim_rdm_archive_coverage_copy(NULL, 0u, &cc) == AIM_ERR_ARG && aim_rdm_archive_coverage_copy(a, 0u, NULL) == AIM_ERR_ARG,
+               "coverage copy: bad index, archive or output");
+        CHECKA(aim_rdm_archive_coverage_copy(a, 1u, &cc) == AIM_OK && cc != NULL && cc->species_by_leg != cv.species_by_leg &&
+               str_is(cc->species_by_leg[0], "electron") && str_is(cc->reason, "not exported by the host"),
+               "coverage copy is deep");
+        /* the copies outlive the archive that made them; a NULL is no work */
+        aim_rdm_archive *dead = NULL;
+        CHECKA(aim_rdm_archive_clone(a, &dead) == AIM_OK && dead != NULL, "clone before the destroy of the original");
+        aim_rdm_archive_destroy(dead);
+        aim_rdm_state_copy_destroy(NULL);
+        aim_rdm_record_copy_destroy(NULL);
+        aim_rdm_wfx_link_copy_destroy(NULL);
+        aim_rdm_basis_map_copy_destroy(NULL);
+        aim_rdm_coverage_copy_destroy(NULL);
+        aim_rdm_state_copy_destroy(cs);
+        aim_rdm_record_copy_destroy(cr);
+        aim_rdm_wfx_link_copy_destroy(cl);
+        aim_rdm_basis_map_copy_destroy(cm);
+        aim_rdm_coverage_copy_destroy(cc);
+    }
+
+    /* clone: everything, the orbital basis id too, in storage of its own: the clone is read after the original is gone */
+    CHECKA(aim_rdm_archive_clone(NULL, &b) == AIM_ERR_ARG && b == NULL && aim_rdm_archive_clone(a, NULL) == AIM_ERR_ARG,
+           "clone: a missing archive or output is refused and leaves the output NULL");
+    CHECKA(aim_rdm_archive_clone(a, &b) == AIM_OK && b != NULL && b != a, "clone the archive");
+    aim_rdm_archive_destroy(a);
+    a = NULL;
+    {
+        const char *id = NULL;
+        CHECKA(aim_rdm_archive_state_count(b) == 2u && aim_rdm_archive_record_count(b) == 2u &&
+               aim_rdm_archive_wfx_link_count(b) == 2u && aim_rdm_archive_basis_root_count(b) == 1u &&
+               aim_rdm_archive_basis_map_count(b) == 1u && aim_rdm_archive_coverage_count(b) == 2u &&
+               aim_rdm_archive_get_wfx_orbital_basis_id(b, &id) == AIM_OK && str_is(id, "active"),
+               "the clone has every count and the orbital basis id");
+        CHECKA(aim_rdm_archive_record_info(b, 0u, &rec) == AIM_OK && memcmp(rec.real_values, pair, sizeof(pair)) == 0 &&
+               aim_rdm_archive_state_info(b, 1u, &st) == AIM_OK && str_is(st.ensemble_label, "avg") &&
+               aim_rdm_archive_coverage_info(b, 1u, &cv) == AIM_OK && str_is(cv.reason, "not exported by the host"),
+               "the clone is readable after the destroy of the original");
+    }
+
+    /* selecting a state keeps the selection single and drops the primary-orbital link of the state that is unselected */
+    CHECKA(aim_rdm_archive_select_state(NULL, 1) == AIM_ERR_ARG && aim_rdm_archive_select_state(b, -1) == AIM_ERR_ARG &&
+           aim_rdm_archive_select_state(b, 5) == AIM_ERR_UNSUPPORTED, "select: a missing archive, a negative id, a state that does not exist");
+    CHECKA(aim_rdm_archive_select_state(b, 1) == AIM_OK && aim_rdm_archive_wfx_link_count(b) == 1u &&
+           aim_rdm_archive_state_info(b, 0u, &st) == AIM_OK && !st.selected && aim_rdm_archive_state_info(b, 1u, &st) == AIM_OK &&
+           st.selected && aim_rdm_archive_wfx_link_info(b, 0u, &lk) == AIM_OK && str_is(lk.storage, "RDM_BLOCK"),
+           "selecting state 1 unselects state 0 and drops its primary-orbital link, and keeps its RDM block link");
+
+    /* additions that are refused, and leave the archive as it was */
+    {
+        aim_rdm_basis_map m2 = map;
+        double bad_c[4] = {1.0, 0.0, NAN, 1.0};
+        uint64_t dup[2] = {0u, 0u}, far_idx[2] = {0u, 2u};
+        const size_t maps0 = aim_rdm_archive_basis_map_count(b);
+        m2.basis_id = "active2";
+        m2.parent_basis_id = "nothing";
+        CHECKA(aim_rdm_archive_add_basis_map(b, &m2) == AIM_ERR_ARG, "map: unknown parent");
+        m2.parent_basis_id = "orthonormal";
+        m2.basis_id = "active";
+        CHECKA(aim_rdm_archive_add_basis_map(b, &m2) == AIM_ERR_ARG, "map: duplicate id");
+        m2.basis_id = "orthonormal";
+        CHECKA(aim_rdm_archive_add_basis_map(b, &m2) == AIM_ERR_ARG, "map: an id that is a root");
+        m2.basis_id = "active2";
+        m2.n_parent_functions = 3u;
+        CHECKA(aim_rdm_archive_add_basis_map(b, &m2) == AIM_ERR_ARG, "map: parent size that is not the parent's");
+        m2.n_parent_functions = 2u;
+        m2.coefficients_real = bad_c;
+        CHECKA(aim_rdm_archive_add_basis_map(b, &m2) == AIM_ERR_RANGE, "map: a non-finite coefficient");
+        m2.coefficients_real = identity;
+        m2.active_to_parent = dup;
+        CHECKA(aim_rdm_archive_add_basis_map(b, &m2) == AIM_ERR_ARG, "map: the same parent column twice");
+        m2.active_to_parent = far_idx;
+        CHECKA(aim_rdm_archive_add_basis_map(b, &m2) == AIM_ERR_ARG, "map: a parent column past the parent");
+        m2.active_to_parent = active;
+        m2.state_id = 9;
+        CHECKA(aim_rdm_archive_add_basis_map(b, &m2) == AIM_ERR_ARG, "map: owned by a state that does not exist");
+        m2.state_id = -2;
+        CHECKA(aim_rdm_archive_add_basis_map(b, &m2) == AIM_ERR_ARG, "map: a state id below -1");
+        m2.state_id = 1;
+        CHECKA(aim_rdm_archive_add_basis_map(b, NULL) == AIM_ERR_ARG && aim_rdm_archive_basis_map_count(b) == maps0,
+               "map: refusals leave the archive unchanged");
+        CHECKA(aim_rdm_archive_add_basis_map(b, &m2) == AIM_OK && aim_rdm_archive_basis_map_count(b) == maps0 + 1u,
+               "map: the same map owned by an existing state is accepted");
+
+        const size_t cov0 = aim_rdm_archive_coverage_count(b);
+        aim_rdm_coverage c2 = cov_a;
+        CHECKA(aim_rdm_archive_add_coverage(b, &c2) == AIM_ERR_ARG, "coverage: the same statement twice");
+        c2 = cov_b;
+        c2.state_id = 5;
+        CHECKA(aim_rdm_archive_add_coverage(b, &c2) == AIM_ERR_ARG, "coverage: a state that does not exist");
+        c2 = cov_b;
+        c2.density_kind = "ZVEC_RELAXED";
+        c2.status = "MAYBE";
+        CHECKA(aim_rdm_archive_add_coverage(b, &c2) == AIM_ERR_ARG, "coverage: a status that is not a token");
+        c2.status = AIM_RDM_COVERAGE_AVAILABLE;
+        CHECKA(aim_rdm_archive_add_coverage(b, &c2) == AIM_ERR_ARG, "coverage: AVAILABLE with no tensor present");
+        c2 = cov_b;
+        c2.density_kind = "ZVEC_RELAXED";
+        c2.species_count = 1u;
+        CHECKA(aim_rdm_archive_add_coverage(b, &c2) == AIM_ERR_ARG, "coverage: species legs that are not the rank");
+        c2 = cov_b;
+        c2.state_id = 0;
+        c2.density_kind = "CI_UNRELAXED";
+        c2.status = AIM_RDM_COVERAGE_NOT_APPLICABLE;
+        CHECKA(aim_rdm_archive_add_coverage(b, &c2) == AIM_ERR_ARG && aim_rdm_archive_coverage_count(b) == cov0,
+               "coverage: a statement without a tensor for a tensor that is present; refusals change nothing");
+        CHECKA(aim_rdm_archive_add_coverage(b, NULL) == AIM_ERR_ARG && aim_rdm_archive_add_state(b, NULL) == AIM_ERR_ARG &&
+               aim_rdm_archive_add_basis_root(b, NULL) == AIM_ERR_ARG && aim_rdm_archive_add_record(b, NULL) == AIM_ERR_ARG &&
+               aim_rdm_archive_add_wfx_link(b, NULL) == AIM_ERR_ARG, "every add refuses a missing structure");
+    }
+    aim_rdm_archive_destroy(b);
+    aim_rdm_archive_destroy(NULL);
+
+    /* load: a file with a state catalog gives the archive; a file without one, a missing file and no path are refused */
+    {
+        char path[512];
+        aim_rdm_archive *l = NULL, *copy = NULL;
+        snprintf(path, sizeof(path), "%s/rdm_archive_load_%d.wfx", AIM_BINARY_DIR, AIM_TEST_PID());
+        CHECKA(write_archive_wfx(path), "write the one-state WFX");
+        CHECKA(aim_rdm_archive_load(path, &l) == AIM_OK && l != NULL && aim_rdm_archive_state_count(l) == 1u &&
+               aim_rdm_archive_record_count(l) == 0u && aim_rdm_archive_wfx_link_count(l) == 1u &&
+               aim_rdm_archive_state_info(l, 0u, &st) == AIM_OK && st.state_id == 42 && st.selected && st.solved && st.converged &&
+               str_is(st.producer, "synthetic_test_fixture") && str_is(st.method, "RHF") &&
+               str_is(st.label, "He test state") && str_is(st.symmetry, "A1") && st.has_energy && st.energy == -1.0 &&
+               aim_rdm_archive_wfx_link_info(l, 0u, &lk) == AIM_OK && lk.state_id == 42 && lk.record_id == -1 && lk.rank == 1u &&
+               lk.wfx_ordinal == 1 && str_is(lk.storage, "PRIMARY_ORBITALS"), "load the catalog of the file");
+        aim_rdm_archive_destroy(l);
+        l = (aim_rdm_archive *)path;
+        CHECKA(aim_rdm_archive_load(NULL, &l) == AIM_ERR_ARG && l == NULL && aim_rdm_archive_load("", &l) == AIM_ERR_ARG &&
+               aim_rdm_archive_load(path, NULL) == AIM_ERR_ARG, "load: no path or output");
+        CHECKA(aim_rdm_archive_load(AIM_BINARY_DIR "/rdm_archive_no_such_file.wfx", &l) == AIM_ERR_IO && l == NULL,
+               "load: a file that does not exist is AIM_ERR_IO");
+#ifdef AIM_SOURCE_DIR
+        CHECKA(aim_rdm_archive_load(AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", &l) == AIM_ERR_UNSUPPORTED && l == NULL,
+               "load: a WFX with no state catalog has no archive (AIM_ERR_UNSUPPORTED)");
+#endif
+        /* the wavefunction loaded from the same file hands out the same archive, and a copy of it of its own */
+        int32_t wst = AIM_OK;
+        aim_wfn *w = aim_wfn_load_wfx(path, &wst);
+        CHECKA(w != NULL && wst == AIM_OK, "load the wavefunction of the catalog file");
+        CHECKA(aim_wfn_rdm_archive_copy(w, &copy) == AIM_OK && copy != NULL && aim_rdm_archive_state_count(copy) == 1u &&
+               aim_rdm_archive_wfx_link_count(copy) == 1u && aim_rdm_archive_state_info(copy, 0u, &st) == AIM_OK && st.state_id == 42,
+               "the wavefunction's archive copy has the catalog");
+        aim_wfn_destroy(w);
+        CHECKA(aim_rdm_archive_state_info(copy, 0u, &st) == AIM_OK && str_is(st.label, "He test state"),
+               "the copy is readable after the wavefunction is destroyed");
+        aim_rdm_archive_destroy(copy);
+        copy = (aim_rdm_archive *)path;
+        CHECKA(aim_wfn_rdm_archive_copy(NULL, &copy) == AIM_ERR_ARG && copy == NULL && aim_wfn_rdm_archive_copy(NULL, NULL) == AIM_ERR_ARG,
+               "archive copy of no wavefunction");
+        {
+            const double z[1] = {1.0}, xyz[3] = {0.0, 0.0, 0.0}, expn[1] = {1.0}, occ[1] = {1.0}, cc[1] = {1.0};
+            const int32_t at[1] = {0}, ll[1] = {0}, np[1] = {1};
+            aim_wfn *plain = aim_wfn_create_gto(1, z, xyz, 1, at, ll, np, expn, cc, 0, 0, 1, occ, cc);
+            CHECKA(plain != NULL && aim_wfn_rdm_archive_copy(plain, &copy) == AIM_ERR_UNSUPPORTED && copy == NULL,
+                   "a wavefunction built in memory has no archive to copy");
+            aim_wfn_destroy(plain);
+        }
+        remove(path);
+    }
+    return 1;
 }
 
 int main(void)
@@ -213,5 +618,5 @@ int main(void)
     }
 
     aim_rdm_archive_destroy(archive);
-    return 0;
+    return check_archive_accessors() ? 0 : 1;
 }

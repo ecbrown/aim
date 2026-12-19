@@ -871,11 +871,13 @@ add_test(NAME c_loader COMMAND test_loader_c)
 
 add_executable(test_rdm_archive_c tests/test_rdm_archive.c)
 target_link_libraries(test_rdm_archive_c PRIVATE aim)
+target_compile_definitions(test_rdm_archive_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 aim_apply_c_flags(test_rdm_archive_c FALSE)
 add_test(NAME c_rdm_archive COMMAND test_rdm_archive_c)
 
 add_executable(test_rdm_archive_hosted_c tests/test_rdm_archive.c)
 target_link_libraries(test_rdm_archive_hosted_c PRIVATE aim_hosted)
+target_compile_definitions(test_rdm_archive_hosted_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 aim_apply_c_flags(test_rdm_archive_hosted_c FALSE)
 add_test(NAME c_rdm_archive_hosted COMMAND test_rdm_archive_hosted_c)
 
