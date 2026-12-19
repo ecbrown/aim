@@ -94,6 +94,8 @@ case "${SLUG}" in
                 echo "ERROR: Hosted AIM source and header are required in ${AIM_BUNDLE_DIR}" >&2
                 exit 1
             fi
+            # the same gate as the vendoring script: a bundle that is stale against its sources is not built into a host
+            sh "${SCRIPT_DIR}/vendor_hosted_aim.sh" --check --build-dir "${AIM_BUILD_DIR}" || exit 1
             AIM_BUNDLE_SOURCE_SHA=$(cmake -E sha256sum "${AIM_BUNDLE_DIR}/aim.c")
             AIM_BUNDLE_SOURCE_SHA=${AIM_BUNDLE_SOURCE_SHA%% *}
             AIM_BUNDLE_HEADER_SHA=$(cmake -E sha256sum "${AIM_BUNDLE_DIR}/aim.h")

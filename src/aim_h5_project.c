@@ -4934,7 +4934,7 @@ cleanup_1c:
 
 static void aim_now_ts(struct timespec *ts)
 {
-#if !defined(_WIN32) && defined(CLOCK_MONOTONIC)
+#if !defined(_WIN32) && !defined(AIM_DISABLE_POSIX) && defined(CLOCK_MONOTONIC)
     if (clock_gettime(CLOCK_MONOTONIC, ts) == 0) return;
 #endif
 #if defined(TIME_UTC)
