@@ -869,6 +869,7 @@ enum {
     AIM_SYM_WORK_AOM_OWNER,     /* grid points whose owner an ascent found */
     AIM_SYM_WORK_AOM_ROTATED,   /* atomic overlap blocks made as U M U^T from the block of the atom they are the image of */
     AIM_SYM_WORK_RSP_PSI,       /* grid points at which the electric response evaluated the (response) orbitals */
+    AIM_SYM_WORK_PAIRS,         /* pairs of atoms or basins whose coupling or F(A, B) was computed (the others are copied) */
     AIM_SYM_WORK_N = 8
 };
 
@@ -1018,6 +1019,18 @@ AIM_INTERNAL int32_t aim_sym_certify_wfn_orbital(
     aim_sym_group *found_out, aim_sym_op_report *reports, char *why, size_t why_cap);
 /* "E", "i", "sigma", "C3", "S4" ... */
 AIM_INTERNAL void    aim_sym_op_label(const aim_sym_op *op, char *buf, size_t cap);
+
+/* Pairs of sites in orbits under the group (aim_sym_pairs.c): rep_a/rep_b[a * n + b] is the first pair of the orbit of the
+ * unordered pair {a, b} (lowest a, then b, a <= b), is_rep[a * n + b] is 1 for that pair itself; a quantity that is a scalar of
+ * the pair, symmetric in its two sites, is computed on the representatives and copied to the other members. */
+typedef struct aim_sym_pair_map {
+    int32_t  n_sites, n_unique;
+    int32_t *rep_a, *rep_b;
+    int32_t *is_rep;
+} aim_sym_pair_map;
+AIM_INTERNAL int32_t aim_sym_site_perm(const aim_sym_group *grp, int32_t n_sites, const double *xyz, int32_t *perm);
+AIM_INTERNAL int32_t aim_sym_pair_map_build(const aim_sym_group *grp, int32_t n_sites, const double *xyz, aim_sym_pair_map *out);
+AIM_INTERNAL void    aim_sym_pair_map_free(aim_sym_pair_map *pm);
 
 AIM_INTERNAL void    aim_density_contract_mo_batch(
     int32_t n_mo, int32_t n_ao, int32_t n_comp,

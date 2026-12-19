@@ -729,6 +729,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_sym.c"
   "src/aim_sym_state.c"
   "src/aim_sym_orbital.c"
+  "src/aim_sym_pairs.c"
 )
 
 # 1. Shared library (linked by external QC codes)
@@ -1550,6 +1551,14 @@ target_include_directories(test_sym_orbital_c PRIVATE src)
 target_compile_definitions(test_sym_orbital_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 aim_apply_c_flags(test_sym_orbital_c FALSE)
 add_test(NAME c_sym_orbital COMMAND test_sym_orbital_c)
+
+# Symmetry item I: pair terms (J(A, B), the four-component F(A, B)) from the pair orbits of the group
+add_executable(test_sym_pairs_c tests/test_sym_pairs.c)
+target_link_libraries(test_sym_pairs_c PRIVATE aim_static)
+target_include_directories(test_sym_pairs_c PRIVATE src tests)
+target_compile_definitions(test_sym_pairs_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_sym_pairs_c FALSE)
+add_test(NAME c_sym_pairs COMMAND test_sym_pairs_c)
 
 # 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_integral_providers.cmake")
