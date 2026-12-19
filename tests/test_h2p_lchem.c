@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"
+#include "aim_test_skip.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -71,8 +72,12 @@ int main(void)
                     fprintf(stderr, "FAIL: H2+ OpenMP and serial summit results differ\n");
                     return 1;
                 }
+            } else {
+                aim_test_skip("test_h2p_lchem: the OpenMP-against-serial comparison needs more than one OpenMP thread");
             }
         }
+#else
+        aim_test_skip("test_h2p_lchem: the OpenMP-against-serial comparison needs an OpenMP build");
 #endif
         if (!isnan(rhd.N_atom1) || !isnan(rhd.E_DBOC) || !isnan(rhd.E_nonBO_shift) || !isnan(rhd.E_total_max) ||
             !isnan(rhd.E_BIE_atom1) || !isnan(rhd.n_photon)) {
@@ -124,6 +129,53 @@ int main(void)
             return 1;
         }
 
+        /* aim_h2p_lchem_max_diag_flat is aim_h2p_lchem_max_diag for the foreign-function caller: the ten members of
+         * aim_h2p_lchem_diag in order, for the same params. H2+ at 2 bohr in a field, and the HD+ all-rungs case above. */
+        {
+            const double dials_f[9] = {2.0, 0.0005, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            aim_h2p_lchem_params pq = {0};
+            aim_h2p_lchem_result rq;
+            aim_h2p_lchem_diag dq;
+            double flat[10] = {0.0};
+            pq.R_bohr = 2.0;
+            pq.rung_flags = AIM_LCHEM_E_PAR;
+            pq.F_z_au = 0.0005;
+            if (aim_h2p_lchem_max_diag(&pq, &rq, &dq) != AIM_OK ||
+                aim_h2p_lchem_max_diag_flat(0, AIM_LCHEM_E_PAR, 0, dials_f, flat) != AIM_OK ||
+                flat[0] != dq.N_residual || flat[1] != dq.N_error_estimate || flat[2] != dq.E_el_atom1 || flat[3] != dq.E_el_atom2 ||
+                flat[4] != dq.E_el_residual || flat[5] != dq.E_BIE_residual || flat[6] != dq.surface_eta_end ||
+                flat[7] != dq.surface_xi_frozen || flat[8] != (double)dq.unsupported_flags || flat[9] != (double)dq.empirical_flags ||
+                !(fabs(flat[0]) < 1e-10) || !isfinite(flat[2]) || !isfinite(flat[3]) || !(flat[7] > 0.0)) {
+                fprintf(stderr, "FAIL: aim_h2p_lchem_max_diag_flat differs from aim_h2p_lchem_max_diag for H2+\n");
+                return 1;
+            }
+            /* HD+ with every rung but the three the summit model cannot supply: NaN members are the structure's NaN */
+            aim_h2p_lchem_params ph = {0};
+            aim_h2p_lchem_result rh;
+            aim_h2p_lchem_diag dh2;
+            const uint32_t rungs = AIM_LCHEM_ALL_MAX & ~(uint32_t)(AIM_LCHEM_MASS_DBOC | AIM_LCHEM_NUCLEI_3B | AIM_LCHEM_E_PERP);
+            ph.is_hd_plus = 1;
+            ph.rung_flags = rungs;
+            ph.J_rot = 1;
+            ph.R_bohr = dials9[0]; ph.F_z_au = dials9[1]; ph.F_x_au = dials9[2]; ph.B_z_au = dials9[3]; ph.omega_au = dials9[4];
+            ph.gamma_damp_au = dials9[5]; ph.lambda_cav_au = dials9[6]; ph.omega_cav_au = dials9[7]; ph.c_au = dials9[8];
+            double flat_h[10] = {0.0};
+            if (aim_h2p_lchem_max_diag(&ph, &rh, &dh2) != AIM_OK ||
+                aim_h2p_lchem_max_diag_flat(1, rungs, 1, dials9, flat_h) != AIM_OK ||
+                !(flat_h[0] == dh2.N_residual || (isnan(flat_h[0]) && isnan(dh2.N_residual))) ||
+                !(flat_h[2] == dh2.E_el_atom1 || (isnan(flat_h[2]) && isnan(dh2.E_el_atom1))) ||
+                flat_h[8] != (double)dh2.unsupported_flags || flat_h[9] != (double)dh2.empirical_flags || dh2.empirical_flags == 0u) {
+                fprintf(stderr, "FAIL: aim_h2p_lchem_max_diag_flat differs from aim_h2p_lchem_max_diag for HD+\n");
+                return 1;
+            }
+            if (aim_h2p_lchem_max_diag_flat(0, AIM_LCHEM_E_PAR, 0, NULL, flat) != AIM_ERR_ARG ||
+                aim_h2p_lchem_max_diag_flat(0, AIM_LCHEM_E_PAR, 0, dials_f, NULL) != AIM_ERR_ARG ||
+                aim_h2p_lchem_max_diag_flat(0, AIM_LCHEM_E_PAR, 0, (const double[9]){0.0}, flat) == AIM_OK) {
+                fprintf(stderr, "FAIL: aim_h2p_lchem_max_diag_flat accepted a missing array or R = 0\n");
+                return 1;
+            }
+        }
+
         aim_h2p_lchem_params p_out_of_range = {0};
         aim_h2p_lchem_result r_out_of_range;
         p_out_of_range.rung_flags = AIM_LCHEM_QED_LAMB;
@@ -135,5 +187,5 @@ int main(void)
     }
 
     printf("PASS: H2+ and HD+ L_chem summit model\n");
-    return 0;
+    return aim_test_status(0);
 }

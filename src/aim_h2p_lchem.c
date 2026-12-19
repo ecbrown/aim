@@ -77,11 +77,19 @@ static inline double aim_legendre_dp(int n, double x)
     return (double)n * (x * pn - pm1) / denom;
 }
 
+/* Every integrand of the matrix elements and of the Duffy-triangle integrals is a polynomial in xi (and in eta) times
+ * exp(-2 alpha (xi - 1)); the rule that integrates the heaviest member of that family integrates the others. The heaviest
+ * is the square of the highest radial function, L_{NXI-1}(2 alpha u)^2, with the weight (xi^2 - eta^2) and the kinetic and
+ * attraction factors, which raise the degree by 2 and 1 and are covered by (1 + u)^2. Its polynomial tail reaches
+ * y = 2 alpha u = 4 NXI and beyond, where the integrands are largest, so the rule is built on [1, 1 + 100 / (2 alpha)], where
+ * what is left of that member is below 1e-20: a probe that decays as exp(-2 alpha u) alone, or the map of a semi-infinite
+ * rule, which stops at y = 28 for its own scale, ends the rule where the real integrands are still of order one. */
 static int32_t aim_h2p_xi_probe(double xi, double *f_out, void *user)
 {
     double scale = *(const double *)user;
     double u = fmax(0.0, xi - 1.0);
-    f_out[0] = (1.0 + u * u) * exp(-scale * u) * cos((double)(2 * AIM_H2P_NXI) * sqrt(u));
+    double l = aim_laguerre_gen(AIM_H2P_NXI - 1, 0.0, scale * u);
+    f_out[0] = l * l * (1.0 + u) * (1.0 + u) * exp(-scale * u);
     return AIM_OK;
 }
 
@@ -203,6 +211,36 @@ static void aim_h2p_ws_free(aim_h2p_ws *ws)
     free(ws->s_duff);
     free(ws->ws_duff);
     free(ws);
+}
+
+/* The rules of xi and eta are built from probes, so what they integrate is checked, not assumed: the radial functions
+ * f_p = L_p(2 alpha u) exp(-alpha u) satisfy  int f_p f_q du = delta_pq / (2 alpha)  and the Legendre functions
+ * int P_a P_b d(eta) = 2 delta_ab / (2 a + 1), exactly, up to the degrees of the basis. A rule that misses either by more
+ * than 1e-10 is not used: the matrix elements built on it are not those of the model (the energy of a rule that stopped
+ * short of the polynomial tail lay 6e-5 Hartree below the exact one, which no variational calculation can do). */
+static int32_t aim_h2p_check_rules(const aim_h2p_ws *ws, double alpha)
+{
+    double worst = 0.0;
+    for (int p = 0; p < AIM_H2P_NXI; ++p) {
+        for (int q = p; q < AIM_H2P_NXI; ++q) {
+            double acc = 0.0;
+            for (int32_t i = 0; i < ws->n_xi_q; ++i) {
+                const double u = ws->xi_q[i] - 1.0, y = 2.0 * alpha * u, e = exp(-alpha * u);
+                acc += ws->w_xi[i] * (aim_laguerre_gen(p, 0.0, y) * e) * (aim_laguerre_gen(q, 0.0, y) * e);
+            }
+            worst = fmax(worst, fabs(2.0 * alpha * acc - ((p == q) ? 1.0 : 0.0)));
+        }
+    }
+    for (int a = 0; a < 2 * AIM_H2P_NETA; ++a) {
+        for (int b = a; b < 2 * AIM_H2P_NETA; ++b) {
+            double acc = 0.0;
+            for (int32_t i = 0; i < ws->n_eta_q; ++i) {
+                acc += ws->w_eta[i] * aim_legendre_p(a, ws->eta_q[i]) * aim_legendre_p(b, ws->eta_q[i]);
+            }
+            worst = fmax(worst, fabs(acc - ((a == b) ? 2.0 / (2.0 * (double)a + 1.0) : 0.0)));
+        }
+    }
+    return (worst <= 1e-10) ? AIM_OK : AIM_ERR_CONVERGE;
 }
 
 static int aim_solve_prolate_channel(
@@ -848,8 +886,8 @@ int32_t aim_h2p_lchem_max_diag(
     const double alpha = 0.5 * R * (1.0 + 0.92 * exp(-0.58 * R));
     double xi_scale = 2.0 * ((alpha > 0.45) ? alpha : 0.45);
     const aim_quad_1d_opts xi_opts = {1e-12, 1e-12, 64, 8, 1, 0, NULL};
-    int32_t rc = aim_quad_build_rule_inf(
-        NULL, 1.0, xi_scale, 1, aim_h2p_xi_probe, &xi_scale, &xi_opts,
+    int32_t rc = aim_quad_build_rule_1d(
+        NULL, 1.0, 1.0 + 100.0 / xi_scale, 1, aim_h2p_xi_probe, &xi_scale, &xi_opts,
         &ws->n_xi_q, &ws->xi_q, &ws->w_xi, NULL);
     if (rc != AIM_OK || ws->n_xi_q <= 0) {
         aim_h2p_ws_free(ws);
@@ -863,6 +901,11 @@ int32_t aim_h2p_lchem_max_diag(
     if (rc != AIM_OK || ws->n_eta_q <= 0) {
         aim_h2p_ws_free(ws);
         return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+    }
+    rc = aim_h2p_check_rules(ws, alpha);
+    if (rc != AIM_OK) {
+        aim_h2p_ws_free(ws);
+        return rc;
     }
     const aim_quad_1d_opts duff_opts = {1e-12, 1e-12, 32, 6, 1, 0, NULL};
     rc = aim_quad_build_rule_1d(

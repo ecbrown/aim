@@ -6620,9 +6620,9 @@ static int32_t aim_h5_write_ias_rays(
             aim_ias_patch_geometry_free(&geom);
             continue;
         }
-        if (rc == AIM_OK && (geom.nq_tot <= 0 || !geom.Pq_ias || !geom.Nq_ias)) rc = AIM_ERR_RANGE;
+        if (rc == AIM_OK && (geom.nq_exp <= 0 || !geom.Pq_exp || !geom.Nq_exp)) rc = AIM_ERR_RANGE;
         if (rc == AIM_OK && npts == 0) {
-            npts = (size_t)geom.nq_tot;
+            npts = (size_t)geom.nq_exp;
             if ((size_t)nbonds > SIZE_MAX / (npts * 3u * sizeof(double))) {
                 rc = AIM_ERR_RANGE;
             } else {
@@ -6632,7 +6632,7 @@ static int32_t aim_h5_write_ias_rays(
                 normals = calloc(coords, sizeof(*normals));
                 if (!ang || !xyz || !normals) rc = AIM_ERR_NOMEM;
             }
-        } else if (rc == AIM_OK && (size_t)geom.nq_tot != npts) {
+        } else if (rc == AIM_OK && (size_t)geom.nq_exp != npts) {
             rc = AIM_ERR_RANGE;
         }
         if (rc != AIM_OK) {
@@ -6643,10 +6643,10 @@ static int32_t aim_h5_write_ias_rays(
         pairs[2u * (size_t)n_written] = a;
         pairs[2u * (size_t)n_written + 1u] = b;
         memcpy(bcp + 3u * (size_t)n_written, geom.bcp_xyz, 3u * sizeof(*bcp));
-        memcpy(xyz + offset, geom.Pq_ias, 3u * npts * sizeof(*xyz));
-        memcpy(normals + offset, geom.Nq_ias, 3u * npts * sizeof(*normals));
+        memcpy(xyz + offset, geom.Pq_exp, 3u * npts * sizeof(*xyz));
+        memcpy(normals + offset, geom.Nq_exp, 3u * npts * sizeof(*normals));
         for (size_t q = 0; q < npts; ++q) {
-            const double *point = geom.Pq_ias + 3u * q;
+            const double *point = geom.Pq_exp + 3u * q;
             double vx = point[0] - ra[0], vy = point[1] - ra[1], vz = point[2] - ra[2];
             double rxy = hypot(vx, vy);
             ang[offset + 3u * q] = atan2(rxy, vz);

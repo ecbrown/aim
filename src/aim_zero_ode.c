@@ -511,6 +511,8 @@ AIM_INTERNAL void aim_ias_patch_geometry_free(aim_ias_patch_geometry *geom)
     free(geom->Nq_ias);
     free(geom->Pq_cap);
     free(geom->Nq_cap);
+    free(geom->Pq_exp);
+    free(geom->Nq_exp);
     memset(geom, 0, sizeof(*geom));
 }
 
@@ -715,12 +717,18 @@ static int32_t aim_ias_solve_patch_impl(
     int32_t n_par = nt * (1 + 2 * mp);
     aim_ias_mode *modes = (aim_ias_mode *)calloc((size_t)n_par, sizeof(aim_ias_mode));
     double *c_vec  = (double *)calloc((size_t)n_par, sizeof(double));
-    double *xtq    = NULL;
+    double *xtq    = NULL;   /* the rule of the integrals: area, flux, spherical cap */
     double *wtq    = NULL;
+    double *xte    = NULL;   /* the rule of the exported mesh: ias.n_polar Gauss nodes */
+    double *wte    = NULL;
     double *Pq_ias = NULL;
     double *Nq_ias = NULL;
     double *Pq_cap = NULL;
     double *Nq_cap = NULL;
+    double *Pq_exp = NULL;
+    double *Nq_exp = NULL;
+    int32_t nq_int = 0;
+    int32_t nq_exp = 0;
 
     int32_t status = AIM_OK;
     if (!modes || !c_vec) {
@@ -945,26 +953,39 @@ static int32_t aim_ias_solve_patch_impl(
         if (status != AIM_OK) goto cleanup_outer;
     }
 
-    /* 4. Equal-area disc IAS quadrature & Kurihara pole-free S_{R_ball} spherical cap */
-    int32_t disc_deg = (nq_t > 2 * nt + 8) ? nq_t : (2 * nt + 8);
-    const aim_quad_1d_opts disc_opts = {1e-12, 1e-12, 64, 8, 0, 0, NULL};
-    status = aim_quad_build_rule_1d(ctx, -1.0, 1.0, 1, aim_zode_cheb_probe, &disc_deg,
-                                    &disc_opts, &nq_t, &xtq, &wtq, NULL);
-    if (status != AIM_OK || nq_t <= 0) {
-        if (status == AIM_OK) status = AIM_ERR_CONVERGE;
-        goto cleanup_outer;
+    /* 4. Equal-area disc IAS quadrature & Kurihara pole-free S_{R_ball} spherical cap.
+     * Two sets of nodes are built from the one surface. The area, the flux through the surface and the spherical cap are
+     * integrals whose accuracy is a result: they take the rule that the adaptive builder finds for the radial dependence
+     * of the surface (nq_int rows; the probe is the Chebyshev series of the surface and of the area element). The mesh
+     * that the scene and the file export is another thing, a size that the caller chooses: ias.n_polar x ias.n_azimuth
+     * samples (24 x 32 by default), of ias.n_polar Gauss nodes (aim_quad_sample_gauss_n, the one rule of fixed size).
+     * Neither set stands in for the other: nq_tot counts the first, nq_exp the second. */
+    {
+        int32_t disc_deg = (nq_t > 2 * nt + 8) ? nq_t : (2 * nt + 8);
+        const aim_quad_1d_opts disc_opts = {1e-12, 1e-12, 64, 8, 0, 0, NULL};
+        status = aim_quad_build_rule_1d(ctx, -1.0, 1.0, 1, aim_zode_cheb_probe, &disc_deg,
+                                        &disc_opts, &nq_int, &xtq, &wtq, NULL);
+        if (status != AIM_OK || nq_int <= 0) {
+            if (status == AIM_OK) status = AIM_ERR_CONVERGE;
+            goto cleanup_outer;
+        }
     }
-    if ((size_t)nq_t > SIZE_MAX / (size_t)nq_p ||
-        (size_t)nq_t * (size_t)nq_p > (size_t)INT32_MAX / 3u) {
+    status = aim_quad_sample_gauss_n(nq_t, &xte, &wte);
+    if (status != AIM_OK) goto cleanup_outer;
+    if ((size_t)nq_int > SIZE_MAX / (size_t)nq_p ||
+        (size_t)nq_int * (size_t)nq_p > (size_t)INT32_MAX / 3u) {
         status = AIM_ERR_RANGE;
         goto cleanup_outer;
     }
-    nq_tot = nq_t * nq_p;
+    nq_tot = nq_int * nq_p;
+    nq_exp = nq_t * nq_p;
     Pq_ias = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
     Nq_ias = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
     Pq_cap = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
     Nq_cap = (double *)calloc((size_t)(3 * nq_tot), sizeof(double));
-    if (!Pq_ias || !Nq_ias || !Pq_cap || !Nq_cap) {
+    Pq_exp = (double *)calloc((size_t)(3 * nq_exp), sizeof(double));
+    Nq_exp = (double *)calloc((size_t)(3 * nq_exp), sizeof(double));
+    if (!Pq_ias || !Nq_ias || !Pq_cap || !Nq_cap || !Pq_exp || !Nq_exp) {
         status = AIM_ERR_NOMEM;
         goto cleanup_outer;
     }
@@ -972,82 +993,92 @@ static int32_t aim_ias_solve_patch_impl(
     double log_rat = log(r_ball / r0);
     double ias_area = 0.0;
 
-    if (mirror_exact) {
-        double rho_max2 = fmax(0.0, r_ball * r_ball - r0 * r0);
-        double rho_max = sqrt(rho_max2);
-        for (int32_t it = 0; it < nq_t; ++it) {
-            double u_disc = 0.5 * (xtq[it] + 1.0);
-            double w_u = 0.5 * wtq[it];
-            double rho_d = rho_max * sqrt(fmax(0.0, u_disc));
-            double dA_factor = w_u * wpq * (0.5 * rho_max2);
-            for (int32_t ip = 0; ip < nq_p; ++ip) {
-                int32_t q = it * nq_p + ip;
-                double phi = AIM_TWO_PI * ((double)ip + 0.5) / (double)nq_p;
-                double cp_v = cos(phi), sp_v = sin(phi);
-                double er[3] = {cp_v * ex[0] + sp_v * ey[0], cp_v * ex[1] + sp_v * ey[1], cp_v * ex[2] + sp_v * ey[2]};
-                Pq_ias[3 * q + 0] = bcp[0] + rho_d * er[0];
-                Pq_ias[3 * q + 1] = bcp[1] + rho_d * er[1];
-                Pq_ias[3 * q + 2] = bcp[2] + rho_d * er[2];
-                Nq_ias[3 * q + 0] = dA_factor * ez[0];
-                Nq_ias[3 * q + 1] = dA_factor * ez[1];
-                Nq_ias[3 * q + 2] = dA_factor * ez[2];
-                ias_area += dA_factor;
-            }
-        }
-    } else {
-        double T_b[64], dT_b[64];
-        for (int32_t it = 0; it < nq_t; ++it) {
-            double u_disc = 0.5 * (xtq[it] + 1.0);
-            double tau = sqrt(fmax(1e-30, u_disc));
-            double w_t = (0.5 * wtq[it]) / (2.0 * tau);
-            double rv  = r0 * exp(log_rat * u_disc);
-            double rpv = rv * (2.0 * log_rat * tau);
-            aim_cheb_tau(nt, tau, T_b, dT_b);
-
-            for (int32_t ip = 0; ip < nq_p; ++ip) {
-                int32_t q = it * nq_p + ip;
-                double phi = AIM_TWO_PI * ((double)ip + 0.5) / (double)nq_p;
-                double cp_v = cos(phi), sp_v = sin(phi);
-                double er[3] = {cp_v * ex[0] + sp_v * ey[0], cp_v * ex[1] + sp_v * ey[1], cp_v * ex[2] + sp_v * ey[2]};
-                double ep[3] = {-sp_v * ex[0] + cp_v * ey[0], -sp_v * ex[1] + cp_v * ey[1], -sp_v * ex[2] + cp_v * ey[2]};
-
-                double S_v = 0.0, St_v = 0.0, Sp_v = 0.0;
-                for (int32_t k = 0; k < n_par; ++k) {
-                    int32_t n = modes[k].n;
-                    int32_t m = modes[k].m;
-                    double ang = 1.0, dang = 0.0;
-                    if (modes[k].kind == 1) {
-                        ang  = cos((double)m * phi);
-                        dang = -(double)m * sin((double)m * phi);
-                    } else if (modes[k].kind == 2) {
-                        ang  = sin((double)m * phi);
-                        dang = +(double)m * cos((double)m * phi);
-                    }
-                    S_v  += c_vec[k] * T_b[n]  * ang;
-                    St_v += c_vec[k] * dT_b[n] * ang;
-                    Sp_v += c_vec[k] * T_b[n]  * dang;
+    for (int pass = 0; pass < 2; ++pass) {
+        /* pass 0: the rule of the integrals, whose area is the surface's; pass 1: the exported mesh */
+        const int32_t n_rows = pass == 0 ? nq_int : nq_t;
+        const double *x_row = pass == 0 ? xtq : xte;
+        const double *w_row = pass == 0 ? wtq : wte;
+        double *P_out = pass == 0 ? Pq_ias : Pq_exp;
+        double *N_out = pass == 0 ? Nq_ias : Nq_exp;
+        double area_pass = 0.0;
+        if (mirror_exact) {
+            double rho_max2 = fmax(0.0, r_ball * r_ball - r0 * r0);
+            double rho_max = sqrt(rho_max2);
+            for (int32_t it = 0; it < n_rows; ++it) {
+                double u_disc = 0.5 * (x_row[it] + 1.0);
+                double w_u = 0.5 * w_row[it];
+                double rho_d = rho_max * sqrt(fmax(0.0, u_disc));
+                double dA_factor = w_u * wpq * (0.5 * rho_max2);
+                for (int32_t ip = 0; ip < nq_p; ++ip) {
+                    int32_t q = it * nq_p + ip;
+                    double phi = AIM_TWO_PI * ((double)ip + 0.5) / (double)nq_p;
+                    double cp_v = cos(phi), sp_v = sin(phi);
+                    double er[3] = {cp_v * ex[0] + sp_v * ey[0], cp_v * ex[1] + sp_v * ey[1], cp_v * ex[2] + sp_v * ey[2]};
+                    P_out[3 * q + 0] = bcp[0] + rho_d * er[0];
+                    P_out[3 * q + 1] = bcp[1] + rho_d * er[1];
+                    P_out[3 * q + 2] = bcp[2] + rho_d * er[2];
+                    N_out[3 * q + 0] = dA_factor * ez[0];
+                    N_out[3 * q + 1] = dA_factor * ez[1];
+                    N_out[3 * q + 2] = dA_factor * ez[2];
+                    area_pass += dA_factor;
                 }
-                double th  = tau * S_v;
-                double tht = S_v + tau * St_v;
-                double thp = tau * Sp_v;
-                double st  = sin(th), ct = cos(th);
+            }
+        } else {
+            double T_b[64], dT_b[64];
+            for (int32_t it = 0; it < n_rows; ++it) {
+                double u_disc = 0.5 * (x_row[it] + 1.0);
+                double tau = sqrt(fmax(1e-30, u_disc));
+                double w_t = (0.5 * w_row[it]) / (2.0 * tau);
+                double rv  = r0 * exp(log_rat * u_disc);
+                double rpv = rv * (2.0 * log_rat * tau);
+                aim_cheb_tau(nt, tau, T_b, dT_b);
 
-                double u_v[3]  = {st * er[0] + ct * ez[0], st * er[1] + ct * ez[1], st * er[2] + ct * ez[2]};
-                double ut_v[3] = {ct * er[0] - st * ez[0], ct * er[1] - st * ez[1], ct * er[2] - st * ez[2]};
-                double Pt[3]   = {rpv * u_v[0] + rv * tht * ut_v[0], rpv * u_v[1] + rv * tht * ut_v[1], rpv * u_v[2] + rv * tht * ut_v[2]};
-                double Pp[3]   = {rv * thp * ut_v[0] + rv * st * ep[0], rv * thp * ut_v[1] + rv * st * ep[1], rv * thp * ut_v[2] + rv * st * ep[2]};
-                double N_raw[3];
-                aim_v3_cross(Pt, Pp, N_raw);
-                double w2 = w_t * wpq;
-                Pq_ias[3 * q + 0] = R_c[0] + rv * u_v[0];
-                Pq_ias[3 * q + 1] = R_c[1] + rv * u_v[1];
-                Pq_ias[3 * q + 2] = R_c[2] + rv * u_v[2];
-                Nq_ias[3 * q + 0] = w2 * N_raw[0];
-                Nq_ias[3 * q + 1] = w2 * N_raw[1];
-                Nq_ias[3 * q + 2] = w2 * N_raw[2];
-                ias_area += w2 * sqrt(aim_v3_dot(N_raw, N_raw));
+                for (int32_t ip = 0; ip < nq_p; ++ip) {
+                    int32_t q = it * nq_p + ip;
+                    double phi = AIM_TWO_PI * ((double)ip + 0.5) / (double)nq_p;
+                    double cp_v = cos(phi), sp_v = sin(phi);
+                    double er[3] = {cp_v * ex[0] + sp_v * ey[0], cp_v * ex[1] + sp_v * ey[1], cp_v * ex[2] + sp_v * ey[2]};
+                    double ep[3] = {-sp_v * ex[0] + cp_v * ey[0], -sp_v * ex[1] + cp_v * ey[1], -sp_v * ex[2] + cp_v * ey[2]};
+
+                    double S_v = 0.0, St_v = 0.0, Sp_v = 0.0;
+                    for (int32_t k = 0; k < n_par; ++k) {
+                        int32_t n = modes[k].n;
+                        int32_t m = modes[k].m;
+                        double ang = 1.0, dang = 0.0;
+                        if (modes[k].kind == 1) {
+                            ang  = cos((double)m * phi);
+                            dang = -(double)m * sin((double)m * phi);
+                        } else if (modes[k].kind == 2) {
+                            ang  = sin((double)m * phi);
+                            dang = +(double)m * cos((double)m * phi);
+                        }
+                        S_v  += c_vec[k] * T_b[n]  * ang;
+                        St_v += c_vec[k] * dT_b[n] * ang;
+                        Sp_v += c_vec[k] * T_b[n]  * dang;
+                    }
+                    double th  = tau * S_v;
+                    double tht = S_v + tau * St_v;
+                    double thp = tau * Sp_v;
+                    double st  = sin(th), ct = cos(th);
+
+                    double u_v[3]  = {st * er[0] + ct * ez[0], st * er[1] + ct * ez[1], st * er[2] + ct * ez[2]};
+                    double ut_v[3] = {ct * er[0] - st * ez[0], ct * er[1] - st * ez[1], ct * er[2] - st * ez[2]};
+                    double Pt[3]   = {rpv * u_v[0] + rv * tht * ut_v[0], rpv * u_v[1] + rv * tht * ut_v[1], rpv * u_v[2] + rv * tht * ut_v[2]};
+                    double Pp[3]   = {rv * thp * ut_v[0] + rv * st * ep[0], rv * thp * ut_v[1] + rv * st * ep[1], rv * thp * ut_v[2] + rv * st * ep[2]};
+                    double N_raw[3];
+                    aim_v3_cross(Pt, Pp, N_raw);
+                    double w2 = w_t * wpq;
+                    P_out[3 * q + 0] = R_c[0] + rv * u_v[0];
+                    P_out[3 * q + 1] = R_c[1] + rv * u_v[1];
+                    P_out[3 * q + 2] = R_c[2] + rv * u_v[2];
+                    N_out[3 * q + 0] = w2 * N_raw[0];
+                    N_out[3 * q + 1] = w2 * N_raw[1];
+                    N_out[3 * q + 2] = w2 * N_raw[2];
+                    area_pass += w2 * sqrt(aim_v3_dot(N_raw, N_raw));
+                }
             }
         }
+        if (pass == 0) ias_area = area_pass;
     }
 
     double s_mirror = acos(fmax(-1.0, fmin(1.0, r0 / r_ball)));
@@ -1064,7 +1095,7 @@ static int32_t aim_ias_solve_patch_impl(
     int32_t cap_np_min = (2 * mp + 2 < 6) ? 6 : (2 * mp + 2);
     if (cap_np_min > nq_p) cap_np_min = nq_p;
     int32_t q_cap = 0;
-    for (int32_t it = 0; it < nq_t; ++it) {
+    for (int32_t it = 0; it < nq_int; ++it) {
         double t01 = 0.5 * (xtq[it] + 1.0);
         double w_t = 0.5 * wtq[it];
         double th_bar = s_bar + (AIM_PI - s_bar) * t01;
@@ -1107,20 +1138,27 @@ static int32_t aim_ias_solve_patch_impl(
     geom_out->mirror_exact      = mirror_exact;
     geom_out->nq_tot            = nq_tot;
     geom_out->nq_cap            = q_cap;
+    geom_out->nq_exp            = nq_exp;
     geom_out->Pq_ias            = Pq_ias; Pq_ias = NULL;
     geom_out->Nq_ias            = Nq_ias; Nq_ias = NULL;
     geom_out->Pq_cap            = Pq_cap; Pq_cap = NULL;
     geom_out->Nq_cap            = Nq_cap; Nq_cap = NULL;
+    geom_out->Pq_exp            = Pq_exp; Pq_exp = NULL;
+    geom_out->Nq_exp            = Nq_exp; Nq_exp = NULL;
 
 cleanup_outer:
     free(modes);
     free(c_vec);
     free(xtq);
     free(wtq);
+    free(xte);
+    free(wte);
     free(Pq_ias);
     free(Nq_ias);
     free(Pq_cap);
     free(Nq_cap);
+    free(Pq_exp);
+    free(Nq_exp);
     return status;
 }
 

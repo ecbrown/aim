@@ -1868,12 +1868,15 @@ typedef struct aim_ias_patch_geometry {
     double  ias_area;
     int32_t n_iters;
     int32_t mirror_exact;
-    int32_t nq_tot;
+    int32_t nq_tot;  /* nodes of the rule of the integrals (adaptive rows x ias.n_azimuth): area, flux, cap */
     int32_t nq_cap;
+    int32_t nq_exp;  /* samples of the exported mesh: ias.n_polar x ias.n_azimuth, the caller's size */
     double *Pq_ias; /* [3 * nq_tot] */
     double *Nq_ias; /* [3 * nq_tot] */
     double *Pq_cap; /* [3 * nq_tot] */
     double *Nq_cap; /* [3 * nq_tot] */
+    double *Pq_exp; /* [3 * nq_exp] positions of the exported mesh, row by row in ias.n_azimuth samples */
+    double *Nq_exp; /* [3 * nq_exp] its area-weighted normals */
 } aim_ias_patch_geometry;
 
 AIM_INTERNAL int32_t aim_ias_solve_patch_source(
@@ -1934,6 +1937,7 @@ AIM_INTERNAL int32_t aim_quad_ctx_max_radial_panels(const aim_ctx *ctx);
 AIM_INTERNAL int32_t aim_quad_ctx_max_lebedev(const aim_ctx *ctx);
 AIM_INTERNAL void    aim_quad_g7k15_node(int32_t i, double *x_out, double *wk_out, double *wg_out);
 AIM_INTERNAL void    aim_quad_g15k31_node(int32_t i, double *x_out, double *wk_out, double *wg_out);
+AIM_INTERNAL int32_t aim_quad_sample_gauss_n(int32_t n, double **x_out, double **w_out);
 #ifdef AIM_HAVE_HDF5
 AIM_INTERNAL void    aim_quad_unit_gauss_node(int32_t order, int32_t idx, double *u_out, double *w_out);
 #endif
@@ -1967,19 +1971,6 @@ AIM_INTERNAL int32_t aim_quad_build_rule_1d(
     const aim_ctx *ctx,
     double a,
     double b,
-    int32_t n_probe,
-    aim_quad_fn1d probe_fn,
-    void *probe_user,
-    const aim_quad_1d_opts *opts_opt,
-    int32_t *n_pts_out,
-    double **x_out,
-    double **wk_out,
-    double **wg_opt_out);
-
-AIM_INTERNAL int32_t aim_quad_build_rule_inf(
-    const aim_ctx *ctx,
-    double a,
-    double alpha_scale,
     int32_t n_probe,
     aim_quad_fn1d probe_fn,
     void *probe_user,

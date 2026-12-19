@@ -9,6 +9,7 @@
 
 #include "aim.h"
 #include "aim_test_threads.h"
+#include "aim_test_skip.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -360,10 +361,12 @@ int main(void)
         }
 
         remove(h5p); remove(wfxp); remove(jsp); remove(h5_back); remove(cubep);
+    } else {
+        aim_test_skip("test_h5_graph_refine: the aimh5 graph, refine, grid and codec checks need HDF5 (libaim built without it)");
     }
 
     aim_wfn_destroy(wfn);
     aim_ctx_destroy(ctx);
     printf("PASS: Scene exporters (.js/.json/.svg/.u3d), early molecular_graph, subset refine, grid, & 3-way codec verified.\n");
-    return 0;
+    return aim_test_status(0);
 }

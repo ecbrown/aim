@@ -988,11 +988,13 @@ add_test(NAME c_loader COMMAND test_loader_c)
 
 add_executable(test_rdm_archive_c tests/test_rdm_archive.c)
 target_link_libraries(test_rdm_archive_c PRIVATE aim)
+target_compile_definitions(test_rdm_archive_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 aim_apply_c_flags(test_rdm_archive_c FALSE)
 add_test(NAME c_rdm_archive COMMAND test_rdm_archive_c)
 
 add_executable(test_rdm_archive_hosted_c tests/test_rdm_archive.c)
 target_link_libraries(test_rdm_archive_hosted_c PRIVATE aim_hosted)
+target_compile_definitions(test_rdm_archive_hosted_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 aim_apply_c_flags(test_rdm_archive_hosted_c FALSE)
 add_test(NAME c_rdm_archive_hosted COMMAND test_rdm_archive_hosted_c)
 
@@ -1975,6 +1977,43 @@ if(TARGET aim_manual_assets AND TARGET aim_site)
     VERBATIM)
 endif()
 
+# blk/gate registrations. c_params_subsystems is the ETO, FCI and ion-precision runs of tests/test_params.c at the
+# tolerances its overrides ask for (quad.tol 1e-7 and 1e-8, ion.ias_tol 1e-8): 214 s at 3 threads on a loaded host
+# (14 + 32 s for the two ETO runs, 168 s for the HD+ benchmark), so it is slow; c_params keeps the registry, the context
+# and the HDF5 persistence checks.
+add_test(NAME c_params_subsystems COMMAND test_params_c subsystems)
+add_test(NAME c_params_subsystems_hosted COMMAND test_params_hosted_c subsystems)
+set_tests_properties(c_params_subsystems c_params_subsystems_hosted PROPERTIES RESOURCE_LOCK params_scratch TIMEOUT 3600)
+
+# c_loader_4c_li2 is the check of test_loader on a real DIRAC export of Li2 (selected state COSCI_GOSCIP_UNRELAXED, ordinal 1;
+# direct-complex jets of its J0 field at three points to 2e-11). The export is not in tests/data: give its path as
+# AIM_TEST_4C_LI2_WFX (cache variable or environment); without it the case is Skipped, with the reason, and listed as such
+# by CTest. The case used to be a branch of c_loader that returned early and left c_loader Passed.
+set(AIM_TEST_4C_LI2_WFX "$ENV{AIM_TEST_4C_LI2_WFX}" CACHE FILEPATH
+    "DIRAC 4c Li2 export (state COSCI_GOSCIP_UNRELAXED, ordinal 1) for c_loader_4c_li2; the case is Skipped without it")
+add_test(NAME c_loader_4c_li2 COMMAND test_loader_c 4c_li2_external)
+set_tests_properties(c_loader_4c_li2 PROPERTIES ENVIRONMENT "AIM_TEST_4C_LI2_WFX=${AIM_TEST_4C_LI2_WFX}")
+
+# c_quad: the quadrature, Lebedev and unit-speed ODE engines (src/aim_quad.c, src/aim_lebedev.c, src/aim_ode.c) tested
+# directly, on integrals and flow lines known in closed form. It calls internal functions, so it links the static library and
+# has no hosted twin.
+add_executable(test_quad_c tests/test_quad.c)
+target_link_libraries(test_quad_c PRIVATE aim_static)
+target_include_directories(test_quad_c PRIVATE src)
+aim_apply_c_flags(test_quad_c FALSE)
+add_test(NAME c_quad COMMAND test_quad_c)
+
+# B8, the public functions of include/aim/*.h that no test called (TEST_REVIEW R10): one case each of validation and a result
+# that is known independently of the function.
+aim_add_c_test_pair(c_hyperfine_4c hyperfine_4c)
+aim_add_c_test_pair(c_spin_1rdm spin_1rdm)
+aim_add_c_test_pair(c_basin_entries basin_entries)
+aim_add_c_test_pair(c_xyz_file xyz_file)
+aim_add_c_test_pair(c_spacetime_4c spacetime_4c)
+aim_add_c_test_pair(c_freq_response_4c freq_response_4c)
+aim_add_c_test_pair(c_multipole_center multipole_center)
+aim_add_c_test_pair(c_mc_state_source mc_state_source)
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
 
 # 9b. Symmetry item J. The point group in the native SCF (src/aim_ints_sym.c): one shell quartet per orbit of the group
@@ -2127,11 +2166,28 @@ list(APPEND AIM_SLOW_TESTS c_sym_inversion c_symmetry_off)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()
+# blk/gate: cases added to the lists above, appended here and not edited into them, so that the lists merge with the
+# lists of the other branches. c_params_subsystems and the two runaways are slow (their measured run times are in the
+# commits that name them); c_h2p_lchem compares OpenMP with serial and c_loader_4c_li2 runs one fixture, so both own
+# the worker pool.
+# A case that takes more than 300 s at the configured pool of 3 workers (measured one by one on the loaded 32-CPU host) is slow: the
+# quick gate has to be quick. Measured: c_example_keith_bader_revisited 3969 s; c_basin_exact_no_maximum 1007 s at d431550 (modular
+# and hosted), 2069 s on this branch; c_symmetry_off 1022 s (int/0.0.2); c_response_si 503 s, hosted 514 s (342 s and 339 s on
+# int/0.0.2); c_crystals more than 380 s (it was stopped at 6 min 22 s, and did not finish in 12 min at d431550) and
+# c_crystal_ias_grid more than 347 s (unfinished when read), the cases of blk/periodic.
+list(APPEND AIM_SLOW_TESTS c_params_subsystems c_observables_aromaticity c_keith_bader_oviedo_corpus
+     c_example_keith_bader_revisited c_basin_exact_no_maximum c_symmetry_off c_response_si c_crystals c_crystal_ias_grid)
+list(APPEND _aim_worker_tests c_h2p_lchem c_loader_4c_li2 c_basin_entries)
+set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
+set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 21600)
 get_property(AIM_ALL_TESTS DIRECTORY PROPERTY TESTS)
 # the ISO-only tree compiles the library and the hosted copy a second time, on the workers of the build
 list(APPEND AIM_SLOW_TESTS c_iso_only_build c_iso_only_smoke)
 list(APPEND _aim_worker_tests c_iso_only_build)
 foreach(t IN LISTS AIM_ALL_TESTS)
+  # A case that leaves a check out (no HDF5, a fixture that is not there, one worker where two are compared) says so on
+  # stderr and exits 77 (tests/aim_test_skip.h): CTest lists it as Skipped, not Passed, and the release record counts them.
+  set_tests_properties(${t} PROPERTIES SKIP_RETURN_CODE 77)
   if(t MATCHES "^(vm_|bench_)") # VM targets and benchmarks keep their own labels and pools
     continue()
   endif()

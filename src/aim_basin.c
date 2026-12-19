@@ -234,6 +234,10 @@ static int32_t aim_basin_trace_stiff_tau(
     const double tol_tau = fmax(lat_tol, 3e-7);
     double h_tau = fmax(1e-7, fmin(0.05, 0.01 / fmax(gn0, 1e-4)));
     int32_t rej_tau = 0, rleft_tau = 0;
+    int32_t n_still = 0;       /* accepted steps since the anchor, all within tol_tau of it */
+    double  t_still = 0.0;     /* the natural time they covered */
+    double  path_still = 0.0;  /* the length they covered */
+    double  anchor[3] = {cur[0], cur[1], cur[2]};
 
     for (int32_t st = 0; st < max_steps_rem; ++st) {
         double d1 = 1e30;
@@ -265,6 +269,16 @@ static int32_t aim_basin_trace_stiff_tau(
         double y_prev[3] = {cur[0], cur[1], cur[2]};
         double g_prev[3] = {g_io[0], g_io[1], g_io[2]};
         const double ln_prev = *ln_io;
+        const double h_used = h_tau;
+        /* This leg is the stiff regime by construction: it is entered where the unit-speed rule cannot finish. Its steps are
+         * taken with Rodas5P, which is L-stable, from the first, and again after any step it failed. The explicit Tsit5 that
+         * the stepper starts with is stable only for h times the largest curvature of ln rho below 3.3, and ln rho curves
+         * by -0.8 across a path (a Gaussian density), so it crawls at about 4 units of natural time per step whatever the
+         * flow along the path asks: its rejections are single, each followed by an accepted smaller step, and the stepper,
+         * which turns to Rodas5P after two in a row, never did. In a region where |grad ln rho| is 1e-6 (the flat top of a
+         * maximum just after a pitchfork, whose axial curvature is 7e-4) the 3000 steps of the leg covered 15000 units, the
+         * time that a probe 1e-8 from the surface takes to leave the saddle there is 3e4, and 21624 ascents ended unfinished. */
+        rleft_tau = 1 << 20;
         const int32_t rc = aim_oden_advance_step(
             3, aim_basin_tau_rhs, aim_basin_tau_jac, (void *)ode_ctx,
             tol_tau, 1e-4, 1e-9, fmax(1e-8, h_max_tau), 2, 2.0, 4,
@@ -296,6 +310,26 @@ static int32_t aim_basin_trace_stiff_tau(
         if (gmin_out) aim_gradient_minimum(g_prev, g_io, gmin_out);
         const double disp = hypot(hypot(cur[0] - y_prev[0], cur[1] - y_prev[1]), cur[2] - y_prev[2]);
         if (disp < 1e-12 && *gn_io < 1e-10) return -1;
+        /* A path that stays within the lateral tolerance of an anchor through eight accepted steps that cover a natural time
+         * of sixteen or more, and that folds back on itself (its length is at least four times its distance from the
+         * anchor), is at an equilibrium of the flow to the working tolerance: the steps go back and forth across it at
+         * the tolerance, accepted every time. A creeping path in a flat region is not that: it drifts one way, so its
+         * length is its distance, and its steps are long (up to 1e6 units), far more than tol_tau. Such an equilibrium
+         * is the saddle on a mirror plane that is an interatomic surface: the plane holds the path to it, in the plane
+         * the saddle is a maximum, and the gradient of 1e-8 there is the asymmetry of the data. It is a critical point
+         * and gets the owner of one. */
+        const double d_anchor = hypot(hypot(cur[0] - anchor[0], cur[1] - anchor[1]), cur[2] - anchor[2]);
+        if (d_anchor <= tol_tau) {
+            ++n_still;
+            t_still += h_used;
+            path_still += disp;
+            if (n_still >= 8 && t_still >= 16.0 && path_still >= 4.0 * d_anchor) return -1;
+        } else {
+            anchor[0] = cur[0]; anchor[1] = cur[1]; anchor[2] = cur[2];
+            n_still = 0;
+            t_still = 0.0;
+            path_still = 0.0;
+        }
     }
     return -3;
 }

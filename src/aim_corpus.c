@@ -239,7 +239,7 @@ static void aim_corpus_build_catalog_item(int32_t index, aim_corpus_entry_spec *
 
         /* Class 5 (31..35): Charged ions (origin-dependence testbed) */
         {AIM_CORPUS_CLASS_CHARGED_IONS, 2, -1, 1, 0, "OH-", "OH-",
-         "Anionic diatomic origin-invariance testbed",
+         "Anionic diatomic: response refused in the compact basis (RHF sigma8 pi2, null mode)",
          {8, 1}, {0, 0, 0.0,  0, 0, 1.83}},
         {AIM_CORPUS_CLASS_CHARGED_IONS, 5, +1, 1, 0, "NH4+", "NH4+",
          "Tetrahedral ammonium cation origin-invariance testbed",
@@ -254,7 +254,7 @@ static void aim_corpus_build_catalog_item(int32_t index, aim_corpus_entry_spec *
          "Cyanide anion origin-invariance testbed",
          {6, 7}, {0, 0, 0.0,  0, 0, 2.22}},
         {AIM_CORPUS_CLASS_CHARGED_IONS, 3, +1, 1, 0, "HCO+", "HCO+",
-         "Formyl cation 3-center origin-invariance testbed",
+         "Formyl cation 3-center: response refused in the compact basis (RHF breaks the pi symmetry)",
          {1, 6, 8}, {0, 0, -2.06,  0, 0, 0.0,  0, 0, 2.09}}
     };
 

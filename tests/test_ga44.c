@@ -12,8 +12,192 @@
 #include <math.h>
 #include <stdio.h>
 
+/* A sparse multivector with `terms` nonzero blades at deterministic places */
+static void sparse_mv(aim_mv44 *m, unsigned seed, int terms)
+{
+    aim_mv44_zero(m);
+    unsigned x = seed * 2654435761u + 12345u;
+    for (int t = 0; t < terms; ++t) {
+        x = x * 1664525u + 1013904223u;
+        const unsigned mask = (x >> 12) % AIM_GA44_DIM;
+        m->c[mask] += 0.3 * (double)((int)((x >> 5) % 19) - 9) + 0.07 * (double)t;
+    }
+}
+
+static double mv_max_diff(const aim_mv44 *a, const aim_mv44 *b)
+{
+    double d = 0.0;
+    for (int i = 0; i < AIM_GA44_DIM; ++i) d = fmax(d, fabs(a->c[i] - b->c[i]));
+    return d;
+}
+
+static int popcount8(unsigned v)
+{
+    int n = 0;
+    for (; v != 0u; v >>= 1u) n += (int)(v & 1u);
+    return n;
+}
+
+/* The constructors and products of the G(4,4,0) multivector algebra that the Witt-pair and Faraday checks below do not
+ * call: zero, scalar, blade, wedge, left contraction, reverse. Each against what the algebra says, not against another
+ * call of the same code: the generators square to the signature, distinct ones anticommute, a vector product is its
+ * scalar and bivector parts, the left contraction of a vector on a bivector is the textbook (u.v) w - (u.w) v, the
+ * reverse is an anti-automorphism of the geometric product, and the wedge is associative. */
+static int check_mv44_algebra(void)
+{
+    int32_t sig[8];
+    aim_mv44 a, b, c, d, e;
+    if (aim_ga44_metric_sig(sig) != AIM_OK) return 0;
+
+    /* zero, scalar, blade: they overwrite the whole multivector */
+    for (int i = 0; i < AIM_GA44_DIM; ++i) a.c[i] = 7.0;
+    aim_mv44_zero(&a);
+    for (int i = 0; i < AIM_GA44_DIM; ++i) if (a.c[i] != 0.0) { fprintf(stderr, "FAIL: aim_mv44_zero left a component\n"); return 0; }
+    for (int i = 0; i < AIM_GA44_DIM; ++i) a.c[i] = 7.0;
+    aim_mv44_scalar(2.5, &a);
+    for (int i = 0; i < AIM_GA44_DIM; ++i)
+        if (a.c[i] != (i == 0 ? 2.5 : 0.0)) { fprintf(stderr, "FAIL: aim_mv44_scalar at %d\n", i); return 0; }
+    aim_mv44_zero(NULL); /* nothing to write: no crash */
+    aim_mv44_scalar(1.0, NULL);
+    for (int i = 0; i < AIM_GA44_DIM; ++i) a.c[i] = 7.0;
+    if (aim_mv44_blade(0x96u, -1.5, &a) != AIM_OK) return 0;
+    for (int i = 0; i < AIM_GA44_DIM; ++i)
+        if (a.c[i] != (i == 0x96 ? -1.5 : 0.0)) { fprintf(stderr, "FAIL: aim_mv44_blade at %d\n", i); return 0; }
+    if (aim_mv44_blade(255u, 1.0, &a) != AIM_OK || a.c[255] != 1.0 || aim_mv44_blade(256u, 1.0, &a) != AIM_ERR_ARG ||
+        aim_mv44_blade(0u, 1.0, NULL) != AIM_ERR_ARG) {
+        fprintf(stderr, "FAIL: aim_mv44_blade accepted a blade past 255 or a missing output\n");
+        return 0;
+    }
+
+    /* generators: e_i e_i = sig_i, e_i e_j = - e_j e_i, e_i ^ e_j = + (e_i e_j) for i < j and e_i ^ e_i = 0 */
+    for (int i = 0; i < 8; ++i) {
+        for (int j = 0; j < 8; ++j) {
+            aim_mv44_blade(1u << i, 1.0, &a);
+            aim_mv44_blade(1u << j, 1.0, &b);
+            aim_mv44_gp(&a, &b, &c);
+            aim_mv44_gp(&b, &a, &d);
+            aim_mv44_wedge(&a, &b, &e);
+            if (i == j) {
+                aim_mv44 want;
+                aim_mv44_scalar((double)sig[i], &want);
+                aim_mv44_zero(&d);
+                if (mv_max_diff(&c, &want) != 0.0 || mv_max_diff(&e, &d) != 0.0) {
+                    fprintf(stderr, "FAIL: generator %d squares to %d, or e ^ e is not 0\n", i, (int)sig[i]);
+                    return 0;
+                }
+            } else {
+                aim_mv44 want;
+                aim_mv44_blade((1u << i) | (1u << j), i < j ? 1.0 : -1.0, &want);
+                for (int k = 0; k < AIM_GA44_DIM; ++k) d.c[k] = -d.c[k];
+                if (mv_max_diff(&c, &want) != 0.0 || mv_max_diff(&c, &d) != 0.0 || mv_max_diff(&e, &want) != 0.0) {
+                    fprintf(stderr, "FAIL: e_%d e_%d is not minus e_%d e_%d, or the wedge of two generators is not their product\n",
+                            i, j, j, i);
+                    return 0;
+                }
+            }
+        }
+    }
+
+    /* two vectors: u v = u.v + u ^ v, the scalar part with the metric, the bivector part the wedge */
+    aim_mv44 u, v, w, uv, uw, vw;
+    aim_mv44_zero(&u);
+    aim_mv44_zero(&v);
+    aim_mv44_zero(&w);
+    for (int i = 0; i < 8; ++i) {
+        u.c[1u << i] = 0.4 + 0.15 * (double)i;
+        v.c[1u << i] = 0.9 - 0.2 * (double)i + 0.01 * (double)(i * i);
+        w.c[1u << i] = -0.5 + 0.1 * (double)(i * (i - 3));
+    }
+    double u_dot_v = 0.0, u_dot_w = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        u_dot_v += (double)sig[i] * u.c[1u << i] * v.c[1u << i];
+        u_dot_w += (double)sig[i] * u.c[1u << i] * w.c[1u << i];
+    }
+    aim_mv44_gp(&u, &v, &uv);
+    aim_mv44_wedge(&u, &v, &vw); /* reuse vw as u ^ v here */
+    for (int m = 0; m < AIM_GA44_DIM; ++m) {
+        const int grade = popcount8((unsigned)m);
+        const double want = m == 0 ? u_dot_v : (grade == 2 ? vw.c[m] : 0.0);
+        if (fabs(uv.c[m] - want) > 1e-14) { fprintf(stderr, "FAIL: u v is not u.v + u ^ v at blade %d\n", m); return 0; }
+    }
+    for (int i = 0; i < 8; ++i)
+        for (int j = i + 1; j < 8; ++j)
+            if (fabs(vw.c[(1u << i) | (1u << j)] - (u.c[1u << i] * v.c[1u << j] - u.c[1u << j] * v.c[1u << i])) > 1e-14) {
+                fprintf(stderr, "FAIL: wedge of two vectors is not the determinant of their components (%d,%d)\n", i, j);
+                return 0;
+            }
+    aim_mv44_wedge(&u, &u, &a);
+    aim_mv44_zero(&b);
+    if (mv_max_diff(&a, &b) > 1e-15) { fprintf(stderr, "FAIL: u ^ u is not 0\n"); return 0; }
+
+    /* left contraction: u _| v = u.v; u _| (v ^ w) = (u.v) w - (u.w) v; scalar _| X = s X; a higher grade on a lower is 0 */
+    aim_mv44_lcontract(&u, &v, &a);
+    aim_mv44_scalar(u_dot_v, &b);
+    if (mv_max_diff(&a, &b) > 1e-14) { fprintf(stderr, "FAIL: u _| v is not the inner product\n"); return 0; }
+    aim_mv44_wedge(&v, &w, &vw);
+    aim_mv44_lcontract(&u, &vw, &a);
+    for (int m = 0; m < AIM_GA44_DIM; ++m) {
+        const double want = u_dot_v * w.c[m] - u_dot_w * v.c[m];
+        if (fabs(a.c[m] - want) > 1e-13) { fprintf(stderr, "FAIL: u _| (v ^ w) differs from (u.v) w - (u.w) v at %d\n", m); return 0; }
+    }
+    aim_mv44_lcontract(&vw, &u, &a);
+    aim_mv44_zero(&b);
+    if (mv_max_diff(&a, &b) != 0.0) { fprintf(stderr, "FAIL: a bivector contracted on a vector is not 0\n"); return 0; }
+    sparse_mv(&c, 3u, 9);
+    aim_mv44_scalar(-1.75, &a);
+    aim_mv44_lcontract(&a, &c, &d);
+    for (int m = 0; m < AIM_GA44_DIM; ++m)
+        if (fabs(d.c[m] + 1.75 * c.c[m]) > 1e-15) { fprintf(stderr, "FAIL: scalar _| X is not s X\n"); return 0; }
+
+    /* the wedge is associative and may write over an input */
+    sparse_mv(&a, 11u, 10);
+    sparse_mv(&b, 12u, 10);
+    sparse_mv(&c, 13u, 10);
+    aim_mv44_wedge(&a, &b, &d);
+    aim_mv44_wedge(&d, &c, &e);
+    aim_mv44_wedge(&b, &c, &d);
+    aim_mv44_wedge(&a, &d, &uw);
+    if (mv_max_diff(&e, &uw) > 1e-12) { fprintf(stderr, "FAIL: the wedge is not associative\n"); return 0; }
+    aim_mv44_wedge(&a, &b, &d);
+    aim_mv44 inplace = a;
+    aim_mv44_wedge(&inplace, &b, &inplace);
+    if (mv_max_diff(&inplace, &d) != 0.0) { fprintf(stderr, "FAIL: wedge written over its first input\n"); return 0; }
+
+    /* reverse: the grade sign (+ + - - + + - - +), an involution, and an anti-automorphism of the geometric product */
+    for (unsigned m = 0; m < AIM_GA44_DIM; ++m) {
+        aim_mv44_blade(m, 1.0, &a);
+        aim_mv44_reverse(&a, &b);
+        const int g = popcount8(m);
+        const double sign = ((g * (g - 1) / 2) & 1) ? -1.0 : 1.0;
+        if (b.c[m] != sign) { fprintf(stderr, "FAIL: reverse of blade %u (grade %d)\n", m, g); return 0; }
+    }
+    sparse_mv(&a, 21u, 10);
+    sparse_mv(&b, 22u, 10);
+    aim_mv44_reverse(&a, &c);
+    aim_mv44_reverse(&c, &d);
+    if (mv_max_diff(&a, &d) != 0.0) { fprintf(stderr, "FAIL: reverse is not an involution\n"); return 0; }
+    aim_mv44_gp(&a, &b, &c);
+    aim_mv44_reverse(&c, &d);             /* rev(a b) */
+    aim_mv44_reverse(&a, &uv);
+    aim_mv44_reverse(&b, &uw);
+    aim_mv44_gp(&uw, &uv, &e);            /* rev(b) rev(a) */
+    if (mv_max_diff(&d, &e) > 1e-11 * (1.0 + mv_max_diff(&d, &uv))) { fprintf(stderr, "FAIL: rev(a b) is not rev(b) rev(a)\n"); return 0; }
+
+    /* a missing input or output is refused by every product */
+    if (aim_mv44_wedge(NULL, &b, &c) != AIM_ERR_ARG || aim_mv44_wedge(&a, NULL, &c) != AIM_ERR_ARG ||
+        aim_mv44_wedge(&a, &b, NULL) != AIM_ERR_ARG || aim_mv44_lcontract(NULL, &b, &c) != AIM_ERR_ARG ||
+        aim_mv44_lcontract(&a, NULL, &c) != AIM_ERR_ARG || aim_mv44_lcontract(&a, &b, NULL) != AIM_ERR_ARG ||
+        aim_mv44_reverse(NULL, &c) != AIM_ERR_ARG || aim_mv44_reverse(&a, NULL) != AIM_ERR_ARG) {
+        fprintf(stderr, "FAIL: wedge, left contraction or reverse accepted a missing pointer\n");
+        return 0;
+    }
+    return 1;
+}
+
 int main(void)
 {
+    if (!check_mv44_algebra()) return 1;
+
     /* 8. G_{4+M_F,4+M_F,0|M_B,M_B} Core, Dyadic <-> Witt Isomorphism, MTH 4c Horizon, & DSO Plugin */
     {
         int32_t sig8[8] = {0};

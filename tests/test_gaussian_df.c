@@ -16,6 +16,7 @@
 
 #include "aim.h"
 #include "aim_test_threads.h"
+#include "aim_test_skip.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -347,6 +348,61 @@ static int test_tier1_tier2_maxwell_edf_and_jets(aim_ctx *ctx, aim_wfn **wfn_lih
               "Tier-2 local kinetic identity K - G = -lap rho / 4");
     }
 
+    /* aim_gaussian_df_as_source: the fitted density as a density source. Its callback gives the density, gradient and
+     * Hessian of the batch above bit for bit, refuses what is not a point or an order 0..2, and the critical-point search
+     * of the source finds a maximum at each nucleus. */
+    aim_density_source dsrc;
+    CHECK(aim_gaussian_df_as_source(NULL, &dsrc) == AIM_ERR_ARG && aim_gaussian_df_as_source(gdf, NULL) == AIM_ERR_ARG,
+          "aim_gaussian_df_as_source refuses a missing handle or source");
+    CHECK(aim_gaussian_df_as_source(gdf, &dsrc) == AIM_OK && dsrc.eval != NULL && dsrc.user == (const void *)gdf &&
+          dsrc.n_centers == 2 && dsrc.center_xyz != NULL && dsrc.n_scratch > 0 && dsrc.n_extra_seeds == 0,
+          "aim_gaussian_df_as_source fills the source: callback, two nuclear centers, scratch size");
+    double *src_scratch = (double *)calloc((size_t)dsrc.n_scratch, sizeof(double));
+    CHECK(src_scratch != NULL, "scratch of the density source");
+    for (int i = 0; i < 4; ++i) {
+        double s_rho = 0.0, s_grad[3] = {0.0, 0.0, 0.0}, s_hess[9] = {0.0};
+        CHECK(dsrc.eval(dsrc.user, &batch_pts[3 * i], 2, src_scratch, &s_rho, s_grad, s_hess) == AIM_OK,
+              "density-source evaluation to order 2");
+        CHECK(fabs(s_rho - b_rho[i]) <= 1e-13 * b_rho[i], "density-source rho equals the DF batch rho");
+        for (int k = 0; k < 3; ++k)
+            CHECK(fabs(s_grad[k] - b_grad[3 * i + k]) <= 1e-12 * fmax(1e-6, fabs(b_grad[3 * i + k])),
+                  "density-source gradient equals the DF batch gradient");
+        for (int k = 0; k < 9; ++k)
+            CHECK(fabs(s_hess[k] - b_hess[9 * i + k]) <= 1e-11 * fmax(1e-6, fabs(b_hess[9 * i + k])),
+                  "density-source Hessian equals the DF batch Hessian");
+    }
+    {
+        double r0 = 0.0, g0[3] = {0.0}, h0[9] = {0.0};
+        CHECK(dsrc.eval(dsrc.user, batch_pts, 3, src_scratch, &r0, g0, h0) == AIM_ERR_ARG &&
+              dsrc.eval(dsrc.user, batch_pts, -1, src_scratch, &r0, g0, h0) == AIM_ERR_ARG &&
+              dsrc.eval(dsrc.user, NULL, 0, src_scratch, &r0, g0, h0) == AIM_ERR_ARG &&
+              dsrc.eval(dsrc.user, batch_pts, 0, src_scratch, NULL, g0, h0) == AIM_ERR_ARG &&
+              dsrc.eval(NULL, batch_pts, 0, src_scratch, &r0, g0, h0) == AIM_ERR_ARG,
+              "density-source callback refuses an order outside 0..2, a missing point, density or handle");
+    }
+    free(src_scratch);
+    {
+        aim_cp src_cps[16];
+        aim_cp_search_report src_rep;
+        /* The fit has maxima and saddles of its own in the tail, at 1e-6 and below, 6 to 11 bohr from the molecule: the
+         * search is asked for the density above 1e-4 */
+        aim_cp_search_options src_opt = {1e-4, 0.0, 0, 0};
+        int32_t src_rc = aim_search_critical_points_source(ctx, &dsrc, &src_opt, 16, src_cps, &src_rep);
+        CHECK(src_rc == AIM_OK && src_rep.n_found == 3 && src_rep.n_written == 3,
+              "critical points of the fitted LiH density from its source");
+        int found_nucleus[2] = {0, 0};
+        for (int32_t k = 0; k < src_rep.n_written; ++k) {
+            if (src_cps[k].type != AIM_CP_ATTRACTOR) continue;
+            for (int c = 0; c < 2; ++c) {
+                double d[3] = {src_cps[k].xyz[0] - dsrc.center_xyz[3 * c], src_cps[k].xyz[1] - dsrc.center_xyz[3 * c + 1],
+                               src_cps[k].xyz[2] - dsrc.center_xyz[3 * c + 2]};
+                if (vec3_norm(d) < 0.1) found_nucleus[c] = 1;
+            }
+        }
+        CHECK(found_nucleus[0] && found_nucleus[1] && src_rep.counts_nbrc[0] == 2 && src_rep.counts_nbrc[1] == 1 &&
+              src_rep.euler == 1, "the source has a maximum at each nucleus, one bond point and Euler characteristic 1");
+    }
+
     /* Extra density RHS reuse (zero-charge dipole perturbation) */
     int32_t nao = aim_wfn_nao(wfn_lih);
     CHECK(nao >= 2, "LiH nao >= 2");
@@ -447,7 +503,10 @@ static int test_4c_spinor_current(aim_ctx *ctx)
 
 static int test_h5_three_modes_and_stripped(aim_ctx *ctx, const aim_gaussian_df *gdf_lih)
 {
-    if (!aim_has_hdf5()) return 0;
+    if (!aim_has_hdf5()) {
+        aim_test_skip("test_gaussian_df: the three-mode .aimh5 pipeline needs HDF5 (libaim built without it)");
+        return 0;
+    }
 
     char p_exact[512], p_polish[512], p_only[512], p_strip[512], p_strip_lih[512];
     snprintf(p_exact,     sizeof(p_exact),     "%s/test_gdf_exact.aimh5",        AIM_BINARY_DIR);
@@ -734,5 +793,5 @@ int main(void)
     if (rc != 0) return 1;
 
     printf("PASS: Analytical Gaussian DF two-tier engine, 4c spinor current, 3-mode pipeline, and stripped .aimh5 verified.\n");
-    return 0;
+    return aim_test_status(0);
 }

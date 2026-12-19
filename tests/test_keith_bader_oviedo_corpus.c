@@ -9,6 +9,7 @@
 
 #include "aim.h"
 #include "aim_test_threads.h"
+#include "aim_test_skip.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -45,6 +46,23 @@ static int run_corpus_slug(
     return 1;
 }
 
+/* 1 when the electric response of a corpus entry is refused with AIM_ERR_PRECISION and a named null mode of the rotation
+ * Hessian (the occupied and the virtual orbital with the largest weight in it, and a ratio to the largest eigenvalue
+ * below the 1e-8 of the guard): the answer for the entries whose compact-basis RHF breaks the cylindrical symmetry. */
+static int response_refused_with_null_mode(aim_ctx *ctx, const char *slug, int32_t cls)
+{
+    aim_corpus_entry_spec sp;
+    aim_electric_basin_result basins[16];
+    aim_electric_response_report rep;
+    if (aim_corpus_find(slug, cls, &sp) != AIM_OK) return 0;
+    aim_wfn *w = aim_corpus_build_wfn(ctx, sp.index, NULL, NULL, NULL);
+    memset(basins, 0, sizeof(basins));
+    memset(&rep, 0, sizeof(rep));
+    const int32_t rc = w ? aim_eval_electric_response(ctx, w, 16, basins, NULL, &rep) : AIM_ERR_ARG;
+    aim_wfn_destroy(w);
+    return rc == AIM_ERR_PRECISION && rep.null_mode_occupied >= 0 && rep.null_mode_virtual >= 0 && rep.null_mode_ratio < 1e-8;
+}
+
 int main(void)
 {
     int32_t count = aim_corpus_count();
@@ -75,20 +93,36 @@ int main(void)
         return 1;
     }
 
-    /* Class 1: Closed-shell diatomics & hydrides (including 3rd-row HCl) */
+    /* Class 1: Closed-shell diatomics & hydrides (including 3rd-row HCl). The electric response of HF is refused in the compact
+     * built-in basis, as that of OH- and HCO+ below, and for the same reason, which is the basis and not the SCF: the p shell
+     * of F (exponents 11.05 and 2.50) is too tight to bind the 1pi orbitals. At the corpus bond length (1.730 bohr) the
+     * cylindrical 1sigma^2 2sigma^2 3sigma^2 1pi^4 determinant has its 1pi at +0.586 Ha and lies 0.7935 Ha above the RHF
+     * solution, sigma^8 pi^2 (E = -94.817724 against -94.024203 Ha; one pi component doubly occupied, the other empty at
+     * +0.845 Ha); an occupation-fixed RHF reproduces both energies, and PySCF on the same integrals finds the same two
+     * states at 1.733 bohr (-94.815249 and -94.020390 Ha, aim's SCF to 4e-14). The rotations of the broken-symmetry
+     * solution about the axis are an exact null mode of the orbital Hessian (occupied 3, virtual 0; -5.3e-10 Ha, 1.9e-12 of
+     * the largest eigenvalue), so aim_eval_electric_response refuses. The BIE and the Zero-ODE of HF do not use the
+     * response and are checked. */
     {
         static const char *const c1_slugs[5] = {"H2", "LiH", "HF", "HCl", "H2O"};
         for (int k = 0; k < 5; ++k) {
+            const int response_refused = strcmp(c1_slugs[k], "HF") == 0;
             if (!run_corpus_slug(ctx, c1_slugs[k], AIM_CORPUS_CLASS_DIATOMICS_HYDRIDES,
-                                 1, 1, 1, 0, 0, res)) {
+                                 1, 1, response_refused ? 0 : 1, 0, 0, res)) {
                 free(res); free(res2); aim_ctx_destroy(ctx);
                 return 1;
             }
             if (!expect(res->n_unconverged_basins == 0 &&
                         fabs(res->closure_residual_N) < 1e-2 &&
                         fabs(res->closure_residual_bie_ha) < 2.5e-2 &&
-                        res->alpha_closure_err < 1e-2,
+                        (response_refused || res->alpha_closure_err < 1e-2),
                         "Class 1 BIE, N, and polarizability closures hold")) {
+                free(res); free(res2); aim_ctx_destroy(ctx);
+                return 1;
+            }
+            if (response_refused &&
+                !expect(response_refused_with_null_mode(ctx, c1_slugs[k], AIM_CORPUS_CLASS_DIATOMICS_HYDRIDES),
+                        "HF in the compact basis: the response is refused with a named null mode")) {
                 free(res); free(res2); aim_ctx_destroy(ctx);
                 return 1;
             }
@@ -198,10 +232,11 @@ int main(void)
         }
     }
 
-    /* Class 5: Charged ions (OH-, NH4+, H3O+, CN-, HCO+) origin invariance, field curvature, & legacy wall */
+    /* Class 5: Charged ions (NH4+, H3O+, CN-) origin invariance, field curvature, & legacy wall; OH- and HCO+ are the
+     * expected refusals below */
     {
-        static const char *const ion_slugs[5] = {"OH-", "NH4+", "H3O+", "CN-", "HCO+"};
-        for (int k = 0; k < 5; ++k) {
+        static const char *const ion_slugs[3] = {"NH4+", "H3O+", "CN-"};
+        for (int k = 0; k < 3; ++k) {
             if (!run_corpus_slug(ctx, ion_slugs[k], AIM_CORPUS_CLASS_CHARGED_IONS,
                                  1, 0, 1, 1, 1, res)) {
                 free(res); free(res2); aim_ctx_destroy(ctx);
@@ -220,9 +255,41 @@ int main(void)
             }
         }
 
+        /* The two ions of the class whose response is refused in the compact built-in basis. OH-: the basis cannot bind the
+         * extra electron in the pi shell (the cylindrical 1sigma^2 2sigma^2 3sigma^2 1pi^4 determinant lies 1.09 Ha above, pi at
+         * +1.17 Ha). Effectively the anion ejects an electron, leaving the hydroxyl X 2Pi core with its degenerate, partly
+         * filled 1pi shell, which a closed-shell determinant cannot represent; RHF therefore pairs the electrons as
+         * sigma^8 pi^2, breaking the cylindrical symmetry (one pi component doubly occupied, the displaced pair in a 4sigma
+         * continuum-like orbital at +0.56 Ha). The rotations of that solution about the axis form an exact null mode of the
+         * response Hessian, so the response is refused. A diffuse basis (0.0.2.x) binds the electron in pi and restores the
+         * closed-shell 1Sigma+ state. HCO+ is the same case in this basis: its two pi orbitals have different energies
+         * (-0.132 and -0.043 Ha) and the density differs by 3.6e-2 between the x and y directions, so the mode is null as well
+         * (5.8e-8 Ha, 2.6e-10 of the largest eigenvalue, left over from the convergence of the density). */
+        static const char *const refused_slugs[2] = {"OH-", "HCO+"};
+        for (int k = 0; k < 2; ++k) {
+            aim_corpus_entry_spec rsp;
+            if (!expect(aim_corpus_find(refused_slugs[k], AIM_CORPUS_CLASS_CHARGED_IONS, &rsp) == AIM_OK, "find the refused ion")) {
+                free(res); free(res2); aim_ctx_destroy(ctx);
+                return 1;
+            }
+            aim_wfn *w_ref = aim_corpus_build_wfn(ctx, rsp.index, NULL, NULL, NULL);
+            aim_electric_basin_result ref_basins[16];
+            aim_electric_response_report ref_rep;
+            memset(ref_basins, 0, sizeof(ref_basins));
+            memset(&ref_rep, 0, sizeof(ref_rep));
+            const int32_t ref_rc = w_ref ? aim_eval_electric_response(ctx, w_ref, 16, ref_basins, NULL, &ref_rep) : AIM_ERR_ARG;
+            if (!expect(ref_rc == AIM_ERR_PRECISION && ref_rep.null_mode_occupied >= 0 && ref_rep.null_mode_virtual >= 0 &&
+                        ref_rep.null_mode_ratio < 1e-8,
+                        "OH- and HCO+ in the compact basis: the response is refused with a named null mode")) {
+                aim_wfn_destroy(w_ref); free(res); free(res2); aim_ctx_destroy(ctx);
+                return 1;
+            }
+            aim_wfn_destroy(w_ref);
+        }
+
 #ifdef AIM_ENABLE_LEGACY_LITERATURE
         aim_corpus_entry_spec oh_sp;
-        if (!expect(aim_corpus_find("OH-", AIM_CORPUS_CLASS_CHARGED_IONS, &oh_sp) == AIM_OK, "find OH-")) {
+        if (!expect(aim_corpus_find("CN-", AIM_CORPUS_CLASS_CHARGED_IONS, &oh_sp) == AIM_OK, "find CN-")) {
             free(res); free(res2); aim_ctx_destroy(ctx);
             return 1;
         }
@@ -233,7 +300,7 @@ int main(void)
         if (!expect(w_oh != NULL &&
                     aim_eval_electric_response(ctx, w_oh, 8, bas_oh, NULL, &rep_oh) == AIM_OK &&
                     rep_oh.n_basins >= 2,
-                    "evaluate OH- polarizability for legacy comparator")) {
+                    "evaluate CN- polarizability for legacy comparator")) {
             aim_wfn_destroy(w_oh); free(res); free(res2); aim_ctx_destroy(ctx);
             return 1;
         }
@@ -262,6 +329,10 @@ int main(void)
             return 1;
         }
         aim_wfn_destroy(w_oh);
+#else
+        /* the comparison with the Keith per-basin polarizability is the legacy literature method: it is not built */
+        aim_test_skip("legacy Keith-polarizability comparator of the charged ions not run: AIM_ENABLE_LEGACY_LITERATURE is OFF "
+                      "(configure with -DAIM_ENABLE_LEGACY_LITERATURE=ON)");
 #endif
     }
 
@@ -269,5 +340,5 @@ int main(void)
     free(res2);
     aim_ctx_destroy(ctx);
     printf("PASS: 5-class corpus, unforced NNA BIE, and origin-invariant moving-IAS polarizability verified.\n");
-    return 0;
+    return aim_test_status(0);
 }

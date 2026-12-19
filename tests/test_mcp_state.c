@@ -10,6 +10,7 @@
 #endif
 
 #include "aim.h"
+#include "aim_test_skip.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -241,7 +242,7 @@ int main(void)
             !expect(mcp_requests_for_path(h5, requests, sizeof(requests)), "format AIM-H5 MCP requests") ||
             !expect(run_mcp(requests, output, sizeof(output), aim_bin), "run bounded MCP AIM-H5 state requests") ||
             !check_outputs(output)) return 1;
-    } else puts("SKIP: AIM-H5 MCP state subcase requires HDF5; WFX state checks continue.");
+    } else aim_test_skip("test_mcp_state: the AIM-H5 MCP state subcase requires HDF5; the WFX state checks continue");
 
     if (!expect(make_fixture(ambiguous_wfx, 1), "write ambiguous-root WFX fixture")) return 1;
     char escaped[4096];
@@ -257,5 +258,5 @@ int main(void)
 
     (void)remove(wfx); (void)remove(ambiguous_wfx); (void)remove(h5);
     puts("PASS: MCP archived state discovery, exact selection, and ambiguity rejection.");
-    return 0;
+    return aim_test_status(0);
 }

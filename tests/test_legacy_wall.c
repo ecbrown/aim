@@ -8,6 +8,7 @@
 
 #include "aim.h"
 #include "aim_test_threads.h"
+#include "aim_test_skip.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -32,7 +33,13 @@ static int expect(int cond, const char *msg)
 int main(void)
 {
 #ifndef AIM_ENABLE_LEGACY_LITERATURE
-    return expect(aim_has_legacy_literature() == 0, "legacy wall disabled") ? 0 : 1;
+    /* The default build has no legacy API: aim/legacy.h declares nothing, src/aim_legacy.c is empty, and the library says
+     * so. That is all this configuration can assert; the Bader, Oviedo and Keith reconciliations and their HDF5 record
+     * (the rest of this file) are not built, and the case is listed as Skipped and not as Passed. */
+    const int rc_wall = expect(aim_has_legacy_literature() == 0, "legacy wall disabled") ? 0 : 1;
+    aim_test_skip("legacy reconciliations not run: AIM_ENABLE_LEGACY_LITERATURE is OFF "
+                  "(configure with -DAIM_ENABLE_LEGACY_LITERATURE=ON)");
+    return aim_test_status(rc_wall);
 #else
     if (!expect(aim_has_legacy_literature() == 1, "the opt-in literature comparison build must expose its API")) {
         return 1;

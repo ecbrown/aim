@@ -65,8 +65,13 @@ int main(void)
     aim_atom_result ar_hehp_ref[2];
     aim_integrate_basins(ctx, w_hehp, 0, ar_hehp_ref, NULL, NULL);
 
+    /* The residual of the zero-flux condition is the truncation error of the Chebyshev series of the surface, and it falls
+     * geometrically with the number of modes: the rms cosine over the collocation points of this surface is 7.1e-3 with
+     * 12 modes, 3.6e-3 with 16 and 4.9e-4 with 24. It sits in the outer part of the surface (1e-3 to 3e-3 within one bohr
+     * of the axis, 3e-2 and more beyond 3.5 bohr, towards the rim of the 4.6 bohr ball), where the density is small.
+     * The bound of 5e-3 is asked of 16 modes. */
     aim_zero_ode_ias_result ias_heh;
-    if (aim_ias_gauss_maxwell_zero_ode(ctx, w_hehp, 1, 0, 4.6, 12, 2, &ias_heh) != AIM_OK) {
+    if (aim_ias_gauss_maxwell_zero_ode(ctx, w_hehp, 1, 0, 4.6, 16, 2, &ias_heh) != AIM_OK) {
         fprintf(stderr, "FAIL: HeH+ aim_ias_gauss_maxwell_zero_ode failed\n");
         return 1;
     }

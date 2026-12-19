@@ -872,6 +872,8 @@ static int32_t aim_basin_integrate(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_f
     if (unit < 1.0) {
         view = aim_basin_view_create(fd, unit);
         if (!view) {
+            free(guide_att_xyz);
+            free(guide_att_cap);
             fd->guide = saved_guide;
             fd->n_scratch = saved_n_scratch;
             return AIM_ERR_NOMEM;

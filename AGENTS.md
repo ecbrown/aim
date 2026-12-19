@@ -47,6 +47,7 @@ Automated engineering tools, independent reviewers, and verifiers operate cleanl
   AIM_CTEST_JOBS=1 tools/run_ctest.sh build-dev -R "^(c_conventions|c_lint|c_etags|c_header_cxx17|c_header_cxx17_hosted|c_wasm_node|c_legacy_wall|c_legacy_wall_hosted|c_fci_stark|c_fci_stark_hosted|c_example_keith_bader_revisited|c_response_si|c_selector_fields)$" --output-on-failure
   build-dev/bin/aim fci h2+ --series && build-dev/bin/aim fci hd+ --series
   ```
+- **Skipped cases:** A case that cannot run part of itself (no HDF5, a fixture that is not there, one worker where two are compared) prints `SKIP: <reason>` and exits 77 (`tests/aim_test_skip.h`; every case has `SKIP_RETURN_CODE 77`). CTest lists it under `The following tests did not run` as `(Skipped)`, never as Passed. A release record lists those cases; none is expected in the release configuration except `c_loader_4c_li2`, until its DIRAC Li2 fixture (`AIM_TEST_4C_LI2_WFX`) is committed.
 - **ASan & Valgrind Sanitizers (delete `build-asan` before commit):**
   ```bash
   cmake -S . -B build-asan -G Ninja -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" -DAIM_ENABLE_HDF5=ON

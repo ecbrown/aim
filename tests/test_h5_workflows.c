@@ -16,6 +16,7 @@
 
 #include "aim.h"
 #include "aim_test_threads.h"
+#include "aim_test_skip.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -470,8 +471,8 @@ static int write_ecp_hollow_core_wfx(const char *path)
 int main(void)
 {
     if (!aim_has_hdf5()) {
-        printf("SKIP: test_h5_workflows (libaim built without HDF5).\n");
-        return 0;
+        aim_test_skip("test_h5_workflows (libaim built without HDF5)");
+        return aim_test_status(0);
     }
 
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
