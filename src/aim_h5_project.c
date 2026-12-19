@@ -2722,6 +2722,53 @@ static int32_t aim_h5_write_debug_telemetry(
     return ok ? AIM_OK : AIM_ERR_IO;
 }
 
+/* /aim/debug/stage_times: where the time of the stages after the basin integration went, in seconds, and what the group
+ * saved there (grid points at which the orbitals were evaluated, ownership ascents, overlap blocks made by rotation). Only
+ * the stages that ran are written. */
+static int32_t aim_h5_write_stage_times(const char *h5_path, const aim_ctx *ctx)
+{
+    if (!h5_path || !ctx || !ctx->sym_count) return AIM_ERR_ARG;
+    const int64_t *ns = ctx->sym_count->stage_ns, *wk = ctx->sym_count->work;
+    if (ns[AIM_SYM_STAGE_AOM] <= 0 && ns[AIM_SYM_STAGE_INTS] <= 0) return AIM_OK;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1, g_aim = -1; int close_mol = 0; int32_t rc = AIM_OK;
+    g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    if (g_aim < 0) {
+        aim_h5_silence_h5_errors_end(old_func, old_client);
+        aim_h5_io_unlock();
+        return rc;
+    }
+    hid_t gdbg = aim_h5_h5_ensure_group(g_aim, "debug");
+    int ok = gdbg >= 0;
+    if (ok) {
+        aim_h5_h5_delete_if_exists(gdbg, "stage_times");
+        hid_t g = aim_h5_h5_group_create(gdbg, "stage_times");
+        if (g < 0) {
+            ok = 0;
+        } else {
+            ok = aim_h5_h5_replace_f64_scalar(g, "aom_total_sec", 1e-9 * (double)ns[AIM_SYM_STAGE_AOM]) &&
+                 aim_h5_h5_replace_f64_scalar(g, "aom_setup_sec", 1e-9 * (double)ns[AIM_SYM_STAGE_AOM_SETUP]) &&
+                 aim_h5_h5_replace_f64_scalar(g, "aom_grid_tuning_sec", 1e-9 * (double)ns[AIM_SYM_STAGE_AOM_TUNE]) &&
+                 aim_h5_h5_replace_f64_scalar(g, "aom_ownership_and_orbitals_sec", 1e-9 * (double)ns[AIM_SYM_STAGE_AOM_GRID]) &&
+                 aim_h5_h5_replace_f64_scalar(g, "aom_partner_points_sec", 1e-9 * (double)ns[AIM_SYM_STAGE_AOM_PARTNER]) &&
+                 aim_h5_h5_replace_f64_scalar(g, "aom_accumulation_sec", 1e-9 * (double)ns[AIM_SYM_STAGE_AOM_ACCUM]) &&
+                 aim_h5_h5_replace_f64_scalar(g, "aom_critical_points_sec", 1e-9 * (double)ns[AIM_SYM_STAGE_AOM_CPS]) &&
+                 aim_h5_h5_replace_f64_scalar(g, "integrals_1e_sec", 1e-9 * (double)ns[AIM_SYM_STAGE_INTS]) &&
+                 aim_h5_h5_replace_i64_scalar(g, "aom_points_with_orbitals", wk[AIM_SYM_WORK_AOM_PSI]) &&
+                 aim_h5_h5_replace_i64_scalar(g, "aom_points_with_ownership_ascent", wk[AIM_SYM_WORK_AOM_OWNER]) &&
+                 aim_h5_h5_replace_i64_scalar(g, "aom_blocks_rotated", wk[AIM_SYM_WORK_AOM_ROTATED]);
+            H5Gclose(g);
+        }
+    }
+    if (gdbg >= 0) H5Gclose(gdbg);
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return ok ? AIM_OK : AIM_ERR_IO;
+}
+
 static int32_t aim_h5_write_4c_extra_bie(
     const char *h5_path, int32_t nat, const double *delta_ab, const aim_4c_bie_report *r, const char *energy_operator)
 {
@@ -7107,8 +7154,10 @@ static int32_t aim_h5_run_project_selected_core_impl(
 
     if (rc == AIM_OK && wfn && !gdf_only && populate_integrals > 0) {
         aim_ctx_set_progress_phase(use_ctx, n_phases, n_phases);
+        const int64_t t_ints = aim_sym_now_ns();
         rc = aim_h5_populate_md_integrals(use_ctx, wfn, h5_path, (populate_integrals > 1) ? 1 : 0, 1,
             aim_ctx_param_f64_or(use_ctx, "ints.eri_threshold", 1e-13));
+        aim_sym_stage_add(use_ctx, AIM_SYM_STAGE_INTS, t_ints);
     }
 
     aim_now_ts(&t1);
@@ -7123,6 +7172,7 @@ static int32_t aim_h5_run_project_selected_core_impl(
             aim_h5_elapsed_sec(&tc0, &tc1), aim_h5_elapsed_sec(&ta0, &ta1),
             aim_h5_elapsed_sec(&tp0, &tp1), aim_h5_elapsed_sec(&tb0, &tb1), wall_s, NULL);
     }
+    if (rc == AIM_OK) rc = aim_h5_write_stage_times(h5_path, use_ctx);
 
     if (rc == AIM_OK) {
         int complete = rc_cp == AIM_OK && rc_bas == AIM_OK && ias_status == AIM_OK;

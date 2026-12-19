@@ -9,9 +9,8 @@
  *      certified group has an orthogonal matrix on the occupied orbitals, the matrices multiply as the group does, and
  *      the same identity at points.
  *   3. the certificate of the state: orbital for those, with the residual of every operation; a perturbed density is
- *      rejected at the size of the perturbation (the leakage is first order in it, max |U^T U - 1| is its square), and the
- *      sampling certificate agrees on the verdict; a state with complex orbitals or EDF core densities keeps the sampling
- *      certificate and says why; WFX files (Cartesian primitives) and open-shell determinants take the orbital proof.
+ *      rejected at the size of the perturbation, and the sampling certificate agrees on the verdict; a state with complex
+ *      orbitals or EDF core densities keeps the sampling certificate and says why.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -23,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CHECK(c, ...) \
     do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
@@ -273,6 +273,82 @@ static int test_molecule(const mol *m, int rotated)
 
 /* ------------------------------------------------------------------------------------------------------------------ */
 
+/* The AOM of the atoms that are the image of another from U S U^T against the sum over every grid point, on the same grid
+ * (both runs use the representatives to tune the angular rule, so the grids are identical). The work counters prove the
+ * saving: the orbitals are evaluated on the grids of the orbit representatives only. */
+static int test_aom(const mol *m, int rotated)
+{
+    double xyz[24];
+    if (rotated) {
+        const double ax[3] = {-0.4, 0.55, 0.73};
+        double R[9];
+        rot_axis_angle(ax, 1.17, R);
+        rotate_xyz(m->n, m->xyz, R, xyz);
+    } else {
+        memcpy(xyz, m->xyz, sizeof(xyz));
+    }
+    aim_ctx *ctx0 = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx0 != NULL, "context");
+    double e = 0.0;
+    aim_wfn *w = aim_wfn_from_geometry(ctx0, m->n, m->Z, xyz, 0, 1, &e);
+    CHECK(w != NULL, "%s: native RHF", m->name);
+    aim_sym_group grp;
+    CHECK(aim_sym_get_wfn(ctx0, w, &grp) == AIM_OK && grp.n_ops == m->n_ops, "%s: group of %d operations", m->name, (int)grp.n_ops);
+    aim_sym_orbits orb;
+    CHECK(aim_sym_build_orbits(&grp, m->n, xyz, 0.0, &orb) == AIM_OK, "orbits");
+    const int32_t n_orbits = orb.n_orbits;
+    aim_sym_orbits_free(&orb);
+    aim_sym_group_free(&grp);
+    aim_ctx_destroy(ctx0);
+
+    const int32_t nat = m->n, nno = w->n_no;
+    aim_aom_atom_result res[2][8];
+    double *mat[2], *del[2];
+    int64_t psi[2], owner[2], rotated_blocks[2];
+    double secs[2];
+    for (int mode = 0; mode < 2; ++mode) { /* 0: from U, 1: the sum over every point */
+        aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        CHECK(ctx != NULL, "context");
+        CHECK(aim_ctx_set_param_f64(ctx, "quad.tol", 1e-4) == AIM_OK, "quad.tol");
+        CHECK(aim_ctx_set_param_str(ctx, "obs.partner_rotation", mode == 0 ? "on" : "off", NULL, 0) == AIM_OK, "param");
+        mat[mode] = (double *)calloc((size_t)nat * (size_t)nno * (size_t)nno, sizeof(double));
+        del[mode] = (double *)calloc((size_t)nat * (size_t)nat, sizeof(double));
+        memset(res[mode], 0, sizeof(res[mode]));
+        clock_t t0 = clock();
+        const int32_t rc = aim_compute_aom_localization(ctx, w, nat, NULL, res[mode], mat[mode], del[mode], NULL);
+        secs[mode] = (double)(clock() - t0) / (double)CLOCKS_PER_SEC;
+        CHECK(rc == AIM_OK, "%s: AOM rc %d (mode %d)", m->name, (int)rc, mode);
+        psi[mode] = aim_sym_work_count(ctx, AIM_SYM_WORK_AOM_PSI);
+        owner[mode] = aim_sym_work_count(ctx, AIM_SYM_WORK_AOM_OWNER);
+        rotated_blocks[mode] = aim_sym_work_count(ctx, AIM_SYM_WORK_AOM_ROTATED);
+        aim_ctx_destroy(ctx);
+    }
+    double d_mat = max_abs_diff(mat[0], mat[1], (size_t)nat * (size_t)nno * (size_t)nno);
+    double d_del = max_abs_diff(del[0], del[1], (size_t)nat * (size_t)nat);
+    double d_res = 0.0;
+    for (int a = 0; a < nat; ++a) {
+        const double v[3] = {fabs(res[0][a].lambda_loc - res[1][a].lambda_loc), fabs(res[0][a].N - res[1][a].N),
+                             max_abs_diff(res[0][a].quadrupole_traceless, res[1][a].quadrupole_traceless, 9)};
+        for (int i = 0; i < 3; ++i) if (!(v[i] <= d_res)) d_res = v[i];
+    }
+    printf("%s%s AOM (%d atoms, %d orbits): from U vs every point: AOM matrices %.2e, delta %.2e, lambda/N/quadrupole %.2e; "
+           "orbitals evaluated at %lld vs %lld points (%lld owners found in both), %lld blocks rotated\n",
+           m->name, rotated ? " (rotated)" : "", (int)nat, (int)n_orbits, d_mat, d_del, d_res, (long long)psi[0],
+           (long long)psi[1], (long long)owner[0], (long long)rotated_blocks[0]);
+    CHECK(d_mat < 1e-8 && d_del < 1e-8 && d_res < 1e-8, "%s: AOM from U differs from the sum over every point: %.2e %.2e %.2e",
+          m->name, d_mat, d_del, d_res);
+    CHECK(owner[0] == owner[1] && owner[0] > 0, "the ownership ascents are those of the representatives in both runs");
+    CHECK(psi[0] * (int64_t)nat == psi[1] * (int64_t)n_orbits && psi[0] < psi[1],
+          "orbitals evaluated on the representatives' grids only: %lld points vs %lld (ratio %d/%d)", (long long)psi[0],
+          (long long)psi[1], (int)nat, (int)n_orbits);
+    CHECK(rotated_blocks[0] > 0 && rotated_blocks[1] == 0, "rotated blocks: %lld, %lld", (long long)rotated_blocks[0],
+          (long long)rotated_blocks[1]);
+    for (int mode = 0; mode < 2; ++mode) { free(mat[mode]); free(del[mode]); }
+    aim_wfn_destroy(w);
+    (void)secs;
+    return 0;
+}
+
 /* ------------------------------------------------------------------------------------------------------------------ */
 
 /* The certificate against the density that it certifies. The occupied space of water is rotated by a small angle toward a
@@ -454,6 +530,58 @@ static int test_wfx_and_open_shell(void)
     return 0;
 }
 
+/* The electric response of water with the response orbitals evaluated on the grids of the orbit representatives only: the
+ * density of a partner point is that of the representative and the vector of its derivatives with respect to the field
+ * is rotated by the operation (rho(r; F) is invariant under (g r, R F)). The basin polarizabilities and charge derivatives
+ * equal those of the sum over every point, and the work counter shows the saving. */
+static int test_response_rotation(void)
+{
+    aim_ctx *ctx0 = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx0 != NULL, "context");
+    const mol *m = &MOLS[0];
+    double e = 0.0;
+    aim_wfn *w = aim_wfn_from_geometry(ctx0, m->n, m->Z, m->xyz, 0, 1, &e);
+    CHECK(w != NULL, "native RHF water");
+    aim_ctx_destroy(ctx0);
+    aim_electric_basin_result bas[2][8];
+    aim_electric_response_report rep[2];
+    int64_t psi[2];
+    for (int mode = 0; mode < 2; ++mode) {
+        aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        CHECK(ctx != NULL && aim_ctx_set_param_f64(ctx, "quad.tol", 1e-3) == AIM_OK &&
+                  aim_ctx_set_param_str(ctx, "obs.partner_rotation", mode == 0 ? "on" : "off", NULL, 0) == AIM_OK,
+              "context and parameters");
+        memset(bas[mode], 0, sizeof(bas[mode]));
+        const int32_t rc = aim_eval_electric_response(ctx, w, 8, bas[mode], NULL, &rep[mode]);
+        CHECK(rc == AIM_OK && rep[mode].n_basins == 3, "electric response (mode %d): rc %d, %d basins", mode, (int)rc,
+              (int)rep[mode].n_basins);
+        psi[mode] = aim_sym_work_count(ctx, AIM_SYM_WORK_RSP_PSI);
+        aim_ctx_destroy(ctx);
+    }
+    double worst = 0.0;
+    for (int b = 0; b < 3; ++b) {
+        for (int c = 0; c < 9; ++c) {
+            const double d[4] = {fabs(bas[0][b].alpha_total[c] - bas[1][b].alpha_total[c]),
+                                 fabs(bas[0][b].alpha_bulk[c] - bas[1][b].alpha_bulk[c]),
+                                 fabs(bas[0][b].alpha_ias_surface[c] - bas[1][b].alpha_ias_surface[c]),
+                                 fabs(bas[0][b].alpha_ct_flux[c] - bas[1][b].alpha_ct_flux[c])};
+            for (int i = 0; i < 4; ++i) if (!(d[i] <= worst)) worst = d[i];
+        }
+        for (int c = 0; c < 3; ++c) {
+            const double d = fabs(bas[0][b].dN_bulk_dE[c] - bas[1][b].dN_bulk_dE[c]);
+            if (!(d <= worst)) worst = d;
+        }
+        CHECK(fabs(bas[0][b].N - bas[1][b].N) < 1e-9, "basin %d population", b);
+    }
+    printf("water electric response, partner rotation vs every point: %.2e; response orbitals evaluated at %lld vs %lld points\n",
+           worst, (long long)psi[0], (long long)psi[1]);
+    CHECK(worst < 1e-8, "the response of the partner grids by rotation differs: %.3e", worst);
+    CHECK(psi[0] * 3 == psi[1] * 2 && psi[0] > 0, "work: %lld points on the representatives (2 of 3 atoms) vs %lld", (long long)psi[0],
+          (long long)psi[1]);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
 int main(void)
 {
     if (test_full_shells(0)) return 1;
@@ -464,6 +592,10 @@ int main(void)
     }
     if (test_perturbed_and_fallbacks()) return 1;
     if (test_wfx_and_open_shell()) return 1;
+    if (test_aom(&MOLS[0], 0)) return 1;
+    if (test_aom(&MOLS[0], 1)) return 1;
+    if (test_aom(&MOLS[2], 0)) return 1;
+    if (test_response_rotation()) return 1;
     printf("test_sym_orbital: ok\n");
     return 0;
 }

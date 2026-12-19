@@ -34,6 +34,25 @@
 #define CHECK(c, ...) \
     do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
 
+static int file_contains(const char *path, const char *needle)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    const size_t nl = strlen(needle);
+    char *buf = (char *)malloc(1u << 20);
+    size_t keep = 0, got;
+    int found = 0;
+    while (buf && !found && (got = fread(buf + keep, 1, (1u << 20) - keep, f)) > 0) {
+        const size_t n = keep + got;
+        for (size_t i = 0; i + nl <= n && !found; ++i) found = memcmp(buf + i, needle, nl) == 0;
+        keep = nl > 1 && n >= nl - 1 ? nl - 1 : 0;
+        if (keep) memmove(buf, buf + n - keep, keep);
+    }
+    free(buf);
+    fclose(f);
+    return found;
+}
+
 static void ring(double *xyz, int32_t *n, double *Z, double z, int n_fold, double r)
 {
     for (int k = 0; k < n_fold; ++k) {
@@ -85,6 +104,11 @@ int main(void)
         int32_t ncp = 0, nat = 0;
         int32_t rc = aim_h5_run_project_ext(run, h5, &po, &ncp, &nat);
         CHECK(rc == AIM_OK || rc == AIM_ERR_CONVERGE, "project run: rc %d", (int)rc);
+        /* where the time after the basins went: the stages of the AOM and the integrals are in the file */
+        CHECK(aim_sym_stage_ns(run, AIM_SYM_STAGE_AOM) > 0 && aim_sym_work_count(run, AIM_SYM_WORK_AOM_PSI) > 0 &&
+                  file_contains(h5, "aom_ownership_and_orbitals_sec") && file_contains(h5, "integrals_1e_sec"),
+              "/aim/debug/stage_times of the run (AOM %.3f s, integrals %.3f s)", 1e-9 * (double)aim_sym_stage_ns(run, AIM_SYM_STAGE_AOM),
+              1e-9 * (double)aim_sym_stage_ns(run, AIM_SYM_STAGE_INTS));
         const int64_t n_cert = aim_sym_certificate_count(run);
         CHECK(n_cert == 1, "a run evaluates exactly one symmetry certificate; it evaluated %lld", (long long)n_cert);
         aim_h5_symmetry_report sr;

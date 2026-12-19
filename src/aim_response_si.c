@@ -2116,6 +2116,8 @@ typedef struct aim_rsp_elec_grid_job {
     const aim_sym_group  *sym_grp;
     const aim_sym_orbits *sym_orb;
     const int32_t        *basin_perm;
+    int32_t               rotate;   /* the grid of an atom that is the image of another takes rho0 and rotates the vector rho1
+                                     * of the representative's point: obs.partner_rotation, verified by the caller */
 } aim_rsp_elec_grid_job;
 
 static void aim_rsp_elec_grid_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
@@ -2230,6 +2232,15 @@ static void aim_rsp_elec_partner_worker(aim_int begin, aim_int end, int32_t tid,
         int32_t own = jb->basin_perm[(size_t)g_idx * (size_t)jb->nb + (size_t)own_rep];
         jb->pts_owner[k] = own;
         if (own < 0 || jb->pts_w[k] == 0.0) continue;
+        if (jb->rotate) {
+            /* rho0(g p) = rho0(p); rho(r; F) is invariant under (g r, R F), so rho1_i(g p) = sum_j R_ij rho1_j(p) */
+            const double *r1 = jb->pts_rho1 + 3u * (size_t)k_rep;
+            jb->pts_rho0[k] = jb->pts_rho0[k_rep];
+            for (int dir = 0; dir < 3; ++dir) {
+                jb->pts_rho1[3 * k + dir] = op->R[3 * dir + 0] * r1[0] + op->R[3 * dir + 1] * r1[1] + op->R[3 * dir + 2] * r1[2];
+            }
+            continue;
+        }
         if (!ao || !psi0) {
             jb->pts_owner[k] = AIM_ERR_NOMEM;
             continue;
@@ -2261,6 +2272,56 @@ static void aim_rsp_elec_partner_worker(aim_int begin, aim_int end, int32_t tid,
     }
     free(psi0);
     free(ao);
+}
+
+/* The rotated values of the partner grids against direct evaluation at a few points of each: the largest relative
+ * difference of rho0 and of the vector rho1. A partner grid whose points are all unusable is skipped. */
+static double aim_rsp_elec_check_rotation(const aim_rsp_elec_grid_job *jb, int64_t n_per_center)
+{
+    double *ao = (double *)calloc((size_t)jb->nao, sizeof(double));
+    double *psi0 = (double *)calloc((size_t)jb->no, sizeof(double));
+    if (!ao || !psi0) { free(ao); free(psi0); return INFINITY; }
+    double worst = 0.0;
+    for (int32_t b = 0; b < jb->nb; ++b) {
+        if (jb->sym_orb->site_rep[b] == b) continue;
+        int n_checked = 0;
+        for (int s = 0; s < 8 && n_checked < 4; ++s) {
+            /* points spread over the grid of the atom: shells from the near-nuclear to the valence region */
+            const int64_t rem = (int64_t)((double)(s + 1) / 9.0 * (double)n_per_center);
+            const aim_int k = (aim_int)b * (aim_int)n_per_center + (aim_int)rem;
+            if (jb->pts_owner[k] < 0 || !(jb->pts_w[k] > 0.0)) continue;
+            const double *pt = jb->pts_xyz + 3 * k;
+            if (aim_eval_ao_jet(jb->wfn, pt, 0, ao) != AIM_OK) return INFINITY;
+            double rho0 = 0.0;
+            for (int32_t i = 0; i < jb->no; ++i) {
+                const double *ci = jb->C_mo + (size_t)i * (size_t)jb->nao;
+                double v = 0.0;
+                for (int32_t mu = 0; mu < jb->nao; ++mu) v += ci[mu] * ao[mu];
+                psi0[i] = v;
+                rho0 += jb->occ * v * v;
+            }
+            double d0 = fabs(rho0 - jb->pts_rho0[k]) / (1e-6 + fabs(rho0));
+            if (!(d0 <= worst)) worst = d0;
+            double n1 = 0.0, dn = 0.0;
+            for (int dir = 0; dir < 3; ++dir) {
+                const double *c1d = jb->C1_occ + (size_t)dir * (size_t)jb->no * (size_t)jb->nao;
+                double rho1 = 0.0;
+                for (int32_t i = 0; i < jb->no; ++i) {
+                    const double *c1i = c1d + (size_t)i * (size_t)jb->nao;
+                    double v1 = 0.0;
+                    for (int32_t mu = 0; mu < jb->nao; ++mu) v1 += c1i[mu] * ao[mu];
+                    rho1 += (2.0 * jb->occ) * psi0[i] * v1;
+                }
+                n1 += rho1 * rho1;
+                dn += (rho1 - jb->pts_rho1[3 * k + dir]) * (rho1 - jb->pts_rho1[3 * k + dir]);
+            }
+            const double d1 = sqrt(dn) / (1e-6 + sqrt(n1));
+            if (!(d1 <= worst)) worst = d1;
+            ++n_checked;
+        }
+    }
+    free(ao); free(psi0);
+    return worst;
 }
 
 static void aim_rsp_ortho_pair_basis(const double axis[3], double ex[3], double ey[3], double ez[3])
@@ -3068,15 +3129,29 @@ int32_t aim_eval_electric_response(
         }
     }
 
+    const int32_t sym_orb_n_orbits = have_sym ? sym_orb.n_orbits : nb;
     if (rc == AIM_OK) {
         aim_rsp_elec_grid_job gj = {
             nb, basin_centers, n_r, n_ang, rad_r, rad_w, ang_d3, ang_w,
             &bf0, resp_wfn, nao, no, occ_val, C_mo, C1_occ,
             pts_xyz, pts_w, pts_rho0, pts_rho1, pts_owner,
-            have_sym ? &sym_grp : NULL, have_sym ? &sym_orb : NULL, basin_perm
+            have_sym ? &sym_grp : NULL, have_sym ? &sym_orb : NULL, basin_perm, 0
         };
         aim_parallel_for(ctx, tot_pts, aim_rsp_elec_grid_worker, &gj);
+        const int64_t n_per_c = (int64_t)n_r * (int64_t)n_ang;
+        const int64_t n_rep_pts = (int64_t)(have_sym ? sym_orb_n_orbits : nb) * n_per_c;
+        gj.rotate = (have_sym && aim_ctx_param_i64_or(ctx, "obs.partner_rotation", 1) != 0) ? 1 : 0;
         if (have_sym) aim_parallel_for(ctx, tot_pts, aim_rsp_elec_partner_worker, &gj);
+        if (gj.rotate) {
+            /* verified at run time: the rotated values against the direct ones at sample points of every partner grid;
+             * the response orbitals are as symmetric as the CPHF solution is converged */
+            double worst = aim_rsp_elec_check_rotation(&gj, n_per_c);
+            if (!(worst <= 1e-5)) {
+                gj.rotate = 0;
+                aim_parallel_for(ctx, tot_pts, aim_rsp_elec_partner_worker, &gj);
+            }
+        }
+        aim_sym_work_add(ctx, AIM_SYM_WORK_RSP_PSI, (have_sym && gj.rotate) ? n_rep_pts : (int64_t)tot_pts);
         for (aim_int k = 0; k < tot_pts; ++k) {
             if (pts_owner[k] < 0 || !isfinite(pts_w[k])) {
                 rc = pts_owner[k] < 0 ? pts_owner[k] : AIM_ERR_NOMEM;

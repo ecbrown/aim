@@ -848,6 +848,170 @@ static double aim_vxc_far_pair(const double *MA, const double *MB, size_t n_mn, 
     return -(tot0 + tot1 + tot2);
 }
 
+/* The representation of the certified group on the active orbitals, for the atoms that are the image of another: the
+ * overlap matrix of the atom g(A) is U(g) S_A U(g)^T, with U(g)_mn = <phi_m | g phi_n> (aim_sym_orbital.c), because
+ * phi_m(g p) = sum_k U(g)_mk phi_k(p) when the orbitals are orthonormal and the operation maps their span onto itself. So
+ * the orbitals are evaluated on the grids of the orbit representatives only. The matrices are used only when that
+ * premise holds within the tolerance of the state: the active orbitals orthonormal to it, and each operation mapping their
+ * span onto itself (the leakage out of it, first order, below the tolerance).
+ * AIM_ERR_UNSUPPORTED: not available (the caller sums over every grid point, as before). */
+typedef struct aim_aom_rot {
+    int32_t  n_act, n_slots;
+    int32_t *slot;      /* [grp->n_ops]: index of the matrix of an operation in U, or -1 */
+    double  *U;         /* [n_slots * n_act * n_act] */
+    double   worst;     /* largest leakage of the active orbitals out of their span under an operation (first order) */
+} aim_aom_rot;
+
+static void aim_aom_rot_free(aim_aom_rot *r)
+{
+    if (!r) return;
+    free(r->slot); free(r->U);
+    memset(r, 0, sizeof(*r));
+}
+
+static int32_t aim_aom_rot_build(const aim_wfn *wfn, const aim_sym_group *grp, const aim_sym_orbits *orb, int32_t n_atoms,
+                                 int32_t n_act, const int32_t *act_idx, aim_aom_rot *rot)
+{
+    memset(rot, 0, sizeof(*rot));
+    if (wfn->mo_C_im || n_act <= 0) return AIM_ERR_UNSUPPORTED;
+    aim_sym_orbital *o = NULL;
+    if (aim_sym_orbital_create(wfn, &o, NULL, 0) != AIM_OK) return AIM_ERR_UNSUPPORTED;
+    const double tol = grp->state_tol > 0.0 ? grp->state_tol : 1e-8;
+    const int32_t n_no = aim_sym_orbital_count(o);
+    const size_t nn_full = (size_t)n_no * (size_t)n_no, nn = (size_t)n_act * (size_t)n_act;
+    int32_t rc = AIM_ERR_UNSUPPORTED;
+    int32_t n_slots = 0;
+    double *Uf = (double *)malloc(nn_full * sizeof(double));
+    rot->slot = (int32_t *)malloc((size_t)(grp->n_ops > 0 ? grp->n_ops : 1) * sizeof(int32_t));
+    if (!Uf || !rot->slot) { rc = AIM_ERR_NOMEM; goto done; }
+    for (int32_t k = 0; k < grp->n_ops; ++k) rot->slot[k] = -1;
+    for (int32_t c = 0; c < n_atoms; ++c) {
+        if (orb->site_rep[c] == c) continue;
+        const int32_t op = orb->site_rep_op[c];
+        if (op < 0 || op >= grp->n_ops) goto done;
+        if (rot->slot[op] < 0) rot->slot[op] = n_slots++;
+    }
+    rot->U = (double *)malloc((size_t)(n_slots > 0 ? n_slots : 1) * nn * sizeof(double));
+    if (!rot->U) { rc = AIM_ERR_NOMEM; goto done; }
+    /* the orbitals: the identity gives their overlap matrix; the active set must be orthonormal (its leakage out of its own
+     * span under the identity is the departure, first order) */
+    {
+        const double I3[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, zero[3] = {0, 0, 0};
+        double leak = 0.0;
+        if (aim_sym_orbital_matrix(o, I3, zero, zero, 1e-6, Uf, NULL, act_idx, n_act, &leak) != AIM_OK) goto done;
+        if (!(leak <= tol)) goto done;
+        rot->worst = leak;
+    }
+    /* each operation that is used must map the active set onto itself within the tolerance of the state */
+    for (int32_t op = 0; op < grp->n_ops; ++op) {
+        if (rot->slot[op] < 0) continue;
+        aim_sym_orbital_report r;
+        double leak = 0.0;
+        if (aim_sym_orbital_op_matrix(o, grp, op, Uf, &r, act_idx, n_act, &leak) != AIM_OK || !r.closed) goto done;
+        if (!(leak <= tol)) goto done;
+        double *Us = rot->U + (size_t)rot->slot[op] * nn;
+        for (int32_t m = 0; m < n_act; ++m)
+            for (int32_t n = 0; n < n_act; ++n)
+                Us[(size_t)m * (size_t)n_act + (size_t)n] = Uf[(size_t)act_idx[m] * (size_t)n_no + (size_t)act_idx[n]];
+        if (leak > rot->worst) rot->worst = leak;
+    }
+    rot->n_act = n_act;
+    rot->n_slots = n_slots;
+    rc = AIM_OK;
+done:
+    free(Uf);
+    aim_sym_orbital_destroy(o);
+    if (rc != AIM_OK) aim_aom_rot_free(rot);
+    return rc == AIM_ERR_NOMEM ? rc : (rc == AIM_OK ? AIM_OK : AIM_ERR_UNSUPPORTED);
+}
+
+/* The overlap matrices, populations, volumes and quadrupole sums of all atoms from the grids of the orbit
+ * representatives alone. For each representative c0 and owner B the points of c0's grid that B owns give the blocks
+ * M, n, V, Q; the atom c = g(c0) has the grid g(grid(c0)), whose points owned by g(B) give U(g) M U(g)^T, n, V and
+ * R Q R^T of the same blocks, so S_A = sum over (c, B) with g_c(B) = A. Plain sequential sums in a fixed order. */
+static int32_t aim_aom_rot_accumulate(
+    const aim_wfn *wfn, const aim_aom_rot *rot, const aim_sym_group *grp, const aim_sym_orbits *orb, int32_t n_atoms,
+    aim_int n_per_atom, const double *pts_xyz, const double *pts_w, const int32_t *pts_owner, const double *pts_psi,
+    int32_t n_act, const int32_t *occ_idx, double *S_re, double *N_acc, double *volumes, double *Q_acc,
+    int64_t *n_rotated)
+{
+    const size_t nn = (size_t)n_act * (size_t)n_act;
+    const size_t n_blk = (size_t)orb->n_orbits * (size_t)n_atoms;
+    double *M = (double *)calloc(n_blk * nn, sizeof(double));
+    double *Nb = (double *)calloc(n_blk, sizeof(double));
+    double *Vb = (double *)calloc(n_blk, sizeof(double));
+    double *Qb = (double *)calloc(n_blk * 9u, sizeof(double));
+    unsigned char *used = (unsigned char *)calloc(n_blk, 1u);
+    double *T = (double *)malloc(nn * sizeof(double));
+    double *occ_w = (double *)malloc((size_t)(n_act > 0 ? n_act : 1) * sizeof(double));
+    int32_t rc = AIM_OK;
+    if (!M || !Nb || !Vb || !Qb || !used || !T || !occ_w) { rc = AIM_ERR_NOMEM; goto done; }
+    for (int32_t m = 0; m < n_act; ++m) occ_w[m] = wfn->no_occ[occ_idx[m]];
+    for (int32_t o = 0; o < orb->n_orbits; ++o) {
+        const int32_t a = orb->rep_sites[o];
+        for (aim_int k = (aim_int)a * n_per_atom; k < ((aim_int)a + 1) * n_per_atom; ++k) {
+            const double w = pts_w[k];
+            if (w == 0.0) continue;
+            const int32_t B = pts_owner[k];
+            if (B < 0 || B >= n_atoms) { rc = AIM_ERR_CONVERGE; goto done; }
+            const size_t blk = (size_t)o * (size_t)n_atoms + (size_t)B;
+            used[blk] = 1;
+            const double *pt = pts_xyz + 3 * k;
+            const double *pr = pts_psi + (size_t)k * (size_t)n_act;
+            double *Mb = M + blk * nn;
+            double rho_k = 0.0;
+            for (int32_t m = 0; m < n_act; ++m) {
+                rho_k += occ_w[m] * pr[m] * pr[m];
+                for (int32_t n = m; n < n_act; ++n) {
+                    const double v = w * pr[m] * pr[n];
+                    Mb[(size_t)m * (size_t)n_act + (size_t)n] += v;
+                    if (n != m) Mb[(size_t)n * (size_t)n_act + (size_t)m] += v;
+                }
+            }
+            Nb[blk] += w * rho_k;
+            if (rho_k >= 0.001) Vb[blk] += w;
+            const double d[3] = {pt[0] - wfn->atom_xyz[3 * B + 0], pt[1] - wfn->atom_xyz[3 * B + 1],
+                                 pt[2] - wfn->atom_xyz[3 * B + 2]};
+            const double r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            double *qa = Qb + 9u * blk;
+            for (int c1 = 0; c1 < 3; ++c1)
+                for (int c2 = 0; c2 < 3; ++c2)
+                    qa[3 * c1 + c2] -= w * rho_k * (3.0 * d[c1] * d[c2] - r2 * (c1 == c2 ? 1.0 : 0.0));
+        }
+    }
+    for (int32_t c = 0; c < n_atoms && rc == AIM_OK; ++c) {
+        const int32_t a0 = orb->site_rep[c];
+        const int32_t o = orb->site_orbit_id[a0];
+        const int32_t op = (a0 == c) ? -1 : orb->site_rep_op[c];
+        const aim_sym_op *g = op >= 0 ? &grp->ops[op] : NULL;
+        const double *Ug = g ? rot->U + (size_t)rot->slot[op] * nn : NULL;
+        for (int32_t B = 0; B < n_atoms; ++B) {
+            const size_t blk = (size_t)o * (size_t)n_atoms + (size_t)B;
+            if (!used[blk]) continue;
+            const int32_t A = (g && g->atom_perm) ? g->atom_perm[B] : B;
+            if (A < 0 || A >= n_atoms) { rc = AIM_ERR_CONVERGE; break; }
+            double *SA = S_re + (size_t)A * nn;
+            if (!g) {
+                for (size_t i = 0; i < nn; ++i) SA[i] += M[blk * nn + i];
+                for (int i = 0; i < 9; ++i) Q_acc[9 * (size_t)A + (size_t)i] += Qb[9u * blk + (size_t)i];
+            } else {
+                rc = aim_dgemm(0, 0, n_act, n_act, n_act, 1.0, Ug, M + blk * nn, 0.0, T);
+                if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_act, n_act, n_act, 1.0, T, Ug, 1.0, SA);
+                if (rc != AIM_OK) break;
+                double Qr[9];
+                aim_sym_apply_tensor2(g, 0, Qb + 9u * blk, Qr);
+                for (int i = 0; i < 9; ++i) Q_acc[9 * (size_t)A + (size_t)i] += Qr[i];
+                ++*n_rotated;
+            }
+            N_acc[A] += Nb[blk];
+            volumes[A] += Vb[blk];
+        }
+    }
+done:
+    free(M); free(Nb); free(Vb); free(Qb); free(used); free(T); free(occ_w);
+    return rc;
+}
+
 static int32_t aim_aom_integrate(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -868,6 +1032,7 @@ static int32_t aim_aom_integrate(
         if (!(wfn->no_occ[i] >= 0.0 && wfn->no_occ[i] <= 2.0 + AIM_OCC_TOL))
             return AIM_ERR_UNSUPPORTED;
 
+    int64_t t_stage = aim_sym_now_ns();
     const int32_t nno = wfn->n_no;
     double *att_cap = (double *)malloc(4u * (size_t)n_atoms * sizeof(double));
     if (!att_cap) return AIM_ERR_NOMEM;
@@ -908,11 +1073,14 @@ static int32_t aim_aom_integrate(
         return rc;
     }
 
+    aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM_SETUP, t_stage);
+    t_stage = aim_sym_now_ns();
     int32_t n_r = 0, n_ang = 0;
     double *rad_r = NULL, *rad_w = NULL, *ang_d3 = NULL, *ang_w = NULL;
     int32_t grid_rc = aim_quad_build_multicenter_grid(
         ctx, AIM_QUAD_RAD_BECKE, 0.85, 80.0, &bf, n_atoms, wfn->atom_xyz,
         have_sym ? &sym_orb : NULL, 50, &n_r, &rad_r, &rad_w, &n_ang, &ang_d3, &ang_w);
+    aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM_TUNE, t_stage);
     if (grid_rc != AIM_OK) {
         aim_sym_orbits_free(&sym_orb);
         aim_sym_group_free(&sym_grp);
@@ -971,6 +1139,16 @@ static int32_t aim_aom_integrate(
         ++n_occ_act;
     }
 
+    /* the atoms that are the image of another take their overlap matrices from the representation of the operation on
+     * the active orbitals (obs.partner_rotation); the orbitals are then evaluated on the representatives' grids only */
+    aim_aom_rot rot;
+    memset(&rot, 0, sizeof(rot));
+    int use_rot = 0;
+    if (have_sym && aim_ctx_param_i64_or(ctx, "obs.partner_rotation", 1) != 0 &&
+        aim_aom_rot_build(wfn, &sym_grp, &sym_orb, n_atoms, n_occ_act, occ_idx, &rot) == AIM_OK) {
+        use_rot = 1;
+    }
+
     double *pts_psi_re = (double *)malloc((size_t)tot_pts * (size_t)(n_occ_act > 0 ? n_occ_act : 1) * sizeof(double));
     double *pts_psi_im = wfn->mo_C_im ? (double *)malloc((size_t)tot_pts * (size_t)(n_occ_act > 0 ? n_occ_act : 1) * sizeof(double)) : NULL;
     unsigned char *failed = (unsigned char *)calloc((size_t)tot_pts, 1u);
@@ -980,6 +1158,7 @@ static int32_t aim_aom_integrate(
         free(rad_r); free(rad_w); free(ang_d3); free(ang_w); free(att_cap);
         free(occ_idx); free(occ_a); free(occ_b);
         free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im); free(failed);
+        aim_aom_rot_free(&rot);
         return AIM_ERR_NOMEM;
     }
 
@@ -1002,8 +1181,18 @@ static int32_t aim_aom_integrate(
     gj.sym_grp = have_sym ? &sym_grp : NULL;
     gj.sym_orb = have_sym ? &sym_orb : NULL;
 
+    t_stage = aim_sym_now_ns();
     aim_parallel_for(ctx, tot_pts, aim_aom_grid_worker, &gj);
-    if (have_sym) aim_parallel_for(ctx, tot_pts, aim_aom_partner_worker, &gj);
+    aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM_GRID, t_stage);
+    t_stage = aim_sym_now_ns();
+    if (have_sym && !use_rot) aim_parallel_for(ctx, tot_pts, aim_aom_partner_worker, &gj);
+    aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM_PARTNER, t_stage);
+    {
+        const int64_t n_per = (int64_t)n_r * (int64_t)n_ang;
+        const int64_t n_rep_pts = (int64_t)(have_sym ? sym_orb.n_orbits : n_atoms) * n_per;
+        if (n_atoms > 1) aim_sym_work_add(ctx, AIM_SYM_WORK_AOM_OWNER, n_rep_pts);
+        aim_sym_work_add(ctx, AIM_SYM_WORK_AOM_PSI, (have_sym && use_rot) ? n_rep_pts : (int64_t)tot_pts);
+    }
     free(rad_r); free(rad_w); free(ang_d3); free(ang_w);
 
     /* The pair term gets its own point set, built while the basin field (and its capture data) is alive. */
@@ -1033,6 +1222,7 @@ static int32_t aim_aom_integrate(
         free(occ_idx); free(occ_a); free(occ_b);
         free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
         aim_aom_points_free(&pp); free(pp_ctr);
+        aim_aom_rot_free(&rot);
         return rc;
     }
 
@@ -1048,12 +1238,30 @@ static int32_t aim_aom_integrate(
         free(occ_idx); free(occ_a); free(occ_b);
         free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
         aim_aom_points_free(&pp); free(pp_ctr);
+        aim_aom_rot_free(&rot);
         return AIM_ERR_NOMEM;
     }
 
     double *volumes = N_acc + n_atoms;
+    t_stage = aim_sym_now_ns();
+    if (use_rot) {
+        int64_t n_rotated = 0;
+        rc = aim_aom_rot_accumulate(wfn, &rot, &sym_grp, &sym_orb, n_atoms, (aim_int)n_r * (aim_int)n_ang, pts_xyz, pts_w,
+                                    pts_owner, pts_psi_re, n_occ_act, occ_idx, S_re, N_acc, volumes, Q_acc, &n_rotated);
+        aim_sym_work_add(ctx, AIM_SYM_WORK_AOM_ROTATED, n_rotated);
+        if (rc != AIM_OK) {
+            aim_aom_rot_free(&rot);
+            aim_sym_orbits_free(&sym_orb);
+            aim_sym_group_free(&sym_grp);
+            free(S_re); free(S_im); free(Q_acc); free(N_acc);
+            free(occ_idx); free(occ_a); free(occ_b);
+            free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
+            aim_aom_points_free(&pp); free(pp_ctr);
+            return rc;
+        }
+    }
     /* Bit-deterministic sequential reduction over sorted grid points */
-    for (aim_int k = 0; k < tot_pts; ++k) {
+    for (aim_int k = 0; !use_rot && k < tot_pts; ++k) {
         int32_t a = pts_owner[k];
         double w = pts_w[k];
         if (w == 0.0) continue;
@@ -1096,6 +1304,7 @@ static int32_t aim_aom_integrate(
         }
     }
 
+    aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM_ACCUM, t_stage);
     if (have_sym) {
         for (int32_t a = 0; a < n_atoms; ++a) {
             int32_t rep = sym_orb.site_rep[a];
@@ -1123,6 +1332,7 @@ static int32_t aim_aom_integrate(
 
     double *del = (double *)calloc((size_t)n_atoms * (size_t)n_atoms, sizeof(double));
     if (!del) {
+        aim_aom_rot_free(&rot);
         aim_sym_orbits_free(&sym_orb);
         aim_sym_group_free(&sym_grp);
         free(S_re); free(S_im); free(Q_acc); free(N_acc);
@@ -1438,6 +1648,7 @@ static int32_t aim_aom_integrate(
         free(pair_ab); free(pair_vals);
     }
 
+    aim_aom_rot_free(&rot);
     aim_sym_orbits_free(&sym_orb);
     aim_sym_group_free(&sym_grp);
     free(del);
@@ -1508,14 +1719,18 @@ int32_t aim_compute_aom_localization(
     aim_aom_atom_result *aom_out, double *aom_re_out,
     double *delta_out, double *vxc_pair_out)
 {
+    const int64_t t_total = aim_sym_now_ns();
     int32_t rc = aim_aom_integrate(ctx, wfn, n_atoms, atoms_opt,
                                    aom_out, aom_re_out, delta_out, vxc_pair_out);
-    if (rc != AIM_OK || n_atoms < 2) return rc;
+    if (rc != AIM_OK || n_atoms < 2) { aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM, t_total); return rc; }
+    const int64_t t_cps = aim_sym_now_ns();
     aim_cp *cps = NULL;
     aim_cp_search_report rep = {0};
     rc = aim_obs_find_cps(ctx, wfn, &cps, &rep);
     if (rc == AIM_OK) rc = aim_obs_bond_graph(wfn, cps, rep.n_written, NULL, aom_out);
     free(cps);
+    aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM_CPS, t_cps);
+    aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM, t_total);
     return rc;
 }
 

@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _OPENMP
 #  include <omp.h>
@@ -846,7 +847,30 @@ enum { AIM_SYM_KIND_WFN = 1, AIM_SYM_KIND_SOURCE = 2, AIM_SYM_KIND_4C = 3 };
 
 typedef struct aim_sym_counters {
     int64_t n_certificates; /* full state certificates evaluated (wavefunction, source, four-component) */
+    /* work counters of the stages that exploit the group (the tests assert on them): AIM_SYM_WORK_* */
+    int64_t work[8];
+    /* wall time of the pieces of the AOM stage and of the stage itself, in ns (AIM_SYM_STAGE_*): where the non-BIE time of
+     * a run goes; the project driver writes them to /aim/debug/stage_times */
+    int64_t stage_ns[8];
 } aim_sym_counters;
+enum {
+    AIM_SYM_STAGE_AOM_SETUP = 0, /* attractors and capture radii of the basin field */
+    AIM_SYM_STAGE_AOM_TUNE,      /* the radial rule and the angular ladder of the multicentre grid */
+    AIM_SYM_STAGE_AOM_GRID,      /* the grids of the representatives: ownership ascent and orbital values at every point */
+    AIM_SYM_STAGE_AOM_PARTNER,   /* the grids of the other atoms: images of the representatives' points and their orbitals */
+    AIM_SYM_STAGE_AOM_ACCUM,     /* the sums of the overlap matrices (and the rotations of the partners' blocks) */
+    AIM_SYM_STAGE_AOM_CPS,       /* the critical-point search and the bond graph that follow the integration */
+    AIM_SYM_STAGE_AOM,           /* the whole of aim_compute_aom_localization */
+    AIM_SYM_STAGE_INTS,          /* the one-electron integrals that a run stores */
+    AIM_SYM_STAGE_N = 8
+};
+enum {
+    AIM_SYM_WORK_AOM_PSI = 0,   /* grid points at which the AOM evaluated the orbitals */
+    AIM_SYM_WORK_AOM_OWNER,     /* grid points whose owner an ascent found */
+    AIM_SYM_WORK_AOM_ROTATED,   /* atomic overlap blocks made as U M U^T from the block of the atom they are the image of */
+    AIM_SYM_WORK_RSP_PSI,       /* grid points at which the electric response evaluated the (response) orbitals */
+    AIM_SYM_WORK_N = 8
+};
 
 /* The tolerances of one run, derived once from sym.geom_tol, sym.state_tol, sym.site_tol and what the state declares. */
 typedef struct aim_sym_tols {
@@ -918,6 +942,34 @@ AIM_INTERNAL int32_t aim_sym_get_wfn(const aim_ctx *ctx, const aim_wfn *wfn, aim
 AIM_INTERNAL int32_t aim_sym_get_source(const aim_ctx *ctx, const aim_density_source *src, aim_sym_group *out);
 AIM_INTERNAL int32_t aim_sym_get_4c(const aim_ctx *ctx, const aim_wfx_4c_density *density, aim_sym_group *out);
 AIM_INTERNAL void    aim_sym_count_certificate(const aim_ctx *ctx);
+static inline int64_t aim_sym_now_ns(void)
+{
+    struct timespec ts;
+    memset(&ts, 0, sizeof(ts));
+#if !defined(_WIN32) && !defined(__wasm__) && defined(CLOCK_MONOTONIC)
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+#endif
+#if !defined(__wasm__) && defined(TIME_UTC)
+    if (timespec_get(&ts, TIME_UTC) != 0) return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+#endif
+    return 0; /* no clock (the WebAssembly sandbox): the stage times read zero */
+}
+static inline void aim_sym_stage_add(const aim_ctx *ctx, int32_t which, int64_t t0_ns)
+{
+    if (ctx && ctx->sym_count && which >= 0 && which < AIM_SYM_STAGE_N) ctx->sym_count->stage_ns[which] += aim_sym_now_ns() - t0_ns;
+}
+static inline int64_t aim_sym_stage_ns(const aim_ctx *ctx, int32_t which)
+{
+    return (ctx && ctx->sym_count && which >= 0 && which < AIM_SYM_STAGE_N) ? ctx->sym_count->stage_ns[which] : 0;
+}
+static inline void aim_sym_work_add(const aim_ctx *ctx, int32_t which, int64_t n)
+{
+    if (ctx && ctx->sym_count && which >= 0 && which < AIM_SYM_WORK_N) ctx->sym_count->work[which] += n;
+}
+static inline int64_t aim_sym_work_count(const aim_ctx *ctx, int32_t which)
+{
+    return (ctx && ctx->sym_count && which >= 0 && which < AIM_SYM_WORK_N) ? ctx->sym_count->work[which] : 0;
+}
 
 /* ---- The representation of the group on the orbitals (src/aim_sym_orbital.c) ----
  * U_mn = <phi_m | g phi_n> on the n_no orbitals of a wavefunction, for real spherical and Cartesian Gaussian shells: a
