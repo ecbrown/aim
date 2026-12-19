@@ -1640,6 +1640,9 @@ set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xy
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 list(APPEND AIM_SLOW_TESTS c_flow_wedge c_flow_determinism)
 list(APPEND _aim_worker_tests c_flow_wedge c_flow_determinism)
+# measured at 6 workers with the BLAS at one thread, on a machine at load 40 to 100 (seconds): c_sym_inversion 33-62,
+# c_symmetry_off 111-261, c_flow_wedge 760-1500, c_flow_determinism 1110 and its hosted copy 1520
+list(APPEND AIM_SLOW_TESTS c_sym_inversion c_symmetry_off)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()
