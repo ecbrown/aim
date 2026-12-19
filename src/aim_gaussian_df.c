@@ -581,10 +581,10 @@ static aim_wfn *aim_gdf_build_autoaux(
     memset(&sym_orb, 0, sizeof(sym_orb));
     int have_sym = 0;
     /* the auxiliary shells of equal centres are one recipe: the reuse needs the nuclear frame only, at the tolerances of
-     * the run's symmetry state */
+     * the run's symmetry state, and is the symmetry of the run: --symmetry off and report build every centre's own */
     aim_sym_tols sym_tols;
     (void)aim_sym_tolerances(ctx, 0.0, &sym_tols);
-    if (n_ctr > 1 &&
+    if (n_ctr > 1 && aim_sym_mode(ctx) == AIM_SYM_MODE_AUTO &&
         aim_sym_detect_atoms(all_Z, NULL, NULL, NULL, n_ctr, all_xyz, sym_tols.geom_tol, sym_tols.field_tol,
                              &sym_grp) == AIM_OK &&
         sym_grp.n_ops > 1) {

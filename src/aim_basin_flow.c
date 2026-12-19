@@ -5374,15 +5374,21 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     const double search_rho_floor = (report->search.rho_floor > 0.0)
         ? report->search.rho_floor
         : ((cp_options && cp_options->rho_floor > 0.0) ? cp_options->rho_floor : 1e-5);
+    /* The partition takes the symmetry only where its cells are not thin: a density-fitted cartoon, which is smooth, with every
+     * nucleus on an attractor and no micro-shell. The cells of a nucleus without an attractor, of a micro-shell, and of the
+     * basins that the zero-flux flow could not finish are the cells where a product rule on a wedge can miss a thin basin
+     * that the Lebedev rule of the whole sphere samples: toy_nna_0.0003 (a maximum 0.0036 bohr from its saddles) gave 0.004826
+     * for a basin of 0.010062 on the wedge with an estimate of 1.9e-4, and 0.009215 with an estimate of 5.8e-4 on the sphere. */
+    const int becke_wedge = symmetry_enabled && is_cartoon_wfn && !has_micro_shell && report->n_nuclei_without_attractor == 0;
     if (use_becke_super) {
         aim_flow_prepare_superbasin_launch(
             wfn, source, cps, order, nucleus, beta, n_attractors, options.density_cutoff, basins_out);
-        n_integrations_started = symmetry_enabled ? n_orbit_representatives : n_attractors;
+        n_integrations_started = becke_wedge ? n_orbit_representatives : n_attractors;
         if (n_unique_computed_out) *n_unique_computed_out = n_integrations_started;
         fatal_status = aim_flow_integrate_superbasins_becke(
             ctx, wfn, source, &options, n_attractors, basins_out,
             cps, report->search.n_written, search_rho_floor,
-            symmetry_enabled ? &sym_grp : NULL,
+            becke_wedge ? &sym_grp : NULL,
             sample_sink, sample_user, use_becke_scale);
     }
     aim_flow_sink_buf sbuf = {0};
@@ -5551,12 +5557,12 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             aim_flow_prepare_superbasin_launch(
                 wfn, source, cps, order, nucleus, beta, n_attractors, options.density_cutoff, basins_out);
             use_becke_super = 1;
-            n_integrations_started = symmetry_enabled ? n_orbit_representatives : n_attractors;
+            n_integrations_started = becke_wedge ? n_orbit_representatives : n_attractors;
             if (n_unique_computed_out) *n_unique_computed_out = n_integrations_started;
             fatal_status = aim_flow_integrate_superbasins_becke(
                 ctx, wfn, source, &options, n_attractors, basins_out,
                 cps, report->search.n_written, search_rho_floor,
-                symmetry_enabled ? &sym_grp : NULL,
+                becke_wedge ? &sym_grp : NULL,
                 sample_sink, sample_user, use_becke_scale);
         } else if (sbuf.buckets != NULL) {
             if (fatal_status == AIM_OK) {
@@ -5583,7 +5589,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             contract->fold[a] = fold_a;
         }
         contract->n_basins = n_attractors;
-        contract->n_computed = symmetry_enabled ? n_orbit_representatives : n_attractors;
+        contract->n_computed = (symmetry_enabled && !(use_becke_super && !becke_wedge)) ? n_orbit_representatives : n_attractors;
         contract->map_valid = 1;
     }
     for (int32_t a = 0; a < n_attractors; ++a) {

@@ -1839,9 +1839,14 @@ add_dependencies(test_sym_cli_c aim_cli)
 add_executable(test_flow_wedge_c tests/test_flow_wedge.c)
 target_link_libraries(test_flow_wedge_c PRIVATE aim_static)
 target_include_directories(test_flow_wedge_c PRIVATE src)
+target_compile_definitions(test_flow_wedge_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 aim_apply_c_flags(test_flow_wedge_c FALSE)
 add_test(NAME c_flow_wedge COMMAND test_flow_wedge_c)
 aim_add_c_test_pair(c_flow_determinism flow_determinism)
+
+# the run with the symmetry of the molecule against the run without it (sym.mode off), one case for each module that reuses
+# the work of equivalent atoms; the public interface only, so every case has a hosted twin
+aim_add_c_test_pair(c_sym_parity sym_parity CASES df zero_ode scene atoms electric magnetic)
 
 add_executable(test_cli_modes_c tests/test_cli_modes.c)
 target_link_libraries(test_cli_modes_c PRIVATE aim)
@@ -2252,6 +2257,10 @@ list(APPEND AIM_SLOW_TESTS c_sym_inversion c_symmetry_off)
 # symmetry item K: these tests own the configured AIM pool; the ethylene one takes about ten seconds
 list(APPEND _aim_worker_tests ${AIM_GASSCF_SYM_TESTS} c_scf_state)
 list(APPEND AIM_SLOW_TESTS c_gasscf_sym_ethylene c_gasscf_sym_ethylene_noisy c_gasscf_sym_ch3_converged)
+# c_sym_parity: atoms 9 s, electric 17 s, magnetic 23 s (6 workers, BLAS at one thread, light load); the others take under 2 s
+list(APPEND AIM_SLOW_TESTS c_sym_parity_atoms c_sym_parity_electric c_sym_parity_magnetic)
+list(APPEND _aim_worker_tests c_sym_parity_df c_sym_parity_zero_ode c_sym_parity_scene c_sym_parity_atoms
+     c_sym_parity_electric c_sym_parity_magnetic)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()
