@@ -1588,6 +1588,9 @@ aim_apply_c_flags(test_verify_scratch_c FALSE)
 add_test(NAME c_verify_scratch COMMAND test_verify_scratch_c)
 set_tests_properties(c_verify_scratch PROPERTIES RESOURCE_LOCK verify_scratch_case)
 
+# B23: a two-component spinor file is classed the same way by aim_wfx_to_h5 and by the loaders.
+aim_add_c_test_pair(c_wfx_layout wfx_layout LOCK wfx_layout_scratch)
+
 # 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
 # at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
 # and also gets the label hosted. Any other test is quick.

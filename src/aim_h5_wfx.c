@@ -2759,8 +2759,12 @@ static int32_t aim_h5_write_raw_wfx_into_mol_root(
         ok = aim_h5_h5_put_i32_scalar(g_traj, "wfx_frame_count", 0);
     }
     const char *canonical = first ? first : raw_buf;
-    int is_4c = (strstr(canonical, "<Small Component Primitive Count>") != NULL) ||
-                (strstr(canonical, "<Quaternion Kramers Spinor Basis>") != NULL);
+    /* The spinor layout is for the files the loaders call four-component (small-component functions or a 4C label) and
+     * for any file that states the small-component count the spinor writer needs. A two-component Kramers file (Dalton's
+     * 2C-BP1E, X2C) has a quaternion spinor basis but no small component: it is read as its scalar projection, in the
+     * same way as aim_wfx_is_four_component and the loaders read it (RELEASE_BLOCKERS B23). */
+    int is_4c = aim_wfx_is_four_component(canonical) ||
+                (strstr(canonical, "<Small Component Primitive Count>") != NULL);
     if (ok) {
         if (is_4c) {
             if (file_root == mol_root) (void)aim_h5_h5_replace_str_attr(file_root, "source_format", "PGA-WFX-2.0");
