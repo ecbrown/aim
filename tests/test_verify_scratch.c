@@ -11,7 +11,9 @@
  *
  * The case: a result-bearing WFX written by aim run, in a directory made read-only; aim verify --audit of it must
  * print its audit with the directory untouched, leave nothing in the scratch directory, and say so when the scratch
- * directory cannot be created.
+ * directory cannot be created. The run is converged on purpose (--pop-tol 1e-3), so that the exit status of the audit
+ * says something about the scratch handling and not about the integration; a second run, at the default tolerance, is
+ * unconverged, and pins that its audit says failed (B47).
  */
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
@@ -134,8 +136,10 @@ int main(void)
     snprintf(cmd, sizeof(cmd), "mkdir -p \"%s\" \"%s\" \"%s\"", input, scratch, work);
     CHECK(system(cmd) == 0, "create the case directories");
 
-    /* a result-bearing WFX: aim run writes the input's results back into one */
-    snprintf(cmd, sizeof(cmd), "\"%s\" run \"%s/tests/data/lih_rhf_631gs.wfx\" --aimh5 \"%s\" --wfx \"%s\" --cpus 2 -q 2>&1",
+    /* a result-bearing WFX: aim run writes the input's results back into one. The run is converged: LiH leaves a
+     * population deficit of 1.4e-4 electrons, which the default tolerance 1e-4 does not accept (the closure verdict of B47)
+     * and 1e-3 does, and the audit of an unconverged run does not exit 0 (checked below, on its own run). */
+    snprintf(cmd, sizeof(cmd), "\"%s\" run \"%s/tests/data/lih_rhf_631gs.wfx\" --pop-tol 1e-3 --aimh5 \"%s\" --wfx \"%s\" --cpus 2 -q 2>&1",
              AIM_CLI_BIN_PATH, AIM_SOURCE_DIR, h5, wfx);
     (void)run_capture(cmd, out, sizeof(out));
     struct stat st;
@@ -195,6 +199,29 @@ int main(void)
         CHECK(rc != 0 && rc != -1 && strstr(out, "holds no AIM results") != NULL && strstr(out, "basin integration") != NULL,
               "verify of an AIM-H5 that was converted and not run says so: exit %d: %s", rc, out);
         (void)remove(plain);
+    }
+
+    /* B47: a run whose basin populations do not close on the electron count is unconverged, and the audit of its result
+     * says failed and exits non-zero, never passed. At the default tolerance 1e-4 the population deficit of LiH, 1.49e-4,
+     * is outside the tolerance: the run ends run_rc=-6 with three unconverged basins. (The run of the case above, at
+     * --pop-tol 1e-3, has none and its audit exits 0.) If a later integrator closes this deficit, pick a tighter
+     * tolerance here, not a looser audit. */
+    {
+        char wfx_unconv[1200], h5_unconv[1200];
+        snprintf(wfx_unconv, sizeof(wfx_unconv), "%s/lih.unconverged.wfx", work);
+        snprintf(h5_unconv, sizeof(h5_unconv), "%s/lih.unconverged.aimh5", work);
+        snprintf(cmd, sizeof(cmd), "\"%s\" run \"%s/tests/data/lih_rhf_631gs.wfx\" --aimh5 \"%s\" --wfx \"%s\" --cpus 2 -q 2>&1",
+                 AIM_CLI_BIN_PATH, AIM_SOURCE_DIR, h5_unconv, wfx_unconv);
+        (void)run_capture(cmd, out, sizeof(out));
+        CHECK(stat(wfx_unconv, &st) == 0 && st.st_size > 0, "aim run wrote the WFX of the unconverged case: %s", out);
+        snprintf(cmd, sizeof(cmd), "AIM_SCRATCH_DIR=\"%s\" \"%s\" verify --audit \"%s\" 2>&1", scratch, AIM_CLI_BIN_PATH, wfx_unconv);
+        rc = run_capture(cmd, out, sizeof(out));
+        listing(scratch, left, sizeof(left));
+        const char *nuc = strstr(out, " unconverged=");
+        CHECK(rc != 0 && rc != -1 && strstr(out, "AUDIT") != NULL && nuc != NULL && nuc[13] >= '1' && nuc[13] <= '9' &&
+                  strstr(out, "status=failed") != NULL,
+              "the audit of an unconverged run says failed and exits non-zero: exit %d: %s", rc, out);
+        CHECK(left[0] == '\0', "the scratch directory is left empty after a failing audit as well ('%s')", left);
     }
 
     /* B35: --qc-energy takes decimal numbers; strtod read 0x1p0 as 1 */
