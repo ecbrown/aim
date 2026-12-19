@@ -62,13 +62,8 @@ static const char *const aim_xyz_sym[119] = {
     "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og"
 };
 
-/* Element symbol of atomic number z (1..118), or NULL. Its only caller names multi-nuclear basins in the HDF5 reader, so
- * the WebAssembly build, which has no HDF5, would otherwise reject it as an unused static function. */
-AIM_INTERNAL
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((unused))
-#endif
-const char *aim_element_symbol(int32_t z)
+/* Element symbol of atomic number z (1..118), or NULL. Its only caller names multi-nuclear basins in the HDF5 reader. */
+AIM_INTERNAL AIM_MAYBE_UNUSED const char *aim_element_symbol(int32_t z)
 {
     return (z >= 1 && z <= 118) ? aim_xyz_sym[z] : NULL;
 }

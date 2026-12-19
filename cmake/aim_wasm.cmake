@@ -155,7 +155,8 @@ privateInstance = await WebAssembly.instantiate(module, imports);
 privateWasi.initialize(privateInstance);
 const fx = privateInstance.exports;
 const reports = [];
-for (const path of argv.slice(3)) {
+const k3Path = argv.slice(3).find(path => path.endsWith('k3_shoulder_proton.wfx'));
+for (const path of argv.slice(3).filter(path => path !== k3Path)) {
   let bytes = await readFile(path);
   if (path.endsWith('.wfn'))
     bytes = Buffer.concat([Buffer.from('From test optical fixture\r\nReceived: fixture\r\n\r\n'), bytes]);
@@ -264,6 +265,39 @@ const concentrated = radiiAt(0.03), depleted = radiiAt(-0.03);
 assert.ok(concentrated.length && concentrated.every(r => r < Math.sqrt(1.5)));
 assert.ok(depleted.length && depleted.every(r => r > Math.sqrt(1.5)));
 console.log('PASS: signed Laplacian contours straddle the analytic zero sphere of an s Gaussian.');
+
+// CONVENTIONS.md K3: He with a proton on the slope of its maximum. The proton owns no maximum, so it has no basin: the
+// basin of He holds it and carries its charge, and the row of the proton stays empty.
+if (k3Path) {
+  const k3Bytes = await readFile(k3Path);
+  const analyze = (mode, entry) => {
+    const input = fx.aim_wasm_alloc(k3Bytes.length + 1);
+    assert.ok(input);
+    new Uint8Array(fx.memory.buffer, input, k3Bytes.length).set(k3Bytes);
+    new Uint8Array(fx.memory.buffer)[input + k3Bytes.length] = 0;
+    const json = entry === 'to_json' ? fx.aim_wasm_analyze_wfx_to_json(input, mode)
+                                      : fx.aim_wasm_analyze_wfx_report_progress(input, mode, fx.aim_wasm_alloc(4));
+    const view = new Uint8Array(fx.memory.buffer);
+    const result = JSON.parse(new TextDecoder().decode(view.subarray(json, view.indexOf(0, json))));
+    for (const ptr of [json, input]) fx.aim_wasm_free(ptr);
+    return result;
+  };
+  // mode 2: one adaptive ray integration per nucleus that owns a maximum, with the BIE
+  const rays = analyze(2, 'to_json');
+  assert.equal(rays.counts_nbrc[0], 1);
+  assert.equal(rays.atoms.length, 2);
+  const [hostRow, protonRow] = rays.atoms;
+  assert.ok(Math.abs(hostRow.Z - 3) < 1e-12 && Math.abs(hostRow.N - 2) < 5e-3 && Math.abs(hostRow.q - (3 - hostRow.N)) < 1e-9);
+  assert.equal(hostRow.host_basin, undefined);
+  assert.ok(protonRow.atom === 2 && protonRow.Z === 0 && protonRow.N === 0 && protonRow.q === 0 && protonRow.E_BIE === 0);
+  assert.equal(protonRow.host_basin, 1);
+  // mode 1: one row per maximum
+  const attractors = analyze(1, 'report');
+  assert.equal(attractors.atoms.length, 1);
+  assert.ok(Math.abs(attractors.atoms[0].Z - 3) < 1e-12);
+  assert.ok(Math.abs(attractors.atoms[0].q - (3 - attractors.atoms[0].N)) < 1e-9);
+  console.log('PASS: a nucleus without a maximum is held by the basin that contains it: He1+H2 carries Z=3, the proton row is empty.');
+}
 ]==])
 
         add_test(
@@ -271,8 +305,9 @@ console.log('PASS: signed Laplacian contours straddle the analytic zero sphere o
             COMMAND "${AIM_NODE_EXECUTABLE}" "${_aim_node_check}" "${AIM_WASM_MODULE}"
                     "${PROJECT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfx"
                     "${PROJECT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfn"
+                    "${PROJECT_SOURCE_DIR}/tests/data/k3_shoulder_proton.wfx"
         )
-        set_tests_properties(c_wasm_node PROPERTIES LABELS "quick;c;wasm" TIMEOUT 60)
+        set_tests_properties(c_wasm_node PROPERTIES LABELS "quick;c;wasm" TIMEOUT 240)
     endif()
 else()
     message(STATUS "AIM WebAssembly (wasm32-wasi): disabled (zig=${AIM_ZIG_EXECUTABLE})")

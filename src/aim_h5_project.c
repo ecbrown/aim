@@ -7262,14 +7262,7 @@ static int32_t aim_h5_run_project_selected_core(
             const int32_t a0 = row_atom[si];
             if (host_nuc[a0] != -2) {
                 /* held, or on a zero-flux surface: no basin of its own to integrate */
-                memset(&atoms[si], 0, sizeof(atoms[si]));
-                atoms[si].atom_index = a0;
-                atoms[si].nuclear_charge = eval_wfn->atomic_Z[a0];
-                atoms[si].q = eval_wfn->atomic_Z[a0];
-                memcpy(atoms[si].center, &eval_wfn->atom_xyz[3 * (size_t)a0], 3 * sizeof(double));
-                atoms[si].volume = 0.0;
-                atoms[si].reserved_energy = NAN;
-                atoms[si].lambda_loc = NAN;
+                aim_k3_empty_nucleus_row(a0, eval_wfn->atomic_Z[a0], &eval_wfn->atom_xyz[3 * (size_t)a0], 1, &atoms[si]);
                 memset(&errs[si], 0, sizeof(errs[si]));
                 continue;
             }
@@ -7297,8 +7290,7 @@ static int32_t aim_h5_run_project_selected_core(
         if (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE) {
             for (int32_t si = 0; si < n_rows; ++si) {
                 if (host_nuc[row_atom[si]] == -2) continue;
-                atoms[si].V_BIE = got_bie ? 0.0 : NAN;
-                atoms[si].E_BIE = got_bie ? 0.0 : NAN;
+                if (!got_bie) atoms[si].V_BIE = atoms[si].E_BIE = NAN;
                 if (got_bie) radial_error_E_estimate[si] = angular_error_E_estimate[si] = 0.0;
             }
             aim_k3_hold_nucleus_rows(nat, eval_wfn->atomic_Z, host_nuc, n_rows, atoms);

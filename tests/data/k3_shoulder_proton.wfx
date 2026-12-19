@@ -1,0 +1,55 @@
+<Title>
+ AIM-WFX-3.0 Wavefunction
+</Title>
+<Keywords>
+ GTO
+</Keywords>
+<Number of Nuclei>
+ 2
+</Number of Nuclei>
+<Number of Primitives>
+ 2
+</Number of Primitives>
+<Number of Occupied Molecular Orbitals>
+ 1
+</Number of Occupied Molecular Orbitals>
+<Net Charge>
+ 1.0000000000000000e+00
+</Net Charge>
+<Number of Electrons>
+ 2
+</Number of Electrons>
+<Nuclear Charges>
+ 2.0000000000000000e+00
+ 1.0000000000000000e+00
+</Nuclear Charges>
+<Nuclear Cartesian Coordinates>
+ 0.0000000000000000e+00 0.0000000000000000e+00 0.0000000000000000e+00
+ 0.0000000000000000e+00 0.0000000000000000e+00 1.5000000000000000e+00
+</Nuclear Cartesian Coordinates>
+<Primitive Centers>
+ 1 2
+</Primitive Centers>
+<Primitive Types>
+ 1 1
+</Primitive Types>
+<Primitive Exponents>
+ 2.0000000000000000e+00 5.0000000000000000e-01
+</Primitive Exponents>
+<Molecular Orbital Occupation Numbers>
+ 2.0000000000000000e+00
+</Molecular Orbital Occupation Numbers>
+<Molecular Orbital Primitive Coefficients>
+<MO Number>
+ 1
+</MO Number>
+ 7.4596480162445522e-01 2.6373838487756501e-01
+</Molecular Orbital Primitive Coefficients>
+<AIM Extended WFX Version>
+ AIM-WFX-3.0  libaim
+</AIM Extended WFX Version>
+<Primitive Exponents Lx Ly Lz>
+ 0 0 0
+ 0 0 0
+</Primitive Exponents Lx Ly Lz>
+<End of WFX File>

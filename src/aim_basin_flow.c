@@ -2398,7 +2398,7 @@ static int32_t aim_flow_owner_of_attractor(int32_t n_centers, const double *cent
     return best;
 }
 
-AIM_INTERNAL int32_t aim_flow_nuclear_hosts(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_flow_nuclear_hosts(
     const aim_density_source *source, int32_t n_attractors, const double *attractor_xyz,
     int32_t n_centers, const double *center_xyz, const double *center_Z, int32_t *host_nucleus_out)
 {
@@ -2424,7 +2424,22 @@ AIM_INTERNAL int32_t aim_flow_nuclear_hosts(
     return rc;
 }
 
-AIM_INTERNAL void aim_k3_hold_nucleus_rows(
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_k3_empty_nucleus_row(int32_t atom, double Z, const double xyz[3], int32_t has_bie,
+                                           aim_atom_result *row)
+{
+    memset(row, 0, sizeof(*row));
+    row->atom_index = atom;
+    row->nuclear_charge = Z;
+    row->q = Z;
+    memcpy(row->center, xyz, 3 * sizeof(double));
+    row->volume = 0.0;
+    row->reserved_energy = NAN;
+    row->lambda_loc = NAN;
+    row->V_BIE = has_bie ? 0.0 : NAN;
+    row->E_BIE = has_bie ? 0.0 : NAN;
+}
+
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_k3_hold_nucleus_rows(
     int32_t n_centers, const double *center_Z, const int32_t *host_nucleus, int32_t n_rows, aim_atom_result *rows)
 {
     if (n_centers <= 0 || !center_Z || !host_nucleus || n_rows <= 0 || !rows) return;

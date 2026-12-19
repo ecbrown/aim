@@ -65,6 +65,14 @@
 #  define AIM_INTERNAL
 #endif
 
+/* A helper that only some configurations call (the HDF5 project runner, the WebAssembly module, the HDF5 reader) is not an
+ * unused function in the hosted bundle of the others, where AIM_INTERNAL is static: clang -Werror would refuse it. */
+#if defined(__GNUC__) || defined(__clang__)
+#  define AIM_MAYBE_UNUSED __attribute__((unused))
+#else
+#  define AIM_MAYBE_UNUSED
+#endif
+
 #define AIM_PI        3.14159265358979323846264338327950288
 #define AIM_TWO_PI    6.28318530717958647692528676655900577
 #define AIM_SQRT_PI   1.77245385090551602729816748334114518
@@ -1193,6 +1201,10 @@ AIM_INTERNAL int32_t aim_flow_nuclear_hosts(
     int32_t n_centers, const double *center_xyz, const double *center_Z, int32_t *host_nucleus_out);
 AIM_INTERNAL void aim_k3_hold_nucleus_rows(
     int32_t n_centers, const double *center_Z, const int32_t *host_nucleus, int32_t n_rows, aim_atom_result *rows);
+/* The row of a nucleus that is not integrated (held, or on a surface): the nucleus, its charge, nothing else; the energies
+ * are 0, or NAN when has_bie is 0. */
+AIM_INTERNAL void aim_k3_empty_nucleus_row(int32_t atom, double Z, const double xyz[3], int32_t has_bie,
+                                           aim_atom_result *row);
 AIM_INTERNAL int32_t aim_integrate_basins_tol_estimates(
     aim_ctx *ctx, const aim_wfn *wfn,
     double tol_N, double tol_L, int32_t compute_bie,
