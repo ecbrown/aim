@@ -4228,15 +4228,46 @@ static const char *cli_codata_name(int preset)
     return preset == AIM_ION_CONSTANTS_CODATA2014 ? "2014" : (preset == AIM_ION_CONSTANTS_CODATA2022 ? "2022" : "2018");
 }
 
-/* An observable that a rung of a series does not compute is printed as n/a, never as nan. The text lives in a ring of
- * buffers so that one printf can take every value of a line; the command line is single threaded. */
-static const char *cli_val(const char *fmt, double v)
+/* The text of a value lives in a ring of buffers so that one printf can take every value of a line; the command line
+ * is single threaded. */
+static char *cli_text_slot(size_t *cap)
 {
     static char ring[16][48];
     static unsigned next;
-    char *out = ring[next++ % 16u];
-    if (isnan(v)) (void)snprintf(out, sizeof(ring[0]), "n/a");
-    else (void)snprintf(out, sizeof(ring[0]), fmt, v);
+    *cap = sizeof(ring[0]);
+    return ring[next++ % 16u];
+}
+
+/* An observable that a rung of a series does not compute is printed as n/a, never as nan. */
+static const char *cli_val(const char *fmt, double v)
+{
+    size_t cap;
+    char *out = cli_text_slot(&cap);
+    if (isnan(v)) (void)snprintf(out, cap, "n/a");
+    else (void)snprintf(out, cap, fmt, v);
+    return out;
+}
+
+/* value(u) in the notation of the CODATA listings: u, the standard uncertainty, to one significant digit rounded up,
+ * and the value to the decimal place of that digit, so that no digit is printed that the uncertainty does not
+ * support: +0.12(2) is 0.12 with a standard uncertainty of 0.02. No uncertainty (u <= 0) prints the value as it is. */
+static const char *cli_val_unc(double v, double u)
+{
+    size_t cap;
+    char *out = cli_text_slot(&cap);
+    if (isnan(v)) {
+        (void)snprintf(out, cap, "n/a");
+    } else if (!(u > 0.0) || !isfinite(u)) {
+        (void)snprintf(out, cap, "%+.4g", v);
+    } else {
+        int e = (int)floor(log10(u));
+        double unit = pow(10.0, (double)e);
+        double lead = ceil(u / unit - 1.0e-9);
+        if (lead > 9.5) { lead = 1.0; unit *= 10.0; ++e; }
+        int decimals = e < 0 ? (-e > 12 ? 12 : -e) : 0;
+        if (e > 0) v = round(v / unit) * unit; /* an uncertainty of tens or more leaves the units of the value open */
+        (void)snprintf(out, cap, "%+.*f(%.0f)", decimals, v, e < 0 ? lead : lead * unit);
+    }
     return out;
 }
 
@@ -4248,10 +4279,23 @@ static void cli_ref_text(double v, const char *fmt, char *out, size_t cap)
 }
 
 /* The benchmark runs with the constants of its published references (CODATA 2018 by default); aim's own set is CODATA
- * AIM_CODATA_EDITION. Its effect on the fundamental frequency is a second evaluation, printed on a line of its own. */
+ * AIM_CODATA_EDITION. Its effect on the fundamental frequency is a second evaluation, printed on a line of its own.
+ *
+ * The shift is the difference of two evaluations, and a frequency is reproducible only to the rounding of the
+ * arithmetic: the energies near 0.6 Ha that the threaded BLAS and LAPACK return change in their last digits with the
+ * number of threads (by up to 4e-15 Ha), and nu01 = (E1 - E0) E_h/h with them by about 10 Hz of 6.6e13 Hz. An
+ * evaluation is bit-identical at fixed thread settings, so repeating it estimates nothing. The standard uncertainty of
+ * the shift is its standard deviation over thread settings, 0.013 kHz pooled over H2+ (6 settings) and HD+ (3),
+ * rounded up to one digit (CONVENTIONS.md Section 3.1, exception 1). The convergence estimate of the runs, coarse
+ * against fine grid, is not a separate term: their shifts differ by 0.0205 kHz (H2+), as rounding alone would give.
+ * Only the nonrelativistic frequency carries the noise of the shift: the O(alpha^2) term of it does not change with
+ * the thread count and the O(alpha^3) term by 0.0004 kHz (standard deviation). */
+#define CLI_ION_SHIFT_UNC_KHZ 0.02
+
 typedef struct cli_codata_shift {
     int32_t status;
     double  total_khz, nr_khz, alpha2_khz;
+    double  unc_khz; /* standard uncertainty of total_khz and nr_khz */
 } cli_codata_shift;
 
 static void cli_codata_shift_eval(aim_ctx *ctx, int32_t is_hd, int preset, const aim_ion_precision_report *base,
@@ -4269,6 +4313,7 @@ static void cli_codata_shift_eval(aim_ctx *ctx, int32_t is_hd, int preset, const
     out->total_khz = (own.nu01_total_mhz - base->nu01_total_mhz) * 1.0e3;
     out->nr_khz = (own.nu01_nr_mhz - base->nu01_nr_mhz) * 1.0e3;
     out->alpha2_khz = (own.nu01_alpha2_total_mhz - base->nu01_alpha2_total_mhz) * 1.0e3;
+    out->unc_khz = CLI_ION_SHIFT_UNC_KHZ;
 }
 
 static void cli_codata_shift_print(int preset, const cli_codata_shift *s)
@@ -4279,9 +4324,11 @@ static void cli_codata_shift_print(int preset, const cli_codata_shift *s)
                (int)AIM_CODATA_EDITION, cli_codata_name(preset), (int)s->status);
         return;
     }
-    /* two decimals: c_ion_precision and this command differ by 0.02 kHz in the same shift (cause not isolated) */
-    printf("  Constants shift, CODATA %d minus CODATA %s: nu01_total %+.2f kHz (nu01_nr %+.2f kHz, O(alpha^2) %+.2f kHz)\n",
-           (int)AIM_CODATA_EDITION, cli_codata_name(preset), s->total_khz, s->nr_khz, s->alpha2_khz);
+    printf("  Constants shift, CODATA %d minus CODATA %s: nu01_total %s kHz (nu01_nr %s kHz, O(alpha^2) %+.3f kHz)\n"
+           "    (n) is the standard uncertainty of the difference of two evaluations: the rounding of the arithmetic, which "
+           "changes with the thread count\n",
+           (int)AIM_CODATA_EDITION, cli_codata_name(preset), cli_val_unc(s->total_khz, s->unc_khz),
+           cli_val_unc(s->nr_khz, s->unc_khz), s->alpha2_khz);
 }
 
 static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
