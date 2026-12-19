@@ -533,6 +533,8 @@ typedef struct aim_cli_summary {
     int32_t population_tolerance_override;
     int32_t has_gaussian_df;
     aim_gaussian_df_options df_options;
+    int     has_route;                  /* a density-grid route (experimental in 0.0.2): /aim/route, or its absence in an old file */
+    aim_h5_grid_route route;
 } aim_cli_summary;
 
 static const char *cli_eval_mode_str(int32_t eval_mode)
@@ -811,6 +813,17 @@ static void cli_print_symmetry_summary(const char *h5_path)
         fprintf(stderr, "symmetry: not recorded in %s\n", h5_path ? h5_path : "(no file)");
     }
     fflush(stderr);
+}
+
+/* A density-grid route (periodic cell, isolated box) is experimental in aim 0.0.2 (B18, B19): one line per run, from the record
+ * that the run wrote in /aim/route. It comes before the summary is collected, which a run without basins cannot give. */
+static void cli_print_route_notice(const char *h5_path)
+{
+    aim_h5_grid_route gr;
+    if (h5_path && aim_h5_read_grid_route(h5_path, &gr) == AIM_OK) {
+        fprintf(stderr, "NOTICE [EXPERIMENTAL ROUTE]: %s\n", gr.summary);
+        fflush(stderr);
+    }
 }
 
 static aim_ctx *cli_ctx_create_with_bag(
@@ -1203,6 +1216,26 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
     } else if (spin_rc != AIM_OK) {
         return spin_rc;
     }
+    if (aim_h5_read_grid_route(spec, &sum->route) == AIM_OK) {
+        sum->has_route = 1;
+    } else if (sum->periodic) {
+        /* a result of a run before the record existed: the route is experimental all the same */
+        memset(&sum->route, 0, sizeof(sum->route));
+        sum->has_route = 1;
+        sum->route.nuclear_atom = -1;
+        sum->route.nuclear_relative_max = sum->route.nuclear_absolute_max = sum->route.grid_minus_count = NAN;
+        sum->route.b18 = sum->route.b19 = 1;
+        (void)snprintf(sum->route.route, sizeof(sum->route.route), "periodic_scalar");
+        (void)snprintf(sum->route.status, sizeof(sum->route.status), "experimental");
+        (void)snprintf(sum->route.release, sizeof(sum->route.release), "0.0.2");
+        (void)snprintf(sum->route.blockers, sizeof(sum->route.blockers), "B18,B19");
+        (void)snprintf(sum->route.summary, sizeof(sum->route.summary),
+                       "EXPERIMENTAL in aim 0.0.2 (route periodic_scalar, blockers B18,B19): populations and densities from "
+                       "this route are not qualified. This file has no /aim/route record (the result was written before the "
+                       "record existed). B18: the periodic run cannot return AIM_OK. B19: nuclear-region density from the "
+                       "grid spline is unreliable; the mismatch of the evaluator with the stored samples at the nuclei was "
+                       "not evaluated.");
+    }
     return AIM_OK;
 }
 
@@ -1228,6 +1261,7 @@ static void print_mol_line(const char *label, const aim_cli_summary *s)
                    label, n->reason[0] ? n->reason : "unknown");
         }
     }
+    if (s->has_route) printf("  ROUTE %-18s | %s\n", label, s->route.summary);
 }
 
 static const char *cli_selector_mark_name(int32_t mark)
@@ -1305,6 +1339,21 @@ static int write_run_json(
     fprintf(fp, "  \"euler\": %d,\n", (int)s->euler);
     fprintf(fp, "  \"n_atoms\": %d,\n", (int)s->nat);
     fprintf(fp, "  \"n_unconverged_basins\": %d,\n", (int)s->n_unconverged_basins);
+    if (s->has_route) {
+        const aim_h5_grid_route *r = &s->route;
+        fputs("  \"grid_route\": {\"route\": ", fp); write_json_str(fp, r->route[0] ? r->route : NULL);
+        fputs(", \"status\": ", fp); write_json_str(fp, r->status[0] ? r->status : "experimental");
+        fputs(", \"release\": ", fp); write_json_str(fp, r->release[0] ? r->release : "0.0.2");
+        fputs(", \"blockers\": ", fp); write_json_str(fp, r->blockers[0] ? r->blockers : NULL);
+        fprintf(fp, ", \"b18\": %d, \"b19\": %d, \"recorded\": %d", (int)r->b18, (int)r->b19, (int)r->present);
+        fputs(", \"unmet\": ", fp); write_json_str(fp, r->unmet[0] ? r->unmet : NULL);
+        fprintf(fp, ", \"nuclear_evaluated\": %d, \"nuclear_atom\": %d", (int)r->nuclear_evaluated, (int)r->nuclear_atom);
+        fputs(", \"nuclear_relative_max\": ", fp); write_json_f64(fp, r->nuclear_relative_max);
+        fputs(", \"nuclear_absolute_max\": ", fp); write_json_f64(fp, r->nuclear_absolute_max);
+        fputs(", \"grid_minus_count\": ", fp); write_json_f64(fp, r->grid_minus_count);
+        fputs(", \"summary\": ", fp); write_json_str(fp, r->summary);
+        fputs("},\n", fp);
+    }
     fputs("  \"sum_N\": ", fp); write_json_f64(fp, s->sum_N); fputs(",\n", fp);
     fputs("  \"sum_L\": ", fp); write_json_f64(fp, s->sum_L); fputs(",\n", fp);
     fputs("  \"sum_G\": ", fp); write_json_f64(fp, s->sum_G); fputs(",\n", fp);
@@ -2120,6 +2169,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         return 1;
     }
     cli_print_symmetry_summary(out_h5);
+    cli_print_route_notice(out_h5);
     if (diagnostics) {
         (void)aim_ctx_set_progress(ctx, NULL, NULL);
         aim_h5_diagnostics_options diagnostic_options = {0};
@@ -2264,7 +2314,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     putchar('\n');
     if (diagnostics) printf("DIAGNOSTICS %s group=/aim/diagnostics components=%u\n", out_h5, (unsigned)diagnostics);
     print_mol_line("root", &sum);
-    if (sum.eval_mode == AIM_DF_MODE_ONLY || sum.research_grade == 0) {
+    if ((sum.eval_mode == AIM_DF_MODE_ONLY || sum.research_grade == 0) && !sum.has_route) {
         fprintf(stderr,
                 "NOTICE [CARTOON MODE]: eval_mode=df_only research_grade=0 (pure Gaussian DF; excluded from --audit/--qc-energy).\n");
         fflush(stderr);
@@ -2613,8 +2663,14 @@ static int cli_verify_one(
     print_mol_line(label, &sum);
     if (!audit) return 0;
     if (sum.eval_mode == AIM_DF_MODE_ONLY || sum.research_grade == 0) {
-        printf("  AUDIT %s eval_mode=%s research_grade=%d reason=non_research_df_only status=failed\n",
-               label, cli_eval_mode_str(sum.eval_mode), (int)sum.research_grade);
+        if (sum.has_route)
+            printf("  AUDIT %s route=%s route_status=%s release=%s blockers=%s research_grade=%d "
+                   "reason=experimental_grid_route status=failed\n",
+                   label, sum.route.route, sum.route.status[0] ? sum.route.status : "experimental",
+                   sum.route.release[0] ? sum.route.release : "0.0.2", sum.route.blockers, (int)sum.research_grade);
+        else
+            printf("  AUDIT %s eval_mode=%s research_grade=%d reason=non_research_df_only status=failed\n",
+                   label, cli_eval_mode_str(sum.eval_mode), (int)sum.research_grade);
         return 1;
     }
 
@@ -2629,6 +2685,13 @@ static int cli_verify_one(
                      AIM_CPS_STILL_FINDING | AIM_CPS_DENSITY_AT_BOX;
     if (sum.cp_flags & fail_flags) ok = 0;
     printf("  AUDIT %s", label);
+    if (sum.has_route) {
+        /* an experimental route never passes: its populations are not qualified (B18, B19) */
+        printf(" route=%s route_status=%s release=%s blockers=%s", sum.route.route,
+               sum.route.status[0] ? sum.route.status : "experimental", sum.route.release[0] ? sum.route.release : "0.0.2",
+               sum.route.blockers);
+        ok = 0;
+    }
 
     if (sum.periodic) {
         electrons = sum.periodic_electrons;
