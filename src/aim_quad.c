@@ -184,6 +184,16 @@ int32_t aim_quad_sample_gauss_n(int32_t n, double **x_out, double **w_out)
             z -= dz;
             if (fabs(dz) <= 4.0 * DBL_EPSILON) break;
         }
+        {
+            /* the derivative at the root that the last step reached, not at the one before it */
+            double p1 = 1.0, p2 = 0.0;
+            for (int32_t j = 1; j <= n; ++j) {
+                const double p3 = p2;
+                p2 = p1;
+                p1 = ((2.0 * (double)j - 1.0) * z * p2 - ((double)j - 1.0) * p3) / (double)j;
+            }
+            pp = (double)n * (z * p1 - p2) / (z * z - 1.0);
+        }
         const double wi = 2.0 / ((1.0 - z * z) * pp * pp);
         x[i] = -z;
         x[n - 1 - i] = z;

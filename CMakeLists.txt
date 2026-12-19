@@ -1587,6 +1587,15 @@ set(AIM_TEST_4C_LI2_WFX "$ENV{AIM_TEST_4C_LI2_WFX}" CACHE FILEPATH
 add_test(NAME c_loader_4c_li2 COMMAND test_loader_c 4c_li2_external)
 set_tests_properties(c_loader_4c_li2 PROPERTIES ENVIRONMENT "AIM_TEST_4C_LI2_WFX=${AIM_TEST_4C_LI2_WFX}")
 
+# c_quad: the quadrature, Lebedev and unit-speed ODE engines (src/aim_quad.c, src/aim_lebedev.c, src/aim_ode.c) tested
+# directly, on integrals and flow lines known in closed form. It calls internal functions, so it links the static library and
+# has no hosted twin.
+add_executable(test_quad_c tests/test_quad.c)
+target_link_libraries(test_quad_c PRIVATE aim_static)
+target_include_directories(test_quad_c PRIVATE src)
+aim_apply_c_flags(test_quad_c FALSE)
+add_test(NAME c_quad COMMAND test_quad_c)
+
 # Match each threaded verification executable to its CTest allocation.
 get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(tgt IN LISTS AIM_ALL_TARGETS)
