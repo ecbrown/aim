@@ -1038,7 +1038,6 @@ AIM_INTERNAL int32_t aim_sym_certify_wfn_orbital(
 /* "E", "i", "sigma", "C3", "S4" ... */
 AIM_INTERNAL void    aim_sym_op_label(const aim_sym_op *op, char *buf, size_t cap);
 
-#ifdef AIM_HAVE_HDF5 /* the four-component state is certified by the HDF5 run driver; without it these have no caller */
 /* The representation of the group on the Kramers spinors of a four-component state (aim_sym_orbital.c): the SU(2) lift of the
  * proper part of an operation acts on the spin of the large and the small components, the improper operations carry the
  * parity of the small component, and the signs of the double group are tracked. U[p * m + q] = <psi_p | g psi_q> on the m
@@ -1082,7 +1081,6 @@ static inline int32_t aim_sym_spinor_rotate_overlap(int32_t m, const double *Ur,
     free(Tr); free(Ti);
     return rc;
 }
-#endif
 
 /* Pairs of sites in orbits under the group (aim_sym_pairs.c): rep_a/rep_b[a * n + b] is the first pair of the orbit of the
  * unordered pair {a, b} (lowest a, then b, a <= b), is_rep[a * n + b] is 1 for that pair itself; a quantity that is a scalar of

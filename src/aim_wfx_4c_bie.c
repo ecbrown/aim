@@ -3169,6 +3169,11 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
     wk.n_partners_verified = plan.n_verified;
     wk.n_partners_refused = plan.n_refused;
     wk.n_representatives = n_basins - plan.n_partners;
+    /* Item H copies F(A, B) between basin pairs that the certified group maps onto each other (below). It rests on the
+     * certificate of the partner plan above and on its refusals: it is taken when the plan found partners and refused no
+     * orbit member, so that a pair with a basin that is computed on its own is summed. The plan is freed before F(A, B)
+     * is formed, so its verdict is kept here. */
+    const int pair_orbits_ok = (plan.n_partners > 0 && plan.n_refused == 0);
 
     double **b_rho = NULL;
     if (need_2e && total_pts > 40000u && outer_pop_tol >= 1e-4) {
@@ -3473,7 +3478,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
             memset(&pm, 0, sizeof(pm));
             int have_pm = 0;
             int64_t n_pair_sums = 0;
-            if (have_orb4 && aim_ctx_param_i64_or(use_ctx, "obs.partner_rotation", 1) != 0) {
+            if (pair_orbits_ok && aim_ctx_param_i64_or(use_ctx, "obs.partner_rotation", 1) != 0) {
                 aim_sym_group gp;
                 double *pc = (double *)malloc((size_t)n_basins * 3u * sizeof(double));
                 if (pc && aim_sym_get_4c(use_ctx, density, &gp) == AIM_OK) {

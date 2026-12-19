@@ -866,7 +866,6 @@ AIM_INTERNAL int32_t aim_sym_certify_wfn_orbital(
     return AIM_OK;
 }
 
-#ifdef AIM_HAVE_HDF5 /* the four-component state is certified by the HDF5 run driver; without it these have no caller */
 
 /* ---------------------------------------------------------------------------------------------------------------
  * spinors: the SU(2) lift of an operation, the sign table of the double group, and the representation matrix of an
@@ -1405,5 +1404,3 @@ AIM_INTERNAL int32_t aim_sym_certify_4c_orbital(
     if (out_rc != AIM_OK) { aim_sym_group_free(found_out); return out_rc; }
     return AIM_OK;
 }
-
-#endif /* AIM_HAVE_HDF5 */
