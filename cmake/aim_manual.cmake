@@ -397,13 +397,14 @@ set(_context_src "${_out}/aim-manual-context.tex")
 set(_context_setup "${_manual}/context-setup.tex")
 set(_context_plate "${_manual}/context-projection.tex")
 set(_context_math "${_manual}/context-math.lua")
+set(_context_tables "${_manual}/context-tables.lua")
 add_custom_command(
   OUTPUT "${_context_src}"
   COMMAND "${AIM_PANDOC}" ${_pandoc_flags} --to=context --top-level-division=chapter
-          "--lua-filter=${_context_math}"
+          "--lua-filter=${_context_math}" "--lua-filter=${_context_tables}"
           "--include-in-header=${_context_setup}" "--include-after-body=${_context_plate}"
           "--output=${_context_src}" "${_docbook}"
-  DEPENDS "${_docbook}" "${_context_setup}" "${_context_plate}" "${_context_math}"
+  DEPENDS "${_docbook}" "${_context_setup}" "${_context_plate}" "${_context_math}" "${_context_tables}"
           "${_appendices_filter}" "${AIM_PANDOC}"
   COMMENT "Generating the ConTeXt edition and its native MetaPost plate"
   VERBATIM)
