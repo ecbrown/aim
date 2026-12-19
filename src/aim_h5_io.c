@@ -492,6 +492,14 @@ int32_t aim_h5_read_aom(
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_read_aom_status(
+    const char *h5_path, int32_t max_groups, aim_h5_aom_status_group *groups_out, int32_t *n_groups_out)
+{
+    if (!h5_path || !*h5_path || !n_groups_out || max_groups < 0 || (max_groups > 0 && !groups_out)) return AIM_ERR_ARG;
+    *n_groups_out = 0;
+    return AIM_ERR_UNSUPPORTED;
+}
+
 int32_t aim_h5_populate_md_integrals(
     aim_ctx *ctx, const aim_wfn *wfn, const char *h5_path,
     int32_t include_2e, int32_t as_sparse_coo, double tau)
@@ -2155,6 +2163,144 @@ AIM_INTERNAL void aim_h5_close_mol_handles(
     if (sub >= 0) H5Gclose(sub);
     if (close_mol && mol >= 0 && mol != fid) H5Gclose(mol);
     if (fid >= 0) H5Fclose(fid);
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
+ * The status of the AOM-derived outputs (AIM_AOM_STATUS: approximate, no error estimate in 0.0.2)
+ *
+ * Whatever writes a dataset that is built from the atomic overlap matrices labels it with the string attribute "status"
+ * (and "quantity_group"); aim_h5_read_aom_status lists the quantity groups that a file holds, for the command line and
+ * the JSON. The table is the list of those datasets.
+ * ------------------------------------------------------------------------------------------------------------ */
+
+typedef struct aim_h5_aom_item {
+    int         under_mol; /* 0: below /aim, 1: below the molecule group */
+    const char *path;      /* the group or dataset */
+    const char *group;     /* its quantity group */
+    int         need;      /* 0: it exists; 1: it holds a finite value (NaN where the AOM was not computed); 2: it exists and
+                            * bie/4c_lambda_loc holds a finite value (the matrix is zero where the AOM was not asked for) */
+} aim_h5_aom_item;
+
+static const aim_h5_aom_item aim_h5_aom_items[] = {
+    {0, "localization/aom",                  "aom_matrices",       0},
+    {1, "integrals/atomic_overlap",          "aom_matrices",       0},
+    {0, "localization/lambda",               "localization",       0},
+    {0, "localization/percent_loc",          "localization",       0},
+    {0, "localization/variance",             "localization",       0},
+    {0, "localization/quadrupole_traceless", "localization",       0},
+    {0, "localization/deloc_total",          "delocalization",     0},
+    {0, "localization/delta",                "delocalization",     0},
+    {0, "localization/vxc_pair",             "xc_pairs",           0},
+    {0, "aromaticity",                       "aromaticity",        0},
+    {0, "basins/lambda_loc",                 "basin_lambda",       1},
+    {0, "bie/4c_lambda_loc",                 "four_component_aom", 1},
+    {0, "bie/4c_delta_ab",                   "four_component_aom", 2}
+};
+
+static int aim_h5_aom_has_finite(hid_t base, const char *path)
+{
+    size_t n = 0;
+    double *v = aim_h5_h5_read_f64_all(base, path, NULL, NULL, &n);
+    int any = 0;
+    for (size_t i = 0; v && i < n && !any; ++i) any = isfinite(v[i]);
+    free(v);
+    return any;
+}
+
+/* the path of an item as it is spelled in this file (bie is iqa in a file written before 0.0.2), or 0 when it is not there */
+static int aim_h5_aom_resolve(hid_t g_aim, hid_t mol, const aim_h5_aom_item *it, hid_t *base_out, char *path, size_t cap)
+{
+    const hid_t base = it->under_mol ? mol : g_aim;
+    if (base < 0 || strlen(it->path) + 1u > cap) return 0;
+    memcpy(path, it->path, strlen(it->path) + 1u);
+    if (strncmp(path, "bie/", 4) == 0 && H5Lexists(base, "bie", H5P_DEFAULT) <= 0 && H5Lexists(base, "iqa", H5P_DEFAULT) > 0) {
+        path[0] = 'i'; path[1] = 'q'; path[2] = 'a';
+    }
+    if (H5Lexists(base, path, H5P_DEFAULT) <= 0) return 0;
+    if (it->need == 1 && !aim_h5_aom_has_finite(base, path)) return 0;
+    if (it->need == 2) {
+        char lam[64];
+        snprintf(lam, sizeof(lam), "%.3s/4c_lambda_loc", path);
+        if (H5Lexists(base, lam, H5P_DEFAULT) <= 0 || !aim_h5_aom_has_finite(base, lam)) return 0;
+    }
+    *base_out = base;
+    return 1;
+}
+
+AIM_INTERNAL void aim_h5_label_aom_outputs(hid_t g_aim, hid_t mol)
+{
+    for (size_t i = 0; i < sizeof(aim_h5_aom_items) / sizeof(aim_h5_aom_items[0]); ++i) {
+        const aim_h5_aom_item *it = &aim_h5_aom_items[i];
+        hid_t base = -1;
+        char path[96];
+        if (!aim_h5_aom_resolve(g_aim, mol, it, &base, path, sizeof(path))) continue;
+        hid_t o = H5Oopen(base, path, H5P_DEFAULT);
+        if (o < 0) continue;
+        (void)aim_h5_h5_replace_str_attr(o, "status", AIM_AOM_STATUS);
+        (void)aim_h5_h5_replace_str_attr(o, "quantity_group", it->group);
+        H5Oclose(o);
+    }
+}
+
+int32_t aim_h5_read_aom_status(
+    const char *h5_path, int32_t max_groups, aim_h5_aom_status_group *groups_out, int32_t *n_groups_out)
+{
+    if (!h5_path || !*h5_path || !n_groups_out || max_groups < 0 || (max_groups > 0 && !groups_out)) return AIM_ERR_ARG;
+    *n_groups_out = 0;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0; int32_t orc = AIM_OK;
+    hid_t g_aim = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &orc);
+    hid_t g_sub = g_aim;
+    if (g_aim < 0 && orc != AIM_ERR_IO) { /* no /aim: the integrals may still hold an AOM */
+        orc = AIM_OK;
+        g_sub = aim_h5_open_mol_subgroup_ro_locked(h5_path, "integrals", &fid, &mol, &close_mol, &orc);
+    }
+    int32_t rc = AIM_OK;
+    if (g_sub < 0) {
+        rc = (orc == AIM_ERR_IO) ? AIM_ERR_IO : AIM_OK; /* a container without these groups has no AOM-derived output */
+    } else {
+        int32_t n = 0;
+        const char *seen[AIM_H5_AOM_STATUS_MAX];
+        for (size_t i = 0; i < sizeof(aim_h5_aom_items) / sizeof(aim_h5_aom_items[0]); ++i) {
+            const aim_h5_aom_item *it = &aim_h5_aom_items[i];
+            hid_t base = -1;
+            char path[96];
+            if (!aim_h5_aom_resolve(g_aim, mol, it, &base, path, sizeof(path))) continue;
+            int32_t k = 0;
+            while (k < n && strcmp(seen[k], it->group) != 0) ++k;
+            if (k == n) {            /* a group not seen yet: counted whether or not there is room to store it */
+                if (n >= AIM_H5_AOM_STATUS_MAX) continue;
+                seen[n++] = it->group;
+                if (k < max_groups) {
+                    aim_h5_aom_status_group *g = &groups_out[k];
+                    memset(g, 0, sizeof(*g));
+                    snprintf(g->name, sizeof(g->name), "%s", it->group);
+                    snprintf(g->status, sizeof(g->status), "%s", AIM_AOM_STATUS);
+                }
+            }
+            if (k >= max_groups) continue;
+            aim_h5_aom_status_group *g = &groups_out[k];
+            hid_t o = H5Oopen(base, path, H5P_DEFAULT);
+            if (o >= 0) {
+                char st[sizeof(g->status)];
+                if (!g->recorded && aim_h5_h5_get_str_attr(o, "status", st, sizeof(st))) {
+                    memcpy(g->status, st, sizeof(st));
+                    g->recorded = 1;
+                }
+                H5Oclose(o);
+            }
+            const size_t used = strlen(g->datasets);
+            const char *pre = it->under_mol ? "" : "aim/";
+            snprintf(g->datasets + used, sizeof(g->datasets) - used, "%s%s%s", used ? "," : "", pre, path);
+        }
+        *n_groups_out = n;
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_sub);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
 }
 
 int32_t aim_h5_project_create(const char *h5_path, const char *project_title)

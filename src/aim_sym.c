@@ -1395,6 +1395,11 @@ static void sym_op_name(const aim_sym_op *op, char *buf, size_t cap)
     snprintf(buf, cap, "S%d", phi > 1e-6 ? (int)floor(2.0 * M_PI / phi + 0.5) : 0);
 }
 
+AIM_INTERNAL void aim_sym_op_label(const aim_sym_op *op, char *buf, size_t cap)
+{
+    sym_op_name(op, buf, cap);
+}
+
 AIM_INTERNAL int32_t aim_sym_certify_wfn(
     const aim_wfn *wfn,
     double geom_tol,

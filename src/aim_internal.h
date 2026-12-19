@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _OPENMP
 #  include <omp.h>
@@ -724,7 +725,8 @@ typedef struct aim_sym_site_wedge {
 
 /* The density the sampling certificate tests, per observable (aim_sym_op_report.worst_obs). */
 enum { AIM_SYM_OBS_FRAME = 0, AIM_SYM_OBS_RHO, AIM_SYM_OBS_GRAD, AIM_SYM_OBS_HESS, AIM_SYM_OBS_G, AIM_SYM_OBS_K,
-       AIM_SYM_OBS_CURRENT, AIM_SYM_OBS_SPIN, AIM_SYM_OBS_RHO1, AIM_SYM_OBS_PAIR, AIM_SYM_OBS_SENTINEL, AIM_SYM_N_OBS };
+       AIM_SYM_OBS_CURRENT, AIM_SYM_OBS_SPIN, AIM_SYM_OBS_RHO1, AIM_SYM_OBS_PAIR, AIM_SYM_OBS_SENTINEL,
+       AIM_SYM_OBS_UNITARY, AIM_SYM_OBS_OCCUPATION, AIM_SYM_N_OBS }; /* the last two: the orbital certificate */
 
 /* What the certificate of one operation measured on the state. */
 typedef struct aim_sym_op_report {
@@ -737,6 +739,10 @@ typedef struct aim_sym_op_report {
     double  res_grad;      /* worst |grad rho(g x) - R grad rho(x)| / (1 + |grad rho(x)|) */
     double  ratio;         /* worst residual over the tolerance it is held to: the operation is certified iff <= 1 */
     char    name[24];      /* "E", "C3", "S4", "i", "sigma" ... */
+    double  res_leak;      /* orbital certificate: the leakage of the image of the occupied space out of itself (first order) */
+    double  res_unitary;   /* orbital certificate: max |U^T U - 1| of the matrix of the operation on the occupied space */
+    double  res_occupation;/* orbital certificate: max |U_ij (n_j - n_i)|, the commutator with the occupations */
+    double  res_closure;   /* orbital certificate: how far the image shells are from spanning the rotated ones */
 } aim_sym_op_report;
 
 AIM_INTERNAL int32_t aim_sym_detect_atoms(
@@ -845,7 +851,32 @@ enum { AIM_SYM_KIND_WFN = 1, AIM_SYM_KIND_SOURCE = 2, AIM_SYM_KIND_4C = 3 };
 
 typedef struct aim_sym_counters {
     int64_t n_certificates; /* full state certificates evaluated (wavefunction, source, four-component) */
+    /* work counters of the stages that exploit the group (the tests assert on them): AIM_SYM_WORK_* */
+    int64_t work[8];
+    /* wall time of the pieces of the AOM stage and of the stage itself, in ns (AIM_SYM_STAGE_*): where the non-BIE time of
+     * a run goes; the project driver writes them to /aim/debug/stage_times */
+    int64_t stage_ns[8];
 } aim_sym_counters;
+enum {
+    AIM_SYM_STAGE_AOM_SETUP = 0, /* attractors and capture radii of the basin field */
+    AIM_SYM_STAGE_AOM_TUNE,      /* the radial rule and the angular ladder of the multicentre grid */
+    AIM_SYM_STAGE_AOM_GRID,      /* the grids of the representatives: ownership ascent and orbital values at every point */
+    AIM_SYM_STAGE_AOM_PARTNER,   /* the grids of the other atoms: images of the representatives' points and their orbitals */
+    AIM_SYM_STAGE_AOM_ACCUM,     /* the sums of the overlap matrices (and the rotations of the partners' blocks) */
+    AIM_SYM_STAGE_AOM_CPS,       /* the critical-point search and the bond graph that follow the integration */
+    AIM_SYM_STAGE_AOM,           /* the whole of aim_compute_aom_localization */
+    AIM_SYM_STAGE_INTS,          /* the one-electron integrals that a run stores */
+    AIM_SYM_STAGE_N = 8
+};
+enum {
+    AIM_SYM_WORK_AOM_PSI = 0,   /* grid points at which the AOM evaluated the orbitals */
+    AIM_SYM_WORK_AOM_OWNER,     /* grid points whose owner an ascent found */
+    AIM_SYM_WORK_AOM_ROTATED,   /* atomic overlap blocks made as U M U^T from the block of the atom they are the image of */
+    AIM_SYM_WORK_RSP_PSI,       /* grid points at which the electric response evaluated the (response) orbitals */
+    AIM_SYM_WORK_PAIRS,         /* pairs of atoms or basins whose coupling or F(A, B) was computed (the others are copied) */
+    AIM_SYM_WORK_VXC_OWNER,     /* points of the V_xc pair term whose owner an ascent found (the others are images of those) */
+    AIM_SYM_WORK_N = 8
+};
 
 /* The tolerances of one run, derived once from sym.geom_tol, sym.state_tol, sym.site_tol and what the state declares. */
 typedef struct aim_sym_tols {
@@ -881,6 +912,7 @@ typedef struct aim_sym_state {
     int32_t        n_found, n_used, n_rejected, n_near_miss;
     aim_sym_op_report *ops;            /* [n_found] */
     double         worst_rejected_ratio, worst_rejected_rho, worst_rejected_grad, worst_kept_ratio;
+    double         worst_rejected_leak, worst_rejected_unitary, worst_rejected_occupation; /* the orbital certificate's residuals */
     int32_t        worst_rejected_obs; /* AIM_SYM_OBS_* of the worst rejected residual */
     int32_t        n_antiunitary;      /* operations that reverse B: symmetries only with time reversal, not evaluated */
     int32_t        hamiltonian_pv;     /* the declared Hamiltonian names a parity-violating term: improper operations removed */
@@ -889,6 +921,7 @@ typedef struct aim_sym_state {
     aim_sym_site_note site_notes[4];
     int64_t        certificates;       /* state certificates evaluated to build this state */
     char           not_evaluated[256]; /* what the metadata cannot show, in words */
+    char           orbital_why[160];   /* why the orbital certificate was not used (empty: it was, or the state has no orbitals) */
     char           summary[768];       /* the one-line report */
 } aim_sym_state;
 
@@ -928,6 +961,140 @@ AIM_INTERNAL int32_t aim_sym_get_source_n(const aim_ctx *ctx, const aim_density_
 AIM_INTERNAL int32_t aim_sym_get_source_installed(const aim_ctx *ctx, const aim_density_source *src, aim_sym_group *out);
 AIM_INTERNAL int32_t aim_sym_get_4c(const aim_ctx *ctx, const aim_wfx_4c_density *density, aim_sym_group *out);
 AIM_INTERNAL void    aim_sym_count_certificate(const aim_ctx *ctx);
+static inline int64_t aim_sym_now_ns(void)
+{
+    struct timespec ts;
+    memset(&ts, 0, sizeof(ts));
+#if !defined(_WIN32) && !defined(__wasm__) && defined(CLOCK_MONOTONIC)
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+#endif
+#if !defined(__wasm__) && defined(TIME_UTC)
+    if (timespec_get(&ts, TIME_UTC) != 0) return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+#endif
+    return 0; /* no clock (the WebAssembly sandbox): the stage times read zero */
+}
+static inline void aim_sym_stage_add(const aim_ctx *ctx, int32_t which, int64_t t0_ns)
+{
+    if (ctx && ctx->sym_count && which >= 0 && which < AIM_SYM_STAGE_N) ctx->sym_count->stage_ns[which] += aim_sym_now_ns() - t0_ns;
+}
+static inline int64_t aim_sym_stage_ns(const aim_ctx *ctx, int32_t which)
+{
+    return (ctx && ctx->sym_count && which >= 0 && which < AIM_SYM_STAGE_N) ? ctx->sym_count->stage_ns[which] : 0;
+}
+static inline void aim_sym_work_add(const aim_ctx *ctx, int32_t which, int64_t n)
+{
+    if (ctx && ctx->sym_count && which >= 0 && which < AIM_SYM_WORK_N) ctx->sym_count->work[which] += n;
+}
+static inline int64_t aim_sym_work_count(const aim_ctx *ctx, int32_t which)
+{
+    return (ctx && ctx->sym_count && which >= 0 && which < AIM_SYM_WORK_N) ? ctx->sym_count->work[which] : 0;
+}
+
+/* ---- The representation of the group on the orbitals (src/aim_sym_orbital.c) ----
+ * U_mn = <phi_m | g phi_n> on the n_no orbitals of a wavefunction, for real spherical and Cartesian Gaussian shells: a
+ * shell (centre a, l, exponents) goes to the shell at g(a) with the Wigner matrix of R. Unitary on the occupied space of
+ * each spin channel and commuting with the occupations is the proof that g leaves the density, the spin density and the
+ * determinant pair density invariant; it is the certificate of the state where the orbitals exist (AIM_SYM_CERT_ORBITAL).
+ * S_{gA} = U(g) S_A U(g)^T for the atomic overlap matrices of the AOM. */
+typedef struct aim_sym_orbital aim_sym_orbital;
+typedef struct aim_sym_orbital_report {
+    int32_t closed;          /* the basis is mapped onto itself: every shell has an image shell with its exponents */
+    double  res_closure;     /* the best fit of the rotated functions by the image shell, relative */
+    double  res_leak;        /* the leakage of the image of the occupied space out of itself: sqrt(lambda_max(L^T S L)),
+                              * L = T C - C U, the sine of the largest principal angle; first order, the verdict */
+    double  res_unitary;     /* max |U^T U - 1| over the occupied orbitals of each spin channel: the same, squared */
+    double  res_occupation;  /* max |U_ij (n_j - n_i)| over the occupied orbitals of a spin channel (0 for a determinant) */
+} aim_sym_orbital_report;
+/* AIM_ERR_UNSUPPORTED, with the reason in why: no orbital representation for this state (complex orbitals, a correlated
+ * pair density, EDF core densities, a basis off the shells, orbitals that are not orthonormal) */
+AIM_INTERNAL int32_t aim_sym_orbital_create(const aim_wfn *wfn, aim_sym_orbital **out, char *why, size_t why_cap);
+AIM_INTERNAL void    aim_sym_orbital_destroy(aim_sym_orbital *o);
+AIM_INTERNAL double  aim_sym_orbital_baseline(const aim_sym_orbital *o); /* residual of the identity: orthonormality */
+AIM_INTERNAL int32_t aim_sym_orbital_count(const aim_sym_orbital *o);    /* n_no */
+/* U[m * n_no + n] for operation op of grp; rep nullable. AIM_ERR_UNSUPPORTED (rep->closed == 0): the basis is not mapped
+ * onto itself by the operation. */
+AIM_INTERNAL int32_t aim_sym_orbital_op_matrix(
+    const aim_sym_orbital *o, const aim_sym_group *grp, int32_t op, double *U, aim_sym_orbital_report *rep,
+    const int32_t *set, int32_t n_set, double *set_leak);
+AIM_INTERNAL int32_t aim_sym_orbital_matrix(
+    const aim_sym_orbital *o, const double R[9], const double com[3], const double t[3], double match_tol,
+    double *U, aim_sym_orbital_report *rep, const int32_t *set, int32_t n_set, double *set_leak);
+/* aim_sym_orbital_rep: the matrix of operation op of grp on the n_no orbitals of wfn, U[m * n_no + n] = <phi_m | g phi_n>
+ * (builds and frees the shells and the overlap on each call: a stage that needs several operations makes one
+ * aim_sym_orbital and asks it for each). static inline: it has no caller inside the library, only in tests and in hosts. */
+static inline int32_t aim_sym_orbital_rep(const aim_wfn *wfn, const aim_sym_group *grp, int32_t op, double *U)
+{
+    aim_sym_orbital *o = NULL;
+    int32_t rc = aim_sym_orbital_create(wfn, &o, NULL, 0);
+    if (rc != AIM_OK) return rc;
+    rc = aim_sym_orbital_op_matrix(o, grp, op, U, NULL, NULL, 0, NULL);
+    aim_sym_orbital_destroy(o);
+    return rc;
+}
+/* the certificate of the operations of the nuclear frame by the orbitals; AIM_ERR_UNSUPPORTED: keep the sampling one */
+AIM_INTERNAL int32_t aim_sym_certify_wfn_orbital(
+    const aim_wfn *wfn, double geom_tol, double field_tol, double density_tol,
+    aim_sym_group *found_out, aim_sym_op_report *reports, char *why, size_t why_cap);
+/* "E", "i", "sigma", "C3", "S4" ... */
+AIM_INTERNAL void    aim_sym_op_label(const aim_sym_op *op, char *buf, size_t cap);
+
+#ifdef AIM_HAVE_HDF5 /* the four-component state is certified by the HDF5 run driver; without it these have no caller */
+/* The representation of the group on the Kramers spinors of a four-component state (aim_sym_orbital.c): the SU(2) lift of the
+ * proper part of an operation acts on the spin of the large and the small components, the improper operations carry the
+ * parity of the small component, and the signs of the double group are tracked. U[p * m + q] = <psi_p | g psi_q> on the m
+ * active spinors; rep carries the same residuals as the orbital certificate (first-order leakage, U^+ U - 1, the commutator
+ * with the 1-RDM). */
+typedef struct aim_sym_spinor aim_sym_spinor;
+typedef struct aim_sym_spinor_report {
+    int32_t closed;                                          /* the basis is mapped onto itself by the operation */
+    double  res_closure, res_leak, res_unitary, res_occupation;
+} aim_sym_spinor_report;
+AIM_INTERNAL void    aim_sym_spinor_quaternion(const aim_sym_op *op, double q[4]);
+AIM_INTERNAL void    aim_sym_spinor_matrix(const double q[4], double ur[4], double ui[4]);
+AIM_INTERNAL int32_t aim_sym_double_group_signs(const aim_sym_group *grp, int8_t *sign, int32_t *product, double *worst_dev);
+AIM_INTERNAL int32_t aim_sym_spinor_create(const aim_wfx_4c_density *d, aim_sym_spinor **out, char *why, size_t why_cap);
+AIM_INTERNAL void    aim_sym_spinor_destroy(aim_sym_spinor *sp);
+AIM_INTERNAL int32_t aim_sym_spinor_op_matrix(const aim_sym_spinor *sp, const aim_sym_group *grp, int32_t op, double *Ure,
+                                              double *Uim, aim_sym_spinor_report *rep);
+AIM_INTERNAL int32_t aim_sym_spinor_count(const aim_sym_spinor *sp);
+AIM_INTERNAL double  aim_sym_spinor_baseline(const aim_sym_spinor *sp);
+AIM_INTERNAL int32_t aim_sym_certify_4c_orbital(const aim_wfx_4c_density *d, double geom_tol, double field_tol, double density_tol,
+                                                aim_sym_group *found_out, aim_sym_op_report *reports, char *why, size_t why_cap);
+/* The overlap matrix of the image of a region under an operation: S_{g(A)} = U S_A U^+, with U = U(g) of aim_sym_spinor_op_matrix
+ * and S_A(p, q) = int_A psi_p^+ psi_q (complex Hermitian, m x m, row-major real and imaginary parts; out may not alias in).
+ * For orbitals that are real the matrices are real and this is U S U^T. A partner basin of a four-component run takes its AOM
+ * from its representative's by this instead of from its own points. */
+static inline int32_t aim_sym_spinor_rotate_overlap(int32_t m, const double *Ur, const double *Ui, const double *Sr, const double *Si,
+                                                    double *Or, double *Oi)
+{
+    if (m <= 0 || !Ur || !Ui || !Sr || !Si || !Or || !Oi) return AIM_ERR_ARG;
+    const size_t mm = (size_t)m * (size_t)m;
+    double *Tr = (double *)malloc(mm * sizeof(double)), *Ti = (double *)malloc(mm * sizeof(double));
+    if (!Tr || !Ti) { free(Tr); free(Ti); return AIM_ERR_NOMEM; }
+    int32_t rc = aim_dgemm(0, 0, m, m, m, 1.0, Ur, Sr, 0.0, Tr);                 /* T = U S */
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, m, m, -1.0, Ui, Si, 1.0, Tr);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, m, m, 1.0, Ur, Si, 0.0, Ti);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, m, m, 1.0, Ui, Sr, 1.0, Ti);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, m, 1.0, Tr, Ur, 0.0, Or);        /* O = T U^+ */
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, m, 1.0, Ti, Ui, 1.0, Or);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, m, -1.0, Tr, Ui, 0.0, Oi);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, m, 1.0, Ti, Ur, 1.0, Oi);
+    free(Tr); free(Ti);
+    return rc;
+}
+#endif
+
+/* Pairs of sites in orbits under the group (aim_sym_pairs.c): rep_a/rep_b[a * n + b] is the first pair of the orbit of the
+ * unordered pair {a, b} (lowest a, then b, a <= b), is_rep[a * n + b] is 1 for that pair itself; a quantity that is a scalar of
+ * the pair, symmetric in its two sites, is computed on the representatives and copied to the other members. */
+typedef struct aim_sym_pair_map {
+    int32_t  n_sites, n_unique;
+    int32_t *rep_a, *rep_b;
+    int32_t *is_rep;
+} aim_sym_pair_map;
+AIM_INTERNAL int32_t aim_sym_site_perm(const aim_sym_group *grp, int32_t n_sites, const double *xyz, int32_t *perm);
+AIM_INTERNAL int32_t aim_sym_pair_map_build(const aim_sym_group *grp, int32_t n_sites, const double *xyz, aim_sym_pair_map *out);
+AIM_INTERNAL void    aim_sym_pair_map_free(aim_sym_pair_map *pm);
 
 AIM_INTERNAL void    aim_density_contract_mo_batch(
     int32_t n_mo, int32_t n_ao, int32_t n_comp,

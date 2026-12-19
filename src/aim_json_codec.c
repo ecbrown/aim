@@ -38,6 +38,18 @@ AIM_INTERNAL int aim_json_is_path(const char *path)
     return aim_json_ends_ci(path, ".json");
 }
 
+static void aim_json_fput_str(FILE *fp, const char *s)
+{
+    fputc('"', fp);
+    for (const char *p = s ? s : ""; *p; ++p) {
+        const unsigned char c = (unsigned char)*p;
+        if (c == '"' || c == '\\') { fputc('\\', fp); fputc((int)c, fp); }
+        else if (c < 0x20u) fprintf(fp, "\\u%04x", (unsigned)c);
+        else fputc((int)c, fp);
+    }
+    fputc('"', fp);
+}
+
 static void aim_json_fput_num(FILE *fp, double v)
 {
     if (!isfinite(v)) {
@@ -417,13 +429,24 @@ static int32_t aim_json_export_impl(const char *src_path, const char *json_out_p
         free(cps);
     }
 
+    /* The status of the AOM-derived outputs of the file (AIM_AOM_STATUS): one field per quantity group */
+    aim_h5_aom_status_group aom_grp[AIM_H5_AOM_STATUS_MAX];
+    int32_t n_aom_grp = 0;
+    if (!use_h5_meta || aim_h5_read_aom_status(work_h5, AIM_H5_AOM_STATUS_MAX, aom_grp, &n_aom_grp) != AIM_OK) n_aom_grp = 0;
+    if (n_aom_grp > AIM_H5_AOM_STATUS_MAX) n_aom_grp = AIM_H5_AOM_STATUS_MAX;
+
     /* Basins section (HDF5 builds) */
     int32_t nb = 0, has_bie = 0;
     if (use_h5_meta && aim_h5_read_basins(work_h5, &nb, &has_bie, 0, NULL, NULL) == AIM_OK && nb > 0) {
         aim_atom_result *at = (aim_atom_result *)calloc((size_t)nb, sizeof(aim_atom_result));
         if (at && aim_h5_read_basins(work_h5, &nb, &has_bie, nb, at, NULL) == AIM_OK) {
-            fprintf(fp, ",\n  \"basins\": {\n    \"n_atoms\": %d,\n    \"has_bie\": %d,\n    \"atoms\": [\n",
-                    (int)nb, (int)has_bie);
+            fprintf(fp, ",\n  \"basins\": {\n    \"n_atoms\": %d,\n    \"has_bie\": %d,\n", (int)nb, (int)has_bie);
+            for (int32_t g = 0; g < n_aom_grp; ++g) {
+                if (strcmp(aom_grp[g].name, "basin_lambda") == 0) {
+                    fputs("    \"lambda_loc_status\": ", fp); aim_json_fput_str(fp, aom_grp[g].status); fputs(",\n", fp);
+                }
+            }
+            fputs("    \"atoms\": [\n", fp);
             for (int32_t a = 0; a < nb; ++a) {
                 fprintf(fp, "      {\"atom_index\": %d, \"nuclear_charge\": ", (int)at[a].atom_index);
                 aim_json_fput_num(fp, at[a].nuclear_charge);
@@ -452,6 +475,15 @@ static int32_t aim_json_export_impl(const char *src_path, const char *json_out_p
             fprintf(fp, "    ]\n  }");
         }
         free(at);
+    }
+
+    if (n_aom_grp > 0) {
+        fputs(",\n  \"approximation\": {", fp);
+        for (int32_t g = 0; g < n_aom_grp; ++g) {
+            fputs(g ? ", " : "", fp);
+            aim_json_fput_str(fp, aom_grp[g].name); fputs(": ", fp); aim_json_fput_str(fp, aom_grp[g].status);
+        }
+        fputc('}', fp);
     }
 
     const char *kind = "aimh5";

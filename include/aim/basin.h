@@ -72,9 +72,9 @@ AIM_API int32_t aim_eval_maxwell_fields_batch(
  * geometry and wavefunction: under `AIM_SYM_MAXIMAL`, only certified symmetry-unique orbit representatives
  * are integrated, and when `unfold_full_orbit != 0` partner rows are unfolded via exact orthogonal site
  * rotations; under `AIM_SYM_C1`, every atom is integrated independently (`n_unique_computed_out == natoms`).
- * The BK `_flow_sym` entry point takes the group of the run's symmetry state (a sampling certificate with a site
- * sentinel; the tolerance follows the convergence the state declares) and projects from the subgroup under which its
- * attractors close. */
+ * The BK `_flow_sym` entry point takes the group of the run's symmetry state (the orbital proof where the state has
+ * orbitals, a sampling certificate with a site sentinel otherwise; the tolerance follows the convergence the state
+ * declares) and projects from the subgroup under which its attractors close. */
 AIM_API int32_t aim_integrate_basins_sym(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -518,8 +518,8 @@ AIM_API int32_t aim_wfx_4c_density_eval_current_batch(
     double *j_out3);
 
 /* Explicit symmetry control for the BK path. C1 integrates every searched attractor with mirror sectors disabled.
- * MAXIMAL takes the group of the run's symmetry state: the operations that a sampling certificate of the density
- * accepts at the run's tolerance (ten times the SCF convergence the state declares, 1e-8 if none, sym.state_tol /
+ * MAXIMAL takes the group of the run's symmetry state: the operations that the certificate of the density (the
+ * orbital proof, or the sampling stencil for a density without orbitals) accepts at the run's tolerance (ten times the SCF convergence the state declares, 1e-8 if none, sym.state_tol /
  * --sym-state-tol overriding), and of those the ones that take the searched attractors onto attractors within
  * sym.site_tol, closed to a group. It projects only when the attractors then form matching orbits; otherwise it falls
  * back to the C1 calculation, and the state records the operations it left out. A representative whose stabilizer holds

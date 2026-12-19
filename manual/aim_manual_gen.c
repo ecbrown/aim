@@ -1902,7 +1902,7 @@ static void classify_qc_host(qc_prog_entry *e)
                strcmp(s, "slowquant") == 0) {
         e->domain = "Multireference / Coupled-Cluster / DMRG / SA-GASSCF Quantum Chemistry";
         e->rep = "State-specific natural orbitals & correlated 1-RDM + 2-RDM (`rho`, BIE, GASSCF selector)";
-        e->workflow = "Use `aim gasscf` (or `aim_select_gasscf_active_space`) to select active spaces directly from real-space basins, compute correlated 1-RDM/2-RDM states, and extract BIE + localization/delocalization indices.";
+        e->workflow = "Use `aim gasscf` (or `aim_select_gasscf_active_space`) to select active spaces directly from real-space basins, compute correlated 1-RDM/2-RDM states, and extract BIE + localization/delocalization indices (approximate in 0.0.2: no error estimate).";
     } else if (strcmp(s, "champ") == 0 || strcmp(s, "qmcpack") == 0 || strcmp(s, "turborvb") == 0) {
         e->domain = "Quantum Monte Carlo (VMC / DMC / Jastrow)";
         e->rep = "Stochastic / Jastrow-correlated 1-RDM + statistical error bars (`.aimh5`)";

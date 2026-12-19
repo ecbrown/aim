@@ -730,6 +730,8 @@ set(AIM_MODULE_RELPATHS
   "src/aim_sym.c"
   "src/aim_sym_state.c"
   "src/aim_wfx_4c_partner.c"
+  "src/aim_sym_orbital.c"
+  "src/aim_sym_pairs.c"
 )
 
 # 1. Shared library (linked by external QC codes)
@@ -1562,6 +1564,41 @@ if(AIM_HDF5_FOUND) # counts the run's certificates and runs the driver, which ar
   aim_apply_c_flags(test_sym_4c_partner_c FALSE)
   add_test(NAME c_sym_4c_partner COMMAND test_sym_4c_partner_c)
 endif()
+
+# The Hermite tables of the spin-dipole and paramagnetic spin-orbit integrals are read as they were generated
+aim_add_c_test_pair(c_hyperfine_layout hyperfine_layout)
+
+# Every AOM-derived output is labelled approximate in 0.0.2: the library and the file in both builds, the command line in the modular one
+if(AIM_HDF5_FOUND)
+  aim_add_c_test_pair(c_aom_status aom_status)
+  target_compile_definitions(test_aom_status_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+  add_dependencies(test_aom_status_c aim_cli)
+endif()
+
+# Symmetry items H and D: the orbital-space representation of the point group, its certificate, and the AOM and the response from it
+add_executable(test_sym_orbital_c tests/test_sym_orbital.c)
+target_link_libraries(test_sym_orbital_c PRIVATE aim_static)
+target_include_directories(test_sym_orbital_c PRIVATE src)
+target_compile_definitions(test_sym_orbital_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_sym_orbital_c FALSE)
+add_test(NAME c_sym_orbital COMMAND test_sym_orbital_c)
+
+# Symmetry item H, spinors: the double group and the representation of the point group on the Kramers spinors
+add_executable(test_sym_spinor_c tests/test_sym_spinor.c)
+target_link_libraries(test_sym_spinor_c PRIVATE aim_static)
+target_include_directories(test_sym_spinor_c PRIVATE src tests)
+target_compile_definitions(test_sym_spinor_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+aim_apply_c_flags(test_sym_spinor_c FALSE)
+add_test(NAME c_sym_spinor COMMAND test_sym_spinor_c)
+
+# Symmetry item I: pair terms (J(A, B), the four-component F(A, B)) from the pair orbits of the group
+add_executable(test_sym_pairs_c tests/test_sym_pairs.c)
+target_link_libraries(test_sym_pairs_c PRIVATE aim_static)
+target_include_directories(test_sym_pairs_c PRIVATE src tests)
+target_compile_definitions(test_sym_pairs_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_sym_pairs_c FALSE)
+add_test(NAME c_sym_pairs COMMAND test_sym_pairs_c)
 
 # 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_integral_providers.cmake")

@@ -426,6 +426,339 @@ static double aim_obs_becke_weight(int32_t nat, const double *at_xyz, int32_t ta
     return ans;
 }
 
+/* ---------------------------------------------------------------------------------------------------------------
+ * The AOM of all atoms from the grids of the orbit representatives, and of those only on the wedge of the stabilizer
+ *
+ * The overlap matrix of an atom g(A) that is the image of another is U(g) S_A U(g)^T, with U(g)_mn = <phi_m | g phi_n> the
+ * representation matrix of the operation on the active orbitals (aim_sym_orbital.c): phi_m(g p) = sum_k U(g)_mk phi_k(p)
+ * when the orbitals are orthonormal and the operation maps their span onto itself. The same holds inside the grid of one
+ * representative: the angular rule turned into the frame of the representative's stabilizer is invariant under the
+ * operations of the stabilizer that are signed permutations in that frame, so the points of the grid fall into orbits, the
+ * owner of an image point is the image of the owner, and only one point of each orbit is classified (an ascent along the
+ * gradient, which is where the AOM stage spends its time: 98 per cent on water) and given orbital values. Everything else is
+ * a sum of U W U^T over the operations.
+ * ------------------------------------------------------------------------------------------------------------ */
+
+typedef struct aim_aom_wedge {
+    int32_t        n_atoms, n_ang, n_orbits;
+    double        *dirs;      /* [n_atoms * 3 * n_ang]: the rule of a representative atom in the frame of its stabilizer */
+    unsigned char *skip;      /* [n_atoms * n_ang]: 1 where the direction is the image of another one under the subgroup */
+    unsigned char *mult;      /* [n_atoms * n_ang]: for the others, the number of subgroup operations that fix the direction */
+    int32_t       *rep_dir;   /* [n_atoms * n_ang]: the representative direction of the orbit of the direction */
+    int32_t       *op_of;     /* [n_atoms * n_ang]: an index into h_ops that takes the representative onto the direction */
+    int32_t       *n_h;       /* [n_orbits]: the order of the subgroup used for the representative atom of each orbit */
+    int32_t      **h_ops;     /* [n_orbits]: its operations, the identity first */
+    int32_t        reduced;   /* some representative has a subgroup of order > 1 */
+} aim_aom_wedge;
+
+static void aim_aom_wedge_free(aim_aom_wedge *wg)
+{
+    if (!wg) return;
+    free(wg->dirs); free(wg->skip); free(wg->mult); free(wg->rep_dir); free(wg->op_of); free(wg->n_h);
+    if (wg->h_ops) {
+        for (int32_t o = 0; o < wg->n_orbits; ++o) free(wg->h_ops[o]);
+    }
+    free(wg->h_ops);
+    memset(wg, 0, sizeof(*wg));
+}
+
+typedef struct aim_aom_dir {
+    double  v[3];
+    int32_t i;
+} aim_aom_dir;
+
+static int aim_aom_dir_cmp(const void *pa, const void *pb)
+{
+    const aim_aom_dir *a = (const aim_aom_dir *)pa, *b = (const aim_aom_dir *)pb;
+    for (int c = 0; c < 3; ++c) {
+        if (a->v[c] < b->v[c]) return -1;
+        if (a->v[c] > b->v[c]) return 1;
+    }
+    return 0;
+}
+
+/* the index of the direction of the rule at v (within 1e-9), or -1 */
+static int32_t aim_aom_dir_find(const aim_aom_dir *s, int32_t n, const double v[3])
+{
+    int32_t lo = 0, hi = n;
+    while (lo < hi) {
+        const int32_t mid = lo + (hi - lo) / 2;
+        if (s[mid].v[0] < v[0] - 1e-9) lo = mid + 1; else hi = mid;
+    }
+    for (int32_t i = lo; i < n && s[i].v[0] <= v[0] + 1e-9; ++i) {
+        if (fabs(s[i].v[1] - v[1]) <= 1e-9 && fabs(s[i].v[2] - v[2]) <= 1e-9) return s[i].i;
+    }
+    return -1;
+}
+
+/* the operation of the group that is the product R_i R_j, for every pair: prod[i * n + j]; NULL when one is missing */
+static int32_t *aim_aom_product_table(const aim_sym_group *grp)
+{
+    const int32_t n = grp->n_ops;
+    int32_t *prod = (int32_t *)malloc((size_t)n * (size_t)n * sizeof(int32_t));
+    if (!prod) return NULL;
+    const double tol = grp->op_tol > 0.0 ? grp->op_tol : 1e-5;
+    for (int32_t i = 0; i < n; ++i) {
+        for (int32_t j = 0; j < n; ++j) {
+            double P[9];
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c)
+                    P[3 * r + c] = grp->ops[i].R[3 * r] * grp->ops[j].R[c] + grp->ops[i].R[3 * r + 1] * grp->ops[j].R[3 + c] +
+                                   grp->ops[i].R[3 * r + 2] * grp->ops[j].R[6 + c];
+            int32_t k = -1;
+            for (int32_t m = 0; m < n && k < 0; ++m) {
+                double d = 0.0;
+                for (int e = 0; e < 9; ++e) d = fmax(d, fabs(P[e] - grp->ops[m].R[e]));
+                if (d < tol) k = m;
+            }
+            if (k < 0) { free(prod); return NULL; }
+            prod[(size_t)i * (size_t)n + (size_t)j] = k;
+        }
+    }
+    return prod;
+}
+
+/* M = F R F^T: the operation R in the frame whose rows are F */
+static void aim_aom_frame_mat(const double F[9], const double R[9], double M[9])
+{
+    double T[9];
+    for (int i = 0; i < 3; ++i)
+        for (int c = 0; c < 3; ++c) T[3 * i + c] = R[3 * i] * F[3 * c] + R[3 * i + 1] * F[3 * c + 1] + R[3 * i + 2] * F[3 * c + 2];
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) M[3 * r + c] = F[3 * r] * T[c] + F[3 * r + 1] * T[3 + c] + F[3 * r + 2] * T[6 + c];
+}
+
+/* an orthogonal matrix that has exactly one entry of modulus 1 in every row (and so in every column) */
+static int aim_aom_is_signed_perm(const double M[9])
+{
+    for (int r = 0; r < 3; ++r) {
+        int n_one = 0;
+        for (int c = 0; c < 3; ++c) {
+            const double m = fabs(M[3 * r + c]);
+            if (fabs(m - 1.0) < 1e-9) ++n_one; else if (m > 1e-9) return 0;
+        }
+        if (n_one != 1) return 0;
+    }
+    return 1;
+}
+
+/* how many of the operations of the stabilizer are signed permutations in the frame F */
+static int32_t aim_aom_frame_count(const aim_sym_group *grp, const aim_sym_site_wedge *w, const double F[9])
+{
+    int32_t n = 0;
+    for (int32_t s = 0; s < w->n_stab_ops; ++s) {
+        double M[9];
+        aim_aom_frame_mat(F, grp->ops[w->stab_op_indices[s]].R, M);
+        if (aim_aom_is_signed_perm(M)) ++n;
+    }
+    return n;
+}
+
+/* The frame of a representative atom in which its octahedral angular rule is mapped onto itself by the most operations of its
+ * stabilizer. The frame of aim_sym_build_site_wedge is the first candidate (its principal axis along z, mirror normals and
+ * two-fold axes along the others); for a stabilizer with a three-fold axis a, which is not a signed permutation in that
+ * frame, the frame of the cube with a along its body diagonal is tried as well, turned so that a mirror plane or a two-fold
+ * axis perpendicular to a exchanges two of its axes (C3v, D3, D3d, S6, C3 of the octahedral subgroups). */
+static void aim_aom_site_frame(const aim_sym_group *grp, const aim_sym_site_wedge *w, double F[9])
+{
+    memcpy(F, w->frame, 9u * sizeof(double));
+    int32_t best = aim_aom_frame_count(grp, w, F);
+    if (best >= w->n_stab_ops) return;
+    for (int32_t s = 0; s < w->n_stab_ops; ++s) {
+        const aim_sym_op *op = &grp->ops[w->stab_op_indices[s]];
+        if (!(op->det > 0.0) || op->is_identity || fabs(op->R[0] + op->R[4] + op->R[8]) > 1e-6) continue; /* a C3 */
+        double a[3] = {op->R[7] - op->R[5], op->R[2] - op->R[6], op->R[3] - op->R[1]};
+        const double na = sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        if (!(na > 1e-6)) continue;
+        for (int c = 0; c < 3; ++c) a[c] /= na;
+        /* u: a direction perpendicular to a that a mirror (as its normal) or a two-fold axis of the stabilizer lies along */
+        double u[3] = {0.0, 0.0, 0.0};
+        int have_u = 0;
+        for (int32_t t = 0; t < w->n_stab_ops && !have_u; ++t) {
+            const aim_sym_op *o2 = &grp->ops[w->stab_op_indices[t]];
+            if (o2->is_mirror && fabs(o2->mirror_n[0] * a[0] + o2->mirror_n[1] * a[1] + o2->mirror_n[2] * a[2]) < 1e-3) {
+                memcpy(u, o2->mirror_n, sizeof(u));
+                have_u = 1;
+            } else if (o2->det > 0.0 && !o2->is_identity && fabs(o2->R[0] + o2->R[4] + o2->R[8] + 1.0) < 1e-6) { /* a C2 */
+                double c2[3] = {o2->R[7] - o2->R[5], o2->R[2] - o2->R[6], o2->R[3] - o2->R[1]};
+                const double n2 = sqrt(c2[0] * c2[0] + c2[1] * c2[1] + c2[2] * c2[2]);
+                if (n2 > 1e-6) {
+                    for (int c = 0; c < 3; ++c) c2[c] /= n2;
+                    if (fabs(c2[0] * a[0] + c2[1] * a[1] + c2[2] * a[2]) < 1e-3) { memcpy(u, c2, sizeof(u)); have_u = 1; }
+                }
+            }
+        }
+        if (!have_u) { /* any perpendicular */
+            const double ref[3] = {fabs(a[0]) < 0.9 ? 1.0 : 0.0, fabs(a[0]) < 0.9 ? 0.0 : 1.0, 0.0};
+            u[0] = a[1] * ref[2] - a[2] * ref[1]; u[1] = a[2] * ref[0] - a[0] * ref[2]; u[2] = a[0] * ref[1] - a[1] * ref[0];
+        }
+        const double d = u[0] * a[0] + u[1] * a[1] + u[2] * a[2];
+        for (int c = 0; c < 3; ++c) u[c] -= d * a[c];
+        const double nu = sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+        if (!(nu > 1e-6)) continue;
+        for (int c = 0; c < 3; ++c) u[c] /= nu;
+        const double v[3] = {a[1] * u[2] - a[2] * u[1], a[2] * u[0] - a[0] * u[2], a[0] * u[1] - a[1] * u[0]};
+        /* the axes of the cube: a/sqrt(3) + sqrt(2/3) (cos t u + sin t v) for t = 90, 210, 330 degrees; the first is
+         * perpendicular to u, so the mirror (or two-fold axis) along u exchanges the other two */
+        static const double ct[3] = {0.0, -0.86602540378443864676, 0.86602540378443864676};
+        static const double st[3] = {1.0, -0.5, -0.5};
+        double G[9];
+        for (int i = 0; i < 3; ++i)
+            for (int c = 0; c < 3; ++c) G[3 * i + c] = a[c] * 0.57735026918962576451 + 0.81649658092772603273 * (ct[i] * u[c] + st[i] * v[c]);
+        const int32_t n = aim_aom_frame_count(grp, w, G);
+        if (n > best) { best = n; memcpy(F, G, sizeof(G)); }
+        if (best >= w->n_stab_ops) return;
+    }
+}
+
+/* Turn the angular rule of every representative atom into the frame of its stabilizer, and, with reduce != 0, find the subgroup
+ * of the stabilizer under which the rule is invariant (the operations that are signed permutations in that frame, closed to
+ * a group, each checked to map every direction onto a direction of equal weight) and the orbits of the directions under it.
+ * A representative whose stabilizer is trivial keeps the frame of the shared rule. */
+static int32_t aim_aom_wedge_build(const aim_sym_group *grp, const aim_sym_orbits *orb, int32_t n_atoms, const double *atom_xyz,
+                                   int32_t n_ang, const double *ang_d3, const double *ang_w, int reduce, aim_aom_wedge *wg)
+{
+    memset(wg, 0, sizeof(*wg));
+    wg->n_atoms = n_atoms; wg->n_ang = n_ang; wg->n_orbits = orb->n_orbits;
+    const size_t na = (size_t)n_atoms, nd = (size_t)n_ang;
+    wg->dirs = (double *)malloc(na * 3u * nd * sizeof(double));
+    wg->skip = (unsigned char *)calloc(na * nd, 1u);
+    wg->mult = (unsigned char *)malloc(na * nd);
+    wg->rep_dir = (int32_t *)malloc(na * nd * sizeof(int32_t));
+    wg->op_of = (int32_t *)calloc(na * nd, sizeof(int32_t));
+    wg->n_h = (int32_t *)calloc((size_t)orb->n_orbits, sizeof(int32_t));
+    wg->h_ops = (int32_t **)calloc((size_t)orb->n_orbits, sizeof(int32_t *));
+    aim_aom_dir *srt = (aim_aom_dir *)malloc(nd * sizeof(aim_aom_dir));
+    if (!wg->dirs || !wg->skip || !wg->mult || !wg->rep_dir || !wg->op_of || !wg->n_h || !wg->h_ops || !srt) {
+        free(srt); aim_aom_wedge_free(wg);
+        return AIM_ERR_NOMEM;
+    }
+    memset(wg->mult, 1, na * nd);
+    for (size_t i = 0; i < na * nd; ++i) wg->rep_dir[i] = (int32_t)(i % nd);
+    for (int32_t j = 0; j < n_ang; ++j) { memcpy(srt[j].v, ang_d3 + 3 * j, 3u * sizeof(double)); srt[j].i = j; }
+    qsort(srt, nd, sizeof(aim_aom_dir), aim_aom_dir_cmp);
+    int32_t rc = AIM_OK;
+    for (int32_t o = 0; o < orb->n_orbits && rc == AIM_OK; ++o) {
+        const int32_t a = orb->rep_sites[o];
+        aim_sym_site_wedge w;
+        double F[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        const int have_w = aim_sym_build_site_wedge(grp, a, atom_xyz + 3 * a, &w) == AIM_OK;
+        const int usable = have_w && !w.is_axial_1d && w.n_stab_ops > 1 && w.stab_op_indices && grp->ops[0].is_identity &&
+                           grp->n_ops <= AIM_SYM_MAX_OPS;
+        if (usable) aim_aom_site_frame(grp, &w, F);
+        double *dr = wg->dirs + (size_t)a * 3u * nd;
+        for (int32_t j = 0; j < n_ang; ++j)
+            for (int c = 0; c < 3; ++c)
+                dr[3 * j + c] = F[c] * ang_d3[3 * j] + F[3 + c] * ang_d3[3 * j + 1] + F[6 + c] * ang_d3[3 * j + 2];
+        int32_t *list = (int32_t *)malloc(sizeof(int32_t) * (size_t)(grp->n_ops > 0 ? grp->n_ops : 1));
+        if (!list) { if (have_w) aim_sym_site_wedge_free(&w); rc = AIM_ERR_NOMEM; break; }
+        int32_t nh = 1;
+        list[0] = 0;
+        if (reduce && usable) {
+            uint8_t keep[AIM_SYM_MAX_OPS];
+            double Ml[AIM_SYM_MAX_OPS][9];
+            memset(keep, 0, sizeof(keep));
+            keep[0] = 1;
+            for (int32_t s = 0; s < w.n_stab_ops; ++s) {
+                const int32_t k = w.stab_op_indices[s];
+                if (k <= 0) continue;
+                aim_aom_frame_mat(F, grp->ops[k].R, Ml[k]);
+                if (aim_aom_is_signed_perm(Ml[k])) keep[k] = 1;
+            }
+            (void)aim_sym_keep_closure(grp, keep, NULL);
+            for (int32_t k = 1; k < grp->n_ops; ++k) if (keep[k]) list[nh++] = k;
+            int32_t *perm = nh > 1 ? (int32_t *)malloc((size_t)nh * nd * sizeof(int32_t)) : NULL;
+            if (nh > 1) {
+                int ok = perm != NULL;
+                for (int32_t ih = 0; ih < nh && ok; ++ih) {
+                    for (int32_t j = 0; j < n_ang && ok; ++j) {
+                        int32_t pj = j;
+                        if (ih > 0) {
+                            const double *M = Ml[list[ih]];
+                            const double d[3] = {ang_d3[3 * j], ang_d3[3 * j + 1], ang_d3[3 * j + 2]};
+                            const double m[3] = {M[0] * d[0] + M[1] * d[1] + M[2] * d[2], M[3] * d[0] + M[4] * d[1] + M[5] * d[2],
+                                                 M[6] * d[0] + M[7] * d[1] + M[8] * d[2]};
+                            pj = aim_aom_dir_find(srt, n_ang, m);
+                            if (pj < 0 || fabs(ang_w[pj] - ang_w[j]) > 1e-12 * fabs(ang_w[j])) ok = 0;
+                        }
+                        if (ok) perm[(size_t)ih * nd + (size_t)j] = pj;
+                    }
+                }
+                if (!ok) nh = 1;
+            }
+            if (nh > 1) {
+                for (int32_t j = 0; j < n_ang; ++j) {
+                    int32_t rep = j, fix = 0;
+                    for (int32_t ih = 0; ih < nh; ++ih) {
+                        const int32_t pj = perm[(size_t)ih * nd + (size_t)j];
+                        if (pj < rep) rep = pj;
+                        if (pj == j) ++fix;
+                    }
+                    wg->rep_dir[(size_t)a * nd + (size_t)j] = rep;
+                    if (rep != j) {
+                        wg->skip[(size_t)a * nd + (size_t)j] = 1;
+                        for (int32_t ih = 0; ih < nh; ++ih) {
+                            if (perm[(size_t)ih * nd + (size_t)rep] == j) { wg->op_of[(size_t)a * nd + (size_t)j] = ih; break; }
+                        }
+                    } else {
+                        wg->mult[(size_t)a * nd + (size_t)j] = (unsigned char)fix;
+                    }
+                }
+                wg->reduced = 1;
+            } else {
+                nh = 1;
+            }
+            free(perm);
+        }
+        if (have_w) aim_sym_site_wedge_free(&w);
+        wg->n_h[o] = nh;
+        wg->h_ops[o] = list;
+    }
+    free(srt);
+    if (rc != AIM_OK) aim_aom_wedge_free(wg);
+    return rc;
+}
+
+/* A sample of the points that the reduction skipped, classified by the ascent: each must belong to the image of the owner of
+ * its representative (the first of the checks that a reduction makes at run time). AIM_ERR_CONVERGE: one does not. */
+static int32_t aim_aom_wedge_verify(const aim_basin_field *bf, const aim_aom_wedge *wg, const aim_sym_group *grp,
+                                    const aim_sym_orbits *orb, const double *atom_xyz, int32_t n_r, const double *rad_r,
+                                    aim_int n_per, const double *pts_w, const int32_t *pts_owner, int64_t *n_classified)
+{
+    double *scr = (double *)malloc((size_t)bf->n_scratch * sizeof(double));
+    if (!scr) return AIM_ERR_NOMEM;
+    const size_t nd = (size_t)wg->n_ang;
+    int32_t rc = AIM_OK;
+    for (int32_t o = 0; o < wg->n_orbits && rc == AIM_OK; ++o) {
+        if (wg->n_h[o] <= 1) continue;
+        const int32_t a = orb->rep_sites[o];
+        int64_t n_skip = 0;
+        for (size_t j = 0; j < nd; ++j) n_skip += wg->skip[(size_t)a * nd + j];
+        const int64_t stride = n_skip / 12 > 0 ? n_skip / 12 : 1;
+        int64_t seen = 0;
+        int n_done = 0;
+        for (size_t j = 0; j < nd && n_done < 12 && rc == AIM_OK; ++j) {
+            if (!wg->skip[(size_t)a * nd + j]) continue;
+            if (seen++ % stride != 0) continue;
+            const int32_t ir = (int32_t)((size_t)(n_done * 7 + 3) % (size_t)n_r);
+            const aim_int k_rep = (aim_int)a * n_per + (aim_int)ir * (aim_int)nd + (aim_int)wg->rep_dir[(size_t)a * nd + j];
+            if (!(pts_w[k_rep] > 0.0) || pts_owner[k_rep] < 0) continue;
+            const aim_sym_op *h = &grp->ops[wg->h_ops[o][wg->op_of[(size_t)a * nd + j]]];
+            const int32_t expect = h->atom_perm ? h->atom_perm[pts_owner[k_rep]] : pts_owner[k_rep];
+            const double *d = wg->dirs + (size_t)a * 3u * nd + 3u * j;
+            const double pt[3] = {atom_xyz[3 * a] + rad_r[ir] * d[0], atom_xyz[3 * a + 1] + rad_r[ir] * d[1],
+                                  atom_xyz[3 * a + 2] + rad_r[ir] * d[2]};
+            int unresolved = 0;
+            const int32_t own = aim_basin_owner(bf, pt, 1e-6, scr, NULL, &unresolved, NULL);
+            ++*n_classified;
+            ++n_done;
+            if (!unresolved && own != expect) rc = AIM_ERR_CONVERGE;
+        }
+    }
+    free(scr);
+    return rc;
+}
+
 typedef struct aim_aom_grid_job {
     const aim_wfn          *wfn;
     const aim_basin_field  *bf;
@@ -449,6 +782,11 @@ typedef struct aim_aom_grid_job {
     unsigned char          *failed;
     const aim_sym_group    *sym_grp;
     const aim_sym_orbits   *sym_orb;
+    const double           *atom_dirs;  /* nullable [nat * 3 * n_ang]: the angular rule of a representative in the frame of its stabilizer */
+    const unsigned char    *dir_skip;   /* nullable [nat * n_ang]: 1 where the point is an image of another under the stabilizer */
+    const aim_aom_wedge    *img_wedge;  /* nullable: the points the wedge skips take their owner from their representative's, which is
+                                         * an image under the stabilizer, instead of an ascent (the pair-term points, which need them) */
+    int32_t                 phase;      /* with img_wedge: 1 the points that are classified, 2 the images (the others of the job) */
 } aim_aom_grid_job;
 
 static void aim_aom_grid_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
@@ -473,11 +811,21 @@ static void aim_aom_grid_worker(aim_int begin, aim_int end, int32_t tid, void *a
         int32_t rem = (int32_t)(k % n_per_atom);
         int32_t ir = rem / jb->n_ang;
         int32_t ia = rem % jb->n_ang;
+        if (jb->dir_skip && jb->dir_skip[(size_t)a * (size_t)jb->n_ang + (size_t)ia]) {
+            jb->pts_w[k] = 0.0;
+            jb->pts_owner[k] = 0;
+            continue;
+        }
+        int is_img = 0;
+        if (jb->img_wedge) {
+            is_img = jb->img_wedge->skip[(size_t)a * (size_t)jb->n_ang + (size_t)ia] != 0;
+            if ((jb->phase == 1 && is_img) || (jb->phase == 2 && !is_img)) continue;
+        }
 
         double r_val = jb->rad_r[ir];
         double w_r = jb->rad_w[ir];
 
-        const double *d3 = jb->ang_dir3 + 3u * (size_t)ia;
+        const double *d3 = (jb->atom_dirs ? jb->atom_dirs + 3u * (size_t)jb->n_ang * (size_t)a : jb->ang_dir3) + 3u * (size_t)ia;
         double pt[3] = {
             jb->at_xyz[3 * a + 0] + r_val * d3[0],
             jb->at_xyz[3 * a + 1] + r_val * d3[1],
@@ -497,7 +845,18 @@ static void aim_aom_grid_worker(aim_int begin, aim_int end, int32_t tid, void *a
 
         int32_t own = a;
         int unresolved = 0;
-        if (jb->nat > 1) {
+        if (jb->nat > 1 && is_img) {
+            /* the image under an operation h of the stabilizer of a point that phase 1 classified: the owner of the image
+             * is the image of the owner (verified at run time on a sample by the caller) */
+            const aim_aom_wedge *wg = jb->img_wedge;
+            const size_t ad = (size_t)a * (size_t)jb->n_ang + (size_t)ia;
+            const aim_int k_rep = (aim_int)a * (aim_int)n_per_atom + (aim_int)ir * (aim_int)jb->n_ang + (aim_int)wg->rep_dir[ad];
+            if (jb->failed[k_rep]) { jb->failed[k] = jb->failed[k_rep]; continue; }
+            const int32_t own_rep = jb->pts_owner[k_rep];
+            const aim_sym_op *h = &jb->sym_grp->ops[wg->h_ops[jb->sym_orb->site_orbit_id[a]][wg->op_of[ad]]];
+            own = (h->atom_perm && own_rep >= 0 && own_rep < jb->nat) ? h->atom_perm[own_rep] : own_rep;
+            if (own < 0 || own >= jb->nat) { jb->failed[k] = 2; continue; }
+        } else if (jb->nat > 1) {
             own = aim_basin_owner(jb->bf, pt, 1e-6, scratch, NULL, &unresolved, NULL);
             if (own < 0 || own >= jb->nat) { jb->failed[k] = 2; continue; }
         }
@@ -748,8 +1107,56 @@ static int32_t aim_aom_points_build(
     gj.failed = failed;
     gj.sym_grp = sym_grp;
     gj.sym_orb = sym_orb;
-    aim_parallel_for(ctx, tot, aim_aom_grid_worker, &gj);
+    gj.atom_dirs = NULL;
+    gj.dir_skip = NULL;
+    gj.img_wedge = NULL;
+    gj.phase = 0;
+    /* the representatives' grids in the frames of their stabilizers; with obs.partner_rotation the points that are images of
+     * another under it take their owner from that point's (the ascent is what the points cost), verified on a sample, and the
+     * partners' grids are images of the representatives' as before */
+    aim_aom_wedge wg;
+    memset(&wg, 0, sizeof(wg));
+    int have_wg = 0;
+    int64_t n_asc = 0;
+    if (sym_grp && sym_orb && sym_grp->n_ops > 1) {
+        have_wg = aim_aom_wedge_build(sym_grp, sym_orb, n_atoms, wfn->atom_xyz, n_ang, ang_d3, ang_w,
+                                      aim_ctx_param_i64_or(ctx, "obs.partner_rotation", 1) != 0, &wg) == AIM_OK;
+    }
+    gj.atom_dirs = have_wg ? wg.dirs : NULL;
+    if (have_wg && wg.reduced) {
+        gj.img_wedge = &wg;
+        gj.phase = 1;
+        aim_parallel_for(ctx, tot, aim_aom_grid_worker, &gj);
+        gj.phase = 2;
+        aim_parallel_for(ctx, tot, aim_aom_grid_worker, &gj);
+        int64_t n_cls = 0;
+        if (aim_aom_wedge_verify(bf, &wg, sym_grp, sym_orb, wfn->atom_xyz, n_r, rad_r, (aim_int)n_r * (aim_int)n_ang, pp->w,
+                                 pp->owner, &n_cls) != AIM_OK) {
+            aim_aom_wedge_free(&wg);
+            have_wg = aim_aom_wedge_build(sym_grp, sym_orb, n_atoms, wfn->atom_xyz, n_ang, ang_d3, ang_w, 0, &wg) == AIM_OK;
+            gj.atom_dirs = have_wg ? wg.dirs : NULL;
+            gj.img_wedge = NULL;
+            gj.phase = 0;
+            memset(failed, 0, (size_t)tot);
+            aim_parallel_for(ctx, tot, aim_aom_grid_worker, &gj);
+            n_asc = (int64_t)sym_orb->n_orbits * (int64_t)n_r * (int64_t)n_ang;
+        }
+        n_asc += n_cls;
+        if (gj.img_wedge) {
+            for (int32_t o = 0; o < sym_orb->n_orbits; ++o) {
+                const size_t a = (size_t)sym_orb->rep_sites[o];
+                for (int32_t j = 0; j < n_ang; ++j) n_asc += wg.skip[a * (size_t)n_ang + (size_t)j] ? 0 : (int64_t)n_r;
+            }
+        }
+    } else {
+        aim_parallel_for(ctx, tot, aim_aom_grid_worker, &gj);
+        n_asc = (int64_t)(sym_orb ? sym_orb->n_orbits : n_atoms) * (int64_t)n_r * (int64_t)n_ang;
+    }
+    if (n_atoms > 1) aim_sym_work_add(ctx, AIM_SYM_WORK_VXC_OWNER, n_asc);
+    gj.img_wedge = NULL;
+    gj.phase = 0;
     if (sym_grp) aim_parallel_for(ctx, tot, aim_aom_partner_worker, &gj);
+    aim_aom_wedge_free(&wg);
     free(rad_r); free(rad_w); free(ang_d3); free(ang_w);
     for (aim_int k = 0; rc == AIM_OK && k < tot; ++k) {
         if (failed[k]) rc = failed[k] == 2 ? AIM_ERR_CONVERGE : AIM_ERR_NOMEM;
@@ -848,6 +1255,188 @@ static double aim_vxc_far_pair(const double *MA, const double *MB, size_t n_mn, 
     return -(tot0 + tot1 + tot2);
 }
 
+typedef struct aim_aom_rot {
+    int32_t  n_act, n_slots;
+    int32_t *slot;      /* [grp->n_ops]: index of the matrix of an operation in U, or -1 */
+    double  *U;         /* [n_slots * n_act * n_act] */
+    double   worst;     /* largest leakage of the active orbitals out of their span under an operation (first order) */
+    int32_t *prod;      /* [n_ops * n_ops]: the product table of the group */
+    aim_aom_wedge wg;   /* the wedge of every representative's grid */
+    int32_t  have_wg;
+} aim_aom_rot;
+
+static void aim_aom_rot_free(aim_aom_rot *r)
+{
+    if (!r) return;
+    free(r->slot); free(r->U); free(r->prod);
+    aim_aom_wedge_free(&r->wg);
+    memset(r, 0, sizeof(*r));
+}
+
+/* the matrices U of the operations flagged in need[], checked against the tolerance of the state: the orbitals orthonormal and
+ * mapped onto their span by each of them (the leakage out of it, first order, below the tolerance). Fills the matrix fields
+ * of rot only. AIM_ERR_UNSUPPORTED: the matrices are not available (the caller sums over every grid point, as before). */
+static int32_t aim_aom_rot_build(const aim_wfn *wfn, const aim_sym_group *grp, const uint8_t *need, int32_t n_act,
+                                 const int32_t *act_idx, aim_aom_rot *rot)
+{
+    rot->n_act = 0; rot->n_slots = 0; rot->worst = 0.0;
+    free(rot->slot); free(rot->U);
+    rot->slot = NULL; rot->U = NULL;
+    if (wfn->mo_C_im || n_act <= 0) return AIM_ERR_UNSUPPORTED;
+    aim_sym_orbital *o = NULL;
+    if (aim_sym_orbital_create(wfn, &o, NULL, 0) != AIM_OK) return AIM_ERR_UNSUPPORTED;
+    const double tol = grp->state_tol > 0.0 ? grp->state_tol : 1e-8;
+    const int32_t n_no = aim_sym_orbital_count(o);
+    const size_t nn_full = (size_t)n_no * (size_t)n_no, nn = (size_t)n_act * (size_t)n_act;
+    int32_t rc = AIM_ERR_UNSUPPORTED;
+    int32_t n_slots = 0;
+    double *Uf = (double *)malloc(nn_full * sizeof(double));
+    rot->slot = (int32_t *)malloc((size_t)(grp->n_ops > 0 ? grp->n_ops : 1) * sizeof(int32_t));
+    if (!Uf || !rot->slot) { rc = AIM_ERR_NOMEM; goto done; }
+    for (int32_t k = 0; k < grp->n_ops; ++k) rot->slot[k] = (need[k] && !grp->ops[k].is_identity) ? n_slots++ : -1;
+    rot->U = (double *)malloc((size_t)(n_slots > 0 ? n_slots : 1) * nn * sizeof(double));
+    if (!rot->U) { rc = AIM_ERR_NOMEM; goto done; }
+    /* the orbitals: the identity gives their overlap matrix; the active set must be orthonormal (its leakage out of its own
+     * span under the identity is the departure, first order) */
+    {
+        const double I3[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, zero[3] = {0, 0, 0};
+        double leak = 0.0;
+        if (aim_sym_orbital_matrix(o, I3, zero, zero, 1e-6, Uf, NULL, act_idx, n_act, &leak) != AIM_OK) goto done;
+        if (!(leak <= tol)) goto done;
+        rot->worst = leak;
+    }
+    for (int32_t op = 0; op < grp->n_ops; ++op) {
+        if (rot->slot[op] < 0) continue;
+        aim_sym_orbital_report r;
+        double leak = 0.0;
+        if (aim_sym_orbital_op_matrix(o, grp, op, Uf, &r, act_idx, n_act, &leak) != AIM_OK || !r.closed) goto done;
+        if (!(leak <= tol)) goto done;
+        double *Us = rot->U + (size_t)rot->slot[op] * nn;
+        for (int32_t m = 0; m < n_act; ++m)
+            for (int32_t n = 0; n < n_act; ++n)
+                Us[(size_t)m * (size_t)n_act + (size_t)n] = Uf[(size_t)act_idx[m] * (size_t)n_no + (size_t)act_idx[n]];
+        if (leak > rot->worst) rot->worst = leak;
+    }
+    rot->n_act = n_act;
+    rot->n_slots = n_slots;
+    rc = AIM_OK;
+done:
+    free(Uf);
+    aim_sym_orbital_destroy(o);
+    if (rc != AIM_OK) { free(rot->slot); free(rot->U); rot->slot = NULL; rot->U = NULL; }
+    return rc == AIM_ERR_NOMEM ? rc : (rc == AIM_OK ? AIM_OK : AIM_ERR_UNSUPPORTED);
+}
+
+/* The overlap matrices, populations, volumes and quadrupole sums of all atoms from the points that were classified. For each
+ * representative c0 and owner B the classified points of its grid (one of each orbit of the subgroup H, weighted by the
+ * number of operations of H that fix it, so that the operations of H bring each point of the grid back exactly once) give the
+ * blocks W, n, V, Q. The atom c = g_c(c0) has the grid g_c(grid(c0)); an operation k = g_c h of the cosets g_c H takes the
+ * points owned by B to points owned by k(B) of that grid, and U(k) W U(k)^T, n, V and R_k Q R_k^T are their blocks. So
+ * S_A = sum over (c, h, B) with k(B) = A. Plain sequential sums in a fixed order. */
+static int32_t aim_aom_rot_accumulate(
+    const aim_wfn *wfn, const aim_aom_rot *rot, const aim_sym_group *grp, const aim_sym_orbits *orb, const aim_aom_wedge *wg,
+    int32_t n_atoms, aim_int n_per_atom, int32_t n_ang, const double *pts_xyz, const double *pts_w, const int32_t *pts_owner,
+    const double *pts_psi, int32_t n_act, const int32_t *occ_idx, double *S_re, double *N_acc, double *volumes, double *Q_acc,
+    int64_t *n_rotated)
+{
+    const size_t nn = (size_t)n_act * (size_t)n_act;
+    const size_t n_blk = (size_t)orb->n_orbits * (size_t)n_atoms;
+    double *M = (double *)calloc(n_blk * nn, sizeof(double));
+    double *Nb = (double *)calloc(n_blk, sizeof(double));
+    double *Vb = (double *)calloc(n_blk, sizeof(double));
+    double *Qb = (double *)calloc(n_blk * 9u, sizeof(double));
+    unsigned char *used = (unsigned char *)calloc(n_blk, 1u);
+    double *T = (double *)malloc(nn * sizeof(double));
+    double *occ_w = (double *)malloc((size_t)(n_act > 0 ? n_act : 1) * sizeof(double));
+    int32_t rc = AIM_OK;
+    if (!M || !Nb || !Vb || !Qb || !used || !T || !occ_w) { rc = AIM_ERR_NOMEM; goto done; }
+    for (int32_t m = 0; m < n_act; ++m) occ_w[m] = wfn->no_occ[occ_idx[m]];
+    for (int32_t o = 0; o < orb->n_orbits; ++o) {
+        const int32_t a = orb->rep_sites[o];
+        for (aim_int k = (aim_int)a * n_per_atom; k < ((aim_int)a + 1) * n_per_atom; ++k) {
+            double w = pts_w[k];
+            if (w == 0.0) continue;
+            if (wg && wg->reduced) {
+                const size_t ia = (size_t)((k - (aim_int)a * n_per_atom) % (aim_int)n_ang);
+                if (wg->skip[(size_t)a * (size_t)n_ang + ia]) continue;
+                w /= (double)wg->mult[(size_t)a * (size_t)n_ang + ia];
+            }
+            const int32_t B = pts_owner[k];
+            if (B < 0 || B >= n_atoms) { rc = AIM_ERR_CONVERGE; goto done; }
+            const size_t blk = (size_t)o * (size_t)n_atoms + (size_t)B;
+            used[blk] = 1;
+            const double *pt = pts_xyz + 3 * k;
+            const double *pr = pts_psi + (size_t)k * (size_t)n_act;
+            double *Mb = M + blk * nn;
+            double rho_k = 0.0;
+            for (int32_t m = 0; m < n_act; ++m) {
+                rho_k += occ_w[m] * pr[m] * pr[m];
+                for (int32_t n = m; n < n_act; ++n) {
+                    const double v = w * pr[m] * pr[n];
+                    Mb[(size_t)m * (size_t)n_act + (size_t)n] += v;
+                    if (n != m) Mb[(size_t)n * (size_t)n_act + (size_t)m] += v;
+                }
+            }
+            Nb[blk] += w * rho_k;
+            if (rho_k >= 0.001) Vb[blk] += w;
+            const double d[3] = {pt[0] - wfn->atom_xyz[3 * B + 0], pt[1] - wfn->atom_xyz[3 * B + 1],
+                                 pt[2] - wfn->atom_xyz[3 * B + 2]};
+            const double r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            double *qa = Qb + 9u * blk;
+            for (int c1 = 0; c1 < 3; ++c1)
+                for (int c2 = 0; c2 < 3; ++c2)
+                    qa[3 * c1 + c2] -= w * rho_k * (3.0 * d[c1] * d[c2] - r2 * (c1 == c2 ? 1.0 : 0.0));
+        }
+    }
+    {
+        const int32_t n_ops = grp->n_ops;
+        int32_t ident = 0;
+        for (int32_t k = 0; k < n_ops; ++k) if (grp->ops[k].is_identity) { ident = k; break; }
+        for (int32_t c = 0; c < n_atoms && rc == AIM_OK; ++c) {
+            const int32_t a0 = orb->site_rep[c];
+            const int32_t o = orb->site_orbit_id[a0];
+            const int32_t gc = (a0 == c) ? ident : orb->site_rep_op[c];
+            const int32_t nh = wg ? wg->n_h[o] : 1;
+            for (int32_t ih = 0; ih < nh && rc == AIM_OK; ++ih) {
+                const int32_t h = wg ? wg->h_ops[o][ih] : ident;
+                const int32_t kop = rot->prod[(size_t)gc * (size_t)n_ops + (size_t)h];
+                const aim_sym_op *g = &grp->ops[kop];
+                const int is_id = g->is_identity;
+                const double *Ug = is_id ? NULL : rot->U + (size_t)rot->slot[kop] * nn;
+                for (int32_t B = 0; B < n_atoms; ++B) {
+                    const size_t blk = (size_t)o * (size_t)n_atoms + (size_t)B;
+                    if (!used[blk]) continue;
+                    const int32_t A = (!is_id && g->atom_perm) ? g->atom_perm[B] : B;
+                    if (A < 0 || A >= n_atoms) { rc = AIM_ERR_CONVERGE; break; }
+                    double *SA = S_re + (size_t)A * nn;
+                    if (is_id) {
+                        for (size_t i = 0; i < nn; ++i) SA[i] += M[blk * nn + i];
+                        for (int i = 0; i < 9; ++i) Q_acc[9 * (size_t)A + (size_t)i] += Qb[9u * blk + (size_t)i];
+                    } else {
+                        rc = aim_dgemm(0, 0, n_act, n_act, n_act, 1.0, Ug, M + blk * nn, 0.0, T);
+                        if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_act, n_act, n_act, 1.0, T, Ug, 1.0, SA);
+                        if (rc != AIM_OK) break;
+                        double Qr[9];
+                        aim_sym_apply_tensor2(g, 0, Qb + 9u * blk, Qr);
+                        for (int i = 0; i < 9; ++i) Q_acc[9 * (size_t)A + (size_t)i] += Qr[i];
+                        ++*n_rotated;
+                    }
+                    N_acc[A] += Nb[blk];
+                    volumes[A] += Vb[blk];
+                }
+            }
+        }
+    }
+done:
+    free(M); free(Nb); free(Vb); free(Qb); free(used); free(T); free(occ_w);
+    return rc;
+}
+
+const char *aim_aom_status(void)
+{
+    return AIM_AOM_STATUS;
+}
+
 static int32_t aim_aom_integrate(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -868,6 +1457,7 @@ static int32_t aim_aom_integrate(
         if (!(wfn->no_occ[i] >= 0.0 && wfn->no_occ[i] <= 2.0 + AIM_OCC_TOL))
             return AIM_ERR_UNSUPPORTED;
 
+    int64_t t_stage = aim_sym_now_ns();
     const int32_t nno = wfn->n_no;
     double *att_cap = (double *)malloc(4u * (size_t)n_atoms * sizeof(double));
     if (!att_cap) return AIM_ERR_NOMEM;
@@ -908,11 +1498,14 @@ static int32_t aim_aom_integrate(
         return rc;
     }
 
+    aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM_SETUP, t_stage);
+    t_stage = aim_sym_now_ns();
     int32_t n_r = 0, n_ang = 0;
     double *rad_r = NULL, *rad_w = NULL, *ang_d3 = NULL, *ang_w = NULL;
     int32_t grid_rc = aim_quad_build_multicenter_grid(
         ctx, AIM_QUAD_RAD_BECKE, 0.85, 80.0, &bf, n_atoms, wfn->atom_xyz,
         have_sym ? &sym_orb : NULL, 50, &n_r, &rad_r, &rad_w, &n_ang, &ang_d3, &ang_w);
+    aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM_TUNE, t_stage);
     if (grid_rc != AIM_OK) {
         aim_sym_orbits_free(&sym_orb);
         aim_sym_group_free(&sym_grp);
@@ -971,6 +1564,43 @@ static int32_t aim_aom_integrate(
         ++n_occ_act;
     }
 
+    /* the atoms that are the image of another take their overlap matrices from the representation of the operation on
+     * the active orbitals (obs.partner_rotation); the orbitals are then evaluated on the representatives' grids only */
+    aim_aom_rot rot;
+    memset(&rot, 0, sizeof(rot));
+    int use_rot = 0;
+    const int rot_param = aim_ctx_param_i64_or(ctx, "obs.partner_rotation", 1) != 0;
+    if (have_sym) {
+        /* the angular rule of every representative in the frame of its stabilizer (always: the sum over every point is
+         * tested against the reduced one on the same grid), and with the rotation the subgroup that reduces its points */
+        rot.prod = aim_aom_product_table(&sym_grp);
+        rot.have_wg = rot.prod && aim_aom_wedge_build(&sym_grp, &sym_orb, n_atoms, wfn->atom_xyz, n_ang, ang_d3, ang_w,
+                                                      rot_param, &rot.wg) == AIM_OK;
+        if (rot_param && rot.prod) {
+            uint8_t *need = (uint8_t *)calloc((size_t)(sym_grp.n_ops > 0 ? sym_grp.n_ops : 1), 1u);
+            if (need) {
+                int32_t ident = 0;
+                for (int32_t k = 0; k < sym_grp.n_ops; ++k) if (sym_grp.ops[k].is_identity) { ident = k; break; }
+                for (int32_t c = 0; c < n_atoms; ++c) {
+                    const int32_t a0 = sym_orb.site_rep[c], o = sym_orb.site_orbit_id[a0];
+                    const int32_t gc = (a0 == c) ? ident : sym_orb.site_rep_op[c];
+                    const int32_t nh = rot.have_wg ? rot.wg.n_h[o] : 1;
+                    for (int32_t ih = 0; ih < nh; ++ih) {
+                        const int32_t h = rot.have_wg ? rot.wg.h_ops[o][ih] : ident;
+                        need[rot.prod[(size_t)gc * (size_t)sym_grp.n_ops + (size_t)h]] = 1;
+                    }
+                }
+                use_rot = aim_aom_rot_build(wfn, &sym_grp, need, n_occ_act, occ_idx, &rot) == AIM_OK;
+                free(need);
+            }
+        }
+        if (!use_rot && rot.have_wg && rot.wg.reduced) {
+            /* no matrices: the grids keep the frames of the stabilizers and every point is classified */
+            aim_aom_wedge_free(&rot.wg);
+            rot.have_wg = aim_aom_wedge_build(&sym_grp, &sym_orb, n_atoms, wfn->atom_xyz, n_ang, ang_d3, ang_w, 0, &rot.wg) == AIM_OK;
+        }
+    }
+
     double *pts_psi_re = (double *)malloc((size_t)tot_pts * (size_t)(n_occ_act > 0 ? n_occ_act : 1) * sizeof(double));
     double *pts_psi_im = wfn->mo_C_im ? (double *)malloc((size_t)tot_pts * (size_t)(n_occ_act > 0 ? n_occ_act : 1) * sizeof(double)) : NULL;
     unsigned char *failed = (unsigned char *)calloc((size_t)tot_pts, 1u);
@@ -980,6 +1610,7 @@ static int32_t aim_aom_integrate(
         free(rad_r); free(rad_w); free(ang_d3); free(ang_w); free(att_cap);
         free(occ_idx); free(occ_a); free(occ_b);
         free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im); free(failed);
+        aim_aom_rot_free(&rot);
         return AIM_ERR_NOMEM;
     }
 
@@ -1001,9 +1632,52 @@ static int32_t aim_aom_integrate(
     gj.failed = failed;
     gj.sym_grp = have_sym ? &sym_grp : NULL;
     gj.sym_orb = have_sym ? &sym_orb : NULL;
+    gj.atom_dirs = (have_sym && rot.have_wg) ? rot.wg.dirs : NULL;
+    gj.dir_skip = (use_rot && rot.have_wg && rot.wg.reduced) ? rot.wg.skip : NULL;
+    gj.img_wedge = NULL;
+    gj.phase = 0;
 
+    t_stage = aim_sym_now_ns();
     aim_parallel_for(ctx, tot_pts, aim_aom_grid_worker, &gj);
-    if (have_sym) aim_parallel_for(ctx, tot_pts, aim_aom_partner_worker, &gj);
+    int64_t n_classified = 0;
+    if (gj.dir_skip) {
+        /* the reduction is verified at run time: a sample of the skipped points is classified and must belong to the image
+         * of the owner of its representative; otherwise every point of the representatives' grids is classified */
+        int32_t vrc = aim_aom_wedge_verify(&bf, &rot.wg, &sym_grp, &sym_orb, wfn->atom_xyz, n_r, rad_r,
+                                           (aim_int)n_r * (aim_int)n_ang, pts_w, pts_owner, &n_classified);
+        if (vrc != AIM_OK) {
+            aim_aom_wedge_free(&rot.wg);
+            rot.have_wg = aim_aom_wedge_build(&sym_grp, &sym_orb, n_atoms, wfn->atom_xyz, n_ang, ang_d3, ang_w, 0, &rot.wg) == AIM_OK;
+            gj.atom_dirs = rot.have_wg ? rot.wg.dirs : NULL;
+            gj.dir_skip = NULL;
+            aim_parallel_for(ctx, tot_pts, aim_aom_grid_worker, &gj);
+        }
+    }
+    aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM_GRID, t_stage);
+    t_stage = aim_sym_now_ns();
+    if (have_sym && !use_rot) aim_parallel_for(ctx, tot_pts, aim_aom_partner_worker, &gj);
+    aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM_PARTNER, t_stage);
+    {
+        /* the points that were classified and given orbital values: the reduced set of the representatives with the
+         * rotation, every point of their grids without it (and the partners' images) */
+        int64_t n_rep_pts = 0;
+        const int64_t n_per = (int64_t)n_r * (int64_t)n_ang;
+        if (!have_sym) {
+            n_rep_pts = (int64_t)n_atoms * n_per;
+        } else {
+            for (int32_t o = 0; o < sym_orb.n_orbits; ++o) {
+                int64_t n_dir = n_ang;
+                if (gj.dir_skip) {
+                    n_dir = 0;
+                    const size_t a = (size_t)sym_orb.rep_sites[o];
+                    for (int32_t j = 0; j < n_ang; ++j) n_dir += gj.dir_skip[a * (size_t)n_ang + (size_t)j] ? 0 : 1;
+                }
+                n_rep_pts += n_dir * (int64_t)n_r;
+            }
+        }
+        if (n_atoms > 1) aim_sym_work_add(ctx, AIM_SYM_WORK_AOM_OWNER, n_rep_pts + n_classified);
+        aim_sym_work_add(ctx, AIM_SYM_WORK_AOM_PSI, (have_sym && use_rot) ? n_rep_pts : n_rep_pts + (have_sym ? (int64_t)(n_atoms - sym_orb.n_orbits) * n_per : 0));
+    }
     free(rad_r); free(rad_w); free(ang_d3); free(ang_w);
 
     /* The pair term gets its own point set, built while the basin field (and its capture data) is alive. */
@@ -1033,6 +1707,7 @@ static int32_t aim_aom_integrate(
         free(occ_idx); free(occ_a); free(occ_b);
         free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
         aim_aom_points_free(&pp); free(pp_ctr);
+        aim_aom_rot_free(&rot);
         return rc;
     }
 
@@ -1048,12 +1723,31 @@ static int32_t aim_aom_integrate(
         free(occ_idx); free(occ_a); free(occ_b);
         free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
         aim_aom_points_free(&pp); free(pp_ctr);
+        aim_aom_rot_free(&rot);
         return AIM_ERR_NOMEM;
     }
 
     double *volumes = N_acc + n_atoms;
+    t_stage = aim_sym_now_ns();
+    if (use_rot) {
+        int64_t n_rotated = 0;
+        rc = aim_aom_rot_accumulate(wfn, &rot, &sym_grp, &sym_orb, rot.have_wg ? &rot.wg : NULL, n_atoms,
+                                    (aim_int)n_r * (aim_int)n_ang, n_ang, pts_xyz, pts_w, pts_owner, pts_psi_re, n_occ_act,
+                                    occ_idx, S_re, N_acc, volumes, Q_acc, &n_rotated);
+        aim_sym_work_add(ctx, AIM_SYM_WORK_AOM_ROTATED, n_rotated);
+        if (rc != AIM_OK) {
+            aim_aom_rot_free(&rot);
+            aim_sym_orbits_free(&sym_orb);
+            aim_sym_group_free(&sym_grp);
+            free(S_re); free(S_im); free(Q_acc); free(N_acc);
+            free(occ_idx); free(occ_a); free(occ_b);
+            free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
+            aim_aom_points_free(&pp); free(pp_ctr);
+            return rc;
+        }
+    }
     /* Bit-deterministic sequential reduction over sorted grid points */
-    for (aim_int k = 0; k < tot_pts; ++k) {
+    for (aim_int k = 0; !use_rot && k < tot_pts; ++k) {
         int32_t a = pts_owner[k];
         double w = pts_w[k];
         if (w == 0.0) continue;
@@ -1096,6 +1790,7 @@ static int32_t aim_aom_integrate(
         }
     }
 
+    aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM_ACCUM, t_stage);
     if (have_sym) {
         for (int32_t a = 0; a < n_atoms; ++a) {
             int32_t rep = sym_orb.site_rep[a];
@@ -1123,6 +1818,7 @@ static int32_t aim_aom_integrate(
 
     double *del = (double *)calloc((size_t)n_atoms * (size_t)n_atoms, sizeof(double));
     if (!del) {
+        aim_aom_rot_free(&rot);
         aim_sym_orbits_free(&sym_orb);
         aim_sym_group_free(&sym_grp);
         free(S_re); free(S_im); free(Q_acc); free(N_acc);
@@ -1438,6 +2134,7 @@ static int32_t aim_aom_integrate(
         free(pair_ab); free(pair_vals);
     }
 
+    aim_aom_rot_free(&rot);
     aim_sym_orbits_free(&sym_orb);
     aim_sym_group_free(&sym_grp);
     free(del);
@@ -1508,14 +2205,18 @@ int32_t aim_compute_aom_localization(
     aim_aom_atom_result *aom_out, double *aom_re_out,
     double *delta_out, double *vxc_pair_out)
 {
+    const int64_t t_total = aim_sym_now_ns();
     int32_t rc = aim_aom_integrate(ctx, wfn, n_atoms, atoms_opt,
                                    aom_out, aom_re_out, delta_out, vxc_pair_out);
-    if (rc != AIM_OK || n_atoms < 2) return rc;
+    if (rc != AIM_OK || n_atoms < 2) { aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM, t_total); return rc; }
+    const int64_t t_cps = aim_sym_now_ns();
     aim_cp *cps = NULL;
     aim_cp_search_report rep = {0};
     rc = aim_obs_find_cps(ctx, wfn, &cps, &rep);
     if (rc == AIM_OK) rc = aim_obs_bond_graph(wfn, cps, rep.n_written, NULL, aom_out);
     free(cps);
+    aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM_CPS, t_cps);
+    aim_sym_stage_add(ctx, AIM_SYM_STAGE_AOM, t_total);
     return rc;
 }
 
@@ -2000,6 +2701,7 @@ int32_t aim_h5_write_localization_and_aromaticity(
         }
     }
 
+    if (ok) aim_h5_label_aom_outputs(g_aim, mol);
     aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();

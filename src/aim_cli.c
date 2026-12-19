@@ -533,6 +533,8 @@ typedef struct aim_cli_summary {
     int32_t population_tolerance_override;
     int32_t has_gaussian_df;
     aim_gaussian_df_options df_options;
+    int32_t n_aom;                      /* quantity groups of AOM-derived output in the file (AIM_AOM_STATUS) */
+    aim_h5_aom_status_group aom[AIM_H5_AOM_STATUS_MAX];
 } aim_cli_summary;
 
 static const char *cli_eval_mode_str(int32_t eval_mode)
@@ -1178,6 +1180,8 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
         }
         aim_gaussian_df_destroy(gdf);
     }
+    if (aim_h5_read_aom_status(spec, AIM_H5_AOM_STATUS_MAX, sum->aom, &sum->n_aom) != AIM_OK || sum->n_aom < 0) sum->n_aom = 0;
+    if (sum->n_aom > AIM_H5_AOM_STATUS_MAX) sum->n_aom = AIM_H5_AOM_STATUS_MAX;
     (void)aim_h5_read_eval_mode(spec, &sum->eval_mode, &sum->research_grade);
     (void)aim_h5_read_project_tolerances(
         spec, &sum->density_cutoff, &sum->population_tolerance, &sum->scale_factor,
@@ -1217,6 +1221,14 @@ static void print_mol_line(const char *label, const aim_cli_summary *s)
            isfinite(s->sum_E_BIE) ? s->sum_E_BIE : NAN,
            (int)s->n_paths, (int)s->n_path_points,
            (int)s->has_approx_density, (int)s->has_integrals);
+    if (s->n_aom > 0) { /* the AOM-derived outputs of the file are approximations with no error estimate in 0.0.2 */
+        printf("  AOM %-20s | %s | groups=", label, s->aom[0].status);
+        for (int32_t g = 0; g < s->n_aom; ++g) printf("%s%s", g ? "," : "", s->aom[g].name);
+        for (int32_t g = 1; g < s->n_aom; ++g) {
+            if (strcmp(s->aom[g].status, s->aom[0].status) != 0) printf(" | %s: %s", s->aom[g].name, s->aom[g].status);
+        }
+        putchar('\n');
+    }
     if (s->has_native) {
         const aim_h5_4c_native_record *n = &s->native;
         if (n->status == 1) {
@@ -1312,6 +1324,13 @@ static int write_run_json(
     fprintf(fp, "  \"has_bie\": %d,\n", (int)s->has_bie);
     fprintf(fp, "  \"is_4c\": %d,\n", (int)s->is_4c);
     fputs("  \"sum_E_BIE\": ", fp); write_json_f64(fp, s->sum_E_BIE); fputs(",\n", fp);
+    /* the AOM-derived outputs of the file, one field per quantity group (AIM_AOM_STATUS) */
+    fputs("  \"approximation\": {", fp);
+    for (int32_t g = 0; g < s->n_aom; ++g) {
+        fputs(g ? ", " : "", fp);
+        write_json_str(fp, s->aom[g].name); fputs(": ", fp); write_json_str(fp, s->aom[g].status);
+    }
+    fputs("},\n", fp);
     if (s->has_native) {
         static const char *const tn[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
         const aim_h5_4c_native_record *n = &s->native;
@@ -3422,10 +3441,11 @@ static int cmd_gasscf(int argc, char **argv)
         fprintf(stderr, "ERROR: aim_select_gasscf_active_space rc=%d\n", (int)rc);
         return 1;
     }
-    printf("GASSCF host=%s n_orb=%d active=(%de,%do) GAS1=%d GAS2=%d inactive=%d target_N=%.4f deloc=%.4f\n%s\n",
+    printf("GASSCF host=%s n_orb=%d active=(%de,%do) GAS1=%d GAS2=%d inactive=%d target_N=%.4f deloc=%.4f\n"
+           "AOM_STATUS target_N, deloc and the orbital selection (from the atomic overlap matrices): %s\n%s\n",
            host, (int)plan.n_orb, (int)plan.n_active_elec, (int)plan.n_active_orb,
            (int)plan.n_gas1_orb, (int)plan.n_gas2_orb, (int)plan.n_inactive_orb,
-           plan.target_electron_sum, plan.inter_region_deloc, plan.deck_snippet);
+           plan.target_electron_sum, plan.inter_region_deloc, AIM_AOM_STATUS, plan.deck_snippet);
     return 0;
 }
 
@@ -3674,6 +3694,7 @@ static int cmd_nmr_j(int argc, char **argv)
         printf("NMR_J_COUPLING natoms=%d nbasins=%d npairs=%d max_closure_hz=%.3e min_s=%.4f min_t=%.4f n_neg=%d\n",
                (int)rep.n_atoms, (int)rep.n_basins, (int)rep.n_pairs, rep.max_closure_error_hz,
                rep.smallest_singlet_curvature_ha, rep.smallest_triplet_curvature_ha, (int)rep.n_negative_curvatures);
+        printf("  AOM_STATUS intra/bridge/basin terms (traced with the atomic overlap matrices): %s\n", AIM_AOM_STATUS);
         for (int32_t p = 0; p < rep.n_pairs; ++p) {
             printf("  pair(%d-%d,m=%d,%d) R=%.4f J_iso=%.4f (DSO=%.4f PSO=%.4f FC=%.4f SD=%.4f) Hz K=%.4f intra=%.4f bridge=%.4f err=%.2e\n",
                    (int)pairs[p].atom_a, (int)pairs[p].atom_b, (int)pairs[p].mass_a, (int)pairs[p].mass_b,
@@ -5218,8 +5239,9 @@ static int cli_summary_json(const char *path, char *buf, size_t cap)
         char pop[32], lap[32];
         cli_json_number(pop, s.sum_N);
         cli_json_number(lap, s.sum_L);
-        snprintf(buf, cap, "{\"status\":\"ok\",\"n_atoms\":%d,\"n_cps\":%d,\"euler\":%d,\"sum_N\":%s,\"sum_L\":%s}",
-                 (int)s.nat, (int)s.ncps, (int)s.euler, pop, lap);
+        snprintf(buf, cap, "{\"status\":\"ok\",\"n_atoms\":%d,\"n_cps\":%d,\"euler\":%d,\"sum_N\":%s,\"sum_L\":%s%s%s%s}",
+                 (int)s.nat, (int)s.ncps, (int)s.euler, pop, lap,
+                 s.n_aom > 0 ? ",\"aom_status\":\"" : "", s.n_aom > 0 ? AIM_AOM_STATUS : "", s.n_aom > 0 ? "\"" : "");
         return 1;
     }
     aim_wfn *w = cli_load_any_wfn(NULL, path);
@@ -5829,8 +5851,8 @@ static void mcp_call(const char *id, const char *params)
         mcp_tool_result(id, "Could not compute an active-space plan from this wavefunction", 1);
         return;
     }
-    snprintf(body, sizeof(body), "{\"n_orb\":%d,\"n_active_orb\":%d,\"n_active_elec\":%d}",
-             (int)plan.n_orb, (int)plan.n_active_orb, (int)plan.n_active_elec);
+    snprintf(body, sizeof(body), "{\"n_orb\":%d,\"n_active_orb\":%d,\"n_active_elec\":%d,\"aom_status\":\"%s\"}",
+             (int)plan.n_orb, (int)plan.n_active_orb, (int)plan.n_active_elec, AIM_AOM_STATUS);
     mcp_tool_result(id, body, 0);
 }
 

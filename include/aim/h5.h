@@ -148,6 +148,27 @@ AIM_API int32_t aim_h5_read_aom(
     double *aom_re_out,
     double *aom_im_out);
 
+/* The status of the AOM-derived outputs that a result file holds (AIM_AOM_STATUS, include/aim/observables.h): one entry per
+ * quantity group present: "aom_matrices" (the AOM, /aim/localization/aom and /integrals/atomic_overlap), "localization"
+ * (lambda, percent_loc, variance, AOM quadrupoles), "delocalization" (delta, deloc_total), "xc_pairs" (V_xc(A,B)),
+ * "aromaticity" (the ring indices), "basin_lambda" (/aim/basins/lambda_loc where it is not NaN) and "four_component_aom"
+ * (/aim/bie/4c_lambda_loc and 4c_delta_ab). The status is the string attribute "status" of each dataset, written by whatever
+ * wrote the dataset; for a file that does not record it, recorded is 0 and status is that of the library that reads the file.
+ * groups_out may be NULL (only *n_groups_out is set); more groups than max_groups are counted, not stored. A file without
+ * AOM-derived outputs gives AIM_OK and no groups. AIM_ERR_UNSUPPORTED without HDF5. */
+#define AIM_H5_AOM_STATUS_MAX 16
+typedef struct aim_h5_aom_status_group {
+    char    name[32];       /* the quantity group */
+    char    status[96];     /* the status that the file records for it */
+    char    datasets[256];  /* the datasets it covers, comma separated, as paths below the molecule group */
+    int32_t recorded;       /* 1: the file carries the status attribute; 0: it does not */
+} aim_h5_aom_status_group;
+AIM_API int32_t aim_h5_read_aom_status(
+    const char *h5_path,
+    int32_t max_groups,
+    aim_h5_aom_status_group *groups_out,
+    int32_t *n_groups_out);
+
 /* Compute exact analytical McMurchie-Davidson 1e (S, T, V_ne, H_core = T + V_ne, V_nn) and optional 2e
  * integrals (screened at tau, stored as dense or 8-fold sparse_coo) from wfn into /integrals of h5_path. */
 AIM_API int32_t aim_h5_populate_md_integrals(
@@ -250,9 +271,14 @@ AIM_API int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_
  * fields, the subgroup that the state certifies, the tolerances and where the state tolerance came from, and the
  * residual of every operation. mode: 0 auto, 1 report (certified, every stage computed in C1), 2 off (no certificate).
  * certificate_kind: 0 none, 1 geometry, 2 sampling (a stencil of probe points and a site sentinel; not a proof),
- * 3 orbital (the representation matrices of the occupied space). state_tol_source: 0 default, 1 ten times the SCF
- * convergence that the state declares, 2 set by --sym-state-tol. residual_*: the worst residual of the rejected
- * operations (relative density and gradient), ratio the largest residual over the tolerance it was held to.
+ * 3 orbital (the representation matrices of the occupied space, a proof: the density and what it determines are
+ * invariant when the matrix of the operation is unitary there and commutes with the occupations). state_tol_source:
+ * 0 default, 1 ten times the SCF convergence that the state declares, 2 set by --sym-state-tol. residual_*: the worst
+ * residual of the rejected operations (relative density and gradient for the sampling certificate; for the orbital one
+ * the leakage of the occupied space out of itself, a first-order measure that is the sine of the largest principal angle
+ * between the space and its image, in worst_rejected_leak, max |U^T U - 1|, the same squared, in worst_rejected_unitary,
+ * and the commutator with the occupations in worst_rejected_occupation),
+ * ratio the largest residual over the tolerance it was held to.
  * certificate_evaluations is the number of state certificates the run made. AIM_ERR_UNSUPPORTED when the file has no
  * /aim/symmetry (a run before it was written). */
 typedef struct aim_h5_symmetry_report {
@@ -267,17 +293,20 @@ typedef struct aim_h5_symmetry_report {
     char    label_used[16];
     char    summary[768];
     char    not_evaluated[256];
+    double  worst_rejected_leak, worst_rejected_unitary, worst_rejected_occupation; /* the orbital certificate (0 for the sampling one) */
 } aim_h5_symmetry_report;
 AIM_API int32_t aim_h5_read_symmetry(const char *h5_path, aim_h5_symmetry_report *out);
 
 /* One operation of the nuclear frame with its verdict (/aim/symmetry/operations). worst_observable: 0 frame/fields,
- * 1 rho, 2 grad rho, 3 Hessian, 4 G, 5 K, 6 current, 7 spin, 8 rho1, 9 pair density, 10 site sentinel. Pass out == NULL to
- * query the count. */
+ * 1 rho, 2 grad rho, 3 Hessian, 4 G, 5 K, 6 current, 7 spin, 8 rho1, 9 pair density, 10 site sentinel, 11 orbital
+ * leakage, 12 orbital occupations (residual_leak, residual_unitary, residual_occupation and residual_closure belong to
+ * the orbital certificate and are 0 for the sampling one). Pass out == NULL to query the count. */
 typedef struct aim_h5_symmetry_op {
     char    name[24];
     double  det;
     int32_t kept, near_miss, lower_bound, worst_observable;
     double  residual_rho, residual_grad, residual_ratio;
+    double  residual_leak, residual_unitary, residual_occupation, residual_closure;
 } aim_h5_symmetry_op;
 AIM_API int32_t aim_h5_read_symmetry_ops(const char *h5_path, int32_t max_ops, aim_h5_symmetry_op *out, int32_t *n_out);
 

@@ -48,12 +48,31 @@ Automated engineering agents and verification workflows are first-class citizens
      context (`aim_sym_state`, `src/aim_sym_state.c`); critical points, bond paths, the basin flow, the BIE and the AOM take
      their group from it (`aim_sym_get_wfn`, `_source`, `_4c`), and a library call outside a run certifies on its own. A run
      makes one certificate evaluation, which the context counts (`c_sym_state`).
-   - **Certificate and tolerance.** The certificate of a wavefunction or density is the *sampling* test (a stencil of probe
-     points: $\rho$, $\nabla\rho$, $\nabla\nabla\rho$, $G$, $K$, spin density, current, 1-RDM and XC pair terms) with a
-     site-local sentinel (eight points about the representative of every atom orbit at 0.3 of its nearest-neighbour
-     distance, evaluated against their images). It is labelled "sampling" in every report, and the state carries
-     `certificate_kind` so that the orbital-space proof $U_{mn} = \langle\phi_m|g\,\phi_n\rangle$ can replace it where orbitals
-     exist; grid and multiwavelet densities keep the sampling test. The density is held to ten times the SCF density
+   - **Certificate and tolerance.** Where orbitals exist the certificate is the orbital-space proof
+     (`certificate_kind` orbital, `src/aim_sym_orbital.c`): the matrix of the operation on the orbitals,
+     $U_{mn} = \langle\phi_m|g\,\phi_n\rangle = (C^{T} S\,T\,C)_{mn}$ with $T$ the action on the shells (a shell at $a$ goes to
+     the shell at $g(a)$ with its exponents, and its functions mix by the matrix of $R$ on the polynomials of degree $l$: the
+     Wigner matrix of the real spherical shells, the symmetric tensor power for Cartesian ones). The density, the spin
+     density and the determinant pair density are invariant exactly when $U$ is unitary on the occupied space of each spin
+     channel and commutes with the occupations, at every point and for every derivative. Each operation is held to the
+     leakage of the image of the occupied space out of itself, $\sqrt{\lambda_{\max}(L^{T} S L)}$ with
+     $L = T C - C U$ formed directly: the sine of the largest principal angle, a first-order measure like a density
+     residual. $\max|U^{T}U - 1|$ is that number squared, which sits at the rounding floor $10^{-15}$ for a leak of
+     $3\times10^{-8}$ and cannot resolve $10^{-8}$, so it is reported and does not decide. A state with no orbitals
+     (grids, multiwavelets), with complex orbitals, EDF core densities, a correlated pair density or a spin density matrix,
+     or whose basis is not mapped onto itself keeps the *sampling* test (a stencil of probe points: $\rho$,
+     $\nabla\rho$, $\nabla\nabla\rho$, $G$, $K$, spin density, current, 1-RDM and XC pair terms) with a site-local sentinel
+     (eight points about the representative of every atom orbit at 0.3 of its nearest-neighbour distance, evaluated against
+     their images); the report labels it "sampling" and says why the orbitals were not used. The Kramers spinors of a
+     four-component state have the same proof: an operation acts on both components by the SU(2) lift of its proper part
+     (a quaternion with the scalar part $\geq 0$, so that $u\,\sigma_k u^{\dagger} = \sum_b R_{bk}\sigma_b$ and the spin turns as an
+     axial vector), the small component carries the parity of an improper operation, and the primitives of each component basis
+     map onto shells as for orbitals. The lifts multiply as the operations do up to a sign, and the table of signs is checked
+     to be a cocycle (the double group, `aim_sym_double_group_signs`); the matrices of the group on the occupied spinors are
+     held to the same leakage and to the commutator with the 1-RDM, which is where a state whose spin frame is the laboratory's
+     (a spin-polarized spinor, or the tilted test pair) loses operations that $\rho$, $\nabla\rho$ and $\mathbf{j}$ keep. The
+     sampling test remains for four-component states with a correlated pair density or a basis that is not on complete shells,
+     and says so. The density is held to ten times the SCF density
      convergence that the state declares (`<AIM SCF Density Convergence>` in WFX, `/system/scf_density_convergence` in AIM-H5;
      the native SCF declares its gradient tolerance), to `1e-8` when none is declared, and `--sym-state-tol` overrides both.
      Declared fields and masses are held to `sym.state_tol` and the atoms to `sym.geom_tol`. Nothing is symmetrized: an
@@ -62,8 +81,9 @@ Automated engineering agents and verification workflows are first-class citizens
      would certify it.
    - **The group is chosen from the declared Hamiltonian first and verified on the state.** Parity-violating terms remove
      improper operations; a magnetic field keeps the field-preserving operations (time reversal is antiunitary and is
-     reported as not evaluated); point charges, ghosts and embedding that are not listed as centres, and the spinor double
-     group, are not visible in the metadata and are reported as not evaluated, never silently.
+     reported as not evaluated); point charges, ghosts and embedding that are not listed as centres are not visible in the
+     metadata and are reported as not evaluated, never silently, and so is the spinor double group wherever the sampling test
+     is used.
    - **Sites.** A stage that works with derived sites (attractors, critical points, partition centres) uses the operations
      that take its sites onto its sites within `sym.site_tol` (default: the larger of $10\,$`sym.geom_tol` and $100$ times
      the state tolerance in use), closed to a group, and records the operations it leaves out. One site off its image costs
@@ -72,7 +92,7 @@ Automated engineering agents and verification workflows are first-class citizens
      residual, certificate kind, tolerance and its source) and writes `/aim/symmetry` in the `.aimh5`. `--symmetry auto|report|off`
      chooses the mode: `auto` projects what is certified, `report` certifies and reports and computes in `C1`, `off` skips the
      certificate; `--c1` is the alias of `off`.
-   - **Molecular scope:** the flow certifies with the shared state's sampling certificate (the coefficient-level signed
+   - **Molecular scope:** the flow takes the group of the shared state's certificate (the coefficient-level signed
      permutations of `aim_wfn_detect_bk_reflections` feed the WASM export, the force diagnostic and the default sector
      centre only). It projects basin rows from the largest subgroup under which the searched attractors form complete orbits
      and otherwise computes all listed basins in `C1`. A representative whose stabilizer contains a rotation, a mirror plane
@@ -102,9 +122,19 @@ Automated engineering agents and verification workflows are first-class citizens
      0.6, methane's carbon 0.56 and ethylene's carbon 0.25 of the streams of the sphere, $N_2$ 0.08. The projection copies scalar
      basin integrals and transforms the Cartesian dipole as a vector. The scalar BIE takes each basin's sector samples once, with the weight of their images, and copies the
      values of a basin that is the image of another from the flow's own map (`basin.bie_sector_fold`, default on;
-     `/aim/basins/n_points` of an image is its representative's); the four-component BIE and the AOM use the points as sources or
-     accumulate orbital-resolved matrices and always take the full image set. Currents and tensor fields require
-     their own invariance checks. Crystals keep the octant rule and torus topology only where the cubic group maps the lattice,
+     `/aim/basins/n_points` of an image is its representative's); the four-component BIE uses the points as sources and always takes the full image set. The AOM evaluates the
+     orbitals on the grids of the orbit representatives only and gives an atom that is the image of another
+     $U(g)\,S_A\,U(g)^{T}$ of its overlap matrix when the active orbitals map onto themselves within the state tolerance;
+     on a representative's grid, turned into the frame of its stabilizer, only one point of each orbit of the stabilizer
+     operations that are signed permutations in that frame is classified (the ascent that dominates the stage) and given orbital
+     values, a sample of the points left out is classified and compared with the image of the owner at run time, and the grid
+     is sorted in full if one differs (`obs.partner_rotation`, default on; off sums every point of the same oriented grids,
+     which is what the rotated matrices are tested against). The points of the pair term $V_{xc}(A,B)$ are built the same way
+     (the owner of an image point is the image of its representative's owner, checked on a sample; the pair sum needs the
+     orbitals at every point, so they are evaluated there). Pair terms, the spin-spin coupling tensors $J(A,B)$ with their
+     terms on each basin and the four-component $F(A,B)$ behind $\delta(A,B)$, are formed for one pair of each orbit of the
+     pairs under the group and copied to the others (rotated, and transposed when the operation exchanges the two sites; the
+     same switch). Currents and tensor fields require their own invariance checks. Crystals keep the octant rule and torus topology only where the cubic group maps the lattice,
      atoms, and k set (including weights and occupations) onto themselves, and constructors refuse cells whose lattice
      sums would be cut short or whose constants are not positive finite numbers, without substituting a default cell.
      In 1.6.0 and 1.7.0 a symmetry was accepted after the density agreed at two points near the nuclei, which could copy
@@ -166,6 +196,23 @@ Automated engineering agents and verification workflows are first-class citizens
    - Implementations always report raw unforced basin populations $N(Ω_A)$, raw closure residual $\sum_A N(Ω_A) - N$, raw per-atom regional Lagrangian $L(Ω_A) = K(Ω_A) - G(Ω_A)$, raw `BIE` energy closure $\sum_A E_{\mathrm{BIE}}(Ω_A) - E$, and raw Morse–Poincaré–Hopf alternating sums ($\chi(\mathbb{R}^3) = n - b + r - c = 1$ for isolated molecules; $\chi(\mathbb{T}^3) = n - b + r - c = 0$ on periodic 3-tori). Post-hoc rescaling or residual zeroing is strictly forbidden.
    - Each flow basin retains its regional cubature estimate and convergence flag. Molecular population, kinetic and interaction closure are independent global tests. Cancellation between regional errors can satisfy molecular closure while a basin remains unresolved. In HDF5 flow results, the historical dataset `radial_error_N` carries the combined radial and angular estimate for that basin and `n_unconverged_panels` records its convergence failure.
    - Scalar BIE output writes `/aim/basins/radial_error_E_estimate` and `/aim/basins/angular_error_E_estimate` in Hartree when both estimates are available for every written basin. `energy_error_estimates_present=1` identifies complete arrays, `energy_error_estimates_certified=0` identifies numerical estimates, and `energy_error_estimate_method="embedded_gauss_kronrod_difference"` records the method. Missing arrays mean unavailable. A stored zero is a numerical estimate.
+   - **AOM-derived outputs are labelled approximate in 0.0.2.** The atomic overlap matrices, their populations, the localization
+     $\lambda(A)$ and delocalization $\delta(A,B)$ indices, the AOM quadrupoles, $V_{\mathrm{xc}}(A,B)$, the ring indices built from
+     them (`I_ring`, `MCI`, `PDI`, `E_arom`), the four-component $\lambda$ and $\delta$, the basin-resolved terms of $J(A,B)$ that are
+     traced with the AOM and the AOM weights of the GASSCF active-space plan are integrals of an integrand that is discontinuous at
+     the zero-flux surfaces, and this release has no error estimate for them (the adaptive quadrature with one is a 0.0.2.x item).
+     Each says `approximate: no error estimate in 0.0.2` (`AIM_AOM_STATUS`, `aim_aom_status()`): in the summary lines of `aim run`,
+     `inspect`, `convert`, `nmr-j` and `gasscf` (`AOM` and `AOM_STATUS`); in the JSON as an `approximation` object with one field per
+     quantity group (`aom_matrices`, `localization`, `delocalization`, `xc_pairs`, `aromaticity`, `basin_lambda`,
+     `four_component_aom`) and `lambda_loc_status` in `basins`; and in the `.aimh5` as the string attributes `status` and
+     `quantity_group` of each such dataset (`aim_h5_read_aom_status` lists them; a run that did not compute the AOM has none).
+     The label changes no number. Until there is an estimate the measured scatter is the bound (native RHF, default settings): between
+     the quadrature tolerance settings $10^{-3}$, $10^{-4}$ and $10^{-5}$ of the same run (water, methane) a population changes by up to
+     $1.5\times10^{-2}$ ($1.3\times10^{-2}$ on the symmetric grids), $\lambda(A)$ by up to $1.3\times10^{-2}$ and $\delta(A,B)$ by up to
+     $1.7\times10^{-3}$; against `--symmetry off`, which tunes its own grid, the populations differ by $5.4\times10^{-4}$ (water),
+     $1.5\times10^{-3}$ (ammonia) and $5.8\times10^{-3}$ (methane), $\lambda(A)$ by $5.8\times10^{-4}$, $1.6\times10^{-3}$ and
+     $4.7\times10^{-3}$, and $\delta(A,B)$ by $3.6\times10^{-5}$ to $5.6\times10^{-4}$. On one grid the AOM with and without the
+     symmetry reduction agree to $10^{-13}$, so the scatter is the quadrature's and not the symmetry's (`c_aom_status`).
    - The sum of the critical-point search is that of the points at or above its density floor. When the superlevel set $\rho \ge$ `rho_floor` is compact (the density is below `rho_floor` outside a box), with all of its critical points listed and none degenerate, the sum is the Euler characteristic of the region $\rho \ge$ `rho_floor`, which is $1$ when that region is a ball. A density with zero surfaces, as one orbital that a diffuse basis makes change sign far out, splits the region: H$_2^+$ in aug-cc-pVQZ has maxima of $5.5\times10^{-10}$ beyond a closed zero surface, the region $\rho \ge 10^{-10}$ is three balls and the sum is $3$ (a floor of $10^{-9}$ gives the molecule alone and $1$). `AIM_CPS_SEPARATE_REGIONS` (new in 1.11.0) says that no listed bond point joins all the listed maxima into one region, and `aim_cp_regions` numbers the regions by following rising paths from each listed bond point at or above the floor to the maxima; each path is followed for at most `4000` steps of at most `0.3` bohr, so a maximum more than about `1200` bohr along a path is not joined, in which case `AIM_CPS_SEPARATE_REGIONS` is set and `aim_cp_regions` returns `AIM_ERR_CONVERGE`. Separate regions may also mean that a bond point is missing, or that a path from one reached no listed maximum for another reason (the search also stops paths at its box): such a path joins nothing, and `aim_cp_regions` returns `AIM_ERR_CONVERGE` for it. The Wolfram native reference has no mirror of the search or of the regions.
    - The critical-point flag `local_test_passed` (flat and Wolfram forms likewise) reports a contraction test sampled at 27 points of a box. A positive input halfwidth is the initial trial size; it is halved until the sampled test passes or the coordinate-resolution floor is reached, and an input below that floor is raised to the floor. This is not an interval enclosure, not a proof and says nothing about completeness. No deprecated `certified` union member is kept on `aim_cp` (`local_test_passed` is the canonical field). `krawczyk_radius` is the estimated image radius, not the sampled box halfwidth; it is `-1` unless the test passed, and a refinement that does not converge returns `AIM_ERR_CONVERGE`.
 6. **Principle 6 — Scale-Relative Conditioning and Analytical Cliff Regularizers:**
@@ -367,13 +414,13 @@ The canonical binary storage format of `AIM` is the **AIM HDF5 format** (shortna
    6. `/fields` (static/time-dependent external E/B/A fields, gauge origin, London GIAO flag, time step/frame, `pulse_modes`, `freq_response_1rdm`, `freq_response_2rdm`, and optional isolated `/fields/uniform_grid` carrying `mesh`, `origin_bohr`, row-major step matrix `axes_bohr`, `rho_grid`, `nelec`, and `nelec_source_reported` evaluated via clamped $C^2$ cubic B-splines preserving the exact 3D trapezoidal box integral).
    7. `/multicomponent` (`<Non-BO Quantum Species>`: `coordinate_frame`, `rdm_norm`, `n_species`, `species_<k>` using explicit 1D `lx`, `ly`, `lz`, `coordinates_bohr`, `exponents`, optional native `contracted_shells`; all RDM ranks link to species and basis IDs under `/rdm/tensors/`).
    8. `/integrals` (`has_integrals`, `basis_space`, `n_basis`, `eri_notation="chemist_pq_rs"`, optional `core_energy_hartree`, `provider`, plus subgroups `one_electron/` for `overlap`, `kinetic`, `nuclear_attraction`, `ecp`, `core_hamiltonian`, `fock`, `multipole_origin_bohr`, `dipole`, `quadrupole`, `linear_momentum`, `angular_momentum`; `two_electron/` supporting `"dense"`, 0-based `"sparse_coo"` (`symmetry_fold` `1` or `8`), `"cholesky_df"`, and optional `gaunt/` & `breit/`; `relativistic/` for `overlap_large`, `overlap_small`, `linear_momentum_ls`, X2C matrices; and `atomic_overlap/` for basin AOMs).
-   9. `/aim` (self-contained calculation project container holding `status`, `eval_mode`, `research_grade`, `engine_version`, `wall_time_sec`, `has_topology`, `has_basins`, `has_bie`, `has_result_v1`, plus subgroups `topology/` for CPs, Hessian eigenvalues & Poincaré–Hopf report; `basins/` for per-atom properties & adaptive error tables; `bie/` for scalar and 4c DC/DCG/DCB `e_intra`, `e_inter_matrix`, Gaunt/Breit channels & closure reports, and the native host operator: per-row `4c_V_ee_coulomb_{ll,ss}_{hartree,xc}`, `4c_V_ee_coulomb_ls_total`, `4c_V_ee_native`, `4c_V_ss_model_half`, `4c_E_native`, the pair matrix `4c_V_ss_model_pairs` with `4c_V_ss_model_label`, and `4c_native_{status,reason,operator,classes,ss_model,state_matches,unevaluated,term_aim,term_host,minus_host}`, `4c_basin_energy_operator` (`NATIVE` when `/aim/basins/E_BIE` partitions the native operator, else `FULL`), `4c_sum_{V_ee_native,V_ss_model,E_native}`, `4c_ref_{V_ee_coulomb_ll,V_ee_coulomb_ss,V_ee_native,E_native}`, `4c_closure_residual_E_native`, `4c_host_{ss_model_energy,native_total}`; optional `contours/`, `arrays/`, and `result_v1/` for embedded `aim.result.v1` manifests).
+   9. `/aim` (self-contained calculation project container holding `status`, `eval_mode`, `research_grade`, `engine_version`, `wall_time_sec`, `has_topology`, `has_basins`, `has_bie`, `has_result_v1`, plus subgroups `topology/` for CPs, Hessian eigenvalues & Poincaré–Hopf report; `basins/` for per-atom properties & adaptive error tables; `bie/` for scalar and 4c DC/DCG/DCB `e_intra`, `e_inter_matrix`, Gaunt/Breit channels & closure reports, and the native host operator: per-row `4c_V_ee_coulomb_{ll,ss}_{hartree,xc}`, `4c_V_ee_coulomb_ls_total`, `4c_V_ee_native`, `4c_V_ss_model_half`, `4c_E_native`, the pair matrix `4c_V_ss_model_pairs` with `4c_V_ss_model_label`, and `4c_native_{status,reason,operator,classes,ss_model,state_matches,unevaluated,term_aim,term_host,minus_host}`, `4c_basin_energy_operator` (`NATIVE` when `/aim/basins/E_BIE` partitions the native operator, else `FULL`), `4c_sum_{V_ee_native,V_ss_model,E_native}`, `4c_ref_{V_ee_coulomb_ll,V_ee_coulomb_ss,V_ee_native,E_native}`, `4c_closure_residual_E_native`, `4c_host_{ss_model_energy,native_total}`; optional `contours/`, `arrays/`, and `result_v1/` for embedded `aim.result.v1` manifests; the AOM-derived datasets `localization/*`, `aromaticity/`, `basins/lambda_loc`, `bie/4c_lambda_loc`, `bie/4c_delta_ab` and `/integrals/atomic_overlap` carry the string attributes `status` (`approximate: no error estimate in 0.0.2`) and `quantity_group`, Principle 5).
    10. `/metadata` (`producer`, host package/version, timestamps, checksums).
    11. `/trajectory` (optional multi-frame time-series snapshots). On WFX trajectory import the canonical molecule groups contain frame zero. `wfx_frame_count` is zero for a standalone WFX and includes frame zero for an explicit trajectory. Each `frame_<i>_wfx` byte dataset for zero-based indices `0 <= i < wfx_frame_count` holds a standalone WFX snapshot with the source frame’s geometry, orbitals, and optional fields. A sibling `frame_<20-digit ordinal>/rdm` group preserves that frame’s structured state, basis-map, tensor, and coverage catalog; top-level `/rdm` remains the frame-zero view used by existing consumers. WFX trajectory re-export keeps each catalog inside its own full frame and places a document-level first-frame archive inside frame zero only when that frame has no catalog. Re-export uses these records independently of the optional audit passthrough. Older files without these records can recover subsequent frames from a retained WFX archive.
    12. `/response` (optional linear/magnetic response tensors and relativistic density invariants).
    13. `/wfx_passthrough` (optional UTF-8 raw byte preservation for vendor-specific extension tags).
    Periodic density imports store an electron count under `/periodic/nelec` and its provenance under `/periodic/nelec_source_reported`. A value of 1 identifies an electron count supplied by the producer. A value of 0 identifies a count inferred from the cell integral. Unmarked historical totals have unknown provenance unless the archive also records both spin populations. Only independently supplied counts can verify population closure. The optional molecular `/system/energy_hartree` is the producer total. Energy comparisons require matching Hamiltonians and states.
-   In a WFX `<AIM Results Summary>`, the optional `spinor_basins` flag records which integrator generated the basin table. The optional `4c_energy_operator` records the Hamiltonian used for its BIE energy as `4C-DC`, `4C-DCG` or `4C-DCB`. These keys preserve the HDF5 `/aim/debug/basin_integration/is_four_component` flag and `/aim/bie/4c_energy_operator` label.
+   In a WFX `<AIM Results Summary>`, the optional `spinor_basins` flag records which integrator generated the basin table. The optional `4c_energy_operator` records the Hamiltonian used for its BIE energy as `4C-DC`, `4C-DCG` or `4C-DCB`. These keys preserve the HDF5 `/aim/debug/basin_integration/is_four_component` flag and `/aim/bie/4c_energy_operator` label. The `lambda_loc` column of the `<AIM Atomic Basins>` rows and of the `<AIM BIE 4c Atoms>` rows, and the `<AIM BIE 4c Delta AB>` block, are built from the atomic overlap matrices, so wherever the AOM was computed they carry the approximate status of the run, `approximate: no error estimate in 0.0.2`, for which these blocks have no field and which the file records as the `status` attribute of `/aim/basins/lambda_loc`, `/aim/bie/4c_lambda_loc` and `/aim/bie/4c_delta_ab` and the JSON as its `approximation` object (Principle 5).
 4. **Magic-Byte Auto-Detection & Lossless Conversion:** Loaders inspect the 8-byte HDF5 signature (`\x89HDF\r\n\x1a\n`); `aim_wfn_load_file` reports `AIM_FMT_H5`, and `aim_wfx_to_h5` / `aim_h5_to_wfx` convert losslessly to IEEE-754 double precision (`max |Δρ| < 1e-13`).
 5. **CLI Flag Synonyms, Extension Dictation, & Host `.h5` Non-Collision Guard:** CLI tools accept `--h5`, `--aim_h5` (and `--aim-h5`), and `--aimh5` alongside `--wfx`; when no explicit output path is supplied, the flag dictates the output file extension (`--h5` selects `.h5`, while `--aimh5` and `--aim_h5` select `.aimh5` so AIM HDF5 containers do not collide with native `.h5` files produced by a host quantum-chemistry program). In addition, `aim run` refuses to overwrite any existing non-`aim_h5` `.h5` file and automatically falls back to `<stem>.aimh5` when no explicit HDF5 flag is given and `<stem>.h5` already exists as a foreign host file.
 

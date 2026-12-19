@@ -267,15 +267,19 @@ static int32_t aim_sc_int1e_hyperfine_nucleus(
                     double p = pa->alpha + pb->alpha;
                     double mu_ab = (pa->alpha * pb->alpha) / p;
                     double P[3];
+                    /* aim_md_1d_gen_dyn lays each table out for the pair it is given (lb + 1 columns, la + lb + 2 powers
+                     * of t), not for the largest angular momentum of the basis: it is read back with the same dimensions */
+                    int lbg[3], ntg[3];
                     for (int d = 0; d < 3; ++d) {
                         P[d] = (pa->alpha * pa->center[d] + pb->alpha * pb->center[d]) / p;
                         double AB = pa->center[d] - pb->center[d];
                         double kab = exp(-mu_ab * AB * AB);
-                        aim_md_1d_gen_dyn(la[d], lb[d] + (pso_out3 ? 1 : 0), p,
+                        lbg[d] = lb[d] + (pso_out3 ? 1 : 0);
+                        ntg[d] = la[d] + lbg[d] + 2;
+                        aim_md_1d_gen_dyn(la[d], lbg[d], p,
                                           P[d] - pa->center[d], P[d] - pb->center[d], kab,
                                           E_buf + (size_t)d * e_stride);
                     }
-                    int lb_dim = lb_cap;
                     int l_need = lla + llb + 2;
                     aim_hermite_coulomb_R0(l_need, p, P[0] - C_pos[0], P[1] - C_pos[1], P[2] - C_pos[2], R0);
 
@@ -286,11 +290,11 @@ static int32_t aim_sc_int1e_hyperfine_nucleus(
                     if (sd_out6) {
                         int tx = la[0] + lb[0], uy = la[1] + lb[1], vz = la[2] + lb[2];
                         for (int t = 0; t <= tx; ++t) {
-                            double ex_t = w * aim_md_1d_val(Ex, lb_dim, nt, la[0], lb[0], t);
+                            double ex_t = w * aim_md_1d_val(Ex, lbg[0], ntg[0], la[0], lb[0], t);
                             for (int u = 0; u <= uy; ++u) {
-                                double exy = ex_t * aim_md_1d_val(Ey, lb_dim, nt, la[1], lb[1], u);
+                                double exy = ex_t * aim_md_1d_val(Ey, lbg[1], ntg[1], la[1], lb[1], u);
                                 for (int v = 0; v <= vz; ++v) {
-                                    double wt = exy * aim_md_1d_val(Ez, lb_dim, nt, la[2], lb[2], v);
+                                    double wt = exy * aim_md_1d_val(Ez, lbg[2], ntg[2], la[2], lb[2], v);
                                     double hxx = R0[aim_tuv_idx(t + 2, u, v)];
                                     double hxy = R0[aim_tuv_idx(t + 1, u + 1, v)];
                                     double hxz = R0[aim_tuv_idx(t + 1, u, v + 1)];
@@ -315,9 +319,9 @@ static int32_t aim_sc_int1e_hyperfine_nucleus(
                             double *dst = dE + (size_t)d * (size_t)(t_max + 1);
                             int mmax = la[d] + lb[d] + 1;
                             for (int m = 0; m <= mmax; ++m) {
-                                double vm = -2.0 * pb->alpha * aim_md_1d_val(Ed, lb_dim, nt, la[d], lb[d] + 1, m);
+                                double vm = -2.0 * pb->alpha * aim_md_1d_val(Ed, lbg[d], ntg[d], la[d], lb[d] + 1, m);
                                 if (lb[d] > 0 && m <= la[d] + lb[d] - 1) {
-                                    vm += (double)lb[d] * aim_md_1d_val(Ed, lb_dim, nt, la[d], lb[d] - 1, m);
+                                    vm += (double)lb[d] * aim_md_1d_val(Ed, lbg[d], ntg[d], la[d], lb[d] - 1, m);
                                 }
                                 dst[m] = vm;
                             }
@@ -329,14 +333,14 @@ static int32_t aim_sc_int1e_hyperfine_nucleus(
                             int ly = la[1] + lb[1] + (g == 1 ? 1 : 0);
                             int lz = la[2] + lb[2] + (g == 2 ? 1 : 0);
                             for (int t = 0; t <= lx; ++t) {
-                                double vx = (g == 0) ? dE[t] : aim_md_1d_val(Ex, lb_dim, nt, la[0], lb[0], t);
+                                double vx = (g == 0) ? dE[t] : aim_md_1d_val(Ex, lbg[0], ntg[0], la[0], lb[0], t);
                                 for (int u = 0; u <= ly; ++u) {
                                     double vy = (g == 1) ? dE[(size_t)(t_max + 1) + u]
-                                                         : aim_md_1d_val(Ey, lb_dim, nt, la[1], lb[1], u);
+                                                         : aim_md_1d_val(Ey, lbg[1], ntg[1], la[1], lb[1], u);
                                     double vxy = w * vx * vy;
                                     for (int v = 0; v <= lz; ++v) {
                                         double vz = (g == 2) ? dE[2u * (size_t)(t_max + 1) + v]
-                                                             : aim_md_1d_val(Ez, lb_dim, nt, la[2], lb[2], v);
+                                                             : aim_md_1d_val(Ez, lbg[2], ntg[2], la[2], lb[2], v);
                                         double c = vxy * vz;
                                         M_bg[0][g] -= c * R0[aim_tuv_idx(t + 1, u, v)];
                                         M_bg[1][g] -= c * R0[aim_tuv_idx(t, u + 1, v)];
@@ -1940,6 +1944,34 @@ int32_t aim_eval_nmr_j_coupling(
     const int sd_map[3][3] = {{1, 2, 3}, {2, 4, 5}, {3, 5, 6}};
     double max_closure = 0.0;
 
+    /* Pairs of atoms that the certified group maps onto each other have the same reduced coupling tensors up to the
+     * rotation of the operation (a rank-2 tensor of two axial vectors: R K R^T, transposed when the operation exchanges the
+     * two nuclei) and the same isotropic basin terms on the image basins. One representative of each orbit is computed and
+     * the others are copied; the isotope factors are those of each pair. obs.partner_rotation off computes every pair. */
+    aim_sym_group pgrp;
+    aim_sym_pair_orbits porb;
+    int32_t *pperm = NULL;
+    int use_pairs = 0;
+    double *rep_K = NULL;      /* [n_unique * (1 + 36 + 9 nb) + n_unique * nb]: K_fc, K_dso_tot, K_sd, K_cross, K_pso, K_dso_b, jc */
+    int32_t *rep_slot = NULL;  /* [nat * nat]: the slot of the representative pair of (a, b) */
+    memset(&pgrp, 0, sizeof(pgrp));
+    memset(&porb, 0, sizeof(porb));
+    const size_t rep_stride = 1u + 36u + 9u * (size_t)nb + (size_t)nb;
+    if (rc == AIM_OK && nat > 2 && aim_ctx_param_i64_or(ctx, "obs.partner_rotation", 1) != 0 &&
+        aim_sym_get_wfn(ctx, rw, &pgrp) == AIM_OK && pgrp.n_ops > 1 &&
+        aim_sym_build_pair_orbits(&pgrp, nat, &porb) == AIM_OK && porb.n_unique > 0 && porb.n_unique < n_pairs) {
+        pperm = aim_sc_build_site_perm(&pgrp, nb, grid.basin_centers);
+        rep_K = (double *)calloc((size_t)porb.n_unique * rep_stride, sizeof(double));
+        rep_slot = (int32_t *)malloc((size_t)nat * (size_t)nat * sizeof(int32_t));
+        if (pperm && rep_K && rep_slot) {
+            for (size_t q = 0; q < (size_t)nat * (size_t)nat; ++q) rep_slot[q] = -1;
+            for (int32_t u = 0; u < porb.n_unique; ++u)
+                rep_slot[(size_t)porb.unique_a[u] * (size_t)nat + (size_t)porb.unique_b[u]] = u;
+            use_pairs = 1;
+        }
+    }
+    int64_t n_pairs_computed = 0;
+
     int32_t pidx = 0;
     for (int32_t A = 0; A < nat && rc == AIM_OK; ++A) {
         for (int32_t B = A + 1; B < nat && rc == AIM_OK; ++B, ++pidx) {
@@ -1948,11 +1980,33 @@ int32_t aim_eval_nmr_j_coupling(
             double dist = sqrt(dvec[0] * dvec[0] + dvec[1] * dvec[1] + dvec[2] * dvec[2]);
             double gAgB = aim_sc_j_per_k19(isos[A].g_nuclear, isos[B].g_nuclear);
 
+            const int32_t pra = use_pairs ? porb.pair_rep_a[(size_t)A * (size_t)nat + (size_t)B] : A;
+            const int32_t prb = use_pairs ? porb.pair_rep_b[(size_t)A * (size_t)nat + (size_t)B] : B;
+            const int is_copy = use_pairs && !(pra == A && prb == B);
+            const double *rk = (use_pairs && rep_slot[(size_t)pra * (size_t)nat + (size_t)prb] >= 0)
+                ? rep_K + (size_t)rep_slot[(size_t)pra * (size_t)nat + (size_t)prb] * rep_stride : NULL;
+            if (is_copy && !rk) { rc = AIM_ERR_CONVERGE; break; }
+            const aim_sym_op *pop = is_copy ? &pgrp.ops[porb.pair_rep_op[(size_t)A * (size_t)nat + (size_t)B]] : NULL;
+            const int psw = is_copy ? porb.pair_swapped[(size_t)A * (size_t)nat + (size_t)B] : 0;
+            if (!is_copy) ++n_pairs_computed;
+
             /* 1. DSO tensor per basin & total */
             double K_dso_tot[9] = {0.0};
             double *K_dso_b = (double *)calloc(9u * (size_t)nb, sizeof(double));
             if (!K_dso_b) { rc = AIM_ERR_NOMEM; break; }
-            for (aim_int k = 0; k < grid.n_pts; ++k) {
+            if (is_copy) {
+                /* K^{(a,b)} = R K^{(ra,rb)} R^T, transposed if the operation takes (ra, rb) to (b, a); basin C goes to g(C) */
+                double Kr[9];
+                aim_sym_apply_tensor2(pop, 0, rk + 1, Kr);
+                for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) K_dso_tot[3 * i + j] = psw ? Kr[3 * j + i] : Kr[3 * i + j];
+                for (int32_t C = 0; C < nb; ++C) {
+                    double Kb[9];
+                    aim_sym_apply_tensor2(pop, 0, rk + 37u + 9u * (size_t)C, Kb);
+                    const int32_t C2 = pperm[(size_t)porb.pair_rep_op[(size_t)A * (size_t)nat + (size_t)B] * (size_t)nb + (size_t)C];
+                    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) K_dso_b[9u * (size_t)C2 + 3 * i + j] = psw ? Kb[3 * j + i] : Kb[3 * i + j];
+                }
+            }
+            for (aim_int k = 0; !is_copy && k < grid.n_pts; ++k) {
                 double wr = grid.pts_w[k] * pts_rho[k];
                 if (wr == 0.0) continue;
                 int32_t C = grid.pts_owner[k];
@@ -1982,12 +2036,21 @@ int32_t aim_eval_nmr_j_coupling(
             const double *DB = D_mo_all + (size_t)B * 10u * mm;
 
             double fc_dot = 0.0;
-            aim_ddot((int32_t)mm, MA, DB, &fc_dot);
-            double K_fc_scalar = resp_pref_k19 * fc_dot;
+            if (!is_copy) aim_ddot((int32_t)mm, MA, DB, &fc_dot);
+            double K_fc_scalar = is_copy ? rk[0] : resp_pref_k19 * fc_dot;
             double K_fc[9] = {K_fc_scalar, 0, 0, 0, K_fc_scalar, 0, 0, 0, K_fc_scalar};
 
             double K_sd[9] = {0.0}, K_cross[9] = {0.0}, K_pso[9] = {0.0};
-            for (int al = 0; al < 3; ++al) {
+            if (is_copy) {
+                for (int t = 0; t < 3; ++t) {
+                    const double *src = rk + 10u + 9u * (size_t)t;   /* K_sd, K_cross, K_pso of the representative */
+                    double Kr[9];
+                    aim_sym_apply_tensor2(pop, 0, src, Kr);
+                    double *dst = t == 0 ? K_sd : (t == 1 ? K_cross : K_pso);
+                    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) dst[3 * i + j] = psw ? Kr[3 * j + i] : Kr[3 * i + j];
+                }
+            }
+            for (int al = 0; !is_copy && al < 3; ++al) {
                 for (int be = 0; be < 3; ++be) {
                     double sd_sum = 0.0;
                     for (int k = 0; k < 3; ++k) {
@@ -2014,7 +2077,22 @@ int32_t aim_eval_nmr_j_coupling(
 
             /* 3. Basin resolution via symmetric MO-AOM S_MO^{(C)} + real-space DSO */
             double intra_ab = 0.0, bridge_other = 0.0;
+            /* a copied pair takes the isotropic basin terms of its representative on the image basins */
+            double *jc_all = (double *)calloc((size_t)nb, sizeof(double));
+            if (!jc_all) { free(K_dso_b); rc = AIM_ERR_NOMEM; break; }
+            if (is_copy) {
+                const int32_t *pg = pperm + (size_t)porb.pair_rep_op[(size_t)A * (size_t)nat + (size_t)B] * (size_t)nb;
+                for (int32_t C = 0; C < nb; ++C) jc_all[pg[C]] = (rk + 37u + 9u * (size_t)nb)[C];
+            }
             for (int32_t C = 0; C < nb && rc == AIM_OK; ++C) {
+                double J_C;
+                if (is_copy) {
+                    J_C = gAgB * jc_all[C];
+                    if (pair_basin_iso_hz_out) pair_basin_iso_hz_out[(size_t)pidx * (size_t)max_basins + (size_t)C] = J_C;
+                    if (grid.basin_atom[C] == A || grid.basin_atom[C] == B) intra_ab += J_C;
+                    else bridge_other += J_C;
+                    continue;
+                }
                 const double *SC = S_basins_mo + (size_t)C * mm;
                 double dso_iso_C = (K_dso_b[9u * (size_t)C + 0] + K_dso_b[9u * (size_t)C + 4] + K_dso_b[9u * (size_t)C + 8]) * (1.0 / 3.0);
                 double p_fc1 = 0.0, p_fc2 = 0.0;
@@ -2035,11 +2113,23 @@ int32_t aim_eval_nmr_j_coupling(
                     if (rc == AIM_OK) rc = aim_sc_trace_mo_aom_sym(m_mo, MB + (size_t)(7 + al) * mm, SC, DA + (size_t)(7 + al) * mm, &q2);
                     pso_C += resp_pref_k19 * 0.5 * (q1 + q2) * (1.0 / 3.0);
                 }
-                double J_C = gAgB * (dso_iso_C + fc_C + sd_C + pso_C);
+                jc_all[C] = dso_iso_C + fc_C + sd_C + pso_C;
+                J_C = gAgB * jc_all[C];
                 if (pair_basin_iso_hz_out) pair_basin_iso_hz_out[(size_t)pidx * (size_t)max_basins + (size_t)C] = J_C;
                 if (grid.basin_atom[C] == A || grid.basin_atom[C] == B) intra_ab += J_C;
                 else bridge_other += J_C;
             }
+            if (rc == AIM_OK && use_pairs && !is_copy) {
+                double *dst = rep_K + (size_t)rep_slot[(size_t)A * (size_t)nat + (size_t)B] * rep_stride;
+                dst[0] = K_fc_scalar;
+                memcpy(dst + 1, K_dso_tot, 9u * sizeof(double));
+                memcpy(dst + 10, K_sd, 9u * sizeof(double));
+                memcpy(dst + 19, K_cross, 9u * sizeof(double));
+                memcpy(dst + 28, K_pso, 9u * sizeof(double));
+                memcpy(dst + 37, K_dso_b, 9u * (size_t)nb * sizeof(double));
+                memcpy(dst + 37 + 9u * (size_t)nb, jc_all, (size_t)nb * sizeof(double));
+            }
+            free(jc_all);
             free(K_dso_b);
             if (rc != AIM_OK) break;
 
@@ -2076,6 +2166,10 @@ int32_t aim_eval_nmr_j_coupling(
         }
     }
 
+    aim_sym_work_add(ctx, AIM_SYM_WORK_PAIRS, n_pairs_computed);
+    free(rep_K); free(rep_slot); free(pperm);
+    aim_sym_pair_orbits_free(&porb);
+    aim_sym_group_free(&pgrp);
     if (rc == AIM_OK) {
         memset(rep_out, 0, sizeof(*rep_out));
         rep_out->n_atoms = nat;

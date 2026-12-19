@@ -67,6 +67,10 @@ AIM_INTERNAL int32_t aim_h5_write_symmetry(
              aim_h5_h5_put_f64_scalar(g, "worst_rejected_residual_rho", st ? st->worst_rejected_rho : 0.0) &&
              aim_h5_h5_put_f64_scalar(g, "worst_rejected_residual_grad", st ? st->worst_rejected_grad : 0.0) &&
              aim_h5_h5_put_f64_scalar(g, "worst_certified_ratio", st ? st->worst_kept_ratio : 0.0) &&
+             aim_h5_h5_put_f64_scalar(g, "worst_rejected_residual_leak", st ? st->worst_rejected_leak : 0.0) &&
+             aim_h5_h5_put_f64_scalar(g, "worst_rejected_residual_unitary", st ? st->worst_rejected_unitary : 0.0) &&
+             aim_h5_h5_put_f64_scalar(g, "worst_rejected_residual_occupation", st ? st->worst_rejected_occupation : 0.0) &&
+             aim_h5_h5_put_str_scalar(g, "orbital_certificate_note", st ? st->orbital_why : "") &&
              aim_h5_h5_put_i32_scalar(g, "n_antiunitary", st ? st->n_antiunitary : zero) &&
              aim_h5_h5_put_i32_scalar(g, "hamiltonian_pv", st ? st->hamiltonian_pv : zero) &&
              aim_h5_h5_put_i32_scalar(g, "closure_repaired", st ? st->closure_repaired : zero) &&
@@ -85,12 +89,16 @@ AIM_INTERNAL int32_t aim_h5_write_symmetry(
             double *rr = (double *)calloc((size_t)n, sizeof(double));
             double *rg = (double *)calloc((size_t)n, sizeof(double));
             double *ra = (double *)calloc((size_t)n, sizeof(double));
+            double *rlk = (double *)calloc((size_t)n, sizeof(double));
+            double *ru = (double *)calloc((size_t)n, sizeof(double));
+            double *ro = (double *)calloc((size_t)n, sizeof(double));
+            double *rcl = (double *)calloc((size_t)n, sizeof(double));
             int32_t *kept = (int32_t *)calloc((size_t)n, sizeof(int32_t));
             int32_t *near = (int32_t *)calloc((size_t)n, sizeof(int32_t));
             int32_t *lowb = (int32_t *)calloc((size_t)n, sizeof(int32_t));
             int32_t *wobs = (int32_t *)calloc((size_t)n, sizeof(int32_t));
             char *names = (char *)calloc((size_t)n, AIM_H5_SYM_NAME);
-            if (!R || !det || !rr || !rg || !ra || !kept || !near || !lowb || !wobs || !names) {
+            if (!R || !det || !rr || !rg || !ra || !rlk || !ru || !ro || !rcl || !kept || !near || !lowb || !wobs || !names) {
                 ok = 0;
             } else {
                 for (int32_t k = 0; k < n; ++k) {
@@ -99,6 +107,10 @@ AIM_INTERNAL int32_t aim_h5_write_symmetry(
                     rr[k] = st->ops[k].res_rho;
                     rg[k] = st->ops[k].res_grad;
                     ra[k] = st->ops[k].ratio;
+                    rlk[k] = st->ops[k].res_leak;
+                    ru[k] = st->ops[k].res_unitary;
+                    ro[k] = st->ops[k].res_occupation;
+                    rcl[k] = st->ops[k].res_closure;
                     kept[k] = st->ops[k].kept;
                     near[k] = st->ops[k].near_miss;
                     lowb[k] = st->ops[k].lower_bound;
@@ -114,9 +126,13 @@ AIM_INTERNAL int32_t aim_h5_write_symmetry(
                      aim_h5_h5_put_f64_arr(go, "residual_rho", 1, d1, rr) &&
                      aim_h5_h5_put_f64_arr(go, "residual_grad", 1, d1, rg) &&
                      aim_h5_h5_put_f64_arr(go, "residual_ratio", 1, d1, ra) &&
+                     aim_h5_h5_put_f64_arr(go, "residual_leak", 1, d1, rlk) &&
+                     aim_h5_h5_put_f64_arr(go, "residual_unitary", 1, d1, ru) &&
+                     aim_h5_h5_put_f64_arr(go, "residual_occupation", 1, d1, ro) &&
+                     aim_h5_h5_put_f64_arr(go, "residual_closure", 1, d1, rcl) &&
                      aim_h5_h5_put_str_arr(go, "name", (size_t)n, AIM_H5_SYM_NAME, names);
             }
-            free(R); free(det); free(rr); free(rg); free(ra);
+            free(R); free(det); free(rr); free(rg); free(ra); free(rlk); free(ru); free(ro); free(rcl);
             free(kept); free(near); free(lowb); free(wobs); free(names);
             H5Gclose(go);
         }
@@ -165,6 +181,9 @@ int32_t aim_h5_read_symmetry(const char *h5_path, aim_h5_symmetry_report *out)
             (void)aim_h5_h5_get_f64_scalar(g, "worst_rejected_residual_rho", &out->worst_rejected_rho);
             (void)aim_h5_h5_get_f64_scalar(g, "worst_rejected_residual_grad", &out->worst_rejected_grad);
             (void)aim_h5_h5_get_f64_scalar(g, "worst_certified_ratio", &out->worst_certified_ratio);
+            (void)aim_h5_h5_get_f64_scalar(g, "worst_rejected_residual_leak", &out->worst_rejected_leak);
+            (void)aim_h5_h5_get_f64_scalar(g, "worst_rejected_residual_unitary", &out->worst_rejected_unitary);
+            (void)aim_h5_h5_get_f64_scalar(g, "worst_rejected_residual_occupation", &out->worst_rejected_occupation);
             (void)aim_h5_h5_get_str_scalar(g, "label_found", out->label_found, sizeof(out->label_found));
             (void)aim_h5_h5_get_str_scalar(g, "label_used", out->label_used, sizeof(out->label_used));
             (void)aim_h5_h5_get_str_scalar(g, "not_evaluated", out->not_evaluated, sizeof(out->not_evaluated));
@@ -204,6 +223,10 @@ int32_t aim_h5_read_symmetry_ops(const char *h5_path, int32_t max_ops, aim_h5_sy
         double *rr = aim_h5_h5_read_f64_all(go, "residual_rho", NULL, NULL, &nn);
         double *rg = aim_h5_h5_read_f64_all(go, "residual_grad", NULL, NULL, &nn);
         double *ra = aim_h5_h5_read_f64_all(go, "residual_ratio", NULL, NULL, &nn);
+        double *rlk = aim_h5_h5_read_f64_all(go, "residual_leak", NULL, NULL, &nn); /* absent in files of a run before the orbital certificate */
+        double *ru = aim_h5_h5_read_f64_all(go, "residual_unitary", NULL, NULL, &nn);
+        double *ro = aim_h5_h5_read_f64_all(go, "residual_occupation", NULL, NULL, &nn);
+        double *rcl = aim_h5_h5_read_f64_all(go, "residual_closure", NULL, NULL, &nn);
         char *names = aim_h5_h5_read_str_arr(go, "name", &nn, &stride);
         if (det && kept && near && lowb && wobs && rr && rg && ra && names && n <= INT32_MAX) {
             *n_out = (int32_t)n;
@@ -220,12 +243,17 @@ int32_t aim_h5_read_symmetry_ops(const char *h5_path, int32_t max_ops, aim_h5_sy
                     out[k].residual_rho = rr[k];
                     out[k].residual_grad = rg[k];
                     out[k].residual_ratio = ra[k];
+                    if (rlk) out[k].residual_leak = rlk[k];
+                    if (ru) out[k].residual_unitary = ru[k];
+                    if (ro) out[k].residual_occupation = ro[k];
+                    if (rcl) out[k].residual_closure = rcl[k];
                 }
             }
         } else {
             rc = AIM_ERR_PARSE;
         }
         free(det); free(kept); free(near); free(lowb); free(wobs); free(rr); free(rg); free(ra); free(names);
+        free(rlk); free(ru); free(ro); free(rcl);
         H5Gclose(go);
     }
     if (g >= 0) H5Gclose(g);

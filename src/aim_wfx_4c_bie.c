@@ -3467,8 +3467,26 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
                     }
                 }
             }
+            /* basin pairs that the certified group maps onto each other have the same F(A, B): one pair of each orbit is
+             * summed, the others copy it (aim_sym_pair_map; obs.partner_rotation off sums every pair) */
+            aim_sym_pair_map pm;
+            memset(&pm, 0, sizeof(pm));
+            int have_pm = 0;
+            int64_t n_pair_sums = 0;
+            if (have_orb4 && aim_ctx_param_i64_or(use_ctx, "obs.partner_rotation", 1) != 0) {
+                aim_sym_group gp;
+                double *pc = (double *)malloc((size_t)n_basins * 3u * sizeof(double));
+                if (pc && aim_sym_get_4c(use_ctx, density, &gp) == AIM_OK) {
+                    for (int32_t b = 0; b < n_basins; ++b) memcpy(pc + 3 * b, basins[b].attractor_xyz, 3u * sizeof(double));
+                    have_pm = gp.n_ops > 1 && aim_sym_pair_map_build(&gp, n_basins, pc, &pm) == AIM_OK;
+                    aim_sym_group_free(&gp);
+                }
+                free(pc);
+            }
             for (int32_t a = 0; a < n_basins; ++a) {
                 for (int32_t b = a; b < n_basins; ++b) {
+                    if (have_pm && !pm.is_rep[(size_t)a * (size_t)n_basins + (size_t)b]) continue;
+                    ++n_pair_sums;
                     const double *mar = MA_re + (size_t)a * aom_mat_len, *mai = MA_im + (size_t)a * aom_mat_len;
                     const double *mbr = MA_re + (size_t)b * aom_mat_len, *mbi = MA_im + (size_t)b * aom_mat_len;
                     double tr = 0.0;
@@ -3497,6 +3515,19 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
                     F_ab[(size_t)b * (size_t)n_basins + (size_t)a] = tr;
                 }
             }
+            if (have_pm) {
+                for (int32_t a = 0; a < n_basins; ++a) {
+                    for (int32_t b = a + 0; b < n_basins; ++b) {
+                        const size_t ab = (size_t)a * (size_t)n_basins + (size_t)b;
+                        if (pm.is_rep[ab]) continue;
+                        const double v = F_ab[(size_t)pm.rep_a[ab] * (size_t)n_basins + (size_t)pm.rep_b[ab]];
+                        F_ab[ab] = v;
+                        F_ab[(size_t)b * (size_t)n_basins + (size_t)a] = v;
+                    }
+                }
+            }
+            aim_sym_work_add(use_ctx, AIM_SYM_WORK_PAIRS, n_pair_sums);
+            aim_sym_pair_map_free(&pm);
         }
         free(MA_re); free(MA_im); free(CA_re); free(CA_im);
     }
