@@ -1578,6 +1578,16 @@ foreach(tgt IN LISTS AIM_ALL_TARGETS)
   endif()
 endforeach()
 
+# Input-path refusals: a malformed or ambiguous input is refused with a status, never loaded as something else.
+# `aim bundle` is a command-line behaviour; the command line is not part of the hosted bundle, so it has no hosted twin.
+add_executable(test_cli_bundle_args_c tests/test_cli_bundle_args.c)
+target_compile_definitions(test_cli_bundle_args_c PRIVATE
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+aim_apply_c_flags(test_cli_bundle_args_c FALSE)
+add_test(NAME c_cli_bundle_args COMMAND test_cli_bundle_args_c)
+add_dependencies(test_cli_bundle_args_c aim_cli)
+
 # 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
 # at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
 # and also gets the label hosted. Any other test is quick.

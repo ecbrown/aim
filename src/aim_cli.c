@@ -2265,11 +2265,28 @@ static int cmd_bundle(int argc, char **argv)
     }
     const char *h5 = argv[2];
     const char *title = argv[3];
+    int nmols = (argc - 4) / 4;
+    /* The BIE mode (off|on|auto or 0|1|2) and the integrals mode (0|1|2) of every molecule are read before any file is
+     * created: a typo in the last molecule must not leave a bundle of the others, and a mode that is not one of the
+     * documented values is an error, never another mode. */
+    for (int k = 0; k < nmols; ++k) {
+        const char *mid = argv[4 + 4 * k + 0];
+        const char *bie_arg = argv[4 + 4 * k + 2];
+        const char *ints_arg = argv[4 + 4 * k + 3];
+        int32_t mode = 0;
+        if (!parse_bie_arg(bie_arg, &mode)) {
+            fprintf(stderr, "ERROR: bundle molecule %s: BIE mode '%s' is not off, on, auto, 0, 1 or 2\n", mid, bie_arg);
+            return 2;
+        }
+        if (!cli_parse_int_range(ints_arg, 0, 2, &mode)) {
+            fprintf(stderr, "ERROR: bundle molecule %s: integrals mode '%s' is not 0, 1 or 2\n", mid, ints_arg);
+            return 2;
+        }
+    }
     if (aim_h5_project_create(h5, title) != AIM_OK) {
         fprintf(stderr, "ERROR: aim_h5_project_create(%s) failed\n", h5);
         return 1;
     }
-    int nmols = (argc - 4) / 4;
     for (int k = 0; k < nmols; ++k) {
         const char *mid = argv[4 + 4 * k + 0];
         const char *wfx = argv[4 + 4 * k + 1];
@@ -2299,9 +2316,9 @@ static int cmd_bundle(int argc, char **argv)
             fprintf(stderr, "bundle %s [%d/%d] %s\n", h5, k + 1, nmols, mid);
             fflush(stderr);
         }
-        int32_t do_bie = AIM_H5_BIE_AUTO;
-        if (!parse_bie_arg(argv[4 + 4 * k + 2], &do_bie)) do_bie = atoi(argv[4 + 4 * k + 2]);
-        int32_t do_ints = atoi(argv[4 + 4 * k + 3]);
+        int32_t do_bie = AIM_H5_BIE_AUTO, do_ints = 0;
+        (void)parse_bie_arg(argv[4 + 4 * k + 2], &do_bie);                 /* both read and checked above */
+        (void)cli_parse_int_range(argv[4 + 4 * k + 3], 0, 2, &do_ints);
         char spec[2048];
         if (snprintf(spec, sizeof(spec), "%s#%s", h5, mid) >= (int)sizeof(spec)) {
             exit_rc = 1;
