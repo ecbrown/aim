@@ -339,6 +339,14 @@ typedef struct aim_electric_response_report {
     double  closure_error_charge_deriv;
     double  smallest_rotation_curvature_ha;
     int32_t n_negative_rotation_curvatures;
+    /* A refusal with AIM_ERR_PRECISION because the rotation Hessian has a mode that the data cannot tell from a null mode
+     * (|eigenvalue| not above 1e-8 of the largest) fills smallest_rotation_curvature_ha and names the mode here: the
+     * occupied orbital and the virtual orbital (from 0, the first virtual being 0) with the largest weight in it, its
+     * eigenvalue in hartree and its ratio to the largest eigenvalue. A response that succeeds sets the two indices to -1. */
+    int32_t null_mode_occupied;
+    int32_t null_mode_virtual;
+    double  null_mode_eigenvalue_ha;
+    double  null_mode_ratio;
 } aim_electric_response_report;
 
 AIM_API int32_t aim_eval_electric_response(

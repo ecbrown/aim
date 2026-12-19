@@ -23,6 +23,24 @@
 
 #define AIM_RSP_PPM 1e6
 
+/* A mode of the orbital-rotation Hessian that the data cannot tell from a null mode. The Hessian of a converged determinant
+ * is known to the accuracy of its density, so the exact null mode of a family of determinants that rotate into one another
+ * (the symmetry-broken ground state of a linear molecule, which is what OH- is in the compact basis: sigma^8 pi^2, 1.09 Ha
+ * below the cylindrical state) is computed at 1e-12 to 4e-12 of the largest eigenvalue with either sign (OH-, seven bond
+ * lengths: -3.3e-10, -5.3e-10, -1.3e-11, +1.7e-10, +3.1e-10, +4.1e-10, +2.0e-10 Ha against 224), and the threshold of 1e-12
+ * that stood here lay inside that noise and was decided by it. A mode at or below AIM_RSP_NULL_MODE_RATIO of the largest
+ * eigenvalue is refused, in the electric and in the magnetic response alike (HCO+ in the compact basis, a symmetry-broken
+ * state too, has its null mode at +5.8e-8 Ha, 2.6e-10 of the largest). The least curvature of a closed-shell determinant
+ * that is a minimum is far above it (OH-: the mode next to the null one is 1.5e-3 to 2.2e-3 of the largest). */
+#define AIM_RSP_NULL_MODE_RATIO 1e-8
+
+typedef struct aim_rsp_null_mode {
+    int32_t occupied;   /* -1 when no mode was refused */
+    int32_t virt;
+    double  eigenvalue;
+    double  ratio;
+} aim_rsp_null_mode;
+
 typedef struct aim_rsp_grid {
     int32_t  n_atoms;
     aim_int  n_pts;
@@ -1100,7 +1118,7 @@ static int32_t aim_rsp_london_cphf(aim_ctx *ctx, const aim_wfn *w, const aim_wfn
             double scale = fmax(fabs(eval[0]), fabs(eval[nrot - 1]));
             *min_curvature = eval[0];
             for (int k = 0; k < nrot && rc == AIM_OK; ++k) {
-                if (!(fabs(eval[k]) > 1e-12 * scale)) {
+                if (!(fabs(eval[k]) > AIM_RSP_NULL_MODE_RATIO * scale)) {
                     rc = AIM_ERR_PRECISION;
                     break;
                 }
@@ -1746,10 +1764,17 @@ static int32_t aim_rsp_electric_cphf(
     double *min_curvature_out,
     int32_t *n_negative_out,
     int32_t *n_occ_out,
-    double *occ_val_out)
+    double *occ_val_out,
+    aim_rsp_null_mode *null_mode_out)
 {
     int32_t n = w->nao;
     int single = fabs(w->nelec - 1.0) < 1e-6;
+    if (null_mode_out) {
+        null_mode_out->occupied = -1;
+        null_mode_out->virt = -1;
+        null_mode_out->eigenvalue = 0.0;
+        null_mode_out->ratio = 0.0;
+    }
     if (!w->dm1_ao || !w->no_occ || w->wfx_is_spinor || w->mo_C_im || w->n_edf ||
         w->no_exchange || (w->n_xc_modes &&
                            !((single && aim_rsp_exact_one_electron_cumulant(w)) ||
@@ -1912,7 +1937,24 @@ static int32_t aim_rsp_electric_cphf(
                     double scale = fmax(fabs(eval[0]), fabs(eval[nrot - 1]));
                     *min_curvature_out = eval[0];
                     for (int32_t k = 0; k < nrot; ++k) {
-                        if (!(fabs(eval[k]) > 1e-12 * scale)) { rc = AIM_ERR_PRECISION; break; }
+                        if (!(fabs(eval[k]) > AIM_RSP_NULL_MODE_RATIO * scale)) {
+                            rc = AIM_ERR_PRECISION;
+                            if (null_mode_out) {
+                                /* the mode is the column k of modes, its rows are the pairs (occupied i, virtual a) in the
+                                 * order of the Hessian: row = i * nv + (a - no) */
+                                size_t best = 0;
+                                double weight = 0.0;
+                                for (size_t row = 0; row < nr; ++row) {
+                                    const double c = fabs(modes[row * nr + (size_t)k]);
+                                    if (c > weight) { weight = c; best = row; }
+                                }
+                                null_mode_out->occupied = (int32_t)(best / (size_t)nv);
+                                null_mode_out->virt = (int32_t)(best % (size_t)nv);
+                                null_mode_out->eigenvalue = eval[k];
+                                null_mode_out->ratio = fabs(eval[k]) / scale;
+                            }
+                            break;
+                        }
                         if (eval[k] < 0.0) ++(*n_negative_out);
                     }
                     if (rc == AIM_OK) rc = aim_dgemm(1, 0, nrot, 3, nrot, 1.0, modes, rhs, 0.0, Xrot);
@@ -2870,9 +2912,19 @@ int32_t aim_eval_electric_response(
 
     double mu_mol[3] = {0.0}, alpha_mol[9] = {0.0}, min_curv = NAN, occ_val = 2.0;
     int32_t n_neg = 0, no = 0;
+    aim_rsp_null_mode null_mode;
     rc = aim_rsp_electric_cphf(ctx, resp_wfn, coc, C_mo, C1_occ, D1, mu_mol, alpha_mol,
-                               &min_curv, &n_neg, &no, &occ_val);
+                               &min_curv, &n_neg, &no, &occ_val, &null_mode);
     if (rc != AIM_OK) {
+        if (rc == AIM_ERR_PRECISION && rep_out && null_mode.occupied >= 0) {
+            memset(rep_out, 0, sizeof(*rep_out));
+            rep_out->n_atoms = nat;
+            rep_out->smallest_rotation_curvature_ha = min_curv;
+            rep_out->null_mode_occupied = null_mode.occupied;
+            rep_out->null_mode_virtual = null_mode.virt;
+            rep_out->null_mode_eigenvalue_ha = null_mode.eigenvalue;
+            rep_out->null_mode_ratio = null_mode.ratio;
+        }
         free(C_mo); free(C1_occ); free(D1); aim_wfn_destroy(owned_response);
         return rc;
     }
@@ -3387,6 +3439,8 @@ int32_t aim_eval_electric_response(
             memset(rep_out, 0, sizeof(*rep_out));
             double z_sum = 0.0;
             for (int32_t c = 0; c < nat; ++c) z_sum += resp_wfn->atomic_Z[c];
+            rep_out->null_mode_occupied = -1;
+            rep_out->null_mode_virtual = -1;
             rep_out->n_atoms = nat;
             rep_out->n_basins = nb;
             rep_out->n_non_nuclear = n_nna;

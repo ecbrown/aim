@@ -121,6 +121,34 @@ int main(int argc, char **argv)
                     "one-orbital atom has no frontier transition and has analytic diamagnetic shielding")) return 1;
         aim_wfn_destroy(atom);
     }
+    /* The electric response refuses a determinant whose orbital-rotation Hessian has a null mode, the same way at every bond
+     * length. In the compact built-in basis OH- cannot bind its extra electron in the pi shell (the cylindrical
+     * 1sigma^2 2sigma^2 3sigma^2 1pi^4 determinant lies 1.09 Ha above, pi at +1.17 Ha). Effectively the anion ejects an
+     * electron, leaving the hydroxyl X 2Pi core with its degenerate, partly filled 1pi shell, which a closed-shell
+     * determinant cannot represent; RHF therefore pairs the electrons as sigma^8 pi^2, breaking the cylindrical symmetry
+     * (one pi component doubly occupied, the displaced pair in a 4sigma continuum-like orbital at +0.56 Ha). The
+     * rotations of that solution about the axis form an exact null mode of the response Hessian (HOMO into the first
+     * virtual orbital), computed at 1e-12 of the largest eigenvalue with either sign, so the response is refused. A diffuse
+     * basis (0.0.2.x) binds the electron in pi and restores the closed-shell 1Sigma+ state. */
+    {
+        static const double bond[7] = {1.60, 1.70, 1.80, 1.83, 1.86, 1.90, 2.00};
+        const double z_oh[2] = {8.0, 1.0};
+        for (int b = 0; b < 7; ++b) {
+            const double x_oh[6] = {0.0, 0.0, 0.0, 0.0, 0.0, bond[b]};
+            aim_wfn *oh = aim_wfn_from_geometry(ctx, 2, z_oh, x_oh, -1, 1, NULL);
+            aim_electric_basin_result oh_basins[8];
+            aim_electric_response_report oh_rep;
+            memset(oh_basins, 0, sizeof(oh_basins));
+            memset(&oh_rep, 0, sizeof(oh_rep));
+            const int32_t oh_rc = oh ? aim_eval_electric_response(ctx, oh, 8, oh_basins, NULL, &oh_rep) : AIM_ERR_ARG;
+            if (!expect(oh_rc == AIM_ERR_PRECISION && oh_rep.null_mode_occupied == 4 && oh_rep.null_mode_virtual == 0 &&
+                        oh_rep.null_mode_ratio > 0.0 && oh_rep.null_mode_ratio < 1e-8 &&
+                        fabs(oh_rep.null_mode_eigenvalue_ha) < 1e-8 * 224.0,
+                        "OH- in the compact basis: the response is refused, with the HOMO-to-LUMO null mode named, at every bond length"))
+                return 1;
+            aim_wfn_destroy(oh);
+        }
+    }
     /* 1. H2O State Interaction <Psi_0|Op|Psi_1> over state-averaged selector basins */
     double e0 = 0.0;
     aim_wfn *w_h2o = aim_wfn_from_geometry(ctx, 3, z_w, x_w, 0, 0, &e0);
