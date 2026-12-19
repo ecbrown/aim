@@ -3320,7 +3320,8 @@ int32_t aim_eval_electric_response(
                     }
                     mean_rhs /= (double)nb;
                     for (int32_t a = 0; a < nb; ++a) dq_rhs[a] -= mean_rhs;
-                    memset(phi_sol, 0, (size_t)nb * sizeof(double));
+                    /* nb > 1 here; the unsigned 32-bit conversion gives the size a range no -O level can lose */
+                    memset(phi_sol, 0, (size_t)(uint32_t)nb * sizeof(double));
                     for (int32_t k = 0; k < nb; ++k) {
                         if (!(L_eval[k] > 1e-13 * lmax)) continue;
                         double proj = 0.0;

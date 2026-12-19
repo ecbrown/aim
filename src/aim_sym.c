@@ -2709,8 +2709,9 @@ AIM_INTERNAL int32_t aim_sym_crystal_space_group(
     out->n_ops = n_found;
     out->n_atoms = n_atoms;
     out->geom_tol = geom_tol;
-    out->ops = (aim_sym_op *)calloc((size_t)n_found, sizeof(aim_sym_op));
-    out->atom_perm_buf = (int32_t *)calloc((size_t)n_found * (size_t)n_atoms, sizeof(int32_t));
+    /* n_found >= 1 and n_atoms >= 1 here; the unsigned 32-bit conversions give the sizes a range no -O level can lose */
+    out->ops = (aim_sym_op *)calloc((size_t)(uint32_t)n_found, sizeof(aim_sym_op));
+    out->atom_perm_buf = (int32_t *)calloc((size_t)(uint32_t)n_found * (size_t)(uint32_t)n_atoms, sizeof(int32_t));
     if (!out->ops || !out->atom_perm_buf) {
         free(found); free(perm_pool); aim_sym_group_free(out); return AIM_ERR_NOMEM;
     }

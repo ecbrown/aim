@@ -1596,10 +1596,33 @@ aim_add_c_test_pair(c_one_electron_pair one_electron_pair LOCK one_electron_pair
 target_compile_definitions(test_one_electron_pair_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
 add_dependencies(test_one_electron_pair_c aim_cli)
 
+# B32: the library compiles warning-free at every optimisation level, not only at the one of the build type (GCC 16 found
+# -Werror=format-truncation at -O0 where -O2 had proved the range; -O1 and -O3 found further ones). The check compiles the
+# library sources at -O0, -O1, -Os and -O3 with the flags and definitions of the library target; nothing is linked.
+if(NOT MSVC)
+  foreach(_lvl O0 O1 Os O3)
+    add_library(aim_check_${_lvl} OBJECT EXCLUDE_FROM_ALL ${AIM_MODULE_RELPATHS})
+    target_include_directories(aim_check_${_lvl}
+      PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(aim_check_${_lvl} PRIVATE AIM_BUILD_SHARED=1)
+    set_target_properties(aim_check_${_lvl} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    aim_apply_public_abi(aim_check_${_lvl} FALSE)
+    aim_apply_c_flags(aim_check_${_lvl} TRUE)
+    target_compile_options(aim_check_${_lvl} PRIVATE -${_lvl})
+  endforeach()
+  # Four library compiles from scratch (about 3.5 minutes on 3 jobs under load): a slow test with its own label, outside
+  # the quick gate; ctest -L warnings runs it alone.
+  add_test(NAME c_warning_levels
+           COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_warning_levels.sh" "${CMAKE_COMMAND}"
+                   "${CMAKE_CURRENT_BINARY_DIR}" "${AIM_TEST_THREAD_COUNT}")
+  set_tests_properties(c_warning_levels PROPERTIES LABELS warnings RESOURCE_LOCK warning_levels_build)
+endif()
+
 # 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
 # at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
 # and also gets the label hosted. Any other test is quick.
-set(AIM_SLOW_TESTS manual_series_verify manual_provenance_verify c_manual_provenance
+set(AIM_SLOW_TESTS c_warning_levels manual_series_verify manual_provenance_verify c_manual_provenance
     c_fci_stark c_fci_joint_shielding c_ion_precision c_mc_aim c_example_annulene_aromaticity
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o
@@ -1608,7 +1631,7 @@ set(AIM_SLOW_TESTS manual_series_verify manual_provenance_verify c_manual_proven
     c_density_basins_tail_lih_631gs c_density_basins_tail_lih_def2tzvp
     c_basin_exact_planar_pitchfork_0.001 c_basin_exact_pitchfork_2.5e-4_x3.5_tilted
     c_basin_exact_pitchfork_3e-5 c_basin_exact_pitchfork_3e-6 c_basin_exact_pitchfork_3e-6_x10)
-set(_aim_worker_tests c_angular_bounds c_auto_scf c_nuclear_model c_external_charges c_basin_flow_reflections c_basin_flow_signed_permutations
+set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_nuclear_model c_external_charges c_basin_flow_reflections c_basin_flow_signed_permutations
     c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
     c_density_jet_occupation c_ga44 c_h5_workflows c_integrals c_integrals_h2p c_integrals_provider_libcint
