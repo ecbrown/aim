@@ -21,6 +21,11 @@ extern "C" {
 AIM_API int32_t aim_version_major(void);
 AIM_API int32_t aim_version_minor(void);
 AIM_API int32_t aim_version_patch(void);
+AIM_API int32_t aim_version_tweak(void);
+/* AIM_VERSION_NUMBER (export.h) of the library that is running: a bridge compares it with the AIM_VERSION_NUMBER of the
+ * header it was compiled against. aim_version_string() is its AIM_VERSION_STRING, "0.0.2" or "0.0.2.1", a static string. */
+AIM_API int32_t aim_version(void);
+AIM_API const char *aim_version_string(void);
 AIM_API int32_t aim_has_openmp(void);
 AIM_API int32_t aim_has_legacy_literature(void);
 AIM_API int32_t aim_available_cpus(void);

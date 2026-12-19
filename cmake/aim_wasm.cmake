@@ -20,7 +20,7 @@ if(AIM_ENABLE_WASM AND AIM_ZIG_EXECUTABLE)
             -target wasm32-wasi
             -std=c17 -O2 -ffp-contract=off
             -Wall -Wextra -Wpedantic -Werror=vla -Werror
-            -DAIM_DISABLE_DLOPEN -DAIM_DISABLE_PTHREADS
+            -DAIM_DISABLE_POSIX -DAIM_DISABLE_DLOPEN -DAIM_DISABLE_PTHREADS
             -mexec-model=reactor
             -Wl,--export-dynamic
             -I "${CMAKE_CURRENT_BINARY_DIR}/hosted"

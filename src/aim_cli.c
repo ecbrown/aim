@@ -413,7 +413,7 @@ static void print_usage(FILE *fp)
     fprintf(fp,
             "Usage:\n"
             "  %s --version\n"
-            "  %s run [<input.wfx|input.h5|mol.xyz>] [--in ...] [--h5|--aimh5|--aim_h5|--wfx [out]]\n"
+            "  %s run [<input.wfx|input.aimh5|mol.xyz>] [--in ...] [--aimh5|--aim_h5|--h5 [out.aimh5]] [--wfx [out.wfx]]\n"
             "     [--df exact|polish|only|cartoon|off] [--cartoon] [--selector <rho|f_of_rho|J0_space>]\n"
             "     [--df-max-l 0..16] [--df-aux-lindep <tol>] [--df-metric-lindep <tol>] [--df-tau <bohr2>]\n"
             "     [--df-xc-tol <tol>] [--df-tier2 on|off|--df-no-tier2] [--df-tier2-tol <tol>] [--df-validate-samples <N>]\n"
@@ -543,15 +543,16 @@ static void write_json_f64(FILE *fp, double v)
 }
 
 /* Basin interaction energies were requested with --iqa before 0.0.2. IQA now names only the literature
- * method behind --legacy oviedo-iqa, so the old spelling is refused rather than aliased. */
+ * method behind --legacy oviedo-iqa, so the old spelling is refused rather than aliased: exit status 2, and a message
+ * that says what to type. main() asks every subcommand, so that no command reads the old flag as something else. */
 static int cli_reject_iqa_flag(const char *arg)
 {
     if (!arg || strncmp(arg, "--", 2) != 0) return 0;
     const char *f = arg + 2;
     if (strncmp(f, "no-", 3) == 0) f += 3;
     if (strncmp(f, "iqa", 3) != 0 || (f[3] != '\0' && f[3] != '-' && f[3] != '=')) return 0;
-    fprintf(stderr, "ERROR: %s was renamed to the basin interaction energies flag (--bie, --no-bie, --bie-curvature); "
-                    "IQA now names only the literature method (--legacy oviedo-iqa)\n", arg);
+    fprintf(stderr, "ERROR: %s was renamed in 0.0.2: use --bie (--bie off|on|auto, --no-bie, --bie-curvature), the basin "
+                    "interaction energies; IQA now names only the literature method (--legacy oviedo-iqa)\n", arg);
     return 1;
 }
 
@@ -1359,8 +1360,7 @@ static int write_run_json(
                                  ? "completed"
                                  : "completed_with_warning";
     char ver[32];
-    (void)snprintf(ver, sizeof(ver), "%d.%d.%d",
-                   aim_version_major(), aim_version_minor(), aim_version_patch());
+    (void)snprintf(ver, sizeof(ver), "%s", aim_version_string());
 
     fputs("{\n", fp);
     fputs("  \"engine_version\": ", fp); write_json_str(fp, ver); fputs(",\n", fp);
@@ -1847,8 +1847,9 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
 
     int want_h5 = 0;
     int want_wfx = 0;
-    int explicit_h5_flag = 0;
-    const char *h5_ext = ".h5";
+    /* Every output extension that aim chooses is .aimh5: an AIM container never takes the name of a host program's
+     * <job>.h5 checkpoint. A path the caller types is kept as typed. */
+    const char *h5_ext = ".aimh5";
     char out_h5_buf[2048] = {0};
     char out_wfx_buf[2048] = {0};
     char temp_h5_buf[2048] = {0};
@@ -1876,16 +1877,9 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
             const char *p = argv[++i];
             if (is_h5_path_like(p)) in_h5 = p;
             else in_wfx = p;
-        } else if (strcmp(arg, "--out-h5") == 0 && i + 1 < argc) {
+        } else if ((strcmp(arg, "--out-h5") == 0 || strcmp(arg, "--out-aim_h5") == 0 ||
+                    strcmp(arg, "--out-aim-h5") == 0 || strcmp(arg, "--out-aimh5") == 0) && i + 1 < argc) {
             want_h5 = 1;
-            explicit_h5_flag = 1;
-            h5_ext = ".h5";
-            out_h5 = argv[++i];
-        } else if ((strcmp(arg, "--out-aim_h5") == 0 || strcmp(arg, "--out-aim-h5") == 0 ||
-                    strcmp(arg, "--out-aimh5") == 0) && i + 1 < argc) {
-            want_h5 = 1;
-            explicit_h5_flag = 1;
-            h5_ext = ".aimh5";
             out_h5 = argv[++i];
         } else if (strcmp(arg, "--out-wfx") == 0 && i + 1 < argc) {
             want_wfx = 1;
@@ -1893,8 +1887,6 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         } else if (strcmp(arg, "--h5") == 0 || strcmp(arg, "--aim_h5") == 0 ||
                    strcmp(arg, "--aim-h5") == 0 || strcmp(arg, "--aimh5") == 0) {
             want_h5 = 1;
-            explicit_h5_flag = 1;
-            h5_ext = (strcmp(arg, "--h5") == 0) ? ".h5" : ".aimh5";
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 const char *nxt = argv[i + 1];
                 int nxt_is_in = ends_with_ci(nxt, ".wfx") || ends_with_ci(nxt, ".wfn") ||
@@ -2024,10 +2016,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         fprintf(stderr, "ERROR: aim run requires an input (--in-wfx, --in-h5, --in, or positional path)\n");
         return 2;
     }
-    if (!want_h5 && !want_wfx && !out_h5 && !out_wfx) {
-        want_h5 = 1;
-        h5_ext = ".h5";
-    }
+    if (!want_h5 && !want_wfx && !out_h5 && !out_wfx) want_h5 = 1;
     char stem[2048] = {0};
     if ((want_h5 && !out_h5) || (want_wfx && !out_wfx)) {
         if (!derive_input_stem(in_h5 ? in_h5 : in_wfx, stem, sizeof(stem))) {
@@ -2043,17 +2032,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         out_wfx = out_wfx_buf;
     }
     if (want_h5 && !out_h5) {
-        const char *chosen_ext = h5_ext;
-        if (!explicit_h5_flag) {
-            if (snprintf(out_h5_buf, sizeof(out_h5_buf), "%s.h5", stem) >= (int)sizeof(out_h5_buf)) {
-                fprintf(stderr, "ERROR: output H5 path too long\n");
-                return 2;
-            }
-            if (is_foreign_existing_file(out_h5_buf)) {
-                chosen_ext = ".aimh5";
-            }
-        }
-        if (snprintf(out_h5_buf, sizeof(out_h5_buf), "%s%s", stem, chosen_ext) >= (int)sizeof(out_h5_buf)) {
+        if (snprintf(out_h5_buf, sizeof(out_h5_buf), "%s%s", stem, h5_ext) >= (int)sizeof(out_h5_buf)) {
             fprintf(stderr, "ERROR: output H5 path too long\n");
             return 2;
         }
@@ -2069,7 +2048,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     }
     if (!out_h5) {
         if (!out_wfx ||
-            snprintf(temp_h5_buf, sizeof(temp_h5_buf), "%s.aim_work.%d.h5", out_wfx, aim_cli_pid()) >= (int)sizeof(temp_h5_buf)) {
+            snprintf(temp_h5_buf, sizeof(temp_h5_buf), "%s.aim_work.%d.aimh5", out_wfx, aim_cli_pid()) >= (int)sizeof(temp_h5_buf)) {
             fprintf(stderr, "ERROR: working H5 path too long\n");
             return 2;
         }
@@ -2077,7 +2056,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         cleanup_temp_h5 = 1;
     }
     if (!cleanup_temp_h5 && is_foreign_existing_file(out_h5)) {
-        fprintf(stderr, "ERROR: refusing to overwrite existing non-aim_h5 file %s (use --aimh5 to write .aimh5 without colliding with a host .h5)\n", out_h5);
+        fprintf(stderr, "ERROR: refusing to overwrite existing non-aim_h5 file %s (a host program's checkpoint?); name an .aimh5 output\n", out_h5);
         return 1;
     }
 
@@ -2202,8 +2181,8 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         char ints_label[12];
         if (ints_mode < 0) snprintf(ints_label, sizeof(ints_label), "auto");
         else snprintf(ints_label, sizeof(ints_label), "%d", (int)ints_mode);
-        fprintf(stderr, "aim %d.%d.%d | %s -> %s (threads=%d, bie=%s, ints=%s)\n",
-                aim_version_major(), aim_version_minor(), aim_version_patch(),
+        fprintf(stderr, "aim %s | %s -> %s (threads=%d, bie=%s, ints=%s)\n",
+                aim_version_string(),
                 in_h5 ? in_h5 : in_wfx, cleanup_temp_h5 ? out_wfx : out_h5,
                 (int)aim_ctx_num_threads(ctx), bie_label, ints_label);
         fflush(stderr);
@@ -6259,7 +6238,7 @@ static void mcp_dispatch(const char *line)
         printf(",\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},"
                "\"serverInfo\":{\"name\":");
         write_json_str(stdout, AIM_CLI_NAME);
-        printf(",\"version\":\"%d.%d.%d\"}}}\n", aim_version_major(), aim_version_minor(), aim_version_patch());
+        printf(",\"version\":\"%s\"}}}\n", aim_version_string());
     } else if (aim_json_string_equal(method, "ping")) {
         mcp_begin(id); fputs(",\"result\":{}}\n", stdout);
     } else if (aim_json_string_equal(method, "tools/list")) {
@@ -6357,7 +6336,7 @@ static const char *http_route(char *request, const char *path, char *body, size_
     } else if (strcmp(target, "/summary") == 0 && path) {
         if (!cli_summary_json(path, body, cap)) return "422 Unprocessable Content";
     } else if (strcmp(target, "/") == 0 || strcmp(target, "/summary") == 0) {
-        snprintf(body, cap, "{\"status\":\"ok\",\"version\":\"%d.%d.%d\"}", aim_version_major(), aim_version_minor(), aim_version_patch());
+        snprintf(body, cap, "{\"status\":\"ok\",\"version\":\"%s\"}", aim_version_string());
     } else return "404 Not Found";
     return "200 OK";
 }
@@ -6440,9 +6419,7 @@ static int cmd_serve(int argc, char **argv)
 int main(int argc, char **argv)
 {
     if (argc >= 2 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0)) {
-        printf("%s %d.%d.%d (hdf5=%d)\n",
-               AIM_CLI_NAME, aim_version_major(), aim_version_minor(), aim_version_patch(),
-               (int)aim_has_hdf5());
+        printf("%s %s (hdf5=%d)\n", AIM_CLI_NAME, aim_version_string(), (int)aim_has_hdf5());
         return 0;
     }
     if (argc >= 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
@@ -6452,6 +6429,10 @@ int main(int argc, char **argv)
     if (argc < 2) {
         print_usage(stderr);
         return 2;
+    }
+
+    for (int i = 2; i < argc; ++i) {
+        if (cli_reject_iqa_flag(argv[i])) return 2;
     }
 
     if (strcmp(argv[1], "run") == 0) return cmd_run(argc, argv);

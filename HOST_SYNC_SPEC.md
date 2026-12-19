@@ -125,6 +125,417 @@ has SHA-256 `7bd2c32d59ac6b2e6a1d605e6800f45fe0c505e3263e1f90fa2463c7c972421b`. 
 imported Git tree by file content and executable mode. Import future verified official archives into `upstream-release`
 and merge the new release into `aim` so downstream changes can be compared against each upstream snapshot.
 
+## Interface version and migration from 0.0.1
+
+Hosts branch from the `v0.0.2` tag and freeze the interfaces they use there. `include/aim/export.h` (and the hosted
+`aim.h`) define `AIM_VERSION_MAJOR`, `_MINOR`, `_PATCH` and `_TWEAK` (0 for a release, `n` for the host-qualification patch
+release `0.0.2.n`), `AIM_VERSION_NUMBER` (`1000000 * MAJOR + 10000 * MINOR + 100 * PATCH + TWEAK`: 0.0.2 is 200, 0.0.2.1 is
+201), `AIM_VERSION_AT_LEAST(major, minor, patch)` and `AIM_VERSION_STRING` as plain literals that work in `#if`,
+`static_assert` and `_Static_assert`, in a modular and in a hosted build and in C++17. At run time `aim_version()` returns the
+`AIM_VERSION_NUMBER` of the library, `aim_version_string()` its string and `aim_version_major/minor/patch/tweak()` the parts.
+`AIM_VERSION_STRING` is the one formatter of the version, three parts for a release and four for a patch release: `aim --version`,
+the `engine_version` of the run summary and of `/aim`, the `version` of the container JSON, the MCP and HTTP replies and the manual
+print that string and no other (`c_version_tweak_*` compile the macros of a header with a tweak, `c_version_sites` finds a source
+that formats the parts itself). The ES-HDF layout written by `aim_h5_export_eshdf` keeps its three-integer application version,
+which the layout defines. A bridge pins the oldest release it was written for and refuses a library of another release:
+
+```c
+#if !AIM_VERSION_AT_LEAST(0, 0, 2)
+#  error "this bridge needs aim 0.0.2 or later"
+#endif
+/* shared libaim only; a hosted bundle is compiled with its own header */
+if (aim_version() != AIM_VERSION_NUMBER) { /* report both numbers and stop */ }
+```
+
+A host that qualifies in a patch release records the `AIM_VERSION_STRING` it ran against in its receipts. The edit list for a
+bridge written against 0.0.1 (changed argument lists, the IQA to BIE renames, structures that changed layout, new defaults) is
+[docs/migration-0.0.1-to-0.0.2.md](docs/migration-0.0.1-to-0.0.2.md); a Fortran `interface` block is not checked by a compiler
+and needs the same edits.
+
+## Vendoring the hosted bundle
+
+Every host takes the hosted `aim.h` and `aim.c` the same way, from an aim build with `tools/vendor_hosted_aim.sh` (POSIX `sh`; it needs
+one of `sha256sum`, `shasum`, `cmake` or `openssl` for digests, and `git` only to record the commit):
+
+```sh
+cmake --build <aim build> --target aim_hosted_bundle
+sh tools/vendor_hosted_aim.sh --build-dir <aim build> <directory of the host source tree that holds aim>
+sh tools/vendor_hosted_aim.sh --verify <that directory>
+```
+
+It writes four files into the directory and nothing else:
+
+| File | Content |
+| --- | --- |
+| `aim.h`, `aim.c` | the bundle of the build, byte for byte |
+| `aim.LICENSE` | the MIT license text of aim, which travels with every copy of the bundle; it is not called `LICENSE`, which a host tree already has |
+| `aim.manifest` | `aim_version`, `aim_int_model` (`ILP64` or `LP64`), `aim_source_commit`, `aim_source_tree` (`clean`, `dirty` or `unknown`) and the sha256 of the three files above, in `sha256sum` format |
+
+The script refuses, with exit status 2 and nothing copied, when the bundle is stale. The generator (`tools/bundle_hosted_aim.cmake`) writes
+`hosted/aim_bundle_inputs.txt` beside the bundle: the sha256 of every file that it read (the public headers, the internal headers, every
+module, `LICENSE`, and the generator itself) and of the two files that it wrote. The bundle is stale when the digest of any input differs
+from the stamp, when an input is missing, when a public header exists that the stamp does not list, or when `aim.h` or `aim.c` is not what the
+generator wrote; the check reads files and does not trust modification times, so a touched source does not make a bundle stale and an
+edited one does. The message names the files and the cure, to rebuild the
+target `aim_hosted_bundle`. `--check` makes the check alone; `--verify` compares a vendored directory with its manifest and with the version
+macros of its `aim.h`, and exits 2 on any difference. `--build-dir` defaults to `AIM_BUILD_DIR`, then to `build-dev` or `build` below the
+tree that holds the script; `--source-dir` defaults to the tree that the build was configured from (its `CMakeCache.txt`).
+
+Rules for a host:
+
+- Vendor from the aim build of the tag that the qualification names, commit the four files as one commit of the host's `aim-<host>` branch, and put
+  the tag and the digests of the manifest in its message. A host that keeps its own banner or character set in the copy (OpenMolcas keeps ASCII
+  and a license banner) makes that edit in a later commit; `--verify` then reports the edit, and the qualification record states it.
+- Compile `aim.c` as the section "Floating-point requirement" says: no fast-math option, `-ffp-contract=off` on GCC and clang, and on icx
+  `-fp-model=precise` (`/fp:precise` on Windows): icx's default model is fast, and `aim.h` stops the compile with an `#error` that says so. The same copy builds the host's in-process bridge and, for a Fortran host, the `ISO_C_BINDING` interfaces: after a re-vendoring, check them
+  against `docs/migration-0.0.1-to-0.0.2.md`, since no compiler checks an argument list across languages.
+- A host that compiles `aim.c` where a part of the system layer is missing defines `AIM_DISABLE_PTHREADS` (no OS threads: every
+  context is serial, except one with the host's own executor), `AIM_DISABLE_DLOPEN` (no loading of shared objects) or
+  `AIM_DISABLE_POSIX` (no `<unistd.h>`, no `<sys/stat.h>`, no POSIX feature macros; it implies the other two) for that file.
+  CONVENTIONS.md, Section 1.6, says what each removes; the bundle is the same file in every case.
+- The staging script of the aim tooling (`tools/build_and_test_qc_host.sh`) vendors for PyBERTHA and BAGEL through the same script, so that a host that is
+  staged for a test gets the same four files and the same staleness check as one that is committed; the digests of the manifest go into the
+  qualification record. For ChronusQ, openLOWDIN, PySCF and MADNESS it points the host's build at the `hosted` directory of the aim build
+  (`AIM_AMALGAMATION_DIR`) and copies nothing; it makes the same staleness check first (`--check`), and refuses a build whose bundle
+  carries no stamp, that is any aim build older than the script. The committed branch of such a host still vendors with the script.
+- The CMake target `sync_hosted_library` of the aim build calls this script for the five original sibling checkouts (DIRAC, Dalton, OpenMolcas, PySCF, CP2K);
+  it writes into those checkouts, so it runs only when the maintainer has asked for the sync. It replaces the copy step of the 2026-12-05 sync notes below.
+
+## Floating-point requirement
+
+aim needs IEEE 754 floating point evaluated as written (CONVENTIONS.md 1.5): its `isfinite()` guards, the `NaN` that marks a value that was not computed,
+its error bounds and the identity of bits between derivative orders fail under a fast-math model. What a host build must do:
+
+| For | Do | Never |
+| --- | --- | --- |
+| `aim.c` and the bridge that includes `aim.h` | GCC and clang: `-ffp-contract=off`; clang-cl: `/fp:precise` and `/clang:-ffp-contract=off`; icx: `-fp-model=precise -ffp-contract=off -Wno-overriding-option` in that order on Linux (`/fp:precise` on Windows, with `/clang:-ffp-contract=off` under `/arch:AVX2`), required; MSVC: `/fp:precise`, the default | `-ffast-math`, `-Ofast`, `-ffinite-math-only`, `/fp:fast`, and icx without `/fp:precise` or `-fp-model=precise` (its default is fast): the header stops the compile with `#error`; `-funsafe-math-optimizations`, `-fassociative-math`, `-fp-model=fast`, `-ffp-model=fast`: no macro shows them, so the host's build must not pass them |
+| the executable or shared library that links aim | link without `-ffast-math` or `-Ofast`: GCC then links `crtfastmath.o`, which sets flush-to-zero and denormals-are-zero for the whole process, whatever flags the objects were compiled with | a host linked with `-Ofast` (a Fortran driver, for one) while aim runs inside it |
+
+The hosted `aim.c` sets the same itself where a compiler lets it (`#pragma STDC FP_CONTRACT OFF` for clang, clang-cl and icx, `#pragma GCC optimize
+("fp-contract=off")` for GCC, `#pragma fp_contract(off)` for cl, `#pragma float_control(precise, on)` for icx, behind the flag), so a host that compiles it with `-std=gnu17 -march=native` still
+gets values that do not depend on the derivative order; the flags above stay the requirement. A host whose build system adds a fast-math option
+to every C file, as some do for Fortran-heavy trees, compiles `aim.c` with a per-file override. The aim CMake build refuses these options in its own flags.
+Compiler macros reported for `-ffast-math`: GCC, clang and icx define `__FAST_MATH__` (and `__FINITE_MATH_ONLY__` 1, except icx); MSVC and clang for Windows define
+`_M_FP_FAST` (`/fp:fast`, also clang's `-ffp-model=fast` and `-funsafe-math-optimizations`). The table in `tests/data/fp_model_table.txt` has the macros of
+every measured mode. icx's default model is fast and defines `__NO_MATH_ERRNO__` (and `_M_FP_FAST` on Windows) without `__FAST_MATH__`; none of its
+precise models does (`-fp-model=precise`, `strict` and `consistent`; `/fp:precise` and `/fp:strict`). The header refuses icx for either macro, so a build with icx that
+says nothing about the model, or says `-fp-model=fast`, `/fp:fast` or `-fno-math-errno`, stops at the header. The aim CMake build passes the flag to every target. icx
+under `-fp-model=precise` ignores `-ffinite-math-only`, and `-ffast-math` or `-fp-model=fast=2` after it is refused. On Linux the order of the contraction flag
+matters (measured with icx 2026.0, `-O2 -march=native`): `-fp-model=precise` alone leaves `a * b + c` contracted, `-ffp-contract=off` before the model flag is silently
+overridden by it, and after it the driver warns that it overrides the model, which `-Werror` makes an error: `-fp-model=precise -ffp-contract=off -Wno-overriding-option`
+gives the precise model with no contraction (no fused instruction in the probe). clang-cl and icx contract `a * b + c` by default with
+`/arch:AVX2` (`_M_FP_CONTRACT`): pass `/clang:-ffp-contract=off` (icx also `/Qfma-`), because the pragma does not hold against an explicit `-ffp-contract=fast`.
+
+## The CLI and result contract
+
+What a host runner (a campaign script, a CI job, a CTest wrapper) may rely on in 0.0.2. Three results are kept apart: the library
+status code of a function, the exit status of the `aim` process, and the documents the process writes. `tests/test_cli_contract.c`
+(CTest `c_cli_contract`) pins the numeric values, the exit statuses, the `--iqa` refusal, the audit status token and the keys of the
+run summary; the rules for each term of a host's energy manifest are in CONVENTIONS.md 4.4 (item 5).
+
+### Library status codes (`enum aim_status`, `include/aim/export.h`)
+
+A function returns `AIM_OK` or a negative code. Any other negative value, and `-7`, which is not assigned and never returned, is a failure.
+
+| Code | Name | Meaning | A host runner |
+| --- | --- | --- | --- |
+| 0 | `AIM_OK` | done | continues |
+| -1 | `AIM_ERR_ARG` | a null or inconsistent argument; nothing written | fixes the caller |
+| -2 | `AIM_ERR_NOMEM` | an allocation failed | stops the unit |
+| -3 | `AIM_ERR_RANGE` | a count, capacity or value is outside its range (a capacity too small for the result; two charged centres at one point) | enlarges the buffer or refuses the input |
+| -4 | `AIM_ERR_IO` | a file cannot be opened, written or replaced | stops the unit |
+| -5 | `AIM_ERR_PARSE` | the file is malformed or incomplete (a count that does not match its block, a missing `<End of WFX File>`, an electron count that differs from `<Number of Electrons>` by more than 1e-3, a manifest that violates its limits) | records the export as defective; it is not a bug of the analysis |
+| -6 | `AIM_ERR_CONVERGE` | the work finished without meeting its tolerance, or a result it needs is not usable. The functions that document it (`aim_integrate_basins*`, `aim_integrate_density_basins*`, `aim_h5_run_project*`) have written every output | keeps the output as uncertified; reads `aim_basin_report.converged` per basin; never reports it as converged |
+| -7 | (unassigned) | never returned | treats it as a failure |
+| -8 | `AIM_ERR_UNSUPPORTED` | the data cannot be represented, or do not determine the requested quantity (basin interaction energies on a handle with no pair density, an energy of an operator aim does not evaluate, a four-component file given to the scalar loader, a build without HDF5) | records the observable as unavailable or unresolved, with the reason; does not substitute another quantity |
+| -9 | `AIM_ERR_PRECISION` | a derivative may have lost more than half its digits (`aim_eval_density_jet`); every output is written | reads `imprecise_out` |
+| -10 | `AIM_ERR_LEGACY_WALLED` | a literature-comparison function was called without the build option and the opt-in argument | stops; the canonical call is `aim_integrate_*` with `compute_bie` |
+
+**The detail of a failure.** `aim_last_error_detail()` (`include/aim/export.h`) returns, on the calling thread, a sentence that names what a parser or
+converter refused (the section, the line and the reason), and the empty string after a call that succeeded; read it right after the call that failed, since the
+next call that sets it replaces it. `aim convert`, `aim run`, `aim verify` and the loaders print it under their `ERROR` line, for example
+`native energy terms: line 4 "one_electron -5.6x": the value of "one_electron" is not a finite number`; a runner that keeps stderr keeps both lines.
+
+### Exit status of `aim`
+
+| Status | Meaning |
+| --- | --- |
+| 0 | the command did what was asked. For `aim run`, a library status of -6 (a basin not converged) is still 0: the container is written, the `FILE` line says `run_rc=-6`, and the summary's `status` is `completed_with_warning` (`completed` with `run_rc` 0 otherwise). A host reads `status` and the audit; the exit status alone does not say that a run converged. For `aim verify --audit` the exit status is 0 for `status=passed` and `status=partial`. |
+| 1 | the command ran and failed: an input that cannot be read or is not what the command needs, a computation that did not finish (any `aim run` status other than 0, -6 and the refusal of status 2), a refusal to overwrite a file that is not an AIM container, `aim verify --audit` with `status=failed`, `aim verify --qc-energy` that is not `qc_energy=passed` (failed or unresolved). |
+| 2 | usage: an unknown subcommand or option, a missing or ill-formed argument, a request refused before any work (`--selector` with an unavailable field, `--legacy` in a build without it, `--qc-energy` on a WFX or JSON target), the pre-0.0.2 flags `--iqa`, `--no-iqa` and `--iqa-curvature` of any subcommand, and `aim run` of a density that has no isolated attractor (a continuum of maxima, as the shell about a cage at the nucleus of a one-electron ion in a p-only basis): library status -8, the critical-point graph is written, the terminal says `REFUSED [code]: reason`, the summary's `status` is `refused`, and no basin table is written (CONVENTIONS.md, K3). The `--iqa` flags print `ERROR: --iqa was renamed in 0.0.2: use --bie ...` and write nothing. |
+
+No other status is used. A signal or a crash is the host's to detect.
+
+### Inputs that are refused
+
+0.0.2 refuses inputs that earlier versions read as another input: a bundle argument that is not a mode (usage error, exit status 2, nothing written),
+an AIM-H5 `/geometry/atomic_numbers` that is not an element number (`AIM_ERR_PARSE`), a `.wfn` whose lines disagree with its counts (`AIM_ERR_PARSE`) and an
+RDM tensor block whose extents exceed what it can hold (`AIM_ERR_RANGE`). A runner that treated a zero status on such an input as a result must now expect the
+refusal and no output file. `docs/migration-0.0.1-to-0.0.2.md`, section 6.1, lists them; the list is finalised at integration.
+
+### Environment read by the CLI
+
+| Variable or file | Effect |
+| --- | --- |
+| `AIM_CPUS` | the default worker count; `--cpus`, `--threads` and `-j` override it |
+| `AIM_SCRATCH_DIR` | where `aim verify` imports a WFX or JSON input: a private directory (mode 0700, `aim-scratch.<pid>.<n>`) below it, else below the system temporary directory (`TMPDIR`; `TEMP` or `TMP` on Windows), else below the working directory; the directory and its file are removed when the command ends. Nothing is written beside the input, which may be read-only. When no scratch directory can be made, the command exits 1 and names `AIM_SCRATCH_DIR` |
+| `~/.config/<AIM_CLI_NAME>/config.toml` | a `[parameters]` table of `aim params` keys, applied to every CLI run: a runner whose results must not depend on a user's file sets `HOME` to a directory without one |
+
+Other temporaries of the CLI (`aim run`, `aim convert`, the JSON writers) are siblings of the output that the caller named, not of an input.
+
+### `aim verify --audit`
+
+One line per molecule (a multi-molecule project is audited molecule by molecule, and the exit status is 1 when any is `failed`). The line
+starts with two blanks and `AUDIT <label>`, then `key=value` tokens separated by single blanks (no blank inside a value), and always ends
+with `status=<passed|partial|failed>` and a newline. The tokens a runner needs:
+
+| Token | Values |
+| --- | --- |
+| `domain=` | `molecular`, `spinor` or `periodic` |
+| `electrons=`, `dN=`, `tol_N=` | the independent electron count, the regional sum minus it, and the tolerance (electrons) |
+| `chi=`, `cp_flags=`, `unconverged=` | Euler characteristic of the critical points, search flags, number of unconverged basins (`unavailable` when no integration evidence was stored) |
+| `sum_L=`, `tol_L=`, `max_basin_K_minus_G_minus_L=` | Laplacian closure over the basins and the per-basin kinetic identity (hartree) |
+| `energy_closure=` | `passed`, `failed`, `unresolved`, `unavailable` (no basin energies to close on) or `unverified`; with `energy_operator=`, `E_ref=`, `dE=`, `tol_E=` (hartree) |
+| `native_terms=` | `passed`, `unresolved` or `failed`: the term-by-term comparison with the host's `<AIM Native Energy Terms>`; `native_terms_reason=` names why nothing or not everything was compared; `native_terms_unevaluated=` lists the host terms aim did not compare; `native_terms_approximation=` the declared two-electron approximation; `dE_<term>=` the residuals (hartree) |
+| `pair_density=`, `pair_density_reason=` | `unavailable` and its reason when the state has no pair density to integrate, among them a one-electron state with a functional, a pseudopotential or an ECP (`exchange_correlation_functional`, `pseudopotential`, `effective_core_potential`, `declared_by_host`; CONVENTIONS.md 4.11.11); with it `energy_closure=unavailable` |
+| `empty_basin_energy=` | the number of basins without population that carry energy (K3: a basin that holds no electron holds no energy); any is `status=failed` |
+| `external_charges=`, `external_charge_self_energy=` | the number of external point charges and the repulsion among them that the host's Hamiltonian omits (hartree, signed) |
+| `route=`, `route_status=`, `release=`, `blockers=` | present only for a density-grid result (the periodic cell, route `periodic_scalar`, or the isolated box, `uniform_grid_scalar`): the route of the run, its status `experimental`, the release that says so (`0.0.2`) and the blockers that keep it so (`B18,B19` or `B19`); with them the reason is `experimental_grid_route` (section "Experimental density-grid routes") |
+| `unresolved=` | the comma-separated list of every item that was neither confirmed nor refuted |
+| `status=` | see below |
+
+| `status=` | Meaning | Exit |
+| --- | --- | --- |
+| `passed` | every check that was made passed, and nothing is unresolved or unavailable | 0 |
+| `partial` | nothing failed, but at least one item is unresolved or unavailable; each is named in `unresolved=` (an absent manifest, a host term aim does not evaluate such as `exchange_correlation`, `dkh_one_electron_correction` or `ecp`, a one-electron operator aim does not evaluate, a declared two-electron approximation, no basin energy to close on, a multicomponent state: `multicomponent_operator_not_consumed`, an experimental density-grid route: `experimental_grid_route`; a pair density that is unavailable is named by `pair_density_reason=`) | 0 |
+| `failed` | any residual above its tolerance, any inconsistent topology or population, a basin without population that carries energy (`empty_basin_energy=`), a `df_only` (non-research, cartoon) container that carries no route record (`reason=non_research_df_only`) | 1 |
+
+A campaign marks a molecule `completed` only when the audit reconciles every manifest term or names the unresolved ones: `passed` is the
+first case, `partial` the second, and the names after `unresolved=` go into the qualification record (section "Qualification receipt
+template"). `partial` is never reported as `passed`. Regional closure against aim's own molecular value cannot see an omitted term, so
+the term comparison is the check that can. `aim verify --qc-energy <operator> <native_Ha> <tol_mol> <tol_reg> <tol_end> <file>` adds
+` qc_energy=passed|failed|unresolved` with the three signed residuals `dE_mol_native=`, `dE_reg_mol=`, `dE_reg_native=`; only `passed`
+exits 0: an `unresolved` comparison carries `reason=` (an operator that does not match, a state that is not selected and converged, a
+declared approximation, no regional energy, a multicomponent state: `multicomponent_operator_not_consumed`) and also ends the line with `status=failed`.
+
+A state with quantum species (a `<Non-BO Quantum Species>` block, `/multicomponent/n_species`) has a host total that contains the species' own terms and their coupling with the electrons, which aim's electronic energies do not (`aim_h5_read_species_count` reads the number; `AIM_ERR_UNSUPPORTED` for an electronic-only state). The audit compares no term with it: `native_terms=unresolved native_terms_reason=multicomponent_operator_not_consumed`, `unresolved=multicomponent_operator_not_consumed`, `status=partial`, whatever the manifest says; `--qc-energy` ends `qc_energy=unresolved ... reason=multicomponent_operator_not_consumed` and prints no residual. The closure of the electronic basin sum against the electronic molecular energy, which compares like with like, is unchanged. The reason gives way to a comparison when aim consumes the multicomponent operator (0.0.2.x).
+
+### Experimental density-grid routes
+
+In 0.0.2 the two density-grid routes, the periodic cell (`/periodic/rho_grid`, route `periodic_scalar`) and the isolated box (`/fields/uniform_grid`, route `uniform_grid_scalar`), are experimental (blockers B18, periodic only, and B19; CONVENTIONS.md, Principle 1, says what each is, what a run measures and what it does not evaluate). Every run says so where a host reads it, and a runner that sees `route_status` `experimental` records the populations, charges and energies of the run as unqualified, with the blockers named, and never as `passed`.
+
+| Where | What |
+| --- | --- |
+| AIM-H5 | `/aim/route` (`route`, `status` = `experimental`, `release` = `0.0.2`, `blockers`, `b18`, `b19`, `unmet`, `summary`, `nuclear_*`, `grid_minus_count`), written on every exit that leaves results, and `/aim/basins/route_status` next to the populations. `aim_h5_read_grid_route` reads the record; `AIM_ERR_UNSUPPORTED` when the file has none (a run before 0.0.2, or no grid route, or a build without HDF5) |
+| stderr of `aim run` | `NOTICE [EXPERIMENTAL ROUTE]: <summary>`, before the summary is collected, so that a run without basins says it too; it replaces the `CARTOON MODE` notice, because these routes use no Gaussian density fit |
+| stdout of `aim run`, `verify`, `inspect`, `bundle` | one line after the `MOL` line that starts with two blanks and `ROUTE`, then the label, a bar and the summary; a periodic result written before the record existed gets it too (experimental all the same) |
+| `aim run --json` | the object `grid_route`: `route`, `status`, `release`, `blockers`, `b18`, `b19`, `recorded` (0 for a result written before the record existed), `unmet`, `nuclear_evaluated`, `nuclear_atom`, `nuclear_relative_max`, `nuclear_absolute_max`, `grid_minus_count`, `summary`; absent for every other run |
+| container JSON (`aim convert <file> <name>.json`, `aim_json_export_file`) | the same object as top-level `grid_route` (without `recorded`), and `route_status` and `route_blockers` in `basins` |
+| `aim verify --audit` | `route=`, `route_status=`, `release=`, `blockers=`, `reason=experimental_grid_route` and `unresolved=experimental_grid_route`, with `status=partial` and exit 0 after the checks it can make (topology, populations against the producer's electron count): never `passed`, and not `failed` for being experimental. A population that misses the producer's count, or an inconsistent topology, is a mismatch and still ends in `status=failed` (exit 1). The isolated box has no reader of its electron count in the audit (`domain=uniform_grid reference=unavailable`, listed as `reference_electron_count`), so its closure is unresolved |
+
+The library status codes, the `/aim/status` vocabulary and the exit statuses of every other command are unchanged: a periodic cell returns -6 (`AIM_ERR_CONVERGE`, B18; `aim run` exits 0 with `status=completed_with_warning`) and the isolated box returns 0. A container that is merely `df_only` has no route record and keeps `reason=non_research_df_only` with `status=failed`.
+
+### Result documents
+
+Three documents are not the same thing and none replaces another.
+
+**1. `aim.result.v1`, the result envelope.** The strict schema is `schemas/aim-result-v1.schema.json` (JSON Schema 2020-12;
+`additionalProperties` is false at every level). In 0.0.2 aim does not write this envelope (`aim run` writes no `/aim/result_v1`: the flag
+`has_result_v1` is absent or 0); the host's receipt tooling assembles it from the run and checks it against the schema, binding the
+input, the AIM-H5 container and the aim bundle by digest.
+
+| Field | Type | Required | Content |
+| --- | --- | --- | --- |
+| `schema` | the string `"aim.result.v1"` | yes | |
+| `created_utc` | string, RFC 3339 date-time | no | when the envelope was made, UTC |
+| `provenance.input_sha256` | 64 lowercase hexadecimal digits | yes | digest of the input state file |
+| `provenance.input_uri` | non-empty string | no | its name or URI |
+| `provenance.producer.name`, `.version` | non-empty strings | yes | the program that produced the numbers |
+| `provenance.producer.source_sha256` | 64 hex digits | no | digest of the producer's source (for aim: `aim.c` of the bundle) |
+| `selection.field`, `selection.selector` | non-empty strings | yes | the field analysed and the selector that partitioned space |
+| `selection.frame.id` (`.description`) | non-empty string (string) | yes (no) | the frame or slice of the field, `none` when there is none |
+| `selection.units` | object with at least one property; each value a non-empty string | yes | the unit of each class of quantity used, e.g. `"energy": "hartree"`, `"population": "electron"`, `"length": "bohr"` |
+| `quantities` | object with at least one property; names match `^[A-Za-z][A-Za-z0-9_.-]*$` | yes | one entry per quantity, below |
+| `arrays` | object (may be empty); the same names | yes | one entry per array, below |
+| `metadata` | object | no | anything else; not interpreted |
+
+A quantity is one of three objects, each with `unit` (non-empty string) and optional `description`:
+`{"status": "available", "value": <number>}`; `{"status": "available", "array": "<name of an entry of arrays>"}`; or
+`{"status": "unavailable" | "not_computed" | "not_applicable" | "indeterminate", "value": null, "reason": "<non-empty>"}`. A quantity that is not
+available is never a number: it carries `null` and the reason. An array is `{"dtype": "float64", "shape": [<1 to 8 non-negative integers>],
+"order": "row-major", "unit": <string>, "sha256": <64 hex digits>, ...}` with exactly one of `"data": [<numbers>]` or
+`"storage": {"format": "hdf5", "file": "<name>.aimh5", "dataset": "/aim/arrays/<name>"}` (a sibling AIM-H5 file and the `/aim/arrays` group of
+CONVENTIONS.md 4.8; the schema of 0.0.1 required `<name>.h5` and `/arrays/<name>`, see `docs/migration-0.0.1-to-0.0.2.md`). The digest is of the array's IEEE binary64
+little-endian bytes in row-major order (the receipts use that definition; the schema checks only its form). Every
+number is finite: a value that cannot be represented is `unavailable`, not `NaN` or `Infinity`, which JSON does not have.
+
+**2. The run summary of `aim run --json <file>`.** It has no `schema` key and is not the envelope. One object, written atomically; a
+number that is not finite is `null`. Units: electrons, hartree, bohr, seconds.
+
+| Key | Type | Content |
+| --- | --- | --- |
+| `engine_version` | string | `AIM_VERSION_STRING` of the library |
+| `status` | `"completed"`, `"completed_with_warning"` or `"refused"` | the second when `run_rc` is not 0 or a basin is unconverged; the third for a density with no isolated attractor (exit status 2), with the object `refusal` (`code`, `reason`, `degenerate_points`), `n_basins` 0 and `has_bie`, `is_4c` null |
+| `run_rc` | integer | the library status of the run: 0, or -6 (written, not certified) |
+| `bie_requested`, `ints_requested`, `ints_effective` | integers | `--bie` mode (0 off, 1 on, 2 auto), `--ints` (-1 auto, 0, 1, 2) and the level actually populated |
+| `in_wfx`, `in_h5`, `out_h5`, `out_wfx` | string or `null` | the paths of the run (`out_h5` is `null` when only a WFX was asked) |
+| `selector` | object | `requested`, `effective`, `descriptor`, `transform`, `frame`, `representation`, `tier`, `best_case_tier`, `marks_met`, `rho_alias_to_J0_space`, `marks` (`M1` to `M5`) |
+| `diagnostics_requested`, `diagnostics_h5_group` | unsigned integer, string or `null` | bit set of `--diagnostic`; `/aim/diagnostics` when requested |
+| `libver` | two integers | HDF5 format bounds of the container |
+| `n_cps`, `counts_nbrc`, `euler` | integer, four integers, integer | critical points, their numbers `[n, b, r, c]` and `n - b + r - c` |
+| `n_atoms`, `n_unconverged_basins` | integers | rows of the basin table (one per nucleus and per non-nuclear attractor), and the basins that did not converge |
+| `n_basins`, `multinuclear_basins`, `unassigned_nuclei` | integer, array, array | K3: the rows that are basins (a nucleus without an attractor of its own lies inside another basin and is not one); the basins that hold several nuclei (`basin`, `name`, `nuclei`, `nuclear_charge`, `N`, `q`; 1-based); the nuclei on a zero-flux surface, reported and not assigned |
+| `sum_N`, `sum_L`, `sum_G`, `sum_K` | numbers | electrons in all basins; the sums of `L = K - G`, `G`, `K` (hartree) |
+| `has_bie`, `is_4c`, `sum_E_BIE` | integer, integer, number | basin interaction energies present, four-component, their sum (hartree) |
+| `native_status`, `native_operator`, `native_reason`, `sum_E_native`, `ref_E_native`, `host_native_total`, `native_minus_host`, `native_state_matches`, `native_terms`, `native_unevaluated` | | present only for a four-component file with a native host operator record: `native_terms` maps `one_electron`, `nuclear_repulsion`, `two_electron`, `small_small_model` to `{aim, host, residual}` (hartree) |
+| `n_external_charges`, `external_charge_self_energy` | integer, number | present only when external point charges exist (hartree, signed) |
+| `grid_route` | object | present only for a density-grid result: the route record of the previous section (`route`, `status`, `release`, `blockers`, `b18`, `b19`, `recorded`, `unmet`, `nuclear_*`, `grid_minus_count`, `summary`) |
+| `n_traced_paths`, `n_path_points`, `has_approx_density`, `has_integrals` | integers | |
+| `eval_mode`, `research_grade` | `"exact"`, `"df_polish"` or `"df_only"`; 1 or 0 | a `df_only` container is not research grade and fails `--audit` (`non_research_df_only`); a density-grid route writes `research_grade` 0, in `/aim` and in its report group, because it is experimental (`grid_route`) |
+| `scale_factor`, `density_cutoff`, `population_tolerance`, `density_cutoff_override`, `population_tolerance_override` | numbers, integers | the effective settings (density in electrons per bohr cubed, population in electrons) |
+| `df_options` | object or `null` | the density-fitting construction options when a fit is stored |
+| `wall_sec` | number | wall time of the analysis |
+
+**3. The MCP run receipt `aim.mcp.run-receipt.v1`,** written beside the container by the `aim_run` tool of `aim mcp`: `schema`, `run_status`
+(`completed` or `completed_with_warning`), `scientific_status` (`passed`, `failed` or `unresolved`), `reservation_id`, `input`
+(`path`, `file_path`, `sha256`), `output` (`aimh5_path`, `aimh5_sha256`, `receipt_path`), `state` (the state identity), `settings`,
+`topology`, `basin_integration`, `population_closure`, `bie`, `native_reference`, `aim_molecular`, `energy_closure` (the three
+residuals, each with `residual_hartree`, `tolerance_hartree`, `numeric_status` and `qualification_status`) and `engine.version`.
+`scientific_status` is `passed` only when the state is selected, solved and converged, the native operator is declared as
+`nonrelativistic_coulomb`, all three residuals are within the tolerances given in the call, the population closes, and the basin
+integration is converged with its errors recorded; it is `failed` when a residual or the population is outside its tolerance, and
+`unresolved` otherwise.
+
+## Qualification receipt template
+
+A host's qualification in its `0.0.2.n` patch release is one document, `QUALIFICATION.md` in the host's `aim-<host>` branch, and the receipts
+it cites. This section says what the document must contain; a host copies the skeleton below and fills every field, or states why a field
+does not apply. It uses the evidence tags **[M]** measured by a command whose output is a file named here, **[C]** read from code at the
+file and line cited, and **[P]** pending (a run that has not been made). A statement without a tag is not evidence. Nothing in a receipt is
+copied from another run: a number that is cited comes from a file whose digest the receipt records.
+
+### 1. Header, binaries and conditions
+
+| Field | Content |
+| --- | --- |
+| Host | name, repository, branch `aim-<host>`, HEAD commit, upstream base commit and the number of commits above it |
+| aim | the `v0.0.2.n` tag and commit, `aim --version`, sha256 of the CLI, `AIM_VERSION_STRING` of the bundle |
+| Hosted bundle | sha256 of the vendored `aim.h` and `aim.c` and of `aim.LICENSE`, the `aim.manifest` of the host tree, and whether the digests equal those of the aim build under test (`tools/vendor_hosted_aim.sh --verify`) |
+| Host build | build directory, generator, build type, compiler and version, BLAS and integer model, options that enable the bridge, sha256 of the executable under test |
+| Binaries | one row per binary that carries results (a regression suite may run on one build while a fix is built in another): name, file, source commit, sha256, the results taken with it; and the baseline build before the host's aim commits |
+| Conditions | threads and scheduling of the host and of aim, whether a shared lock was held, pauses, and which results ran under which conditions; a test that fails under a restricted scheduling is rerun at normal priority on the same binary before it is called a failure |
+
+### 2. State of the qualification
+
+One table with a row for each deliverable (exporter honesty, energy-term manifest, approximation record, refusals, the seven acceptance
+items, the six silent-failure classes, the per-observable verdicts, the upstream suite, the zoo campaign, the receipts, the size ladder,
+the direct route) and its state: done, pending [P], or open with the item number of section 8.
+
+### 3. Acceptance items 1 to 7
+
+Answer each item of "Acceptance for an electronic state exported to AIM" above, in order, with its evidence and one of **Met**, **Partly met**
+or **Open**:
+
+1. native density dataset, basis and orbital ordering; 2. the reconstructed field against the native one (the tolerance stated before the run,
+the matrix-level checks, and the density at off-nucleus points on every export path, refusing to write on failure, with the points and the
+tolerances); 3. the RDM hierarchy as a table, one row per rank and species sector, labelled `exact full`, `exact with explicit reconstruction`,
+`active-space only`, `model-derived` or `unavailable`, with the label that the file carries; 4. container and digest binding: solver
+checkpoint, state identity, exported field, aim library and raw evidence by digest; 5. a successful run is not proof: what the exporter does
+when the density is absent or unverifiable; 6. each observable against the RDM sectors it uses, and whether aim evaluated an instantaneous 3D
+field, a stationary ridge, a time-dependent 4D event or a joint density; 7. the three signed residuals with their tolerances fixed beforehand:
+
+| State | native E (hartree) | AIM molecular minus native | regional minus molecular | regional minus native | per term: one-electron, nuclear, two-electron | verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+
+with the reference precision of the native number and the integration evidence (`unconverged=`, the per-basin errors). Agreement through
+cancellation, a native number copied into an aim result, or a regional sum normalized to a target does not qualify.
+
+### 4. The six silent-failure classes
+
+For every class of "Silent-failure classes in host exports" above, in order (operator label against the operator solved; native total with
+terms no record names; approximated integrals not declared; state mislabelled or convergence asserted; exported density not the native
+density; format defects), a row: does the class apply to this host; the record or check the host writes; the evidence (a test, a receipt,
+a commit); the verdict (met, partly met, open). A class that does not apply says why.
+
+### 5. Verdicts per observable
+
+One row for each method the host exports and one column for each observable, each cell **Q** qualified, **U** unresolved (reason in a lettered
+note), **N** unavailable (reason) or **P** pending:
+
+| Method | topology | N | L, G, K | point density | multipoles | BIE | molecular energy | per-term native reconciliation |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+Rows to include where the host has them: the closed-shell and open-shell references, Kohn-Sham states, a declared density fitting or other
+approximation, a dispersion or embedding term, point charges, the direct route (in-process bridge) against the file route, and each correlated
+method. A Kohn-Sham or approximated state is **U** or **N** in the energy columns with the terms named, never **Q**.
+
+### 6. Evidence
+
+**6.1 Routes.** The file route and the direct route on the same state: the largest difference of a population and of each regional quantity.
+**6.2 Defects found in the host while qualifying**, with the commit that fixed each. **6.3 The host's own regression suite**, on the binary named
+in section 1, one row per test:
+
+| Test | Set | Result | Seconds | Scheduling | First run | Baseline build | Rerun | Note |
+| --- | --- | --- | ---: | --- | --- | --- | --- | --- |
+
+Result is **passed**, **failed-preexisting** (it fails on the baseline build too, at the same place; the note names the place), **failed-regression**
+(it passes on the baseline and fails now) or **not run**; every failure is rerun on the baseline before it is classified, and a regression is a
+blocker. The table is generated from the suite's own results file, never typed. **6.4 The test-molecule (zoo) campaign** run with
+`--stop-on-problem`, one row per molecule:
+
+| Molecule | Method | Export | `native_terms` | `status` | `unresolved=` | Problem and its disposition |
+| --- | --- | --- | --- | --- | --- | --- |
+
+A molecule is `completed` only when `aim verify --audit` ends in `status=passed`, or in `status=partial` with every name after `unresolved=`
+accounted for in section 5; a `failed` stops the campaign and is diagnosed before the next case. **6.5 Acceptance receipts**, below. **6.6 The size
+ladder:** water and the all-trans n-alkanes in the same deck, per member the host's wall time and peak memory, the export sizes, aim's load
+time and peak memory, the run time, `sum_N` and its residual, whether basin interaction energies were formed, and the residuals of the audit;
+the first member that fails, and why.
+
+### 7. Receipts
+
+One receipt per unit, a unit being a canary through one route or one refusal. A command reruns every unit from an aim build and a host build
+and writes, below one directory per unit, the inputs, the host's output, the WFX and AIM-H5 files, the logs of every aim command, the audit
+and the energy comparison as text, `aim.result.v1.json` (the envelope of `schemas/aim-result-v1.schema.json`, assembled by the host's tooling
+and checked against the schema) and `receipt.json`; then `index.json`, `RECEIPTS.md` and `SHA256SUMS` of the whole tree. `receipt.json`:
+
+```
+{
+  "receipt": "<host>-aim-<version>-unit-v1",
+  "canary": "<name>", "route": "wfx" | "direct" | "refusal", "what": "<one line>", "method": "<RHF | UHF | KS-DFT ...>",
+  "created_utc": "<RFC 3339>",
+  "inputs": { "<file>": { "file": "<name>", "sha256": "<64 hex>" } },
+  "input_for_aim_sha256": "<64 hex>",
+  "solver_checkpoint": { "file": "<name>" | null, "sha256": "<64 hex>", "bytes": <n> },
+  "native": { "energy_hartree": <number>, "kind": "<HF | DFT ...>" },
+  "provenance": {
+    "host": { "head": "<commit>", "binary_sha256": "<64 hex>", "banner": { ... }, "banner_commit_is_head": <bool> },
+    "bundle": { "aim_build_hosted_sha256": { "aim.h": "...", "aim.c": "..." }, "vendored_in_host_sha256": { "aim.h": "...", "aim.c": "..." } },
+    "aim_cli": { "version": "<AIM_VERSION_STRING>", "sha256": "<64 hex>" }
+  },
+  "commands": [ { "argv": [ ... ], "status": <n>, "seconds": <number> } ],
+  "files": { "<name>": { "sha256": "<64 hex>", "bytes": <n> } },
+  "checks": [ { "name": "...", "value": <number>, "tolerance": <number>, "pass": <bool>, "note": "..." } ],
+  "verdict": { "<observable>": { "status": "qualified" | "unresolved" | "unavailable" | "failed", "reason": "..." } },
+  "status": "passed" | "partial" | "failed"
+}
+```
+
+The tolerances in `checks` are constants of the receipt tool, set before the first run, and the unit's `status` is `passed` only when every
+verdict is `qualified`, `partial` when none failed, and `failed` otherwise. Each receipt includes a negative control that the host's export or
+check refuses (a manifest tampered by 1e-4 must turn `native_terms` into `failed`; an interchanged pair of primitives must be flagged by the
+density comparison), and a refusal unit for each system the exporter refuses (point charges, counterpoise, an approximation it cannot declare):
+the exit status, the reason, and no file written.
+
+### 8. Open items, not claimed, reproduction
+
+**Open items**: numbered, each with what is missing, who owns it (the host or aim), and the receipt that closes it; the template's section 2 refers
+to them by number. **Not claimed**: every state, method, basis class, operator and size the qualification does not cover, stated as a
+sentence, with the limits of each comparison (the precision of the native evaluator, the points compared, the functions not covered).
+**Reproduction**: the commands, from a clean checkout of the host's `aim-<host>` branch and the aim tag, that rebuild the host with the
+vendored bundle, rerun the suite, the campaign, the receipts and the ladder, and regenerate the tables of sections 6.3 to 6.6 from their results
+files.
+
 ## Historical host sync notes through 2026-12-05
 
 State 2026-12-04: DIRAC, Dalton, OpenMolcas, PySCF carried hosted v1.4.0 (branch ecbrown, clean, level with the

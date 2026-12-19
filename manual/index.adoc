@@ -196,7 +196,7 @@ The return value is `AIM_OK`, or `AIM_ERR_PRECISION` (-9) with every output writ
 
 ==== Floating point and the limits of the bound
 
-The identities of bits, between this function and the batch and between the orders asked, need floating-point operations evaluated expression by expression. Compile the library or its hosted copy with `-ffp-contract=off`. A build that contracts across statements, such as GCC in its gnu17 mode with `-march=native`, can give values that depend on the order asked. Under icx the library's sources set precise floating point themselves.
+The identities of bits, between this function and the batch and between the orders asked, need floating-point operations evaluated expression by expression. Compile the library or its hosted copy with `-ffp-contract=off`. A build that contracts across statements, such as GCC in its gnu17 mode with `-march=native`, can give values that depend on the order asked. Under icx build with `-fp-model=precise` (`/fp:precise` on Windows), which the CMake build passes to every target: the header refuses icx's default, fast model.
 
 The bound takes the stored weights, exponents, coefficients, occupations, centers and coordinates as exact, and it does not include underflow. A term whose exponential underflows is wrong by less than latexmath:[10^{-250}] under the condition stated in CONVENTIONS.md, Section 4.6, and the contraction and the product rule can magnify that error beyond the floor. The bound is conservative, so it can mark an order whose digits are kept. `aim_eval_density_batch` cannot see cancellation among orbital coefficients: a density from a `.wfn` or `.wfx` file can lose every digit there and still return `AIM_OK`.
 
@@ -360,7 +360,7 @@ ctest --test-dir build -C Release -L quick --output-on-failure
 |`aim_hosted` |Generates `hosted/aim.h` and `hosted/aim.c` under the build directory for embedding in a host.
 |===
 
-Include `aim.h`. The header is the contract for pointer ownership, array dimensions, allocation responsibilities, and the meaning of each return value. Use `aim_version_major`, `aim_version_minor`, and `aim_version_patch` to identify the library you actually loaded. A host can select its execution backend when it creates the context and query the active backend and thread count. The `aim_ctx_set_custom_executor` hook allows a host to use its own worker pool.
+Include `aim.h`. The header is the contract for pointer ownership, array dimensions, allocation responsibilities, and the meaning of each return value. Test `AIM_VERSION_NUMBER` or `AIM_VERSION_AT_LEAST(major, minor, patch)` at compile time (in `#if` and in `static_assert`) to pin the release a bridge was written for, and compare `aim_version()` with it at run time to identify the library you actually loaded; `aim_version_major`, `aim_version_minor`, `aim_version_patch` and `aim_version_tweak` give the parts. The edits a bridge written for 0.0.1 needs are listed in `docs/migration-0.0.1-to-0.0.2.md`. A host can select its execution backend when it creates the context and query the active backend and thread count. The `aim_ctx_set_custom_executor` hook allows a host to use its own worker pool.
 
 For a library-only baseline, configure a fresh build using `cmake/aim_c_only.cmake` with `cmake -C cmake/aim_c_only.cmake -S . -B build-c`. The normal build keeps the available OpenMP and BLAS libraries enabled.
 
@@ -422,7 +422,7 @@ endif::[]
 
 At this interface the scalar loader returns `AIM_ERR_UNSUPPORTED` for a WFX with explicit four-component small-component blocks. A host that supports four-component analysis must construct and verify the full scalar field, including both components, before handing off a density for analysis. Two-component WFX can carry enough information for density and kinetic properties while leaving BIE unavailable. A selected correlated root needs the matching RDM or equivalent natural orbitals and occupations. Always preserve state labels and density conventions alongside the field.
 
-`aim_wfn_from_geometry` is an RHF/ROHF convenience method with a built-in basis recipe. Its outputs are identified by that model. `aim_density_source` accepts a caller's density and analytic Cartesian derivatives for critical-point search. The callback can run on concurrent workers. It must fill the requested jet consistently, and the caller supplies the center coordinates that define the search region. This callback is a topology entry point.
+`aim_wfn_from_geometry` is an RHF/ROHF convenience method with a built-in basis recipe. Its outputs are identified by that model. The built-in basis is a code-test basis: use the result to partition a density and to exercise the code, not for energies, states or response properties. Its integrals are exact, but the basis is poor (for F the p exponents are 11.05 and 2.50 only), and the lowest RHF state in it is not the chemical one: HF and OH^-^ are symmetry-broken latexmath:[\sigma^8\pi^2] determinants 0.79 and 1.09 Ha below the closed-shell latexmath:[1\pi^4] state, HCO^+^ breaks its cylindrical symmetry too, and total energies are about 5 Ha above 6-31G*. Use a host-computed wavefunction for chemistry. `aim_density_source` accepts a caller's density and analytic Cartesian derivatives for critical-point search. The callback can run on concurrent workers. It must fill the requested jet consistently, and the caller supplies the center coordinates that define the search region. This callback is a topology entry point.
 
 ==== Check the selected state
 
@@ -556,22 +556,55 @@ Select *Negative Laplacian* to plot latexmath:[L] or *Zero Laplacian* to see the
 
 With an AIM-H5 file, `aim grid molecule.aimh5 --field negative_laplacian --cube concentration.cube` exports the three-dimensional field in electrons per bohr to the fifth power. Choose `--field laplacian` for the opposite sign. Both fields have the same zero surface.
 
-Use `aim convert` to exchange wavefunction data among `.aimh5`, `.wfx`, and supported JSON containers. An XYZ geometry can seed a calculation. Regional integrals and calculation metadata require an output format that represents those fields.
+Use `aim convert` to exchange wavefunction data among `.aimh5`, `.wfx`, and supported JSON containers. An XYZ geometry can seed a calculation with the built-in basis, which is a code-test basis: it serves partitioning a density and exercising the code, not energies, states or response properties (use a host-computed wavefunction for chemistry). Regional integrals and calculation metadata require an output format that represents those fields. `aim graph`, `refine` and `grid` update the container they are given; copy it first to keep the original. Every output name that AIM chooses ends in `.aimh5` (`aim run molecule.wfx` writes `molecule.aimh5`, also with a bare `--h5`); a path you type with `.h5` or `.aimh5` is written as typed, and a host program's `<job>.h5` is never overwritten.
 
 [source,sh]
 ----
 aim compute seed.xyz --driver internal --cpus 4 --aimh5 mol.aimh5
 aim graph mol.aimh5
-aim refine mol.aimh5 --basins 1 --finer --aimh5 mol_refined.aimh5
+cp mol.aimh5 mol_refined.aimh5
+aim refine mol_refined.aimh5 --basins 1 --finer
 aim grid mol_refined.aimh5 --field rho --spacing 0.1 --cube rho.cube
 aim scene mol_refined.aimh5 --format u3d --out mol.u3d
 aim convert mol_refined.aimh5 mol.wfx
-aim gasscf mol.aimh5 --basins 0 --cutoff 0.25
+aim gasscf mol.aimh5 --basins 1
 aim integrals
 aim verify mol_refined.aimh5
 ----
 
 Interactive 3D molecular graphs export directly from C17. Use `aim_scene_export_u3d` for a U3D asset, `aim_scene_export_web_js` for the browser canvas, and `aim_scene_export_svg` for a vector drawing. `aim serve --port 8765 --file mol.aimh5` provides a loopback HTTP summary.
+
+[[sec-cli-contract]]
+==== Exit statuses, audit verdicts, and return codes
+
+A host runner reads three results apart: the exit status of `aim`, the verdict token of `aim verify --audit`, and the library return code of a function. HOST_SYNC_SPEC.md lists every field of the documents the CLI writes.
+
+[cols="1,4",options="header"]
+|===
+|Exit status |Meaning
+|0 |The command did what was asked. `aim run` also exits 0 when a basin is not converged (return code -6): the container is written, the `FILE` line says `run_rc=-6`, and the summary's `status` is `completed_with_warning`. `aim verify --audit` exits 0 for `status=passed` and `status=partial`.
+|1 |The command ran and failed: unreadable input, a computation that did not finish, a refused overwrite of a file that is not an AIM container, `aim verify --audit` with `status=failed`, or a `--qc-energy` comparison that is not `qc_energy=passed`.
+|2 |Usage: an unknown subcommand or option, a missing or ill-formed argument, or a request refused before any work, including the pre-0.0.2 flags `--iqa`, `--no-iqa` and `--iqa-curvature`, which print "use --bie".
+|===
+
+The audit line ends with `status=passed` (every check that was made passed and nothing is unresolved), `status=partial` (nothing failed, but the items named after `unresolved=` were neither confirmed nor refuted: an absent host energy manifest, a host term AIM does not evaluate, a declared two-electron approximation, no basin energy to close on, a multicomponent state, an experimental density-grid route) or `status=failed` (any residual above its tolerance or any inconsistency). Report `partial` as `partial`; it is never `passed`. The periodic cell and the isolated box (density-grid routes) are experimental in 0.0.2: a run prints a `ROUTE` line and a `NOTICE [EXPERIMENTAL ROUTE]`, records `/aim/route` (`aim_h5_read_grid_route`), writes `grid_route` into its JSON, and the audit reports `reason=experimental_grid_route`; treat their populations as unqualified.
+
+[cols="1,2,4",options="header"]
+|===
+|Code |Name |Meaning
+|0 |`AIM_OK` |Done.
+|-1 |`AIM_ERR_ARG` |A null or inconsistent argument; nothing is written.
+|-2 |`AIM_ERR_NOMEM` |An allocation failed.
+|-3 |`AIM_ERR_RANGE` |A count, capacity or value is outside its range.
+|-4 |`AIM_ERR_IO` |A file cannot be opened, written or replaced.
+|-5 |`AIM_ERR_PARSE` |The file is malformed or incomplete.
+|-6 |`AIM_ERR_CONVERGE` |The work finished without meeting its tolerance. Where the function documents it, every output is written: keep it as uncertified and read the per-basin `converged` flag.
+|-8 |`AIM_ERR_UNSUPPORTED` |The data cannot be represented or do not determine the requested quantity, for example basin interaction energies without a pair density. Record the observable as unavailable; do not substitute another.
+|-9 |`AIM_ERR_PRECISION` |A derivative may have lost more than half its digits; every output is written.
+|-10 |`AIM_ERR_LEGACY_WALLED` |A literature-comparison function was called without the build option and the opt-in argument.
+|===
+
+Code -7 is not assigned. The JSON written by `aim run --json` is a run summary; the strict `aim.result.v1` envelope is a separate document with its own schema, `schemas/aim-result-v1.schema.json`.
 
 ==== Agent workflows over MCP
 

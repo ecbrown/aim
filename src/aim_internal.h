@@ -12,17 +12,46 @@
 #define AIM_INTERNAL_H
 
 /* icx compiles at -fp-model=fast by default, which reassociates and contracts across statements: values then depend,
- * for one, on the derivative order asked for (CONVENTIONS.md Section 4.6). This makes the library's own code precise
- * under icx, in the modules and in the single-file copy alike, whatever flags a host compiles it with. */
+ * for one, on the derivative order asked for (CONVENTIONS.md Section 4.6). include/aim/export.h refuses that model, and a
+ * build says /fp:precise (Windows) or -fp-model=precise (Linux); this keeps the library's own code precise under icx in
+ * the modules and in the single-file copy alike, a second line behind that flag. */
 #if defined(__INTEL_LLVM_COMPILER)
 #  pragma float_control(precise, on)
 #endif
 
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+/* No fused multiply-add contraction: values then depend on the derivative order asked for and break exact symmetry
+ * cancellations (CONVENTIONS.md Sections 1.5 and 4.6). The library is compiled with -ffp-contract=off; this sets the
+ * same in the sources, in the modules and in the single-file copy, for a host that compiles aim.c with gnu17 and
+ * -march=native. clang and icx take the ISO C pragma; GCC does not implement it and takes its own. */
+#if defined(__clang__)
+#  pragma STDC FP_CONTRACT OFF
+#elif defined(_MSC_VER)
+#  pragma fp_contract(off) /* cl contracts only with /arch:AVX2 and /fp:contract; the library does not, whatever the flags */
+#elif defined(__GNUC__) && !defined(__INTEL_COMPILER)
+#  pragma GCC optimize ("fp-contract=off")
+#endif
+
+/* The system layer (CONVENTIONS.md Section 1.6). The library is ISO C17 plus an optional layer of system facilities, each
+ * with a switch: AIM_DISABLE_PTHREADS (OS threads and the OpenMP backend), AIM_DISABLE_DLOPEN (loading a provider or a plugin
+ * from a shared object) and AIM_DISABLE_POSIX (the rest of the POSIX layer: <unistd.h>, <sys/stat.h>, _POSIX_C_SOURCE; it
+ * implies the other two). Defining AIM_DISABLE_POSIX leaves strict ISO C17. */
+#if defined(AIM_DISABLE_POSIX)
+#  if !defined(AIM_DISABLE_PTHREADS)
+#    define AIM_DISABLE_PTHREADS 1
+#  endif
+#  if !defined(AIM_DISABLE_DLOPEN)
+#    define AIM_DISABLE_DLOPEN 1
+#  endif
+#endif
+#if defined(AIM_DISABLE_PTHREADS) && defined(AIM_HAVE_GCD)
+#  undef AIM_HAVE_GCD /* Grand Central Dispatch is a thread backend as well */
+#endif
+
+#if !defined(_WIN32) && !defined(AIM_DISABLE_POSIX) && !defined(_POSIX_C_SOURCE)
 #  define _POSIX_C_SOURCE 200809L
 #endif
 /* macOS hides sysconf(_SC_NPROCESSORS_ONLN) under _POSIX_C_SOURCE alone */
-#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#if defined(__APPLE__) && !defined(AIM_DISABLE_POSIX) && !defined(_DARWIN_C_SOURCE)
 #  define _DARWIN_C_SOURCE 1
 #endif
 
@@ -50,7 +79,7 @@
 #  if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
 #    include <pthread.h>
 #  endif
-#  if !defined(__wasm__)
+#  if !defined(__wasm__) && !defined(AIM_DISABLE_POSIX)
 #    include <unistd.h>
 #  endif
 #  if !defined(AIM_DISABLE_DLOPEN)

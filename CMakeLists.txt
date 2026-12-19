@@ -13,6 +13,83 @@ if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMA
 endif()
 project(aim VERSION 0.0.2 LANGUAGES C)
 
+# One version: project(aim VERSION ...) is the version of the public header (AIM_VERSION_* of include/aim/export.h,
+# tested at compile time by host bridges). A fourth part is the number of a 0.0.2.n patch release and is omitted when 0.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/export.h" _aim_version_lines
+     REGEX "^#define AIM_VERSION_(MAJOR|MINOR|PATCH|TWEAK) [0-9]+$")
+foreach(_part MAJOR MINOR PATCH TWEAK)
+  set(_aim_header_${_part} "")
+  foreach(_line IN LISTS _aim_version_lines)
+    if(_line MATCHES "^#define AIM_VERSION_${_part} ([0-9]+)$")
+      set(_aim_header_${_part} "${CMAKE_MATCH_1}")
+    endif()
+  endforeach()
+endforeach()
+if(_aim_header_MAJOR STREQUAL "" OR _aim_header_MINOR STREQUAL "" OR _aim_header_PATCH STREQUAL "" OR _aim_header_TWEAK STREQUAL "")
+  message(FATAL_ERROR "include/aim/export.h must define AIM_VERSION_MAJOR, _MINOR, _PATCH and _TWEAK as integer literals")
+endif()
+set(_aim_header_version "${_aim_header_MAJOR}.${_aim_header_MINOR}.${_aim_header_PATCH}")
+if(_aim_header_TWEAK GREATER 0)
+  string(APPEND _aim_header_version ".${_aim_header_TWEAK}")
+endif()
+if(NOT PROJECT_VERSION STREQUAL _aim_header_version)
+  message(FATAL_ERROR "project(aim VERSION ${PROJECT_VERSION}) differs from AIM_VERSION_* of include/aim/export.h "
+                      "(${_aim_header_version}); change both together, with CONVENTIONS.md and CITATION.cff")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/export.h")
+
+# aim needs IEEE floating point (CONVENTIONS.md Section 1.5; include/aim/export.h refuses a fast-math model at compile time
+# and cannot see the options that define no macro). Refuse them here, in the flags given to CMake, naming the flag. A
+# linked executable with -ffast-math sets flush-to-zero for the whole process (GCC links crtfastmath.o), so the linker
+# flags are checked too.
+set(_aim_unsafe_math_flags -Ofast -fast -ffast-math -ffinite-math-only -funsafe-math-optimizations -fassociative-math
+    -freciprocal-math -fno-signed-zeros -fno-honor-nans -fno-honor-infinities -menable-unsafe-fp-math
+    /fp:fast /fp:fast=2 -fp:fast -fp:fast=2 -fp-model=fast -ffp-model=fast -ffp-model=aggressive)
+set(_aim_flag_variables CMAKE_C_FLAGS CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELEASE CMAKE_C_FLAGS_RELWITHDEBINFO
+    CMAKE_C_FLAGS_MINSIZEREL CMAKE_EXE_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS CMAKE_MODULE_LINKER_FLAGS
+    CMAKE_C_COMPILER_ARG1)
+foreach(_config IN LISTS CMAKE_CONFIGURATION_TYPES)
+  string(TOUPPER "${_config}" _config_upper)
+  list(APPEND _aim_flag_variables CMAKE_C_FLAGS_${_config_upper})
+endforeach()
+list(REMOVE_DUPLICATES _aim_flag_variables)
+foreach(_variable IN LISTS _aim_flag_variables)
+  if(NOT "${${_variable}}" STREQUAL "")
+    separate_arguments(_aim_tokens NATIVE_COMMAND "${${_variable}}")
+    set(_aim_previous "")
+    foreach(_token IN LISTS _aim_tokens)
+      set(_aim_bad "")
+      if(_token IN_LIST _aim_unsafe_math_flags)
+        set(_aim_bad "${_token}")
+      elseif(_token MATCHES "^-fp-model=fast" OR _token MATCHES "^-ffp-model=fast")
+        set(_aim_bad "${_token}")
+      elseif(_aim_previous STREQUAL "-fp-model" AND _token MATCHES "^fast")
+        set(_aim_bad "-fp-model ${_token}")
+      endif()
+      if(NOT _aim_bad STREQUAL "")
+        message(FATAL_ERROR "aim needs IEEE floating point: ${_aim_bad} in ${_variable} selects a fast-math model, which "
+                "assumes that no NaN or infinity occurs, reorders sums and flushes subnormals. Remove it (-O2 or -O3 keep "
+                "IEEE semantics); see CONVENTIONS.md Section 1.5.")
+      endif()
+      set(_aim_previous "${_token}")
+    endforeach()
+  endif()
+endforeach()
+
+# icx compiles in a fast floating-point model unless it is told otherwise, and include/aim/export.h refuses that model
+# (CONVENTIONS.md Section 1.5): an icx build says /fp:precise (Windows) or -fp-model=precise (Linux) for every target, so that a
+# plain CMake build with icx works. A host that compiles the hosted aim.c with icx does the same in its own build. On Linux the
+# contraction flag follows the model flag: -fp-model=precise contracts a * b + c by itself, -ffp-contract=off after it turns
+# that off (before it, the model silently turns it back on), and the driver warns that it overrides the model, which -Werror
+# would make an error (measured with icx 2026.0).
+if(CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM")
+  if(MSVC)
+    add_compile_options(/fp:precise)
+  else()
+    add_compile_options(-fp-model=precise -ffp-contract=off -Wno-overriding-option)
+  endif()
+endif()
+
 # Strictly out-of-source build guard (CONVENTIONS.md Section 1: build products & .nb never in source)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
   message(FATAL_ERROR "In-source builds are forbidden by CONVENTIONS.md. Use: cmake -B build -G Ninja")
@@ -124,6 +201,25 @@ option(AIM_ENABLE_SANITIZERS "Enable AddressSanitizer + UndefinedBehaviorSanitiz
 if(AIM_ENABLE_SANITIZERS AND NOT MSVC)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
   add_link_options(-fsanitize=address,undefined)
+endif()
+
+# Strict ISO C17 configuration (CONVENTIONS.md Section 1.6): the library modules and the hosted copy are compiled with
+# AIM_DISABLE_POSIX (no OS threads, no dynamic loading, no unistd.h, sys/stat.h or _POSIX_C_SOURCE), with a directory of
+# stub headers in front of the system ones that stops the compile when a POSIX header is included, and with no OpenMP,
+# no HDF5 and no system BLAS. It is a conformance check: the CLI and most of the tests need the system layer and are not
+# built. CTest runs it from the normal build (c_iso_only_build, c_iso_only_smoke), and tools/run_forge_checks.sh from CI.
+option(AIM_ISO_ONLY "Compile the library as strict ISO C17, without the POSIX layer (CONVENTIONS.md Section 1.6)" OFF)
+if(AIM_ISO_ONLY)
+  foreach(_aim_iso_opt AIM_ENABLE_HDF5 AIM_ENABLE_OPENMP AIM_USE_SYSTEM_BLAS AIM_FETCH_LAPACK)
+    set(${_aim_iso_opt} OFF CACHE BOOL "Off in the strict ISO C17 configuration (AIM_ISO_ONLY)" FORCE)
+  endforeach()
+  message(STATUS "AIM_ISO_ONLY: strict ISO C17 library, without the POSIX layer (HDF5, OpenMP and system BLAS are off)")
+  set(AIM_ISO_STUB_DIR "${CMAKE_CURRENT_BINARY_DIR}/iso_only/posix_headers")
+  foreach(_aim_iso_header pthread.h dlfcn.h unistd.h strings.h fcntl.h dirent.h sched.h semaphore.h poll.h libgen.h
+                          sys/stat.h sys/time.h sys/resource.h sys/wait.h sys/socket.h sys/mman.h netinet/in.h arpa/inet.h)
+    file(WRITE "${AIM_ISO_STUB_DIR}/${_aim_iso_header}"
+         "#error \"POSIX header <${_aim_iso_header}> in the strict ISO C17 configuration (CONVENTIONS.md Section 1.6)\"\n")
+  endforeach()
 endif()
 
 find_package(Threads REQUIRED)
@@ -635,15 +731,26 @@ function(aim_apply_c_flags tgt use_ext_linalg)
     if(MSVC)
       target_compile_options(${tgt} PRIVATE /fp:precise)
     else()
-      target_compile_options(${tgt} PRIVATE -fp-model=precise -ffp-contract=off)
+      target_compile_options(${tgt} PRIVATE -fp-model=precise -ffp-contract=off -Wno-overriding-option)
     endif()
   endif()
-  target_link_libraries(${tgt} PRIVATE Threads::Threads)
-  if(APPLE)
-    target_compile_definitions(${tgt} PRIVATE AIM_HAVE_GCD=1)
+  if(AIM_ISO_ONLY)
+    # the library and the hosted copy: no system layer at all, and no POSIX header may be included (the tests keep theirs)
+    if(tgt MATCHES "^aim(_static|_hosted|_hosted_internal)?$")
+      target_compile_definitions(${tgt} PRIVATE AIM_DISABLE_POSIX=1)
+      target_include_directories(${tgt} BEFORE PRIVATE "${AIM_ISO_STUB_DIR}")
+    endif()
+  else()
+    target_link_libraries(${tgt} PRIVATE Threads::Threads)
+    if(APPLE)
+      target_compile_definitions(${tgt} PRIVATE AIM_HAVE_GCD=1)
+    endif()
   endif()
   if(UNIX)
-    target_link_libraries(${tgt} PRIVATE m ${CMAKE_DL_LIBS})
+    target_link_libraries(${tgt} PRIVATE m)
+    if(NOT AIM_ISO_ONLY)
+      target_link_libraries(${tgt} PRIVATE ${CMAKE_DL_LIBS})
+    endif()
   endif()
   if(AIM_ENABLE_OPENMP AND OpenMP_C_FOUND)
     target_link_libraries(${tgt} PRIVATE OpenMP::OpenMP_C)
@@ -776,13 +883,15 @@ string(REPLACE ";" "," AIM_MODS_CSV "${AIM_MODULE_RELPATHS}")
 
 file(GLOB AIM_PUBLIC_SUBHEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/*.h")
 
+set(AIM_HOSTED_STAMP "${AIM_HOSTED_DIR}/aim_bundle_inputs.txt")
 add_custom_command(
-  OUTPUT "${AIM_HOSTED_H}" "${AIM_HOSTED_C}"
+  OUTPUT "${AIM_HOSTED_H}" "${AIM_HOSTED_C}" "${AIM_HOSTED_STAMP}"
   COMMAND "${CMAKE_COMMAND}"
           "-DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
           "-DOUT_DIR=${AIM_HOSTED_DIR}"
           "-DMODULE_FILES=${AIM_MODS_CSV}"
           "-DHOSTED_LP64=${AIM_BUNDLE_LP64}"
+          "-DAIM_VERSION=${PROJECT_VERSION}"
           -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/bundle_hosted_aim.cmake"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
@@ -798,7 +907,7 @@ add_custom_command(
   COMMENT "Generating single-file ISO C17 hosted copy ${AIM_HOSTED_C}"
   VERBATIM
 )
-add_custom_target(aim_hosted_bundle ALL DEPENDS "${AIM_HOSTED_H}" "${AIM_HOSTED_C}")
+add_custom_target(aim_hosted_bundle ALL DEPENDS "${AIM_HOSTED_H}" "${AIM_HOSTED_C}" "${AIM_HOSTED_STAMP}")
 
 # 4. Standalone C17 Example & First-Class CLI Binary (build/bin/aim)
 add_executable(example_h2_bie_c examples/example_h2_bie.c)
@@ -1152,28 +1261,26 @@ add_test(NAME c_example_annulene_aromaticity COMMAND example_annulene_aromaticit
 add_test(NAME c_example_keith_bader_revisited COMMAND example_keith_bader_revisited_c)
 add_test(NAME c_example_atomless_basins_vs_mulliken COMMAND example_atomless_basins_vs_mulliken_c)
 
-# 6. Cross-Repo Hosted Synchronizer (DIRAC, Dalton, OpenMolcas, PySCF, CP2K)
+# 6. Cross-Repo Hosted Synchronizer (DIRAC, Dalton, OpenMolcas, PySCF, CP2K): the five sibling checkouts take the bundle the
+#    way every host does, through tools/vendor_hosted_aim.sh (HOST_SYNC_SPEC.md, "Vendoring the hosted bundle"), which
+#    copies aim.h, aim.c, the license text and a manifest, and refuses a stale bundle. It writes into those checkouts:
+#    run it only when the maintainer has asked for the sync.
 set(AIM_HOST_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
-add_custom_target(sync_hosted_library
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/dirac/src/aim"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/dirac/src/aim/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/dirac/src/aim/aim.c"
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/dalton/DALTON/aim"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/dalton/DALTON/aim/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/dalton/DALTON/aim/aim.c"
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/OpenMolcas/src/aim_util"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/OpenMolcas/src/aim_util/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/OpenMolcas/src/aim_util/aim.c"
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/pyscf/pyscf/lib/aim"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/pyscf/pyscf/lib/aim/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/pyscf/pyscf/lib/aim/aim.c"
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/cp2k/src/aim"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/cp2k/src/aim/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/cp2k/src/aim/aim.c"
-  DEPENDS aim_hosted_bundle
-  COMMENT "Synchronizing hosted aim.h + aim.c into DIRAC, Dalton, OpenMolcas, PySCF, and CP2K"
-  VERBATIM
-)
+find_program(AIM_POSIX_SH sh)
+if(AIM_POSIX_SH)
+  set(_aim_vendor "${AIM_POSIX_SH}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/vendor_hosted_aim.sh"
+      --build-dir "${CMAKE_CURRENT_BINARY_DIR}" --source-dir "${CMAKE_CURRENT_SOURCE_DIR}")
+  add_custom_target(sync_hosted_library
+    COMMAND ${_aim_vendor} "${AIM_HOST_ROOT}/dirac/src/aim"
+    COMMAND ${_aim_vendor} "${AIM_HOST_ROOT}/dalton/DALTON/aim"
+    COMMAND ${_aim_vendor} "${AIM_HOST_ROOT}/OpenMolcas/src/aim_util"
+    COMMAND ${_aim_vendor} "${AIM_HOST_ROOT}/pyscf/pyscf/lib/aim"
+    COMMAND ${_aim_vendor} "${AIM_HOST_ROOT}/cp2k/src/aim"
+    DEPENDS aim_hosted_bundle
+    COMMENT "Vendoring the hosted bundle into DIRAC, Dalton, OpenMolcas, PySCF, and CP2K (tools/vendor_hosted_aim.sh)"
+    VERBATIM
+  )
+endif()
 
 # 8. Native integrals engine against stored libcint reference data
 add_executable(test_ints_c tests/test_ints.c)
@@ -1361,6 +1468,14 @@ elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     set(AIM_HEADER_CXX_CMD "${AIM_GXX}" -x c++ -std=c++17 -fsyntax-only -Wall -Wextra -Wpedantic -Werror)
   endif()
 endif()
+if(AIM_HEADER_CXX_CMD AND CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM")
+  # the header refuses icx's default (fast) model, for C++ as for C
+  if(MSVC)
+    list(APPEND AIM_HEADER_CXX_CMD /fp:precise)
+  else()
+    list(APPEND AIM_HEADER_CXX_CMD -fp-model=precise)
+  endif()
+endif()
 if(AIM_HEADER_CXX_CMD)
   if(MSVC)
     set(_aim_cxx_inc "/I${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -1372,6 +1487,196 @@ if(AIM_HEADER_CXX_CMD)
 else()
   message(STATUS "No C++ front end found: the C++17 header tests are not registered")
 endif()
+
+# Host-facing housekeeping for 0.0.2 (one block): the version macros of the public header, in the modular and the
+# hosted build and as C++17.
+aim_add_c_test_pair(c_version version)
+foreach(_version_test test_version_c test_version_hosted_c)
+  target_compile_definitions(${_version_test} PRIVATE AIM_CMAKE_PROJECT_VERSION="${PROJECT_VERSION}")
+endforeach()
+# Output names and refusals of the CLI: .aimh5 by default, a typed path as typed, --iqa says "use --bie".
+add_executable(test_cli_defaults_c tests/test_cli_defaults.c)
+target_link_libraries(test_cli_defaults_c PRIVATE aim)
+target_compile_definitions(test_cli_defaults_c PRIVATE
+  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+aim_apply_c_flags(test_cli_defaults_c FALSE)
+add_dependencies(test_cli_defaults_c aim_cli)
+add_test(NAME c_cli_defaults COMMAND test_cli_defaults_c)
+# The contract a host runner relies on: status code values, exit statuses, --iqa refused with "use --bie", the audit
+# status token and the run summary keys.
+add_executable(test_cli_contract_c tests/test_cli_contract.c)
+target_link_libraries(test_cli_contract_c PRIVATE aim)
+target_compile_definitions(test_cli_contract_c PRIVATE
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+aim_apply_c_flags(test_cli_contract_c FALSE)
+add_dependencies(test_cli_contract_c aim_cli)
+add_test(NAME c_cli_contract COMMAND test_cli_contract_c)
+# Vendoring: tools/vendor_hosted_aim.sh copies the bundle, the license text and a manifest, and refuses a stale or edited
+# bundle. The test copies out of the build directory into a scratch directory below it; nothing is written into a host
+# tree. It runs under the system sh and, where they exist, under bash --posix and zsh in sh emulation.
+if(UNIX)
+  add_test(NAME c_vendor_hosted_aim
+           COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vendor_hosted_aim.sh"
+                   "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+  find_program(AIM_TEST_BASH bash)
+  if(AIM_TEST_BASH)
+    add_test(NAME c_vendor_hosted_aim_bash_posix
+             COMMAND "${AIM_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vendor_hosted_aim.sh"
+                     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(c_vendor_hosted_aim_bash_posix PROPERTIES ENVIRONMENT "AIM_TEST_SH=${AIM_TEST_BASH} --posix")
+  endif()
+  find_program(AIM_TEST_ZSH zsh)
+  if(AIM_TEST_ZSH)
+    add_test(NAME c_vendor_hosted_aim_zsh_sh
+             COMMAND "${AIM_TEST_ZSH}" --emulate sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vendor_hosted_aim.sh"
+                     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(c_vendor_hosted_aim_zsh_sh PROPERTIES ENVIRONMENT "AIM_TEST_SH=${AIM_TEST_ZSH} --emulate sh")
+  endif()
+  # the three runs share one scratch name per process, but not the build tree: run them one at a time
+  set_tests_properties(c_vendor_hosted_aim PROPERTIES RESOURCE_LOCK vendor_hosted_aim_scratch)
+  if(AIM_TEST_BASH)
+    set_tests_properties(c_vendor_hosted_aim_bash_posix PROPERTIES RESOURCE_LOCK vendor_hosted_aim_scratch)
+  endif()
+  if(AIM_TEST_ZSH)
+    set_tests_properties(c_vendor_hosted_aim_zsh_sh PROPERTIES RESOURCE_LOCK vendor_hosted_aim_scratch)
+  endif()
+endif()
+# IEEE floating point: the header refuses a fast-math model, and the sources switch contraction off. The compile-fail
+# tests need the compiler to succeed on the control and to fail, with the diagnostic, under each flag.
+if(MSVC)
+  set(_aim_fast_math_test_flags "/fp:fast")
+else()
+  set(_aim_fast_math_test_flags "-ffast-math|-ffinite-math-only")
+endif()
+# icx builds say /fp:precise (Windows) or -fp-model=precise (Linux) for every compile, and the tests of the guard refuse its
+# default model as well: the base flags are what a build passes, the extra case compiles without them
+set(_aim_guard_base_flags "")
+if(CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM")
+  # under -fp-model=precise icx keeps its precise model against -ffinite-math-only (measured: it defines no macro for it), and
+  # a later -ffast-math or -fp-model=fast=2 overrides the model, as /fp:fast and /fp:fast=2 do on Windows
+  if(MSVC)
+    set(_aim_guard_base_flags "/fp:precise")
+    set(_aim_fast_math_test_flags "/fp:fast|/fp:fast=2")
+  else()
+    set(_aim_guard_base_flags "-fp-model=precise")
+    set(_aim_fast_math_test_flags "-ffast-math|-fp-model=fast=2")
+  endif()
+endif()
+foreach(_variant modular hosted)
+  if(_variant STREQUAL "modular")
+    set(_aim_guard_name c_fast_math_refused)
+    set(_aim_table_name c_fp_model_table)
+    set(_aim_guard_include "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  else()
+    set(_aim_guard_name c_fast_math_refused_hosted)
+    set(_aim_table_name c_fp_model_table_hosted)
+    set(_aim_guard_include "${AIM_HOSTED_DIR}")
+  endif()
+  # the macros of every compiler and mode that was measured (MSVC, clang-cl, icx, gcc, clang), against the guard
+  add_test(NAME ${_aim_table_name}
+           COMMAND "${CMAKE_COMMAND}" "-DAIM_CC=${CMAKE_C_COMPILER}" "-DAIM_CC_ARG1=${CMAKE_C_COMPILER_ARG1}"
+                   "-DAIM_MSVC=${MSVC}" "-DAIM_INCLUDE_DIR=${_aim_guard_include}"
+                   "-DAIM_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fast_math_guard.c"
+                   "-DAIM_TABLE=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/fp_model_table.txt"
+                   "-DAIM_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/fp_model_table_${_variant}"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_fp_model_table.cmake")
+  add_test(NAME ${_aim_guard_name}
+           COMMAND "${CMAKE_COMMAND}" "-DAIM_CC=${CMAKE_C_COMPILER}" "-DAIM_CC_ARG1=${CMAKE_C_COMPILER_ARG1}"
+                   "-DAIM_MSVC=${MSVC}" "-DAIM_INCLUDE_DIR=${_aim_guard_include}"
+                   "-DAIM_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fast_math_guard.c"
+                   "-DAIM_FLAGS=${_aim_fast_math_test_flags}" "-DAIM_BASE_FLAGS=${_aim_guard_base_flags}"
+                   "-DAIM_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/fast_math_guard_${_variant}"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_expect_compile_fail.cmake")
+endforeach()
+if(NOT MSVC)
+  # worst case for a host: gnu17 (contraction across statements by default on gcc) and -march=native, no -ffp-contract=off
+  include(CheckCCompilerFlag)
+  check_c_compiler_flag(-march=native _aim_has_march_native)
+  add_executable(test_contract_probe_c tests/test_contract_probe.c)
+  target_include_directories(test_contract_probe_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  set_target_properties(test_contract_probe_c PROPERTIES C_EXTENSIONS ON)
+  target_compile_options(test_contract_probe_c PRIVATE -O2 -Wall -Wextra -Werror)
+  if(_aim_has_march_native)
+    target_compile_options(test_contract_probe_c PRIVATE -march=native)
+  endif()
+  target_link_libraries(test_contract_probe_c PRIVATE m)
+  add_test(NAME c_fp_contract_off COMMAND test_contract_probe_c)
+endif()
+if(AIM_HEADER_CXX_CMD)
+  if(MSVC)
+    set(_aim_cxx_hosted_inc "/I${AIM_HOSTED_DIR}")
+  else()
+    set(_aim_cxx_hosted_inc "-I${AIM_HOSTED_DIR}")
+  endif()
+  add_test(NAME c_version_cxx17 COMMAND ${AIM_HEADER_CXX_CMD} "${_aim_cxx_inc}"
+           "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_version_cxx17.h")
+  add_test(NAME c_version_cxx17_hosted COMMAND ${AIM_HEADER_CXX_CMD} "${_aim_cxx_hosted_inc}"
+           "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_version_cxx17.h")
+endif()
+
+# A host-qualification patch release 0.0.2.n has a tweak n and a version string of four parts. The real header of a release has tweak 0, so
+# copies of it with the tweak set are compiled against tests/test_version_tweak.c (the macros that only a tweak reaches), and
+# a script finds any source that formats the version itself, which drops the tweak: the library, the CLI and the manual
+# generator print AIM_VERSION_STRING through aim_version_string() and nothing else.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/export.h" _aim_export_text)
+foreach(_tweak 1 12)
+  string(REGEX REPLACE "#define AIM_VERSION_TWEAK [0-9]+\n" "#define AIM_VERSION_TWEAK ${_tweak}\n" _aim_export_tweaked "${_aim_export_text}")
+  if(NOT _aim_export_tweaked MATCHES "#define AIM_VERSION_TWEAK ${_tweak}\n")
+    message(FATAL_ERROR "include/aim/export.h must define AIM_VERSION_TWEAK as an integer on a line of its own (tests/test_version_tweak.c)")
+  endif()
+  set(_aim_tweak_dir "${CMAKE_CURRENT_BINARY_DIR}/version_tweak_${_tweak}")
+  file(WRITE "${_aim_tweak_dir}/aim/export.h" "${_aim_export_tweaked}")
+  math(EXPR _aim_tweak_number
+       "${_aim_header_MAJOR} * 1000000 + ${_aim_header_MINOR} * 10000 + ${_aim_header_PATCH} * 100 + ${_tweak}")
+  add_executable(test_version_tweak_${_tweak}_c tests/test_version_tweak.c)
+  target_include_directories(test_version_tweak_${_tweak}_c PRIVATE "${_aim_tweak_dir}")
+  target_compile_definitions(test_version_tweak_${_tweak}_c PRIVATE EXPECT_TWEAK=${_tweak}
+    EXPECT_NUMBER=${_aim_tweak_number}
+    "EXPECT_STRING=\"${_aim_header_MAJOR}.${_aim_header_MINOR}.${_aim_header_PATCH}.${_tweak}\"")
+  aim_apply_c_flags(test_version_tweak_${_tweak}_c FALSE)
+  add_test(NAME c_version_tweak_${_tweak} COMMAND test_version_tweak_${_tweak}_c)
+endforeach()
+add_test(NAME c_version_sites
+         COMMAND "${CMAKE_COMMAND}" "-DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_check_version_sites.cmake")
+
+# The strict ISO C17 configuration (CONVENTIONS.md Section 1.6). In an AIM_ISO_ONLY tree the test below, built against
+# the library without the system layer, is registered as c_iso_only (and c_iso_only_hosted). In any other tree two cases
+# configure a second tree with AIM_ISO_ONLY=ON in the build directory and build the library, the hosted copy and the
+# smoke set there (c_iso_only_build: a POSIX header, a call outside its guard or a warning fails it), then run the smoke
+# set (c_iso_only_smoke). Slow, because the library and the hosted copy are compiled again; CI runs both through
+# tools/run_forge_checks.sh.
+if(AIM_ISO_ONLY)
+  aim_add_c_test_pair(c_iso_only iso_only)
+  foreach(_iso_test test_iso_only_c test_iso_only_hosted_c)
+    target_compile_definitions(${_iso_test} PRIVATE AIM_ISO_ONLY_BUILD=1)
+  endforeach()
+elseif(UNIX)
+  set(AIM_ISO_ONLY_TREE "${CMAKE_CURRENT_BINARY_DIR}/iso_only_tree")
+  set(AIM_ISO_ONLY_TARGETS test_version_c test_version_hosted_c test_linalg_c test_basis_c test_basis_hosted_c
+      test_auto_scf_c test_density_jet_c test_density_jet_hosted_c test_iso_only_c test_iso_only_hosted_c)
+  set(AIM_ISO_ONLY_TESTS "^(c_version|c_version_hosted|c_linalg|c_basis|c_basis_hosted|c_auto_scf|c_density_jet|c_density_jet_hosted|c_iso_only|c_iso_only_hosted)$")
+  set(_iso_only_args "-DSRC=${CMAKE_CURRENT_SOURCE_DIR}" "-DBIN=${AIM_ISO_ONLY_TREE}" "-DCC=${CMAKE_C_COMPILER}"
+      "-DGENERATOR=${CMAKE_GENERATOR}" "-DCTEST=${CMAKE_CTEST_COMMAND}" "-DJOBS=${AIM_TEST_THREAD_COUNT}"
+      "-DINT_MODEL=${AIM_INT_MODEL}" "-DBUILD_TYPE=${CMAKE_BUILD_TYPE}" "-DC_FLAGS=${CMAKE_C_FLAGS}")
+  add_test(NAME c_iso_only_build
+           COMMAND "${CMAKE_COMMAND}" -DMODE=build ${_iso_only_args} "-DTARGETS=${AIM_ISO_ONLY_TARGETS}"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_iso_only_run.cmake")
+  add_test(NAME c_iso_only_smoke
+           COMMAND "${CMAKE_COMMAND}" -DMODE=smoke ${_iso_only_args} "-DTESTS=${AIM_ISO_ONLY_TESTS}"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_iso_only_run.cmake")
+  set_tests_properties(c_iso_only_build PROPERTIES FIXTURES_SETUP aim_iso_only RESOURCE_LOCK aim_iso_only_tree)
+  set_tests_properties(c_iso_only_smoke PROPERTIES FIXTURES_REQUIRED aim_iso_only RESOURCE_LOCK aim_iso_only_tree)
+endif()
+
+# The array storage of the aim.result.v1 envelope: the schema and the specification both say <name>.aimh5 and /aim/arrays
+add_executable(test_result_schema_c tests/test_result_schema.c)
+target_compile_definitions(test_result_schema_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+aim_apply_c_flags(test_result_schema_c FALSE)
+add_test(NAME c_result_schema COMMAND test_result_schema_c)
 
 # 21. Basin integrals of the explicit ray entries against exact and independently computed references, and listed
 #     points that are no maximum: models that reported converged while wrong. One test per case.
@@ -1802,6 +2107,9 @@ if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()
 get_property(AIM_ALL_TESTS DIRECTORY PROPERTY TESTS)
+# the ISO-only tree compiles the library and the hosted copy a second time, on the workers of the build
+list(APPEND AIM_SLOW_TESTS c_iso_only_build c_iso_only_smoke)
+list(APPEND _aim_worker_tests c_iso_only_build)
 foreach(t IN LISTS AIM_ALL_TESTS)
   if(t MATCHES "^(vm_|bench_)") # VM targets and benchmarks keep their own labels and pools
     continue()

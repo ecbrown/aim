@@ -20,13 +20,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
+#if defined(_WIN32) || !defined(AIM_DISABLE_POSIX)
+#  include <sys/stat.h>
+#endif
 
 #if defined(_WIN32)
 #  include <io.h>
 #  define AIM_ACCESS _access
 #  define AIM_X_OK 0
 #  define AIM_PATH_SEP ';'
+#elif defined(AIM_DISABLE_POSIX)
+/* strict ISO C17 (CONVENTIONS.md Section 1.6): no stat or access, so a program is found when its file opens for reading */
+#  define AIM_X_OK 1
+#  define AIM_PATH_SEP ':'
 #else
 #  include <unistd.h>
 #  define AIM_ACCESS access
@@ -49,7 +55,14 @@ static int aim_driver_find_in_dirs(const char *dirs, const char *name, int mode,
             memcpy(path_out, dir, dlen);
             path_out[dlen] = '/';
             memcpy(path_out + dlen + 1, name, nlen + 1);
-#if defined(_WIN32)
+#if defined(AIM_DISABLE_POSIX) && !defined(_WIN32)
+            FILE *probe = fopen(path_out, "rb");
+            (void)mode;
+            if (probe) {
+                (void)fclose(probe);
+                return 1;
+            }
+#elif defined(_WIN32)
             struct _stat st;
             if (_stat(path_out, &st) == 0 && (st.st_mode & _S_IFMT) == _S_IFREG &&
                 AIM_ACCESS(path_out, mode) == 0) return 1;

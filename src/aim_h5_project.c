@@ -5365,7 +5365,7 @@ cleanup_1c:
 
 static void aim_now_ts(struct timespec *ts)
 {
-#if !defined(_WIN32) && defined(CLOCK_MONOTONIC)
+#if !defined(_WIN32) && !defined(AIM_DISABLE_POSIX) && defined(CLOCK_MONOTONIC)
     if (clock_gettime(CLOCK_MONOTONIC, ts) == 0) return;
 #endif
 #if defined(TIME_UTC)
@@ -5544,9 +5544,7 @@ static int32_t aim_h5_write_project_status(
 {
     struct timespec now;
     aim_now_ts(&now);
-    char version[32];
-    snprintf(version, sizeof(version), "%d.%d.%d",
-             aim_version_major(), aim_version_minor(), aim_version_patch());
+    const char *version = aim_version_string();
     aim_h5_io_lock();
     H5E_auto2_t old_func = NULL; void *old_client = NULL;
     aim_h5_silence_h5_errors_begin(&old_func, &old_client);
