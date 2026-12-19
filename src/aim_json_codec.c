@@ -166,6 +166,17 @@ static int32_t aim_json_document(const char *src, const char *dst, char **doc, s
     return rc;
 }
 
+static void aim_json_put_string(FILE *fp, const char *s)
+{
+    fputc('"', fp);
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        if (*p == '"' || *p == '\\') { fputc('\\', fp); fputc((int)*p, fp); }
+        else if (*p < 0x20U) fprintf(fp, "\\u%04x", (unsigned)*p);
+        else fputc((int)*p, fp);
+    }
+    fputc('"', fp);
+}
+
 static void aim_json_emit_mo_coefficients(FILE *fp, const char *name, const aim_wfn *wfn, const double *coeffs)
 {
     fprintf(fp, "],\n    \"%s\": [", name);
@@ -364,7 +375,13 @@ static int32_t aim_json_export_impl(const char *src_path, const char *json_out_p
         }
         aim_json_emit_mo_coefficients(fp, "mo_prim_coeffs", wfn, wfn->no_C);
         if (wfn->mo_C_im) aim_json_emit_mo_coefficients(fp, "mo_prim_coeffs_im", wfn, wfn->mo_C_im);
-        fprintf(fp, "]\n  }");
+        fputc(']', fp);
+        /* what the point group did to the GASSCF that made the state: a symmetry-adapted GASSCF is a constrained optimization */
+        if (wfn->gasscf_constraint[0]) {
+            fputs(",\n    \"gasscf_constraint\": ", fp);
+            aim_json_put_string(fp, wfn->gasscf_constraint);
+        }
+        fputs("\n  }", fp);
 
     } else {
 #ifdef AIM_HAVE_HDF5
@@ -499,6 +516,26 @@ static int aim_json_read_i32_after(const char *p, int32_t *val_out)
     double d = 0.0;
     if (!aim_json_read_f64_after(p, &d) || !isfinite(d) || d < INT32_MIN || d > INT32_MAX || trunc(d) != d) return 0;
     *val_out = (int32_t)d;
+    return 1;
+}
+
+/* the string value that starts at p (a double quote), without the escapes of the quote and the backslash that aim_json_put_string writes */
+static int aim_json_read_string_after(const char *p, char *out, size_t cap)
+{
+    if (!p || *p != '"' || cap == 0) return 0;
+    ++p;
+    size_t n = 0;
+    while (*p && *p != '"') {
+        char c = *p++;
+        if (c == '\\') {
+            c = *p++;
+            if (c != '"' && c != '\\') return 0;
+        }
+        if (n + 1 >= cap) return 0;
+        out[n++] = c;
+    }
+    if (*p != '"') return 0;
+    out[n] = '\0';
     return 1;
 }
 
@@ -704,6 +741,13 @@ static int32_t aim_json_scalar_wfn(const char *buf, size_t len, aim_wfn **out)
     free(pc); free(pl); free(pe);
     if (!wfn) {
         return (wst != AIM_OK) ? wst : AIM_ERR_PARSE;
+    }
+    {
+        char constraint[sizeof(wfn->gasscf_constraint)];
+        const char *p_gc = aim_json_find_key_in_section(p_wfn, wfn_end, "gasscf_constraint");
+        if (p_gc && aim_json_read_string_after(p_gc, constraint, sizeof(constraint))) {
+            snprintf(wfn->gasscf_constraint, sizeof(wfn->gasscf_constraint), "%s", constraint);
+        }
     }
     *out = wfn;
     return AIM_OK;

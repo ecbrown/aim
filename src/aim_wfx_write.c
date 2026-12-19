@@ -342,6 +342,8 @@ static void aim_wfx_write_freq_section(
     aim_wfx_output_printf(out, "</%s>\n", sec_name);
 }
 
+static void aim_wfx_write_identity_text(aim_wfx_output *out, const char *tag, const char *value);
+
 static void aim_wfx_write_em_and_meta(aim_wfx_output *out, const aim_wfn *wfn)
 {
     if (wfn->c_light > 0.0 && wfn->c_light != AIM_C_AU) {
@@ -351,6 +353,8 @@ static void aim_wfx_write_em_and_meta(aim_wfx_output *out, const aim_wfn *wfn)
         aim_wfx_output_printf(out, "<AIM SCF Density Convergence>\n %.17g\n</AIM SCF Density Convergence>\n",
                               wfn->scf_conv);
     }
+    /* what the point group did to the GASSCF that made this state: a symmetry-adapted GASSCF is a constrained optimization */
+    if (wfn->gasscf_constraint[0]) aim_wfx_write_identity_text(out, "AIM GASSCF Constraint", wfn->gasscf_constraint);
     int any_eb = 0;
     for (int k = 0; k < 3; ++k) {
         if (wfn->ext_efield[k] != 0.0 || wfn->ext_bfield[k] != 0.0) any_eb = 1;

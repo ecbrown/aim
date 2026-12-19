@@ -233,6 +233,9 @@ typedef struct aim_gasscf_sym_report {
     int32_t  rot_full_skipped;  /* macro-iterations in which the invariants did not hold and the step was not projected */
     double   rot_full_defect;   /* the largest of the leak of U(g) out of the spaces, the commutator of U(g) with the active density, and
                                  * the part of the gradient that the projection removed: all zero when the state has the symmetry */
+    /* what the point group did to the optimization (aim_gas_sym_constraint_text) */
+    int32_t  constrained;       /* 1: the orbitals and the state were constrained to a point group, 0: a C1 optimization */
+    char     constraint[256];   /* the same in words: "constrained to D3h (full group projection ...)" or "unconstrained: ..." */
 } aim_gasscf_sym_report;
 
 typedef struct aim_gasscf_state {
@@ -427,6 +430,9 @@ struct aim_wfn {
     double           *dm_spin_ao;    /* nullable [nao * nao]: D_alpha - D_beta */
     aim_gasscf_state *gasscf_state;  /* nullable owned GASSCF response state */
     aim_scf_sym_report scf_sym;      /* the point group of the native SCF that made this wavefunction (all zero otherwise) */
+    char     gasscf_constraint[256]; /* what the point group did to the GASSCF that made this wavefunction ("": it is not one); the words of
+                                      * aim_gasscf_sym_report.constraint, kept in the WFX (<AIM GASSCF Constraint>), the AIM-H5 file
+                                      * (/system/gasscf_constraint) and the JSON container */
 };
 
 /* Angular momentum bounds of a primitive, lx + ly + lz. The density code (Hermite expansion of aim_md_1d_gen,
@@ -1931,6 +1937,9 @@ AIM_INTERNAL int32_t aim_gas_sym_proj_prepare(
 AIM_INTERNAL void aim_gas_sym_proj_apply(const aim_gas_sym *gs, double *K);
 /* the tolerance of the run for the symmetry of the state (ten times the convergence of the seed, at least 1e-8) */
 AIM_INTERNAL double aim_gas_sym_state_tol(const aim_gas_sym *gs);
+/* the report's constrained flag and words, from its mode, group, labels and projection: a symmetry-adapted GASSCF is a constrained
+ * optimization, and the words say which group it was constrained to */
+AIM_INTERNAL void aim_gas_sym_constraint_text(aim_gasscf_sym_report *rep, int32_t iterations);
 /* the detail that aim_last_error_detail() returns (aim_error_detail.c): printf-style, truncated to the buffer */
 AIM_INTERNAL void aim_error_detail_clear(void);
 AIM_INTERNAL void aim_error_detail_set(const char *fmt, ...);

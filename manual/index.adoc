@@ -568,7 +568,9 @@ aim integrals
 aim verify mol_refined.aimh5
 ----
 
-Interactive 3D molecular graphs export directly from C17. Use `aim_scene_export_u3d` for a U3D asset, `aim_scene_export_web_js` for the browser canvas, and `aim_scene_export_svg` for a vector drawing. `aim serve --port 8765 --file mol.aimh5` provides a loopback HTTP summary.
+Interactive 3D molecular graphs export directly from C17. Use `aim_scene_export_u3d` for a U3D asset, `aim_scene_export_web_js` for the browser canvas, and `aim_scene_export_svg` for a vector drawing.
+
+`aim gasscf mol.xyz --solve` runs aim's own spin-pure GASSCF from the geometry, or from a wavefunction as the seed. It prints a `GASSCF_SOLVE` line (a run that has not converged to its orbital gradient is an error: the line says `converged=0`, the reason goes to standard error, and the exit status is 1) and a `GASSCF_SYM` line. A symmetry-adapted GASSCF is a constrained optimisation. With the default `--symmetry auto` the orbitals carry the irreps of the point group under which the orbital spaces are closed, and every step keeps them, so the result is the best symmetric solution and not the optimum over all orbitals. Where the unconstrained (C~1~) optimum breaks the symmetry it can be lower: by 2.5 mEh for the default active space of the methyl radical, and by 23 mEh for the triplet O~2~ with a CAS(6,6). `GASSCF_SYM` says what the run was constrained to (for example `constrained to D3h (full group projection of the orbital step on 12 operations; ...)`), and the same words are kept in the WFX (`<AIM GASSCF Constraint>`), in the AIM-H5 file (`/system/gasscf_constraint`) and in the JSON container. Use `--symmetry off` for the unconstrained optimum. `aim serve --port 8765 --file mol.aimh5` provides a loopback HTTP summary.
 
 ==== Agent workflows over MCP
 

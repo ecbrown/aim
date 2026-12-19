@@ -211,6 +211,17 @@ typedef struct aim_gasscf_solve_report {
     int32_t status;                          /* AIM_OK; AIM_ERR_CONVERGE: not converged (the numbers above are those of the last step);
                                               * another code: nothing was solved */
     char    detail[200];                     /* "" or what status says, in words; aim_last_error_detail() returns the same text */
+    /* What the point group did to the optimization. A symmetry-adapted GASSCF (--symmetry auto, the default) is a CONSTRAINED optimization:
+     * the orbitals carry the irreps of the point group under which the orbital spaces are closed and the step keeps them, so the
+     * result is the best symmetric solution. Where the C1 optimum breaks the symmetry it can be lower (the default space of CH3 by
+     * 2.5 mEh, the triplet O2 CAS(6,6) by 23 mEh); --symmetry off is the unconstrained optimum. */
+    int32_t sym_constrained;                 /* 1: constrained to a point group; 0: a C1 optimization */
+    char    sym_group[16];                   /* the group of the integrals ("C1": none) */
+    char    sym_subgroup[16];                /* the Abelian subgroup whose irreps label the orbitals ("": they are not labelled) */
+    int32_t sym_ops_projected;               /* operations that the orbital step was projected on beyond the labels (0: none) */
+    int32_t sym_ci_dim;                      /* determinants that the CI is solved in (n_det: not reduced) */
+    char    sym_constraint[256];             /* the same in words, e.g. "constrained to D3h (full group projection of the orbital step on 12
+                                              * operations; ...)" or "unconstrained: --symmetry off, a C1 optimization" */
 } aim_gasscf_solve_report;
 
 /* aim_wfn_run_gasscf and aim_wfn_gasscf_from_geometry return NULL when the solve did not converge (unless the specification

@@ -2761,6 +2761,9 @@ static aim_wfn *aim_gasscf_run_impl(
                         st->sym.rot_full_skipped = proj_skipped;
                         st->sym.rot_full_defect = proj_defect;
                     }
+                    /* a symmetry-adapted GASSCF is a constrained optimization, and the result says to what */
+                    aim_gas_sym_constraint_text(&st->sym, macro_it);
+                    snprintf(res->gasscf_constraint, sizeof(res->gasscf_constraint), "%s", st->sym.constraint);
                     res->gasscf_state = st;
                 }
             }
@@ -2796,6 +2799,15 @@ static aim_wfn *aim_gasscf_run_impl(
         report_out->s2_expectation = s2_val;
         report_out->spin_contamination = fabs(s2_val - s2_target);
         report_out->orbital_grad_max = g_max;
+        if (res->gasscf_state) {
+            const aim_gasscf_sym_report *q = &res->gasscf_state->sym;
+            report_out->sym_constrained = q->constrained;
+            snprintf(report_out->sym_group, sizeof(report_out->sym_group), "%s", q->label[0] ? q->label : "C1");
+            snprintf(report_out->sym_subgroup, sizeof(report_out->sym_subgroup), "%s", q->blocks ? q->abelian : "");
+            report_out->sym_ops_projected = (q->rot_full_iters > 0) ? q->rot_full_ops : 0;
+            report_out->sym_ci_dim = q->ci_blocked ? q->n_det_ci : n_det;
+            snprintf(report_out->sym_constraint, sizeof(report_out->sym_constraint), "%s", q->constraint);
+        }
     }
     /* an unconverged state is not handed back as if it were a solution */
     const int refuse = res && !converged && !(spec_opt && spec_opt->accept_unconverged);

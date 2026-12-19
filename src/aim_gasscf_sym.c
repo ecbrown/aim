@@ -1100,3 +1100,45 @@ AIM_INTERNAL void aim_gas_sym_proj_apply(const aim_gas_sym *gs, double *K)
     for (size_t i = 0; i < mm; ++i) K[i] = acc[i] * inv;
     free(acc);
 }
+
+/* What the point group did to the optimization, in words. With the group (--symmetry auto) and orbital spaces that it leaves closed
+ * the orbitals carry irreps and the step keeps them (and the whole group, when it is larger than the Abelian subgroup of the labels):
+ * the result is the optimum among the symmetric orbitals, which is a constrained optimum. The restriction ends when the CI of two
+ * irreps ties (a degenerate state) or when the gradient that the irreps forbid is not zero; the words say for how long it held. */
+AIM_INTERNAL void aim_gas_sym_constraint_text(aim_gasscf_sym_report *rep, int32_t iterations)
+{
+    if (!rep) return;
+    char *out = rep->constraint;
+    const size_t cap = sizeof(rep->constraint);
+    rep->constrained = 0;
+    if (rep->mode == AIM_SYM_MODE_OFF) {
+        snprintf(out, cap, "unconstrained: --symmetry off, a C1 optimization");
+    } else if (rep->mode == AIM_SYM_MODE_REPORT) {
+        snprintf(out, cap, "unconstrained: --symmetry report, a C1 optimization (the group is reported, not used)");
+    } else if (!rep->blocks) {
+        if (rep->n_verified <= 1 || strcmp(rep->label, "C1") == 0) snprintf(out, cap, "unconstrained: the molecule has no symmetry, a C1 optimization");
+        else snprintf(out, cap, "unconstrained: no operation of %s leaves the orbital spaces closed, so the orbitals are not restricted (a C1 optimization)",
+                      rep->label);
+    } else if (rep->rot_restricted <= 0) {
+        snprintf(out, cap, "unconstrained: the orbitals of %s were labelled but no step was restricted to the irreps (%s)", rep->abelian,
+                 rep->rot_dropped ? "the gradient that they forbid was not zero" : "the CI of two irreps tied");
+    } else {
+        rep->constrained = 1;
+        char group[96];
+        if (rep->n_closed >= rep->n_verified) snprintf(group, sizeof(group), "%s", rep->label);
+        else snprintf(group, sizeof(group), "the %d operations of %s that leave the orbital spaces closed", (int)rep->n_closed, rep->label);
+        if (rep->rot_full_ops > 1 && rep->rot_full_iters > 0) {
+            snprintf(out, cap, "constrained to %s (full group projection of the orbital step on %d operations; orbitals and CI labelled by the irreps of %s)",
+                     group, (int)rep->rot_full_ops, rep->abelian);
+        } else if (strcmp(group, rep->abelian) == 0) {
+            snprintf(out, cap, "constrained to %s (orbitals and CI labelled by its irreps)", group);
+        } else {
+            snprintf(out, cap, "constrained to %s (orbitals and CI labelled by the irreps of its Abelian subgroup %s)", group, rep->abelian);
+        }
+        if (iterations > 0 && rep->rot_restricted < iterations) {
+            const size_t n = strlen(out);
+            snprintf(out + n, cap - n, "; held for %d of %d macro-iterations, then a C1 step (%s)", (int)rep->rot_restricted, (int)iterations,
+                     rep->rot_dropped ? "the gradient that the irreps forbid was not zero" : "the CI of two irreps tied");
+        }
+    }
+}

@@ -773,6 +773,17 @@ static int run_case(const char *name)
           "%s: --symmetry report must build in C1 (%d reduced passes, group %s)", name, (int)r->fock_reduced, r->label);
     CHECK(rp.rep.total_energy_ha == off.rep.total_energy_ha && memcmp(rp.w->dm1_ao, off.w->dm1_ao, nn * sizeof(double)) == 0,
           "%s: report and off are not the same bits", name);
+    /* a symmetry-adapted GASSCF is a constrained optimization, and the result says to what: the report, the state and the wavefunction */
+    printf("    %s\n    %s\n    %s\n", on.rep.sym_constraint, off.rep.sym_constraint, rp.rep.sym_constraint);
+    CHECK(on.rep.sym_constrained == 1 && strncmp(on.rep.sym_constraint, "constrained to ", 15) == 0 && strcmp(on.rep.sym_group, m.label) == 0 &&
+          strcmp(on.rep.sym_subgroup, m.abelian) == 0 && strcmp(on.rep.sym_constraint, a->constraint) == 0 &&
+          strcmp(on.w->gasscf_constraint, on.rep.sym_constraint) == 0, "%s: the report does not say what the run was constrained to: '%s' (group %s, subgroup %s)",
+          name, on.rep.sym_constraint, on.rep.sym_group, on.rep.sym_subgroup);
+    CHECK(off.rep.sym_constrained == 0 && strncmp(off.rep.sym_constraint, "unconstrained: --symmetry off", 29) == 0 &&
+          strcmp(off.rep.sym_group, "C1") == 0 && off.rep.sym_subgroup[0] == '\0' && strcmp(off.w->gasscf_constraint, off.rep.sym_constraint) == 0,
+          "%s: the run with --symmetry off must say that it was not constrained: '%s'", name, off.rep.sym_constraint);
+    CHECK(rp.rep.sym_constrained == 0 && strncmp(rp.rep.sym_constraint, "unconstrained: --symmetry report", 32) == 0,
+          "%s: the run with --symmetry report must say that it was not constrained: '%s'", name, rp.rep.sym_constraint);
     if (m.same_path) {
         CHECK(de <= m.e_tol, "%s: the energies differ by %.2e", name, de);
         /* the noise of a seed that the C1 run keeps grows tenfold per macro-iteration in the directions the group does not allow */
@@ -934,6 +945,10 @@ static int run_converged(void)
     CHECK(strcmp(a->label, "D3h") == 0 && a->rot_full_ops == 12 && a->rot_full_iters >= on.rep.iterations - 1 && a->rot_full_skipped == 0,
           "ch3: the rotations were projected on %d operations in %d of %d iterations", (int)a->rot_full_ops, (int)a->rot_full_iters, (int)on.rep.iterations);
     CHECK(a->rot_full_defect <= 1e-6 && a->rot_dropped == 0, "ch3: the invariants of the projection: %.1e (dropped %d)", a->rot_full_defect, (int)a->rot_dropped);
+    printf("    %s\n", on.rep.sym_constraint);
+    CHECK(strstr(on.rep.sym_constraint, "constrained to D3h (full group projection of the orbital step on 12 operations") == on.rep.sym_constraint &&
+          on.rep.sym_ops_projected == 12 &&
+          strcmp(on.rep.sym_subgroup, "C2v") == 0 && on.rep.sym_ci_dim < on.rep.n_det, "ch3: the report says '%s'", on.rep.sym_constraint);
     CHECK(a->fock_reduced >= a->fock_builds - 2, "ch3: %d of %d Fock passes used the group", (int)a->fock_reduced, (int)a->fock_builds);
     aim_wfn_destroy(on.w);
     aim_wfn_destroy(seed);
@@ -988,14 +1003,93 @@ static int run_honest(void)
     return 0;
 }
 
+/* The constraint travels with the state: the WFX that aim writes (<AIM GASSCF Constraint>), the AIM-H5 file made from it
+ * (/system/gasscf_constraint), the JSON container (structured key and the image of the native file), and back. */
+static int read_file_text(const char *path, char **out)
+{
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL, "cannot read %s", path);
+    CHECK(fseek(f, 0, SEEK_END) == 0, "seek");
+    const long n = ftell(f);
+    CHECK(n >= 0 && fseek(f, 0, SEEK_SET) == 0, "size");
+    *out = (char *)malloc((size_t)n + 1u);
+    CHECK(*out != NULL && fread(*out, 1, (size_t)n, f) == (size_t)n, "read");
+    (*out)[n] = '\0';
+    fclose(f);
+    return 0;
+}
+
+static int check_constraint_of(const char *path, const char *want, const char *what)
+{
+    int32_t fmt = 0, perm = 0, st = 0;
+    double ortho = 0.0;
+    aim_wfn *w = aim_wfn_load_file(path, &fmt, &ortho, &perm, &st);
+    CHECK(w != NULL, "%s: %s did not load (status %d)", what, path, (int)st);
+    const int same = strcmp(w->gasscf_constraint, want) == 0;
+    if (!same) fprintf(stderr, "%s: '%s' instead of '%s'\n", what, w->gasscf_constraint, want);
+    aim_wfn_destroy(w);
+    CHECK(same, "%s: the constraint did not survive", what);
+    return 0;
+}
+
+static int run_constraint_io(void)
+{
+    mol m;
+    memset(&m, 0, sizeof(m));
+    m.mult = 1;
+    add_atom(&m, 1.0, 0.0, 0.0, -0.7);
+    add_atom(&m, 1.0, 0.0, 0.0, 0.7);
+    aim_wfn *seed = make_seed(&m);
+    CHECK(seed != NULL, "h2: the seed SCF did not converge");
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx != NULL, "context");
+    aim_gasscf_spec spec;
+    memset(&spec, 0, sizeof(spec));
+    spec.n_inactive = -1;
+    aim_gasscf_solve_report rep;
+    aim_wfn *w = aim_wfn_run_gasscf(ctx, seed, &spec, &rep);
+    CHECK(w != NULL, "h2: GASSCF returned nothing: %s", rep.detail);
+    printf("H2 GASSCF: %s\n", rep.sym_constraint);
+    CHECK(rep.sym_constrained == 1 && strncmp(rep.sym_constraint, "constrained to ", 15) == 0 && strcmp(w->gasscf_constraint, rep.sym_constraint) == 0,
+          "h2: the result does not say what it was constrained to: '%s'", rep.sym_constraint);
+    const char *want = rep.sym_constraint;
+
+    const char *wfx = "k_constraint_io.wfx", *h5 = "k_constraint_io.aimh5", *js = "k_constraint_io.json", *h5b = "k_constraint_io_json.aimh5",
+               *wfx2 = "k_constraint_io_back.wfx";
+    CHECK(aim_wfn_write_wfx3(w, wfx) == AIM_OK, "write the WFX");
+    char *txt = NULL;
+    if (read_file_text(wfx, &txt)) return 1;
+    CHECK(strstr(txt, "<AIM GASSCF Constraint>") != NULL && strstr(txt, want) != NULL, "the WFX does not carry the constraint");
+    free(txt);
+    if (check_constraint_of(wfx, want, "WFX")) return 1;
+    if (aim_has_hdf5()) {
+        CHECK(aim_wfx_to_h5(wfx, h5) == AIM_OK, "WFX to AIM-H5");
+        if (check_constraint_of(h5, want, "AIM-H5")) return 1;
+        CHECK(aim_h5_to_wfx(h5, wfx2) == AIM_OK, "AIM-H5 to WFX");
+        if (check_constraint_of(wfx2, want, "AIM-H5 written back to WFX")) return 1;
+        CHECK(aim_convert_container(h5, js) == AIM_OK, "AIM-H5 to JSON");
+        if (read_file_text(js, &txt)) return 1;
+        CHECK(strstr(txt, "\"gasscf_constraint\"") != NULL && strstr(txt, want) != NULL, "the JSON container does not carry the constraint");
+        free(txt);
+        CHECK(aim_json_import_to_h5(js, h5b) == AIM_OK, "JSON to AIM-H5");
+        if (check_constraint_of(h5b, want, "JSON imported to AIM-H5")) return 1;
+    }
+    (void)remove(wfx); (void)remove(h5); (void)remove(js); (void)remove(h5b); (void)remove(wfx2);
+    aim_wfn_destroy(w);
+    aim_ctx_destroy(ctx);
+    aim_wfn_destroy(seed);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s water|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model|ch3_converged|honest\n", argv[0]);
+        fprintf(stderr, "usage: %s water|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model|ch3_converged|honest|constraint_io\n", argv[0]);
         return 2;
     }
     if (strcmp(argv[1], "ci_model") == 0) return run_ci_model();
     if (strcmp(argv[1], "ch3_converged") == 0) return run_converged();
     if (strcmp(argv[1], "honest") == 0) return run_honest();
+    if (strcmp(argv[1], "constraint_io") == 0) return run_constraint_io();
     return run_case(argv[1]);
 }

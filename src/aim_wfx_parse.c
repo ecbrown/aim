@@ -290,7 +290,8 @@ AIM_INTERNAL int aim_wfx_is_complete(const char *buf)
         "AIM Basis Shell Record Count", "AIM Basis Shell Records", "AIM Basis Shell Primitive Offsets",
         "AIM Basis Shell Primitive Exponents", "AIM Basis Shell Contraction Coefficients",
         "AIM RDM State Catalog", "AIM State Identity Record", "AIM RDM Block Link", "AIM WFX State Ordinal",
-        "AIM SCF Density Convergence", "AIM Density Kind", "AIM State ID", "AIM Producer", "AIM Method", "AIM Has Native Root",
+        "AIM SCF Density Convergence", "AIM GASSCF Constraint", "AIM Density Kind", "AIM State ID", "AIM Producer", "AIM Method",
+        "AIM Has Native Root",
         "AIM Native Root", "AIM Native Root Index Base", "AIM Native Root Resolved",
         "AIM Has State Multiplicity", "AIM State Multiplicity", "AIM Has State Spin Projection",
         "AIM State Spin Projection", "AIM Has State Energy", "AIM State Symmetry", "AIM State Spin Sector",
@@ -3010,6 +3011,16 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
                 } else {
                     wfn->scf_conv = v;
                 }
+            }
+        }
+        /* Optional <AIM GASSCF Constraint>: what the point group did to the GASSCF that made the state (words) */
+        if (fail == AIM_OK) {
+            char constraint[sizeof(wfn->gasscf_constraint)];
+            int present = 0;
+            if (!aim_wfx_identity_read_text(buf, buf + buf_len, "AIM GASSCF Constraint", constraint, sizeof(constraint), &present)) {
+                fail = AIM_ERR_PARSE;
+            } else if (present) {
+                snprintf(wfn->gasscf_constraint, sizeof(wfn->gasscf_constraint), "%s", constraint);
             }
         }
         if (fail == AIM_OK && has_frames && !strstr(buf, "<Time Step Index>")) {
