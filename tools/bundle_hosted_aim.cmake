@@ -19,6 +19,7 @@ macro(aim_bundle_note REL)
 endmacro()
 
 aim_bundle_note("LICENSE")
+aim_bundle_note("CMakeLists.txt")
 file(READ "${SRC_DIR}/LICENSE" HOSTED_LICENSE)
 string(STRIP "${HOSTED_LICENSE}" HOSTED_LICENSE)
 set(HOSTED_LICENSE "/*\n${HOSTED_LICENSE}\n*/\n\n")

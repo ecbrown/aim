@@ -895,6 +895,7 @@ add_custom_command(
           "-DAIM_VERSION=${PROJECT_VERSION}"
           -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/bundle_hosted_aim.cmake"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
           "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
           ${AIM_PUBLIC_SUBHEADERS}
           "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_fci_basis.h"

@@ -94,6 +94,91 @@ if run "vendor a current bundle" 0 vendor "$dest"; then
     says "verify the vendored copy" "as vendored"
 fi
 
+# The manifest's integer model must describe the default encoded in aim.h.
+if [ -f "$dest/aim.manifest" ]; then
+    cp -- "$dest/aim.manifest" "$work/aim.manifest.keep"
+    declared_model=$(sed -n 's/^aim_int_model=//p' "$dest/aim.manifest" | sed -n 1p)
+    if [ "$declared_model" = ILP64 ]; then other_model=LP64; else other_model=ILP64; fi
+    sed "s/^aim_int_model=$declared_model$/aim_int_model=$other_model/" "$work/aim.manifest.keep" > "$dest/aim.manifest"
+    run "verify a mismatched integer model" 2 $sh_cmd "$tool" --verify "$dest" &&
+        says "verify a mismatched integer model" "defaults to $declared_model"
+    sed '/^aim_int_model=/d' "$work/aim.manifest.keep" > "$dest/aim.manifest"
+    run "verify a missing integer model" 2 $sh_cmd "$tool" --verify "$dest" &&
+        says "verify a missing integer model" "names no aim_int_model"
+    cp -- "$work/aim.manifest.keep" "$dest/aim.manifest"
+    run "verify the restored integer model" 0 $sh_cmd "$tool" --verify "$dest"
+
+    cp -- "$dest/aim.h" "$work/aim.h.keep"
+    old_h_digest=$(digest "$dest/aim.h")
+    sed '/#  define AIM_DEFAULT_INT_BITS 64/d' "$dest/aim.h" > "$work/aim.h.no-model"
+    mv -- "$work/aim.h.no-model" "$dest/aim.h"
+    new_h_digest=$(digest "$dest/aim.h")
+    sed "s/^$old_h_digest  aim.h\$/$new_h_digest  aim.h/" "$dest/aim.manifest" > "$work/aim.manifest.no-header-model"
+    mv -- "$work/aim.manifest.no-header-model" "$dest/aim.manifest"
+    run "verify a header without integer-width declarations" 2 $sh_cmd "$tool" --verify "$dest" &&
+        says "verify a header without integer-width declarations" "no complete AIM_DEFAULT_INT_BITS declaration"
+    cp -- "$work/aim.h.keep" "$dest/aim.h"
+    cp -- "$work/aim.manifest.keep" "$dest/aim.manifest"
+    run "verify the restored header model" 0 $sh_cmd "$tool" --verify "$dest"
+fi
+
+# A failed stage must leave the prior bundle and its manifest intact.
+mkdir -p -- "$work/fail-cp-bin"
+cp_dest=$work/copy-failure/aim
+mkdir -p -- "$cp_dest"
+cp -- "$dest/aim.h" "$dest/aim.c" "$dest/aim.LICENSE" "$dest/aim.manifest" "$cp_dest/"
+printf '\n/* older but internally consistent hosted source */\n' >> "$cp_dest/aim.c"
+old_c_digest=$(digest "$dest/aim.c")
+new_c_digest=$(digest "$cp_dest/aim.c")
+sed "s/^$old_c_digest  aim.c\$/$new_c_digest  aim.c/" "$cp_dest/aim.manifest" > "$work/manifest.old-c"
+mv -- "$work/manifest.old-c" "$cp_dest/aim.manifest"
+cp -- "$cp_dest/aim.c" "$work/aim.c.old-valid"
+cp -- "$cp_dest/aim.manifest" "$work/aim.manifest.old-valid"
+run "verify the prior copy-failure fixture" 0 $sh_cmd "$tool" --verify "$cp_dest"
+real_cp=$(command -v cp)
+cat > "$work/fail-cp-bin/cp" <<'EOF'
+#!/bin/sh
+for arg do
+    if [ "$arg" = "$AIM_FAIL_CP_SOURCE" ]; then exit 97; fi
+done
+exec "$AIM_TEST_REAL_CP" "$@"
+EOF
+chmod +x "$work/fail-cp-bin/cp"
+vendor_fail_cp() {
+    AIM_FAIL_CP_SOURCE="$hosted/aim.c" AIM_TEST_REAL_CP="$real_cp" PATH="$work/fail-cp-bin:$PATH" \
+        $sh_cmd "$tool" --build-dir "$build" --source-dir "$src" "$cp_dest"
+}
+run "a failed aim.c stage" 1 vendor_fail_cp && says "a failed aim.c stage" "cannot stage aim.c"
+cmp -s "$cp_dest/aim.c" "$work/aim.c.old-valid" || fail "failed staging changed the prior aim.c"
+cmp -s "$cp_dest/aim.manifest" "$work/aim.manifest.old-valid" || fail "failed staging changed the prior manifest"
+run "verify after failed staging" 0 $sh_cmd "$tool" --verify "$cp_dest"
+
+# If publication fails after one file moved, no manifest may certify the mixed directory.
+printf '\n/* older hosted header */\n' >> "$dest/aim.h"
+printf '\n/* older hosted source */\n' >> "$dest/aim.c"
+real_mv=$(command -v mv)
+mkdir -p -- "$work/fail-mv-bin"
+cat > "$work/fail-mv-bin/mv" <<'EOF'
+#!/bin/sh
+last=
+for arg do last=$arg; done
+if [ "$last" = "$AIM_FAIL_MV_DEST" ]; then exit 98; fi
+exec "$AIM_TEST_REAL_MV" "$@"
+EOF
+chmod +x "$work/fail-mv-bin/mv"
+vendor_fail_mv() {
+    AIM_FAIL_MV_DEST="$dest/aim.c" AIM_TEST_REAL_MV="$real_mv" PATH="$work/fail-mv-bin:$PATH" \
+        $sh_cmd "$tool" --build-dir "$build" --source-dir "$src" "$dest"
+}
+run "a failed partial publication" 1 vendor_fail_mv && says "a failed partial publication" "cannot publish aim.c"
+[ ! -e "$dest/aim.manifest" ] || fail "a manifest certifies a partial hosted bundle"
+cmp -s "$hosted/aim.h" "$dest/aim.h" || fail "the first staged file was not published"
+cmp -s "$hosted/aim.c" "$dest/aim.c" && fail "the failed second file was published"
+run "verify refuses a partial publication" 2 $sh_cmd "$tool" --verify "$dest" &&
+    says "verify refuses a partial publication" "aim.manifest does not exist"
+run "restore after partial publication" 0 vendor "$dest"
+run "verify the restored bundle" 0 $sh_cmd "$tool" --verify "$dest"
+
 # ---- 2. vendoring again changes nothing ----
 run "vendor again" 0 vendor "$dest" && says "vendor again" "unchanged"
 run "--check of the current bundle" 0 vendor --check && says "--check" "is current"
@@ -144,6 +229,14 @@ if [ -f "$stamp" ]; then
     run "a public header that changed" 2 stale --check && says "a public header that changed" "include/aim/export.h changed"
     cp -- "$src/include/aim/export.h" "$scratch/include/aim/export.h"
 
+    sed 's/src\/aim_fci.c/src\/aim_audit_fixture.c/' "$scratch/CMakeLists.txt" > "$work/CMakeLists.changed"
+    mv -- "$work/CMakeLists.changed" "$scratch/CMakeLists.txt"
+    run "hosted module selection changed" 2 stale --check && {
+        says "hosted module selection changed" "CMakeLists.txt changed"
+        says "hosted module selection changed" "aim_hosted_bundle"
+    }
+    cp -- "$src/CMakeLists.txt" "$scratch/CMakeLists.txt"
+
     mv -- "$scratch/src/aim_ctx.c" "$work/aim_ctx.c.moved"
     run "a module that is missing" 2 stale --check && says "a module that is missing" "src/aim_ctx.c is missing"
     mv -- "$work/aim_ctx.c.moved" "$scratch/src/aim_ctx.c"
@@ -161,6 +254,11 @@ if [ -f "$stamp" ]; then
     # touching a source changes no content, so it does not make the bundle stale (the check reads files, not times)
     touch "$scratch/src/aim_ctx.c"
     run "a touched but unchanged source" 0 stale --check
+
+    nested_dest=$work/nested-source/vendor
+    run "vendor from a non-checkout nested source" 0 stale "$nested_dest"
+    grep -q '^aim_source_commit=unknown$' "$nested_dest/aim.manifest" || fail "nested source inherited an ancestor Git commit"
+    grep -q '^aim_source_tree=unknown$' "$nested_dest/aim.manifest" || fail "nested source inherited an ancestor Git state"
 else
     fail "the build has no $stamp: rebuild the target aim_hosted_bundle"
 fi
@@ -191,4 +289,4 @@ if [ "$failures" -ne 0 ]; then
     printf '%d check(s) failed\n' "$failures" >&2
     exit 1
 fi
-printf 'PASS: vendor_hosted_aim.sh vendors a current bundle with its license text and manifest, verifies it, and refuses a stale, edited or unstamped bundle.\n'
+printf 'PASS: vendor_hosted_aim.sh verifies bundle bytes and ABI metadata, rejects stale sources, and never certifies a partial publication.\n'

@@ -203,12 +203,15 @@ It writes four files into the directory and nothing else:
 
 The script refuses, with exit status 2 and nothing copied, when the bundle is stale. The generator (`tools/bundle_hosted_aim.cmake`) writes
 `hosted/aim_bundle_inputs.txt` beside the bundle: the sha256 of every file that it read (the public headers, the internal headers, every
-module, `LICENSE`, and the generator itself) and of the two files that it wrote. The bundle is stale when the digest of any input differs
+module, `CMakeLists.txt` with the active `AIM_MODULE_RELPATHS`, `LICENSE`, and the generator itself) and of the two files that it wrote. The bundle is stale when the digest of any input differs
 from the stamp, when an input is missing, when a public header exists that the stamp does not list, or when `aim.h` or `aim.c` is not what the
 generator wrote; the check reads files and does not trust modification times, so a touched source does not make a bundle stale and an
 edited one does. The message names the files and the cure, to rebuild the
-target `aim_hosted_bundle`. `--check` makes the check alone; `--verify` compares a vendored directory with its manifest and with the version
-macros of its `aim.h`, and exits 2 on any difference. `--build-dir` defaults to `AIM_BUILD_DIR`, then to `build-dev` or `build` below the
+target `aim_hosted_bundle`. `--check` makes the check alone; `--verify` compares a vendored directory with its manifest, version macros,
+and the default integer-width declaration in `aim.h`, and exits 2 on any difference. The `aim_int_model` is the default compiled into the
+hosted header; host compiler macro overrides are a separate effective build setting. A failed staging or publication leaves no manifest that
+can certify a partial file set. Git commit and tree-state provenance are recorded only when the source directory is itself the checkout root;
+an archive nested in another worktree is recorded as `unknown`. `--build-dir` defaults to `AIM_BUILD_DIR`, then to `build-dev` or `build` below the
 tree that holds the script; `--source-dir` defaults to the tree that the build was configured from (its `CMakeCache.txt`).
 
 Rules for a host:

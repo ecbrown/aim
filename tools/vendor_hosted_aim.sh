@@ -13,11 +13,11 @@
 # Every host takes the same path: the files in DEST_DIR are
 #   aim.h  aim.c   the bundle, byte for byte
 #   aim.LICENSE    LICENSE of aim (MIT); it is not called LICENSE, which a host tree already has
-#   aim.manifest   the aim version, the integer model, the source commit, and the sha256 of the three files above
+#   aim.manifest   the aim version, the default integer model, the source commit, and sha256 of the three files above
 #
 # The bundle is refused, with exit status 2 and nothing copied, when it is stale: the build directory holds the list of
-# files that tools/bundle_hosted_aim.cmake read, with their sha256 (hosted/aim_bundle_inputs.txt), and the bundle is
-# stale when the digest of any of them differs from the digest in the list, when one is missing, when a public header
+# files that tools/bundle_hosted_aim.cmake read, with their sha256 (hosted/aim_bundle_inputs.txt), including the active
+# module-selection definition in CMakeLists.txt. The bundle is stale when an input differs or is missing, when a public header
 # has been added, or when aim.h or aim.c is not what the generator wrote. The cure is to rebuild the target
 # aim_hosted_bundle. The check reads the files; it does not trust modification times.
 #
@@ -109,18 +109,49 @@ if [ "$mode" = verify ]; then
     manifest=$dest/aim.manifest
     [ -f "$manifest" ] || refuse "$manifest does not exist; this directory was not vendored by $PROG"
     declared_version=
+    declared_int_model=
+    declared_source_commit=
+    declared_source_tree=
+    saw_version=0
+    saw_int_model=0
+    saw_source_commit=0
+    saw_source_tree=0
     seen=
     bad=
     while IFS= read -r line; do
         case $line in
             ''|'#'*) ;;
-            aim_version=*) declared_version=${line#aim_version=} ;;
+            aim_version=*)
+                [ "$saw_version" -eq 0 ] || refuse "$manifest repeats aim_version"
+                saw_version=1
+                declared_version=${line#aim_version=}
+                ;;
+            aim_int_model=*)
+                [ "$saw_int_model" -eq 0 ] || refuse "$manifest repeats aim_int_model"
+                saw_int_model=1
+                declared_int_model=${line#aim_int_model=}
+                ;;
+            aim_source_commit=*)
+                [ "$saw_source_commit" -eq 0 ] || refuse "$manifest repeats aim_source_commit"
+                saw_source_commit=1
+                declared_source_commit=${line#aim_source_commit=}
+                ;;
+            aim_source_tree=*)
+                [ "$saw_source_tree" -eq 0 ] || refuse "$manifest repeats aim_source_tree"
+                saw_source_tree=1
+                declared_source_tree=${line#aim_source_tree=}
+                ;;
             *=*) ;;
             *)
                 set -- $line
-                [ $# -eq 2 ] || continue
+                [ $# -eq 2 ] || refuse "$manifest has a malformed file digest line"
                 want=$1
                 name=$2
+                case " $seen " in
+                    *" $name "*) refuse "$manifest lists $name more than once" ;;
+                esac
+                [ "${#want}" -eq 64 ] || refuse "$manifest has an invalid sha256 for $name"
+                case $want in *[!0123456789abcdef]*) refuse "$manifest has an invalid sha256 for $name" ;; esac
                 seen="$seen $name"
                 if [ ! -f "$dest/$name" ]; then
                     bad="$bad $name(missing)"
@@ -134,10 +165,28 @@ if [ "$mode" = verify ]; then
         case " $seen " in *" $name "*) ;; *) bad="$bad $name(not listed)" ;; esac
     done
     [ -z "$bad" ] || refuse "differs from $manifest:$bad"
-    [ -n "$declared_version" ] || refuse "$manifest names no aim_version"
+    [ "$saw_version" -eq 1 ] && [ -n "$declared_version" ] || refuse "$manifest names no aim_version"
+    [ "$saw_int_model" -eq 1 ] || refuse "$manifest names no aim_int_model"
+    [ "$saw_source_commit" -eq 1 ] || refuse "$manifest names no aim_source_commit"
+    [ "$saw_source_tree" -eq 1 ] || refuse "$manifest names no aim_source_tree"
     actual_version=$(header_version "$dest/aim.h")
     [ "$declared_version" = "$actual_version" ] ||
         refuse "$manifest says aim $declared_version but $dest/aim.h is aim $actual_version"
+    case $declared_int_model in ILP64|LP64) ;; *) refuse "$manifest has invalid aim_int_model: $declared_int_model" ;; esac
+    grep -F -q '#  define AIM_DEFAULT_INT_BITS 32' "$dest/aim.h" &&
+        grep -F -q '#  define AIM_DEFAULT_INT_BITS 64' "$dest/aim.h" ||
+        refuse "$dest/aim.h has no complete AIM_DEFAULT_INT_BITS declaration"
+    if grep -F -q '#  define AIM_HOSTED_LP64 1' "$dest/aim.h"; then header_int_model=LP64; else header_int_model=ILP64; fi
+    [ "$declared_int_model" = "$header_int_model" ] ||
+        refuse "$manifest says $declared_int_model but $dest/aim.h defaults to $header_int_model"
+    case $declared_source_commit in
+        unknown) ;;
+        *)
+            case ${#declared_source_commit} in 40|64) ;; *) refuse "$manifest has an invalid aim_source_commit" ;; esac
+            case $declared_source_commit in *[!0123456789abcdefABCDEF]*) refuse "$manifest has an invalid aim_source_commit" ;; esac
+            ;;
+    esac
+    case $declared_source_tree in clean|dirty|unknown) ;; *) refuse "$manifest has an invalid aim_source_tree" ;; esac
     printf '%s: %s is aim %s as vendored\n' "$PROG" "$dest" "$declared_version"
     exit 0
 fi
@@ -173,6 +222,9 @@ int_model=
 inputs=
 stale=
 n_stale=0
+expected_h=
+expected_c=
+expected_license=
 add_stale() {
     n_stale=$((n_stale + 1))
     if [ "$n_stale" -le 8 ]; then stale="$stale
@@ -185,12 +237,18 @@ while read -r kind digest name; do
         version) version=$digest ;;
         int_model) int_model=$digest ;;
         output)
+            case $name in
+                aim.h) expected_h=$digest ;;
+                aim.c) expected_c=$digest ;;
+                *) refuse "$stamp names an unexpected output: $name" ;;
+            esac
             have=$(sha256_of "$hosted/$name")
             [ "$have" = "$digest" ] || add_stale "$name in $hosted was modified after it was generated"
             ;;
         input)
             inputs="$inputs
 $name"
+            if [ "$name" = LICENSE ]; then expected_license=$digest; fi
             if [ ! -f "$src/$name" ]; then
                 add_stale "$name is missing from $src"
             else
@@ -202,6 +260,9 @@ $name"
     esac
 done < "$stamp"
 [ -n "$version" ] && [ -n "$int_model" ] || refuse "$stamp names no version or integer model"
+case $int_model in ILP64|LP64) ;; *) refuse "$stamp has invalid integer model $int_model" ;; esac
+[ -n "$expected_h" ] && [ -n "$expected_c" ] && [ -n "$expected_license" ] ||
+    refuse "$stamp does not name both outputs and the license input"
 for header in "$src"/include/aim.h "$src"/include/aim/*.h; do
     [ -f "$header" ] || continue
     rel=${header#"$src"/}
@@ -225,7 +286,7 @@ if [ "$mode" = check ]; then
     exit 0
 fi
 
-# ---- copy ----
+# ---- stage, validate, and publish ----
 [ -n "$dest" ] || usage 1
 mkdir -p -- "$dest" || die "cannot create $dest"
 dest=$(physical_dir "$dest") || die "no destination directory $dest"
@@ -239,25 +300,61 @@ trap 'rm -f -- "$tmp".*' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-copy_file() {
+stage_file() {
+    changed=1
     if [ -f "$dest/$3" ] && cmp -s "$1" "$dest/$3"; then
+        current=$(sha256_of "$dest/$3")
+        [ "$current" = "$4" ] || die "$dest/$3 does not match its expected digest"
         printf '%s: %s unchanged\n' "$PROG" "$dest/$3"
+        changed=0
         return 0
     fi
-    cp -- "$1" "$tmp.$2" && mv -f -- "$tmp.$2" "$dest/$3"
-    printf '%s: %s updated\n' "$PROG" "$dest/$3"
+    if ! cp -- "$1" "$tmp.$2"; then
+        die "cannot stage $3 from $1"
+    fi
+    staged=$(sha256_of "$tmp.$2")
+    [ "$staged" = "$4" ] || die "staged $3 does not match its expected digest"
 }
-copy_file "$hosted/aim.h" h aim.h
-copy_file "$hosted/aim.c" c aim.c
-copy_file "$license" l aim.LICENSE
+stage_file "$hosted/aim.h" h aim.h "$expected_h"
+changed_h=$changed
+stage_file "$hosted/aim.c" c aim.c "$expected_c"
+changed_c=$changed
+stage_file "$license" l aim.LICENSE "$expected_license"
+changed_license=$changed
+
+# No manifest may certify a bundle while only part of a new set has been published.
+if [ "$changed_h" -ne 0 ] || [ "$changed_c" -ne 0 ] || [ "$changed_license" -ne 0 ]; then
+    rm -f -- "$dest/aim.manifest" || die "cannot remove the previous manifest from $dest"
+fi
+publish_file() {
+    if ! mv -f -- "$tmp.$1" "$dest/$2"; then
+        rm -f -- "$dest/aim.manifest"
+        die "cannot publish $2 into $dest"
+    fi
+}
+if [ "$changed_h" -ne 0 ]; then publish_file h aim.h; printf '%s: %s updated\n' "$PROG" "$dest/aim.h"; fi
+if [ "$changed_c" -ne 0 ]; then publish_file c aim.c; printf '%s: %s updated\n' "$PROG" "$dest/aim.c"; fi
+if [ "$changed_license" -ne 0 ]; then publish_file l aim.LICENSE; printf '%s: %s updated\n' "$PROG" "$dest/aim.LICENSE"; fi
+for name in aim.h aim.c aim.LICENSE; do
+    case $name in
+        aim.h) want=$expected_h ;;
+        aim.c) want=$expected_c ;;
+        aim.LICENSE) want=$expected_license ;;
+    esac
+    have=$(sha256_of "$dest/$name")
+    [ "$have" = "$want" ] || die "published $name does not match its expected digest"
+done
 
 commit=unknown
 tree_state=unknown
-if command -v git >/dev/null 2>&1 && git -C "$src" rev-parse --git-dir >/dev/null 2>&1; then
-    commit=$(git -C "$src" rev-parse HEAD 2>/dev/null || printf unknown)
-    if [ -z "$(git -C "$src" status --porcelain --untracked-files=no 2>/dev/null)" ]; then tree_state=clean; else tree_state=dirty; fi
+if command -v git >/dev/null 2>&1; then
+    git_top=$(git -C "$src" rev-parse --show-toplevel 2>/dev/null || :)
+    if [ -n "$git_top" ] && [ "$(physical_dir "$git_top" 2>/dev/null || :)" = "$src" ]; then
+        commit=$(git -C "$src" rev-parse HEAD 2>/dev/null || printf unknown)
+        if [ -z "$(git -C "$src" status --porcelain --untracked-files=no 2>/dev/null)" ]; then tree_state=clean; else tree_state=dirty; fi
+    fi
 fi
-{
+if ! {
     printf '# aim hosted bundle, vendored by tools/%s; check it with: %s --verify <this directory>\n' "$PROG" "$PROG"
     printf 'aim_version=%s\n' "$version"
     printf 'aim_int_model=%s\n' "$int_model"
@@ -266,6 +363,11 @@ fi
     printf '%s  aim.c\n' "$(sha256_of "$dest/aim.c")"
     printf '%s  aim.h\n' "$(sha256_of "$dest/aim.h")"
     printf '%s  aim.LICENSE\n' "$(sha256_of "$dest/aim.LICENSE")"
-} > "$tmp.m"
-mv -f -- "$tmp.m" "$dest/aim.manifest"
+} > "$tmp.m"; then
+    die "cannot write the manifest for $dest"
+fi
+if ! mv -f -- "$tmp.m" "$dest/aim.manifest"; then
+    rm -f -- "$dest/aim.manifest"
+    die "cannot publish the manifest into $dest"
+fi
 printf '%s: vendored aim %s (%s, commit %s, tree %s) into %s\n' "$PROG" "$version" "$int_model" "$commit" "$tree_state" "$dest"
