@@ -986,6 +986,100 @@ static int aim_h5_rdm_write_archive(hid_t g_rdm, const char *wfx)
 
 static void aim_h5_emit_real_list(aim_h5_sbuf *sb, const char *tag, size_t n, const double *arr);
 
+/* The first occurrence of needle in [p, end) */
+static const char *aim_h5_wfx_find_text(const char *p, const char *end, const char *needle)
+{
+    const size_t n = strlen(needle);
+    if (!p || !end || end < p || (size_t)(end - p) < n) return NULL;
+    for (const char *q = p; q + n <= end; ++q) {
+        if (*q == needle[0] && memcmp(q, needle, n) == 0) return q;
+    }
+    return NULL;
+}
+
+/* One KEY value line of an approximation block: key matches name (blanks around, case ignored) */
+static int aim_h5_approx_key_is(const char *key, size_t klen, const char *name)
+{
+    if (klen != strlen(name)) return 0;
+    for (size_t i = 0; i < klen; ++i) {
+        if (toupper((unsigned char)key[i]) != name[i]) return 0;
+    }
+    return 1;
+}
+
+/* <AIM Two-Electron Approximation> blocks (AIM-WFX-3.0; CONVENTIONS.md 4.4) as /system/two_electron_approximation:
+ * n_records and the arrays component, method, auxiliary_basis, robust, one row per block. Every block is a record,
+ * whatever it holds, and an opened block that is never closed is an empty record: a declaration is never dropped,
+ * because a dropped one would read as an exact operator. The first AIM_TWO_ELECTRON_APPROX_MAX blocks are kept. */
+static int aim_h5_store_two_electron_approximation(hid_t g_sys, const char *buf, const char *end)
+{
+    static const char open_tag[] = "<AIM Two-Electron Approximation>";
+    static const char close_tag[] = "</AIM Two-Electron Approximation>";
+    enum { MAXR = AIM_TWO_ELECTRON_APPROX_MAX, WC = 16, WM = 32, WA = 192 };
+    char component[MAXR * WC], method[MAXR * WM], aux[MAXR * WA];
+    int32_t robust[MAXR];
+    memset(component, 0, sizeof(component));
+    memset(method, 0, sizeof(method));
+    memset(aux, 0, sizeof(aux));
+    for (int k = 0; k < MAXR; ++k) robust[k] = -1;
+    if (!buf) return 1;
+    if (!end) end = buf + strlen(buf);
+    size_t n = 0;
+    const char *p = buf;
+    while (p < end) {
+        const char *o = aim_h5_wfx_find_text(p, end, open_tag);
+        if (!o) break;
+        o += sizeof(open_tag) - 1u;
+        const char *next = aim_h5_wfx_find_text(o, end, open_tag);
+        const char *c = aim_h5_wfx_find_text(o, end, close_tag);
+        const int closed = c && (!next || c < next);
+        const char *stop = closed ? c : o;
+        if (n < (size_t)MAXR) {
+            for (const char *line = o; line < stop; ) {
+                const char *le = memchr(line, '\n', (size_t)(stop - line));
+                if (!le) le = stop;
+                const char *k0 = line;
+                while (k0 < le && isspace((unsigned char)*k0)) ++k0;
+                const char *k1 = k0;
+                while (k1 < le && !isspace((unsigned char)*k1)) ++k1;
+                const char *v0 = k1;
+                while (v0 < le && isspace((unsigned char)*v0)) ++v0;
+                const char *v1 = le;
+                while (v1 > v0 && isspace((unsigned char)v1[-1])) --v1;
+                const size_t klen = (size_t)(k1 - k0), vlen = (size_t)(v1 - v0);
+                if (aim_h5_approx_key_is(k0, klen, "COMPONENT")) {
+                    memcpy(component + n * WC, v0, vlen < (size_t)WC - 1u ? vlen : (size_t)WC - 1u);
+                } else if (aim_h5_approx_key_is(k0, klen, "METHOD")) {
+                    memcpy(method + n * WM, v0, vlen < (size_t)WM - 1u ? vlen : (size_t)WM - 1u);
+                } else if (aim_h5_approx_key_is(k0, klen, "AUXILIARY_BASIS") ||
+                           aim_h5_approx_key_is(k0, klen, "AUX_BASIS")) {
+                    memcpy(aux + n * WA, v0, vlen < (size_t)WA - 1u ? vlen : (size_t)WA - 1u);
+                } else if (aim_h5_approx_key_is(k0, klen, "ROBUST") && vlen > 0) {
+                    char *e = NULL;
+                    const long x = strtol(v0, &e, 10);
+                    if (e != v0 && e <= v1 && (x == 0 || x == 1)) robust[n] = (int32_t)x;
+                }
+                line = le < stop ? le + 1 : stop;
+            }
+        }
+        ++n;
+        p = closed ? c + (sizeof(close_tag) - 1u) : o;
+    }
+    if (n == 0) return 1;
+    const size_t kept = n < (size_t)MAXR ? n : (size_t)MAXR;
+    aim_h5_h5_delete_if_exists(g_sys, "two_electron_approximation"); /* a record of another layout is replaced */
+    hid_t g = aim_h5_h5_ensure_group(g_sys, "two_electron_approximation");
+    hsize_t dr[1] = {(hsize_t)kept};
+    int ok = g >= 0 &&
+             aim_h5_h5_put_i32_scalar(g, "n_records", n > (size_t)INT32_MAX ? INT32_MAX : (int32_t)n) &&
+             aim_h5_h5_put_str_arr(g, "component", kept, (size_t)WC, component) &&
+             aim_h5_h5_put_str_arr(g, "method", kept, (size_t)WM, method) &&
+             aim_h5_h5_put_str_arr(g, "auxiliary_basis", kept, (size_t)WA, aux) &&
+             aim_h5_h5_put_i32_arr(g, "robust", 1, dr, robust);
+    if (g >= 0) H5Gclose(g);
+    return ok;
+}
+
 /* Host description of the native SCF operator and its energy manifest (CONVENTIONS.md 4.4, 4.8).
  * Malformed records are not stored; the consumer then treats the operator as unknown. */
 static int aim_h5_store_native_operator(hid_t g_sys, const char *buf, const char *end)
@@ -1080,6 +1174,23 @@ static int aim_h5_store_native_operator(hid_t g_sys, const char *buf, const char
             if (g >= 0) H5Gclose(g);
             if (!w) return 0;
         }
+    }
+    return aim_h5_store_two_electron_approximation(g_sys, buf, end);
+}
+
+/* <AIM Two-Electron Approximation> blocks from /system/two_electron_approximation, one per record. */
+static int aim_h5_emit_two_electron_approximation(hid_t g_sys, aim_h5_sbuf *sb)
+{
+    aim_two_electron_approximation ap;
+    if (!aim_h5_read_two_electron_approximation_group(g_sys, &ap)) return 1;
+    const int32_t shown = ap.n_records < AIM_TWO_ELECTRON_APPROX_MAX ? ap.n_records : AIM_TWO_ELECTRON_APPROX_MAX;
+    for (int32_t k = 0; k < shown; ++k) {
+        aim_h5_sbuf_printf(sb, "<AIM Two-Electron Approximation>\n");
+        if (ap.component[k][0]) aim_h5_sbuf_printf(sb, " COMPONENT %s\n", ap.component[k]);
+        if (ap.method[k][0]) aim_h5_sbuf_printf(sb, " METHOD %s\n", ap.method[k]);
+        if (ap.auxiliary_basis[k][0]) aim_h5_sbuf_printf(sb, " AUXILIARY_BASIS %s\n", ap.auxiliary_basis[k]);
+        if (ap.robust[k] >= 0) aim_h5_sbuf_printf(sb, " ROBUST %d\n", (int)ap.robust[k]);
+        aim_h5_sbuf_printf(sb, "</AIM Two-Electron Approximation>\n");
     }
     return 1;
 }
@@ -4886,6 +4997,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
         double tmp_r = 0.0;
         int32_t tmp_i = 0;
         if (!aim_h5_emit_xc_functional(g_sys, &sb)) ok = 0;
+        if (!aim_h5_emit_two_electron_approximation(g_sys, &sb)) ok = 0;
         if (!aim_h5_emit_native_terms(g_sys, &sb)) ok = 0;
         if (!is_spinor && aim_h5_h5_link_exists(g_sys, "c_au")) {
             aim_h5_sbuf_printf(&sb, "<Speed of Light au>\n %.17e\n</Speed of Light au>\n", c_au);

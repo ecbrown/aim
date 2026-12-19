@@ -311,6 +311,24 @@ int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_t
     return rc;
 }
 
+int32_t aim_h5_read_two_electron_approximation(const char *h5_path, aim_two_electron_approximation *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1;
+    int close_mol = 0;
+    int32_t rc = AIM_ERR_IO;
+    hid_t group = aim_h5_open_mol_subgroup_ro_locked(h5_path, "system", &fid, &mol, &close_mol, &rc);
+    if (group >= 0) rc = aim_h5_read_two_electron_approximation_group(group, out) ? AIM_OK : AIM_ERR_UNSUPPORTED;
+    aim_h5_close_mol_handles(fid, mol, close_mol, group);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
 int32_t aim_h5_audit_native_terms(
     const char *h5_path, const double aim_terms[4], const char *one_electron_reason, aim_native_terms_audit *out)
 {
@@ -318,6 +336,7 @@ int32_t aim_h5_audit_native_terms(
     if (!h5_path || !*h5_path || !aim_terms || !out) return AIM_ERR_ARG;
     memset(out, 0, sizeof(*out));
     out->manifest_total = NAN;
+    out->approximation_difference = NAN;
     for (int q = 0; q < 4; ++q) out->residual[q] = NAN;
     out->status = AIM_NATIVE_TERMS_UNRESOLVED;
 
@@ -340,16 +359,45 @@ int32_t aim_h5_audit_native_terms(
     }
     out->manifest_total = total;
     double state_e = NAN;
-    if (aim_h5_read_source_energy(h5_path, &state_e) != AIM_OK || !isfinite(state_e) || !isfinite(total) ||
-        fabs(total - state_e) > 1e-8 * fmax(1.0, fabs(state_e))) {
-        (void)snprintf(out->reason, sizeof(out->reason), "manifest_state_%s",
-                       isfinite(total) ? "differs_from_exported_state" : "total_absent");
+    const int have_state_energy = aim_h5_read_source_energy(h5_path, &state_e) == AIM_OK && isfinite(state_e);
+    if (!have_state_energy || !isfinite(total) || fabs(total - state_e) > 1e-8 * fmax(1.0, fabs(state_e))) {
+        /* the manifest describes the energy of the exported state: without that energy, or its own total, or with
+         * a total that is another state's, no term can be assigned to the state */
+        (void)snprintf(out->reason, sizeof(out->reason), "%s",
+                       !have_state_energy ? "state_energy_absent"
+                       : !isfinite(total) ? "manifest_state_total_absent"
+                                          : "manifest_state_differs_from_exported_state");
         out->unevaluated[0] = '\0';
         return AIM_OK;
+    }
+    /* A host that solved with an approximated two-electron operator (density fitting, ADMM, ...) and declared it:
+     * AIM evaluates that term with exact integrals, so the two terms are not the same quantity */
+    aim_two_electron_approximation approx;
+    const int approximated = aim_h5_read_two_electron_approximation(h5_path, &approx) == AIM_OK && approx.n_records > 0;
+    if (approximated) {
+        const int32_t shown = approx.n_records < AIM_TWO_ELECTRON_APPROX_MAX ? approx.n_records : AIM_TWO_ELECTRON_APPROX_MAX;
+        for (int32_t k = 0; k < shown; ++k) {
+            const size_t used = strlen(out->approximation);
+            const char *meth = approx.method[k][0] ? approx.method[k] : "UNSPECIFIED";
+            if (approx.component[k][0]) {
+                (void)snprintf(out->approximation + used, sizeof(out->approximation) - used, "%s%s:%s", used ? "," : "",
+                               approx.component[k], meth);
+            } else {
+                (void)snprintf(out->approximation + used, sizeof(out->approximation) - used, "%s%s", used ? "," : "", meth);
+            }
+        }
     }
     int failed = 0, unresolved = out->unevaluated[0] != '\0';
     for (int q = 0; q < 4; ++q) {
         const double r = aim_terms[q] - host[q];
+        if (q == 2 && approximated && isfinite(host[q]) && host[q] != 0.0) {
+            /* not judged, whatever AIM supplied: the difference is the approximation's, reported for information */
+            if (isfinite(r)) out->approximation_difference = r;
+            (void)snprintf(out->two_electron_reason, sizeof(out->two_electron_reason), "%s",
+                           "two_electron_approximation_not_evaluated");
+            unresolved = 1;
+            continue;
+        }
         if (isfinite(r)) {
             out->residual[q] = r;
             if (fabs(r) > 1e-6) failed = 1;

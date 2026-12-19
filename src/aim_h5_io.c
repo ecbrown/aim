@@ -429,6 +429,13 @@ int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_t
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_read_two_electron_approximation(const char *h5_path, aim_two_electron_approximation *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    return AIM_ERR_UNSUPPORTED;
+}
+
 int32_t aim_h5_audit_native_terms(
     const char *h5_path, const double aim_terms[4], const char *one_electron_reason, aim_native_terms_audit *out)
 {
@@ -1791,6 +1798,78 @@ AIM_INTERNAL char *aim_h5_h5_read_str_arr(hid_t loc, const char *name, size_t *n
     if (sid >= 0) H5Sclose(sid);
     H5Dclose(did);
     return out;
+}
+
+/* One text field of the approximation record: a 1-D string array (LSDalton) or a string scalar (BAGEL, PySCF,
+ * PyBERTHA) as a table of n rows of stride bytes; NULL when the dataset is absent or unreadable. */
+static char *aim_h5_approx_text(hid_t g, const char *name, size_t *n_out, size_t *stride_out)
+{
+    *n_out = 0;
+    *stride_out = 0;
+    char *table = aim_h5_h5_read_str_arr(g, name, n_out, stride_out);
+    if (table) return table;
+    *n_out = 0;
+    *stride_out = 0;
+    char one[256];
+    one[0] = '\0';
+    if (!aim_h5_h5_link_exists(g, name) || !aim_h5_h5_get_str_scalar(g, name, one, sizeof(one))) return NULL;
+    const size_t len = strlen(one);
+    table = (char *)calloc(len + 1u, 1u);
+    if (!table) return NULL;
+    memcpy(table, one, len);
+    *n_out = 1u;
+    *stride_out = len + 1u;
+    return table;
+}
+
+/* Row k of a text table into a fixed field: truncated, not rejected, and without trailing blanks */
+static void aim_h5_approx_copy(char *dst, size_t cap, const char *table, size_t n, size_t stride, size_t k)
+{
+    dst[0] = '\0';
+    if (!table || k >= n || stride == 0) return;
+    size_t len = strnlen(table + k * stride, stride);
+    if (len >= cap) len = cap - 1u;
+    memcpy(dst, table + k * stride, len);
+    dst[len] = '\0';
+    while (len > 0 && isspace((unsigned char)dst[len - 1u])) dst[--len] = '\0';
+}
+
+AIM_INTERNAL int aim_h5_read_two_electron_approximation_group(hid_t g_sys, aim_two_electron_approximation *out)
+{
+    memset(out, 0, sizeof(*out));
+    for (int k = 0; k < AIM_TWO_ELECTRON_APPROX_MAX; ++k) out->robust[k] = -1;
+    if (!aim_h5_h5_link_exists(g_sys, "two_electron_approximation")) return 0;
+    out->n_records = 1; /* the group is the declaration, even when nothing in it can be read */
+    hid_t g = aim_h5_h5_group_open_opt(g_sys, "two_electron_approximation");
+    if (g < 0) return 1;
+    size_t nc = 0, sc = 0, nm = 0, sm = 0, na = 0, sa = 0, nr = 0;
+    char *component = aim_h5_approx_text(g, "component", &nc, &sc);
+    char *method = aim_h5_approx_text(g, "method", &nm, &sm);
+    char *aux = aim_h5_approx_text(g, "auxiliary_basis", &na, &sa);
+    if (!aux) aux = aim_h5_approx_text(g, "aux_basis", &na, &sa);
+    int64_t *robust = aim_h5_h5_link_exists(g, "robust") ? aim_h5_h5_read_i64_all(g, "robust", NULL, NULL, &nr) : NULL;
+    if (!robust) nr = 0;
+    int32_t stated = 0;
+    (void)aim_h5_h5_get_i32_scalar(g, "n_records", &stated);
+    size_t n = nm;
+    if (nc > n) n = nc;
+    if (na > n) n = na;
+    if (nr > n) n = nr;
+    if (stated > 0 && (size_t)stated > n) n = (size_t)stated;
+    if (n == 0) n = 1u;
+    out->n_records = n > (size_t)INT32_MAX ? INT32_MAX : (int32_t)n;
+    for (size_t k = 0; k < n && k < (size_t)AIM_TWO_ELECTRON_APPROX_MAX; ++k) {
+        aim_h5_approx_copy(out->component[k], sizeof(out->component[k]), component, nc, sc, k);
+        aim_h5_approx_copy(out->method[k], sizeof(out->method[k]), method, nm, sm, k);
+        aim_h5_approx_copy(out->auxiliary_basis[k], sizeof(out->auxiliary_basis[k]), aux, na, sa, k);
+        if (robust && k < nr && robust[k] >= 0 && robust[k] <= 1) out->robust[k] = (int32_t)robust[k];
+    }
+    free(component);
+    free(method);
+    free(aux);
+    free(robust);
+    H5Gclose(g);
+    return 1;
 }
 
 /* -------------------------------------------------------------------------

@@ -254,7 +254,13 @@ typedef struct aim_energy_breakdown {
 
 /* e_Vnn is the repulsion of the nuclei with each other and with the external point charges; the repulsion among
  * the external point charges themselves is not part of the Hamiltonian the host solved and is reported apart, as
- * e_external_charge_self (CONVENTIONS.md 4.2). */
+ * e_external_charge_self (CONVENTIONS.md 4.2).
+ * AIM_ERR_UNSUPPORTED is not always empty-handed, because a host's energy manifest is compared with the terms that
+ * are determined (aim_h5_audit_native_terms): with the pair density unavailable (a Kohn-Sham state) e_kinetic, e_Vnuc,
+ * e_1e (the one-electron energy of the density), e_Vnn and the external-charge self-energy are set, and e_coulomb_J,
+ * e_xc_or_K, e_2e, e_total, e_mvd_rel_corr and e_uniform_electric are NaN; with an effective-core density, a magnetic
+ * field or vector potential, or no density matrix, only e_Vnn and the external-charge self-energy are set and the
+ * rest is NaN. Any other return leaves out zeroed or unspecified. */
 AIM_API int32_t aim_recompute_total_energy(
     aim_ctx *ctx,
     const aim_wfn *wfn,

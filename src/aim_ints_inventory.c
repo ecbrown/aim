@@ -362,8 +362,20 @@ int32_t aim_recompute_total_energy(
 
     if (ints_opt && !aim_ints_matches_wfn(ints_opt, wfn)) return AIM_ERR_ARG;
     if (wfn->em_has_vec_potential || wfn->em_n_pulse_modes || wfn->em_london_giao ||
-        wfn->ext_bfield[0] || wfn->ext_bfield[1] || wfn->ext_bfield[2]) return AIM_ERR_UNSUPPORTED;
-    if (wfn->pair_unavailable || wfn->n_edf || !wfn->dm1_ao) return AIM_ERR_UNSUPPORTED;
+        wfn->ext_bfield[0] || wfn->ext_bfield[1] || wfn->ext_bfield[2] || wfn->n_edf || !wfn->dm1_ao) {
+        /* Not the operator AIM evaluates (a magnetic field or vector potential, an effective-core density, no density
+         * matrix): the energy is not determined, and neither is any term but the repulsion of the nuclei, which a
+         * comparison with the host's manifest can still use. */
+        out->e_kinetic = out->e_Vnuc = out->e_1e = out->e_coulomb_J = out->e_xc_or_K = out->e_2e = NAN;
+        out->e_total = out->e_mvd_rel_corr = out->e_uniform_electric = NAN;
+        if (aim_center_repulsion(nat, wfn->atomic_Z, wfn->atom_xyz, wfn->center_role, &out->e_Vnn,
+                                 &out->e_external_charge_self, &out->n_external_charges) != AIM_OK) out->e_Vnn = NAN;
+        return AIM_ERR_UNSUPPORTED;
+    }
+    /* Without the pair density (a Kohn-Sham state) the energy is not defined either, but the one-electron energy of
+     * the density and the repulsion of the nuclei are, and are returned with AIM_ERR_UNSUPPORTED; the pair terms
+     * and the total are NaN. */
+    const int pair_missing = wfn->pair_unavailable != 0;
     aim_ints *own_ints = NULL;
     const aim_ints *use_ints = ints_opt;
     if (!use_ints) {
@@ -401,7 +413,7 @@ int32_t aim_recompute_total_energy(
 
         /* Each signed pair mode contributes lambda/2 times its Coulomb self integral.
          * The determinant and active 2-RDM constructors both use this representation. */
-        for (int32_t m = -1; m < wfn->n_xc_modes && rc == AIM_OK; ++m) {
+        for (int32_t m = -1; m < wfn->n_xc_modes && rc == AIM_OK && !pair_missing; ++m) {
             const double *mode = m < 0 ? P : wfn->xc_ao_mats + (size_t)m * n2;
             rc = aim_ints_jk(ctx, use_ints, 1, mode, AIM_INTS_TAU_DEFAULT, J, NULL, NULL);
             if (rc != AIM_OK) break;
@@ -414,7 +426,13 @@ int32_t aim_recompute_total_energy(
         out->e_2e = out->e_coulomb_J + out->e_xc_or_K;
     }
 
-    if (rc == AIM_OK) {
+    if (rc == AIM_OK && pair_missing) {
+        rc = aim_center_repulsion(nat, wfn->atomic_Z, wfn->atom_xyz, wfn->center_role,
+                                  &out->e_Vnn, &out->e_external_charge_self, &out->n_external_charges);
+        out->e_coulomb_J = out->e_xc_or_K = out->e_2e = NAN;
+        out->e_total = out->e_mvd_rel_corr = out->e_uniform_electric = NAN;
+        if (rc == AIM_OK) rc = AIM_ERR_UNSUPPORTED;
+    } else if (rc == AIM_OK) {
         /* nuclei with nuclei and with the external point charges; the charges among themselves are reported apart */
         rc = aim_center_repulsion(nat, wfn->atomic_Z, wfn->atom_xyz, wfn->center_role,
                                   &out->e_Vnn, &out->e_external_charge_self, &out->n_external_charges);
