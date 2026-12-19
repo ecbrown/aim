@@ -1584,12 +1584,18 @@ int32_t aim_integrate_attractor_basin(
     aim_atom_result *basins = (aim_atom_result *)calloc((size_t)n_attractors, sizeof(*basins));
     aim_basin_report *reports = (aim_basin_report *)calloc((size_t)n_attractors, sizeof(*reports));
     if (!basins || !reports) { free(basins); free(reports); return AIM_ERR_NOMEM; }
-    aim_density_basins_report summary;
+    aim_density_basins_report summary = {0};
     const int32_t status = aim_integrate_density_basins(ctx, wfn, NULL, tol_N, max_rays,
                                                           n_attractors, basins, reports, &summary);
-    if (summary.n_attractors != n_attractors || summary.n_basins == 0) {
+    /* Only AIM_OK and AIM_ERR_CONVERGE carry a populated basin table. In particular, a flow allocation failure
+     * returns before writing the report, so do not inspect summary or the allocated-but-unwritten result arrays. */
+    if (status != AIM_OK && status != AIM_ERR_CONVERGE) {
         free(basins); free(reports);
         return status == AIM_ERR_RANGE ? AIM_ERR_ARG : status;
+    }
+    if (summary.n_attractors != n_attractors || summary.n_basins <= 0 || summary.n_basins > n_attractors) {
+        free(basins); free(reports);
+        return AIM_ERR_ARG;
     }
     const double *requested = &attractor_xyz[3 * (size_t)target];
     int32_t selected = -1;

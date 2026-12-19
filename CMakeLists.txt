@@ -1687,7 +1687,7 @@ add_test(NAME c_result_schema COMMAND test_result_schema_c)
 # 21. Basin integrals of the explicit ray entries against exact and independently computed references, and listed
 #     points that are no maximum: models that reported converged while wrong. One test per case.
 aim_add_c_test_pair(c_basin_exact basin_exact CASES
-  no_maximum planar_pair_1 planar_pair_0.015625 planar_pair_8 planar_pitchfork_0.001
+  no_maximum attractor_wrapper_count planar_pair_1 planar_pair_0.015625 planar_pair_8 planar_pitchfork_0.001
   unequal_pair_2 unequal_pair_0.12 unequal_pair_0.044 unequal_pair_0.012
   pitchfork_2.5e-4_x3.5_tilted pitchfork_3e-5 pitchfork_3e-6 pitchfork_3e-6_x10)
 

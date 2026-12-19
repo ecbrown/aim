@@ -253,6 +253,35 @@ static int test_no_maximum(aim_ctx *ctx)
     return 0;
 }
 
+/* The default single-attractor wrapper must reject a caller list whose length disagrees with the density's maxima and
+ * write its outputs on every successful return. The third point is deliberately unrelated to the maxima. */
+static int test_attractor_wrapper_count(aim_ctx *ctx)
+{
+    const double u[3] = {0.0, 0.0, 1.0};
+    double z[2] = {0.0, 4.0}, alpha[2] = {0.8, 0.8}, c[2] = {0.6, 0.6};
+    aim_wfn *w = model(2, z, alpha, c, u);
+    CHECK(w, "attractor-wrapper model");
+    const double correct[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 4.0};
+    const double overlong[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 6.0, 0.0, 0.0};
+    aim_atom_result atom;
+    aim_basin_report report;
+    memset(&atom, 0xab, sizeof(atom));
+    memset(&report, 0xab, sizeof(report));
+    unsigned char atom_before[sizeof(atom)], report_before[sizeof(report)];
+    memcpy(atom_before, &atom, sizeof(atom));
+    memcpy(report_before, &report, sizeof(report));
+    const int32_t bad_status = aim_integrate_attractor_basin(ctx, w, 3, overlong, 0, 1e-4, 400000, &atom, &report);
+    CHECK(bad_status == AIM_ERR_ARG && memcmp(&atom, atom_before, sizeof(atom)) == 0 &&
+              memcmp(&report, report_before, sizeof(report)) == 0,
+          "overlong attractor list: rc=%d N=%.7g", (int)bad_status, atom.N);
+    const int32_t good_status = aim_integrate_attractor_basin(ctx, w, 2, correct, 0, 1e-4, 400000, &atom, &report);
+    CHECK((good_status == AIM_OK || good_status == AIM_ERR_CONVERGE) && isfinite(atom.N) &&
+              isfinite(report.angular_error_N) && report.n_rays > 0,
+          "valid attractor list must write results: rc=%d N=%.7g", (int)good_status, atom.N);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     /* a real size: the C runtime of MSVC stops the program (0xC0000409) for _IOLBF with size 0 */
@@ -269,6 +298,7 @@ int main(int argc, char **argv)
         }                                                              \
     } while (0)
     CASE("no_maximum", test_no_maximum(ctx));
+    CASE("attractor_wrapper_count", test_attractor_wrapper_count(ctx));
     CASE("planar_pair_1", test_planar_pair(ctx, 1.0));
     CASE("planar_pair_0.015625", test_planar_pair(ctx, 0.015625));
     CASE("planar_pair_8", test_planar_pair(ctx, 8.0));
