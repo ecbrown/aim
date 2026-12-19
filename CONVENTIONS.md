@@ -92,9 +92,12 @@ Automated engineering agents and verification workflows are first-class citizens
      values of a basin that is the image of another from the flow's own map (`basin.bie_sector_fold`, default on;
      `/aim/basins/n_points` of an image is its representative's); the four-component BIE uses the points as sources and always takes the full image set. The AOM evaluates the
      orbitals on the grids of the orbit representatives only and gives an atom that is the image of another
-     $U(g)\,S_A\,U(g)^{T}$ of its overlap matrix when the active orbitals map onto themselves within the state tolerance
-     (`obs.partner_rotation`, default on; off sums every point, which is what the rotated matrices are tested against).
-     Currents and tensor fields require
+     $U(g)\,S_A\,U(g)^{T}$ of its overlap matrix when the active orbitals map onto themselves within the state tolerance;
+     on a representative's grid, turned into the frame of its stabilizer, only one point of each orbit of the stabilizer
+     operations that are signed permutations in that frame is classified (the ascent that dominates the stage) and given orbital
+     values, a sample of the points left out is classified and compared with the image of the owner at run time, and the grid
+     is sorted in full if one differs (`obs.partner_rotation`, default on; off sums every point of the same oriented grids,
+     which is what the rotated matrices are tested against). Currents and tensor fields require
      their own invariance checks. Crystals keep the octant rule and torus topology only where the cubic group maps the lattice,
      atoms, and k set (including weights and occupations) onto themselves, and constructors refuse cells whose lattice
      sums would be cut short or whose constants are not positive finite numbers, without substituting a default cell.

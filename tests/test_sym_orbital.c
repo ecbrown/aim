@@ -332,15 +332,21 @@ static int test_aom(const mol *m, int rotated)
         for (int i = 0; i < 3; ++i) if (!(v[i] <= d_res)) d_res = v[i];
     }
     printf("%s%s AOM (%d atoms, %d orbits): from U vs every point: AOM matrices %.2e, delta %.2e, lambda/N/quadrupole %.2e; "
-           "orbitals evaluated at %lld vs %lld points (%lld owners found in both), %lld blocks rotated\n",
+           "orbitals evaluated at %lld vs %lld points, ownership ascents %lld vs %lld, %lld blocks rotated\n",
            m->name, rotated ? " (rotated)" : "", (int)nat, (int)n_orbits, d_mat, d_del, d_res, (long long)psi[0],
-           (long long)psi[1], (long long)owner[0], (long long)rotated_blocks[0]);
+           (long long)psi[1], (long long)owner[0], (long long)owner[1], (long long)rotated_blocks[0]);
     CHECK(d_mat < 1e-8 && d_del < 1e-8 && d_res < 1e-8, "%s: AOM from U differs from the sum over every point: %.2e %.2e %.2e",
           m->name, d_mat, d_del, d_res);
-    CHECK(owner[0] == owner[1] && owner[0] > 0, "the ownership ascents are those of the representatives in both runs");
-    CHECK(psi[0] * (int64_t)nat == psi[1] * (int64_t)n_orbits && psi[0] < psi[1],
-          "orbitals evaluated on the representatives' grids only: %lld points vs %lld (ratio %d/%d)", (long long)psi[0],
-          (long long)psi[1], (int)nat, (int)n_orbits);
+    /* the direct sum classifies and evaluates every point of the representatives' grids (and evaluates the images of those);
+     * the rotated sum, only one point of each orbit of the stabilizer on the representatives' grids, and a few of the others
+     * to verify the reduction */
+    const int64_t per_rep = psi[1] / (int64_t)nat, rep_pts = per_rep * (int64_t)n_orbits;
+    CHECK(owner[1] == rep_pts && psi[1] == per_rep * (int64_t)nat, "direct: %lld ascents, %lld orbital points", (long long)owner[1],
+          (long long)psi[1]);
+    CHECK(psi[0] > 0 && psi[0] < rep_pts && owner[0] >= psi[0] && owner[0] - psi[0] <= 12 * (int64_t)n_orbits,
+          "rotated: %lld orbital points, %lld ascents (direct: %lld)", (long long)psi[0], (long long)owner[0], (long long)rep_pts);
+    CHECK(psi[0] * 10 < rep_pts * (int64_t)(m->n_ops >= 4 ? 7 : 9), "wedge reduction of the representatives' grids: %lld of %lld points",
+          (long long)psi[0], (long long)rep_pts);
     CHECK(rotated_blocks[0] > 0 && rotated_blocks[1] == 0, "rotated blocks: %lld, %lld", (long long)rotated_blocks[0],
           (long long)rotated_blocks[1]);
     for (int mode = 0; mode < 2; ++mode) { free(mat[mode]); free(del[mode]); }
@@ -594,6 +600,8 @@ int main(void)
     if (test_wfx_and_open_shell()) return 1;
     if (test_aom(&MOLS[0], 0)) return 1;
     if (test_aom(&MOLS[0], 1)) return 1;
+    if (test_aom(&MOLS[1], 0)) return 1;
+    if (test_aom(&MOLS[1], 1)) return 1;
     if (test_aom(&MOLS[2], 0)) return 1;
     if (test_response_rotation()) return 1;
     printf("test_sym_orbital: ok\n");

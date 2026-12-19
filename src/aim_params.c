@@ -370,12 +370,14 @@ static const aim_param_spec aim_param_registry[] = {
                   1, "on",
                   "Observables of symmetry-equivalent atoms from the operation that maps one onto the other, not from "
                   "their own grids",
-                  "on evaluates the orbitals, and the response orbitals, on the grids of the orbit representatives only: "
+                  "on evaluates the orbitals, and the response orbitals, on the grids of the orbit representatives only, "
+                  "and on those only one point of each orbit of the stabilizer: "
                   "an atom that is the image of another gets U S U^T of its overlap matrix (U the representation matrix of "
                   "the operation on the occupied orbitals, used only when the active orbitals map onto themselves within "
-                  "the state tolerance) and the rotated response density and its vector of derivatives (checked against "
-                  "direct evaluation at sample points); off evaluates every point of every atom's grid, which is what "
-                  "the rotated values are tested against."),
+                  "the state tolerance), the points left out of a grid are the images of those kept (a sample is classified "
+                  "and compared at run time) and the response density and its vector of derivatives are rotated (checked "
+                  "against direct evaluation at sample points); off evaluates every point of every atom's grid, which is "
+                  "what the rotated values are tested against."),
     AIM_PARAM_FLT("obs.vxc_pair_tol", "--vxc-pair-tol", "obs",
                   AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
                   1e-4, 1e-10, 1e-2, "1e-4", "dimensionless",
