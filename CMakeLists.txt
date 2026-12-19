@@ -13,6 +13,31 @@ if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMA
 endif()
 project(aim VERSION 0.0.2 LANGUAGES C)
 
+# One version: project(aim VERSION ...) is the version of the public header (AIM_VERSION_* of include/aim/export.h,
+# tested at compile time by host bridges). A fourth part is the number of a 0.0.2.n patch release and is omitted when 0.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/export.h" _aim_version_lines
+     REGEX "^#define AIM_VERSION_(MAJOR|MINOR|PATCH|TWEAK) [0-9]+$")
+foreach(_part MAJOR MINOR PATCH TWEAK)
+  set(_aim_header_${_part} "")
+  foreach(_line IN LISTS _aim_version_lines)
+    if(_line MATCHES "^#define AIM_VERSION_${_part} ([0-9]+)$")
+      set(_aim_header_${_part} "${CMAKE_MATCH_1}")
+    endif()
+  endforeach()
+endforeach()
+if(_aim_header_MAJOR STREQUAL "" OR _aim_header_MINOR STREQUAL "" OR _aim_header_PATCH STREQUAL "" OR _aim_header_TWEAK STREQUAL "")
+  message(FATAL_ERROR "include/aim/export.h must define AIM_VERSION_MAJOR, _MINOR, _PATCH and _TWEAK as integer literals")
+endif()
+set(_aim_header_version "${_aim_header_MAJOR}.${_aim_header_MINOR}.${_aim_header_PATCH}")
+if(_aim_header_TWEAK GREATER 0)
+  string(APPEND _aim_header_version ".${_aim_header_TWEAK}")
+endif()
+if(NOT PROJECT_VERSION STREQUAL _aim_header_version)
+  message(FATAL_ERROR "project(aim VERSION ${PROJECT_VERSION}) differs from AIM_VERSION_* of include/aim/export.h "
+                      "(${_aim_header_version}); change both together, with CONVENTIONS.md and CITATION.cff")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/export.h")
+
 # Strictly out-of-source build guard (CONVENTIONS.md Section 1: build products & .nb never in source)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
   message(FATAL_ERROR "In-source builds are forbidden by CONVENTIONS.md. Use: cmake -B build -G Ninja")
@@ -1506,6 +1531,24 @@ target_compile_definitions(test_mcp_state_c PRIVATE
 aim_apply_c_flags(test_mcp_state_c FALSE)
 add_test(NAME c_mcp_state COMMAND test_mcp_state_c)
 add_dependencies(test_mcp_state_c aim_cli)
+
+# Host-facing housekeeping for 0.0.2 (one block): the version macros of the public header, in the modular and the
+# hosted build and as C++17.
+aim_add_c_test_pair(c_version version)
+foreach(_version_test test_version_c test_version_hosted_c)
+  target_compile_definitions(${_version_test} PRIVATE AIM_CMAKE_PROJECT_VERSION="${PROJECT_VERSION}")
+endforeach()
+if(AIM_HEADER_CXX_CMD)
+  if(MSVC)
+    set(_aim_cxx_hosted_inc "/I${AIM_HOSTED_DIR}")
+  else()
+    set(_aim_cxx_hosted_inc "-I${AIM_HOSTED_DIR}")
+  endif()
+  add_test(NAME c_version_cxx17 COMMAND ${AIM_HEADER_CXX_CMD} "${_aim_cxx_inc}"
+           "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_version_cxx17.h")
+  add_test(NAME c_version_cxx17_hosted COMMAND ${AIM_HEADER_CXX_CMD} "${_aim_cxx_hosted_inc}"
+           "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_version_cxx17.h")
+endif()
 
 # 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_integral_providers.cmake")

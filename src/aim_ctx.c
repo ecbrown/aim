@@ -18,6 +18,9 @@
 int32_t aim_version_major(void) { return AIM_VERSION_MAJOR; }
 int32_t aim_version_minor(void) { return AIM_VERSION_MINOR; }
 int32_t aim_version_patch(void) { return AIM_VERSION_PATCH; }
+int32_t aim_version_tweak(void) { return AIM_VERSION_TWEAK; }
+int32_t aim_version(void) { return AIM_VERSION_NUMBER; }
+const char *aim_version_string(void) { return AIM_VERSION_STRING; }
 
 int32_t aim_has_openmp(void)
 {

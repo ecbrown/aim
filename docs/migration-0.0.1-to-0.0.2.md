@@ -1,0 +1,181 @@
+<!-- Copyright (C) 2026 Eric C. Brown -->
+# Migrating a host bridge from aim 0.0.1 to aim 0.0.2
+
+This note is for the author of a bridge that calls `libaim` or the hosted `aim.h` / `aim.c` pair (C, C++, or Fortran through
+`ISO_C_BINDING`), or that reads and writes AIM-H5, AIM-WFX-3.0 and the CLI's text and JSON output. Hosts branch from the
+`v0.0.2` tag, so every interface named here is frozen at that tag; later changes arrive in the `0.0.2.x` patch releases.
+
+Basis of the lists below: the difference of `include/` (and of the CLI, AIM-H5, WFX and JSON names) between the tag `v0.0.1`
+and the commit `d431550`, the base of `release-0.0.2`. Branches merged after that commit and before the tag change headers
+too; the final re-run of the commands in section 8 is part of the release (its result is recorded in the release notes).
+CONVENTIONS.md, section 9, ledger item 12, is the normative table of the IQA to BIE renames; sections 2.3, 3 and 6 of this note
+repeat it, so that one document is enough for a migration.
+
+## 1. Version macros and the runtime version (new)
+
+`include/aim/export.h` (and `hosted/aim.h`) define, as plain literals usable in `#if`, `static_assert` and `_Static_assert`:
+
+| Macro | Meaning |
+| --- | --- |
+| `AIM_VERSION_MAJOR`, `AIM_VERSION_MINOR`, `AIM_VERSION_PATCH` | the release; 0.0.2 is the core release |
+| `AIM_VERSION_TWEAK` | 0 for a release, `n` for the patch release `0.0.2.n` that qualifies one host |
+| `AIM_VERSION_NUMBER` | `1000000 * MAJOR + 10000 * MINOR + 100 * PATCH + TWEAK`, each part below 100: 0.0.2 is 200, 0.0.2.1 is 201 |
+| `AIM_VERSION_ENCODE(ma, mi, pa, tw)` | the same encoding of four parts |
+| `AIM_VERSION_AT_LEAST(ma, mi, pa)` | 1 when the header is of release `ma.mi.pa` or later |
+| `AIM_VERSION_STRING` | `"0.0.2"`, or `"0.0.2.1"` when `AIM_VERSION_TWEAK` is not 0 |
+
+```c
+#include "aim.h"
+#if !AIM_VERSION_AT_LEAST(0, 0, 2)
+#  error "this bridge needs aim 0.0.2 or later"
+#endif
+_Static_assert(AIM_VERSION_NUMBER >= 200, "aim 0.0.2 or later");   /* C++17: static_assert */
+/* a bridge linked to a shared libaim compares the header it was built with and the library it loaded */
+if (aim_version() != AIM_VERSION_NUMBER) { /* refuse: header and library are different releases */ }
+```
+
+Runtime: `aim_version()` (the `AIM_VERSION_NUMBER` of the library), `aim_version_string()`, and the existing
+`aim_version_major/minor/patch()` with the new `aim_version_tweak()`. The version of `project(aim VERSION ...)` in
+`CMakeLists.txt`, of the header and of the `aim.conventions.v1` block of CONVENTIONS.md is one version; CMake refuses to
+configure when they differ. The shared library keeps `SOVERSION` equal to the major version, so 0.0.1 and 0.0.2 share
+`libaim.so.0` while their ABIs differ (section 2 and 3): check `aim_version()` before trusting a library found on the path.
+
+## 2. Functions whose arguments changed
+
+None of these compiles against 0.0.2 with the 0.0.1 argument list in C or C++. A Fortran `interface` block or an `ISO_C_BINDING`
+declaration is not checked by any compiler: update it, or the call passes the remaining arguments in the wrong places.
+
+### 2.1 Fixed-quadrature arguments are gone
+
+The angular and radial rules are adaptive; their budget is the tolerance and the parameters of `aim params --domain quad`
+(`quad.tol`, `quad.max_radial_panels`, `quad.max_lebedev`; `aim_ctx_set_param_*`, section 7), not a mesh the caller picks. In 0.0.1 the
+BK-flow entry points ignored the removed arguments and `n_rad` was validated and unused; the ray integrators used
+`n_theta` and `n_phi` for the first mesh only. The tolerance governs the result now; a mesh cannot be selected.
+
+| Function | Removed arguments (0.0.1 count -> 0.0.2 count) |
+| --- | --- |
+| `aim_integrate_basins`, `_flat`, `_zero_ode`, `_zero_ode_flat` | `n_theta, n_phi, n_rad` (9 -> 6, 8 -> 5, 8 -> 5, 8 -> 5) |
+| `aim_integrate_basins_sym` | `n_theta, n_phi, n_rad` (12 -> 9) |
+| `aim_integrate_basins_tol` | `n_theta, n_phi` (9 -> 7) |
+| `aim_integrate_atom_adaptive`, `_flat` | `n_theta, n_phi` (11 -> 9) |
+| `aim_integrate_attractor_basin`, `_flat`, `_ray`, `_ray_flat` | `n_theta, n_phi` (11 -> 9) |
+| `aim_integrate_density_basins`, `_flat`, `_ray` | `n_theta, n_phi` (11 -> 9) |
+| `aim_crystal_integrate_cell_flat` | `n_theta, n_phi, n_rad` (8 -> 5) |
+| `aim_crystal_verify_ws_zero_flux` | `n_grid_per_face` (3 -> 2) |
+| `aim_compute_aom_localization` | `radial_n, lebedev_n` (10 -> 8) |
+| `aim_compute_aromaticity` | `radial_n, lebedev_n` (7 -> 5) |
+| `aim_eval_magnetic_response` | `radial_n, lebedev_n` (7 -> 5) |
+| `aim_eval_state_interaction` | `radial_n, lebedev_n` (9 -> 7) |
+
+### 2.2 Finite-difference field steps are gone
+
+Response and closure quantities are analytic perturbation theory at zero field; there is no step to choose.
+
+| Function | Removed argument |
+| --- | --- |
+| `aim_eval_stark_closure` | `field_step_au` (10 -> 9) |
+| `aim_eval_h2p_hd_series` | `field_step_au` (7 -> 6) |
+
+### 2.3 IQA to BIE, as an argument name or an enumeration
+
+The type and meaning are unchanged; the argument is a flag (0 or 1) for the basin integrators and an `AIM_H5_BIE_*` mode for the
+AIM-H5 drivers. Source that passes the value by position still compiles; source that names the enumerators or struct fields does not.
+
+| Function | 0.0.1 argument | 0.0.2 argument |
+| --- | --- | --- |
+| `aim_integrate_basins`, `_flat`, `_sym`, `_tol`, `_zero_ode`, `_zero_ode_flat`, `aim_integrate_atom_adaptive`, `_flat`, `aim_ray_basin_integrals` | `compute_iqa` | `compute_bie` |
+| `aim_h5_run_project`, `aim_h5_run_all_molecules`, `aim_qc_compute_from_seed_wfx` | `compute_iqa` | `compute_bie` |
+| `aim_h5_write_basins` | `has_iqa` | `has_bie` |
+| `aim_h5_read_basins` | `has_iqa_out` | `has_bie_out` |
+| `aim_eval_maxwell_fields_batch` | `u_iqa_A_out` | `u_bie_A_out` |
+| `aim_trace_bond_path` | `step_bohr` | `max_step_bohr` (the path is traced with an adaptive step; this is its upper bound) |
+
+## 3. Renamed or removed symbols, fields and enumerators
+
+Every identifier of the 0.0.1 public headers that contained `iqa`, `IQA` or `Iqa` has the same name with `bie` / `BIE`. The
+single exception is the literature method, which keeps its name: `AIM_LEGACY_WALL_OVIEDO_IQA`, `--legacy oviedo-iqa`.
+
+| 0.0.1 | 0.0.2 |
+| --- | --- |
+| `aim_wfx_4c_iqa` | `aim_wfx_4c_bie` |
+| `aim_h5_write_iqa`, `aim_h5_read_iqa_matrix` | `aim_h5_write_bie`, `aim_h5_read_bie_matrix` |
+| types `aim_4c_iqa_options`, `aim_4c_atom_iqa`, `aim_4c_iqa_report`, `aim_h5_iqa_data` | `aim_4c_bie_options`, `aim_4c_atom_bie`, `aim_4c_bie_report`, `aim_h5_bie_data` |
+| enumerators `AIM_4C_IQA_COULOMB`, `_GAUNT`, `_BREIT`, `_AOM` (`enum aim_4c_iqa_flags`) | `AIM_4C_BIE_COULOMB`, `_GAUNT`, `_BREIT`, `_AOM` |
+| enumerators `AIM_H5_IQA_OFF`, `_ON`, `_AUTO` (`enum aim_h5_iqa_mode`) | `AIM_H5_BIE_OFF`, `_ON`, `_AUTO` |
+| `aim_atom_result.V_IQA`, `.E_IQA` | `.V_BIE`, `.E_BIE` (same slots; `reserved_energy` keeps its slot) |
+| `aim_h5_project_options.compute_iqa` | `.compute_bie` |
+| `aim_h2p_lchem_result.E_IQA_atom1`, `.E_IQA_atom2`; `aim_h2p_lchem_diag.E_IQA_residual` | `.E_BIE_atom1`, `.E_BIE_atom2`; `.E_BIE_residual` |
+| `aim_legacy_bader_reconcile.E_iqa_canonical`, `aim_legacy_oviedo_reconcile.E_iqa_canonical` | `.E_bie_canonical` |
+
+A bundle older than the 0.0.1 tag that still has `E_virial` in `aim_atom_result` has had `reserved_energy` in that slot since
+0.0.1: nothing is stored there.
+
+## 4. Structures and macros that changed layout or value
+
+Recompile everything that includes the headers; a structure is not binary compatible across these changes.
+
+| Item | 0.0.1 | 0.0.2 |
+| --- | --- | --- |
+| `aim_ring_aromaticity` | `member_atoms[AIM_MAX_RING_MEMBERS]` and the five `per_atom_*` arrays are fixed arrays | `int32_t member_cap` and owned pointers `member_atoms`, `per_atom_E_xc_12`, `per_atom_E_xc_trans`, `per_atom_eta_eq`, `per_atom_E_arom`, `per_atom_weight`; free the rings with the new `aim_ring_aromaticity_free(n_rings, rings)` |
+| `AIM_MAX_RING_MEMBERS` | 12 | 256 (`AIM_DEFAULT_MAX_RING_MEMBERS` is the old 12); `MCI` is NaN above 20 members |
+| `aim_fci_result` | `energies_ha[AIM_FCI_MAX_ROOTS]`, `root_wfn[AIM_FCI_MAX_ROOTS]` | `int32_t roots_cap`, owned `double *energies_ha`, `aim_wfn **root_wfn`; release with `aim_fci_result_free` |
+| `AIM_FCI_MAX_ROOTS` | 16 | 1024 |
+| `aim_stark_closure_report` | had `field_step_au`, `E_par_plus_ha`, `E_par_minus_ha`, `E_perp_plus_ha`, `E_perp_minus_ha` | these five are removed |
+| `aim_h2p_series_report` | had `field_step_au` | removed |
+| `aim_scene` | | appended `int32_t eval_mode` (`enum aim_df_mode`) |
+| `aim_h5_project_options` | | appended `double density_cutoff`, `double population_tolerance` (`<= 0` selects the mode default); zero them in a struct you do not memset |
+| `aim_4c_atom_bie`, `aim_4c_bie_report` | | fields appended for the native host operator (`V_ee_native`, `V_ss_model_half`, `E_native`, `native_status`, `native_terms` ...); a caller that zeroes the structure with `memset` is unaffected |
+| `AIM_MAX_ANGULAR_MOMENTUM` | 6 | 16 (shells and primitives to `l = 16` in memory, AIM-WFX-3.0 and AIM-H5; classic and wide `.wfn` stay at Keith types 1..84) |
+| `AIM_AO_JET_MAX_ORDER` | 6 | 64 (`AIM_AO_JET_STACK_ORDER` is the old 6, the order evaluated on the stack) |
+| `aim_wfn_create_*` angular-momentum rule | an occupied orbital limited to `l <= 6`, primitives of 7 and 8 allowed on unoccupied ones | any `l <= 16` anywhere; a total above `AIM_MAX_ANGULAR_MOMENTUM` is `AIM_ERR_UNSUPPORTED` |
+| `include/aim.h` | | also includes `aim/params.h` |
+
+## 5. Behaviour that changed with the same signature
+
+| Topic | 0.0.2 |
+| --- | --- |
+| Symmetry | `AIM_SYM_MAXIMAL` projects: `aim_integrate_basins_sym` integrates certified symmetry-unique orbit representatives only, and writes the partner rows only when `unfold_full_orbit != 0`; `AIM_SYM_C1` integrates every atom. `n_unique_computed_out` is the number integrated. Pass `unfold_full_orbit = 1` unless you want representatives only. `aim_integrate_basins_sym_tol` is the same call with explicit tolerances and per-basin reports. |
+| Convergence | `aim_integrate_basins*` return `AIM_ERR_CONVERGE` (-6) with every output written when a basin is unconverged; `aim_integrate_density_basins*` write raw results on -6 too. Treat -6 as "result present, not certified", not as failure; the per-basin `aim_basin_report.converged` says which. |
+| BIE availability | A handle whose pair density is unavailable (a Kohn-Sham determinant, a model without pair data) returns `AIM_ERR_UNSUPPORTED` (-8) for every BIE request; `AIM_H5_BIE_AUTO` then records `has_bie = 0` and continues. |
+| Density-fitting mode | A fresh context evaluates exactly (`AIM_DF_MODE_EXACT`); `aim_ctx_set_df_mode` selects `AIM_DF_MODE_POLISH` or the non-research `AIM_DF_MODE_ONLY` (`eval_mode` `df_only`, `research_grade = 0`). |
+| Runtime parameters | All tolerances and caps are in one registry (`aim/params.h`: `aim_param_count/find/get_spec`, `aim_ctx_set_param_f64/i64/str`, `aim_ctx_get_param_*`, `aim_ctx_param_is_set`, `aim_ctx_reset_params`); the CLI lists it with `aim params`. |
+| Derivatives | Spatial jets of the basis functions and of the density go to order 64 (`jet.max_order`); no routine takes a finite-difference step. |
+| Native host operator | A four-component file that carries the host operator record is partitioned with the operator the host solved (`aim_4c_bie_report.native_*`); see CONVENTIONS.md 4.4 and HOST_SYNC_SPEC.md. |
+
+## 6. Files, tags and text output
+
+Writers emit only the new names. Readers accept the old AIM-H5 paths, WFX tags and basin JSON keys, so an archive written by 0.0.1
+still loads; a program that parses the new output must use the new names.
+
+| Where | 0.0.1 | 0.0.2 |
+| --- | --- | --- |
+| CLI flags | `--iqa off\|on\|auto`, `--no-iqa`, `--iqa-curvature` | `--bie off\|on\|auto`, `--no-bie`, `--bie-curvature`; the old flags are refused with exit status 2 and a message |
+| `aim bundle` positional argument | `<iqa_0_1_2>` | `<bie_0_1_2>` (same values) |
+| parameter | `basin.iqa_mode` | `basin.bie_mode` |
+| AIM-H5 | `/aim/iqa`, `/aim/basins/E_IQA`, `/aim/basins/V_IQA`, `has_iqa` | `/aim/bie`, `/aim/basins/E_BIE`, `/aim/basins/V_BIE`, `has_bie` |
+| WFX | `<AIM IQA>`, `<AIM IQA e_intra>` ... `<AIM IQA 4c Report>` | `<AIM BIE>`, `<AIM BIE e_intra>` ... `<AIM BIE 4c Report>` |
+| `aim run --json` | `iqa_requested`, `has_iqa`, `sum_E_IQA` | `bie_requested`, `has_bie`, `sum_E_BIE` |
+| `aim run` summary line (`MOL`) | `has_iqa=<0\|1> ... E_IQA=<hartree>` | `has_bie=<0\|1> ... E_BIE=<hartree>` |
+| source files and tests | `src/aim_wfx_4c_iqa.c`, `examples/example_h2_iqa.c`, `c_example_h2_iqa`; `example_bader_keith_revisited`; `test_bader_keith_oviedo_corpus` | `aim_wfx_4c_bie.c`, `example_h2_bie.c`, `c_example_h2_bie`; `example_keith_bader_revisited`; `test_keith_bader_oviedo_corpus` |
+
+## 7. New in 0.0.2 (nothing to migrate; listed so that a bridge can use it)
+
+- Runtime parameter registry and `aim params` (`aim/params.h`).
+- Gaussian density-fitting accelerator: `aim_gaussian_df_*`, `aim_ctx_set_df_options`, `aim_h5_write_gaussian_df`, `aim_h5_load_gaussian_df`, `aim_gaussian_df_as_source`.
+- Native host operator and energy manifest: `aim_4c_mol_ref_energy_native`, `aim_4c_mol_ref_native_terms`, `aim_h5_read_4c_native`, `aim_h5_read_native_energy_terms`, `aim_wfx_4c_bie`.
+- BIE for a non-nuclear attractor: `aim_integrate_attractor_basin_bie`, `aim_integrate_density_basins_bie`; symmetry-aware `aim_integrate_basins_sym_tol`.
+- AIM-H5 reads and writes: `aim_h5_write_bie`, `aim_h5_read_bie_matrix`, `aim_h5_read_eval_mode`, `aim_h5_read_project_tolerances`, uniform-grid fields (`aim_h5_write_uniform_grid`, `aim_h5_uniform_grid_info`, `aim_h5_eval_uniform_grid_density`).
+- Spin-pure GASSCF and response: `aim_wfn_run_gasscf`, `aim_wfn_gasscf_from_geometry`, `aim_wfn_set_spin_1rdm`, `aim_wfn_get_spin_1rdm`, `aim_eval_electric_response`, `aim_eval_epr_hyperfine`, `aim_eval_4c_epr_hyperfine`, `aim_eval_nmr_j_coupling`, `aim_eval_nmr_abx_molecule`, `aim_solve_nmr_spin_spectrum`, `aim_nuclear_isotope_lookup`.
+- Literature corpus: `aim_corpus_count/get/find/build_wfn/evaluate_entry`, `aim_corpus_eval_ch2_transferability`; `aim_legacy_reconcile_keith_polarizability`.
+- Precision ions: `aim_eval_ion_precision_benchmark`, `aim_ion_precision_config_default`.
+- Version macros and runtime version (section 1).
+
+## 8. Checking this note against the tree
+
+```sh
+git diff v0.0.1 v0.0.2 -- include/            # every signature, structure and macro
+git grep -n -i 'iqa' v0.0.2 -- include src    # what remains is the literature method only
+build/bin/aim --version                       # aim 0.0.2 (hdf5=1)
+```
+
+The release re-runs the first command after the last header-changing merge and corrects this note before it tags.

@@ -125,6 +125,29 @@ has SHA-256 `7bd2c32d59ac6b2e6a1d605e6800f45fe0c505e3263e1f90fa2463c7c972421b`. 
 imported Git tree by file content and executable mode. Import future verified official archives into `upstream-release`
 and merge the new release into `aim` so downstream changes can be compared against each upstream snapshot.
 
+## Interface version and migration from 0.0.1
+
+Hosts branch from the `v0.0.2` tag and freeze the interfaces they use there. `include/aim/export.h` (and the hosted
+`aim.h`) define `AIM_VERSION_MAJOR`, `_MINOR`, `_PATCH` and `_TWEAK` (0 for a release, `n` for the host-qualification patch
+release `0.0.2.n`), `AIM_VERSION_NUMBER` (`1000000 * MAJOR + 10000 * MINOR + 100 * PATCH + TWEAK`: 0.0.2 is 200, 0.0.2.1 is
+201), `AIM_VERSION_AT_LEAST(major, minor, patch)` and `AIM_VERSION_STRING` as plain literals that work in `#if`,
+`static_assert` and `_Static_assert`, in a modular and in a hosted build and in C++17. At run time `aim_version()` returns the
+`AIM_VERSION_NUMBER` of the library, `aim_version_string()` its string and `aim_version_major/minor/patch/tweak()` the parts.
+A bridge pins the oldest release it was written for and refuses a library of another release:
+
+```c
+#if !AIM_VERSION_AT_LEAST(0, 0, 2)
+#  error "this bridge needs aim 0.0.2 or later"
+#endif
+/* shared libaim only; a hosted bundle is compiled with its own header */
+if (aim_version() != AIM_VERSION_NUMBER) { /* report both numbers and stop */ }
+```
+
+A host that qualifies in a patch release records the `AIM_VERSION_STRING` it ran against in its receipts. The edit list for a
+bridge written against 0.0.1 (changed argument lists, the IQA to BIE renames, structures that changed layout, new defaults) is
+[docs/migration-0.0.1-to-0.0.2.md](docs/migration-0.0.1-to-0.0.2.md); a Fortran `interface` block is not checked by a compiler
+and needs the same edits.
+
 ## Historical host sync notes through 2026-12-05
 
 State 2026-12-04: DIRAC, Dalton, OpenMolcas, PySCF carried hosted v1.4.0 (branch ecbrown, clean, level with the

@@ -26,10 +26,40 @@ extern "C" {
 #  define AIM_API
 #endif
 
-/* Semantic version (mirrors CONVENTIONS.md aim.conventions.v1) */
+/* Version (mirrors CONVENTIONS.md aim.conventions.v1). The macros are plain integer and string literals, so a host
+ * bridge can test them at compile time in the preprocessor (#if) and in static_assert / _Static_assert, in the modular
+ * headers (include/aim.h) and in the hosted bundle (hosted/aim.h) alike:
+ *   AIM_VERSION_MAJOR, _MINOR, _PATCH   the release; 0.0.2 is the core release
+ *   AIM_VERSION_TWEAK                   0 for a release, n for the host-qualification patch release 0.0.2.n
+ *   AIM_VERSION_NUMBER                  1000000 * MAJOR + 10000 * MINOR + 100 * PATCH + TWEAK, each part below 100:
+ *                                       0.0.2 is 200, 0.0.2.1 is 201, 0.1.0 is 10000, 1.0.0 is 1000000
+ *   AIM_VERSION_ENCODE(ma, mi, pa, tw)  the same encoding of four parts
+ *   AIM_VERSION_AT_LEAST(ma, mi, pa)    1 when this header is of release ma.mi.pa or later, else 0
+ *   AIM_VERSION_STRING                  "0.0.2", or "0.0.2.1" when TWEAK is not 0
+ * At run time aim_version() returns the AIM_VERSION_NUMBER the library was built with (aim_version_string(), and
+ * aim_version_major/minor/patch/tweak(), the parts): a bridge linked to a shared library compares it with the
+ * AIM_VERSION_NUMBER of the header it was compiled against. */
 #define AIM_VERSION_MAJOR 0
 #define AIM_VERSION_MINOR 0
 #define AIM_VERSION_PATCH 2
+#define AIM_VERSION_TWEAK 0
+#define AIM_VERSION_ENCODE(major, minor, patch, tweak) \
+    ((major) * 1000000 + (minor) * 10000 + (patch) * 100 + (tweak))
+#define AIM_VERSION_NUMBER \
+    AIM_VERSION_ENCODE(AIM_VERSION_MAJOR, AIM_VERSION_MINOR, AIM_VERSION_PATCH, AIM_VERSION_TWEAK)
+#define AIM_VERSION_AT_LEAST(major, minor, patch) \
+    (AIM_VERSION_NUMBER >= AIM_VERSION_ENCODE(major, minor, patch, 0))
+#define AIM_VERSION_STRING_PART_(x) #x
+#define AIM_VERSION_STRING_PART(x) AIM_VERSION_STRING_PART_(x)
+#if AIM_VERSION_TWEAK > 0
+#  define AIM_VERSION_STRING                                                                   \
+      AIM_VERSION_STRING_PART(AIM_VERSION_MAJOR) "." AIM_VERSION_STRING_PART(AIM_VERSION_MINOR) \
+      "." AIM_VERSION_STRING_PART(AIM_VERSION_PATCH) "." AIM_VERSION_STRING_PART(AIM_VERSION_TWEAK)
+#else
+#  define AIM_VERSION_STRING                                                                   \
+      AIM_VERSION_STRING_PART(AIM_VERSION_MAJOR) "." AIM_VERSION_STRING_PART(AIM_VERSION_MINOR) \
+      "." AIM_VERSION_STRING_PART(AIM_VERSION_PATCH)
+#endif
 
 /* Default integer width model: ILP64 (64-bit) by default, with explicit LP64 hosted compatibility. */
 #if defined(AIM_HOSTED_LP64) && !defined(AIM_INT_MODEL_ILP64)

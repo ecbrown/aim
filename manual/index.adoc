@@ -355,7 +355,7 @@ ctest --test-dir build -C Release -L quick --output-on-failure
 |`aim_hosted` |Generates `hosted/aim.h` and `hosted/aim.c` under the build directory for embedding in a host.
 |===
 
-Include `aim.h`. The header is the contract for pointer ownership, array dimensions, allocation responsibilities, and the meaning of each return value. Use `aim_version_major`, `aim_version_minor`, and `aim_version_patch` to identify the library you actually loaded. A host can select its execution backend when it creates the context and query the active backend and thread count. The `aim_ctx_set_custom_executor` hook allows a host to use its own worker pool.
+Include `aim.h`. The header is the contract for pointer ownership, array dimensions, allocation responsibilities, and the meaning of each return value. Test `AIM_VERSION_NUMBER` or `AIM_VERSION_AT_LEAST(major, minor, patch)` at compile time (in `#if` and in `static_assert`) to pin the release a bridge was written for, and compare `aim_version()` with it at run time to identify the library you actually loaded; `aim_version_major`, `aim_version_minor`, `aim_version_patch` and `aim_version_tweak` give the parts. The edits a bridge written for 0.0.1 needs are listed in `docs/migration-0.0.1-to-0.0.2.md`. A host can select its execution backend when it creates the context and query the active backend and thread count. The `aim_ctx_set_custom_executor` hook allows a host to use its own worker pool.
 
 For a library-only baseline, configure a fresh build using `cmake/aim_c_only.cmake` with `cmake -C cmake/aim_c_only.cmake -S . -B build-c`. The normal build keeps the available OpenMP and BLAS libraries enabled.
 
