@@ -395,7 +395,7 @@ static int case_atoms(void)
              * 0; only the converged flag differs, and reverting 80e2fa3 alone restores status 0 with no unconverged panel.
              * The default `aim run` of the same molecule is not affected. The case stays slow (not quick, and not
              * experimental: it tests a shipping path) and the assertion is not relaxed, so it fails until the flag is
-             * fixed, which is planned for 0.0.3 (CONVENTIONS.md, Section 9, item 15). */
+             * fixed, which is planned for a later release (CONVENTIONS.md, Section 9, item 15). */
             CHECK(rc == AIM_OK, "H2 %s (%s): atoms status %d", rotated ? "rotated" : "along z", MODE_NAME[mode], (int)rc);
             aim_ctx_destroy(ctx);
         }

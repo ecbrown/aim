@@ -402,7 +402,7 @@ static void test_4c_nuclear_repulsion(aim_ctx *ctx)
     remove(path);
 }
 
-/* TODO(0.0.3): the fixture is absent (the DIRAC export of Li2, state COSCI_GOSCIP_UNRELAXED, ordinal 1, named by
+/* TODO (a later release): the fixture is absent (the DIRAC export of Li2, state COSCI_GOSCIP_UNRELAXED, ordinal 1, named by
  * AIM_TEST_4C_LI2_WFX; it is not in tests/data), so in 0.0.2 this case is Skipped wherever it runs. Supply the file and
  * let it run, or delete the case (CMakeLists.txt, c_loader_4c_li2) and this function. */
 static void test_4c_selected_density(void)

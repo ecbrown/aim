@@ -2045,7 +2045,7 @@ set_tests_properties(c_params_subsystems c_params_subsystems_hosted PROPERTIES R
 # direct-complex jets of its J0 field at three points to 2e-11). The export is not in tests/data: give its path as
 # AIM_TEST_4C_LI2_WFX (cache variable or environment); without it the case is Skipped, with the reason, and listed as such
 # by CTest. The case used to be a branch of c_loader that returned early and left c_loader Passed.
-# TODO(0.0.3): the fixture is absent. The DIRAC export of Li2 (state COSCI_GOSCIP_UNRELAXED, ordinal 1, named by
+# TODO (a later release): the fixture is absent. The DIRAC export of Li2 (state COSCI_GOSCIP_UNRELAXED, ordinal 1, named by
 # AIM_TEST_4C_LI2_WFX) is not in tests/data, so in 0.0.2 this case is Skipped wherever it runs and checks nothing. Either supply
 # the file (committed, or mirrored in AIM_EXTERNAL_STORE_DIR with its SHA-256 bound as the other assets are) and let the case run,
 # or delete the case and its function in tests/test_loader.c.
@@ -2282,19 +2282,19 @@ endif()
 # lists of the other branches. c_params_subsystems and the two runaways are slow (their measured run times are in the
 # commits that name them); c_h2p_lchem compares OpenMP with serial and c_loader_4c_li2 runs one fixture, so both own
 # the worker pool.
-# A case that takes more than 300 s at the configured pool of 3 workers (measured one by one on the loaded 32-CPU host) is slow: the
-# quick gate has to be quick. Measured: c_symmetry_off 1022 s (int/0.0.2); c_response_si 503 s, hosted 514 s (342 s and 339 s on
-# int/0.0.2). c_params_subsystems is slow as well (its times are in the commit that names it).
+# A case that takes more than 300 s at the configured pool of 3 workers (measured one by one on a loaded 32-CPU host) is slow: the
+# quick gate has to be quick. Measured: c_symmetry_off 1022 s; c_response_si 503 s, hosted 514 s (342 s and 339 s in a later
+# run). c_params_subsystems is slow as well (its times are in the commit that names it).
 list(APPEND AIM_SLOW_TESTS c_params_subsystems c_symmetry_off c_response_si)
-# Long (more than about 15 minutes): c_example_keith_bader_revisited 3969 s; c_basin_exact_no_maximum 1007 s at d431550 (modular
-# and hosted), 2069 s on this branch (B45: the stiff leg takes its steps with Rodas5P from the first). The corpus of
-# Keith-Bader/Oviedo comparisons and the aromaticity cases are long as well (their timeouts, set below, are 6 hours for the
-# corpus and 12 hours for c_observables_aromaticity).
+# Long (more than about 15 minutes): c_example_keith_bader_revisited 3969 s; c_basin_exact_no_maximum 1007 s (modular and hosted)
+# before B45 (the stiff leg takes its steps with Rodas5P from the first), 2069 s after it. The corpus of Keith-Bader/Oviedo
+# comparisons and the aromaticity cases are long as well (their timeouts, set below, are 6 hours for the corpus and 12 hours
+# for c_observables_aromaticity).
 set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_example_annulene_aromaticity
     c_example_keith_bader_revisited c_basin_exact_no_maximum)
 # Experimental in 0.0.2: the periodic crystal route (B27, B18/B19). c_crystals ran more than 380 s (it was stopped at 6 min 22 s,
-# and did not finish in 12 min at d431550) and c_crystal_ias_grid more than 347 s (unfinished when read): the cases of
-# blk/periodic. The programs say why they are Skipped (aim_test_experimental_skipped).
+# and did not finish in 12 min in an earlier run) and c_crystal_ias_grid more than 347 s
+# (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).
 set(AIM_EXPERIMENTAL_TESTS c_crystals c_crystal_ias_grid)
 list(APPEND _aim_worker_tests c_h2p_lchem c_loader_4c_li2 c_basin_entries)
 set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)

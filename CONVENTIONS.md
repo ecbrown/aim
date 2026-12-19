@@ -1298,9 +1298,9 @@ All intentional exceptions to repository defaults are recorded explicitly here a
     ladder is deferred, B1/B15 and F2). Each reports Skipped, with its reason, unless `AIM_RUN_EXPERIMENTAL=1` is set
     (`tests/aim_test_skip.h`, exit 77); with it set it runs as it did, and `AIM_RUN_EXPERIMENTAL=1 ctest -L
     experimental` runs all of them. Two more recorded states of 0.0.2. `c_loader_4c_li2` is Skipped wherever it runs:
-    the DIRAC export of Li2 that it needs (`AIM_TEST_4C_LI2_WFX`) is not in `tests/data`; 0.0.3 supplies the file or
+    the DIRAC export of Li2 that it needs (`AIM_TEST_4C_LI2_WFX`) is not in `tests/data`; a later release supplies the file or
     deletes the case. `c_sym_parity_atoms` and `c_sym_parity_atoms_hosted` (label `slow`) FAIL in 0.0.2, on the rotated
     H2 in either symmetry mode: since B45 (the stiff natural-time leg takes its steps with Rodas5P from the first)
     `aim_integrate_basins_tol` flags 30 panels per atom unconverged and returns status -6, with the populations and the
     error estimates of a run that returns 0 (N = 0.999999981); the default `aim run` of the same molecule is not
-    affected. The assertion is not relaxed; the fix is planned for 0.0.3.
+    affected. The assertion is not relaxed; the fix is planned for a later release.
