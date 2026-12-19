@@ -2755,12 +2755,32 @@ static int cli_qc_energy_closure(const cli_qc_energy *qc, double molecular, doub
     return pass;
 }
 
+/* A container with no AIM results (a WFX or an AIM-H5 as its host exported it): say what is missing and what to run,
+ * instead of a bare "failed to read" (B33). Returns 1 when something is missing, 0 when the results are there and the
+ * read failed for another reason. */
+static int cli_explain_missing_results(const char *spec, const char *label)
+{
+    int32_t ncps = -1, nat = 0, has_bie = 0;
+    const int have_topology = aim_h5_read_topology(spec, &ncps, 0, NULL, NULL) == AIM_OK && ncps >= 0;
+    const int have_basins = aim_h5_read_basins(spec, &nat, &has_bie, 0, NULL, NULL) == AIM_OK && nat > 0;
+    if (have_topology && have_basins) return 0;
+    fprintf(stderr, "ERROR: molecule \"%s\" holds no AIM results to verify (missing: %s%s%s).\n", label,
+            have_topology ? "" : "critical-point topology", (!have_topology && !have_basins) ? ", " : "",
+            have_basins ? "" : "basin integration");
+    fprintf(stderr, "       The input is a state as its host exported it; verify checks what %s run computed from it.\n"
+                    "       Run \"%s run <input> --aimh5 <out.aimh5>\" first, then verify <out.aimh5>.\n",
+            AIM_CLI_NAME, AIM_CLI_NAME);
+    return 1;
+}
+
 static int cli_verify_one(
     const aim_ctx *vctx, const char *spec, const char *label, int audit, const cli_qc_energy *qc)
 {
     aim_cli_summary sum;
     if (collect_summary(spec, AIM_OK, &sum) != AIM_OK) {
-        fprintf(stderr, "ERROR: failed to read topology and basin results for %s\n", label);
+        if (!cli_explain_missing_results(spec, label)) {
+            fprintf(stderr, "ERROR: failed to read topology and basin results for %s\n", label);
+        }
         return 1;
     }
     print_mol_line(label, &sum);

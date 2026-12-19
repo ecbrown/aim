@@ -179,6 +179,24 @@ int main(void)
               "an unwritable scratch directory is reported, exit %d: %s", rc, out);
     }
 
+    /* a plain input, as a host exported it, holds no AIM result: verify says what is missing and what to run (B33) */
+    {
+        char plain[1200];
+        snprintf(plain, sizeof(plain), "%s/plain.aimh5", work);
+        snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s/tests/data/lih_rhf_631gs.wfx\" 2>&1", AIM_CLI_BIN_PATH, AIM_SOURCE_DIR);
+        rc = run_capture(cmd, out, sizeof(out));
+        CHECK(rc != 0 && rc != -1 && strstr(out, "holds no AIM results") != NULL && strstr(out, "critical-point topology") != NULL &&
+                  strstr(out, "basin integration") != NULL && strstr(out, " run ") != NULL,
+              "verify of a plain WFX says what is missing: exit %d: %s", rc, out);
+        snprintf(cmd, sizeof(cmd), "\"%s\" convert \"%s/tests/data/lih_rhf_631gs.wfx\" \"%s\" 2>&1", AIM_CLI_BIN_PATH, AIM_SOURCE_DIR, plain);
+        (void)run_capture(cmd, out, sizeof(out));
+        snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\" 2>&1", AIM_CLI_BIN_PATH, plain);
+        rc = run_capture(cmd, out, sizeof(out));
+        CHECK(rc != 0 && rc != -1 && strstr(out, "holds no AIM results") != NULL && strstr(out, "basin integration") != NULL,
+              "verify of an AIM-H5 that was converted and not run says so: exit %d: %s", rc, out);
+        (void)remove(plain);
+    }
+
     (void)chmod(input, 0755);
     remove_tree_files(input);
     remove_tree_files(work);
