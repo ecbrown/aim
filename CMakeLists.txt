@@ -1507,6 +1507,20 @@ aim_apply_c_flags(test_mcp_state_c FALSE)
 add_test(NAME c_mcp_state COMMAND test_mcp_state_c)
 add_dependencies(test_mcp_state_c aim_cli)
 
+# A density with no isolated attractor is refused with a named reason, CONVENTIONS.md K3 (blocker B25).
+if(AIM_HDF5_FOUND)
+  aim_add_c_test_pair(c_basins_refusal basins_refusal)
+  add_executable(test_basins_refusal_cli_c tests/test_basins_refusal_cli.c)
+  target_link_libraries(test_basins_refusal_cli_c PRIVATE aim)
+  target_compile_definitions(test_basins_refusal_cli_c PRIVATE
+    AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+  aim_apply_c_flags(test_basins_refusal_cli_c FALSE)
+  add_test(NAME c_basins_refusal_cli COMMAND test_basins_refusal_cli_c)
+  add_dependencies(test_basins_refusal_cli_c aim_cli)
+endif()
+
 # 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_integral_providers.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_qc_programs.cmake")

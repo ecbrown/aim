@@ -322,6 +322,22 @@ AIM_API int32_t aim_h5_read_eval_mode(
     int32_t *df_mode_out,
     int32_t *research_grade_out);
 
+/* A density with no isolated attractor has no basin: CONVENTIONS.md K3 asks a basin to contain exactly one attractor, and
+ * a continuum of maxima, as the spherical shell around a cage at the nucleus of a one-electron ion in a p-only basis, is
+ * none. aim_h5_run_project_selected then returns AIM_ERR_UNSUPPORTED after writing the critical-point graph, with
+ * /aim/status "refused", /aim/refusal_code (here "no_isolated_attractor"), /aim/refusal_reason (a sentence naming the
+ * cause, for the shell "degenerate maximum manifold") and /aim/refusal_degenerate_points (the number of degenerate zeros
+ * of the gradient that the search reached). No basin table is written: an empty one with a generic status would read as
+ * a molecule of N = 0.
+ * This reads them. AIM_OK when the project was refused, AIM_ERR_UNSUPPORTED when it was not (any other status),
+ * AIM_ERR_RANGE when a buffer is too small. Either text buffer may be NULL with capacity 0; n_degenerate_out may be
+ * NULL. */
+AIM_API int32_t aim_h5_read_project_refusal(
+    const char *h5_path,
+    char *code_out, size_t code_capacity,
+    char *reason_out, size_t reason_capacity,
+    int32_t *n_degenerate_out);
+
 /* Read effective /aim/density_cutoff, /aim/population_tolerance, /aim/scale_factor, and override flags
  * (any output pointer may be NULL; at least one output pointer must be non-NULL). */
 AIM_API int32_t aim_h5_read_project_tolerances(

@@ -3512,6 +3512,46 @@ int32_t aim_h5_read_project_tolerances(
     return rc;
 }
 
+int32_t aim_h5_read_project_refusal(
+    const char *h5_path, char *code_out, size_t code_capacity,
+    char *reason_out, size_t reason_capacity, int32_t *n_degenerate_out)
+{
+    if (!h5_path || !*h5_path || (code_out && code_capacity == 0) || (reason_out && reason_capacity == 0))
+        return AIM_ERR_ARG;
+    if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1, g_aim = -1; int close_mol = 0; int32_t rc = AIM_OK;
+    g_aim = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    char status[64] = {0}, code[64] = {0}, reason[1024] = {0};
+    int32_t n_deg = 0;
+    if (g_aim >= 0) {
+        rc = AIM_OK;
+        if (!aim_h5_h5_get_str_scalar(g_aim, "status", status, sizeof(status)) || strcmp(status, "refused") != 0) {
+            rc = AIM_ERR_UNSUPPORTED;
+        } else {
+            (void)aim_h5_h5_get_str_scalar(g_aim, "refusal_code", code, sizeof(code));
+            (void)aim_h5_h5_get_str_scalar(g_aim, "refusal_reason", reason, sizeof(reason));
+            (void)aim_h5_h5_get_i32_scalar(g_aim, "refusal_degenerate_points", &n_deg);
+        }
+    } else if (fid < 0) {
+        rc = AIM_ERR_IO;
+    } else {
+        rc = AIM_ERR_UNSUPPORTED;
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    if (rc != AIM_OK) return rc;
+    if ((code_out && strlen(code) >= code_capacity) || (reason_out && strlen(reason) >= reason_capacity))
+        return AIM_ERR_RANGE;
+    if (code_out) memcpy(code_out, code, strlen(code) + 1u);
+    if (reason_out) memcpy(reason_out, reason, strlen(reason) + 1u);
+    if (n_degenerate_out) *n_degenerate_out = n_deg;
+    return AIM_OK;
+}
+
 static double aim_h5_cp_box_margin_from_alpha(double alpha_min)
 {
     if (alpha_min > 0.0 && alpha_min < 0.11) {
@@ -5143,6 +5183,56 @@ static int32_t aim_h5_write_project_status(
     return rc;
 }
 
+/* CONVENTIONS.md K3: a basin contains exactly one attractor of the density. A search that finds no isolated maximum
+ * leaves nothing to partition. The run is then refused after the critical-point graph is written: /aim/status
+ * "refused" with the code, the sentence and the count of degenerate points that explain it, and no basin table.
+ * *refused_out is set when it was refused. */
+static int32_t aim_h5_refuse_without_attractor(
+    aim_ctx *ctx, const char *h5_path, const aim_cp_search_report *rep, double n_electrons,
+    const struct timespec *start, const aim_h5_project_options *options, int32_t eff_df_mode,
+    double eff_density_cutoff, double eff_population_tolerance, int *refused_out)
+{
+    *refused_out = 0;
+    if (!rep || !(n_electrons > 1e-14) || rep->counts_nbrc[0] > 0 || (rep->status_flags & AIM_CPS_SOURCE_FAILED))
+        return AIM_OK;
+    const int degenerate = rep->n_degenerate > 0 || (rep->status_flags & AIM_CPS_DEGENERATE_POINTS) != 0;
+    char reason[640];
+    if (degenerate) {
+        (void)snprintf(reason, sizeof(reason),
+                       "no isolated attractor: degenerate maximum manifold; the search reached %d degenerate zeros of "
+                       "the gradient and found no isolated maximum (n=%d b=%d r=%d c=%d), so the density has no basin "
+                       "with exactly one attractor (CONVENTIONS K3)",
+                       (int)rep->n_degenerate, (int)rep->counts_nbrc[0], (int)rep->counts_nbrc[1],
+                       (int)rep->counts_nbrc[2], (int)rep->counts_nbrc[3]);
+    } else {
+        (void)snprintf(reason, sizeof(reason),
+                       "no isolated attractor: the search found no maximum of the density (n=%d b=%d r=%d c=%d), so "
+                       "the density has no basin with exactly one attractor (CONVENTIONS K3)",
+                       (int)rep->counts_nbrc[0], (int)rep->counts_nbrc[1], (int)rep->counts_nbrc[2],
+                       (int)rep->counts_nbrc[3]);
+    }
+    int32_t rc = aim_h5_write_project_status(ctx, h5_path, "refused", start, options, eff_df_mode,
+                                             eff_density_cutoff, eff_population_tolerance);
+    if (rc != AIM_OK) return rc;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0;
+    hid_t g = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    if (g >= 0) {
+        const int ok = aim_h5_h5_replace_str_scalar(g, "refusal_code", "no_isolated_attractor") &&
+                       aim_h5_h5_replace_str_scalar(g, "refusal_reason", reason) &&
+                       aim_h5_h5_replace_i32_scalar(g, "refusal_degenerate_points", (int32_t)rep->n_degenerate) &&
+                       aim_h5_h5_replace_i32_scalar(g, "has_basins", 0);
+        if (!ok) rc = AIM_ERR_IO;
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    if (rc == AIM_OK) *refused_out = 1;
+    return rc;
+}
+
 static int32_t aim_h5_selector_report_set(
     const char *requested_selector, const char *representation_id,
     aim_h5_selector_report *report)
@@ -5576,6 +5666,20 @@ static int32_t aim_h5_run_project_4c(
         aim_gaussian_df_destroy(gdf4);
         aim_wfx_4c_density_destroy(d4);
         return rc != AIM_OK ? rc : graph_status;
+    }
+
+    {
+        int refused = 0;
+        const int32_t refuse_rc = aim_h5_refuse_without_attractor(
+            use_ctx, h5_path, &cp_rep, n_elec_4c, t0_total, opt, eff_df_mode,
+            eff_density_cutoff, eff_population_tolerance, &refused);
+        if (refuse_rc != AIM_OK || refused) {
+            free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
+            if (ap) aim_multipole_approx_density_destroy(ap);
+            aim_gaussian_df_destroy(gdf4);
+            aim_wfx_4c_density_destroy(d4);
+            return refuse_rc != AIM_OK ? refuse_rc : AIM_ERR_UNSUPPORTED;
+        }
     }
 
     aim_ctx_set_progress_phase(use_ctx, 4, 4);
@@ -6812,6 +6916,23 @@ static int32_t aim_h5_run_project_selected_core(
         aim_wfn_destroy(wfn);
         if (n_atoms_out) *n_atoms_out = 0;
         return rc != AIM_OK ? rc : graph_status;
+    }
+
+    if (opt.n_selected_basins <= 0) {
+        int refused = 0;
+        const int32_t refuse_rc = aim_h5_refuse_without_attractor(
+            use_ctx, h5_path, &cp_rep, eval_wfn->nelec, &t0, &opt, eff_df_mode,
+            eff_density_cutoff, eff_population_tolerance, &refused);
+        if (refuse_rc != AIM_OK || refused) {
+            if (ap) aim_multipole_approx_density_destroy(ap);
+            free(cps); free(atoms); free(errs); free(energy_error_estimates);
+            aim_h5_1c_bie_components_free(&bie_components);
+            if (own_ctx) aim_ctx_destroy(own_ctx);
+            aim_gaussian_df_destroy(gdf);
+            aim_wfn_destroy(wfn);
+            if (n_atoms_out) *n_atoms_out = 0;
+            return refuse_rc != AIM_OK ? refuse_rc : AIM_ERR_UNSUPPORTED;
+        }
     }
 
     aim_ctx_set_progress_phase(use_ctx, 4, n_phases);

@@ -961,6 +961,7 @@ static int mcp_run_tool(const char *args, char *result, size_t result_cap, int *
     char stage_wfx[MCP_PATH_CAP] = {0}, stage_h5[MCP_PATH_CAP] = {0};
     char stage_receipt[MCP_PATH_CAP] = {0};
     char receipt_text[MCP_JSON_CAP] = {0};
+    char refusal_reason[1024] = {0};
     mcp_json_buf response;
     int created_reservation = 0;
     int owns_stage_wfx = 0, owns_stage_h5 = 0, owns_stage_receipt = 0;
@@ -1085,6 +1086,15 @@ static int mcp_run_tool(const char *args, char *result, size_t result_cap, int *
     fail_stage = "aim_project";
     fail_code = aim_h5_run_project_selected(ctx, stage_h5, &options, req.selector_id,
                                             &selector, &ncps, &nat);
+    if (fail_code == AIM_ERR_UNSUPPORTED) {
+        /* K3: a density with no isolated attractor has no basin; the stage names the refusal and the reason. */
+        char refusal_code[64];
+        if (aim_h5_read_project_refusal(stage_h5, refusal_code, sizeof(refusal_code),
+                                        refusal_reason, sizeof(refusal_reason), NULL) == AIM_OK) {
+            fail_stage = strcmp(refusal_code, "no_isolated_attractor") == 0 ? "refused_no_isolated_attractor"
+                                                                              : "refused";
+        }
+    }
     if (fail_code != AIM_OK && fail_code != AIM_ERR_CONVERGE) goto failed;
     int32_t run_rc = fail_code;
     aim_ctx_destroy(ctx);
@@ -1202,6 +1212,9 @@ failed:
     mcp_json_init(&response, result, result_cap);
     mcp_json_raw(&response, "{\"ok\":false,\"failure_stage\":"); mcp_json_quoted(&response, fail_stage);
     mcp_json_raw(&response, ",\"error_code\":"); mcp_json_i32(&response, fail_code);
+    if (refusal_reason[0]) {
+        mcp_json_raw(&response, ",\"refusal_reason\":"); mcp_json_quoted(&response, refusal_reason);
+    }
     mcp_json_raw(&response, ",\"receipt_written\":"); mcp_json_bool(&response, receipt_written);
     mcp_json_raw(&response, ",\"receipt_path\":"); mcp_json_quoted(&response, receipt_written ? req.receipt_path : "");
     mcp_json_raw(&response, "}");

@@ -532,6 +532,10 @@ typedef struct aim_cli_summary {
     int32_t population_tolerance_override;
     int32_t has_gaussian_df;
     aim_gaussian_df_options df_options;
+    int     refused;                    /* the run found no isolated attractor and wrote no basin table (K3) */
+    int32_t refusal_degenerate_points;
+    char    refusal_code[64];
+    char    refusal_reason[1024];
 } aim_cli_summary;
 
 static const char *cli_eval_mode_str(int32_t eval_mode)
@@ -1179,6 +1183,59 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
     return AIM_OK;
 }
 
+/* The summary of a refused run: the graph that was written and the named reason, no basin table. */
+static int collect_refusal_summary(const char *spec, int32_t run_rc, aim_cli_summary *sum)
+{
+    memset(sum, 0, sizeof(*sum));
+    sum->run_rc = run_rc;
+    sum->sum_N = sum->sum_L = sum->sum_G = sum->sum_K = sum->sum_E_BIE = NAN;
+    sum->wall_sec = NAN;
+    sum->eval_mode = AIM_DF_MODE_EXACT;
+    sum->research_grade = 1;
+    sum->density_cutoff = NAN;
+    sum->population_tolerance = NAN;
+    sum->scale_factor = 1.0;
+    if (!aim_is_h5_file(spec)) return AIM_ERR_IO;
+    if (aim_h5_get_file_libver(spec, &sum->lv_lo, &sum->lv_hi) != AIM_OK) return AIM_ERR_PARSE;
+    int32_t rc = aim_h5_read_project_refusal(spec, sum->refusal_code, sizeof(sum->refusal_code),
+                                             sum->refusal_reason, sizeof(sum->refusal_reason),
+                                             &sum->refusal_degenerate_points);
+    if (rc != AIM_OK) return rc;
+    sum->refused = 1;
+    int32_t ncps_q = 0;
+    if (aim_h5_read_topology(spec, &ncps_q, 0, NULL, NULL) == AIM_OK && ncps_q >= 0) {
+        aim_cp_search_report rep;
+        memset(&rep, 0, sizeof(rep));
+        aim_cp *cps = (ncps_q > 0) ? (aim_cp *)calloc((size_t)ncps_q, sizeof(aim_cp)) : NULL;
+        if (ncps_q == 0 || cps) {
+            if (aim_h5_read_topology(spec, &sum->ncps, ncps_q, cps, &rep) == AIM_OK) {
+                memcpy(sum->counts_nbrc, rep.counts_nbrc, sizeof(sum->counts_nbrc));
+                sum->euler = rep.euler;
+                sum->cp_flags = rep.status_flags;
+            }
+        }
+        free(cps);
+    }
+    int32_t np_q = 0, npts_q = 0;
+    if (aim_h5_read_traced_paths(spec, &np_q, &npts_q, 0, NULL, 0, NULL, NULL, NULL) == AIM_OK) {
+        sum->n_paths = np_q;
+        sum->n_path_points = npts_q;
+    }
+    int32_t mad_st = AIM_OK;
+    aim_multipole_approx_density_report mrep;
+    memset(&mrep, 0, sizeof(mrep));
+    aim_multipole_approx_density *mad = aim_h5_load_approx_density(spec, &mrep, &mad_st);
+    if (mad && mad_st == AIM_OK) {
+        sum->has_approx_density = 1;
+        aim_multipole_approx_density_destroy(mad);
+    }
+    (void)aim_h5_read_eval_mode(spec, &sum->eval_mode, &sum->research_grade);
+    (void)aim_h5_read_project_tolerances(
+        spec, &sum->density_cutoff, &sum->population_tolerance, &sum->scale_factor,
+        &sum->density_cutoff_override, &sum->population_tolerance_override);
+    return AIM_OK;
+}
+
 static void print_mol_line(const char *label, const aim_cli_summary *s)
 {
     printf("  MOL %-20s | CPs=%3d (%d,%d,%d,%d chi=%d) | atoms=%2d | sum_N=%12.6f | sum_L=%11.3e | has_bie=%d is_4c=%d E_BIE=%.6f | paths=%2d (%4d pts) | approx=%d ints=%d\n",
@@ -1233,9 +1290,10 @@ static int write_run_json(
         return AIM_ERR_IO;
     }
 
-    const char *status_str = (s->run_rc == AIM_OK && s->n_unconverged_basins == 0)
-                                 ? "completed"
-                                 : "completed_with_warning";
+    const char *status_str = s->refused ? "refused"
+                                 : ((s->run_rc == AIM_OK && s->n_unconverged_basins == 0)
+                                        ? "completed"
+                                        : "completed_with_warning");
     char ver[32];
     (void)snprintf(ver, sizeof(ver), "%d.%d.%d",
                    aim_version_major(), aim_version_minor(), aim_version_patch());
@@ -1244,6 +1302,12 @@ static int write_run_json(
     fputs("  \"engine_version\": ", fp); write_json_str(fp, ver); fputs(",\n", fp);
     fputs("  \"status\": ", fp); write_json_str(fp, status_str); fputs(",\n", fp);
     fprintf(fp, "  \"run_rc\": %d,\n", (int)s->run_rc);
+    if (s->refused) {
+        /* K3: no isolated attractor, so no basin. The named reason replaces a basin table of N = 0. */
+        fputs("  \"refusal\": {\"code\": ", fp); write_json_str(fp, s->refusal_code);
+        fputs(", \"reason\": ", fp); write_json_str(fp, s->refusal_reason);
+        fprintf(fp, ", \"degenerate_points\": %d},\n", (int)s->refusal_degenerate_points);
+    }
     fprintf(fp, "  \"bie_requested\": %d,\n", (int)bie_req);
     fprintf(fp, "  \"ints_requested\": %d,\n", (int)ints_req);
     fprintf(fp, "  \"ints_effective\": %d,\n", (int)selector->populate_integrals);
@@ -1282,8 +1346,13 @@ static int write_run_json(
     fputs("  \"sum_L\": ", fp); write_json_f64(fp, s->sum_L); fputs(",\n", fp);
     fputs("  \"sum_G\": ", fp); write_json_f64(fp, s->sum_G); fputs(",\n", fp);
     fputs("  \"sum_K\": ", fp); write_json_f64(fp, s->sum_K); fputs(",\n", fp);
-    fprintf(fp, "  \"has_bie\": %d,\n", (int)s->has_bie);
-    fprintf(fp, "  \"is_4c\": %d,\n", (int)s->is_4c);
+    if (s->refused) {
+        /* no integration took place: neither the energy decomposition nor the integrator is defined */
+        fputs("  \"has_bie\": null,\n  \"is_4c\": null,\n", fp);
+    } else {
+        fprintf(fp, "  \"has_bie\": %d,\n", (int)s->has_bie);
+        fprintf(fp, "  \"is_4c\": %d,\n", (int)s->is_4c);
+    }
     fputs("  \"sum_E_BIE\": ", fp); write_json_f64(fp, s->sum_E_BIE); fputs(",\n", fp);
     if (s->has_native) {
         static const char *const tn[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
@@ -2080,6 +2149,29 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     aim_now_ts(&t1);
     cli_progress_finish(&prog);
 
+    if (run_rc == AIM_ERR_UNSUPPORTED) {
+        aim_cli_summary refusal;
+        if (collect_refusal_summary(out_h5, run_rc, &refusal) == AIM_OK) {
+            /* K3: the density has no isolated attractor, hence no basin. Say why, in the terminal, the JSON and the
+             * file status, and do not read the absence of a basin table as a molecule of N = 0. */
+            refusal.wall_sec = (double)(t1.tv_sec - t0.tv_sec) + 1e-9 * (double)(t1.tv_nsec - t0.tv_nsec);
+            fprintf(stderr, "REFUSED [%s]: %s\n", refusal.refusal_code, refusal.refusal_reason);
+            printf("REFUSED %s (run_rc=%d code=%s degenerate_points=%d CPs=%d (%d,%d,%d,%d chi=%d) basins=none)\n",
+                   cleanup_temp_h5 ? out_wfx : out_h5, (int)run_rc, refusal.refusal_code,
+                   (int)refusal.refusal_degenerate_points, (int)refusal.ncps,
+                   (int)refusal.counts_nbrc[0], (int)refusal.counts_nbrc[1], (int)refusal.counts_nbrc[2],
+                   (int)refusal.counts_nbrc[3], (int)refusal.euler);
+            int jrc = AIM_OK;
+            if (json_path && *json_path) {
+                jrc = write_run_json(json_path, in_wfx, in_h5, cleanup_temp_h5 ? NULL : out_h5, NULL,
+                                     bie_mode, ints_mode, &refusal, &selector, diagnostics);
+                if (jrc != AIM_OK) fprintf(stderr, "ERROR: failed to write %s (rc=%d)\n", json_path, (int)jrc);
+            }
+            if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+            aim_ctx_destroy(ctx);
+            return jrc != AIM_OK ? 1 : 2;
+        }
+    }
     if (run_rc != AIM_OK && run_rc != AIM_ERR_CONVERGE) {
         fprintf(stderr, "ERROR: basin run with selector %s failed for %s (rc=%d)\n",
                 selector_id ? selector_id : "auto", out_h5, (int)run_rc);
