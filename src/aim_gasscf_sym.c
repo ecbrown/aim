@@ -14,6 +14,18 @@
  * when that leaves nothing), and the first reduced pass of each group is checked on sampled shell-pair blocks against
  * explicit integrals. Nothing is symmetrized: a density that is not invariant is built in a smaller group.
  *
+ * The orbitals are labelled by the irreducible representations of an Abelian subgroup A of the group (the largest
+ * subgroup of D2h that the group has, with the real characters of its elements): U_mn = <phi_m | g phi_n> of an operation
+ * g of A is a symmetric orthogonal matrix on each orbital space (the inactive, each GAS space, the secondary space; no
+ * rotation among different spaces is a redundant one, so the spaces are adapted one by one), and the orbitals of a space
+ * that are not already of one irreducible representation (the members of a degenerate pair, a seed that carries the
+ * noise of its convergence) are replaced by the S-orthonormalised projections P_gamma c on the representations they
+ * belong to, P_gamma = (1/|A|) sum_g chi_gamma(g) T(g). The adaptation is verified on the result (U is block diagonal in
+ * the adapted basis to the state tolerance, the orbitals orthonormal) and undone if it does not hold. With the labels,
+ * the active integrals (tu|vw) vanish unless the product of the four irreps is the totally symmetric one: the Coulomb
+ * matrix of the pair density phi_v phi_w transforms as the product of their irreps, and aim_ints_jk_sym_chi evaluates it
+ * from the same quartet orbits, projected onto that representation.
+ *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
@@ -32,6 +44,16 @@ struct aim_gas_sym {
     int32_t               nao;
     aim_ints_sym         *sy;   /* the verified group of the integrals; NULL: C1 */
     aim_gasscf_sym_report rep;
+    double                state_tol;   /* the state tolerance of the run: closure, purity, block diagonality */
+    /* the Abelian subgroup A of the labels */
+    int32_t               n_gen, n_elem;       /* A is elementary abelian of order n_elem = 2^n_gen; element e is the product of the generators in the bits of e */
+    int32_t               elem_op[8];          /* operation of the object that is element e */
+    uint8_t               act_A[AIM_SYM_MAX_OPS]; /* the elements of A as the active flags of the quartet loop */
+    int32_t               blocks;              /* the orbitals are adapted and labelled, and the integrals use the labels */
+    int32_t              *irrep;               /* [m] irrep (bits: character -1 on generator j) of each orbital */
+    int32_t               m, n_inact, n_act;
+    int32_t               pair_ok;             /* the twisted pair passes have not been dropped by a failed check */
+    int32_t               pair_sampled;        /* the first reduced pair pass was compared with explicit integrals */
 };
 
 AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
@@ -41,6 +63,7 @@ AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
     aim_gas_sym *gs = (aim_gas_sym *)calloc(1u, sizeof(*gs));
     if (!gs) return NULL;
     gs->nao = rw->nao;
+    gs->pair_ok = 1;
     aim_gasscf_sym_report *rep = &gs->rep;
     rep->mode = aim_sym_mode(ctx);
     rep->block_check = -1;
@@ -53,6 +76,7 @@ AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
                              tols.geom_tol, tols.field_tol, &grp) != AIM_OK) {
         return gs;
     }
+    gs->state_tol = tols.state_tol;
     aim_scf_sym_report srep;
     memset(&srep, 0, sizeof(srep));
     srep.block_check = -1;
@@ -74,6 +98,7 @@ AIM_INTERNAL void aim_gas_sym_destroy(aim_gas_sym *gs)
 {
     if (!gs) return;
     aim_ints_sym_destroy(gs->sy);
+    free(gs->irrep);
     free(gs);
 }
 
@@ -161,4 +186,803 @@ AIM_INTERNAL int32_t aim_gas_sym_jk(
         else { rep->fock_computed += n; rep->fock_equivalent += n; }
     }
     return AIM_OK;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
+ * the Abelian subgroup of the labels, its irreps and their names
+ * ------------------------------------------------------------------------------------------------------------ */
+
+enum { GAS_OP_E = 0, GAS_OP_C2 = 1, GAS_OP_I = 2, GAS_OP_SIG = 3, GAS_OP_OTHER = 4 };
+enum { GAS_C1 = 0, GAS_CI, GAS_CS, GAS_C2, GAS_C2V, GAS_D2, GAS_C2H, GAS_D2H };
+
+/* the unit vector of the axis of a half turn (s = +1) or the normal of a mirror (s = -1): (I + s R) / 2 = n n^t */
+static void gas_axis(const double R[9], double s, double n[3])
+{
+    double M[9];
+    for (int i = 0; i < 9; ++i) M[i] = 0.5 * (((i % 4) == 0 ? 1.0 : 0.0) + s * R[i]);
+    int j = 0;
+    for (int k = 1; k < 3; ++k) if (M[4 * k] > M[4 * j]) j = k;
+    const double d = sqrt(fabs(M[4 * j]));
+    for (int i = 0; i < 3; ++i) n[i] = d > 0.0 ? M[3 * i + j] / d : 0.0;
+}
+
+static int gas_op_kind(const double R[9], double n[3])
+{
+    const double det = R[0] * (R[4] * R[8] - R[5] * R[7]) - R[1] * (R[3] * R[8] - R[5] * R[6]) + R[2] * (R[3] * R[7] - R[4] * R[6]);
+    const double tr = R[0] + R[4] + R[8];
+    n[0] = n[1] = n[2] = 0.0;
+    if (det > 0.0) {
+        if (tr > 2.5) return GAS_OP_E;
+        if (tr < -0.5 && tr > -1.5) { gas_axis(R, 1.0, n); return GAS_OP_C2; }
+        return GAS_OP_OTHER;
+    }
+    if (tr < -2.5) return GAS_OP_I;
+    if (tr > 0.5 && tr < 1.5) { gas_axis(R, -1.0, n); return GAS_OP_SIG; }
+    return GAS_OP_OTHER;
+}
+
+static int gas_parity(int32_t x)
+{
+    int p = 0;
+    while (x) { p ^= (x & 1); x >>= 1; }
+    return p;
+}
+
+/* the character of the irrep gamma (bit j set: -1 on generator j) on the element e (the product of the generators in the bits of e) */
+static int gas_chi(int32_t gamma, int32_t e) { return gas_parity(gamma & e) ? -1 : 1; }
+
+/* the elements of A that name its irreps: the half turns about x, y, z, the inversion, the mirrors */
+typedef struct gas_abel {
+    int32_t kind;
+    int32_t e_x, e_y, e_z;   /* half turns (D2h, D2); the only half turn of C2, C2v, C2h is e_z */
+    int32_t e_sxz, e_syz;    /* the mirrors of C2v; the mirror of Cs is e_sxz; the horizontal mirror of C2h is e_sxz */
+    int32_t e_i;
+} gas_abel;
+
+static void gas_abel_describe(const aim_ints_sym *sy, const int32_t *elem_op, int32_t n_elem, gas_abel *ab, char *label, size_t cap)
+{
+    memset(ab, 0, sizeof(*ab));
+    int32_t c2[8], sg[8], nc2 = 0, nsg = 0;
+    double nc[8][3], ns[8][3];
+    for (int32_t e = 1; e < n_elem; ++e) {
+        double R[9], n[3];
+        if (aim_ints_sym_op_matrix(sy, elem_op[e], R) != AIM_OK) continue;
+        const int kind = gas_op_kind(R, n);
+        if (kind == GAS_OP_I) ab->e_i = e;
+        else if (kind == GAS_OP_C2) { c2[nc2] = e; memcpy(nc[nc2], n, sizeof(n)); ++nc2; }
+        else if (kind == GAS_OP_SIG) { sg[nsg] = e; memcpy(ns[nsg], n, sizeof(n)); ++nsg; }
+    }
+    const char *name = "C1";
+    ab->kind = GAS_C1;
+    if (n_elem == 2) {
+        if (ab->e_i) { ab->kind = GAS_CI; name = "Ci"; }
+        else if (nsg == 1) { ab->kind = GAS_CS; name = "Cs"; ab->e_sxz = sg[0]; }
+        else if (nc2 == 1) { ab->kind = GAS_C2; name = "C2"; ab->e_z = c2[0]; }
+    } else if (n_elem == 4) {
+        if (nc2 == 1 && nsg == 2) {
+            ab->kind = GAS_C2V; name = "C2v"; ab->e_z = c2[0];
+            /* the mirror whose normal lies more along x is the plane yz */
+            if (fabs(ns[0][0]) >= fabs(ns[1][0])) { ab->e_syz = sg[0]; ab->e_sxz = sg[1]; }
+            else { ab->e_syz = sg[1]; ab->e_sxz = sg[0]; }
+        } else if (nc2 == 3) {
+            ab->kind = GAS_D2; name = "D2";
+        } else if (nc2 == 1 && nsg == 1 && ab->e_i) {
+            ab->kind = GAS_C2H; name = "C2h"; ab->e_z = c2[0]; ab->e_sxz = sg[0];
+        }
+    } else if (n_elem == 8 && nc2 == 3 && nsg == 3 && ab->e_i) {
+        ab->kind = GAS_D2H; name = "D2h";
+    }
+    if (nc2 == 3) {
+        /* z: the axis along the lab z, then y along the lab y among the others, x the last */
+        int iz = 0;
+        for (int k = 1; k < 3; ++k) if (fabs(nc[k][2]) > fabs(nc[iz][2])) iz = k;
+        int iy = -1;
+        for (int k = 0; k < 3; ++k) if (k != iz && (iy < 0 || fabs(nc[k][1]) > fabs(nc[iy][1]))) iy = k;
+        const int ix = 3 - iz - iy;
+        ab->e_z = c2[iz]; ab->e_y = c2[iy]; ab->e_x = c2[ix];
+    }
+    snprintf(label, cap, "%s", name);
+}
+
+static void gas_irrep_name(const gas_abel *ab, int32_t gamma, char *out, size_t cap)
+{
+    const int cz = gas_chi(gamma, ab->e_z), cy = gas_chi(gamma, ab->e_y), cx = gas_chi(gamma, ab->e_x);
+    const int ci = ab->e_i ? gas_chi(gamma, ab->e_i) : 1;
+    const int cs = ab->e_sxz ? gas_chi(gamma, ab->e_sxz) : 1, cv = ab->e_syz ? gas_chi(gamma, ab->e_syz) : 1;
+    const char *nm = NULL;
+    char buf[8];
+    switch (ab->kind) {
+    case GAS_C1: nm = "A"; break;
+    case GAS_CI: nm = ci > 0 ? "Ag" : "Au"; break;
+    case GAS_CS: nm = cs > 0 ? "A'" : "A''"; break;
+    case GAS_C2: nm = cz > 0 ? "A" : "B"; break;
+    case GAS_C2V:
+        nm = (cz > 0) ? (cs > 0 ? "A1" : "A2") : (cs > 0 ? "B1" : "B2");
+        break;
+    case GAS_D2:
+        nm = (cz > 0 && cy > 0) ? "A" : (cz > 0 ? "B1" : (cy > 0 ? "B2" : "B3"));
+        break;
+    case GAS_C2H:
+        nm = (cz > 0) ? (ci > 0 ? "Ag" : "Au") : (ci > 0 ? "Bg" : "Bu");
+        break;
+    case GAS_D2H:
+        if (cz > 0 && cy > 0) nm = ci > 0 ? "Ag" : "Au";
+        else if (cz > 0) nm = ci > 0 ? "B1g" : "B1u";
+        else if (cy > 0) nm = ci > 0 ? "B2g" : "B2u";
+        else nm = ci > 0 ? "B3g" : "B3u";
+        break;
+    default: break;
+    }
+    (void)cx; (void)cv;
+    if (!nm) { snprintf(buf, sizeof(buf), "G%d", (int)gamma); nm = buf; }
+    snprintf(out, cap, "%s", nm);
+}
+
+/* the largest Abelian subgroup of exponent 2 (the subgroups of D2h) among the operations flagged in keep, the one that holds
+ * the inversion among equals; elem_op[e] is the operation that is the product of the generators in the bits of e. Returns
+ * the order. */
+static int32_t gas_find_abelian(const aim_ints_sym *sy, const uint8_t *keep, int32_t *elem_op)
+{
+    const int32_t n_ops = aim_ints_sym_n_ops(sy);
+    int32_t inv[AIM_SYM_MAX_OPS], ni = 0;
+    for (int32_t k = 1; k < n_ops && ni < AIM_SYM_MAX_OPS; ++k) {
+        if (keep[k] && aim_ints_sym_mul(sy, k, k) == 0) inv[ni++] = k;
+    }
+    int32_t best_h = 1, best_el[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    int best_inv = 0;
+    for (int32_t ia = 0; ia < ni; ++ia) {
+        const int32_t a = inv[ia];
+        for (int32_t level = 0; level < 3; ++level) {
+            /* level 0: {E, a}; level 1: with b; level 2: with b and c */
+            for (int32_t ib = (level >= 1 ? ia + 1 : ia); ib < (level >= 1 ? ni : ia + 1); ++ib) {
+                const int32_t b = inv[ib];
+                int32_t ab = -1;
+                if (level >= 1) {
+                    ab = aim_ints_sym_mul(sy, a, b);
+                    if (ab <= 0 || !keep[ab] || aim_ints_sym_mul(sy, b, a) != ab) continue;
+                }
+                for (int32_t ic = (level >= 2 ? ib + 1 : ib); ic < (level >= 2 ? ni : ib + 1); ++ic) {
+                    const int32_t c = inv[ic];
+                    int32_t el[8] = {0, a, 0, 0, 0, 0, 0, 0}, h = 2;
+                    if (level >= 1) { el[2] = b; el[3] = ab; h = 4; }
+                    if (level >= 2) {
+                        const int32_t ac = aim_ints_sym_mul(sy, a, c), bc = aim_ints_sym_mul(sy, b, c);
+                        const int32_t abc = (ac > 0) ? aim_ints_sym_mul(sy, ab, c) : -1;
+                        if (c == ab || ac <= 0 || bc <= 0 || abc <= 0 || !keep[ac] || !keep[bc] || !keep[abc] ||
+                            aim_ints_sym_mul(sy, c, a) != ac || aim_ints_sym_mul(sy, c, b) != bc) continue;
+                        el[4] = c; el[5] = ac; el[6] = bc; el[7] = abc; h = 8;
+                    }
+                    int has_inv = 0;
+                    for (int e = 1; e < h; ++e) {
+                        double R[9], n[3];
+                        if (aim_ints_sym_op_matrix(sy, el[e], R) == AIM_OK && gas_op_kind(R, n) == GAS_OP_I) has_inv = 1;
+                    }
+                    if (h > best_h || (h == best_h && has_inv && !best_inv)) {
+                        best_h = h; best_inv = has_inv;
+                        memcpy(best_el, el, sizeof(best_el));
+                    }
+                }
+            }
+        }
+    }
+    memcpy(elem_op, best_el, sizeof(best_el));
+    return best_h;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
+ * the adaptation of the orbitals to the irreps of A, space by space
+ * ------------------------------------------------------------------------------------------------------------ */
+
+#define AIM_GAS_PURE_TOL   1e-13  /* an orbital whose projection on one irrep differs from it by less than this is left as it is */
+#define AIM_GAS_ADAPT_TOL  1e-10  /* U of the adapted orbitals is diagonal, and the orbitals orthonormal, to this */
+
+/* the operations of keep[] shrunk to a group: of two whose product is not kept, the one with the larger badness goes */
+static void gas_keep_closure(const aim_ints_sym *sy, uint8_t *keep, const double *bad)
+{
+    const int32_t n = aim_ints_sym_n_ops(sy);
+    for (int pass = 0; pass < 4 * n + 4; ++pass) {
+        int changed = 0;
+        for (int32_t i = 1; i < n && !changed; ++i) {
+            if (!keep[i]) continue;
+            for (int32_t j = 1; j < n && !changed; ++j) {
+                if (!keep[j]) continue;
+                const int32_t k = aim_ints_sym_mul(sy, i, j);
+                if (k >= 0 && keep[k]) continue;
+                keep[bad[i] > bad[j] ? i : j] = 0;
+                changed = 1;
+            }
+        }
+        if (!changed) break;
+    }
+}
+
+typedef struct gas_ws {
+    int32_t  h;            /* order of A */
+    double  *SC;           /* [m * nao] C S */
+    double  *TC[8];        /* [m * nao] the images of the orbitals under the elements of A */
+    double  *U[8];         /* [m * m] their matrices */
+} gas_ws;
+
+static void gas_ws_free(gas_ws *ws)
+{
+    free(ws->SC);
+    for (int e = 0; e < 8; ++e) { free(ws->TC[e]); free(ws->U[e]); }
+    memset(ws, 0, sizeof(*ws));
+}
+
+/* SC = C S, the images of the orbitals under the elements of A and their matrices U = SC TC^t */
+static int32_t gas_ws_fill(const aim_gas_sym *gs, const double *S, int32_t m, const double *C, gas_ws *ws)
+{
+    const int32_t nao = gs->nao;
+    const size_t mn = (size_t)m * (size_t)nao, mm = (size_t)m * (size_t)m;
+    free(ws->SC);
+    ws->SC = (double *)malloc(mn * sizeof(double));
+    if (!ws->SC) return AIM_ERR_NOMEM;
+    int32_t rc = aim_dgemm(0, 0, m, nao, nao, 1.0, C, S, 0.0, ws->SC);
+    for (int32_t e = 1; e < ws->h && rc == AIM_OK; ++e) {
+        free(ws->TC[e]); free(ws->U[e]);
+        ws->TC[e] = (double *)malloc(mn * sizeof(double));
+        ws->U[e] = (double *)malloc(mm * sizeof(double));
+        if (!ws->TC[e] || !ws->U[e]) return AIM_ERR_NOMEM;
+        rc = aim_ints_sym_ao_image(gs->sy, gs->elem_op[e], m, C, ws->TC[e]);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, nao, 1.0, ws->SC, ws->TC[e], 0.0, ws->U[e]);
+    }
+    return rc;
+}
+
+/* the AO vector (1/h) sum_e chi_gamma(e) T(e) c_i, the projection of orbital i on the irrep gamma */
+static void gas_project(const gas_ws *ws, const double *C, int32_t nao, int32_t i, int32_t gamma, double *z)
+{
+    const double *ci = C + (size_t)i * (size_t)nao;
+    for (int32_t mu = 0; mu < nao; ++mu) z[mu] = ci[mu];
+    for (int32_t e = 1; e < ws->h; ++e) {
+        const double chi = (double)gas_chi(gamma, e);
+        const double *te = ws->TC[e] + (size_t)i * (size_t)nao;
+        for (int32_t mu = 0; mu < nao; ++mu) z[mu] += chi * te[mu];
+    }
+    const double inv = 1.0 / (double)ws->h;
+    for (int32_t mu = 0; mu < nao; ++mu) z[mu] *= inv;
+}
+
+/* the residuals of the orbitals C against the labels: U diagonal (+-1 as the label says), and orthonormality */
+static int32_t gas_residuals(const aim_gas_sym *gs, const double *S, int32_t m, const double *C, const int32_t *irrep, gas_ws *ws,
+                             double *u_off, double *u_diag, double *orth)
+{
+    const int32_t nao = gs->nao;
+    int32_t rc = gas_ws_fill(gs, S, m, C, ws);
+    if (rc != AIM_OK) return rc;
+    double off = 0.0, dg = 0.0;
+    for (int32_t e = 1; e < ws->h; ++e) {
+        for (int32_t p = 0; p < m; ++p) {
+            for (int32_t q = 0; q < m; ++q) {
+                const double u = ws->U[e][(size_t)p * (size_t)m + (size_t)q];
+                if (p == q) {
+                    const double d = fabs(u - (double)gas_chi(irrep[p], e));
+                    if (!(d <= dg)) dg = d;
+                } else if (!(fabs(u) <= off)) {
+                    off = fabs(u);
+                }
+            }
+        }
+    }
+    double *O = (double *)malloc((size_t)m * (size_t)m * sizeof(double));
+    if (!O) return AIM_ERR_NOMEM;
+    rc = aim_dgemm(0, 1, m, m, nao, 1.0, ws->SC, C, 0.0, O);
+    double ob = 0.0;
+    for (int32_t p = 0; rc == AIM_OK && p < m; ++p) {
+        for (int32_t q = 0; q < m; ++q) {
+            const double d = fabs(O[(size_t)p * (size_t)m + (size_t)q] - (p == q ? 1.0 : 0.0));
+            if (!(d <= ob)) ob = d;
+        }
+    }
+    free(O);
+    *u_off = off; *u_diag = dg; *orth = ob;
+    return rc;
+}
+
+/* The orbitals vecs [nI * nao] (rows) with the irreps gamma[nI] they belong to, replaced by the exact projections on those
+ * irreps, P_gamma c = (1/h) sum_e chi_gamma(e) T(e) c, and orthonormalised within each irrep symmetrically in the S metric
+ * (the projections of different irreps are orthogonal). out [nI * nao]. A change of the orbitals by the noise they carry, or
+ * nothing when they are exact. */
+static int32_t gas_polish(const aim_gas_sym *gs, const double *S, int32_t nI, const double *vecs, const int32_t *gamma, double *out)
+{
+    const int32_t nao = gs->nao, h = gs->n_elem;
+    const size_t cnt = (size_t)nI * (size_t)nao;
+    int32_t rc = AIM_OK;
+    double *Z = (double *)malloc(cnt * sizeof(double));
+    double *SZ = (double *)malloc(cnt * sizeof(double));
+    double *TC = (double *)malloc(cnt * sizeof(double));
+    int32_t *which = (int32_t *)malloc((size_t)nI * sizeof(int32_t));
+    if (!Z || !SZ || !TC || !which) { free(Z); free(SZ); free(TC); free(which); return AIM_ERR_NOMEM; }
+    memcpy(Z, vecs, cnt * sizeof(double));
+    for (int32_t e = 1; e < h && rc == AIM_OK; ++e) {
+        rc = aim_ints_sym_ao_image(gs->sy, gs->elem_op[e], nI, vecs, TC);
+        for (int32_t a = 0; rc == AIM_OK && a < nI; ++a) {
+            const double chi = (double)gas_chi(gamma[a], e);
+            double *za = Z + (size_t)a * (size_t)nao;
+            const double *ta = TC + (size_t)a * (size_t)nao;
+            for (int32_t mu = 0; mu < nao; ++mu) za[mu] += chi * ta[mu];
+        }
+    }
+    for (size_t i = 0; rc == AIM_OK && i < cnt; ++i) Z[i] /= (double)h;
+    for (int32_t a = 0; rc == AIM_OK && a < nI; ++a) {
+        rc = aim_dgemv(0, nao, nao, 1.0, S, Z + (size_t)a * (size_t)nao, 0.0, SZ + (size_t)a * (size_t)nao);
+    }
+    for (int32_t g = 0; g < h && rc == AIM_OK; ++g) {
+        int32_t k = 0;
+        for (int32_t a = 0; a < nI; ++a) if (gamma[a] == g) which[k++] = a;
+        if (k == 0) continue;
+        double *G = (double *)malloc((size_t)k * (size_t)k * sizeof(double));
+        double *ev = (double *)malloc((size_t)k * sizeof(double));
+        double *V = (double *)malloc((size_t)k * (size_t)k * sizeof(double));
+        if (!G || !ev || !V) rc = AIM_ERR_NOMEM;
+        for (int32_t p = 0; rc == AIM_OK && p < k; ++p) {
+            for (int32_t q = 0; q < k && rc == AIM_OK; ++q) {
+                double d = 0.0;
+                rc = aim_ddot(nao, Z + (size_t)which[p] * (size_t)nao, SZ + (size_t)which[q] * (size_t)nao, &d);
+                G[(size_t)p * (size_t)k + (size_t)q] = d;
+            }
+        }
+        if (rc == AIM_OK) rc = aim_dsyev(k, G, ev, V);
+        if (rc == AIM_OK && !(ev[0] > 1e-4)) rc = AIM_ERR_UNSUPPORTED;
+        for (int32_t j = 0; rc == AIM_OK && j < k; ++j) {
+            double *dst = out + (size_t)which[j] * (size_t)nao;
+            for (int32_t mu = 0; mu < nao; ++mu) dst[mu] = 0.0;
+            for (int32_t p = 0; p < k; ++p) {
+                /* X[p][j] of G^{-1/2} = V diag(ev^{-1/2}) V^t */
+                double x = 0.0;
+                for (int32_t r = 0; r < k; ++r) x += V[(size_t)p * (size_t)k + (size_t)r] * V[(size_t)j * (size_t)k + (size_t)r] / sqrt(ev[r]);
+                const double *zp = Z + (size_t)which[p] * (size_t)nao;
+                for (int32_t mu = 0; mu < nao; ++mu) dst[mu] += x * zp[mu];
+            }
+        }
+        free(G); free(ev); free(V);
+    }
+    free(Z); free(SZ); free(TC); free(which);
+    return rc;
+}
+
+/* The orbitals of one space that are mixed between irreps (the members of a degenerate multiplet in an orientation that A does
+ * not share): B[nB], with the matrices U_e of the elements of A on the current orbitals (ws) and their weights w on the irreps.
+ * The joint eigenvectors of the commuting involutions, M = sum_j 2^j U(g_j) over the generators, whose eigenvalue
+ * is different for every irrep, are the orbitals of definite irreps; they replace the mixed ones (slot by slot, each new orbital in the
+ * slot of the old one it resembles most) and are then made exact by gas_polish. */
+static int32_t gas_adapt_mixed(const aim_gas_sym *gs, const double *S, int32_t m, const double *w, const gas_ws *ws, const int32_t *B,
+                               int32_t nB, double *C, int32_t *irrep)
+{
+    const int32_t nao = gs->nao, h = ws->h;
+    double lambda[8], kappa[8];
+    int32_t quota[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    /* the generators (the elements e = 1, 2, 4) with the weights 1, 2, 4: the eigenvalue of an irrep is sum_j +-2^j, which is
+     * different for every irrep (odd integers apart by two) */
+    for (int32_t e = 1; e < h; ++e) kappa[e] = ((e & (e - 1)) == 0) ? (double)e : 0.0;
+    for (int32_t g = 0; g < h; ++g) {
+        lambda[g] = 0.0;
+        for (int32_t e = 1; e < h; ++e) lambda[g] += kappa[e] * (double)gas_chi(g, e);
+        double sum = 0.0;
+        for (int32_t a = 0; a < nB; ++a) sum += w[(size_t)g * (size_t)m + (size_t)B[a]];
+        quota[g] = (int32_t)floor(sum + 0.5);
+        if (fabs(sum - (double)quota[g]) > 1e-3) return AIM_ERR_UNSUPPORTED;
+    }
+    int32_t rc = AIM_OK;
+    const size_t nb2 = (size_t)nB * (size_t)nB, cnt = (size_t)nB * (size_t)nao;
+    double *M = (double *)calloc(nb2, sizeof(double)), *ev = (double *)malloc((size_t)nB * sizeof(double));
+    double *Y = (double *)malloc(nb2 * sizeof(double)), *rows = (double *)malloc(cnt * sizeof(double));
+    double *newC = (double *)malloc(cnt * sizeof(double)), *outC = (double *)malloc(cnt * sizeof(double));
+    int32_t *gam = (int32_t *)malloc((size_t)nB * sizeof(int32_t)), *slot = (int32_t *)malloc((size_t)nB * sizeof(int32_t));
+    uint8_t *used = (uint8_t *)calloc((size_t)nB, 1u);
+    if (!M || !ev || !Y || !rows || !newC || !outC || !gam || !slot || !used) rc = AIM_ERR_NOMEM;
+    if (rc == AIM_OK) {
+        for (int32_t p = 0; p < nB; ++p) {
+            memcpy(rows + (size_t)p * (size_t)nao, C + (size_t)B[p] * (size_t)nao, (size_t)nao * sizeof(double));
+            for (int32_t q = 0; q < nB; ++q) {
+                double acc = 0.0;
+                for (int32_t e = 1; e < h; ++e) acc += kappa[e] * 0.5 * (ws->U[e][(size_t)B[p] * (size_t)m + (size_t)B[q]] + ws->U[e][(size_t)B[q] * (size_t)m + (size_t)B[p]]);
+                M[(size_t)p * (size_t)nB + (size_t)q] = acc;
+            }
+        }
+        rc = aim_dsyev(nB, M, ev, Y);
+    }
+    int32_t got[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    for (int32_t j = 0; rc == AIM_OK && j < nB; ++j) {
+        int32_t gb = 0;
+        for (int32_t g = 1; g < h; ++g) if (fabs(ev[j] - lambda[g]) < fabs(ev[j] - lambda[gb])) gb = g;
+        if (fabs(ev[j] - lambda[gb]) > 0.05) rc = AIM_ERR_UNSUPPORTED;
+        gam[j] = gb;
+        ++got[gb];
+    }
+    for (int32_t g = 0; rc == AIM_OK && g < h; ++g) if (got[g] != quota[g]) rc = AIM_ERR_UNSUPPORTED;
+    if (rc == AIM_OK) {
+        /* the new orbital j = sum_p Y[p][j] (old orbital p) */
+        rc = aim_dgemm(1, 0, nB, nao, nB, 1.0, Y, rows, 0.0, newC);
+    }
+    if (rc == AIM_OK) rc = gas_polish(gs, S, nB, newC, gam, outC);
+    if (rc == AIM_OK) {
+        /* the slots: the new orbital j goes to the unused slot p with the largest |Y[p][j]| (the old orbital it resembles most) */
+        for (int32_t j = 0; j < nB; ++j) {
+            int32_t pb = -1;
+            for (int32_t p = 0; p < nB; ++p) {
+                if (used[p]) continue;
+                if (pb < 0 || fabs(Y[(size_t)p * (size_t)nB + (size_t)j]) > fabs(Y[(size_t)pb * (size_t)nB + (size_t)j])) pb = p;
+            }
+            used[pb] = 1;
+            slot[j] = pb;
+        }
+        for (int32_t j = 0; j < nB; ++j) {
+            memcpy(C + (size_t)B[slot[j]] * (size_t)nao, outC + (size_t)j * (size_t)nao, (size_t)nao * sizeof(double));
+            irrep[B[slot[j]]] = gam[j];
+        }
+    }
+    free(M); free(ev); free(Y); free(rows); free(newC); free(outC); free(gam); free(slot); free(used);
+    return rc;
+}
+
+/* Adapts the orbitals C [m * nao] (rows) of the orbital spaces orb_space[m] (the inactive, each GAS space, the secondary orbitals)
+ * to the irreps of the Abelian subgroup A of the operations under which every space is closed, and labels them. The orbitals
+ * that are of one irrep to AIM_GAS_PURE_TOL are not touched; the others are replaced by their projections (the members of a
+ * degenerate pair, or the noise of a seed that is symmetric only to its convergence). The result is verified (U diagonal, the
+ * orbitals orthonormal) and the orbitals restored if it does not hold; the report says why. */
+AIM_INTERNAL int32_t aim_gas_sym_adapt(
+    aim_gas_sym *gs, const double *S, int32_t m, int32_t n_inact, int32_t n_act, const int32_t *orb_space, double *C)
+{
+    if (!gs || !S || !orb_space || !C || m < 1) return AIM_ERR_ARG;
+    aim_gasscf_sym_report *rep = &gs->rep;
+    if (!gs->sy) return AIM_OK;
+    const int32_t nao = gs->nao, n_ops = aim_ints_sym_n_ops(gs->sy), nb = n_inact + n_act;
+    const size_t mn = (size_t)m * (size_t)nao;
+    const double tol = gs->state_tol > 0.0 ? gs->state_tol : 1e-8;
+    int32_t rc = AIM_OK;
+    gas_ws ws;
+    memset(&ws, 0, sizeof(ws));
+    double *C0 = (double *)malloc(mn * sizeof(double));
+    double *TCb = (double *)malloc((size_t)(nb > 0 ? nb : 1) * (size_t)nao * sizeof(double));
+    double *Ucols = (double *)malloc((size_t)m * (size_t)(nb > 0 ? nb : 1) * sizeof(double));
+    double *SC = (double *)malloc(mn * sizeof(double));
+    if (!C0 || !TCb || !Ucols || !SC) { free(C0); free(TCb); free(Ucols); free(SC); return AIM_ERR_NOMEM; }
+    memcpy(C0, C, mn * sizeof(double));
+    /* the operations under which every space is closed: the image of an orbital of the inactive or an active space has no
+     * component on another space (the secondary space is then closed too, as the complement) */
+    uint8_t keep[AIM_SYM_MAX_OPS];
+    double leak[AIM_SYM_MAX_OPS];
+    memset(keep, 0, sizeof(keep));
+    memset(leak, 0, sizeof(leak));
+    keep[0] = 1;
+    rc = aim_dgemm(0, 0, m, nao, nao, 1.0, C, S, 0.0, SC);
+    for (int32_t k = 1; k < n_ops && rc == AIM_OK && k < AIM_SYM_MAX_OPS; ++k) {
+        rc = aim_ints_sym_ao_image(gs->sy, k, nb, C, TCb);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, nb, nao, 1.0, SC, TCb, 0.0, Ucols);
+        double lk = 0.0;
+        for (int32_t p = 0; rc == AIM_OK && p < m; ++p) {
+            for (int32_t q = 0; q < nb; ++q) {
+                if (orb_space[p] != orb_space[q]) lk = fmax(lk, fabs(Ucols[(size_t)p * (size_t)nb + (size_t)q]));
+            }
+        }
+        leak[k] = lk;
+        keep[k] = (uint8_t)(lk <= tol);
+    }
+    free(TCb); free(Ucols); free(SC);
+    if (rc != AIM_OK) { free(C0); return rc; }
+    gas_keep_closure(gs->sy, keep, leak);
+    int32_t n_closed = 0;
+    double worst_leak = INFINITY; /* the nearest miss: the smallest leak among the operations that were dropped */
+    for (int32_t k = 0; k < n_ops; ++k) {
+        n_closed += keep[k] ? 1 : 0;
+        if (!keep[k] && leak[k] < worst_leak) worst_leak = leak[k];
+    }
+    rep->n_closed = n_closed;
+    int32_t elem_op[8];
+    const int32_t h = gas_find_abelian(gs->sy, keep, elem_op);
+    if (h < 2) {
+        snprintf(rep->note, sizeof(rep->note),
+                 "no operation of the group leaves the orbital spaces closed to %.0e (the nearest miss is %.1e): the orbitals are not labelled",
+                 tol, worst_leak);
+        free(C0);
+        return AIM_OK;
+    }
+    gs->n_elem = h;
+    gs->n_gen = (h == 2) ? 1 : (h == 4 ? 2 : 3);
+    memcpy(gs->elem_op, elem_op, sizeof(elem_op));
+    memset(gs->act_A, 0, sizeof(gs->act_A));
+    for (int32_t e = 0; e < h; ++e) gs->act_A[elem_op[e]] = 1;
+    gas_abel ab;
+    gas_abel_describe(gs->sy, elem_op, h, &ab, rep->abelian, sizeof(rep->abelian));
+    rep->order_abelian = h;
+    rep->n_irrep = h;
+    for (int32_t g = 0; g < h; ++g) gas_irrep_name(&ab, g, rep->irrep_name[g], sizeof(rep->irrep_name[g]));
+
+    ws.h = h;
+    rc = gas_ws_fill(gs, S, m, C, &ws);
+    double *w = (double *)malloc((size_t)h * (size_t)m * sizeof(double));
+    int32_t *irrep = (int32_t *)calloc((size_t)m, sizeof(int32_t));
+    int32_t *idx = (int32_t *)malloc((size_t)m * sizeof(int32_t));
+    int32_t *imp = (int32_t *)malloc((size_t)m * sizeof(int32_t));
+    int32_t *mix = (int32_t *)malloc((size_t)m * sizeof(int32_t));
+    double *z = (double *)malloc((size_t)nao * sizeof(double));
+    if (rc == AIM_OK && (!w || !irrep || !idx || !imp || !mix || !z)) rc = AIM_ERR_NOMEM;
+    int32_t n_adapted = 0;
+    if (rc == AIM_OK) {
+        for (int32_t g = 0; g < h; ++g) {
+            for (int32_t i = 0; i < m; ++i) {
+                double acc = 1.0;
+                for (int32_t e = 1; e < h; ++e) acc += (double)gas_chi(g, e) * ws.U[e][(size_t)i * (size_t)m + (size_t)i];
+                w[(size_t)g * (size_t)m + (size_t)i] = acc / (double)h;
+            }
+        }
+        /* the spaces, one by one, in the order of their first orbital */
+        uint8_t *done = (uint8_t *)calloc((size_t)m, 1u);
+        if (!done) rc = AIM_ERR_NOMEM;
+        for (int32_t first = 0; first < m && rc == AIM_OK; ++first) {
+            if (done[first]) continue;
+            int32_t nS = 0, nI = 0;
+            for (int32_t i = first; i < m; ++i) {
+                if (orb_space[i] != orb_space[first]) continue;
+                idx[nS++] = i;
+                done[i] = 1;
+            }
+            int32_t nMix = 0;
+            for (int32_t a = 0; a < nS; ++a) {
+                const int32_t i = idx[a];
+                int32_t gbest = 0;
+                for (int32_t g = 1; g < h; ++g) if (w[(size_t)g * (size_t)m + (size_t)i] > w[(size_t)gbest * (size_t)m + (size_t)i]) gbest = g;
+                gas_project(&ws, C, nao, i, gbest, z);
+                double amp = 0.0;
+                for (int32_t mu = 0; mu < nao; ++mu) amp = fmax(amp, fabs(z[mu] - C[(size_t)i * (size_t)nao + (size_t)mu]));
+                irrep[i] = gbest;
+                if (amp <= AIM_GAS_PURE_TOL) continue;
+                /* nearly of one irrep (the noise of the seed): projected where it is; mixed (a member of a degenerate multiplet): rotated */
+                if (w[(size_t)gbest * (size_t)m + (size_t)i] >= 1.0 - 1e-3) imp[nI++] = i;
+                else mix[nMix++] = i;
+            }
+            if (nI > 0) {
+                double *vec = (double *)malloc((size_t)nI * (size_t)nao * sizeof(double));
+                double *res = (double *)malloc((size_t)nI * (size_t)nao * sizeof(double));
+                int32_t *gam = (int32_t *)malloc((size_t)nI * sizeof(int32_t));
+                if (!vec || !res || !gam) rc = AIM_ERR_NOMEM;
+                for (int32_t a = 0; rc == AIM_OK && a < nI; ++a) {
+                    memcpy(vec + (size_t)a * (size_t)nao, C + (size_t)imp[a] * (size_t)nao, (size_t)nao * sizeof(double));
+                    gam[a] = irrep[imp[a]];
+                }
+                if (rc == AIM_OK) rc = gas_polish(gs, S, nI, vec, gam, res);
+                for (int32_t a = 0; rc == AIM_OK && a < nI; ++a) memcpy(C + (size_t)imp[a] * (size_t)nao, res + (size_t)a * (size_t)nao, (size_t)nao * sizeof(double));
+                free(vec); free(res); free(gam);
+                n_adapted += nI;
+            }
+            if (nMix > 0 && rc == AIM_OK) {
+                rc = gas_adapt_mixed(gs, S, m, w, &ws, mix, nMix, C, irrep);
+                n_adapted += nMix;
+            }
+        }
+        free(done);
+    }
+    double u_off = 0.0, u_diag = 0.0, orth = 0.0;
+    if (rc == AIM_OK) rc = gas_residuals(gs, S, m, C, irrep, &ws, &u_off, &u_diag, &orth);
+    if (rc == AIM_OK && (!(u_off <= AIM_GAS_ADAPT_TOL) || !(u_diag <= AIM_GAS_ADAPT_TOL) || !(orth <= AIM_GAS_ADAPT_TOL))) {
+        snprintf(rep->note, sizeof(rep->note),
+                 "the orbitals could not be adapted to %s: U has %.1e off the diagonal and %.1e off the signs, the overlap %.1e: they are not labelled",
+                 rep->abelian, u_off, u_diag, orth);
+        rc = AIM_ERR_UNSUPPORTED;
+    }
+    if (rc != AIM_OK) {
+        memcpy(C, C0, mn * sizeof(double));
+        if (!rep->note[0]) {
+            snprintf(rep->note, sizeof(rep->note),
+                     "the orbitals could not be adapted to %s (a space is not closed under it, or its orbitals are dependent): they are not labelled",
+                     rep->abelian);
+        }
+        gs->n_elem = 0; gs->n_gen = 0;
+        memset(gs->act_A, 0, sizeof(gs->act_A));
+        rep->order_abelian = 0; rep->n_irrep = 0; rep->abelian[0] = '\0';
+        for (int32_t g = 0; g < 8; ++g) rep->irrep_name[g][0] = '\0';
+        gas_ws_free(&ws);
+        free(C0); free(w); free(irrep); free(idx); free(imp); free(mix); free(z);
+        return rc == AIM_ERR_NOMEM ? rc : AIM_OK;
+    }
+    double change = 0.0;
+    for (size_t i = 0; i < mn; ++i) change = fmax(change, fabs(C[i] - C0[i]));
+    free(gs->irrep);
+    gs->irrep = irrep;
+    gs->m = m; gs->n_inact = n_inact; gs->n_act = n_act;
+    gs->blocks = 1;
+    rep->blocks = 1;
+    rep->n_adapted = n_adapted;
+    rep->adapt_change = change;
+    rep->u_residual = fmax(u_off, u_diag);
+    rep->orth_residual = orth;
+    for (int32_t t = 0; t < n_act && t < AIM_GASSCF_MAX_ACT_ORBITALS; ++t) {
+        rep->active_irrep[t] = irrep[n_inact + t];
+        snprintf(rep->active_label[t], sizeof(rep->active_label[t]), "%s", rep->irrep_name[irrep[n_inact + t]]);
+    }
+    gas_ws_free(&ws);
+    free(C0); free(w); free(idx); free(imp); free(mix); free(z);
+    return AIM_OK;
+}
+
+/* The active integrals that the labels say are zero, set to zero: (tu|vw) with the product of the four irreps not the totally
+ * symmetric one. Returns the largest absolute value that was dropped (what an explicit evaluation gave for them), 0 when the
+ * orbitals are not labelled. */
+AIM_INTERNAL double aim_gas_sym_mask_eri(aim_gas_sym *gs, int32_t n_act, double *eri)
+{
+    if (!gs || !gs->blocks || !gs->irrep || !eri || n_act < 1) return 0.0;
+    const size_t na = (size_t)n_act;
+    const int32_t *lab = gs->irrep + gs->n_inact;
+    double worst = 0.0;
+    int64_t n_ok = 0;
+    for (size_t t = 0; t < na; ++t) {
+        for (size_t u = 0; u < na; ++u) {
+            const int32_t lt = lab[t] ^ lab[u];
+            for (size_t v = 0; v < na; ++v) {
+                for (size_t w = 0; w < na; ++w) {
+                    double *x = eri + (((t * na + u) * na + v) * na + w);
+                    if ((lt ^ lab[v] ^ lab[w]) == 0) { ++n_ok; continue; }
+                    if (fabs(*x) > worst) worst = fabs(*x);
+                    *x = 0.0;
+                }
+            }
+        }
+    }
+    gs->rep.eri_total = (int64_t)(na * na * na * na);
+    gs->rep.eri_allowed = n_ok;
+    if (worst > gs->rep.eri_forbidden_max) gs->rep.eri_forbidden_max = worst;
+    return worst;
+}
+
+/* h_tu of orbitals of different irreps is zero: set to zero, the largest dropped value returned */
+AIM_INTERNAL double aim_gas_sym_mask_h(aim_gas_sym *gs, int32_t n_act, double *h)
+{
+    if (!gs || !gs->blocks || !gs->irrep || !h || n_act < 1) return 0.0;
+    const int32_t *lab = gs->irrep + gs->n_inact;
+    double worst = 0.0;
+    for (int32_t t = 0; t < n_act; ++t) {
+        for (int32_t u = 0; u < n_act; ++u) {
+            if (lab[t] == lab[u]) continue;
+            double *x = h + (size_t)t * (size_t)n_act + (size_t)u;
+            if (fabs(*x) > worst) worst = fabs(*x);
+            *x = 0.0;
+        }
+    }
+    if (worst > gs->rep.h_forbidden_max) gs->rep.h_forbidden_max = worst;
+    return worst;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
+ * the pair densities of the active orbitals
+ * ------------------------------------------------------------------------------------------------------------ */
+
+/* The first reduced pair pass of the run against explicit integrals: the pair densities of up to four classes (irreps of the
+ * product), built by the plain pass, against the reduced Coulomb matrices, and the integrals (tu|vw) of the explicit matrices
+ * that the labels say are zero. */
+static int32_t gas_pair_sample(
+    aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t n_act, const double *C_act, int32_t n_ap, const double *M_ap,
+    const double *J_ap, const int32_t *cls, double *err_out, double *forb_out)
+{
+    const int32_t nao = gs->nao;
+    const size_t nn = (size_t)nao * (size_t)nao, na = (size_t)n_act;
+    int32_t pick[4], ns = 0;
+    for (int32_t ap = 0; ap < n_ap && ns < 4; ++ap) {
+        int seen = 0;
+        for (int32_t q = 0; q < ns; ++q) seen |= (cls[pick[q]] == cls[ap]);
+        if (!seen) pick[ns++] = ap;
+    }
+    double *D = (double *)malloc((size_t)ns * nn * sizeof(double));
+    double *Jr = (double *)malloc((size_t)ns * nn * sizeof(double));
+    double *tmp = (double *)malloc((size_t)nao * na * sizeof(double));
+    double *B = (double *)malloc(na * na * sizeof(double));
+    if (!D || !Jr || !tmp || !B) { free(D); free(Jr); free(tmp); free(B); return AIM_ERR_NOMEM; }
+    for (int32_t q = 0; q < ns; ++q) memcpy(D + (size_t)q * nn, M_ap + (size_t)pick[q] * nn, nn * sizeof(double));
+    int32_t rc = aim_ints_jk(ctx, ints, ns, D, 0.0, Jr, NULL, NULL);
+    double err = 0.0, scale = 1.0, forb = 0.0;
+    for (size_t i = 0; rc == AIM_OK && i < (size_t)ns * nn; ++i) scale = fmax(scale, fabs(Jr[i]));
+    for (int32_t q = 0; rc == AIM_OK && q < ns; ++q) {
+        const double *Jq = Jr + (size_t)q * nn, *Jx = J_ap + (size_t)pick[q] * nn;
+        for (size_t i = 0; i < nn; ++i) err = fmax(err, fabs(Jq[i] - Jx[i]));
+        rc = aim_dgemm(0, 1, nao, n_act, nao, 1.0, Jq, C_act, 0.0, tmp);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_act, n_act, nao, 1.0, C_act, tmp, 0.0, B);
+        for (int32_t t = 0; rc == AIM_OK && t < n_act; ++t) {
+            for (int32_t u = 0; u < n_act; ++u) {
+                if ((gs->irrep[gs->n_inact + t] ^ gs->irrep[gs->n_inact + u]) != cls[pick[q]]) forb = fmax(forb, fabs(B[(size_t)t * na + (size_t)u]));
+            }
+        }
+    }
+    free(D); free(Jr); free(tmp); free(B);
+    *err_out = err / scale;
+    *forb_out = forb;
+    return rc;
+}
+
+/* The Coulomb matrices of the pair densities M_ap [n_ap * nao * nao] of the active orbitals C_act (rows), n_ap = n_act (n_act + 1) / 2
+ * in the order v <= w. The density of the pair (v, w) transforms as the product of the irreps of v and w, and so does its Coulomb
+ * matrix: with the labels the pass evaluates one quartet per orbit of A and projects each matrix onto its own irrep (the
+ * representations are verified on the densities, and the first reduced pass is compared with explicit integrals); without them,
+ * or when a check fails, it is the plain pass. */
+AIM_INTERNAL int32_t aim_gas_sym_pair_j(
+    aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t n_act, const double *C_act, int32_t n_ap, const double *M_ap,
+    double *J_ap)
+{
+    if (!ints || !M_ap || !J_ap || n_ap < 1) return AIM_ERR_ARG;
+    aim_gasscf_sym_report *rep = gs ? &gs->rep : NULL;
+    if (rep) ++rep->pair_builds;
+    int32_t rc = AIM_OK;
+    int use = gs && gs->sy && gs->blocks && gs->pair_ok && gs->n_elem > 1 && gs->irrep && gs->n_act == n_act &&
+              aim_ints_sym_n_perm(gs->sy, gs->act_A) > 1;
+    int8_t *chi = NULL;
+    int32_t *cls = NULL;
+    if (use) {
+        const int32_t n_ops = aim_ints_sym_n_ops(gs->sy);
+        chi = (int8_t *)calloc((size_t)n_ap * (size_t)n_ops, 1u);
+        cls = (int32_t *)malloc((size_t)n_ap * sizeof(int32_t));
+        if (!chi || !cls) { free(chi); free(cls); return AIM_ERR_NOMEM; }
+        int32_t ap = 0;
+        for (int32_t v = 0; v < n_act; ++v) {
+            for (int32_t w = v; w < n_act; ++w) {
+                const int32_t gamma = gs->irrep[gs->n_inact + v] ^ gs->irrep[gs->n_inact + w];
+                cls[ap] = gamma;
+                for (int32_t e = 0; e < gs->n_elem; ++e) chi[(size_t)ap * (size_t)n_ops + (size_t)gs->elem_op[e]] = (int8_t)gas_chi(gamma, e);
+                ++ap;
+            }
+        }
+        double defect = 0.0;
+        rc = aim_ints_sym_defect_chi(gs->sy, gs->act_A, chi, n_ap, M_ap, &defect);
+        if (rc != AIM_OK) { free(chi); free(cls); return rc; }
+        if (defect > AIM_GAS_SYM_DENSITY_TOL) {
+            use = 0;
+            ++rep->pair_rejected;
+            if (defect > rep->pair_defect_rejected) rep->pair_defect_rejected = defect;
+        } else if (defect > rep->pair_defect) {
+            rep->pair_defect = defect;
+        }
+    }
+    if (use) {
+        aim_ints_sym_counts c;
+        rc = aim_ints_jk_sym_chi(ctx, ints, gs->sy, gs->act_A, chi, n_ap, M_ap, 0.0, J_ap, &c);
+        if (rc == AIM_OK && !gs->pair_sampled) {
+            double err = 0.0, forb = 0.0;
+            rc = gas_pair_sample(gs, ctx, ints, n_act, C_act, n_ap, M_ap, J_ap, cls, &err, &forb);
+            if (rc == AIM_OK) {
+                gs->pair_sampled = 1;
+                rep->pair_sampled = 1;
+                rep->pair_check_error = err;
+                rep->eri_forbidden_explicit = forb;
+                if (err > 1e-8) {
+                    gs->pair_ok = 0;
+                    use = 0;
+                    snprintf(rep->note, sizeof(rep->note),
+                             "the reduced pair pass differs from explicit integrals by %.1e: the pair densities are built in C1", err);
+                }
+            }
+        }
+        if (rc == AIM_OK && use) {
+            ++rep->pair_reduced;
+            rep->pair_computed += c.n_computed;
+            rep->pair_equivalent += c.n_equivalent;
+            free(chi); free(cls);
+            return AIM_OK;
+        }
+    }
+    free(chi); free(cls);
+    if (rc != AIM_OK) return rc;
+    aim_ints_stats st;
+    memset(&st, 0, sizeof(st));
+    rc = aim_ints_jk(ctx, ints, n_ap, M_ap, 0.0, J_ap, NULL, &st);
+    if (rc != AIM_OK) return rc;
+    if (rep) {
+        const int64_t n = st.n_quartets - st.n_screened;
+        rep->pair_computed += n;
+        rep->pair_equivalent += n;
+    }
+    return AIM_OK;
+}
+
+/* the residuals of the orbitals against the labels at the end of the run: U of the elements of A diagonal, orthonormality */
+AIM_INTERNAL void aim_gas_sym_final_check(aim_gas_sym *gs, const double *S, int32_t m, const double *C)
+{
+    if (!gs || !S || !C || !gs->blocks || !gs->irrep || m != gs->m) return;
+    gas_ws ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.h = gs->n_elem;
+    double uo = 0.0, ud = 0.0, orth = 0.0;
+    if (gas_residuals(gs, S, m, C, gs->irrep, &ws, &uo, &ud, &orth) == AIM_OK) {
+        gs->rep.u_residual_final = fmax(uo, ud);
+        gs->rep.orth_residual_final = orth;
+    }
+    gas_ws_free(&ws);
 }

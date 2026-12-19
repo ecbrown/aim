@@ -1288,6 +1288,7 @@ static int32_t aim_gas_eval_ao_and_eri(
         if (n_act > 0) {
             rc = aim_dgemm(0, 0, n_act, nao, nao, 1.0, C_ac, F_inact_ao, 0.0, tmp);
             if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_act, n_act, nao, 1.0, tmp, C_ac, 0.0, h_eff_act);
+            if (rc == AIM_OK) (void)aim_gas_sym_mask_h(gs, n_act, h_eff_act); /* orbitals of different irreps: zero */
         }
     }
     free(D_pack); free(J_pack); free(K_pack);
@@ -1314,7 +1315,7 @@ static int32_t aim_gas_eval_ao_and_eri(
             }
             if (rc != AIM_OK) break;
         }
-        if (rc == AIM_OK) rc = aim_gas_sym_jk(gs, ctx, ints, AIM_GAS_PASS_PAIR, n_ap, M_ap, J_ap_out, NULL);
+        if (rc == AIM_OK) rc = aim_gas_sym_pair_j(gs, ctx, ints, n_act, C_ac, n_ap, M_ap, J_ap_out);
         free(M_ap);
         if (rc == AIM_OK) {
             memset(eri_act, 0, na * na * na * na * sizeof(double));
@@ -1338,6 +1339,8 @@ static int32_t aim_gas_eval_ao_and_eri(
             }
         }
         free(B_vw);
+        /* (tu|vw) vanishes unless the product of the four irreps is the totally symmetric one */
+        if (rc == AIM_OK) (void)aim_gas_sym_mask_eri(gs, n_act, eri_act);
     } else if (rc == AIM_OK && n_act > 0) {
         memset(eri_act, 0, na * na * na * na * sizeof(double));
     }
@@ -1896,6 +1899,8 @@ aim_wfn *aim_wfn_run_gasscf(
 
     memcpy(C_mo, C_seed, (size_t)m * (size_t)nao * sizeof(double));
     free(C_seed);
+    /* the orbitals of each space adapted to the irreps of the Abelian subgroup that the spaces are closed under, and labelled */
+    (void)aim_gas_sym_adapt(gs, S, m, n_inact, n_act, orb_space, C_mo);
     for (int32_t t = 0; t < n_act && t < n_act_e; ++t) {
         /* Safe initial diagonal gamma1 weights for F_act before first CI */
         gamma1[(size_t)t * na + (size_t)t] = (t * 2 + 2 <= n_act_e) ? 2.0 : ((double)(n_act_e - 2 * t) > 0 ? 1.0 : 0.0);
@@ -1992,6 +1997,8 @@ aim_wfn *aim_wfn_run_gasscf(
         rc = aim_gas_build_fock_gen(nao, m, n_inact, n_act, C_mo, F_in, F_ac,
                                     gamma1, gamma2, J_ap, F_tot, F_gen);
     }
+
+    aim_gas_sym_final_check(gs, S, m, C_mo);
 
     /* Assemble natural orbitals in [0..n_inact+n_act-1] for the exported aim_wfn */
     aim_wfn *res = NULL;

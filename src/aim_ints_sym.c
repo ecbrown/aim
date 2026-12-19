@@ -906,6 +906,142 @@ AIM_INTERNAL int32_t aim_ints_sym_create(
 }
 
 /* ---------------------------------------------------------------------------------------------------------------
+ * the operations as seen by a caller: products, matrices, the image of orbitals, and the character-twisted projection
+ * ------------------------------------------------------------------------------------------------------------ */
+
+AIM_INTERNAL int32_t aim_ints_sym_mul(const aim_ints_sym *sy, int32_t i, int32_t j)
+{
+    if (!sy || i < 0 || j < 0 || i >= sy->n_ops || j >= sy->n_ops) return -1;
+    return sy->mul[(size_t)i * (size_t)sy->n_ops + (size_t)j];
+}
+
+AIM_INTERNAL int32_t aim_ints_sym_op_matrix(const aim_ints_sym *sy, int32_t k, double R[9])
+{
+    if (!sy || !R || k < 0 || k >= sy->n_ops) return AIM_ERR_ARG;
+    memcpy(R, sy->R + 9 * (size_t)k, 9u * sizeof(double));
+    return AIM_OK;
+}
+
+/* The image of n_vec orbitals under operation op: g phi = sum_nu c_nu g chi_nu, and g chi_(s,f) = sum_f' Dmat_s[f][f'] chi_(img s,f'),
+ * so the coefficient of the image function (img s, f') is sum_f Dmat_s[f][f'] c_(s,f). C_in and C_out are [n_vec * nao], one
+ * orbital per row (they may not overlap). */
+AIM_INTERNAL int32_t aim_ints_sym_ao_image(const aim_ints_sym *sy, int32_t op, int32_t n_vec, const double *C_in, double *C_out)
+{
+    if (!sy || !C_in || !C_out || op < 0 || op >= sy->n_ops || n_vec < 0 || C_in == C_out) return AIM_ERR_ARG;
+    const size_t n = (size_t)sy->nao;
+    const int32_t nsh = sy->nsh;
+    const int32_t *sp = sy->sperm + (size_t)op * (size_t)nsh;
+    for (int32_t s = 0; s < nsh; ++s) {
+        const int32_t nf = sy->sh_nf[s], is = sp[s];
+        const double *D = sy->dmat[(size_t)op * (size_t)sy->n_types + (size_t)sy->sh_type[s]];
+        const int32_t *aos = sy->ao_flat + sy->ao_off[s], *aoi = sy->ao_flat + sy->ao_off[is];
+        for (int32_t v = 0; v < n_vec; ++v) {
+            const double *ci = C_in + (size_t)v * n;
+            double *co = C_out + (size_t)v * n;
+            for (int32_t f2 = 0; f2 < nf; ++f2) {
+                double acc = 0.0;
+                for (int32_t f = 0; f < nf; ++f) acc += D[f * nf + f2] * ci[aos[f]];
+                co[aoi[f2]] = acc;
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+/* the largest |T(g) D T(g)^t - chi(g) D| over the elements of one density, for one operation and its character chi = +-1 */
+static double qsym_contra_defect_chi(const aim_ints_sym *sy, int32_t op, double chi, const double *D, double *w1, double *w2)
+{
+    const int32_t nsh = sy->nsh;
+    const size_t n = (size_t)sy->nao;
+    const int32_t *sp = sy->sperm + (size_t)op * (size_t)nsh;
+    double worst = 0.0;
+    for (int32_t s = 0; s < nsh; ++s) {
+        const int32_t nfs = sy->sh_nf[s], is = sp[s];
+        const double *Ds = sy->dmat[(size_t)op * (size_t)sy->n_types + (size_t)sy->sh_type[s]];
+        const int32_t *aos = sy->ao_flat + sy->ao_off[s], *aoi = sy->ao_flat + sy->ao_off[is];
+        for (int32_t t = 0; t < nsh; ++t) {
+            const int32_t nft = sy->sh_nf[t], it = sp[t];
+            const double *Dt = sy->dmat[(size_t)op * (size_t)sy->n_types + (size_t)sy->sh_type[t]];
+            const int32_t *aot = sy->ao_flat + sy->ao_off[t], *aoj = sy->ao_flat + sy->ao_off[it];
+            for (int32_t f2 = 0; f2 < nfs; ++f2) {
+                for (int32_t h = 0; h < nft; ++h) {
+                    double v = 0.0;
+                    for (int32_t f = 0; f < nfs; ++f) v += Ds[f * nfs + f2] * D[(size_t)aos[f] * n + (size_t)aot[h]];
+                    w1[f2 * nft + h] = v;
+                }
+            }
+            for (int32_t f2 = 0; f2 < nfs; ++f2) {
+                for (int32_t h2 = 0; h2 < nft; ++h2) {
+                    double v = 0.0;
+                    for (int32_t h = 0; h < nft; ++h) v += w1[f2 * nft + h] * Dt[h * nft + h2];
+                    w2[f2 * nft + h2] = v;
+                    const double d = fabs(v - chi * D[(size_t)aoi[f2] * n + (size_t)aoj[h2]]);
+                    if (d > worst) worst = d;
+                }
+            }
+        }
+    }
+    return worst;
+}
+
+/* The defect of n_dm densities that should each transform as a one-dimensional representation of the active operations:
+ * chi[d * n_ops + k] = +-1 is the character of density d under operation k. *defect_out: the worst |T D T^t - chi D|
+ * over all, relative to the largest element of the densities (at least 1). */
+AIM_INTERNAL int32_t aim_ints_sym_defect_chi(
+    const aim_ints_sym *sy, const uint8_t *active, const int8_t *chi, int32_t n_dm, const double *D, double *defect_out)
+{
+    if (!sy || !chi || !D || n_dm < 1 || !defect_out) return AIM_ERR_ARG;
+    const size_t n = (size_t)sy->nao, nn = n * n, mf = (size_t)sy->max_nf;
+    double *w1 = (double *)malloc(mf * mf * sizeof(double));
+    double *w2 = (double *)malloc(mf * mf * sizeof(double));
+    if (!w1 || !w2) { free(w1); free(w2); return AIM_ERR_NOMEM; }
+    double scale = 1.0, worst = 0.0;
+    for (size_t i = 0; i < (size_t)n_dm * nn; ++i) {
+        if (!isfinite(D[i])) { free(w1); free(w2); return AIM_ERR_ARG; }
+        if (fabs(D[i]) > scale) scale = fabs(D[i]);
+    }
+    for (int32_t k = 1; k < sy->n_ops; ++k) {
+        if (active && !active[k]) continue;
+        for (int32_t d = 0; d < n_dm; ++d) {
+            const double v = qsym_contra_defect_chi(sy, k, (double)chi[(size_t)d * (size_t)sy->n_ops + (size_t)k],
+                                                    D + (size_t)d * nn, w1, w2);
+            if (v > worst) worst = v;
+        }
+    }
+    free(w1); free(w2);
+    *defect_out = worst / scale;
+    return AIM_OK;
+}
+
+/* P_chi[X] = (1/|H|) sum_{g in H} chi(g) T(g)^t X T(g) of n_mat matrices in place, chi[m * n_ops + k] = +-1 their characters:
+ * the projection of a matrix onto the part that transforms as the representation chi (the Coulomb matrix of a density that
+ * transforms as chi does). The totally symmetric chi = 1 is aim_ints_sym_project. */
+AIM_INTERNAL int32_t aim_ints_sym_project_chi(
+    const aim_ints_sym *sy, const uint8_t *active, const int8_t *chi, int32_t n_mat, double *X)
+{
+    if (!sy || !chi || !X || n_mat < 1) return AIM_ERR_ARG;
+    const size_t n = (size_t)sy->nao, nn = n * n, mf = (size_t)sy->max_nf;
+    int32_t n_act = 0;
+    for (int32_t k = 0; k < sy->n_ops; ++k) n_act += (k == 0 || !active || active[k]) ? 1 : 0;
+    if (n_act <= 1) return AIM_OK;
+    double *Y = (double *)malloc(nn * sizeof(double));
+    double *w1 = (double *)malloc(mf * mf * sizeof(double));
+    double *w2 = (double *)malloc(mf * mf * sizeof(double));
+    if (!Y || !w1 || !w2) { free(Y); free(w1); free(w2); return AIM_ERR_NOMEM; }
+    for (int32_t m = 0; m < n_mat; ++m) {
+        double *Xm = X + (size_t)m * nn;
+        memset(Y, 0, nn * sizeof(double));
+        for (int32_t k = 0; k < sy->n_ops; ++k) {
+            if (k != 0 && active && !active[k]) continue;
+            qsym_cov_apply(sy, k, Xm, Y, (double)chi[(size_t)m * (size_t)sy->n_ops + (size_t)k] / (double)n_act, w1, w2);
+        }
+        memcpy(Xm, Y, nn * sizeof(double));
+    }
+    free(Y); free(w1); free(w2);
+    return AIM_OK;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
  * the sampled check of a reduced Fock build against explicit integrals
  * ------------------------------------------------------------------------------------------------------------ */
 

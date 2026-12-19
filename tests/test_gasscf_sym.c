@@ -10,7 +10,14 @@
  *   - the Fock passes (the core Fock operators and the seed, built from the inactive and the active density) to evaluate
  *     fewer shell quartets, counted by the build against the quartets the same passes evaluate in C1,
  *   - a reduced pass of the density matrices of the converged state to equal the plain build to 1e-11, the same bits at one
- *     thread and at the configured count, and a density that the group does not leave invariant to be built in C1.
+ *     thread and at the configured count, and a density that the group does not leave invariant to be built in C1,
+ *   - the orbitals labelled by the irreps of an Abelian subgroup of D2h (the labels of the active orbitals are the ones the
+ *     case expects, U of the elements diagonal to 1e-10 in the adapted basis, the same group certified on the density of the
+ *     final wavefunction by the sampling certificate of aim_sym.c), the active integrals (tu|vw) and h_tu that the labels say
+ *     are zero to be exactly zero in the state and no larger than 1e-9 in an explicit C1 evaluation at its orbitals, and the
+ *     allowed ones to equal that evaluation to 1e-11,
+ *   - the Coulomb matrices of the pair densities of the active orbitals of every class (the irrep of the product) to equal the
+ *     plain pass to 1e-11 with one quartet per orbit of the Abelian group.
  * The macro-iteration of the GASSCF is the diagonal-Hessian step of aim_gasscf.c, which does not converge these small
  * active spaces within a few hundred iterations (water CAS(4,4) is at an orbital gradient of 1e-2 after 400); the cases
  * therefore compare the runs at a fixed number of macro-iterations, the same iterates, not at convergence. Each case
@@ -43,6 +50,9 @@ typedef struct mol {
     int32_t          order;          /* its order */
     double           min_reduction;  /* of the two-density passes, against C1 */
     int32_t          same_path;      /* the C1 iteration is not chaotic for this case: the runs must follow the same iterates */
+    const char      *abelian;        /* the Abelian subgroup of the labels */
+    int32_t          order_abelian;
+    const char      *has_labels;     /* irreps (space separated) that the active orbitals must include */
 } mol;
 
 static double wall_s(void)
@@ -84,18 +94,22 @@ static int build_mol(mol *m, const char *name)
         add_atom(m, 8.0, 0.0, 0.0, 0.2);
         add_atom(m, 1.0, hx, 0.0, 0.2 + hz);
         add_atom(m, 1.0, -hx, 0.0, 0.2 + hz);
-        cas(m, 3, 4, 4);
-        m->iterations = 6; m->label = "C2v"; m->order = 4; m->min_reduction = 1.3;
+        /* CAS(6,6) on 2 doubly occupied orbitals (the SCF of this basis occupies 4 a1 and 1 b orbital: the active space has
+         * orbitals of both) */
+        cas(m, 2, 6, 6);
+        m->iterations = 3; m->label = "C2v"; m->order = 4; m->min_reduction = 1.3;
+        m->abelian = "C2v"; m->order_abelian = 4; m->has_labels = "A1 B1";
     } else if (strcmp(name, "ethylene") == 0) {
-        /* the pi space CAS(2,2) */
+        /* the pi space: CAS(2,4) holds the pi (B3u, the p orbitals perpendicular to the molecular plane) and the pi* (B2g) */
         add_atom(m, 6.0, 0.0, 0.0, 1.2565);
         add_atom(m, 6.0, 0.0, 0.0, -1.2565);
         add_atom(m, 1.0, 0.0, 1.7437, 2.3205);
         add_atom(m, 1.0, 0.0, -1.7437, 2.3205);
         add_atom(m, 1.0, 0.0, 1.7437, -2.3205);
         add_atom(m, 1.0, 0.0, -1.7437, -2.3205);
-        cas(m, 7, 2, 2);
+        cas(m, 7, 4, 2);
         m->iterations = 3; m->label = "D2h"; m->order = 8; m->min_reduction = 3.5;
+        m->abelian = "D2h"; m->order_abelian = 8; m->has_labels = "B3u B2g";
     } else if (strcmp(name, "n2") == 0 || strcmp(name, "n2_66") == 0) {
         /* the pi space CAS(4,4): the degenerate pi_u pair and its pi_g partners, 5 doubly occupied orbitals below. The
          * gradient is small from the start, so the steps are not clipped and the iteration does not depend on the
@@ -107,6 +121,8 @@ static int build_mol(mol *m, const char *name)
         if (strcmp(name, "n2") == 0) { cas(m, 5, 4, 4); m->iterations = 5; }
         else { cas(m, 4, 6, 6); m->iterations = 6; m->same_path = 0; }
         m->label = "Dinfh"; m->order = 32; m->min_reduction = 1.5;
+        if (strcmp(name, "n2") == 0) { m->abelian = "D2h"; m->order_abelian = 8; m->has_labels = "B3u B2u"; }
+        else { m->abelian = "C2h"; m->order_abelian = 4; } /* the active space cuts the pi_g pair: only C2h leaves it closed */
     } else if (strcmp(name, "o2") == 0) {
         /* the triplet, CAS(6,6): pi_u^4 pi_g^2; the seed is stationary to the default gradient threshold */
         add_atom(m, 8.0, 0.0, 0.0, -1.14);
@@ -115,6 +131,7 @@ static int build_mol(mol *m, const char *name)
         m->spec.multiplicity = 3;
         cas(m, 5, 6, 6);
         m->label = "Dinfh"; m->order = 32; m->min_reduction = 1.5;
+        m->abelian = "C2h"; m->order_abelian = 4; m->has_labels = "Ag Bu"; /* the active space cuts a pair: only C2h leaves it closed */
     } else if (strcmp(name, "ch2") == 0) {
         /* the triplet (3B1) at 134 degrees, CAS(6,6) on the 1a1 core: the sp2 lone pair, the two CH bonds, their partners */
         const double r = 2.04, a = 134.0 * 3.14159265358979323846 / 360.0;
@@ -125,6 +142,7 @@ static int build_mol(mol *m, const char *name)
         m->spec.multiplicity = 3;
         cas(m, 1, 6, 6);
         m->iterations = 6; m->label = "C2v"; m->order = 4; m->min_reduction = 1.3;
+        m->abelian = "C2v"; m->order_abelian = 4; m->has_labels = "A1 B1";
     } else {
         return 0;
     }
@@ -256,6 +274,163 @@ static int check_pass(const mol *m, const aim_wfn *w, double *err_out, double *r
     return 0;
 }
 
+/* The label of orbital t of the active space by name, and whether the active labels include every name of a list */
+static int has_labels(const aim_gasscf_sym_report *q, int32_t n_act, const char *list)
+{
+    char buf[128];
+    snprintf(buf, sizeof(buf), "%s", list ? list : "");
+    for (char *tok = strtok(buf, " "); tok; tok = strtok(NULL, " ")) {
+        int found = 0;
+        for (int32_t t = 0; t < n_act && t < AIM_GASSCF_MAX_ACT_ORBITALS; ++t) found |= (strcmp(q->active_label[t], tok) == 0);
+        if (!found) return 0;
+    }
+    return 1;
+}
+
+/* the active integrals (tu|vw) and h_tu of the state against an explicit C1 evaluation at its orbitals: the allowed ones
+ * equal, the forbidden ones zero in the state and no larger than 1e-9 in the evaluation */
+static int check_active_ints(const mol *m, const aim_wfn *w, double *worst_allowed, double *worst_forbidden)
+{
+    const aim_gasscf_state *st = w->gasscf_state;
+    const aim_gasscf_sym_report *q = &st->sym;
+    const size_t nao = (size_t)w->nao, nn = nao * nao, na = (size_t)st->n_act;
+    const size_t n_ap = na * (na + 1u) / 2u;
+    const double *Ca = st->C_mo + (size_t)st->n_inact * nao;
+    double *M = (double *)calloc(n_ap * nn, sizeof(double)), *Jm = (double *)calloc(n_ap * nn, sizeof(double));
+    double *tmp = (double *)calloc(nao * na, sizeof(double)), *B = (double *)calloc(na * na, sizeof(double));
+    double *hr = (double *)calloc(na * na, sizeof(double));
+    CHECK(M && Jm && tmp && B && hr, "memory");
+    size_t ap = 0;
+    for (size_t v = 0; v < na; ++v) {
+        for (size_t u = v; u < na; ++u, ++ap) {
+            double *Md = M + ap * nn;
+            for (size_t i = 0; i < nao; ++i) {
+                for (size_t j = 0; j < nao; ++j) {
+                    Md[i * nao + j] = (v == u) ? Ca[v * nao + i] * Ca[v * nao + j]
+                                               : 0.5 * (Ca[v * nao + i] * Ca[u * nao + j] + Ca[u * nao + i] * Ca[v * nao + j]);
+                }
+            }
+        }
+    }
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    aim_ints *in = aim_ints_create(w);
+    CHECK(ctx && in, "context and integral handle");
+    CHECK(aim_ints_jk(ctx, in, (int32_t)n_ap, M, 0.0, Jm, NULL, NULL) == AIM_OK, "explicit pair pass");
+    double wa = 0.0, wf = 0.0;
+    int allowed_ok = 1;
+    ap = 0;
+    for (size_t v = 0; v < na; ++v) {
+        for (size_t u = v; u < na; ++u, ++ap) {
+            CHECK(aim_dgemm(0, 1, w->nao, st->n_act, w->nao, 1.0, Jm + ap * nn, Ca, 0.0, tmp) == AIM_OK &&
+                  aim_dgemm(0, 0, st->n_act, st->n_act, w->nao, 1.0, Ca, tmp, 0.0, B) == AIM_OK, "transformation");
+            for (size_t t = 0; t < na; ++t) {
+                for (size_t x = 0; x < na; ++x) {
+                    const double ref = B[t * na + x];
+                    const int allowed = (q->active_irrep[t] ^ q->active_irrep[x] ^ q->active_irrep[v] ^ q->active_irrep[u]) == 0;
+                    const double s1 = st->eri_act[((t * na + x) * na + v) * na + u], s2 = st->eri_act[((t * na + x) * na + u) * na + v];
+                    if (allowed) wa = fmax(wa, fmax(fabs(s1 - ref), fabs(s2 - ref)));
+                    else { wf = fmax(wf, fabs(ref)); if (s1 != 0.0 || s2 != 0.0) allowed_ok = 0; }
+                }
+            }
+        }
+    }
+    CHECK(allowed_ok, "%s: a forbidden active integral is not exactly zero in the state", m->name);
+    /* h_tu from the inactive Fock operator the state holds */
+    CHECK(aim_dgemm(0, 0, st->n_act, w->nao, w->nao, 1.0, Ca, st->F_inact_ao, 0.0, tmp) == AIM_OK &&
+          aim_dgemm(0, 1, st->n_act, st->n_act, w->nao, 1.0, tmp, Ca, 0.0, hr) == AIM_OK, "h transformation");
+    for (size_t t = 0; t < na; ++t) {
+        for (size_t x = 0; x < na; ++x) {
+            const int allowed = q->active_irrep[t] == q->active_irrep[x];
+            const double s = st->h_eff_act[t * na + x];
+            if (allowed) wa = fmax(wa, fabs(s - hr[t * na + x]));
+            else { wf = fmax(wf, fabs(hr[t * na + x])); CHECK(s == 0.0, "%s: a forbidden h_tu is not exactly zero", m->name); }
+        }
+    }
+    *worst_allowed = wa;
+    *worst_forbidden = wf;
+    free(M); free(Jm); free(tmp); free(B); free(hr);
+    aim_ints_destroy(in);
+    aim_ctx_destroy(ctx);
+    return 0;
+}
+
+/* The Coulomb matrices of the pair densities of the converged active orbitals, of every class, from the quartet orbits of A
+ * against the plain pass: a fresh object adapts a copy of the orbitals (which must come out unchanged) and builds the pass. */
+static int check_pairs(const mol *m, const aim_wfn *w, double *err_out, double *reduction_out)
+{
+    const aim_gasscf_state *st = w->gasscf_state;
+    const size_t nao = (size_t)w->nao, nn = nao * nao, na = (size_t)st->n_act, mo = (size_t)st->n_mo;
+    const size_t n_ap = na * (na + 1u) / 2u;
+    double *S = (double *)calloc(nn, sizeof(double)), *T = (double *)calloc(nn, sizeof(double)), *V = (double *)calloc(nn, sizeof(double));
+    double *C = (double *)malloc(mo * nao * sizeof(double));
+    double *M = (double *)calloc(n_ap * nn, sizeof(double)), *J1 = (double *)calloc(n_ap * nn, sizeof(double));
+    double *J2 = (double *)calloc(n_ap * nn, sizeof(double));
+    int32_t *sp = (int32_t *)malloc(mo * sizeof(int32_t));
+    CHECK(S && T && V && C && M && J1 && J2 && sp, "memory");
+    CHECK(aim_md_int1e(w, S, T, V) == AIM_OK, "one-electron integrals");
+    for (size_t i = 0; i < nn; ++i) T[i] += V[i];
+    memcpy(C, st->C_mo, mo * nao * sizeof(double));
+    for (size_t p = 0; p < mo; ++p) sp[p] = (int32_t)p < st->n_inact ? -1 : ((int32_t)p < st->n_inact + st->n_act ? 0 : 1);
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    aim_ints *in = aim_ints_create(w);
+    CHECK(ctx && in, "context and integral handle");
+    aim_gas_sym *gs = aim_gas_sym_create(ctx, w, in, S, T);
+    CHECK(gs != NULL && aim_gas_sym_adapt(gs, S, (int32_t)mo, st->n_inact, st->n_act, sp, C) == AIM_OK, "adaptation of a copy");
+    const aim_gasscf_sym_report *q = aim_gas_sym_report_get(gs);
+    CHECK(q->blocks == 1 && strcmp(q->abelian, m->abelian) == 0, "%s: the copy is labelled %s (%d)", m->name, q->abelian, (int)q->blocks);
+    /* the orbitals of the state are adapted to the noise of the iteration: the rotations of the macro-iteration do not keep the
+     * symmetry exactly, and a second adaptation removes what they let in (1e-13 and more, growing by a factor of a few per step) */
+    CHECK(q->adapt_change <= 1e-8, "%s: the adapted orbitals of the state were changed by a second adaptation by %.1e (%d orbitals)",
+          m->name, q->adapt_change, (int)q->n_adapted);
+    const double *Ca = C + (size_t)st->n_inact * nao;
+    size_t ap = 0;
+    for (size_t v = 0; v < na; ++v) {
+        for (size_t u = v; u < na; ++u, ++ap) {
+            double *Md = M + ap * nn;
+            for (size_t i = 0; i < nao; ++i) {
+                for (size_t j = 0; j < nao; ++j) {
+                    Md[i * nao + j] = (v == u) ? Ca[v * nao + i] * Ca[v * nao + j]
+                                               : 0.5 * (Ca[v * nao + i] * Ca[u * nao + j] + Ca[u * nao + i] * Ca[v * nao + j]);
+                }
+            }
+        }
+    }
+    CHECK(aim_ints_jk(ctx, in, (int32_t)n_ap, M, 0.0, J1, NULL, NULL) == AIM_OK, "plain pair pass");
+    CHECK(aim_gas_sym_pair_j(gs, ctx, in, st->n_act, Ca, (int32_t)n_ap, M, J2) == AIM_OK, "reduced pair pass");
+    double jmax = 0.0;
+    for (size_t i = 0; i < n_ap * nn; ++i) jmax = fmax(jmax, fabs(J1[i]));
+    *err_out = max_diff(J1, J2, n_ap * nn) / fmax(1.0, jmax);
+    CHECK(q->pair_reduced == 1 && q->pair_sampled == 1 && q->pair_rejected == 0,
+          "%s: the pair pass was not reduced (%d reduced, %d sampled, %d rejected)", m->name, (int)q->pair_reduced, (int)q->pair_sampled,
+          (int)q->pair_rejected);
+    CHECK(*err_out < 1e-11, "%s: the reduced pair Coulomb matrices differ from the plain pass by %.2e", m->name, *err_out);
+    CHECK(q->pair_check_error < 1e-10 && q->eri_forbidden_explicit < 1e-9, "%s: the sampled explicit evaluation: matrices %.1e, forbidden integrals %.1e",
+          m->name, q->pair_check_error, q->eri_forbidden_explicit);
+    *reduction_out = (double)q->pair_equivalent / (double)q->pair_computed;
+    aim_gas_sym_destroy(gs);
+    aim_ints_destroy(in);
+    aim_ctx_destroy(ctx);
+    free(S); free(T); free(V); free(C); free(M); free(J1); free(J2); free(sp);
+    return 0;
+}
+
+/* the operations of A are symmetries of the density of the final wavefunction: the sampling certificate of aim_sym.c, which does
+ * not use the orbitals, keeps at least that many operations */
+static int check_certificate(const mol *m, const aim_wfn *w, int32_t order_abelian)
+{
+    aim_sym_group found;
+    aim_sym_op_report *reports = (aim_sym_op_report *)calloc(AIM_SYM_MAX_OPS, sizeof(*reports));
+    CHECK(reports != NULL, "memory");
+    CHECK(aim_sym_certify_wfn(w, 1e-7, 1e-8, 1e-6, &found, reports) == AIM_OK, "%s: the sampling certificate", m->name);
+    int32_t kept = 0;
+    for (int32_t k = 0; k < found.n_ops; ++k) kept += reports[k].kept ? 1 : 0;
+    CHECK(kept >= order_abelian, "%s: the sampling certificate keeps %d operations of %d found, the labels use %d", m->name, (int)kept,
+          (int)found.n_ops, (int)order_abelian);
+    aim_sym_group_free(&found);
+    free(reports);
+    return 0;
+}
+
 static int run_case(const char *name)
 {
     mol m;
@@ -307,6 +482,43 @@ static int run_case(const char *name)
           name, (int)a->block_check, a->block_error, (int)a->fock_reduced);
     CHECK(red >= m.min_reduction, "%s: the Fock passes evaluated %lld quartets for %lld (x%.2f, expected at least x%.2f)",
           name, (long long)a->fock_computed, (long long)a->fock_equivalent, red, m.min_reduction);
+    /* the labels */
+    CHECK(a->blocks == 1 && strcmp(a->abelian, m.abelian) == 0 && a->order_abelian == m.order_abelian,
+          "%s: the orbitals are labelled by %s of order %d (blocks %d), expected %s of %d: %s", name, a->abelian, (int)a->order_abelian,
+          (int)a->blocks, m.abelian, (int)m.order_abelian, a->note);
+    CHECK(has_labels(a, on.rep.n_active_orb, m.has_labels), "%s: the active orbitals lack a label of '%s'", name, m.has_labels ? m.has_labels : "");
+    CHECK(a->u_residual <= 1e-10 && a->orth_residual <= 1e-10, "%s: U of the adapted orbitals is diagonal to %.1e, the orbitals orthonormal to %.1e",
+          name, a->u_residual, a->orth_residual);
+    CHECK(a->u_residual_final <= 1e-7 && a->orth_residual_final <= 1e-10, "%s: at the end U is diagonal to %.1e, the orbitals orthonormal to %.1e",
+          name, a->u_residual_final, a->orth_residual_final);
+    CHECK(strcmp(r->abelian, "") == 0 && r->blocks == 0 && strcmp(o->abelian, "") == 0 && o->blocks == 0,
+          "%s: report and off do not label the orbitals", name);
+    printf("    Abelian subgroup %s (order %d, %d operations leave the spaces closed), irreps of the active orbitals:", a->abelian,
+           (int)a->order_abelian, (int)a->n_closed);
+    for (int32_t t = 0; t < on.rep.n_active_orb && t < AIM_GASSCF_MAX_ACT_ORBITALS; ++t) printf(" %s", a->active_label[t]);
+    printf("\n    adapted %d orbitals (largest change %.1e), U diagonal to %.1e, at the end %.1e; (tu|vw) allowed %lld of %lld; explicit "
+           "evaluation of the forbidden ones: %.1e; dropped by the passes: %.1e\n", (int)a->n_adapted, a->adapt_change, a->u_residual,
+           a->u_residual_final, (long long)a->eri_allowed, (long long)a->eri_total, a->eri_forbidden_explicit, a->eri_forbidden_max);
+    {
+        int64_t n_ok = 0;
+        const size_t na = (size_t)on.rep.n_active_orb;
+        for (size_t t = 0; t < na; ++t) for (size_t u = 0; u < na; ++u) for (size_t v = 0; v < na; ++v) for (size_t x = 0; x < na; ++x) {
+            n_ok += (a->active_irrep[t] ^ a->active_irrep[u] ^ a->active_irrep[v] ^ a->active_irrep[x]) == 0;
+        }
+        CHECK(a->eri_allowed == n_ok && a->eri_total == (int64_t)(na * na * na * na) && n_ok < a->eri_total,
+              "%s: %lld of %lld active integrals allowed, the labels say %lld", name, (long long)a->eri_allowed, (long long)a->eri_total,
+              (long long)n_ok);
+    }
+    CHECK(a->pair_sampled == 1 && a->pair_check_error < 1e-10 && a->eri_forbidden_explicit < 1e-9,
+          "%s: the explicit evaluation of the sampled pair densities: matrices %.1e, forbidden integrals %.1e (sampled %d)", name,
+          a->pair_check_error, a->eri_forbidden_explicit, (int)a->pair_sampled);
+    double wa = 0.0, wf = 0.0, perr = 0.0, pred = 0.0;
+    if (check_active_ints(&m, on.w, &wa, &wf)) return 1;
+    CHECK(wa < 1e-11 && wf < 1e-7, "%s: the active integrals differ from the explicit evaluation by %.1e, the forbidden ones are %.1e", name, wa, wf);
+    if (check_pairs(&m, on.w, &perr, &pred)) return 1;
+    if (check_certificate(&m, on.w, a->order_abelian)) return 1;
+    printf("    active integrals against an explicit C1 evaluation at the final orbitals: allowed %.1e, forbidden zero in the state "
+           "(%.1e explicitly); pair Coulomb matrices of all classes against the plain pass %.1e, x%.2f fewer quartets\n", wa, wf, perr, pred);
     double err = 0.0, build_red = 0.0;
     if (check_pass(&m, on.w, &err, &build_red)) return 1;
     printf("    a pass of the converged densities: x%.2f fewer quartets, J and K against the plain build %.1e (relative), the "

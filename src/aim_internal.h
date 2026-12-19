@@ -184,6 +184,28 @@ typedef struct aim_gasscf_sym_report {
     int64_t  fock_computed, fock_equivalent;
     int32_t  pair_builds, pair_reduced;   /* J passes of the pair densities of the active space, ... */
     int64_t  pair_computed, pair_equivalent;
+    /* the labels (aim_gas_sym_adapt) */
+    int32_t  n_closed;          /* operations of the group under which every orbital space of the seed is closed */
+    char     abelian[16];       /* the Abelian subgroup (of D2h) that labels the orbitals ("D2h", "C2v", ...); empty: none */
+    int32_t  order_abelian;
+    int32_t  n_irrep;
+    char     irrep_name[8][8];
+    int32_t  blocks;            /* 1: the orbitals are adapted and labelled, and the active integrals use the labels */
+    int32_t  n_adapted;         /* orbitals replaced by their projections on irreps (degenerate pairs, the noise of the seed) */
+    double   adapt_change;      /* the largest change of an orbital coefficient by the adaptation */
+    double   u_residual;        /* after the adaptation: the largest of |U_pq| off the diagonal and |U_pp - chi| of the elements of A */
+    double   u_residual_final;  /* the same for the orbitals at the end of the run */
+    double   orth_residual, orth_residual_final; /* max |C S C^t - 1| after the adaptation and at the end */
+    int32_t  active_irrep[AIM_GASSCF_MAX_ACT_ORBITALS];
+    char     active_label[AIM_GASSCF_MAX_ACT_ORBITALS][8];
+    int64_t  eri_total, eri_allowed;      /* the active integrals (tu|vw), and the ones the product of the irreps allows */
+    double   eri_forbidden_max;           /* the largest forbidden integral that the evaluations dropped */
+    double   h_forbidden_max;             /* the largest h_tu between orbitals of different irreps that they dropped */
+    double   eri_forbidden_explicit;      /* the largest forbidden integral of the explicit evaluation of the sampled pair densities */
+    double   pair_check_error;            /* the sampled reduced Coulomb matrices against the explicit ones, relative */
+    int32_t  pair_sampled;                /* the first reduced pair pass was compared with explicit integrals */
+    int32_t  pair_rejected;               /* pair passes built in C1 because a pair density was not of its irrep */
+    double   pair_defect, pair_defect_rejected; /* worst defect of a pair density in a reduced pass, and in a rejected one */
 } aim_gasscf_sym_report;
 
 typedef struct aim_gasscf_state {
@@ -1032,6 +1054,21 @@ AIM_INTERNAL void    aim_ints_sym_view_free(aim_ints_sym_view *view);
 AIM_INTERNAL int32_t aim_ints_jk_sym(
     aim_ctx *ctx, const aim_ints *in, const aim_ints_sym *sy, const uint8_t *active, int32_t n_dm, const double *D,
     double tau, double *J_out, double *K_out, aim_ints_sym_counts *counts_out);
+/* the operations of the object as a caller needs them: the product g_i g_j (-1: not in the object), the matrix R of g_k, and
+ * the image of n_vec orbitals (C [n_vec * nao], one per row) under g_k */
+AIM_INTERNAL int32_t aim_ints_sym_mul(const aim_ints_sym *sy, int32_t i, int32_t j);
+AIM_INTERNAL int32_t aim_ints_sym_op_matrix(const aim_ints_sym *sy, int32_t k, double R[9]);
+AIM_INTERNAL int32_t aim_ints_sym_ao_image(const aim_ints_sym *sy, int32_t op, int32_t n_vec, const double *C_in, double *C_out);
+/* densities (and Coulomb matrices) that transform as one-dimensional representations chi[m * n_ops + k] = +-1 of the
+ * active operations: T D T^t = chi D. The defect of n_dm densities, the projection of n_mat matrices onto the part that
+ * transforms so, and the Coulomb matrices of such densities from the quartet orbits (the reduction does not depend on chi) */
+AIM_INTERNAL int32_t aim_ints_sym_defect_chi(
+    const aim_ints_sym *sy, const uint8_t *active, const int8_t *chi, int32_t n_dm, const double *D, double *defect_out);
+AIM_INTERNAL int32_t aim_ints_sym_project_chi(
+    const aim_ints_sym *sy, const uint8_t *active, const int8_t *chi, int32_t n_mat, double *X);
+AIM_INTERNAL int32_t aim_ints_jk_sym_chi(
+    aim_ctx *ctx, const aim_ints *in, const aim_ints_sym *sy, const uint8_t *active, const int8_t *chi, int32_t n_dm,
+    const double *D, double tau, double *J_out, aim_ints_sym_counts *counts_out);
 /* explicit (no symmetry, no screening) J and K blocks of a few shell pairs against J_sym and K_sym of a reduced
  * build: the largest difference, absolute */
 AIM_INTERNAL int32_t aim_ints_sym_check_blocks(
@@ -1811,6 +1848,20 @@ AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
     aim_ctx *ctx, const aim_wfn *rw, const aim_ints *ints, const double *S, const double *h_ao);
 AIM_INTERNAL void aim_gas_sym_destroy(aim_gas_sym *gs);
 AIM_INTERNAL const aim_gasscf_sym_report *aim_gas_sym_report_get(const aim_gas_sym *gs);
+/* The orbitals C [m * nao] of the orbital spaces orb_space[m] (-1 inactive, 0.. each GAS space, then the secondary orbitals)
+ * adapted to the irreps of the largest Abelian subgroup of D2h under which the spaces are closed, and labelled; C is replaced by
+ * the adapted orbitals (restored if the adaptation does not verify). The labels make the active integrals (tu|vw) vanish
+ * unless the product of the four irreps is the totally symmetric one (aim_gas_sym_mask_eri, _mask_h set them to zero and
+ * return what an explicit evaluation gave for them), and the pair densities of the active orbitals transform as the product
+ * of their irreps (aim_gas_sym_pair_j). */
+AIM_INTERNAL int32_t aim_gas_sym_adapt(
+    aim_gas_sym *gs, const double *S, int32_t m, int32_t n_inact, int32_t n_act, const int32_t *orb_space, double *C);
+AIM_INTERNAL double  aim_gas_sym_mask_eri(aim_gas_sym *gs, int32_t n_act, double *eri);
+AIM_INTERNAL double  aim_gas_sym_mask_h(aim_gas_sym *gs, int32_t n_act, double *h);
+AIM_INTERNAL int32_t aim_gas_sym_pair_j(
+    aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t n_act, const double *C_act, int32_t n_ap, const double *M_ap,
+    double *J_ap);
+AIM_INTERNAL void aim_gas_sym_final_check(aim_gas_sym *gs, const double *S, int32_t m, const double *C);
 /* aim_ints_jk at tau = 0 (J or K may be NULL), with the group of the densities when they are invariant */
 AIM_INTERNAL int32_t aim_gas_sym_jk(
     aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t pass, int32_t n_dm, const double *D, double *J,
