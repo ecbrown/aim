@@ -3,7 +3,7 @@
  * zero, as aim_eval_density_batch does, in every order and in the bound alike. An orbital of occupation 1e-20 that
  * is the whole density at a far point (the compact orbital's Gaussian underflows there) is in orders 3 to 6 and in the
  * bound, and doubling its occupation doubles each of them bit for bit; orders 0 to 2 are the batch's bits.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

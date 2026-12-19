@@ -2,7 +2,7 @@
  * aim/ctx.h — Context lifecycle, Three-Tier linear algebra & Boys batch evaluator
  *
  * Part of the libaim public API (umbrella header: aim.h).
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

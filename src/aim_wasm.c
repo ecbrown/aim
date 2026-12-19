@@ -4,7 +4,7 @@
  * Exposes pure-C17 topological critical-point search, adaptive basin integration,
  * pointwise observables, and JSON/scene export without OS threads or dynamic loading.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

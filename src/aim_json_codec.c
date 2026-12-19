@@ -4,7 +4,7 @@
  * Encodes real primitive orbitals, geometry, critical points and atomic basin
  * values in the aim.container.v1 JSON representation.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

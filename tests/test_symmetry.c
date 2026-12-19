@@ -3,7 +3,7 @@
  * Verifies AIM_SYM_MAXIMAL defaults, quantum-state certification against false nuclear symmetries
  * (polarised bonds, localized electrons, core holes, split spin channels, arbitrary 3D orientations),
  * AOM + 6D V_xc(A,B) pair-orbit projection, exact Zero-ODE mirror shortcuts, and crystal space groups.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

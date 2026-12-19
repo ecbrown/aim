@@ -3,7 +3,7 @@
  *             and 3D Space-Group Symmetry Detection, Quantum-State Certification,
  *             Orbit/Pair-Orbit Decomposition, and Fundamental-Wedge Projection
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

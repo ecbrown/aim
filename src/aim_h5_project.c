@@ -1,7 +1,7 @@
 /*
  * aim_h5_project.c — aim_h5 v1.0 /integrals, /approx_density, /aim & Project Drivers
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

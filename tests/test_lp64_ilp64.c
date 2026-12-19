@@ -1,7 +1,7 @@
 /*
  * test_lp64_ilp64.c — Dual LP64/ILP64/LLP64/ILP32 public C17 ABI and *_i64 host bridge verification.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

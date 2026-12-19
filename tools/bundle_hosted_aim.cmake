@@ -1,5 +1,5 @@
 # bundle_hosted_aim.cmake — Pure-CMake single-file aim.h + aim.c hosted bundle generator
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 # Invoked at build time with -DSRC_DIR=... -DOUT_DIR=... -DMODULE_FILES="src/aim_linalg.c,..." [-DAIM_VERSION=x.y.z]
 # [-DHOSTED_LP64=ON]. Writes OUT_DIR/aim.h and aim.c, and OUT_DIR/aim_bundle_inputs.txt: the files that it read, with
 # their sha256, and the digests of the two outputs. tools/vendor_hosted_aim.sh checks that stamp against the sources
@@ -84,7 +84,7 @@ string(APPEND HOSTED_C " * and /fp:fast at compile time, and must not be compile
 string(APPEND HOSTED_C " * -fp-model=fast either (CONVENTIONS.md Section 1.5). Define AIM_DISABLE_POSIX to leave the POSIX layer out\n")
 string(APPEND HOSTED_C " * (AIM_DISABLE_PTHREADS and AIM_DISABLE_DLOPEN to leave out threads and shared objects only; Section 1.6).\n")
 string(APPEND HOSTED_C " * Authoritative specification: CONVENTIONS.md (aim.conventions.v1 / AIM-WFX-3.0)\n")
-string(APPEND HOSTED_C " * Copyright (C) 2026 Eric Brown\n")
+string(APPEND HOSTED_C " * Copyright (C) 2026 Eric C. Brown\n")
 string(APPEND HOSTED_C " * SPDX-License-Identifier: MIT\n")
 string(APPEND HOSTED_C " */\n\n")
 string(APPEND HOSTED_C "#if !defined(_WIN32) && !defined(AIM_DISABLE_POSIX) && !defined(_POSIX_C_SOURCE)\n")

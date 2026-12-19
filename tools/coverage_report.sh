@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 # Coverage of the library by the tests, from a build configured with -DAIM_ENABLE_COVERAGE=ON after ctest ran in it.
 #
 #   coverage/summary.txt               line, function, region and branch coverage of each file under src/

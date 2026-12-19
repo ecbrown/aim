@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 # SPDX-License-Identifier: MIT
 
 # Quote one shell argument as a JSON string. Preserve embedded and trailing

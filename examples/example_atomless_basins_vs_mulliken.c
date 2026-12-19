@@ -7,7 +7,7 @@
  * depends purely on physical rho(r) and grad(rho) . n = 0, whereas Mulliken assigns
  * unphysical basis-label populations to Z = 0 centers.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

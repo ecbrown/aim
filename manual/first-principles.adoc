@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Eric C. Brown
 [[sec-first-principles]]
 === First principles for the atom in a molecule
 

@@ -3,7 +3,7 @@
  * STO-3G, cc-pVDZ, aug-cc-pVDZ, and 6-31G(d,p) from the Basis Set Exchange
  * (doi:10.1021/acs.jcim.9b00725). Barone EPR-II and EPR-III follow the
  * Gaussian general basis listings for H and B through F.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #ifndef AIM_FCI_BASIS_H

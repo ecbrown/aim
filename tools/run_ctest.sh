@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run CTest across the host's available processors, honoring an explicit cap.
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 
 set -eu
 

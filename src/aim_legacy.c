@@ -1,7 +1,7 @@
 /*
  * aim_legacy.c — Quarantined Legacy Literature Wall & Generous Reconciliations
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

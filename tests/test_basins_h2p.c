@@ -2,7 +2,7 @@
  * test_basins_h2p.c -- Basin integration of the minimal-basis H2+ model: aim_integrate_basins closes the
  * population and the Lagrangians, and the energy to 3e-3 hartree per atom; adaptive BIE atoms sum to the exact
  * energy within 5e-5 hartree.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

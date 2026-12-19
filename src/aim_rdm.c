@@ -1,6 +1,6 @@
 /*
  * aim_rdm.c — Species-labelled dense reduced-density-matrix archive
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

@@ -5,7 +5,7 @@
  *
  * Implements CONVENTIONS.md Section 4 in pure ISO C17 (zero VLAs, zero globals).
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

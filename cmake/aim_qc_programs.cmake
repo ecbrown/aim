@@ -1,5 +1,5 @@
 # cmake/aim_qc_programs.cmake — External Quantum-Chemistry Program Toggles (Strict ASCII Alphabetical Order)
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 
 include(ExternalProject)
 

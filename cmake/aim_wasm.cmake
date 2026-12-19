@@ -1,5 +1,5 @@
 # cmake/aim_wasm.cmake — WebAssembly (wasm32-wasi) Build & Node.js Verification
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 
 find_program(AIM_ZIG_EXECUTABLE NAMES zig)
 find_program(AIM_NODE_EXECUTABLE NAMES node)
@@ -43,7 +43,7 @@ if(AIM_ENABLE_WASM AND AIM_ZIG_EXECUTABLE)
 /*
  * verify_wasm.js — Node.js WASI Verification Harness for aim.wasm
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

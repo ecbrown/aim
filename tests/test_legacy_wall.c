@@ -2,7 +2,7 @@
  * test_legacy_wall.c — Verify E_virial removal from canonical results and walled-off
  *                      Bader / Oviedo / Keith-Bader legacy literature reconciliations.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

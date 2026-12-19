@@ -1,7 +1,7 @@
 /*
  * test_rdm_archive.c — Checks canonical RDM contractions and basis extents.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

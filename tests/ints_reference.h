@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  */
 
 /* Reader of tests/data/ints_reference.txt (libcint reference data; see tools/gen_ints_reference.py). */

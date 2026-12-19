@@ -3,7 +3,7 @@
  *                   ES-HDF (ESHDF v2.1.0), QE QEH5 (charge-density.hdf5 + XML), TREXIO HDF5,
  *                   and 3-torus periodic AIM topology/basin verification.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

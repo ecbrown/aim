@@ -5,7 +5,7 @@
  * separation and the two prolate electronic coordinates.
  *
  * K. Pachucki, Phys. Rev. A 108, 062806 (2023), Eqs. (10)-(19).
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim_internal.h"

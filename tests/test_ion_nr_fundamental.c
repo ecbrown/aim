@@ -1,5 +1,5 @@
 /* Finite-mass J=0 spectrum of the one-electron molecular ions.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim_internal.h"

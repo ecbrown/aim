@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 # CMake enumerates CTest inputs; C17 hashes and writes generated Zoo text.
 cmake_minimum_required(VERSION 3.20)
 

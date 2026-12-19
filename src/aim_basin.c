@@ -2,7 +2,7 @@
  * aim_basin.c -- integration over one atomic basin of a real density seen through callbacks
  * (aim_basin_field in aim_internal.h): the steepest-ascent partition, the in-basin segments of rays, the
  * adaptive radial rule and the adaptive rule over the directions.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim_internal.h"

@@ -1,7 +1,7 @@
 /*
  * aim_wfx_em_frames.c — Expanded WFX File I/O, EM/Pulse/GIAO Fields, Freq Response RDMs & Frames
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

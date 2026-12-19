@@ -7,7 +7,7 @@
  * tier (five marks: green; four: yellow; three or fewer: red), the tier it would have if every open mark were shown,
  * and a verdict. It evaluates no field: it is static data and every function is pure.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

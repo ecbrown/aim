@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 cmake_minimum_required(VERSION 3.20)
 
 if("${CMAKE_EXPORT_COMPILE_COMMANDS}" STREQUAL "" AND NOT DEFINED ENV{CMAKE_EXPORT_COMPILE_COMMANDS})

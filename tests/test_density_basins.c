@@ -16,7 +16,7 @@
  *
  * Each case is its own CTest test, c_density_basins_<case>, with the case named on the command line.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

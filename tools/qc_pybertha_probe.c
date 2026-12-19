@@ -1,5 +1,5 @@
 /* Compare matched native BERTHA and AIM spinor density probes.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

@@ -1,7 +1,7 @@
 /*
  * aim_diagnostic_current.c — Probability current through supplied triangle meshes
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

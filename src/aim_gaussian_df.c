@@ -12,7 +12,7 @@
  *     for non-negative kinetic density G >= 0.
  *   - Unified reuse for 4c spinor J^0 + Dirac 3-current channels and extra RHS.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

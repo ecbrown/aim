@@ -2,7 +2,7 @@
  * Verification test for Workstream A1: High-precision finite-mass three-body
  * QED benchmark and AIM regional partitioning for H2+ and HD+ (Rows 1-3).
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

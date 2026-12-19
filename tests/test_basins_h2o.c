@@ -2,7 +2,7 @@
  * test_basins_h2o.c -- Basin integration of H2O (RHF/6-31G*, PySCF): adaptive BIE atoms sum to the SCF energy
  * within their error estimates, the populations hold to 1e-4 e, two thread counts agree bit for bit, and each O-H
  * bond point has bond paths that end on O and on that H.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

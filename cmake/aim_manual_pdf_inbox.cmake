@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 # SPDX-License-Identifier: MIT
 
 if(NOT DEFINED INBOX OR INBOX STREQUAL "")

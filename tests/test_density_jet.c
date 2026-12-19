@@ -4,7 +4,7 @@
  * CONVENTIONS.md 4.6 defines it, recomputed here; a cancellation in the orbital coefficients, flagged, its errors within
  * the bound against a closed form; orders that vanish as a whole (a critical point, an inversion center, a node) and
  * symmetry zeros, not flagged; core densities, far points and points that are not finite.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

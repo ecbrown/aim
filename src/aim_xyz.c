@@ -10,7 +10,7 @@
  * angstrom, angstroms or units=angstrom states the default. A line that names both units, or two lines that name
  * different ones, are refused with the line named: no unit is guessed.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

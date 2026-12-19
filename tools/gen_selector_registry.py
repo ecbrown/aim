@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 """gen_selector_registry.py: write src/aim_selector.c from schemas/selectors.json.
 
 The registry of candidate selector fields (First Principles page, section 9) is data: one JSON file is the source, and
@@ -51,7 +51,7 @@ def build():
  * tier (five marks: green; four: yellow; three or fewer: red), the tier it would have if every open mark were shown,
  * and a verdict. It evaluates no field: it is static data and every function is pure.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

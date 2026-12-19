@@ -6,7 +6,7 @@
  * separatrices are traced from the bond saddle; reflection symmetry
  * supplies the midplane when applicable.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

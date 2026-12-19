@@ -1,7 +1,7 @@
 /*
  * test_ints_provider.c — an external integral provider (shared library given as argv[1]) held to the same
  * element-wise gate as the internal engine, which is the reference; threaded results bitwise equal to serial.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  */
 #include "ints_reference.h"
 #include "aim_test_threads.h"

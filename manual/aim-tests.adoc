@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Eric C. Brown
 [[appendix-aim-tests]]
 [appendix]
 == AIM tests and what they measure

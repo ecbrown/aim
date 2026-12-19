@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  */
 
 #include "aim.h"

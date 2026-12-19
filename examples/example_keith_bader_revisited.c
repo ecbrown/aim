@@ -6,7 +6,7 @@
  * Auto Mode): it serves partitioning a density and exercising the code, not energies, states or response properties.
  * Its HF and CO states are symmetry-broken, which the negative magnetic rotation curvatures of Part II show.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

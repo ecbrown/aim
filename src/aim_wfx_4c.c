@@ -1,7 +1,7 @@
 /*
  * aim_wfx_4c.c — 4-Component Relativistic Spinor Basis, <KRDM>/<K2RDM> & Evaluators
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

@@ -5,7 +5,7 @@
  *             drivers, selectors, integrals, energy, gasscf, mcp, serve
  * Formats:    .aimh5 / .h5, .wfx / .wfn, .json (AIM container v1), .xyz (0/1/2/N comment lines)
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

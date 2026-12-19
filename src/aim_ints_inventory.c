@@ -3,7 +3,7 @@
  *                        Higher 1e McMurchie-Davidson Moments & Momentum, Scalar Relativistic MVD,
  *                        and Total Molecular Energy Recomputation.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

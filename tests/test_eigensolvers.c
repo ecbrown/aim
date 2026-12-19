@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  */
 
 /* aim_hermitian_eig and aim_quat_eig on matrices with repeated eigenvalues: the status, ascending eigenvalues, the

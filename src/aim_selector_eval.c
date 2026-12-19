@@ -6,7 +6,7 @@
  * rho_prop (Takabayasi-Eckart proper density), Gamma_MC (multicomponent mass-weighted),
  * plus diagnostic scalar density rho_S and large-component density rho_L.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

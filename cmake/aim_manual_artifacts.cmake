@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 # CMake enumerates inputs; the C17 generator hashes them and assembles artifact text.
 cmake_minimum_required(VERSION 3.20)
 if(NOT IS_DIRECTORY "${ROOT}" OR NOT IS_ABSOLUTE "${ROOT}" OR NOT EXISTS "${GEN}")

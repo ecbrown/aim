@@ -7,7 +7,7 @@
  * integral operator catalog, GASSCF active-space weight, and QC program table is
  * computed live by libaim alongside cryptographic SHA-256 digests of source specs.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

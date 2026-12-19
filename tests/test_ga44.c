@@ -3,7 +3,7 @@
  * dyadic to Witt bivector bijection and its commutator, the Faraday stress sandwich, the origin-covariant dipole,
  * the MTH polar spinor at the Klein horizon, the Compton erf-Maxwell potential and the Furry POVM; and a sector
  * plugin loaded at run time (not in the hosted build).
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

@@ -3,7 +3,7 @@
  * and Dirac shift at R = 2 bohr; OpenMP against serial bit for bit; NaN for the HD+ terms it does not compute; the
  * zero-flux field response against an independent variational finite-field calculation; the HD+ rungs it supports;
  * the flat interface; and refusal of a QED Bethe-log request outside the published range.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

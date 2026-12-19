@@ -1,4 +1,4 @@
--- Copyright (C) 2026 Eric Brown
+-- Copyright (C) 2026 Eric C. Brown
 -- DocBook retains the appendix hierarchy, but Pandoc's headings omit its numbering.
 local appendix_ids = {
   ["app-aim-benchmarks"] = true,

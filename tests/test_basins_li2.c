@@ -2,7 +2,7 @@
  * test_basins_li2.c -- Li2 (RHF/def2-TZVP) has a density maximum midway between the nuclei: with the three
  * attractors the basins hold the six electrons and each Lagrangian vanishes, a non-finite attractor is refused, and
  * with the nuclei alone the missing attractor is reported as unconverged.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

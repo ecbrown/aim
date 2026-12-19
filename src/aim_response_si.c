@@ -10,7 +10,7 @@
  *      with the London overlap, Hamiltonian, and exchange derivatives and the coupled
  *      orbital response. Molecular moments use independent analytic AO integrals.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

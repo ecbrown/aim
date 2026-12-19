@@ -2,7 +2,7 @@
  * aim_uniform_grid.c — Isolated Real-Space /fields/uniform_grid Codec,
  *                      C2 Cubic B-Spline Evaluator, & Zero-Flux Basin Driver
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

@@ -7,7 +7,7 @@
  * an individual Kramers partner. Time reversal gives the same quadratic
  * response for its partner. The closed-form reference comes from Stefańska
  * and Szmytkowski, https://arxiv.org/abs/1102.3853, Eq. (3.39).
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

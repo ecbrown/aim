@@ -3,7 +3,7 @@
  *                          Scoured Integral Operator Catalog + MVD Relativistic 1e + Energy Recomputation,
  *                          and Basis-Agnostic AIM-Guided GASSCF Active-Space Selection (HF & Atomless).
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

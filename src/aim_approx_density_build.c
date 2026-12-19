@@ -15,7 +15,7 @@
  * estimates by sampling; no reported result ever comes from it. The search uses it only to propose starting points
  * (Newton on the exact density decides every point) and to say where the exact search can be skipped.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

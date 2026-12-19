@@ -10,7 +10,7 @@
  *   5. Three-mode .aimh5 execution (exact, df_polish, df_only) and standalone stripped-orbital
  *      .aimh5 container persistence, grid generation, and scene building
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

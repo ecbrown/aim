@@ -5,7 +5,7 @@
  * AIM_TEST_THREAD_COUNT_ALT is the single-worker comparison count (two when the
  * configured primary count is one), keeping determinism checks useful without
  * creating two full-size worker pools at once on large hosts.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  */
 #ifndef AIM_TEST_THREADS_H
 #define AIM_TEST_THREADS_H

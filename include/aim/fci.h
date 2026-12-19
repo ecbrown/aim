@@ -15,7 +15,7 @@
  * contracts two-body Coulomb integrals over the large components only.
  *
  * Part of the libaim public API (umbrella header: aim.h).
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

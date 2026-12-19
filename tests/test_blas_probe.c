@@ -4,7 +4,7 @@
  * Linked directly with src/aim_linalg.c against mock Fortran BLAS/LAPACK symbols whose
  * DGEMM, DDOT, and DSYEV INTEGER widths can be selected independently.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

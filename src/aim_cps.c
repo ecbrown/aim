@@ -18,7 +18,7 @@
  * unfolds the points it finds by the group and evaluates the density at one image of each orbit to check it; an orbit
  * that fails the check is searched at its images (see "The search on orbit representatives" below).
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

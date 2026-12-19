@@ -1,7 +1,7 @@
 /*
  * aim_h5_diagnostics.c — Opt-in Noether-current and Ehrenfest-force persistence
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

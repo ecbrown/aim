@@ -10,7 +10,7 @@
  *      exact 2-RDM energy closure, FCI state-interaction <Psi_0|Op|Psi_1>, and
  *      Multicomponent NEO-FCI + EPR-III Stark closure on H2+ / D2+ / HD+
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

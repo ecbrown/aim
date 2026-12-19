@@ -5,7 +5,7 @@
  * Demonstrates atomic decomposition E_arom(A) in hartrees answering:
  *   "Which atoms contribute to aromaticity, and by how much energy?"
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

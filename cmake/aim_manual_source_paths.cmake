@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 # SPDX-License-Identifier: MIT
 
 function(aim_manual_source_paths output root)

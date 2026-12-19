@@ -1,4 +1,4 @@
--- Copyright (C) 2026 Eric Brown
+-- Copyright (C) 2026 Eric C. Brown
 -- Preserve the literal token while allowing long ABI names, paths and SHA-256
 -- digests to wrap at the edge of a printed line.
 function Code(code)

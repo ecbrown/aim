@@ -1,7 +1,7 @@
 /*
  * test_zero_ode_h2co_critic2.c -- H2CO (PBE0/def2-TZVP, PySCF): atomic populations from
  * aim_integrate_basins_zero_ode against critic2's bisection integration on a 120 x 180 angular grid, to 3e-4 e.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

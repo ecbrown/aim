@@ -3,7 +3,7 @@
  *                          rho, f(rho), J^0_space (rest & boosted), J^0_spacetime (4D Hessian),
  *                          rho_prop, and Gamma_MC (H2+ vs HD+ non-BO isotope symmetry breaking).
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

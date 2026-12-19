@@ -5,7 +5,7 @@
  * --set <key>=<value>, config.toml [parameters], 'aim params', HDF5 provenance,
  * and generated manual parameter tables.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

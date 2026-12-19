@@ -3,7 +3,7 @@
  * Gamma_MC = sum_s (m_e/m_s) rho_s^(1) callback sources, species-resolved kinetic
  * densities, mass-limit recovery, and shared-partition BK flow integration.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

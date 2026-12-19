@@ -1,7 +1,7 @@
 /*
  * aim_wfx_4c_bie.c — 4-Component Molecular Closure Reference, Sample Compression & Driver
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

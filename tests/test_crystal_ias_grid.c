@@ -4,7 +4,7 @@
  *                            isolated /fields/uniform_grid C2 cubic B-spline derivatives,
  *                            Poincare-Hopf topology (chi = 1), and zero-flux basin closure.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

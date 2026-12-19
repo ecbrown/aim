@@ -1,6 +1,6 @@
 /*
  * test_h5_hermite_jet2.c -- Quadratic Hermite Vee approximation against direct H2O point potentials.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

@@ -1,6 +1,6 @@
 /*
  * toy_field.h -- the toy density behind the library's callbacks, shared by the two test beds.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #ifndef AIM_TOY_FIELD_H

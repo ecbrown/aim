@@ -18,7 +18,7 @@
  *        chi(T^3) = 2 - 12 + 16 - 6 = 0? (checked analytically from 3x3 Hessians!),
  *        and confirms 48-fold O_h wedge == explicit C1 full-sphere basin integration.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

@@ -1,7 +1,7 @@
 /*
  * test_4c_native_operator.c — Native host operator of four-component sources
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  *
  * A host may solve its SCF with fewer Dirac-Coulomb integral classes than the full operator

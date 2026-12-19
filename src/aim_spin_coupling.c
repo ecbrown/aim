@@ -3,7 +3,7 @@
  *                       Ramsey NMR Indirect Spin-Spin Coupling (J_AB / K_AB),
  *                       and Full-Hilbert-Space Nuclear-Spin AB / ABX Spectra
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

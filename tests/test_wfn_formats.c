@@ -3,7 +3,7 @@
  * reverse-lexicographic order of the h and i shells; Wide-WFN and AIM-WFX-3.0 round trips of the H2+ model;
  * automatic repair of a third-party lexicographic d-shell order; and raw primitives in memory against the GTO
  * density.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "../src/aim_internal.h"

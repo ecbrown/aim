@@ -5,7 +5,7 @@
  * the rule is a pure function of the marks. The agreement of the table with its JSON source is a separate test
  * (selector_registry_generated).
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

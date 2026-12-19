@@ -17,7 +17,7 @@
  * With the midpoint check of the eigenvector step removed, the capture ball's sample and gradient checks removed, or
  * the raw dot product of two gradients restored, a case here fails; with the refusal of the certificate removed, the last
  * case fails in a build with AddressSanitizer (calloc parameters overflow) and not in one without.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim_internal.h"

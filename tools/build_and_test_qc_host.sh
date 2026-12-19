@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # tools/build_and_test_qc_host.sh — Configure, Build (RelWithDebInfo), & Test External QC Host
 # Usage: sh tools/build_and_test_qc_host.sh --slug SLUG --src-dir DIR --build-dir DIR --aim-build DIR [options]
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 # SPDX-License-Identifier: MIT
 
 set -eu

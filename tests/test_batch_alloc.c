@@ -23,7 +23,7 @@
  *
  * The test calls an internal function, so it links the static library and has no hosted twin.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

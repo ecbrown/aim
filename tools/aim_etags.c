@@ -1,6 +1,6 @@
 /*
  * aim_etags.c — MIT-Licensed Pure ISO C17 Emacs TAGS Generator (Zero GPL Dependency)
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

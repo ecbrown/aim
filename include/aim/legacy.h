@@ -6,7 +6,7 @@
  * AIM_ENABLE_LEGACY_LITERATURE and explicit caller opt-in.
  *
  * Part of the libaim public API (umbrella header: aim.h).
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

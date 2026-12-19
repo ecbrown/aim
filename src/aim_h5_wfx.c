@@ -1,7 +1,7 @@
 /*
  * aim_h5_wfx.c — aim_h5 v1.0 Structured 14-Group Wavefunction & WFX Codec
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

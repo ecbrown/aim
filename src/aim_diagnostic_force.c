@@ -1,7 +1,7 @@
 /*
  * aim_diagnostic_force.c — Molecular rho-basin Ehrenfest force diagnostic
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

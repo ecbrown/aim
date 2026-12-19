@@ -7,7 +7,7 @@
  * context and checks that the results are the same bit for bit, and prints the counts of calls of the exact density and
  * the wall time of both. It links the static library (the counters are internal) and has no hosted twin.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

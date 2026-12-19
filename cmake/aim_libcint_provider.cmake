@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 # Optional external integral provider backed by libcint (https://github.com/sunqm/libcint, Apache License 2.0).
 # Off by default. It builds a separate shared library that callers load explicitly with aim_ints_provider_load;
 # libaim itself never links libcint. libcint is taken, in this order, from

@@ -2,7 +2,7 @@
  * aim_corpus.c — Five-Class Classic AIM Literature Benchmark Corpus
  *                (Bader, Laidig, Keith, & Oviedo Revisited)
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

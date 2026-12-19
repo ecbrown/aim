@@ -15,7 +15,7 @@
  *      Despite its name, NOT trajectory-free: the ray integrator's atomic properties, with
  *      V_BIE from a multi-center Becke grid assigned by steepest ascent.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

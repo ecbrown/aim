@@ -1,7 +1,7 @@
 /*
  * aim_wfn_core.c — Solid Harmonics (s..i), GTO / Raw-Primitive Constructors & Cumulant States
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

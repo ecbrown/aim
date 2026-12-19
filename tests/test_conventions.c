@@ -12,7 +12,7 @@
  *      ("dumb way") on homonuclear N2+ within numerical tolerance;
  *   4. Principle 4: 1-thread serial, OpenMP, native OS threads (_WIN32/pthread), and
  *      reverse-order custom-executor runs agree BIT FOR BIT (memcmp == 0).
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  */
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)

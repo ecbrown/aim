@@ -1,6 +1,6 @@
 /*
  * aim_check_equations.c — Verify shared AsciiDoc TeX equations and HTML5 MathML rendering (pure ISO C17)
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

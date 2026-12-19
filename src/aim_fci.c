@@ -7,7 +7,7 @@
  * (uses exclusively libaim Tier-1/2/3 aim_dsyev & McMurchie-Davidson integrals),
  * zero mutable global state, WASM-safe.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

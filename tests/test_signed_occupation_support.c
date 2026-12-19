@@ -1,5 +1,5 @@
 /* Exact signed-channel support in the ordinary and scaled density evaluators.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

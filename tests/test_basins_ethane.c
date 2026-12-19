@@ -1,7 +1,7 @@
 /*
  * test_basins_ethane.c -- Two rays of a carbon in ethane (PySCF) leave its basin, re-enter it and leave again;
  * their basin integrals against reference values.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

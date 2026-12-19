@@ -2,7 +2,7 @@
  * aim_scene.c — Pure-C17 3D Molecular-Graph Scene Tracer & Exporters
  *               (Interactive Web JS, JSON, Publication SVG, Binary ECMA-363 U3D for 3D-PDF)
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

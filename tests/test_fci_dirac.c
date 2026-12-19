@@ -1,6 +1,6 @@
 /*
  * Projected Dirac-Coulomb-Gaunt CI for H and HD+ with spin-1/2 nuclear species.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

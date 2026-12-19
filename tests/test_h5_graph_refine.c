@@ -3,7 +3,7 @@
  *                          Cartesian NO/Field Grid & Cube Export, Symmetric .aimh5<->.wfx<->.json,
  *                          and Pure-C17 Scene (.js, .json, .svg, ECMA-363 .u3d) Verification.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

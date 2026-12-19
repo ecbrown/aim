@@ -1,6 +1,6 @@
 # cmake/aim_integral_providers.cmake — Optional External Integral Providers (libcint, libint2, gen1int)
 # libcint has a loadable adapter; the other switches only locate or stage dependencies.
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 
 option(AIM_ENABLE_LIBCINT_PROVIDER "Build the libcint integral provider plugin" OFF)
 if(AIM_ENABLE_LIBCINT_PROVIDER)

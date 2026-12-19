@@ -6,7 +6,7 @@
  * libcint is asked for contracted Cartesian shells only; the solid-harmonic or other combination of each function is
  * taken from the weights of the AIM.h contract, so ordering and normalisation are those of the internal engine.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

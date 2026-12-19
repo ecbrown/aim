@@ -2,7 +2,7 @@
  * test_response_si.c — Verifies State Interaction <Psi_0|Op|Psi_1> & Flux-Corrected
  *                      GIAO Magnetic Susceptibility / NMR Shielding Basin Closure
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

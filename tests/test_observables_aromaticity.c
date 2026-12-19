@@ -3,7 +3,7 @@
  *                                  Localization/Delocalization Sum Rules, & AIM Energy-Tied
  *                                  [n]Annulene + Pyridine Aromaticity Tests
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

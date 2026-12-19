@@ -4,7 +4,7 @@
  * Included by all modular src/ C17 files (with hidden symbol visibility) and
  * once at the top of the single-file hosted aim.c (with static linkage).
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

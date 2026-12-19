@@ -7,7 +7,7 @@
  *   - QEH5 (Quantum ESPRESSO native charge-density.hdf5 + data-file-schema.xml)
  *   - TREXIO HDF5 (open standard /nucleus, /cell, /pbc, /electron, /basis, /ao, /mo)
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

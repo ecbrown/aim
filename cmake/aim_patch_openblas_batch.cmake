@@ -1,5 +1,5 @@
 # Apply the dynamic-architecture pointer resolution fix to pinned OpenBLAS.
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 
 if(NOT DEFINED SOURCE_DIR OR NOT IS_DIRECTORY "${SOURCE_DIR}/interface")
   message(FATAL_ERROR "SOURCE_DIR must name an OpenBLAS source checkout")

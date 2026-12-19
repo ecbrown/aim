@@ -1,6 +1,6 @@
 /*
  * aim_toy_presets.c -- named parameter sets of the toy density. The molecular names are analogies of shape only.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim_toy.h"

@@ -5,7 +5,7 @@
  * sector plugin reporting tagged AIM_XC_LOWRANK_MODES with honest truncation residual
  * and automatic Compton horizon (lambda_C = 1/c) on a relativistic/non-BO L_chem model.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

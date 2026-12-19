@@ -2,7 +2,7 @@
  * toy_scan.c -- command line over the toy density: topology of a preset, coverage of critical-point types over
  * presets and random parameter sets, catastrophe search, timings, and the JSON export the web explorer is checked
  * against. Model results only.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim_toy.h"

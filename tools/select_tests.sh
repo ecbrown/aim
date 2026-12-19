@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 # The tests that run the lines a change touches, as an expression for ctest -R, from the per-test line maps of a
 # coverage build (tools/coverage_report.sh). The maps hold the line numbers of the revision the coverage build was
 # made from, so give that revision: changes are read with git diff against it, on its side of each hunk.

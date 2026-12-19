@@ -1,7 +1,7 @@
 /*
  * test_diagnostic_current.c — Signed mesh current and boundary-motion controls
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

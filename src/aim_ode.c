@@ -5,7 +5,7 @@
  * L-stable Rodas5P 5(4) tableaus for the entire library (ISO C17, stack-only,
  * zero VLAs, zero per-step heap allocations).
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

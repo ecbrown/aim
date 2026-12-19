@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Eric C. Brown
 = AIM Library Manual
 :author: Eric C. Brown, Ph.D.
 :doctype: book

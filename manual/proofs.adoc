@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Eric C. Brown
 [[sec-proofs]]
 == Verify the field, algebra and projection
 

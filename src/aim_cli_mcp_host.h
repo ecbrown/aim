@@ -1,7 +1,7 @@
 /*
  * aim_cli_mcp_host.h — Private MCP host-tool backend for the AIM CLI.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

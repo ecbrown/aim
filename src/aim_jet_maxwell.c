@@ -1,7 +1,7 @@
 /*
  * aim_jet_maxwell.c — AO/Density Jets, Small Linear Algebra, Bond Paths & Punctured-Maxwell Evaluators
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

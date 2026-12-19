@@ -2,7 +2,7 @@
  * test_cblas_dgemm_batch.c — Direct regression coverage for the optional
  * grouped CBLAS DGEMM entry point.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

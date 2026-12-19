@@ -3,7 +3,7 @@
  *                    3-Way Container Convert, Early Graph/Refine/Grid/Scene,
  *                    MCP JSON-RPC 2.0 Server, & HTTP Property Server (aim serve).
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

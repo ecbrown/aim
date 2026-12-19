@@ -1,5 +1,5 @@
 # aim_bsd_vms.cmake — BSD KVM virtual machine targets & CTest integration (4 vCPU, 8 GiB RAM)
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 # SPDX-License-Identifier: MIT
 
 option(AIM_VM_BSD_ALL      "Enable CTest verification across all four BSD KVM VMs (4 vCPU, 8 GiB RAM)" OFF)

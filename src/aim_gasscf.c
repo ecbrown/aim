@@ -6,7 +6,7 @@
  * basin overlap matrices S_ij(Omega_A), and ranks occupied/correlating orbitals by target-basin localization
  * and inter-basin boundary entanglement 4 w_i (1 - w_i) to generate host-ready GASSCF input cards.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

@@ -1,6 +1,6 @@
 /*
  * aim_lint.c — MIT-Licensed Pure ISO C17 Repository Linter & Static Policy Gate
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

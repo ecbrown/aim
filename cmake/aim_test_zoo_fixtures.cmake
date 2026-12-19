@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 
 set(_aim_test_zoo_cases "${CMAKE_CURRENT_BINARY_DIR}/zoo/aim/tests")
 set(_aim_test_zoo_h2 "${_aim_test_zoo_cases}/c_example_h2_bie")

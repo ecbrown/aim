@@ -3,7 +3,7 @@
  *                            (HSF Solid-Angle Flux Partition), Ramsey NMR J_AB / K_AB
  *                            (RHF + GASSCF), and Full-Hilbert AB / ABX Spectra
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

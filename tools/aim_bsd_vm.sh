@@ -2,7 +2,7 @@
 # aim_bsd_vm.sh — Manage and run CMake/CTest on aim BSD KVM virtual machines
 # Supported guests: aim_freebsd, aim_openbsd, aim_netbsd, aim_dragonflybsd
 # Hardware envelope: 4 vCPUs, 8192 MiB RAM, raw NOCOW + io_uring + virtio-blk/net
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 # SPDX-License-Identifier: MIT
 
 set -eu

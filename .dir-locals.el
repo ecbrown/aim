@@ -1,5 +1,5 @@
 ;;; Emacs directory-local settings for aim (ISO C17, clangd/Eglot, etags)
-;;; Copyright (C) 2026 Eric Brown
+;;; Copyright (C) 2026 Eric C. Brown
 
 ((c-mode
   . ((c-basic-offset . 4)

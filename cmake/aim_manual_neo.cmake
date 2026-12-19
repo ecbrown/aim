@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 # Read the native-energy receipt and verify each recorded input and output.
 cmake_minimum_required(VERSION 3.20)
 if(NOT RESULTS)

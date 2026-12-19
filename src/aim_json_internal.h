@@ -1,5 +1,5 @@
 /* ISO C17 JSON syntax and direct object member lookup.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #ifndef AIM_JSON_INTERNAL_H

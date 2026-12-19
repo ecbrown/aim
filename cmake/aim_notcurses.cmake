@@ -1,5 +1,5 @@
 # cmake/aim_notcurses.cmake — Optional Rich-Terminal Notcurses UI Dependency
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 
 option(AIM_ENABLE_NOTCURSES "Enable optional Notcurses rich terminal UI in aim CLI" OFF)
 option(AIM_FETCH_NOTCURSES "Download and build Notcurses from source via CMake ExternalProject when absent" OFF)

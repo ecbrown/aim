@@ -16,7 +16,7 @@
  *          punctured-ball Araki-Sucher Q(r_ea), and O(alpha^3..alpha^6)
  *          fundamental nu01 breakdown vs Korobov-Hilico-Karr & experiment.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim_internal.h"

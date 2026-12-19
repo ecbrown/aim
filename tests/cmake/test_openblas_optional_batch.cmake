@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 # Verify that an OpenBLAS install without the optional grouped-GEMM declaration
 # still configures and selects AIM's scalar GEMM fallback.
 

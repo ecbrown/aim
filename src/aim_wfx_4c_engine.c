@@ -1,7 +1,7 @@
 /*
  * aim_wfx_4c_engine.c — 4-Component Relativistic Hermite Engine & Coulomb/Gaunt/Breit Worker
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

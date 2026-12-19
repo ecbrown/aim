@@ -1,7 +1,7 @@
 /*
  * test_ints.c — native integrals engine against stored libcint reference data and its own invariants.
  * Gate: |got - ref| <= 1e-11 max(1, |ref|).
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  */
 #include "ints_reference.h"
 #include "aim_test_threads.h"

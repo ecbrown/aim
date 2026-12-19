@@ -20,7 +20,7 @@
  * Each case is its own CTest test, c_basin_exact_<case>, with the case named on the command line; with no
  * argument every case runs in turn.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

@@ -2,7 +2,7 @@
  * test_basis.c -- Boys functions F_0 to F_12 against Gauss-Legendre quadrature for T from 0 to 95, and the analytic
  * spherical (to 13i) and Cartesian (to 28i) AO jets: a unit overlap diagonal, an orthonormal i shell, K - G =
  * -lap/4 at a point, and the density gradient and electric field against central differences.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

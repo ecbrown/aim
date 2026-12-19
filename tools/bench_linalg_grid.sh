@@ -1,6 +1,6 @@
 #!/bin/sh
 # Generate a CSV grid comparing AIM's selected BLAS provider with its internal C17 kernels.
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 
 set -eu
 

@@ -1,7 +1,7 @@
 /*
  * test_linalg.c -- Three-tier linear algebra: dsyev with a Cholesky solve, and the Hermitian and quaternion Kramers
  * eigensolvers, which need no _Complex. The PASS line reports the tier in use.
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"

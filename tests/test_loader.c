@@ -2,7 +2,7 @@
  * test_loader.c — what the wavefunction loader may and may not turn into numbers: four-component files are refused,
  * and BIE exchange is computed only where the data determine the pair density.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

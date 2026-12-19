@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the pinned, patched OpenBLAS shared library outside the AIM checkout.
-# Copyright (C) 2026 Eric Brown
+# Copyright (C) 2026 Eric C. Brown
 
 set -eu
 

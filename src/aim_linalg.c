@@ -8,7 +8,7 @@
  *
  * Zero VLAs, zero C99 _Complex, zero mutable global state.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

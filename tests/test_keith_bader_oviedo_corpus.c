@@ -3,7 +3,7 @@
  * benchmark corpus, unforced NNA Punctured-Maxwell BIE, and origin-invariant
  * moving-IAS electric polarizability verification.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

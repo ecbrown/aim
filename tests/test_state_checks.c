@@ -7,7 +7,7 @@
  * scf_gauge (a Kramers phase rotation of the WFX pairs must not matter, a wrong rotation must), scf_ties (a number
  * on its tolerance passes, just beyond it fails), scf_input (invalid input, huge and overflowing entries).
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

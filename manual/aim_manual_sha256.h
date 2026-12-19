@@ -1,6 +1,6 @@
 /*
  * aim_manual_sha256.h — Pure ISO C17 FIPS 180-4 SHA-256 Digest Helper for Manual Provenance
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

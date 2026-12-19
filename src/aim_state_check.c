@@ -7,7 +7,7 @@
  * source program's files is the caller's task. Every sum runs in a fixed serial order, so repeated calls agree bit
  * for bit.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

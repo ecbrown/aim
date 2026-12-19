@@ -1,6 +1,6 @@
 /*
  * test_manual_provenance.c — Strict No-Stale-Values Provenance CTest Oracle
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 

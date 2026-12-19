@@ -6,7 +6,7 @@
  * quantum-chemistry host drivers (internal libaim SCF or external host binaries),
  * generates a populated wavefunction + .aimh5/.wfx/.json container, and runs AIM.
  *
- * Copyright (C) 2026 Eric Brown
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 
