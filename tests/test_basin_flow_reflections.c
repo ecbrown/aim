@@ -46,7 +46,12 @@ static aim_wfn *make_fixture(int asymmetric_channel, int split_spin, int ghost, 
     const double xyz[9] = {0.0, 0.0, -2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 18.897261259};
     const int32_t center[5] = {0, 0, 1, 1, 2};
     const int32_t powers[15] = {0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0};
-    const double exponent[5] = {0.8, 0.65, 0.8, 0.65, 0.8};
+    /* The p_z function (the second and the fourth primitive) is no more diffuse than the s function: with an exponent of
+     * 0.65 against 0.8 it outweighs the s function beyond about 2 bohr, has a node on the far side of each atom and a real
+     * maximum beyond the node (z = +-4.398 bohr, N = 4e-6 each), which the complete search of the critical points (B48:
+     * cp.seed_thinning is off by default) finds, and then the fixture has four attractors and not the two that these
+     * checks are about. With 0.9 the search finds three points (two maxima and the bond point, Euler characteristic 1). */
+    const double exponent[5] = {0.8, 0.9, 0.8, 0.9, 0.8};
     const double occupation[2] = {1.0, 1.0};
     const double p = asymmetric_channel ? -0.27 : -0.25;
     const double coefficients4[8] = {1.0, 0.25, 0.0, 0.0, 0.0, 0.0, 1.0, p};
