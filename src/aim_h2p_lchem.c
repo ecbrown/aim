@@ -22,17 +22,9 @@
 #define AIM_H2P_NETA   8
 #define AIM_H2P_NB    (AIM_H2P_NXI * AIM_H2P_NETA)
 
-#define AIM_M_PROTON_AU    1836.15267343
-#define AIM_M_DEUTERON_AU  3670.48296788
-#define AIM_FM_TO_BOHR     (1.0 / 52917.7210903)
-#define AIM_R_PROTON_FM    0.8414
-#define AIM_R_DEUTERON_FM  2.12799
-#define AIM_G_ELECTRON     2.00231930436256
-#define AIM_G_PROTON       5.5856946893
-#define AIM_G_DEUTERON     0.8574382338
+/* The physical constants (masses, radii, g-factors, unit conversions) come from aim/constants.h. The deuteron
+ * quadrupole moment is a literature value, not a CODATA quantity, and stays here. */
 #define AIM_Q_DEUTERON_FM2 0.28578
-#define AIM_AU_TO_MHZ      6579683920.502
-#define AIM_AU_TO_KHZ      6579683920502.0
 
 /* Associated Laguerre L_n^{(alpha)}(x) via upward 3-term recurrence */
 static inline double aim_laguerre_gen(int n, double a, double x)
@@ -1172,7 +1164,7 @@ int32_t aim_h2p_lchem_max_diag(
 
     const double breit_hfs = 1.0 + 1.5 * alpha_fs * alpha_fs;
     const double pref_hfs = (fl & AIM_LCHEM_MOMENTS)
-        ? ((4.0 * AIM_PI / 3.0) * alpha_fs * alpha_fs * (0.5 * AIM_G_ELECTRON) * (1.0 / AIM_M_PROTON_AU) * breit_hfs * AIM_AU_TO_MHZ)
+        ? ((4.0 * AIM_PI / 3.0) * alpha_fs * alpha_fs * (0.5 * AIM_G_ELECTRON) * (1.0 / AIM_M_PROTON_AU) * breit_hfs * AIM_HARTREE_TO_MHZ)
         : 0.0;
     const double red1 = pow(m1 / (m1 + 1.0), 3.0);
     const double red2 = pow(m2 / (m2 + 1.0), 3.0);
@@ -1182,7 +1174,7 @@ int32_t aim_h2p_lchem_max_diag(
     const double qzz_el_all = AIM_TWO_PI * J_efg;
     const double qzz_tot_2 = (2.0 / (R * R * R)) - qzz_el_all;
     const double Q_d_bohr2 = (is_hd && (fl & AIM_LCHEM_MOMENTS)) ? (AIM_Q_DEUTERON_FM2 * AIM_FM_TO_BOHR * AIM_FM_TO_BOHR) : 0.0;
-    const double nqcc_d_khz = qzz_tot_2 * Q_d_bohr2 * AIM_AU_TO_KHZ;
+    const double nqcc_d_khz = qzz_tot_2 * Q_d_bohr2 * AIM_HARTREE_TO_KHZ;
 
     /* Rotational magnetic (J > 0) */
     const double z_cm = 0.5 * R * (m2 - m1) / (m1 + m2);

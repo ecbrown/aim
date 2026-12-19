@@ -326,7 +326,7 @@ static int write_zero_elec_4c_wfx(const char *path)
         "<PGA Extended WFX Version>\n PGA-WFX-2.0  test\n</PGA Extended WFX Version>\n"
         "<Relativistic 4c and X2C Spinor Blocks>\n"
         "<Relativistic Hamiltonian>\n DIRAC-COULOMB\n</Relativistic Hamiltonian>\n"
-        "<Speed of Light au>\n 137.035999084\n</Speed of Light au>\n"
+        "<Speed of Light au>\n 137.035999084\n</Speed of Light au>\n" /* host-declared */
         "<Small Component Primitive Count>\n 2\n</Small Component Primitive Count>\n"
         "<Small Component Primitive Centers>\n 1 2\n</Small Component Primitive Centers>\n"
         "<Small Component Primitive Types>\n 2 2\n</Small Component Primitive Types>\n"

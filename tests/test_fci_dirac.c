@@ -10,7 +10,7 @@
 #include <stdio.h>
 
 static const double pi = 3.14159265358979323846;
-static const double proton_mass = 1836.15267343;
+static const double proton_mass = AIM_M_PROTON_AU;
 
 #define CHECK(test, description) do {                                   \
     if (!(test)) {                                                      \
@@ -83,7 +83,7 @@ static int32_t integrated_densities(const aim_fci_result *root, double counts[2]
 static int32_t molecular_probe(aim_ctx *ctx, int lab, double field, double origin,
                                double *energy, double *dipole)
 {
-    const double z[2] = {1, 1}, m[2] = {proton_mass, 3670.48296788};
+    const double z[2] = {1, 1}, m[2] = {proton_mass, AIM_M_DEUTERON_AU};
     const double xyz[6] = {0, 0, -1, 0, 0, 1};
     aim_fci_config cfg;
     aim_fci_config_default(&cfg);

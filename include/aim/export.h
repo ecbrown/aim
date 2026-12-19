@@ -1,5 +1,5 @@
 /*
- * aim/export.h — Visibility macros, versions, physical constants, enums & status codes
+ * aim/export.h — Visibility macros, versions, enums & status codes
  *
  * Part of the libaim public API (umbrella header: aim.h).
  * Copyright (C) 2026 Eric Brown
@@ -11,6 +11,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+#include "aim/constants.h" /* physical constants (CONVENTIONS.md Section 3.1) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -43,9 +45,7 @@ typedef int64_t aim_host_int;
 /* Automatic symmetry-preserving Gamma-centered k-point selector sentinel */
 #define AIM_KGRID_AUTO 0
 
-/* Fundamental constants in Gaussian atomic units (CONVENTIONS.md Section 3) */
-#define AIM_C_AU                  137.035999084
-#define AIM_LAMBDA_COMPTON_AU     (1.0 / 137.035999084)   /* alpha * a_0 = 1 / c */
+/* Numerical factors (the physical constants, AIM_C_AU among them, are in aim/constants.h) */
 #define AIM_POISSON_RHS_FACTOR    12.56637061435917295385 /* 4 * pi */
 #define AIM_MAXWELL_ENERGY_DIV    25.13274122871834590770 /* 8 * pi */
 #define AIM_KATO_SLOPE_PER_Z      (-2.0)

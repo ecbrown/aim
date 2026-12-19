@@ -4232,7 +4232,7 @@ static int aim_h5_emit_multicomp_to_sbuf(aim_h5_sbuf *sb, hid_t g_mc)
         hid_t gs = aim_h5_h5_group_open_opt(g_mc, gname);
         if (gs < 0) return 0;
         char sym[32] = "H+", stats[32] = "FERMION";
-        double mass_me = 1836.15267343, chg = 1.0, spin = 0.5, npart = 1.0;
+        double mass_me = AIM_M_PROTON_AU, chg = 1.0, spin = 0.5, npart = 1.0;
         int32_t np = 0, norb = 0;
         (void)aim_h5_h5_get_str_scalar(gs, "symbol", sym, sizeof(sym));
         (void)aim_h5_h5_get_f64_scalar(gs, "mass_me", &mass_me);

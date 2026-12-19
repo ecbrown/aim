@@ -132,7 +132,7 @@ static void ip_init_consts(const aim_ion_precision_config *cfg, aim_ip_consts *c
     c->alpha = 1.0 / c->alpha_inv;
     c->rydberg_mhz = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 3289841960.3550 : 3289841960.2508;
     c->ha_to_mhz = 2.0 * c->rydberg_mhz;
-    c->ha_to_cm1 = c->ha_to_mhz / 29979.2458;
+    c->ha_to_cm1 = c->ha_to_mhz / AIM_CM1_TO_MHZ;
     c->r_a_fm = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 0.8751 : 0.8414;
     c->r_b_fm = c->is_hd ? ((c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 2.1424 : 2.12799) : c->r_a_fm;
     c->bohr_fm = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 52917.7210670 : 52917.7210903;
@@ -3394,11 +3394,11 @@ static void ip_assemble_qed(const aim_ip_consts *c, aim_ion_precision_report *re
         if (!c->is_hd) {
             rep->nu01_nr_ref_mhz = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 65687511.0470 : 65687511.0527;
             rep->nu01_korobov_ref_mhz = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 65688323.7101 : 65688323.7188;
-            rep->nu01_exp_ref_mhz = 2191.126614 * 29979.2458;
+            rep->nu01_exp_ref_mhz = 2191.126614 * AIM_CM1_TO_MHZ;
         } else {
             rep->nu01_nr_ref_mhz = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 57349439.9524 : 57349439.9551;
             rep->nu01_korobov_ref_mhz = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 57350154.3734 : 57350154.3798;
-            rep->nu01_exp_ref_mhz = 1912.99455 * 29979.2458;
+            rep->nu01_exp_ref_mhz = 1912.99455 * AIM_CM1_TO_MHZ;
         }
         rep->nu01_diff_korobov_mhz = rep->nu01_total_mhz - rep->nu01_korobov_ref_mhz;
         rep->nu01_diff_exp_mhz = rep->nu01_total_mhz - rep->nu01_exp_ref_mhz;

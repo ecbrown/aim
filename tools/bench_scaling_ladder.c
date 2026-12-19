@@ -52,7 +52,7 @@ static double peak_mib(int who)
 /* zigzag n-alkane, bohr */
 static int32_t alkane(int n, double *Z, double *xyz)
 {
-    const double ang = 1.0 / 0.529177210903;
+    const double ang = AIM_ANGSTROM_TO_BOHR;
     int32_t k = 0;
     for (int i = 0; i < n; ++i) {
         Z[k] = 6.0;

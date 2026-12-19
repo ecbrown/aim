@@ -77,14 +77,14 @@ static void aim_mag_quad_free(aim_magnetic_quadrature *quad)
 static int32_t aim_mag_setup(int hd, aim_magnetic_quadrature *quad)
 {
     memset(quad, 0, sizeof(*quad));
-    const double proton = 1836.15267343, deuteron = 3670.48296788;
+    const double proton = AIM_M_PROTON_AU, deuteron = AIM_M_DEUTERON_AU;
     quad->mass[0] = proton;
     quad->mass[1] = hd ? deuteron : proton;
     quad->mass[2] = 1.0;
-    quad->spin_g[0] = 5.5856946893;
+    quad->spin_g[0] = AIM_G_PROTON;
     /* g uses the magneton of the observed particle. The deuteron has
      * spin 1 and its tabulated magnetic moment is in nuclear magnetons. */
-    quad->spin_g[1] = hd ? 0.8574382338 * deuteron / proton : quad->spin_g[0];
+    quad->spin_g[1] = hd ? AIM_G_DEUTERON * deuteron / proton : quad->spin_g[0];
     quad->spin_g[2] = 2.0;
     static const double splits[] = {0.025, 0.5 * AIM_PI, AIM_PI - 0.025};
     const aim_quad_1d_opts th_opts = {1e-11, 1e-11, 12, 10, 1, 3, splits};
@@ -569,7 +569,7 @@ static int32_t aim_joint_magnetic_radial(int32_t grid, int32_t modes, int32_t nb
                 if (!(gap > 0.0 && gap < lift_ha - 1e-9))
                     rc = AIM_ERR_CONVERGE;
                 else
-                    *fundamental_cm1 = gap * 219474.63136320;
+                    *fundamental_cm1 = gap * AIM_HARTREE_TO_CM1;
             }
             goto done;
         }
@@ -815,7 +815,7 @@ static int32_t aim_eto_joint_pauli(int32_t is_hd_plus, aim_eto_joint3_summary *o
     if (rc == AIM_OK && fundamental_cm1)
         out->sigma_pauli_ground_energy_ha = energy;
     if (rc == AIM_OK && !fundamental_cm1) {
-        double scale = 1.e6 / (137.035999084 * 137.035999084);
+        double scale = 1.e6 / (AIM_C_AU * AIM_C_AU);
         double sigma[3];
         for (int a = 0; a < 3; a++) {
             sigma[a] = scale * (direct[a] - 2. * response[a] / 3.);

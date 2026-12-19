@@ -2474,7 +2474,7 @@ static void test_4c_em_and_multiframe(void)
     const char *path = AIM_BINARY_DIR "/test_4c_em_traj.wfx";
     const char *trunc_path = AIM_BINARY_DIR "/test_4c_em_traj_trunc.wfx";
     const char *scalar_path = AIM_SOURCE_DIR "/tests/data/tetrahedrane_rhf_def2tzvp.wfx";
-    double c = 137.035999084;
+    double c = 137.035999084; /* host-declared */
     double alpha = 0.5;
     double c0 = pow(2.0 * alpha / 3.14159265358979323846, 0.75) / sqrt(1.0 + 3.0 / (4.0 * c * c));
     double sc = c0 / (2.0 * c);

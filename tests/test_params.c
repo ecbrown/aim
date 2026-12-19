@@ -221,7 +221,7 @@ int main(void)
             return 1;
         }
         const double z_h2[2] = {1.0, 1.0};
-        const double m_h2[2] = {1836.15267343, 1836.15267343};
+        const double m_h2[2] = {AIM_M_PROTON_AU, AIM_M_PROTON_AU};
         const double xyz_h2[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
         aim_fci_result fres;
         memset(&fres, 0, sizeof(fres));

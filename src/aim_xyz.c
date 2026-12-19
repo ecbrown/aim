@@ -3,7 +3,7 @@
  *
  * Parses single- and multi-frame .xyz files reliably regardless of whether callers include
  * 0 header lines, 1 count line, standard 2-line count+comment headers, or multiple comment lines
- * before coordinate records. Defaults to Angstroms (converted to Bohr via 1.8897261246257702)
+ * before coordinate records. Defaults to Angstroms (converted to Bohr by AIM_ANGSTROM_TO_BOHR, aim/constants.h)
  * unless a header explicitly declares "bohr" or "units=au".
  *
  * Copyright (C) 2026 Eric Brown
@@ -19,8 +19,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define AIM_ANG_TO_BOHR 1.8897261246257702
 
 static int aim_xyz_strcasecmp_ci(const char *a, const char *b)
 {
@@ -81,23 +79,23 @@ static int aim_xyz_lookup_element(const char *tok, double *z_out, double *mass_o
         }
         if (aim_xyz_strcasecmp_ci(clean, "D") == 0) {
             *z_out = 1.0;
-            *mass_out = 3670.48296788;
+            *mass_out = AIM_M_DEUTERON_AU;
             return 1;
         }
         if (aim_xyz_strcasecmp_ci(clean, "T") == 0) {
             *z_out = 1.0;
-            *mass_out = 5496.92153573;
+            *mass_out = AIM_M_TRITON_AU;
             return 1;
         }
         if (aim_xyz_strcasecmp_ci(clean, "Mu") == 0) {
             *z_out = 1.0;
-            *mass_out = 206.7682830;
+            *mass_out = AIM_M_MUON_AU;
             return 1;
         }
         for (int z = 1; z <= 118; ++z) {
             if (aim_xyz_strcasecmp_ci(clean, sym[z]) == 0) {
                 *z_out = (double)z;
-                *mass_out = (z == 1) ? 1836.15267343 : NAN;
+                *mass_out = (z == 1) ? AIM_M_PROTON_AU : NAN;
                 return 1;
             }
         }
@@ -107,7 +105,7 @@ static int aim_xyz_lookup_element(const char *tok, double *z_out, double *mass_o
     long znum = strtol(tok, &ep, 10);
     if (ep != tok && *ep == '\0' && znum >= 0 && znum <= 118) {
         *z_out = (double)znum;
-        *mass_out = (znum == 0) ? 0.0 : ((znum == 1) ? 1836.15267343 : NAN);
+        *mass_out = (znum == 0) ? 0.0 : ((znum == 1) ? AIM_M_PROTON_AU : NAN);
         return 1;
     }
     return 0;
@@ -316,7 +314,7 @@ int32_t aim_xyz_parse_buffer(
                 }
                 Za = nZ; Ma = nM; Xa = nX;
             }
-            double scale = out->units_were_bohr ? 1.0 : AIM_ANG_TO_BOHR;
+            double scale = out->units_were_bohr ? 1.0 : AIM_ANGSTROM_TO_BOHR;
             Za[nat] = dz;
             Ma[nat] = dm;
             Xa[3 * nat + 0] = dxyz[0] * scale;

@@ -2405,7 +2405,7 @@ int main(int argc, char **argv)
     double gamma_mc_H = 0.0, gamma_mc_D = 0.0, rho_clamp_H = 0.0, rho_clamp_D = 0.0;
     if (!h2p || !nuc_p || !nuc_d) return 1;
     {
-        const double masses_hd[3] = {1.0, 1836.15267343, 3670.48296788};
+        const double masses_hd[3] = {1.0, AIM_M_PROTON_AU, AIM_M_DEUTERON_AU};
         const aim_wfn *wfns_hd[3] = {h2p, nuc_p, nuc_d};
         aim_selector_eval_options omc;
         memset(&omc, 0, sizeof(omc));

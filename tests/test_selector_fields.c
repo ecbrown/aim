@@ -192,7 +192,7 @@ int main(void)
     aim_wfn *nuc_d = aim_wfn_create_gto(1, &z_h2[1], x_d, 1, sha1, shl1, shn1, ex_n, cf_n, 0, 1, 1, occ_n, C_n);
     if (!expect(nuc_p != NULL && nuc_d != NULL, "create localized proton and deuteron species")) return 1;
 
-    const double masses_hd[3] = {1.0, 1836.15267343, 3670.48296788};
+    const double masses_hd[3] = {1.0, AIM_M_PROTON_AU, AIM_M_DEUTERON_AU};
     const aim_wfn *wfns_hd[3] = {h2p, nuc_p, nuc_d};
     aim_selector_eval_options o_mc;
     memset(&o_mc, 0, sizeof(o_mc));

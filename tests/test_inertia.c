@@ -89,7 +89,7 @@ int main(void)
     d[0] = d[5] = d[10] = -1e9;
     d[15] = -1e-2;
     expect(4, d, NULL, 0, 4, 0, 0, "diag(-1e9,-1e9,-1e9,-1e-2)");
-    d[15] = -1e-2 / (137.035999084 * 137.035999084);
+    d[15] = -1e-2 / (AIM_C_AU * AIM_C_AU);
     /* in x0 = c t the curvature is 5e-16 of the largest entry: without an error bound it cannot be told from rounding,
      * and is reported so; with the entries known to 1e-12 of themselves both time units give the same rank */
     expect(4, d, NULL, 0, 3, 0, 1, "the same with x0 = c t, no error bounds");

@@ -20,12 +20,6 @@
 #include <string.h>
 
 #define AIM_ETO_PI        3.14159265358979323846264338327950288
-#define AIM_ETO_C_AU      137.035999084
-#define AIM_ETO_M_PROTON  1836.15267343
-#define AIM_ETO_M_DEUT    3670.48296788
-#define AIM_ETO_FM_TO_AU  (1.0 / 52917.7210903)
-#define AIM_ETO_R_PROTON  (0.8414 * AIM_ETO_FM_TO_AU)
-#define AIM_ETO_R_DEUT    (2.12799 * AIM_ETO_FM_TO_AU)
 
 #define AIM_ETO_MAX_XI            64
 #define AIM_ETO_MAX_ETA           64
@@ -1073,9 +1067,9 @@ void aim_eto_dm_config_default(aim_eto_dm_config *cfg)
     cfg->R_bohr = 2.0;
     cfg->Z_A = 1.0;
     cfg->Z_B = 1.0;
-    cfg->mass_A_me = AIM_ETO_M_PROTON;
-    cfg->mass_B_me = AIM_ETO_M_PROTON;
-    cfg->c_au = AIM_ETO_C_AU;
+    cfg->mass_A_me = AIM_M_PROTON_AU;
+    cfg->mass_B_me = AIM_M_PROTON_AU;
+    cfg->c_au = AIM_C_AU;
     cfg->finite_nucleus = 1;
     cfg->clamped_bo = 1;
     cfg->m_max = -1;
@@ -1087,12 +1081,12 @@ void aim_eto_dm_config_default(aim_eto_dm_config *cfg)
 static double aim_eto_nuclear_radius(double charge, double mass)
 {
     if (charge == 0.0) return 0.0;
-    double mass_number = round(mass / 1822.888486209);
-    if (charge == 1.0 && mass_number == 1.0) return AIM_ETO_R_PROTON;
-    if (charge == 1.0 && mass_number == 2.0) return AIM_ETO_R_DEUT;
+    double mass_number = round(mass / AIM_AMU_AU);
+    if (charge == 1.0 && mass_number == 1.0) return AIM_R_PROTON_BOHR;
+    if (charge == 1.0 && mass_number == 2.0) return AIM_R_DEUTERON_BOHR;
     if (mass_number < charge || mass_number < 1.0) return NAN;
     /* Visscher & Dyall, At. Data Nucl. Data Tables 67 (1997) 207. */
-    return (0.836 * cbrt(mass_number) + 0.570) * AIM_ETO_FM_TO_AU;
+    return (0.836 * cbrt(mass_number) + 0.570) * AIM_FM_TO_BOHR;
 }
 
 static int32_t aim_eto_ctx_i32(const aim_ctx *ctx, const char *key, int32_t *out)
@@ -1140,7 +1134,7 @@ static int32_t aim_eto_setup_ctx(const aim_ctx *ctx, const aim_eto_dm_config *cf
     sc->R = (cfg->R_bohr > 0.0) ? cfg->R_bohr : 2.0;
     sc->a = 0.5 * sc->R;
     sc->is_nr = (isinf(cfg->c_au) || cfg->c_au >= 1e7) ? 1 : 0;
-    sc->c_eff = sc->is_nr ? 1e9 : ((cfg->c_au > 0.0) ? cfg->c_au : AIM_ETO_C_AU);
+    sc->c_eff = sc->is_nr ? 1e9 : ((cfg->c_au > 0.0) ? cfg->c_au : AIM_C_AU);
     int has_trans = (fabs(cfg->e_field_au[0]) > 1e-14 || fabs(cfg->e_field_au[1]) > 1e-14 ||
                      fabs(cfg->b_field_au[0]) > 1e-14 || fabs(cfg->b_field_au[1]) > 1e-14);
     sc->m_max = (cfg->m_max > 0) ? cfg->m_max : (has_trans ? 1 : 0);
@@ -1161,8 +1155,8 @@ static int32_t aim_eto_setup_ctx(const aim_ctx *ctx, const aim_eto_dm_config *cf
     if (!(sc->zeta > 0.0) || !isfinite(sc->zeta) || !isfinite(1.0 / sc->zeta) ||
         !isfinite(sc->a * sc->a * sc->a) || sc->a * sc->a * sc->a == 0.0)
         return AIM_ERR_RANGE;
-    sc->mA = (cfg->mass_A_me > 0.0) ? cfg->mass_A_me : AIM_ETO_M_PROTON;
-    sc->mB = cfg->Z_B == 0.0 ? 0.0 : (cfg->mass_B_me > 0.0 ? cfg->mass_B_me : AIM_ETO_M_PROTON);
+    sc->mA = (cfg->mass_A_me > 0.0) ? cfg->mass_A_me : AIM_M_PROTON_AU;
+    sc->mB = cfg->Z_B == 0.0 ? 0.0 : (cfg->mass_B_me > 0.0 ? cfg->mass_B_me : AIM_M_PROTON_AU);
     sc->r_rms_A = aim_eto_nuclear_radius(cfg->Z_A, sc->mA);
     sc->r_rms_B = aim_eto_nuclear_radius(cfg->Z_B, sc->mB);
     if (cfg->finite_nucleus && (!isfinite(sc->r_rms_A) || !isfinite(sc->r_rms_B)))
@@ -2131,7 +2125,7 @@ static int32_t aim_eto_nmr_analytic(
         }
     }
 
-    double magnetic_c = s0.is_nr ? AIM_ETO_C_AU : s0.c_eff;
+    double magnetic_c = s0.is_nr ? AIM_C_AU : s0.c_eff;
     const double ppm_scale = 1e6 / (magnetic_c * magnetic_c);
     const double bs_fac = rt_kin * (s0.is_nr ? 1.0 : s0.c_eff);
     double sigA_inA = 0.0, sigA_inB = 0.0, sigB_inA = 0.0, sigB_inB = 0.0;
@@ -4062,8 +4056,8 @@ int32_t aim_eval_eto_vibrational_isotope(aim_ctx *ctx, double mass_A_me, double 
     if (!out || !isfinite(mass_A_me) || !isfinite(mass_B_me) || isnan(c_au))
         return AIM_ERR_ARG;
     memset(out, 0, sizeof(*out));
-    double mA = mass_A_me > 0.0 ? mass_A_me : AIM_ETO_M_PROTON;
-    double mB = mass_B_me > 0.0 ? mass_B_me : AIM_ETO_M_PROTON;
+    double mA = mass_A_me > 0.0 ? mass_A_me : AIM_M_PROTON_AU;
+    double mB = mass_B_me > 0.0 ? mass_B_me : AIM_M_PROTON_AU;
     double mu = 1.0 / (1.0 / mA + 1.0 / mB);
     enum { N_VIB = 7 };
     const double center = 2.0, half = 0.20;
@@ -6045,8 +6039,8 @@ int32_t aim_eto_solve_joint_3body(aim_ctx *ctx, int32_t is_hd_plus, double R_cl,
 {
     if (!out) return AIM_ERR_ARG;
     memset(out, 0, sizeof(*out));
-    double mA = AIM_ETO_M_PROTON;
-    double mB = is_hd_plus ? AIM_ETO_M_DEUT : AIM_ETO_M_PROTON;
+    double mA = AIM_M_PROTON_AU;
+    double mB = is_hd_plus ? AIM_M_DEUTERON_AU : AIM_M_PROTON_AU;
     double M_nuc = mA + mB;
     double mu_nuc = (mA * mB) / M_nuc;
     double d_mass = 0.5 * (1.0 / mA - 1.0 / mB);
@@ -6139,7 +6133,7 @@ int32_t aim_eto_solve_joint_3body(aim_ctx *ctx, int32_t is_hd_plus, double R_cl,
     }
 
     out->E0_ha = ev_zero[0];
-    out->nu01_cm1 = (ev_zero[1] - ev_zero[0]) * 219474.63136320;
+    out->nu01_cm1 = (ev_zero[1] - ev_zero[0]) * AIM_HARTREE_TO_CM1;
 
     double cg[M_DVR], cu[M_DVR];
     for (int i = 0; i < M_DVR; ++i) {
@@ -6202,7 +6196,7 @@ int32_t aim_eto_solve_joint_3body(aim_ctx *ctx, int32_t is_hd_plus, double R_cl,
             const double *inv_r = knots[i].inv_radius[atom];
             double expectation = wg * inv_r[0] + 2.0 * cg[i] * cu[i] * inv_r[1] + wu * inv_r[2];
             double *sigma = atom == 0 ? &out->sigma_dia_A_ppm : &out->sigma_dia_B_ppm;
-            double magnetic_c = c_au > 0.0 && c_au < 1e7 ? c_au : AIM_ETO_C_AU;
+            double magnetic_c = c_au > 0.0 && c_au < 1e7 ? c_au : AIM_C_AU;
             *sigma += 1e6 * expectation / (3.0 * magnetic_c * magnetic_c);
         }
     }

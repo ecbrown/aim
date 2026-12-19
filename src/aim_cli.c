@@ -4215,7 +4215,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
     const char *out_path = NULL;
     int use_eto = 0, use_neo = 0, use_rel = 0, do_series = 0, do_precision = 0, clamped = 1, clamped_set = 0;
     int codata_preset = AIM_ION_CONSTANTS_CODATA2018;
-    double c_au = 137.035999084;
+    double c_au = AIM_C_AU;
     double ef[3] = {0.0, 0.0, 0.0}, bf[3] = {0.0, 0.0, 0.0};
     double R = 2.0;
     int r_set = 0, c_set = 0;
@@ -4438,7 +4438,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         return 1;
     }
     Z[0] = 1.0; Z[1] = 1.0;
-    mass[0] = 1836.15267343; mass[1] = 1836.15267343;
+    mass[0] = AIM_M_PROTON_AU; mass[1] = AIM_M_PROTON_AU;
     xyz[2] = -0.5 * R; xyz[5] = 0.5 * R;
     int preset = 0;
 
@@ -4449,11 +4449,11 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         preset = 1; nat = 2; Z[0] = 1.0; Z[1] = 1.0; net_chg = 1; mult = 2;
     } else if (strcmp(spec, "d2+") == 0 || strcmp(spec, "D2+") == 0) {
         preset = 1; nat = 2; Z[0] = 1.0; Z[1] = 1.0;
-        mass[0] = mass[1] = 3670.48296788; net_chg = 1; mult = 2;
+        mass[0] = mass[1] = AIM_M_DEUTERON_AU; net_chg = 1; mult = 2;
         if (!clamped_set) clamped = 0;
     } else if (strcmp(spec, "hd+") == 0 || strcmp(spec, "HD+") == 0) {
         preset = 1; nat = 2; Z[0] = 1.0; Z[1] = 1.0;
-        mass[0] = 1836.15267343; mass[1] = 3670.48296788; net_chg = 1; mult = 2;
+        mass[0] = AIM_M_PROTON_AU; mass[1] = AIM_M_DEUTERON_AU; net_chg = 1; mult = 2;
         if (!clamped_set) clamped = 0;
     } else if (strcmp(spec, "h2") == 0 || strcmp(spec, "H2") == 0) {
         preset = 1; nat = 2; Z[0] = 1.0; Z[1] = 1.0; net_chg = 0; mult = 1;
