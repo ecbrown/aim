@@ -4283,13 +4283,13 @@ static void cli_ref_text(double v, const char *fmt, char *out, size_t cap)
  *
  * The shift is the difference of two evaluations, and a frequency is reproducible only to the rounding of the
  * arithmetic: the energies near 0.6 Ha that the threaded BLAS and LAPACK return change in their last digits with the
- * number of threads (by up to 4e-15 Ha), and nu01 = (E1 - E0) E_h/h with them by about 10 Hz of 6.6e13 Hz. An
- * evaluation is bit-identical at fixed thread settings, so repeating it estimates nothing. The standard uncertainty of
- * the shift is its standard deviation over thread settings, 0.013 kHz pooled over H2+ (6 settings) and HD+ (3),
- * rounded up to one digit (CONVENTIONS.md Section 3.1, exception 1). The convergence estimate of the runs, coarse
- * against fine grid, is not a separate term: their shifts differ by 0.0205 kHz (H2+), as rounding alone would give.
- * Only the nonrelativistic frequency carries the noise of the shift: the O(alpha^2) term of it does not change with
- * the thread count and the O(alpha^3) term by 0.0004 kHz (standard deviation). */
+ * number of BLAS threads (by up to 4e-15 Ha), and nu01 = (E1 - E0) E_h/h with them by about 10 Hz of 6.6e13 Hz. An
+ * evaluation is bit-identical at fixed BLAS thread settings, so repeating it estimates nothing. The standard
+ * uncertainty of the shift is its standard deviation over BLAS thread settings, 0.013 kHz pooled over H2+ (6
+ * settings) and HD+ (3), rounded up to one digit (CONVENTIONS.md Section 3.1, exception 1). The convergence estimate
+ * of the runs, coarse against fine grid, is not a separate term: their shifts differ by 0.0205 kHz (H2+), as rounding
+ * alone would give. Only the nonrelativistic frequency carries the noise of the shift: the O(alpha^2) term of it does
+ * not change with the BLAS thread count and the O(alpha^3) term by 0.0004 kHz (standard deviation). */
 #define CLI_ION_SHIFT_UNC_KHZ 0.02
 
 typedef struct cli_codata_shift {
@@ -4325,8 +4325,9 @@ static void cli_codata_shift_print(int preset, const cli_codata_shift *s)
         return;
     }
     printf("  Constants shift, CODATA %d minus CODATA %s: nu01_total %s kHz (nu01_nr %s kHz, O(alpha^2) %+.3f kHz)\n"
-           "    (n) is the standard uncertainty of the difference of two evaluations: the rounding of the arithmetic, which "
-           "changes with the thread count\n",
+           "    (n) is the standard uncertainty of the difference of two evaluations: the rounding of the arithmetic,\n"
+           "    which changes with the BLAS thread count (set in the environment of the BLAS library;\n"
+           "    --threads does not change it)\n",
            (int)AIM_CODATA_EDITION, cli_codata_name(preset), cli_val_unc(s->total_khz, s->unc_khz),
            cli_val_unc(s->nr_khz, s->unc_khz), s->alpha2_khz);
 }
