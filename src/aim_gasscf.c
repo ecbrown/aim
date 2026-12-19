@@ -1058,6 +1058,7 @@ static void aim_gas_ci_build_rdms(
  * ------------------------------------------------------------------------------------------------------------ */
 
 #define AIM_GAS_BLK_TIE   1e-9 /* Ha: lowest roots of two sectors this close are degenerate */
+#define AIM_GAS_ROT_TOL   1e-8 /* the orbital gradient between orbitals of different irreps is zero by symmetry to this */
 #define AIM_GAS_DENSE_MAX 256  /* the dense branch of aim_gas_ci_solve_ground */
 
 typedef struct aim_gas_sector {
@@ -1077,6 +1078,8 @@ typedef struct aim_gas_blk {
     int32_t        have_e[8];
     double         spin_shift, s2_target;
 } aim_gas_blk;
+
+static int aim_gas_blk_is_off(const aim_gas_blk *b) { return b && b->off; }
 
 static void aim_gas_blk_free(aim_gas_blk *b)
 {
@@ -1318,6 +1321,13 @@ static void aim_gas_blk_fill_report(const aim_gas_blk *b, int32_t n_det, const c
             rep->n_det_ci = b->sec[b->cur].n;
             rep->ci_irrep = b->sec[b->cur].irrep;
             snprintf(rep->ci_irrep_name, sizeof(rep->ci_irrep_name), "%s", rep->irrep_name[rep->ci_irrep]);
+            if (!b->dense && rep->ci_lowest_irrep >= 0 && rep->ci_lowest_irrep != rep->ci_irrep && !rep->note[0]) {
+                /* the full-space solver above its dense branch stays in the irrep of its start determinant: so does the blocked CI,
+                 * and the state is not the lowest root of the space; the report says where that is */
+                snprintf(rep->note, sizeof(rep->note),
+                         "the CI follows irrep %s, the irrep of the lowest-diagonal determinant, as the full-space solver does; the lowest root of the space is in %s",
+                         rep->irrep_name[rep->ci_irrep], rep->irrep_name[rep->ci_lowest_irrep]);
+            }
         }
     }
     snprintf(rep->declared, sizeof(rep->declared), "%.23s", declared ? declared : "");
@@ -1359,6 +1369,7 @@ AIM_INTERNAL void aim_gasscf_state_destroy(aim_gasscf_state *st)
     free(st->ci_c0);
     free(st->gamma1_act);
     free(st->gamma_spin_act);
+    free(st->gamma2_act);
     free(st);
 }
 
@@ -2259,12 +2270,36 @@ aim_wfn *aim_wfn_run_gasscf(
         e_tot = e_in_vnn + e_act;
     }
 
+    /* The rotations of the macro-iteration. The state is of one irrep of A (a state whose C1 vector is a combination of degenerate
+     * members, a tie of the CI, is not: the restriction ends there), so its density is invariant under A and the orbital gradient
+     * between orbitals of different irreps is zero. Those pairs are left out of the step, and the orbitals keep their irreps to
+     * rounding for the whole run: the symmetry-breaking rotations that rounding noise puts into the C1 step, which the macro-iteration
+     * amplifies by a factor of ten per step, are not taken. What is left out is measured at every step, and the restriction is dropped
+     * if it is not zero. */
+    int32_t *lab_all = NULL;
+    int rot_sym = 0, rot_dropped = 0;
+    int32_t rot_iters = 0;
+    int64_t rot_pairs = 0;
+    double rot_forb_max = 0.0;
+    if (aim_gas_sym_n_irrep(gs) > 1) {
+        lab_all = (int32_t *)malloc((size_t)m * sizeof(int32_t));
+        if (lab_all) {
+            for (int32_t p = 0; p < m; ++p) lab_all[p] = aim_gas_sym_label(gs, p);
+            rot_sym = 1;
+        }
+    }
     for (macro_it = 0; rc == AIM_OK && macro_it < max_iter; ++macro_it) {
         rc = aim_gas_build_fock_gen(nao, m, n_inact, n_act, C_mo, F_in, F_ac,
                                     gamma1, gamma2, J_ap, F_tot, F_gen);
         if (rc != AIM_OK) break;
 
+        int restrict_now = rot_sym && !aim_gas_blk_is_off(blk);
+        double g_forb = 0.0;
+        int64_t n_excl = 0;
+        for (int pass = 0; pass < 2; ++pass) {
         g_max = 0.0;
+        g_forb = 0.0;
+        n_excl = 0;
         memset(K_step, 0, mm * sizeof(double));
         for (int32_t p = 0; p < m; ++p) {
             double occ_p = (orb_space[p] < 0) ? 2.0
@@ -2275,6 +2310,11 @@ aim_wfn *aim_wfn_run_gasscf(
                              : ((orb_space[q] < n_gas) ? gamma1[(size_t)(q - n_inact) * na + (size_t)(q - n_inact)] : 0.0);
                 double g_pq = 2.0 * (F_gen[(size_t)q * (size_t)m + (size_t)p] -
                                      F_gen[(size_t)p * (size_t)m + (size_t)q]);
+                if (restrict_now && lab_all[p] != lab_all[q]) {
+                    if (fabs(g_pq) > g_forb) g_forb = fabs(g_pq);
+                    ++n_excl;
+                    continue;
+                }
                 if (fabs(g_pq) > g_max) g_max = fabs(g_pq);
                 double de = F_tot[(size_t)q * (size_t)m + (size_t)q] - F_tot[(size_t)p * (size_t)m + (size_t)p];
                 double dn = fabs(occ_p - occ_q);
@@ -2287,6 +2327,20 @@ aim_wfn *aim_wfn_run_gasscf(
                 K_step[(size_t)p * (size_t)m + (size_t)q] = step;
                 K_step[(size_t)q * (size_t)m + (size_t)p] = -step;
             }
+        }
+        if (restrict_now && g_forb > AIM_GAS_ROT_TOL) {
+            /* the gradient that symmetry says is zero is not: the state is not of one irrep. The C1 step, from now on */
+            rot_sym = 0;
+            rot_dropped = 1;
+            restrict_now = 0;
+            continue;
+        }
+        break;
+        }
+        if (restrict_now) {
+            ++rot_iters;
+            rot_pairs = n_excl;
+            if (g_forb > rot_forb_max) rot_forb_max = g_forb;
         }
         if (g_max < grad_tol) { converged = 1; break; }
 
@@ -2409,9 +2463,14 @@ aim_wfn *aim_wfn_run_gasscf(
                     st->ci_c0 = c0; c0 = NULL;
                     st->gamma1_act = gamma1; gamma1 = NULL;
                     st->gamma_spin_act = gspin; gspin = NULL;
+                    st->gamma2_act = gamma2; gamma2 = NULL;
                     if (gs) {
                         st->sym = *aim_gas_sym_report_get(gs);
                         aim_gas_blk_fill_report(blk, n_det, seed_wfn->wfx_identity.symmetry, &st->sym);
+                        st->sym.rot_restricted = rot_iters;
+                        st->sym.rot_pairs = rot_pairs;
+                        st->sym.rot_forbidden_max = rot_forb_max;
+                        st->sym.rot_dropped = rot_dropped;
                     }
                     res->gasscf_state = st;
                 }
@@ -2445,6 +2504,7 @@ aim_wfn *aim_wfn_run_gasscf(
     free(F_tot); free(F_gen); free(K_step);
     aim_gas_ci_topo_free(&tp); free(det_a); free(det_b);
     aim_gas_blk_free(blk);
+    free(lab_all);
     free(S); free(h_ao);
     aim_ints_destroy(ints); aim_gas_sym_destroy(gs);
     aim_wfn_destroy(owned_seed);

@@ -4,7 +4,8 @@
  * Each case runs the GASSCF of aim_wfn_run_gasscf from one seed (the C1 SCF of the molecule) twice, with
  * `sym.mode = auto` and `off`, so that the runs differ in the GASSCF alone, and requires
  *   - the energies to agree to 1e-10, the natural occupations and the AO density matrices to 1e-8, and <S^2> to the
- *     spin purity of the run,
+ *     spin purity of the run; the active 1-RDM and 2-RDM of the two runs, the 2-RDM of one rotated into the active orbitals of
+ *     the other by V = C_sym^t S C_c1 (unitary when they span the same active space, which is the test of that) to agree to 1e-8,
  *   - the run in `off` and in `report` to be the plain build (no reduced pass), and the two to be the same bits,
  *   - the group of the integrals: its label and order, and the first reduced pass to agree with explicit integrals,
  *   - the Fock passes (the core Fock operators and the seed, built from the inactive and the active density) to evaluate
@@ -18,11 +19,20 @@
  *     allowed ones to equal that evaluation to 1e-11,
  *   - the Coulomb matrices of the pair densities of the active orbitals of every class (the irrep of the product) to equal the
  *     plain pass to 1e-11 with one quartet per orbit of the Abelian group,
+ *   - the orbital rotations of the macro-iteration restricted to orbitals of the same irrep: the gradient between orbitals of
+ *     different irreps that they leave out is zero (1e-9), the orbitals keep their irreps to rounding to the end of the run
+ *     (U diagonal to 1e-11, the second adaptation changes nothing, the integrals that the labels make zero are zero in an
+ *     explicit evaluation at the final orbitals to 1e-11), and every Fock and every pair pass of the run uses the group,
+ *     where the C1 step lets the symmetry-breaking noise of rounding grow tenfold per macro-iteration until the densities
+ *     are no longer invariant to 1e-9 and the passes fall back to C1,
  *   - the CI in the determinants of one irrep: the dimensions of the sectors add up to the GAS space, the state of the run
  *     (energy and vector, which has no weight outside its sector) to be the ground state of the full space at the integrals
  *     it holds, to 1e-10, and the irrep of the state to be the one the full-space solver finds (the lowest root, or the
  *     irrep of the lowest-diagonal determinant when the space is above the dense solver); a spatially degenerate state (the
  *     2Pi of OH, two sectors with the same lowest root) to end the blocking and keep the full-space CI.
+ * Cases beyond the molecules of the table: a seed that carries the noise of its convergence (loaded from a host that is symmetric to
+ * its SCF convergence), the two GAS spaces of methane (Td, whose t2 triplets the Abelian subgroup D2 resolves), and the default
+ * active space of CH3 where only the plane of the molecule closes the spaces.
  * The macro-iteration of the GASSCF is the diagonal-Hessian step of aim_gasscf.c, which does not converge these small
  * active spaces within a few hundred iterations (water CAS(4,4) is at an orbital gradient of 1e-2 after 400); the cases
  * therefore compare the runs at a fixed number of macro-iterations, the same iterates, not at convergence. Each case
@@ -60,6 +70,8 @@ typedef struct mol {
     const char      *has_labels;     /* irreps (space separated) that the active orbitals must include */
     int32_t          expect_blocked; /* the CI is solved by irrep to the end */
     int32_t          expect_reduction; /* the passes use a group that moves shells (0: only an operation that moves none is left) */
+    double           seed_noise;     /* amplitude of symmetry-breaking noise added to the seed orbitals (0: none) */
+    double           e_tol;          /* the energies of the two runs agree to this */
 } mol;
 
 static double wall_s(void)
@@ -97,6 +109,7 @@ static int build_mol(mol *m, const char *name)
     m->same_path = 1;
     m->expect_blocked = 1;
     m->expect_reduction = 1;
+    m->e_tol = 1e-10;
     if (strcmp(name, "water") == 0) {
         /* r(OH) = 1.81 bohr, 104.5 degrees; CAS(4,4) on 3 doubly occupied orbitals */
         const double hx = 1.81 * 0.7922, hz = -1.81 * 0.6103;
@@ -106,7 +119,7 @@ static int build_mol(mol *m, const char *name)
         /* CAS(6,6) on 2 doubly occupied orbitals (the SCF of this basis occupies 4 a1 and 1 b orbital: the active space has
          * orbitals of both) */
         cas(m, 2, 6, 6);
-        m->iterations = 3; m->label = "C2v"; m->order = 4; m->min_reduction = 1.3;
+        m->iterations = 12; m->label = "C2v"; m->order = 4; m->min_reduction = 1.3;
         m->abelian = "C2v"; m->order_abelian = 4; m->has_labels = "A1 B1";
     } else if (strcmp(name, "ethylene") == 0) {
         /* the pi space: CAS(2,4) holds the pi (B3u, the p orbitals perpendicular to the molecular plane) and the pi* (B2g) */
@@ -152,6 +165,51 @@ static int build_mol(mol *m, const char *name)
         cas(m, 1, 6, 6);
         m->iterations = 6; m->label = "C2v"; m->order = 4; m->min_reduction = 1.3;
         m->abelian = "C2v"; m->order_abelian = 4; m->has_labels = "A1 B1";
+    } else if (strcmp(name, "ethylene_noisy") == 0) {
+        /* the pi space of ethylene from orbitals with the noise of a host SCF stopped on a gradient: 1e-8 in every coefficient,
+         * within the state tolerance (1e-6, ten times the convergence the seed declares); the adaptation removes it and the C1 run
+         * keeps it, which the macro-iteration amplifies tenfold per step in the symmetry-breaking directions */
+        add_atom(m, 6.0, 0.0, 0.0, 1.2565);
+        add_atom(m, 6.0, 0.0, 0.0, -1.2565);
+        add_atom(m, 1.0, 0.0, 1.7437, 2.3205);
+        add_atom(m, 1.0, 0.0, -1.7437, 2.3205);
+        add_atom(m, 1.0, 0.0, 1.7437, -2.3205);
+        add_atom(m, 1.0, 0.0, -1.7437, -2.3205);
+        cas(m, 7, 4, 2);
+        m->seed_noise = 1e-8;
+        m->e_tol = 1e-9;
+        /* the two passes of the seed (its Fock operator and the exchange of the IVO ranking) are built from the noisy densities,
+         * which are not invariant to 1e-9, before the orbitals are adapted: those two are plain */
+        m->iterations = 2; m->label = "D2h"; m->order = 8; m->min_reduction = 2.0;
+        m->abelian = "D2h"; m->order_abelian = 8; m->has_labels = "B3u B2g";
+    } else if (strcmp(name, "methane_ras") == 0) {
+        /* two GAS spaces, 2a1 and 1t2 against a1* and the three t2*: the Td group, whose Abelian subgroup D2 splits each t2
+         * triplet into B1, B2 and B3, and an orientation of the triplets that the seed chooses by rounding: the step of the
+         * macro-iteration is not covariant, so the runs are not compared along the iteration */
+        const double a = 2.05 / sqrt(3.0);
+        add_atom(m, 6.0, 0.0, 0.0, 0.0);
+        add_atom(m, 1.0, a, a, a);
+        add_atom(m, 1.0, a, -a, -a);
+        add_atom(m, 1.0, -a, a, -a);
+        add_atom(m, 1.0, -a, -a, a);
+        m->spec.n_inactive = 1;
+        m->spec.n_gas = 2;
+        m->spec.gas_norb[0] = 4; m->spec.cum_min[0] = 6; m->spec.cum_max[0] = 8;
+        m->spec.gas_norb[1] = 4; m->spec.cum_min[1] = 8; m->spec.cum_max[1] = 8;
+        m->iterations = 3; m->label = "Td"; m->order = 24; m->min_reduction = 3.0; m->same_path = 0;
+        m->abelian = "D2"; m->order_abelian = 4; m->has_labels = "A B1 B2 B3";
+    } else if (strcmp(name, "ch3_default") == 0) {
+        /* the default active space of the doublet CH3 (three GAS spaces, nine orbitals, 753 determinants), which cuts the degenerate
+         * pairs: only the plane of the molecule closes the spaces. It moves no shell, so the passes are the plain ones; the
+         * orbitals are labelled A' and A'', the CI is solved in the determinants of one of them and the rotations are restricted */
+        const double r = 2.040;
+        add_atom(m, 6.0, 0.0, 0.0, 0.0);
+        add_atom(m, 1.0, r, 0.0, 0.0);
+        add_atom(m, 1.0, -0.5 * r, 0.8660254037844386 * r, 0.0);
+        add_atom(m, 1.0, -0.5 * r, -0.8660254037844386 * r, 0.0);
+        m->mult = 2;
+        m->iterations = 4; m->label = "D3h"; m->order = 12; m->min_reduction = 1.0; m->expect_reduction = 0;
+        m->abelian = "Cs"; m->order_abelian = 2; m->has_labels = "A' A''";
     } else if (strcmp(name, "oh_pi") == 0) {
         /* the 2Pi of OH, CAS(3,3): the active space holds one component of the pi pair and the pair of the inactive one is
          * not closed under the mirrors of the axis; only the half turn about the axis is left, which moves no shell: the passes
@@ -188,6 +246,38 @@ static aim_wfn *make_seed(const mol *m)
     }
     aim_ctx_destroy(ctx);
     return w;
+}
+
+/* symmetry-breaking noise of amplitude amp in every coefficient of the occupied orbitals of a wavefunction, which are made orthonormal
+ * again (Gram-Schmidt in the S metric): what the orbitals of a host that stopped on a gradient carry */
+static int perturb_seed(aim_wfn *w, double amp)
+{
+    const size_t nao = (size_t)w->nao, nn = nao * nao, no = (size_t)w->n_no;
+    double *S = (double *)calloc(nn, sizeof(double)), *T = (double *)calloc(nn, sizeof(double)), *V = (double *)calloc(nn, sizeof(double));
+    double *sv = (double *)malloc(nao * sizeof(double));
+    CHECK(S && T && V && sv, "memory");
+    CHECK(aim_md_int1e(w, S, T, V) == AIM_OK, "overlap");
+    uint64_t st = 0x9E3779B97F4A7C15ull;
+    for (size_t k = 0; k < no; ++k) {
+        double *ck = w->no_C + k * nao;
+        for (size_t mu = 0; mu < nao; ++mu) {
+            st ^= st << 13; st ^= st >> 7; st ^= st << 17;
+            ck[mu] += amp * ((double)(st >> 11) / 9007199254740992.0 - 0.5) * 2.0;
+        }
+        for (int pass = 0; pass < 2; ++pass) {
+            for (size_t j = 0; j < k; ++j) {
+                const double *cj = w->no_C + j * nao;
+                double dot = 0.0;
+                CHECK(aim_dgemv(0, w->nao, w->nao, 1.0, S, ck, 0.0, sv) == AIM_OK && aim_ddot(w->nao, cj, sv, &dot) == AIM_OK, "dot");
+                for (size_t mu = 0; mu < nao; ++mu) ck[mu] -= dot * cj[mu];
+            }
+        }
+        double n2 = 0.0;
+        CHECK(aim_dgemv(0, w->nao, w->nao, 1.0, S, ck, 0.0, sv) == AIM_OK && aim_ddot(w->nao, ck, sv, &n2) == AIM_OK && n2 > 0.0, "norm");
+        for (size_t mu = 0; mu < nao; ++mu) ck[mu] /= sqrt(n2);
+    }
+    free(S); free(T); free(V); free(sv);
+    return 0;
 }
 
 static run gasscf(const mol *m, const aim_wfn *seed, const char *mode)
@@ -398,9 +488,8 @@ static int check_pairs(const mol *m, const aim_wfn *w, double *err_out, double *
     CHECK(gs != NULL && aim_gas_sym_adapt(gs, S, (int32_t)mo, st->n_inact, st->n_act, sp, C) == AIM_OK, "adaptation of a copy");
     const aim_gasscf_sym_report *q = aim_gas_sym_report_get(gs);
     CHECK(q->blocks == 1 && strcmp(q->abelian, m->abelian) == 0, "%s: the copy is labelled %s (%d)", m->name, q->abelian, (int)q->blocks);
-    /* the orbitals of the state are adapted to the noise of the iteration: the rotations of the macro-iteration do not keep the
-     * symmetry exactly, and a second adaptation removes what they let in (1e-13 and more, growing by a factor of a few per step) */
-    CHECK(q->adapt_change <= 1e-8, "%s: the adapted orbitals of the state were changed by a second adaptation by %.1e (%d orbitals)",
+    /* the rotations of the macro-iteration keep the irreps of the orbitals, so a second adaptation finds nothing to remove */
+    CHECK(q->adapt_change <= 1e-11, "%s: the adapted orbitals of the state were changed by a second adaptation by %.1e (%d orbitals)",
           m->name, q->adapt_change, (int)q->n_adapted);
     const double *Ca = C + (size_t)st->n_inact * nao;
     size_t ap = 0;
@@ -431,6 +520,60 @@ static int check_pairs(const mol *m, const aim_wfn *w, double *err_out, double *
     aim_ints_destroy(in);
     aim_ctx_destroy(ctx);
     free(S); free(T); free(V); free(C); free(M); free(J1); free(J2); free(sp);
+    return 0;
+}
+
+/* The active 1-RDM and 2-RDM of the run with the group against those of the C1 run, in one basis: V = C_sym S C_c1^t is the
+ * matrix of the active orbitals of the C1 run in those of the run with the group (unitary when they span the same space), and
+ * the 2-RDM of the C1 run transforms with V on each index */
+static int check_rdm(const mol *m, const aim_wfn *a, const aim_wfn *b, double *d1, double *d2, double *vdev)
+{
+    const aim_gasscf_state *sa = a->gasscf_state, *sb = b->gasscf_state;
+    CHECK(sa && sb && sa->n_act == sb->n_act && sa->gamma2_act && sb->gamma2_act, "%s: the active density matrices", m->name);
+    const size_t na = (size_t)sa->n_act, nao = (size_t)a->nao, nn = nao * nao;
+    double *S = (double *)calloc(nn, sizeof(double)), *T = (double *)calloc(nn, sizeof(double)), *U = (double *)calloc(nn, sizeof(double));
+    double *tmp = (double *)calloc(na * nao, sizeof(double)), *V = (double *)calloc(na * na, sizeof(double));
+    double *g1 = (double *)calloc(na * na, sizeof(double)), *g1t = (double *)calloc(na * na, sizeof(double));
+    double *x = (double *)calloc(na * na * na * na, sizeof(double)), *y = (double *)calloc(na * na * na * na, sizeof(double));
+    CHECK(S && T && U && tmp && V && g1 && g1t && x && y, "memory");
+    CHECK(aim_md_int1e(a, S, T, U) == AIM_OK, "overlap");
+    const double *Ca = sa->C_mo + (size_t)sa->n_inact * nao, *Cb = sb->C_mo + (size_t)sb->n_inact * nao;
+    /* V[p][q] = <phi_p(sym)|phi_q(c1)>: a is the run with the group, b the C1 run */
+    CHECK(aim_dgemm(0, 0, (int32_t)na, (int32_t)nao, (int32_t)nao, 1.0, Ca, S, 0.0, tmp) == AIM_OK &&
+          aim_dgemm(0, 1, (int32_t)na, (int32_t)na, (int32_t)nao, 1.0, tmp, Cb, 0.0, V) == AIM_OK, "V");
+    double dev = 0.0;
+    for (size_t p = 0; p < na; ++p) {
+        for (size_t q = 0; q < na; ++q) {
+            double acc = 0.0;
+            for (size_t r = 0; r < na; ++r) acc += V[p * na + r] * V[q * na + r];
+            dev = fmax(dev, fabs(acc - (p == q ? 1.0 : 0.0)));
+        }
+    }
+    *vdev = dev;
+    /* gamma1' = V gamma1(c1) V^t */
+    for (size_t p = 0; p < na; ++p) {
+        for (size_t q = 0; q < na; ++q) {
+            double acc = 0.0;
+            for (size_t r = 0; r < na; ++r) for (size_t s2 = 0; s2 < na; ++s2) acc += V[p * na + r] * sb->gamma1_act[r * na + s2] * V[q * na + s2];
+            g1t[p * na + q] = acc;
+        }
+    }
+    *d1 = max_diff(g1t, sa->gamma1_act, na * na);
+    /* gamma2'[p q r s] = sum V[p][p'] V[q][q'] V[r][r'] V[s][s'] gamma2[p' q' r' s']: one index at a time */
+    memcpy(x, sb->gamma2_act, na * na * na * na * sizeof(double));
+    for (int idx = 0; idx < 4; ++idx) {
+        size_t stride = 1;
+        for (int k = idx + 1; k < 4; ++k) stride *= na;
+        for (size_t i = 0; i < na * na * na * na; ++i) {
+            const size_t pos = (i / stride) % na, base = i - pos * stride;
+            double acc = 0.0;
+            for (size_t r = 0; r < na; ++r) acc += V[pos * na + r] * x[base + r * stride];
+            y[i] = acc;
+        }
+        memcpy(x, y, na * na * na * na * sizeof(double));
+    }
+    *d2 = max_diff(x, sa->gamma2_act, na * na * na * na);
+    free(S); free(T); free(U); free(tmp); free(V); free(g1); free(g1t); free(x); free(y);
     return 0;
 }
 
@@ -594,6 +737,7 @@ static int run_case(const char *name)
     CHECK(build_mol(&m, name), "unknown case %s", name);
     aim_wfn *seed = make_seed(&m);
     CHECK(seed != NULL, "%s: the seed SCF did not converge", name);
+    if (m.seed_noise > 0.0 && perturb_seed(seed, m.seed_noise)) return 1;
     run on = gasscf(&m, seed, "auto"), off = gasscf(&m, seed, "off"), rp = gasscf(&m, seed, "report");
     CHECK(on.w && off.w && rp.w, "%s: the GASSCF returned no wavefunction (auto %s, off %s, report %s)", name,
           on.w ? "ok" : "no", off.w ? "ok" : "no", rp.w ? "ok" : "no");
@@ -622,13 +766,20 @@ static int run_case(const char *name)
     CHECK(rp.rep.total_energy_ha == off.rep.total_energy_ha && memcmp(rp.w->dm1_ao, off.w->dm1_ao, nn * sizeof(double)) == 0,
           "%s: report and off are not the same bits", name);
     if (m.same_path) {
-        CHECK(de <= 1e-10, "%s: the energies differ by %.2e", name, de);
-        CHECK(dn <= 1e-8, "%s: the natural occupations differ by %.2e", name, dn);
-        CHECK(dd <= 1e-8, "%s: the AO density matrices differ by %.2e", name, dd);
+        CHECK(de <= m.e_tol, "%s: the energies differ by %.2e", name, de);
+        /* the noise of a seed that the C1 run keeps grows tenfold per macro-iteration in the directions the group does not allow */
+        const double d_tol = m.seed_noise > 0.0 ? 1e-6 : 1e-8;
+        CHECK(dn <= d_tol, "%s: the natural occupations differ by %.2e", name, dn);
+        CHECK(dd <= d_tol, "%s: the AO density matrices differ by %.2e", name, dd);
         CHECK(fabs(on.rep.s2_expectation - off.rep.s2_expectation) <= 1e-9, "%s: <S^2> %.12f against %.12f", name,
               on.rep.s2_expectation, off.rep.s2_expectation);
         CHECK(on.rep.iterations == off.rep.iterations && on.rep.n_det == off.rep.n_det,
               "%s: the runs took %d and %d macro-iterations", name, (int)on.rep.iterations, (int)off.rep.iterations);
+        double d1 = 0.0, d2 = 0.0, vdev = 0.0;
+        if (check_rdm(&m, on.w, off.w, &d1, &d2, &vdev)) return 1;
+        printf("    active 1-RDM and 2-RDM against the C1 run, rotated by V (unitary to %.1e): %.1e and %.1e\n", vdev, d1, d2);
+        CHECK(vdev <= 1e-6 && d1 <= d_tol && d2 <= d_tol, "%s: the active space of the runs differs (V deviates from unitary by %.1e) or their density matrices do: "
+              "1-RDM %.2e, 2-RDM %.2e", name, vdev, d1, d2);
     }
     CHECK(on.rep.spin_contamination <= 1e-9, "%s: spin contamination %.2e", name, on.rep.spin_contamination);
     CHECK(strcmp(a->label, m.label) == 0 && a->n_verified == m.order,
@@ -647,11 +798,29 @@ static int run_case(const char *name)
     CHECK(a->blocks == 1 && strcmp(a->abelian, m.abelian) == 0 && a->order_abelian == m.order_abelian,
           "%s: the orbitals are labelled by %s of order %d (blocks %d), expected %s of %d: %s", name, a->abelian, (int)a->order_abelian,
           (int)a->blocks, m.abelian, (int)m.order_abelian, a->note);
-    CHECK(has_labels(a, on.rep.n_active_orb, m.has_labels), "%s: the active orbitals lack a label of '%s'", name, m.has_labels ? m.has_labels : "");
+    CHECK(m.has_labels == NULL || has_labels(a, on.rep.n_active_orb, m.has_labels), "%s: the active orbitals lack a label of '%s'", name,
+          m.has_labels ? m.has_labels : "");
+    if (m.seed_noise > 0.0) {
+        /* a coefficient of a contracted function is much larger than its orbital's norm in the S metric: the change of a coefficient is
+         * a few hundred times the noise */
+        CHECK(a->n_adapted > 0 && a->adapt_change >= 0.3 * m.seed_noise && a->adapt_change <= 1e-4,
+              "%s: the adaptation changed %d orbitals by %.1e against a noise of %.1e", name, (int)a->n_adapted, a->adapt_change, m.seed_noise);
+        printf("    seed noise %.0e: %d orbitals replaced by their projections, the largest change of a coefficient %.1e\n", m.seed_noise,
+               (int)a->n_adapted, a->adapt_change);
+    }
     CHECK(a->u_residual <= 1e-10 && a->orth_residual <= 1e-10, "%s: U of the adapted orbitals is diagonal to %.1e, the orbitals orthonormal to %.1e",
           name, a->u_residual, a->orth_residual);
-    CHECK(a->u_residual_final <= 1e-7 && a->orth_residual_final <= 1e-10, "%s: at the end U is diagonal to %.1e, the orbitals orthonormal to %.1e",
+    CHECK(a->u_residual_final <= 1e-11 && a->orth_residual_final <= 1e-12, "%s: at the end U is diagonal to %.1e, the orbitals orthonormal to %.1e",
           name, a->u_residual_final, a->orth_residual_final);
+    CHECK(a->rot_restricted > 0 && a->rot_dropped == 0 && a->rot_forbidden_max <= 1e-9 && a->rot_pairs > 0,
+          "%s: the rotations were restricted in %d macro-iterations, %lld pairs left out, their gradient %.1e, dropped %d", name,
+          (int)a->rot_restricted, (long long)a->rot_pairs, a->rot_forbidden_max, (int)a->rot_dropped);
+    CHECK(o->rot_restricted == 0 && r->rot_restricted == 0, "%s: report and off take the C1 step", name);
+    if (m.expect_reduction) {
+        CHECK(a->fock_reduced + (m.seed_noise > 0.0 ? 2 : 0) >= a->fock_builds && a->pair_reduced == a->pair_builds && a->pair_rejected == 0,
+              "%s: %d of %d Fock passes and %d of %d pair passes used the group (%d rejected)", name, (int)a->fock_reduced, (int)a->fock_builds,
+              (int)a->pair_reduced, (int)a->pair_builds, (int)a->pair_rejected);
+    }
     CHECK(strcmp(r->abelian, "") == 0 && r->blocks == 0 && strcmp(o->abelian, "") == 0 && o->blocks == 0,
           "%s: report and off do not label the orbitals", name);
     printf("    Abelian subgroup %s (order %d, %d operations leave the spaces closed), irreps of the active orbitals:", a->abelian,
@@ -675,7 +844,7 @@ static int run_case(const char *name)
           a->pair_check_error, a->eri_forbidden_explicit, (int)a->pair_sampled);
     double wa = 0.0, wf = 0.0, perr = 0.0, pred = 0.0;
     if (check_active_ints(&m, on.w, &wa, &wf)) return 1;
-    CHECK(wa < 1e-11 && wf < 1e-7, "%s: the active integrals differ from the explicit evaluation by %.1e, the forbidden ones are %.1e", name, wa, wf);
+    CHECK(wa < 1e-11 && wf < 1e-11, "%s: the active integrals differ from the explicit evaluation by %.1e, the forbidden ones are %.1e", name, wa, wf);
     if (m.expect_reduction && check_pairs(&m, on.w, &perr, &pred)) return 1;
     if (check_certificate(&m, on.w, a->order_abelian)) return 1;
     printf("    active integrals against an explicit C1 evaluation at the final orbitals: allowed %.1e, forbidden zero in the state "
@@ -735,7 +904,7 @@ static int run_case(const char *name)
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s water|ethylene|n2|n2_66|o2|ch2|oh_pi|ci_model\n", argv[0]);
+        fprintf(stderr, "usage: %s water|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model\n", argv[0]);
         return 2;
     }
     if (strcmp(argv[1], "ci_model") == 0) return run_ci_model();

@@ -127,6 +127,30 @@ Automated engineering agents and verification workflows are first-class citizens
      operations) with leakages of $10^{-13}$, where the gradient alone left $2\times10^{-7}$ to $7\times10^{-7}$ under 20 of
      the 24 operations of benzene. A triplet O$_2$ or a hole in a degenerate set of an open shell (ROHF) keeps its integer
      occupations: its density is invariant only under the subgroup that keeps its occupied component.
+   - **GASSCF** (`src/aim_gasscf_sym.c`, `src/aim_gasscf.c`). aim's own GASSCF uses the group of the native SCF in four places,
+     each verified at run time and each falling back to $C_1$ (`aim_gasscf_state.sym` reports them; `--symmetry off` and
+     `report` run the $C_1$ code bit for bit). (1) The Coulomb and exchange matrices of the inactive and the active density and
+     of the seed come from one shell quartet per orbit of the largest subgroup under which their densities are invariant
+     ($10^{-9}$). (2) The orbitals are labelled by the irreps of the largest Abelian subgroup $A$ of $D_{2h}$ (real
+     characters) under which every orbital space, the inactive, each GAS space and the secondary one, is closed to the state
+     tolerance: $U_{mn}=\langle\phi_m|g\phi_n\rangle$, from the action of $g$ on the AOs, is made diagonal space by space (an
+     orbital that is of one irrep to $10^{-13}$ is untouched, one that carries the noise of its seed is replaced by its
+     projection $|A|^{-1}\sum_g\chi(g)T(g)c$ and the members of a degenerate multiplet by the joint eigenvectors of the
+     generators, orthonormalised within the irrep), verified (U diagonal and the orbitals orthonormal to $10^{-10}$) and
+     reported. $(tu|vw)$ is zero unless the product of the four irreps is totally symmetric and $h_{tu}$ unless the irreps
+     are equal; the Coulomb matrix of the pair density $\phi_v\phi_w$ transforms as the product of their irreps, so the
+     pass over the pair densities is one shell quartet per orbit of $A$ projected onto each matrix's own irrep,
+     $P_\chi[X]=|A|^{-1}\sum_g\chi(g)T(g)^tXT(g)$, and the first one is compared with explicit integrals. (3) The CI is solved
+     in the determinants of one irrep (the product of the labels of the occupied spin orbitals) and returns the state of the
+     full-space solver: its lowest root over all irreps when the space is small enough for its dense branch (every sector is
+     solved at every call), the irrep of the lowest-diagonal determinant above that (that sector is followed); two sectors
+     with the same lowest root, a spatially degenerate state, end the blocking; the state that the response code (NMR, EPR)
+     reads is the full space, zero outside the sector. (4) The orbital rotations are restricted to orbitals of the same irrep,
+     the gradient left out is measured at every step (zero by symmetry) and the restriction is dropped if it is not, so the
+     orbitals keep their irreps to rounding where the $C_1$ step lets the noise of rounding grow tenfold per macro-iteration.
+     The step is the diagonal-Hessian step of `aim_gasscf.c`, which is chaotic for degenerate pairs (the orientation of the
+     pair is set by rounding): two runs whose Fock operators differ by $10^{-13}$ follow different iterates there, and the
+     runs in $C_1$ and with the group agree at a fixed number of macro-iterations only where it is not.
    - **Density grids: periodic cells and isolated boxes** (`src/aim_grid_sym.c`, `aim_solid_h5.c`, `aim_uniform_grid.c`). The
      group is the space group of the lattice and the nuclei (`aim_sym_crystal_space_group`) for a cell and the point group of the
      nuclei for a box, cut to the operations that the grid admits and certified on the density array. The cell-wise rule of two

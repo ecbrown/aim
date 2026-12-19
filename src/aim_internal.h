@@ -222,6 +222,11 @@ typedef struct aim_gasscf_sym_report {
     int32_t  ci_lowest_irrep;   /* irrep of the lowest root over all sectors at the end (-1: not scanned) */
     char     declared[24];      /* the symmetry that the seed declares ("": none) */
     int32_t  declared_is_irrep, declared_is_state; /* it is the name of an irrep of A / of the irrep of the final state */
+    /* the rotations of the macro-iteration (aim_gasscf.c) */
+    int32_t  rot_restricted;    /* macro-iterations whose orbital rotations were restricted to orbitals of the same irrep */
+    int64_t  rot_pairs;         /* pairs of orbitals of different spaces and irreps that the last of them left out */
+    double   rot_forbidden_max; /* the largest orbital gradient of such a pair that they left out: zero by symmetry */
+    int32_t  rot_dropped;       /* 1: it was not zero, and the C1 step was taken from then on */
 } aim_gasscf_sym_report;
 
 typedef struct aim_gasscf_state {
@@ -249,6 +254,7 @@ typedef struct aim_gasscf_state {
     double *ci_c0;           /* [n_det] ground eigenstate CI coefficients */
     double *gamma1_act;      /* [n_act * n_act] spin-summed active 1-RDM */
     double *gamma_spin_act;  /* [n_act * n_act] active spin 1-RDM */
+    double *gamma2_act;      /* [n_act^4] spin-summed active 2-RDM, chemist order (trace n (n - 1)) */
     aim_gasscf_sym_report sym; /* what the point group did in the run that made this state */
 } aim_gasscf_state;
 
