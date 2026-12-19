@@ -876,6 +876,53 @@ static int becke_against_c1(void)
     return 0;
 }
 
+/* A basin as thin as the middle one of toy_nna (three Gaussians near a pitchfork: the middle maximum sits within a few thousandths
+ * of a bohr of its saddles, which makes a micro-shell of its beta sphere) is a cell where a product rule on a wedge can miss it, while
+ * the Lebedev rule of the whole sphere samples it. With the wedge on the Becke partition the middle basin held 0.0282 for the
+ * 0.025977 of the exact trace of toy_nna_0.002 at the tolerance of c_density_basins_pitchfork_0.002, and 0.026004 with an estimate
+ * of 1.65e-3 on the sphere; for toy_nna_0.0003 it held 0.004826 (estimate 1.9e-4) for the 0.010062 of the trace on the wedge, and
+ * 0.009215 (estimate 5.8e-4) on the sphere. The partition takes the symmetry only for a smooth cartoon with every nucleus on an
+ * attractor and no micro-shell: here it integrates the whole sphere of every basin whatever the symmetry mode asks, and the thin
+ * basin is within its estimate of the exact trace. */
+static int thin_basin(void)
+{
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx != NULL, "context");
+    int32_t fmt = 0, perm = 0, st = 0;
+    double ortho = 0.0;
+    aim_wfn *w = aim_wfn_load_file(AIM_SOURCE_DIR "/tests/data/toy_nna_0.002.wfx", &fmt, &ortho, &perm, &st);
+    CHECK(w != NULL && st == AIM_OK, "load toy_nna_0.002.wfx (%d)", (int)st);
+    static const double exact_middle = 0.025977;
+    flow_run sym, c1;
+    for (int pass = 0; pass < 2; ++pass) {
+        flow_run *run = pass ? &c1 : &sym;
+        aim_basin_flow_options fo;
+        memset(&fo, 0, sizeof(fo));
+        fo.density_cutoff = 1e-12;
+        fo.population_tolerance = 5e-3;
+        fo.max_angular_patches = 4096;
+        memset(run, 0, sizeof(*run));
+        run->n_unique = -1;
+        const int32_t rc = aim_integrate_density_basins_flow_sym(ctx, w, NULL, &fo, pass ? AIM_SYM_C1 : AIM_SYM_MAXIMAL, 16, run->res,
+                                                                 &run->rep, &run->n_unique);
+        CHECK(rc == AIM_OK && run->rep.n_basins == 3 && run->rep.n_unconverged_basins == 0, "toy_nna%s: rc %d, %d basins, %d unconverged",
+              pass ? " (C1)" : "", (int)rc, (int)run->rep.n_basins, (int)run->rep.n_unconverged_basins);
+    }
+    CHECK(sym.n_unique == 3 && c1.n_unique == 3, "toy_nna: %d basins integrated with the symmetry on and %d without, the three are separate cells",
+          (int)sym.n_unique, (int)c1.n_unique);
+    for (int32_t b = 0; b < 3; ++b) {
+        if (agree("toy_nna, Becke", b, "N", sym.res[b].N, c1.res[b].N, sym.res[b].estimated_error[0], c1.res[b].estimated_error[0])) return 1;
+    }
+    CHECK(fabs(sym.res[2].N - exact_middle) <= sym.res[2].estimated_error[0],
+          "toy_nna: the middle basin holds %.7f, the exact trace %.6f, the estimate %.2e", sym.res[2].N, exact_middle,
+          sym.res[2].estimated_error[0]);
+    printf("ok: the thin basin of toy_nna takes the whole sphere with the symmetry on: middle basin %.6f (exact %.6f), estimate %.1e\n",
+           sym.res[2].N, exact_middle, sym.res[2].estimated_error[0]);
+    aim_wfn_destroy(w);
+    aim_ctx_destroy(ctx);
+    return 0;
+}
+
 int main(void)
 {
     if (geometry_zoo()) return 1;
@@ -883,6 +930,7 @@ int main(void)
     if (lying_state()) return 1;
     if (flow_against_c1()) return 1;
     if (becke_against_c1()) return 1;
+    if (thin_basin()) return 1;
     printf("PASS: the wedge of the site stabilizer\n");
     return 0;
 }
