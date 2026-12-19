@@ -789,6 +789,10 @@ typedef struct aim_4c_atom_bie {
     double  V_ee_native;
     double  V_ss_model_half;
     double  E_native;
+    /* K3 (CONVENTIONS.md): 0 for a basin; h > 0 for a nucleus with no attractor of its own that lies in the basin of
+     * row h - 1, whose nuclear terms (V_nn_half, V_ss_model_half and the energies that contain them) are on that basin;
+     * h < 0 for a nucleus that no basin could be shown to contain. As aim_atom_result.host_basin. */
+    int32_t host_basin;
 } aim_4c_atom_bie;
 
 typedef struct aim_4c_bie_report {

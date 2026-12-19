@@ -606,6 +606,14 @@ int32_t aim_h5_read_eval_mode(const char *h5_path, int32_t *df_mode_out, int32_t
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_read_multinuclear_basins(
+    const char *h5_path, int32_t capacity, aim_multinuclear_basin *out, int32_t *n_out)
+{
+    (void)capacity; (void)out; (void)n_out;
+    if (!h5_path || !*h5_path) return AIM_ERR_ARG;
+    return AIM_ERR_UNSUPPORTED;
+}
+
 int32_t aim_h5_read_project_refusal(
     const char *h5_path, char *code_out, size_t code_capacity,
     char *reason_out, size_t reason_capacity, int32_t *n_degenerate_out)

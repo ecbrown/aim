@@ -3605,12 +3605,12 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
             }
         }
     }
-    free(basin_slot);
     free(F_ab);
 
     double ref_N = 0.0, ref_T = 0.0, ref_Vne = 0.0, ref_dip[3] = {0.0, 0.0, 0.0};
     status = aim_4c_mol_ref_1e(use_ctx, density, &ref_N, &ref_T, &ref_Vne, ref_dip);
     if (status != AIM_OK) {
+        free(basin_slot);
         free(nuc_has_basin); free(basin_bie); free(basins);
         goto cleanup_ctx;
     }
@@ -3649,6 +3649,56 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
             sum_E_native += atoms_out[a].E_native;
         }
     }
+    /* CONVENTIONS.md K3. A nucleus that owns no attractor lies inside the basin of the attractor that the steepest
+     * ascent from it reaches. Its charge and its nuclear terms (the repulsion and the host small-small model) move to
+     * that basin, which is then multi-nuclear; its own row keeps only the nucleus, with no population and no energy.
+     * A nucleus that cannot be shown to lie in one basin is not assigned and keeps its terms (host_basin < 0). The
+     * sums above are those of the rows before the move and are unchanged by it. */
+    {
+        int32_t *owns = (int32_t *)calloc((size_t)(n_atoms > 0 ? n_atoms : 1), sizeof(int32_t));
+        double *att_xyz = (double *)malloc(3u * (size_t)n_basins * sizeof(double));
+        int32_t *host = (int32_t *)calloc((size_t)(n_atoms > 0 ? n_atoms : 1), sizeof(int32_t));
+        if (!owns || !att_xyz || !host) {
+            free(owns); free(att_xyz); free(host); free(basin_slot);
+            free(nuc_has_basin); free(basin_bie); free(basins);
+            status = AIM_ERR_NOMEM; goto cleanup_ctx;
+        }
+        for (int32_t a = 0; a < n_atoms; ++a) owns[a] = nuc_has_basin[a] || !(density->atomic_Z[a] > 0.0);
+        for (int32_t b = 0; b < n_basins; ++b) memcpy(att_xyz + 3u * (size_t)b, basins[b].attractor_xyz, 3u * sizeof(double));
+        const int32_t hrc = aim_flow_nucleus_hosts(&src, n_basins, att_xyz, n_atoms, density->atom_xyz, owns, host);
+        if (hrc != AIM_OK) {
+            free(owns); free(att_xyz); free(host); free(basin_slot);
+            free(nuc_has_basin); free(basin_bie); free(basins);
+            status = hrc; goto cleanup_ctx;
+        }
+        for (int32_t a = 0; a < n_atoms; ++a) {
+            if (owns[a]) continue;
+            if (host[a] < 0) { atoms_out[a].host_basin = -1; continue; }
+            aim_4c_atom_bie *h = &atoms_out[basin_slot[host[a]]];
+            aim_4c_atom_bie *m = &atoms_out[a];
+            h->nuclear_charge += density->atomic_Z[a];
+            h->q = h->nuclear_charge - h->N;
+            h->V_nn_half += m->V_nn_half;
+            h->E_coulomb += m->E_coulomb;
+            h->E_dcg += m->E_dcg;
+            h->E_dcb += m->E_dcb;
+            if (isfinite(h->E_native) && isfinite(m->E_native)) {
+                h->E_native += m->E_native;
+                h->V_ss_model_half += m->V_ss_model_half;
+                m->E_native = 0.0;
+                m->V_ss_model_half = 0.0;
+            }
+            m->nuclear_charge = 0.0;
+            m->q = 0.0;
+            m->V_nn_half = 0.0;
+            m->E_coulomb = 0.0;
+            m->E_dcg = 0.0;
+            m->E_dcb = 0.0;
+            m->host_basin = basin_slot[host[a]] + 1;
+        }
+        free(owns); free(att_xyz); free(host);
+    }
+    free(basin_slot);
     free(nuc_has_basin);
     const double pop_tol = outer_pop_tol;
     const double res_N = sum_N - ref_N;

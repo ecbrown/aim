@@ -66,6 +66,15 @@ typedef struct aim_atom_result {
     double  E_BIE;            /* G(Omega_A) + V_BIE(Omega_A); NaN unless BIE was requested */
     double  dV_surf;          /* interatomic Maxwell surface flux across partial Omega_A */
     double  lambda_loc;       /* AOM/2-RDM localization index lambda(A); NaN when unavailable */
+    /* CONVENTIONS.md K3: a basin contains exactly one attractor, and a nucleus belongs to the basin that contains
+     * it. A nucleus whose density has no maximum of its own lies inside the basin of another attractor, which is then a
+     * multi-nuclear basin. Its row keeps the nucleus (atom_index) but is not a basin: it has no population, kinetic
+     * integrals or energy, and no charge, its nuclear terms and its charge being those of the basin that holds it.
+     *   0       this row is a basin (or a non-nuclear attractor);
+     *   h > 0   this row is a nucleus inside the basin of row h - 1 (0-based), and nothing else;
+     *   h < 0   this row is a nucleus that no basin could be shown to contain, as one on a zero-flux surface: it is
+     *           reported, not assigned, and keeps its own nuclear terms so that the energy still closes. */
+    int32_t host_basin;
 } aim_atom_result;
 
 #ifdef __cplusplus

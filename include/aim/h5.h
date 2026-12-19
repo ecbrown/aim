@@ -322,6 +322,28 @@ AIM_API int32_t aim_h5_read_eval_mode(
     int32_t *df_mode_out,
     int32_t *research_grade_out);
 
+/* CONVENTIONS.md K3: a basin that contains more than one nucleus is a multi-nuclear basin; it is reported as such and
+ * never divided. The nucleus that has no attractor of its own lies in the basin of another (aim_atom_result.host_basin).
+ * This lists those basins from the stored basin table: the row of the basin, the nuclei it contains (0-based, the one
+ * whose attractor it holds first, when it holds one), a name made of the element symbols and 1-based indices of the
+ * nuclei joined by '+' (for example "O9+H3"), the sum of their charges, the population and the charge Z - N of the
+ * basin. A nucleus that is on a zero-flux surface (host_basin < 0) belongs to no basin and is not listed here.
+ * At most `capacity` entries are written; *n_out is the number of multi-nuclear basins in the file, which may exceed
+ * the capacity (pass capacity 0 and out NULL to count). A file without such a basin gives 0. */
+#define AIM_MULTINUCLEAR_MAX_NUCLEI 8
+typedef struct aim_multinuclear_basin {
+    int32_t basin_row;
+    int32_t n_nuclei;                                /* all of them; at most AIM_MULTINUCLEAR_MAX_NUCLEI are listed */
+    int32_t nuclei[AIM_MULTINUCLEAR_MAX_NUCLEI];
+    char    name[96];
+    double  nuclear_charge;
+    double  N;
+    double  q;
+} aim_multinuclear_basin;
+
+AIM_API int32_t aim_h5_read_multinuclear_basins(
+    const char *h5_path, int32_t capacity, aim_multinuclear_basin *out, int32_t *n_out);
+
 /* A density with no isolated attractor has no basin: CONVENTIONS.md K3 asks a basin to contain exactly one attractor, and
  * a continuum of maxima, as the spherical shell around a cage at the nucleus of a one-electron ion in a p-only basis, is
  * none. aim_h5_run_project_selected then returns AIM_ERR_UNSUPPORTED after writing the critical-point graph, with

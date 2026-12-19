@@ -3185,8 +3185,12 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
         aim_basin_error *errs = (aim_basin_error *)calloc((size_t)nat, sizeof(aim_basin_error));
         int have_rows = atoms && errs && aim_h5_read_basins(h5_path, &nat, &has_bie, nat, atoms, errs) == AIM_OK;
         if (have_rows) {
+            int any_host = 0;
+            for (int32_t i = 0; i < nat; ++i) if (atoms[i].host_basin != 0) any_host = 1;
             aim_h5_sbuf_printf(sb, "<AIM Atomic Basins>\n");
-            aim_h5_sbuf_printf(sb, " %d %d %d 2\n", (int)nat, (int)(has_bie ? 1 : 0), (int)(errs_pres ? 1 : 0));
+            /* version 3 adds the K3 host column; a file without multi-nuclear basins keeps version 2 */
+            aim_h5_sbuf_printf(sb, " %d %d %d %d\n", (int)nat, (int)(has_bie ? 1 : 0), (int)(errs_pres ? 1 : 0),
+                               any_host ? 3 : 2);
             for (int32_t i = 0; i < nat; ++i) {
                 aim_h5_sbuf_printf(sb, " %d", (int)(atoms[i].atom_index + 1));
                 aim_h5_emit_f64_tok(sb, atoms[i].nuclear_charge);
@@ -3208,7 +3212,11 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
                 aim_h5_emit_f64_tok(sb, atoms[i].lambda_loc);
                 aim_h5_emit_f64_tok(sb, errs[i].radial_error_N);
                 aim_h5_emit_f64_tok(sb, errs[i].radial_error_L);
-                aim_h5_sbuf_printf(sb, " %lld %d\n", (long long)errs[i].n_points, (int)errs[i].n_unconverged_panels);
+                if (any_host)
+                    aim_h5_sbuf_printf(sb, " %lld %d %d\n", (long long)errs[i].n_points,
+                                       (int)errs[i].n_unconverged_panels, (int)atoms[i].host_basin);
+                else
+                    aim_h5_sbuf_printf(sb, " %lld %d\n", (long long)errs[i].n_points, (int)errs[i].n_unconverged_panels);
             }
             aim_h5_sbuf_printf(sb, "</AIM Atomic Basins>\n");
         }
@@ -3454,8 +3462,8 @@ static int32_t aim_h5_parse_wfx_result_sections(
                     if (aim_h5_read_ints_cur(&p, c_end, 1, &vtmp)) ver_tag = vtmp;
                 }
             }
-            if (ver_tag != 1 && ver_tag != 2) return AIM_ERR_PARSE;
-            int32_t n_reals = (ver_tag == 2) ? 19 : 20;
+            if (ver_tag != 1 && ver_tag != 2 && ver_tag != 3) return AIM_ERR_PARSE;
+            int32_t n_reals = (ver_tag >= 2) ? 19 : 20;
             parsed_nat = nat;
             parsed_has_bie = hbie ? 1 : 0;
             aim_atom_result *atoms = (aim_atom_result *)calloc((size_t)nat, sizeof(aim_atom_result));
@@ -3463,16 +3471,18 @@ static int32_t aim_h5_parse_wfx_result_sections(
             if (!atoms || !errs) { free(atoms); free(errs); return AIM_ERR_NOMEM; }
             int ok = 1;
             for (int32_t i = 0; ok && i < nat; ++i) {
-                int32_t idx1 = 0, nun = 0;
+                int32_t idx1 = 0, nun = 0, host1 = 0;
                 int64_t npt = 0;
                 double vals[20] = {0};
                 if (!aim_h5_read_ints_cur(&p, c_end, 1, &idx1) ||
                     !aim_h5_read_reals_allow_nan_cur(&p, c_end, n_reals, vals) ||
                     !aim_h5_read_i64_cur(&p, c_end, 1, &npt) ||
-                    !aim_h5_read_ints_cur(&p, c_end, 1, &nun)) {
+                    !aim_h5_read_ints_cur(&p, c_end, 1, &nun) ||
+                    (ver_tag >= 3 && !aim_h5_read_ints_cur(&p, c_end, 1, &host1))) {
                     ok = 0;
                     break;
                 }
+                atoms[i].host_basin = host1;
                 int off = (ver_tag >= 2) ? 13 : 14;
                 atoms[i].atom_index = (idx1 > 0) ? (idx1 - 1) : -1;
                 atoms[i].nuclear_charge = vals[0];

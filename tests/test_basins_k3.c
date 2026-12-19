@@ -1,0 +1,146 @@
+/*
+ * test_basins_k3.c - the bookkeeping of basins and nuclei that CONVENTIONS.md K3 asks for.
+ *
+ *   1. A nucleus with no maximum of its own lies inside the basin of the attractor that the steepest ascent from it
+ *      reaches, which is then a multi-nuclear basin, named. Its row keeps the nucleus and carries no population, no
+ *      charge and no energy; its charge and its nuclear repulsion are the basin's, so that no empty basin carries
+ *      energy and the sum over the basins still equals the energy of the molecule (blocker B26).
+ *   2. The host of a nucleus survives the round trips through the WFX and JSON containers.
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim.h"
+#include "aim_test_threads.h"
+#include "basins_k3_fixtures.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_WIN32)
+#  include <process.h>
+#  define AIM_TEST_PID() ((int)_getpid())
+#else
+#  include <unistd.h>
+#  define AIM_TEST_PID() ((int)getpid())
+#endif
+
+static int g_failures = 0;
+#define CHECK(cond, msg) \
+    do { if (!(cond)) { fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg)); ++g_failures; } } while (0)
+
+static void scratch(char *out, size_t cap, const char *name)
+{
+    (void)snprintf(out, cap, "%s/k3_%d_%s", AIM_BINARY_DIR, AIM_TEST_PID(), name);
+}
+
+static int multinuclear_basin(aim_ctx *ctx)
+{
+    char wfx[1024], h5[1024], wfx2[1024], h5b[1024], js[1024], h5c[1024];
+    scratch(wfx, sizeof(wfx), "shoulder.wfx");
+    scratch(h5, sizeof(h5), "shoulder.aimh5");
+    scratch(wfx2, sizeof(wfx2), "shoulder_back.wfx");
+    scratch(h5b, sizeof(h5b), "shoulder_back.aimh5");
+    scratch(js, sizeof(js), "shoulder.json");
+    scratch(h5c, sizeof(h5c), "shoulder_json.aimh5");
+    (void)remove(h5); (void)remove(h5b); (void)remove(h5c);
+    CHECK(k3_write_shoulder_proton(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK, "write the shoulder-proton fixture");
+
+    int32_t n_cps = 0, n_rows = 0;
+    const int32_t rc = aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 1, &n_cps, &n_rows);
+    CHECK(rc == AIM_OK, "a nucleus held by another basin is a state to report, not a failed run");
+    aim_cp cps[8];
+    aim_cp_search_report rep;
+    int32_t n_top = 0;
+    CHECK(aim_h5_read_topology(h5, &n_top, 8, cps, &rep) == AIM_OK && rep.counts_nbrc[0] == 1 &&
+          rep.counts_nbrc[1] == 0 && rep.counts_nbrc[2] == 0 && rep.counts_nbrc[3] == 0 && rep.euler == 1,
+          "the density has one maximum, on He: one nucleus has no attractor of its own");
+    CHECK(n_rows == 2, "one row per nucleus");
+
+    aim_atom_result row[2];
+    memset(row, 0, sizeof(row));
+    int32_t n = 0, has_bie = 0;
+    CHECK(aim_h5_read_basins(h5, &n, &has_bie, 2, row, NULL) == AIM_OK && n == 2 && has_bie == 1, "read the basin rows");
+
+    /* the basin: He, with the proton inside it */
+    CHECK(row[0].atom_index == 0 && row[0].host_basin == 0, "row 0 is a basin");
+    CHECK(fabs(row[0].nuclear_charge - 3.0) < 1e-12, "a multi-nuclear basin reports the sum of its nuclear charges");
+    CHECK(fabs(row[0].N - 2.0) < 1e-4, "all the electrons are in the one basin");
+    CHECK(fabs(row[0].q - (3.0 - row[0].N)) < 1e-12, "the charge of a multi-nuclear basin is the sum of the Z minus N");
+    /* the nucleus: no population, charge or energy */
+    CHECK(row[1].atom_index == 1 && row[1].host_basin == 1, "row 1 is the proton, held by the basin of row 0");
+    CHECK(row[1].N == 0.0 && row[1].nuclear_charge == 0.0 && row[1].q == 0.0, "the held nucleus has no population or charge");
+    CHECK(row[1].G == 0.0 && row[1].K == 0.0 && row[1].L == 0.0, "the held nucleus has no kinetic integrals");
+    CHECK(row[1].V_BIE == 0.0 && row[1].E_BIE == 0.0, "no empty basin carries energy");
+    for (int i = 0; i < 2; ++i) {
+        CHECK(row[i].N != 0.0 || (row[i].E_BIE == 0.0 && row[i].V_BIE == 0.0), "an empty row carries no energy");
+    }
+
+    /* the nuclear repulsion of H goes with the basin that holds it: all of it, 2 * 1 / 1.5, is on row 0 */
+    double v_nn[2] = {NAN, NAN};
+    int32_t nr = 0, nc = 0;
+    CHECK(aim_h5_read_bie_matrix(h5, "V_nn_half", &nr, &nc, 2, v_nn) == AIM_OK && nr == 2 && nc == 1 &&
+          fabs(v_nn[0] - 2.0 * 1.0 / 1.5) < 1e-12 && v_nn[1] == 0.0,
+          "the nuclear repulsion of the nucleus without an attractor is on the basin that holds it");
+
+    /* the sum over the basins is the energy of the molecule, computed from the wavefunction alone */
+    int32_t fmt = 0, st = AIM_OK;
+    aim_wfn *wfn = aim_wfn_load_file(h5, &fmt, NULL, NULL, &st);
+    aim_energy_breakdown e;
+    memset(&e, 0, sizeof(e));
+    CHECK(wfn && aim_recompute_total_energy(NULL, wfn, NULL, &e) == AIM_OK, "independent molecular energy");
+    if (wfn) aim_wfn_destroy(wfn);
+    printf("shoulder proton: sum_E_BIE=%.9f molecular=%.9f dE=%.2e host row E=%.9f\n",
+           row[0].E_BIE + row[1].E_BIE, e.e_total, row[0].E_BIE + row[1].E_BIE - e.e_total, row[0].E_BIE);
+    CHECK(fabs((row[0].E_BIE + row[1].E_BIE) - e.e_total) < 1e-4, "the sum over the basins equals the molecular energy");
+
+    /* the report names the multi-nuclear basin */
+    aim_multinuclear_basin mn[2];
+    int32_t n_mn = -1;
+    CHECK(aim_h5_read_multinuclear_basins(h5, 2, mn, &n_mn) == AIM_OK && n_mn == 1 && mn[0].basin_row == 0 &&
+          mn[0].n_nuclei == 2 && mn[0].nuclei[0] == 0 && mn[0].nuclei[1] == 1 && strcmp(mn[0].name, "He1+H2") == 0 &&
+          fabs(mn[0].nuclear_charge - 3.0) < 1e-12 && fabs(mn[0].N - row[0].N) < 1e-12 &&
+          fabs(mn[0].q - row[0].q) < 1e-12, "the multi-nuclear basin is listed and named");
+    int32_t n_count = -1;
+    CHECK(aim_h5_read_multinuclear_basins(h5, 0, NULL, &n_count) == AIM_OK && n_count == 1, "count without a buffer");
+
+    /* the host survives the containers */
+    aim_atom_result back[2];
+    memset(back, 0, sizeof(back));
+    CHECK(aim_h5_to_wfx(h5, wfx2) == AIM_OK && aim_wfx_to_h5(wfx2, h5b) == AIM_OK &&
+          aim_h5_read_basins(h5b, &n, &has_bie, 2, back, NULL) == AIM_OK && n == 2 &&
+          back[0].host_basin == 0 && back[1].host_basin == 1 && back[1].E_BIE == 0.0 &&
+          fabs(back[0].nuclear_charge - 3.0) < 1e-12, "WFX container round trip keeps the host");
+    memset(back, 0, sizeof(back));
+    CHECK(aim_convert_container(h5, js) == AIM_OK && aim_convert_container(js, h5c) == AIM_OK &&
+          aim_h5_read_basins(h5c, &n, &has_bie, 2, back, NULL) == AIM_OK && n == 2 &&
+          back[0].host_basin == 0 && back[1].host_basin == 1 && fabs(back[0].nuclear_charge - 3.0) < 1e-12,
+          "JSON container round trip keeps the host");
+
+    (void)remove(wfx); (void)remove(wfx2); (void)remove(h5); (void)remove(h5b); (void)remove(js); (void)remove(h5c);
+    return 0;
+}
+
+int main(void)
+{
+    if (!aim_has_hdf5()) {
+        printf("basins_k3: HDF5 is not available; nothing to test\n");
+        return 0;
+    }
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OPENMP, AIM_TEST_THREAD_COUNT);
+    if (!ctx) {
+        fprintf(stderr, "FAIL: context\n");
+        return 1;
+    }
+    multinuclear_basin(ctx);
+    aim_ctx_destroy(ctx);
+    if (g_failures) {
+        fprintf(stderr, "basins_k3: %d check(s) failed\n", g_failures);
+        return 1;
+    }
+    printf("basins_k3: all checks passed\n");
+    return 0;
+}

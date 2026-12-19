@@ -2314,6 +2314,73 @@ static int aim_flow_check_launch_sphere(const aim_wfn *wfn, const aim_density_so
     return passed;
 }
 
+/* The attractor whose capture ball the steepest ascent from x0 enters, or -1. One unit-speed adaptive step at a time,
+ * the same stepper that traces bond paths; the ascent is abandoned where it stalls or after a long path. */
+static int32_t aim_flow_ascend_to_capture(
+    const aim_density_source *source, double *scratch, const double x0[3],
+    int32_t n_attractors, const double *attractor_xyz, const double *capture)
+{
+    double cur[3] = {x0[0], x0[1], x0[2]}, next[3];
+    double step = 0.01;
+    int32_t rejections = 0;
+    for (int32_t it = 0; it < 200000; ++it) {
+        double dmin = DBL_MAX;
+        int32_t nearest = -1;
+        for (int32_t a = 0; a < n_attractors; ++a) {
+            const double d = aim_flow_distance(cur, &attractor_xyz[3 * (size_t)a]);
+            if (d < dmin) { dmin = d; nearest = a; }
+        }
+        if (nearest >= 0 && dmin <= capture[nearest]) return nearest;
+        const double h_max = fmin(0.1, fmax(0.004, 0.35 * dmin));
+        double accepted = 0.0;
+        const int32_t rc = aim_topology_flow_advance(source, scratch, cur, 1, h_max, &step, &rejections, next, &accepted);
+        if (rc != AIM_OK || !(accepted > 0.0)) return -1;
+        memcpy(cur, next, sizeof(cur));
+    }
+    return -1;
+}
+
+AIM_INTERNAL int32_t aim_flow_nucleus_hosts(
+    const aim_density_source *source, int32_t n_attractors, const double *attractor_xyz,
+    int32_t n_centers, const double *center_xyz, const int32_t *owns_basin, int32_t *host_out)
+{
+    if (!source || !source->eval || !host_out || n_centers < 0 || (n_centers > 0 && (!center_xyz || !owns_basin)) ||
+        n_attractors < 0 || (n_attractors > 0 && !attractor_xyz)) return AIM_ERR_ARG;
+    for (int32_t a = 0; a < n_centers; ++a) host_out[a] = owns_basin[a] ? -2 : -1;
+    if (n_attractors < 1) return AIM_OK;
+    const size_t n_scratch = (size_t)(source->n_scratch > 0 ? source->n_scratch : 1);
+    double *scratch = (double *)calloc(n_scratch, sizeof(double));
+    double *capture = (double *)malloc((size_t)n_attractors * sizeof(double));
+    if (!scratch || !capture) { free(scratch); free(capture); return AIM_ERR_NOMEM; }
+    for (int32_t a = 0; a < n_attractors; ++a) {
+        double nearest_other = DBL_MAX;
+        for (int32_t b = 0; b < n_attractors; ++b) {
+            if (b == a) continue;
+            const double d = aim_flow_distance(&attractor_xyz[3 * (size_t)a], &attractor_xyz[3 * (size_t)b]);
+            if (d < nearest_other) nearest_other = d;
+        }
+        capture[a] = fmin(0.05, 0.25 * nearest_other);
+    }
+    static const double axes[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    const double displacement = 1e-3;
+    for (int32_t a = 0; a < n_centers; ++a) {
+        if (owns_basin[a]) continue;
+        const double *r = &center_xyz[3 * (size_t)a];
+        const int32_t first = aim_flow_ascend_to_capture(source, scratch, r, n_attractors, attractor_xyz, capture);
+        int32_t host = first;
+        for (int k = 0; k < 6 && host >= 0; ++k) {
+            const double p[3] = {r[0] + displacement * axes[k][0], r[1] + displacement * axes[k][1],
+                                 r[2] + displacement * axes[k][2]};
+            if (aim_flow_ascend_to_capture(source, scratch, p, n_attractors, attractor_xyz, capture) != first)
+                host = -1;
+        }
+        host_out[a] = host;
+    }
+    free(scratch);
+    free(capture);
+    return AIM_OK;
+}
+
 AIM_INTERNAL int32_t aim_flow_center_for_attractor(const aim_density_source *source, const double xyz[3])
 {
     if (!source || !source->center_xyz || source->n_centers < 1) return -1;

@@ -447,6 +447,7 @@ static int32_t aim_json_export_impl(const char *src_path, const char *json_out_p
                 fputs(", \"E_BIE\": ", fp); aim_json_fput_num(fp, at[a].E_BIE);
                 fputs(", \"dV_surf\": ", fp); aim_json_fput_num(fp, at[a].dV_surf);
                 fputs(", \"lambda_loc\": ", fp); aim_json_fput_num(fp, at[a].lambda_loc);
+                if (at[a].host_basin != 0) fprintf(fp, ", \"host_basin\": %d", (int)at[a].host_basin);
                 fprintf(fp, "}%s\n", (a + 1 < nb) ? "," : "");
             }
             fprintf(fp, "    ]\n  }");
@@ -825,6 +826,9 @@ static int32_t aim_json_import_impl(const char *json_path, const char *h5_out_pa
             for (size_t j = 0; j < sizeof(names)/sizeof(names[0]); ++j)
                 if (!aim_json_read_f64_after(aim_json_find_key_bie_compat(obj, end, names[j], legacy[j]), values[j]))
                     rc = AIM_ERR_PARSE;
+            /* K3 host column: absent in files written before 0.0.2, where every row is a basin */
+            const char *host_key = aim_json_find_key_in_section(obj, end, "host_basin");
+            if (host_key && !aim_json_read_i32_after(host_key, &at->host_basin)) rc = AIM_ERR_PARSE;
         }
         if (*cur != ']') rc = AIM_ERR_PARSE;
         if (rc == AIM_OK) rc = aim_h5_write_basins(h5_out_path, n, atoms, NULL, has_bie);

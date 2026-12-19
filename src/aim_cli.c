@@ -532,6 +532,12 @@ typedef struct aim_cli_summary {
     int32_t population_tolerance_override;
     int32_t has_gaussian_df;
     aim_gaussian_df_options df_options;
+    int32_t n_basins;                   /* rows of the basin table that are basins (K3): not nuclei held by another */
+    int32_t n_multinuclear;             /* basins that contain more than one nucleus */
+    aim_multinuclear_basin multinuclear[8];
+    int32_t n_unassigned;               /* nuclei on a zero-flux surface: reported, not assigned */
+    int32_t unassigned[8];
+
     int     refused;                    /* the run found no isolated attractor and wrote no basin table (K3) */
     int32_t refusal_degenerate_points;
     char    refusal_code[64];
@@ -1128,6 +1134,15 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
         sum->sum_K = sum_k;
         sum->sum_E_BIE = (sum->has_bie && n_e_finite == sum->nat) ? sum_ei : NAN;
         sum->n_unconverged_basins = n_unc;
+        for (int32_t i = 0; i < sum->nat; ++i) {
+            if (atoms[i].host_basin == 0) ++sum->n_basins;
+            else if (atoms[i].host_basin < 0) {
+                if (sum->n_unassigned < 8) sum->unassigned[sum->n_unassigned] = atoms[i].atom_index;
+                ++sum->n_unassigned;
+            }
+        }
+        int32_t n_multi = 0;
+        if (aim_h5_read_multinuclear_basins(spec, 8, sum->multinuclear, &n_multi) == AIM_OK) sum->n_multinuclear = n_multi;
     }
     sum->has_native = sum->has_bie && aim_h5_read_4c_native(spec, &sum->native) == AIM_OK;
 
@@ -1260,6 +1275,22 @@ static void print_mol_line(const char *label, const aim_cli_summary *s)
     }
 }
 
+/* CONVENTIONS.md K3: name the basins that hold more than one nucleus, and the nuclei that no basin could be shown to
+ * hold. Printed on the line after the molecule line; nothing is printed when every basin holds one attractor's nucleus. */
+static void print_multinuclear(const aim_cli_summary *s)
+{
+    const int32_t shown = s->n_multinuclear < 8 ? s->n_multinuclear : 8;
+    for (int32_t i = 0; i < shown; ++i) {
+        const aim_multinuclear_basin *m = &s->multinuclear[i];
+        printf("  MULTINUCLEAR basin %d (%s): %d nuclei, Z=%.6f N=%.6f q=%.6f; the nuclear terms of the nuclei without "
+               "an attractor of their own are on this basin and no empty basin carries energy\n",
+               (int)(m->basin_row + 1), m->name, (int)m->n_nuclei, m->nuclear_charge, m->N, m->q);
+    }
+    for (int32_t i = 0; i < s->n_unassigned && i < 8; ++i)
+        printf("  UNASSIGNED nucleus %d lies on a zero-flux surface: reported, not assigned; it keeps its own nuclear terms\n",
+               (int)(s->unassigned[i] + 1));
+}
+
 static const char *cli_selector_mark_name(int32_t mark)
 {
     if (mark == AIM_MARK_YES) return "yes";
@@ -1341,6 +1372,26 @@ static int write_run_json(
             (int)s->counts_nbrc[2], (int)s->counts_nbrc[3]);
     fprintf(fp, "  \"euler\": %d,\n", (int)s->euler);
     fprintf(fp, "  \"n_atoms\": %d,\n", (int)s->nat);
+    /* K3: n_atoms counts the rows of the basin table, one per nucleus and per non-nuclear attractor; n_basins counts
+     * the rows that are basins. They differ when a nucleus with no attractor of its own lies inside another basin. */
+    fprintf(fp, "  \"n_basins\": %d,\n", (int)(s->refused ? 0 : s->n_basins));
+    fputs("  \"multinuclear_basins\": [", fp);
+    for (int32_t i = 0; i < s->n_multinuclear && i < 8; ++i) {
+        const aim_multinuclear_basin *m = &s->multinuclear[i];
+        fprintf(fp, "%s{\"basin\": %d, \"name\": ", i ? ", " : "", (int)(m->basin_row + 1));
+        write_json_str(fp, m->name);
+        fputs(", \"nuclei\": [", fp);
+        for (int32_t k = 0; k < m->n_nuclei && k < AIM_MULTINUCLEAR_MAX_NUCLEI; ++k)
+            fprintf(fp, "%s%d", k ? ", " : "", (int)(m->nuclei[k] + 1));
+        fputs("], \"nuclear_charge\": ", fp); write_json_f64(fp, m->nuclear_charge);
+        fputs(", \"N\": ", fp); write_json_f64(fp, m->N);
+        fputs(", \"q\": ", fp); write_json_f64(fp, m->q);
+        fputs("}", fp);
+    }
+    fputs("],\n", fp);
+    fputs("  \"unassigned_nuclei\": [", fp);
+    for (int32_t i = 0; i < s->n_unassigned && i < 8; ++i) fprintf(fp, "%s%d", i ? ", " : "", (int)(s->unassigned[i] + 1));
+    fputs("],\n", fp);
     fprintf(fp, "  \"n_unconverged_basins\": %d,\n", (int)s->n_unconverged_basins);
     fputs("  \"sum_N\": ", fp); write_json_f64(fp, s->sum_N); fputs(",\n", fp);
     fputs("  \"sum_L\": ", fp); write_json_f64(fp, s->sum_L); fputs(",\n", fp);
@@ -2323,6 +2374,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     putchar('\n');
     if (diagnostics) printf("DIAGNOSTICS %s group=/aim/diagnostics components=%u\n", out_h5, (unsigned)diagnostics);
     print_mol_line("root", &sum);
+    print_multinuclear(&sum);
     if (sum.eval_mode == AIM_DF_MODE_ONLY || sum.research_grade == 0) {
         fprintf(stderr,
                 "NOTICE [CARTOON MODE]: eval_mode=df_only research_grade=0 (pure Gaussian DF; excluded from --audit/--qc-energy).\n");
@@ -2670,6 +2722,7 @@ static int cli_verify_one(
         return 1;
     }
     print_mol_line(label, &sum);
+    print_multinuclear(&sum);
     if (!audit) return 0;
     if (sum.eval_mode == AIM_DF_MODE_ONLY || sum.research_grade == 0) {
         printf("  AUDIT %s eval_mode=%s research_grade=%d reason=non_research_df_only status=failed\n",

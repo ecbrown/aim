@@ -1521,6 +1521,21 @@ if(AIM_HDF5_FOUND)
   add_dependencies(test_basins_refusal_cli_c aim_cli)
 endif()
 
+# A nucleus without an attractor of its own lies in a named multi-nuclear basin and no empty basin carries energy,
+# CONVENTIONS.md K3 (blocker B26).
+if(AIM_HDF5_FOUND)
+  aim_add_c_test_pair(c_basins_k3 basins_k3)
+  add_executable(test_basins_k3_cli_c tests/test_basins_k3_cli.c)
+  target_link_libraries(test_basins_k3_cli_c PRIVATE aim)
+  target_compile_definitions(test_basins_k3_cli_c PRIVATE
+    AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+  aim_apply_c_flags(test_basins_k3_cli_c FALSE)
+  add_test(NAME c_basins_k3_cli COMMAND test_basins_k3_cli_c)
+  add_dependencies(test_basins_k3_cli_c aim_cli)
+endif()
+
 # 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_integral_providers.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_qc_programs.cmake")

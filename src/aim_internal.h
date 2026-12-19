@@ -1164,7 +1164,20 @@ typedef struct aim_freq_rdm_block {
 
 AIM_INTERNAL void aim_freq_rdm_blocks_free(void *blocks, int32_t count);
 
+/* Element symbol of atomic number z in 1..118, else NULL. */
+AIM_INTERNAL const char *aim_element_symbol(int32_t z);
+
 AIM_INTERNAL int32_t aim_flow_center_for_attractor(const aim_density_source *source, const double xyz[3]);
+
+/* CONVENTIONS.md K3. For each center a with owns_basin[a] == 0 (a nucleus of positive charge that no listed attractor
+ * belongs to), host_out[a] is the index of the listed attractor whose basin contains it: the steepest ascent of the
+ * density from the nucleus ends within a capture ball of that attractor, and so does the ascent from six points 1e-3
+ * bohr from the nucleus on the axes. Where the seven ascents do not agree, or one does not end in a capture ball, the
+ * nucleus is taken to lie on a zero-flux surface (or to be unresolved) and host_out[a] is -1. For a center with
+ * owns_basin[a] != 0, host_out[a] is -2 and nothing is evaluated. */
+AIM_INTERNAL int32_t aim_flow_nucleus_hosts(
+    const aim_density_source *source, int32_t n_attractors, const double *attractor_xyz,
+    int32_t n_centers, const double *center_xyz, const int32_t *owns_basin, int32_t *host_out);
 AIM_INTERNAL int32_t aim_integrate_basins_tol_estimates(
     aim_ctx *ctx, const aim_wfn *wfn,
     double tol_N, double tol_L, int32_t compute_bie,

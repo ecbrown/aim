@@ -1,0 +1,103 @@
+/*
+ * test_basins_k3_cli.c - what the command line reports of CONVENTIONS.md K3.
+ *
+ *   * A nucleus without an attractor of its own lies in another basin: `aim run` names the multi-nuclear basin on the
+ *     terminal and in the JSON summary, and `aim verify --audit` finds the energy of the molecule in the sum over the
+ *     basins (blocker B26).
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "aim.h"
+#include "basins_k3_fixtures.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if !defined(_WIN32)
+#  include <sys/wait.h>
+#  include <unistd.h>
+#else
+#  include <process.h>
+#  define popen _popen
+#  define pclose _pclose
+#  define getpid _getpid
+#endif
+
+static int g_failures = 0;
+#define CHECK(cond, msg) \
+    do { if (!(cond)) { fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg)); ++g_failures; } } while (0)
+
+static int run_capture(const char *cmd, char *buf, size_t cap)
+{
+    FILE *fp = popen(cmd, "r");
+    if (!fp) return -1;
+    size_t used = 0;
+    while (used + 1u < cap) {
+        const size_t got = fread(buf + used, 1u, cap - 1u - used, fp);
+        if (got == 0) break;
+        used += got;
+    }
+    buf[used] = '\0';
+    const int st = pclose(fp);
+#if !defined(_WIN32)
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+#else
+    return st;
+#endif
+}
+
+static int read_file(const char *path, char *buf, size_t cap)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    const size_t got = fread(buf, 1u, cap - 1u, fp);
+    buf[got] = '\0';
+    fclose(fp);
+    return 1;
+}
+
+int main(void)
+{
+    if (!aim_has_hdf5()) {
+        printf("basins_k3_cli: HDF5 is not available; nothing to test\n");
+        return 0;
+    }
+    const char *bin = AIM_CLI_BIN_PATH;
+    const int pid = (int)getpid();
+    char wfx[1024], h5[1024], js[1024], cmd[4096], out[65536], file[65536];
+
+    /* a nucleus without an attractor of its own */
+    snprintf(wfx, sizeof(wfx), "%s/k3cli_%d_shoulder.wfx", AIM_BINARY_DIR, pid);
+    snprintf(h5, sizeof(h5), "%s/k3cli_%d_shoulder.aimh5", AIM_BINARY_DIR, pid);
+    snprintf(js, sizeof(js), "%s/k3cli_%d_shoulder.json", AIM_BINARY_DIR, pid);
+    CHECK(k3_write_shoulder_proton(wfx), "write the shoulder-proton fixture");
+    snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --ints 1 --cpus 2 -q --json \"%s\" 2>&1",
+             bin, wfx, h5, js);
+    CHECK(run_capture(cmd, out, sizeof(out)) == 0, "aim run completes");
+    CHECK(strstr(out, "MULTINUCLEAR basin 1 (He1+H2)") != NULL, "the terminal names the multi-nuclear basin");
+    CHECK(strstr(out, "atoms= 2") != NULL && strstr(out, "has_bie=1") != NULL, "the molecule line");
+    CHECK(read_file(js, file, sizeof(file)) && strstr(file, "\"status\": \"completed\"") != NULL,
+          "a nucleus held by another basin is not a warning");
+    CHECK(strstr(file, "\"n_basins\": 1") != NULL && strstr(file, "\"multinuclear_basins\": [{\"basin\": 1, \"name\": \"He1+H2\", "
+                        "\"nuclei\": [1, 2], \"nuclear_charge\": 3,") != NULL, "the JSON summary names the multi-nuclear basin");
+    CHECK(strstr(file, "\"unassigned_nuclei\": []") != NULL, "no nucleus is unassigned");
+    snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\" 2>&1", bin, h5);
+    CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "energy_closure=passed") != NULL &&
+          strstr(out, "status=passed") != NULL && strstr(out, "MULTINUCLEAR basin 1 (He1+H2)") != NULL,
+          "the audit closes the energy over the basins and names the multi-nuclear basin");
+    (void)remove(wfx); (void)remove(h5); (void)remove(js);
+
+    if (g_failures) {
+        fprintf(stderr, "basins_k3_cli: %d check(s) failed\n", g_failures);
+        return 1;
+    }
+    printf("basins_k3_cli: all checks passed\n");
+    return 0;
+}
