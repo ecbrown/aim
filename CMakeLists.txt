@@ -1655,6 +1655,14 @@ foreach(_aim_gasscf_sym_case water ethylene ethylene_noisy n2 n2_66 o2 ch2 oh_pi
 endforeach()
 unset(_aim_gasscf_sym_case)
 
+# 9e. The state that the native SCF converged to (src/aim_wfx_write.c): aufbau, and the shells that the density splits between
+#     occupied and virtual orbitals (internal report: static library, no hosted twin).
+add_executable(test_scf_state_c tests/test_scf_state.c)
+target_link_libraries(test_scf_state_c PRIVATE aim_static)
+target_include_directories(test_scf_state_c PRIVATE src)
+aim_apply_c_flags(test_scf_state_c FALSE)
+add_test(NAME c_scf_state COMMAND test_scf_state_c)
+
 # Match each threaded verification executable to its CTest allocation.
 get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(tgt IN LISTS AIM_ALL_TARGETS)
@@ -1688,7 +1696,7 @@ list(APPEND _aim_worker_tests ${AIM_SCF_SYM_TESTS})
 list(APPEND AIM_SLOW_TESTS c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshell c_scf_sym_alkane c_grid_sym_tetragonal
      c_grid_sym_supercell c_grid_sym_perturbed c_grid_sym_uniform)
 # symmetry item K: these tests own the configured AIM pool; the ethylene one takes about ten seconds
-list(APPEND _aim_worker_tests ${AIM_GASSCF_SYM_TESTS})
+list(APPEND _aim_worker_tests ${AIM_GASSCF_SYM_TESTS} c_scf_state)
 list(APPEND AIM_SLOW_TESTS c_gasscf_sym_ethylene c_gasscf_sym_ethylene_noisy c_gasscf_sym_ch3_converged)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)

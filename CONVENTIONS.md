@@ -127,6 +127,16 @@ Automated engineering agents and verification workflows are first-class citizens
      operations) with leakages of $10^{-13}$, where the gradient alone left $2\times10^{-7}$ to $7\times10^{-7}$ under 20 of
      the 24 operations of benzene. A triplet O$_2$ or a hole in a degenerate set of an open shell (ROHF) keeps its integer
      occupations: its density is invariant only under the subgroup that keeps its occupied component.
+     What the SCF converged to is checked and reported (`aim_scf_sym_report.aufbau_*`, `n_split`, `e_symmetric`, `flag`;
+     `aim_wfn_scf_flag(wfn)`; `aim_last_error_detail()` right after the call). The effective Fock operator of the converged density
+     is compared with the occupations: an occupied orbital above a virtual one (or above the open-shell orbitals) by more than
+     $10^{-5}$ Ha is not aufbau and the call returns NULL, with the gap in the detail. A degenerate level of the core Hamiltonian
+     is a shell of the point group; if the closed-shell density occupies its members unlike one another (the occupations are the
+     eigenvalues of the projection of the density on the level; spread above $10^{-3}$) the symmetry is broken, which is
+     flagged and never refused, because it can be the ground state (the $\sigma^8\pi^2$ determinant of OH$^-$, HF and the
+     stretched N$_2$ in the compact basis of the library lies below the cylindrical one). The two symmetric states it is a
+     broken form of, the shell filled and the shell emptied, are converged with whole levels occupied and their energies are in
+     the flag; if one is lower and aufbau, the iteration landed in the wrong state and it is the state returned.
    - **GASSCF** (`src/aim_gasscf_sym.c`, `src/aim_gasscf.c`). aim's own GASSCF uses the group of the native SCF in four places,
      each verified at run time and each falling back to $C_1$ (`aim_gasscf_state.sym` reports them; `--symmetry off` and
      `report` run the $C_1$ code bit for bit). (1) The Coulomb and exchange matrices of the inactive and the active density and

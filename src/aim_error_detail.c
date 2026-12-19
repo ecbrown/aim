@@ -14,7 +14,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 
-#define AIM_ERROR_DETAIL_CAP 384
+#define AIM_ERROR_DETAIL_CAP 512
 
 static _Thread_local char aim_error_detail_buf[AIM_ERROR_DETAIL_CAP];
 

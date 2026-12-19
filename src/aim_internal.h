@@ -298,6 +298,22 @@ typedef struct aim_scf_sym_report {
     double  block_error;        /* worst difference of the sampled Fock blocks between the reduced and the explicit build */
     int64_t quartets_computed;  /* shell quartets evaluated */
     int64_t quartets_equivalent;/* shell quartets the same builds evaluate in C1 (computed plus the images they stand for) */
+    /* the state that the iteration converged to (aim_wfx_write.c) */
+    int32_t aufbau_checked;     /* 1: the occupations were compared with the energies of the converged effective Fock operator */
+    int32_t aufbau_ok;          /* 1: no occupied orbital lies above a virtual one by more than AIM_SCF_AUFBAU_TOL */
+    double  aufbau_gap;         /* the largest (energy of an occupied orbital - the lowest energy above its class), Ha */
+    int32_t n_split;            /* degenerate levels of the core Hamiltonian whose members the density does not occupy alike (closed shells) */
+    double  split_spread;       /* the largest spread of the occupation of the members of such a level: 0 whole, 1 one full and one empty */
+    double  split_energy;       /* the core-Hamiltonian energy of that level, Ha */
+    int32_t split_members;      /* its members, */
+    int32_t split_occupied;     /* and how many of them are occupied */
+    int32_t symmetric_tried;    /* 1: the SCF was also run with whole degenerate levels occupied, the symmetric configuration */
+    double  e_symmetric;        /* its total energy, Ha (0: it did not converge, or was not tried) */
+    double  e_broken;           /* the total energy of the state with the split level, which the first attempts found */
+    int32_t symmetric_used;     /* 1: the symmetric configuration was the lower one, and is the state of the wavefunction */
+    int32_t symmetric_filled;   /* the lower symmetric configuration has the split shell completed (1) or emptied (0) */
+    double  e_sym_filled, e_sym_emptied; /* the total energies of the two symmetric configurations, the shell filled and emptied (0: did not converge) */
+    char    flag[512];          /* "" or the words of the flag; aim_last_error_detail() returns them after the call that made them */
 } aim_scf_sym_report;
 
 struct aim_wfn {
