@@ -1607,7 +1607,7 @@ endforeach()
 # 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
 # at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
 # and also gets the label hosted. Any other test is quick.
-set(AIM_SLOW_TESTS manual_series_verify manual_provenance_verify c_manual_provenance c_params_subsystems
+set(AIM_SLOW_TESTS manual_series_verify manual_provenance_verify c_manual_provenance
     c_fci_stark c_fci_joint_shielding c_ion_precision c_mc_aim c_example_annulene_aromaticity
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o
@@ -1619,14 +1619,20 @@ set(AIM_SLOW_TESTS manual_series_verify manual_provenance_verify c_manual_proven
 set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_basin_flow_signed_permutations
     c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
-    c_density_jet_occupation c_ga44 c_h2p_lchem c_h5_workflows c_integrals c_integrals_h2p c_integrals_provider_libcint
-    c_lchem_comprehensive c_loader c_loader_4c_li2 c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
+    c_density_jet_occupation c_ga44 c_h5_workflows c_integrals c_integrals_h2p c_integrals_provider_libcint
+    c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
     c_symmetry_off c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()
+# blk/gate: cases added to the lists above, appended here and not edited into them, so that the lists merge with the
+# lists of the other branches. c_params_subsystems and the two runaways are slow (their measured run times are in the
+# commits that name them); c_h2p_lchem compares OpenMP with serial and c_loader_4c_li2 runs one fixture, so both own
+# the worker pool.
+list(APPEND AIM_SLOW_TESTS c_params_subsystems)
+list(APPEND _aim_worker_tests c_h2p_lchem c_loader_4c_li2)
 get_property(AIM_ALL_TESTS DIRECTORY PROPERTY TESTS)
 foreach(t IN LISTS AIM_ALL_TESTS)
   # A case that leaves a check out (no HDF5, a fixture that is not there, one worker where two are compared) says so on
