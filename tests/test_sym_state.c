@@ -14,6 +14,8 @@
  *      1e-4 bohr in its own mirror plane. Certified at 1e-3 the group is C3v; at a site tolerance of 1e-6 the
  *      attractors close only under {E, sigma_v}, which the flow then uses (three representatives, not four and not
  *      two), the state records that it was reduced, and the populations are those of the C1 run.
+ *   6. a Gaussian density-fitted cartoon has no pair density to test (its XC modes are not carried in a form the test reads):
+ *      the certificate judges it on rho and its gradient, and the cartoon of water is C2v, as the density it fits.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -326,6 +328,29 @@ int main(void)
         aim_ctx_destroy(ctx);
     }
     printf("ok: one site off its image\n");
+    {
+        aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        CHECK(ctx != NULL, "context");
+        const double Z[3] = {8.0, 1.0, 1.0};
+        const double xyz[9] = {0.0, 0.0, 0.22, 0.0, 1.43, -0.89, 0.0, -1.43, -0.89};
+        double e = 0.0;
+        aim_wfn *w = aim_wfn_from_geometry(ctx, 3, Z, xyz, 0, 1, &e);
+        CHECK(w != NULL, "native RHF water");
+        aim_gaussian_df_report rep;
+        int32_t st = 0;
+        aim_gaussian_df *gdf = aim_gaussian_df_build_wfn(ctx, w, NULL, NULL, &rep, &st);
+        CHECK(gdf != NULL && st == AIM_OK, "the density fit of water");
+        const aim_wfn *cw = aim_gaussian_df_cartoon_wfn(gdf);
+        CHECK(cw != NULL, "the cartoon");
+        aim_sym_group g;
+        CHECK(aim_sym_get_wfn(ctx, cw, &g) == AIM_OK && g.n_ops == 4 && strcmp(g.schoenflies, "C2v") == 0,
+              "the cartoon of water is certified C2v with 4 operations, got %s with %d", g.schoenflies, (int)g.n_ops);
+        aim_sym_group_free(&g);
+        aim_gaussian_df_destroy(gdf);
+        aim_wfn_destroy(w);
+        aim_ctx_destroy(ctx);
+    }
+    printf("ok: the density-fitted cartoon of water is certified C2v\n");
     printf("PASS: symmetry state\n");
     return 0;
 }

@@ -1329,8 +1329,12 @@ static int sym_verify_wfn_op(
                     double v = sym_xc_mode_bilinear(wfn, m, c1, c2);
                     xc_p += wfn->xc_lambdas[m] * v * v;
                 }
-                sym_resid_note(res, AIM_SYM_OBS_PAIR, fabs(xc_p - xc_pair_ref[q]),
-                               state_tol * 10.0 * (1.0 + fabs(xc_pair_ref[q])));
+                /* modes that the wavefunction does not carry in either form (a density-fitted cartoon) have no pair density to
+                 * test: the observable is not measured, and the operation is judged on the others */
+                if (isfinite(xc_p) && isfinite(xc_pair_ref[q])) {
+                    sym_resid_note(res, AIM_SYM_OBS_PAIR, fabs(xc_p - xc_pair_ref[q]),
+                                   state_tol * 10.0 * (1.0 + fabs(xc_pair_ref[q])));
+                }
             }
         }
     }
