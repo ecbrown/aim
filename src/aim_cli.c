@@ -4228,6 +4228,18 @@ static const char *cli_codata_name(int preset)
     return preset == AIM_ION_CONSTANTS_CODATA2014 ? "2014" : (preset == AIM_ION_CONSTANTS_CODATA2022 ? "2022" : "2018");
 }
 
+/* An observable that a rung of a series does not compute is printed as n/a, never as nan. The text lives in a ring of
+ * buffers so that one printf can take every value of a line; the command line is single threaded. */
+static const char *cli_val(const char *fmt, double v)
+{
+    static char ring[16][48];
+    static unsigned next;
+    char *out = ring[next++ % 16u];
+    if (isnan(v)) (void)snprintf(out, sizeof(ring[0]), "n/a");
+    else (void)snprintf(out, sizeof(ring[0]), fmt, v);
+    return out;
+}
+
 /* A reference that does not exist for a constants set is not printed as nan */
 static void cli_ref_text(double v, const char *fmt, char *out, size_t cap)
 {
@@ -4353,7 +4365,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
                    is_hd ? "HD+" : "H2+", rep.classical_R_bohr,
                    rep.classical_nuclei_z_bohr[0], rep.classical_nuclei_z_bohr[1],
                    rep.E_exp_ha, rep.R_exp_bohr, rep.nu01_exp_cm1);
-            printf("  Unavailable observables are printed as nan, unavailable CP counts and ranks as -1.\n");
+            printf("  Unavailable observables are printed as n/a, unavailable CP counts and ranks as -1.\n");
             printf("  Lab-Pinned GTO NEO-FCI (%s / %s): NR E0=%.8f Ha | positive-energy Dirac-Coulomb-Gaunt E0=%.8f Ha\n",
                    basis, neo_basis, rep.gto_neo_fci_nr_E0_ha, rep.gto_neo_fci_4c_E0_ha);
             printf("  Independent spin-averaged three-body Pauli benchmark, order alpha^2\n"
@@ -4367,22 +4379,26 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
                 const aim_h2p_series_rung *rg = &rep.rungs[r];
                 printf("  [%d] %-34s | Joint=%d | E0=%.8f Ha (|dE_exp|=%.2e Ha, %.3f cm^-1) | <R>=%.5f <1/R>=%.5f\n"
                        "      Expectation: %s\n"
-                       "      JointCP(R*=%.5f, ze*=%.5f, rank=%d, sig=%d) joint(NA=%.6f NB=%.6f dN=%.3e) | CompLine(NA=%.6f NB=%.6f zBCP=%.5f)\n"
-                       "      SpaceCP={%d,%d,%d,%d} | Spacetime(statRank=%d, evtRank=%d, evtSig=%d) | Stark c2_ex=%.4f c2_mod=%.4f shiftErr=%.2e | NMR(%.3f, %.3f) ppm\n",
+                       "      JointCP(R*=%s, ze*=%s, rank=%d, sig=%d) joint(NA=%s NB=%s dN=%s) | CompLine(NA=%s NB=%s zBCP=%s)\n"
+                       "      SpaceCP={%d,%d,%d,%d} | Spacetime(statRank=%d, evtRank=%d, evtSig=%d) | Stark c2_ex=%s c2_mod=%s shiftErr=%s | NMR(%s, %s) ppm\n",
                        r, rg->label, rg->is_joint_manifold, rg->E0_ha, rg->abs_err_vs_exp_ha, rg->abs_err_vs_exp_cm1,
                        rg->exp_R_bohr, rg->exp_inv_R_au, rg->expectation_definition,
-                       rg->joint_R_star_bohr, rg->joint_ze_rel_star_bohr, rg->joint_hess_rank, rg->joint_hess_sig,
-                       rg->joint_N_A, rg->joint_N_B, rg->joint_delta_N_BA,
-                       rg->comp_line_N_A, rg->comp_line_N_B, rg->comp_line_z_bcp_bohr,
+                       cli_val("%.5f", rg->joint_R_star_bohr), cli_val("%.5f", rg->joint_ze_rel_star_bohr),
+                       rg->joint_hess_rank, rg->joint_hess_sig,
+                       cli_val("%.6f", rg->joint_N_A), cli_val("%.6f", rg->joint_N_B), cli_val("%.3e", rg->joint_delta_N_BA),
+                       cli_val("%.6f", rg->comp_line_N_A), cli_val("%.6f", rg->comp_line_N_B),
+                       cli_val("%.5f", rg->comp_line_z_bcp_bohr),
                        rg->space_cp_nbrc[0], rg->space_cp_nbrc[1], rg->space_cp_nbrc[2], rg->space_cp_nbrc[3],
                        rg->spacetime_stationary_rank4, rg->spacetime_event_rank4, rg->spacetime_event_sig4,
-                       rg->stark_c2_exact_par, rg->stark_c2_model_par, rg->origin_shift_10bohr_err,
-                       rg->nmr_sigma_A_ppm, rg->nmr_sigma_B_ppm);
-                printf("      nu01=%.4f cm^-1 | coherent event time=%.8g au, midpoint z=%.8g bohr, gap=%.8g Ha\n"
-                       "      Shielding contributions (ppm): diamagnetic=(%.6f, %.6f), clamped electronic=(%.6f, %.6f)\n",
-                       rg->nu01_cm1, rg->spacetime_event_txyz[0], rg->spacetime_event_txyz[3], rg->spacetime_gap_ha,
-                       rg->nmr_sigma_dia_A_ppm, rg->nmr_sigma_dia_B_ppm, rg->nmr_sigma_clamped_A_ppm,
-                       rg->nmr_sigma_clamped_B_ppm);
+                       cli_val("%.4f", rg->stark_c2_exact_par), cli_val("%.4f", rg->stark_c2_model_par),
+                       cli_val("%.2e", rg->origin_shift_10bohr_err),
+                       cli_val("%.3f", rg->nmr_sigma_A_ppm), cli_val("%.3f", rg->nmr_sigma_B_ppm));
+                printf("      nu01=%s cm^-1 | coherent event time=%s au, midpoint z=%s bohr, gap=%s Ha\n"
+                       "      Shielding contributions (ppm): diamagnetic=(%s, %s), clamped electronic=(%s, %s)\n",
+                       cli_val("%.4f", rg->nu01_cm1), cli_val("%.8g", rg->spacetime_event_txyz[0]),
+                       cli_val("%.8g", rg->spacetime_event_txyz[3]), cli_val("%.8g", rg->spacetime_gap_ha),
+                       cli_val("%.6f", rg->nmr_sigma_dia_A_ppm), cli_val("%.6f", rg->nmr_sigma_dia_B_ppm),
+                       cli_val("%.6f", rg->nmr_sigma_clamped_A_ppm), cli_val("%.6f", rg->nmr_sigma_clamped_B_ppm));
             }
             {
                 aim_ion_precision_config pcfg;
