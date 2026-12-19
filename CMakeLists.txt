@@ -1408,6 +1408,111 @@ else()
   message(STATUS "No C++ front end found: the C++17 header tests are not registered")
 endif()
 
+# Host-facing housekeeping for 0.0.2 (one block): the version macros of the public header, in the modular and the
+# hosted build and as C++17.
+aim_add_c_test_pair(c_version version)
+foreach(_version_test test_version_c test_version_hosted_c)
+  target_compile_definitions(${_version_test} PRIVATE AIM_CMAKE_PROJECT_VERSION="${PROJECT_VERSION}")
+endforeach()
+# Output names and refusals of the CLI: .aimh5 by default, a typed path as typed, --iqa says "use --bie".
+add_executable(test_cli_defaults_c tests/test_cli_defaults.c)
+target_link_libraries(test_cli_defaults_c PRIVATE aim)
+target_compile_definitions(test_cli_defaults_c PRIVATE
+  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+aim_apply_c_flags(test_cli_defaults_c FALSE)
+add_dependencies(test_cli_defaults_c aim_cli)
+add_test(NAME c_cli_defaults COMMAND test_cli_defaults_c)
+# The contract a host runner relies on: status code values, exit statuses, --iqa refused with "use --bie", the audit
+# status token and the run summary keys.
+add_executable(test_cli_contract_c tests/test_cli_contract.c)
+target_link_libraries(test_cli_contract_c PRIVATE aim)
+target_compile_definitions(test_cli_contract_c PRIVATE
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+aim_apply_c_flags(test_cli_contract_c FALSE)
+add_dependencies(test_cli_contract_c aim_cli)
+add_test(NAME c_cli_contract COMMAND test_cli_contract_c)
+# Vendoring: tools/vendor_hosted_aim.sh copies the bundle, the license text and a manifest, and refuses a stale or edited
+# bundle. The test copies out of the build directory into a scratch directory below it; nothing is written into a host
+# tree. It runs under the system sh and, where they exist, under bash --posix and zsh in sh emulation.
+if(UNIX)
+  add_test(NAME c_vendor_hosted_aim
+           COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vendor_hosted_aim.sh"
+                   "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+  find_program(AIM_TEST_BASH bash)
+  if(AIM_TEST_BASH)
+    add_test(NAME c_vendor_hosted_aim_bash_posix
+             COMMAND "${AIM_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vendor_hosted_aim.sh"
+                     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(c_vendor_hosted_aim_bash_posix PROPERTIES ENVIRONMENT "AIM_TEST_SH=${AIM_TEST_BASH} --posix")
+  endif()
+  find_program(AIM_TEST_ZSH zsh)
+  if(AIM_TEST_ZSH)
+    add_test(NAME c_vendor_hosted_aim_zsh_sh
+             COMMAND "${AIM_TEST_ZSH}" --emulate sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vendor_hosted_aim.sh"
+                     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(c_vendor_hosted_aim_zsh_sh PROPERTIES ENVIRONMENT "AIM_TEST_SH=${AIM_TEST_ZSH} --emulate sh")
+  endif()
+  # the three runs share one scratch name per process, but not the build tree: run them one at a time
+  set_tests_properties(c_vendor_hosted_aim PROPERTIES RESOURCE_LOCK vendor_hosted_aim_scratch)
+  if(AIM_TEST_BASH)
+    set_tests_properties(c_vendor_hosted_aim_bash_posix PROPERTIES RESOURCE_LOCK vendor_hosted_aim_scratch)
+  endif()
+  if(AIM_TEST_ZSH)
+    set_tests_properties(c_vendor_hosted_aim_zsh_sh PROPERTIES RESOURCE_LOCK vendor_hosted_aim_scratch)
+  endif()
+endif()
+# IEEE floating point: the header refuses a fast-math model, and the sources switch contraction off. The compile-fail
+# tests need the compiler to succeed on the control and to fail, with the diagnostic, under each flag.
+if(MSVC)
+  set(_aim_fast_math_test_flags "/fp:fast")
+else()
+  set(_aim_fast_math_test_flags "-ffast-math|-ffinite-math-only")
+endif()
+foreach(_variant modular hosted)
+  if(_variant STREQUAL "modular")
+    set(_aim_guard_name c_fast_math_refused)
+    set(_aim_guard_include "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  else()
+    set(_aim_guard_name c_fast_math_refused_hosted)
+    set(_aim_guard_include "${AIM_HOSTED_DIR}")
+  endif()
+  add_test(NAME ${_aim_guard_name}
+           COMMAND "${CMAKE_COMMAND}" "-DAIM_CC=${CMAKE_C_COMPILER}" "-DAIM_CC_ARG1=${CMAKE_C_COMPILER_ARG1}"
+                   "-DAIM_MSVC=${MSVC}" "-DAIM_INCLUDE_DIR=${_aim_guard_include}"
+                   "-DAIM_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fast_math_guard.c"
+                   "-DAIM_FLAGS=${_aim_fast_math_test_flags}"
+                   "-DAIM_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/fast_math_guard_${_variant}"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_expect_compile_fail.cmake")
+endforeach()
+if(NOT MSVC)
+  # worst case for a host: gnu17 (contraction across statements by default on gcc) and -march=native, no -ffp-contract=off
+  include(CheckCCompilerFlag)
+  check_c_compiler_flag(-march=native _aim_has_march_native)
+  add_executable(test_contract_probe_c tests/test_contract_probe.c)
+  target_include_directories(test_contract_probe_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  set_target_properties(test_contract_probe_c PROPERTIES C_EXTENSIONS ON)
+  target_compile_options(test_contract_probe_c PRIVATE -O2 -Wall -Wextra -Werror)
+  if(_aim_has_march_native)
+    target_compile_options(test_contract_probe_c PRIVATE -march=native)
+  endif()
+  target_link_libraries(test_contract_probe_c PRIVATE m)
+  add_test(NAME c_fp_contract_off COMMAND test_contract_probe_c)
+endif()
+if(AIM_HEADER_CXX_CMD)
+  if(MSVC)
+    set(_aim_cxx_hosted_inc "/I${AIM_HOSTED_DIR}")
+  else()
+    set(_aim_cxx_hosted_inc "-I${AIM_HOSTED_DIR}")
+  endif()
+  add_test(NAME c_version_cxx17 COMMAND ${AIM_HEADER_CXX_CMD} "${_aim_cxx_inc}"
+           "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_version_cxx17.h")
+  add_test(NAME c_version_cxx17_hosted COMMAND ${AIM_HEADER_CXX_CMD} "${_aim_cxx_hosted_inc}"
+           "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_version_cxx17.h")
+endif()
+
 # 21. Basin integrals of the explicit ray entries against exact and independently computed references, and listed
 #     points that are no maximum: models that reported converged while wrong. One test per case.
 aim_add_c_test_pair(c_basin_exact basin_exact CASES
@@ -1569,111 +1674,6 @@ target_compile_definitions(test_mcp_state_c PRIVATE
 aim_apply_c_flags(test_mcp_state_c FALSE)
 add_test(NAME c_mcp_state COMMAND test_mcp_state_c)
 add_dependencies(test_mcp_state_c aim_cli)
-
-# Host-facing housekeeping for 0.0.2 (one block): the version macros of the public header, in the modular and the
-# hosted build and as C++17.
-aim_add_c_test_pair(c_version version)
-foreach(_version_test test_version_c test_version_hosted_c)
-  target_compile_definitions(${_version_test} PRIVATE AIM_CMAKE_PROJECT_VERSION="${PROJECT_VERSION}")
-endforeach()
-# Output names and refusals of the CLI: .aimh5 by default, a typed path as typed, --iqa says "use --bie".
-add_executable(test_cli_defaults_c tests/test_cli_defaults.c)
-target_link_libraries(test_cli_defaults_c PRIVATE aim)
-target_compile_definitions(test_cli_defaults_c PRIVATE
-  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
-  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
-  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
-aim_apply_c_flags(test_cli_defaults_c FALSE)
-add_dependencies(test_cli_defaults_c aim_cli)
-add_test(NAME c_cli_defaults COMMAND test_cli_defaults_c)
-# The contract a host runner relies on: status code values, exit statuses, --iqa refused with "use --bie", the audit
-# status token and the run summary keys.
-add_executable(test_cli_contract_c tests/test_cli_contract.c)
-target_link_libraries(test_cli_contract_c PRIVATE aim)
-target_compile_definitions(test_cli_contract_c PRIVATE
-  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
-  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
-aim_apply_c_flags(test_cli_contract_c FALSE)
-add_dependencies(test_cli_contract_c aim_cli)
-add_test(NAME c_cli_contract COMMAND test_cli_contract_c)
-# Vendoring: tools/vendor_hosted_aim.sh copies the bundle, the license text and a manifest, and refuses a stale or edited
-# bundle. The test copies out of the build directory into a scratch directory below it; nothing is written into a host
-# tree. It runs under the system sh and, where they exist, under bash --posix and zsh in sh emulation.
-if(UNIX)
-  add_test(NAME c_vendor_hosted_aim
-           COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vendor_hosted_aim.sh"
-                   "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
-  find_program(AIM_TEST_BASH bash)
-  if(AIM_TEST_BASH)
-    add_test(NAME c_vendor_hosted_aim_bash_posix
-             COMMAND "${AIM_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vendor_hosted_aim.sh"
-                     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(c_vendor_hosted_aim_bash_posix PROPERTIES ENVIRONMENT "AIM_TEST_SH=${AIM_TEST_BASH} --posix")
-  endif()
-  find_program(AIM_TEST_ZSH zsh)
-  if(AIM_TEST_ZSH)
-    add_test(NAME c_vendor_hosted_aim_zsh_sh
-             COMMAND "${AIM_TEST_ZSH}" --emulate sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vendor_hosted_aim.sh"
-                     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(c_vendor_hosted_aim_zsh_sh PROPERTIES ENVIRONMENT "AIM_TEST_SH=${AIM_TEST_ZSH} --emulate sh")
-  endif()
-  # the three runs share one scratch name per process, but not the build tree: run them one at a time
-  set_tests_properties(c_vendor_hosted_aim PROPERTIES RESOURCE_LOCK vendor_hosted_aim_scratch)
-  if(AIM_TEST_BASH)
-    set_tests_properties(c_vendor_hosted_aim_bash_posix PROPERTIES RESOURCE_LOCK vendor_hosted_aim_scratch)
-  endif()
-  if(AIM_TEST_ZSH)
-    set_tests_properties(c_vendor_hosted_aim_zsh_sh PROPERTIES RESOURCE_LOCK vendor_hosted_aim_scratch)
-  endif()
-endif()
-# IEEE floating point: the header refuses a fast-math model, and the sources switch contraction off. The compile-fail
-# tests need the compiler to succeed on the control and to fail, with the diagnostic, under each flag.
-if(MSVC)
-  set(_aim_fast_math_test_flags "/fp:fast")
-else()
-  set(_aim_fast_math_test_flags "-ffast-math|-ffinite-math-only")
-endif()
-foreach(_variant modular hosted)
-  if(_variant STREQUAL "modular")
-    set(_aim_guard_name c_fast_math_refused)
-    set(_aim_guard_include "${CMAKE_CURRENT_SOURCE_DIR}/include")
-  else()
-    set(_aim_guard_name c_fast_math_refused_hosted)
-    set(_aim_guard_include "${AIM_HOSTED_DIR}")
-  endif()
-  add_test(NAME ${_aim_guard_name}
-           COMMAND "${CMAKE_COMMAND}" "-DAIM_CC=${CMAKE_C_COMPILER}" "-DAIM_CC_ARG1=${CMAKE_C_COMPILER_ARG1}"
-                   "-DAIM_MSVC=${MSVC}" "-DAIM_INCLUDE_DIR=${_aim_guard_include}"
-                   "-DAIM_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fast_math_guard.c"
-                   "-DAIM_FLAGS=${_aim_fast_math_test_flags}"
-                   "-DAIM_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/fast_math_guard_${_variant}"
-                   -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_expect_compile_fail.cmake")
-endforeach()
-if(NOT MSVC)
-  # worst case for a host: gnu17 (contraction across statements by default on gcc) and -march=native, no -ffp-contract=off
-  include(CheckCCompilerFlag)
-  check_c_compiler_flag(-march=native _aim_has_march_native)
-  add_executable(test_contract_probe_c tests/test_contract_probe.c)
-  target_include_directories(test_contract_probe_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/include")
-  set_target_properties(test_contract_probe_c PROPERTIES C_EXTENSIONS ON)
-  target_compile_options(test_contract_probe_c PRIVATE -O2 -Wall -Wextra -Werror)
-  if(_aim_has_march_native)
-    target_compile_options(test_contract_probe_c PRIVATE -march=native)
-  endif()
-  target_link_libraries(test_contract_probe_c PRIVATE m)
-  add_test(NAME c_fp_contract_off COMMAND test_contract_probe_c)
-endif()
-if(AIM_HEADER_CXX_CMD)
-  if(MSVC)
-    set(_aim_cxx_hosted_inc "/I${AIM_HOSTED_DIR}")
-  else()
-    set(_aim_cxx_hosted_inc "-I${AIM_HOSTED_DIR}")
-  endif()
-  add_test(NAME c_version_cxx17 COMMAND ${AIM_HEADER_CXX_CMD} "${_aim_cxx_inc}"
-           "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_version_cxx17.h")
-  add_test(NAME c_version_cxx17_hosted COMMAND ${AIM_HEADER_CXX_CMD} "${_aim_cxx_hosted_inc}"
-           "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_version_cxx17.h")
-endif()
 
 # 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_integral_providers.cmake")
