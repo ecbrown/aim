@@ -945,8 +945,7 @@ static int32_t aim_integrate_atom_tol(
     if (!att || !u) { free(att); free(u); return AIM_ERR_NOMEM; }
     aim_basin_field fd;
     int32_t status = aim_wfn_basin_field(wfn, a_idx, compute_bie, att, u, &fd);
-    if (status == AIM_OK && ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry") &&
-        aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) {
+    if (status == AIM_OK && ctx && aim_sym_mode(ctx) != AIM_SYM_MODE_AUTO) {
         fd.n_mirror = 0;
         fd.mirror_normals = NULL;
         fd.mirror_point = NULL;
@@ -1147,8 +1146,7 @@ static int32_t aim_integrate_prepared_attractor_ext(
     const double capture_bohr = aim_ctx_param_f64_or(ctx, "cp.atom_capture_bohr", AIM_NUCLEAR_MAXIMUM_RADIUS);
     aim_wfn_field u_local = *partition->wavefunction;
     aim_basin_field fd = partition->field;
-    if (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry") &&
-        aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) {
+    if (ctx && aim_sym_mode(ctx) != AIM_SYM_MODE_AUTO) {
         fd.n_mirror = 0;
         fd.mirror_normals = NULL;
         fd.mirror_point = NULL;
@@ -1864,15 +1862,13 @@ int32_t aim_integrate_basins_tol_estimates(
         ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", tol_N) : tol_N;
     const double use_tol_L = aim_ctx_param_is_set_key(ctx, "basin.laplacian_tol")
         ? aim_ctx_param_f64_or(ctx, "basin.laplacian_tol", tol_L) : tol_L;
-    const int32_t c1_param = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
     aim_sym_group sym_grp;
     aim_sym_orbits sym_orb;
     memset(&sym_grp, 0, sizeof(sym_grp));
     memset(&sym_orb, 0, sizeof(sym_orb));
     int have_orbits = 0;
-    if (!c1_param && wfn->n_atoms > 1 &&
-        aim_sym_detect_wfn(ctx, wfn, &sym_grp) == AIM_OK &&
+    if (wfn->n_atoms > 1 &&
+        aim_sym_get_wfn(ctx, wfn, &sym_grp) == AIM_OK &&
         sym_grp.n_ops > 1 &&
         aim_sym_build_orbits(&sym_grp, wfn->n_atoms, wfn->atom_xyz, 0.0, &sym_orb) == AIM_OK &&
         sym_orb.n_orbits < wfn->n_atoms) {

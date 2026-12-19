@@ -344,13 +344,14 @@ static void print_usage(FILE *fp)
             "     [--df-max-l 0..16] [--df-aux-lindep <tol>] [--df-metric-lindep <tol>] [--df-tau <bohr2>]\n"
             "     [--df-xc-tol <tol>] [--df-tier2 on|off|--df-no-tier2] [--df-tier2-tol <tol>] [--df-validate-samples <N>]\n"
             "     [--density-cutoff <au>] [--pop-tol <tol>] [--finer|--coarser|--scale <S>]\n"
+            "     [--symmetry auto|report|off] [--sym-state-tol <tol>] [--sym-geom-tol <bohr>] [--sym-site-tol <bohr>]\n"
             "     [--diagnostic <noether_current|ehrenfest_force|ias_current_flux>] [--diagnostic-boundary <stationary|moving>]\n"
             "     [--legacy <bader-virial|oviedo-iqa|keith-response|all>]\n"
             "     [--bie off|on|auto] [--ints 0|1|2] [--cpus N|--threads N|-j N] [-q|--quiet] [--json <summary.json>]\n"
             "  %s compute <seed.wfx|mol.xyz> [--driver internal] [--cpus N] [--graph-only] [--aimh5|--h5|--wfx|--json <out>]\n"
             "  %s inspect <path.aimh5|path.wfx|path.json|mol.xyz>\n"
             "  %s graph <path.aimh5|path.h5> [--df ...] [--df-* ...] [--cpus N]\n"
-            "  %s refine <path.aimh5|path.h5> [--basins 1,2] [--finer|--coarser|--scale S] [--density-cutoff <au>] [--pop-tol <tol>] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...] [--c1] [--bie off|on|auto] [--cpus N]\n"
+            "  %s refine <path.aimh5|path.h5> [--basins 1,2] [--finer|--coarser|--scale S] [--density-cutoff <au>] [--pop-tol <tol>] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...] [--symmetry auto|report|off] [--c1] [--bie off|on|auto] [--cpus N]\n"
             "  %s grid <path.aimh5|path.h5> --field <rho|laplacian|negative_laplacian|grad_norm|elf|dori|esp|no_1> [--spacing h] [--name g] [--cube out.cube] [--df ...] [--cartoon] [--df-* ...]\n"
             "  %s scene <path> --format <js|json|svg|u3d> --out <file> [--title <title>] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...]\n"
             "  %s convert <src> <dst>\n"
@@ -784,6 +785,32 @@ static int cli_param_bag_try_parse(
     }
     if (!cli_param_bag_push(bag, sp.key, val)) return -1;
     return 1;
+}
+
+/* --c1 is the alias of --symmetry off: given together with another mode the two contradict each other. */
+static int cli_symmetry_flags_conflict(const aim_ctx *ctx)
+{
+    const int32_t i_mode = aim_param_find("sym.mode"), i_c1 = aim_param_find("basin.c1_symmetry");
+    if (!ctx || i_mode < 0 || i_c1 < 0 || !aim_ctx_param_is_set(ctx, i_mode) || !aim_ctx_param_is_set(ctx, i_c1)) return 0;
+    int64_t c1 = 0;
+    char mode[16] = {0};
+    if (aim_ctx_get_param_i64(ctx, "basin.c1_symmetry", &c1) != AIM_OK || !c1) return 0;
+    if (aim_ctx_get_param_str(ctx, "sym.mode", mode, (int32_t)sizeof(mode)) != AIM_OK || strcmp(mode, "off") == 0) return 0;
+    fprintf(stderr, "ERROR: --c1 is the alias of --symmetry off and contradicts --symmetry %s\n", mode);
+    return 1;
+}
+
+/* One line per run: what the symmetry certificate decided and why, read back from /aim/symmetry of the file that the
+ * run wrote (the same text the file carries). The library does not print; the command does. */
+static void cli_print_symmetry_summary(const char *h5_path)
+{
+    aim_h5_symmetry_report sr;
+    if (h5_path && aim_h5_read_symmetry(h5_path, &sr) == AIM_OK && sr.summary[0] != '\0') {
+        fprintf(stderr, "symmetry: %s\n", sr.summary);
+    } else {
+        fprintf(stderr, "symmetry: not recorded in %s\n", h5_path ? h5_path : "(no file)");
+    }
+    fflush(stderr);
 }
 
 static aim_ctx *cli_ctx_create_with_bag(
@@ -2031,6 +2058,11 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         if (cleanup_temp_h5) (void)remove(temp_h5_buf);
         return 1;
     }
+    if (cli_symmetry_flags_conflict(ctx)) {
+        if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+        aim_ctx_destroy(ctx);
+        return 2;
+    }
     if (!bie_explicit && aim_ctx_param_is_set(ctx, aim_param_find("basin.bie_mode"))) {
         char iq_buf[16] = {0};
         if (aim_ctx_get_param_str(ctx, "basin.bie_mode", iq_buf, (int32_t)sizeof(iq_buf)) == AIM_OK) {
@@ -2087,6 +2119,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         aim_ctx_destroy(ctx);
         return 1;
     }
+    cli_print_symmetry_summary(out_h5);
     if (diagnostics) {
         (void)aim_ctx_set_progress(ctx, NULL, NULL);
         aim_h5_diagnostics_options diagnostic_options = {0};
@@ -3837,6 +3870,7 @@ static int cmd_compute(int argc, char **argv)
             fprintf(stderr, "ERROR: graph_only compute failed (rc=%d)\n", (int)rc);
             return 1;
         }
+        cli_print_symmetry_summary(out_path);
         printf("GRAPH %s (driver=%s, cpus=%d, cps=%d, nat=%d)\n",
                out_path, driver, (int)cpus, (int)ncps, (int)nat);
         return 0;
@@ -3943,12 +3977,14 @@ static int cmd_graph(int argc, char **argv)
     opt.store_cartesian_ias = 1;
     opt.scale_factor = 1.0;
     int32_t ncps = 0, nat = 0;
+    if (cli_symmetry_flags_conflict(ctx)) { aim_ctx_destroy(ctx); return 2; }
     int32_t rc = aim_h5_run_project_ext(ctx, argv[2], &opt, &ncps, &nat);
     aim_ctx_destroy(ctx);
     if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
         fprintf(stderr, "ERROR: aim graph failed (rc=%d)\n", (int)rc);
         return 1;
     }
+    cli_print_symmetry_summary(argv[2]);
     int32_t gc = 0, gb = 0;
     (void)aim_h5_read_molecular_graph(argv[2], &gc, &gb, 0, NULL, NULL);
     printf("GRAPH %s (cps=%d, bonds=%d, nat=%d)\n", argv[2], (int)ncps, (int)gb, (int)nat);
@@ -3958,7 +3994,7 @@ static int cmd_graph(int argc, char **argv)
 static int cmd_refine(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "ERROR: usage: %s refine <path.aimh5> [--basins 1,2] [--finer|--coarser|--scale S] [--density-cutoff <au>] [--pop-tol <tol>] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...] [--c1] [--cpus N]\n",
+        fprintf(stderr, "ERROR: usage: %s refine <path.aimh5> [--basins 1,2] [--finer|--coarser|--scale S] [--density-cutoff <au>] [--pop-tol <tol>] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...] [--symmetry auto|report|off] [--c1] [--cpus N]\n",
                 AIM_CLI_NAME);
         return 2;
     }
@@ -4060,12 +4096,14 @@ static int cmd_refine(int argc, char **argv)
         if (aim_ctx_get_param_i64(ctx, "basin.c1_symmetry", &bv) == AIM_OK) opt.force_c1_symmetry = bv ? 1 : 0;
     }
     int32_t ncps = 0, nat = 0;
+    if (cli_symmetry_flags_conflict(ctx)) { free(sel); aim_ctx_destroy(ctx); return 2; }
     int32_t rc = aim_h5_run_project_ext(ctx, argv[2], &opt, &ncps, &nat);
     aim_ctx_destroy(ctx);
     if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
         fprintf(stderr, "ERROR: aim refine failed (rc=%d)\n", (int)rc);
         return 1;
     }
+    cli_print_symmetry_summary(argv[2]);
     printf("REFINED %s (cps=%d, basins=%d, scale=%.2f, c1=%d)\n",
            argv[2], (int)ncps, (int)nat, opt.scale_factor, (int)opt.force_c1_symmetry);
     return 0;

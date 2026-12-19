@@ -452,6 +452,7 @@ typedef struct aim_gdf_center_info {
 } aim_gdf_center_info;
 
 static aim_wfn *aim_gdf_build_autoaux(
+    const aim_ctx *ctx,
     int32_t n_atoms,
     const double *atomic_Z,
     const double *atom_xyz,
@@ -576,12 +577,18 @@ static aim_wfn *aim_gdf_build_autoaux(
     memset(&sym_grp, 0, sizeof(sym_grp));
     memset(&sym_orb, 0, sizeof(sym_orb));
     int have_sym = 0;
+    /* the auxiliary shells of equal centres are one recipe: the reuse needs the nuclear frame only, at the tolerances of
+     * the run's symmetry state */
+    aim_sym_tols sym_tols;
+    (void)aim_sym_tolerances(ctx, 0.0, &sym_tols);
     if (n_ctr > 1 &&
-        aim_sym_detect_atoms(all_Z, NULL, NULL, NULL, n_ctr, all_xyz, 1e-7, 1e-8, &sym_grp) == AIM_OK &&
-        sym_grp.n_ops > 1 &&
-        aim_sym_build_orbits(&sym_grp, n_ctr, all_xyz, 1e-7, &sym_orb) == AIM_OK &&
-        sym_orb.n_orbits < n_ctr) {
-        have_sym = 1;
+        aim_sym_detect_atoms(all_Z, NULL, NULL, NULL, n_ctr, all_xyz, sym_tols.geom_tol, sym_tols.field_tol,
+                             &sym_grp) == AIM_OK &&
+        sym_grp.n_ops > 1) {
+        sym_grp.site_tol = sym_tols.site_tol;
+        if (aim_sym_build_orbits(&sym_grp, n_ctr, all_xyz, 0.0, &sym_orb) == AIM_OK && sym_orb.n_orbits < n_ctr) {
+            have_sym = 1;
+        }
     }
 
     int32_t nao_est = 0;
@@ -1968,7 +1975,7 @@ aim_gaussian_df *aim_gaussian_df_build_wfn(
         int32_t n_terms = wfn->ao_term_off ? wfn->ao_term_off[wfn->nao] : 0;
         int32_t max_cand = (int32_t)aim_ctx_param_i64_or(ctx, "df.max_candidates", 96);
         gdf->aux_wfn = aim_gdf_build_autoaux(
-            wfn->n_atoms, wfn->atomic_Z, wfn->atom_xyz, n_terms, wfn->terms,
+            ctx, wfn->n_atoms, wfn->atomic_Z, wfn->atom_xyz, n_terms, wfn->terms,
             wfn->edf_terms, wfn->n_edf, &gdf->opt, max_cand,
             &gdf->n_centers, &gdf->centers_xyz, &gdf->report.n_aux_shells, &rc);
         gdf->report.used_host_aux = 0;
@@ -2317,7 +2324,7 @@ aim_gaussian_df *aim_gaussian_df_build_4c(
     } else {
         int32_t max_cand = (int32_t)aim_ctx_param_i64_or(ctx, "df.max_candidates", 96);
         gdf->aux_wfn = aim_gdf_build_autoaux(
-            d4->n_atoms, d4->atomic_Z, d4->atom_xyz, d4->n_prims, d4->terms,
+            ctx, d4->n_atoms, d4->atomic_Z, d4->atom_xyz, d4->n_prims, d4->terms,
             NULL, 0, &gdf->opt, max_cand,
             &gdf->n_centers, &gdf->centers_xyz, &gdf->report.n_aux_shells, &rc);
         gdf->report.used_host_aux = 0;

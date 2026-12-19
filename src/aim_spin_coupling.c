@@ -503,8 +503,7 @@ static double aim_sc_src_density(const void *user, const double x[3], double *sc
     return rho;
 }
 
-static int32_t *aim_sc_build_site_perm(
-    const aim_sym_group *grp, int32_t n_sites, const double *site_xyz, double geom_tol)
+static int32_t *aim_sc_build_site_perm(const aim_sym_group *grp, int32_t n_sites, const double *site_xyz)
 {
     if (!grp || grp->n_ops <= 0 || n_sites <= 0 || !site_xyz) return NULL;
     int32_t *perm = (int32_t *)malloc((size_t)grp->n_ops * (size_t)n_sites * sizeof(int32_t));
@@ -513,7 +512,8 @@ static int32_t *aim_sc_build_site_perm(
         free(perm); free(used);
         return NULL;
     }
-    const double tol = fmax(geom_tol * 20.0, 1e-5);
+    /* the sites are matched at the tolerance of the run's symmetry state (aim_sym_tolerances) */
+    const double tol = (grp->site_tol > 0.0) ? grp->site_tol : ((grp->geom_tol > 0.0) ? 10.0 * grp->geom_tol : 1e-5);
     const double tol2 = tol * tol;
     for (int32_t g = 0; g < grp->n_ops; ++g) {
         memset(used, 0, (size_t)n_sites * sizeof(int32_t));
@@ -763,22 +763,19 @@ static int32_t aim_sc_build_grid_common(
         if (cap_rc < 0) rc = cap_rc;
     }
 
-    const int32_t c1_sym = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
-    const double geom_tol = ctx ? aim_ctx_param_f64_or(ctx, "sym.geom_tol", 1e-7) : 1e-7;
     aim_sym_group sym_grp;
     aim_sym_orbits sym_orb;
     memset(&sym_grp, 0, sizeof(sym_grp));
     memset(&sym_orb, 0, sizeof(sym_orb));
     int32_t *basin_perm = NULL;
     int have_sym = 0;
-    if (rc == AIM_OK && !c1_sym && nb > 1) {
-        int32_t drc = src_opt ? aim_sym_detect_source(ctx, src_opt, &sym_grp)
-                              : aim_sym_detect_wfn(ctx, wfn_opt, &sym_grp);
+    if (rc == AIM_OK && nb > 1) {
+        int32_t drc = src_opt ? aim_sym_get_source(ctx, src_opt, &sym_grp)
+                              : aim_sym_get_wfn(ctx, wfn_opt, &sym_grp);
         if (drc == AIM_OK && sym_grp.n_ops > 1 &&
-            aim_sym_build_orbits(&sym_grp, nb, attr_xyz, geom_tol, &sym_orb) == AIM_OK &&
+            aim_sym_build_orbits(&sym_grp, nb, attr_xyz, 0.0, &sym_orb) == AIM_OK &&
             sym_orb.n_orbits < nb) {
-            basin_perm = aim_sc_build_site_perm(&sym_grp, nb, attr_xyz, geom_tol);
+            basin_perm = aim_sc_build_site_perm(&sym_grp, nb, attr_xyz);
             if (basin_perm) have_sym = 1;
         }
     }
@@ -1237,9 +1234,6 @@ int32_t aim_eval_epr_hyperfine(
 
     /* Evaluate HSF integral -1/(4pi) int_{Omega_B} grad(rho_s(r)) . (r - R_N) / |r - R_N|^3 dV
      * across all quadrature points once, avoiding recomputing AO jets N times. */
-    const int32_t c1_epr = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
-    const double geom_tol_epr = ctx ? aim_ctx_param_f64_or(ctx, "sym.geom_tol", 1e-7) : 1e-7;
     aim_nuclear_isotope_info *isos = (aim_nuclear_isotope_info *)calloc((size_t)nat, sizeof(*isos));
     uint8_t *skip_nuc = (uint8_t *)calloc((size_t)nat, sizeof(uint8_t));
     aim_sym_group epr_grp;
@@ -1253,11 +1247,11 @@ int32_t aim_eval_epr_hyperfine(
         int32_t m_req = mass_numbers_opt ? mass_numbers_opt[N] : 0;
         rc = aim_nuclear_isotope_lookup((int32_t)llround(rw->atomic_Z[N]), m_req, &isos[N]);
     }
-    if (rc == AIM_OK && !c1_epr && nat > 1 &&
-        aim_sym_detect_wfn(ctx, rw, &epr_grp) == AIM_OK && epr_grp.n_ops > 1 &&
-        aim_sym_build_orbits(&epr_grp, nat, rw->atom_xyz, geom_tol_epr, &epr_orb) == AIM_OK &&
+    if (rc == AIM_OK && nat > 1 &&
+        aim_sym_get_wfn(ctx, rw, &epr_grp) == AIM_OK && epr_grp.n_ops > 1 &&
+        aim_sym_build_orbits(&epr_grp, nat, rw->atom_xyz, 0.0, &epr_orb) == AIM_OK &&
         epr_orb.n_orbits < nat) {
-        epr_bperm = (nb > 0) ? aim_sc_build_site_perm(&epr_grp, nb, grid.basin_centers, geom_tol_epr) : NULL;
+        epr_bperm = (nb > 0) ? aim_sc_build_site_perm(&epr_grp, nb, grid.basin_centers) : NULL;
         if (!basin_matrix_iso_mhz_out || epr_bperm != NULL) {
             have_epr_sym = 1;
             for (int32_t N = 0; N < nat; ++N) {

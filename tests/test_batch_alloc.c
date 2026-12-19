@@ -13,11 +13,13 @@
  * the default, one that fails on its first call gives AIM_ERR_NOMEM, one that would fail on its second gives
  * AIM_OK, and passing NULL restores the default.
  *
- * The zero-flux solver (aim_ias_gauss_maxwell_zero_ode) calls both evaluators many times: on H2+ in a minimal basis it
- * makes 16 requests for scratch. With the K-th request refused, for every K, it returns AIM_ERR_NOMEM: not
- * AIM_ERR_CONVERGE for the first two (the evaluation of the segment, the first Jacobian), and not AIM_OK for the
- * trials and refreshes of the collocation, where a failed evaluation was taken for a step to be rejected and a
- * refresh that failed left the old Jacobian in place.
+ * The zero-flux solver (aim_ias_gauss_maxwell_zero_ode) calls both evaluators many times: on H2+ in a minimal basis
+ * with the symmetry off (sym.mode off) it makes 16 requests for scratch. With the K-th request refused, for every K, it
+ * returns AIM_ERR_NOMEM: not AIM_ERR_CONVERGE for the first two (the evaluation of the segment, the first Jacobian), and
+ * not AIM_OK for the trials and refreshes of the collocation, where a failed evaluation was taken for a step to be
+ * rejected and a refresh that failed left the old Jacobian in place. With the symmetry on, the surface between the two
+ * equivalent protons of a certified state is the exact mirror plane, found without the collocation (fewer requests): the
+ * same holds of every request there.
  *
  * The test calls an internal function, so it links the static library and has no hosted twin.
  *
@@ -121,17 +123,23 @@ static aim_wfn *h2plus(void)
     return aim_wfn_create_gto(2, Z, xyz, 2, sh_a, sh_l, sh_n, exps, cfs, 0, 1, 1, occ, C);
 }
 
-static int check_zero_ode(void)
+static int check_zero_ode(int symmetry_off)
 {
     aim_wfn *w = h2plus();
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
     CHECK(w && ctx, "H2+ and a serial context");
+    if (symmetry_off) CHECK(aim_ctx_set_param_str(ctx, "sym.mode", "off", NULL, 0) == AIM_OK, "sym.mode off");
     aim_zero_ode_ias_result ref, got;
     aim_ctx_set_scratch_allocator(ctx, counting);
     g_calls = 0;
     CHECK(aim_ias_gauss_maxwell_zero_ode(ctx, w, 0, 1, 5.2, 8, 2, &ref) == AIM_OK, "zero-ODE with the counting allocator");
     const int requests = g_calls;
-    CHECK(requests > 12, "the solver asked for scratch %d times: fewer than the collocation needs", requests);
+    if (symmetry_off) {
+        CHECK(requests > 12, "the solver asked for scratch %d times: fewer than the collocation needs", requests);
+    } else {
+        CHECK(requests >= 1 && ref.n_iters == 0, "the exact mirror plane: %d requests for scratch, %d iterations", requests,
+              (int)ref.n_iters);
+    }
     aim_ctx_set_scratch_allocator(ctx, failing_at);
     for (int k = 1; k <= requests; ++k) {
         g_calls = 0;
@@ -228,7 +236,7 @@ int main(void)
     }
     for (int b = 0; b < 4; ++b) aim_ctx_destroy(ctxs[b]);
     aim_wfn_destroy(w);
-    if (check_zero_ode()) return 1;
+    if (check_zero_ode(1) || check_zero_ode(0)) return 1;
     printf("PASS: a worker that cannot allocate its scratch is reported by both batch evaluators, on every backend, and by "
            "the zero-flux solver at each of its requests\n");
     return 0;

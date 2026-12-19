@@ -24,6 +24,9 @@ AIM_INTERNAL int32_t aim_h5_split_path_target(
     const char *spec, char **file_path_out, char **mol_id_out);
 
 #ifdef AIM_HAVE_HDF5
+AIM_INTERNAL int32_t aim_h5_1c_bie_resolve_map(
+    const aim_flow_sink_contract *contract, int32_t nb, const double *pop, const size_t *n_pts,
+    int32_t *rep_out, uint8_t *bad_out, int32_t *n_bad_out);
 AIM_INTERNAL int32_t aim_h5_run_periodic_project(
     aim_ctx *ctx, const char *h5_path, int32_t *n_cps_out, int32_t *n_atoms_out);
 AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
@@ -136,6 +139,9 @@ AIM_INTERNAL char *aim_h5_h5_read_str_arr(hid_t loc, const char *name, size_t *n
 AIM_INTERNAL const char *aim_h5_envelope_name(int32_t env);
 AIM_INTERNAL int32_t aim_h5_parse_envelope_name(const char *s);
 AIM_INTERNAL int aim_h5_write_wfn_fields(hid_t gf, const aim_wfn *wfn);
+/* /aim/symmetry of a run: the state (NULL when the mode is off), the mode, and the certificates evaluated for the run */
+AIM_INTERNAL int32_t aim_h5_write_symmetry(
+    const char *h5_path, const aim_sym_state *st, int32_t mode, int64_t certificate_evaluations);
 
 AIM_INTERNAL int32_t aim_h5_init_project_root_nolock(hid_t fid, const char *title_opt);
 AIM_INTERNAL int32_t aim_h5_is_root_single_mol_nolock(hid_t fid);

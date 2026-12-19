@@ -124,8 +124,10 @@ aim_ctx *aim_ctx_create(int32_t backend, int32_t n_threads)
     ctx->custom_pool = NULL;
     ctx->pool = (backend == AIM_EXEC_OSTHREAD && nt > 1) ? aim_pool_create(nt - 1) : NULL;
     aim_ctx_set_scratch_allocator(ctx, NULL);
-    if (aim_params_init_ctx(ctx) != AIM_OK) {
+    ctx->sym_count = (struct aim_sym_counters *)calloc(1u, sizeof(*ctx->sym_count));
+    if (!ctx->sym_count || aim_params_init_ctx(ctx) != AIM_OK) {
         aim_pool_destroy(ctx->pool);
+        free(ctx->sym_count);
         free(ctx);
         return NULL;
     }
@@ -278,6 +280,8 @@ void aim_ctx_destroy(aim_ctx *ctx)
     if (ctx) {
         aim_pool_destroy(ctx->pool);
         aim_params_free_ctx(ctx);
+        aim_sym_state_clear(ctx);
+        free(ctx->sym_count);
     }
     free(ctx);
 }

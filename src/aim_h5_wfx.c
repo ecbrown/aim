@@ -2266,6 +2266,7 @@ static int aim_h5_write_scalar_or_wide(
              aim_h5_h5_put_f64_scalar(g_sys, "c_au", wfn->c_light > 0.0 ? wfn->c_light : AIM_C_AU) &&
              aim_h5_h5_put_f64_scalar(g_sys, "xc_trunc_residual", wfn->xc_trunc_residual) &&
              aim_h5_h5_put_f64_scalar(g_sys, "horizon_lambda_c", wfn->horizon_lambda_c) &&
+             aim_h5_h5_put_f64_scalar(g_sys, "scf_density_convergence", wfn->scf_conv) &&
              aim_h5_h5_put_i32_scalar(g_sys, "pair_density_unavailable", file_has_pair_unavail ? 1 : 0) &&
              aim_h5_h5_put_i32_scalar(g_sys, "no_exchange", file_has_no_exch ? 1 : 0);
         if (ok && has_nuclei) ok = aim_h5_store_xc_functional(g_sys, buf, end);
@@ -4864,6 +4865,9 @@ static char *aim_h5_read_as_wfx_buf_ex(
         }
         if (aim_h5_h5_get_f64_scalar(g_sys, "horizon_lambda_c", &tmp_r) && tmp_r > 0.0) {
             aim_h5_sbuf_printf(&sb, "<AIM Horizon Lambda C>\n %.17e\n</AIM Horizon Lambda C>\n", tmp_r);
+        }
+        if (!is_spinor && aim_h5_h5_get_f64_scalar(g_sys, "scf_density_convergence", &tmp_r) && tmp_r > 0.0) {
+            aim_h5_sbuf_printf(&sb, "<AIM SCF Density Convergence>\n %.17e\n</AIM SCF Density Convergence>\n", tmp_r);
         }
         if (aim_h5_h5_get_i32_scalar(g_sys, "pair_density_unavailable", &tmp_i) && tmp_i) {
             aim_h5_sbuf_printf(&sb, "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n");

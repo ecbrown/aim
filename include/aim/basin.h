@@ -72,7 +72,9 @@ AIM_API int32_t aim_eval_maxwell_fields_batch(
  * geometry and wavefunction: under `AIM_SYM_MAXIMAL`, only certified symmetry-unique orbit representatives
  * are integrated, and when `unfold_full_orbit != 0` partner rows are unfolded via exact orthogonal site
  * rotations; under `AIM_SYM_C1`, every atom is integrated independently (`n_unique_computed_out == natoms`).
- * The BK `_flow_sym` entry point likewise enforces an exact coefficient-level certificate. */
+ * The BK `_flow_sym` entry point takes the group of the run's symmetry state (a sampling certificate with a site
+ * sentinel; the tolerance follows the convergence the state declares) and projects from the subgroup under which its
+ * attractors close. */
 AIM_API int32_t aim_integrate_basins_sym(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -516,11 +518,17 @@ AIM_API int32_t aim_wfx_4c_density_eval_current_batch(
     double *j_out3);
 
 /* Explicit symmetry control for the BK path. C1 integrates every searched attractor with mirror sectors disabled.
- * MAXIMAL projects only when exact signed-coordinate operations are certified from the represented primitive basis,
- * occupied scalar/spinor channels, and EDF terms, and the complete attractor list forms matching orbits. Otherwise it
- * falls back to the C1 calculation. A representative fixed by one or two certified coordinate mirrors uses a
- * hemisphere or quarter-sphere sector. Scalar outputs, including the dipole vector, are unfolded to the full basin
- * list; current and tensor fields are outside this certificate. The source basis and wavefunction are not modified.
+ * MAXIMAL takes the group of the run's symmetry state: the operations that a sampling certificate of the density
+ * accepts at the run's tolerance (ten times the SCF convergence the state declares, 1e-8 if none, sym.state_tol /
+ * --sym-state-tol overriding), and of those the ones that take the searched attractors onto attractors within
+ * sym.site_tol, closed to a group. It projects only when the attractors then form matching orbits; otherwise it falls
+ * back to the C1 calculation, and the state records the operations it left out. A representative whose stabilizer holds
+ * rotations, mirror planes (in any orientation), the inversion or rotoreflections integrates a wedge of it, an exact
+ * fundamental domain that is a rectangle of the flow's chart, proved on streams at run time and reduced to the subgroup
+ * that holds (to the whole sphere if none does). Scalar outputs are those of the sphere; the dipole vector is projected on
+ * the subspace the stabilizer leaves invariant and unfolded to the full basin list; current and tensor fields are outside
+ * this certificate. The source basis and
+ * wavefunction are not modified.
  * On projected partner rows, launch status, beta radius, maximum flow parameter, minimum launch value, and error
  * estimates are inherited from the representative; stream, step, patch, and failure counts are zero. These partner
  * diagnostics are not independent launch checks or integration estimates.
@@ -648,7 +656,7 @@ typedef struct aim_zero_ode_ias_result {
     double  L_defect_2d;       /* -(1/4) oint_{partial(Omega_cup cap B_R)} grad(rho) . n_out dS */
     double  ias_area;          /* 2D area of IAS patch inside B_R (bohr^2) */
     int32_t n_iters;           /* Gauss-Newton / LM collocation iterations (0 if mirror_exact) */
-    int32_t mirror_exact;      /* 1 if closed-form mirror disk used, 0 otherwise; always 0 in 1.7.1 */
+    int32_t mirror_exact;      /* 1 if closed-form mirror disk used, 0 otherwise; from 0.0.2 taken when the symmetry state certifies a mirror exchanging the two atoms */
 } aim_zero_ode_ias_result;
 
 /* Zero-ODE 2D Chebyshev-Fourier IAS Collocation + Bounded-Ball Gauss-Maxwell Surface Flux:
@@ -656,7 +664,9 @@ typedef struct aim_zero_ode_ias_result {
  * analytical-Hessian Gauss-Newton collocation, closes partial(Omega_cup cap B_{R_ball}) with the analytical
  * spherical cap on S_{R_ball}, and computes Q(Omega_cup) & N(Omega_cup) from 2D Boys-Hermite electric flux
  * (0 ODEs, 0 3D pts). Up to 1.7.0 a symmetric diatomic took the exact mirror disk in 0 iterations once the density
- * agreed at two points; in 1.7.1 the disk is never taken, because that symmetry is not proven.
+ * agreed at two points; in 1.7.1 the disk was never taken, because that symmetry was not proven; from 0.0.2 it is taken
+ * when the symmetry state of the run (a certificate of the whole density, not two points) certifies a mirror that
+ * exchanges the two atoms.
  * A pair whose bond path does not join its two atoms (a density maximum between the nuclei, as the non-nuclear one
  * midway in Li2, or a third atom on the segment) has no single surface between them. Since 1.7.1 it is refused with
  * AIM_ERR_UNSUPPORTED and res_out zeroed: the bond path of the saddle found must end at both atoms; and when the

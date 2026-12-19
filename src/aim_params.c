@@ -284,8 +284,16 @@ static const aim_param_spec aim_param_registry[] = {
                   "auto computes 6D Coulomb/XC terms when supported; off computes 3D topology, populations, and kinetic integrals only."),
     AIM_PARAM_BLN("basin.c1_symmetry", "--c1", "basin",
                   0, "off",
-                  "Force explicit C1 integration bypassing mirror/permutation symmetry",
+                  "Force explicit C1 integration bypassing mirror/permutation symmetry (the alias of --symmetry off)",
                   "Useful for verifying exact symmetry-projection equivalence against full-sphere reference integration."),
+
+    AIM_PARAM_BLN("basin.bie_sector_fold", "--bie-sector-fold", "basin",
+                  1, "on",
+                  "Integrate the scalar BIE on each basin's sector samples, weighted by their stabilizer images",
+                  "on gives the BIE the samples of a basin's symmetry-reduced sector once, each with the weight of the "
+                  "images it stands for, and copies the values of a basin that is the image of another; off gives it "
+                  "every basin's full image set, which is what it integrated before and what the folded set is tested "
+                  "against. The four-component route and the AOM always take the full set."),
 
     /* ias & diag */
     AIM_PARAM_BLN("ias.store", "--store-ias", "ias",
@@ -565,7 +573,20 @@ static const aim_param_spec aim_param_registry[] = {
                   AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
                   1e-8, 1e-14, 1e-3, "1e-8", "dimensionless",
                   "Quantum-state symmetry certification tolerance on Wigner-rotated orbitals, RDMs, jets, and fields",
-                  "Every symmetry operation must pass this exact quantum-state invariance check before projection is enabled.")
+                  "Every symmetry operation must pass this quantum-state invariance check before projection is enabled. "
+                  "When unset, a state that declares its SCF convergence is certified at 10 x that convergence if larger; "
+                  "setting it overrides the declaration. Declared fields are always held to this value."),
+    AIM_PARAM_FLT("sym.site_tol", "--sym-site-tol", "sym",
+                  AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
+                  0.0, 0.0, 1.0, "0 (derived)", "bohr",
+                  "Tolerance for matching a numerically found site (attractor, bond point, critical point) to its symmetry image",
+                  "0 derives it as the larger of 10 x sym.geom_tol and 100 x the state tolerance in use, so that the position "
+                  "of a critical point may move with the density residual; set it to hold the sites tighter or looser."),
+    AIM_PARAM_ENM("sym.mode", "--symmetry", "sym",
+                  0, 2, "auto", "auto|report|off",
+                  "Use of molecular symmetry: auto, report (detect and report, compute in C1) or off (C1)",
+                  "auto certifies the group on the state once and projects what it certifies; report prints and stores the "
+                  "certified group and its residuals but integrates every basin; off skips the certificate. --c1 is the alias of off.")
 };
 
 static int aim_param_tolower_ascii(int c)

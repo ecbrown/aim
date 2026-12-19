@@ -306,6 +306,8 @@ cd build-quickstart/water
 
 Open `h2o.svg` to see the molecular graph. `h2o.json` gives the numerical summary. `h2o.aimh5` stores the input wavefunction, the detected critical points, and the integrated atomic basin results. Use `aim inspect` to identify the state and `aim verify --audit` to check the reported topology and electron count. This first run requests density basins. See <<sec-topology,topology and basin results>> for integration controls and <<app-aim-benchmarks,the benchmark appendix>> for energy and response comparisons.
 
+Every run also certifies the molecular symmetry of the state once and prints one line on standard error with the group it used (for example `C2v, 4 of 4 operations used`), the operations it rejected with their worst residuals, the kind of certificate (a sampling test of the density, with a sentinel at each atom orbit), and the tolerance with its source: ten times the SCF density convergence that the state declares, the default `1e-8` when it declares none, or the value of `--sym-state-tol`. The same record is stored in `/aim/symmetry` of `h2o.aimh5`. Nothing is symmetrized: an operation either passes at that tolerance or is rejected. `--symmetry report` certifies and reports but integrates every basin without symmetry, and `--symmetry off` (`--c1`) skips the certificate.
+
 ifdef::aim-water-quickstart[]
 include::{aim-water-quickstart}[]
 endif::[]

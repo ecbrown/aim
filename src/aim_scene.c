@@ -596,9 +596,7 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
     memset(&sc_grp, 0, sizeof(sc_grp));
     memset(&sc_bcp_orb, 0, sizeof(sc_bcp_orb));
     int have_sc_sym = 0;
-    const int32_t sc_c1 = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
-    if (!sc_c1 && eval_wfn && aim_sym_detect_wfn(ctx, eval_wfn, &sc_grp) == AIM_OK && sc_grp.n_ops > 1) {
+    if (eval_wfn && aim_sym_get_wfn(ctx, eval_wfn, &sc_grp) == AIM_OK && sc_grp.n_ops > 1) {
         have_sc_sym = 1;
     }
 
@@ -616,7 +614,7 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
                 }
             }
             if (n_bcp > 1 &&
-                aim_sym_build_orbits(&sc_grp, n_bcp, bcp_xyz, 1e-4, &sc_bcp_orb) == AIM_OK &&
+                aim_sym_build_orbits(&sc_grp, n_bcp, bcp_xyz, 0.0, &sc_bcp_orb) == AIM_OK &&
                 sc_bcp_orb.n_orbits < n_bcp) {
                 have_bcp_orb = 1;
             }

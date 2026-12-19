@@ -681,6 +681,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_basin_ray.c"
   "src/aim_basin.c"
   "src/aim_basin_flow.c"
+  "src/aim_flow_wedge.c"
   "src/aim_ints_md.c"
   "src/aim_wfx_parse.c"
   "src/aim_wfx_4c.c"
@@ -690,6 +691,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_h5_wfx.c"
   "src/aim_h5_project.c"
   "src/aim_h5_diagnostics.c"
+  "src/aim_h5_symmetry.c"
   "src/aim_solid_h5.c"
   "src/aim_uniform_grid.c"
   "src/aim_observables.c"
@@ -726,6 +728,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_fci.c"
   "src/aim_rdm.c"
   "src/aim_sym.c"
+  "src/aim_sym_state.c"
 )
 
 # 1. Shared library (linked by external QC codes)
@@ -1258,6 +1261,20 @@ target_compile_definitions(test_symmetry_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRE
 aim_apply_c_flags(test_symmetry_c FALSE)
 add_test(NAME c_symmetry_off COMMAND test_symmetry_c)
 
+add_executable(test_sym_state_c tests/test_sym_state.c)
+target_link_libraries(test_sym_state_c PRIVATE aim_static)
+target_include_directories(test_sym_state_c PRIVATE src)
+target_compile_definitions(test_sym_state_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_sym_state_c FALSE)
+add_test(NAME c_sym_state COMMAND test_sym_state_c)
+
+add_executable(test_sym_inversion_c tests/test_sym_inversion.c)
+target_link_libraries(test_sym_inversion_c PRIVATE aim_static)
+target_include_directories(test_sym_inversion_c PRIVATE src)
+target_compile_definitions(test_sym_inversion_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_sym_inversion_c FALSE)
+add_test(NAME c_sym_inversion COMMAND test_sym_inversion_c)
+
 # 14. Hermitian and quaternion eigensolvers on matrices with repeated eigenvalues (three of them crystal overlap
 #     matrices that the selection of 1.7.0 decomposed wrongly with AIM_OK)
 add_executable(test_eigensolvers_c tests/test_eigensolvers.c)
@@ -1477,6 +1494,28 @@ if(AIM_ENABLE_GTAGS)
   endif()
 endif()
 
+add_executable(test_bie_sector_c tests/test_bie_sector.c)
+target_link_libraries(test_bie_sector_c PRIVATE aim_static)
+target_include_directories(test_bie_sector_c PRIVATE src)
+target_compile_definitions(test_bie_sector_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_bie_sector_c FALSE)
+add_test(NAME c_bie_sector COMMAND test_bie_sector_c)
+
+add_executable(test_sym_cli_c tests/test_sym_cli.c)
+target_link_libraries(test_sym_cli_c PRIVATE aim)
+target_compile_definitions(test_sym_cli_c PRIVATE
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+aim_apply_c_flags(test_sym_cli_c FALSE)
+add_test(NAME c_sym_cli COMMAND test_sym_cli_c)
+add_dependencies(test_sym_cli_c aim_cli)
+
+add_executable(test_flow_wedge_c tests/test_flow_wedge.c)
+target_link_libraries(test_flow_wedge_c PRIVATE aim_static)
+target_include_directories(test_flow_wedge_c PRIVATE src)
+aim_apply_c_flags(test_flow_wedge_c FALSE)
+add_test(NAME c_flow_wedge COMMAND test_flow_wedge_c)
+
 add_executable(test_cli_modes_c tests/test_cli_modes.c)
 target_link_libraries(test_cli_modes_c PRIVATE aim)
 target_compile_definitions(test_cli_modes_c PRIVATE
@@ -1581,7 +1620,7 @@ endforeach()
 # 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
 # at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
 # and also gets the label hosted. Any other test is quick.
-set(AIM_SLOW_TESTS manual_series_verify manual_provenance_verify c_manual_provenance
+set(AIM_SLOW_TESTS c_sym_state c_sym_cli c_bie_sector manual_series_verify manual_provenance_verify c_manual_provenance
     c_fci_stark c_fci_joint_shielding c_ion_precision c_mc_aim c_example_annulene_aromaticity
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o
@@ -1595,9 +1634,11 @@ set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_bas
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
     c_density_jet_occupation c_ga44 c_h5_workflows c_integrals c_integrals_h2p c_integrals_provider_libcint
     c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
-    c_symmetry_off c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
+    c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
+list(APPEND AIM_SLOW_TESTS c_flow_wedge)
+list(APPEND _aim_worker_tests c_flow_wedge)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()

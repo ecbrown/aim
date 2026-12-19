@@ -25,7 +25,6 @@ typedef struct aim_flow_state {
     double *kinetic_scratch;
     const double *origin;
     double *scratch;
-    uint8_t mirror_axes;
 } aim_flow_state;
 
 typedef struct aim_flow_sample_vec {
@@ -60,6 +59,15 @@ typedef struct aim_flow_patch {
     size_t sample_len;
 } aim_flow_patch;
 
+/* The stabilizer of an attractor within the operations that take the attractors onto attractors: what its wedge is built from. */
+typedef struct aim_flow_site {
+    const aim_sym_group *grp;
+    const int32_t *stab;      /* indices into grp->ops of the operations that fix the attractor, the identity first */
+    int32_t n_stab;
+    const double *sing;       /* unit directions from the attractor towards the other attractors that it can share a surface with */
+    int32_t n_sing;
+} aim_flow_site;
+
 typedef struct aim_flow_patch_rank {
     double score;
     size_t index;
@@ -82,13 +90,13 @@ typedef struct aim_flow_eval_job {
     double step_tolerance;
     double radial_tolerance;
     int32_t max_radial_panels;
-    uint8_t mirror_axes;
-    double sym_center[3];
+    const aim_flow_sector *sector;   /* the wedge of directions, its images and the chart frame */
     int32_t basin_idx;
     int32_t atom_idx;
     aim_flow_sample_sink_fn sample_sink;
     void *sample_user;
     int32_t collect_samples;
+    int32_t fold_samples;      /* 1: a sector sample is pushed once with the weight of its mirror images, which are not pushed */
     const aim_flow_patch *patches;
     const size_t *indices;
     size_t patch_count;
@@ -179,10 +187,7 @@ static void aim_flow_properties(const aim_flow_state *state, const double xyz[3]
                                   double rho, double G, double K, double out[AIM_FLOW_PROPERTIES])
 {
     out[0] = rho;
-    for (int32_t axis = 0; axis < 3; ++axis) {
-        out[1 + axis] = (state->mirror_axes & (uint8_t)(1u << axis)) ? 0.0 :
-                        -(xyz[axis] - state->origin[axis]) * rho;
-    }
+    for (int32_t axis = 0; axis < 3; ++axis) out[1 + axis] = -(xyz[axis] - state->origin[axis]) * rho;
     out[4] = G;
     out[5] = K;
 }
@@ -1063,7 +1068,7 @@ static int aim_flow_integrate_spherical(const aim_wfn *wfn, const double center[
         return AIM_ERR_NOMEM;
     }
 
-    aim_flow_state state = {wfn, NULL, NULL, NULL, NULL, origin, scratch, 0};
+    aim_flow_state state = {wfn, NULL, NULL, NULL, NULL, origin, scratch};
     aim_flow_stream stream = {0};
     const double normal[3] = {0.0, 0.0, 1.0};
     double y[AIM_FLOW_DIM] = {center[0], center[1], center[2] + beta};
@@ -1150,21 +1155,36 @@ static int aim_flow_patch_bisect(const aim_flow_patch *patch, int32_t axis,
            aim_flow_angular_nodes_resolved(*midpoint, patch->hi[axis], offset);
 }
 
+/* The scores are errors that agree to the noise of the evaluation (1e-10 relative) between a molecule and its rotated copy: two
+ * patches whose scores agree to 2e-7 are ranked by their index, so that the order of refinement, and with it the patches that
+ * the flow builds, does not depend on the noise. */
+static int64_t aim_flow_rank_key(double score)
+{
+    if (!(score > 0.0)) return INT64_MIN / 2;
+    if (!(score < DBL_MAX)) return INT64_MAX;
+    return (int64_t)floor(log10(score) * 1e7);
+}
+
 static int aim_flow_patch_rank_compare(const void *left, const void *right)
 {
     const aim_flow_patch_rank *a = (const aim_flow_patch_rank *)left;
     const aim_flow_patch_rank *b = (const aim_flow_patch_rank *)right;
-    if (a->score != b->score) return a->score > b->score ? -1 : 1;
+    const int64_t ka = aim_flow_rank_key(a->score), kb = aim_flow_rank_key(b->score);
+    if (ka != kb) return ka > kb ? -1 : 1;
     return a->index < b->index ? -1 : a->index > b->index;
 }
 
-static int aim_flow_mirror_count(uint8_t axes)
+/* the images of the first base_n samples of a vector under the operations of the sector but the identity */
+static int aim_flow_push_sector_images(aim_flow_sample_vec *vec, size_t base_n, const aim_flow_sector *sector)
 {
-    int count = 0;
-    for (int32_t axis = 0; axis < 3; ++axis) {
-        if (axes & (uint8_t)(1u << axis)) ++count;
+    for (int32_t k = 1; k < sector->n_ops; ++k) {
+        for (size_t u = 0; u < base_n; ++u) {
+            double pt[3];
+            aim_flow_sector_point(sector, k, &vec->xyz[3u * u], pt);
+            if (!aim_flow_sample_push(vec, pt, vec->wts[u])) return 0;
+        }
     }
-    return count;
+    return 1;
 }
 
 static void aim_flow_eval_range(aim_int begin, aim_int end, int32_t tid, void *arg)
@@ -1209,10 +1229,16 @@ static void aim_flow_eval_range(aim_int begin, aim_int end, int32_t tid, void *a
         return;
     }
     aim_flow_state state = {job->wfn, job->source, job->kinetic_eval, job->kinetic_user, kinetic_scratch,
-                              job->origin, scratch, job->mirror_axes};
+                              job->origin, scratch};
     aim_flow_sample_vec ray_vec = {NULL, NULL, 0, 0};
     aim_flow_sample_vec sym_vec = {NULL, NULL, 0, 0};
-    const int32_t n_mirror = aim_flow_mirror_count(job->mirror_axes);
+    const aim_flow_sector *sector = job->sector;
+    /* A sink that integrates scalar invariants of the stabilizer takes the sector samples once, each with the weight of
+     * the images of the subgroup that it would otherwise be given: the sum of w f over the images of a point is
+     * fold w f for an invariant f. Every other sink is given the images. */
+    const int32_t fold = (job->fold_samples != 0 && sector->fold > 1) ? 1 : 0;
+    const double fold_w = fold ? (double)sector->fold : 1.0;
+    const int32_t push_images = (sector->fold > 1 && !fold) ? 1 : 0;
     const size_t rays_per_patch = AIM_FLOW_ANGULAR_ORDER * AIM_FLOW_ANGULAR_ORDER;
     for (aim_int index = begin; index < end; ++index) {
         aim_flow_stream *stream = &job->streams[index];
@@ -1258,67 +1284,31 @@ static void aim_flow_eval_range(aim_int begin, aim_int end, int32_t tid, void *a
             if (do_collect && stream->samples.len > 0) {
                 const double base_measure = 0.25 * (patch->hi[0] - patch->lo[0]) * (patch->hi[1] - patch->lo[1]);
                 const double ray_unit_w = base_measure * aim_flow_angular_k[polar_node] *
-                                          aim_flow_angular_k[azimuth_node] * angular_jacobian;
+                                          aim_flow_angular_k[azimuth_node] * angular_jacobian * fold_w;
                 for (size_t u = 0; u < stream->samples.len; ++u) stream->samples.wts[u] *= ray_unit_w;
-                if (n_mirror > 0) {
-                    const uint32_t n_images = 1u << (uint32_t)n_mirror;
-                    int32_t mir_axes[3] = {0, 0, 0};
-                    int32_t mi = 0;
-                    for (int32_t ax = 0; ax < 3; ++ax) {
-                        if (job->mirror_axes & (uint8_t)(1u << ax)) mir_axes[mi++] = ax;
-                    }
-                    const size_t base_n = stream->samples.len;
-                    for (uint32_t mask = 1u; mask < n_images; ++mask) {
-                        for (size_t u = 0; u < base_n; ++u) {
-                            double pt[3] = {stream->samples.xyz[3u * u + 0u],
-                                            stream->samples.xyz[3u * u + 1u],
-                                            stream->samples.xyz[3u * u + 2u]};
-                            for (int32_t m = 0; m < n_mirror; ++m) {
-                                if (mask & (1u << (uint32_t)m)) {
-                                    const int32_t ax = mir_axes[m];
-                                    pt[ax] = 2.0 * job->sym_center[ax] - pt[ax];
-                                }
-                            }
-                            if (!aim_flow_sample_push(&stream->samples, pt, stream->samples.wts[u])) {
-                                stream->sink_status = AIM_ERR_NOMEM;
-                                break;
-                            }
-                        }
-                        if (stream->sink_status != AIM_OK) break;
-                    }
+                if (push_images && !aim_flow_push_sector_images(&stream->samples, stream->samples.len, sector)) {
+                    stream->sink_status = AIM_ERR_NOMEM;
                 }
             } else if (job->sample_sink && ray_vec.len > 0) {
                 const double base_measure = 0.25 * (patch->hi[0] - patch->lo[0]) * (patch->hi[1] - patch->lo[1]);
                 const double ray_unit_w = base_measure * aim_flow_angular_k[polar_node] *
-                                          aim_flow_angular_k[azimuth_node] * angular_jacobian;
+                                          aim_flow_angular_k[azimuth_node] * angular_jacobian * fold_w;
                 for (size_t u = 0; u < ray_vec.len; ++u) ray_vec.wts[u] *= ray_unit_w;
-                if (n_mirror == 0) {
+                if (!push_images) {
                     int32_t rc = job->sample_sink(job->basin_idx, job->atom_idx, tid, (aim_int)ray_vec.len,
                                                   ray_vec.xyz, ray_vec.wts, job->sample_user);
                     if (rc != AIM_OK) stream->sink_status = rc;
                 } else {
-                    const uint32_t n_images = 1u << (uint32_t)n_mirror;
-                    int32_t mir_axes[3] = {0, 0, 0};
-                    int32_t mi = 0;
-                    for (int32_t ax = 0; ax < 3; ++ax) {
-                        if (job->mirror_axes & (uint8_t)(1u << ax)) mir_axes[mi++] = ax;
-                    }
                     sym_vec.len = 0;
-                    for (uint32_t mask = 0; mask < n_images; ++mask) {
+                    for (int32_t k = 0; k < sector->n_ops && stream->sink_status == AIM_OK; ++k) {
                         for (size_t u = 0; u < ray_vec.len; ++u) {
-                            double pt[3] = {ray_vec.xyz[3u * u + 0u], ray_vec.xyz[3u * u + 1u], ray_vec.xyz[3u * u + 2u]};
-                            for (int32_t m = 0; m < n_mirror; ++m) {
-                                if (mask & (1u << (uint32_t)m)) {
-                                    const int32_t ax = mir_axes[m];
-                                    pt[ax] = 2.0 * job->sym_center[ax] - pt[ax];
-                                }
-                            }
+                            double pt[3];
+                            aim_flow_sector_point(sector, k, &ray_vec.xyz[3u * u], pt);
                             if (!aim_flow_sample_push(&sym_vec, pt, ray_vec.wts[u])) {
                                 stream->sink_status = AIM_ERR_NOMEM;
                                 break;
                             }
                         }
-                        if (stream->sink_status != AIM_OK) break;
                     }
                     if (stream->sink_status == AIM_OK && sym_vec.len > 0) {
                         int32_t rc = job->sample_sink(job->basin_idx, job->atom_idx, tid, (aim_int)sym_vec.len,
@@ -1341,23 +1331,20 @@ static void aim_flow_eval_range(aim_int begin, aim_int end, int32_t tid, void *a
 static int aim_flow_evaluate_patches_ext(aim_ctx *ctx, const aim_wfn *wfn,
                                            const aim_density_source *source,
                                            const double center[3], const double origin[3], double beta,
-                                           double rotation, const double chart_direction[3], double cutoff,
+                                           double rotation, const aim_flow_sector *sector, double cutoff,
                                            double step_tolerance, double radial_tolerance, int32_t max_radial_panels,
-                                           uint8_t mirror_axes, const double sym_center_opt[3],
                                            int32_t basin_idx, int32_t atom_idx,
                                            aim_flow_sample_sink_fn sample_sink, void *sample_user,
-                                           int32_t collect_samples,
+                                           int32_t collect_samples, int32_t fold_samples,
                                            aim_flow_patch *patches, size_t patch_count, const size_t *indices,
                                            double counts[4])
 {
     const size_t rays_per_patch = AIM_FLOW_ANGULAR_ORDER * AIM_FLOW_ANGULAR_ORDER;
-    if (patch_count > SIZE_MAX / rays_per_patch) return AIM_ERR_RANGE;
+    if (!sector || patch_count > SIZE_MAX / rays_per_patch) return AIM_ERR_RANGE;
     const size_t stream_count = patch_count * rays_per_patch;
     aim_flow_stream *streams = (aim_flow_stream *)calloc(stream_count, sizeof(*streams));
     if (!streams) return AIM_ERR_NOMEM;
 
-    double norm = hypot(hypot(chart_direction[0], chart_direction[1]), chart_direction[2]);
-    if (!(norm > 0.0) || !isfinite(norm)) { free(streams); return AIM_ERR_ARG; }
     aim_flow_eval_job job;
     memset(&job, 0, sizeof(job));
     job.wfn = wfn; job.source = source;
@@ -1369,69 +1356,20 @@ static int aim_flow_evaluate_patches_ext(aim_ctx *ctx, const aim_wfn *wfn,
     job.center = center; job.origin = origin; job.beta = beta;
     job.rotation = rotation; job.cutoff = cutoff; job.step_tolerance = step_tolerance;
     job.radial_tolerance = radial_tolerance;
-    job.mirror_axes = mirror_axes;
-    if (sym_center_opt) {
-        memcpy(job.sym_center, sym_center_opt, sizeof(job.sym_center));
-    } else if (wfn) {
-        memcpy(job.sym_center, wfn->bk_signed_permutation_center, sizeof(job.sym_center));
-    }
+    job.sector = sector;
     job.basin_idx = basin_idx;
     job.atom_idx = atom_idx;
     job.sample_sink = sample_sink;
     job.sample_user = sample_user;
     job.collect_samples = collect_samples;
+    job.fold_samples = fold_samples;
     job.max_radial_panels = max_radial_panels;
     job.patches = patches; job.indices = indices; job.patch_count = patch_count; job.streams = streams;
-    const int32_t n_mirror = aim_flow_mirror_count(mirror_axes);
-    if (n_mirror > 2 || (mirror_axes & ~7u) != 0u) { free(streams); return AIM_ERR_ARG; }
-    for (int32_t k = 0; k < 3; ++k) job.pole[k] = -chart_direction[k] / norm;
-    if (n_mirror == 1) {
-        const int32_t normal_axis = (mirror_axes & 1u) ? 0 : (mirror_axes & 2u) ? 1 : 2;
-        double normal[3] = {0.0, 0.0, 0.0};
-        normal[normal_axis] = 1.0;
-        const double dot = job.pole[normal_axis];
-        double up_norm = 0.0;
-        for (int32_t k = 0; k < 3; ++k) {
-            job.up[k] = normal[k] - dot * job.pole[k];
-            up_norm += job.up[k] * job.up[k];
-        }
-        up_norm = sqrt(up_norm);
-        if (!(up_norm > 1e-12)) { free(streams); return AIM_ERR_ARG; }
-        for (int32_t k = 0; k < 3; ++k) job.up[k] /= up_norm;
-        job.right[0] = job.up[1] * job.pole[2] - job.up[2] * job.pole[1];
-        job.right[1] = job.up[2] * job.pole[0] - job.up[0] * job.pole[2];
-        job.right[2] = job.up[0] * job.pole[1] - job.up[1] * job.pole[0];
-        job.up[0] = job.pole[1] * job.right[2] - job.pole[2] * job.right[1];
-        job.up[1] = job.pole[2] * job.right[0] - job.pole[0] * job.right[2];
-        job.up[2] = job.pole[0] * job.right[1] - job.pole[1] * job.right[0];
-    } else if (n_mirror == 2) {
-        int32_t first = -1, second = -1;
-        for (int32_t k = 0; k < 3; ++k) {
-            if (!(mirror_axes & (uint8_t)(1u << k))) continue;
-            if (first < 0) first = k;
-            else second = k;
-        }
-        const int32_t intersection = 3 - first - second;
-        if (fabs(job.pole[first]) > 1e-10 || fabs(job.pole[second]) > 1e-10 ||
-            fabs(job.pole[intersection]) < 1.0 - 1e-10) { free(streams); return AIM_ERR_ARG; }
-        job.right[second] = 1.0;
-        job.up[0] = job.pole[1] * job.right[2] - job.pole[2] * job.right[1];
-        job.up[1] = job.pole[2] * job.right[0] - job.pole[0] * job.right[2];
-        job.up[2] = job.pole[0] * job.right[1] - job.pole[1] * job.right[0];
-    } else {
-        int32_t axis = 0;
-        if (fabs(job.pole[1]) < fabs(job.pole[axis])) axis = 1;
-        if (fabs(job.pole[2]) < fabs(job.pole[axis])) axis = 2;
-        double right_norm = 0.0;
-        for (int32_t k = 0; k < 3; ++k) {
-            job.right[k] = (k == axis ? 1.0 : 0.0) - job.pole[axis] * job.pole[k];
-            right_norm += job.right[k] * job.right[k];
-        }
-        right_norm = sqrt(right_norm);
-        for (int32_t k = 0; k < 3; ++k) job.right[k] /= right_norm;
-        job.up[0] = job.pole[1] * job.right[2] - job.pole[2] * job.right[1];
-        job.up[1] = job.pole[2] * job.right[0] - job.pole[0] * job.right[2];
-        job.up[2] = job.pole[0] * job.right[1] - job.pole[1] * job.right[0];
+    /* the chart of the wedge: pole e3, azimuth from e1 towards e2 */
+    for (int32_t k = 0; k < 3; ++k) {
+        job.right[k] = sector->frame[k];
+        job.up[k] = sector->frame[3 + k];
+        job.pole[k] = sector->frame[6 + k];
     }
 
     aim_parallel_for(ctx, (aim_int)stream_count, aim_flow_eval_range, &job);
@@ -1465,7 +1403,7 @@ static int aim_flow_evaluate_patches_ext(aim_ctx *ctx, const aim_wfn *wfn,
         patch->sample_len = 0;
         patch->samples_cached = 0;
         double embedded[2][AIM_FLOW_PROPERTIES] = {{0.0}};
-        const double sector_weight = (double)(1u << n_mirror);
+        const double sector_weight = (double)sector->fold;
         const double measure = sector_weight * 0.25 * (patch->hi[0] - patch->lo[0]) *
                                (patch->hi[1] - patch->lo[1]);
         patch->failed = 0;
@@ -1525,6 +1463,22 @@ static int aim_flow_evaluate_patches_ext(aim_ctx *ctx, const aim_wfn *wfn,
             stream->samples.xyz = NULL;
             stream->samples.wts = NULL;
         }
+        /* The integral of a vector over the sphere is the sum of its integrals over the images of the wedge, R_k d, which is
+         * |H| P d for the average P of the operations: the dipole of the patch, weighted by the fold, and the same
+         * dipole by each of the embedded rules, are projected onto the vectors that the whole stabilizer fixes before the
+         * rules are compared, so that the error of a patch is that of the component that survives (the same for a molecule
+         * in any orientation) and not of the components that the stabilizer removes. */
+        if (sector->fold > 1) {
+            double pv[3], pe0[3], pe1[3], pr[3];
+            aim_flow_sector_project(sector, &patch->value[1], pv);
+            aim_flow_sector_project(sector, &embedded[0][1], pe0);
+            aim_flow_sector_project(sector, &embedded[1][1], pe1);
+            aim_flow_sector_project_error(sector, &patch->radial_error[1], pr);
+            memcpy(&patch->value[1], pv, sizeof(pv));
+            memcpy(&embedded[0][1], pe0, sizeof(pe0));
+            memcpy(&embedded[1][1], pe1, sizeof(pe1));
+            memcpy(&patch->radial_error[1], pr, sizeof(pr));
+        }
         for (int32_t d = 0; d < 2; ++d) {
             for (int32_t m = 0; m < AIM_FLOW_PROPERTIES; ++m) {
                 patch->error[d][m] = fabs(patch->value[m] - embedded[d][m]);
@@ -1538,35 +1492,88 @@ static int aim_flow_evaluate_patches_ext(aim_ctx *ctx, const aim_wfn *wfn,
 static int aim_flow_evaluate_patches(aim_ctx *ctx, const aim_wfn *wfn,
                                        const aim_density_source *source,
                                        const double center[3], const double origin[3], double beta,
-                                       double rotation, const double chart_direction[3], double cutoff,
+                                       double rotation, const aim_flow_sector *sector, double cutoff,
                                        double step_tolerance, double radial_tolerance, int32_t max_radial_panels,
-                                       uint8_t mirror_axes, const double sym_center_opt[3],
                                        int32_t basin_idx, int32_t atom_idx,
-                                       aim_flow_sample_sink_fn sample_sink, void *sample_user,
+                                       aim_flow_sample_sink_fn sample_sink, void *sample_user, int32_t fold_samples,
                                        aim_flow_patch *patches, size_t patch_count, const size_t *indices,
                                        double counts[4])
 {
-    return aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, rotation, chart_direction,
+    return aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, rotation, sector,
                                            cutoff, step_tolerance, radial_tolerance, max_radial_panels,
-                                           mirror_axes, sym_center_opt, basin_idx, atom_idx,
-                                           sample_sink, sample_user, 0, patches, patch_count, indices, counts);
+                                           basin_idx, atom_idx,
+                                           sample_sink, sample_user, 0, fold_samples, patches, patch_count, indices,
+                                           counts);
 }
 
-static void aim_flow_init_uniform_patches(int32_t initial_polar_patches, int32_t initial_azimuth_patches,
-                                            uint8_t mirror_axes, aim_flow_patch *patches, size_t *patch_count_out)
+/* The initial patches: a grid of cells in the chart's (t, phi) rectangle, uniform and then cut along the lines that run
+ * through the directions towards the other attractors (the singular directions of the flow, see aim_flow_sector_cuts): a cut
+ * near a line of the uniform grid moves that line onto it, otherwise it is added. */
+enum { AIM_FLOW_GRID_MAX_CELLS = 40 };
+typedef struct aim_flow_grid {
+    int32_t n_t, n_az;                              /* cells */
+    double t_edge[AIM_FLOW_GRID_MAX_CELLS + 1];
+    double phi_edge[AIM_FLOW_GRID_MAX_CELLS + 1];
+} aim_flow_grid;
+
+static int32_t aim_flow_grid_axis(double lo, double hi, int32_t n_uniform, const double *cuts, int32_t n_cuts, double *edge)
 {
-    const int32_t n_mirror = aim_flow_mirror_count(mirror_axes);
-    const int32_t initial_count = initial_polar_patches * initial_azimuth_patches;
-    const double phi_span = AIM_TWO_PI / (double)(1 << n_mirror);
-    for (int32_t i = 0; i < initial_count; ++i) {
-        aim_flow_patch *patch = &patches[i];
-        memset(patch, 0, sizeof(*patch));
-        patch->lo[0] = (double)(i / initial_azimuth_patches) / initial_polar_patches;
-        patch->hi[0] = (double)(i / initial_azimuth_patches + 1) / initial_polar_patches;
-        patch->lo[1] = phi_span * (double)(i % initial_azimuth_patches) / initial_azimuth_patches;
-        patch->hi[1] = phi_span * (double)(i % initial_azimuth_patches + 1) / initial_azimuth_patches;
+    if (n_uniform < 1) n_uniform = 1;
+    if (n_uniform > AIM_FLOW_GRID_MAX_CELLS) n_uniform = AIM_FLOW_GRID_MAX_CELLS;
+    int32_t n = n_uniform;
+    for (int32_t i = 0; i <= n; ++i) edge[i] = lo + (hi - lo) * (double)i / (double)n;
+    edge[n] = hi;
+    for (int32_t c = 0; c < n_cuts; ++c) {
+        const double x = cuts[c];
+        if (!(x > lo && x < hi)) continue;
+        int32_t near = -1;
+        double near_gap = 1e300;
+        for (int32_t i = 1; i < n; ++i) {
+            const double gap = fabs(edge[i] - x);
+            const double cell = fmin(edge[i] - edge[i - 1], edge[i + 1] - edge[i]);
+            if (gap < 0.3 * cell && gap < near_gap) { near = i; near_gap = gap; }
+        }
+        int dup = 0;
+        for (int32_t i = 0; i <= n; ++i) if (fabs(edge[i] - x) < 1e-9 * (hi - lo)) dup = 1;
+        if (dup) continue;
+        if (near >= 0) { edge[near] = x; continue; }
+        if (n >= AIM_FLOW_GRID_MAX_CELLS) continue;
+        int32_t j = n;
+        while (j > 0 && edge[j] > x) { edge[j + 1] = edge[j]; --j; }
+        edge[j + 1] = x;
+        ++n;
     }
-    *patch_count_out = (size_t)initial_count;
+    /* the edges of a moved line stay in order: a cut moves the nearest line only within 0.3 of the smaller cell */
+    return n;
+}
+
+static void aim_flow_grid_build(const aim_flow_sector *sector, int32_t n_polar, int32_t n_azimuth,
+                                  const double *sing, int32_t n_sing, aim_flow_grid *grid)
+{
+    double t_cuts[AIM_FLOW_GRID_MAX_CELLS], phi_cuts[AIM_FLOW_GRID_MAX_CELLS];
+    int32_t n_t = 0, n_p = 0;
+    if (sing && n_sing > 0) {
+        aim_flow_sector_cuts(sector, sing, n_sing, t_cuts, &n_t, phi_cuts, &n_p, AIM_FLOW_GRID_MAX_CELLS);
+    }
+    memset(grid, 0, sizeof(*grid));
+    grid->n_t = aim_flow_grid_axis(sector->t_lo, sector->t_hi, n_polar, t_cuts, n_t, grid->t_edge);
+    grid->n_az = aim_flow_grid_axis(sector->phi_lo, sector->phi_hi, n_azimuth, phi_cuts, n_p, grid->phi_edge);
+}
+
+static void aim_flow_init_grid_patches(const aim_flow_grid *grid, aim_flow_patch *patches, size_t *patch_count_out)
+{
+    int32_t i = 0;
+    for (int32_t it = 0; it < grid->n_t; ++it) {
+        for (int32_t ip = 0; ip < grid->n_az; ++ip, ++i) {
+            aim_flow_patch *patch = &patches[i];
+            memset(patch, 0, sizeof(*patch));
+            patch->lo[0] = grid->t_edge[it];
+            patch->hi[0] = grid->t_edge[it + 1];
+            patch->lo[1] = grid->phi_edge[ip];
+            patch->hi[1] = grid->phi_edge[ip + 1];
+        }
+    }
+    *patch_count_out = (size_t)i;
 }
 
 static void aim_flow_tally_patches(const aim_flow_patch *patches, size_t patch_count, int32_t n_props,
@@ -1594,10 +1601,12 @@ static void aim_flow_tally_patches(const aim_flow_patch *patches, size_t patch_c
     }
     for (size_t i = 0; i < patch_count; ++i) {
         const aim_flow_patch *patch = &patches[i];
+        double pe[AIM_FLOW_PROPERTIES];
+        for (int32_t m = 0; m < AIM_FLOW_PROPERTIES; ++m) pe[m] = patch->error[0][m] + patch->error[1][m] + patch->radial_error[m];
         double score = 0.0;
         for (int32_t m = 0; m < n_props; ++m) {
             const double scale = m == 0 ? 1.0 : fmax(1.0, fabs(value[m]));
-            score = fmax(score, (patch->error[0][m] + patch->error[1][m] + patch->radial_error[m]) / scale);
+            score = fmax(score, pe[m] / scale);
         }
         rank[i] = (aim_flow_patch_rank){patch->failed ? DBL_MAX : score, i};
     }
@@ -1741,15 +1750,14 @@ static int aim_flow_split_patches(aim_flow_patch *patches, aim_flow_patch_rank *
 
 /* Pre-adapt the initial angular patch mesh on ctx->guide before evaluating exact streams. */
 static void aim_flow_guide_prerefine(aim_ctx *ctx, const double center[3], const double origin[3],
-                                       double beta, const double chart[3], double cutoff,
+                                       double beta, const aim_flow_sector *sector, double cutoff,
                                        double step_tolerance, double population_tolerance,
-                                       int32_t initial_polar_patches, int32_t initial_azimuth_patches,
+                                       const aim_flow_grid *grid,
                                        int32_t max_patches, int32_t max_radial_panels,
-                                       uint8_t mirror_axes, const double sym_center_opt[3],
                                        aim_flow_patch *patches, aim_flow_patch_rank *rank,
                                        size_t *patch_count_io)
 {
-    const size_t initial_count = (size_t)(initial_polar_patches * initial_azimuth_patches);
+    const size_t initial_count = (size_t)(grid->n_t * grid->n_az);
     size_t cap = (size_t)initial_count * 4u;
     if (cap > (size_t)max_patches / 4u) cap = (size_t)max_patches / 4u;
     if (*patch_count_io >= cap || cap == 0u) return;
@@ -1761,9 +1769,9 @@ static void aim_flow_guide_prerefine(aim_ctx *ctx, const double center[3], const
     if (!init_indices) return;
     for (size_t i = 0; i < *patch_count_io; ++i) init_indices[i] = i;
     double gcounts[4] = {0.0, 0.0, 1.0, 0.0};
-    int status = aim_flow_evaluate_patches(ctx, NULL, &ctx->guide, center, origin, beta, 0.0, chart,
+    int status = aim_flow_evaluate_patches(ctx, NULL, &ctx->guide, center, origin, beta, 0.0, sector,
                                              cutoff, guide_step, guide_radial, guide_radial_panels,
-                                             mirror_axes, sym_center_opt, 0, -1, NULL, NULL,
+                                             0, -1, NULL, NULL, 0,
                                              patches, *patch_count_io, init_indices, gcounts);
     free(init_indices);
     while (status == AIM_OK) {
@@ -1774,21 +1782,111 @@ static void aim_flow_guide_prerefine(aim_ctx *ctx, const double center[3], const
         aim_flow_tally_patches(patches, *patch_count_io, 4, rank, value, error, angular_error,
                                  radial_error, &failed, &max_err, &max_rad);
         if (failed || max_err <= guide_tol || *patch_count_io >= cap) {
-            if (failed) aim_flow_init_uniform_patches(initial_polar_patches, initial_azimuth_patches,
-                                                        mirror_axes, patches, patch_count_io);
+            if (failed) aim_flow_init_grid_patches(grid, patches, patch_count_io);
             return;
         }
         size_t indices[2 * AIM_FLOW_REFINE_BATCH];
         size_t batch = 0;
         status = aim_flow_split_patches(patches, rank, patch_count_io, cap, 4, value, indices, &batch);
         if (status != AIM_OK) break;
-        status = aim_flow_evaluate_patches(ctx, NULL, &ctx->guide, center, origin, beta, 0.0, chart,
+        status = aim_flow_evaluate_patches(ctx, NULL, &ctx->guide, center, origin, beta, 0.0, sector,
                                              cutoff, guide_step, guide_radial, guide_radial_panels,
-                                             mirror_axes, sym_center_opt, 0, -1, NULL, NULL,
+                                             0, -1, NULL, NULL, 0,
                                              patches, 2u * batch, indices, gcounts);
     }
-    aim_flow_init_uniform_patches(initial_polar_patches, initial_azimuth_patches, mirror_axes,
-                                    patches, patch_count_io);
+    aim_flow_init_grid_patches(grid, patches, patch_count_io);
+}
+
+/* One stream along `normal` from the attractor, as the patches launch them (no angular jacobian). */
+static int aim_flow_single_stream(const aim_flow_state *state, const double center[3], const double normal[3],
+                                    double beta, double cutoff, double step_tolerance, double radial_tolerance,
+                                    int32_t max_radial_panels, aim_flow_radial_panel *panels, aim_flow_stream *stream)
+{
+    memset(stream, 0, sizeof(*stream));
+    double flow_y[AIM_FLOW_DIM] = {0.0};
+    for (int32_t j = 0; j < 3; ++j) flow_y[j] = center[j] + beta * normal[j];
+    if (!aim_flow_outward_speed(state, flow_y, normal, &stream->launch_outward, NULL)) return 2;
+    if (!(stream->launch_outward > 0.0)) return 2;
+    flow_y[3] = log(beta * beta * stream->launch_outward);
+    int status = aim_flow_trace(state, flow_y, cutoff, step_tolerance, stream, NULL);
+    if (!status) {
+        status = aim_flow_integrate_core(state, center, normal, beta, radial_tolerance, max_radial_panels,
+                                           panels, stream, NULL);
+    }
+    return status;
+}
+
+/* The run-time proof of a wedge: streams launched along the images of a direction under the operations of the
+ * subgroup carry the same radial integrals of the density and of the kinetic densities. Eight directions inside the
+ * wedge, every operation: the operations whose images disagree by more than `tolerance` (relative) are flagged in
+ * bad[position in the stabilizer list]. Returns 1 if all agree, 0 if some do not, -1 if the check could not run. */
+AIM_INTERNAL int aim_flow_sector_spot_check(aim_ctx *ctx, const aim_wfn *wfn, const aim_density_source *source,
+                                        const double center[3], const double origin[3], double beta, double cutoff,
+                                        double step_tolerance, double radial_tolerance, int32_t max_radial_panels,
+                                        double tolerance, const aim_flow_sector *sector, uint8_t *bad, double *worst_out)
+{
+    const size_t scratch_elems = source ? (source->n_scratch > 0 ? (size_t)source->n_scratch : 1u)
+                                        : (wfn && wfn->nao > 0 ? 10u * (size_t)wfn->nao : 0u);
+    if (scratch_elems == 0u) return -1;
+    double *scratch = (double *)malloc(scratch_elems * sizeof(double));
+    double *kinetic_scratch = NULL;
+    const aim_kinetic_eval_fn kinetic_eval = (ctx && (!source || source != &ctx->guide)) ? ctx->kinetic_eval : NULL;
+    if (kinetic_eval) {
+        const size_t k_elems = ctx->kinetic_n_scratch > 0 ? (size_t)ctx->kinetic_n_scratch : 1u;
+        kinetic_scratch = (double *)malloc(k_elems * sizeof(double));
+    }
+    aim_flow_radial_panel *panels = (aim_flow_radial_panel *)malloc((size_t)max_radial_panels * sizeof(*panels));
+    if (!scratch || (kinetic_eval && !kinetic_scratch) || !panels) {
+        free(scratch); free(kinetic_scratch); free(panels);
+        return -1;
+    }
+    aim_flow_state state = {wfn, source, kinetic_eval, ctx ? ctx->kinetic_user : NULL, kinetic_scratch, origin, scratch};
+    static const double frac[8][2] = {{0.31, 0.27}, {0.73, 0.61}, {0.52, 0.83}, {0.17, 0.44},
+                                      {0.88, 0.12}, {0.43, 0.67}, {0.64, 0.35}, {0.27, 0.91}};
+    double worst = 0.0;
+    int ok = 1, ran = 0;
+    for (int d = 0; d < 8; ++d) {
+        const double t = sector->t_lo + frac[d][0] * (sector->t_hi - sector->t_lo);
+        const double phi = sector->phi_lo + frac[d][1] * (sector->phi_hi - sector->phi_lo);
+        double u[3];
+        aim_flow_sector_direction(sector, t, phi, u);
+        aim_flow_stream s0;
+        if (aim_flow_single_stream(&state, center, u, beta, cutoff, step_tolerance, radial_tolerance,
+                                     max_radial_panels, panels, &s0) != 0) continue;
+        for (int32_t k = 1; k < sector->n_ops; ++k) {
+            double v[3];
+            const double *R = &sector->ops[9 * k];
+            v[0] = R[0] * u[0] + R[1] * u[1] + R[2] * u[2];
+            v[1] = R[3] * u[0] + R[4] * u[1] + R[5] * u[2];
+            v[2] = R[6] * u[0] + R[7] * u[1] + R[8] * u[2];
+            aim_flow_stream sk;
+            if (aim_flow_single_stream(&state, center, v, beta, cutoff, step_tolerance, radial_tolerance,
+                                         max_radial_panels, panels, &sk) != 0) {
+                /* a stream that fails where its image succeeds is a disagreement as well */
+                bad[sector->stab_pos[k]] = 1;
+                worst = fmax(worst, 1.0);
+                ok = 0;
+                ran = 1;
+                continue;
+            }
+            ran = 1;
+            for (int32_t m = 0; m < AIM_FLOW_PROPERTIES; ++m) {
+                if (m >= 1 && m <= 3) continue; /* the dipole of a direction is a vector: it follows the operation */
+                if (!isfinite(s0.value[m]) || !isfinite(sk.value[m])) continue;
+                const double scale = fmax(fabs(s0.value[m]), fabs(sk.value[m]));
+                const double diff = fabs(s0.value[m] - sk.value[m]);
+                const double allowed = tolerance * scale + 4.0 * radial_tolerance * fmax(1.0, scale);
+                if (diff > allowed) {
+                    bad[sector->stab_pos[k]] = 1;
+                    ok = 0;
+                    if (scale > 0.0) worst = fmax(worst, diff / scale);
+                }
+            }
+        }
+    }
+    free(scratch); free(kinetic_scratch); free(panels);
+    if (worst_out) *worst_out = worst;
+    return ran ? ok : -1;
 }
 
 static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
@@ -1796,28 +1894,75 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
                                     const double center[3], const double origin[3], double beta,
                                     const double chart_direction[3], double cutoff, double step_tolerance,
                                     double population_tolerance, int32_t max_patches, int32_t max_radial_panels,
-                                    uint8_t mirror_axes, const double sym_center_opt[3],
+                                    const aim_flow_site *site,
                                     int32_t basin_idx, int32_t n_attractors,
-                                    aim_flow_sample_sink_fn sample_sink, void *sample_user,
-                                    aim_basin_flow_result *result)
+                                    aim_flow_sample_sink_fn sample_sink, void *sample_user, int32_t fold_samples,
+                                    int32_t *fold_used, aim_basin_flow_result *result)
 {
-    const int32_t n_mirror = aim_flow_mirror_count(mirror_axes);
-    if (n_mirror > 2 || (mirror_axes & ~7u) != 0u) return AIM_ERR_ARG;
-    const int32_t sym_div = 1 << n_mirror;
-    const int32_t initial_polar_patches = (result->atom_index < 0)
+    if (fold_used) *fold_used = 1;
+    int32_t initial_polar_patches = (result->atom_index < 0)
         ? (population_tolerance >= 5e-3 ? 16 : 32)
         : (population_tolerance >= 5e-4 ? 2 : 4);
-    const int32_t base_azimuth_patches = (result->atom_index < 0 || population_tolerance < 5e-4) ? 8 : 4;
-    const int32_t initial_azimuth_patches = base_azimuth_patches / sym_div;
-    const int32_t initial_count = initial_polar_patches * initial_azimuth_patches;
+    int32_t base_azimuth_patches = (result->atom_index < 0 || population_tolerance < 5e-4) ? 8 : 4;
     if (max_patches < 1 || max_patches > 1048576 || !(beta > 0.0) || !(cutoff > 0.0) ||
         !(step_tolerance > 0.0) || !(population_tolerance > 0.0)) return AIM_ERR_ARG;
-    if (max_patches < initial_count) return AIM_ERR_CONVERGE;
     if (!source && !sample_sink && result->atom_index == 0 && aim_flow_has_spherical_density(wfn, center) &&
         origin[0] == center[0] && origin[1] == center[1] && origin[2] == center[2]) {
         return aim_flow_integrate_spherical(wfn, center, origin, beta, cutoff, step_tolerance,
                                                population_tolerance, max_radial_panels, result);
     }
+    double radial_tolerance = population_tolerance / (16.0 * AIM_PI);
+    /* The wedge of the stabilizer of this attractor, proved on streams before it is used: a subgroup whose images
+     * disagree is reduced by the operations that disagree (and closed) until it holds, down to the whole sphere. */
+    aim_flow_sector sec;
+    {
+        int32_t stab[AIM_SYM_MAX_OPS];
+        int32_t n_stab = 0;
+        if (site && site->grp && site->stab && site->n_stab > 1 && site->n_stab <= AIM_SYM_MAX_OPS) {
+            memcpy(stab, site->stab, (size_t)site->n_stab * sizeof(int32_t));
+            n_stab = site->n_stab;
+        }
+        const int32_t n_stab_start = n_stab;
+        double worst_rel = 0.0;
+        int proved = 0;
+        for (int attempt = 0; attempt < 8 && n_stab > 1; ++attempt) {
+            (void)aim_flow_sector_build(site->grp, stab, n_stab, center, chart_direction, site->sing, site->n_sing, &sec);
+            if (sec.fold <= 1) break;
+            uint8_t bad[AIM_SYM_MAX_OPS];
+            memset(bad, 0, sizeof(bad));
+            double w = 0.0;
+            const int ok = aim_flow_sector_spot_check(ctx, wfn, source, center, origin, beta, cutoff, step_tolerance,
+                                                        radial_tolerance, max_radial_panels,
+                                                        fmax(10.0 * population_tolerance, 1e-6), &sec, bad, &w);
+            if (ok == 1) { proved = 1; break; }
+            if (ok < 0) break; /* the check could not run: the wedge is not used */
+            worst_rel = fmax(worst_rel, w);
+            uint8_t keep[AIM_SYM_MAX_OPS];
+            memset(keep, 0, sizeof(keep));
+            for (int32_t k = 0; k < n_stab; ++k) keep[stab[k]] = bad[k] ? 0 : 1;
+            keep[0] = 1;
+            (void)aim_sym_keep_closure(site->grp, keep, NULL);
+            int32_t n_new = 0;
+            for (int32_t k = 0; k < n_stab; ++k) {
+                if (keep[stab[k]]) stab[n_new++] = stab[k];
+            }
+            if (n_new >= n_stab) { n_stab = 1; break; } /* no progress: the symmetry of this basin is not used */
+            n_stab = n_new;
+        }
+        if (n_stab < n_stab_start && site && site->grp) {
+            aim_sym_state_note_wedge(ctx, n_stab_start, n_stab, worst_rel);
+        }
+        if (!proved) aim_flow_sector_full(center, chart_direction, &sec);
+    }
+    if (fold_used) *fold_used = sec.fold;
+    const double span_fraction = (sec.phi_hi - sec.phi_lo) / (2.0 * AIM_PI);
+    int32_t initial_azimuth_patches = (int32_t)floor((double)base_azimuth_patches * span_fraction + 0.5);
+    if (initial_azimuth_patches < 1) initial_azimuth_patches = 1;
+    aim_flow_grid grid;
+    aim_flow_grid_build(&sec, initial_polar_patches, initial_azimuth_patches, site ? site->sing : NULL,
+                        site ? site->n_sing : 0, &grid);
+    const int32_t initial_count = grid.n_t * grid.n_az;
+    if (max_patches < initial_count) return AIM_ERR_CONVERGE;
     aim_flow_patch *patches = (aim_flow_patch *)calloc((size_t)max_patches, sizeof(*patches));
     aim_flow_patch_rank *rank = (aim_flow_patch_rank *)calloc((size_t)max_patches, sizeof(*rank));
     size_t *work_indices = (size_t *)malloc((size_t)max_patches * sizeof(*work_indices));
@@ -1826,38 +1971,12 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
         return AIM_ERR_NOMEM;
     }
     size_t patch_count = 0;
-    aim_flow_init_uniform_patches(initial_polar_patches, initial_azimuth_patches, mirror_axes, patches, &patch_count);
+    aim_flow_init_grid_patches(&grid, patches, &patch_count);
     double counts[4] = {0.0, 0.0, 1.0, 0.0};
-    double radial_tolerance = population_tolerance / (16.0 * AIM_PI);
-    double chart[3] = {chart_direction[0], chart_direction[1], chart_direction[2]};
-    if (n_mirror == 1) {
-        const int32_t axis = (mirror_axes & 1u) ? 0 : (mirror_axes & 2u) ? 1 : 2;
-        chart[axis] = 0.0;
-    } else if (n_mirror == 2) {
-        for (int32_t axis = 0; axis < 3; ++axis) {
-            if (mirror_axes & (uint8_t)(1u << axis)) chart[axis] = 0.0;
-        }
-    }
-    if (n_mirror > 0) {
-        double norm2 = chart[0] * chart[0] + chart[1] * chart[1] + chart[2] * chart[2];
-        if (!(norm2 > 1e-24) && n_mirror == 1) {
-            const int32_t normal_axis = (mirror_axes & 1u) ? 0 : (mirror_axes & 2u) ? 1 : 2;
-            const int32_t axis = (normal_axis + 1) % 3;
-            chart[axis] = 1.0;
-            norm2 = 1.0;
-        } else if (!(norm2 > 1e-24) && n_mirror == 2) {
-            for (int32_t axis = 0; axis < 3; ++axis) {
-                if (!(mirror_axes & (uint8_t)(1u << axis))) { chart[axis] = 1.0; norm2 = 1.0; break; }
-            }
-        }
-        const double norm = sqrt(norm2);
-        if (!(norm > 1e-12)) { free(work_indices); free(rank); free(patches); return AIM_ERR_ARG; }
-        for (int32_t axis = 0; axis < 3; ++axis) chart[axis] /= norm;
-    }
     if (ctx && ctx->has_guide && ctx->guide.eval && max_patches >= 4 * initial_count) {
-        aim_flow_guide_prerefine(ctx, center, origin, beta, chart, cutoff, step_tolerance,
-                                   population_tolerance, initial_polar_patches, initial_azimuth_patches,
-                                   max_patches, max_radial_panels, mirror_axes, sym_center_opt,
+        aim_flow_guide_prerefine(ctx, center, origin, beta, &sec, cutoff, step_tolerance,
+                                   population_tolerance, &grid,
+                                   max_patches, max_radial_panels,
                                    patches, rank, &patch_count);
     }
     const double b_scale = (n_attractors > 0) ? (double)n_attractors : 1.0;
@@ -1871,10 +1990,10 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
         aim_report_progress(ctx, "basins", b_base + 0.02 * b_span, basin_idx, n_attractors, dbuf);
     }
     for (size_t i = 0; i < patch_count; ++i) work_indices[i] = i;
-    int status = aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, 0.0, chart,
+    int status = aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, 0.0, &sec,
                                                    cutoff, step_tolerance, radial_tolerance, max_radial_panels,
-                                                   mirror_axes, sym_center_opt, basin_idx, result->atom_index,
-                                                   NULL, NULL, do_cache, patches, patch_count, work_indices, counts);
+                                                   basin_idx, result->atom_index,
+                                                   NULL, NULL, do_cache, fold_samples, patches, patch_count, work_indices, counts);
     const int32_t has_kinetic = !source || (ctx && ctx->kinetic_eval);
     const int32_t n_props = has_kinetic ? AIM_FLOW_PROPERTIES : 4;
     double value[AIM_FLOW_PROPERTIES] = {0.0};
@@ -1912,10 +2031,10 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
                 patches, patch_count, n_props, value, radial_error, population_tolerance,
                 radial_tolerance, rank, work_indices);
             if (radial_batch > 0u) {
-                status = aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, 0.0, chart,
+                status = aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, 0.0, &sec,
                                                            cutoff, step_tolerance, radial_tolerance, max_radial_panels,
-                                                           mirror_axes, sym_center_opt, basin_idx, result->atom_index,
-                                                           NULL, NULL, do_cache, patches, radial_batch,
+                                                           basin_idx, result->atom_index,
+                                                           NULL, NULL, do_cache, fold_samples, patches, radial_batch,
                                                            work_indices, counts);
                 continue;
             }
@@ -1927,10 +2046,10 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
         status = aim_flow_split_patches(patches, rank, &patch_count, (size_t)max_patches, n_props,
                                           value, indices, &batch);
         if (status != AIM_OK) break;
-        status = aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, 0.0, chart,
+        status = aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, 0.0, &sec,
                                                    cutoff, step_tolerance, radial_tolerance, max_radial_panels,
-                                                   mirror_axes, sym_center_opt, basin_idx, result->atom_index,
-                                                   NULL, NULL, do_cache, patches, 2 * batch, indices, counts);
+                                                   basin_idx, result->atom_index,
+                                                   NULL, NULL, do_cache, fold_samples, patches, 2 * batch, indices, counts);
     }
     if (sample_sink && (status == AIM_OK || status == AIM_ERR_CONVERGE)) {
         int all_cached = do_cache;
@@ -1962,11 +2081,11 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
         } else {
             double leaf_counts[4] = {0.0, 0.0, 1.0, 0.0};
             for (size_t i = 0; i < patch_count; ++i) work_indices[i] = i;
-            int sink_rc = aim_flow_evaluate_patches(ctx, wfn, source, center, origin, beta, 0.0, chart,
+            int sink_rc = aim_flow_evaluate_patches(ctx, wfn, source, center, origin, beta, 0.0, &sec,
                                                       cutoff, step_tolerance, radial_tolerance, max_radial_panels,
-                                                      mirror_axes, sym_center_opt, basin_idx, result->atom_index,
-                                                      sample_sink, sample_user, patches, patch_count, work_indices,
-                                                      leaf_counts);
+                                                      basin_idx, result->atom_index,
+                                                      sample_sink, sample_user, fold_samples, patches, patch_count,
+                                                      work_indices, leaf_counts);
             if (sink_rc != AIM_OK) {
                 for (size_t i = 0; i < patch_count; ++i) {
                     free(patches[i].sample_xyz);
@@ -2076,6 +2195,52 @@ static void aim_flow_launch_plan(const aim_cp *cps, int32_t n_cp, int32_t target
     }
 }
 
+/* The images of the attractors under every operation of grp: image[op * n + a] is the attractor that op takes a to
+ * (a nucleus to the attractor of its image nucleus, a non-nuclear attractor to a non-nuclear one), dev[op] the largest
+ * distance of an image from the attractor it was matched with (the nearest label-compatible one, whether or not that is
+ * within tol), valid[op] whether every attractor has a match within tol and the matches are a permutation. */
+static void aim_flow_attractor_images(
+    const aim_sym_group *grp, const aim_wfn *wfn, const aim_density_source *source, const aim_cp *cps,
+    const int32_t *order, const int32_t *nucleus, int32_t n_att, double tol,
+    int32_t *image, double *dev, uint8_t *valid)
+{
+    (void)wfn; (void)source;
+    uint8_t *seen = (uint8_t *)calloc((size_t)n_att, sizeof(*seen));
+    for (int32_t op = 0; op < grp->n_ops; ++op) {
+        valid[op] = 1;
+        dev[op] = 0.0;
+        for (int32_t a = 0; a < n_att; ++a) {
+            double target_xyz[3];
+            aim_sym_apply_point(&grp->ops[op], grp->com, cps[order[a]].xyz, target_xyz);
+            int32_t target_atom = -1;
+            if (nucleus[a] >= 0) {
+                if (!grp->ops[op].atom_perm || nucleus[a] >= grp->n_atoms) { valid[op] = 0; dev[op] = INFINITY; }
+                else target_atom = grp->ops[op].atom_perm[nucleus[a]];
+            }
+            int32_t match = -1;
+            double best_d = INFINITY;
+            for (int32_t b = 0; b < n_att; ++b) {
+                if ((nucleus[b] < 0) != (nucleus[a] < 0)) continue;
+                if (nucleus[a] >= 0 && nucleus[b] != target_atom) continue;
+                const double d = aim_flow_distance(cps[order[b]].xyz, target_xyz);
+                if (d < best_d) { best_d = d; match = b; }
+            }
+            if (match < 0 || best_d > tol) valid[op] = 0;
+            if (best_d > dev[op]) dev[op] = best_d;
+            image[(size_t)op * (size_t)n_att + (size_t)a] = (match >= 0 && best_d <= tol) ? match : -1;
+        }
+        if (valid[op]) {
+            memset(seen, 0, (size_t)n_att * sizeof(*seen));
+            for (int32_t a = 0; a < n_att; ++a) {
+                const int32_t b = image[(size_t)op * (size_t)n_att + (size_t)a];
+                if (b < 0 || b >= n_att || seen[b]) { valid[op] = 0; break; }
+                seen[b] = 1;
+            }
+        }
+    }
+    free(seen);
+}
+
 static int32_t aim_flow_general_orbits(
     const aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -2088,147 +2253,168 @@ static int32_t aim_flow_general_orbits(
     aim_sym_group *grp_out,
     int32_t *representative,
     int32_t *operation_index,
-    uint8_t *fixed_planes,
-    int32_t plane_axes[3],
-    int32_t *n_planes_out,
     int32_t *n_unique_out,
     int *enabled_out)
 {
     if (!cps || !order || !nucleus || n_attractors < 1 || !grp_out ||
-        !representative || !operation_index || !fixed_planes || !plane_axes ||
-        !n_planes_out || !n_unique_out || !enabled_out) {
+        !representative || !operation_index || !n_unique_out || !enabled_out) {
         return AIM_ERR_ARG;
     }
     memset(grp_out, 0, sizeof(*grp_out));
     for (int32_t a = 0; a < n_attractors; ++a) {
         representative[a] = a;
         operation_index[a] = 0;
-        fixed_planes[a] = 0;
     }
-    for (int32_t p = 0; p < 3; ++p) plane_axes[p] = -1;
-    *n_planes_out = 0;
     *n_unique_out = n_attractors;
     *enabled_out = 0;
     if (!use_symmetry) return AIM_OK;
 
-    int32_t drc = source ? aim_sym_detect_source(ctx, source, grp_out)
-                         : (wfn ? aim_sym_detect_wfn(ctx, wfn, grp_out) : AIM_ERR_ARG);
+    int32_t drc = source ? aim_sym_get_source(ctx, source, grp_out)
+                         : (wfn ? aim_sym_get_wfn(ctx, wfn, grp_out) : AIM_ERR_ARG);
     if (drc != AIM_OK) return drc;
     if (grp_out->n_ops <= 1) return AIM_OK;
 
-    const int32_t n_operations = grp_out->n_ops;
-    const size_t map_size = (size_t)n_operations * (size_t)n_attractors;
-    int32_t *image = (int32_t *)malloc(map_size * sizeof(*image));
-    uint8_t *seen = (uint8_t *)calloc((size_t)n_attractors, sizeof(*seen));
-    if (!image || !seen) { free(image); free(seen); return AIM_ERR_NOMEM; }
+    /* An operation is used only if it takes the attractors onto the attractors (a nucleus onto the attractor of its
+     * image nucleus), each within the site tolerance of the run. One that does not is dropped and the rest, closed to
+     * a group, are used: a symmetry that holds for the density and the nuclei but not for one non-nuclear attractor
+     * costs that operation, not the whole group, and the state records what was dropped. */
+    const double site_tol = grp_out->site_tol > 0.0 ? grp_out->site_tol
+                                                   : (grp_out->geom_tol > 0.0 ? 10.0 * grp_out->geom_tol : 1e-5);
+    int32_t n_ops_found = grp_out->n_ops;
+    int32_t *image = (int32_t *)malloc((size_t)n_ops_found * (size_t)n_attractors * sizeof(*image));
+    double *dev = (double *)malloc((size_t)n_ops_found * sizeof(*dev));
+    uint8_t *valid = (uint8_t *)malloc((size_t)n_ops_found * sizeof(*valid));
+    if (!image || !dev || !valid) { free(image); free(dev); free(valid); return AIM_ERR_NOMEM; }
+    aim_flow_attractor_images(grp_out, wfn, source, cps, order, nucleus, n_attractors, site_tol, image, dev, valid);
+    int32_t n_valid = 0;
+    for (int32_t op = 0; op < n_ops_found; ++op) n_valid += valid[op] ? 1 : 0;
+    if (n_valid < n_ops_found) {
+        double worst_dev = 0.0;
+        for (int32_t op = 0; op < n_ops_found; ++op) if (!valid[op] && dev[op] > worst_dev) worst_dev = dev[op];
+        uint8_t keep[AIM_SYM_MAX_OPS];
+        memset(keep, 0, sizeof(keep));
+        for (int32_t op = 0; op < n_ops_found; ++op) keep[op] = valid[op];
+        keep[0] = 1;
+        (void)aim_sym_keep_closure(grp_out, keep, dev);
+        aim_sym_group sub;
+        if (aim_sym_group_subset(grp_out, keep, &sub) != AIM_OK) {
+            free(image); free(dev); free(valid);
+            aim_sym_group_free(grp_out);
+            return AIM_ERR_NOMEM;
+        }
+        const int32_t n_kept = sub.n_ops;
+        aim_sym_state_note_site_closure(ctx, "flow attractors", n_ops_found, n_kept, worst_dev, site_tol);
+        aim_sym_group_free(grp_out);
+        *grp_out = sub;
+        grp_out->site_tol = site_tol;
+        free(image); free(dev); free(valid);
+        if (grp_out->n_ops <= 1) {
+            aim_sym_group_free(grp_out);
+            return AIM_OK;
+        }
+        n_ops_found = grp_out->n_ops;
+        image = (int32_t *)malloc((size_t)n_ops_found * (size_t)n_attractors * sizeof(*image));
+        dev = (double *)malloc((size_t)n_ops_found * sizeof(*dev));
+        valid = (uint8_t *)malloc((size_t)n_ops_found * sizeof(*valid));
+        if (!image || !dev || !valid) { free(image); free(dev); free(valid); aim_sym_group_free(grp_out); return AIM_ERR_NOMEM; }
+        aim_flow_attractor_images(grp_out, wfn, source, cps, order, nucleus, n_attractors, site_tol, image, dev, valid);
+        for (int32_t op = 0; op < n_ops_found; ++op) {
+            if (!valid[op]) { /* the kept operations were each valid: this cannot happen, and the identity alone is safe */
+                free(image); free(dev); free(valid);
+                aim_sym_group_free(grp_out);
+                return AIM_OK;
+            }
+        }
+    }
+    free(dev);
+    free(valid);
 
-    /* Detect up to 3 Cartesian-axis-aligned mirror planes for intra-basin octant sector reduction */
-    int32_t axis_plane_op[3] = {-1, -1, -1};
-    int32_t n_axis_planes = 0;
-    for (int32_t op = 1; op < n_operations && n_axis_planes < 3; ++op) {
-        if (!grp_out->ops[op].is_mirror) continue;
-        for (int32_t ax = 0; ax < 3; ++ax) {
-            if (fabs(fabs(grp_out->ops[op].mirror_n[ax]) - 1.0) < 1e-6 && axis_plane_op[ax] < 0) {
-                axis_plane_op[ax] = op;
-                plane_axes[n_axis_planes++] = ax;
+    const int32_t n_operations = grp_out->n_ops;
+
+    int valid_all = 1;
+    int32_t n_unique = 0;
+    for (int32_t a = 0; a < n_attractors; ++a) {
+        int32_t best = n_attractors;
+        for (int32_t op = 0; op < n_operations; ++op) {
+            const int32_t b = image[(size_t)op * (size_t)n_attractors + (size_t)a];
+            if (b < best) best = b;
+        }
+        if (best >= n_attractors) { valid_all = 0; break; }
+        representative[a] = best;
+        operation_index[a] = -1;
+        for (int32_t op = 0; op < n_operations; ++op) {
+            if (image[(size_t)op * (size_t)n_attractors + (size_t)best] == a) {
+                operation_index[a] = op;
                 break;
             }
         }
+        if (operation_index[a] < 0) { valid_all = 0; break; }
+        if (best == a) ++n_unique;
     }
-
-    int valid = 1;
-    for (int32_t op = 0; op < n_operations && valid; ++op) {
-        for (int32_t a = 0; a < n_attractors && valid; ++a) {
-            double target_xyz[3];
-            aim_sym_apply_point(&grp_out->ops[op], grp_out->com, cps[order[a]].xyz, target_xyz);
-            int32_t target_atom = -1;
-            if (nucleus[a] >= 0) {
-                if (!grp_out->ops[op].atom_perm || nucleus[a] >= grp_out->n_atoms) { valid = 0; break; }
-                target_atom = grp_out->ops[op].atom_perm[nucleus[a]];
-            }
-            int32_t match = -1;
-            double best_d = 5e-5;
-            for (int32_t b = 0; b < n_attractors; ++b) {
-                if ((nucleus[b] < 0) != (nucleus[a] < 0)) continue;
-                if (nucleus[a] >= 0 && nucleus[b] != target_atom) continue;
-                double d = aim_flow_distance(cps[order[b]].xyz, target_xyz);
-                if (d < best_d) { best_d = d; match = b; }
-            }
-            if (match < 0) valid = 0;
-            image[(size_t)op * (size_t)n_attractors + (size_t)a] = match;
-        }
-        if (!valid) break;
-        memset(seen, 0, (size_t)n_attractors * sizeof(*seen));
-        for (int32_t a = 0; a < n_attractors; ++a) {
-            const int32_t b = image[(size_t)op * (size_t)n_attractors + (size_t)a];
-            if (b < 0 || b >= n_attractors || seen[b]) { valid = 0; break; }
-            seen[b] = 1;
-        }
-    }
-
-    if (valid) {
-        int32_t n_unique = 0;
-        for (int32_t a = 0; a < n_attractors; ++a) {
-            for (int32_t p = 0; p < n_axis_planes; ++p) {
-                const int32_t axis = plane_axes[p];
-                const int32_t p_op = axis_plane_op[axis];
-                const double *cp_xyz = cps[order[a]].xyz;
-                const double *orig_xyz = nucleus[a] >= 0
-                    ? (source ? &source->center_xyz[3 * (size_t)nucleus[a]] : &wfn->atom_xyz[3 * (size_t)nucleus[a]])
-                    : cps[order[a]].xyz;
-                if (image[(size_t)p_op * (size_t)n_attractors + (size_t)a] == a &&
-                    fabs(cp_xyz[axis] - grp_out->com[axis]) <= 1e-6 &&
-                    fabs(orig_xyz[axis] - grp_out->com[axis]) <= 1e-6) {
-                    fixed_planes[a] |= (uint8_t)(1u << p);
-                }
-            }
-            int32_t best = n_attractors;
-            for (int32_t op = 0; op < n_operations; ++op) {
-                const int32_t b = image[(size_t)op * (size_t)n_attractors + (size_t)a];
-                if (b < best) best = b;
-            }
-            if (best >= n_attractors) { valid = 0; break; }
-            representative[a] = best;
-            operation_index[a] = -1;
-            for (int32_t op = 0; op < n_operations; ++op) {
-                if (image[(size_t)op * (size_t)n_attractors + (size_t)best] == a) {
-                    operation_index[a] = op;
-                    break;
-                }
-            }
-            if (operation_index[a] < 0) { valid = 0; break; }
-            if (best == a) ++n_unique;
-        }
-        if (valid) {
-            *n_planes_out = n_axis_planes;
-            *n_unique_out = n_unique;
-            *enabled_out = 1;
-        }
+    if (valid_all) {
+        *n_unique_out = n_unique;
+        *enabled_out = 1;
     }
     free(image);
-    free(seen);
-    if (!valid) {
-        for (int32_t p = 0; p < 3; ++p) plane_axes[p] = -1;
+    if (!valid_all) {
         for (int32_t a = 0; a < n_attractors; ++a) {
             representative[a] = a;
             operation_index[a] = 0;
-            fixed_planes[a] = 0;
         }
         aim_sym_group_free(grp_out);
     }
     return AIM_OK;
 }
 
-static uint8_t aim_flow_fixed_sector_axes(uint8_t fixed_planes, int32_t n_planes, const int32_t plane_axes[3])
+/* The unit directions from attractor `a` towards the attractors near enough to share an interatomic surface with it (within
+ * 1.8 of the nearest one), nearest first: the directions at which the flow's integrand is singular. */
+static int32_t aim_flow_singular_directions(const aim_cp *cps, const int32_t *order, int32_t n_attractors, int32_t a,
+                                              double *out, int32_t cap)
 {
-    uint8_t axes = 0;
-    int32_t count = 0;
-    for (int32_t p = 0; p < n_planes && p < 3 && count < 2; ++p) {
-        if (!(fixed_planes & (uint8_t)(1u << p)) || plane_axes[p] < 0) continue;
-        axes |= (uint8_t)(1u << plane_axes[p]);
-        ++count;
+    double dmin = DBL_MAX;
+    for (int32_t b = 0; b < n_attractors; ++b) {
+        if (b == a) continue;
+        const double d = aim_flow_distance(cps[order[a]].xyz, cps[order[b]].xyz);
+        if (d < dmin) dmin = d;
     }
-    return axes;
+    double dist[64];
+    int32_t n = 0;
+    for (int32_t b = 0; b < n_attractors; ++b) {
+        if (b == a) continue;
+        double v[3] = {cps[order[b]].xyz[0] - cps[order[a]].xyz[0], cps[order[b]].xyz[1] - cps[order[a]].xyz[1],
+                       cps[order[b]].xyz[2] - cps[order[a]].xyz[2]};
+        const double d = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (!(d > 1e-9) || d > 1.8 * dmin) continue;
+        int32_t pos = n < cap ? n : cap - 1;
+        if (n >= cap && d >= dist[cap - 1]) continue;
+        while (pos > 0 && dist[pos - 1] > d) {
+            dist[pos] = dist[pos - 1];
+            out[3 * pos + 0] = out[3 * (pos - 1) + 0];
+            out[3 * pos + 1] = out[3 * (pos - 1) + 1];
+            out[3 * pos + 2] = out[3 * (pos - 1) + 2];
+            --pos;
+        }
+        dist[pos] = d;
+        out[3 * pos + 0] = v[0] / d; out[3 * pos + 1] = v[1] / d; out[3 * pos + 2] = v[2] / d;
+        if (n < cap) ++n;
+    }
+    return n;
+}
+
+/* The operations of the group that fix an attractor (the identity first): its stabilizer, within the site tolerance and, for
+ * a nuclear attractor, with the nucleus mapped onto itself. */
+static int32_t aim_flow_attractor_stabilizer(const aim_sym_group *grp, const double p[3], int32_t nucleus, int32_t *out)
+{
+    const double tol = grp->site_tol > 0.0 ? grp->site_tol : (grp->geom_tol > 0.0 ? 10.0 * grp->geom_tol : 1e-5);
+    int32_t n = 0;
+    for (int32_t op = 0; op < grp->n_ops && n < AIM_SYM_MAX_OPS; ++op) {
+        double q[3];
+        aim_sym_apply_point(&grp->ops[op], grp->com, p, q);
+        if (aim_flow_distance(q, p) > tol) continue;
+        if (nucleus >= 0 && grp->ops[op].atom_perm && nucleus < grp->n_atoms && grp->ops[op].atom_perm[nucleus] != nucleus) continue;
+        out[n++] = op;
+    }
+    return n;
 }
 
 static void aim_flow_project_result(
@@ -2282,7 +2468,7 @@ static int aim_flow_check_launch_sphere(const aim_wfn *wfn, const aim_density_so
     if (scratch_elems == 0 || scratch_elems > SIZE_MAX / sizeof(double)) return 0;
     double *scratch = (double *)malloc(scratch_elems * sizeof(double));
     if (!scratch) return 0;
-    aim_flow_state state = {wfn, source, NULL, NULL, NULL, center, scratch, 0};
+    aim_flow_state state = {wfn, source, NULL, NULL, NULL, center, scratch};
     const double golden_angle = AIM_PI * (3.0 - sqrt(5.0));
     const int spherical = source ? 0 : aim_flow_has_spherical_density(wfn, center);
     const int32_t n_sample = spherical ? 1 : N_SAMPLE;
@@ -2864,7 +3050,7 @@ static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void 
     }
     aim_flow_state state = {
         job->wfn, job->source, job->kinetic_eval, job->kinetic_user, kinetic_scratch,
-        NULL, scratch, 0
+        NULL, scratch
     };
     const int32_t need_kin = (!job->source || job->kinetic_eval) ? 1 : 0;
     double *val = &job->thr_val[(size_t)utid * (size_t)nb * (size_t)AIM_BECKE_PROPERTIES];
@@ -2968,6 +3154,7 @@ typedef struct aim_flow_becke_sym_plan {
     const double *com;
     const aim_sym_op *ops;
     int32_t n_ops;
+    aim_sym_group grp;      /* the operations that the sites and the partition parameters are closed under */
     aim_sym_orbits mc_orb;
     int32_t *att_perm;
     int32_t *rep_off;
@@ -2978,13 +3165,43 @@ static void aim_flow_becke_sym_plan_free(aim_flow_becke_sym_plan *plan)
 {
     if (!plan) return;
     aim_sym_orbits_free(&plan->mc_orb);
+    aim_sym_group_free(&plan->grp);
     free(plan->att_perm);
     free(plan->rep_off);
     free(plan->rep_coset_ops);
     memset(plan, 0, sizeof(*plan));
 }
 
+/* perm[i] = the site of xyz[0..n) that op takes site i to, within tol; 0 if some site has no image or two share one.
+ * dev: the largest distance of an image from the nearest site. */
+static int aim_flow_becke_site_perm(
+    const aim_sym_group *grp, int32_t op, int32_t n, const double *xyz, double tol, int32_t *perm, uint8_t *used,
+    double *dev)
+{
+    memset(used, 0, (size_t)n);
+    int ok = 1;
+    for (int32_t c = 0; c < n; ++c) {
+        double img[3];
+        aim_sym_apply_point(&grp->ops[op], grp->com, &xyz[3 * c], img);
+        int32_t best = -1;
+        double best_d = INFINITY;
+        for (int32_t j = 0; j < n; ++j) {
+            const double d = aim_flow_distance(img, &xyz[3 * j]);
+            if (d < best_d) { best_d = d; best = j; }
+        }
+        if (best_d > *dev) *dev = best_d;
+        if (best < 0 || best_d > tol || used[best]) { ok = 0; perm[c] = -1; continue; }
+        used[best] = 1;
+        perm[c] = best;
+    }
+    return ok;
+}
+
+/* The plan folds the cells of the partition by the operations that take the partition's sites (the centres, the
+ * attractors) and its size parameters onto themselves. An operation that does not is left out and the rest, closed to
+ * a group, are used; the state records what was left out. */
 static void aim_flow_becke_sym_plan_init(
+    const aim_ctx *ctx,
     aim_flow_becke_sym_plan *plan,
     const aim_sym_group *sym_grp,
     int32_t n_mc,
@@ -2997,21 +3214,68 @@ static void aim_flow_becke_sym_plan_init(
     if (!sym_grp || sym_grp->n_ops <= 1 || !sym_grp->ops || n_mc < 1 || !mc_xyz || n_attractors < 1 || !basins_out) {
         return;
     }
-    if (aim_sym_build_orbits(sym_grp, n_mc, mc_xyz, 1e-3, &plan->mc_orb) != AIM_OK ||
-        plan->mc_orb.n_orbits < 1 || plan->mc_orb.n_orbits >= n_mc) {
-        aim_sym_orbits_free(&plan->mc_orb);
+    const double site_tol = sym_grp->site_tol > 0.0 ? sym_grp->site_tol
+                                                    : (sym_grp->geom_tol > 0.0 ? 10.0 * sym_grp->geom_tol : 1e-5);
+    const int32_t n_found = sym_grp->n_ops;
+    double *att_xyz = (double *)malloc((size_t)n_attractors * 3u * sizeof(double));
+    int32_t *perm = (int32_t *)malloc((size_t)(n_mc > n_attractors ? n_mc : n_attractors) * sizeof(int32_t));
+    uint8_t *used = (uint8_t *)malloc((size_t)(n_mc > n_attractors ? n_mc : n_attractors));
+    double *dev = (double *)calloc((size_t)n_found, sizeof(double));
+    uint8_t keep[AIM_SYM_MAX_OPS];
+    if (!att_xyz || !perm || !used || !dev || n_found > AIM_SYM_MAX_OPS) {
+        free(att_xyz); free(perm); free(used); free(dev);
         return;
     }
-    const int32_t n_ops = sym_grp->n_ops;
+    for (int32_t b = 0; b < n_attractors; ++b) memcpy(&att_xyz[3 * b], basins_out[b].attractor_xyz, 3u * sizeof(double));
+    memset(keep, 0, sizeof(keep));
+    keep[0] = 1;
+    for (int32_t op = 1; op < n_found; ++op) {
+        double d = 0.0;
+        int ok = aim_flow_becke_site_perm(sym_grp, op, n_attractors, att_xyz, site_tol, perm, used, &d);
+        if (ok) ok = aim_flow_becke_site_perm(sym_grp, op, n_mc, mc_xyz, site_tol, perm, used, &d);
+        if (ok && aij) {
+            /* the size parameters follow from the positions of the saddles: they agree to the site tolerance in length
+             * over the bond length of the pair, about one bohr */
+            for (int32_t i = 0; i < n_mc && ok; ++i) {
+                for (int32_t j = 0; j < n_mc; ++j) {
+                    if (fabs(aij[(size_t)i * (size_t)n_mc + (size_t)j] -
+                             aij[(size_t)perm[i] * (size_t)n_mc + (size_t)perm[j]]) > site_tol) {
+                        ok = 0;
+                        break;
+                    }
+                }
+            }
+        }
+        keep[op] = (uint8_t)(ok ? 1 : 0);
+        dev[op] = d;
+    }
+    free(att_xyz); free(perm); free(used);
+    int32_t n_valid = 0;
+    for (int32_t op = 0; op < n_found; ++op) n_valid += keep[op] ? 1 : 0;
+    (void)aim_sym_keep_closure(sym_grp, keep, dev);
+    double worst_dev = 0.0;
+    for (int32_t op = 1; op < n_found; ++op) if (!keep[op] && dev[op] > worst_dev) worst_dev = dev[op];
+    free(dev);
+    (void)n_valid;
+    if (aim_sym_group_subset(sym_grp, keep, &plan->grp) != AIM_OK) { memset(plan, 0, sizeof(*plan)); return; }
+    plan->grp.site_tol = site_tol;
+    if (plan->grp.n_ops < n_found) {
+        aim_sym_state_note_site_closure(ctx, "Becke partition", n_found, plan->grp.n_ops, worst_dev, site_tol);
+    }
+    if (plan->grp.n_ops <= 1) { aim_flow_becke_sym_plan_free(plan); return; }
+    const aim_sym_group *g = &plan->grp;
+
+    if (aim_sym_build_orbits(g, n_mc, mc_xyz, 0.0, &plan->mc_orb) != AIM_OK ||
+        plan->mc_orb.n_orbits < 1 || plan->mc_orb.n_orbits >= n_mc) {
+        aim_flow_becke_sym_plan_free(plan);
+        return;
+    }
+    const int32_t n_ops = g->n_ops;
     const int32_t n_orb = plan->mc_orb.n_orbits;
     plan->att_perm = (int32_t *)malloc((size_t)n_ops * (size_t)n_attractors * sizeof(int32_t));
     plan->rep_off = (int32_t *)calloc((size_t)(n_orb + 1), sizeof(int32_t));
     plan->rep_coset_ops = (int32_t *)malloc((size_t)n_mc * sizeof(int32_t));
-    int32_t *mc_perm = (int32_t *)malloc((size_t)n_mc * sizeof(int32_t));
-    uint8_t *used_b = (uint8_t *)malloc((size_t)n_attractors * sizeof(uint8_t));
-    uint8_t *used_c = (uint8_t *)malloc((size_t)n_mc * sizeof(uint8_t));
-    if (!plan->att_perm || !plan->rep_off || !plan->rep_coset_ops || !mc_perm || !used_b || !used_c) {
-        free(mc_perm); free(used_b); free(used_c);
+    if (!plan->att_perm || !plan->rep_off || !plan->rep_coset_ops) {
         aim_flow_becke_sym_plan_free(plan);
         return;
     }
@@ -3032,64 +3296,38 @@ static void aim_flow_becke_sym_plan_init(
             const int32_t op = plan->mc_orb.site_rep_op[s];
             if (op <= 0 || op >= n_ops || pos >= n_mc) { ok = 0; break; }
             double img[3];
-            aim_sym_apply_point(&sym_grp->ops[op], sym_grp->com, &mc_xyz[3 * rep], img);
-            if (aim_flow_distance(img, &mc_xyz[3 * s]) > 1e-3) { ok = 0; break; }
+            aim_sym_apply_point(&g->ops[op], g->com, &mc_xyz[3 * rep], img);
+            if (aim_flow_distance(img, &mc_xyz[3 * s]) > site_tol) { ok = 0; break; }
             plan->rep_coset_ops[pos++] = op;
         }
         if (pos - plan->rep_off[oid] != mult) ok = 0;
     }
     plan->rep_off[n_orb] = pos;
     if (pos != n_mc) ok = 0;
-
     for (int32_t b = 0; b < n_attractors; ++b) plan->att_perm[b] = b;
-    for (int32_t op = 1; op < n_ops && ok; ++op) {
-        memset(used_b, 0, (size_t)n_attractors);
-        memset(used_c, 0, (size_t)n_mc);
-        for (int32_t b = 0; b < n_attractors && ok; ++b) {
-            double img[3];
-            aim_sym_apply_point(&sym_grp->ops[op], sym_grp->com, basins_out[b].attractor_xyz, img);
-            int32_t best = -1;
-            double best_d = 1e-3;
-            for (int32_t j = 0; j < n_attractors; ++j) {
-                const double d = aim_flow_distance(img, basins_out[j].attractor_xyz);
-                if (d < best_d) { best_d = d; best = j; }
-            }
-            if (best < 0 || used_b[best]) ok = 0;
-            else { used_b[best] = 1; plan->att_perm[(size_t)op * (size_t)n_attractors + (size_t)b] = best; }
-        }
-        for (int32_t c = 0; c < n_mc && ok; ++c) {
-            double img[3];
-            aim_sym_apply_point(&sym_grp->ops[op], sym_grp->com, &mc_xyz[3 * c], img);
-            int32_t best = -1;
-            double best_d = 1e-3;
-            for (int32_t j = 0; j < n_mc; ++j) {
-                const double d = aim_flow_distance(img, &mc_xyz[3 * j]);
-                if (d < best_d) { best_d = d; best = j; }
-            }
-            if (best < 0 || used_c[best]) ok = 0;
-            else { used_c[best] = 1; mc_perm[c] = best; }
-        }
-        if (ok && aij) {
-            for (int32_t i = 0; i < n_mc && ok; ++i) {
-                for (int32_t j = 0; j < n_mc; ++j) {
-                    if (fabs(aij[(size_t)i * (size_t)n_mc + (size_t)j] -
-                             aij[(size_t)mc_perm[i] * (size_t)n_mc + (size_t)mc_perm[j]]) > 1e-4) {
-                        ok = 0;
-                        break;
-                    }
-                }
+    if (ok) {
+        double *ax = (double *)malloc((size_t)n_attractors * 3u * sizeof(double));
+        int32_t *ap = (int32_t *)malloc((size_t)n_attractors * sizeof(int32_t));
+        uint8_t *au = (uint8_t *)malloc((size_t)n_attractors);
+        if (!ax || !ap || !au) ok = 0;
+        else {
+            for (int32_t b = 0; b < n_attractors; ++b) memcpy(&ax[3 * b], basins_out[b].attractor_xyz, 3u * sizeof(double));
+            for (int32_t op = 1; op < n_ops && ok; ++op) {
+                double d = 0.0;
+                ok = aim_flow_becke_site_perm(g, op, n_attractors, ax, site_tol, ap, au, &d);
+                if (ok) memcpy(&plan->att_perm[(size_t)op * (size_t)n_attractors], ap, (size_t)n_attractors * sizeof(int32_t));
             }
         }
+        free(ax); free(ap); free(au);
     }
-    free(mc_perm); free(used_b); free(used_c);
     if (!ok) {
         aim_flow_becke_sym_plan_free(plan);
         return;
     }
     plan->enabled = 1;
     plan->n_rep_mc = n_orb;
-    plan->com = sym_grp->com;
-    plan->ops = sym_grp->ops;
+    plan->com = g->com;
+    plan->ops = g->ops;
     plan->n_ops = n_ops;
 }
 
@@ -3145,7 +3383,7 @@ static void aim_flow_becke_ray_worker(aim_int begin, aim_int end, int32_t tid, v
     }
     aim_flow_state state = {
         job->wfn, job->source, job->kinetic_eval, job->kinetic_user, kinetic_scratch,
-        NULL, scratch, 0
+        NULL, scratch
     };
     const int32_t need_kin = (!job->source || job->kinetic_eval) ? 1 : 0;
     double *val = &job->thr_val[(size_t)utid * (size_t)nb * (size_t)AIM_BECKE_PROPERTIES];
@@ -4042,7 +4280,7 @@ static int32_t aim_flow_integrate_superbasins_becke(
     const double angular_scale = sqrt(scale_factor);
     int32_t build_rc = AIM_OK;
     aim_flow_becke_sym_plan sym_plan;
-    aim_flow_becke_sym_plan_init(&sym_plan, sym_grp_opt, n_mc, mc_xyz, aij, n_attractors, basins_out);
+    aim_flow_becke_sym_plan_init(ctx, &sym_plan, sym_grp_opt, n_mc, mc_xyz, aij, n_attractors, basins_out);
 
     aim_report_progress(ctx, "basins", 0.05, 0, n_attractors, "Becke superbasin quadrature");
 
@@ -4359,16 +4597,22 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                                                         int32_t *n_unique_computed_out,
                                                         aim_flow_sample_sink_fn sample_sink,
                                                         void *sample_user,
-                                                        double becke_scale_factor)
+                                                        double becke_scale_factor,
+                                                        aim_flow_sink_contract *contract)
 {
     if (n_unique_computed_out) *n_unique_computed_out = 0;
+    if (contract) {
+        contract->map_valid = 0;
+        contract->n_basins = 0;
+        contract->n_computed = 0;
+    }
+    /* a sink that folds takes sector samples once; only a sink can fold */
+    const int32_t fold_enabled = (contract && contract->sector_folded && sample_sink) ? 1 : 0;
     const double use_becke_scale = (ctx && aim_ctx_param_is_set_key(ctx, "basin.scale_factor") && becke_scale_factor == 1.0)
         ? aim_ctx_param_f64_or(ctx, "basin.scale_factor", becke_scale_factor) : becke_scale_factor;
     if ((sym_mode != AIM_SYM_C1 && sym_mode != AIM_SYM_MAXIMAL) ||
         !isfinite(use_becke_scale) || !(use_becke_scale > 0.0)) return AIM_ERR_ARG;
-    const int32_t c1_param = (ctx && aim_ctx_param_is_set_key(ctx, "basin.c1_symmetry"))
-        ? (aim_ctx_param_i64_or(ctx, "basin.c1_symmetry", 0) != 0) : 0;
-    const int32_t sym_mode_use = c1_param ? AIM_SYM_C1 : sym_mode;
+    const int32_t sym_mode_use = (aim_sym_mode(ctx) != AIM_SYM_MODE_AUTO) ? AIM_SYM_C1 : sym_mode;
     if ((!wfn && !source) || (wfn && source) || max_basins < 1 || !basins_out || !report) return AIM_ERR_ARG;
     const int32_t n_centers = source ? source->n_centers : wfn->n_atoms;
     if (n_centers < 1) return AIM_ERR_ARG;
@@ -4566,14 +4810,13 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     }
     int32_t *representative = (int32_t *)malloc((size_t)n_attractors * sizeof(*representative));
     int32_t *operation_index = (int32_t *)malloc((size_t)n_attractors * sizeof(*operation_index));
-    uint8_t *fixed_planes = (uint8_t *)malloc((size_t)n_attractors * sizeof(*fixed_planes));
-    if (!representative || !operation_index || !fixed_planes) {
-        free(representative); free(operation_index); free(fixed_planes);
+    int32_t *fold_used = (int32_t *)malloc((size_t)n_attractors * sizeof(*fold_used));
+    if (!representative || !operation_index || !fold_used) {
+        free(representative); free(operation_index); free(fold_used);
         free(cps); free(order); free(nucleus); free(beta); free(direction);
         return AIM_ERR_NOMEM;
     }
-    int32_t plane_axes[3] = {-1, -1, -1};
-    int32_t n_planes = 0;
+    for (int32_t a = 0; a < n_attractors; ++a) fold_used[a] = 1;
     int32_t n_orbit_representatives = n_attractors;
     int symmetry_enabled = 0;
     aim_sym_group sym_grp;
@@ -4581,11 +4824,11 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     int32_t orbit_status = aim_flow_general_orbits(
         ctx, wfn, source, cps, order, nucleus, n_attractors,
         sym_mode_use == AIM_SYM_MAXIMAL, &sym_grp,
-        representative, operation_index, fixed_planes, plane_axes,
-        &n_planes, &n_orbit_representatives, &symmetry_enabled);
+        representative, operation_index,
+        &n_orbit_representatives, &symmetry_enabled);
     if (orbit_status != AIM_OK) {
         aim_sym_group_free(&sym_grp);
-        free(representative); free(operation_index); free(fixed_planes);
+        free(representative); free(operation_index); free(fold_used);
         free(cps); free(order); free(nucleus); free(beta); free(direction);
         return orbit_status;
     }
@@ -4661,7 +4904,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
         sbuf.n_threads = nth_buf;
         sbuf.buckets = (aim_flow_sink_buf_bucket *)calloc((size_t)nth_buf, sizeof(aim_flow_sink_buf_bucket));
         if (!sbuf.buckets) {
-            free(representative); free(operation_index); free(fixed_planes);
+            free(representative); free(operation_index); free(fold_used);
             free(cps); free(order); free(nucleus); free(beta); free(direction);
             return AIM_ERR_NOMEM;
         }
@@ -4693,18 +4936,18 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
         }
         ++n_integrations_started;
         if (n_unique_computed_out) *n_unique_computed_out = n_integrations_started;
+        int32_t stab_buf[AIM_SYM_MAX_OPS];
+        double sing_buf[3 * 64];
+        aim_flow_site site = {symmetry_enabled ? &sym_grp : NULL, stab_buf, 0, sing_buf, 0};
+        if (symmetry_enabled) site.n_stab = aim_flow_attractor_stabilizer(&sym_grp, cp->xyz, nucleus[a], stab_buf);
+        site.n_sing = aim_flow_singular_directions(cps, order, n_attractors, a, sing_buf, 64);
         const int32_t rc = aim_flow_integrate_one(ctx, wfn, source, cp->xyz, result->moment_origin_xyz,
                                                    result->beta_radius, &direction[3 * (size_t)a],
                                                    options.density_cutoff, options.flow_step_tolerance,
                                                    options.population_tolerance, options.max_angular_patches,
-                                                   options.max_radial_panels,
-                                                   symmetry_enabled
-                                                       ? aim_flow_fixed_sector_axes(fixed_planes[a], n_planes,
-                                                                                      plane_axes)
-                                                       : 0,
-                                                   symmetry_enabled ? sym_grp.com : NULL,
+                                                   options.max_radial_panels, &site,
                                                    a, n_attractors, stream_sink, stream_sink_user,
-                                                   result);
+                                                   fold_enabled && symmetry_enabled, &fold_used[a], result);
         aim_report_progress(ctx, "basins", (double)(a + 1) / (double)(n_attractors > 0 ? n_attractors : 1),
                             a + 1, n_attractors, "basin finished");
         if (rc != AIM_OK) {
@@ -4719,7 +4962,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             aim_flow_project_result(wfn, source, cps, order, nucleus,
                                     &sym_grp.ops[operation_index[a]], a,
                                     &basins_out[representative[a]], &basins_out[a]);
-            if (sbuf.buckets && fatal_status == AIM_OK) {
+            if (sbuf.buckets && fatal_status == AIM_OK && !fold_enabled) {
                 const int32_t urc = aim_flow_sink_buf_unfold_partner(
                     &sbuf, representative[a], a, nucleus[a],
                     sym_grp.com,
@@ -4760,17 +5003,19 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                 basins_out[a].beta_radius = saved.beta_radius;
                 basins_out[a].launch_samples_passed = saved.launch_samples_passed;
                 basins_out[a].minimum_launch_outward = saved.minimum_launch_outward;
+                int32_t stab_buf[AIM_SYM_MAX_OPS];
+                double sing_buf[3 * 64];
+                aim_flow_site site = {symmetry_enabled ? &sym_grp : NULL, stab_buf, 0, sing_buf, 0};
+                if (symmetry_enabled) site.n_stab = aim_flow_attractor_stabilizer(&sym_grp, cps[order[a]].xyz, nucleus[a], stab_buf);
+                site.n_sing = aim_flow_singular_directions(cps, order, n_attractors, a, sing_buf, 64);
                 const int32_t rc = aim_flow_integrate_one(
                     ctx, wfn, source, cps[order[a]].xyz, basins_out[a].moment_origin_xyz,
                     basins_out[a].beta_radius, &direction[3 * (size_t)a],
                     options.density_cutoff, options.flow_step_tolerance,
                     options.population_tolerance, retry_patches,
-                    options.max_radial_panels,
-                    symmetry_enabled
-                        ? aim_flow_fixed_sector_axes(fixed_planes[a], n_planes, plane_axes)
-                        : 0,
-                    symmetry_enabled ? sym_grp.com : NULL,
-                    a, n_attractors, stream_sink, stream_sink_user, &basins_out[a]);
+                    options.max_radial_panels, &site,
+                    a, n_attractors, stream_sink, stream_sink_user, fold_enabled && symmetry_enabled,
+                    &fold_used[a], &basins_out[a]);
                 if (rc != AIM_OK) {
                     basins_out[a].status = rc;
                     basins_out[a].converged = 0;
@@ -4782,7 +5027,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                             aim_flow_project_result(wfn, source, cps, order, nucleus,
                                                     &sym_grp.ops[operation_index[p]], p,
                                                     &basins_out[a], &basins_out[p]);
-                            if (sbuf.buckets && fatal_status == AIM_OK) {
+                            if (sbuf.buckets && fatal_status == AIM_OK && !fold_enabled) {
                                 const int32_t urc = aim_flow_sink_buf_unfold_partner(
                                     &sbuf, a, p, nucleus[p],
                                     sym_grp.com,
@@ -4832,6 +5077,26 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             aim_flow_sink_buf_free(&sbuf);
         }
     }
+    /* The sink's contract, written once everything that can change a basin's samples has run: the retries of the
+     * unresolved basins and the Becke partition. A basin the partition integrated carries full images; a basin the
+     * zero-flux flow integrated on a sector carries the weight of its images; a basin that is the image of another
+     * carries no samples when the sink folds, and its representative's values otherwise. */
+    if (contract && contract->capacity >= n_attractors && contract->representative && contract->operation_index &&
+        contract->fold) {
+        for (int32_t a = 0; a < n_attractors; ++a) {
+            const int mapped = symmetry_enabled && representative[a] != a;
+            contract->representative[a] = symmetry_enabled ? representative[a] : a;
+            contract->operation_index[a] = symmetry_enabled ? operation_index[a] : 0;
+            int32_t fold_a = 1;
+            if (fold_enabled && symmetry_enabled && !use_becke_super && !mapped) {
+                fold_a = fold_used[a];
+            }
+            contract->fold[a] = fold_a;
+        }
+        contract->n_basins = n_attractors;
+        contract->n_computed = symmetry_enabled ? n_orbit_representatives : n_attractors;
+        contract->map_valid = 1;
+    }
     for (int32_t a = 0; a < n_attractors; ++a) {
         aim_basin_flow_result *result = &basins_out[a];
         if (source && !(ctx && ctx->kinetic_eval)) {
@@ -4853,7 +5118,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     report->max_abs_L = max_abs_L;
     if (any_unconverged) report->status_flags |= AIM_DBAS_UNCONVERGED_BASIN;
     aim_sym_group_free(&sym_grp);
-    free(representative); free(operation_index); free(fixed_planes);
+    free(representative); free(operation_index); free(fold_used);
     free(cps); free(order); free(nucleus); free(beta); free(direction);
     if (fatal_status != AIM_OK) return fatal_status;
     return (report->status_flags != 0 || any_unconverged || search_status != AIM_OK) ? AIM_ERR_CONVERGE : AIM_OK;
@@ -4866,7 +5131,7 @@ int32_t aim_integrate_density_basins_flow(aim_ctx *ctx, const aim_wfn *wfn,
                                             aim_density_basins_report *report)
 {
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, AIM_SYM_MAXIMAL,
-                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0);
+                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL);
 }
 
 #ifdef AIM_HAVE_HDF5
@@ -4878,7 +5143,7 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_scaled(
 {
     if (!wfn) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, AIM_SYM_MAXIMAL,
-        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor);
+        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor, NULL);
 }
 #endif
 
@@ -4889,7 +5154,7 @@ int32_t aim_integrate_density_basins_flow_source(aim_ctx *ctx, const aim_density
                                                    aim_density_basins_report *report)
 {
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, AIM_SYM_MAXIMAL,
-                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0);
+                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL);
 }
 
 #ifdef AIM_HAVE_HDF5
@@ -4901,7 +5166,7 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_source_scaled(
 {
     if (!source) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, AIM_SYM_MAXIMAL,
-        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor);
+        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor, NULL);
 }
 #endif
 
@@ -4914,7 +5179,7 @@ int32_t aim_integrate_density_basins_flow_sym(aim_ctx *ctx, const aim_wfn *wfn,
                                                 int32_t *n_unique_computed_out)
 {
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, sym_mode, max_basins,
-                                                    basins_out, report, n_unique_computed_out, NULL, NULL, 1.0);
+                                                    basins_out, report, n_unique_computed_out, NULL, NULL, 1.0, NULL);
 }
 
 AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled(
@@ -4930,7 +5195,7 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled(
 {
     if (!source || !sample_sink) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, AIM_SYM_MAXIMAL,
-                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0);
+                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0, NULL);
 }
 
 AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled_sym(
@@ -4947,19 +5212,20 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled_sym(
 {
     if (!source || !sample_sink) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, sym_mode,
-                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0);
+                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0, NULL);
 }
 
 #ifdef AIM_HAVE_HDF5
-AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_scaled(
+AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_contract(
     aim_ctx *ctx, const aim_wfn *wfn, const aim_cp_search_options *cp_options,
     const aim_basin_flow_options *flow_options, int32_t max_basins,
     aim_basin_flow_result *basins_out, aim_density_basins_report *report,
-    aim_flow_sample_sink_fn sample_sink, void *sample_user, double becke_scale_factor)
+    aim_flow_sample_sink_fn sample_sink, void *sample_user, double becke_scale_factor,
+    aim_flow_sink_contract *contract)
 {
     if (!wfn || !sample_sink) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, AIM_SYM_MAXIMAL,
-        max_basins, basins_out, report, NULL, sample_sink, sample_user, becke_scale_factor);
+        max_basins, basins_out, report, NULL, sample_sink, sample_user, becke_scale_factor, contract);
 }
 #endif
 
