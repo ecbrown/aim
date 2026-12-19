@@ -2466,6 +2466,7 @@ static int aim_h5_write_scalar_or_wide(
              aim_h5_h5_put_f64_scalar(g_sys, "scf_density_convergence", wfn->scf_conv) &&
              aim_h5_h5_put_i32_scalar(g_sys, "pair_density_unavailable", file_has_pair_unavail ? 1 : 0) &&
              aim_h5_h5_put_i32_scalar(g_sys, "no_exchange", file_has_no_exch ? 1 : 0);
+        if (ok && wfn->gasscf_constraint[0]) ok = aim_h5_h5_put_str_scalar(g_sys, "gasscf_constraint", wfn->gasscf_constraint);
         if (ok && has_nuclei) ok = aim_h5_store_xc_functional(g_sys, buf, end);
         if (ok && has_nuclei) ok = aim_h5_store_native_operator(g_sys, buf, end);
         if (ok && has_file_xc_tier) {
@@ -5120,6 +5121,23 @@ static char *aim_h5_read_as_wfx_buf_ex(
         }
         if (!is_spinor && aim_h5_h5_get_f64_scalar(g_sys, "scf_density_convergence", &tmp_r) && tmp_r > 0.0) {
             aim_h5_sbuf_printf(&sb, "<AIM SCF Density Convergence>\n %.17e\n</AIM SCF Density Convergence>\n", tmp_r);
+        }
+        if (!is_spinor && aim_h5_h5_link_exists(g_sys, "gasscf_constraint")) {
+            char constraint[256];
+            if (aim_h5_h5_get_str_scalar(g_sys, "gasscf_constraint", constraint, sizeof(constraint)) && constraint[0]) {
+                aim_h5_sbuf_printf(&sb, "<AIM GASSCF Constraint>\n ");
+                for (const char *c = constraint; *c; ++c) {
+                    switch (*c) {
+                    case '&': aim_h5_sbuf_printf(&sb, "&amp;"); break;
+                    case '<': aim_h5_sbuf_printf(&sb, "&lt;"); break;
+                    case '>': aim_h5_sbuf_printf(&sb, "&gt;"); break;
+                    case '"': aim_h5_sbuf_printf(&sb, "&quot;"); break;
+                    case '\'': aim_h5_sbuf_printf(&sb, "&apos;"); break;
+                    default: aim_h5_sbuf_printf(&sb, "%c", *c); break;
+                    }
+                }
+                aim_h5_sbuf_printf(&sb, "\n</AIM GASSCF Constraint>\n");
+            }
         }
         if (aim_h5_h5_get_i32_scalar(g_sys, "pair_density_unavailable", &tmp_i) && tmp_i) {
             aim_h5_sbuf_printf(&sb, "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n");

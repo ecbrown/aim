@@ -1,0 +1,125 @@
+/*
+ * test_scf_state.c -- what the native SCF says about the state it converged to.
+ *
+ * The iteration occupies the lowest orbitals of the Fock operator of each step, so a converged state is aufbau unless the
+ * operator the energies come from differs from the converged one; the SCF refuses a state whose occupied orbital lies above a
+ * virtual one (AIM_SCF_AUFBAU_TOL). A shell of degenerate orbitals that the closed-shell density occupies unlike one another is
+ * a broken symmetry: it is flagged, never refused (it can be the ground state), and the SCF is repeated with whole levels
+ * occupied, the symmetric configuration, whose energy against that of the broken state says which it is.
+ *
+ *   clean   CH4, NH3, H2O, N2, benzene and Li2 at 20 bohr: no shell is split, the state is aufbau, nothing is flagged, and
+ *           aim_last_error_detail() is empty after the call.
+ *   broken  OH- (R = 1.83 bohr) and HF (R = 1.733 bohr) in the compact basis of the library: the sigma^8 pi^2 determinant is the
+ *           RHF ground state there (the basis does not bind the pi shell), below the cylindrical sigma^6 pi^4 (1.09 Ha for OH-).
+ *           The shell of the pi pair is flagged, the symmetric configuration is converged and higher, and the words, in the report,
+ *           in aim_wfn_scf_flag() and in aim_last_error_detail(), say so.
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_internal.h"
+#include "aim_test_threads.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(cond, ...) do { if (!(cond)) { fprintf(stderr, "FAIL: "); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); return 1; } } while (0)
+
+static int clean_case(aim_ctx *ctx, const char *name, int32_t n, const double *Z, const double *xyz, int32_t charge)
+{
+    double e = 0.0;
+    aim_wfn *w = aim_wfn_from_geometry(ctx, n, Z, xyz, charge, 0, &e);
+    CHECK(w != NULL, "%s: the SCF returned nothing: %s", name, aim_last_error_detail());
+    const aim_scf_sym_report *r = &w->scf_sym;
+    printf("%-8s E %.9f  aufbau %d (gap %+.2e)  split shells %d  flag '%s'\n", name, e, (int)r->aufbau_ok, r->aufbau_gap, (int)r->n_split, r->flag);
+    CHECK(r->aufbau_checked == 1 && r->aufbau_ok == 1 && r->aufbau_gap <= 1e-5, "%s: not aufbau (gap %.2e)", name, r->aufbau_gap);
+    CHECK(r->n_split == 0 && r->symmetric_tried == 0 && r->flag[0] == '\0', "%s: a shell is flagged: %s", name, r->flag);
+    CHECK(aim_last_error_detail()[0] == '\0' && aim_wfn_scf_flag(w)[0] == '\0', "%s: the detail is not empty: %s", name, aim_last_error_detail());
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+static int broken_case(aim_ctx *ctx, const char *name, int32_t n, const double *Z, const double *xyz, int32_t charge)
+{
+    double e = 0.0;
+    aim_wfn *w = aim_wfn_from_geometry(ctx, n, Z, xyz, charge, 0, &e);
+    CHECK(w != NULL, "%s: the SCF returned nothing: %s", name, aim_last_error_detail());
+    const aim_scf_sym_report *r = &w->scf_sym;
+    printf("%-8s E %.9f  aufbau %d  split shells %d (%d of %d occupied, spread %.3f)  symmetric %d: E_sym %.9f E_broken %.9f  used %d\n"
+           "         flag: %s\n", name, e, (int)r->aufbau_ok, (int)r->n_split, (int)r->split_occupied, (int)r->split_members, r->split_spread,
+           (int)r->symmetric_tried, r->e_symmetric, r->e_broken, (int)r->symmetric_used, r->flag);
+    CHECK(r->aufbau_ok == 1, "%s: not aufbau", name);
+    CHECK(r->n_split >= 1 && r->split_members == 2 && r->split_occupied == 1 && r->split_spread > 0.5, "%s: the pi pair is not flagged as split", name);
+    CHECK(r->symmetric_tried == 1 && r->e_symmetric != 0.0 && r->symmetric_used == 0, "%s: the symmetric configuration was not compared", name);
+    CHECK(r->e_symmetric > r->e_broken + 0.1, "%s: the symmetric configuration (%.6f) is not above the broken state (%.6f)", name, r->e_symmetric, r->e_broken);
+    CHECK((r->e_sym_filled == 0.0 || r->e_sym_filled > r->e_broken) && (r->e_sym_emptied == 0.0 || r->e_sym_emptied > r->e_broken),
+          "%s: a symmetric configuration (%.6f, %.6f) is below the broken state (%.6f)", name, r->e_sym_filled, r->e_sym_emptied, r->e_broken);
+    CHECK(fabs(e - r->e_broken) < 1e-9, "%s: the energy returned is not that of the broken state", name);
+    CHECK(strstr(r->flag, "symmetry-broken solution") != NULL && strstr(r->flag, "the symmetric configurations are not lower") != NULL &&
+          strstr(r->flag, "higher by") != NULL, "%s: the flag does not say what it found: %s", name, r->flag);
+    CHECK(strcmp(aim_last_error_detail(), r->flag) == 0 && strcmp(aim_wfn_scf_flag(w), r->flag) == 0,
+          "%s: aim_last_error_detail() and aim_wfn_scf_flag() are not the flag of the report", name);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+int main(void)
+{
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx != NULL, "context");
+    int rc = 0;
+    {
+        const double t = 2.05 / sqrt(3.0);
+        const double Z[5] = {6, 1, 1, 1, 1}, X[15] = {0, 0, 0, t, t, t, t, -t, -t, -t, t, -t, -t, -t, t};
+        rc |= clean_case(ctx, "CH4", 5, Z, X, 0);
+    }
+    {
+        const double Z[4] = {7, 1, 1, 1}, h = 0.40, rho = 1.80;
+        const double X[12] = {0, 0, 0, rho, 0, -h, rho * cos(2.0943951023931953), rho * sin(2.0943951023931953), -h,
+                              rho * cos(4.1887902047863905), rho * sin(4.1887902047863905), -h};
+        rc |= clean_case(ctx, "NH3", 4, Z, X, 0);
+    }
+    {
+        const double Z[3] = {8, 1, 1}, X[9] = {0, 0, 0.2217, 0, 1.4309, -0.8867, 0, -1.4309, -0.8867};
+        rc |= clean_case(ctx, "H2O", 3, Z, X, 0);
+    }
+    {
+        const double Z[2] = {7, 7}, X[6] = {0, 0, 0, 0, 0, 2.074};
+        rc |= clean_case(ctx, "N2", 2, Z, X, 0);
+    }
+    {
+        /* two atoms far apart: the 2s combinations are a level of the core Hamiltonian to 1e-9, a level and not a shell of the
+         * group (sigma_g and sigma_u are of different irreps), and the density that occupies the first is symmetric */
+        const double Z[2] = {3, 3}, X[6] = {0, 0, 0, 0, 0, 20.0};
+        rc |= clean_case(ctx, "Li2_R20", 2, Z, X, 0);
+    }
+    {
+        double Z[12], X[36];
+        const double rc_c = 2.64, rc_h = 2.64 + 2.03;
+        for (int k = 0; k < 6; ++k) {
+            const double a = (double)k * 3.14159265358979323846 / 3.0;
+            Z[k] = 6.0; Z[6 + k] = 1.0;
+            X[3 * k] = rc_c * cos(a); X[3 * k + 1] = rc_c * sin(a); X[3 * k + 2] = 0.0;
+            X[3 * (6 + k)] = rc_h * cos(a); X[3 * (6 + k) + 1] = rc_h * sin(a); X[3 * (6 + k) + 2] = 0.0;
+        }
+        rc |= clean_case(ctx, "C6H6", 12, Z, X, 0);
+    }
+    if (rc) return rc;
+
+    /* the broken state is the ground state */
+    {
+        const double Z[2] = {8, 1}, X[6] = {0, 0, 0, 0, 0, 1.83};
+        rc |= broken_case(ctx, "OH-", 2, Z, X, -1);
+    }
+    {
+        const double Z[2] = {9, 1}, X[6] = {0, 0, 0, 0, 0, 1.733};
+        rc |= broken_case(ctx, "HF", 2, Z, X, 0);
+    }
+    if (rc) return rc;
+    aim_ctx_destroy(ctx);
+    printf("PASS: the native SCF reports the aufbau state and the split shells of what it converged to.\n");
+    return 0;
+}

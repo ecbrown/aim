@@ -1513,6 +1513,24 @@ AIM_INTERNAL int32_t aim_ints_jk_sym(
     return rc;
 }
 
+/* aim_ints_jk_sym for Coulomb matrices of densities that transform as one-dimensional representations of the active
+ * group: the quartets are the orbits of the active operations as before (the reduction does not depend on the density),
+ * and the sums are projected onto the part that transforms as the density does, P_chi[X] = (1/|H|) sum_g chi(g) T(g)^t X T(g).
+ * chi[d * n_ops + k] = +-1: the character of density d under operation k of the object (aim_ints_sym_defect_chi measures it). */
+AIM_INTERNAL int32_t aim_ints_jk_sym_chi(
+    aim_ctx *ctx, const aim_ints *in, const aim_ints_sym *sy, const uint8_t *active, const int8_t *chi, int32_t n_dm,
+    const double *D, double tau, double *J_out, aim_ints_sym_counts *counts_out)
+{
+    if (!in || !sy || !chi || !J_out) return AIM_ERR_ARG;
+    aim_ints_sym_view view;
+    int32_t rc = aim_ints_sym_view_make(sy, active, &view);
+    if (rc != AIM_OK) return rc;
+    rc = qints_jk_run(ctx, in, &view, n_dm, D, tau, J_out, NULL, NULL, counts_out);
+    if (rc == AIM_OK && view.n_act > 1) rc = aim_ints_sym_project_chi(sy, active, chi, n_dm, J_out);
+    aim_ints_sym_view_free(&view);
+    return rc;
+}
+
 /* What the symmetry code reads of a shell. */
 AIM_INTERNAL int32_t aim_ints_shell_data_get(const aim_ints *in, int32_t shell, aim_ints_shell_data *out)
 {

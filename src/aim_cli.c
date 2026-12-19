@@ -3927,6 +3927,15 @@ static int cli_parse_real_list_alloc(const char *arg, int32_t *n_out, double **v
     return 1;
 }
 
+/* The point group of a GASSCF run, as a line that a script can read: a symmetry-adapted GASSCF is a constrained optimization, and
+ * the line says to what (or that it was not constrained); --symmetry off is the unconstrained optimum. */
+static void cli_print_gasscf_sym(FILE *to, const aim_gasscf_solve_report *rep)
+{
+    fprintf(to, "GASSCF_SYM constrained=%d group=%s subgroup=%s projected_ops=%d ci_dim=%d/%d constraint=\"%s\"\n", (int)rep->sym_constrained,
+            rep->sym_group[0] ? rep->sym_group : "C1", rep->sym_subgroup[0] ? rep->sym_subgroup : "-", (int)rep->sym_ops_projected,
+            (int)rep->sym_ci_dim, (int)rep->n_det, rep->sym_constraint);
+}
+
 static int cmd_gasscf(int argc, char **argv)
 {
     if (argc < 3) {
@@ -4037,7 +4046,17 @@ static int cmd_gasscf(int argc, char **argv)
         }
         if (!gw) {
             aim_ctx_destroy(ctx);
-            fprintf(stderr, "ERROR: GASSCF solve failed\n");
+            if (rep.status == AIM_ERR_CONVERGE && rep.iterations > 0) {
+                /* a script reads the numbers of the last step from the same line as for a solve, with converged=0 */
+                printf("GASSCF_SOLVE converged=0 iter=%d active=(%de,%do) n_gas=%d n_det=%d twoS=%d"
+                       " E=%.10f E_corr=%.8f S2=%.10f spin_contam=%.2e g_max=%.2e\n",
+                       (int)rep.iterations, (int)rep.n_active_elec, (int)rep.n_active_orb,
+                       (int)rep.n_gas, (int)rep.n_det, (int)rep.two_spin_S, rep.total_energy_ha,
+                       rep.correlation_energy_ha, rep.s2_expectation, rep.spin_contamination, rep.orbital_grad_max);
+                cli_print_gasscf_sym(stdout, &rep);
+            }
+            fprintf(stderr, "ERROR: GASSCF solve failed: %s (raise --max-iter, or loosen --grad-tol)\n",
+                    rep.detail[0] ? rep.detail : "the seed or the active space is not supported");
             return 1;
         }
         int32_t wrc = AIM_OK;
@@ -4053,6 +4072,7 @@ static int cmd_gasscf(int argc, char **argv)
                (int)rep.converged, (int)rep.iterations, (int)rep.n_active_elec, (int)rep.n_active_orb,
                (int)rep.n_gas, (int)rep.n_det, (int)rep.two_spin_S, rep.total_energy_ha,
                rep.correlation_energy_ha, rep.s2_expectation, rep.spin_contamination, rep.orbital_grad_max);
+        cli_print_gasscf_sym(stdout, &rep);
         return 0;
     }
 
@@ -4156,20 +4176,23 @@ static int cmd_epr(int argc, char **argv)
         aim_gasscf_solve_report gre;
         w = aim_wfn_gasscf_from_geometry(ctx, geo.n_atoms, geo.atomic_Z, geo.atom_xyz_bohr,
                                          q, mult, &spec, &gre);
+        if (w) cli_print_gasscf_sym(stderr, &gre);
         aim_xyz_geometry_free(&geo);
     } else {
         aim_wfn *loaded = cli_load_any_wfn(ctx, path);
         if (loaded && use_gasscf) {
             aim_gasscf_solve_report gre;
             w = aim_wfn_run_gasscf(ctx, loaded, &spec, &gre);
+            if (w) cli_print_gasscf_sym(stderr, &gre);
             aim_wfn_destroy(loaded);
         } else {
             w = loaded;
         }
     }
     if (!w) {
+        const char *why = aim_last_error_detail();
+        fprintf(stderr, "ERROR: failed to load or solve wavefunction for %s%s%s\n", path, why[0] ? ": " : "", why);
         free(masses); aim_ctx_destroy(ctx);
-        fprintf(stderr, "ERROR: failed to load or solve wavefunction for %s\n", path);
         return 1;
     }
     int32_t nat = aim_wfn_natoms(w);
@@ -4296,6 +4319,7 @@ static int cmd_nmr_j(int argc, char **argv)
             aim_gasscf_solve_report gre;
             w = aim_wfn_gasscf_from_geometry(ctx, geo.n_atoms, geo.atomic_Z, geo.atom_xyz_bohr,
                                              geo.net_charge, 1, &spec, &gre);
+            if (w) cli_print_gasscf_sym(stderr, &gre);
             aim_xyz_geometry_free(&geo);
         } else {
             w = aim_wfn_from_xyz_file(ctx, path, 0, 0, 1, NULL, NULL);
@@ -4305,15 +4329,16 @@ static int cmd_nmr_j(int argc, char **argv)
         if (loaded && use_gasscf) {
             aim_gasscf_solve_report gre;
             w = aim_wfn_run_gasscf(ctx, loaded, &spec, &gre);
+            if (w) cli_print_gasscf_sym(stderr, &gre);
             aim_wfn_destroy(loaded);
         } else {
             w = loaded;
         }
     }
     if (!w) {
+        const char *why = aim_last_error_detail();
+        fprintf(stderr, "ERROR: failed to load %s%s%s\n", path, why[0] ? ": " : "", why);
         free(masses); free(sel_atoms); free(host_sigma); free(host_j); aim_ctx_destroy(ctx);
-        fprintf(stderr, "ERROR: failed to load %s\n", path);
-        cli_print_error_detail();
         return 1;
     }
     int32_t nat = aim_wfn_natoms(w);

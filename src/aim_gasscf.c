@@ -1042,6 +1042,319 @@ static void aim_gas_ci_build_rdms(
     }
 }
 
+/* ---------------------------------------------------------------------------------------------------------------
+ * the CI blocked by the irrep of the determinants
+ *
+ * With the orbitals labelled (aim_gasscf_sym.c) the Hamiltonian, the spin penalty and S^2 do not couple determinants of
+ * different irreps: the irrep of a determinant is the product of the labels of its occupied spin orbitals (their exclusive
+ * or), and (tu|vw) and h_tu that the labels say are zero are exactly zero. The CI is then solved in the determinants of one
+ * irrep, a "sector", with the topology, the solvers and the density matrices of the full space, and the state returned is the
+ * one the full-space solver returns. That solver finds the lowest root of the whole space when the space is small enough for
+ * its dense branch (every sector is solved at every call here, and the lowest root is the state, so that a change of the
+ * lowest sector along the macro-iteration is followed as it is in C1); above that it starts from the determinant of lowest
+ * diagonal and stays in its irrep (that sector is followed). Two sectors with the same lowest root, a spatially degenerate
+ * state whose C1 vector is an arbitrary combination, end the blocking: the full-space solver from then on. The state
+ * exported to the response code is always in the full space (zero outside its sector).
+ * ------------------------------------------------------------------------------------------------------------ */
+
+#define AIM_GAS_BLK_TIE   1e-9 /* Ha: lowest roots of two sectors this close are degenerate */
+#define AIM_GAS_ROT_TOL   1e-8 /* the orbital gradient between orbitals of different irreps is zero by symmetry to this */
+#define AIM_GAS_DENSE_MAX 256  /* the dense branch of aim_gas_ci_solve_ground */
+
+typedef struct aim_gas_sector {
+    int32_t         irrep, n;
+    int32_t        *idx;     /* [n] positions in the full determinant list */
+    uint32_t       *da, *db; /* [n] */
+    double         *c;       /* [n] work vector */
+    aim_gas_ci_topo tp;
+} aim_gas_sector;
+
+typedef struct aim_gas_blk {
+    int32_t        n_sec, n_full, dense, off, cur;
+    aim_gas_sector sec[8];
+    int32_t        n_solves, n_changes, n_ties;
+    double         tie_gap;
+    double         e_pen[8];   /* the lowest root of each sector at the last solve or scan, with the spin penalty as the solver has it */
+    int32_t        have_e[8];
+    double         spin_shift, s2_target;
+} aim_gas_blk;
+
+static int aim_gas_blk_is_off(const aim_gas_blk *b) { return b && b->off; }
+
+static void aim_gas_blk_free(aim_gas_blk *b)
+{
+    if (!b) return;
+    for (int32_t s = 0; s < 8; ++s) {
+        free(b->sec[s].idx); free(b->sec[s].da); free(b->sec[s].db); free(b->sec[s].c);
+        aim_gas_ci_topo_free(&b->sec[s].tp);
+    }
+    free(b);
+}
+
+static int32_t aim_gas_det_irrep(uint32_t a, uint32_t b, const int32_t *lab, int32_t n_act)
+{
+    int32_t g = 0;
+    for (int32_t t = 0; t < n_act; ++t) {
+        if ((a >> t) & 1u) g ^= lab[t];
+        if ((b >> t) & 1u) g ^= lab[t];
+    }
+    return g;
+}
+
+/* NULL (the full space) when the determinants fall into one irrep or the orbitals are not labelled */
+static aim_gas_blk *aim_gas_blk_build(
+    int32_t n_act, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b, const int32_t *lab, int32_t n_irrep,
+    int32_t two_spin_S, int32_t n_b_elec)
+{
+    if (n_irrep < 2 || n_irrep > 8) return NULL;
+    int32_t count[8] = {0, 0, 0, 0, 0, 0, 0, 0}, n_sec = 0;
+    int32_t *irr = (int32_t *)malloc((size_t)n_det * sizeof(int32_t));
+    if (!irr) return NULL;
+    for (int32_t i = 0; i < n_det; ++i) {
+        irr[i] = aim_gas_det_irrep(det_a[i], det_b[i], lab, n_act);
+        if (irr[i] < 0 || irr[i] >= n_irrep) { free(irr); return NULL; }
+        ++count[irr[i]];
+    }
+    for (int32_t g = 0; g < n_irrep; ++g) n_sec += count[g] > 0 ? 1 : 0;
+    if (n_sec < 2) { free(irr); return NULL; }
+    aim_gas_blk *b = (aim_gas_blk *)calloc(1u, sizeof(*b));
+    if (!b) { free(irr); return NULL; }
+    b->n_full = n_det;
+    b->dense = (n_det <= AIM_GAS_DENSE_MAX);
+    b->cur = -1;
+    int32_t k = 0;
+    for (int32_t g = 0; g < n_irrep; ++g) {
+        if (count[g] == 0) continue;
+        aim_gas_sector *sc = &b->sec[k++];
+        sc->irrep = g;
+        sc->n = count[g];
+        sc->idx = (int32_t *)malloc((size_t)sc->n * sizeof(int32_t));
+        sc->da = (uint32_t *)malloc((size_t)sc->n * sizeof(uint32_t));
+        sc->db = (uint32_t *)malloc((size_t)sc->n * sizeof(uint32_t));
+        sc->c = (double *)calloc((size_t)sc->n, sizeof(double));
+        if (!sc->idx || !sc->da || !sc->db || !sc->c) { aim_gas_blk_free(b); free(irr); return NULL; }
+        int32_t w = 0;
+        for (int32_t i = 0; i < n_det; ++i) {
+            if (irr[i] != g) continue;
+            sc->idx[w] = i; sc->da[w] = det_a[i]; sc->db[w] = det_b[i];
+            ++w;
+        }
+        if (aim_gas_build_ci_topo(n_act, sc->n, sc->da, sc->db, two_spin_S, n_b_elec, &sc->tp) != AIM_OK) {
+            aim_gas_blk_free(b); free(irr); return NULL;
+        }
+        ++b->n_sec;
+    }
+    free(irr);
+    return b;
+}
+
+static void aim_gas_blk_scatter(const aim_gas_sector *sc, int32_t n_full, double *c_full)
+{
+    memset(c_full, 0, (size_t)n_full * sizeof(double));
+    for (int32_t k = 0; k < sc->n; ++k) c_full[sc->idx[k]] = sc->c[k];
+}
+
+static void aim_gas_blk_gather(aim_gas_sector *sc, const double *c_full)
+{
+    for (int32_t k = 0; k < sc->n; ++k) sc->c[k] = c_full[sc->idx[k]];
+}
+
+/* aim_gas_ci_solve_ground in the sector(s) of the blocked CI; c0_io is in the full space */
+static int32_t aim_gas_blk_solve(
+    aim_gas_blk *b, const aim_gas_ci_topo *tp, const uint32_t *det_a, const uint32_t *det_b, const double *h_eff,
+    const double *eri, double spin_shift, double s2_target, double *c0_io, double *e_out, double *s2_out)
+{
+    if (!b || b->off) {
+        return aim_gas_ci_solve_ground(tp, det_a, det_b, h_eff, eri, spin_shift, s2_target, c0_io, e_out, s2_out);
+    }
+    ++b->n_solves;
+    b->spin_shift = spin_shift;
+    b->s2_target = s2_target;
+    int32_t rc = AIM_OK;
+    if (b->dense) {
+        double e_s[8], s2_s[8];
+        int32_t best = -1, second = -1;
+        for (int32_t s = 0; s < b->n_sec; ++s) {
+            aim_gas_sector *sc = &b->sec[s];
+            memset(sc->c, 0, (size_t)sc->n * sizeof(double));
+            rc = aim_gas_ci_solve_ground(&sc->tp, sc->da, sc->db, h_eff, eri, spin_shift, s2_target, sc->c, &e_s[s], &s2_s[s]);
+            if (rc != AIM_OK) return rc;
+            b->e_pen[s] = e_s[s] + spin_shift * (s2_s[s] - s2_target);
+            b->have_e[s] = 1;
+            if (best < 0 || b->e_pen[s] < b->e_pen[best]) { second = best; best = s; }
+            else if (second < 0 || b->e_pen[s] < b->e_pen[second]) second = s;
+        }
+        if (second >= 0 && b->e_pen[second] - b->e_pen[best] <= AIM_GAS_BLK_TIE) {
+            const double gap = b->e_pen[second] - b->e_pen[best];
+            ++b->n_ties;
+            if (b->tie_gap == 0.0 || gap < b->tie_gap) b->tie_gap = gap;
+            b->off = 1;
+            return aim_gas_ci_solve_ground(tp, det_a, det_b, h_eff, eri, spin_shift, s2_target, c0_io, e_out, s2_out);
+        }
+        if (b->cur >= 0 && b->cur != best) ++b->n_changes;
+        b->cur = best;
+        aim_gas_blk_scatter(&b->sec[best], b->n_full, c0_io);
+        *e_out = e_s[best];
+        *s2_out = s2_s[best];
+        return AIM_OK;
+    }
+    if (b->cur < 0) {
+        /* the solver started from the determinant of lowest diagonal stays in its irrep */
+        double *diag = (double *)malloc((size_t)tp->n_det * sizeof(double));
+        if (!diag) return AIM_ERR_NOMEM;
+        aim_gas_ci_build_diag(tp, det_a, det_b, h_eff, eri, spin_shift, s2_target, diag);
+        int32_t best = 0;
+        for (int32_t i = 1; i < tp->n_det; ++i) if (diag[i] < diag[best]) best = i;
+        free(diag);
+        for (int32_t s = 0; s < b->n_sec; ++s) {
+            if (b->sec[s].n > 0 && b->sec[s].idx[0] <= best) {
+                for (int32_t k = 0; k < b->sec[s].n; ++k) if (b->sec[s].idx[k] == best) b->cur = s;
+            }
+        }
+        if (b->cur < 0) return AIM_ERR_ARG;
+    }
+    aim_gas_sector *sc = &b->sec[b->cur];
+    aim_gas_blk_gather(sc, c0_io);
+    rc = aim_gas_ci_solve_ground(&sc->tp, sc->da, sc->db, h_eff, eri, spin_shift, s2_target, sc->c, e_out, s2_out);
+    if (rc != AIM_OK) return rc;
+    b->e_pen[b->cur] = *e_out + spin_shift * (*s2_out - s2_target);
+    b->have_e[b->cur] = 1;
+    aim_gas_blk_scatter(sc, b->n_full, c0_io);
+    return AIM_OK;
+}
+
+/* aim_gas_ci_build_rdms for the state of the sector it is in */
+static void aim_gas_blk_rdms(
+    aim_gas_blk *b, const aim_gas_ci_topo *tp, const uint32_t *det_a, const uint32_t *det_b, const double *c0,
+    double *gamma1_out, double *gamma_spin_out, double *gamma2_out)
+{
+    if (!b || b->off || b->cur < 0) {
+        aim_gas_ci_build_rdms(tp, det_a, det_b, c0, gamma1_out, gamma_spin_out, gamma2_out);
+        return;
+    }
+    aim_gas_sector *sc = &b->sec[b->cur];
+    aim_gas_blk_gather(sc, c0);
+    aim_gas_ci_build_rdms(&sc->tp, sc->da, sc->db, sc->c, gamma1_out, gamma_spin_out, gamma2_out);
+}
+
+/* The blocked solver and the full-space solver on a Hamiltonian that is given (h [n_act^2], chemist (tu|vw) [n_act^4], orbitals
+ * with the labels label[n_act] of n_irrep irreps, one GAS space): a model on which the tests put the choices of the blocked CI
+ * that a molecule does not reach (a tie, a start sector that is not the lowest). Two solves, the second from the vector of the
+ * first at a slightly different Hamiltonian, as the macro-iteration makes them. info[0..3]: blocked at the end (1/0), ties, the
+ * dense branch (1/0), determinants; e_blk and e_full: the energies of the second solve, c_blk and c_full [n_det]: its vectors. */
+AIM_INTERNAL int32_t aim_gasscf_ci_probe(
+    int32_t n_act, int32_t n_a, int32_t n_b, const int32_t *label, int32_t n_irrep, const double *h, const double *eri, int32_t *info,
+    double *e_blk, double *e_full, double *c_blk, double *c_full)
+{
+    if (n_act < 1 || n_act > AIM_GASSCF_MAX_ACT_ORBITALS || !label || !h || !eri || !info || !e_blk || !e_full) return AIM_ERR_ARG;
+    const int32_t gas_norb[1] = {n_act}, cum[1] = {n_a + n_b};
+    uint32_t *da = NULL, *db = NULL;
+    int32_t nd = 0;
+    int32_t rc = aim_gas_enumerate_dets(n_act, 1, gas_norb, cum, cum, n_a, n_b, AIM_GAS_MAX_DETS, &da, &db, &nd);
+    if (rc != AIM_OK) return rc;
+    const int32_t two_spin_S = n_a - n_b;
+    const double ms = 0.5 * (double)two_spin_S, s2t = ms * (ms + 1.0);
+    aim_gas_ci_topo tp;
+    rc = aim_gas_build_ci_topo(n_act, nd, da, db, two_spin_S, n_b, &tp);
+    aim_gas_blk *blk = rc == AIM_OK ? aim_gas_blk_build(n_act, nd, da, db, label, n_irrep, two_spin_S, n_b) : NULL;
+    const size_t nh = (size_t)n_act * (size_t)n_act, ne = nh * nh;
+    double *h2 = (double *)malloc(nh * sizeof(double)), *eri2 = (double *)malloc(ne * sizeof(double));
+    double *cb = (double *)calloc((size_t)nd, sizeof(double)), *cf = (double *)calloc((size_t)nd, sizeof(double));
+    if (rc == AIM_OK && (!h2 || !eri2 || !cb || !cf)) rc = AIM_ERR_NOMEM;
+    double eb = 0.0, ef = 0.0, sb = 0.0, sf = 0.0;
+    for (int pass = 0; pass < 2 && rc == AIM_OK; ++pass) {
+        const double f = pass ? 1.0 + 1e-3 : 1.0;
+        for (size_t i = 0; i < nh; ++i) h2[i] = h[i] * f;
+        for (size_t i = 0; i < ne; ++i) eri2[i] = eri[i] * f;
+        rc = aim_gas_blk_solve(blk, &tp, da, db, h2, eri2, AIM_GAS_SPIN_PENALTY, s2t, cb, &eb, &sb);
+        if (rc == AIM_OK) rc = aim_gas_ci_solve_ground(&tp, da, db, h2, eri2, AIM_GAS_SPIN_PENALTY, s2t, cf, &ef, &sf);
+    }
+    if (rc == AIM_OK) {
+        info[0] = (blk && !blk->off) ? 1 : 0;
+        info[1] = blk ? blk->n_ties : 0;
+        info[2] = blk ? blk->dense : (nd <= AIM_GAS_DENSE_MAX);
+        info[3] = nd;
+        *e_blk = eb; *e_full = ef;
+        if (c_blk) memcpy(c_blk, cb, (size_t)nd * sizeof(double));
+        if (c_full) memcpy(c_full, cf, (size_t)nd * sizeof(double));
+    }
+    free(h2); free(eri2); free(cb); free(cf); free(da); free(db);
+    aim_gas_ci_topo_free(&tp);
+    aim_gas_blk_free(blk);
+    return rc;
+}
+
+/* what the blocked CI did, into the report of the state */
+static int aim_gas_eq_ci(const char *a, const char *b)
+{
+    if (!a || !b || !a[0] || !b[0]) return 0;
+    while (*a && *b) {
+        const int ca = (*a >= 'A' && *a <= 'Z') ? *a - 'A' + 'a' : *a, cb = (*b >= 'A' && *b <= 'Z') ? *b - 'A' + 'a' : *b;
+        if (ca != cb) return 0;
+        ++a; ++b;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static void aim_gas_blk_fill_report(const aim_gas_blk *b, int32_t n_det, const char *declared, aim_gasscf_sym_report *rep)
+{
+    rep->n_det_full = n_det;
+    rep->n_det_ci = n_det;
+    rep->ci_irrep = -1;
+    rep->ci_lowest_irrep = -1;
+    if (b) {
+        rep->n_sector = b->n_sec;
+        rep->ci_dense = b->dense;
+        rep->ci_solves = b->n_solves;
+        rep->ci_changes = b->n_changes;
+        rep->ci_ties = b->n_ties;
+        rep->ci_tie_gap = b->tie_gap;
+        double lowest = 0.0;
+        for (int32_t s = 0; s < b->n_sec; ++s) {
+            const int32_t g = b->sec[s].irrep;
+            rep->sector_dim[g] = b->sec[s].n;
+            rep->sector_energy[g] = b->have_e[s] ? b->e_pen[s] : 0.0;
+            if (b->have_e[s] && (rep->ci_lowest_irrep < 0 || b->e_pen[s] < lowest)) { lowest = b->e_pen[s]; rep->ci_lowest_irrep = g; }
+        }
+        if (!b->off && b->cur >= 0) {
+            rep->ci_blocked = 1;
+            rep->n_det_ci = b->sec[b->cur].n;
+            rep->ci_irrep = b->sec[b->cur].irrep;
+            snprintf(rep->ci_irrep_name, sizeof(rep->ci_irrep_name), "%s", rep->irrep_name[rep->ci_irrep]);
+            if (!b->dense && rep->ci_lowest_irrep >= 0 && rep->ci_lowest_irrep != rep->ci_irrep && !rep->note[0]) {
+                /* the full-space solver above its dense branch stays in the irrep of its start determinant: so does the blocked CI,
+                 * and the state is not the lowest root of the space; the report says where that is */
+                snprintf(rep->note, sizeof(rep->note),
+                         "the CI follows irrep %s, the irrep of the lowest-diagonal determinant, as the full-space solver does; the lowest root of the space is in %s",
+                         rep->irrep_name[rep->ci_irrep], rep->irrep_name[rep->ci_lowest_irrep]);
+            }
+        }
+    }
+    snprintf(rep->declared, sizeof(rep->declared), "%.23s", declared ? declared : "");
+    for (int32_t g = 0; g < rep->n_irrep && g < 8; ++g) {
+        if (aim_gas_eq_ci(rep->declared, rep->irrep_name[g])) {
+            rep->declared_is_irrep = 1;
+            if (g == rep->ci_irrep) rep->declared_is_state = 1;
+        }
+    }
+}
+
+/* the lowest root of every sector at the integrals of the final state: the sector of the state is the lowest in C1 when the
+ * dense branch decides, and is where the solver started when it does not (the report says which, and by how much) */
+static void aim_gas_blk_scan(aim_gas_blk *b, const double *h_eff, const double *eri)
+{
+    if (!b) return;
+    for (int32_t s = 0; s < b->n_sec; ++s) {
+        aim_gas_sector *sc = &b->sec[s];
+        double e = 0.0, s2 = 0.0;
+        memset(sc->c, 0, (size_t)sc->n * sizeof(double));
+        if (aim_gas_ci_solve_ground(&sc->tp, sc->da, sc->db, h_eff, eri, b->spin_shift, b->s2_target, sc->c, &e, &s2) == AIM_OK) {
+            b->e_pen[s] = e + b->spin_shift * (s2 - b->s2_target);
+            b->have_e[s] = 1;
+        }
+    }
+}
+
 AIM_INTERNAL void aim_gasscf_state_destroy(aim_gasscf_state *st)
 {
     if (!st) return;
@@ -1056,6 +1369,7 @@ AIM_INTERNAL void aim_gasscf_state_destroy(aim_gasscf_state *st)
     free(st->ci_c0);
     free(st->gamma1_act);
     free(st->gamma_spin_act);
+    free(st->gamma2_act);
     free(st);
 }
 
@@ -1166,6 +1480,25 @@ AIM_INTERNAL int32_t aim_gasscf_ci_solve_linear(
     return AIM_OK;
 }
 
+/* The ground state of the full space of determinants of a state, with the integrals the state holds and by the solver of the
+ * macro-iteration: the reference that a CI blocked by irrep is compared with (c0_out [n_det], the energy of the active
+ * space as aim_gasscf_state.e_act_0, <S^2>). */
+AIM_INTERNAL int32_t aim_gasscf_ci_ground_full(const aim_gasscf_state *st, double *c0_out, double *e_out, double *s2_out)
+{
+    if (!st || !c0_out || !e_out || !s2_out || st->n_det < 1 || !st->det_a || !st->det_b || !st->h_eff_act || !st->eri_act) return AIM_ERR_ARG;
+    int32_t n_act_e = 0;
+    for (int32_t t = 0; t < st->n_act; ++t) n_act_e += (int32_t)llround(st->gamma1_act[(size_t)t * (size_t)st->n_act + (size_t)t]);
+    aim_gas_ci_topo tp;
+    int32_t rc = aim_gas_build_ci_topo(st->n_act, st->n_det, st->det_a, st->det_b, st->two_spin_S, (n_act_e - st->two_spin_S) / 2, &tp);
+    if (rc != AIM_OK) return rc;
+    const double ms = 0.5 * (double)st->two_spin_S;
+    memset(c0_out, 0, (size_t)st->n_det * sizeof(double));
+    rc = aim_gas_ci_solve_ground(&tp, st->det_a, st->det_b, st->h_eff_act, st->eri_act, AIM_GAS_SPIN_PENALTY, ms * (ms + 1.0), c0_out,
+                                 e_out, s2_out);
+    aim_gas_ci_topo_free(&tp);
+    return rc;
+}
+
 AIM_INTERNAL void aim_gasscf_build_1rdm_transition(
     const aim_gasscf_state *st, const double *vec_r, int spin_diff, double *tdm_act_out)
 {
@@ -1246,7 +1579,7 @@ AIM_INTERNAL int32_t aim_gasscf_ci_apply_1e(
 }
 
 static int32_t aim_gas_eval_ao_and_eri(
-    aim_ctx *ctx, const aim_ints *ints, int32_t nao, int32_t n_mo,
+    aim_ctx *ctx, const aim_ints *ints, aim_gas_sym *gs, int32_t nao, int32_t n_mo,
     int32_t n_inact, int32_t n_act, const double *C_mo,
     const double *h_ao, double v_nn, const double *gamma1_act,
     double *F_inact_ao, double *F_act_ao, double *h_eff_act,
@@ -1273,7 +1606,7 @@ static int32_t aim_gas_eval_ao_and_eri(
         if (rc == AIM_OK) rc = aim_dgemm(1, 0, nao, nao, n_act, 1.0, C_ac, tmp, 0.0, D_pack + nn);
     }
     if (rc == AIM_OK && ints) {
-        rc = aim_ints_jk(ctx, ints, 2, D_pack, 0.0, J_pack, K_pack, NULL);
+        rc = aim_gas_sym_jk(gs, ctx, ints, AIM_GAS_PASS_FOCK, 2, D_pack, J_pack, K_pack);
     }
     if (rc == AIM_OK) {
         memcpy(F_inact_ao, h_ao, nn * sizeof(double));
@@ -1288,6 +1621,7 @@ static int32_t aim_gas_eval_ao_and_eri(
         if (n_act > 0) {
             rc = aim_dgemm(0, 0, n_act, nao, nao, 1.0, C_ac, F_inact_ao, 0.0, tmp);
             if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_act, n_act, nao, 1.0, tmp, C_ac, 0.0, h_eff_act);
+            if (rc == AIM_OK) (void)aim_gas_sym_mask_h(gs, n_act, h_eff_act); /* orbitals of different irreps: zero */
         }
     }
     free(D_pack); free(J_pack); free(K_pack);
@@ -1314,7 +1648,7 @@ static int32_t aim_gas_eval_ao_and_eri(
             }
             if (rc != AIM_OK) break;
         }
-        if (rc == AIM_OK) rc = aim_ints_jk(ctx, ints, n_ap, M_ap, 0.0, J_ap_out, NULL, NULL);
+        if (rc == AIM_OK) rc = aim_gas_sym_pair_j(gs, ctx, ints, n_act, C_ac, n_ap, M_ap, J_ap_out);
         free(M_ap);
         if (rc == AIM_OK) {
             memset(eri_act, 0, na * na * na * na * sizeof(double));
@@ -1338,6 +1672,8 @@ static int32_t aim_gas_eval_ao_and_eri(
             }
         }
         free(B_vw);
+        /* (tu|vw) vanishes unless the product of the four irreps is the totally symmetric one */
+        if (rc == AIM_OK) (void)aim_gas_sym_mask_eri(gs, n_act, eri_act);
     } else if (rc == AIM_OK && n_act > 0) {
         memset(eri_act, 0, na * na * na * na * sizeof(double));
     }
@@ -1486,6 +1822,125 @@ static int32_t aim_gas_rotate_mos_exp(
     return rc;
 }
 
+/* The orbital optimizer of the macro-iteration: a limited-memory quasi-Newton method on the rotations between the orbitals of different
+ * spaces (the energy of the state is invariant to the rotations within a space), preconditioned by the diagonal of the orbital
+ * Hessian that the generalized Fock matrix gives.
+ *
+ * The energy E(kappa) of the orbitals C exp(kappa), with the CI solved for each, has the gradient g_pq = 2 (F_pq - F_qp) of the
+ * generalized Fock matrix F. Its diagonal Hessian, in the approximation that the effective one-electron operator is held fixed, is
+ *     h_pq = 2 (n_p Ftot_qq + n_q Ftot_pp) - 2 (F_pp + F_qq),
+ * n the occupation of the orbital (2, the diagonal of the active density, 0). It is 4 (e_q - e_p) for an inactive and a virtual orbital, and
+ * 2 (n_p - n_q)(Ftot_qq - Ftot_pp) when F_pp = n_p Ftot_pp, which are the diagonal Hessians of the Hartree-Fock and the mean-field
+ * approximations; with the generalized Fock matrix it takes the correlation of the active electrons into account, which makes the
+ * curvature of a rotation of a weakly occupied orbital as small as it is: the steps of an optimizer that bounds it from below by
+ * a constant are an order of magnitude too short for those, and the iteration crawls (a gradient of 1e-2 unchanged for forty
+ * macro-iterations). The two-electron terms of the Hessian are not in it, and the secant pairs of the last steps make up for them.
+ * The pairs of rotations are in a fixed order, so that the pairs (s, y) of the steps stay comparable; a pair that does not satisfy
+ * the curvature condition is not kept, which keeps the inverse Hessian positive definite and the direction a descent direction. */
+
+#define AIM_GAS_QN_HISTORY  40     /* secant pairs kept */
+#define AIM_GAS_STEP_MAX    0.30   /* the largest rotation of a step (the largest element of a pair's rotation, radian) */
+#define AIM_GAS_HESS_FLOOR  0.003  /* the diagonal Hessian is not used below this (Ha): a curvature smaller than it is not believed */
+#define AIM_GAS_LS_MAX      8      /* halvings of a step before the line search gives up on a direction */
+#define AIM_GAS_ARMIJO      1e-4   /* the fraction of the decrease that the gradient predicts which a step must give */
+
+typedef struct aim_gas_qn {
+    size_t   n;
+    int32_t  hist, count, head;
+    double  *S, *Y, *rho, *a;
+} aim_gas_qn;
+
+static void aim_gas_qn_free(aim_gas_qn *q)
+{
+    if (!q) return;
+    free(q->S); free(q->Y); free(q->rho); free(q->a); free(q);
+}
+
+static aim_gas_qn *aim_gas_qn_create(size_t n, int32_t hist)
+{
+    aim_gas_qn *q = (aim_gas_qn *)calloc(1, sizeof(*q));
+    if (!q) return NULL;
+    q->n = n;
+    q->hist = hist;
+    q->S = (double *)calloc((size_t)hist * (n > 0 ? n : 1u), sizeof(double));
+    q->Y = (double *)calloc((size_t)hist * (n > 0 ? n : 1u), sizeof(double));
+    q->rho = (double *)calloc((size_t)hist, sizeof(double));
+    q->a = (double *)calloc((size_t)hist, sizeof(double));
+    if (!q->S || !q->Y || !q->rho || !q->a) { aim_gas_qn_free(q); return NULL; }
+    return q;
+}
+
+static void aim_gas_qn_reset(aim_gas_qn *q)
+{
+    if (q) { q->count = 0; q->head = 0; }
+}
+
+/* keeps the pair (s, y) if y.s is positive against the sizes of the two; returns 1 if kept */
+static int aim_gas_qn_push(aim_gas_qn *q, const double *s, const double *y)
+{
+    double sy = 0.0, ss = 0.0, yy = 0.0;
+    for (size_t k = 0; k < q->n; ++k) { sy += s[k] * y[k]; ss += s[k] * s[k]; yy += y[k] * y[k]; }
+    if (!(sy > 1e-4 * sqrt(ss * yy)) || !(sy > 1e-14)) return 0;
+    memcpy(q->S + (size_t)q->head * q->n, s, q->n * sizeof(double));
+    memcpy(q->Y + (size_t)q->head * q->n, y, q->n * sizeof(double));
+    q->rho[q->head] = 1.0 / sy;
+    q->head = (q->head + 1) % q->hist;
+    if (q->count < q->hist) ++q->count;
+    return 1;
+}
+
+/* d = -H g, H the inverse Hessian of the secant pairs on top of the diagonal h (two-loop recursion) */
+static void aim_gas_qn_direction(aim_gas_qn *q, const double *g, const double *h, double *d)
+{
+    const size_t n = q->n;
+    for (size_t k = 0; k < n; ++k) d[k] = g[k];
+    for (int32_t i = 0; i < q->count; ++i) {
+        const int32_t idx = (q->head - 1 - i + 2 * q->hist) % q->hist;
+        const double *si = q->S + (size_t)idx * n, *yi = q->Y + (size_t)idx * n;
+        double dot = 0.0;
+        for (size_t k = 0; k < n; ++k) dot += si[k] * d[k];
+        q->a[i] = q->rho[idx] * dot;
+        for (size_t k = 0; k < n; ++k) d[k] -= q->a[i] * yi[k];
+    }
+    for (size_t k = 0; k < n; ++k) d[k] /= h[k];
+    for (int32_t i = q->count - 1; i >= 0; --i) {
+        const int32_t idx = (q->head - 1 - i + 2 * q->hist) % q->hist;
+        const double *si = q->S + (size_t)idx * n, *yi = q->Y + (size_t)idx * n;
+        double dot = 0.0;
+        for (size_t k = 0; k < n; ++k) dot += yi[k] * d[k];
+        const double b = q->rho[idx] * dot;
+        for (size_t k = 0; k < n; ++k) d[k] += si[k] * (q->a[i] - b);
+    }
+    for (size_t k = 0; k < n; ++k) d[k] = -d[k];
+}
+
+/* a vector over the pairs of rotations, projected on the rotations that commute with the point group of the spaces */
+static void aim_gas_project_pairs(const aim_gas_sym *gs, int32_t m, size_t n_pair, const int32_t *pp, const int32_t *pq, double *Kbuf,
+                                  double *vec)
+{
+    memset(Kbuf, 0, (size_t)m * (size_t)m * sizeof(double));
+    for (size_t k = 0; k < n_pair; ++k) {
+        Kbuf[(size_t)pp[k] * (size_t)m + (size_t)pq[k]] = vec[k];
+        Kbuf[(size_t)pq[k] * (size_t)m + (size_t)pp[k]] = -vec[k];
+    }
+    aim_gas_sym_proj_apply(gs, Kbuf);
+    for (size_t k = 0; k < n_pair; ++k) vec[k] = Kbuf[(size_t)pp[k] * (size_t)m + (size_t)pq[k]];
+}
+
+/* the diagonal of the orbital Hessian for the rotation of the orbitals p and q, kept at or above the floor and where the step of
+ * the gradient would be larger than the largest rotation allowed (which makes the diagonal of the preconditioner the damping) */
+static double aim_gas_diag_hessian(int32_t m, const double *F_tot, const double *F_gen,
+                                   int32_t p, int32_t q, double n_p, double n_q, double g_pq)
+{
+    const double Fp = F_tot[(size_t)p * (size_t)m + (size_t)p], Fq = F_tot[(size_t)q * (size_t)m + (size_t)q];
+    const double Gp = F_gen[(size_t)p * (size_t)m + (size_t)p], Gq = F_gen[(size_t)q * (size_t)m + (size_t)q];
+    double h = 2.0 * (n_p * Fq + n_q * Fp) - 2.0 * (Gp + Gq);
+    if (!(h > AIM_GAS_HESS_FLOOR)) h = AIM_GAS_HESS_FLOOR;
+    const double damp = fabs(g_pq) / AIM_GAS_STEP_MAX;
+    if (h < damp) h = damp;
+    return h;
+}
+
 static int32_t aim_gas_build_shell_or_prim_copy(
     const aim_wfn *proto, int32_t n_no, const double *occ, const double *no_C,
     aim_wfn **out_wfn)
@@ -1547,7 +2002,29 @@ static int32_t aim_gas_build_shell_or_prim_copy(
     return (*out_wfn != NULL) ? AIM_OK : (st != AIM_OK ? st : AIM_ERR_CONVERGE);
 }
 
-aim_wfn *aim_wfn_run_gasscf(
+/* The default active space takes the first n_take orbitals of a list that is ordered by a key (the highest closed orbitals by energy, the
+ * virtual orbitals by their exchange with the occupied ones). A set of orbitals of equal key is a degenerate set of the molecule,
+ * and a space that holds one of its members and not the other is not closed under the point group: the energy of the state in
+ * it is not that of the symmetric molecule, and the optimum breaks the symmetry. The count is moved to the end of the set when
+ * the room allows, and to its start when it does not (so the whole set is outside). tol is relative to the size of the keys. */
+#define AIM_GAS_DEGEN_TOL 1e-5
+#define AIM_GAS_CORE_ENERGY (-3.0) /* Ha: a closed orbital below this energy is a core orbital of the default space */
+
+static int32_t aim_gas_whole_sets(const double *key, int32_t n_key, int32_t n_take, int32_t room)
+{
+    if (!key || n_take <= 0 || n_take >= n_key) return n_take;
+#define AIM_GAS_SAME_KEY(a, b) (fabs((a) - (b)) <= AIM_GAS_DEGEN_TOL * fmax(1.0, fmax(fabs(a), fabs(b))))
+    if (!AIM_GAS_SAME_KEY(key[n_take - 1], key[n_take])) return n_take;
+    int32_t hi = n_take;
+    while (hi < n_key && AIM_GAS_SAME_KEY(key[hi - 1], key[hi])) ++hi;
+    if (hi - n_take <= room) return hi;
+    int32_t lo = n_take - 1;
+    while (lo > 0 && AIM_GAS_SAME_KEY(key[lo - 1], key[lo])) --lo;
+#undef AIM_GAS_SAME_KEY
+    return lo;
+}
+
+static aim_wfn *aim_gasscf_run_impl(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,
     const aim_gasscf_spec *spec_opt,
@@ -1676,7 +2153,20 @@ aim_wfn *aim_wfn_run_gasscf(
         return NULL;
     }
 
+    /* the point group of the integrals: the Fock passes below build one shell quartet per orbit of it when their densities
+     * are invariant (aim_gasscf_sym.c); sym.mode report and off build as always */
+    aim_gas_sym *gs = aim_gas_sym_create(ctx, rw, ints, S, h_ao);
+
     /* Evaluate seed SCF energy and canonicalize closed + IVO virtual orbitals */
+    double closed_key[AIM_GASSCF_MAX_ACT_ORBITALS + 2], virt_key[AIM_GASSCF_MAX_ACT_ORBITALS + 2];
+    int32_t n_closed_key = 0, n_virt_key = 0;
+    /* the closed orbitals of the core (below AIM_GAS_CORE_ENERGY) are not taken into the default active space, and the correlating
+     * virtuals of the default space are ranked by their exchange with the valence orbitals: with the core among the occupied
+     * ones the first of them is the orbital that correlates the 1s shell (the exchange with the shell it is near is the
+     * largest), which puts the polarization of the core into the contact density that the valence correlation should give.
+     * An explicit space is not changed. */
+    const int explicit_space = (spec_opt && spec_opt->n_gas > 0);
+    int32_t n_core = 0;
     double e_seed = v_nn;
     double *D_a = (double *)calloc(nn, sizeof(double));
     double *D_b = (double *)calloc(nn, sizeof(double));
@@ -1690,7 +2180,7 @@ aim_wfn *aim_wfn_run_gasscf(
         if (Da_pair) {
             memcpy(Da_pair, D_a, nn * sizeof(double));
             memcpy(Da_pair + nn, D_b, nn * sizeof(double));
-            if (ints) aim_ints_jk(ctx, ints, 2, Da_pair, 0.0, J_s, K_s, NULL);
+            if (ints) aim_gas_sym_jk(gs, ctx, ints, AIM_GAS_PASS_FOCK, 2, Da_pair, J_s, K_s);
             free(Da_pair);
         }
         for (size_t u = 0; u < nn; ++u) {
@@ -1713,6 +2203,11 @@ aim_wfn *aim_wfn_run_gasscf(
                     aim_dsyev(n_closed_s, fsub, fev, fU) == AIM_OK &&
                     aim_dgemm(1, 0, n_closed_s, nao, n_closed_s, 1.0, fU, C_seed, 0.0, cnew) == AIM_OK) {
                     memcpy(C_seed, cnew, nc * (size_t)nao * sizeof(double));
+                    if (!explicit_space) {
+                        while (n_core < n_closed_s - 1 && fev[n_core] < AIM_GAS_CORE_ENERGY) ++n_core;
+                    }
+                    /* the energies from the HOMO down, for the default space not to cut a degenerate set */
+                    for (int32_t t = 0; t < n_closed_s && t < AIM_GASSCF_MAX_ACT_ORBITALS + 2; ++t) closed_key[n_closed_key++] = fev[n_closed_s - 1 - t];
                 }
             }
             free(tmp); free(fsub); free(fev); free(fU); free(cnew);
@@ -1727,20 +2222,30 @@ aim_wfn *aim_wfn_run_gasscf(
             double *kev = (double *)malloc(nv * sizeof(double));
             double *kU = (double *)malloc(nv * nv * sizeof(double));
             double *cnew = (double *)malloc(nv * (size_t)nao * sizeof(double));
+            double *D_val = NULL;
+            const double *D_ivo = D_a;
+            if (n_core > 0) {
+                D_val = (double *)malloc(nn * sizeof(double));
+                if (D_val) {
+                    memcpy(D_val, D_a, nn * sizeof(double));
+                    if (aim_dgemm(1, 0, nao, nao, n_core, -1.0, C_seed, C_seed, 1.0, D_val) == AIM_OK) D_ivo = D_val;
+                }
+            }
             if (Kv && tmp && ksub && kev && kU && cnew) {
                 const double *C_virt = C_seed + (size_t)n_occ_s * (size_t)nao;
-                if (aim_ints_jk(ctx, ints, 1, D_a, 0.0, NULL, Kv, NULL) == AIM_OK &&
+                if (aim_gas_sym_jk(gs, ctx, ints, AIM_GAS_PASS_FOCK, 1, D_ivo, NULL, Kv) == AIM_OK &&
                     aim_dgemm(0, 0, n_virt, nao, nao, 1.0, C_virt, Kv, 0.0, tmp) == AIM_OK &&
                     aim_dgemm(0, 1, n_virt, n_virt, nao, 1.0, tmp, C_virt, 0.0, ksub) == AIM_OK) {
                     /* Negate so aim_dsyev ascending order places highest-exchange correlating virtuals first */
                     for (size_t u = 0; u < nv * nv; ++u) ksub[u] = -ksub[u];
                     if (aim_dsyev(n_virt, ksub, kev, kU) == AIM_OK &&
                         aim_dgemm(1, 0, n_virt, nao, n_virt, 1.0, kU, C_virt, 0.0, cnew) == AIM_OK) {
+                        for (int32_t t = 0; t < n_virt && t < AIM_GASSCF_MAX_ACT_ORBITALS + 2; ++t) virt_key[n_virt_key++] = -kev[t];
                         memcpy(C_seed + (size_t)n_occ_s * (size_t)nao, cnew, nv * (size_t)nao * sizeof(double));
                     }
                 }
             }
-            free(Kv); free(tmp); free(ksub); free(kev); free(kU); free(cnew);
+            free(Kv); free(tmp); free(ksub); free(kev); free(kU); free(cnew); free(D_val);
         }
     }
     free(D_a); free(D_b); free(J_s); free(K_s); free(F_avg);
@@ -1751,7 +2256,7 @@ aim_wfn *aim_wfn_run_gasscf(
     int32_t gas_norb[AIM_GASSCF_MAX_SPACES] = {0};
     int32_t cum_min[AIM_GASSCF_MAX_SPACES] = {0};
     int32_t cum_max[AIM_GASSCF_MAX_SPACES] = {0};
-    int32_t max_iter = (spec_opt && spec_opt->max_iterations > 0) ? spec_opt->max_iterations : 40;
+    int32_t max_iter = (spec_opt && spec_opt->max_iterations > 0) ? spec_opt->max_iterations : 200;
     double grad_tol = (spec_opt && spec_opt->grad_tol > 0.0) ? spec_opt->grad_tol : 1e-5;
 
     if (spec_opt && spec_opt->n_gas > 0) {
@@ -1759,7 +2264,7 @@ aim_wfn *aim_wfn_run_gasscf(
         for (int32_t g = 0; g < n_gas; ++g) {
             if (spec_opt->gas_norb[g] < 1 || spec_opt->cum_min[g] < 0 ||
                 spec_opt->cum_max[g] < spec_opt->cum_min[g]) {
-                free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
+                free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_gas_sym_destroy(gs); aim_wfn_destroy(owned_seed);
                 return NULL;
             }
             gas_norb[g] = spec_opt->gas_norb[g];
@@ -1768,14 +2273,14 @@ aim_wfn *aim_wfn_run_gasscf(
             n_act += gas_norb[g];
         }
         if (cum_min[n_gas - 1] != cum_max[n_gas - 1]) {
-            free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
+            free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_gas_sym_destroy(gs); aim_wfn_destroy(owned_seed);
             return NULL;
         }
         n_act_e = cum_min[n_gas - 1];
         if (spec_opt->n_inactive >= 0) n_inact = spec_opt->n_inactive;
         else {
             if (n_elec < n_act_e || ((n_elec - n_act_e) & 1) != 0) {
-                free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
+                free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_gas_sym_destroy(gs); aim_wfn_destroy(owned_seed);
                 return NULL;
             }
             n_inact = (n_elec - n_act_e) / 2;
@@ -1790,11 +2295,14 @@ aim_wfn *aim_wfn_run_gasscf(
             n_act = gas_norb[0];
             n_act_e = 1;
         } else if (n_somo_s > 0) {
-            int32_t m1 = (n_closed_s < 4) ? n_closed_s : 4;
+            int32_t m1 = (n_closed_s - n_core < 4) ? n_closed_s - n_core : 4;
             int32_t m2 = (n_somo_s < 4) ? n_somo_s : 4;
-            int32_t rem = AIM_GASSCF_MAX_ACT_ORBITALS - m1 - m2;
             int32_t m3 = (n_virt < 4) ? n_virt : 4;
+            /* the spaces are closed under the point group of the molecule: a degenerate set is in a space whole or not at all */
+            m1 = aim_gas_whole_sets(closed_key, n_closed_key, m1, AIM_GASSCF_MAX_ACT_ORBITALS - m1 - m2 - m3);
+            int32_t rem = AIM_GASSCF_MAX_ACT_ORBITALS - m1 - m2;
             if (m3 > rem) m3 = rem;
+            m3 = aim_gas_whole_sets(virt_key, n_virt_key, m3, rem - m3);
             n_inact = n_closed_s - m1;
             n_act_e = 2 * m1 + n_somo_s;
             if (m1 > 0 && m3 > 0) {
@@ -1812,8 +2320,10 @@ aim_wfn *aim_wfn_run_gasscf(
             }
             n_act = m1 + m2 + m3;
         } else {
-            int32_t m1 = (n_closed_s < 3) ? n_closed_s : 3;
+            int32_t m1 = (n_closed_s - n_core < 3) ? n_closed_s - n_core : 3;
             int32_t m2 = (n_virt < 3) ? n_virt : 3;
+            m1 = aim_gas_whole_sets(closed_key, n_closed_key, m1, AIM_GASSCF_MAX_ACT_ORBITALS - m1 - m2);
+            m2 = aim_gas_whole_sets(virt_key, n_virt_key, m2, AIM_GASSCF_MAX_ACT_ORBITALS - m1 - m2);
             n_inact = n_closed_s - m1;
             n_act_e = 2 * m1;
             if (m2 > 0) {
@@ -1835,7 +2345,7 @@ aim_wfn *aim_wfn_run_gasscf(
         2 * n_inact + n_act_e != n_elec ||
         n_act_a + n_act_b != n_act_e || n_act_a < 0 || n_act_b < 0 ||
         n_act_a > n_act || n_act_b > n_act) {
-        free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
+        free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_gas_sym_destroy(gs); aim_wfn_destroy(owned_seed);
         return NULL;
     }
 
@@ -1843,13 +2353,13 @@ aim_wfn *aim_wfn_run_gasscf(
     int32_t n_det = 0;
     if (aim_gas_enumerate_dets(n_act, n_gas, gas_norb, cum_min, cum_max, n_act_a, n_act_b,
                                AIM_GAS_MAX_DETS, &det_a, &det_b, &n_det) != AIM_OK) {
-        free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
+        free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_gas_sym_destroy(gs); aim_wfn_destroy(owned_seed);
         return NULL;
     }
     aim_gas_ci_topo tp;
     if (aim_gas_build_ci_topo(n_act, n_det, det_a, det_b, two_spin_S, n_act_b, &tp) != AIM_OK) {
         free(det_a); free(det_b); free(S); free(h_ao); free(C_seed);
-        aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
+        aim_ints_destroy(ints); aim_gas_sym_destroy(gs); aim_wfn_destroy(owned_seed);
         return NULL;
     }
 
@@ -1886,12 +2396,24 @@ aim_wfn *aim_wfn_run_gasscf(
         free(J_ap); free(c0); free(c0_try); free(gamma1); free(gspin); free(gamma2);
         free(F_tot); free(F_gen); free(K_step);
         aim_gas_ci_topo_free(&tp); free(det_a); free(det_b);
-        free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
+        free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_gas_sym_destroy(gs); aim_wfn_destroy(owned_seed);
         return NULL;
     }
 
     memcpy(C_mo, C_seed, (size_t)m * (size_t)nao * sizeof(double));
     free(C_seed);
+    /* the orbitals of each space adapted to the irreps of the Abelian subgroup that the spaces are closed under, and labelled */
+    (void)aim_gas_sym_adapt(gs, S, m, n_inact, n_act, orb_space, C_mo);
+    /* used by tests/test_gasscf_sym.c; referenced so that the single-file copy, where they are static, does not warn */
+    (void)aim_gasscf_ci_ground_full;
+    (void)aim_gasscf_ci_probe;
+    /* the CI by irrep: with the orbitals labelled, the determinants of one irrep per solve */
+    aim_gas_blk *blk = NULL;
+    if (aim_gas_sym_n_irrep(gs) > 1 && n_act <= AIM_GASSCF_MAX_ACT_ORBITALS) {
+        int32_t lab[AIM_GASSCF_MAX_ACT_ORBITALS];
+        for (int32_t t = 0; t < n_act; ++t) lab[t] = aim_gas_sym_label(gs, n_inact + t);
+        blk = aim_gas_blk_build(n_act, n_det, det_a, det_b, lab, aim_gas_sym_n_irrep(gs), two_spin_S, n_act_b);
+    }
     for (int32_t t = 0; t < n_act && t < n_act_e; ++t) {
         /* Safe initial diagonal gamma1 weights for F_act before first CI */
         gamma1[(size_t)t * na + (size_t)t] = (t * 2 + 2 <= n_act_e) ? 2.0 : ((double)(n_act_e - 2 * t) > 0 ? 1.0 : 0.0);
@@ -1903,91 +2425,252 @@ aim_wfn *aim_wfn_run_gasscf(
     double e_in_vnn = v_nn, e_act = 0.0, e_tot = 0.0, s2_val = s2_target, g_max = 0.0;
     int converged = 0, macro_it = 0;
 
-    int32_t rc = aim_gas_eval_ao_and_eri(ctx, ints, nao, m, n_inact, n_act, C_mo,
+    int32_t rc = aim_gas_eval_ao_and_eri(ctx, ints, gs, nao, m, n_inact, n_act, C_mo,
                                          h_ao, v_nn, gamma1, F_in, F_ac, h_eff, eri_act,
                                          J_ap, &e_in_vnn);
     if (rc == AIM_OK) {
-        rc = aim_gas_ci_solve_ground(&tp, det_a, det_b, h_eff, eri_act,
-                                     spin_shift, s2_target, c0, &e_act, &s2_val);
+        rc = aim_gas_blk_solve(blk, &tp, det_a, det_b, h_eff, eri_act,
+                               spin_shift, s2_target, c0, &e_act, &s2_val);
     }
     if (rc == AIM_OK) {
-        aim_gas_ci_build_rdms(&tp, det_a, det_b, c0, gamma1, gspin, gamma2);
-        rc = aim_gas_eval_ao_and_eri(ctx, ints, nao, m, n_inact, n_act, C_mo,
+        aim_gas_blk_rdms(blk, &tp, det_a, det_b, c0, gamma1, gspin, gamma2);
+        rc = aim_gas_eval_ao_and_eri(ctx, ints, gs, nao, m, n_inact, n_act, C_mo,
                                      h_ao, v_nn, gamma1, F_in, F_ac, h_eff, eri_act,
                                      J_ap, &e_in_vnn);
         e_tot = e_in_vnn + e_act;
     }
 
+    /* The rotations of the macro-iteration. The state is of one irrep of A (a state whose C1 vector is a combination of degenerate
+     * members, a tie of the CI, is not: the restriction ends there), so its density is invariant under A and the orbital gradient
+     * between orbitals of different irreps is zero. Those pairs are left out of the step, and the orbitals keep their irreps to
+     * rounding for the whole run: the symmetry-breaking rotations that rounding noise puts into the C1 step, which the macro-iteration
+     * amplifies by a factor of ten per step, are not taken. What is left out is measured at every step, and the restriction is dropped
+     * if it is not zero. */
+    int32_t *lab_all = NULL;
+    int rot_sym = 0, rot_dropped = 0;
+    int32_t rot_iters = 0;
+    int64_t rot_pairs = 0;
+    double rot_forb_max = 0.0;
+    if (aim_gas_sym_n_irrep(gs) > 1) {
+        lab_all = (int32_t *)malloc((size_t)m * sizeof(int32_t));
+        if (lab_all) {
+            for (int32_t p = 0; p < m; ++p) lab_all[p] = aim_gas_sym_label(gs, p);
+            rot_sym = 1;
+        }
+    }
+    /* the rotations of the macro-iteration: the pairs of orbitals of different spaces, in a fixed order */
+    size_t n_pair = 0;
+    for (int32_t p = 0; p < m; ++p) {
+        for (int32_t q = p + 1; q < m; ++q) {
+            if (orb_space[p] != orb_space[q]) ++n_pair;
+        }
+    }
+    const size_t n_pair_alloc = n_pair > 0 ? n_pair : 1u;
+    int32_t *pair_p = (int32_t *)malloc(n_pair_alloc * sizeof(int32_t));
+    int32_t *pair_q = (int32_t *)malloc(n_pair_alloc * sizeof(int32_t));
+    double *g_vec = (double *)calloc(n_pair_alloc, sizeof(double));
+    double *h_vec = (double *)calloc(n_pair_alloc, sizeof(double));
+    double *d_vec = (double *)calloc(n_pair_alloc, sizeof(double));
+    double *s_prev = (double *)calloc(n_pair_alloc, sizeof(double));
+    double *g_prev = (double *)calloc(n_pair_alloc, sizeof(double));
+    double *y_vec = (double *)calloc(n_pair_alloc, sizeof(double));
+    aim_gas_qn *qn = aim_gas_qn_create(n_pair, AIM_GAS_QN_HISTORY);
+    if (!pair_p || !pair_q || !g_vec || !h_vec || !d_vec || !s_prev || !g_prev || !y_vec || !qn) rc = AIM_ERR_NOMEM;
+    if (rc == AIM_OK) {
+        size_t kk = 0;
+        for (int32_t p = 0; p < m; ++p) {
+            for (int32_t q = p + 1; q < m; ++q) {
+                if (orb_space[p] == orb_space[q]) continue;
+                pair_p[kk] = p; pair_q[kk] = q; ++kk;
+            }
+        }
+    }
+    double *g_raw = (double *)calloc(n_pair_alloc, sizeof(double));
+    if (!g_raw) rc = AIM_ERR_NOMEM;
+    /* the projection on the group of the spaces, when it is larger than the Abelian subgroup of the labels (D3h, Td, D6h...) */
+    int proj_dropped = 0;
+    int32_t proj_ops = 0, proj_iters = 0, proj_skipped = 0;
+    double proj_defect = 0.0;
+    int have_prev = 0;        /* (s_prev, g_prev) are the step and the gradient before it, for the pairs of this iteration */
+    int prev_restricted = -1;
     for (macro_it = 0; rc == AIM_OK && macro_it < max_iter; ++macro_it) {
         rc = aim_gas_build_fock_gen(nao, m, n_inact, n_act, C_mo, F_in, F_ac,
                                     gamma1, gamma2, J_ap, F_tot, F_gen);
         if (rc != AIM_OK) break;
 
-        g_max = 0.0;
-        memset(K_step, 0, mm * sizeof(double));
-        for (int32_t p = 0; p < m; ++p) {
-            double occ_p = (orb_space[p] < 0) ? 2.0
-                         : ((orb_space[p] < n_gas) ? gamma1[(size_t)(p - n_inact) * na + (size_t)(p - n_inact)] : 0.0);
-            for (int32_t q = p + 1; q < m; ++q) {
-                if (orb_space[p] == orb_space[q]) continue;
-                double occ_q = (orb_space[q] < 0) ? 2.0
-                             : ((orb_space[q] < n_gas) ? gamma1[(size_t)(q - n_inact) * na + (size_t)(q - n_inact)] : 0.0);
-                double g_pq = 2.0 * (F_gen[(size_t)q * (size_t)m + (size_t)p] -
-                                     F_gen[(size_t)p * (size_t)m + (size_t)q]);
+        int restrict_now = rot_sym && !aim_gas_blk_is_off(blk);
+        double g_forb = 0.0;
+        int64_t n_excl = 0;
+        for (int pass = 0; pass < 2; ++pass) {
+            g_max = 0.0;
+            g_forb = 0.0;
+            n_excl = 0;
+            for (size_t k = 0; k < n_pair; ++k) {
+                const int32_t p = pair_p[k], q = pair_q[k];
+                const double g_pq = 2.0 * (F_gen[(size_t)q * (size_t)m + (size_t)p] -
+                                           F_gen[(size_t)p * (size_t)m + (size_t)q]);
+                if (restrict_now && lab_all[p] != lab_all[q]) {
+                    if (fabs(g_pq) > g_forb) g_forb = fabs(g_pq);
+                    ++n_excl;
+                    g_vec[k] = 0.0;
+                    h_vec[k] = 1.0;
+                    continue;
+                }
                 if (fabs(g_pq) > g_max) g_max = fabs(g_pq);
-                double de = F_tot[(size_t)q * (size_t)m + (size_t)q] - F_tot[(size_t)p * (size_t)m + (size_t)p];
-                double dn = fabs(occ_p - occ_q);
-                if (dn < 0.1) dn = 0.1;
-                double h_pq = 2.0 * dn * ((de > 0.1) ? de : 0.1);
-                if (h_pq < 0.25) h_pq = 0.25;
-                double step = -g_pq / h_pq;
-                if (step > 0.30) step = 0.30;
-                if (step < -0.30) step = -0.30;
-                K_step[(size_t)p * (size_t)m + (size_t)q] = step;
-                K_step[(size_t)q * (size_t)m + (size_t)p] = -step;
+                const double occ_p = (orb_space[p] < 0) ? 2.0
+                                   : ((orb_space[p] < n_gas) ? gamma1[(size_t)(p - n_inact) * na + (size_t)(p - n_inact)] : 0.0);
+                const double occ_q = (orb_space[q] < 0) ? 2.0
+                                   : ((orb_space[q] < n_gas) ? gamma1[(size_t)(q - n_inact) * na + (size_t)(q - n_inact)] : 0.0);
+                g_vec[k] = g_pq;
+                h_vec[k] = aim_gas_diag_hessian(m, F_tot, F_gen, p, q, occ_p, occ_q, g_pq);
             }
+            if (restrict_now && g_forb > AIM_GAS_ROT_TOL) {
+                /* the gradient that symmetry says is zero is not: the state is not of one irrep. The C1 step, from now on */
+                rot_sym = 0;
+                rot_dropped = 1;
+                restrict_now = 0;
+                continue;
+            }
+            break;
+        }
+        if (restrict_now) {
+            ++rot_iters;
+            rot_pairs = n_excl;
+            if (g_forb > rot_forb_max) rot_forb_max = g_forb;
+        }
+        int proj_now = 0;
+        if (restrict_now && !proj_dropped && g_raw) {
+            double dfx = 0.0;
+            const int32_t nops = aim_gas_sym_proj_prepare(gs, S, m, n_inact, n_act, orb_space, C_mo, gamma1, &dfx);
+            if (dfx > proj_defect) proj_defect = dfx;
+            if (nops > 1) {
+                memcpy(g_raw, g_vec, n_pair * sizeof(double));
+                aim_gas_project_pairs(gs, m, n_pair, pair_p, pair_q, K_step, g_vec);
+                double removed = 0.0;
+                for (size_t k = 0; k < n_pair; ++k) removed = fmax(removed, fabs(g_raw[k] - g_vec[k]));
+                if (removed > proj_defect) proj_defect = removed;
+                if (removed > fmax(AIM_GAS_ROT_TOL, aim_gas_sym_state_tol(gs))) {
+                    /* the gradient has a part that the group does not allow: the state is not symmetric. No projection from now on
+                     * (the orbitals of a seed that is symmetric to its convergence have a part of the size of that, which the
+                     * projection of the step leaves as it is) */
+                    memcpy(g_vec, g_raw, n_pair * sizeof(double));
+                    proj_dropped = 1;
+                } else {
+                    proj_now = 1;
+                    proj_ops = nops;
+                    ++proj_iters;
+                    g_max = 0.0;
+                    for (size_t k = 0; k < n_pair; ++k) g_max = fmax(g_max, fabs(g_vec[k]));
+                }
+            } else if (nops < 0) {
+                ++proj_skipped;
+            }
+        }
+        if (prev_restricted != restrict_now + 2 * proj_now) {
+            /* a different set of rotations: the pairs of the earlier steps do not belong to this problem */
+            aim_gas_qn_reset(qn);
+            have_prev = 0;
+            prev_restricted = restrict_now + 2 * proj_now;
         }
         if (g_max < grad_tol) { converged = 1; break; }
 
-        double alpha = 1.0;
+        /* the secant pair of the last step */
+        if (have_prev) {
+            for (size_t k = 0; k < n_pair; ++k) y_vec[k] = g_vec[k] - g_prev[k];
+            (void)aim_gas_qn_push(qn, s_prev, y_vec);
+        }
+
         int accepted = 0;
-        double e_new = e_tot;
-        for (int ls = 0; ls < 5; ++ls) {
-            if (aim_gas_rotate_mos_exp(m, nao, C_mo, K_step, alpha, S, C_try) != AIM_OK) {
-                alpha *= 0.5;
-                continue;
+        for (int attempt = 0; attempt < 2 && !accepted; ++attempt) {
+            if (attempt == 1) aim_gas_qn_reset(qn);   /* the quasi-Newton direction failed: the preconditioned gradient */
+            aim_gas_qn_direction(qn, g_vec, h_vec, d_vec);
+            if (proj_now) aim_gas_project_pairs(gs, m, n_pair, pair_p, pair_q, K_step, d_vec);
+            double gd = 0.0, dmax = 0.0;
+            for (size_t k = 0; k < n_pair; ++k) {
+                gd += g_vec[k] * d_vec[k];
+                if (fabs(d_vec[k]) > dmax) dmax = fabs(d_vec[k]);
             }
-            double ein_try = 0.0, eact_try = 0.0, s2_try = s2_target;
-            memcpy(c0_try, c0, (size_t)n_det * sizeof(double));
-            if (aim_gas_eval_ao_and_eri(ctx, ints, nao, m, n_inact, n_act, C_try,
-                                        h_ao, v_nn, gamma1, F_in, F_ac, h_eff, eri_act,
-                                        J_ap, &ein_try) == AIM_OK &&
-                aim_gas_ci_solve_ground(&tp, det_a, det_b, h_eff, eri_act,
-                                        spin_shift, s2_target, c0_try, &eact_try, &s2_try) == AIM_OK) {
-                e_new = ein_try + eact_try;
-                if (e_new <= e_tot + 1e-10 || ls == 4) {
+            if (!(gd < 0.0) && qn->count > 0) {
+                /* not a descent direction (rounding): the preconditioned gradient */
+                aim_gas_qn_reset(qn);
+                aim_gas_qn_direction(qn, g_vec, h_vec, d_vec);
+                if (proj_now) aim_gas_project_pairs(gs, m, n_pair, pair_p, pair_q, K_step, d_vec);
+                gd = 0.0; dmax = 0.0;
+                for (size_t k = 0; k < n_pair; ++k) {
+                    gd += g_vec[k] * d_vec[k];
+                    if (fabs(d_vec[k]) > dmax) dmax = fabs(d_vec[k]);
+                }
+            }
+            if (!(gd < 0.0)) break;
+            if (dmax > AIM_GAS_STEP_MAX) {
+                const double sc = AIM_GAS_STEP_MAX / dmax;
+                for (size_t k = 0; k < n_pair; ++k) d_vec[k] *= sc;
+                gd *= sc;
+            }
+            memset(K_step, 0, mm * sizeof(double));
+            for (size_t k = 0; k < n_pair; ++k) {
+                K_step[(size_t)pair_p[k] * (size_t)m + (size_t)pair_q[k]] = d_vec[k];
+                K_step[(size_t)pair_q[k] * (size_t)m + (size_t)pair_p[k]] = -d_vec[k];
+            }
+            double alpha = 1.0;
+            for (int ls = 0; ls < AIM_GAS_LS_MAX; ++ls, alpha *= 0.5) {
+                if (aim_gas_rotate_mos_exp(m, nao, C_mo, K_step, alpha, S, C_try) != AIM_OK) continue;
+                double ein_try = 0.0, eact_try = 0.0, s2_try = s2_target;
+                memcpy(c0_try, c0, (size_t)n_det * sizeof(double));
+                if (aim_gas_eval_ao_and_eri(ctx, ints, gs, nao, m, n_inact, n_act, C_try,
+                                            h_ao, v_nn, gamma1, F_in, F_ac, h_eff, eri_act,
+                                            J_ap, &ein_try) != AIM_OK ||
+                    aim_gas_blk_solve(blk, &tp, det_a, det_b, h_eff, eri_act,
+                                      spin_shift, s2_target, c0_try, &eact_try, &s2_try) != AIM_OK) {
+                    continue;
+                }
+                const double e_try = ein_try + eact_try;
+                if (e_try <= e_tot + AIM_GAS_ARMIJO * alpha * gd + 1e-10) {
                     accepted = 1;
                     memcpy(C_mo, C_try, (size_t)m * (size_t)nao * sizeof(double));
                     memcpy(c0, c0_try, (size_t)n_det * sizeof(double));
-                    aim_gas_ci_build_rdms(&tp, det_a, det_b, c0, gamma1, gspin, gamma2);
-                    rc = aim_gas_eval_ao_and_eri(ctx, ints, nao, m, n_inact, n_act, C_mo,
+                    aim_gas_blk_rdms(blk, &tp, det_a, det_b, c0, gamma1, gspin, gamma2);
+                    rc = aim_gas_eval_ao_and_eri(ctx, ints, gs, nao, m, n_inact, n_act, C_mo,
                                                  h_ao, v_nn, gamma1, F_in, F_ac, h_eff, eri_act,
                                                  J_ap, &e_in_vnn);
                     e_act = eact_try;
                     e_tot = e_in_vnn + e_act;
                     s2_val = s2_try;
+                    for (size_t k = 0; k < n_pair; ++k) { s_prev[k] = alpha * d_vec[k]; g_prev[k] = g_vec[k]; }
+                    have_prev = 1;
                     break;
                 }
             }
-            alpha *= 0.5;
+            if (rc != AIM_OK) break;
         }
         if (!accepted) break;
-        if (fabs(e_new - e_tot) < 1e-11 && g_max < 10.0 * grad_tol) { converged = 1; break; }
     }
+    /* the gradient at the orbitals that are returned decides whether the run has converged: the one that the loop measured is at
+     * the orbitals of the step before when the loop ended by its count or by a step that no search could take */
+    if (rc == AIM_OK && !converged) {
+        rc = aim_gas_build_fock_gen(nao, m, n_inact, n_act, C_mo, F_in, F_ac,
+                                    gamma1, gamma2, J_ap, F_tot, F_gen);
+        if (rc == AIM_OK) {
+            const int restrict_end = rot_sym && !aim_gas_blk_is_off(blk);
+            g_max = 0.0;
+            for (size_t k = 0; k < n_pair; ++k) {
+                const int32_t p = pair_p[k], q = pair_q[k];
+                if (restrict_end && lab_all[p] != lab_all[q]) continue;
+                const double g_pq = fabs(2.0 * (F_gen[(size_t)q * (size_t)m + (size_t)p] - F_gen[(size_t)p * (size_t)m + (size_t)q]));
+                if (g_pq > g_max) g_max = g_pq;
+            }
+            if (g_max < grad_tol) converged = 1;
+        }
+    }
+    free(pair_p); free(pair_q); free(g_vec); free(h_vec); free(d_vec); free(s_prev); free(g_prev); free(y_vec); free(g_raw);
+    aim_gas_qn_free(qn);
     if (rc == AIM_OK) {
         rc = aim_gas_build_fock_gen(nao, m, n_inact, n_act, C_mo, F_in, F_ac,
                                     gamma1, gamma2, J_ap, F_tot, F_gen);
     }
+
+    aim_gas_sym_final_check(gs, S, m, C_mo);
+    if (blk) aim_gas_blk_scan(blk, h_eff, eri_act);
 
     /* Assemble natural orbitals in [0..n_inact+n_act-1] for the exported aim_wfn */
     aim_wfn *res = NULL;
@@ -2065,6 +2748,22 @@ aim_wfn *aim_wfn_run_gasscf(
                     st->ci_c0 = c0; c0 = NULL;
                     st->gamma1_act = gamma1; gamma1 = NULL;
                     st->gamma_spin_act = gspin; gspin = NULL;
+                    st->gamma2_act = gamma2; gamma2 = NULL;
+                    if (gs) {
+                        st->sym = *aim_gas_sym_report_get(gs);
+                        aim_gas_blk_fill_report(blk, n_det, seed_wfn->wfx_identity.symmetry, &st->sym);
+                        st->sym.rot_restricted = rot_iters;
+                        st->sym.rot_pairs = rot_pairs;
+                        st->sym.rot_forbidden_max = rot_forb_max;
+                        st->sym.rot_dropped = rot_dropped;
+                        st->sym.rot_full_ops = proj_ops;
+                        st->sym.rot_full_iters = proj_iters;
+                        st->sym.rot_full_skipped = proj_skipped;
+                        st->sym.rot_full_defect = proj_defect;
+                    }
+                    /* a symmetry-adapted GASSCF is a constrained optimization, and the result says to what */
+                    aim_gas_sym_constraint_text(&st->sym, macro_it);
+                    snprintf(res->gasscf_constraint, sizeof(res->gasscf_constraint), "%s", st->sym.constraint);
                     res->gasscf_state = st;
                 }
             }
@@ -2073,7 +2772,17 @@ aim_wfn *aim_wfn_run_gasscf(
         free(no_occ); free(no_C); free(ev1); free(U1);
     }
 
+    char not_converged[sizeof(report_out->detail)];
+    not_converged[0] = '\0';
+    if (res && !converged) {
+        snprintf(not_converged, sizeof(not_converged),
+                 "GASSCF did not converge: %d macro-iterations ended at an orbital gradient of %.3e, above the tolerance %.1e (E = %.10f Ha)",
+                 (int)macro_it, g_max, grad_tol, e_tot);
+        aim_error_detail_set("%s", not_converged);
+    }
     if (res && report_out) {
+        report_out->status = converged ? AIM_OK : AIM_ERR_CONVERGE;
+        snprintf(report_out->detail, sizeof(report_out->detail), "%s", not_converged);
         report_out->converged = converged ? 1 : 0;
         report_out->iterations = macro_it;
         report_out->nao = nao;
@@ -2090,15 +2799,54 @@ aim_wfn *aim_wfn_run_gasscf(
         report_out->s2_expectation = s2_val;
         report_out->spin_contamination = fabs(s2_val - s2_target);
         report_out->orbital_grad_max = g_max;
+        if (res->gasscf_state) {
+            const aim_gasscf_sym_report *q = &res->gasscf_state->sym;
+            report_out->sym_constrained = q->constrained;
+            snprintf(report_out->sym_group, sizeof(report_out->sym_group), "%s", q->label[0] ? q->label : "C1");
+            snprintf(report_out->sym_subgroup, sizeof(report_out->sym_subgroup), "%s", q->blocks ? q->abelian : "");
+            report_out->sym_ops_projected = (q->rot_full_iters > 0) ? q->rot_full_ops : 0;
+            report_out->sym_ci_dim = q->ci_blocked ? q->n_det_ci : n_det;
+            snprintf(report_out->sym_constraint, sizeof(report_out->sym_constraint), "%s", q->constraint);
+        }
     }
+    /* an unconverged state is not handed back as if it were a solution */
+    const int refuse = res && !converged && !(spec_opt && spec_opt->accept_unconverged);
+    if (refuse) { aim_wfn_destroy(res); res = NULL; }
 
     free(orb_space); free(C_mo); free(C_try); free(F_in); free(F_ac); free(h_eff); free(eri_act);
     free(J_ap); free(c0); free(c0_try); free(gamma1); free(gspin); free(gamma2);
     free(F_tot); free(F_gen); free(K_step);
     aim_gas_ci_topo_free(&tp); free(det_a); free(det_b);
+    aim_gas_blk_free(blk);
+    free(lab_all);
     free(S); free(h_ao);
-    aim_ints_destroy(ints);
+    aim_ints_destroy(ints); aim_gas_sym_destroy(gs);
     aim_wfn_destroy(owned_seed);
+    return res;
+}
+
+/* a call that returns NULL before it solved anything says so in the report, which no earlier code has written */
+static void aim_gasscf_not_run(aim_gasscf_solve_report *report_out, int32_t status, const char *what)
+{
+    aim_error_detail_set("%s", what);
+    if (!report_out) return;
+    report_out->status = status;
+    snprintf(report_out->detail, sizeof(report_out->detail), "%s", what);
+}
+
+aim_wfn *aim_wfn_run_gasscf(
+    aim_ctx *ctx,
+    const aim_wfn *seed_wfn,
+    const aim_gasscf_spec *spec_opt,
+    aim_gasscf_solve_report *report_out)
+{
+    aim_error_detail_clear();
+    if (report_out) memset(report_out, 0, sizeof(*report_out));
+    aim_wfn *res = aim_gasscf_run_impl(ctx, seed_wfn, spec_opt, report_out);
+    if (!res && (!report_out || report_out->status == AIM_OK)) {
+        aim_gasscf_not_run(report_out, AIM_ERR_UNSUPPORTED,
+                           "GASSCF did not run: the seed wavefunction or the active-space specification is not supported");
+    }
     return res;
 }
 
@@ -2112,9 +2860,17 @@ aim_wfn *aim_wfn_gasscf_from_geometry(
     const aim_gasscf_spec *spec_opt,
     aim_gasscf_solve_report *report_out)
 {
+    aim_error_detail_clear();
+    if (report_out) memset(report_out, 0, sizeof(*report_out));
     double e_seed = 0.0;
     aim_wfn *seed = aim_wfn_from_geometry(ctx, n_atoms, nuclear_charges, atom_xyz, net_charge, multiplicity, &e_seed);
-    if (!seed) return NULL;
+    if (!seed) {
+        char why[sizeof(report_out->detail)];
+        snprintf(why, sizeof(why), "%s", aim_last_error_detail()[0] ? aim_last_error_detail()
+                 : "GASSCF did not run: the Hartree-Fock seed of the geometry did not converge");
+        aim_gasscf_not_run(report_out, AIM_ERR_CONVERGE, why);
+        return NULL;
+    }
     aim_gasscf_spec loc_spec;
     if (spec_opt) {
         loc_spec = *spec_opt;

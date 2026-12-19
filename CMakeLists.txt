@@ -813,6 +813,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_selector_eval.c"
   "src/aim_xyz.c"
   "src/aim_gasscf.c"
+  "src/aim_gasscf_sym.c"
   "src/aim_ints_inventory.c"
   "src/aim_legacy.c"
   "src/aim_wfx_4c_engine.c"
@@ -2105,6 +2106,27 @@ add_test(NAME c_grid_route_cli COMMAND test_grid_route_cli_c)
 add_dependencies(test_grid_route_cli_c aim_cli)
 set_tests_properties(c_grid_route_cli PROPERTIES RESOURCE_LOCK grid_route_scratch)
 
+# 9d. Symmetry item K. The point group in aim's own GASSCF (src/aim_gasscf_sym.c): the core Fock operators and the seed built
+#     from one shell quartet per orbit of the group, against the same GASSCF with --symmetry off (internal functions: static
+#     library, no hosted twin).
+add_executable(test_gasscf_sym_c tests/test_gasscf_sym.c)
+target_link_libraries(test_gasscf_sym_c PRIVATE aim_static)
+target_include_directories(test_gasscf_sym_c PRIVATE src)
+aim_apply_c_flags(test_gasscf_sym_c FALSE)
+foreach(_aim_gasscf_sym_case water ethylene ethylene_noisy n2 n2_66 o2 ch2 oh_pi methane_ras ch3_default ch3_converged honest constraint_io ci_model)
+  add_test(NAME c_gasscf_sym_${_aim_gasscf_sym_case} COMMAND test_gasscf_sym_c ${_aim_gasscf_sym_case})
+  list(APPEND AIM_GASSCF_SYM_TESTS c_gasscf_sym_${_aim_gasscf_sym_case})
+endforeach()
+unset(_aim_gasscf_sym_case)
+
+# 9e. The state that the native SCF converged to (src/aim_wfx_write.c): aufbau, and the shells that the density splits between
+#     occupied and virtual orbitals (internal report: static library, no hosted twin).
+add_executable(test_scf_state_c tests/test_scf_state.c)
+target_link_libraries(test_scf_state_c PRIVATE aim_static)
+target_include_directories(test_scf_state_c PRIVATE src)
+aim_apply_c_flags(test_scf_state_c FALSE)
+add_test(NAME c_scf_state COMMAND test_scf_state_c)
+
 # Match each threaded verification executable to its CTest allocation.
 get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(tgt IN LISTS AIM_ALL_TARGETS)
@@ -2226,6 +2248,10 @@ list(APPEND AIM_SLOW_TESTS c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshel
 # measured at 6 workers with the BLAS at one thread, on a machine at load 40 to 100 (seconds): c_sym_inversion 33-62,
 # c_symmetry_off 111-261, c_flow_wedge 760-1500, c_flow_determinism 1110 and its hosted copy 1520
 list(APPEND AIM_SLOW_TESTS c_sym_inversion c_symmetry_off)
+
+# symmetry item K: these tests own the configured AIM pool; the ethylene one takes about ten seconds
+list(APPEND _aim_worker_tests ${AIM_GASSCF_SYM_TESTS} c_scf_state)
+list(APPEND AIM_SLOW_TESTS c_gasscf_sym_ethylene c_gasscf_sym_ethylene_noisy c_gasscf_sym_ch3_converged)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()

@@ -201,6 +201,81 @@ typedef struct aim_bk_signed_permutation {
 #define AIM_OCC_TOL     1e-6 /* occupations this close to 0, 1 or 2 are integers (.wfn prints 7 decimals; DIRAC
                                   * natural orbitals carry 3e-7 of projection noise) */
 
+/* What the point group did in the GASSCF of a wavefunction (src/aim_gasscf_sym.c): the group of the integrals, the Fock
+ * passes that used it and the integral work against the work of the same passes in C1 (shell quartets, no screening).
+ * All zero for a state that did not come out of aim's own GASSCF; mode says which run it was. */
+typedef struct aim_gasscf_sym_report {
+    int32_t  mode;              /* AIM_SYM_MODE_*: the mode of the run (auto, report, off) */
+    int32_t  n_found;           /* operations of the nuclear frame and the declared fields, E included */
+    int32_t  n_basis;           /* of those, the operations that map the basis set onto itself */
+    int32_t  n_verified;        /* of those, the operations under which S and the core Hamiltonian are invariant */
+    char     label[16];         /* the group of the integrals ("C1": none) */
+    char     note[192];         /* what the group lost, in words (empty: nothing) */
+    double   integral_residual; /* worst relative residual of S and H under a kept operation */
+    int32_t  block_check;       /* -1 not run, 0 failed (the group was dropped), 1 passed */
+    int32_t  n_checked;         /* groups whose first reduced pass was checked on sampled blocks of explicit integrals */
+    uint32_t checked_sig[8];    /* their signatures */
+    double   block_error;       /* worst difference of a sampled block between the reduced and the explicit pass */
+    int32_t  n_used;            /* operations of the last reduced Fock pass */
+    double   density_defect;    /* worst invariance defect of a density that a reduced pass used */
+    int32_t  fock_builds, fock_reduced;   /* two-density J and K passes (core Fock, seed) and those that used the group */
+    int64_t  fock_computed, fock_equivalent;
+    int32_t  pair_builds, pair_reduced;   /* J passes of the pair densities of the active space, ... */
+    int64_t  pair_computed, pair_equivalent;
+    /* the labels (aim_gas_sym_adapt) */
+    int32_t  n_closed;          /* operations of the group under which every orbital space of the seed is closed */
+    char     abelian[16];       /* the Abelian subgroup (of D2h) that labels the orbitals ("D2h", "C2v", ...); empty: none */
+    int32_t  order_abelian;
+    int32_t  n_irrep;
+    char     irrep_name[8][8];
+    int32_t  blocks;            /* 1: the orbitals are adapted and labelled, and the active integrals use the labels */
+    int32_t  n_adapted;         /* orbitals replaced by their projections on irreps (degenerate pairs, the noise of the seed) */
+    double   adapt_change;      /* the largest change of an orbital coefficient by the adaptation */
+    double   u_residual;        /* after the adaptation: the largest of |U_pq| off the diagonal and |U_pp - chi| of the elements of A */
+    double   u_residual_final;  /* the same for the orbitals at the end of the run */
+    double   orth_residual, orth_residual_final; /* max |C S C^t - 1| after the adaptation and at the end */
+    int32_t  active_irrep[AIM_GASSCF_MAX_ACT_ORBITALS];
+    char     active_label[AIM_GASSCF_MAX_ACT_ORBITALS][8];
+    int64_t  eri_total, eri_allowed;      /* the active integrals (tu|vw), and the ones the product of the irreps allows */
+    double   eri_forbidden_max;           /* the largest forbidden integral that the evaluations dropped */
+    double   h_forbidden_max;             /* the largest h_tu between orbitals of different irreps that they dropped */
+    double   eri_forbidden_explicit;      /* the largest forbidden integral of the explicit evaluation of the sampled pair densities */
+    double   pair_check_error;            /* the sampled reduced Coulomb matrices against the explicit ones, relative */
+    int32_t  pair_sampled;                /* the first reduced pair pass was compared with explicit integrals */
+    int32_t  pair_rejected;               /* pair passes built in C1 because a pair density was not of its irrep */
+    double   pair_defect, pair_defect_rejected; /* worst defect of a pair density in a reduced pass, and in a rejected one */
+    /* the CI by irrep (aim_gas_blk, aim_gasscf.c) */
+    int32_t  ci_blocked;        /* 1: only the determinants of the irrep of the state were in the CI space, to the end of the run */
+    int32_t  n_det_full;        /* the determinants of the GAS space */
+    int32_t  n_det_ci;          /* the determinants of the sector of the final state (n_det_full when the CI was not blocked) */
+    int32_t  n_sector;          /* irreps with determinants */
+    int32_t  sector_dim[8];     /* their numbers of determinants, by irrep */
+    double   sector_energy[8];  /* the lowest root of each sector (penalised as the solver does) at the last scan, 0 where not solved */
+    int32_t  ci_irrep;          /* the irrep of the final state (-1: not blocked) */
+    char     ci_irrep_name[8];
+    int32_t  ci_dense;          /* 1: every sector is solved at every CI solve (the space is small enough for the dense solver) and
+                                 * the lowest root is the state, as in C1; 0: the irrep of the lowest-diagonal determinant is followed */
+    int32_t  ci_solves, ci_changes, ci_ties; /* CI solves, changes of the sector of the state between them, solves with a tie */
+    double   ci_tie_gap;        /* the smallest gap between the two lowest sectors that a tie was declared at (0: none) */
+    int32_t  ci_lowest_irrep;   /* irrep of the lowest root over all sectors at the end (-1: not scanned) */
+    char     declared[24];      /* the symmetry that the seed declares ("": none) */
+    int32_t  declared_is_irrep, declared_is_state; /* it is the name of an irrep of A / of the irrep of the final state */
+    /* the rotations of the macro-iteration (aim_gasscf.c) */
+    int32_t  rot_restricted;    /* macro-iterations whose orbital rotations were restricted to orbitals of the same irrep */
+    int64_t  rot_pairs;         /* pairs of orbitals of different spaces and irreps that the last of them left out */
+    double   rot_forbidden_max; /* the largest orbital gradient of such a pair that they left out: zero by symmetry */
+    int32_t  rot_dropped;       /* 1: it was not zero, and the C1 step was taken from then on */
+    /* the projection of the rotations on the point group of the spaces (the group is larger than the Abelian subgroup of the labels) */
+    int32_t  rot_full_ops;      /* operations of the group of the spaces that the projection averages over, the identity included (0: none) */
+    int32_t  rot_full_iters;    /* macro-iterations whose gradient and step were projected */
+    int32_t  rot_full_skipped;  /* macro-iterations in which the invariants did not hold and the step was not projected */
+    double   rot_full_defect;   /* the largest of the leak of U(g) out of the spaces, the commutator of U(g) with the active density, and
+                                 * the part of the gradient that the projection removed: all zero when the state has the symmetry */
+    /* what the point group did to the optimization (aim_gas_sym_constraint_text) */
+    int32_t  constrained;       /* 1: the orbitals and the state were constrained to a point group, 0: a C1 optimization */
+    char     constraint[256];   /* the same in words: "constrained to D3h (full group projection ...)" or "unconstrained: ..." */
+} aim_gasscf_sym_report;
+
 typedef struct aim_gasscf_state {
     int32_t nao;
     int32_t n_mo;
@@ -226,11 +301,19 @@ typedef struct aim_gasscf_state {
     double *ci_c0;           /* [n_det] ground eigenstate CI coefficients */
     double *gamma1_act;      /* [n_act * n_act] spin-summed active 1-RDM */
     double *gamma_spin_act;  /* [n_act * n_act] active spin 1-RDM */
+    double *gamma2_act;      /* [n_act^4] spin-summed active 2-RDM, chemist order (trace n (n - 1)) */
+    aim_gasscf_sym_report sym; /* what the point group did in the run that made this state */
 } aim_gasscf_state;
 
-/* The native RHF/ROHF stops when the largest orbital-gradient element is below this and the energy changes by less than
- * 1e-10; the wavefunction it returns declares it as its SCF convergence (aim_wfn.scf_conv). */
+/* The native RHF/ROHF stops when the largest orbital-gradient element is below AIM_NATIVE_SCF_GRADIENT_TOL, the energy changes
+ * by less than 1e-10, and the density it would still change is below AIM_NATIVE_SCF_DENSITY_TOL: the first-order rotation
+ * of the occupied orbitals into the virtual ones that the next step would make, F_ia / (e_a - e_i), measured by its largest
+ * singular value, which is the sine of the largest principal angle between the occupied space of the iterate and that of
+ * the solution. That is what the wavefunction it returns declares as its SCF convergence (aim_wfn.scf_conv), and what the
+ * symmetry certificate of the orbitals compares the leakage of the occupied space with. A gradient alone says less: the
+ * density error is the gradient over the gap. */
 #define AIM_NATIVE_SCF_GRADIENT_TOL 1e-7
+#define AIM_NATIVE_SCF_DENSITY_TOL  1e-7
 
 /* What the point group did in the Fock builds of the native SCF that made a wavefunction (src/aim_ints_sym.c): the
  * operations found, the ones that survived each test, and the integral work done against the work of the same builds
@@ -244,6 +327,7 @@ typedef struct aim_scf_sym_report {
     int32_t n_used;             /* of those, the operations the converged attempt kept in its last reduced Fock build */
     int32_t n_builds;           /* Fock builds, all attempts */
     int32_t n_builds_reduced;   /* ... of them with the group (the others are the plain C1 build) */
+    int32_t n_builds_full;      /* ... of those, the builds whose density was invariant under every verified operation */
     int32_t block_check;        /* -1 not run, 0 failed (the group was dropped), 1 passed (every group a build used) */
     int32_t n_checked;          /* groups whose first reduced build was checked on sampled blocks */
     uint32_t checked_sig[8];    /* their signatures (hash of the set of operations) */
@@ -255,6 +339,22 @@ typedef struct aim_scf_sym_report {
     double  block_error;        /* worst difference of the sampled Fock blocks between the reduced and the explicit build */
     int64_t quartets_computed;  /* shell quartets evaluated */
     int64_t quartets_equivalent;/* shell quartets the same builds evaluate in C1 (computed plus the images they stand for) */
+    /* the state that the iteration converged to (aim_wfx_write.c) */
+    int32_t aufbau_checked;     /* 1: the occupations were compared with the energies of the converged effective Fock operator */
+    int32_t aufbau_ok;          /* 1: no occupied orbital lies above a virtual one by more than AIM_SCF_AUFBAU_TOL */
+    double  aufbau_gap;         /* the largest (energy of an occupied orbital - the lowest energy above its class), Ha */
+    int32_t n_split;            /* degenerate levels of the core Hamiltonian whose members the density does not occupy alike (closed shells) */
+    double  split_spread;       /* the largest spread of the occupation of the members of such a level: 0 whole, 1 one full and one empty */
+    double  split_energy;       /* the core-Hamiltonian energy of that level, Ha */
+    int32_t split_members;      /* its members, */
+    int32_t split_occupied;     /* and how many of them are occupied */
+    int32_t symmetric_tried;    /* 1: the SCF was also run with whole degenerate levels occupied, the symmetric configuration */
+    double  e_symmetric;        /* its total energy, Ha (0: it did not converge, or was not tried) */
+    double  e_broken;           /* the total energy of the state with the split level, which the first attempts found */
+    int32_t symmetric_used;     /* 1: the symmetric configuration was the lower one, and is the state of the wavefunction */
+    int32_t symmetric_filled;   /* the lower symmetric configuration has the split shell completed (1) or emptied (0) */
+    double  e_sym_filled, e_sym_emptied; /* the total energies of the two symmetric configurations, the shell filled and emptied (0: did not converge) */
+    char    flag[512];          /* "" or the words of the flag; aim_last_error_detail() returns them after the call that made them */
 } aim_scf_sym_report;
 
 struct aim_wfn {
@@ -319,7 +419,7 @@ struct aim_wfn {
     double   horizon_lambda_c;
     double   scf_conv;         /* the SCF convergence the producer declares for the density, a.u.: the bound on the largest
                                 * residual of the one-particle density matrix at exit (a host that converges on the orbital
-                                * gradient gives its gradient threshold; the native RHF declares AIM_NATIVE_SCF_GRADIENT_TOL).
+                                * gradient gives its gradient threshold; the native RHF declares AIM_NATIVE_SCF_DENSITY_TOL, the rotation of its occupied space).
                                 * 0: none declared. The symmetry certificate tolerance is derived from it (aim_sym_state.c). */
     int32_t  pair_unavailable; /* 1: the data do not determine the pair density (AIM_XC_UNAVAILABLE) */
     char     pair_unavailable_reason[48]; /* why, when the loader knows: kohn_sham_functional, pseudopotential, ... */
@@ -380,6 +480,9 @@ struct aim_wfn {
     double           *dm_spin_ao;    /* nullable [nao * nao]: D_alpha - D_beta */
     aim_gasscf_state *gasscf_state;  /* nullable owned GASSCF response state */
     aim_scf_sym_report scf_sym;      /* the point group of the native SCF that made this wavefunction (all zero otherwise) */
+    char     gasscf_constraint[256]; /* what the point group did to the GASSCF that made this wavefunction ("": it is not one); the words of
+                                      * aim_gasscf_sym_report.constraint, kept in the WFX (<AIM GASSCF Constraint>), the AIM-H5 file
+                                      * (/system/gasscf_constraint) and the JSON container */
 };
 
 /* The speed of light, in atomic units, that a state is evaluated with: the value that the state declares (the second
@@ -1319,6 +1422,21 @@ AIM_INTERNAL void    aim_ints_sym_view_free(aim_ints_sym_view *view);
 AIM_INTERNAL int32_t aim_ints_jk_sym(
     aim_ctx *ctx, const aim_ints *in, const aim_ints_sym *sy, const uint8_t *active, int32_t n_dm, const double *D,
     double tau, double *J_out, double *K_out, aim_ints_sym_counts *counts_out);
+/* the operations of the object as a caller needs them: the product g_i g_j (-1: not in the object), the matrix R of g_k, and
+ * the image of n_vec orbitals (C [n_vec * nao], one per row) under g_k */
+AIM_INTERNAL int32_t aim_ints_sym_mul(const aim_ints_sym *sy, int32_t i, int32_t j);
+AIM_INTERNAL int32_t aim_ints_sym_op_matrix(const aim_ints_sym *sy, int32_t k, double R[9]);
+AIM_INTERNAL int32_t aim_ints_sym_ao_image(const aim_ints_sym *sy, int32_t op, int32_t n_vec, const double *C_in, double *C_out);
+/* densities (and Coulomb matrices) that transform as one-dimensional representations chi[m * n_ops + k] = +-1 of the
+ * active operations: T D T^t = chi D. The defect of n_dm densities, the projection of n_mat matrices onto the part that
+ * transforms so, and the Coulomb matrices of such densities from the quartet orbits (the reduction does not depend on chi) */
+AIM_INTERNAL int32_t aim_ints_sym_defect_chi(
+    const aim_ints_sym *sy, const uint8_t *active, const int8_t *chi, int32_t n_dm, const double *D, double *defect_out);
+AIM_INTERNAL int32_t aim_ints_sym_project_chi(
+    const aim_ints_sym *sy, const uint8_t *active, const int8_t *chi, int32_t n_mat, double *X);
+AIM_INTERNAL int32_t aim_ints_jk_sym_chi(
+    aim_ctx *ctx, const aim_ints *in, const aim_ints_sym *sy, const uint8_t *active, const int8_t *chi, int32_t n_dm,
+    const double *D, double tau, double *J_out, aim_ints_sym_counts *counts_out);
 /* explicit (no symmetry, no screening) J and K blocks of a few shell pairs against J_sym and K_sym of a reduced
  * build: the largest difference, absolute */
 AIM_INTERNAL int32_t aim_ints_sym_check_blocks(
@@ -2165,6 +2283,55 @@ AIM_INTERNAL aim_wfn *aim_wfn_scf_shells_field(
     const double electric_field_xyz[3],
     double *scf_energy_out);
 AIM_INTERNAL void aim_gasscf_state_destroy(aim_gasscf_state *st);
+AIM_INTERNAL int32_t aim_gasscf_ci_ground_full(const aim_gasscf_state *st, double *c0_out, double *e_out, double *s2_out);
+AIM_INTERNAL int32_t aim_gasscf_ci_probe(
+    int32_t n_act, int32_t n_a, int32_t n_b, const int32_t *label, int32_t n_irrep, const double *h, const double *eri, int32_t *info,
+    double *e_blk, double *e_full, double *c_blk, double *c_full);
+/* ---- The point group in aim's own GASSCF (src/aim_gasscf_sym.c) ----
+ * One object per run: the group of the integrals (the nuclear frame, the basis, S and the core Hamiltonian, as in the
+ * native SCF), the verified reduced Fock passes and their counts. A run with sym.mode report or off, or in C1, builds
+ * every pass as aim_ints_jk does. */
+typedef struct aim_gas_sym aim_gas_sym;
+enum { AIM_GAS_PASS_FOCK = 0, AIM_GAS_PASS_PAIR = 1 };
+AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
+    aim_ctx *ctx, const aim_wfn *rw, const aim_ints *ints, const double *S, const double *h_ao);
+AIM_INTERNAL void aim_gas_sym_destroy(aim_gas_sym *gs);
+AIM_INTERNAL const aim_gasscf_sym_report *aim_gas_sym_report_get(const aim_gas_sym *gs);
+/* The orbitals C [m * nao] of the orbital spaces orb_space[m] (-1 inactive, 0.. each GAS space, then the secondary orbitals)
+ * adapted to the irreps of the largest Abelian subgroup of D2h under which the spaces are closed, and labelled; C is replaced by
+ * the adapted orbitals (restored if the adaptation does not verify). The labels make the active integrals (tu|vw) vanish
+ * unless the product of the four irreps is the totally symmetric one (aim_gas_sym_mask_eri, _mask_h set them to zero and
+ * return what an explicit evaluation gave for them), and the pair densities of the active orbitals transform as the product
+ * of their irreps (aim_gas_sym_pair_j). */
+AIM_INTERNAL int32_t aim_gas_sym_adapt(
+    aim_gas_sym *gs, const double *S, int32_t m, int32_t n_inact, int32_t n_act, const int32_t *orb_space, double *C);
+AIM_INTERNAL int32_t aim_gas_sym_label(const aim_gas_sym *gs, int32_t p);
+AIM_INTERNAL int32_t aim_gas_sym_n_irrep(const aim_gas_sym *gs);
+AIM_INTERNAL double  aim_gas_sym_mask_eri(aim_gas_sym *gs, int32_t n_act, double *eri);
+AIM_INTERNAL double  aim_gas_sym_mask_h(aim_gas_sym *gs, int32_t n_act, double *h);
+AIM_INTERNAL int32_t aim_gas_sym_pair_j(
+    aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t n_act, const double *C_act, int32_t n_ap, const double *M_ap,
+    double *J_ap);
+AIM_INTERNAL void aim_gas_sym_final_check(aim_gas_sym *gs, const double *S, int32_t m, const double *C);
+/* The orbital rotations that keep the symmetry of the orbitals are the ones that commute with U(g) for every operation g under which
+ * the spaces are closed: K -> (1/|G|) sum_g U(g) K U(g)^t. With the Abelian subgroup alone (the labels) a group such as D3h or Td is
+ * kept only as C2v or D2. _prepare computes U(g) for the orbitals C and checks that the spaces are closed and that the active density
+ * gamma1 commutes with them (the state has the symmetry); it returns the number of operations, the identity included (0: nothing
+ * to project on, the labels keep the whole group; -1: the invariants do not hold) and the largest defect of the checks. _apply
+ * projects the antisymmetric matrix K [m*m] in place. */
+AIM_INTERNAL int32_t aim_gas_sym_proj_prepare(
+    aim_gas_sym *gs, const double *S, int32_t m, int32_t n_inact, int32_t n_act, const int32_t *orb_space, const double *C,
+    const double *gamma1_act, double *defect_out);
+AIM_INTERNAL void aim_gas_sym_proj_apply(const aim_gas_sym *gs, double *K);
+/* the tolerance of the run for the symmetry of the state (ten times the convergence of the seed, at least 1e-8) */
+AIM_INTERNAL double aim_gas_sym_state_tol(const aim_gas_sym *gs);
+/* the report's constrained flag and words, from its mode, group, labels and projection: a symmetry-adapted GASSCF is a constrained
+ * optimization, and the words say which group it was constrained to */
+AIM_INTERNAL void aim_gas_sym_constraint_text(aim_gasscf_sym_report *rep, int32_t iterations);
+/* aim_ints_jk at tau = 0 (J or K may be NULL), with the group of the densities when they are invariant */
+AIM_INTERNAL int32_t aim_gas_sym_jk(
+    aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t pass, int32_t n_dm, const double *D, double *J,
+    double *K);
 AIM_INTERNAL int32_t aim_gasscf_ci_apply_1e(
     const aim_gasscf_state *st,
     const double *M_act,

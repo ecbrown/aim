@@ -112,6 +112,66 @@ static int test_ab_and_abx_spectra(void)
     return 1;
 }
 
+/* eigenvalues, ascending, of the symmetric part of a 3x3 tensor, by cyclic Jacobi rotations; and the size of its antisymmetric part */
+static void tensor_eigenvalues(const double A[9], double ev[3])
+{
+    double a[3][3];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) a[i][j] = 0.5 * (A[3 * i + j] + A[3 * j + i]);
+    for (int sweep = 0; sweep < 60; ++sweep) {
+        if (fabs(a[0][1]) + fabs(a[0][2]) + fabs(a[1][2]) < 1e-14) break;
+        for (int p = 0; p < 2; ++p) {
+            for (int q = p + 1; q < 3; ++q) {
+                if (fabs(a[p][q]) < 1e-300) continue;
+                const double th = 0.5 * atan2(2.0 * a[p][q], a[q][q] - a[p][p]);
+                const double c = cos(th), sn = sin(th);
+                for (int k = 0; k < 3; ++k) {
+                    const double akp = a[k][p], akq = a[k][q];
+                    a[k][p] = c * akp - sn * akq;
+                    a[k][q] = sn * akp + c * akq;
+                }
+                for (int k = 0; k < 3; ++k) {
+                    const double apk = a[p][k], aqk = a[q][k];
+                    a[p][k] = c * apk - sn * aqk;
+                    a[q][k] = sn * apk + c * aqk;
+                }
+            }
+        }
+    }
+    ev[0] = a[0][0]; ev[1] = a[1][1]; ev[2] = a[2][2];
+    for (int i = 0; i < 2; ++i) {
+        for (int j = i + 1; j < 3; ++j) {
+            if (ev[j] < ev[i]) { const double t = ev[i]; ev[i] = ev[j]; ev[j] = t; }
+        }
+    }
+}
+
+static double tensor_antisymmetric_norm(const double A[9])
+{
+    double s = 0.0;
+    for (int i = 0; i < 3; ++i)
+        for (int j = i + 1; j < 3; ++j) s += pow(0.5 * (A[3 * i + j] - A[3 * j + i]), 2);
+    return sqrt(s);
+}
+
+/* The components of a hyperfine tensor in the frame of the lab are those of one of the two degenerate components of a 2Pi radical:
+ * which of them the SOMO is (pi_x or pi_y, or any combination of the two) is set by rounding, so two runs of the same molecule
+ * differ by a rotation about the axis. What a translation must leave alone is what the rotation leaves alone: the contact term, the
+ * isotropic coupling, the eigenvalues of the dipolar and the paramagnetic tensors, and the size of the antisymmetric part. */
+static int hyperfine_invariants_agree(const aim_epr_nucleus_result *a, const aim_epr_nucleus_result *b, double tol)
+{
+    if (fabs(a->A_fc_mhz - b->A_fc_mhz) > tol || fabs(a->A_iso_mhz - b->A_iso_mhz) > tol) return 0;
+    double ea[3], eb[3];
+    tensor_eigenvalues(a->A_sd_mhz, ea);
+    tensor_eigenvalues(b->A_sd_mhz, eb);
+    for (int k = 0; k < 3; ++k) if (fabs(ea[k] - eb[k]) > tol) return 0;
+    tensor_eigenvalues(a->A_pso_mhz, ea);
+    tensor_eigenvalues(b->A_pso_mhz, eb);
+    for (int k = 0; k < 3; ++k) if (fabs(ea[k] - eb[k]) > tol) return 0;
+    return fabs(tensor_antisymmetric_norm(a->A_sd_mhz) - tensor_antisymmetric_norm(b->A_sd_mhz)) <= tol &&
+           fabs(tensor_antisymmetric_norm(a->A_pso_mhz) - tensor_antisymmetric_norm(b->A_pso_mhz)) <= tol;
+}
+
 static int test_epr_h_ch3_and_oh(aim_ctx *ctx)
 {
     /* 1. H(1s) doublet EPR hyperfine */
@@ -138,10 +198,11 @@ static int test_epr_h_ch3_and_oh(aim_ctx *ctx)
     };
     aim_gasscf_solve_report grep;
     aim_wfn *g_ch3 = aim_wfn_gasscf_from_geometry(ctx, 4, z_ch3, xyz_ch3, 0, 2, NULL, &grep);
+    if (!g_ch3) fprintf(stderr, "GASSCF of CH3 returned NULL (status %d): %s\n", (int)grep.status, grep.detail);
     aim_epr_nucleus_result ch3_nucs[4];
     double ch3_bmat[4 * 20];
     aim_epr_hyperfine_report ch3_rep;
-    int ok_ch3_gas = g_ch3 && grep.two_spin_S == 1 && grep.spin_contamination < 1e-10 &&
+    int ok_ch3_gas = g_ch3 && grep.converged == 1 && grep.two_spin_S == 1 && grep.spin_contamination < 1e-10 &&
                      fabs(grep.s2_expectation - 0.75) < 1e-10 &&
                      grep.correlation_energy_ha < -1e-4 &&
                      aim_eval_epr_hyperfine(ctx, g_ch3, NULL, 20, ch3_nucs, ch3_bmat, &ch3_rep) == AIM_OK &&
@@ -172,6 +233,8 @@ static int test_epr_h_ch3_and_oh(aim_ctx *ctx)
     aim_gasscf_solve_report gr1, gr2;
     aim_wfn *oh1 = aim_wfn_gasscf_from_geometry(ctx, 2, z_oh, xyz_oh1, 0, 2, NULL, &gr1);
     aim_wfn *oh2 = aim_wfn_gasscf_from_geometry(ctx, 2, z_oh, xyz_oh2, 0, 2, NULL, &gr2);
+    if (!oh1) fprintf(stderr, "GASSCF of OH returned NULL (status %d): %s\n", (int)gr1.status, gr1.detail);
+    if (!oh2) fprintf(stderr, "GASSCF of the shifted OH returned NULL (status %d): %s\n", (int)gr2.status, gr2.detail);
     aim_epr_nucleus_result on1[2], on2[2];
     aim_epr_hyperfine_report or1, or2;
     int ok_oh = oh1 && oh2 &&
@@ -179,16 +242,11 @@ static int test_epr_h_ch3_and_oh(aim_ctx *ctx)
                 aim_eval_epr_hyperfine(ctx, oh2, NULL, 12, on2, NULL, &or2) == AIM_OK &&
                 or1.spin_contamination < 1e-10 && or2.spin_contamination < 1e-10;
     for (int a = 0; a < 2 && ok_oh; ++a) {
-        if (fabs(on1[a].A_fc_mhz - on2[a].A_fc_mhz) > 1e-5 ||
-            fabs(on1[a].A_iso_mhz - on2[a].A_iso_mhz) > 1e-5) ok_oh = 0;
-        for (int k = 0; k < 9 && ok_oh; ++k) {
-            if (fabs(on1[a].A_sd_mhz[k] - on2[a].A_sd_mhz[k]) > 1e-5 ||
-                fabs(on1[a].A_pso_mhz[k] - on2[a].A_pso_mhz[k]) > 1e-5) ok_oh = 0;
-        }
+        if (!hyperfine_invariants_agree(&on1[a], &on2[a], 1e-5)) ok_oh = 0;
     }
     aim_wfn_destroy(oh1);
     aim_wfn_destroy(oh2);
-    if (!expect(ok_oh, "OH radical GASSCF EPR hyperfine (FC/SD/PSO) is translationally invariant")) return 0;
+    if (!expect(ok_oh, "OH radical GASSCF EPR hyperfine (FC, isotropic, and the invariants of the SD and PSO tensors) is translationally invariant")) return 0;
     return 1;
 }
 
@@ -200,6 +258,7 @@ static int test_nmr_j_h2_hd_h2o_and_abx_hook(aim_ctx *ctx)
     aim_wfn *h2_rhf = aim_wfn_from_geometry(ctx, 2, z_h2, xyz_h2, 0, 1, NULL);
     aim_gasscf_solve_report gr_h2;
     aim_wfn *h2_gas = aim_wfn_gasscf_from_geometry(ctx, 2, z_h2, xyz_h2, 0, 1, NULL, &gr_h2);
+    if (!h2_gas) fprintf(stderr, "GASSCF of H2 returned NULL (status %d): %s\n", (int)gr_h2.status, gr_h2.detail);
 
     const int32_t m_h2[2] = {1, 1}, m_hd[2] = {1, 2};
     aim_nmr_j_pair_result p_rhf, p_hd_rhf, p_gas;

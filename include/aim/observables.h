@@ -203,8 +203,11 @@ typedef struct aim_gasscf_spec {
     int32_t gas_norb[AIM_GASSCF_MAX_SPACES]; /* active MOs in each GAS shell */
     int32_t cum_min[AIM_GASSCF_MAX_SPACES];  /* cumulative minimum electrons in GAS 0..g */
     int32_t cum_max[AIM_GASSCF_MAX_SPACES];  /* cumulative maximum electrons in GAS 0..g */
-    int32_t max_iterations;                  /* <= 0 selects 40 macroiterations */
-    double  grad_tol;                        /* <= 0 selects 1e-5 Hartree */
+    int32_t max_iterations;                  /* <= 0 selects 200 macroiterations */
+    double  grad_tol;                        /* <= 0 selects 1e-5 Hartree: the largest element of the orbital gradient */
+    int32_t accept_unconverged;              /* 0: a solve whose orbital gradient is still above grad_tol after max_iterations returns
+                                              * NULL (the report says why); nonzero: it returns the wavefunction of the last step, and
+                                              * the report still says converged = 0 and status = AIM_ERR_CONVERGE */
 } aim_gasscf_spec;
 
 typedef struct aim_gasscf_solve_report {
@@ -223,9 +226,25 @@ typedef struct aim_gasscf_solve_report {
     double  correlation_energy_ha;
     double  s2_expectation;                  /* exact S(S+1) on spin-pure GASSCF state */
     double  spin_contamination;              /* |s2_expectation - S*(S+1)| (< 1e-10) */
-    double  orbital_grad_max;
+    double  orbital_grad_max;                /* of the orbitals that are returned (the last step's, not the one before) */
+    int32_t status;                          /* AIM_OK; AIM_ERR_CONVERGE: not converged (the numbers above are those of the last step);
+                                              * another code: nothing was solved */
+    char    detail[200];                     /* "" or what status says, in words; aim_last_error_detail() returns the same text */
+    /* What the point group did to the optimization. A symmetry-adapted GASSCF (--symmetry auto, the default) is a CONSTRAINED optimization:
+     * the orbitals carry the irreps of the point group under which the orbital spaces are closed and the step keeps them, so the
+     * result is the best symmetric solution. Where the C1 optimum breaks the symmetry it can be lower (the default space of CH3 by
+     * 2.5 mEh, the triplet O2 CAS(6,6) by 23 mEh); --symmetry off is the unconstrained optimum. */
+    int32_t sym_constrained;                 /* 1: constrained to a point group; 0: a C1 optimization */
+    char    sym_group[16];                   /* the group of the integrals ("C1": none) */
+    char    sym_subgroup[16];                /* the Abelian subgroup whose irreps label the orbitals ("": they are not labelled) */
+    int32_t sym_ops_projected;               /* operations that the orbital step was projected on beyond the labels (0: none) */
+    int32_t sym_ci_dim;                      /* determinants that the CI is solved in (n_det: not reduced) */
+    char    sym_constraint[256];             /* the same in words, e.g. "constrained to D3h (full group projection of the orbital step on 12
+                                              * operations; ...)" or "unconstrained: --symmetry off, a C1 optimization" */
 } aim_gasscf_solve_report;
 
+/* aim_wfn_run_gasscf and aim_wfn_gasscf_from_geometry return NULL when the solve did not converge (unless the specification
+ * accepts it) as well as when it could not be set up; the report's status and detail tell which. */
 AIM_API aim_wfn *aim_wfn_run_gasscf(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,

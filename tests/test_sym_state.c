@@ -4,14 +4,17 @@
  *   1. one certificate per run. A scalar run used to certify the group five times (critical points, paths, flow, BIE,
  *      AOM) with a tolerance of its own each; it makes one and every stage takes its group from it. The context counts
  *      the certificates it evaluates; a run of water makes exactly one, and /aim/symmetry of the file records it.
- *   2. benzene, whose native RHF density is symmetric to the SCF convergence and not to 1e-8: the orbital certificate
- *      measures how far the image of the occupied space under each of the 23 operations leaves it (the sine of the
- *      largest principal angle, first order like a density residual: 1e-12 for the three operations that are diagonal in
- *      the frame, 2e-7 to 6e-7 for the other 20). The state declares its SCF convergence, so the certificate is held to ten
- *      times it; without the declaration (the default 1e-8) the 20 are rejected, each with its residual, and the report
- *      says that they are within a factor 1e3 of the tolerance; --sym-state-tol 5e-6 certifies all 24 again. The sampling
- *      stencil, run on the same state, finds the same three operations exact and the same twenty off. Nothing is
- *      symmetrized.
+ *   2. benzene. The native RHF density is D6h to rounding (it starts with the degenerate pair that the cutoff of the core
+ *      Hamiltonian splits occupied whole and stops on the rotation of its occupied space): all 24 operations are certified
+ *      by the orbitals at the declared tolerance and at the default 1e-8. A density that is symmetric only to the
+ *      convergence of its SCF is the same benzene with the two members of its HOMO pair occupied 2 -+ 3e-7: the orbital
+ *      certificate measures the commutator of U with the occupations (the leakage of the occupied space, the sine of the
+ *      largest principal angle, is zero: the pair spans it), 6e-7 times the mixing for the operations that take a member
+ *      into a mixture and 1e-12 for the ones that keep it. The state declares its SCF convergence, so the certificate is
+ *      held to ten times it; without the declaration (the default 1e-8) those operations are rejected, each with its
+ *      residual, and the report says that they are within a factor 1e3 of the tolerance; --sym-state-tol 5e-6 certifies
+ *      all 24 again. The sampling stencil, run on the same state, finds the same operations exact and the same ones off.
+ *      Nothing is symmetrized.
  *   3. the mode: report certifies and reports and hands every stage the trivial group; off evaluates no certificate.
  *   4. the declaration travels: WFX, AIM-H5 and the native SCF carry the convergence.
  *   5. one site off its image costs the operations that need it, not the group: ammonia with one hydrogen moved by
@@ -83,7 +86,7 @@ int main(void)
         double e = 0.0;
         aim_wfn *w = aim_wfn_from_geometry(ctx, 3, Z, xyz, 0, 1, &e);
         CHECK(w != NULL, "native RHF water");
-        CHECK(w->scf_conv == AIM_NATIVE_SCF_GRADIENT_TOL, "native RHF declares its convergence: %.3e", w->scf_conv);
+        CHECK(w->scf_conv == AIM_NATIVE_SCF_DENSITY_TOL, "native RHF declares its convergence: %.3e", w->scf_conv);
         CHECK(aim_wfn_write_wfx3(w, wfx) == AIM_OK, "write WFX");
         aim_wfn *w2 = aim_wfn_load_wfx(wfx, NULL);
         CHECK(w2 && w2->scf_conv == w->scf_conv, "the declaration survives the WFX round trip: %.3e", w2 ? w2->scf_conv : -1.0);
@@ -203,41 +206,82 @@ int main(void)
         CHECK(w != NULL, "native RHF benzene");
         printf("benzene RHF: %ld s, declared SCF convergence %.1e\n", (long)(time(NULL) - t0), w->scf_conv);
 
-        /* the declaration: held to ten times the SCF convergence, which the density is symmetric to */
+        /* the native RHF starts with the degenerate pair that the cutoff of the core Hamiltonian splits occupied whole, and stops on
+         * the rotation of its occupied space (the density), not on a gradient: its density is D6h to rounding, and the orbital
+         * certificate keeps the 24 operations at the declared tolerance and at the default */
         aim_sym_state *st = NULL;
         CHECK(aim_sym_state_build_wfn(ctx, w, &st) == AIM_OK && st, "state of benzene");
         printf("benzene, declared: %s\n", st->summary);
         CHECK(st->certificate_kind == AIM_SYM_CERT_ORBITAL && st->n_found == 24 && strcmp(st->found.schoenflies, "D6h") == 0 &&
+                  st->tols.state_tol_source == AIM_SYM_TOL_DECLARED && fabs(st->tols.state_tol - 1e-6) < 1e-12 && st->n_used == 24 &&
+                  st->n_rejected == 0,
+              "declared: certificate %d, %d found, symbol %s, state tol %.2e, %d used, %d rejected", (int)st->certificate_kind,
+              (int)st->n_found, st->found.schoenflies, st->tols.state_tol, (int)st->n_used, (int)st->n_rejected);
+        double scf_leak = 0.0;
+        for (int32_t k = 1; k < st->n_found; ++k) scf_leak = fmax(scf_leak, fmax(st->ops[k].res_leak, st->ops[k].res_occupation));
+        CHECK(scf_leak < 1e-9, "the leakage of the occupied space of the converged benzene is %.3e: the SCF density is symmetric to rounding", scf_leak);
+        aim_sym_state_free(st);
+        const double scf_conv = w->scf_conv;
+        w->scf_conv = 0.0;
+        st = NULL;
+        CHECK(aim_sym_state_build_wfn(ctx, w, &st) == AIM_OK && st, "state of benzene without declaration");
+        CHECK(st->tols.state_tol_source == AIM_SYM_TOL_DEFAULT && fabs(st->tols.state_tol - 1e-8) < 1e-20 && st->n_used == 24 && st->n_rejected == 0,
+              "undeclared (1e-8): %d of 24 used, %d rejected", (int)st->n_used, (int)st->n_rejected);
+        aim_sym_state_free(st);
+        w->scf_conv = scf_conv;
+        printf("benzene: the converged density is D6h to %.1e: 24 of 24 operations at the declared tolerance and at 1e-8\n", scf_leak);
+
+        aim_wfn_destroy(w);
+
+        /* A density that is symmetric only to 1e-7 or so, the size that an SCF stopped on a gradient used to leave: the same benzene
+         * with one carbon moved by 1e-6 bohr, within a geometry tolerance of 2e-6 (so that the 24 operations are still found). The
+         * integrals are not invariant to 1e-10 under the operations that move it, the SCF builds with the others, and the density
+         * is symmetric to the displacement. The orbital certificate measures how far the image of the occupied space under each
+         * operation leaves it (the sine of the largest principal angle, first order like a density residual): exact for the
+         * operations that keep the displaced atom where it is, of the size of the displacement for the others. */
+        CHECK(aim_ctx_set_param_f64(ctx, "sym.geom_tol", 2e-6) == AIM_OK, "geometry tolerance 2e-6");
+        xyz[0] += 1e-6;
+        w = aim_wfn_from_geometry(ctx, n, Z, xyz, 0, 1, &e);
+        CHECK(w != NULL, "native RHF benzene, one carbon off by 1e-6 bohr");
+        printf("benzene with one carbon off by 1e-6 bohr: declared SCF convergence %.1e\n", w->scf_conv);
+        /* the declaration: held to ten times the SCF convergence */
+        st = NULL;
+        CHECK(aim_sym_state_build_wfn(ctx, w, &st) == AIM_OK && st, "state of displaced benzene");
+        printf("displaced benzene, declared: %s\n", st->summary);
+        CHECK(st->certificate_kind == AIM_SYM_CERT_ORBITAL && st->n_found == 24 && strcmp(st->found.schoenflies, "D6h") == 0 &&
                   st->tols.state_tol_source == AIM_SYM_TOL_DECLARED && fabs(st->tols.state_tol - 1e-6) < 1e-12,
               "declared: certificate %d, %d found, symbol %s, state tol %.2e", (int)st->certificate_kind, (int)st->n_found,
               st->found.schoenflies, st->tols.state_tol);
-        /* the leakage of the occupied space under each operation: exact for the three that are diagonal in the frame,
-         * of the size of the SCF noise for the others; all of them are used exactly when none exceeds the tolerance */
+        /* the residual of each operation: exact for the ones that map each member of the pair onto itself (the subgroup the
+         * pair is diagonal in), of the size of the splitting for the others; all of them are used exactly when none exceeds
+         * the tolerance */
         double max_leak = 0.0;
         int n_exact = 0;
         char exact[24];
         memset(exact, 0, sizeof(exact));
         for (int32_t k = 1; k < st->n_found; ++k) {
-            if (st->ops[k].res_leak > max_leak) max_leak = st->ops[k].res_leak;
-            if (st->ops[k].res_leak < 1e-10) { ++n_exact; exact[k] = 1; }
-            CHECK(st->ops[k].res_rho == 0.0 && st->ops[k].res_unitary <= st->ops[k].res_leak * st->ops[k].res_leak + 1e-13,
-                  "op %d: max |U^T U - 1| %.2e is the square of the leakage %.2e", (int)k, st->ops[k].res_unitary,
+            const double res = fmax(st->ops[k].res_leak, st->ops[k].res_occupation);
+            if (res > max_leak) max_leak = res;
+            if (res < 1e-10) { ++n_exact; exact[k] = 1; }
+            /* the basis is mapped onto itself only to the displacement, so U is unitary to the displacement, not to its square */
+            CHECK(st->ops[k].res_rho == 0.0 && st->ops[k].res_unitary <= 10.0 * st->ops[k].res_leak + 1e-13,
+                  "op %d: max |U^T U - 1| %.2e against the leakage %.2e", (int)k, st->ops[k].res_unitary,
                   st->ops[k].res_leak);
         }
-        CHECK(n_exact == 3 && max_leak > 1e-8 && max_leak < 1e-5,
-              "benzene: %d operations exact (the inversion, sigma_h and one C2'), worst leakage of the others %.3e", n_exact, max_leak);
+        CHECK(n_exact >= 1 && n_exact < 23 && max_leak > 1e-8 && max_leak < 1e-5,
+              "displaced benzene: %d operations exact (those that keep the displaced atom where it is), worst residual of the others %.3e", n_exact, max_leak);
         CHECK((st->n_used == 24) == (max_leak <= st->tols.state_tol),
-              "declared: %d of 24 used with a worst leakage of %.2e against %.1e", (int)st->n_used, max_leak, st->tols.state_tol);
+              "declared: %d of 24 used with a worst residual of %.2e against %.1e", (int)st->n_used, max_leak, st->tols.state_tol);
         const double max_leak_declared = max_leak;
         aim_sym_state_free(st);
 
         /* no declaration: the default tolerance rejects what the density is not symmetric to at 1e-8 */
         w->scf_conv = 0.0;
         st = NULL;
-        CHECK(aim_sym_state_build_wfn(ctx, w, &st) == AIM_OK && st, "state of benzene without declaration");
-        printf("benzene, undeclared: %s\n", st->summary);
+        CHECK(aim_sym_state_build_wfn(ctx, w, &st) == AIM_OK && st, "state of displaced benzene without declaration");
+        printf("displaced benzene, undeclared: %s\n", st->summary);
         CHECK(st->tols.state_tol_source == AIM_SYM_TOL_DEFAULT && fabs(st->tols.state_tol - 1e-8) < 1e-20 &&
-                  st->n_found == 24 && st->n_rejected == 20 && st->n_used == 4 && strcmp(st->used.schoenflies, "C2h") == 0 &&
+                  st->n_found == 24 && st->n_rejected > 0 && st->n_used + st->n_rejected == 24 && st->n_used >= 1 + n_exact &&
                   strcmp(st->found.schoenflies, "D6h") == 0,
               "undeclared: %d of %d used, %d rejected, tolerance %.1e, group %s", (int)st->n_used, (int)st->n_found,
               (int)st->n_rejected, st->tols.state_tol, st->used.schoenflies);
@@ -246,27 +290,32 @@ int main(void)
               (int)st->n_near_miss, (int)st->n_rejected, st->worst_rejected_ratio);
         int n_listed = 0;
         for (int32_t k = 1; k < st->n_found; ++k) {
-            if (st->ops[k].kept) { CHECK(exact[k], "operation %d (%s) is used and is not one of the exact three", (int)k, st->ops[k].name); continue; }
+            if (st->ops[k].kept) {
+                CHECK(fmax(st->ops[k].res_leak, st->ops[k].res_occupation) <= st->tols.state_tol, "operation %d (%s) is used with a residual of %.2e", (int)k,
+                      st->ops[k].name, fmax(st->ops[k].res_leak, st->ops[k].res_occupation));
+                continue;
+            }
             ++n_listed;
-            CHECK(st->ops[k].res_leak > 1e-8 && st->ops[k].ratio > 1.0 && st->ops[k].name[0] != '\0' && !exact[k],
+            CHECK(fmax(st->ops[k].res_leak, st->ops[k].res_occupation) > 1e-8 && st->ops[k].ratio > 1.0 && st->ops[k].name[0] != '\0' && !exact[k],
                   "rejected operation %d (%s) carries its residual", (int)k, st->ops[k].name);
         }
         CHECK(n_listed == st->n_rejected, "the rejected operations are listed");
-        CHECK(st->worst_rejected_leak > 1e-8 && st->worst_rejected_leak <= max_leak_declared * 3.0 + 1e-6 &&
+        CHECK(fmax(st->worst_rejected_leak, st->worst_rejected_occupation) > 1e-8 &&
+                  fmax(st->worst_rejected_leak, st->worst_rejected_occupation) <= max_leak_declared * 3.0 + 1e-6 &&
                   strstr(st->summary, "would certify them") != NULL,
-              "the worst rejected leakage %.3e (the run before: %.3e) and the report's suggestion", st->worst_rejected_leak,
-              max_leak_declared);
+              "the worst rejected residual %.3e (the run before: %.3e) and the report's suggestion",
+              fmax(st->worst_rejected_leak, st->worst_rejected_occupation), max_leak_declared);
         const int32_t n_rejected_default = st->n_rejected;
         aim_sym_state_free(st);
 
-        /* the sampling stencil, run on the same state at the same tolerance, finds the same three operations exact and
-         * rejects the same twenty: its density residuals are a factor 5 to 10 below the leakage, which is the sine of
-         * an angle between subspaces rather than a density difference */
+        /* the sampling stencil, run on the same state at the same tolerance, finds the same operations exact (those that keep the
+         * displaced atom where it is) and the others off: its density residuals are a factor of a few below the leakage, which is
+         * the sine of an angle between subspaces rather than a density difference */
         {
             aim_sym_group found;
             aim_sym_op_report *rs = (aim_sym_op_report *)calloc(AIM_SYM_MAX_OPS, sizeof(*rs));
             CHECK(rs != NULL, "memory");
-            CHECK(aim_sym_certify_wfn(w, 1e-7, 1e-8, 1e-8, &found, rs) == AIM_OK && found.n_ops == 24, "sampling certificate");
+            CHECK(aim_sym_certify_wfn(w, 2e-6, 1e-8, 1e-8, &found, rs) == AIM_OK && found.n_ops == 24, "sampling certificate");
             int n_samp_rejected = 0;
             for (int32_t k = 1; k < found.n_ops; ++k) {
                 const int samp_exact = rs[k].res_rho < 1e-10 && rs[k].ratio <= 1.0;
@@ -274,18 +323,18 @@ int main(void)
                       rs[k].name, (int)samp_exact, (int)exact[k]);
                 if (rs[k].ratio > 1.0) ++n_samp_rejected;
             }
-            printf("benzene: the sampling stencil rejects %d of 23 at 1e-8, the orbital certificate %d\n", n_samp_rejected,
+            printf("displaced benzene: the sampling stencil rejects %d of 23 at 1e-8, the orbital certificate %d\n", n_samp_rejected,
                    (int)n_rejected_default);
             aim_sym_group_free(&found);
             free(rs);
         }
 
-        /* the user's tolerance overrides the declaration and the default; 5e-6 is above the leakage of every operation
-         * (the report's own suggestion would be the largest leakage over the tolerance, times 1.01) */
+        /* the user's tolerance overrides the declaration and the default; 5e-6 is above the residual of every operation
+         * (the report's own suggestion would be the largest residual over the tolerance, times 1.01) */
         CHECK(aim_ctx_set_param_f64(ctx, "sym.state_tol", 5e-6) == AIM_OK, "--sym-state-tol 5e-6");
         st = NULL;
         CHECK(aim_sym_state_build_wfn(ctx, w, &st) == AIM_OK && st, "state of benzene at 5e-6");
-        printf("benzene, 5e-6: %s\n", st->summary);
+        printf("displaced benzene, 5e-6: %s\n", st->summary);
         CHECK(st->n_used == 24 && st->tols.state_tol_source == AIM_SYM_TOL_USER && n_rejected_default > 0,
               "--sym-state-tol 5e-6 certifies all 24 (used %d; %d were rejected at the default)", (int)st->n_used,
               (int)n_rejected_default);

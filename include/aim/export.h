@@ -186,7 +186,9 @@ enum aim_cp_type {
 
 /* The detail of the last failure of a parser or converter on this thread: a sentence naming what was refused (the
  * section, the line and the reason), "" when the call that set it succeeded. Read it right after a call that returned a
- * failure; it is replaced by the next call that sets it. */
+ * failure; it is replaced by the next call that sets it. A refused or flagged call that is not a parser says it too: the orbital
+ * gradient that a GASSCF stopped at, the shell that a native SCF left split between occupied and virtual orbitals. The string
+ * belongs to the library and is valid until the next call on the thread. */
 AIM_API const char *aim_last_error_detail(void);
 
 #ifdef __cplusplus

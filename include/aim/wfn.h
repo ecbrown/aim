@@ -144,7 +144,16 @@ AIM_API aim_wfn *aim_wfn_create_raw_prims_i64(
  * (with net_charge = 0 and multiplicity = 0 selecting neutral lowest spin automatically),
  * builds a tight-nucleus Spherical-Harmonic GTO basis, evaluates analytical McMurchie-Davidson
  * 1e/2e integrals, solves RHF/ROHF SCF with direct J/K (no nao^4 storage; exact 1e for N_e = 1), and returns
- * aim_wfn*, or NULL if the SCF did not converge. The basis is a code-test basis (CONVENTIONS.md, Section 5, item 3,
+ * aim_wfn*, or NULL if the SCF did not converge or converged to a state that is not aufbau (an occupied orbital above a virtual
+ * one of the effective Fock operator by more than 1e-5 Ha); aim_last_error_detail() says which.
+ *
+ * A closed-shell state whose density occupies the members of a degenerate shell of the core Hamiltonian unlike one another is
+ * a broken symmetry: it is returned, and flagged. The SCF is repeated with whole degenerate levels occupied (the symmetric
+ * configuration); if that is lower it is the state returned. aim_wfn_scf_flag(wfn) and, right after the call,
+ * aim_last_error_detail() give the words ("symmetry-broken solution: the shell of 2 degenerate orbitals ... the symmetric
+ * configuration is higher by 1.09 Ha: genuine broken symmetry"); "" when nothing is flagged.
+ *
+ * The basis is a code-test basis (CONVENTIONS.md, Section 5, item 3,
  * Molecular Auto Mode): use the result to partition a density and to exercise the code, not for energies, states or
  * response properties; its lowest RHF state for HF, OH- and HCO+ is a symmetry-broken one. Use a host-computed
  * wavefunction for chemistry. */
@@ -156,6 +165,10 @@ AIM_API aim_wfn *aim_wfn_from_geometry(
     int32_t net_charge,
     int32_t multiplicity,
     double *scf_energy_out);
+
+/* The flag that the native SCF left on a wavefunction (see aim_wfn_from_geometry), "" if there is none or the wavefunction did not
+ * come from the native SCF. The string belongs to the wavefunction. */
+AIM_API const char *aim_wfn_scf_flag(const aim_wfn *wfn);
 
 /* Uniform electric field in atomic units (NULL for zero). The total SCF energy includes the
  * electronic +E.r and nuclear -sum_A Z_A E.R_A terms about the coordinate origin. */
