@@ -273,14 +273,15 @@ with `status=<passed|partial|failed>` and a newline. The tokens a runner needs:
 | `energy_closure=` | `passed`, `failed`, `unresolved`, `unavailable` (no basin energies to close on) or `unverified`; with `energy_operator=`, `E_ref=`, `dE=`, `tol_E=` (hartree) |
 | `native_terms=` | `passed`, `unresolved` or `failed`: the term-by-term comparison with the host's `<AIM Native Energy Terms>`; `native_terms_reason=` names why nothing or not everything was compared; `native_terms_unevaluated=` lists the host terms aim did not compare; `native_terms_approximation=` the declared two-electron approximation; `dE_<term>=` the residuals (hartree) |
 | `external_charges=`, `external_charge_self_energy=` | the number of external point charges and the repulsion among them that the host's Hamiltonian omits (hartree, signed) |
+| `route=`, `route_status=`, `release=`, `blockers=` | present only for a density-grid result (the periodic cell, route `periodic_scalar`, or the isolated box, `uniform_grid_scalar`): the route of the run, its status `experimental`, the release that says so (`0.0.2`) and the blockers that keep it so (`B18,B19` or `B19`); with them the reason is `experimental_grid_route` (section "Experimental density-grid routes") |
 | `unresolved=` | the comma-separated list of every item that was neither confirmed nor refuted |
 | `status=` | see below |
 
 | `status=` | Meaning | Exit |
 | --- | --- | --- |
 | `passed` | every check that was made passed, and nothing is unresolved or unavailable | 0 |
-| `partial` | nothing failed, but at least one item is unresolved or unavailable; each is named in `unresolved=` (an absent manifest, a host term aim does not evaluate such as `exchange_correlation`, `dkh_one_electron_correction` or `ecp`, a one-electron operator aim does not evaluate, a declared two-electron approximation, no basin energy to close on) | 0 |
-| `failed` | any residual above its tolerance, any inconsistent topology or population, a `df_only` (non-research) container (`reason=non_research_df_only`) | 1 |
+| `partial` | nothing failed, but at least one item is unresolved or unavailable; each is named in `unresolved=` (an absent manifest, a host term aim does not evaluate such as `exchange_correlation`, `dkh_one_electron_correction` or `ecp`, a one-electron operator aim does not evaluate, a declared two-electron approximation, no basin energy to close on, a multicomponent state: `multicomponent_operator_not_consumed`, an experimental density-grid route: `experimental_grid_route`) | 0 |
+| `failed` | any residual above its tolerance, any inconsistent topology or population, a `df_only` (non-research, cartoon) container that carries no route record (`reason=non_research_df_only`) | 1 |
 
 A campaign marks a molecule `completed` only when the audit reconciles every manifest term or names the unresolved ones: `passed` is the
 first case, `partial` the second, and the names after `unresolved=` go into the qualification record (section "Qualification receipt
@@ -288,7 +289,24 @@ template"). `partial` is never reported as `passed`. Regional closure against ai
 the term comparison is the check that can. `aim verify --qc-energy <operator> <native_Ha> <tol_mol> <tol_reg> <tol_end> <file>` adds
 ` qc_energy=passed|failed|unresolved` with the three signed residuals `dE_mol_native=`, `dE_reg_mol=`, `dE_reg_native=`; only `passed`
 exits 0: an `unresolved` comparison carries `reason=` (an operator that does not match, a state that is not selected and converged, a
-declared approximation, no regional energy) and also ends the line with `status=failed`.
+declared approximation, no regional energy, a multicomponent state: `multicomponent_operator_not_consumed`) and also ends the line with `status=failed`.
+
+A state with quantum species (a `<Non-BO Quantum Species>` block, `/multicomponent/n_species`) has a host total that contains the species' own terms and their coupling with the electrons, which aim's electronic energies do not (`aim_h5_read_species_count` reads the number; `AIM_ERR_UNSUPPORTED` for an electronic-only state). The audit compares no term with it: `native_terms=unresolved native_terms_reason=multicomponent_operator_not_consumed`, `unresolved=multicomponent_operator_not_consumed`, `status=partial`, whatever the manifest says; `--qc-energy` ends `qc_energy=unresolved ... reason=multicomponent_operator_not_consumed` and prints no residual. The closure of the electronic basin sum against the electronic molecular energy, which compares like with like, is unchanged. The reason gives way to a comparison when aim consumes the multicomponent operator (0.0.2.x).
+
+### Experimental density-grid routes
+
+In 0.0.2 the two density-grid routes, the periodic cell (`/periodic/rho_grid`, route `periodic_scalar`) and the isolated box (`/fields/uniform_grid`, route `uniform_grid_scalar`), are experimental (blockers B18, periodic only, and B19; CONVENTIONS.md, Principle 1, says what each is, what a run measures and what it does not evaluate). Every run says so where a host reads it, and a runner that sees `route_status` `experimental` records the populations, charges and energies of the run as unqualified, with the blockers named, and never as `passed`.
+
+| Where | What |
+| --- | --- |
+| AIM-H5 | `/aim/route` (`route`, `status` = `experimental`, `release` = `0.0.2`, `blockers`, `b18`, `b19`, `unmet`, `summary`, `nuclear_*`, `grid_minus_count`), written on every exit that leaves results, and `/aim/basins/route_status` next to the populations. `aim_h5_read_grid_route` reads the record; `AIM_ERR_UNSUPPORTED` when the file has none (a run before 0.0.2, or no grid route, or a build without HDF5) |
+| stderr of `aim run` | `NOTICE [EXPERIMENTAL ROUTE]: <summary>`, before the summary is collected, so that a run without basins says it too; it replaces the `CARTOON MODE` notice, because these routes use no Gaussian density fit |
+| stdout of `aim run`, `verify`, `inspect`, `bundle` | one line after the `MOL` line that starts with two blanks and `ROUTE`, then the label, a bar and the summary; a periodic result written before the record existed gets it too (experimental all the same) |
+| `aim run --json` | the object `grid_route`: `route`, `status`, `release`, `blockers`, `b18`, `b19`, `recorded` (0 for a result written before the record existed), `unmet`, `nuclear_evaluated`, `nuclear_atom`, `nuclear_relative_max`, `nuclear_absolute_max`, `grid_minus_count`, `summary`; absent for every other run |
+| container JSON (`aim convert <file> <name>.json`, `aim_json_export_file`) | the same object as top-level `grid_route` (without `recorded`), and `route_status` and `route_blockers` in `basins` |
+| `aim verify --audit` | `route=`, `route_status=`, `release=`, `blockers=` and `reason=experimental_grid_route`, with `status=partial` and exit 0: never `passed`, and not `failed` for being experimental |
+
+The library status codes, the `/aim/status` vocabulary and the exit statuses of every other command are unchanged: a periodic cell returns -6 (`AIM_ERR_CONVERGE`, B18; `aim run` exits 0 with `status=completed_with_warning`) and the isolated box returns 0. A container that is merely `df_only` has no route record and keeps `reason=non_research_df_only` with `status=failed`.
 
 ### Result documents
 
@@ -342,8 +360,9 @@ number that is not finite is `null`. Units: electrons, hartree, bohr, seconds.
 | `has_bie`, `is_4c`, `sum_E_BIE` | integer, integer, number | basin interaction energies present, four-component, their sum (hartree) |
 | `native_status`, `native_operator`, `native_reason`, `sum_E_native`, `ref_E_native`, `host_native_total`, `native_minus_host`, `native_state_matches`, `native_terms`, `native_unevaluated` | | present only for a four-component file with a native host operator record: `native_terms` maps `one_electron`, `nuclear_repulsion`, `two_electron`, `small_small_model` to `{aim, host, residual}` (hartree) |
 | `n_external_charges`, `external_charge_self_energy` | integer, number | present only when external point charges exist (hartree, signed) |
+| `grid_route` | object | present only for a density-grid result: the route record of the previous section (`route`, `status`, `release`, `blockers`, `b18`, `b19`, `recorded`, `unmet`, `nuclear_*`, `grid_minus_count`, `summary`) |
 | `n_traced_paths`, `n_path_points`, `has_approx_density`, `has_integrals` | integers | |
-| `eval_mode`, `research_grade` | `"exact"`, `"df_polish"` or `"df_only"`; 1 or 0 | a `df_only` container is not research grade and fails `--audit` |
+| `eval_mode`, `research_grade` | `"exact"`, `"df_polish"` or `"df_only"`; 1 or 0 | a `df_only` container is not research grade and fails `--audit` (`non_research_df_only`); a density-grid route is not research grade either and is reported as experimental (`grid_route`) |
 | `scale_factor`, `density_cutoff`, `population_tolerance`, `density_cutoff_override`, `population_tolerance_override` | numbers, integers | the effective settings (density in electrons per bohr cubed, population in electrons) |
 | `df_options` | object or `null` | the density-fitting construction options when a fit is stored |
 | `wall_sec` | number | wall time of the analysis |

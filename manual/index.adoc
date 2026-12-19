@@ -582,7 +582,7 @@ A host runner reads three results apart: the exit status of `aim`, the verdict t
 |2 |Usage: an unknown subcommand or option, a missing or ill-formed argument, or a request refused before any work, including the pre-0.0.2 flags `--iqa`, `--no-iqa` and `--iqa-curvature`, which print "use --bie".
 |===
 
-The audit line ends with `status=passed` (every check that was made passed and nothing is unresolved), `status=partial` (nothing failed, but the items named after `unresolved=` were neither confirmed nor refuted: an absent host energy manifest, a host term AIM does not evaluate, a declared two-electron approximation, no basin energy to close on) or `status=failed` (any residual above its tolerance or any inconsistency). Report `partial` as `partial`; it is never `passed`.
+The audit line ends with `status=passed` (every check that was made passed and nothing is unresolved), `status=partial` (nothing failed, but the items named after `unresolved=` were neither confirmed nor refuted: an absent host energy manifest, a host term AIM does not evaluate, a declared two-electron approximation, no basin energy to close on, a multicomponent state, an experimental density-grid route) or `status=failed` (any residual above its tolerance or any inconsistency). Report `partial` as `partial`; it is never `passed`. The periodic cell and the isolated box (density-grid routes) are experimental in 0.0.2: a run prints a `ROUTE` line and a `NOTICE [EXPERIMENTAL ROUTE]`, records `/aim/route` (`aim_h5_read_grid_route`), writes `grid_route` into its JSON, and the audit reports `reason=experimental_grid_route`; treat their populations as unqualified.
 
 [cols="1,2,4",options="header"]
 |===
