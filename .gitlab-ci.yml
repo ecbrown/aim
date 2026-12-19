@@ -6,7 +6,7 @@ verify-aim:
   stage: test
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == "dev-0.0.1"'
+    - if: '$CI_COMMIT_BRANCH =~ /^(dev-0\.0\.1|release-0\.0\.2|aim-0\.0\.3)$/'
     - if: '$CI_PIPELINE_SOURCE == "web"'
   before_script:
     - apt-get update

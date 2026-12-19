@@ -1,6 +1,6 @@
-# aim (0.0.2-dev) — Atoms in Molecules
+# aim (0.0.2) — Atoms in Molecules
 
-Eric C. Brown, Ph.D. (`ecbrown`), credited as Eric Brown in the source notices.
+Eric C. Brown, Ph.D. (`ecbrown`).
 
 [Analyze a WFX or WFN file in your browser](https://ericcbrown.com/aim/playground.html) to see its molecular graph and atomic basin properties and save an AIM-augmented WFX.
 

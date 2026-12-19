@@ -10,8 +10,8 @@ static const char gemini_index[] =
     "states and the calculation of atomic and interatomic properties.\n\n"
     "=> guide.gmi Read the AIM text guide\n"
     "=> https://ericcbrown.com/aim/playground.html Analyze WFX or WFN in your browser\n"
-    "=> https://github.com/ecbrown/aim/tree/dev-0.0.1 Development source\n"
-    "=> https://github.com/ecbrown/aim/blob/dev-0.0.1/docs/qc-contributing.md QC contributor guide\n"
+    "=> https://github.com/ecbrown/aim/tree/v0.0.2 Source (v0.0.2)\n"
+    "=> https://github.com/ecbrown/aim/blob/v0.0.2/docs/qc-contributing.md QC contributor guide\n"
     "=> https://ericcbrown.com/aim/manual/ Illustrated manual\n"
     "=> https://ftp.ericcbrown.com/pub/aim/latest/zoo/aim/tests/ AIM Test Zoo\n";
 
@@ -22,9 +22,9 @@ static const char gopher_index[] =
     "0Read the AIM text guide\t/aim/guide.txt\n"
     "hAnalyze WFX or WFN in your browser\tURL:https://ericcbrown.com/aim/playground.html\t"
     "gopher.ericcbrown.com\t70\n"
-    "hDevelopment source\tURL:https://github.com/ecbrown/aim/tree/dev-0.0.1\t"
+    "hSource (v0.0.2)\tURL:https://github.com/ecbrown/aim/tree/v0.0.2\t"
     "gopher.ericcbrown.com\t70\n"
-    "hQC contributor guide\tURL:https://github.com/ecbrown/aim/blob/dev-0.0.1/docs/qc-contributing.md\t"
+    "hQC contributor guide\tURL:https://github.com/ecbrown/aim/blob/v0.0.2/docs/qc-contributing.md\t"
     "gopher.ericcbrown.com\t70\n"
     "hIllustrated manual\tURL:https://ericcbrown.com/aim/manual/\t"
     "gopher.ericcbrown.com\t70\n"
@@ -67,7 +67,7 @@ static const char guide[] =
     "CASSCF is the case with one active subspace and full configuration\n"
     "interaction within it. Keep the state and native molecular result so\n"
     "the independent AIM result and the basin sum can both be checked.\n\n"
-    "AIM is free software under MIT. Text and figures are CC BY 4.0, Eric Brown.\n";
+    "AIM is free software under MIT. Text and figures are CC BY 4.0, Eric C. Brown.\n";
 
 static int write_page(const char *path, const char *header, const char *body)
 {
