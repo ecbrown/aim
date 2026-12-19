@@ -179,7 +179,8 @@ typedef struct aim_4c_bie_worker_ctx {
     const double *wts;
     const double *q_override;
     double *rho1_out;
-    int32_t pass_mode;             /* 0 = unified 1e+2e, 1 = 1e+V_ne+AOM (+rho1_out), 2 = 2e only */
+    int32_t pass_mode;             /* 0 = unified 1e+2e, 1 = 1e+V_ne+AOM (+rho1_out), 2 = 2e only,
+                                    * 3 = AOM only (AIM_4C_PASS_AOM_ONLY: no density, no V_ne, no 2e) */
     double pop_tol;
     int32_t n_threads;
     aim_4c_atom_bie *thread_acc; /* [n_threads] */
@@ -201,5 +202,82 @@ AIM_INTERNAL size_t aim_4c_bie_e1d_stride(int32_t la, int32_t lb);
 AIM_INTERNAL int32_t aim_4c_bie_engine_build(
     const aim_wfx_4c_density *d, uint32_t flags, aim_4c_bie_engine *eng);
 AIM_INTERNAL void aim_4c_bie_worker(aim_int begin, aim_int end, int32_t tid, void *arg);
+
+/* ---- Partner basins of a four-component run (src/aim_wfx_4c_partner.c) -------------------------------------------
+ * A basin that is the image of another under the certified group has the values of its representative: V_ne, V_ee and
+ * the energies are scalar invariants of the group. What its own sample points can add is the orbital-resolved overlap
+ * S_A(p,q), which is not invariant (it rotates with the spinor representation, item H) and so is accumulated per basin.
+ * The density pass (rho1 for the compression) and V_ne are skipped for a partner whose points are the images of the
+ * representative's, in the same order, which the plan verifies point by point; any other partner is computed as before. */
+#define AIM_4C_PASS_AOM_ONLY 3
+
+typedef struct aim_4c_partner_plan {
+    int32_t  n_basins;
+    int32_t *rep;       /* [n_basins] the basin whose values stand for b: b for a representative, and for a basin that
+                         * failed a guard (computed on its own); the representative of its orbit otherwise */
+    int32_t *op;        /* [n_basins] operation of the certified group that takes rep[b] to b (0: identity), -1 none */
+    uint8_t *verified;  /* [n_basins] 1: the sample points of b are the images of those of rep[b] under op[b], in order,
+                         * with the same weights */
+    int32_t  n_partners;  /* basins with rep[b] != b */
+    int32_t  n_verified;  /* ... of which verified */
+    int32_t  n_refused;   /* orbit members that failed a guard (population, nucleus, charge) and are computed on their own */
+} aim_4c_partner_plan;
+
+AIM_INTERNAL int32_t aim_4c_partner_plan_build(
+    const aim_wfx_4c_density *d,
+    const aim_sym_group *grp,            /* the group of the run's state; one operation or none: no partner */
+    int32_t n_basins,
+    const aim_basin_flow_result *basins, /* the flow's basins, in the order of the sample sink */
+    double pop_tol,
+    const size_t *counts,                /* [n_basins] sample points of each basin, as the sink delivered them */
+    const double *const *xyz,            /* [n_basins] points, 3 doubles each */
+    const double *const *wts,            /* [n_basins] weights */
+    aim_4c_partner_plan *out);
+AIM_INTERNAL void aim_4c_partner_plan_free(aim_4c_partner_plan *plan);
+
+/* The sentinel of the two-electron copy. The certificate of a four-component state tests scalar observables (rho, grad rho,
+ * the current, the scalar pair density); the Gaunt and Breit terms contract the spin structure of the one-matrix, which a
+ * state that is not covariant under the joint rotation of space and spin (the spinors of a model, or a host state whose
+ * spin frame is pinned) does not carry through an operation that the certificate accepts. For every (representative,
+ * operation) of the plan the per-point two-electron terms are evaluated at a few of the representative's samples, those of
+ * the largest w rho, and at their images, and compared on the scale of each term; an operation that fails takes its
+ * partners out of the plan (they are computed on their own, in C1) and the note says by how much. eng carries the terms
+ * that are requested; thread_acc is the caller's [n_threads] scratch. Returns the number of partners refused here. */
+AIM_INTERNAL int32_t aim_4c_partner_sentinel(
+    aim_ctx *ctx,
+    const aim_wfx_4c_density *d,
+    const aim_4c_bie_engine *eng,
+    const aim_sym_group *grp,
+    const size_t *counts,
+    const double *const *xyz,
+    const double *const *wts,
+    double pop_tol,
+    int32_t n_threads,
+    aim_4c_atom_bie *thread_acc,
+    aim_4c_partner_plan *plan,
+    double *worst_dev_out);
+
+/* What one aim_wfx_4c_bie_basin_errors_work call did, in points per pass. */
+typedef struct aim_4c_bie_work {
+    int32_t n_basins;
+    int32_t n_representatives;        /* basins whose V_ee and V_ne were computed (the rest copy a representative) */
+    int32_t n_partners;               /* basins that are the image of a representative of the certified group */
+    int32_t n_partners_verified;      /* ... whose points are the representative's, imaged and in order */
+    int32_t n_partners_refused;       /* orbit members that failed a guard and were computed on their own */
+    int32_t used_compression;         /* 1: the two-electron terms were evaluated on the compressed density pass */
+    int32_t installed_state;          /* 1: the call certified the group itself, once, for the flow and for itself */
+    int64_t n_points_flow;            /* sample points the flow delivered, all basins */
+    int64_t n_points_density;         /* density pass (rho1, V_ne; pass 0 and 1): the representatives' points */
+    int64_t n_points_aom_only;        /* AOM-only pass (pass 3): the verified partners' points */
+    int64_t n_points_aom;             /* points at which S_A(p,q) was accumulated (all passes) */
+    int64_t n_points_2e;              /* two-electron pass: compressed cells (pass 2) or every point of the unified pass */
+    int64_t n_points_masked;          /* LL and SS block passes of the native operator */
+    int64_t n_cells_compressed;       /* compressed cells of all basins taking part in the compression */
+} aim_4c_bie_work;
+
+AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
+    aim_ctx *ctx, const aim_wfx_4c_density *density, const aim_4c_bie_options *options,
+    int32_t max_atoms, aim_4c_atom_bie *atoms_out, double *delta_ab_out,
+    aim_4c_bie_report *report_out, aim_basin_error *errors_out, aim_4c_bie_work *work_out);
 
 #endif /* AIM_4C_INTERNAL_H */

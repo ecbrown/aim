@@ -864,6 +864,7 @@ typedef struct aim_sym_site_note {
     int32_t n_before, n_after;
     double  worst_dev;  /* bohr: the largest miss of an image from a site, among the operations dropped */
     double  site_tol;
+    char    text[320];  /* a note in words (aim_sym_state_note_text); then the counts and distances above are unused */
 } aim_sym_site_note;
 
 typedef struct aim_sym_state {
@@ -896,10 +897,12 @@ AIM_INTERNAL int32_t aim_sym_tolerances(const aim_ctx *ctx, double declared_conv
 AIM_INTERNAL int32_t aim_sym_state_build_wfn(const aim_ctx *ctx, const aim_wfn *wfn, aim_sym_state **out);
 AIM_INTERNAL void    aim_sym_state_free(aim_sym_state *st);
 AIM_INTERNAL void    aim_sym_state_clear(aim_ctx *ctx);
-#ifdef AIM_HAVE_HDF5 /* the run drivers, their report and the tests that count are built with the HDF5 code */
-AIM_INTERNAL void    aim_sym_run_mode_set(aim_ctx *ctx, int32_t mode_or_minus1);
+/* the four-component certificate and the install of a state are also what a library call of the four-component BIE
+ * uses to certify once for the flow and for itself, with or without the HDF5 code */
 AIM_INTERNAL int32_t aim_sym_state_build_4c(const aim_ctx *ctx, const aim_wfx_4c_density *density, aim_sym_state **out);
 AIM_INTERNAL void    aim_sym_state_install(aim_ctx *ctx, aim_sym_state *st); /* takes ownership, frees the previous one */
+#ifdef AIM_HAVE_HDF5 /* the run drivers, their report and the tests that count are built with the HDF5 code */
+AIM_INTERNAL void    aim_sym_run_mode_set(aim_ctx *ctx, int32_t mode_or_minus1);
 AIM_INTERNAL int64_t aim_sym_certificate_count(const aim_ctx *ctx);
 AIM_INTERNAL const char *aim_sym_mode_name(int32_t mode);
 #endif
@@ -913,6 +916,9 @@ AIM_INTERNAL void aim_sym_state_note_site_closure(
     const aim_ctx *ctx, const char *stage, int32_t n_before, int32_t n_after, double worst_dev, double site_tol);
 /* the flow's wedge of one basin was reduced because streams along the images of a direction disagreed (relative) */
 AIM_INTERNAL void aim_sym_state_note_wedge(const aim_ctx *ctx, int32_t n_before, int32_t n_after, double worst_rel);
+/* a stage that computed part of its work without the symmetry that the state certifies, and why (no effect without a
+ * state; a stage that notes again replaces its text) */
+AIM_INTERNAL void aim_sym_state_note_text(const aim_ctx *ctx, const char *stage, const char *text);
 AIM_INTERNAL int32_t aim_sym_get_wfn(const aim_ctx *ctx, const aim_wfn *wfn, aim_sym_group *out);
 AIM_INTERNAL int32_t aim_sym_get_source(const aim_ctx *ctx, const aim_density_source *src, aim_sym_group *out);
 /* as aim_sym_get_source; the calls of the source callback that a certificate made here (none when the run's state answers) are

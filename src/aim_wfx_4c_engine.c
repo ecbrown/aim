@@ -1022,6 +1022,31 @@ static inline void aim_4c_eval_wgb_k2(
     *wb_out = wb;
 }
 
+/* AOM upper triangle S_{pq}(A) += w * psi_p^\dagger * psi_q at one point; the amplitudes are those of the active spinors */
+static void aim_4c_aom_accumulate_point(int32_t n_act, const double *psi_re, const double *psi_im, double w,
+                                        double * restrict aom_re, double * restrict aom_im)
+{
+    for (int32_t p = 0; p < n_act; ++p) {
+        const double *pr = psi_re + (size_t)p * 4u, *pi = psi_im + (size_t)p * 4u;
+        if ((fabs(pr[0]) + fabs(pr[1]) + fabs(pr[2]) + fabs(pr[3]) +
+             fabs(pi[0]) + fabs(pi[1]) + fabs(pi[2]) + fabs(pi[3])) == 0.0) continue;
+        double * restrict aomr = aom_re + (size_t)p * (size_t)n_act;
+        double * restrict aomi = aom_im + (size_t)p * (size_t)n_act;
+        for (int32_t q = p; q < n_act; ++q) {
+            const double *qr = psi_re + (size_t)q * 4u, *qi = psi_im + (size_t)q * 4u;
+            if ((fabs(qr[0]) + fabs(qr[1]) + fabs(qr[2]) + fabs(qr[3]) +
+                 fabs(qi[0]) + fabs(qi[1]) + fabs(qi[2]) + fabs(qi[3])) == 0.0) continue;
+            double sr = 0.0, si = 0.0;
+            for (int32_t c = 0; c < 4; ++c) {
+                sr += pr[c] * qr[c] + pi[c] * qi[c];
+                si += pr[c] * qi[c] - pi[c] * qr[c];
+            }
+            aomr[q] += w * sr;
+            aomi[q] += w * si;
+        }
+    }
+}
+
 AIM_INTERNAL void aim_4c_bie_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
 {
     aim_4c_bie_worker_ctx *w = (aim_4c_bie_worker_ctx *)arg;
@@ -1182,6 +1207,12 @@ AIM_INTERNAL void aim_4c_bie_worker(aim_int begin, aim_int end, int32_t tid, voi
         }
         if (!any_psi_nz) continue;
 
+        if (w->pass_mode == AIM_4C_PASS_AOM_ONLY) {
+            /* a partner whose density and potentials are its representative's: only S_A(p,q) is its own */
+            if (aom_re) aim_4c_aom_accumulate_point(n_act, psi_re, psi_im, w_in, aom_re, aom_im);
+            continue;
+        }
+
         double rho1 = 0.0;
         double a1_H[3] = {0.0, 0.0, 0.0};
         memset(tilde_re, 0, (size_t)n_act * 4u * sizeof(double));
@@ -1256,32 +1287,13 @@ AIM_INTERNAL void aim_4c_bie_worker(aim_int begin, aim_int end, int32_t tid, voi
             }
 
             /* AOM upper triangle S_{pq}(A) += w1 * psi_p^\dagger * psi_q */
-            if (aom_re) {
-                for (int32_t p = 0; p < n_act; ++p) {
-                    const double *pr = psi_re + (size_t)p * 4u, *pi = psi_im + (size_t)p * 4u;
-                    if ((fabs(pr[0]) + fabs(pr[1]) + fabs(pr[2]) + fabs(pr[3]) +
-                         fabs(pi[0]) + fabs(pi[1]) + fabs(pi[2]) + fabs(pi[3])) == 0.0) continue;
-                    double * restrict aomr = aom_re + (size_t)p * (size_t)n_act;
-                    double * restrict aomi = aom_im + (size_t)p * (size_t)n_act;
-                    for (int32_t q = p; q < n_act; ++q) {
-                        const double *qr = psi_re + (size_t)q * 4u, *qi = psi_im + (size_t)q * 4u;
-                        if ((fabs(qr[0]) + fabs(qr[1]) + fabs(qr[2]) + fabs(qr[3]) +
-                             fabs(qi[0]) + fabs(qi[1]) + fabs(qi[2]) + fabs(qi[3])) == 0.0) continue;
-                        double sr = 0.0, si = 0.0;
-                        for (int32_t c = 0; c < 4; ++c) {
-                            sr += pr[c] * qr[c] + pi[c] * qi[c];
-                            si += pr[c] * qi[c] - pi[c] * qr[c];
-                        }
-                        aomr[q] += w1 * sr;
-                        aomi[q] += w1 * si;
-                    }
-                }
-            }
+            if (aom_re) aim_4c_aom_accumulate_point(n_act, psi_re, psi_im, w1, aom_re, aom_im);
         }
         if (w->pass_mode == 1) {
             if (w->rho1_out) w->rho1_out[idx] = rho1;
             continue;
         }
+        if (!eng->need_coul && !eng->need_gaunt && !eng->need_breit) continue; /* V_ne and AOM are done */
         const double w_abs = fabs(w1);
         const double wt_scale = (w_abs < 1e-8) ? fmin(1e4, 1e-8 / fmax(1e-12, w_abs))
                                                : (1.0 / fmax(1.0, w_abs));

@@ -136,6 +136,21 @@ Automated engineering agents and verification workflows are first-class citizens
      each orbit on the density, checks one image as above, and starts the zone search from the representatives.
      `--symmetry off` and the `report` mode run the search as it was, and `c_cps_orbit` gives the work of the two for six
      molecules.
+   - **Four-component runs.** A four-component run takes its group from one four-component certificate for the flow, the
+     orbits of its basins and its molecular reference. A library call certifies once, installs the state for the call and
+     removes it; with ghost centres the group of the state acts on the real centres, which are those the flow sees. A basin
+     that is the image of another has the $V_{\mathrm{ne}}$, $V_{\mathrm{ee}}$ and energies of its representative. Its density
+     pass, its $V_{\mathrm{ne}}$ and its share of the compression are skipped when its sample points are verified, point by point,
+     to be the images of the representative's under an operation of the group, and are computed as before when they are not;
+     the orbital-resolved overlap $S_A(p,q)$ is accumulated on the points of every basin, because it rotates with the spinor
+     representation, which the state does not yet certify. An orbit member whose population differs from its representative's
+     by more than the flow's tolerance, that is a nucleus where the representative is not, whose nucleus the operation does
+     not carry onto its own, or whose charge differs, is computed on its own. The certificate tests scalar observables, and
+     the Gaunt and Breit terms contract the spin structure, which a state that is not covariant under the joint rotation of
+     space and spin does not carry through an operation that the certificate accepts: the copy of the two-electron terms is
+     therefore checked at run time, at a few of the representative's points of largest $w\rho$ and at their images, term by
+     term on its own scale (a difference above $10^{-4}$ refuses the operation, its basins are computed on their own, and the
+     summary line of the run says how many).
 2. **Principle 2 — Analytic Derivatives and Analytic Integrals Over Finite Differences and Fixed Quadrature:**
    - Spatial derivatives of the basis functions (orders `0..64`, `AIM_AO_JET_MAX_ORDER = 64`, `AIM_AO_JET_NCOMP(64) = 47905`, `aim_eval_ao_jet`, Section 4.5), of the densities of molecular and two-component handles (orders `0..2` in batches, `0..64` judged at one point capped optionally via `jet.max_order` / `--jet-max-order`, `aim_eval_density_jet`, Section 4.6) and of periodic densities (orders `0..2`), McMurchie–Davidson 1-electron ($S, T, V_{\mathrm{ne}}, V_{\mathrm{EDF}}$) and 2-electron ($(\mu\nu|\kappa\lambda)$, $\varphi_e$, $𝐄_e$, $𝐄_\nu$) Gaussian integrals, Melnikov zero-flux surface transport derivatives, coupled-perturbed analytic response (`d^2 E / dF^2`, nuclear magnetic shieldings, cusp derivatives, and 1-electron Hylleraas `d alpha / dR`), and `KS/KR-SA-GASSCF` Z-vector orbital-response gradients are evaluated strictly analytically. Runtime finite differences are banned in library and header sources (`src/`, `include/`) and statically rejected by `aim_lint` (`LINT FD_POLICY`), being permitted solely inside validation tests. Numerical integrations that lack closed-form analytic integrals route exclusively through the centralized error-controlled adaptive quadrature engine in `src/aim_quad.c` (`quad.tol`, `quad.max_radial_panels`, `quad.max_lebedev`); standalone fixed-step or fixed-order quadrature rules (trapezoidal, Simpson, composite midpoint, hardcoded Gauss–Legendre / Gauss–Laguerre / Lebedev counts) are forbidden and statically rejected by `aim_lint`.
    - **Two-tier analytical Gaussian density-fitting accelerator and 3-mode evaluation ladder (`exact`, `polish`, `only`):** Every quantitative and graphical entry point obeys an explicit three-mode evaluation switch (`--df <exact|polish|only>`, with `--df=off` aliasing `exact` and `--cartoon` / `--df=cartoon` aliasing `only`; C ABI `AIM_DF_MODE_{EXACT,POLISH,ONLY}`):
