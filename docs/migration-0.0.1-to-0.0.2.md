@@ -149,7 +149,7 @@ still loads; a program that parses the new output must use the new names.
 
 | Where | 0.0.1 | 0.0.2 |
 | --- | --- | --- |
-| CLI flags | `--iqa off\|on\|auto`, `--no-iqa`, `--iqa-curvature` | `--bie off\|on\|auto`, `--no-bie`, `--bie-curvature`; the old flags are refused with exit status 2 and a message |
+| CLI flags | `--iqa off\|on\|auto`, `--no-iqa`, `--iqa-curvature` | `--bie off\|on\|auto`, `--no-bie`, `--bie-curvature`; the old flags are refused by every subcommand with exit status 2 and the message "use --bie" |
 | `aim bundle` positional argument | `<iqa_0_1_2>` | `<bie_0_1_2>` (same values) |
 | parameter | `basin.iqa_mode` | `basin.bie_mode` |
 | AIM-H5 | `/aim/iqa`, `/aim/basins/E_IQA`, `/aim/basins/V_IQA`, `has_iqa` | `/aim/bie`, `/aim/basins/E_BIE`, `/aim/basins/V_BIE`, `has_bie` |
@@ -158,6 +158,9 @@ still loads; a program that parses the new output must use the new names.
 | `aim run --json` | `iqa_requested`, `has_iqa`, `sum_E_IQA` | `bie_requested`, `has_bie`, `sum_E_BIE` |
 | `aim run` summary line (`MOL`) | `has_iqa=<0\|1> ... E_IQA=<hartree>` | `has_bie=<0\|1> ... E_BIE=<hartree>` |
 | source files and tests | `src/aim_wfx_4c_iqa.c`, `examples/example_h2_iqa.c`, `c_example_h2_iqa`; `example_bader_keith_revisited`; `test_bader_keith_oviedo_corpus` | `aim_wfx_4c_bie.c`, `example_h2_bie.c`, `c_example_h2_bie`; `example_keith_bader_revisited`; `test_keith_bader_oviedo_corpus` |
+
+Exit statuses, the library status codes, the `aim verify --audit` verdicts (`passed`, `partial`, `failed`) and the documents that the
+CLI writes are specified in HOST_SYNC_SPEC.md, section "The CLI and result contract".
 
 ## 7. New in 0.0.2 (nothing to migrate; listed so that a bridge can use it)
 

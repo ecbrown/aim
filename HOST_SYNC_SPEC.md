@@ -148,6 +148,141 @@ bridge written against 0.0.1 (changed argument lists, the IQA to BIE renames, st
 [docs/migration-0.0.1-to-0.0.2.md](docs/migration-0.0.1-to-0.0.2.md); a Fortran `interface` block is not checked by a compiler
 and needs the same edits.
 
+## The CLI and result contract
+
+What a host runner (a campaign script, a CI job, a CTest wrapper) may rely on in 0.0.2. Three results are kept apart: the library
+status code of a function, the exit status of the `aim` process, and the documents the process writes. `tests/test_cli_contract.c`
+(CTest `c_cli_contract`) pins the numeric values, the exit statuses, the `--iqa` refusal, the audit status token and the keys of the
+run summary; the rules for each term of a host's energy manifest are in CONVENTIONS.md 4.4 (item 5).
+
+### Library status codes (`enum aim_status`, `include/aim/export.h`)
+
+A function returns `AIM_OK` or a negative code. Any other negative value, and `-7`, which is not assigned and never returned, is a failure.
+
+| Code | Name | Meaning | A host runner |
+| --- | --- | --- | --- |
+| 0 | `AIM_OK` | done | continues |
+| -1 | `AIM_ERR_ARG` | a null or inconsistent argument; nothing written | fixes the caller |
+| -2 | `AIM_ERR_NOMEM` | an allocation failed | stops the unit |
+| -3 | `AIM_ERR_RANGE` | a count, capacity or value is outside its range (a capacity too small for the result; two charged centres at one point) | enlarges the buffer or refuses the input |
+| -4 | `AIM_ERR_IO` | a file cannot be opened, written or replaced | stops the unit |
+| -5 | `AIM_ERR_PARSE` | the file is malformed or incomplete (a count that does not match its block, a missing `<End of WFX File>`, an electron count that differs from `<Number of Electrons>` by more than 1e-3, a manifest that violates its limits) | records the export as defective; it is not a bug of the analysis |
+| -6 | `AIM_ERR_CONVERGE` | the work finished without meeting its tolerance, or a result it needs is not usable. The functions that document it (`aim_integrate_basins*`, `aim_integrate_density_basins*`, `aim_h5_run_project*`) have written every output | keeps the output as uncertified; reads `aim_basin_report.converged` per basin; never reports it as converged |
+| -7 | (unassigned) | never returned | treats it as a failure |
+| -8 | `AIM_ERR_UNSUPPORTED` | the data cannot be represented, or do not determine the requested quantity (basin interaction energies on a handle with no pair density, an energy of an operator aim does not evaluate, a four-component file given to the scalar loader, a build without HDF5) | records the observable as unavailable or unresolved, with the reason; does not substitute another quantity |
+| -9 | `AIM_ERR_PRECISION` | a derivative may have lost more than half its digits (`aim_eval_density_jet`); every output is written | reads `imprecise_out` |
+| -10 | `AIM_ERR_LEGACY_WALLED` | a literature-comparison function was called without the build option and the opt-in argument | stops; the canonical call is `aim_integrate_*` with `compute_bie` |
+
+### Exit status of `aim`
+
+| Status | Meaning |
+| --- | --- |
+| 0 | the command did what was asked. For `aim run`, a library status of -6 (a basin not converged) is still 0: the container is written, the `FILE` line says `run_rc=-6`, and the summary's `status` is `completed_with_warning` (`completed` with `run_rc` 0 otherwise). A host reads `status` and the audit; the exit status alone does not say that a run converged. For `aim verify --audit` the exit status is 0 for `status=passed` and `status=partial`. |
+| 1 | the command ran and failed: an input that cannot be read or is not what the command needs, a computation that did not finish (any `aim run` status other than 0 and -6), a refusal to overwrite a file that is not an AIM container, `aim verify --audit` with `status=failed`, `aim verify --qc-energy` that is not `qc_energy=passed` (failed or unresolved). |
+| 2 | usage: an unknown subcommand or option, a missing or ill-formed argument, a request refused before any work (`--selector` with an unavailable field, `--legacy` in a build without it, `--qc-energy` on a WFX or JSON target), and the pre-0.0.2 flags `--iqa`, `--no-iqa` and `--iqa-curvature` of any subcommand. The last print `ERROR: --iqa was renamed in 0.0.2: use --bie ...` and write nothing. |
+
+No other status is used. A signal or a crash is the host's to detect.
+
+### `aim verify --audit`
+
+One line per molecule (a multi-molecule project is audited molecule by molecule, and the exit status is 1 when any is `failed`). The line
+starts with two blanks and `AUDIT <label>`, then `key=value` tokens separated by single blanks (no blank inside a value), and always ends
+with `status=<passed|partial|failed>` and a newline. The tokens a runner needs:
+
+| Token | Values |
+| --- | --- |
+| `domain=` | `molecular`, `spinor` or `periodic` |
+| `electrons=`, `dN=`, `tol_N=` | the independent electron count, the regional sum minus it, and the tolerance (electrons) |
+| `chi=`, `cp_flags=`, `unconverged=` | Euler characteristic of the critical points, search flags, number of unconverged basins (`unavailable` when no integration evidence was stored) |
+| `sum_L=`, `tol_L=`, `max_basin_K_minus_G_minus_L=` | Laplacian closure over the basins and the per-basin kinetic identity (hartree) |
+| `energy_closure=` | `passed`, `failed`, `unresolved`, `unavailable` (no basin energies to close on) or `unverified`; with `energy_operator=`, `E_ref=`, `dE=`, `tol_E=` (hartree) |
+| `native_terms=` | `passed`, `unresolved` or `failed`: the term-by-term comparison with the host's `<AIM Native Energy Terms>`; `native_terms_reason=` names why nothing or not everything was compared; `native_terms_unevaluated=` lists the host terms aim did not compare; `native_terms_approximation=` the declared two-electron approximation; `dE_<term>=` the residuals (hartree) |
+| `external_charges=`, `external_charge_self_energy=` | the number of external point charges and the repulsion among them that the host's Hamiltonian omits (hartree, signed) |
+| `unresolved=` | the comma-separated list of every item that was neither confirmed nor refuted |
+| `status=` | see below |
+
+| `status=` | Meaning | Exit |
+| --- | --- | --- |
+| `passed` | every check that was made passed, and nothing is unresolved or unavailable | 0 |
+| `partial` | nothing failed, but at least one item is unresolved or unavailable; each is named in `unresolved=` (an absent manifest, a host term aim does not evaluate such as `exchange_correlation`, `dkh_one_electron_correction` or `ecp`, a one-electron operator aim does not evaluate, a declared two-electron approximation, no basin energy to close on) | 0 |
+| `failed` | any residual above its tolerance, any inconsistent topology or population, a `df_only` (non-research) container (`reason=non_research_df_only`) | 1 |
+
+A campaign marks a molecule `completed` only when the audit reconciles every manifest term or names the unresolved ones: `passed` is the
+first case, `partial` the second, and the names after `unresolved=` go into the qualification record (section "Qualification receipt
+template"). `partial` is never reported as `passed`. Regional closure against aim's own molecular value cannot see an omitted term, so
+the term comparison is the check that can. `aim verify --qc-energy <operator> <native_Ha> <tol_mol> <tol_reg> <tol_end> <file>` adds
+` qc_energy=passed|failed|unresolved` with the three signed residuals `dE_mol_native=`, `dE_reg_mol=`, `dE_reg_native=`; only `passed`
+exits 0: an `unresolved` comparison carries `reason=` (an operator that does not match, a state that is not selected and converged, a
+declared approximation, no regional energy) and also ends the line with `status=failed`.
+
+### Result documents
+
+Three documents are not the same thing and none replaces another.
+
+**1. `aim.result.v1`, the result envelope.** The strict schema is `schemas/aim-result-v1.schema.json` (JSON Schema 2020-12;
+`additionalProperties` is false at every level). In 0.0.2 aim does not write this envelope (`aim run` writes no `/aim/result_v1`: the flag
+`has_result_v1` is absent or 0); the host's receipt tooling assembles it from the run and checks it against the schema, binding the
+input, the AIM-H5 container and the aim bundle by digest.
+
+| Field | Type | Required | Content |
+| --- | --- | --- | --- |
+| `schema` | the string `"aim.result.v1"` | yes | |
+| `created_utc` | string, RFC 3339 date-time | no | when the envelope was made, UTC |
+| `provenance.input_sha256` | 64 lowercase hexadecimal digits | yes | digest of the input state file |
+| `provenance.input_uri` | non-empty string | no | its name or URI |
+| `provenance.producer.name`, `.version` | non-empty strings | yes | the program that produced the numbers |
+| `provenance.producer.source_sha256` | 64 hex digits | no | digest of the producer's source (for aim: `aim.c` of the bundle) |
+| `selection.field`, `selection.selector` | non-empty strings | yes | the field analysed and the selector that partitioned space |
+| `selection.frame.id` (`.description`) | non-empty string (string) | yes (no) | the frame or slice of the field, `none` when there is none |
+| `selection.units` | object with at least one property; each value a non-empty string | yes | the unit of each class of quantity used, e.g. `"energy": "hartree"`, `"population": "electron"`, `"length": "bohr"` |
+| `quantities` | object with at least one property; names match `^[A-Za-z][A-Za-z0-9_.-]*$` | yes | one entry per quantity, below |
+| `arrays` | object (may be empty); the same names | yes | one entry per array, below |
+| `metadata` | object | no | anything else; not interpreted |
+
+A quantity is one of three objects, each with `unit` (non-empty string) and optional `description`:
+`{"status": "available", "value": <number>}`; `{"status": "available", "array": "<name of an entry of arrays>"}`; or
+`{"status": "unavailable" | "not_computed" | "not_applicable" | "indeterminate", "value": null, "reason": "<non-empty>"}`. A quantity that is not
+available is never a number: it carries `null` and the reason. An array is `{"dtype": "float64", "shape": [<1 to 8 non-negative integers>],
+"order": "row-major", "unit": <string>, "sha256": <64 hex digits>, ...}` with exactly one of `"data": [<numbers>]` or
+`"storage": {"format": "hdf5", "file": "<name>.h5", "dataset": "/arrays/<name>"}`. The digest is of the array's IEEE binary64
+little-endian bytes in row-major order (the receipts use that definition; the schema checks only its form). Every
+number is finite: a value that cannot be represented is `unavailable`, not `NaN` or `Infinity`, which JSON does not have.
+
+**2. The run summary of `aim run --json <file>`.** It has no `schema` key and is not the envelope. One object, written atomically; a
+number that is not finite is `null`. Units: electrons, hartree, bohr, seconds.
+
+| Key | Type | Content |
+| --- | --- | --- |
+| `engine_version` | string | `AIM_VERSION_STRING` of the library |
+| `status` | `"completed"` or `"completed_with_warning"` | the second when `run_rc` is not 0 or a basin is unconverged |
+| `run_rc` | integer | the library status of the run: 0, or -6 (written, not certified) |
+| `bie_requested`, `ints_requested`, `ints_effective` | integers | `--bie` mode (0 off, 1 on, 2 auto), `--ints` (-1 auto, 0, 1, 2) and the level actually populated |
+| `in_wfx`, `in_h5`, `out_h5`, `out_wfx` | string or `null` | the paths of the run (`out_h5` is `null` when only a WFX was asked) |
+| `selector` | object | `requested`, `effective`, `descriptor`, `transform`, `frame`, `representation`, `tier`, `best_case_tier`, `marks_met`, `rho_alias_to_J0_space`, `marks` (`M1` to `M5`) |
+| `diagnostics_requested`, `diagnostics_h5_group` | unsigned integer, string or `null` | bit set of `--diagnostic`; `/aim/diagnostics` when requested |
+| `libver` | two integers | HDF5 format bounds of the container |
+| `n_cps`, `counts_nbrc`, `euler` | integer, four integers, integer | critical points, their numbers `[n, b, r, c]` and `n - b + r - c` |
+| `n_atoms`, `n_unconverged_basins` | integers | basins integrated, and those that did not converge |
+| `sum_N`, `sum_L`, `sum_G`, `sum_K` | numbers | electrons in all basins; the sums of `L = K - G`, `G`, `K` (hartree) |
+| `has_bie`, `is_4c`, `sum_E_BIE` | integer, integer, number | basin interaction energies present, four-component, their sum (hartree) |
+| `native_status`, `native_operator`, `native_reason`, `sum_E_native`, `ref_E_native`, `host_native_total`, `native_minus_host`, `native_state_matches`, `native_terms`, `native_unevaluated` | | present only for a four-component file with a native host operator record: `native_terms` maps `one_electron`, `nuclear_repulsion`, `two_electron`, `small_small_model` to `{aim, host, residual}` (hartree) |
+| `n_external_charges`, `external_charge_self_energy` | integer, number | present only when external point charges exist (hartree, signed) |
+| `n_traced_paths`, `n_path_points`, `has_approx_density`, `has_integrals` | integers | |
+| `eval_mode`, `research_grade` | `"exact"`, `"df_polish"` or `"df_only"`; 1 or 0 | a `df_only` container is not research grade and fails `--audit` |
+| `scale_factor`, `density_cutoff`, `population_tolerance`, `density_cutoff_override`, `population_tolerance_override` | numbers, integers | the effective settings (density in electrons per bohr cubed, population in electrons) |
+| `df_options` | object or `null` | the density-fitting construction options when a fit is stored |
+| `wall_sec` | number | wall time of the analysis |
+
+**3. The MCP run receipt `aim.mcp.run-receipt.v1`,** written beside the container by the `aim_run` tool of `aim mcp`: `schema`, `run_status`
+(`completed` or `completed_with_warning`), `scientific_status` (`passed`, `failed` or `unresolved`), `reservation_id`, `input`
+(`path`, `file_path`, `sha256`), `output` (`aimh5_path`, `aimh5_sha256`, `receipt_path`), `state` (the state identity), `settings`,
+`topology`, `basin_integration`, `population_closure`, `bie`, `native_reference`, `aim_molecular`, `energy_closure` (the three
+residuals, each with `residual_hartree`, `tolerance_hartree`, `numeric_status` and `qualification_status`) and `engine.version`.
+`scientific_status` is `passed` only when the state is selected, solved and converged, the native operator is declared as
+`nonrelativistic_coulomb`, all three residuals are within the tolerances given in the call, the population closes, and the basin
+integration is converged with its errors recorded; it is `failed` when a residual or the population is outside its tolerance, and
+`unresolved` otherwise.
+
 ## Historical host sync notes through 2026-12-05
 
 State 2026-12-04: DIRAC, Dalton, OpenMolcas, PySCF carried hosted v1.4.0 (branch ecbrown, clean, level with the

@@ -468,15 +468,16 @@ static void write_json_f64(FILE *fp, double v)
 }
 
 /* Basin interaction energies were requested with --iqa before 0.0.2. IQA now names only the literature
- * method behind --legacy oviedo-iqa, so the old spelling is refused rather than aliased. */
+ * method behind --legacy oviedo-iqa, so the old spelling is refused rather than aliased: exit status 2, and a message
+ * that says what to type. main() asks every subcommand, so that no command reads the old flag as something else. */
 static int cli_reject_iqa_flag(const char *arg)
 {
     if (!arg || strncmp(arg, "--", 2) != 0) return 0;
     const char *f = arg + 2;
     if (strncmp(f, "no-", 3) == 0) f += 3;
     if (strncmp(f, "iqa", 3) != 0 || (f[3] != '\0' && f[3] != '-' && f[3] != '=')) return 0;
-    fprintf(stderr, "ERROR: %s was renamed to the basin interaction energies flag (--bie, --no-bie, --bie-curvature); "
-                    "IQA now names only the literature method (--legacy oviedo-iqa)\n", arg);
+    fprintf(stderr, "ERROR: %s was renamed in 0.0.2: use --bie (--bie off|on|auto, --no-bie, --bie-curvature), the basin "
+                    "interaction energies; IQA now names only the literature method (--legacy oviedo-iqa)\n", arg);
     return 1;
 }
 
@@ -6033,6 +6034,10 @@ int main(int argc, char **argv)
     if (argc < 2) {
         print_usage(stderr);
         return 2;
+    }
+
+    for (int i = 2; i < argc; ++i) {
+        if (cli_reject_iqa_flag(argv[i])) return 2;
     }
 
     if (strcmp(argv[1], "run") == 0) return cmd_run(argc, argv);

@@ -569,6 +569,38 @@ aim verify mol_refined.aimh5
 
 Interactive 3D molecular graphs export directly from C17. Use `aim_scene_export_u3d` for a U3D asset, `aim_scene_export_web_js` for the browser canvas, and `aim_scene_export_svg` for a vector drawing. `aim serve --port 8765 --file mol.aimh5` provides a loopback HTTP summary.
 
+[[sec-cli-contract]]
+==== Exit statuses, audit verdicts, and return codes
+
+A host runner reads three results apart: the exit status of `aim`, the verdict token of `aim verify --audit`, and the library return code of a function. HOST_SYNC_SPEC.md lists every field of the documents the CLI writes.
+
+[cols="1,4",options="header"]
+|===
+|Exit status |Meaning
+|0 |The command did what was asked. `aim run` also exits 0 when a basin is not converged (return code -6): the container is written, the `FILE` line says `run_rc=-6`, and the summary's `status` is `completed_with_warning`. `aim verify --audit` exits 0 for `status=passed` and `status=partial`.
+|1 |The command ran and failed: unreadable input, a computation that did not finish, a refused overwrite of a file that is not an AIM container, `aim verify --audit` with `status=failed`, or a `--qc-energy` comparison that is not `qc_energy=passed`.
+|2 |Usage: an unknown subcommand or option, a missing or ill-formed argument, or a request refused before any work, including the pre-0.0.2 flags `--iqa`, `--no-iqa` and `--iqa-curvature`, which print "use --bie".
+|===
+
+The audit line ends with `status=passed` (every check that was made passed and nothing is unresolved), `status=partial` (nothing failed, but the items named after `unresolved=` were neither confirmed nor refuted: an absent host energy manifest, a host term AIM does not evaluate, a declared two-electron approximation, no basin energy to close on) or `status=failed` (any residual above its tolerance or any inconsistency). Report `partial` as `partial`; it is never `passed`.
+
+[cols="1,2,4",options="header"]
+|===
+|Code |Name |Meaning
+|0 |`AIM_OK` |Done.
+|-1 |`AIM_ERR_ARG` |A null or inconsistent argument; nothing is written.
+|-2 |`AIM_ERR_NOMEM` |An allocation failed.
+|-3 |`AIM_ERR_RANGE` |A count, capacity or value is outside its range.
+|-4 |`AIM_ERR_IO` |A file cannot be opened, written or replaced.
+|-5 |`AIM_ERR_PARSE` |The file is malformed or incomplete.
+|-6 |`AIM_ERR_CONVERGE` |The work finished without meeting its tolerance. Where the function documents it, every output is written: keep it as uncertified and read the per-basin `converged` flag.
+|-8 |`AIM_ERR_UNSUPPORTED` |The data cannot be represented or do not determine the requested quantity, for example basin interaction energies without a pair density. Record the observable as unavailable; do not substitute another.
+|-9 |`AIM_ERR_PRECISION` |A derivative may have lost more than half its digits; every output is written.
+|-10 |`AIM_ERR_LEGACY_WALLED` |A literature-comparison function was called without the build option and the opt-in argument.
+|===
+
+Code -7 is not assigned. The JSON written by `aim run --json` is a run summary; the strict `aim.result.v1` envelope is a separate document with its own schema, `schemas/aim-result-v1.schema.json`.
+
 ==== Agent workflows over MCP
 
 An MCP client launches `aim mcp` over standard input and output. Use `aim_inspect` for an export summary and `aim_selectors` for the available fields and their evidence marks. `aim_gasscf` summarizes the orbital and electron counts for a default AIM-guided active space. The `aim gasscf` CLI also accepts explicit basins and calculation options.

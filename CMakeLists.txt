@@ -1548,6 +1548,16 @@ target_compile_definitions(test_cli_defaults_c PRIVATE
 aim_apply_c_flags(test_cli_defaults_c FALSE)
 add_dependencies(test_cli_defaults_c aim_cli)
 add_test(NAME c_cli_defaults COMMAND test_cli_defaults_c)
+# The contract a host runner relies on: status code values, exit statuses, --iqa refused with "use --bie", the audit
+# status token and the run summary keys.
+add_executable(test_cli_contract_c tests/test_cli_contract.c)
+target_link_libraries(test_cli_contract_c PRIVATE aim)
+target_compile_definitions(test_cli_contract_c PRIVATE
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+aim_apply_c_flags(test_cli_contract_c FALSE)
+add_dependencies(test_cli_contract_c aim_cli)
+add_test(NAME c_cli_contract COMMAND test_cli_contract_c)
 if(AIM_HEADER_CXX_CMD)
   if(MSVC)
     set(_aim_cxx_hosted_inc "/I${AIM_HOSTED_DIR}")
