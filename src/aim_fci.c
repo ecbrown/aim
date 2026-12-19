@@ -2534,6 +2534,192 @@ static int32_t aim_stark_eval_mat_jet(
     return AIM_OK;
 }
 
+/* A density matrix of rank one, P0 = c c^T, is rho = phi^2 with the orbital phi = c . chi, and the first-order response
+ * of such a state in a field, P1 = c e^T + e c^T, is rho1 = 2 phi phi1 with phi1 = e . chi. Every ratio that the
+ * zero-flux surface needs, d rho / d theta over d rho / du and the field derivative of it, then carries the factor phi
+ * in numerator and denominator. Where a diffuse basis makes phi change sign far out, rho and its gradient vanish on the
+ * zero surface and the ratio is 0/0 in the density form; the orbital form cancels phi analytically and is regular
+ * through a simple zero (CONVENTIONS.md, Principle 5). A density of higher rank has no common factor, and its
+ * gradient vanishes only at its critical points, so it keeps the density form. */
+typedef struct aim_stark_orbital {
+    double *c;            /* [nao], phi = c . chi */
+    double *e;            /* [nao], phi1 = e . chi */
+    double  sigma;        /* sign of phi at both nuclei, the sign of the region the nuclei lie in */
+    int     zero_surface; /* phi has a sign change on a probed ray; the regions beyond it are not atoms */
+} aim_stark_orbital;
+
+static void aim_stark_orbital_free(aim_stark_orbital *orb)
+{
+    if (!orb) return;
+    free(orb->c);
+    free(orb->e);
+    memset(orb, 0, sizeof(*orb));
+}
+
+/* phi, grad phi (v[0..3]) and, from an order-2 jet, phi_xx, phi_xz, phi_zz (h[0..2]). */
+static void aim_stark_orbital_jet(
+    int32_t nao, int order, const double *ao, const double *coef, double v[4], double h[3])
+{
+    for (int k = 0; k < 4; ++k) {
+        const size_t off = (size_t)k * (size_t)nao;
+        double s = 0.0;
+        for (int32_t mu = 0; mu < nao; ++mu) s += coef[mu] * ao[off + (size_t)mu];
+        v[k] = s;
+    }
+    if (h && order >= 2) {
+        const size_t oxx = 4u * (size_t)nao, oxz = 6u * (size_t)nao, ozz = 9u * (size_t)nao;
+        double hxx = 0.0, hxz = 0.0, hzz = 0.0;
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            hxx += coef[mu] * ao[oxx + (size_t)mu];
+            hxz += coef[mu] * ao[oxz + (size_t)mu];
+            hzz += coef[mu] * ao[ozz + (size_t)mu];
+        }
+        h[0] = hxx;
+        h[1] = hxz;
+        h[2] = hzz;
+    }
+}
+
+static double aim_stark_orbital_value_at(const aim_wfn *w, const double *coef, const double xyz[3], double *ao)
+{
+    if (aim_eval_ao_jet(w, xyz, 0, ao) != AIM_OK) return NAN;
+    double s = 0.0;
+    for (int32_t mu = 0; mu < w->nao; ++mu) s += coef[mu] * ao[mu];
+    return s;
+}
+
+/* Factor (P0, P1) of a one-electron density as above. *found is set only when P0 has rank one and P1 acts inside
+ * the span of its orbital, both within rounding, and phi has one sign at the two nuclei; otherwise the density form
+ * is used. */
+static int32_t aim_stark_orbital_factor(
+    const aim_wfn *w, const aim_fci_rspt_data *rspt, aim_stark_orbital *orb, int *found)
+{
+    *found = 0;
+    memset(orb, 0, sizeof(*orb));
+    const int32_t nao = w->nao;
+    const size_t n = (size_t)nao;
+    int32_t jmax = 0;
+    double pmax = 0.0, p1max = 0.0;
+    for (int32_t i = 0; i < nao; ++i) {
+        const double d = rspt->P0_ao[(size_t)i * n + (size_t)i];
+        if (d > pmax) { pmax = d; jmax = i; }
+    }
+    if (!(pmax > 0.0) || !isfinite(pmax)) return AIM_OK;
+    double *c = (double *)calloc(n, sizeof(double));
+    double *e = (double *)calloc(n, sizeof(double));
+    double *p1c = (double *)calloc(n, sizeof(double));
+    if (!c || !e || !p1c) { free(c); free(e); free(p1c); return AIM_ERR_NOMEM; }
+    const double root = sqrt(pmax);
+    for (int32_t i = 0; i < nao; ++i) c[i] = rspt->P0_ao[(size_t)i * n + (size_t)jmax] / root;
+    double dev = 0.0;
+    for (int32_t i = 0; i < nao && dev <= 1e-10 * pmax; ++i) {
+        for (int32_t j = 0; j < nao; ++j) {
+            const double r = fabs(rspt->P0_ao[(size_t)i * n + (size_t)j] - c[i] * c[j]);
+            if (r > dev) dev = r;
+        }
+    }
+    int ok = (dev <= 1e-10 * pmax);
+    if (ok) {
+        int32_t rc = aim_dgemv(0, nao, nao, 1.0, rspt->P1z_ao, c, 0.0, p1c);
+        if (rc != AIM_OK) { free(c); free(e); free(p1c); return rc; }
+        double cc = 0.0, cpc = 0.0;
+        for (int32_t i = 0; i < nao; ++i) { cc += c[i] * c[i]; cpc += c[i] * p1c[i]; }
+        for (int32_t i = 0; i < nao; ++i) e[i] = (p1c[i] - c[i] * cpc / (2.0 * cc)) / cc;
+        for (size_t k = 0; k < n * n; ++k) p1max = fmax(p1max, fabs(rspt->P1z_ao[k]));
+        double dev1 = 0.0;
+        for (int32_t i = 0; i < nao; ++i) {
+            for (int32_t j = 0; j < nao; ++j) {
+                const double r = fabs(rspt->P1z_ao[(size_t)i * n + (size_t)j] - (c[i] * e[j] + e[i] * c[j]));
+                if (r > dev1) dev1 = r;
+            }
+        }
+        ok = isfinite(dev1) && dev1 <= 1e-8 * fmax(p1max, 1e-300) + 1e-14 * pmax;
+    }
+    free(p1c);
+    if (ok) {
+        double *ao = (double *)calloc((size_t)AIM_AO_JET_NCOMP(2) * n, sizeof(double));
+        if (!ao) { free(c); free(e); return AIM_ERR_NOMEM; }
+        const double phi_lo = aim_stark_orbital_value_at(w, c, &w->atom_xyz[0], ao);
+        const double phi_hi = aim_stark_orbital_value_at(w, c, &w->atom_xyz[3], ao);
+        free(ao);
+        ok = isfinite(phi_lo) && isfinite(phi_hi) && phi_lo != 0.0 && phi_hi != 0.0 &&
+             ((phi_lo > 0.0) == (phi_hi > 0.0));
+        if (ok) orb->sigma = (phi_lo > 0.0) ? 1.0 : -1.0;
+    }
+    if (!ok) { free(c); free(e); return AIM_OK; }
+    orb->c = c;
+    orb->e = e;
+    *found = 1;
+    return AIM_OK;
+}
+
+/* Probe phi on rays of constant eta from the midpoint outward. A ray with one sign change meets one zero surface; the
+ * region beyond it is not part of an atom (CONVENTIONS.md, K3). A ray with two or more would need the connectivity of
+ * the lobes and is refused with AIM_ERR_UNSUPPORTED rather than classified by sign alone. */
+static int32_t aim_stark_orbital_scan(
+    const aim_wfn *w, aim_stark_orbital *orb, double a, double mid, double umax, double *ao)
+{
+    enum { RAYS = 17, STEPS = 800 };
+    int max_changes = 0;
+    for (int ray = 0; ray < RAYS; ++ray) {
+        const double th = AIM_FCI_PI * (double)ray / (double)(RAYS - 1);
+        const double st = sin(th), ct = cos(th);
+        int changes = 0;
+        double last = orb->sigma;
+        for (int k = 1; k <= STEPS; ++k) {
+            const double u = umax * (double)k / (double)STEPS;
+            const double xyz[3] = {w->atom_xyz[0] + a * sinh(u) * st, w->atom_xyz[1], mid + a * cosh(u) * ct};
+            const double phi = aim_stark_orbital_value_at(w, orb->c, xyz, ao);
+            if (!isfinite(phi)) return AIM_ERR_CONVERGE;
+            if (phi == 0.0) continue;
+            const double s = (phi > 0.0) ? 1.0 : -1.0;
+            if (s != last) { ++changes; last = s; }
+        }
+        if (changes > max_changes) max_changes = changes;
+    }
+    if (max_changes >= 2) return AIM_ERR_UNSUPPORTED;
+    orb->zero_surface = (max_changes == 1);
+    return AIM_OK;
+}
+
+#define AIM_STARK_ETA_ROOTS_MAX 16
+
+/* Roots in (-1, 1) of phi(u, eta) = 0 on the ellipse of constant u, by the sign changes of phi at 129 Chebyshev points
+ * and bisection on each bracket. They are where the integrand of the atoms (the core) meets that of the regions beyond
+ * the zero surfaces, so the quadrature over eta takes them as panel edges and never integrates across a kink. */
+static int32_t aim_stark_orbital_eta_roots(
+    const aim_wfn *w, const aim_stark_orbital *orb, double a, double mid, double su, double cu,
+    double *ao, int32_t *n_out, double roots[AIM_STARK_ETA_ROOTS_MAX])
+{
+    enum { M = 128 };
+    *n_out = 0;
+    double eta_prev = -1.0, phi_prev = 0.0;
+    for (int k = 0; k <= M; ++k) {
+        const double eta = (k == 0) ? -1.0 : ((k == M) ? 1.0 : -cos(AIM_FCI_PI * (double)k / (double)M));
+        const double st = sqrt(fmax(0.0, (1.0 - eta) * (1.0 + eta)));
+        const double xyz[3] = {w->atom_xyz[0] + a * su * st, w->atom_xyz[1], mid + a * cu * eta};
+        const double phi = aim_stark_orbital_value_at(w, orb->c, xyz, ao);
+        if (!isfinite(phi)) return AIM_ERR_CONVERGE;
+        if (k > 0 && ((phi_prev > 0.0) != (phi > 0.0))) {
+            double lo = eta_prev, hi = eta;
+            const int up = (phi_prev > 0.0);
+            for (int it = 0; it < 200 && hi - lo > 4.0 * DBL_EPSILON; ++it) {
+                const double m = 0.5 * (lo + hi);
+                const double stm = sqrt(fmax(0.0, (1.0 - m) * (1.0 + m)));
+                const double pm[3] = {w->atom_xyz[0] + a * su * stm, w->atom_xyz[1], mid + a * cu * m};
+                const double phm = aim_stark_orbital_value_at(w, orb->c, pm, ao);
+                if (!isfinite(phm)) return AIM_ERR_CONVERGE;
+                if ((phm > 0.0) == up) lo = m; else hi = m;
+            }
+            if (*n_out >= AIM_STARK_ETA_ROOTS_MAX) return AIM_ERR_UNSUPPORTED;
+            roots[(*n_out)++] = 0.5 * (lo + hi);
+        }
+        eta_prev = eta;
+        phi_prev = phi;
+    }
+    return AIM_OK;
+}
+
 typedef struct aim_stark_sep1_ode {
     const aim_wfn           *w;
     const aim_fci_rspt_data *rspt;
@@ -2542,7 +2728,51 @@ typedef struct aim_stark_sep1_ode {
     double                  *ao;
     double                  *ap;
     int                      hit_tail;
+    const aim_stark_orbital *orb;
 } aim_stark_sep1_ode;
+
+/* The separatrix tangent d theta / d u and the field derivative of theta, theta1, in the orbital form: the density is
+ * rho = phi^2 and rho1 = 2 phi phi1, so rho_t / rho_u = phi_t / phi_u and
+ * d theta1 / du = [(phi_tt - s phi_ut) theta1 + (phi1_t - s phi1_u)] / phi_u. */
+static int32_t aim_stark_sep1_rhs_orbital(
+    aim_stark_sep1_ode *ctx, double u, double th, double th1, double *dy_out)
+{
+    const double su = sinh(u), cu = cosh(u), st = sin(th), ct = cos(th);
+    const double xyz[3] = {
+        ctx->w->atom_xyz[0] + ctx->a * su * st,
+        ctx->w->atom_xyz[1],
+        ctx->mid + ctx->a * cu * ct
+    };
+    int32_t rc = aim_eval_ao_jet(ctx->w, xyz, 2, ctx->ao);
+    if (rc != AIM_OK) return rc;
+    double p0[4], hp[3], p1[4];
+    aim_stark_orbital_jet(ctx->w->nao, 2, ctx->ao, ctx->orb->c, p0, hp);
+    aim_stark_orbital_jet(ctx->w->nao, 1, ctx->ao, ctx->orb->e, p1, NULL);
+    /* The tail cut-off needs the density and its gradient both negligible: next to a simple zero of phi the density
+     * is small but the orbital gradient is not, and the surface continues through it. */
+    if (p0[0] * p0[0] < 1e-13 && p0[1] * p0[1] + p0[3] * p0[3] < 1e-13) {
+        ctx->hit_tail = 1;
+        return AIM_ERR_CONVERGE;
+    }
+    const double xu = cu * st, zu = su * ct;
+    const double xt = zu, zt = -xu;
+    const double fu0 = xu * p0[1] + zu * p0[3];
+    const double ft0 = xt * p0[1] + zt * p0[3];
+    if (!(fabs(fu0) > 1e-300) || !isfinite(ft0 / fu0)) return AIM_ERR_CONVERGE;
+    const double s0 = ft0 / fu0;
+    const double fut0 = cu * ct * p0[1] - su * st * p0[3] +
+        ctx->a * (xu * xt * hp[0] + (xu * zt + zu * xt) * hp[1] + zu * zt * hp[2]);
+    const double ftt0 = -su * st * p0[1] - cu * ct * p0[3] +
+        ctx->a * (xt * xt * hp[0] + 2.0 * xt * zt * hp[1] + zt * zt * hp[2]);
+    const double fu1 = xu * p1[1] + zu * p1[3];
+    const double ft1 = xt * p1[1] + zt * p1[3];
+    const double dth1 = ((ftt0 - s0 * fut0) * th1 + (ft1 - s0 * fu1)) / fu0;
+    if (!isfinite(dth1)) return AIM_ERR_CONVERGE;
+    dy_out[0] = 1.0;
+    dy_out[1] = s0;
+    dy_out[2] = dth1;
+    return AIM_OK;
+}
 
 static int32_t aim_stark_sep1_rhs(void *user, const double *y, double *dy_out, double *aux_out)
 {
@@ -2551,6 +2781,7 @@ static int32_t aim_stark_sep1_rhs(void *user, const double *y, double *dy_out, d
     const double u = y[0], th = y[1], th1 = y[2];
     if (!isfinite(u) || !isfinite(th) || !isfinite(th1) || !(th > 0.0 && th < AIM_FCI_PI))
         return AIM_ERR_CONVERGE;
+    if (ctx->orb) return aim_stark_sep1_rhs_orbital(ctx, u, th, th1, dy_out);
     const double su = sinh(u), cu = cosh(u), st = sin(th), ct = cos(th);
     const double xyz[3] = {
         ctx->w->atom_xyz[0] + ctx->a * su * st,
@@ -2603,6 +2834,7 @@ typedef struct aim_stark_rspt_eta_ctx {
     int                      atom_lo;
     int                      need_lchem;
     int                      nphi;
+    const aim_stark_orbital *orb;
 } aim_stark_rspt_eta_ctx;
 
 typedef struct aim_stark_rspt_u_state {
@@ -2613,6 +2845,8 @@ typedef struct aim_stark_rspt_u_state {
     int32_t ode_rleft;
     int     ode_init;
     int     hit_tail;
+    int     hit_zero;   /* the surface met a zero surface of the orbital at u_zero and ends there */
+    double  u_zero;
     double  th0;
     double  th1;
 } aim_stark_rspt_u_state;
@@ -2649,7 +2883,7 @@ static int32_t aim_stark_rspt_eta_fn(double ct, double *f_out, void *user)
     double fac = (2.0 * AIM_FCI_PI / (double)c->nphi)
                * (c->a * c->a * c->a) * c->su * (c->cu * c->cu - ct * ct);
     double V0 = -c->Z_lo / (c->a * (c->cu + ct)) - c->Z_hi / (c->a * (c->cu - ct));
-    int ndim = c->need_lchem ? 6 : 3;
+    int ndim = c->need_lchem ? 9 : 6;
     memset(f_out, 0, (size_t)ndim * sizeof(double));
     for (int ip = 0; ip < c->nphi; ++ip) {
         double phi = 2.0 * AIM_FCI_PI * (double)ip / (double)c->nphi;
@@ -2663,9 +2897,20 @@ static int32_t aim_stark_rspt_eta_fn(double ct, double *f_out, void *user)
             rc = aim_stark_eval_mat_jet(c->w->nao, 1, c->ao, c->rspt->P1z_ao, c->ap,
                                         v1z, NULL, NULL);
         if (rc != AIM_OK) return rc;
-        f_out[0] += fac * v0[0];
-        f_out[1] += fac * v1z[0];
-        f_out[2] += fac * z * v1z[0];
+        /* Beyond a zero surface of a one-orbital density the point belongs to no atom: it is counted in the outer
+         * outputs [3..5], never in the populations of the two atoms [0..2]. */
+        double core = 1.0;
+        if (c->orb && c->orb->zero_surface) {
+            double phi_orb = 0.0;
+            for (int32_t mu = 0; mu < c->w->nao; ++mu) phi_orb += c->orb->c[mu] * c->ao[mu];
+            core = (c->orb->sigma * phi_orb > 0.0) ? 1.0 : 0.0;
+        }
+        f_out[0] += fac * v0[0] * core;
+        f_out[1] += fac * v1z[0] * core;
+        f_out[2] += fac * z * v1z[0] * core;
+        f_out[3] += fac * v0[0] * (1.0 - core);
+        f_out[4] += fac * v1z[0] * (1.0 - core);
+        f_out[5] += fac * z * v1z[0] * (1.0 - core);
         if (c->need_lchem) {
             double v2z[4], G2z = 0.0, v1x[4], v2x[4], G2x = 0.0;
             rc = aim_stark_eval_mat_jet(c->w->nao, 1, c->ao, c->rspt->P2z_ao, c->ap,
@@ -2677,11 +2922,70 @@ static int32_t aim_stark_rspt_eta_fn(double ct, double *f_out, void *user)
                 rc = aim_stark_eval_mat_jet(c->w->nao, 1, c->ao, c->rspt->P2x_ao, c->ap,
                                             v2x, &G2x, NULL);
             if (rc != AIM_OK) return rc;
-            f_out[3] += fac * (G0 + V0 * v0[0]);
-            f_out[4] += fac * (G2z + V0 * v2z[0] - c->rspt->qe_eff * z * v1z[0]);
-            f_out[5] += fac * (G2x + V0 * v2x[0] - c->rspt->qe_eff * pt[0] * v1x[0]);
+            f_out[6] += fac * (G0 + V0 * v0[0]);
+            f_out[7] += fac * (G2z + V0 * v2z[0] - c->rspt->qe_eff * z * v1z[0]);
+            f_out[8] += fac * (G2x + V0 * v2x[0] - c->rspt->qe_eff * pt[0] * v1x[0]);
         }
     }
+    return AIM_OK;
+}
+
+/* Layout of the u integrand and of its integral: the zero-field populations of atom 0 and atom 1 (the regions of the
+ * two atoms, bounded by the zero-flux surface and, for a one-orbital density, by its zero surfaces), the field
+ * derivatives of the population and of the z moment of each atom, the same three quantities of the regions beyond the
+ * zero surfaces, and for the one-electron L_chem closure the energy and the two second-order integrals. */
+enum {
+    AIM_STARK_U_N0 = 0,
+    AIM_STARK_U_N1 = 1,
+    AIM_STARK_U_DN0 = 2,
+    AIM_STARK_U_MU0 = 3,
+    AIM_STARK_U_MU1 = 4,
+    AIM_STARK_U_DN1 = 5,
+    AIM_STARK_U_NOUT = 6,
+    AIM_STARK_U_DNOUT = 7,
+    AIM_STARK_U_MUOUT = 8,
+    AIM_STARK_U_BASE = 9,
+    AIM_STARK_U_E = 9,
+    AIM_STARK_U_C2Z = 10,
+    AIM_STARK_U_C2X = 11,
+    AIM_STARK_U_LCHEM = 12
+};
+
+static double aim_stark_hermite3(double ua, double ub, double ya, double yb, double da, double db, double u)
+{
+    const double h = ub - ua, t = (u - ua) / h, t2 = t * t, t3 = t2 * t;
+    return (2.0 * t3 - 3.0 * t2 + 1.0) * ya + (t3 - 2.0 * t2 + t) * h * da +
+           (-2.0 * t3 + 3.0 * t2) * yb + (t3 - t2) * h * db;
+}
+
+/* The accepted step from (ua, ya) to (ub, yb) ended past a zero of the orbital on the surface. Locate it on the cubic
+ * Hermite interpolant of the step (an order-4 dense output built from the stored end values and slopes) and put the
+ * state there: the surface ends at that point. */
+static int32_t aim_stark_rspt_zero_event(
+    aim_stark_rspt_u_ctx *ctx, double ua, const double ya[3], const double da[3])
+{
+    aim_stark_rspt_u_state *s = &ctx->state;
+    const double ub = s->ode_y[0];
+    const double yb1 = s->ode_y[1], yb2 = s->ode_y[2];
+    const double db1 = s->ode_dy[1], db2 = s->ode_dy[2];
+    const aim_stark_sep1_ode *m = &ctx->mctx;
+    double lo = ua, hi = ub;
+    for (int it = 0; it < 200 && hi - lo > 4.0 * DBL_EPSILON * fmax(1.0, fabs(hi)); ++it) {
+        const double mid_u = 0.5 * (lo + hi);
+        const double th = aim_stark_hermite3(ua, ub, ya[1], yb1, da[1], db1, mid_u);
+        const double xyz[3] = {
+            m->w->atom_xyz[0] + m->a * sinh(mid_u) * sin(th), m->w->atom_xyz[1],
+            m->mid + m->a * cosh(mid_u) * cos(th)};
+        const double phi = aim_stark_orbital_value_at(m->w, m->orb->c, xyz, m->ao);
+        if (!isfinite(phi)) return AIM_ERR_CONVERGE;
+        if (m->orb->sigma * phi > 0.0) lo = mid_u; else hi = mid_u;
+    }
+    const double uz = 0.5 * (lo + hi);
+    s->ode_y[0] = uz;
+    s->ode_y[1] = aim_stark_hermite3(ua, ub, ya[1], yb1, da[1], db1, uz);
+    s->ode_y[2] = aim_stark_hermite3(ua, ub, ya[2], yb2, da[2], db2, uz);
+    s->hit_zero = 1;
+    s->u_zero = uz;
     return AIM_OK;
 }
 
@@ -2690,7 +2994,7 @@ static int32_t aim_stark_rspt_u_fn(double u, double *f_out, void *user)
     aim_stark_rspt_u_ctx *ctx = (aim_stark_rspt_u_ctx *)user;
     aim_stark_rspt_u_state *s = &ctx->state;
     int32_t rc = AIM_OK;
-    if (!s->hit_tail) {
+    if (!s->hit_tail && !s->hit_zero) {
         if (!s->ode_init) {
             ctx->mctx.hit_tail = 0;
             rc = aim_stark_sep1_rhs(&ctx->mctx, s->ode_y, s->ode_dy, NULL);
@@ -2708,6 +3012,9 @@ static int32_t aim_stark_rspt_u_fn(double u, double *f_out, void *user)
             const double h_min = fmin(1e-12, 0.25 * rem);
             double h_try = fmin(s->ode_h, rem), acc_h = 0.0;
             const double prev_h = s->ode_h;
+            const double ua = s->ode_y[0];
+            const double ya[3] = {s->ode_y[0], s->ode_y[1], s->ode_y[2]};
+            const double da[3] = {s->ode_dy[0], s->ode_dy[1], s->ode_dy[2]};
             ctx->mctx.hit_tail = 0;
             rc = aim_oden_advance_step(
                 3, aim_stark_sep1_rhs, NULL, &ctx->mctx,
@@ -2722,70 +3029,107 @@ static int32_t aim_stark_rspt_u_fn(double u, double *f_out, void *user)
             }
             s->ode_h = (prev_h > rem && fabs(acc_h - rem) <= 1e-14 * fmax(1.0, rem))
                        ? prev_h : h_try;
+            /* A zero surface of the orbital ends the zero-flux surface: beyond it no atom has a boundary. */
+            if (ctx->mctx.orb && ctx->mctx.orb->zero_surface) {
+                const aim_stark_orbital *orb = ctx->mctx.orb;
+                const double xyz[3] = {
+                    ctx->mctx.w->atom_xyz[0] + ctx->mctx.a * sinh(s->ode_y[0]) * sin(s->ode_y[1]),
+                    ctx->mctx.w->atom_xyz[1],
+                    ctx->mctx.mid + ctx->mctx.a * cosh(s->ode_y[0]) * cos(s->ode_y[1])};
+                const double phi = aim_stark_orbital_value_at(ctx->mctx.w, orb->c, xyz, ctx->mctx.ao);
+                if (!isfinite(phi)) return AIM_ERR_CONVERGE;
+                if (!(orb->sigma * phi > 0.0)) {
+                    rc = aim_stark_rspt_zero_event(ctx, ua, ya, da);
+                    if (rc != AIM_OK) return rc;
+                    break;
+                }
+            }
         }
         s->th0 = s->ode_y[1];
         s->th1 = s->ode_y[2];
     }
 
     const int need_lchem = ctx->eta_ctx.need_lchem;
-    const int n_u = need_lchem ? 8 : 5;
-    const int n_eta = need_lchem ? 6 : 3;
+    const int n_u = need_lchem ? AIM_STARK_U_LCHEM : AIM_STARK_U_BASE;
+    const int n_eta = need_lchem ? 9 : 6;
     memset(f_out, 0, (size_t)n_u * sizeof(double));
     ctx->eta_ctx.u = u;
     ctx->eta_ctx.su = sinh(u);
     ctx->eta_ctx.cu = cosh(u);
     const double ct0 = cos(s->th0), st0 = sin(s->th0);
     double pop1_side[2] = {0.0, 0.0}, mom1_side[2] = {0.0, 0.0};
+    double pop_out = 0.0, pop1_out = 0.0, mom1_out = 0.0;
+    aim_quad_1d_opts eta_opts = ctx->eta_opts;
+    double eta_roots[AIM_STARK_ETA_ROOTS_MAX];
+    int32_t n_roots = 0;
+    if (ctx->eta_ctx.orb && ctx->eta_ctx.orb->zero_surface) {
+        rc = aim_stark_orbital_eta_roots(ctx->eta_ctx.w, ctx->eta_ctx.orb, ctx->eta_ctx.a, ctx->eta_ctx.mid,
+                                         ctx->eta_ctx.su, ctx->eta_ctx.cu, ctx->eta_ctx.ao, &n_roots, eta_roots);
+        if (rc != AIM_OK) return rc;
+        eta_opts.n_splits = n_roots;
+        eta_opts.splits = n_roots > 0 ? eta_roots : NULL;
+    }
     for (int side = 0; side < 2; ++side) {
         double eta0 = side ? ct0 : -1.0;
         double eta1 = side ? 1.0 : ct0;
         int atom = side ? (1 - ctx->eta_ctx.atom_lo) : ctx->eta_ctx.atom_lo;
-        double val[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        double val[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
         rc = aim_quad_1d_vec(NULL, eta0, eta1, n_eta, aim_stark_rspt_eta_fn, &ctx->eta_ctx,
-                             &ctx->eta_opts, val, NULL);
+                             &eta_opts, val, NULL);
         if (rc != AIM_OK) return rc;
         f_out[atom] += val[0];
         pop1_side[atom] += val[1];
         mom1_side[atom] += val[2];
+        pop_out += val[3];
+        pop1_out += val[4];
+        mom1_out += val[5];
         if (need_lchem) {
-            f_out[5] += val[3];
-            f_out[6] += val[4];
-            f_out[7] += val[5];
+            f_out[AIM_STARK_U_E] += val[6];
+            f_out[AIM_STARK_U_C2Z] += val[7];
+            f_out[AIM_STARK_U_C2X] += val[8];
         }
     }
 
-    const double a = ctx->eta_ctx.a, su = ctx->eta_ctx.su, cu = ctx->eta_ctx.cu;
-    const double z_b = ctx->eta_ctx.mid + a * cu * ct0;
-    const double pt_b[3] = {
-        ctx->eta_ctx.w->atom_xyz[0] + a * su * st0,
-        ctx->eta_ctx.w->atom_xyz[1],
-        z_b
-    };
-    const int32_t nao = ctx->eta_ctx.w->nao;
-    rc = aim_eval_ao_jet(ctx->eta_ctx.w, pt_b, 0, ctx->eta_ctx.ao);
-    if (rc != AIM_OK) return rc;
-    rc = aim_dgemv(0, nao, nao, 1.0, ctx->eta_ctx.rspt->P0_ao, ctx->eta_ctx.ao, 0.0, ctx->eta_ctx.ap);
-    if (rc != AIM_OK) return rc;
-    double bnd_rho0 = 0.0;
-    for (int32_t mu = 0; mu < nao; ++mu) bnd_rho0 += ctx->eta_ctx.ao[mu] * ctx->eta_ctx.ap[mu];
-    const double eta1_dF = -st0 * s->th1;
-    const double fac_2pi = 2.0 * AIM_FCI_PI * (a * a * a) * su * (cu * cu - ct0 * ct0);
-    const double bnd_pop = eta1_dF * fac_2pi * bnd_rho0;
-    const double bnd_mom = eta1_dF * fac_2pi * z_b * bnd_rho0;
-    if (ctx->eta_ctx.atom_lo == 0) {
-        pop1_side[0] += bnd_pop;
-        pop1_side[1] -= bnd_pop;
-        mom1_side[0] += bnd_mom;
-        mom1_side[1] -= bnd_mom;
-    } else {
-        pop1_side[0] -= bnd_pop;
-        pop1_side[1] += bnd_pop;
-        mom1_side[0] -= bnd_mom;
-        mom1_side[1] += bnd_mom;
+    /* The zero-flux surface moves with the field: the population it hands from one atom to the other is rho0 times
+     * the displacement of the surface. It has no boundary beyond the zero surface where it ends. */
+    if (!s->hit_zero) {
+        const double a = ctx->eta_ctx.a, su = ctx->eta_ctx.su, cu = ctx->eta_ctx.cu;
+        const double z_b = ctx->eta_ctx.mid + a * cu * ct0;
+        const double pt_b[3] = {
+            ctx->eta_ctx.w->atom_xyz[0] + a * su * st0,
+            ctx->eta_ctx.w->atom_xyz[1],
+            z_b
+        };
+        const int32_t nao = ctx->eta_ctx.w->nao;
+        rc = aim_eval_ao_jet(ctx->eta_ctx.w, pt_b, 0, ctx->eta_ctx.ao);
+        if (rc != AIM_OK) return rc;
+        rc = aim_dgemv(0, nao, nao, 1.0, ctx->eta_ctx.rspt->P0_ao, ctx->eta_ctx.ao, 0.0, ctx->eta_ctx.ap);
+        if (rc != AIM_OK) return rc;
+        double bnd_rho0 = 0.0;
+        for (int32_t mu = 0; mu < nao; ++mu) bnd_rho0 += ctx->eta_ctx.ao[mu] * ctx->eta_ctx.ap[mu];
+        const double eta1_dF = -st0 * s->th1;
+        const double fac_2pi = 2.0 * AIM_FCI_PI * (a * a * a) * su * (cu * cu - ct0 * ct0);
+        const double bnd_pop = eta1_dF * fac_2pi * bnd_rho0;
+        const double bnd_mom = eta1_dF * fac_2pi * z_b * bnd_rho0;
+        if (ctx->eta_ctx.atom_lo == 0) {
+            pop1_side[0] += bnd_pop;
+            pop1_side[1] -= bnd_pop;
+            mom1_side[0] += bnd_mom;
+            mom1_side[1] -= bnd_mom;
+        } else {
+            pop1_side[0] -= bnd_pop;
+            pop1_side[1] += bnd_pop;
+            mom1_side[0] -= bnd_mom;
+            mom1_side[1] += bnd_mom;
+        }
     }
-    f_out[2] = pop1_side[0];
-    f_out[3] = mom1_side[0];
-    f_out[4] = mom1_side[1];
+    f_out[AIM_STARK_U_DN0] = pop1_side[0];
+    f_out[AIM_STARK_U_MU0] = mom1_side[0];
+    f_out[AIM_STARK_U_MU1] = mom1_side[1];
+    f_out[AIM_STARK_U_DN1] = pop1_side[1];
+    f_out[AIM_STARK_U_NOUT] = pop_out;
+    f_out[AIM_STARK_U_DNOUT] = pop1_out;
+    f_out[AIM_STARK_U_MUOUT] = mom1_out;
     return AIM_OK;
 }
 
@@ -2808,6 +3152,9 @@ static int32_t aim_stark_prolate_rspt_basins(
     if (!ao || !ap) { free(ao); free(ap); return AIM_ERR_NOMEM; }
 
     int32_t rc = AIM_OK;
+    aim_stark_orbital orb;
+    memset(&orb, 0, sizeof(orb));
+    int have_orb = 0;
     double z_bcp = mid;
     if (cfg->enable_neo_fci || w->atomic_Z[0] != w->atomic_Z[1]) {
         double lo = mid - 0.9 * a, hi = mid + 0.9 * a;
@@ -2845,13 +3192,24 @@ static int32_t aim_stark_prolate_rspt_basins(
     for (int32_t k = 1; k < w->ao_term_off[w->nao]; ++k) min_exp = fmin(min_exp, w->terms[k].alpha);
     double umax = acosh(1.0 + sqrt(55.0 / min_exp) / a);
     const int need_lchem = (!cfg->enable_neo_fci && cfg->clamped_bo && rspt->n_elec == 1);
-    const int n_u = need_lchem ? 8 : 5;
+    const int n_u = need_lchem ? AIM_STARK_U_LCHEM : AIM_STARK_U_BASE;
+
+    /* A one-orbital density takes the orbital form of the surface equations, which is regular through the zero
+     * surfaces that a diffuse basis gives the orbital far out (see aim_stark_orbital). The surface ends where it meets
+     * one, and what lies beyond is reported as regions of its own, never assigned to an atom. */
+    rc = aim_stark_orbital_factor(w, rspt, &orb, &have_orb);
+    if (rc != AIM_OK) goto done;
+    if (have_orb) {
+        rc = aim_stark_orbital_scan(w, &orb, a, mid, umax, ao);
+        if (rc != AIM_OK) goto done;
+    }
+
     aim_stark_rspt_u_ctx uctx;
     memset(&uctx, 0, sizeof(uctx));
-    uctx.mctx = (aim_stark_sep1_ode){w, rspt, a, mid, ao, ap, 0};
+    uctx.mctx = (aim_stark_sep1_ode){w, rspt, a, mid, ao, ap, 0, have_orb ? &orb : NULL};
     uctx.eta_ctx = (aim_stark_rspt_eta_ctx){
         w, rspt, ao, ap, a, mid, w->atomic_Z[atom_lo], w->atomic_Z[atom_hi],
-        0.0, 0.0, 1.0, atom_lo, need_lchem, need_lchem ? 12 : 1
+        0.0, 0.0, 1.0, atom_lo, need_lchem, need_lchem ? 12 : 1, have_orb ? &orb : NULL
     };
     uctx.eta_opts = (aim_quad_1d_opts){1e-11, 1e-11, 128, 12, 0, 0, NULL};
     uctx.state.ode_y[0] = 1e-4;
@@ -2864,39 +3222,48 @@ static int32_t aim_stark_prolate_rspt_basins(
     uctx.state.th0 = th_bcp;
     uctx.state.th1 = th1_0;
 
-    const aim_quad_1d_opts u_opts = {1e-11, 1e-11, 256, 12, 0, 0, NULL};
-    double u_int[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    const aim_quad_1d_opts u_opts = {1e-11, 1e-11, 256, 36, 0, 0, NULL};
+    double u_int[AIM_STARK_U_LCHEM] = {0.0};
     rc = aim_quad_1d_mono(
         NULL, 0.0, umax, n_u,
         sizeof(aim_stark_rspt_u_state), aim_stark_rspt_u_save, aim_stark_rspt_u_restore,
         aim_stark_rspt_u_fn, &uctx, &u_opts, u_int, NULL);
     if (rc != AIM_OK) goto done;
-    if (fabs((u_int[0] + u_int[1]) - (double)rspt->n_elec) > 1e-6 * (double)rspt->n_elec) {
+    /* Raw closure of the populations of the regions: the two atoms and what lies beyond the zero surfaces. Nothing is
+     * rescaled; a residual above the tolerance is a failure, not a correction. */
+    if (fabs((u_int[AIM_STARK_U_N0] + u_int[AIM_STARK_U_N1] + u_int[AIM_STARK_U_NOUT]) - (double)rspt->n_elec) >
+        1e-6 * (double)rspt->n_elec) {
         rc = AIM_ERR_CONVERGE;
         goto done;
     }
 
-    out->dN_A_dFz = u_int[2];
+    out->dN_A_dFz = u_int[AIM_STARK_U_DN0];
+    out->N_outer = u_int[AIM_STARK_U_NOUT];
+    out->dN_outer_dFz = u_int[AIM_STARK_U_DNOUT];
+    out->u_zero_surface = uctx.state.hit_zero ? uctx.state.u_zero : NAN;
     if (cfg->enable_neo_fci) {
         out->alpha_par_aim_sum = NAN;
         out->alpha_par_closure_err = NAN;
         out->alpha_par_ct = NAN;
         out->alpha_par_pol = NAN;
+        out->alpha_par_outer = NAN;
     } else {
-        double dmu_A = rspt->qe_eff * u_int[3];
-        double dmu_B = rspt->qe_eff * u_int[4];
-        out->alpha_par_aim_sum = dmu_A + dmu_B;
+        const double dmu_A = rspt->qe_eff * u_int[AIM_STARK_U_MU0];
+        const double dmu_B = rspt->qe_eff * u_int[AIM_STARK_U_MU1];
+        const double dmu_O = rspt->qe_eff * u_int[AIM_STARK_U_MUOUT];
+        out->alpha_par_outer = dmu_O;
+        out->alpha_par_aim_sum = dmu_A + dmu_B + dmu_O;
         out->alpha_par_closure_err = fabs(out->alpha_par_aim_sum - out->alpha_par_ff);
-        double dqA = rspt->qe_eff * out->dN_A_dFz;
-        double dqB = -dqA;
+        const double dqA = rspt->qe_eff * out->dN_A_dFz;
+        const double dqB = rspt->qe_eff * u_int[AIM_STARK_U_DN1];
         out->alpha_par_ct = xyz[2] * dqA + xyz[5] * dqB;
         out->alpha_par_pol = out->alpha_par_aim_sum - out->alpha_par_ct;
     }
     if (need_lchem) {
         double v_nn = w->atomic_Z[0] * w->atomic_Z[1] / (2.0 * a);
-        out->E_aim_closure_err = fabs((u_int[5] + v_nn) - out->E0_ha);
-        out->c2_par_aim_lchem = u_int[6];
-        out->c2_perp_aim_lchem = u_int[7];
+        out->E_aim_closure_err = fabs((u_int[AIM_STARK_U_E] + v_nn) - out->E0_ha);
+        out->c2_par_aim_lchem = u_int[AIM_STARK_U_C2Z];
+        out->c2_perp_aim_lchem = u_int[AIM_STARK_U_C2X];
     } else {
         out->E_aim_closure_err = NAN;
         out->c2_par_aim_lchem = NAN;
@@ -2904,6 +3271,7 @@ static int32_t aim_stark_prolate_rspt_basins(
     }
 
 done:
+    aim_stark_orbital_free(&orb);
     free(ao);
     free(ap);
     return rc;
@@ -3150,6 +3518,7 @@ int32_t aim_eval_stark_closure(
         return AIM_ERR_UNSUPPORTED;
     memset(out, 0, sizeof(*out));
     out->c2_par_virial_identity = NAN;
+    out->u_zero_surface = NAN;
     double dx = atom_xyz_bohr[3] - atom_xyz_bohr[0];
     double dy = atom_xyz_bohr[4] - atom_xyz_bohr[1];
     double dz = atom_xyz_bohr[5] - atom_xyz_bohr[2];
