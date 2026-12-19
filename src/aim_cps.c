@@ -895,19 +895,36 @@ AIM_INTERNAL int32_t aim_cps_eig_step(const aim_density_source *src, const doubl
 typedef struct aim_cps_ode_ctx {
     const aim_density_source *src;
     double                    floor;
+    double                    scale;   /* the density at the start of the path: the flow sees rho / scale */
     const double             *lo;
     const double             *hi;
     double                   *scratch;
 } aim_cps_ode_ctx;
 
+/* The unit tangent grad rho / |grad rho| that the path follows is the same for rho and for rho / scale, and the engine
+ * of src/aim_ode.c compares |grad rho| with an absolute floor and rho with an absolute slack. The flow therefore sees
+ * the density in units of its value at the start of the path, so that no threshold of the engine is absolute in the
+ * density (CONVENTIONS.md Principle 6): a path at the scale 1e-300 or on a density whose gradient is a few
+ * subnormal numbers is the path at the scale 1. A density callback is called with deriv_order 0 or 2 only
+ * (include/aim/topology.h), so the gradient comes with the Hessian whatever order the engine asked for. */
 static int32_t aim_cps_ode_jet(
     void *user, const double xyz[3], int32_t order,
     double *val_out, double grad_out[3], double hess_out[9])
 {
     const aim_cps_ode_ctx *ctx = (const aim_cps_ode_ctx *)user;
-    const int32_t rc = aim_cps_jet(ctx->src, xyz, order, ctx->scratch, val_out, grad_out, hess_out);
+    double rho = 0.0, g[3] = {0.0, 0.0, 0.0}, H[9] = {0.0};
+    const int32_t rc = aim_cps_jet(ctx->src, xyz, order >= 1 ? 2 : 0, ctx->scratch, &rho,
+                                   order >= 1 ? g : NULL, order >= 1 ? H : NULL);
     if (rc != AIM_OK) return rc;
-    return (*val_out >= ctx->floor) ? AIM_OK : AIM_ERR_CONVERGE;
+    if (!(rho >= ctx->floor)) return AIM_ERR_CONVERGE;
+    if (val_out) *val_out = rho / ctx->scale;
+    if (order >= 1 && grad_out) {
+        for (int i = 0; i < 3; ++i) grad_out[i] = g[i] / ctx->scale;
+    }
+    if (order >= 2 && hess_out) {
+        for (int i = 0; i < 9; ++i) hess_out[i] = H[i] / ctx->scale;
+    }
+    return AIM_OK;
 }
 
 static int32_t aim_cps_ode_guard(void *user, const double x_start[3], const double x_stage[3])
@@ -934,11 +951,15 @@ static int32_t aim_cps_ascend(const aim_density_source *src, double floor, int32
     if (rc != AIM_OK) return rc;
     if (!(rho >= floor)) return AIM_OK;
 
-    aim_cps_ode_ctx octx = {src, floor, lo, hi, scratch};
-    const aim_ode3_problem prob = {aim_cps_ode_jet, aim_cps_ode_guard, &octx, +1, 1e-13};
+    /* the flow runs on rho / rho(x0), and g, gn and rho below are in those units (aim_cps_ode_jet) */
+    const double scale = (rho > 0.0 && isfinite(rho)) ? rho : 1.0;
+    aim_cps_ode_ctx octx = {src, floor, scale, lo, hi, scratch};
+    const aim_ode3_problem prob = {aim_cps_ode_jet, aim_cps_ode_guard, &octx, +1, DBL_MIN};
+    rho = 1.0;
+    for (int i = 0; i < 3; ++i) g[i] /= scale;
     double gn = aim_cps_norm3(g);
     double u[3] = {0.0, 0.0, 0.0};
-    if (gn > 1e-13 && isfinite(gn)) {
+    if (gn > DBL_MIN && isfinite(gn)) {
         u[0] = g[0] / gn; u[1] = g[1] / gn; u[2] = g[2] / gn;
     }
     int32_t rej = 0, rleft = 0;
@@ -965,7 +986,7 @@ static int32_t aim_cps_ascend(const aim_density_source *src, double floor, int32
             }
             if (d < d_near) d_near = d;
         }
-        int need_kick = !(gn > 1e-13) || !isfinite(gn);
+        int need_kick = !(gn > DBL_MIN) || !isfinite(gn);
         if (!need_kick) {
             double dc = 1e30;
             for (int32_t a = 0; a < src->n_centers; ++a) {
@@ -1000,10 +1021,10 @@ static int32_t aim_cps_ascend(const aim_density_source *src, double floor, int32
             if (!up) return AIM_OK;
             ++kicks;
             memcpy(x, y, sizeof(x));
-            memcpy(g, gk, sizeof(g));
-            rho = ry;
+            for (int i = 0; i < 3; ++i) g[i] = gk[i] / scale;
+            rho = ry / scale;
             gn = aim_cps_norm3(g);
-            if (!(gn > 1e-13) || !isfinite(gn)) return AIM_OK;
+            if (!(gn > DBL_MIN) || !isfinite(gn)) return AIM_OK;
             u[0] = g[0] / gn; u[1] = g[1] / gn; u[2] = g[2] / gn;
             h = 0.02;
             rej = 0;
