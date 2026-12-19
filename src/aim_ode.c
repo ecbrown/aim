@@ -555,7 +555,7 @@ int32_t aim_oden_advance_step(
     const int32_t rburst = (rodas_burst > 0) ? rodas_burst : 3;
 
     double fine[AIM_ODE_MAX_DIM], coarse[AIM_ODE_MAX_DIM], end_dy[AIM_ODE_MAX_DIM];
-    double err_local[AIM_ODE_MAX_DIM], jac[AIM_ODE_MAX_DIM * AIM_ODE_MAX_DIM];
+    double err_step[AIM_ODE_MAX_DIM], jac[AIM_ODE_MAX_DIM * AIM_ODE_MAX_DIM];
 
     for (int32_t attempt = 0; attempt < 48; ++attempt) {
         int32_t used_rodas = (jac_fn != NULL) && (*rleft_ptr > 0);
@@ -586,7 +586,7 @@ int32_t aim_oden_advance_step(
         }
 
         double err = (step_rc == AIM_OK)
-            ? aim_oden_error_norm(dim, y_io, fine, coarse, abs_tol, rel_tol, err_local) : INFINITY;
+            ? aim_oden_error_norm(dim, y_io, fine, coarse, abs_tol, rel_tol, err_step) : INFINITY;
 
         if (!used_rodas && jac_fn != NULL && (step_rc != AIM_OK || err > 1.0)) {
             if (*rej_ptr < INT32_MAX) ++(*rej_ptr);
@@ -602,7 +602,7 @@ int32_t aim_oden_advance_step(
                         used_rodas = 1;
                         *rleft_ptr = rburst;
                         step_rc = AIM_OK;
-                        err = aim_oden_error_norm(dim, y_io, fine, coarse, abs_tol, rel_tol, err_local);
+                        err = aim_oden_error_norm(dim, y_io, fine, coarse, abs_tol, rel_tol, err_step);
                     }
                 }
             }
@@ -611,7 +611,7 @@ int32_t aim_oden_advance_step(
         if (step_rc == AIM_OK && err <= 1.0) {
             memcpy(y_io, fine, (size_t)dim * sizeof(double));
             memcpy(dy_io, end_dy, (size_t)dim * sizeof(double));
-            if (err_out) memcpy(err_out, err_local, (size_t)dim * sizeof(double));
+            if (err_out) memcpy(err_out, err_step, (size_t)dim * sizeof(double));
             const double fac = (err > 1e-16) ? (0.9 * pow(err, -0.2)) : 3.0;
             *h_io = fmax(h_min, h * fmax(0.8, fmin(3.0, fac)));
             if (used_rodas) {

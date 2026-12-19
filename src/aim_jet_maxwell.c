@@ -16,27 +16,6 @@ static inline double aim_pow_int_exact(double x, int n)
     return (n == 0) ? 1.0 : ((n == 1) ? x : ((n == 2) ? (x * x) : pow(x, (double)n)));
 }
 
-static inline void aim_monom_jet1d(int k, double a, double x, int32_t order, double out[3])
-{
-    double e = exp(-a * x * x);
-    if (e == 0.0) {
-        out[0] = 0.0;
-        if (order >= 1) out[1] = 0.0;
-        if (order >= 2) out[2] = 0.0;
-        return;
-    }
-    double xk = aim_pow_int_exact(x, k);
-    out[0] = xk * e;
-    if (order >= 1) {
-        double km1 = (k == 0) ? 0.0 : ((double)k * aim_pow_int_exact(x, k - 1));
-        out[1] = (km1 - 2.0 * a * x * xk) * e;
-    }
-    if (order >= 2) {
-        double km2 = (k <= 1) ? 0.0 : ((double)(k * (k - 1)) * aim_pow_int_exact(x, k - 2));
-        out[2] = (km2 - 2.0 * a * (double)(2 * k + 1) * xk + 4.0 * a * a * x * x * xk) * e;
-    }
-}
-
 #define AIM_JET_SHARED_KMAX 15 /* highest Cartesian exponent whose powers are kept in the small local cache */
 
 /* aim_monom_jet1d from the shell's exponential e = exp(-a x x) and powers pw[j] = pow(x, j): the same arithmetic on
@@ -1515,6 +1494,29 @@ AIM_INTERNAL void aim_eval_maxwell_point(
 }
 
 #ifdef AIM_HAVE_HDF5
+/* The single-term jet of one Cartesian factor: only the HDF5 jets below use it, so it is defined with them (a file-scope
+ * static that no function of the build calls is an error under clang -Wunused-function, as in the macOS hosted bundle) */
+static inline void aim_monom_jet1d(int k, double a, double x, int32_t order, double out[3])
+{
+    double e = exp(-a * x * x);
+    if (e == 0.0) {
+        out[0] = 0.0;
+        if (order >= 1) out[1] = 0.0;
+        if (order >= 2) out[2] = 0.0;
+        return;
+    }
+    double xk = aim_pow_int_exact(x, k);
+    out[0] = xk * e;
+    if (order >= 1) {
+        double km1 = (k == 0) ? 0.0 : ((double)k * aim_pow_int_exact(x, k - 1));
+        out[1] = (km1 - 2.0 * a * x * xk) * e;
+    }
+    if (order >= 2) {
+        double km2 = (k <= 1) ? 0.0 : ((double)(k * (k - 1)) * aim_pow_int_exact(x, k - 2));
+        out[2] = (km2 - 2.0 * a * (double)(2 * k + 1) * xk + 4.0 * a * a * x * x * xk) * e;
+    }
+}
+
 static int32_t aim_collect_nz_ao(
     const double *chi, int32_t nao, int32_t stack_buf[512], int32_t **heap_out, double *max_chi2_out)
 {
