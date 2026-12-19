@@ -85,7 +85,7 @@ static inline int k3_write_shoulder_proton_4c(const char *wfx_path)
         "<MO Number>\n2\n</MO Number>\n%.17g %.17g\n</Molecular Orbital Primitive Coefficients>\n"
         "<PGA Extended WFX Version>\nPGA-WFX-2.0  test\n</PGA Extended WFX Version>\n"
         "<Relativistic 4c and X2C Spinor Blocks>\n<Relativistic Hamiltonian>\n4C-DC\n</Relativistic Hamiltonian>\n"
-        "<Speed of Light au>\n137.035999084\n</Speed of Light au>\n"
+        "<Speed of Light au>\n%.17g\n</Speed of Light au>\n"
         "<Small Component Primitive Count>\n2\n</Small Component Primitive Count>\n"
         "<Small Component Primitive Centers>\n1 2\n</Small Component Primitive Centers>\n"
         "<Small Component Primitive Types>\n1 1\n</Small Component Primitive Types>\n"
@@ -102,7 +102,7 @@ static inline int k3_write_shoulder_proton_4c(const char *wfx_path)
         "<Kramers State Specific Spinor 1-RDMs>\n<KRDM Block>\n 1 CI_UNRELAXED 2\n<Real Part>\n1 0 0 1\n</Real Part>\n"
         "<Imag Part>\n0 0 0 0\n</Imag Part>\n</KRDM Block>\n</Kramers State Specific Spinor 1-RDMs>\n"
         "</Relativistic 4c and X2C Spinor Blocks>\n<End of WFX File>\n",
-        ca, cb, ca, cb, ca, cb, eps * ca, eps * cb, ca, cb, -eps * ca, -eps * cb);
+        ca, cb, ca, cb, AIM_C_AU, ca, cb, eps * ca, eps * cb, ca, cb, -eps * ca, -eps * cb);
     return !ferror(fp) && fclose(fp) == 0;
 }
 

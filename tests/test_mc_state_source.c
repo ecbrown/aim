@@ -31,7 +31,7 @@ static int near(double got, double want, double rel)
 
 int main(void)
 {
-    const double m_proton = 1836.15267343; /* m_p / m_e, CODATA */
+    const double m_proton = AIM_M_PROTON_AU;
     int rc_main = 1;
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
     int32_t st = AIM_OK;

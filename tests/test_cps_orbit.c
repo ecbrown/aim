@@ -38,7 +38,7 @@
 #define CHECK(c, ...) \
     do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
 
-#define ANG 1.8897261246257702
+#define ANG AIM_ANGSTROM_TO_BOHR
 #define MAXCP 512
 #define MERGE_DIST 1e-4 /* cp.merge_dist: points closer than this are one point */
 

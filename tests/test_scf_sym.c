@@ -110,7 +110,7 @@ static mol build_mol(const char *name)
     } else if (strncmp(name, "alkane", 6) == 0) {
         /* zig-zag n-alkane in the plane z = 0, as the size ladder builds it: C2h for an even number of carbons */
         const int nc = atoi(name + 6);
-        const double ang = 1.0 / 0.529177210903;
+        const double ang = AIM_ANGSTROM_TO_BOHR;
         for (int i = 0; i < nc; ++i) add_atom(&m, 6.0, 1.258 * i * ang, (i % 2 == 0 ? 0.4446 : -0.4446) * ang, 0.0);
         for (int i = 0; i < nc; ++i) {
             const double sg = (i % 2 == 0) ? 1.0 : -1.0;

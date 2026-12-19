@@ -46,7 +46,7 @@
     do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
 
 #define PI 3.14159265358979323846
-#define ANG 1.8897261246257702
+#define ANG AIM_ANGSTROM_TO_BOHR
 
 /* a rigid rotation (the same for every molecule): Euler angles 0.37, 0.61, 0.23 */
 static void rotation(double R[9])

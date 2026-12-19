@@ -42,8 +42,8 @@ static int expect(int cond, const char *msg)
  * hartree, times E_h / h in MHz (g_e = 2). */
 static double fermi_contact_mhz(double g_nuclear, double rho0)
 {
-    const double eh_over_h_mhz = 6.579683920502e9;
-    const double mp_over_me = 1836.152673426;
+    const double eh_over_h_mhz = AIM_HARTREE_TO_MHZ;
+    const double mp_over_me = AIM_M_PROTON_AU;
     return (4.0 * PI_ / 3.0) * g_nuclear / mp_over_me * rho0 / (AIM_C_AU * AIM_C_AU) * eh_over_h_mhz;
 }
 
@@ -51,8 +51,8 @@ int main(void)
 {
     const double a = 1.0;
     const double rho0 = pow(2.0 * a / PI_, 1.5);
-    const double g_proton = 5.5856946893; /* CODATA g of the proton */
-    const double g_deuteron = 0.8574382335; /* CODATA g of the deuteron */
+    const double g_proton = AIM_G_PROTON;
+    const double g_deuteron = AIM_G_DEUTERON;
     const double a_ref = fermi_contact_mhz(g_proton, rho0);
     char up[512], down[512];
     snprintf(up, sizeof(up), "%s/hyperfine_4c_up_%d.wfx", AIM_BINARY_DIR, AIM_TEST_PID());

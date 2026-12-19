@@ -154,7 +154,7 @@ static char *h4_wfx(const h4_fixture *f, const h4_variant *v)
     }
     PUT("</Molecular Orbital Primitive Coefficients>\n<PGA Extended WFX Version>\nPGA-WFX-2.0  test\n</PGA Extended WFX Version>\n");
     PUT("<Relativistic 4c and X2C Spinor Blocks>\n<Relativistic Hamiltonian>\n4C-DC\n</Relativistic Hamiltonian>\n");
-    PUT("<Speed of Light au>\n137.035999084\n</Speed of Light au>\n");
+    PUT("<Speed of Light au>\n%.17g\n</Speed of Light au>\n", AIM_C_AU);
     PUT("<Small Component Primitive Count>\n%d\n</Small Component Primitive Count>\n<Small Component Primitive Centers>\n", ns);
     for (int q = 0; q < ns; ++q) PUT("%d ", (v->pinned ? q : q / 3) + 1 + fh);
     PUT("\n</Small Component Primitive Centers>\n<Small Component Primitive Types>\n");

@@ -19,6 +19,8 @@
 #ifndef AIM_TEST_4C_FIXTURE_H
 #define AIM_TEST_4C_FIXTURE_H
 
+#include "aim.h"
+
 #include <math.h>
 #include <stdio.h>
 
@@ -27,7 +29,7 @@
  * the laboratory's, which a closed shell does not see and the spin-polarized spinor does). Returns 0 on success. */
 static inline int aim_test_write_spinors_c2v(const char *path, int open_shell, const double *rot, int two_comp)
 {
-    const double pi = 3.14159265358979323846, clight = 137.035999084;
+    const double pi = 3.14159265358979323846, clight = AIM_C_AU;
     const double X0[3][3] = {{0.0, 0.0, 0.22}, {1.43, 0.0, -0.89}, {-1.43, 0.0, -0.89}};
     double X[3][3];
     for (int a = 0; a < 3; ++a)

@@ -31,7 +31,7 @@ static int g_fail = 0;
         }                                                      \
     } while (0)
 
-#define ANG_TO_BOHR 1.8897261246257702
+#define ANG_TO_BOHR AIM_ANGSTROM_TO_BOHR
 
 /* H2 at 1.0 along z with the given header lines (the first is the count) */
 static int parse(const char *header_lines, aim_xyz_geometry *g)
