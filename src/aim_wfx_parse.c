@@ -363,8 +363,11 @@ static int aim_counts_ok(int32_t n_atoms, int32_t n_prims, int32_t n_mo, size_t 
 }
 
 /* Analytic MO overlap check max_{p,q} |(C S C^T)_{pq} - delta_{pq}| + third-party f/g permutation repair */
-static double aim_check_mo_orthonormality(const aim_wfn *wfn)
+/* the largest deviation of the overlap of the orbitals from the unit matrix; n_out (nullable) receives the integral of the density
+ * sum_p n_p <p|p> (the real and the imaginary part of a complex orbital together), NaN when it cannot be formed */
+static double aim_check_mo_orthonormality(const aim_wfn *wfn, double *n_out)
 {
+    if (n_out) *n_out = NAN;
     int32_t nao = wfn->nao;
     int32_t nmo = wfn->n_no;
     size_t nao2 = (size_t)nao * (size_t)nao;
@@ -397,6 +400,11 @@ static double aim_check_mo_orthonormality(const aim_wfn *wfn)
         return NAN;
     }
     double max_err = 0.0;
+    if (n_out && wfn->no_occ) {
+        double n_int = 0.0;
+        for (int32_t p = 0; p < nmo; ++p) n_int += wfn->no_occ[p] * ov_re[(size_t)p * (size_t)nmo + (size_t)p];
+        *n_out = n_int;
+    }
     for (int32_t p = 0; p < nmo; ++p) {
         for (int32_t q = 0; q <= p; ++q) {
             /* Note: for fractional natural orbitals, <phi_p | phi_q> = delta_{pq} (unit-norm orbitals) */
@@ -467,7 +475,7 @@ static int32_t aim_try_third_party_shell_repair(aim_wfn *wfn, double *ortho_err_
     }
 
     if (changed) {
-        double new_err = aim_check_mo_orthonormality(wfn);
+        double new_err = aim_check_mo_orthonormality(wfn, NULL);
         if (new_err < 0.1 * (*ortho_err_inout) && new_err < 1e-8) {
             *ortho_err_inout = new_err;
             aim_wfn_rebuild_hermite(wfn);
@@ -626,8 +634,15 @@ AIM_INTERNAL aim_wfn *aim_finalize_raw_prim_wfn(
     double o_err = 0.0;
     int32_t repaired = 0;
     if (check_unit_mos) {
-        o_err = aim_check_mo_orthonormality(wfn);
+        double n_int = NAN;
+        o_err = aim_check_mo_orthonormality(wfn, &n_int);
         if (!p_lxyz_explicit) repaired = aim_try_third_party_shell_repair(wfn, &o_err);
+        if (repaired) (void)aim_check_mo_orthonormality(wfn, &n_int);
+        if (isfinite(n_int)) {
+            wfn->norm_n = n_int;
+            wfn->norm_nelec = wfn->nelec;
+            wfn->norm_known = 1;
+        }
     }
     if (ortho_err_out) *ortho_err_out = o_err;
     if (perm_repaired_out) *perm_repaired_out = repaired;

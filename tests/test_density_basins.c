@@ -203,6 +203,31 @@ static int test_tail(aim_ctx *threaded, const char *name, double n_tail, double 
            b[1].N, b[2].N, s.closure_residual, sum[0], fell_back);
     CHECK(b[2].center[2] < -4.0 && fabs(b[2].N - n_tail) < tol_tail && fabs(s.closure_residual) < 1e-4,
           "%s tail basin", name);
+
+    /* The flow alone. Its estimates are embedded-rule differences over the streams that completed, and the basin of the hydrogen
+     * (at 5e-6, 128 patches, estimate 5e-7) lacked 5e-5 electrons that no node of either rule saw. The populations must add up
+     * to the integral of the density, which the loader computed from the overlap of the orbitals: a flow that misses it by more
+     * than its estimates, its tolerance and the density below the cutoff reports no basin converged, and returns the status. */
+    {
+        aim_basin_flow_options fo = {1e-12, 2e-8, tol_tail, 4096, 1024};
+        aim_basin_flow_result fr[3];
+        aim_density_basins_report fr_rep;
+        memset(fr, 0, sizeof(fr));
+        const int32_t frc = aim_integrate_density_basins_flow(threaded, w, NULL, &fo, 3, fr, &fr_rep);
+        double err_sum = 0.0;
+        int any_converged = 0;
+        for (int a = 0; a < fr_rep.n_basins; ++a) {
+            err_sum += fr[a].estimated_error[0];
+            any_converged = any_converged || fr[a].converged;
+        }
+        const int closes = fabs(fr_rep.closure_residual) <= err_sum + tol_tail + 1e-8;
+        printf("%s: flow alone, rc %d, closure %.3e, sum of the estimates %.3e, %d basins unconverged\n", name, (int)frc,
+               fr_rep.closure_residual, err_sum, (int)fr_rep.n_unconverged_basins);
+        CHECK(fr_rep.n_basins == 3 && (closes || (frc == AIM_ERR_CONVERGE && !any_converged && fr_rep.n_unconverged_basins == 3 &&
+                                                  (fr_rep.status_flags & AIM_DBAS_UNCONVERGED_BASIN) != 0)),
+              "%s flow alone: closure %.3e against estimates %.3e is claimed converged (rc %d, %d unconverged)", name,
+              fr_rep.closure_residual, err_sum, (int)frc, (int)fr_rep.n_unconverged_basins);
+    }
     aim_wfn_destroy(w);
     return 0;
 }

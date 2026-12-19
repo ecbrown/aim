@@ -438,7 +438,14 @@ AIM_API int32_t aim_integrate_density_basins_bie(
  * AIM_ERR_CONVERGE. The launch check and angular error estimate are sampled
  * numerical diagnostics; neither certifies topology completeness or absence
  * of unresolved angular destination changes. No population closure correction
- * is applied. */
+ * is applied, but the closure is tested: when the integral of the density is
+ * known (a wavefunction that a loader checked against the overlap of its orbitals, with no
+ * core densities), a sum of the populations that misses it by more than the sum of the reported errors,
+ * population_tolerance, and the density below the cutoff (1e4 electrons per unit of density_cutoff) reports every
+ * basin unconverged and returns AIM_ERR_CONVERGE: the estimates are embedded-rule differences and do not see a
+ * part of the angular domain that no node of either rule samples (lithium hydride with a maximum in its
+ * tail: the hydrogen basin claimed 5e-7 at the default tolerance and lacked 5.3e-5 electrons), and the deficit
+ * cannot be given to one basin. The default wrapper then takes the ray path. */
 AIM_API int32_t aim_integrate_density_basins_flow(
     aim_ctx *ctx,
     const aim_wfn *wfn,
