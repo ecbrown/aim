@@ -500,7 +500,7 @@ static int32_t aim_json_export_impl(const char *src_path, const char *json_out_p
         aim_cp *cps = (ncps > 0) ? (aim_cp *)calloc((size_t)ncps, sizeof(aim_cp)) : NULL;
         aim_cp_search_report trep;
         memset(&trep, 0, sizeof(trep));
-        if ((ncps == 0 || cps) && aim_h5_read_topology(work_h5, &ncps, ncps, cps, &trep) == AIM_OK) {
+        if ((ncps == 0 || cps) && aim_h5_read_topology_checked(work_h5, ncps, cps, &trep) == AIM_OK) {
             fprintf(fp, ",\n  \"topology\": {\n    \"n_cps\": %d,\n    \"counts_nbrc\": [%d, %d, %d, %d],\n    \"euler\": %d,\n    \"cps\": [\n",
                     (int)ncps, (int)trep.counts_nbrc[0], (int)trep.counts_nbrc[1],
                     (int)trep.counts_nbrc[2], (int)trep.counts_nbrc[3], (int)trep.euler);

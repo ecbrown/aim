@@ -16,6 +16,9 @@
 
 AIM_INTERNAL int32_t aim_h5_reserve_sibling(const char *dst, const char *suffix, char **path);
 AIM_INTERNAL int32_t aim_h5_replace_file(const char *stage, const char *dst);
+/* Read the topology using the count from the caller's sizing query. AIM_ERR_RANGE means the stored count changed. */
+AIM_INTERNAL int32_t aim_h5_read_topology_checked(
+    const char *h5_path, int32_t expected_n_cps, aim_cp *cps_out, aim_cp_search_report *report_out);
 
 /* Split "path/to/file.aimh5#mol_id" -> file_path_out + nullable mol_id_out (caller frees both).
  * Only splits on '#' when mol_id is a valid non-empty identifier without '/' or '\\' and the prefix

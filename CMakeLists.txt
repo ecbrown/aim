@@ -1714,6 +1714,14 @@ add_test(NAME c_basin_flow_cancellation COMMAND test_basin_flow_source_c cancell
 add_test(NAME c_basin_population_tolerance COMMAND test_basin_flow_source_c population_tolerance)
 
 if(AIM_HDF5_FOUND)
+  add_executable(test_h5_topology_count_c tests/test_h5_topology_count.c)
+  target_link_libraries(test_h5_topology_count_c PRIVATE aim_static)
+  target_include_directories(test_h5_topology_count_c PRIVATE src)
+  target_compile_definitions(test_h5_topology_count_c PRIVATE AIM_HAVE_HDF5=1)
+  aim_apply_c_flags(test_h5_topology_count_c FALSE)
+  add_test(NAME c_h5_topology_count COMMAND test_h5_topology_count_c)
+  set_tests_properties(c_h5_topology_count PROPERTIES RESOURCE_LOCK h5_topology_count_scratch)
+
   add_executable(test_h5_hermite_jet2_c tests/test_h5_hermite_jet2.c)
   target_link_libraries(test_h5_hermite_jet2_c PRIVATE aim_static)
   target_include_directories(test_h5_hermite_jet2_c PRIVATE src)

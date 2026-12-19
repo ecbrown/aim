@@ -1207,8 +1207,11 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
 
     aim_cp_search_report rep;
     memset(&rep, 0, sizeof(rep));
-    int32_t rc = aim_h5_read_topology(spec, &sum->ncps, ncps_q, cps, &rep);
+    int32_t ncps_read = ncps_q;
+    int32_t rc = aim_h5_read_topology(spec, &ncps_read, ncps_q, cps, &rep);
+    if (rc == AIM_OK && ncps_read != ncps_q) rc = AIM_ERR_RANGE;
     if (rc == AIM_OK) {
+        sum->ncps = ncps_read;
         memcpy(sum->counts_nbrc, rep.counts_nbrc, sizeof(sum->counts_nbrc));
         sum->euler = rep.euler;
         sum->cp_flags = rep.status_flags;
@@ -1386,7 +1389,9 @@ static int collect_refusal_summary(const char *spec, int32_t run_rc, aim_cli_sum
         memset(&rep, 0, sizeof(rep));
         aim_cp *cps = (ncps_q > 0) ? (aim_cp *)calloc((size_t)ncps_q, sizeof(aim_cp)) : NULL;
         if (ncps_q == 0 || cps) {
-            if (aim_h5_read_topology(spec, &sum->ncps, ncps_q, cps, &rep) == AIM_OK) {
+            int32_t ncps_read = ncps_q;
+            if (aim_h5_read_topology(spec, &ncps_read, ncps_q, cps, &rep) == AIM_OK && ncps_read == ncps_q) {
+                sum->ncps = ncps_read;
                 memcpy(sum->counts_nbrc, rep.counts_nbrc, sizeof(sum->counts_nbrc));
                 sum->euler = rep.euler;
                 sum->cp_flags = rep.status_flags;

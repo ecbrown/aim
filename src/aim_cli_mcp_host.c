@@ -584,11 +584,14 @@ static int mcp_read_summary(const char *h5_path, int32_t run_rc, mcp_run_summary
     if ((ncps && !cps) || !atoms || !errors) { free(cps); free(atoms); free(errors); return 0; }
     aim_cp_search_report report;
     memset(&report, 0, sizeof(report));
-    int32_t rc = aim_h5_read_topology(h5_path, &s->n_cps, ncps, cps, &report);
+    int32_t n_cps_read = ncps;
+    int32_t rc = aim_h5_read_topology(h5_path, &n_cps_read, ncps, cps, &report);
+    if (rc == AIM_OK && n_cps_read != ncps) rc = AIM_ERR_RANGE;
     if (rc == AIM_OK) rc = aim_h5_read_basins(h5_path, &s->n_atoms, &s->has_bie, nat, atoms, errors);
     if (rc == AIM_OK && aim_h5_read_basin_errors_present(h5_path, &basin_errors) == AIM_OK)
         s->has_basin_errors = basin_errors;
     if (rc != AIM_OK) { free(cps); free(atoms); free(errors); return 0; }
+    s->n_cps = n_cps_read;
     int32_t observed[4] = {0, 0, 0, 0};
     for (int32_t i = 0; i < s->n_cps; ++i) {
         int32_t sig = cps[i].signature;

@@ -263,6 +263,16 @@ int32_t aim_h5_get_libver(int32_t *low_bound_out, int32_t *high_bound_out)
     return AIM_OK;
 }
 
+AIM_INTERNAL int32_t aim_h5_read_topology_checked(
+    const char *h5_path, int32_t expected_n_cps, aim_cp *cps_out, aim_cp_search_report *report_out)
+{
+    if (!h5_path || !*h5_path || expected_n_cps < 0 || (expected_n_cps > 0 && !cps_out)) return AIM_ERR_ARG;
+    int32_t n_read = expected_n_cps;
+    const int32_t rc = aim_h5_read_topology(h5_path, &n_read, expected_n_cps, cps_out, report_out);
+    if (rc != AIM_OK) return rc;
+    return n_read == expected_n_cps ? AIM_OK : AIM_ERR_RANGE;
+}
+
 #ifndef AIM_HAVE_HDF5
 
 int32_t aim_h5_get_file_libver(

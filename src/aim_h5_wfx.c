@@ -3362,7 +3362,7 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
         aim_cp *cps = (ncps > 0) ? (aim_cp *)calloc((size_t)ncps, sizeof(aim_cp)) : NULL;
         aim_cp_search_report rep;
         memset(&rep, 0, sizeof(rep));
-        if ((ncps == 0 || cps) && aim_h5_read_topology(h5_path, &ncps, ncps, cps, &rep) == AIM_OK) {
+        if ((ncps == 0 || cps) && aim_h5_read_topology_checked(h5_path, ncps, cps, &rep) == AIM_OK) {
             aim_h5_sbuf_printf(sb, "<AIM Critical Points>\n");
             aim_h5_sbuf_printf(sb, " %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %lld %lld %lld %lld\n",
                               (int)ncps, (int)rep.counts_nbrc[0], (int)rep.counts_nbrc[1],
