@@ -21,7 +21,7 @@ endif()
 separate_arguments(_cc_arg1 NATIVE_COMMAND "${AIM_CC_ARG1}")
 file(MAKE_DIRECTORY "${AIM_WORK_DIR}")
 set(_object "${AIM_WORK_DIR}/aim_fp_model_table.o")
-set(_guard_macros __FAST_MATH__ __FINITE_MATH_ONLY__ _M_FP_FAST __INTEL_LLVM_COMPILER)
+set(_guard_macros __FAST_MATH__ __FINITE_MATH_ONLY__ _M_FP_FAST __NO_MATH_ERRNO__ __INTEL_LLVM_COMPILER)
 
 function(_aim_compile result_var text_var macros)
   set(_undef "")

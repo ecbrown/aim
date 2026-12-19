@@ -186,8 +186,8 @@ Rules for a host:
 - Vendor from the aim build of the tag that the qualification names, commit the four files as one commit of the host's `aim-<host>` branch, and put
   the tag and the digests of the manifest in its message. A host that keeps its own banner or character set in the copy (OpenMolcas keeps ASCII
   and a license banner) makes that edit in a later commit; `--verify` then reports the edit, and the qualification record states it.
-- Compile `aim.c` as the section "Floating-point requirement" says: no fast-math option, `-ffp-contract=off` on GCC and clang, `-fp-model=precise`
-  on icx. The same copy builds the host's in-process bridge and, for a Fortran host, the `ISO_C_BINDING` interfaces: after a re-vendoring, check them
+- Compile `aim.c` as the section "Floating-point requirement" says: no fast-math option, `-ffp-contract=off` on GCC and clang, and on icx
+  `-fp-model=precise` (`/fp:precise` on Windows): icx's default model is fast, and `aim.h` stops the compile with an `#error` that says so. The same copy builds the host's in-process bridge and, for a Fortran host, the `ISO_C_BINDING` interfaces: after a re-vendoring, check them
   against `docs/migration-0.0.1-to-0.0.2.md`, since no compiler checks an argument list across languages.
 - A host that compiles `aim.c` where a part of the system layer is missing defines `AIM_DISABLE_PTHREADS` (no OS threads: every
   context is serial, except one with the host's own executor), `AIM_DISABLE_DLOPEN` (no loading of shared objects) or
@@ -208,19 +208,23 @@ its error bounds and the identity of bits between derivative orders fail under a
 
 | For | Do | Never |
 | --- | --- | --- |
-| `aim.c` and the bridge that includes `aim.h` | GCC and clang: `-ffp-contract=off`; clang-cl: `/fp:precise` and `/clang:-ffp-contract=off`; icx: `-fp-model=precise` (`/fp:precise` on Windows, with `/clang:-ffp-contract=off` under `/arch:AVX2`); MSVC: `/fp:precise`, the default | `-ffast-math`, `-Ofast`, `-ffinite-math-only`, `/fp:fast`: the header stops the compile with `#error`; `-funsafe-math-optimizations`, `-fassociative-math`, `-fp-model=fast`, `-ffp-model=fast`: no macro shows them, so the host's build must not pass them |
+| `aim.c` and the bridge that includes `aim.h` | GCC and clang: `-ffp-contract=off`; clang-cl: `/fp:precise` and `/clang:-ffp-contract=off`; icx: `-fp-model=precise -ffp-contract=off -Wno-overriding-option` in that order on Linux (`/fp:precise` on Windows, with `/clang:-ffp-contract=off` under `/arch:AVX2`), required; MSVC: `/fp:precise`, the default | `-ffast-math`, `-Ofast`, `-ffinite-math-only`, `/fp:fast`, and icx without `/fp:precise` or `-fp-model=precise` (its default is fast): the header stops the compile with `#error`; `-funsafe-math-optimizations`, `-fassociative-math`, `-fp-model=fast`, `-ffp-model=fast`: no macro shows them, so the host's build must not pass them |
 | the executable or shared library that links aim | link without `-ffast-math` or `-Ofast`: GCC then links `crtfastmath.o`, which sets flush-to-zero and denormals-are-zero for the whole process, whatever flags the objects were compiled with | a host linked with `-Ofast` (a Fortran driver, for one) while aim runs inside it |
 
 The hosted `aim.c` sets the same itself where a compiler lets it (`#pragma STDC FP_CONTRACT OFF` for clang, clang-cl and icx, `#pragma GCC optimize
-("fp-contract=off")` for GCC, `#pragma fp_contract(off)` for cl, `#pragma float_control(precise, on)` for icx), so a host that compiles it with `-std=gnu17 -march=native` still
+("fp-contract=off")` for GCC, `#pragma fp_contract(off)` for cl, `#pragma float_control(precise, on)` for icx, behind the flag), so a host that compiles it with `-std=gnu17 -march=native` still
 gets values that do not depend on the derivative order; the flags above stay the requirement. A host whose build system adds a fast-math option
 to every C file, as some do for Fortran-heavy trees, compiles `aim.c` with a per-file override. The aim CMake build refuses these options in its own flags.
 Compiler macros reported for `-ffast-math`: GCC, clang and icx define `__FAST_MATH__` (and `__FINITE_MATH_ONLY__` 1, except icx); MSVC and clang for Windows define
-`_M_FP_FAST` (`/fp:fast`, also clang's `-ffp-model=fast` and `-funsafe-math-optimizations`). Two cases are decided by the table in
-`tests/data/fp_model_table.txt` (measured on Windows 11): icx's default model is fast and defines `_M_FP_FAST` without `__FAST_MATH__`, which the header
-accepts, because `aim_internal.h` puts every translation unit of the library in `float_control(precise, on)` (a host that includes `aim.h` in its own icx code is
-not affected); icx `/fp:fast=2` defines `__FAST_MATH__` and is refused. clang-cl and icx contract `a * b + c` by default with `/arch:AVX2` (`_M_FP_CONTRACT`):
-pass `/clang:-ffp-contract=off` (icx also `/Qfma-`), because the pragma does not hold against an explicit `-ffp-contract=fast`.
+`_M_FP_FAST` (`/fp:fast`, also clang's `-ffp-model=fast` and `-funsafe-math-optimizations`). The table in `tests/data/fp_model_table.txt` has the macros of
+every measured mode. icx's default model is fast and defines `__NO_MATH_ERRNO__` (and `_M_FP_FAST` on Windows) without `__FAST_MATH__`; none of its
+precise models does (`-fp-model=precise`, `strict` and `consistent`; `/fp:precise` and `/fp:strict`). The header refuses icx for either macro, so a build with icx that
+says nothing about the model, or says `-fp-model=fast`, `/fp:fast` or `-fno-math-errno`, stops at the header. The aim CMake build passes the flag to every target. icx
+under `-fp-model=precise` ignores `-ffinite-math-only`, and `-ffast-math` or `-fp-model=fast=2` after it is refused. On Linux the order of the contraction flag
+matters (measured with icx 2026.0, `-O2 -march=native`): `-fp-model=precise` alone leaves `a * b + c` contracted, `-ffp-contract=off` before the model flag is silently
+overridden by it, and after it the driver warns that it overrides the model, which `-Werror` makes an error: `-fp-model=precise -ffp-contract=off -Wno-overriding-option`
+gives the precise model with no contraction (no fused instruction in the probe). clang-cl and icx contract `a * b + c` by default with
+`/arch:AVX2` (`_M_FP_CONTRACT`): pass `/clang:-ffp-contract=off` (icx also `/Qfma-`), because the pragma does not hold against an explicit `-ffp-contract=fast`.
 
 ## The CLI and result contract
 

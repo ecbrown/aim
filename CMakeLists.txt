@@ -76,6 +76,20 @@ foreach(_variable IN LISTS _aim_flag_variables)
   endif()
 endforeach()
 
+# icx compiles in a fast floating-point model unless it is told otherwise, and include/aim/export.h refuses that model
+# (CONVENTIONS.md Section 1.5): an icx build says /fp:precise (Windows) or -fp-model=precise (Linux) for every target, so that a
+# plain CMake build with icx works. A host that compiles the hosted aim.c with icx does the same in its own build. On Linux the
+# contraction flag follows the model flag: -fp-model=precise contracts a * b + c by itself, -ffp-contract=off after it turns
+# that off (before it, the model silently turns it back on), and the driver warns that it overrides the model, which -Werror
+# would make an error (measured with icx 2026.0).
+if(CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM")
+  if(MSVC)
+    add_compile_options(/fp:precise)
+  else()
+    add_compile_options(-fp-model=precise -ffp-contract=off -Wno-overriding-option)
+  endif()
+endif()
+
 # Strictly out-of-source build guard (CONVENTIONS.md Section 1: build products & .nb never in source)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
   message(FATAL_ERROR "In-source builds are forbidden by CONVENTIONS.md. Use: cmake -B build -G Ninja")
@@ -717,7 +731,7 @@ function(aim_apply_c_flags tgt use_ext_linalg)
     if(MSVC)
       target_compile_options(${tgt} PRIVATE /fp:precise)
     else()
-      target_compile_options(${tgt} PRIVATE -fp-model=precise -ffp-contract=off)
+      target_compile_options(${tgt} PRIVATE -fp-model=precise -ffp-contract=off -Wno-overriding-option)
     endif()
   endif()
   if(AIM_ISO_ONLY)
@@ -1426,6 +1440,14 @@ elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     set(AIM_HEADER_CXX_CMD "${AIM_GXX}" -x c++ -std=c++17 -fsyntax-only -Wall -Wextra -Wpedantic -Werror)
   endif()
 endif()
+if(AIM_HEADER_CXX_CMD AND CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM")
+  # the header refuses icx's default (fast) model, for C++ as for C
+  if(MSVC)
+    list(APPEND AIM_HEADER_CXX_CMD /fp:precise)
+  else()
+    list(APPEND AIM_HEADER_CXX_CMD -fp-model=precise)
+  endif()
+endif()
 if(AIM_HEADER_CXX_CMD)
   if(MSVC)
     set(_aim_cxx_inc "/I${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -1501,6 +1523,20 @@ if(MSVC)
 else()
   set(_aim_fast_math_test_flags "-ffast-math|-ffinite-math-only")
 endif()
+# icx builds say /fp:precise (Windows) or -fp-model=precise (Linux) for every compile, and the tests of the guard refuse its
+# default model as well: the base flags are what a build passes, the extra case compiles without them
+set(_aim_guard_base_flags "")
+if(CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM")
+  # under -fp-model=precise icx keeps its precise model against -ffinite-math-only (measured: it defines no macro for it), and
+  # a later -ffast-math or -fp-model=fast=2 overrides the model, as /fp:fast and /fp:fast=2 do on Windows
+  if(MSVC)
+    set(_aim_guard_base_flags "/fp:precise")
+    set(_aim_fast_math_test_flags "/fp:fast|/fp:fast=2")
+  else()
+    set(_aim_guard_base_flags "-fp-model=precise")
+    set(_aim_fast_math_test_flags "-ffast-math|-fp-model=fast=2")
+  endif()
+endif()
 foreach(_variant modular hosted)
   if(_variant STREQUAL "modular")
     set(_aim_guard_name c_fast_math_refused)
@@ -1523,7 +1559,7 @@ foreach(_variant modular hosted)
            COMMAND "${CMAKE_COMMAND}" "-DAIM_CC=${CMAKE_C_COMPILER}" "-DAIM_CC_ARG1=${CMAKE_C_COMPILER_ARG1}"
                    "-DAIM_MSVC=${MSVC}" "-DAIM_INCLUDE_DIR=${_aim_guard_include}"
                    "-DAIM_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fast_math_guard.c"
-                   "-DAIM_FLAGS=${_aim_fast_math_test_flags}"
+                   "-DAIM_FLAGS=${_aim_fast_math_test_flags}" "-DAIM_BASE_FLAGS=${_aim_guard_base_flags}"
                    "-DAIM_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/fast_math_guard_${_variant}"
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_expect_compile_fail.cmake")
 endforeach()
