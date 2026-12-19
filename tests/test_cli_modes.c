@@ -64,6 +64,20 @@ static int run_cmd_capture(const char *cmd, char *buf, size_t cap)
 #endif
 }
 
+#if !defined(_WIN32) && !defined(AIM_ENABLE_LEGACY_LITERATURE)
+/* 1 when the first 4 KiB of the text file at path contain needle */
+static int file_contains(const char *path, const char *needle)
+{
+    char buf[4096];
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    const size_t n = fread(buf, 1u, sizeof(buf) - 1u, f);
+    fclose(f);
+    buf[n] = '\0';
+    return strstr(buf, needle) != NULL;
+}
+#endif
+
 #if !defined(_WIN32)
 static int same_h2_partition(const char *reference, const char *candidate)
 {
@@ -170,6 +184,17 @@ int main(void)
     if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 2, "reject unrecognized compute option")) return 1;
     snprintf(cmd, sizeof(cmd), "\"%s\" compute \"%s\" --out 2>\"%s\"", aim_bin, seed_wfx, err_log);
     if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 2, "reject missing compute output path")) return 1;
+#ifndef AIM_ENABLE_LEGACY_LITERATURE
+    /* The wall of the literature comparisons. Without AIM_ENABLE_LEGACY_LITERATURE the library has no legacy API (c_legacy_wall
+     * can assert only that it says so), and the one refusal there is to see is this: the command line names the option and
+     * exits 2 for every command that takes the flag. A build with the option runs these commands. */
+    snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --legacy all 2>\"%s\"", aim_bin, seed_wfx, err_log);
+    if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 2 && file_contains(err_log, "-DAIM_ENABLE_LEGACY_LITERATURE=ON"),
+                "refuse --legacy on run without the legacy wall opened at build time")) return 1;
+    snprintf(cmd, sizeof(cmd), "\"%s\" polarizability --legacy keith-response \"%s\" 2>\"%s\"", aim_bin, seed_wfx, err_log);
+    if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 2 && file_contains(err_log, "-DAIM_ENABLE_LEGACY_LITERATURE=ON"),
+                "refuse --legacy on polarizability without the legacy wall opened at build time")) return 1;
+#endif
 
     char invalid_spin[512];
     snprintf(invalid_spin, sizeof(invalid_spin), "%s/cli_spin_%d.xyz", AIM_BINARY_DIR, pid);

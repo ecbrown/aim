@@ -9,6 +9,7 @@
 
 #include "aim.h"
 #include "aim_test_threads.h"
+#include "aim_test_skip.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -295,6 +296,10 @@ int main(void)
             return 1;
         }
         aim_wfn_destroy(w_oh);
+#else
+        /* the comparison with the Keith per-basin polarizability is the legacy literature method: it is not built */
+        aim_test_skip("legacy Keith-polarizability comparator of the charged ions not run: AIM_ENABLE_LEGACY_LITERATURE is OFF "
+                      "(configure with -DAIM_ENABLE_LEGACY_LITERATURE=ON)");
 #endif
     }
 
@@ -302,5 +307,5 @@ int main(void)
     free(res2);
     aim_ctx_destroy(ctx);
     printf("PASS: 5-class corpus, unforced NNA BIE, and origin-invariant moving-IAS polarizability verified.\n");
-    return 0;
+    return aim_test_status(0);
 }

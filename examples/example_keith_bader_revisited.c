@@ -16,6 +16,13 @@
 #define AIM_EXAMPLE_THREAD_COUNT 0
 #endif
 
+/* CTest lists a case that exits 77 as Skipped (SKIP_RETURN_CODE, CMakeLists.txt). The comparisons with the literature
+ * methods (Part III, the Keith per-basin polarizability; the H2+/HD+ series, the Keith-Bader reconciliation) exist only
+ * when the library is built with AIM_ENABLE_LEGACY_LITERATURE: without it this program leaves them out, says so, and
+ * exits 77 when everything else has passed. */
+#define EXAMPLE_SKIP_CODE 77
+static int g_legacy_skipped = 0;
+
 static int compute_mu_z_basins(
     aim_ctx *ctx, int32_t nat, const double *Z, const double *xyz, double ez,
     double *mu_mol_out, double *mu_z_out, double *sum_N_out)
@@ -279,6 +286,8 @@ int main(void)
                     return 1;
                 }
             }
+#else
+            g_legacy_skipped = 1;
 #endif
             aim_wfn_destroy(w0);
             aim_wfn_destroy(w1);
@@ -346,6 +355,8 @@ int main(void)
             aim_ctx_destroy(ctx);
             return 1;
         }
+#else
+        g_legacy_skipped = 1;
 #endif
         printf("  Change in absolute error from clamped NR to clamped Dirac: %+.3e Ha\n",
                srep.rungs[1].abs_err_vs_exp_ha - srep.rungs[0].abs_err_vs_exp_ha);
@@ -358,5 +369,11 @@ int main(void)
 
     aim_ctx_destroy(ctx);
     printf("PASS: Electric finite-field, magnetic partition and H2+/HD+ series checks passed.\n");
+    if (g_legacy_skipped) {
+        fprintf(stderr, "SKIP: the legacy literature comparisons (the Keith per-basin polarizability of Part III, the Keith-Bader "
+                        "reconciliation of the H2+/HD+ series) were not run: AIM_ENABLE_LEGACY_LITERATURE is OFF "
+                        "(configure with -DAIM_ENABLE_LEGACY_LITERATURE=ON)\n");
+        return EXAMPLE_SKIP_CODE;
+    }
     return 0;
 }
