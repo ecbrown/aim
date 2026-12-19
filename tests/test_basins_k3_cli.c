@@ -103,9 +103,13 @@ int main(void)
     snprintf(cmd, sizeof(cmd), "\"%s\" inspect \"%s\" 2>&1", bin, h5);
     CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "MULTINUCLEAR basin 1 (He1+H2)") != NULL,
           "aim inspect names the multi-nuclear basin");
+    /* The fixture is synthetic: it has no host energy manifest, so no term is compared with a host's and the audit says
+     * partial (passed needs every term checked and nothing unresolved), with the energy closed over the basins and
+     * exit 0. */
     snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\" 2>&1", bin, h5);
     CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "energy_closure=passed") != NULL &&
-          strstr(out, "status=passed") != NULL && strstr(out, "MULTINUCLEAR basin 1 (He1+H2)") != NULL,
+          strstr(out, "unresolved=host_energy_manifest_absent status=partial") != NULL &&
+          strstr(out, "MULTINUCLEAR basin 1 (He1+H2)") != NULL,
           "the audit closes the energy over the basins and names the multi-nuclear basin");
 
     /* An empty basin that carries energy, as the files of earlier versions have it (the nucleus of the held row with
