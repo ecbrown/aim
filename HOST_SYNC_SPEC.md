@@ -148,6 +148,23 @@ bridge written against 0.0.1 (changed argument lists, the IQA to BIE renames, st
 [docs/migration-0.0.1-to-0.0.2.md](docs/migration-0.0.1-to-0.0.2.md); a Fortran `interface` block is not checked by a compiler
 and needs the same edits.
 
+## Floating-point requirement
+
+aim needs IEEE 754 floating point evaluated as written (CONVENTIONS.md 1.5): its `isfinite()` guards, the `NaN` that marks a value that was not computed,
+its error bounds and the identity of bits between derivative orders fail under a fast-math model. What a host build must do:
+
+| For | Do | Never |
+| --- | --- | --- |
+| `aim.c` and the bridge that includes `aim.h` | GCC and clang: `-ffp-contract=off`; icx: `-fp-model=precise` (`/fp:precise` on Windows); MSVC: `/fp:precise`, the default | `-ffast-math`, `-Ofast`, `-ffinite-math-only`, `/fp:fast`: the header stops the compile with `#error`; `-funsafe-math-optimizations`, `-fassociative-math`, `-fp-model=fast`, `-ffp-model=fast`: no macro shows them, so the host's build must not pass them |
+| the executable or shared library that links aim | link without `-ffast-math` or `-Ofast`: GCC then links `crtfastmath.o`, which sets flush-to-zero and denormals-are-zero for the whole process, whatever flags the objects were compiled with | a host linked with `-Ofast` (a Fortran driver, for one) while aim runs inside it |
+
+The hosted `aim.c` sets the same itself where a compiler lets it (`#pragma STDC FP_CONTRACT OFF` for clang and icx, `#pragma GCC optimize
+("fp-contract=off")` for GCC, `#pragma float_control(precise, on)` for icx), so a host that compiles it with `-std=gnu17 -march=native` still
+gets values that do not depend on the derivative order; the flags above stay the requirement. A host whose build system adds a fast-math option
+to every C file, as some do for Fortran-heavy trees, compiles `aim.c` with a per-file override. The aim CMake build refuses these options in its own flags.
+Compiler macros reported for `-ffast-math`: GCC, clang and icx define `__FAST_MATH__` (and `__FINITE_MATH_ONLY__` 1, except icx); MSVC and clang for Windows define
+`_M_FP_FAST` (`/fp:fast`, also clang's `-ffp-model=fast` and `-funsafe-math-optimizations`).
+
 ## The CLI and result contract
 
 What a host runner (a campaign script, a CI job, a CTest wrapper) may rely on in 0.0.2. Three results are kept apart: the library

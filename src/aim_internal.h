@@ -18,6 +18,16 @@
 #  pragma float_control(precise, on)
 #endif
 
+/* No fused multiply-add contraction: values then depend on the derivative order asked for and break exact symmetry
+ * cancellations (CONVENTIONS.md Sections 1.5 and 4.6). The library is compiled with -ffp-contract=off; this sets the
+ * same in the sources, in the modules and in the single-file copy, for a host that compiles aim.c with gnu17 and
+ * -march=native. clang and icx take the ISO C pragma; GCC does not implement it and takes its own. */
+#if defined(__clang__)
+#  pragma STDC FP_CONTRACT OFF
+#elif defined(__GNUC__) && !defined(__INTEL_COMPILER)
+#  pragma GCC optimize ("fp-contract=off")
+#endif
+
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #  define _POSIX_C_SOURCE 200809L
 #endif

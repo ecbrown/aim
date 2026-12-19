@@ -38,6 +38,44 @@ if(NOT PROJECT_VERSION STREQUAL _aim_header_version)
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/export.h")
 
+# aim needs IEEE floating point (CONVENTIONS.md Section 1.5; include/aim/export.h refuses a fast-math model at compile time
+# and cannot see the options that define no macro). Refuse them here, in the flags given to CMake, naming the flag. A
+# linked executable with -ffast-math sets flush-to-zero for the whole process (GCC links crtfastmath.o), so the linker
+# flags are checked too.
+set(_aim_unsafe_math_flags -Ofast -fast -ffast-math -ffinite-math-only -funsafe-math-optimizations -fassociative-math
+    -freciprocal-math -fno-signed-zeros -fno-honor-nans -fno-honor-infinities -menable-unsafe-fp-math
+    /fp:fast -fp:fast -fp-model=fast -ffp-model=fast -ffp-model=aggressive)
+set(_aim_flag_variables CMAKE_C_FLAGS CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELEASE CMAKE_C_FLAGS_RELWITHDEBINFO
+    CMAKE_C_FLAGS_MINSIZEREL CMAKE_EXE_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS CMAKE_MODULE_LINKER_FLAGS
+    CMAKE_C_COMPILER_ARG1)
+foreach(_config IN LISTS CMAKE_CONFIGURATION_TYPES)
+  string(TOUPPER "${_config}" _config_upper)
+  list(APPEND _aim_flag_variables CMAKE_C_FLAGS_${_config_upper})
+endforeach()
+list(REMOVE_DUPLICATES _aim_flag_variables)
+foreach(_variable IN LISTS _aim_flag_variables)
+  if(NOT "${${_variable}}" STREQUAL "")
+    separate_arguments(_aim_tokens NATIVE_COMMAND "${${_variable}}")
+    set(_aim_previous "")
+    foreach(_token IN LISTS _aim_tokens)
+      set(_aim_bad "")
+      if(_token IN_LIST _aim_unsafe_math_flags)
+        set(_aim_bad "${_token}")
+      elseif(_token MATCHES "^-fp-model=fast" OR _token MATCHES "^-ffp-model=fast")
+        set(_aim_bad "${_token}")
+      elseif(_aim_previous STREQUAL "-fp-model" AND _token MATCHES "^fast")
+        set(_aim_bad "-fp-model ${_token}")
+      endif()
+      if(NOT _aim_bad STREQUAL "")
+        message(FATAL_ERROR "aim needs IEEE floating point: ${_aim_bad} in ${_variable} selects a fast-math model, which "
+                "assumes that no NaN or infinity occurs, reorders sums and flushes subnormals. Remove it (-O2 or -O3 keep "
+                "IEEE semantics); see CONVENTIONS.md Section 1.5.")
+      endif()
+      set(_aim_previous "${_token}")
+    endforeach()
+  endif()
+endforeach()
+
 # Strictly out-of-source build guard (CONVENTIONS.md Section 1: build products & .nb never in source)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
   message(FATAL_ERROR "In-source builds are forbidden by CONVENTIONS.md. Use: cmake -B build -G Ninja")
@@ -1558,6 +1596,43 @@ target_compile_definitions(test_cli_contract_c PRIVATE
 aim_apply_c_flags(test_cli_contract_c FALSE)
 add_dependencies(test_cli_contract_c aim_cli)
 add_test(NAME c_cli_contract COMMAND test_cli_contract_c)
+# IEEE floating point: the header refuses a fast-math model, and the sources switch contraction off. The compile-fail
+# tests need the compiler to succeed on the control and to fail, with the diagnostic, under each flag.
+if(MSVC)
+  set(_aim_fast_math_test_flags "/fp:fast")
+else()
+  set(_aim_fast_math_test_flags "-ffast-math|-ffinite-math-only")
+endif()
+foreach(_variant modular hosted)
+  if(_variant STREQUAL "modular")
+    set(_aim_guard_name c_fast_math_refused)
+    set(_aim_guard_include "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  else()
+    set(_aim_guard_name c_fast_math_refused_hosted)
+    set(_aim_guard_include "${AIM_HOSTED_DIR}")
+  endif()
+  add_test(NAME ${_aim_guard_name}
+           COMMAND "${CMAKE_COMMAND}" "-DAIM_CC=${CMAKE_C_COMPILER}" "-DAIM_CC_ARG1=${CMAKE_C_COMPILER_ARG1}"
+                   "-DAIM_MSVC=${MSVC}" "-DAIM_INCLUDE_DIR=${_aim_guard_include}"
+                   "-DAIM_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fast_math_guard.c"
+                   "-DAIM_FLAGS=${_aim_fast_math_test_flags}"
+                   "-DAIM_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/fast_math_guard_${_variant}"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_expect_compile_fail.cmake")
+endforeach()
+if(NOT MSVC)
+  # worst case for a host: gnu17 (contraction across statements by default on gcc) and -march=native, no -ffp-contract=off
+  include(CheckCCompilerFlag)
+  check_c_compiler_flag(-march=native _aim_has_march_native)
+  add_executable(test_contract_probe_c tests/test_contract_probe.c)
+  target_include_directories(test_contract_probe_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  set_target_properties(test_contract_probe_c PROPERTIES C_EXTENSIONS ON)
+  target_compile_options(test_contract_probe_c PRIVATE -O2 -Wall -Wextra -Werror)
+  if(_aim_has_march_native)
+    target_compile_options(test_contract_probe_c PRIVATE -march=native)
+  endif()
+  target_link_libraries(test_contract_probe_c PRIVATE m)
+  add_test(NAME c_fp_contract_off COMMAND test_contract_probe_c)
+endif()
 if(AIM_HEADER_CXX_CMD)
   if(MSVC)
     set(_aim_cxx_hosted_inc "/I${AIM_HOSTED_DIR}")
