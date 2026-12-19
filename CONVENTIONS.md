@@ -1286,3 +1286,21 @@ All intentional exceptions to repository defaults are recorded explicitly here a
     `include/aim/constants.h`, and nowhere else (Section 3.1; `c_constants` scans for second copies). The recorded
     exceptions are the CODATA 2014 and 2018 literature presets of the H2+/HD+ precision benchmark, the numbers that
     are not CODATA quantities, the values that a state declares, and `toy/`.
+15. **Test labels, the cases outside the quick gate, and the known failure (0.0.2):** every CTest case has exactly one of
+    four labels (`CMakeLists.txt`, section 10, holds the lists; a hosted copy also carries `hosted`). `quick` is every
+    case that is not listed: the gate `ctest -L quick`. `slow` is the C tests that take more than 10 s at the
+    configured worker count: `ctest -L slow`. `long` is the cases that take more than about 15 minutes
+    (`c_keith_bader_oviedo_corpus`, `c_observables_aromaticity`, `c_example_annulene_aromaticity`,
+    `c_example_keith_bader_revisited`, `c_basin_exact_no_maximum`, with their hosted copies where they have one): in
+    neither the quick nor the slow gate, never skipped, `ctest -L long` on a quiet machine. `experimental` is the routes
+    that 0.0.2 ships as experimental, built but in no gate: `c_crystals` and `c_crystal_ias_grid` with their hosted
+    copies (the periodic crystal route, B27 and B18/B19) and `bench_scaling_ladder` (the near-linear gate of the size
+    ladder is deferred, B1/B15 and F2). Each reports Skipped, with its reason, unless `AIM_RUN_EXPERIMENTAL=1` is set
+    (`tests/aim_test_skip.h`, exit 77); with it set it runs as it did, and `AIM_RUN_EXPERIMENTAL=1 ctest -L
+    experimental` runs all of them. Two more recorded states of 0.0.2. `c_loader_4c_li2` is Skipped wherever it runs:
+    the DIRAC export of Li2 that it needs (`AIM_TEST_4C_LI2_WFX`) is not in `tests/data`; 0.0.3 supplies the file or
+    deletes the case. `c_sym_parity_atoms` and `c_sym_parity_atoms_hosted` (label `slow`) FAIL in 0.0.2, on the rotated
+    H2 in either symmetry mode: since B45 (the stiff natural-time leg takes its steps with Rodas5P from the first)
+    `aim_integrate_basins_tol` flags 30 panels per atom unconverged and returns status -6, with the populations and the
+    error estimates of a run that returns 0 (N = 0.999999981); the default `aim run` of the same molecule is not
+    affected. The assertion is not relaxed; the fix is planned for 0.0.3.

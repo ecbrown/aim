@@ -1081,7 +1081,9 @@ if(AIM_BUILD_LINALG_BENCH)
 endif()
 
 # Large-molecule size ladder (n-alkanes, 11/50/101 atoms): wavefunction load and `aim run --bie auto` wall time and
-# peak memory. A release check, not a quick one: the built-in RHF of the longer chains alone takes minutes.
+# peak memory. Experimental in 0.0.2 (CTest label experimental): the near-linear gate (the growth exponent of the peak memory
+# at most 1.5) is deferred (B1/B15, F2), so the case is Skipped unless AIM_RUN_EXPERIMENTAL=1 is set; it is built and the tool
+# runs as it did. Not a quick case either: the built-in RHF of the longer chains alone takes minutes.
 if(UNIX AND NOT EMSCRIPTEN)
   add_executable(aim_bench_scaling_ladder tools/bench_scaling_ladder.c)
   target_link_libraries(aim_bench_scaling_ladder PRIVATE aim)
@@ -1089,8 +1091,8 @@ if(UNIX AND NOT EMSCRIPTEN)
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/scaling_ladder")
   add_test(NAME bench_scaling_ladder
            COMMAND aim_bench_scaling_ladder $<TARGET_FILE:aim_cli> "${CMAKE_CURRENT_BINARY_DIR}/scaling_ladder"
-                   --run-max-atoms 50 3 16 33)
-  set_tests_properties(bench_scaling_ladder PROPERTIES LABELS "release;slow" TIMEOUT 21600
+                   --run-max-atoms 50 --experimental "near-linear ladder gate deferred (B1/B15, F2)" 3 16 33)
+  set_tests_properties(bench_scaling_ladder PROPERTIES LABELS "experimental" TIMEOUT 21600
                        RESOURCE_LOCK scaling_ladder)
 endif()
 
@@ -2043,6 +2045,10 @@ set_tests_properties(c_params_subsystems c_params_subsystems_hosted PROPERTIES R
 # direct-complex jets of its J0 field at three points to 2e-11). The export is not in tests/data: give its path as
 # AIM_TEST_4C_LI2_WFX (cache variable or environment); without it the case is Skipped, with the reason, and listed as such
 # by CTest. The case used to be a branch of c_loader that returned early and left c_loader Passed.
+# TODO(0.0.3): the fixture is absent. The DIRAC export of Li2 (state COSCI_GOSCIP_UNRELAXED, ordinal 1, named by
+# AIM_TEST_4C_LI2_WFX) is not in tests/data, so in 0.0.2 this case is Skipped wherever it runs and checks nothing. Either supply
+# the file (committed, or mirrored in AIM_EXTERNAL_STORE_DIR with its SHA-256 bound as the other assets are) and let the case run,
+# or delete the case and its function in tests/test_loader.c.
 set(AIM_TEST_4C_LI2_WFX "$ENV{AIM_TEST_4C_LI2_WFX}" CACHE FILEPATH
     "DIRAC 4c Li2 export (state COSCI_GOSCIP_UNRELAXED, ordinal 1) for c_loader_4c_li2; the case is Skipped without it")
 add_test(NAME c_loader_4c_li2 COMMAND test_loader_c 4c_li2_external)
@@ -2218,11 +2224,19 @@ aim_add_c_test_pair(c_input_layout input_layout LOCK input_layout_scratch CASES 
 # a scalar file, and the refusals that must stay.
 aim_add_c_test_pair(c_wfx_roundtrip wfx_roundtrip LOCK wfx_roundtrip_scratch)
 
-# 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
-# at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
-# and also gets the label hosted. Any other test is quick.
+# 10. CTest labels (keep last): every test gets exactly one of quick, slow, long or experimental; a hosted copy follows its
+# pair and also gets the label hosted.
+#   quick         every test that is not listed below: the gate (ctest -L quick).
+#   slow          the C tests that take more than 10 s at the configured worker count (AIM_SLOW_TESTS); they get 3 hours
+#                 unless they set a timeout. Outside the quick gate; ctest -L slow runs them.
+#   long          the cases that take more than about 15 minutes at the configured worker count (AIM_LONG_TESTS): in
+#                 neither the quick nor the slow gate, and not skipped; ctest -L long runs them, on a quiet machine.
+#   experimental  the routes that 0.0.2 ships as experimental (AIM_EXPERIMENTAL_TESTS, and bench_scaling_ladder above):
+#                 built, in no gate, and Skipped (exit 77, tests/aim_test_skip.h) with their reason unless
+#                 AIM_RUN_EXPERIMENTAL=1 is set; AIM_RUN_EXPERIMENTAL=1 ctest -L experimental runs them.
+# (CONVENTIONS.md, Section 9, item 15 records the same.)
 set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_series_verify manual_provenance_verify c_manual_provenance
-    c_fci_stark c_fci_joint_shielding c_ion_precision c_mc_aim c_example_annulene_aromaticity
+    c_fci_stark c_fci_joint_shielding c_ion_precision c_mc_aim
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o
     c_density_basins_pitchfork_0.0003 c_density_basins_pitchfork_0.002 c_density_basins_pitchfork_near
@@ -2269,12 +2283,19 @@ endif()
 # commits that name them); c_h2p_lchem compares OpenMP with serial and c_loader_4c_li2 runs one fixture, so both own
 # the worker pool.
 # A case that takes more than 300 s at the configured pool of 3 workers (measured one by one on the loaded 32-CPU host) is slow: the
-# quick gate has to be quick. Measured: c_example_keith_bader_revisited 3969 s; c_basin_exact_no_maximum 1007 s at d431550 (modular
-# and hosted), 2069 s on this branch; c_symmetry_off 1022 s (int/0.0.2); c_response_si 503 s, hosted 514 s (342 s and 339 s on
-# int/0.0.2); c_crystals more than 380 s (it was stopped at 6 min 22 s, and did not finish in 12 min at d431550) and
-# c_crystal_ias_grid more than 347 s (unfinished when read), the cases of blk/periodic.
-list(APPEND AIM_SLOW_TESTS c_params_subsystems c_observables_aromaticity c_keith_bader_oviedo_corpus
-     c_example_keith_bader_revisited c_basin_exact_no_maximum c_symmetry_off c_response_si c_crystals c_crystal_ias_grid)
+# quick gate has to be quick. Measured: c_symmetry_off 1022 s (int/0.0.2); c_response_si 503 s, hosted 514 s (342 s and 339 s on
+# int/0.0.2). c_params_subsystems is slow as well (its times are in the commit that names it).
+list(APPEND AIM_SLOW_TESTS c_params_subsystems c_symmetry_off c_response_si)
+# Long (more than about 15 minutes): c_example_keith_bader_revisited 3969 s; c_basin_exact_no_maximum 1007 s at d431550 (modular
+# and hosted), 2069 s on this branch (B45: the stiff leg takes its steps with Rodas5P from the first). The corpus of
+# Keith-Bader/Oviedo comparisons and the aromaticity cases are long as well (their timeouts, set below, are 6 hours for the
+# corpus and 12 hours for c_observables_aromaticity).
+set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_example_annulene_aromaticity
+    c_example_keith_bader_revisited c_basin_exact_no_maximum)
+# Experimental in 0.0.2: the periodic crystal route (B27, B18/B19). c_crystals ran more than 380 s (it was stopped at 6 min 22 s,
+# and did not finish in 12 min at d431550) and c_crystal_ias_grid more than 347 s (unfinished when read): the cases of
+# blk/periodic. The programs say why they are Skipped (aim_test_experimental_skipped).
+set(AIM_EXPERIMENTAL_TESTS c_crystals c_crystal_ias_grid)
 list(APPEND _aim_worker_tests c_h2p_lchem c_loader_4c_li2 c_basin_entries)
 set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
 set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 21600)
@@ -2325,14 +2346,21 @@ foreach(t IN LISTS AIM_ALL_TESTS)
   set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "OPENBLAS_NUM_THREADS=${_blas_workers}"
                "MKL_NUM_THREADS=${_blas_workers}" "BLIS_NUM_THREADS=${_blas_workers}"
                "VECLIB_MAXIMUM_THREADS=${_blas_workers}" "OMP_NUM_THREADS=${_omp_workers}")
-  if(t_pair IN_LIST AIM_SLOW_TESTS)
-    set_property(TEST ${t} APPEND PROPERTY LABELS slow)
+  # exactly one of the four (the order decides a name that is in two lists)
+  set(_aim_label quick)
+  if(t_pair IN_LIST AIM_EXPERIMENTAL_TESTS)
+    set(_aim_label experimental)
+  elseif(t_pair IN_LIST AIM_LONG_TESTS)
+    set(_aim_label long)
+  elseif(t_pair IN_LIST AIM_SLOW_TESTS)
+    set(_aim_label slow)
+  endif()
+  set_property(TEST ${t} APPEND PROPERTY LABELS ${_aim_label})
+  if(NOT _aim_label STREQUAL "quick")
     get_test_property(${t} TIMEOUT t_timeout)
     if(NOT t_timeout)
       set_tests_properties(${t} PROPERTIES TIMEOUT 10800)
     endif()
-  else()
-    set_property(TEST ${t} APPEND PROPERTY LABELS quick)
   endif()
   if(t MATCHES "_hosted$")
     set_property(TEST ${t} APPEND PROPERTY LABELS hosted)

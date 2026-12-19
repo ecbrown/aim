@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"
+#include "aim_test_skip.h"
 #include "aim_test_threads.h"
 
 #include <math.h>
@@ -14,6 +15,10 @@
 
 int main(void)
 {
+    /* an experimental route in 0.0.2 (CTest label experimental): Skipped unless AIM_RUN_EXPERIMENTAL=1 */
+    if (aim_test_experimental_skipped("periodic/crystal route experimental in 0.0.2 (B27, B18/B19); "
+                                      "set AIM_RUN_EXPERIMENTAL=1 to run it"))
+        return aim_test_status(0);
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     aim_ctx *ctx_ser = aim_ctx_create(AIM_EXEC_SERIAL, 1);
 

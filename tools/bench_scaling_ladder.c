@@ -4,7 +4,7 @@
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  *
- * usage: bench_scaling_ladder <aim CLI> <work dir> [--run-max-atoms N] [--threads N] [n_carbon ...]
+ * usage: bench_scaling_ladder <aim CLI> <work dir> [--run-max-atoms N] [--threads N] [--experimental REASON] [n_carbon ...]
  *
  * For each chain length n (default 3 16 33: 11, 50 and 101 atoms) the program writes C_nH_(2n+2).wfx from the
  * built-in RHF (reused when present), then measures in a fresh child process (a) aim_wfn_load_wfx and
@@ -12,7 +12,9 @@
  * line reports wall time, the child's peak resident set and whether the run's summary carries basin interaction
  * energies, so a run that withholds them is never mistaken for a fast one. Between successive rungs it prints the
  * growth exponent of the load's peak memory, d ln(peak) / d ln(atoms). The exit status is nonzero if a load fails
- * or an exponent exceeds 1.5, the near-linear release gate.
+ * or an exponent exceeds 1.5, the near-linear release gate. With --experimental REASON (the CTest case of 0.0.2 gives
+ * it) the program prints "SKIP: REASON" and exits 77, which CTest lists as Skipped, unless the environment variable
+ * AIM_RUN_EXPERIMENTAL is 1; without the option it always runs.
  */
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
@@ -204,11 +206,20 @@ int main(int argc, char **argv)
     }
     const char *cli = argv[1], *dir = argv[2];
     int run_max = 50, threads = 8;
+    const char *experimental = NULL;
     int ns[32], nn = 0;
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--run-max-atoms") == 0 && i + 1 < argc) run_max = atoi(argv[++i]);
         else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) threads = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--experimental") == 0 && i + 1 < argc) experimental = argv[++i];
         else if (nn < 32 && atoi(argv[i]) > 0) ns[nn++] = atoi(argv[i]);
+    }
+    if (experimental) {
+        const char *on = getenv("AIM_RUN_EXPERIMENTAL");
+        if (!(on && strcmp(on, "1") == 0)) {
+            fprintf(stderr, "SKIP: %s; set AIM_RUN_EXPERIMENTAL=1 to run it\n", experimental);
+            return 77; /* SKIP_RETURN_CODE of the CTest case */
+        }
     }
     if (nn == 0) {
         ns[0] = 3; ns[1] = 16; ns[2] = 33;

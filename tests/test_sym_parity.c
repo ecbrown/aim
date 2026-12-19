@@ -388,6 +388,14 @@ static int case_atoms(void)
             aim_ctx *ctx = context(mode, 0.0);
             CHECK(ctx != NULL, "context");
             const int32_t rc = aim_integrate_basins_tol(ctx, w, 1e-3, 1e-3, 0, at[mode], er[mode]);
+            /* KNOWN FAILURE of 0.0.2 for the rotated H2 (both modes, symmetry on and off), cause B45 (blk/gate 80e2fa3, in
+             * aim_basin_trace_stiff_tau: the stiff natural-time leg takes its steps with Rodas5P from the first stiff step):
+             * aim_integrate_basins_tol leaves 30 panels per atom flagged unconverged and returns status -6. The populations
+             * (N = 0.999999981), the error estimates (radial 7.3e-8) and every other number are those of a run that returns
+             * 0; only the converged flag differs, and reverting 80e2fa3 alone restores status 0 with no unconverged panel.
+             * The default `aim run` of the same molecule is not affected. The case stays slow (not quick, and not
+             * experimental: it tests a shipping path) and the assertion is not relaxed, so it fails until the flag is
+             * fixed, which is planned for 0.0.3 (CONVENTIONS.md, Section 9, item 15). */
             CHECK(rc == AIM_OK, "H2 %s (%s): atoms status %d", rotated ? "rotated" : "along z", MODE_NAME[mode], (int)rc);
             aim_ctx_destroy(ctx);
         }
