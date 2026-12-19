@@ -1568,8 +1568,6 @@ if(TARGET aim_manual_assets AND TARGET aim_site)
     VERBATIM)
 endif()
 
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
-
 # blk/gate registrations. c_params_subsystems is the ETO, FCI and ion-precision runs of tests/test_params.c at the
 # tolerances its overrides ask for (quad.tol 1e-7 and 1e-8, ion.ias_tol 1e-8): 214 s at 3 threads on a loaded host
 # (14 + 32 s for the two ETO runs, 168 s for the HD+ benchmark), so it is slow; c_params keeps the registry, the context
@@ -1595,6 +1593,8 @@ target_link_libraries(test_quad_c PRIVATE aim_static)
 target_include_directories(test_quad_c PRIVATE src)
 aim_apply_c_flags(test_quad_c FALSE)
 add_test(NAME c_quad COMMAND test_quad_c)
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
 
 # Match each threaded verification executable to its CTest allocation.
 get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
