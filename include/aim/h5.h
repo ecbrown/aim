@@ -461,6 +461,40 @@ AIM_API int32_t aim_h5_eval_periodic_density(
     const char *aimh5_path, aim_int n_pts, const double *xyz_bohr,
     int32_t deriv_order, double *rho_out, double *grad_out, double *hess_out);
 
+/* Route status of a density-grid run (/aim/route). In aim 0.0.2 both density-grid routes, the periodic cell
+ * (/periodic/rho_grid, "periodic_scalar") and the isolated box (/fields/uniform_grid, "uniform_grid_scalar"), are
+ * EXPERIMENTAL, and every run says so with the named reasons in the file, in the CLI summary and in the JSON:
+ *   B18 (periodic only): the run returns AIM_ERR_CONVERGE for every input. The critical-point search is a sampled multistart
+ *       and is never declared exhaustive in this release (nothing certifies its completeness; chi = 0 is necessary, not
+ *       sufficient). unmet lists the criteria of this run that were not met, each with its value and its limit.
+ *   B19 (both routes): the evaluator takes the samples as B-spline coefficients and so low-pass filters the density at grid
+ *       scale, and a nuclear cusp is not representable on a uniform grid. Densities, gradients and Laplacians near the nuclei
+ *       are unreliable and the populations of the route are not qualified. nuclear_* is what was measured: the evaluator
+ *       minus the stored sample at the eight grid nodes around each nucleus, relative to the sample (NAN, with
+ *       nuclear_evaluated = 0, when it was not evaluated). Not evaluated, and said so in summary: the cusp and core
+ *       aliasing of an all-electron density, and the interpolation error between nodes.
+ * grid_minus_count is the integral of the stored samples minus the electron count that the producer reported (NAN when
+ * it reported none, or for the box). AIM_ERR_UNSUPPORTED when the file has no /aim/route (no run of a grid route, a run
+ * before 0.0.2, or a build without HDF5). summary is the line the CLI prints; the file carries the same text; a text
+ * that would not fit ends in " ... (truncated)" and is never cut silently. */
+typedef struct aim_h5_grid_route {
+    int32_t present;
+    int32_t b18;                    /* the route cannot return AIM_OK (periodic) */
+    int32_t b19;                    /* the nuclear-region density of the spline is unreliable (both) */
+    int32_t nuclear_evaluated;
+    int32_t nuclear_atom;           /* 0-based nucleus with the largest relative mismatch, or -1 */
+    double  nuclear_relative_max;   /* max over nuclei and the 8 nodes of |evaluator - sample| / |sample| */
+    double  nuclear_absolute_max;   /* max over nuclei and the 8 nodes of |evaluator - sample| (electrons/bohr^3) */
+    double  grid_minus_count;
+    char    route[32];              /* "periodic_scalar" | "uniform_grid_scalar" */
+    char    status[16];             /* "experimental" */
+    char    release[16];            /* "0.0.2" */
+    char    blockers[32];           /* "B18,B19" | "B19" */
+    char    unmet[1536];            /* B18: the unmet criteria of this run, named with values; empty for the box */
+    char    summary[4096];
+} aim_h5_grid_route;
+AIM_API int32_t aim_h5_read_grid_route(const char *h5_path, aim_h5_grid_route *out);
+
 /* Periodic T^3 crystal zero-flux IAS integration strategy (crystal.ias_mode / --crystal-ias). */
 enum aim_crystal_ias_mode {
     AIM_CRYSTAL_IAS_VORONOI_POLISH = 0, /* lock crystallographic mirror faces; polish curved faces */

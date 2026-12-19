@@ -229,6 +229,17 @@ AIM_INTERNAL int32_t   aim_gsym_site_image(const aim_gsym *g, int32_t op, int32_
 /* representatives of the 8 m0 m1 m2 samples of the cell-wise Gauss rule under the operations that keep the sites and the
  * sample lattice of mesh m: rep[q] is the smallest sample of the orbit of q, opx[q] the operation that takes it to q */
 AIM_INTERNAL int      aim_h5_solid_write_gsym_report(hid_t g, const aim_gsym_report *r);
+/* The route record of a density-grid run (/aim/route, and a pointer next to the populations in /aim/basins): both grid routes are
+ * experimental in aim 0.0.2 (B18, B19) and a run says so. The driver calls it at every exit that leaves results, with the
+ * unmet criteria of B18 (NULL or "" for a route that can return AIM_OK) and what it needs to measure the evaluator against the
+ * stored samples at the eight nodes around each nucleus: the grid (samples, mesh, the position of node (0,0,0), the step
+ * vectors as rows and the inverse matrix of the steps, periodic or with edges), the nuclei, and the evaluator it uses. */
+typedef int32_t (*aim_route_eval_fn)(const void *field, const double xyz[3], double *rho);
+AIM_INTERNAL int32_t aim_h5_solid_write_route(
+    const char *h5_path, const char *route, const char *unmet,
+    const int32_t mesh[3], const double *samples, int periodic, const double origin[3], const double step[9],
+    const double inv_step[9], size_t n_atoms, const double *centers, aim_route_eval_fn eval, const void *field,
+    double grid_minus_count, double count_tolerance);
 AIM_INTERNAL int32_t   aim_gsym_sample_orbits(
     aim_ctx *ctx, const aim_gsym *g, const int32_t m[3], int64_t *rep, uint8_t *opx, int64_t *n_reps, int32_t *n_ops_out);
 #endif /* AIM_HAVE_HDF5 */

@@ -1265,6 +1265,19 @@ static int32_t aim_ugrid_cp_search(
     return seed_rc;
 }
 
+/* The route record of the isolated box (B19 only: this route can return AIM_OK). Node (i0, i1, i2) sits at origin + i0 h0 + i1 h1 +
+ * i2 h2, and the evaluator is zero outside the box. */
+static int32_t aim_ugrid_route_eval(const void *field, const double xyz[3], double *rho)
+{
+    return aim_ugrid_eval_point((const aim_ugrid_field *)field, xyz, 0, rho, NULL, NULL);
+}
+
+static int32_t aim_ugrid_write_route(const char *h5_path, const aim_ugrid_field *ug)
+{
+    return aim_h5_solid_write_route(h5_path, "uniform_grid_scalar", NULL, ug->mesh, ug->rho, 0, ug->origin, ug->axes,
+                                    ug->inv_axes, ug->n_atoms, ug->centers, aim_ugrid_route_eval, ug, NAN, NAN);
+}
+
 AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
     aim_ctx *ctx, const char *h5_path, int32_t *n_cps_out, int32_t *n_atoms_out)
 {
@@ -1388,6 +1401,7 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
             aim_h5_silence_h5_errors_end(old_func, old_client);
             aim_h5_io_unlock();
         }
+        if (rc == AIM_OK) rc = aim_ugrid_write_route(h5_path, &ug);
         if (n_cps_out) *n_cps_out = n_cps;
         if (n_atoms_out) *n_atoms_out = 0;
         free(cps); free(degenerate);
@@ -1580,6 +1594,7 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
         aim_h5_silence_h5_errors_end(old_func, old_client);
         aim_h5_io_unlock();
     }
+    if (rc == AIM_OK) rc = aim_ugrid_write_route(h5_path, &ug);
     if (ctx) aim_report_progress(ctx, "basins", 1.0, report.quadrature_levels,
                                  report.quadrature_levels, "uniform-grid basin replay done");
     if (n_cps_out) *n_cps_out = n_cps;
