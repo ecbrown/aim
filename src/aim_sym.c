@@ -1700,6 +1700,14 @@ AIM_INTERNAL int32_t aim_sym_detect_source(
     memset(out, 0, sizeof(*out));
     if (!src || !src->eval) return AIM_ERR_ARG;
 
+    /* The probes of the certificate call the density with a scratch of the n_scratch doubles that the source declares (a
+     * count below one is one) and four more. The count is the caller's, and a count whose byte size is not representable
+     * is not allocated: it is refused here, as the search refuses it at its own scratch (aim_cps_scratch), before the
+     * density is called and before calloc is asked. A product that wraps was left to calloc, which answers NULL in the C
+     * library (so that AIM_ERR_NOMEM came out of the check below) and which an address sanitizer reports and stops at. */
+    const uint64_t n_declared = src->n_scratch > 0 ? (uint64_t)src->n_scratch : 1u;
+    if (n_declared > (uint64_t)(SIZE_MAX / sizeof(double)) - 4u) return AIM_ERR_NOMEM;
+
     double geom_tol = 1e-7, state_tol = 1e-8;
     if (ctx) {
         (void)aim_ctx_get_param_f64(ctx, "sym.geom_tol", &geom_tol);
@@ -1709,7 +1717,7 @@ AIM_INTERNAL int32_t aim_sym_detect_source(
     /* Probe pseudo-Z around each center at r = 0.08 bohr so chemically distinct atoms never equate! */
     int32_t nc = src->n_centers;
     double *pseudo_Z = (nc > 0) ? (double *)calloc((size_t)nc, sizeof(double)) : NULL;
-    double *sc = (double *)calloc((size_t)(src->n_scratch > 0 ? src->n_scratch : 1) + 4u, sizeof(double));
+    double *sc = (double *)calloc((size_t)n_declared + 4u, sizeof(double));
     if ((nc > 0 && !pseudo_Z) || !sc) {
         free(pseudo_Z); free(sc); return AIM_ERR_NOMEM;
     }

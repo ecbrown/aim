@@ -9,9 +9,14 @@
  *     ascent, and the cosine of two gradients, which is formed from unit vectors so that gradients near the bottom of
  *     the double range keep their sign;
  *   - the capture ball of a maximum whose gradient on the sphere is a few multiples of the smallest subnormal (density
- *     scale 1e-300): the inward direction is the sign of a cosine, not of a raw dot product that rounds to zero.
+ *     scale 1e-300): the inward direction is the sign of a cosine, not of a raw dot product that rounds to zero;
+ *   - the certificate of a source (aim_sym_detect_source, which the search asks for before it allocates its own scratch)
+ *     takes the scratch of its probes from the n_scratch that the caller declares: a count whose byte size cannot be
+ *     represented is refused with AIM_ERR_NOMEM, with no group made and the source not called, and the refusal is made
+ *     before calloc is asked, which an address sanitizer stops at (c_cps_regions_scale reached it through the search).
  * With the midpoint check of the eigenvector step removed, the capture ball's sample and gradient checks removed, or
- * the raw dot product of two gradients restored, a case here fails.
+ * the raw dot product of two gradients restored, a case here fails; with the refusal of the certificate removed, the last
+ * case fails in a build with AddressSanitizer (calloc parameters overflow) and not in one without.
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
@@ -262,12 +267,75 @@ static int check_cosine(void)
     return 0;
 }
 
+typedef struct { int calls; } call_counter;
+
+static int32_t counted_eval(void *user, const double x[3], int32_t order, double *scratch, double *rho, double g[3],
+                            double H[9])
+{
+    (void)scratch;
+    ++((call_counter *)user)->calls;
+    const double r = exp(-(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]));
+    *rho = r;
+    if (order >= 1 && g) {
+        for (int i = 0; i < 3; ++i) g[i] = -2.0 * x[i] * r;
+    }
+    if (order >= 2 && H) {
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) H[3 * i + j] = r * (4.0 * x[i] * x[j] - (i == j ? 2.0 : 0.0));
+        }
+    }
+    return AIM_OK;
+}
+
+/* The certificate of a source gives the callback n_scratch doubles and four more. A count that the caller declares and whose
+ * byte size is not representable cannot be allocated: aim_sym_detect_source (and aim_sym_get_source, which asks it in the
+ * automatic mode) answers AIM_ERR_NOMEM with an empty group, and the source is not called. The counts are the first that
+ * wraps (the four doubles that follow the declared ones make 2^61, whose byte size is 2^64), the one that the region
+ * report's own test declares (SIZE_MAX / 8 + 1) and the largest aim_int. Before the refusal the count went to calloc: the
+ * C library answers NULL there, which is why the result was the same, and AddressSanitizer stops the process at that call
+ * ("calloc parameters overflow: count * size (2305843009213693956 * 8)") whatever the library would do with the answer.
+ * The largest count that does not wrap is not tried: its allocation fails by size, in every build, and a sanitizer
+ * reports a request of that size too. */
+static int check_certificate_scratch(void)
+{
+    const double centers[6] = {0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
+    const aim_int largest = (aim_int)(SIZE_MAX / sizeof(double));
+    const aim_int declared[3] = {largest - 3, largest + 1, INT64_MAX};
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    CHECK(ctx != NULL, "context");
+    for (int k = 0; k < 3; ++k) {
+        call_counter c = {0};
+        aim_density_source src = {counted_eval, &c, declared[k], 2, 0, 0, 0, centers, NULL, NULL, NULL};
+        aim_sym_group g;
+        int32_t rc = aim_sym_detect_source(ctx, &src, &g);
+        CHECK(rc == AIM_ERR_NOMEM && g.n_ops == 0 && c.calls == 0,
+              "certificate of a source that declares %lld doubles of scratch: status %d, %d operations, %d calls of the source",
+              (long long)declared[k], (int)rc, (int)g.n_ops, c.calls);
+        rc = aim_sym_get_source(ctx, &src, &g);
+        CHECK(rc == AIM_ERR_NOMEM && g.n_ops == 0 && c.calls == 0,
+              "the group of a source that declares %lld doubles of scratch: status %d, %d operations, %d calls of the source",
+              (long long)declared[k], (int)rc, (int)g.n_ops, c.calls);
+    }
+    /* a source that declares no scratch is certified as before: the status is OK and the source is asked at its centres */
+    {
+        call_counter c = {0};
+        aim_density_source src = {counted_eval, &c, 0, 2, 0, 0, 0, centers, NULL, NULL, NULL};
+        aim_sym_group g;
+        CHECK(aim_sym_detect_source(ctx, &src, &g) == AIM_OK && g.n_ops >= 1 && c.calls > 0,
+              "certificate of a source with no scratch: %d operations, %d calls of the source", (int)g.n_ops, c.calls);
+        aim_sym_group_free(&g);
+    }
+    aim_ctx_destroy(ctx);
+    return 0;
+}
+
 int main(void)
 {
     if (check_eigenvector_step() || check_eigenvector_step_rounding() || check_capture_ball() ||
-        check_capture_ball_subnormal_gradient() || check_rounding_level() || check_cosine()) {
+        check_capture_ball_subnormal_gradient() || check_rounding_level() || check_cosine() ||
+        check_certificate_scratch()) {
         return 1;
     }
-    printf("region-report guards: eigenvector step, capture ball, rounding level and cosine\n");
+    printf("region-report guards: eigenvector step, capture ball, rounding level, cosine and the scratch of a certificate\n");
     return 0;
 }
