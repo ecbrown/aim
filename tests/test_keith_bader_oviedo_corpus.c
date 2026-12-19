@@ -198,10 +198,11 @@ int main(void)
         }
     }
 
-    /* Class 5: Charged ions (OH-, NH4+, H3O+, CN-, HCO+) origin invariance, field curvature, & legacy wall */
+    /* Class 5: Charged ions (NH4+, H3O+, CN-) origin invariance, field curvature, & legacy wall; OH- and HCO+ are the
+     * expected refusals below */
     {
-        static const char *const ion_slugs[5] = {"OH-", "NH4+", "H3O+", "CN-", "HCO+"};
-        for (int k = 0; k < 5; ++k) {
+        static const char *const ion_slugs[3] = {"NH4+", "H3O+", "CN-"};
+        for (int k = 0; k < 3; ++k) {
             if (!run_corpus_slug(ctx, ion_slugs[k], AIM_CORPUS_CLASS_CHARGED_IONS,
                                  1, 0, 1, 1, 1, res)) {
                 free(res); free(res2); aim_ctx_destroy(ctx);
@@ -220,9 +221,41 @@ int main(void)
             }
         }
 
+        /* The two ions of the class whose response is refused in the compact built-in basis. OH-: the basis cannot bind the
+         * extra electron in the pi shell (the cylindrical 1sigma^2 2sigma^2 3sigma^2 1pi^4 determinant lies 1.09 Ha above, pi at
+         * +1.17 Ha). Effectively the anion ejects an electron, leaving the hydroxyl X 2Pi core with its degenerate, partly
+         * filled 1pi shell, which a closed-shell determinant cannot represent; RHF therefore pairs the electrons as
+         * sigma^8 pi^2, breaking the cylindrical symmetry (one pi component doubly occupied, the displaced pair in a 4sigma
+         * continuum-like orbital at +0.56 Ha). The rotations of that solution about the axis form an exact null mode of the
+         * response Hessian, so the response is refused. A diffuse basis (0.0.2.x) binds the electron in pi and restores the
+         * closed-shell 1Sigma+ state. HCO+ is the same case in this basis: its two pi orbitals have different energies
+         * (-0.132 and -0.043 Ha) and the density differs by 3.6e-2 between the x and y directions, so the mode is null as well
+         * (5.8e-8 Ha, 2.6e-10 of the largest eigenvalue, left over from the convergence of the density). */
+        static const char *const refused_slugs[2] = {"OH-", "HCO+"};
+        for (int k = 0; k < 2; ++k) {
+            aim_corpus_entry_spec rsp;
+            if (!expect(aim_corpus_find(refused_slugs[k], AIM_CORPUS_CLASS_CHARGED_IONS, &rsp) == AIM_OK, "find the refused ion")) {
+                free(res); free(res2); aim_ctx_destroy(ctx);
+                return 1;
+            }
+            aim_wfn *w_ref = aim_corpus_build_wfn(ctx, rsp.index, NULL, NULL, NULL);
+            aim_electric_basin_result ref_basins[16];
+            aim_electric_response_report ref_rep;
+            memset(ref_basins, 0, sizeof(ref_basins));
+            memset(&ref_rep, 0, sizeof(ref_rep));
+            const int32_t ref_rc = w_ref ? aim_eval_electric_response(ctx, w_ref, 16, ref_basins, NULL, &ref_rep) : AIM_ERR_ARG;
+            if (!expect(ref_rc == AIM_ERR_PRECISION && ref_rep.null_mode_occupied >= 0 && ref_rep.null_mode_virtual >= 0 &&
+                        ref_rep.null_mode_ratio < 1e-8,
+                        "OH- and HCO+ in the compact basis: the response is refused with a named null mode")) {
+                aim_wfn_destroy(w_ref); free(res); free(res2); aim_ctx_destroy(ctx);
+                return 1;
+            }
+            aim_wfn_destroy(w_ref);
+        }
+
 #ifdef AIM_ENABLE_LEGACY_LITERATURE
         aim_corpus_entry_spec oh_sp;
-        if (!expect(aim_corpus_find("OH-", AIM_CORPUS_CLASS_CHARGED_IONS, &oh_sp) == AIM_OK, "find OH-")) {
+        if (!expect(aim_corpus_find("CN-", AIM_CORPUS_CLASS_CHARGED_IONS, &oh_sp) == AIM_OK, "find CN-")) {
             free(res); free(res2); aim_ctx_destroy(ctx);
             return 1;
         }
@@ -233,7 +266,7 @@ int main(void)
         if (!expect(w_oh != NULL &&
                     aim_eval_electric_response(ctx, w_oh, 8, bas_oh, NULL, &rep_oh) == AIM_OK &&
                     rep_oh.n_basins >= 2,
-                    "evaluate OH- polarizability for legacy comparator")) {
+                    "evaluate CN- polarizability for legacy comparator")) {
             aim_wfn_destroy(w_oh); free(res); free(res2); aim_ctx_destroy(ctx);
             return 1;
         }

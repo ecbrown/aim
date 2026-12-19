@@ -211,7 +211,10 @@ int main(void)
     printf("\n=== Part III: Charged-Ion & NNA Origin-Invariant Moving-IAS Electric Polarizability ===\n");
     printf("Ion    nbas  alpha_iso_mol   basin_sum_iso  closure_a    closure_dq   max_shift_diff\n");
     {
-        static const char *const part3_ions[3] = {"OH-", "CN-", "HCO+"};
+        /* CN-, NH4+ and H3O+: cylindrical or tetrahedral closed shells whose response exists. OH- and HCO+ of the corpus are
+         * refused in the compact built-in basis (a symmetry-broken determinant has a null mode in its response Hessian:
+         * test_keith_bader_oviedo_corpus.c and test_response_si.c say why). */
+        static const char *const part3_ions[3] = {"CN-", "NH4+", "H3O+"};
         static const double part3_shift[3] = {7.0, -5.0, 10.0};
         for (int m = 0; m < 3; ++m) {
             aim_corpus_entry_spec sp;
