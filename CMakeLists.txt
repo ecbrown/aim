@@ -1631,7 +1631,13 @@ endif()
 # lists of the other branches. c_params_subsystems and the two runaways are slow (their measured run times are in the
 # commits that name them); c_h2p_lchem compares OpenMP with serial and c_loader_4c_li2 runs one fixture, so both own
 # the worker pool.
-list(APPEND AIM_SLOW_TESTS c_params_subsystems c_observables_aromaticity c_keith_bader_oviedo_corpus)
+# A case that takes more than 300 s at the configured pool of 3 workers (measured one by one on the loaded 32-CPU host) is slow: the
+# quick gate has to be quick. Measured: c_example_keith_bader_revisited 3969 s; c_basin_exact_no_maximum 1007 s at d431550 (modular
+# and hosted), 2069 s on this branch; c_symmetry_off 1022 s (int/0.0.2); c_response_si 503 s, hosted 514 s (342 s and 339 s on
+# int/0.0.2); c_crystals more than 380 s (it was stopped at 6 min 22 s, and did not finish in 12 min at d431550) and
+# c_crystal_ias_grid more than 347 s (unfinished when read), the cases of blk/periodic.
+list(APPEND AIM_SLOW_TESTS c_params_subsystems c_observables_aromaticity c_keith_bader_oviedo_corpus
+     c_example_keith_bader_revisited c_basin_exact_no_maximum c_symmetry_off c_response_si c_crystals c_crystal_ias_grid)
 list(APPEND _aim_worker_tests c_h2p_lchem c_loader_4c_li2)
 set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
 set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 21600)
