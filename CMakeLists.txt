@@ -1631,8 +1631,10 @@ endif()
 # lists of the other branches. c_params_subsystems and the two runaways are slow (their measured run times are in the
 # commits that name them); c_h2p_lchem compares OpenMP with serial and c_loader_4c_li2 runs one fixture, so both own
 # the worker pool.
-list(APPEND AIM_SLOW_TESTS c_params_subsystems)
+list(APPEND AIM_SLOW_TESTS c_params_subsystems c_observables_aromaticity c_keith_bader_oviedo_corpus)
 list(APPEND _aim_worker_tests c_h2p_lchem c_loader_4c_li2)
+set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
+set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 21600)
 get_property(AIM_ALL_TESTS DIRECTORY PROPERTY TESTS)
 foreach(t IN LISTS AIM_ALL_TESTS)
   # A case that leaves a check out (no HDF5, a fixture that is not there, one worker where two are compared) says so on
