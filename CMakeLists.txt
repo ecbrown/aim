@@ -693,6 +693,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_h5_diagnostics.c"
   "src/aim_h5_symmetry.c"
   "src/aim_solid_h5.c"
+  "src/aim_grid_sym.c"
   "src/aim_uniform_grid.c"
   "src/aim_observables.c"
   "src/aim_corpus.c"
@@ -1616,6 +1617,20 @@ foreach(_aim_scf_sym_case water methane ethylene benzene linear openshell field 
 endforeach()
 unset(_aim_scf_sym_case)
 
+# 9c. Symmetry item J, periodic cells and isolated boxes (src/aim_grid_sym.c): one search from one seed per orbit of seeds and
+#     one ascent per orbit of quadrature points, against the same run in C1 (internal functions: static library, no hosted twin).
+add_executable(test_grid_sym_c tests/test_grid_sym.c)
+target_link_libraries(test_grid_sym_c PRIVATE aim_static)
+target_include_directories(test_grid_sym_c PRIVATE src)
+target_compile_definitions(test_grid_sym_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_grid_sym_c FALSE)
+foreach(_aim_grid_sym_case tetragonal supercell perturbed uniform report)
+  add_test(NAME c_grid_sym_${_aim_grid_sym_case} COMMAND test_grid_sym_c ${_aim_grid_sym_case})
+  list(APPEND AIM_SCF_SYM_TESTS c_grid_sym_${_aim_grid_sym_case})
+  set_tests_properties(c_grid_sym_${_aim_grid_sym_case} PROPERTIES RESOURCE_LOCK grid_sym_scratch)
+endforeach()
+unset(_aim_grid_sym_case)
+
 # Match each threaded verification executable to its CTest allocation.
 get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(tgt IN LISTS AIM_ALL_TARGETS)
@@ -1646,7 +1661,8 @@ set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xy
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 # symmetry item J: these tests own the configured AIM pool; the larger ones are slow
 list(APPEND _aim_worker_tests ${AIM_SCF_SYM_TESTS})
-list(APPEND AIM_SLOW_TESTS c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshell c_scf_sym_alkane)
+list(APPEND AIM_SLOW_TESTS c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshell c_scf_sym_alkane c_grid_sym_tetragonal
+     c_grid_sym_supercell c_grid_sym_perturbed c_grid_sym_uniform)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()

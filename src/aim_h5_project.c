@@ -6562,8 +6562,9 @@ static int32_t aim_h5_run_project_selected_core_impl(
                 return select_rc;
             }
             int32_t rcp = AIM_ERR_UNSUPPORTED;
+            /* the periodic route honours --symmetry itself (aim_grid_sym.c): report and off search and integrate the cell whole */
             if (compute_bie != AIM_H5_BIE_ON && populate_integrals == 0 && !opt.graph_only &&
-                !opt.store_cartesian_ias && !opt.n_selected_basins && !opt.force_c1_symmetry &&
+                !opt.store_cartesian_ias && !opt.n_selected_basins &&
                 opt.scale_factor == 1.0 && opt.density_cutoff <= 0.0 && opt.population_tolerance <= 0.0 &&
                 !aim_ctx_has_df_options(use_ctx)) {
                 rcp = aim_h5_run_periodic_project(use_ctx, h5_path, n_cps_out, n_atoms_out);

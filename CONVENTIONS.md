@@ -108,6 +108,26 @@ Automated engineering agents and verification workflows are first-class citizens
      $|G|$ (water $C_{2v}$ by 2, ethylene $D_{2h}$ by 4, methane $T_d$ by 9.7, benzene $D_{6h}$ by 11.4 per build), and a
      core-Hamiltonian guess that occupies one component of a degenerate pair (benzene, triplet O$_2$) leaves the density
      invariant under a subgroup until the SCF converges.
+   - **Density grids: periodic cells and isolated boxes** (`src/aim_grid_sym.c`, `aim_solid_h5.c`, `aim_uniform_grid.c`). The
+     group is the space group of the lattice and the nuclei (`aim_sym_crystal_space_group`) for a cell and the point group of the
+     nuclei for a box, cut to the operations that the grid admits and certified on the density array. The cell-wise rule of two
+     Gauss points per axis is closed only under signed permutations of the axes with a shift of whole data nodes (a reflection
+     of a box about its centre), so only those are used and the others are counted as not on the grid (the rotations of a
+     hexagonal cell). An operation that takes every data node to a node of the same value, to `sym.state_tol` of the largest
+     density, leaves the cubic B-spline of the array invariant to rounding, which is a proof for the field and not a sample; an
+     operation that fails is reported with its residual. The critical-point search takes one seed per orbit of seeds and
+     completes what it finds to the orbit (each image is checked: the gradient and the density of the field at it), the
+     quadrature classifies one sample per orbit of the samples by an ascent of the gradient and gives the others the image of
+     that basin (the attractors must form complete orbits under the operations used), and the polish of the Voronoi faces
+     bisects those of one attractor per orbit. A failed check searches and integrates the whole cell. `/aim/basins/periodic` and
+     `/aim/basins/uniform_grid` record the operations found, on the grid, certified and used, the tolerance, the residuals, and
+     the seeds and samples offered and classified. `--symmetry report` records and `off` (`--c1`) skip the analysis and both
+     run in `C1`. k-point reduction applies to no grid route (the host has summed the k points); the built-in Bloch models
+     keep the cubic octant rule, and the call of `aim_sym_crystal_space_group` in `aim_sym_crystal.c` is not reached
+     (`aim_inv3x3` returns 0 for an inverse; the finder and the call site tested it the other way round, the finder is
+     corrected here). The periodic route returns `AIM_ERR_CONVERGE` for every crystal (its topology search is never declared
+     exhaustive) and its spline underestimates a density at a nucleus: the reduction is exact against the whole-cell run of the
+     same field, which is what `c_grid_sym` compares, and says nothing about either defect.
 2. **Principle 2 — Analytic Derivatives and Analytic Integrals Over Finite Differences and Fixed Quadrature:**
    - Spatial derivatives of the basis functions (orders `0..64`, `AIM_AO_JET_MAX_ORDER = 64`, `AIM_AO_JET_NCOMP(64) = 47905`, `aim_eval_ao_jet`, Section 4.5), of the densities of molecular and two-component handles (orders `0..2` in batches, `0..64` judged at one point capped optionally via `jet.max_order` / `--jet-max-order`, `aim_eval_density_jet`, Section 4.6) and of periodic densities (orders `0..2`), McMurchie–Davidson 1-electron ($S, T, V_{\mathrm{ne}}, V_{\mathrm{EDF}}$) and 2-electron ($(\mu\nu|\kappa\lambda)$, $\varphi_e$, $𝐄_e$, $𝐄_\nu$) Gaussian integrals, Melnikov zero-flux surface transport derivatives, coupled-perturbed analytic response (`d^2 E / dF^2`, nuclear magnetic shieldings, cusp derivatives, and 1-electron Hylleraas `d alpha / dR`), and `KS/KR-SA-GASSCF` Z-vector orbital-response gradients are evaluated strictly analytically. Runtime finite differences are banned in library and header sources (`src/`, `include/`) and statically rejected by `aim_lint` (`LINT FD_POLICY`), being permitted solely inside validation tests. Numerical integrations that lack closed-form analytic integrals route exclusively through the centralized error-controlled adaptive quadrature engine in `src/aim_quad.c` (`quad.tol`, `quad.max_radial_panels`, `quad.max_lebedev`); standalone fixed-step or fixed-order quadrature rules (trapezoidal, Simpson, composite midpoint, hardcoded Gauss–Legendre / Gauss–Laguerre / Lebedev counts) are forbidden and statically rejected by `aim_lint`.
    - **Two-tier analytical Gaussian density-fitting accelerator and 3-mode evaluation ladder (`exact`, `polish`, `only`):** Every quantitative and graphical entry point obeys an explicit three-mode evaluation switch (`--df <exact|polish|only>`, with `--df=off` aliasing `exact` and `--cartoon` / `--df=cartoon` aliasing `only`; C ABI `AIM_DF_MODE_{EXACT,POLISH,ONLY}`):
