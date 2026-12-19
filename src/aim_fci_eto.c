@@ -20,6 +20,8 @@
 #include <string.h>
 
 #define AIM_ETO_PI        3.14159265358979323846264338327950288
+/* Nodes in a panel of the composite Gauss-Kronrod theta rule of a state (aim_eto_setup_ctx). */
+#define AIM_ETO_TH_PANEL  15
 #define AIM_ETO_C_AU      137.035999084
 #define AIM_ETO_M_PROTON  1836.15267343
 #define AIM_ETO_M_DEUT    3670.48296788
@@ -5690,6 +5692,26 @@ static void aim_joint_energy_point_jet(
     *eps2_out = h11 + 2.0 * h02 + 2.0 * dip_fac * rho01 - 0.5 * k[i].ap_rest * rho00;
 }
 
+/* One node of the (u, theta) quadrature of knot i, assigned to one side of the interatomic surface: its share of the
+ * density and, when asked, of the energy and of the second field derivative of the energy. The weight is the one the
+ * knot's own matrix elements carry, so a region is a partial sum of the quadrature that defines the Hamiltonian. */
+static void aim_joint_region_node(
+    const aim_eto_state_ctx *s, const aim_eto_rknot *k, int i, double g0, double u0,
+    aim_joint_energy_measure *measure, int have_resp, int side,
+    double cx, double sx, double u_weight, double th, double th_weight, double *density)
+{
+    double ct = cos(th), st = sin(th);
+    double x = s[i].a * sx * st, z = s[i].a * cx * ct;
+    double w = 2.0 * AIM_ETO_PI * pow(s[i].a, 3) * (cx * cx - ct * ct) * sx * st * u_weight * th_weight;
+    if (measure) {
+        double e0 = 0.0, e2 = 0.0;
+        aim_joint_energy_point_jet(s, k, i, g0, u0, measure, x, z, &e0, NULL, have_resp ? &e2 : NULL);
+        measure->energy[side] += w * e0;
+        if (have_resp) measure->c2_energy[side] += w * e2;
+    }
+    *density += w * aim_joint_density(s + i, k + i, g0, u0, x, z);
+}
+
 static int32_t aim_joint_populations(
     int n, const aim_eto_state_ctx *s, const aim_eto_rknot *k,
     const double *cg, const double *cu, const double *dg, const double *du,
@@ -5726,7 +5748,36 @@ static int32_t aim_joint_populations(
         return (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
     }
     const int have_resp = (measure && measure->cg1) ? 1 : 0;
+
+    /* The theta rule of a knot is a composite Gauss-Kronrod rule of panels of AIM_ETO_TH_PANEL nodes; the weights of a
+     * panel sum to its width. A region takes the nodes of the panels on its side of the interatomic surface as they
+     * are, and integrates the one panel the surface crosses on its two sides with the rule built above. The regions
+     * then sum to the very quadrature that gave the knot energies, whatever it leaves unresolved. An independent
+     * angular rule does not: at finite c the nodes nearest a nucleus lie inside the finite nucleus, where the
+     * potential differs from -Z/r and the two rules sample it differently (8e-10 Ha in the energy and 1.7e-8 Ha in
+     * its second field derivative for HD+, against 1e-12 for point nuclei at c -> infinity). */
+    int32_t max_panels = 0;
     for (int i = 0; i < n; ++i) {
+        if (s[i].nt_q <= 0 || s[i].nt_q % AIM_ETO_TH_PANEL != 0) {
+            rc = AIM_ERR_CONVERGE;
+            break;
+        }
+        if (s[i].nt_q / AIM_ETO_TH_PANEL > max_panels) max_panels = s[i].nt_q / AIM_ETO_TH_PANEL;
+    }
+    double *th_edge = rc == AIM_OK ? (double *)malloc((size_t)(max_panels + 1) * sizeof(double)) : NULL;
+    if (rc == AIM_OK && !th_edge) rc = AIM_ERR_NOMEM;
+    for (int i = 0; rc == AIM_OK && i < n; ++i) {
+        const int32_t n_pan = s[i].nt_q / AIM_ETO_TH_PANEL;
+        th_edge[0] = 0.0;
+        for (int32_t p = 0; p < n_pan; ++p) {
+            double width = 0.0;
+            for (int32_t q = 0; q < AIM_ETO_TH_PANEL; ++q) width += s[i].w_th[p * AIM_ETO_TH_PANEL + q];
+            th_edge[p + 1] = th_edge[p] + width;
+        }
+        if (fabs(th_edge[n_pan] - AIM_ETO_PI) > 1e-9) {
+            rc = AIM_ERR_CONVERGE;
+            break;
+        }
         for (int iu = 0; iu < s[i].nu_q; ++iu) {
             double cx = cosh(s[i].u_q[iu]), sx = sinh(s[i].u_q[iu]);
             double lo = -1.0, hi = 1.0;
@@ -5741,24 +5792,28 @@ static int32_t aim_joint_populations(
                 }
             }
             double eta0 = hd ? 0.5 * (lo + hi) : 0.0;
-            double edge[3] = {-1.0, eta0, 1.0};
-            for (int side = 0; side < 2; ++side) {
-                for (int32_t j = 0; j < n_eta_q; ++j) {
-                    double width = edge[side + 1] - edge[side], eta = edge[side] + width * eta_q[j];
-                    double x = s[i].a * sx * sqrt(fmax(0.0, 1.0 - eta * eta));
-                    double z = s[i].a * cx * eta;
-                    double w = 2.0 * AIM_ETO_PI * pow(s[i].a, 3) * (cx * cx - eta * eta) * sx *
-                               s[i].w_u[iu] * width * w_q[j];
-                    if (measure) {
-                        double e0 = 0.0, e2 = 0.0;
-                        aim_joint_energy_point_jet(s, k, i, cg[i], cu[i], measure, x, z,
-                                                   &e0, NULL, have_resp ? &e2 : NULL);
-                        measure->energy[side] += w * e0;
-                        if (have_resp) measure->c2_energy[side] += w * e2;
+            /* Side 0 is eta below the surface, that is theta above th0. */
+            const double th0 = hd ? acos(eta0) : 0.5 * AIM_ETO_PI;
+            const double th_tol = 1e-12;
+            for (int32_t p = 0; p < n_pan; ++p) {
+                const double p_lo = th_edge[p], p_hi = th_edge[p + 1];
+                if (p_hi <= th0 + th_tol || p_lo >= th0 - th_tol) {
+                    const int side = (p_hi <= th0 + th_tol) ? 1 : 0;
+                    for (int32_t q = 0; q < AIM_ETO_TH_PANEL; ++q) {
+                        const int32_t idx = p * AIM_ETO_TH_PANEL + q;
+                        aim_joint_region_node(s, k, i, cg[i], cu[i], measure, have_resp, side, cx, sx,
+                                              s[i].w_u[iu], s[i].th_q[idx], s[i].w_th[idx],
+                                              side == 0 ? left : right);
                     }
-                    double dn = w * aim_joint_density(s + i, k + i, cg[i], cu[i], x, z);
-                    if (side == 0) *left += dn;
-                    else *right += dn;
+                } else {
+                    for (int part = 0; part < 2; ++part) {
+                        const double a_lo = part == 0 ? p_lo : th0, a_hi = part == 0 ? th0 : p_hi;
+                        const int side = part == 0 ? 1 : 0;
+                        for (int32_t j = 0; j < n_eta_q; ++j)
+                            aim_joint_region_node(s, k, i, cg[i], cu[i], measure, have_resp, side, cx, sx,
+                                                  s[i].w_u[iu], a_lo + (a_hi - a_lo) * eta_q[j],
+                                                  (a_hi - a_lo) * w_q[j], side == 0 ? left : right);
+                    }
                 }
             }
             if (have_resp && hd && !marginal && sx > 0.0 && surf.z1 && surf.z2) {
@@ -5800,11 +5855,13 @@ static int32_t aim_joint_populations(
             }
         }
     }
+    free(th_edge);
     free(eta_q);
     free(w_q);
     free(surf.z1);
     free(surf.z2);
     free(surf.z);
+    if (rc != AIM_OK) return rc;
     return fabs(*left + *right - 1.0) < 1e-6 ? AIM_OK : AIM_ERR_CONVERGE;
 }
 
