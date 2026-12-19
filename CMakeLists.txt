@@ -1518,6 +1518,10 @@ aim_apply_c_flags(test_flow_wedge_c FALSE)
 add_test(NAME c_flow_wedge COMMAND test_flow_wedge_c)
 aim_add_c_test_pair(c_flow_determinism flow_determinism)
 
+# the run with the symmetry of the molecule against the run without it (sym.mode off), one case for each module that reuses
+# the work of equivalent atoms; the public interface only, so every case has a hosted twin
+aim_add_c_test_pair(c_sym_parity sym_parity CASES df zero_ode scene atoms electric magnetic)
+
 add_executable(test_cli_modes_c tests/test_cli_modes.c)
 target_link_libraries(test_cli_modes_c PRIVATE aim)
 target_compile_definitions(test_cli_modes_c PRIVATE
@@ -1644,6 +1648,10 @@ list(APPEND _aim_worker_tests c_flow_wedge c_flow_determinism)
 # measured at 6 workers with the BLAS at one thread, on a machine at load 40 to 100 (seconds): c_sym_inversion 33-62,
 # c_symmetry_off 111-261, c_flow_wedge 760-1500, c_flow_determinism 1110 and its hosted copy 1520
 list(APPEND AIM_SLOW_TESTS c_sym_inversion c_symmetry_off)
+# c_sym_parity: atoms 9 s, electric 17 s, magnetic 23 s (6 workers, BLAS at one thread, light load); the others take under 2 s
+list(APPEND AIM_SLOW_TESTS c_sym_parity_atoms c_sym_parity_electric c_sym_parity_magnetic)
+list(APPEND _aim_worker_tests c_sym_parity_df c_sym_parity_zero_ode c_sym_parity_scene c_sym_parity_atoms
+     c_sym_parity_electric c_sym_parity_magnetic)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()

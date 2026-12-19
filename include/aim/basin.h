@@ -638,8 +638,10 @@ AIM_API int32_t aim_integrate_atom_adaptive_flat(
     double *atom_out14,
     double *report_out9);
 
-/* All atoms without symmetry reuse, adaptive in angle and radius to tol_N electrons and tol_L hartree per atom
- * (with tol_E = 3e-3). */
+/* All atoms, adaptive in angle and radius to tol_N electrons and tol_L hartree per atom (with tol_E = 3e-3). The atoms
+ * that the symmetry state of the run maps onto one another are integrated once, and the others are that atom carried
+ * by the operation (no samples of their own: n_points is 0 in errors_out); with --symmetry off (sym.mode off) every atom
+ * is integrated by itself. */
 AIM_API int32_t aim_integrate_basins_tol(
     aim_ctx *ctx,
     const aim_wfn *wfn,
