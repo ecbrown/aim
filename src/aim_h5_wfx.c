@@ -1240,6 +1240,70 @@ static int aim_h5_store_xc_functional(hid_t g_sys, const char *buf, const char *
     return ok;
 }
 
+/* <AIM Potential Family> (CP2K; lines "index kind family potential Z charge", family ALL, GTH, SGP-ECP, UPF or GHOST) as
+ * /geometry/potential_family: one 96-byte string "kind family potential" per line, as CP2K writes its own AIM-H5. A
+ * pseudopotential declared there is part of the state's definition (CONVENTIONS 4.2, B24), so it must travel with the file. */
+static int aim_h5_store_potential_family(hid_t g_geom, const char *buf, const char *end)
+{
+    const char *close = NULL;
+    const char *v = aim_h5_find_tag_span(buf, end, "AIM Potential Family", &close);
+    if (!v) return 1;
+    size_t cap_rows = 1u;
+    for (const char *p = v; p < close; ++p) cap_rows += *p == '\n';
+    char *rows = (char *)calloc(cap_rows, 96u);
+    if (!rows) return 0;
+    size_t n = 0;
+    for (const char *p = v; p < close; ) {
+        const char *le = (const char *)memchr(p, '\n', (size_t)(close - p));
+        if (!le) le = close;
+        const char *tok[4] = {NULL, NULL, NULL, NULL};
+        size_t len[4] = {0, 0, 0, 0};
+        int k = 0;
+        for (const char *q = p; q < le && k < 4; ) {
+            while (q < le && isspace((unsigned char)*q)) ++q;
+            const char *s = q;
+            while (q < le && !isspace((unsigned char)*q)) ++q;
+            if (q > s) { tok[k] = s; len[k] = (size_t)(q - s); ++k; }
+        }
+        if (k >= 3) {
+            char *row = rows + n * 96u;
+            int used = snprintf(row, 96u, "%.*s %.*s", (int)len[1], tok[1], (int)len[2], tok[2]);
+            if (k >= 4 && used > 0 && (size_t)used < 95u) {
+                (void)snprintf(row + used, 96u - (size_t)used, " %.*s", (int)len[3], tok[3]);
+            }
+            ++n;
+        }
+        p = le < close ? le + 1 : close;
+    }
+    int ok = 1;
+    if (n > 0) ok = aim_h5_h5_put_str_arr(g_geom, "potential_family", n, 96u, rows);
+    free(rows);
+    return ok;
+}
+
+/* <AIM Potential Family> from /geometry/potential_family; the atomic number and the charge come from the geometry */
+static int aim_h5_emit_potential_family(hid_t g_geom, aim_h5_sbuf *sb)
+{
+    if (g_geom < 0 || !aim_h5_h5_link_exists(g_geom, "potential_family")) return 1;
+    size_t n = 0, stride = 0, nz = 0, nq = 0;
+    char *rows = aim_h5_h5_read_str_arr(g_geom, "potential_family", &n, &stride);
+    double *zn = aim_h5_h5_read_f64_all(g_geom, "atomic_numbers", NULL, NULL, &nz);
+    double *q = aim_h5_h5_read_f64_all(g_geom, "nuclear_charges", NULL, NULL, &nq);
+    int ok = rows != NULL && n > 0 && stride > 0;
+    if (ok) {
+        aim_h5_sbuf_printf(sb, "<AIM Potential Family>\n");
+        for (size_t i = 0; i < n; ++i) {
+            aim_h5_sbuf_printf(sb, " %zu %s %.4f %.4f\n", i + 1u, rows + i * stride, i < nz && zn ? zn[i] : 0.0,
+                               i < nq && q ? q[i] : 0.0);
+        }
+        aim_h5_sbuf_printf(sb, "</AIM Potential Family>\n");
+    }
+    free(rows);
+    free(zn);
+    free(q);
+    return ok;
+}
+
 static int aim_h5_emit_xc_functional(hid_t g_sys, aim_h5_sbuf *sb)
 {
     if (!aim_h5_h5_link_exists(g_sys, "xc_functional")) return 1;
@@ -1688,6 +1752,7 @@ static int aim_h5_write_four_component(
         if (ok && aim_h5_copy_trimmed_tag(buf, end, "Nuclear Charge Distribution", nuc_mod, sizeof(nuc_mod))) {
             ok = aim_h5_h5_put_str_scalar(g_geom, "nuclear_charge_model", nuc_mod);
         }
+        if (ok) ok = aim_h5_store_potential_family(g_geom, buf, end);
     }
     free(Z); free(at_num); free(xyz); free(lc0); free(lt); free(llx); free(lly); free(llz); free(le);
 
@@ -2330,6 +2395,7 @@ static int aim_h5_write_scalar_or_wide(
                 } else if (ok && wfn->nuclear_zeta) {
                     ok = aim_h5_h5_put_str_scalar(g_geom, "nuclear_charge_model", "GAUSSIAN");
                 }
+                if (ok && has_nuclei) ok = aim_h5_store_potential_family(g_geom, buf, end);
                 free(gnu);
             }
             free(at_num);
@@ -4978,6 +5044,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
         double tmp_r = 0.0;
         int32_t tmp_i = 0;
         if (!aim_h5_emit_xc_functional(g_sys, &sb)) ok = 0;
+        if (!aim_h5_emit_potential_family(g_geom, &sb)) ok = 0;
         if (!aim_h5_emit_two_electron_approximation(g_sys, &sb)) ok = 0;
         if (!aim_h5_emit_native_terms(g_sys, &sb)) ok = 0;
         if (!is_spinor && aim_h5_h5_link_exists(g_sys, "c_au")) {

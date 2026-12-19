@@ -240,6 +240,7 @@ struct aim_wfn {
     double   xc_trunc_residual;
     double   horizon_lambda_c;
     int32_t  pair_unavailable; /* 1: the data do not determine the pair density (AIM_XC_UNAVAILABLE) */
+    char     pair_unavailable_reason[48]; /* why, when the loader knows: kohn_sham_functional, pseudopotential, ... */
     uint8_t *no_spin;          /* nullable [n_no]: AIM_SPIN_ANY, _ALPHA or _BETA */
     int32_t  no_exchange;      /* 1: the occupations do not describe a determinant here, whatever they are */
     double  *mo_C_im;          /* nullable [n_no * nao]: imaginary part of complex RT-TDDFT MOs */
@@ -548,6 +549,7 @@ AIM_INTERNAL int32_t aim_center_repulsion(
 
 /* Cross-module internal functions */
 AIM_INTERNAL void    aim_wfn_mark_pair_unavailable(aim_wfn *wfn);
+AIM_INTERNAL void    aim_wfn_mark_pair_unavailable_reason(aim_wfn *wfn, const char *reason); /* the first reason is kept */
 /* aim_last_error_detail: set (printf form) by the parser that refuses an input, cleared by the entries that load or convert */
 AIM_INTERNAL void    aim_error_detail_set(const char *fmt, ...);
 AIM_INTERNAL void    aim_error_detail_clear(void);

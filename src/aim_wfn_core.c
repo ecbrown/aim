@@ -1231,6 +1231,23 @@ AIM_INTERNAL void aim_wfn_mark_pair_unavailable(aim_wfn *wfn)
     wfn->pair_unavailable = 1;
 }
 
+AIM_INTERNAL void aim_wfn_mark_pair_unavailable_reason(aim_wfn *wfn, const char *reason)
+{
+    aim_wfn_mark_pair_unavailable(wfn);
+    if (reason && *reason && !wfn->pair_unavailable_reason[0]) {
+        (void)snprintf(wfn->pair_unavailable_reason, sizeof(wfn->pair_unavailable_reason), "%s", reason);
+    }
+}
+
+int32_t aim_wfn_pair_density_unavailable(const aim_wfn *wfn, char *reason_out, size_t cap)
+{
+    if (!wfn) return AIM_ERR_ARG;
+    if (reason_out && cap > 0) {
+        (void)snprintf(reason_out, cap, "%s", wfn->pair_unavailable ? wfn->pair_unavailable_reason : "");
+    }
+    return wfn->pair_unavailable ? 1 : 0;
+}
+
 /* A setter that cannot deliver leaves a handle with an exact 2-RDM as it was, and any other one unavailable */
 static int32_t aim_setter_failed(aim_wfn *wfn, int32_t rc)
 {

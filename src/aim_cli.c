@@ -91,6 +91,18 @@ static int32_t aim_cli_reserve_sibling(const char *dst, const char *suffix, char
     return AIM_ERR_IO;
 }
 
+/* After a refused request for basin energies: why the state has no pair density, when its declarations say (B24) */
+static void cli_print_pair_reason(const char *path)
+{
+    aim_wfn *w = aim_wfn_load_file(path, NULL, NULL, NULL, NULL);
+    char reason[64] = "";
+    if (w && aim_wfn_pair_density_unavailable(w, reason, sizeof(reason)) == 1) {
+        fprintf(stderr, "       the pair density is unavailable%s%s%s, so basin interaction energies are refused\n",
+                reason[0] ? " (" : "", reason, reason[0] ? ")" : "");
+    }
+    aim_wfn_destroy(w);
+}
+
 /* What the last parser or converter refused, for the line after the ERROR that names the file (aim_last_error_detail) */
 static void cli_print_error_detail(void)
 {
@@ -2148,6 +2160,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     if (run_rc != AIM_OK && run_rc != AIM_ERR_CONVERGE) {
         fprintf(stderr, "ERROR: basin run with selector %s failed for %s (rc=%d)\n",
                 selector_id ? selector_id : "auto", out_h5, (int)run_rc);
+        if (run_rc == AIM_ERR_UNSUPPORTED) cli_print_pair_reason(out_h5);
         if (cleanup_temp_h5) (void)remove(temp_h5_buf);
         aim_ctx_destroy(ctx);
         return 1;
@@ -2861,6 +2874,14 @@ static int cli_verify_one(
     int audited = 0; /* a native_terms token was printed: otherwise the host's manifest is compared below */
     if (!sum.has_bie) {
         printf(" energy_closure=unavailable");
+        if (wfn) {
+            /* no pair density, so no pair energies: the reason, when the file's declarations give one (B24) */
+            char pair_reason[64];
+            if (aim_wfn_pair_density_unavailable(wfn, pair_reason, sizeof(pair_reason)) == 1) {
+                printf(" pair_density=unavailable");
+                if (pair_reason[0]) printf(" pair_density_reason=%s", pair_reason);
+            }
+        }
         cli_note_unresolved(unresolved, sizeof(unresolved), "energy_closure");
         qc_issue = "regional_energy_unavailable";
     } else if (wfn) {

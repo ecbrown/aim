@@ -780,6 +780,15 @@ AIM_API int32_t aim_wfx_append_frame(
 AIM_API int32_t aim_wfn_nao(const aim_wfn *wfn);
 AIM_API int32_t aim_wfn_natoms(const aim_wfn *wfn);
 AIM_API double  aim_wfn_nelec(const aim_wfn *wfn);
+
+/* Whether the pair density of the handle is unavailable, and why: 1 when it is (every BIE request then returns
+ * AIM_ERR_UNSUPPORTED), 0 when the handle carries a pair density, or needs none (one electron). reason_out (nullable)
+ * receives a short name when the loader knows one, "" otherwise. For a one-electron state the pair channel is exact only
+ * for a one-electron Hamiltonian with no exchange-correlation functional and an all-electron potential: the loader names
+ * exchange_correlation_functional (a declared functional other than Hartree-Fock, or a Kohn-Sham model),
+ * pseudopotential (<AIM Potential Family> other than ALL or GHOST), effective_core_potential (an <EDF> core or an ECP
+ * label) and declared_by_host (<AIM Pair Density Unavailable>), CONVENTIONS 4.2. Negative on a null handle. */
+AIM_API int32_t aim_wfn_pair_density_unavailable(const aim_wfn *wfn, char *reason_out, size_t cap);
 AIM_API void    aim_wfn_destroy(aim_wfn *wfn);
 
 /* Flexible .xyz Parser (0, 1, 2, or arbitrary comment/header lines; Angstrom default or Bohr keyword) */

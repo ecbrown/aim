@@ -1591,6 +1591,11 @@ set_tests_properties(c_verify_scratch PROPERTIES RESOURCE_LOCK verify_scratch_ca
 # B23: a two-component spinor file is classed the same way by aim_wfx_to_h5 and by the loaders.
 aim_add_c_test_pair(c_wfx_layout wfx_layout LOCK wfx_layout_scratch)
 
+# B24: the pair channel of a one-electron state is exact only for Hartree-Fock with an all-electron potential.
+aim_add_c_test_pair(c_one_electron_pair one_electron_pair LOCK one_electron_pair_scratch)
+target_compile_definitions(test_one_electron_pair_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_one_electron_pair_c aim_cli)
+
 # 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
 # at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
 # and also gets the label hosted. Any other test is quick.

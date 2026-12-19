@@ -987,6 +987,106 @@ int32_t aim_wfn_one_electron_operator_evaluated(const aim_wfn *wfn, char *reason
     return aim_hamiltonian_one_electron_evaluated(wfn->hamiltonian, wfn->model, reason_out, reason_cap);
 }
 
+/* A token equals a word, case ignored (word in upper case) */
+static int aim_tok_is(const char *s, size_t n, const char *word)
+{
+    if (n != strlen(word)) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (toupper((unsigned char)s[i]) != word[i]) return 0;
+    }
+    return 1;
+}
+
+/* The declared functional is plain Hartree-Fock: HF, HARTREE-FOCK, or HF(f) with all the exact exchange, f = 1 (CP2K
+ * writes HF(1.000000) for its Hartree-Fock states); anything else is a functional, a hybrid such as HF(0.250000) included */
+static int aim_xc_is_hartree_fock(const char *text)
+{
+    while (*text && isspace((unsigned char)*text)) ++text;
+    size_t n = strlen(text);
+    while (n > 0 && isspace((unsigned char)text[n - 1])) --n;
+    if (aim_tok_is(text, n, "HF") || aim_tok_is(text, n, "HARTREE-FOCK") || aim_tok_is(text, n, "HARTREE_FOCK")) return 1;
+    if (n > 3 && toupper((unsigned char)text[0]) == 'H' && toupper((unsigned char)text[1]) == 'F' && text[2] == '(' &&
+        text[n - 1] == ')') {
+        char *e = NULL;
+        const double f = strtod(text + 3, &e);
+        return e != text + 3 && e == text + n - 1 && fabs(f - 1.0) <= 1e-6;
+    }
+    return 0;
+}
+
+/* The model names a Kohn-Sham method: one of its words is RKS, UKS, ROKS, GKS, DKS, KS or DFT */
+static int aim_model_is_kohn_sham(const char *model)
+{
+    for (const char *p = model; *p; ) {
+        while (*p && !isalnum((unsigned char)*p)) ++p;
+        const char *q = p;
+        while (*q && isalnum((unsigned char)*q)) ++q;
+        const size_t n = (size_t)(q - p);
+        if (aim_tok_is(p, n, "RKS") || aim_tok_is(p, n, "UKS") || aim_tok_is(p, n, "ROKS") || aim_tok_is(p, n, "GKS") ||
+            aim_tok_is(p, n, "DKS") || aim_tok_is(p, n, "KS") || aim_tok_is(p, n, "DFT")) return 1;
+        p = q;
+    }
+    return 0;
+}
+
+/* <AIM Potential Family>, lines "index kind family potential Z charge" (CP2K): a pseudopotential is declared when a
+ * family is anything but ALL (all-electron) or GHOST (no charge) */
+static int aim_wfx_declares_pseudopotential(const char *buf)
+{
+    const char *p = aim_find_xml_tag(buf, "<AIM Potential Family>");
+    const char *end = p ? strstr(p, "</AIM Potential Family>") : NULL;
+    if (!p || !end) return 0;
+    while (p < end) {
+        const char *le = (const char *)memchr(p, '\n', (size_t)(end - p));
+        if (!le) le = end;
+        const char *tok[3] = {NULL, NULL, NULL};
+        size_t len[3] = {0, 0, 0};
+        int k = 0;
+        for (const char *q = p; q < le && k < 3; ) {
+            while (q < le && isspace((unsigned char)*q)) ++q;
+            const char *s = q;
+            while (q < le && !isspace((unsigned char)*q)) ++q;
+            if (q > s) { tok[k] = s; len[k] = (size_t)(q - s); ++k; }
+        }
+        if (k == 3 && !aim_tok_is(tok[2], len[2], "ALL") && !aim_tok_is(tok[2], len[2], "GHOST")) return 1;
+        p = le < end ? le + 1 : end;
+    }
+    return 0;
+}
+
+/* The pair channel of a state with one electron. Its pair density is zero and the pair energies are exact for a
+ * one-electron Hamiltonian with no exchange-correlation functional and an all-electron potential (Hartree-Fock). A
+ * declared functional, pseudopotential or ECP (an <EDF> core density, an ECP label), or the host's own statement, makes
+ * it unavailable, with the reason named: aim_wfn_pair_density_unavailable, CONVENTIONS 4.2 (RELEASE_BLOCKERS B24; a
+ * one-electron PBE+GTH H2+ got basin interaction energies and an audit pass, which only --qc-energy contradicted).
+ * With more electrons the host's statement marks the pair density unavailable as it always did, and the same
+ * declarations only name the reason. */
+static void aim_wfx_apply_pair_rule(aim_wfn *wfn, const char *buf)
+{
+    const int one_electron = fabs(wfn->nelec - 1.0) <= 1e-10;
+    const int declared = strstr(buf, "<AIM Pair Density Unavailable>") != NULL;
+    if (!one_electron && !(declared && wfn->nelec > 1.0 + 1e-10)) return;
+    char xc[128], model[96], label[32], norm[40];
+    aim_wfx_tag_text(buf, "<AIM Exchange-Correlation Functional>", xc, sizeof(xc));
+    aim_wfx_tag_text(buf, "<Model>", model, sizeof(model));
+    aim_wfx_hamiltonian(buf, label, sizeof(label));
+    aim_ham_normalize(label, norm, sizeof(norm));
+    const char *family = aim_ham_family(norm);
+    const char *reason = NULL;
+    if ((xc[0] && !aim_xc_is_hartree_fock(xc)) || (!xc[0] && aim_model_is_kohn_sham(model))) {
+        reason = "exchange_correlation_functional";
+    } else if (wfn->n_edf > 0 || (family && strcmp(family, "ecp") == 0)) {
+        reason = "effective_core_potential";
+    } else if (aim_wfx_declares_pseudopotential(buf)) {
+        reason = "pseudopotential";
+    } else if (declared) {
+        reason = "declared_by_host";
+    }
+    if (!reason) return;
+    if (!one_electron) wfn->no_exchange = 1;
+    aim_wfn_mark_pair_unavailable_reason(wfn, reason);
+}
+
 /* DIRAC can put c in the Hamiltonian header; structured HDF5 exports put it in its own tag. */
 AIM_INTERNAL int32_t aim_wfx_hamiltonian_c_light(const char *buf, double *c_out)
 {
@@ -3363,10 +3463,7 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
             double ne = 0.0;
             if (!aim_read_reals(&s_ne, 1, &ne) || !(fabs(wfn->nelec - ne) <= AIM_NELEC_TOL)) fail = AIM_ERR_PARSE;
         }
-        if (fail == AIM_OK && strstr(buf, "<AIM Pair Density Unavailable>") && wfn->nelec > 1.0 + 1e-10) {
-            wfn->no_exchange = 1;
-            aim_wfn_mark_pair_unavailable(wfn);
-        }
+        if (fail == AIM_OK) aim_wfx_apply_pair_rule(wfn, buf);
         if (fail == AIM_OK && meta_out) {
             aim_wfn_get_frame_meta(wfn, meta_out, NULL);
         }
