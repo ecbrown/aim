@@ -9,7 +9,15 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#  include <process.h>
+#  define AIM_DIAG_TEST_PID() ((int)_getpid())
+#else
+#  include <unistd.h>
+#  define AIM_DIAG_TEST_PID() ((int)getpid())
+#endif
 
 static int expect(int condition, const char *message)
 {
@@ -31,6 +39,57 @@ static aim_wfn *make_current_test_wfn(void)
     return aim_wfn_create_gto(1, nuclear_charge, atom_xyz, 1, shell_atom, shell_l, shell_nprim,
                               exponent, primitive_coefficient, 0, 1, 1, occupation, orbital_coefficient);
 }
+
+#ifdef AIM_HAVE_HDF5
+static int test_unsupported_surface_cleanup(void)
+{
+    const double nuclear_charge[2] = {1.0, 1.0};
+    const double atom_xyz[6] = {0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
+    const int32_t shell_atom[2] = {0, 1}, shell_l[2] = {0, 0}, shell_nprim[2] = {1, 1};
+    const double exponent[2] = {0.65, 0.65}, primitive_coefficient[2] = {1.0, 1.0};
+    const double overlap = exp(-1.3), occupation[1] = {1.0};
+    double C[2] = {0.0, 0.0};
+    const double norm = 1.0 / sqrt(2.0 * (1.0 + overlap));
+    C[0] = C[1] = norm;
+    char wfx_path[1024], h5_path[1024];
+    const int32_t pid = AIM_DIAG_TEST_PID();
+    int nw = snprintf(wfx_path, sizeof(wfx_path), "%s/diagnostic-current-leak-%d.wfx", AIM_BINARY_DIR, (int)pid);
+    int nh = snprintf(h5_path, sizeof(h5_path), "%s/diagnostic-current-leak-%d.aimh5", AIM_BINARY_DIR, (int)pid);
+    if (nw < 0 || (size_t)nw >= sizeof(wfx_path) || nh < 0 || (size_t)nh >= sizeof(h5_path)) return 0;
+    (void)remove(wfx_path);
+    (void)remove(h5_path);
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    if (!ctx) return 0;
+    aim_wfn *wfn = aim_wfn_create_gto(2, nuclear_charge, atom_xyz, 2, shell_atom, shell_l, shell_nprim,
+                                      exponent, primitive_coefficient, 0, 1, 1, occupation, C);
+    int32_t rc = wfn ? aim_wfn_write_wfx3(wfn, wfx_path) : AIM_ERR_NOMEM;
+    aim_wfn_destroy(wfn);
+    int32_t n_cps = 0, n_basins = 0;
+    if (rc == AIM_OK) rc = aim_wfx_to_h5(wfx_path, h5_path);
+    if (rc == AIM_OK) rc = aim_h5_run_project(ctx, h5_path, AIM_H5_BIE_OFF, 0, &n_cps, &n_basins);
+
+    const double vertices[9] = {0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+    const int32_t triangles[3] = {0, 1, 2};
+    aim_diagnostic_surface surface;
+    memset(&surface, 0, sizeof(surface));
+    surface.n_vertices = 3;
+    surface.n_triangles = 1;
+    surface.vertices_xyz_bohr = vertices;
+    surface.triangles_idx = triangles;
+    surface.surface_kind = 0; /* unsupported kind: refusal follows basin-current sampling */
+    aim_h5_diagnostics_options options;
+    memset(&options, 0, sizeof(options));
+    options.components = AIM_H5_DIAG_NOETHER_CURRENT;
+    options.surface = &surface;
+    if (rc == AIM_OK && n_basins > 0) rc = aim_h5_run_project_diagnostics(ctx, h5_path, &options);
+    else if (rc == AIM_OK) rc = AIM_ERR_RANGE;
+
+    (void)remove(wfx_path);
+    (void)remove(h5_path);
+    aim_ctx_destroy(ctx);
+    return rc == AIM_ERR_UNSUPPORTED;
+}
+#endif
 
 int main(void)
 {
@@ -178,5 +237,9 @@ int main(void)
                           "4c patch flux also changes sign with supplied triangle winding");
         aim_wfx_4c_density_destroy(density);
     }
+#ifdef AIM_HAVE_HDF5
+    failed |= !expect(test_unsupported_surface_cleanup(),
+                      "unsupported Noether-current surface refusal releases sampled basin-current allocations");
+#endif
     return failed ? 1 : 0;
 }

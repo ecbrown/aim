@@ -1029,6 +1029,7 @@ int32_t aim_h5_run_project_diagnostics(
     if (opt.surface) {
         supplied_surface = *opt.surface;
         if (supplied_surface.surface_kind != AIM_DIAGNOSTIC_SURFACE_IAS_PATCH) {
+            free(basin_atom_index); free(basin_xyz); free(basin_current);
             free(selected); aim_wfn_destroy(wfn); aim_wfx_4c_density_destroy(d4);
             return AIM_ERR_UNSUPPORTED;
         }
