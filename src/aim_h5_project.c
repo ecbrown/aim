@@ -3528,6 +3528,38 @@ int32_t aim_h5_read_project_tolerances(
     return rc;
 }
 
+/* The cusp test of aim_multinuclear_basin at the nuclei that the listed basins hold, from the wavefunction stored in the
+ * file. Nothing is evaluated, and every held nucleus keeps cusp -1, when the file holds no nonrelativistic wavefunction
+ * that loads: a relativistic state has no Kato cusp to compare with. */
+static void aim_h5_multinuclear_cusp(const char *h5_path, int32_t n, aim_multinuclear_basin *out)
+{
+    if (n <= 0) return;
+    aim_wfn *wfn = aim_wfn_load_file(h5_path, NULL, NULL, NULL, NULL);
+    if (!wfn) return;
+    double *scratch = (double *)malloc((size_t)(wfn->nao > 0 ? wfn->nao : 1) * 10u * sizeof(double));
+    if (scratch) {
+        for (int32_t i = 0; i < n; ++i) {
+            aim_multinuclear_basin *m = &out[i];
+            const int32_t listed = m->n_nuclei < AIM_MULTINUCLEAR_MAX_NUCLEI ? m->n_nuclei : AIM_MULTINUCLEAR_MAX_NUCLEI;
+            for (int32_t k = 0; k < listed; ++k) {
+                const int32_t a = m->nuclei[k];
+                if (m->cusp[k] == 0 || a < 0 || a >= wfn->n_atoms) continue;
+                double rho = 0.0, g[3] = {0.0, 0.0, 0.0};
+                aim_eval_density_point_buf(wfn, &wfn->atom_xyz[3 * (size_t)a], 1, scratch, &rho, g, NULL, NULL, NULL, NULL);
+                const double gn = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+                const double z = wfn->atomic_Z[a];
+                if (!isfinite(rho) || !isfinite(gn) || !(z > 0.0)) continue;
+                m->rho[k] = rho;
+                m->grad[k] = gn;
+                m->two_z_rho[k] = 2.0 * z * rho;
+                m->cusp[k] = (2.0 * z * rho > gn) ? 1 : 2;
+            }
+        }
+    }
+    free(scratch);
+    aim_wfn_destroy(wfn);
+}
+
 int32_t aim_h5_read_multinuclear_basins(
     const char *h5_path, int32_t capacity, aim_multinuclear_basin *out, int32_t *n_out)
 {
@@ -3570,8 +3602,14 @@ int32_t aim_h5_read_multinuclear_basins(
             m->nuclear_charge = rows[r].nuclear_charge;
             m->N = rows[r].N;
             m->q = rows[r].q;
-            if (rows[r].atom_index >= 0 && m->n_nuclei < AIM_MULTINUCLEAR_MAX_NUCLEI)
+            for (int32_t k = 0; k < AIM_MULTINUCLEAR_MAX_NUCLEI; ++k) {
+                m->rho[k] = m->grad[k] = m->two_z_rho[k] = NAN;
+                m->cusp[k] = -1;
+            }
+            if (rows[r].atom_index >= 0 && m->n_nuclei < AIM_MULTINUCLEAR_MAX_NUCLEI) {
                 m->nuclei[m->n_nuclei] = rows[r].atom_index;
+                m->cusp[m->n_nuclei] = 0; /* its own attractor */
+            }
             if (rows[r].atom_index >= 0) ++m->n_nuclei;
             for (int32_t q = 0; q < nb; ++q) {
                 if (rows[q].host_basin != r + 1) continue;
@@ -3592,6 +3630,7 @@ int32_t aim_h5_read_multinuclear_basins(
         ++total;
     }
     free(atn); free(rows); free(count);
+    if (total > 0) aim_h5_multinuclear_cusp(h5_path, total < capacity ? total : capacity, out);
     *n_out = total;
     return AIM_OK;
 }

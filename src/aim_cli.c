@@ -1281,16 +1281,48 @@ static void print_mol_line(const char *label, const aim_cli_summary *s)
     }
 }
 
+/* The k-th label ("H3") of the name ("O9+H3") of a multi-nuclear basin. */
+static void multinuclear_label(const aim_multinuclear_basin *m, int32_t k, char *buf, size_t cap)
+{
+    const char *p = m->name;
+    for (int32_t i = 0; i < k && p; ++i) {
+        p = strchr(p, '+');
+        if (p) ++p;
+    }
+    size_t n = 0;
+    while (p && p[n] && p[n] != '+') ++n;
+    if (n >= cap) n = cap - 1;
+    if (p) memcpy(buf, p, n);
+    buf[n] = '\0';
+}
+
 /* CONVENTIONS.md K3: name the basins that hold more than one nucleus, and the nuclei that no basin could be shown to
- * hold. Printed on the line after the molecule line; nothing is printed when every basin holds one attractor's nucleus. */
+ * hold. Printed on the line after the molecule line; nothing is printed when every basin holds one attractor's nucleus.
+ * For each nucleus without a maximum of its own the line gives the cusp test (aim_multinuclear_basin): where
+ * 2 Z rho > |grad rho| an exact density would have a maximum there, so the maximum that this density lacks is an artifact
+ * of the basis. */
 static void print_multinuclear(const aim_cli_summary *s)
 {
     const int32_t shown = s->n_multinuclear < 8 ? s->n_multinuclear : 8;
     for (int32_t i = 0; i < shown; ++i) {
         const aim_multinuclear_basin *m = &s->multinuclear[i];
-        printf("  MULTINUCLEAR basin %d (%s): %d nuclei, Z=%.6f N=%.6f q=%.6f; the nuclear terms of the nuclei without "
-               "an attractor of their own are on this basin and no empty basin carries energy\n",
+        printf("  MULTINUCLEAR basin %d (%s): %d nuclei, Z=%.6f N=%.6f q=%.6f;",
                (int)(m->basin_row + 1), m->name, (int)m->n_nuclei, m->nuclear_charge, m->N, m->q);
+        const int32_t listed = m->n_nuclei < AIM_MULTINUCLEAR_MAX_NUCLEI ? m->n_nuclei : AIM_MULTINUCLEAR_MAX_NUCLEI;
+        for (int32_t k = 0; k < listed; ++k) {
+            char label[32];
+            multinuclear_label(m, k, label, sizeof(label));
+            if (m->cusp[k] == 1) {
+                printf(" %s has no maximum of its own (rho=%.6g, |grad rho|=%.6g < 2 Z rho=%.6g: an exact density would have "
+                       "one, so the missing maximum is an artifact of the basis);",
+                       label, m->rho[k], m->grad[k], m->two_z_rho[k]);
+            } else if (m->cusp[k] == 2) {
+                printf(" %s has no maximum of its own (rho=%.6g, |grad rho|=%.6g >= 2 Z rho=%.6g: an exact density has none "
+                       "either);", label, m->rho[k], m->grad[k], m->two_z_rho[k]);
+            }
+        }
+        printf(" the nuclear terms of the nuclei without an attractor of their own are on this basin and no empty basin "
+               "carries energy\n");
     }
     for (int32_t i = 0; i < s->n_unassigned && i < 8; ++i)
         printf("  UNASSIGNED nucleus %d lies on a zero-flux surface: reported, not assigned; it keeps its own nuclear terms\n",
@@ -1392,7 +1424,19 @@ static int write_run_json(
         fputs("], \"nuclear_charge\": ", fp); write_json_f64(fp, m->nuclear_charge);
         fputs(", \"N\": ", fp); write_json_f64(fp, m->N);
         fputs(", \"q\": ", fp); write_json_f64(fp, m->q);
-        fputs("}", fp);
+        /* the cusp test at each nucleus the basin holds: rho, |grad rho|, 2 Z rho and whether an exact density would have
+         * a maximum there (the missing one is then an artifact of the basis) */
+        fputs(", \"held\": [", fp);
+        int32_t n_held = 0;
+        for (int32_t k = 0; k < m->n_nuclei && k < AIM_MULTINUCLEAR_MAX_NUCLEI; ++k) {
+            if (m->cusp[k] != 1 && m->cusp[k] != 2) continue;
+            fprintf(fp, "%s{\"nucleus\": %d, \"rho\": ", n_held++ ? ", " : "", (int)(m->nuclei[k] + 1));
+            write_json_f64(fp, m->rho[k]);
+            fputs(", \"grad\": ", fp); write_json_f64(fp, m->grad[k]);
+            fputs(", \"two_z_rho\": ", fp); write_json_f64(fp, m->two_z_rho[k]);
+            fprintf(fp, ", \"exact_density_has_maximum\": %s}", m->cusp[k] == 1 ? "true" : "false");
+        }
+        fputs("]}", fp);
     }
     fputs("],\n", fp);
     fputs("  \"unassigned_nuclei\": [", fp);

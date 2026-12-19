@@ -339,6 +339,19 @@ typedef struct aim_multinuclear_basin {
     double  nuclear_charge;
     double  N;
     double  q;
+    /* The cusp test at the nuclei the basin holds, parallel to nuclei[] (0 .. min(n_nuclei, MAX) - 1). A nonrelativistic
+     * wavefunction has the Kato cusp rho(r) ~ rho(0) (1 - 2 Z r) at a nucleus, so the density has a maximum there when
+     * the rest of it slopes less steeply than the cusp, 2 Z rho > |grad rho|, and the Gaussian basis, which has no cusp,
+     * lacks that maximum: the basin is multi-nuclear by an artifact of the basis. Where 2 Z rho <= |grad rho| an exact
+     * density has no maximum either. rho, grad (the norm of the gradient) and two_z_rho are those of the stored
+     * wavefunction at the nucleus, NAN where not evaluated; cusp[k] is 0 for the nucleus whose attractor the basin
+     * holds, 1 when 2 Z rho > |grad rho| (an exact density would have a maximum at the nucleus), 2 when
+     * 2 Z rho <= |grad rho|, and -1 when it was not evaluated (the stored state is not a nonrelativistic wavefunction
+     * that can be loaded from the file). */
+    double  rho[AIM_MULTINUCLEAR_MAX_NUCLEI];
+    double  grad[AIM_MULTINUCLEAR_MAX_NUCLEI];
+    double  two_z_rho[AIM_MULTINUCLEAR_MAX_NUCLEI];
+    int32_t cusp[AIM_MULTINUCLEAR_MAX_NUCLEI];
 } aim_multinuclear_basin;
 
 AIM_API int32_t aim_h5_read_multinuclear_basins(

@@ -94,7 +94,16 @@ static int multinuclear_basin(aim_ctx *ctx)
     aim_energy_breakdown e;
     memset(&e, 0, sizeof(e));
     CHECK(wfn && aim_recompute_total_energy(NULL, wfn, NULL, &e) == AIM_OK, "independent molecular energy");
-    if (wfn) aim_wfn_destroy(wfn);
+    /* the density and its gradient at the proton, for the cusp test that the report makes */
+    double rho_h = NAN, grad_h = NAN;
+    if (wfn) {
+        const double h_xyz[3] = {0.0, 0.0, 1.5};
+        double g[3] = {0.0, 0.0, 0.0};
+        CHECK(aim_eval_density_batch(ctx, wfn, 1, h_xyz, 1, 0, &rho_h, g, NULL, NULL, NULL, NULL) == AIM_OK,
+              "density and gradient at the proton");
+        grad_h = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+        aim_wfn_destroy(wfn);
+    }
     printf("shoulder proton: sum_E_BIE=%.9f molecular=%.9f dE=%.2e host row E=%.9f\n",
            row[0].E_BIE + row[1].E_BIE, e.e_total, row[0].E_BIE + row[1].E_BIE - e.e_total, row[0].E_BIE);
     CHECK(fabs((row[0].E_BIE + row[1].E_BIE) - e.e_total) < 1e-4, "the sum over the basins equals the molecular energy");
@@ -108,6 +117,17 @@ static int multinuclear_basin(aim_ctx *ctx)
           fabs(mn[0].q - row[0].q) < 1e-12, "the multi-nuclear basin is listed and named");
     int32_t n_count = -1;
     CHECK(aim_h5_read_multinuclear_basins(h5, 0, NULL, &n_count) == AIM_OK && n_count == 1, "count without a buffer");
+
+    /* the cusp test: Z = 1 at the proton, so an exact density has a maximum there when 2 rho > |grad rho|. The proton of
+     * this fixture sits on a gentle slope (|grad rho| about a fifth of 2 Z rho): the maximum that the Gaussians lack is an
+     * artifact of the basis, and the report says so. The basin's own nucleus is not tested. */
+    CHECK(mn[0].cusp[0] == 0 && isnan(mn[0].rho[0]), "the nucleus that owns the attractor is not tested");
+    printf("shoulder proton: rho=%.6f |grad rho|=%.6f 2 Z rho=%.6f\n", rho_h, grad_h, 2.0 * rho_h);
+    CHECK(isfinite(rho_h) && isfinite(grad_h) && fabs(mn[0].rho[1] - rho_h) < 1e-12 &&
+          fabs(mn[0].grad[1] - grad_h) < 1e-12 && fabs(mn[0].two_z_rho[1] - 2.0 * rho_h) < 1e-12,
+          "rho, |grad rho| and 2 Z rho at the held nucleus");
+    CHECK(mn[0].cusp[1] == 1 && 2.0 * rho_h > grad_h && 5.0 * grad_h < 2.0 * rho_h,
+          "the cusp condition 2 Z rho > |grad rho| holds at the proton: an exact density would have a maximum");
 
     /* the host survives the containers */
     aim_atom_result back[2];

@@ -84,12 +84,18 @@ int main(void)
              bin, wfx, h5, js);
     CHECK(run_capture(cmd, out, sizeof(out)) == 0, "aim run completes");
     CHECK(strstr(out, "MULTINUCLEAR basin 1 (He1+H2)") != NULL, "the terminal names the multi-nuclear basin");
+    CHECK(strstr(out, "H2 has no maximum of its own (rho=") != NULL &&
+          strstr(out, "an exact density would have one, so the missing maximum is an artifact of the basis") != NULL,
+          "the line says the missing maximum is an artifact of the basis, by the cusp condition");
     CHECK(strstr(out, "atoms= 2") != NULL && strstr(out, "has_bie=1") != NULL, "the molecule line");
     CHECK(read_file(js, file, sizeof(file)) && strstr(file, "\"status\": \"completed\"") != NULL,
           "a nucleus held by another basin is not a warning");
     CHECK(strstr(file, "\"n_basins\": 1") != NULL && strstr(file, "\"multinuclear_basins\": [{\"basin\": 1, \"name\": \"He1+H2\", "
                         "\"nuclei\": [1, 2], \"nuclear_charge\": 3,") != NULL, "the JSON summary names the multi-nuclear basin");
     CHECK(strstr(file, "\"unassigned_nuclei\": []") != NULL, "no nucleus is unassigned");
+    CHECK(strstr(file, "\"held\": [{\"nucleus\": 2, \"rho\": ") != NULL &&
+          strstr(file, "\"exact_density_has_maximum\": true}]}") != NULL,
+          "the JSON summary gives the cusp test at the held nucleus");
     snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\" 2>&1", bin, h5);
     CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "energy_closure=passed") != NULL &&
           strstr(out, "status=passed") != NULL && strstr(out, "MULTINUCLEAR basin 1 (He1+H2)") != NULL,
