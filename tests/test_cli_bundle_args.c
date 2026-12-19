@@ -21,6 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "aim_test_skip.h"
+
 #if !defined(_WIN32)
 #  include <sys/wait.h>
 #else
@@ -125,6 +127,12 @@ static int check_refused(const char *label, const char *bie, const char *ints, c
 
 int main(void)
 {
+#ifndef AIM_BUNDLE_HDF5_ENABLED
+    {
+        aim_test_skip("aim bundle output needs HDF5 (libaim built without HDF5)");
+        return aim_test_status(0);
+    }
+#endif
     const char *wfx = AIM_BINARY_DIR "/cli_bundle_args_he.wfx";
     const char *bundle = AIM_BINARY_DIR "/cli_bundle_args.aimh5";
     char *out = (char *)malloc(OUT_CAP);

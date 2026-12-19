@@ -25,6 +25,7 @@
 #endif
 
 #include "aim.h"
+#include "aim_test_skip.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1194,9 +1195,13 @@ int main(void)
     test_ks_verdicts();
     test_manifest_size_and_errors();
 #ifdef AIM_CLI_BIN_PATH
-    test_cli_statuses();
+    if (aim_has_hdf5()) {
+        test_cli_statuses();
+    } else {
+        aim_test_skip("native-term audit CLI checks need HDF5-backed aim run and verify (libaim built without HDF5)");
+    }
 #endif
     if (g_fail) return 1;
     printf("PASS: native-term audit\n");
-    return 0;
+    return aim_test_status(0);
 }

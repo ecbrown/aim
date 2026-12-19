@@ -21,6 +21,7 @@
 #endif
 
 #include "aim.h"
+#include "aim_test_skip.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,7 +76,11 @@ static void listing(const char *dir, char *out, size_t cap)
     if (!d) { snprintf(out, cap, "<unreadable>"); return; }
     for (struct dirent *e = readdir(d); e && n < 64u; e = readdir(d)) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-        snprintf(names[n++], sizeof(names[0]), "%s", e->d_name);
+        size_t name_len = strlen(e->d_name);
+        if (name_len >= sizeof(names[0])) name_len = sizeof(names[0]) - 1u;
+        memcpy(names[n], e->d_name, name_len);
+        names[n][name_len] = '\0';
+        ++n;
     }
     closedir(d);
     for (size_t i = 0; i < n; ++i) {
@@ -123,6 +128,10 @@ static void remove_tree_files(const char *dir)
 
 int main(void)
 {
+    if (!aim_has_hdf5()) {
+        aim_test_skip("verify scratch CLI round-trip needs HDF5-backed aim run (libaim built without HDF5)");
+        return aim_test_status(0);
+    }
     char base[1024], input[1100], scratch[1100], work[1100], wfx[1200], h5[1200], cmd[8192], out[16384];
     snprintf(base, sizeof(base), "%s/test_verify_scratch_case", AIM_BINARY_DIR);
     snprintf(input, sizeof(input), "%s/input", base);

@@ -19,6 +19,7 @@
 #endif
 
 #include "aim.h"
+#include "aim_test_skip.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -159,6 +160,10 @@ int main(void)
     snprintf(wfx, sizeof(wfx), "%s/test_one_electron_pair.wfx", AIM_BINARY_DIR);
     snprintf(h5, sizeof(h5), "%s/test_one_electron_pair.aimh5", AIM_BINARY_DIR);
     snprintf(wfx2, sizeof(wfx2), "%s/test_one_electron_pair_rt.wfx", AIM_BINARY_DIR);
+    const int have_hdf5 = aim_has_hdf5();
+    if (!have_hdf5) {
+        aim_test_skip("AIM-H5 declaration round-trip and CLI checks need HDF5 (libaim built without HDF5)");
+    }
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         char *t = one_electron_text(cases[i].extra);
         CHECK(t && write_text(wfx, t), "%s: write the variant", cases[i].name);
@@ -167,32 +172,34 @@ int main(void)
     }
 
     /* the declarations travel with the container: WFX -> AIM-H5 -> loader, and AIM-H5 -> WFX writes them again once */
-    static const size_t travelling[] = {3, 6, 8};
-    for (size_t j = 0; j < sizeof(travelling) / sizeof(travelling[0]); ++j) {
-        const case_def *c = &cases[travelling[j]];
-        char *t = one_electron_text(c->extra);
-        CHECK(t && write_text(wfx, t), "%s: write for the container", c->name);
-        free(t);
-        remove(h5);
-        const int32_t rc = aim_wfx_to_h5(wfx, h5);
-        if (rc == AIM_ERR_UNSUPPORTED) break; /* no HDF5 */
-        CHECK(rc == AIM_OK, "%s: convert (%d)", c->name, (int)rc);
-        check_handle(c->name, h5, c->unavailable, c->reason);
-        CHECK(aim_h5_to_wfx(h5, wfx2) == AIM_OK, "%s: export", c->name);
-        char *back = read_text(wfx2);
-        if (travelling[j] == 6) {
-            CHECK(back && count_text(back, "<AIM Potential Family>") == 1 && count_text(back, "GTH-PBE-q1") == 2,
-                  "the potential family is written back once");
-        } else if (travelling[j] == 3) {
-            CHECK(back && count_text(back, "<AIM Exchange-Correlation Functional>") == 1, "the functional is written back once");
+    if (have_hdf5) {
+        static const size_t travelling[] = {3, 6, 8};
+        for (size_t j = 0; j < sizeof(travelling) / sizeof(travelling[0]); ++j) {
+            const case_def *c = &cases[travelling[j]];
+            char *t = one_electron_text(c->extra);
+            CHECK(t && write_text(wfx, t), "%s: write for the container", c->name);
+            free(t);
+            remove(h5);
+            const int32_t rc = aim_wfx_to_h5(wfx, h5);
+            CHECK(rc == AIM_OK, "%s: convert (%d)", c->name, (int)rc);
+            check_handle(c->name, h5, c->unavailable, c->reason);
+            CHECK(aim_h5_to_wfx(h5, wfx2) == AIM_OK, "%s: export", c->name);
+            char *back = read_text(wfx2);
+            if (travelling[j] == 6) {
+                CHECK(back && count_text(back, "<AIM Potential Family>") == 1 && count_text(back, "GTH-PBE-q1") == 2,
+                      "the potential family is written back once");
+            } else if (travelling[j] == 3) {
+                CHECK(back && count_text(back, "<AIM Exchange-Correlation Functional>") == 1,
+                      "the functional is written back once");
+            }
+            free(back);
+            check_handle("exported WFX", wfx2, c->unavailable, c->reason);
         }
-        free(back);
-        check_handle("exported WFX", wfx2, c->unavailable, c->reason);
     }
 
 #ifdef AIM_CLI_BIN_PATH
     /* the command line: a refused request names the reason, the default run and the audit say there is no closure */
-    {
+    if (have_hdf5) {
         char out[16384], cmd[4096], run_h5[1100];
         snprintf(run_h5, sizeof(run_h5), "%s/test_one_electron_pair_run.aimh5", AIM_BINARY_DIR);
         char *t = one_electron_text(cases[3].extra); /* PBE */
@@ -235,5 +242,5 @@ int main(void)
     remove(h5);
     if (g_fail) return 1;
     printf("PASS: the pair channel of a one-electron state\n");
-    return 0;
+    return aim_test_status(0);
 }

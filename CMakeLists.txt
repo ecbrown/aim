@@ -2242,6 +2242,9 @@ add_executable(test_cli_bundle_args_c tests/test_cli_bundle_args.c)
 target_compile_definitions(test_cli_bundle_args_c PRIVATE
   AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
   AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+if(AIM_HDF5_FOUND)
+  target_compile_definitions(test_cli_bundle_args_c PRIVATE AIM_BUNDLE_HDF5_ENABLED=1)
+endif()
 aim_apply_c_flags(test_cli_bundle_args_c FALSE)
 add_test(NAME c_cli_bundle_args COMMAND test_cli_bundle_args_c)
 add_dependencies(test_cli_bundle_args_c aim_cli)

@@ -29,6 +29,7 @@
 #endif
 
 #include "aim.h"
+#include "aim_test_skip.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -642,9 +643,13 @@ static void test_speed_of_light_declaration(void)
         snprintf(cmd, sizeof(cmd), "\"%s\" inspect \"%s\"", AIM_CLI_BIN_PATH, tagless);
         int n = count_notices(cmd, expect, &has);
         CHECK(n == 1 && has, "aim inspect of a tagless relativistic file prints one notice naming %s (%d notices, text %d)", expect, n, has);
-        snprintf(cmd, sizeof(cmd), "\"%s\" verify \"%s\"", AIM_CLI_BIN_PATH, tagless);
-        n = count_notices(cmd, expect, &has);
-        CHECK(n == 1 && has, "aim verify of a tagless relativistic file prints one notice naming %s (%d notices, text %d)", expect, n, has);
+        if (aim_has_hdf5()) {
+            snprintf(cmd, sizeof(cmd), "\"%s\" verify \"%s\"", AIM_CLI_BIN_PATH, tagless);
+            n = count_notices(cmd, expect, &has);
+            CHECK(n == 1 && has, "aim verify of a tagless relativistic file prints one notice naming %s (%d notices, text %d)", expect, n, has);
+        } else {
+            aim_test_skip("aim verify of WFX input needs HDF5 (libaim built without HDF5)");
+        }
         snprintf(cmd, sizeof(cmd), "\"%s\" inspect \"%s\"", AIM_CLI_BIN_PATH, fixture);
         n = count_notices(cmd, expect, &has);
         CHECK(n == 0, "aim inspect of a file that declares c prints no notice (%d)", n);
@@ -670,5 +675,5 @@ int main(void)
         return EXIT_FAILURE;
     }
     printf("test_constants: all gates passed (%zu constants, CODATA %d)\n", N_ROWS, AIM_CODATA_EDITION);
-    return EXIT_SUCCESS;
+    return aim_test_status(EXIT_SUCCESS);
 }
