@@ -384,6 +384,13 @@ int main(void)
         int32_t ref_status = h2 ? aim_recompute_total_energy(NULL, h2, NULL, &ref) : AIM_ERR_PARSE;
         aim_wfn_destroy(h2);
         if (!expect(ref_status == AIM_OK, "contract isolated H2 energy")) return 1;
+        /* The native total handed to --qc-energy is not AIM's own number: it is the restricted Hartree-Fock energy of this
+         * H2 (z = -0.7 and +0.7 bohr) in the compact basis of the SCF driver, from PySCF 2.15.1 (the reference of
+         * examples/example_keith_bader_revisited.c, ref[0]). The first residual of the contract, AIM's molecular energy
+         * against the native one, is then a comparison of two programs; the regional energies below are AIM's, set by hand. */
+        static const double k_h2_pyscf_rhf = -1.132363703058;
+        if (!expect(fabs(ref.e_total - k_h2_pyscf_rhf) < 1e-8,
+                    "AIM's molecular H2 energy agrees with the independent PySCF restricted Hartree-Fock total")) return 1;
         for (int i = 0; i < nbasins; ++i) {
             basins[i].N = 1.0;
             basins[i].q = 0.0;
@@ -395,22 +402,28 @@ int main(void)
                     "verify both H2 regional and molecular energies")) return 1;
         char qc_cmd[4096];
         const char *qc_format = "\"%s\" verify --qc-energy %s %.17g 1e-8 1e-8 1e-8 \"%s\" 2>\"%s\"";
-        snprintf(qc_cmd, sizeof(qc_cmd), qc_format, aim_bin, "nonrelativistic_coulomb", ref.e_total, out_h5, err_log);
+        snprintf(qc_cmd, sizeof(qc_cmd), qc_format, aim_bin, "nonrelativistic_coulomb", k_h2_pyscf_rhf, out_h5, err_log);
         if (!expect(run_cmd_capture(qc_cmd, out, sizeof(out)) == 0 && strstr(out, "qc_energy=passed") &&
                     strstr(out, "dE_mol_native=") && strstr(out, "dE_reg_mol=") && strstr(out, "dE_reg_native="),
                     "report all three native and AIM residuals")) return 1;
-        snprintf(qc_cmd, sizeof(qc_cmd), qc_format, aim_bin, "DC", ref.e_total, out_h5, err_log);
+        snprintf(qc_cmd, sizeof(qc_cmd), qc_format, aim_bin, "DC", k_h2_pyscf_rhf, out_h5, err_log);
         if (!expect(run_cmd_capture(qc_cmd, out, sizeof(out)) != 0 && strstr(out, "reason=operator_mismatch"),
                     "refuse a different Hamiltonian even when energies coincide")) return 1;
         for (int i = 0; i < nbasins; ++i) {
             basins[i].E_BIE += 0.125;
             basins[i].V_BIE += 0.125;
         }
-        snprintf(qc_cmd, sizeof(qc_cmd), qc_format, aim_bin, "nonrelativistic_coulomb", ref.e_total + 0.25, out_h5, err_log);
-        if (!expect(aim_h5_write_basins(out_h5, nbasins, basins, errors, 1) == AIM_OK &&
-                    run_cmd_capture(qc_cmd, out, sizeof(out)) != 0 && strstr(out, "qc_energy=failed") &&
-                    strstr(out, "dE_mol_native=-0.25") && strstr(out, "dE_reg_mol=+0.25") &&
-                    strstr(out, "dE_reg_native=+0"), "refuse cancellation of both intermediate residuals")) return 1;
+        snprintf(qc_cmd, sizeof(qc_cmd), qc_format, aim_bin, "nonrelativistic_coulomb", k_h2_pyscf_rhf + 0.25, out_h5, err_log);
+        /* The native total is another program's number, so its residuals are not exact zeros and the printed text is not
+         * "+0": the three are read back and compared with what the shifted energies imply, to the 1e-8 of the contract. */
+        int refused = aim_h5_write_basins(out_h5, nbasins, basins, errors, 1) == AIM_OK &&
+                      run_cmd_capture(qc_cmd, out, sizeof(out)) != 0 && strstr(out, "qc_energy=failed") != NULL;
+        const char *f_mn = strstr(out, "dE_mol_native="), *f_rm = strstr(out, "dE_reg_mol="), *f_rn = strstr(out, "dE_reg_native=");
+        const double d_mn = f_mn ? strtod(f_mn + strlen("dE_mol_native="), NULL) : NAN;
+        const double d_rm = f_rm ? strtod(f_rm + strlen("dE_reg_mol="), NULL) : NAN;
+        const double d_rn = f_rn ? strtod(f_rn + strlen("dE_reg_native="), NULL) : NAN;
+        if (!expect(refused && fabs(d_mn + 0.25) < 1e-8 && fabs(d_rm - 0.25) < 1e-8 && fabs(d_rn) < 1e-8,
+                    "refuse cancellation of both intermediate residuals")) return 1;
         for (int i = 0; i < nbasins; ++i) {
             basins[i].E_BIE = ref.e_total / 2.0;
             basins[i].V_BIE = basins[i].E_BIE - basins[i].G;
