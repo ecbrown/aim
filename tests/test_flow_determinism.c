@@ -14,6 +14,10 @@
  *   3. the density-fitted cartoon of water, with the symmetry (the cell of each representative on the wedge of its
  *      stabilizer) and without: 1, 2, 4 and 8 threads, bit for bit.
  *   4. the density-fitted cartoon of a helium atom: one attractor, the grid route of the partition.
+ *   5. the HeH+ that the Windows check ran (a DIRAC Levy-Leblond file, tests/data/heh_dirac_levy_leblond_rhf.wfx; the
+ *      proton has no attractor, so the one basin is integrated on the grid route of the partition): the same.
+ *
+ * With an argument the test runs one section: heh, water, helium, dirac.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -46,11 +50,12 @@ static aim_ctx *make_ctx(int32_t n_threads)
 }
 
 /* aim_integrate_density_basins at 1, 2, 4, 8 threads and again at 8: every basin the same, bit for bit */
-static int basins_by_threads(const char *name, const aim_wfn *w, double tol, int32_t expect_basins)
+static int basins_by_threads(const char *name, const aim_wfn *w, double tol, int32_t expect_basins, int32_t accept_unconverged)
 {
     static const int32_t threads[5] = {1, 2, 4, 8, 8};
     aim_atom_result ref[8];
     aim_density_basins_report ref_rep;
+    int32_t ref_rc = 0;
     memset(ref, 0, sizeof(ref));
     memset(&ref_rep, 0, sizeof(ref_rep));
     for (int run = 0; run < 5; ++run) {
@@ -60,11 +65,13 @@ static int basins_by_threads(const char *name, const aim_wfn *w, double tol, int
         memset(out, 0, sizeof(out));
         aim_density_basins_report rep;
         const int32_t rc = aim_integrate_density_basins(ctx, w, NULL, tol, 400000, 8, out, NULL, &rep);
-        CHECK(rc == AIM_OK && rep.n_basins == expect_basins, "%s at %d threads: rc %d, %d basins", name, (int)threads[run], (int)rc,
-              (int)rep.n_basins);
+        CHECK((rc == AIM_OK || (accept_unconverged && rc == AIM_ERR_CONVERGE)) && rep.n_basins == expect_basins,
+              "%s at %d threads: rc %d, %d basins", name, (int)threads[run], (int)rc, (int)rep.n_basins);
+        if (run > 0) CHECK(rc == ref_rc, "%s: the return code at %d threads is %d, with 1 thread %d", name, (int)threads[run], (int)rc, (int)ref_rc);
         if (run == 0) {
             memcpy(ref, out, sizeof(out));
             ref_rep = rep;
+            ref_rc = rc;
         } else {
             for (int32_t b = 0; b < rep.n_basins; ++b) {
                 CHECK(same_atom(&out[b], &ref[b]),
@@ -80,7 +87,8 @@ static int basins_by_threads(const char *name, const aim_wfn *w, double tol, int
         }
         aim_ctx_destroy(ctx);
     }
-    printf("ok: %s, 1 / 2 / 4 / 8 threads and a second run at 8: bit for bit (N of the first basin %.12f)\n", name, ref[0].N);
+    printf("ok: %s, 1 / 2 / 4 / 8 threads and a second run at 8: bit for bit (return code %d, N of the first basin %.17g)\n", name,
+           (int)ref_rc, ref[0].N);
     fflush(stdout);
     return 0;
 }
@@ -150,19 +158,28 @@ static int cartoon_by_threads(const char *name, const aim_wfn *cw, double tol, i
     return 0;
 }
 
-int main(void)
+
+
+static int wants(int argc, char **argv, const char *section)
+{
+    if (argc < 2) return 1;
+    for (int i = 1; i < argc; ++i) if (strcmp(argv[i], section) == 0) return 1;
+    return 0;
+}
+
+int main(int argc, char **argv)
 {
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     CHECK(ctx != NULL, "context");
     double e = 0.0;
 
     /* 1. HeH+ */
-    {
+    if (wants(argc, argv, "heh")) {
         const double Z[2] = {2.0, 1.0};
         const double xyz[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 1.4632};
         aim_wfn *w = aim_wfn_from_geometry(ctx, 2, Z, xyz, 1, 1, &e);
         CHECK(w != NULL, "native RHF of HeH+");
-        if (basins_by_threads("HeH+", w, 1e-3, 2)) return 1;
+        if (basins_by_threads("HeH+", w, 1e-3, 2, 0)) return 1;
         aim_gaussian_df_report rep;
         int32_t st = 0;
         aim_gaussian_df *gdf = aim_gaussian_df_build_wfn(ctx, w, NULL, NULL, &rep, &st);
@@ -174,12 +191,12 @@ int main(void)
         aim_wfn_destroy(w);
     }
     /* 2. water, and 3. its cartoon */
-    {
+    if (wants(argc, argv, "water")) {
         const double Z[3] = {8.0, 1.0, 1.0};
         const double xyz[9] = {0.0, 0.0, 0.22, 0.0, 1.43, -0.89, 0.0, -1.43, -0.89};
         aim_wfn *w = aim_wfn_from_geometry(ctx, 3, Z, xyz, 0, 1, &e);
         CHECK(w != NULL, "native RHF of water");
-        if (basins_by_threads("water", w, 1e-3, 3)) return 1;
+        if (basins_by_threads("water", w, 1e-3, 3, 0)) return 1;
         aim_gaussian_df_report rep;
         int32_t st = 0;
         aim_gaussian_df *gdf = aim_gaussian_df_build_wfn(ctx, w, NULL, NULL, &rep, &st);
@@ -191,7 +208,7 @@ int main(void)
         aim_wfn_destroy(w);
     }
     /* 4. a helium atom: one attractor */
-    {
+    if (wants(argc, argv, "helium")) {
         const double Z[1] = {2.0};
         const double xyz[3] = {0.0, 0.0, 0.0};
         aim_wfn *w = aim_wfn_from_geometry(ctx, 1, Z, xyz, 0, 1, &e);
@@ -204,6 +221,17 @@ int main(void)
         CHECK(cw != NULL, "the cartoon of He");
         if (cartoon_by_threads("cartoon of He", cw, 2e-3, 1, 1, 1)) return 1;
         aim_gaussian_df_destroy(gdf);
+        aim_wfn_destroy(w);
+    }
+    /* 5. the HeH+ of the Windows check: a DIRAC Levy-Leblond file. The proton has no attractor and the one basin is
+     * integrated on the grid route of the partition (it returned populations that differed in the 13th digit from run to
+     * run before the partition summed fixed blocks; the 5e-5 tolerance is the check's) */
+    if (wants(argc, argv, "dirac")) {
+        int32_t fmt = 0, perm = 0, st = 0;
+        double ortho = 0.0;
+        aim_wfn *w = aim_wfn_load_file(AIM_SOURCE_DIR "/tests/data/heh_dirac_levy_leblond_rhf.wfx", &fmt, &ortho, &perm, &st);
+        CHECK(w != NULL && st == AIM_OK, "load the DIRAC HeH+ file: status %d", (int)st);
+        if (basins_by_threads("HeH+ (DIRAC Levy-Leblond file)", w, 5e-5, 1, 1)) return 1;
         aim_wfn_destroy(w);
     }
     aim_ctx_destroy(ctx);

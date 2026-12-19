@@ -1,0 +1,501 @@
+<Title>
+ DIRAC LEVY-LEBLOND-RHF (LEVY-LEBLOND) PGA-WFX-2.0 Expanded Wavefunction
+</Title>
+<Keywords>
+ GTO
+</Keywords>
+<Number of Nuclei>
+ 2
+</Number of Nuclei>
+<Number of Primitives>
+ 6
+</Number of Primitives>
+<Number of Occupied Molecular Orbitals>
+ 1
+</Number of Occupied Molecular Orbitals>
+<Number of Perturbations>
+ 0
+</Number of Perturbations>
+<Net Charge>
+  1.000000000000000E+00
+</Net Charge>
+<Number of Electrons>
+ 2
+</Number of Electrons>
+<Number of Alpha Electrons>
+ 1
+</Number of Alpha Electrons>
+<Number of Beta Electrons>
+ 1
+</Number of Beta Electrons>
+<Electronic Spin Multiplicity>
+ 1
+</Electronic Spin Multiplicity>
+<Model>
+ LEVY-LEBLOND-RHF
+</Model>
+<Nuclear Names>
+ H1
+ He2
+</Nuclear Names>
+<Atomic Numbers>
+ 1
+ 2
+</Atomic Numbers>
+<Nuclear Charges>
+  1.000000000000000E+00
+  2.000000000000000E+00
+</Nuclear Charges>
+<Nuclear Cartesian Coordinates>
+  0.000000000000000E+00  0.000000000000000E+00  7.988545090359546E-01
+  0.000000000000000E+00  0.000000000000000E+00 -2.011454909640454E-01
+</Nuclear Cartesian Coordinates>
+<Primitive Centers>
+          1          1          1          2          2
+          2
+</Primitive Centers>
+<Primitive Types>
+          1          1          1          1          1
+          1
+</Primitive Types>
+<Primitive Exponents>
+ 3.4252509000000000E+00 6.2391370000000002E-01 1.6885539999999999E-01 6.3624213999999997E+00 1.1589229999999999E+00
+ 3.1364979999999998E-01
+</Primitive Exponents>
+<Molecular Orbital Occupation Numbers>
+  2.000000000000000E+00
+</Molecular Orbital Occupation Numbers>
+<Molecular Orbital Energies>
+ -1.856729994463377E+00
+</Molecular Orbital Energies>
+<Molecular Orbital Spin Types>
+ Alpha and Beta
+</Molecular Orbital Spin Types>
+<Molecular Orbital Primitive Coefficients>
+<MO Number>
+ 1
+</MO Number>
+  5.099368367261167E-02  4.931886809523792E-02  1.537053725697051E-02  3.790063704684457E-01  3.665584530106643E-01
+  1.142402611210953E-01
+</Molecular Orbital Primitive Coefficients>
+<Energy = T + Vne + Vee + Vnn>
+ -2.679362415537606E+00
+</Energy = T + Vne + Vee + Vnn>
+<Virial Ratio (-V/T)>
+  2.000000000000000E+00
+</Virial Ratio (-V/T)>
+<PGA Extended WFX Version>
+ PGA-WFX-2.0  DIRAC
+</PGA Extended WFX Version>
+<Extended MO Count>
+ 2
+</Extended MO Count>
+<Extended MO Primitive Coefficients>
+<MO Number>
+ 1
+</MO Number>
+  5.099368367261167E-02  4.931886809523792E-02  1.537053725697051E-02  3.790063704684457E-01  3.665584530106643E-01
+  1.142402611210953E-01
+<MO Number>
+ 2
+</MO Number>
+  3.923662072897141E-01  3.794794929228363E-01  1.182671847408016E-01 -5.026730228551400E-01 -4.861634526096045E-01
+ -1.515159159950913E-01
+</Extended MO Primitive Coefficients>
+<External Electromagnetic Fields>
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+</External Electromagnetic Fields>
+<State Ensemble Metadata>
+ 1
+ 1  1  1   1.000000000000000E+00  -2.679362415537606E+00  LEVY-LEBLOND-RHF_GS
+</State Ensemble Metadata>
+<State Specific 1-RDMs>
+<RDM Block>
+ 1  CI_UNRELAXED
+  2.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  1.387778780781446E-17
+</RDM Block>
+</State Specific 1-RDMs>
+<AIM Native Energy Terms>
+ STATE SCF
+ IDENTITY total = nuclear_repulsion + one_electron + two_electron + exchange_correlation - fde_embedding_shift + solvent + pcm + pe_total - pe_electronic/2 + small_small_model
+ total  -2.6793624155757145E+00
+ nuclear_repulsion   2.0000000000000000E+00
+ one_electron  -5.6452648367606697E+00
+ two_electron   9.6590242118495484E-01
+ exchange_correlation   0.0000000000000000E+00
+ fde_embedding_shift   0.0000000000000000E+00
+ solvent   0.0000000000000000E+00
+ pcm   0.0000000000000000E+00
+ pe_total   0.0000000000000000E+00
+ pe_electronic   0.0000000000000000E+00
+ small_small_model   0.0000000000000000E+00
+</AIM Native Energy Terms>
+<Relativistic 4c and X2C Spinor Blocks>
+<Relativistic Hamiltonian>
+ LEVY-LEBLOND   1.370359991770000E+02
+</Relativistic Hamiltonian>
+<AIM Two-Electron Integral Classes>
+ 1 0 0 0
+</AIM Two-Electron Integral Classes>
+<AIM Small-Small Model>
+ NONE
+</AIM Small-Small Model>
+<Nuclear Charge Distribution>
+ GAUSSIAN
+</Nuclear Charge Distribution>
+<Nuclear Gaussian Exponents>
+   2.124823608223917E+09   1.167153717319169E+09
+</Nuclear Gaussian Exponents>
+<Kramers Symmetry Mode>
+ KR
+</Kramers Symmetry Mode>
+<Small Component Primitive Count>
+ 0
+</Small Component Primitive Count>
+<Kramers Spinor Count>
+ 4
+</Kramers Spinor Count>
+<Kramers Pair Spinor Count>
+ 2
+</Kramers Pair Spinor Count>
+<Kramers Spinor Quaternion Coefficients>
+<Kramers Pair>
+ 1  -1.856729994463377E+00   2.000000000000000E+00  -1
+<Large Quaternion Q0 Q1 Q2 Q3>
+  5.099368367261168E-02  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  4.931886809523794E-02  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  1.537053725697051E-02  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  3.790063704684457E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  3.665584530106643E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  1.142402611210953E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+</Large Quaternion Q0 Q1 Q2 Q3>
+</Kramers Pair>
+<Kramers Pair>
+ 2   7.539701051204384E-02   0.000000000000000E+00  0
+<Large Quaternion Q0 Q1 Q2 Q3>
+ -3.923662072897139E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+ -3.794794929228361E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+ -1.182671847408016E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  5.026730228551397E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  4.861634526096043E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  1.515159159950913E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+</Large Quaternion Q0 Q1 Q2 Q3>
+</Kramers Pair>
+</Kramers Spinor Quaternion Coefficients>
+<Quaternion Kramers Spinor Basis>
+<Spinor Number>
+ 1
+</Spinor Number>
+ 1  +1  -1.856729994463377E+00   1.000000000000000E+00  0
+<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+  5.099368367261168E-02  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  4.931886809523794E-02  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  1.537053725697051E-02  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  3.790063704684457E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  3.665584530106643E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  1.142402611210953E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+<Spinor Number>
+ 2
+</Spinor Number>
+ 1  -1  -1.856729994463377E+00   1.000000000000000E+00  0
+<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+  0.000000000000000E+00  0.000000000000000E+00  5.099368367261168E-02  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  4.931886809523794E-02  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  1.537053725697051E-02  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  3.790063704684457E-01  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  3.665584530106643E-01  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  1.142402611210953E-01  0.000000000000000E+00
+</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+<Spinor Number>
+ 3
+</Spinor Number>
+ 2  +1   7.539701051204384E-02   0.000000000000000E+00  0
+<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+ -3.923662072897139E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+ -3.794794929228361E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+ -1.182671847408016E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  5.026730228551397E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  4.861634526096043E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  1.515159159950913E-01  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+<Spinor Number>
+ 4
+</Spinor Number>
+ 2  -1   7.539701051204384E-02   0.000000000000000E+00  0
+<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+  0.000000000000000E+00  0.000000000000000E+00 -3.923662072897139E-01  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00 -3.794794929228361E-01  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00 -1.182671847408016E-01  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  5.026730228551397E-01  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  4.861634526096043E-01  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  1.515159159950913E-01  0.000000000000000E+00
+</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+</Quaternion Kramers Spinor Basis>
+<Kramers State Specific Spinor 1-RDMs>
+<KRDM Block>
+ 1  SCF  4
+<Real Part>
+  1.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  1.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00
+</Real Part>
+<Imag Part>
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00
+</Imag Part>
+</KRDM Block>
+</Kramers State Specific Spinor 1-RDMs>
+<AIM RDM State Catalog>
+<AIM State Identity Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM Producer>
+ DIRAC
+</AIM Producer>
+<AIM Method>
+ LEVY-LEBLOND-RHF
+</AIM Method>
+<AIM Has Native Root>
+ 1
+</AIM Has Native Root>
+<AIM Native Root>
+ 1
+</AIM Native Root>
+<AIM Native Root Index Base>
+ 1
+</AIM Native Root Index Base>
+<AIM Native Root Resolved>
+ 1
+</AIM Native Root Resolved>
+<AIM State Symmetry>
+ C2v:A1 (DIRAC irrep 1)
+</AIM State Symmetry>
+<AIM State Spin Sector>
+ closed_shell_kramers_paired_determinant
+</AIM State Spin Sector>
+<AIM Has State Multiplicity>
+ 1
+</AIM Has State Multiplicity>
+<AIM State Multiplicity>
+ 1
+</AIM State Multiplicity>
+<AIM Has State Spin Projection>
+ 0
+</AIM Has State Spin Projection>
+<AIM State Label>
+ DIRAC closed-shell Kramers-paired determinant
+</AIM State Label>
+<AIM Has State Energy>
+ 1
+</AIM Has State Energy>
+<AIM State Energy Hartree>
+  -2.679362415537606E+00
+</AIM State Energy Hartree>
+<AIM Has Ensemble ID>
+ 1
+</AIM Has Ensemble ID>
+<AIM Ensemble ID>
+ 0
+</AIM Ensemble ID>
+<AIM Ensemble Label>
+ DIRAC single-determinant state
+</AIM Ensemble Label>
+<AIM Has Ensemble Member>
+ 1
+</AIM Has Ensemble Member>
+<AIM Ensemble Member>
+ 1
+</AIM Ensemble Member>
+<AIM Has Ensemble Weight>
+ 1
+</AIM Has Ensemble Weight>
+<AIM Ensemble Weight>
+   1.000000000000000E+00
+</AIM Ensemble Weight>
+<AIM State Solved>
+ 1
+</AIM State Solved>
+<AIM State Converged>
+ 1
+</AIM State Converged>
+<AIM State Selected>
+ 1
+</AIM State Selected>
+<AIM RDM Block Link>
+<AIM RDM Record ID>
+ 0
+</AIM RDM Record ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM Density Kind>
+ SCF
+</AIM Density Kind>
+<AIM WFX State Ordinal>
+ 1
+</AIM WFX State Ordinal>
+<AIM RDM Storage>
+ RDM_BLOCK
+</AIM RDM Storage>
+</AIM RDM Block Link>
+</AIM State Identity Record>
+</AIM RDM State Catalog>
+<AIM RDM Basis Maps>
+<AIM RDM Basis Root>
+<AIM RDM Basis ID>
+ dirac_kramers_spinor_mo
+</AIM RDM Basis ID>
+<AIM RDM Basis Function Count>
+ 4
+</AIM RDM Basis Function Count>
+</AIM RDM Basis Root>
+</AIM RDM Basis Maps>
+<AIM RDM Tensor Blocks>
+<AIM RDM Tensor Block>
+<AIM RDM Record ID>
+ 0
+</AIM RDM Record ID>
+<AIM Bra State ID>
+ 0
+</AIM Bra State ID>
+<AIM Ket State ID>
+ 0
+</AIM Ket State ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM RDM Species Axis>
+ electron
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ dirac_kramers_spinor_mo
+</AIM RDM Basis Axis>
+<AIM RDM Axis Dimension>
+ 4
+</AIM RDM Axis Dimension>
+<AIM RDM Species Axis>
+ electron
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ dirac_kramers_spinor_mo
+</AIM RDM Basis Axis>
+<AIM RDM Axis Dimension>
+ 4
+</AIM RDM Axis Dimension>
+<AIM RDM Density Kind>
+ SCF
+</AIM RDM Density Kind>
+<AIM RDM Normalization>
+ particle_counting
+</AIM RDM Normalization>
+<AIM RDM Basis Scope>
+ full
+</AIM RDM Basis Scope>
+<AIM RDM Representation>
+ complex
+</AIM RDM Representation>
+<AIM RDM Index Convention>
+ aim.rdm.normal_ordered.v1
+</AIM RDM Index Convention>
+<AIM RDM Metric Convention>
+ orthonormal_delta
+</AIM RDM Metric Convention>
+<AIM RDM Label>
+ DIRAC closed-shell Kramers spinor 1-RDM
+</AIM RDM Label>
+<AIM RDM Has Trace>
+ 1
+</AIM RDM Has Trace>
+<AIM RDM Trace>
+   2.000000000000000E+00   0.000000000000000E+00
+</AIM RDM Trace>
+<AIM RDM Has Expected Trace>
+ 1
+</AIM RDM Has Expected Trace>
+<AIM RDM Expected Trace>
+   2.000000000000000E+00   0.000000000000000E+00
+</AIM RDM Expected Trace>
+<AIM RDM Trace Tolerance>
+   1.000000000000000E-10
+</AIM RDM Trace Tolerance>
+<AIM RDM Trace Verified>
+ 1
+</AIM RDM Trace Verified>
+<AIM RDM Real Values>
+  1.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  1.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00
+</AIM RDM Real Values>
+<AIM RDM Imag Values>
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00
+</AIM RDM Imag Values>
+</AIM RDM Tensor Block>
+</AIM RDM Tensor Blocks>
+<AIM RDM Coverage>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM Density Kind>
+ SCF
+</AIM Density Kind>
+<AIM RDM Species Leg>
+ electron
+</AIM RDM Species Leg>
+<AIM RDM Coverage Status>
+ AVAILABLE
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ full closed-shell Kramers spinor 1-RDM
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 2
+</AIM RDM Rank>
+<AIM Density Kind>
+ SCF
+</AIM Density Kind>
+<AIM RDM Species Leg>
+ electron
+</AIM RDM Species Leg>
+<AIM RDM Species Leg>
+ electron
+</AIM RDM Species Leg>
+<AIM RDM Coverage Status>
+ NOT_EXPORTED
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ closed-shell single determinant; exact 4C Hartree-Fock pair density reconstructed from idempotent 1-RDM
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+</AIM RDM Coverage>
+<Relativistic Density Invariants Summary>
+ Integrated_PsiDag_Psi   2.000000000000000E+00
+ Integrated_PsiBar_Psi   2.000000000000000E+00
+ Integrated_Large_RhoL   2.000000000000000E+00
+ Integrated_Small_RhoS   0.000000000000000E+00
+ Max_Spinor_Orthonormality_Error   9.992007221626409E-16
+ Max_Scalar_NO_Orthonormality_Error   2.991016951566591E-16
+</Relativistic Density Invariants Summary>
+<Relativistic Response Properties>
+</Relativistic Response Properties>
+</Relativistic 4c and X2C Spinor Blocks>
+<End of WFX File>
