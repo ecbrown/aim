@@ -1511,6 +1511,33 @@ static int aim_h5_write_multicomp_from_wfx(hid_t g_mc, const char *buf, const ch
     return ok;
 }
 
+/* /geometry/atomic_numbers holds integers: the element number of a centre (1 to 118, Oganesson), 0 for a ghost centre,
+ * and a negative number for a point charge, which is how DIRAC writes the charge of an embedding point (-2, -1). Anything
+ * else, NaN, an infinity, a value beyond 118 in magnitude (and so beyond int) or a fraction, is not one of these and
+ * must not reach the (int) conversion that writes <Atomic Numbers>, which is undefined for it. */
+#define AIM_H5_MAX_ATOMIC_NUMBER 118
+#define AIM_H5_ATOMIC_NUMBER_TOL 1e-6 /* an integer written with rounding noise is still that integer */
+
+static int32_t aim_h5_bad_atomic_number(const double *atn, int32_t n_atoms) /* index of the first one, or -1 */
+{
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        double z = atn[a];
+        if (!isfinite(z) || fabs(z) > (double)AIM_H5_MAX_ATOMIC_NUMBER ||
+            fabs(z - floor(z + 0.5)) > AIM_H5_ATOMIC_NUMBER_TOL) return a;
+    }
+    return -1;
+}
+
+/* The number recorded for a centre when the file has no <Atomic Numbers>: its nuclear charge rounded to the nearest
+ * integer (a point charge of -0.8 is -1, as before), or 0, not an element, when that is beyond 118 in magnitude, as for
+ * the charge of a hydrogen-like ion past Oganesson. The container then always holds what aim_h5_bad_atomic_number
+ * accepts. */
+static double aim_h5_atomic_number_from_charge(double charge)
+{
+    double z = floor(charge + 0.5);
+    return (isfinite(z) && fabs(z) <= (double)AIM_H5_MAX_ATOMIC_NUMBER) ? z : 0.0;
+}
+
 static int aim_h5_write_four_component(
     hid_t fid, hid_t g_geom, hid_t g_sys, hid_t g_basis, hid_t g_orb, hid_t g_rdm,
     hid_t g_fields, hid_t g_meta, hid_t g_resp, const char *buf, size_t len)
@@ -1561,7 +1588,7 @@ static int aim_h5_write_four_component(
     }
     if (ok) {
         if (!aim_h5_block_reals_span(buf, end, "Atomic Numbers", (size_t)n_atoms, at_num)) {
-            for (int32_t a = 0; a < n_atoms; ++a) at_num[a] = floor(Z[a] + 0.5);
+            for (int32_t a = 0; a < n_atoms; ++a) at_num[a] = aim_h5_atomic_number_from_charge(Z[a]);
         }
         int has_ll = aim_h5_find_tag_span(buf, end, "Primitive Exponents Lx Ly Lz", NULL) != NULL;
         int32_t *tmp_lxyz = has_ll ? (int32_t *)calloc(3u * (size_t)n_prim_l, sizeof(int32_t)) : NULL;
@@ -2211,7 +2238,7 @@ static int aim_h5_write_scalar_or_wide(
             ok = 0;
         } else {
             if (!has_nuclei || !aim_h5_block_reals_span(buf, end, "Atomic Numbers", (size_t)n_atoms, at_num)) {
-                for (int32_t a = 0; a < n_atoms; ++a) at_num[a] = floor(wfn->atomic_Z[a] + 0.5);
+                for (int32_t a = 0; a < n_atoms; ++a) at_num[a] = aim_h5_atomic_number_from_charge(wfn->atomic_Z[a]);
             }
             hsize_t da[1] = {(hsize_t)n_atoms};
             hsize_t dc[2] = {(hsize_t)n_atoms, 3};
@@ -4677,6 +4704,14 @@ static char *aim_h5_read_as_wfx_buf_ex(
     double *xyz = aim_h5_h5_read_f64_all(g_geom, "coordinates_bohr", NULL, NULL, &n_xyz);
     double *atn = aim_h5_h5_read_f64_all(g_geom, "atomic_numbers", NULL, NULL, &n_atn);
     if (!Z || !xyz || n_z != (size_t)n_atoms || n_xyz != 3u * (uint64_t)n_atoms) {
+        free(Z); free(xyz); free(atn);
+        ok = 0;
+        goto done_synth;
+    }
+    const int32_t bad_atn = (atn && n_atn == (size_t)n_atoms) ? aim_h5_bad_atomic_number(atn, n_atoms) : -1;
+    if (bad_atn >= 0) {
+        /* aim_error_detail_set("/geometry/atomic_numbers[%d] = %.17g is not an integer from -118 to 118",
+         *                      (int)bad_atn, atn[bad_atn]) once aim_last_error_detail is merged */
         free(Z); free(xyz); free(atn);
         ok = 0;
         goto done_synth;
