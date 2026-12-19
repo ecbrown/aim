@@ -7,7 +7,7 @@
  * `aim verify` on a WFX or JSON input imports it into a temporary AIM-H5 container. It used to create that file beside
  * the input and delete it afterwards: the input's directory changed (its modification time, and a failure when it was
  * read-only, with no message). The container now lives in a private directory below AIM_SCRATCH_DIR (else TMPDIR,
- * else the working directory), and nothing is written beside the input (RELEASE_BLOCKERS B16, Principle 3).
+ * else the working directory), and nothing is written beside the input (B16, Principle 3).
  *
  * The case: a result-bearing WFX written by aim run, in a directory made read-only; aim verify --audit of it must
  * print its audit with the directory untouched, leave nothing in the scratch directory, and say so when the scratch
@@ -204,7 +204,7 @@ int main(void)
     /* B47: a run whose basin populations do not close on the electron count is unconverged, and the audit of its result
      * says failed and exits non-zero, never passed. At the default tolerance 1e-4 the population deficit of LiH, 1.49e-4,
      * is outside the tolerance: the run ends run_rc=-6 with three unconverged basins. (The run of the case above, at
-     * --pop-tol 1e-3, has none and its audit exits 0.) If a later integrator closes this deficit, pick a tighter
+     * --pop-tol 1e-3, has none and its audit exits 0.) If a later change closes this deficit, pick a tighter
      * tolerance here, not a looser audit. */
     {
         char wfx_unconv[1200], h5_unconv[1200];

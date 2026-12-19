@@ -9,7 +9,7 @@
  * Hartree-Fock. A functional, a pseudopotential or an ECP makes that statement false. At 4541497 the loader ignored
  * <AIM Pair Density Unavailable> for one electron and never read the functional or the potential family, so a
  * one-electron PBE+GTH H2+ exported by CP2K got basin interaction energies and an audit that passed, and only
- * --qc-energy disagreed (+5.2e-4 hartree; RELEASE_BLOCKERS B24). Now any declared functional other than Hartree-Fock,
+ * --qc-energy disagreed (+5.2e-4 hartree; B24). Now any declared functional other than Hartree-Fock,
  * Kohn-Sham model, pseudopotential, ECP or statement of the host leaves the pair density unavailable, with the reason
  * named, so basin energies are refused and the audit says so.
  */

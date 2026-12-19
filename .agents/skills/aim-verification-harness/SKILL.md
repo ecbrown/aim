@@ -45,11 +45,11 @@ Every multicomponent (`MC-AIM` / `NEO-FCI` / joint 3-body ETO) and relativistic 
 - **4c Wood–Boring Fixed-Point Update (`aim_fci_eto.c`):** Because `S` assembles the full effective Hamiltonian $H_{\text{eff}}(E_{\text{cur}}) = T_{\text{KB}}(E_{\text{cur}}) + V$, the fixed-point update is `E_next = ev_h[sel_idx]` directly (never `E_cur + ev_h[sel_idx]`).
 - **Coupled-Channel Radial DVR NMR Gating (`aim_fci_eto.c` & `aim_fci.c`):** Keep `compute_nmr = 0` (`aim_eto_run_dm_internal`) and axial `m_max = 0` across radial DVR energy/Stark knots and static series Stark probes; evaluate $m_{\max}=1$ Biot–Savart NMR only at zero-field / the 3-knot core Gauss probe (`>25x` speedup).
 - **Hosted Single-File Warnings:** Mark file-static helpers in `hosted/aim.c` that may be unused in subset TU builds so strict `-Wall -Wextra -Werror` remote Clang builds stay clean.
-- **Sanitizer & 6-Host `RelWithDebInfo` Gate (Over Tailscale + Local KVM):**
+- **Sanitizer & 6-Host `RelWithDebInfo` Gate (Over SSH + Local KVM):**
   - Run ASan (`build-asan`, removed before commit) and `/usr/bin/valgrind --error-exitcode=1` on new solver CTests.
-  - Build and test all remote experiments under `-DCMAKE_BUILD_TYPE=RelWithDebInfo` (`prefer clang`, Apple Clang default on macOS for `aim`; `mini` is out of service):
-    - `mac` (Tailscale): `-j 8`
-    - `nuc` (Tailscale WSL2 `Ubuntu-24.04` + Valgrind): `-j 4`
+  - Build and test all remote experiments under `-DCMAKE_BUILD_TYPE=RelWithDebInfo` (`prefer clang`, Apple Clang default on macOS for `aim`):
+    - the macOS arm64 host (over SSH): `-j 8`
+    - the WSL2 `Ubuntu-24.04` host (over SSH, with Valgrind): `-j 4`
     - 4 BSD KVM VMs (`aim_freebsd`, `aim_openbsd`, `aim_netbsd`, `aim_dragonflybsd`, `4` vCPUs / `8 GiB` RAM / `100G` disk): `-j 1` for heavy QC builds.
 
 ## 5. Debugging Slow or Unconverged Basin Runs

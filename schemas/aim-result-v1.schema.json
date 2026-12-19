@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:aim:result:v1",
   "title": "AIM result envelope v1",
-  "description": "Strict JSON envelope for computed AIM/RFwB results. Large arrays may be stored in the /aim/arrays group of a sibling .aimh5 file.",
+  "description": "Strict JSON envelope for computed AIM results. Large arrays may be stored in the /aim/arrays group of a sibling .aimh5 file.",
   "type": "object",
   "required": ["schema", "provenance", "selection", "quantities", "arrays"],
   "properties": {

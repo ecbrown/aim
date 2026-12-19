@@ -22,12 +22,12 @@ Pick a row, copy its two commands, and run them from a terminal. Use a fresh dir
 
 Change `--jobs 4` to control build parallelism. Tests run one case at a time. Set `AIM_QC_THREADS=4` before the command to request four workers inside each case where the host honors it. The runner leaves the clone at the revision it fetched. Run the same command again after changing a file. To work from an existing host checkout, set `AIM_QC_SOURCE=/absolute/path/to/host`. To download the host source and stop before building, replace `--jobs 4` with `--prepare`.
 
-On Gitea, sign in and use the same AIM branch and host slug. To clone both projects through your Gitea SSH access, use the commands below. Replace `aim-dirac` and `dirac` with the branch and slug from the table for any other host. [Gitea AIM repository](https://git.ericcbrown.com/ecbrown/aim)
+On Gitea, sign in and use the same AIM branch and host slug. To clone both projects through your Gitea SSH access, use the commands below. Replace `aim-dirac` and `dirac` with the branch and slug from the table for any other host, and `<gitea-ssh>` with the `user@host` part of the SSH clone address that the Gitea page shows. [Gitea AIM repository](https://git.ericcbrown.com/ecbrown/aim)
 
 ```sh
-git clone -b aim-dirac gitea@omarchy.tailbb2783.ts.net:ecbrown/aim.git aim-dirac
+git clone -b aim-dirac <gitea-ssh>:ecbrown/aim.git aim-dirac
 cd aim-dirac
-AIM_QC_GIT_BASE_URL=gitea@omarchy.tailbb2783.ts.net:ecbrown sh tools/qc_contributor.sh dirac --jobs 4
+AIM_QC_GIT_BASE_URL=<gitea-ssh>:ecbrown sh tools/qc_contributor.sh dirac --jobs 4
 ```
 
 ## Read the results

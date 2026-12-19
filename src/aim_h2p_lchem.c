@@ -1041,7 +1041,7 @@ int32_t aim_h2p_lchem_max_diag(
 
     /* Terms that this fixed-R clamped-nucleus model cannot supply are reported as NaN, never fitted:
      *  - the diagonal Born-Oppenheimer correction (no nuclear-coordinate derivative is computed here);
-     *  - the finite-mass g/u asymmetry of HD+ (it needs the three-body state; MASS_RESPONSE_HANDOFF.md).
+     *  - the finite-mass g/u asymmetry of HD+ (it needs the three-body state).
      * In H2+ the g/u asymmetry vanishes identically by exchange symmetry. */
     const int want_dboc = (fl & (AIM_LCHEM_MASS_DBOC | AIM_LCHEM_NUCLEI_3B)) != 0;
     const int no_asym = is_hd && (fl & AIM_LCHEM_NUCLEI_3B);

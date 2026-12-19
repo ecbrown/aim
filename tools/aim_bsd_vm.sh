@@ -22,21 +22,34 @@ Commands:
   ensure-up <vm> [timeout_s]           Ensure VM is running and SSH is ready
   ssh <vm> [cmd...]                    Run command over SSH on VM
   sync-and-test <vm> <src_dir> [jobs]  Sync source, build RelWithDebInfo, and run quick CTests on VM
+Environment:
+  AIM_VM_FREEBSD_IP, AIM_VM_OPENBSD_IP, AIM_VM_NETBSD_IP, AIM_VM_DRAGONFLYBSD_IP  guest addresses (required, no defaults)
+  AIM_VM_USER, AIM_VM_SSH_KEY          login and identity file on the guests (defaults: the ssh defaults)
+  AIM_VM_LIBVIRT_URI, AIM_VM_VCPUS, AIM_VM_RAM_MIB   libvirt connection and the caps checked on each guest
 EOF
   exit 2
 }
 
+# The address of each guest and the login on it come from the environment; there are no defaults.
+#   AIM_VM_FREEBSD_IP, AIM_VM_OPENBSD_IP, AIM_VM_NETBSD_IP, AIM_VM_DRAGONFLYBSD_IP   address (or ssh host name) of the guest
+#   AIM_VM_USER      login on the guests (default: the one ssh uses, the local user name)
+#   AIM_VM_SSH_KEY   identity file (default: $HOME/.ssh/id_ed25519)
 vm_ip() {
   case "$1" in
-    aim_freebsd)      printf '%s\n' "192.168.122.201" ;;
-    aim_openbsd)      printf '%s\n' "192.168.122.202" ;;
-    aim_netbsd)       printf '%s\n' "192.168.122.203" ;;
-    aim_dragonflybsd) printf '%s\n' "192.168.122.204" ;;
+    aim_freebsd)      v=${AIM_VM_FREEBSD_IP-} ;;
+    aim_openbsd)      v=${AIM_VM_OPENBSD_IP-} ;;
+    aim_netbsd)       v=${AIM_VM_NETBSD_IP-} ;;
+    aim_dragonflybsd) v=${AIM_VM_DRAGONFLYBSD_IP-} ;;
     *)
       echo "aim_bsd_vm.sh: unknown VM '$1'" >&2
       exit 1
       ;;
   esac
+  if [ -z "$v" ]; then
+    echo "aim_bsd_vm.sh: set AIM_VM_$(printf '%s' "${1#aim_}" | tr '[:lower:]' '[:upper:]')_IP to the address of $1" >&2
+    exit 1
+  fi
+  printf '%s\n' "$v"
 }
 
 ssh_run() {
@@ -47,8 +60,8 @@ ssh_run() {
     -o BatchMode=yes \
     -o ConnectTimeout=5 \
     -o StrictHostKeyChecking=accept-new \
-    -o User=ecbrown \
-    -o IdentityFile="${HOME}/.ssh/id_ed25519" \
+    ${AIM_VM_USER:+-o User="$AIM_VM_USER"} \
+    -o IdentityFile="${AIM_VM_SSH_KEY:-${HOME}/.ssh/id_ed25519}" \
     "$ip" "$@"
 }
 
@@ -80,6 +93,7 @@ ensure_net_default() {
 ensure_up() {
   vm="$1"
   timeout_s="${2:-120}"
+  vm_ip "$vm" > /dev/null
   check_vm_caps "$vm"
   ensure_net_default
   st=$(vm_state "$vm")
@@ -110,7 +124,7 @@ cmd_status() {
     vcpus=$(printf '%s\n' "$info" | awk -F: '/^CPU\(s\):/{gsub(/^[ \t]+/, "", $2); print $2; exit}')
     mem_kib=$(printf '%s\n' "$info" | awk -F: '/^Max memory:/{gsub(/[^0-9]/, "", $2); print $2; exit}')
     mem_mib=$((mem_kib / 1024))
-    ip=$(vm_ip "$vm")
+    ip=$(vm_ip "$vm" 2> /dev/null || echo "(unset)")
     if [ "$st" = "running" ] && u=$(ssh_run "$vm" "uname -srpm" 2>/dev/null); then
       printf '%-18s state=%-10s vcpus=%s ram=%sMiB ip=%-15s ssh=ok (%s)\n' "$vm" "$st" "$vcpus" "$mem_mib" "$ip" "$u"
     else
@@ -152,8 +166,8 @@ cmd_sync_and_test() {
     --exclude='/upload' \
     --exclude='/.git' \
     --exclude='/_deps*' \
-    -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o IdentityFile=${HOME}/.ssh/id_ed25519" \
-    "${src_dir%/}/" "ecbrown@${ip}:~/aim-src/"
+    -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o IdentityFile=${AIM_VM_SSH_KEY:-${HOME}/.ssh/id_ed25519}" \
+    "${src_dir%/}/" "${AIM_VM_USER:+${AIM_VM_USER}@}${ip}:~/aim-src/"
 
   ssh_run "$vm" "AIM_JOBS='${jobs}' /bin/sh -s" <<'REMOTE_EOF'
 set -eu

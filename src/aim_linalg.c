@@ -613,7 +613,7 @@ int32_t aim_dgemm_batch(int32_t trans_a, int32_t trans_b, int32_t m, int32_t n, 
     /* A single grouped CBLAS call amortizes dispatch for independent products.
      * Keep tiny singleton work on the fixed-size kernels and reject an external
      * call when the selected BLAS integer ABI failed its runtime check. */
-    /* Dispatch baseline: Omarchy 4.6.1 on Arch Linux, x86_64, Intel Core
+    /* Dispatch baseline: Arch Linux, x86_64, Intel Core
      * i9-14900K, GCC 16.2. Here, measured 1x1..4x4 cases are cheaper in AIM's
      * fixed-size C17 kernels than in oneMKL's grouped dispatch. Keep small
      * batches local; use the provider batch entry for larger products it can
@@ -629,7 +629,7 @@ int32_t aim_dgemm_batch(int32_t trans_a, int32_t trans_b, int32_t m, int32_t n, 
     int32_t use_provider_batch = batch_count >= 2 && (m > 4 || n > 4 || k > 4);
 #  if defined(AIM_HAVE_OPENBLAS)
     /* OpenBLAS's grouped path selects its small-matrix kernel while m*n*k is
-     * at most 100^3. Measurement provenance: Omarchy 4.6.1 on Arch Linux,
+     * at most 100^3. Measurement provenance: Arch Linux,
      * x86_64, Intel Core i9-14900K, GCC 16.2, one BLAS thread. There, grouped
      * 8x8 products cost about 165-180 ns each versus 61-68 ns for direct CBLAS
      * calls; at 128x128 the grouped and direct paths are approximately level.

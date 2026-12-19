@@ -10,7 +10,7 @@
  * occupations, 1-RDMs and active 2-RDMs. The loaders class such a file as not four-component (no small component and
  * a 2C label) and read its scalar projection, but aim_wfx_to_h5 sent every file with a quaternion spinor basis to the
  * four-component writer, which needs the small-component count and refused it with AIM_ERR_PARSE: aim convert and
- * aim run failed on a file aim inspect loaded (RELEASE_BLOCKERS B23). Dalton keeps its layout; aim now reads it one
+ * aim run failed on a file aim inspect loaded (B23). Dalton keeps its layout; aim now reads it one
  * way: a file is written in the spinor layout when it is four-component by the loaders' rule (small-component
  * functions, or a 4C label) and in the scalar layout otherwise, so the two-component file converts, its container
  * says it is not four-component, and it loads exactly as the file does.

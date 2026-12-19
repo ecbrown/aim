@@ -6,7 +6,7 @@
  *
  * Coordinates are in Angstrom unless a header line states bohr. The parser used to look for the letters "bohr" anywhere
  * in a header line, so a title such as "bohrium complex" or "Bohr-Sommerfeld model" silently turned an Angstrom file into
- * a bohr file and shrank the molecule by a factor 1.89 (found by code reading, RELEASE_BLOCKERS B33). A unit is now
+ * a bohr file and shrank the molecule by a factor 1.89 (found by code reading, B33). A unit is now
  * stated by a whole token: bohr, bohrs or a.u., units=au (also unit=, units=bohr), each case-insensitive and inside
  * brackets or punctuation if need be; angstrom or units=angstrom states the default. A line that names both units, or
  * two lines that name different ones, is refused with the line named; a bare "Au" (gold) states nothing.

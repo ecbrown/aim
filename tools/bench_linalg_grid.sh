@@ -6,7 +6,7 @@ set -eu
 
 root=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
 build=${1:-"$root/build-dev"}
-output=${2:-"$root/upload/blas_timing_grid.csv"}
+output=${2:-"$build/blas_timing_grid.csv"}
 external="$build/aim_linalg_bench_external"
 internal="$build/aim_linalg_bench_internal"
 

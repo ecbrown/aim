@@ -4,8 +4,8 @@
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  *
- * The static bug hunt corrupted real host files and found inputs that loaded as a different object with rc 0
- * (RELEASE_BLOCKERS; bughunt/static/REPORT.md section 1). Each case here is one of its reproducers: the file is
+ * The static bug hunt corrupted real host files and found inputs that loaded as a different object with rc 0.
+ * Each case here is one of its reproducers: the file is
  * refused, AIM_ERR_PARSE, and aim_last_error_detail names the block and what is wrong.
  *   B34  the host operator records (integral classes, small-small model and its energy, small-component charges) and
  *        the energy manifest, malformed or duplicated, were dropped and the file converted; STATE and IDENTITY were cut

@@ -1380,7 +1380,7 @@ static int aim_wfx_declares_pseudopotential(const char *buf)
 /* The pair channel of a state with one electron. Its pair density is zero and the pair energies are exact for a
  * one-electron Hamiltonian with no exchange-correlation functional and an all-electron potential (Hartree-Fock). A
  * declared functional, pseudopotential or ECP (an <EDF> core density, an ECP label), or the host's own statement, makes
- * it unavailable, with the reason named: aim_wfn_pair_density_unavailable, CONVENTIONS 4.2 (RELEASE_BLOCKERS B24; a
+ * it unavailable, with the reason named: aim_wfn_pair_density_unavailable, CONVENTIONS 4.2 (B24; a
  * one-electron PBE+GTH H2+ got basin interaction energies and an audit pass, which only --qc-energy contradicted).
  * With more electrons the host's statement marks the pair density unavailable as it always did, and the same
  * declarations only name the reason. */

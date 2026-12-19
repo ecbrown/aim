@@ -21,7 +21,7 @@ Legacy QTAIM established the clamped-nucleus, non-relativistic Born–Oppenheime
 
 - Dedicated manual, 59 standalone QC program guides, live WASM playground, and benchmark provenance are on [the AIM website](https://ericcbrown.com/aim/). GitHub and GitLab mirror the site.
 - The [Gitea project](https://git.ericcbrown.com/ecbrown/aim) hosts the signed development branches, pull requests, and mirrored site source. The [asset site](https://ftp.ericcbrown.com/pub/aim/) serves the manual PDF, wavefunction files, and test Zoo artifacts.
-- Foundational derivations, proofs, and theoretical discussions are maintained at [ecbrown/QTAIM](https://github.com/ecbrown/QTAIM) (`https://ericcbrown.com/QTAIM/`), with the full historical `QTAIM` source tree preserved on Gitea (`omarchy.tailbb2783.ts.net:ecbrown/QTAIM.git`) while GitHub and GitLab mirror the webpage edition cleanly.
+- Foundational derivations, proofs, and theoretical discussions are maintained at [ecbrown/QTAIM](https://github.com/ecbrown/QTAIM) (`https://ericcbrown.com/QTAIM/`), with the full historical `QTAIM` source tree preserved on Gitea while GitHub and GitLab mirror the webpage edition cleanly.
 
 ## Quick Build & Verification
 

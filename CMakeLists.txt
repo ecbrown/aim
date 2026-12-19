@@ -2033,7 +2033,7 @@ if(TARGET aim_manual_assets AND TARGET aim_site)
     VERBATIM)
 endif()
 
-# blk/gate registrations. c_params_subsystems is the ETO, FCI and ion-precision runs of tests/test_params.c at the
+# Slow-case registrations. c_params_subsystems is the ETO, FCI and ion-precision runs of tests/test_params.c at the
 # tolerances its overrides ask for (quad.tol 1e-7 and 1e-8, ion.ias_tol 1e-8): 214 s at 3 threads on a loaded host
 # (14 + 32 s for the two ETO runs, 168 s for the HD+ benchmark), so it is slow; c_params keeps the registry, the context
 # and the HDF5 persistence checks.
@@ -2063,7 +2063,7 @@ target_include_directories(test_quad_c PRIVATE src)
 aim_apply_c_flags(test_quad_c FALSE)
 add_test(NAME c_quad COMMAND test_quad_c)
 
-# B8, the public functions of include/aim/*.h that no test called (TEST_REVIEW R10): one case each of validation and a result
+# B8, the public functions of include/aim/*.h that no test called: one case each of validation and a result
 # that is known independently of the function.
 aim_add_c_test_pair(c_hyperfine_4c hyperfine_4c)
 aim_add_c_test_pair(c_spin_1rdm spin_1rdm)
@@ -2146,7 +2146,7 @@ foreach(tgt IN LISTS AIM_ALL_TARGETS)
   endif()
 endforeach()
 
-# Canary-fix agent tests. B28: the library compiles warning-free under clang without HDF5 (the macOS hosted bundle's
+# Tests of the fixes found in the host surveys. B28: the library compiles warning-free under clang without HDF5 (the macOS hosted bundle's
 # configuration), wherever a clang is installed; the lint test rejects the identifiers <mach/error.h> defines as macros.
 find_program(AIM_CLANG_EXE NAMES clang)
 if(AIM_CLANG_EXE)
@@ -2278,8 +2278,7 @@ list(APPEND _aim_worker_tests c_sym_parity_df c_sym_parity_zero_ode c_sym_parity
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()
-# blk/gate: cases added to the lists above, appended here and not edited into them, so that the lists merge with the
-# lists of the other branches. c_params_subsystems and the two runaways are slow (their measured run times are in the
+# Cases added to the lists above, appended here and not edited into them. c_params_subsystems and the two runaways are slow (their measured run times are in the
 # commits that name them); c_h2p_lchem compares OpenMP with serial and c_loader_4c_li2 runs one fixture, so both own
 # the worker pool.
 # A case that takes more than 300 s at the configured pool of 3 workers (measured one by one on a loaded 32-CPU host) is slow: the
