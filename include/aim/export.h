@@ -13,12 +13,17 @@
  * that marks a value that was not computed, its error bounds and the identity of bits between derivative orders do not
  * survive a fast-math model, which may assume that no NaN or infinity occurs, reorder sums and flush subnormals
  * (CONVENTIONS.md Section 1.5). A translation unit that includes this header, as the hosted aim.h and aim.c do, is
- * refused under -ffast-math, -Ofast and -ffinite-math-only (GCC, clang, icx: __FAST_MATH__, __FINITE_MATH_ONLY__) and
- * under /fp:fast (MSVC and clang-cl: _M_FP_FAST). Options that define no macro (-funsafe-math-optimizations,
- * -fassociative-math, -ffp-model=fast, icx -fp-model=fast) are rejected by the CMake build and are not allowed in a
- * host's build of aim.c either; so is contraction across statements: compile with -ffp-contract=off. */
+ * refused under -ffast-math, -Ofast and -ffinite-math-only (GCC, clang, clang-cl, icx: __FAST_MATH__, and
+ * __FINITE_MATH_ONLY__ when it is 1) and under /fp:fast (MSVC and clang-cl: _M_FP_FAST; icx /fp:fast=2: __FAST_MATH__).
+ * The one exception is the default model of icx, which is fast: it defines _M_FP_FAST on Windows and no __FAST_MATH__, and
+ * src/aim_internal.h puts every translation unit of the library in #pragma float_control(precise, on), which makes its
+ * results those of /fp:precise. Options that define no macro (-funsafe-math-optimizations, -fassociative-math,
+ * -ffp-model=fast, icx -fp-model=fast on Linux) are rejected by the CMake build and are not allowed in a host's build of
+ * aim.c either; so is contraction across statements: compile with -ffp-contract=off (the sources also ask for it with
+ * #pragma STDC FP_CONTRACT OFF, #pragma GCC optimize and #pragma fp_contract(off), which an explicit
+ * -ffp-contract=fast overrides). The macros of each compiler and mode are in tests/data/fp_model_table.txt. */
 #if (defined(__FAST_MATH__) && (__FAST_MATH__ + 0)) || (defined(__FINITE_MATH_ONLY__) && (__FINITE_MATH_ONLY__ + 0)) || \
-    defined(_M_FP_FAST)
+    (defined(_M_FP_FAST) && !defined(__INTEL_LLVM_COMPILER))
 #  error "aim requires IEEE floating point: do not compile with -ffast-math, -Ofast, -ffinite-math-only, -fp-model=fast or /fp:fast (CONVENTIONS.md Section 1.5)"
 #endif
 

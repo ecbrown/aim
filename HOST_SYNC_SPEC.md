@@ -208,15 +208,19 @@ its error bounds and the identity of bits between derivative orders fail under a
 
 | For | Do | Never |
 | --- | --- | --- |
-| `aim.c` and the bridge that includes `aim.h` | GCC and clang: `-ffp-contract=off`; icx: `-fp-model=precise` (`/fp:precise` on Windows); MSVC: `/fp:precise`, the default | `-ffast-math`, `-Ofast`, `-ffinite-math-only`, `/fp:fast`: the header stops the compile with `#error`; `-funsafe-math-optimizations`, `-fassociative-math`, `-fp-model=fast`, `-ffp-model=fast`: no macro shows them, so the host's build must not pass them |
+| `aim.c` and the bridge that includes `aim.h` | GCC and clang: `-ffp-contract=off`; clang-cl: `/fp:precise` and `/clang:-ffp-contract=off`; icx: `-fp-model=precise` (`/fp:precise` on Windows, with `/clang:-ffp-contract=off` under `/arch:AVX2`); MSVC: `/fp:precise`, the default | `-ffast-math`, `-Ofast`, `-ffinite-math-only`, `/fp:fast`: the header stops the compile with `#error`; `-funsafe-math-optimizations`, `-fassociative-math`, `-fp-model=fast`, `-ffp-model=fast`: no macro shows them, so the host's build must not pass them |
 | the executable or shared library that links aim | link without `-ffast-math` or `-Ofast`: GCC then links `crtfastmath.o`, which sets flush-to-zero and denormals-are-zero for the whole process, whatever flags the objects were compiled with | a host linked with `-Ofast` (a Fortran driver, for one) while aim runs inside it |
 
-The hosted `aim.c` sets the same itself where a compiler lets it (`#pragma STDC FP_CONTRACT OFF` for clang and icx, `#pragma GCC optimize
-("fp-contract=off")` for GCC, `#pragma float_control(precise, on)` for icx), so a host that compiles it with `-std=gnu17 -march=native` still
+The hosted `aim.c` sets the same itself where a compiler lets it (`#pragma STDC FP_CONTRACT OFF` for clang, clang-cl and icx, `#pragma GCC optimize
+("fp-contract=off")` for GCC, `#pragma fp_contract(off)` for cl, `#pragma float_control(precise, on)` for icx), so a host that compiles it with `-std=gnu17 -march=native` still
 gets values that do not depend on the derivative order; the flags above stay the requirement. A host whose build system adds a fast-math option
 to every C file, as some do for Fortran-heavy trees, compiles `aim.c` with a per-file override. The aim CMake build refuses these options in its own flags.
 Compiler macros reported for `-ffast-math`: GCC, clang and icx define `__FAST_MATH__` (and `__FINITE_MATH_ONLY__` 1, except icx); MSVC and clang for Windows define
-`_M_FP_FAST` (`/fp:fast`, also clang's `-ffp-model=fast` and `-funsafe-math-optimizations`).
+`_M_FP_FAST` (`/fp:fast`, also clang's `-ffp-model=fast` and `-funsafe-math-optimizations`). Two cases are decided by the table in
+`tests/data/fp_model_table.txt` (measured on Windows 11): icx's default model is fast and defines `_M_FP_FAST` without `__FAST_MATH__`, which the header
+accepts, because `aim_internal.h` puts every translation unit of the library in `float_control(precise, on)` (a host that includes `aim.h` in its own icx code is
+not affected); icx `/fp:fast=2` defines `__FAST_MATH__` and is refused. clang-cl and icx contract `a * b + c` by default with `/arch:AVX2` (`_M_FP_CONTRACT`):
+pass `/clang:-ffp-contract=off` (icx also `/Qfma-`), because the pragma does not hold against an explicit `-ffp-contract=fast`.
 
 ## The CLI and result contract
 

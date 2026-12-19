@@ -44,7 +44,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_
 # flags are checked too.
 set(_aim_unsafe_math_flags -Ofast -fast -ffast-math -ffinite-math-only -funsafe-math-optimizations -fassociative-math
     -freciprocal-math -fno-signed-zeros -fno-honor-nans -fno-honor-infinities -menable-unsafe-fp-math
-    /fp:fast -fp:fast -fp-model=fast -ffp-model=fast -ffp-model=aggressive)
+    /fp:fast /fp:fast=2 -fp:fast -fp:fast=2 -fp-model=fast -ffp-model=fast -ffp-model=aggressive)
 set(_aim_flag_variables CMAKE_C_FLAGS CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELEASE CMAKE_C_FLAGS_RELWITHDEBINFO
     CMAKE_C_FLAGS_MINSIZEREL CMAKE_EXE_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS CMAKE_MODULE_LINKER_FLAGS
     CMAKE_C_COMPILER_ARG1)
@@ -1504,11 +1504,21 @@ endif()
 foreach(_variant modular hosted)
   if(_variant STREQUAL "modular")
     set(_aim_guard_name c_fast_math_refused)
+    set(_aim_table_name c_fp_model_table)
     set(_aim_guard_include "${CMAKE_CURRENT_SOURCE_DIR}/include")
   else()
     set(_aim_guard_name c_fast_math_refused_hosted)
+    set(_aim_table_name c_fp_model_table_hosted)
     set(_aim_guard_include "${AIM_HOSTED_DIR}")
   endif()
+  # the macros of every compiler and mode that was measured (MSVC, clang-cl, icx, gcc, clang), against the guard
+  add_test(NAME ${_aim_table_name}
+           COMMAND "${CMAKE_COMMAND}" "-DAIM_CC=${CMAKE_C_COMPILER}" "-DAIM_CC_ARG1=${CMAKE_C_COMPILER_ARG1}"
+                   "-DAIM_MSVC=${MSVC}" "-DAIM_INCLUDE_DIR=${_aim_guard_include}"
+                   "-DAIM_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fast_math_guard.c"
+                   "-DAIM_TABLE=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/fp_model_table.txt"
+                   "-DAIM_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/fp_model_table_${_variant}"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_fp_model_table.cmake")
   add_test(NAME ${_aim_guard_name}
            COMMAND "${CMAKE_COMMAND}" "-DAIM_CC=${CMAKE_C_COMPILER}" "-DAIM_CC_ARG1=${CMAKE_C_COMPILER_ARG1}"
                    "-DAIM_MSVC=${MSVC}" "-DAIM_INCLUDE_DIR=${_aim_guard_include}"

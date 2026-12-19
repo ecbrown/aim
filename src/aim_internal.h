@@ -24,6 +24,8 @@
  * -march=native. clang and icx take the ISO C pragma; GCC does not implement it and takes its own. */
 #if defined(__clang__)
 #  pragma STDC FP_CONTRACT OFF
+#elif defined(_MSC_VER)
+#  pragma fp_contract(off) /* cl contracts only with /arch:AVX2 and /fp:contract; the library does not, whatever the flags */
 #elif defined(__GNUC__) && !defined(__INTEL_COMPILER)
 #  pragma GCC optimize ("fp-contract=off")
 #endif

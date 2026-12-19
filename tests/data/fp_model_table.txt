@@ -1,0 +1,37 @@
+# fp_model_table.txt -- which macros each compiler and floating-point mode defines, and what the header says (CONVENTIONS.md 1.5)
+# Copyright (C) 2026 Eric C. Brown
+# SPDX-License-Identifier: MIT
+#
+# One line per measured mode: name | macros that the compiler defines in that mode (NAME=VALUE, blank separated; every
+# other macro of the guard is undefined) | verdict of include/aim/export.h: accept or refuse.
+# Source: the predefined-macro tables of the Windows portability check of 0.0.2 (WinLibs gcc 16.2, MSVC 19.52, clang-cl
+# 22.1.3, icx 2026.3 on Windows 11), icx 2026.0 and gcc and clang on Linux measured here. cmake/aim_fp_model_table.cmake
+# compiles tests/test_fast_math_guard.c once per line against the header, with those macros defined by hand and the
+# macros that the guard reads (__FAST_MATH__, __FINITE_MATH_ONLY__, _M_FP_FAST, __INTEL_LLVM_COMPILER) undefined first,
+# so that the host compiler does not matter. FMA contraction defines no macro that the guard could read (_M_FP_CONTRACT
+# is on by default under clang-cl and icx, and under cl only with /fp:contract): the sources switch it off by pragma.
+gcc_c17_O2                      | __FINITE_MATH_ONLY__=0                                                      | accept
+gcc_c17_O2_fma                  | __FINITE_MATH_ONLY__=0 __FMA__=1 __FP_FAST_FMA=1                            | accept
+gcc_gnu17_O2_fma                | __FINITE_MATH_ONLY__=0 __FMA__=1 __FP_FAST_FMA=1                            | accept
+gcc_ffast_math                  | __FAST_MATH__=1 __FINITE_MATH_ONLY__=1 __NO_MATH_ERRNO__=1                  | refuse
+gcc_ffinite_math_only           | __FINITE_MATH_ONLY__=1                                                      | refuse
+clang_linux_ffast_math          | __FAST_MATH__=1 __FINITE_MATH_ONLY__=1 __NO_MATH_ERRNO__=1                  | refuse
+msvc_default                    |                                                                             | accept
+msvc_fp_precise                 | _M_FP_PRECISE=1                                                             | accept
+msvc_fp_fast                    | _M_FP_FAST=1 _M_FP_CONTRACT=1                                               | refuse
+msvc_fp_strict                  | _M_FP_STRICT=1                                                              | accept
+msvc_precise_avx2_contract      | _M_FP_CONTRACT=1                                                            | accept
+msvc_fp_fast_avx2               | _M_FP_FAST=1 _M_FP_CONTRACT=1                                               | refuse
+clangcl_default                 | __FINITE_MATH_ONLY__=0 _M_FP_PRECISE=1 _M_FP_CONTRACT=1                     | accept
+clangcl_avx2                    | __FINITE_MATH_ONLY__=0 _M_FP_PRECISE=1 _M_FP_CONTRACT=1 __FMA__=1           | accept
+clangcl_avx2_contract_off       | __FINITE_MATH_ONLY__=0 _M_FP_PRECISE=1 __FMA__=1                            | accept
+clangcl_fp_fast                 | __FAST_MATH__=1 __FINITE_MATH_ONLY__=1 __NO_MATH_ERRNO__=1 _M_FP_FAST=1 _M_FP_CONTRACT=1 | refuse
+clangcl_fp_strict               | __FINITE_MATH_ONLY__=0 _M_FP_STRICT=1                                       | accept
+icx_windows_default             | __INTEL_LLVM_COMPILER=20260300 __FINITE_MATH_ONLY__=0 __NO_MATH_ERRNO__=1 _M_FP_FAST=1 _M_FP_CONTRACT=1 | accept
+icx_windows_fp_fast             | __INTEL_LLVM_COMPILER=20260300 __FINITE_MATH_ONLY__=0 __NO_MATH_ERRNO__=1 _M_FP_FAST=1 _M_FP_CONTRACT=1 | accept
+icx_windows_fp_fast2            | __INTEL_LLVM_COMPILER=20260300 __FAST_MATH__=1 __FINITE_MATH_ONLY__=0 __NO_MATH_ERRNO__=1 _M_FP_FAST=1 _M_FP_CONTRACT=1 | refuse
+icx_windows_fp_precise          | __INTEL_LLVM_COMPILER=20260300 __FINITE_MATH_ONLY__=0 _M_FP_PRECISE=1 _M_FP_CONTRACT=1 | accept
+icx_windows_fp_precise_avx2     | __INTEL_LLVM_COMPILER=20260300 __FINITE_MATH_ONLY__=0 _M_FP_PRECISE=1 _M_FP_CONTRACT=1 __FMA__=1 | accept
+icx_windows_fp_strict           | __INTEL_LLVM_COMPILER=20260300 __FINITE_MATH_ONLY__=0 _M_FP_STRICT=1        | accept
+icx_linux_default               | __INTEL_LLVM_COMPILER=20260000 __FINITE_MATH_ONLY__=0                       | accept
+icx_linux_ffast_math            | __INTEL_LLVM_COMPILER=20260000 __FAST_MATH__=1 __FINITE_MATH_ONLY__=1 __NO_MATH_ERRNO__=1 | refuse
