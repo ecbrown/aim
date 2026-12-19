@@ -534,6 +534,7 @@ void aim_multipole_approx_density_destroy(aim_multipole_approx_density *c)
     free(c->ptr);
     free(c->mi);
     free(c->cf);
+    free(c->rep);
     free(c);
 }
 
@@ -669,9 +670,62 @@ typedef struct aim_mad_spec {
     double        margin;
     const double *Z;         /* nuclear charges for the size adjustment of the partition, or NULL */
     const double *r_min;     /* [n_atoms] innermost radius, or NULL for AIM_MAD_RMIN_SOURCE */
+    const aim_sym_group *grp; /* the certified group of the density, or NULL: the centers of an orbit but one are not sampled */
 } aim_mad_spec;
 
 static double aim_mad_default_ratio(int32_t lmax) { return lmax == 0 ? 1.46 : (lmax <= 2 ? 1.33 : 1.21); }
+
+/* The real solid harmonics S_lm of the tables of c at x, all nlm of them */
+static void aim_mad_harmonics_at(const aim_multipole_approx_density *c, const double x[3], double *S)
+{
+    double mon[AIM_MAD_NMON_MAX];
+    for (int32_t k = 0; k < c->nmon; ++k) {
+        mon[k] = pow(x[0], c->mon[3 * k]) * pow(x[1], c->mon[3 * k + 1]) * pow(x[2], c->mon[3 * k + 2]);
+    }
+    for (int32_t lm = 0; lm < c->nlm; ++lm) {
+        double sv = 0.0;
+        for (int32_t u = c->ptr[10 * lm]; u < c->ptr[10 * lm + 1]; ++u) sv += c->cf[u] * mon[c->mi[u]];
+        S[lm] = sv;
+    }
+}
+
+/* The matrix D (nlm x nlm, block diagonal in l, row-major) that rotates the harmonics, S_lm(R^{-1} z) = sum_m' D[m', m]
+ * S_lm'(z), for the orthogonal matrix R (proper or improper), from the tables of the harmonics themselves: the angular rule
+ * of the build (n_ang directions dir, weights wang, the harmonics Y at them) integrates the product of two harmonics of one
+ * l exactly, so D[m', m] = sum_j w_j S_lm'(dir_j) S_lm(R^{-1} dir_j). Returns 0 when the rule does not make the harmonics
+ * orthonormal to 1e-9 (the blocks of D are then not rotations), 1 otherwise. */
+static int aim_mad_rotation_matrix(const aim_multipole_approx_density *c, int32_t n_ang, const double *dir, const double *wang,
+                                   const double *Y, const double R[9], double *D)
+{
+    const int32_t nlm = c->nlm;
+    double *Sr = (double *)malloc((size_t)nlm * sizeof(double));
+    if (!Sr) return 0;
+    memset(D, 0, (size_t)nlm * (size_t)nlm * sizeof(double));
+    for (int32_t j = 0; j < n_ang; ++j) {
+        const double *u = &dir[3 * (aim_int)j];
+        const double v[3] = {R[0] * u[0] + R[3] * u[1] + R[6] * u[2], R[1] * u[0] + R[4] * u[1] + R[7] * u[2],
+                             R[2] * u[0] + R[5] * u[1] + R[8] * u[2]};
+        aim_mad_harmonics_at(c, v, Sr);
+        for (int32_t l = 0; l <= c->lmax; ++l) {
+            for (int32_t a = l * l; a < (l + 1) * (l + 1); ++a) {
+                const double ya = wang[j] * Y[(aim_int)j * nlm + a];
+                for (int32_t b = l * l; b < (l + 1) * (l + 1); ++b) D[(aim_int)a * nlm + b] += ya * Sr[b];
+            }
+        }
+    }
+    free(Sr);
+    /* a rotation: orthogonal blocks */
+    for (int32_t l = 0; l <= c->lmax; ++l) {
+        for (int32_t a = l * l; a < (l + 1) * (l + 1); ++a) {
+            for (int32_t b = l * l; b < (l + 1) * (l + 1); ++b) {
+                double dot = 0.0;
+                for (int32_t m = l * l; m < (l + 1) * (l + 1); ++m) dot += D[(aim_int)a * nlm + m] * D[(aim_int)b * nlm + m];
+                if (!(fabs(dot - (a == b ? 1.0 : 0.0)) < 1e-9)) return 0;
+            }
+        }
+    }
+    return 1;
+}
 
 /* Build the multipole approximate density in src. *n_eval receives the number of values of rho the build used; a failure of
  * the density callback gives its status in *src_status (else 0). */
@@ -689,7 +743,11 @@ static aim_multipole_approx_density *aim_mad_build(aim_ctx *ctx, const aim_densi
     double *ratio_a = NULL, *rmax_a = NULL;
     int64_t *icalls = NULL;
     char *done = NULL, *ioom = NULL;
+    aim_sym_orbits orb;
+    int32_t *rep_of = NULL, *rep_op = NULL; /* [n_atoms] the center that this one is the image of (itself: it is sampled), and the operation */
+    double *rotD = NULL;                    /* [nlm nlm] the rotation of the harmonics for one operation */
     int32_t rc = AIM_OK;
+    memset(&orb, 0, sizeof(orb));
     if (!c) { *status = AIM_ERR_NOMEM; return NULL; }
     rc = aim_mad_tables(c, lmax);
     if (rc != AIM_OK) goto fail;
@@ -722,6 +780,30 @@ static aim_multipole_approx_density *aim_mad_build(aim_ctx *ctx, const aim_densi
         }
     }
 
+    /* The centers of an orbit of the group but one are not sampled: the shells about the image of a center are the
+     * rotation of the shells about the center (the density is invariant, and so is the partition into centers), so that
+     * the radial functions of a partner are those of its representative with the harmonics rotated. The partners are the
+     * centers of an orbit of the certified group that have the representative's innermost radius and nuclear charge. */
+    rep_of = (int32_t *)malloc((size_t)n_atoms * sizeof(int32_t));
+    rep_op = (int32_t *)calloc((size_t)n_atoms, sizeof(int32_t));
+    rotD = (double *)malloc((size_t)nlm * (size_t)nlm * sizeof(double));
+    if (!rep_of || !rep_op || !rotD) { rc = AIM_ERR_NOMEM; goto fail; }
+    for (int32_t A = 0; A < n_atoms; ++A) rep_of[A] = A;
+    if (sp->grp && sp->grp->n_ops > 1 && sp->grp->n_ops <= AIM_SYM_MAX_OPS &&
+        aim_sym_build_orbits(sp->grp, n_atoms, c->xyz, 0.0, &orb) == AIM_OK) {
+        for (int32_t A = 0; A < n_atoms; ++A) {
+            const int32_t Rr = orb.site_rep[A];
+            if (Rr == A) continue;
+            const double ra = sp->r_min ? sp->r_min[A] : AIM_MAD_RMIN_SOURCE, rr = sp->r_min ? sp->r_min[Rr] : AIM_MAD_RMIN_SOURCE;
+            if (fabs(ra - rr) > 1e-12 * rr) continue;
+            if (sp->Z && fabs(sp->Z[A] - sp->Z[Rr]) > 1e-12) continue;
+            /* the harmonics rotate by this operation (an orthogonal D within the tolerance), or the center is sampled */
+            if (!aim_mad_rotation_matrix(c, n_ang, dir, wang, Y, sp->grp->ops[orb.site_rep_op[A]].R, rotD)) continue;
+            rep_of[A] = Rr;
+            rep_op[A] = orb.site_rep_op[A];
+        }
+    }
+
     /* radii of the nodes of each center: r_i = r_min q^i, the last one on the nearest face of the search box at most */
     const double lq = log(sp->ratio);
     n_max_a = (int32_t *)calloc((size_t)n_atoms, sizeof(int32_t));
@@ -747,6 +829,18 @@ static aim_multipole_approx_density *aim_mad_build(aim_ctx *ctx, const aim_densi
     for (int32_t A = 0; A < n_atoms; ++A) {
         double rmax = 1e300;
         for (int i = 0; i < 3; ++i) rmax = fmin(rmax, fmin(c->xyz[3 * A + i] - box_lo[i], box_hi[i] - c->xyz[3 * A + i]));
+        rmax_a[A] = rmax;
+    }
+    /* the shells of the centers of an orbit are those of one: the box does not map onto itself in general, and the nearest
+     * face is nearer to some of them, so the shells stop at the nearest face of the orbit */
+    for (int32_t A = 0; A < n_atoms; ++A) {
+        if (rep_of[A] != A) rmax_a[rep_of[A]] = fmin(rmax_a[rep_of[A]], rmax_a[A]);
+    }
+    for (int32_t A = 0; A < n_atoms; ++A) {
+        if (rep_of[A] != A) rmax_a[A] = rmax_a[rep_of[A]];
+    }
+    for (int32_t A = 0; A < n_atoms; ++A) {
+        const double rmax = rmax_a[A];
         const double rmin = sp->r_min ? sp->r_min[A] : AIM_MAD_RMIN_SOURCE;
         /* a box that does not reach twice the innermost radius holds no shells to speak of */
         if (!(rmax >= 2.0 * rmin)) { rc = AIM_ERR_RANGE; goto fail; }
@@ -777,8 +871,9 @@ static aim_multipole_approx_density *aim_mad_build(aim_ctx *ctx, const aim_densi
         *last = fmin(*last, rmax_a[A]); /* the last shell lies on the face of the box at most, never beyond it */
     }
 
-    /* the value of rho at each center */
+    /* the value of rho at each center (a partner has the value of its representative) */
     for (int32_t A = 0; A < n_atoms; ++A) {
+        if (rep_of[A] != A) continue;
         int32_t st = src->eval(src->user, &c->xyz[3 * A], 0, scratch0, &rho0[A], NULL, NULL);
         if (st == AIM_OK && !isfinite(rho0[A])) st = AIM_ERR_RANGE;
         ++*n_eval;
@@ -787,6 +882,9 @@ static aim_multipole_approx_density *aim_mad_build(aim_ctx *ctx, const aim_densi
          * not positive at a center, a node of it, is not a multipole approximate density that this construction can hold */
         if (!(rho0[A] > 0.0)) { rc = AIM_ERR_RANGE; goto fail; }
     }
+    for (int32_t A = 0; A < n_atoms; ++A) {
+        if (rep_of[A] != A) rho0[A] = rho0[rep_of[A]];
+    }
 
     aim_mad_job jb;
     memset(&jb, 0, sizeof(jb));
@@ -794,6 +892,7 @@ static aim_multipole_approx_density *aim_mad_build(aim_ctx *ctx, const aim_densi
     jb.dir = dir; jb.wang = wang; jb.Y = Y; jb.r = r; jb.xyz = c->xyz;
     jb.item_atom = item_atom; jb.item_node = item_node; jb.f = f; jb.status = istat; jb.calls = icalls; jb.oom = ioom;
     const double f_stop = fmax(AIM_MAD_F_MIN, sp->rho_floor * AIM_MAD_STOP_BELOW);
+    for (int32_t A = 0; A < n_atoms; ++A) done[A] = (char)(rep_of[A] != A);
     for (int32_t first = 0; first < n_max; first += AIM_MAD_BATCH) {
         aim_int ni = 0;
         for (int32_t A = 0; A < n_atoms; ++A) {
@@ -827,6 +926,67 @@ static aim_multipole_approx_density *aim_mad_build(aim_ctx *ctx, const aim_densi
                     nr[A] = i + 1;
                     done[A] = 1;
                 }
+            }
+        }
+    }
+
+    /* The shells about a center that an operation of the group fixes are invariant under it: the angular rule of the build is
+     * not invariant under every operation of the group (a rotation by 120 degrees takes it to another rule), so that the
+     * radial functions of the harmonics of a sampled center are projected onto the invariant ones, f <- (1/n) sum_g D_g f
+     * over its stabilizer. The multipole approximate density, which is not the density, is then invariant under the group. */
+    if (sp->grp && sp->grp->n_ops > 1 && sp->grp->n_ops <= AIM_SYM_MAX_OPS) {
+        const double site = (sp->grp->site_tol > 0.0) ? sp->grp->site_tol
+                          : 10.0 * ((sp->grp->geom_tol > 0.0) ? sp->grp->geom_tol : 1e-7);
+        double *proj = (double *)malloc((size_t)nlm * (size_t)nlm * sizeof(double));
+        double *row = (double *)malloc((size_t)nlm * sizeof(double));
+        if (!proj || !row) { free(proj); free(row); rc = AIM_ERR_NOMEM; goto fail; }
+        for (int32_t A = 0; A < n_atoms; ++A) {
+            if (rep_of[A] != A) continue;
+            int32_t n_stab = 0;
+            memset(proj, 0, (size_t)nlm * (size_t)nlm * sizeof(double));
+            for (int32_t a = 0; a < nlm; ++a) proj[(aim_int)a * nlm + a] = 1.0; /* the identity */
+            for (int32_t g = 1; g < sp->grp->n_ops; ++g) {
+                double img[3];
+                aim_sym_apply_point(&sp->grp->ops[g], sp->grp->com, &c->xyz[3 * A], img);
+                const double d = sqrt((img[0] - c->xyz[3 * A]) * (img[0] - c->xyz[3 * A]) +
+                                      (img[1] - c->xyz[3 * A + 1]) * (img[1] - c->xyz[3 * A + 1]) +
+                                      (img[2] - c->xyz[3 * A + 2]) * (img[2] - c->xyz[3 * A + 2]));
+                if (d > site) continue;
+                if (!aim_mad_rotation_matrix(c, n_ang, dir, wang, Y, sp->grp->ops[g].R, rotD)) continue;
+                for (aim_int q = 0; q < (aim_int)nlm * nlm; ++q) proj[q] += rotD[q];
+                ++n_stab;
+            }
+            if (n_stab == 0) continue;
+            for (aim_int q = 0; q < (aim_int)nlm * nlm; ++q) proj[q] /= (double)(n_stab + 1);
+            for (int32_t i = 0; i < nr[A]; ++i) {
+                double *fa = f + ((aim_int)A * n_max + i) * nlm;
+                for (int32_t a = 0; a < nlm; ++a) {
+                    double v = 0.0;
+                    for (int32_t b = 0; b < nlm; ++b) v += proj[(aim_int)a * nlm + b] * fa[b];
+                    row[a] = v;
+                }
+                memcpy(fa, row, (size_t)nlm * sizeof(double));
+            }
+        }
+        free(proj);
+        free(row);
+    }
+
+    /* the rows of a partner: those of its representative, the harmonics rotated */
+    for (int32_t A = 0; A < n_atoms; ++A) {
+        if (rep_of[A] == A) continue;
+        const int32_t Rr = rep_of[A];
+        nr[A] = nr[Rr];
+        if (!aim_mad_rotation_matrix(c, n_ang, dir, wang, Y, sp->grp->ops[rep_op[A]].R, rotD)) { rc = AIM_ERR_RANGE; goto fail; }
+        for (int32_t i = 0; i < nr[Rr]; ++i) {
+            const double *fr = f + ((aim_int)Rr * n_max + i) * nlm;
+            double *fa = f + ((aim_int)A * n_max + i) * nlm;
+            for (int32_t a = 0; a < nlm; ++a) {
+                int32_t l = 0;
+                while ((l + 1) * (l + 1) <= a) ++l;
+                double v = 0.0;
+                for (int32_t b = l * l; b < (l + 1) * (l + 1); ++b) v += rotD[(aim_int)a * nlm + b] * fr[b];
+                fa[a] = v;
             }
         }
     }
@@ -892,6 +1052,13 @@ static aim_multipole_approx_density *aim_mad_build(aim_ctx *ctx, const aim_densi
     free(dir); free(wang); free(Y); free(r); free(f); free(rho0); free(scratch0);
     free(nr); free(item_atom); free(item_node); free(istat); free(n_max_a); free(done);
     free(icalls); free(ioom); free(ratio_a); free(rmax_a);
+    {
+        int any_partner = 0;
+        for (int32_t A = 0; A < n_atoms; ++A) any_partner |= (rep_of[A] != A);
+        if (any_partner) { c->rep = rep_of; rep_of = NULL; } /* the validation samples the centers that were sampled */
+    }
+    free(rep_of); free(rep_op); free(rotD);
+    aim_sym_orbits_free(&orb);
     return c;
 
 fail:
@@ -900,6 +1067,8 @@ fail:
     free(dir); free(wang); free(Y); free(r); free(f); free(rho0); free(scratch0);
     free(nr); free(item_atom); free(item_node); free(istat); free(n_max_a); free(done);
     free(icalls); free(ioom); free(ratio_a); free(rmax_a);
+    free(rep_of); free(rep_op); free(rotD);
+    aim_sym_orbits_free(&orb);
     aim_multipole_approx_density_destroy(c);
     return NULL;
 }
@@ -963,7 +1132,17 @@ aim_multipole_approx_density *aim_multipole_approx_density_build_source(aim_ctx 
         *status_out = rc;
         return NULL;
     }
-    return aim_mad_build(ctx, source, &sp, &n_eval, &src_status, status_out);
+    /* The centers of an orbit of the group of the density but one are not sampled (aim_mad_build). The group is the run's:
+     * a source that the run does not describe is not certified here, since a certificate asks the density at points that
+     * the build does not (the box is the limit of where it asks). */
+    aim_sym_group grp;
+    memset(&grp, 0, sizeof(grp));
+    (void)aim_sym_get_source_installed(ctx, source, &grp);
+    (void)aim_sym_group_filter_sites(ctx, &grp, source->n_centers, source->center_xyz, "multipole surrogate");
+    sp.grp = &grp;
+    aim_multipole_approx_density *c = aim_mad_build(ctx, source, &sp, &n_eval, &src_status, status_out);
+    aim_sym_group_free(&grp);
+    return c;
 }
 
 AIM_INTERNAL int32_t aim_mad_wfn_eval(void *user, const double xyz[3], int32_t deriv_order, double *scratch, double *rho,
@@ -1017,7 +1196,14 @@ aim_multipole_approx_density *aim_multipole_approx_density_build_wfn(aim_ctx *ct
     src.n_scratch = 10 * (aim_int)wfn->nao;
     src.n_centers = wfn->n_atoms;
     src.center_xyz = wfn->atom_xyz;
+    /* the centers of an orbit of the group of the density but one are not sampled (aim_mad_build) */
+    aim_sym_group grp;
+    memset(&grp, 0, sizeof(grp));
+    (void)aim_sym_get_wfn(ctx, wfn, &grp);
+    (void)aim_sym_group_filter_sites(ctx, &grp, wfn->n_atoms, wfn->atom_xyz, "multipole surrogate");
+    sp.grp = &grp;
     aim_multipole_approx_density *c = aim_mad_build(ctx, &src, &sp, &n_eval, &src_status, status_out);
+    aim_sym_group_free(&grp);
     free(r_min);
     return c;
 }
@@ -1086,6 +1272,7 @@ static void aim_mad_valid_free(aim_mad_valid *v)
 static int32_t aim_mad_valid_points(const aim_multipole_approx_density *c, aim_mad_valid *v)
 {
     const int32_t n_ang = c->n_angular, nat = c->n_atoms;
+#define AIM_MAD_IS_PARTNER(A) (c->rep && c->rep[(A)] != (A))
     const int32_t n_pair = (nat - 1 < AIM_MAD_NEIGHBORS) ? nat - 1 : AIM_MAD_NEIGHBORS;
     const int32_t n_dir = n_ang + 6 + 2 * n_pair;
     static const double axes[6][3] = {{1.0, 0.0, 0.0}, {-1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, -1.0, 0.0}, {0.0, 0.0, 1.0}, {0.0, 0.0, -1.0}};
@@ -1102,7 +1289,9 @@ static int32_t aim_mad_valid_points(const aim_multipole_approx_density *c, aim_m
     int32_t *nbr = (int32_t *)malloc((size_t)(n_pair + 1) * sizeof(int32_t)); /* not "near": a windows.h macro */
     double *nbr_d = (double *)malloc((size_t)(n_pair + 1) * sizeof(double));
     aim_int n = 0;
-    for (int32_t A = 0; A < nat; ++A) n += (aim_int)(c->n_node[A] - 2) * n_dir;
+    for (int32_t A = 0; A < nat; ++A) {
+        if (!AIM_MAD_IS_PARTNER(A)) n += (aim_int)(c->n_node[A] - 2) * n_dir;
+    }
     v->n = n;
     v->x = (double *)malloc((size_t)(3 * n) * sizeof(double));
     v->rho = (double *)malloc((size_t)n * sizeof(double));
@@ -1126,6 +1315,7 @@ static int32_t aim_mad_valid_points(const aim_multipole_approx_density *c, aim_m
     memcpy(dir + 3 * n_ang, axes, sizeof(axes));
     aim_int k = 0;
     for (int32_t A = 0; A < nat; ++A) {
+        if (AIM_MAD_IS_PARTNER(A)) continue; /* its points are the images of its representative's */
         /* the nearest other centers, by distance and then by index */
         int32_t m = 0;
         for (int32_t B = 0; B < nat; ++B) {
@@ -1164,6 +1354,7 @@ static int32_t aim_mad_valid_points(const aim_multipole_approx_density *c, aim_m
     free(w);
     free(nbr);
     free(nbr_d);
+#undef AIM_MAD_IS_PARTNER
     return AIM_OK;
 }
 
@@ -1591,10 +1782,12 @@ static int32_t aim_mad_source_failure(aim_cp_search_report *report, int32_t code
 /* The search of the exact density alone, with its call count */
 static int32_t aim_mad_exact_search(aim_ctx *ctx, const aim_density_source *src, const aim_wfn *wfn,
                                        const aim_cp_search_options *options, int32_t max_cps, aim_cp *cps_out,
-                                       aim_cp_search_report *report, int64_t *n_eval)
+                                       aim_cp_search_report *report, int64_t *n_eval, const aim_sym_group *grp)
 {
     aim_cps_ext ext;
     memset(&ext, 0, sizeof(ext));
+    ext.group = grp; /* the group that the caller certified and restricted to the centers, or NULL: the search asks the run */
+    ext.group_sites_filtered = (grp != NULL);
     int32_t rc = wfn ? aim_cps_search_wfn_ext(ctx, wfn, options, max_cps, cps_out, report, &ext)
                      : aim_cps_search_ext(ctx, src, options, max_cps, cps_out, report, &ext);
     *n_eval = ext.n_eval;
@@ -1657,7 +1850,7 @@ static int32_t aim_mad_search_with_approx(aim_ctx *ctx, const aim_density_source
     /* the arguments the exact search checks, checked once for both */
     if (wfn ? (wfn->n_atoms < 1) : (aim_mad_check_source(source) != AIM_OK)) return AIM_ERR_ARG;
     if (!copts && !existing_c) {
-        rc = aim_mad_exact_search(ctx, source, wfn, options, max_cps, cps_out, report, &crep.n_eval_fallback);
+        rc = aim_mad_exact_search(ctx, source, wfn, options, max_cps, cps_out, report, &crep.n_eval_fallback, NULL);
         crep.n_eval_total = crep.n_eval_fallback;
         if (crep_out) *crep_out = crep;
         return rc;
@@ -1699,23 +1892,44 @@ static int32_t aim_mad_search_with_approx(aim_ctx *ctx, const aim_density_source
         }
     }
 
+    /* The group of the density (the run's, or certified here for a library call), restricted to the centers. The centers of
+     * an orbit but one are not sampled, the multipole approximate density is symmetric by its construction, and the points
+     * that the search of it finds are the images of one point of each orbit, of which one is refined on the density. A
+     * certificate of a source calls the density, and those calls are counted with the build's. */
+    aim_sym_group grp;
+    int64_t n_cert = 0;
+    memset(&grp, 0, sizeof(grp));
+    if (wfn) (void)aim_sym_get_wfn(ctx, wfn, &grp);
+    else (void)aim_sym_get_source_n(ctx, source, &grp, &n_cert);
+    (void)aim_sym_group_filter_sites(ctx, &grp, src->n_centers, src->center_xyz, "multipole surrogate");
+    sp.grp = &grp;
+
     int64_t n_eval_build = 0;
     int32_t src_status = 0, bst = AIM_OK;
     int own_c = (existing_c == NULL);
     aim_multipole_approx_density *c = own_c ? aim_mad_build(ctx, src, &sp, &n_eval_build, &src_status, &bst)
                              : (aim_multipole_approx_density *)existing_c;
     free(r_min);
+    n_eval_build += n_cert;
     if (!c) {
         crep.n_eval_build = n_eval_build;
         crep.n_eval_total = n_eval_build;
         if (src_status != 0) {
             if (crep_out) *crep_out = crep;
+            aim_sym_group_free(&grp);
             return aim_mad_source_failure(report, src_status);
         }
-        if (bst == AIM_ERR_NOMEM) return bst;
+        if (bst == AIM_ERR_NOMEM) {
+            aim_sym_group_free(&grp);
+            return bst;
+        }
         crep.fallback = 1;
         crep.fallback_reason = AIM_MULTIPOLE_APPROX_DENSITY_FALLBACK_BUILD;
-        rc = aim_mad_exact_search(ctx, source, wfn, options, max_cps, cps_out, report, &crep.n_eval_fallback);
+        rc = aim_mad_exact_search(ctx, source, wfn, options, max_cps, cps_out, report, &crep.n_eval_fallback, &grp);
+        aim_sym_group_free(&grp);
+        /* the exact search alone certifies the density as part of its own count: the certificate is the fallback's */
+        crep.n_eval_fallback += n_cert;
+        crep.n_eval_build -= n_cert;
         crep.n_eval_total = crep.n_eval_build + crep.n_eval_fallback;
         if (crep_out) *crep_out = crep;
         return rc;
@@ -1740,8 +1954,11 @@ static int32_t aim_mad_search_with_approx(aim_ctx *ctx, const aim_density_source
     val.src = src;
     aim_cp *cand = NULL, *zcps = NULL;
     double *seed = NULL, *ref = NULL, *extra = NULL, *s_exact = NULL, *s_cart = NULL, *vcart = NULL, *geps = NULL;
+    double *cseed = NULL, *cref = NULL;
     int32_t *rst = NULL, *rsrc = NULL, *gflag = NULL;
-    int64_t *rev = NULL;
+    int32_t *cand_rep = NULL, *cand_op = NULL, *todo = NULL, *crst = NULL, *crsrc = NULL;
+    int64_t *rev = NULL, *crev = NULL;
+    char *orbit_ok = NULL;
     aim_mad_zone *zone = NULL;
     aim_mad_graph gr;
     memset(&gr, 0, sizeof(gr));
@@ -1781,13 +1998,28 @@ static int32_t aim_mad_search_with_approx(aim_ctx *ctx, const aim_density_source
     crep.error_grad = err->grad;
     crep.error_length = err->length;
 
-    /* 2. the critical points of the multipole approximate density: the same search, on the multipole approximate density */
+    /* 2. the critical points of the multipole approximate density: the same search, on the multipole approximate density, with
+     * the group of the density (the multipole approximate density is symmetric under it by its construction); it says which
+     * of the points are images of which */
     aim_multipole_approx_density_as_source(c, &csrc);
     for (;;) {
         aim_cp *p = (aim_cp *)realloc(cand, (size_t)cap * sizeof(aim_cp));
         if (!p) { rc = AIM_ERR_NOMEM; goto cleanup; }
         cand = p;
-        rc = aim_search_critical_points_source(ctx, &csrc, options, cap, cand, &crp);
+        int32_t *pr = (int32_t *)realloc(cand_rep, (size_t)cap * sizeof(int32_t));
+        if (!pr) { rc = AIM_ERR_NOMEM; goto cleanup; }
+        cand_rep = pr;
+        int32_t *po = (int32_t *)realloc(cand_op, (size_t)cap * sizeof(int32_t));
+        if (!po) { rc = AIM_ERR_NOMEM; goto cleanup; }
+        cand_op = po;
+        aim_cps_ext sext;
+        memset(&sext, 0, sizeof(sext));
+        sext.group = &grp;
+        sext.group_sites_filtered = 1;
+        sext.out_rep = cand_rep;
+        sext.out_op = cand_op;
+        sext.out_cap = cap;
+        rc = aim_cps_search_ext(ctx, &csrc, options, cap, cand, &crp, &sext);
         if (rc == AIM_ERR_RANGE && crp.n_found > cap) { cap = crp.n_found + 16; continue; }
         break;
     }
@@ -1802,33 +2034,93 @@ static int32_t aim_mad_search_with_approx(aim_ctx *ctx, const aim_density_source
     n_cand = crp.n_written;
     crep.n_candidates = n_cand;
 
-    /* 3. each candidate, refined on the density */
+    /* 3. each candidate, refined on the density: one of each orbit of the group, and the others are its images, of which one
+     * is checked against the density (a candidate that is not a point of the density's group is refined on its own) */
     seed = (double *)malloc((size_t)(3 * (n_cand + 1)) * sizeof(double));
     ref = (double *)malloc((size_t)(3 * (n_cand + 1)) * sizeof(double));
+    cseed = (double *)malloc((size_t)(3 * (n_cand + 1)) * sizeof(double));
+    cref = (double *)malloc((size_t)(3 * (n_cand + 1)) * sizeof(double));
     rst = (int32_t *)malloc((size_t)(n_cand + 1) * sizeof(int32_t));
     rev = (int64_t *)malloc((size_t)(n_cand + 1) * sizeof(int64_t));
     rsrc = (int32_t *)malloc((size_t)(n_cand + 1) * sizeof(int32_t));
-    if (!seed || !ref || !rst || !rev || !rsrc) { rc = AIM_ERR_NOMEM; goto cleanup; }
-    for (int32_t k = 0; k < n_cand; ++k) memcpy(&seed[3 * k], cand[k].xyz, 3 * sizeof(double));
-    {
-        aim_mad_refine_job rj;
-        rj.src = src; rj.rho_floor = rho_floor; rj.lo = box_lo; rj.hi = box_hi; rj.seed = seed; rj.xyz = ref;
-        rj.state = rst; rj.n_eval = rev; rj.src_status = rsrc;
-        aim_parallel_for(ctx, n_cand, aim_mad_refine_worker, &rj);
+    crst = (int32_t *)malloc((size_t)(n_cand + 1) * sizeof(int32_t));
+    crev = (int64_t *)malloc((size_t)(n_cand + 1) * sizeof(int64_t));
+    crsrc = (int32_t *)malloc((size_t)(n_cand + 1) * sizeof(int32_t));
+    todo = (int32_t *)malloc((size_t)(n_cand + 1) * sizeof(int32_t));
+    orbit_ok = (char *)calloc((size_t)n_cand + 1, 1);
+    if (!seed || !ref || !cseed || !cref || !rst || !rev || !rsrc || !crst || !crev || !crsrc || !todo || !orbit_ok) {
+        rc = AIM_ERR_NOMEM;
+        goto cleanup;
     }
-    /* every call that was made, whether or not a candidate before it failed (the workers have all finished) */
-    for (int32_t k = 0; k < n_cand; ++k) crep.n_eval_refine += rev[k];
     for (int32_t k = 0; k < n_cand; ++k) {
-        if (rst[k] == AIM_MAD_REFINE_OOM) {
-            rc = AIM_ERR_NOMEM;
-            goto cleanup;
-        }
-        if (rst[k] < 0) {
-            rc = aim_mad_source_failure(report, rsrc[k]);
-            goto cleanup;
-        }
-        if (rst[k] == 1) ++n_ref;
+        memcpy(&seed[3 * k], cand[k].xyz, 3 * sizeof(double));
+        memcpy(&ref[3 * k], cand[k].xyz, 3 * sizeof(double));
+        rst[k] = 0;
+        rev[k] = 0;
+        rsrc[k] = 0;
     }
+    {
+        int32_t n_todo = 0;
+        for (int32_t k = 0; k < n_cand; ++k) if (cand_rep[k] == k) todo[n_todo++] = k;
+        for (int phase = 0; phase < 2; ++phase) {
+            /* phase 0: the representatives; phase 1: the images of an orbit whose checked image failed */
+            if (phase == 1) {
+                double ptol = 0.0, rtol = 0.0;
+                aim_cps_image_tolerances(&grp, &ptol, &rtol);
+                n_todo = 0;
+                for (int32_t k = 0; k < n_cand; ++k) {
+                    const int32_t r = cand_rep[k];
+                    if (r == k || rst[r] != 1) continue;
+                    double img[3];
+                    aim_sym_apply_point(&grp.ops[cand_op[k]], grp.com, &ref[3 * r], img);
+                    if (!orbit_ok[r]) { /* the first image of the orbit is the one that is checked */
+                        int ok = 0, from_src = 0;
+                        rc = aim_cps_verify_image_of(src, &ref[3 * r], img, ptol, rtol, 0.0, &crep.n_eval_refine, &ok, &from_src);
+                        if (rc != AIM_OK) {
+                            /* an AIM_ERR_NOMEM of the callback is its status, not an allocation of the library */
+                            if (rc != AIM_ERR_NOMEM || from_src) rc = aim_mad_source_failure(report, rc);
+                            goto cleanup;
+                        }
+                        orbit_ok[r] = (char)(ok ? 1 : 2);
+                    }
+                    if (orbit_ok[r] == 1) {
+                        memcpy(&ref[3 * k], img, sizeof(img));
+                        rst[k] = 1;
+                    } else {
+                        todo[n_todo++] = k; /* refined from the image of the representative's point, on its own */
+                        memcpy(&seed[3 * k], img, sizeof(img));
+                    }
+                }
+            }
+            if (n_todo == 0) continue;
+            for (int32_t t = 0; t < n_todo; ++t) memcpy(&cseed[3 * t], &seed[3 * todo[t]], 3 * sizeof(double));
+            aim_mad_refine_job rj;
+            rj.src = src; rj.rho_floor = rho_floor; rj.lo = box_lo; rj.hi = box_hi; rj.seed = cseed; rj.xyz = cref;
+            rj.state = crst; rj.n_eval = crev; rj.src_status = crsrc;
+            aim_parallel_for(ctx, n_todo, aim_mad_refine_worker, &rj);
+            for (int32_t t = 0; t < n_todo; ++t) {
+                const int32_t k = todo[t];
+                memcpy(&ref[3 * k], &cref[3 * t], 3 * sizeof(double));
+                rst[k] = crst[t];
+                rev[k] = crev[t];
+                rsrc[k] = crsrc[t];
+            }
+            /* every call that was made, whether or not a candidate before it failed (the workers have all finished) */
+            for (int32_t t = 0; t < n_todo; ++t) crep.n_eval_refine += crev[t];
+            for (int32_t t = 0; t < n_todo; ++t) {
+                const int32_t k = todo[t];
+                if (rst[k] == AIM_MAD_REFINE_OOM) {
+                    rc = AIM_ERR_NOMEM;
+                    goto cleanup;
+                }
+                if (rst[k] < 0) {
+                    rc = aim_mad_source_failure(report, rsrc[k]);
+                    goto cleanup;
+                }
+            }
+        }
+    }
+    for (int32_t k = 0; k < n_cand; ++k) if (rst[k] == 1) ++n_ref;
     crep.n_candidates_refined = n_ref;
 
     /* 4. the multipole approximate density's persistence pairs */
@@ -1882,6 +2174,8 @@ static int32_t aim_mad_search_with_approx(aim_ctx *ctx, const aim_density_source
             ext.admit_user = zone;
             ext.screen_face = aim_mad_zone_face;
             ext.screen_user = zone;
+            ext.group = &grp; /* the extra seeds are the refined points of every orbit: the search keeps one of each */
+            ext.group_sites_filtered = 1;
             ext.stop_on_sum = 1; /* the fallback looks for the missing points; this attempt need not */
             aim_cp *p = (aim_cp *)realloc(zcps, (size_t)(zcap + 1) * sizeof(aim_cp));
             if (!p) { rc = AIM_ERR_NOMEM; goto cleanup; }
@@ -1960,7 +2254,10 @@ static int32_t aim_mad_search_with_approx(aim_ctx *ctx, const aim_density_source
     }
 
 fallback:
-    result = aim_mad_exact_search(ctx, source, wfn, options, max_cps, cps_out, report, &crep.n_eval_fallback);
+    result = aim_mad_exact_search(ctx, source, wfn, options, max_cps, cps_out, report, &crep.n_eval_fallback, &grp);
+    /* the exact search alone certifies the density as part of its own count: the certificate is the fallback's */
+    crep.n_eval_fallback += n_cert;
+    crep.n_eval_build -= n_cert;
     crep.used = 0;
     crep.n_zone_found = 0;
     goto finish;
@@ -1970,9 +2267,11 @@ cleanup:
 finish:
     crep.n_eval_total = crep.n_eval_build + crep.n_eval_validation + crep.n_eval_refine + crep.n_eval_zone + crep.n_eval_fallback;
     {
-        void *bufs[] = {cand, zcps, seed, ref, extra, s_exact, s_cart, vcart, geps, rst, rsrc, gflag, rev, zone, err};
+        void *bufs[] = {cand, zcps, seed, ref, extra, s_exact, s_cart, vcart, geps, rst, rsrc, gflag, rev, zone, err,
+                        cseed, cref, cand_rep, cand_op, todo, crst, crsrc, crev, orbit_ok};
         aim_mad_search_free(bufs, (int)(sizeof(bufs) / sizeof(bufs[0])));
     }
+    aim_sym_group_free(&grp);
     aim_mad_valid_free(&val);
     aim_mad_graph_free(&gr);
     if (own_c && c) {

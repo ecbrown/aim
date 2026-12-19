@@ -13,6 +13,11 @@
  * Every seed is processed independently and writes only its own record; records are merged serially in seed order,
  * so the result does not depend on the backend or the thread count. No random numbers are used.
  *
+ * With a certified symmetry group of more than one operation (the run's state, or the caller's through aim_cps_ext) the
+ * search works on orbit representatives: it seeds one point of each orbit, refines and describes one point of each orbit,
+ * unfolds the points it finds by the group and evaluates the density at one image of each orbit to check it; an orbit
+ * that fails the check is searched at its images (see "The search on orbit representatives" below).
+ *
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
@@ -79,10 +84,46 @@ typedef struct aim_cps_job {
     aim_int                   n_exempt; /* the first seeds of a run that the admit function is not asked about */
 } aim_cps_job;
 
+/* The points found, in the order they were found. rep and op say which are images: the point j is the image of the point
+ * rep[j] under the operation op[j] of the search's group (rep[j] = j, op[j] = 0 for a point that a Newton iteration
+ * reached; the images of a point are appended after it). */
 typedef struct aim_cps_list {
-    aim_cp *cp;
-    int32_t   n, cap;
+    aim_cp  *cp;
+    int32_t *rep;
+    int32_t *op;
+    int32_t  n, cap;
 } aim_cps_list;
+
+/* a new point at the end of the list: its own representative, or the image of rep under operation op */
+static int32_t aim_cps_list_slot(aim_cps_list *list, int32_t rep, int32_t op, aim_cp **out)
+{
+    if (list->n == list->cap) {
+        const int32_t cap = list->cap ? 2 * list->cap : 64;
+        aim_cp *p = (aim_cp *)realloc(list->cp, (size_t)cap * sizeof(aim_cp));
+        if (!p) return AIM_ERR_NOMEM;
+        list->cp = p;
+        int32_t *r = (int32_t *)realloc(list->rep, (size_t)cap * sizeof(int32_t));
+        if (!r) return AIM_ERR_NOMEM;
+        list->rep = r;
+        int32_t *o = (int32_t *)realloc(list->op, (size_t)cap * sizeof(int32_t));
+        if (!o) return AIM_ERR_NOMEM;
+        list->op = o;
+        list->cap = cap;
+    }
+    const int32_t j = list->n++;
+    list->rep[j] = (rep < 0) ? j : rep;
+    list->op[j] = op;
+    *out = &list->cp[j];
+    return AIM_OK;
+}
+
+static void aim_cps_list_free(aim_cps_list *list)
+{
+    free(list->cp);
+    free(list->rep);
+    free(list->op);
+    memset(list, 0, sizeof(*list));
+}
 
 static void aim_cps_push(aim_cps_seeds *s, double x, double y, double z)
 {
@@ -334,76 +375,461 @@ static int32_t aim_cps_source_failure(aim_cp_search_report *rep, int32_t code)
     return (code < 0) ? code : AIM_ERR_ARG;
 }
 
-static int aim_cps_seed_in_domain(const aim_sym_group *grp, const double x[3], double margin)
+/* ---------------------------------------------------------------------------------------------------------------
+ * The search on orbit representatives (CONVENTIONS.md Principle 1)
+ *
+ * A density with a certified group G has |G| equivalent copies of a critical point, and the search looks for one of each.
+ * What it seeds is a set of places and the points between them; a seed that names a place (a nucleus, a point on a line
+ * between two nuclei, a centroid, a point on the Hessian axes of a point found) is pushed once for every orbit of such
+ * places, because the Newton iteration from the image of a seed ends at the image of what it reaches from the seed, and
+ * a seed that fills space (the shells about the nuclei, the Halton points of the box) is thinned to the fundamental domain
+ * of G, or of the stabilizer of the point that it surrounds, which keeps the density of the seeds per unit of volume
+ * of the domain that the full set has. The points the iterations reach are unfolded by G; one image of each orbit is
+ * checked against the density (the Newton step there, the density and the eigenvalues of the Hessian, at the tolerances of
+ * the state that certified G), and an orbit whose image fails is not unfolded: its images are searched as seeds.
+ * ------------------------------------------------------------------------------------------------------------ */
+
+/* points that match within a tolerance: a hash of cells that size, 27 of them looked at for a query */
+typedef struct aim_cps_phash {
+    double   cell, tol2;
+    double  *xyz;   /* [3 cap] the stored points */
+    int64_t *key;   /* [3 cap] their cells */
+    int32_t *next;  /* [cap] the next point of the bucket */
+    int32_t *head;  /* [nbuck] the first point of a bucket, -1 for none */
+    uint8_t *tag;   /* [cap] a mark of the caller on each point, 0 when stored */
+    int32_t  n, cap, nbuck;
+} aim_cps_phash;
+
+static uint64_t aim_cps_cell_hash(int64_t a, int64_t b, int64_t c)
 {
-    if (!grp || grp->n_ops <= 1) return 1;
-    static const double v0_raw[3] = {0.4139, 0.7281, 0.5463};
-    double vn = sqrt(v0_raw[0] * v0_raw[0] + v0_raw[1] * v0_raw[1] + v0_raw[2] * v0_raw[2]);
-    double v0[3] = {v0_raw[0] / vn, v0_raw[1] / vn, v0_raw[2] / vn};
-    double dx[3] = {x[0] - grp->com[0], x[1] - grp->com[1], x[2] - grp->com[2]};
-    double s0 = dx[0] * v0[0] + dx[1] * v0[1] + dx[2] * v0[2];
-    for (int32_t g = 1; g < grp->n_ops; ++g) {
-        double dimg[3];
-        aim_sym_apply_vec(&grp->ops[g], dx, dimg);
-        double sg = dimg[0] * v0[0] + dimg[1] * v0[1] + dimg[2] * v0[2];
-        if (sg > s0 + margin) return 0;
+    uint64_t x = (uint64_t)a * 0x9E3779B97F4A7C15ULL;
+    x ^= (uint64_t)b * 0xC2B2AE3D27D4EB4FULL + 0x165667B19E3779F9ULL + (x << 6) + (x >> 2);
+    x ^= (uint64_t)c * 0x27D4EB2F165667C5ULL + 0x9E3779B97F4A7C15ULL + (x << 6) + (x >> 2);
+    x ^= x >> 31;
+    return x;
+}
+
+/* the cell of a coordinate: its index, held to the range of an int64 (a point that far from the origin is a point that far) */
+static int64_t aim_cps_cell_coord(double v, double cell)
+{
+    const double q = floor(v / cell);
+    if (!(q > -9e18)) return -(int64_t)9000000000000000000LL;
+    if (!(q < 9e18)) return (int64_t)9000000000000000000LL;
+    return (int64_t)q;
+}
+
+static int32_t aim_cps_phash_init(aim_cps_phash *h, double tol)
+{
+    memset(h, 0, sizeof(*h));
+    h->cell = (tol > 0.0) ? tol : 1e-6;
+    h->tol2 = h->cell * h->cell;
+    h->nbuck = 256;
+    h->head = (int32_t *)malloc((size_t)h->nbuck * sizeof(int32_t));
+    if (!h->head) return AIM_ERR_NOMEM;
+    for (int32_t i = 0; i < h->nbuck; ++i) h->head[i] = -1;
+    return AIM_OK;
+}
+
+static void aim_cps_phash_free(aim_cps_phash *h)
+{
+    free(h->xyz);
+    free(h->key);
+    free(h->next);
+    free(h->head);
+    free(h->tag);
+    memset(h, 0, sizeof(*h));
+}
+
+/* the stored point within the tolerance of p (the one stored first), or -1 */
+static int32_t aim_cps_phash_find(const aim_cps_phash *h, const double p[3])
+{
+    if (h->n == 0) return -1;
+    int64_t c[3];
+    for (int i = 0; i < 3; ++i) c[i] = aim_cps_cell_coord(p[i], h->cell);
+    int32_t best = -1;
+    for (int dx = -1; dx <= 1; ++dx) {
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dz = -1; dz <= 1; ++dz) {
+                const uint64_t b = aim_cps_cell_hash(c[0] + dx, c[1] + dy, c[2] + dz) & (uint64_t)(h->nbuck - 1);
+                for (int32_t j = h->head[b]; j >= 0; j = h->next[j]) {
+                    const double *q = &h->xyz[3 * (size_t)j];
+                    const double d2 = (q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1]) +
+                                      (q[2] - p[2]) * (q[2] - p[2]);
+                    if (d2 <= h->tol2 && (best < 0 || j < best)) best = j;
+                }
+            }
+        }
+    }
+    return best;
+}
+
+static int32_t aim_cps_phash_add(aim_cps_phash *h, const double p[3])
+{
+    if (h->n == h->cap) {
+        const int32_t cap = h->cap ? 2 * h->cap : 64;
+        double *x = (double *)realloc(h->xyz, 3 * (size_t)cap * sizeof(double));
+        if (!x) return AIM_ERR_NOMEM;
+        h->xyz = x;
+        int64_t *k = (int64_t *)realloc(h->key, 3 * (size_t)cap * sizeof(int64_t));
+        if (!k) return AIM_ERR_NOMEM;
+        h->key = k;
+        int32_t *nx = (int32_t *)realloc(h->next, (size_t)cap * sizeof(int32_t));
+        if (!nx) return AIM_ERR_NOMEM;
+        h->next = nx;
+        uint8_t *tg = (uint8_t *)realloc(h->tag, (size_t)cap);
+        if (!tg) return AIM_ERR_NOMEM;
+        h->tag = tg;
+        h->cap = cap;
+    }
+    if (h->n >= h->nbuck) { /* the buckets double with the points */
+        const int32_t nb = 2 * h->nbuck;
+        int32_t *head = (int32_t *)malloc((size_t)nb * sizeof(int32_t));
+        if (!head) return AIM_ERR_NOMEM;
+        for (int32_t i = 0; i < nb; ++i) head[i] = -1;
+        for (int32_t j = 0; j < h->n; ++j) {
+            const uint64_t b = aim_cps_cell_hash(h->key[3 * (size_t)j], h->key[3 * (size_t)j + 1],
+                                                 h->key[3 * (size_t)j + 2]) & (uint64_t)(nb - 1);
+            h->next[j] = head[b];
+            head[b] = j;
+        }
+        free(h->head);
+        h->head = head;
+        h->nbuck = nb;
+    }
+    const int32_t j = h->n++;
+    h->tag[j] = 0;
+    for (int i = 0; i < 3; ++i) {
+        h->xyz[3 * (size_t)j + i] = p[i];
+        h->key[3 * (size_t)j + i] = aim_cps_cell_coord(p[i], h->cell);
+    }
+    const uint64_t b = aim_cps_cell_hash(h->key[3 * (size_t)j], h->key[3 * (size_t)j + 1], h->key[3 * (size_t)j + 2]) &
+                       (uint64_t)(h->nbuck - 1);
+    h->next[j] = h->head[b];
+    h->head[b] = j;
+    return AIM_OK;
+}
+
+/* the group of the search, restricted to the centers, with what the search needs of it */
+typedef struct aim_cps_sym {
+    aim_sym_group  grp;
+    aim_sym_orbits orb;         /* the orbits of the centers under it */
+    int32_t        active;      /* more than one operation: the search works on representatives */
+    double         v0[3];       /* the direction that picks the fundamental domain: its points have the largest component along it */
+    double         dom_margin;  /* bohr: a point this close to the boundary of the domain belongs to it */
+    double         match_tol;   /* bohr: images of one point, and points of one orbit, coincide within this (the site tolerance) */
+    double         pos_tol;     /* bohr: the longest Newton step at an image of a critical point that is still one */
+    double         rel_tol;     /* the density and the Hessian at an image agree to this, relative */
+} aim_cps_sym;
+
+static void aim_cps_sym_free(aim_cps_sym *sx)
+{
+    aim_sym_orbits_free(&sx->orb);
+    aim_sym_group_free(&sx->grp);
+    memset(sx, 0, sizeof(*sx));
+}
+
+/* A direction that no operation fixes (not on an axis of rotation, not in a plane), so that the point of an orbit with the
+ * largest component along it is unique: of a few, the one that the operations move furthest. */
+static void aim_cps_sym_pick_direction(aim_cps_sym *sx)
+{
+    static const double cand[6][3] = {
+        {0.4139, 0.7281, 0.5463}, {0.8132, -0.3517, 0.4620}, {-0.2764, 0.5921, 0.7573},
+        {0.6015, 0.2288, -0.7652}, {-0.5348, -0.6694, 0.5167}, {0.1789, -0.9034, -0.3912}};
+    double best = -1.0;
+    for (int c = 0; c < 6; ++c) {
+        const double n = sqrt(cand[c][0] * cand[c][0] + cand[c][1] * cand[c][1] + cand[c][2] * cand[c][2]);
+        const double v[3] = {cand[c][0] / n, cand[c][1] / n, cand[c][2] / n};
+        double least = 1e300;
+        for (int32_t k = 1; k < sx->grp.n_ops; ++k) {
+            double r[3];
+            aim_sym_apply_vec(&sx->grp.ops[k], v, r);
+            const double d = sqrt((r[0] - v[0]) * (r[0] - v[0]) + (r[1] - v[1]) * (r[1] - v[1]) + (r[2] - v[2]) * (r[2] - v[2]));
+            if (d < least) least = d;
+        }
+        if (least > best) {
+            best = least;
+            memcpy(sx->v0, v, sizeof(v));
+        }
+    }
+}
+
+/* Takes the group (the caller's is left empty). The search uses symmetry when more than one operation is left. */
+static int32_t aim_cps_sym_init(aim_cps_sym *sx, aim_sym_group *grp, const aim_density_source *src)
+{
+    memset(sx, 0, sizeof(*sx));
+    sx->grp = *grp;
+    memset(grp, 0, sizeof(*grp));
+    if (sx->grp.n_ops <= 1 || sx->grp.n_ops > AIM_SYM_MAX_OPS || !sx->grp.ops) return AIM_OK;
+    const double geom_tol = (sx->grp.geom_tol > 0.0) ? sx->grp.geom_tol : 1e-7;
+    const double site_tol = (sx->grp.site_tol > 0.0) ? sx->grp.site_tol : 10.0 * geom_tol;
+    sx->match_tol = site_tol;
+    aim_cps_image_tolerances(&sx->grp, &sx->pos_tol, &sx->rel_tol);
+    sx->dom_margin = 1e-9;
+    aim_cps_sym_pick_direction(sx);
+    const int32_t rc = aim_sym_build_orbits(&sx->grp, src->n_centers, src->center_xyz, 0.0, &sx->orb);
+    if (rc != AIM_OK) {
+        aim_cps_sym_free(sx);
+        return rc;
+    }
+    sx->active = 1;
+    return AIM_OK;
+}
+
+/* the image of p in the fundamental domain: the one with the largest component along v0 (the first of equals) */
+static void aim_cps_sym_fold(const aim_cps_sym *sx, const double p[3], double out[3])
+{
+    const aim_sym_group *g = &sx->grp;
+    double best[3] = {p[0], p[1], p[2]};
+    double best_s = sx->v0[0] * (p[0] - g->com[0]) + sx->v0[1] * (p[1] - g->com[1]) + sx->v0[2] * (p[2] - g->com[2]);
+    for (int32_t k = 1; k < g->n_ops; ++k) {
+        double img[3];
+        aim_sym_apply_point(&g->ops[k], g->com, p, img);
+        const double s = sx->v0[0] * (img[0] - g->com[0]) + sx->v0[1] * (img[1] - g->com[1]) + sx->v0[2] * (img[2] - g->com[2]);
+        if (s > best_s + sx->dom_margin) {
+            best_s = s;
+            memcpy(best, img, sizeof(best));
+        }
+    }
+    memcpy(out, best, sizeof(best));
+}
+
+/* x is in the fundamental domain of the group about its center: no image has a larger component along v0 */
+static int aim_cps_sym_in_domain(const aim_cps_sym *sx, const double x[3])
+{
+    const aim_sym_group *g = &sx->grp;
+    const double s0 = sx->v0[0] * (x[0] - g->com[0]) + sx->v0[1] * (x[1] - g->com[1]) + sx->v0[2] * (x[2] - g->com[2]);
+    for (int32_t k = 1; k < g->n_ops; ++k) {
+        double img[3];
+        aim_sym_apply_point(&g->ops[k], g->com, x, img);
+        const double s = sx->v0[0] * (img[0] - g->com[0]) + sx->v0[1] * (img[1] - g->com[1]) + sx->v0[2] * (img[2] - g->com[2]);
+        if (s > s0 + sx->dom_margin) return 0;
     }
     return 1;
 }
 
-static int32_t aim_cps_unfold_sym_orbits(
-    const aim_sym_group *grp, const double lo[3], const double hi[3], double merge_dist,
-    int32_t start_idx, aim_cps_list *list)
+/* the operations that fix the point c (the identity left out): its stabilizer. ops needs n_ops entries. */
+static int32_t aim_cps_sym_stabilizer(const aim_cps_sym *sx, const double c[3], int32_t *ops)
 {
-    if (!grp || grp->n_ops <= 1 || !list || start_idx >= list->n) return AIM_OK;
-    double merge_d = (merge_dist > 0.0) ? merge_dist : AIM_CPS_MERGE_DIST;
-    double merge_d2 = merge_d * merge_d;
+    int32_t n = 0;
+    for (int32_t k = 1; k < sx->grp.n_ops; ++k) {
+        double img[3];
+        aim_sym_apply_point(&sx->grp.ops[k], sx->grp.com, c, img);
+        const double d = sqrt((img[0] - c[0]) * (img[0] - c[0]) + (img[1] - c[1]) * (img[1] - c[1]) + (img[2] - c[2]) * (img[2] - c[2]));
+        if (d <= sx->match_tol) ops[n++] = k;
+    }
+    return n;
+}
+
+/* p is in the fundamental domain of the stabilizer ops of the point c, about c */
+static int aim_cps_sym_in_wedge(const aim_cps_sym *sx, const int32_t *ops, int32_t n, const double c[3], const double p[3])
+{
+    const double d[3] = {p[0] - c[0], p[1] - c[1], p[2] - c[2]};
+    const double s0 = sx->v0[0] * d[0] + sx->v0[1] * d[1] + sx->v0[2] * d[2];
+    for (int32_t k = 0; k < n; ++k) {
+        double r[3];
+        aim_sym_apply_vec(&sx->grp.ops[ops[k]], d, r);
+        if (sx->v0[0] * r[0] + sx->v0[1] * r[1] + sx->v0[2] * r[2] > s0 + sx->dom_margin) return 0;
+    }
+    return 1;
+}
+
+/* A seed that names a place is pushed once for each orbit of such places: if the image of p in the domain is that of a seed
+ * already pushed, p is not pushed. */
+static void aim_cps_sym_named(const aim_cps_sym *sx, aim_cps_phash *h, aim_cps_seeds *s, const double p[3])
+{
+    double f[3];
+    aim_cps_sym_fold(sx, p, f);
+    if (aim_cps_phash_find(h, f) >= 0) return;
+    if (aim_cps_phash_add(h, f) != AIM_OK) {
+        s->oom = 1;
+        return;
+    }
+    aim_cps_push(s, p[0], p[1], p[2]);
+}
+
+/* the seeds from index `from` of s, each once for its orbit (the first of the orbit stays) */
+static void aim_cps_sym_dedupe_seeds(const aim_cps_sym *sx, aim_cps_seeds *s, aim_int from)
+{
+    aim_cps_phash h;
+    if (s->oom || from >= s->n) return;
+    if (aim_cps_phash_init(&h, sx->match_tol) != AIM_OK) {
+        s->oom = 1;
+        return;
+    }
+    aim_int w = from;
+    for (aim_int i = from; i < s->n; ++i) {
+        double f[3];
+        aim_cps_sym_fold(sx, &s->xyz[3 * i], f);
+        if (aim_cps_phash_find(&h, f) >= 0) continue;
+        if (aim_cps_phash_add(&h, f) != AIM_OK) {
+            s->oom = 1;
+            break;
+        }
+        if (w != i) memcpy(&s->xyz[3 * w], &s->xyz[3 * i], 3 * sizeof(double));
+        ++w;
+    }
+    if (!s->oom) s->n = w;
+    aim_cps_phash_free(&h);
+}
+
+/* Is img (the image of a critical point) a critical point of the density of the same kind? One call of the density. */
+AIM_INTERNAL int32_t aim_cps_check_image(const aim_density_source *src, const double img[3], double rho_ref,
+                                         const double eig_ref[3], int32_t rank_ref, double pos_tol, double rel_tol,
+                                         double eigen_tol, double *scratch, int *ok)
+{
+    double rho = 0.0, g[3] = {0.0}, H[9] = {0.0}, e[3], V[9], s[3];
+    *ok = 0;
+    const int32_t rc = aim_cps_jet(src, img, 2, scratch, &rho, g, H);
+    if (rc != AIM_OK) return rc;
+    if (rank_ref < 3) return AIM_OK; /* no Newton step at a point without a Hessian: the images are searched */
+    double big = 0.0;
+    for (int k = 0; k < 3; ++k) big = fmax(big, fabs(eig_ref[k]));
+    if (!(big > 0.0) || !isfinite(big)) return AIM_OK;
+    aim_jacobi_sym(3, H, e, V);
+    double er[3] = {eig_ref[0], eig_ref[1], eig_ref[2]};
+    for (int a = 0; a < 3; ++a) { /* ascending, whatever order the solvers return */
+        for (int b = a + 1; b < 3; ++b) {
+            if (e[b] < e[a]) { const double t = e[a]; e[a] = e[b]; e[b] = t; }
+            if (er[b] < er[a]) { const double t = er[a]; er[a] = er[b]; er[b] = t; }
+        }
+    }
+    for (int k = 0; k < 3; ++k) {
+        if (!(fabs(e[k] - er[k]) <= rel_tol * big)) return AIM_OK;
+    }
+    if (!(fabs(rho - rho_ref) <= rel_tol * fmax(fabs(rho_ref), fabs(rho)))) return AIM_OK;
+    if (!aim_newton_step3_tol(H, g, eigen_tol, s)) return AIM_OK;
+    const double len = sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+    if (!(len <= pos_tol)) return AIM_OK;
+    *ok = 1;
+    return AIM_OK;
+}
+
+/* The tolerances at which an image of a critical point is checked: the Newton step there (the site tolerance of the group) and
+ * the relative agreement of the density and the Hessian (a million-th, or ten times the tolerance of the state). */
+AIM_INTERNAL void aim_cps_image_tolerances(const aim_sym_group *grp, double *pos_tol, double *rel_tol)
+{
+    const double geom_tol = (grp && grp->geom_tol > 0.0) ? grp->geom_tol : 1e-7;
+    const double site_tol = (grp && grp->site_tol > 0.0) ? grp->site_tol : 10.0 * geom_tol;
+    const double state_tol = (grp && grp->state_tol > 0.0) ? grp->state_tol : 1e-8;
+    *pos_tol = site_tol;
+    *rel_tol = fmax(1e-6, 10.0 * state_tol);
+}
+
+/* A critical point at rep_xyz (found on the density) and a point img that the group takes it to: two calls of the density,
+ * added to *n_calls, one at each; *ok = 1 when img is a critical point of the same kind (aim_cps_check_image), 0 when it is
+ * not or the point has no Hessian of rank 3. A status other than AIM_OK is the callback's, except an AIM_ERR_NOMEM with
+ * *from_source = 0 (the scratch of the callback could not be allocated: no call was made). */
+AIM_INTERNAL int32_t aim_cps_verify_image_of(const aim_density_source *src, const double rep_xyz[3], const double img[3],
+                                             double pos_tol, double rel_tol, double eigen_tol, int64_t *n_calls, int *ok,
+                                             int *from_source)
+{
+    double rho = 0.0, g[3], H[9], e[3], V[9];
+    *ok = 0;
+    *from_source = 0;
+    double *scratch = aim_cps_scratch(src);
+    if (!scratch) return AIM_ERR_NOMEM;
+    *from_source = 1;
+    int32_t rc = aim_cps_jet(src, rep_xyz, 2, scratch, &rho, g, H);
+    if (rc == AIM_OK) {
+        aim_jacobi_sym(3, H, e, V);
+        const double big = fmax(fabs(e[0]), fmax(fabs(e[1]), fabs(e[2])));
+        const double rel_eig = (eigen_tol > 0.0) ? eigen_tol : 1e-10;
+        int32_t rank = 0;
+        for (int k = 0; k < 3; ++k) rank += (big > 0.0 && fabs(e[k]) > rel_eig * big) ? 1 : 0;
+        rc = aim_cps_check_image(src, img, rho, e, rank, pos_tol, rel_tol, rel_eig, scratch, ok);
+    }
+    if (n_calls) *n_calls += (int64_t)scratch[AIM_CPS_NCALL(src)];
+    free(scratch);
+    return rc;
+}
+
+/* Unfold the points of list from start_idx (all of them representatives) by the group: for each, the images that are inside
+ * the box and not yet in the list are checked at one of them (aim_cps_check_image); if it passes they are appended after the
+ * list (rep and op saying whose images they are), and if it fails they are appended to explicit as seeds and the orbit is
+ * counted in ext->n_orbits_explicit. A point within the merge distance of an image on its own symmetry element is moved
+ * onto the element. A callback that fails at the check is the failure of the source, as it is anywhere else in the search
+ * (rep says so, and the status is the callback's). */
+static int32_t aim_cps_unfold_sym(const aim_cps_job *jb, const aim_cps_sym *sx, aim_cps_phash *oh, double *scratch,
+                                  int32_t start_idx, aim_cps_list *list, aim_cps_seeds *explicit_seeds, aim_cp_search_report *rep,
+                                  aim_cps_ext *ext)
+{
+    const aim_sym_group *grp = &sx->grp;
+    if (!sx->active || !list || start_idx >= list->n) return AIM_OK;
+    const double merge_d = (jb->merge_dist > 0.0) ? jb->merge_dist : AIM_CPS_MERGE_DIST;
+    const double merge_d2 = merge_d * merge_d;
     /* The image of a point is a point of the same kind within the site tolerance of the state: a density that is
      * symmetric to 1e-3 puts the image of a maximum 1e-4 bohr from the maximum that the search found there, and that
      * is one maximum. A point of another kind that close is another point. */
     const double site_d = (grp->site_tol > merge_d) ? grp->site_tol : merge_d;
     const double site_d2 = site_d * site_d;
-    int32_t orig_end = list->n;
+    const int32_t orig_end = list->n;
     for (int32_t j = start_idx; j < orig_end; ++j) {
         double snapped[3];
         aim_sym_project_point_to_group(grp, list->cp[j].xyz, snapped);
-        double ds2 = (snapped[0] - list->cp[j].xyz[0]) * (snapped[0] - list->cp[j].xyz[0]) +
-                     (snapped[1] - list->cp[j].xyz[1]) * (snapped[1] - list->cp[j].xyz[1]) +
-                     (snapped[2] - list->cp[j].xyz[2]) * (snapped[2] - list->cp[j].xyz[2]);
+        const double ds2 = (snapped[0] - list->cp[j].xyz[0]) * (snapped[0] - list->cp[j].xyz[0]) +
+                           (snapped[1] - list->cp[j].xyz[1]) * (snapped[1] - list->cp[j].xyz[1]) +
+                           (snapped[2] - list->cp[j].xyz[2]) * (snapped[2] - list->cp[j].xyz[2]);
         if (ds2 <= merge_d2) memcpy(list->cp[j].xyz, snapped, sizeof(snapped));
     }
+    int32_t cand_op[AIM_SYM_MAX_OPS];
+    double cand_xyz[AIM_SYM_MAX_OPS][3];
     for (int32_t j = start_idx; j < orig_end; ++j) {
-        aim_cp base_cp = list->cp[j];
+        if (list->rep[j] != j) continue;
+        const aim_cp base_cp = list->cp[j];
+        int32_t nc = 0;
         for (int32_t g = 1; g < grp->n_ops; ++g) {
             double img[3];
             aim_sym_apply_point(&grp->ops[g], grp->com, base_cp.xyz, img);
-            if (img[0] < lo[0] || img[0] > hi[0] ||
-                img[1] < lo[1] || img[1] > hi[1] ||
-                img[2] < lo[2] || img[2] > hi[2]) continue;
+            if (img[0] < jb->lo[0] || img[0] > jb->hi[0] || img[1] < jb->lo[1] || img[1] > jb->hi[1] ||
+                img[2] < jb->lo[2] || img[2] > jb->hi[2]) continue;
             int dup = 0;
-            for (int32_t q = 0; q < list->n; ++q) {
-                double dx = img[0] - list->cp[q].xyz[0];
-                double dy = img[1] - list->cp[q].xyz[1];
-                double dz = img[2] - list->cp[q].xyz[2];
+            for (int32_t q = 0; q < list->n && !dup; ++q) {
+                const double dx = img[0] - list->cp[q].xyz[0];
+                const double dy = img[1] - list->cp[q].xyz[1];
+                const double dz = img[2] - list->cp[q].xyz[2];
                 const double d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 < merge_d2 ||
-                    (d2 < site_d2 && list->cp[q].rank == base_cp.rank && list->cp[q].signature == base_cp.signature)) {
-                    dup = 1;
-                    break;
-                }
+                dup = (d2 < merge_d2 ||
+                       (d2 < site_d2 && list->cp[q].rank == base_cp.rank && list->cp[q].signature == base_cp.signature));
+            }
+            for (int32_t q = 0; q < nc && !dup; ++q) { /* two operations that agree on the point (its stabilizer) give one image */
+                const double dx = img[0] - cand_xyz[q][0];
+                const double dy = img[1] - cand_xyz[q][1];
+                const double dz = img[2] - cand_xyz[q][2];
+                dup = (dx * dx + dy * dy + dz * dz < site_d2);
             }
             if (dup) continue;
-            if (list->n == list->cap) {
-                int32_t ncap = list->cap ? 2 * list->cap : 64;
-                aim_cp *p = (aim_cp *)realloc(list->cp, (size_t)ncap * sizeof(aim_cp));
-                if (!p) return AIM_ERR_NOMEM;
-                list->cp = p;
-                list->cap = ncap;
-            }
-            aim_cp new_cp = base_cp;
-            memcpy(new_cp.xyz, img, sizeof(img));
-            list->cp[list->n++] = new_cp;
+            cand_op[nc] = g;
+            memcpy(cand_xyz[nc], img, sizeof(img));
+            ++nc;
         }
+        if (nc == 0) continue;
+        /* one image of the orbit, against the density */
+        int ok = 0;
+        const double before = scratch[AIM_CPS_NCALL(jb->src)];
+        int32_t rc = aim_cps_check_image(jb->src, cand_xyz[0], base_cp.rho, base_cp.hess_eig, base_cp.rank, sx->pos_tol,
+                                         sx->rel_tol, jb->eigen_tol > 0.0 ? jb->eigen_tol : 1e-10, scratch, &ok);
+        if (ext) ext->n_eval_verify += (int64_t)(scratch[AIM_CPS_NCALL(jb->src)] - before);
+        if (rc != AIM_OK) return aim_cps_source_failure(rep, rc);
+        if (!ok) {
+            for (int32_t q = 0; q < nc; ++q) aim_cps_push(explicit_seeds, cand_xyz[q][0], cand_xyz[q][1], cand_xyz[q][2]);
+            if (explicit_seeds->oom) return AIM_ERR_NOMEM;
+            if (oh) { /* the group does not explain this orbit: points found near its images are points of their own */
+                double f[3];
+                aim_cps_sym_fold(sx, base_cp.xyz, f);
+                const int32_t known = aim_cps_phash_find(oh, f);
+                if (known >= 0) oh->tag[known] = 1;
+            }
+            if (ext) ++ext->n_orbits_explicit;
+            continue;
+        }
+        for (int32_t q = 0; q < nc; ++q) {
+            aim_cp *slot = NULL;
+            rc = aim_cps_list_slot(list, j, cand_op[q], &slot);
+            if (rc != AIM_OK) return rc;
+            *slot = base_cp;
+            memcpy(slot->xyz, cand_xyz[q], sizeof(cand_xyz[q]));
+        }
+        if (ext) ++ext->n_orbits_unfolded;
     }
     return AIM_OK;
 }
@@ -436,6 +862,61 @@ static int32_t aim_cps_box_faces(const aim_density_source *src, const double lo[
     return AIM_OK;
 }
 
+/* aim_cps_box_faces for a group of more than one operation: the same mesh, of which each orbit is evaluated once. A point of
+ * the mesh whose image under an operation is a point of the mesh with a lower index (within the site tolerance) is left
+ * out, since its density is that of the image; the box that the group does not map onto itself leaves most of the mesh in
+ * orbits of one point. */
+static int32_t aim_cps_box_faces_sym(const aim_density_source *src, const aim_cps_sym *sx, const double lo[3],
+                                     const double hi[3], double *scratch, double *rho_max, aim_cps_ext *ext)
+{
+    enum { N = 41 };
+    const int32_t M = 6 * N * N;
+    *rho_max = 0.0;
+    double *pts = (double *)malloc(3 * (size_t)M * sizeof(double));
+    aim_cps_phash H;
+    if (!pts) return AIM_ERR_NOMEM;
+    if (aim_cps_phash_init(&H, sx->match_tol) != AIM_OK) {
+        free(pts);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t k = 0, rc = AIM_OK;
+    for (int axis = 0; axis < 3; ++axis) {
+        const int u = (axis + 1) % 3, v = (axis + 2) % 3;
+        for (int side = 0; side < 2; ++side) {
+            for (int i = 0; i < N * N; ++i, ++k) {
+                double *x = &pts[3 * (size_t)k];
+                x[axis] = side ? hi[axis] : lo[axis];
+                x[u] = lo[u] + (hi[u] - lo[u]) * (i / N) / (N - 1);
+                x[v] = lo[v] + (hi[v] - lo[v]) * (i % N) / (N - 1);
+                if (aim_cps_phash_add(&H, x) != AIM_OK) rc = AIM_ERR_NOMEM;
+            }
+        }
+    }
+    for (k = 0; k < M && rc == AIM_OK; ++k) {
+        const double *x = &pts[3 * (size_t)k];
+        /* a point on an edge of the box is a point of two faces, of three at a corner: it is evaluated once */
+        const int32_t first = aim_cps_phash_find(&H, x);
+        int dominated = (first >= 0 && first < k);
+        for (int32_t g = 1; g < sx->grp.n_ops && !dominated; ++g) {
+            double img[3];
+            aim_sym_apply_point(&sx->grp.ops[g], sx->grp.com, x, img);
+            const int32_t j = aim_cps_phash_find(&H, img);
+            dominated = (j >= 0 && j < k);
+        }
+        if (dominated) continue;
+        if (ext && ext->screen_face && !ext->screen_face(ext->screen_user, x)) {
+            ++ext->n_face_refused;
+            continue;
+        }
+        double rho = 0.0;
+        rc = aim_cps_jet(src, x, 0, scratch, &rho, NULL, NULL);
+        if (rc == AIM_OK) *rho_max = fmax(*rho_max, rho);
+    }
+    aim_cps_phash_free(&H);
+    free(pts);
+    return rc;
+}
+
 static void aim_cps_admit_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
 {
     (void)tid;
@@ -445,9 +926,12 @@ static void aim_cps_admit_worker(aim_int begin, aim_int end, int32_t tid, void *
     }
 }
 
-/* Refine every seed and append the new points in seed order */
+/* Refine every seed and append the new points in seed order. With the orbits of a group (sx, and oh, the hash of one point of
+ * each orbit found so far, in the fundamental domain) a point that is the image of one already in the list or found by an
+ * earlier seed of this run is not appended: its orbit has a representative, and the images are made by the unfolding. An
+ * orbit that failed its check (tagged in oh) is not held to this. */
 static int32_t aim_cps_run(aim_ctx *ctx, aim_cps_job *jb, const aim_cps_seeds *s, aim_cps_list *list,
-                             double *scratch, aim_cp_search_report *rep)
+                             double *scratch, aim_cp_search_report *rep, const aim_cps_sym *sx, aim_cps_phash *oh)
 {
     if (s->oom) return AIM_ERR_NOMEM;
     if (s->n == 0) return AIM_OK;
@@ -492,10 +976,14 @@ static int32_t aim_cps_run(aim_ctx *ctx, aim_cps_job *jb, const aim_cps_seeds *s
     }
     jb->seeds = seeds;
     jb->hits = hits;
+    if (jb->ext) jb->ext->n_seeds_started += (int64_t)n;
     aim_parallel_for(ctx, n, aim_cps_worker, jb);
     /* every worker has finished, so every call that was made is counted, whether or not a record before it failed */
     if (jb->ext) {
-        for (aim_int i = 0; i < n; ++i) jb->ext->n_eval += hits[i].n_eval;
+        for (aim_int i = 0; i < n; ++i) {
+            jb->ext->n_eval += hits[i].n_eval;
+            jb->ext->n_eval_seeds += hits[i].n_eval;
+        }
     }
     int32_t rc = AIM_OK;
     for (aim_int i = 0; i < n && rc == AIM_OK; ++i) {
@@ -526,14 +1014,17 @@ static int32_t aim_cps_run(aim_ctx *ctx, aim_cps_job *jb, const aim_cps_seeds *s
             }
             continue;
         }
-        if (list->n == list->cap) {
-            int32_t cap = list->cap ? 2 * list->cap : 64;
-            aim_cp *p = (aim_cp *)realloc(list->cp, (size_t)cap * sizeof(aim_cp));
-            if (!p) { rc = AIM_ERR_NOMEM; break; }
-            list->cp = p;
-            list->cap = cap;
+        if (sx && oh && sx->active) {
+            double f[3];
+            aim_cps_sym_fold(sx, h->xyz, f);
+            const int32_t known = aim_cps_phash_find(oh, f);
+            if (known >= 0 && !oh->tag[known]) continue;
+            if (known < 0 && aim_cps_phash_add(oh, f) != AIM_OK) { rc = AIM_ERR_NOMEM; break; }
         }
-        rc = aim_cps_describe(jb->src, h->xyz, jb->krawczyk_hw, jb->eigen_tol, scratch, &list->cp[list->n++]);
+        aim_cp *slot = NULL;
+        rc = aim_cps_list_slot(list, -1, 0, &slot);
+        if (rc != AIM_OK) break;
+        rc = aim_cps_describe(jb->src, h->xyz, jb->krawczyk_hw, jb->eigen_tol, scratch, slot);
         if (rc != AIM_OK) rc = aim_cps_source_failure(rep, rc);
     }
     free(hits);
@@ -611,6 +1102,98 @@ static void aim_cps_geometry_seeds(const aim_density_source *src, aim_cps_seeds 
             for (int k = 0; k < 9; ++k) {
                 aim_cps_push(s, R[3 * a] + radii[k] * ur * cos(ph), R[3 * a + 1] + radii[k] * ur * sin(ph),
                                R[3 * a + 2] + radii[k] * uz);
+            }
+        }
+    }
+}
+
+/* The seeds of aim_cps_geometry_seeds for a group of more than one operation: the same places, each once for its orbit
+ * (the nuclei, the caller's extra seeds, the pair lines of the unique pairs, the centroids of triples and quadruples, the
+ * centroid of the nuclei), and the shells about one nucleus of each orbit in the fundamental domain of that nucleus's
+ * stabilizer. *n_named receives the number of seeds that name places before any pair line: the nuclei and the extra seeds,
+ * which the admit function is not asked about. */
+static void aim_cps_geometry_seeds_sym(const aim_density_source *src, const aim_cps_sym *sx, aim_cps_seeds *s,
+                                       aim_int *n_named)
+{
+    const int32_t nat = src->n_centers;
+    const double *R = src->center_xyz;
+    aim_cps_phash H;
+    aim_sym_pair_orbits po;
+    int have_po = 0;
+    memset(&po, 0, sizeof(po));
+    if (aim_cps_phash_init(&H, sx->match_tol) != AIM_OK) {
+        s->oom = 1;
+        return;
+    }
+    for (int32_t a = 0; a < nat; ++a) aim_cps_sym_named(sx, &H, s, &R[3 * a]);
+    for (int32_t k = 0; k < src->n_extra_seeds; ++k) aim_cps_sym_named(sx, &H, s, &src->extra_seed_xyz[3 * k]);
+    *n_named = s->n;
+
+    /* the pair lines of one pair of each orbit: with the group on the nuclei, only the unique pairs */
+    if (nat <= 1024 && sx->grp.n_atoms == nat) have_po = (aim_sym_build_pair_orbits(&sx->grp, nat, &po) == AIM_OK);
+    static const double fracs[13] = {
+        0.05, 0.10, 0.15, 0.20, 0.25, 0.38, 0.50, 0.62, 0.75, 0.80, 0.85, 0.90, 0.95
+    };
+    for (int32_t a = 0; a < nat; ++a) {
+        int32_t nb[AIM_CPS_NEIGHBOURS];
+        double  nd[AIM_CPS_NEIGHBOURS];
+        int32_t nn = 0;
+        for (int32_t b = a + 1; b < nat; ++b) {
+            double dx = R[3 * b] - R[3 * a], dy = R[3 * b + 1] - R[3 * a + 1], dz = R[3 * b + 2] - R[3 * a + 2];
+            double d = sqrt(dx * dx + dy * dy + dz * dz);
+            if (d > AIM_CPS_PAIR_CUT) continue;
+            if (!have_po || (po.pair_rep_a[(size_t)a * (size_t)nat + (size_t)b] == a &&
+                             po.pair_rep_b[(size_t)a * (size_t)nat + (size_t)b] == b)) {
+                for (int f = 0; f < 13; ++f) {
+                    const double p[3] = {R[3 * a] + fracs[f] * dx, R[3 * a + 1] + fracs[f] * dy, R[3 * a + 2] + fracs[f] * dz};
+                    aim_cps_sym_named(sx, &H, s, p);
+                }
+            }
+            if (d > AIM_CPS_CLUSTER_CUT) continue;
+            /* keep the nearest higher-numbered neighbours, sorted by distance */
+            int32_t k = (nn < AIM_CPS_NEIGHBOURS) ? nn : AIM_CPS_NEIGHBOURS - 1;
+            if (nn == AIM_CPS_NEIGHBOURS && d >= nd[k]) continue;
+            while (k > 0 && nd[k - 1] > d) { nd[k] = nd[k - 1]; nb[k] = nb[k - 1]; --k; }
+            nd[k] = d;
+            nb[k] = b;
+            if (nn < AIM_CPS_NEIGHBOURS) ++nn;
+        }
+        for (int32_t i = 0; i < nn; ++i) {
+            for (int32_t j = i + 1; j < nn; ++j) {
+                double t[3];
+                for (int c = 0; c < 3; ++c) t[c] = R[3 * a + c] + R[3 * nb[i] + c] + R[3 * nb[j] + c];
+                const double tri[3] = {t[0] / 3.0, t[1] / 3.0, t[2] / 3.0};
+                aim_cps_sym_named(sx, &H, s, tri);
+                for (int32_t k = j + 1; k < nn; ++k) {
+                    const double quad[3] = {0.25 * (t[0] + R[3 * nb[k]]), 0.25 * (t[1] + R[3 * nb[k] + 1]),
+                                            0.25 * (t[2] + R[3 * nb[k] + 2])};
+                    aim_cps_sym_named(sx, &H, s, quad);
+                }
+            }
+        }
+    }
+    aim_sym_pair_orbits_free(&po);
+
+    double c[3];
+    aim_cps_centroid(src, c);
+    aim_cps_sym_named(sx, &H, s, c);
+    aim_cps_phash_free(&H);
+
+    /* the shells: one nucleus of each orbit, in the fundamental domain of its stabilizer, so that the density of the
+     * seeds about it is that of the full set about any nucleus of the orbit */
+    static const double radii[9] = {0.15, 0.5, 1.2, 2.2, 3.5, 5.0, 6.5, 8.0, 10.0};
+    int32_t stab[AIM_SYM_MAX_OPS];
+    for (int32_t a = 0; a < nat; ++a) {
+        if (sx->orb.site_rep[a] != a) continue;
+        const int32_t ns = aim_cps_sym_stabilizer(sx, &R[3 * a], stab);
+        for (int d = 0; d < AIM_CPS_NSHELL_DIR; ++d) {
+            /* Fibonacci directions */
+            double uz = 1.0 - (2.0 * d + 1.0) / AIM_CPS_NSHELL_DIR;
+            double ur = sqrt(1.0 - uz * uz), ph = 2.399963229728653 * d;
+            for (int k = 0; k < 9; ++k) {
+                const double p[3] = {R[3 * a] + radii[k] * ur * cos(ph), R[3 * a + 1] + radii[k] * ur * sin(ph),
+                                     R[3 * a + 2] + radii[k] * uz};
+                if (ns == 0 || aim_cps_sym_in_wedge(sx, stab, ns, &R[3 * a], p)) aim_cps_push(s, p[0], p[1], p[2]);
             }
         }
     }
@@ -766,6 +1349,88 @@ static int32_t aim_cps_graph_seeds(const aim_density_source *src, const aim_cps_
         }
     }
     return AIM_OK;
+}
+
+/* The seeds of aim_cps_graph_seeds for a group of more than one operation: from the points that the search reached (the
+ * representatives; the images of a point need no seeds of their own), each seed that names a place once for its orbit,
+ * and the micro-shell about a point near a nucleus in the fundamental domain of the point's stabilizer. The seeds between
+ * a representative and every other point of the list are made for the images too (a representative and the image of
+ * another), and once for two representatives of this round. */
+static int32_t aim_cps_graph_seeds_sym(const aim_density_source *src, const aim_cps_sym *sx, const aim_cps_list *list,
+                                       int32_t first_new, double *scratch, aim_cps_seeds *s)
+{
+    static const double dist[3] = {0.15, 0.5, 1.2};
+    aim_cps_phash H;
+    int32_t stab[AIM_SYM_MAX_OPS];
+    if (aim_cps_phash_init(&H, sx->match_tol) != AIM_OK) return AIM_ERR_NOMEM;
+    int32_t rc = AIM_OK;
+    for (int32_t i = first_new; i < list->n && rc == AIM_OK; ++i) {
+        if (list->rep[i] != i) continue;
+        const aim_cp *p = &list->cp[i];
+        if (p->rank < 3) continue;
+        double rho = 0.0, g[3], Hs[9], e[3], V[9];
+        rc = aim_cps_jet(src, p->xyz, 2, scratch, &rho, g, Hs);
+        if (rc != AIM_OK) break;
+        aim_jacobi_sym(3, Hs, e, V);
+        /* The seeds along the Hessian axes, in the fundamental domain of the point's stabilizer: an axis of a non-degenerate
+         * eigenvalue is fixed or reversed by each operation of the stabilizer, so that it keeps its seeds or one of each
+         * pair of them; the axes of a degenerate eigenvalue are a basis of an invariant plane or space that the solver
+         * chose, and are thinned to the domain like the other seeds that fill space. */
+        const int32_t ns_p = aim_cps_sym_stabilizer(sx, p->xyz, stab);
+        for (int k = 0; k < 3; ++k) {
+            for (int m = 0; m < 3; ++m) {
+                for (int sg = -1; sg <= 1; sg += 2) {
+                    const double t = sg * dist[m];
+                    const double q[3] = {p->xyz[0] + t * V[k], p->xyz[1] + t * V[3 + k], p->xyz[2] + t * V[6 + k]};
+                    if (ns_p > 0 && !aim_cps_sym_in_wedge(sx, stab, ns_p, p->xyz, q)) continue;
+                    aim_cps_sym_named(sx, &H, s, q);
+                }
+            }
+        }
+        int near_center_non_att = 0;
+        if (p->type != AIM_CP_ATTRACTOR) {
+            for (int32_t a = 0; a < src->n_centers; ++a) {
+                const double *R = &src->center_xyz[3 * a];
+                double d2 = (p->xyz[0] - R[0]) * (p->xyz[0] - R[0]) +
+                            (p->xyz[1] - R[1]) * (p->xyz[1] - R[1]) +
+                            (p->xyz[2] - R[2]) * (p->xyz[2] - R[2]);
+                if (d2 <= 0.03 * 0.03) { near_center_non_att = 1; break; }
+            }
+        }
+        if (near_center_non_att) {
+            static const double micro_r[5] = {0.0015, 0.003, 0.0057, 0.010, 0.022};
+            const double ga = AIM_PI * (3.0 - sqrt(5.0));
+            const int32_t ns = aim_cps_sym_stabilizer(sx, p->xyz, stab);
+            for (int dir = 0; dir < 64; ++dir) {
+                double uz = 1.0 - 2.0 * ((double)dir + 0.5) / 64.0;
+                double ur = sqrt(fmax(0.0, 1.0 - uz * uz));
+                double phi = ga * (double)dir;
+                double ux = ur * cos(phi), uy = ur * sin(phi);
+                for (int mr = 0; mr < 5; ++mr) {
+                    double r = micro_r[mr];
+                    const double q[3] = {p->xyz[0] + r * ux, p->xyz[1] + r * uy, p->xyz[2] + r * uz};
+                    if (ns == 0 || aim_cps_sym_in_wedge(sx, stab, ns, p->xyz, q)) aim_cps_push(s, q[0], q[1], q[2]);
+                }
+            }
+        }
+        for (int32_t j = 0; j < list->n; ++j) {
+            if (j == i) continue;
+            if (j > i && j >= first_new && list->rep[j] == j) continue; /* two new representatives: from the later one */
+            const aim_cp *q = &list->cp[j];
+            double dx = q->xyz[0] - p->xyz[0], dy = q->xyz[1] - p->xyz[1], dz = q->xyz[2] - p->xyz[2];
+            if (q->rank < 3 || dx * dx + dy * dy + dz * dz > 36.0) continue;
+            const double mid[3] = {p->xyz[0] + 0.5 * dx, p->xyz[1] + 0.5 * dy, p->xyz[2] + 0.5 * dz};
+            aim_cps_sym_named(sx, &H, s, mid);
+        }
+        for (int32_t im = 0; im < src->n_mirror_planes; ++im) {
+            const double *n = &src->mirror_normals[3 * im], *c = src->mirror_point;
+            double pr = (p->xyz[0] - c[0]) * n[0] + (p->xyz[1] - c[1]) * n[1] + (p->xyz[2] - c[2]) * n[2];
+            const double q[3] = {p->xyz[0] - 2.0 * pr * n[0], p->xyz[1] - 2.0 * pr * n[1], p->xyz[2] - 2.0 * pr * n[2]};
+            aim_cps_sym_named(sx, &H, s, q);
+        }
+    }
+    aim_cps_phash_free(&H);
+    return rc;
 }
 
 static double aim_cps_norm3(const double v[3])
@@ -1029,20 +1694,30 @@ static int32_t aim_cps_root(int32_t *parent, int32_t a)
     return a;
 }
 
-/* Regions as aim_cp_regions describes them, for n listed points; ball[n] and work[3 n] are workspace. *n_open counts
- * the paths from bond points at or above the floor that end on no listed maximum. Returns AIM_OK or the density's
- * error. */
+/* Regions as aim_cp_regions describes them, for n listed points; ball[n] and work[6 n] are workspace (region is the part of
+ * work from 3 n). *n_open counts the paths from bond points at or above the floor that end on no listed maximum. With a
+ * group (sx, and the list whose points they are, rep and op saying which are images) the balls and the paths are those of
+ * the representatives, and the ends of the path of an image are the images of the ends of its representative's. Returns
+ * AIM_OK or the density's error. */
 static int32_t aim_cps_regions(const aim_density_source *src, double floor, int32_t n, const aim_cp *cp,
                                  const double lo[3], const double hi[3], double *scratch, double *ball, int32_t *work,
-                                 int32_t *region, int32_t *n_regions, int32_t *n_open)
+                                 int32_t *region, int32_t *n_regions, int32_t *n_open,
+                                 const aim_cps_list *syml, const aim_cps_sym *sx)
 {
     int32_t *parent = work, *id = work + n, *bond_end = work + 2 * (aim_int)n;
+    int32_t *end_a = work + 4 * (aim_int)n, *end_b = work + 5 * (aim_int)n;
+    const int sym = (syml && sx && sx->active);
     *n_regions = 0;
     *n_open = 0;
     for (int32_t a = 0; a < n; ++a) {
         parent[a] = a;
         id[a] = bond_end[a] = region[a] = -1;
+        end_a[a] = end_b[a] = -1;
         ball[a] = 0.0;
+        if (sym && syml->rep[a] != a && cp[a].type == AIM_CP_ATTRACTOR && cp[a].rho >= floor) {
+            ball[a] = ball[syml->rep[a]]; /* the ball of an image is its representative's (the representative comes first) */
+            continue;
+        }
         if (cp[a].type == AIM_CP_ATTRACTOR && cp[a].rho >= floor) {
             double r = fmin(AIM_CPS_ASCENT_BALL, 0.25 * aim_cps_gap(cp, n, a));
             int32_t rc = aim_cps_fit_ball(src, cp[a].xyz, floor, lo, hi, &r, scratch);
@@ -1056,6 +1731,7 @@ static int32_t aim_cps_regions(const aim_density_source *src, double floor, int3
             *n_open += 2;
             continue;
         }
+        if (sym && syml->rep[b] != b) continue; /* below: the ends of its representative's path, moved */
         double rho = 0.0, g[3], H[9], e[3], V[9];
         int32_t rc = aim_cps_jet(src, cp[b].xyz, 2, scratch, &rho, g, H);
         if (rc != AIM_OK) return rc;
@@ -1075,9 +1751,36 @@ static int32_t aim_cps_regions(const aim_density_source *src, double floor, int3
             }
             if (ends[s] < 0) ++*n_open;
         }
+        end_a[b] = ends[0];
+        end_b[b] = ends[1];
         if (ends[0] >= 0 && ends[1] >= 0) {
             parent[aim_cps_root(parent, ends[0])] = aim_cps_root(parent, ends[1]);
             bond_end[b] = ends[0];
+        }
+    }
+    if (sym) {
+        for (int32_t b = 0; b < n; ++b) {
+            if (cp[b].type != AIM_CP_BOND || !(cp[b].rho >= floor) || syml->rep[b] == b) continue;
+            if (!aim_cps_inside(cp[b].xyz, lo, hi)) continue; /* counted above */
+            const int32_t r = syml->rep[b];
+            int32_t mapped[2] = {-1, -1};
+            for (int s = 0; s < 2; ++s) {
+                const int32_t e = s ? end_b[r] : end_a[r];
+                if (e >= 0) {
+                    double img[3];
+                    aim_sym_apply_point(&sx->grp.ops[syml->op[b]], sx->grp.com, cp[e].xyz, img);
+                    for (int32_t a = 0; a < n && mapped[s] < 0; ++a) {
+                        if (cp[a].type != AIM_CP_ATTRACTOR || !(cp[a].rho >= floor)) continue;
+                        const double d = aim_cps_distance(img, cp[a].xyz);
+                        if (d <= sx->match_tol) mapped[s] = a;
+                    }
+                }
+                if (mapped[s] < 0) ++*n_open;
+            }
+            if (mapped[0] >= 0 && mapped[1] >= 0) {
+                parent[aim_cps_root(parent, mapped[0])] = aim_cps_root(parent, mapped[1]);
+                bond_end[b] = mapped[0];
+            }
         }
     }
     for (int32_t a = 0; a < n; ++a) {
@@ -1134,6 +1837,25 @@ int32_t aim_cps_check_source(const aim_density_source *src)
     return AIM_OK;
 }
 
+/* After the points that a run of seeds reached have been unfolded: the orbits that failed their check are searched at their
+ * images, as seeds that start without being asked about (they are the points of an orbit that the group does not explain).
+ * The points that this finds are representatives, and are not unfolded. */
+static int32_t aim_cps_unfold_stage(aim_ctx *ctx, aim_cps_job *jb, const aim_cps_sym *sx, aim_cps_phash *oh, double *scratch,
+                                    int32_t start_idx, aim_cps_list *list, aim_cps_seeds *ex, aim_cp_search_report *rep,
+                                    aim_cps_ext *ext)
+{
+    if (!sx->active) return AIM_OK;
+    int32_t rc = aim_cps_unfold_sym(jb, sx, oh, scratch, start_idx, list, ex, rep, ext);
+    if (rc == AIM_OK && ex->n > 0) {
+        const aim_int saved = jb->n_exempt;
+        jb->n_exempt = ex->n;
+        rc = aim_cps_run(ctx, jb, ex, list, scratch, rep, NULL, NULL);
+        jb->n_exempt = saved;
+    }
+    ex->n = 0;
+    return rc;
+}
+
 int32_t aim_cps_search_ext(
     aim_ctx *ctx,
     const aim_density_source *src,
@@ -1143,10 +1865,17 @@ int32_t aim_cps_search_ext(
     aim_cp_search_report *report,
     aim_cps_ext *ext)
 {
-    if (ext) { /* the three counts are results of this search: it sets them, from zero, whatever they held */
+    if (ext) { /* the counts are results of this search: it sets them, from zero, whatever they held */
         ext->n_eval = 0;
         ext->n_seed_refused = 0;
         ext->n_face_refused = 0;
+        ext->n_ops_used = 1;
+        ext->n_orbits_unfolded = 0;
+        ext->n_orbits_explicit = 0;
+        ext->n_seeds_started = 0;
+        ext->n_eval_seeds = 0;
+        ext->n_eval_faces = 0;
+        ext->n_eval_verify = 0;
     }
     if (max_cps < 0 || (max_cps > 0 && !cps_out) || !report || aim_cps_check_source(src) != AIM_OK) {
         return AIM_ERR_ARG;
@@ -1188,24 +1917,45 @@ int32_t aim_cps_search_ext(
         jb.hi[i] = rep.box_hi[i] = hi + margin;
     }
 
+    /* the group: the caller's, or the run's (the trivial group in report and off mode); the certificate of a source that
+     * the run does not hold calls the density, and those calls are the search's */
     aim_sym_group sym_grp;
+    int64_t n_cert_calls = 0;
     memset(&sym_grp, 0, sizeof(sym_grp));
-    (void)aim_sym_get_source(ctx, src, &sym_grp); /* the trivial group in report and off mode */
-    /* the images of the points found are points of the search: only operations that take the nuclei onto the nuclei */
-    (void)aim_sym_group_filter_sites(ctx, &sym_grp, (int32_t)src->n_centers, src->center_xyz, "critical-point search");
+    if (ext && ext->group) (void)aim_sym_group_copy(ext->group, &sym_grp);
+    else (void)aim_sym_get_source_n(ctx, src, &sym_grp, &n_cert_calls);
+    if (!(ext && ext->group && ext->group_sites_filtered)) {
+        /* the images of the points found are points of the search: only operations that take the nuclei onto the nuclei */
+        (void)aim_sym_group_filter_sites(ctx, &sym_grp, (int32_t)src->n_centers, src->center_xyz, "critical-point search");
+    }
+    aim_cps_sym sx;
+    int32_t rc = aim_cps_sym_init(&sx, &sym_grp, src);
+    if (rc != AIM_OK) {
+        aim_sym_group_free(&sym_grp);
+        return rc;
+    }
+    if (ext) ext->n_ops_used = sx.active ? sx.grp.n_ops : 1;
 
     double *scratch = aim_cps_scratch(src);
-    if (!scratch) { aim_sym_group_free(&sym_grp); return AIM_ERR_NOMEM; }
-    aim_cps_list list = {NULL, 0, 0};
+    if (!scratch) { aim_cps_sym_free(&sx); return AIM_ERR_NOMEM; }
+    aim_cps_list list = {NULL, NULL, NULL, 0, 0};
     aim_cps_seeds s = {NULL, 0, 0, 0};
-    aim_cps_geometry_seeds(src, &s);
-    /* the nuclei and the caller's own seeds name places: the admit function is not asked about them */
-    jb.n_exempt = (aim_int)src->n_centers + (aim_int)src->n_extra_seeds;
-    aim_report_progress(ctx, "topology", 0.02, 0, max_rounds + 1, "seeding initial geometry");
-    int32_t rc = aim_cps_run(ctx, &jb, &s, &list, scratch, &rep);
-    if (rc == AIM_OK && sym_grp.n_ops > 1) {
-        rc = aim_cps_unfold_sym_orbits(&sym_grp, jb.lo, jb.hi, jb.merge_dist, 0, &list);
+    aim_cps_seeds ex = {NULL, 0, 0, 0};
+    aim_cps_phash oh; /* one point of each orbit that the search has a representative of, in the fundamental domain */
+    memset(&oh, 0, sizeof(oh));
+    if (sx.active && aim_cps_phash_init(&oh, sx.match_tol) != AIM_OK) {
+        aim_cps_sym_free(&sx);
+        free(scratch);
+        return AIM_ERR_NOMEM;
     }
+    aim_int n_named = (aim_int)src->n_centers + (aim_int)src->n_extra_seeds;
+    if (sx.active) aim_cps_geometry_seeds_sym(src, &sx, &s, &n_named);
+    else aim_cps_geometry_seeds(src, &s);
+    /* the nuclei and the caller's own seeds name places: the admit function is not asked about them */
+    jb.n_exempt = n_named;
+    aim_report_progress(ctx, "topology", 0.02, 0, max_rounds + 1, "seeding initial geometry");
+    rc = aim_cps_run(ctx, &jb, &s, &list, scratch, &rep, &sx, &oh);
+    if (rc == AIM_OK) rc = aim_cps_unfold_stage(ctx, &jb, &sx, &oh, scratch, 0, &list, &ex, &rep, ext);
     jb.n_exempt = 0;
 
     int32_t first_new = 0, quiet = 0, n_deg = 0, n_failed = 0, counts[4];
@@ -1214,10 +1964,10 @@ int32_t aim_cps_search_ext(
                         ? max_rounds - AIM_CPS_QUIET_ROUNDS : AIM_CPS_MIN_ROUNDS;
     aim_int h_index = 1;
     aim_int batch = 1000 * (aim_int)((src->n_centers + 3) / 4);
-    double seed_margin = 0.05 * fmax(1.0, jb.hi[0] - jb.lo[0]);
     for (int32_t round = 1; rc == AIM_OK && round <= max_rounds; ++round) {
         s.n = 0;
-        rc = aim_cps_graph_seeds(src, &list, first_new, scratch, &s);
+        rc = sx.active ? aim_cps_graph_seeds_sym(src, &sx, &list, first_new, scratch, &s)
+                       : aim_cps_graph_seeds(src, &list, first_new, scratch, &s);
         if (rc != AIM_OK) {
             rc = aim_cps_source_failure(&rep, rc);
             break;
@@ -1227,17 +1977,16 @@ int32_t aim_cps_search_ext(
             double hy = jb.lo[1] + (jb.hi[1] - jb.lo[1]) * aim_cps_halton(h_index, 3);
             double hz = jb.lo[2] + (jb.hi[2] - jb.lo[2]) * aim_cps_halton(h_index, 5);
             double hp[3] = {hx, hy, hz};
-            if (sym_grp.n_ops > 1 && !aim_cps_seed_in_domain(&sym_grp, hp, seed_margin)) continue;
+            /* the box is filled in the fundamental domain only: the images of a point of the domain fill the rest */
+            if (sx.active && !aim_cps_sym_in_domain(&sx, hp)) continue;
             aim_cps_push(&s, hx, hy, hz);
         }
         batch *= 2;
         first_new = list.n;
-        rc = aim_cps_run(ctx, &jb, &s, &list, scratch, &rep);
+        rc = aim_cps_run(ctx, &jb, &s, &list, scratch, &rep, &sx, &oh);
         if (rc != AIM_OK) break;
-        if (sym_grp.n_ops > 1) {
-            rc = aim_cps_unfold_sym_orbits(&sym_grp, jb.lo, jb.hi, jb.merge_dist, first_new, &list);
-            if (rc != AIM_OK) break;
-        }
+        rc = aim_cps_unfold_stage(ctx, &jb, &sx, &oh, scratch, first_new, &list, &ex, &rep, ext);
+        if (rc != AIM_OK) break;
         rep.rounds = round;
         aim_cps_count(&list, counts, &n_deg, &n_failed);
         if (ctx && ctx->progress_fn) {
@@ -1252,12 +2001,11 @@ int32_t aim_cps_search_ext(
             int32_t pre_frame = list.n;
             s.n = 0;
             aim_cps_frame_seeds(&jb, &list, &s);
-            rc = aim_cps_run(ctx, &jb, &s, &list, scratch, &rep);
+            if (sx.active) aim_cps_sym_dedupe_seeds(&sx, &s, 0);
+            rc = aim_cps_run(ctx, &jb, &s, &list, scratch, &rep, &sx, &oh);
             if (rc != AIM_OK) break;
-            if (sym_grp.n_ops > 1) {
-                rc = aim_cps_unfold_sym_orbits(&sym_grp, jb.lo, jb.hi, jb.merge_dist, pre_frame, &list);
-                if (rc != AIM_OK) break;
-            }
+            rc = aim_cps_unfold_stage(ctx, &jb, &sx, &oh, scratch, pre_frame, &list, &ex, &rep, ext);
+            if (rc != AIM_OK) break;
             aim_cps_count(&list, counts, &n_deg, &n_failed);
         }
         rep.n_new_last_round = 0;
@@ -1272,10 +2020,12 @@ int32_t aim_cps_search_ext(
         }
         if (ext && ext->stop_on_sum && round >= AIM_CPS_MIN_ROUNDS && counts[0] - counts[1] + counts[2] - counts[3] != 1) break;
     }
-    aim_sym_group_free(&sym_grp);
     if (rc == AIM_OK) {
         aim_report_progress(ctx, "topology", 0.85, max_rounds, max_rounds + 1, "checking box faces");
-        rc = aim_cps_box_faces(src, jb.lo, jb.hi, scratch, &rep.box_face_rho_max, ext);
+        const double before_faces = scratch[AIM_CPS_NCALL(src)];
+        rc = sx.active ? aim_cps_box_faces_sym(src, &sx, jb.lo, jb.hi, scratch, &rep.box_face_rho_max, ext)
+                       : aim_cps_box_faces(src, jb.lo, jb.hi, scratch, &rep.box_face_rho_max, ext);
+        if (ext) ext->n_eval_faces += (int64_t)(scratch[AIM_CPS_NCALL(src)] - before_faces);
         if (rc != AIM_OK) rc = aim_cps_source_failure(&rep, rc);
     }
     int32_t n_regions = 0;
@@ -1283,22 +2033,25 @@ int32_t aim_cps_search_ext(
     if (rc == AIM_OK && counts[0] > 1) {
         aim_report_progress(ctx, "topology", 0.92, max_rounds, max_rounds + 1, "checking connectivity");
         double *ball = (double *)malloc((size_t)list.n * sizeof(double));
-        int32_t *work = (int32_t *)malloc(4u * (size_t)list.n * sizeof(int32_t)), n_open = 0;
+        int32_t *work = (int32_t *)malloc(6u * (size_t)list.n * sizeof(int32_t)), n_open = 0;
         if (!ball || !work) {
             rc = AIM_ERR_NOMEM;
         } else {
             rc = aim_cps_regions(src, rep.rho_floor, list.n, list.cp, jb.lo, jb.hi, scratch, ball, work,
-                                   work + 3 * (aim_int)list.n, &n_regions, &n_open);
+                                   work + 3 * (aim_int)list.n, &n_regions, &n_open, &list, &sx);
             if (rc != AIM_OK) rc = aim_cps_source_failure(&rep, rc);
         }
         free(ball);
         free(work);
     }
-    if (ext) ext->n_eval += (int64_t)scratch[AIM_CPS_NCALL(src)];
+    if (ext) ext->n_eval += (int64_t)scratch[AIM_CPS_NCALL(src)] + n_cert_calls;
     free(s.xyz);
+    free(ex.xyz);
     free(scratch);
+    aim_cps_phash_free(&oh);
     if (rc != AIM_OK) {
-        free(list.cp);
+        aim_cps_list_free(&list);
+        aim_cps_sym_free(&sx);
         if (rep.status_flags & AIM_CPS_SOURCE_FAILED) {
             report->status_flags = rep.status_flags;
             report->source_status = rep.source_status;
@@ -1312,10 +2065,26 @@ int32_t aim_cps_search_ext(
     rep.n_found = list.n - n_deg;
     rep.n_degenerate = n_deg;
     rep.n_local_test_failed = n_failed;
+    int32_t *written = (ext && ext->out_rep && ext->out_op && list.n > 0) ? (int32_t *)malloc((size_t)list.n * sizeof(int32_t)) : NULL;
     for (int32_t j = 0; j < list.n && rep.n_written < effective_max_cps; ++j) {
-        if (list.cp[j].type != AIM_CP_DEGENERATE) cps_out[rep.n_written++] = list.cp[j];
+        if (written) written[j] = -1;
+        if (list.cp[j].type != AIM_CP_DEGENERATE) {
+            if (written) written[j] = rep.n_written;
+            cps_out[rep.n_written++] = list.cp[j];
+        }
     }
-    free(list.cp);
+    if (written) { /* who is an image of whom, in the order of the points written */
+        for (int32_t j = 0; j < list.n; ++j) {
+            const int32_t k = written[j];
+            if (k < 0 || k >= ext->out_cap) continue;
+            const int32_t r = written[list.rep[j]];
+            ext->out_rep[k] = (r >= 0) ? r : k;
+            ext->out_op[k] = (r >= 0) ? list.op[j] : 0;
+        }
+        free(written);
+    }
+    aim_cps_list_free(&list);
+    aim_cps_sym_free(&sx);
     if (rep.euler != 1) rep.status_flags |= AIM_CPS_PH_MISMATCH;
     if (rep.n_written < rep.n_found) rep.status_flags |= AIM_CPS_TRUNCATED;
     if (rep.n_degenerate > 0) rep.status_flags |= AIM_CPS_DEGENERATE_POINTS;
@@ -1437,8 +2206,41 @@ int32_t aim_cps_search_wfn_ext(
         free(cap);
         return AIM_ERR_NOMEM;
     }
+    aim_cps_ext local;
+    aim_cps_ext *x = ext;
+    if (!x) {
+        memset(&local, 0, sizeof(local));
+        x = &local;
+    }
+    const aim_sym_group *saved_group = x->group;
+    const int32_t saved_filtered = x->group_sites_filtered;
+    /* The group first: the density maxima near the nuclei are looked for at one nucleus of each orbit and carried to the
+     * others by the group. The state of the run holds the group (a library call outside a run certifies the wavefunction). */
+    aim_sym_group grp;
+    memset(&grp, 0, sizeof(grp));
+    if (x->group) (void)aim_sym_group_copy(x->group, &grp);
+    else (void)aim_sym_get_wfn(ctx, wfn, &grp);
+    if (!(x->group && x->group_sites_filtered)) {
+        (void)aim_sym_group_filter_sites(ctx, &grp, wfn->n_atoms, wfn->atom_xyz, "critical-point search");
+    }
+    aim_sym_orbits orb;
+    uint8_t *only = NULL;
+    memset(&orb, 0, sizeof(orb));
+    if (grp.n_ops > 1 && aim_sym_build_orbits(&grp, wfn->n_atoms, wfn->atom_xyz, 0.0, &orb) == AIM_OK) {
+        only = (uint8_t *)malloc((size_t)wfn->n_atoms);
+        if (only) {
+            for (int32_t a = 0; a < wfn->n_atoms; ++a) only[a] = (uint8_t)(orb.site_rep[a] == a);
+        }
+    }
+    x->n_eval_attractors = 0;
     /* density maxima near the nuclei (off the nucleus for hydrogen) are good seeds */
-    aim_find_basin_attractors(wfn, att, cap);
+    aim_find_basin_attractors_sel(wfn, only, att, cap, &x->n_eval_attractors);
+    if (only) {
+        for (int32_t b = 0; b < wfn->n_atoms; ++b) {
+            if (only[b]) continue;
+            aim_sym_apply_point(&grp.ops[orb.site_rep_op[b]], grp.com, &att[3 * orb.site_rep[b]], &att[3 * b]);
+        }
+    }
     aim_density_source src;
     memset(&src, 0, sizeof(src));
     src.eval = aim_cps_wfn_eval;
@@ -1451,7 +2253,14 @@ int32_t aim_cps_search_wfn_ext(
     src.n_mirror_planes = wfn->n_mirror_planes;
     src.mirror_point = wfn->mirror_cbar;
     src.mirror_normals = &wfn->mirror_normals[0][0];
-    int32_t rc = aim_cps_search_ext(ctx, &src, options, max_cps, cps_out, report, ext);
+    x->group = &grp;
+    x->group_sites_filtered = 1;
+    int32_t rc = aim_cps_search_ext(ctx, &src, options, max_cps, cps_out, report, x);
+    x->group = saved_group;
+    x->group_sites_filtered = saved_filtered;
+    aim_sym_orbits_free(&orb);
+    aim_sym_group_free(&grp);
+    free(only);
     free(att);
     free(cap);
     return rc;
@@ -1543,13 +2352,13 @@ int32_t aim_cp_regions(
     src.center_xyz = wfn->atom_xyz;
     double *scratch = aim_cps_scratch(&src);
     double *ball = (double *)malloc((size_t)n_cps * sizeof(double));
-    int32_t *work = (int32_t *)malloc(4u * (size_t)n_cps * sizeof(int32_t));
+    int32_t *work = (int32_t *)malloc(6u * (size_t)n_cps * sizeof(int32_t));
     int32_t rc = (scratch && ball && work) ? AIM_OK : AIM_ERR_NOMEM;
     int32_t n_regions = 0, n_open = 0;
     if (rc == AIM_OK) {
         const double lo[3] = {-1e300, -1e300, -1e300}, hi[3] = {1e300, 1e300, 1e300};
         rc = aim_cps_regions(&src, (rho_floor > 0.0) ? rho_floor : AIM_CPS_RHO_FLOOR, n_cps, cps, lo, hi, scratch,
-                               ball, work, work + 3 * (aim_int)n_cps, &n_regions, &n_open);
+                               ball, work, work + 3 * (aim_int)n_cps, &n_regions, &n_open, NULL, NULL);
     }
     if (rc == AIM_OK) {
         memcpy(region_out, work + 3 * (aim_int)n_cps, (size_t)n_cps * sizeof(int32_t));
