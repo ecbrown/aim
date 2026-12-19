@@ -797,6 +797,19 @@ AIM_INTERNAL int32_t aim_gas_sym_adapt(
     return AIM_OK;
 }
 
+/* the label of orbital p (the bits are the characters on the generators of A), -1 when the orbitals are not labelled; and the
+ * number of irreps of A (0 when they are not labelled) */
+AIM_INTERNAL int32_t aim_gas_sym_label(const aim_gas_sym *gs, int32_t p)
+{
+    if (!gs || !gs->blocks || !gs->irrep || p < 0 || p >= gs->m) return -1;
+    return gs->irrep[p];
+}
+
+AIM_INTERNAL int32_t aim_gas_sym_n_irrep(const aim_gas_sym *gs)
+{
+    return (gs && gs->blocks) ? gs->n_elem : 0;
+}
+
 /* The active integrals that the labels say are zero, set to zero: (tu|vw) with the product of the four irreps not the totally
  * symmetric one. Returns the largest absolute value that was dropped (what an explicit evaluation gave for them), 0 when the
  * orbitals are not labelled. */

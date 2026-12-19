@@ -17,7 +17,12 @@
  *     are zero to be exactly zero in the state and no larger than 1e-9 in an explicit C1 evaluation at its orbitals, and the
  *     allowed ones to equal that evaluation to 1e-11,
  *   - the Coulomb matrices of the pair densities of the active orbitals of every class (the irrep of the product) to equal the
- *     plain pass to 1e-11 with one quartet per orbit of the Abelian group.
+ *     plain pass to 1e-11 with one quartet per orbit of the Abelian group,
+ *   - the CI in the determinants of one irrep: the dimensions of the sectors add up to the GAS space, the state of the run
+ *     (energy and vector, which has no weight outside its sector) to be the ground state of the full space at the integrals
+ *     it holds, to 1e-10, and the irrep of the state to be the one the full-space solver finds (the lowest root, or the
+ *     irrep of the lowest-diagonal determinant when the space is above the dense solver); a spatially degenerate state (the
+ *     2Pi of OH, two sectors with the same lowest root) to end the blocking and keep the full-space CI.
  * The macro-iteration of the GASSCF is the diagonal-Hessian step of aim_gasscf.c, which does not converge these small
  * active spaces within a few hundred iterations (water CAS(4,4) is at an orbital gradient of 1e-2 after 400); the cases
  * therefore compare the runs at a fixed number of macro-iterations, the same iterates, not at convergence. Each case
@@ -53,6 +58,8 @@ typedef struct mol {
     const char      *abelian;        /* the Abelian subgroup of the labels */
     int32_t          order_abelian;
     const char      *has_labels;     /* irreps (space separated) that the active orbitals must include */
+    int32_t          expect_blocked; /* the CI is solved by irrep to the end */
+    int32_t          expect_reduction; /* the passes use a group that moves shells (0: only an operation that moves none is left) */
 } mol;
 
 static double wall_s(void)
@@ -88,6 +95,8 @@ static int build_mol(mol *m, const char *name)
     m->spec.grad_tol = 1e-9; /* the runs are compared at a fixed number of macro-iterations, not stopped at a gradient */
     m->min_reduction = 1.0;
     m->same_path = 1;
+    m->expect_blocked = 1;
+    m->expect_reduction = 1;
     if (strcmp(name, "water") == 0) {
         /* r(OH) = 1.81 bohr, 104.5 degrees; CAS(4,4) on 3 doubly occupied orbitals */
         const double hx = 1.81 * 0.7922, hz = -1.81 * 0.6103;
@@ -143,6 +152,17 @@ static int build_mol(mol *m, const char *name)
         cas(m, 1, 6, 6);
         m->iterations = 6; m->label = "C2v"; m->order = 4; m->min_reduction = 1.3;
         m->abelian = "C2v"; m->order_abelian = 4; m->has_labels = "A1 B1";
+    } else if (strcmp(name, "oh_pi") == 0) {
+        /* the 2Pi of OH, CAS(3,3): the active space holds one component of the pi pair and the pair of the inactive one is
+         * not closed under the mirrors of the axis; only the half turn about the axis is left, which moves no shell: the passes
+         * are the plain ones, the labels (A, B of C2) and the sectors are used, and the state is a member of a degenerate pair */
+        add_atom(m, 8.0, 0.0, 0.0, 0.0);
+        add_atom(m, 1.0, 0.0, 0.0, 1.832);
+        m->mult = 2;
+        m->spec.multiplicity = 2;
+        cas(m, 3, 3, 3);
+        m->iterations = 4; m->label = "Cinfv"; m->order = 16; m->min_reduction = 1.0; m->same_path = 1; m->expect_reduction = 0;
+        m->abelian = "C2"; m->order_abelian = 2; m->has_labels = "A B";
     } else {
         return 0;
     }
@@ -414,6 +434,37 @@ static int check_pairs(const mol *m, const aim_wfn *w, double *err_out, double *
     return 0;
 }
 
+/* the state of the blocked CI against the ground state of the full space at the integrals the state holds */
+static int check_ci(const mol *m, const aim_wfn *w, double *de_out, double *ov_out)
+{
+    const aim_gasscf_state *st = w->gasscf_state;
+    const aim_gasscf_sym_report *q = &st->sym;
+    double *c = (double *)calloc((size_t)st->n_det, sizeof(double));
+    CHECK(c != NULL, "memory");
+    double e = 0.0, s2 = 0.0;
+    CHECK(aim_gasscf_ci_ground_full(st, c, &e, &s2) == AIM_OK, "%s: the full-space CI", m->name);
+    double ov = 0.0;
+    for (int32_t i = 0; i < st->n_det; ++i) ov += c[i] * st->ci_c0[i];
+    *de_out = fabs(e - st->e_act_0);
+    *ov_out = fabs(ov);
+    CHECK(*de_out <= 1e-10 && fabs(s2 - st->s2_val) <= 1e-9, "%s: the energy of the CI is %.12f, the full-space ground state %.12f (S^2 %.9f against %.9f)",
+          m->name, st->e_act_0, e, st->s2_val, s2);
+    CHECK(*ov_out >= 1.0 - 1e-8, "%s: the vector of the CI overlaps the full-space ground state by %.12f", m->name, *ov_out);
+    /* the vector has no weight outside the sector of the state */
+    double outside = 0.0;
+    for (int32_t i = 0; i < st->n_det; ++i) {
+        int32_t g = 0;
+        for (int32_t t = 0; t < st->n_act; ++t) {
+            if ((st->det_a[i] >> t) & 1u) g ^= q->active_irrep[t];
+            if ((st->det_b[i] >> t) & 1u) g ^= q->active_irrep[t];
+        }
+        if (q->ci_blocked && g != q->ci_irrep) outside += st->ci_c0[i] * st->ci_c0[i];
+    }
+    CHECK(outside == 0.0, "%s: the vector has weight %.1e outside the sector of the state", m->name, outside);
+    free(c);
+    return 0;
+}
+
 /* the operations of A are symmetries of the density of the final wavefunction: the sampling certificate of aim_sym.c, which does
  * not use the orbitals, keeps at least that many operations */
 static int check_certificate(const mol *m, const aim_wfn *w, int32_t order_abelian)
@@ -428,6 +479,112 @@ static int check_certificate(const mol *m, const aim_wfn *w, int32_t order_abeli
           (int)found.n_ops, (int)order_abelian);
     aim_sym_group_free(&found);
     free(reports);
+    return 0;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
+ * the choices of the blocked CI that a molecule does not reach, on model Hamiltonians (aim_gasscf_ci_probe): random
+ * integrals that vanish unless the product of the four irreps of their orbitals is the totally symmetric one, and a pair of
+ * degenerate orbitals whose lowest singlets, the two components of 1Delta, are in different sectors
+ * ------------------------------------------------------------------------------------------------------------ */
+
+static uint64_t rng_state = 88172645463325252ull;
+static double rng_unit(void)
+{
+    rng_state ^= rng_state << 13; rng_state ^= rng_state >> 7; rng_state ^= rng_state << 17;
+    return (double)(rng_state >> 11) / 9007199254740992.0 - 0.5; /* (-0.5, 0.5) */
+}
+
+static void eri_set8(double *eri, int32_t na, int32_t t, int32_t u, int32_t v, int32_t w, double x)
+{
+    const size_t n = (size_t)na;
+#define ERI(a, b, c, d) eri[(((size_t)(a) * n + (size_t)(b)) * n + (size_t)(c)) * n + (size_t)(d)]
+    ERI(t, u, v, w) = ERI(u, t, v, w) = ERI(t, u, w, v) = ERI(u, t, w, v) = x;
+    ERI(v, w, t, u) = ERI(w, v, t, u) = ERI(v, w, u, t) = ERI(w, v, u, t) = x;
+#undef ERI
+}
+
+static int run_ci_model(void)
+{
+    static const struct { int32_t na, a, b, nirr; } cfg[] = {
+        {4, 2, 2, 4}, {5, 3, 2, 4}, {6, 3, 3, 8}, {7, 4, 3, 4}, {7, 4, 3, 8}, {6, 3, 3, 2}, {7, 3, 3, 4}, {5, 2, 2, 8}};
+    int n_dense = 0, n_follow = 0, n_blocked = 0, n_cases = 0;
+    double worst = 0.0;
+    for (size_t c = 0; c < sizeof(cfg) / sizeof(cfg[0]); ++c) {
+        for (int trial = 0; trial < 12; ++trial) {
+            const int32_t na = cfg[c].na;
+            int32_t label[AIM_GASSCF_MAX_ACT_ORBITALS];
+            int distinct = 0;
+            for (int32_t t = 0; t < na; ++t) { label[t] = (int32_t)(((rng_unit() + 0.5) * 0.999999) * (double)cfg[c].nirr); distinct |= (label[t] != label[0]); }
+            if (!distinct) label[na - 1] = (label[0] + 1) % cfg[c].nirr;
+            const size_t nh = (size_t)na * (size_t)na;
+            double *h = (double *)calloc(nh, sizeof(double)), *eri = (double *)calloc(nh * nh, sizeof(double));
+            CHECK(h && eri, "memory");
+            for (int32_t t = 0; t < na; ++t) {
+                for (int32_t u = 0; u < na; ++u) {
+                    if (label[t] != label[u]) continue;
+                    h[(size_t)t * (size_t)na + (size_t)u] = (t == u) ? -2.0 + 0.45 * (double)t + 0.1 * rng_unit() : 0.1 * rng_unit();
+                }
+            }
+            for (int32_t t = 0; t < na; ++t) for (int32_t u = 0; u < na; ++u) for (int32_t v = 0; v < na; ++v) for (int32_t w = 0; w < na; ++w) {
+                if ((label[t] ^ label[u] ^ label[v] ^ label[w]) != 0) continue;
+                double x = 0.12 * rng_unit();
+                if (t == u && v == w) x += 0.35;
+                eri_set8(eri, na, t, u, v, w, x);
+            }
+            /* the 8-fold symmetric fill above overwrites in the order of the loops: symmetrise what was written last */
+            for (int32_t t = 0; t < na; ++t) for (int32_t u = 0; u < na; ++u) for (int32_t v = 0; v < na; ++v) for (int32_t w = 0; w < na; ++w) {
+                if ((label[t] ^ label[u] ^ label[v] ^ label[w]) != 0) continue;
+                const size_t n = (size_t)na;
+                const double x = eri[(((size_t)t * n + (size_t)u) * n + (size_t)v) * n + (size_t)w];
+                eri_set8(eri, na, t, u, v, w, x);
+            }
+            int32_t info[4] = {0, 0, 0, 0};
+            double eb = 0.0, ef = 0.0;
+            double *cb = (double *)calloc(4096, sizeof(double)), *cf = (double *)calloc(4096, sizeof(double));
+            CHECK(cb && cf, "memory");
+            const int32_t rc = aim_gasscf_ci_probe(na, cfg[c].a, cfg[c].b, label, cfg[c].nirr, h, eri, info, &eb, &ef, cb, cf);
+            CHECK(rc == AIM_OK, "model %d.%d: the probe returned %d", (int)c, trial, (int)rc);
+            ++n_cases;
+            n_dense += info[2] ? 1 : 0;
+            n_follow += info[2] ? 0 : 1;
+            n_blocked += info[0] ? 1 : 0;
+            worst = fmax(worst, fabs(eb - ef));
+            CHECK(fabs(eb - ef) <= 1e-9, "model %d.%d (%d orbitals, %d+%d electrons, %d irreps, %d determinants, %s%s): blocked %.12f, full %.12f",
+                  (int)c, trial, (int)na, (int)cfg[c].a, (int)cfg[c].b, (int)cfg[c].nirr, (int)info[3], info[2] ? "dense" : "follow",
+                  info[0] ? ", blocked" : ", ended", eb, ef);
+            if (info[0]) {
+                /* the vector of the blocked CI is the full-space ground state, up to the phase */
+                double ov = 0.0;
+                for (int32_t i = 0; i < info[3]; ++i) ov += cb[i] * cf[i];
+                CHECK(fabs(ov) >= 1.0 - 1e-8, "model %d.%d: the vectors overlap by %.12f", (int)c, trial, fabs(ov));
+            }
+            free(h); free(eri); free(cb); free(cf);
+        }
+    }
+    CHECK(n_dense > 10 && n_follow > 10 && n_blocked > 40, "the models did not cover both solvers (%d dense, %d follow, %d blocked)", n_dense, n_follow, n_blocked);
+    printf("model Hamiltonians: %d cases (%d with the dense solver, %d above it), %d blocked to the end, blocked and full-space energies differ by at most %.1e\n",
+           n_cases, n_dense, n_follow, n_blocked, worst);
+    /* two degenerate orbitals x, y of different irreps: the lowest singlets are the two components of 1Delta, one in each
+     * sector (U = J + 2K makes the integrals invariant under the rotation of the pair). The blocking ends at the first solve, and
+     * the energy is the full-space one bit for bit; a pair whose exchange is made different is not degenerate and stays blocked. */
+    for (int degenerate = 1; degenerate >= 0; --degenerate) {
+        const int32_t label[2] = {0, 1};
+        const double U = 0.7, J = 0.5, K = degenerate ? 0.1 : 0.17;
+        double h[4] = {-1.0, 0.0, 0.0, -1.0}, eri[16];
+        memset(eri, 0, sizeof(eri));
+        eri_set8(eri, 2, 0, 0, 0, 0, U);
+        eri_set8(eri, 2, 1, 1, 1, 1, U);
+        eri_set8(eri, 2, 0, 0, 1, 1, J);
+        eri_set8(eri, 2, 0, 1, 0, 1, K);
+        int32_t info[4] = {0, 0, 0, 0};
+        double eb = 0.0, ef = 0.0, cb[4], cf[4];
+        CHECK(aim_gasscf_ci_probe(2, 1, 1, label, 2, h, eri, info, &eb, &ef, cb, cf) == AIM_OK, "the degenerate model");
+        printf("model pair of orbitals, %s: blocked at the end %d, ties %d, energy %.12f (full-space %.12f)\n", degenerate ? "degenerate" : "not degenerate",
+               (int)info[0], (int)info[1], eb, ef);
+        if (degenerate) CHECK(info[0] == 0 && info[1] >= 1 && eb == ef, "a degenerate pair of sectors must end the blocking and give the full-space energy");
+        else CHECK(info[0] == 1 && info[1] == 0 && fabs(eb - ef) <= 1e-12, "a pair of sectors that is not degenerate must stay blocked");
+    }
     return 0;
 }
 
@@ -477,10 +634,14 @@ static int run_case(const char *name)
     CHECK(strcmp(a->label, m.label) == 0 && a->n_verified == m.order,
           "%s: the integrals have group %s of %d operations, expected %s of %d (%d found, %d map the basis)", name, a->label,
           (int)a->n_verified, m.label, (int)m.order, (int)a->n_found, (int)a->n_basis);
-    CHECK(a->block_check == 1 && a->block_error < 1e-8 && a->fock_reduced > 0,
+    if (!m.expect_reduction) {
+        CHECK(a->fock_reduced == 0 && a->pair_reduced == 0 && a->fock_computed == a->fock_equivalent && a->pair_computed == a->pair_equivalent,
+              "%s: the passes were reduced although the only operations that remain move no shell (%d, %d)", name, (int)a->fock_reduced, (int)a->pair_reduced);
+    }
+    CHECK(!m.expect_reduction || (a->block_check == 1 && a->block_error < 1e-8 && a->fock_reduced > 0),
           "%s: the first reduced pass was not checked against explicit integrals (check %d, error %.2e, %d reduced passes)",
           name, (int)a->block_check, a->block_error, (int)a->fock_reduced);
-    CHECK(red >= m.min_reduction, "%s: the Fock passes evaluated %lld quartets for %lld (x%.2f, expected at least x%.2f)",
+    CHECK(!m.expect_reduction || red >= m.min_reduction, "%s: the Fock passes evaluated %lld quartets for %lld (x%.2f, expected at least x%.2f)",
           name, (long long)a->fock_computed, (long long)a->fock_equivalent, red, m.min_reduction);
     /* the labels */
     CHECK(a->blocks == 1 && strcmp(a->abelian, m.abelian) == 0 && a->order_abelian == m.order_abelian,
@@ -509,17 +670,57 @@ static int run_case(const char *name)
               "%s: %lld of %lld active integrals allowed, the labels say %lld", name, (long long)a->eri_allowed, (long long)a->eri_total,
               (long long)n_ok);
     }
-    CHECK(a->pair_sampled == 1 && a->pair_check_error < 1e-10 && a->eri_forbidden_explicit < 1e-9,
+    CHECK(!m.expect_reduction || (a->pair_sampled == 1 && a->pair_check_error < 1e-10 && a->eri_forbidden_explicit < 1e-9),
           "%s: the explicit evaluation of the sampled pair densities: matrices %.1e, forbidden integrals %.1e (sampled %d)", name,
           a->pair_check_error, a->eri_forbidden_explicit, (int)a->pair_sampled);
     double wa = 0.0, wf = 0.0, perr = 0.0, pred = 0.0;
     if (check_active_ints(&m, on.w, &wa, &wf)) return 1;
     CHECK(wa < 1e-11 && wf < 1e-7, "%s: the active integrals differ from the explicit evaluation by %.1e, the forbidden ones are %.1e", name, wa, wf);
-    if (check_pairs(&m, on.w, &perr, &pred)) return 1;
+    if (m.expect_reduction && check_pairs(&m, on.w, &perr, &pred)) return 1;
     if (check_certificate(&m, on.w, a->order_abelian)) return 1;
     printf("    active integrals against an explicit C1 evaluation at the final orbitals: allowed %.1e, forbidden zero in the state "
            "(%.1e explicitly); pair Coulomb matrices of all classes against the plain pass %.1e, x%.2f fewer quartets\n", wa, wf, perr, pred);
+    /* the CI by irrep */
+    {
+        int64_t sum = 0;
+        for (int32_t g = 0; g < a->n_irrep; ++g) sum += a->sector_dim[g];
+        CHECK(a->n_det_full == on.rep.n_det && sum == a->n_det_full && a->n_sector >= 2, "%s: sectors %lld of %d determinants in %d irreps", name,
+              (long long)sum, (int)a->n_det_full, (int)a->n_sector);
+        CHECK(o->ci_blocked == 0 && o->n_det_ci == o->n_det_full && r->ci_blocked == 0 && r->n_det_ci == r->n_det_full,
+              "%s: report and off must solve the CI in the full space", name);
+        printf("    CI: %d determinants in the GAS space, sectors", (int)a->n_det_full);
+        for (int32_t g = 0; g < a->n_irrep; ++g) if (a->sector_dim[g] > 0) printf(" %s %d", a->irrep_name[g], (int)a->sector_dim[g]);
+        printf("; %s; %d solves, %d changes of the sector, %d ties\n", a->ci_dense ? "every sector solved, the lowest root is the state" : "the irrep of the lowest-diagonal determinant is followed",
+               (int)a->ci_solves, (int)a->ci_changes, (int)a->ci_ties);
+        if (m.expect_blocked) {
+            CHECK(a->ci_blocked == 1 && a->ci_ties == 0 && a->ci_irrep >= 0 && a->n_det_ci < a->n_det_full &&
+                      strcmp(a->ci_irrep_name, a->irrep_name[a->ci_irrep]) == 0,
+                  "%s: the CI was not blocked (blocked %d, %d ties, %d of %d determinants)", name, (int)a->ci_blocked, (int)a->ci_ties,
+                  (int)a->n_det_ci, (int)a->n_det_full);
+            CHECK(a->n_det_ci * 3 <= a->n_det_full * 2, "%s: the CI of %d determinants is the full %d divided by too little", name,
+                  (int)a->n_det_ci, (int)a->n_det_full);
+            CHECK(a->ci_lowest_irrep >= 0 && (!a->ci_dense || a->ci_lowest_irrep == a->ci_irrep),
+                  "%s: the dense solver takes the lowest root, which is in irrep %d, not %d", name, (int)a->ci_lowest_irrep, (int)a->ci_irrep);
+            printf("    the state is of irrep %s: %d of %d determinants (x%.2f fewer); lowest root of each irrep:", a->ci_irrep_name, (int)a->n_det_ci,
+                   (int)a->n_det_full, (double)a->n_det_full / (double)a->n_det_ci);
+            for (int32_t g = 0; g < a->n_irrep; ++g) if (a->sector_dim[g] > 0) printf(" %s %.8f", a->irrep_name[g], a->sector_energy[g]);
+            printf("\n");
+            if (a->declared[0]) printf("    the seed declares the symmetry '%s' (an irrep of A: %d, the irrep of the state: %d)\n", a->declared,
+                                    (int)a->declared_is_irrep, (int)a->declared_is_state);
+        } else {
+            CHECK(a->ci_blocked == 0 && a->ci_ties >= 1 && a->ci_tie_gap <= 1e-9 && a->n_det_ci == a->n_det_full,
+                  "%s: a degenerate state must end the blocking (blocked %d, %d ties, gap %.1e)", name, (int)a->ci_blocked, (int)a->ci_ties, a->ci_tie_gap);
+            printf("    the two lowest sectors are degenerate (gap %.1e): the full-space CI, as in C1\n", a->ci_tie_gap);
+        }
+        double dci = 0.0, ovci = 0.0;
+        if (check_ci(&m, on.w, &dci, &ovci)) return 1;
+        printf("    the CI of the state against the full-space ground state at its integrals: energy %.1e, overlap %.12f\n", dci, ovci);
+    }
     double err = 0.0, build_red = 0.0;
+    if (!m.expect_reduction) {
+        aim_wfn_destroy(on.w); aim_wfn_destroy(off.w); aim_wfn_destroy(rp.w); aim_wfn_destroy(seed);
+        return 0;
+    }
     if (check_pass(&m, on.w, &err, &build_red)) return 1;
     printf("    a pass of the converged densities: x%.2f fewer quartets, J and K against the plain build %.1e (relative), the "
            "same bits at 1 and %d threads; a density that is not invariant is built in C1\n", build_red, err,
@@ -534,8 +735,9 @@ static int run_case(const char *name)
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s water|ethylene|n2|n2_66|o2|ch2\n", argv[0]);
+        fprintf(stderr, "usage: %s water|ethylene|n2|n2_66|o2|ch2|oh_pi|ci_model\n", argv[0]);
         return 2;
     }
+    if (strcmp(argv[1], "ci_model") == 0) return run_ci_model();
     return run_case(argv[1]);
 }

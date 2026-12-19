@@ -206,6 +206,22 @@ typedef struct aim_gasscf_sym_report {
     int32_t  pair_sampled;                /* the first reduced pair pass was compared with explicit integrals */
     int32_t  pair_rejected;               /* pair passes built in C1 because a pair density was not of its irrep */
     double   pair_defect, pair_defect_rejected; /* worst defect of a pair density in a reduced pass, and in a rejected one */
+    /* the CI by irrep (aim_gas_blk, aim_gasscf.c) */
+    int32_t  ci_blocked;        /* 1: only the determinants of the irrep of the state were in the CI space, to the end of the run */
+    int32_t  n_det_full;        /* the determinants of the GAS space */
+    int32_t  n_det_ci;          /* the determinants of the sector of the final state (n_det_full when the CI was not blocked) */
+    int32_t  n_sector;          /* irreps with determinants */
+    int32_t  sector_dim[8];     /* their numbers of determinants, by irrep */
+    double   sector_energy[8];  /* the lowest root of each sector (penalised as the solver does) at the last scan, 0 where not solved */
+    int32_t  ci_irrep;          /* the irrep of the final state (-1: not blocked) */
+    char     ci_irrep_name[8];
+    int32_t  ci_dense;          /* 1: every sector is solved at every CI solve (the space is small enough for the dense solver) and
+                                 * the lowest root is the state, as in C1; 0: the irrep of the lowest-diagonal determinant is followed */
+    int32_t  ci_solves, ci_changes, ci_ties; /* CI solves, changes of the sector of the state between them, solves with a tie */
+    double   ci_tie_gap;        /* the smallest gap between the two lowest sectors that a tie was declared at (0: none) */
+    int32_t  ci_lowest_irrep;   /* irrep of the lowest root over all sectors at the end (-1: not scanned) */
+    char     declared[24];      /* the symmetry that the seed declares ("": none) */
+    int32_t  declared_is_irrep, declared_is_state; /* it is the name of an irrep of A / of the irrep of the final state */
 } aim_gasscf_sym_report;
 
 typedef struct aim_gasscf_state {
@@ -1838,6 +1854,10 @@ AIM_INTERNAL aim_wfn *aim_wfn_scf_shells_field(
     const double electric_field_xyz[3],
     double *scf_energy_out);
 AIM_INTERNAL void aim_gasscf_state_destroy(aim_gasscf_state *st);
+AIM_INTERNAL int32_t aim_gasscf_ci_ground_full(const aim_gasscf_state *st, double *c0_out, double *e_out, double *s2_out);
+AIM_INTERNAL int32_t aim_gasscf_ci_probe(
+    int32_t n_act, int32_t n_a, int32_t n_b, const int32_t *label, int32_t n_irrep, const double *h, const double *eri, int32_t *info,
+    double *e_blk, double *e_full, double *c_blk, double *c_full);
 /* ---- The point group in aim's own GASSCF (src/aim_gasscf_sym.c) ----
  * One object per run: the group of the integrals (the nuclear frame, the basis, S and the core Hamiltonian, as in the
  * native SCF), the verified reduced Fock passes and their counts. A run with sym.mode report or off, or in C1, builds
@@ -1856,6 +1876,8 @@ AIM_INTERNAL const aim_gasscf_sym_report *aim_gas_sym_report_get(const aim_gas_s
  * of their irreps (aim_gas_sym_pair_j). */
 AIM_INTERNAL int32_t aim_gas_sym_adapt(
     aim_gas_sym *gs, const double *S, int32_t m, int32_t n_inact, int32_t n_act, const int32_t *orb_space, double *C);
+AIM_INTERNAL int32_t aim_gas_sym_label(const aim_gas_sym *gs, int32_t p);
+AIM_INTERNAL int32_t aim_gas_sym_n_irrep(const aim_gas_sym *gs);
 AIM_INTERNAL double  aim_gas_sym_mask_eri(aim_gas_sym *gs, int32_t n_act, double *eri);
 AIM_INTERNAL double  aim_gas_sym_mask_h(aim_gas_sym *gs, int32_t n_act, double *h);
 AIM_INTERNAL int32_t aim_gas_sym_pair_j(
