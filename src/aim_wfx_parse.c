@@ -1289,6 +1289,10 @@ static int32_t aim_wfx_parse_basis_maps(const char *buf, aim_rdm_archive *archiv
             n_parent > (uint64_t)(SIZE_MAX / (size_t)n_child)) return AIM_ERR_PARSE;
         size_t n_values = (size_t)n_parent * (size_t)n_child;
         if (n_values > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+        /* A value takes two bytes of text at least, so the block cannot hold more than half its length in values; counts
+         * beyond that are refused before a buffer is sized from them, as the extents of a tensor block are (and the
+         * active-to-parent map, with one entry per function, is bounded by the same). */
+        if (n_values > (size_t)(close - begin) / 2u) return AIM_ERR_RANGE;
         double *real_values = (double *)malloc(n_values * sizeof(double));
         double *imag_values = NULL;
         uint64_t *active_map = NULL;

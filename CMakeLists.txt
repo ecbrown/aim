@@ -1592,8 +1592,8 @@ add_dependencies(test_cli_bundle_args_c aim_cli)
 aim_add_c_test_pair(c_h5_atomic_numbers h5_atomic_numbers LOCK h5_atomic_numbers_scratch)
 
 # Lines and extents that disagree with the counts of their own input: a .wfn with a repeated or missing line, an RDM tensor
-# whose declared extents the block cannot hold.
-aim_add_c_test_pair(c_input_layout input_layout LOCK input_layout_scratch CASES wfn_lines rdm_axis)
+# or basis map whose declared extents the block cannot hold.
+aim_add_c_test_pair(c_input_layout input_layout LOCK input_layout_scratch CASES wfn_lines rdm_axis basis_map)
 
 # What aim_wfn_write_wfx3 writes reads back as the same handle: the DIRAC HeH+ export (spinor blocks and a state catalog),
 # a scalar file, and the refusals that must stay.

@@ -12,6 +12,8 @@
  *              declare a tensor of 2^31 values made the loader ask for 16 GiB, or for 2^62 bytes. An extent that the
  *              block cannot hold (two bytes of text per value at least) is refused with AIM_ERR_RANGE before any
  *              allocation, the same status the extents that cannot be represented at all already had.
+ *   basis_map  The parent and function counts of an <AIM RDM Basis Map> sized its coefficient buffer the same way,
+ *              and are bounded by the block in the same way.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -239,8 +241,10 @@ static int case_wfn_lines(void)
 /* rdm_axis                                                                                                      */
 /* ------------------------------------------------------------------------------------------------------------- */
 
-/* A one-primitive helium state with its RDM archive; the two extents of the rank-1 tensor are given as text */
-static int build_rdm_wfx(char *out, size_t cap, const char *dim_a, const char *dim_b)
+/* A one-primitive helium state with its RDM archive; the counts of its basis map (parent functions, functions) and the
+ * two extents of the rank-1 tensor are given as text */
+static int build_rdm_wfx(char *out, size_t cap, const char *parent_count, const char *function_count,
+                         const char *dim_a, const char *dim_b)
 {
     const double c = 4.23777208123757632e-01; /* (1/pi)^(3/4) */
     /* two pieces: a string literal over 4095 characters is not portable ISO C */
@@ -282,10 +286,10 @@ static int build_rdm_wfx(char *out, size_t cap, const char *dim_a, const char *d
         "<AIM RDM Basis Map>\n<AIM RDM Basis ID>\n mo_basis\n</AIM RDM Basis ID>\n"
         "<AIM RDM Parent Basis ID>\n primitive_basis\n</AIM RDM Parent Basis ID>\n"
         "<AIM State ID>\n 42\n</AIM State ID>\n"
-        "<AIM RDM Parent Function Count>\n 1\n</AIM RDM Parent Function Count>\n"
-        "<AIM RDM Function Count>\n 1\n</AIM RDM Function Count>\n"
+        "<AIM RDM Parent Function Count>\n %s\n</AIM RDM Parent Function Count>\n"
+        "<AIM RDM Function Count>\n %s\n</AIM RDM Function Count>\n"
         "<AIM RDM Coefficients Real>\n %.17e\n</AIM RDM Coefficients Real>\n"
-        "</AIM RDM Basis Map>\n</AIM RDM Basis Maps>\n", c, c, c);
+        "</AIM RDM Basis Map>\n</AIM RDM Basis Maps>\n", c, c, parent_count, function_count, c);
     if (n < 0 || (size_t)n >= cap) return 0;
     int m = snprintf(out + n, cap - (size_t)n,
         "<AIM RDM Tensor Blocks>\n<AIM RDM Tensor Block>\n<AIM RDM Record ID>\n 7\n</AIM RDM Record ID>\n"
@@ -320,7 +324,7 @@ static int case_rdm_axis(void)
 
     /* the tensor of the fixture, 1 x 1, holds its one value: the control that the archive itself is sound */
     int32_t status = AIM_OK;
-    int ok = expect(build_rdm_wfx(text, sizeof(text), "1", "1") && write_file(path, text, strlen(text)),
+    int ok = expect(build_rdm_wfx(text, sizeof(text), "1", "1", "1", "1") && write_file(path, text, strlen(text)),
                     "write the RDM fixture");
     aim_wfn *control = ok ? aim_wfn_load_wfx_state_identity(path, &root, &status) : NULL;
     ok = ok && expect(control != NULL && status == AIM_OK, "the 1 x 1 tensor loads");
@@ -333,7 +337,8 @@ static int case_rdm_axis(void)
         {"2147483647", "1"}, {"2147483648", "1"}, {"1073741824", "536870912"}, {"1000", "1000"},
         {"18446744073709551615", "1"}, {"4294967296", "4294967296"}, {"1", "2147483647"}};
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
-        int written = build_rdm_wfx(text, sizeof(text), bad[i][0], bad[i][1]) && write_file(path, text, strlen(text));
+        int written = build_rdm_wfx(text, sizeof(text), "1", "1", bad[i][0], bad[i][1]) &&
+                      write_file(path, text, strlen(text));
         status = AIM_OK;
         aim_wfn *w = written ? aim_wfn_load_wfx_state_identity(path, &root, &status) : NULL;
         (void)snprintf(msg, sizeof(msg),
@@ -346,14 +351,65 @@ static int case_rdm_axis(void)
     return ok;
 }
 
+/* ------------------------------------------------------------------------------------------------------------- */
+/* basis_map                                                                                                     */
+/* ------------------------------------------------------------------------------------------------------------- */
+
+static int case_basis_map(void)
+{
+    const char *path = AIM_BINARY_DIR "/input_layout_map.wfx";
+    static char text[16384];
+    aim_wfx_state_selector root = {AIM_WFX_SELECT_NATIVE_ROOT, AIM_WFX_CI_UNRELAXED, -1, 1, 1, "A1"};
+    char msg[256];
+
+    /* the 1 x 1 map of the fixture holds its one coefficient: the control that the archive itself is sound */
+    int32_t status = AIM_OK;
+    int ok = expect(build_rdm_wfx(text, sizeof(text), "1", "1", "1", "1") && write_file(path, text, strlen(text)),
+                    "write the RDM fixture");
+    aim_wfn *control = ok ? aim_wfn_load_wfx_state_identity(path, &root, &status) : NULL;
+    ok = ok && expect(control != NULL && status == AIM_OK, "the 1 x 1 basis map loads");
+    aim_wfn_destroy(control);
+
+    /* counts that the block cannot hold: a coefficient block of 2^31 values (16 GiB), the same on the other side,
+     * 2^59 values (a request the allocator can never satisfy), and 10^6 values, small enough to allocate */
+    static const char *const bad[][2] = {
+        {"2147483647", "1"}, {"2147483648", "1"}, {"1", "2147483647"}, {"1073741824", "536870912"}, {"1000", "1000"}};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        int written = build_rdm_wfx(text, sizeof(text), bad[i][0], bad[i][1], "1", "1") &&
+                      write_file(path, text, strlen(text));
+        status = AIM_OK;
+        aim_wfn *w = written ? aim_wfn_load_wfx_state_identity(path, &root, &status) : NULL;
+        (void)snprintf(msg, sizeof(msg),
+                       "basis map counts %s x %s are refused as out of range before any allocation (status %d)",
+                       bad[i][0], bad[i][1], (int)status);
+        ok = expect(written && w == NULL && status == AIM_ERR_RANGE, msg) && ok;
+        aim_wfn_destroy(w);
+    }
+    /* counts that do not fit in 64 bits were refused before and still are */
+    static const char *const huge[][2] = {{"18446744073709551615", "1"}, {"4294967296", "4294967296"}};
+    for (size_t i = 0; i < sizeof(huge) / sizeof(huge[0]); ++i) {
+        int written = build_rdm_wfx(text, sizeof(text), huge[i][0], huge[i][1], "1", "1") &&
+                      write_file(path, text, strlen(text));
+        status = AIM_OK;
+        aim_wfn *w = written ? aim_wfn_load_wfx_state_identity(path, &root, &status) : NULL;
+        (void)snprintf(msg, sizeof(msg), "basis map counts %s x %s are refused (status %d)", huge[i][0], huge[i][1],
+                       (int)status);
+        ok = expect(written && w == NULL && status != AIM_OK, msg) && ok;
+        aim_wfn_destroy(w);
+    }
+    (void)remove(path);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     const char *which = argc > 1 ? argv[1] : "";
     int ok;
     if (strcmp(which, "wfn_lines") == 0) ok = case_wfn_lines();
     else if (strcmp(which, "rdm_axis") == 0) ok = case_rdm_axis();
+    else if (strcmp(which, "basis_map") == 0) ok = case_basis_map();
     else {
-        fprintf(stderr, "usage: test_input_layout wfn_lines|rdm_axis\n");
+        fprintf(stderr, "usage: test_input_layout wfn_lines|rdm_axis|basis_map\n");
         return 2;
     }
     if (!ok) return 1;
