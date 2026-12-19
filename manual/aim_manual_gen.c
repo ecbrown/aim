@@ -2661,7 +2661,7 @@ int main(int argc, char **argv)
                 "[appendix]\n"
                 "== Quantum chemistry programs\n\n"
                 "All %d QC program entries match the alphabetically ordered `AIM_QC_*` registry in `cmake/aim_qc_programs.cmake`.\n\n"
-                "Release `0.0.1` qualifies standalone AIM. External QC integrations are planned for `0.0.2`, starting with standard DIRAC.\n\n",
+                "Release `0.0.1` qualifies standalone AIM. Release `0.0.2` is the core release: its QC bridges are previews, and each host is qualified in its own patch release (LSDalton `0.0.2.1`, Dalton `0.0.2.2`, DIRAC `0.0.2.3`, ChronusQ `0.0.2.4`, then the remaining hosts).\n\n",
             n_progs);
 
     for (int i = 0; i < n_progs; ++i) {

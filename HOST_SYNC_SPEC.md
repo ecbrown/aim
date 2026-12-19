@@ -2,7 +2,7 @@
 
 Each bridge targets WFX export for representable states, AIM-H5 export where the host supports HDF5, and hosted C17 analysis of native data. Planned solver feedback lets a host use an AIM result in a later calculation step. For active-space proposals, the host supplies candidate orbitals, state and symmetry constraints, and the basins of interest. AIM supplies the regional overlap information. The host chooses a valid GASSCF occupation model, including the CASSCF case, and owns the next electronic-structure calculation. Verify and report these capabilities separately for each host and method.
 
-AIM 0.0.1 is a standalone release. External QC program integrations are planned for 0.0.2, starting with standard DIRAC. At integration signoff, use the exact host commit named by its passing end-to-end acceptance receipt for the signed annotated tag and verify it on GitHub, GitLab, and Gitea. For integration development, use host-specific AIM branches including `aim-dirac`, `aim-chronusq`, `aim-qcmaquis`, `aim-elemco`, `aim-lsdalton`, `aim-elk`, `aim-quantum-espresso`, and `aim-cp2k` for the full suite campaigns. Merge verified AIM changes into `master` and continue the host forks' development on `aim`.
+AIM 0.0.1 is a standalone release. AIM 0.0.2 is the core release of the library and CLI: every external QC bridge ships with it as a preview, and each host is qualified in its own patch release on the `v0.0.2` base, in the order LSDalton (0.0.2.1), Dalton (0.0.2.2), DIRAC (0.0.2.3) and ChronusQ (0.0.2.4), then the remaining hosts. At integration signoff, use the exact host commit named by its passing end-to-end acceptance receipt for the signed annotated tag and verify it on GitHub, GitLab, and Gitea. For integration development, use host-specific AIM branches including `aim-dirac`, `aim-chronusq`, `aim-qcmaquis`, `aim-elemco`, `aim-lsdalton`, `aim-elk`, `aim-quantum-espresso`, and `aim-cp2k` for the full suite campaigns. Merge verified AIM changes into `master` and continue the host forks' development on `aim`.
 
 The [contributor workflow](docs/qc-contributing.md) gives each documented host a clean-checkout command. It records separate native and AIM results and accepts pull requests on the relevant AIM or host integration branch.
 
@@ -88,7 +88,7 @@ marginals.
 
 ## Silent-failure classes in host exports
 
-Every host surveyed for 0.0.2 had at least one way to hand AIM a result that looked valid and was not. Each class below
+Every host surveyed for the 0.0.2 series had at least one way to hand AIM a result that looked valid and was not. Each class below
 names what went wrong, an observed instance, and the export record or check that turns it into a named, testable gap.
 A host integration is checked against every class before qualification; a class that does not apply is stated as such.
 

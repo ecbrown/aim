@@ -3,7 +3,7 @@
 Develop each integration on the maintainer's `aim` branch, with the official solver repository as `origin`.
 Keep the official Git history so later upstream changes can be merged and checked against the same native-state controls.
 
-AIM 0.0.1 qualifies the standalone library and CLI. External QC program integrations are planned for 0.0.2, with standard DIRAC first in the qualification queue. Additional programs follow as their acceptance cases pass. Apply the [native-state and observable acceptance criteria](HOST_SYNC_SPEC.md) to each case.
+AIM 0.0.1 is a standalone release. AIM 0.0.2 is the core release of the library and CLI: every external QC bridge ships with it as a preview, and each host is qualified in its own patch release on the `v0.0.2` base, in the order LSDalton (0.0.2.1), Dalton (0.0.2.2), DIRAC (0.0.2.3) and ChronusQ (0.0.2.4), then the remaining hosts. Additional programs follow as their acceptance cases pass. Apply the [native-state and observable acceptance criteria](HOST_SYNC_SPEC.md) to each case.
 
 | Solver | First qualification | Export and state evidence |
 | --- | --- | --- |
