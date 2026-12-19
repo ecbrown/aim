@@ -388,13 +388,13 @@ static void refine_checks(const aim_wfn *h2o)
     const char *name = "refine";
     aim_cp cp;
     double flat[14];
-    const double near[3] = {0.0, 1.14, -0.67};
-    int32_t rc = aim_refine_and_certify_cp(h2o, near, 1e-4, &cp);
+    const double near_point[3] = {0.0, 1.14, -0.67};
+    int32_t rc = aim_refine_and_certify_cp(h2o, near_point, 1e-4, &cp);
     check(rc == AIM_OK && cp.type == AIM_CP_BOND && cp.local_test_passed == 1 &&
               cp.krawczyk_radius >= 0.0 && cp.krawczyk_radius < 1e-4,
           "converged bond point", name);
     /* a large initial box is reduced until the local sampled test passes */
-    rc = aim_refine_and_certify_cp(h2o, near, 2.0, &cp);
+    rc = aim_refine_and_certify_cp(h2o, near_point, 2.0, &cp);
     check(rc == AIM_OK && cp.local_test_passed == 1 && cp.krawczyk_radius >= 0.0 && cp.krawczyk_radius < 2.0,
           "adaptive local test", name);
     /* far in the tail Newton does not get anywhere in its iteration budget */

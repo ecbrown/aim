@@ -193,7 +193,8 @@ int main(void)
     }
     printf("ok: --symmetry off\n");
 
-    /* --- 2. the guard of the consumer ------------------------------------------------------------------------- */
+#ifdef AIM_HAVE_HDF5
+    /* --- 2. the guard of the HDF5 project's consumer ---------------------------------------------------------- */
     {
         int32_t rep_arr[4] = {0, 1, 1, 3}, op_arr[4] = {0, 0, 1, 0}, fold_arr[4] = {1, 2, 1, 1};
         aim_flow_sink_contract c;
@@ -233,6 +234,9 @@ int main(void)
               "the representative without samples is refused");
     }
     printf("ok: the guard\n");
+#else
+    printf("skip: the BIE map consumer requires HDF5 project support\n");
+#endif
 
 #ifdef AIM_HAVE_HDF5
     /* --- 3. project runs, folded and full ---------------------------------------------------------------------- */

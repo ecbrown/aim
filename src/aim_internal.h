@@ -1257,7 +1257,7 @@ static inline void aim_sym_stage_add(const aim_ctx *ctx, int32_t which, int64_t 
 {
     if (ctx && ctx->sym_count && which >= 0 && which < AIM_SYM_STAGE_N) ctx->sym_count->stage_ns[which] += aim_sym_now_ns() - t0_ns;
 }
-static inline int64_t aim_sym_stage_ns(const aim_ctx *ctx, int32_t which)
+static inline AIM_MAYBE_UNUSED int64_t aim_sym_stage_ns(const aim_ctx *ctx, int32_t which)
 {
     return (ctx && ctx->sym_count && which >= 0 && which < AIM_SYM_STAGE_N) ? ctx->sym_count->stage_ns[which] : 0;
 }
@@ -1265,7 +1265,7 @@ static inline void aim_sym_work_add(const aim_ctx *ctx, int32_t which, int64_t n
 {
     if (ctx && ctx->sym_count && which >= 0 && which < AIM_SYM_WORK_N) ctx->sym_count->work[which] += n;
 }
-static inline int64_t aim_sym_work_count(const aim_ctx *ctx, int32_t which)
+static inline AIM_MAYBE_UNUSED int64_t aim_sym_work_count(const aim_ctx *ctx, int32_t which)
 {
     return (ctx && ctx->sym_count && which >= 0 && which < AIM_SYM_WORK_N) ? ctx->sym_count->work[which] : 0;
 }
@@ -1302,7 +1302,7 @@ AIM_INTERNAL int32_t aim_sym_orbital_matrix(
 /* aim_sym_orbital_rep: the matrix of operation op of grp on the n_no orbitals of wfn, U[m * n_no + n] = <phi_m | g phi_n>
  * (builds and frees the shells and the overlap on each call: a stage that needs several operations makes one
  * aim_sym_orbital and asks it for each). static inline: it has no caller inside the library, only in tests and in hosts. */
-static inline int32_t aim_sym_orbital_rep(const aim_wfn *wfn, const aim_sym_group *grp, int32_t op, double *U)
+static inline AIM_MAYBE_UNUSED int32_t aim_sym_orbital_rep(const aim_wfn *wfn, const aim_sym_group *grp, int32_t op, double *U)
 {
     aim_sym_orbital *o = NULL;
     int32_t rc = aim_sym_orbital_create(wfn, &o, NULL, 0);
@@ -1343,7 +1343,7 @@ AIM_INTERNAL int32_t aim_sym_certify_4c_orbital(const aim_wfx_4c_density *d, dou
  * and S_A(p, q) = int_A psi_p^+ psi_q (complex Hermitian, m x m, row-major real and imaginary parts; out may not alias in).
  * For orbitals that are real the matrices are real and this is U S U^T. A partner basin of a four-component run takes its AOM
  * from its representative's by this instead of from its own points. */
-static inline int32_t aim_sym_spinor_rotate_overlap(int32_t m, const double *Ur, const double *Ui, const double *Sr, const double *Si,
+static inline AIM_MAYBE_UNUSED int32_t aim_sym_spinor_rotate_overlap(int32_t m, const double *Ur, const double *Ui, const double *Sr, const double *Si,
                                                     double *Or, double *Oi)
 {
     if (m <= 0 || !Ur || !Ui || !Sr || !Si || !Or || !Oi) return AIM_ERR_ARG;

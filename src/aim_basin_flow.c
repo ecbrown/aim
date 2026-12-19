@@ -1526,17 +1526,17 @@ static int32_t aim_flow_grid_axis(double lo, double hi, int32_t n_uniform, const
     for (int32_t c = 0; c < n_cuts; ++c) {
         const double x = cuts[c];
         if (!(x > lo && x < hi)) continue;
-        int32_t near = -1;
+        int32_t near_idx = -1;
         double near_gap = 1e300;
         for (int32_t i = 1; i < n; ++i) {
             const double gap = fabs(edge[i] - x);
             const double cell = fmin(edge[i] - edge[i - 1], edge[i + 1] - edge[i]);
-            if (gap < 0.3 * cell && gap < near_gap) { near = i; near_gap = gap; }
+            if (gap < 0.3 * cell && gap < near_gap) { near_idx = i; near_gap = gap; }
         }
         int dup = 0;
         for (int32_t i = 0; i <= n; ++i) if (fabs(edge[i] - x) < 1e-9 * (hi - lo)) dup = 1;
         if (dup) continue;
-        if (near >= 0) { edge[near] = x; continue; }
+        if (near_idx >= 0) { edge[near_idx] = x; continue; }
         if (n >= AIM_FLOW_GRID_MAX_CELLS) continue;
         int32_t j = n;
         while (j > 0 && edge[j] > x) { edge[j + 1] = edge[j]; --j; }

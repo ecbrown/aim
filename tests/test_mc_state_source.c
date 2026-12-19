@@ -24,7 +24,7 @@ static int expect(int cond, const char *msg)
     return cond;
 }
 
-static int near(double got, double want, double rel)
+static int nearly_equal(double got, double want, double rel)
 {
     return fabs(got - want) <= rel * fabs(want) + 1e-16;
 }
@@ -54,7 +54,7 @@ int main(void)
     aim_mc_state_info info;
     if (!expect(aim_mc_state_attach_electrons_wfn(mc, lih) == AIM_OK && aim_mc_state_get_info(mc, &info) == AIM_OK &&
                 info.has_electrons == 1 && info.total_species == 1 && info.n_quantum_species == 0 && info.n_electrons == 4.0 &&
-                near(info.tr_gamma_mc, 4.0, 1e-14), "attach LiH: one species, four electrons, tr Gamma_MC = 4")) goto done;
+                nearly_equal(info.tr_gamma_mc, 4.0, 1e-14), "attach LiH: one species, four electrons, tr Gamma_MC = 4")) goto done;
     if (!expect(aim_mc_state_as_kinetic_source(NULL, &kin, &n_scratch) == AIM_ERR_ARG &&
                 aim_mc_state_as_kinetic_source(mc, NULL, &n_scratch) == AIM_ERR_ARG &&
                 aim_mc_state_as_kinetic_source(mc, &kin, NULL) == AIM_ERR_ARG &&
@@ -70,7 +70,7 @@ int main(void)
         double G = 0.0, K = 0.0, rho = 0.0, g[3], H[9], lap = 0.0, Gb = 0.0, Kb = 0.0;
         if (!expect(kin(mc, pts + 3 * i, scratch, &G, &K) == AIM_OK &&
                     aim_eval_density_batch(ctx, lih, 1, pts + 3 * i, 2, 1, &rho, g, H, &lap, &Gb, &Kb) == AIM_OK &&
-                    near(G, Gb, 1e-13) && near(K, Kb, 1e-13) && Gb > 0.0,
+                    nearly_equal(G, Gb, 1e-13) && nearly_equal(K, Kb, 1e-13) && Gb > 0.0,
                     "kinetic callback of the electrons: the G and K of the wavefunction")) {
             fprintf(stderr, "      point %d: callback G %.12g K %.12g, wavefunction G %.12g K %.12g\n", i, G, K, Gb, Kb);
             goto done;
@@ -88,7 +88,7 @@ int main(void)
     const double prim_exp[1] = {50.0}, occ[1] = {1.0}, mo[1] = {c_s}, cx[3] = {cH[0], cH[1], cH[2]};
     if (!expect(aim_mc_state_add_species_gto(mc, "H+", m_proton, 1.0, 0.5, AIM_MC_FERMION, 1.0, 1, cx, prim_type, prim_exp, 1, occ, mo, NULL) == AIM_OK &&
                 aim_mc_state_get_info(mc, &info) == AIM_OK && info.total_species == 2 && info.n_quantum_species == 1 &&
-                near(info.tr_gamma_mc, 4.0 + 1.0 / m_proton, 1e-14), "add the proton: two species, tr Gamma_MC = 4 + m_e / m_p")) goto done;
+                nearly_equal(info.tr_gamma_mc, 4.0 + 1.0 / m_proton, 1e-14), "add the proton: two species, tr Gamma_MC = 4 + m_e / m_p")) goto done;
     free(scratch);
     n_scratch = -1;
     if (!expect(aim_mc_state_as_kinetic_source(mc, &kin, &n_scratch) == AIM_OK && n_scratch > 0, "kinetic source of the two species")) goto done;
@@ -99,8 +99,8 @@ int main(void)
         double G = 0.0, K = 0.0, gamma = 0.0, rho_s[2], G_s[2], K_s[2];
         if (!expect(kin(mc, near_proton, scratch, &G, &K) == AIM_OK &&
                     aim_mc_state_eval_point(mc, near_proton, &gamma, NULL, NULL, rho_s, G_s, K_s) == AIM_OK &&
-                    near(G, G_s[0] + G_s[1], 1e-13) && near(K, K_s[0] + K_s[1], 1e-13) && G_s[1] > 10.0 * G_s[0] &&
-                    near(gamma, rho_s[0] + rho_s[1] / m_proton, 1e-13) && rho_s[1] > 100.0,
+                    nearly_equal(G, G_s[0] + G_s[1], 1e-13) && nearly_equal(K, K_s[0] + K_s[1], 1e-13) && G_s[1] > 10.0 * G_s[0] &&
+                    nearly_equal(gamma, rho_s[0] + rho_s[1] / m_proton, 1e-13) && rho_s[1] > 100.0,
                     "two species: the callback is the sum of the species' G and K, Gamma_MC the electrons plus m_e / m_p of the proton")) {
             fprintf(stderr, "      callback G %.12g K %.12g, species G %.12g + %.12g, K %.12g + %.12g, gamma %.12g\n", G, K, G_s[0], G_s[1],
                     K_s[0], K_s[1], gamma);
@@ -110,7 +110,7 @@ int main(void)
 
     /* attaching H2 over LiH replaces the electrons: two of them, the proton kept, and the electronic G is that of H2 */
     if (!expect(aim_mc_state_attach_electrons_wfn(mc, h2) == AIM_OK && aim_mc_state_get_info(mc, &info) == AIM_OK &&
-                info.n_electrons == 2.0 && info.total_species == 2 && near(info.tr_gamma_mc, 2.0 + 1.0 / m_proton, 1e-14),
+                info.n_electrons == 2.0 && info.total_species == 2 && nearly_equal(info.tr_gamma_mc, 2.0 + 1.0 / m_proton, 1e-14),
                 "attach H2 over LiH: two electrons, the proton kept, tr Gamma_MC = 2 + m_e / m_p")) goto done;
     free(scratch);
     n_scratch = -1;
@@ -123,7 +123,7 @@ int main(void)
         double rho = 0.0, g[3], H[9], lap = 0.0, Gb = 0.0, Kb = 0.0;
         if (!expect(kin(mc, p, scratch, &G, &K) == AIM_OK && aim_mc_state_eval_point(mc, p, &gamma, NULL, NULL, rho_s, G_s, K_s) == AIM_OK &&
                     aim_eval_density_batch(ctx, h2, 1, p, 2, 1, &rho, g, H, &lap, &Gb, &Kb) == AIM_OK &&
-                    near(G_s[0], Gb, 1e-13) && near(K_s[0], Kb, 1e-13) && near(rho_s[0], rho, 1e-13) && near(G, G_s[0] + G_s[1], 1e-13),
+                    nearly_equal(G_s[0], Gb, 1e-13) && nearly_equal(K_s[0], Kb, 1e-13) && nearly_equal(rho_s[0], rho, 1e-13) && nearly_equal(G, G_s[0] + G_s[1], 1e-13),
                     "after the replacement the electronic species is H2: its density, G and K, and the callback is the sum")) {
             fprintf(stderr, "      electronic G %.12g (H2 %.12g), rho %.12g (H2 %.12g)\n", G_s[0], Gb, rho_s[0], rho);
             goto done;

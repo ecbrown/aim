@@ -328,8 +328,8 @@ static int check_zeros(void)
         CHECK(check_point(w, cp.xyz, &mask, "bond point") == 0 && mask == 0, "bond point: mask 0x%02x", (unsigned)mask);
         double u[3] = {H[0] - O[0], H[1] - O[1], H[2] - O[2]};
         double n = sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
-        double near[3] = {cp.xyz[0] + 1e-9 * u[0] / n, cp.xyz[1] + 1e-9 * u[1] / n, cp.xyz[2] + 1e-9 * u[2] / n};
-        CHECK(check_point(w, near, &mask, "beside the bond point") == 0 && (mask & 2), "beside the bond point: 0x%02x",
+        double near_point[3] = {cp.xyz[0] + 1e-9 * u[0] / n, cp.xyz[1] + 1e-9 * u[1] / n, cp.xyz[2] + 1e-9 * u[2] / n};
+        CHECK(check_point(w, near_point, &mask, "beside the bond point") == 0 && (mask & 2), "beside the bond point: 0x%02x",
               (unsigned)mask);
         aim_wfn_destroy(w);
     }

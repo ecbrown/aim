@@ -100,11 +100,11 @@ AIM_INTERNAL int32_t aim_h5_write_symmetry(
             double *ro = (double *)calloc((size_t)n, sizeof(double));
             double *rcl = (double *)calloc((size_t)n, sizeof(double));
             int32_t *kept = (int32_t *)calloc((size_t)n, sizeof(int32_t));
-            int32_t *near = (int32_t *)calloc((size_t)n, sizeof(int32_t));
+            int32_t *near_miss = (int32_t *)calloc((size_t)n, sizeof(int32_t));
             int32_t *lowb = (int32_t *)calloc((size_t)n, sizeof(int32_t));
             int32_t *wobs = (int32_t *)calloc((size_t)n, sizeof(int32_t));
             char *names = (char *)calloc((size_t)n, AIM_H5_SYM_NAME);
-            if (!R || !det || !rr || !rg || !ra || !rlk || !ru || !ro || !rcl || !kept || !near || !lowb || !wobs || !names) {
+            if (!R || !det || !rr || !rg || !ra || !rlk || !ru || !ro || !rcl || !kept || !near_miss || !lowb || !wobs || !names) {
                 ok = 0;
             } else {
                 for (int32_t k = 0; k < n; ++k) {
@@ -118,7 +118,7 @@ AIM_INTERNAL int32_t aim_h5_write_symmetry(
                     ro[k] = st->ops[k].res_occupation;
                     rcl[k] = st->ops[k].res_closure;
                     kept[k] = st->ops[k].kept;
-                    near[k] = st->ops[k].near_miss;
+                    near_miss[k] = st->ops[k].near_miss;
                     lowb[k] = st->ops[k].lower_bound;
                     wobs[k] = st->ops[k].worst_obs;
                     snprintf(names + (size_t)k * AIM_H5_SYM_NAME, AIM_H5_SYM_NAME, "%s", st->ops[k].name);
@@ -126,7 +126,7 @@ AIM_INTERNAL int32_t aim_h5_write_symmetry(
                 ok = aim_h5_h5_put_f64_arr(go, "R", 2, d2, R) &&
                      aim_h5_h5_put_f64_arr(go, "det", 1, d1, det) &&
                      aim_h5_h5_put_i32_arr(go, "kept", 1, d1, kept) &&
-                     aim_h5_h5_put_i32_arr(go, "near_miss", 1, d1, near) &&
+                     aim_h5_h5_put_i32_arr(go, "near_miss", 1, d1, near_miss) &&
                      aim_h5_h5_put_i32_arr(go, "lower_bound", 1, d1, lowb) &&
                      aim_h5_h5_put_i32_arr(go, "worst_observable", 1, d1, wobs) &&
                      aim_h5_h5_put_f64_arr(go, "residual_rho", 1, d1, rr) &&
@@ -139,7 +139,7 @@ AIM_INTERNAL int32_t aim_h5_write_symmetry(
                      aim_h5_h5_put_str_arr(go, "name", (size_t)n, AIM_H5_SYM_NAME, names);
             }
             free(R); free(det); free(rr); free(rg); free(ra); free(rlk); free(ru); free(ro); free(rcl);
-            free(kept); free(near); free(lowb); free(wobs); free(names);
+            free(kept); free(near_miss); free(lowb); free(wobs); free(names);
             H5Gclose(go);
         }
     }
@@ -230,7 +230,7 @@ int32_t aim_h5_read_symmetry_ops(const char *h5_path, int32_t max_ops, aim_h5_sy
         size_t n = 0, nn = 0, stride = 0;
         double *det = aim_h5_h5_read_f64_all(go, "det", NULL, NULL, &n);
         int32_t *kept = aim_h5_h5_read_i32_all(go, "kept", NULL, NULL, &nn);
-        int32_t *near = aim_h5_h5_read_i32_all(go, "near_miss", NULL, NULL, &nn);
+        int32_t *near_miss = aim_h5_h5_read_i32_all(go, "near_miss", NULL, NULL, &nn);
         int32_t *lowb = aim_h5_h5_read_i32_all(go, "lower_bound", NULL, NULL, &nn);
         int32_t *wobs = aim_h5_h5_read_i32_all(go, "worst_observable", NULL, NULL, &nn);
         double *rr = aim_h5_h5_read_f64_all(go, "residual_rho", NULL, NULL, &nn);
@@ -241,7 +241,7 @@ int32_t aim_h5_read_symmetry_ops(const char *h5_path, int32_t max_ops, aim_h5_sy
         double *ro = aim_h5_h5_read_f64_all(go, "residual_occupation", NULL, NULL, &nn);
         double *rcl = aim_h5_h5_read_f64_all(go, "residual_closure", NULL, NULL, &nn);
         char *names = aim_h5_h5_read_str_arr(go, "name", &nn, &stride);
-        if (det && kept && near && lowb && wobs && rr && rg && ra && names && n <= INT32_MAX) {
+        if (det && kept && near_miss && lowb && wobs && rr && rg && ra && names && n <= INT32_MAX) {
             *n_out = (int32_t)n;
             rc = AIM_OK;
             if (out) {
@@ -250,7 +250,7 @@ int32_t aim_h5_read_symmetry_ops(const char *h5_path, int32_t max_ops, aim_h5_sy
                     snprintf(out[k].name, sizeof(out[k].name), "%s", names + k * stride);
                     out[k].det = det[k];
                     out[k].kept = kept[k];
-                    out[k].near_miss = near[k];
+                    out[k].near_miss = near_miss[k];
                     out[k].lower_bound = lowb[k];
                     out[k].worst_observable = wobs[k];
                     out[k].residual_rho = rr[k];
@@ -265,7 +265,7 @@ int32_t aim_h5_read_symmetry_ops(const char *h5_path, int32_t max_ops, aim_h5_sy
         } else {
             rc = AIM_ERR_PARSE;
         }
-        free(det); free(kept); free(near); free(lowb); free(wobs); free(rr); free(rg); free(ra); free(names);
+        free(det); free(kept); free(near_miss); free(lowb); free(wobs); free(rr); free(rg); free(ra); free(names);
         free(rlk); free(ru); free(ro); free(rcl);
         H5Gclose(go);
     }

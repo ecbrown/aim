@@ -1411,7 +1411,7 @@ static int32_t sym_wfn_live_centres(const aim_wfn *wfn, uint8_t *live)
     for (int32_t a = 0; a < nat; ++a) live[a] = 1u;
     if (!wfn->atomic_Z || !wfn->atom_xyz) return n_live;
     const int32_t n_terms = wfn->ao_term_off ? wfn->ao_term_off[wfn->nao] : 0;
-    const double near = 1e-9;
+    const double near_tol = 1e-9;
     for (int32_t a = 0; a < nat; ++a) {
         if (wfn->atomic_Z[a] != 0.0) continue;
         const double *c = wfn->atom_xyz + 3 * (size_t)a;
@@ -1422,11 +1422,11 @@ static int32_t sym_wfn_live_centres(const aim_wfn *wfn, uint8_t *live)
         }
         for (int32_t t = 0; t < n_terms && !carries; ++t) {
             const double *x = wfn->terms[t].center;
-            carries = fabs(x[0] - c[0]) <= near && fabs(x[1] - c[1]) <= near && fabs(x[2] - c[2]) <= near;
+            carries = fabs(x[0] - c[0]) <= near_tol && fabs(x[1] - c[1]) <= near_tol && fabs(x[2] - c[2]) <= near_tol;
         }
         for (int32_t t = 0; t < wfn->n_edf && wfn->edf_terms && !carries; ++t) {
             const double *x = wfn->edf_terms[t].center;
-            carries = fabs(x[0] - c[0]) <= near && fabs(x[1] - c[1]) <= near && fabs(x[2] - c[2]) <= near;
+            carries = fabs(x[0] - c[0]) <= near_tol && fabs(x[1] - c[1]) <= near_tol && fabs(x[2] - c[2]) <= near_tol;
         }
         if (!carries) { live[a] = 0u; --n_live; }
     }

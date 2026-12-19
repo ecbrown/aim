@@ -823,9 +823,9 @@ static int test_box(void)
     /* a box whose face lies a hair beyond a node (the ratio is 2 and the innermost radius 1e-3, so that 0.032 is a node): the
      * last shell of the build is then a hair from the one before, and the multipole approximate density is still the multipole approximate density of the box of 0.032 */
     {
-        const aim_multipole_approx_density_options base = {0, 0, 0.0, 0.032, 2.0}, near = {0, 0, 0.0, 0.032 * (1.0 + 1.4e-10), 2.0};
+        const aim_multipole_approx_density_options base = {0, 0, 0.0, 0.032, 2.0}, nearby = {0, 0, 0.0, 0.032 * (1.0 + 1.4e-10), 2.0};
         int32_t st0 = 0, st1 = 0;
-        aim_multipole_approx_density *c0 = aim_multipole_approx_density_build_source(ctx, &src, &base, &st0), *c1 = aim_multipole_approx_density_build_source(ctx, &src, &near, &st1);
+        aim_multipole_approx_density *c0 = aim_multipole_approx_density_build_source(ctx, &src, &base, &st0), *c1 = aim_multipole_approx_density_build_source(ctx, &src, &nearby, &st1);
         CHECK(c0 && c1 && st0 == AIM_OK && st1 == AIM_OK, "box: a face a hair beyond a node: build status %d, %d", (int)st0, (int)st1);
         double worst = 0.0;
         for (int i = 1; i <= 100; ++i) {
