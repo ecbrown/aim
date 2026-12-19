@@ -1044,6 +1044,73 @@ AIM_INTERNAL int32_t aim_wfx_check_unique_blocks(const char *buf, const char *en
     return AIM_OK;
 }
 
+/* The values of the block <name>: how many whitespace-separated tokens it holds; -1 when it is absent */
+static long aim_wfx_block_token_count(const char *buf, const char *end, const char *name)
+{
+    const char *v = NULL, *e = NULL;
+    if (aim_wfx_unique_block(buf, end, name, &v, &e) <= 0) return -1;
+    long n = 0;
+    for (const char *p = v; p < e; ) {
+        while (p < e && isspace((unsigned char)*p)) ++p;
+        if (p >= e) break;
+        ++n;
+        while (p < e && !isspace((unsigned char)*p)) ++p;
+    }
+    return n;
+}
+
+/* <Number of EDF Primitives> and the <EDF Primitive ...> arrays agree (the effective core potential's core density, which
+ * the arrays carry and the count gates). An array without the count, or with another count, loaded as a molecule without
+ * its core density, rc 0 (B37); refused here with the block named. *count_out is the declared count, 0 when there is
+ * none, and every array is as long as it. */
+AIM_INTERNAL int32_t aim_wfx_check_edf_count(const char *buf, const char *end, int32_t *count_out)
+{
+    static const struct { const char *name; long per; } arrays[] = {
+        {"EDF Primitive Centers", 1}, {"EDF Primitive Types", 1}, {"EDF Primitive Exponents", 1},
+        {"EDF Primitive Coefficients", 1}, {"EDF Primitive Exponents Lx Ly Lz", 3}};
+    int32_t declared = 0;
+    int have_count = 0;
+    const char *v = NULL, *e = NULL;
+    const int found = aim_wfx_unique_block(buf, end, "Number of EDF Primitives", &v, &e);
+    if (found < 0) return AIM_ERR_PARSE;
+    if (found) {
+        have_count = 1;
+        const char *p = v;
+        if (!aim_read_ints(&p, 1u, &declared) || p > e || declared < 0) {
+            char tok[48];
+            aim_wfx_token_excerpt(v, e, tok, sizeof(tok));
+            aim_error_detail_set("<Number of EDF Primitives>: a count of 0 or more is expected, found \"%s\"", tok);
+            return AIM_ERR_PARSE;
+        }
+        while (p < e && isspace((unsigned char)*p)) ++p;
+        if (p < e) {
+            aim_error_detail_set("<Number of EDF Primitives>: one count is expected, and text follows it");
+            return AIM_ERR_PARSE;
+        }
+    }
+    for (size_t i = 0; i < sizeof(arrays) / sizeof(arrays[0]); ++i) {
+        const long held = aim_wfx_block_token_count(buf, end, arrays[i].name);
+        if (held < 0) {
+            if (aim_wfx_unique_block(buf, end, arrays[i].name, NULL, NULL) < 0) return AIM_ERR_PARSE; /* twice, or unclosed */
+            if (declared > 0 && arrays[i].per == 1) {
+                aim_error_detail_set("<Number of EDF Primitives> is %d and the EDF array <%s> is missing: the core density "
+                                     "of an effective core potential needs all its EDF arrays", (int)declared, arrays[i].name);
+                return AIM_ERR_PARSE;
+            }
+            continue;
+        }
+        if (held != (long)declared * arrays[i].per) {
+            aim_error_detail_set("<Number of EDF Primitives> is %s%d and the EDF array <%s> holds %ld values (%ld expected): "
+                                 "the count and the arrays must agree, or the core density of an effective core potential "
+                                 "is dropped", have_count ? "" : "absent, taken as ", (int)declared, arrays[i].name, held,
+                                 (long)declared * arrays[i].per);
+            return AIM_ERR_PARSE;
+        }
+    }
+    if (count_out) *count_out = declared;
+    return AIM_OK;
+}
+
 AIM_INTERNAL int32_t aim_wfx_parse_integral_classes(const char *v, const char *e, int32_t cls[4])
 {
     static const char tag[] = "AIM Two-Electron Integral Classes";
@@ -3651,7 +3718,8 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         if (fail == AIM_OK && has_frames && !strstr(buf, "<Time Step Index>")) {
             wfn->em_time_step_index = local_meta.time_step_index;
         }
-        /* Optional <Number of EDF Primitives> (ECP / core electron density restoration) */
+        /* Optional <Number of EDF Primitives> (ECP / core electron density restoration): the arrays and their count agree */
+        if (fail == AIM_OK) fail = aim_wfx_check_edf_count(buf, NULL, NULL);
         const char *s_nedf = (fail == AIM_OK) ? aim_find_xml_tag(buf, "<Number of EDF Primitives>") : NULL;
         if (s_nedf) {
             int32_t n_edf = 0;

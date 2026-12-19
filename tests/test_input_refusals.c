@@ -11,6 +11,7 @@
  *        the energy manifest, malformed or duplicated, were dropped and the file converted; STATE and IDENTITY were cut
  *   B35  a hexadecimal float (0x10) in a numeric block is not a number: strtod read it as 16.0
  *   B36  a block that appears twice: the first was used and the second ignored
+ *   B37  EDF arrays with a missing or zero <Number of EDF Primitives>: the ECP core density was dropped
  */
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
@@ -98,6 +99,25 @@ static char *duplicate_block(char *text, const char *tag, const char *inner)
     strcat(out, inner);
     strcat(out, close);
     strcat(out, "\n");
+    strcat(out, b);
+    free(text);
+    return out;
+}
+
+/* The text without the block <tag> ... </tag>; the input is freed */
+static char *drop_block(char *text, const char *tag)
+{
+    char open[160], close[160];
+    snprintf(open, sizeof(open), "<%s>", tag);
+    snprintf(close, sizeof(close), "</%s>", tag);
+    char *a = text ? strstr(text, open) : NULL;
+    char *b = a ? strstr(a, close) : NULL;
+    if (!b) { free(text); return NULL; }
+    b += strlen(close);
+    if (*b == '\n') ++b;
+    char *out = (char *)calloc(strlen(text) + 1u, 1u);
+    if (!out) { free(text); return NULL; }
+    memcpy(out, text, (size_t)(a - text));
     strcat(out, b);
     free(text);
     return out;
@@ -333,6 +353,25 @@ static void test_duplicate_blocks(void)
     expect_accepted("the four-component file once", read_text(AIM_SOURCE_DIR "/tests/data/tilted_gaussian_pair_4c.wfx"), LOAD_4C);
 }
 
+/* B37: EDF arrays need their count */
+static void test_edf_count(void)
+{
+    char *base = read_text(AIM_SOURCE_DIR "/tests/data/nah_ecp_pyscf.wfx");
+    CHECK(base != NULL, "read the ECP fixture");
+    if (!base) return;
+    expect_accepted("the ECP export as written", read_text(AIM_SOURCE_DIR "/tests/data/nah_ecp_pyscf.wfx"), LOAD_SCALAR);
+    expect_refused("EDF count 0 with the arrays", set_block(read_text(AIM_SOURCE_DIR "/tests/data/nah_ecp_pyscf.wfx"),
+                                                             "Number of EDF Primitives", "\n 0\n"),
+                   LOAD_SCALAR, "Number of EDF Primitives", "EDF");
+    expect_refused("EDF arrays without the count", drop_block(read_text(AIM_SOURCE_DIR "/tests/data/nah_ecp_pyscf.wfx"),
+                                                               "Number of EDF Primitives"),
+                   LOAD_SCALAR, "Number of EDF Primitives", "EDF");
+    expect_refused("EDF count short of the arrays", set_block(read_text(AIM_SOURCE_DIR "/tests/data/nah_ecp_pyscf.wfx"),
+                                                               "Number of EDF Primitives", "\n 2\n"),
+                   LOAD_SCALAR, "EDF Primitive", "EDF");
+    free(base);
+}
+
 #ifdef AIM_HAVE_HDF5
 /* /system/<name> of an AIM-H5 container: n doubles (or ints when is_int) into out; 1 when read */
 static int read_system(const char *h5, const char *name, int is_int, size_t n, void *out)
@@ -480,6 +519,7 @@ int main(void)
     test_hex_floats();
     test_decimal_spellings();
     test_duplicate_blocks();
+    test_edf_count();
     test_operator_records();
     test_manifest_labels();
     if (g_fail) return 1;
