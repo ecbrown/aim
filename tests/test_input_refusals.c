@@ -10,6 +10,7 @@
  *   B34  the host operator records (integral classes, small-small model and its energy, small-component charges) and
  *        the energy manifest, malformed or duplicated, were dropped and the file converted; STATE and IDENTITY were cut
  *   B35  a hexadecimal float (0x10) in a numeric block is not a number: strtod read it as 16.0
+ *   B36  a block that appears twice: the first was used and the second ignored
  */
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
@@ -73,6 +74,30 @@ static char *set_first_token(char *text, const char *tag, const char *token)
     if (!out) { free(text); return NULL; }
     memcpy(out, text, (size_t)(a - text));
     strcat(out, token);
+    strcat(out, b);
+    free(text);
+    return out;
+}
+
+/* The text with the block <tag> ... </tag> followed by a copy of it with the given inner text; the input is freed */
+static char *duplicate_block(char *text, const char *tag, const char *inner)
+{
+    char open[160], close[160];
+    snprintf(open, sizeof(open), "<%s>", tag);
+    snprintf(close, sizeof(close), "</%s>", tag);
+    char *a = text ? strstr(text, open) : NULL;
+    char *b = a ? strstr(a, close) : NULL;
+    if (!b) { free(text); return NULL; }
+    b += strlen(close);
+    if (*b == '\n') ++b;
+    char *out = (char *)calloc(strlen(text) + strlen(open) + strlen(close) + strlen(inner) + 8u, 1u);
+    if (!out) { free(text); return NULL; }
+    memcpy(out, text, (size_t)(b - text));
+    strcat(out, open);
+    strcat(out, "\n");
+    strcat(out, inner);
+    strcat(out, close);
+    strcat(out, "\n");
     strcat(out, b);
     free(text);
     return out;
@@ -285,6 +310,29 @@ static void test_decimal_spellings(void)
     free(j2);
 }
 
+/* B36: a block that appears twice is refused, the first is not used silently */
+static void test_duplicate_blocks(void)
+{
+    expect_refused("a second <Nuclear Cartesian Coordinates>",
+                   duplicate_block(lih(), "Nuclear Cartesian Coordinates", " 0.0 0.0 0.0\n 0.0 0.0 6.0\n"), LOAD_SCALAR,
+                   "Nuclear Cartesian Coordinates", "twice");
+    expect_refused("a second <Number of Electrons>", duplicate_block(lih(), "Number of Electrons", " 2\n"), LOAD_SCALAR, "Number of Electrons",
+                   "twice");
+    expect_refused("a second <Primitive Exponents>", duplicate_block(lih(), "Primitive Exponents", " 1.0\n"), LOAD_SCALAR, "Primitive Exponents",
+                   "twice");
+    expect_refused("a second <Molecular Orbital Occupation Numbers>",
+                   duplicate_block(lih(), "Molecular Orbital Occupation Numbers", " 2.0\n"), LOAD_SCALAR,
+                   "Molecular Orbital Occupation Numbers", "twice");
+    expect_accepted("the file once", lih(), LOAD_SCALAR);
+
+    /* the four-component loader and the converter refuse the same */
+    expect_refused("a second <Nuclear Cartesian Coordinates> in a four-component file",
+                   duplicate_block(read_text(AIM_SOURCE_DIR "/tests/data/tilted_gaussian_pair_4c.wfx"),
+                                   "Nuclear Cartesian Coordinates", " 0.0 0.0 0.0 0.0 0.0 9.0\n"),
+                   LOAD_4C, "Nuclear Cartesian Coordinates", "twice");
+    expect_accepted("the four-component file once", read_text(AIM_SOURCE_DIR "/tests/data/tilted_gaussian_pair_4c.wfx"), LOAD_4C);
+}
+
 #ifdef AIM_HAVE_HDF5
 /* /system/<name> of an AIM-H5 container: n doubles (or ints when is_int) into out; 1 when read */
 static int read_system(const char *h5, const char *name, int is_int, size_t n, void *out)
@@ -431,6 +479,7 @@ int main(void)
 {
     test_hex_floats();
     test_decimal_spellings();
+    test_duplicate_blocks();
     test_operator_records();
     test_manifest_labels();
     if (g_fail) return 1;

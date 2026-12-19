@@ -2825,6 +2825,7 @@ static int32_t aim_h5_write_raw_wfx_into_mol_root(
      * same way as aim_wfx_is_four_component and the loaders read it (RELEASE_BLOCKERS B23). */
     int is_4c = aim_wfx_is_four_component(canonical) ||
                 (strstr(canonical, "<Small Component Primitive Count>") != NULL);
+    if (ok && aim_wfx_check_unique_blocks(canonical, canonical + first_len) != AIM_OK) ok = 0; /* the detail names the block */
     if (ok) {
         if (is_4c) {
             if (file_root == mol_root) (void)aim_h5_h5_replace_str_attr(file_root, "source_format", "PGA-WFX-2.0");

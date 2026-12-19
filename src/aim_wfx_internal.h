@@ -70,6 +70,7 @@ AIM_INTERNAL void aim_native_terms_text_free(aim_native_terms_text *t);
  * the block and what is wrong. */
 AIM_INTERNAL int aim_wfx_unique_block(
     const char *buf, const char *end, const char *name, const char **inner_out, const char **inner_end_out);
+AIM_INTERNAL int32_t aim_wfx_check_unique_blocks(const char *buf, const char *end);
 AIM_INTERNAL int32_t aim_wfx_parse_integral_classes(const char *v, const char *e, int32_t cls[4]);
 AIM_INTERNAL int32_t aim_wfx_parse_ss_model(const char *v, const char *e, char out[32]);
 AIM_INTERNAL int32_t aim_wfx_parse_single_real(const char *tag, const char *v, const char *e, double *out);

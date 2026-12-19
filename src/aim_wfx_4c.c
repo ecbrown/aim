@@ -1922,6 +1922,14 @@ static aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame_pair(
         if (status_out) *status_out = AIM_ERR_RANGE;
         return NULL;
     }
+    {
+        const int32_t unique_rc = aim_wfx_check_unique_blocks(buf, NULL);
+        if (unique_rc != AIM_OK) {
+            free(mat_buf);
+            if (status_out) *status_out = unique_rc;
+            return NULL;
+        }
+    }
     aim_rdm_archive *archive = NULL;
     aim_rdm_wfx_link one = {0}, pair = {0};
     int32_t status = AIM_OK;

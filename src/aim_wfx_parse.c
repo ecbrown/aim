@@ -1023,6 +1023,27 @@ AIM_INTERNAL int aim_wfx_unique_block(
     return 1;
 }
 
+/* The blocks a WFX loader reads once. A block given twice was read from its first copy and its second ignored, so a file
+ * whose two copies differ loaded as one object while its text said another (B36); the second is refused, as the
+ * four-component reader refuses a repeated count. buf is the document of one instant: a time-dependent file is
+ * materialised first, so that each frame's own copy is the only one in view. */
+AIM_INTERNAL int32_t aim_wfx_check_unique_blocks(const char *buf, const char *end)
+{
+    static const char *const names[] = {
+        "Number of Nuclei", "Number of Primitives", "Number of Occupied Molecular Orbitals", "Number of Electrons",
+        "Number of Alpha Electrons", "Number of Beta Electrons", "Nuclear Charges", "Nuclear Cartesian Coordinates",
+        "Primitive Centers", "Primitive Types", "Primitive Exponents", "Primitive Exponents Lx Ly Lz",
+        "Molecular Orbital Occupation Numbers", "Molecular Orbital Spin Types", "Molecular Orbital Primitive Coefficients",
+        "Molecular Orbital Primitive Coefficients Imag", "Extended MO Count", "Extended MO Primitive Coefficients",
+        "Number of EDF Primitives", "EDF Primitive Centers", "EDF Primitive Types", "EDF Primitive Exponents",
+        "EDF Primitive Coefficients", "EDF Primitive Exponents Lx Ly Lz", "Nuclear Charge Distribution",
+        "Nuclear Gaussian Exponents"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        if (aim_wfx_unique_block(buf, end, names[i], NULL, NULL) < 0) return AIM_ERR_PARSE;
+    }
+    return AIM_OK;
+}
+
 AIM_INTERNAL int32_t aim_wfx_parse_integral_classes(const char *v, const char *e, int32_t cls[4])
 {
     static const char tag[] = "AIM Two-Electron Integral Classes";
@@ -3278,6 +3299,15 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
     } else if (frame_index != 0) {
         if (status_out) *status_out = AIM_ERR_RANGE;
         return NULL;
+    }
+
+    {
+        const int32_t unique_rc = aim_wfx_check_unique_blocks(buf, NULL);
+        if (unique_rc != AIM_OK) {
+            free(mat_buf);
+            if (status_out) *status_out = unique_rc;
+            return NULL;
+        }
     }
 
     int spinor = aim_wfx_is_spinor(buf);
