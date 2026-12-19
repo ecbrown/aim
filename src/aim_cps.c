@@ -378,6 +378,15 @@ static int32_t aim_cps_source_failure(aim_cp_search_report *rep, int32_t code)
     return (code < 0) ? code : AIM_ERR_ARG;
 }
 
+/* Whether the critical-point search and the multipole approximate density work on orbit representatives of the certified group
+ * (cp.seed_thinning, off by default). Off, the search starts every seed of the search without symmetry and the group plays no
+ * part in it: B48, a maximum and its bond point in the tail of LiH (def2-TZVP) that 2 of the 7787 starts of the full set reach and
+ * that no start of the thinned set reaches, was missed with the Poincare-Hopf sum still 1. */
+AIM_INTERNAL int32_t aim_cps_seed_thinning(const aim_ctx *ctx)
+{
+    return (ctx && aim_ctx_param_i64_or(ctx, "cp.seed_thinning", 0) != 0) ? 1 : 0;
+}
+
 /* ---------------------------------------------------------------------------------------------------------------
  * The search on orbit representatives (CONVENTIONS.md Principle 1)
  *
@@ -2086,11 +2095,13 @@ int32_t aim_cps_search_ext(
     aim_sym_group sym_grp;
     int64_t n_cert_calls = 0;
     memset(&sym_grp, 0, sizeof(sym_grp));
-    if (ext && ext->group) (void)aim_sym_group_copy(ext->group, &sym_grp);
-    else (void)aim_sym_get_source_n(ctx, src, &sym_grp, &n_cert_calls);
-    if (!(ext && ext->group && ext->group_sites_filtered)) {
-        /* the images of the points found are points of the search: only operations that take the nuclei onto the nuclei */
-        (void)aim_sym_group_filter_sites(ctx, &sym_grp, (int32_t)src->n_centers, src->center_xyz, "critical-point search");
+    if (aim_cps_seed_thinning(ctx)) { /* without it the group plays no part: the search of --symmetry off */
+        if (ext && ext->group) (void)aim_sym_group_copy(ext->group, &sym_grp);
+        else (void)aim_sym_get_source_n(ctx, src, &sym_grp, &n_cert_calls);
+        if (!(ext && ext->group && ext->group_sites_filtered)) {
+            /* the images of the points found are points of the search: only operations that take the nuclei onto the nuclei */
+            (void)aim_sym_group_filter_sites(ctx, &sym_grp, (int32_t)src->n_centers, src->center_xyz, "critical-point search");
+        }
     }
     aim_cps_sym sx;
     int32_t rc = aim_cps_sym_init(&sx, &sym_grp, src);
@@ -2386,10 +2397,12 @@ int32_t aim_cps_search_wfn_ext(
      * others by the group. The state of the run holds the group (a library call outside a run certifies the wavefunction). */
     aim_sym_group grp;
     memset(&grp, 0, sizeof(grp));
-    if (x->group) (void)aim_sym_group_copy(x->group, &grp);
-    else (void)aim_sym_get_wfn(ctx, wfn, &grp);
-    if (!(x->group && x->group_sites_filtered)) {
-        (void)aim_sym_group_filter_sites(ctx, &grp, wfn->n_atoms, wfn->atom_xyz, "critical-point search");
+    if (aim_cps_seed_thinning(ctx)) { /* without it the ascents are made at every nucleus and the search has no group */
+        if (x->group) (void)aim_sym_group_copy(x->group, &grp);
+        else (void)aim_sym_get_wfn(ctx, wfn, &grp);
+        if (!(x->group && x->group_sites_filtered)) {
+            (void)aim_sym_group_filter_sites(ctx, &grp, wfn->n_atoms, wfn->atom_xyz, "critical-point search");
+        }
     }
     aim_sym_orbits orb;
     uint8_t *only = NULL;

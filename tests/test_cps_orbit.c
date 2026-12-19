@@ -172,11 +172,16 @@ typedef struct {
     int32_t              rc;
 } run_t;
 
+/* A context in a symmetry mode: "off", "report" and "auto" (the default of the run: cp.seed_thinning is off, so that the search
+ * has no group), and "thin": sym.mode auto with cp.seed_thinning on, the search on orbit representatives that this test
+ * measures */
 static aim_ctx *make_ctx(const char *mode)
 {
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     if (!ctx) return NULL;
-    if (aim_ctx_set_param_str(ctx, "sym.mode", mode, NULL, 0) != AIM_OK) {
+    const int thin = (strcmp(mode, "thin") == 0);
+    if (aim_ctx_set_param_str(ctx, "sym.mode", thin ? "auto" : mode, NULL, 0) != AIM_OK ||
+        (thin && aim_ctx_set_param_i64(ctx, "cp.seed_thinning", 1) != AIM_OK)) {
         aim_ctx_destroy(ctx);
         return NULL;
     }
@@ -353,7 +358,7 @@ static int test_molecule(const char *name, int expect_ops, int rotated, counters
     aim_wfn *w = molecule_wfn(name, rotated);
     CHECK(w != NULL, "%s: native RHF", name);
     /* the group the search is given: the certified group of the wavefunction, restricted to its centers */
-    aim_ctx *ctx = make_ctx("auto");
+    aim_ctx *ctx = make_ctx("thin");
     CHECK(ctx != NULL, "context");
     aim_sym_group grp;
     CHECK(aim_sym_get_wfn(ctx, w, &grp) == AIM_OK, "%s: the group", name);
@@ -363,8 +368,20 @@ static int test_molecule(const char *name, int expect_ops, int rotated, counters
     run_t *off = (run_t *)malloc(sizeof(run_t)), *sym = (run_t *)malloc(sizeof(run_t));
     CHECK(off && sym, "memory");
     exact_search(w, "off", off);
-    exact_search(w, "auto", sym);
+    exact_search(w, "thin", sym);
     CHECK(off->rc == AIM_OK && sym->rc == AIM_OK, "%s: search status %d (off) %d (sym)", name, (int)off->rc, (int)sym->rc);
+    if (!rotated) {
+        /* the default (cp.seed_thinning off): the group plays no part, and the search is that of --symmetry off, call for call */
+        run_t *def = (run_t *)malloc(sizeof(run_t));
+        CHECK(def != NULL, "memory");
+        exact_search(w, "auto", def);
+        CHECK(def->rc == off->rc && def->ext.n_ops_used == 1 && def->ext.n_eval == off->ext.n_eval && def->ext.n_axes_scanned == 0 &&
+                  def->rep.n_written == off->rep.n_written &&
+                  memcmp(def->cp, off->cp, sizeof(aim_cp) * (size_t)off->rep.n_written) == 0,
+              "%s: the default search is not that of --symmetry off: %lld evaluations against %lld, %d operations used", name,
+              (long long)def->ext.n_eval, (long long)off->ext.n_eval, (int)def->ext.n_ops_used);
+        free(def);
+    }
     CHECK(off->rep.euler == 1 && sym->rep.euler == 1, "%s: Poincare-Hopf sum %d (off) %d (sym)", name, (int)off->rep.euler,
           (int)sym->rep.euler);
     double wp = 0.0, we = 0.0;
@@ -447,10 +464,16 @@ static int test_data_file(const char *file, int expect_n, int expect_axes, int *
     snprintf(path, sizeof(path), "%s/tests/data/%s", AIM_SOURCE_DIR, file);
     aim_wfn *w = aim_wfn_load_file(path, &fmt, &oerr, &perm, &st);
     CHECK(w != NULL, "%s: cannot load (status %d)", file, (int)st);
-    run_t *off = (run_t *)malloc(sizeof(run_t)), *sym = (run_t *)malloc(sizeof(run_t));
-    CHECK(off && sym, "memory");
+    run_t *off = (run_t *)malloc(sizeof(run_t)), *sym = (run_t *)malloc(sizeof(run_t)), *def = (run_t *)malloc(sizeof(run_t));
+    CHECK(off && sym && def, "memory");
     exact_search(w, "off", off);
-    exact_search(w, "auto", sym);
+    exact_search(w, "thin", sym);
+    exact_search(w, "auto", def);
+    /* the default: the search of --symmetry off, call for call (cp.seed_thinning is off) */
+    CHECK(def->rc == off->rc && def->ext.n_ops_used == 1 && def->ext.n_eval == off->ext.n_eval && def->rep.n_written == off->rep.n_written &&
+              memcmp(def->cp, off->cp, sizeof(aim_cp) * (size_t)off->rep.n_written) == 0,
+          "%s: the default search is not that of --symmetry off: %lld evaluations against %lld, %d operations used", file, (long long)def->ext.n_eval,
+          (long long)off->ext.n_eval, (int)def->ext.n_ops_used);
     CHECK(off->rc == sym->rc && ((off->rep.status_flags ^ sym->rep.status_flags) & STRUCTURAL_FLAGS) == 0 && off->rep.euler == sym->rep.euler,
           "%s: status %d against %d, flags %d against %d, Poincare-Hopf sum %d against %d", file, (int)sym->rc, (int)off->rc,
           (int)sym->rep.status_flags, (int)off->rep.status_flags, (int)sym->rep.euler, (int)off->rep.euler);
@@ -468,6 +491,41 @@ static int test_data_file(const char *file, int expect_n, int expect_axes, int *
     if (n_eval_sym) *n_eval_sym = (int)sym->ext.n_eval;
     free(off);
     free(sym);
+    free(def);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+/* B48. LiH in the def2-TZVP basis has 7 critical points, (n,b,r,c) = (3,2,1,1), with the default of the run: the maximum behind the
+ * lithium (z = -5.7556 bohr, rho 9.3e-7) and its bond point (z = -4.6646) are reached by 2 of the 7787 starts of the full set of
+ * seeds, and by none of the thinned set, which found 5 points with the Poincare-Hopf sum still 1. The public entry point of the
+ * library, a context with no parameter set. */
+static int test_b48(void)
+{
+    char path[1024];
+    int32_t fmt = 0, perm = 0, st = 0;
+    double oerr = 1.0;
+    snprintf(path, sizeof(path), "%s/tests/data/lih_rhf_def2tzvp.wfx", AIM_SOURCE_DIR);
+    aim_wfn *w = aim_wfn_load_file(path, &fmt, &oerr, &perm, &st);
+    CHECK(w != NULL, "lih_rhf_def2tzvp.wfx: cannot load (status %d)", (int)st);
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx != NULL, "context");
+    static aim_cp cps[MAXCP];
+    int32_t counts[4] = {0}, euler = 0;
+    const int32_t n = aim_find_critical_points(ctx, w, MAXCP, cps, counts, &euler);
+    CHECK(n == 7 && counts[0] == 3 && counts[1] == 2 && counts[2] == 1 && counts[3] == 1 && euler == 1,
+          "LiH def2-TZVP, the default: %d points, (n,b,r,c) = (%d,%d,%d,%d), Poincare-Hopf sum %d", (int)n, (int)counts[0], (int)counts[1], (int)counts[2],
+          (int)counts[3], (int)euler);
+    int have_max = 0, have_bond = 0;
+    for (int k = 0; k < n; ++k) {
+        const double z = cps[k].xyz[2];
+        have_max += (cps[k].type == AIM_CP_ATTRACTOR && fabs(z + 5.7556307) < 1e-4 && fabs(cps[k].rho - 9.2935e-7) < 1e-10);
+        have_bond += (cps[k].type == AIM_CP_BOND && fabs(z + 4.6646272) < 1e-4);
+    }
+    CHECK(have_max == 1 && have_bond == 1, "LiH def2-TZVP, the default: the maximum at z = -5.7556 (%d) and its bond point at z = -4.6646 (%d)", have_max, have_bond);
+    printf("LiH def2-TZVP, the default of the run (every seed of the C1 search): %d points (%d,%d,%d,%d), the maximum at z = -5.7556 and the bond point at z = -4.6646\n",
+           (int)n, (int)counts[0], (int)counts[1], (int)counts[2], (int)counts[3]);
+    aim_ctx_destroy(ctx);
     aim_wfn_destroy(w);
     return 0;
 }
@@ -550,7 +608,7 @@ static int test_chain(void)
     src.n_centers = 3;
     src.center_xyz = m.xyz;
     static run_t off, sym;
-    aim_ctx *c0 = make_ctx("off"), *c1 = make_ctx("auto");
+    aim_ctx *c0 = make_ctx("off"), *c1 = make_ctx("thin");
     CHECK(c0 && c1, "contexts");
     off.rc = aim_cps_search_ext(c0, &src, NULL, MAXCP, off.cp, &off.rep, &off.ext);
     sym.rc = aim_cps_search_ext(c1, &src, NULL, MAXCP, sym.cp, &sym.rep, &sym.ext);
@@ -645,7 +703,7 @@ static int32_t cube_eval(void *user, const double x[3], int32_t order, double *s
 
 static int test_cube(void)
 {
-    aim_ctx *ctx = make_ctx("auto");
+    aim_ctx *ctx = make_ctx("thin");
     CHECK(ctx != NULL, "context");
     cube_model m;
     memset(&m, 0, sizeof(m));
@@ -740,7 +798,7 @@ static int failure_contract(const char *label, int k, int32_t code, long hits, l
 static int test_cube_failures(void)
 {
     static const int32_t codes[3] = {AIM_ERR_RANGE, AIM_ERR_NOMEM, 7};
-    aim_ctx *ctx = make_ctx("auto");
+    aim_ctx *ctx = make_ctx("thin");
     CHECK(ctx != NULL, "context");
     cube_model m;
     memset(&m, 0, sizeof(m));
@@ -848,7 +906,7 @@ static double lcg(uint64_t *s)
 
 static int test_surrogate(const char *name, int lmax, int exact_equal)
 {
-    aim_ctx *c_off = make_ctx("off"), *c_sym = make_ctx("auto");
+    aim_ctx *c_off = make_ctx("off"), *c_sym = make_ctx("thin");
     CHECK(c_off && c_sym, "contexts");
     aim_wfn *w = molecule_wfn(name, 0);
     CHECK(w != NULL, "%s: native RHF", name);
@@ -907,7 +965,7 @@ static int test_surrogate(const char *name, int lmax, int exact_equal)
 
 static int test_guided(const char *name, int lmax)
 {
-    aim_ctx *c_off = make_ctx("off"), *c_sym = make_ctx("auto");
+    aim_ctx *c_off = make_ctx("off"), *c_sym = make_ctx("thin");
     CHECK(c_off && c_sym, "contexts");
     aim_wfn *w = molecule_wfn(name, 0);
     CHECK(w != NULL, "%s: native RHF", name);
@@ -948,6 +1006,8 @@ int main(void)
         {"water", 4}, {"ammonia", 6}, {"methane", 24}, {"ethylene", 8}, {"ethane", 12}, {"benzene", 24}};
     counters c[6];
     memset(c, 0, sizeof(c));
+    if (test_b48()) return 1;
+    fflush(stdout);
     printf("the exhaustive search of the exact density, --symmetry off against auto (evaluations of the density; * rotated)\n");
     for (int i = 0; i < 6; ++i) {
         if (test_molecule(mols[i].name, mols[i].ops, 0, &c[i])) return 1;

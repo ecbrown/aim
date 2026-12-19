@@ -1001,7 +1001,8 @@ AIM_INTERNAL int32_t aim_cps_eig_step(
  * go on to its last round to look for the points that are missing (a caller that falls back to the full search
  * anyway has no use for those rounds).
  *
- * The group. group (may be NULL) is the certified group of the density, which the search copies instead of asking the
+ * The group, only where cp.seed_thinning is on (off by default: the search has no group and starts every seed of the C1
+ * search). group (may be NULL) is the certified group of the density, which the search copies instead of asking the
  * run's state (aim_sym_get_source) for one; group_sites_filtered says that the caller has already restricted it to the
  * centers (aim_sym_group_filter_sites). With a group of more than one operation the search works on orbit
  * representatives: it seeds and refines one point of each orbit of nuclei, pair lines, centroids and shell directions,
@@ -1062,6 +1063,9 @@ AIM_INTERNAL int32_t aim_cps_refine_point(const aim_density_source *src, double 
 /* The arguments of a density source that the searches take as given: the callback, at least one center, and the extra
  * seeds and the mirror planes with their data, all finite. AIM_OK or AIM_ERR_ARG. */
 AIM_INTERNAL int32_t aim_cps_check_source(const aim_density_source *src);
+/* Whether the critical-point search and the multipole approximate density work on orbit representatives of the certified group:
+ * the parameter cp.seed_thinning, off by default. Off, they have no group and the search is the search of --symmetry off. */
+AIM_INTERNAL int32_t aim_cps_seed_thinning(const aim_ctx *ctx);
 /* Is img (the image of a critical point under an operation of the group) a critical point of the density of the same kind?
  * One call of the density callback at img: the Newton step there is at most pos_tol bohr, the density and the eigenvalues
  * of the Hessian agree with rho_ref and eig_ref (ascending; rank_ref = 3 is required) to rel_tol (of the density, and of

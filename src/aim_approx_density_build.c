@@ -1137,8 +1137,10 @@ aim_multipole_approx_density *aim_multipole_approx_density_build_source(aim_ctx 
      * the build does not (the box is the limit of where it asks). */
     aim_sym_group grp;
     memset(&grp, 0, sizeof(grp));
-    (void)aim_sym_get_source_installed(ctx, source, &grp);
-    (void)aim_sym_group_filter_sites(ctx, &grp, source->n_centers, source->center_xyz, "multipole surrogate");
+    if (aim_cps_seed_thinning(ctx)) { /* cp.seed_thinning: off, every center is sampled */
+        (void)aim_sym_get_source_installed(ctx, source, &grp);
+        (void)aim_sym_group_filter_sites(ctx, &grp, source->n_centers, source->center_xyz, "multipole surrogate");
+    }
     sp.grp = &grp;
     aim_multipole_approx_density *c = aim_mad_build(ctx, source, &sp, &n_eval, &src_status, status_out);
     aim_sym_group_free(&grp);
@@ -1199,8 +1201,10 @@ aim_multipole_approx_density *aim_multipole_approx_density_build_wfn(aim_ctx *ct
     /* the centers of an orbit of the group of the density but one are not sampled (aim_mad_build) */
     aim_sym_group grp;
     memset(&grp, 0, sizeof(grp));
-    (void)aim_sym_get_wfn(ctx, wfn, &grp);
-    (void)aim_sym_group_filter_sites(ctx, &grp, wfn->n_atoms, wfn->atom_xyz, "multipole surrogate");
+    if (aim_cps_seed_thinning(ctx)) { /* cp.seed_thinning: off, every center is sampled */
+        (void)aim_sym_get_wfn(ctx, wfn, &grp);
+        (void)aim_sym_group_filter_sites(ctx, &grp, wfn->n_atoms, wfn->atom_xyz, "multipole surrogate");
+    }
     sp.grp = &grp;
     aim_multipole_approx_density *c = aim_mad_build(ctx, &src, &sp, &n_eval, &src_status, status_out);
     aim_sym_group_free(&grp);
@@ -1899,9 +1903,11 @@ static int32_t aim_mad_search_with_approx(aim_ctx *ctx, const aim_density_source
     aim_sym_group grp;
     int64_t n_cert = 0;
     memset(&grp, 0, sizeof(grp));
-    if (wfn) (void)aim_sym_get_wfn(ctx, wfn, &grp);
-    else (void)aim_sym_get_source_n(ctx, source, &grp, &n_cert);
-    (void)aim_sym_group_filter_sites(ctx, &grp, src->n_centers, src->center_xyz, "multipole surrogate");
+    if (aim_cps_seed_thinning(ctx)) { /* cp.seed_thinning: off, the search and the build have no group */
+        if (wfn) (void)aim_sym_get_wfn(ctx, wfn, &grp);
+        else (void)aim_sym_get_source_n(ctx, source, &grp, &n_cert);
+        (void)aim_sym_group_filter_sites(ctx, &grp, src->n_centers, src->center_xyz, "multipole surrogate");
+    }
     sp.grp = &grp;
 
     int64_t n_eval_build = 0;
