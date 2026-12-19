@@ -78,7 +78,7 @@ int main(void)
         aim_ctx_destroy(ctx);
     }
     static const struct { const char *flags; int32_t mode; int expect_rc; const char *expect[4]; } cases[] = {
-        {"--symmetry auto", 0, 0, {"C2v, 4 of 4 operations used", "certificate sampling", "state tolerance", NULL}},
+        {"--symmetry auto", 0, 0, {"C2v, 4 of 4 operations used", "certificate orbital", "state tolerance", NULL}},
         {"--symmetry report", 1, 0, {"C2v, 4 of 4 operations used", "reported only, every stage computes in C1", NULL, NULL}},
         {"--symmetry off", 2, 0, {"every stage computes in C1", "no symmetry certificate was evaluated", NULL, NULL}},
         {"--c1", 2, 0, {"every stage computes in C1", "no symmetry certificate was evaluated", NULL, NULL}},

@@ -48,12 +48,22 @@ Automated engineering agents and verification workflows are first-class citizens
      context (`aim_sym_state`, `src/aim_sym_state.c`); critical points, bond paths, the basin flow, the BIE and the AOM take
      their group from it (`aim_sym_get_wfn`, `_source`, `_4c`), and a library call outside a run certifies on its own. A run
      makes one certificate evaluation, which the context counts (`c_sym_state`).
-   - **Certificate and tolerance.** The certificate of a wavefunction or density is the *sampling* test (a stencil of probe
-     points: $\rho$, $\nabla\rho$, $\nabla\nabla\rho$, $G$, $K$, spin density, current, 1-RDM and XC pair terms) with a
-     site-local sentinel (eight points about the representative of every atom orbit at 0.3 of its nearest-neighbour
-     distance, evaluated against their images). It is labelled "sampling" in every report, and the state carries
-     `certificate_kind` so that the orbital-space proof $U_{mn} = \langle\phi_m|g\,\phi_n\rangle$ can replace it where orbitals
-     exist; grid and multiwavelet densities keep the sampling test. The density is held to ten times the SCF density
+   - **Certificate and tolerance.** Where orbitals exist the certificate is the orbital-space proof
+     (`certificate_kind` orbital, `src/aim_sym_orbital.c`): the matrix of the operation on the orbitals,
+     $U_{mn} = \langle\phi_m|g\,\phi_n\rangle = (C^{T} S\,T\,C)_{mn}$ with $T$ the action on the shells (a shell at $a$ goes to
+     the shell at $g(a)$ with its exponents, and its functions mix by the matrix of $R$ on the polynomials of degree $l$: the
+     Wigner matrix of the real spherical shells, the symmetric tensor power for Cartesian ones). The density, the spin
+     density and the determinant pair density are invariant exactly when $U$ is unitary on the occupied space of each spin
+     channel and commutes with the occupations, at every point and for every derivative. Each operation is held to the
+     leakage of the image of the occupied space out of itself, $\sqrt{\lambda_{\max}(L^{T} S L)}$ with
+     $L = T C - C U$ formed directly: the sine of the largest principal angle, a first-order measure like a density
+     residual. $\max|U^{T}U - 1|$ is that number squared, which sits at the rounding floor $10^{-15}$ for a leak of
+     $3\times10^{-8}$ and cannot resolve $10^{-8}$, so it is reported and does not decide. A state with no orbitals
+     (grids, multiwavelets), with complex orbitals, EDF core densities, a correlated pair density or a spin density matrix,
+     or whose basis is not mapped onto itself keeps the *sampling* test (a stencil of probe points: $\rho$,
+     $\nabla\rho$, $\nabla\nabla\rho$, $G$, $K$, spin density, current, 1-RDM and XC pair terms) with a site-local sentinel
+     (eight points about the representative of every atom orbit at 0.3 of its nearest-neighbour distance, evaluated against
+     their images); the report labels it "sampling" and says why the orbitals were not used. The density is held to ten times the SCF density
      convergence that the state declares (`<AIM SCF Density Convergence>` in WFX, `/system/scf_density_convergence` in AIM-H5;
      the native SCF declares its gradient tolerance), to `1e-8` when none is declared, and `--sym-state-tol` overrides both.
      Declared fields and masses are held to `sym.state_tol` and the atoms to `sym.geom_tol`. Nothing is symmetrized: an
@@ -72,7 +82,7 @@ Automated engineering agents and verification workflows are first-class citizens
      residual, certificate kind, tolerance and its source) and writes `/aim/symmetry` in the `.aimh5`. `--symmetry auto|report|off`
      chooses the mode: `auto` projects what is certified, `report` certifies and reports and computes in `C1`, `off` skips the
      certificate; `--c1` is the alias of `off`.
-   - **Molecular scope:** the flow certifies with the shared state's sampling certificate (the coefficient-level signed
+   - **Molecular scope:** the flow takes the group of the shared state's certificate (the coefficient-level signed
      permutations of `aim_wfn_detect_bk_reflections` feed the WASM export, the force diagnostic and the default sector
      centre only). It projects basin rows from the largest subgroup under which the searched attractors form complete orbits
      and otherwise computes all listed basins in `C1`. A representative fixed by one or two *coordinate* mirror planes uses a

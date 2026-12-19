@@ -730,6 +730,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_rdm.c"
   "src/aim_sym.c"
   "src/aim_sym_state.c"
+  "src/aim_sym_orbital.c"
 )
 
 # 1. Shared library (linked by external QC codes)
@@ -1540,6 +1541,14 @@ target_compile_definitions(test_mcp_state_c PRIVATE
 aim_apply_c_flags(test_mcp_state_c FALSE)
 add_test(NAME c_mcp_state COMMAND test_mcp_state_c)
 add_dependencies(test_mcp_state_c aim_cli)
+
+# Symmetry item H: the orbital-space representation of the point group and the certificate that it gives
+add_executable(test_sym_orbital_c tests/test_sym_orbital.c)
+target_link_libraries(test_sym_orbital_c PRIVATE aim_static)
+target_include_directories(test_sym_orbital_c PRIVATE src)
+target_compile_definitions(test_sym_orbital_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_sym_orbital_c FALSE)
+add_test(NAME c_sym_orbital COMMAND test_sym_orbital_c)
 
 # 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_integral_providers.cmake")
