@@ -5627,7 +5627,9 @@ static int32_t aim_h5_run_1c_topological_bk(
                 rc_bas = AIM_ERR_NOMEM;
                 goto cleanup_1c;
             }
-            for (int32_t a = 0; a < nat; ++a) owns[a] = atom_used[a] || !(wfn->atomic_Z[a] > 0.0);
+            /* a centre of either sign without an attractor of its own is held (an external point charge may be negative);
+             * only a ghost, which has no charge, keeps its own row */
+            for (int32_t a = 0; a < nat; ++a) owns[a] = atom_used[a] || !(fabs(wfn->atomic_Z[a]) > 0.0);
             for (int32_t k = 0; k < nb; ++k) memcpy(att_xyz + 3u * (size_t)k, fb[k].attractor_xyz, 3u * sizeof(double));
             aim_density_source hsrc;
             memset(&hsrc, 0, sizeof(hsrc));
@@ -6671,9 +6673,10 @@ static int32_t aim_h5_run_project_4c(
                         rc = AIM_ERR_NOMEM;
                         goto cleanup_4c;
                     }
+                    /* a centre of either sign without an attractor of its own is held, as in the one-component path */
                     for (int32_t r = 0; r < nat; ++r) {
                         const int32_t a = d4->real_atom_map[r];
-                        owns[r] = (a < 0 || a >= full_nat) || atom_used[a] || !(d4->atomic_Z[a] > 0.0);
+                        owns[r] = (a < 0 || a >= full_nat) || atom_used[a] || !(fabs(d4->atomic_Z[a]) > 0.0);
                     }
                     for (int32_t k = 0; k < frep.n_basins; ++k)
                         memcpy(att_xyz + 3u * (size_t)k, fb[k].attractor_xyz, 3u * sizeof(double));

@@ -2594,7 +2594,9 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_flow_nuclear_hosts(
     int32_t *owns = (int32_t *)calloc((size_t)(n_centers > 0 ? n_centers : 1), sizeof(int32_t));
     int32_t *host = (int32_t *)malloc((size_t)(n_centers > 0 ? n_centers : 1) * sizeof(int32_t));
     if (!owner || !owns || !host) { free(owner); free(owns); free(host); return AIM_ERR_NOMEM; }
-    for (int32_t a = 0; a < n_centers; ++a) owns[a] = !(center_Z[a] > 0.0);
+    /* a centre of either sign without an attractor of its own is held (an external point charge may be negative);
+     * only a ghost, which has no charge, keeps its own row */
+    for (int32_t a = 0; a < n_centers; ++a) owns[a] = !(fabs(center_Z[a]) > 0.0);
     for (int32_t k = 0; k < n_attractors; ++k) {
         owner[k] = aim_flow_owner_of_attractor(n_centers, center_xyz, center_Z, &attractor_xyz[3 * (size_t)k]);
         if (owner[k] >= 0) owns[owner[k]] = 1;

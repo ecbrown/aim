@@ -3772,7 +3772,9 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
             free(nuc_has_basin); free(basin_bie); free(basins);
             status = AIM_ERR_NOMEM; goto cleanup_ctx;
         }
-        for (int32_t a = 0; a < n_atoms; ++a) owns[a] = nuc_has_basin[a] || !(density->atomic_Z[a] > 0.0);
+        /* a centre of either sign without an attractor of its own is held (an external point charge may be negative);
+         * only a ghost, which has no charge, keeps its own row */
+        for (int32_t a = 0; a < n_atoms; ++a) owns[a] = nuc_has_basin[a] || !(fabs(density->atomic_Z[a]) > 0.0);
         for (int32_t b = 0; b < n_basins; ++b) memcpy(att_xyz + 3u * (size_t)b, basins[b].attractor_xyz, 3u * sizeof(double));
         const int32_t hrc = aim_flow_nucleus_hosts(&src, n_basins, att_xyz, n_atoms, density->atom_xyz, owns, host);
         if (hrc != AIM_OK) {

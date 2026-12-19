@@ -11,6 +11,8 @@
  *   4. The refinement of selected basins (aim refine --basins) follows the same bookkeeping: a nucleus that owns no
  *      attractor has no basin to integrate, its host is integrated with it and carries its charge, and no empty row
  *      carries energy.
+ *   5. A centre of nonzero charge that owns no attractor is held by the basin that contains it whatever the sign of its
+ *      charge: the point charges of an embedding (O.PC -0.6, H.PC +0.3) are not basins, and no empty row carries energy.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -146,6 +148,84 @@ static int multinuclear_basin(aim_ctx *ctx)
           "JSON container round trip keeps the host");
 
     (void)remove(wfx); (void)remove(wfx2); (void)remove(h5); (void)remove(h5b); (void)remove(js); (void)remove(h5c);
+    return 0;
+}
+
+/* The shoulder-proton state with two external point charges, one of each sign (the solvent charges of an embedding, O.PC
+ * -0.6 and H.PC +0.3, carry no basis function). The electrons and the nuclei are those of the shoulder-proton fixture. */
+static int k3_write_shoulder_with_charges(const char *wfx_path)
+{
+    const double charges[4] = {2.0, 1.0, -0.6, 0.3};
+    const double xyz[12] = {0.0, 0.0, 0.0,  0.0, 0.0, 1.5,  0.4, 2.9, 0.8,  0.9, 3.4, 1.1};
+    const int32_t centers[2] = {0, 1}, types[2] = {1, 1};
+    const double alpha[2] = {2.0, 0.5};
+    const double norm_a = pow(2.0 * alpha[0] / M_PI, 0.75), norm_b = pow(2.0 * alpha[1] / M_PI, 0.75);
+    const double p = alpha[0] + alpha[1];
+    const double overlap = pow(4.0 * alpha[0] * alpha[1] / (p * p), 0.75) * exp(-alpha[0] * alpha[1] / p * 1.5 * 1.5);
+    const double scale = sqrt(2.0 + 2.0 * overlap);
+    const double mo[2] = {norm_a / scale, norm_b / scale};
+    const double occupation[1] = {2.0};
+    int32_t status = AIM_ERR_ARG;
+    aim_wfn *wfn = aim_wfn_create_raw_prims(4, charges, xyz, 2, centers, types, NULL, alpha, 1, occupation, mo, NULL, 1,
+                                            NULL, NULL, &status);
+    int ok = wfn && status == AIM_OK && aim_wfn_set_rhf_exchange_cumulant(wfn) == AIM_OK &&
+             aim_wfn_write_wfx3(wfn, wfx_path) == AIM_OK;
+    if (wfn) aim_wfn_destroy(wfn);
+    return ok;
+}
+
+/* A centre of nonzero charge that owns no attractor is held by the basin that contains it, whatever the sign of its
+ * charge: a point charge of an embedding is not a basin, and no empty row carries energy (the audit refuses one). */
+static int point_charges(aim_ctx *ctx)
+{
+    char wfx[1024], h5[1024];
+    scratch(wfx, sizeof(wfx), "charges.wfx");
+    scratch(h5, sizeof(h5), "charges.aimh5");
+    (void)remove(h5);
+    CHECK(k3_write_shoulder_with_charges(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK,
+          "write the shoulder-proton state with a negative and a positive point charge");
+
+    int32_t n_cps = 0, n_rows = 0;
+    const int32_t rc = aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 1, &n_cps, &n_rows);
+    CHECK(rc == AIM_OK, "centres held by a basin are a state to report, not a failed run");
+    CHECK(n_rows == 4, "one row per centre");
+
+    aim_atom_result row[4];
+    memset(row, 0, sizeof(row));
+    int32_t n = 0, has_bie = 0;
+    CHECK(aim_h5_read_basins(h5, &n, &has_bie, 4, row, NULL) == AIM_OK && n == 4 && has_bie == 1, "read the basin rows");
+    CHECK(row[0].atom_index == 0 && row[0].host_basin == 0, "row 0 is the basin");
+    CHECK(fabs(row[0].nuclear_charge - (2.0 + 1.0 - 0.6 + 0.3)) < 1e-12,
+          "the basin carries the charge of every centre it holds, of either sign");
+    CHECK(fabs(row[0].N - 2.0) < 1e-4, "all the electrons are in the one basin");
+    for (int i = 1; i < 4; ++i) {
+        char msg[160];
+        (void)snprintf(msg, sizeof(msg), "row %d (charge %+.1f) is held by the basin of row 0 (host_basin %d)", i,
+                       i == 2 ? -0.6 : (i == 3 ? 0.3 : 1.0), (int)row[i].host_basin);
+        CHECK(row[i].host_basin == 1, msg);
+        CHECK(row[i].N == 0.0 && row[i].nuclear_charge == 0.0 && row[i].q == 0.0,
+              "a held centre has no population or charge of its own");
+        CHECK(row[i].V_BIE == 0.0 && row[i].E_BIE == 0.0, "no empty basin carries energy");
+    }
+
+    aim_multinuclear_basin mn[2];
+    int32_t n_mn = -1;
+    CHECK(aim_h5_read_multinuclear_basins(h5, 2, mn, &n_mn) == AIM_OK && n_mn == 1 && mn[0].basin_row == 0 &&
+          mn[0].n_nuclei == 4 && fabs(mn[0].nuclear_charge - 2.7) < 1e-12,
+          "the basin is listed as multi-nuclear with its four centres");
+
+    /* the sum over the basins is the energy of the molecule, which leaves out the repulsion between the point charges */
+    int32_t fmt = 0, st = AIM_OK;
+    aim_wfn *wfn = aim_wfn_load_file(h5, &fmt, NULL, NULL, &st);
+    aim_energy_breakdown e;
+    memset(&e, 0, sizeof(e));
+    CHECK(wfn && aim_recompute_total_energy(NULL, wfn, NULL, &e) == AIM_OK, "independent molecular energy");
+    if (wfn) aim_wfn_destroy(wfn);
+    const double sum_e = row[0].E_BIE + row[1].E_BIE + row[2].E_BIE + row[3].E_BIE;
+    printf("point charges: sum_E_BIE=%.9f molecular=%.9f dE=%.2e\n", sum_e, e.e_total, sum_e - e.e_total);
+    CHECK(fabs(sum_e - e.e_total) < 1e-4, "the sum over the basins equals the molecular energy");
+
+    (void)remove(wfx); (void)remove(h5);
     return 0;
 }
 
@@ -294,6 +374,7 @@ int main(void)
         return 1;
     }
     multinuclear_basin(ctx);
+    point_charges(ctx);
     surface_nucleus(ctx);
     refine_selection(ctx);
     aim_ctx_destroy(ctx);
