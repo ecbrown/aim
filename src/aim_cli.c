@@ -1326,7 +1326,7 @@ static void print_multinuclear(const aim_cli_summary *s)
                "carries energy\n");
     }
     for (int32_t i = 0; i < s->n_unassigned && i < 8; ++i)
-        printf("  UNASSIGNED nucleus %d lies on a zero-flux surface: reported, not assigned; it keeps its own nuclear terms\n",
+        printf("  UNASSIGNED nucleus %d lies on a zero-flux surface: reported, not assigned to any basin\n",
                (int)(s->unassigned[i] + 1));
 }
 
