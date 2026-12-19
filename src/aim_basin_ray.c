@@ -7,6 +7,20 @@
 
 #include "aim_internal.h"
 
+AIM_INTERNAL double aim_basin_effective_population_tolerance(const aim_ctx *ctx, double requested_tolerance)
+{
+    return aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")
+        ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", requested_tolerance)
+        : requested_tolerance;
+}
+
+AIM_INTERNAL int aim_basin_flow_ray_populations_disagree(const aim_ctx *ctx, double requested_tolerance,
+                                                         double flow_population, double ray_population)
+{
+    const double effective_tolerance = aim_basin_effective_population_tolerance(ctx, requested_tolerance);
+    return fabs(flow_population - ray_population) > 2.0 * effective_tolerance;
+}
+
 /* The unit of length of the basin integration, bohr: 1 for ordinary molecules. Where two nuclei, or two of the
  * attractors (n_attr may be 0), are closer than 1 bohr it is their distance, so that the lengths built into the
  * integrator shrink with the structure (muonic and other exotic cases, densities scaled down). */
@@ -1042,8 +1056,7 @@ int32_t aim_integrate_atom_adaptive(
         !(tol_E > 0.0) || max_rays < 0) {
         return AIM_ERR_ARG;
     }
-    const double use_tol_N = aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")
-        ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", tol_N) : tol_N;
+    const double use_tol_N = aim_basin_effective_population_tolerance(ctx, tol_N);
     const double use_tol_E = aim_ctx_param_is_set_key(ctx, "basin.energy_tol")
         ? aim_ctx_param_f64_or(ctx, "basin.energy_tol", tol_E) : tol_E;
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
@@ -1231,8 +1244,7 @@ int32_t aim_integrate_attractor_basin_bie(
     if (!wfn || !attractor_xyz || !atom_out || n_attractors < 1 || target < 0 || target >= n_attractors ||
         !(tol_N > 0.0) || !(tol_E > 0.0) || max_rays < 0) return AIM_ERR_ARG;
     if (compute_bie && wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
-    const double use_tol_N = aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")
-        ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", tol_N) : tol_N;
+    const double use_tol_N = aim_basin_effective_population_tolerance(ctx, tol_N);
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
         ? aim_ctx_param_i64_or(ctx, "basin.max_rays", max_rays) : max_rays;
     aim_attractor_partition partition = {0};
@@ -1323,8 +1335,7 @@ static int32_t aim_integrate_density_basins_ray_core(
         return AIM_ERR_ARG;
     }
     if (compute_bie && wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
-    const double use_tol_N = aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")
-        ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", tol_N) : tol_N;
+    const double use_tol_N = aim_basin_effective_population_tolerance(ctx, tol_N);
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
         ? aim_ctx_param_i64_or(ctx, "basin.max_rays", max_rays) : max_rays;
     const double capture_bohr = aim_ctx_param_f64_or(ctx, "cp.atom_capture_bohr", AIM_NUCLEAR_MAXIMUM_RADIUS);
@@ -1489,8 +1500,7 @@ int32_t aim_integrate_density_basins(
     aim_basin_flow_result *flow = (aim_basin_flow_result *)calloc((size_t)max_basins, sizeof(*flow));
     if (!flow) return AIM_ERR_NOMEM;
 
-    const double use_tol_N = aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")
-        ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", tol_N) : tol_N;
+    const double use_tol_N = aim_basin_effective_population_tolerance(ctx, tol_N);
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
         ? aim_ctx_param_i64_or(ctx, "basin.max_rays", max_rays) : max_rays;
     aim_basin_flow_options flow_options;
@@ -1525,7 +1535,8 @@ int32_t aim_integrate_density_basins(
                                            flow[a].attractor_xyz[2] - basins_out[b].center[2]);
                     if (d < best) { best = d; match = b; }
                 }
-                if (match < 0 || !(fabs(flow[a].N - basins_out[match].N) > 2.0 * tol_N)) continue;
+                if (match < 0 || !aim_basin_flow_ray_populations_disagree(ctx, tol_N,
+                                                                           flow[a].N, basins_out[match].N)) continue;
                 if (reports_out) reports_out[match].converged = 0;
                 ++n_disagree;
             }
@@ -1881,8 +1892,7 @@ int32_t aim_integrate_basins_tol_estimates(
         ? aim_ctx_param_f64_or(ctx, "basin.energy_tol", AIM_BASIN_TOL_E) : AIM_BASIN_TOL_E;
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
         ? aim_ctx_param_i64_or(ctx, "basin.max_rays", AIM_BASIN_MAX_RAYS) : AIM_BASIN_MAX_RAYS;
-    const double use_tol_N = aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")
-        ? aim_ctx_param_f64_or(ctx, "basin.population_tolerance", tol_N) : tol_N;
+    const double use_tol_N = aim_basin_effective_population_tolerance(ctx, tol_N);
     const double use_tol_L = aim_ctx_param_is_set_key(ctx, "basin.laplacian_tol")
         ? aim_ctx_param_f64_or(ctx, "basin.laplacian_tol", tol_L) : tol_L;
     aim_sym_group sym_grp;

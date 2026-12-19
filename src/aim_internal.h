@@ -847,6 +847,9 @@ AIM_INTERNAL int  aim_basin_stats_on(void);
 AIM_INTERNAL void aim_basin_stats_reset(void);
 AIM_INTERNAL void aim_basin_stats_add(int which, int64_t n);
 AIM_INTERNAL int64_t aim_basin_stats_get(int which);
+AIM_INTERNAL double aim_basin_effective_population_tolerance(const aim_ctx *ctx, double requested_tolerance);
+AIM_INTERNAL int aim_basin_flow_ray_populations_disagree(const aim_ctx *ctx, double requested_tolerance,
+                                                         double flow_population, double ray_population);
 
 AIM_INTERNAL int32_t aim_basin_owner(const aim_basin_field *fd, const double pt[3], double lat_tol,
                                          double *scratch, double *gmin_out, int *unlisted_out, int *captured_out);

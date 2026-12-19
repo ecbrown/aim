@@ -254,14 +254,39 @@ static int test_cancellation(void)
     return failed;
 }
 
+static int test_population_tolerance(void)
+{
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    if (!ctx) return 1;
+    const double flow_n = 0.00273, ray_n = 0.00353;
+    int failed = 0;
+    if (aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 1e-5) != AIM_OK) failed = 1;
+    const double strict = aim_basin_effective_population_tolerance(ctx, 5e-2);
+    if (strict != 1e-5 || !aim_basin_flow_ray_populations_disagree(ctx, 5e-2, flow_n, ray_n)) {
+        fprintf(stderr, "FAIL: strict population override was not used for flow/ray disagreement\n");
+        failed = 1;
+    }
+    if (aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 5e-3) != AIM_OK) failed = 1;
+    const double relaxed = aim_basin_effective_population_tolerance(ctx, 1e-5);
+    if (relaxed != 5e-3 || aim_basin_flow_ray_populations_disagree(ctx, 1e-5, flow_n, ray_n)) {
+        fprintf(stderr, "FAIL: relaxed population override was not used for flow/ray disagreement\n");
+        failed = 1;
+    }
+    aim_ctx_destroy(ctx);
+    if (!failed) printf("ok (effective population tolerance controls both disagreement directions)\n");
+    return failed;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "rodas_auxiliary") == 0) return test_rodas_auxiliary();
     if (argc == 2 && strcmp(argv[1], "diffuse_edf") == 0) return test_diffuse_edf();
     if (argc == 2 && strcmp(argv[1], "cancellation") == 0) return test_cancellation();
+    if (argc == 2 && strcmp(argv[1], "population_tolerance") == 0) return test_population_tolerance();
     if (argc != 1) return 1;
     if (test_rodas_auxiliary()) return 1;
     if (test_diffuse_edf()) return 1;
+    if (test_population_tolerance()) return 1;
     const char *path = AIM_SOURCE_DIR "/tests/data/h2o_rhf_631gs.wfx";
     aim_wfn *wfn = aim_wfn_load_file(path, NULL, NULL, NULL, NULL);
     if (!wfn) {

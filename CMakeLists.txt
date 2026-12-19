@@ -1711,6 +1711,7 @@ target_compile_definitions(test_basin_flow_source_c PRIVATE AIM_SOURCE_DIR="${CM
 aim_apply_c_flags(test_basin_flow_source_c FALSE)
 add_test(NAME c_basin_flow_source COMMAND test_basin_flow_source_c)
 add_test(NAME c_basin_flow_cancellation COMMAND test_basin_flow_source_c cancellation)
+add_test(NAME c_basin_population_tolerance COMMAND test_basin_flow_source_c population_tolerance)
 
 if(AIM_HDF5_FOUND)
   add_executable(test_h5_hermite_jet2_c tests/test_h5_hermite_jet2.c)
