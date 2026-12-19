@@ -2340,7 +2340,10 @@ static double aim_rsp_elec_check_rotation(const aim_rsp_elec_grid_job *jb, int64
             const aim_int k = (aim_int)b * (aim_int)n_per_center + (aim_int)rem;
             if (jb->pts_owner[k] < 0 || !(jb->pts_w[k] > 0.0)) continue;
             const double *pt = jb->pts_xyz + 3 * k;
-            if (aim_eval_ao_jet(jb->wfn, pt, 0, ao) != AIM_OK) return INFINITY;
+            if (aim_eval_ao_jet(jb->wfn, pt, 0, ao) != AIM_OK) {
+                free(psi0); free(ao);
+                return INFINITY;
+            }
             double rho0 = 0.0;
             for (int32_t i = 0; i < jb->no; ++i) {
                 const double *ci = jb->C_mo + (size_t)i * (size_t)jb->nao;
