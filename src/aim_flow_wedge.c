@@ -510,6 +510,82 @@ AIM_INTERNAL void aim_flow_sector_cuts(const aim_flow_sector *sec, const double 
     }
 }
 
+/* Gauss-Legendre nodes (ascending) and weights on [-1, 1] by Newton's method on P_n. */
+static void fw_legendre_nodes(int32_t n, double *x, double *w)
+{
+    const double pi = 3.14159265358979323846;
+    for (int32_t i = 0; i < (n + 1) / 2; ++i) {
+        double z = cos(pi * ((double)i + 0.75) / ((double)n + 0.5));
+        double dp = 1.0;
+        for (int it = 0; it < 100; ++it) {
+            double p1 = 1.0, p2 = 0.0;
+            for (int32_t j = 0; j < n; ++j) {
+                const double p3 = p2;
+                p2 = p1;
+                p1 = ((2.0 * (double)j + 1.0) * z * p2 - (double)j * p3) / ((double)j + 1.0);
+            }
+            dp = (double)n * (z * p1 - p2) / (z * z - 1.0);
+            const double dz = p1 / dp;
+            z -= dz;
+            if (fabs(dz) < 1e-15) break;
+        }
+        x[n - 1 - i] = z;
+        x[i] = -z;
+        w[i] = w[n - 1 - i] = 2.0 / ((1.0 - z * z) * dp * dp);
+    }
+}
+
+/* A quadrature rule on the wedge: a product of Gauss-Legendre nodes in z and midpoints in phi, the nodes of the wedge's
+ * share of a rule of the whole sphere that the group leaves invariant, exact for polynomials of the given degree: n_z
+ * = degree/2 + 1 nodes (an even number, and the nodes at z < 0 only, when the group reverses the axis: the nodes at +z
+ * are their images) and ceil((degree + 1) / n) midpoints in phi, n being the number of wedges about the axis. variant 1
+ * is a second rule of the same exactness with other nodes (two more in z, one more in phi), the independent estimate of
+ * its error. The directions are unit vectors (3 n numbers), the weights sum to the solid angle of the wedge. The caller
+ * frees both. */
+AIM_INTERNAL int32_t aim_flow_sector_rule(const aim_flow_sector *sec, int32_t degree, int32_t variant, int32_t *n_out,
+                                          double **dir3_out, double **wts_out)
+{
+    if (!sec || !n_out || !dir3_out || !wts_out || degree < 1 || degree > 400) return AIM_ERR_ARG;
+    const double twopi = 2.0 * 3.14159265358979323846;
+    const int flip = sec->z_hi < 0.5 && sec->z_lo < -0.5; /* the wedge is the lower hemisphere: z -> -z is an operation */
+    int32_t n_z = degree / 2 + 1 + (variant ? 2 : 0);
+    if (flip && (n_z & 1)) ++n_z;
+    const double width = sec->phi_hi - sec->phi_lo;
+    if (!(width > 0.0)) return AIM_ERR_ARG;
+    const int32_t n_wedges = (int32_t)floor(twopi / width + 0.5);
+    int32_t n_az = (degree + 1 + n_wedges - 1) / n_wedges + (variant ? 1 : 0);
+    if (n_az < 1) n_az = 1;
+    double *gx = (double *)malloc(2u * (size_t)n_z * sizeof(double));
+    if (!gx) return AIM_ERR_NOMEM;
+    double *gw = gx + n_z;
+    fw_legendre_nodes(n_z, gx, gw);
+    int32_t n_keep = 0;
+    for (int32_t i = 0; i < n_z; ++i) {
+        if (gx[i] > sec->z_lo - 1e-12 && gx[i] < sec->z_hi + 1e-12) ++n_keep;
+    }
+    if (n_keep < 1) { free(gx); return AIM_ERR_ARG; }
+    const int32_t n = n_keep * n_az;
+    double *d3 = (double *)malloc(3u * (size_t)n * sizeof(double));
+    double *w = (double *)malloc((size_t)n * sizeof(double));
+    if (!d3 || !w) { free(gx); free(d3); free(w); return AIM_ERR_NOMEM; }
+    int32_t m = 0;
+    for (int32_t i = 0; i < n_z; ++i) {
+        if (!(gx[i] > sec->z_lo - 1e-12 && gx[i] < sec->z_hi + 1e-12)) continue;
+        const double z = gx[i], r = sqrt(fmax(0.0, 1.0 - z * z));
+        for (int32_t j = 0; j < n_az; ++j, ++m) {
+            const double ph = sec->phi_lo + (((double)j + 0.5) / (double)n_az) * width;
+            const double c = r * cos(ph), s = r * sin(ph);
+            for (int k = 0; k < 3; ++k) d3[3 * m + k] = z * sec->frame[6 + k] + c * sec->frame[k] + s * sec->frame[3 + k];
+            w[m] = gw[i] * width / (double)n_az;
+        }
+    }
+    free(gx);
+    *n_out = n;
+    *dir3_out = d3;
+    *wts_out = w;
+    return AIM_OK;
+}
+
 AIM_INTERNAL void aim_flow_sector_point(const aim_flow_sector *sec, int32_t k, const double p[3], double out[3])
 {
     const double d[3] = {p[0] - sec->center[0], p[1] - sec->center[1], p[2] - sec->center[2]};

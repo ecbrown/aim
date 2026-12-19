@@ -4128,17 +4128,30 @@ static int32_t aim_h5_1c_sample_sink(
     return AIM_OK;
 }
 
+/* The sums over a basin's samples are formed over fixed blocks of consecutive samples, whatever the number of threads: block k
+ * holds the sums of the samples [k b, (k + 1) b) in sample order and the blocks are added in block order, so that a term of the
+ * BIE is the same, bit for bit, for every number of threads and every schedule (a sum per thread adds the samples in the order
+ * that the schedule gave each thread). b is a function of the number of samples alone. */
+enum { AIM_H5_1C_MAX_BLOCKS = 4096 };
+
+static size_t aim_h5_1c_block_size(size_t n)
+{
+    return n < (size_t)AIM_H5_1C_MAX_BLOCKS ? 1u : (n + (size_t)AIM_H5_1C_MAX_BLOCKS - 1u) / (size_t)AIM_H5_1C_MAX_BLOCKS;
+}
+
 typedef struct aim_h5_1c_bie_worker_ctx {
     const aim_wfn *wfn;
     const aim_gaussian_df *gdf_only;
     const double *xyz;
     const double *wts;
     int32_t n_threads;
-    double *t_vne;
-    double *t_vh;
-    double *t_vxc;
     int32_t *status;
-    double *t_n;        /* per thread: the sum of w rho, which is the basin's population when the weights are right; may be NULL */
+    size_t n_pts;
+    size_t block_size;
+    double *blk_vne;
+    double *blk_vh;
+    double *blk_vxc;
+    double *blk_n;      /* the sum of w rho, which is the basin's population when the weights are right; may be NULL */
 } aim_h5_1c_bie_worker_ctx;
 
 static void aim_h5_1c_bie_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
@@ -4152,28 +4165,63 @@ static void aim_h5_1c_bie_worker(aim_int begin, aim_int end, int32_t tid, void *
         scr = (double *)calloc(scr_len, sizeof(double));
         if (!scr) { wc->status[use_tid] = AIM_ERR_NOMEM; return; }
     }
-    double acc_vne = 0.0, acc_vh = 0.0, acc_vxc = 0.0, acc_n = 0.0;
-    for (aim_int i = begin; i < end; ++i) {
-        double rho = 0.0, vne = 0.0, vh = 0.0, vxc = 0.0;
-        if (wc->gdf_only) {
-            int32_t rcp = aim_gaussian_df_eval_bie_point(
-                wc->gdf_only, wc->xyz + 3u * (size_t)i, &rho, &vne, &vh, &vxc);
-            if (rcp != AIM_OK) { wc->status[use_tid] = rcp; break; }
-        } else {
-            aim_eval_wfn_bie_potentials_point(
-                wfn, wc->xyz + 3u * (size_t)i, scr, &rho, &vne, &vh, &vxc);
+    for (aim_int blk = begin; blk < end; ++blk) {
+        double acc_vne = 0.0, acc_vh = 0.0, acc_vxc = 0.0, acc_n = 0.0;
+        const size_t lo = (size_t)blk * wc->block_size;
+        const size_t hi = (lo + wc->block_size < wc->n_pts) ? lo + wc->block_size : wc->n_pts;
+        for (size_t i = lo; i < hi; ++i) {
+            double rho = 0.0, vne = 0.0, vh = 0.0, vxc = 0.0;
+            if (wc->gdf_only) {
+                int32_t rcp = aim_gaussian_df_eval_bie_point(
+                    wc->gdf_only, wc->xyz + 3u * i, &rho, &vne, &vh, &vxc);
+                if (rcp != AIM_OK) { wc->status[use_tid] = rcp; break; }
+            } else {
+                aim_eval_wfn_bie_potentials_point(
+                    wfn, wc->xyz + 3u * i, scr, &rho, &vne, &vh, &vxc);
+            }
+            double w = wc->wts[i];
+            acc_vne += w * vne;
+            acc_vh  += w * vh;
+            acc_vxc += w * vxc;
+            acc_n   += w * rho;
         }
-        double w = wc->wts[i];
-        acc_vne += w * vne;
-        acc_vh  += w * vh;
-        acc_vxc += w * vxc;
-        acc_n   += w * rho;
+        wc->blk_vne[blk] = acc_vne;
+        wc->blk_vh[blk] = acc_vh;
+        wc->blk_vxc[blk] = acc_vxc;
+        if (wc->blk_n) wc->blk_n[blk] = acc_n;
+        if (wc->status[use_tid] != AIM_OK) break;
     }
-    wc->t_vne[use_tid] += acc_vne;
-    wc->t_vh[use_tid]  += acc_vh;
-    wc->t_vxc[use_tid] += acc_vxc;
-    if (wc->t_n) wc->t_n[use_tid] += acc_n;
     free(scr);
+}
+
+/* The sums of w vne, w vh, w vxc and w rho over n samples, added in block order into t_*[0] (the other entries are cleared:
+ * the callers add the entries of the per-thread arrays, as they did before the sums were formed by block). */
+static int32_t aim_h5_1c_bie_sums(
+    aim_ctx *ctx, const aim_wfn *wfn, const aim_gaussian_df *gdf_only, const double *xyz, const double *wts, size_t n,
+    int32_t nth, int32_t *status, double *t_vne, double *t_vh, double *t_vxc, double *t_n)
+{
+    const size_t bs = aim_h5_1c_block_size(n);
+    const size_t nblk = n > 0u ? (n + bs - 1u) / bs : 0u;
+    double *blk = (double *)calloc(4u * (nblk > 0u ? nblk : 1u), sizeof(double));
+    if (!blk) return AIM_ERR_NOMEM;
+    aim_h5_1c_bie_worker_ctx wc = {wfn, gdf_only, xyz, wts, nth, status, n, bs, blk, blk + nblk, blk + 2u * nblk,
+                                   t_n ? blk + 3u * nblk : NULL};
+    if (nblk > 0u) aim_parallel_for(ctx, (aim_int)nblk, aim_h5_1c_bie_worker, &wc);
+    double sv = 0.0, sh = 0.0, sx = 0.0, sn = 0.0;
+    for (size_t k = 0; k < nblk; ++k) {
+        sv += blk[k];
+        sh += blk[nblk + k];
+        sx += blk[2u * nblk + k];
+        if (t_n) sn += blk[3u * nblk + k];
+    }
+    for (int32_t t = 0; t < nth; ++t) {
+        t_vne[t] = 0.0; t_vh[t] = 0.0; t_vxc[t] = 0.0;
+        if (t_n) t_n[t] = 0.0;
+    }
+    t_vne[0] = sv; t_vh[0] = sh; t_vxc[0] = sx;
+    if (t_n) t_n[0] = sn;
+    free(blk);
+    return AIM_OK;
 }
 
 typedef struct aim_h5_1c_kd_cell {
@@ -4299,8 +4347,10 @@ typedef struct aim_h5_1c_pass1_ctx {
     double *pt_rho;
     double *pt_mchi2;
     int32_t n_threads;
-    double *t_vne;
     int32_t *status;
+    size_t n_pts;
+    size_t block_size;
+    double *blk_vne;
 } aim_h5_1c_pass1_ctx;
 
 static void aim_h5_1c_pass1_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
@@ -4310,16 +4360,39 @@ static void aim_h5_1c_pass1_worker(aim_int begin, aim_int end, int32_t tid, void
     int32_t use_tid = (tid >= 0 && tid < p1->n_threads) ? tid : 0;
     double *scr = (double *)calloc((size_t)(wfn->nao > 0 ? wfn->nao : 1), sizeof(double));
     if (!scr) { p1->status[use_tid] = AIM_ERR_NOMEM; return; }
-    double acc_vne = 0.0;
-    for (aim_int i = begin; i < end; ++i) {
-        double rho = 0.0, vne = 0.0, mc2 = 0.0;
-        aim_eval_wfn_bie_rho_vne_point(wfn, p1->xyz + 3u * (size_t)i, scr, &rho, &vne, &mc2);
-        p1->pt_rho[i] = rho;
-        p1->pt_mchi2[i] = mc2;
-        acc_vne += p1->bw[i] * vne;
+    for (aim_int blk = begin; blk < end; ++blk) {
+        double acc_vne = 0.0;
+        const size_t lo = (size_t)blk * p1->block_size;
+        const size_t hi = (lo + p1->block_size < p1->n_pts) ? lo + p1->block_size : p1->n_pts;
+        for (size_t i = lo; i < hi; ++i) {
+            double rho = 0.0, vne = 0.0, mc2 = 0.0;
+            aim_eval_wfn_bie_rho_vne_point(wfn, p1->xyz + 3u * i, scr, &rho, &vne, &mc2);
+            p1->pt_rho[i] = rho;
+            p1->pt_mchi2[i] = mc2;
+            acc_vne += p1->bw[i] * vne;
+        }
+        p1->blk_vne[blk] = acc_vne;
     }
-    p1->t_vne[use_tid] += acc_vne;
     free(scr);
+}
+
+/* the point densities and the sum of w vne over n samples, added in block order into t_vne[0] */
+static int32_t aim_h5_1c_pass1_sums(
+    aim_ctx *ctx, const aim_wfn *wfn, const double *xyz, const double *bw, double *pt_rho, double *pt_mchi2, size_t n,
+    int32_t nth, int32_t *status, double *t_vne)
+{
+    const size_t bs = aim_h5_1c_block_size(n);
+    const size_t nblk = n > 0u ? (n + bs - 1u) / bs : 0u;
+    double *blk = (double *)calloc(nblk > 0u ? nblk : 1u, sizeof(double));
+    if (!blk) return AIM_ERR_NOMEM;
+    aim_h5_1c_pass1_ctx p1 = {wfn, xyz, bw, pt_rho, pt_mchi2, nth, status, n, bs, blk};
+    if (nblk > 0u) aim_parallel_for(ctx, (aim_int)nblk, aim_h5_1c_pass1_worker, &p1);
+    double sv = 0.0;
+    for (size_t k = 0; k < nblk; ++k) sv += blk[k];
+    for (int32_t t = 0; t < nth; ++t) t_vne[t] = 0.0;
+    t_vne[0] = sv;
+    free(blk);
+    return AIM_OK;
 }
 
 typedef struct aim_h5_1c_pass2_ctx {
@@ -4663,12 +4736,10 @@ static int32_t aim_h5_run_1c_topological_bk(
                     memset(t_n, 0, (size_t)nth * sizeof(double));
                     double wsum_rho = NAN; /* the sum of w rho over this basin's samples: its population if the weights are right */
                     if (gdf_only_opt || pos <= 49152u) {
-                        aim_h5_1c_bie_worker_ctx wc = {
-                            wfn, gdf_only_opt, bx, bw, nth, t_vne, t_vh, t_vxc, status, t_n
-                        };
-                        aim_parallel_for(use_ctx, (aim_int)pos, aim_h5_1c_bie_worker, &wc);
-                        wsum_rho = 0.0;
-                        for (int32_t t = 0; t < nth; ++t) wsum_rho += t_n[t];
+                        const int32_t srt = aim_h5_1c_bie_sums(use_ctx, wfn, gdf_only_opt, bx, bw, pos, nth, status, t_vne,
+                                                               t_vh, t_vxc, t_n);
+                        if (srt != AIM_OK) status[0] = srt;
+                        wsum_rho = t_n[0];
                         b_method[b] = gdf_only_opt ? 2 : 0;
                         b_vee_converged[b] = 1;
                     } else {
@@ -4698,8 +4769,8 @@ static int32_t aim_h5_run_1c_topological_bk(
                         aim_h5_1c_kd_cell *leaves = (rc_bas == AIM_OK)
                             ? (aim_h5_1c_kd_cell *)malloc((max_coarse_cells + 64u) * sizeof(*leaves)) : NULL;
                         if (pt_rho && pt_mc2 && perm && heap && leaves && rc_bas == AIM_OK) {
-                            aim_h5_1c_pass1_ctx p1 = {wfn, bx, bw, pt_rho, pt_mc2, nth, t_vne, status};
-                            aim_parallel_for(use_ctx, (aim_int)pos, aim_h5_1c_pass1_worker, &p1);
+                            const int32_t p1rc = aim_h5_1c_pass1_sums(use_ctx, wfn, bx, bw, pt_rho, pt_mc2, pos, nth, status, t_vne);
+                            if (p1rc != AIM_OK) status[0] = p1rc;
                             wsum_rho = 0.0;
                             for (size_t i = 0u; i < pos; ++i) wsum_rho += bw[i] * pt_rho[i];
                             aim_report_progress(use_ctx, "bie", ((double)b + 0.35) / (double)nb, b, nb, "building KD-tree");
@@ -4854,15 +4925,14 @@ static int32_t aim_h5_run_1c_topological_bk(
                                                     memset(t_vh, 0, (size_t)nth * sizeof(double));
                                                     memset(t_vxc, 0, (size_t)nth * sizeof(double));
                                                     memset(status, 0, (size_t)nth * sizeof(*status));
-                                                    aim_h5_1c_bie_worker_ctx wc = {
-                                                        wfn, NULL, bx, bw,
-                                                        nth, t_vne, t_vh, t_vxc, status, NULL
-                                                    };
                                                     aim_report_progress(use_ctx, "bie",
                                                         ((double)b + 0.75) / (double)nb, b, nb,
                                                         "exact Vee fallback on fixed basin samples");
-                                                    aim_parallel_for(use_ctx, (aim_int)pos,
-                                                                     aim_h5_1c_bie_worker, &wc);
+                                                    {
+                                                        const int32_t xrc = aim_h5_1c_bie_sums(use_ctx, wfn, NULL, bx, bw, pos, nth, status,
+                                                                                               t_vne, t_vh, t_vxc, NULL);
+                                                        if (xrc != AIM_OK) status[0] = xrc;
+                                                    }
                                                     double exact_vh = 0.0, exact_vxc = 0.0;
                                                     for (int32_t t = 0; t < nth; ++t) {
                                                         if (status[t] != AIM_OK) { rc_bas = status[t]; break; }
@@ -4899,10 +4969,11 @@ static int32_t aim_h5_run_1c_topological_bk(
                             memset(t_vh, 0, (size_t)nth * sizeof(double));
                             memset(t_vxc, 0, (size_t)nth * sizeof(double));
                             memset(status, 0, (size_t)nth * sizeof(*status));
-                            aim_h5_1c_bie_worker_ctx wc = {
-                                wfn, NULL, bx, bw, nth, t_vne, t_vh, t_vxc, status, NULL
-                            };
-                            aim_parallel_for(use_ctx, (aim_int)pos, aim_h5_1c_bie_worker, &wc);
+                            {
+                                const int32_t xrc = aim_h5_1c_bie_sums(use_ctx, wfn, NULL, bx, bw, pos, nth, status, t_vne, t_vh,
+                                                                       t_vxc, NULL);
+                                if (xrc != AIM_OK) status[0] = xrc;
+                            }
                             b_err_vh[b] = NAN;
                             b_err_vxc[b] = NAN;
                             b_err_available[b] = 0;

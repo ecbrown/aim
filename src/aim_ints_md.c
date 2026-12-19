@@ -1751,9 +1751,20 @@ AIM_INTERNAL int32_t aim_ints_3c_contract_dms(
 {
     if (!orb || !aux || n_dms < 1 || !dms_sym || !b_out || orb->pstate || aux->pstate) return AIM_ERR_ARG;
     qints_aux x;
-    int32_t nbin = (ctx && ctx->n_threads > 1) ? ctx->n_threads : 1;
+    /* The shell pairs are dealt into bins that do not depend on the number of threads: pair pb goes to bin pb mod nbin, each bin
+     * adds its pairs in order, and the bins are added in bin order, so that the contraction is the same, bit for bit, for every
+     * number of threads and under every schedule (a bin per thread adds the pairs in an order that the number of threads
+     * chooses, and the least squares fits that solve with these sums amplify that to 1e-9 of a coefficient). nbin is a function
+     * of the size of the problem alone: at most 256, and fewer when the bins would take more than 256 MiB. */
     size_t b_stride = (size_t)n_dms * (size_t)aux->nao;
-    if ((size_t)nbin > SIZE_MAX / (b_stride > 0 ? b_stride : 1u) / sizeof(double)) return AIM_ERR_RANGE;
+    if (b_stride > SIZE_MAX / sizeof(double) / 2u) return AIM_ERR_RANGE;
+    size_t nbin_z = 256u;
+    if (nbin_z > (size_t)orb->npair) nbin_z = orb->npair > 0 ? (size_t)orb->npair : 1u;
+    {
+        const size_t cap = ((size_t)256u << 20) / (b_stride > 0 ? b_stride : 1u) / sizeof(double);
+        if (nbin_z > cap) nbin_z = cap > 0u ? cap : 1u;
+    }
+    const int32_t nbin = (int32_t)nbin_z;
     double *b_bins = (double *)calloc((size_t)nbin * b_stride, sizeof(double));
     double *dmax_bin = max_pair_diag_out ? (double *)calloc((size_t)nbin, sizeof(double)) : NULL;
     int *fail = (int *)calloc((size_t)nbin, sizeof(int));

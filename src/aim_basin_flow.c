@@ -2546,6 +2546,12 @@ typedef struct aim_flow_sink_buf_bucket {
 typedef struct aim_flow_sink_buf {
     int32_t n_threads;
     aim_flow_sink_buf_bucket *buckets;
+    /* Block mode (the Becke partition): the samples of block k, in item order, wait in blocks[k] whichever thread made them,
+     * and are delivered in block order, so that the sink sees the same sequence for every number of threads and every
+     * schedule. cur_block[t] is the block that thread t is working on. */
+    size_t n_blocks;
+    aim_flow_sink_buf_bucket *blocks;
+    int64_t *cur_block;
 } aim_flow_sink_buf;
 
 static int32_t aim_flow_sink_buf_reserve(aim_flow_sink_buf_bucket *bk, size_t need)
@@ -2581,6 +2587,9 @@ static int32_t aim_flow_sink_buf_cb(
     if (!sb || !sb->buckets || n_pts <= 0) return AIM_OK;
     const int32_t ut = (tid >= 0 && tid < sb->n_threads) ? tid : 0;
     aim_flow_sink_buf_bucket *bk = &sb->buckets[ut];
+    if (sb->blocks && sb->cur_block && sb->cur_block[ut] >= 0 && (size_t)sb->cur_block[ut] < sb->n_blocks) {
+        bk = &sb->blocks[(size_t)sb->cur_block[ut]];
+    }
     if ((uint64_t)n_pts > SIZE_MAX - bk->len) return AIM_ERR_RANGE;
     const size_t need = bk->len + (size_t)n_pts;
     const int32_t rrc = aim_flow_sink_buf_reserve(bk, need);
@@ -2599,6 +2608,19 @@ static int32_t aim_flow_sink_buf_flush(
     const aim_flow_sink_buf *sb, aim_flow_sample_sink_fn sink, void *sink_user)
 {
     if (!sb || !sb->buckets || !sink) return AIM_OK;
+    for (size_t blk = 0; sb->blocks && blk < sb->n_blocks; ++blk) {
+        const aim_flow_sink_buf_bucket *bk = &sb->blocks[blk];
+        size_t pos = 0u;
+        while (pos < bk->len) {
+            const int32_t b0 = bk->basin[pos];
+            const int32_t a0 = bk->atom[pos];
+            size_t end = pos + 1u;
+            while (end < bk->len && bk->basin[end] == b0 && bk->atom[end] == a0) ++end;
+            const int32_t rc = sink(b0, a0, 0, (aim_int)(end - pos), &bk->xyz[3u * pos], &bk->wts[pos], sink_user);
+            if (rc != AIM_OK) return rc;
+            pos = end;
+        }
+    }
     for (int32_t t = 0; t < sb->n_threads; ++t) {
         const aim_flow_sink_buf_bucket *bk = &sb->buckets[t];
         size_t pos = 0u;
@@ -2621,6 +2643,39 @@ static void aim_flow_sink_buf_clear(aim_flow_sink_buf *sb)
 {
     if (!sb || !sb->buckets) return;
     for (int32_t t = 0; t < sb->n_threads; ++t) sb->buckets[t].len = 0u;
+    for (size_t k = 0; sb->blocks && k < sb->n_blocks; ++k) sb->blocks[k].len = 0u;
+}
+
+static void aim_flow_sink_buf_blocks_free(aim_flow_sink_buf *sb)
+{
+    if (!sb) return;
+    for (size_t k = 0; sb->blocks && k < sb->n_blocks; ++k) {
+        free(sb->blocks[k].xyz);
+        free(sb->blocks[k].wts);
+        free(sb->blocks[k].basin);
+        free(sb->blocks[k].atom);
+    }
+    free(sb->blocks);
+    free(sb->cur_block);
+    sb->blocks = NULL;
+    sb->cur_block = NULL;
+    sb->n_blocks = 0u;
+}
+
+/* Block mode for n_blocks blocks: empty buckets, and no thread working on any block yet */
+static int32_t aim_flow_sink_buf_blocks_prepare(aim_flow_sink_buf *sb, size_t n_blocks)
+{
+    if (!sb || !sb->buckets || sb->n_threads < 1) return AIM_ERR_ARG;
+    aim_flow_sink_buf_blocks_free(sb);
+    sb->blocks = (aim_flow_sink_buf_bucket *)calloc(n_blocks > 0u ? n_blocks : 1u, sizeof(*sb->blocks));
+    sb->cur_block = (int64_t *)malloc((size_t)sb->n_threads * sizeof(int64_t));
+    if (!sb->blocks || !sb->cur_block) {
+        aim_flow_sink_buf_blocks_free(sb);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t t = 0; t < sb->n_threads; ++t) sb->cur_block[t] = -1;
+    sb->n_blocks = n_blocks;
+    return AIM_OK;
 }
 
 static void aim_flow_sink_buf_drop_basin(aim_flow_sink_buf *sb, int32_t basin_idx)
@@ -2681,6 +2736,7 @@ static int32_t aim_flow_sink_buf_unfold_partner(
 static void aim_flow_sink_buf_free(aim_flow_sink_buf *sb)
 {
     if (!sb || !sb->buckets) return;
+    aim_flow_sink_buf_blocks_free(sb);
     for (int32_t t = 0; t < sb->n_threads; ++t) {
         free(sb->buckets[t].xyz);
         free(sb->buckets[t].wts);
@@ -2726,7 +2782,9 @@ typedef struct aim_flow_becke_job {
     const int32_t *rep_mult;
     const int32_t *rep_off;
     const int32_t *rep_coset_ops;
-    double *thr_val;
+    double *blk_val;        /* the sums of each block of consecutive work items: n_blocks x n_attractors x AIM_BECKE_PROPERTIES */
+    size_t block_size;      /* work items per block: a function of the number of items alone */
+    int64_t *block_tag;     /* per thread: the block it works on, for a sink that takes the samples in block order; may be NULL */
     int64_t *thr_pts;
     int64_t *thr_steps;
     int64_t *thr_failed;
@@ -2737,6 +2795,7 @@ typedef struct aim_flow_becke_ray_job {
     aim_flow_becke_job base;
     int32_t n_mc;
     int32_t n_rep_mc;
+    size_t n_rays;
     const int32_t *rep_mc_sites;
     const double *mc_xyz;
     const double *rab;
@@ -2749,6 +2808,13 @@ typedef struct aim_flow_becke_ray_job {
     int32_t rotate;
     const double *ang_d3;
     const double *ang_w;
+    /* the directions of each representative's cell: the Lebedev rule of the sphere, or the rule of the wedge of its stabilizer;
+     * the rays of a representative are consecutive, from ray_start[rep] */
+    const int32_t *rep_ang_n;
+    const double * const *rep_ang_d3;
+    const double * const *rep_ang_w;
+    const uint8_t *rep_ang_rotate;           /* the fixed rotation of the second rule applies: the rule is the Lebedev rule */
+    const size_t *ray_start;
     double gl_x[AIM_BECKE_PANEL_NODES];
     double gl_w[AIM_BECKE_PANEL_NODES];
 } aim_flow_becke_ray_job;
@@ -2966,7 +3032,7 @@ static int32_t aim_flow_becke_accumulate(
 
 static void aim_flow_becke_flush_samples(
     aim_flow_becke_job *job, int32_t utid,
-    const double *buf_xyz, const double *buf_wts, const int32_t *buf_cnt)
+    const double *buf_xyz, const double *buf_wts, int32_t *buf_cnt)
 {
     if (!job->emit_samples) return;
     const int32_t nb = job->n_attractors;
@@ -2976,6 +3042,7 @@ static void aim_flow_becke_flush_samples(
                 b, job->basins[b].atom_index, utid, (aim_int)buf_cnt[b],
                 &buf_xyz[(size_t)b * AIM_BECKE_BATCH * 3u],
                 &buf_wts[(size_t)b * AIM_BECKE_BATCH], job->sample_user);
+            buf_cnt[b] = 0;
         }
     }
 }
@@ -3016,6 +3083,33 @@ static double aim_flow_becke_weight(
     return (sum_pw > 0.0) ? (pw[a] / sum_pw) : 0.0;
 }
 
+/* The partition sums its work items (grid points, rays) over fixed blocks of consecutive items, whatever the number of
+ * threads: block k holds the sums of the items [k b, (k + 1) b) taken in item order, and the blocks are added in block
+ * order, so the result is the same, bit for bit, for every number of threads and every schedule (a sum per thread would
+ * add the items in the order that the schedule gave each thread). b is a function of the number of items alone. */
+enum { AIM_BECKE_MAX_BLOCKS = 4096 };
+
+static size_t aim_flow_becke_block_size(size_t n_items)
+{
+    return n_items < (size_t)AIM_BECKE_MAX_BLOCKS ? 1u : (n_items + (size_t)AIM_BECKE_MAX_BLOCKS - 1u) / (size_t)AIM_BECKE_MAX_BLOCKS;
+}
+
+static size_t aim_flow_becke_block_count(size_t n_items, size_t block_size)
+{
+    return block_size > 0u ? (n_items + block_size - 1u) / block_size : 0u;
+}
+
+/* out += the sum over the blocks, in block order, of each (attractor, property) */
+static void aim_flow_becke_reduce_blocks(const double *blk_val, size_t n_blocks, int32_t n_attractors, double *out)
+{
+    const size_t stride = (size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES;
+    for (size_t k = 0; k < stride; ++k) {
+        double sum = 0.0;
+        for (size_t blk = 0; blk < n_blocks; ++blk) sum += blk_val[blk * stride + k];
+        out[k] += sum;
+    }
+}
+
 static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
 {
     aim_flow_becke_job *job = (aim_flow_becke_job *)arg;
@@ -3053,13 +3147,18 @@ static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void 
         NULL, scratch
     };
     const int32_t need_kin = (!job->source || job->kinetic_eval) ? 1 : 0;
-    double *val = &job->thr_val[(size_t)utid * (size_t)nb * (size_t)AIM_BECKE_PROPERTIES];
     int64_t *pts_cnt = &job->thr_pts[(size_t)utid * (size_t)nb];
     int64_t *steps_acc = &job->thr_steps[(size_t)utid * (size_t)nb];
     int64_t failed_local = 0;
+    int stop = 0;
 
-    for (aim_int idx = begin; idx < end; ++idx) {
-        const double *pt = &job->pts_xyz[3u * (size_t)idx];
+    for (aim_int blk = begin; blk < end && !stop; ++blk) {
+    double *val = &job->blk_val[(size_t)blk * (size_t)nb * (size_t)AIM_BECKE_PROPERTIES];
+    const size_t blk_lo = (size_t)blk * job->block_size;
+    const size_t blk_hi = (blk_lo + job->block_size < job->n_pts) ? blk_lo + job->block_size : job->n_pts;
+    if (job->block_tag) job->block_tag[utid] = (int64_t)blk;
+    for (size_t idx = blk_lo; idx < blk_hi; ++idx) {
+        const double *pt = &job->pts_xyz[3u * idx];
         const double w = job->pts_w[idx];
         double rho = 0.0, g[3] = {0.0, 0.0, 0.0}, G = 0.0, K = 0.0, lap = 0.0;
         aim_flow_fields(&state, pt, &rho, (nb > 1) ? g : NULL, NULL, job->check_flux ? &lap : NULL,
@@ -3081,8 +3180,11 @@ static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void 
         if (aim_flow_becke_accumulate(
                 job, utid, need_kin, rep_idx, basin, pt, w, rho, lap, G, K, steps,
                 val, pts_cnt, steps_acc, buf_xyz, buf_wts, buf_cnt) != AIM_OK) {
+            stop = 1;
             break;
         }
+    }
+    if (job->block_tag) aim_flow_becke_flush_samples(job, utid, buf_xyz, buf_wts, buf_cnt); /* a batch does not span blocks */
     }
 
     aim_flow_becke_flush_samples(job, utid, buf_xyz, buf_wts, buf_cnt);
@@ -3159,6 +3261,14 @@ typedef struct aim_flow_becke_sym_plan {
     int32_t *att_perm;
     int32_t *rep_off;
     int32_t *rep_coset_ops;
+    /* the cells that a ray job integrates on the wedge of the stabilizer of the representative's site: for each orbit the
+     * wedge, and the operations that take it onto the whole sphere of every site of the orbit (ray_mult[orbit] of them from
+     * ray_off[orbit] in ray_ops: the coset operation of each site times the operations of the wedge) */
+    aim_flow_sector *rep_sector;
+    int32_t *ray_off;
+    int32_t *ray_mult;
+    int32_t *ray_ops;
+    int32_t any_wedge;
 } aim_flow_becke_sym_plan;
 
 static void aim_flow_becke_sym_plan_free(aim_flow_becke_sym_plan *plan)
@@ -3169,6 +3279,10 @@ static void aim_flow_becke_sym_plan_free(aim_flow_becke_sym_plan *plan)
     free(plan->att_perm);
     free(plan->rep_off);
     free(plan->rep_coset_ops);
+    free(plan->rep_sector);
+    free(plan->ray_off);
+    free(plan->ray_mult);
+    free(plan->ray_ops);
     memset(plan, 0, sizeof(*plan));
 }
 
@@ -3195,6 +3309,86 @@ static int aim_flow_becke_site_perm(
         perm[c] = best;
     }
     return ok;
+}
+
+/* the index of the operation of grp whose matrix is R within tol (max element), or -1 */
+static int32_t aim_flow_becke_find_op(const aim_sym_group *grp, const double R[9], double tol)
+{
+    for (int32_t k = 0; k < grp->n_ops; ++k) {
+        double d = 0.0;
+        for (int c = 0; c < 9; ++c) d = fmax(d, fabs(grp->ops[k].R[c] - R[c]));
+        if (d < tol) return k;
+    }
+    return -1;
+}
+
+/* The wedge of the stabilizer of each representative site, and the operations that carry it onto the sphere of every site
+ * of its orbit: for the site s = c(rep), c being the coset operation of the plan, the operations c h of the wedge's own
+ * operations h, which fix the representative. A representative whose stabilizer has no wedge keeps its coset operations
+ * and the full sphere. Returns 0 if the operations are not closed (the plan is then unusable). */
+static int aim_flow_becke_plan_wedges(aim_flow_becke_sym_plan *plan, int32_t n_mc, const double *mc_xyz, double site_tol)
+{
+    const aim_sym_group *g = &plan->grp;
+    const int32_t n_orb = plan->mc_orb.n_orbits;
+    plan->rep_sector = (aim_flow_sector *)calloc((size_t)n_orb, sizeof(aim_flow_sector));
+    plan->ray_off = (int32_t *)calloc((size_t)(n_orb + 1), sizeof(int32_t));
+    plan->ray_mult = (int32_t *)calloc((size_t)n_orb, sizeof(int32_t));
+    if (!plan->rep_sector || !plan->ray_off || !plan->ray_mult) return 0;
+    const double match_tol = fmax(1e-6, 100.0 * (g->op_tol > 0.0 ? g->op_tol : 1e-5));
+    size_t total = 0;
+    for (int32_t oid = 0; oid < n_orb; ++oid) {
+        const int32_t rep = plan->mc_orb.rep_sites[oid];
+        const double *rp = &mc_xyz[3 * (size_t)rep];
+        int32_t stab[AIM_SYM_MAX_OPS];
+        int32_t n_stab = 0;
+        for (int32_t op = 0; op < g->n_ops && n_stab < AIM_SYM_MAX_OPS; ++op) {
+            double img[3];
+            aim_sym_apply_point(&g->ops[op], g->com, rp, img);
+            if (aim_flow_distance(img, rp) <= site_tol) stab[n_stab++] = op;
+        }
+        double prefer[3] = {0.0, 0.0, 0.0};
+        double dmin = DBL_MAX;
+        for (int32_t s = 0; s < n_mc; ++s) {
+            if (s == rep) continue;
+            const double d = aim_flow_distance(rp, &mc_xyz[3 * (size_t)s]);
+            if (d < dmin && d > 1e-9) {
+                dmin = d;
+                for (int k = 0; k < 3; ++k) prefer[k] = (mc_xyz[3 * (size_t)s + k] - rp[k]) / d;
+            }
+        }
+        aim_flow_sector *sec = &plan->rep_sector[oid];
+        aim_flow_sector_full(rp, dmin < DBL_MAX ? prefer : NULL, sec);
+        if (n_stab >= 2) (void)aim_flow_sector_build(g, stab, n_stab, rp, dmin < DBL_MAX ? prefer : NULL, NULL, 0, sec);
+        const int32_t mult = plan->mc_orb.orbit_mult[oid];
+        plan->ray_mult[oid] = sec->fold > 1 ? mult * sec->fold : mult;
+        if (sec->fold > 1) plan->any_wedge = 1;
+        total += (size_t)plan->ray_mult[oid];
+    }
+    plan->ray_ops = (int32_t *)malloc(total * sizeof(int32_t));
+    if (!plan->ray_ops) return 0;
+    int32_t pos = 0;
+    for (int32_t oid = 0; oid < n_orb; ++oid) {
+        const aim_flow_sector *sec = &plan->rep_sector[oid];
+        plan->ray_off[oid] = pos;
+        const int32_t mult = plan->mc_orb.orbit_mult[oid];
+        for (int32_t m = 0; m < mult; ++m) {
+            const int32_t c = plan->rep_coset_ops[plan->rep_off[oid] + m];
+            if (sec->fold <= 1) { plan->ray_ops[pos++] = c; continue; }
+            for (int32_t k = 0; k < sec->fold; ++k) {
+                const double *Rc = g->ops[c].R, *Rh = &sec->ops[9 * k];
+                double P[9];
+                for (int r = 0; r < 3; ++r) {
+                    for (int q = 0; q < 3; ++q) P[3 * r + q] = Rc[3 * r] * Rh[q] + Rc[3 * r + 1] * Rh[3 + q] + Rc[3 * r + 2] * Rh[6 + q];
+                }
+                const int32_t idx = aim_flow_becke_find_op(g, P, match_tol);
+                if (idx < 0) return 0;
+                plan->ray_ops[pos++] = idx;
+            }
+        }
+        if (pos - plan->ray_off[oid] != plan->ray_mult[oid]) return 0;
+    }
+    plan->ray_off[n_orb] = pos;
+    return (size_t)pos == total;
 }
 
 /* The plan folds the cells of the partition by the operations that take the partition's sites (the centres, the
@@ -3265,8 +3459,7 @@ static void aim_flow_becke_sym_plan_init(
     if (plan->grp.n_ops <= 1) { aim_flow_becke_sym_plan_free(plan); return; }
     const aim_sym_group *g = &plan->grp;
 
-    if (aim_sym_build_orbits(g, n_mc, mc_xyz, 0.0, &plan->mc_orb) != AIM_OK ||
-        plan->mc_orb.n_orbits < 1 || plan->mc_orb.n_orbits >= n_mc) {
+    if (aim_sym_build_orbits(g, n_mc, mc_xyz, 0.0, &plan->mc_orb) != AIM_OK || plan->mc_orb.n_orbits < 1) {
         aim_flow_becke_sym_plan_free(plan);
         return;
     }
@@ -3320,7 +3513,9 @@ static void aim_flow_becke_sym_plan_init(
         }
         free(ax); free(ap); free(au);
     }
-    if (!ok) {
+    if (ok) ok = aim_flow_becke_plan_wedges(plan, n_mc, mc_xyz, site_tol);
+    /* every site its own orbit and no wedge: nothing to project */
+    if (!ok || (n_orb >= n_mc && !plan->any_wedge)) {
         aim_flow_becke_sym_plan_free(plan);
         return;
     }
@@ -3386,29 +3581,43 @@ static void aim_flow_becke_ray_worker(aim_int begin, aim_int end, int32_t tid, v
         NULL, scratch
     };
     const int32_t need_kin = (!job->source || job->kinetic_eval) ? 1 : 0;
-    double *val = &job->thr_val[(size_t)utid * (size_t)nb * (size_t)AIM_BECKE_PROPERTIES];
     int64_t *pts_cnt = &job->thr_pts[(size_t)utid * (size_t)nb];
     int64_t *steps_acc = &job->thr_steps[(size_t)utid * (size_t)nb];
     int64_t failed_local = 0;
     const double R_mk = 4.5;
-    const aim_int nang = (aim_int)rjob->nang;
 
-    for (aim_int idx = begin; idx < end && job->thr_status[utid] == AIM_OK; ++idx) {
-        const int32_t rep_idx = (int32_t)(idx / nang);
+    for (aim_int blk = begin; blk < end && job->thr_status[utid] == AIM_OK; ++blk) {
+    double *val = &job->blk_val[(size_t)blk * (size_t)nb * (size_t)AIM_BECKE_PROPERTIES];
+    const size_t blk_lo = (size_t)blk * job->block_size;
+    const size_t blk_hi = (blk_lo + job->block_size < rjob->n_rays) ? blk_lo + job->block_size : rjob->n_rays;
+    if (job->block_tag) job->block_tag[utid] = (int64_t)blk;
+    for (size_t ray = blk_lo; ray < blk_hi && job->thr_status[utid] == AIM_OK; ++ray) {
+        const aim_int idx = (aim_int)ray;
+        int32_t rep_idx = 0;
+        {
+            int32_t lo = 0, hi = rjob->n_rep_mc;
+            while (hi - lo > 1) {
+                const int32_t mid = (lo + hi) / 2;
+                if ((size_t)idx >= rjob->ray_start[mid]) lo = mid;
+                else hi = mid;
+            }
+            rep_idx = lo;
+        }
         const int32_t a = (job->use_sym && rjob->rep_mc_sites) ? rjob->rep_mc_sites[rep_idx] : rep_idx;
-        const int32_t rem = (int32_t)(idx % nang);
-        const double ux = rjob->ang_d3[3 * rem + 0];
-        const double uy = rjob->ang_d3[3 * rem + 1];
-        const double uz = rjob->ang_d3[3 * rem + 2];
+        const int32_t rem = (int32_t)((size_t)idx - rjob->ray_start[rep_idx]);
+        const double *rep_d3 = rjob->rep_ang_d3[rep_idx];
+        const double ux = rep_d3[3 * rem + 0];
+        const double uy = rep_d3[3 * rem + 1];
+        const double uz = rep_d3[3 * rem + 2];
         double u[3];
-        if (rjob->rotate) {
+        if (rjob->rotate && rjob->rep_ang_rotate[rep_idx]) {
             u[0] = (3.0 * ux - 2.0 * uy + 6.0 * uz) / 7.0;
             u[1] = (6.0 * ux + 3.0 * uy - 2.0 * uz) / 7.0;
             u[2] = (-2.0 * ux + 6.0 * uy + 3.0 * uz) / 7.0;
         } else {
             u[0] = ux; u[1] = uy; u[2] = uz;
         }
-        const double wa = rjob->ang_w[rem];
+        const double wa = rjob->rep_ang_w[rep_idx][rem];
         const double *Ac = &rjob->mc_xyz[3 * (size_t)a];
         int32_t prev_end_basin = -1;
         int32_t prev_end_steps = 0;
@@ -3733,6 +3942,8 @@ static void aim_flow_becke_ray_worker(aim_int begin, aim_int end, int32_t tid, v
         }
     }
 
+    if (job->block_tag) aim_flow_becke_flush_samples(job, utid, buf_xyz, buf_wts, buf_cnt); /* a batch does not span blocks */
+    }
     aim_flow_becke_flush_samples(job, utid, buf_xyz, buf_wts, buf_cnt);
     job->thr_failed[utid] += failed_local;
     free(buf_xyz); free(buf_wts); free(buf_cnt);
@@ -3749,7 +3960,7 @@ static int32_t aim_flow_run_becke_rays(
     int32_t has_micro, int32_t n_micro, const double *micro_xyz,
     int32_t n_panels, int32_t ang_deg, int32_t rotate,
     double cutoff, double rho_floor, int32_t check_flux,
-    aim_flow_sample_sink_fn sample_sink, void *sample_user,
+    aim_flow_sample_sink_fn sample_sink, void *sample_user, aim_flow_sink_buf *blk_buf,
     int32_t n_threads,
     double *val_out, int64_t *pts_out, int64_t *steps_out, int64_t *failed_out,
     int32_t *nang_out)
@@ -3766,23 +3977,64 @@ static int32_t aim_flow_run_becke_rays(
         free(ang_d3); free(ang_w);
         return (s2_rc == AIM_OK) ? AIM_ERR_CONVERGE : s2_rc;
     }
-    if (nang_out) *nang_out = nang;
     const int32_t n_rep_mc = (sym_plan && sym_plan->enabled) ? sym_plan->n_rep_mc : n_mc;
     if (nang > 0 && (size_t)n_rep_mc > (size_t)INT32_MAX / (size_t)nang) {
         free(ang_d3); free(ang_w);
         return AIM_ERR_RANGE;
     }
-    const size_t n_rays = (size_t)n_rep_mc * (size_t)nang;
+    /* A representative whose site has a stabilizer is integrated on the wedge of it (its rule, the operations of the plan
+     * carry it onto the sphere of every site of the orbit); the others, on the Lebedev rule of the sphere. */
+    int32_t *rep_n = (int32_t *)calloc((size_t)n_rep_mc, sizeof(int32_t));
+    const double **rep_d3 = (const double **)calloc((size_t)n_rep_mc, sizeof(double *));
+    const double **rep_w = (const double **)calloc((size_t)n_rep_mc, sizeof(double *));
+    uint8_t *rep_rot = (uint8_t *)calloc((size_t)n_rep_mc, sizeof(uint8_t));
+    size_t *ray_start = (size_t *)calloc((size_t)n_rep_mc + 1u, sizeof(size_t));
+    double **own_d3 = (double **)calloc((size_t)n_rep_mc, sizeof(double *));
+    double **own_w = (double **)calloc((size_t)n_rep_mc, sizeof(double *));
+    int32_t rule_rc = (rep_n && rep_d3 && rep_w && rep_rot && ray_start && own_d3 && own_w) ? AIM_OK : AIM_ERR_NOMEM;
+    int32_t nang_max = nang;
+    for (int32_t r = 0; r < n_rep_mc && rule_rc == AIM_OK; ++r) {
+        rep_n[r] = nang; rep_d3[r] = ang_d3; rep_w[r] = ang_w; rep_rot[r] = 1;
+        if (sym_plan && sym_plan->enabled && sym_plan->rep_sector && sym_plan->rep_sector[r].fold > 1) {
+            int32_t nw = 0;
+            rule_rc = aim_flow_sector_rule(&sym_plan->rep_sector[r], ang_deg, rotate ? 1 : 0, &nw, &own_d3[r], &own_w[r]);
+            if (rule_rc != AIM_OK) break;
+            rep_n[r] = nw; rep_d3[r] = own_d3[r]; rep_w[r] = own_w[r]; rep_rot[r] = 0;
+            if (nw > nang_max) nang_max = nw;
+        }
+        ray_start[r + 1] = ray_start[r] + (size_t)rep_n[r];
+    }
+    if (rule_rc != AIM_OK) {
+        for (int32_t r = 0; own_d3 && own_w && r < n_rep_mc; ++r) { free(own_d3[r]); free(own_w[r]); }
+        free(rep_n); free(rep_d3); free(rep_w); free(rep_rot); free(ray_start); free(own_d3); free(own_w);
+        free(ang_d3); free(ang_w);
+        return rule_rc;
+    }
+    if (nang_out) *nang_out = nang_max;
+    const size_t n_rays = ray_start[n_rep_mc];
 
-    double *thr_val = (double *)calloc(
-        (size_t)n_threads * (size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES, sizeof(double));
+    const size_t block_size = aim_flow_becke_block_size(n_rays);
+    const size_t n_blocks = aim_flow_becke_block_count(n_rays, block_size);
+    double *blk_val = (n_blocks <= SIZE_MAX / ((size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES * sizeof(double)))
+        ? (double *)calloc((n_blocks > 0u ? n_blocks : 1u) * (size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES, sizeof(double))
+        : NULL;
     int64_t *thr_pts = (int64_t *)calloc((size_t)n_threads * (size_t)n_attractors, sizeof(int64_t));
     int64_t *thr_steps = (int64_t *)calloc((size_t)n_threads * (size_t)n_attractors, sizeof(int64_t));
     int64_t *thr_failed = (int64_t *)calloc((size_t)n_threads, sizeof(int64_t));
     int32_t *thr_status = (int32_t *)calloc((size_t)n_threads, sizeof(int32_t));
-    if (!thr_val || !thr_pts || !thr_steps || !thr_failed || !thr_status) {
+    if (!blk_val || !thr_pts || !thr_steps || !thr_failed || !thr_status) {
+        for (int32_t r = 0; r < n_rep_mc; ++r) { free(own_d3[r]); free(own_w[r]); }
+        free(rep_n); free(rep_d3); free(rep_w); free(rep_rot); free(ray_start); free(own_d3); free(own_w);
         free(ang_d3); free(ang_w);
-        free(thr_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
+        free(blk_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
+        return AIM_ERR_NOMEM;
+    }
+    /* a sink that is handed the samples in block order, whichever thread made them */
+    if (blk_buf && sample_sink && aim_flow_sink_buf_blocks_prepare(blk_buf, n_blocks) != AIM_OK) {
+        for (int32_t r = 0; r < n_rep_mc; ++r) { free(own_d3[r]); free(own_w[r]); }
+        free(rep_n); free(rep_d3); free(rep_w); free(rep_rot); free(ray_start); free(own_d3); free(own_w);
+        free(ang_d3); free(ang_w);
+        free(blk_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
         return AIM_ERR_NOMEM;
     }
 
@@ -3807,12 +4059,25 @@ static int32_t aim_flow_run_becke_rays(
     rjob.base.sample_sink = sample_sink;
     rjob.base.sample_user = sample_user;
     rjob.base.n_threads = n_threads;
-    rjob.base.thr_val = thr_val;
+    rjob.base.blk_val = blk_val;
+    rjob.base.block_size = block_size;
+    rjob.base.block_tag = (blk_buf && sample_sink) ? blk_buf->cur_block : NULL;
+    rjob.n_rays = n_rays;
     rjob.base.thr_pts = thr_pts;
     rjob.base.thr_steps = thr_steps;
     rjob.base.thr_failed = thr_failed;
     rjob.base.thr_status = thr_status;
     aim_flow_becke_apply_sym_plan(&rjob.base, sym_plan);
+    if (sym_plan && sym_plan->enabled && sym_plan->ray_ops) {
+        rjob.base.rep_mult = sym_plan->ray_mult;
+        rjob.base.rep_off = sym_plan->ray_off;
+        rjob.base.rep_coset_ops = sym_plan->ray_ops;
+    }
+    rjob.rep_ang_n = rep_n;
+    rjob.rep_ang_d3 = rep_d3;
+    rjob.rep_ang_w = rep_w;
+    rjob.rep_ang_rotate = rep_rot;
+    rjob.ray_start = ray_start;
     rjob.n_mc = n_mc;
     rjob.n_rep_mc = n_rep_mc;
     rjob.rep_mc_sites = (sym_plan && sym_plan->enabled) ? sym_plan->mc_orb.rep_sites : NULL;
@@ -3831,7 +4096,7 @@ static int32_t aim_flow_run_becke_rays(
         aim_quad_g7k15_node(k, &rjob.gl_x[k], &rjob.gl_w[k], NULL);
     }
 
-    if (n_rays > 0u) aim_parallel_for(ctx, (aim_int)n_rays, aim_flow_becke_ray_worker, &rjob);
+    if (n_blocks > 0u) aim_parallel_for(ctx, (aim_int)n_blocks, aim_flow_becke_ray_worker, &rjob);
 
     memset(val_out, 0, (size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES * sizeof(double));
     memset(pts_out, 0, (size_t)n_attractors * sizeof(int64_t));
@@ -3843,16 +4108,15 @@ static int32_t aim_flow_run_becke_rays(
         if (thr_status[t] != AIM_OK && rc == AIM_OK) rc = thr_status[t];
         *failed_out += thr_failed[t];
         for (int32_t b = 0; b < n_attractors; ++b) {
-            pts_out[b] += thr_pts[(size_t)t * (size_t)n_attractors + (size_t)b];
+            pts_out[b] += thr_pts[(size_t)t * (size_t)n_attractors + (size_t)b];     /* integers: any order */
             steps_out[b] += thr_steps[(size_t)t * (size_t)n_attractors + (size_t)b];
-            for (int32_t m = 0; m < AIM_BECKE_PROPERTIES; ++m) {
-                val_out[(size_t)b * (size_t)AIM_BECKE_PROPERTIES + (size_t)m] +=
-                    thr_val[((size_t)t * (size_t)n_attractors + (size_t)b) * (size_t)AIM_BECKE_PROPERTIES + (size_t)m];
-            }
         }
     }
+    aim_flow_becke_reduce_blocks(blk_val, n_blocks, n_attractors, val_out);
+    for (int32_t r = 0; r < n_rep_mc; ++r) { free(own_d3[r]); free(own_w[r]); }
+    free(rep_n); free(rep_d3); free(rep_w); free(rep_rot); free(ray_start); free(own_d3); free(own_w);
     free(ang_d3); free(ang_w);
-    free(thr_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
+    free(blk_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
     return rc;
 }
 
@@ -4326,14 +4590,27 @@ static int32_t aim_flow_integrate_superbasins_becke(
             if (build_rc != AIM_OK) break;
             if (lvl == 1) fine_n_ang = lvl_n_ang;
 
-            double *thr_val = (double *)calloc(
-                (size_t)n_threads * (size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES, sizeof(double));
+            const size_t grid_block = aim_flow_becke_block_size(n_pts);
+            const size_t grid_blocks = aim_flow_becke_block_count(n_pts, grid_block);
+            double *blk_val = (grid_blocks <= SIZE_MAX / ((size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES * sizeof(double)))
+                ? (double *)calloc((grid_blocks > 0u ? grid_blocks : 1u) * (size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES,
+                                   sizeof(double))
+                : NULL;
             int64_t *thr_pts = (int64_t *)calloc((size_t)n_threads * (size_t)n_attractors, sizeof(int64_t));
             int64_t *thr_steps = (int64_t *)calloc((size_t)n_threads * (size_t)n_attractors, sizeof(int64_t));
             int64_t *thr_failed = (int64_t *)calloc((size_t)n_threads, sizeof(int64_t));
             int32_t *thr_status = (int32_t *)calloc((size_t)n_threads, sizeof(int32_t));
-            if (!thr_val || !thr_pts || !thr_steps || !thr_failed || !thr_status) {
-                free(thr_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
+            /* the samples of the level that the sink takes are buffered by block and delivered in block order */
+            aim_flow_sink_buf gbuf = {0};
+            const int32_t via_buf = (lvl == 1 && sample_sink != NULL) ? 1 : 0;
+            if (via_buf) {
+                gbuf.n_threads = n_threads;
+                gbuf.buckets = (aim_flow_sink_buf_bucket *)calloc((size_t)n_threads, sizeof(aim_flow_sink_buf_bucket));
+            }
+            if (!blk_val || !thr_pts || !thr_steps || !thr_failed || !thr_status || (via_buf && !gbuf.buckets) ||
+                (via_buf && aim_flow_sink_buf_blocks_prepare(&gbuf, grid_blocks) != AIM_OK)) {
+                aim_flow_sink_buf_free(&gbuf);
+                free(blk_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
                 free(pts_xyz); free(pts_w); free(pts_rep);
                 build_rc = AIM_ERR_NOMEM;
                 break;
@@ -4360,32 +4637,38 @@ static int32_t aim_flow_integrate_superbasins_becke(
             job.cutoff = options->density_cutoff;
             job.rho_floor = eff_rho_floor;
             job.check_flux = 0;
-            job.emit_samples = (lvl == 1 && sample_sink != NULL) ? 1 : 0;
-            job.sample_sink = sample_sink;
-            job.sample_user = sample_user;
+            job.emit_samples = via_buf;
+            job.sample_sink = via_buf ? aim_flow_sink_buf_cb : NULL;
+            job.sample_user = via_buf ? (void *)&gbuf : NULL;
             job.n_threads = n_threads;
-            job.thr_val = thr_val;
+            job.blk_val = blk_val;
+            job.block_size = grid_block;
+            job.block_tag = via_buf ? gbuf.cur_block : NULL;
             job.thr_pts = thr_pts;
             job.thr_steps = thr_steps;
             job.thr_failed = thr_failed;
             job.thr_status = thr_status;
             aim_flow_becke_apply_sym_plan(&job, &sym_plan);
 
-            if (n_pts > 0u) aim_parallel_for(ctx, (aim_int)n_pts, aim_flow_becke_worker, &job);
+            if (grid_blocks > 0u) aim_parallel_for(ctx, (aim_int)grid_blocks, aim_flow_becke_worker, &job);
 
             for (int32_t t = 0; t < n_threads; ++t) {
                 if (thr_status[t] != AIM_OK && build_rc == AIM_OK) build_rc = thr_status[t];
                 failed_lvl[lvl] += thr_failed[t];
                 for (int32_t b = 0; b < n_attractors; ++b) {
-                    pts_lvl[lvl][b] += thr_pts[(size_t)t * (size_t)n_attractors + (size_t)b];
+                    pts_lvl[lvl][b] += thr_pts[(size_t)t * (size_t)n_attractors + (size_t)b];   /* integers: any order */
                     steps_lvl[lvl][b] += thr_steps[(size_t)t * (size_t)n_attractors + (size_t)b];
-                    for (int32_t m = 0; m < AIM_BECKE_PROPERTIES; ++m) {
-                        val_lvl[lvl][(size_t)b * (size_t)AIM_BECKE_PROPERTIES + (size_t)m] +=
-                            thr_val[((size_t)t * (size_t)n_attractors + (size_t)b) * (size_t)AIM_BECKE_PROPERTIES + (size_t)m];
-                    }
                 }
             }
-            free(thr_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
+            aim_flow_becke_reduce_blocks(blk_val, grid_blocks, n_attractors, val_lvl[lvl]);
+            if (via_buf) {
+                if (build_rc == AIM_OK) {
+                    const int32_t frc = aim_flow_sink_buf_flush(&gbuf, sample_sink, sample_user);
+                    if (frc != AIM_OK) build_rc = frc;
+                }
+                aim_flow_sink_buf_free(&gbuf);
+            }
+            free(blk_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
             free(pts_xyz); free(pts_w); free(pts_rep);
             if (build_rc != AIM_OK) break;
         }
@@ -4413,7 +4696,7 @@ static int32_t aim_flow_integrate_superbasins_becke(
         int64_t *steps_tmp = (int64_t *)calloc((size_t)n_attractors, sizeof(int64_t));
         int64_t *steps_f = (int64_t *)calloc((size_t)n_attractors, sizeof(int64_t));
         int64_t *steps_next = (int64_t *)calloc((size_t)n_attractors, sizeof(int64_t));
-        aim_flow_sink_buf bbuf = {0, NULL};
+        aim_flow_sink_buf bbuf = {0};
         if (sample_sink != NULL) {
             bbuf.n_threads = n_threads;
             bbuf.buckets = (aim_flow_sink_buf_bucket *)calloc((size_t)n_threads, sizeof(aim_flow_sink_buf_bucket));
@@ -4450,14 +4733,14 @@ static int32_t aim_flow_integrate_superbasins_becke(
                 ctx, wfn, source, n_attractors, basins_out, trap_center_xyz, trap_radius, cap_radius,
                 n_mc, mc_xyz, rab, aij, &sym_plan, has_micro, n_micro, micro_xyz,
                 coarse_pan, 2 * coarse_th, 0,
-                options->density_cutoff, eff_rho_floor, 0, NULL, NULL, n_threads,
+                options->density_cutoff, eff_rho_floor, 0, NULL, NULL, NULL, n_threads,
                 vc0, pts_c0, steps_tmp, &f0, NULL);
             if (build_rc == AIM_OK) {
                 build_rc = aim_flow_run_becke_rays(
                     ctx, wfn, source, n_attractors, basins_out, trap_center_xyz, trap_radius, cap_radius,
                     n_mc, mc_xyz, rab, aij, &sym_plan, has_micro, n_micro, micro_xyz,
                     cur_pan, 2 * cur_th, 1,
-                    options->density_cutoff, eff_rho_floor, 0, NULL, NULL, n_threads,
+                    options->density_cutoff, eff_rho_floor, 0, NULL, NULL, NULL, n_threads,
                     vc1, pts_c1, steps_tmp, &f1, NULL);
             }
             if (build_rc == AIM_OK) {
@@ -4465,7 +4748,7 @@ static int32_t aim_flow_integrate_superbasins_becke(
                     ctx, wfn, source, n_attractors, basins_out, trap_center_xyz, trap_radius, cap_radius,
                     n_mc, mc_xyz, rab, aij, &sym_plan, has_micro, n_micro, micro_xyz,
                     cur_pan, 2 * cur_th, 0,
-                    options->density_cutoff, eff_rho_floor, 1, eff_sink, eff_user, n_threads,
+                    options->density_cutoff, eff_rho_floor, 1, eff_sink, eff_user, &bbuf, n_threads,
                     vf, pts_f, steps_f, &ff, &nang_f);
             }
             if (build_rc == AIM_OK && ff > INT32_MAX) build_rc = AIM_ERR_RANGE;
@@ -4511,7 +4794,7 @@ static int32_t aim_flow_integrate_superbasins_becke(
                         ctx, wfn, source, n_attractors, basins_out, trap_center_xyz, trap_radius, cap_radius,
                         n_mc, mc_xyz, rab, aij, &sym_plan, has_micro, n_micro, micro_xyz,
                         next_pan, 2 * next_th, 1,
-                        options->density_cutoff, eff_rho_floor, 0, NULL, NULL, n_threads,
+                        options->density_cutoff, eff_rho_floor, 0, NULL, NULL, NULL, n_threads,
                         vc1, pts_c1, steps_tmp, &f1, NULL);
                     if (build_rc != AIM_OK) break;
 
@@ -4520,7 +4803,7 @@ static int32_t aim_flow_integrate_superbasins_becke(
                         ctx, wfn, source, n_attractors, basins_out, trap_center_xyz, trap_radius, cap_radius,
                         n_mc, mc_xyz, rab, aij, &sym_plan, has_micro, n_micro, micro_xyz,
                         next_pan, 2 * next_th, 0,
-                        options->density_cutoff, eff_rho_floor, 1, eff_sink, eff_user, n_threads,
+                        options->density_cutoff, eff_rho_floor, 1, eff_sink, eff_user, &bbuf, n_threads,
                         v_next, pts_next, steps_next, &ff, &nang_f);
                     if (build_rc != AIM_OK) break;
                     if (ff > INT32_MAX) { build_rc = AIM_ERR_RANGE; break; }
@@ -4896,7 +5179,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             symmetry_enabled ? &sym_grp : NULL,
             sample_sink, sample_user, use_becke_scale);
     }
-    aim_flow_sink_buf sbuf = {0, NULL};
+    aim_flow_sink_buf sbuf = {0};
     const int retry_streams = options.max_angular_patches > 0 && options.max_angular_patches < 2048;
     if (!use_becke_super && (allow_becke_fallback || symmetry_enabled || retry_streams) && sample_sink != NULL) {
         int32_t nth_buf = ctx ? aim_ctx_num_threads(ctx) : 1;
