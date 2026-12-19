@@ -340,6 +340,17 @@ int32_t aim_h5_eval_periodic_density(
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_read_grid_route(const char *h5_path, aim_h5_grid_route *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    out->nuclear_atom = -1;
+    out->nuclear_relative_max = NAN;
+    out->nuclear_absolute_max = NAN;
+    out->grid_minus_count = NAN;
+    return AIM_ERR_UNSUPPORTED;
+}
+
 #else
 
 /* -------------------------------------------------------------------------
@@ -3643,6 +3654,275 @@ AIM_INTERNAL int aim_h5_solid_write_gsym_report(hid_t g, const aim_gsym_report *
            aim_h5_h5_replace_i64_scalar(g, "quadrature_samples_classified_all_levels", r->samples_classified);
 }
 
+/* -------------------------------------------------------------------------
+ * The route record of a density-grid run (/aim/route).
+ *
+ * Both density-grid routes are EXPERIMENTAL in aim 0.0.2. The periodic route returns AIM_ERR_CONVERGE for every input (B18: its
+ * critical-point search is a sampled multistart that is never declared exhaustive), and the cubic B-spline of either takes the
+ * grid samples as its B-spline coefficients, which filters the density at grid scale and cannot represent a nuclear cusp
+ * (B19). A run records that in the file, with the reasons of this run, and the CLI and the JSON print what the file carries.
+ * What is measured is the evaluator against the stored samples at the eight nodes around each nucleus; what a grid cannot
+ * measure (the cusp and the core of an all-electron density, the error between nodes) is named as not evaluated.
+ * ------------------------------------------------------------------------- */
+
+typedef struct aim_route_nuclear {
+    size_t  n;
+    double *sample, *evaluator, *rel_nearest, *rel_max, *abs_max;   /* [n] each, one allocation behind sample */
+    int32_t evaluated;
+    int32_t atom;
+    double  rel_worst, abs_worst;
+} aim_route_nuclear;
+
+static void aim_route_nuclear_free(aim_route_nuclear *nu)
+{
+    free(nu->sample);
+    memset(nu, 0, sizeof(*nu));
+}
+
+/* The evaluator at the 8 nodes of the cell that holds each nucleus, against the stored sample of the node. Nothing is
+ * assumed about the density: this is how far the density that the route differentiates and integrates is from the data
+ * that the host gave it, at the places where it matters most. */
+static void aim_route_measure_nuclei(
+    const int32_t mesh[3], const double *samples, int periodic, const double origin[3], const double step[9],
+    const double inv_step[9], size_t n_atoms, const double *centers, aim_route_eval_fn eval, const void *field,
+    aim_route_nuclear *nu)
+{
+    memset(nu, 0, sizeof(*nu));
+    nu->atom = -1;
+    nu->rel_worst = NAN;
+    nu->abs_worst = NAN;
+    if (n_atoms == 0 || n_atoms > SIZE_MAX / (5u * sizeof(double)) || !centers || !samples || !eval) return;
+    double *buf = (double *)malloc(5u * n_atoms * sizeof(double));
+    if (!buf) return;
+    nu->n = n_atoms;
+    nu->sample = buf;
+    nu->evaluator = buf + n_atoms;
+    nu->rel_nearest = buf + 2u * n_atoms;
+    nu->rel_max = buf + 3u * n_atoms;
+    nu->abs_max = buf + 4u * n_atoms;
+    for (size_t k = 0; k < 5u * n_atoms; ++k) buf[k] = NAN;
+    double worst_rel = -1.0, worst_abs = -1.0;
+    const size_t n12 = (size_t)mesh[1] * (size_t)mesh[2], n2 = (size_t)mesh[2];
+    for (size_t a = 0; a < n_atoms; ++a) {
+        const double *x = centers + 3u * a;
+        double u[3];
+        int usable = 1;
+        for (int d = 0; d < 3; ++d) {
+            u[d] = (x[0] - origin[0]) * inv_step[0 * 3 + d] + (x[1] - origin[1]) * inv_step[1 * 3 + d] +
+                   (x[2] - origin[2]) * inv_step[2 * 3 + d];
+            if (!isfinite(u[d]) || fabs(u[d]) > 1.0e12) usable = 0;
+        }
+        if (!usable) continue;
+        int64_t base[3], nearest[3];
+        for (int d = 0; d < 3; ++d) {
+            base[d] = (int64_t)floor(u[d]);
+            nearest[d] = (int64_t)floor(u[d] + 0.5);
+        }
+        double rel_max = -1.0, abs_max = -1.0;
+        for (int c = 0; c < 8; ++c) {
+            const int64_t i[3] = {base[0] + (c & 1), base[1] + ((c >> 1) & 1), base[2] + ((c >> 2) & 1)};
+            int64_t j[3];
+            int inside = 1;
+            for (int d = 0; d < 3; ++d) {
+                if (periodic) {
+                    j[d] = i[d] % (int64_t)mesh[d];
+                    if (j[d] < 0) j[d] += (int64_t)mesh[d];
+                } else {
+                    j[d] = i[d];
+                    if (i[d] < 0 || i[d] >= (int64_t)mesh[d]) inside = 0;
+                }
+            }
+            if (!inside) continue;
+            const double s = samples[(size_t)j[0] * n12 + (size_t)j[1] * n2 + (size_t)j[2]];
+            double pos[3];
+            for (int k = 0; k < 3; ++k)
+                pos[k] = origin[k] + (double)i[0] * step[0 * 3 + k] + (double)i[1] * step[1 * 3 + k] +
+                         (double)i[2] * step[2 * 3 + k];
+            double ev = NAN;
+            if (eval(field, pos, &ev) != AIM_OK || !isfinite(ev)) continue;
+            const double diff = ev - s, ad = fabs(diff);
+            if (ad > abs_max) abs_max = ad;
+            if (s != 0.0 && ad / fabs(s) > rel_max) rel_max = ad / fabs(s);
+            if (i[0] == nearest[0] && i[1] == nearest[1] && i[2] == nearest[2]) {
+                nu->sample[a] = s;
+                nu->evaluator[a] = ev;
+                nu->rel_nearest[a] = (s != 0.0) ? diff / fabs(s) : NAN;
+            }
+        }
+        if (abs_max >= 0.0) {
+            nu->abs_max[a] = abs_max;
+            if (abs_max > worst_abs) worst_abs = abs_max;
+            nu->evaluated = 1;
+        }
+        if (rel_max >= 0.0) {
+            nu->rel_max[a] = rel_max;
+            if (rel_max > worst_rel) { worst_rel = rel_max; nu->atom = (int32_t)a; }
+        }
+    }
+    if (nu->evaluated) {
+        nu->abs_worst = worst_abs;
+        nu->rel_worst = worst_rel >= 0.0 ? worst_rel : NAN;
+    }
+}
+
+/* a text that does not fit its buffer says so; it is never cut silently */
+static void aim_route_mark_truncated(char *out, size_t cap)
+{
+    static const char mark[] = " ... (truncated)";
+    if (cap > sizeof(mark)) memcpy(out + cap - sizeof(mark), mark, sizeof(mark));
+}
+
+static void aim_route_summary(
+    char *out, size_t cap, const char *route, const char *blockers, const char *unmet, const aim_route_nuclear *nu,
+    double grid_minus_count, double count_tolerance)
+{
+    char b19[1024];
+    if (nu->evaluated && nu->atom >= 0) {
+        const size_t a = (size_t)nu->atom;
+        (void)snprintf(b19, sizeof(b19),
+                       "measured at the 8 grid nodes around each nucleus, evaluator minus stored sample: up to %.3g%% of the "
+                       "sample (%.3e e/bohr^3 absolute); nucleus %d, nearest node: evaluator %.6g against sample %.6g",
+                       100.0 * nu->rel_worst, nu->abs_worst, (int)nu->atom, nu->evaluator[a], nu->sample[a]);
+    } else if (nu->evaluated) {
+        (void)snprintf(b19, sizeof(b19),
+                       "measured at the 8 grid nodes around each nucleus, evaluator minus stored sample: up to %.3e e/bohr^3 "
+                       "absolute (the samples are zero, no relative figure)", nu->abs_worst);
+    } else {
+        (void)snprintf(b19, sizeof(b19), "the mismatch of the evaluator with the stored samples at the nuclei was not "
+                                         "evaluated (no nucleus with a surrounding grid node)");
+    }
+    char count[256] = "";
+    if (isfinite(grid_minus_count) && isfinite(count_tolerance) && fabs(grid_minus_count) > count_tolerance) {
+        (void)snprintf(count, sizeof(count),
+                       " The integral of the stored samples differs from the producer's electron count by %+.6g e (closure "
+                       "tolerance %.3g e): the grid does not represent the density it was given.", grid_minus_count,
+                       count_tolerance);
+    }
+    const int n_out = snprintf(out, cap,
+                   "EXPERIMENTAL in aim 0.0.2 (route %s, blockers %s): populations and densities from this route are not "
+                   "qualified.%s%s%s B19: nuclear-region density from the grid spline is unreliable (the samples are used as "
+                   "B-spline coefficients, which low-pass filters the density at grid scale, and a nuclear cusp is not "
+                   "representable on a uniform grid); %s. Not evaluated: the cusp and core aliasing of an all-electron "
+                   "density, the interpolation error between nodes.%s",
+                   route, blockers, unmet ? " B18: the run cannot return AIM_OK; unmet criteria: " : "", unmet ? unmet : "",
+                   unmet ? "." : "", b19, count);
+    if (n_out < 0 || (size_t)n_out >= cap) aim_route_mark_truncated(out, cap);
+}
+
+AIM_INTERNAL int32_t aim_h5_solid_write_route(
+    const char *h5_path, const char *route, const char *unmet,
+    const int32_t mesh[3], const double *samples, int periodic, const double origin[3], const double step[9],
+    const double inv_step[9], size_t n_atoms, const double *centers, aim_route_eval_fn eval, const void *field,
+    double grid_minus_count, double count_tolerance)
+{
+    if (!h5_path || !*h5_path || !route || !mesh || !origin || !step || !inv_step) return AIM_ERR_ARG;
+    const int b18 = unmet != NULL;
+    const char *blockers = b18 ? "B18,B19" : "B19";
+    aim_route_nuclear nu;
+    aim_route_measure_nuclei(mesh, samples, periodic, origin, step, inv_step, n_atoms, centers, eval, field, &nu);
+    char summary[4096];
+    aim_route_summary(summary, sizeof(summary), route, blockers, unmet, &nu, grid_minus_count, count_tolerance);
+
+    int32_t rc = AIM_OK;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL;
+    void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1, g_aim = -1;
+    int close_mol = 0;
+    g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    int ok = g_aim >= 0;
+    if (ok) {
+        aim_h5_h5_delete_if_exists(g_aim, "route");
+        hid_t g = aim_h5_h5_group_create(g_aim, "route");
+        ok = g >= 0 &&
+             aim_h5_h5_put_str_scalar(g, "route", route) &&
+             aim_h5_h5_put_str_scalar(g, "status", "experimental") &&
+             aim_h5_h5_put_str_scalar(g, "release", "0.0.2") &&
+             aim_h5_h5_put_str_scalar(g, "blockers", blockers) &&
+             aim_h5_h5_put_i32_scalar(g, "b18", b18) &&
+             aim_h5_h5_put_i32_scalar(g, "b19", 1) &&
+             aim_h5_h5_put_str_scalar(g, "unmet", unmet ? unmet : "") &&
+             aim_h5_h5_put_str_scalar(g, "summary", summary) &&
+             aim_h5_h5_put_i32_scalar(g, "nuclear_evaluated", nu.evaluated) &&
+             aim_h5_h5_put_i32_scalar(g, "nuclear_atom", nu.atom) &&
+             aim_h5_h5_put_f64_scalar(g, "nuclear_relative_max", nu.rel_worst) &&
+             aim_h5_h5_put_f64_scalar(g, "nuclear_absolute_max", nu.abs_worst) &&
+             aim_h5_h5_put_f64_scalar(g, "grid_minus_count", grid_minus_count);
+        if (ok && nu.evaluated) {
+            const hsize_t d1[1] = {(hsize_t)nu.n};
+            ok = aim_h5_h5_put_f64_arr(g, "nuclear_sample_at_nearest_node", 1, d1, nu.sample) &&
+                 aim_h5_h5_put_f64_arr(g, "nuclear_evaluator_at_nearest_node", 1, d1, nu.evaluator) &&
+                 aim_h5_h5_put_f64_arr(g, "nuclear_mismatch_relative_nearest_node", 1, d1, nu.rel_nearest) &&
+                 aim_h5_h5_put_f64_arr(g, "nuclear_mismatch_relative_max", 1, d1, nu.rel_max) &&
+                 aim_h5_h5_put_f64_arr(g, "nuclear_mismatch_absolute_max", 1, d1, nu.abs_max);
+        }
+        if (g >= 0) H5Gclose(g);
+        /* next to the populations: a reader of /aim/basins sees the flag without having to look for /aim/route */
+        hid_t gb = aim_h5_h5_group_open_opt(g_aim, "basins");
+        if (ok && gb >= 0) {
+            char flag[128];
+            (void)snprintf(flag, sizeof(flag), "experimental in aim 0.0.2 (%s): populations are not qualified, see /aim/route",
+                           blockers);
+            ok = aim_h5_h5_replace_str_scalar(gb, "route_status", flag);
+        }
+        if (gb >= 0) H5Gclose(gb);
+    }
+    if (!ok && rc == AIM_OK) rc = AIM_ERR_IO;
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    aim_route_nuclear_free(&nu);
+    return rc;
+}
+
+int32_t aim_h5_read_grid_route(const char *h5_path, aim_h5_grid_route *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    out->nuclear_atom = -1;
+    out->nuclear_relative_max = NAN;
+    out->nuclear_absolute_max = NAN;
+    out->grid_minus_count = NAN;
+    if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL;
+    void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1;
+    int close_mol = 0;
+    int32_t open_rc = AIM_ERR_IO;
+    hid_t g_aim = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &open_rc);
+    int32_t rc = AIM_ERR_UNSUPPORTED;
+    hid_t g = (g_aim >= 0) ? aim_h5_h5_group_open_opt(g_aim, "route") : -1;
+    if (g >= 0) {
+        const int ok = aim_h5_h5_get_str_scalar(g, "route", out->route, sizeof(out->route)) &&
+                       aim_h5_h5_get_str_scalar(g, "status", out->status, sizeof(out->status)) &&
+                       aim_h5_h5_get_str_scalar(g, "release", out->release, sizeof(out->release)) &&
+                       aim_h5_h5_get_str_scalar(g, "blockers", out->blockers, sizeof(out->blockers)) &&
+                       aim_h5_h5_get_str_scalar(g, "summary", out->summary, sizeof(out->summary)) &&
+                       aim_h5_h5_get_i32_scalar(g, "b18", &out->b18) &&
+                       aim_h5_h5_get_i32_scalar(g, "b19", &out->b19);
+        if (ok) {
+            (void)aim_h5_h5_get_str_scalar(g, "unmet", out->unmet, sizeof(out->unmet));
+            (void)aim_h5_h5_get_i32_scalar(g, "nuclear_evaluated", &out->nuclear_evaluated);
+            (void)aim_h5_h5_get_i32_scalar(g, "nuclear_atom", &out->nuclear_atom);
+            (void)aim_h5_h5_get_f64_scalar(g, "nuclear_relative_max", &out->nuclear_relative_max);
+            (void)aim_h5_h5_get_f64_scalar(g, "nuclear_absolute_max", &out->nuclear_absolute_max);
+            (void)aim_h5_h5_get_f64_scalar(g, "grid_minus_count", &out->grid_minus_count);
+            out->present = 1;
+            rc = AIM_OK;
+        } else {
+            rc = AIM_ERR_PARSE;
+        }
+        H5Gclose(g);
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
 static int32_t aim_solid_write_periodic_basin_report(
     const char *h5_path, const aim_periodic_basin_report *report)
 {
@@ -3809,7 +4089,7 @@ static int32_t aim_solid_invalidate_periodic_results(const char *h5_path)
     if (ok) {
         static const char *const result_groups[] = {
             "topology", "basins", "bie", "debug", "diagnostics", "selector",
-            "contours", "arrays", "result_v1"};
+            "contours", "arrays", "result_v1", "route"};
         for (size_t i = 0; ok && i < sizeof(result_groups) / sizeof(result_groups[0]); ++i) {
             aim_h5_h5_delete_if_exists(g_aim, result_groups[i]);
             ok = H5Lexists(g_aim, result_groups[i], H5P_DEFAULT) == 0;
@@ -4189,6 +4469,81 @@ static int32_t aim_solid_cp_search(
     return seed_rc;
 }
 
+/* B18: the criteria of this run that stand between it and AIM_OK, each with its value and its limit. The first one is the same for
+ * every input: the critical-point search is a sampled multistart, nothing certifies that it found every critical point
+ * (n - b + r - c = 0 is necessary, not sufficient), and the run sets the flag to 0 and nowhere to 1. */
+static const char *const aim_solid_b18_first =
+    "topology_search_exhaustive = 0, fixed in this release (the critical-point search is a sampled multistart and nothing "
+    "certifies that it found every critical point)";
+
+static void aim_solid_b18_unmet(
+    const aim_periodic_basin_report *r, int32_t n_basins, int all_basins_sampled, int32_t cp_flags, int32_t euler,
+    char *out, size_t cap)
+{
+    aim_h5_sbuf sb = {0};
+    aim_h5_sbuf_printf(&sb, "%s", aim_solid_b18_first);
+    if (!r->topology_ok)
+        aim_h5_sbuf_printf(&sb, "; topology_consistent = 0 (cp status flags 0x%x, n-b+r-c = %d against 0)",
+                           (unsigned)cp_flags, (int)euler);
+    if (!r->nuclear_map_ok)
+        aim_h5_sbuf_printf(&sb, "; nuclear_center_mapping = 0 (%lld nuclei without an attractor)",
+                           (long long)r->n_unresolved_nuclei);
+    if (r->native_count_reported != 1)
+        aim_h5_sbuf_printf(&sb, "; reference_electron_count = not reported by the producer");
+    if (r->n_unresolved != 0)
+        aim_h5_sbuf_printf(&sb, "; unresolved_samples = %lld (separatrix %lld, step limit %lld, field failure %lld)",
+                           (long long)r->n_unresolved, (long long)r->n_separatrix, (long long)r->n_step_limit,
+                           (long long)r->n_field_failure);
+    if (!all_basins_sampled) aim_h5_sbuf_printf(&sb, "; all_basins_sampled = 0");
+    const double per_basin = r->tolerance / (double)(n_basins > 0 ? n_basins : 1);
+    if (!isfinite(r->refinement_error)) {
+        aim_h5_sbuf_printf(&sb, "; quadrature_refinement = no second level (%d level on a %d x %d x %d mesh)",
+                           (int)r->quadrature_levels, (int)r->quadrature_mesh[0], (int)r->quadrature_mesh[1],
+                           (int)r->quadrature_mesh[2]);
+    } else if (!(r->refinement_error <= per_basin)) {
+        aim_h5_sbuf_printf(&sb, "; quadrature_refinement = %.3e e against %.3e e (tolerance / basins; finest mesh "
+                                "%d x %d x %d, at most min(grid, 64) per axis)",
+                           r->refinement_error, per_basin, (int)r->quadrature_mesh[0], (int)r->quadrature_mesh[1],
+                           (int)r->quadrature_mesh[2]);
+    }
+    if (!(fabs(r->grid_residual) <= r->tolerance))
+        aim_h5_sbuf_printf(&sb, "; grid_integral_residual = %.3e e against %.3e e", r->grid_residual, r->tolerance);
+    if (!(fabs(r->closure_residual) <= r->tolerance)) {
+        if (isfinite(r->closure_residual))
+            aim_h5_sbuf_printf(&sb, "; closure_residual = %.3e e against %.3e e", r->closure_residual, r->tolerance);
+        else
+            aim_h5_sbuf_printf(&sb, "; closure_residual = unavailable (no reference electron count)");
+    }
+    if (!r->charge_reference_available)
+        aim_h5_sbuf_printf(&sb, "; charge_reference_available = 0 (charge model %s)", r->charge_model);
+    const int n_out = snprintf(out, cap, "%s", sb.data ? sb.data : aim_solid_b18_first);
+    if (n_out < 0 || (size_t)n_out >= cap) aim_route_mark_truncated(out, cap);
+    aim_h5_sbuf_free(&sb);
+}
+
+static int32_t aim_solid_route_eval(const void *field, const double xyz[3], double *rho)
+{
+    return aim_periodic_field_eval_point((const aim_periodic_field *)field, xyz, 0, rho, NULL, NULL);
+}
+
+/* The route record of the periodic cell: node (i0, i1, i2) sits at i0 a0 / n0 + i1 a1 / n1 + i2 a2 / n2. */
+static int32_t aim_solid_write_periodic_route(
+    const char *h5_path, const aim_periodic_field *pf, const char *unmet, double count_tolerance)
+{
+    double step[9], inv_step[9];
+    const double origin[3] = {0.0, 0.0, 0.0};
+    for (int d = 0; d < 3; ++d) {
+        for (int j = 0; j < 3; ++j) {
+            step[d * 3 + j] = pf->lat[d * 3 + j] / (double)pf->mesh[d];
+            inv_step[j * 3 + d] = pf->inv_lat[j * 3 + d] * (double)pf->mesh[d];
+        }
+    }
+    const double grid_minus_count = pf->nelec_source_reported ? pf->grid_integral - pf->nelec : NAN;
+    return aim_h5_solid_write_route(h5_path, "periodic_scalar", unmet, pf->mesh, pf->rho, 1, origin, step, inv_step,
+                                    pf->n_atoms, pf->centers, aim_solid_route_eval, pf, grid_minus_count,
+                                    count_tolerance);
+}
+
 AIM_INTERNAL int32_t aim_h5_run_periodic_project(
     aim_ctx *ctx, const char *h5_path, int32_t *n_cps_out, int32_t *n_atoms_out)
 {
@@ -4315,6 +4670,15 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
             aim_h5_silence_h5_errors_end(old_func, old_client);
             aim_h5_io_unlock();
         }
+        if (rc == AIM_OK) {
+            /* no basin was integrated: B18 says why there is no AIM_OK, B19 still applies to the field */
+            char unmet[1536];
+            (void)snprintf(unmet, sizeof(unmet),
+                           "%s; attractors = 0 (the search found no maximum: n-b+r-c = %d, cp status flags 0x%x, %d degenerate "
+                           "candidates), so no basin was integrated",
+                           aim_solid_b18_first, (int)rep.euler, (unsigned)rep.status_flags, (int)rep.n_degenerate);
+            rc = aim_solid_write_periodic_route(h5_path, &pf, unmet, fmax(5e-3, 2e-4 * fmax(0.0, pf.nelec)));
+        }
         if (n_cps_out) *n_cps_out = n_cps;
         if (n_atoms_out) *n_atoms_out = 0;
         free(cps); free(degenerate);
@@ -4438,6 +4802,7 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
     }
     double previous_integral = NAN;
     int have_previous = 0;
+    int last_all_sampled = 0;
     for (int level = 0; level < 16; ++level) {
         basin_report.quadrature_levels = level + 1;
         memcpy(basin_report.quadrature_mesh, level_mesh, sizeof(level_mesh));
@@ -4461,6 +4826,7 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
         int all_basins_sampled = 1;
         for (int32_t b = 0; b < n_bas; ++b)
             if (current_points[b] <= 0 || !(current_population[b] > 0.0)) all_basins_sampled = 0;
+        last_all_sampled = all_basins_sampled;
         double per_basin_tolerance = basin_report.tolerance / (double)(n_bas > 0 ? n_bas : 1);
         basin_report.converged = have_previous && basin_report.topology_ok && basin_report.nuclear_map_ok &&
             basin_report.native_count_reported == 1 && basin_report.n_unresolved == 0 &&
@@ -4490,8 +4856,8 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
         if (!changed) break;
     }
 
-    basin_report.research_grade = (basin_report.converged &&
-        (ias_mode != AIM_CRYSTAL_IAS_VORONOI_ONLY || vor.n_non_mirror_faces == 0)) ? 1 : 0;
+    /* experimental in 0.0.2 (B18, B19): no run claims research grade, whatever the quadrature did; quadrature_converged is its verdict */
+    basin_report.research_grade = AIM_GRID_ROUTE_RESEARCH_GRADE;
 
     const int incomplete = !basin_report.converged || !basin_report.charge_reference_available ||
                            !basin_report.topology_search_exhaustive;
@@ -4516,6 +4882,11 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
         aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
         aim_h5_silence_h5_errors_end(old_func, old_client);
         aim_h5_io_unlock();
+    }
+    if (rc == AIM_OK) {
+        char unmet[1536];
+        aim_solid_b18_unmet(&basin_report, n_bas, last_all_sampled, rep.status_flags, rep.euler, unmet, sizeof(unmet));
+        rc = aim_solid_write_periodic_route(h5_path, &pf, unmet, basin_report.tolerance);
     }
     if (ctx) aim_report_progress(ctx, "basins", 1.0, basin_report.quadrature_levels,
                                  basin_report.quadrature_levels, "periodic T^3 basin replay done");

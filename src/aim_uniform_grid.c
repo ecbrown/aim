@@ -998,9 +998,7 @@ static int32_t aim_ugrid_write_report(const char *h5_path, const aim_ugrid_repor
                                           "isolated_uniform_grid_bspline_flow") &&
              aim_h5_h5_replace_str_scalar(g_ug, "energy_status",
                                           "unsupported_density_grid_pair_density_unavailable") &&
-             aim_h5_h5_replace_i32_scalar(g_ug, "research_grade",
-                                          (report->converged && report->topology_ok &&
-                                           report->vacuum_box_contained_ok) ? 1 : 0) &&
+             aim_h5_h5_replace_i32_scalar(g_ug, "research_grade", AIM_GRID_ROUTE_RESEARCH_GRADE) &&
              aim_h5_h5_replace_i32_scalar(g_ug, "independent_native_count_available",
                                           report->native_count_reported) &&
              aim_h5_h5_replace_i32_scalar(g_ug, "topology_count_consistency_ok", report->topology_ok) &&
@@ -1265,6 +1263,19 @@ static int32_t aim_ugrid_cp_search(
     return seed_rc;
 }
 
+/* The route record of the isolated box (B19 only: this route can return AIM_OK). Node (i0, i1, i2) sits at origin + i0 h0 + i1 h1 +
+ * i2 h2, and the evaluator is zero outside the box. */
+static int32_t aim_ugrid_route_eval(const void *field, const double xyz[3], double *rho)
+{
+    return aim_ugrid_eval_point((const aim_ugrid_field *)field, xyz, 0, rho, NULL, NULL);
+}
+
+static int32_t aim_ugrid_write_route(const char *h5_path, const aim_ugrid_field *ug)
+{
+    return aim_h5_solid_write_route(h5_path, "uniform_grid_scalar", NULL, ug->mesh, ug->rho, 0, ug->origin, ug->axes,
+                                    ug->inv_axes, ug->n_atoms, ug->centers, aim_ugrid_route_eval, ug, NAN, NAN);
+}
+
 AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
     aim_ctx *ctx, const char *h5_path, int32_t *n_cps_out, int32_t *n_atoms_out)
 {
@@ -1388,6 +1399,7 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
             aim_h5_silence_h5_errors_end(old_func, old_client);
             aim_h5_io_unlock();
         }
+        if (rc == AIM_OK) rc = aim_ugrid_write_route(h5_path, &ug);
         if (n_cps_out) *n_cps_out = n_cps;
         if (n_atoms_out) *n_atoms_out = 0;
         free(cps); free(degenerate);
@@ -1569,9 +1581,7 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
         hid_t fid = -1, mol = -1, g_aim = -1; int close_mol = 0; int32_t wrc = AIM_OK;
         g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &wrc);
         if (g_aim < 0) rc = wrc;
-        else if (!aim_h5_h5_replace_i32_scalar(g_aim, "research_grade",
-                                               (report.converged && report.topology_ok &&
-                                                report.vacuum_box_contained_ok) ? 1 : 0) ||
+        else if (!aim_h5_h5_replace_i32_scalar(g_aim, "research_grade", AIM_GRID_ROUTE_RESEARCH_GRADE) ||
                  !aim_h5_h5_replace_str_scalar(g_aim, "status",
                                                incomplete ? "completed_with_warning" : "completed")) {
             rc = AIM_ERR_IO;
@@ -1580,6 +1590,7 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
         aim_h5_silence_h5_errors_end(old_func, old_client);
         aim_h5_io_unlock();
     }
+    if (rc == AIM_OK) rc = aim_ugrid_write_route(h5_path, &ug);
     if (ctx) aim_report_progress(ctx, "basins", 1.0, report.quadrature_levels,
                                  report.quadrature_levels, "uniform-grid basin replay done");
     if (n_cps_out) *n_cps_out = n_cps;

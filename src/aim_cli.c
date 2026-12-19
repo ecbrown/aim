@@ -625,6 +625,8 @@ typedef struct aim_cli_summary {
     int32_t refusal_degenerate_points;
     char    refusal_code[64];
     char    refusal_reason[1024];
+    int     has_route;                  /* a density-grid route (experimental in 0.0.2): /aim/route, or its absence in an old file */
+    aim_h5_grid_route route;
 } aim_cli_summary;
 
 static const char *cli_eval_mode_str(int32_t eval_mode)
@@ -903,6 +905,17 @@ static void cli_print_symmetry_summary(const char *h5_path)
         fprintf(stderr, "symmetry: not recorded in %s\n", h5_path ? h5_path : "(no file)");
     }
     fflush(stderr);
+}
+
+/* A density-grid route (periodic cell, isolated box) is experimental in aim 0.0.2 (B18, B19): one line per run, from the record
+ * that the run wrote in /aim/route. It comes before the summary is collected, which a run without basins cannot give. */
+static void cli_print_route_notice(const char *h5_path)
+{
+    aim_h5_grid_route gr;
+    if (h5_path && aim_h5_read_grid_route(h5_path, &gr) == AIM_OK) {
+        fprintf(stderr, "NOTICE [EXPERIMENTAL ROUTE]: %s\n", gr.summary);
+        fflush(stderr);
+    }
 }
 
 static aim_ctx *cli_ctx_create_with_bag(
@@ -1323,6 +1336,26 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
     } else if (spin_rc != AIM_OK) {
         return spin_rc;
     }
+    if (aim_h5_read_grid_route(spec, &sum->route) == AIM_OK) {
+        sum->has_route = 1;
+    } else if (sum->periodic) {
+        /* a result of a run before the record existed: the route is experimental all the same */
+        memset(&sum->route, 0, sizeof(sum->route));
+        sum->has_route = 1;
+        sum->route.nuclear_atom = -1;
+        sum->route.nuclear_relative_max = sum->route.nuclear_absolute_max = sum->route.grid_minus_count = NAN;
+        sum->route.b18 = sum->route.b19 = 1;
+        (void)snprintf(sum->route.route, sizeof(sum->route.route), "periodic_scalar");
+        (void)snprintf(sum->route.status, sizeof(sum->route.status), "experimental");
+        (void)snprintf(sum->route.release, sizeof(sum->route.release), "0.0.2");
+        (void)snprintf(sum->route.blockers, sizeof(sum->route.blockers), "B18,B19");
+        (void)snprintf(sum->route.summary, sizeof(sum->route.summary),
+                       "EXPERIMENTAL in aim 0.0.2 (route periodic_scalar, blockers B18,B19): populations and densities from "
+                       "this route are not qualified. This file has no /aim/route record (the result was written before the "
+                       "record existed). B18: the periodic run cannot return AIM_OK. B19: nuclear-region density from the "
+                       "grid spline is unreliable; the mismatch of the evaluator with the stored samples at the nuclei was "
+                       "not evaluated.");
+    }
     return AIM_OK;
 }
 
@@ -1413,6 +1446,7 @@ static void print_mol_line(const char *label, const aim_cli_summary *s)
                    label, n->reason[0] ? n->reason : "unknown");
         }
     }
+    if (s->has_route) printf("  ROUTE %-18s | %s\n", label, s->route.summary);
 }
 
 /* The k-th label ("H3") of the name ("O9+H3") of a multi-nuclear basin. */
@@ -1576,6 +1610,21 @@ static int write_run_json(
     for (int32_t i = 0; i < s->n_unassigned && i < 8; ++i) fprintf(fp, "%s%d", i ? ", " : "", (int)(s->unassigned[i] + 1));
     fputs("],\n", fp);
     fprintf(fp, "  \"n_unconverged_basins\": %d,\n", (int)s->n_unconverged_basins);
+    if (s->has_route) {
+        const aim_h5_grid_route *r = &s->route;
+        fputs("  \"grid_route\": {\"route\": ", fp); write_json_str(fp, r->route[0] ? r->route : NULL);
+        fputs(", \"status\": ", fp); write_json_str(fp, r->status[0] ? r->status : "experimental");
+        fputs(", \"release\": ", fp); write_json_str(fp, r->release[0] ? r->release : "0.0.2");
+        fputs(", \"blockers\": ", fp); write_json_str(fp, r->blockers[0] ? r->blockers : NULL);
+        fprintf(fp, ", \"b18\": %d, \"b19\": %d, \"recorded\": %d", (int)r->b18, (int)r->b19, (int)r->present);
+        fputs(", \"unmet\": ", fp); write_json_str(fp, r->unmet[0] ? r->unmet : NULL);
+        fprintf(fp, ", \"nuclear_evaluated\": %d, \"nuclear_atom\": %d", (int)r->nuclear_evaluated, (int)r->nuclear_atom);
+        fputs(", \"nuclear_relative_max\": ", fp); write_json_f64(fp, r->nuclear_relative_max);
+        fputs(", \"nuclear_absolute_max\": ", fp); write_json_f64(fp, r->nuclear_absolute_max);
+        fputs(", \"grid_minus_count\": ", fp); write_json_f64(fp, r->grid_minus_count);
+        fputs(", \"summary\": ", fp); write_json_str(fp, r->summary);
+        fputs("},\n", fp);
+    }
     fputs("  \"sum_N\": ", fp); write_json_f64(fp, s->sum_N); fputs(",\n", fp);
     fputs("  \"sum_L\": ", fp); write_json_f64(fp, s->sum_L); fputs(",\n", fp);
     fputs("  \"sum_G\": ", fp); write_json_f64(fp, s->sum_G); fputs(",\n", fp);
@@ -2420,6 +2469,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         return 1;
     }
     cli_print_symmetry_summary(out_h5);
+    cli_print_route_notice(out_h5);
     if (diagnostics) {
         (void)aim_ctx_set_progress(ctx, NULL, NULL);
         aim_h5_diagnostics_options diagnostic_options = {0};
@@ -2565,7 +2615,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     if (diagnostics) printf("DIAGNOSTICS %s group=/aim/diagnostics components=%u\n", out_h5, (unsigned)diagnostics);
     print_mol_line("root", &sum);
     print_multinuclear(&sum);
-    if (sum.eval_mode == AIM_DF_MODE_ONLY || sum.research_grade == 0) {
+    if ((sum.eval_mode == AIM_DF_MODE_ONLY || sum.research_grade == 0) && !sum.has_route) {
         fprintf(stderr,
                 "NOTICE [CARTOON MODE]: eval_mode=df_only research_grade=0 (pure Gaussian DF; excluded from --audit/--qc-energy).\n");
         fflush(stderr);
@@ -3060,7 +3110,9 @@ static int cli_verify_one(
     print_mol_line(label, &sum);
     print_multinuclear(&sum);
     if (!audit) return 0;
-    if (sum.eval_mode == AIM_DF_MODE_ONLY || sum.research_grade == 0) {
+    /* a density-grid route writes research_grade = 0 because it is experimental (B18, B19), not because it is a DF fit: its audit
+     * goes on and checks what it can check */
+    if (sum.eval_mode == AIM_DF_MODE_ONLY || (sum.research_grade == 0 && !sum.has_route)) {
         printf("  AUDIT %s eval_mode=%s research_grade=%d reason=non_research_df_only status=failed\n",
                label, cli_eval_mode_str(sum.eval_mode), (int)sum.research_grade);
         return 1;
@@ -3078,7 +3130,17 @@ static int cli_verify_one(
     int fail_flags = AIM_CPS_TRUNCATED | AIM_CPS_SOURCE_FAILED | AIM_CPS_LOCAL_TEST_FAILED |
                      AIM_CPS_STILL_FINDING | AIM_CPS_DENSITY_AT_BOX;
     if (sum.cp_flags & fail_flags) ok = 0;
+    /* An experimental density-grid route (B18, B19) is unresolved quality, not a mismatch: what the audit checks (the topology, the
+     * populations against the electron count) still passes or fails, and a file that fails nothing ends in partial (exit 0), never
+     * passed: the route is an unresolved item (experimental_grid_route), as is the electron count of the isolated box. */
+    int count_unresolved = 0;
     printf("  AUDIT %s", label);
+    if (sum.has_route) {
+        printf(" route=%s route_status=%s release=%s blockers=%s", sum.route.route,
+               sum.route.status[0] ? sum.route.status : "experimental", sum.route.release[0] ? sum.route.release : "0.0.2",
+               sum.route.blockers);
+        cli_note_unresolved(unresolved, sizeof(unresolved), "experimental_grid_route");
+    }
 
     if (sum.periodic) {
         electrons = sum.periodic_electrons;
@@ -3089,23 +3151,30 @@ static int cli_verify_one(
     } else {
         int separate = (sum.cp_flags & AIM_CPS_SEPARATE_REGIONS) && sum.euler >= 2 && sum.euler <= sum.counts_nbrc[0];
         if ((sum.euler != 1 || (sum.cp_flags & AIM_CPS_PH_MISMATCH)) && !separate) ok = 0;
-        if (!sum.is_4c) wfn = aim_wfn_load_file(spec, NULL, NULL, NULL, NULL);
-        if (wfn) {
-            electrons = aim_wfn_nelec(wfn);
-            independent_count = 1;
-            printf(" domain=molecular reference=wavefunction");
+        if (sum.has_route) {
+            /* the isolated box: the audit has no reader of its electron count, so the closure is unresolved, not failed */
+            printf(" domain=uniform_grid reference=unavailable");
+            count_unresolved = 1;
+            cli_note_unresolved(unresolved, sizeof(unresolved), "reference_electron_count");
         } else {
-            d = aim_wfx_4c_density_load_project_state(spec, NULL);
-            cli_spinor_state info;
-            if (d && cli_spinor_state_info(d, &info) == AIM_OK) {
-                electrons = info.electrons;
-                trace = info.trace;
+            if (!sum.is_4c) wfn = aim_wfn_load_file(spec, NULL, NULL, NULL, NULL);
+            if (wfn) {
+                electrons = aim_wfn_nelec(wfn);
                 independent_count = 1;
-                printf(" domain=spinor state=%d kind=%s rdm_trace=%.9g",
-                       (int)info.state, info.kind, trace);
+                printf(" domain=molecular reference=wavefunction");
             } else {
-                printf(" domain=molecular reference=unavailable");
-                ok = 0;
+                d = aim_wfx_4c_density_load_project_state(spec, NULL);
+                cli_spinor_state info;
+                if (d && cli_spinor_state_info(d, &info) == AIM_OK) {
+                    electrons = info.electrons;
+                    trace = info.trace;
+                    independent_count = 1;
+                    printf(" domain=spinor state=%d kind=%s rdm_trace=%.9g",
+                           (int)info.state, info.kind, trace);
+                } else {
+                    printf(" domain=molecular reference=unavailable");
+                    ok = 0;
+                }
             }
         }
     }
@@ -3120,8 +3189,8 @@ static int cli_verify_one(
     if (sum.invalid_population) printf(" basin_population=invalid");
     if (have_errors) printf(" unconverged=%d", (int)sum.n_unconverged_basins);
     else printf(" unconverged=unavailable");
-    if (!independent_count || !isfinite(electrons) || electrons < 0.0 ||
-        !isfinite(residual) || fabs(residual) > tol_n) ok = 0;
+    if (!count_unresolved && (!independent_count || !isfinite(electrons) || electrons < 0.0 ||
+        !isfinite(residual) || fabs(residual) > tol_n)) ok = 0;
     if (!sum.periodic && (sum.invalid_kinetic || (sum.n_kinetic != 0 && sum.n_kinetic != sum.nat))) {
         printf(" basin_kinetic_components=failed");
         ok = 0;
@@ -3344,6 +3413,7 @@ static int cli_verify_one(
     }
     /* passed: every checked term passes and nothing is unresolved or unavailable; partial: nothing failed but an
      * item is unresolved or unavailable (named in unresolved=); failed: any mismatch. Only failed exits non-zero. */
+    if (sum.has_route && ok) printf(" reason=experimental_grid_route"); /* what makes a density-grid route partial, B18 and B19 */
     if (unresolved[0]) printf(" unresolved=%s", unresolved);
     printf(" status=%s\n", !ok ? "failed" : (unresolved[0] ? "partial" : "passed"));
     aim_wfn_destroy(wfn);

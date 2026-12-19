@@ -2090,6 +2090,20 @@ foreach(_aim_grid_sym_case tetragonal supercell perturbed uniform report)
 endforeach()
 unset(_aim_grid_sym_case)
 
+# 9d. Density-grid routes (blockers B18, B19): the periodic cell and the isolated box are experimental in aim 0.0.2 and every run says so,
+#     in /aim/route, next to the populations in /aim/basins, in the CLI summary, its notice and its JSON, in the container JSON, and in
+#     an audit that never passes such a route. The pair runs the library part (modular and hosted); the CLI twin adds the command line.
+aim_add_c_test_pair(c_grid_route grid_route LOCK grid_route_scratch)
+add_executable(test_grid_route_cli_c tests/test_grid_route.c)
+target_link_libraries(test_grid_route_cli_c PRIVATE aim)
+target_compile_definitions(test_grid_route_cli_c PRIVATE
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+aim_apply_c_flags(test_grid_route_cli_c FALSE)
+add_test(NAME c_grid_route_cli COMMAND test_grid_route_cli_c)
+add_dependencies(test_grid_route_cli_c aim_cli)
+set_tests_properties(c_grid_route_cli PROPERTIES RESOURCE_LOCK grid_route_scratch)
+
 # Match each threaded verification executable to its CTest allocation.
 get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(tgt IN LISTS AIM_ALL_TARGETS)
@@ -2205,6 +2219,7 @@ list(APPEND AIM_SLOW_TESTS c_sym_4c_partner)
 list(APPEND _aim_worker_tests c_sym_4c_partner)
 # symmetry item J: these tests own the configured AIM pool; the larger ones are slow
 list(APPEND _aim_worker_tests ${AIM_SCF_SYM_TESTS})
+list(APPEND _aim_worker_tests c_grid_route c_grid_route_cli)
 list(APPEND AIM_SLOW_TESTS c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshell c_scf_sym_alkane c_grid_sym_tetragonal
      c_grid_sym_supercell c_grid_sym_perturbed c_grid_sym_uniform)
 # measured at 6 workers with the BLAS at one thread, on a machine at load 40 to 100 (seconds): c_sym_inversion 33-62,

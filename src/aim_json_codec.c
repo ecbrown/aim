@@ -38,18 +38,6 @@ AIM_INTERNAL int aim_json_is_path(const char *path)
     return aim_json_ends_ci(path, ".json");
 }
 
-static void aim_json_fput_str(FILE *fp, const char *s)
-{
-    fputc('"', fp);
-    for (const char *p = s ? s : ""; *p; ++p) {
-        const unsigned char c = (unsigned char)*p;
-        if (c == '"' || c == '\\') { fputc('\\', fp); fputc((int)c, fp); }
-        else if (c < 0x20u) fprintf(fp, "\\u%04x", (unsigned)c);
-        else fputc((int)c, fp);
-    }
-    fputc('"', fp);
-}
-
 static void aim_json_fput_num(FILE *fp, double v)
 {
     if (!isfinite(v)) {
@@ -61,6 +49,46 @@ static void aim_json_fput_num(FILE *fp, double v)
         fprintf(fp, "%.*g", DECIMAL_DIG, v);
 #endif
     }
+}
+
+static void aim_json_fput_str(FILE *fp, const char *s)
+{
+    if (!s) {
+        fputs("null", fp);
+        return;
+    }
+    fputc('"', fp);
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        if (*p == '"' || *p == '\\') {
+            fputc('\\', fp);
+            fputc((int)*p, fp);
+        } else if (*p == '\n') {
+            fputs("\\n", fp);
+        } else if (*p < 0x20u) {
+            fprintf(fp, "\\u%04x", (unsigned)*p);
+        } else {
+            fputc((int)*p, fp);
+        }
+    }
+    fputc('"', fp);
+}
+
+/* The route record of a density-grid run (/aim/route): experimental in aim 0.0.2, with the reasons of the run (B18, B19). */
+static void aim_json_route(FILE *fp, const aim_h5_grid_route *r)
+{
+    fputs(",\n  \"grid_route\": {\n    \"route\": ", fp); aim_json_fput_str(fp, r->route);
+    fputs(",\n    \"status\": ", fp); aim_json_fput_str(fp, r->status);
+    fputs(",\n    \"release\": ", fp); aim_json_fput_str(fp, r->release);
+    fputs(",\n    \"blockers\": ", fp); aim_json_fput_str(fp, r->blockers);
+    fprintf(fp, ",\n    \"b18\": %d,\n    \"b19\": %d", (int)r->b18, (int)r->b19);
+    fputs(",\n    \"unmet\": ", fp); aim_json_fput_str(fp, r->unmet[0] ? r->unmet : NULL);
+    fprintf(fp, ",\n    \"nuclear_evaluated\": %d,\n    \"nuclear_atom\": %d", (int)r->nuclear_evaluated,
+            (int)r->nuclear_atom);
+    fputs(",\n    \"nuclear_relative_max\": ", fp); aim_json_fput_num(fp, r->nuclear_relative_max);
+    fputs(",\n    \"nuclear_absolute_max\": ", fp); aim_json_fput_num(fp, r->nuclear_absolute_max);
+    fputs(",\n    \"grid_minus_count\": ", fp); aim_json_fput_num(fp, r->grid_minus_count);
+    fputs(",\n    \"summary\": ", fp); aim_json_fput_str(fp, r->summary);
+    fputs("\n  }", fp);
 }
 
 /* The physical file image is authoritative. Preview arrays have their own
@@ -397,6 +425,11 @@ static int32_t aim_json_export_impl(const char *src_path, const char *json_out_p
         }
     }
 
+    /* Route record of a density-grid run: the populations below are experimental in aim 0.0.2 */
+    aim_h5_grid_route route = {0};
+    const int has_route = use_h5_meta && aim_h5_read_grid_route(work_h5, &route) == AIM_OK;
+    if (has_route) aim_json_route(fp, &route);
+
     /* Topology section (HDF5 builds) */
     int32_t ncps = 0;
     if (use_h5_meta && aim_h5_read_topology(work_h5, &ncps, 0, NULL, NULL) == AIM_OK && ncps >= 0) {
@@ -452,6 +485,13 @@ static int32_t aim_json_export_impl(const char *src_path, const char *json_out_p
                 if (strcmp(aom_grp[g].name, "basin_lambda") == 0) {
                     fputs("    \"lambda_loc_status\": ", fp); aim_json_fput_str(fp, aom_grp[g].status); fputs(",\n", fp);
                 }
+            }
+            if (has_route) {
+                fputs("    \"route_status\": ", fp);
+                aim_json_fput_str(fp, route.status);
+                fputs(",\n    \"route_blockers\": ", fp);
+                aim_json_fput_str(fp, route.blockers);
+                fputs(",\n", fp);
             }
             fputs("    \"atoms\": [\n", fp);
             for (int32_t a = 0; a < nb; ++a) {
