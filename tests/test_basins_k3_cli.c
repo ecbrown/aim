@@ -92,6 +92,26 @@ int main(void)
     CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "energy_closure=passed") != NULL &&
           strstr(out, "status=passed") != NULL && strstr(out, "MULTINUCLEAR basin 1 (He1+H2)") != NULL,
           "the audit closes the energy over the basins and names the multi-nuclear basin");
+
+    /* An empty basin that carries energy, as the files of earlier versions have it (the nucleus of the held row with
+     * its own nuclear repulsion), fails the audit: K3 puts that energy on the basin that holds the nucleus. */
+    {
+        aim_atom_result rows[2];
+        aim_basin_error errs[2];
+        int32_t n_rows = 0, has_bie = 0;
+        memset(rows, 0, sizeof(rows));
+        memset(errs, 0, sizeof(errs));
+        CHECK(aim_h5_read_basins(h5, &n_rows, &has_bie, 2, rows, errs) == AIM_OK && n_rows == 2,
+              "read the rows to rewrite them in the old arrangement");
+        const double v_nn = 2.0 * 1.0 / 1.5;
+        rows[0].V_BIE -= v_nn; rows[0].E_BIE -= v_nn; rows[0].nuclear_charge = 2.0; rows[0].q = 2.0 - rows[0].N;
+        rows[1].V_BIE = v_nn; rows[1].E_BIE = v_nn; rows[1].nuclear_charge = 1.0; rows[1].q = 1.0;
+        rows[1].host_basin = 0;
+        CHECK(aim_h5_write_basins(h5, 2, rows, errs, 1) == AIM_OK, "rewrite the rows");
+        snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\" 2>&1", bin, h5);
+        CHECK(run_capture(cmd, out, sizeof(out)) != 0 && strstr(out, "empty_basin_energy=1") != NULL &&
+              strstr(out, "status=failed") != NULL, "the audit fails when an empty basin carries energy");
+    }
     (void)remove(wfx); (void)remove(h5); (void)remove(js);
 
     if (g_failures) {

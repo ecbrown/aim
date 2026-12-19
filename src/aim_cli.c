@@ -537,6 +537,7 @@ typedef struct aim_cli_summary {
     aim_multinuclear_basin multinuclear[8];
     int32_t n_unassigned;               /* nuclei on a zero-flux surface: reported, not assigned */
     int32_t unassigned[8];
+    int32_t n_empty_energy;             /* basins without population that carry energy: forbidden by K3 */
 
     int     refused;                    /* the run found no isolated attractor and wrote no basin table (K3) */
     int32_t refusal_degenerate_points;
@@ -1140,6 +1141,11 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
                 if (sum->n_unassigned < 8) sum->unassigned[sum->n_unassigned] = atoms[i].atom_index;
                 ++sum->n_unassigned;
             }
+            /* A basin that holds no electron holds no energy (K3): a nucleus without an attractor of its own
+             * belongs to the basin that contains it. A nucleus on a zero-flux surface (host_basin < 0) keeps its
+             * own nuclear terms, reported as such, and is not counted. */
+            if (atoms[i].host_basin == 0 && sum->has_bie && fabs(atoms[i].N) <= 1e-6 &&
+                isfinite(atoms[i].E_BIE) && fabs(atoms[i].E_BIE) > 1e-6) ++sum->n_empty_energy;
         }
         int32_t n_multi = 0;
         if (aim_h5_read_multinuclear_basins(spec, 8, sum->multinuclear, &n_multi) == AIM_OK) sum->n_multinuclear = n_multi;
@@ -2906,6 +2912,10 @@ static int cli_verify_one(
                    qc->operator_name, qc->ref.native, qc_issue);
             ok = 0;
         } else if (!cli_qc_energy_closure(qc, molecular, sum.sum_E_BIE)) ok = 0;
+    }
+    if (sum.n_empty_energy > 0) {
+        printf(" empty_basin_energy=%d", (int)sum.n_empty_energy);
+        ok = 0;
     }
     printf(" status=%s\n", ok ? "passed" : "failed");
     aim_wfn_destroy(wfn);
