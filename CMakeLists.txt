@@ -1412,6 +1412,9 @@ set_tests_properties(c_fci_joint_shielding c_fci_joint_shielding_hosted PROPERTI
 aim_add_c_test_pair(c_fci_dirac fci_dirac)
 aim_add_c_test_pair(c_fci_dirac_shielding fci_dirac_shielding)
 aim_add_c_test_pair(c_ion_precision ion_precision)
+# The table of physical constants (CODATA 2022), its copy in CONVENTIONS.md, the scan for second copies, and the speed of
+# light that a state declares
+aim_add_c_test_pair(c_constants constants)
 
 # MIT-friendly linter, clang-tidy, & Emacs etags / GNU GLOBAL integration
 # C17 has no directory iterator. Both tools use the same source inventory as

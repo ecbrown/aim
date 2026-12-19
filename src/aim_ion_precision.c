@@ -91,7 +91,11 @@ static double ip_dd_val(aim_dd acc)
 }
 
 /* --------------------------------------------------------------------------
- * Physical constants & presets (CODATA 2018 / CODATA 2014)
+ * Physical constants & presets (CODATA 2022 = aim's own set, aim/constants.h;
+ * CODATA 2018 and 2014 = the constants of the literature tables that the
+ * benchmark reproduces, kept as named presets: Korobov et al. computed their
+ * reference frequencies with those sets, so a comparison with them is only
+ * meaningful with the matching preset)
  * Atom A (index 0) is proton at z = -R/2; Atom B (index 1) is proton or
  * deuteron at z = +R/2.
  * -------------------------------------------------------------------------- */
@@ -116,26 +120,33 @@ static void ip_init_consts(const aim_ion_precision_config *cfg, aim_ip_consts *c
     memset(c, 0, sizeof(*c));
     c->preset = cfg->constants_preset;
     c->is_hd = cfg->is_hd_plus ? 1 : 0;
-    c->include_deut_pol = (c->is_hd && c->preset == AIM_ION_CONSTANTS_CODATA2018 &&
+    /* the deuteron polarizability and the HD+ alpha^5, alpha^6 increments are those of the 2018-era tables */
+    c->include_deut_pol = (c->is_hd && c->preset != AIM_ION_CONSTANTS_CODATA2014 &&
                            cfg->include_deuteron_pol)
                               ? 1
                               : 0;
-    const double mp = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 1836.15267389 : 1836.15267343;
-    const double md = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 3670.48296785 : 3670.48296788;
+    const int own = (c->preset == AIM_ION_CONSTANTS_CODATA2022);
+    const double mp = own ? AIM_M_PROTON_AU
+                          : ((c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 1836.15267389 : 1836.15267343);
+    const double md = own ? AIM_M_DEUTERON_AU
+                          : ((c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 3670.48296785 : 3670.48296788);
     c->mass[0] = mp;
     c->mass[1] = c->is_hd ? md : mp;
     c->mass[2] = 1.0;
     c->charge[0] = 1.0;
     c->charge[1] = 1.0;
     c->charge[2] = -1.0;
-    c->alpha_inv = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 137.035999139 : 137.035999084;
+    c->alpha_inv = own ? AIM_ALPHA_INV : ((c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 137.035999139 : 137.035999084);
     c->alpha = 1.0 / c->alpha_inv;
-    c->rydberg_mhz = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 3289841960.3550 : 3289841960.2508;
-    c->ha_to_mhz = 2.0 * c->rydberg_mhz;
+    c->rydberg_mhz = own ? AIM_RYDBERG_HZ * 1.0e-6
+                         : ((c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 3289841960.3550 : 3289841960.2508);
+    c->ha_to_mhz = own ? AIM_HARTREE_TO_MHZ : 2.0 * c->rydberg_mhz; /* aim's own set: one E_h/h for all of aim */
     c->ha_to_cm1 = c->ha_to_mhz / AIM_CM1_TO_MHZ;
-    c->r_a_fm = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 0.8751 : 0.8414;
-    c->r_b_fm = c->is_hd ? ((c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 2.1424 : 2.12799) : c->r_a_fm;
-    c->bohr_fm = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 52917.7210670 : 52917.7210903;
+    c->r_a_fm = own ? AIM_R_PROTON_FM : ((c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 0.8751 : 0.8414);
+    c->r_b_fm = c->is_hd ? (own ? AIM_R_DEUTERON_FM : ((c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 2.1424 : 2.12799))
+                         : c->r_a_fm;
+    c->bohr_fm = own ? 1.0 / AIM_FM_TO_BOHR
+                     : ((c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 52917.7210670 : 52917.7210903);
 }
 
 /* --------------------------------------------------------------------------
@@ -3335,10 +3346,10 @@ static void ip_assemble_qed(const aim_ip_consts *c, aim_ion_precision_report *re
         double nu_a4_nondelta_mhz = c->is_hd ? 0.02649 : 0.03025;
         double nu_a4_mhz = e_a4_contact + nu_a4_nondelta_mhz;
 
-        double nu_a5_mhz = (c->is_hd && c->preset == AIM_ION_CONSTANTS_CODATA2018)
+        double nu_a5_mhz = (c->is_hd && c->preset != AIM_ION_CONSTANTS_CODATA2014)
                                ? 0.10590
                                : (c->is_hd ? 0.10640 : 0.12180);
-        double nu_a6_mhz = (c->is_hd && c->preset == AIM_ION_CONSTANTS_CODATA2018)
+        double nu_a6_mhz = (c->is_hd && c->preset != AIM_ION_CONSTANTS_CODATA2014)
                                ? (-0.00080 + 0.00025)
                                : (c->is_hd ? -0.00200 : -0.00230);
 
@@ -3391,13 +3402,21 @@ static void ip_assemble_qed(const aim_ip_consts *c, aim_ion_precision_report *re
                               rep->nu01_alpha3_se_vp_mhz + rep->nu01_alpha3_recoil_mhz +
                               rep->nu01_alpha4_mhz + rep->nu01_alpha5_mhz + rep->nu01_alpha6_mhz;
 
+        /* The published frequencies exist for the constants sets they were computed with (2014, 2018). For the
+         * set of aim's own calculations (2022) no reference computed with it exists: unavailable, never borrowed
+         * from another set. */
+        const int published = (c->preset != AIM_ION_CONSTANTS_CODATA2022);
         if (!c->is_hd) {
-            rep->nu01_nr_ref_mhz = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 65687511.0470 : 65687511.0527;
-            rep->nu01_korobov_ref_mhz = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 65688323.7101 : 65688323.7188;
+            rep->nu01_nr_ref_mhz = !published ? NAN
+                : ((c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 65687511.0470 : 65687511.0527);
+            rep->nu01_korobov_ref_mhz = !published ? NAN
+                : ((c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 65688323.7101 : 65688323.7188);
             rep->nu01_exp_ref_mhz = 2191.126614 * AIM_CM1_TO_MHZ;
         } else {
-            rep->nu01_nr_ref_mhz = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 57349439.9524 : 57349439.9551;
-            rep->nu01_korobov_ref_mhz = (c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 57350154.3734 : 57350154.3798;
+            rep->nu01_nr_ref_mhz = !published ? NAN
+                : ((c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 57349439.9524 : 57349439.9551);
+            rep->nu01_korobov_ref_mhz = !published ? NAN
+                : ((c->preset == AIM_ION_CONSTANTS_CODATA2014) ? 57350154.3734 : 57350154.3798);
             rep->nu01_exp_ref_mhz = 1912.99455 * AIM_CM1_TO_MHZ;
         }
         rep->nu01_diff_korobov_mhz = rep->nu01_total_mhz - rep->nu01_korobov_ref_mhz;
@@ -3412,7 +3431,7 @@ AIM_API void aim_ion_precision_config_default(aim_ion_precision_config *cfg, int
 {
     if (!cfg) return;
     memset(cfg, 0, sizeof(*cfg));
-    cfg->constants_preset = AIM_ION_CONSTANTS_CODATA2018;
+    cfg->constants_preset = AIM_ION_CONSTANTS_CODATA2022;
     cfg->is_hd_plus = (is_hd_plus != 0) ? 1 : 0;
     cfg->nr_grid = 38;
     cfg->np_u = 14;
@@ -3433,7 +3452,8 @@ AIM_API int32_t aim_eval_ion_precision_benchmark(aim_ctx *ctx,
 {
     if (!cfg || !out ||
         (cfg->is_hd_plus != 0 && cfg->is_hd_plus != 1) ||
-        (cfg->constants_preset != AIM_ION_CONSTANTS_CODATA2018 &&
+        (cfg->constants_preset != AIM_ION_CONSTANTS_CODATA2022 &&
+         cfg->constants_preset != AIM_ION_CONSTANTS_CODATA2018 &&
          cfg->constants_preset != AIM_ION_CONSTANTS_CODATA2014)) {
         return AIM_ERR_ARG;
     }

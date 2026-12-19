@@ -5515,7 +5515,7 @@ int32_t aim_eval_h2p_hd_series(
      * Experimental N=0 vibrational intervals: PRL 132, 073001 (2024)
      * and JCP 133, 111102 (2010), Table III. */
     const double cm1_per_ha = AIM_HARTREE_TO_CM1;
-    const double ev_per_ha = 27.211386245981;
+    const double ev_per_ha = AIM_HARTREE_TO_EV;
     out->D0_exp_cm1 = is_hd_plus ? 21516.0 : 21379.36;
     const double atom_ie_ev = is_hd_plus ? 13.602134636569 : 13.598434599702;
     out->E_exp_ha = -atom_ie_ev / ev_per_ha - out->D0_exp_cm1 / cm1_per_ha;

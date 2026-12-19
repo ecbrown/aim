@@ -1553,7 +1553,7 @@ int32_t aim_scene_export_u3d(const aim_scene *sc, const char *out_path)
     aim_u3d_u64(&block, 0);   /* file bytes */
     aim_u3d_u32(&block, 106);
     uint64_t unit_bits;
-    const double bohr_in_metres = 5.29177210544e-11;
+    const double bohr_in_metres = AIM_A0_M;
     memcpy(&unit_bits, &bohr_in_metres, sizeof(unit_bits));
     aim_u3d_u64(&block, unit_bits);
     aim_u3d_emit_block(&file, 0x00443355u, &block);

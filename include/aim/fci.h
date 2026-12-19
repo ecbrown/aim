@@ -367,9 +367,14 @@ AIM_API int32_t aim_eval_h2p_hd_series(
     const char *neo_basis_name,
     aim_h2p_series_report *out);
 
+/* Constants set of the H2+/HD+ precision benchmark. CODATA2022 is aim's own set (aim/constants.h) and the default;
+ * it has no published reference frequency, so nu01_nr_ref_mhz, nu01_korobov_ref_mhz and nu01_diff_korobov_mhz are
+ * NaN. CODATA2018 and CODATA2014 are the sets of the literature tables (Korobov et al.): they reproduce those
+ * references and are for comparison with them only. */
 typedef enum aim_ion_constants_preset {
     AIM_ION_CONSTANTS_CODATA2018 = 0,
-    AIM_ION_CONSTANTS_CODATA2014 = 1
+    AIM_ION_CONSTANTS_CODATA2014 = 1,
+    AIM_ION_CONSTANTS_CODATA2022 = 2
 } aim_ion_constants_preset;
 
 typedef struct aim_ion_precision_config {

@@ -365,7 +365,7 @@ static void print_usage(FILE *fp)
             "  %s magnetic [--qc-current-moment <iso|zz> <native_field_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
             "  %s polarizability [--origin x,y,z] [--legacy <keith-response|all>] [--qc-polarizability <iso|zz> <native_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
             "  %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-bie] [--zero-ode] [--no-electric] [--origin-shift] [--bie-curvature]\n"
-            "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--rel] [--series] [--precision] [--codata 2018|2014] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
+            "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--rel] [--series] [--precision] [--codata 2022|2018|2014] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
             "  %s mcp | serve --port <PORT> [--once] [--file <path>]\n",
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
@@ -4214,7 +4214,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
     const char *neo_basis = "prot-sp-iso";
     const char *out_path = NULL;
     int use_eto = 0, use_neo = 0, use_rel = 0, do_series = 0, do_precision = 0, clamped = 1, clamped_set = 0;
-    int codata_preset = AIM_ION_CONSTANTS_CODATA2018;
+    int codata_preset = AIM_ION_CONSTANTS_CODATA2022;
     double c_au = AIM_C_AU;
     double ef[3] = {0.0, 0.0, 0.0}, bf[3] = {0.0, 0.0, 0.0};
     double R = 2.0;
@@ -4232,10 +4232,11 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         else if (strcmp(argv[i], "--precision") == 0) do_precision = 1;
         else if (strcmp(argv[i], "--codata") == 0 && i + 1 < argc) {
             const char *yr = argv[++i];
-            if (strcmp(yr, "2018") == 0) codata_preset = AIM_ION_CONSTANTS_CODATA2018;
+            if (strcmp(yr, "2022") == 0) codata_preset = AIM_ION_CONSTANTS_CODATA2022;
+            else if (strcmp(yr, "2018") == 0) codata_preset = AIM_ION_CONSTANTS_CODATA2018;
             else if (strcmp(yr, "2014") == 0) codata_preset = AIM_ION_CONSTANTS_CODATA2014;
             else {
-                fprintf(stderr, "ERROR: --codata expects 2018 or 2014\n");
+                fprintf(stderr, "ERROR: --codata expects 2022, 2018 or 2014\n");
                 return 2;
             }
         }
@@ -4327,7 +4328,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
                            "    Row 2 O(alpha^2): delta(A,B)=(%.8f, %.8f) | <p_e^4>=%.6f | -E_a2=%+.7f cm^-1 | nu01_a2=%.4f MHz (FNS=%.4f MHz)\n"
                            "    Row 3 O(alpha^3+): dynamic 3-body beta(0,1)=(%.7f, %.7f) vs fixed-nuc %.7f | chi_pair sum-tot=%.2e\n"
                            "      Araki-Sucher Q(IBP)=(%.6f, %.6f) | ball_diff=%.2e | nu01_tot=%.4f MHz (diff Korobov=%+.4f MHz, exp=%+.4f MHz)\n",
-                           codata_preset == AIM_ION_CONSTANTS_CODATA2014 ? "2014" : "2018",
+                           codata_preset == AIM_ION_CONSTANTS_CODATA2014 ? "2014" : (codata_preset == AIM_ION_CONSTANTS_CODATA2022 ? "2022" : "2018"),
                            l0->energy_nr_au, l1->energy_nr_au, prep.nu01_nr_mhz,
                            (l1->energy_nr_au - l0->energy_nr_au) * prep.ha_to_cm1,
                            l0->electron_norm_omega[0], l0->electron_norm_omega[1], l0->electron_norm_sum,
@@ -4372,7 +4373,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         }
         printf("AIM Three-Body Precision QED Benchmark: %s (CODATA %s)\n",
                is_hd ? "HD+" : "H2+",
-               codata_preset == AIM_ION_CONSTANTS_CODATA2014 ? "2014" : "2018");
+               codata_preset == AIM_ION_CONSTANTS_CODATA2014 ? "2014" : (codata_preset == AIM_ION_CONSTANTS_CODATA2022 ? "2022" : "2018"));
         printf("  Masses (m_e=1): m_A=%.8f, m_B=%.8f | alpha^-1=%.9f | R_inf=%.4f MHz\n",
                prep.m_a_au, prep.m_b_au, prep.alpha_inv, prep.rydberg_mhz);
         printf("  Max IAS collocation mass-conormal flux residual: %.3e\n", prep.ias_max_flux_residual);

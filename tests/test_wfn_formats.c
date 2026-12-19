@@ -448,9 +448,9 @@ int main(void)
                     "<Molecular Orbital Primitive Coefficients>\n<MO Number>\n 1\n</MO Number>\n %.15e %.15e\n</Molecular Orbital Primitive Coefficients>\n"
                     "<Molecular Orbital Primitive Coefficients Imag>\n<MO Number>\n 1\n</MO Number>\n %.15e %.15e\n</Molecular Orbital Primitive Coefficients Imag>\n"
                     "<AIM Extended WFX Version>\n AIM-WFX-3.0\n</AIM Extended WFX Version>\n"
-                    "<Time Units>\n FS\n</Time Units>\n<Time Step Index>\n 3\n</Time Step Index>\n<Time>\n 0.024188843265857\n</Time>\n"
+                    "<Time Units>\n FS\n</Time Units>\n<Time Step Index>\n 3\n</Time Step Index>\n<Time>\n %.17g\n</Time>\n"
                     "<End of WFX File>\n",
-                    R, al, al, c_re, c_re, c_im, c_im);
+                    R, al, al, c_re, c_re, c_im, c_im, AIM_FS_PER_AU); /* one atomic unit of time, in fs */
             fclose(fp);
         }
         double oerr_cx = 1.0;

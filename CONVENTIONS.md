@@ -88,7 +88,7 @@ $$
 \hbar = 1, \qquad m_e = 1, \qquad |e| = 1, \qquad 4\pi\varepsilon_0 = 1
 $$
 
-- Length is in **bohr** ($a_0$), energy in **hartree** ($\mathrm{Ha}$), charge in elementary charges ($|e|$), electric potential $\varphi$ in $\mathrm{Ha}/|e|$, electric field $𝐄$ in $\mathrm{Ha}/(|e|\,a_0)$, magnetic induction $𝐁$ in atomic magnetic-flux units ($\hbar/(|e|\,a_0^2) \approx 2.35051756758\times 10^5\;\mathrm{T}$), and speed of light $c = 1/\alpha = 137.035999084$ (CODATA 2018; configurable per relativistic wavefunction when stored in `<Relativistic Hamiltonian>`).
+- Length is in **bohr** ($a_0$), energy in **hartree** ($\mathrm{Ha}$), charge in elementary charges ($|e|$), electric potential $\varphi$ in $\mathrm{Ha}/|e|$, electric field $𝐄$ in $\mathrm{Ha}/(|e|\,a_0)$, magnetic induction $𝐁$ in atomic magnetic-flux units ($\hbar/(|e|\,a_0^2) \approx 2.35051757077\times 10^5\;\mathrm{T}$), and speed of light $c = 1/\alpha = 137.035999177$ (CODATA 2022, Section 3.1; the value that a state declares in `<Relativistic Hamiltonian>`, `<Speed of Light au>` or `/system/c_au` replaces it for that state).
 - Minimal coupling for an electron of charge $q_e = -1$: $\boldsymbol{\pi} = -i\nabla + 𝐀$, with $𝐀$ in $\hbar/(|e|\,a_0)$ and $𝐁 = \nabla\times𝐀$ in the unit above. Equations written with $\boldsymbol{\pi} = -i\nabla + 𝐀/c$ use the Gaussian $𝐀$ and $𝐁$, which are $c$ times these.
 - **Poisson & Electric-Field Sign Convention:** For total charge density $\rho_{\mathrm{tot}}(𝐫) = \sum_C Z_C \delta(𝐫 - 𝐑_C) - \rho(𝐫)$,
 
@@ -107,6 +107,72 @@ $$
   For an unforced non-nuclear attractor (`punctured_atom_A = -1`), $𝐄_A^{\mathrm{nuc}} = 0$, so $u_{\mathrm{cl}}(𝐫) = |𝐄_{\mathrm{tot}}(𝐫)|^2 - \sum_{c} |𝐄_c^{\mathrm{nuc}}(𝐫)|^2$ is smooth throughout $Ω_{\mathrm{NNA}}$ and $\sum_{B \in \mathrm{nuc} \cup \mathrm{NNA}} E_{\mathrm{BIE}}(Ω_B) = E_{\mathrm{BO}}$ holds without nuclear reassignment.
 - **Kinetic & Regional Lagrangian Notation (`ℒ` vs `L`):** Calligraphic `ℒ` denotes a **3D spatial or 4D spacetime density** (`ℒ_BO`, `ℒ_chem`), while upright (roman) $\mathrm{L} = \int \text{ℒ}\,d^3𝐫$ denotes its **volume integral**, as AGENTS.md states. Specifically, $G(𝐫) = (1/2)\sum_i n_i |\boldsymbol{\pi}\psi_i(𝐫)|^2 \ge 0$, $K(𝐫) = (1/2)\sum_i n_i \operatorname{Re}[\psi_i^*(𝐫)\boldsymbol{\pi}^2\psi_i(𝐫)]$, and $ℒ(𝐫) = -(1/4)\nabla^2\rho(𝐫) = K(𝐫) - G(𝐫)$.
 - **McWeeny RDM Normalization:** $\int \rho(𝐫)\,d^3𝐫 = N$, $\iint \rho_2(𝐫_1, 𝐫_2)\,d^3𝐫_1\,d^3𝐫_2 = N(N - 1)$, and $\rho_{\mathrm{xc}}(𝐫_1, 𝐫_2) = \rho_2(𝐫_1, 𝐫_2) - \rho(𝐫_1)\rho(𝐫_2) = \sum_\nu \lambda_\nu g_\nu(𝐫_1) g_\nu^*(𝐫_2)$, obeying $\lambda(A) + (1/2)\sum_{B \neq A}\delta(A, B) = N(Ω_A)$.
+
+### 3.1 Physical constants: one table, CODATA 2022
+
+Every physical constant that `aim` itself uses is defined once, in `include/aim/constants.h` (the hosted `aim.h` carries the same text), and every source file, tool, test and the manual generator refers to the macro. The numbers are the 2022 CODATA adjustment: P. J. Mohr, D. B. Newell, B. N. Taylor and E. Tiesinga, "CODATA recommended values of the fundamental physical constants: 2022", [Rev. Mod. Phys. 97, 025002 (2025)](https://doi.org/10.1103/RevModPhys.97.025002), [arXiv:2409.03787](https://arxiv.org/abs/2409.03787); digits as listed in the NIST table of that adjustment. `AIM_CODATA_EDITION` names the edition. A published quantity is copied digit for digit; a conversion that CODATA does not list (angstrom, femtometre, kJ/mol, kcal/mol, debye, atomic time in fs) is an exact expression of the quantities above it. The speed of light in atomic units is `AIM_C_AU` = 1/alpha = 137.035999177. The table below is generated from the header, the JSON block of Section 7 carries the same values under `codata`, test `c_constants` compares both with the header row by row, and the manual generator prints the same table. A second copy of a value anywhere in `include/`, `src/`, `tools/`, `manual/` or `examples/` fails `c_constants`.
+
+| Macro | Quantity | Value | Unit | Standard uncertainty | Kind |
+| --- | --- | --- | --- | --- | --- |
+| `AIM_SI_C_MPS` | c | 299792458 | m s^-1 | exact | exact |
+| `AIM_SI_H_JS` | h | 6.62607015e-34 | J s | exact | exact |
+| `AIM_SI_E_C` | e | 1.602176634e-19 | C | exact | exact |
+| `AIM_SI_KB_JK` | k_B | 1.380649e-23 | J K^-1 | exact | exact |
+| `AIM_SI_NA_PER_MOL` | N_A | 6.02214076e+23 | mol^-1 | exact | exact |
+| `AIM_CAL_J` | thermochemical calorie | 4.184 | J | exact | exact |
+| `AIM_ALPHA_INV` | 1/alpha = c in atomic units | 137.035999177 | 1 | 2.1e-08 | CODATA 2022 |
+| `AIM_A0_M` | a_0 | 5.29177210544e-11 | m | 8.2e-21 | CODATA 2022 |
+| `AIM_EH_J` | E_h | 4.359744722206e-18 | J | 4.8e-30 | CODATA 2022 |
+| `AIM_ME_KG` | m_e | 9.1093837139e-31 | kg | 2.8e-40 | CODATA 2022 |
+| `AIM_AU_TIME_S` | hbar/E_h | 2.4188843265864e-17 | s | 2.6e-29 | CODATA 2022 |
+| `AIM_AU_DIPOLE_CM` | e a_0 | 8.4783536198e-30 | C m | 1.3e-39 | CODATA 2022 |
+| `AIM_AU_BFIELD_T` | hbar/(e a_0^2) | 235051.757077 | T | 7.3e-05 | CODATA 2022 |
+| `AIM_M_PROTON_AU` | m_p/m_e | 1836.152673426 | 1 | 3.2e-08 | CODATA 2022 |
+| `AIM_M_DEUTERON_AU` | m_d/m_e | 3670.482967655 | 1 | 6.3e-08 | CODATA 2022 |
+| `AIM_M_TRITON_AU` | m_t/m_e | 5496.92153551 | 1 | 2.1e-07 | CODATA 2022 |
+| `AIM_M_HELION_AU` | m_h/m_e (helion) | 5495.88527984 | 1 | 1.6e-07 | CODATA 2022 |
+| `AIM_M_ALPHA_AU` | m_alpha/m_e | 7294.29954171 | 1 | 1.7e-07 | CODATA 2022 |
+| `AIM_M_MUON_AU` | m_mu/m_e | 206.7682827 | 1 | 4.6e-06 | CODATA 2022 |
+| `AIM_ME_U` | m_e in u | 0.0005485799090441 | u | 9.7e-15 | CODATA 2022 |
+| `AIM_AMU_AU` | u/m_e | 1822.8884862781415 | 1 | from the rows above | derived |
+| `AIM_G_ELECTRON` | |g_e| | 2.00231930436092 | 1 | 3.6e-13 | CODATA 2022 |
+| `AIM_G_PROTON` | g_p | 5.5856946893 | 1 | 1.6e-09 | CODATA 2022 |
+| `AIM_G_DEUTERON` | g_d | 0.8574382335 | 1 | 2.2e-09 | CODATA 2022 |
+| `AIM_G_TRITON` | g_t | 5.95792493 | 1 | 1.2e-08 | CODATA 2022 |
+| `AIM_G_HELION` | g_h (3He nucleus) | -4.2552506995 | 1 | 3.4e-09 | CODATA 2022 |
+| `AIM_MU_B_JT` | mu_B | 9.2740100657e-24 | J T^-1 | 2.9e-33 | CODATA 2022 |
+| `AIM_MU_N_JT` | mu_N | 5.0507837393e-27 | J T^-1 | 1.6e-36 | CODATA 2022 |
+| `AIM_MU_N_OVER_H_MHZ_T` | mu_N/h | 7.6225932188 | MHz T^-1 | 2.4e-09 | CODATA 2022 |
+| `AIM_R_PROTON_FM` | r_p (rms charge radius) | 0.84075 | fm | 6.4e-04 | CODATA 2022 |
+| `AIM_R_DEUTERON_FM` | r_d (rms charge radius) | 2.12778 | fm | 2.7e-04 | CODATA 2022 |
+| `AIM_HARTREE_TO_EV` | E_h in eV | 27.211386245981 | eV | 3.0e-11 | CODATA 2022 |
+| `AIM_HARTREE_TO_HZ` | E_h/h | 6.5796839204999e+15 | Hz | 7.2e+03 | CODATA 2022 |
+| `AIM_HARTREE_TO_MHZ` | E_h/h | 6579683920.4999 | MHz | from the rows above | derived |
+| `AIM_HARTREE_TO_KHZ` | E_h/h | 6579683920499.9 | kHz | from the rows above | derived |
+| `AIM_HARTREE_TO_PER_M` | E_h/(h c) | 21947463.136314 | m^-1 | 2.4e-05 | CODATA 2022 |
+| `AIM_HARTREE_TO_CM1` | E_h/(h c) | 219474.63136314 | cm^-1 | from the rows above | derived |
+| `AIM_HARTREE_TO_K` | E_h/k_B | 315775.02480398 | K | 3.4e-07 | CODATA 2022 |
+| `AIM_HARTREE_TO_KJMOL` | E_h N_A | 2625.499639479163 | kJ mol^-1 | from the rows above | derived |
+| `AIM_HARTREE_TO_KCALMOL` | E_h N_A / calorie | 627.5094740628974 | kcal mol^-1 | from the rows above | derived |
+| `AIM_RYDBERG_HZ` | R_inf c | 3.28984196025e+15 | Hz | 3.6e+03 | CODATA 2022 |
+| `AIM_CM1_TO_MHZ` | c | 29979.2458 | MHz per cm^-1 | exact | exact |
+| `AIM_FS_PER_AU` | atomic unit of time | 0.024188843265864 | fs | from the rows above | derived |
+| `AIM_DEBYE_CM` | debye | 3.33564095198152e-30 | C m | exact | exact |
+| `AIM_DEBYE_PER_AU` | e a_0 in debye | 2.54174647147304 | D | from the rows above | derived |
+| `AIM_BOHR_TO_ANGSTROM` | a_0 in angstrom | 0.529177210544 | angstrom | from the rows above | derived |
+| `AIM_ANGSTROM_TO_BOHR` | angstrom in a_0 | 1.8897261259077822 | bohr | from the rows above | derived |
+| `AIM_FM_TO_BOHR` | fm in a_0 | 1.8897261259077827e-05 | bohr | from the rows above | derived |
+| `AIM_R_PROTON_BOHR` | r_p | 1.5887872403569682e-05 | bohr | from the rows above | derived |
+| `AIM_R_DEUTERON_BOHR` | r_d | 4.020921456184062e-05 | bohr | from the rows above | derived |
+
+Moved by the 0.0.2 change from the earlier CODATA 2018 values (relative change in parentheses): 1/alpha from 137.035999084 to 137.035999177 (+6.8e-10); the Bohr radius from 0.529177210903 to 0.529177210544 angstrom (-6.8e-10); the proton mass from 1836.15267343 to 1836.152673426 (-2.2e-12) and the deuteron mass from 3670.48296788 to 3670.482967655 (-6.1e-11); g_e from 2.00231930436256 to 2.00231930436092 (-8.2e-13); mu_B and mu_N from 9.2740100783e-24 and 5.0507837461e-27 to 9.2740100657e-24 and 5.0507837393e-27 J/T (-1.4e-9, -1.3e-9); the proton rms charge radius from 0.8414 to 0.84075 fm (-7.7e-4) and the deuteron radius from 2.12799 to 2.12778 fm (-9.9e-5); the helion g-factor from -4.255250615 to -4.2552506995 (+2.0e-8 in magnitude); E_h/h, E_h/(hc) and the atomic unit of time by -3.2e-13, -2.7e-13 and +2.9e-13. The proton g-factor is unchanged (5.5856946893).
+
+**Recorded exceptions.**
+
+1. *Literature constants sets.* The H2+/HD+ precision benchmark (`aim_eval_ion_precision_benchmark`, `aim fci h2+ --precision`) reproduces tables that Korobov et al. computed with the CODATA 2014 and CODATA 2018 constants, and a frequency is comparable with them only when computed with the same constants. Those two sets stay as the named presets `AIM_ION_CONSTANTS_CODATA2014` and `AIM_ION_CONSTANTS_CODATA2018` inside `src/aim_ion_precision.c`. The default preset, `AIM_ION_CONSTANTS_CODATA2022`, takes every constant from `aim/constants.h`; no published reference frequency exists for that set, so `nu01_nr_ref_mhz`, `nu01_korobov_ref_mhz` and `nu01_diff_korobov_mhz` are NaN there (`--codata 2018` restores the comparison).
+2. *Numbers that are not CODATA quantities* stay where they are used and are not relabelled: the deuteron quadrupole moment (0.28578 fm^2, `aim_h2p_lchem.c`), the nuclear g-factors of every isotope other than 1H, 2H and 3He in `aim_spin_coupling.c`, the Bragg radii of `aim_approx_density_build.c`, the nuclear radius formula 0.836 A^(1/3) + 0.570 fm of Visscher and Dyall, and the alpha^4 to alpha^6 increments of the precision benchmark.
+3. *Declared values.* A state that declares a constant uses its own value; fixtures in the tests that do so carry the marker `host-declared` and keep the value of the host that wrote them.
+4. *`toy/`.* The toy density model is not part of libaim and does not include its headers. Its masses and scale factors are model parameters, not constants of aim.
 
 ---
 
@@ -142,7 +208,7 @@ The last row above applies dynamically up to `AIM_MAX_ANGULAR_MOMENTUM = 16` acr
 
 - **Scalar wavefunction loader scope:** `aim_wfn` loading returns `AIM_ERR_UNSUPPORTED` for a `.wfx` with four-component spinor blocks, which require both large and small components. Two-component spinor files load for the one-particle density and `G`. The exchange cumulant is $\lambda_{pq} = -(n_{p\alpha} n_{q\alpha} + n_{p\beta} n_{q\beta})$ of one determinant, computed only when the occupations, `<Molecular Orbital Spin Types>` and the alpha and beta electron counts fix it: closed shells, one unlabelled singly occupied orbital, or orbitals of known spin. Otherwise (fractional occupations without `<Active 2-RDMs>`, several singly occupied orbitals without spins as in an open-shell `.wfn`, unreadable `<Active 2-RDMs>`, spinor files other than spin-free closed shells or spin-free with readable `<Active 2-RDMs>`, spinor channel rows, orbitals not orthonormal within a spin to $10^{-3}$) the handle is `AIM_XC_UNAVAILABLE` and every BIE request returns `AIM_ERR_UNSUPPORTED`. One-electron states keep the exact cumulant $\lambda = -1$. The scalar loader treats labels `4C...`, `SF-DYALL` and `<Relativistic4cSpinorBlocks>` as four-component. In spin-free X2C files `G` and `E_BIE` use non-relativistic operators, so `E_BIE` is not the source energy.
 - **Selected four-component density:** `aim_wfx_4c_density_load_state` selects a full complex Kramers 1-RDM by file-local ordinal and density-kind token. The distinct handle contracts that matrix with both large and small spinor coefficients to evaluate $J_e^0=\psi^\dagger\psi$ and its Cartesian gradient and Hessian. It supplies a `aim_density_source` for critical-point search. The handle reports native root and symmetry when the file provides matching COSCI provenance. Source energy and relativistic kinetic and pair observables require their own operators and data.
-- **Four-component electronic energies.** The Dirac kinetic operator with the electronic rest energy subtracted is $c\boldsymbol{\alpha}\cdot\mathbf{p} + (\beta-I)c^2$. The second field of `<Relativistic Hamiltonian>` and the separate `<Speed of Light au>` tag both specify the finite, positive wavefunction speed. If both are present they must agree. With neither field, the conventional atomic-unit speed applies. AIMH5 records the operator name and speed separately under `/system`. In the DIRAC convention, Gaussian nuclear widths enter the electron–nuclear attraction. The nuclear pair term remains $Z_A Z_B/R_{AB}$ for distinct charge centers. For a supported four-component source, the basin `E_BIE` uses the declared Dirac–Coulomb, Dirac–Coulomb–Gaunt or Dirac–Coulomb–Breit operator, identified by `/aim/bie/4c_energy_operator`. The separately named expectations for these three operators can differ. Their comparison with a native energy requires matching one- and two-body Hamiltonians and state or functional. A host SCF may solve with fewer integral classes than the full operator: DIRAC's default four-component Hamiltonian keeps (LL|LL) and (LL|SS) but drops (SS|SS) and adds `LVCORR`, the classical repulsion $\sum_{A<B} q_A^S q_B^S/R_{AB}$ of tabulated small-component atomic charges, and `.INTFLG` can drop (LL|SS) as well. When the export carries the host operator record (Section 4.4), AIM evaluates that **native operator** as the primary basin energy: the Dirac–Coulomb pair energy splits exactly into the classes (LL|LL), (SS|SS) and (LL|SS) because the Coulomb interaction is diagonal in spinor components, so AIM keeps the classes the host kept (plus Gaunt when the host included it) and reports `LVCORR` as the separately named model channel `V_ss_model` (half of each pair term to each atom, labelled model-derived, never a density integral). The full DC, DCG and DCB expectations stay available under their own names. Without the record, or with a host model AIM cannot reproduce (Mulliken small-component charges, `ONECAP`), the native energy is unresolved and the basin energy partitions the labelled full operator. A Kohn–Sham determinant supplies no physical exchange-correlation pair density by itself. Effective two-component sources require picture-transformed operators for energy evaluation and can be analyzed for their density alone.
+- **Four-component electronic energies.** The Dirac kinetic operator with the electronic rest energy subtracted is $c\boldsymbol{\alpha}\cdot\mathbf{p} + (\beta-I)c^2$. The second field of `<Relativistic Hamiltonian>` and the separate `<Speed of Light au>` tag both specify the finite, positive wavefunction speed. If both are present they must agree. With neither field, `AIM_C_AU` (Section 3.1) applies. AIMH5 records the operator name and speed separately under `/system`. In the DIRAC convention, Gaussian nuclear widths enter the electron–nuclear attraction. The nuclear pair term remains $Z_A Z_B/R_{AB}$ for distinct charge centers. For a supported four-component source, the basin `E_BIE` uses the declared Dirac–Coulomb, Dirac–Coulomb–Gaunt or Dirac–Coulomb–Breit operator, identified by `/aim/bie/4c_energy_operator`. The separately named expectations for these three operators can differ. Their comparison with a native energy requires matching one- and two-body Hamiltonians and state or functional. A host SCF may solve with fewer integral classes than the full operator: DIRAC's default four-component Hamiltonian keeps (LL|LL) and (LL|SS) but drops (SS|SS) and adds `LVCORR`, the classical repulsion $\sum_{A<B} q_A^S q_B^S/R_{AB}$ of tabulated small-component atomic charges, and `.INTFLG` can drop (LL|SS) as well. When the export carries the host operator record (Section 4.4), AIM evaluates that **native operator** as the primary basin energy: the Dirac–Coulomb pair energy splits exactly into the classes (LL|LL), (SS|SS) and (LL|SS) because the Coulomb interaction is diagonal in spinor components, so AIM keeps the classes the host kept (plus Gaunt when the host included it) and reports `LVCORR` as the separately named model channel `V_ss_model` (half of each pair term to each atom, labelled model-derived, never a density integral). The full DC, DCG and DCB expectations stay available under their own names. Without the record, or with a host model AIM cannot reproduce (Mulliken small-component charges, `ONECAP`), the native energy is unresolved and the basin energy partitions the labelled full operator. A Kohn–Sham determinant supplies no physical exchange-correlation pair density by itself. Effective two-component sources require picture-transformed operators for energy evaluation and can be analyzed for their density alone.
 - **Completeness:** every block the loader reads must hold exactly the declared number of finite values and be closed; `.wfn` needs `END DATA`, extended `.wfx` needs `<End of WFX File>`, and the electron count must match `<Number of Electrons>` to $10^{-3}$; otherwise `AIM_ERR_PARSE`. An `<Active 2-RDMs>` section must have $n_{act}^4$ finite values, trace $N_{act}(N_{act}-1)$ (or half) to $10^{-6}$, and every other orbital at 0 or 2; otherwise the handle is unavailable. A writer that cannot store a handle's pair density says so (`<AIM Pair Density Unavailable>`, or a `AIM PAIR_DENSITY UNAVAILABLE` line after `END DATA`) and the loader withholds.
 
 ### 4.3 Classic `.wfn` and Arbitrary-Width Free-Form `Wide-WFN`
@@ -508,9 +574,62 @@ All automated verifiers (`tests/test_conventions.c`, `wolfram/AIM.wl`, and `tool
     "m_e": 1.0,
     "e_charge": 1.0,
     "four_pi_eps0": 1.0,
-    "c_au": 137.035999084,
+    "c_au": 137.035999177,
     "poisson_rhs_factor": 12.566370614359172,
     "maxwell_energy_divisor": 25.132741228718345
+  },
+  "codata": {
+    "edition": 2022,
+    "AIM_SI_C_MPS": 299792458,
+    "AIM_SI_H_JS": 6.62607015e-34,
+    "AIM_SI_E_C": 1.602176634e-19,
+    "AIM_SI_KB_JK": 1.380649e-23,
+    "AIM_SI_NA_PER_MOL": 6.02214076e+23,
+    "AIM_CAL_J": 4.184,
+    "AIM_ALPHA_INV": 137.035999177,
+    "AIM_A0_M": 5.29177210544e-11,
+    "AIM_EH_J": 4.359744722206e-18,
+    "AIM_ME_KG": 9.1093837139e-31,
+    "AIM_AU_TIME_S": 2.4188843265864e-17,
+    "AIM_AU_DIPOLE_CM": 8.4783536198e-30,
+    "AIM_AU_BFIELD_T": 235051.757077,
+    "AIM_M_PROTON_AU": 1836.152673426,
+    "AIM_M_DEUTERON_AU": 3670.482967655,
+    "AIM_M_TRITON_AU": 5496.92153551,
+    "AIM_M_HELION_AU": 5495.88527984,
+    "AIM_M_ALPHA_AU": 7294.29954171,
+    "AIM_M_MUON_AU": 206.7682827,
+    "AIM_ME_U": 0.0005485799090441,
+    "AIM_AMU_AU": 1822.8884862781415,
+    "AIM_G_ELECTRON": 2.00231930436092,
+    "AIM_G_PROTON": 5.5856946893,
+    "AIM_G_DEUTERON": 0.8574382335,
+    "AIM_G_TRITON": 5.95792493,
+    "AIM_G_HELION": -4.2552506995,
+    "AIM_MU_B_JT": 9.2740100657e-24,
+    "AIM_MU_N_JT": 5.0507837393e-27,
+    "AIM_MU_N_OVER_H_MHZ_T": 7.6225932188,
+    "AIM_R_PROTON_FM": 0.84075,
+    "AIM_R_DEUTERON_FM": 2.12778,
+    "AIM_HARTREE_TO_EV": 27.211386245981,
+    "AIM_HARTREE_TO_HZ": 6.5796839204999e+15,
+    "AIM_HARTREE_TO_MHZ": 6579683920.4999,
+    "AIM_HARTREE_TO_KHZ": 6579683920499.9,
+    "AIM_HARTREE_TO_PER_M": 21947463.136314,
+    "AIM_HARTREE_TO_CM1": 219474.63136314,
+    "AIM_HARTREE_TO_K": 315775.02480398,
+    "AIM_HARTREE_TO_KJMOL": 2625.499639479163,
+    "AIM_HARTREE_TO_KCALMOL": 627.5094740628974,
+    "AIM_RYDBERG_HZ": 3.28984196025e+15,
+    "AIM_CM1_TO_MHZ": 29979.2458,
+    "AIM_FS_PER_AU": 0.024188843265864,
+    "AIM_DEBYE_CM": 3.33564095198152e-30,
+    "AIM_DEBYE_PER_AU": 2.54174647147304,
+    "AIM_BOHR_TO_ANGSTROM": 0.529177210544,
+    "AIM_ANGSTROM_TO_BOHR": 1.8897261259077822,
+    "AIM_FM_TO_BOHR": 1.8897261259077827e-05,
+    "AIM_R_PROTON_BOHR": 1.5887872403569682e-05,
+    "AIM_R_DEUTERON_BOHR": 4.020921456184062e-05
   },
   "signs": {
     "electric_field_from_potential": -1,
@@ -598,11 +717,11 @@ The clamped ETO solver converts the isotropic Biot–Savart current response,
 each regional contribution, and its reported origin shift to ppm using
 `10⁶/c²` with the requested finite model speed of light. The Schrödinger
 limit (`c_au >= 10⁷`) uses the physical inverse fine-structure constant
-137.035999084 in this conversion. The isotropic susceptibility stays in
+137.035999177 in this conversion. The isotropic susceptibility stays in
 atomic units as an energy derivative with respect to the uniform field.
 For a fixed point proton the corresponding Dirac 1s shielding is
-17.752998593639 ppm, compared with 17.750451506811 ppm in the Schrödinger
-limit. [Stefańska and Szmytkowski, Eq. 3.39](https://arxiv.org/abs/1102.3853)
+17.752998569539 ppm, compared with 17.750451482718 ppm in the Schrödinger
+limit (the closed form evaluated at c = 137.035999177). [Stefańska and Szmytkowski, Eq. 3.39](https://arxiv.org/abs/1102.3853)
 
 The independent Pauli benchmark uses the intrinsic, spin-averaged magnetic
 response of the free point-particle ion in its center-of-mass rest frame.
@@ -678,3 +797,8 @@ All intentional exceptions to repository defaults are recorded explicitly here a
 | `examples/example_bader_keith_revisited.c`, CTest `c_example_bader_keith_revisited` | `examples/example_keith_bader_revisited.c`, `c_example_keith_bader_revisited` |
 | `tests/test_bader_keith_oviedo_corpus.c`, CTests `c_bader_keith_oviedo_corpus[_hosted]` | `tests/test_keith_bader_oviedo_corpus.c`, `c_keith_bader_oviedo_corpus[_hosted]` |
 | legacy literature names `--legacy oviedo-iqa`, `AIM_LEGACY_WALL_OVIEDO_IQA`, AIM-H5 `/aim/legacy/oviedo_iqa` | unchanged |
+
+13. **Physical constants (0.0.2):** every constant that `aim` defines comes from the CODATA 2022 table of
+    `include/aim/constants.h`, and nowhere else (Section 3.1; `c_constants` scans for second copies). The recorded
+    exceptions are the CODATA 2014 and 2018 literature presets of the H2+/HD+ precision benchmark, the numbers that
+    are not CODATA quantities, the values that a state declares, and `toy/`.
