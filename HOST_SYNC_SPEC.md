@@ -133,7 +133,11 @@ release `0.0.2.n`), `AIM_VERSION_NUMBER` (`1000000 * MAJOR + 10000 * MINOR + 100
 201), `AIM_VERSION_AT_LEAST(major, minor, patch)` and `AIM_VERSION_STRING` as plain literals that work in `#if`,
 `static_assert` and `_Static_assert`, in a modular and in a hosted build and in C++17. At run time `aim_version()` returns the
 `AIM_VERSION_NUMBER` of the library, `aim_version_string()` its string and `aim_version_major/minor/patch/tweak()` the parts.
-A bridge pins the oldest release it was written for and refuses a library of another release:
+`AIM_VERSION_STRING` is the one formatter of the version, three parts for a release and four for a patch release: `aim --version`,
+the `engine_version` of the run summary and of `/aim`, the `version` of the container JSON, the MCP and HTTP replies and the manual
+print that string and no other (`c_version_tweak_*` compile the macros of a header with a tweak, `c_version_sites` finds a source
+that formats the parts itself). The ES-HDF layout written by `aim_h5_export_eshdf` keeps its three-integer application version,
+which the layout defines. A bridge pins the oldest release it was written for and refuses a library of another release:
 
 ```c
 #if !AIM_VERSION_AT_LEAST(0, 0, 2)

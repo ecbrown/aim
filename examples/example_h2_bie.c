@@ -75,8 +75,8 @@ int main(int argc, char **argv)
                  fabs(atoms[0].N - 0.5) < 5e-6 && fabs(atoms[1].N - 0.5) < 5e-6 &&
                  fabs(population_residual) < 5e-6 && fabs(energy_sum - ref_energy) < 5e-6;
 
-    printf("AIM %d.%d.%d | H2+ (R = %.2f bohr) | CPs = %d (%d,%d,%d,%d), Euler = %d\n",
-           (int)aim_version_major(), (int)aim_version_minor(), (int)aim_version_patch(),
+    printf("AIM %s | H2+ (R = %.2f bohr) | CPs = %d (%d,%d,%d,%d), Euler = %d\n",
+           aim_version_string(),
            R, (int)ncps, (int)nbrc[0], (int)nbrc[1], (int)nbrc[2], (int)nbrc[3], (int)euler);
     for (int a = 0; a < 2; ++a) {
         printf("  Atom %d: N = %.6f, q = %+.6f, G = %.6f, L = %+.2e, V_BIE = %.6f, E_BIE = %.6f Ha\n",

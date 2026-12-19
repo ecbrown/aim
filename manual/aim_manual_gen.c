@@ -2464,7 +2464,7 @@ int main(int argc, char **argv)
     fputs("{\n  \"thread_settings\": {\n    \"aim_context_workers\": 4", fj);
     for (size_t i = 0; i < sizeof(thread_controls)/sizeof(thread_controls[0]); ++i)
         fprintf(fj, ",\n    \"%s\": \"%s\"", thread_controls[i], thread_setting(thread_controls[i]));
-    fprintf(fj, "\n  },\n  \"aim_version\": \"%d.%d.%d\",\n"
+    fprintf(fj, "\n  },\n  \"aim_version\": \"%s\",\n"
                 "  \"sha256\": {\n"
                 "    \"cmake_qc_programs\": \"%s\",\n"
                 "    \"selectors_json\": \"%s\",\n"
@@ -2492,7 +2492,7 @@ int main(int argc, char **argv)
                 "    \"hdp_gamma_mc_D\": %.10f\n"
                 "  }\n"
                 "}\n",
-            aim_version_major(), aim_version_minor(), aim_version_patch(),
+            aim_version_string(),
             sha_qc, sha_sel, sha_hdr,
             n_progs, (int)aim_selector_count(), (int)aim_ints_operator_count(), (int)aim_param_count(),
             e_h2_scf, drep_h2.sum_N, (int)rep_h2.euler,
@@ -2507,7 +2507,7 @@ int main(int argc, char **argv)
     snprintf(pt_path, sizeof(pt_path), "%s/provenance-tables.adoc", gen_dir);
     FILE *ft = fopen(pt_path, "wb");
     if (!ft) return 1;
-    fprintf(ft, "=== Live Computed Library Benchmarks & Inventory (`%d.%d.%d`)\n\n"
+    fprintf(ft, "=== Live Computed Library Benchmarks & Inventory (`%s`)\n\n"
                 "Every table below is generated directly by executing `libaim` at manual build time "
                 "(bound to `cmake/aim_qc_programs.cmake` SHA-256 `%s`, `schemas/selectors.json` `%s`, and `include/aim.h` `%s`).\n\n"
                 ".Live Benchmark Values Computed Directly by `libaim`\n"
@@ -2524,7 +2524,7 @@ int main(int argc, char **argv)
                 "[cols=\"2,1,1,1,3\",options=\"header\"]\n"
                 "|===\n"
                 "| Selector ID | Marks (`M1..M5`) | Current Tier | Best-Case Tier | Verdict & Slice\n",
-            aim_version_major(), aim_version_minor(), aim_version_patch(),
+            aim_version_string(),
             sha_qc, sha_sel, sha_hdr,
             eb_h2.e_total, drep_h2.sum_N, (int)rep_h2.euler, drep_h2.sum_L,
             (int)rep_h2o.n_found, (int)rep_h2o.euler, (int)gas_h2o.n_gas2_orb,
@@ -2712,7 +2712,7 @@ int main(int argc, char **argv)
                         ":sectnums:\n"
                         ":stem: latexmath\n"
                         ":icons: text\n\n"
-                        "AIM library version `%d.%d.%d` | CMake toggle `-D%s=ON` | Provenance SHA-256 `%s`.\n\n"
+                        "AIM library version `%s` | CMake toggle `-D%s=ON` | Provenance SHA-256 `%s`.\n\n"
                         "== Scientific Scope & Theory Domain\n\n"
                         "* *Host Software:* `%s` (`aim` branch)\n"
                         "* *Theory Domain:* %s\n"
@@ -2733,7 +2733,7 @@ int main(int argc, char **argv)
                         "and benchmark data, and the https://ecbrown.github.io/QTAIM/[research monograph] "
                         "for derivations.\n",
                     e->repo, e->slug,
-                    aim_version_major(), aim_version_minor(), aim_version_patch(),
+                    aim_version_string(),
                     e->opt, sha_qc,
                     e->repo, e->domain, e->rep,
                     e->slug, e->opt, e->slug, e->slug,

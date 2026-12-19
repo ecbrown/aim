@@ -1543,6 +1543,32 @@ if(AIM_HEADER_CXX_CMD)
            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_version_cxx17.h")
 endif()
 
+# A host-qualification patch release 0.0.2.n has a tweak n and a version string of four parts. The real header of a release has tweak 0, so
+# copies of it with the tweak set are compiled against tests/test_version_tweak.c (the macros that only a tweak reaches), and
+# a script finds any source that formats the version itself, which drops the tweak: the library, the CLI and the manual
+# generator print AIM_VERSION_STRING through aim_version_string() and nothing else.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/export.h" _aim_export_text)
+foreach(_tweak 1 12)
+  string(REGEX REPLACE "#define AIM_VERSION_TWEAK [0-9]+\n" "#define AIM_VERSION_TWEAK ${_tweak}\n" _aim_export_tweaked "${_aim_export_text}")
+  if(NOT _aim_export_tweaked MATCHES "#define AIM_VERSION_TWEAK ${_tweak}\n")
+    message(FATAL_ERROR "include/aim/export.h must define AIM_VERSION_TWEAK as an integer on a line of its own (tests/test_version_tweak.c)")
+  endif()
+  set(_aim_tweak_dir "${CMAKE_CURRENT_BINARY_DIR}/version_tweak_${_tweak}")
+  file(WRITE "${_aim_tweak_dir}/aim/export.h" "${_aim_export_tweaked}")
+  math(EXPR _aim_tweak_number
+       "${_aim_header_MAJOR} * 1000000 + ${_aim_header_MINOR} * 10000 + ${_aim_header_PATCH} * 100 + ${_tweak}")
+  add_executable(test_version_tweak_${_tweak}_c tests/test_version_tweak.c)
+  target_include_directories(test_version_tweak_${_tweak}_c PRIVATE "${_aim_tweak_dir}")
+  target_compile_definitions(test_version_tweak_${_tweak}_c PRIVATE EXPECT_TWEAK=${_tweak}
+    EXPECT_NUMBER=${_aim_tweak_number}
+    "EXPECT_STRING=\"${_aim_header_MAJOR}.${_aim_header_MINOR}.${_aim_header_PATCH}.${_tweak}\"")
+  aim_apply_c_flags(test_version_tweak_${_tweak}_c FALSE)
+  add_test(NAME c_version_tweak_${_tweak} COMMAND test_version_tweak_${_tweak}_c)
+endforeach()
+add_test(NAME c_version_sites
+         COMMAND "${CMAKE_COMMAND}" "-DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_check_version_sites.cmake")
+
 # The strict ISO C17 configuration (CONVENTIONS.md Section 1.6). In an AIM_ISO_ONLY tree the test below, built against
 # the library without the system layer, is registered as c_iso_only (and c_iso_only_hosted). In any other tree two cases
 # configure a second tree with AIM_ISO_ONLY=ON in the build directory and build the library, the hosted copy and the

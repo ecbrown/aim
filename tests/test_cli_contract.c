@@ -173,9 +173,9 @@ int main(void)
 
     /* ---- exit status: 0 success, 2 usage ---- */
     fmt(cmd, sizeof(cmd), "\"%s\" --version 2>&1", aim_bin);
-    CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strncmp(out, AIM_CLI_NAME " ", strlen(AIM_CLI_NAME) + 1u) == 0 &&
-              strstr(out, AIM_VERSION_STRING) != NULL,
-          "aim --version exits 0 and names the version");
+    CHECK(run_capture(cmd, out, sizeof(out)) == 0 &&
+              strncmp(out, AIM_CLI_NAME " " AIM_VERSION_STRING " (hdf5=", sizeof(AIM_CLI_NAME " " AIM_VERSION_STRING " (hdf5=") - 1u) == 0,
+          "aim --version exits 0 and names the version, all of its parts");
     fmt(cmd, sizeof(cmd), "\"%s\" nosuchcommand 2>&1", aim_bin);
     CHECK(run_capture(cmd, out, sizeof(out)) == 2, "an unknown subcommand exits 2");
     fmt(cmd, sizeof(cmd), "\"%s\" 2>&1", aim_bin);
@@ -229,9 +229,8 @@ int main(void)
             }
             CHECK(strstr(json, "\"status\": \"completed\"") != NULL && strstr(json, "\"run_rc\": 0,") != NULL,
                   "a converged run says status completed and run_rc 0");
-            CHECK(strstr(json, "\"engine_version\": \"" AIM_VERSION_STRING "\"") != NULL ||
-                      AIM_VERSION_TWEAK > 0,
-                  "the run summary names the engine version");
+            CHECK(strstr(json, "\"engine_version\": \"" AIM_VERSION_STRING "\"") != NULL,
+                  "the run summary names the engine version, with the four parts of a patch release");
             free(json);
         }
 

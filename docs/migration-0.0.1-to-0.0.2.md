@@ -35,7 +35,9 @@ if (aim_version() != AIM_VERSION_NUMBER) { /* refuse: header and library are dif
 ```
 
 Runtime: `aim_version()` (the `AIM_VERSION_NUMBER` of the library), `aim_version_string()`, and the existing
-`aim_version_major/minor/patch()` with the new `aim_version_tweak()`. The version of `project(aim VERSION ...)` in
+`aim_version_major/minor/patch()` with the new `aim_version_tweak()`. `aim_version_string()` is the one formatter: `aim --version`,
+the `engine_version` of the run summary and of `/aim`, the container JSON, the MCP and HTTP replies and the manual print it, so a
+patch release `0.0.2.n` shows four parts everywhere and a release three (0.0.1 printed `%d.%d.%d` at each of these places). The version of `project(aim VERSION ...)` in
 `CMakeLists.txt`, of the header and of the `aim.conventions.v1` block of CONVENTIONS.md is one version; CMake refuses to
 configure when they differ. The shared library keeps `SOVERSION` equal to the major version, so 0.0.1 and 0.0.2 share
 `libaim.so.0` while their ABIs differ (section 2 and 3): check `aim_version()` before trusting a library found on the path.

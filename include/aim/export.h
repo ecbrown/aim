@@ -48,7 +48,8 @@ extern "C" {
  *                                       0.0.2 is 200, 0.0.2.1 is 201, 0.1.0 is 10000, 1.0.0 is 1000000
  *   AIM_VERSION_ENCODE(ma, mi, pa, tw)  the same encoding of four parts
  *   AIM_VERSION_AT_LEAST(ma, mi, pa)    1 when this header is of release ma.mi.pa or later, else 0
- *   AIM_VERSION_STRING                  "0.0.2", or "0.0.2.1" when TWEAK is not 0
+ *   AIM_VERSION_STRING                  "0.0.2", or "0.0.2.1" when TWEAK is not 0: the one formatter of the version, which
+ *                                       aim_version_string() returns and every place that prints the version prints
  * At run time aim_version() returns the AIM_VERSION_NUMBER the library was built with (aim_version_string(), and
  * aim_version_major/minor/patch/tweak(), the parts): a bridge linked to a shared library compares it with the
  * AIM_VERSION_NUMBER of the header it was compiled against. */

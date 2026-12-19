@@ -839,9 +839,7 @@ static int mcp_build_receipt(
                         r->tol_end_to_end, r->has_tolerances, has_regional && native_available,
                         native_qualified && full_bie_available, 1);
     mcp_json_raw(&b, "}},\"engine\":{\"version\":");
-    char version[32];
-    (void)snprintf(version, sizeof(version), "%d.%d.%d", aim_version_major(), aim_version_minor(), aim_version_patch());
-    mcp_json_quoted(&b, version);
+    mcp_json_quoted(&b, aim_version_string());
     mcp_json_raw(&b, "}}\n");
     (void)wfn;
     return mcp_json_finish(&b);

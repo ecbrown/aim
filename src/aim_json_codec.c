@@ -311,8 +311,8 @@ static int32_t aim_json_export_impl(const char *src_path, const char *json_out_p
         return AIM_ERR_IO;
     }
 
-    fprintf(fp, "{\n  \"format\": \"aim.container.v1\",\n  \"version\": \"%d.%d.%d\"",
-            aim_version_major(), aim_version_minor(), aim_version_patch());
+    fprintf(fp, "{\n  \"format\": \"aim.container.v1\",\n  \"version\": \"%s\"",
+            aim_version_string());
     if (wfn) {
         int32_t nat = wfn->n_atoms;
         int32_t total_prims = (wfn->ao_term_off && wfn->nao > 0) ? wfn->ao_term_off[wfn->nao] : 0;

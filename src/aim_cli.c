@@ -1237,12 +1237,8 @@ static int write_run_json(
     const char *status_str = (s->run_rc == AIM_OK && s->n_unconverged_basins == 0)
                                  ? "completed"
                                  : "completed_with_warning";
-    char ver[32];
-    (void)snprintf(ver, sizeof(ver), "%d.%d.%d",
-                   aim_version_major(), aim_version_minor(), aim_version_patch());
-
     fputs("{\n", fp);
-    fputs("  \"engine_version\": ", fp); write_json_str(fp, ver); fputs(",\n", fp);
+    fputs("  \"engine_version\": ", fp); write_json_str(fp, aim_version_string()); fputs(",\n", fp);
     fputs("  \"status\": ", fp); write_json_str(fp, status_str); fputs(",\n", fp);
     fprintf(fp, "  \"run_rc\": %d,\n", (int)s->run_rc);
     fprintf(fp, "  \"bie_requested\": %d,\n", (int)bie_req);
@@ -2041,8 +2037,8 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         char ints_label[12];
         if (ints_mode < 0) snprintf(ints_label, sizeof(ints_label), "auto");
         else snprintf(ints_label, sizeof(ints_label), "%d", (int)ints_mode);
-        fprintf(stderr, "aim %d.%d.%d | %s -> %s (threads=%d, bie=%s, ints=%s)\n",
-                aim_version_major(), aim_version_minor(), aim_version_patch(),
+        fprintf(stderr, "aim %s | %s -> %s (threads=%d, bie=%s, ints=%s)\n",
+                aim_version_string(),
                 in_h5 ? in_h5 : in_wfx, cleanup_temp_h5 ? out_wfx : out_h5,
                 (int)aim_ctx_num_threads(ctx), bie_label, ints_label);
         fflush(stderr);
@@ -5841,7 +5837,7 @@ static void mcp_dispatch(const char *line)
         printf(",\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},"
                "\"serverInfo\":{\"name\":");
         write_json_str(stdout, AIM_CLI_NAME);
-        printf(",\"version\":\"%d.%d.%d\"}}}\n", aim_version_major(), aim_version_minor(), aim_version_patch());
+        printf(",\"version\":\"%s\"}}}\n", aim_version_string());
     } else if (aim_json_string_equal(method, "ping")) {
         mcp_begin(id); fputs(",\"result\":{}}\n", stdout);
     } else if (aim_json_string_equal(method, "tools/list")) {
@@ -5939,7 +5935,7 @@ static const char *http_route(char *request, const char *path, char *body, size_
     } else if (strcmp(target, "/summary") == 0 && path) {
         if (!cli_summary_json(path, body, cap)) return "422 Unprocessable Content";
     } else if (strcmp(target, "/") == 0 || strcmp(target, "/summary") == 0) {
-        snprintf(body, cap, "{\"status\":\"ok\",\"version\":\"%d.%d.%d\"}", aim_version_major(), aim_version_minor(), aim_version_patch());
+        snprintf(body, cap, "{\"status\":\"ok\",\"version\":\"%s\"}", aim_version_string());
     } else return "404 Not Found";
     return "200 OK";
 }
@@ -6022,9 +6018,7 @@ static int cmd_serve(int argc, char **argv)
 int main(int argc, char **argv)
 {
     if (argc >= 2 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0)) {
-        printf("%s %d.%d.%d (hdf5=%d)\n",
-               AIM_CLI_NAME, aim_version_major(), aim_version_minor(), aim_version_patch(),
-               (int)aim_has_hdf5());
+        printf("%s %s (hdf5=%d)\n", AIM_CLI_NAME, aim_version_string(), (int)aim_has_hdf5());
         return 0;
     }
     if (argc >= 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
