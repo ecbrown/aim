@@ -252,9 +252,15 @@ typedef struct aim_gasscf_state {
     aim_gasscf_sym_report sym; /* what the point group did in the run that made this state */
 } aim_gasscf_state;
 
-/* The native RHF/ROHF stops when the largest orbital-gradient element is below this and the energy changes by less than
- * 1e-10; the wavefunction it returns declares it as its SCF convergence (aim_wfn.scf_conv). */
+/* The native RHF/ROHF stops when the largest orbital-gradient element is below AIM_NATIVE_SCF_GRADIENT_TOL, the energy changes
+ * by less than 1e-10, and the density it would still change is below AIM_NATIVE_SCF_DENSITY_TOL: the first-order rotation
+ * of the occupied orbitals into the virtual ones that the next step would make, F_ia / (e_a - e_i), measured by its largest
+ * singular value, which is the sine of the largest principal angle between the occupied space of the iterate and that of
+ * the solution. That is what the wavefunction it returns declares as its SCF convergence (aim_wfn.scf_conv), and what the
+ * symmetry certificate of the orbitals compares the leakage of the occupied space with. A gradient alone says less: the
+ * density error is the gradient over the gap. */
 #define AIM_NATIVE_SCF_GRADIENT_TOL 1e-7
+#define AIM_NATIVE_SCF_DENSITY_TOL  1e-7
 
 /* What the point group did in the Fock builds of the native SCF that made a wavefunction (src/aim_ints_sym.c): the
  * operations found, the ones that survived each test, and the integral work done against the work of the same builds
@@ -268,6 +274,7 @@ typedef struct aim_scf_sym_report {
     int32_t n_used;             /* of those, the operations the converged attempt kept in its last reduced Fock build */
     int32_t n_builds;           /* Fock builds, all attempts */
     int32_t n_builds_reduced;   /* ... of them with the group (the others are the plain C1 build) */
+    int32_t n_builds_full;      /* ... of those, the builds whose density was invariant under every verified operation */
     int32_t block_check;        /* -1 not run, 0 failed (the group was dropped), 1 passed (every group a build used) */
     int32_t n_checked;          /* groups whose first reduced build was checked on sampled blocks */
     uint32_t checked_sig[8];    /* their signatures (hash of the set of operations) */
@@ -332,7 +339,7 @@ struct aim_wfn {
     double   horizon_lambda_c;
     double   scf_conv;         /* the SCF convergence the producer declares for the density, a.u.: the bound on the largest
                                 * residual of the one-particle density matrix at exit (a host that converges on the orbital
-                                * gradient gives its gradient threshold; the native RHF declares AIM_NATIVE_SCF_GRADIENT_TOL).
+                                * gradient gives its gradient threshold; the native RHF declares AIM_NATIVE_SCF_DENSITY_TOL, the rotation of its occupied space).
                                 * 0: none declared. The symmetry certificate tolerance is derived from it (aim_sym_state.c). */
     int32_t  pair_unavailable; /* 1: the data do not determine the pair density (AIM_XC_UNAVAILABLE) */
     uint8_t *no_spin;          /* nullable [n_no]: AIM_SPIN_ANY, _ALPHA or _BETA */

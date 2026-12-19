@@ -5,14 +5,21 @@
  * nuclei, the basis and the one-electron integrals share, with the weight of the orbit, and projects J and K onto the
  * invariant matrices. Each case runs the SCF twice, with `sym.mode = auto` and `off` (the independent C1 calculation),
  * and requires
- *   - the energies to agree to 1e-10 and the AO density matrices to 1e-9 (the SCF stops at an orbital gradient of 1e-7;
- *     the two runs follow the same iterates to the rounding of the build),
+ *   - the energies to agree to 1e-10 and the AO density matrices to 1e-9 (the SCF stops on the rotation of its occupied space,
+ *     1e-7; the two runs follow the same iterates to the rounding of the build, and when that rounding moves the stop of one
+ *     of them by an iteration the densities agree to three times the convergence the wavefunction declares),
  *   - the group the integrals have: its label and order, the operations that survive each test of the report,
  *   - the integral work to shrink by about the order of the group (the shell quartets evaluated against the ones the
  *     same builds evaluate in C1; both are counted by the build), the work of the C1 run to be that count,
  *   - for the converged density, the reduced J and K to equal the C1 build (tau = 0) to 1e-11, and to be the same
  *     bits with one thread and with four,
- *   - a density that is not invariant to be built in C1 (the identity alone), bit for bit.
+ *   - a density that is not invariant to be built in C1 (the identity alone), bit for bit,
+ *   - for benzene and hexane, whose guess from the core Hamiltonian splits a degenerate (benzene) or a nearly degenerate
+ *     (hexane) pair at the aufbau cutoff: the orbital certificate of the converged wavefunction to keep the whole group (24 and
+ *     4 operations), the leakage of the occupied space under every operation to be within the SCF convergence that the
+ *     wavefunction declares (1e-7: the density criterion of the SCF, the rotation of the occupied space that its gradient asks
+ *     for, not the gradient), every reduced Fock build of the run to have used the whole group, and the energy to be the one
+ *     that the SCF had before (1e-10).
  * Cases: water, methane, ethylene, benzene (C2v, Td, D2h, D6h), the same water and methane rigidly rotated off the
  * axes, N2 and CO (linear, the finite subgroup of the axial group), an open shell with a density that is not
  * invariant (CH4+), a triplet (O2, ROHF), water in a field along and across its axis, a geometry that is symmetric to
@@ -144,6 +151,12 @@ static void rotate_mol(mol *m)
         m->field[2] = R[6] * x + R[7] * y + R[8] * z;
     }
 }
+
+/* a case that also certifies its wavefunction by the orbitals (the group of the integrals must be the group the state has, to
+ * the leakage that the SCF declares) and, when g_e_ref is set, keeps the energy that the SCF had before the density criterion and
+ * the whole-set start (the same geometries, the same basis) */
+static int g_certify = 0;
+static double g_e_ref = 0.0;
 
 typedef struct run {
     aim_wfn *w;
@@ -301,11 +314,39 @@ static int run_case(const mol *m, const char *label_expected, int32_t n_expected
     CHECK(de <= 1e-10, "%s: the energies differ by %.2e", m->name, de);
     /* a degenerate state (the hole of CH4+ in one component of t2) has the same energy in every orientation, and a
      * different density matrix for each: its runs agree on the energy and on nothing finer */
-    CHECK(!compare_density || dd <= 1e-9, "%s: the AO density matrices differ by %.2e", m->name, dd);
+    /* the runs follow the same iterates to the rounding of the build; when that rounding moves the stop of one of them by an iteration
+     * (hexane: 71 builds in the group, 73 in C1) the densities differ by what the SCF declares it converged to */
+    const double dd_tol = (a->n_builds == o->n_builds) ? 1e-9 : 3.0 * on.w->scf_conv;
+    CHECK(!compare_density || dd <= dd_tol, "%s: the AO density matrices differ by %.2e (%d and %d builds)", m->name, dd, (int)a->n_builds,
+          (int)o->n_builds);
     /* the C1 work of the symmetric run is the work of the C1 run: the same builds, the same screening */
     const double rel = fabs((double)a->quartets_equivalent - (double)o->quartets_computed) / (double)o->quartets_computed;
     CHECK(!compare_density || rel < 0.03, "%s: the symmetric run stands for %lld quartets, the C1 run evaluated %lld",
           m->name, (long long)a->quartets_equivalent, (long long)o->quartets_computed);
+    if (g_certify && n_expected > 0) {
+        aim_ctx *cc = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        aim_sym_state *st = NULL;
+        CHECK(cc != NULL && aim_sym_state_build_wfn(cc, on.w, &st) == AIM_OK && st != NULL, "%s: the symmetry certificate", m->name);
+        const double leak = st->worst_kept_ratio * st->tols.state_tol;
+        printf("    orbital certificate: %d of %d operations used (kind %d), worst leakage of the occupied space %.2e against the declared "
+               "convergence %.1e and the tolerance %.1e; all %d reduced builds of the run used %d operations: %d of them the whole group\n",
+               (int)st->n_used, (int)st->n_found, (int)st->certificate_kind, leak, on.w->scf_conv, st->tols.state_tol,
+               (int)a->n_builds_reduced, (int)a->n_used, (int)a->n_builds_full);
+        CHECK(st->certificate_kind == AIM_SYM_CERT_ORBITAL && st->n_found == n_expected && st->n_used == n_expected,
+              "%s: the orbital certificate keeps %d of %d operations, the group of the integrals has %d", m->name, (int)st->n_used,
+              (int)st->n_found, (int)n_expected);
+        CHECK(leak <= on.w->scf_conv, "%s: the occupied space leaks %.2e under an operation of the group, more than the SCF declares "
+              "(%.1e)", m->name, leak, on.w->scf_conv);
+        CHECK(a->n_builds_full == a->n_builds_reduced && a->n_used == n_expected,
+              "%s: %d of the %d reduced Fock builds used the whole group (%d operations in the last)", m->name, (int)a->n_builds_full,
+              (int)a->n_builds_reduced, (int)a->n_used);
+        aim_sym_state_free(st);
+        aim_ctx_destroy(cc);
+    }
+    if (g_e_ref != 0.0) {
+        printf("    energy %.12f against %.12f before the density criterion and the whole-set start: %.1e\n", on.e, g_e_ref, fabs(on.e - g_e_ref));
+        CHECK(fabs(on.e - g_e_ref) <= 1e-10, "%s: the energy changed by %.2e", m->name, fabs(on.e - g_e_ref));
+    }
     if (n_expected > 0) {
         CHECK(strcmp(a->label, label_expected) == 0 && a->n_verified == n_expected,
               "%s: the integrals have group %s of %d operations, expected %s of %d", m->name, a->label, (int)a->n_verified,
@@ -351,8 +392,15 @@ int main(int argc, char **argv)
         if (run_case(&m, "D2h", 8, 3.5, 3.5, 1, 1)) return 1;
     }
     if (CASE("benzene")) {
+        /* the core Hamiltonian puts the cutoff between the two members of a degenerate pair: a symmetric start (the electrons of
+         * the set shared) keeps the density D6h from the first iteration, and the 24 operations are certified by the orbitals */
         mol m = build_mol("benzene");
-        if (run_case(&m, "D6h", 24, 1.9, 10.0, 1, 1)) return 1;
+        g_certify = 1;
+        g_e_ref = -221.163261915436522;
+        const int bad = run_case(&m, "D6h", 24, 1.9, 10.0, 1, 1);
+        g_certify = 0;
+        g_e_ref = 0.0;
+        if (bad) return 1;
     }
     if (CASE("linear")) {
         mol n2 = build_mol("n2");
@@ -419,8 +467,15 @@ int main(int argc, char **argv)
         aim_wfn_destroy(rep.w);
     }
     if (CASE("alkane")) {
+        /* hexane: the core Hamiltonian puts the cutoff between two orbitals 1e-6 apart that are of different irreps of C2h, and
+         * the density used to be C2h only to the convergence of the SCF (4e-7 under the inversion) */
         mol m = build_mol("alkane6");
-        if (run_case(&m, "C2h", 4, 1.8, 3.5, 1, 1)) return 1;
+        g_certify = 1;
+        g_e_ref = -228.732563154161198;
+        const int bad = run_case(&m, "C2h", 4, 1.8, 3.5, 1, 1);
+        g_certify = 0;
+        g_e_ref = 0.0;
+        if (bad) return 1;
         mol m5 = build_mol("alkane5");
         if (run_case(&m5, "C2v", 4, 3.5, 3.5, 0, 1)) return 1;
     }

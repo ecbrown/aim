@@ -1120,6 +1120,7 @@ static int32_t aim_scf_build_jk(
         }
         if (n_act > 1) {
             ++rep->n_builds_reduced;
+            if (n_act == aim_ints_sym_n_ops(sym)) ++rep->n_builds_full;
             rep->n_used = n_act;
             if (defect > rep->density_defect) rep->density_defect = defect;
             rep->quartets_computed += c.n_computed;
@@ -1137,9 +1138,51 @@ static int32_t aim_scf_build_jk(
     return AIM_OK;
 }
 
+/* The rotation of the occupied space that the next step would make: the matrix K_ab = Feff_ab / (e_b - e_a) between each occupied
+ * orbital a (closed, then open) and the orbitals b of a higher class (open, virtual), the denominator not below
+ * AIM_SCF_GAP_MIN, and its largest singular value, sqrt of the largest eigenvalue of K K^t. To first order it is the sine of the
+ * largest principal angle between the occupied space of the iterate and that of the solution: the error of the density. */
+#define AIM_SCF_GAP_MIN 0.05
+
+static int32_t aim_scf_rotation(int32_t m, int32_t n_closed, int32_t n_occ, const double *Feff, double *kappa_out)
+{
+    *kappa_out = 0.0;
+    if (n_occ < 1 || n_occ >= m) return AIM_OK;
+    const size_t mo = (size_t)m, no = (size_t)n_occ;
+    double *K = (double *)calloc(no * mo, sizeof(double));
+    double *Gm = (double *)malloc(no * no * sizeof(double));
+    double *w = (double *)malloc(no * sizeof(double));
+    double *V = (double *)malloc(no * no * sizeof(double));
+    if (!K || !Gm || !w || !V) { free(K); free(Gm); free(w); free(V); return AIM_ERR_NOMEM; }
+    for (int32_t a = 0; a < n_occ; ++a) {
+        for (int32_t b = (a < n_closed) ? n_closed : n_occ; b < m; ++b) {
+            double den = Feff[(size_t)b * mo + (size_t)b] - Feff[(size_t)a * mo + (size_t)a];
+            if (!(den > AIM_SCF_GAP_MIN)) den = AIM_SCF_GAP_MIN;
+            K[(size_t)a * mo + (size_t)b] = Feff[(size_t)a * mo + (size_t)b] / den;
+        }
+    }
+    int32_t rc = aim_dgemm(0, 1, n_occ, n_occ, m, 1.0, K, K, 0.0, Gm);
+    if (rc == AIM_OK) rc = aim_dsyev(n_occ, Gm, w, V);
+    if (rc == AIM_OK) *kappa_out = sqrt(fabs(w[n_occ - 1]));
+    free(K); free(Gm); free(w); free(V);
+    return rc;
+}
+
+/* A degenerate set of orbitals that the aufbau cutoff of a closed shell splits has no density that the group of the molecule
+ * leaves invariant when some of its members are occupied and the others are not; the core Hamiltonian, whose orbitals are
+ * ordered by an energy that the symmetry degenerates, does that at the first iteration (benzene: the cutoff falls between the
+ * members of a pair, 9e-15 apart), and the density then reaches the symmetric solution only as the iteration converges. While
+ * the orbitals still move (the orbital gradient of the previous iteration above AIM_SCF_FRAC_GRADIENT), the electrons of the
+ * set that the cutoff splits are shared equally by all its members: the density is the symmetric one, the Fock operator built
+ * from it is symmetric, and the sets stay whole from the second iteration on. Orbitals whose energies are within
+ * AIM_SCF_DEGENERACY_TOL are one set. The converged density has whole occupations. */
+#define AIM_SCF_DEGENERACY_TOL  1e-5
+#define AIM_SCF_FRAC_GRADIENT   1e-4
+
 /* RHF / ROHF (Roothaan effective Fock operator) with direct J and K and DIIS. ints may be NULL for one electron.
  * C_out[nao * nao]: orbitals in columns, occupied first. e_out: electronic energy. Returns 1 only if the orbital
- * gradient fell below AIM_NATIVE_SCF_GRADIENT_TOL (1e-7) and the energy change below 1e-10. */
+ * gradient fell below AIM_NATIVE_SCF_GRADIENT_TOL (1e-7), the energy change below 1e-10 and the rotation of the occupied
+ * space (aim_scf_rotation) below AIM_NATIVE_SCF_DENSITY_TOL. */
 static int aim_geometry_scf(
     aim_ctx *ctx,
     const aim_ints *ints,
@@ -1198,15 +1241,29 @@ static int aim_geometry_scf(
         goto out;
     }
 
-    double e_prev = 0.0;
+    double e_prev = 0.0, g_prev = INFINITY;
     int n_hist = 0, next = 0;
     for (int iter = 0; iter < max_iter; ++iter) {
         rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C);
         if (rc != AIM_OK) goto out;
-        for (int32_t k = 0; k < n_occ; ++k)
+        /* the degenerate set that the cutoff of a closed shell splits: [f_lo, f_hi), occupied alike (an equal share) */
+        int32_t f_lo = 0, f_hi = 0;
+        double f_w = 1.0;
+        if (n_open == 0 && n_closed > 0 && n_closed < m && g_prev > AIM_SCF_FRAC_GRADIENT &&
+            ev[n_closed] - ev[n_closed - 1] <= AIM_SCF_DEGENERACY_TOL) {
+            f_lo = n_closed - 1;
+            f_hi = n_closed + 1;
+            while (f_lo > 0 && ev[f_lo] - ev[f_lo - 1] <= AIM_SCF_DEGENERACY_TOL) --f_lo;
+            while (f_hi < m && ev[f_hi] - ev[f_hi - 1] <= AIM_SCF_DEGENERACY_TOL) ++f_hi;
+            f_w = (double)(n_closed - f_lo) / (double)(f_hi - f_lo);
+        }
+        const int32_t n_rows = (f_hi > f_lo) ? f_hi : n_occ;
+        for (int32_t k = 0; k < n_rows; ++k) {
+            const double sc = (k >= f_lo && k < f_hi) ? sqrt(f_w) : 1.0;
             for (int32_t mu = 0; mu < nao; ++mu)
-                T2[(size_t)k * n + (size_t)mu] = C[(size_t)mu * (size_t)m + (size_t)k];
-        rc = aim_dgemm(1, 0, nao, nao, n_occ, 1.0, T2, T2, 0.0, D);
+                T2[(size_t)k * n + (size_t)mu] = sc * C[(size_t)mu * (size_t)m + (size_t)k];
+        }
+        rc = aim_dgemm(1, 0, nao, nao, n_rows, 1.0, T2, T2, 0.0, D);
         if (rc == AIM_OK && n_dm == 2)
             rc = aim_dgemm(1, 0, nao, nao, n_closed, 1.0, T2, T2, 0.0, D + nn);
         if (rc != AIM_OK) goto out;
@@ -1249,18 +1306,27 @@ static int aim_geometry_scf(
                 if (ca + cb == 1) v = fb[a * m + b];        /* closed-open */
                 else if (ca + cb == 3) v = fa[a * m + b];   /* open-virtual */
                 Feff[a * m + b] = v;
-                G[a * m + b] = (ca == cb) ? 0.0 : ((ca < cb) ? v : -v);
-                if (ca != cb) g_max = fmax(g_max, fabs(v));
+                /* members of the set that the cutoff splits share their electrons: no rotation among them */
+                const int shared = (a >= f_lo && a < f_hi && b >= f_lo && b < f_hi);
+                G[a * m + b] = (ca == cb || shared) ? 0.0 : ((ca < cb) ? v : -v);
+                if (ca != cb && !shared) g_max = fmax(g_max, fabs(v));
             }
         }
-        if (iter > 0 && g_max < AIM_NATIVE_SCF_GRADIENT_TOL && fabs(e - e_prev) < 1e-10) {
-            *e_out = e;
-            for (int32_t mu = 0; mu < nao; ++mu) {
-                rc = aim_dcopy(m, C + (size_t)mu * (size_t)m, C_out + (size_t)mu * n);
-                if (rc != AIM_OK) goto out;
+        g_prev = g_max;
+        if (iter > 0 && f_hi == f_lo && g_max < AIM_NATIVE_SCF_GRADIENT_TOL && fabs(e - e_prev) < 1e-10) {
+            /* the gradient is small; the density is when the rotation that the gradient asks for is */
+            double kappa = 0.0;
+            rc = aim_scf_rotation(m, n_closed, n_occ, Feff, &kappa);
+            if (rc != AIM_OK) goto out;
+            if (kappa < AIM_NATIVE_SCF_DENSITY_TOL) {
+                *e_out = e;
+                for (int32_t mu = 0; mu < nao; ++mu) {
+                    rc = aim_dcopy(m, C + (size_t)mu * (size_t)m, C_out + (size_t)mu * n);
+                    if (rc != AIM_OK) goto out;
+                }
+                done = 1;
+                goto out;
             }
-            done = 1;
-            goto out;
         }
         e_prev = e;
         rc = qcave_triple(m, 0, U, Feff, 1, U, T1, Fx);
@@ -1457,7 +1523,7 @@ aim_wfn *aim_wfn_scf_shells_field(
         if (ints && srep.mode == AIM_SYM_MODE_AUTO) {
             aim_sym_tols tols;
             aim_sym_group grp;
-            if (aim_sym_tolerances(ctx, AIM_NATIVE_SCF_GRADIENT_TOL, &tols) == AIM_OK &&
+            if (aim_sym_tolerances(ctx, AIM_NATIVE_SCF_DENSITY_TOL, &tols) == AIM_OK &&
                 aim_sym_detect_atoms(atomic_Z, NULL, electric_field_xyz, NULL, n_atoms, atom_xyz, tols.geom_tol,
                                      tols.field_tol, &grp) == AIM_OK) {
                 if (aim_ints_sym_create(ints, &grp, atom_xyz, S, H, 1e-10, &sym, &srep) != AIM_OK) {
@@ -1533,7 +1599,7 @@ aim_wfn *aim_wfn_scf_shells_field(
         aim_wfn_set_em_field(res, &spec);
     }
     /* a wavefunction that came out of the SCF loop declares how far it was converged; one electron is exact */
-    if (res && nelec >= 2) res->scf_conv = AIM_NATIVE_SCF_GRADIENT_TOL;
+    if (res && nelec >= 2) res->scf_conv = AIM_NATIVE_SCF_DENSITY_TOL;
     if (res) res->scf_sym = srep;
     if (res && scf_energy_out) *scf_energy_out = e_scf;
 
