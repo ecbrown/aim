@@ -518,7 +518,13 @@ AIM_API int32_t aim_mc_state_eval_species_ea_coulomb(
     double *energy_out);
 
 /* Expose Gamma_MC = sum_s (m_e/m_s) rho_s^(1) and total mass-weighted kinetic (G_mc, K_mc)
- * as standard thread-safe AIM callbacks for CP search, BK flow, and multipole approx density. */
+ * as standard thread-safe AIM callbacks for CP search, BK flow, and multipole approx density.
+ * The source and the kinetic callback are views of mc, not copies: the user pointer of the source is mc, its center_xyz is
+ * the state's own array and its n_scratch is the state's scratch size. A call that changes the state
+ * (aim_mc_state_attach_electrons_wfn, aim_mc_state_attach_electrons_source, aim_mc_state_add_species_gto,
+ * aim_mc_state_add_species_source) frees that array and builds it again, and may change the scratch size: take the source
+ * and the scratch size of the kinetic callback again after such a call, and do not read the old ones. The same holds
+ * after aim_mc_state_destroy, which frees the array for good. */
 AIM_API int32_t aim_mc_state_as_density_source(
     const aim_mc_state *mc,
     aim_density_source *source_out);
