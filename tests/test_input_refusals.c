@@ -210,6 +210,81 @@ static void test_hex_floats(void)
     expect_accepted("-.0", set_first_token(lih(), "Nuclear Cartesian Coordinates", "-.0"), LOAD_SCALAR);
 }
 
+/* The first coordinate of the JSON of a converted file, or NAN when the file is refused or the text is not there */
+static double converted_first_coordinate(char *text, int *converted, char **json_out)
+{
+    char wfx[1024], json[1024];
+    snprintf(wfx, sizeof(wfx), "%s/test_input_refusals_spell.wfx", AIM_BINARY_DIR);
+    snprintf(json, sizeof(json), "%s/test_input_refusals_spell.json", AIM_BINARY_DIR);
+    *converted = 0;
+    if (json_out) *json_out = NULL;
+    if (!text || !write_text(wfx, text)) { free(text); return NAN; }
+    free(text);
+    remove(json);
+    const int32_t rc = aim_convert_container(wfx, json);
+    remove(wfx);
+    if (rc != AIM_OK) { *converted = rc == AIM_ERR_UNSUPPORTED ? -1 : 0; return NAN; }
+    char *j = read_text(json);
+    remove(json);
+    const char *at = j ? strstr(j, "\"atom_xyz\": [[") : NULL;
+    const double v = at ? strtod(at + strlen("\"atom_xyz\": [["), NULL) : NAN;
+    *converted = at != NULL;
+    if (json_out) *json_out = j; else free(j);
+    return v;
+}
+
+/* The JSON text without the line of the key (the container keeps the raw bytes of its source and their number) */
+static void drop_json_line(char *json, const char *key)
+{
+    char *at = json ? strstr(json, key) : NULL;
+    if (!at) return;
+    char *line = at;
+    while (line > json && line[-1] != '\n') --line;
+    char *next = strchr(at, '\n');
+    if (!next) { *line = '\0'; return; }
+    memmove(line, next + 1, strlen(next + 1) + 1u);
+}
+
+/* B35: what a Fortran or a C writer prints as a decimal number is still a number, with the value it had, and a file with
+ * Windows line endings is read as the same file */
+static void test_decimal_spellings(void)
+{
+    static const struct { const char *token; double value; } spelling[] = {
+        {"0.5", 0.5}, {"+0.5", 0.5}, {".5", 0.5}, {"+.5", 0.5}, {"5.E-01", 0.5}, {"5.0D-01", 0.5}, {"5.0d-01", 0.5},
+        {"0.5E+00", 0.5}, {"0.5e0", 0.5}, {"50e-2", 0.5}, {"5.0D-1", 0.5}, {"-0.5", -0.5}, {"-.5E+00", -0.5},
+        {"5.", 5.0}, {"1", 1.0}, {"+1", 1.0}, {"-0.0", 0.0}, {"1.0D+00", 1.0},
+    };
+    for (size_t i = 0; i < sizeof(spelling) / sizeof(spelling[0]); ++i) {
+        int converted = 0;
+        const double v = converted_first_coordinate(set_first_token(lih(), "Nuclear Cartesian Coordinates", spelling[i].token),
+                                                    &converted, NULL);
+        if (converted < 0) return; /* no HDF5 */
+        CHECK(converted == 1 && v == spelling[i].value, "the spelling %s is the number %g (%g, converted %d)",
+              spelling[i].token, spelling[i].value, v, converted);
+    }
+    /* the same file with CRLF line endings */
+    char *lf = lih();
+    char *crlf = lf ? (char *)calloc(2u * strlen(lf) + 1u, 1u) : NULL;
+    CHECK(lf && crlf, "read the fixture");
+    if (!lf || !crlf) { free(lf); free(crlf); return; }
+    size_t n = 0;
+    for (const char *p = lf; *p; ++p) {
+        if (*p == '\n') crlf[n++] = '\r';
+        crlf[n++] = *p;
+    }
+    int c1 = 0, c2 = 0;
+    char *j1 = NULL, *j2 = NULL;
+    (void)converted_first_coordinate(lf, &c1, &j1);
+    (void)converted_first_coordinate(crlf, &c2, &j2);
+    drop_json_line(j1, "\"source_hex\"");
+    drop_json_line(j2, "\"source_hex\"");
+    drop_json_line(j1, "\"source_size\"");
+    drop_json_line(j2, "\"source_size\"");
+    CHECK(c1 == 1 && c2 == 1 && j1 && j2 && strcmp(j1, j2) == 0, "a file with CRLF line endings is read as the same file");
+    free(j1);
+    free(j2);
+}
+
 #ifdef AIM_HAVE_HDF5
 /* /system/<name> of an AIM-H5 container: n doubles (or ints when is_int) into out; 1 when read */
 static int read_system(const char *h5, const char *name, int is_int, size_t n, void *out)
@@ -355,6 +430,7 @@ static void test_manifest_labels(void)
 int main(void)
 {
     test_hex_floats();
+    test_decimal_spellings();
     test_operator_records();
     test_manifest_labels();
     if (g_fail) return 1;
