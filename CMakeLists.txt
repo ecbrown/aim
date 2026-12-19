@@ -1916,6 +1916,46 @@ target_compile_definitions(test_sym_pairs_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURR
 aim_apply_c_flags(test_sym_pairs_c FALSE)
 add_test(NAME c_sym_pairs COMMAND test_sym_pairs_c)
 
+# A density with no isolated attractor is refused with a named reason, CONVENTIONS.md K3 (blocker B25).
+if(AIM_HDF5_FOUND)
+  aim_add_c_test_pair(c_basins_refusal basins_refusal)
+  add_executable(test_basins_refusal_cli_c tests/test_basins_refusal_cli.c)
+  target_link_libraries(test_basins_refusal_cli_c PRIVATE aim)
+  target_compile_definitions(test_basins_refusal_cli_c PRIVATE
+    AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+  aim_apply_c_flags(test_basins_refusal_cli_c FALSE)
+  add_test(NAME c_basins_refusal_cli COMMAND test_basins_refusal_cli_c)
+  add_dependencies(test_basins_refusal_cli_c aim_cli)
+endif()
+
+# A nucleus without an attractor of its own lies in a named multi-nuclear basin and no empty basin carries energy,
+# CONVENTIONS.md K3 (blocker B26).
+if(AIM_HDF5_FOUND)
+  aim_add_c_test_pair(c_basins_k3 basins_k3)
+  aim_add_c_test_pair(c_basins_k3_4c basins_k3_4c)
+  aim_add_c_test_pair(c_bie_partition bie_partition)
+  add_executable(test_basins_k3_cli_c tests/test_basins_k3_cli.c)
+  target_link_libraries(test_basins_k3_cli_c PRIVATE aim)
+  target_compile_definitions(test_basins_k3_cli_c PRIVATE
+    AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+  aim_apply_c_flags(test_basins_k3_cli_c FALSE)
+  add_test(NAME c_basins_k3_cli COMMAND test_basins_k3_cli_c)
+  add_dependencies(test_basins_k3_cli_c aim_cli)
+  add_executable(test_bie_partition_cli_c tests/test_bie_partition_cli.c)
+  target_link_libraries(test_bie_partition_cli_c PRIVATE aim)
+  target_compile_definitions(test_bie_partition_cli_c PRIVATE
+    AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+  aim_apply_c_flags(test_bie_partition_cli_c FALSE)
+  add_test(NAME c_bie_partition_cli COMMAND test_bie_partition_cli_c)
+  add_dependencies(test_bie_partition_cli_c aim_cli)
+endif()
+
 # 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_integral_providers.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_qc_programs.cmake")

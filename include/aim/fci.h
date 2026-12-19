@@ -181,6 +181,17 @@ typedef struct aim_stark_closure_report {
     double  T_elec_ha;
     double  T_nuc_ha;
     double  cusp_slope_ratio;
+    /* A one-electron density that a diffuse basis makes change sign far out has zero surfaces. The zero-flux surface
+     * between the two atoms ends where it meets one, and the regions beyond are not atoms (CONVENTIONS.md, K3 and
+     * Principle 5): their population and responses are reported here and added to the sums of the closure, never
+     * assigned to an atom. All are 0 and u_zero_surface is NaN when the density has no zero surface; alpha_par_outer
+     * is NaN for a multicomponent density. alpha_par_aim_sum is the sum over the two atoms and the outer regions;
+     * alpha_par_ct is the charge transfer between the two atoms, so alpha_par_pol = alpha_par_aim_sum - alpha_par_ct
+     * contains alpha_par_outer. */
+    double  N_outer;           /* electrons in the regions beyond the zero surfaces */
+    double  dN_outer_dFz;      /* their first-order response to F_z */
+    double  alpha_par_outer;   /* their share of alpha_par_aim_sum */
+    double  u_zero_surface;    /* prolate u where the interatomic surface meets a zero surface, else NaN */
 } aim_stark_closure_report;
 
 AIM_API void aim_fci_config_default(aim_fci_config *cfg);

@@ -656,6 +656,38 @@ int32_t aim_h5_read_eval_mode(const char *h5_path, int32_t *df_mode_out, int32_t
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_read_multinuclear_basins(
+    const char *h5_path, int32_t capacity, aim_multinuclear_basin *out, int32_t *n_out)
+{
+    (void)capacity; (void)out; (void)n_out;
+    if (!h5_path || !*h5_path) return AIM_ERR_ARG;
+    return AIM_ERR_UNSUPPORTED;
+}
+
+int32_t aim_h5_write_bie_partition(const char *h5_path, const char *partition)
+{
+    (void)partition;
+    if (!h5_path || !*h5_path) return AIM_ERR_ARG;
+    return AIM_ERR_UNSUPPORTED;
+}
+
+int32_t aim_h5_read_bie_partition(const char *h5_path, char *out, size_t capacity, int32_t *inferred_out)
+{
+    if (!h5_path || !*h5_path || !out || capacity < 32u) return AIM_ERR_ARG;
+    out[0] = '\0';
+    if (inferred_out) *inferred_out = 0;
+    return AIM_ERR_UNSUPPORTED;
+}
+
+int32_t aim_h5_read_project_refusal(
+    const char *h5_path, char *code_out, size_t code_capacity,
+    char *reason_out, size_t reason_capacity, int32_t *n_degenerate_out)
+{
+    (void)code_out; (void)code_capacity; (void)reason_out; (void)reason_capacity; (void)n_degenerate_out;
+    if (!h5_path || !*h5_path) return AIM_ERR_ARG;
+    return AIM_ERR_UNSUPPORTED;
+}
+
 int32_t aim_h5_read_project_tolerances(
     const char *h5_path,
     double *density_cutoff_out_opt,

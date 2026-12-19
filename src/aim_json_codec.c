@@ -440,7 +440,14 @@ static int32_t aim_json_export_impl(const char *src_path, const char *json_out_p
     if (use_h5_meta && aim_h5_read_basins(work_h5, &nb, &has_bie, 0, NULL, NULL) == AIM_OK && nb > 0) {
         aim_atom_result *at = (aim_atom_result *)calloc((size_t)nb, sizeof(aim_atom_result));
         if (at && aim_h5_read_basins(work_h5, &nb, &has_bie, nb, at, NULL) == AIM_OK) {
-            fprintf(fp, ",\n  \"basins\": {\n    \"n_atoms\": %d,\n    \"has_bie\": %d,\n", (int)nb, (int)has_bie);
+            /* the partition of the energies of the rows (a table of two partitions is not comparable with the other) */
+            char part[64] = {0};
+            char part_json[160] = "";
+            int32_t part_inferred = 0;
+            if (has_bie && aim_h5_read_bie_partition(work_h5, part, sizeof(part), &part_inferred) == AIM_OK && part[0])
+                (void)snprintf(part_json, sizeof(part_json), "    \"partition\": \"%s\",\n    \"partition_inferred\": %d,\n",
+                               part, (int)part_inferred);
+            fprintf(fp, ",\n  \"basins\": {\n    \"n_atoms\": %d,\n    \"has_bie\": %d,\n%s", (int)nb, (int)has_bie, part_json);
             for (int32_t g = 0; g < n_aom_grp; ++g) {
                 if (strcmp(aom_grp[g].name, "basin_lambda") == 0) {
                     fputs("    \"lambda_loc_status\": ", fp); aim_json_fput_str(fp, aom_grp[g].status); fputs(",\n", fp);
@@ -470,6 +477,7 @@ static int32_t aim_json_export_impl(const char *src_path, const char *json_out_p
                 fputs(", \"E_BIE\": ", fp); aim_json_fput_num(fp, at[a].E_BIE);
                 fputs(", \"dV_surf\": ", fp); aim_json_fput_num(fp, at[a].dV_surf);
                 fputs(", \"lambda_loc\": ", fp); aim_json_fput_num(fp, at[a].lambda_loc);
+                if (at[a].host_basin != 0) fprintf(fp, ", \"host_basin\": %d", (int)at[a].host_basin);
                 fprintf(fp, "}%s\n", (a + 1 < nb) ? "," : "");
             }
             fprintf(fp, "    ]\n  }");
@@ -857,9 +865,25 @@ static int32_t aim_json_import_impl(const char *json_path, const char *h5_out_pa
             for (size_t j = 0; j < sizeof(names)/sizeof(names[0]); ++j)
                 if (!aim_json_read_f64_after(aim_json_find_key_bie_compat(obj, end, names[j], legacy[j]), values[j]))
                     rc = AIM_ERR_PARSE;
+            /* K3 host column: absent in files written before 0.0.2, where every row is a basin */
+            const char *host_key = aim_json_find_key_in_section(obj, end, "host_basin");
+            if (host_key && !aim_json_read_i32_after(host_key, &at->host_basin)) rc = AIM_ERR_PARSE;
         }
         if (*cur != ']') rc = AIM_ERR_PARSE;
         if (rc == AIM_OK) rc = aim_h5_write_basins(h5_out_path, n, atoms, NULL, has_bie);
+        /* the partition of the energies, when the table says it and says it was recorded (not inferred) */
+        if (rc == AIM_OK && has_bie) {
+            const char *pk = aim_json_find_key_in_section(p_bas, list, "partition");
+            const char *ik = aim_json_find_key_in_section(p_bas, list, "partition_inferred");
+            int32_t inferred = 0;
+            if (pk && *pk == '"' && !(ik && aim_json_read_i32_after(ik, &inferred) && inferred)) {
+                char name[64];
+                size_t k = 0;
+                for (const char *q = pk + 1; *q && *q != '"' && k + 1 < sizeof(name); ++q) name[k++] = *q;
+                name[k] = '\0';
+                (void)aim_h5_write_bie_partition(h5_out_path, name);
+            }
+        }
         free(atoms);
     }
 

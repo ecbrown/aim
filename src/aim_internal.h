@@ -95,6 +95,14 @@
 #  define AIM_INTERNAL
 #endif
 
+/* A helper that only some configurations call (the HDF5 project runner, the WebAssembly module, the HDF5 reader) is not an
+ * unused function in the hosted bundle of the others, where AIM_INTERNAL is static: clang -Werror would refuse it. */
+#if defined(__GNUC__) || defined(__clang__)
+#  define AIM_MAYBE_UNUSED __attribute__((unused))
+#else
+#  define AIM_MAYBE_UNUSED
+#endif
+
 #define AIM_PI        3.14159265358979323846264338327950288
 #define AIM_TWO_PI    6.28318530717958647692528676655900577
 #define AIM_SQRT_PI   1.77245385090551602729816748334114518
@@ -1813,7 +1821,39 @@ typedef struct aim_freq_rdm_block {
 
 AIM_INTERNAL void aim_freq_rdm_blocks_free(void *blocks, int32_t count);
 
+/* Element symbol of atomic number z in 1..118, else NULL. */
+AIM_INTERNAL const char *aim_element_symbol(int32_t z);
+
 AIM_INTERNAL int32_t aim_flow_center_for_attractor(const aim_density_source *source, const double xyz[3]);
+
+/* CONVENTIONS.md K3. For each center a with owns_basin[a] == 0 (a nucleus of positive charge that no listed attractor
+ * belongs to), host_out[a] is the index of the listed attractor whose basin contains it: the steepest ascent of the
+ * density from the nucleus ends within a capture ball of that attractor, and so does the ascent from six points 1e-3
+ * bohr from the nucleus on the axes. Where the seven ascents do not agree, or one does not end in a capture ball, the
+ * nucleus is taken to lie on a zero-flux surface (or to be unresolved) and host_out[a] is -1. For a center with
+ * owns_basin[a] != 0, host_out[a] is -2 and nothing is evaluated. */
+AIM_INTERNAL int32_t aim_flow_nucleus_hosts(
+    const aim_density_source *source, int32_t n_attractors, const double *attractor_xyz,
+    int32_t n_centers, const double *center_xyz, const int32_t *owns_basin, int32_t *host_out);
+/* CONVENTIONS.md K3 for tables with one row per nucleus, as the one-by-one integration of aim_integrate_atom_adaptive
+ * gives (aim refine --basins, the WebAssembly module). aim_flow_nuclear_hosts reads the nuclei off the listed
+ * attractors: the nucleus that owns an attractor is the nearest one of positive charge within 0.3 bohr. For each center a,
+ * host_nucleus_out[a] is -2 when it owns an attractor (or carries no charge), the nucleus that owns the attractor whose
+ * basin holds it (aim_flow_nucleus_hosts) when it does not, and -1 when it lies on a zero-flux surface or is held by a
+ * basin that no nucleus owns. aim_k3_hold_nucleus_rows then writes that into the rows (rows[i].atom_index is the
+ * nucleus): the row of a held nucleus gives all it found (the ball around the nucleus that the ascent could not give to
+ * the host) and its charge to the row of the host, keeps only the nucleus, and has host_basin = 1 + the row of the host;
+ * the host row carries the charge of all the nuclei it holds, whether or not they are rows, and q = Z - N; a nucleus
+ * with host -1 gets host_basin -1. Nothing changes for a row of a nucleus that owns an attractor, but its charge. */
+AIM_INTERNAL int32_t aim_flow_nuclear_hosts(
+    const aim_density_source *source, int32_t n_attractors, const double *attractor_xyz,
+    int32_t n_centers, const double *center_xyz, const double *center_Z, int32_t *host_nucleus_out);
+AIM_INTERNAL void aim_k3_hold_nucleus_rows(
+    int32_t n_centers, const double *center_Z, const int32_t *host_nucleus, int32_t n_rows, aim_atom_result *rows);
+/* The row of a nucleus that is not integrated (held, or on a surface): the nucleus, its charge, nothing else; the energies
+ * are 0, or NAN when has_bie is 0. */
+AIM_INTERNAL void aim_k3_empty_nucleus_row(int32_t atom, double Z, const double xyz[3], int32_t has_bie,
+                                           aim_atom_result *row);
 AIM_INTERNAL int32_t aim_integrate_basins_tol_estimates(
     aim_ctx *ctx, const aim_wfn *wfn,
     double tol_N, double tol_L, int32_t compute_bie,

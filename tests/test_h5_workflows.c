@@ -682,13 +682,15 @@ int main(void)
               "AIM_H5_BIE_AUTO records has_bie == 0");
     }
 
-    /* Missing attractors and zero-charge centers do not have basin panels. */
+    /* Missing attractors and zero-charge centers do not have basin panels. The proton lies inside the He basin, which
+     * holds it (CONVENTIONS.md K3): a multi-nuclear basin, reported and not a failed run. A nucleus on a zero-flux
+     * surface, which no basin holds, stays a warning (test_basins_k3). */
     CHECK(write_unassigned_centers_wfx(wfx_unassigned), "write_unassigned_centers_wfx");
     CHECK(aim_wfx_to_h5(wfx_unassigned, unassigned_h5) == AIM_OK,
           "wfx_to_h5 unassigned centers");
-    CHECK(aim_h5_run_project(ctx, unassigned_h5, AIM_H5_BIE_OFF, 0, &ncps, &nat) == AIM_ERR_CONVERGE &&
+    CHECK(aim_h5_run_project(ctx, unassigned_h5, AIM_H5_BIE_OFF, 0, &ncps, &nat) == AIM_OK &&
               ncps == 1 && nat == 3,
-          "unassigned positive nucleus remains a project convergence warning");
+          "a positive nucleus without an attractor, inside another basin, is held by it and is not a project warning");
     {
         int32_t unassigned_nat = 0, unassigned_bie = 1;
         aim_atom_result unassigned_atoms[3];
@@ -702,13 +704,17 @@ int main(void)
                   unassigned_errors[1].n_unconverged_panels == 0 &&
                   unassigned_errors[2].n_unconverged_panels == 0,
               "non-basin center rows do not inherit a basin integration failure");
+        CHECK(unassigned_atoms[0].host_basin == 0 && fabs(unassigned_atoms[0].nuclear_charge - 3.0) < 1e-12 &&
+                  unassigned_atoms[1].host_basin == 1 && unassigned_atoms[1].nuclear_charge == 0.0 &&
+                  unassigned_atoms[2].host_basin == 0,
+              "the proton without an attractor is held by the basin of He, whose charge is that of both nuclei");
         const int64_t base_points = unassigned_errors[0].n_points;
         aim_h5_project_options scaled_options = {0};
         scaled_options.compute_bie = AIM_H5_BIE_OFF;
         scaled_options.scale_factor = 1.5;
-        CHECK(aim_h5_run_project_ext(ctx, unassigned_h5, &scaled_options, &ncps, &nat) == AIM_ERR_CONVERGE &&
+        CHECK(aim_h5_run_project_ext(ctx, unassigned_h5, &scaled_options, &ncps, &nat) == AIM_OK &&
                   ncps == 1 && nat == 3,
-              "scaled Becke refinement preserves the topology warning");
+              "scaled Becke refinement keeps the held nucleus without a warning");
         CHECK(aim_h5_read_basins(unassigned_h5, &unassigned_nat, &unassigned_bie, 3,
                                  unassigned_atoms, unassigned_errors) == AIM_OK &&
                   unassigned_nat == 3 && unassigned_bie == 0 && base_points > 0 &&

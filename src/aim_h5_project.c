@@ -1274,12 +1274,16 @@ static int32_t aim_h5_write_basins_with_energy_errors(
     double *Ei = (double *)malloc(n * sizeof(double));
     double *dVs = (double *)malloc(n * sizeof(double));
     double *lam = (double *)malloc(n * sizeof(double));
-    if (!aidx || !nz || !ctr || !N || !q || !dip || !vol || !G || !K || !L || !Vi || !Ei || !dVs || !lam) {
+    int32_t *host = (int32_t *)malloc(n * sizeof(int32_t));
+    int any_host = 0;
+    if (!aidx || !nz || !ctr || !N || !q || !dip || !vol || !G || !K || !L || !Vi || !Ei || !dVs || !lam || !host) {
         ok = 0;
         rc = AIM_ERR_NOMEM;
     } else if (ok) {
         for (size_t i = 0; i < n; ++i) {
             aidx[i] = atoms[i].atom_index;
+            host[i] = atoms[i].host_basin;
+            if (host[i] != 0) any_host = 1;
             nz[i] = atoms[i].nuclear_charge;
             for (int c = 0; c < 3; ++c) {
                 ctr[3 * i + (size_t)c] = atoms[i].center[c];
@@ -1312,9 +1316,11 @@ static int32_t aim_h5_write_basins_with_energy_errors(
              aim_h5_h5_replace_f64_arr(gbas, "E_BIE", 1, d1, Ei) &&
              aim_h5_h5_replace_f64_arr(gbas, "dV_surf", 1, d1, dVs) &&
              aim_h5_h5_replace_f64_arr(gbas, "lambda_loc", 1, d1, lam);
+        /* K3 host column, present only when some nucleus lies in the basin of another attractor */
+        if (ok && any_host) ok = aim_h5_h5_replace_i32_arr(gbas, "host_basin", 1, d1, host);
     }
     free(aidx); free(nz); free(ctr); free(N); free(q); free(dip); free(vol);
-    free(G); free(K); free(L); free(Vi); free(Ei); free(dVs); free(lam);
+    free(G); free(K); free(L); free(Vi); free(Ei); free(dVs); free(lam); free(host);
 
     if (ok && errors_opt) {
         double *eN = (double *)malloc(n * sizeof(double));
@@ -1488,6 +1494,16 @@ int32_t aim_h5_read_basins(
                 }
                 free(aidx); free(nz); free(ctr); free(N); free(q); free(dip); free(vol);
                 free(G); free(K); free(L); free(Vi); free(Ei); free(dVs); free(lam);
+                if (rc == AIM_OK) {
+                    for (size_t i = 0; i < n; ++i) atoms_out[i].host_basin = 0;
+                    if (aim_h5_h5_link_exists(gbas, "host_basin")) {
+                        size_t n_host = 0;
+                        int32_t *host = aim_h5_h5_read_i32_all(gbas, "host_basin", NULL, NULL, &n_host);
+                        if (!host || n_host != n) rc = AIM_ERR_PARSE;
+                        else for (size_t i = 0; i < n; ++i) atoms_out[i].host_basin = host[i];
+                        free(host);
+                    }
+                }
             }
             if (rc == AIM_OK && errors_out) {
                 if (epres) rc = aim_h5_read_basin_errors(gbas, (size_t)nat, errors_out);
@@ -3797,6 +3813,246 @@ int32_t aim_h5_read_project_tolerances(
     return rc;
 }
 
+/* The cusp test of aim_multinuclear_basin at the nuclei that the listed basins hold, from the wavefunction stored in the
+ * file. Nothing is evaluated, and every held nucleus keeps cusp -1, when the file holds no nonrelativistic wavefunction
+ * that loads: a relativistic state has no Kato cusp to compare with. */
+static void aim_h5_multinuclear_cusp(const char *h5_path, int32_t n, aim_multinuclear_basin *out)
+{
+    if (n <= 0) return;
+    aim_wfn *wfn = aim_wfn_load_file(h5_path, NULL, NULL, NULL, NULL);
+    if (!wfn) return;
+    double *scratch = (double *)malloc((size_t)(wfn->nao > 0 ? wfn->nao : 1) * 10u * sizeof(double));
+    if (scratch) {
+        for (int32_t i = 0; i < n; ++i) {
+            aim_multinuclear_basin *m = &out[i];
+            const int32_t listed = m->n_nuclei < AIM_MULTINUCLEAR_MAX_NUCLEI ? m->n_nuclei : AIM_MULTINUCLEAR_MAX_NUCLEI;
+            for (int32_t k = 0; k < listed; ++k) {
+                const int32_t a = m->nuclei[k];
+                if (m->cusp[k] == 0 || a < 0 || a >= wfn->n_atoms) continue;
+                double rho = 0.0, g[3] = {0.0, 0.0, 0.0};
+                aim_eval_density_point_buf(wfn, &wfn->atom_xyz[3 * (size_t)a], 1, scratch, &rho, g, NULL, NULL, NULL, NULL);
+                const double gn = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+                const double z = wfn->atomic_Z[a];
+                if (!isfinite(rho) || !isfinite(gn) || !(z > 0.0)) continue;
+                m->rho[k] = rho;
+                m->grad[k] = gn;
+                m->two_z_rho[k] = 2.0 * z * rho;
+                m->cusp[k] = (2.0 * z * rho > gn) ? 1 : 2;
+            }
+        }
+    }
+    free(scratch);
+    aim_wfn_destroy(wfn);
+}
+
+int32_t aim_h5_read_multinuclear_basins(
+    const char *h5_path, int32_t capacity, aim_multinuclear_basin *out, int32_t *n_out)
+{
+    if (!h5_path || !*h5_path || !n_out || capacity < 0 || (capacity > 0 && !out)) return AIM_ERR_ARG;
+    *n_out = 0;
+    int32_t nb = 0, has_bie = 0;
+    int32_t rc = aim_h5_read_basins(h5_path, &nb, &has_bie, 0, NULL, NULL);
+    if (rc != AIM_OK) return rc;
+    if (nb <= 0 || (size_t)nb > SIZE_MAX / sizeof(aim_atom_result)) return AIM_ERR_PARSE;
+    aim_atom_result *rows = (aim_atom_result *)calloc((size_t)nb, sizeof(*rows));
+    int32_t *count = (int32_t *)calloc((size_t)nb, sizeof(int32_t));
+    if (!rows || !count) { free(rows); free(count); return AIM_ERR_NOMEM; }
+    rc = aim_h5_read_basins(h5_path, &nb, &has_bie, nb, rows, NULL);
+    if (rc != AIM_OK) { free(rows); free(count); return rc; }
+    for (int32_t r = 0; r < nb; ++r) {
+        const int32_t h = rows[r].host_basin;
+        if (h > 0 && h <= nb) ++count[h - 1];
+    }
+    /* element symbols of the nuclei, from the stored geometry, for the names */
+    double *atn = NULL;
+    size_t n_atn = 0;
+    if (aim_is_h5_file(h5_path)) {
+        aim_h5_io_lock();
+        H5E_auto2_t old_func = NULL; void *old_client = NULL;
+        aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+        hid_t fid = -1, mol = -1, ggeom = -1; int close_mol = 0; int32_t g_rc = AIM_OK;
+        ggeom = aim_h5_open_mol_subgroup_ro_locked(h5_path, "geometry", &fid, &mol, &close_mol, &g_rc);
+        if (ggeom >= 0) atn = aim_h5_h5_read_f64_all(ggeom, "atomic_numbers", NULL, NULL, &n_atn);
+        aim_h5_close_mol_handles(fid, mol, close_mol, ggeom);
+        aim_h5_silence_h5_errors_end(old_func, old_client);
+        aim_h5_io_unlock();
+    }
+    int32_t total = 0;
+    for (int32_t r = 0; r < nb; ++r) {
+        if (count[r] <= 0) continue;
+        if (total < capacity) {
+            aim_multinuclear_basin *m = &out[total];
+            memset(m, 0, sizeof(*m));
+            m->basin_row = r;
+            m->nuclear_charge = rows[r].nuclear_charge;
+            m->N = rows[r].N;
+            m->q = rows[r].q;
+            for (int32_t k = 0; k < AIM_MULTINUCLEAR_MAX_NUCLEI; ++k) {
+                m->rho[k] = m->grad[k] = m->two_z_rho[k] = NAN;
+                m->cusp[k] = -1;
+            }
+            if (rows[r].atom_index >= 0 && m->n_nuclei < AIM_MULTINUCLEAR_MAX_NUCLEI) {
+                m->nuclei[m->n_nuclei] = rows[r].atom_index;
+                m->cusp[m->n_nuclei] = 0; /* its own attractor */
+            }
+            if (rows[r].atom_index >= 0) ++m->n_nuclei;
+            for (int32_t q = 0; q < nb; ++q) {
+                if (rows[q].host_basin != r + 1) continue;
+                if (m->n_nuclei < AIM_MULTINUCLEAR_MAX_NUCLEI) m->nuclei[m->n_nuclei] = rows[q].atom_index;
+                ++m->n_nuclei;
+            }
+            size_t used = 0;
+            const int32_t listed = m->n_nuclei < AIM_MULTINUCLEAR_MAX_NUCLEI ? m->n_nuclei : AIM_MULTINUCLEAR_MAX_NUCLEI;
+            for (int32_t k = 0; k < listed && used + 1u < sizeof(m->name); ++k) {
+                const int32_t ni = m->nuclei[k];
+                const char *sym = (atn && ni >= 0 && (size_t)ni < n_atn) ? aim_element_symbol((int32_t)llround(atn[ni])) : NULL;
+                const int w = snprintf(m->name + used, sizeof(m->name) - used, "%s%s%d", k ? "+" : "",
+                                       sym ? sym : "A", (int)(ni + 1));
+                if (w < 0 || (size_t)w >= sizeof(m->name) - used) break;
+                used += (size_t)w;
+            }
+        }
+        ++total;
+    }
+    free(atn); free(rows); free(count);
+    if (total > 0) aim_h5_multinuclear_cusp(h5_path, total < capacity ? total : capacity, out);
+    *n_out = total;
+    return AIM_OK;
+}
+
+static int aim_h5_bie_partition_known(const char *name)
+{
+    return name && (strcmp(name, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY) == 0 ||
+                    strcmp(name, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM) == 0);
+}
+
+int32_t aim_h5_write_bie_partition(const char *h5_path, const char *partition)
+{
+    if (!h5_path || !*h5_path) return AIM_ERR_ARG;
+    const int clear = (!partition || !*partition);
+    if (!clear && !aim_h5_bie_partition_known(partition)) return AIM_ERR_ARG;
+    if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0; int32_t rc = AIM_OK;
+    hid_t g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    int labelled = 0, ok = 1;
+    if (g_aim >= 0) {
+        char cnb_grp[8];
+        const char *names[2] = {"basins", aim_h5_compat_name(g_aim, "bie", cnb_grp, sizeof(cnb_grp))};
+        for (int k = 0; k < 2; ++k) {
+            hid_t grp = aim_h5_h5_group_open_opt(g_aim, names[k]);
+            if (grp < 0) continue;
+            if (clear) {
+                if (H5Aexists(grp, "partition") > 0) (void)H5Adelete(grp, "partition");
+            } else if (aim_h5_h5_replace_str_attr(grp, "partition", partition)) {
+                if (k == 0) labelled = 1;
+            } else {
+                ok = 0;
+            }
+            H5Gclose(grp);
+        }
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    if (g_aim < 0 && rc == AIM_OK) rc = AIM_ERR_IO;
+    if (rc != AIM_OK) return rc;
+    if (!ok) return AIM_ERR_IO;
+    return (clear || labelled) ? AIM_OK : AIM_ERR_PARSE;
+}
+
+int32_t aim_h5_read_bie_partition(
+    const char *h5_path, char *out, size_t capacity, int32_t *inferred_out)
+{
+    if (!h5_path || !*h5_path || !out || capacity < 32u) return AIM_ERR_ARG;
+    out[0] = '\0';
+    if (inferred_out) *inferred_out = 0;
+    if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0; int32_t open_rc = AIM_ERR_IO;
+    hid_t g_aim = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &open_rc);
+    int32_t rc = AIM_ERR_UNSUPPORTED;
+    if (g_aim >= 0) {
+        int32_t has_bie = 0;
+        const int have_flag = aim_h5_h5_get_i32_scalar(g_aim, "has_bie", &has_bie);
+        char cnb_grp[8];
+        hid_t gbie = aim_h5_h5_group_open_opt(g_aim, aim_h5_compat_name(g_aim, "bie", cnb_grp, sizeof(cnb_grp)));
+        hid_t gbas = aim_h5_h5_group_open_opt(g_aim, "basins");
+        if ((have_flag && has_bie) || (!have_flag && gbie >= 0)) {
+            char name[64] = {0};
+            if ((gbie >= 0 && aim_h5_h5_get_str_attr(gbie, "partition", name, sizeof(name)) && aim_h5_bie_partition_known(name)) ||
+                (gbas >= 0 && aim_h5_h5_get_str_attr(gbas, "partition", name, sizeof(name)) && aim_h5_bie_partition_known(name))) {
+                (void)snprintf(out, capacity, "%s", name);
+                rc = AIM_OK;
+            } else if (gbie >= 0) {
+                /* written before the partition was recorded: the datasets imply it */
+                int32_t is4c = 0;
+                const int topological = aim_h5_h5_link_exists(gbie, "V_ne_electron") ||
+                                        aim_h5_h5_link_exists(gbie, "4c_E_coulomb") ||
+                                        (aim_h5_h5_get_i32_scalar(gbie, "is_four_component", &is4c) && is4c);
+                if (topological || aim_h5_h5_link_exists(gbie, "e_intra")) {
+                    (void)snprintf(out, capacity, "%s", topological ? AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM
+                                                                    : AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY);
+                    if (inferred_out) *inferred_out = 1;
+                    rc = AIM_OK;
+                }
+            }
+        }
+        if (gbie >= 0) H5Gclose(gbie);
+        if (gbas >= 0) H5Gclose(gbas);
+    } else {
+        rc = open_rc != AIM_OK ? open_rc : AIM_ERR_UNSUPPORTED;
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
+int32_t aim_h5_read_project_refusal(
+    const char *h5_path, char *code_out, size_t code_capacity,
+    char *reason_out, size_t reason_capacity, int32_t *n_degenerate_out)
+{
+    if (!h5_path || !*h5_path || (code_out && code_capacity == 0) || (reason_out && reason_capacity == 0))
+        return AIM_ERR_ARG;
+    if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1, g_aim = -1; int close_mol = 0; int32_t rc = AIM_OK;
+    g_aim = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    char status[64] = {0}, code[64] = {0}, reason[1024] = {0};
+    int32_t n_deg = 0;
+    if (g_aim >= 0) {
+        rc = AIM_OK;
+        if (!aim_h5_h5_get_str_scalar(g_aim, "status", status, sizeof(status)) || strcmp(status, "refused") != 0) {
+            rc = AIM_ERR_UNSUPPORTED;
+        } else {
+            (void)aim_h5_h5_get_str_scalar(g_aim, "refusal_code", code, sizeof(code));
+            (void)aim_h5_h5_get_str_scalar(g_aim, "refusal_reason", reason, sizeof(reason));
+            (void)aim_h5_h5_get_i32_scalar(g_aim, "refusal_degenerate_points", &n_deg);
+        }
+    } else if (fid < 0) {
+        rc = AIM_ERR_IO;
+    } else {
+        rc = AIM_ERR_UNSUPPORTED;
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    if (rc != AIM_OK) return rc;
+    if ((code_out && strlen(code) >= code_capacity) || (reason_out && strlen(reason) >= reason_capacity))
+        return AIM_ERR_RANGE;
+    if (code_out) memcpy(code_out, code, strlen(code) + 1u);
+    if (reason_out) memcpy(reason_out, reason, strlen(reason) + 1u);
+    if (n_degenerate_out) *n_degenerate_out = n_deg;
+    return AIM_OK;
+}
+
 static double aim_h5_cp_box_margin_from_alpha(double alpha_min)
 {
     if (alpha_min > 0.0 && alpha_min < 0.11) {
@@ -4776,6 +5032,10 @@ static int32_t aim_h5_scaled_count(int32_t base, double scale, int32_t minimum, 
     return (int32_t)llround(fmin((double)maximum, fmax((double)minimum, (double)base * scale)));
 }
 
+static int32_t aim_h5_project_wfn_source_eval(
+    void *user, const double xyz[3], int32_t deriv_order, double *scratch,
+    double *rho, double grad[3], double hess[9]);
+
 static int32_t aim_h5_run_1c_topological_bk(
     aim_ctx *use_ctx, const aim_wfn *wfn, const aim_cp_search_options *cp_opt,
     int has_nna, double scale, double eff_density_cutoff, double eff_population_tolerance,
@@ -5307,12 +5567,15 @@ static int32_t aim_h5_run_1c_topological_bk(
             }
         }
         int32_t nna_pos = nat;
+        int32_t *slot_of = (int32_t *)calloc((size_t)(nb > 0 ? nb : 1), sizeof(int32_t));
+        if (!slot_of) { free(atom_used); rc_bas = AIM_ERR_NOMEM; goto cleanup_1c; }
         for (int32_t k = 0; k < nb; ++k) {
             int32_t orig_a = fb[k].atom_index;
             int32_t dst = orig_a;
             int is_nuc = (orig_a >= 0 && orig_a < nat && !atom_used[orig_a]);
             if (is_nuc) atom_used[orig_a] = 1;
             else dst = nna_pos++;
+            slot_of[k] = dst;
             double vnn_d = is_nuc ? aim_h5_vnn_half_wfn(wfn, orig_a) : 0.0;
             atoms_out[dst].reserved_energy = NAN;
             atoms_out[dst].atom_index = is_nuc ? orig_a : -1;
@@ -5350,6 +5613,68 @@ static int32_t aim_h5_run_1c_topological_bk(
             errs_out[dst].n_points = (b_pts && b_pts[k] > 0) ? (int64_t)b_pts[k] : fb[k].n_streams;
             errs_out[dst].n_unconverged_panels = fb[k].converged ? 0 : 1;
         }
+        /* CONVENTIONS.md K3. A nucleus that owns no attractor lies inside the basin of the attractor that the
+         * steepest ascent from it reaches: that basin is multi-nuclear, and the charge and the nuclear repulsion of
+         * the nucleus are its. The row of the nucleus keeps only the nucleus: no population and no energy, so that no
+         * empty basin carries any. A nucleus that cannot be shown to lie in one basin is not assigned and keeps its
+         * own nuclear terms (host_basin < 0). The sums over the rows are unchanged. */
+        if (nb > 0) {
+            int32_t *owns = (int32_t *)calloc((size_t)nat, sizeof(int32_t));
+            int32_t *host = (int32_t *)calloc((size_t)nat, sizeof(int32_t));
+            double *att_xyz = (double *)malloc(3u * (size_t)nb * sizeof(double));
+            if (!owns || !host || !att_xyz) {
+                free(owns); free(host); free(att_xyz); free(slot_of); free(atom_used);
+                rc_bas = AIM_ERR_NOMEM;
+                goto cleanup_1c;
+            }
+            for (int32_t a = 0; a < nat; ++a) owns[a] = atom_used[a] || !(wfn->atomic_Z[a] > 0.0);
+            for (int32_t k = 0; k < nb; ++k) memcpy(att_xyz + 3u * (size_t)k, fb[k].attractor_xyz, 3u * sizeof(double));
+            aim_density_source hsrc;
+            memset(&hsrc, 0, sizeof(hsrc));
+            hsrc.eval = aim_h5_project_wfn_source_eval;
+            hsrc.user = (void *)wfn;
+            hsrc.n_scratch = (aim_int)(wfn->nao > 0 ? wfn->nao : 1) * 10;
+            hsrc.n_centers = nat;
+            hsrc.center_xyz = wfn->atom_xyz;
+            const int32_t hrc = aim_flow_nucleus_hosts(&hsrc, nb, att_xyz, nat, wfn->atom_xyz, owns, host);
+            int32_t n_unassigned = 0;
+            if (hrc == AIM_OK) {
+                for (int32_t a = 0; a < nat; ++a) {
+                    if (owns[a]) continue;
+                    if (host[a] < 0) { atoms_out[a].host_basin = -1; ++n_unassigned; continue; }
+                    const int32_t r = slot_of[host[a]];
+                    const double za = wfn->atomic_Z[a];
+                    const double vnn_a = aim_h5_vnn_half_wfn(wfn, a);
+                    atoms_out[r].nuclear_charge += za;
+                    atoms_out[r].q = atoms_out[r].nuclear_charge - atoms_out[r].N;
+                    if (do_bie && b_vne) {
+                        atoms_out[r].V_BIE += vnn_a;
+                        atoms_out[r].E_BIE += vnn_a;
+                        atoms_out[a].V_BIE = 0.0;
+                        atoms_out[a].E_BIE = 0.0;
+                        if (components_out) {
+                            components_out->v_nn_half[r] += vnn_a;
+                            components_out->v_nn_half[a] = 0.0;
+                        }
+                    }
+                    atoms_out[a].nuclear_charge = 0.0;
+                    atoms_out[a].q = 0.0;
+                    atoms_out[a].host_basin = r + 1;
+                }
+                /* A nucleus that a basin holds is a state to report, not a failure: the flow flags it, and the
+                 * report names the basin. Anything else the flow flagged, and any nucleus left unassigned, still
+                 * makes the run a warning. */
+                if (rc_bas == AIM_ERR_CONVERGE && flow_rc == AIM_ERR_CONVERGE && n_unassigned == 0 &&
+                    frep.n_unconverged_basins == 0 &&
+                    (frep.status_flags & ~AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR) == 0) {
+                    rc_bas = AIM_OK;
+                }
+            } else {
+                rc_bas = hrc;
+            }
+            free(owns); free(host); free(att_xyz);
+        }
+        free(slot_of);
         free(atom_used);
         *n_out_basins = n_out;
     }
@@ -5569,6 +5894,56 @@ static int32_t aim_h5_write_project_status(
     aim_h5_close_mol_handles(fid, mol, close_mol, g);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
+    return rc;
+}
+
+/* CONVENTIONS.md K3: a basin contains exactly one attractor of the density. A search that finds no isolated maximum
+ * leaves nothing to partition. The run is then refused after the critical-point graph is written: /aim/status
+ * "refused" with the code, the sentence and the count of degenerate points that explain it, and no basin table.
+ * *refused_out is set when it was refused. */
+static int32_t aim_h5_refuse_without_attractor(
+    aim_ctx *ctx, const char *h5_path, const aim_cp_search_report *rep, double n_electrons,
+    const struct timespec *start, const aim_h5_project_options *options, int32_t eff_df_mode,
+    double eff_density_cutoff, double eff_population_tolerance, int *refused_out)
+{
+    *refused_out = 0;
+    if (!rep || !(n_electrons > 1e-14) || rep->counts_nbrc[0] > 0 || (rep->status_flags & AIM_CPS_SOURCE_FAILED))
+        return AIM_OK;
+    const int degenerate = rep->n_degenerate > 0 || (rep->status_flags & AIM_CPS_DEGENERATE_POINTS) != 0;
+    char reason[640];
+    if (degenerate) {
+        (void)snprintf(reason, sizeof(reason),
+                       "no isolated attractor: degenerate maximum manifold; the search reached %d degenerate zeros of "
+                       "the gradient and found no isolated maximum (n=%d b=%d r=%d c=%d), so the density has no basin "
+                       "with exactly one attractor (CONVENTIONS K3)",
+                       (int)rep->n_degenerate, (int)rep->counts_nbrc[0], (int)rep->counts_nbrc[1],
+                       (int)rep->counts_nbrc[2], (int)rep->counts_nbrc[3]);
+    } else {
+        (void)snprintf(reason, sizeof(reason),
+                       "no isolated attractor: the search found no maximum of the density (n=%d b=%d r=%d c=%d), so "
+                       "the density has no basin with exactly one attractor (CONVENTIONS K3)",
+                       (int)rep->counts_nbrc[0], (int)rep->counts_nbrc[1], (int)rep->counts_nbrc[2],
+                       (int)rep->counts_nbrc[3]);
+    }
+    int32_t rc = aim_h5_write_project_status(ctx, h5_path, "refused", start, options, eff_df_mode,
+                                             eff_density_cutoff, eff_population_tolerance);
+    if (rc != AIM_OK) return rc;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0;
+    hid_t g = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    if (g >= 0) {
+        const int ok = aim_h5_h5_replace_str_scalar(g, "refusal_code", "no_isolated_attractor") &&
+                       aim_h5_h5_replace_str_scalar(g, "refusal_reason", reason) &&
+                       aim_h5_h5_replace_i32_scalar(g, "refusal_degenerate_points", (int32_t)rep->n_degenerate) &&
+                       aim_h5_h5_replace_i32_scalar(g, "has_basins", 0);
+        if (!ok) rc = AIM_ERR_IO;
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    if (rc == AIM_OK) *refused_out = 1;
     return rc;
 }
 
@@ -6019,6 +6394,20 @@ static int32_t aim_h5_run_project_4c(
         return rc != AIM_OK ? rc : graph_status;
     }
 
+    {
+        int refused = 0;
+        const int32_t refuse_rc = aim_h5_refuse_without_attractor(
+            use_ctx, h5_path, &cp_rep, n_elec_4c, t0_total, opt, eff_df_mode,
+            eff_density_cutoff, eff_population_tolerance, &refused);
+        if (refuse_rc != AIM_OK || refused) {
+            free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
+            if (ap) aim_multipole_approx_density_destroy(ap);
+            aim_gaussian_df_destroy(gdf4);
+            aim_wfx_4c_density_destroy(d4);
+            return refuse_rc != AIM_OK ? refuse_rc : AIM_ERR_UNSUPPORTED;
+        }
+    }
+
     aim_ctx_set_progress_phase(use_ctx, 4, 4);
     aim_report_progress(use_ctx, "basins", 0.0, 0, full_nat, "starting 4c basin/BIE integration");
     aim_now_ts(&tb0);
@@ -6091,6 +6480,7 @@ static int32_t aim_h5_run_project_4c(
                 atoms[a].E_BIE = energy;
                 atoms[a].dV_surf = 0.0;
                 atoms[a].lambda_loc = a4c[a].lambda_loc;
+                atoms[a].host_basin = a4c[a].host_basin;
                 e_intra[a] = energy;
             }
             rc = aim_h5_write_basins(h5_path, n_out, atoms, errs, 1);
@@ -6104,6 +6494,9 @@ static int32_t aim_h5_run_project_4c(
                 bie4.atoms_4c = a4c;
                 bie4.report_4c = &rep4c;
                 rc = aim_h5_write_bie(h5_path, &bie4);
+                /* the four-component rows are the electron-centred component sum on the natural-flow basins */
+                if (rc == AIM_OK && aim_h5_write_bie_partition(h5_path, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM) == AIM_ERR_IO)
+                    rc = AIM_ERR_IO;
                 if (rc == AIM_OK) {
                     const char *operator_name = source_op == AIM_4C_BIE_COULOMB ? "4C-DC" :
                                                 source_op == AIM_4C_BIE_GAUNT ? "4C-DCG" : "4C-DCB";
@@ -6237,6 +6630,8 @@ static int32_t aim_h5_run_project_4c(
                 }
                 int32_t n_out = full_nat + n_nna;
                 int32_t nna_pos = full_nat;
+                int32_t *slot_of = (int32_t *)calloc((size_t)(frep.n_basins > 0 ? frep.n_basins : 1), sizeof(int32_t));
+                if (!slot_of) { free(atom_used); free(fb); rc = AIM_ERR_NOMEM; goto cleanup_4c; }
                 for (int32_t k = 0; k < frep.n_basins; ++k) {
                     int32_t r = fb[k].atom_index;
                     int32_t orig_dst = (r >= 0 && r < nat && d4->real_atom_map) ? d4->real_atom_map[r] : -1;
@@ -6244,6 +6639,7 @@ static int32_t aim_h5_run_project_4c(
                     int is_nuc = (orig_dst >= 0 && orig_dst < full_nat && !atom_used[orig_dst]);
                     if (is_nuc) atom_used[orig_dst] = 1;
                     else dst = nna_pos++;
+                    slot_of[k] = dst;
                     atoms[dst].atom_index = is_nuc ? dst : -1;
                     atoms[dst].nuclear_charge = (is_nuc && d4->atomic_Z) ? d4->atomic_Z[dst] : 0.0;
                     if (!is_nuc) {
@@ -6265,6 +6661,48 @@ static int32_t aim_h5_run_project_4c(
                     errs[dst].n_points = fb[k].n_streams;
                     errs[dst].n_unconverged_panels = fb[k].converged ? 0 : 1;
                 }
+                /* K3: the charge of a nucleus without an attractor of its own goes to the basin that holds it. */
+                if (frep.n_basins > 0 && nat > 0 && d4->real_atom_map && d4->atomic_Z) {
+                    int32_t *owns = (int32_t *)calloc((size_t)nat, sizeof(int32_t));
+                    int32_t *host = (int32_t *)calloc((size_t)nat, sizeof(int32_t));
+                    double *att_xyz = (double *)malloc(3u * (size_t)frep.n_basins * sizeof(double));
+                    if (!owns || !host || !att_xyz) {
+                        free(owns); free(host); free(att_xyz); free(slot_of); free(atom_used); free(fb);
+                        rc = AIM_ERR_NOMEM;
+                        goto cleanup_4c;
+                    }
+                    for (int32_t r = 0; r < nat; ++r) {
+                        const int32_t a = d4->real_atom_map[r];
+                        owns[r] = (a < 0 || a >= full_nat) || atom_used[a] || !(d4->atomic_Z[a] > 0.0);
+                    }
+                    for (int32_t k = 0; k < frep.n_basins; ++k)
+                        memcpy(att_xyz + 3u * (size_t)k, fb[k].attractor_xyz, 3u * sizeof(double));
+                    if (aim_flow_nucleus_hosts(&active_src, frep.n_basins, att_xyz, nat, active_src.center_xyz,
+                                               owns, host) == AIM_OK) {
+                        int32_t n_held = 0, n_unassigned = 0;
+                        for (int32_t r = 0; r < nat; ++r) {
+                            if (owns[r]) continue;
+                            const int32_t a = d4->real_atom_map[r];
+                            if (host[r] < 0) { atoms[a].host_basin = -1; ++n_unassigned; continue; }
+                            const int32_t h = slot_of[host[r]];
+                            atoms[h].nuclear_charge += d4->atomic_Z[a];
+                            atoms[h].q = atoms[h].nuclear_charge - atoms[h].N;
+                            atoms[a].nuclear_charge = 0.0;
+                            atoms[a].q = 0.0;
+                            atoms[a].host_basin = h + 1;
+                            ++n_held;
+                        }
+                        /* A nucleus that a basin holds is a state to report, not a failed run: the flow flags it, and
+                         * when that is all it flags and every such nucleus has its basin there is nothing to warn of. */
+                        if (rc_bas == AIM_ERR_CONVERGE && n_held > 0 && n_unassigned == 0 &&
+                            frep.n_unconverged_basins == 0 &&
+                            (frep.status_flags & ~AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR) == 0) {
+                            rc_bas = AIM_OK;
+                        }
+                    }
+                    free(owns); free(host); free(att_xyz);
+                }
+                free(slot_of);
                 free(atom_used);
                 rc = aim_h5_write_basins(h5_path, n_out, atoms, errs, 0);
                 if (rc == AIM_OK && n_atoms_out) *n_atoms_out = n_out;
@@ -7283,12 +7721,32 @@ static int32_t aim_h5_run_project_selected_core_impl(
         return rc != AIM_OK ? rc : graph_status;
     }
 
+    if (opt.n_selected_basins <= 0) {
+        int refused = 0;
+        const int32_t refuse_rc = aim_h5_refuse_without_attractor(
+            use_ctx, h5_path, &cp_rep, eval_wfn->nelec, &t0, &opt, eff_df_mode,
+            eff_density_cutoff, eff_population_tolerance, &refused);
+        if (refuse_rc != AIM_OK || refused) {
+            if (ap) aim_multipole_approx_density_destroy(ap);
+            free(cps); free(atoms); free(errs); free(energy_error_estimates);
+            aim_h5_1c_bie_components_free(&bie_components);
+            if (own_ctx) aim_ctx_destroy(own_ctx);
+            aim_gaussian_df_destroy(gdf);
+            aim_wfn_destroy(wfn);
+            if (n_atoms_out) *n_atoms_out = 0;
+            return refuse_rc != AIM_OK ? refuse_rc : AIM_ERR_UNSUPPORTED;
+        }
+    }
+
     aim_ctx_set_progress_phase(use_ctx, 4, n_phases);
     aim_report_progress(use_ctx, "basins", 0.0, 0, nat, "starting basin integration");
     int32_t try_bie = (compute_bie != AIM_H5_BIE_OFF) ? 1 : 0;
     int32_t got_bie = try_bie;
     int32_t n_out_basins = nat;
     int32_t rc_bas = AIM_OK;
+    /* the partition of the energy of the rows: the ray integrator (a subset, a molecule of two atoms with a maximum on
+     * each) gives the punctured-Maxwell one; the topological integrator below the component sum */
+    const char *bie_partition = AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY;
     aim_now_ts(&tb0);
     int32_t n_real_atoms = 0;
     for (int32_t a = 0; a < nat; ++a) {
@@ -7306,13 +7764,85 @@ static int32_t aim_h5_run_project_selected_core_impl(
             return AIM_ERR_RANGE;
         }
         int64_t mr = aim_h5_scaled_count(96, opt.scale_factor, 32, 512);
-        n_out_basins = opt.n_selected_basins;
-        for (int32_t si = 0; si < opt.n_selected_basins; ++si) {
+        /* CONVENTIONS.md K3. The rows are the nuclei that were asked for, once each. A nucleus that owns no attractor has
+         * no basin to integrate: it lies inside the basin of the attractor that the steepest ascent from it reaches, so
+         * that basin is integrated too (its nucleus is added to the rows) and holds the charge of the nucleus, whose
+         * own row stays empty, as in the full table (aim_k3_hold_nucleus_rows). Without a maximum in the search every
+         * nucleus is integrated as it was. */
+        int32_t *host_nuc = (int32_t *)malloc((size_t)nat * sizeof(int32_t));
+        int32_t *row_atom = (int32_t *)malloc((size_t)max_basins * sizeof(int32_t));
+        if (!host_nuc || !row_atom) {
+            free(host_nuc); free(row_atom);
+            if (ap) aim_multipole_approx_density_destroy(ap);
+            free(cps); free(atoms); free(errs); free(energy_error_estimates);
+            aim_h5_1c_bie_components_free(&bie_components);
+            if (own_ctx) aim_ctx_destroy(own_ctx);
+            aim_gaussian_df_destroy(gdf);
+            aim_wfn_destroy(wfn);
+            return AIM_ERR_NOMEM;
+        }
+        for (int32_t a = 0; a < nat; ++a) host_nuc[a] = -2;
+        {
+            int32_t n_att = 0;
+            double *att_xyz = (double *)malloc(3u * (size_t)(cp_rep.n_written > 0 ? cp_rep.n_written : 1) * sizeof(double));
+            for (int32_t i = 0; att_xyz && i < cp_rep.n_written; ++i) {
+                if (cps[i].type != AIM_CP_ATTRACTOR) continue;
+                memcpy(att_xyz + 3u * (size_t)n_att, cps[i].xyz, 3u * sizeof(double));
+                ++n_att;
+            }
+            if (att_xyz && n_att >= 1) {
+                aim_density_source hsrc;
+                memset(&hsrc, 0, sizeof(hsrc));
+                hsrc.eval = aim_h5_project_wfn_source_eval;
+                hsrc.user = (void *)eval_wfn;
+                hsrc.n_scratch = (aim_int)(eval_wfn->nao > 0 ? eval_wfn->nao : 1) * 10;
+                hsrc.n_centers = nat;
+                hsrc.center_xyz = eval_wfn->atom_xyz;
+                if (aim_flow_nuclear_hosts(&hsrc, n_att, att_xyz, nat, eval_wfn->atom_xyz, eval_wfn->atomic_Z,
+                                           host_nuc) != AIM_OK) {
+                    for (int32_t a = 0; a < nat; ++a) host_nuc[a] = -2;
+                }
+            }
+            free(att_xyz);
+        }
+        int32_t n_rows = 0;
+        for (int32_t si = 0; si < opt.n_selected_basins && rc_bas == AIM_OK; ++si) {
             if (opt.selected_basins[si] < 1 || opt.selected_basins[si] > nat) {
                 rc_bas = AIM_ERR_ARG;
                 break;
             }
-            int32_t a0 = opt.selected_basins[si] - 1;
+            const int32_t a0 = opt.selected_basins[si] - 1;
+            int32_t listed = 0;
+            for (int32_t r = 0; r < n_rows; ++r) if (row_atom[r] == a0) listed = 1;
+            if (!listed) row_atom[n_rows++] = a0;
+        }
+        for (int32_t r = 0; rc_bas == AIM_OK && r < n_rows; ++r) {
+            const int32_t h = host_nuc[row_atom[r]];
+            if (h < 0) continue;
+            int32_t listed = 0;
+            for (int32_t q = 0; q < n_rows; ++q) if (row_atom[q] == h) listed = 1;
+            if (!listed) row_atom[n_rows++] = h;
+        }
+        /* and the nuclei that those basins hold, so that the table names the multi-nuclear basin */
+        for (int32_t a = 0; rc_bas == AIM_OK && a < nat; ++a) {
+            const int32_t h = host_nuc[a];
+            if (h < 0) continue;
+            int32_t host_listed = 0, listed = 0;
+            for (int32_t q = 0; q < n_rows; ++q) {
+                if (row_atom[q] == h) host_listed = 1;
+                if (row_atom[q] == a) listed = 1;
+            }
+            if (host_listed && !listed) row_atom[n_rows++] = a;
+        }
+        n_out_basins = n_rows;
+        for (int32_t si = 0; si < n_rows && rc_bas != AIM_ERR_ARG; ++si) {
+            const int32_t a0 = row_atom[si];
+            if (host_nuc[a0] != -2) {
+                /* held, or on a zero-flux surface: no basin of its own to integrate */
+                aim_k3_empty_nucleus_row(a0, eval_wfn->atomic_Z[a0], &eval_wfn->atom_xyz[3 * (size_t)a0], 1, &atoms[si]);
+                memset(&errs[si], 0, sizeof(errs[si]));
+                continue;
+            }
             aim_basin_report rep;
             memset(&rep, 0, sizeof(rep));
             int32_t rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, eff_population_tolerance, 1e-2, mr, try_bie, &atoms[si], &rep);
@@ -7334,7 +7864,18 @@ static int32_t aim_h5_run_project_selected_core_impl(
                 angular_error_E_estimate[si] = rep.angular_error_E;
             }
         }
+        if (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE) {
+            for (int32_t si = 0; si < n_rows; ++si) {
+                if (host_nuc[row_atom[si]] == -2) continue;
+                if (!got_bie) atoms[si].V_BIE = atoms[si].E_BIE = NAN;
+                if (got_bie) radial_error_E_estimate[si] = angular_error_E_estimate[si] = 0.0;
+            }
+            aim_k3_hold_nucleus_rows(nat, eval_wfn->atomic_Z, host_nuc, n_rows, atoms);
+        }
+        free(host_nuc);
+        free(row_atom);
     } else if (eval_wfn->nelec <= 1e-14) {
+        bie_partition = AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM; /* only the nuclear halves are there */
         for (int32_t a = 0; a < nat; ++a) {
             double vnn_a = aim_h5_vnn_half_wfn(eval_wfn, a);
             atoms[a].atom_index = a;
@@ -7354,6 +7895,7 @@ static int32_t aim_h5_run_project_selected_core_impl(
                  ((cp_rep.euler == 1 || expected_euler >= 2) && (nat > 2 || eval_wfn->n_hcenters >= 64)))) ||
                (aim_h5_wfn_is_hollow_ecp(eval_wfn) && try_bie && (nat > 2 || eval_wfn->n_hcenters >= 64) &&
                 (cp_rep.euler == 1 || expected_euler >= 2) && cp_rep.n_degenerate == 0)) {
+        bie_partition = AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM;
         int32_t mode_flag = (compute_bie == AIM_H5_BIE_ON) ? -1 : got_bie;
         int32_t saved_has_guide = use_ctx->has_guide;
         aim_density_source saved_guide = use_ctx->guide;
@@ -7397,6 +7939,7 @@ static int32_t aim_h5_run_project_selected_core_impl(
                 radial_error_E_estimate[a] = NAN;
                 angular_error_E_estimate[a] = NAN;
             }
+            bie_partition = AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM;
             int32_t mode_flag = (compute_bie == AIM_H5_BIE_ON) ? -1 : got_bie;
             aim_density_source ap_gsrc;
             if (!saved_has_guide && eff_df_mode == AIM_DF_MODE_POLISH && gdf && nat > 1) {
@@ -7479,6 +8022,9 @@ static int32_t aim_h5_run_project_selected_core_impl(
             }
         }
     }
+    /* every table of energies names its partition; a project without them has none */
+    if (rc == AIM_OK) rc = aim_h5_write_bie_partition(h5_path, got_bie ? bie_partition : NULL) == AIM_ERR_IO
+                                ? AIM_ERR_IO : AIM_OK;
 
     if (rc == AIM_OK && wfn && !gdf_only && populate_integrals > 0) {
         aim_ctx_set_progress_phase(use_ctx, n_phases, n_phases);

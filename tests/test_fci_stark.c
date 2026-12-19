@@ -321,6 +321,38 @@ int main(int argc, char **argv)
                st_epriii.alpha_par_closure_err, st_epriii.cusp_slope_ratio);
         CHECK(fabs(st_epriii.alpha_par_ff - st_epriii.alpha_par_sos) < 1e-2, "EPR-III alpha_ff == alpha_sos");
         CHECK(fabs(st_epriii.alpha_par_closure_err) < 1e-4, "EPR-III Keith CT+pol closure");
+        /* The EPR-III orbital of H2+ changes sign in its diffuse tail, u = 2.43 on the mid-plane: rho and its gradient
+         * vanish on that zero surface and the ratios that follow the zero-flux surface are 0/0 in the density form.
+         * The orbital form is regular through it; the surface ends there, and the 1.2e-5 electrons beyond are regions
+         * of their own that belong to neither atom (CONVENTIONS.md, K3 and Principle 5), carrying part of the dipole
+         * response, so the closure holds only with them counted, and then to the quadrature tolerance. */
+        printf("H2+ EPR-III regions beyond the zero surface: N_outer=%.6e dN/dF=%.3e alpha_outer=%.6e u_zero=%.6f | closure=%.2e\n",
+               st_epriii.N_outer, st_epriii.dN_outer_dFz, st_epriii.alpha_par_outer, st_epriii.u_zero_surface,
+               st_epriii.alpha_par_closure_err);
+        CHECK(isfinite(st_epriii.u_zero_surface) && fabs(st_epriii.u_zero_surface - 2.4327) < 1e-3,
+              "EPR-III interatomic surface ends where the orbital changes sign");
+        CHECK(st_epriii.N_outer > 1.2e-5 && st_epriii.N_outer < 1.3e-5,
+              "EPR-III population beyond the zero surface is reported, not assigned to an atom");
+        CHECK(fabs(st_epriii.dN_outer_dFz) < 1e-12, "outer region exchanges no population with the field by symmetry");
+        CHECK(st_epriii.alpha_par_outer < -5e-4 && st_epriii.alpha_par_outer > -1.5e-3,
+              "outer region carries its own share of the dipole response");
+        CHECK(fabs(st_epriii.alpha_par_closure_err) < 1e-9, "EPR-III closure over the atoms and the outer region");
+        CHECK(fabs((st_epriii.alpha_par_aim_sum - st_epriii.alpha_par_outer) - st_epriii.alpha_par_ff) > 5e-4,
+              "without the outer region the closure would fail: the regions beyond are real");
+        CHECK(st_epriii.E_aim_closure_err < 1e-10, "EPR-III L_chem energy closure over all regions");
+
+        /* A density without a zero surface keeps one region per atom: nothing beyond, no end of the surface. */
+        {
+            aim_stark_closure_report st_ccpvdz;
+            CHECK(aim_eval_stark_closure(ctx, 2, Z_ion, m_h2p, xyz_ion, "cc-pvdz", 1, 0, &st_ccpvdz) == AIM_OK,
+                  "H2+ cc-pVDZ Stark closure");
+            printf("H2+ cc-pVDZ GTO FCI: E0=%.7f alpha_par=%.4f closure=%.2e N_outer=%.1e\n",
+                   st_ccpvdz.E0_ha, st_ccpvdz.alpha_par_ff, st_ccpvdz.alpha_par_closure_err, st_ccpvdz.N_outer);
+            CHECK(st_ccpvdz.N_outer == 0.0 && st_ccpvdz.dN_outer_dFz == 0.0 && st_ccpvdz.alpha_par_outer == 0.0 &&
+                  isnan(st_ccpvdz.u_zero_surface), "no zero surface: nothing beyond the atoms");
+            CHECK(fabs(st_ccpvdz.alpha_par_closure_err) < 1e-9, "cc-pVDZ closure over the two atoms");
+            CHECK(fabs(st_ccpvdz.alpha_par_ff - st_ccpvdz.alpha_par_sos) < 1e-6, "cc-pVDZ alpha_ff == alpha_sos");
+        }
         CHECK(st_epriii.c2_par_exact < -2.3 && st_epriii.c2_par_bader_negT > 0.2,
               "EPR-III Bader -T wrong sign matches ETO");
 

@@ -612,6 +612,19 @@ typedef struct aim_cli_summary {
     aim_gaussian_df_options df_options;
     int32_t n_aom;                      /* quantity groups of AOM-derived output in the file (AIM_AOM_STATUS) */
     aim_h5_aom_status_group aom[AIM_H5_AOM_STATUS_MAX];
+    int32_t n_basins;                   /* rows of the basin table that are basins (K3): not nuclei held by another */
+    int32_t n_multinuclear;             /* basins that contain more than one nucleus */
+    aim_multinuclear_basin multinuclear[8];
+    int32_t n_unassigned;               /* nuclei on a zero-flux surface: reported, not assigned */
+    int32_t unassigned[8];
+    int32_t n_empty_energy;             /* basins without population that carry energy: forbidden by K3 */
+    char    bie_partition[48];          /* the partition of the energies of the rows (aim_h5_read_bie_partition), "" without any */
+    int32_t bie_partition_inferred;     /* 1: inferred from the datasets of a file that does not record it */
+
+    int     refused;                    /* the run found no isolated attractor and wrote no basin table (K3) */
+    int32_t refusal_degenerate_points;
+    char    refusal_code[64];
+    char    refusal_reason[1024];
 } aim_cli_summary;
 
 static const char *cli_eval_mode_str(int32_t eval_mode)
@@ -1231,6 +1244,25 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
         sum->sum_K = sum_k;
         sum->sum_E_BIE = (sum->has_bie && n_e_finite == sum->nat) ? sum_ei : NAN;
         sum->n_unconverged_basins = n_unc;
+        for (int32_t i = 0; i < sum->nat; ++i) {
+            if (atoms[i].host_basin == 0) ++sum->n_basins;
+            else if (atoms[i].host_basin < 0) {
+                if (sum->n_unassigned < 8) sum->unassigned[sum->n_unassigned] = atoms[i].atom_index;
+                ++sum->n_unassigned;
+            }
+            /* A basin that holds no electron holds no energy (K3): a nucleus without an attractor of its own
+             * belongs to the basin that contains it. A nucleus on a zero-flux surface (host_basin < 0) keeps its
+             * own nuclear terms, reported as such, and is not counted. Without any electron there is no basin to
+             * speak of: the bare nuclei keep the nuclear repulsion, which is all the energy there is. */
+            if (atoms[i].host_basin == 0 && sum->has_bie && sum_n > 1e-6 && fabs(atoms[i].N) <= 1e-6 &&
+                isfinite(atoms[i].E_BIE) && fabs(atoms[i].E_BIE) > 1e-6) ++sum->n_empty_energy;
+        }
+        int32_t n_multi = 0;
+        if (aim_h5_read_multinuclear_basins(spec, 8, sum->multinuclear, &n_multi) == AIM_OK) sum->n_multinuclear = n_multi;
+        if (sum->has_bie) {
+            if (aim_h5_read_bie_partition(spec, sum->bie_partition, sizeof(sum->bie_partition),
+                                          &sum->bie_partition_inferred) != AIM_OK) sum->bie_partition[0] = '\0';
+        }
     }
     sum->has_native = sum->has_bie && aim_h5_read_4c_native(spec, &sum->native) == AIM_OK;
     if (sum->has_bie &&
@@ -1294,6 +1326,59 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
     return AIM_OK;
 }
 
+/* The summary of a refused run: the graph that was written and the named reason, no basin table. */
+static int collect_refusal_summary(const char *spec, int32_t run_rc, aim_cli_summary *sum)
+{
+    memset(sum, 0, sizeof(*sum));
+    sum->run_rc = run_rc;
+    sum->sum_N = sum->sum_L = sum->sum_G = sum->sum_K = sum->sum_E_BIE = NAN;
+    sum->wall_sec = NAN;
+    sum->eval_mode = AIM_DF_MODE_EXACT;
+    sum->research_grade = 1;
+    sum->density_cutoff = NAN;
+    sum->population_tolerance = NAN;
+    sum->scale_factor = 1.0;
+    if (!aim_is_h5_file(spec)) return AIM_ERR_IO;
+    if (aim_h5_get_file_libver(spec, &sum->lv_lo, &sum->lv_hi) != AIM_OK) return AIM_ERR_PARSE;
+    int32_t rc = aim_h5_read_project_refusal(spec, sum->refusal_code, sizeof(sum->refusal_code),
+                                             sum->refusal_reason, sizeof(sum->refusal_reason),
+                                             &sum->refusal_degenerate_points);
+    if (rc != AIM_OK) return rc;
+    sum->refused = 1;
+    int32_t ncps_q = 0;
+    if (aim_h5_read_topology(spec, &ncps_q, 0, NULL, NULL) == AIM_OK && ncps_q >= 0) {
+        aim_cp_search_report rep;
+        memset(&rep, 0, sizeof(rep));
+        aim_cp *cps = (ncps_q > 0) ? (aim_cp *)calloc((size_t)ncps_q, sizeof(aim_cp)) : NULL;
+        if (ncps_q == 0 || cps) {
+            if (aim_h5_read_topology(spec, &sum->ncps, ncps_q, cps, &rep) == AIM_OK) {
+                memcpy(sum->counts_nbrc, rep.counts_nbrc, sizeof(sum->counts_nbrc));
+                sum->euler = rep.euler;
+                sum->cp_flags = rep.status_flags;
+            }
+        }
+        free(cps);
+    }
+    int32_t np_q = 0, npts_q = 0;
+    if (aim_h5_read_traced_paths(spec, &np_q, &npts_q, 0, NULL, 0, NULL, NULL, NULL) == AIM_OK) {
+        sum->n_paths = np_q;
+        sum->n_path_points = npts_q;
+    }
+    int32_t mad_st = AIM_OK;
+    aim_multipole_approx_density_report mrep;
+    memset(&mrep, 0, sizeof(mrep));
+    aim_multipole_approx_density *mad = aim_h5_load_approx_density(spec, &mrep, &mad_st);
+    if (mad && mad_st == AIM_OK) {
+        sum->has_approx_density = 1;
+        aim_multipole_approx_density_destroy(mad);
+    }
+    (void)aim_h5_read_eval_mode(spec, &sum->eval_mode, &sum->research_grade);
+    (void)aim_h5_read_project_tolerances(
+        spec, &sum->density_cutoff, &sum->population_tolerance, &sum->scale_factor,
+        &sum->density_cutoff_override, &sum->population_tolerance_override);
+    return AIM_OK;
+}
+
 static void print_mol_line(const char *label, const aim_cli_summary *s)
 {
     printf("  MOL %-20s | CPs=%3d (%d,%d,%d,%d chi=%d) | atoms=%2d | sum_N=%12.6f | sum_L=%11.3e | has_bie=%d is_4c=%d E_BIE=%.6f | paths=%2d (%4d pts) | approx=%d ints=%d\n",
@@ -1313,6 +1398,10 @@ static void print_mol_line(const char *label, const aim_cli_summary *s)
         }
         putchar('\n');
     }
+    /* the partition of the energy that the rows of the table are: the rows of two partitions do not compare */
+    if (s->has_bie && s->bie_partition[0])
+        printf("  BIE %-20s | partition=%s%s | the rows add up to the energy of the molecule; rows of another partition are not comparable\n",
+               label, s->bie_partition, s->bie_partition_inferred ? " (inferred from the datasets)" : "");
     if (s->has_native) {
         const aim_h5_4c_native_record *n = &s->native;
         if (n->status == 1) {
@@ -1324,6 +1413,54 @@ static void print_mol_line(const char *label, const aim_cli_summary *s)
                    label, n->reason[0] ? n->reason : "unknown");
         }
     }
+}
+
+/* The k-th label ("H3") of the name ("O9+H3") of a multi-nuclear basin. */
+static void multinuclear_label(const aim_multinuclear_basin *m, int32_t k, char *buf, size_t cap)
+{
+    const char *p = m->name;
+    for (int32_t i = 0; i < k && p; ++i) {
+        p = strchr(p, '+');
+        if (p) ++p;
+    }
+    size_t n = 0;
+    while (p && p[n] && p[n] != '+') ++n;
+    if (n >= cap) n = cap - 1;
+    if (p) memcpy(buf, p, n);
+    buf[n] = '\0';
+}
+
+/* CONVENTIONS.md K3: name the basins that hold more than one nucleus, and the nuclei that no basin could be shown to
+ * hold. Printed on the line after the molecule line; nothing is printed when every basin holds one attractor's nucleus.
+ * For each nucleus without a maximum of its own the line gives the cusp test (aim_multinuclear_basin): where
+ * 2 Z rho > |grad rho| an exact density would have a maximum there, so the maximum that this density lacks is an artifact
+ * of the basis. */
+static void print_multinuclear(const aim_cli_summary *s)
+{
+    const int32_t shown = s->n_multinuclear < 8 ? s->n_multinuclear : 8;
+    for (int32_t i = 0; i < shown; ++i) {
+        const aim_multinuclear_basin *m = &s->multinuclear[i];
+        printf("  MULTINUCLEAR basin %d (%s): %d nuclei, Z=%.6f N=%.6f q=%.6f;",
+               (int)(m->basin_row + 1), m->name, (int)m->n_nuclei, m->nuclear_charge, m->N, m->q);
+        const int32_t listed = m->n_nuclei < AIM_MULTINUCLEAR_MAX_NUCLEI ? m->n_nuclei : AIM_MULTINUCLEAR_MAX_NUCLEI;
+        for (int32_t k = 0; k < listed; ++k) {
+            char label[32];
+            multinuclear_label(m, k, label, sizeof(label));
+            if (m->cusp[k] == 1) {
+                printf(" %s has no maximum of its own (rho=%.6g, |grad rho|=%.6g < 2 Z rho=%.6g: an exact density would have "
+                       "one, so the missing maximum is an artifact of the basis);",
+                       label, m->rho[k], m->grad[k], m->two_z_rho[k]);
+            } else if (m->cusp[k] == 2) {
+                printf(" %s has no maximum of its own (rho=%.6g, |grad rho|=%.6g >= 2 Z rho=%.6g: an exact density has none "
+                       "either);", label, m->rho[k], m->grad[k], m->two_z_rho[k]);
+            }
+        }
+        printf(" the nuclear terms of the nuclei without an attractor of their own are on this basin and no empty basin "
+               "carries energy\n");
+    }
+    for (int32_t i = 0; i < s->n_unassigned && i < 8; ++i)
+        printf("  UNASSIGNED nucleus %d lies on a zero-flux surface: reported, not assigned to any basin\n",
+               (int)(s->unassigned[i] + 1));
 }
 
 static const char *cli_selector_mark_name(int32_t mark)
@@ -1356,9 +1493,10 @@ static int write_run_json(
         return AIM_ERR_IO;
     }
 
-    const char *status_str = (s->run_rc == AIM_OK && s->n_unconverged_basins == 0)
-                                 ? "completed"
-                                 : "completed_with_warning";
+    const char *status_str = s->refused ? "refused"
+                                 : ((s->run_rc == AIM_OK && s->n_unconverged_basins == 0)
+                                        ? "completed"
+                                        : "completed_with_warning");
     char ver[32];
     (void)snprintf(ver, sizeof(ver), "%s", aim_version_string());
 
@@ -1366,6 +1504,12 @@ static int write_run_json(
     fputs("  \"engine_version\": ", fp); write_json_str(fp, ver); fputs(",\n", fp);
     fputs("  \"status\": ", fp); write_json_str(fp, status_str); fputs(",\n", fp);
     fprintf(fp, "  \"run_rc\": %d,\n", (int)s->run_rc);
+    if (s->refused) {
+        /* K3: no isolated attractor, so no basin. The named reason replaces a basin table of N = 0. */
+        fputs("  \"refusal\": {\"code\": ", fp); write_json_str(fp, s->refusal_code);
+        fputs(", \"reason\": ", fp); write_json_str(fp, s->refusal_reason);
+        fprintf(fp, ", \"degenerate_points\": %d},\n", (int)s->refusal_degenerate_points);
+    }
     fprintf(fp, "  \"bie_requested\": %d,\n", (int)bie_req);
     fprintf(fp, "  \"ints_requested\": %d,\n", (int)ints_req);
     fprintf(fp, "  \"ints_effective\": %d,\n", (int)selector->populate_integrals);
@@ -1399,13 +1543,50 @@ static int write_run_json(
             (int)s->counts_nbrc[2], (int)s->counts_nbrc[3]);
     fprintf(fp, "  \"euler\": %d,\n", (int)s->euler);
     fprintf(fp, "  \"n_atoms\": %d,\n", (int)s->nat);
+    /* K3: n_atoms counts the rows of the basin table, one per nucleus and per non-nuclear attractor; n_basins counts
+     * the rows that are basins. They differ when a nucleus with no attractor of its own lies inside another basin. */
+    fprintf(fp, "  \"n_basins\": %d,\n", (int)(s->refused ? 0 : s->n_basins));
+    fputs("  \"multinuclear_basins\": [", fp);
+    for (int32_t i = 0; i < s->n_multinuclear && i < 8; ++i) {
+        const aim_multinuclear_basin *m = &s->multinuclear[i];
+        fprintf(fp, "%s{\"basin\": %d, \"name\": ", i ? ", " : "", (int)(m->basin_row + 1));
+        write_json_str(fp, m->name);
+        fputs(", \"nuclei\": [", fp);
+        for (int32_t k = 0; k < m->n_nuclei && k < AIM_MULTINUCLEAR_MAX_NUCLEI; ++k)
+            fprintf(fp, "%s%d", k ? ", " : "", (int)(m->nuclei[k] + 1));
+        fputs("], \"nuclear_charge\": ", fp); write_json_f64(fp, m->nuclear_charge);
+        fputs(", \"N\": ", fp); write_json_f64(fp, m->N);
+        fputs(", \"q\": ", fp); write_json_f64(fp, m->q);
+        /* the cusp test at each nucleus the basin holds: rho, |grad rho|, 2 Z rho and whether an exact density would have
+         * a maximum there (the missing one is then an artifact of the basis) */
+        fputs(", \"held\": [", fp);
+        int32_t n_held = 0;
+        for (int32_t k = 0; k < m->n_nuclei && k < AIM_MULTINUCLEAR_MAX_NUCLEI; ++k) {
+            if (m->cusp[k] != 1 && m->cusp[k] != 2) continue;
+            fprintf(fp, "%s{\"nucleus\": %d, \"rho\": ", n_held++ ? ", " : "", (int)(m->nuclei[k] + 1));
+            write_json_f64(fp, m->rho[k]);
+            fputs(", \"grad\": ", fp); write_json_f64(fp, m->grad[k]);
+            fputs(", \"two_z_rho\": ", fp); write_json_f64(fp, m->two_z_rho[k]);
+            fprintf(fp, ", \"exact_density_has_maximum\": %s}", m->cusp[k] == 1 ? "true" : "false");
+        }
+        fputs("]}", fp);
+    }
+    fputs("],\n", fp);
+    fputs("  \"unassigned_nuclei\": [", fp);
+    for (int32_t i = 0; i < s->n_unassigned && i < 8; ++i) fprintf(fp, "%s%d", i ? ", " : "", (int)(s->unassigned[i] + 1));
+    fputs("],\n", fp);
     fprintf(fp, "  \"n_unconverged_basins\": %d,\n", (int)s->n_unconverged_basins);
     fputs("  \"sum_N\": ", fp); write_json_f64(fp, s->sum_N); fputs(",\n", fp);
     fputs("  \"sum_L\": ", fp); write_json_f64(fp, s->sum_L); fputs(",\n", fp);
     fputs("  \"sum_G\": ", fp); write_json_f64(fp, s->sum_G); fputs(",\n", fp);
     fputs("  \"sum_K\": ", fp); write_json_f64(fp, s->sum_K); fputs(",\n", fp);
-    fprintf(fp, "  \"has_bie\": %d,\n", (int)s->has_bie);
-    fprintf(fp, "  \"is_4c\": %d,\n", (int)s->is_4c);
+    if (s->refused) {
+        /* no integration took place: neither the energy decomposition nor the integrator is defined */
+        fputs("  \"has_bie\": null,\n  \"is_4c\": null,\n", fp);
+    } else {
+        fprintf(fp, "  \"has_bie\": %d,\n", (int)s->has_bie);
+        fprintf(fp, "  \"is_4c\": %d,\n", (int)s->is_4c);
+    }
     fputs("  \"sum_E_BIE\": ", fp); write_json_f64(fp, s->sum_E_BIE); fputs(",\n", fp);
     /* the AOM-derived outputs of the file, one field per quantity group (AIM_AOM_STATUS) */
     fputs("  \"approximation\": {", fp);
@@ -1420,6 +1601,13 @@ static int write_run_json(
         fputs("  \"external_charge_self_energy\": ", fp);
         write_json_f64(fp, s->external_charge_self_energy);
         fputs(",\n", fp);
+    }
+    /* the partition of the energies of the basin rows; null when the project has none */
+    if (s->has_bie && s->bie_partition[0]) {
+        fputs("  \"bie_partition\": ", fp); write_json_str(fp, s->bie_partition);
+        fprintf(fp, ",\n  \"bie_partition_inferred\": %d,\n", (int)s->bie_partition_inferred);
+    } else {
+        fputs("  \"bie_partition\": null,\n", fp);
     }
     if (s->has_native) {
         static const char *const tn[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
@@ -2200,6 +2388,29 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     aim_now_ts(&t1);
     cli_progress_finish(&prog);
 
+    if (run_rc == AIM_ERR_UNSUPPORTED) {
+        aim_cli_summary refusal;
+        if (collect_refusal_summary(out_h5, run_rc, &refusal) == AIM_OK) {
+            /* K3: the density has no isolated attractor, hence no basin. Say why, in the terminal, the JSON and the
+             * file status, and do not read the absence of a basin table as a molecule of N = 0. */
+            refusal.wall_sec = (double)(t1.tv_sec - t0.tv_sec) + 1e-9 * (double)(t1.tv_nsec - t0.tv_nsec);
+            fprintf(stderr, "REFUSED [%s]: %s\n", refusal.refusal_code, refusal.refusal_reason);
+            printf("REFUSED %s (run_rc=%d code=%s degenerate_points=%d CPs=%d (%d,%d,%d,%d chi=%d) basins=none)\n",
+                   cleanup_temp_h5 ? out_wfx : out_h5, (int)run_rc, refusal.refusal_code,
+                   (int)refusal.refusal_degenerate_points, (int)refusal.ncps,
+                   (int)refusal.counts_nbrc[0], (int)refusal.counts_nbrc[1], (int)refusal.counts_nbrc[2],
+                   (int)refusal.counts_nbrc[3], (int)refusal.euler);
+            int jrc = AIM_OK;
+            if (json_path && *json_path) {
+                jrc = write_run_json(json_path, in_wfx, in_h5, cleanup_temp_h5 ? NULL : out_h5, NULL,
+                                     bie_mode, ints_mode, &refusal, &selector, diagnostics);
+                if (jrc != AIM_OK) fprintf(stderr, "ERROR: failed to write %s (rc=%d)\n", json_path, (int)jrc);
+            }
+            if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+            aim_ctx_destroy(ctx);
+            return jrc != AIM_OK ? 1 : 2;
+        }
+    }
     if (run_rc != AIM_OK && run_rc != AIM_ERR_CONVERGE) {
         fprintf(stderr, "ERROR: basin run with selector %s failed for %s (rc=%d)\n",
                 selector_id ? selector_id : "auto", out_h5, (int)run_rc);
@@ -2353,6 +2564,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     putchar('\n');
     if (diagnostics) printf("DIAGNOSTICS %s group=/aim/diagnostics components=%u\n", out_h5, (unsigned)diagnostics);
     print_mol_line("root", &sum);
+    print_multinuclear(&sum);
     if (sum.eval_mode == AIM_DF_MODE_ONLY || sum.research_grade == 0) {
         fprintf(stderr,
                 "NOTICE [CARTOON MODE]: eval_mode=df_only research_grade=0 (pure Gaussian DF; excluded from --audit/--qc-energy).\n");
@@ -2462,6 +2674,7 @@ static int cmd_bundle(int argc, char **argv)
             break;
         }
         print_mol_line(mid, &sum);
+        print_multinuclear(&sum);
     }
     aim_ctx_destroy(ctx);
     return exit_rc;
@@ -2845,6 +3058,7 @@ static int cli_verify_one(
         return 1;
     }
     print_mol_line(label, &sum);
+    print_multinuclear(&sum);
     if (!audit) return 0;
     if (sum.eval_mode == AIM_DF_MODE_ONLY || sum.research_grade == 0) {
         printf("  AUDIT %s eval_mode=%s research_grade=%d reason=non_research_df_only status=failed\n",
@@ -2948,6 +3162,9 @@ static int cli_verify_one(
         printf(" basin_energy_components=failed");
         ok = 0;
     }
+    /* the closure below is that of the sum, which every partition satisfies; the rows are those of this one */
+    if (sum.has_bie && sum.bie_partition[0])
+        printf(" bie_partition=%s%s", sum.bie_partition, sum.bie_partition_inferred ? "(inferred)" : "");
     double molecular = NAN;
     const char *qc_issue = "molecular_energy_unavailable";
     char one_electron_reason[96] = "";
@@ -3120,6 +3337,10 @@ static int cli_verify_one(
                    qc->operator_name, qc->ref.native, qc_issue);
             ok = 0;
         } else if (!cli_qc_energy_closure(qc, molecular, sum.sum_E_BIE)) ok = 0;
+    }
+    if (sum.n_empty_energy > 0) {
+        printf(" empty_basin_energy=%d", (int)sum.n_empty_energy);
+        ok = 0;
     }
     /* passed: every checked term passes and nothing is unresolved or unavailable; partial: nothing failed but an
      * item is unresolved or unavailable (named in unresolved=); failed: any mismatch. Only failed exits non-zero. */
@@ -4249,6 +4470,7 @@ static int cmd_inspect(int argc, char **argv)
         aim_cli_summary sum;
         if (collect_summary(path, AIM_OK, &sum) == AIM_OK) {
             print_mol_line(path, &sum);
+            print_multinuclear(&sum);
             return 0;
         }
         int32_t g_cps = 0, g_bonds = 0;
@@ -4452,6 +4674,9 @@ static int cmd_refine(int argc, char **argv)
     }
     int32_t ncps = 0, nat = 0;
     if (cli_symmetry_flags_conflict(ctx)) { free(sel); aim_ctx_destroy(ctx); return 2; }
+    char before[48] = {0}, after[48] = {0};
+    int32_t before_inferred = 0, after_inferred = 0;
+    const int had_before = aim_h5_read_bie_partition(argv[2], before, sizeof(before), &before_inferred) == AIM_OK;
     int32_t rc = aim_h5_run_project_ext(ctx, argv[2], &opt, &ncps, &nat);
     aim_ctx_destroy(ctx);
     if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
@@ -4459,8 +4684,15 @@ static int cmd_refine(int argc, char **argv)
         return 1;
     }
     cli_print_symmetry_summary(argv[2]);
-    printf("REFINED %s (cps=%d, basins=%d, scale=%.2f, c1=%d)\n",
-           argv[2], (int)ncps, (int)nat, opt.scale_factor, (int)opt.force_c1_symmetry);
+    const int has_after = aim_h5_read_bie_partition(argv[2], after, sizeof(after), &after_inferred) == AIM_OK;
+    printf("REFINED %s (cps=%d, basins=%d, scale=%.2f, c1=%d%s%s)\n",
+           argv[2], (int)ncps, (int)nat, opt.scale_factor, (int)opt.force_c1_symmetry,
+           has_after ? ", partition=" : "", has_after ? after : "");
+    /* The energies of a refined table are those of the integrator that refined it. Where that is not the partition the
+     * table had, its rows are not comparable with the rows it replaces. */
+    if (has_after && had_before && strcmp(before, after) != 0)
+        printf("NOTE: the partition of the energies changed from %s to %s: the rows of the two are not comparable "
+               "(both add up to the energy of the molecule)\n", before, after);
     return 0;
 }
 

@@ -512,18 +512,22 @@ static char *aim_wasm_report_wfx(const char *input, const aim_cp *cps,
         if (!aim_wasm_append(&out, &len, &cap, "</AIM Critical Points>\n")) goto fail;
     }
     if (n_basins > 0) {
-        if (!aim_wasm_append(&out, &len, &cap, "<AIM Atomic Basins>\n %d 0 %d 2\n",
-                             (int)n_basins, errors != NULL)) goto fail;
+        /* version 3 adds the K3 host column; a table without a held nucleus keeps version 2 */
+        int any_host = 0;
+        for (int32_t i = 0; i < n_basins; ++i) if (atoms[i].host_basin != 0) any_host = 1;
+        if (!aim_wasm_append(&out, &len, &cap, "<AIM Atomic Basins>\n %d 0 %d %d\n",
+                             (int)n_basins, errors != NULL, any_host ? 3 : 2)) goto fail;
         for (int32_t i = 0; i < n_basins; ++i) {
             const aim_atom_result *a = &atoms[i];
             const aim_basin_report *e = &errors[i];
             if (!aim_wasm_append(&out, &len, &cap,
                     " %lld %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g"
-                    " nan nan %.17g %.17g %.17g %.17g %lld %d\n",
+                    " nan nan %.17g %.17g %.17g %.17g %lld %d",
                     (long long)a->atom_index + 1, a->nuclear_charge, a->center[0], a->center[1], a->center[2],
                     a->N, a->q, a->dipole[0], a->dipole[1], a->dipole[2], a->volume, a->G, a->K, a->L,
                     a->dV_surf, a->lambda_loc, e->radial_error_N, e->radial_error_L,
                     (long long)e->n_points, (int)e->n_unconverged_panels)) goto fail;
+            if (!aim_wasm_append(&out, &len, &cap, any_host ? " %d\n" : "\n", (int)a->host_basin)) goto fail;
         }
         if (!aim_wasm_append(&out, &len, &cap, "</AIM Atomic Basins>\n")) goto fail;
     }
@@ -554,6 +558,63 @@ AIM_WASM_EXPORT
 void aim_wasm_free(void *ptr)
 {
     free(ptr);
+}
+
+/* CONVENTIONS.md K3 for the per-nucleus rows: the nuclei that own no maximum of the search (host -2 for those that do), and
+ * for each of the others the nucleus whose basin holds it (-1: on a zero-flux surface, or held by a basin that no nucleus
+ * owns). Every nucleus owns its maximum when the search found none, as the rows were integrated before. */
+static void aim_wasm_nuclear_hosts(const aim_wfn *wfn, const aim_cp *cps, int32_t n_cps, int32_t nat, int32_t *host)
+{
+    for (int32_t a = 0; a < nat; ++a) host[a] = -2;
+    double *att = (double *)malloc(3u * (size_t)(n_cps > 0 ? n_cps : 1) * sizeof(double));
+    int32_t n_att = 0;
+    for (int32_t i = 0; att && i < n_cps; ++i) {
+        if (cps[i].type != AIM_CP_ATTRACTOR) continue;
+        memcpy(att + 3u * (size_t)n_att, cps[i].xyz, 3u * sizeof(double));
+        ++n_att;
+    }
+    if (att && n_att >= 1) {
+        aim_density_source src;
+        memset(&src, 0, sizeof(src));
+        src.eval = aim_mad_wfn_eval;
+        src.user = (void *)wfn;
+        src.n_scratch = 10 * (aim_int)(wfn->nao > 0 ? wfn->nao : 1);
+        src.n_centers = nat;
+        src.center_xyz = wfn->atom_xyz;
+        if (aim_flow_nuclear_hosts(&src, n_att, att, nat, wfn->atom_xyz, wfn->atomic_Z, host) != AIM_OK) {
+            for (int32_t a = 0; a < nat; ++a) host[a] = -2;
+        }
+    }
+    free(att);
+}
+
+/* The rows of the attractor integration are the nuclei that own a maximum, in atom order, then the maxima that belong to no
+ * nucleus (aim_integrate_density_basins). A nucleus without a maximum has no row: K3 gives its charge to the basin that
+ * holds it, which is then multi-nuclear. Nothing is changed when the rows are not those of the nuclei that own a
+ * maximum. */
+static void aim_wasm_add_held_charge(const aim_wfn *wfn, const aim_cp *cps, int32_t n_cps, int32_t nat, int32_t n_rows,
+                                     aim_atom_result *atoms)
+{
+    int32_t *host = (int32_t *)malloc((size_t)nat * sizeof(int32_t));
+    int32_t *row_of = (int32_t *)malloc((size_t)nat * sizeof(int32_t));
+    if (host && row_of) {
+        aim_wasm_nuclear_hosts(wfn, cps, n_cps, nat, host);
+        int32_t rank = 0, ok = 1;
+        for (int32_t a = 0; a < nat; ++a) row_of[a] = (host[a] == -2 && wfn->atomic_Z[a] > 0.0) ? rank++ : -1;
+        for (int32_t a = 0; a < nat && ok; ++a) {
+            if (row_of[a] < 0) continue;
+            if (row_of[a] >= n_rows || fabs(atoms[row_of[a]].nuclear_charge - wfn->atomic_Z[a]) > 1e-12) ok = 0;
+        }
+        for (int32_t a = 0; ok && a < nat; ++a) {
+            if (host[a] < 0) continue;
+            const int32_t j = row_of[host[a]];
+            if (j < 0) continue;
+            atoms[j].nuclear_charge += wfn->atomic_Z[a];
+            atoms[j].q = atoms[j].nuclear_charge - atoms[j].N;
+        }
+    }
+    free(host);
+    free(row_of);
 }
 
 static char *aim_wasm_format_result_json(aim_ctx *ctx, const aim_wfn *wfn, int32_t integrate_basins,
@@ -597,7 +658,16 @@ static char *aim_wasm_format_result_json(aim_ctx *ctx, const aim_wfn *wfn, int32
             if (integrate_basins >= 2) {
                 bas_rc = AIM_OK;
                 n_basins = nat;
-                for (int32_t a = 0; a < nat; ++a) {
+                /* K3: a nucleus that owns no maximum has no basin to integrate; the basin that holds it carries its
+                 * charge and its row stays empty (aim_k3_hold_nucleus_rows) */
+                int32_t *host_nuc = (int32_t *)malloc((size_t)nat * sizeof(int32_t));
+                if (!host_nuc) bas_rc = AIM_ERR_NOMEM;
+                else aim_wasm_nuclear_hosts(wfn, cps, rep.n_written, nat, host_nuc);
+                for (int32_t a = 0; host_nuc && a < nat; ++a) {
+                    if (host_nuc[a] != -2) {
+                        aim_k3_empty_nucleus_row(a, wfn->atomic_Z[a], &wfn->atom_xyz[3 * (size_t)a], 1, &atoms[a]);
+                        continue;
+                    }
                     int32_t rc = aim_integrate_atom_adaptive(ctx, wfn, a, 3e-3, 2e-2, 160, 1, &atoms[a], NULL);
                     if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
                         bas_rc = rc;
@@ -605,11 +675,16 @@ static char *aim_wasm_format_result_json(aim_ctx *ctx, const aim_wfn *wfn, int32
                     }
                     if (rc == AIM_ERR_CONVERGE) bas_rc = AIM_ERR_CONVERGE;
                 }
+                if (host_nuc && (bas_rc == AIM_OK || bas_rc == AIM_ERR_CONVERGE))
+                    aim_k3_hold_nucleus_rows(nat, wfn->atomic_Z, host_nuc, nat, atoms);
+                free(host_nuc);
             } else {
                 aim_density_basins_report brep;
                 memset(&brep, 0, sizeof(brep));
                 bas_rc = aim_integrate_density_basins(ctx, wfn, &opt, 5e-3, 0, max_bas, atoms, errors, &brep);
                 n_basins = brep.n_basins;
+                if ((bas_rc == AIM_OK || bas_rc == AIM_ERR_CONVERGE) && n_basins > 0)
+                    aim_wasm_add_held_charge(wfn, cps, rep.n_written, nat, n_basins, atoms);
             }
         }
     }
@@ -647,11 +722,15 @@ static char *aim_wasm_format_result_json(aim_ctx *ctx, const aim_wfn *wfn, int32
             const aim_atom_result *atom = &atoms[a];
             sum_N += atom->N;
             sum_BIE += atom->E_BIE;
+            /* K3: host_basin is 1 + the row of the basin that holds a nucleus without a maximum of its own, -1 for a
+             * nucleus on a zero-flux surface; it is left out for every other row */
+            char host_key[48] = "";
+            if (atom->host_basin != 0) snprintf(host_key, sizeof(host_key), ", \"host_basin\": %d", (int)atom->host_basin);
             if (!aim_wasm_append(&out, &len, &cap,
-                "    {\"atom\": %d, \"Z\": %s, \"N\": %s, \"q\": %s, \"G\": %s, \"K\": %s, \"E_BIE\": %s, \"volume\": %s}%s\n",
+                "    {\"atom\": %d, \"Z\": %s, \"N\": %s, \"q\": %s, \"G\": %s, \"K\": %s, \"E_BIE\": %s, \"volume\": %s%s}%s\n",
                 (int)(atom->atom_index + 1), aim_wasm_number(atom->nuclear_charge, num[0]), aim_wasm_number(atom->N, num[1]),
                 aim_wasm_number(atom->q, num[2]), aim_wasm_number(atom->G, num[3]), aim_wasm_number(atom->K, num[4]),
-                aim_wasm_number(atom->E_BIE, num[5]), aim_wasm_number(atom->volume, num[6]),
+                aim_wasm_number(atom->E_BIE, num[5]), aim_wasm_number(atom->volume, num[6]), host_key,
                 (a + 1 < n_basins) ? "," : "")) goto fail;
         }
         if (!aim_wasm_append(&out, &len, &cap,
