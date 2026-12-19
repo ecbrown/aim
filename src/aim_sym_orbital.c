@@ -389,16 +389,16 @@ done:
     return rc;
 }
 
-/* Cp[i] = T c_i for every orbital i */
-static void sym_orb_blocks_apply(const aim_sym_orbital *o, const sym_orb_blocks *B, double *Cp)
+/* out[i] = T in[i] for n_rows vectors of length nao in the basis of shells sh */
+static void sym_orb_blocks_apply_rows(const sym_orb_shell *sh, int32_t n_shell, int32_t nao, const sym_orb_blocks *B,
+                                      int32_t n_rows, const double *in, double *out)
 {
-    const int32_t nao = o->nao, n_no = o->n_no;
-    memset(Cp, 0, (size_t)n_no * (size_t)nao * sizeof(double));
-    for (int32_t i = 0; i < n_no; ++i) {
-        const double *c = o->wfn->no_C + (size_t)i * (size_t)nao;
-        double *cp = Cp + (size_t)i * (size_t)nao;
-        for (int32_t s = 0; s < o->n_shell; ++s) {
-            const sym_orb_shell *a = &o->sh[s], *b = &o->sh[B->tgt[s]];
+    memset(out, 0, (size_t)n_rows * (size_t)nao * sizeof(double));
+    for (int32_t i = 0; i < n_rows; ++i) {
+        const double *c = in + (size_t)i * (size_t)nao;
+        double *cp = out + (size_t)i * (size_t)nao;
+        for (int32_t s = 0; s < n_shell; ++s) {
+            const sym_orb_shell *a = &sh[s], *b = &sh[B->tgt[s]];
             const double *T = B->blk + B->off[s];
             for (int32_t fp = 0; fp < b->nfunc; ++fp) {
                 double v = 0.0;
@@ -407,6 +407,12 @@ static void sym_orb_blocks_apply(const aim_sym_orbital *o, const sym_orb_blocks 
             }
         }
     }
+}
+
+/* Cp[i] = T c_i for every orbital i */
+static void sym_orb_blocks_apply(const aim_sym_orbital *o, const sym_orb_blocks *B, double *Cp)
+{
+    sym_orb_blocks_apply_rows(o->sh, o->n_shell, o->nao, B, o->n_no, o->wfn->no_C, Cp);
 }
 
 /* ---------------------------------------------------------------------------------------------------------------
@@ -859,3 +865,545 @@ AIM_INTERNAL int32_t aim_sym_certify_wfn_orbital(
     if (out_rc != AIM_OK) { aim_sym_group_free(found_out); return out_rc; }
     return AIM_OK;
 }
+
+#ifdef AIM_HAVE_HDF5 /* the four-component state is certified by the HDF5 run driver; without it these have no caller */
+
+/* ---------------------------------------------------------------------------------------------------------------
+ * spinors: the SU(2) lift of an operation, the sign table of the double group, and the representation matrix of an
+ * operation on the Kramers spinors of a four-component state
+ *
+ * A spinor psi = (L_alpha, L_beta; S_alpha, S_beta) goes to (g psi)(r) = Lambda(g) psi(g^-1 r) with
+ * Lambda(g) = diag(u, s u): u in SU(2) is the lift of the proper part R_p = det(R) R of the operation (active rotation,
+ * u = exp(-i theta n.sigma / 2)), and s = det(R), so that the inversion is the parity beta = diag(1, 1, -1, -1) on the
+ * four components and a mirror is that parity times a rotation by pi. The lift is defined up to a sign, the two elements of
+ * the double group over the operation; the sign table says how the chosen lifts multiply.
+ * ------------------------------------------------------------------------------------------------------------ */
+
+/* The unit quaternion (w, x, y, z) of the proper part of the operation, u = w - i (x sx + y sy + z sz), with w >= 0 and,
+ * for a rotation by pi (w = 0), the first non-zero component of the axis positive: a fixed choice of one of the two lifts. */
+AIM_INTERNAL void aim_sym_spinor_quaternion(const aim_sym_op *op, double q[4])
+{
+    const double det = op->det < 0.0 ? -1.0 : 1.0;
+    double R[9];
+    for (int i = 0; i < 9; ++i) R[i] = det * op->R[i];
+    const double tr = R[0] + R[4] + R[8];
+    double w, x, y, z;
+    if (tr >= R[0] && tr >= R[4] && tr >= R[8]) {
+        w = 0.5 * sqrt(fmax(1.0 + tr, 0.0));
+        const double f = 0.25 / w;
+        x = (R[7] - R[5]) * f; y = (R[2] - R[6]) * f; z = (R[3] - R[1]) * f;
+    } else if (R[0] >= R[4] && R[0] >= R[8]) {
+        x = 0.5 * sqrt(fmax(1.0 + R[0] - R[4] - R[8], 0.0));
+        const double f = 0.25 / x;
+        w = (R[7] - R[5]) * f; y = (R[1] + R[3]) * f; z = (R[2] + R[6]) * f;
+    } else if (R[4] >= R[8]) {
+        y = 0.5 * sqrt(fmax(1.0 - R[0] + R[4] - R[8], 0.0));
+        const double f = 0.25 / y;
+        w = (R[2] - R[6]) * f; x = (R[1] + R[3]) * f; z = (R[5] + R[7]) * f;
+    } else {
+        z = 0.5 * sqrt(fmax(1.0 - R[0] - R[4] + R[8], 0.0));
+        const double f = 0.25 / z;
+        w = (R[3] - R[1]) * f; x = (R[2] + R[6]) * f; y = (R[5] + R[7]) * f;
+    }
+    const double n = sqrt(w * w + x * x + y * y + z * z);
+    q[0] = w / n; q[1] = x / n; q[2] = y / n; q[3] = z / n;
+    int neg = q[0] < -1e-12;
+    if (!neg && fabs(q[0]) <= 1e-12) {
+        for (int i = 1; i < 4 && !neg; ++i) {
+            if (fabs(q[i]) > 1e-12) { neg = q[i] < 0.0; break; }
+        }
+    }
+    if (neg) { q[0] = -q[0]; q[1] = -q[1]; q[2] = -q[2]; q[3] = -q[3]; }
+}
+
+/* u as a row-major 2 x 2 complex matrix: ur[2 i + j] + i ui[2 i + j] */
+AIM_INTERNAL void aim_sym_spinor_matrix(const double q[4], double ur[4], double ui[4])
+{
+    ur[0] = q[0];  ui[0] = -q[3];   /* w - i z */
+    ur[1] = -q[2]; ui[1] = -q[1];   /* -y - i x */
+    ur[2] = q[2];  ui[2] = -q[1];   /* y - i x */
+    ur[3] = q[0];  ui[3] = q[3];    /* w + i z */
+}
+
+static void sym_orb_quat_mul(const double a[4], const double b[4], double c[4])
+{
+    c[0] = a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3];
+    c[1] = a[0] * b[1] + b[0] * a[1] + a[2] * b[3] - a[3] * b[2];
+    c[2] = a[0] * b[2] + b[0] * a[2] + a[3] * b[1] - a[1] * b[3];
+    c[3] = a[0] * b[3] + b[0] * a[3] + a[1] * b[2] - a[2] * b[1];
+}
+
+/* The double group over grp: product[i * n + j] is the operation R_i R_j and sign[i * n + j] = +-1 in
+ * q_i q_j = sign q_product, for the lifts of aim_sym_spinor_quaternion. The table is a valid cocycle when
+ * sign(i, j) sign(ij, l) = sign(j, l) sign(i, jl) for every triple (the lifts then form a group of order 2n).
+ * AIM_ERR_CONVERGE when the operations do not close or the table is not a cocycle. *worst_dev is the largest
+ * ||q_i q_j| - 1| of the matching. */
+AIM_INTERNAL int32_t aim_sym_double_group_signs(const aim_sym_group *grp, int8_t *sign, int32_t *product, double *worst_dev)
+{
+    if (!grp || !sign || !product || grp->n_ops <= 0) return AIM_ERR_ARG;
+    const int32_t n = grp->n_ops;
+    double *q = (double *)malloc((size_t)n * 4u * sizeof(double));
+    if (!q) return AIM_ERR_NOMEM;
+    for (int32_t k = 0; k < n; ++k) aim_sym_spinor_quaternion(&grp->ops[k], q + 4 * k);
+    double worst = 0.0;
+    int32_t rc = AIM_OK;
+    for (int32_t i = 0; i < n && rc == AIM_OK; ++i) {
+        for (int32_t j = 0; j < n; ++j) {
+            double Rij[9];
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b)
+                    Rij[3 * a + b] = grp->ops[i].R[3 * a] * grp->ops[j].R[b] + grp->ops[i].R[3 * a + 1] * grp->ops[j].R[3 + b] +
+                                     grp->ops[i].R[3 * a + 2] * grp->ops[j].R[6 + b];
+            int32_t k = -1;
+            double best = 1e-5;
+            for (int32_t m = 0; m < n; ++m) {
+                double d = 0.0;
+                for (int e = 0; e < 9; ++e) d = fmax(d, fabs(Rij[e] - grp->ops[m].R[e]));
+                if (d < best) { best = d; k = m; }
+            }
+            if (k < 0) { rc = AIM_ERR_CONVERGE; break; }
+            double qq[4];
+            sym_orb_quat_mul(q + 4 * i, q + 4 * j, qq);
+            const double dot = qq[0] * q[4 * k] + qq[1] * q[4 * k + 1] + qq[2] * q[4 * k + 2] + qq[3] * q[4 * k + 3];
+            if (fabs(fabs(dot) - 1.0) > worst) worst = fabs(fabs(dot) - 1.0);
+            product[(size_t)i * (size_t)n + (size_t)j] = k;
+            sign[(size_t)i * (size_t)n + (size_t)j] = (int8_t)(dot >= 0.0 ? 1 : -1);
+        }
+    }
+    if (worst_dev) *worst_dev = worst;
+    if (rc == AIM_OK && worst > 1e-8) rc = AIM_ERR_CONVERGE;
+    for (int32_t i = 0; i < n && rc == AIM_OK; ++i) {
+        for (int32_t j = 0; j < n && rc == AIM_OK; ++j) {
+            const int32_t ij = product[(size_t)i * (size_t)n + (size_t)j];
+            for (int32_t l = 0; l < n; ++l) {
+                const int32_t jl = product[(size_t)j * (size_t)n + (size_t)l];
+                const int lhs = sign[(size_t)i * (size_t)n + (size_t)j] * sign[(size_t)ij * (size_t)n + (size_t)l];
+                const int rhs = sign[(size_t)j * (size_t)n + (size_t)l] * sign[(size_t)i * (size_t)n + (size_t)jl];
+                if (lhs != rhs) { rc = AIM_ERR_CONVERGE; break; }
+            }
+        }
+    }
+    free(q);
+    return rc;
+}
+
+/* ---- the Kramers spinors of a four-component state ---- */
+
+struct aim_sym_spinor {
+    const aim_wfx_4c_density *d;
+    int32_t  m, n[2];            /* active spinors; primitives of the large (0) and small (1) basis */
+    aim_sym_orbital bas[2];      /* the shells of each basis (sh, n_shell, nao): the other members are not used */
+    aim_prim_term *terms[2];     /* the primitives of each basis in the order of the coefficients below */
+    double  *S[2];               /* [n * n] primitive overlaps */
+    double  *Cre[2], *Cim[2];    /* [(sigma * m + p) * n + mu]: the spinor p, spin component sigma, over the primitives */
+    double  *Dre, *Dim;          /* [m * m]: the operator matrix of the 1-RDM, D^T, over the active spinors */
+    double  *scale;              /* [m] the weight of each spinor in the density, sqrt(row norm of D over its largest) */
+    double   baseline;
+};
+
+/* a wavefunction that is only a list of primitive functions (one per orbital), for the overlap integrals and the shells of one
+ * component basis of a four-component state */
+static void sym_spinor_basis_shim(const aim_wfx_4c_density *d, const aim_prim_term *terms, int32_t n, const int32_t *off, aim_wfn *w)
+{
+    memset(w, 0, sizeof(*w));
+    w->n_atoms = d->n_atoms;
+    w->atomic_Z = d->atomic_Z;
+    w->atom_xyz = d->atom_xyz;
+    w->nao = n;
+    w->ao_term_off = (int32_t *)off;
+    w->terms = (aim_prim_term *)terms;
+}
+
+AIM_INTERNAL void aim_sym_spinor_destroy(aim_sym_spinor *sp)
+{
+    if (!sp) return;
+    for (int x = 0; x < 2; ++x) {
+        sym_orb_shells_free(sp->bas[x].sh, sp->bas[x].n_shell);
+        free(sp->terms[x]); free(sp->S[x]); free(sp->Cre[x]); free(sp->Cim[x]);
+    }
+    free(sp->Dre); free(sp->Dim); free(sp->scale);
+    free(sp);
+}
+
+static int32_t sym_spinor_matrix(const aim_sym_spinor *sp, const double R[9], const double com[3], const double t[3],
+                                 double match_tol, const double q[4], double det, double *Ure, double *Uim,
+                                 aim_sym_spinor_report *rep);
+
+AIM_INTERNAL int32_t aim_sym_spinor_create(const aim_wfx_4c_density *d, aim_sym_spinor **out, char *why, size_t why_cap)
+{
+    if (!out) return AIM_ERR_ARG;
+    *out = NULL;
+    if (why && why_cap > 0) why[0] = '\0';
+    if (!d) return AIM_ERR_ARG;
+    if (d->n_prim_l <= 0 || d->n_prim_s < 0 || !d->terms || !d->prim_comp_base || !d->nz_c_off || !d->nz_c_ai || !d->nz_c_re ||
+        !d->nz_c_im || !d->d_re || !d->d_im || !d->active_spinors || d->n_active_spinors <= 0 || d->n_prims != d->n_prim_l + d->n_prim_s) {
+        sym_orb_why(why, why_cap, "the spinor coefficients or the 1-RDM are not available");
+        return AIM_ERR_UNSUPPORTED;
+    }
+    if (d->has_active_2rdm && !d->fixed_number_zero_pair) {
+        sym_orb_why(why, why_cap, "the correlated pair density of the four-component state");
+        return AIM_ERR_UNSUPPORTED;
+    }
+    if (d->n_prim_l > 6000 || d->n_prim_s > 6000 || d->n_active_spinors > 4000) {
+        sym_orb_why(why, why_cap, "the basis is too large for the dense overlap");
+        return AIM_ERR_UNSUPPORTED;
+    }
+    aim_sym_spinor *sp = (aim_sym_spinor *)calloc(1u, sizeof(*sp));
+    if (!sp) return AIM_ERR_NOMEM;
+    sp->d = d;
+    sp->m = d->n_active_spinors;
+    sp->n[0] = d->n_prim_l;
+    sp->n[1] = d->n_prim_s;
+    const size_t m = (size_t)sp->m;
+    int32_t rc = AIM_OK;
+    int32_t *off = (int32_t *)malloc(((size_t)(d->n_prim_l > d->n_prim_s ? d->n_prim_l : d->n_prim_s) + 1u) * sizeof(int32_t));
+    if (!off) { aim_sym_spinor_destroy(sp); return AIM_ERR_NOMEM; }
+    for (int32_t i = 0; i <= (d->n_prim_l > d->n_prim_s ? d->n_prim_l : d->n_prim_s); ++i) off[i] = i;
+    for (int x = 0; x < 2 && rc == AIM_OK; ++x) { /* a two-component state has no small basis (n[1] = 0) */
+        const size_t n = (size_t)sp->n[x];
+        if (n == 0) continue;
+        sp->terms[x] = (aim_prim_term *)malloc(n * sizeof(aim_prim_term));
+        sp->S[x] = (double *)malloc(n * n * sizeof(double));
+        sp->Cre[x] = (double *)calloc(2u * m * n, sizeof(double));
+        sp->Cim[x] = (double *)calloc(2u * m * n, sizeof(double));
+        if (!sp->terms[x] || !sp->S[x] || !sp->Cre[x] || !sp->Cim[x]) rc = AIM_ERR_NOMEM;
+    }
+    /* the loader sorts the primitives of the two components together (centre, exponent); the coefficients of the spinors on
+     * the sorted primitives are the sparse channels nz_c_* (channel 2 mu + spin) */
+    int32_t cnt[2] = {0, 0};
+    for (int32_t mu = 0; mu < d->n_prims && rc == AIM_OK; ++mu) {
+        const int x = d->prim_comp_base[mu] == 2 ? 1 : 0;
+        if (cnt[x] >= sp->n[x]) { rc = AIM_ERR_UNSUPPORTED; break; }
+        const int32_t i = cnt[x]++;
+        sp->terms[x][i] = d->terms[mu];
+        for (int sg = 0; sg < 2; ++sg) {
+            const size_t ch = (size_t)mu * 2u + (size_t)sg;
+            for (size_t k = d->nz_c_off[ch]; k < d->nz_c_off[ch + 1u]; ++k) {
+                const size_t a = (size_t)d->nz_c_ai[k];
+                if (a >= m) { rc = AIM_ERR_UNSUPPORTED; break; }
+                sp->Cre[x][((size_t)sg * m + a) * (size_t)sp->n[x] + (size_t)i] = d->nz_c_re[k];
+                sp->Cim[x][((size_t)sg * m + a) * (size_t)sp->n[x] + (size_t)i] = d->nz_c_im[k];
+            }
+        }
+    }
+    if (rc == AIM_OK && (cnt[0] != sp->n[0] || cnt[1] != sp->n[1])) rc = AIM_ERR_UNSUPPORTED;
+    for (int x = 0; x < 2 && rc == AIM_OK; ++x) {
+        aim_wfn shim;
+        if (sp->n[x] == 0) continue;
+        sym_spinor_basis_shim(d, sp->terms[x], sp->n[x], off, &shim);
+        sp->bas[x].nao = sp->n[x];
+        rc = sym_orb_shells_build(&shim, &sp->bas[x].sh, &sp->bas[x].n_shell);
+        if (rc == AIM_ERR_UNSUPPORTED) sym_orb_why(why, why_cap, "the primitives are not on complete shells");
+        if (rc == AIM_OK) {
+            rc = aim_md_int1e(&shim, sp->S[x], NULL, NULL);
+            if (rc != AIM_OK && rc != AIM_ERR_NOMEM) { sym_orb_why(why, why_cap, "the overlap integrals are not available"); rc = AIM_ERR_UNSUPPORTED; }
+        }
+    }
+    free(off);
+    if (rc != AIM_OK) { aim_sym_spinor_destroy(sp); return rc == AIM_ERR_NOMEM ? rc : AIM_ERR_UNSUPPORTED; }
+    sp->Dre = (double *)malloc(m * m * sizeof(double));
+    sp->Dim = (double *)malloc(m * m * sizeof(double));
+    sp->scale = (double *)malloc(m * sizeof(double));
+    if (!sp->Dre || !sp->Dim || !sp->scale) { aim_sym_spinor_destroy(sp); return AIM_ERR_NOMEM; }
+    const size_t ns = (size_t)d->n_spinors;
+    double wmax = 0.0;
+    for (size_t a = 0; a < m; ++a) {
+        const size_t p = (size_t)d->active_spinors[a];
+        double row = 0.0;
+        for (size_t b = 0; b < m; ++b) {
+            const size_t q = (size_t)d->active_spinors[b];
+            /* the density is sum_pq D_pq psi_p^+ psi_q: the operator matrix on the spinors is the transpose */
+            sp->Dre[b * m + a] = d->d_re[p * ns + q];
+            sp->Dim[b * m + a] = d->d_im[p * ns + q];
+            row += d->d_re[p * ns + q] * d->d_re[p * ns + q] + d->d_im[p * ns + q] * d->d_im[p * ns + q];
+        }
+        sp->scale[a] = sqrt(row);
+        if (sp->scale[a] > wmax) wmax = sp->scale[a];
+    }
+    if (!(wmax > 0.0)) { sym_orb_why(why, why_cap, "the 1-RDM is zero"); aim_sym_spinor_destroy(sp); return AIM_ERR_UNSUPPORTED; }
+    for (size_t a = 0; a < m; ++a) sp->scale[a] = sqrt(sp->scale[a] / wmax);
+    /* the identity: how far the active spinors are from orthonormal */
+    {
+        const double I3[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, zero[3] = {0, 0, 0}, q1[4] = {1, 0, 0, 0};
+        aim_sym_spinor_report r;
+        double *Ur = (double *)malloc(m * m * sizeof(double)), *Ui = (double *)malloc(m * m * sizeof(double));
+        if (!Ur || !Ui) { free(Ur); free(Ui); aim_sym_spinor_destroy(sp); return AIM_ERR_NOMEM; }
+        rc = sym_spinor_matrix(sp, I3, zero, zero, 1e-6, q1, 1.0, Ur, Ui, &r);
+        free(Ur); free(Ui);
+        if (rc != AIM_OK) { aim_sym_spinor_destroy(sp); return rc; }
+        sp->baseline = r.res_leak > r.res_occupation ? r.res_leak : r.res_occupation;
+    }
+    *out = sp;
+    return AIM_OK;
+}
+
+static int32_t sym_spinor_matrix(const aim_sym_spinor *sp, const double R[9], const double com[3], const double t[3],
+                                 double match_tol, const double q[4], double det, double *Ure, double *Uim,
+                                 aim_sym_spinor_report *rep);
+
+static int32_t sym_spinor_matrix(const aim_sym_spinor *sp, const double R[9], const double com[3], const double t[3],
+                                 double match_tol, const double q[4], double det, double *Ure, double *Uim,
+                                 aim_sym_spinor_report *rep)
+{
+    memset(rep, 0, sizeof(*rep));
+    const int32_t m = sp->m;
+    const size_t mm = (size_t)m * (size_t)m;
+    double ur[4], ui[4];
+    aim_sym_spinor_matrix(q, ur, ui);
+    memset(Ure, 0, mm * sizeof(double));
+    memset(Uim, 0, mm * sizeof(double));
+    double *Bre[2] = {NULL, NULL}, *Bim[2] = {NULL, NULL};
+    double *TCre = NULL, *TCim = NULL;
+    int32_t rc = AIM_OK;
+    sym_orb_blocks Bl[2];
+    memset(Bl, 0, sizeof(Bl));
+    for (int x = 0; x < 2 && rc == AIM_OK; ++x) {
+        const size_t n = (size_t)sp->n[x];
+        if (n == 0) continue;
+        rc = sym_orb_blocks_build(&sp->bas[x], R, com, t, match_tol, &Bl[x]);
+        if (Bl[x].closure > rep->res_closure) rep->res_closure = Bl[x].closure;
+        if (rc != AIM_OK) break;
+        TCre = (double *)malloc(2u * (size_t)m * n * sizeof(double));
+        TCim = (double *)malloc(2u * (size_t)m * n * sizeof(double));
+        Bre[x] = (double *)malloc(2u * (size_t)m * n * sizeof(double));
+        Bim[x] = (double *)malloc(2u * (size_t)m * n * sizeof(double));
+        if (!TCre || !TCim || !Bre[x] || !Bim[x]) { rc = AIM_ERR_NOMEM; break; }
+        sym_orb_blocks_apply_rows(sp->bas[x].sh, sp->bas[x].n_shell, sp->n[x], &Bl[x], 2 * m, sp->Cre[x], TCre);
+        sym_orb_blocks_apply_rows(sp->bas[x].sh, sp->bas[x].n_shell, sp->n[x], &Bl[x], 2 * m, sp->Cim[x], TCim);
+        /* the spin: C'_sigma' = (det for the small component) sum_sigma u_sigma'sigma T C_sigma */
+        const double sf = x == 0 ? 1.0 : det;
+        for (int sp2 = 0; sp2 < 2; ++sp2) {
+            for (size_t a = 0; a < (size_t)m; ++a) {
+                const size_t row = (size_t)sp2 * (size_t)m + a;
+                for (size_t mu = 0; mu < n; ++mu) {
+                    double re = 0.0, im = 0.0;
+                    for (int sg = 0; sg < 2; ++sg) {
+                        const size_t src = ((size_t)sg * (size_t)m + a) * n + mu;
+                        const double cr = TCre[src], ci = TCim[src];
+                        re += ur[2 * sp2 + sg] * cr - ui[2 * sp2 + sg] * ci;
+                        im += ur[2 * sp2 + sg] * ci + ui[2 * sp2 + sg] * cr;
+                    }
+                    Bre[x][row * n + mu] = sf * re;
+                    Bim[x][row * n + mu] = sf * im;
+                }
+            }
+        }
+        free(TCre); free(TCim);
+        TCre = TCim = NULL;
+    }
+    free(TCre); free(TCim);
+    if (rc != AIM_OK) {
+        for (int x = 0; x < 2; ++x) { free(Bre[x]); free(Bim[x]); sym_orb_blocks_free(&Bl[x]); }
+        rep->closed = 0;
+        return rc;
+    }
+    rep->closed = 1;
+    /* U_pq = sum_x sum_sigma conj(C_p)^T S B_q */
+    for (int x = 0; x < 2 && rc == AIM_OK; ++x) {
+        const int32_t n = sp->n[x];
+        if (n == 0) continue;
+        const size_t mn = (size_t)m * (size_t)n;
+        double *SBR = (double *)malloc(mn * sizeof(double)), *SBI = (double *)malloc(mn * sizeof(double));
+        if (!SBR || !SBI) { free(SBR); free(SBI); rc = AIM_ERR_NOMEM; break; }
+        for (int sg = 0; sg < 2 && rc == AIM_OK; ++sg) {
+            const double *AR = sp->Cre[x] + (size_t)sg * mn, *AI = sp->Cim[x] + (size_t)sg * mn;
+            const double *BR = Bre[x] + (size_t)sg * mn, *BI = Bim[x] + (size_t)sg * mn;
+            rc = aim_dgemm(0, 0, m, n, n, 1.0, BR, sp->S[x], 0.0, SBR);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, n, n, 1.0, BI, sp->S[x], 0.0, SBI);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, n, 1.0, AR, SBR, 1.0, Ure);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, n, 1.0, AI, SBI, 1.0, Ure);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, n, 1.0, AR, SBI, 1.0, Uim);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, n, -1.0, AI, SBR, 1.0, Uim);
+        }
+        free(SBR); free(SBI);
+    }
+    /* the leakage: L = B - U^T C, G = L^+ S L, the sine of the largest principal angle is sqrt(lambda_max(G)) */
+    double *Gre = (double *)calloc(mm, sizeof(double)), *Gim = (double *)calloc(mm, sizeof(double));
+    if (!Gre || !Gim) rc = AIM_ERR_NOMEM;
+    for (int x = 0; x < 2 && rc == AIM_OK; ++x) {
+        const int32_t n = sp->n[x];
+        if (n == 0) continue;
+        const size_t mn = (size_t)m * (size_t)n;
+        double *LR = (double *)malloc(mn * sizeof(double)), *LI = (double *)malloc(mn * sizeof(double));
+        double *SLR = (double *)malloc(mn * sizeof(double)), *SLI = (double *)malloc(mn * sizeof(double));
+        if (!LR || !LI || !SLR || !SLI) { free(LR); free(LI); free(SLR); free(SLI); rc = AIM_ERR_NOMEM; break; }
+        for (int sg = 0; sg < 2 && rc == AIM_OK; ++sg) {
+            const double *AR = sp->Cre[x] + (size_t)sg * mn, *AI = sp->Cim[x] + (size_t)sg * mn;
+            memcpy(LR, Bre[x] + (size_t)sg * mn, mn * sizeof(double));
+            memcpy(LI, Bim[x] + (size_t)sg * mn, mn * sizeof(double));
+            rc = aim_dgemm(1, 0, m, n, m, -1.0, Ure, AR, 1.0, LR);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, n, m, 1.0, Uim, AI, 1.0, LR);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, n, m, -1.0, Ure, AI, 1.0, LI);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, n, m, -1.0, Uim, AR, 1.0, LI);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, n, n, 1.0, LR, sp->S[x], 0.0, SLR);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, n, n, 1.0, LI, sp->S[x], 0.0, SLI);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, n, 1.0, LR, SLR, 1.0, Gre);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, n, 1.0, LI, SLI, 1.0, Gre);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, n, 1.0, LR, SLI, 1.0, Gim);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, n, -1.0, LI, SLR, 1.0, Gim);
+        }
+        free(LR); free(LI); free(SLR); free(SLI);
+    }
+    if (rc == AIM_OK) {
+        for (int32_t a = 0; a < m; ++a)
+            for (int32_t b = 0; b < m; ++b) {
+                const double sc = sp->scale[a] * sp->scale[b];
+                Gre[(size_t)a * (size_t)m + (size_t)b] *= sc;
+                Gim[(size_t)a * (size_t)m + (size_t)b] *= sc;
+            }
+        double *ev = (double *)malloc((size_t)m * sizeof(double));
+        double *Vr = (double *)malloc(mm * sizeof(double)), *Vi = (double *)malloc(mm * sizeof(double));
+        if (!ev || !Vr || !Vi) rc = AIM_ERR_NOMEM;
+        else rc = aim_hermitian_eig(m, Gre, Gim, ev, Vr, Vi);
+        if (rc == AIM_OK) {
+            const double lmax = ev[m - 1];
+            rep->res_leak = (lmax > 0.0 && isfinite(lmax)) ? sqrt(lmax) : (isfinite(lmax) ? 0.0 : INFINITY);
+        }
+        free(ev); free(Vr); free(Vi);
+    }
+    free(Gre); free(Gim);
+    /* U^+ U - 1 (second order) and the commutator of U with the operator matrix of the 1-RDM */
+    if (rc == AIM_OK) {
+        double *Pr = (double *)malloc(mm * sizeof(double)), *Pi = (double *)malloc(mm * sizeof(double));
+        double *Zr = (double *)malloc(mm * sizeof(double)), *Zi = (double *)malloc(mm * sizeof(double));
+        if (!Pr || !Pi || !Zr || !Zi) rc = AIM_ERR_NOMEM;
+        if (rc == AIM_OK) {
+            rc = aim_dgemm(1, 0, m, m, m, 1.0, Ure, Ure, 0.0, Pr);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, m, 1.0, Uim, Uim, 1.0, Pr);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, m, 1.0, Ure, Uim, 0.0, Pi);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, m, -1.0, Uim, Ure, 1.0, Pi);
+            double w = 0.0;
+            for (int32_t a = 0; a < m; ++a)
+                for (int32_t b = 0; b < m; ++b) {
+                    const size_t ab = (size_t)a * (size_t)m + (size_t)b;
+                    const double dr = fabs(Pr[ab] - (a == b ? 1.0 : 0.0)), di = fabs(Pi[ab]);
+                    if (!(dr <= w)) w = dr;
+                    if (!(di <= w)) w = di;
+                }
+            rep->res_unitary = w;
+        }
+        if (rc == AIM_OK) { /* Z = U D - D U */
+            rc = aim_dgemm(0, 0, m, m, m, 1.0, Ure, sp->Dre, 0.0, Zr);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, m, m, -1.0, Uim, sp->Dim, 1.0, Zr);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, m, m, -1.0, sp->Dre, Ure, 1.0, Zr);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, m, m, 1.0, sp->Dim, Uim, 1.0, Zr);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, m, m, 1.0, Ure, sp->Dim, 0.0, Zi);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, m, m, 1.0, Uim, sp->Dre, 1.0, Zi);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, m, m, -1.0, sp->Dre, Uim, 1.0, Zi);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, m, m, -1.0, sp->Dim, Ure, 1.0, Zi);
+            double w = 0.0;
+            for (size_t i = 0; rc == AIM_OK && i < mm; ++i) {
+                const double v = hypot(Zr[i], Zi[i]);
+                if (!(v <= w)) w = v;
+            }
+            rep->res_occupation = w;
+        }
+        free(Pr); free(Pi); free(Zr); free(Zi);
+    }
+    for (int x = 0; x < 2; ++x) { free(Bre[x]); free(Bim[x]); sym_orb_blocks_free(&Bl[x]); }
+    return rc;
+}
+
+/* U[p * m + q] = <psi_p | g psi_q> over the active spinors for operation op of grp; the SU(2) lift is that of
+ * aim_sym_spinor_quaternion */
+AIM_INTERNAL int32_t aim_sym_spinor_op_matrix(const aim_sym_spinor *sp, const aim_sym_group *grp, int32_t op,
+                                              double *Ure, double *Uim, aim_sym_spinor_report *rep)
+{
+    if (!sp || !grp || op < 0 || op >= grp->n_ops || !Ure || !Uim) return AIM_ERR_ARG;
+    aim_sym_spinor_report local;
+    if (!rep) rep = &local;
+    double q[4];
+    aim_sym_spinor_quaternion(&grp->ops[op], q);
+    const double tol = grp->geom_tol > 0.0 ? 10.0 * grp->geom_tol : 1e-6;
+    return sym_spinor_matrix(sp, grp->ops[op].R, grp->com, grp->ops[op].t, tol > 1e-9 ? tol : 1e-9, q,
+                             grp->ops[op].det < 0.0 ? -1.0 : 1.0, Ure, Uim, rep);
+}
+
+AIM_INTERNAL int32_t aim_sym_spinor_count(const aim_sym_spinor *sp) { return sp ? sp->m : 0; }
+AIM_INTERNAL double  aim_sym_spinor_baseline(const aim_sym_spinor *sp) { return sp ? sp->baseline : INFINITY; }
+
+/* The certificate of the operations of the nuclear frame by the Kramers spinors of a four-component state: the leakage of
+ * the image of the occupied spinors out of their span and the commutator of U with the 1-RDM, each against the state
+ * tolerance, with the SU(2) rotation of the large and the small components and the parity of the small ones. */
+AIM_INTERNAL int32_t aim_sym_certify_4c_orbital(
+    const aim_wfx_4c_density *d, double geom_tol, double field_tol, double density_tol,
+    aim_sym_group *found_out, aim_sym_op_report *reports, char *why, size_t why_cap)
+{
+    if (!found_out) return AIM_ERR_ARG;
+    memset(found_out, 0, sizeof(*found_out));
+    if (!d || !reports) return AIM_ERR_ARG;
+#ifdef FE_TONEAREST
+    if (fegetround() != FE_TONEAREST) { sym_orb_why(why, why_cap, "the rounding mode is not to-nearest"); return AIM_ERR_UNSUPPORTED; }
+#endif
+    aim_sym_spinor *sp = NULL;
+    int32_t rc = aim_sym_spinor_create(d, &sp, why, why_cap);
+    if (rc != AIM_OK) return rc == AIM_ERR_NOMEM ? rc : AIM_ERR_UNSUPPORTED;
+    if (!(aim_sym_spinor_baseline(sp) <= density_tol)) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "the active spinors are orthonormal only to %.1e", aim_sym_spinor_baseline(sp));
+        sym_orb_why(why, why_cap, msg);
+        aim_sym_spinor_destroy(sp);
+        return AIM_ERR_UNSUPPORTED;
+    }
+    rc = aim_sym_detect_atoms(d->atomic_Z, d->nuclear_zeta, d->em_efield, d->em_bfield, d->n_atoms, d->atom_xyz, geom_tol,
+                              field_tol, found_out);
+    if (rc != AIM_OK) { aim_sym_spinor_destroy(sp); return rc; }
+    const int32_t n_found = found_out->n_ops;
+    {   /* the lifts of the operations to SU(2) (with the parity of the small component for the improper ones) must multiply
+         * as the operations do, up to the sign of the double group, and the signs must be a cocycle: the table is the double
+         * group that the representation matrices below are a representation of */
+        int8_t *sg = (int8_t *)malloc((size_t)n_found * (size_t)n_found);
+        int32_t *pr = (int32_t *)malloc((size_t)n_found * (size_t)n_found * sizeof(int32_t));
+        double wd = 0.0;
+        rc = (sg && pr) ? aim_sym_double_group_signs(found_out, sg, pr, &wd) : AIM_ERR_NOMEM;
+        free(sg); free(pr);
+        if (rc != AIM_OK) {
+            sym_orb_why(why, why_cap, "the lifts of the operations of the nuclear frame do not form a double group");
+            aim_sym_spinor_destroy(sp);
+            aim_sym_group_free(found_out);
+            return rc == AIM_ERR_NOMEM ? rc : AIM_ERR_UNSUPPORTED;
+        }
+    }
+    for (int32_t k = 0; k < n_found; ++k) {
+        memset(&reports[k], 0, sizeof(reports[k]));
+        reports[k].found_index = k;
+        reports[k].kept = (k == 0);
+        reports[k].worst_obs = AIM_SYM_OBS_UNITARY;
+        aim_sym_op_label(&found_out->ops[k], reports[k].name, sizeof(reports[k].name));
+    }
+    const size_t mm = (size_t)aim_sym_spinor_count(sp) * (size_t)aim_sym_spinor_count(sp);
+    double *Ur = (double *)malloc(mm * sizeof(double)), *Ui = (double *)malloc(mm * sizeof(double));
+    int32_t out_rc = (Ur && Ui) ? AIM_OK : AIM_ERR_NOMEM;
+    for (int32_t k = 1; k < n_found && out_rc == AIM_OK; ++k) {
+        aim_sym_spinor_report r;
+        rc = aim_sym_spinor_op_matrix(sp, found_out, k, Ur, Ui, &r);
+        if (rc == AIM_ERR_UNSUPPORTED) {
+            char msg[200];
+            snprintf(msg, sizeof(msg), "the basis is not mapped onto itself by %s (best fit of the image shells %.1e)",
+                     reports[k].name, r.res_closure);
+            sym_orb_why(why, why_cap, msg);
+            out_rc = AIM_ERR_UNSUPPORTED;
+            break;
+        }
+        if (rc != AIM_OK) { out_rc = rc; break; }
+        const double rl = r.res_leak / density_tol, ro = r.res_occupation / density_tol;
+        double ratio = rl;
+        int32_t obs = AIM_SYM_OBS_UNITARY;
+        if (ro > ratio) { ratio = ro; obs = AIM_SYM_OBS_OCCUPATION; }
+        if (!isfinite(ratio)) ratio = INFINITY;
+        reports[k].res_leak = r.res_leak;
+        reports[k].res_unitary = r.res_unitary;
+        reports[k].res_occupation = r.res_occupation;
+        reports[k].res_closure = r.res_closure;
+        reports[k].ratio = ratio;
+        reports[k].worst_obs = obs;
+        reports[k].kept = (ratio <= 1.0);
+        reports[k].near_miss = (ratio > 1.0 && ratio <= 1e3);
+    }
+    free(Ur); free(Ui);
+    aim_sym_spinor_destroy(sp);
+    if (out_rc != AIM_OK) { aim_sym_group_free(found_out); return out_rc; }
+    return AIM_OK;
+}
+
+#endif /* AIM_HAVE_HDF5 */

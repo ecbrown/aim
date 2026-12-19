@@ -63,7 +63,16 @@ Automated engineering agents and verification workflows are first-class citizens
      or whose basis is not mapped onto itself keeps the *sampling* test (a stencil of probe points: $\rho$,
      $\nabla\rho$, $\nabla\nabla\rho$, $G$, $K$, spin density, current, 1-RDM and XC pair terms) with a site-local sentinel
      (eight points about the representative of every atom orbit at 0.3 of its nearest-neighbour distance, evaluated against
-     their images); the report labels it "sampling" and says why the orbitals were not used. The density is held to ten times the SCF density
+     their images); the report labels it "sampling" and says why the orbitals were not used. The Kramers spinors of a
+     four-component state have the same proof: an operation acts on both components by the SU(2) lift of its proper part
+     (a quaternion with the scalar part $\geq 0$, so that $u\,\sigma_k u^{\dagger} = \sum_b R_{bk}\sigma_b$ and the spin turns as an
+     axial vector), the small component carries the parity of an improper operation, and the primitives of each component basis
+     map onto shells as for orbitals. The lifts multiply as the operations do up to a sign, and the table of signs is checked
+     to be a cocycle (the double group, `aim_sym_double_group_signs`); the matrices of the group on the occupied spinors are
+     held to the same leakage and to the commutator with the 1-RDM, which is where a state whose spin frame is the laboratory's
+     (a spin-polarized spinor, or the tilted test pair) loses operations that $\rho$, $\nabla\rho$ and $\mathbf{j}$ keep. The
+     sampling test remains for four-component states with a correlated pair density or a basis that is not on complete shells,
+     and says so. The density is held to ten times the SCF density
      convergence that the state declares (`<AIM SCF Density Convergence>` in WFX, `/system/scf_density_convergence` in AIM-H5;
      the native SCF declares its gradient tolerance), to `1e-8` when none is declared, and `--sym-state-tol` overrides both.
      Declared fields and masses are held to `sym.state_tol` and the atoms to `sym.geom_tol`. Nothing is symmetrized: an
@@ -72,8 +81,9 @@ Automated engineering agents and verification workflows are first-class citizens
      would certify it.
    - **The group is chosen from the declared Hamiltonian first and verified on the state.** Parity-violating terms remove
      improper operations; a magnetic field keeps the field-preserving operations (time reversal is antiunitary and is
-     reported as not evaluated); point charges, ghosts and embedding that are not listed as centres, and the spinor double
-     group, are not visible in the metadata and are reported as not evaluated, never silently.
+     reported as not evaluated); point charges, ghosts and embedding that are not listed as centres are not visible in the
+     metadata and are reported as not evaluated, never silently, and so is the spinor double group wherever the sampling test
+     is used.
    - **Sites.** A stage that works with derived sites (attractors, critical points, partition centres) uses the operations
      that take its sites onto its sites within `sym.site_tol` (default: the larger of $10\,$`sym.geom_tol` and $100$ times
      the state tolerance in use), closed to a group, and records the operations it leaves out. One site off its image costs

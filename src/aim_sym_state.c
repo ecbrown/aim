@@ -591,7 +591,10 @@ static void sym_build_summary(aim_sym_state *st)
                           st->used.schoenflies, (int)st->n_used, (int)st->n_found);
     if (st->n_used != st->n_found) n += (size_t)snprintf(b + n, cap - n, " (the frame has %s)", st->found.schoenflies);
     n += (size_t)snprintf(b + n, cap - n, "; certificate %s%s", cert, st->sentinel ? " with site sentinel" : "");
-    if (st->certificate_kind == AIM_SYM_CERT_ORBITAL) {
+    if (st->certificate_kind == AIM_SYM_CERT_ORBITAL && st->kind == AIM_SYM_KIND_4C) {
+        n += (size_t)snprintf(b + n, cap - n, " (the occupied spinors map onto themselves under the SU(2) lift of each "
+                              "operation, the small component with its parity)");
+    } else if (st->certificate_kind == AIM_SYM_CERT_ORBITAL) {
         n += (size_t)snprintf(b + n, cap - n, " (the occupied orbitals of each spin map onto themselves)");
     } else if (st->orbital_why[0]) {
         n += (size_t)snprintf(b + n, cap - n, " (no orbital proof: %s)", st->orbital_why);
@@ -796,30 +799,45 @@ AIM_INTERNAL int32_t aim_sym_state_build_4c(const aim_ctx *ctx, const aim_wfx_4c
     st->certificate_kind = AIM_SYM_CERT_SAMPLING;
     st->residuals = 0;
     st->sentinel = 0;
-    int32_t rc = aim_sym_detect_atoms(density->atomic_Z, density->nuclear_zeta, density->em_efield, density->em_bfield,
-                                      density->n_atoms, density->atom_xyz, st->tols.geom_tol, st->tols.field_tol,
-                                      &st->found);
-    if (rc != AIM_OK) { aim_sym_state_free(st); free(rep); return rc; }
-    aim_sym_group cert;
-    rc = aim_sym_detect_4c(ctx, density, &cert);
-    if (rc != AIM_OK) { aim_sym_state_free(st); free(rep); return rc; }
-    aim_sym_count_certificate(ctx);
-    st->certificates = 1;
+    /* where the spinors and the 1-RDM are the state, the proof is the representation matrix of each operation on the occupied
+     * spinors (SU(2) on the spin of both components, the parity of the small one; aim_sym_orbital.c); the stencil of
+     * aim_sym_detect_4c is for the states that does not cover (a correlated pair density, a basis that is not on shells) */
+    int32_t rc = aim_sym_certify_4c_orbital(density, st->tols.geom_tol, st->tols.field_tol, st->tols.state_tol, &st->found, rep,
+                                            st->orbital_why, sizeof(st->orbital_why));
     uint8_t keep[AIM_SYM_MAX_OPS];
     memset(keep, 0, sizeof(keep));
     keep[0] = 1;
-    for (int32_t k = 0; k < st->found.n_ops; ++k) {
-        memset(&rep[k], 0, sizeof(rep[k]));
-        rep[k].found_index = k;
-        rep[k].ratio = NAN;
-        rep[k].worst_obs = AIM_SYM_OBS_RHO;
-        if (k == 0) { rep[k].kept = 1; rep[k].ratio = 0.0; snprintf(rep[k].name, sizeof(rep[k].name), "E"); continue; }
-        rep[k].kept = sym_find_op(&cert, st->found.ops[k].R) >= 0;
-        keep[k] = (uint8_t)rep[k].kept;
-        snprintf(rep[k].name, sizeof(rep[k].name), "%s",
-                 st->found.ops[k].is_mirror ? "sigma" : (st->found.ops[k].det > 0.0 ? "C" : "S"));
+    if (rc == AIM_OK) {
+        st->certificate_kind = AIM_SYM_CERT_ORBITAL;
+        st->residuals = 1;
+        aim_sym_count_certificate(ctx);
+        st->certificates = 1;
+        for (int32_t k = 0; k < st->found.n_ops; ++k) keep[k] = (uint8_t)(rep[k].kept != 0);
+        keep[0] = 1;
+    } else if (rc == AIM_ERR_UNSUPPORTED) {
+        rc = aim_sym_detect_atoms(density->atomic_Z, density->nuclear_zeta, density->em_efield, density->em_bfield,
+                                  density->n_atoms, density->atom_xyz, st->tols.geom_tol, st->tols.field_tol, &st->found);
+        if (rc != AIM_OK) { aim_sym_state_free(st); free(rep); return rc; }
+        aim_sym_group cert;
+        rc = aim_sym_detect_4c(ctx, density, &cert);
+        if (rc != AIM_OK) { aim_sym_state_free(st); free(rep); return rc; }
+        aim_sym_count_certificate(ctx);
+        st->certificates = 1;
+        for (int32_t k = 0; k < st->found.n_ops; ++k) {
+            memset(&rep[k], 0, sizeof(rep[k]));
+            rep[k].found_index = k;
+            rep[k].ratio = NAN;
+            rep[k].worst_obs = AIM_SYM_OBS_RHO;
+            if (k == 0) { rep[k].kept = 1; rep[k].ratio = 0.0; snprintf(rep[k].name, sizeof(rep[k].name), "E"); continue; }
+            rep[k].kept = sym_find_op(&cert, st->found.ops[k].R) >= 0;
+            keep[k] = (uint8_t)rep[k].kept;
+            snprintf(rep[k].name, sizeof(rep[k].name), "%s",
+                     st->found.ops[k].is_mirror ? "sigma" : (st->found.ops[k].det > 0.0 ? "C" : "S"));
+        }
+        aim_sym_group_free(&cert);
+    } else {
+        aim_sym_state_free(st); free(rep); return rc;
     }
-    aim_sym_group_free(&cert);
     /* a parity-violating term in the declared Hamiltonian leaves the proper rotations alone */
     {
         char lab[sizeof(density->hamiltonian)];
@@ -839,9 +857,16 @@ AIM_INTERNAL int32_t aim_sym_state_build_4c(const aim_ctx *ctx, const aim_wfx_4c
     st->n_antiunitary = sym_count_antiunitary(density->atomic_Z, density->nuclear_zeta, density->em_efield,
                                               density->em_bfield, density->n_atoms, density->atom_xyz, &st->tols);
     if (st->n_antiunitary > 0) sym_note(st, "time-reversal operations (B reverses) are not used");
-    sym_note(st, "no SU(2) rotation of the spinors, double group or time reversal: the group is that of rho, j and the pair density");
+    if (st->certificate_kind == AIM_SYM_CERT_ORBITAL) {
+        sym_note(st, "double group: the SU(2) lifts of the operations multiply as the operations do up to the sign of the group "
+                     "(verified); time reversal is not used");
+    } else {
+        sym_note(st, "no SU(2) rotation of the spinors, double group or time reversal: the group is that of rho, j and the pair density");
+    }
     sym_note(st, "parity-violating property tags are not read; only the Hamiltonian label is");
-    sym_note(st, "per-operation residuals are not measured for a four-component state (pass/fail certificate)");
+    if (st->certificate_kind != AIM_SYM_CERT_ORBITAL) {
+        sym_note(st, "per-operation residuals are not measured for a four-component state (pass/fail certificate)");
+    }
     (void)aim_sym_keep_closure(&st->found, keep, NULL);
     rc = aim_sym_group_subset(&st->found, keep, &st->used);
     if (rc != AIM_OK) { aim_sym_state_free(st); free(rep); return rc; }
