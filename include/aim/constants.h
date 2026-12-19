@@ -134,7 +134,7 @@
     X(AIM_M_MUON_AU,          "m_mu/m_e",                       "1",             1, 4.6e-6)                 \
     X(AIM_ME_U,               "m_e in u",                       "u",             1, 9.7e-15)                \
     X(AIM_AMU_AU,             "u/m_e",                          "1",             2, 0.0)                    \
-    X(AIM_G_ELECTRON,         "|g_e|",                          "1",             1, 3.6e-13)                \
+    X(AIM_G_ELECTRON,         "g_e, magnitude",                 "1",             1, 3.6e-13)                \
     X(AIM_G_PROTON,           "g_p",                            "1",             1, 1.6e-9)                 \
     X(AIM_G_DEUTERON,         "g_d",                            "1",             1, 2.2e-9)                 \
     X(AIM_G_TRITON,           "g_t",                            "1",             1, 1.2e-8)                 \

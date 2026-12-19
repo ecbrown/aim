@@ -61,6 +61,51 @@ static void fputs_adoc_cell(FILE *fp, const char *s)
     }
 }
 
+/* The physical constants of include/aim/constants.h, as the table of record AIM_CONSTANTS_TABLE lists them */
+typedef struct manual_constant {
+    const char *macro;
+    double      value;
+    const char *symbol;
+    const char *unit;
+    int         kind;
+    double      uncertainty;
+} manual_constant;
+#define MANUAL_CONSTANT_ROW(m, symbol, unit, kind, unc) {#m, (double)(m), symbol, unit, kind, unc},
+static const manual_constant manual_constants[] = {AIM_CONSTANTS_TABLE(MANUAL_CONSTANT_ROW)};
+#undef MANUAL_CONSTANT_ROW
+
+/* The shortest decimal text that reads back as the same double */
+static void shortest_double(double v, char *out, size_t cap)
+{
+    for (int digits = 6; digits <= 17; ++digits) {
+        snprintf(out, cap, "%.*g", digits, v);
+        if (strtod(out, NULL) == v) return;
+    }
+}
+
+static void write_constants_table(FILE *ft)
+{
+    static const char *const kinds[3] = {"exact (SI)", "CODATA", "derived"};
+    fprintf(ft, "\n[[tbl-physical-constants]]\n.Physical constants of `aim` (CODATA %d, `include/aim/constants.h`)\n"
+                "[cols=\"3,3,3,2,2,2\",options=\"header\"]\n"
+                "|===\n"
+                "| Macro | Quantity | Value | Unit | Standard uncertainty | Kind\n",
+            (int)AIM_CODATA_EDITION);
+    for (size_t i = 0; i < sizeof(manual_constants) / sizeof(manual_constants[0]); ++i) {
+        const manual_constant *k = &manual_constants[i];
+        char value[64], unc[64];
+        shortest_double(k->value, value, sizeof(value));
+        if (k->kind == 1) snprintf(unc, sizeof(unc), "%.1e", k->uncertainty);
+        else snprintf(unc, sizeof(unc), "%s", k->kind == 0 ? "exact" : "from the rows above");
+        fprintf(ft, "| `%s` | `", k->macro);
+        fputs_adoc_cell(ft, k->symbol);
+        fprintf(ft, "` | `%s` | `", value);
+        fputs_adoc_cell(ft, k->unit);
+        fprintf(ft, "` | %s | %s\n", unc, kinds[k->kind >= 0 && k->kind <= 2 ? k->kind : 1]);
+    }
+    fprintf(ft, "|===\n");
+}
+
 static void close_output(FILE *fp, const char *path)
 {
     int failed = ferror(fp);
@@ -2563,6 +2608,7 @@ int main(int argc, char **argv)
         fputc('\n', ft);
     }
     fprintf(ft, "|===\n");
+    write_constants_table(ft);
     close_output(ft, pt_path);
 
     /* Write generated/cli-parameters.adoc across every live parameter domain. */

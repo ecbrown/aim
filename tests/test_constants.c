@@ -174,6 +174,15 @@ static void test_table(void)
 /* 2. CONVENTIONS.md                                                                                              */
 /* ------------------------------------------------------------------------------------------------------------- */
 
+/* The shortest decimal text that reads back as the same double (what the table of CONVENTIONS.md prints) */
+static void shortest(double v, char *out, size_t cap)
+{
+    for (int digits = 6; digits <= 17; ++digits) {
+        snprintf(out, cap, "%.*g", digits, v);
+        if (strtod(out, NULL) == v) return;
+    }
+}
+
 static void test_conventions_table(void)
 {
     char path[1024];
@@ -216,11 +225,18 @@ static void test_conventions_table(void)
     const char *sec_end = sec ? strstr(sec, "\n## 4.") : NULL;
     CHECK(sec && sec_end, "CONVENTIONS.md has no Section 3.1");
     if (sec && sec_end) {
+        static const char *const kind_text[3] = {"exact", "CODATA %d", "derived"};
         for (size_t i = 0; i < N_ROWS; ++i) {
-            char cell[96];
-            snprintf(cell, sizeof(cell), "| `%s` |", rows[i].name);
-            const char *c = strstr(sec, cell);
-            CHECK(c && c < sec_end, "Section 3.1 of CONVENTIONS.md lacks the row of %s", rows[i].name);
+            /* the whole row, with the value and uncertainty of the header, as the table of record prints it */
+            char value[64], unc[64], kind[32], row[512];
+            shortest(rows[i].value, value, sizeof(value));
+            if (rows[i].kind == 1) snprintf(unc, sizeof(unc), "%.1e", rows[i].unc);
+            else snprintf(unc, sizeof(unc), "%s", rows[i].kind == 0 ? "exact" : "from the rows above");
+            snprintf(kind, sizeof(kind), kind_text[rows[i].kind], AIM_CODATA_EDITION);
+            snprintf(row, sizeof(row), "| `%s` | %s | %s | %s | %s | %s |", rows[i].name, rows[i].symbol, value,
+                     rows[i].unit, unc, kind);
+            const char *c = strstr(sec, row);
+            CHECK(c && c < sec_end, "Section 3.1 of CONVENTIONS.md lacks the row %s", row);
         }
     }
     const char *u = json ? strstr(json, "\"c_au\":") : NULL;

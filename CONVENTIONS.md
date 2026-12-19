@@ -135,7 +135,7 @@ Every physical constant that `aim` itself uses is defined once, in `include/aim/
 | `AIM_M_MUON_AU` | m_mu/m_e | 206.7682827 | 1 | 4.6e-06 | CODATA 2022 |
 | `AIM_ME_U` | m_e in u | 0.0005485799090441 | u | 9.7e-15 | CODATA 2022 |
 | `AIM_AMU_AU` | u/m_e | 1822.8884862781415 | 1 | from the rows above | derived |
-| `AIM_G_ELECTRON` | |g_e| | 2.00231930436092 | 1 | 3.6e-13 | CODATA 2022 |
+| `AIM_G_ELECTRON` | g_e, magnitude | 2.00231930436092 | 1 | 3.6e-13 | CODATA 2022 |
 | `AIM_G_PROTON` | g_p | 5.5856946893 | 1 | 1.6e-09 | CODATA 2022 |
 | `AIM_G_DEUTERON` | g_d | 0.8574382335 | 1 | 2.2e-09 | CODATA 2022 |
 | `AIM_G_TRITON` | g_t | 5.95792493 | 1 | 1.2e-08 | CODATA 2022 |
