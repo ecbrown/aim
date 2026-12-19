@@ -16,8 +16,14 @@
  *   4. the density-fitted cartoon of a helium atom: one attractor, the grid route of the partition.
  *   5. the HeH+ that the Windows check ran (a DIRAC Levy-Leblond file, tests/data/heh_dirac_levy_leblond_rhf.wfx; the
  *      proton has no attractor, so the one basin is integrated on the grid route of the partition): the same.
+ *   6. the basin interaction energies of a whole project run (the exact density of water, whose basins are the zero-flux
+ *      streams, and its density-fitted cartoon, whose basins are the partition): the one-electron V_ne, the Hartree and
+ *      exchange-correlation V_ee, their error estimates and the basin integrals, bit for bit at 1, 2, 4 and 8 threads
+ *      and in a second run at 8. The samples reach the sink of the BIE in the order of the work items (fixed blocks of
+ *      rays or grid points), and the sums of the BIE are formed over fixed blocks of consecutive samples: neither depends
+ *      on the number of threads or on which thread took which block.
  *
- * With an argument the test runs one section: heh, water, helium, dirac.
+ * With an argument the test runs one section: heh, water, helium, dirac, bie_water, bie_cartoon.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -29,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CHECK(c, ...) \
     do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
@@ -159,6 +166,120 @@ static int cartoon_by_threads(const char *name, const aim_wfn *cw, double tol, i
 }
 
 
+#ifdef AIM_HAVE_HDF5
+/* the BIE terms of a project run: the basin table (populations, dipoles, kinetic integrals, V_BIE, E_BIE) and the matrices of
+ * the BIE stage with their error estimates */
+enum { BIE_N = 8, BIE_NAMES = 7 };
+static const char *const bie_names[BIE_NAMES] = {"V_ne_electron", "V_ee_hartree", "V_ee_xc", "V_nn_half",
+                                                 "error_estimate_V_ee_hartree", "error_estimate_V_ee_xc", "e_intra"};
+
+typedef struct bie_terms {
+    int32_t n;
+    int32_t rc;
+    aim_atom_result atoms[BIE_N];
+    aim_basin_error errors[BIE_N];
+    double v[BIE_NAMES][BIE_N];
+    int32_t has_name[BIE_NAMES];
+} bie_terms;
+
+static int bie_run(const char *wfx, const char *tag, int32_t df_only, int32_t n_threads, double tol, double scale, bie_terms *out)
+{
+    char h5[512];
+    (void)snprintf(h5, sizeof(h5), "%s/test_flow_determinism_%s_%d.aimh5", AIM_BINARY_DIR, tag, (int)n_threads);
+    (void)remove(h5);
+    CHECK(aim_wfx_to_h5(wfx, h5) == AIM_OK, "%s: WFX to AIM-H5", tag);
+    aim_ctx *ctx = make_ctx(n_threads);
+    CHECK(ctx != NULL, "context");
+    CHECK(aim_ctx_set_param_str(ctx, "obs.aom_mode", "off", NULL, 0) == AIM_OK, "no AOM");
+    if (df_only) CHECK(aim_ctx_set_df_mode(ctx, AIM_DF_MODE_ONLY) == AIM_OK, "the density fit only");
+    aim_h5_project_options po;
+    memset(&po, 0, sizeof(po));
+    po.compute_bie = AIM_H5_BIE_ON;
+    po.population_tolerance = tol;
+    po.scale_factor = scale;
+    int32_t ncp = 0, nat = 0;
+    const time_t t0 = time(NULL);
+    memset(out, 0, sizeof(*out));
+    out->rc = aim_h5_run_project_ext(ctx, h5, &po, &ncp, &nat);
+    const long secs = (long)(time(NULL) - t0);
+    CHECK(out->rc == AIM_OK || out->rc == AIM_ERR_CONVERGE, "%s at %d threads: project run rc %d", tag, (int)n_threads, (int)out->rc);
+    int32_t has_bie = 0;
+    CHECK(aim_h5_read_basins(h5, &out->n, &has_bie, BIE_N, out->atoms, out->errors) == AIM_OK && out->n >= 1 && out->n <= BIE_N &&
+              has_bie,
+          "%s at %d threads: the basin table", tag, (int)n_threads);
+    for (int q = 0; q < BIE_NAMES; ++q) {
+        int32_t nr = 0, nc = 0;
+        if (aim_h5_read_bie_matrix(h5, bie_names[q], &nr, &nc, BIE_N, out->v[q]) == AIM_OK && nr >= 1) out->has_name[q] = 1;
+    }
+    CHECK(out->has_name[0] && out->has_name[1] && out->has_name[2], "%s: V_ne, V_H and V_xc are in the file", tag);
+    printf("  %s at %d thread%s: %ld s, %d basins, E_BIE of the first %.15g, V_H %.15g, V_xc %.15g\n", tag, (int)n_threads,
+           n_threads == 1 ? "" : "s", secs, (int)out->n, out->atoms[0].E_BIE, out->v[1][0], out->v[2][0]);
+    fflush(stdout);
+    aim_ctx_destroy(ctx);
+    (void)remove(h5);
+    return 0;
+}
+
+/* every double of the table, bit for bit: the first one that differs, or NULL */
+static const char *bie_first_difference(const bie_terms *a, const bie_terms *b, int32_t *which, int32_t *q_out)
+{
+    *which = -1;
+    *q_out = -1;
+    if (a->n != b->n) return "the number of basins";
+    if (a->rc != b->rc) return "the return code";
+    for (int32_t i = 0; i < a->n; ++i) {
+        const aim_atom_result *x = &a->atoms[i], *y = &b->atoms[i];
+        *which = i;
+        if (!same_atom(x, y)) return "the basin integrals";
+        if (!same_double(x->V_BIE, y->V_BIE)) return "V_BIE";
+        if (!same_double(x->E_BIE, y->E_BIE)) return "E_BIE";
+        if (!same_double(x->dV_surf, y->dV_surf)) return "dV_surf";
+        if (a->errors[i].n_points != b->errors[i].n_points) return "the number of points";
+        if (!same_double(a->errors[i].radial_error_N, b->errors[i].radial_error_N) ||
+            !same_double(a->errors[i].radial_error_L, b->errors[i].radial_error_L))
+            return "the radial errors";
+    }
+    for (int q = 0; q < BIE_NAMES; ++q) {
+        *q_out = q;
+        if (a->has_name[q] != b->has_name[q]) return "a matrix that is in one file only";
+        for (int32_t i = 0; i < a->n && a->has_name[q]; ++i) {
+            *which = i;
+            if (!same_double(a->v[q][i], b->v[q][i])) return bie_names[q];
+        }
+    }
+    *which = -1;
+    *q_out = -1;
+    return NULL;
+}
+
+/* the whole project run with the BIE at 1, 2, 4 and 8 threads and again at 8, bit for bit */
+static int bie_by_threads(const char *wfx, const char *tag, int32_t df_only, double tol, double scale)
+{
+    static const int32_t threads[5] = {1, 2, 4, 8, 8};
+    bie_terms ref;
+    memset(&ref, 0, sizeof(ref));
+    for (int run = 0; run < 5; ++run) {
+        bie_terms cur;
+        if (bie_run(wfx, tag, df_only, threads[run], tol, scale, &cur)) return 1;
+        if (run == 0) {
+            ref = cur;
+            continue;
+        }
+        int32_t which = -1, q = -1;
+        const char *d = bie_first_difference(&cur, &ref, &which, &q);
+        if (d) {
+            const double a = q >= 0 && which >= 0 ? cur.v[q][which] : which >= 0 ? cur.atoms[which].E_BIE : 0.0;
+            const double b = q >= 0 && which >= 0 ? ref.v[q][which] : which >= 0 ? ref.atoms[which].E_BIE : 0.0;
+            CHECK(0, "%s at %d threads (run %d): %s of basin %d differs from the 1-thread run: %.17g against %.17g (E_BIE %.17g / %.17g)",
+                  tag, (int)threads[run], run, d, (int)which, a, b, which >= 0 ? cur.atoms[which].E_BIE : 0.0,
+                  which >= 0 ? ref.atoms[which].E_BIE : 0.0);
+        }
+    }
+    printf("ok: BIE of %s, 1 / 2 / 4 / 8 threads and a second run at 8: the basin table and %d BIE matrices bit for bit\n", tag, (int)BIE_NAMES);
+    fflush(stdout);
+    return 0;
+}
+#endif
 
 static int wants(int argc, char **argv, const char *section)
 {
@@ -234,6 +355,21 @@ int main(int argc, char **argv)
         if (basins_by_threads("HeH+ (DIRAC Levy-Leblond file)", w, 5e-5, 1, 1)) return 1;
         aim_wfn_destroy(w);
     }
+#ifdef AIM_HAVE_HDF5
+    /* 6. the BIE of a whole project run: the exact density of water (the zero-flux streams) and its cartoon (the partition) */
+    if (wants(argc, argv, "bie_water") || wants(argc, argv, "bie_cartoon")) {
+        const double Z[3] = {8.0, 1.0, 1.0};
+        const double xyz[9] = {0.0, 0.0, 0.22, 0.0, 1.43, -0.89, 0.0, -1.43, -0.89};
+        aim_wfn *w = aim_wfn_from_geometry(ctx, 3, Z, xyz, 0, 1, &e);
+        CHECK(w != NULL, "native RHF of water");
+        const char *wfx = AIM_BINARY_DIR "/test_flow_determinism_water.wfx";
+        CHECK(aim_wfn_write_wfx3(w, wfx) == AIM_OK, "write the WFX of water");
+        if (wants(argc, argv, "bie_water") && bie_by_threads(wfx, "water", 0, 1e-2, 0.6)) return 1;
+        if (wants(argc, argv, "bie_cartoon") && bie_by_threads(wfx, "cartoon", 1, 0.0, 0.6)) return 1;
+        (void)remove(wfx);
+        aim_wfn_destroy(w);
+    }
+#endif
     aim_ctx_destroy(ctx);
     printf("PASS: the integrals of the flow are the same bit for bit at every number of threads\n");
     return 0;
