@@ -1246,7 +1246,7 @@ AIM_INTERNAL int32_t aim_gasscf_ci_apply_1e(
 }
 
 static int32_t aim_gas_eval_ao_and_eri(
-    aim_ctx *ctx, const aim_ints *ints, int32_t nao, int32_t n_mo,
+    aim_ctx *ctx, const aim_ints *ints, aim_gas_sym *gs, int32_t nao, int32_t n_mo,
     int32_t n_inact, int32_t n_act, const double *C_mo,
     const double *h_ao, double v_nn, const double *gamma1_act,
     double *F_inact_ao, double *F_act_ao, double *h_eff_act,
@@ -1273,7 +1273,7 @@ static int32_t aim_gas_eval_ao_and_eri(
         if (rc == AIM_OK) rc = aim_dgemm(1, 0, nao, nao, n_act, 1.0, C_ac, tmp, 0.0, D_pack + nn);
     }
     if (rc == AIM_OK && ints) {
-        rc = aim_ints_jk(ctx, ints, 2, D_pack, 0.0, J_pack, K_pack, NULL);
+        rc = aim_gas_sym_jk(gs, ctx, ints, AIM_GAS_PASS_FOCK, 2, D_pack, J_pack, K_pack);
     }
     if (rc == AIM_OK) {
         memcpy(F_inact_ao, h_ao, nn * sizeof(double));
@@ -1314,7 +1314,7 @@ static int32_t aim_gas_eval_ao_and_eri(
             }
             if (rc != AIM_OK) break;
         }
-        if (rc == AIM_OK) rc = aim_ints_jk(ctx, ints, n_ap, M_ap, 0.0, J_ap_out, NULL, NULL);
+        if (rc == AIM_OK) rc = aim_gas_sym_jk(gs, ctx, ints, AIM_GAS_PASS_PAIR, n_ap, M_ap, J_ap_out, NULL);
         free(M_ap);
         if (rc == AIM_OK) {
             memset(eri_act, 0, na * na * na * na * sizeof(double));
@@ -1676,6 +1676,10 @@ aim_wfn *aim_wfn_run_gasscf(
         return NULL;
     }
 
+    /* the point group of the integrals: the Fock passes below build one shell quartet per orbit of it when their densities
+     * are invariant (aim_gasscf_sym.c); sym.mode report and off build as always */
+    aim_gas_sym *gs = aim_gas_sym_create(ctx, rw, ints, S, h_ao);
+
     /* Evaluate seed SCF energy and canonicalize closed + IVO virtual orbitals */
     double e_seed = v_nn;
     double *D_a = (double *)calloc(nn, sizeof(double));
@@ -1690,7 +1694,7 @@ aim_wfn *aim_wfn_run_gasscf(
         if (Da_pair) {
             memcpy(Da_pair, D_a, nn * sizeof(double));
             memcpy(Da_pair + nn, D_b, nn * sizeof(double));
-            if (ints) aim_ints_jk(ctx, ints, 2, Da_pair, 0.0, J_s, K_s, NULL);
+            if (ints) aim_gas_sym_jk(gs, ctx, ints, AIM_GAS_PASS_FOCK, 2, Da_pair, J_s, K_s);
             free(Da_pair);
         }
         for (size_t u = 0; u < nn; ++u) {
@@ -1729,7 +1733,7 @@ aim_wfn *aim_wfn_run_gasscf(
             double *cnew = (double *)malloc(nv * (size_t)nao * sizeof(double));
             if (Kv && tmp && ksub && kev && kU && cnew) {
                 const double *C_virt = C_seed + (size_t)n_occ_s * (size_t)nao;
-                if (aim_ints_jk(ctx, ints, 1, D_a, 0.0, NULL, Kv, NULL) == AIM_OK &&
+                if (aim_gas_sym_jk(gs, ctx, ints, AIM_GAS_PASS_FOCK, 1, D_a, NULL, Kv) == AIM_OK &&
                     aim_dgemm(0, 0, n_virt, nao, nao, 1.0, C_virt, Kv, 0.0, tmp) == AIM_OK &&
                     aim_dgemm(0, 1, n_virt, n_virt, nao, 1.0, tmp, C_virt, 0.0, ksub) == AIM_OK) {
                     /* Negate so aim_dsyev ascending order places highest-exchange correlating virtuals first */
@@ -1759,7 +1763,7 @@ aim_wfn *aim_wfn_run_gasscf(
         for (int32_t g = 0; g < n_gas; ++g) {
             if (spec_opt->gas_norb[g] < 1 || spec_opt->cum_min[g] < 0 ||
                 spec_opt->cum_max[g] < spec_opt->cum_min[g]) {
-                free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
+                free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_gas_sym_destroy(gs); aim_wfn_destroy(owned_seed);
                 return NULL;
             }
             gas_norb[g] = spec_opt->gas_norb[g];
@@ -1768,14 +1772,14 @@ aim_wfn *aim_wfn_run_gasscf(
             n_act += gas_norb[g];
         }
         if (cum_min[n_gas - 1] != cum_max[n_gas - 1]) {
-            free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
+            free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_gas_sym_destroy(gs); aim_wfn_destroy(owned_seed);
             return NULL;
         }
         n_act_e = cum_min[n_gas - 1];
         if (spec_opt->n_inactive >= 0) n_inact = spec_opt->n_inactive;
         else {
             if (n_elec < n_act_e || ((n_elec - n_act_e) & 1) != 0) {
-                free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
+                free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_gas_sym_destroy(gs); aim_wfn_destroy(owned_seed);
                 return NULL;
             }
             n_inact = (n_elec - n_act_e) / 2;
@@ -1835,7 +1839,7 @@ aim_wfn *aim_wfn_run_gasscf(
         2 * n_inact + n_act_e != n_elec ||
         n_act_a + n_act_b != n_act_e || n_act_a < 0 || n_act_b < 0 ||
         n_act_a > n_act || n_act_b > n_act) {
-        free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
+        free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_gas_sym_destroy(gs); aim_wfn_destroy(owned_seed);
         return NULL;
     }
 
@@ -1843,13 +1847,13 @@ aim_wfn *aim_wfn_run_gasscf(
     int32_t n_det = 0;
     if (aim_gas_enumerate_dets(n_act, n_gas, gas_norb, cum_min, cum_max, n_act_a, n_act_b,
                                AIM_GAS_MAX_DETS, &det_a, &det_b, &n_det) != AIM_OK) {
-        free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
+        free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_gas_sym_destroy(gs); aim_wfn_destroy(owned_seed);
         return NULL;
     }
     aim_gas_ci_topo tp;
     if (aim_gas_build_ci_topo(n_act, n_det, det_a, det_b, two_spin_S, n_act_b, &tp) != AIM_OK) {
         free(det_a); free(det_b); free(S); free(h_ao); free(C_seed);
-        aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
+        aim_ints_destroy(ints); aim_gas_sym_destroy(gs); aim_wfn_destroy(owned_seed);
         return NULL;
     }
 
@@ -1886,7 +1890,7 @@ aim_wfn *aim_wfn_run_gasscf(
         free(J_ap); free(c0); free(c0_try); free(gamma1); free(gspin); free(gamma2);
         free(F_tot); free(F_gen); free(K_step);
         aim_gas_ci_topo_free(&tp); free(det_a); free(det_b);
-        free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
+        free(S); free(h_ao); free(C_seed); aim_ints_destroy(ints); aim_gas_sym_destroy(gs); aim_wfn_destroy(owned_seed);
         return NULL;
     }
 
@@ -1903,7 +1907,7 @@ aim_wfn *aim_wfn_run_gasscf(
     double e_in_vnn = v_nn, e_act = 0.0, e_tot = 0.0, s2_val = s2_target, g_max = 0.0;
     int converged = 0, macro_it = 0;
 
-    int32_t rc = aim_gas_eval_ao_and_eri(ctx, ints, nao, m, n_inact, n_act, C_mo,
+    int32_t rc = aim_gas_eval_ao_and_eri(ctx, ints, gs, nao, m, n_inact, n_act, C_mo,
                                          h_ao, v_nn, gamma1, F_in, F_ac, h_eff, eri_act,
                                          J_ap, &e_in_vnn);
     if (rc == AIM_OK) {
@@ -1912,7 +1916,7 @@ aim_wfn *aim_wfn_run_gasscf(
     }
     if (rc == AIM_OK) {
         aim_gas_ci_build_rdms(&tp, det_a, det_b, c0, gamma1, gspin, gamma2);
-        rc = aim_gas_eval_ao_and_eri(ctx, ints, nao, m, n_inact, n_act, C_mo,
+        rc = aim_gas_eval_ao_and_eri(ctx, ints, gs, nao, m, n_inact, n_act, C_mo,
                                      h_ao, v_nn, gamma1, F_in, F_ac, h_eff, eri_act,
                                      J_ap, &e_in_vnn);
         e_tot = e_in_vnn + e_act;
@@ -1959,7 +1963,7 @@ aim_wfn *aim_wfn_run_gasscf(
             }
             double ein_try = 0.0, eact_try = 0.0, s2_try = s2_target;
             memcpy(c0_try, c0, (size_t)n_det * sizeof(double));
-            if (aim_gas_eval_ao_and_eri(ctx, ints, nao, m, n_inact, n_act, C_try,
+            if (aim_gas_eval_ao_and_eri(ctx, ints, gs, nao, m, n_inact, n_act, C_try,
                                         h_ao, v_nn, gamma1, F_in, F_ac, h_eff, eri_act,
                                         J_ap, &ein_try) == AIM_OK &&
                 aim_gas_ci_solve_ground(&tp, det_a, det_b, h_eff, eri_act,
@@ -1970,7 +1974,7 @@ aim_wfn *aim_wfn_run_gasscf(
                     memcpy(C_mo, C_try, (size_t)m * (size_t)nao * sizeof(double));
                     memcpy(c0, c0_try, (size_t)n_det * sizeof(double));
                     aim_gas_ci_build_rdms(&tp, det_a, det_b, c0, gamma1, gspin, gamma2);
-                    rc = aim_gas_eval_ao_and_eri(ctx, ints, nao, m, n_inact, n_act, C_mo,
+                    rc = aim_gas_eval_ao_and_eri(ctx, ints, gs, nao, m, n_inact, n_act, C_mo,
                                                  h_ao, v_nn, gamma1, F_in, F_ac, h_eff, eri_act,
                                                  J_ap, &e_in_vnn);
                     e_act = eact_try;
@@ -2065,6 +2069,7 @@ aim_wfn *aim_wfn_run_gasscf(
                     st->ci_c0 = c0; c0 = NULL;
                     st->gamma1_act = gamma1; gamma1 = NULL;
                     st->gamma_spin_act = gspin; gspin = NULL;
+                    if (gs) st->sym = *aim_gas_sym_report_get(gs);
                     res->gasscf_state = st;
                 }
             }
@@ -2097,7 +2102,7 @@ aim_wfn *aim_wfn_run_gasscf(
     free(F_tot); free(F_gen); free(K_step);
     aim_gas_ci_topo_free(&tp); free(det_a); free(det_b);
     free(S); free(h_ao);
-    aim_ints_destroy(ints);
+    aim_ints_destroy(ints); aim_gas_sym_destroy(gs);
     aim_wfn_destroy(owned_seed);
     return res;
 }

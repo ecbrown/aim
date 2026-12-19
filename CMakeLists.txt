@@ -705,6 +705,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_selector_eval.c"
   "src/aim_xyz.c"
   "src/aim_gasscf.c"
+  "src/aim_gasscf_sym.c"
   "src/aim_ints_inventory.c"
   "src/aim_legacy.c"
   "src/aim_wfx_4c_engine.c"
@@ -1640,6 +1641,19 @@ foreach(_aim_grid_sym_case tetragonal supercell perturbed uniform report)
 endforeach()
 unset(_aim_grid_sym_case)
 
+# 9d. Symmetry item K. The point group in aim's own GASSCF (src/aim_gasscf_sym.c): the core Fock operators and the seed built
+#     from one shell quartet per orbit of the group, against the same GASSCF with --symmetry off (internal functions: static
+#     library, no hosted twin).
+add_executable(test_gasscf_sym_c tests/test_gasscf_sym.c)
+target_link_libraries(test_gasscf_sym_c PRIVATE aim_static)
+target_include_directories(test_gasscf_sym_c PRIVATE src)
+aim_apply_c_flags(test_gasscf_sym_c FALSE)
+foreach(_aim_gasscf_sym_case water ethylene n2 n2_66 o2 ch2)
+  add_test(NAME c_gasscf_sym_${_aim_gasscf_sym_case} COMMAND test_gasscf_sym_c ${_aim_gasscf_sym_case})
+  list(APPEND AIM_GASSCF_SYM_TESTS c_gasscf_sym_${_aim_gasscf_sym_case})
+endforeach()
+unset(_aim_gasscf_sym_case)
+
 # Match each threaded verification executable to its CTest allocation.
 get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(tgt IN LISTS AIM_ALL_TARGETS)
@@ -1672,6 +1686,8 @@ set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xy
 list(APPEND _aim_worker_tests ${AIM_SCF_SYM_TESTS})
 list(APPEND AIM_SLOW_TESTS c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshell c_scf_sym_alkane c_grid_sym_tetragonal
      c_grid_sym_supercell c_grid_sym_perturbed c_grid_sym_uniform)
+# symmetry item K: these tests own the configured AIM pool
+list(APPEND _aim_worker_tests ${AIM_GASSCF_SYM_TESTS})
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()

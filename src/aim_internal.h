@@ -163,6 +163,29 @@ typedef struct aim_bk_signed_permutation {
 #define AIM_OCC_TOL     1e-6 /* occupations this close to 0, 1 or 2 are integers (.wfn prints 7 decimals; DIRAC
                                   * natural orbitals carry 3e-7 of projection noise) */
 
+/* What the point group did in the GASSCF of a wavefunction (src/aim_gasscf_sym.c): the group of the integrals, the Fock
+ * passes that used it and the integral work against the work of the same passes in C1 (shell quartets, no screening).
+ * All zero for a state that did not come out of aim's own GASSCF; mode says which run it was. */
+typedef struct aim_gasscf_sym_report {
+    int32_t  mode;              /* AIM_SYM_MODE_*: the mode of the run (auto, report, off) */
+    int32_t  n_found;           /* operations of the nuclear frame and the declared fields, E included */
+    int32_t  n_basis;           /* of those, the operations that map the basis set onto itself */
+    int32_t  n_verified;        /* of those, the operations under which S and the core Hamiltonian are invariant */
+    char     label[16];         /* the group of the integrals ("C1": none) */
+    char     note[192];         /* what the group lost, in words (empty: nothing) */
+    double   integral_residual; /* worst relative residual of S and H under a kept operation */
+    int32_t  block_check;       /* -1 not run, 0 failed (the group was dropped), 1 passed */
+    int32_t  n_checked;         /* groups whose first reduced pass was checked on sampled blocks of explicit integrals */
+    uint32_t checked_sig[8];    /* their signatures */
+    double   block_error;       /* worst difference of a sampled block between the reduced and the explicit pass */
+    int32_t  n_used;            /* operations of the last reduced Fock pass */
+    double   density_defect;    /* worst invariance defect of a density that a reduced pass used */
+    int32_t  fock_builds, fock_reduced;   /* two-density J and K passes (core Fock, seed) and those that used the group */
+    int64_t  fock_computed, fock_equivalent;
+    int32_t  pair_builds, pair_reduced;   /* J passes of the pair densities of the active space, ... */
+    int64_t  pair_computed, pair_equivalent;
+} aim_gasscf_sym_report;
+
 typedef struct aim_gasscf_state {
     int32_t nao;
     int32_t n_mo;
@@ -188,6 +211,7 @@ typedef struct aim_gasscf_state {
     double *ci_c0;           /* [n_det] ground eigenstate CI coefficients */
     double *gamma1_act;      /* [n_act * n_act] spin-summed active 1-RDM */
     double *gamma_spin_act;  /* [n_act * n_act] active spin 1-RDM */
+    aim_gasscf_sym_report sym; /* what the point group did in the run that made this state */
 } aim_gasscf_state;
 
 /* The native RHF/ROHF stops when the largest orbital-gradient element is below this and the energy changes by less than
@@ -1777,6 +1801,20 @@ AIM_INTERNAL aim_wfn *aim_wfn_scf_shells_field(
     const double electric_field_xyz[3],
     double *scf_energy_out);
 AIM_INTERNAL void aim_gasscf_state_destroy(aim_gasscf_state *st);
+/* ---- The point group in aim's own GASSCF (src/aim_gasscf_sym.c) ----
+ * One object per run: the group of the integrals (the nuclear frame, the basis, S and the core Hamiltonian, as in the
+ * native SCF), the verified reduced Fock passes and their counts. A run with sym.mode report or off, or in C1, builds
+ * every pass as aim_ints_jk does. */
+typedef struct aim_gas_sym aim_gas_sym;
+enum { AIM_GAS_PASS_FOCK = 0, AIM_GAS_PASS_PAIR = 1 };
+AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
+    aim_ctx *ctx, const aim_wfn *rw, const aim_ints *ints, const double *S, const double *h_ao);
+AIM_INTERNAL void aim_gas_sym_destroy(aim_gas_sym *gs);
+AIM_INTERNAL const aim_gasscf_sym_report *aim_gas_sym_report_get(const aim_gas_sym *gs);
+/* aim_ints_jk at tau = 0 (J or K may be NULL), with the group of the densities when they are invariant */
+AIM_INTERNAL int32_t aim_gas_sym_jk(
+    aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t pass, int32_t n_dm, const double *D, double *J,
+    double *K);
 AIM_INTERNAL int32_t aim_gasscf_ci_apply_1e(
     const aim_gasscf_state *st,
     const double *M_act,
