@@ -1897,6 +1897,9 @@ AIM_INTERNAL int32_t aim_gas_sym_pair_j(
     aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t n_act, const double *C_act, int32_t n_ap, const double *M_ap,
     double *J_ap);
 AIM_INTERNAL void aim_gas_sym_final_check(aim_gas_sym *gs, const double *S, int32_t m, const double *C);
+/* the detail that aim_last_error_detail() returns (aim_error_detail.c): printf-style, truncated to the buffer */
+AIM_INTERNAL void aim_error_detail_clear(void);
+AIM_INTERNAL void aim_error_detail_set(const char *fmt, ...);
 /* aim_ints_jk at tau = 0 (J or K may be NULL), with the group of the densities when they are invariant */
 AIM_INTERNAL int32_t aim_gas_sym_jk(
     aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t pass, int32_t n_dm, const double *D, double *J,

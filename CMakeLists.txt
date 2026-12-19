@@ -706,6 +706,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_xyz.c"
   "src/aim_gasscf.c"
   "src/aim_gasscf_sym.c"
+  "src/aim_error_detail.c"
   "src/aim_ints_inventory.c"
   "src/aim_legacy.c"
   "src/aim_wfx_4c_engine.c"
@@ -1648,7 +1649,7 @@ add_executable(test_gasscf_sym_c tests/test_gasscf_sym.c)
 target_link_libraries(test_gasscf_sym_c PRIVATE aim_static)
 target_include_directories(test_gasscf_sym_c PRIVATE src)
 aim_apply_c_flags(test_gasscf_sym_c FALSE)
-foreach(_aim_gasscf_sym_case water ethylene ethylene_noisy n2 n2_66 o2 ch2 oh_pi methane_ras ch3_default ci_model)
+foreach(_aim_gasscf_sym_case water ethylene ethylene_noisy n2 n2_66 o2 ch2 oh_pi methane_ras ch3_default honest ci_model)
   add_test(NAME c_gasscf_sym_${_aim_gasscf_sym_case} COMMAND test_gasscf_sym_c ${_aim_gasscf_sym_case})
   list(APPEND AIM_GASSCF_SYM_TESTS c_gasscf_sym_${_aim_gasscf_sym_case})
 endforeach()

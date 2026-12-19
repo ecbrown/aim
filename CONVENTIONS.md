@@ -151,6 +151,10 @@ Automated engineering agents and verification workflows are first-class citizens
      The step is the diagonal-Hessian step of `aim_gasscf.c`, which is chaotic for degenerate pairs (the orientation of the
      pair is set by rounding): two runs whose Fock operators differ by $10^{-13}$ follow different iterates there, and the
      runs in $C_1$ and with the group agree at a fixed number of macro-iterations only where it is not.
+     A GASSCF that has not converged is not returned as a solution: `aim_wfn_run_gasscf` and `aim_wfn_gasscf_from_geometry` return
+     NULL with `status = AIM_ERR_CONVERGE` and the gradient they stopped at in `detail`, which `aim_last_error_detail()` returns
+     as well (the thread's last refusal or flag), unless the specification sets `accept_unconverged`, which returns the last state
+     with the same status. The command line prints the `GASSCF_SOLVE converged=0` line and the reason, and exits with 1.
    - **Density grids: periodic cells and isolated boxes** (`src/aim_grid_sym.c`, `aim_solid_h5.c`, `aim_uniform_grid.c`). The
      group is the space group of the lattice and the nuclei (`aim_sym_crystal_space_group`) for a cell and the point group of the
      nuclei for a box, cut to the operations that the grid admits and certified on the density array. The cell-wise rule of two

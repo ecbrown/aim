@@ -122,6 +122,11 @@ enum aim_status {
     AIM_ERR_LEGACY_WALLED = -10 /* walled-off legacy literature mode was not explicitly enabled or compiled */
 };
 
+/* What the most recent refused or flagged call on this thread found, in words: the orbital gradient that a GASSCF stopped at,
+ * the shell that a native SCF left split between occupied and virtual orbitals. "" when the last call that sets it found
+ * nothing to report. The string belongs to the library and is valid until the next call on the thread. */
+AIM_API const char *aim_last_error_detail(void);
+
 /* Critical-point signatures (3, s) */
 enum aim_cp_type {
     AIM_CP_DEGENERATE = 0,

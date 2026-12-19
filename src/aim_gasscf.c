@@ -1883,7 +1883,7 @@ static int32_t aim_gas_build_shell_or_prim_copy(
     return (*out_wfn != NULL) ? AIM_OK : (st != AIM_OK ? st : AIM_ERR_CONVERGE);
 }
 
-aim_wfn *aim_wfn_run_gasscf(
+static aim_wfn *aim_gasscf_run_impl(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,
     const aim_gasscf_spec *spec_opt,
@@ -2480,7 +2480,17 @@ aim_wfn *aim_wfn_run_gasscf(
         free(no_occ); free(no_C); free(ev1); free(U1);
     }
 
+    char not_converged[sizeof(report_out->detail)];
+    not_converged[0] = '\0';
+    if (res && !converged) {
+        snprintf(not_converged, sizeof(not_converged),
+                 "GASSCF did not converge: %d macro-iterations ended at an orbital gradient of %.3e, above the tolerance %.1e (E = %.10f Ha)",
+                 (int)macro_it, g_max, grad_tol, e_tot);
+        aim_error_detail_set("%s", not_converged);
+    }
     if (res && report_out) {
+        report_out->status = converged ? AIM_OK : AIM_ERR_CONVERGE;
+        snprintf(report_out->detail, sizeof(report_out->detail), "%s", not_converged);
         report_out->converged = converged ? 1 : 0;
         report_out->iterations = macro_it;
         report_out->nao = nao;
@@ -2498,6 +2508,9 @@ aim_wfn *aim_wfn_run_gasscf(
         report_out->spin_contamination = fabs(s2_val - s2_target);
         report_out->orbital_grad_max = g_max;
     }
+    /* an unconverged state is not handed back as if it were a solution */
+    const int refuse = res && !converged && !(spec_opt && spec_opt->accept_unconverged);
+    if (refuse) { aim_wfn_destroy(res); res = NULL; }
 
     free(orb_space); free(C_mo); free(C_try); free(F_in); free(F_ac); free(h_eff); free(eri_act);
     free(J_ap); free(c0); free(c0_try); free(gamma1); free(gspin); free(gamma2);
@@ -2511,6 +2524,31 @@ aim_wfn *aim_wfn_run_gasscf(
     return res;
 }
 
+/* a call that returns NULL before it solved anything says so in the report, which no earlier code has written */
+static void aim_gasscf_not_run(aim_gasscf_solve_report *report_out, int32_t status, const char *what)
+{
+    aim_error_detail_set("%s", what);
+    if (!report_out) return;
+    report_out->status = status;
+    snprintf(report_out->detail, sizeof(report_out->detail), "%s", what);
+}
+
+aim_wfn *aim_wfn_run_gasscf(
+    aim_ctx *ctx,
+    const aim_wfn *seed_wfn,
+    const aim_gasscf_spec *spec_opt,
+    aim_gasscf_solve_report *report_out)
+{
+    aim_error_detail_clear();
+    if (report_out) memset(report_out, 0, sizeof(*report_out));
+    aim_wfn *res = aim_gasscf_run_impl(ctx, seed_wfn, spec_opt, report_out);
+    if (!res && (!report_out || report_out->status == AIM_OK)) {
+        aim_gasscf_not_run(report_out, AIM_ERR_UNSUPPORTED,
+                           "GASSCF did not run: the seed wavefunction or the active-space specification is not supported");
+    }
+    return res;
+}
+
 aim_wfn *aim_wfn_gasscf_from_geometry(
     aim_ctx *ctx,
     int32_t n_atoms,
@@ -2521,9 +2559,17 @@ aim_wfn *aim_wfn_gasscf_from_geometry(
     const aim_gasscf_spec *spec_opt,
     aim_gasscf_solve_report *report_out)
 {
+    aim_error_detail_clear();
+    if (report_out) memset(report_out, 0, sizeof(*report_out));
     double e_seed = 0.0;
     aim_wfn *seed = aim_wfn_from_geometry(ctx, n_atoms, nuclear_charges, atom_xyz, net_charge, multiplicity, &e_seed);
-    if (!seed) return NULL;
+    if (!seed) {
+        char why[sizeof(report_out->detail)];
+        snprintf(why, sizeof(why), "%s", aim_last_error_detail()[0] ? aim_last_error_detail()
+                 : "GASSCF did not run: the Hartree-Fock seed of the geometry did not converge");
+        aim_gasscf_not_run(report_out, AIM_ERR_CONVERGE, why);
+        return NULL;
+    }
     aim_gasscf_spec loc_spec;
     if (spec_opt) {
         loc_spec = *spec_opt;

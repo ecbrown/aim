@@ -224,7 +224,7 @@ static int build_mol(mol *m, const char *name)
     } else {
         return 0;
     }
-    if (m->iterations > 0) m->spec.max_iterations = m->iterations;
+    if (m->iterations > 0) { m->spec.max_iterations = m->iterations; m->spec.accept_unconverged = 1; }
     else m->spec.grad_tol = 0.0; /* the defaults of the library */
     return 1;
 }
@@ -901,12 +901,61 @@ static int run_case(const char *name)
     return 0;
 }
 
+/* A GASSCF that does not converge says so: NULL, the status and the words in the report and in aim_last_error_detail(), and the last
+ * state only if the specification accepts it. The H2 default converges in a few iterations; two are not enough. */
+static int run_honest(void)
+{
+    mol m;
+    memset(&m, 0, sizeof(m));
+    m.mult = 1;
+    add_atom(&m, 1.0, 0.0, 0.0, -0.7);
+    add_atom(&m, 1.0, 0.0, 0.0, 0.7);
+    aim_wfn *seed = make_seed(&m);
+    CHECK(seed != NULL, "h2: the seed SCF did not converge");
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx != NULL, "context");
+    aim_gasscf_spec spec;
+    aim_gasscf_solve_report rep;
+
+    memset(&spec, 0, sizeof(spec));
+    spec.n_inactive = -1;
+    spec.max_iterations = 2;
+    aim_wfn *w = aim_wfn_run_gasscf(ctx, seed, &spec, &rep);
+    printf("h2, 2 iterations: wavefunction %p, status %d, converged %d, gmax %.2e: %s\n", (void *)w, (int)rep.status, (int)rep.converged,
+           rep.orbital_grad_max, rep.detail);
+    CHECK(w == NULL && rep.status == AIM_ERR_CONVERGE && rep.converged == 0 && rep.iterations == 2 && rep.orbital_grad_max > 1e-5 &&
+          rep.detail[0] != '\0' && strstr(rep.detail, "did not converge") != NULL, "an unconverged GASSCF must return NULL and say why");
+    CHECK(strcmp(aim_last_error_detail(), rep.detail) == 0, "aim_last_error_detail() is the detail of the report");
+
+    spec.accept_unconverged = 1;
+    w = aim_wfn_run_gasscf(ctx, seed, &spec, &rep);
+    CHECK(w != NULL && rep.status == AIM_ERR_CONVERGE && rep.converged == 0 && rep.detail[0] != '\0',
+          "an accepted unconverged GASSCF returns the state, with the status that says it is not converged");
+    aim_wfn_destroy(w);
+
+    spec.max_iterations = 0;
+    spec.accept_unconverged = 0;
+    w = aim_wfn_run_gasscf(ctx, seed, &spec, &rep);
+    CHECK(w != NULL && rep.status == AIM_OK && rep.converged == 1 && rep.detail[0] == '\0' && aim_last_error_detail()[0] == '\0',
+          "the default H2 GASSCF converges and reports it (status %d, %s)", (int)rep.status, rep.detail);
+    aim_wfn_destroy(w);
+
+    /* a run that is refused before it starts has a status too */
+    spec.n_gas = AIM_GASSCF_MAX_SPACES + 1;
+    w = aim_wfn_run_gasscf(ctx, seed, &spec, &rep);
+    CHECK(w == NULL && rep.status != AIM_OK && rep.detail[0] != '\0', "a refused specification says why");
+    aim_ctx_destroy(ctx);
+    aim_wfn_destroy(seed);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s water|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model\n", argv[0]);
+        fprintf(stderr, "usage: %s water|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model|honest\n", argv[0]);
         return 2;
     }
     if (strcmp(argv[1], "ci_model") == 0) return run_ci_model();
+    if (strcmp(argv[1], "honest") == 0) return run_honest();
     return run_case(argv[1]);
 }
