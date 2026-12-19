@@ -3135,7 +3135,25 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
         const int32_t prc = aim_4c_partner_plan_build(density, grc == AIM_OK ? &grp4 : NULL, n_basins, basins, outer_pop_tol,
                                                       b_counts, (const double *const *)b_xyz,
                                                       (const double *const *)b_wts, &plan);
+        /* the certificate tests scalar observables; the Gaunt and Breit terms need the spin structure to follow the
+         * operation too: a few points and their images say whether the two-electron terms copy */
+        int32_t n_sentinel = 0;
+        double sentinel_dev = 0.0;
+        if (prc == AIM_OK && grc == AIM_OK && plan.n_partners > 0) {
+            n_sentinel = aim_4c_partner_sentinel(use_ctx, density, &eng, &grp4, b_counts, (const double *const *)b_xyz,
+                                                 (const double *const *)b_wts, outer_pop_tol, n_threads, thread_acc, &plan,
+                                                 &sentinel_dev);
+        }
         aim_sym_group_free(&grp4);
+        if (prc == AIM_OK && (plan.n_refused > 0 || plan.n_partners > plan.n_verified)) {
+            char note[320];
+            (void)snprintf(note, sizeof(note),
+                           "%d of %d image basins have their representative's values (%d verified image by image), %d computed "
+                           "on their own (%d fail a population, nucleus or charge check, %d the two-electron sentinel by %.1e)",
+                           (int)plan.n_partners, (int)(plan.n_partners + plan.n_refused), (int)plan.n_verified,
+                           (int)plan.n_refused, (int)(plan.n_refused - n_sentinel), (int)n_sentinel, sentinel_dev);
+            aim_sym_state_note_text(use_ctx, "4c BIE", note);
+        }
         if (prc != AIM_OK) {
             free(thread_acc); free(thread_aom_re); free(thread_aom_im);
             free(basin_aom_re); free(basin_aom_im); free(basin_bie);

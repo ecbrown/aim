@@ -510,6 +510,26 @@ AIM_INTERNAL void aim_sym_state_note_site_closure(
     sym_build_summary(st);
 }
 
+AIM_INTERNAL void aim_sym_state_note_text(const aim_ctx *ctx, const char *stage, const char *text)
+{
+    aim_sym_state *st = ctx ? ctx->sym_state : NULL;
+    if (!st || !text || !text[0]) return;
+    const char *name = stage ? stage : "?";
+    for (int32_t i = 0; i < st->n_site_notes; ++i) {
+        aim_sym_site_note *nt = &st->site_notes[i];
+        if (strncmp(nt->stage, name, sizeof(nt->stage) - 1u) != 0) continue;
+        snprintf(nt->text, sizeof(nt->text), "%s", text);
+        sym_build_summary(st);
+        return;
+    }
+    if (st->n_site_notes >= 4) return;
+    aim_sym_site_note *nt = &st->site_notes[st->n_site_notes++];
+    memset(nt, 0, sizeof(*nt));
+    snprintf(nt->stage, sizeof(nt->stage), "%s", name);
+    snprintf(nt->text, sizeof(nt->text), "%s", text);
+    sym_build_summary(st);
+}
+
 /* The operations of grp that take the given sites onto the sites within grp->site_tol (every image of a site is a
  * site, and no two share one), closed to a group, replace grp. A stage that builds or merges its points with the
  * operations calls this on the sites that it starts from: an operation that the state certifies at the tolerance of
@@ -626,6 +646,10 @@ static void sym_build_summary(aim_sym_state *st)
     if (st->closure_repaired) n += (size_t)snprintf(b + n, cap - n, "; the certified set was reduced to a group");
     for (int32_t i = 0; i < st->n_site_notes && n + 1 < cap; ++i) {
         const aim_sym_site_note *nt = &st->site_notes[i];
+        if (nt->text[0]) {
+            n += (size_t)snprintf(b + n, cap - n, "; %s: %s", nt->stage, nt->text);
+            continue;
+        }
         n += (size_t)snprintf(b + n, cap - n, "; %s: %d of %d operations take the sites onto sites within %.1e bohr "
                               "(the others miss by up to %.2g bohr) and only those are used",
                               nt->stage, (int)nt->n_after, (int)nt->n_before, nt->site_tol, nt->worst_dev);

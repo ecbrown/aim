@@ -63,7 +63,8 @@ static void rot3(const double a[3], double R[9])
 
 typedef struct h4_variant {
     int ghost_first;   /* a ghost centre (charge 0, no primitive) at the pivot, listed before the hydrogens */
-    int polarized;     /* only the alpha spinors occupied, small component real: a current that D2 does not carry */
+    int polarized;     /* only the alpha spinors occupied: the spin density and the current point along the spinor's own axis */
+    int pinned;        /* the model small component i eps sigma_z L (s primitives): not covariant under joint rotations */
 } h4_variant;
 
 typedef struct h4_fixture {
@@ -102,21 +103,25 @@ static void h4_geometry(h4_fixture *f, int ghost_first)
     }
 }
 
-/* the WFX text of the state: one s primitive on each hydrogen; the two orbitals are the totally symmetric combination and
- * the one that is even under the C2 of the first axis and odd under the other two, so each is one dimensional and the
- * density has the whole of D2; both spins are occupied (Kramers pairs), the small component is the large one times i eps
- * (not kinetically balanced: a model, but a consistent four-component state for the density, the pair density and the
- * AOM). Polarized: the alpha spinors only, with a real small component, so the current points along the spinor's own
- * axis, which the C2 axes of the rotated molecule do not preserve, while rho keeps D2. */
+/* the WFX text of the state: one s primitive on each hydrogen for the large component; the two orbitals are the totally
+ * symmetric combination and the one that is even under the C2 of the first axis and odd under the other two, so each is
+ * one dimensional and the density has the whole of D2; both spins are occupied (Kramers pairs). The small component is the
+ * restricted kinetically balanced one, i eps (sigma . r_A) phi_A on each centre A, written on the p primitives of the
+ * centre: it rotates with the spin, so the state is covariant under the joint rotation of space and spin, which is what
+ * makes the regional Gaunt and Breit terms of the images equal. Polarized: the alpha spinors only (the spin density along
+ * the spinor's own axis, which the C2 axes of the rotated molecule do not preserve, while rho keeps D2). Pinned: the model
+ * small component i eps sigma_z L on s primitives, whose spin frame is the laboratory's: rho, the current and the scalar
+ * pair density have D2 and the Gaunt and Breit terms do not. */
 static char *h4_wfx(const h4_fixture *f, const h4_variant *v)
 {
     const double alpha = 0.9, eps = 0.05;
     const double nrm = pow(2.0 * alpha / 3.14159265358979323846, 0.75);
     const double c = 0.5 * nrm;
     const int np = 4, nc = f->n_centres, fh = f->first_h;
+    const int ns = v->pinned ? 4 : 12; /* small primitives */
     const double comb[2][4] = {{1.0, 1.0, 1.0, 1.0}, {1.0, 1.0, -1.0, -1.0}};
     const int n_elec = v->polarized ? 2 : 4;
-    size_t cap = 24576;
+    size_t cap = 65536;
     char *t = (char *)malloc(cap);
     if (!t) return NULL;
     size_t n = 0;
@@ -150,11 +155,13 @@ static char *h4_wfx(const h4_fixture *f, const h4_variant *v)
     PUT("</Molecular Orbital Primitive Coefficients>\n<PGA Extended WFX Version>\nPGA-WFX-2.0  test\n</PGA Extended WFX Version>\n");
     PUT("<Relativistic 4c and X2C Spinor Blocks>\n<Relativistic Hamiltonian>\n4C-DC\n</Relativistic Hamiltonian>\n");
     PUT("<Speed of Light au>\n137.035999084\n</Speed of Light au>\n");
-    PUT("<Small Component Primitive Count>\n%d\n</Small Component Primitive Count>\n<Small Component Primitive Centers>\n", np);
-    for (int a = 0; a < 4; ++a) PUT("%d ", a + 1 + fh);
-    PUT("\n</Small Component Primitive Centers>\n<Small Component Primitive Types>\n1 1 1 1\n</Small Component Primitive Types>\n");
-    PUT("<Small Component Primitive Exponents>\n%.17g %.17g %.17g %.17g\n</Small Component Primitive Exponents>\n",
-        alpha, alpha, alpha, alpha);
+    PUT("<Small Component Primitive Count>\n%d\n</Small Component Primitive Count>\n<Small Component Primitive Centers>\n", ns);
+    for (int q = 0; q < ns; ++q) PUT("%d ", (v->pinned ? q : q / 3) + 1 + fh);
+    PUT("\n</Small Component Primitive Centers>\n<Small Component Primitive Types>\n");
+    for (int q = 0; q < ns; ++q) PUT("%d ", v->pinned ? 1 : 2 + q % 3); /* s; or px, py, pz (types 2, 3, 4) on each centre */
+    PUT("\n</Small Component Primitive Types>\n<Small Component Primitive Exponents>\n");
+    for (int q = 0; q < ns; ++q) PUT("%.17g ", alpha);
+    PUT("\n</Small Component Primitive Exponents>\n");
     PUT("<Kramers Spinor Count>\n4\n</Kramers Spinor Count>\n<Kramers Pair Spinor Count>\n2\n</Kramers Pair Spinor Count>\n");
     PUT("<Quaternion Kramers Spinor Basis>\n");
     for (int m = 0; m < 2; ++m) {
@@ -167,12 +174,20 @@ static char *h4_wfx(const h4_fixture *f, const h4_variant *v)
                 if (half == 0) PUT("%.17g 0 0 0\n", x); else PUT("0 0 %.17g 0\n", x);
             }
             PUT("</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n");
-            for (int a = 0; a < 4; ++a) {
+            for (int q = 0; q < ns; ++q) {
+                const int a = v->pinned ? q : q / 3;      /* the centre of the small primitive */
+                const int k = v->pinned ? -1 : q % 3;      /* px, py, pz */
                 const double x = eps * comb[m][a] * c;
-                if (v->polarized) {
-                    if (half == 0) PUT("%.17g 0 0 0\n", x); else PUT("0 0 %.17g 0\n", x);
-                } else {
+                if (v->pinned) {
                     if (half == 0) PUT("0 %.17g 0 0\n", x); else PUT("0 0 0 %.17g\n", -x);
+                } else if (half == 0) { /* S = i eps (sigma.r) phi chi_alpha = i eps (z, x + i y) phi */
+                    if (k == 0) PUT("0 0 0 %.17g\n", x);          /* px: beta, i eps */
+                    else if (k == 1) PUT("0 0 %.17g 0\n", -x);    /* py: beta, i.i eps = -eps */
+                    else PUT("0 %.17g 0 0\n", x);                 /* pz: alpha, i eps */
+                } else {                /* its Kramers partner (-S_beta*, S_alpha*) = i eps (x - i y, -z) phi */
+                    if (k == 0) PUT("0 %.17g 0 0\n", x);          /* px: alpha, i eps */
+                    else if (k == 1) PUT("%.17g 0 0 0\n", x);     /* py: alpha, eps */
+                    else PUT("0 0 0 %.17g\n", -x);                /* pz: beta, -i eps */
                 }
             }
             PUT("</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n");
@@ -290,6 +305,23 @@ static const char *compare_runs(const run_out *a, const run_out *b, double pop_t
 {
     if (a->wk.n_basins != b->wk.n_basins) return "basin count";
     return compare_rows(a, 0, a->wk.n_basins, b, 0, b->wk.n_basins, a->wk.n_basins, pop_tol);
+}
+
+/* how far the basins of one orbit (rows first..first+3) are from each other in a calculation in which each is computed on its
+ * own, relative to the largest value of the term over the orbit: the noise of the integration if the state is covariant, a
+ * difference of the state if it is not */
+static double orbit_spread(const run_out *o, int32_t first, const char **which)
+{
+    double worst = 0.0;
+    *which = "";
+#define T(name) do { double lo = o->atoms[first].name, hi = lo, sc = fabs(lo); \
+        for (int k = 1; k < 4; ++k) { const double v = o->atoms[first + k].name; if (v < lo) lo = v; if (v > hi) hi = v; \
+            if (fabs(v) > sc) sc = fabs(v); } \
+        if (sc > 0.0 && (hi - lo) / sc > worst) { worst = (hi - lo) / sc; *which = #name; } } while (0)
+    T(N); T(T_dirac); T(V_ne_total); T(V_ee_coulomb_hartree); T(V_ee_coulomb_xc); T(V_ee_gaunt_xc); T(V_ee_breit_retard_xc);
+    T(E_coulomb); T(E_dcg); T(E_dcb); T(lambda_loc);
+#undef T
+    return worst;
 }
 
 /* the partners carry the representative's values: the regional energies, the potentials, the flow's projection */
@@ -475,7 +507,7 @@ static int test_plan_guards(const aim_wfx_4c_density *d)
 
 static int test_ghost(void)
 {
-    const h4_variant sym_ghost = {1, 0}, pol_ghost = {1, 1}, pol_plain = {0, 1};
+    const h4_variant sym_ghost = {1, 0, 0}, pol_ghost = {1, 1, 0}, pol_plain = {0, 1, 0};
     aim_wfx_4c_density *d = h4_load("h4g", &sym_ghost);
     CHECK(d != NULL && d->n_atoms == 5 && d->real_n_atoms == 4 && d->real_atom_map && d->real_atom_map[0] == 1,
           "ghost fixture: %d centres, %d real", d ? (int)d->n_atoms : -1, d ? (int)d->real_n_atoms : -1);
@@ -544,7 +576,7 @@ static int test_ghost(void)
 
 int main(void)
 {
-    const h4_variant plain = {0, 0};
+    const h4_variant plain = {0, 0, 0};
     aim_wfx_4c_density *d = h4_load("h4", &plain);
     CHECK(d != NULL && d->n_atoms == 4 && d->n_active_spinors == 4, "fixture");
 
@@ -575,6 +607,12 @@ int main(void)
     CHECK(4 * sym.wk.n_points_density <= (int64_t)(1.05 * (double)c1.wk.n_points_density),
           "work shrinks by the order of the orbit: %lld against %lld", (long long)sym.wk.n_points_density,
           (long long)c1.wk.n_points_density);
+    /* the state is covariant under the joint rotation of space and spin: the four basins agree with each other in C1, term
+     * by term at its own scale (the Gaunt and Breit terms included), and the sentinel of the copy refuses nothing */
+    const char *spread_term = "";
+    const double spread0 = orbit_spread(&c1, 0, &spread_term);
+    printf("C1: the four basins of the orbit differ by at most %.2e of the term (%s)\n", spread0, spread_term);
+    CHECK(spread0 <= 1e-4, "the basins of an orbit differ in C1 by %.3e of %s", spread0, spread_term);
     const char *bad = compare_runs(&sym, &c1, tol0);
     CHECK(bad == NULL, "symmetric against C1: %s", bad ? bad : "");
     bad = partners_equal_representative(&sym, 0);
@@ -623,6 +661,49 @@ int main(void)
     bad = partners_equal_representative(&sym, 0);
     CHECK(bad == NULL, "a partner does not carry its representative's %s (compressed)", bad ? bad : "");
 
+    /* (2b) a state that the certificate accepts and that is not covariant under the joint rotation of space and spin: the
+     * model small component i eps sigma_z L has the spin frame of the laboratory. Its rho, current and scalar pair density have
+     * D2 (the certificate keeps the group), its Gaunt and Breit terms do not: the basins of the orbit differ in C1 and the
+     * sentinel of the copy refuses the operations, so that every basin is computed on its own and equals the C1 basin. */
+    {
+        const h4_variant pinned = {0, 0, 1};
+        aim_wfx_4c_density *dpin = h4_load("h4pin", &pinned);
+        static run_out ps, pc;
+        CHECK(dpin != NULL && run_bie(dpin, RUN_SYM, 0.0, &ps) == 0 && run_bie(dpin, RUN_C1, 0.0, &pc) == 0, "runs (pinned)");
+        show("pinned sym", &ps);
+        show("pinned C1", &pc);
+        const double spread_pin = orbit_spread(&pc, 0, &spread_term);
+        printf("pinned C1: the four basins of the orbit differ by %.2e of the term (%s)\n", spread_pin, spread_term);
+        CHECK(spread_pin > 1e-3, "the model is meant to break the covariance: spread %.3e", spread_pin);
+        CHECK(ps.rc == AIM_OK && ps.wk.n_partners == 0 && ps.wk.n_partners_refused == 3 && ps.wk.n_partners_verified == 0,
+              "pinned: %d partners, %d refused, %d verified", (int)ps.wk.n_partners, (int)ps.wk.n_partners_refused,
+              (int)ps.wk.n_partners_verified);
+        CHECK(ps.wk.n_points_density == ps.wk.n_points_flow && ps.wk.n_points_aom_only == 0,
+              "refused partners compute their own density pass: %lld of %lld", (long long)ps.wk.n_points_density,
+              (long long)ps.wk.n_points_flow);
+        /* each basin of the symmetric run has its own sentinel-checked value: the Gaunt and Breit terms differ among the
+         * four as in C1, and equal the C1 basin to the population tolerance */
+        bad = compare_runs(&ps, &pc, tol0);
+        CHECK(bad == NULL, "pinned, symmetric against C1: %s", bad ? bad : "");
+        const double spread_ps = orbit_spread(&ps, 0, &spread_term);
+        CHECK(spread_ps > 1e-3, "the refused partners are not copies of one another: spread %.3e", spread_ps);
+        /* the same refusal under the compressed two-electron pass: every basin has its own cells, and the values are those of
+         * the calculation without compression to the accuracy of the flow */
+        {
+            static run_out psc;
+            const double tc = 2e-4;
+            CHECK(run_bie(dpin, RUN_SYM, tc, &psc) == 0, "run (pinned, compressed)");
+            show("pinned cmp", &psc);
+            CHECK(psc.rc == AIM_OK && psc.wk.used_compression && psc.wk.n_partners_refused == 3 &&
+                      psc.wk.n_points_density == psc.wk.n_points_flow && psc.wk.n_cells_compressed >= 196608 / 2,
+                  "pinned, compressed: %d refused, density %lld of %lld, %lld cells", (int)psc.wk.n_partners_refused,
+                  (long long)psc.wk.n_points_density, (long long)psc.wk.n_points_flow, (long long)psc.wk.n_cells_compressed);
+            bad = compare_runs(&psc, &pc, tc);
+            CHECK(bad == NULL, "pinned, compressed against C1: %s", bad ? bad : "");
+        }
+        aim_wfx_4c_density_destroy(dpin);
+    }
+
     /* (3) the guards of the plan */
     if (test_plan_guards(d) != 0) return 1;
     aim_wfx_4c_density_destroy(d);
@@ -630,7 +711,7 @@ int main(void)
     /* (4) ghost centres: the group of the flow, and the BIE with the ghost agrees with the BIE without */
     if (test_ghost() != 0) return 1;
     {
-        const h4_variant ghost = {1, 0}, pl = {0, 0};
+        const h4_variant ghost = {1, 0, 0}, pl = {0, 0, 0};
         aim_wfx_4c_density *dg = h4_load("h4g2", &ghost);
         aim_wfx_4c_density *dp = h4_load("h4", &pl);
         static run_out gs, gp;
@@ -662,7 +743,7 @@ int main(void)
         char h5[1024];
         snprintf(h5, sizeof(h5), "%s/test_sym_4c_partner_project.aimh5", AIM_BINARY_DIR);
         (void)remove(h5);
-        const h4_variant pl = {0, 0};
+        const h4_variant pl = {0, 0, 0};
         aim_wfx_4c_density *dp = h4_load("h4", &pl);
         CHECK(dp != NULL, "fixture");
         aim_wfx_4c_density_destroy(dp);
@@ -686,6 +767,29 @@ int main(void)
               (long long)sr.certificate_evaluations);
         aim_ctx_destroy(run);
         (void)remove(h5);
+
+        /* a fallback is not silent: the state that is not covariant, through the run driver, says in the summary line of the
+         * file that none of its three image basins has its representative's values and that the sentinel is why */
+        const h4_variant pin = {0, 0, 1};
+        aim_wfx_4c_density *dq = h4_load("h4pin2", &pin);
+        CHECK(dq != NULL, "pinned fixture");
+        aim_wfx_4c_density_destroy(dq);
+        char h5p[1024];
+        snprintf(h5p, sizeof(h5p), "%s/test_sym_4c_partner_pinned.aimh5", AIM_BINARY_DIR);
+        (void)remove(h5p);
+        CHECK(aim_wfx_to_h5(g_wfx_path, h5p) == AIM_OK, "WFX to AIM-H5 (pinned)");
+        aim_ctx *runp = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        CHECK(runp != NULL, "context");
+        const int32_t rcp = aim_h5_run_project_ext(runp, h5p, &po, &ncp, &nat);
+        CHECK(rcp == AIM_OK || rcp == AIM_ERR_CONVERGE, "project run (pinned): rc %d", (int)rcp);
+        CHECK(aim_sym_certificate_count(runp) == 1, "one certificate: %lld", (long long)aim_sym_certificate_count(runp));
+        CHECK(aim_h5_read_symmetry(h5p, &sr) == AIM_OK, "read /aim/symmetry (pinned)");
+        printf("project (pinned): %s\n", sr.summary);
+        CHECK(sr.n_used == 4 && strstr(sr.summary, "4c BIE: 0 of 3 image basins") != NULL &&
+                  strstr(sr.summary, "3 the two-electron sentinel") != NULL,
+              "the summary line says that the sentinel refused the operations");
+        aim_ctx_destroy(runp);
+        (void)remove(h5p);
     }
 #endif
     printf("PASS: test_sym_4c_partner\n");

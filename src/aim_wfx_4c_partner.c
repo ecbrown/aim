@@ -162,3 +162,127 @@ AIM_INTERNAL int32_t aim_4c_partner_plan_build(
     free(ctr);
     return AIM_OK;
 }
+
+/* ---- the sentinel -------------------------------------------------------------------------------------------------- */
+
+#define SENT_POINTS 6      /* points per (representative, operation) */
+#define SENT_CANDIDATES 192
+#define SENT_TERMS 6
+#define SENT_TOL 1e-4      /* of the largest value of the term over the points: the BIE accepts its own closure at 8 x 1e-4 or more */
+
+/* the two-electron terms at one point, with unit weight: the worker's sums over its threads */
+static void sentinel_terms(aim_ctx *ctx, const aim_4c_bie_engine *eng, const double pt[3], double pop_tol,
+                           int32_t n_threads, aim_4c_atom_bie *acc, double q[SENT_TERMS])
+{
+    static const double one = 1.0;
+    aim_4c_bie_worker_ctx w;
+    memset(&w, 0, sizeof(w));
+    w.eng = eng;
+    w.target_basin = -1;
+    w.target_atom = -1;
+    w.n_pts = 1;
+    w.xyz = pt;
+    w.wts = &one;
+    w.pass_mode = 0;
+    w.pop_tol = pop_tol;
+    w.n_threads = n_threads;
+    w.thread_acc = acc;
+    memset(acc, 0, (size_t)n_threads * sizeof(*acc));
+    aim_parallel_for(ctx, 1, aim_4c_bie_worker, &w);
+    for (int k = 0; k < SENT_TERMS; ++k) q[k] = 0.0;
+    for (int32_t t = 0; t < n_threads; ++t) {
+        q[0] += acc[t].V_ee_coulomb_hartree;
+        q[1] += acc[t].V_ee_coulomb_xc;
+        q[2] += acc[t].V_ee_gaunt_hartree;
+        q[3] += acc[t].V_ee_gaunt_xc;
+        q[4] += acc[t].V_ee_breit_retard_hartree;
+        q[5] += acc[t].V_ee_breit_retard_xc;
+    }
+}
+
+AIM_INTERNAL int32_t aim_4c_partner_sentinel(
+    aim_ctx *ctx,
+    const aim_wfx_4c_density *d,
+    const aim_4c_bie_engine *eng,
+    const aim_sym_group *grp,
+    const size_t *counts,
+    const double *const *xyz,
+    const double *const *wts,
+    double pop_tol,
+    int32_t n_threads,
+    aim_4c_atom_bie *thread_acc,
+    aim_4c_partner_plan *plan,
+    double *worst_dev_out)
+{
+    if (worst_dev_out) *worst_dev_out = 0.0;
+    if (!ctx || !d || !eng || !grp || !plan || !plan->rep || n_threads < 1 || !thread_acc) return 0;
+    if (!(eng->need_coul || eng->need_gaunt || eng->need_breit)) return 0;
+    const int32_t nb = plan->n_basins;
+    int32_t n_refused_here = 0;
+    uint8_t *done = (uint8_t *)calloc((size_t)nb, sizeof(uint8_t));
+    if (!done) return 0; /* no sentinel, no refusal: the copy stands as it did */
+    for (int32_t b = 0; b < nb; ++b) {
+        const int32_t r = plan->rep[b];
+        if (r == b || done[b] || counts[r] == 0u || !xyz[r] || !wts[r]) continue;
+        const int32_t g = plan->op[b];
+        if (g < 0 || g >= grp->n_ops) continue;
+        /* the points of this representative that carry the most: the largest w rho among a stride through its samples */
+        const size_t n = counts[r];
+        const size_t n_cand = n < (size_t)SENT_CANDIDATES ? n : (size_t)SENT_CANDIDATES;
+        size_t pick[SENT_POINTS];
+        double score[SENT_POINTS];
+        int n_pick = 0;
+        for (size_t c = 0u; c < n_cand; ++c) {
+            const size_t k = n_cand > 1u ? (c * (n - 1u)) / (n_cand - 1u) : 0u;
+            double rho = 0.0;
+            if (aim_wfx_4c_density_eval_point(d, xyz[r] + 3u * k, 0, &rho, NULL, NULL) != AIM_OK || !isfinite(rho)) continue;
+            const double sc = fabs(wts[r][k]) * fabs(rho);
+            if (!(sc > 0.0)) continue;
+            int at = n_pick;
+            if (n_pick < SENT_POINTS) ++n_pick;
+            else if (sc <= score[SENT_POINTS - 1]) continue;
+            else at = SENT_POINTS - 1;
+            while (at > 0 && score[at - 1] < sc) { score[at] = score[at - 1]; pick[at] = pick[at - 1]; --at; }
+            score[at] = sc;
+            pick[at] = k;
+        }
+        double qa[SENT_POINTS][SENT_TERMS], qb[SENT_POINTS][SENT_TERMS];
+        for (int j = 0; j < n_pick; ++j) {
+            double img[3];
+            sentinel_terms(ctx, eng, xyz[r] + 3u * pick[j], pop_tol, n_threads, thread_acc, qa[j]);
+            aim_sym_apply_point(&grp->ops[g], grp->com, xyz[r] + 3u * pick[j], img);
+            sentinel_terms(ctx, eng, img, pop_tol, n_threads, thread_acc, qb[j]);
+        }
+        double dev_pair = 0.0;
+        for (int k = 0; k < SENT_TERMS; ++k) {
+            double scale = 0.0, dmax = 0.0;
+            for (int j = 0; j < n_pick; ++j) {
+                if (fabs(qa[j][k]) > scale) scale = fabs(qa[j][k]);
+                if (fabs(qb[j][k]) > scale) scale = fabs(qb[j][k]);
+            }
+            if (!(scale > 0.0)) continue;
+            for (int j = 0; j < n_pick; ++j) {
+                const double dd = fabs(qb[j][k] - qa[j][k]);
+                if (!isfinite(dd)) { dmax = INFINITY; break; }
+                if (dd > dmax) dmax = dd;
+            }
+            if (dmax / scale > dev_pair) dev_pair = dmax / scale;
+        }
+        if (worst_dev_out && dev_pair > *worst_dev_out) *worst_dev_out = dev_pair;
+        /* every partner of this representative under this operation takes the verdict; the others are asked in turn */
+        for (int32_t c = b; c < nb; ++c) {
+            if (plan->rep[c] != r || plan->op[c] != g || done[c]) continue;
+            done[c] = 1u;
+            if (dev_pair <= SENT_TOL) continue;
+            if (plan->verified[c]) --plan->n_verified;
+            plan->verified[c] = 0u;
+            plan->rep[c] = c;
+            plan->op[c] = 0;
+            --plan->n_partners;
+            ++plan->n_refused;
+            ++n_refused_here;
+        }
+    }
+    free(done);
+    return n_refused_here;
+}

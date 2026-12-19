@@ -860,6 +860,7 @@ typedef struct aim_sym_site_note {
     int32_t n_before, n_after;
     double  worst_dev;  /* bohr: the largest miss of an image from a site, among the operations dropped */
     double  site_tol;
+    char    text[320];  /* a note in words (aim_sym_state_note_text); then the counts and distances above are unused */
 } aim_sym_site_note;
 
 typedef struct aim_sym_state {
@@ -909,6 +910,9 @@ AIM_INTERNAL int32_t aim_sym_group_filter_sites(
 /* a stage that works with sites reports the subgroup it had to use (n_after < n_before) */
 AIM_INTERNAL void aim_sym_state_note_site_closure(
     const aim_ctx *ctx, const char *stage, int32_t n_before, int32_t n_after, double worst_dev, double site_tol);
+/* a stage that computed part of its work without the symmetry that the state certifies, and why (no effect without a
+ * state; a stage that notes again replaces its text) */
+AIM_INTERNAL void aim_sym_state_note_text(const aim_ctx *ctx, const char *stage, const char *text);
 AIM_INTERNAL int32_t aim_sym_get_wfn(const aim_ctx *ctx, const aim_wfn *wfn, aim_sym_group *out);
 AIM_INTERNAL int32_t aim_sym_get_source(const aim_ctx *ctx, const aim_density_source *src, aim_sym_group *out);
 AIM_INTERNAL int32_t aim_sym_get_4c(const aim_ctx *ctx, const aim_wfx_4c_density *density, aim_sym_group *out);

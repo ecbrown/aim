@@ -235,6 +235,28 @@ AIM_INTERNAL int32_t aim_4c_partner_plan_build(
     aim_4c_partner_plan *out);
 AIM_INTERNAL void aim_4c_partner_plan_free(aim_4c_partner_plan *plan);
 
+/* The sentinel of the two-electron copy. The certificate of a four-component state tests scalar observables (rho, grad rho,
+ * the current, the scalar pair density); the Gaunt and Breit terms contract the spin structure of the one-matrix, which a
+ * state that is not covariant under the joint rotation of space and spin (the spinors of a model, or a host state whose
+ * spin frame is pinned) does not carry through an operation that the certificate accepts. For every (representative,
+ * operation) of the plan the per-point two-electron terms are evaluated at a few of the representative's samples, those of
+ * the largest w rho, and at their images, and compared on the scale of each term; an operation that fails takes its
+ * partners out of the plan (they are computed on their own, in C1) and the note says by how much. eng carries the terms
+ * that are requested; thread_acc is the caller's [n_threads] scratch. Returns the number of partners refused here. */
+AIM_INTERNAL int32_t aim_4c_partner_sentinel(
+    aim_ctx *ctx,
+    const aim_wfx_4c_density *d,
+    const aim_4c_bie_engine *eng,
+    const aim_sym_group *grp,
+    const size_t *counts,
+    const double *const *xyz,
+    const double *const *wts,
+    double pop_tol,
+    int32_t n_threads,
+    aim_4c_atom_bie *thread_acc,
+    aim_4c_partner_plan *plan,
+    double *worst_dev_out);
+
 /* What one aim_wfx_4c_bie_basin_errors_work call did, in points per pass. */
 typedef struct aim_4c_bie_work {
     int32_t n_basins;
