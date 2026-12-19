@@ -1577,6 +1577,17 @@ if(AIM_CLANG_EXE)
            COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_clang_no_hdf5.sh" "${AIM_CLANG_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
+# B16: aim verify of a WFX or JSON keeps its scratch container in the run's own scratch directory, never beside the input.
+add_executable(test_verify_scratch_c tests/test_verify_scratch.c)
+target_link_libraries(test_verify_scratch_c PRIVATE aim)
+target_compile_definitions(test_verify_scratch_c PRIVATE
+  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_verify_scratch_c aim_cli)
+aim_apply_c_flags(test_verify_scratch_c FALSE)
+add_test(NAME c_verify_scratch COMMAND test_verify_scratch_c)
+set_tests_properties(c_verify_scratch PROPERTIES RESOURCE_LOCK verify_scratch_case)
+
 # 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
 # at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
 # and also gets the label hosted. Any other test is quick.

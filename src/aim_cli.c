@@ -34,6 +34,7 @@
 #endif
 
 #if defined(_WIN32)
+#  include <direct.h>
 #  include <io.h>
 #  include <process.h>
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -45,6 +46,7 @@ static int aim_cli_stderr_tty(void) { return _isatty(_fileno(stderr)) != 0; }
 #else
 #  include <arpa/inet.h>
 #  include <signal.h>
+#  include <sys/stat.h>
 #  include <sys/time.h>
 #  include <netinet/in.h>
 #  include <sys/socket.h>
@@ -95,6 +97,46 @@ static int32_t aim_cli_replace_file(const char *stage, const char *dst)
     return MoveFileExA(stage, dst, MOVEFILE_REPLACE_EXISTING) ? AIM_OK : AIM_ERR_IO;
 #else
     return rename(stage, dst) == 0 ? AIM_OK : AIM_ERR_IO;
+#endif
+}
+
+/* The run's own scratch directory: where a command that needs a temporary file keeps it, never beside the user's input
+ * (which may be read-only, and whose directory would change). A private directory (mode 0700) is created below
+ * AIM_SCRATCH_DIR when that is set, else below the system temporary directory (TMPDIR; TEMP or TMP on Windows), else
+ * below the working directory; its path is returned in path. aim_cli_scratch_remove deletes the one file the run kept
+ * in it and the directory. */
+static int aim_cli_scratch_create(char *path, size_t cap)
+{
+    const char *base = getenv("AIM_SCRATCH_DIR");
+    if (!base || !*base) base = getenv("TMPDIR");
+#if defined(_WIN32)
+    if (!base || !*base) base = getenv("TEMP");
+    if (!base || !*base) base = getenv("TMP");
+#endif
+#ifdef P_tmpdir
+    if (!base || !*base) base = P_tmpdir;
+#endif
+    if (!base || !*base) base = ".";
+    for (unsigned i = 0; i < 1024; ++i) {
+        const int n = snprintf(path, cap, "%s/aim-scratch.%d.%u", base, aim_cli_pid(), i);
+        if (n < 0 || (size_t)n >= cap) return 0;
+#if defined(_WIN32)
+        if (_mkdir(path) == 0) return 1;
+#else
+        if (mkdir(path, 0700) == 0) return 1;
+#endif
+        if (errno != EEXIST) return 0;
+    }
+    return 0;
+}
+
+static void aim_cli_scratch_remove(const char *dir, const char *file)
+{
+    if (file && *file) (void)remove(file);
+#if defined(_WIN32)
+    (void)_rmdir(dir);
+#else
+    (void)rmdir(dir);
 #endif
 }
 
@@ -3041,13 +3083,24 @@ static int cmd_verify(int argc, char **argv)
             fprintf(stderr, "ERROR: --qc-energy requires an AIM-H5 project with an integrated basin table\n");
             return 2;
         }
-        char tmp_h5[2048];
-        int n = snprintf(tmp_h5, sizeof(tmp_h5), "%s.verify.%d.aimh5", target, aim_cli_pid());
-        if (n < 0 || (size_t)n >= sizeof(tmp_h5)) { aim_ctx_destroy(vctx); return 1; }
-        if (!cli_reserve_file(tmp_h5)) { aim_ctx_destroy(vctx); return 1; }
+        /* the container is imported into the run's own scratch directory, never beside the input */
+        char scratch[2048], tmp_h5[2200];
+        if (!aim_cli_scratch_create(scratch, sizeof(scratch))) {
+            fprintf(stderr, "ERROR: cannot create a scratch directory to import %s (set AIM_SCRATCH_DIR to a writable directory)\n",
+                    target);
+            aim_ctx_destroy(vctx);
+            return 1;
+        }
+        const int n = snprintf(tmp_h5, sizeof(tmp_h5), "%s/verify.aimh5", scratch);
+        if (n < 0 || (size_t)n >= sizeof(tmp_h5) || !cli_reserve_file(tmp_h5)) {
+            fprintf(stderr, "ERROR: cannot write the scratch container in %s\n", scratch);
+            aim_cli_scratch_remove(scratch, NULL);
+            aim_ctx_destroy(vctx);
+            return 1;
+        }
         int32_t rc = json ? aim_json_import_to_h5(target, tmp_h5) : aim_wfx_to_h5(target, tmp_h5);
         int failed = rc != AIM_OK || cli_verify_container(vctx, tmp_h5, target, audit, NULL);
-        (void)remove(tmp_h5);
+        aim_cli_scratch_remove(scratch, tmp_h5);
         aim_ctx_destroy(vctx);
         return failed;
     }
