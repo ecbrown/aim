@@ -122,7 +122,7 @@ int32_t aim_wfn_set_edf_primitives(
         wfn->edf_terms = NULL;
         wfn->n_edf = 0;
         aim_wfn_detect_mirror_planes(wfn);
-        return AIM_OK;
+        return aim_wfn_assign_center_roles(wfn);
     }
     aim_edf_term *et = (aim_edf_term *)calloc((size_t)n_edf, sizeof(aim_edf_term));
     if (!et) return AIM_ERR_NOMEM;
@@ -146,31 +146,78 @@ int32_t aim_wfn_set_edf_primitives(
     wfn->edf_terms = et;
     wfn->n_edf = n_edf;
     aim_wfn_detect_mirror_planes(wfn);
+    return aim_wfn_assign_center_roles(wfn);
+}
+
+int32_t aim_wfn_set_nuclear_gaussian_exponents(aim_wfn *wfn, const double *zeta)
+{
+    if (!wfn || wfn->n_atoms < 1) return AIM_ERR_ARG;
+    int any = 0;
+    for (int32_t a = 0; zeta && a < wfn->n_atoms; ++a) {
+        if (!isfinite(zeta[a]) || zeta[a] < 0.0) return AIM_ERR_ARG;
+        if (zeta[a] > 0.0) any = 1;
+    }
+    double *copy = NULL;
+    if (any) {
+        copy = (double *)malloc((size_t)wfn->n_atoms * sizeof(double));
+        if (!copy) return AIM_ERR_NOMEM;
+        memcpy(copy, zeta, (size_t)wfn->n_atoms * sizeof(double));
+    }
+    free(wfn->nuclear_zeta);
+    wfn->nuclear_zeta = copy;
     return AIM_OK;
 }
 
-/* Parse Fortran D/d exponent floats cleanly alongside standard C E/e floats */
+int32_t aim_wfn_get_nuclear_gaussian_exponents(
+    const aim_wfn *wfn, int32_t capacity, double *zeta_out, int32_t *n_out)
+{
+    if (!wfn || capacity < 0 || (capacity > 0 && !zeta_out)) return AIM_ERR_ARG;
+    for (int32_t a = 0; a < wfn->n_atoms && a < capacity; ++a) zeta_out[a] = aim_wfn_nuclear_zeta(wfn, a);
+    if (n_out) *n_out = wfn->n_atoms;
+    return AIM_OK;
+}
+
+/* Length of the decimal real that starts s: [+-] digits [. digits] [(E|e|D|d) [+-] digits], with a digit in the mantissa;
+ * 0 when s does not start with one. A Fortran writer's D exponent is decimal; a C99 hexadecimal float (0x10), infinity
+ * and nan are not, and strtod reads them (0x10 is 16) where a number is expected (B35). */
+AIM_INTERNAL size_t aim_decimal_real_len(const char *s)
+{
+    const char *p = s;
+    if (*p == '+' || *p == '-') ++p;
+    size_t digits = 0;
+    while (*p >= '0' && *p <= '9') { ++p; ++digits; }
+    if (*p == '.') {
+        ++p;
+        while (*p >= '0' && *p <= '9') { ++p; ++digits; }
+    }
+    if (digits == 0) return 0;
+    if (*p == 'e' || *p == 'E' || *p == 'd' || *p == 'D') {
+        const char *q = p + 1;
+        if (*q == '+' || *q == '-') ++q;
+        if (*q >= '0' && *q <= '9') {
+            while (*q >= '0' && *q <= '9') ++q;
+            p = q;
+        }
+    }
+    return (size_t)(p - s);
+}
+
+/* A decimal real, Fortran D exponents included; *endptr is the end of the number, or s itself when none starts there.
+ * Never a hexadecimal float, infinity or nan. */
 AIM_INTERNAL double aim_strtod_fortran(const char *s, char **endptr)
 {
     while (*s && isspace((unsigned char)*s)) ++s;
+    const size_t n = aim_decimal_real_len(s);
     char tmp[64];
-    size_t k = 0;
-    while (s[k] && !isspace((unsigned char)s[k]) && s[k] != '<' && k < 62) {
-        char c = s[k];
-        if (c == 'D' || c == 'd') c = 'E';
-        tmp[k] = c;
-        ++k;
-    }
-    tmp[k] = '\0';
-    if (k == 0) {
+    if (n == 0 || n >= sizeof(tmp)) {
         if (endptr) *endptr = (char *)s;
         return 0.0;
     }
+    for (size_t k = 0; k < n; ++k) tmp[k] = (s[k] == 'D' || s[k] == 'd') ? 'E' : s[k];
+    tmp[n] = '\0';
     char *loc_end = NULL;
-    double val = strtod(tmp, &loc_end);
-    if (endptr) {
-        *endptr = (char *)(s + (loc_end - tmp));
-    }
+    const double val = strtod(tmp, &loc_end);
+    if (endptr) *endptr = (char *)(s + (loc_end - tmp));
     return val;
 }
 
@@ -229,17 +276,89 @@ AIM_INTERNAL int aim_expect(const char **pp, const char *text)
     return 1;
 }
 
-/* <name> followed by exactly n values and </name> */
+/* The text of a line for a message: trimmed, at most 80 characters */
+static void aim_wfx_line_excerpt(const char *a, const char *b, char *out, size_t cap)
+{
+    while (a < b && isspace((unsigned char)*a)) ++a;
+    while (b > a && isspace((unsigned char)b[-1])) --b;
+    size_t n = (size_t)(b - a);
+    if (n > 80u) n = 80u;
+    if (n >= cap) n = cap - 1u;
+    memcpy(out, a, n);
+    out[n] = '\0';
+}
+
+/* The text of the first token at or after p (not past end, or the string's end when end is NULL), for a message; "" at the
+ * end of a block */
+static void aim_wfx_token_excerpt(const char *p, const char *end, char *out, size_t cap)
+{
+    if (!end) end = p + strlen(p);
+    while (p < end && isspace((unsigned char)*p)) ++p;
+    const char *q = p;
+    while (q < end && !isspace((unsigned char)*q) && *q != '<' && (size_t)(q - p) < 40u) ++q;
+    aim_wfx_line_excerpt(p, q, out, cap);
+}
+
+/* How many of the first n values of a block read as numbers (reals, or integers), and the text of the first one that does
+ * not, or "" when the block ends: p starts the values and end ends the block's text (NULL for a string) */
+static size_t aim_wfx_values_read(const char *p, const char *end, size_t n, int is_real, char *tok, size_t cap)
+{
+    size_t i = 0;
+    for (; i < n; ++i) {
+        const char *q = p;
+        double d = 0.0;
+        int32_t k = 0;
+        if (!(is_real ? aim_read_reals(&q, 1u, &d) : aim_read_ints(&q, 1u, &k)) || (end && q > end)) break;
+        p = q;
+    }
+    aim_wfx_token_excerpt(p, end, tok, cap);
+    return i;
+}
+
+/* Why the block open ("<name>") could not be read as n values, for aim_last_error_detail: the value that is not a decimal
+ * number (hexadecimal floats, nan and inf are not), too few values, or text where the block should end. p starts the
+ * values, end ends the block's text (NULL: the string's end). */
+AIM_INTERNAL void aim_wfx_block_fail_detail(const char *open, const char *p, const char *end, size_t n, int is_real)
+{
+    char tok[48];
+    const size_t got = aim_wfx_values_read(p, end, n, is_real, tok, sizeof(tok));
+    if (got < n && tok[0]) {
+        aim_error_detail_set("%s: value %zu of %zu is \"%s\", which is not %s", open, got + 1u, n, tok,
+                             is_real ? "a decimal real number" : "an integer");
+    } else if (got < n) {
+        aim_error_detail_set("%s: %zu values are expected, and the block holds %zu", open, n, got);
+    } else {
+        const char *q = p;
+        for (size_t i = 0; i < n; ++i) { /* the end of the n values */
+            double d = 0.0;
+            int32_t k = 0;
+            if (!(is_real ? aim_read_reals(&q, 1u, &d) : aim_read_ints(&q, 1u, &k))) break;
+        }
+        aim_wfx_token_excerpt(q, end, tok, sizeof(tok));
+        if (tok[0]) aim_error_detail_set("%s: %zu values are expected, and \"%s\" follows them", open, n, tok);
+        else aim_error_detail_set("%s: %zu values are expected, and the closing tag does not follow them", open, n);
+    }
+}
+
+/* <name> followed by exactly n values and </name>; a block that is there and cannot be read says why */
 AIM_INTERNAL int aim_block_reals(const char *buf, const char *open, const char *close, size_t n, double *out)
 {
     const char *p = aim_find_xml_tag(buf, open);
-    return p && aim_read_reals(&p, n, out) && aim_expect(&p, close);
+    if (!p) return 0;
+    const char *values = p;
+    if (aim_read_reals(&p, n, out) && aim_expect(&p, close)) return 1;
+    aim_wfx_block_fail_detail(open, values, NULL, n, 1);
+    return 0;
 }
 
 AIM_INTERNAL int aim_block_ints(const char *buf, const char *open, const char *close, size_t n, int32_t *out)
 {
     const char *p = aim_find_xml_tag(buf, open);
-    return p && aim_read_ints(&p, n, out) && aim_expect(&p, close);
+    if (!p) return 0;
+    const char *values = p;
+    if (aim_read_ints(&p, n, out) && aim_expect(&p, close)) return 1;
+    aim_wfx_block_fail_detail(open, values, NULL, n, 0);
+    return 0;
 }
 
 
@@ -688,6 +807,12 @@ AIM_INTERNAL aim_wfn *aim_finalize_raw_prim_wfn(
         aim_wfn_mark_pair_unavailable(wfn);
     }
     (void)aim_wfn_build_jet_plan(wfn);
+    int32_t role_rc = aim_wfn_assign_center_roles(wfn);
+    if (role_rc != AIM_OK) {
+        aim_wfn_destroy(wfn);
+        if (status_out) *status_out = role_rc;
+        return NULL;
+    }
     if (status_out) *status_out = AIM_OK;
     return wfn;
 }
@@ -715,6 +840,573 @@ AIM_INTERNAL void aim_wfx_hamiltonian(const char *buf, char *word, size_t cap)
     while (h && *h && isspace((unsigned char)*h)) ++h;
     while (h && *h && !isspace((unsigned char)*h) && *h != '<' && k + 1 < cap) word[k++] = (char)toupper((unsigned char)*h++);
     word[k] = '\0';
+}
+
+/* One finite decimal real from a token (a Fortran exponent letter D is read as E); false for anything else, NaN, Inf and
+ * hexadecimal floats included */
+static int aim_wfx_real_token(const char *s, size_t n, double *out)
+{
+    char tmp[64];
+    if (n == 0 || n >= sizeof(tmp)) return 0;
+    memcpy(tmp, s, n);
+    tmp[n] = '\0';
+    char *e = NULL;
+    const double v = aim_strtod_fortran(tmp, &e);
+    if (e == tmp || *e != '\0' || !isfinite(v)) return 0;
+    *out = v;
+    return 1;
+}
+
+AIM_INTERNAL void aim_native_terms_text_free(aim_native_terms_text *t)
+{
+    if (!t) return;
+    free(t->state);
+    free(t->identity);
+    free(t->names);
+    free(t->values);
+    memset(t, 0, sizeof(*t));
+}
+
+AIM_INTERNAL int32_t aim_wfx_parse_native_terms(const char *begin, const char *end, aim_native_terms_text *out)
+{
+    if (!out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    aim_error_detail_clear();
+    if (!begin || !end || end < begin) return AIM_ERR_ARG;
+    char **nm = NULL;
+    double *val = NULL;
+    size_t n = 0, cap = 0, max_name = 0, line_no = 0;
+    int32_t rc = AIM_OK;
+    out->state = (char *)calloc(1u, 1u);
+    out->identity = (char *)calloc(1u, 1u);
+    if (!out->state || !out->identity) rc = AIM_ERR_NOMEM;
+    int have_state = 0, have_identity = 0;
+    const char *p = begin;
+    while (rc == AIM_OK && p < end) {
+        const char *le = (const char *)memchr(p, '\n', (size_t)(end - p));
+        const char *next = le ? le + 1 : end;
+        if (!le) le = end;
+        const char *line = p;
+        p = next;
+        const size_t this_line = line_no++; /* line 0 is the rest of the tag's own line, line 1 the first one after it */
+        const char *k0 = line;
+        while (k0 < le && isspace((unsigned char)*k0)) ++k0;
+        if (k0 >= le) continue;
+        const char *k1 = k0;
+        while (k1 < le && !isspace((unsigned char)*k1)) ++k1;
+        const char *v0 = k1;
+        while (v0 < le && isspace((unsigned char)*v0)) ++v0;
+        const char *v1 = le;
+        while (v1 > v0 && isspace((unsigned char)v1[-1])) --v1;
+        const size_t klen = (size_t)(k1 - k0), vlen = (size_t)(v1 - v0);
+        char excerpt[96];
+        aim_wfx_line_excerpt(k0, le, excerpt, sizeof(excerpt));
+        if ((klen == 5 && memcmp(k0, "STATE", 5) == 0) || (klen == 8 && memcmp(k0, "IDENTITY", 8) == 0)) {
+            const int is_state = klen == 5;
+            if (is_state ? have_state++ : have_identity++) {
+                aim_error_detail_set("native energy terms: line %zu \"%s\": %s is given twice", this_line, excerpt,
+                                     is_state ? "STATE" : "IDENTITY");
+                rc = AIM_ERR_PARSE;
+                break;
+            }
+            char *copy = (char *)malloc(vlen + 1u);
+            if (!copy) { rc = AIM_ERR_NOMEM; break; }
+            memcpy(copy, v0, vlen);
+            copy[vlen] = '\0';
+            if (is_state) { free(out->state); out->state = copy; }
+            else { free(out->identity); out->identity = copy; }
+            continue;
+        }
+        double x = 0.0;
+        if (vlen == 0) {
+            aim_error_detail_set("native energy terms: line %zu \"%s\": the term \"%.*s\" has no value", this_line,
+                                 excerpt, (int)(klen < 60u ? klen : 60u), k0);
+            rc = AIM_ERR_PARSE;
+            break;
+        }
+        const char *t1 = v0;
+        while (t1 < v1 && !isspace((unsigned char)*t1)) ++t1;
+        if (!aim_wfx_real_token(v0, (size_t)(t1 - v0), &x)) {
+            aim_error_detail_set("native energy terms: line %zu \"%s\": the value of \"%.*s\" is not a finite number",
+                                 this_line, excerpt, (int)(klen < 60u ? klen : 60u), k0);
+            rc = AIM_ERR_PARSE;
+            break;
+        }
+        if (t1 < v1) {
+            aim_error_detail_set("native energy terms: line %zu \"%s\": text after the value of \"%.*s\"", this_line,
+                                 excerpt, (int)(klen < 60u ? klen : 60u), k0);
+            rc = AIM_ERR_PARSE;
+            break;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            if (strlen(nm[i]) == klen && memcmp(nm[i], k0, klen) == 0) {
+                aim_error_detail_set("native energy terms: line %zu \"%s\": the term \"%.*s\" is listed twice", this_line,
+                                     excerpt, (int)(klen < 60u ? klen : 60u), k0);
+                rc = AIM_ERR_PARSE;
+                break;
+            }
+        }
+        if (rc != AIM_OK) break;
+        if (n == cap) {
+            const size_t ncap = cap ? 2u * cap : 64u;
+            char **nn = (char **)realloc(nm, ncap * sizeof(char *));
+            if (!nn) { rc = AIM_ERR_NOMEM; break; }
+            nm = nn;
+            double *nv = (double *)realloc(val, ncap * sizeof(double));
+            if (!nv) { rc = AIM_ERR_NOMEM; break; }
+            val = nv;
+            cap = ncap;
+        }
+        nm[n] = (char *)malloc(klen + 1u);
+        if (!nm[n]) { rc = AIM_ERR_NOMEM; break; }
+        memcpy(nm[n], k0, klen);
+        nm[n][klen] = '\0';
+        val[n] = x;
+        if (klen > max_name) max_name = klen;
+        ++n;
+    }
+    if (rc == AIM_OK && n == 0) {
+        aim_error_detail_set("native energy terms: the block lists no term");
+        rc = AIM_ERR_PARSE;
+    }
+    if (rc == AIM_OK) {
+        out->stride = max_name + 1u > 32u ? max_name + 1u : 32u;
+        out->names = (char *)calloc(n, out->stride);
+        if (!out->names) rc = AIM_ERR_NOMEM;
+        else {
+            for (size_t i = 0; i < n; ++i) memcpy(out->names + i * out->stride, nm[i], strlen(nm[i]));
+            out->values = val;
+            val = NULL;
+            out->n = n;
+        }
+    }
+    for (size_t i = 0; i < n; ++i) free(nm[i]);
+    free(nm);
+    free(val);
+    if (rc != AIM_OK) {
+        if (rc == AIM_ERR_NOMEM) aim_error_detail_set("native energy terms: out of memory");
+        aim_native_terms_text_free(out);
+    }
+    return rc;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------------
+ * Host operator records (CONVENTIONS 4.4): a block is given once, and a record is read whole or the file is refused.
+ * A malformed record used to be skipped, and a skipped record reads as an operator the host never described (B34).
+ * -------------------------------------------------------------------------------------------------------------------- */
+
+/* First occurrence of the text needle in [p, end), or NULL */
+static const char *aim_wfx_find_span(const char *p, const char *end, const char *needle)
+{
+    const size_t n = strlen(needle);
+    while (n > 0 && p && end && (size_t)(end - p) >= n) {
+        const char *q = (const char *)memchr(p, (unsigned char)needle[0], (size_t)(end - p) - n + 1u);
+        if (!q) return NULL;
+        if (memcmp(q, needle, n) == 0) return q;
+        p = q + 1;
+    }
+    return NULL;
+}
+
+AIM_INTERNAL int aim_wfx_unique_block(
+    const char *buf, const char *end, const char *name, const char **inner_out, const char **inner_end_out)
+{
+    if (inner_out) *inner_out = NULL;
+    if (inner_end_out) *inner_end_out = NULL;
+    if (!buf || !name) return 0;
+    char open[128], close[128];
+    if (snprintf(open, sizeof(open), "<%s>", name) >= (int)sizeof(open) ||
+        snprintf(close, sizeof(close), "</%s>", name) >= (int)sizeof(close)) {
+        aim_error_detail_set("<%.60s...>: the tag name is too long", name);
+        return -1;
+    }
+    if (!end) end = buf + strlen(buf);
+    const char *o = aim_wfx_find_span(buf, end, open);
+    if (!o) return 0;
+    const char *v = o + strlen(open);
+    const char *c = aim_wfx_find_span(v, end, close);
+    if (!c) {
+        aim_error_detail_set("<%s> is opened and never closed", name);
+        return -1;
+    }
+    if (aim_wfx_find_span(v, end, open)) {
+        aim_error_detail_set("<%s> appears twice: a block is given once, and neither is used", name);
+        return -1;
+    }
+    if (inner_out) *inner_out = v;
+    if (inner_end_out) *inner_end_out = c;
+    return 1;
+}
+
+/* The blocks a WFX loader reads once. A block given twice was read from its first copy and its second ignored, so a file
+ * whose two copies differ loaded as one object while its text said another (B36); the second is refused, as the
+ * four-component reader refuses a repeated count. buf is the document of one instant: a time-dependent file is
+ * materialised first, so that each frame's own copy is the only one in view. */
+AIM_INTERNAL int32_t aim_wfx_check_unique_blocks(const char *buf, const char *end)
+{
+    static const char *const names[] = {
+        "Number of Nuclei", "Number of Primitives", "Number of Occupied Molecular Orbitals", "Number of Electrons",
+        "Number of Alpha Electrons", "Number of Beta Electrons", "Nuclear Charges", "Nuclear Cartesian Coordinates",
+        "Primitive Centers", "Primitive Types", "Primitive Exponents", "Primitive Exponents Lx Ly Lz",
+        "Molecular Orbital Occupation Numbers", "Molecular Orbital Spin Types", "Molecular Orbital Primitive Coefficients",
+        "Molecular Orbital Primitive Coefficients Imag", "Extended MO Count", "Extended MO Primitive Coefficients",
+        "Number of EDF Primitives", "EDF Primitive Centers", "EDF Primitive Types", "EDF Primitive Exponents",
+        "EDF Primitive Coefficients", "EDF Primitive Exponents Lx Ly Lz", "Nuclear Charge Distribution",
+        "Nuclear Gaussian Exponents"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        if (aim_wfx_unique_block(buf, end, names[i], NULL, NULL) < 0) return AIM_ERR_PARSE;
+    }
+    return AIM_OK;
+}
+
+/* The values of the block <name>: how many whitespace-separated tokens it holds; -1 when it is absent */
+static long aim_wfx_block_token_count(const char *buf, const char *end, const char *name)
+{
+    const char *v = NULL, *e = NULL;
+    if (aim_wfx_unique_block(buf, end, name, &v, &e) <= 0) return -1;
+    long n = 0;
+    for (const char *p = v; p < e; ) {
+        while (p < e && isspace((unsigned char)*p)) ++p;
+        if (p >= e) break;
+        ++n;
+        while (p < e && !isspace((unsigned char)*p)) ++p;
+    }
+    return n;
+}
+
+/* <Number of EDF Primitives> and the <EDF Primitive ...> arrays agree (the effective core potential's core density, which
+ * the arrays carry and the count gates). An array without the count, or with another count, loaded as a molecule without
+ * its core density, rc 0 (B37); refused here with the block named. *count_out is the declared count, 0 when there is
+ * none, and every array is as long as it. */
+AIM_INTERNAL int32_t aim_wfx_check_edf_count(const char *buf, const char *end, int32_t *count_out)
+{
+    static const struct { const char *name; long per; } arrays[] = {
+        {"EDF Primitive Centers", 1}, {"EDF Primitive Types", 1}, {"EDF Primitive Exponents", 1},
+        {"EDF Primitive Coefficients", 1}, {"EDF Primitive Exponents Lx Ly Lz", 3}};
+    int32_t declared = 0;
+    int have_count = 0;
+    const char *v = NULL, *e = NULL;
+    const int found = aim_wfx_unique_block(buf, end, "Number of EDF Primitives", &v, &e);
+    if (found < 0) return AIM_ERR_PARSE;
+    if (found) {
+        have_count = 1;
+        const char *p = v;
+        if (!aim_read_ints(&p, 1u, &declared) || p > e || declared < 0) {
+            char tok[48];
+            aim_wfx_token_excerpt(v, e, tok, sizeof(tok));
+            aim_error_detail_set("<Number of EDF Primitives>: a count of 0 or more is expected, found \"%s\"", tok);
+            return AIM_ERR_PARSE;
+        }
+        while (p < e && isspace((unsigned char)*p)) ++p;
+        if (p < e) {
+            aim_error_detail_set("<Number of EDF Primitives>: one count is expected, and text follows it");
+            return AIM_ERR_PARSE;
+        }
+    }
+    for (size_t i = 0; i < sizeof(arrays) / sizeof(arrays[0]); ++i) {
+        const long held = aim_wfx_block_token_count(buf, end, arrays[i].name);
+        if (held < 0) {
+            if (aim_wfx_unique_block(buf, end, arrays[i].name, NULL, NULL) < 0) return AIM_ERR_PARSE; /* twice, or unclosed */
+            if (declared > 0 && arrays[i].per == 1) {
+                aim_error_detail_set("<Number of EDF Primitives> is %d and the EDF array <%s> is missing: the core density "
+                                     "of an effective core potential needs all its EDF arrays", (int)declared, arrays[i].name);
+                return AIM_ERR_PARSE;
+            }
+            continue;
+        }
+        if (held != (long)declared * arrays[i].per) {
+            aim_error_detail_set("<Number of EDF Primitives> is %s%d and the EDF array <%s> holds %ld values (%ld expected): "
+                                 "the count and the arrays must agree, or the core density of an effective core potential "
+                                 "is dropped", have_count ? "" : "absent, taken as ", (int)declared, arrays[i].name, held,
+                                 (long)declared * arrays[i].per);
+            return AIM_ERR_PARSE;
+        }
+    }
+    if (count_out) *count_out = declared;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_wfx_parse_integral_classes(const char *v, const char *e, int32_t cls[4])
+{
+    static const char tag[] = "AIM Two-Electron Integral Classes";
+    char tok[48];
+    const char *p = v;
+    for (int k = 0; k < 4; ++k) {
+        const char *at = p;
+        if (!aim_read_ints(&p, 1u, &cls[k]) || p > e) {
+            aim_wfx_token_excerpt(at, e, tok, sizeof(tok));
+            aim_error_detail_set("<%s>: four flags (0 or 1, for LL, SL, SS and Gaunt) are expected, flag %d is \"%s\"",
+                                 tag, k + 1, tok);
+            return AIM_ERR_PARSE;
+        }
+        if (cls[k] != 0 && cls[k] != 1) {
+            aim_error_detail_set("<%s>: flag %d is %d, and a flag is 0 or 1", tag, k + 1, (int)cls[k]);
+            return AIM_ERR_PARSE;
+        }
+    }
+    while (p < e && isspace((unsigned char)*p)) ++p;
+    if (p < e) {
+        aim_wfx_token_excerpt(p, e, tok, sizeof(tok));
+        aim_error_detail_set("<%s>: text after the four flags: \"%s\"", tag, tok);
+        return AIM_ERR_PARSE;
+    }
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_wfx_parse_ss_model(const char *v, const char *e, char out[32])
+{
+    static const char tag[] = "AIM Small-Small Model";
+    const char *p = v;
+    while (p < e && isspace((unsigned char)*p)) ++p;
+    const char *t = p;
+    while (p < e && !isspace((unsigned char)*p)) ++p;
+    const size_t n = (size_t)(p - t);
+    if (n == 0) {
+        aim_error_detail_set("<%s>: the model name is empty", tag);
+        return AIM_ERR_PARSE;
+    }
+    while (p < e && isspace((unsigned char)*p)) ++p;
+    if (p < e) {
+        char tok[48];
+        aim_wfx_token_excerpt(p, e, tok, sizeof(tok));
+        aim_error_detail_set("<%s>: one name is expected, and \"%s\" follows it", tag, tok);
+        return AIM_ERR_PARSE;
+    }
+    if (n > 31u) {
+        aim_error_detail_set("<%s>: the name has %zu characters and a model name has at most 31", tag, n);
+        return AIM_ERR_PARSE;
+    }
+    if (memchr(t, '<', n) || memchr(t, '>', n)) {
+        aim_error_detail_set("<%s>: the name contains a tag character", tag);
+        return AIM_ERR_PARSE;
+    }
+    memcpy(out, t, n);
+    out[n] = '\0';
+    return AIM_OK;
+}
+
+/* Exactly n finite reals and nothing after them; one is "a single finite number", the rest "n finite numbers" */
+static int32_t aim_wfx_real_record(const char *tag, const char *v, const char *e, size_t n, double *out)
+{
+    const char *p = v;
+    char what[48], tok[48];
+    if (n == 1u) (void)snprintf(what, sizeof(what), "a single finite number is");
+    else (void)snprintf(what, sizeof(what), "%zu finite numbers are", n);
+    if (!aim_read_reals(&p, n, out) || p > e) {
+        const size_t got = aim_wfx_values_read(v, e, n, 1, tok, sizeof(tok));
+        if (tok[0]) aim_error_detail_set("<%s>: %s expected, and value %zu is \"%s\"", tag, what, got + 1u, tok);
+        else aim_error_detail_set("<%s>: %s expected, and the block holds %zu", tag, what, got);
+        return AIM_ERR_PARSE;
+    }
+    while (p < e && isspace((unsigned char)*p)) ++p;
+    if (p < e) {
+        aim_wfx_token_excerpt(p, e, tok, sizeof(tok));
+        aim_error_detail_set("<%s>: %s expected, and \"%s\" follows", tag, what, tok);
+        return AIM_ERR_PARSE;
+    }
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_wfx_parse_single_real(const char *tag, const char *v, const char *e, double *out)
+{
+    return aim_wfx_real_record(tag, v, e, 1u, out);
+}
+
+AIM_INTERNAL int32_t aim_wfx_parse_real_list(const char *tag, const char *v, const char *e, size_t n, double *out)
+{
+    return aim_wfx_real_record(tag, v, e, n, out);
+}
+
+/* Text of a tag, trimmed (the model name, the title); empty without the tag */
+static void aim_wfx_tag_text(const char *buf, const char *open_tag, char *out, size_t cap)
+{
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    const char *p = buf ? aim_find_xml_tag(buf, open_tag) : NULL;
+    while (p && *p && isspace((unsigned char)*p)) ++p;
+    size_t k = 0;
+    while (p && *p && *p != '<' && k + 1 < cap) out[k++] = *p++;
+    while (k > 0 && isspace((unsigned char)out[k - 1])) --k;
+    out[k] = '\0';
+}
+
+/* Declared one-electron Hamiltonian. The first word of the label or the model, upper case, with each run of other
+ * characters one '-', is searched for the families whose one-electron operator AIM does not evaluate. */
+static void aim_ham_normalize(const char *in, char *out, size_t cap)
+{
+    size_t k = 0;
+    int pending_dash = 0;
+    for (; in && *in && k + 1 < cap; ++in) {
+        if (isalnum((unsigned char)*in)) {
+            if (pending_dash && k > 0 && k + 1 < cap) out[k++] = '-';
+            pending_dash = 0;
+            if (k + 1 < cap) out[k++] = (char)toupper((unsigned char)*in);
+        } else {
+            pending_dash = 1;
+        }
+    }
+    out[k] = '\0';
+}
+
+/* Distinctive names are found anywhere in the label; the short ones (BSS, ECP, 4C) only as a word of it */
+static const char *aim_ham_family(const char *norm)
+{
+    if (strstr(norm, "X2C")) return "x2c";
+    if (strstr(norm, "DKH")) return "dkh";
+    if (strstr(norm, "ZORA")) return "zora";
+    if (strstr(norm, "DYALL")) return "4c";
+    for (const char *w = norm; *w; ) {
+        const char *e = strchr(w, '-');
+        size_t n = e ? (size_t)(e - w) : strlen(w);
+        if (n == 3 && memcmp(w, "BSS", 3) == 0) return "bss";
+        if (n == 3 && memcmp(w, "ECP", 3) == 0) return "ecp";
+        if (n >= 2 && memcmp(w, "4C", 2) == 0) return "4c";
+        w = e ? e + 1 : w + n;
+    }
+    return NULL;
+}
+
+int32_t aim_hamiltonian_one_electron_evaluated(
+    const char *label, const char *model, char *reason_out, size_t reason_cap)
+{
+    if (reason_out && reason_cap > 0) reason_out[0] = '\0';
+    if (reason_out && reason_cap == 0) return AIM_ERR_ARG;
+    char l[96], m[96];
+    aim_ham_normalize(label ? label : "", l, sizeof(l));
+    aim_ham_normalize(model ? model : "", m, sizeof(m));
+    const char *family = NULL;
+    char lower[96];
+    lower[0] = '\0';
+    if (l[0]) {
+        if (strcmp(l, "LEVY-LEBLOND") == 0) return 1;
+        family = aim_ham_family(l);
+        if (!family) {
+            size_t k = 0;
+            for (const char *c = l; *c && k + 1 < sizeof(lower); ++c) lower[k++] = (*c == '-') ? '_' : (char)tolower((unsigned char)*c);
+            lower[k] = '\0';
+            family = lower;
+        }
+    } else if (m[0]) {
+        family = aim_ham_family(m);
+    }
+    if (!family) return 1;
+    if (reason_out) (void)snprintf(reason_out, reason_cap, "host_one_electron_operator_%s_not_evaluated", family);
+    return 0;
+}
+
+int32_t aim_wfn_get_hamiltonian(
+    const aim_wfn *wfn, char *label_out, size_t label_cap, char *model_out, size_t model_cap)
+{
+    if (!wfn || (label_out && label_cap == 0) || (model_out && model_cap == 0)) return AIM_ERR_ARG;
+    if (label_out) (void)snprintf(label_out, label_cap, "%s", wfn->hamiltonian);
+    if (model_out) (void)snprintf(model_out, model_cap, "%s", wfn->model);
+    return AIM_OK;
+}
+
+int32_t aim_wfn_one_electron_operator_evaluated(const aim_wfn *wfn, char *reason_out, size_t reason_cap)
+{
+    if (!wfn) return AIM_ERR_ARG;
+    return aim_hamiltonian_one_electron_evaluated(wfn->hamiltonian, wfn->model, reason_out, reason_cap);
+}
+
+/* A token equals a word, case ignored (word in upper case) */
+static int aim_tok_is(const char *s, size_t n, const char *word)
+{
+    if (n != strlen(word)) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (toupper((unsigned char)s[i]) != word[i]) return 0;
+    }
+    return 1;
+}
+
+/* The declared functional is plain Hartree-Fock: HF, HARTREE-FOCK, or HF(f) with all the exact exchange, f = 1 (CP2K
+ * writes HF(1.000000) for its Hartree-Fock states); anything else is a functional, a hybrid such as HF(0.250000) included */
+static int aim_xc_is_hartree_fock(const char *text)
+{
+    while (*text && isspace((unsigned char)*text)) ++text;
+    size_t n = strlen(text);
+    while (n > 0 && isspace((unsigned char)text[n - 1])) --n;
+    if (aim_tok_is(text, n, "HF") || aim_tok_is(text, n, "HARTREE-FOCK") || aim_tok_is(text, n, "HARTREE_FOCK")) return 1;
+    if (n > 3 && toupper((unsigned char)text[0]) == 'H' && toupper((unsigned char)text[1]) == 'F' && text[2] == '(' &&
+        text[n - 1] == ')') {
+        char *e = NULL;
+        const double f = aim_strtod_fortran(text + 3, &e);
+        return e != text + 3 && e == text + n - 1 && fabs(f - 1.0) <= 1e-6;
+    }
+    return 0;
+}
+
+/* The model names a Kohn-Sham method: one of its words is RKS, UKS, ROKS, GKS, DKS, KS or DFT */
+static int aim_model_is_kohn_sham(const char *model)
+{
+    for (const char *p = model; *p; ) {
+        while (*p && !isalnum((unsigned char)*p)) ++p;
+        const char *q = p;
+        while (*q && isalnum((unsigned char)*q)) ++q;
+        const size_t n = (size_t)(q - p);
+        if (aim_tok_is(p, n, "RKS") || aim_tok_is(p, n, "UKS") || aim_tok_is(p, n, "ROKS") || aim_tok_is(p, n, "GKS") ||
+            aim_tok_is(p, n, "DKS") || aim_tok_is(p, n, "KS") || aim_tok_is(p, n, "DFT")) return 1;
+        p = q;
+    }
+    return 0;
+}
+
+/* <AIM Potential Family>, lines "index kind family potential Z charge" (CP2K): a pseudopotential is declared when a
+ * family is anything but ALL (all-electron) or GHOST (no charge) */
+static int aim_wfx_declares_pseudopotential(const char *buf)
+{
+    const char *p = aim_find_xml_tag(buf, "<AIM Potential Family>");
+    const char *end = p ? strstr(p, "</AIM Potential Family>") : NULL;
+    if (!p || !end) return 0;
+    while (p < end) {
+        const char *le = (const char *)memchr(p, '\n', (size_t)(end - p));
+        if (!le) le = end;
+        const char *tok[3] = {NULL, NULL, NULL};
+        size_t len[3] = {0, 0, 0};
+        int k = 0;
+        for (const char *q = p; q < le && k < 3; ) {
+            while (q < le && isspace((unsigned char)*q)) ++q;
+            const char *s = q;
+            while (q < le && !isspace((unsigned char)*q)) ++q;
+            if (q > s) { tok[k] = s; len[k] = (size_t)(q - s); ++k; }
+        }
+        if (k == 3 && !aim_tok_is(tok[2], len[2], "ALL") && !aim_tok_is(tok[2], len[2], "GHOST")) return 1;
+        p = le < end ? le + 1 : end;
+    }
+    return 0;
+}
+
+/* The pair channel of a state with one electron. Its pair density is zero and the pair energies are exact for a
+ * one-electron Hamiltonian with no exchange-correlation functional and an all-electron potential (Hartree-Fock). A
+ * declared functional, pseudopotential or ECP (an <EDF> core density, an ECP label), or the host's own statement, makes
+ * it unavailable, with the reason named: aim_wfn_pair_density_unavailable, CONVENTIONS 4.2 (RELEASE_BLOCKERS B24; a
+ * one-electron PBE+GTH H2+ got basin interaction energies and an audit pass, which only --qc-energy contradicted).
+ * With more electrons the host's statement marks the pair density unavailable as it always did, and the same
+ * declarations only name the reason. */
+static void aim_wfx_apply_pair_rule(aim_wfn *wfn, const char *buf)
+{
+    const int one_electron = fabs(wfn->nelec - 1.0) <= 1e-10;
+    const int declared = strstr(buf, "<AIM Pair Density Unavailable>") != NULL;
+    if (!one_electron && !(declared && wfn->nelec > 1.0 + 1e-10)) return;
+    char xc[128], model[96], label[32], norm[40];
+    aim_wfx_tag_text(buf, "<AIM Exchange-Correlation Functional>", xc, sizeof(xc));
+    aim_wfx_tag_text(buf, "<Model>", model, sizeof(model));
+    aim_wfx_hamiltonian(buf, label, sizeof(label));
+    aim_ham_normalize(label, norm, sizeof(norm));
+    const char *family = aim_ham_family(norm);
+    const char *reason = NULL;
+    if ((xc[0] && !aim_xc_is_hartree_fock(xc)) || (!xc[0] && aim_model_is_kohn_sham(model))) {
+        reason = "exchange_correlation_functional";
+    } else if (wfn->n_edf > 0 || (family && strcmp(family, "ecp") == 0)) {
+        reason = "effective_core_potential";
+    } else if (aim_wfx_declares_pseudopotential(buf)) {
+        reason = "pseudopotential";
+    } else if (declared) {
+        reason = "declared_by_host";
+    }
+    if (!reason) return;
+    if (!one_electron) wfn->no_exchange = 1;
+    aim_wfn_mark_pair_unavailable_reason(wfn, reason);
 }
 
 /* DIRAC can put c in the Hamiltonian header; structured HDF5 exports put it in its own tag. */
@@ -2691,6 +3383,15 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         return NULL;
     }
 
+    {
+        const int32_t unique_rc = aim_wfx_check_unique_blocks(buf, NULL);
+        if (unique_rc != AIM_OK) {
+            free(mat_buf);
+            if (status_out) *status_out = unique_rc;
+            return NULL;
+        }
+    }
+
     int spinor = aim_wfx_is_spinor(buf);
     int spin_free = spinor && aim_wfx_is_spin_free(buf);
     double c_light;
@@ -2957,9 +3658,25 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         }
     }
 
+    /* The nuclear charge model the host solved with: the molecular energy and the regional nuclear potential of
+     * the handle follow it (a file without the tags declares point nuclei). */
+    if (wfn) {
+        double *zeta = (double *)calloc((size_t)n_atoms, sizeof(double));
+        fail = zeta ? aim_wfx_parse_nuclear_model(buf, n_atoms, zeta) : AIM_ERR_NOMEM;
+        if (fail == AIM_OK) fail = aim_wfn_set_nuclear_gaussian_exponents(wfn, zeta);
+        free(zeta);
+        if (fail != AIM_OK) {
+            aim_wfn_destroy(wfn);
+            wfn = NULL;
+            if (status_out) *status_out = fail;
+        }
+    }
+
     if (wfn) {
         wfn->c_light = c_light;
         wfn->wfx_is_spinor = spinor;
+        aim_wfx_hamiltonian(buf, wfn->hamiltonian, sizeof(wfn->hamiltonian));
+        aim_wfx_tag_text(buf, "<Model>", wfn->model, sizeof(wfn->model));
         wfn->wfx_state = wfx_state;
         wfn->wfx_density_kind = density_kind;
         wfn->em_frame_index = has_frames ? frame_index : 0;
@@ -3030,7 +3747,8 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         if (fail == AIM_OK && has_frames && !strstr(buf, "<Time Step Index>")) {
             wfn->em_time_step_index = local_meta.time_step_index;
         }
-        /* Optional <Number of EDF Primitives> (ECP / core electron density restoration) */
+        /* Optional <Number of EDF Primitives> (ECP / core electron density restoration): the arrays and their count agree */
+        if (fail == AIM_OK) fail = aim_wfx_check_edf_count(buf, NULL, NULL);
         const char *s_nedf = (fail == AIM_OK) ? aim_find_xml_tag(buf, "<Number of EDF Primitives>") : NULL;
         if (s_nedf) {
             int32_t n_edf = 0;
@@ -3091,10 +3809,7 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
             double ne = 0.0;
             if (!aim_read_reals(&s_ne, 1, &ne) || !(fabs(wfn->nelec - ne) <= AIM_NELEC_TOL)) fail = AIM_ERR_PARSE;
         }
-        if (fail == AIM_OK && strstr(buf, "<AIM Pair Density Unavailable>") && wfn->nelec > 1.0 + 1e-10) {
-            wfn->no_exchange = 1;
-            aim_wfn_mark_pair_unavailable(wfn);
-        }
+        if (fail == AIM_OK) aim_wfx_apply_pair_rule(wfn, buf);
         if (fail == AIM_OK && meta_out) {
             aim_wfn_get_frame_meta(wfn, meta_out, NULL);
         }

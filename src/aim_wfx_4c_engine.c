@@ -1268,14 +1268,7 @@ AIM_INTERNAL void aim_4c_bie_worker(aim_int begin, aim_int end, int32_t tid, voi
                 double zeta = d->nuclear_zeta ? d->nuclear_zeta[b] : 0.0;
                 double pot = 0.0;
                 if (zeta > 0.0) {
-                    double s = sqrt(zeta), x = s * rb;
-                    if (x < 1e-5) {
-                        double x2 = x * x;
-                        pot = zb * (2.0 / AIM_SQRT_PI) * s *
-                              (1.0 - x2 * (1.0 / 3.0) + x2 * x2 * (1.0 / 10.0) - x2 * x2 * x2 * (1.0 / 42.0));
-                    } else {
-                        pot = zb * erf(x) / rb;
-                    }
+                    pot = aim_nuclear_gaussian_potential(zb, zeta, rb);
                 } else if (rb > 1e-14) {
                     pot = zb / rb;
                 }

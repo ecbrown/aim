@@ -1479,31 +1479,36 @@ AIM_INTERNAL int32_t aim_sym_certify_wfn(
     if (!live) return AIM_ERR_NOMEM;
     const int32_t n_live = sym_wfn_live_centres(wfn, live);
     int32_t rc = AIM_OK;
+    /* the nuclear Gaussian exponents travel as the per-atom label that a symmetry operation must preserve (the label of the
+     * live centres only, in their order, when some centre is inert) */
     if (n_live < wfn->n_atoms) {
         double *z_live = (double *)malloc((size_t)n_live * sizeof(double));
+        double *zeta_live = wfn->nuclear_zeta ? (double *)malloc((size_t)n_live * sizeof(double)) : NULL;
         int32_t *live_index = (int32_t *)malloc((size_t)n_live * sizeof(int32_t));
         xyz_live = (double *)malloc(3u * (size_t)n_live * sizeof(double));
-        if (!z_live || !live_index || !xyz_live) {
-            free(z_live); free(live_index); free(xyz_live); free(live);
+        if (!z_live || !live_index || !xyz_live || (wfn->nuclear_zeta && !zeta_live)) {
+            free(z_live); free(zeta_live); free(live_index); free(xyz_live); free(live);
             return AIM_ERR_NOMEM;
         }
         int32_t i = 0;
         for (int32_t a = 0; a < wfn->n_atoms; ++a) {
             if (!live[a]) continue;
             z_live[i] = wfn->atomic_Z[a];
+            if (zeta_live) zeta_live[i] = wfn->nuclear_zeta[a];
             memcpy(xyz_live + 3 * (size_t)i, wfn->atom_xyz + 3 * (size_t)a, 3u * sizeof(double));
             live_index[i++] = a;
         }
-        rc = aim_sym_detect_atoms(z_live, NULL, wfn->ext_efield, wfn->ext_bfield, n_live, xyz_live, geom_tol, field_tol, found_out);
+        rc = aim_sym_detect_atoms(z_live, zeta_live, wfn->ext_efield, wfn->ext_bfield, n_live, xyz_live, geom_tol, field_tol, found_out);
         if (rc == AIM_OK) rc = sym_expand_atom_perms(found_out, wfn->n_atoms, live_index);
         if (rc != AIM_OK) aim_sym_group_free(found_out);
         free(z_live);
+        free(zeta_live);
         free(live_index);
         n_geo = n_live;
         xyz_geo = xyz_live;
     } else {
-        rc = aim_sym_detect_atoms(wfn->atomic_Z, NULL, wfn->ext_efield, wfn->ext_bfield, wfn->n_atoms, wfn->atom_xyz, geom_tol,
-                                  field_tol, found_out);
+        rc = aim_sym_detect_atoms(wfn->atomic_Z, wfn->nuclear_zeta, wfn->ext_efield, wfn->ext_bfield, wfn->n_atoms, wfn->atom_xyz,
+                                  geom_tol, field_tol, found_out);
     }
     free(live);
     if (rc != AIM_OK) { free(xyz_live); return rc; }
@@ -2978,8 +2983,9 @@ AIM_INTERNAL int32_t aim_sym_crystal_space_group(
     out->n_ops = n_found;
     out->n_atoms = n_atoms;
     out->geom_tol = geom_tol;
-    out->ops = (aim_sym_op *)calloc((size_t)n_found, sizeof(aim_sym_op));
-    out->atom_perm_buf = (int32_t *)calloc((size_t)n_found * (size_t)n_atoms, sizeof(int32_t));
+    /* n_found >= 1 and n_atoms >= 1 here; the unsigned 32-bit conversions give the sizes a range no -O level can lose */
+    out->ops = (aim_sym_op *)calloc((size_t)(uint32_t)n_found, sizeof(aim_sym_op));
+    out->atom_perm_buf = (int32_t *)calloc((size_t)(uint32_t)n_found * (size_t)(uint32_t)n_atoms, sizeof(int32_t));
     if (!out->ops || !out->atom_perm_buf) {
         free(found); free(perm_pool); aim_sym_group_free(out); return AIM_ERR_NOMEM;
     }

@@ -257,15 +257,82 @@ typedef struct aim_h5_4c_native_record {
 AIM_API int32_t aim_h5_read_4c_native(const char *h5_path, aim_h5_4c_native_record *out);
 
 /* Host energy manifest (/system/native_energy_terms, AIM-WFX-3.0 <AIM Native Energy Terms>):
- * the host's complete decomposition of its total energy for the named state. */
-#define AIM_NATIVE_ENERGY_TERMS_MAX 32
+ * the host's complete decomposition of its total energy for the named state, any number of terms with names of any
+ * length. Everything in the struct is owned by it: release it with aim_native_energy_terms_free (after a successful
+ * read; a failed read leaves nothing to free). state and identity are the STATE and IDENTITY lines whole, "" when the
+ * manifest has none. */
 typedef struct aim_native_energy_terms {
     int32_t n_terms;
-    char    state[32];
-    char    names[AIM_NATIVE_ENERGY_TERMS_MAX][32];
-    double  values[AIM_NATIVE_ENERGY_TERMS_MAX];
+    char   *state;
+    char   *identity;
+    char  **names;
+    double *values;
 } aim_native_energy_terms;
 AIM_API int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_terms *out);
+AIM_API void aim_native_energy_terms_free(aim_native_energy_terms *terms);
+
+/* A two-electron approximation a host solved with and declared: density fitting (DF), PARI, MOPARI, FMM, a long-range
+ * variant, ADMM, ... AIM evaluates the two-electron energy with exact integrals, so its comparison with a host that
+ * approximated it is not a comparison of equals (CONVENTIONS.md 4.4). AIM-WFX-3.0 <AIM Two-Electron Approximation>:
+ * one block per approximated component, absent for an exact operator; each block is lines of KEY value, with COMPONENT
+ * (COULOMB or EXCHANGE, optional), METHOD, AUXILIARY_BASIS (alias AUX_BASIS: the distinct names of the auxiliary sets,
+ * comma separated, or NONE) and ROBUST (1 for a Coulomb-metric fit, 0 for ADMM and FMM); unknown keys are ignored.
+ * AIM-H5 /system/two_electron_approximation: n_records, component, method, auxiliary_basis, robust as arrays (LSDalton,
+ * and what AIM writes), or method, aux_basis and robust as scalars (BAGEL, PySCF, PyBERTHA); both are read.
+ * The declaration is the presence of a block or of the group, whatever it holds: a block with no METHOD, unknown keys
+ * or a METHOD of NONE still declares an approximation, so that nothing declared is ever read as exact. Fields the
+ * record lacks read as empty (robust -1); the first AIM_TWO_ELECTRON_APPROX_MAX records are returned, n_records
+ * counts all of them. AIM_ERR_UNSUPPORTED when the file declares none (an exact operator, or a file written before the
+ * record existed). */
+#define AIM_TWO_ELECTRON_APPROX_MAX 8
+typedef struct aim_two_electron_approximation {
+    int32_t n_records;
+    char    component[AIM_TWO_ELECTRON_APPROX_MAX][16];
+    char    method[AIM_TWO_ELECTRON_APPROX_MAX][32];
+    char    auxiliary_basis[AIM_TWO_ELECTRON_APPROX_MAX][96];
+    int32_t robust[AIM_TWO_ELECTRON_APPROX_MAX];
+} aim_two_electron_approximation;
+AIM_API int32_t aim_h5_read_two_electron_approximation(const char *h5_path, aim_two_electron_approximation *out);
+
+/* The quantum species of a multicomponent state (/multicomponent, from <Non-BO Quantum Species>): their number. A state
+ * with species has a total energy that includes the species' own terms and their coupling with the electrons, which the
+ * electronic energies of AIM (the molecular terms, the basin energies) do not contain, so no energy comparison with a
+ * host's total is meaningful until the multicomponent operator is consumed. AIM_ERR_UNSUPPORTED when the container
+ * holds no species (an electronic-only state). */
+AIM_API int32_t aim_h5_read_species_count(const char *h5_path, int32_t *n_species_out);
+
+/* Term-by-term comparison of AIM's analytic molecular terms with the host's manifest (CONVENTIONS.md 4.4). aim_terms
+ * are AIM's one_electron, nuclear_repulsion, two_electron and small_small_model in hartree; NaN marks a term AIM does
+ * not supply. one_electron_reason (nullable) names why the one-electron term is NaN when the declared Hamiltonian has
+ * an operator AIM does not evaluate (aim_hamiltonian_one_electron_evaluated); it is reported with the verdict. A
+ * residual above 1e-6 hartree fails. A manifest that is absent, or whose total is not the exported state's energy,
+ * a nonzero host term outside the four, and a nonzero host term AIM did not supply leave the verdict unresolved and
+ * name the term; a term that is compared and fails always fails the verdict. A file that declares a two-electron
+ * approximation (aim_h5_read_two_electron_approximation) is not compared in two_electron, which AIM evaluates
+ * exactly: that term is reported unresolved with two_electron_reason two_electron_approximation_not_evaluated,
+ * whatever the caller supplied, and the other terms are compared as usual; a file that declares none keeps the strict
+ * comparison. residual[] is AIM minus host, NaN where the term was not compared. Returns AIM_OK when a verdict was
+ * reached. */
+#define AIM_NATIVE_TERMS_PASSED 0
+#define AIM_NATIVE_TERMS_FAILED 1
+#define AIM_NATIVE_TERMS_UNRESOLVED 2
+typedef struct aim_native_terms_audit {
+    int32_t status;                /* AIM_NATIVE_TERMS_* */
+    char    reason[64];            /* nothing was compared: host_energy_manifest_absent; state_energy_absent (the file
+                                      states no energy of the exported state); manifest_state_total_absent (the manifest
+                                      lists no total); manifest_state_differs_from_exported_state; empty otherwise */
+    double  manifest_total;        /* the host's total (NaN when the manifest has none) */
+    double  residual[4];           /* AIM minus host; NaN where the term was not compared */
+    char    aim_unavailable[96];   /* nonzero host terms AIM did not supply, comma separated */
+    char    one_electron_reason[96]; /* copy of the argument when the one-electron term was not supplied */
+    char    two_electron_reason[96]; /* two_electron_approximation_not_evaluated when the file declares an approximation */
+    char    approximation[96];     /* the declared approximations, comma separated (COULOMB:DF, EXCHANGE:ADMM, ...); empty when exact */
+    double  approximation_difference; /* AIM minus host two_electron when the file declares an approximation, for information
+                                         only (it is not judged); NaN otherwise or when AIM did not supply the term */
+    char    unevaluated[160];      /* nonzero host terms outside the four AIM compares, comma separated */
+} aim_native_terms_audit;
+AIM_API int32_t aim_h5_audit_native_terms(
+    const char *h5_path, const double aim_terms[4], const char *one_electron_reason, aim_native_terms_audit *out);
 
 /* The symmetry the run used and what it measured (/aim/symmetry): the group of the nuclear frame and the declared
  * fields, the subgroup that the state certifies, the tolerances and where the state tolerance came from, and the
@@ -313,6 +380,13 @@ AIM_API int32_t aim_h5_read_symmetry_ops(const char *h5_path, int32_t max_ops, a
 AIM_API int32_t aim_h5_write_bie(
     const char *h5_path,
     const aim_h5_bie_data *bie);
+
+/* The repulsion among external point charges (centres with charge and no basis function; aim_wfn_center_role), which
+ * the molecular and the basin energies of the same file omit as the host's energy does: /aim/bie/
+ * external_charge_self_energy, the signed sum over pairs of q_k q_l / R_kl in hartree, and n_external_charges.
+ * AIM_ERR_UNSUPPORTED when the file records no basin energies (or was written before the term was recorded). */
+AIM_API int32_t aim_h5_read_external_charge_self_energy(
+    const char *h5_path, double *energy_out, int32_t *n_external_out);
 
 /* Read "e_intra" ([n_atoms, 1]) or any [n_atoms, n_atoms] BIE dataset from /aim/bie.
  * Pass out == NULL to query *n_row_out and *n_col_out. */

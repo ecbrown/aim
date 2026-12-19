@@ -781,7 +781,8 @@ AIM_INTERNAL int32_t aim_sym_certify_wfn_orbital(
         aim_sym_orbital_destroy(o);
         return AIM_ERR_UNSUPPORTED;
     }
-    rc = aim_sym_detect_atoms(wfn->atomic_Z, NULL, wfn->ext_efield, wfn->ext_bfield, wfn->n_atoms, wfn->atom_xyz,
+    /* the nuclear Gaussian exponents are the per-atom label that an operation must preserve, as in aim_sym_certify_wfn */
+    rc = aim_sym_detect_atoms(wfn->atomic_Z, wfn->nuclear_zeta, wfn->ext_efield, wfn->ext_bfield, wfn->n_atoms, wfn->atom_xyz,
                               geom_tol, field_tol, found_out);
     if (rc != AIM_OK) { aim_sym_orbital_destroy(o); return rc; }
     const int32_t n_found = found_out->n_ops;

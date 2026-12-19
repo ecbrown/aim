@@ -37,12 +37,24 @@ AIM_INTERNAL int aim_wfx_4c_mul_size(size_t a, size_t b, size_t *out)
     return 1;
 }
 
+int32_t aim_wfx_4c_density_external_charge_self_energy(
+    const aim_wfx_4c_density *density, double *energy_out, int32_t *n_external_out)
+{
+    if (!density || !energy_out || !density->atomic_Z || !density->atom_xyz) return AIM_ERR_ARG;
+    double kept = 0.0;
+    return aim_center_repulsion(density->n_atoms, density->atomic_Z, density->atom_xyz, density->center_role, &kept,
+                                energy_out, n_external_out);
+}
+
 static void aim_wfx_4c_destroy_members(aim_wfx_4c_density *density)
 {
     if (!density) return;
     free(density->atomic_Z);
     free(density->nuclear_zeta);
+    free(density->center_role);
     free(density->native_sc_charges);
+    free(density->native_term_names);
+    free(density->native_term_values);
     free(density->real_atomic_Z);
     free(density->atom_xyz);
     free(density->real_atom_xyz);
@@ -467,117 +479,100 @@ static int32_t aim_wfx_4c_parse_cosci_identity(const char *buf, int32_t wfx_stat
     return AIM_OK;
 }
 
-/* Text between <tag> and </tag> (both given without brackets); NULL when absent. */
-static const char *aim_wfx_4c_tag_span(const char *buf, const char *name, const char **end_out)
-{
-    char open[96], close[96];
-    (void)snprintf(open, sizeof(open), "<%s>", name);
-    (void)snprintf(close, sizeof(close), "</%s>", name);
-    const char *p = strstr(buf, open);
-    if (!p) return NULL;
-    p += strlen(open);
-    const char *e = strstr(p, close);
-    if (!e) return NULL;
-    *end_out = e;
-    return p;
-}
-
-/* Host description of the native SCF operator and its energy terms. Absent or malformed
- * records leave the operator unknown; they never fail the density load. */
+/* Host description of the native SCF operator and its energy terms. A record is read whole or the density is refused,
+ * with aim_last_error_detail naming the block: a record that is skipped reads as an operator the host never described
+ * (B34). A well-formed small-small model that this version does not know leaves the operator unknown, never another one. */
 static int32_t aim_wfx_4c_parse_native_operator(const char *buf, aim_wfx_4c_density *density)
 {
-    const char *e = NULL;
-    const char *p = aim_wfx_4c_tag_span(buf, "AIM Two-Electron Integral Classes", &e);
+    const char *p = NULL, *e = NULL;
+    int found;
+    int32_t rc;
     density->native_op_has_classes = 0;
     for (int i = 0; i < 4; ++i) density->native_op_classes[i] = -1;
-    if (p) {
+    found = aim_wfx_unique_block(buf, NULL, "AIM Two-Electron Integral Classes", &p, &e);
+    if (found < 0) return AIM_ERR_PARSE;
+    if (found) {
         int32_t cls[4];
-        const char *q = p;
-        if (aim_read_ints(&q, 4u, cls)) {
-            while (q < e && isspace((unsigned char)*q)) ++q;
-            int ok = (q == e);
-            for (int i = 0; i < 4 && ok; ++i) ok = (cls[i] == 0 || cls[i] == 1);
-            if (ok) {
-                memcpy(density->native_op_classes, cls, sizeof(cls));
-                density->native_op_has_classes = 1;
-            }
-        }
+        rc = aim_wfx_parse_integral_classes(p, e, cls);
+        if (rc != AIM_OK) return rc;
+        memcpy(density->native_op_classes, cls, sizeof(cls));
+        density->native_op_has_classes = 1;
     }
     density->native_ss_model[0] = '\0';
-    p = aim_wfx_4c_tag_span(buf, "AIM Small-Small Model", &e);
-    if (p) {
-        char tok[32], extra[8];
-        const char *q = p;
-        if (aim_wfx_4c_read_token(&q, e, tok, sizeof(tok)) && !aim_wfx_4c_read_token(&q, e, extra, sizeof(extra)) &&
-            (strcmp(tok, "NONE") == 0 || strcmp(tok, "LVCORR_TABULATED") == 0 ||
-             strcmp(tok, "LVCORR_MULLIKEN") == 0 || strcmp(tok, "ONECAP") == 0)) {
+    found = aim_wfx_unique_block(buf, NULL, "AIM Small-Small Model", &p, &e);
+    if (found < 0) return AIM_ERR_PARSE;
+    if (found) {
+        char tok[32];
+        rc = aim_wfx_parse_ss_model(p, e, tok);
+        if (rc != AIM_OK) return rc;
+        if (strcmp(tok, "NONE") == 0 || strcmp(tok, "LVCORR_TABULATED") == 0 ||
+            strcmp(tok, "LVCORR_MULLIKEN") == 0 || strcmp(tok, "ONECAP") == 0) {
             (void)snprintf(density->native_ss_model, sizeof(density->native_ss_model), "%s", tok);
         }
     }
     density->native_has_ss_model_energy = 0;
     density->native_ss_model_energy = NAN;
-    p = aim_wfx_4c_tag_span(buf, "AIM Small-Small Model Energy Hartree", &e);
-    if (p) {
+    found = aim_wfx_unique_block(buf, NULL, "AIM Small-Small Model Energy Hartree", &p, &e);
+    if (found < 0) return AIM_ERR_PARSE;
+    if (found) {
         double v = NAN;
-        const char *q = p;
-        if (aim_read_reals(&q, 1u, &v) && isfinite(v)) {
-            density->native_ss_model_energy = v;
-            density->native_has_ss_model_energy = 1;
-        }
+        rc = aim_wfx_parse_single_real("AIM Small-Small Model Energy Hartree", p, e, &v);
+        if (rc != AIM_OK) return rc;
+        density->native_ss_model_energy = v;
+        density->native_has_ss_model_energy = 1;
     }
-    p = aim_wfx_4c_tag_span(buf, "AIM Small Component Atomic Charges", &e);
-    if (p && density->n_atoms > 0) {
+    free(density->native_sc_charges);
+    density->native_sc_charges = NULL;
+    found = aim_wfx_unique_block(buf, NULL, "AIM Small Component Atomic Charges", &p, &e);
+    if (found < 0) return AIM_ERR_PARSE;
+    if (found && density->n_atoms > 0) {
         double *q_sc = (double *)calloc((size_t)density->n_atoms, sizeof(double));
         if (!q_sc) return AIM_ERR_NOMEM;
-        const char *q = p;
-        if (aim_read_reals(&q, (size_t)density->n_atoms, q_sc) && aim_all_finite(q_sc, (size_t)density->n_atoms)) {
-            while (q < e && isspace((unsigned char)*q)) ++q;
-            if (q == e) { density->native_sc_charges = q_sc; q_sc = NULL; }
+        rc = aim_wfx_parse_real_list("AIM Small Component Atomic Charges", p, e, (size_t)density->n_atoms, q_sc);
+        if (rc != AIM_OK) {
+            free(q_sc);
+            return rc;
         }
-        free(q_sc);
+        density->native_sc_charges = q_sc;
     }
+    free(density->native_term_names);
+    free(density->native_term_values);
+    density->native_term_names = NULL;
+    density->native_term_values = NULL;
+    density->native_term_stride = 0;
     density->n_native_terms = 0;
-    density->native_terms_state[0] = '\0';
-    p = aim_wfx_4c_tag_span(buf, "AIM Native Energy Terms", &e);
-    if (p) {
-        int ok = 1;
-        while (p < e && ok) {
-            while (p < e && isspace((unsigned char)*p)) ++p;
-            if (p >= e) break;
-            const char *line_end = (const char *)memchr(p, '\n', (size_t)(e - p));
-            if (!line_end) line_end = e;
-            char key[40];
-            const char *c = p;
-            if (!aim_wfx_4c_read_token(&c, line_end, key, sizeof(key))) { ok = 0; break; }
-            if (strcmp(key, "STATE") == 0) {
-                char st[32];
-                if (!aim_wfx_4c_read_token(&c, line_end, st, sizeof(st))) ok = 0;
-                else (void)snprintf(density->native_terms_state, sizeof(density->native_terms_state), "%s", st);
-            } else if (strcmp(key, "IDENTITY") != 0) {
-                double v = NAN;
-                if (density->n_native_terms >= AIM_NATIVE_TERMS_MAX || strlen(key) >= 32 ||
-                    !aim_read_reals(&c, 1u, &v) || !isfinite(v)) {
-                    ok = 0;
-                } else {
-                    int32_t k = density->n_native_terms++;
-                    (void)snprintf(density->native_term_names[k], sizeof(density->native_term_names[k]), "%s", key);
-                    density->native_term_values[k] = v;
-                }
-            }
-            p = line_end;
+    found = aim_wfx_unique_block(buf, NULL, "AIM Native Energy Terms", &p, &e);
+    if (found < 0) return AIM_ERR_PARSE;
+    if (found) {
+        /* the whole manifest, whatever its size, or a refusal that names the line */
+        aim_native_terms_text t;
+        rc = aim_wfx_parse_native_terms(p, e, &t);
+        if (rc != AIM_OK) return rc;
+        if (t.n > (size_t)INT32_MAX) {
+            aim_native_terms_text_free(&t);
+            aim_error_detail_set("native energy terms: more terms than a manifest can hold");
+            return AIM_ERR_RANGE;
         }
-        if (!ok) { density->n_native_terms = 0; density->native_terms_state[0] = '\0'; }
+        density->n_native_terms = (int32_t)t.n;
+        density->native_term_names = t.names;
+        density->native_term_stride = t.stride;
+        density->native_term_values = t.values;
+        t.names = NULL;
+        t.values = NULL;
+        aim_native_terms_text_free(&t);
     }
     return AIM_OK;
 }
 
-static int32_t aim_wfx_4c_parse_nuclear_and_energies(const char *buf, aim_wfx_4c_density *density)
+/* The nuclear charge model a file declares, for the scalar and the four-component loaders alike: zeta_out[a] is the
+ * Gaussian exponent (bohr^-2) of nucleus a, zero for a point nucleus. <Nuclear Charge Distribution> is POINT or
+ * GAUSSIAN; GAUSSIAN needs <Nuclear Gaussian Exponents> (one finite, non-negative value per nucleus, a centre with
+ * no extended charge, such as a ghost or an external point charge, carries zero), POINT admits none above zero.
+ * Without the distribution tag the exponents alone decide. Each tag occurs at most once. */
+AIM_INTERNAL int32_t aim_wfx_parse_nuclear_model(const char *buf, int32_t n_atoms, double *zeta_out)
 {
-    if (!buf || !density || density->n_atoms < 1) return AIM_ERR_PARSE;
-    density->state_energy = NAN;
-    density->total_energy = NAN;
-    density->nuclear_zeta = (double *)calloc((size_t)density->n_atoms, sizeof(double));
-    if (!density->nuclear_zeta) return AIM_ERR_NOMEM;
+    if (!buf || n_atoms < 1 || !zeta_out) return AIM_ERR_PARSE;
+    memset(zeta_out, 0, (size_t)n_atoms * sizeof(double));
 
     int has_dist = 0, dist_gaussian = 0;
     const char *d_open = "<Nuclear Charge Distribution>";
@@ -605,18 +600,30 @@ static int32_t aim_wfx_4c_parse_nuclear_and_energies(const char *buf, aim_wfx_4c
     const char *z_open = "<Nuclear Gaussian Exponents>";
     const char *z_close = "</Nuclear Gaussian Exponents>";
     if (strstr(buf, z_open)) {
-        if (!aim_wfx_4c_validate_block(buf, z_open, z_close, (size_t)density->n_atoms, 1) ||
-            !aim_block_reals(buf, z_open, z_close, (size_t)density->n_atoms, density->nuclear_zeta) ||
-            !aim_all_finite(density->nuclear_zeta, (size_t)density->n_atoms)) {
+        if (!aim_wfx_4c_validate_block(buf, z_open, z_close, (size_t)n_atoms, 1) ||
+            !aim_block_reals(buf, z_open, z_close, (size_t)n_atoms, zeta_out) ||
+            !aim_all_finite(zeta_out, (size_t)n_atoms)) {
             return AIM_ERR_PARSE;
         }
-        for (int32_t a = 0; a < density->n_atoms; ++a) {
-            if (density->nuclear_zeta[a] < 0.0) return AIM_ERR_PARSE;
-            if (has_dist && !dist_gaussian && density->nuclear_zeta[a] > 0.0) return AIM_ERR_PARSE;
+        for (int32_t a = 0; a < n_atoms; ++a) {
+            if (zeta_out[a] < 0.0) return AIM_ERR_PARSE;
+            if (has_dist && !dist_gaussian && zeta_out[a] > 0.0) return AIM_ERR_PARSE;
         }
     } else if (has_dist && dist_gaussian) {
         return AIM_ERR_PARSE;
     }
+    return AIM_OK;
+}
+
+static int32_t aim_wfx_4c_parse_nuclear_and_energies(const char *buf, aim_wfx_4c_density *density)
+{
+    if (!buf || !density || density->n_atoms < 1) return AIM_ERR_PARSE;
+    density->state_energy = NAN;
+    density->total_energy = NAN;
+    density->nuclear_zeta = (double *)calloc((size_t)density->n_atoms, sizeof(double));
+    if (!density->nuclear_zeta) return AIM_ERR_NOMEM;
+    int32_t model_status = aim_wfx_parse_nuclear_model(buf, density->n_atoms, density->nuclear_zeta);
+    if (model_status != AIM_OK) return model_status;
 
     const char *e_open = "<Energy = T + Vne + Vee + Vnn>";
     const char *e_close = "</Energy = T + Vne + Vee + Vnn>";
@@ -1269,6 +1276,13 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
     status = aim_wfx_4c_parse_native_operator(buf, density);
     if (status != AIM_OK) goto cleanup;
 
+    /* roles of the centres (a large or small component function on a centre makes it a nucleus) */
+    density->center_role = (uint8_t *)malloc((size_t)n_atoms * sizeof(uint8_t));
+    if (!density->center_role) { status = AIM_ERR_NOMEM; goto cleanup; }
+    status = aim_center_roles_from_terms(n_atoms, density->atomic_Z, density->atom_xyz,
+                                         (size_t)density->n_prims, density->terms, 0, NULL, density->center_role);
+    if (status != AIM_OK) goto cleanup;
+
     int32_t real_n = 0;
     for (int32_t a = 0; a < n_atoms; ++a) if (charges[a] > 0.0) ++real_n;
     if (real_n == 0) real_n = n_atoms;
@@ -1880,6 +1894,7 @@ static aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame_pair(
     const aim_wfx_state_selector *selector, aim_wfx_state_identity *identity_out,
     aim_wfx_frame_meta *meta_out, int32_t *status_out)
 {
+    aim_error_detail_clear();
     if (status_out) *status_out = AIM_OK;
     if (!aim_wfx_is_four_component(raw_buf) &&
         !(strstr(raw_buf, "<Quaternion Kramers Spinor Basis>") != NULL &&
@@ -1906,6 +1921,14 @@ static aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame_pair(
     } else if (frame_index != 0) {
         if (status_out) *status_out = AIM_ERR_RANGE;
         return NULL;
+    }
+    {
+        const int32_t unique_rc = aim_wfx_check_unique_blocks(buf, NULL);
+        if (unique_rc != AIM_OK) {
+            free(mat_buf);
+            if (status_out) *status_out = unique_rc;
+            return NULL;
+        }
     }
     aim_rdm_archive *archive = NULL;
     aim_rdm_wfx_link one = {0}, pair = {0};

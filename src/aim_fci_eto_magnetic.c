@@ -852,7 +852,8 @@ AIM_INTERNAL int32_t aim_eto_joint_nr_fundamental(int32_t is_hd_plus, double *gr
 {
     if (!ground_ha || !fundamental_cm1) return AIM_ERR_ARG;
     aim_eto_joint3_summary summary;
-    double fundamental;
+    memset(&summary, 0, sizeof(summary));
+    double fundamental = NAN; /* GCC 16 at -O3 cannot see that an OK status wrote both */
     int32_t rc = aim_eto_joint_pauli(is_hd_plus, &summary, &fundamental);
     if (rc == AIM_OK) {
         *ground_ha = summary.sigma_pauli_ground_energy_ha;

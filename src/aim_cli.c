@@ -34,6 +34,7 @@
 #endif
 
 #if defined(_WIN32)
+#  include <direct.h>
 #  include <io.h>
 #  include <process.h>
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -45,6 +46,7 @@ static int aim_cli_stderr_tty(void) { return _isatty(_fileno(stderr)) != 0; }
 #else
 #  include <arpa/inet.h>
 #  include <signal.h>
+#  include <sys/stat.h>
 #  include <sys/time.h>
 #  include <netinet/in.h>
 #  include <sys/socket.h>
@@ -89,12 +91,71 @@ static int32_t aim_cli_reserve_sibling(const char *dst, const char *suffix, char
     return AIM_ERR_IO;
 }
 
+/* After a refused request for basin energies: why the state has no pair density, when its declarations say (B24) */
+static void cli_print_pair_reason(const char *path)
+{
+    aim_wfn *w = aim_wfn_load_file(path, NULL, NULL, NULL, NULL);
+    char reason[64] = "";
+    if (w && aim_wfn_pair_density_unavailable(w, reason, sizeof(reason)) == 1) {
+        fprintf(stderr, "       the pair density is unavailable%s%s%s, so basin interaction energies are refused\n",
+                reason[0] ? " (" : "", reason, reason[0] ? ")" : "");
+    }
+    aim_wfn_destroy(w);
+}
+
+/* What the last parser or converter refused, for the line after the ERROR that names the file (aim_last_error_detail) */
+static void cli_print_error_detail(void)
+{
+    const char *detail = aim_last_error_detail();
+    if (detail && *detail) fprintf(stderr, "       %s\n", detail);
+}
+
 static int32_t aim_cli_replace_file(const char *stage, const char *dst)
 {
 #if defined(_WIN32)
     return MoveFileExA(stage, dst, MOVEFILE_REPLACE_EXISTING) ? AIM_OK : AIM_ERR_IO;
 #else
     return rename(stage, dst) == 0 ? AIM_OK : AIM_ERR_IO;
+#endif
+}
+
+/* The run's own scratch directory: where a command that needs a temporary file keeps it, never beside the user's input
+ * (which may be read-only, and whose directory would change). A private directory (mode 0700) is created below
+ * AIM_SCRATCH_DIR when that is set, else below the system temporary directory (TMPDIR; TEMP or TMP on Windows), else
+ * below the working directory; its path is returned in path. aim_cli_scratch_remove deletes the one file the run kept
+ * in it and the directory. */
+static int aim_cli_scratch_create(char *path, size_t cap)
+{
+    const char *base = getenv("AIM_SCRATCH_DIR");
+    if (!base || !*base) base = getenv("TMPDIR");
+#if defined(_WIN32)
+    if (!base || !*base) base = getenv("TEMP");
+    if (!base || !*base) base = getenv("TMP");
+#endif
+#ifdef P_tmpdir
+    if (!base || !*base) base = P_tmpdir;
+#endif
+    if (!base || !*base) base = ".";
+    for (unsigned i = 0; i < 1024; ++i) {
+        const int n = snprintf(path, cap, "%s/aim-scratch.%d.%u", base, aim_cli_pid(), i);
+        if (n < 0 || (size_t)n >= cap) return 0;
+#if defined(_WIN32)
+        if (_mkdir(path) == 0) return 1;
+#else
+        if (mkdir(path, 0700) == 0) return 1;
+#endif
+        if (errno != EEXIST) return 0;
+    }
+    return 0;
+}
+
+static void aim_cli_scratch_remove(const char *dir, const char *file)
+{
+    if (file && *file) (void)remove(file);
+#if defined(_WIN32)
+    (void)_rmdir(dir);
+#else
+    (void)rmdir(dir);
 #endif
 }
 
@@ -125,11 +186,24 @@ static int ci_contains(const char *hay, const char *needle)
     return 0;
 }
 
+/* strtod reads 0x10 as 16 and 0x1p-3 as 0.125; an option takes a decimal number, as aim_params.c requires (B35) */
+static double cli_strtod_decimal(const char *s, char **end)
+{
+    const char *p = s;
+    while (isspace((unsigned char)*p)) ++p;
+    if (*p == '+' || *p == '-') ++p;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        *end = (char *)s;
+        return 0.0;
+    }
+    return strtod(s, end);
+}
+
 static int cli_parse_real(const char *arg, double *value)
 {
     char *end;
     errno = 0;
-    *value = strtod(arg, &end);
+    *value = cli_strtod_decimal(arg, &end);
     return end != arg && *end == '\0' && errno != ERANGE && isfinite(*value);
 }
 
@@ -165,7 +239,7 @@ static int cli_parse_vector(const char *arg, double value[3])
     for (int i = 0; i < 3; ++i) {
         char *end;
         errno = 0;
-        value[i] = strtod(p, &end);
+        value[i] = cli_strtod_decimal(p, &end);
         if (p == end || errno == ERANGE || !isfinite(value[i]) ||
             *end != (i < 2 ? ',' : '\0')) return 0;
         if (i < 2) p = end + 1;
@@ -521,6 +595,8 @@ typedef struct aim_cli_summary {
     double  sum_G;
     double  sum_K;
     double  sum_E_BIE;
+    int32_t n_external_charges;         /* external point charges recorded with the basin energies */
+    double  external_charge_self_energy; /* their omitted repulsion, signed hartree; NaN without the record */
     int     has_native;                 /* 4c native host operator record present */
     aim_h5_4c_native_record native;
     double  wall_sec;
@@ -1073,6 +1149,7 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
     memset(sum, 0, sizeof(*sum));
     sum->run_rc = run_rc;
     sum->sum_E_BIE = NAN;
+    sum->external_charge_self_energy = NAN;
     sum->wall_sec = NAN;
     sum->eval_mode = AIM_DF_MODE_EXACT;
     sum->research_grade = 1;
@@ -1155,6 +1232,12 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
         sum->n_unconverged_basins = n_unc;
     }
     sum->has_native = sum->has_bie && aim_h5_read_4c_native(spec, &sum->native) == AIM_OK;
+    if (sum->has_bie &&
+        aim_h5_read_external_charge_self_energy(spec, &sum->external_charge_self_energy,
+                                                &sum->n_external_charges) != AIM_OK) {
+        sum->external_charge_self_energy = NAN;
+        sum->n_external_charges = 0;
+    }
 
     free(cps); free(atoms); free(errs);
     if (rc != AIM_OK) return rc;
@@ -1331,6 +1414,13 @@ static int write_run_json(
         write_json_str(fp, s->aom[g].name); fputs(": ", fp); write_json_str(fp, s->aom[g].status);
     }
     fputs("},\n", fp);
+    if (s->n_external_charges > 0 && isfinite(s->external_charge_self_energy)) {
+        /* omitted from sum_E_BIE and from the molecular energy, as the host omits it; reported so it does not vanish */
+        fprintf(fp, "  \"n_external_charges\": %d,\n", (int)s->n_external_charges);
+        fputs("  \"external_charge_self_energy\": ", fp);
+        write_json_f64(fp, s->external_charge_self_energy);
+        fputs(",\n", fp);
+    }
     if (s->has_native) {
         static const char *const tn[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
         const aim_h5_4c_native_record *n = &s->native;
@@ -2134,6 +2224,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     if (run_rc != AIM_OK && run_rc != AIM_ERR_CONVERGE) {
         fprintf(stderr, "ERROR: basin run with selector %s failed for %s (rc=%d)\n",
                 selector_id ? selector_id : "auto", out_h5, (int)run_rc);
+        if (run_rc == AIM_ERR_UNSUPPORTED) cli_print_pair_reason(out_h5);
         if (cleanup_temp_h5) (void)remove(temp_h5_buf);
         aim_ctx_destroy(ctx);
         return 1;
@@ -2364,6 +2455,7 @@ static int cmd_bundle(int argc, char **argv)
         cli_progress_finish(&prog);
         if (rrc != AIM_OK && rrc != AIM_ERR_CONVERGE) {
             fprintf(stderr, "ERROR: aim_h5_run_project(%s) rc=%d\n", spec, (int)rrc);
+            cli_print_error_detail();
             exit_rc = 1;
             break;
         }
@@ -2414,6 +2506,7 @@ static int cmd_convert(int argc, char **argv)
         (void)remove(tmp_wfx);
         if (rc != AIM_OK) {
             fprintf(stderr, "ERROR: aim_convert_container(%s -> %s) rc=%d\n", src, dst, (int)rc);
+            cli_print_error_detail();
             return 1;
         }
         printf("CONVERTED %s -> %s\n", src, dst);
@@ -2423,6 +2516,7 @@ static int cmd_convert(int argc, char **argv)
     int32_t rc = aim_convert_container(src, dst);
     if (rc != AIM_OK) {
         fprintf(stderr, "ERROR: aim_convert_container(%s -> %s) rc=%d\n", src, dst, (int)rc);
+        cli_print_error_detail();
         return 1;
     }
     printf("CONVERTED %s -> %s\n", src, dst);
@@ -2539,55 +2633,160 @@ static int cli_energy_field_free(const aim_wfn *wfn, const aim_wfx_4c_density *d
     return 1;
 }
 
+/* The audit's list of unresolved items: each named once, comma separated, in the order met. A list that does not fit
+ * ends in "..." so that the status never reads as complete when it is not. */
+static void cli_note_unresolved(char *list, size_t cap, const char *item)
+{
+    if (!list || cap < 8 || !item || !*item) return;
+    const size_t m = strlen(item);
+    for (const char *p = list; *p; ) {
+        const char *e = strchr(p, ',');
+        const size_t len = e ? (size_t)(e - p) : strlen(p);
+        if (len == m && memcmp(p, item, m) == 0) return;
+        p = e ? e + 1 : p + len;
+    }
+    const size_t n = strlen(list);
+    if (n + m + 5 > cap) {
+        if (!strstr(list, "...") && n + 4 <= cap) (void)snprintf(list + n, cap - n, "%s...", n ? "," : "");
+        return;
+    }
+    (void)snprintf(list + n, cap - n, "%s%s", n ? "," : "", item);
+}
+
+static void cli_note_unresolved_names(char *list, size_t cap, const char *names)
+{
+    char one[96];
+    for (const char *p = names; p && *p; ) {
+        const char *e = strchr(p, ',');
+        const size_t len = e ? (size_t)(e - p) : strlen(p);
+        if (len > 0 && len < sizeof(one)) {
+            memcpy(one, p, len);
+            one[len] = '\0';
+            cli_note_unresolved(list, cap, one);
+        }
+        p = e ? e + 1 : p + len;
+    }
+}
+
+/* The number of quantum species of a multicomponent state, 0 for an electronic-only one: its total energy holds the
+ * species' own terms and their coupling with the electrons, which AIM's electronic terms and basin energies do not, until
+ * the multicomponent operator is consumed (B21), so no energy comparison with the host's total is made */
+static int32_t cli_multicomponent_species(const char *spec)
+{
+    int32_t n = 0;
+    return aim_h5_read_species_count(spec, &n) == AIM_OK && n > 0 ? n : 0;
+}
+
+static int cli_multicomponent_terms_unresolved(char *unresolved, size_t unresolved_cap)
+{
+    printf(" native_terms=unresolved native_terms_reason=multicomponent_operator_not_consumed");
+    cli_note_unresolved(unresolved, unresolved_cap, "multicomponent_operator_not_consumed");
+    return 1;
+}
+
 /* Term-by-term comparison of AIM's molecular terms with the host energy manifest
- * (one_electron, nuclear_repulsion, two_electron, small_small_model). A residual above 1e-6
- * hartree fails; a nonzero host term AIM does not evaluate, or a term AIM cannot evaluate,
- * leaves the comparison unresolved and names the term. Returns 0 when a term fails. */
-static int cli_native_term_audit(const char *spec, const double aim_terms[4], const char *aim_source)
+ * (one_electron, nuclear_repulsion, two_electron, small_small_model), by aim_h5_audit_native_terms: a residual
+ * above 1e-6 hartree fails; a nonzero host term AIM does not evaluate, or a term AIM cannot evaluate, leaves the
+ * comparison unresolved and names the term. one_electron_reason is non-NULL when the declared Hamiltonian has a
+ * one-electron operator AIM does not evaluate (X2C, DKH, ZORA, ECP, ...): that term is then NaN in aim_terms, is not
+ * compared and its reason is printed, while the terms AIM does evaluate are compared as usual, so a mismatch there
+ * still fails. Every unresolved item is added to the list (the whole comparison, by its reason). Returns 0 when a
+ * term fails. */
+static int cli_native_term_audit(const char *spec, const double aim_terms[4], const char *aim_source,
+                                 const char *one_electron_reason, char *unresolved, size_t unresolved_cap)
 {
     static const char *const names[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
-    aim_native_energy_terms man;
-    if (aim_h5_read_native_energy_terms(spec, &man) != AIM_OK || man.n_terms <= 0) {
-        /* Without a host manifest the native total cannot be localized term by term. */
+    if (cli_multicomponent_species(spec) > 0) return cli_multicomponent_terms_unresolved(unresolved, unresolved_cap);
+    aim_native_terms_audit audit;
+    if (aim_h5_audit_native_terms(spec, aim_terms, one_electron_reason, &audit) != AIM_OK) {
         printf(" native_terms=unresolved native_terms_reason=host_energy_manifest_absent");
+        cli_note_unresolved(unresolved, unresolved_cap, "host_energy_manifest_absent");
         return 1;
     }
-    double host[4] = {NAN, NAN, NAN, NAN}, total = NAN;
-    char unevaluated[160] = "";
-    for (int32_t k = 0; k < man.n_terms; ++k) {
-        int audited = 0;
-        for (int q = 0; q < 4; ++q) if (strcmp(man.names[k], names[q]) == 0) { host[q] = man.values[k]; audited = 1; }
-        if (strcmp(man.names[k], "total") == 0) { total = man.values[k]; audited = 1; }
-        if (!audited && man.values[k] != 0.0) {
-            size_t used = strlen(unevaluated);
-            (void)snprintf(unevaluated + used, sizeof(unevaluated) - used, "%s%s", used ? "," : "", man.names[k]);
-        }
-    }
-    double state_e = NAN;
-    if (aim_h5_read_source_energy(spec, &state_e) != AIM_OK || !isfinite(state_e) || !isfinite(total) ||
-        fabs(total - state_e) > 1e-8 * fmax(1.0, fabs(state_e))) {
-        printf(" native_terms=unresolved native_terms_reason=manifest_state_%s E_manifest=%.12g",
-               isfinite(total) ? "differs_from_exported_state" : "total_absent", total);
+    if (audit.reason[0]) {
+        printf(" native_terms=unresolved native_terms_reason=%s", audit.reason);
+        if (isfinite(audit.manifest_total)) printf(" E_manifest=%.12g", audit.manifest_total);
+        cli_note_unresolved(unresolved, unresolved_cap, audit.reason);
         return 1;
     }
-    int failed = 0, unresolved = unevaluated[0] != '\0';
-    char missing[96] = "";
     printf(" native_terms_source=%s", aim_source);
     for (int q = 0; q < 4; ++q) {
-        double r = aim_terms[q] - host[q];
-        if (isfinite(r)) {
-            printf(" dE_%s=%+.3e", names[q], r);
-            if (fabs(r) > 1e-6) failed = 1;
-        } else if (isfinite(host[q]) && host[q] != 0.0) {
-            size_t used = strlen(missing);
-            (void)snprintf(missing + used, sizeof(missing) - used, "%s%s", used ? "," : "", names[q]);
-            unresolved = 1;
-        }
+        if (isfinite(audit.residual[q])) printf(" dE_%s=%+.3e", names[q], audit.residual[q]);
     }
-    if (missing[0]) printf(" native_terms_aim_unavailable=%s", missing);
-    if (unevaluated[0]) printf(" native_terms_unevaluated=%s", unevaluated);
-    printf(" native_terms=%s", failed ? "failed" : (unresolved ? "unresolved" : "passed"));
-    return !failed;
+    if (audit.aim_unavailable[0]) printf(" native_terms_aim_unavailable=%s", audit.aim_unavailable);
+    /* one reason key, the reasons joined when more than one term was left uncompared (X2C and density fitting) */
+    char reasons[sizeof(audit.one_electron_reason) + sizeof(audit.two_electron_reason) + 4] = "";
+    cli_note_unresolved(reasons, sizeof(reasons), audit.one_electron_reason);
+    cli_note_unresolved(reasons, sizeof(reasons), audit.two_electron_reason);
+    if (reasons[0]) printf(" native_terms_reason=%s", reasons);
+    if (audit.approximation[0]) printf(" native_terms_approximation=%s", audit.approximation);
+    if (isfinite(audit.approximation_difference)) {
+        /* not a residual and not judged: the approximation's own difference, so that it is not hidden */
+        printf(" two_electron_approximation_difference=%+.3e", audit.approximation_difference);
+    }
+    /* the host's own names of every term that was not compared: those AIM could not supply (the two-electron term
+     * of a Kohn-Sham state, the one-electron term of an unevaluated operator), the two-electron term of a declared
+     * approximation, and the nonzero terms AIM does not evaluate (exchange_correlation, dispersion, ...) */
+    char uneval[sizeof(audit.aim_unavailable) + sizeof(audit.unevaluated) + 32] = "";
+    cli_note_unresolved_names(uneval, sizeof(uneval), audit.aim_unavailable);
+    if (audit.two_electron_reason[0]) cli_note_unresolved(uneval, sizeof(uneval), "two_electron");
+    cli_note_unresolved_names(uneval, sizeof(uneval), audit.unevaluated);
+    if (uneval[0]) printf(" native_terms_unevaluated=%s", uneval);
+    printf(" native_terms=%s", audit.status == AIM_NATIVE_TERMS_FAILED ? "failed"
+                              : (audit.status == AIM_NATIVE_TERMS_UNRESOLVED ? "unresolved" : "passed"));
+    if (audit.status == AIM_NATIVE_TERMS_UNRESOLVED || audit.status == AIM_NATIVE_TERMS_FAILED) {
+        /* a term that was not compared is named by the reason when there is one (the operator, the approximation) */
+        if (audit.one_electron_reason[0]) cli_note_unresolved(unresolved, unresolved_cap, audit.one_electron_reason);
+        if (audit.two_electron_reason[0]) cli_note_unresolved(unresolved, unresolved_cap, audit.two_electron_reason);
+        char rest[sizeof(audit.aim_unavailable)] = "";
+        for (const char *p = audit.aim_unavailable; *p; ) {
+            const char *e = strchr(p, ',');
+            const size_t len = e ? (size_t)(e - p) : strlen(p);
+            if (!(audit.one_electron_reason[0] && len == strlen("one_electron") && memcmp(p, "one_electron", len) == 0)) {
+                size_t used = strlen(rest);
+                (void)snprintf(rest + used, sizeof(rest) - used, "%s%.*s", used ? "," : "", (int)len, p);
+            }
+            p = e ? e + 1 : p + len;
+        }
+        cli_note_unresolved_names(unresolved, unresolved_cap, rest);
+        cli_note_unresolved_names(unresolved, unresolved_cap, audit.unevaluated);
+    }
+    return audit.status != AIM_NATIVE_TERMS_FAILED;
+}
+
+/* The host's energy manifest, present or not: a cheap read, so that nothing is evaluated for a file that has none */
+static int cli_host_manifest_present(const char *spec)
+{
+    aim_native_energy_terms man;
+    const int present = aim_h5_read_native_energy_terms(spec, &man) == AIM_OK && man.n_terms > 0;
+    aim_native_energy_terms_free(&man);
+    return present;
+}
+
+/* Whether the file declares a two-electron approximation (density fitting, ADMM, ...) that AIM does not evaluate */
+static int cli_declares_two_electron_approximation(const char *spec)
+{
+    aim_two_electron_approximation approx;
+    return aim_h5_read_two_electron_approximation(spec, &approx) == AIM_OK && approx.n_records > 0;
+}
+
+/* The term-by-term comparison for a molecular scalar handle, from its energy breakdown (aim_recompute_total_energy):
+ * every term with AIM_OK; with AIM_ERR_UNSUPPORTED the terms that are determined and NaN for the rest, so that a
+ * Kohn-Sham state is compared in nuclear_repulsion and one_electron and names two_electron and exchange_correlation
+ * as not evaluated. The external charges, whose repulsion is in neither the molecular nor the basin energies, are
+ * reported with it. Returns 0 when a term fails. */
+static int cli_scalar_term_audit(const char *spec, const aim_wfn *wfn, const aim_energy_breakdown *energy,
+                                 int32_t energy_rc, char *unresolved, size_t unresolved_cap)
+{
+    char reason[96] = "";
+    const int evaluated = aim_wfn_one_electron_operator_evaluated(wfn, reason, sizeof(reason)) != 0;
+    if (energy->n_external_charges > 0) {
+        printf(" external_charges=%d external_charge_self_energy=%+.12f", (int)energy->n_external_charges,
+               energy->e_external_charge_self);
+    }
+    const double terms[4] = {evaluated ? energy->e_1e : NAN, energy->e_Vnn, energy->e_2e, 0.0};
+    return cli_native_term_audit(spec, terms, energy_rc == AIM_OK ? "analytic_nonrelativistic_coulomb" : "analytic_density_terms",
+                                 evaluated ? NULL : reason, unresolved, unresolved_cap);
 }
 
 static const char *cli_qc_energy_state_error(const cli_qc_energy *qc, const aim_wfn *wfn,
@@ -2621,12 +2820,32 @@ static int cli_qc_energy_closure(const cli_qc_energy *qc, double molecular, doub
     return pass;
 }
 
+/* A container with no AIM results (a WFX or an AIM-H5 as its host exported it): say what is missing and what to run,
+ * instead of a bare "failed to read" (B33). Returns 1 when something is missing, 0 when the results are there and the
+ * read failed for another reason. */
+static int cli_explain_missing_results(const char *spec, const char *label)
+{
+    int32_t ncps = -1, nat = 0, has_bie = 0;
+    const int have_topology = aim_h5_read_topology(spec, &ncps, 0, NULL, NULL) == AIM_OK && ncps >= 0;
+    const int have_basins = aim_h5_read_basins(spec, &nat, &has_bie, 0, NULL, NULL) == AIM_OK && nat > 0;
+    if (have_topology && have_basins) return 0;
+    fprintf(stderr, "ERROR: molecule \"%s\" holds no AIM results to verify (missing: %s%s%s).\n", label,
+            have_topology ? "" : "critical-point topology", (!have_topology && !have_basins) ? ", " : "",
+            have_basins ? "" : "basin integration");
+    fprintf(stderr, "       The input is a state as its host exported it; verify checks what %s run computed from it.\n"
+                    "       Run \"%s run <input> --aimh5 <out.aimh5>\" first, then verify <out.aimh5>.\n",
+            AIM_CLI_NAME, AIM_CLI_NAME);
+    return 1;
+}
+
 static int cli_verify_one(
     const aim_ctx *vctx, const char *spec, const char *label, int audit, const cli_qc_energy *qc)
 {
     aim_cli_summary sum;
     if (collect_summary(spec, AIM_OK, &sum) != AIM_OK) {
-        fprintf(stderr, "ERROR: failed to read topology and basin results for %s\n", label);
+        if (!cli_explain_missing_results(spec, label)) {
+            fprintf(stderr, "ERROR: failed to read topology and basin results for %s\n", label);
+        }
         return 1;
     }
     print_mol_line(label, &sum);
@@ -2644,6 +2863,8 @@ static int cli_verify_one(
     int32_t errors_present = 0;
     int have_errors = aim_h5_read_basin_errors_present(spec, &errors_present) == AIM_OK && errors_present;
     int ok = sum.topology_consistent && !sum.invalid_population && have_errors && !sum.n_unconverged_basins;
+    /* Unresolved and unavailable items, named: the audit is "partial", not "passed", while any remains (below) */
+    char unresolved[512] = "";
     int fail_flags = AIM_CPS_TRUNCATED | AIM_CPS_SOURCE_FAILED | AIM_CPS_LOCAL_TEST_FAILED |
                      AIM_CPS_STILL_FINDING | AIM_CPS_DENSITY_AT_BOX;
     if (sum.cp_flags & fail_flags) ok = 0;
@@ -2720,6 +2941,8 @@ static int cli_verify_one(
         if (!isfinite(sum.sum_L) || fabs(sum.sum_L) > tol_l) ok = 0;
     } else {
         printf(" sum_L=unavailable");
+        /* a molecular scalar handle without regional kinetic components has no Laplacian check at all */
+        if (!sum.periodic && wfn) cli_note_unresolved(unresolved, sizeof(unresolved), "kinetic_components");
     }
 
     double source_energy = NAN;
@@ -2731,22 +2954,50 @@ static int cli_verify_one(
     }
     double molecular = NAN;
     const char *qc_issue = "molecular_energy_unavailable";
+    char one_electron_reason[96] = "";
+    int one_electron_evaluated = 1;
+    int audited = 0; /* a native_terms token was printed: otherwise the host's manifest is compared below */
     if (!sum.has_bie) {
         printf(" energy_closure=unavailable");
+        if (wfn) {
+            /* no pair density, so no pair energies: the reason, when the file's declarations give one (B24) */
+            char pair_reason[64];
+            if (aim_wfn_pair_density_unavailable(wfn, pair_reason, sizeof(pair_reason)) == 1) {
+                printf(" pair_density=unavailable");
+                if (pair_reason[0]) printf(" pair_density_reason=%s", pair_reason);
+            }
+        }
+        cli_note_unresolved(unresolved, sizeof(unresolved), "energy_closure");
         qc_issue = "regional_energy_unavailable";
     } else if (wfn) {
         aim_energy_breakdown energy;
-        if (aim_recompute_total_energy(NULL, wfn, NULL, &energy) == AIM_OK) {
+        /* a declared Hamiltonian whose one-electron operator is not the nonrelativistic T + V_ne (X2C, DKH, ZORA,
+         * ECP, ...) is not evaluated by AIM: the host's one-electron term is then not compared */
+        one_electron_evaluated = aim_wfn_one_electron_operator_evaluated(wfn, one_electron_reason,
+                                                                         sizeof(one_electron_reason)) != 0;
+        const int32_t energy_rc = aim_recompute_total_energy(NULL, wfn, NULL, &energy);
+        if (energy_rc == AIM_OK) {
             molecular = energy.e_total - energy.e_uniform_electric;
             if (!qc && !cli_audit_energy(vctx, sum.sum_E_BIE, molecular, sum.nat, "nonrelativistic_coulomb")) ok = 0;
             if (!qc) {
-                const double terms[4] = {energy.e_1e, energy.e_Vnn, energy.e_2e, 0.0};
-                if (!cli_native_term_audit(spec, terms, "analytic_nonrelativistic_coulomb")) ok = 0;
+                /* the repulsion among the external point charges, in neither this energy nor the basin energies,
+                 * is reported with the terms */
+                audited = 1;
+                if (!cli_scalar_term_audit(spec, wfn, &energy, energy_rc, unresolved, sizeof(unresolved))) ok = 0;
             }
             qc_issue = qc && (qc->spinor_operator || qc->native) ? "operator_mismatch" : NULL;
+            if (qc && !qc_issue && !one_electron_evaluated) qc_issue = one_electron_reason;
         } else {
-            printf(" energy_closure=unverified energy_reference=unavailable");
-            ok = 0;
+            /* an operator AIM does not evaluate (an <EDF> core or ECP, an external magnetic field or vector
+             * potential, no pair density) leaves the closure unresolved; any other failure to evaluate is a failure */
+            if (energy_rc == AIM_ERR_UNSUPPORTED) {
+                printf(" energy_closure=unresolved energy_reference=unavailable");
+                cli_note_unresolved(unresolved, sizeof(unresolved), "energy_closure");
+            } else {
+                printf(" energy_closure=unverified energy_reference=unavailable");
+                ok = 0;
+                audited = 1; /* failed: no second attempt at the terms */
+            }
         }
     } else if (d) {
         uint32_t op = 0;
@@ -2762,6 +3013,11 @@ static int cli_verify_one(
             if (!analytic) memcpy(terms, nat.term_aim, sizeof(terms));
             const double total = terms[0] + terms[1] + terms[2] + terms[3];
             const char *source = analytic ? "analytic" : "run_reference";
+            double e_ext = 0.0;
+            int32_t n_ext = 0;
+            if (!qc && aim_wfx_4c_density_external_charge_self_energy(d, &e_ext, &n_ext) == AIM_OK && n_ext > 0) {
+                printf(" external_charges=%d external_charge_self_energy=%+.12f", (int)n_ext, e_ext);
+            }
             if (qc && !qc->native) {
                 qc_issue = "operator_mismatch";
             } else if (isfinite(total)) {
@@ -2769,12 +3025,19 @@ static int cli_verify_one(
                 if (!qc) {
                     printf(" native_operator=%s native_reference=%s", nat.op, source);
                     if (!cli_audit_energy(vctx, sum.sum_E_BIE, total, sum.nat, "NATIVE")) ok = 0;
-                    if (!cli_native_term_audit(spec, terms, source)) ok = 0;
+                    audited = 1;
+                    if (!cli_native_term_audit(spec, terms, source, NULL, unresolved, sizeof(unresolved))) ok = 0;
                 }
                 qc_issue = NULL;
             } else {
                 printf(" energy_closure=unresolved energy_operator=NATIVE energy_reference=native_reference_unavailable");
+                cli_note_unresolved(unresolved, sizeof(unresolved), "energy_closure");
                 qc_issue = "native_reference_unavailable";
+                if (!qc) {
+                    /* the terms that are known, and the host's own names of those that are not */
+                    audited = 1;
+                    if (!cli_native_term_audit(spec, terms, source, NULL, unresolved, sizeof(unresolved))) ok = 0;
+                }
             }
         } else if (qc && qc->native) {
             qc_issue = has_nat ? "native_operator_unresolved" : "native_operator_unknown";
@@ -2784,25 +3047,73 @@ static int cli_verify_one(
             molecular = ref;
             if (!qc) {
                 if (!cli_audit_energy(vctx, sum.sum_E_BIE, ref, sum.nat, name)) ok = 0;
-                if (has_nat) printf(" native_energy=unresolved native_reason=%s", nat.reason[0] ? nat.reason : "unknown");
+                if (has_nat) {
+                    printf(" native_energy=unresolved native_reason=%s", nat.reason[0] ? nat.reason : "unknown");
+                    cli_note_unresolved(unresolved, sizeof(unresolved), "native_energy");
+                }
                 double terms[4] = {NAN, NAN, NAN, NAN};
                 (void)aim_4c_mol_ref_native_terms(NULL, d, terms);
-                if (!cli_native_term_audit(spec, terms, "analytic_partial")) ok = 0;
+                audited = 1;
+                if (!cli_native_term_audit(spec, terms, "analytic_partial", NULL, unresolved, sizeof(unresolved))) ok = 0;
             }
             qc_issue = NULL;
         } else if (op_rc == AIM_OK && name) {
             /* The operator is known but its analytic contraction is out of reach (size): unresolved, not failed. */
             printf(" energy_closure=unresolved energy_operator=%s energy_reference=analytic_contraction_unavailable", name);
+            cli_note_unresolved(unresolved, sizeof(unresolved), "energy_closure");
             qc_issue = "analytic_contraction_unavailable";
+            if (!qc) {
+                /* the terms come from the same contraction, so they are not evaluated here either */
+                printf(" native_terms=unresolved native_terms_reason=analytic_contraction_unavailable");
+                cli_note_unresolved(unresolved, sizeof(unresolved), "analytic_contraction_unavailable");
+                audited = 1;
+            }
         } else {
             printf(" energy_closure=unverified energy_reference=operator_metadata_unavailable");
             ok = 0;
+            audited = 1;
         }
     } else {
         printf(" energy_closure=unverified");
         ok = 0;
+        audited = 1;
+    }
+    if (!qc && !sum.periodic && !audited) {
+        /* Nothing above reached the host's manifest (no basin energies, hence no closure; a Kohn-Sham state; an
+         * operator AIM cannot contract): compare it with what AIM can evaluate, or say why it cannot be compared. A
+         * file with no manifest is not evaluated at all. */
+        if (cli_multicomponent_species(spec) > 0) {
+            (void)cli_multicomponent_terms_unresolved(unresolved, sizeof(unresolved));
+        } else if (!cli_host_manifest_present(spec)) {
+            printf(" native_terms=unresolved native_terms_reason=host_energy_manifest_absent");
+            cli_note_unresolved(unresolved, sizeof(unresolved), "host_energy_manifest_absent");
+        } else if (wfn) {
+            aim_energy_breakdown energy;
+            const int32_t energy_rc = aim_recompute_total_energy(NULL, wfn, NULL, &energy);
+            if (energy_rc == AIM_OK || energy_rc == AIM_ERR_UNSUPPORTED) {
+                if (!cli_scalar_term_audit(spec, wfn, &energy, energy_rc, unresolved, sizeof(unresolved))) ok = 0;
+            } else {
+                printf(" native_terms=unresolved native_terms_reason=molecular_terms_unavailable");
+                cli_note_unresolved(unresolved, sizeof(unresolved), "molecular_terms_unavailable");
+            }
+        } else if (d) {
+            double terms[4] = {NAN, NAN, NAN, NAN};
+            (void)aim_4c_mol_ref_native_terms(NULL, d, terms);
+            double e_ext = 0.0;
+            int32_t n_ext = 0;
+            if (aim_wfx_4c_density_external_charge_self_energy(d, &e_ext, &n_ext) == AIM_OK && n_ext > 0) {
+                printf(" external_charges=%d external_charge_self_energy=%+.12f", (int)n_ext, e_ext);
+            }
+            if (!cli_native_term_audit(spec, terms, "analytic_partial", NULL, unresolved, sizeof(unresolved))) ok = 0;
+        }
     }
     if (qc) {
+        /* the host's total of a multicomponent state includes the quantum species, which the electronic energies of AIM
+         * do not: unresolved, never a residual (B21) */
+        if (cli_multicomponent_species(spec) > 0) qc_issue = "multicomponent_operator_not_consumed";
+        /* AIM's molecular energy uses exact integrals: against a host that approximated them the difference is the
+         * approximation's, and is named rather than reported as a failure of the energy */
+        if (!qc_issue && cli_declares_two_electron_approximation(spec)) qc_issue = "two_electron_approximation_not_evaluated";
         if (!qc_issue) qc_issue = cli_qc_energy_state_error(qc, wfn, d);
         if (!qc_issue && !cli_energy_field_free(wfn, d)) qc_issue = "external_field_operator_unsupported";
         if (!qc_issue && !isfinite(molecular)) qc_issue = "molecular_energy_unavailable";
@@ -2814,7 +3125,10 @@ static int cli_verify_one(
             ok = 0;
         } else if (!cli_qc_energy_closure(qc, molecular, sum.sum_E_BIE)) ok = 0;
     }
-    printf(" status=%s\n", ok ? "passed" : "failed");
+    /* passed: every checked term passes and nothing is unresolved or unavailable; partial: nothing failed but an
+     * item is unresolved or unavailable (named in unresolved=); failed: any mismatch. Only failed exits non-zero. */
+    if (unresolved[0]) printf(" unresolved=%s", unresolved);
+    printf(" status=%s\n", !ok ? "failed" : (unresolved[0] ? "partial" : "passed"));
     aim_wfn_destroy(wfn);
     aim_wfx_4c_density_destroy(d);
     return !ok;
@@ -2909,13 +3223,28 @@ static int cmd_verify(int argc, char **argv)
             fprintf(stderr, "ERROR: --qc-energy requires an AIM-H5 project with an integrated basin table\n");
             return 2;
         }
-        char tmp_h5[2048];
-        int n = snprintf(tmp_h5, sizeof(tmp_h5), "%s.verify.%d.aimh5", target, aim_cli_pid());
-        if (n < 0 || (size_t)n >= sizeof(tmp_h5)) { aim_ctx_destroy(vctx); return 1; }
-        if (!cli_reserve_file(tmp_h5)) { aim_ctx_destroy(vctx); return 1; }
+        /* the container is imported into the run's own scratch directory, never beside the input */
+        char scratch[2048], tmp_h5[2200];
+        if (!aim_cli_scratch_create(scratch, sizeof(scratch))) {
+            fprintf(stderr, "ERROR: cannot create a scratch directory to import %s (set AIM_SCRATCH_DIR to a writable directory)\n",
+                    target);
+            aim_ctx_destroy(vctx);
+            return 1;
+        }
+        const int n = snprintf(tmp_h5, sizeof(tmp_h5), "%s/verify.aimh5", scratch);
+        if (n < 0 || (size_t)n >= sizeof(tmp_h5) || !cli_reserve_file(tmp_h5)) {
+            fprintf(stderr, "ERROR: cannot write the scratch container in %s\n", scratch);
+            aim_cli_scratch_remove(scratch, NULL);
+            aim_ctx_destroy(vctx);
+            return 1;
+        }
         int32_t rc = json ? aim_json_import_to_h5(target, tmp_h5) : aim_wfx_to_h5(target, tmp_h5);
+        if (rc != AIM_OK) {
+            fprintf(stderr, "ERROR: cannot import %s (rc=%d)\n", target, (int)rc);
+            cli_print_error_detail();
+        }
         int failed = rc != AIM_OK || cli_verify_container(vctx, tmp_h5, target, audit, NULL);
-        (void)remove(tmp_h5);
+        aim_cli_scratch_remove(scratch, tmp_h5);
         aim_ctx_destroy(vctx);
         return failed;
     }
@@ -3150,6 +3479,7 @@ static int cmd_energy(int argc, char **argv)
         if (wfn) aim_wfn_destroy(wfn);
         if (ctx) aim_ctx_destroy(ctx);
         fprintf(stderr, "ERROR: failed to load wavefunction from %s\n", argv[2]);
+        cli_print_error_detail();
         return 1;
     }
     aim_energy_breakdown eb;
@@ -3166,6 +3496,10 @@ static int cmd_energy(int argc, char **argv)
            "  E_total=%.10f  E_MVD_rel=%.10f\n",
            argv[2], eb.provider, eb.e_kinetic, eb.e_Vnuc, eb.e_1e,
            eb.e_coulomb_J, eb.e_xc_or_K, eb.e_Vnn, eb.e_uniform_electric, eb.e_total, eb.e_mvd_rel_corr);
+    if (eb.n_external_charges > 0) {
+        printf("  external_charge_self_energy=%+.10f (%d external point charges; not in V_nn or E_total)\n",
+               eb.e_external_charge_self, (int)eb.n_external_charges);
+    }
     return 0;
 }
 
@@ -3274,7 +3608,7 @@ static int cli_parse_real_list_alloc(const char *arg, int32_t *n_out, double **v
     for (int32_t k = 0; k < cnt; ++k) {
         char *end = NULL;
         errno = 0;
-        double v = strtod(p, &end);
+        double v = cli_strtod_decimal(p, &end);
         if (errno == ERANGE || end == p || !isfinite(v) || *end != (k + 1 < cnt ? ',' : '\0')) {
             free(arr);
             return 0;
@@ -3389,6 +3723,7 @@ static int cmd_gasscf(int argc, char **argv)
             if (!seed) {
                 aim_ctx_destroy(ctx);
                 fprintf(stderr, "ERROR: failed to load %s\n", argv[2]);
+                cli_print_error_detail();
                 return 1;
             }
             gw = aim_wfn_run_gasscf(ctx, seed, &spec, &rep);
@@ -3420,6 +3755,7 @@ static int cmd_gasscf(int argc, char **argv)
         free(sel);
         aim_ctx_destroy(ctx);
         fprintf(stderr, "ERROR: failed to load %s\n", argv[2]);
+        cli_print_error_detail();
         return 1;
     }
     aim_gasscf_plan plan;
@@ -3671,6 +4007,7 @@ static int cmd_nmr_j(int argc, char **argv)
     if (!w) {
         free(masses); free(sel_atoms); free(host_sigma); free(host_j); aim_ctx_destroy(ctx);
         fprintf(stderr, "ERROR: failed to load %s\n", path);
+        cli_print_error_detail();
         return 1;
     }
     int32_t nat = aim_wfn_natoms(w);
@@ -3938,6 +4275,7 @@ static int cmd_inspect(int argc, char **argv)
     aim_wfn *w = cli_load_any_wfn(NULL, path);
     if (!w) {
         fprintf(stderr, "ERROR: failed to load %s\n", path);
+        cli_print_error_detail();
         return 1;
     }
     printf("INSPECT %s (atoms=%d, nao=%d, nelec=%.4f)\n",

@@ -122,6 +122,7 @@ AIM_INTERNAL int aim_h5_h5_get_i32_attr(hid_t loc, const char *name, int32_t *ou
 AIM_INTERNAL int aim_h5_h5_get_i64_attr(hid_t loc, const char *name, int64_t *out);
 AIM_INTERNAL int aim_h5_h5_get_f64_attr(hid_t loc, const char *name, double *out);
 AIM_INTERNAL int aim_h5_h5_get_str_scalar(hid_t loc, const char *name, char *out, size_t cap);
+AIM_INTERNAL char *aim_h5_h5_get_str_scalar_alloc(hid_t loc, const char *name);
 AIM_INTERNAL int aim_h5_h5_get_i32_scalar(hid_t loc, const char *name, int32_t *out);
 AIM_INTERNAL int aim_h5_h5_get_i64_scalar(hid_t loc, const char *name, int64_t *out);
 AIM_INTERNAL int aim_h5_h5_get_f64_scalar(hid_t loc, const char *name, double *out);
@@ -135,6 +136,10 @@ AIM_INTERNAL double *aim_h5_h5_read_f64_all(
     hid_t loc, const char *name, int *rank_out, hsize_t dims_out[8], size_t *n_out);
 AIM_INTERNAL uint8_t *aim_h5_h5_read_u8_all(hid_t loc, const char *name, size_t *n_out);
 AIM_INTERNAL char *aim_h5_h5_read_str_arr(hid_t loc, const char *name, size_t *n_out, size_t *stride_out);
+/* The /system/two_electron_approximation group, in the array layout of LSDalton or the scalar layout of BAGEL, PySCF
+ * and PyBERTHA. Returns 1 when the group is present, which is the declaration whatever it holds (out->n_records >= 1),
+ * and 0 when it is absent. */
+AIM_INTERNAL int aim_h5_read_two_electron_approximation_group(hid_t g_sys, aim_two_electron_approximation *out);
 
 AIM_INTERNAL const char *aim_h5_envelope_name(int32_t env);
 AIM_INTERNAL int32_t aim_h5_parse_envelope_name(const char *s);

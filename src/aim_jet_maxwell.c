@@ -16,27 +16,6 @@ static inline double aim_pow_int_exact(double x, int n)
     return (n == 0) ? 1.0 : ((n == 1) ? x : ((n == 2) ? (x * x) : pow(x, (double)n)));
 }
 
-static inline void aim_monom_jet1d(int k, double a, double x, int32_t order, double out[3])
-{
-    double e = exp(-a * x * x);
-    if (e == 0.0) {
-        out[0] = 0.0;
-        if (order >= 1) out[1] = 0.0;
-        if (order >= 2) out[2] = 0.0;
-        return;
-    }
-    double xk = aim_pow_int_exact(x, k);
-    out[0] = xk * e;
-    if (order >= 1) {
-        double km1 = (k == 0) ? 0.0 : ((double)k * aim_pow_int_exact(x, k - 1));
-        out[1] = (km1 - 2.0 * a * x * xk) * e;
-    }
-    if (order >= 2) {
-        double km2 = (k <= 1) ? 0.0 : ((double)(k * (k - 1)) * aim_pow_int_exact(x, k - 2));
-        out[2] = (km2 - 2.0 * a * (double)(2 * k + 1) * xk + 4.0 * a * a * x * x * xk) * e;
-    }
-}
-
 #define AIM_JET_SHARED_KMAX 15 /* highest Cartesian exponent whose powers are kept in the small local cache */
 
 /* aim_monom_jet1d from the shell's exponential e = exp(-a x x) and powers pw[j] = pow(x, j): the same arithmetic on
@@ -1467,6 +1446,9 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     double EA_x = 0.0, EA_y = 0.0, EA_z = 0.0;
     double Eother_x = 0.0, Eother_y = 0.0, Eother_z = 0.0;
     double sum_other_sq = 0.0;
+    /* 2 sum_{k<l} E_k . E_l over the external point charges: the field-energy density of their repulsion, which the
+     * Hamiltonian of the host does not contain (CONVENTIONS.md 4.2) */
+    double Epc_x = 0.0, Epc_y = 0.0, Epc_z = 0.0, pc_cross = 0.0;
 
     for (int32_t c = 0; c < wfn->n_atoms; ++c) {
         double dx = pt[0] - wfn->atom_xyz[3 * c + 0];
@@ -1474,10 +1456,14 @@ AIM_INTERNAL void aim_eval_maxwell_point(
         double dz = pt[2] - wfn->atom_xyz[3 * c + 2];
         double r2 = dx * dx + dy * dy + dz * dz;
         double r = sqrt(r2);
-        double inv_r3 = (r > 1e-15) ? (wfn->atomic_Z[c] / (r2 * r)) : 0.0;
+        double inv_r3 = aim_wfn_nuclear_field_factor(wfn, c, r2, r);
         double ecx = dx * inv_r3, ecy = dy * inv_r3, ecz = dz * inv_r3;
-        if (r > 1e-15) phi_nuc += wfn->atomic_Z[c] / r;
+        phi_nuc += aim_wfn_nuclear_phi(wfn, c, r);
         En_x += ecx; En_y += ecy; En_z += ecz;
+        if (aim_wfn_is_external_charge(wfn, c)) {
+            pc_cross += 2.0 * (Epc_x * ecx + Epc_y * ecy + Epc_z * ecz);
+            Epc_x += ecx; Epc_y += ecy; Epc_z += ecz;
+        }
         if (c == punctured_atom_A) {
             EA_x = ecx; EA_y = ecy; EA_z = ecz;
         } else {
@@ -1495,7 +1481,7 @@ AIM_INTERNAL void aim_eval_maxwell_point(
         double Ereg_x = Eother_x + Ee_x, Ereg_y = Eother_y + Ee_y, Ereg_z = Eother_z + Ee_z;
         double u_cl = 2.0 * (EA_x * Ereg_x + EA_y * Ereg_y + EA_z * Ereg_z)
                     + (Ereg_x * Ereg_x + Ereg_y * Ereg_y + Ereg_z * Ereg_z)
-                    - sum_other_sq;
+                    - sum_other_sq - pc_cross;
         double u_xc = 0.0;
         for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
             double exm = ex_loc[1 + im], eym = ey_loc[1 + im], ezm = ez_loc[1 + im];
@@ -1508,6 +1494,29 @@ AIM_INTERNAL void aim_eval_maxwell_point(
 }
 
 #ifdef AIM_HAVE_HDF5
+/* The single-term jet of one Cartesian factor: only the HDF5 jets below use it, so it is defined with them (a file-scope
+ * static that no function of the build calls is an error under clang -Wunused-function, as in the macOS hosted bundle) */
+static inline void aim_monom_jet1d(int k, double a, double x, int32_t order, double out[3])
+{
+    double e = exp(-a * x * x);
+    if (e == 0.0) {
+        out[0] = 0.0;
+        if (order >= 1) out[1] = 0.0;
+        if (order >= 2) out[2] = 0.0;
+        return;
+    }
+    double xk = aim_pow_int_exact(x, k);
+    out[0] = xk * e;
+    if (order >= 1) {
+        double km1 = (k == 0) ? 0.0 : ((double)k * aim_pow_int_exact(x, k - 1));
+        out[1] = (km1 - 2.0 * a * x * xk) * e;
+    }
+    if (order >= 2) {
+        double km2 = (k <= 1) ? 0.0 : ((double)(k * (k - 1)) * aim_pow_int_exact(x, k - 2));
+        out[2] = (km2 - 2.0 * a * (double)(2 * k + 1) * xk + 4.0 * a * a * x * x * xk) * e;
+    }
+}
+
 static int32_t aim_collect_nz_ao(
     const double *chi, int32_t nao, int32_t stack_buf[512], int32_t **heap_out, double *max_chi2_out)
 {
@@ -1670,7 +1679,7 @@ AIM_INTERNAL void aim_eval_wfn_bie_potentials_point(
         double dy = pt[1] - wfn->atom_xyz[3 * c + 1];
         double dz = pt[2] - wfn->atom_xyz[3 * c + 2];
         double r = sqrt(dx * dx + dy * dy + dz * dz);
-        if (r > 1e-15) phi_nuc += wfn->atomic_Z[c] / r;
+        phi_nuc += aim_wfn_nuclear_phi(wfn, c, r);
     }
 
     double v_xc = 0.0;
@@ -1793,7 +1802,7 @@ AIM_INTERNAL void aim_eval_wfn_bie_rho_vne_point(
         double dy = pt[1] - wfn->atom_xyz[3 * c + 1];
         double dz = pt[2] - wfn->atom_xyz[3 * c + 2];
         double r = sqrt(dx * dx + dy * dy + dz * dz);
-        if (r > 1e-15) phi_nuc += wfn->atomic_Z[c] / r;
+        phi_nuc += aim_wfn_nuclear_phi(wfn, c, r);
     }
     if (rho_out) *rho_out = rho;
     if (vne_out) *vne_out = -rho * phi_nuc;

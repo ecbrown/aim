@@ -56,11 +56,25 @@ static char *build_wfx(const char *classes, const char *model, int with_charges,
     const char *rel = strstr(src, "<Relativistic 4c and X2C Spinor Blocks>");
     memcpy(out, src, (size_t)(rel - src));
     pos = (size_t)(rel - src);
-    if (with_terms) {
+    if (with_terms == 1) {
         pos += (size_t)snprintf(out + pos, 32768 - pos,
                                 "<AIM Native Energy Terms>\n STATE SCF\n IDENTITY total = test\n"
                                 " total -1.0\n one_electron -2.0\n nuclear_repulsion 0.5\n two_electron 0.5\n"
                                 " exchange_correlation 0.0\n</AIM Native Energy Terms>\n");
+    } else if (with_terms == 2) {
+        /* 40 terms, one of them with a 47-character name and a nonzero value: no cap on either (B20) */
+        pos += (size_t)snprintf(out + pos, 32768 - pos,
+                                "<AIM Native Energy Terms>\n STATE SCF\n IDENTITY total = test\n"
+                                " total -1.0\n one_electron -2.0\n nuclear_repulsion 0.5\n two_electron 0.5\n"
+                                " exchange_correlation 0.0\n");
+        for (int i = 0; i < 34; ++i) pos += (size_t)snprintf(out + pos, 32768 - pos, " zero_term_%02d 0.0\n", i);
+        pos += (size_t)snprintf(out + pos, 32768 - pos, " solvent_cavity_free_energy_with_a_long_name_x 1.25D-03\n"
+                                "</AIM Native Energy Terms>\n");
+    } else if (with_terms == 3) {
+        pos += (size_t)snprintf(out + pos, 32768 - pos,
+                                "<AIM Native Energy Terms>\n STATE SCF\n IDENTITY total = test\n"
+                                " total -1.0\n one_electron -2.0x\n nuclear_repulsion 0.5\n"
+                                "</AIM Native Energy Terms>\n");
     }
     size_t head = (size_t)(ham_end - rel) + strlen("</Relativistic Hamiltonian>\n");
     memcpy(out + pos, rel, head);
@@ -116,6 +130,126 @@ static aim_wfx_4c_density *load_variant(const char *tag, const char *classes, co
     return d;
 }
 
+/* The text with the first occurrence of old replaced; the input is freed */
+static char *replace_first(char *text, const char *old, const char *with)
+{
+    char *at = text ? strstr(text, old) : NULL;
+    if (!at) { free(text); return NULL; }
+    char *out = (char *)calloc(strlen(text) + strlen(with) + 1u, 1u);
+    if (!out) { free(text); return NULL; }
+    memcpy(out, text, (size_t)(at - text));
+    strcat(out, with);
+    strcat(out, at + strlen(old));
+    free(text);
+    return out;
+}
+
+/* The text with the inside of the block <tag> replaced; the input is freed */
+static char *set_inner(char *text, const char *tag, const char *inner)
+{
+    char open[160], close[160];
+    snprintf(open, sizeof(open), "<%s>", tag);
+    snprintf(close, sizeof(close), "</%s>", tag);
+    char *a = text ? strstr(text, open) : NULL;
+    char *b = a ? strstr(a, close) : NULL;
+    if (!b) { free(text); return NULL; }
+    a += strlen(open);
+    char *out = (char *)calloc(strlen(text) + strlen(inner) + 1u, 1u);
+    if (!out) { free(text); return NULL; }
+    memcpy(out, text, (size_t)(a - text));
+    strcat(out, inner);
+    strcat(out, b);
+    free(text);
+    return out;
+}
+
+/* B34: a malformed or duplicated operator record refuses the density, naming the block (it used to be skipped, and the
+ * operator then read as one the host never described); a well-formed one the version does not know is not another one */
+static void expect_record_refused(const char *what, char *text, const char *tag, const char *reason)
+{
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/test_4c_native_record.wfx", AIM_BINARY_DIR);
+    FILE *fp = text ? fopen(path, "wb") : NULL;
+    CHECK(fp != NULL, "%s: write the variant", what);
+    if (!fp) { free(text); return; }
+    fputs(text, fp);
+    fclose(fp);
+    free(text);
+    int32_t st = AIM_OK;
+    aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(path, 1, "CI_UNRELAXED", &st);
+    const char *detail = aim_last_error_detail();
+    CHECK(d == NULL && st == AIM_ERR_PARSE, "%s: refused (%d)", what, (int)st);
+    CHECK(strstr(detail, tag) != NULL && strstr(detail, reason) != NULL, "%s: the detail names the block: '%s'", what, detail);
+    aim_wfx_4c_density_destroy(d);
+}
+
+static void test_malformed_records(void)
+{
+    static const char classes[] = "<AIM Two-Electron Integral Classes>\n 1 1 0 0\n</AIM Two-Electron Integral Classes>\n";
+    static const char model[] = "<AIM Small-Small Model>\n LVCORR_TABULATED\n</AIM Small-Small Model>\n";
+    char *t;
+    t = replace_first(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), " 1 1 0 0\n</AIM Two", " 1 0 2 0\n</AIM Two");
+    expect_record_refused("classes 1 0 2 0", t, "AIM Two-Electron Integral Classes", "0 or 1");
+    t = replace_first(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), " 1 1 0 0\n</AIM Two", " 1 0 x 0\n</AIM Two");
+    expect_record_refused("classes 1 0 x 0", t, "AIM Two-Electron Integral Classes", "four flags");
+    t = replace_first(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), " 1 1 0 0\n</AIM Two", " 1 1 0\n</AIM Two");
+    expect_record_refused("three classes", t, "AIM Two-Electron Integral Classes", "four flags");
+    t = replace_first(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), " LVCORR_TABULATED\n</AIM Small-Small Model>",
+                      "\n</AIM Small-Small Model>");
+    expect_record_refused("an empty model", t, "AIM Small-Small Model", "empty");
+    t = replace_first(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), " LVCORR_TABULATED\n</AIM Small-Small Model>",
+                      " NONE ONECAP\n</AIM Small-Small Model>");
+    expect_record_refused("two model names", t, "AIM Small-Small Model", "one name");
+    t = replace_first(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), " LVCORR_TABULATED\n</AIM Small-Small Model>",
+                      " LVCORR_TABULATED_WITH_A_LONG_NAME_XXXXXXXX\n</AIM Small-Small Model>");
+    expect_record_refused("a 43-character model", t, "AIM Small-Small Model", "31");
+    t = set_inner(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), "AIM Small-Small Model Energy Hartree", "\n abc\n");
+    expect_record_refused("a model energy abc", t, "AIM Small-Small Model Energy Hartree", "finite number");
+    t = set_inner(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), "AIM Small-Small Model Energy Hartree", "\n -0.5 -0.25\n");
+    expect_record_refused("two model energies", t, "AIM Small-Small Model Energy Hartree", "finite number");
+    t = set_inner(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), "AIM Small Component Atomic Charges", "\n -0.3 abc\n");
+    expect_record_refused("charges -0.3 abc", t, "AIM Small Component Atomic Charges", "2 finite numbers");
+    t = set_inner(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), "AIM Small Component Atomic Charges", "\n -0.3\n");
+    expect_record_refused("one charge for two nuclei", t, "AIM Small Component Atomic Charges", "2 finite numbers");
+    t = set_inner(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), "AIM Small Component Atomic Charges", "\n -0.3 0.2 0.1\n");
+    expect_record_refused("three charges for two nuclei", t, "AIM Small Component Atomic Charges", "2 finite numbers");
+    t = replace_first(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), classes, "");
+    CHECK(t != NULL, "drop the classes block");
+    t = replace_first(t, "<AIM Small-Small Model>", "<AIM Two-Electron Integral Classes>\n 1 1 0 0\n</AIM Two-Electron Integral Classes>\n"
+                      "<AIM Two-Electron Integral Classes>\n 1 1 1 0\n</AIM Two-Electron Integral Classes>\n<AIM Small-Small Model>");
+    expect_record_refused("two integral-class blocks", t, "AIM Two-Electron Integral Classes", "twice");
+    t = replace_first(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), model, "<AIM Small-Small Model>\n NONE\n</AIM Small-Small Model>\n"
+                      "<AIM Small-Small Model>\n ONECAP\n</AIM Small-Small Model>\n");
+    expect_record_refused("two small-small model blocks", t, "AIM Small-Small Model", "twice");
+    t = replace_first(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), "</AIM Native Energy Terms>\n",
+                      "</AIM Native Energy Terms>\n<AIM Native Energy Terms>\n total -1.0\n</AIM Native Energy Terms>\n");
+    expect_record_refused("a second manifest", t, "AIM Native Energy Terms", "twice");
+    t = replace_first(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), "</AIM Native Energy Terms>\n", "");
+    expect_record_refused("a manifest never closed", t, "AIM Native Energy Terms", "never closed");
+
+    /* a well-formed name this version does not know is not read as another model: the operator stays unknown */
+    {
+        char *text = replace_first(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), " LVCORR_TABULATED\n</AIM Small-Small Model>",
+                                   " A_MODEL_OF_A_LATER_VERSION\n</AIM Small-Small Model>");
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/test_4c_native_record.wfx", AIM_BINARY_DIR);
+        FILE *fp = text ? fopen(path, "wb") : NULL;
+        CHECK(fp != NULL, "write the variant with an unknown model name");
+        if (fp) {
+            fputs(text, fp);
+            fclose(fp);
+            int32_t st = AIM_OK;
+            aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(path, 1, "CI_UNRELAXED", &st);
+            CHECK(d != NULL, "a well-formed model name of a later version loads (%d): %s", (int)st, aim_last_error_detail());
+            double terms[4];
+            CHECK(d && aim_4c_mol_ref_native_terms(NULL, d, terms) == AIM_ERR_UNSUPPORTED,
+                  "and the operator stays unknown: no native terms are claimed for it");
+            aim_wfx_4c_density_destroy(d);
+        }
+        free(text);
+    }
+}
+
 static int close_rel(double a, double b, double tol)
 {
     return isfinite(a) && isfinite(b) && fabs(a - b) <= tol * fmax(1.0, fabs(b));
@@ -129,10 +263,11 @@ int main(void)
     aim_wfx_4c_density *full = load_variant("full", "1 1 1 0", "NONE", 0, 0);
     aim_wfx_4c_density *ll = load_variant("ll", "1 0 0 0", "NONE", 0, 0);
     aim_wfx_4c_density *lls = load_variant("lls", "1 1 0 0", "LVCORR_TABULATED", 1, 1);
+    aim_wfx_4c_density *big = load_variant("big_manifest", "1 1 0 0", "LVCORR_TABULATED", 1, 2);
     aim_wfx_4c_density *gnt = load_variant("gaunt", "1 1 0 1", "NONE", 0, 0);
     aim_wfx_4c_density *mull = load_variant("mulliken", "1 1 0 0", "LVCORR_MULLIKEN", 0, 0);
     aim_wfx_4c_density *none = load_variant("absent", NULL, NULL, 0, 0);
-    CHECK(full && ll && lls && gnt && mull && none, "variant load");
+    CHECK(full && ll && lls && big && gnt && mull && none, "variant load");
     if (g_fail) return 1;
 
     double tf[4], tl[4], ts[4], tg[4];
@@ -190,11 +325,50 @@ int main(void)
     for (int32_t a = 0; a < 2; ++a) half_sum += atoms[a].V_ss_model_half;
     CHECK(close_rel(half_sum, model, 1e-14), "per-atom model halves %.17g", half_sum);
     CHECK(rep.native_state_matches == 0, "manifest total -1.0 does not describe this state");
+
+    /* A manifest of 40 terms with a 47-character name is kept whole: the long nonzero term is named as one the audit
+     * does not evaluate, where a cap of 32 terms and 31 characters dropped the whole manifest without a word (B20) */
+    aim_4c_bie_report rep_big;
+    memset(&rep_big, 0, sizeof(rep_big));
+    rc = aim_wfx_4c_bie(ctx, big, NULL, 66, atoms, NULL, &rep_big);
+    CHECK(rc == AIM_OK || rc == AIM_ERR_CONVERGE, "regional BIE rc=%d with the 40-term manifest", (int)rc);
+    CHECK(rep_big.native_state_matches == 0 &&
+              strstr(rep_big.native_unevaluated, "solvent_cavity_free_energy_with_a_long_name_x") != NULL,
+          "the 40-term manifest was read (matches %d, unevaluated '%s')", (int)rep_big.native_state_matches,
+          rep_big.native_unevaluated);
+    CHECK(close_rel(rep_big.native_term_host[0], -2.0, 1e-15) && close_rel(rep_big.native_term_host[1], 0.5, 1e-15) &&
+              close_rel(rep_big.native_term_host[2], 0.5, 1e-15), "its audited terms: %.17g %.17g %.17g",
+          rep_big.native_term_host[0], rep_big.native_term_host[1], rep_big.native_term_host[2]);
     aim_ctx_destroy(ctx);
+
+    /* A malformed line is refused with the line named; the old reader dropped the manifest and loaded the state */
+    {
+        char *bad = build_wfx("1 1 0 0", "NONE", 0, 3);
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/test_4c_native_malformed.wfx", AIM_BINARY_DIR);
+        FILE *fp = bad ? fopen(path, "wb") : NULL;
+        CHECK(fp != NULL, "write the malformed manifest variant");
+        if (fp) {
+            fputs(bad, fp);
+            fclose(fp);
+            int32_t st = AIM_OK;
+            aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(path, 1, "CI_UNRELAXED", &st);
+            CHECK(d == NULL && st == AIM_ERR_PARSE, "a malformed manifest is refused (%d)", (int)st);
+            const char *detail = aim_last_error_detail();
+            CHECK(strstr(detail, "native energy terms") != NULL && strstr(detail, "one_electron") != NULL &&
+                      strstr(detail, "-2.0x") != NULL && strstr(detail, "line 4") != NULL,
+                  "the detail names the line: '%s'", detail);
+            aim_wfx_4c_density_destroy(d);
+        }
+        free(bad);
+    }
+
+    test_malformed_records();
 
     aim_wfx_4c_density_destroy(full);
     aim_wfx_4c_density_destroy(ll);
     aim_wfx_4c_density_destroy(lls);
+    aim_wfx_4c_density_destroy(big);
     aim_wfx_4c_density_destroy(gnt);
     aim_wfx_4c_density_destroy(mull);
     aim_wfx_4c_density_destroy(none);

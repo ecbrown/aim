@@ -224,10 +224,14 @@ struct aim_wfn {
     int32_t  wfx_state;
     int32_t  wfx_density_kind;
     int32_t  wfx_is_spinor; /* source was tagged 2c spinor; scalar stress operators do not cover it */
+    char     hamiltonian[48]; /* first word of <Relativistic Hamiltonian>, upper case; empty when none is declared */
+    char     model[64];       /* <Model>, trimmed; empty when none is declared */
     aim_wfx_state_identity wfx_identity;
     aim_rdm_archive *rdm_archive;
     int32_t  n_atoms;
     double  *atomic_Z;
+    double  *nuclear_zeta; /* nullable [n_atoms]: Gaussian nuclear exponent in bohr^-2 (0 = point nucleus); NULL = all point */
+    uint8_t *center_role;  /* nullable [n_atoms]: AIM_CENTER_* of each centre, set once the basis and EDF primitives are known */
     double  *atom_xyz;     /* [n_atoms * 3] */
     int32_t  cart;
     int32_t  nao;
@@ -281,6 +285,7 @@ struct aim_wfn {
                                 * gradient gives its gradient threshold; the native RHF declares AIM_NATIVE_SCF_GRADIENT_TOL).
                                 * 0: none declared. The symmetry certificate tolerance is derived from it (aim_sym_state.c). */
     int32_t  pair_unavailable; /* 1: the data do not determine the pair density (AIM_XC_UNAVAILABLE) */
+    char     pair_unavailable_reason[48]; /* why, when the loader knows: kohn_sham_functional, pseudopotential, ... */
     uint8_t *no_spin;          /* nullable [n_no]: AIM_SPIN_ANY, _ALPHA or _BETA */
     int32_t  no_exchange;      /* 1: the occupations do not describe a determinant here, whatever they are */
     double  *mo_C_im;          /* nullable [n_no * nao]: imaginary part of complex RT-TDDFT MOs */
@@ -511,8 +516,90 @@ static inline void aim_boys_vec(int m_max, double T, double *F)
     }
 }
 
+/* Nuclear charge model. A nucleus of charge Z and Gaussian exponent zeta > 0 carries the charge density
+ * (zeta/pi)^(3/2) exp(-zeta r^2) (Visscher-Dyall, the model of the host's Gaussian nuclei); zeta = 0 is a point
+ * nucleus. With x = sqrt(zeta) r its potential is Z erf(x)/r, and the charge inside radius r is Z m(x) with
+ * m(x) = erf(x) - (2/sqrt(pi)) x exp(-x^2). The point branch stays with the caller, whose guard at r = 0 differs. */
+static inline double aim_nuclear_gaussian_potential(double Z, double zeta, double r)
+{
+    const double s = sqrt(zeta), x = s * r;
+    if (x < 1e-5) {
+        const double x2 = x * x;
+        return Z * (2.0 / AIM_SQRT_PI) * s *
+               (1.0 - x2 * (1.0 / 3.0) + x2 * x2 * (1.0 / 10.0) - x2 * x2 * x2 * (1.0 / 42.0));
+    }
+    return Z * erf(x) / r;
+}
+
+/* Z m(x) / r^3, so that the nuclear electric field at displacement d from the centre is d times this factor.
+ * Below x = 1 the series m(x)/x^3 = (2/sqrt(pi)) sum_k (-1)^k 2 x^(2k) / ((2k + 3) k!) avoids the cancellation of
+ * the closed form; the factor is finite at the centre, where the field vanishes with d. */
+static inline double aim_nuclear_gaussian_field_factor(double Z, double zeta, double r)
+{
+    const double s = sqrt(zeta), x = s * r;
+    if (x < 1.0) {
+        const double x2 = x * x;
+        double term = 1.0, sum = 0.0;
+        for (int k = 0; k < 40; ++k) {
+            const double t = term * 2.0 / (double)(2 * k + 3);
+            sum += (k & 1) ? -t : t;
+            if (t <= 1e-17 * fabs(sum)) break;
+            term *= x2 / (double)(k + 1);
+        }
+        return Z * (2.0 / AIM_SQRT_PI) * s * s * s * sum;
+    }
+    return Z * (erf(x) - (2.0 / AIM_SQRT_PI) * x * exp(-x * x)) / (r * r * r);
+}
+
+static inline double aim_wfn_nuclear_zeta(const aim_wfn *wfn, int32_t a)
+{
+    return (wfn && wfn->nuclear_zeta && a >= 0 && a < wfn->n_atoms) ? wfn->nuclear_zeta[a] : 0.0;
+}
+
+/* Electrostatic potential of the nuclear charge of centre a at distance r, in the declared charge model (the point
+ * branch gives zero at r = 0), and the factor f with which the nuclear electric field at displacement d is d f
+ * (r2 = |d|^2, r = |d|). */
+static inline double aim_wfn_nuclear_phi(const aim_wfn *wfn, int32_t a, double r)
+{
+    const double Z = wfn->atomic_Z[a], zeta = aim_wfn_nuclear_zeta(wfn, a);
+    if (zeta > 0.0 && Z != 0.0) return aim_nuclear_gaussian_potential(Z, zeta, r);
+    return (r > 1e-15) ? Z / r : 0.0;
+}
+
+static inline double aim_wfn_nuclear_field_factor(const aim_wfn *wfn, int32_t a, double r2, double r)
+{
+    const double Z = wfn->atomic_Z[a], zeta = aim_wfn_nuclear_zeta(wfn, a);
+    if (zeta > 0.0 && Z != 0.0) return aim_nuclear_gaussian_field_factor(Z, zeta, r);
+    return (r > 1e-15) ? (Z / (r2 * r)) : 0.0;
+}
+
+/* Roles of the centres in the energy accounting (CONVENTIONS.md 4.2): a ghost has no charge; an external point charge
+ * has charge and no function (basis or EDF primitive) centred on it, as DIRAC's NOORBT centres; every other charged
+ * centre is a nucleus. The roles are assigned once the functions of the handle are known; without them every centre is
+ * read as a nucleus, so no repulsion is dropped. */
+AIM_INTERNAL int32_t aim_center_roles_from_terms(
+    int32_t n_atoms, const double *Z, const double *xyz,
+    size_t n_terms, const aim_prim_term *terms, int32_t n_edf, const aim_edf_term *edf, uint8_t *roles_out);
+AIM_INTERNAL int32_t aim_wfn_assign_center_roles(aim_wfn *wfn);
+static inline int aim_wfn_is_external_charge(const aim_wfn *wfn, int32_t a)
+{
+    return wfn && wfn->center_role && a >= 0 && a < wfn->n_atoms && wfn->center_role[a] == AIM_CENTER_EXTERNAL_CHARGE;
+}
+
+/* Classical repulsion of the charged centres, sum over pairs of Z_a Z_b / R_ab. The repulsion among external point
+ * charges is not part of the energy of the Hamiltonian the host solved (DIRAC, PySCF QM/MM and Gaussian omit it):
+ * *e_kept is the sum over every other pair, *e_external_self the omitted sum, signed. role may be NULL (no centre is
+ * an external charge). Two charged centres at one point return AIM_ERR_RANGE. */
+AIM_INTERNAL int32_t aim_center_repulsion(
+    int32_t n_atoms, const double *Z, const double *xyz, const uint8_t *role,
+    double *e_kept, double *e_external_self, int32_t *n_external);
+
 /* Cross-module internal functions */
 AIM_INTERNAL void    aim_wfn_mark_pair_unavailable(aim_wfn *wfn);
+AIM_INTERNAL void    aim_wfn_mark_pair_unavailable_reason(aim_wfn *wfn, const char *reason); /* the first reason is kept */
+/* aim_last_error_detail: set (printf form) by the parser that refuses an input, cleared by the entries that load or convert */
+AIM_INTERNAL void    aim_error_detail_set(const char *fmt, ...);
+AIM_INTERNAL void    aim_error_detail_clear(void);
 AIM_INTERNAL void    aim_parallel_for(const aim_ctx *ctx, aim_int n_items, aim_range_fn fn, void *arg);
 
 /* (3,-3) attractors near the nuclei and their capture radii: att_xyz[3 nat], att_cap[nat]; symmetrised only over the
@@ -1586,7 +1673,6 @@ AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_contract(
     aim_flow_sink_contract *contract);
 #endif
 
-#define AIM_NATIVE_TERMS_MAX 32
 
 struct aim_wfx_4c_density {
     int32_t n_atoms;
@@ -1618,6 +1704,7 @@ struct aim_wfx_4c_density {
     double  *k2_cum_im;
     double *atomic_Z;
     double *nuclear_zeta;
+    uint8_t *center_role;  /* nullable [n_atoms]: AIM_CENTER_* of each centre */
     double *real_atomic_Z;
     double state_energy;
     double total_energy;
@@ -1679,9 +1766,9 @@ struct aim_wfx_4c_density {
     double  native_ss_model_energy;     /* host value of the small-small model energy (hartree) */
     double *native_sc_charges;          /* [n_atoms] small-component atomic charges, or NULL */
     int32_t n_native_terms;
-    char    native_terms_state[32];
-    char    native_term_names[AIM_NATIVE_TERMS_MAX][32];
-    double  native_term_values[AIM_NATIVE_TERMS_MAX];
+    char   *native_term_names;          /* n_native_terms rows of native_term_stride bytes, any length of name */
+    size_t  native_term_stride;
+    double *native_term_values;         /* [n_native_terms] */
 };
 
 typedef struct aim_freq_rdm_block {
@@ -1952,6 +2039,9 @@ AIM_INTERNAL int32_t aim_quad_build_multicenter_grid_tol(
 AIM_INTERNAL char *aim_wfx_read_file_buf(const char *path, size_t *len_out, int32_t *status_out);
 AIM_INTERNAL char *aim_wfx_read_raw_file_buf(const char *path, size_t *len_out, int32_t *status_out);
 AIM_INTERNAL double aim_wfx_strtod_fortran(const char *s, char **endptr);
+/* Why the block open ("<name>") could not be read as n values (a value that is not a decimal number, too few, text where
+ * the block should end), into aim_last_error_detail; p starts the values, end ends the block's text (NULL: the string's end). */
+AIM_INTERNAL void aim_wfx_block_fail_detail(const char *open, const char *p, const char *end, size_t n, int is_real);
 AIM_INTERNAL aim_wfn *aim_wfx_load_wfn_buffer_internal(
     const char *buf,
     size_t len,

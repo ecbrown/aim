@@ -1,0 +1,168 @@
+<Title>
+ HD+ MC-AIM Non-BO Quantum Species Test
+</Title>
+<Keywords>
+ GTO
+</Keywords>
+<Number of Nuclei>
+ 2
+</Number of Nuclei>
+<Number of Primitives>
+ 2
+</Number of Primitives>
+<Number of Occupied Molecular Orbitals>
+ 1
+</Number of Occupied Molecular Orbitals>
+<Number of Perturbations>
+ 0
+</Number of Perturbations>
+<Net Charge>
+ 1.0
+</Net Charge>
+<Number of Electrons>
+ 1
+</Number of Electrons>
+<Number of Alpha Electrons>
+ 1
+</Number of Alpha Electrons>
+<Number of Beta Electrons>
+ 0
+</Number of Beta Electrons>
+<Electronic Spin Multiplicity>
+ 2
+</Electronic Spin Multiplicity>
+<Nuclear Names>
+ H1
+ D2
+</Nuclear Names>
+<Atomic Numbers>
+ 1
+ 1
+</Atomic Numbers>
+<Nuclear Charges>
+ 1.0
+ 1.0
+</Nuclear Charges>
+<Nuclear Cartesian Coordinates>
+ -1.0 0.0 0.0
+  1.0 0.0 0.0
+</Nuclear Cartesian Coordinates>
+<Primitive Centers>
+ 1 2
+</Primitive Centers>
+<Primitive Types>
+ 1 1
+</Primitive Types>
+<Primitive Exponents>
+ 6.5000000000000002e-01 6.5000000000000002e-01
+</Primitive Exponents>
+<Molecular Orbital Occupation Numbers>
+ 1.0000000000000000E+00
+</Molecular Orbital Occupation Numbers>
+<Molecular Orbital Energies>
+ -5.0000000000000000E-01
+</Molecular Orbital Energies>
+<Molecular Orbital Spin Types>
+ Alpha
+</Molecular Orbital Spin Types>
+<Molecular Orbital Primitive Coefficients>
+<MO Number>
+ 1
+</MO Number>
+ 3.2340430079785204e-01 3.2340430079785204e-01
+</Molecular Orbital Primitive Coefficients>
+<Energy = T + Vne + Vee + Vnn>
+ -0.5
+</Energy = T + Vne + Vee + Vnn>
+<Non-BO Quantum Species>
+<Number of Quantum Species>
+ 2
+</Number of Quantum Species>
+<Coordinate Frame>
+ body_frame
+</Coordinate Frame>
+<RDM Normalization>
+ PARTICLE_COUNTING
+</RDM Normalization>
+<Quantum Species>
+<Species Symbol>
+ H
+</Species Symbol>
+<Species Mass Me>
+ 1836.152673430000
+</Species Mass Me>
+<Species Charge>
+ 1.0
+</Species Charge>
+<Species Spin>
+ 0.5
+</Species Spin>
+<Species Statistics>
+ FERMION
+</Species Statistics>
+<Species Particle Count>
+ 1.0
+</Species Particle Count>
+<Species Number of Primitives>
+ 1
+</Species Number of Primitives>
+<Species Primitive Centers>
+ -1.0 0.0 0.0
+</Species Primitive Centers>
+<Species Primitive Types>
+ 1
+</Species Primitive Types>
+<Species Primitive Exponents>
+ 8.0000000000000000e+00
+</Species Primitive Exponents>
+<Species Natural Orbitals Count>
+ 1
+</Species Natural Orbitals Count>
+<Species Natural Orbital Occupations>
+ 1.0
+</Species Natural Orbital Occupations>
+<Species Natural Orbital Coefficients>
+ 3.3902176649900611e+00
+</Species Natural Orbital Coefficients>
+<Species Electron-Nucleus Pair 2-RDM>
+ 1 1
+ 1.0
+</Species Electron-Nucleus Pair 2-RDM>
+</Quantum Species>
+<Quantum Species>
+<Species Symbol>
+ D
+</Species Symbol>
+<Species Mass Me>
+ 3670.482967880000
+</Species Mass Me>
+<Species Charge>
+ 1.0
+</Species Charge>
+<Species Spin>
+ 1.0
+</Species Spin>
+<Species Statistics>
+ BOSON
+</Species Statistics>
+<Species Particle Count>
+ 1.0
+</Species Particle Count>
+<Species Number of Primitives>
+ 1
+</Species Number of Primitives>
+<Species Primitive Centers>
+  1.0 0.0 0.0
+</Species Primitive Centers>
+<Species Primitive Types>
+ 1
+</Species Primitive Types>
+<Species Primitive Exponents>
+ 1.2000000000000000e+01
+</Species Primitive Exponents>
+<Species Primitive 1-RDM>
+ 2.1115047051914178e+01
+</Species Primitive 1-RDM>
+</Quantum Species>
+</Non-BO Quantum Species>
+<End of WFX File>

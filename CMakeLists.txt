@@ -1114,6 +1114,12 @@ aim_add_c_test_pair(c_spin_coupling_abx spin_coupling_abx)
 aim_add_c_test_pair(c_params params LOCK params_scratch)
 aim_add_c_test_pair(c_h5_workflows h5_workflows LOCK h5_workflows_scratch)
 aim_add_c_test_pair(c_4c_native_operator 4c_native_operator)
+aim_add_c_test_pair(c_nuclear_model nuclear_model LOCK nuclear_model_scratch)
+aim_add_c_test_pair(c_external_charges external_charges LOCK external_charges_scratch)
+# the audit test also drives the CLI (aim run, aim verify --audit) in its modular build
+aim_add_c_test_pair(c_native_terms_audit native_terms_audit LOCK native_terms_audit_scratch)
+target_compile_definitions(test_native_terms_audit_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_native_terms_audit_c aim_cli)
 aim_add_c_test_pair(c_gaussian_df gaussian_df LOCK gaussian_df_scratch)
 aim_add_c_test_pair(c_auto_scf auto_scf)
 aim_add_c_test_pair(c_state_checks state_checks CASES accessor rdm spectral scf scf_gauge scf_ties scf_input)
@@ -1701,10 +1707,67 @@ foreach(tgt IN LISTS AIM_ALL_TARGETS)
   endif()
 endforeach()
 
+# Canary-fix agent tests. B28: the library compiles warning-free under clang without HDF5 (the macOS hosted bundle's
+# configuration), wherever a clang is installed; the lint test rejects the identifiers <mach/error.h> defines as macros.
+find_program(AIM_CLANG_EXE NAMES clang)
+if(AIM_CLANG_EXE)
+  add_test(NAME c_clang_no_hdf5
+           COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_clang_no_hdf5.sh" "${AIM_CLANG_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
+
+# B16: aim verify of a WFX or JSON keeps its scratch container in the run's own scratch directory, never beside the input.
+add_executable(test_verify_scratch_c tests/test_verify_scratch.c)
+target_link_libraries(test_verify_scratch_c PRIVATE aim)
+target_compile_definitions(test_verify_scratch_c PRIVATE
+  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_verify_scratch_c aim_cli)
+aim_apply_c_flags(test_verify_scratch_c FALSE)
+add_test(NAME c_verify_scratch COMMAND test_verify_scratch_c)
+set_tests_properties(c_verify_scratch PROPERTIES RESOURCE_LOCK verify_scratch_case)
+
+# B23: a two-component spinor file is classed the same way by aim_wfx_to_h5 and by the loaders.
+aim_add_c_test_pair(c_wfx_layout wfx_layout LOCK wfx_layout_scratch)
+
+# B33: the unit of an .xyz file is stated by a whole token in a header line, not by the letters inside a word.
+aim_add_c_test_pair(c_xyz_units xyz_units)
+
+# B34 to B37: an input file is read as the object it describes, or refused with the field named (host operator records,
+# hexadecimal floats, duplicated blocks, EDF arrays without their count).
+aim_add_c_test_pair(c_input_refusals input_refusals LOCK input_refusals_scratch)
+
+# B24: the pair channel of a one-electron state is exact only for Hartree-Fock with an all-electron potential.
+aim_add_c_test_pair(c_one_electron_pair one_electron_pair LOCK one_electron_pair_scratch)
+target_compile_definitions(test_one_electron_pair_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_one_electron_pair_c aim_cli)
+
+# B32: the library compiles warning-free at every optimisation level, not only at the one of the build type (GCC 16 found
+# -Werror=format-truncation at -O0 where -O2 had proved the range; -O1 and -O3 found further ones). The check compiles the
+# library sources at -O0, -O1, -Os and -O3 with the flags and definitions of the library target; nothing is linked.
+if(NOT MSVC)
+  foreach(_lvl O0 O1 Os O3)
+    add_library(aim_check_${_lvl} OBJECT EXCLUDE_FROM_ALL ${AIM_MODULE_RELPATHS})
+    target_include_directories(aim_check_${_lvl}
+      PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(aim_check_${_lvl} PRIVATE AIM_BUILD_SHARED=1)
+    set_target_properties(aim_check_${_lvl} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    aim_apply_public_abi(aim_check_${_lvl} FALSE)
+    aim_apply_c_flags(aim_check_${_lvl} TRUE)
+    target_compile_options(aim_check_${_lvl} PRIVATE -${_lvl})
+  endforeach()
+  # Four library compiles from scratch (about 3.5 minutes on 3 jobs under load): a slow test with its own label, outside
+  # the quick gate; ctest -L warnings runs it alone.
+  add_test(NAME c_warning_levels
+           COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_warning_levels.sh" "${CMAKE_COMMAND}"
+                   "${CMAKE_CURRENT_BINARY_DIR}" "${AIM_TEST_THREAD_COUNT}")
+  set_tests_properties(c_warning_levels PROPERTIES LABELS warnings RESOURCE_LOCK warning_levels_build)
+endif()
+
 # 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
 # at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
 # and also gets the label hosted. Any other test is quick.
-set(AIM_SLOW_TESTS c_sym_state c_sym_cli c_bie_sector manual_series_verify manual_provenance_verify c_manual_provenance
+set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_series_verify manual_provenance_verify c_manual_provenance
     c_fci_stark c_fci_joint_shielding c_ion_precision c_mc_aim c_example_annulene_aromaticity
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o
@@ -1714,7 +1777,7 @@ set(AIM_SLOW_TESTS c_sym_state c_sym_cli c_bie_sector manual_series_verify manua
     c_basin_exact_planar_pitchfork_0.001 c_basin_exact_pitchfork_2.5e-4_x3.5_tilted
     c_basin_exact_pitchfork_3e-5 c_basin_exact_pitchfork_3e-6 c_basin_exact_pitchfork_3e-6_x10)
 list(APPEND AIM_SLOW_TESTS c_cps_orbit)
-set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_basin_flow_signed_permutations
+set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_nuclear_model c_external_charges c_basin_flow_reflections c_basin_flow_signed_permutations
     c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
     c_density_jet_occupation c_ga44 c_h5_workflows c_integrals c_integrals_h2p c_integrals_provider_libcint

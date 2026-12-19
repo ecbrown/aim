@@ -4,7 +4,11 @@
  * Parses single- and multi-frame .xyz files reliably regardless of whether callers include
  * 0 header lines, 1 count line, standard 2-line count+comment headers, or multiple comment lines
  * before coordinate records. Defaults to Angstroms (converted to Bohr via 1.8897261246257702)
- * unless a header explicitly declares "bohr" or "units=au".
+ * unless a header line states bohr with a whole token: bohr, bohrs, a.u., or the value of units= / unit= (au, a.u.,
+ * atomic, bohr). Case is ignored, and brackets, quotes and closing punctuation around a token are not part of it. The
+ * letters inside a word or a name ("bohrium", "Bohr-Sommerfeld") state nothing, and neither does a bare "Au" (gold).
+ * angstrom, angstroms or units=angstrom states the default. A line that names both units, or two lines that name
+ * different ones, are refused with the line named: no unit is guessed.
  *
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
@@ -32,18 +36,6 @@ static int aim_xyz_strcasecmp_ci(const char *a, const char *b)
         ++b;
     }
     return (unsigned char)*a - (unsigned char)*b;
-}
-
-static int aim_xyz_strstr_ci(const char *hay, const char *needle)
-{
-    if (!hay || !needle || !*needle) return 0;
-    size_t nlen = strlen(needle);
-    for (const char *p = hay; *p; ++p) {
-        size_t i = 0;
-        while (i < nlen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) ++i;
-        if (i == nlen) return 1;
-    }
-    return 0;
 }
 
 static int aim_xyz_lookup_element(const char *tok, double *z_out, double *mass_out)
@@ -150,11 +142,61 @@ static int aim_xyz_strncasecmp_ci(const char *a, const char *b, size_t n)
     return 0;
 }
 
-static int aim_xyz_scan_comment_meta(const char *line, aim_xyz_geometry *g)
+/* The unit a header line states with a whole token: 1 bohr, 2 angstrom, 0 none, -1 both. The value of units= (or
+ * unit=, also written "units = au" and "units: au") may be au or atomic besides bohr. */
+static int aim_xyz_header_unit(const char *line)
+{
+    int bohr = 0, angstrom = 0;
+    int key = 0; /* the previous token was the word units or unit */
+    for (const char *p = line; *p; ) {
+        while (*p && isspace((unsigned char)*p)) ++p;
+        const char *s = p;
+        while (*p && !isspace((unsigned char)*p)) ++p;
+        size_t n = (size_t)(p - s);
+        while (n > 0 && strchr("([{<\"'#", s[0])) { ++s; --n; }
+        while (n > 0 && strchr(")]}>\"',;:", s[n - 1])) --n;
+        /* a sentence's closing dot is not part of the token, the dots of a.u. are */
+        if (n > 1 && s[n - 1] == '.' && !(n >= 4 && s[n - 2] == 'u' && s[n - 3] == '.')) --n;
+        char w[48];
+        if (n == 0 || n >= sizeof(w)) { key = 0; continue; }
+        for (size_t i = 0; i < n; ++i) w[i] = (char)tolower((unsigned char)s[i]);
+        w[n] = '\0';
+        if (strcmp(w, "units") == 0 || strcmp(w, "unit") == 0) { key = 1; continue; }
+        if (key && strcmp(w, "=") == 0) continue;
+        const char *v = w;
+        int keyed = key;
+        key = 0;
+        if (strncmp(w, "units=", 6) == 0) { v = w + 6; keyed = 1; }
+        else if (strncmp(w, "unit=", 5) == 0) { v = w + 5; keyed = 1; }
+        if (keyed && *v == '\0') { key = 1; continue; } /* "units=" and the value is the next token */
+        while (*v == '\'' || *v == '"') ++v;
+        if (strcmp(v, "bohr") == 0 || strcmp(v, "bohrs") == 0 || strcmp(v, "a.u.") == 0 || strcmp(v, "a.u") == 0 ||
+            (keyed && (strcmp(v, "au") == 0 || strcmp(v, "atomic") == 0))) {
+            bohr = 1;
+        } else if (strcmp(v, "angstrom") == 0 || strcmp(v, "angstroms") == 0 || (keyed && strcmp(v, "ang") == 0)) {
+            angstrom = 1;
+        }
+    }
+    return bohr && angstrom ? -1 : (bohr ? 1 : (angstrom ? 2 : 0));
+}
+
+/* One header line: the unit it states (unit_stated is what the lines before it of this frame stated), the charge and
+ * the multiplicity. 0 refuses the header, with aim_last_error_detail naming the line. */
+static int aim_xyz_scan_comment_meta(const char *line, aim_xyz_geometry *g, int *unit_stated)
 {
     if (!line || !*line) return 1;
-    if (aim_xyz_strstr_ci(line, "bohr") || aim_xyz_strstr_ci(line, "units=au")) {
-        g->units_were_bohr = 1;
+    const int unit = aim_xyz_header_unit(line);
+    if (unit < 0) {
+        aim_error_detail_set("xyz header: one line names both bohr and angstrom units: \"%.80s\"", line);
+        return 0;
+    }
+    if (unit > 0) {
+        if (*unit_stated && *unit_stated != unit) {
+            aim_error_detail_set("xyz header: the lines state both bohr and angstrom units (\"%.80s\")", line);
+            return 0;
+        }
+        *unit_stated = unit;
+        if (unit == 1) g->units_were_bohr = 1;
     }
     for (const char *p = line; *p; ++p) {
         if (p != line && !isspace((unsigned char)p[-1]) && p[-1] != '#') continue;
@@ -191,6 +233,7 @@ void aim_xyz_geometry_free(aim_xyz_geometry *g)
 int32_t aim_xyz_parse_buffer(
     const char *buf, size_t len, int32_t frame_index, aim_xyz_geometry *out)
 {
+    aim_error_detail_clear();
     if (!buf || len == 0 || frame_index < 0 || !out) return AIM_ERR_ARG;
     memset(out, 0, sizeof(*out));
 
@@ -230,6 +273,7 @@ int32_t aim_xyz_parse_buffer(
         out->multiplicity = 0;
         out->units_were_bohr = 0;
         out->n_header_lines = 0;
+        int unit_stated = 0; /* 1 bohr, 2 angstrom: what the header lines of this frame say */
         expected_nat = -1;
 
         /* Skip leading blank lines */
@@ -268,7 +312,7 @@ int32_t aim_xyz_parse_buffer(
             const char *linebuf = lptrs[idx];
             double dz = 0.0, dm = 0.0, dxyz[3];
             if (aim_xyz_parse_coord_line(linebuf, &dz, &dm, dxyz)) break;
-            if (!aim_xyz_scan_comment_meta(linebuf, out)) {
+            if (!aim_xyz_scan_comment_meta(linebuf, out, &unit_stated)) {
                 free(lptrs); free(lines);
                 return AIM_ERR_PARSE;
             }

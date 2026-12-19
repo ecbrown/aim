@@ -132,6 +132,11 @@ enum aim_cp_type {
     AIM_CP_CAGE       = 4  /* (3, +3) */
 };
 
+/* The detail of the last failure of a parser or converter on this thread: a sentence naming what was refused (the
+ * section, the line and the reason), "" when the call that set it succeeded. Read it right after a call that returned a
+ * failure; it is replaced by the next call that sets it. */
+AIM_API const char *aim_last_error_detail(void);
+
 #ifdef __cplusplus
 }
 #endif

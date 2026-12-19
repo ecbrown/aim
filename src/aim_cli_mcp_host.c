@@ -697,7 +697,10 @@ static int mcp_build_receipt(
     double d_mol_native = molecular_available && native_available ? molecular_energy - native_energy : NAN;
     double d_reg_mol = has_regional && molecular_available ? summary->sum_bie - molecular_energy : NAN;
     double d_reg_native = has_regional && native_available ? summary->sum_bie - native_energy : NAN;
-    int operator_match = r->has_native_operator && strcmp(r->native_operator, "nonrelativistic_coulomb") == 0;
+    /* a caller's claim that the host solved the nonrelativistic Coulomb Hamiltonian does not hold for a state whose
+     * file declares one with another one-electron operator (X2C, DKH, ZORA, ECP, ...): its energy is not comparable */
+    int operator_match = r->has_native_operator && strcmp(r->native_operator, "nonrelativistic_coulomb") == 0 &&
+                         (!wfn || aim_wfn_one_electron_operator_evaluated(wfn, NULL, 0) == 1);
     int native_qualified = native_available && native_state_match && state->identity_record_present &&
                           state->solved && state->converged && state->selected && operator_match;
     int full_closure = native_qualified && molecular_available && has_regional && r->has_tolerances &&

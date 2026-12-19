@@ -187,7 +187,13 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
             }
         }
         strip_comments(buf);
-        int portability = 0, complex_type = 0, threads = 0, tmp_path = 0, sym_policy = 0;
+        int portability = 0, complex_type = 0, threads = 0, tmp_path = 0, sym_policy = 0, mach_macro = 0;
+        /* <mach/error.h> of the Apple SDK defines these as macros (err_local broke the hosted bundle on macOS) */
+        static const char *const mach_error_macros[] = {
+            "err_none", "err_system", "err_sub", "err_get_system", "err_get_sub", "err_get_code", "err_kern", "err_us",
+            "err_server", "err_ipc", "err_mach_ipc", "err_dipc", "err_local", "err_ipc_compat", "err_max_system",
+            "system_emask", "sub_emask", "code_emask"
+        };
         for (char *line = buf; *line; ) {
             portability |= includes(line, "strings.h");
             complex_type |= includes(line, "complex.h");
@@ -253,6 +259,9 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
                 size_t n = (size_t)(p - start);
                 if ((n == 11 && memcmp(start, "strncasecmp", n) == 0) ||
                     (n == 10 && memcmp(start, "strcasecmp", n) == 0)) portability = 1;
+                for (size_t k = 0; k < sizeof(mach_error_macros) / sizeof(mach_error_macros[0]); ++k) {
+                    if (n == strlen(mach_error_macros[k]) && memcmp(start, mach_error_macros[k], n) == 0) mach_macro = 1;
+                }
                 if (n == 8 && memcmp(start, "_Complex", n) == 0) complex_type = 1;
                 if (n == 10 && memcmp(start, "AIM_SYM_C1", n) == 0) {
                     const char *q = start;
@@ -333,6 +342,10 @@ static int lint_file(const char *path, const char *rel, int strict_runtime, size
         }
         if (portability) {
             fprintf(stderr, "LINT PORTABILITY: %s uses non-ISO strings.h functions\n", path);
+            ++errs;
+        }
+        if (mach_macro) {
+            fprintf(stderr, "LINT MACH_MACRO: %s uses an identifier that <mach/error.h> defines as a macro on macOS\n", path);
             ++errs;
         }
         if (complex_type) {

@@ -2230,7 +2230,7 @@ static void aim_flow_attractor_images(
             image[(size_t)op * (size_t)n_att + (size_t)a] = (match >= 0 && best_d <= tol) ? match : -1;
         }
         if (valid[op]) {
-            memset(seen, 0, (size_t)n_att * sizeof(*seen));
+            memset(seen, 0, (size_t)(n_att > 0 ? n_att : 0) * sizeof(*seen)); /* a count the compiler cannot see to be positive at -O1 */
             for (int32_t a = 0; a < n_att; ++a) {
                 const int32_t b = image[(size_t)op * (size_t)n_att + (size_t)a];
                 if (b < 0 || b >= n_att || seen[b]) { valid[op] = 0; break; }

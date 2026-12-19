@@ -2115,17 +2115,20 @@ static int32_t aim_4c_bie_compress_mol(
     return AIM_OK;
 }
 
-/* The source Hamiltonian uses classical center-center repulsion (DIRAC GETPOT).
- * Gaussian nuclear widths enter the electron-nuclear potential. */
+/* The source Hamiltonian uses classical center-center repulsion (DIRAC GETPOT), without the repulsion among external
+ * point charges (centres without functions; CONVENTIONS.md 4.2). Gaussian nuclear widths enter the electron-nuclear
+ * potential. */
 static double aim_4c_vnn_half_atom(const aim_wfx_4c_density *density, int32_t a)
 {
     if (!density || !density->atomic_Z || !density->atom_xyz || a < 0 || a >= density->n_atoms) return 0.0;
     double za = density->atomic_Z[a], vnn = 0.0;
     if (za == 0.0) return 0.0;
+    const int a_external = density->center_role && density->center_role[a] == AIM_CENTER_EXTERNAL_CHARGE;
     for (int32_t other = 0; other < density->n_atoms; ++other) {
         if (other == a) continue;
         double zb = density->atomic_Z[other];
         if (zb == 0.0) continue;
+        if (a_external && density->center_role[other] == AIM_CENTER_EXTERNAL_CHARGE) continue;
         double dx = density->atom_xyz[3 * a + 0] - density->atom_xyz[3 * other + 0];
         double dy = density->atom_xyz[3 * a + 1] - density->atom_xyz[3 * other + 1];
         double dz = density->atom_xyz[3 * a + 2] - density->atom_xyz[3 * other + 2];
@@ -2299,15 +2302,18 @@ static void aim_4c_native_host_terms(const aim_wfx_4c_density *d, aim_4c_bie_rep
     if (d->n_native_terms <= 0) { r->native_state_matches = -1; return; }
     double total = NAN;
     for (int32_t k = 0; k < d->n_native_terms; ++k) {
-        const char *nm = d->native_term_names[k];
+        const char *nm = d->native_term_names + (size_t)k * d->native_term_stride;
         const double v = d->native_term_values[k];
         int audited = 0;
         for (int q = 0; q < 4; ++q) if (strcmp(nm, audit_names[q]) == 0) { r->native_term_host[q] = v; audited = 1; }
         if (strcmp(nm, "total") == 0) { total = v; audited = 1; }
         if (!audited && v != 0.0) {
-            size_t used = strlen(r->native_unevaluated);
-            (void)snprintf(r->native_unevaluated + used, sizeof(r->native_unevaluated) - used, "%s%s",
-                           used ? "," : "", nm);
+            const size_t used = strlen(r->native_unevaluated), cap = sizeof(r->native_unevaluated);
+            if (used + strlen(nm) + (used ? 1u : 0u) + 4u <= cap) {
+                (void)snprintf(r->native_unevaluated + used, cap - used, "%s%s", used ? "," : "", nm);
+            } else if (!strstr(r->native_unevaluated, "...") && used + 4u <= cap) {
+                (void)snprintf(r->native_unevaluated + used, cap - used, "%s...", used ? "," : ""); /* does not fit: says so */
+            }
         }
     }
     const double state_e = isfinite(d->state_energy) ? d->state_energy : d->total_energy;
@@ -2331,7 +2337,9 @@ static void aim_4c_native_finish_report(const aim_wfx_4c_density *d, const aim_4
     r->host_ss_model_energy = d->native_has_ss_model_energy ? d->native_ss_model_energy : NAN;
     r->host_native_total = NAN;
     for (int32_t k = 0; k < d->n_native_terms; ++k) {
-        if (strcmp(d->native_term_names[k], "total") == 0) r->host_native_total = d->native_term_values[k];
+        if (strcmp(d->native_term_names + (size_t)k * d->native_term_stride, "total") == 0) {
+            r->host_native_total = d->native_term_values[k];
+        }
     }
     double model = 0.0;
     if (pl->lvcorr) for (int32_t a = 0; a < d->n_atoms; ++a) model += aim_4c_ss_model_half_atom(d, a);

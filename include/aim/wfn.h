@@ -176,6 +176,52 @@ AIM_API int32_t aim_wfn_set_edf_primitives(
     const double *edf_exp,
     const double *edf_coeff);
 
+/* Nuclear charge model of the Hamiltonian the handle was solved with. zeta[a] = 0 is a point nucleus (the default);
+ * zeta[a] > 0 is the Gaussian charge density (zeta/pi)^(3/2) exp(-zeta r^2) of nucleus a, in bohr^-2 (the
+ * Visscher-Dyall model of AIM-WFX <Nuclear Gaussian Exponents>), whose potential is Z erf(sqrt(zeta) r)/r. The model
+ * enters the nuclear attraction integrals, the molecular energy and the nuclear potential and field of the regional
+ * (basin) energies; the nuclear repulsion stays Z_A Z_B / R_AB for distinct centres. A NULL zeta, or one that is zero
+ * everywhere, restores point nuclei. Entries must be finite and not negative; a refused call changes nothing. Set the
+ * model before computing anything from the handle: integral handles created earlier no longer match it
+ * (aim_ints_create_with_provider refuses a handle whose model has a Gaussian nucleus, for the provider ABI carries only
+ * point charges). aim_wfn_get_nuclear_gaussian_exponents writes min(n_atoms, capacity) values (zeros for point
+ * nuclei) and returns the number of atoms in *n_out (nullable). */
+AIM_API int32_t aim_wfn_set_nuclear_gaussian_exponents(aim_wfn *wfn, const double *zeta);
+AIM_API int32_t aim_wfn_get_nuclear_gaussian_exponents(
+    const aim_wfn *wfn, int32_t capacity, double *zeta_out, int32_t *n_out);
+
+/* The one-electron Hamiltonian a state file declares (AIM-WFX <Relativistic Hamiltonian>, first word in upper case,
+ * and <Model>); both empty for a handle that declares none (an API-built or plain scalar handle). AIM evaluates the
+ * nonrelativistic kinetic energy and nuclear attraction, so it evaluates the one-electron term of a host energy only
+ * when no Hamiltonian is declared or the declared one is the Levy-Leblond nonrelativistic limit (LEVY-LEBLOND or
+ * LEVY_LEBLOND). Any other declared Hamiltonian (SF-X2C, 2C-X2C, DKH, ZORA, 2C-ECP, ... or an unknown label), and a
+ * model naming one when no Hamiltonian is declared, has a one-electron operator AIM does not evaluate: the functions
+ * return 0 and write host_one_electron_operator_<family>_not_evaluated (family x2c, dkh, zora, bss, ecp, 4c, or the
+ * declared label in lower case) to reason_out (nullable); they return 1 when the operator is evaluated, a negative
+ * status for bad arguments. A comparison with a host term must not read a mismatch in a term AIM does not evaluate
+ * as a failure, nor a match as a pass (CONVENTIONS.md 4.4). */
+AIM_API int32_t aim_hamiltonian_one_electron_evaluated(
+    const char *label, const char *model, char *reason_out, size_t reason_cap);
+AIM_API int32_t aim_wfn_get_hamiltonian(
+    const aim_wfn *wfn, char *label_out, size_t label_cap, char *model_out, size_t model_cap);
+AIM_API int32_t aim_wfn_one_electron_operator_evaluated(const aim_wfn *wfn, char *reason_out, size_t reason_cap);
+
+/* Role of a centre in the energy accounting. A centre without charge is a ghost, whether or not it carries basis
+ * functions. A centre with charge and no function centred on it (no basis function, large or small component, and
+ * no <EDF> primitive) is an external point charge, as the centres DIRAC marks NOORBT (.NUCLEUS ... NOBASIS, the
+ * *.PC centres of an embedding): its attraction of the electrons and its repulsion with the nuclei are part of the
+ * Hamiltonian, but the repulsion among external point charges is not, in the energy of the host and in AIM's molecular
+ * and basin energies alike (CONVENTIONS.md 4.2). Every other charged centre is a nucleus. A handle assigns the roles
+ * when its functions are known; aim_wfn_center_role returns the role (AIM_CENTER_*) or a negative status for a bad
+ * handle or index. aim_wfn_external_charge_self_energy returns the omitted repulsion, the signed sum over pairs of
+ * external charges of q_k q_l / R_kl (negative for a solvent of opposite charges), and the number of such centres
+ * (nullable); zero for none. */
+#define AIM_CENTER_NUCLEUS 0
+#define AIM_CENTER_GHOST 1
+#define AIM_CENTER_EXTERNAL_CHARGE 2
+AIM_API int32_t aim_wfn_center_role(const aim_wfn *wfn, int32_t atom);
+AIM_API int32_t aim_wfn_external_charge_self_energy(const aim_wfn *wfn, double *energy_out, int32_t *n_external_out);
+
 AIM_API int32_t aim_wfn_set_cumulant_modes(
     aim_wfn *wfn,
     int32_t n_modes,
@@ -384,6 +430,10 @@ AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_state_identity(
  * then state 1 CI_UNRELAXED, then the first block or explicit DHF occupations. */
 AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_project_state(const char *path, int32_t *status_out);
 AIM_API void aim_wfx_4c_density_destroy(aim_wfx_4c_density *density);
+/* The omitted repulsion among external point charges of a four-component density: as
+ * aim_wfn_external_charge_self_energy (the roles are those of aim_wfn_center_role). */
+AIM_API int32_t aim_wfx_4c_density_external_charge_self_energy(
+    const aim_wfx_4c_density *density, double *energy_out, int32_t *n_external_out);
 /* Return the catalog identity of the density actually loaded. Legacy selection
  * reports identity_record_present == 0 and retains the file ordinal and kind. */
 AIM_API int32_t aim_wfx_4c_density_get_state_identity(
@@ -730,6 +780,15 @@ AIM_API int32_t aim_wfx_append_frame(
 AIM_API int32_t aim_wfn_nao(const aim_wfn *wfn);
 AIM_API int32_t aim_wfn_natoms(const aim_wfn *wfn);
 AIM_API double  aim_wfn_nelec(const aim_wfn *wfn);
+
+/* Whether the pair density of the handle is unavailable, and why: 1 when it is (every BIE request then returns
+ * AIM_ERR_UNSUPPORTED), 0 when the handle carries a pair density, or needs none (one electron). reason_out (nullable)
+ * receives a short name when the loader knows one, "" otherwise. For a one-electron state the pair channel is exact only
+ * for a one-electron Hamiltonian with no exchange-correlation functional and an all-electron potential: the loader names
+ * exchange_correlation_functional (a declared functional other than Hartree-Fock, or a Kohn-Sham model),
+ * pseudopotential (<AIM Potential Family> other than ALL or GHOST), effective_core_potential (an <EDF> core or an ECP
+ * label) and declared_by_host (<AIM Pair Density Unavailable>), CONVENTIONS 4.2. Negative on a null handle. */
+AIM_API int32_t aim_wfn_pair_density_unavailable(const aim_wfn *wfn, char *reason_out, size_t cap);
 AIM_API void    aim_wfn_destroy(aim_wfn *wfn);
 
 /* Flexible .xyz Parser (0, 1, 2, or arbitrary comment/header lines; Angstrom default or Bohr keyword) */

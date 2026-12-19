@@ -209,6 +209,16 @@ AIM_INTERNAL int aim_h5_file_has_magic(const char *path)
     return matched;
 }
 
+void aim_native_energy_terms_free(aim_native_energy_terms *terms)
+{
+    if (!terms) return;
+    free(terms->state);
+    free(terms->identity);
+    free(terms->names);
+    free(terms->values);
+    memset(terms, 0, sizeof(*terms));
+}
+
 int32_t aim_has_hdf5(void)
 {
 #ifdef AIM_HAVE_HDF5
@@ -426,6 +436,38 @@ int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_t
 {
     if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
     memset(out, 0, sizeof(*out));
+    return AIM_ERR_UNSUPPORTED;
+}
+
+int32_t aim_h5_read_species_count(const char *h5_path, int32_t *n_species_out)
+{
+    if (!h5_path || !*h5_path || !n_species_out) return AIM_ERR_ARG;
+    *n_species_out = 0;
+    return AIM_ERR_UNSUPPORTED;
+}
+
+int32_t aim_h5_read_two_electron_approximation(const char *h5_path, aim_two_electron_approximation *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    return AIM_ERR_UNSUPPORTED;
+}
+
+int32_t aim_h5_audit_native_terms(
+    const char *h5_path, const double aim_terms[4], const char *one_electron_reason, aim_native_terms_audit *out)
+{
+    (void)aim_terms; (void)one_electron_reason;
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    return AIM_ERR_UNSUPPORTED;
+}
+
+int32_t aim_h5_read_external_charge_self_energy(
+    const char *h5_path, double *energy_out, int32_t *n_external_out)
+{
+    if (!h5_path || !*h5_path || !energy_out) return AIM_ERR_ARG;
+    *energy_out = NAN;
+    if (n_external_out) *n_external_out = 0;
     return AIM_ERR_UNSUPPORTED;
 }
 
@@ -1056,24 +1098,36 @@ AIM_INTERNAL int aim_h5_read_token_cur(const char **cur, const char *end, char *
     return 1;
 }
 
-AIM_INTERNAL int aim_h5_block_ints_span(
-    const char *buf, const char *end, const char *tag, size_t n, int32_t *out)
+/* n values of the block <tag> in [buf, end); a block that is there and cannot be read says why (aim_last_error_detail) */
+static int aim_h5_block_span(
+    const char *buf, const char *end, const char *tag, size_t n, int is_real, void *out)
 {
     const char *tag_end = NULL;
     const char *p = aim_h5_find_tag_span(buf, end, tag, &tag_end);
-    if (!p || !aim_h5_read_ints_cur(&p, tag_end, n, out)) return 0;
-    while (p < tag_end && isspace((unsigned char)*p)) ++p;
-    return p == tag_end;
+    if (!p) return 0;
+    const char *values = p;
+    const int read = is_real ? aim_h5_read_reals_cur(&p, tag_end, n, (double *)out)
+                             : aim_h5_read_ints_cur(&p, tag_end, n, (int32_t *)out);
+    if (read) {
+        while (p < tag_end && isspace((unsigned char)*p)) ++p;
+        if (p == tag_end) return 1;
+    }
+    char open[160];
+    (void)snprintf(open, sizeof(open), "<%.150s>", tag);
+    aim_wfx_block_fail_detail(open, values, tag_end, n, is_real);
+    return 0;
+}
+
+AIM_INTERNAL int aim_h5_block_ints_span(
+    const char *buf, const char *end, const char *tag, size_t n, int32_t *out)
+{
+    return aim_h5_block_span(buf, end, tag, n, 0, out);
 }
 
 AIM_INTERNAL int aim_h5_block_reals_span(
     const char *buf, const char *end, const char *tag, size_t n, double *out)
 {
-    const char *tag_end = NULL;
-    const char *p = aim_h5_find_tag_span(buf, end, tag, &tag_end);
-    if (!p || !aim_h5_read_reals_cur(&p, tag_end, n, out)) return 0;
-    while (p < tag_end && isspace((unsigned char)*p)) ++p;
-    return p == tag_end;
+    return aim_h5_block_span(buf, end, tag, n, 1, out);
 }
 
 /* -------------------------------------------------------------------------
@@ -1562,6 +1616,23 @@ AIM_INTERNAL int aim_h5_h5_get_str_scalar(hid_t loc, const char *name, char *out
     return ok;
 }
 
+/* The whole string of a scalar string dataset, in memory the caller frees; NULL when it is absent or unreadable. The
+ * buffer grows until the string no longer fills it, so no length is cut. */
+AIM_INTERNAL char *aim_h5_h5_get_str_scalar_alloc(hid_t loc, const char *name)
+{
+    for (size_t cap = 256u; cap <= ((size_t)1u << 28); cap *= 4u) {
+        char *s = (char *)malloc(cap);
+        if (!s) return NULL;
+        if (!aim_h5_h5_get_str_scalar(loc, name, s, cap)) {
+            free(s);
+            return NULL;
+        }
+        if (strlen(s) + 1u < cap) return s;
+        free(s);
+    }
+    return NULL;
+}
+
 AIM_INTERNAL int aim_h5_h5_get_i32_scalar(hid_t loc, const char *name, int32_t *out)
 {
     if (!aim_h5_h5_link_exists(loc, name)) return 0;
@@ -1781,6 +1852,78 @@ AIM_INTERNAL char *aim_h5_h5_read_str_arr(hid_t loc, const char *name, size_t *n
     if (sid >= 0) H5Sclose(sid);
     H5Dclose(did);
     return out;
+}
+
+/* One text field of the approximation record: a 1-D string array (LSDalton) or a string scalar (BAGEL, PySCF,
+ * PyBERTHA) as a table of n rows of stride bytes; NULL when the dataset is absent or unreadable. */
+static char *aim_h5_approx_text(hid_t g, const char *name, size_t *n_out, size_t *stride_out)
+{
+    *n_out = 0;
+    *stride_out = 0;
+    char *table = aim_h5_h5_read_str_arr(g, name, n_out, stride_out);
+    if (table) return table;
+    *n_out = 0;
+    *stride_out = 0;
+    char one[256];
+    one[0] = '\0';
+    if (!aim_h5_h5_link_exists(g, name) || !aim_h5_h5_get_str_scalar(g, name, one, sizeof(one))) return NULL;
+    const size_t len = strlen(one);
+    table = (char *)calloc(len + 1u, 1u);
+    if (!table) return NULL;
+    memcpy(table, one, len);
+    *n_out = 1u;
+    *stride_out = len + 1u;
+    return table;
+}
+
+/* Row k of a text table into a fixed field: truncated, not rejected, and without trailing blanks */
+static void aim_h5_approx_copy(char *dst, size_t cap, const char *table, size_t n, size_t stride, size_t k)
+{
+    dst[0] = '\0';
+    if (!table || k >= n || stride == 0) return;
+    size_t len = strnlen(table + k * stride, stride);
+    if (len >= cap) len = cap - 1u;
+    memcpy(dst, table + k * stride, len);
+    dst[len] = '\0';
+    while (len > 0 && isspace((unsigned char)dst[len - 1u])) dst[--len] = '\0';
+}
+
+AIM_INTERNAL int aim_h5_read_two_electron_approximation_group(hid_t g_sys, aim_two_electron_approximation *out)
+{
+    memset(out, 0, sizeof(*out));
+    for (int k = 0; k < AIM_TWO_ELECTRON_APPROX_MAX; ++k) out->robust[k] = -1;
+    if (!aim_h5_h5_link_exists(g_sys, "two_electron_approximation")) return 0;
+    out->n_records = 1; /* the group is the declaration, even when nothing in it can be read */
+    hid_t g = aim_h5_h5_group_open_opt(g_sys, "two_electron_approximation");
+    if (g < 0) return 1;
+    size_t nc = 0, sc = 0, nm = 0, sm = 0, na = 0, sa = 0, nr = 0;
+    char *component = aim_h5_approx_text(g, "component", &nc, &sc);
+    char *method = aim_h5_approx_text(g, "method", &nm, &sm);
+    char *aux = aim_h5_approx_text(g, "auxiliary_basis", &na, &sa);
+    if (!aux) aux = aim_h5_approx_text(g, "aux_basis", &na, &sa);
+    int64_t *robust = aim_h5_h5_link_exists(g, "robust") ? aim_h5_h5_read_i64_all(g, "robust", NULL, NULL, &nr) : NULL;
+    if (!robust) nr = 0;
+    int32_t stated = 0;
+    (void)aim_h5_h5_get_i32_scalar(g, "n_records", &stated);
+    size_t n = nm;
+    if (nc > n) n = nc;
+    if (na > n) n = na;
+    if (nr > n) n = nr;
+    if (stated > 0 && (size_t)stated > n) n = (size_t)stated;
+    if (n == 0) n = 1u;
+    out->n_records = n > (size_t)INT32_MAX ? INT32_MAX : (int32_t)n;
+    for (size_t k = 0; k < n && k < (size_t)AIM_TWO_ELECTRON_APPROX_MAX; ++k) {
+        aim_h5_approx_copy(out->component[k], sizeof(out->component[k]), component, nc, sc, k);
+        aim_h5_approx_copy(out->method[k], sizeof(out->method[k]), method, nm, sm, k);
+        aim_h5_approx_copy(out->auxiliary_basis[k], sizeof(out->auxiliary_basis[k]), aux, na, sa, k);
+        if (robust && k < nr && robust[k] >= 0 && robust[k] <= 1) out->robust[k] = (int32_t)robust[k];
+    }
+    free(component);
+    free(method);
+    free(aux);
+    free(robust);
+    H5Gclose(g);
+    return 1;
 }
 
 /* -------------------------------------------------------------------------

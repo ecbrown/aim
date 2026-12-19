@@ -287,20 +287,40 @@ int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_t
             size_t nv = 0, nn = 0, stride = 0;
             double *vals = aim_h5_read_f64_flat(group, "native_energy_terms/values_hartree", &nv);
             char *names = aim_h5_h5_read_str_arr(group, "native_energy_terms/names", &nn, &stride);
-            if (vals && names && nn == nv && nv <= AIM_NATIVE_ENERGY_TERMS_MAX && stride > 0) {
-                out->n_terms = (int32_t)nv;
-                for (size_t k = 0; k < nv; ++k) {
-                    size_t len = strnlen(names + k * stride, stride);
-                    while (len > 0 && names[k * stride + len - 1] == ' ') --len;
-                    if (len >= sizeof(out->names[0])) len = sizeof(out->names[0]) - 1;
-                    memcpy(out->names[k], names + k * stride, len);
-                    out->names[k][len] = '\0';
-                    out->values[k] = vals[k];
+            rc = AIM_ERR_PARSE;
+            if (vals && names && nn == nv && nv > 0 && nv <= (size_t)INT32_MAX && stride > 0 &&
+                nv <= (SIZE_MAX / (stride + 1u + sizeof(char *)))) {
+                /* the names and their rows in one block: any number of terms, a name of any length */
+                const size_t row = stride + 1u;
+                char **ptrs = (char **)calloc(1u, nv * sizeof(char *) + nv * row);
+                if (!ptrs) {
+                    rc = AIM_ERR_NOMEM;
+                } else {
+                    char *chars = (char *)(ptrs + nv);
+                    for (size_t k = 0; k < nv; ++k) {
+                        size_t len = strnlen(names + k * stride, stride);
+                        while (len > 0 && names[k * stride + len - 1] == ' ') --len;
+                        ptrs[k] = chars + k * row;
+                        memcpy(ptrs[k], names + k * stride, len);
+                        ptrs[k][len] = '\0';
+                    }
+                    char *state = aim_h5_h5_get_str_scalar_alloc(group, "native_energy_terms/state");
+                    char *identity = aim_h5_h5_get_str_scalar_alloc(group, "native_energy_terms/identity");
+                    if (!state) state = (char *)calloc(1u, 1u); /* a manifest without a STATE line */
+                    if (!identity) identity = (char *)calloc(1u, 1u);
+                    if (!state || !identity) {
+                        free(state); free(identity); free(ptrs);
+                        rc = AIM_ERR_NOMEM;
+                    } else {
+                        out->n_terms = (int32_t)nv;
+                        out->names = ptrs;
+                        out->values = vals;
+                        out->state = state;
+                        out->identity = identity;
+                        vals = NULL;
+                        rc = AIM_OK;
+                    }
                 }
-                (void)aim_h5_h5_get_str_scalar(group, "native_energy_terms/state", out->state, sizeof(out->state));
-                rc = AIM_OK;
-            } else {
-                rc = AIM_ERR_PARSE;
             }
             free(vals); free(names);
         }
@@ -308,6 +328,149 @@ int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_t
     aim_h5_close_mol_handles(fid, mol, close_mol, group);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
+    return rc;
+}
+
+int32_t aim_h5_read_species_count(const char *h5_path, int32_t *n_species_out)
+{
+    if (!h5_path || !*h5_path || !n_species_out) return AIM_ERR_ARG;
+    *n_species_out = 0;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1;
+    int close_mol = 0;
+    int32_t open_rc = AIM_ERR_IO, rc = AIM_ERR_UNSUPPORTED;
+    hid_t group = aim_h5_open_mol_subgroup_ro_locked(h5_path, "multicomponent", &fid, &mol, &close_mol, &open_rc);
+    if (group >= 0) {
+        int32_t n = 0;
+        if (aim_h5_h5_get_i32_scalar(group, "n_species", &n) && n > 0) {
+            *n_species_out = n;
+            rc = AIM_OK;
+        }
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, group);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
+int32_t aim_h5_read_two_electron_approximation(const char *h5_path, aim_two_electron_approximation *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1;
+    int close_mol = 0;
+    int32_t rc = AIM_ERR_IO;
+    hid_t group = aim_h5_open_mol_subgroup_ro_locked(h5_path, "system", &fid, &mol, &close_mol, &rc);
+    if (group >= 0) rc = aim_h5_read_two_electron_approximation_group(group, out) ? AIM_OK : AIM_ERR_UNSUPPORTED;
+    aim_h5_close_mol_handles(fid, mol, close_mol, group);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
+/* The comparison, once the host's manifest is read */
+static int32_t aim_h5_audit_manifest(const char *h5_path, const double aim_terms[4], const char *one_electron_reason,
+                                     const aim_native_energy_terms *man, aim_native_terms_audit *out)
+{
+    static const char *const names[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
+    double host[4] = {NAN, NAN, NAN, NAN}, total = NAN;
+    for (int32_t k = 0; k < man->n_terms; ++k) {
+        int audited = 0;
+        for (int q = 0; q < 4; ++q) if (strcmp(man->names[k], names[q]) == 0) { host[q] = man->values[k]; audited = 1; }
+        if (strcmp(man->names[k], "total") == 0) { total = man->values[k]; audited = 1; }
+        if (!audited && man->values[k] != 0.0) {
+            const size_t used = strlen(out->unevaluated), cap = sizeof(out->unevaluated);
+            const size_t need = strlen(man->names[k]) + (used ? 1u : 0u);
+            if (used + need + 4u <= cap) {
+                (void)snprintf(out->unevaluated + used, cap - used, "%s%s", used ? "," : "", man->names[k]);
+            } else if (!strstr(out->unevaluated, "...") && used + 4u <= cap) {
+                /* a list that does not fit says so */
+                (void)snprintf(out->unevaluated + used, cap - used, "%s...", used ? "," : "");
+            }
+        }
+    }
+    out->manifest_total = total;
+    double state_e = NAN;
+    const int have_state_energy = aim_h5_read_source_energy(h5_path, &state_e) == AIM_OK && isfinite(state_e);
+    if (!have_state_energy || !isfinite(total) || fabs(total - state_e) > 1e-8 * fmax(1.0, fabs(state_e))) {
+        /* the manifest describes the energy of the exported state: without that energy, or its own total, or with
+         * a total that is another state's, no term can be assigned to the state */
+        (void)snprintf(out->reason, sizeof(out->reason), "%s",
+                       !have_state_energy ? "state_energy_absent"
+                       : !isfinite(total) ? "manifest_state_total_absent"
+                                          : "manifest_state_differs_from_exported_state");
+        out->unevaluated[0] = '\0';
+        return AIM_OK;
+    }
+    /* A host that solved with an approximated two-electron operator (density fitting, ADMM, ...) and declared it:
+     * AIM evaluates that term with exact integrals, so the two terms are not the same quantity */
+    aim_two_electron_approximation approx;
+    const int approximated = aim_h5_read_two_electron_approximation(h5_path, &approx) == AIM_OK && approx.n_records > 0;
+    if (approximated) {
+        const int32_t shown = approx.n_records < AIM_TWO_ELECTRON_APPROX_MAX ? approx.n_records : AIM_TWO_ELECTRON_APPROX_MAX;
+        for (int32_t k = 0; k < shown; ++k) {
+            const size_t used = strlen(out->approximation);
+            const char *meth = approx.method[k][0] ? approx.method[k] : "UNSPECIFIED";
+            if (approx.component[k][0]) {
+                (void)snprintf(out->approximation + used, sizeof(out->approximation) - used, "%s%s:%s", used ? "," : "",
+                               approx.component[k], meth);
+            } else {
+                (void)snprintf(out->approximation + used, sizeof(out->approximation) - used, "%s%s", used ? "," : "", meth);
+            }
+        }
+    }
+    int failed = 0, unresolved = out->unevaluated[0] != '\0';
+    for (int q = 0; q < 4; ++q) {
+        const double r = aim_terms[q] - host[q];
+        if (q == 2 && approximated && isfinite(host[q]) && host[q] != 0.0) {
+            /* not judged, whatever AIM supplied: the difference is the approximation's, reported for information */
+            if (isfinite(r)) out->approximation_difference = r;
+            (void)snprintf(out->two_electron_reason, sizeof(out->two_electron_reason), "%s",
+                           "two_electron_approximation_not_evaluated");
+            unresolved = 1;
+            continue;
+        }
+        if (isfinite(r)) {
+            out->residual[q] = r;
+            if (fabs(r) > 1e-6) failed = 1;
+        } else if (isfinite(host[q]) && host[q] != 0.0) {
+            size_t used = strlen(out->aim_unavailable);
+            (void)snprintf(out->aim_unavailable + used, sizeof(out->aim_unavailable) - used, "%s%s", used ? "," : "",
+                           names[q]);
+            unresolved = 1;
+        }
+    }
+    if (one_electron_reason && strstr(out->aim_unavailable, "one_electron")) {
+        (void)snprintf(out->one_electron_reason, sizeof(out->one_electron_reason), "%s", one_electron_reason);
+    }
+    out->status = failed ? AIM_NATIVE_TERMS_FAILED : (unresolved ? AIM_NATIVE_TERMS_UNRESOLVED : AIM_NATIVE_TERMS_PASSED);
+    return AIM_OK;
+}
+
+int32_t aim_h5_audit_native_terms(
+    const char *h5_path, const double aim_terms[4], const char *one_electron_reason, aim_native_terms_audit *out)
+{
+    if (!h5_path || !*h5_path || !aim_terms || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    out->manifest_total = NAN;
+    out->approximation_difference = NAN;
+    for (int q = 0; q < 4; ++q) out->residual[q] = NAN;
+    out->status = AIM_NATIVE_TERMS_UNRESOLVED;
+
+    aim_native_energy_terms man;
+    if (aim_h5_read_native_energy_terms(h5_path, &man) != AIM_OK || man.n_terms <= 0) {
+        /* without a host manifest the native total cannot be localized term by term */
+        aim_native_energy_terms_free(&man);
+        (void)snprintf(out->reason, sizeof(out->reason), "host_energy_manifest_absent");
+        return AIM_OK;
+    }
+    const int32_t rc = aim_h5_audit_manifest(h5_path, aim_terms, one_electron_reason, &man, out);
+    aim_native_energy_terms_free(&man);
     return rc;
 }
 
@@ -776,7 +939,9 @@ int32_t aim_h5_populate_md_integrals(
     int32_t nat = wfn->n_atoms;
     if (nao <= 0 || nat <= 0) return AIM_ERR_ARG;
 
-    double vnn = 0.0;
+    /* the core energy is the classical repulsion of the Hamiltonian the host solved: the nuclei with each other and
+     * with the external point charges, not the charges among themselves (CONVENTIONS.md 4.2) */
+    double vnn = 0.0, vnn_external = 0.0;
     for (int32_t a = 0; a < nat; ++a) {
         for (int32_t b = a + 1; b < nat; ++b) {
             double dx = wfn->atom_xyz[3 * a + 0] - wfn->atom_xyz[3 * b + 0];
@@ -784,8 +949,12 @@ int32_t aim_h5_populate_md_integrals(
             double dz = wfn->atom_xyz[3 * a + 2] - wfn->atom_xyz[3 * b + 2];
             double r = sqrt(dx * dx + dy * dy + dz * dz);
             if (!(r > 1e-12)) return AIM_ERR_RANGE;
-            vnn += (wfn->atomic_Z[a] * wfn->atomic_Z[b]) / r;
         }
+    }
+    {
+        int32_t rep_rc = aim_center_repulsion(nat, wfn->atomic_Z, wfn->atom_xyz, wfn->center_role, &vnn,
+                                              &vnn_external, NULL);
+        if (rep_rc != AIM_OK) return rep_rc;
     }
 
     size_t n2 = (size_t)nao * (size_t)nao;
@@ -1520,6 +1689,73 @@ static int32_t aim_h5_write_1c_bie_components(
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
     if (!ok && rc == AIM_OK) rc = AIM_ERR_IO;
+    return rc;
+}
+
+/* The repulsion among external point charges, omitted from the basin energies of this file like the host's energy
+ * omits it, is recorded next to them so no term disappears (CONVENTIONS.md 4.2). */
+static int32_t aim_h5_write_external_charge_self_energy(const char *h5_path, double energy, int32_t n_external)
+{
+    if (!h5_path || !*h5_path || !isfinite(energy) || n_external < 0) return AIM_ERR_ARG;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1, g_aim = -1, gbie = -1;
+    int close_mol = 0;
+    int32_t rc = AIM_OK;
+    g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    char cnb_grp[8];
+    if (g_aim >= 0) gbie = aim_h5_h5_group_open_opt(g_aim, aim_h5_compat_name(g_aim, "bie", cnb_grp, sizeof(cnb_grp)));
+    if (gbie < 0 && rc == AIM_OK) rc = AIM_ERR_PARSE;
+    int ok = gbie >= 0 &&
+             aim_h5_h5_replace_f64_scalar(gbie, "external_charge_self_energy", energy) &&
+             aim_h5_h5_replace_i32_scalar(gbie, "n_external_charges", n_external) &&
+             aim_h5_h5_replace_str_scalar(gbie, "external_charge_self_energy_convention",
+                "signed sum over pairs of external point charges of q_k q_l / R_kl in hartree; a centre with charge and no function centred on it is an external point charge; excluded from E_BIE and from the molecular energy, as the host's nuclear repulsion excludes it");
+    if (gbie >= 0) H5Gclose(gbie);
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    if (!ok && rc == AIM_OK) rc = AIM_ERR_IO;
+    return rc;
+}
+
+int32_t aim_h5_read_external_charge_self_energy(
+    const char *h5_path, double *energy_out, int32_t *n_external_out)
+{
+    if (!h5_path || !*h5_path || !energy_out) return AIM_ERR_ARG;
+    *energy_out = NAN;
+    if (n_external_out) *n_external_out = 0;
+    if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0; int32_t open_rc = AIM_ERR_IO;
+    hid_t g_aim = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &open_rc);
+    if (g_aim < 0 && fid < 0) {
+        aim_h5_silence_h5_errors_end(old_func, old_client);
+        aim_h5_io_unlock();
+        return open_rc;
+    }
+    int32_t rc = AIM_ERR_UNSUPPORTED;
+    char cnb_grp[8];
+    hid_t gbie = (g_aim >= 0) ? aim_h5_h5_group_open_opt(g_aim, aim_h5_compat_name(g_aim, "bie", cnb_grp, sizeof(cnb_grp))) : -1;
+    if (gbie >= 0 && aim_h5_h5_link_exists(gbie, "external_charge_self_energy")) {
+        double e = NAN;
+        int32_t n = 0;
+        if (aim_h5_h5_get_f64_scalar(gbie, "external_charge_self_energy", &e) &&
+            aim_h5_h5_get_i32_scalar(gbie, "n_external_charges", &n) && isfinite(e) && n >= 0) {
+            *energy_out = e;
+            if (n_external_out) *n_external_out = n;
+            rc = AIM_OK;
+        } else {
+            rc = AIM_ERR_PARSE;
+        }
+    }
+    if (gbie >= 0) H5Gclose(gbie);
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
     return rc;
 }
 
@@ -3627,12 +3863,16 @@ static int aim_h5_wfn_is_hollow_ecp(const aim_wfn *wfn)
     return hollow;
 }
 
+/* Half of the repulsion of centre a with every other charged centre, without the repulsion between two external point
+ * charges (CONVENTIONS.md 4.2): the sum over centres is the nuclear repulsion of the host's energy. */
 static double aim_h5_vnn_half_wfn(const aim_wfn *wfn, int32_t a)
 {
     if (!wfn || a < 0 || a >= wfn->n_atoms || wfn->atomic_Z[a] == 0.0) return 0.0;
     double za = wfn->atomic_Z[a], vnn = 0.0;
+    const int a_external = aim_wfn_is_external_charge(wfn, a);
     for (int32_t b = 0; b < wfn->n_atoms; ++b) {
         if (b == a || wfn->atomic_Z[b] == 0.0) continue;
+        if (a_external && aim_wfn_is_external_charge(wfn, b)) continue;
         double dx = wfn->atom_xyz[3 * a + 0] - wfn->atom_xyz[3 * b + 0];
         double dy = wfn->atom_xyz[3 * a + 1] - wfn->atom_xyz[3 * b + 1];
         double dz = wfn->atom_xyz[3 * a + 2] - wfn->atom_xyz[3 * b + 2];
@@ -5872,6 +6112,13 @@ static int32_t aim_h5_run_project_4c(
                     rc = aim_h5_write_4c_extra_bie(h5_path, n_out, delta_ab, &rep4c, operator_name);
                 }
                 if (rc == AIM_OK) rc = aim_h5_write_4c_native_bie(h5_path, n_out, a4c, &rep4c, d4);
+                if (rc == AIM_OK && d4) {
+                    double e_ext = 0.0;
+                    int32_t n_ext = 0;
+                    if (aim_wfx_4c_density_external_charge_self_energy(d4, &e_ext, &n_ext) == AIM_OK && n_ext > 0) {
+                        rc = aim_h5_write_external_charge_self_energy(h5_path, e_ext, n_ext);
+                    }
+                }
             }
             free(e_intra);
         } else if (rc_bas == AIM_ERR_UNSUPPORTED && compute_bie == AIM_H5_BIE_AUTO) {
@@ -7224,6 +7471,13 @@ static int32_t aim_h5_run_project_selected_core_impl(
             free(e_intra);
             if (rc == AIM_OK && bie_components.n_basins > 0) {
                 rc = aim_h5_write_1c_bie_components(h5_path, &bie_components);
+            }
+            if (rc == AIM_OK && wfn) {
+                double e_ext = 0.0;
+                int32_t n_ext = 0;
+                if (aim_wfn_external_charge_self_energy(wfn, &e_ext, &n_ext) == AIM_OK && n_ext > 0) {
+                    rc = aim_h5_write_external_charge_self_energy(h5_path, e_ext, n_ext);
+                }
             }
         }
     }

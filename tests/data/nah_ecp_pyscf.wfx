@@ -1,0 +1,173 @@
+<Title>
+ PySCF RHF
+</Title>
+<Keywords>
+ GTO
+</Keywords>
+<Number of Nuclei>
+ 2
+</Number of Nuclei>
+<Number of Primitives>
+ 15
+</Number of Primitives>
+<Number of Occupied Molecular Orbitals>
+ 1
+</Number of Occupied Molecular Orbitals>
+<Number of Perturbations>
+ 0
+</Number of Perturbations>
+<Net Charge>
+  0.000000000000000E+00
+</Net Charge>
+<Number of Electrons>
+ 2
+</Number of Electrons>
+<Number of Alpha Electrons>
+ 1
+</Number of Alpha Electrons>
+<Number of Beta Electrons>
+ 1
+</Number of Beta Electrons>
+<Electronic Spin Multiplicity>
+ 1
+</Electronic Spin Multiplicity>
+<Model>
+ RHF
+</Model>
+<Nuclear Names>
+ Na1
+ H2
+</Nuclear Names>
+<Atomic Numbers>
+         1          1
+</Atomic Numbers>
+<Nuclear Charges>
+ 1.100000000000000E+01  1.000000000000000E+00
+</Nuclear Charges>
+<Nuclear Cartesian Coordinates>
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  3.600000000000000E+00
+</Nuclear Cartesian Coordinates>
+<Primitive Centers>
+         1          1          1          1          1
+         1          1          1          1          1
+         1          1          2          2          2
+</Primitive Centers>
+<Primitive Types>
+         1          1          1          2          2
+         3          3          4          4          2
+         3          4          1          1          1
+</Primitive Types>
+<Primitive Exponents>
+ 4.972000000000000E-01  5.600000000000000E-02  2.210000000000000E-02  6.697000000000000E-01  6.360000000000000E-02
+ 6.697000000000000E-01  6.360000000000000E-02  6.697000000000000E-01  6.360000000000000E-02  2.040000000000000E-02
+ 2.040000000000000E-02  2.040000000000000E-02  3.425250910000000E+00  6.239137300000001E-01  1.688554000000000E-01
+</Primitive Exponents>
+<Molecular Orbital Occupation Numbers>
+ 2.000000000000000E+00
+</Molecular Orbital Occupation Numbers>
+<Molecular Orbital Energies>
+-2.708012859725878E-01
+</Molecular Orbital Energies>
+<Molecular Orbital Spin Types>
+ Alpha and Beta
+</Molecular Orbital Spin Types>
+<Molecular Orbital Primitive Coefficients>
+<MO Number>
+ 1
+</MO Number>
+-4.504176288388682E-02  3.495085266930778E-02  4.971879145690728E-03 -4.412791144030530E-18  3.449754808679667E-18
+ 1.208608665074921E-17 -9.448449786240948E-18 -1.748762978347953E-02  1.367117386001328E-02  5.751532478866441E-19
+ 3.166008899310423E-18  4.081690729293631E-04  1.525156622247976E-01  1.475065055273182E-01  4.597133398746492E-02
+</Molecular Orbital Primitive Coefficients>
+<Energy = T + Vne + Vee + Vnn>
+ -6.895648593838556E-01
+</Energy = T + Vne + Vee + Vnn>
+<Virial Ratio (-V/T)>
+  2.000000000000000E+00
+</Virial Ratio (-V/T)>
+<AIM Extended WFX Version>
+ AIM-WFX-3.0  PYSCF
+</AIM Extended WFX Version>
+<PGA Extended WFX Version>
+ PGA-WFX-2.0  PYSCF
+</PGA Extended WFX Version>
+<Primitive Exponents Lx Ly Lz>
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 1 0 0
+ 1 0 0
+ 0 1 0
+ 0 1 0
+ 0 0 1
+ 0 0 1
+ 1 0 0
+ 0 1 0
+ 0 0 1
+ 0 0 0
+ 0 0 0
+ 0 0 0
+</Primitive Exponents Lx Ly Lz>
+<AIM Basis Shell Record Count>
+ 5
+</AIM Basis Shell Record Count>
+<AIM Basis Shell Records>
+         1          0          0          0          1
+         2          1          0          0          1
+         1          1          1          1          0
+         2          1          2          1          1
+         0          3          1          1          2
+         0          0          4          1          3
+</AIM Basis Shell Records>
+<AIM Basis Shell Primitive Offsets>
+         0          2          3          5          6
+         9
+</AIM Basis Shell Primitive Offsets>
+<AIM Basis Shell Primitive Exponents>
+ 4.972000000000000E-01  5.600000000000000E-02  2.210000000000000E-02  6.697000000000000E-01  6.360000000000000E-02
+ 2.040000000000000E-02  3.425250910000000E+00  6.239137300000001E-01  1.688554000000000E-01
+</AIM Basis Shell Primitive Exponents>
+<AIM Basis Shell Contraction Coefficients>
+-2.753532430079046E-01  1.098980308757396E+00  1.000000000000000E+00 -6.838395124715130E-02  1.014046862694470E+00
+ 1.000000000000000E+00  1.543289707029839E-01  5.353281424384733E-01  4.446345420253549E-01
+</AIM Basis Shell Contraction Coefficients>
+<Speed of Light au>
+  1.370359996799400E+02
+</Speed of Light au>
+<Number of EDF Primitives>
+ 5
+</Number of EDF Primitives>
+<EDF Primitive Centers>
+         1          1          1          1          1
+</EDF Primitive Centers>
+<EDF Primitive Types>
+         1          1          1          1          1
+</EDF Primitive Types>
+<EDF Primitive Exponents>
+ 7.018000000000000E+02  1.996500000000000E+02  6.655000000000001E+01  2.916000000000000E+01  9.719999999999999E+00
+</EDF Primitive Exponents>
+<EDF Primitive Coefficients>
+ 1.001651144281581E+03  5.066163046373437E+02  6.824884730025225E+01  1.018026237539420E+02  2.394568498200129E+01
+</EDF Primitive Coefficients>
+<EDF Primitive Exponents Lx Ly Lz>
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 0 0 0
+</EDF Primitive Exponents Lx Ly Lz>
+<External Electromagnetic Fields>
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+</External Electromagnetic Fields>
+<AIM Native Energy Terms>
+ STATE SCF
+ IDENTITY total = nuclear_repulsion + one_electron + two_electron + ecp
+ total  -6.8956485938385559E-01
+ nuclear_repulsion   2.7777777777777779E-01
+ one_electron  -1.4254041302197711E+00
+ two_electron   4.2574006558389677E-01
+ ecp   3.2321427474240945E-02
+</AIM Native Energy Terms>
+<End of WFX File>

@@ -1,0 +1,146 @@
+<Title>
+ LSDalton AIM Wavefunction Export
+</Title>
+<Keywords>
+ GTO
+</Keywords>
+<AIM Extended WFX Version>
+ 3.0
+</AIM Extended WFX Version>
+<Number of Nuclei>
+ 2
+</Number of Nuclei>
+<Number of Occupied Molecular Orbitals>
+ 3
+</Number of Occupied Molecular Orbitals>
+<Number of Perturbations>
+ 0
+</Number of Perturbations>
+<Net Charge>
+  0.000000000000000E+000
+</Net Charge>
+<Number of Electrons>
+ 3
+</Number of Electrons>
+<Number of Alpha Electrons>
+ 1
+</Number of Alpha Electrons>
+<Number of Beta Electrons>
+ 2
+</Number of Beta Electrons>
+<Electronic Spin Multiplicity>
+ 2
+</Electronic Spin Multiplicity>
+<Number of Core Electrons>
+ 0
+</Number of Core Electrons>
+<Number of Primitives>
+ 8
+</Number of Primitives>
+<Nuclear Names>
+ H1
+ He2
+</Nuclear Names>
+<Atomic Numbers>
+ 1
+ 2
+</Atomic Numbers>
+<Nuclear Charges>
+  1.000000000000000E+000
+  2.000000000000000E+000
+</Nuclear Charges>
+<Nuclear Cartesian Coordinates>
+  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000
+  0.000000000000000E+000  0.000000000000000E+000  7.411286689007614E+000
+</Nuclear Cartesian Coordinates>
+<Primitive Centers>
+ 1 1 1 1 2 2 2 2
+</Primitive Centers>
+<Primitive Types>
+ 1 1 1 1 1 1 1 1
+</Primitive Types>
+<Primitive Exponents>
+  1.873113700000000E+001  2.825393700000000E+000  6.401217000000000E-001  1.612778000000000E-001  3.842163400000000E+001
+  5.778030000000000E+000  1.241774000000000E+000  2.979640000000000E-001
+</Primitive Exponents>
+<AIM Basis Shell Record Count>
+ 4
+</AIM Basis Shell Record Count>
+<AIM Basis Shell Records>
+ 1 0 0 0 0 3
+ 1 0 0 1 0 1
+ 2 0 0 2 0 3
+ 2 0 0 3 0 1
+</AIM Basis Shell Records>
+<AIM Basis Shell Primitive Offsets>
+ 0 3 4 7 8
+</AIM Basis Shell Primitive Offsets>
+<AIM Basis Shell Primitive Exponents>
+  1.873113700000000E+001  2.825393700000000E+000  6.401217000000000E-001  1.612778000000000E-001  3.842163400000000E+001
+  5.778030000000000E+000  1.241774000000000E+000  2.979640000000000E-001
+</AIM Basis Shell Primitive Exponents>
+<AIM Basis Shell Contraction Coefficients>
+  2.149354183262035E-001  3.645711272092818E-001  4.150514276558686E-001  1.813806839302631E-001  4.414855700223046E-001
+  6.938965807060397E-001  6.649918169887281E-001  2.874305587146204E-001
+</AIM Basis Shell Contraction Coefficients>
+<Molecular Orbital Occupation Numbers>
+  9.999999999999993E-001
+  9.999999999999993E-001
+  9.999999999999967E-001
+</Molecular Orbital Occupation Numbers>
+<Molecular Orbital Energies>
+ -5.564038638222701E-001
+ -5.564073350060283E-001
+ -2.595160541446878E-001
+</Molecular Orbital Energies>
+<Molecular Orbital Spin Types>
+ Alpha
+ Beta
+ Beta
+</Molecular Orbital Spin Types>
+<Molecular Orbital Primitive Coefficients>
+<MO Number>
+ 1
+</MO Number>
+ -1.001323837126938E-004 -1.698434640720105E-004 -1.933608203719306E-004  3.721641209119094E-004  2.542730252276498E-001
+  3.996488101804386E-001  3.830011500688750E-001  1.523738901098994E-001
+<MO Number>
+ 2
+</MO Number>
+  3.922741993011094E-005  6.653712455956303E-005  7.575018008683352E-005 -4.644044510058034E-004 -2.542718289882292E-001
+ -3.996469300137921E-001 -3.829993482219295E-001 -1.523739593878293E-001
+<MO Number>
+ 3
+</MO Number>
+  8.696076672956446E-002  1.475019100921984E-001  1.679257456133950E-001  1.244541789162530E-001 -1.460720303871045E-003
+ -2.295859464155979E-003 -2.200223778399955E-003 -1.334645397430369E-004
+</Molecular Orbital Primitive Coefficients>
+<Energy = T + Vne + Vee + Vnn>
+ -3.302754979103985E+000
+</Energy = T + Vne + Vee + Vnn>
+<Virial Ratio (-V/T)>
+  2.016421721666319E+000
+</Virial Ratio (-V/T)>
+<Model>
+ UKS LDA
+</Model>
+<AIM Exchange-Correlation Functional>
+ LDA
+</AIM Exchange-Correlation Functional>
+<AIM Pair Density Unavailable>
+ 1
+</AIM Pair Density Unavailable>
+<AIM Native Energy Terms>
+ STATE SCF
+ IDENTITY total = nuclear_repulsion + one_electron + two_electron + exchange_correlation + dispersion + admm_exchange_correction + pcm_polarization + frame_embedding
+ total  -3.3027549791039847E+00
+ nuclear_repulsion   2.6985867419842102E-01
+ one_electron  -4.9012833570742762E+00
+ two_electron   2.5962126226536926E+00
+ exchange_correlation  -1.2675429188818217E+00
+ dispersion   0.0000000000000000E+00
+ admm_exchange_correction   0.0000000000000000E+00
+ pcm_polarization   0.0000000000000000E+00
+ frame_embedding   0.0000000000000000E+00
+</AIM Native Energy Terms>
+<End of WFX File>

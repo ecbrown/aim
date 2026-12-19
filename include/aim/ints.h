@@ -132,7 +132,8 @@ AIM_API int32_t aim_df_jk(
  * T = 36, erf and upward recursion above). */
 AIM_API int32_t aim_ints_boys(const aim_ints *ints, int32_t m_max, double T, double *F_out);
 
-/* S, T and V_ne (each [nao * nao], nullable) from the handle's provider */
+/* S, T and V_ne (each [nao * nao], nullable) from the handle's provider. V_ne is the attraction of the nuclear
+ * charge model the wavefunction declared: Z/r for a point nucleus, Z erf(sqrt(zeta) r)/r for a Gaussian one. */
 AIM_API int32_t aim_ints_int1e(const aim_ints *ints, double *S_out, double *T_out, double *Vnuc_out);
 
 /* Optional external providers of the shell integrals. The internal engine is the default and the reference; a
@@ -147,7 +148,9 @@ AIM_API int32_t aim_ints_int1e(const aim_ints *ints, double *S_out, double *T_ou
  * normalisation is in the weights. Integral blocks are row-major in shell function order: pair_1e writes [na * nb]
  * blocks (nullable), eri_shells writes (ab|cd) into [na * nb * nc * nd]. Both must be callable concurrently on one
  * state and deterministic, and return AIM_OK or an error code. create returns NULL and sets *status on failure;
- * the views are valid only during the call. */
+ * the views are valid only during the call. The ABI carries point nuclear charges only, so a wavefunction that
+ * declares Gaussian nuclei (aim_wfn_set_nuclear_gaussian_exponents) is refused with AIM_ERR_UNSUPPORTED; the internal
+ * engine, whose handles from aim_ints_create follow the declared model, evaluates its nuclear attraction. */
 #define AIM_INTS_PROVIDER_ABI 1u
 
 typedef struct aim_ints_shell_view {
@@ -245,8 +248,19 @@ typedef struct aim_energy_breakdown {
     double e_mvd_rel_corr;
     char   provider[40];
     double e_uniform_electric; /* -E dot mu, total electronic and nuclear dipole about the coordinate origin */
+    double e_external_charge_self; /* repulsion among external point charges, signed: NOT in e_Vnn or e_total (aim_wfn_center_role) */
+    int32_t n_external_charges;    /* centres with charge and no function centred on them */
 } aim_energy_breakdown;
 
+/* e_Vnn is the repulsion of the nuclei with each other and with the external point charges; the repulsion among
+ * the external point charges themselves is not part of the Hamiltonian the host solved and is reported apart, as
+ * e_external_charge_self (CONVENTIONS.md 4.2).
+ * AIM_ERR_UNSUPPORTED is not always empty-handed, because a host's energy manifest is compared with the terms that
+ * are determined (aim_h5_audit_native_terms): with the pair density unavailable (a Kohn-Sham state) e_kinetic, e_Vnuc,
+ * e_1e (the one-electron energy of the density), e_Vnn and the external-charge self-energy are set, and e_coulomb_J,
+ * e_xc_or_K, e_2e, e_total, e_mvd_rel_corr and e_uniform_electric are NaN; with an effective-core density, a magnetic
+ * field or vector potential, or no density matrix, only e_Vnn and the external-charge self-energy are set and the
+ * rest is NaN. Any other return leaves out zeroed or unspecified. */
 AIM_API int32_t aim_recompute_total_energy(
     aim_ctx *ctx,
     const aim_wfn *wfn,

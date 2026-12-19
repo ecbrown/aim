@@ -520,7 +520,7 @@ static int aim_json_read_f64_after(const char *p, double *val_out)
         return 1;
     }
     char *ep = NULL;
-    double v = strtod(p, &ep);
+    double v = aim_strtod_fortran(p, &ep);
     if (ep == p || !isfinite(v)) return 0;
     *val_out = v;
     return 1;
@@ -553,7 +553,7 @@ static int aim_json_read_flat_f64_array(const char *p, int32_t expected_n, doubl
             p += 4;
         } else {
             char *ep = NULL;
-            out[i] = strtod(p, &ep);
+            out[i] = aim_strtod_fortran(p, &ep);
             if (ep == p || !isfinite(out[i])) return 0;
             p = ep;
         }
@@ -1012,6 +1012,7 @@ int32_t aim_json_import_to_h5(const char *src, const char *dst)
 
 int32_t aim_convert_container(const char *src, const char *dst)
 {
+    aim_error_detail_clear();
     const char *const extensions[] = {".wfn", ".wfx", ".json", ".aimh5", ".h5"};
     for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i) {
         if (aim_json_ends_ci(dst, extensions[i]))

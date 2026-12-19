@@ -236,7 +236,7 @@ int32_t aim_qc_compute_from_seed_wfx(
     const char *pz = aim_driver_skip_ws(z_s);
     for (int32_t a = 0; a < nat; ++a) {
         char *endp = NULL;
-        Z_arr[a] = strtod(pz, &endp);
+        Z_arr[a] = aim_wfx_strtod_fortran(pz, &endp);
         if (endp == pz || !isfinite(Z_arr[a]) || Z_arr[a] < 1.0 || Z_arr[a] > 118.0 ||
             floor(Z_arr[a]) != Z_arr[a]) {
             free(Z_arr); free(xyz_arr);

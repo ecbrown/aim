@@ -986,100 +986,179 @@ static int aim_h5_rdm_write_archive(hid_t g_rdm, const char *wfx)
 
 static void aim_h5_emit_real_list(aim_h5_sbuf *sb, const char *tag, size_t n, const double *arr);
 
-/* Host description of the native SCF operator and its energy manifest (CONVENTIONS.md 4.4, 4.8).
- * Malformed records are not stored; the consumer then treats the operator as unknown. */
+/* The first occurrence of needle in [p, end) */
+static const char *aim_h5_wfx_find_text(const char *p, const char *end, const char *needle)
+{
+    const size_t n = strlen(needle);
+    if (!p || !end || end < p || (size_t)(end - p) < n) return NULL;
+    for (const char *q = p; q + n <= end; ++q) {
+        if (*q == needle[0] && memcmp(q, needle, n) == 0) return q;
+    }
+    return NULL;
+}
+
+/* One KEY value line of an approximation block: key matches name (blanks around, case ignored) */
+static int aim_h5_approx_key_is(const char *key, size_t klen, const char *name)
+{
+    if (klen != strlen(name)) return 0;
+    for (size_t i = 0; i < klen; ++i) {
+        if (toupper((unsigned char)key[i]) != name[i]) return 0;
+    }
+    return 1;
+}
+
+/* <AIM Two-Electron Approximation> blocks (AIM-WFX-3.0; CONVENTIONS.md 4.4) as /system/two_electron_approximation:
+ * n_records and the arrays component, method, auxiliary_basis, robust, one row per block. Every block is a record,
+ * whatever it holds, and an opened block that is never closed is an empty record: a declaration is never dropped,
+ * because a dropped one would read as an exact operator. The first AIM_TWO_ELECTRON_APPROX_MAX blocks are kept. */
+static int aim_h5_store_two_electron_approximation(hid_t g_sys, const char *buf, const char *end)
+{
+    static const char open_tag[] = "<AIM Two-Electron Approximation>";
+    static const char close_tag[] = "</AIM Two-Electron Approximation>";
+    enum { MAXR = AIM_TWO_ELECTRON_APPROX_MAX, WC = 16, WM = 32, WA = 192 };
+    char component[MAXR * WC], method[MAXR * WM], aux[MAXR * WA];
+    int32_t robust[MAXR];
+    memset(component, 0, sizeof(component));
+    memset(method, 0, sizeof(method));
+    memset(aux, 0, sizeof(aux));
+    for (int k = 0; k < MAXR; ++k) robust[k] = -1;
+    if (!buf) return 1;
+    if (!end) end = buf + strlen(buf);
+    size_t n = 0;
+    const char *p = buf;
+    while (p < end) {
+        const char *o = aim_h5_wfx_find_text(p, end, open_tag);
+        if (!o) break;
+        o += sizeof(open_tag) - 1u;
+        const char *next = aim_h5_wfx_find_text(o, end, open_tag);
+        const char *c = aim_h5_wfx_find_text(o, end, close_tag);
+        const int closed = c && (!next || c < next);
+        const char *stop = closed ? c : o;
+        if (n < (size_t)MAXR) {
+            for (const char *line = o; line < stop; ) {
+                const char *le = memchr(line, '\n', (size_t)(stop - line));
+                if (!le) le = stop;
+                const char *k0 = line;
+                while (k0 < le && isspace((unsigned char)*k0)) ++k0;
+                const char *k1 = k0;
+                while (k1 < le && !isspace((unsigned char)*k1)) ++k1;
+                const char *v0 = k1;
+                while (v0 < le && isspace((unsigned char)*v0)) ++v0;
+                const char *v1 = le;
+                while (v1 > v0 && isspace((unsigned char)v1[-1])) --v1;
+                const size_t klen = (size_t)(k1 - k0), vlen = (size_t)(v1 - v0);
+                if (aim_h5_approx_key_is(k0, klen, "COMPONENT")) {
+                    memcpy(component + n * WC, v0, vlen < (size_t)WC - 1u ? vlen : (size_t)WC - 1u);
+                } else if (aim_h5_approx_key_is(k0, klen, "METHOD")) {
+                    memcpy(method + n * WM, v0, vlen < (size_t)WM - 1u ? vlen : (size_t)WM - 1u);
+                } else if (aim_h5_approx_key_is(k0, klen, "AUXILIARY_BASIS") ||
+                           aim_h5_approx_key_is(k0, klen, "AUX_BASIS")) {
+                    memcpy(aux + n * WA, v0, vlen < (size_t)WA - 1u ? vlen : (size_t)WA - 1u);
+                } else if (aim_h5_approx_key_is(k0, klen, "ROBUST") && vlen > 0) {
+                    char *e = NULL;
+                    const long x = strtol(v0, &e, 10);
+                    if (e != v0 && e <= v1 && (x == 0 || x == 1)) robust[n] = (int32_t)x;
+                }
+                line = le < stop ? le + 1 : stop;
+            }
+        }
+        ++n;
+        p = closed ? c + (sizeof(close_tag) - 1u) : o;
+    }
+    if (n == 0) return 1;
+    const size_t kept = n < (size_t)MAXR ? n : (size_t)MAXR;
+    aim_h5_h5_delete_if_exists(g_sys, "two_electron_approximation"); /* a record of another layout is replaced */
+    hid_t g = aim_h5_h5_ensure_group(g_sys, "two_electron_approximation");
+    hsize_t dr[1] = {(hsize_t)kept};
+    int ok = g >= 0 &&
+             aim_h5_h5_put_i32_scalar(g, "n_records", n > (size_t)INT32_MAX ? INT32_MAX : (int32_t)n) &&
+             aim_h5_h5_put_str_arr(g, "component", kept, (size_t)WC, component) &&
+             aim_h5_h5_put_str_arr(g, "method", kept, (size_t)WM, method) &&
+             aim_h5_h5_put_str_arr(g, "auxiliary_basis", kept, (size_t)WA, aux) &&
+             aim_h5_h5_put_i32_arr(g, "robust", 1, dr, robust);
+    if (g >= 0) H5Gclose(g);
+    return ok;
+}
+
+/* Host description of the native SCF operator and its energy manifest (CONVENTIONS.md 4.4, 4.8). Every record is stored
+ * whole or the conversion fails with aim_last_error_detail naming the block: a malformed or duplicated record that was
+ * skipped read afterwards as an operator the host never described (B34). */
 static int aim_h5_store_native_operator(hid_t g_sys, const char *buf, const char *end)
 {
-    const char *close = NULL;
-    const char *v = aim_h5_find_tag_span(buf, end, "AIM Two-Electron Integral Classes", &close);
-    if (v) {
+    const char *v = NULL, *close = NULL;
+    int found = aim_wfx_unique_block(buf, end, "AIM Two-Electron Integral Classes", &v, &close);
+    if (found < 0) return 0;
+    if (found) {
         int32_t cls[4];
-        const char *q = v;
-        int ok = 1;
-        for (int k = 0; k < 4 && ok; ++k) {
-            char *e = NULL;
-            while (q < close && isspace((unsigned char)*q)) ++q;
-            long x = strtol(q, &e, 10);
-            ok = e != q && e <= close && (x == 0 || x == 1);
-            cls[k] = (int32_t)x;
-            q = e;
-        }
+        if (aim_wfx_parse_integral_classes(v, close, cls) != AIM_OK) return 0;
         hsize_t d4[1] = {4};
-        if (ok && !aim_h5_h5_put_i32_arr(g_sys, "two_electron_integral_classes", 1, d4, cls)) return 0;
+        if (!aim_h5_h5_put_i32_arr(g_sys, "two_electron_integral_classes", 1, d4, cls)) return 0;
     }
-    v = aim_h5_find_tag_span(buf, end, "AIM Small-Small Model", &close);
-    if (v) {
+    found = aim_wfx_unique_block(buf, end, "AIM Small-Small Model", &v, &close);
+    if (found < 0) return 0;
+    if (found) {
         char model[32];
-        if (aim_h5_copy_trimmed_tag(buf, end, "AIM Small-Small Model", model, sizeof(model)) && model[0] &&
+        if (aim_wfx_parse_ss_model(v, close, model) != AIM_OK ||
             !aim_h5_h5_put_str_scalar(g_sys, "small_small_model", model)) return 0;
     }
-    v = aim_h5_find_tag_span(buf, end, "AIM Small-Small Model Energy Hartree", &close);
-    if (v) {
-        char *e = NULL;
-        double x = strtod(v, &e);
-        if (e != v && e <= close && isfinite(x) &&
+    found = aim_wfx_unique_block(buf, end, "AIM Small-Small Model Energy Hartree", &v, &close);
+    if (found < 0) return 0;
+    if (found) {
+        double x = NAN;
+        if (aim_wfx_parse_single_real("AIM Small-Small Model Energy Hartree", v, close, &x) != AIM_OK ||
             !aim_h5_h5_put_f64_scalar(g_sys, "small_small_model_energy_hartree", x)) return 0;
     }
-    v = aim_h5_find_tag_span(buf, end, "AIM Small Component Atomic Charges", &close);
-    int32_t nn = 0;
-    if (v && aim_h5_block_ints_span(buf, end, "Number of Nuclei", 1, &nn) && nn > 0) {
+    found = aim_wfx_unique_block(buf, end, "AIM Small Component Atomic Charges", &v, &close);
+    if (found < 0) return 0;
+    if (found) {
+        int32_t nn = 0;
+        if (!aim_h5_block_ints_span(buf, end, "Number of Nuclei", 1, &nn) || nn < 1) {
+            aim_error_detail_set("<AIM Small Component Atomic Charges>: <Number of Nuclei> is needed to read it");
+            return 0;
+        }
         double *qv = (double *)malloc((size_t)nn * sizeof(double));
         if (!qv) return 0;
-        const char *q = v;
-        int ok = 1;
-        for (int32_t k = 0; k < nn && ok; ++k) {
-            char *e = NULL;
-            qv[k] = strtod(q, &e);
-            ok = e != q && e <= close && isfinite(qv[k]);
-            q = e;
-        }
         hsize_t dn[1] = {(hsize_t)nn};
-        int wrote = !ok || aim_h5_h5_put_f64_arr(g_sys, "small_component_atomic_charges", 1, dn, qv);
+        const int ok = aim_wfx_parse_real_list("AIM Small Component Atomic Charges", v, close, (size_t)nn, qv) == AIM_OK &&
+                       aim_h5_h5_put_f64_arr(g_sys, "small_component_atomic_charges", 1, dn, qv);
         free(qv);
-        if (!wrote) return 0;
+        if (!ok) return 0;
     }
-    v = aim_h5_find_tag_span(buf, end, "AIM Native Energy Terms", &close);
-    if (v) {
-        char state[32] = "", identity[256] = "";
-        char names[AIM_NATIVE_ENERGY_TERMS_MAX * 32];
-        double vals[AIM_NATIVE_ENERGY_TERMS_MAX];
-        size_t n = 0;
-        int ok = 1;
-        memset(names, 0, sizeof(names));
-        const char *p = v;
-        while (p < close && ok) {
-            while (p < close && isspace((unsigned char)*p)) ++p;
-            if (p >= close) break;
-            const char *le = memchr(p, '\n', (size_t)(close - p));
-            if (!le) le = close;
-            const char *k0 = p;
-            while (p < le && !isspace((unsigned char)*p)) ++p;
-            size_t klen = (size_t)(p - k0);
-            while (p < le && isspace((unsigned char)*p)) ++p;
-            size_t vlen = (size_t)(le - p);
-            while (vlen > 0 && isspace((unsigned char)p[vlen - 1])) --vlen;
-            if (klen == 5 && strncmp(k0, "STATE", 5) == 0) {
-                (void)snprintf(state, sizeof(state), "%.*s", (int)(vlen < 31 ? vlen : 31), p);
-            } else if (klen == 8 && strncmp(k0, "IDENTITY", 8) == 0) {
-                (void)snprintf(identity, sizeof(identity), "%.*s", (int)(vlen < 255 ? vlen : 255), p);
-            } else {
-                char *e = NULL;
-                double x = strtod(p, &e);
-                ok = klen > 0 && klen < 32 && n < AIM_NATIVE_ENERGY_TERMS_MAX && e != p && isfinite(x);
-                if (ok) { memcpy(names + n * 32u, k0, klen); vals[n++] = x; }
-            }
-            p = le;
+    found = aim_wfx_unique_block(buf, end, "AIM Native Energy Terms", &v, &close);
+    if (found < 0) return 0;
+    if (found) {
+        /* the whole manifest or a refusal naming the line: a part of it, or none, would read as an absent one */
+        aim_native_terms_text t;
+        if (aim_wfx_parse_native_terms(v, close, &t) != AIM_OK) return 0; /* aim_last_error_detail has the line */
+        hid_t g = aim_h5_h5_ensure_group(g_sys, "native_energy_terms");
+        hsize_t dn[1] = {(hsize_t)t.n};
+        int w = g >= 0 && aim_h5_h5_put_str_scalar(g, "state", t.state) &&
+                aim_h5_h5_put_str_scalar(g, "identity", t.identity) &&
+                aim_h5_h5_put_str_arr(g, "names", t.n, t.stride, t.names) &&
+                aim_h5_h5_put_f64_arr(g, "values_hartree", 1, dn, t.values);
+        if (g >= 0) H5Gclose(g);
+        aim_native_terms_text_free(&t);
+        if (!w) {
+            aim_error_detail_set("native energy terms: the manifest could not be written to /system/native_energy_terms");
+            return 0;
         }
-        if (ok && n > 0) {
-            hid_t g = aim_h5_h5_ensure_group(g_sys, "native_energy_terms");
-            hsize_t dn[1] = {(hsize_t)n};
-            int w = g >= 0 && aim_h5_h5_put_str_scalar(g, "state", state) &&
-                    aim_h5_h5_put_str_scalar(g, "identity", identity) &&
-                    aim_h5_h5_put_str_arr(g, "names", n, 32u, names) &&
-                    aim_h5_h5_put_f64_arr(g, "values_hartree", 1, dn, vals);
-            if (g >= 0) H5Gclose(g);
-            if (!w) return 0;
-        }
+    }
+    return aim_h5_store_two_electron_approximation(g_sys, buf, end);
+}
+
+/* <AIM Two-Electron Approximation> blocks from /system/two_electron_approximation, one per record. */
+static int aim_h5_emit_two_electron_approximation(hid_t g_sys, aim_h5_sbuf *sb)
+{
+    aim_two_electron_approximation ap;
+    if (!aim_h5_read_two_electron_approximation_group(g_sys, &ap)) return 1;
+    const int32_t shown = ap.n_records < AIM_TWO_ELECTRON_APPROX_MAX ? ap.n_records : AIM_TWO_ELECTRON_APPROX_MAX;
+    for (int32_t k = 0; k < shown; ++k) {
+        aim_h5_sbuf_printf(sb, "<AIM Two-Electron Approximation>\n");
+        if (ap.component[k][0]) aim_h5_sbuf_printf(sb, " COMPONENT %s\n", ap.component[k]);
+        if (ap.method[k][0]) aim_h5_sbuf_printf(sb, " METHOD %s\n", ap.method[k]);
+        if (ap.auxiliary_basis[k][0]) aim_h5_sbuf_printf(sb, " AUXILIARY_BASIS %s\n", ap.auxiliary_basis[k]);
+        if (ap.robust[k] >= 0) aim_h5_sbuf_printf(sb, " ROBUST %d\n", (int)ap.robust[k]);
+        aim_h5_sbuf_printf(sb, "</AIM Two-Electron Approximation>\n");
     }
     return 1;
 }
@@ -1093,12 +1172,14 @@ static int aim_h5_emit_native_terms(hid_t g_sys, aim_h5_sbuf *sb)
     char *names = aim_h5_h5_read_str_arr(g_sys, "native_energy_terms/names", &nn, &stride);
     int ok = vals && names && nn == nv && stride > 0;
     if (ok) {
-        char state[32] = "", identity[256] = "";
-        (void)aim_h5_h5_get_str_scalar(g_sys, "native_energy_terms/state", state, sizeof(state));
-        (void)aim_h5_h5_get_str_scalar(g_sys, "native_energy_terms/identity", identity, sizeof(identity));
+        /* STATE and IDENTITY whole: a label cut at an arbitrary length is a different label */
+        char *state = aim_h5_h5_get_str_scalar_alloc(g_sys, "native_energy_terms/state");
+        char *identity = aim_h5_h5_get_str_scalar_alloc(g_sys, "native_energy_terms/identity");
         aim_h5_sbuf_printf(sb, "<AIM Native Energy Terms>\n");
-        if (state[0]) aim_h5_sbuf_printf(sb, " STATE %s\n", state);
-        if (identity[0]) aim_h5_sbuf_printf(sb, " IDENTITY %s\n", identity);
+        if (state && state[0]) aim_h5_sbuf_printf(sb, " STATE %s\n", state);
+        if (identity && identity[0]) aim_h5_sbuf_printf(sb, " IDENTITY %s\n", identity);
+        free(state);
+        free(identity);
         for (size_t k = 0; k < nv; ++k) {
             size_t len = strnlen(names + k * stride, stride);
             while (len > 0 && names[k * stride + len - 1] == ' ') --len;
@@ -1150,6 +1231,70 @@ static int aim_h5_store_xc_functional(hid_t g_sys, const char *buf, const char *
     int ok = text && aim_h5_copy_trimmed_tag(buf, end, name, text, capacity) &&
              text[0] && !strchr(text, '<') && aim_h5_h5_put_str_scalar(g_sys, "xc_functional", text);
     free(text);
+    return ok;
+}
+
+/* <AIM Potential Family> (CP2K; lines "index kind family potential Z charge", family ALL, GTH, SGP-ECP, UPF or GHOST) as
+ * /geometry/potential_family: one 96-byte string "kind family potential" per line, as CP2K writes its own AIM-H5. A
+ * pseudopotential declared there is part of the state's definition (CONVENTIONS 4.2, B24), so it must travel with the file. */
+static int aim_h5_store_potential_family(hid_t g_geom, const char *buf, const char *end)
+{
+    const char *close = NULL;
+    const char *v = aim_h5_find_tag_span(buf, end, "AIM Potential Family", &close);
+    if (!v) return 1;
+    size_t cap_rows = 1u;
+    for (const char *p = v; p < close; ++p) cap_rows += *p == '\n';
+    char *rows = (char *)calloc(cap_rows, 96u);
+    if (!rows) return 0;
+    size_t n = 0;
+    for (const char *p = v; p < close; ) {
+        const char *le = (const char *)memchr(p, '\n', (size_t)(close - p));
+        if (!le) le = close;
+        const char *tok[4] = {NULL, NULL, NULL, NULL};
+        size_t len[4] = {0, 0, 0, 0};
+        int k = 0;
+        for (const char *q = p; q < le && k < 4; ) {
+            while (q < le && isspace((unsigned char)*q)) ++q;
+            const char *s = q;
+            while (q < le && !isspace((unsigned char)*q)) ++q;
+            if (q > s) { tok[k] = s; len[k] = (size_t)(q - s); ++k; }
+        }
+        if (k >= 3) {
+            char *row = rows + n * 96u;
+            int used = snprintf(row, 96u, "%.*s %.*s", (int)len[1], tok[1], (int)len[2], tok[2]);
+            if (k >= 4 && used > 0 && (size_t)used < 95u) {
+                (void)snprintf(row + used, 96u - (size_t)used, " %.*s", (int)len[3], tok[3]);
+            }
+            ++n;
+        }
+        p = le < close ? le + 1 : close;
+    }
+    int ok = 1;
+    if (n > 0) ok = aim_h5_h5_put_str_arr(g_geom, "potential_family", n, 96u, rows);
+    free(rows);
+    return ok;
+}
+
+/* <AIM Potential Family> from /geometry/potential_family; the atomic number and the charge come from the geometry */
+static int aim_h5_emit_potential_family(hid_t g_geom, aim_h5_sbuf *sb)
+{
+    if (g_geom < 0 || !aim_h5_h5_link_exists(g_geom, "potential_family")) return 1;
+    size_t n = 0, stride = 0, nz = 0, nq = 0;
+    char *rows = aim_h5_h5_read_str_arr(g_geom, "potential_family", &n, &stride);
+    double *zn = aim_h5_h5_read_f64_all(g_geom, "atomic_numbers", NULL, NULL, &nz);
+    double *q = aim_h5_h5_read_f64_all(g_geom, "nuclear_charges", NULL, NULL, &nq);
+    int ok = rows != NULL && n > 0 && stride > 0;
+    if (ok) {
+        aim_h5_sbuf_printf(sb, "<AIM Potential Family>\n");
+        for (size_t i = 0; i < n; ++i) {
+            aim_h5_sbuf_printf(sb, " %zu %s %.4f %.4f\n", i + 1u, rows + i * stride, i < nz && zn ? zn[i] : 0.0,
+                               i < nq && q ? q[i] : 0.0);
+        }
+        aim_h5_sbuf_printf(sb, "</AIM Potential Family>\n");
+    }
+    free(rows);
+    free(zn);
+    free(q);
     return ok;
 }
 
@@ -1601,6 +1746,7 @@ static int aim_h5_write_four_component(
         if (ok && aim_h5_copy_trimmed_tag(buf, end, "Nuclear Charge Distribution", nuc_mod, sizeof(nuc_mod))) {
             ok = aim_h5_h5_put_str_scalar(g_geom, "nuclear_charge_model", nuc_mod);
         }
+        if (ok) ok = aim_h5_store_potential_family(g_geom, buf, end);
     }
     free(Z); free(at_num); free(xyz); free(lc0); free(lt); free(llx); free(lly); free(llz); free(le);
 
@@ -2222,6 +2368,30 @@ static int aim_h5_write_scalar_or_wide(
             if (ok && wfn->nuclear_vel) {
                 ok = aim_h5_h5_put_f64_arr(g_geom, "nuclear_velocities_au", 2, dc, wfn->nuclear_vel);
             }
+            /* The nuclear charge model travels with the geometry, as the four-component converter stores it. */
+            if (ok) {
+                double *gnu = (double *)calloc((size_t)n_atoms, sizeof(double));
+                char nuc_mod[64] = {0};
+                int have_exponents = 0;
+                if (!gnu) {
+                    ok = 0;
+                } else if (has_nuclei &&
+                           aim_h5_block_reals_span(buf, end, "Nuclear Gaussian Exponents", (size_t)n_atoms, gnu)) {
+                    have_exponents = 1;
+                } else if (wfn->nuclear_zeta) {
+                    memcpy(gnu, wfn->nuclear_zeta, (size_t)n_atoms * sizeof(double));
+                    have_exponents = 1;
+                }
+                if (ok && have_exponents) ok = aim_h5_h5_put_f64_arr(g_geom, "nuclear_gaussian_exponents", 1, da, gnu);
+                if (ok && has_nuclei && aim_h5_copy_trimmed_tag(buf, end, "Nuclear Charge Distribution",
+                                                                nuc_mod, sizeof(nuc_mod))) {
+                    ok = aim_h5_h5_put_str_scalar(g_geom, "nuclear_charge_model", nuc_mod);
+                } else if (ok && wfn->nuclear_zeta) {
+                    ok = aim_h5_h5_put_str_scalar(g_geom, "nuclear_charge_model", "GAUSSIAN");
+                }
+                if (ok && has_nuclei) ok = aim_h5_store_potential_family(g_geom, buf, end);
+                free(gnu);
+            }
             free(at_num);
         }
     }
@@ -2650,8 +2820,14 @@ static int32_t aim_h5_write_raw_wfx_into_mol_root(
         ok = aim_h5_h5_put_i32_scalar(g_traj, "wfx_frame_count", 0);
     }
     const char *canonical = first ? first : raw_buf;
-    int is_4c = (strstr(canonical, "<Small Component Primitive Count>") != NULL) ||
-                (strstr(canonical, "<Quaternion Kramers Spinor Basis>") != NULL);
+    /* The spinor layout is for the files the loaders call four-component (small-component functions or a 4C label) and
+     * for any file that states the small-component count the spinor writer needs. A two-component Kramers file (Dalton's
+     * 2C-BP1E, X2C) has a quaternion spinor basis but no small component: it is read as its scalar projection, in the
+     * same way as aim_wfx_is_four_component and the loaders read it (RELEASE_BLOCKERS B23). */
+    int is_4c = aim_wfx_is_four_component(canonical) ||
+                (strstr(canonical, "<Small Component Primitive Count>") != NULL);
+    if (ok && aim_wfx_check_unique_blocks(canonical, canonical + first_len) != AIM_OK) ok = 0; /* the detail names the block */
+    if (ok && aim_wfx_check_edf_count(canonical, canonical + first_len, NULL) != AIM_OK) ok = 0;
     if (ok) {
         if (is_4c) {
             if (file_root == mol_root) (void)aim_h5_h5_replace_str_attr(file_root, "source_format", "PGA-WFX-2.0");
@@ -3970,6 +4146,7 @@ int32_t aim_h5_add_wfn_molecule(
 
 int32_t aim_wfx_to_h5(const char *wfx_path, const char *h5_path)
 {
+    aim_error_detail_clear();
     if (!wfx_path || !*wfx_path || !h5_path || !*h5_path) return AIM_ERR_ARG;
     if (aim_h5_file_has_magic(wfx_path)) return AIM_ERR_PARSE;
 
@@ -4770,6 +4947,17 @@ static char *aim_h5_read_as_wfx_buf_ex(
                           xyz[3 * (size_t)a + 0], xyz[3 * (size_t)a + 1], xyz[3 * (size_t)a + 2]);
     }
     aim_h5_sbuf_printf(&sb, "</Nuclear Cartesian Coordinates>\n");
+    /* A spinor export states its nuclear model inside the relativistic block, below; a scalar one here. */
+    if (!is_spinor && g_geom >= 0) {
+        char nmod[64] = {0};
+        if (aim_h5_h5_get_str_scalar(g_geom, "nuclear_charge_model", nmod, sizeof(nmod))) {
+            aim_h5_sbuf_printf(&sb, "<Nuclear Charge Distribution>\n %s\n</Nuclear Charge Distribution>\n", nmod);
+        }
+        size_t ng = 0;
+        double *gnu = aim_h5_h5_read_f64_all(g_geom, "nuclear_gaussian_exponents", NULL, NULL, &ng);
+        if (gnu && ng == (size_t)n_atoms) aim_h5_emit_real_list(&sb, "Nuclear Gaussian Exponents", ng, gnu);
+        free(gnu);
+    }
     if (g_geom >= 0 && aim_h5_h5_link_exists(g_geom, "nuclear_velocities_au")) {
         size_t nvel = 0;
         double *vel = aim_h5_h5_read_f64_all(g_geom, "nuclear_velocities_au", NULL, NULL, &nvel);
@@ -4853,6 +5041,8 @@ static char *aim_h5_read_as_wfx_buf_ex(
         double tmp_r = 0.0;
         int32_t tmp_i = 0;
         if (!aim_h5_emit_xc_functional(g_sys, &sb)) ok = 0;
+        if (!aim_h5_emit_potential_family(g_geom, &sb)) ok = 0;
+        if (!aim_h5_emit_two_electron_approximation(g_sys, &sb)) ok = 0;
         if (!aim_h5_emit_native_terms(g_sys, &sb)) ok = 0;
         if (!is_spinor && aim_h5_h5_link_exists(g_sys, "c_au")) {
             aim_h5_sbuf_printf(&sb, "<Speed of Light au>\n %.17e\n</Speed of Light au>\n", c_au);
