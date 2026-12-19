@@ -262,6 +262,13 @@ next call that sets it replaces it. `aim convert`, `aim run`, `aim verify` and t
 
 No other status is used. A signal or a crash is the host's to detect.
 
+### Inputs that are refused
+
+0.0.2 refuses inputs that earlier versions read as another input: a bundle argument that is not a mode (usage error, exit status 2, nothing written),
+an AIM-H5 `/geometry/atomic_numbers` that is not an element number (`AIM_ERR_PARSE`), a `.wfn` whose lines disagree with its counts (`AIM_ERR_PARSE`) and an
+RDM tensor block whose extents exceed what it can hold (`AIM_ERR_RANGE`). A runner that treated a zero status on such an input as a result must now expect the
+refusal and no output file. `docs/migration-0.0.1-to-0.0.2.md`, section 6.1, lists them; the list is finalised at integration.
+
 ### Environment read by the CLI
 
 | Variable or file | Effect |

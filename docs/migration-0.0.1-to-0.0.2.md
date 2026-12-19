@@ -192,6 +192,21 @@ the specification together.
 Exit statuses, the library status codes, the `aim verify --audit` verdicts (`passed`, `partial`, `failed`) and the documents that the
 CLI writes are specified in HOST_SYNC_SPEC.md, section "The CLI and result contract".
 
+### 6.1 Inputs that are now refused
+
+A reader that took an input it could not read as written, and went on with another one, now stops and says so. Nothing is written when
+one of these is refused. The list is not final: it is what `blk/input` has by B40 (`9c90cd3`), and it is finalised at integration.
+
+| Input | 0.0.1 and before | 0.0.2 | Blocker |
+| --- | --- | --- | --- |
+| `aim bundle <out> <title> <id> <in.wfx> <bie> <ints> ...` with a BIE argument that is not `off`, `on`, `auto`, `0`, `1` or `2`, or an integrals argument that is not an integer from 0 to 2 | read with `atoi`: `banana` ran as 0, `3` and `-1` went on to the run | usage error, exit status 2, naming the molecule and the argument; every molecule is read before the bundle file is created, so a typo in the last one leaves no bundle | B38 |
+| `/geometry/atomic_numbers` of an AIM-H5 file that is not finite, is below 0 or above 118, or is not an integer to 1e-6 (through `aim_h5_to_wfx`, `aim_wfn_load_file` of an `.aimh5`, and the four-component project loaders) | cast to `int` whatever it held (`NaN` gave -2147483648, 2.5 gave 3) | `AIM_ERR_PARSE`, nothing written. The converters from a WFX with no `<Atomic Numbers>` now record the nearest integer when it is 0 to 118 and 0 otherwise (a point charge of -0.8 was -1): a container written earlier with such a number is refused on reading, convert the WFX again | B39 |
+| a classic or wide `.wfn` whose lines disagree with its counts: a repeated or missing line in the header, `CENTRE ASSIGNMENTS`, `TYPE ASSIGNMENTS` or `EXPONENTS`, an atom line without its `(CENTRE k)`, a value after the last one of a section | the reader skipped lines of another kind, a repeated line shifted what followed, and the file loaded as another molecule with `AIM_OK` | `AIM_ERR_PARSE`; the first offending line is kept for `aim_last_error_detail` | B40 |
+| an `<AIM RDM Axis Dimension>` whose extents, or their running product, exceed what the tensor block can hold | `AIM_ERR_PARSE` or `AIM_ERR_NOMEM`, after sizing a buffer from the product (16 GiB for a block of a few hundred bytes) | `AIM_ERR_RANGE`, before anything is allocated | B40 |
+
+None of the 3,095 `.wfn` files, 400 RDM exports and 15,367 WFX files that the `blk/input` author found on the machine changed status. The
+reader of `<AIM Basis Map>` (`aim_wfx_parse_basis_maps`) sizes a buffer from its extents in the same way and is not changed yet.
+
 ## 7. New in 0.0.2 (nothing to migrate; listed so that a bridge can use it)
 
 - Runtime parameter registry and `aim params` (`aim/params.h`).
