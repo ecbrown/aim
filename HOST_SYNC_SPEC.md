@@ -190,6 +190,11 @@ A function returns `AIM_OK` or a negative code. Any other negative value, and `-
 | -9 | `AIM_ERR_PRECISION` | a derivative may have lost more than half its digits (`aim_eval_density_jet`); every output is written | reads `imprecise_out` |
 | -10 | `AIM_ERR_LEGACY_WALLED` | a literature-comparison function was called without the build option and the opt-in argument | stops; the canonical call is `aim_integrate_*` with `compute_bie` |
 
+**The detail of a failure.** `aim_last_error_detail()` (`include/aim/export.h`) returns, on the calling thread, a sentence that names what a parser or
+converter refused (the section, the line and the reason), and the empty string after a call that succeeded; read it right after the call that failed, since the
+next call that sets it replaces it. `aim convert`, `aim run`, `aim verify` and the loaders print it under their `ERROR` line, for example
+`native energy terms: line 4 "one_electron -5.6x": the value of "one_electron" is not a finite number`; a runner that keeps stderr keeps both lines.
+
 ### Exit status of `aim`
 
 | Status | Meaning |
@@ -199,6 +204,16 @@ A function returns `AIM_OK` or a negative code. Any other negative value, and `-
 | 2 | usage: an unknown subcommand or option, a missing or ill-formed argument, a request refused before any work (`--selector` with an unavailable field, `--legacy` in a build without it, `--qc-energy` on a WFX or JSON target), and the pre-0.0.2 flags `--iqa`, `--no-iqa` and `--iqa-curvature` of any subcommand. The last print `ERROR: --iqa was renamed in 0.0.2: use --bie ...` and write nothing. |
 
 No other status is used. A signal or a crash is the host's to detect.
+
+### Environment read by the CLI
+
+| Variable or file | Effect |
+| --- | --- |
+| `AIM_CPUS` | the default worker count; `--cpus`, `--threads` and `-j` override it |
+| `AIM_SCRATCH_DIR` | where `aim verify` imports a WFX or JSON input: a private directory (mode 0700, `aim-scratch.<pid>.<n>`) below it, else below the system temporary directory (`TMPDIR`; `TEMP` or `TMP` on Windows), else below the working directory; the directory and its file are removed when the command ends. Nothing is written beside the input, which may be read-only. When no scratch directory can be made, the command exits 1 and names `AIM_SCRATCH_DIR` |
+| `~/.config/<AIM_CLI_NAME>/config.toml` | a `[parameters]` table of `aim params` keys, applied to every CLI run: a runner whose results must not depend on a user's file sets `HOME` to a directory without one |
+
+Other temporaries of the CLI (`aim run`, `aim convert`, the JSON writers) are siblings of the output that the caller named, not of an input.
 
 ### `aim verify --audit`
 

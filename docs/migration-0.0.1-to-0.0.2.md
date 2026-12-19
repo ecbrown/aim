@@ -124,6 +124,7 @@ Recompile everything that includes the headers; a structure is not binary compat
 | `aim_h2p_series_report` | had `field_step_au` | removed |
 | `aim_scene` | | appended `int32_t eval_mode` (`enum aim_df_mode`) |
 | `aim_h5_project_options` | | appended `double density_cutoff`, `double population_tolerance` (`<= 0` selects the mode default); zero them in a struct you do not memset |
+| `aim_energy_breakdown` | | appended `double e_external_charge_self` and `int32_t n_external_charges`: the repulsion among external point charges, which `e_Vnn` and `e_total` no longer contain (section 5) |
 | `aim_4c_atom_bie`, `aim_4c_bie_report` | | fields appended for the native host operator (`V_ee_native`, `V_ss_model_half`, `E_native`, `native_status`, `native_terms` ...); a caller that zeroes the structure with `memset` is unaffected |
 | `AIM_MAX_ANGULAR_MOMENTUM` | 6 | 16 (shells and primitives to `l = 16` in memory, AIM-WFX-3.0 and AIM-H5; classic and wide `.wfn` stay at Keith types 1..84) |
 | `AIM_AO_JET_MAX_ORDER` | 6 | 64 (`AIM_AO_JET_STACK_ORDER` is the old 6, the order evaluated on the stack) |
@@ -140,6 +141,10 @@ Recompile everything that includes the headers; a structure is not binary compat
 | Density-fitting mode | A fresh context evaluates exactly (`AIM_DF_MODE_EXACT`); `aim_ctx_set_df_mode` selects `AIM_DF_MODE_POLISH` or the non-research `AIM_DF_MODE_ONLY` (`eval_mode` `df_only`, `research_grade = 0`). |
 | Runtime parameters | All tolerances and caps are in one registry (`aim/params.h`: `aim_param_count/find/get_spec`, `aim_ctx_set_param_f64/i64/str`, `aim_ctx_get_param_*`, `aim_ctx_param_is_set`, `aim_ctx_reset_params`); the CLI lists it with `aim params`. |
 | Floating point | The public header (and so the hosted `aim.h` and `aim.c`) stops the compile with `#error` under `-ffast-math`, `-Ofast`, `-ffinite-math-only` and `/fp:fast`; a bridge that was built with any of them must be rebuilt without. The CMake build also rejects `-funsafe-math-optimizations`, `-fp-model=fast` and the other fast-math options in its flags, and an executable linked with `-ffast-math` sets flush-to-zero for the whole process. The sources set no-contraction pragmas themselves (clang, icx, GCC). See HOST_SYNC_SPEC.md, "Floating-point requirement". |
+| Centres | The role of a centre follows from its charge and the functions centred on it: charge zero is a ghost, a charge with no function (no basis function, no `<EDF>` primitive) is an external point charge, any other charged centre is a nucleus (`aim_wfn_center_role`). `e_Vnn`, the four-component nuclear term and the basin energies leave out the repulsion among external point charges, as the host's Hamiltonian does (DIRAC, PySCF QM/MM, Gaussian), and report it apart as `external_charge_self_energy`. CONVENTIONS.md 4.11.6. |
+| Nuclear charge model | A handle that declares Gaussian nuclei (`<Nuclear Charge Distribution>` `GAUSSIAN` with `<Nuclear Gaussian Exponents>`) evaluates the nuclear attraction, the molecular energy and the regional nuclear field with them in a one-component file too; 0.0.1 used point charges there and read the model only for four-component states. `aim_ints_create_with_provider` refuses such a handle with `AIM_ERR_UNSUPPORTED`. CONVENTIONS.md 4.11.5. |
+| `aim_recompute_total_energy` | Without a pair density (a Kohn-Sham state) it still returns `AIM_ERR_UNSUPPORTED`, but now fills `e_kinetic`, `e_Vnuc`, `e_1e`, `e_Vnn` and the external-charge energy and leaves the pair terms and the total NaN; with an effective-core density, a magnetic field or vector potential, or no density matrix it fills `e_Vnn` only. A caller that reads `out` after a failure must test for NaN. |
+| Host energy manifest | A manifest that violates a rule is refused whole with `AIM_ERR_PARSE`, never silently dropped, and `aim_last_error_detail()` names the line (CONVENTIONS.md 4.11.1). |
 | Derivatives | Spatial jets of the basis functions and of the density go to order 64 (`jet.max_order`); no routine takes a finite-difference step. |
 | Native host operator | A four-component file that carries the host operator record is partitioned with the operator the host solved (`aim_4c_bie_report.native_*`); see CONVENTIONS.md 4.4 and HOST_SYNC_SPEC.md. |
 
@@ -173,7 +178,14 @@ CLI writes are specified in HOST_SYNC_SPEC.md, section "The CLI and result contr
 - Spin-pure GASSCF and response: `aim_wfn_run_gasscf`, `aim_wfn_gasscf_from_geometry`, `aim_wfn_set_spin_1rdm`, `aim_wfn_get_spin_1rdm`, `aim_eval_electric_response`, `aim_eval_epr_hyperfine`, `aim_eval_4c_epr_hyperfine`, `aim_eval_nmr_j_coupling`, `aim_eval_nmr_abx_molecule`, `aim_solve_nmr_spin_spectrum`, `aim_nuclear_isotope_lookup`.
 - Literature corpus: `aim_corpus_count/get/find/build_wfn/evaluate_entry`, `aim_corpus_eval_ch2_transferability`; `aim_legacy_reconcile_keith_polarizability`.
 - Precision ions: `aim_eval_ion_precision_benchmark`, `aim_ion_precision_config_default`.
+- Failure detail: `aim_last_error_detail()` (`export.h`), a thread-local sentence that names what a parser or converter refused; the CLI prints it under its `ERROR` line.
+- Host energy manifest and audit: `aim_h5_read_native_energy_terms` (any number of terms, names of any length; release with `aim_native_energy_terms_free`), `aim_h5_audit_native_terms` with `aim_native_terms_audit` and `AIM_NATIVE_TERMS_PASSED/FAILED/UNRESOLVED`, `aim_hamiltonian_one_electron_evaluated`, `aim_wfn_get_hamiltonian`, `aim_wfn_one_electron_operator_evaluated`, and the `status=passed|partial|failed` verdict of `aim verify --audit` (HOST_SYNC_SPEC.md, "The CLI and result contract").
+- Declared approximations: `aim_h5_read_two_electron_approximation`, `aim_two_electron_approximation`, `AIM_TWO_ELECTRON_APPROX_MAX` (CONVENTIONS.md 4.11.4).
+- Centres and nuclear model: `aim_wfn_center_role` with `AIM_CENTER_NUCLEUS`, `AIM_CENTER_GHOST`, `AIM_CENTER_EXTERNAL_CHARGE`; `aim_wfn_external_charge_self_energy`, `aim_wfx_4c_density_external_charge_self_energy`, `aim_h5_read_external_charge_self_energy`; `aim_wfn_set_nuclear_gaussian_exponents` and `aim_wfn_get_nuclear_gaussian_exponents` (CONVENTIONS.md 4.11.5 and 4.11.6).
+- Environment: `AIM_SCRATCH_DIR` names the directory in which `aim verify` imports a WFX or JSON input (HOST_SYNC_SPEC.md, "The CLI and result contract").
 - Version macros and runtime version (section 1).
+
+A bridge written against a 0.0.2 development header, before the tag, has two edits: `aim_native_energy_terms` holds `char **names` and `double *values` (it had fixed arrays of 32 names of 32 characters), so it is released with `aim_native_energy_terms_free` after a successful read, and `AIM_NATIVE_ENERGY_TERMS_MAX` is gone.
 
 ## 8. Checking this note against the tree
 
