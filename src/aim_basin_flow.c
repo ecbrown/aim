@@ -2726,7 +2726,8 @@ typedef struct aim_flow_becke_job {
     const int32_t *rep_mult;
     const int32_t *rep_off;
     const int32_t *rep_coset_ops;
-    double *thr_val;
+    double *blk_val;        /* the sums of each block of consecutive work items: n_blocks x n_attractors x AIM_BECKE_PROPERTIES */
+    size_t block_size;      /* work items per block: a function of the number of items alone */
     int64_t *thr_pts;
     int64_t *thr_steps;
     int64_t *thr_failed;
@@ -2737,6 +2738,7 @@ typedef struct aim_flow_becke_ray_job {
     aim_flow_becke_job base;
     int32_t n_mc;
     int32_t n_rep_mc;
+    size_t n_rays;
     const int32_t *rep_mc_sites;
     const double *mc_xyz;
     const double *rab;
@@ -3023,6 +3025,33 @@ static double aim_flow_becke_weight(
     return (sum_pw > 0.0) ? (pw[a] / sum_pw) : 0.0;
 }
 
+/* The partition sums its work items (grid points, rays) over fixed blocks of consecutive items, whatever the number of
+ * threads: block k holds the sums of the items [k b, (k + 1) b) taken in item order, and the blocks are added in block
+ * order, so the result is the same, bit for bit, for every number of threads and every schedule (a sum per thread would
+ * add the items in the order that the schedule gave each thread). b is a function of the number of items alone. */
+enum { AIM_BECKE_MAX_BLOCKS = 4096 };
+
+static size_t aim_flow_becke_block_size(size_t n_items)
+{
+    return n_items < (size_t)AIM_BECKE_MAX_BLOCKS ? 1u : (n_items + (size_t)AIM_BECKE_MAX_BLOCKS - 1u) / (size_t)AIM_BECKE_MAX_BLOCKS;
+}
+
+static size_t aim_flow_becke_block_count(size_t n_items, size_t block_size)
+{
+    return block_size > 0u ? (n_items + block_size - 1u) / block_size : 0u;
+}
+
+/* out += the sum over the blocks, in block order, of each (attractor, property) */
+static void aim_flow_becke_reduce_blocks(const double *blk_val, size_t n_blocks, int32_t n_attractors, double *out)
+{
+    const size_t stride = (size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES;
+    for (size_t k = 0; k < stride; ++k) {
+        double sum = 0.0;
+        for (size_t blk = 0; blk < n_blocks; ++blk) sum += blk_val[blk * stride + k];
+        out[k] += sum;
+    }
+}
+
 static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
 {
     aim_flow_becke_job *job = (aim_flow_becke_job *)arg;
@@ -3060,13 +3089,17 @@ static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void 
         NULL, scratch
     };
     const int32_t need_kin = (!job->source || job->kinetic_eval) ? 1 : 0;
-    double *val = &job->thr_val[(size_t)utid * (size_t)nb * (size_t)AIM_BECKE_PROPERTIES];
     int64_t *pts_cnt = &job->thr_pts[(size_t)utid * (size_t)nb];
     int64_t *steps_acc = &job->thr_steps[(size_t)utid * (size_t)nb];
     int64_t failed_local = 0;
+    int stop = 0;
 
-    for (aim_int idx = begin; idx < end; ++idx) {
-        const double *pt = &job->pts_xyz[3u * (size_t)idx];
+    for (aim_int blk = begin; blk < end && !stop; ++blk) {
+    double *val = &job->blk_val[(size_t)blk * (size_t)nb * (size_t)AIM_BECKE_PROPERTIES];
+    const size_t blk_lo = (size_t)blk * job->block_size;
+    const size_t blk_hi = (blk_lo + job->block_size < job->n_pts) ? blk_lo + job->block_size : job->n_pts;
+    for (size_t idx = blk_lo; idx < blk_hi; ++idx) {
+        const double *pt = &job->pts_xyz[3u * idx];
         const double w = job->pts_w[idx];
         double rho = 0.0, g[3] = {0.0, 0.0, 0.0}, G = 0.0, K = 0.0, lap = 0.0;
         aim_flow_fields(&state, pt, &rho, (nb > 1) ? g : NULL, NULL, job->check_flux ? &lap : NULL,
@@ -3088,8 +3121,10 @@ static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void 
         if (aim_flow_becke_accumulate(
                 job, utid, need_kin, rep_idx, basin, pt, w, rho, lap, G, K, steps,
                 val, pts_cnt, steps_acc, buf_xyz, buf_wts, buf_cnt) != AIM_OK) {
+            stop = 1;
             break;
         }
+    }
     }
 
     aim_flow_becke_flush_samples(job, utid, buf_xyz, buf_wts, buf_cnt);
@@ -3486,13 +3521,17 @@ static void aim_flow_becke_ray_worker(aim_int begin, aim_int end, int32_t tid, v
         NULL, scratch
     };
     const int32_t need_kin = (!job->source || job->kinetic_eval) ? 1 : 0;
-    double *val = &job->thr_val[(size_t)utid * (size_t)nb * (size_t)AIM_BECKE_PROPERTIES];
     int64_t *pts_cnt = &job->thr_pts[(size_t)utid * (size_t)nb];
     int64_t *steps_acc = &job->thr_steps[(size_t)utid * (size_t)nb];
     int64_t failed_local = 0;
     const double R_mk = 4.5;
 
-    for (aim_int idx = begin; idx < end && job->thr_status[utid] == AIM_OK; ++idx) {
+    for (aim_int blk = begin; blk < end && job->thr_status[utid] == AIM_OK; ++blk) {
+    double *val = &job->blk_val[(size_t)blk * (size_t)nb * (size_t)AIM_BECKE_PROPERTIES];
+    const size_t blk_lo = (size_t)blk * job->block_size;
+    const size_t blk_hi = (blk_lo + job->block_size < rjob->n_rays) ? blk_lo + job->block_size : rjob->n_rays;
+    for (size_t ray = blk_lo; ray < blk_hi && job->thr_status[utid] == AIM_OK; ++ray) {
+        const aim_int idx = (aim_int)ray;
         int32_t rep_idx = 0;
         {
             int32_t lo = 0, hi = rjob->n_rep_mc;
@@ -3842,6 +3881,7 @@ static void aim_flow_becke_ray_worker(aim_int begin, aim_int end, int32_t tid, v
         }
     }
 
+    }
     aim_flow_becke_flush_samples(job, utid, buf_xyz, buf_wts, buf_cnt);
     job->thr_failed[utid] += failed_local;
     free(buf_xyz); free(buf_wts); free(buf_cnt);
@@ -3911,17 +3951,20 @@ static int32_t aim_flow_run_becke_rays(
     if (nang_out) *nang_out = nang_max;
     const size_t n_rays = ray_start[n_rep_mc];
 
-    double *thr_val = (double *)calloc(
-        (size_t)n_threads * (size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES, sizeof(double));
+    const size_t block_size = aim_flow_becke_block_size(n_rays);
+    const size_t n_blocks = aim_flow_becke_block_count(n_rays, block_size);
+    double *blk_val = (n_blocks <= SIZE_MAX / ((size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES * sizeof(double)))
+        ? (double *)calloc((n_blocks > 0u ? n_blocks : 1u) * (size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES, sizeof(double))
+        : NULL;
     int64_t *thr_pts = (int64_t *)calloc((size_t)n_threads * (size_t)n_attractors, sizeof(int64_t));
     int64_t *thr_steps = (int64_t *)calloc((size_t)n_threads * (size_t)n_attractors, sizeof(int64_t));
     int64_t *thr_failed = (int64_t *)calloc((size_t)n_threads, sizeof(int64_t));
     int32_t *thr_status = (int32_t *)calloc((size_t)n_threads, sizeof(int32_t));
-    if (!thr_val || !thr_pts || !thr_steps || !thr_failed || !thr_status) {
+    if (!blk_val || !thr_pts || !thr_steps || !thr_failed || !thr_status) {
         for (int32_t r = 0; r < n_rep_mc; ++r) { free(own_d3[r]); free(own_w[r]); }
         free(rep_n); free(rep_d3); free(rep_w); free(rep_rot); free(ray_start); free(own_d3); free(own_w);
         free(ang_d3); free(ang_w);
-        free(thr_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
+        free(blk_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
         return AIM_ERR_NOMEM;
     }
 
@@ -3946,7 +3989,9 @@ static int32_t aim_flow_run_becke_rays(
     rjob.base.sample_sink = sample_sink;
     rjob.base.sample_user = sample_user;
     rjob.base.n_threads = n_threads;
-    rjob.base.thr_val = thr_val;
+    rjob.base.blk_val = blk_val;
+    rjob.base.block_size = block_size;
+    rjob.n_rays = n_rays;
     rjob.base.thr_pts = thr_pts;
     rjob.base.thr_steps = thr_steps;
     rjob.base.thr_failed = thr_failed;
@@ -3980,7 +4025,7 @@ static int32_t aim_flow_run_becke_rays(
         aim_quad_g7k15_node(k, &rjob.gl_x[k], &rjob.gl_w[k], NULL);
     }
 
-    if (n_rays > 0u) aim_parallel_for(ctx, (aim_int)n_rays, aim_flow_becke_ray_worker, &rjob);
+    if (n_blocks > 0u) aim_parallel_for(ctx, (aim_int)n_blocks, aim_flow_becke_ray_worker, &rjob);
 
     memset(val_out, 0, (size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES * sizeof(double));
     memset(pts_out, 0, (size_t)n_attractors * sizeof(int64_t));
@@ -3992,18 +4037,15 @@ static int32_t aim_flow_run_becke_rays(
         if (thr_status[t] != AIM_OK && rc == AIM_OK) rc = thr_status[t];
         *failed_out += thr_failed[t];
         for (int32_t b = 0; b < n_attractors; ++b) {
-            pts_out[b] += thr_pts[(size_t)t * (size_t)n_attractors + (size_t)b];
+            pts_out[b] += thr_pts[(size_t)t * (size_t)n_attractors + (size_t)b];     /* integers: any order */
             steps_out[b] += thr_steps[(size_t)t * (size_t)n_attractors + (size_t)b];
-            for (int32_t m = 0; m < AIM_BECKE_PROPERTIES; ++m) {
-                val_out[(size_t)b * (size_t)AIM_BECKE_PROPERTIES + (size_t)m] +=
-                    thr_val[((size_t)t * (size_t)n_attractors + (size_t)b) * (size_t)AIM_BECKE_PROPERTIES + (size_t)m];
-            }
         }
     }
+    aim_flow_becke_reduce_blocks(blk_val, n_blocks, n_attractors, val_out);
     for (int32_t r = 0; r < n_rep_mc; ++r) { free(own_d3[r]); free(own_w[r]); }
     free(rep_n); free(rep_d3); free(rep_w); free(rep_rot); free(ray_start); free(own_d3); free(own_w);
     free(ang_d3); free(ang_w);
-    free(thr_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
+    free(blk_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
     return rc;
 }
 
@@ -4477,14 +4519,18 @@ static int32_t aim_flow_integrate_superbasins_becke(
             if (build_rc != AIM_OK) break;
             if (lvl == 1) fine_n_ang = lvl_n_ang;
 
-            double *thr_val = (double *)calloc(
-                (size_t)n_threads * (size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES, sizeof(double));
+            const size_t grid_block = aim_flow_becke_block_size(n_pts);
+            const size_t grid_blocks = aim_flow_becke_block_count(n_pts, grid_block);
+            double *blk_val = (grid_blocks <= SIZE_MAX / ((size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES * sizeof(double)))
+                ? (double *)calloc((grid_blocks > 0u ? grid_blocks : 1u) * (size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES,
+                                   sizeof(double))
+                : NULL;
             int64_t *thr_pts = (int64_t *)calloc((size_t)n_threads * (size_t)n_attractors, sizeof(int64_t));
             int64_t *thr_steps = (int64_t *)calloc((size_t)n_threads * (size_t)n_attractors, sizeof(int64_t));
             int64_t *thr_failed = (int64_t *)calloc((size_t)n_threads, sizeof(int64_t));
             int32_t *thr_status = (int32_t *)calloc((size_t)n_threads, sizeof(int32_t));
-            if (!thr_val || !thr_pts || !thr_steps || !thr_failed || !thr_status) {
-                free(thr_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
+            if (!blk_val || !thr_pts || !thr_steps || !thr_failed || !thr_status) {
+                free(blk_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
                 free(pts_xyz); free(pts_w); free(pts_rep);
                 build_rc = AIM_ERR_NOMEM;
                 break;
@@ -4515,28 +4561,26 @@ static int32_t aim_flow_integrate_superbasins_becke(
             job.sample_sink = sample_sink;
             job.sample_user = sample_user;
             job.n_threads = n_threads;
-            job.thr_val = thr_val;
+            job.blk_val = blk_val;
+            job.block_size = grid_block;
             job.thr_pts = thr_pts;
             job.thr_steps = thr_steps;
             job.thr_failed = thr_failed;
             job.thr_status = thr_status;
             aim_flow_becke_apply_sym_plan(&job, &sym_plan);
 
-            if (n_pts > 0u) aim_parallel_for(ctx, (aim_int)n_pts, aim_flow_becke_worker, &job);
+            if (grid_blocks > 0u) aim_parallel_for(ctx, (aim_int)grid_blocks, aim_flow_becke_worker, &job);
 
             for (int32_t t = 0; t < n_threads; ++t) {
                 if (thr_status[t] != AIM_OK && build_rc == AIM_OK) build_rc = thr_status[t];
                 failed_lvl[lvl] += thr_failed[t];
                 for (int32_t b = 0; b < n_attractors; ++b) {
-                    pts_lvl[lvl][b] += thr_pts[(size_t)t * (size_t)n_attractors + (size_t)b];
+                    pts_lvl[lvl][b] += thr_pts[(size_t)t * (size_t)n_attractors + (size_t)b];   /* integers: any order */
                     steps_lvl[lvl][b] += thr_steps[(size_t)t * (size_t)n_attractors + (size_t)b];
-                    for (int32_t m = 0; m < AIM_BECKE_PROPERTIES; ++m) {
-                        val_lvl[lvl][(size_t)b * (size_t)AIM_BECKE_PROPERTIES + (size_t)m] +=
-                            thr_val[((size_t)t * (size_t)n_attractors + (size_t)b) * (size_t)AIM_BECKE_PROPERTIES + (size_t)m];
-                    }
                 }
             }
-            free(thr_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
+            aim_flow_becke_reduce_blocks(blk_val, grid_blocks, n_attractors, val_lvl[lvl]);
+            free(blk_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
             free(pts_xyz); free(pts_w); free(pts_rep);
             if (build_rc != AIM_OK) break;
         }
