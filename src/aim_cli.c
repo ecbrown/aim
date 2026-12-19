@@ -339,7 +339,7 @@ static void print_usage(FILE *fp)
     fprintf(fp,
             "Usage:\n"
             "  %s --version\n"
-            "  %s run [<input.wfx|input.h5|mol.xyz>] [--in ...] [--h5|--aimh5|--aim_h5|--wfx [out]]\n"
+            "  %s run [<input.wfx|input.aimh5|mol.xyz>] [--in ...] [--aimh5|--aim_h5|--h5 [out.aimh5]] [--wfx [out.wfx]]\n"
             "     [--df exact|polish|only|cartoon|off] [--cartoon] [--selector <rho|f_of_rho|J0_space>]\n"
             "     [--df-max-l 0..16] [--df-aux-lindep <tol>] [--df-metric-lindep <tol>] [--df-tau <bohr2>]\n"
             "     [--df-xc-tol <tol>] [--df-tier2 on|off|--df-no-tier2] [--df-tier2-tol <tol>] [--df-validate-samples <N>]\n"
@@ -1711,8 +1711,9 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
 
     int want_h5 = 0;
     int want_wfx = 0;
-    int explicit_h5_flag = 0;
-    const char *h5_ext = ".h5";
+    /* Every output extension that aim chooses is .aimh5: an AIM container never takes the name of a host program's
+     * <job>.h5 checkpoint. A path the caller types is kept as typed. */
+    const char *h5_ext = ".aimh5";
     char out_h5_buf[2048] = {0};
     char out_wfx_buf[2048] = {0};
     char temp_h5_buf[2048] = {0};
@@ -1740,16 +1741,9 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
             const char *p = argv[++i];
             if (is_h5_path_like(p)) in_h5 = p;
             else in_wfx = p;
-        } else if (strcmp(arg, "--out-h5") == 0 && i + 1 < argc) {
+        } else if ((strcmp(arg, "--out-h5") == 0 || strcmp(arg, "--out-aim_h5") == 0 ||
+                    strcmp(arg, "--out-aim-h5") == 0 || strcmp(arg, "--out-aimh5") == 0) && i + 1 < argc) {
             want_h5 = 1;
-            explicit_h5_flag = 1;
-            h5_ext = ".h5";
-            out_h5 = argv[++i];
-        } else if ((strcmp(arg, "--out-aim_h5") == 0 || strcmp(arg, "--out-aim-h5") == 0 ||
-                    strcmp(arg, "--out-aimh5") == 0) && i + 1 < argc) {
-            want_h5 = 1;
-            explicit_h5_flag = 1;
-            h5_ext = ".aimh5";
             out_h5 = argv[++i];
         } else if (strcmp(arg, "--out-wfx") == 0 && i + 1 < argc) {
             want_wfx = 1;
@@ -1757,8 +1751,6 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         } else if (strcmp(arg, "--h5") == 0 || strcmp(arg, "--aim_h5") == 0 ||
                    strcmp(arg, "--aim-h5") == 0 || strcmp(arg, "--aimh5") == 0) {
             want_h5 = 1;
-            explicit_h5_flag = 1;
-            h5_ext = (strcmp(arg, "--h5") == 0) ? ".h5" : ".aimh5";
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 const char *nxt = argv[i + 1];
                 int nxt_is_in = ends_with_ci(nxt, ".wfx") || ends_with_ci(nxt, ".wfn") ||
@@ -1888,10 +1880,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         fprintf(stderr, "ERROR: aim run requires an input (--in-wfx, --in-h5, --in, or positional path)\n");
         return 2;
     }
-    if (!want_h5 && !want_wfx && !out_h5 && !out_wfx) {
-        want_h5 = 1;
-        h5_ext = ".h5";
-    }
+    if (!want_h5 && !want_wfx && !out_h5 && !out_wfx) want_h5 = 1;
     char stem[2048] = {0};
     if ((want_h5 && !out_h5) || (want_wfx && !out_wfx)) {
         if (!derive_input_stem(in_h5 ? in_h5 : in_wfx, stem, sizeof(stem))) {
@@ -1907,17 +1896,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         out_wfx = out_wfx_buf;
     }
     if (want_h5 && !out_h5) {
-        const char *chosen_ext = h5_ext;
-        if (!explicit_h5_flag) {
-            if (snprintf(out_h5_buf, sizeof(out_h5_buf), "%s.h5", stem) >= (int)sizeof(out_h5_buf)) {
-                fprintf(stderr, "ERROR: output H5 path too long\n");
-                return 2;
-            }
-            if (is_foreign_existing_file(out_h5_buf)) {
-                chosen_ext = ".aimh5";
-            }
-        }
-        if (snprintf(out_h5_buf, sizeof(out_h5_buf), "%s%s", stem, chosen_ext) >= (int)sizeof(out_h5_buf)) {
+        if (snprintf(out_h5_buf, sizeof(out_h5_buf), "%s%s", stem, h5_ext) >= (int)sizeof(out_h5_buf)) {
             fprintf(stderr, "ERROR: output H5 path too long\n");
             return 2;
         }
@@ -1933,7 +1912,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     }
     if (!out_h5) {
         if (!out_wfx ||
-            snprintf(temp_h5_buf, sizeof(temp_h5_buf), "%s.aim_work.%d.h5", out_wfx, aim_cli_pid()) >= (int)sizeof(temp_h5_buf)) {
+            snprintf(temp_h5_buf, sizeof(temp_h5_buf), "%s.aim_work.%d.aimh5", out_wfx, aim_cli_pid()) >= (int)sizeof(temp_h5_buf)) {
             fprintf(stderr, "ERROR: working H5 path too long\n");
             return 2;
         }
@@ -1941,7 +1920,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         cleanup_temp_h5 = 1;
     }
     if (!cleanup_temp_h5 && is_foreign_existing_file(out_h5)) {
-        fprintf(stderr, "ERROR: refusing to overwrite existing non-aim_h5 file %s (use --aimh5 to write .aimh5 without colliding with a host .h5)\n", out_h5);
+        fprintf(stderr, "ERROR: refusing to overwrite existing non-aim_h5 file %s (a host program's checkpoint?); name an .aimh5 output\n", out_h5);
         return 1;
     }
 

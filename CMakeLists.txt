@@ -1538,6 +1538,16 @@ aim_add_c_test_pair(c_version version)
 foreach(_version_test test_version_c test_version_hosted_c)
   target_compile_definitions(${_version_test} PRIVATE AIM_CMAKE_PROJECT_VERSION="${PROJECT_VERSION}")
 endforeach()
+# Output names and refusals of the CLI: .aimh5 by default, a typed path as typed, --iqa says "use --bie".
+add_executable(test_cli_defaults_c tests/test_cli_defaults.c)
+target_link_libraries(test_cli_defaults_c PRIVATE aim)
+target_compile_definitions(test_cli_defaults_c PRIVATE
+  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+aim_apply_c_flags(test_cli_defaults_c FALSE)
+add_dependencies(test_cli_defaults_c aim_cli)
+add_test(NAME c_cli_defaults COMMAND test_cli_defaults_c)
 if(AIM_HEADER_CXX_CMD)
   if(MSVC)
     set(_aim_cxx_hosted_inc "/I${AIM_HOSTED_DIR}")

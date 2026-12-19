@@ -551,17 +551,18 @@ Select *Negative Laplacian* to plot latexmath:[L] or *Zero Laplacian* to see the
 
 With an AIM-H5 file, `aim grid molecule.aimh5 --field negative_laplacian --cube concentration.cube` exports the three-dimensional field in electrons per bohr to the fifth power. Choose `--field laplacian` for the opposite sign. Both fields have the same zero surface.
 
-Use `aim convert` to exchange wavefunction data among `.aimh5`, `.wfx`, and supported JSON containers. An XYZ geometry can seed a calculation. Regional integrals and calculation metadata require an output format that represents those fields.
+Use `aim convert` to exchange wavefunction data among `.aimh5`, `.wfx`, and supported JSON containers. An XYZ geometry can seed a calculation. Regional integrals and calculation metadata require an output format that represents those fields. `aim graph`, `refine` and `grid` update the container they are given; copy it first to keep the original. Every output name that AIM chooses ends in `.aimh5` (`aim run molecule.wfx` writes `molecule.aimh5`, also with a bare `--h5`); a path you type with `.h5` or `.aimh5` is written as typed, and a host program's `<job>.h5` is never overwritten.
 
 [source,sh]
 ----
 aim compute seed.xyz --driver internal --cpus 4 --aimh5 mol.aimh5
 aim graph mol.aimh5
-aim refine mol.aimh5 --basins 1 --finer --aimh5 mol_refined.aimh5
+cp mol.aimh5 mol_refined.aimh5
+aim refine mol_refined.aimh5 --basins 1 --finer
 aim grid mol_refined.aimh5 --field rho --spacing 0.1 --cube rho.cube
 aim scene mol_refined.aimh5 --format u3d --out mol.u3d
 aim convert mol_refined.aimh5 mol.wfx
-aim gasscf mol.aimh5 --basins 0 --cutoff 0.25
+aim gasscf mol.aimh5 --basins 1
 aim integrals
 aim verify mol_refined.aimh5
 ----

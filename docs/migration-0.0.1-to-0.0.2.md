@@ -154,6 +154,7 @@ still loads; a program that parses the new output must use the new names.
 | parameter | `basin.iqa_mode` | `basin.bie_mode` |
 | AIM-H5 | `/aim/iqa`, `/aim/basins/E_IQA`, `/aim/basins/V_IQA`, `has_iqa` | `/aim/bie`, `/aim/basins/E_BIE`, `/aim/basins/V_BIE`, `has_bie` |
 | WFX | `<AIM IQA>`, `<AIM IQA e_intra>` ... `<AIM IQA 4c Report>` | `<AIM BIE>`, `<AIM BIE e_intra>` ... `<AIM BIE 4c Report>` |
+| default output of `aim run` | `<stem>.h5` (`<stem>.aimh5` only when a host `<stem>.h5` existed, or with `--aimh5`); `--h5` selected `.h5` | `<stem>.aimh5` always, also with a bare `--h5` or `--h5 <stem>`; a path typed with `.h5` or `.aimh5` is kept as typed. `aim run <stem>.h5` (an AIM container) now leaves it alone and writes `<stem>.aimh5`; `aim run <stem>.aimh5` updates it in place |
 | `aim run --json` | `iqa_requested`, `has_iqa`, `sum_E_IQA` | `bie_requested`, `has_bie`, `sum_E_BIE` |
 | `aim run` summary line (`MOL`) | `has_iqa=<0\|1> ... E_IQA=<hartree>` | `has_bie=<0\|1> ... E_BIE=<hartree>` |
 | source files and tests | `src/aim_wfx_4c_iqa.c`, `examples/example_h2_iqa.c`, `c_example_h2_iqa`; `example_bader_keith_revisited`; `test_bader_keith_oviedo_corpus` | `aim_wfx_4c_bie.c`, `example_h2_bie.c`, `c_example_h2_bie`; `example_keith_bader_revisited`; `test_keith_bader_oviedo_corpus` |
