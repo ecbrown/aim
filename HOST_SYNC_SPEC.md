@@ -191,7 +191,9 @@ Rules for a host:
   CONVENTIONS.md, Section 1.6, says what each removes; the bundle is the same file in every case.
 - The staging script of the aim tooling (`tools/build_and_test_qc_host.sh`) vendors for PyBERTHA and BAGEL through the same script, so that a host that is
   staged for a test gets the same four files and the same staleness check as one that is committed; the digests of the manifest go into the
-  qualification record.
+  qualification record. For ChronusQ, openLOWDIN, PySCF and MADNESS it points the host's build at the `hosted` directory of the aim build
+  (`AIM_AMALGAMATION_DIR`) and copies nothing; it makes the same staleness check first (`--check`), and refuses a build whose bundle
+  carries no stamp, that is any aim build older than the script. The committed branch of such a host still vendors with the script.
 - The CMake target `sync_hosted_library` of the aim build calls this script for the five original sibling checkouts (DIRAC, Dalton, OpenMolcas, PySCF, CP2K);
   it writes into those checkouts, so it runs only when the maintainer has asked for the sync. It replaces the copy step of the 2026-12-05 sync notes below.
 
@@ -247,8 +249,8 @@ next call that sets it replaces it. `aim convert`, `aim run`, `aim verify` and t
 | Status | Meaning |
 | --- | --- |
 | 0 | the command did what was asked. For `aim run`, a library status of -6 (a basin not converged) is still 0: the container is written, the `FILE` line says `run_rc=-6`, and the summary's `status` is `completed_with_warning` (`completed` with `run_rc` 0 otherwise). A host reads `status` and the audit; the exit status alone does not say that a run converged. For `aim verify --audit` the exit status is 0 for `status=passed` and `status=partial`. |
-| 1 | the command ran and failed: an input that cannot be read or is not what the command needs, a computation that did not finish (any `aim run` status other than 0 and -6), a refusal to overwrite a file that is not an AIM container, `aim verify --audit` with `status=failed`, `aim verify --qc-energy` that is not `qc_energy=passed` (failed or unresolved). |
-| 2 | usage: an unknown subcommand or option, a missing or ill-formed argument, a request refused before any work (`--selector` with an unavailable field, `--legacy` in a build without it, `--qc-energy` on a WFX or JSON target), and the pre-0.0.2 flags `--iqa`, `--no-iqa` and `--iqa-curvature` of any subcommand. The last print `ERROR: --iqa was renamed in 0.0.2: use --bie ...` and write nothing. |
+| 1 | the command ran and failed: an input that cannot be read or is not what the command needs, a computation that did not finish (any `aim run` status other than 0, -6 and the refusal of status 2), a refusal to overwrite a file that is not an AIM container, `aim verify --audit` with `status=failed`, `aim verify --qc-energy` that is not `qc_energy=passed` (failed or unresolved). |
+| 2 | usage: an unknown subcommand or option, a missing or ill-formed argument, a request refused before any work (`--selector` with an unavailable field, `--legacy` in a build without it, `--qc-energy` on a WFX or JSON target), the pre-0.0.2 flags `--iqa`, `--no-iqa` and `--iqa-curvature` of any subcommand, and `aim run` of a density that has no isolated attractor (a continuum of maxima, as the shell about a cage at the nucleus of a one-electron ion in a p-only basis): library status -8, the critical-point graph is written, the terminal says `REFUSED [code]: reason`, the summary's `status` is `refused`, and no basin table is written (CONVENTIONS.md, K3). The `--iqa` flags print `ERROR: --iqa was renamed in 0.0.2: use --bie ...` and write nothing. |
 
 No other status is used. A signal or a crash is the host's to detect.
 
@@ -276,6 +278,8 @@ with `status=<passed|partial|failed>` and a newline. The tokens a runner needs:
 | `sum_L=`, `tol_L=`, `max_basin_K_minus_G_minus_L=` | Laplacian closure over the basins and the per-basin kinetic identity (hartree) |
 | `energy_closure=` | `passed`, `failed`, `unresolved`, `unavailable` (no basin energies to close on) or `unverified`; with `energy_operator=`, `E_ref=`, `dE=`, `tol_E=` (hartree) |
 | `native_terms=` | `passed`, `unresolved` or `failed`: the term-by-term comparison with the host's `<AIM Native Energy Terms>`; `native_terms_reason=` names why nothing or not everything was compared; `native_terms_unevaluated=` lists the host terms aim did not compare; `native_terms_approximation=` the declared two-electron approximation; `dE_<term>=` the residuals (hartree) |
+| `pair_density=`, `pair_density_reason=` | `unavailable` and its reason when the state has no pair density to integrate, among them a one-electron state with a functional, a pseudopotential or an ECP (`exchange_correlation_functional`, `pseudopotential`, `effective_core_potential`, `declared_by_host`; CONVENTIONS.md 4.11.11); with it `energy_closure=unavailable` |
+| `empty_basin_energy=` | the number of basins without population that carry energy (K3: a basin that holds no electron holds no energy); any is `status=failed` |
 | `external_charges=`, `external_charge_self_energy=` | the number of external point charges and the repulsion among them that the host's Hamiltonian omits (hartree, signed) |
 | `route=`, `route_status=`, `release=`, `blockers=` | present only for a density-grid result (the periodic cell, route `periodic_scalar`, or the isolated box, `uniform_grid_scalar`): the route of the run, its status `experimental`, the release that says so (`0.0.2`) and the blockers that keep it so (`B18,B19` or `B19`); with them the reason is `experimental_grid_route` (section "Experimental density-grid routes") |
 | `unresolved=` | the comma-separated list of every item that was neither confirmed nor refuted |
@@ -284,8 +288,8 @@ with `status=<passed|partial|failed>` and a newline. The tokens a runner needs:
 | `status=` | Meaning | Exit |
 | --- | --- | --- |
 | `passed` | every check that was made passed, and nothing is unresolved or unavailable | 0 |
-| `partial` | nothing failed, but at least one item is unresolved or unavailable; each is named in `unresolved=` (an absent manifest, a host term aim does not evaluate such as `exchange_correlation`, `dkh_one_electron_correction` or `ecp`, a one-electron operator aim does not evaluate, a declared two-electron approximation, no basin energy to close on, a multicomponent state: `multicomponent_operator_not_consumed`, an experimental density-grid route: `experimental_grid_route`) | 0 |
-| `failed` | any residual above its tolerance, any inconsistent topology or population, a `df_only` (non-research, cartoon) container that carries no route record (`reason=non_research_df_only`) | 1 |
+| `partial` | nothing failed, but at least one item is unresolved or unavailable; each is named in `unresolved=` (an absent manifest, a host term aim does not evaluate such as `exchange_correlation`, `dkh_one_electron_correction` or `ecp`, a one-electron operator aim does not evaluate, a declared two-electron approximation, no basin energy to close on, a multicomponent state: `multicomponent_operator_not_consumed`, an experimental density-grid route: `experimental_grid_route`; a pair density that is unavailable is named by `pair_density_reason=`) | 0 |
+| `failed` | any residual above its tolerance, any inconsistent topology or population, a basin without population that carries energy (`empty_basin_energy=`), a `df_only` (non-research, cartoon) container that carries no route record (`reason=non_research_df_only`) | 1 |
 
 A campaign marks a molecule `completed` only when the audit reconciles every manifest term or names the unresolved ones: `passed` is the
 first case, `partial` the second, and the names after `unresolved=` go into the qualification record (section "Qualification receipt
@@ -308,7 +312,7 @@ In 0.0.2 the two density-grid routes, the periodic cell (`/periodic/rho_grid`, r
 | stdout of `aim run`, `verify`, `inspect`, `bundle` | one line after the `MOL` line that starts with two blanks and `ROUTE`, then the label, a bar and the summary; a periodic result written before the record existed gets it too (experimental all the same) |
 | `aim run --json` | the object `grid_route`: `route`, `status`, `release`, `blockers`, `b18`, `b19`, `recorded` (0 for a result written before the record existed), `unmet`, `nuclear_evaluated`, `nuclear_atom`, `nuclear_relative_max`, `nuclear_absolute_max`, `grid_minus_count`, `summary`; absent for every other run |
 | container JSON (`aim convert <file> <name>.json`, `aim_json_export_file`) | the same object as top-level `grid_route` (without `recorded`), and `route_status` and `route_blockers` in `basins` |
-| `aim verify --audit` | `route=`, `route_status=`, `release=`, `blockers=` and `reason=experimental_grid_route`, with `status=partial` and exit 0: never `passed`, and not `failed` for being experimental |
+| `aim verify --audit` | `route=`, `route_status=`, `release=`, `blockers=`, `reason=experimental_grid_route` and `unresolved=experimental_grid_route`, with `status=partial` and exit 0 after the checks it can make (topology, populations against the producer's electron count): never `passed`, and not `failed` for being experimental. A population that misses the producer's count, or an inconsistent topology, is a mismatch and still ends in `status=failed` (exit 1). The isolated box has no reader of its electron count in the audit (`domain=uniform_grid reference=unavailable`, listed as `reference_electron_count`), so its closure is unresolved |
 
 The library status codes, the `/aim/status` vocabulary and the exit statuses of every other command are unchanged: a periodic cell returns -6 (`AIM_ERR_CONVERGE`, B18; `aim run` exits 0 with `status=completed_with_warning`) and the isolated box returns 0. A container that is merely `df_only` has no route record and keeps `reason=non_research_df_only` with `status=failed`.
 
@@ -351,7 +355,7 @@ number that is not finite is `null`. Units: electrons, hartree, bohr, seconds.
 | Key | Type | Content |
 | --- | --- | --- |
 | `engine_version` | string | `AIM_VERSION_STRING` of the library |
-| `status` | `"completed"` or `"completed_with_warning"` | the second when `run_rc` is not 0 or a basin is unconverged |
+| `status` | `"completed"`, `"completed_with_warning"` or `"refused"` | the second when `run_rc` is not 0 or a basin is unconverged; the third for a density with no isolated attractor (exit status 2), with the object `refusal` (`code`, `reason`, `degenerate_points`), `n_basins` 0 and `has_bie`, `is_4c` null |
 | `run_rc` | integer | the library status of the run: 0, or -6 (written, not certified) |
 | `bie_requested`, `ints_requested`, `ints_effective` | integers | `--bie` mode (0 off, 1 on, 2 auto), `--ints` (-1 auto, 0, 1, 2) and the level actually populated |
 | `in_wfx`, `in_h5`, `out_h5`, `out_wfx` | string or `null` | the paths of the run (`out_h5` is `null` when only a WFX was asked) |
@@ -359,14 +363,15 @@ number that is not finite is `null`. Units: electrons, hartree, bohr, seconds.
 | `diagnostics_requested`, `diagnostics_h5_group` | unsigned integer, string or `null` | bit set of `--diagnostic`; `/aim/diagnostics` when requested |
 | `libver` | two integers | HDF5 format bounds of the container |
 | `n_cps`, `counts_nbrc`, `euler` | integer, four integers, integer | critical points, their numbers `[n, b, r, c]` and `n - b + r - c` |
-| `n_atoms`, `n_unconverged_basins` | integers | basins integrated, and those that did not converge |
+| `n_atoms`, `n_unconverged_basins` | integers | rows of the basin table (one per nucleus and per non-nuclear attractor), and the basins that did not converge |
+| `n_basins`, `multinuclear_basins`, `unassigned_nuclei` | integer, array, array | K3: the rows that are basins (a nucleus without an attractor of its own lies inside another basin and is not one); the basins that hold several nuclei (`basin`, `name`, `nuclei`, `nuclear_charge`, `N`, `q`; 1-based); the nuclei on a zero-flux surface, reported and not assigned |
 | `sum_N`, `sum_L`, `sum_G`, `sum_K` | numbers | electrons in all basins; the sums of `L = K - G`, `G`, `K` (hartree) |
 | `has_bie`, `is_4c`, `sum_E_BIE` | integer, integer, number | basin interaction energies present, four-component, their sum (hartree) |
 | `native_status`, `native_operator`, `native_reason`, `sum_E_native`, `ref_E_native`, `host_native_total`, `native_minus_host`, `native_state_matches`, `native_terms`, `native_unevaluated` | | present only for a four-component file with a native host operator record: `native_terms` maps `one_electron`, `nuclear_repulsion`, `two_electron`, `small_small_model` to `{aim, host, residual}` (hartree) |
 | `n_external_charges`, `external_charge_self_energy` | integer, number | present only when external point charges exist (hartree, signed) |
 | `grid_route` | object | present only for a density-grid result: the route record of the previous section (`route`, `status`, `release`, `blockers`, `b18`, `b19`, `recorded`, `unmet`, `nuclear_*`, `grid_minus_count`, `summary`) |
 | `n_traced_paths`, `n_path_points`, `has_approx_density`, `has_integrals` | integers | |
-| `eval_mode`, `research_grade` | `"exact"`, `"df_polish"` or `"df_only"`; 1 or 0 | a `df_only` container is not research grade and fails `--audit` (`non_research_df_only`); a density-grid route is not research grade either and is reported as experimental (`grid_route`) |
+| `eval_mode`, `research_grade` | `"exact"`, `"df_polish"` or `"df_only"`; 1 or 0 | a `df_only` container is not research grade and fails `--audit` (`non_research_df_only`); a density-grid route writes `research_grade` 0, in `/aim` and in its report group, because it is experimental (`grid_route`) |
 | `scale_factor`, `density_cutoff`, `population_tolerance`, `density_cutoff_override`, `population_tolerance_override` | numbers, integers | the effective settings (density in electrons per bohr cubed, population in electrons) |
 | `df_options` | object or `null` | the density-fitting construction options when a fit is stored |
 | `wall_sec` | number | wall time of the analysis |
