@@ -1,0 +1,361 @@
+/*
+ * test_wfx_roundtrip.c -- what aim_wfn_write_wfx3 writes, aim_wfn_load_file reads back as the same handle.
+ *
+ * The HeH+ file is a DIRAC export (Levy-Leblond RHF, PGA-WFX-2.0) with Kramers spinor blocks and a state catalog whose
+ * one-particle record is the spinor 1-RDM. The scalar handle keeps that archive, and the writer writes it back without
+ * the spinor blocks, which a scalar handle cannot hold. The loader refused the rewritten file (AIM_ERR_PARSE): with
+ * no spinor block to say otherwise it asked the selected state for a primary-orbitals link or a CI density, and the
+ * state has neither, only its SCF density as a spinor tensor. The scalar payload is that state's scalar orbitals, as it
+ * already is in the original file, so the rewritten file reads the same way.
+ *
+ * Checked on the rewritten file: it loads; it has the atoms, basis and electrons of the original and its density at
+ * eight points; the pair-density tier and the state identity are the same; every record of the archive (states, links,
+ * basis roots and maps, tensors, coverage) is equal to the original's; a second write is byte for byte the first.
+ * Controls: a scalar file round-trips; a four-component file is still refused as unsupported; a catalog whose selected
+ * state has no link is still refused.
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef AIM_SOURCE_DIR
+#  error "AIM_SOURCE_DIR names the source tree (tests/data)"
+#endif
+#ifndef AIM_BINARY_DIR
+#  error "AIM_BINARY_DIR names the scratch directory"
+#endif
+
+static int failures;
+
+static int expect(int condition, const char *message)
+{
+    if (!condition) {
+        fprintf(stderr, "FAIL: %s\n", message);
+        ++failures;
+    }
+    return condition;
+}
+
+static char *read_file(const char *path, size_t *len_out)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return NULL;
+    size_t cap = 1u << 16, len = 0;
+    char *buf = (char *)malloc(cap);
+    while (buf) {
+        size_t nr = fread(buf + len, 1u, cap - len - 1u, fp);
+        len += nr;
+        if (nr == 0 || ferror(fp)) break;
+        if (len + 1u >= cap) {
+            char *grown = (char *)realloc(buf, cap * 2u);
+            if (!grown) { free(buf); buf = NULL; break; }
+            buf = grown;
+            cap *= 2u;
+        }
+    }
+    fclose(fp);
+    if (buf) { buf[len] = '\0'; if (len_out) *len_out = len; }
+    return buf;
+}
+
+static int write_file(const char *path, const char *data, size_t len)
+{
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return 0;
+    int ok = fwrite(data, 1u, len, fp) == len;
+    return fclose(fp) == 0 && ok;
+}
+
+/* ---- the densities ----------------------------------------------------------------------------------------- */
+
+static int same_density(const aim_wfn *a, const aim_wfn *b)
+{
+    /* eight points around the two nuclei of HeH+ (H at z = +0.80, He at z = -0.20 bohr) and far from them */
+    static const double points[][3] = {
+        {0.0, 0.0, 0.80}, {0.0, 0.0, -0.20}, {0.0, 0.0, 0.30}, {0.5, 0.2, 0.10},
+        {0.0, 0.0, -1.50}, {1.0, -0.7, 0.40}, {0.0, 0.0, 3.00}, {0.2, 0.2, -0.90}};
+    int ok = 1;
+    for (size_t i = 0; i < sizeof(points) / sizeof(points[0]); ++i) {
+        double ra = NAN, rb = NAN;
+        int32_t sa = aim_eval_density_jet(a, points[i], 0, &ra, NULL, NULL, NULL);
+        int32_t sb = aim_eval_density_jet(b, points[i], 0, &rb, NULL, NULL, NULL);
+        char msg[160];
+        (void)snprintf(msg, sizeof(msg), "density at point %zu: %.17g against %.17g (status %d, %d)", i, ra, rb,
+                       (int)sa, (int)sb);
+        ok = expect(sa == AIM_OK && sb == AIM_OK && ra > 0.0 && fabs(ra - rb) <= 1e-12 * fmax(fabs(ra), 1e-10), msg) && ok;
+    }
+    return ok;
+}
+
+/* ---- the archives ------------------------------------------------------------------------------------------ */
+
+static int str_eq(const char *a, const char *b)
+{
+    return (!a || !b) ? a == b : strcmp(a, b) == 0;
+}
+
+static int dbl_eq(double a, double b)
+{
+    return a == b || fabs(a - b) <= 1e-15 * fmax(fabs(a), fabs(b));
+}
+
+#define ARCHIVE_CHECK(cond, ...) \
+    do { if (!(cond)) { char msg_[200]; (void)snprintf(msg_, sizeof(msg_), __VA_ARGS__); (void)expect(0, msg_); ++bad; } } while (0)
+
+/* The number of differences between two archives: every state, link, basis root and map, tensor record and coverage
+ * record, field by field, and the binding of the WFX orbitals */
+static int archive_differences(const aim_rdm_archive *a, const aim_rdm_archive *b)
+{
+    int bad = 0;
+    ARCHIVE_CHECK(aim_rdm_archive_state_count(a) == aim_rdm_archive_state_count(b), "state count");
+    ARCHIVE_CHECK(aim_rdm_archive_record_count(a) == aim_rdm_archive_record_count(b), "tensor record count");
+    ARCHIVE_CHECK(aim_rdm_archive_wfx_link_count(a) == aim_rdm_archive_wfx_link_count(b), "link count");
+    ARCHIVE_CHECK(aim_rdm_archive_basis_root_count(a) == aim_rdm_archive_basis_root_count(b), "basis root count");
+    ARCHIVE_CHECK(aim_rdm_archive_basis_map_count(a) == aim_rdm_archive_basis_map_count(b), "basis map count");
+    ARCHIVE_CHECK(aim_rdm_archive_coverage_count(a) == aim_rdm_archive_coverage_count(b), "coverage count");
+    const char *ida = NULL, *idb = NULL;
+    int ra = aim_rdm_archive_get_wfx_orbital_basis_id(a, &ida), rb = aim_rdm_archive_get_wfx_orbital_basis_id(b, &idb);
+    ARCHIVE_CHECK(ra == rb && (ra != AIM_OK || str_eq(ida, idb)), "orbital basis binding");
+
+    for (size_t i = 0; i < aim_rdm_archive_state_count(a) && i < aim_rdm_archive_state_count(b); ++i) {
+        aim_rdm_state x, y;
+        ARCHIVE_CHECK(aim_rdm_archive_state_info(a, i, &x) == AIM_OK && aim_rdm_archive_state_info(b, i, &y) == AIM_OK,
+                      "state %zu readable", i);
+        if (bad) return bad;
+        ARCHIVE_CHECK(x.state_id == y.state_id && x.has_native_root == y.has_native_root && x.native_root == y.native_root &&
+                      x.root_index_base == y.root_index_base && x.root_resolved == y.root_resolved, "state %zu root", i);
+        ARCHIVE_CHECK(str_eq(x.producer, y.producer) && str_eq(x.method, y.method) && str_eq(x.symmetry, y.symmetry) &&
+                      str_eq(x.spin_sector, y.spin_sector) && str_eq(x.label, y.label) &&
+                      str_eq(x.ensemble_label, y.ensemble_label) && str_eq(x.data_status, y.data_status),
+                      "state %zu text", i);
+        ARCHIVE_CHECK(x.has_ensemble_id == y.has_ensemble_id && x.ensemble_id == y.ensemble_id &&
+                      x.has_ensemble_member == y.has_ensemble_member && x.ensemble_member == y.ensemble_member &&
+                      x.has_multiplicity == y.has_multiplicity && x.multiplicity == y.multiplicity &&
+                      x.has_spin_projection == y.has_spin_projection && dbl_eq(x.spin_projection, y.spin_projection) &&
+                      x.has_energy == y.has_energy && dbl_eq(x.energy, y.energy) &&
+                      x.has_ensemble_weight == y.has_ensemble_weight && dbl_eq(x.ensemble_weight, y.ensemble_weight) &&
+                      x.solved == y.solved && x.converged == y.converged && x.selected == y.selected,
+                      "state %zu numbers", i);
+    }
+    for (size_t i = 0; i < aim_rdm_archive_wfx_link_count(a) && i < aim_rdm_archive_wfx_link_count(b); ++i) {
+        aim_rdm_wfx_link x, y;
+        ARCHIVE_CHECK(aim_rdm_archive_wfx_link_info(a, i, &x) == AIM_OK && aim_rdm_archive_wfx_link_info(b, i, &y) == AIM_OK,
+                      "link %zu readable", i);
+        if (bad) return bad;
+        ARCHIVE_CHECK(x.state_id == y.state_id && x.record_id == y.record_id && x.rank == y.rank &&
+                      x.wfx_ordinal == y.wfx_ordinal && str_eq(x.density_kind, y.density_kind) &&
+                      str_eq(x.storage, y.storage), "link %zu", i);
+    }
+    for (size_t i = 0; i < aim_rdm_archive_basis_root_count(a) && i < aim_rdm_archive_basis_root_count(b); ++i) {
+        aim_rdm_basis_root x, y;
+        ARCHIVE_CHECK(aim_rdm_archive_basis_root_info(a, i, &x) == AIM_OK && aim_rdm_archive_basis_root_info(b, i, &y) == AIM_OK,
+                      "basis root %zu readable", i);
+        if (bad) return bad;
+        ARCHIVE_CHECK(str_eq(x.basis_id, y.basis_id) && x.n_functions == y.n_functions, "basis root %zu", i);
+    }
+    for (size_t i = 0; i < aim_rdm_archive_basis_map_count(a) && i < aim_rdm_archive_basis_map_count(b); ++i) {
+        aim_rdm_basis_map x, y;
+        ARCHIVE_CHECK(aim_rdm_archive_basis_map_info(a, i, &x) == AIM_OK && aim_rdm_archive_basis_map_info(b, i, &y) == AIM_OK,
+                      "basis map %zu readable", i);
+        if (bad) return bad;
+        int same_shape = str_eq(x.basis_id, y.basis_id) && str_eq(x.parent_basis_id, y.parent_basis_id) &&
+                         x.state_id == y.state_id && x.n_parent_functions == y.n_parent_functions &&
+                         x.n_functions == y.n_functions && (x.coefficients_imag == NULL) == (y.coefficients_imag == NULL) &&
+                         (x.active_to_parent == NULL) == (y.active_to_parent == NULL);
+        ARCHIVE_CHECK(same_shape, "basis map %zu header", i);
+        for (size_t k = 0; same_shape && k < (size_t)(x.n_parent_functions * x.n_functions); ++k)
+            ARCHIVE_CHECK(dbl_eq(x.coefficients_real[k], y.coefficients_real[k]) &&
+                          (!x.coefficients_imag || dbl_eq(x.coefficients_imag[k], y.coefficients_imag[k])),
+                          "basis map %zu value %zu", i, k);
+        for (size_t k = 0; same_shape && x.active_to_parent && k < (size_t)x.n_functions; ++k)
+            ARCHIVE_CHECK(x.active_to_parent[k] == y.active_to_parent[k], "basis map %zu active index %zu", i, k);
+    }
+    for (size_t i = 0; i < aim_rdm_archive_record_count(a) && i < aim_rdm_archive_record_count(b); ++i) {
+        aim_rdm_record x, y;
+        ARCHIVE_CHECK(aim_rdm_archive_record_info(a, i, &x) == AIM_OK && aim_rdm_archive_record_info(b, i, &y) == AIM_OK,
+                      "record %zu readable", i);
+        if (bad) return bad;
+        int same_shape = x.record_id == y.record_id && x.bra_state_id == y.bra_state_id &&
+                         x.ket_state_id == y.ket_state_id && x.rank == y.rank && x.n_axes == y.n_axes &&
+                         x.value_count == y.value_count && (x.imag_values == NULL) == (y.imag_values == NULL);
+        ARCHIVE_CHECK(same_shape, "record %zu header", i);
+        for (size_t k = 0; same_shape && k < x.n_axes; ++k)
+            ARCHIVE_CHECK(str_eq(x.species_by_axis[k], y.species_by_axis[k]) && str_eq(x.basis_by_axis[k], y.basis_by_axis[k]) &&
+                          str_eq(x.spin_component_by_axis[k], y.spin_component_by_axis[k]) && x.dimensions[k] == y.dimensions[k],
+                          "record %zu axis %zu", i, k);
+        for (size_t k = 0; same_shape && k < x.value_count; ++k)
+            ARCHIVE_CHECK(dbl_eq(x.real_values[k], y.real_values[k]) && (!x.imag_values || dbl_eq(x.imag_values[k], y.imag_values[k])),
+                          "record %zu value %zu", i, k);
+        ARCHIVE_CHECK(str_eq(x.density_kind, y.density_kind) && str_eq(x.normalization, y.normalization) &&
+                      str_eq(x.basis_scope, y.basis_scope) && str_eq(x.representation, y.representation) &&
+                      str_eq(x.index_convention, y.index_convention) && str_eq(x.metric_convention, y.metric_convention) &&
+                      str_eq(x.source_index_convention, y.source_index_convention) && str_eq(x.label, y.label),
+                      "record %zu conventions", i);
+        ARCHIVE_CHECK(x.has_trace == y.has_trace && dbl_eq(x.trace_real, y.trace_real) && dbl_eq(x.trace_imag, y.trace_imag) &&
+                      x.has_expected_trace == y.has_expected_trace && dbl_eq(x.expected_trace_real, y.expected_trace_real) &&
+                      dbl_eq(x.expected_trace_imag, y.expected_trace_imag) && dbl_eq(x.trace_tolerance, y.trace_tolerance) &&
+                      x.trace_verified == y.trace_verified, "record %zu traces", i);
+    }
+    for (size_t i = 0; i < aim_rdm_archive_coverage_count(a) && i < aim_rdm_archive_coverage_count(b); ++i) {
+        aim_rdm_coverage x, y;
+        ARCHIVE_CHECK(aim_rdm_archive_coverage_info(a, i, &x) == AIM_OK && aim_rdm_archive_coverage_info(b, i, &y) == AIM_OK,
+                      "coverage %zu readable", i);
+        if (bad) return bad;
+        int same_shape = x.state_id == y.state_id && x.rank == y.rank && x.species_count == y.species_count &&
+                         str_eq(x.density_kind, y.density_kind) && str_eq(x.status, y.status) && str_eq(x.reason, y.reason);
+        ARCHIVE_CHECK(same_shape, "coverage %zu", i);
+        for (size_t k = 0; same_shape && k < x.species_count; ++k)
+            ARCHIVE_CHECK(str_eq(x.species_by_leg[k], y.species_by_leg[k]), "coverage %zu leg %zu", i, k);
+    }
+    return bad;
+}
+
+/* Who the state is: every field of its catalog identity. wfx_state and density_kind are left out on purpose: they say which
+ * legacy <State Specific 1-RDMs> block the first load took the density from (state 1, CI_UNRELAXED here), and the
+ * rewritten file carries the natural orbitals of that block, not the block, so a reload reports 0 and the default. The
+ * density is the same either way (compared above). */
+static int same_identity(const aim_wfn *a, const aim_wfn *b)
+{
+    aim_wfx_state_identity x, y;
+    if (aim_wfn_get_wfx_state_identity(a, &x) != AIM_OK || aim_wfn_get_wfx_state_identity(b, &y) != AIM_OK) return 0;
+    return x.state_id == y.state_id && x.native_root == y.native_root && x.native_root_index_base == y.native_root_index_base &&
+           x.native_root_resolved == y.native_root_resolved &&
+           x.identity_record_present == y.identity_record_present && x.solved == y.solved && x.converged == y.converged &&
+           x.selected == y.selected && x.has_native_root == y.has_native_root && x.has_energy == y.has_energy &&
+           dbl_eq(x.energy_hartree, y.energy_hartree) && x.has_multiplicity == y.has_multiplicity &&
+           x.multiplicity == y.multiplicity && x.has_spin_projection == y.has_spin_projection &&
+           x.has_ensemble_id == y.has_ensemble_id && x.ensemble_id == y.ensemble_id &&
+           x.has_ensemble_member == y.has_ensemble_member && x.ensemble_member == y.ensemble_member &&
+           x.has_ensemble_weight == y.has_ensemble_weight && dbl_eq(x.ensemble_weight, y.ensemble_weight) &&
+           str_eq(x.producer, y.producer) && str_eq(x.method, y.method) && str_eq(x.symmetry, y.symmetry) &&
+           str_eq(x.spin_sector, y.spin_sector) && str_eq(x.state_label, y.state_label) &&
+           str_eq(x.ensemble_label, y.ensemble_label) && str_eq(x.data_status, y.data_status);
+}
+
+/* ---- the round trips --------------------------------------------------------------------------------------- */
+
+/* Loads `source`, writes it, reloads it and compares: the handle, the density, the archive and the second write.
+ * `with_archive` says whether the file carries a state catalog to compare. */
+static int round_trip(const char *label, const char *source, int with_archive)
+{
+    const char *first = AIM_BINARY_DIR "/wfx_roundtrip_first.wfx";
+    const char *second = AIM_BINARY_DIR "/wfx_roundtrip_second.wfx";
+    char msg[256];
+    int32_t status = AIM_OK;
+    aim_wfn *w0 = aim_wfn_load_file(source, NULL, NULL, NULL, &status);
+    (void)snprintf(msg, sizeof(msg), "%s: load the original (status %d)", label, (int)status);
+    if (!expect(w0 != NULL && status == AIM_OK, msg)) return 0;
+
+    (void)remove(first);
+    (void)remove(second);
+    (void)snprintf(msg, sizeof(msg), "%s: aim_wfn_write_wfx3", label);
+    int ok = expect(aim_wfn_write_wfx3(w0, first) == AIM_OK, msg);
+    aim_wfn *w1 = ok ? aim_wfn_load_file(first, NULL, NULL, NULL, &status) : NULL;
+    (void)snprintf(msg, sizeof(msg), "%s: the rewritten file loads (status %d)", label, (int)status);
+    ok = expect(w1 != NULL && status == AIM_OK, msg) && ok;
+    if (w1) {
+        (void)snprintf(msg, sizeof(msg), "%s: atoms, basis and electrons are those of the original", label);
+        ok = expect(aim_wfn_natoms(w0) == aim_wfn_natoms(w1) && aim_wfn_nao(w0) == aim_wfn_nao(w1) &&
+                    fabs(aim_wfn_nelec(w0) - aim_wfn_nelec(w1)) <= 1e-12, msg) && ok;
+        ok = same_density(w0, w1) && ok;
+
+        int32_t tier0 = -1, tier1 = -1;
+        (void)snprintf(msg, sizeof(msg), "%s: the pair-density tier is the original's", label);
+        ok = expect(aim_wfn_xc_info(w0, &tier0, NULL, NULL) == AIM_OK && aim_wfn_xc_info(w1, &tier1, NULL, NULL) == AIM_OK &&
+                    tier0 == tier1, msg) && ok;
+        (void)snprintf(msg, sizeof(msg), "%s: the state identity is the original's", label);
+        ok = expect(same_identity(w0, w1), msg) && ok;
+
+        aim_rdm_archive *a0 = NULL, *a1 = NULL;
+        int32_t c0 = aim_wfn_rdm_archive_copy(w0, &a0), c1 = aim_wfn_rdm_archive_copy(w1, &a1);
+        (void)snprintf(msg, sizeof(msg), "%s: the archive %s", label, with_archive ? "is carried" : "is absent as in the original");
+        ok = expect(with_archive ? (c0 == AIM_OK && c1 == AIM_OK && a0 && a1) : (c0 == c1 && !a0 == !a1), msg) && ok;
+        if (a0 && a1) ok = expect(archive_differences(a0, a1) == 0, "every record of the archive equals the original's") && ok;
+        aim_rdm_archive_destroy(a0);
+        aim_rdm_archive_destroy(a1);
+
+        /* a second write of the reloaded handle is the first write, byte for byte */
+        size_t n1 = 0, n2 = 0;
+        char *t1 = read_file(first, &n1), *t2 = NULL;
+        (void)snprintf(msg, sizeof(msg), "%s: write the reloaded handle", label);
+        ok = expect(aim_wfn_write_wfx3(w1, second) == AIM_OK, msg) && ok;
+        t2 = read_file(second, &n2);
+        (void)snprintf(msg, sizeof(msg), "%s: a second write is byte for byte the first (%zu and %zu bytes)", label, n1, n2);
+        ok = expect(t1 && t2 && n1 == n2 && memcmp(t1, t2, n1) == 0, msg) && ok;
+        free(t1);
+        free(t2);
+    }
+    aim_wfn_destroy(w0);
+    aim_wfn_destroy(w1);
+    (void)remove(first);
+    (void)remove(second);
+    return ok;
+}
+
+/* the text with the first <tag> ... </tag> block removed, tags included; NULL when it is absent */
+static char *without_block(const char *text, const char *tag)
+{
+    char open[128], close[128];
+    (void)snprintf(open, sizeof(open), "<%s>", tag);
+    (void)snprintf(close, sizeof(close), "</%s>", tag);
+    const char *a = strstr(text, open);
+    const char *b = a ? strstr(a, close) : NULL;
+    if (!a || !b) return NULL;
+    b += strlen(close);
+    if (*b == '\n') ++b;
+    char *out = (char *)malloc(strlen(text) + 1u);
+    if (!out) return NULL;
+    memcpy(out, text, (size_t)(a - text));
+    strcpy(out + (a - text), b);
+    return out;
+}
+
+int main(void)
+{
+    const char *heh = AIM_SOURCE_DIR "/tests/data/heh_dirac_ll_rhf.wfx";
+    const char *scratch = AIM_BINARY_DIR "/wfx_roundtrip_variant.wfx";
+    char msg[256];
+
+    /* the DIRAC HeH+ export: spinor blocks, a catalog, the Kramers 1-RDM tensor */
+    (void)round_trip("HeH+ (DIRAC, spinor blocks and catalog)", heh, 1);
+    /* a scalar file: nothing changes for it */
+    (void)round_trip("water (scalar)", AIM_SOURCE_DIR "/tests/data/h2o_rhf_631gs.wfx", 0);
+
+    /* a four-component file is still not a scalar handle */
+    int32_t status = AIM_OK;
+    aim_wfn *w4 = aim_wfn_load_file(AIM_SOURCE_DIR "/tests/data/tilted_gaussian_pair_4c.wfx", NULL, NULL, NULL, &status);
+    (void)snprintf(msg, sizeof(msg), "a four-component file is refused as unsupported (status %d)", (int)status);
+    (void)expect(w4 == NULL && status == AIM_ERR_UNSUPPORTED, msg);
+    aim_wfn_destroy(w4);
+
+    /* the rule that now accepts the rewritten file is not a rule that accepts any catalog: the selected state of a
+     * rewritten file whose only link is removed has no scalar density to read and is still refused */
+    const char *first = AIM_BINARY_DIR "/wfx_roundtrip_unlinked_source.wfx";
+    aim_wfn *w0 = aim_wfn_load_file(heh, NULL, NULL, NULL, &status);
+    char *text = (w0 && aim_wfn_write_wfx3(w0, first) == AIM_OK) ? read_file(first, NULL) : NULL;
+    char *unlinked = text ? without_block(text, "AIM RDM Block Link") : NULL;
+    int made = unlinked != NULL && write_file(scratch, unlinked, strlen(unlinked));
+    (void)expect(made, "write the rewritten file without the link of its selected state");
+    if (made) {
+        aim_wfn *wu = aim_wfn_load_file(scratch, NULL, NULL, NULL, &status);
+        (void)snprintf(msg, sizeof(msg), "a selected state without any one-particle link is refused (status %d)", (int)status);
+        (void)expect(wu == NULL && status == AIM_ERR_PARSE, msg);
+        aim_wfn_destroy(wu);
+    }
+    free(text);
+    free(unlinked);
+    aim_wfn_destroy(w0);
+    (void)remove(first);
+    (void)remove(scratch);
+
+    if (failures) return 1;
+    printf("PASS: test_wfx_roundtrip (a rewritten file reloads as the same handle).\n");
+    return 0;
+}
