@@ -1,0 +1,244 @@
+/*
+ * test_bie_partition.c - every table of basin energies names its partition.
+ *
+ * The energy of a molecule is one number; the energy of a basin is not: two partitions of it are in the code, both
+ * summing to the energy, and their rows differ basin by basin (CONVENTIONS.md, partitions of the BIE):
+ *   punctured_maxwell_ray       the canonical BIE of Section 3, the field energy located in the basin, by the ray integrator
+ *   topological_component_sum   the energy that follows the charges, the electron owning what it feels, on natural-flow basins
+ * Helium and a hydride 7 bohr apart have both in closed form to a few mhartree, so the test pins what the label means.
+ *   1. the default of a molecule of two atoms with a maximum on each is punctured_maxwell_ray, that of a molecule of three
+ *      atoms and of a density cutoff is topological_component_sum; the topological rows are the component sum of the
+ *      atom pair in closed form, the ray rows differ from them by half a hartree each way, and the sums agree;
+ *   2. aim refine --basins gives punctured_maxwell_ray, whatever the table it replaces was;
+ *   3. a file without energies has no partition; a name that is not one is refused; removing the attribute leaves
+ *      the partition that the datasets imply, marked inferred;
+ *   4. the WFX and JSON containers keep it, and the four-component rows are topological_component_sum.
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim.h"
+#include "aim_test_threads.h"
+#include "basins_k3_fixtures.h"
+#include "bie_partition_fixtures.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_WIN32)
+#  include <process.h>
+#  define AIM_TEST_PID() ((int)_getpid())
+#else
+#  include <unistd.h>
+#  define AIM_TEST_PID() ((int)getpid())
+#endif
+
+static int g_failures = 0;
+#define CHECK(cond, msg) \
+    do { if (!(cond)) { fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg)); ++g_failures; } } while (0)
+
+static void scratch(char *out, size_t cap, const char *name)
+{
+    (void)snprintf(out, cap, "%s/bp_%d_%s", AIM_BINARY_DIR, AIM_TEST_PID(), name);
+}
+
+static int partition_is(const char *h5, const char *expected, int32_t expected_inferred)
+{
+    char name[64] = {0};
+    int32_t inferred = -1;
+    return aim_h5_read_bie_partition(h5, name, sizeof(name), &inferred) == AIM_OK && strcmp(name, expected) == 0 &&
+           inferred == expected_inferred;
+}
+
+static void helium_and_hydride(aim_ctx *ctx)
+{
+    char wfx[1024], h5_ray[1024], h5_top[1024];
+    scratch(wfx, sizeof(wfx), "hehyd.wfx");
+    scratch(h5_ray, sizeof(h5_ray), "hehyd_ray.aimh5");
+    scratch(h5_top, sizeof(h5_top), "hehyd_top.aimh5");
+    (void)remove(h5_ray); (void)remove(h5_top);
+    CHECK(bp_write_he_hydride(wfx) && aim_wfx_to_h5(wfx, h5_ray) == AIM_OK && aim_wfx_to_h5(wfx, h5_top) == AIM_OK,
+          "write the helium and hydride fixture");
+
+    int32_t n_cps = 0, n_rows = 0;
+    CHECK(aim_h5_run_project(ctx, h5_ray, AIM_H5_BIE_ON, 1, &n_cps, &n_rows) == AIM_OK && n_rows == 2,
+          "the default run of two atoms, a maximum on each");
+    CHECK(partition_is(h5_ray, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0),
+          "two atoms with a maximum on each: the ray integrator, the punctured-Maxwell partition");
+
+    aim_h5_project_options opt;
+    memset(&opt, 0, sizeof(opt));
+    opt.compute_bie = AIM_H5_BIE_ON;
+    opt.populate_integrals = 1;
+    opt.scale_factor = 1.0;
+    opt.density_cutoff = 1e-12; /* a density cutoff selects the topological integrator */
+    CHECK(aim_h5_run_project_ext(ctx, h5_top, &opt, &n_cps, &n_rows) == AIM_OK && n_rows == 2,
+          "the run with a density cutoff");
+    CHECK(partition_is(h5_top, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0),
+          "a density cutoff: the topological integrator, the component sum");
+
+    aim_atom_result ray[2], top[2];
+    int32_t n = 0, has_bie = 0;
+    memset(ray, 0, sizeof(ray)); memset(top, 0, sizeof(top));
+    CHECK(aim_h5_read_basins(h5_ray, &n, &has_bie, 2, ray, NULL) == AIM_OK && n == 2 && has_bie == 1 &&
+          aim_h5_read_basins(h5_top, &n, &has_bie, 2, top, NULL) == AIM_OK && n == 2 && has_bie == 1, "read both tables");
+
+    /* The component sum in closed form. For a closed-shell pair in a normalized s Gaussian of exponent a: T = 3 a,
+     * <1/r> = 2 sqrt(2 a / pi), the Hartree energy half rho Phi is 2 J and the exchange -J with J = 2 sqrt(a / pi).
+     * He (Z = 2, a = 2) and H- (Z = 1, a = 0.5) at R = 7: the electrons of an atom feel both nuclei, the Hartree half
+     * and the nuclear repulsion half are shared, and the interaction of the atoms is only through those. */
+    {
+        const double pi = 3.14159265358979323846, R = 7.0;
+        const double a[2] = {2.0, 0.5}, Z[2] = {2.0, 1.0};
+        double e_top[2];
+        for (int i = 0; i < 2; ++i) {
+            const double j = 2.0 * sqrt(a[i] / pi);
+            e_top[i] = 3.0 * a[i]
+                     - Z[i] * 2.0 * 2.0 * sqrt(2.0 * a[i] / pi)  /* the pair with its own nucleus */
+                     - Z[1 - i] * 2.0 / R                         /* the pair with the other nucleus */
+                     + 2.0 * j + 0.5 * 2.0 * 2.0 / R             /* half the Hartree energy, own and shared */
+                     - j                                          /* exchange of the pair */
+                     + 0.5 * Z[0] * Z[1] / R;                     /* half the nuclear repulsion */
+        }
+        printf("helium and hydride: component sum closed form He %.6f H- %.6f, integrated He %.6f H- %.6f; "
+               "ray He %.6f H- %.6f\n", e_top[0], e_top[1], top[0].E_BIE, top[1].E_BIE, ray[0].E_BIE, ray[1].E_BIE);
+        CHECK(fabs(top[0].E_BIE - e_top[0]) < 3e-3 && fabs(top[1].E_BIE - e_top[1]) < 3e-3,
+              "the topological rows are the component sum of the pair in closed form");
+    }
+    /* Both are partitions of the energy: the sums agree. The rows do not: the energy that follows the field and the
+     * energy that follows the charges give the atoms half a hartree each way. */
+    CHECK(fabs((ray[0].E_BIE + ray[1].E_BIE) - (top[0].E_BIE + top[1].E_BIE)) < 5e-3,
+          "the two partitions sum to the same energy");
+    CHECK(fabs(ray[0].E_BIE - top[0].E_BIE) > 0.3 && fabs(ray[1].E_BIE - top[1].E_BIE) > 0.3 &&
+          ray[0].E_BIE > top[0].E_BIE && ray[1].E_BIE < top[1].E_BIE,
+          "the rows of the two partitions are not comparable: half a hartree from helium to the hydride");
+
+    /* aim refine --basins: the ray integrator, so the partition of the table it writes is the punctured-Maxwell one */
+    {
+        const int32_t both[2] = {1, 2};
+        aim_h5_project_options ref;
+        memset(&ref, 0, sizeof(ref));
+        ref.compute_bie = AIM_H5_BIE_ON;
+        ref.scale_factor = 1.0;
+        ref.n_selected_basins = 2;
+        ref.selected_basins = both;
+        CHECK(aim_h5_run_project_ext(ctx, h5_top, &ref, &n_cps, &n_rows) == AIM_OK && n_rows == 2,
+              "refine both basins of the topological file");
+        CHECK(partition_is(h5_top, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0),
+              "aim refine --basins writes the punctured-Maxwell partition over the component sum");
+        aim_atom_result back[2];
+        memset(back, 0, sizeof(back));
+        CHECK(aim_h5_read_basins(h5_top, &n, &has_bie, 2, back, NULL) == AIM_OK && n == 2 &&
+              fabs(back[0].E_BIE - ray[0].E_BIE) < 5e-3 && fabs(back[1].E_BIE - ray[1].E_BIE) < 5e-3,
+              "the refined rows are the rows of the ray integrator");
+    }
+
+    /* the attribute is the record; without it the datasets imply the partition, and the file says it was inferred */
+    char name[64];
+    CHECK(aim_h5_write_bie_partition(h5_ray, "not_a_partition") == AIM_ERR_ARG, "a name that is not a partition is refused");
+    CHECK(aim_h5_write_bie_partition(h5_ray, NULL) == AIM_OK &&
+          partition_is(h5_ray, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 1),
+          "without the attribute the table of e_intra alone is the ray integrator's, inferred");
+    CHECK(aim_h5_write_bie_partition(h5_ray, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY) == AIM_OK &&
+          partition_is(h5_ray, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0), "and it can be recorded again");
+    CHECK(aim_h5_read_bie_partition(h5_ray, name, 8, NULL) == AIM_ERR_ARG, "a buffer that cannot hold a name is refused");
+
+    /* a run without energies has none */
+    char h5_off[1024];
+    scratch(h5_off, sizeof(h5_off), "hehyd_off.aimh5");
+    (void)remove(h5_off);
+    CHECK(aim_wfx_to_h5(wfx, h5_off) == AIM_OK &&
+          aim_h5_run_project(ctx, h5_off, AIM_H5_BIE_OFF, 0, &n_cps, &n_rows) == AIM_OK, "a run without the BIE");
+    CHECK(aim_h5_read_bie_partition(h5_off, name, sizeof(name), NULL) == AIM_ERR_UNSUPPORTED && name[0] == '\0',
+          "a project without energies has no partition");
+
+    (void)remove(wfx); (void)remove(h5_ray); (void)remove(h5_top); (void)remove(h5_off);
+}
+
+static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
+{
+    char wfx[1024], h5[1024], wfx2[1024], h5b[1024], js[1024], h5c[1024];
+    scratch(wfx, sizeof(wfx), "pair.wfx");
+    scratch(h5, sizeof(h5), "pair.aimh5");
+    scratch(wfx2, sizeof(wfx2), "pair_back.wfx");
+    scratch(h5b, sizeof(h5b), "pair_back.aimh5");
+    scratch(js, sizeof(js), "pair.json");
+    scratch(h5c, sizeof(h5c), "pair_json.aimh5");
+    (void)remove(h5); (void)remove(h5b); (void)remove(h5c);
+    CHECK(k3_write_shoulder_pair(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK, "write the three-nucleus fixture");
+    int32_t n_cps = 0, n_rows = 0;
+    CHECK(aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 1, &n_cps, &n_rows) == AIM_OK && n_rows == 3,
+          "the default run of three atoms");
+    CHECK(partition_is(h5, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0),
+          "a molecule of more than two atoms: the topological integrator, the component sum");
+
+    CHECK(aim_h5_to_wfx(h5, wfx2) == AIM_OK && aim_wfx_to_h5(wfx2, h5b) == AIM_OK &&
+          partition_is(h5b, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0), "the WFX container keeps the partition");
+    FILE *fp = fopen(wfx2, "rb");
+    char text[65536] = {0};
+    if (fp) { (void)fread(text, 1, sizeof(text) - 1, fp); fclose(fp); }
+    CHECK(strstr(text, "bie_partition topological_component_sum") != NULL, "the WFX results summary names it");
+    CHECK(aim_convert_container(h5, js) == AIM_OK && aim_convert_container(js, h5c) == AIM_OK &&
+          partition_is(h5c, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0), "the JSON container keeps the partition");
+    fp = fopen(js, "rb");
+    char *json = (char *)calloc(1, 4u << 20);
+    if (fp && json) { (void)fread(json, 1, (4u << 20) - 1, fp); }
+    if (fp) fclose(fp);
+    CHECK(json && strstr(json, "\"partition\": \"topological_component_sum\"") != NULL,
+          "the JSON table of the basins carries a partition field");
+    free(json);
+
+    /* refine one basin: the ray integrator */
+    const int32_t only_far[1] = {3};
+    aim_h5_project_options ref;
+    memset(&ref, 0, sizeof(ref));
+    ref.compute_bie = AIM_H5_BIE_ON;
+    ref.scale_factor = 1.0;
+    ref.n_selected_basins = 1;
+    ref.selected_basins = only_far;
+    CHECK(aim_h5_run_project_ext(ctx, h5b, &ref, &n_cps, &n_rows) == AIM_OK &&
+          partition_is(h5b, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0), "refine of a molecule of three atoms");
+
+    (void)remove(wfx); (void)remove(wfx2); (void)remove(h5); (void)remove(h5b); (void)remove(js); (void)remove(h5c);
+}
+
+static void four_component(aim_ctx *ctx)
+{
+    char wfx[1024], h5[1024];
+    scratch(wfx, sizeof(wfx), "dirac.wfx");
+    scratch(h5, sizeof(h5), "dirac.aimh5");
+    (void)remove(h5);
+    CHECK(k3_write_shoulder_proton_4c(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK, "write the four-component fixture");
+    int32_t n_cps = 0, n_rows = 0;
+    CHECK(aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 0, &n_cps, &n_rows) == AIM_OK,
+          "the four-component run with the BIE");
+    CHECK(partition_is(h5, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0),
+          "the four-component rows are the electron-centred component sum");
+    (void)remove(wfx); (void)remove(h5);
+}
+
+int main(void)
+{
+    if (!aim_has_hdf5()) {
+        printf("bie_partition: HDF5 is not available; nothing to test\n");
+        return 0;
+    }
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OPENMP, AIM_TEST_THREAD_COUNT);
+    if (!ctx) {
+        fprintf(stderr, "FAIL: context\n");
+        return 1;
+    }
+    helium_and_hydride(ctx);
+    molecule_of_three_atoms_and_containers(ctx);
+    four_component(ctx);
+    aim_ctx_destroy(ctx);
+    if (g_failures) {
+        fprintf(stderr, "bie_partition: %d check(s) failed\n", g_failures);
+        return 1;
+    }
+    printf("bie_partition: all checks passed\n");
+    return 0;
+}

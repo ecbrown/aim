@@ -3635,6 +3635,99 @@ int32_t aim_h5_read_multinuclear_basins(
     return AIM_OK;
 }
 
+static int aim_h5_bie_partition_known(const char *name)
+{
+    return name && (strcmp(name, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY) == 0 ||
+                    strcmp(name, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM) == 0);
+}
+
+int32_t aim_h5_write_bie_partition(const char *h5_path, const char *partition)
+{
+    if (!h5_path || !*h5_path) return AIM_ERR_ARG;
+    const int clear = (!partition || !*partition);
+    if (!clear && !aim_h5_bie_partition_known(partition)) return AIM_ERR_ARG;
+    if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0; int32_t rc = AIM_OK;
+    hid_t g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    int labelled = 0, ok = 1;
+    if (g_aim >= 0) {
+        char cnb_grp[8];
+        const char *names[2] = {"basins", aim_h5_compat_name(g_aim, "bie", cnb_grp, sizeof(cnb_grp))};
+        for (int k = 0; k < 2; ++k) {
+            hid_t grp = aim_h5_h5_group_open_opt(g_aim, names[k]);
+            if (grp < 0) continue;
+            if (clear) {
+                if (H5Aexists(grp, "partition") > 0) (void)H5Adelete(grp, "partition");
+            } else if (aim_h5_h5_replace_str_attr(grp, "partition", partition)) {
+                if (k == 0) labelled = 1;
+            } else {
+                ok = 0;
+            }
+            H5Gclose(grp);
+        }
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    if (g_aim < 0 && rc == AIM_OK) rc = AIM_ERR_IO;
+    if (rc != AIM_OK) return rc;
+    if (!ok) return AIM_ERR_IO;
+    return (clear || labelled) ? AIM_OK : AIM_ERR_PARSE;
+}
+
+int32_t aim_h5_read_bie_partition(
+    const char *h5_path, char *out, size_t capacity, int32_t *inferred_out)
+{
+    if (!h5_path || !*h5_path || !out || capacity < 32u) return AIM_ERR_ARG;
+    out[0] = '\0';
+    if (inferred_out) *inferred_out = 0;
+    if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0; int32_t open_rc = AIM_ERR_IO;
+    hid_t g_aim = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &open_rc);
+    int32_t rc = AIM_ERR_UNSUPPORTED;
+    if (g_aim >= 0) {
+        int32_t has_bie = 0;
+        const int have_flag = aim_h5_h5_get_i32_scalar(g_aim, "has_bie", &has_bie);
+        char cnb_grp[8];
+        hid_t gbie = aim_h5_h5_group_open_opt(g_aim, aim_h5_compat_name(g_aim, "bie", cnb_grp, sizeof(cnb_grp)));
+        hid_t gbas = aim_h5_h5_group_open_opt(g_aim, "basins");
+        if ((have_flag && has_bie) || (!have_flag && gbie >= 0)) {
+            char name[64] = {0};
+            if ((gbie >= 0 && aim_h5_h5_get_str_attr(gbie, "partition", name, sizeof(name)) && aim_h5_bie_partition_known(name)) ||
+                (gbas >= 0 && aim_h5_h5_get_str_attr(gbas, "partition", name, sizeof(name)) && aim_h5_bie_partition_known(name))) {
+                (void)snprintf(out, capacity, "%s", name);
+                rc = AIM_OK;
+            } else if (gbie >= 0) {
+                /* written before the partition was recorded: the datasets imply it */
+                int32_t is4c = 0;
+                const int topological = aim_h5_h5_link_exists(gbie, "V_ne_electron") ||
+                                        aim_h5_h5_link_exists(gbie, "4c_E_coulomb") ||
+                                        (aim_h5_h5_get_i32_scalar(gbie, "is_four_component", &is4c) && is4c);
+                if (topological || aim_h5_h5_link_exists(gbie, "e_intra")) {
+                    (void)snprintf(out, capacity, "%s", topological ? AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM
+                                                                    : AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY);
+                    if (inferred_out) *inferred_out = 1;
+                    rc = AIM_OK;
+                }
+            }
+        }
+        if (gbie >= 0) H5Gclose(gbie);
+        if (gbas >= 0) H5Gclose(gbas);
+    } else {
+        rc = open_rc != AIM_OK ? open_rc : AIM_ERR_UNSUPPORTED;
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
 int32_t aim_h5_read_project_refusal(
     const char *h5_path, char *code_out, size_t code_capacity,
     char *reason_out, size_t reason_capacity, int32_t *n_degenerate_out)
@@ -5960,6 +6053,9 @@ static int32_t aim_h5_run_project_4c(
                 bie4.atoms_4c = a4c;
                 bie4.report_4c = &rep4c;
                 rc = aim_h5_write_bie(h5_path, &bie4);
+                /* the four-component rows are the electron-centred component sum on the natural-flow basins */
+                if (rc == AIM_OK && aim_h5_write_bie_partition(h5_path, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM) == AIM_ERR_IO)
+                    rc = AIM_ERR_IO;
                 if (rc == AIM_OK) {
                     const char *operator_name = source_op == AIM_4C_BIE_COULOMB ? "4C-DC" :
                                                 source_op == AIM_4C_BIE_GAUNT ? "4C-DCG" : "4C-DCB";
@@ -7179,6 +7275,9 @@ static int32_t aim_h5_run_project_selected_core(
     int32_t got_bie = try_bie;
     int32_t n_out_basins = nat;
     int32_t rc_bas = AIM_OK;
+    /* the partition of the energy of the rows: the ray integrator (a subset, a molecule of two atoms with a maximum on
+     * each) gives the punctured-Maxwell one; the topological integrator below the component sum */
+    const char *bie_partition = AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY;
     aim_now_ts(&tb0);
     int32_t n_real_atoms = 0;
     for (int32_t a = 0; a < nat; ++a) {
@@ -7307,6 +7406,7 @@ static int32_t aim_h5_run_project_selected_core(
         free(host_nuc);
         free(row_atom);
     } else if (eval_wfn->nelec <= 1e-14) {
+        bie_partition = AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM; /* only the nuclear halves are there */
         for (int32_t a = 0; a < nat; ++a) {
             double vnn_a = aim_h5_vnn_half_wfn(eval_wfn, a);
             atoms[a].atom_index = a;
@@ -7326,6 +7426,7 @@ static int32_t aim_h5_run_project_selected_core(
                  ((cp_rep.euler == 1 || expected_euler >= 2) && (nat > 2 || eval_wfn->n_hcenters >= 64)))) ||
                (aim_h5_wfn_is_hollow_ecp(eval_wfn) && try_bie && (nat > 2 || eval_wfn->n_hcenters >= 64) &&
                 (cp_rep.euler == 1 || expected_euler >= 2) && cp_rep.n_degenerate == 0)) {
+        bie_partition = AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM;
         int32_t mode_flag = (compute_bie == AIM_H5_BIE_ON) ? -1 : got_bie;
         int32_t saved_has_guide = use_ctx->has_guide;
         aim_density_source saved_guide = use_ctx->guide;
@@ -7369,6 +7470,7 @@ static int32_t aim_h5_run_project_selected_core(
                 radial_error_E_estimate[a] = NAN;
                 angular_error_E_estimate[a] = NAN;
             }
+            bie_partition = AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM;
             int32_t mode_flag = (compute_bie == AIM_H5_BIE_ON) ? -1 : got_bie;
             aim_density_source ap_gsrc;
             if (!saved_has_guide && eff_df_mode == AIM_DF_MODE_POLISH && gdf && nat > 1) {
@@ -7444,6 +7546,9 @@ static int32_t aim_h5_run_project_selected_core(
             }
         }
     }
+    /* every table of energies names its partition; a project without them has none */
+    if (rc == AIM_OK) rc = aim_h5_write_bie_partition(h5_path, got_bie ? bie_partition : NULL) == AIM_ERR_IO
+                                ? AIM_ERR_IO : AIM_OK;
 
     if (rc == AIM_OK && wfn && !gdf_only && populate_integrals > 0) {
         aim_ctx_set_progress_phase(use_ctx, n_phases, n_phases);

@@ -3129,6 +3129,14 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
     aim_h5_sbuf_printf(sb, "\nhas_topology %d\nhas_basins %d\nhas_bie %d\nis_four_component %d\nhas_approx_density %d\nhas_traced_paths %d\n",
                       (int)has_top, (int)has_bas, (int)has_bie, (int)is_4c_bie, (int)has_ap, (int)(np_tp > 0));
     if (has_bas && spinor_basins >= 0) aim_h5_sbuf_printf(sb, "spinor_basins %d\n", (int)spinor_basins);
+    if (has_bie) {
+        /* the partition of the energies of the rows, when the project records it: the rows of two partitions are not
+         * comparable (an inferred one is not written: the file that reads this one can infer it the same way) */
+        char part[64] = {0};
+        int32_t inferred = 0;
+        if (aim_h5_read_bie_partition(h5_path, part, sizeof(part), &inferred) == AIM_OK && !inferred && part[0])
+            aim_h5_sbuf_printf(sb, "bie_partition %s\n", part);
+    }
     if (has_bie && is_4c_bie && energy_operator[0])
         aim_h5_sbuf_printf(sb, "4c_energy_operator %s\n", energy_operator);
     if (has_bie && is_4c_bie && has_native) {
@@ -3800,6 +3808,7 @@ static int32_t aim_h5_parse_wfx_result_sections(
     const char *sum_span = aim_h5_find_tag_span(raw_buf, end, "AIM Results Summary", &c_end);
     if (sum_span && c_end) {
         char st_tok[64] = {0}, ver_tok[64] = {0};
+        char sum_partition[64] = {0};
         char energy_operator[64] = {0};
         int32_t spinor_basins = -1;
         double wall_s = NAN;
@@ -3814,6 +3823,8 @@ static int32_t aim_h5_parse_wfx_result_sections(
                 (void)snprintf(st_tok, sizeof(st_tok), "%s", vbuf);
             } else if (strcmp(kbuf, "engine_version") == 0) {
                 (void)snprintf(ver_tok, sizeof(ver_tok), "%s", vbuf);
+            } else if (strcmp(kbuf, "bie_partition") == 0) {
+                (void)snprintf(sum_partition, sizeof(sum_partition), "%s", vbuf);
             } else if (strcmp(kbuf, "wall_time_sec") == 0) {
                 const char *vp = vbuf;
                 (void)aim_h5_read_reals_allow_nan_cur(&vp, vbuf + strlen(vbuf), 1, &wall_s);
@@ -3845,7 +3856,8 @@ static int32_t aim_h5_parse_wfx_result_sections(
                 else sum_native_host = x;
             }
         }
-        if (st_tok[0] || ver_tok[0] || isfinite(wall_s) || spinor_basins >= 0 || energy_operator[0] || sum_has_native) {
+        if (st_tok[0] || ver_tok[0] || sum_partition[0] || isfinite(wall_s) || spinor_basins >= 0 || energy_operator[0] ||
+            sum_has_native) {
             aim_h5_io_lock();
             H5E_auto2_t old_func = NULL; void *old_client = NULL;
             aim_h5_silence_h5_errors_begin(&old_func, &old_client);
@@ -3886,6 +3898,8 @@ static int32_t aim_h5_parse_wfx_result_sections(
             aim_h5_silence_h5_errors_end(old_func, old_client);
             aim_h5_io_unlock();
             if (orc != AIM_OK) return orc;
+            /* a partition name this version does not know is left unrecorded: the file then infers it */
+            if (sum_partition[0] && parsed_has_bie) (void)aim_h5_write_bie_partition(h5_spec, sum_partition);
         }
     }
     (void)parsed_nat;

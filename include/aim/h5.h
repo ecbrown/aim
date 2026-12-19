@@ -357,6 +357,41 @@ typedef struct aim_multinuclear_basin {
 AIM_API int32_t aim_h5_read_multinuclear_basins(
     const char *h5_path, int32_t capacity, aim_multinuclear_basin *out, int32_t *n_out);
 
+/* The partition of the energy that the per-basin V_BIE / E_BIE of a project file are rows of. The energy of the molecule is
+ * one number, and every partition below sums to it (up to the integration error); how it is assigned to the basins is not
+ * one thing, so the rows of different partitions are not comparable, basin by basin, and a table must say which one it is.
+ *
+ *  "punctured_maxwell_ray"       The canonical BIE of CONVENTIONS.md Section 3: the energy of a basin is its kinetic energy G
+ *                                plus the electrostatic field energy located in the basin, (8 pi)^-1 integral over the basin
+ *                                of |E_tot|^2 minus the self fields of the nuclei, with the nucleus of the basin punctured
+ *                                (and the exchange-correlation field energy). The energy follows the field in space, not the
+ *                                charges. Integrated by the adaptive ray integrator (aim refine --basins, a molecule of two
+ *                                atoms with a maximum on each).
+ *  "topological_component_sum"   The energy follows the charges, with the electron as the owner of what it feels: G plus the
+ *                                attraction of the electrons of the basin to all the nuclei in full, one half of their
+ *                                Hartree energy with all the electrons, their exchange-correlation energy, and one half of
+ *                                the nuclear repulsion of each nucleus in the basin (with every other nucleus). Integrated
+ *                                on the natural-flow basins (Biegler-Koenig) of the topological integrator: the default of
+ *                                a molecule of more than two atoms, with a non-nuclear attractor or a multi-nuclear basin,
+ *                                of a density cutoff, of a DF-only density, and of the four-component states.
+ * Written by the project run (aim_h5_run_project, aim refine) as the attribute "partition" of the groups /aim/basins and
+ * /aim/bie, and carried by the WFX <AIM Results Summary> (bie_partition) and the JSON preview. A project without energies
+ * has none. */
+#define AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY    "punctured_maxwell_ray"
+#define AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM "topological_component_sum"
+
+/* Sets the partition of a project file, or removes it when partition is NULL or empty (a file with no energies). Any other
+ * name than the two above is AIM_ERR_ARG. AIM_ERR_PARSE when the file has no basin table to label. */
+AIM_API int32_t aim_h5_write_bie_partition(const char *h5_path, const char *partition);
+
+/* Reads it into out (capacity at least 32). AIM_OK, with *inferred_out 0, when the file records it. A file written before
+ * the partition was recorded, which has energies, gets the one that its datasets imply and *inferred_out 1: the component
+ * datasets V_ne_electron..., or the four-component ones, only the topological integrator writes; a table of e_intra
+ * alone is the ray integrator's. AIM_ERR_UNSUPPORTED, with out empty, when the file has no energies. inferred_out may be
+ * NULL. */
+AIM_API int32_t aim_h5_read_bie_partition(
+    const char *h5_path, char *out, size_t capacity, int32_t *inferred_out);
+
 /* A density with no isolated attractor has no basin: CONVENTIONS.md K3 asks a basin to contain exactly one attractor, and
  * a continuum of maxima, as the spherical shell around a cage at the nucleus of a one-electron ion in a p-only basis, is
  * none. aim_h5_run_project_selected then returns AIM_ERR_UNSUPPORTED after writing the critical-point graph, with

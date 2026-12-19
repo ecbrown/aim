@@ -538,6 +538,8 @@ typedef struct aim_cli_summary {
     int32_t n_unassigned;               /* nuclei on a zero-flux surface: reported, not assigned */
     int32_t unassigned[8];
     int32_t n_empty_energy;             /* basins without population that carry energy: forbidden by K3 */
+    char    bie_partition[48];          /* the partition of the energies of the rows (aim_h5_read_bie_partition), "" without any */
+    int32_t bie_partition_inferred;     /* 1: inferred from the datasets of a file that does not record it */
 
     int     refused;                    /* the run found no isolated attractor and wrote no basin table (K3) */
     int32_t refusal_degenerate_points;
@@ -1150,6 +1152,10 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
         }
         int32_t n_multi = 0;
         if (aim_h5_read_multinuclear_basins(spec, 8, sum->multinuclear, &n_multi) == AIM_OK) sum->n_multinuclear = n_multi;
+        if (sum->has_bie) {
+            if (aim_h5_read_bie_partition(spec, sum->bie_partition, sizeof(sum->bie_partition),
+                                          &sum->bie_partition_inferred) != AIM_OK) sum->bie_partition[0] = '\0';
+        }
     }
     sum->has_native = sum->has_bie && aim_h5_read_4c_native(spec, &sum->native) == AIM_OK;
 
@@ -1269,6 +1275,10 @@ static void print_mol_line(const char *label, const aim_cli_summary *s)
            isfinite(s->sum_E_BIE) ? s->sum_E_BIE : NAN,
            (int)s->n_paths, (int)s->n_path_points,
            (int)s->has_approx_density, (int)s->has_integrals);
+    /* the partition of the energy that the rows of the table are: the rows of two partitions do not compare */
+    if (s->has_bie && s->bie_partition[0])
+        printf("  BIE %-20s | partition=%s%s | the rows add up to the energy of the molecule; rows of another partition are not comparable\n",
+               label, s->bie_partition, s->bie_partition_inferred ? " (inferred from the datasets)" : "");
     if (s->has_native) {
         const aim_h5_4c_native_record *n = &s->native;
         if (n->status == 1) {
@@ -1456,6 +1466,13 @@ static int write_run_json(
         fprintf(fp, "  \"is_4c\": %d,\n", (int)s->is_4c);
     }
     fputs("  \"sum_E_BIE\": ", fp); write_json_f64(fp, s->sum_E_BIE); fputs(",\n", fp);
+    /* the partition of the energies of the basin rows; null when the project has none */
+    if (s->has_bie && s->bie_partition[0]) {
+        fputs("  \"bie_partition\": ", fp); write_json_str(fp, s->bie_partition);
+        fprintf(fp, ",\n  \"bie_partition_inferred\": %d,\n", (int)s->bie_partition_inferred);
+    } else {
+        fputs("  \"bie_partition\": null,\n", fp);
+    }
     if (s->has_native) {
         static const char *const tn[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
         const aim_h5_4c_native_record *n = &s->native;
@@ -2874,6 +2891,9 @@ static int cli_verify_one(
         printf(" basin_energy_components=failed");
         ok = 0;
     }
+    /* the closure below is that of the sum, which every partition satisfies; the rows are those of this one */
+    if (sum.has_bie && sum.bie_partition[0])
+        printf(" bie_partition=%s%s", sum.bie_partition, sum.bie_partition_inferred ? "(inferred)" : "");
     double molecular = NAN;
     const char *qc_issue = "molecular_energy_unavailable";
     if (!sum.has_bie) {
@@ -4262,14 +4282,24 @@ static int cmd_refine(int argc, char **argv)
         if (aim_ctx_get_param_i64(ctx, "basin.c1_symmetry", &bv) == AIM_OK) opt.force_c1_symmetry = bv ? 1 : 0;
     }
     int32_t ncps = 0, nat = 0;
+    char before[48] = {0}, after[48] = {0};
+    int32_t before_inferred = 0, after_inferred = 0;
+    const int had_before = aim_h5_read_bie_partition(argv[2], before, sizeof(before), &before_inferred) == AIM_OK;
     int32_t rc = aim_h5_run_project_ext(ctx, argv[2], &opt, &ncps, &nat);
     aim_ctx_destroy(ctx);
     if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
         fprintf(stderr, "ERROR: aim refine failed (rc=%d)\n", (int)rc);
         return 1;
     }
-    printf("REFINED %s (cps=%d, basins=%d, scale=%.2f, c1=%d)\n",
-           argv[2], (int)ncps, (int)nat, opt.scale_factor, (int)opt.force_c1_symmetry);
+    const int has_after = aim_h5_read_bie_partition(argv[2], after, sizeof(after), &after_inferred) == AIM_OK;
+    printf("REFINED %s (cps=%d, basins=%d, scale=%.2f, c1=%d%s%s)\n",
+           argv[2], (int)ncps, (int)nat, opt.scale_factor, (int)opt.force_c1_symmetry,
+           has_after ? ", partition=" : "", has_after ? after : "");
+    /* The energies of a refined table are those of the integrator that refined it. Where that is not the partition the
+     * table had, its rows are not comparable with the rows it replaces. */
+    if (has_after && had_before && strcmp(before, after) != 0)
+        printf("NOTE: the partition of the energies changed from %s to %s: the rows of the two are not comparable "
+               "(both add up to the energy of the molecule)\n", before, after);
     return 0;
 }
 
