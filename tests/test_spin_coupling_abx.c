@@ -30,10 +30,10 @@ static int test_isotopes(void)
     if (!expect(aim_nuclear_isotope_lookup(1, 1, &h1) == AIM_OK &&
                 h1.two_spin_I == 1 && fabs(h1.g_nuclear - AIM_G_PROTON) < 1e-6 &&
                 fabs(h1.gamma_mhz_per_t - 42.5774785) < 1e-3,
-                "CODATA-2018 1H isotope parameters")) return 0;
+                "CODATA-2022 1H isotope parameters")) return 0;
     if (!expect(aim_nuclear_isotope_lookup(1, 2, &h2) == AIM_OK &&
                 h2.two_spin_I == 2 && fabs(h2.g_nuclear - AIM_G_DEUTERON) < 1e-6,
-                "CODATA-2018 2H (deuterium) isotope parameters")) return 0;
+                "CODATA-2022 2H (deuterium) isotope parameters")) return 0;
     if (!expect(aim_nuclear_isotope_lookup(6, 0, &c13) == AIM_OK &&
                 c13.mass_number == 13 && c13.two_spin_I == 1,
                 "Default active Carbon isotope is 13C")) return 0;
@@ -271,6 +271,6 @@ int main(void)
 
     aim_ctx_destroy(ctx);
     if (!ok) return 1;
-    printf("PASS: spin-pure GASSCF, CODATA-2018 isotopes, HSF EPR hyperfine, Ramsey J/K, and AB/ABX spectra verified.\n");
+    printf("PASS: spin-pure GASSCF, CODATA-2022 isotopes, HSF EPR hyperfine, Ramsey J/K, and AB/ABX spectra verified.\n");
     return 0;
 }
