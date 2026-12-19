@@ -16,6 +16,9 @@
  *      in <Speed of Light au> (through the WFX reader and through the aimh5 conversion) gives a Lorentz-boosted
  *      selector that follows that c, for a value unrelated to aim's and for the former default; a state that
  *      declares nothing uses AIM_C_AU; and the WFX that aim writes records the c that was used.
+ *   5. aim_wfx_speed_of_light reports whether a file declares c, and aim inspect / aim verify print one notice, with
+ *      the value assumed, for a relativistic file that declares none (and none for a file that declares c or for a
+ *      nonrelativistic one).
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -531,12 +534,137 @@ static void test_declared_speed_of_light(void)
     remove(wfx2);
 }
 
+/* ------------------------------------------------------------------------------------------------------------- */
+/* 5. Which speed of light is assumed, and the notice                                                             */
+/* ------------------------------------------------------------------------------------------------------------- */
+
+static int declaration_of(const char *text, int32_t *relativistic, int32_t *declared, double *c)
+{
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/test_constants_declaration.wfx", AIM_BINARY_DIR);
+    if (!write_text(path, text)) return AIM_ERR_IO;
+    *relativistic = *declared = -1;
+    *c = 0.0;
+    int32_t rc = aim_wfx_speed_of_light(path, relativistic, declared, c);
+    remove(path);
+    return rc;
+}
+
+#if !defined(_WIN32) && defined(AIM_CLI_BIN_PATH)
+/* Output (stdout and stderr) of a command, and how many times the notice occurs in it */
+static int count_notices(const char *command, const char *must_contain, int *has_text)
+{
+    char cmd[4096];
+    snprintf(cmd, sizeof(cmd), "%s 2>&1", command);
+    FILE *p = popen(cmd, "r");
+    if (!p) return -1;
+    char line[4096];
+    int n = 0;
+    *has_text = 0;
+    while (fgets(line, sizeof(line), p)) {
+        if (strstr(line, "NOTICE [SPEED OF LIGHT]")) ++n;
+        if (must_contain && strstr(line, must_contain)) *has_text = 1;
+    }
+    pclose(p);
+    return n;
+}
+#endif
+
+static void test_speed_of_light_declaration(void)
+{
+    static const struct {
+        const char *label, *text;
+        int32_t rc, relativistic, declared;
+        double c; /* 0: aim's AIM_C_AU */
+    } cases[] = {
+        {"nonrelativistic, nothing declared", "<Number of Nuclei>\n 1\n</Number of Nuclei>\n", AIM_OK, 0, 0, 0.0},
+        {"nonrelativistic, <Speed of Light au> 100", "<Speed of Light au>\n 100.0\n</Speed of Light au>\n", AIM_OK, 0, 1, 100.0},
+        {"relativistic, Hamiltonian without c", "<Relativistic Hamiltonian>\n 4C-DC\n</Relativistic Hamiltonian>\n", AIM_OK, 1, 0, 0.0},
+        {"relativistic, spinor blocks only", "<Relativistic 4c and X2C Spinor Blocks>\n</Relativistic 4c and X2C Spinor Blocks>\n",
+         AIM_OK, 1, 0, 0.0},
+        {"relativistic, c in the Hamiltonian header", "<Relativistic Hamiltonian>\n 4C-DC 10.0\n</Relativistic Hamiltonian>\n",
+         AIM_OK, 1, 1, 10.0},
+        {"relativistic, c in its own tag", "<Relativistic Hamiltonian>\n 4C-DC\n</Relativistic Hamiltonian>\n"
+         "<Speed of Light au>\n 12.5\n</Speed of Light au>\n", AIM_OK, 1, 1, 12.5},
+        {"relativistic, both forms agree", "<Relativistic Hamiltonian>\n 4C-DC 10.0\n</Relativistic Hamiltonian>\n"
+         "<Speed of Light au>\n 10\n</Speed of Light au>\n", AIM_OK, 1, 1, 10.0},
+        {"relativistic, the two forms disagree", "<Relativistic Hamiltonian>\n 4C-DC 10.0\n</Relativistic Hamiltonian>\n"
+         "<Speed of Light au>\n 11\n</Speed of Light au>\n", AIM_ERR_PARSE, -1, -1, 0.0},
+        {"relativistic, a speed that is not positive", "<Relativistic Hamiltonian>\n 4C-DC -5\n</Relativistic Hamiltonian>\n",
+         AIM_ERR_PARSE, -1, -1, 0.0},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        int32_t rel, dec;
+        double c;
+        int32_t rc = declaration_of(cases[i].text, &rel, &dec, &c);
+        double want = cases[i].c > 0.0 ? cases[i].c : AIM_C_AU;
+        CHECK(rc == cases[i].rc, "[%s] status %d, expected %d", cases[i].label, (int)rc, (int)cases[i].rc);
+        if (rc == AIM_OK)
+            CHECK(rel == cases[i].relativistic && dec == cases[i].declared && c == want,
+                  "[%s] relativistic %d declared %d c %.17g, expected %d %d %.17g", cases[i].label, (int)rel, (int)dec,
+                  c, (int)cases[i].relativistic, (int)cases[i].declared, want);
+    }
+    int32_t rel = 0, dec = 0;
+    double c = 0.0;
+    CHECK(aim_wfx_speed_of_light(AIM_BINARY_DIR "/no_such_file.wfx", &rel, &dec, &c) != AIM_OK, "a missing file is an error");
+    CHECK(aim_wfx_speed_of_light(NULL, &rel, &dec, &c) == AIM_ERR_ARG, "a NULL path is refused");
+
+    /* A four-component file of a host: with its tag, then without it. The aimh5 made from the tagless file records
+     * the value that aim used, so it declares it. */
+    char fixture[1024], tagless[1024], h5[1024];
+    snprintf(fixture, sizeof(fixture), "%s/tests/data/tilted_gaussian_pair_4c.wfx", AIM_SOURCE_DIR);
+    snprintf(tagless, sizeof(tagless), "%s/test_constants_tagless_4c.wfx", AIM_BINARY_DIR);
+    snprintf(h5, sizeof(h5), "%s/test_constants_tagless_4c.aimh5", AIM_BINARY_DIR);
+    char *text = read_text(fixture, NULL);
+    CHECK(text != NULL, "read %s", fixture);
+    if (!text) return;
+    CHECK(aim_wfx_speed_of_light(fixture, &rel, &dec, &c) == AIM_OK && rel == 1 && dec == 1 && c == 137.035999084, /* host-declared */
+          "the DIRAC-style fixture declares its c: relativistic %d declared %d c %.12f", (int)rel, (int)dec, c);
+    char *plain = with_declared_c(text, NULL);
+    free(text);
+    CHECK(plain != NULL && write_text(tagless, plain), "write the tagless four-component file");
+    free(plain);
+    CHECK(aim_wfx_speed_of_light(tagless, &rel, &dec, &c) == AIM_OK && rel == 1 && dec == 0 && c == AIM_C_AU,
+          "the tagless four-component file is relativistic, declares nothing and takes AIM_C_AU: %d %d %.12f", (int)rel,
+          (int)dec, c);
+    if (aim_has_hdf5()) {
+        remove(h5);
+        CHECK(aim_wfx_to_h5(tagless, h5) == AIM_OK, "convert the tagless file to aimh5");
+        CHECK(aim_wfx_speed_of_light(h5, &rel, &dec, &c) == AIM_OK && rel == 1 && dec == 1 && c == AIM_C_AU,
+              "the aimh5 records the c that was used: %d %d %.12f", (int)rel, (int)dec, c);
+        remove(h5);
+    }
+#if !defined(_WIN32) && defined(AIM_CLI_BIN_PATH)
+    {
+        char expect[64], cmd[4096], scalar[1024];
+        snprintf(expect, sizeof(expect), "c = %.9f", AIM_C_AU);
+        int has = 0;
+        snprintf(cmd, sizeof(cmd), "\"%s\" inspect \"%s\"", AIM_CLI_BIN_PATH, tagless);
+        int n = count_notices(cmd, expect, &has);
+        CHECK(n == 1 && has, "aim inspect of a tagless relativistic file prints one notice naming %s (%d notices, text %d)", expect, n, has);
+        snprintf(cmd, sizeof(cmd), "\"%s\" verify \"%s\"", AIM_CLI_BIN_PATH, tagless);
+        n = count_notices(cmd, expect, &has);
+        CHECK(n == 1 && has, "aim verify of a tagless relativistic file prints one notice naming %s (%d notices, text %d)", expect, n, has);
+        snprintf(cmd, sizeof(cmd), "\"%s\" inspect \"%s\"", AIM_CLI_BIN_PATH, fixture);
+        n = count_notices(cmd, expect, &has);
+        CHECK(n == 0, "aim inspect of a file that declares c prints no notice (%d)", n);
+        /* a nonrelativistic file needs none */
+        snprintf(scalar, sizeof(scalar), "%s/tests/data/h2o_rhf_631gs.wfx", AIM_SOURCE_DIR);
+        snprintf(cmd, sizeof(cmd), "\"%s\" inspect \"%s\"", AIM_CLI_BIN_PATH, scalar);
+        n = count_notices(cmd, expect, &has);
+        CHECK(n == 0, "aim inspect of a nonrelativistic file prints no notice (%d)", n);
+    }
+#endif
+    remove(tagless);
+}
+
 int main(void)
 {
     test_table();
     test_conventions_table();
     test_no_second_copy();
     test_declared_speed_of_light();
+    test_speed_of_light_declaration();
     if (g_fails) {
         fprintf(stderr, "test_constants: %d FAILURES\n", g_fails);
         return EXIT_FAILURE;

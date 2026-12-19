@@ -735,6 +735,15 @@ AIM_API int32_t aim_wfn_natoms(const aim_wfn *wfn);
  * calculation) and AIM_C_AU for one that declares none. 0.0 for a NULL handle. Never replaced by AIM_C_AU inside aim
  * when the state declares another value (CONVENTIONS.md Section 3.2). */
 AIM_API double aim_wfn_speed_of_light(const aim_wfn *wfn);
+
+/* The speed of light that a wavefunction file declares, for a program that tells its user which value is assumed.
+ * wfx_path is a .wfx, an .aimh5 (which always records /system/c_au) or a .json container. relativistic_out: 1 if the
+ * file has spinor (two- or four-component) blocks. declared_out: 1 if it states c (the second field of
+ * <Relativistic Hamiltonian>, <Speed of Light au>, or the aimh5 record), 0 if aim substitutes AIM_C_AU. c_au_out: the
+ * value aim evaluates the file with. Any output may be NULL. AIM_OK, AIM_ERR_ARG, AIM_ERR_IO, AIM_ERR_PARSE (a
+ * declaration that is not a positive number or contradicts another, as when loading). */
+AIM_API int32_t aim_wfx_speed_of_light(
+    const char *wfx_path, int32_t *relativistic_out, int32_t *declared_out, double *c_au_out);
 AIM_API double  aim_wfn_nelec(const aim_wfn *wfn);
 AIM_API void    aim_wfn_destroy(aim_wfn *wfn);
 

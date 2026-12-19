@@ -2790,6 +2790,24 @@ static int cli_verify_container(
     return failed;
 }
 
+/* A relativistic state that declares no speed of light is evaluated with aim's own c. Say so, once per command, with the
+ * value (CONVENTIONS.md Section 3.2); a state that declares c, a nonrelativistic one and an AIM-H5 (which records its
+ * c) need no notice. */
+static void cli_notice_assumed_c(const char *path)
+{
+    if (!path || (aim_has_hdf5() && aim_is_h5_file(path))) return;
+    int32_t relativistic = 0, declared = 1;
+    double c_au = 0.0;
+    if (aim_wfx_speed_of_light(path, &relativistic, &declared, &c_au) != AIM_OK || !relativistic || declared) return;
+    fprintf(stderr,
+            "NOTICE [SPEED OF LIGHT]: %s is a relativistic state that declares no speed of light; aim evaluates it\n"
+            "  with c = %.9f (1/alpha of CODATA %d). A calculation run with another c must declare it, in\n"
+            "  <Speed of Light au> or as the second field of <Relativistic Hamiltonian> (CONVENTIONS.md Section 3.2;\n"
+            "  version 0.0.1 assumed the CODATA 2018 value).\n",
+            path, c_au, (int)AIM_CODATA_EDITION);
+    fflush(stderr);
+}
+
 static int cmd_verify(int argc, char **argv)
 {
     int audit = 0;
@@ -2852,6 +2870,7 @@ static int cmd_verify(int argc, char **argv)
     const cli_qc_energy *qc = compare_energy ? &energy : NULL;
     int json = ends_with_ci(target, ".json");
     if (json || ends_with_ci(target, ".wfx") || ends_with_ci(target, ".wfn")) {
+        cli_notice_assumed_c(target);
         if (qc) {
             aim_ctx_destroy(vctx);
             fprintf(stderr, "ERROR: --qc-energy requires an AIM-H5 project with an integrated basin table\n");
@@ -3857,6 +3876,7 @@ static int cmd_inspect(int argc, char **argv)
         return 2;
     }
     const char *path = argv[2];
+    cli_notice_assumed_c(path);
     if (aim_has_hdf5() && aim_is_h5_file(path)) {
         aim_cli_summary sum;
         if (collect_summary(path, AIM_OK, &sum) == AIM_OK) {
