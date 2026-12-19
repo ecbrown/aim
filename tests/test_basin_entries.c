@@ -1,0 +1,285 @@
+/*
+ * test_basin_entries.c - the whole-molecule and per-attractor basin entry points that carry the punctured-Maxwell BIE
+ * (aim_integrate_attractor_basin_bie, aim_integrate_density_basins_bie) and the symmetry-aware tolerance entry point
+ * (aim_integrate_basins_sym_tol), against the integrations the other tests already trust.
+ *
+ *  - On a compact stretched LiH (3 basis functions, the wavefunction of c_legacy_wall) the per-attractor and the
+ *    whole-molecule BIE integrations give, basin by basin, the numbers of aim_integrate_atom_adaptive, the basin
+ *    populations sum to the four electrons, and the regional energies sum to the molecular energy of
+ *    aim_recompute_total_energy within the regional-energy tolerance.
+ *  - A wavefunction without a pair density refuses the BIE and still gives its populations.
+ *  - On an RHF H2 the symmetry-aware integration with MAXIMAL symmetry computes one atom and unfolds the other, and
+ *    agrees with the C1 integration of both.
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim.h"
+#include "aim_test_threads.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+static int expect(int cond, const char *msg)
+{
+    if (!cond) fprintf(stderr, "FAIL: %s\n", msg);
+    return cond;
+}
+
+/* The 3-function LiH of c_legacy_wall at 3.6 bohr: two orthonormal occupied orbitals on s functions of exponents 7.9
+ * (Li) and 0.55, 0.42 (H, Li). With the RHF exchange cumulant it has a pair density; without, the default of the
+ * constructor, the BIE of it is still defined for the closed-shell determinant. */
+static aim_wfn *make_lih(void)
+{
+    const double z[2] = {3.0, 1.0};
+    const double xyz[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 3.6};
+    const int32_t sh_atom[3] = {0, 0, 1}, sh_l[3] = {0, 0, 0}, sh_n[3] = {1, 1, 1};
+    const double exps[3] = {7.90, 0.55, 0.42}, cfs[3] = {1.0, 1.0, 1.0}, occ[2] = {2.0, 2.0};
+    const double raw[6] = {0.99, 0.08, 0.02, -0.18, 0.42, 0.86};
+    aim_wfn *w0 = aim_wfn_create_gto(2, z, xyz, 3, sh_atom, sh_l, sh_n, exps, cfs, 0, 1, 2, occ, raw);
+    double S[9], C[6];
+    if (!w0 || aim_md_int1e(w0, S, NULL, NULL) != AIM_OK) {
+        aim_wfn_destroy(w0);
+        return NULL;
+    }
+    aim_wfn_destroy(w0);
+    memcpy(C, raw, sizeof(C));
+    for (int m = 0; m < 2; ++m) { /* Schmidt, then normalize, in the overlap metric */
+        if (m == 1) {
+            double ov = 0.0;
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) ov += C[i] * S[3 * i + j] * C[3 + j];
+            for (int i = 0; i < 3; ++i) C[3 + i] -= ov * C[i];
+        }
+        double n2 = 0.0;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) n2 += C[3 * m + i] * S[3 * i + j] * C[3 * m + j];
+        for (int i = 0; i < 3; ++i) C[3 * m + i] /= sqrt(n2);
+    }
+    aim_wfn *w = aim_wfn_create_gto(2, z, xyz, 3, sh_atom, sh_l, sh_n, exps, cfs, 0, 1, 2, occ, C);
+    if (w && aim_wfn_set_rhf_exchange_cumulant(w) != AIM_OK) {
+        aim_wfn_destroy(w);
+        return NULL;
+    }
+    return w;
+}
+
+/* Helium as one doubly occupied s Gaussian, built from raw primitives with check_unit_mos = 0: a handle with two
+ * electrons that starts without a pair density (its XC tier is unavailable until a matching 2-RDM is attached), so the
+ * BIE is refused and the populations are not. */
+static aim_wfn *make_he_without_pair_density(void)
+{
+    const double z[1] = {2.0}, xyz[3] = {0.0, 0.0, 0.0};
+    const int32_t centers[1] = {0}, powers[3] = {0, 0, 0};
+    const double exponents[1] = {1.0}, occupations[1] = {2.0};
+    const double coeff[1] = {pow(2.0 / 3.14159265358979323846, 0.75)};
+    double ortho = 0.0;
+    int32_t repaired = 0, st = AIM_OK;
+    return aim_wfn_create_raw_prims(1, z, xyz, 1, centers, NULL, powers, exponents, 1, occupations, coeff, NULL, 0, &ortho,
+                                    &repaired, &st);
+}
+
+static int test_attractor_and_density_bie(aim_ctx *ctx)
+{
+    const double tol_n = 5e-3, tol_e = 1e-2;
+    const int64_t max_rays = 200;
+    const double att[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 3.6};
+    aim_wfn *w = make_lih();
+    if (!expect(w != NULL, "build the compact LiH")) return 0;
+    int ok = 0;
+    aim_atom_result ref[2], one, basins[4];
+    aim_basin_report rep1, reps[4];
+    aim_density_basins_report drep;
+    memset(&rep1, 0, sizeof(rep1));
+
+    /* aim_integrate_attractor_basin_bie: refusals */
+    if (!expect(aim_integrate_attractor_basin_bie(ctx, NULL, 2, att, 0, tol_n, tol_e, max_rays, 1, &one, &rep1) == AIM_ERR_ARG &&
+                aim_integrate_attractor_basin_bie(ctx, w, 2, NULL, 0, tol_n, tol_e, max_rays, 1, &one, &rep1) == AIM_ERR_ARG &&
+                aim_integrate_attractor_basin_bie(ctx, w, 2, att, 0, tol_n, tol_e, max_rays, 1, NULL, &rep1) == AIM_ERR_ARG &&
+                aim_integrate_attractor_basin_bie(ctx, w, 0, att, 0, tol_n, tol_e, max_rays, 1, &one, &rep1) == AIM_ERR_ARG &&
+                aim_integrate_attractor_basin_bie(ctx, w, 2, att, -1, tol_n, tol_e, max_rays, 1, &one, &rep1) == AIM_ERR_ARG &&
+                aim_integrate_attractor_basin_bie(ctx, w, 2, att, 2, tol_n, tol_e, max_rays, 1, &one, &rep1) == AIM_ERR_ARG &&
+                aim_integrate_attractor_basin_bie(ctx, w, 2, att, 0, 0.0, tol_e, max_rays, 1, &one, &rep1) == AIM_ERR_ARG &&
+                aim_integrate_attractor_basin_bie(ctx, w, 2, att, 0, tol_n, 0.0, max_rays, 1, &one, &rep1) == AIM_ERR_ARG &&
+                aim_integrate_attractor_basin_bie(ctx, w, 2, att, 0, tol_n, tol_e, -1, 1, &one, &rep1) == AIM_ERR_ARG,
+                "attractor BIE: missing arguments, a target outside the list and a tolerance that is not positive are refused"))
+        goto done;
+    if (!expect(aim_integrate_density_basins_bie(ctx, NULL, NULL, tol_n, tol_e, max_rays, 1, 4, basins, reps, &drep) == AIM_ERR_ARG &&
+                aim_integrate_density_basins_bie(ctx, w, NULL, tol_n, tol_e, max_rays, 1, 4, NULL, reps, &drep) == AIM_ERR_ARG &&
+                aim_integrate_density_basins_bie(ctx, w, NULL, tol_n, tol_e, max_rays, 1, 4, basins, reps, NULL) == AIM_ERR_ARG &&
+                aim_integrate_density_basins_bie(ctx, w, NULL, tol_n, tol_e, max_rays, 1, 0, basins, reps, &drep) == AIM_ERR_ARG &&
+                aim_integrate_density_basins_bie(ctx, w, NULL, 0.0, tol_e, max_rays, 1, 4, basins, reps, &drep) == AIM_ERR_ARG &&
+                aim_integrate_density_basins_bie(ctx, w, NULL, tol_n, -1.0, max_rays, 1, 4, basins, reps, &drep) == AIM_ERR_ARG,
+                "density BIE: missing arguments, no room for a basin and a tolerance that is not positive are refused"))
+        goto done;
+
+    /* the reference: the atoms of aim_integrate_atom_adaptive at the same tolerances */
+    for (int a = 0; a < 2; ++a) {
+        if (!expect(aim_integrate_atom_adaptive(ctx, w, a, tol_n, tol_e, max_rays, 1, &ref[a], NULL) == AIM_OK,
+                    "reference atom integration")) goto done;
+    }
+
+    /* a target of the list gives the basin of that attractor, with its BIE */
+    for (int a = 0; a < 2; ++a) {
+        memset(&one, 0, sizeof(one));
+        if (!expect(aim_integrate_attractor_basin_bie(ctx, w, 2, att, a, tol_n, tol_e, max_rays, 1, &one, &rep1) == AIM_OK &&
+                    rep1.converged && rep1.n_rays > 0,
+                    "attractor BIE of each nucleus converges")) goto done;
+        if (!expect(fabs(one.N - ref[a].N) < 1e-9 && fabs(one.E_BIE - ref[a].E_BIE) < 1e-9 &&
+                    fabs(one.V_BIE - ref[a].V_BIE) < 1e-9 && fabs(one.G - ref[a].G) < 1e-9,
+                    "attractor BIE gives the N, G, V_BIE and E_BIE of the atom of the same basin")) {
+            fprintf(stderr, "      attractor %d: N %.12f vs %.12f, E_BIE %.12f vs %.12f\n", a, one.N, ref[a].N, one.E_BIE,
+                    ref[a].E_BIE);
+            goto done;
+        }
+        /* compute_bie = 0 leaves the energy undefined, and the population alone is the same */
+        aim_atom_result nobie;
+        memset(&nobie, 0, sizeof(nobie));
+        if (!expect(aim_integrate_attractor_basin_bie(ctx, w, 2, att, a, tol_n, tol_e, max_rays, 0, &nobie, NULL) == AIM_OK &&
+                    isnan(nobie.E_BIE) && fabs(nobie.N - ref[a].N) < 1e-9,
+                    "without compute_bie the energy is NaN and the population is that of the BIE run")) goto done;
+    }
+
+    /* the whole molecule: both nuclear attractors, in atom order, closing on the electron count and the energy */
+    memset(&drep, 0, sizeof(drep));
+    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, tol_n, tol_e, max_rays, 1, 4, basins, reps, &drep) == AIM_OK &&
+                drep.n_attractors == 2 && drep.n_nuclear == 2 && drep.n_non_nuclear == 0 && drep.n_basins == 2 &&
+                drep.n_unconverged_basins == 0 && drep.status_flags == 0 && drep.search.euler == 1,
+                "density BIE: two nuclear basins, converged, Poincare-Hopf 1")) goto done;
+    double sum_n = 0.0, sum_e = 0.0;
+    for (int a = 0; a < 2; ++a) {
+        if (!expect(basins[a].atom_index == a && fabs(basins[a].nuclear_charge - (a == 0 ? 3.0 : 1.0)) < 1e-12 &&
+                    fabs(basins[a].N - ref[a].N) < 1e-9 && fabs(basins[a].E_BIE - ref[a].E_BIE) < 1e-9 && reps[a].converged,
+                    "density BIE: basin a is the basin of atom a, with the numbers of the atom integration")) goto done;
+        sum_n += basins[a].N;
+        sum_e += basins[a].E_BIE;
+    }
+    aim_energy_breakdown mol;
+    if (!expect(aim_recompute_total_energy(ctx, w, NULL, &mol) == AIM_OK && isfinite(mol.e_total), "molecular total energy")) goto done;
+    if (!expect(fabs(drep.sum_N - sum_n) < 1e-12 && fabs(drep.closure_residual - (sum_n - 4.0)) < 1e-12 &&
+                fabs(sum_n - 4.0) < 1e-2 && fabs(drep.n_electrons - 4.0) < 1e-12,
+                "the populations of the basins sum to the four electrons, and the report says so")) goto done;
+    /* the regional energies sum to the molecular energy, to the tolerance asked of each of the two basins */
+    if (!expect(fabs(sum_e - mol.e_total) < 2.0 * tol_e, "the regional energies sum to the molecular energy within 2 tol_E")) {
+        fprintf(stderr, "      sum of E_BIE %.9f, molecular %.9f, tol_E %.1e\n", sum_e, mol.e_total, tol_e);
+        goto done;
+    }
+    /* no room for the second basin: refused, with the reason in the report */
+    memset(&drep, 0, sizeof(drep));
+    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, tol_n, tol_e, max_rays, 1, 1, basins, reps, &drep) == AIM_ERR_RANGE &&
+                (drep.status_flags & AIM_DBAS_NO_ROOM) && drep.n_basins == 0 && drep.n_attractors == 2,
+                "one basin of room for two attractors is AIM_ERR_RANGE with AIM_DBAS_NO_ROOM")) goto done;
+    ok = 1;
+done:
+    aim_wfn_destroy(w);
+    return ok;
+}
+
+static int test_without_pair_density(aim_ctx *ctx)
+{
+    const double origin[3] = {0.0, 0.0, 0.0};
+    aim_wfn *w = make_he_without_pair_density();
+    int ok = 0;
+    aim_atom_result atom, basin[1];
+    aim_density_basins_report drep;
+    aim_basin_report rep;
+    if (!expect(w != NULL, "build the helium without a pair density")) return 0;
+    /* the BIE needs the pair density: refused, by both entry points, before any integration */
+    if (!expect(aim_integrate_attractor_basin_bie(ctx, w, 1, origin, 0, 1e-2, 1e-2, 200, 1, &atom, &rep) == AIM_ERR_UNSUPPORTED &&
+                aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 200, 1, 2, basin, NULL, &drep) == AIM_ERR_UNSUPPORTED,
+                "compute_bie on a wavefunction without a pair density is AIM_ERR_UNSUPPORTED")) goto done;
+    /* the populations are defined */
+    memset(&atom, 0, sizeof(atom));
+    if (!expect(aim_integrate_attractor_basin_bie(ctx, w, 1, origin, 0, 5e-3, 1e-2, 200, 0, &atom, &rep) == AIM_OK &&
+                fabs(atom.N - 2.0) < 5e-3 && isnan(atom.E_BIE),
+                "the population of the helium atom is 2 without a BIE")) goto done;
+    memset(&drep, 0, sizeof(drep));
+    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, 5e-3, 1e-2, 200, 0, 2, basin, NULL, &drep) == AIM_OK &&
+                drep.n_attractors == 1 && drep.n_nuclear == 1 && fabs(drep.sum_N - 2.0) < 5e-3 &&
+                fabs(basin[0].N - 2.0) < 5e-3,
+                "the whole-molecule run without a BIE finds the one basin and its two electrons")) goto done;
+    ok = 1;
+done:
+    aim_wfn_destroy(w);
+    return ok;
+}
+
+static int test_sym_tol(aim_ctx *ctx)
+{
+    const double Z[2] = {1.0, 1.0};
+    const double xyz[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
+    const double tol_n = 5e-3, tol_e = 1e-2;
+    double e_scf = 0.0;
+    aim_ctx *serial = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    aim_wfn *w = serial ? aim_wfn_from_geometry(serial, 2, Z, xyz, 0, 1, &e_scf) : NULL;
+    aim_ctx_destroy(serial);
+    int ok = 0;
+    aim_atom_result sym[2], c1[2], none[2];
+    aim_basin_report rep_sym[2], rep_c1[2];
+    double sum_sym[4], sum_c1[4], delta[4];
+    int32_t n_sym = -1, n_c1 = -1, n_none = -1;
+    if (!expect(w != NULL && fabs(aim_wfn_nelec(w) - 2.0) < 1e-12, "RHF H2")) goto done;
+
+    if (!expect(aim_integrate_basins_sym_tol(ctx, NULL, tol_n, tol_e, 0, 1, AIM_SYM_MAXIMAL, 1, sym, NULL, NULL, NULL, NULL) == AIM_ERR_ARG &&
+                aim_integrate_basins_sym_tol(ctx, w, tol_n, tol_e, 0, 1, AIM_SYM_MAXIMAL, 1, NULL, NULL, NULL, NULL, NULL) == AIM_ERR_ARG &&
+                aim_integrate_basins_sym_tol(ctx, w, 0.0, tol_e, 0, 1, AIM_SYM_MAXIMAL, 1, sym, NULL, NULL, NULL, NULL) == AIM_ERR_ARG &&
+                aim_integrate_basins_sym_tol(ctx, w, tol_n, 0.0, 0, 1, AIM_SYM_MAXIMAL, 1, sym, NULL, NULL, NULL, NULL) == AIM_ERR_ARG &&
+                aim_integrate_basins_sym_tol(ctx, w, tol_n, tol_e, -1, 1, AIM_SYM_MAXIMAL, 1, sym, NULL, NULL, NULL, NULL) == AIM_ERR_ARG &&
+                aim_integrate_basins_sym_tol(ctx, w, tol_n, tol_e, 0, 1, 7, 1, sym, NULL, NULL, NULL, NULL) == AIM_ERR_ARG,
+                "sym_tol: a missing wavefunction or result, a tolerance that is not positive, a mode that does not exist")) goto done;
+
+    memset(delta, 0, sizeof(delta));
+    if (!expect(aim_integrate_basins_sym_tol(ctx, w, tol_n, tol_e, 0, 1, AIM_SYM_MAXIMAL, 1, sym, rep_sym, &n_sym, delta, sum_sym) == AIM_OK &&
+                aim_integrate_basins_sym_tol(ctx, w, tol_n, tol_e, 0, 1, AIM_SYM_C1, 1, c1, rep_c1, &n_c1, NULL, sum_c1) == AIM_OK,
+                "sym_tol with MAXIMAL symmetry and with C1")) goto done;
+    if (!expect(n_sym == 1 && n_c1 == 2, "MAXIMAL integrates one of the two equivalent atoms, C1 integrates both")) {
+        fprintf(stderr, "      n_unique_computed: MAXIMAL %d, C1 %d\n", (int)n_sym, (int)n_c1);
+        goto done;
+    }
+    for (int a = 0; a < 2; ++a) {
+        if (!expect(sym[a].atom_index == a && c1[a].atom_index == a && fabs(sym[a].N - c1[a].N) < 1e-9 &&
+                    fabs(sym[a].E_BIE - c1[a].E_BIE) < 1e-9 && fabs(sym[a].G - c1[a].G) < 1e-9 &&
+                    fabs(sym[a].dipole[2] - c1[a].dipole[2]) < 1e-9 && rep_sym[a].converged && rep_c1[a].converged,
+                    "the unfolded atom has the numbers of its independent C1 integration")) goto done;
+    }
+    if (!expect(fabs(sym[0].dipole[2] + sym[1].dipole[2]) < 1e-9 && fabs(sym[0].center[2] + 0.7) < 1e-12 &&
+                fabs(sym[1].center[2] - 0.7) < 1e-12 && fabs(sym[1].q - (1.0 - sym[1].N)) < 1e-12,
+                "the unfolded partner is at its own site, with the dipole reflected and the charge q = Z - N")) goto done;
+    /* the summary: sum N - n_electrons, sum L, sum E_BIE, max |L|; the population closes and the energy is the molecular one */
+    aim_energy_breakdown mol;
+    if (!expect(fabs(sum_sym[0]) < tol_n && fabs(sum_sym[0] - sum_c1[0]) < 1e-9 && fabs(sum_sym[2] - sum_c1[2]) < 1e-9 &&
+                fabs(sum_sym[2] - (sym[0].E_BIE + sym[1].E_BIE)) < 1e-12 && fabs(sum_sym[1]) < 1e-5 &&
+                aim_recompute_total_energy(ctx, w, NULL, &mol) == AIM_OK && fabs(sum_sym[2] - mol.e_total) < 3e-3,
+                "the summary closes: population, Lagrangian and the molecular energy to 3e-3 Ha")) {
+        fprintf(stderr, "      summary %.3e %.3e %.9f %.3e, molecular %.9f\n", sum_sym[0], sum_sym[1], sum_sym[2], sum_sym[3], mol.e_total);
+        goto done;
+    }
+    /* without the unfolding the partner is left empty, and the summary still counts it */
+    memset(none, 0x7f, sizeof(none));
+    if (!expect(aim_integrate_basins_sym_tol(ctx, w, tol_n, tol_e, 0, 1, AIM_SYM_MAXIMAL, 0, none, NULL, &n_none, NULL, sum_c1) == AIM_OK &&
+                n_none == 1 && none[1].N == 0.0 && none[1].E_BIE == 0.0 && fabs(none[0].N - sym[0].N) < 1e-12 &&
+                fabs(sum_c1[0] - sum_sym[0]) < 1e-12 && fabs(sum_c1[2] - sum_sym[2]) < 1e-12,
+                "without unfold_full_orbit the equivalent atom is not filled in, and the summary counts it")) goto done;
+    ok = 1;
+done:
+    aim_wfn_destroy(w);
+    (void)e_scf;
+    return ok;
+}
+
+int main(void)
+{
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    int rc = 1;
+    if (!expect(ctx != NULL, "context")) return 1;
+    if (!test_attractor_and_density_bie(ctx)) goto done;
+    if (!test_without_pair_density(ctx)) goto done;
+    if (!test_sym_tol(ctx)) goto done;
+    printf("PASS: BIE basin entry points and the symmetry-aware tolerance entry point agree with the atom integrations\n");
+    rc = 0;
+done:
+    aim_ctx_destroy(ctx);
+    return rc;
+}

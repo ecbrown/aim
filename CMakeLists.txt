@@ -1598,6 +1598,7 @@ add_test(NAME c_quad COMMAND test_quad_c)
 # that is known independently of the function.
 aim_add_c_test_pair(c_hyperfine_4c hyperfine_4c)
 aim_add_c_test_pair(c_spin_1rdm spin_1rdm)
+aim_add_c_test_pair(c_basin_entries basin_entries)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
 
@@ -1643,7 +1644,7 @@ endif()
 # c_crystal_ias_grid more than 347 s (unfinished when read), the cases of blk/periodic.
 list(APPEND AIM_SLOW_TESTS c_params_subsystems c_observables_aromaticity c_keith_bader_oviedo_corpus
      c_example_keith_bader_revisited c_basin_exact_no_maximum c_symmetry_off c_response_si c_crystals c_crystal_ias_grid)
-list(APPEND _aim_worker_tests c_h2p_lchem c_loader_4c_li2)
+list(APPEND _aim_worker_tests c_h2p_lchem c_loader_4c_li2 c_basin_entries)
 set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
 set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 21600)
 get_property(AIM_ALL_TESTS DIRECTORY PROPERTY TESTS)
