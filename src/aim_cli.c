@@ -1237,8 +1237,11 @@ static int write_run_json(
     const char *status_str = (s->run_rc == AIM_OK && s->n_unconverged_basins == 0)
                                  ? "completed"
                                  : "completed_with_warning";
+    char ver[32];
+    (void)snprintf(ver, sizeof(ver), "%s", aim_version_string());
+
     fputs("{\n", fp);
-    fputs("  \"engine_version\": ", fp); write_json_str(fp, aim_version_string()); fputs(",\n", fp);
+    fputs("  \"engine_version\": ", fp); write_json_str(fp, ver); fputs(",\n", fp);
     fputs("  \"status\": ", fp); write_json_str(fp, status_str); fputs(",\n", fp);
     fprintf(fp, "  \"run_rc\": %d,\n", (int)s->run_rc);
     fprintf(fp, "  \"bie_requested\": %d,\n", (int)bie_req);

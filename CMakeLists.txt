@@ -1870,10 +1870,10 @@ set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xy
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()
+get_property(AIM_ALL_TESTS DIRECTORY PROPERTY TESTS)
 # the ISO-only tree compiles the library and the hosted copy a second time, on the workers of the build
 list(APPEND AIM_SLOW_TESTS c_iso_only_build c_iso_only_smoke)
 list(APPEND _aim_worker_tests c_iso_only_build)
-get_property(AIM_ALL_TESTS DIRECTORY PROPERTY TESTS)
 foreach(t IN LISTS AIM_ALL_TESTS)
   if(t MATCHES "^(vm_|bench_)") # VM targets and benchmarks keep their own labels and pools
     continue()
