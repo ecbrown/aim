@@ -179,6 +179,16 @@ still loads; a program that parses the new output must use the new names.
 | `aim run` summary line (`MOL`) | `has_iqa=<0\|1> ... E_IQA=<hartree>` | `has_bie=<0\|1> ... E_BIE=<hartree>` |
 | source files and tests | `src/aim_wfx_4c_iqa.c`, `examples/example_h2_iqa.c`, `c_example_h2_iqa`; `example_bader_keith_revisited`; `test_bader_keith_oviedo_corpus` | `aim_wfx_4c_bie.c`, `example_h2_bie.c`, `c_example_h2_bie`; `example_keith_bader_revisited`; `test_keith_bader_oviedo_corpus` |
 
+| `aim.result.v1` array storage (`schemas/aim-result-v1.schema.json`) | `storage.file` matched `^[A-Za-z0-9_.-]+\.h5$`, `storage.dataset` matched `^/arrays/<name>$` | `<name>.aimh5` and `/aim/arrays/<name>`, as CONVENTIONS.md 4.8 and HOST_SYNC_SPEC.md say; the old spelling is not accepted |
+
+The schema row: the 0.0.1 schema disagreed with the specification (a sibling `.h5`, which invariant 6 forbids for an AIM-H5 file, and a
+group `/arrays/` that `/aim` does not have), and no file of aim used it, because aim 0.0.1 (and 0.0.2) writes no envelope: the sources have no
+`result_v1` writer and a run records `has_result_v1 = 0`. Envelopes that hosts assemble carry their arrays inline (`data`), which both schemas
+accept; the two real envelopes of the LSDalton qualification (water, B3LYP, file and direct route) validate against the 0.0.2 schema with a Draft
+2020-12 validator (jsonschema 4.26), the same envelope with an array in `<name>.aimh5` and `/aim/arrays/<name>` validates, and the 0.0.1
+spelling is rejected. An envelope that a tool wrote with `storage` in the 0.0.1 spelling has to be rewritten; `c_result_schema` keeps the schema and
+the specification together.
+
 Exit statuses, the library status codes, the `aim verify --audit` verdicts (`passed`, `partial`, `failed`) and the documents that the
 CLI writes are specified in HOST_SYNC_SPEC.md, section "The CLI and result contract".
 

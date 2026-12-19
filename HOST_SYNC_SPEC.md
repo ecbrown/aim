@@ -353,7 +353,8 @@ A quantity is one of three objects, each with `unit` (non-empty string) and opti
 `{"status": "unavailable" | "not_computed" | "not_applicable" | "indeterminate", "value": null, "reason": "<non-empty>"}`. A quantity that is not
 available is never a number: it carries `null` and the reason. An array is `{"dtype": "float64", "shape": [<1 to 8 non-negative integers>],
 "order": "row-major", "unit": <string>, "sha256": <64 hex digits>, ...}` with exactly one of `"data": [<numbers>]` or
-`"storage": {"format": "hdf5", "file": "<name>.h5", "dataset": "/arrays/<name>"}`. The digest is of the array's IEEE binary64
+`"storage": {"format": "hdf5", "file": "<name>.aimh5", "dataset": "/aim/arrays/<name>"}` (a sibling AIM-H5 file and the `/aim/arrays` group of
+CONVENTIONS.md 4.8; the schema of 0.0.1 required `<name>.h5` and `/arrays/<name>`, see `docs/migration-0.0.1-to-0.0.2.md`). The digest is of the array's IEEE binary64
 little-endian bytes in row-major order (the receipts use that definition; the schema checks only its form). Every
 number is finite: a value that cannot be represented is `unavailable`, not `NaN` or `Infinity`, which JSON does not have.
 

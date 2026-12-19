@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:aim:result:v1",
   "title": "AIM result envelope v1",
-  "description": "Strict JSON envelope for computed AIM/RFwB results. Large arrays may be stored in a sibling HDF5 file.",
+  "description": "Strict JSON envelope for computed AIM/RFwB results. Large arrays may be stored in the /aim/arrays group of a sibling .aimh5 file.",
   "type": "object",
   "required": ["schema", "provenance", "selection", "quantities", "arrays"],
   "properties": {
@@ -137,8 +137,8 @@
       "required": ["format", "file", "dataset"],
       "properties": {
         "format": {"const": "hdf5"},
-        "file": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+\\.h5$"},
-        "dataset": {"type": "string", "pattern": "^/arrays/[A-Za-z][A-Za-z0-9_.-]*$"}
+        "file": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+\\.aimh5$"},
+        "dataset": {"type": "string", "pattern": "^/aim/arrays/[A-Za-z][A-Za-z0-9_.-]*$"}
       },
       "additionalProperties": false
     }

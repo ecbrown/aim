@@ -1608,6 +1608,12 @@ elseif(UNIX)
   set_tests_properties(c_iso_only_smoke PROPERTIES FIXTURES_REQUIRED aim_iso_only RESOURCE_LOCK aim_iso_only_tree)
 endif()
 
+# The array storage of the aim.result.v1 envelope: the schema and the specification both say <name>.aimh5 and /aim/arrays
+add_executable(test_result_schema_c tests/test_result_schema.c)
+target_compile_definitions(test_result_schema_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+aim_apply_c_flags(test_result_schema_c FALSE)
+add_test(NAME c_result_schema COMMAND test_result_schema_c)
+
 # 21. Basin integrals of the explicit ray entries against exact and independently computed references, and listed
 #     points that are no maximum: models that reported converged while wrong. One test per case.
 aim_add_c_test_pair(c_basin_exact basin_exact CASES
