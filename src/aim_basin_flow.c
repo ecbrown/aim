@@ -4870,6 +4870,28 @@ static void aim_flow_prepare_superbasin_launch(
     }
 }
 
+/* The populations of the basins add up to the integral of the density. The reported errors are estimates over the streams that
+ * completed: they do not see a part of the angular domain that no node of either rule samples, so a flow can claim every basin
+ * to within its tolerance and miss 6e-5 electrons (lithium hydride with a maximum in its tail: the basin of the hydrogen, at the
+ * default tolerance, claimed 5e-7 and lacked 5.3e-5). The deficit of the sum is a measurement that the estimates do not make.
+ * When a loader knows the integral of the density (norm_known), a sum that misses it by more than the reported errors, the
+ * tolerance, and the density below the cutoff (about 1e4 electrons for each unit of it, a molecule of a few hundred bohr^3 of
+ * tail) cannot be right whatever the estimates say, and no basin may be reported converged: the deficit cannot be given to one.
+ * A wavefunction that no loader checked (raw primitives, a cartoon, a native SCF), one with core densities, and a source have no
+ * integral to close to. Returns 1 when the closure fails. */
+static int aim_flow_closure_fails(const aim_wfn *wfn, const aim_basin_flow_result *basins, int32_t n,
+                                  const aim_basin_flow_options *options, double sum_N)
+{
+    if (!wfn || n < 1 || !wfn->norm_known || wfn->norm_nelec != wfn->nelec || wfn->n_edf != 0 || !isfinite(wfn->norm_n) ||
+        !isfinite(sum_N)) return 0;
+    double allowed = options->population_tolerance + 1e4 * options->density_cutoff + 1e-9 * fmax(1.0, wfn->norm_n);
+    for (int32_t a = 0; a < n; ++a) {
+        if (!isfinite(basins[a].estimated_error[0])) return 0;
+        allowed += basins[a].estimated_error[0];
+    }
+    return fabs(sum_N - wfn->norm_n) > allowed;
+}
+
 static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wfn *wfn,
                                                         const aim_density_source *source,
                                                         const aim_cp_search_options *cp_options,
@@ -5399,6 +5421,15 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     report->closure_residual = source ? NAN : (sum_N - wfn->nelec);
     report->sum_L = sum_L;
     report->max_abs_L = max_abs_L;
+    if (fatal_status == AIM_OK && search_status == AIM_OK &&
+        aim_flow_closure_fails(source ? NULL : wfn, basins_out, n_attractors, &options, sum_N)) {
+        for (int32_t a = 0; a < n_attractors; ++a) {
+            basins_out[a].converged = 0;
+            basins_out[a].status = AIM_ERR_CONVERGE;
+        }
+        report->n_unconverged_basins = n_attractors;
+        any_unconverged = 1;
+    }
     if (any_unconverged) report->status_flags |= AIM_DBAS_UNCONVERGED_BASIN;
     aim_sym_group_free(&sym_grp);
     free(representative); free(operation_index); free(fold_used);
