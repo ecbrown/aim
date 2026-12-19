@@ -30,7 +30,10 @@ static int compute_mu_z_basins(
     aim_cp_search_options cp_opt;
     memset(&cp_opt, 0, sizeof(cp_opt));
     cp_opt.box_margin = 5.0;
-    aim_basin_flow_options fopt = {1e-12, 2e-8, 2e-6, 4096, 1024};
+    /* The polarizability from the basin dipoles is held to 1e-4 against the molecular one, a difference of dipoles at +-0.002
+     * of at most 4e-7: the combined tolerance of the flow is 2e-7, ten times finer than the 2e-6 whose sector-reduced
+     * dipoles of water were off by 2.5e-7 (the request, not the integrator, was too loose). */
+    aim_basin_flow_options fopt = {1e-12, 2e-8, 2e-7, 4096, 1024};
     aim_density_basins_report drep;
     memset(&drep, 0, sizeof(drep));
     int32_t rc = nat == 2
