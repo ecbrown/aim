@@ -10,9 +10,13 @@
  *
  * Checked on the rewritten file: it loads; it has the atoms, basis and electrons of the original and its density at
  * eight points; the pair-density tier and the state identity are the same; every record of the archive (states, links,
- * basis roots and maps, tensors, coverage) is equal to the original's; a second write is byte for byte the first.
- * Controls: a scalar file round-trips; a four-component file is still refused as unsupported; a catalog whose selected
- * state has no link is still refused.
+ * basis roots and maps, tensors, coverage) is equal to the original's; a second write is byte for byte the first. The
+ * rewritten file declares the Hamiltonian of the original (the word of <Relativistic Hamiltonian>), so it is a spinor
+ * file as the original is, and its one-electron operator is judged as the original's: a file that declares SF-X2C, which
+ * AIM does not evaluate, is judged so again after a rewrite, and not as a file that declares nothing (B43b).
+ * Controls: a scalar file round-trips and declares nothing; a four-component file is still refused as unsupported; a
+ * catalog whose selected state has no link is still refused (as a scalar file: the Hamiltonian tag exempts a spinor file
+ * from the rule, as it exempts the original).
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -241,9 +245,21 @@ static int same_identity(const aim_wfn *a, const aim_wfn *b)
 
 /* ---- the round trips --------------------------------------------------------------------------------------- */
 
+/* The Hamiltonian a handle declares and whether its one-electron operator is one AIM evaluates (with the reason when it
+ * is not): the verdict of CONVENTIONS 4.4 that a comparison with a host energy relies on */
+static void hamiltonian_of(const aim_wfn *w, char *label, size_t cap, int32_t *evaluated, char *reason, size_t reason_cap)
+{
+    char model[64] = "";
+    label[0] = '\0';
+    reason[0] = '\0';
+    (void)aim_wfn_get_hamiltonian(w, label, cap, model, sizeof(model));
+    *evaluated = aim_wfn_one_electron_operator_evaluated(w, reason, reason_cap);
+}
+
 /* Loads `source`, writes it, reloads it and compares: the handle, the density, the archive and the second write.
- * `with_archive` says whether the file carries a state catalog to compare. */
-static int round_trip(const char *label, const char *source, int with_archive)
+ * `with_archive` says whether the file carries a state catalog to compare; `hamiltonian` is the word the original declares
+ * ("" for none), which the rewritten file declares as well. */
+static int round_trip(const char *label, const char *source, int with_archive, const char *hamiltonian)
 {
     const char *first = AIM_BINARY_DIR "/wfx_roundtrip_first.wfx";
     const char *second = AIM_BINARY_DIR "/wfx_roundtrip_second.wfx";
@@ -272,6 +288,18 @@ static int round_trip(const char *label, const char *source, int with_archive)
                     tier0 == tier1, msg) && ok;
         (void)snprintf(msg, sizeof(msg), "%s: the state identity is the original's", label);
         ok = expect(same_identity(w0, w1), msg) && ok;
+
+        /* a spinor export declares its Hamiltonian, and the rewritten file declares it too: without the tag the file reads
+         * as a scalar one, and the one-electron operator is judged as if no Hamiltonian were declared (B43b) */
+        char lab0[64], lab1[64], why0[160], why1[160];
+        int32_t ev0 = 0, ev1 = 0;
+        hamiltonian_of(w0, lab0, sizeof(lab0), &ev0, why0, sizeof(why0));
+        hamiltonian_of(w1, lab1, sizeof(lab1), &ev1, why1, sizeof(why1));
+        (void)snprintf(msg, sizeof(msg), "%s: the original declares \"%s\" and the rewritten file \"%.40s\"", label, hamiltonian, lab1);
+        ok = expect(strcmp(lab0, hamiltonian) == 0 && strcmp(lab1, hamiltonian) == 0, msg) && ok;
+        (void)snprintf(msg, sizeof(msg), "%s: the one-electron operator is judged as for the original (%d \"%.50s\", then %d \"%.50s\")",
+                       label, (int)ev0, why0, (int)ev1, why1);
+        ok = expect(ev0 == ev1 && strcmp(why0, why1) == 0, msg) && ok;
 
         aim_rdm_archive *a0 = NULL, *a1 = NULL;
         int32_t c0 = aim_wfn_rdm_archive_copy(w0, &a0), c1 = aim_wfn_rdm_archive_copy(w1, &a1);
@@ -317,6 +345,60 @@ static char *without_block(const char *text, const char *tag)
     return out;
 }
 
+/* the text with the first `from` after `after` replaced by `to`; NULL when it is absent */
+static char *replace_after(const char *text, const char *after, const char *from, const char *to)
+{
+    const char *a = strstr(text, after);
+    const char *f = a ? strstr(a, from) : NULL;
+    if (!f) return NULL;
+    char *out = (char *)malloc(strlen(text) + strlen(to) + 1u);
+    if (!out) return NULL;
+    memcpy(out, text, (size_t)(f - text));
+    strcpy(out + (f - text), to);
+    strcpy(out + (f - text) + strlen(to), f + strlen(from));
+    return out;
+}
+
+/* A file that declares a Hamiltonian AIM does not evaluate (here SF-X2C, the one-electron operator of a DIRAC X2C run) is
+ * judged so, and the rewritten file declares it too: without its tag the rewrite would be judged as one with no Hamiltonian
+ * declared, whose one-electron operator AIM evaluates, and a host energy would be compared with a term AIM does not have. */
+static int hamiltonian_survives(const char *heh, const char *scratch, const char *rewritten)
+{
+    char msg[256], lab0[64], lab1[64], why0[160], why1[160];
+    int32_t status = AIM_OK, ev0 = -1, ev1 = -1;
+    char *text = read_file(heh, NULL);
+    char *x2c = text ? replace_after(text, "<Relativistic Hamiltonian>", "LEVY-LEBLOND", "SF-X2C") : NULL;
+    int ok = expect(x2c != NULL && write_file(scratch, x2c, strlen(x2c)), "write HeH+ declaring SF-X2C");
+    aim_wfn *w0 = ok ? aim_wfn_load_file(scratch, NULL, NULL, NULL, &status) : NULL;
+    (void)snprintf(msg, sizeof(msg), "HeH+ declaring SF-X2C loads (status %d)", (int)status);
+    ok = expect(w0 != NULL && status == AIM_OK, msg) && ok;
+    if (w0) {
+        hamiltonian_of(w0, lab0, sizeof(lab0), &ev0, why0, sizeof(why0));
+        (void)snprintf(msg, sizeof(msg), "the original declares SF-X2C and its operator is not evaluated (\"%s\", %d, \"%.50s\")",
+                       lab0, (int)ev0, why0);
+        ok = expect(strcmp(lab0, "SF-X2C") == 0 && ev0 == 0 && strstr(why0, "x2c") != NULL, msg) && ok;
+        (void)remove(rewritten);
+        ok = expect(aim_wfn_write_wfx3(w0, rewritten) == AIM_OK, "write HeH+ declaring SF-X2C") && ok;
+        aim_wfn *w1 = aim_wfn_load_file(rewritten, NULL, NULL, NULL, &status);
+        (void)snprintf(msg, sizeof(msg), "the rewritten file loads (status %d)", (int)status);
+        ok = expect(w1 != NULL && status == AIM_OK, msg) && ok;
+        if (w1) {
+            hamiltonian_of(w1, lab1, sizeof(lab1), &ev1, why1, sizeof(why1));
+            (void)snprintf(msg, sizeof(msg),
+                           "the rewritten file declares SF-X2C and its operator is not evaluated (\"%.40s\", %d, \"%.50s\")", lab1,
+                           (int)ev1, why1);
+            ok = expect(strcmp(lab1, "SF-X2C") == 0 && ev1 == 0 && strcmp(why0, why1) == 0, msg) && ok;
+        }
+        aim_wfn_destroy(w1);
+    }
+    aim_wfn_destroy(w0);
+    free(text);
+    free(x2c);
+    (void)remove(scratch);
+    (void)remove(rewritten);
+    return ok;
+}
+
 int main(void)
 {
     const char *heh = AIM_SOURCE_DIR "/tests/data/heh_dirac_ll_rhf.wfx";
@@ -324,9 +406,13 @@ int main(void)
     char msg[256];
 
     /* the DIRAC HeH+ export: spinor blocks, a catalog, the Kramers 1-RDM tensor */
-    (void)round_trip("HeH+ (DIRAC, spinor blocks and catalog)", heh, 1);
-    /* a scalar file: nothing changes for it */
-    (void)round_trip("water (scalar)", AIM_SOURCE_DIR "/tests/data/h2o_rhf_631gs.wfx", 0);
+    (void)round_trip("HeH+ (DIRAC, spinor blocks and catalog)", heh, 1, "LEVY-LEBLOND");
+    (void)round_trip("HeH+ (DIRAC, Levy-Leblond RHF)", AIM_SOURCE_DIR "/tests/data/heh_dirac_levy_leblond_rhf.wfx", 1, "LEVY-LEBLOND");
+    /* a scalar file: nothing changes for it, and it declares no Hamiltonian */
+    (void)round_trip("water (scalar)", AIM_SOURCE_DIR "/tests/data/h2o_rhf_631gs.wfx", 0, "");
+
+    /* a Hamiltonian that AIM does not evaluate is still declared after a rewrite */
+    (void)hamiltonian_survives(heh, AIM_BINARY_DIR "/wfx_roundtrip_x2c.wfx", AIM_BINARY_DIR "/wfx_roundtrip_x2c_out.wfx");
 
     /* a four-component file is still not a scalar handle */
     int32_t status = AIM_OK;
@@ -335,12 +421,15 @@ int main(void)
     (void)expect(w4 == NULL && status == AIM_ERR_UNSUPPORTED, msg);
     aim_wfn_destroy(w4);
 
-    /* the rule that now accepts the rewritten file is not a rule that accepts any catalog: the selected state of a
-     * rewritten file whose only link is removed has no scalar density to read and is still refused */
+    /* the rule that accepts a catalog whose selected state has only its SCF spinor tensor is not a rule that accepts any
+     * catalog: the selected state of a scalar file (the rewritten file without its Hamiltonian tag, which marks it a
+     * spinor file and exempts it from the rule) whose only link is removed has no scalar density to read, and is refused */
     const char *first = AIM_BINARY_DIR "/wfx_roundtrip_unlinked_source.wfx";
     aim_wfn *w0 = aim_wfn_load_file(heh, NULL, NULL, NULL, &status);
     char *text = (w0 && aim_wfn_write_wfx3(w0, first) == AIM_OK) ? read_file(first, NULL) : NULL;
-    char *unlinked = text ? without_block(text, "AIM RDM Block Link") : NULL;
+    char *unlinked_spinor = text ? without_block(text, "AIM RDM Block Link") : NULL;
+    char *unlinked = unlinked_spinor ? without_block(unlinked_spinor, "Relativistic Hamiltonian") : NULL;
+    free(unlinked_spinor);
     int made = unlinked != NULL && write_file(scratch, unlinked, strlen(unlinked));
     (void)expect(made, "write the rewritten file without the link of its selected state");
     if (made) {

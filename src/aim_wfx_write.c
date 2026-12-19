@@ -344,6 +344,11 @@ static void aim_wfx_write_freq_section(
 
 static void aim_wfx_write_em_and_meta(aim_wfx_output *out, const aim_wfn *wfn)
 {
+    /* A handle that was read from a spinor export keeps the mark of one, the word of <Relativistic Hamiltonian> (its speed of
+     * light is the tag below when it is not the default). Without it the rewritten file reads as a scalar one, and the rule
+     * that picks the density of a catalog's selected state asks links that are spinor tensors for a scalar density (B43b). */
+    if (wfn->wfx_is_spinor && wfn->hamiltonian[0])
+        aim_wfx_output_printf(out, "<Relativistic Hamiltonian>\n %s\n</Relativistic Hamiltonian>\n", wfn->hamiltonian);
     if (wfn->c_light > 0.0 && wfn->c_light != AIM_C_AU) {
         aim_wfx_output_printf(out, "<Speed of Light au>\n %.17g\n</Speed of Light au>\n", wfn->c_light);
     }
