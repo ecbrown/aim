@@ -30,15 +30,16 @@ int main(void)
 
     /* Run both ions under CODATA14 (matching Korobov 2017/2018 tables), CODATA18 (2021) and CODATA22, aim's own set.
      * Only the first two have published reference frequencies: they are compared with the constants they were
-     * computed with. The default preset is CODATA22 and has no reference (NaN, never borrowed from another set). */
+     * computed with. The default preset is CODATA18, the set of the references, so that the default report always
+     * has one; CODATA22 has none (NaN, never borrowed from another set). */
     const int32_t presets[3] = {AIM_ION_CONSTANTS_CODATA2014, AIM_ION_CONSTANTS_CODATA2018, AIM_ION_CONSTANTS_CODATA2022};
     const char *pnames[3] = {"CODATA14", "CODATA18", "CODATA22"};
     double total_mhz[3][2] = {{0.0}};
     {
         aim_ion_precision_config dflt;
         aim_ion_precision_config_default(&dflt, 0);
-        if (dflt.constants_preset != AIM_ION_CONSTANTS_CODATA2022) {
-            fprintf(stderr, "FAIL default constants preset %d is not CODATA2022\n", (int)dflt.constants_preset);
+        if (dflt.constants_preset != AIM_ION_CONSTANTS_CODATA2018) {
+            fprintf(stderr, "FAIL default constants preset %d is not CODATA2018\n", (int)dflt.constants_preset);
             ok = 0;
         }
     }
@@ -210,8 +211,9 @@ int main(void)
                     fprintf(stderr, "FAIL CODATA22 preset does not use aim/constants.h\n");
                     ok = 0;
                 }
-            } else if (fabs(rep.nu01_diff_korobov_mhz) > 0.005) {
-                fprintf(stderr, "FAIL nu01 total vs Korobov diff=%.6f MHz (> 5 kHz)\n",
+            } else if (!isfinite(rep.nu01_diff_korobov_mhz) || fabs(rep.nu01_diff_korobov_mhz) > 0.005) {
+                /* a set that has published references must report a finite difference, and within 5 kHz */
+                fprintf(stderr, "FAIL nu01 total vs Korobov diff=%.6f MHz (not finite or > 5 kHz)\n",
                         rep.nu01_diff_korobov_mhz);
                 ok = 0;
             }

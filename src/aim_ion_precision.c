@@ -3431,7 +3431,7 @@ AIM_API void aim_ion_precision_config_default(aim_ion_precision_config *cfg, int
 {
     if (!cfg) return;
     memset(cfg, 0, sizeof(*cfg));
-    cfg->constants_preset = AIM_ION_CONSTANTS_CODATA2022;
+    cfg->constants_preset = AIM_ION_CONSTANTS_CODATA2018; /* the set of the published reference frequencies */
     cfg->is_hd_plus = (is_hd_plus != 0) ? 1 : 0;
     cfg->nr_grid = 38;
     cfg->np_u = 14;
