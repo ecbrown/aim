@@ -437,6 +437,13 @@ int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_t
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_read_species_count(const char *h5_path, int32_t *n_species_out)
+{
+    if (!h5_path || !*h5_path || !n_species_out) return AIM_ERR_ARG;
+    *n_species_out = 0;
+    return AIM_ERR_UNSUPPORTED;
+}
+
 int32_t aim_h5_read_two_electron_approximation(const char *h5_path, aim_two_electron_approximation *out)
 {
     if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;

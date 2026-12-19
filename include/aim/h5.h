@@ -271,6 +271,13 @@ typedef struct aim_two_electron_approximation {
 } aim_two_electron_approximation;
 AIM_API int32_t aim_h5_read_two_electron_approximation(const char *h5_path, aim_two_electron_approximation *out);
 
+/* The quantum species of a multicomponent state (/multicomponent, from <Non-BO Quantum Species>): their number. A state
+ * with species has a total energy that includes the species' own terms and their coupling with the electrons, which the
+ * electronic energies of AIM (the molecular terms, the basin energies) do not contain, so no energy comparison with a
+ * host's total is meaningful until the multicomponent operator is consumed. AIM_ERR_UNSUPPORTED when the container
+ * holds no species (an electronic-only state). */
+AIM_API int32_t aim_h5_read_species_count(const char *h5_path, int32_t *n_species_out);
+
 /* Term-by-term comparison of AIM's analytic molecular terms with the host's manifest (CONVENTIONS.md 4.4). aim_terms
  * are AIM's one_electron, nuclear_repulsion, two_electron and small_small_model in hartree; NaN marks a term AIM does
  * not supply. one_electron_reason (nullable) names why the one-electron term is NaN when the declared Hamiltonian has

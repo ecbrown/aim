@@ -1131,6 +1131,27 @@ static void test_cli_statuses(void)
     CHECK(line && rc != 0 && rc != -1 && strstr(line, "native_terms=failed") && strstr(line, "status=failed"),
           "an exact export with the same difference fails: exit %d: %s", rc, out);
 
+    /* a multicomponent state (HD+ with its quantum nuclei): the host's total holds the species and their coupling,
+     * which AIM's electronic energies do not, so --qc-energy says unresolved and prints no residual, and the audit does
+     * not compare terms (B21) */
+    {
+        char *mc = read_text(AIM_SOURCE_DIR "/tests/data/hdp_mc_species.wfx");
+        CHECK(mc != NULL, "read the multicomponent fixture");
+        rc = cli_verify("mc_qc", mc, 0, NULL, "verify --qc-energy nonrelativistic_coulomb -0.5 1e-3 1e-3 1e-3", out, sizeof(out));
+        CHECK(rc != 0 && rc != -1 && strstr(out, "qc_energy=unresolved") != NULL &&
+                  strstr(out, "reason=multicomponent_operator_not_consumed") != NULL &&
+                  strstr(out, "dE_mol_native") == NULL && strstr(out, "E_AIM_molecular") == NULL,
+              "--qc-energy on a multicomponent state names the operator and prints no residual: exit %d: %s", rc, out);
+        rc = cli_verify("mc_audit", mc, 0, NULL, "verify --audit", out, sizeof(out));
+        line = strstr(out, "AUDIT");
+        CHECK(line && rc == 0 &&
+                  strstr(line, "native_terms=unresolved native_terms_reason=multicomponent_operator_not_consumed") != NULL &&
+                  strstr(line, "unresolved=multicomponent_operator_not_consumed") != NULL && strstr(line, "dE_one_electron=") == NULL &&
+                  strstr(line, "status=partial") != NULL,
+              "the audit of a multicomponent state compares no term: exit %d: %s", rc, out);
+        free(mc);
+    }
+
     /* a malformed manifest is refused by aim convert with the line named, not dropped */
     {
         char bad_wfx[1024], bad_h5[1024], cmd2[4096];

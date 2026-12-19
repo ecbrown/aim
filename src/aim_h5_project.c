@@ -321,6 +321,30 @@ int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_t
     return rc;
 }
 
+int32_t aim_h5_read_species_count(const char *h5_path, int32_t *n_species_out)
+{
+    if (!h5_path || !*h5_path || !n_species_out) return AIM_ERR_ARG;
+    *n_species_out = 0;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1;
+    int close_mol = 0;
+    int32_t open_rc = AIM_ERR_IO, rc = AIM_ERR_UNSUPPORTED;
+    hid_t group = aim_h5_open_mol_subgroup_ro_locked(h5_path, "multicomponent", &fid, &mol, &close_mol, &open_rc);
+    if (group >= 0) {
+        int32_t n = 0;
+        if (aim_h5_h5_get_i32_scalar(group, "n_species", &n) && n > 0) {
+            *n_species_out = n;
+            rc = AIM_OK;
+        }
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, group);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
 int32_t aim_h5_read_two_electron_approximation(const char *h5_path, aim_two_electron_approximation *out)
 {
     if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;

@@ -2590,6 +2590,22 @@ static void cli_note_unresolved_names(char *list, size_t cap, const char *names)
     }
 }
 
+/* The number of quantum species of a multicomponent state, 0 for an electronic-only one: its total energy holds the
+ * species' own terms and their coupling with the electrons, which AIM's electronic terms and basin energies do not, until
+ * the multicomponent operator is consumed (B21), so no energy comparison with the host's total is made */
+static int32_t cli_multicomponent_species(const char *spec)
+{
+    int32_t n = 0;
+    return aim_h5_read_species_count(spec, &n) == AIM_OK && n > 0 ? n : 0;
+}
+
+static int cli_multicomponent_terms_unresolved(char *unresolved, size_t unresolved_cap)
+{
+    printf(" native_terms=unresolved native_terms_reason=multicomponent_operator_not_consumed");
+    cli_note_unresolved(unresolved, unresolved_cap, "multicomponent_operator_not_consumed");
+    return 1;
+}
+
 /* Term-by-term comparison of AIM's molecular terms with the host energy manifest
  * (one_electron, nuclear_repulsion, two_electron, small_small_model), by aim_h5_audit_native_terms: a residual
  * above 1e-6 hartree fails; a nonzero host term AIM does not evaluate, or a term AIM cannot evaluate, leaves the
@@ -2602,6 +2618,7 @@ static int cli_native_term_audit(const char *spec, const double aim_terms[4], co
                                  const char *one_electron_reason, char *unresolved, size_t unresolved_cap)
 {
     static const char *const names[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
+    if (cli_multicomponent_species(spec) > 0) return cli_multicomponent_terms_unresolved(unresolved, unresolved_cap);
     aim_native_terms_audit audit;
     if (aim_h5_audit_native_terms(spec, aim_terms, one_electron_reason, &audit) != AIM_OK) {
         printf(" native_terms=unresolved native_terms_reason=host_energy_manifest_absent");
@@ -2959,7 +2976,9 @@ static int cli_verify_one(
         /* Nothing above reached the host's manifest (no basin energies, hence no closure; a Kohn-Sham state; an
          * operator AIM cannot contract): compare it with what AIM can evaluate, or say why it cannot be compared. A
          * file with no manifest is not evaluated at all. */
-        if (!cli_host_manifest_present(spec)) {
+        if (cli_multicomponent_species(spec) > 0) {
+            (void)cli_multicomponent_terms_unresolved(unresolved, sizeof(unresolved));
+        } else if (!cli_host_manifest_present(spec)) {
             printf(" native_terms=unresolved native_terms_reason=host_energy_manifest_absent");
             cli_note_unresolved(unresolved, sizeof(unresolved), "host_energy_manifest_absent");
         } else if (wfn) {
@@ -2983,6 +3002,9 @@ static int cli_verify_one(
         }
     }
     if (qc) {
+        /* the host's total of a multicomponent state includes the quantum species, which the electronic energies of AIM
+         * do not: unresolved, never a residual (B21) */
+        if (cli_multicomponent_species(spec) > 0) qc_issue = "multicomponent_operator_not_consumed";
         /* AIM's molecular energy uses exact integrals: against a host that approximated them the difference is the
          * approximation's, and is named rather than reported as a failure of the energy */
         if (!qc_issue && cli_declares_two_electron_approximation(spec)) qc_issue = "two_electron_approximation_not_evaluated";
