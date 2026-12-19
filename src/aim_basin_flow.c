@@ -2546,6 +2546,12 @@ typedef struct aim_flow_sink_buf_bucket {
 typedef struct aim_flow_sink_buf {
     int32_t n_threads;
     aim_flow_sink_buf_bucket *buckets;
+    /* Block mode (the Becke partition): the samples of block k, in item order, wait in blocks[k] whichever thread made them,
+     * and are delivered in block order, so that the sink sees the same sequence for every number of threads and every
+     * schedule. cur_block[t] is the block that thread t is working on. */
+    size_t n_blocks;
+    aim_flow_sink_buf_bucket *blocks;
+    int64_t *cur_block;
 } aim_flow_sink_buf;
 
 static int32_t aim_flow_sink_buf_reserve(aim_flow_sink_buf_bucket *bk, size_t need)
@@ -2581,6 +2587,9 @@ static int32_t aim_flow_sink_buf_cb(
     if (!sb || !sb->buckets || n_pts <= 0) return AIM_OK;
     const int32_t ut = (tid >= 0 && tid < sb->n_threads) ? tid : 0;
     aim_flow_sink_buf_bucket *bk = &sb->buckets[ut];
+    if (sb->blocks && sb->cur_block && sb->cur_block[ut] >= 0 && (size_t)sb->cur_block[ut] < sb->n_blocks) {
+        bk = &sb->blocks[(size_t)sb->cur_block[ut]];
+    }
     if ((uint64_t)n_pts > SIZE_MAX - bk->len) return AIM_ERR_RANGE;
     const size_t need = bk->len + (size_t)n_pts;
     const int32_t rrc = aim_flow_sink_buf_reserve(bk, need);
@@ -2599,6 +2608,19 @@ static int32_t aim_flow_sink_buf_flush(
     const aim_flow_sink_buf *sb, aim_flow_sample_sink_fn sink, void *sink_user)
 {
     if (!sb || !sb->buckets || !sink) return AIM_OK;
+    for (size_t blk = 0; sb->blocks && blk < sb->n_blocks; ++blk) {
+        const aim_flow_sink_buf_bucket *bk = &sb->blocks[blk];
+        size_t pos = 0u;
+        while (pos < bk->len) {
+            const int32_t b0 = bk->basin[pos];
+            const int32_t a0 = bk->atom[pos];
+            size_t end = pos + 1u;
+            while (end < bk->len && bk->basin[end] == b0 && bk->atom[end] == a0) ++end;
+            const int32_t rc = sink(b0, a0, 0, (aim_int)(end - pos), &bk->xyz[3u * pos], &bk->wts[pos], sink_user);
+            if (rc != AIM_OK) return rc;
+            pos = end;
+        }
+    }
     for (int32_t t = 0; t < sb->n_threads; ++t) {
         const aim_flow_sink_buf_bucket *bk = &sb->buckets[t];
         size_t pos = 0u;
@@ -2621,6 +2643,39 @@ static void aim_flow_sink_buf_clear(aim_flow_sink_buf *sb)
 {
     if (!sb || !sb->buckets) return;
     for (int32_t t = 0; t < sb->n_threads; ++t) sb->buckets[t].len = 0u;
+    for (size_t k = 0; sb->blocks && k < sb->n_blocks; ++k) sb->blocks[k].len = 0u;
+}
+
+static void aim_flow_sink_buf_blocks_free(aim_flow_sink_buf *sb)
+{
+    if (!sb) return;
+    for (size_t k = 0; sb->blocks && k < sb->n_blocks; ++k) {
+        free(sb->blocks[k].xyz);
+        free(sb->blocks[k].wts);
+        free(sb->blocks[k].basin);
+        free(sb->blocks[k].atom);
+    }
+    free(sb->blocks);
+    free(sb->cur_block);
+    sb->blocks = NULL;
+    sb->cur_block = NULL;
+    sb->n_blocks = 0u;
+}
+
+/* Block mode for n_blocks blocks: empty buckets, and no thread working on any block yet */
+static int32_t aim_flow_sink_buf_blocks_prepare(aim_flow_sink_buf *sb, size_t n_blocks)
+{
+    if (!sb || !sb->buckets || sb->n_threads < 1) return AIM_ERR_ARG;
+    aim_flow_sink_buf_blocks_free(sb);
+    sb->blocks = (aim_flow_sink_buf_bucket *)calloc(n_blocks > 0u ? n_blocks : 1u, sizeof(*sb->blocks));
+    sb->cur_block = (int64_t *)malloc((size_t)sb->n_threads * sizeof(int64_t));
+    if (!sb->blocks || !sb->cur_block) {
+        aim_flow_sink_buf_blocks_free(sb);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t t = 0; t < sb->n_threads; ++t) sb->cur_block[t] = -1;
+    sb->n_blocks = n_blocks;
+    return AIM_OK;
 }
 
 static void aim_flow_sink_buf_drop_basin(aim_flow_sink_buf *sb, int32_t basin_idx)
@@ -2681,6 +2736,7 @@ static int32_t aim_flow_sink_buf_unfold_partner(
 static void aim_flow_sink_buf_free(aim_flow_sink_buf *sb)
 {
     if (!sb || !sb->buckets) return;
+    aim_flow_sink_buf_blocks_free(sb);
     for (int32_t t = 0; t < sb->n_threads; ++t) {
         free(sb->buckets[t].xyz);
         free(sb->buckets[t].wts);
@@ -2728,6 +2784,7 @@ typedef struct aim_flow_becke_job {
     const int32_t *rep_coset_ops;
     double *blk_val;        /* the sums of each block of consecutive work items: n_blocks x n_attractors x AIM_BECKE_PROPERTIES */
     size_t block_size;      /* work items per block: a function of the number of items alone */
+    int64_t *block_tag;     /* per thread: the block it works on, for a sink that takes the samples in block order; may be NULL */
     int64_t *thr_pts;
     int64_t *thr_steps;
     int64_t *thr_failed;
@@ -2975,7 +3032,7 @@ static int32_t aim_flow_becke_accumulate(
 
 static void aim_flow_becke_flush_samples(
     aim_flow_becke_job *job, int32_t utid,
-    const double *buf_xyz, const double *buf_wts, const int32_t *buf_cnt)
+    const double *buf_xyz, const double *buf_wts, int32_t *buf_cnt)
 {
     if (!job->emit_samples) return;
     const int32_t nb = job->n_attractors;
@@ -2985,6 +3042,7 @@ static void aim_flow_becke_flush_samples(
                 b, job->basins[b].atom_index, utid, (aim_int)buf_cnt[b],
                 &buf_xyz[(size_t)b * AIM_BECKE_BATCH * 3u],
                 &buf_wts[(size_t)b * AIM_BECKE_BATCH], job->sample_user);
+            buf_cnt[b] = 0;
         }
     }
 }
@@ -3098,6 +3156,7 @@ static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void 
     double *val = &job->blk_val[(size_t)blk * (size_t)nb * (size_t)AIM_BECKE_PROPERTIES];
     const size_t blk_lo = (size_t)blk * job->block_size;
     const size_t blk_hi = (blk_lo + job->block_size < job->n_pts) ? blk_lo + job->block_size : job->n_pts;
+    if (job->block_tag) job->block_tag[utid] = (int64_t)blk;
     for (size_t idx = blk_lo; idx < blk_hi; ++idx) {
         const double *pt = &job->pts_xyz[3u * idx];
         const double w = job->pts_w[idx];
@@ -3125,6 +3184,7 @@ static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void 
             break;
         }
     }
+    if (job->block_tag) aim_flow_becke_flush_samples(job, utid, buf_xyz, buf_wts, buf_cnt); /* a batch does not span blocks */
     }
 
     aim_flow_becke_flush_samples(job, utid, buf_xyz, buf_wts, buf_cnt);
@@ -3530,6 +3590,7 @@ static void aim_flow_becke_ray_worker(aim_int begin, aim_int end, int32_t tid, v
     double *val = &job->blk_val[(size_t)blk * (size_t)nb * (size_t)AIM_BECKE_PROPERTIES];
     const size_t blk_lo = (size_t)blk * job->block_size;
     const size_t blk_hi = (blk_lo + job->block_size < rjob->n_rays) ? blk_lo + job->block_size : rjob->n_rays;
+    if (job->block_tag) job->block_tag[utid] = (int64_t)blk;
     for (size_t ray = blk_lo; ray < blk_hi && job->thr_status[utid] == AIM_OK; ++ray) {
         const aim_int idx = (aim_int)ray;
         int32_t rep_idx = 0;
@@ -3881,6 +3942,7 @@ static void aim_flow_becke_ray_worker(aim_int begin, aim_int end, int32_t tid, v
         }
     }
 
+    if (job->block_tag) aim_flow_becke_flush_samples(job, utid, buf_xyz, buf_wts, buf_cnt); /* a batch does not span blocks */
     }
     aim_flow_becke_flush_samples(job, utid, buf_xyz, buf_wts, buf_cnt);
     job->thr_failed[utid] += failed_local;
@@ -3898,7 +3960,7 @@ static int32_t aim_flow_run_becke_rays(
     int32_t has_micro, int32_t n_micro, const double *micro_xyz,
     int32_t n_panels, int32_t ang_deg, int32_t rotate,
     double cutoff, double rho_floor, int32_t check_flux,
-    aim_flow_sample_sink_fn sample_sink, void *sample_user,
+    aim_flow_sample_sink_fn sample_sink, void *sample_user, aim_flow_sink_buf *blk_buf,
     int32_t n_threads,
     double *val_out, int64_t *pts_out, int64_t *steps_out, int64_t *failed_out,
     int32_t *nang_out)
@@ -3967,6 +4029,14 @@ static int32_t aim_flow_run_becke_rays(
         free(blk_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
         return AIM_ERR_NOMEM;
     }
+    /* a sink that is handed the samples in block order, whichever thread made them */
+    if (blk_buf && sample_sink && aim_flow_sink_buf_blocks_prepare(blk_buf, n_blocks) != AIM_OK) {
+        for (int32_t r = 0; r < n_rep_mc; ++r) { free(own_d3[r]); free(own_w[r]); }
+        free(rep_n); free(rep_d3); free(rep_w); free(rep_rot); free(ray_start); free(own_d3); free(own_w);
+        free(ang_d3); free(ang_w);
+        free(blk_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
+        return AIM_ERR_NOMEM;
+    }
 
     aim_flow_becke_ray_job rjob;
     memset(&rjob, 0, sizeof(rjob));
@@ -3991,6 +4061,7 @@ static int32_t aim_flow_run_becke_rays(
     rjob.base.n_threads = n_threads;
     rjob.base.blk_val = blk_val;
     rjob.base.block_size = block_size;
+    rjob.base.block_tag = (blk_buf && sample_sink) ? blk_buf->cur_block : NULL;
     rjob.n_rays = n_rays;
     rjob.base.thr_pts = thr_pts;
     rjob.base.thr_steps = thr_steps;
@@ -4529,7 +4600,16 @@ static int32_t aim_flow_integrate_superbasins_becke(
             int64_t *thr_steps = (int64_t *)calloc((size_t)n_threads * (size_t)n_attractors, sizeof(int64_t));
             int64_t *thr_failed = (int64_t *)calloc((size_t)n_threads, sizeof(int64_t));
             int32_t *thr_status = (int32_t *)calloc((size_t)n_threads, sizeof(int32_t));
-            if (!blk_val || !thr_pts || !thr_steps || !thr_failed || !thr_status) {
+            /* the samples of the level that the sink takes are buffered by block and delivered in block order */
+            aim_flow_sink_buf gbuf = {0};
+            const int32_t via_buf = (lvl == 1 && sample_sink != NULL) ? 1 : 0;
+            if (via_buf) {
+                gbuf.n_threads = n_threads;
+                gbuf.buckets = (aim_flow_sink_buf_bucket *)calloc((size_t)n_threads, sizeof(aim_flow_sink_buf_bucket));
+            }
+            if (!blk_val || !thr_pts || !thr_steps || !thr_failed || !thr_status || (via_buf && !gbuf.buckets) ||
+                (via_buf && aim_flow_sink_buf_blocks_prepare(&gbuf, grid_blocks) != AIM_OK)) {
+                aim_flow_sink_buf_free(&gbuf);
                 free(blk_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
                 free(pts_xyz); free(pts_w); free(pts_rep);
                 build_rc = AIM_ERR_NOMEM;
@@ -4557,12 +4637,13 @@ static int32_t aim_flow_integrate_superbasins_becke(
             job.cutoff = options->density_cutoff;
             job.rho_floor = eff_rho_floor;
             job.check_flux = 0;
-            job.emit_samples = (lvl == 1 && sample_sink != NULL) ? 1 : 0;
-            job.sample_sink = sample_sink;
-            job.sample_user = sample_user;
+            job.emit_samples = via_buf;
+            job.sample_sink = via_buf ? aim_flow_sink_buf_cb : NULL;
+            job.sample_user = via_buf ? (void *)&gbuf : NULL;
             job.n_threads = n_threads;
             job.blk_val = blk_val;
             job.block_size = grid_block;
+            job.block_tag = via_buf ? gbuf.cur_block : NULL;
             job.thr_pts = thr_pts;
             job.thr_steps = thr_steps;
             job.thr_failed = thr_failed;
@@ -4580,6 +4661,13 @@ static int32_t aim_flow_integrate_superbasins_becke(
                 }
             }
             aim_flow_becke_reduce_blocks(blk_val, grid_blocks, n_attractors, val_lvl[lvl]);
+            if (via_buf) {
+                if (build_rc == AIM_OK) {
+                    const int32_t frc = aim_flow_sink_buf_flush(&gbuf, sample_sink, sample_user);
+                    if (frc != AIM_OK) build_rc = frc;
+                }
+                aim_flow_sink_buf_free(&gbuf);
+            }
             free(blk_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
             free(pts_xyz); free(pts_w); free(pts_rep);
             if (build_rc != AIM_OK) break;
@@ -4608,7 +4696,7 @@ static int32_t aim_flow_integrate_superbasins_becke(
         int64_t *steps_tmp = (int64_t *)calloc((size_t)n_attractors, sizeof(int64_t));
         int64_t *steps_f = (int64_t *)calloc((size_t)n_attractors, sizeof(int64_t));
         int64_t *steps_next = (int64_t *)calloc((size_t)n_attractors, sizeof(int64_t));
-        aim_flow_sink_buf bbuf = {0, NULL};
+        aim_flow_sink_buf bbuf = {0};
         if (sample_sink != NULL) {
             bbuf.n_threads = n_threads;
             bbuf.buckets = (aim_flow_sink_buf_bucket *)calloc((size_t)n_threads, sizeof(aim_flow_sink_buf_bucket));
@@ -4645,14 +4733,14 @@ static int32_t aim_flow_integrate_superbasins_becke(
                 ctx, wfn, source, n_attractors, basins_out, trap_center_xyz, trap_radius, cap_radius,
                 n_mc, mc_xyz, rab, aij, &sym_plan, has_micro, n_micro, micro_xyz,
                 coarse_pan, 2 * coarse_th, 0,
-                options->density_cutoff, eff_rho_floor, 0, NULL, NULL, n_threads,
+                options->density_cutoff, eff_rho_floor, 0, NULL, NULL, NULL, n_threads,
                 vc0, pts_c0, steps_tmp, &f0, NULL);
             if (build_rc == AIM_OK) {
                 build_rc = aim_flow_run_becke_rays(
                     ctx, wfn, source, n_attractors, basins_out, trap_center_xyz, trap_radius, cap_radius,
                     n_mc, mc_xyz, rab, aij, &sym_plan, has_micro, n_micro, micro_xyz,
                     cur_pan, 2 * cur_th, 1,
-                    options->density_cutoff, eff_rho_floor, 0, NULL, NULL, n_threads,
+                    options->density_cutoff, eff_rho_floor, 0, NULL, NULL, NULL, n_threads,
                     vc1, pts_c1, steps_tmp, &f1, NULL);
             }
             if (build_rc == AIM_OK) {
@@ -4660,7 +4748,7 @@ static int32_t aim_flow_integrate_superbasins_becke(
                     ctx, wfn, source, n_attractors, basins_out, trap_center_xyz, trap_radius, cap_radius,
                     n_mc, mc_xyz, rab, aij, &sym_plan, has_micro, n_micro, micro_xyz,
                     cur_pan, 2 * cur_th, 0,
-                    options->density_cutoff, eff_rho_floor, 1, eff_sink, eff_user, n_threads,
+                    options->density_cutoff, eff_rho_floor, 1, eff_sink, eff_user, &bbuf, n_threads,
                     vf, pts_f, steps_f, &ff, &nang_f);
             }
             if (build_rc == AIM_OK && ff > INT32_MAX) build_rc = AIM_ERR_RANGE;
@@ -4706,7 +4794,7 @@ static int32_t aim_flow_integrate_superbasins_becke(
                         ctx, wfn, source, n_attractors, basins_out, trap_center_xyz, trap_radius, cap_radius,
                         n_mc, mc_xyz, rab, aij, &sym_plan, has_micro, n_micro, micro_xyz,
                         next_pan, 2 * next_th, 1,
-                        options->density_cutoff, eff_rho_floor, 0, NULL, NULL, n_threads,
+                        options->density_cutoff, eff_rho_floor, 0, NULL, NULL, NULL, n_threads,
                         vc1, pts_c1, steps_tmp, &f1, NULL);
                     if (build_rc != AIM_OK) break;
 
@@ -4715,7 +4803,7 @@ static int32_t aim_flow_integrate_superbasins_becke(
                         ctx, wfn, source, n_attractors, basins_out, trap_center_xyz, trap_radius, cap_radius,
                         n_mc, mc_xyz, rab, aij, &sym_plan, has_micro, n_micro, micro_xyz,
                         next_pan, 2 * next_th, 0,
-                        options->density_cutoff, eff_rho_floor, 1, eff_sink, eff_user, n_threads,
+                        options->density_cutoff, eff_rho_floor, 1, eff_sink, eff_user, &bbuf, n_threads,
                         v_next, pts_next, steps_next, &ff, &nang_f);
                     if (build_rc != AIM_OK) break;
                     if (ff > INT32_MAX) { build_rc = AIM_ERR_RANGE; break; }
@@ -5091,7 +5179,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             symmetry_enabled ? &sym_grp : NULL,
             sample_sink, sample_user, use_becke_scale);
     }
-    aim_flow_sink_buf sbuf = {0, NULL};
+    aim_flow_sink_buf sbuf = {0};
     const int retry_streams = options.max_angular_patches > 0 && options.max_angular_patches < 2048;
     if (!use_becke_super && (allow_becke_fallback || symmetry_enabled || retry_streams) && sample_sink != NULL) {
         int32_t nth_buf = ctx ? aim_ctx_num_threads(ctx) : 1;
