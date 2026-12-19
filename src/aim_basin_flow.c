@@ -2381,6 +2381,106 @@ AIM_INTERNAL int32_t aim_flow_nucleus_hosts(
     return AIM_OK;
 }
 
+/* The nucleus that owns the attractor at xyz: the nearest nucleus of positive charge within 0.3 bohr, or -1. */
+static int32_t aim_flow_owner_of_attractor(int32_t n_centers, const double *center_xyz, const double *center_Z,
+                                           const double xyz[3])
+{
+    double best2 = 0.3 * 0.3;
+    int32_t best = -1;
+    for (int32_t a = 0; a < n_centers; ++a) {
+        if (!(center_Z[a] > 0.0)) continue;
+        const double dx = xyz[0] - center_xyz[3 * (size_t)a];
+        const double dy = xyz[1] - center_xyz[3 * (size_t)a + 1];
+        const double dz = xyz[2] - center_xyz[3 * (size_t)a + 2];
+        const double d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < best2) { best2 = d2; best = a; }
+    }
+    return best;
+}
+
+AIM_INTERNAL int32_t aim_flow_nuclear_hosts(
+    const aim_density_source *source, int32_t n_attractors, const double *attractor_xyz,
+    int32_t n_centers, const double *center_xyz, const double *center_Z, int32_t *host_nucleus_out)
+{
+    if (!source || !host_nucleus_out || n_centers < 0 || (n_centers > 0 && (!center_xyz || !center_Z)) ||
+        n_attractors < 0 || (n_attractors > 0 && !attractor_xyz)) return AIM_ERR_ARG;
+    int32_t *owner = (int32_t *)malloc((size_t)(n_attractors > 0 ? n_attractors : 1) * sizeof(int32_t));
+    int32_t *owns = (int32_t *)calloc((size_t)(n_centers > 0 ? n_centers : 1), sizeof(int32_t));
+    int32_t *host = (int32_t *)malloc((size_t)(n_centers > 0 ? n_centers : 1) * sizeof(int32_t));
+    if (!owner || !owns || !host) { free(owner); free(owns); free(host); return AIM_ERR_NOMEM; }
+    for (int32_t a = 0; a < n_centers; ++a) owns[a] = !(center_Z[a] > 0.0);
+    for (int32_t k = 0; k < n_attractors; ++k) {
+        owner[k] = aim_flow_owner_of_attractor(n_centers, center_xyz, center_Z, &attractor_xyz[3 * (size_t)k]);
+        if (owner[k] >= 0) owns[owner[k]] = 1;
+    }
+    const int32_t rc = aim_flow_nucleus_hosts(source, n_attractors, attractor_xyz, n_centers, center_xyz, owns, host);
+    if (rc == AIM_OK) {
+        for (int32_t a = 0; a < n_centers; ++a) {
+            if (owns[a]) host_nucleus_out[a] = -2;
+            else host_nucleus_out[a] = (host[a] >= 0) ? owner[host[a]] : -1;
+        }
+    }
+    free(owner); free(owns); free(host);
+    return rc;
+}
+
+AIM_INTERNAL void aim_k3_hold_nucleus_rows(
+    int32_t n_centers, const double *center_Z, const int32_t *host_nucleus, int32_t n_rows, aim_atom_result *rows)
+{
+    if (n_centers <= 0 || !center_Z || !host_nucleus || n_rows <= 0 || !rows) return;
+    int32_t *row_of = (int32_t *)malloc((size_t)n_centers * sizeof(int32_t));
+    if (!row_of) return;
+    for (int32_t a = 0; a < n_centers; ++a) row_of[a] = -1;
+    for (int32_t i = 0; i < n_rows; ++i) {
+        const int32_t a = rows[i].atom_index;
+        if (a >= 0 && a < n_centers && row_of[a] < 0) row_of[a] = i;
+    }
+    uint8_t *received = (uint8_t *)calloc((size_t)n_rows, sizeof(uint8_t));
+    if (!received) { free(row_of); return; }
+    for (int32_t a = 0; a < n_centers; ++a) {
+        if (host_nucleus[a] == -2) continue;
+        const int32_t i = row_of[a];
+        const int32_t h = host_nucleus[a];
+        const int32_t j = (h >= 0 && h < n_centers) ? row_of[h] : -1;
+        if (j < 0 || j == i) {
+            /* on a zero-flux surface, or held by a basin that is not among the rows: reported, not assigned */
+            if (i >= 0) rows[i].host_basin = -1;
+            continue;
+        }
+        aim_atom_result *host = &rows[j];
+        host->nuclear_charge += center_Z[a];
+        received[j] = 1;
+        if (i < 0) continue;
+        /* what the integration found in the ball around the nucleus is the host's: all of it moves, and the row of
+         * the nucleus keeps only the nucleus */
+        aim_atom_result *held = &rows[i];
+        for (int q = 0; q < 3; ++q)
+            host->dipole[q] += held->dipole[q] + held->N * (held->center[q] - host->center[q]);
+        host->N += held->N;
+        if (isfinite(held->volume)) host->volume = isfinite(host->volume) ? host->volume + held->volume : held->volume;
+        if (isfinite(held->G)) host->G += held->G;
+        if (isfinite(held->K)) host->K += held->K;
+        if (isfinite(held->L)) host->L += held->L;
+        if (isfinite(held->V_BIE)) host->V_BIE += held->V_BIE;
+        if (isfinite(held->E_BIE)) host->E_BIE += held->E_BIE;
+        held->N = 0.0;
+        held->q = 0.0;
+        held->nuclear_charge = 0.0;
+        held->dipole[0] = held->dipole[1] = held->dipole[2] = 0.0;
+        if (isfinite(held->volume)) held->volume = 0.0;
+        if (isfinite(held->G)) held->G = 0.0;
+        if (isfinite(held->K)) held->K = 0.0;
+        if (isfinite(held->L)) held->L = 0.0;
+        if (isfinite(held->V_BIE)) held->V_BIE = 0.0;
+        if (isfinite(held->E_BIE)) held->E_BIE = 0.0;
+        held->host_basin = j + 1;
+    }
+    for (int32_t j = 0; j < n_rows; ++j)
+        if (received[j]) rows[j].q = rows[j].nuclear_charge - rows[j].N;
+    free(received);
+    free(row_of);
+}
+
 AIM_INTERNAL int32_t aim_flow_center_for_attractor(const aim_density_source *source, const double xyz[3])
 {
     if (!source || !source->center_xyz || source->n_centers < 1) return -1;

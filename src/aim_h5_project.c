@@ -7187,13 +7187,92 @@ static int32_t aim_h5_run_project_selected_core(
             return AIM_ERR_RANGE;
         }
         int64_t mr = aim_h5_scaled_count(96, opt.scale_factor, 32, 512);
-        n_out_basins = opt.n_selected_basins;
-        for (int32_t si = 0; si < opt.n_selected_basins; ++si) {
+        /* CONVENTIONS.md K3. The rows are the nuclei that were asked for, once each. A nucleus that owns no attractor has
+         * no basin to integrate: it lies inside the basin of the attractor that the steepest ascent from it reaches, so
+         * that basin is integrated too (its nucleus is added to the rows) and holds the charge of the nucleus, whose
+         * own row stays empty, as in the full table (aim_k3_hold_nucleus_rows). Without a maximum in the search every
+         * nucleus is integrated as it was. */
+        int32_t *host_nuc = (int32_t *)malloc((size_t)nat * sizeof(int32_t));
+        int32_t *row_atom = (int32_t *)malloc((size_t)max_basins * sizeof(int32_t));
+        if (!host_nuc || !row_atom) {
+            free(host_nuc); free(row_atom);
+            if (ap) aim_multipole_approx_density_destroy(ap);
+            free(cps); free(atoms); free(errs); free(energy_error_estimates);
+            aim_h5_1c_bie_components_free(&bie_components);
+            if (own_ctx) aim_ctx_destroy(own_ctx);
+            aim_gaussian_df_destroy(gdf);
+            aim_wfn_destroy(wfn);
+            return AIM_ERR_NOMEM;
+        }
+        for (int32_t a = 0; a < nat; ++a) host_nuc[a] = -2;
+        {
+            int32_t n_att = 0;
+            double *att_xyz = (double *)malloc(3u * (size_t)(cp_rep.n_written > 0 ? cp_rep.n_written : 1) * sizeof(double));
+            for (int32_t i = 0; att_xyz && i < cp_rep.n_written; ++i) {
+                if (cps[i].type != AIM_CP_ATTRACTOR) continue;
+                memcpy(att_xyz + 3u * (size_t)n_att, cps[i].xyz, 3u * sizeof(double));
+                ++n_att;
+            }
+            if (att_xyz && n_att >= 1) {
+                aim_density_source hsrc;
+                memset(&hsrc, 0, sizeof(hsrc));
+                hsrc.eval = aim_h5_project_wfn_source_eval;
+                hsrc.user = (void *)eval_wfn;
+                hsrc.n_scratch = (aim_int)(eval_wfn->nao > 0 ? eval_wfn->nao : 1) * 10;
+                hsrc.n_centers = nat;
+                hsrc.center_xyz = eval_wfn->atom_xyz;
+                if (aim_flow_nuclear_hosts(&hsrc, n_att, att_xyz, nat, eval_wfn->atom_xyz, eval_wfn->atomic_Z,
+                                           host_nuc) != AIM_OK) {
+                    for (int32_t a = 0; a < nat; ++a) host_nuc[a] = -2;
+                }
+            }
+            free(att_xyz);
+        }
+        int32_t n_rows = 0;
+        for (int32_t si = 0; si < opt.n_selected_basins && rc_bas == AIM_OK; ++si) {
             if (opt.selected_basins[si] < 1 || opt.selected_basins[si] > nat) {
                 rc_bas = AIM_ERR_ARG;
                 break;
             }
-            int32_t a0 = opt.selected_basins[si] - 1;
+            const int32_t a0 = opt.selected_basins[si] - 1;
+            int32_t listed = 0;
+            for (int32_t r = 0; r < n_rows; ++r) if (row_atom[r] == a0) listed = 1;
+            if (!listed) row_atom[n_rows++] = a0;
+        }
+        for (int32_t r = 0; rc_bas == AIM_OK && r < n_rows; ++r) {
+            const int32_t h = host_nuc[row_atom[r]];
+            if (h < 0) continue;
+            int32_t listed = 0;
+            for (int32_t q = 0; q < n_rows; ++q) if (row_atom[q] == h) listed = 1;
+            if (!listed) row_atom[n_rows++] = h;
+        }
+        /* and the nuclei that those basins hold, so that the table names the multi-nuclear basin */
+        for (int32_t a = 0; rc_bas == AIM_OK && a < nat; ++a) {
+            const int32_t h = host_nuc[a];
+            if (h < 0) continue;
+            int32_t host_listed = 0, listed = 0;
+            for (int32_t q = 0; q < n_rows; ++q) {
+                if (row_atom[q] == h) host_listed = 1;
+                if (row_atom[q] == a) listed = 1;
+            }
+            if (host_listed && !listed) row_atom[n_rows++] = a;
+        }
+        n_out_basins = n_rows;
+        for (int32_t si = 0; si < n_rows && rc_bas != AIM_ERR_ARG; ++si) {
+            const int32_t a0 = row_atom[si];
+            if (host_nuc[a0] != -2) {
+                /* held, or on a zero-flux surface: no basin of its own to integrate */
+                memset(&atoms[si], 0, sizeof(atoms[si]));
+                atoms[si].atom_index = a0;
+                atoms[si].nuclear_charge = eval_wfn->atomic_Z[a0];
+                atoms[si].q = eval_wfn->atomic_Z[a0];
+                memcpy(atoms[si].center, &eval_wfn->atom_xyz[3 * (size_t)a0], 3 * sizeof(double));
+                atoms[si].volume = 0.0;
+                atoms[si].reserved_energy = NAN;
+                atoms[si].lambda_loc = NAN;
+                memset(&errs[si], 0, sizeof(errs[si]));
+                continue;
+            }
             aim_basin_report rep;
             memset(&rep, 0, sizeof(rep));
             int32_t rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, eff_population_tolerance, 1e-2, mr, try_bie, &atoms[si], &rep);
@@ -7215,6 +7294,17 @@ static int32_t aim_h5_run_project_selected_core(
                 angular_error_E_estimate[si] = rep.angular_error_E;
             }
         }
+        if (rc_bas == AIM_OK || rc_bas == AIM_ERR_CONVERGE) {
+            for (int32_t si = 0; si < n_rows; ++si) {
+                if (host_nuc[row_atom[si]] == -2) continue;
+                atoms[si].V_BIE = got_bie ? 0.0 : NAN;
+                atoms[si].E_BIE = got_bie ? 0.0 : NAN;
+                if (got_bie) radial_error_E_estimate[si] = angular_error_E_estimate[si] = 0.0;
+            }
+            aim_k3_hold_nucleus_rows(nat, eval_wfn->atomic_Z, host_nuc, n_rows, atoms);
+        }
+        free(host_nuc);
+        free(row_atom);
     } else if (eval_wfn->nelec <= 1e-14) {
         for (int32_t a = 0; a < nat; ++a) {
             double vnn_a = aim_h5_vnn_half_wfn(eval_wfn, a);

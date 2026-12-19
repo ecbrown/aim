@@ -6,6 +6,8 @@
  *     basins (blocker B26).
  *   * A nucleus on the zero-flux surface between two basins: `aim run` reports it as unassigned on the terminal and in
  *     the JSON summary, and the run is a warning.
+ *   * `aim refine --basins` asks for the proton alone: the basin that holds it is refined too, and the table names the
+ *     multi-nuclear basin, with the proton's row empty.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -140,6 +142,25 @@ int main(void)
         CHECK(strstr(file, "\"unassigned_nuclei\": [3]") != NULL && strstr(file, "\"multinuclear_basins\": []") != NULL &&
               strstr(file, "\"n_basins\": 2") != NULL, "the JSON summary lists the unassigned nucleus and two basins");
         (void)remove(wfx_s); (void)remove(h5_s); (void)remove(js_s);
+    }
+
+    /* the refinement of selected basins */
+    {
+        char wfx_p[1024], h5_p[1024];
+        snprintf(wfx_p, sizeof(wfx_p), "%s/k3cli_%d_pair.wfx", AIM_BINARY_DIR, pid);
+        snprintf(h5_p, sizeof(h5_p), "%s/k3cli_%d_pair.aimh5", AIM_BINARY_DIR, pid);
+        CHECK(k3_write_shoulder_pair(wfx_p), "write the shoulder-pair fixture");
+        snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --ints 1 --cpus 2 -q 2>&1",
+                 bin, wfx_p, h5_p);
+        CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "MULTINUCLEAR basin 1 (He1+H2)") != NULL,
+              "aim run on the pair names the multi-nuclear basin");
+        snprintf(cmd, sizeof(cmd), "\"%s\" refine \"%s\" --basins 2 --bie on --cpus 2 -q 2>&1", bin, h5_p);
+        CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "basins=2") != NULL,
+              "aim refine --basins 2: the proton and the basin that holds it");
+        snprintf(cmd, sizeof(cmd), "\"%s\" verify \"%s\" 2>&1", bin, h5_p);
+        CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "MULTINUCLEAR basin 2 (He1+H2)") != NULL &&
+              strstr(out, "atoms= 2") != NULL, "the refined table names the multi-nuclear basin");
+        (void)remove(wfx_p); (void)remove(h5_p);
     }
 
     if (g_failures) {

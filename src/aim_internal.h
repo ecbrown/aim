@@ -1178,6 +1178,21 @@ AIM_INTERNAL int32_t aim_flow_center_for_attractor(const aim_density_source *sou
 AIM_INTERNAL int32_t aim_flow_nucleus_hosts(
     const aim_density_source *source, int32_t n_attractors, const double *attractor_xyz,
     int32_t n_centers, const double *center_xyz, const int32_t *owns_basin, int32_t *host_out);
+/* CONVENTIONS.md K3 for tables with one row per nucleus, as the one-by-one integration of aim_integrate_atom_adaptive
+ * gives (aim refine --basins, the WebAssembly module). aim_flow_nuclear_hosts reads the nuclei off the listed
+ * attractors: the nucleus that owns an attractor is the nearest one of positive charge within 0.3 bohr. For each center a,
+ * host_nucleus_out[a] is -2 when it owns an attractor (or carries no charge), the nucleus that owns the attractor whose
+ * basin holds it (aim_flow_nucleus_hosts) when it does not, and -1 when it lies on a zero-flux surface or is held by a
+ * basin that no nucleus owns. aim_k3_hold_nucleus_rows then writes that into the rows (rows[i].atom_index is the
+ * nucleus): the row of a held nucleus gives all it found (the ball around the nucleus that the ascent could not give to
+ * the host) and its charge to the row of the host, keeps only the nucleus, and has host_basin = 1 + the row of the host;
+ * the host row carries the charge of all the nuclei it holds, whether or not they are rows, and q = Z - N; a nucleus
+ * with host -1 gets host_basin -1. Nothing changes for a row of a nucleus that owns an attractor, but its charge. */
+AIM_INTERNAL int32_t aim_flow_nuclear_hosts(
+    const aim_density_source *source, int32_t n_attractors, const double *attractor_xyz,
+    int32_t n_centers, const double *center_xyz, const double *center_Z, int32_t *host_nucleus_out);
+AIM_INTERNAL void aim_k3_hold_nucleus_rows(
+    int32_t n_centers, const double *center_Z, const int32_t *host_nucleus, int32_t n_rows, aim_atom_result *rows);
 AIM_INTERNAL int32_t aim_integrate_basins_tol_estimates(
     aim_ctx *ctx, const aim_wfn *wfn,
     double tol_N, double tol_L, int32_t compute_bie,

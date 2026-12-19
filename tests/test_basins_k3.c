@@ -8,6 +8,9 @@
  *   2. The host of a nucleus survives the round trips through the WFX and JSON containers.
  *   3. A nucleus on the zero-flux surface between two basins is held by neither: it is reported, not assigned, keeps its
  *      own nuclear terms, and the run is a warning.
+ *   4. The refinement of selected basins (aim refine --basins) follows the same bookkeeping: a nucleus that owns no
+ *      attractor has no basin to integrate, its host is integrated with it and carries its charge, and no empty row
+ *      carries energy.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -199,6 +202,86 @@ static int surface_nucleus(aim_ctx *ctx)
     return 0;
 }
 
+static int refine_selection(aim_ctx *ctx)
+{
+    char wfx[1024], h5[1024], h5r[1024];
+    scratch(wfx, sizeof(wfx), "pair.wfx");
+    scratch(h5, sizeof(h5), "pair.aimh5");
+    scratch(h5r, sizeof(h5r), "pair_refined.aimh5");
+    (void)remove(h5);
+    CHECK(k3_write_shoulder_pair(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK, "write the shoulder-pair fixture");
+    int32_t n_cps = 0, n_rows = 0;
+    CHECK(aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 1, &n_cps, &n_rows) == AIM_OK && n_rows == 3,
+          "the full run of the pair");
+    aim_atom_result full[3];
+    int32_t n = 0, has_bie = 0;
+    memset(full, 0, sizeof(full));
+    CHECK(aim_h5_read_basins(h5, &n, &has_bie, 3, full, NULL) == AIM_OK && n == 3 && has_bie == 1 &&
+          full[0].host_basin == 0 && fabs(full[0].nuclear_charge - 3.0) < 1e-12 && full[1].host_basin == 1 &&
+          full[2].host_basin == 0 && fabs(full[2].nuclear_charge - 2.0) < 1e-12,
+          "the full table: He1 holds the proton, He3 is a basin of its own");
+
+    /* the proton alone is asked for: it has no basin, so the basin that holds it is integrated, and the table is the host
+     * and the proton */
+    const int32_t only_proton[1] = {2};
+    const int32_t proton_and_far[2] = {1, 3};
+    const int32_t far_only[1] = {3};
+    struct { const int32_t *sel; int32_t n_sel; int32_t n_rows; const char *what; } cases[3] = {
+        {only_proton, 1, 2, "the held proton"}, {proton_and_far, 2, 3, "the host and the far atom"},
+        {far_only, 1, 1, "the far atom"}};
+    double e_host[2] = {NAN, NAN};
+    for (int c = 0; c < 3; ++c) {
+        (void)remove(h5r);
+        CHECK(aim_convert_container(h5, h5r) == AIM_OK, "copy the full run");
+        aim_h5_project_options opt;
+        memset(&opt, 0, sizeof(opt));
+        opt.compute_bie = AIM_H5_BIE_ON;
+        opt.scale_factor = 1.0;
+        opt.n_selected_basins = cases[c].n_sel;
+        opt.selected_basins = cases[c].sel;
+        int32_t nc = 0, nr = 0;
+        const int32_t rc = aim_h5_run_project_ext(ctx, h5r, &opt, &nc, &nr);
+        CHECK(rc == AIM_OK && nr == cases[c].n_rows, cases[c].what);
+        aim_atom_result row[3];
+        memset(row, 0, sizeof(row));
+        int32_t nn = 0, hb = 0;
+        CHECK(aim_h5_read_basins(h5r, &nn, &hb, 3, row, NULL) == AIM_OK && nn == cases[c].n_rows && hb == 1,
+              "read the refined rows");
+        int32_t host_row = -1, held_row = -1, far_row = -1;
+        for (int32_t i = 0; i < nn; ++i) {
+            if (row[i].atom_index == 0) host_row = i;
+            else if (row[i].atom_index == 1) held_row = i;
+            else if (row[i].atom_index == 2) far_row = i;
+        }
+        if (c < 2) {
+            CHECK(host_row >= 0 && held_row >= 0 && row[host_row].host_basin == 0 && row[held_row].host_basin == host_row + 1,
+                  "the host is in the table and holds the proton");
+            CHECK(fabs(row[host_row].nuclear_charge - 3.0) < 1e-12 && fabs(row[host_row].N - 2.0) < 2e-3 &&
+                  fabs(row[host_row].q - (3.0 - row[host_row].N)) < 1e-12,
+                  "the host carries the charge of both nuclei");
+            CHECK(row[held_row].N == 0.0 && row[held_row].nuclear_charge == 0.0 && row[held_row].q == 0.0 &&
+                  row[held_row].V_BIE == 0.0 && row[held_row].E_BIE == 0.0 && row[held_row].G == 0.0 &&
+                  row[held_row].K == 0.0 && row[held_row].L == 0.0, "the row of the proton is exactly empty");
+            e_host[c] = row[host_row].E_BIE;
+            aim_multinuclear_basin mn[2];
+            int32_t n_mn = -1;
+            CHECK(aim_h5_read_multinuclear_basins(h5r, 2, mn, &n_mn) == AIM_OK && n_mn == 1 &&
+                  mn[0].basin_row == host_row && mn[0].n_nuclei == 2 && strcmp(mn[0].name, "He1+H2") == 0,
+                  "the refined table names the multi-nuclear basin");
+        } else {
+            CHECK(far_row == 0 && row[0].host_basin == 0 && fabs(row[0].nuclear_charge - 2.0) < 1e-12 &&
+                  fabs(row[0].N - 2.0) < 2e-3, "a basin that holds no foreign nucleus is as it was");
+        }
+        for (int32_t i = 0; i < nn; ++i)
+            CHECK(fabs(row[i].N) > 1e-6 || row[i].E_BIE == 0.0, "no empty row carries energy");
+        (void)far_row;
+    }
+    CHECK(isfinite(e_host[0]) && fabs(e_host[0] - e_host[1]) < 1e-9,
+          "the host is integrated alike whichever rows were asked for");
+    (void)remove(wfx); (void)remove(h5); (void)remove(h5r);
+    return 0;
+}
+
 int main(void)
 {
     if (!aim_has_hdf5()) {
@@ -212,6 +295,7 @@ int main(void)
     }
     multinuclear_basin(ctx);
     surface_nucleus(ctx);
+    refine_selection(ctx);
     aim_ctx_destroy(ctx);
     if (g_failures) {
         fprintf(stderr, "basins_k3: %d check(s) failed\n", g_failures);
