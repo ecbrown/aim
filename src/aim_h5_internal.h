@@ -183,6 +183,58 @@ AIM_INTERNAL void    aim_h5_solid_load_charge_references_raw(
     double **basin_refs_out, int32_t *avail_out, int32_t *pseudo_out,
     int32_t *fk_rep_out, int32_t *paw_rep_out, int32_t *paw_rest_out,
     char charge_model_out[64]);
+
+/* ---- The symmetry of a density on a grid (src/aim_grid_sym.c): the space group of a periodic cell, the point group of an
+ * isolated box. One search from one seed per orbit of seeds, one ascent per orbit of quadrature points. ---- */
+typedef struct aim_gsym aim_gsym;
+
+typedef struct aim_gsym_field {
+    int32_t       periodic;      /* 1: a cell that wraps; 0: a box with edges */
+    int32_t       mesh[3];       /* data points per axis */
+    const double *rho;           /* [n0 n1 n2], index (i0 n1 + i1) n2 + i2 */
+    double        origin[3];     /* the position of data point (0, 0, 0) */
+    double        span[9];       /* rows: the lattice vectors of the cell, or the (mesh - 1) steps of the box */
+    double        max_rho;
+    int32_t       n_atoms;
+    const double *atom_xyz;      /* [3 n_atoms] */
+    const double *atom_charge;   /* [n_atoms], what must agree for two atoms to be equivalent (NULL: all alike) */
+} aim_gsym_field;
+
+typedef struct aim_gsym_report {
+    int32_t mode;                /* AIM_SYM_MODE_* */
+    int32_t n_found;             /* operations of the nuclear frame (space group modulo the lattice, or point group) */
+    int32_t n_grid;              /* ... that map the data grid onto itself (signed permutations of the axes, whole node shifts) */
+    int32_t n_state;             /* ... under which the density array is invariant: the group the grid certifies */
+    int32_t n_used;              /* operations the run uses for its seeds and their images: n_state, or 1 (report, off, a failed check) */
+    int32_t n_sites;             /* ... that take the attractors onto attractors */
+    int32_t n_quad;              /* operations in use on the last quadrature level (the sample lattice is closed under them) */
+    int32_t verified;            /* images of the critical points found from representative seeds were critical points: -1 not run, 0 failed */
+    char    label[16];
+    char    note[256];
+    double  state_tol;
+    double  state_residual;      /* worst relative residual of the density array under an operation in use */
+    double  rejected_residual;   /* smallest among the operations that failed (0: none) */
+    int64_t seeds_visited;       /* critical-point seeds the stages offer */
+    int64_t seeds_run;           /* ... that were searched from */
+    int64_t samples_total;       /* quadrature samples of all levels */
+    int64_t samples_classified;  /* ... whose basin was found by an ascent of the gradient */
+} aim_gsym_report;
+
+AIM_INTERNAL aim_gsym *aim_gsym_create(const aim_ctx *ctx, const aim_gsym_field *fld, aim_gsym_report *rep);
+AIM_INTERNAL void      aim_gsym_destroy(aim_gsym *g);
+AIM_INTERNAL int32_t   aim_gsym_n_ops(const aim_gsym *g);
+/* the image of a position under operation op (into the cell when it is periodic) */
+AIM_INTERNAL void      aim_gsym_apply(const aim_gsym *g, int32_t op, const double x[3], double out[3]);
+/* 1 when x is an image of a seed visited before (skip it); otherwise records its orbit and returns 0 */
+AIM_INTERNAL int       aim_gsym_seed_visit(aim_gsym *g, const double x[3]);
+/* keep the operations that take the n_sites sites onto sites within tol (closed to a group); returns how many remain */
+AIM_INTERNAL int32_t   aim_gsym_set_sites(aim_gsym *g, int32_t n_sites, const double *xyz, double tol);
+AIM_INTERNAL int32_t   aim_gsym_site_image(const aim_gsym *g, int32_t op, int32_t site);
+/* representatives of the 8 m0 m1 m2 samples of the cell-wise Gauss rule under the operations that keep the sites and the
+ * sample lattice of mesh m: rep[q] is the smallest sample of the orbit of q, opx[q] the operation that takes it to q */
+AIM_INTERNAL int      aim_h5_solid_write_gsym_report(hid_t g, const aim_gsym_report *r);
+AIM_INTERNAL int32_t   aim_gsym_sample_orbits(
+    aim_ctx *ctx, const aim_gsym *g, const int32_t m[3], int64_t *rep, uint8_t *opx, int64_t *n_reps, int32_t *n_ops_out);
 #endif /* AIM_HAVE_HDF5 */
 
 #endif /* AIM_H5_INTERNAL_H */

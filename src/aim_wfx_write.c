@@ -1066,12 +1066,85 @@ static int32_t qcave_triple(int m, int ta, const double *A, const double *B, int
     return rc;
 }
 
+/* The Coulomb and exchange matrices of one iteration. With the group of the molecule (sym) the build evaluates one
+ * quartet per orbit of the operations under which the density is invariant (measured here, every call, against
+ * AIM_SCF_SYM_DENSITY_TOL) and projects J and K onto the invariant matrices; the first reduced build of the run is
+ * checked on a few shell-pair blocks against explicit integrals and, if it differs, the run drops the group and builds
+ * in C1 from then on. Without a group, or when the density is invariant under nothing but the identity, this is the
+ * plain C1 build. The report counts the shell quartets evaluated and the ones the same build evaluates in C1. */
+#define AIM_SCF_SYM_DENSITY_TOL 1e-9
+#define AIM_SCF_SYM_BLOCK_TOL   1e-8
+
+static int32_t aim_scf_build_jk(
+    aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *rep, int32_t n_dm, size_t nn,
+    const double *D, double *J, double *K)
+{
+    int32_t rc = AIM_OK;
+    ++rep->n_builds;
+    uint8_t act[AIM_SYM_MAX_OPS];
+    int32_t n_act = 1;
+    double defect = 0.0;
+    if (sym && rep->block_check != 0) {
+        n_act = aim_ints_sym_select(sym, n_dm, D, AIM_SCF_SYM_DENSITY_TOL, act, &defect);
+        if (n_act < 0) return n_act;
+    }
+    /* operations that move no shell leave the quartets where they are: with only those, the build is the C1 build */
+    if (n_act > 1 && aim_ints_sym_n_perm(sym, act) > 1) {
+        aim_ints_sym_counts c;
+        rc = aim_ints_jk_sym(ctx, ints, sym, act, n_dm, D, AIM_INTS_TAU_DEFAULT, J, K, &c);
+        if (rc != AIM_OK) return rc;
+        /* the first reduced build of each group (usually one, a few when the density is invariant under less at the
+         * start) is checked on a few shell-pair blocks against explicit integrals */
+        uint32_t sig = 2166136261u;
+        for (int32_t k = 0; k < aim_ints_sym_n_ops(sym); ++k) sig = (sig ^ (uint32_t)(k == 0 || act[k])) * 16777619u;
+        int seen = 0;
+        for (int32_t i = 0; i < rep->n_checked && !seen; ++i) seen = (rep->checked_sig[i] == sig);
+        if (!seen && rep->n_checked < 8) {
+            double err = 0.0, scale = 1.0;
+            rc = aim_ints_sym_check_blocks(ints, n_dm, D, J, K, &err);
+            if (rc != AIM_OK) return rc;
+            for (size_t i = 0; i < (size_t)n_dm * nn; ++i) {
+                if (fabs(J[i]) > scale) scale = fabs(J[i]);
+            }
+            rep->checked_sig[rep->n_checked++] = sig;
+            if (err > rep->block_error) rep->block_error = err;
+            if (err <= AIM_SCF_SYM_BLOCK_TOL * scale) {
+                if (rep->block_check < 0) rep->block_check = 1;
+            } else {
+                rep->block_check = 0;
+                snprintf(rep->note, sizeof(rep->note),
+                         "the reduced Fock build differs from explicit integrals by %.1e: the group was dropped", err);
+                snprintf(rep->label, sizeof(rep->label), "%s", "C1");
+                n_act = 1;
+            }
+        }
+        if (n_act > 1) {
+            ++rep->n_builds_reduced;
+            rep->n_used = n_act;
+            if (defect > rep->density_defect) rep->density_defect = defect;
+            rep->quartets_computed += c.n_computed;
+            rep->quartets_equivalent += c.n_equivalent;
+            return AIM_OK;
+        }
+    }
+    aim_ints_stats st;
+    memset(&st, 0, sizeof(st));
+    rc = aim_ints_jk(ctx, ints, n_dm, D, AIM_INTS_TAU_DEFAULT, J, K, &st);
+    if (rc != AIM_OK) return rc;
+    rep->n_used = 1;
+    rep->quartets_computed += st.n_quartets - st.n_screened;
+    rep->quartets_equivalent += st.n_quartets - st.n_screened;
+    return AIM_OK;
+}
+
 /* RHF / ROHF (Roothaan effective Fock operator) with direct J and K and DIIS. ints may be NULL for one electron.
  * C_out[nao * nao]: orbitals in columns, occupied first. e_out: electronic energy. Returns 1 only if the orbital
  * gradient fell below AIM_NATIVE_SCF_GRADIENT_TOL (1e-7) and the energy change below 1e-10. */
 static int aim_geometry_scf(
     aim_ctx *ctx,
     const aim_ints *ints,
+    const aim_ints_sym *sym,
+    aim_scf_sym_report *rep,
     int32_t nao,
     int32_t n_closed,
     int32_t n_open,
@@ -1137,7 +1210,7 @@ static int aim_geometry_scf(
         if (rc == AIM_OK && n_dm == 2)
             rc = aim_dgemm(1, 0, nao, nao, n_closed, 1.0, T2, T2, 0.0, D + nn);
         if (rc != AIM_OK) goto out;
-        rc = aim_ints_jk(ctx, ints, n_dm, D, AIM_INTS_TAU_DEFAULT, J, K, NULL);
+        rc = aim_scf_build_jk(ctx, ints, sym, rep, n_dm, nn, D, J, K);
         if (rc != AIM_OK) goto out;
         const double *Db = (n_dm == 2) ? D + nn : D;
         int32_t nn_i = (int32_t)nn;
@@ -1370,8 +1443,30 @@ aim_wfn *aim_wfn_scf_shells_field(
         }
         free(r);
     }
+    aim_scf_sym_report srep;
+    memset(&srep, 0, sizeof(srep));
+    srep.block_check = -1;
+    srep.mode = aim_sym_mode(ctx);
+    snprintf(srep.label, sizeof(srep.label), "%s", "C1");
     if (integrals_ok) {
         aim_ints *ints = (nelec >= 2) ? aim_ints_create(seed) : NULL;
+        /* The point group of the integrals: the nuclear frame and the field (the engine of the symmetry state), then the
+         * basis, S and the core Hamiltonian, which must be invariant, so that the Fock builds below evaluate one shell
+         * quartet per orbit (aim_ints_sym.c). --symmetry report and off, and --c1, build in C1. */
+        aim_ints_sym *sym = NULL;
+        if (ints && srep.mode == AIM_SYM_MODE_AUTO) {
+            aim_sym_tols tols;
+            aim_sym_group grp;
+            if (aim_sym_tolerances(ctx, AIM_NATIVE_SCF_GRADIENT_TOL, &tols) == AIM_OK &&
+                aim_sym_detect_atoms(atomic_Z, NULL, electric_field_xyz, NULL, n_atoms, atom_xyz, tols.geom_tol,
+                                     tols.field_tol, &grp) == AIM_OK) {
+                if (aim_ints_sym_create(ints, &grp, atom_xyz, S, H, 1e-10, &sym, &srep) != AIM_OK) {
+                    aim_ints_sym_destroy(sym);
+                    sym = NULL;
+                }
+                aim_sym_group_free(&grp);
+            }
+        }
         if (nelec < 2 || ints) {
             /* Hartree-Fock has several stationary points: DIIS is started both from damped iterations and
              * directly, and the lowest converged energy is kept; level shifts only if neither converges */
@@ -1381,7 +1476,7 @@ aim_wfn *aim_wfn_scf_shells_field(
             double *C_try = (double *)malloc(nn * sizeof(double));
             for (int attempt = 0; C_try && attempt < 4 && !(converged && (attempt >= 2 || !ints)); ++attempt) {
                 double e_try = 0.0;
-                if (!aim_geometry_scf(ctx, ints, nao, n_closed, n_open, S, H, shift[attempt], damped[attempt],
+                if (!aim_geometry_scf(ctx, ints, sym, &srep, nao, n_closed, n_open, S, H, shift[attempt], damped[attempt],
                                        max_iter[attempt], C_try, &e_try)) {
                     continue;
                 }
@@ -1393,6 +1488,7 @@ aim_wfn *aim_wfn_scf_shells_field(
             }
             free(C_try);
         }
+        aim_ints_sym_destroy(sym);
         aim_ints_destroy(ints);
     }
     free(S); free(H); free(V);
@@ -1438,6 +1534,7 @@ aim_wfn *aim_wfn_scf_shells_field(
     }
     /* a wavefunction that came out of the SCF loop declares how far it was converged; one electron is exact */
     if (res && nelec >= 2) res->scf_conv = AIM_NATIVE_SCF_GRADIENT_TOL;
+    if (res) res->scf_sym = srep;
     if (res && scf_energy_out) *scf_energy_out = e_scf;
 
     aim_wfn_destroy(seed);

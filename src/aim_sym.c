@@ -2733,7 +2733,7 @@ AIM_INTERNAL int32_t aim_sym_crystal_space_group(
         At[3 * i + j] = A[3 * j + i];
         G[3 * i + j] = A[3 * i + 0] * A[3 * j + 0] + A[3 * i + 1] * A[3 * j + 1] + A[3 * i + 2] * A[3 * j + 2];
     }
-    if (!aim_inv3x3(At, At_inv)) return AIM_ERR_ARG;
+    if (aim_inv3x3(At, At_inv) != 0) return AIM_ERR_ARG; /* aim_inv3x3 returns 0 for an inverse and -1 for a singular matrix */
 
     /* Find short integer vectors m in [-2, 2]^3 whose norm matches each row vector a_k */
     int cand_v[3][64][3];

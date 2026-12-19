@@ -683,6 +683,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_basin_flow.c"
   "src/aim_flow_wedge.c"
   "src/aim_ints_md.c"
+  "src/aim_ints_sym.c"
   "src/aim_wfx_parse.c"
   "src/aim_wfx_4c.c"
   "src/aim_wfx_write.c"
@@ -693,6 +694,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_h5_diagnostics.c"
   "src/aim_h5_symmetry.c"
   "src/aim_solid_h5.c"
+  "src/aim_grid_sym.c"
   "src/aim_uniform_grid.c"
   "src/aim_observables.c"
   "src/aim_corpus.c"
@@ -1663,6 +1665,33 @@ endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
 
+# 9b. Symmetry item J. The point group in the native SCF (src/aim_ints_sym.c): one shell quartet per orbit of the group
+#     in the direct Fock build, verified at run time, against the same SCF in C1 (the test calls internal functions, so it
+#     links the static library and has no hosted twin).
+add_executable(test_scf_sym_c tests/test_scf_sym.c)
+target_link_libraries(test_scf_sym_c PRIVATE aim_static)
+target_include_directories(test_scf_sym_c PRIVATE src)
+aim_apply_c_flags(test_scf_sym_c FALSE)
+foreach(_aim_scf_sym_case water methane ethylene benzene linear openshell field noisy report alkane)
+  add_test(NAME c_scf_sym_${_aim_scf_sym_case} COMMAND test_scf_sym_c ${_aim_scf_sym_case})
+  list(APPEND AIM_SCF_SYM_TESTS c_scf_sym_${_aim_scf_sym_case})
+endforeach()
+unset(_aim_scf_sym_case)
+
+# 9c. Symmetry item J, periodic cells and isolated boxes (src/aim_grid_sym.c): one search from one seed per orbit of seeds and
+#     one ascent per orbit of quadrature points, against the same run in C1 (internal functions: static library, no hosted twin).
+add_executable(test_grid_sym_c tests/test_grid_sym.c)
+target_link_libraries(test_grid_sym_c PRIVATE aim_static)
+target_include_directories(test_grid_sym_c PRIVATE src)
+target_compile_definitions(test_grid_sym_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_grid_sym_c FALSE)
+foreach(_aim_grid_sym_case tetragonal supercell perturbed uniform report)
+  add_test(NAME c_grid_sym_${_aim_grid_sym_case} COMMAND test_grid_sym_c ${_aim_grid_sym_case})
+  list(APPEND AIM_SCF_SYM_TESTS c_grid_sym_${_aim_grid_sym_case})
+  set_tests_properties(c_grid_sym_${_aim_grid_sym_case} PROPERTIES RESOURCE_LOCK grid_sym_scratch)
+endforeach()
+unset(_aim_grid_sym_case)
+
 # Match each threaded verification executable to its CTest allocation.
 get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(tgt IN LISTS AIM_ALL_TARGETS)
@@ -1698,6 +1727,10 @@ list(APPEND _aim_worker_tests c_flow_wedge)
 # the four-component partner test runs the BIE of a four-centre state six times
 list(APPEND AIM_SLOW_TESTS c_sym_4c_partner)
 list(APPEND _aim_worker_tests c_sym_4c_partner)
+# symmetry item J: these tests own the configured AIM pool; the larger ones are slow
+list(APPEND _aim_worker_tests ${AIM_SCF_SYM_TESTS})
+list(APPEND AIM_SLOW_TESTS c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshell c_scf_sym_alkane c_grid_sym_tetragonal
+     c_grid_sym_supercell c_grid_sym_perturbed c_grid_sym_uniform)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()

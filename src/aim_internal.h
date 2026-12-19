@@ -195,6 +195,31 @@ typedef struct aim_gasscf_state {
  * 1e-10; the wavefunction it returns declares it as its SCF convergence (aim_wfn.scf_conv). */
 #define AIM_NATIVE_SCF_GRADIENT_TOL 1e-7
 
+/* What the point group did in the Fock builds of the native SCF that made a wavefunction (src/aim_ints_sym.c): the
+ * operations found, the ones that survived each test, and the integral work done against the work of the same builds
+ * in C1. Counted in shell quartets that passed the Cauchy-Schwarz screen. All zero for a wavefunction that did not
+ * come out of the native SCF; mode and the counts of an SCF run in C1 say that it ran without the group. */
+typedef struct aim_scf_sym_report {
+    int32_t mode;               /* AIM_SYM_MODE_*: the mode of the run (auto, report, off) */
+    int32_t n_found;            /* operations of the nuclear frame and the field, E included */
+    int32_t n_basis;            /* of those, the operations that map the basis set onto itself */
+    int32_t n_verified;         /* of those, the operations under which S and the core Hamiltonian are invariant */
+    int32_t n_used;             /* of those, the operations the converged attempt kept in its last reduced Fock build */
+    int32_t n_builds;           /* Fock builds, all attempts */
+    int32_t n_builds_reduced;   /* ... of them with the group (the others are the plain C1 build) */
+    int32_t block_check;        /* -1 not run, 0 failed (the group was dropped), 1 passed (every group a build used) */
+    int32_t n_checked;          /* groups whose first reduced build was checked on sampled blocks */
+    uint32_t checked_sig[8];    /* their signatures (hash of the set of operations) */
+    char    label[16];          /* the group the integrals have */
+    char    note[192];          /* what the group lost, in words (empty: nothing) */
+    double  integral_residual;  /* worst relative residual of S and H under a kept operation */
+    double  rejected_residual;  /* smallest relative residual of S or H among the operations that failed that test (0: none) */
+    double  density_defect;     /* worst invariance defect of a density that a reduced build used */
+    double  block_error;        /* worst difference of the sampled Fock blocks between the reduced and the explicit build */
+    int64_t quartets_computed;  /* shell quartets evaluated */
+    int64_t quartets_equivalent;/* shell quartets the same builds evaluate in C1 (computed plus the images they stand for) */
+} aim_scf_sym_report;
+
 struct aim_wfn {
     int32_t  wfx_state;
     int32_t  wfx_density_kind;
@@ -305,6 +330,7 @@ struct aim_wfn {
     double            spin_s2;
     double           *dm_spin_ao;    /* nullable [nao * nao]: D_alpha - D_beta */
     aim_gasscf_state *gasscf_state;  /* nullable owned GASSCF response state */
+    aim_scf_sym_report scf_sym;      /* the point group of the native SCF that made this wavefunction (all zero otherwise) */
 };
 
 /* Angular momentum bounds of a primitive, lx + ly + lz. The density code (Hermite expansion of aim_md_1d_gen,
@@ -1093,6 +1119,74 @@ typedef struct aim_sym_pair_map {
 AIM_INTERNAL int32_t aim_sym_site_perm(const aim_sym_group *grp, int32_t n_sites, const double *xyz, int32_t *perm);
 AIM_INTERNAL int32_t aim_sym_pair_map_build(const aim_sym_group *grp, int32_t n_sites, const double *xyz, aim_sym_pair_map *out);
 AIM_INTERNAL void    aim_sym_pair_map_free(aim_sym_pair_map *pm);
+
+/* ---- Point-group reduction of the direct Fock build of the native SCF (src/aim_ints_sym.c, src/aim_ints_md.c) ----
+ * A group G of operations that map the nuclei, the basis set and the one-electron integrals onto themselves acts on
+ * the AOs by T(g) (the Wigner matrices of each shell, with the shell permutation of the atoms). For a density D with
+ * T D T^t = D the Coulomb and exchange matrices of a shell-quartet class c obey J(g c) = T(g^-1)^t J(c) T(g^-1), so
+ *     J = P [ sum over representatives c of w(c) J(c) ],  P[X] = (1/|G|) sum_g T(g)^t X T(g),  w(c) = |G| / |stab c|
+ * and only the representatives, one canonical quartet per orbit, are evaluated. P runs on the finished matrices. */
+typedef struct aim_ints_sym aim_ints_sym;
+
+typedef struct aim_ints_shell_data {
+    int32_t        l, ncart, nfunc, nprim;
+    const double  *center; /* [3] */
+    const double  *alpha;  /* [nprim] */
+    const double  *W;      /* [nprim * nfunc * ncart], W[(p * nfunc + f) * ncart + c]: the contraction of function f */
+    const int32_t *ao;     /* [nfunc] */
+} aim_ints_shell_data;
+
+typedef struct aim_ints_sym_view {
+    int32_t        n_act;  /* operations in use, the identity first */
+    int32_t        nsh;
+    const int32_t *sperm;  /* [n_act * nsh]: the image of each shell under each operation */
+    int32_t       *owned;  /* the storage of sperm when it is not the object's own table (aim_ints_sym_view_free) */
+} aim_ints_sym_view;
+
+typedef struct aim_ints_sym_counts {
+    int64_t n_quartets;    /* canonical shell quartets visited */
+    int64_t n_screened;    /* skipped by the Cauchy-Schwarz bound */
+    int64_t n_images;      /* skipped because the representative of their orbit stands for them */
+    int64_t n_computed;    /* evaluated: the representatives */
+    int64_t n_equivalent;  /* evaluated by the same build in C1: the sum of the orbit sizes of the representatives */
+} aim_ints_sym_counts;
+
+AIM_INTERNAL int32_t aim_ints_shell_data_get(const aim_ints *in, int32_t shell, aim_ints_shell_data *out);
+/* Verified group of an integral handle. grp: the nuclear frame (and field) group of the atoms atom_xyz (nullable: the
+ * atom permutation of the operations is then not cross-checked); S and H: the overlap and the core Hamiltonian of the
+ * handle's AOs, [nao * nao]. Keeps the operations that map the basis onto itself and leave S and H invariant (relative
+ * residual tol_ints), closed to a group; *out is NULL (and AIM_OK returned) when only the identity is left. rep
+ * (nullable) receives the counts and the reasons. */
+AIM_INTERNAL int32_t aim_ints_sym_create(
+    const aim_ints *in, const aim_sym_group *grp, const double *atom_xyz, const double *S, const double *H,
+    double tol_ints, aim_ints_sym **out, aim_scf_sym_report *rep);
+AIM_INTERNAL void    aim_ints_sym_destroy(aim_ints_sym *sy);
+AIM_INTERNAL int32_t aim_ints_sym_n_ops(const aim_ints_sym *sy);
+/* Operations of the verified group under which every density of D[n_dm * nao * nao] is invariant to
+ * tol (absolute, relative to the largest element), closed to a group: active[n_ops] (identity always set), the number
+ * of operations returned; *defect_out receives the worst invariance defect among the active ones. */
+AIM_INTERNAL int32_t aim_ints_sym_select(
+    const aim_ints_sym *sy, int32_t n_dm, const double *D, double tol, uint8_t *active, double *defect_out);
+/* the covariant projection P_H[X] = (1/|H|) sum_{g in H} T(g)^t X T(g) of n_mat matrices [nao * nao] in place (the
+ * Coulomb and exchange matrices, Fock matrices); and the contravariant one, (1/|H|) sum_{g in H} T(g) X T(g)^t, which
+ * projects a density (X = 0 where the density has no invariant part). Neither is used on a result without being
+ * asked for: the SCF builds with the first and only measures the invariance of its densities. */
+AIM_INTERNAL int32_t aim_ints_sym_project(const aim_ints_sym *sy, const uint8_t *active, int32_t n_mat, double *X);
+AIM_INTERNAL int32_t aim_ints_sym_project_density(const aim_ints_sym *sy, const uint8_t *active, int32_t n_mat, double *X);
+/* the number of distinct permutations of the shells among the active operations: the order of the group that acts on
+ * the shell quartets (an operation that moves no shell, like the plane of a planar molecule, only acts inside blocks) */
+AIM_INTERNAL int32_t aim_ints_sym_n_perm(const aim_ints_sym *sy, const uint8_t *active);
+/* table of the distinct permutations of the active operations for the quartet loop */
+AIM_INTERNAL int32_t aim_ints_sym_view_make(const aim_ints_sym *sy, const uint8_t *active, aim_ints_sym_view *view);
+AIM_INTERNAL void    aim_ints_sym_view_free(aim_ints_sym_view *view);
+/* aim_ints_jk with the representatives of the orbits of the active group: D must be invariant under it (select) */
+AIM_INTERNAL int32_t aim_ints_jk_sym(
+    aim_ctx *ctx, const aim_ints *in, const aim_ints_sym *sy, const uint8_t *active, int32_t n_dm, const double *D,
+    double tau, double *J_out, double *K_out, aim_ints_sym_counts *counts_out);
+/* explicit (no symmetry, no screening) J and K blocks of a few shell pairs against J_sym and K_sym of a reduced
+ * build: the largest difference, absolute */
+AIM_INTERNAL int32_t aim_ints_sym_check_blocks(
+    const aim_ints *in, int32_t n_dm, const double *D, const double *J_sym, const double *K_sym, double *max_err_out);
 
 AIM_INTERNAL void    aim_density_contract_mo_batch(
     int32_t n_mo, int32_t n_ao, int32_t n_comp,

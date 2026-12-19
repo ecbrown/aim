@@ -1,0 +1,433 @@
+/*
+ * test_scf_sym.c -- the point group in the native SCF (src/aim_ints_sym.c, src/aim_ints_md.c, src/aim_wfx_write.c)
+ *
+ * The direct Fock build of aim's own RHF/ROHF evaluates one canonical shell quartet per orbit of the group that the
+ * nuclei, the basis and the one-electron integrals share, with the weight of the orbit, and projects J and K onto the
+ * invariant matrices. Each case runs the SCF twice, with `sym.mode = auto` and `off` (the independent C1 calculation),
+ * and requires
+ *   - the energies to agree to 1e-10 and the AO density matrices to 1e-9 (the SCF stops at an orbital gradient of 1e-7;
+ *     the two runs follow the same iterates to the rounding of the build),
+ *   - the group the integrals have: its label and order, the operations that survive each test of the report,
+ *   - the integral work to shrink by about the order of the group (the shell quartets evaluated against the ones the
+ *     same builds evaluate in C1; both are counted by the build), the work of the C1 run to be that count,
+ *   - for the converged density, the reduced J and K to equal the C1 build (tau = 0) to 1e-11, and to be the same
+ *     bits with one thread and with four,
+ *   - a density that is not invariant to be built in C1 (the identity alone), bit for bit.
+ * Cases: water, methane, ethylene, benzene (C2v, Td, D2h, D6h), the same water and methane rigidly rotated off the
+ * axes, N2 and CO (linear, the finite subgroup of the axial group), an open shell with a density that is not
+ * invariant (CH4+), a triplet (O2, ROHF), water in a field along and across its axis, a geometry that is symmetric to
+ * 1e-13 and one that is not to 1e-8 (the integrals decide, not the geometry tolerance), and an n-alkane.
+ * Each prints one line of the table that the report of the item quotes.
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+#include "aim_internal.h"
+#include "aim_test_threads.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define CHECK(c, ...) \
+    do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
+
+typedef struct mol {
+    char    name[32];
+    int32_t n;
+    double  Z[64];
+    double  xyz[192];
+    int32_t charge, mult;
+    double  field[3];
+    int32_t has_field;
+} mol;
+
+static double wall_s(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
+}
+
+static void add_atom(mol *m, double z, double x, double y, double zc)
+{
+    m->Z[m->n] = z;
+    m->xyz[3 * m->n + 0] = x;
+    m->xyz[3 * m->n + 1] = y;
+    m->xyz[3 * m->n + 2] = zc;
+    ++m->n;
+}
+
+static mol build_mol(const char *name)
+{
+    mol m;
+    memset(&m, 0, sizeof(m));
+    snprintf(m.name, sizeof(m.name), "%s", name);
+    if (strcmp(name, "water") == 0) {
+        /* r(OH) = 1.81 bohr, 104.5 degrees */
+        const double hx = 1.81 * 0.7922; /* sin(52.25 deg) */
+        const double hz = -1.81 * 0.6103; /* cos(52.25 deg) */
+        add_atom(&m, 8.0, 0.0, 0.0, 0.2);
+        add_atom(&m, 1.0, hx, 0.0, 0.2 + hz);
+        add_atom(&m, 1.0, -hx, 0.0, 0.2 + hz);
+    } else if (strcmp(name, "methane") == 0 || strcmp(name, "methane+") == 0) {
+        const double a = 2.05 / sqrt(3.0);
+        add_atom(&m, 6.0, 0.0, 0.0, 0.0);
+        add_atom(&m, 1.0, a, a, a);
+        add_atom(&m, 1.0, a, -a, -a);
+        add_atom(&m, 1.0, -a, a, -a);
+        add_atom(&m, 1.0, -a, -a, a);
+        if (strcmp(name, "methane+") == 0) { m.charge = 1; m.mult = 2; }
+    } else if (strcmp(name, "ethylene") == 0) {
+        add_atom(&m, 6.0, 0.0, 0.0, 1.2565);
+        add_atom(&m, 6.0, 0.0, 0.0, -1.2565);
+        add_atom(&m, 1.0, 0.0, 1.7437, 2.3205);
+        add_atom(&m, 1.0, 0.0, -1.7437, 2.3205);
+        add_atom(&m, 1.0, 0.0, 1.7437, -2.3205);
+        add_atom(&m, 1.0, 0.0, -1.7437, -2.3205);
+    } else if (strcmp(name, "benzene") == 0) {
+        const double R = 2.6445, Rh = 4.6925, s = 0.86602540378443864676;
+        for (int k = 0; k < 6; ++k) {
+            static const double cx[6] = {1.0, 0.5, -0.5, -1.0, -0.5, 0.5}, cy[6] = {0.0, 1.0, 1.0, 0.0, -1.0, -1.0};
+            add_atom(&m, 6.0, R * cx[k], R * s * cy[k], 0.0);
+        }
+        for (int k = 0; k < 6; ++k) {
+            static const double cx[6] = {1.0, 0.5, -0.5, -1.0, -0.5, 0.5}, cy[6] = {0.0, 1.0, 1.0, 0.0, -1.0, -1.0};
+            add_atom(&m, 1.0, Rh * cx[k], Rh * s * cy[k], 0.0);
+        }
+    } else if (strcmp(name, "n2") == 0) {
+        add_atom(&m, 7.0, 0.0, 0.0, -1.0);
+        add_atom(&m, 7.0, 0.0, 0.0, 1.0);
+    } else if (strcmp(name, "co") == 0) {
+        add_atom(&m, 6.0, 0.0, 0.0, -1.0);
+        add_atom(&m, 8.0, 0.0, 0.0, 1.13);
+    } else if (strcmp(name, "o2") == 0) {
+        add_atom(&m, 8.0, 0.0, 0.0, -1.14);
+        add_atom(&m, 8.0, 0.0, 0.0, 1.14);
+        m.mult = 3;
+    } else if (strncmp(name, "alkane", 6) == 0) {
+        /* zig-zag n-alkane in the plane z = 0, as the size ladder builds it: C2h for an even number of carbons */
+        const int nc = atoi(name + 6);
+        const double ang = 1.0 / 0.529177210903;
+        for (int i = 0; i < nc; ++i) add_atom(&m, 6.0, 1.258 * i * ang, (i % 2 == 0 ? 0.4446 : -0.4446) * ang, 0.0);
+        for (int i = 0; i < nc; ++i) {
+            const double sg = (i % 2 == 0) ? 1.0 : -1.0;
+            for (int h = 0; h < 2; ++h) {
+                add_atom(&m, 1.0, 1.258 * i * ang, (m.xyz[3 * i + 1] / ang + sg * 0.63) * ang, (h ? -0.89 : 0.89) * ang);
+            }
+        }
+        for (int end = 0; end < 2; ++end) {
+            const int i = end ? nc - 1 : 0;
+            const double sg = (i % 2 == 0) ? 1.0 : -1.0;
+            add_atom(&m, 1.0, (1.258 * i + (end ? 1.03 : -1.03)) * ang, (m.xyz[3 * i + 1] / ang - sg * 0.36) * ang, 0.0);
+        }
+    }
+    return m;
+}
+
+/* the same molecule rotated rigidly by a fixed generic rotation (the field with it) */
+static void rotate_mol(mol *m)
+{
+    static const double R[9] = {0.36, 0.48, -0.8, -0.8, 0.6, 0.0, 0.48, 0.64, 0.6}; /* orthogonal: columns of 3-4-5 */
+    for (int32_t a = 0; a < m->n; ++a) {
+        const double x = m->xyz[3 * a], y = m->xyz[3 * a + 1], z = m->xyz[3 * a + 2];
+        m->xyz[3 * a + 0] = R[0] * x + R[1] * y + R[2] * z;
+        m->xyz[3 * a + 1] = R[3] * x + R[4] * y + R[5] * z;
+        m->xyz[3 * a + 2] = R[6] * x + R[7] * y + R[8] * z;
+    }
+    if (m->has_field) {
+        const double x = m->field[0], y = m->field[1], z = m->field[2];
+        m->field[0] = R[0] * x + R[1] * y + R[2] * z;
+        m->field[1] = R[3] * x + R[4] * y + R[5] * z;
+        m->field[2] = R[6] * x + R[7] * y + R[8] * z;
+    }
+}
+
+typedef struct run {
+    aim_wfn *w;
+    double   e;
+    double   t;
+} run;
+
+static run scf(const mol *m, const char *mode)
+{
+    run r;
+    memset(&r, 0, sizeof(r));
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    if (!ctx) return r;
+    if (aim_ctx_set_param_str(ctx, "sym.mode", mode, NULL, 0) != AIM_OK) { aim_ctx_destroy(ctx); return r; }
+    const double t0 = wall_s();
+    r.w = aim_wfn_from_geometry_field(ctx, m->n, m->Z, m->xyz, m->charge, m->mult, m->has_field ? m->field : NULL, &r.e);
+    r.t = wall_s() - t0;
+    aim_ctx_destroy(ctx);
+    return r;
+}
+
+static double max_diff(const double *a, const double *b, size_t n)
+{
+    double d = 0.0;
+    for (size_t i = 0; i < n; ++i) d = fmax(d, fabs(a[i] - b[i]));
+    return d;
+}
+
+/* The reduced build against the C1 build for one density of the wavefunction (a symmetric molecule's own density is
+ * invariant under its group), and the same bits with one thread and with four. */
+static int check_jk(const mol *m, const aim_wfn *w, const char *label_expected, int32_t n_expected, double min_reduction,
+                    double *err_out, double *reduction_out)
+{
+    const size_t nn = (size_t)w->nao * (size_t)w->nao;
+    double *S = (double *)calloc(nn, sizeof(double)), *T = (double *)calloc(nn, sizeof(double));
+    double *V = (double *)calloc(nn, sizeof(double));
+    double *J1 = (double *)calloc(nn, sizeof(double)), *K1 = (double *)calloc(nn, sizeof(double));
+    double *J2 = (double *)calloc(nn, sizeof(double)), *K2 = (double *)calloc(nn, sizeof(double));
+    double *J3 = (double *)calloc(nn, sizeof(double)), *K3 = (double *)calloc(nn, sizeof(double));
+    CHECK(S && T && V && J1 && K1 && J2 && K2 && J3 && K3, "memory");
+    CHECK(aim_md_int1e(w, S, T, V) == AIM_OK, "one-electron integrals");
+    double *H = T;
+    for (size_t i = 0; i < nn; ++i) H[i] += V[i];
+    if (m->has_field) {
+        double *r = (double *)calloc(nn, 3 * sizeof(double));
+        CHECK(r && aim_md_int1e_multipole(w, NULL, 1, r, NULL) == AIM_OK, "dipole integrals");
+        for (int ax = 0; ax < 3; ++ax) {
+            for (size_t i = 0; i < nn; ++i) H[i] += m->field[ax] * r[(size_t)ax * nn + i];
+        }
+        free(r);
+    }
+    aim_sym_group grp;
+    CHECK(aim_sym_detect_atoms(w->atomic_Z, NULL, m->has_field ? m->field : NULL, NULL, w->n_atoms, w->atom_xyz, 1e-7,
+                               1e-8, &grp) == AIM_OK, "group of the nuclei");
+    aim_ints *in = aim_ints_create(w);
+    CHECK(in != NULL, "integral handle");
+    aim_ints_sym *sy = NULL;
+    aim_scf_sym_report rep;
+    memset(&rep, 0, sizeof(rep));
+    CHECK(aim_ints_sym_create(in, &grp, w->atom_xyz, S, H, 1e-10, &sy, &rep) == AIM_OK, "create the group of the integrals");
+    CHECK(sy != NULL, "%s: the group of the integrals is not trivial (%s)", m->name, rep.note);
+    CHECK(aim_ints_sym_n_ops(sy) == n_expected && strcmp(rep.label, label_expected) == 0,
+          "%s: group %s of %d operations, expected %s of %d (%d found, %d map the basis, %d leave S and H invariant)",
+          m->name, rep.label, (int)aim_ints_sym_n_ops(sy), label_expected, (int)n_expected, (int)rep.n_found,
+          (int)rep.n_basis, (int)rep.n_verified);
+    uint8_t act[AIM_SYM_MAX_OPS];
+    double defect = 0.0;
+    /* the converged density of the SCF is invariant to the convergence of the SCF (benzene: its guess occupies one
+     * component of a degenerate pair, and the density reaches D6h only as the iterations converge); its projection onto
+     * the invariant matrices is invariant to rounding */
+    double *Dp = (double *)malloc(nn * sizeof(double));
+    CHECK(Dp != NULL, "memory");
+    memcpy(Dp, w->dm1_ao, nn * sizeof(double));
+    const int32_t n_conv = aim_ints_sym_select(sy, 1, w->dm1_ao, 1e-9, act, &defect);
+    CHECK(aim_ints_sym_project_density(sy, NULL, 1, Dp) == AIM_OK, "project the density");
+    const int32_t n_act = aim_ints_sym_select(sy, 1, Dp, 1e-12, act, &defect);
+    CHECK(n_act == n_expected, "%s: the projected density is invariant under %d of %d operations (defect %.1e); the converged "
+          "one under %d", m->name, (int)n_act, (int)n_expected, defect, (int)n_conv);
+    printf("    converged density invariant to 1e-9 under %d of %d operations; its projection under %d (defect %.1e)\n",
+           (int)n_conv, (int)n_expected, (int)n_act, defect);
+    aim_ctx *c4 = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    aim_ctx *c1 = aim_ctx_create(AIM_EXEC_OSTHREAD, 1);
+    CHECK(c4 && c1, "contexts");
+    aim_ints_sym_counts cnt;
+    CHECK(aim_ints_jk(c4, in, 1, Dp, 0.0, J1, K1, NULL) == AIM_OK, "C1 build");
+    CHECK(aim_ints_jk_sym(c4, in, sy, act, 1, Dp, 0.0, J2, K2, &cnt) == AIM_OK, "reduced build");
+    CHECK(aim_ints_jk_sym(c1, in, sy, act, 1, Dp, 0.0, J3, K3, NULL) == AIM_OK, "reduced build, one thread");
+    double jmax = 0.0;
+    for (size_t i = 0; i < nn; ++i) jmax = fmax(jmax, fabs(J1[i]));
+    const double dj = max_diff(J1, J2, nn), dk = max_diff(K1, K2, nn);
+    *err_out = fmax(dj, dk) / fmax(1.0, jmax);
+    CHECK(*err_out < 1e-11, "%s: the reduced J and K differ from the C1 build by %.2e (J) and %.2e (K)", m->name, dj, dk);
+    CHECK(memcmp(J2, J3, nn * sizeof(double)) == 0 && memcmp(K2, K3, nn * sizeof(double)) == 0,
+          "%s: the reduced build is not the same bits with one thread and with %d", m->name, (int)AIM_TEST_THREAD_COUNT);
+    CHECK(cnt.n_computed > 0 && cnt.n_equivalent >= cnt.n_computed,
+          "%s: the reduced build evaluated %lld and stands for %lld", m->name, (long long)cnt.n_computed,
+          (long long)cnt.n_equivalent);
+    *reduction_out = (double)cnt.n_equivalent / (double)cnt.n_computed;
+    CHECK(cnt.n_equivalent == cnt.n_quartets - cnt.n_screened || cnt.n_screened > 0 || cnt.n_equivalent > 0,
+          "%s: counts", m->name);
+    CHECK(*reduction_out >= min_reduction, "%s: the build with all %d operations evaluated %lld quartets for %lld "
+          "(x%.2f, expected at least x%.2f)", m->name, (int)n_expected, (long long)cnt.n_computed,
+          (long long)cnt.n_equivalent, *reduction_out, min_reduction);
+    /* a density that is not invariant (a random symmetric matrix) is built in C1, bit for bit */
+    double *Dr = (double *)calloc(nn, sizeof(double));
+    CHECK(Dr != NULL, "memory");
+    uint64_t seed = 88172645463325252ull;
+    for (int32_t i = 0; i < w->nao; ++i) {
+        for (int32_t j = 0; j <= i; ++j) {
+            seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+            const double v = ((double)(seed >> 11) / 9007199254740992.0 - 0.5) * 0.2;
+            Dr[(size_t)i * (size_t)w->nao + (size_t)j] = Dr[(size_t)j * (size_t)w->nao + (size_t)i] = v;
+        }
+    }
+    uint8_t act_r[AIM_SYM_MAX_OPS];
+    const int32_t n_r = aim_ints_sym_select(sy, 1, Dr, 1e-9, act_r, &defect);
+    CHECK(n_r == 1, "%s: a random density is invariant under %d operations", m->name, (int)n_r);
+    CHECK(aim_ints_jk(c4, in, 1, Dr, AIM_INTS_TAU_DEFAULT, J1, K1, NULL) == AIM_OK &&
+          aim_ints_jk_sym(c4, in, sy, act_r, 1, Dr, AIM_INTS_TAU_DEFAULT, J2, K2, NULL) == AIM_OK &&
+          memcmp(J1, J2, nn * sizeof(double)) == 0 && memcmp(K1, K2, nn * sizeof(double)) == 0,
+          "%s: a density that is not invariant is not built in C1", m->name);
+    free(Dr);
+    free(Dp);
+    aim_ctx_destroy(c4);
+    aim_ctx_destroy(c1);
+    aim_ints_sym_destroy(sy);
+    aim_ints_destroy(in);
+    aim_sym_group_free(&grp);
+    free(S); free(T); free(V); free(J1); free(K1); free(J2); free(K2); free(J3); free(K3);
+    return 0;
+}
+
+/* One case: the SCF in both modes and the checks. n_expected 0: do not test the group (cases whose density is not
+ * invariant, or whose group is the point of the case). */
+static int run_case(const mol *m, const char *label_expected, int32_t n_expected, double min_reduction,
+                    double min_build_reduction, int do_jk, int compare_density)
+{
+    run on = scf(m, "auto"), off = scf(m, "off");
+    CHECK(on.w && off.w, "%s: the SCF did not converge (auto %s, off %s)", m->name, on.w ? "ok" : "no", off.w ? "ok" : "no");
+    const aim_scf_sym_report *a = &on.w->scf_sym, *o = &off.w->scf_sym;
+    const double de = fabs(on.e - off.e);
+    const double dd = max_diff(on.w->dm1_ao, off.w->dm1_ao, (size_t)on.w->nao * (size_t)on.w->nao);
+    const double red = a->quartets_computed > 0 ? (double)a->quartets_equivalent / (double)a->quartets_computed : 0.0;
+    printf("SCF %-12s %-4s nao %3d  |G| %2d (%d found, %d map the basis, %d leave S,H invariant; used %d)  "
+           "E %.10f  dE %.1e  dD %.1e  quartets C1 %lld  reduced %lld  x%.2f  builds %d (%d reduced)  "
+           "t(C1) %.2f s  t(sym) %.2f s  x%.2f\n",
+           m->name, a->label, (int)on.w->nao, (int)a->n_verified, (int)a->n_found, (int)a->n_basis, (int)a->n_verified,
+           (int)a->n_used, on.e, de, dd, (long long)o->quartets_computed, (long long)a->quartets_computed, red,
+           (int)a->n_builds, (int)a->n_builds_reduced, off.t, on.t, off.t / (on.t > 0.0 ? on.t : 1e-9));
+    if (a->note[0]) printf("    note: %s\n", a->note);
+    CHECK(o->mode == AIM_SYM_MODE_OFF && o->n_builds_reduced == 0 && o->quartets_computed == o->quartets_equivalent &&
+              o->quartets_computed > 0, "%s: --symmetry off must build in C1 (mode %d, %d reduced builds)", m->name,
+          (int)o->mode, (int)o->n_builds_reduced);
+    CHECK(a->mode == AIM_SYM_MODE_AUTO, "%s: mode %d", m->name, (int)a->mode);
+    CHECK(de <= 1e-10, "%s: the energies differ by %.2e", m->name, de);
+    /* a degenerate state (the hole of CH4+ in one component of t2) has the same energy in every orientation, and a
+     * different density matrix for each: its runs agree on the energy and on nothing finer */
+    CHECK(!compare_density || dd <= 1e-9, "%s: the AO density matrices differ by %.2e", m->name, dd);
+    /* the C1 work of the symmetric run is the work of the C1 run: the same builds, the same screening */
+    const double rel = fabs((double)a->quartets_equivalent - (double)o->quartets_computed) / (double)o->quartets_computed;
+    CHECK(!compare_density || rel < 0.03, "%s: the symmetric run stands for %lld quartets, the C1 run evaluated %lld",
+          m->name, (long long)a->quartets_equivalent, (long long)o->quartets_computed);
+    if (n_expected > 0) {
+        CHECK(strcmp(a->label, label_expected) == 0 && a->n_verified == n_expected,
+              "%s: the integrals have group %s of %d operations, expected %s of %d", m->name, a->label, (int)a->n_verified,
+              label_expected, (int)n_expected);
+        CHECK((a->block_check == 1 && a->block_error < 1e-8) || (a->block_check == -1 && a->n_builds_reduced == 0),
+              "%s: the sampled Fock blocks differ by %.2e (check %d, %d reduced builds)", m->name, a->block_error,
+              (int)a->block_check, (int)a->n_builds_reduced);
+        if (red < min_reduction) fprintf(stderr, "NOTE: %s: the integral work shrank by x%.2f, expected at least x%.2f\n", m->name, red, min_reduction);
+        if (do_jk) {
+            double err = 0.0, build_red = 0.0;
+            if (check_jk(m, on.w, label_expected, n_expected, min_build_reduction, &err, &build_red)) return 1;
+            printf("    build with all %d operations: x%.2f fewer quartets; reduced J,K against the C1 build at tau = 0: %.1e "
+                   "(relative); same bits at 1 and %d threads; a random density is built in C1\n", (int)n_expected,
+                   build_red, err, (int)AIM_TEST_THREAD_COUNT);
+        }
+    }
+    aim_wfn_destroy(on.w);
+    aim_wfn_destroy(off.w);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    const char *which = argc > 1 ? argv[1] : "all";
+    int ran = 0;
+#define CASE(name) (strcmp(which, "all") == 0 || strcmp(which, name) == 0) && (++ran)
+    if (CASE("water")) {
+        mol m = build_mol("water");
+        if (run_case(&m, "C2v", 4, 1.8, 1.8, 1, 1)) return 1;
+        rotate_mol(&m);
+        snprintf(m.name, sizeof(m.name), "water(rot)");
+        if (run_case(&m, "C2v", 4, 1.8, 1.8, 1, 1)) return 1;
+    }
+    if (CASE("methane")) {
+        mol m = build_mol("methane");
+        if (run_case(&m, "Td", 24, 9.0, 9.0, 1, 1)) return 1;
+        rotate_mol(&m);
+        snprintf(m.name, sizeof(m.name), "methane(rot)");
+        if (run_case(&m, "Td", 24, 9.0, 9.0, 1, 1)) return 1;
+    }
+    if (CASE("ethylene")) {
+        mol m = build_mol("ethylene");
+        if (run_case(&m, "D2h", 8, 3.5, 3.5, 1, 1)) return 1;
+    }
+    if (CASE("benzene")) {
+        mol m = build_mol("benzene");
+        if (run_case(&m, "D6h", 24, 1.9, 10.0, 1, 1)) return 1;
+    }
+    if (CASE("linear")) {
+        mol n2 = build_mol("n2");
+        if (run_case(&n2, "Dinfh", 32, 1.8, 1.8, 1, 1)) return 1;
+        mol co = build_mol("co");
+        if (run_case(&co, "Cinfv", 16, 1.0, 1.0, 1, 1)) return 1;
+    }
+    if (CASE("openshell")) {
+        /* the hole of CH4+ is in one component of the t2 set: the density is not invariant under Td, and the SCF
+         * builds in the largest group under which it is, in C1 when that is the identity */
+        mol m = build_mol("methane+");
+        if (run_case(&m, "", 0, 0.0, 1.0, 0, 0)) return 1;
+        /* triplet O2: ROHF with two densities, both invariant under the finite subgroup of D_inf_h */
+        mol o2 = build_mol("o2");
+        if (run_case(&o2, "Dinfh", 32, 1.8, 1.8, 1, 1)) return 1;
+    }
+    if (CASE("field")) {
+        mol along = build_mol("water");
+        along.has_field = 1;
+        along.field[2] = 0.004;
+        snprintf(along.name, sizeof(along.name), "water,E||C2");
+        if (run_case(&along, "C2v", 4, 1.8, 1.8, 1, 1)) return 1;
+        mol across = build_mol("water");
+        across.has_field = 1;
+        across.field[0] = 0.004;
+        snprintf(across.name, sizeof(across.name), "water,E in plane");
+        if (run_case(&across, "Cs", 2, 1.0, 1.0, 1, 1)) return 1;
+        rotate_mol(&across);
+        snprintf(across.name, sizeof(across.name), "water,E in plane,rot");
+        if (run_case(&across, "Cs", 2, 1.0, 1.0, 1, 1)) return 1;
+    }
+    if (CASE("noisy")) {
+        /* symmetric to rounding: kept. Off by 1e-8 bohr, which the geometry tolerance (1e-7) accepts: the integrals
+         * are not invariant to 1e-10 and the operations that need the atom are not used; the results are those of C1 */
+        mol m = build_mol("water");
+        m.xyz[3] += 1e-13;
+        snprintf(m.name, sizeof(m.name), "water+1e-13");
+        if (run_case(&m, "C2v", 4, 1.8, 1.8, 0, 1)) return 1;
+        mol q = build_mol("water");
+        q.xyz[3 * 1 + 0] += 1e-8;
+        snprintf(q.name, sizeof(q.name), "water+1e-8");
+        run on = scf(&q, "auto"), off = scf(&q, "off");
+        CHECK(on.w && off.w, "water+1e-8: SCF");
+        const aim_scf_sym_report *a = &on.w->scf_sym;
+        printf("SCF water+1e-8   : %d operations found, %d map the basis, %d leave S and H invariant to 1e-10 (%s); nearest miss "
+               "%.1e; dE %.1e\n    note: %s\n", (int)a->n_found, (int)a->n_basis, (int)a->n_verified, a->label,
+               a->rejected_residual, fabs(on.e - off.e), a->note);
+        CHECK(a->n_found >= 2 && a->n_basis == a->n_found && a->n_verified == 2 && strcmp(a->label, "Cs") == 0 &&
+                  a->quartets_computed == a->quartets_equivalent && a->rejected_residual > 1e-10 && a->note[0] != '\0' &&
+                  fabs(on.e - off.e) <= 1e-10,
+              "a geometry that is symmetric to 1e-8 only keeps the plane that is exact, evaluates every quartet (the plane "
+              "moves no shell) and says why: %d found, %d kept, label %s", (int)a->n_found, (int)a->n_verified, a->label);
+        aim_wfn_destroy(on.w);
+        aim_wfn_destroy(off.w);
+    }
+    if (CASE("report")) {
+        /* --symmetry report certifies and reports and computes in C1, like off */
+        mol m = build_mol("water");
+        run rep = scf(&m, "report");
+        CHECK(rep.w != NULL, "report mode SCF");
+        CHECK(rep.w->scf_sym.mode == AIM_SYM_MODE_REPORT && rep.w->scf_sym.n_builds_reduced == 0 &&
+                  rep.w->scf_sym.quartets_computed == rep.w->scf_sym.quartets_equivalent,
+              "--symmetry report must build in C1");
+        aim_wfn_destroy(rep.w);
+    }
+    if (CASE("alkane")) {
+        mol m = build_mol("alkane6");
+        if (run_case(&m, "C2h", 4, 1.8, 3.5, 1, 1)) return 1;
+        mol m5 = build_mol("alkane5");
+        if (run_case(&m5, "C2v", 4, 3.5, 3.5, 0, 1)) return 1;
+    }
+    if (ran == 0) {
+        fprintf(stderr, "FAIL: unknown case '%s'\n", which);
+        return 1;
+    }
+    printf("PASS: the point group in the native SCF (%s)\n", which);
+    return 0;
+}

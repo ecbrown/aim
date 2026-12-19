@@ -853,53 +853,98 @@ typedef struct aim_ugrid_quad_job {
     int32_t n_att;
     int32_t mesh[3];
     aim_ugrid_sample *samples;
+    /* with a group (aim_grid_sym.c): rep[q] is the representative of the orbit of sample q, opx[q] the operation that takes it
+     * to q; only representatives are classified, the others take the basin of their representative's image */
+    const aim_gsym *sym;
+    const int64_t *rep;
+    const uint8_t *opx;
 } aim_ugrid_quad_job;
 
-static void aim_ugrid_quad_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+/* The position and the weight of sample q: cell (i0, i1, i2) of the mesh and one of the 2 x 2 x 2 Gauss nodes in it. */
+static void aim_ugrid_sample_point(const aim_ugrid_quad_job *jb, size_t q, double xyz[3], double *w_out)
 {
-    (void)tid;
-    aim_ugrid_quad_job *jb = (aim_ugrid_quad_job *)arg;
     const aim_ugrid_field *ug = jb->ug;
     const size_t n1n2 = (size_t)jb->mesh[1] * (size_t)jb->mesh[2];
     const double sx = (double)(ug->mesh[0] - 1) / (double)jb->mesh[0];
     const double sy = (double)(ug->mesh[1] - 1) / (double)jb->mesh[1];
     const double sz = (double)(ug->mesh[2] - 1) / (double)jb->mesh[2];
+    const size_t cell = q >> 3;
+    const int32_t g = (int32_t)(q & 7u);
+    const int32_t i0 = (int32_t)(cell / n1n2);
+    const size_t rem = cell - (size_t)i0 * n1n2;
+    const int32_t i1 = (int32_t)(rem / (size_t)jb->mesh[2]);
+    const int32_t i2 = (int32_t)(rem - (size_t)i1 * (size_t)jb->mesh[2]);
+    double gx = 0.0, gy = 0.0, gz = 0.0, wx = 0.0, wy = 0.0, wz = 0.0;
+    aim_quad_unit_gauss_node(2, (g >> 2) & 1, &gx, &wx);
+    aim_quad_unit_gauss_node(2, (g >> 1) & 1, &gy, &wy);
+    aim_quad_unit_gauss_node(2, g & 1, &gz, &wz);
+    const double u[3] = {
+        ((double)i0 + gx) * sx,
+        ((double)i1 + gy) * sy,
+        ((double)i2 + gz) * sz
+    };
+    aim_ugrid_from_grid_coords(ug, u, xyz);
+    *w_out = wx * wy * wz;
+}
+
+static void aim_ugrid_sample_classify(const aim_ugrid_quad_job *jb, size_t q)
+{
+    const aim_ugrid_field *ug = jb->ug;
+    double xyz[3], w = 0.0;
+    aim_ugrid_sample_point(jb, q, xyz, &w);
+    aim_ugrid_sample *sp = &jb->samples[q];
+    sp->rho = NAN;
+    sp->w = w;
+    double grad[3] = {0.0, 0.0, 0.0};
+    if (aim_ugrid_eval_point(ug, xyz, 1, &sp->rho, grad, NULL) != AIM_OK || !isfinite(sp->rho)) {
+        sp->rho = NAN;
+        sp->owner = -1;
+        sp->status = AIM_UGRID_OWNER_FIELD_FAILURE;
+        return;
+    }
+    double gnorm = hypot(hypot(grad[0], grad[1]), grad[2]);
+    if (fabs(sp->rho) < 1e-12 && gnorm < 1e-12) {
+        sp->owner = aim_ugrid_nearest_att(jb->atts, jb->n_att, xyz);
+        sp->status = AIM_UGRID_OWNER_OK;
+    } else {
+        sp->owner = aim_ugrid_basin_owner(ug, jb->atts, jb->n_att, jb->r_cap, xyz, sp->rho, &sp->status);
+    }
+}
+
+static void aim_ugrid_quad_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_ugrid_quad_job *jb = (aim_ugrid_quad_job *)arg;
+    for (aim_int p = begin; p < end; ++p) {
+        if (jb->rep && jb->rep[p] != (int64_t)p) continue; /* the image of a sample that is classified: filled in later */
+        aim_ugrid_sample_classify(jb, (size_t)p);
+    }
+}
+
+/* The other samples of an orbit: the density is read at the sample, and the basin is the image of the basin of the
+ * representative under the operation that takes the representative to it. */
+static void aim_ugrid_image_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_ugrid_quad_job *jb = (aim_ugrid_quad_job *)arg;
     for (aim_int p = begin; p < end; ++p) {
         const size_t q = (size_t)p;
-        const size_t cell = q >> 3;
-        const int32_t g = (int32_t)(q & 7u);
-        const int32_t i0 = (int32_t)(cell / n1n2);
-        const size_t rem = cell - (size_t)i0 * n1n2;
-        const int32_t i1 = (int32_t)(rem / (size_t)jb->mesh[2]);
-        const int32_t i2 = (int32_t)(rem - (size_t)i1 * (size_t)jb->mesh[2]);
-        double gx = 0.0, gy = 0.0, gz = 0.0, wx = 0.0, wy = 0.0, wz = 0.0;
-        aim_quad_unit_gauss_node(2, (g >> 2) & 1, &gx, &wx);
-        aim_quad_unit_gauss_node(2, (g >> 1) & 1, &gy, &wy);
-        aim_quad_unit_gauss_node(2, g & 1, &gz, &wz);
-        const double u[3] = {
-            ((double)i0 + gx) * sx,
-            ((double)i1 + gy) * sy,
-            ((double)i2 + gz) * sz
-        };
-        double xyz[3];
-        aim_ugrid_from_grid_coords(ug, u, xyz);
+        if (jb->rep[q] == (int64_t)q) continue;
+        double xyz[3], w = 0.0;
+        aim_ugrid_sample_point(jb, q, xyz, &w);
         aim_ugrid_sample *sp = &jb->samples[q];
+        const aim_ugrid_sample *src = &jb->samples[(size_t)jb->rep[q]];
+        sp->w = w;
         sp->rho = NAN;
-        sp->w = wx * wy * wz;
-        double grad[3] = {0.0, 0.0, 0.0};
-        if (aim_ugrid_eval_point(ug, xyz, 1, &sp->rho, grad, NULL) != AIM_OK || !isfinite(sp->rho)) {
+        if (aim_ugrid_eval_point(jb->ug, xyz, 0, &sp->rho, NULL, NULL) != AIM_OK || !isfinite(sp->rho)) {
             sp->rho = NAN;
             sp->owner = -1;
             sp->status = AIM_UGRID_OWNER_FIELD_FAILURE;
             continue;
         }
-        double gnorm = hypot(hypot(grad[0], grad[1]), grad[2]);
-        if (fabs(sp->rho) < 1e-12 && gnorm < 1e-12) {
-            sp->owner = aim_ugrid_nearest_att(jb->atts, jb->n_att, xyz);
-            sp->status = AIM_UGRID_OWNER_OK;
-        } else {
-            sp->owner = aim_ugrid_basin_owner(ug, jb->atts, jb->n_att, jb->r_cap, xyz, sp->rho, &sp->status);
-        }
+        sp->status = src->status;
+        sp->owner = (src->owner >= 0) ? aim_gsym_site_image(jb->sym, jb->opx[q], src->owner) : src->owner;
+        if (src->owner >= 0 && sp->owner < 0) sp->status = AIM_UGRID_OWNER_FIELD_FAILURE;
     }
 }
 
@@ -932,6 +977,7 @@ typedef struct aim_ugrid_report {
     double  grid_residual;
     double  refinement_error;
     double  tolerance;
+    aim_gsym_report sym;
 } aim_ugrid_report;
 
 static int32_t aim_ugrid_write_report(const char *h5_path, const aim_ugrid_report *report)
@@ -987,7 +1033,8 @@ static int32_t aim_ugrid_write_report(const char *h5_path, const aim_ugrid_repor
              aim_h5_h5_replace_f64_scalar(g_ug, "raw_closure_residual_electrons", report->closure_residual) &&
              aim_h5_h5_replace_f64_scalar(g_ug, "grid_integral_residual_electrons", report->grid_residual) &&
              aim_h5_h5_replace_f64_scalar(g_ug, "population_refinement_error_electrons", report->refinement_error) &&
-             aim_h5_h5_replace_f64_scalar(g_ug, "closure_tolerance_electrons", report->tolerance);
+             aim_h5_h5_replace_f64_scalar(g_ug, "closure_tolerance_electrons", report->tolerance) &&
+             aim_h5_solid_write_gsym_report(g_ug, &report->sym);
     }
     if (!ok && rc == AIM_OK) rc = AIM_ERR_IO;
     if (g_ug >= 0) H5Gclose(g_ug);
@@ -1001,7 +1048,7 @@ static int32_t aim_ugrid_write_report(const char *h5_path, const aim_ugrid_repor
 static int32_t aim_ugrid_integrate_level(
     aim_ctx *ctx, const aim_ugrid_field *ug, const aim_cp *atts, const double *r_cap,
     int32_t n_att, const int32_t mesh[3], double *pop_out, double *vol_out,
-    int64_t *pts_out, aim_ugrid_report *report)
+    int64_t *pts_out, aim_ugrid_report *report, const aim_gsym *sym)
 {
     size_t n_cells = 1;
     for (int d = 0; d < 3; ++d) {
@@ -1020,8 +1067,30 @@ static int32_t aim_ugrid_integrate_level(
         free(samples); free(n_comp); free(v_comp);
         return AIM_ERR_NOMEM;
     }
-    aim_ugrid_quad_job jb = {ug, atts, r_cap, n_att, {mesh[0], mesh[1], mesh[2]}, samples};
+    aim_ugrid_quad_job jb = {ug, atts, r_cap, n_att, {mesh[0], mesh[1], mesh[2]}, samples, NULL, NULL, NULL};
+    /* With a group, the samples that are images of others are not classified: one ascent per orbit */
+    int64_t *rep = NULL;
+    uint8_t *opx = NULL;
+    int64_t n_reps = (int64_t)n_samples;
+    if (sym) {
+        rep = (int64_t *)malloc(n_samples * sizeof(int64_t));
+        opx = (uint8_t *)malloc(n_samples);
+        int32_t n_q = 1;
+        if (!rep || !opx ||
+            aim_gsym_sample_orbits(ctx, sym, mesh, rep, opx, &n_reps, &n_q) != AIM_OK || n_q <= 1) {
+            free(rep); free(opx);
+            rep = NULL; opx = NULL;
+            n_reps = (int64_t)n_samples;
+        } else {
+            jb.sym = sym; jb.rep = rep; jb.opx = opx;
+            report->sym.n_quad = n_q;
+        }
+    }
     aim_parallel_for(ctx, (aim_int)n_samples, aim_ugrid_quad_worker, &jb);
+    if (jb.rep) aim_parallel_for(ctx, (aim_int)n_samples, aim_ugrid_image_worker, &jb);
+    free(rep); free(opx);
+    report->sym.samples_total += (int64_t)n_samples;
+    report->sym.samples_classified += n_reps;
 
     memset(pop_out, 0, (size_t)n_att * sizeof(double));
     memset(vol_out, 0, (size_t)n_att * sizeof(double));
@@ -1063,6 +1132,139 @@ static int32_t aim_ugrid_integrate_level(
     return AIM_OK;
 }
 
+/* One seed of the critical-point search; with a group a seed that is the image of one already searched is skipped, and the
+ * critical points that a seed finds are completed to their orbits, each image checked to be a critical point of the field (a
+ * failure is reported and the caller searches again without the group). */
+typedef struct aim_ugrid_seed_ctx {
+    const aim_ugrid_field *ug;
+    const aim_density_source *source;
+    double rho_floor;
+    aim_gsym *sym;
+    aim_gsym_report *grep;
+    aim_cp *cps;
+    int32_t *n_cps;
+    int32_t max_cps;
+    aim_cp *degenerate;
+    int32_t *n_deg;
+    int32_t max_deg;
+    aim_cp_search_report *rep;
+} aim_ugrid_seed_ctx;
+
+static void aim_ugrid_unfold(aim_ugrid_seed_ctx *sc, int32_t c0, int32_t d0)
+{
+    const int32_t n_ops = aim_gsym_n_ops(sc->sym);
+    const double rho_tol = 100.0 * sc->grep->state_tol * fmax(1.0, sc->ug->max_rho);
+    const double grad_tol = 1e-6 * fmax(1.0, sc->ug->max_rho);
+    const int32_t n_new = *sc->n_cps, n_dnew = *sc->n_deg;
+    for (int32_t op = 1; op < n_ops; ++op) {
+        for (int32_t k = c0; k < n_new; ++k) {
+            aim_cp img = sc->cps[k];
+            aim_gsym_apply(sc->sym, op, sc->cps[k].xyz, img.xyz);
+            int present = 0;
+            for (int32_t m = 0; m < *sc->n_cps && !present; ++m) {
+                present = (sc->cps[m].type == img.type && aim_ugrid_dist(sc->cps[m].xyz, img.xyz) < 1e-3);
+            }
+            if (present) continue;
+            double rho = 0.0, g[3] = {0.0, 0.0, 0.0};
+            if (aim_ugrid_eval_point(sc->ug, img.xyz, 1, &rho, g, NULL) != AIM_OK ||
+                fabs(rho - sc->cps[k].rho) > rho_tol || hypot(hypot(g[0], g[1]), g[2]) > grad_tol) {
+                sc->grep->verified = 0;
+                return;
+            }
+            if (*sc->n_cps >= sc->max_cps) { sc->rep->status_flags |= AIM_CPS_TRUNCATED; return; }
+            img.rho = rho;
+            sc->cps[(*sc->n_cps)++] = img;
+        }
+        for (int32_t k = d0; k < n_dnew; ++k) {
+            aim_cp img = sc->degenerate[k];
+            aim_gsym_apply(sc->sym, op, sc->degenerate[k].xyz, img.xyz);
+            int present = 0;
+            for (int32_t m = 0; m < *sc->n_deg && !present; ++m) {
+                present = (aim_ugrid_dist(sc->degenerate[m].xyz, img.xyz) < 1e-3);
+            }
+            if (present) continue;
+            if (*sc->n_deg >= sc->max_deg) { sc->rep->status_flags |= AIM_CPS_TRUNCATED; return; }
+            sc->degenerate[(*sc->n_deg)++] = img;
+        }
+    }
+}
+
+static int32_t aim_ugrid_seed(aim_ugrid_seed_ctx *sc, const double seed[3])
+{
+    ++sc->grep->seeds_visited;
+    if (sc->sym && aim_gsym_seed_visit(sc->sym, seed)) return AIM_OK;
+    ++sc->grep->seeds_run;
+    const int32_t c0 = *sc->n_cps, d0 = *sc->n_deg;
+    int32_t rc = aim_ugrid_try_cp_seed(sc->ug, sc->source, seed, sc->rho_floor, sc->cps, sc->n_cps, sc->max_cps,
+                                       sc->degenerate, sc->n_deg, sc->max_deg, sc->rep);
+    if (rc != AIM_OK || !sc->sym) return rc;
+    if (*sc->n_cps > c0 || *sc->n_deg > d0) aim_ugrid_unfold(sc, c0, d0);
+    return AIM_OK;
+}
+
+/* The three stages of seeds: the nuclei with a few displacements, points between pairs of nuclei, and a stratified scan of
+ * three shifted meshes of the interior of the box. */
+static int32_t aim_ugrid_cp_search(
+    const aim_ugrid_field *ugp, const aim_density_source *source, double rho_floor, aim_gsym *sym, aim_gsym_report *grep,
+    aim_cp *cps, int32_t *n_cps, int32_t max_cps, aim_cp *degenerate, int32_t *n_deg, int32_t max_deg,
+    aim_cp_search_report *rep, int32_t seed_cap)
+{
+    const aim_ugrid_field ug = *ugp;
+    aim_ugrid_seed_ctx sc = {ugp, source, rho_floor, sym, grep, cps, n_cps, max_cps, degenerate, n_deg, max_deg, rep};
+    grep->seeds_visited = 0;
+    grep->seeds_run = 0;
+    if (sym) grep->verified = 1;
+    int32_t seed_rc = AIM_OK;
+
+    for (size_t a = 0; a < ug.n_atoms && seed_rc == AIM_OK; ++a) {
+        const double *ca = ug.centers + 3u * a;
+        static const double nuc_offs[7][3] = {
+            {0.0, 0.0, 0.0}, {0.05, 0.0, 0.0}, {-0.05, 0.0, 0.0},
+            {0.0, 0.05, 0.0}, {0.0, -0.05, 0.0}, {0.0, 0.0, 0.05}, {0.0, 0.0, -0.05}
+        };
+        for (int k = 0; k < 7 && seed_rc == AIM_OK; ++k) {
+            double s3[3] = {ca[0] + nuc_offs[k][0], ca[1] + nuc_offs[k][1], ca[2] + nuc_offs[k][2]};
+            seed_rc = aim_ugrid_seed(&sc, s3);
+        }
+    }
+
+    size_t n_pair_atoms = ug.n_atoms < 128 ? ug.n_atoms : 128;
+    for (size_t a = 0; a < n_pair_atoms && seed_rc == AIM_OK; ++a) {
+        const double *ca = ug.centers + 3u * a;
+        for (size_t b = a + 1; b < n_pair_atoms && seed_rc == AIM_OK; ++b) {
+            const double *cb = ug.centers + 3u * b;
+            double d[3] = {cb[0] - ca[0], cb[1] - ca[1], cb[2] - ca[2]};
+            double dist = hypot(hypot(d[0], d[1]), d[2]);
+            if (dist > 0.2 && dist <= 12.0) {
+                static const double ts[3] = {0.25, 0.50, 0.75};
+                for (int it = 0; it < 3 && seed_rc == AIM_OK; ++it) {
+                    double s3[3] = {ca[0] + ts[it] * d[0], ca[1] + ts[it] * d[1], ca[2] + ts[it] * d[2]};
+                    seed_rc = aim_ugrid_seed(&sc, s3);
+                }
+            }
+        }
+    }
+
+    int32_t smesh[3];
+    for (int d = 0; d < 3; ++d) smesh[d] = (ug.mesh[d] - 2 < seed_cap) ? (ug.mesh[d] - 2) : seed_cap;
+    static const double offsets[3] = {0.0, 0.5, 0.23};
+    for (int pass = 0; pass < 3 && seed_rc == AIM_OK; ++pass) {
+        for (int32_t i0 = 0; i0 < smesh[0] && seed_rc == AIM_OK; ++i0) {
+            double u0 = 1.0 + ((double)i0 + offsets[pass]) * ((double)(ug.mesh[0] - 3) / (double)smesh[0]);
+            for (int32_t i1 = 0; i1 < smesh[1] && seed_rc == AIM_OK; ++i1) {
+                double u1 = 1.0 + ((double)i1 + offsets[pass]) * ((double)(ug.mesh[1] - 3) / (double)smesh[1]);
+                for (int32_t i2 = 0; i2 < smesh[2] && seed_rc == AIM_OK; ++i2) {
+                    double u2 = 1.0 + ((double)i2 + offsets[pass]) * ((double)(ug.mesh[2] - 3) / (double)smesh[2]);
+                    double u3[3] = {u0, u1, u2}, s3[3];
+                    aim_ugrid_from_grid_coords(&ug, u3, s3);
+                    seed_rc = aim_ugrid_seed(&sc, s3);
+                }
+            }
+        }
+    }
+    return seed_rc;
+}
+
 AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
     aim_ctx *ctx, const char *h5_path, int32_t *n_cps_out, int32_t *n_atoms_out)
 {
@@ -1093,61 +1295,56 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
     rep.rho_floor = rho_floor;
     int32_t seed_rc = AIM_OK;
 
-    for (size_t a = 0; a < ug.n_atoms && seed_rc == AIM_OK; ++a) {
-        const double *ca = ug.centers + 3u * a;
-        static const double nuc_offs[7][3] = {
-            {0.0, 0.0, 0.0}, {0.05, 0.0, 0.0}, {-0.05, 0.0, 0.0},
-            {0.0, 0.05, 0.0}, {0.0, -0.05, 0.0}, {0.0, 0.0, 0.05}, {0.0, 0.0, -0.05}
-        };
-        for (int k = 0; k < 7 && seed_rc == AIM_OK; ++k) {
-            double s3[3] = {ca[0] + nuc_offs[k][0], ca[1] + nuc_offs[k][1], ca[2] + nuc_offs[k][2]};
-            seed_rc = aim_ugrid_try_cp_seed(&ug, &source, s3, rho_floor, cps, &n_cps, max_cps,
-                                            degenerate, &n_degenerate, max_deg, &rep);
-        }
+    /* The symmetry of the grid (aim_grid_sym.c): the point group of the nuclei, cut to the operations that map the box and its
+     * data onto themselves (signed permutations of the axes about the centre of the box) and leave the density array
+     * invariant. --symmetry report and off, and --c1, search and integrate the whole box. */
+    aim_gsym_report sym_rep;
+    memset(&sym_rep, 0, sizeof(sym_rep));
+    aim_gsym *sym = NULL;
+    {
+        aim_gsym_field gf;
+        memset(&gf, 0, sizeof(gf));
+        gf.periodic = 0;
+        memcpy(gf.mesh, ug.mesh, sizeof(gf.mesh));
+        gf.rho = ug.rho;
+        memcpy(gf.origin, ug.origin, sizeof(gf.origin));
+        for (int k = 0; k < 3; ++k)
+            for (int j = 0; j < 3; ++j) gf.span[3 * k + j] = (double)(ug.mesh[k] - 1) * ug.axes[3 * k + j];
+        gf.max_rho = ug.max_rho;
+        gf.n_atoms = (int32_t)ug.n_atoms;
+        gf.atom_xyz = ug.centers;
+        gf.atom_charge = ug.nuclear_charges;
+        sym = aim_gsym_create(ctx, &gf, &sym_rep);
     }
-
-    size_t n_pair_atoms = ug.n_atoms < 128 ? ug.n_atoms : 128;
-    for (size_t a = 0; a < n_pair_atoms && seed_rc == AIM_OK; ++a) {
-        const double *ca = ug.centers + 3u * a;
-        for (size_t b = a + 1; b < n_pair_atoms && seed_rc == AIM_OK; ++b) {
-            const double *cb = ug.centers + 3u * b;
-            double d[3] = {cb[0] - ca[0], cb[1] - ca[1], cb[2] - ca[2]};
-            double dist = hypot(hypot(d[0], d[1]), d[2]);
-            if (dist > 0.2 && dist <= 12.0) {
-                static const double ts[3] = {0.25, 0.50, 0.75};
-                for (int it = 0; it < 3 && seed_rc == AIM_OK; ++it) {
-                    double s3[3] = {ca[0] + ts[it] * d[0], ca[1] + ts[it] * d[1], ca[2] + ts[it] * d[2]};
-                    seed_rc = aim_ugrid_try_cp_seed(&ug, &source, s3, rho_floor, cps, &n_cps, max_cps,
-                                                    degenerate, &n_degenerate, max_deg, &rep);
-                }
-            }
-        }
-    }
-
     int32_t seed_cap = 20;
     if (ctx && aim_ctx_param_is_set_key(ctx, "cp.grid_n")) {
         int64_t gn = aim_ctx_param_i64_or(ctx, "cp.grid_n", 20);
         if (gn >= 4 && gn <= 48) seed_cap = (int32_t)gn;
     }
-    int32_t smesh[3];
-    for (int d = 0; d < 3; ++d) smesh[d] = (ug.mesh[d] - 2 < seed_cap) ? (ug.mesh[d] - 2) : seed_cap;
-    static const double offsets[3] = {0.0, 0.5, 0.23};
-    for (int pass = 0; pass < 3 && seed_rc == AIM_OK; ++pass) {
-        for (int32_t i0 = 0; i0 < smesh[0] && seed_rc == AIM_OK; ++i0) {
-            double u0 = 1.0 + ((double)i0 + offsets[pass]) * ((double)(ug.mesh[0] - 3) / (double)smesh[0]);
-            for (int32_t i1 = 0; i1 < smesh[1] && seed_rc == AIM_OK; ++i1) {
-                double u1 = 1.0 + ((double)i1 + offsets[pass]) * ((double)(ug.mesh[1] - 3) / (double)smesh[1]);
-                for (int32_t i2 = 0; i2 < smesh[2] && seed_rc == AIM_OK; ++i2) {
-                    double u2 = 1.0 + ((double)i2 + offsets[pass]) * ((double)(ug.mesh[2] - 3) / (double)smesh[2]);
-                    double u3[3] = {u0, u1, u2}, s3[3];
-                    aim_ugrid_from_grid_coords(&ug, u3, s3);
-                    seed_rc = aim_ugrid_try_cp_seed(&ug, &source, s3, rho_floor, cps, &n_cps, max_cps,
-                                                    degenerate, &n_degenerate, max_deg, &rep);
-                }
-            }
-        }
+    seed_rc = aim_ugrid_cp_search(&ug, &source, rho_floor, sym, &sym_rep, cps, &n_cps, max_cps, degenerate, &n_degenerate,
+                                  max_deg, &rep, seed_cap);
+    if (seed_rc == AIM_OK && sym && sym_rep.verified == 0) {
+        /* an image of a critical point was not one: the group does not hold for this density; search again without it */
+        snprintf(sym_rep.note, sizeof(sym_rep.note),
+                 "the images of the critical points found from representative seeds were not critical points: the "
+                 "group was dropped and the box searched and integrated whole");
+        aim_gsym_destroy(sym);
+        sym = NULL;
+        sym_rep.n_state = 1;
+        sym_rep.n_used = 1;
+        sym_rep.n_sites = 1;
+        sym_rep.n_quad = 1;
+        n_cps = 0;
+        n_degenerate = 0;
+        memset(&rep, 0, sizeof(rep));
+        rep.rho_floor = rho_floor;
+        memset(cps, 0, (size_t)max_cps * sizeof(aim_cp));
+        memset(degenerate, 0, (size_t)max_cps * sizeof(aim_cp));
+        seed_rc = aim_ugrid_cp_search(&ug, &source, rho_floor, NULL, &sym_rep, cps, &n_cps, max_cps, degenerate,
+                                      &n_degenerate, max_deg, &rep, seed_cap);
     }
     if (seed_rc != AIM_OK) {
+        aim_gsym_destroy(sym);
         free(cps); free(degenerate); aim_ugrid_field_free(&ug);
         return seed_rc;
     }
@@ -1195,6 +1392,7 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
         if (n_atoms_out) *n_atoms_out = 0;
         free(cps); free(degenerate);
         aim_ugrid_field_free(&ug);
+        aim_gsym_destroy(sym);
         return rc != AIM_OK ? rc : AIM_ERR_CONVERGE;
     }
 
@@ -1212,12 +1410,30 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
         free(cur_pop); free(cur_vol); free(prev_pop); free(cur_pts);
         free(cps); free(degenerate);
         aim_ugrid_field_free(&ug);
+        aim_gsym_destroy(sym);
         return AIM_ERR_NOMEM;
     }
     {
         int32_t idx = 0;
         for (int32_t k = 0; k < n_cps; ++k) {
             if (cps[k].type == AIM_CP_ATTRACTOR) atts[idx++] = cps[k];
+        }
+    }
+    /* the attractors must form complete orbits under the operations that the quadrature uses; those that do not take the
+     * attractors onto attractors are left out */
+    if (sym && n_bas > 0) {
+        double *axyz = (double *)malloc((size_t)n_bas * 3u * sizeof(double));
+        if (axyz) {
+            for (int32_t b = 0; b < n_bas; ++b) memcpy(axyz + 3 * b, atts[b].xyz, 3u * sizeof(double));
+            sym_rep.n_sites = aim_gsym_set_sites(sym, n_bas, axyz, 1e-4);
+            free(axyz);
+        } else {
+            sym_rep.n_sites = 1;
+        }
+        if (sym_rep.n_sites < sym_rep.n_state) {
+            snprintf(sym_rep.note + strlen(sym_rep.note), sizeof(sym_rep.note) - strlen(sym_rep.note),
+                     "%s%d of %d operations take the attractors onto attractors and only those are used in the quadrature",
+                     sym_rep.note[0] ? "; " : "", (int)sym_rep.n_sites, (int)sym_rep.n_state);
         }
     }
     for (int32_t b = 0; b < n_bas; ++b) {
@@ -1243,6 +1459,7 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
     }
 
     aim_ugrid_report report = {0};
+    report.sym = sym_rep;
     report.native_count_reported = ug.nelec_source_reported;
     report.native_count = ug.nelec_source_reported ? ug.nelec : NAN;
     report.box_integral = ug.box_reference_integral;
@@ -1292,8 +1509,9 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
     for (int level = 0; level < 16; ++level) {
         report.quadrature_levels = level + 1;
         memcpy(report.quadrature_mesh, level_mesh, sizeof(level_mesh));
+        if (level == 0) { report.sym.samples_total = 0; report.sym.samples_classified = 0; }
         rc = aim_ugrid_integrate_level(
-            ctx, &ug, atts, r_cap, n_bas, level_mesh, cur_pop, cur_vol, cur_pts, &report);
+            ctx, &ug, atts, r_cap, n_bas, level_mesh, cur_pop, cur_vol, cur_pts, &report, sym);
         if (rc != AIM_OK) break;
         report.grid_residual = report.quadrature_integral - ug.box_reference_integral;
         report.closure_residual = ug.nelec_source_reported
@@ -1371,6 +1589,7 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
     free(cur_pop); free(cur_vol); free(prev_pop); free(cur_pts);
     free(cps); free(degenerate);
     aim_ugrid_field_free(&ug);
+    aim_gsym_destroy(sym);
     if (rc != AIM_OK) return rc;
     return incomplete ? AIM_ERR_CONVERGE : AIM_OK;
 }
