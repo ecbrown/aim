@@ -1444,11 +1444,15 @@ static int32_t aim_wfx_parse_rdm_tensor_blocks(const char *buf, aim_rdm_archive 
             record.basis_by_axis = basis;
             record.spin_component_by_axis = spin;
             record.dimensions = dimensions;
-            /* Strings stay allocated until after add_record performs its deep copy. */
+            /* Strings stay allocated until after add_record performs its deep copy. A value takes two bytes of text at
+             * least (a digit and a separator), so the block cannot hold more values than half its length: an extent
+             * beyond that is refused before anything is sized from it. A few lines that declare 2^31 values must not
+             * make the loader ask for 16 GiB. The same status as for extents that cannot be represented at all. */
+            const size_t max_values = (size_t)(close - begin) / 2u;
             size_t value_count = 1u;
             for (size_t axis = 0u; axis < n_axes; ++axis) {
-                if (dimensions[axis] == 0u || dimensions[axis] > (uint64_t)SIZE_MAX ||
-                    value_count > SIZE_MAX / (size_t)dimensions[axis]) {
+                if (dimensions[axis] == 0u || dimensions[axis] > (uint64_t)max_values ||
+                    value_count > max_values / (size_t)dimensions[axis]) {
                     free((void *)species); free((void *)basis); free((void *)spin);
                     free(species_text); free(basis_text); free(spin_text); free(dimensions);
                     return AIM_ERR_RANGE;
@@ -2218,6 +2222,42 @@ static int aim_wfx_apply_active_2rdm(aim_wfn *wfn, const char *buf, const double
     return ok;
 }
 
+/* The .wfn is read by position: the header gives the counts, then the atom lines, the CENTRE ASSIGNMENTS, the TYPE
+ * ASSIGNMENTS and the EXPONENTS follow in that order. A line that is repeated, missing or out of place would shift
+ * everything after it and the file would load as another molecule (two atoms at the origin, the centres of the wrong
+ * primitives). The reader therefore checks that every section holds exactly the values the header counts, on lines that
+ * belong to it, with nothing left over on the last one, and that the keyword of the next section follows. */
+
+/* Whether the line at p opens with keyword (p may be NULL: no more lines) */
+static int aim_wfn_line_opens(const char *p, const char *keyword)
+{
+    return p && strncmp(p, keyword, strlen(keyword)) == 0;
+}
+
+/* Whether only white space is left from p to the end of its line (eol, or the end of the buffer when eol is NULL) */
+static int aim_wfn_rest_blank(const char *p, const char *eol)
+{
+    for (; eol ? p < eol : *p != '\0'; ++p)
+        if (!isspace((unsigned char)*p)) return 0;
+    return 1;
+}
+
+/* k of the "(CENTRE k)" label of a classic atom line, 0 when the label is not there before close */
+static long aim_wfn_atom_label(const char *line, const char *close)
+{
+    const char *label = strstr(line, "(CENTRE");
+    if (!label) label = strstr(line, "(CENTER");
+    return (label && label < close) ? strtol(label + 7, NULL, 10) : 0;
+}
+
+/* The first line that breaks the layout is the one to report: an earlier mark stays, else `at` is marked, or the end of
+ * the buffer when the line is missing altogether. Once aim_last_error_detail is merged the refusal sets it to
+ * "wfn line N: ..." with N the line of the mark counted from buf; until then the status alone says AIM_ERR_PARSE. */
+static const char *aim_wfn_mark_bad(const char *bad, const char *at, const char *buf)
+{
+    return bad ? bad : (at ? at : buf + strlen(buf));
+}
+
 /* Parse classic fixed-column .wfn and arbitrary-width free-form Wide-WFN */
 static aim_wfn *aim_parse_wfn_or_wide(
     const char *buf,
@@ -2296,6 +2336,7 @@ static aim_wfn *aim_parse_wfn_or_wide(
 
     const char *cur = strchr(line2, '\n');
     if (cur) ++cur;
+    const char *layout_bad = NULL; /* start of the first line that breaks the positional layout, NULL while it holds */
 
     /* Read n_atoms nuclear coordinate + CHARGE lines */
     for (int32_t a = 0; a < n_atoms && cur; ++a) {
@@ -2320,6 +2361,8 @@ static aim_wfn *aim_parse_wfn_or_wide(
             const char *chg = strstr(ep, "=");
             Z[a] = chg ? aim_strtod_fortran(chg + 1, &ep) : aim_strtod_fortran(ep, &ep);
         } else {
+            /* "(CENTRE k)" is the position of the atom in the list: a repeated line repeats its k */
+            if (aim_wfn_atom_label(lbuf, lp) != (long)a + 1) layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
             char *ep = (char *)(lp + 1);
             xyz[3 * a + 0] = aim_strtod_fortran(ep, &ep);
             xyz[3 * a + 1] = aim_strtod_fortran(ep, &ep);
@@ -2329,6 +2372,10 @@ static aim_wfn *aim_parse_wfn_or_wide(
         }
         cur = eol ? (eol + 1) : NULL;
     }
+    /* exactly n_atoms atom lines: the next line opens the centre assignments (this also covers a free-form atom line,
+     * which has no label to compare) */
+    if (!aim_wfn_line_opens(cur, "CENTRE ASSIGNMENTS") && !aim_wfn_line_opens(cur, "CENTER ASSIGNMENTS"))
+        layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
 
     /* Read CENTRE ASSIGNMENTS (supports both 20I3 fixed-column and free-form Wide-WFN) */
     int32_t n_c_read = 0;
@@ -2337,6 +2384,7 @@ static aim_wfn *aim_parse_wfn_or_wide(
         if (strncmp(cur, "CENTRE ASSIGNMENTS", 18) == 0 || strncmp(cur, "CENTER ASSIGNMENTS", 18) == 0) {
             size_t len = eol ? (size_t)(eol - cur) : strlen(cur);
             const char *s = cur + (len > 20 ? 20 : len); /* a truncated line must not be read past its end */
+            const char *rest = s; /* where the reading of this line stopped */
             if (!is_wide) {
                 /* Classic 20I3 fixed-width columns (handles touching 3-digit ints like 100101) */
                 while (s < (eol ? eol : s + strlen(s)) && n_c_read < n_prims) {
@@ -2347,6 +2395,7 @@ static aim_wfn *aim_parse_wfn_or_wide(
                     }
                     s += 3;
                 }
+                rest = s;
             } else {
                 char *ep = (char *)s;
                 while ((!eol || ep < eol) && n_c_read < n_prims) {
@@ -2358,10 +2407,17 @@ static aim_wfn *aim_parse_wfn_or_wide(
                     ep = next;
                     p_ctr[n_c_read++] = (v > 0 && v <= n_atoms) ? (int32_t)v - 1 : -1;
                 }
+                rest = ep;
             }
+            /* the n_prims-th value ends the section: nothing may follow it on its line */
+            if (n_c_read == n_prims && !aim_wfn_rest_blank(rest, eol)) layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
+        } else {
+            layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf); /* a line of another kind inside the section */
         }
         cur = eol ? (eol + 1) : NULL;
     }
+    if (n_c_read == n_prims && !aim_wfn_line_opens(cur, "TYPE ASSIGNMENTS"))
+        layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
 
     /* Read TYPE ASSIGNMENTS */
     int32_t n_t_read = 0;
@@ -2370,6 +2426,7 @@ static aim_wfn *aim_parse_wfn_or_wide(
         if (strncmp(cur, "TYPE ASSIGNMENTS", 16) == 0) {
             size_t len = eol ? (size_t)(eol - cur) : strlen(cur);
             const char *s = cur + (len > 20 ? 20 : len); /* a truncated line must not be read past its end */
+            const char *rest = s;
             if (!is_wide) {
                 while (s < (eol ? eol : s + strlen(s)) && n_t_read < n_prims) {
                     if ((eol ? (size_t)(eol - s) : strlen(s)) < 3) break;
@@ -2379,6 +2436,7 @@ static aim_wfn *aim_parse_wfn_or_wide(
                     }
                     s += 3;
                 }
+                rest = s;
             } else {
                 char *ep = (char *)s;
                 while ((!eol || ep < eol) && n_t_read < n_prims) {
@@ -2390,10 +2448,15 @@ static aim_wfn *aim_parse_wfn_or_wide(
                     ep = next;
                     p_typ[n_t_read++] = (v > 0 && v <= AIM_KEITH_MAX_WFX_TYPE) ? (int32_t)v : 0;
                 }
+                rest = ep;
             }
+            if (n_t_read == n_prims && !aim_wfn_rest_blank(rest, eol)) layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
+        } else {
+            layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
         }
         cur = eol ? (eol + 1) : NULL;
     }
+    if (n_t_read == n_prims && !aim_wfn_line_opens(cur, "EXPONENTS")) layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
 
     /* Read EXPONENTS */
     int32_t n_e_read = 0;
@@ -2401,6 +2464,7 @@ static aim_wfn *aim_parse_wfn_or_wide(
         const char *eol = strchr(cur, '\n');
         const char *s = (strncmp(cur, "EXPONENTS", 9) == 0) ? (cur + 9) : cur;
         char *ep = (char *)s;
+        const int32_t n_before = n_e_read;
         while ((!eol || ep < eol) && n_e_read < n_prims) {
             while ((!eol || ep < eol) && isspace((unsigned char)*ep)) ++ep;
             if (eol && ep >= eol) break;
@@ -2410,11 +2474,14 @@ static aim_wfn *aim_parse_wfn_or_wide(
             p_exp[n_e_read++] = val;
             ep = next_ep;
         }
+        /* a line that gives no value is not part of the section; the n_prims-th value ends it */
+        if (n_e_read == n_before || (n_e_read == n_prims && !aim_wfn_rest_blank(ep, eol)))
+            layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
         cur = eol ? (eol + 1) : NULL;
     }
 
     /* Read n_mo MO blocks, each complete, then END DATA */
-    int complete = n_c_read == n_prims && n_t_read == n_prims && n_e_read == n_prims && cur != NULL;
+    int complete = n_c_read == n_prims && n_t_read == n_prims && n_e_read == n_prims && cur != NULL && !layout_bad;
     complete = complete && aim_coords_ok(xyz, 3 * (size_t)n_atoms);
     for (int32_t ip = 0; ip < n_prims; ++ip) complete = complete && aim_alpha_ok(p_exp[ip]);
     for (int32_t im = 0; complete && im < n_mo; ++im) {

@@ -1591,6 +1591,10 @@ add_dependencies(test_cli_bundle_args_c aim_cli)
 # /geometry/atomic_numbers must be an integer from -118 to 118 wherever the container is read as WFX text.
 aim_add_c_test_pair(c_h5_atomic_numbers h5_atomic_numbers LOCK h5_atomic_numbers_scratch)
 
+# Lines and extents that disagree with the counts of their own input: a .wfn with a repeated or missing line, an RDM tensor
+# whose declared extents the block cannot hold.
+aim_add_c_test_pair(c_input_layout input_layout LOCK input_layout_scratch CASES wfn_lines rdm_axis)
+
 # 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
 # at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
 # and also gets the label hosted. Any other test is quick.
