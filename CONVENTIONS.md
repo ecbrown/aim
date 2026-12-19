@@ -148,9 +148,29 @@ Automated engineering agents and verification workflows are first-class citizens
      reads is the full space, zero outside the sector. (4) The orbital rotations are restricted to orbitals of the same irrep,
      the gradient left out is measured at every step (zero by symmetry) and the restriction is dropped if it is not, so the
      orbitals keep their irreps to rounding where the $C_1$ step lets the noise of rounding grow tenfold per macro-iteration.
-     The step is the diagonal-Hessian step of `aim_gasscf.c`, which is chaotic for degenerate pairs (the orientation of the
-     pair is set by rounding): two runs whose Fock operators differ by $10^{-13}$ follow different iterates there, and the
-     runs in $C_1$ and with the group agree at a fixed number of macro-iterations only where it is not.
+     The runs agree at a fixed number of macro-iterations only where the iteration is not chaotic for the degenerate pairs of the
+     space (the element-by-element damping of the step depends on the orientation of a pair, which rounding sets).
+     To keep the whole group, not only $A$, the gradient and the step are projected on the rotations that commute with every
+     operation under which the spaces are closed, $K\to|G|^{-1}\sum_gU(g)KU(g)^t$ with $U(g)=\langle\phi_m|g\phi_n\rangle$ of
+     the current orbitals ($D_{3h}$, $T_d$, $D_{6h}$: $A$ alone would leave $C_{2v}$, $D_2$, $D_{2h}$), once the spaces are checked
+     closed and the active density is checked to commute with $U(g)$ (a degenerate state does not); the part of the gradient that
+     the projection removes is measured and the projection is dropped if it is more than the state tolerance. A run with
+     `--symmetry auto` is therefore constrained to the point group: it reaches a symmetric stationary point, which `--symmetry
+     off` may leave when that point is a saddle for the rotations that break the symmetry (the O2 triplet CAS(6,6), where the
+     $C_1$ run ends 23 mEh lower; the default space of CH3 with four correlating orbitals, 2 mEh), and `rot_full_*` of the report
+     say what was projected.
+     The orbital step is a limited-memory BFGS step (40 secant pairs) in the rotations between orbitals of different spaces,
+     preconditioned by the diagonal of the orbital Hessian of the generalized Fock matrix,
+     $h_{pq}=2(n_pF_{qq}+n_qF_{pp})-2(F^{\rm gen}_{pp}+F^{\rm gen}_{qq})$ ($F=F^I+F^A$, $n$ the occupations), at least 0.003
+     Ha and large enough that no element of the step is above 0.3 rad; a step is taken if it lowers the energy by $10^{-4}$ of
+     the decrease the gradient predicts, halved eight times, and the history is dropped and the preconditioned gradient taken if
+     none is. The diagonal that this replaced was bounded below by 0.25 Ha and by 0.1 in the difference of the occupations,
+     which made the steps of weakly occupied orbitals an order of magnitude too short: the default GASSCF of CH3 stood at an
+     orbital gradient of $2\times10^{-2}$ after forty macro-iterations, 24 mEh above the converged energy. The default is 200
+     macro-iterations to a gradient of $10^{-5}$ in the largest element, which is measured at the orbitals that are returned.
+     The default active space takes the closed orbitals above the core (below $-3$ Ha) and ranks the correlating virtuals by their
+     exchange with the valence orbitals; it never cuts a degenerate set (members within $10^{-5}$ of the same key are in a space
+     together, or all outside), so that its spaces are closed under the point group of the molecule.
      A GASSCF that has not converged is not returned as a solution: `aim_wfn_run_gasscf` and `aim_wfn_gasscf_from_geometry` return
      NULL with `status = AIM_ERR_CONVERGE` and the gradient they stopped at in `detail`, which `aim_last_error_detail()` returns
      as well (the thread's last refusal or flag), unless the specification sets `accept_unconverged`, which returns the last state

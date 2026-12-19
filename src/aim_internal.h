@@ -227,6 +227,12 @@ typedef struct aim_gasscf_sym_report {
     int64_t  rot_pairs;         /* pairs of orbitals of different spaces and irreps that the last of them left out */
     double   rot_forbidden_max; /* the largest orbital gradient of such a pair that they left out: zero by symmetry */
     int32_t  rot_dropped;       /* 1: it was not zero, and the C1 step was taken from then on */
+    /* the projection of the rotations on the point group of the spaces (the group is larger than the Abelian subgroup of the labels) */
+    int32_t  rot_full_ops;      /* operations of the group of the spaces that the projection averages over, the identity included (0: none) */
+    int32_t  rot_full_iters;    /* macro-iterations whose gradient and step were projected */
+    int32_t  rot_full_skipped;  /* macro-iterations in which the invariants did not hold and the step was not projected */
+    double   rot_full_defect;   /* the largest of the leak of U(g) out of the spaces, the commutator of U(g) with the active density, and
+                                 * the part of the gradient that the projection removed: all zero when the state has the symmetry */
 } aim_gasscf_sym_report;
 
 typedef struct aim_gasscf_state {
@@ -1897,6 +1903,18 @@ AIM_INTERNAL int32_t aim_gas_sym_pair_j(
     aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t n_act, const double *C_act, int32_t n_ap, const double *M_ap,
     double *J_ap);
 AIM_INTERNAL void aim_gas_sym_final_check(aim_gas_sym *gs, const double *S, int32_t m, const double *C);
+/* The orbital rotations that keep the symmetry of the orbitals are the ones that commute with U(g) for every operation g under which
+ * the spaces are closed: K -> (1/|G|) sum_g U(g) K U(g)^t. With the Abelian subgroup alone (the labels) a group such as D3h or Td is
+ * kept only as C2v or D2. _prepare computes U(g) for the orbitals C and checks that the spaces are closed and that the active density
+ * gamma1 commutes with them (the state has the symmetry); it returns the number of operations, the identity included (0: nothing
+ * to project on, the labels keep the whole group; -1: the invariants do not hold) and the largest defect of the checks. _apply
+ * projects the antisymmetric matrix K [m*m] in place. */
+AIM_INTERNAL int32_t aim_gas_sym_proj_prepare(
+    aim_gas_sym *gs, const double *S, int32_t m, int32_t n_inact, int32_t n_act, const int32_t *orb_space, const double *C,
+    const double *gamma1_act, double *defect_out);
+AIM_INTERNAL void aim_gas_sym_proj_apply(const aim_gas_sym *gs, double *K);
+/* the tolerance of the run for the symmetry of the state (ten times the convergence of the seed, at least 1e-8) */
+AIM_INTERNAL double aim_gas_sym_state_tol(const aim_gas_sym *gs);
 /* the detail that aim_last_error_detail() returns (aim_error_detail.c): printf-style, truncated to the buffer */
 AIM_INTERNAL void aim_error_detail_clear(void);
 AIM_INTERNAL void aim_error_detail_set(const char *fmt, ...);

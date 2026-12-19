@@ -54,6 +54,12 @@ struct aim_gas_sym {
     int32_t               m, n_inact, n_act;
     int32_t               pair_ok;             /* the twisted pair passes have not been dropped by a failed check */
     int32_t               pair_sampled;        /* the first reduced pair pass was compared with explicit integrals */
+    /* the group of the spaces: the operations under which every space is closed, and U(g) of them for the projection of the rotations */
+    uint8_t               keep_ops[AIM_SYM_MAX_OPS];
+    int32_t               n_keep;
+    double               *proj_U[AIM_SYM_MAX_OPS];
+    int32_t               proj_m, proj_n;
+    double               *proj_t1, *proj_t2;
 };
 
 AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
@@ -94,9 +100,18 @@ AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
     return gs;
 }
 
+static void gas_proj_release(aim_gas_sym *gs)
+{
+    for (int32_t k = 0; k < AIM_SYM_MAX_OPS; ++k) { free(gs->proj_U[k]); gs->proj_U[k] = NULL; }
+    free(gs->proj_t1); free(gs->proj_t2);
+    gs->proj_t1 = gs->proj_t2 = NULL;
+    gs->proj_n = 0;
+}
+
 AIM_INTERNAL void aim_gas_sym_destroy(aim_gas_sym *gs)
 {
     if (!gs) return;
+    gas_proj_release(gs);
     aim_ints_sym_destroy(gs->sy);
     free(gs->irrep);
     free(gs);
@@ -670,6 +685,8 @@ AIM_INTERNAL int32_t aim_gas_sym_adapt(
         if (!keep[k] && leak[k] < worst_leak) worst_leak = leak[k];
     }
     rep->n_closed = n_closed;
+    memcpy(gs->keep_ops, keep, sizeof(gs->keep_ops));
+    gs->n_keep = n_closed;
     int32_t elem_op[8];
     const int32_t h = gas_find_abelian(gs->sy, keep, elem_op);
     if (h < 2) {
@@ -998,4 +1015,88 @@ AIM_INTERNAL void aim_gas_sym_final_check(aim_gas_sym *gs, const double *S, int3
         gs->rep.orth_residual_final = orth;
     }
     gas_ws_free(&ws);
+}
+
+/* The projection of the rotations on the group of the spaces. U(g) = <phi_p| g phi_q> of every operation g under which the spaces are
+ * closed is computed for the current orbitals. The checks are the ones that make the projection exact: U(g) has no element between
+ * orbitals of different spaces, and the active density commutes with it (the state has the symmetry: a degenerate state, a component of
+ * which the CI found, does not). When one fails there is nothing to project on in this macro-iteration. */
+AIM_INTERNAL int32_t aim_gas_sym_proj_prepare(
+    aim_gas_sym *gs, const double *S, int32_t m, int32_t n_inact, int32_t n_act, const int32_t *orb_space, const double *C,
+    const double *gamma1_act, double *defect_out)
+{
+    if (defect_out) *defect_out = 0.0;
+    if (!gs) return 0;
+    gas_proj_release(gs);
+    /* only a group larger than the Abelian subgroup of the labels is something that the labels do not already keep */
+    if (!gs->sy || !gs->blocks || gs->n_keep <= gs->n_elem || !S || !C || !orb_space || !gamma1_act || m < 1 || !(gs->nao > 0)) return 0;
+    const int32_t nao = gs->nao, n_ops = aim_ints_sym_n_ops(gs->sy);
+    const size_t mm = (size_t)m * (size_t)m;
+    const double tol = gs->state_tol > 0.0 ? gs->state_tol : 1e-8;
+    double *SC = (double *)malloc((size_t)m * (size_t)nao * sizeof(double));
+    double *TC = (double *)malloc((size_t)m * (size_t)nao * sizeof(double));
+    gs->proj_t1 = (double *)malloc(mm * sizeof(double));
+    gs->proj_t2 = (double *)malloc(mm * sizeof(double));
+    int32_t rc = (SC && TC && gs->proj_t1 && gs->proj_t2) ? aim_dgemm(0, 0, m, nao, nao, 1.0, C, S, 0.0, SC) : AIM_ERR_NOMEM;
+    double defect = 0.0;
+    int32_t n = 0;
+    const size_t na = (size_t)n_act;
+    for (int32_t k = 1; k < n_ops && k < AIM_SYM_MAX_OPS && rc == AIM_OK; ++k) {
+        if (!gs->keep_ops[k]) continue;
+        double *U = (double *)malloc(mm * sizeof(double));
+        if (!U) { rc = AIM_ERR_NOMEM; break; }
+        rc = aim_ints_sym_ao_image(gs->sy, k, m, C, TC);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, nao, 1.0, SC, TC, 0.0, U);
+        if (rc != AIM_OK) { free(U); break; }
+        for (int32_t p = 0; p < m; ++p) {
+            for (int32_t q = 0; q < m; ++q) {
+                if (orb_space[p] != orb_space[q]) defect = fmax(defect, fabs(U[(size_t)p * (size_t)m + (size_t)q]));
+            }
+        }
+        /* [U_act, gamma] = 0 */
+        for (int32_t t = 0; t < n_act; ++t) {
+            for (int32_t u = 0; u < n_act; ++u) {
+                double c = 0.0;
+                for (int32_t v = 0; v < n_act; ++v) {
+                    c += U[(size_t)(n_inact + t) * (size_t)m + (size_t)(n_inact + v)] * gamma1_act[(size_t)v * na + (size_t)u] -
+                         gamma1_act[(size_t)t * na + (size_t)v] * U[(size_t)(n_inact + v) * (size_t)m + (size_t)(n_inact + u)];
+                }
+                defect = fmax(defect, fabs(c));
+            }
+        }
+        gs->proj_U[n++] = U;
+    }
+    free(SC); free(TC);
+    if (defect_out) *defect_out = defect;
+    if (rc != AIM_OK || !(defect <= tol) || n < 1) { gas_proj_release(gs); return -1; }
+    gs->proj_m = m;
+    gs->proj_n = n;
+    return n + 1;
+}
+
+AIM_INTERNAL double aim_gas_sym_state_tol(const aim_gas_sym *gs)
+{
+    return (gs && gs->state_tol > 0.0) ? gs->state_tol : 1e-8;
+}
+
+AIM_INTERNAL void aim_gas_sym_proj_apply(const aim_gas_sym *gs, double *K)
+{
+    if (!gs || !K || gs->proj_n < 1 || !gs->proj_t1 || !gs->proj_t2) return;
+    const int32_t m = gs->proj_m;
+    const size_t mm = (size_t)m * (size_t)m;
+    double *acc = (double *)malloc(mm * sizeof(double));
+    if (!acc) return;
+    memcpy(acc, K, mm * sizeof(double));
+    for (int32_t k = 0; k < gs->proj_n; ++k) {
+        /* U K U^t */
+        if (aim_dgemm(0, 0, m, m, m, 1.0, gs->proj_U[k], K, 0.0, gs->proj_t1) != AIM_OK ||
+            aim_dgemm(0, 1, m, m, m, 1.0, gs->proj_t1, gs->proj_U[k], 0.0, gs->proj_t2) != AIM_OK) {
+            free(acc);
+            return;
+        }
+        for (size_t i = 0; i < mm; ++i) acc[i] += gs->proj_t2[i];
+    }
+    const double inv = 1.0 / (double)(gs->proj_n + 1);
+    for (size_t i = 0; i < mm; ++i) K[i] = acc[i] * inv;
+    free(acc);
 }

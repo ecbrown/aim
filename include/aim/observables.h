@@ -184,7 +184,7 @@ typedef struct aim_gasscf_spec {
     int32_t gas_norb[AIM_GASSCF_MAX_SPACES]; /* active MOs in each GAS shell */
     int32_t cum_min[AIM_GASSCF_MAX_SPACES];  /* cumulative minimum electrons in GAS 0..g */
     int32_t cum_max[AIM_GASSCF_MAX_SPACES];  /* cumulative maximum electrons in GAS 0..g */
-    int32_t max_iterations;                  /* <= 0 selects 40 macroiterations */
+    int32_t max_iterations;                  /* <= 0 selects 200 macroiterations */
     double  grad_tol;                        /* <= 0 selects 1e-5 Hartree: the largest element of the orbital gradient */
     int32_t accept_unconverged;              /* 0: a solve whose orbital gradient is still above grad_tol after max_iterations returns
                                               * NULL (the report says why); nonzero: it returns the wavefunction of the last step, and
@@ -207,7 +207,7 @@ typedef struct aim_gasscf_solve_report {
     double  correlation_energy_ha;
     double  s2_expectation;                  /* exact S(S+1) on spin-pure GASSCF state */
     double  spin_contamination;              /* |s2_expectation - S*(S+1)| (< 1e-10) */
-    double  orbital_grad_max;
+    double  orbital_grad_max;                /* of the orbitals that are returned (the last step's, not the one before) */
     int32_t status;                          /* AIM_OK; AIM_ERR_CONVERGE: not converged (the numbers above are those of the last step);
                                               * another code: nothing was solved */
     char    detail[200];                     /* "" or what status says, in words; aim_last_error_detail() returns the same text */

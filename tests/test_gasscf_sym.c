@@ -72,6 +72,7 @@ typedef struct mol {
     int32_t          expect_reduction; /* the passes use a group that moves shells (0: only an operation that moves none is left) */
     double           seed_noise;     /* amplitude of symmetry-breaking noise added to the seed orbitals (0: none) */
     double           e_tol;          /* the energies of the two runs agree to this */
+    int32_t          plain_passes;   /* Fock passes that are plain C1 ones: the seed's own, whose density has the noise of its SCF */
 } mol;
 
 static double wall_s(void)
@@ -146,12 +147,15 @@ static int build_mol(mol *m, const char *name)
         if (strcmp(name, "n2") == 0) { m->abelian = "D2h"; m->order_abelian = 8; m->has_labels = "B3u B2u"; }
         else { m->abelian = "C2h"; m->order_abelian = 4; } /* the active space cuts the pi_g pair: only C2h leaves it closed */
     } else if (strcmp(name, "o2") == 0) {
-        /* the triplet, CAS(6,6): pi_u^4 pi_g^2; the seed is stationary to the default gradient threshold */
+        /* the triplet, CAS(6,6): pi_u^4 pi_g^2. The optimizer, run to its gradient, leaves the seed and the two runs end in different
+         * stationary points (the C1 run 23 mEh lower than the run that keeps the group: the symmetric one is a saddle of the energy for
+         * the symmetry-breaking rotations, which only the C1 run can take); they are compared along the first iterations */
         add_atom(m, 8.0, 0.0, 0.0, -1.14);
         add_atom(m, 8.0, 0.0, 0.0, 1.14);
         m->mult = 3;
         m->spec.multiplicity = 3;
         cas(m, 5, 6, 6);
+        m->iterations = 6;
         m->label = "Dinfh"; m->order = 32; m->min_reduction = 1.5;
         m->abelian = "C2h"; m->order_abelian = 4; m->has_labels = "Ag Bu"; /* the active space cuts a pair: only C2h leaves it closed */
     } else if (strcmp(name, "ch2") == 0) {
@@ -177,6 +181,7 @@ static int build_mol(mol *m, const char *name)
         add_atom(m, 1.0, 0.0, -1.7437, -2.3205);
         cas(m, 7, 4, 2);
         m->seed_noise = 1e-8;
+        m->plain_passes = 2;
         m->e_tol = 1e-9;
         /* the two passes of the seed (its Fock operator and the exchange of the IVO ranking) are built from the noisy densities,
          * which are not invariant to 1e-9, before the orbitals are adapted: those two are plain */
@@ -199,17 +204,20 @@ static int build_mol(mol *m, const char *name)
         m->iterations = 3; m->label = "Td"; m->order = 24; m->min_reduction = 3.0; m->same_path = 0;
         m->abelian = "D2"; m->order_abelian = 4; m->has_labels = "A B1 B2 B3";
     } else if (strcmp(name, "ch3_default") == 0) {
-        /* the default active space of the doublet CH3 (three GAS spaces, nine orbitals, 753 determinants), which cuts the degenerate
-         * pairs: only the plane of the molecule closes the spaces. It moves no shell, so the passes are the plain ones; the
-         * orbitals are labelled A' and A'', the CI is solved in the determinants of one of them and the rotations are restricted */
+        /* the default active space of the doublet CH3: the core 1s is inactive, three valence sigma orbitals (GAS 1), the SOMO (GAS 2)
+         * and five correlating virtuals (GAS 3), the five from the exchange with the valence orbitals, whole degenerate sets (the
+         * fourth and fifth are an e' pair that a count of four would cut). The spaces are closed under D3h, whose largest Abelian
+         * subgroup, C2v, labels the orbitals; the first iterations are compared, and ch3_converged runs the default to its gradient */
         const double r = 2.040;
         add_atom(m, 6.0, 0.0, 0.0, 0.0);
         add_atom(m, 1.0, r, 0.0, 0.0);
         add_atom(m, 1.0, -0.5 * r, 0.8660254037844386 * r, 0.0);
         add_atom(m, 1.0, -0.5 * r, -0.8660254037844386 * r, 0.0);
         m->mult = 2;
-        m->iterations = 4; m->label = "D3h"; m->order = 12; m->min_reduction = 1.0; m->expect_reduction = 0;
-        m->abelian = "Cs"; m->order_abelian = 2; m->has_labels = "A' A''";
+        /* the steps of the first iterations are clipped (the largest rotation is bounded, and the damping is element by element), which
+         * depends on the orientation of the e' pairs inside their spaces: the runs are compared at the same orbitals, not along the path */
+        m->iterations = 6; m->label = "D3h"; m->order = 12; m->min_reduction = 1.5; m->same_path = 0; m->plain_passes = 2;
+        m->abelian = "C2v"; m->order_abelian = 4; m->has_labels = "A1 A2 B1 B2";
     } else if (strcmp(name, "oh_pi") == 0) {
         /* the 2Pi of OH, CAS(3,3): the active space holds one component of the pi pair and the pair of the inactive one is
          * not closed under the mirrors of the axis; only the half turn about the axis is left, which moves no shell: the passes
@@ -817,7 +825,7 @@ static int run_case(const char *name)
           (int)a->rot_restricted, (long long)a->rot_pairs, a->rot_forbidden_max, (int)a->rot_dropped);
     CHECK(o->rot_restricted == 0 && r->rot_restricted == 0, "%s: report and off take the C1 step", name);
     if (m.expect_reduction) {
-        CHECK(a->fock_reduced + (m.seed_noise > 0.0 ? 2 : 0) >= a->fock_builds && a->pair_reduced == a->pair_builds && a->pair_rejected == 0,
+        CHECK(a->fock_reduced + m.plain_passes >= a->fock_builds && a->pair_reduced == a->pair_builds && a->pair_rejected == 0,
               "%s: %d of %d Fock passes and %d of %d pair passes used the group (%d rejected)", name, (int)a->fock_reduced, (int)a->fock_builds,
               (int)a->pair_reduced, (int)a->pair_builds, (int)a->pair_rejected);
     }
@@ -901,6 +909,37 @@ static int run_case(const char *name)
     return 0;
 }
 
+/* The default CH3 run to its gradient with the group: converged, the rotations projected on the whole of D3h (the three protons are
+ * equivalent in the result: the Abelian subgroup alone would leave C2v), and the invariants of the projection hold to the end. */
+static int run_converged(void)
+{
+    mol m;
+    CHECK(build_mol(&m, "ch3_default"), "case");
+    m.iterations = 0;
+    memset(&m.spec, 0, sizeof(m.spec));
+    m.spec.n_inactive = -1;
+    m.spec.multiplicity = 2;
+    aim_wfn *seed = make_seed(&m);
+    CHECK(seed != NULL, "ch3: the seed SCF did not converge");
+    run on = gasscf(&m, seed, "auto");
+    CHECK(on.w != NULL, "ch3: the default GASSCF returned no wavefunction: %s", on.rep.detail);
+    const aim_gasscf_sym_report *a = &on.w->gasscf_state->sym;
+    printf("GASSCF ch3_converged  %d macro-iterations to gmax %.2e, E %.10f, group %s, projected on %d operations in %d iterations "
+           "(defect %.1e, skipped %d), %lld of %lld quartets, t %.1f s\n",
+           (int)on.rep.iterations, on.rep.orbital_grad_max, on.rep.total_energy_ha, a->label, (int)a->rot_full_ops, (int)a->rot_full_iters,
+           a->rot_full_defect, (int)a->rot_full_skipped, (long long)a->fock_computed, (long long)a->fock_equivalent, on.t);
+    CHECK(on.rep.converged == 1 && on.rep.status == AIM_OK && on.rep.orbital_grad_max < 1e-5 && on.rep.detail[0] == '\0',
+          "ch3: not converged (status %d: %s)", (int)on.rep.status, on.rep.detail);
+    CHECK(on.rep.two_spin_S == 1 && on.rep.spin_contamination < 1e-10, "ch3: spin");
+    CHECK(strcmp(a->label, "D3h") == 0 && a->rot_full_ops == 12 && a->rot_full_iters >= on.rep.iterations - 1 && a->rot_full_skipped == 0,
+          "ch3: the rotations were projected on %d operations in %d of %d iterations", (int)a->rot_full_ops, (int)a->rot_full_iters, (int)on.rep.iterations);
+    CHECK(a->rot_full_defect <= 1e-6 && a->rot_dropped == 0, "ch3: the invariants of the projection: %.1e (dropped %d)", a->rot_full_defect, (int)a->rot_dropped);
+    CHECK(a->fock_reduced >= a->fock_builds - 2, "ch3: %d of %d Fock passes used the group", (int)a->fock_reduced, (int)a->fock_builds);
+    aim_wfn_destroy(on.w);
+    aim_wfn_destroy(seed);
+    return 0;
+}
+
 /* A GASSCF that does not converge says so: NULL, the status and the words in the report and in aim_last_error_detail(), and the last
  * state only if the specification accepts it. The H2 default converges in a few iterations; two are not enough. */
 static int run_honest(void)
@@ -952,10 +991,11 @@ static int run_honest(void)
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s water|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model|honest\n", argv[0]);
+        fprintf(stderr, "usage: %s water|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model|ch3_converged|honest\n", argv[0]);
         return 2;
     }
     if (strcmp(argv[1], "ci_model") == 0) return run_ci_model();
+    if (strcmp(argv[1], "ch3_converged") == 0) return run_converged();
     if (strcmp(argv[1], "honest") == 0) return run_honest();
     return run_case(argv[1]);
 }
