@@ -1594,6 +1594,10 @@ target_include_directories(test_quad_c PRIVATE src)
 aim_apply_c_flags(test_quad_c FALSE)
 add_test(NAME c_quad COMMAND test_quad_c)
 
+# B8, the public functions of include/aim/*.h that no test called (TEST_REVIEW R10): one case each of validation and a result
+# that is known independently of the function.
+aim_add_c_test_pair(c_hyperfine_4c hyperfine_4c)
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
 
 # Match each threaded verification executable to its CTest allocation.
