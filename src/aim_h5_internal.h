@@ -235,6 +235,10 @@ AIM_INTERNAL int      aim_h5_solid_write_gsym_report(hid_t g, const aim_gsym_rep
  * stored samples at the eight nodes around each nucleus: the grid (samples, mesh, the position of node (0,0,0), the step
  * vectors as rows and the inverse matrix of the steps, periodic or with edges), the nuclei, and the evaluator it uses. */
 typedef int32_t (*aim_route_eval_fn)(const void *field, const double xyz[3], double *rho);
+/* research_grade written by a density-grid run: the claim that its populations are a qualified result. It is 0 while both routes are
+ * experimental (B18, B19), whatever their quadrature did (a converged run of the periodic route still returns AIM_ERR_CONVERGE);
+ * quadrature_converged keeps what the quadrature itself established. 0.0.2.x lifts it with the label. */
+#define AIM_GRID_ROUTE_RESEARCH_GRADE 0
 AIM_INTERNAL int32_t aim_h5_solid_write_route(
     const char *h5_path, const char *route, const char *unmet,
     const int32_t mesh[3], const double *samples, int periodic, const double origin[3], const double step[9],

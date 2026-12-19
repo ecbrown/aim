@@ -152,10 +152,17 @@ Automated engineering agents and verification workflows are first-class citizens
      when a file has none, as a result of a run before 0.0.2); the CLI prints it as the `ROUTE` line of the summary, as a
      `NOTICE [EXPERIMENTAL ROUTE]` on stderr that replaces the cartoon notice (the routes use no Gaussian density fit), as
      `grid_route` in the JSON of `aim run` and of the container (with `route_status` next to the basins), and as `route=`,
-     `route_status=`, `release=` and `blockers=` in `aim verify --audit`, which never passes such a file. `c_grid_route`
+     `route_status=`, `release=` and `blockers=` in `aim verify --audit`. Both routes write `research_grade = 0`, in `/aim` and in
+     their report group, whatever their quadrature did (a converged periodic run still returns `AIM_ERR_CONVERGE`):
+     `quadrature_converged` and `topology_count_consistency_ok` keep what the quadrature established. The audit treats an
+     experimental route as unresolved quality and not as a mismatch: it checks what it can (the topology, the populations
+     against the producer's electron count; the isolated box has no reader of its count in the audit and lists it as
+     `reference_electron_count`), ends in `status=partial` (exit 0) with `reason=experimental_grid_route` and
+     `unresolved=experimental_grid_route` when nothing fails, and never says `passed`; a population that misses the count, or
+     a topology that is inconsistent, is a mismatch and ends in `status=failed` (exit 1), label or not. `c_grid_route`
      checks all of it, the measured mismatch against the one computed from the samples. The periodic routes' pins of
-     `AIM_ERR_CONVERGE` and of `topology_search_exhaustive == 0` (`c_solid_h5`, `c_crystal_ias_grid`, `c_grid_route`) change
-     with B18 in 0.0.2.x, where the record of the periodic route then says `b18 = 0`.
+     `AIM_ERR_CONVERGE`, of `topology_search_exhaustive == 0`, of `research_grade == 0` and of `status=partial` (`c_solid_h5`,
+     `c_crystal_ias_grid`, `c_grid_route`) change with B18 and B19 in 0.0.2.x, where the record then says `b18 = 0`.
 2. **Principle 2 — Analytic Derivatives and Analytic Integrals Over Finite Differences and Fixed Quadrature:**
    - Spatial derivatives of the basis functions (orders `0..64`, `AIM_AO_JET_MAX_ORDER = 64`, `AIM_AO_JET_NCOMP(64) = 47905`, `aim_eval_ao_jet`, Section 4.5), of the densities of molecular and two-component handles (orders `0..2` in batches, `0..64` judged at one point capped optionally via `jet.max_order` / `--jet-max-order`, `aim_eval_density_jet`, Section 4.6) and of periodic densities (orders `0..2`), McMurchie–Davidson 1-electron ($S, T, V_{\mathrm{ne}}, V_{\mathrm{EDF}}$) and 2-electron ($(\mu\nu|\kappa\lambda)$, $\varphi_e$, $𝐄_e$, $𝐄_\nu$) Gaussian integrals, Melnikov zero-flux surface transport derivatives, coupled-perturbed analytic response (`d^2 E / dF^2`, nuclear magnetic shieldings, cusp derivatives, and 1-electron Hylleraas `d alpha / dR`), and `KS/KR-SA-GASSCF` Z-vector orbital-response gradients are evaluated strictly analytically. Runtime finite differences are banned in library and header sources (`src/`, `include/`) and statically rejected by `aim_lint` (`LINT FD_POLICY`), being permitted solely inside validation tests. Numerical integrations that lack closed-form analytic integrals route exclusively through the centralized error-controlled adaptive quadrature engine in `src/aim_quad.c` (`quad.tol`, `quad.max_radial_panels`, `quad.max_lebedev`); standalone fixed-step or fixed-order quadrature rules (trapezoidal, Simpson, composite midpoint, hardcoded Gauss–Legendre / Gauss–Laguerre / Lebedev counts) are forbidden and statically rejected by `aim_lint`.
    - **Two-tier analytical Gaussian density-fitting accelerator and 3-mode evaluation ladder (`exact`, `polish`, `only`):** Every quantitative and graphical entry point obeys an explicit three-mode evaluation switch (`--df <exact|polish|only>`, with `--df=off` aliasing `exact` and `--cartoon` / `--df=cartoon` aliasing `only`; C ABI `AIM_DF_MODE_{EXACT,POLISH,ONLY}`):

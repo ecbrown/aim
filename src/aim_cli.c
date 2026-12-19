@@ -2662,15 +2662,11 @@ static int cli_verify_one(
     }
     print_mol_line(label, &sum);
     if (!audit) return 0;
-    if (sum.eval_mode == AIM_DF_MODE_ONLY || sum.research_grade == 0) {
-        if (sum.has_route)
-            printf("  AUDIT %s route=%s route_status=%s release=%s blockers=%s research_grade=%d "
-                   "reason=experimental_grid_route status=failed\n",
-                   label, sum.route.route, sum.route.status[0] ? sum.route.status : "experimental",
-                   sum.route.release[0] ? sum.route.release : "0.0.2", sum.route.blockers, (int)sum.research_grade);
-        else
-            printf("  AUDIT %s eval_mode=%s research_grade=%d reason=non_research_df_only status=failed\n",
-                   label, cli_eval_mode_str(sum.eval_mode), (int)sum.research_grade);
+    /* a density-grid route writes research_grade = 0 because it is experimental (B18, B19), not because it is a DF fit: its audit
+     * goes on and checks what it can check */
+    if (sum.eval_mode == AIM_DF_MODE_ONLY || (sum.research_grade == 0 && !sum.has_route)) {
+        printf("  AUDIT %s eval_mode=%s research_grade=%d reason=non_research_df_only status=failed\n",
+               label, cli_eval_mode_str(sum.eval_mode), (int)sum.research_grade);
         return 1;
     }
 
@@ -2684,13 +2680,19 @@ static int cli_verify_one(
     int fail_flags = AIM_CPS_TRUNCATED | AIM_CPS_SOURCE_FAILED | AIM_CPS_LOCAL_TEST_FAILED |
                      AIM_CPS_STILL_FINDING | AIM_CPS_DENSITY_AT_BOX;
     if (sum.cp_flags & fail_flags) ok = 0;
+    /* An experimental density-grid route (B18, B19) is unresolved quality, not a mismatch: what the audit checks (the topology, the
+     * populations against the electron count) still passes or fails, and a file that fails nothing ends in partial (exit 0), never
+     * passed. TODO(B22 merge, fix/dirac-canary-0.0.2 35024b0): that branch has the passed/partial/failed contract with an
+     * unresolved= list (cli_note_unresolved); there, replace grid_unresolved, the reason= token and the status line below by
+     * cli_note_unresolved(unresolved, sizeof(unresolved), "experimental_grid_route") (and "reference_electron_count" for the box). */
+    char grid_unresolved[160] = "";
+    int count_unresolved = 0;
     printf("  AUDIT %s", label);
     if (sum.has_route) {
-        /* an experimental route never passes: its populations are not qualified (B18, B19) */
         printf(" route=%s route_status=%s release=%s blockers=%s", sum.route.route,
                sum.route.status[0] ? sum.route.status : "experimental", sum.route.release[0] ? sum.route.release : "0.0.2",
                sum.route.blockers);
-        ok = 0;
+        (void)snprintf(grid_unresolved, sizeof(grid_unresolved), "experimental_grid_route");
     }
 
     if (sum.periodic) {
@@ -2702,23 +2704,31 @@ static int cli_verify_one(
     } else {
         int separate = (sum.cp_flags & AIM_CPS_SEPARATE_REGIONS) && sum.euler >= 2 && sum.euler <= sum.counts_nbrc[0];
         if ((sum.euler != 1 || (sum.cp_flags & AIM_CPS_PH_MISMATCH)) && !separate) ok = 0;
-        if (!sum.is_4c) wfn = aim_wfn_load_file(spec, NULL, NULL, NULL, NULL);
-        if (wfn) {
-            electrons = aim_wfn_nelec(wfn);
-            independent_count = 1;
-            printf(" domain=molecular reference=wavefunction");
+        if (sum.has_route) {
+            /* the isolated box: the audit has no reader of its electron count, so the closure is unresolved, not failed */
+            printf(" domain=uniform_grid reference=unavailable");
+            count_unresolved = 1;
+            size_t used = strlen(grid_unresolved);
+            (void)snprintf(grid_unresolved + used, sizeof(grid_unresolved) - used, ",reference_electron_count");
         } else {
-            d = aim_wfx_4c_density_load_project_state(spec, NULL);
-            cli_spinor_state info;
-            if (d && cli_spinor_state_info(d, &info) == AIM_OK) {
-                electrons = info.electrons;
-                trace = info.trace;
+            if (!sum.is_4c) wfn = aim_wfn_load_file(spec, NULL, NULL, NULL, NULL);
+            if (wfn) {
+                electrons = aim_wfn_nelec(wfn);
                 independent_count = 1;
-                printf(" domain=spinor state=%d kind=%s rdm_trace=%.9g",
-                       (int)info.state, info.kind, trace);
+                printf(" domain=molecular reference=wavefunction");
             } else {
-                printf(" domain=molecular reference=unavailable");
-                ok = 0;
+                d = aim_wfx_4c_density_load_project_state(spec, NULL);
+                cli_spinor_state info;
+                if (d && cli_spinor_state_info(d, &info) == AIM_OK) {
+                    electrons = info.electrons;
+                    trace = info.trace;
+                    independent_count = 1;
+                    printf(" domain=spinor state=%d kind=%s rdm_trace=%.9g",
+                           (int)info.state, info.kind, trace);
+                } else {
+                    printf(" domain=molecular reference=unavailable");
+                    ok = 0;
+                }
             }
         }
     }
@@ -2733,8 +2743,8 @@ static int cli_verify_one(
     if (sum.invalid_population) printf(" basin_population=invalid");
     if (have_errors) printf(" unconverged=%d", (int)sum.n_unconverged_basins);
     else printf(" unconverged=unavailable");
-    if (!independent_count || !isfinite(electrons) || electrons < 0.0 ||
-        !isfinite(residual) || fabs(residual) > tol_n) ok = 0;
+    if (!count_unresolved && (!independent_count || !isfinite(electrons) || electrons < 0.0 ||
+        !isfinite(residual) || fabs(residual) > tol_n)) ok = 0;
     if (!sum.periodic && (sum.invalid_kinetic || (sum.n_kinetic != 0 && sum.n_kinetic != sum.nat))) {
         printf(" basin_kinetic_components=failed");
         ok = 0;
@@ -2858,7 +2868,11 @@ static int cli_verify_one(
             ok = 0;
         } else if (!cli_qc_energy_closure(qc, molecular, sum.sum_E_BIE)) ok = 0;
     }
-    printf(" status=%s\n", ok ? "passed" : "failed");
+    if (grid_unresolved[0]) {
+        if (ok) printf(" reason=experimental_grid_route");
+        printf(" unresolved=%s", grid_unresolved);
+    }
+    printf(" status=%s\n", !ok ? "failed" : (grid_unresolved[0] ? "partial" : "passed"));
     aim_wfn_destroy(wfn);
     aim_wfx_4c_density_destroy(d);
     return !ok;

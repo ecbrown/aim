@@ -998,9 +998,7 @@ static int32_t aim_ugrid_write_report(const char *h5_path, const aim_ugrid_repor
                                           "isolated_uniform_grid_bspline_flow") &&
              aim_h5_h5_replace_str_scalar(g_ug, "energy_status",
                                           "unsupported_density_grid_pair_density_unavailable") &&
-             aim_h5_h5_replace_i32_scalar(g_ug, "research_grade",
-                                          (report->converged && report->topology_ok &&
-                                           report->vacuum_box_contained_ok) ? 1 : 0) &&
+             aim_h5_h5_replace_i32_scalar(g_ug, "research_grade", AIM_GRID_ROUTE_RESEARCH_GRADE) &&
              aim_h5_h5_replace_i32_scalar(g_ug, "independent_native_count_available",
                                           report->native_count_reported) &&
              aim_h5_h5_replace_i32_scalar(g_ug, "topology_count_consistency_ok", report->topology_ok) &&
@@ -1583,9 +1581,7 @@ AIM_INTERNAL int32_t aim_h5_run_uniform_grid_project(
         hid_t fid = -1, mol = -1, g_aim = -1; int close_mol = 0; int32_t wrc = AIM_OK;
         g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &wrc);
         if (g_aim < 0) rc = wrc;
-        else if (!aim_h5_h5_replace_i32_scalar(g_aim, "research_grade",
-                                               (report.converged && report.topology_ok &&
-                                                report.vacuum_box_contained_ok) ? 1 : 0) ||
+        else if (!aim_h5_h5_replace_i32_scalar(g_aim, "research_grade", AIM_GRID_ROUTE_RESEARCH_GRADE) ||
                  !aim_h5_h5_replace_str_scalar(g_aim, "status",
                                                incomplete ? "completed_with_warning" : "completed")) {
             rc = AIM_ERR_IO;

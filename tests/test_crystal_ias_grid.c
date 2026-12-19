@@ -307,9 +307,15 @@ int main(void)
                           ugrid_read_str_scalar(g_p, "ias_mode", mode_s, sizeof(mode_s));
             if (g_p >= 0) H5Gclose(g_p);
             if (f >= 0) H5Fclose(f);
-            if (!expect_cond(ok_meta && rg == 1 && nvf > 0 && npf > 0 &&
-                             strcmp(mode_s, "voronoi_polish") == 0,
-                             "periodic heteroatomic voronoi_polish metadata")) return 1;
+            /* The periodic route is experimental in 0.0.2 (B18, B19): research_grade is 0 whatever its quadrature did, and the file
+             * carries the record that says why. The fixture's 16^3 mesh is too coarse for the critical-point search to be complete
+             * (quadrature_converged is 0 for it); that is the quality of this fixture and no longer what research_grade reports. */
+            aim_h5_grid_route route;
+            if (!expect_cond(ok_meta && rg == 0 && nvf > 0 && npf > 0 &&
+                             strcmp(mode_s, "voronoi_polish") == 0 &&
+                             aim_h5_read_grid_route(per_path, &route) == AIM_OK && route.b18 == 1 &&
+                             strcmp(route.status, "experimental") == 0 && strcmp(route.blockers, "B18,B19") == 0,
+                             "periodic heteroatomic voronoi_polish metadata: research_grade 0 and the experimental route record")) return 1;
         }
         if (!expect_cond(aim_ctx_set_param_str(ctx, "crystal.ias_mode", "owner_grid", NULL, 0) == AIM_OK &&
                          aim_h5_run_project(ctx, per_path, AIM_H5_BIE_OFF, 0, &n_cp, &n_at) == AIM_ERR_CONVERGE &&
@@ -406,9 +412,13 @@ int main(void)
                        ugrid_read_i32_scalar(g_u, "research_grade", &rg);
             if (g_u >= 0) H5Gclose(g_u);
             if (f >= 0) H5Fclose(f);
-            if (!expect_cond(ok_u && rg == 1 &&
-                             strcmp(method, "isolated_uniform_grid_bspline_flow") == 0,
-                             "isolated uniform_grid report metadata")) return 1;
+            /* experimental in 0.0.2 (B19), and AIM_OK all the same: research_grade is 0 and the record names B19 only */
+            aim_h5_grid_route route;
+            if (!expect_cond(ok_u && rg == 0 &&
+                             strcmp(method, "isolated_uniform_grid_bspline_flow") == 0 &&
+                             aim_h5_read_grid_route(ug_path, &route) == AIM_OK && route.b18 == 0 && route.b19 == 1 &&
+                             strcmp(route.status, "experimental") == 0 && strcmp(route.blockers, "B19") == 0,
+                             "isolated uniform_grid report metadata: research_grade 0 and the experimental route record")) return 1;
         }
 
         remove(per_path);

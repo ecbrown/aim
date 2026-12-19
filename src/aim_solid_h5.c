@@ -4844,8 +4844,8 @@ AIM_INTERNAL int32_t aim_h5_run_periodic_project(
         if (!changed) break;
     }
 
-    basin_report.research_grade = (basin_report.converged &&
-        (ias_mode != AIM_CRYSTAL_IAS_VORONOI_ONLY || vor.n_non_mirror_faces == 0)) ? 1 : 0;
+    /* experimental in 0.0.2 (B18, B19): no run claims research grade, whatever the quadrature did; quadrature_converged is its verdict */
+    basin_report.research_grade = AIM_GRID_ROUTE_RESEARCH_GRADE;
 
     const int incomplete = !basin_report.converged || !basin_report.charge_reference_available ||
                            !basin_report.topology_search_exhaustive;

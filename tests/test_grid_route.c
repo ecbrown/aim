@@ -15,12 +15,17 @@
  *   - a periodic field with no attractor (a plane wave): the record is written on that exit as well;
  *   - a file without a record (before a run): AIM_ERR_UNSUPPORTED; /aim/status keeps its vocabulary;
  *   - the container JSON carries the record, and the flag next to the basins;
+ *   - research_grade is 0 for both routes, although the quadrature of these clean fixtures converged and their topology is
+ *     consistent (quadrature_converged and topology_count_consistency_ok say so): an experimental route claims no research grade;
  *   - with the CLI: the ROUTE line of the summary, the notice on stderr (and not the cartoon notice, which names a Gaussian
- *     density fit that these routes do not use), the JSON of the run, the audit that never passes an experimental route, and the
- *     notice of a run without basins, whose summary cannot be collected.
+ *     density fit that these routes do not use), the JSON of the run, the audit, and the notice of a run without basins, whose
+ *     summary cannot be collected. The audit of an experimental route is unresolved quality, not a mismatch: it checks what it
+ *     can (the topology, the populations against the electron count), ends in status=partial with exit 0 and the reason
+ *     experimental_grid_route when nothing fails, and never says passed; a population that misses the producer's electron count
+ *     is a mismatch and still ends in status=failed (exit 1), label or not.
  *
- *   The return code AIM_ERR_CONVERGE of the periodic runs is pinned here, as in c_solid_h5 and c_crystal_ias_grid; it changes
- *   with B18 in 0.0.2.x, and then the record of the periodic route says so (b18 = 0).
+ *   The return code AIM_ERR_CONVERGE of the periodic runs, research_grade = 0 and status=partial are pinned here, as in c_solid_h5
+ *   and c_crystal_ias_grid; they change with B18 and B19 in 0.0.2.x, and then the record says so (b18 = 0).
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -149,6 +154,45 @@ static int rd_f64_arr(hid_t g, const char *name, double *buf, size_t n)
     H5Dclose(d);
     return ok;
 }
+
+static int rd_i32(hid_t g, const char *name, int32_t *v)
+{
+    hid_t d = H5Dopen2(g, name, H5P_DEFAULT);
+    int ok = d >= 0 && H5Dread(d, H5T_NATIVE_INT32, H5S_ALL, H5S_ALL, H5P_DEFAULT, v) >= 0;
+    if (d >= 0) H5Dclose(d);
+    return ok;
+}
+
+/* what research_grade says at /aim and in the report group of a route, next to what the quadrature itself established */
+static int read_research_grade(const char *path, const char *report_group, int32_t *rg_aim, int32_t *rg_report,
+                               int32_t *converged, int32_t *topology_ok)
+{
+    hid_t f = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);
+    hid_t ga = f >= 0 ? H5Gopen2(f, "aim", H5P_DEFAULT) : -1;
+    hid_t gr = f >= 0 ? H5Gopen2(f, report_group, H5P_DEFAULT) : -1;
+    const int ok = ga >= 0 && gr >= 0 && rd_i32(ga, "research_grade", rg_aim) && rd_i32(gr, "research_grade", rg_report) &&
+                   rd_i32(gr, "quadrature_converged", converged) && rd_i32(gr, "topology_count_consistency_ok", topology_ok);
+    if (gr >= 0) H5Gclose(gr);
+    if (ga >= 0) H5Gclose(ga);
+    if (f >= 0) H5Fclose(f);
+    return ok;
+}
+
+#ifdef AIM_CLI_BIN_PATH
+/* the producer's electron count of a periodic fixture, moved by delta (a count that the samples do not integrate to) */
+static int shift_periodic_count(const char *path, double delta)
+{
+    hid_t f = H5Fopen(path, H5F_ACC_RDWR, H5P_DEFAULT);
+    hid_t d = f >= 0 ? H5Dopen2(f, "periodic/nelec", H5P_DEFAULT) : -1;
+    double v = NAN;
+    int ok = d >= 0 && H5Dread(d, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, &v) >= 0;
+    v += delta;
+    ok = ok && H5Dwrite(d, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, &v) >= 0;
+    if (d >= 0) H5Dclose(d);
+    if (f >= 0) H5Fclose(f);
+    return ok;
+}
+#endif
 
 /* ---------------------------------------------------------------- the fixtures */
 
@@ -416,6 +460,15 @@ int main(void)
         CHECK(fabs((ev - s) / s - rel_nearest) <= 1e-9 * fabs(rel_nearest) && fabs(ev - s) > 1e-3 * s,
               "the evaluator at the nearest node (%.12e) is not the sample (%.12e): B19", ev, s);
     }
+    /* research_grade is 0 although this clean cell's quadrature converged and its topology is consistent */
+    {
+        int32_t rg_aim = -1, rg_rep = -1, conv = 0, topo = 0;
+        CHECK(read_research_grade(per, "aim/basins/periodic", &rg_aim, &rg_rep, &conv, &topo),
+              "read research_grade of the periodic result");
+        CHECK(rg_aim == 0 && rg_rep == 0 && conv == 1 && topo == 1,
+              "periodic: research_grade /aim %d, report %d (experimental route), quadrature_converged %d, topology %d",
+              (int)rg_aim, (int)rg_rep, (int)conv, (int)topo);
+    }
     /* the container JSON carries the record, and the flag next to the basins */
     CHECK(aim_convert_container(per, out_container) == AIM_OK, "container JSON of the periodic result");
     {
@@ -441,6 +494,14 @@ int main(void)
               r.nuclear_evaluated == 1 && r.nuclear_atom >= 0 && r.nuclear_relative_max > 0.0 && isfinite(r.nuclear_absolute_max) &&
               isnan(r.grid_minus_count),
           "the box record: route %s blockers %s b18 %d\n%s", r.route, r.blockers, (int)r.b18, r.summary);
+    {
+        int32_t rg_aim = -1, rg_rep = -1, conv = 0, topo = 0;
+        CHECK(read_research_grade(box, "aim/basins/uniform_grid", &rg_aim, &rg_rep, &conv, &topo),
+              "read research_grade of the box result");
+        CHECK(rg_aim == 0 && rg_rep == 0 && conv == 1 && topo == 1,
+              "box: research_grade /aim %d, report %d (experimental route), quadrature_converged %d, topology %d",
+              (int)rg_aim, (int)rg_rep, (int)conv, (int)topo);
+    }
 
     /* 3. a field with no attractor: the record is written on that exit too */
     CHECK(write_periodic(pw, 1, NULL), "write the plane wave");
@@ -483,15 +544,38 @@ int main(void)
                   strstr(js, "\"status\": \"completed_with_warning\"") != NULL,
               "the JSON of the run carries the record and keeps its status vocabulary:\n%s", js ? js : "(none)");
         free(js);
-        /* the audit never passes an experimental route */
+        /* the audit of an experimental route: it checks what it can, and ends in partial (exit 0), never passed */
         snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\"", bin, out_h5);
-        (void)run_logged(cmd, so, se);
+        const int arc = run_logged(cmd, so, se);
         out = slurp(so);
-        CHECK(out && strstr(out, "route=periodic_scalar") != NULL && strstr(out, "route_status=experimental") != NULL &&
-                  strstr(out, "blockers=B18,B19") != NULL && strstr(out, "status=failed") != NULL &&
-                  strstr(out, "status=passed") == NULL && strstr(out, "non_research_df_only") == NULL,
-              "the audit names the route and fails it:\n%s", out ? out : "(none)");
+        CHECK(out && arc == 0 && strstr(out, "route=periodic_scalar") != NULL && strstr(out, "route_status=experimental") != NULL &&
+                  strstr(out, "blockers=B18,B19") != NULL && strstr(out, "dN=") != NULL &&
+                  strstr(out, "reason=experimental_grid_route") != NULL && strstr(out, "unresolved=experimental_grid_route") != NULL &&
+                  strstr(out, "status=partial") != NULL && strstr(out, "status=passed") == NULL &&
+                  strstr(out, "status=failed") == NULL && strstr(out, "non_research_df_only") == NULL,
+              "the audit checks, names the route and ends in partial with exit 0 (exit %d):\n%s", arc, out ? out : "(none)");
         free(out);
+        /* a population that misses the producer's electron count is a mismatch: failed, exit 1, label or not */
+        {
+            char bad[512], bad_out[512];
+            snprintf(bad, sizeof(bad), "%s/grid_route_cli_bad_in.aimh5", AIM_BINARY_DIR);
+            snprintf(bad_out, sizeof(bad_out), "%s/grid_route_cli_bad.aimh5", AIM_BINARY_DIR);
+            CHECK(write_periodic(bad, 0, NULL) && shift_periodic_count(bad, 0.5), "a periodic fixture whose count is 0.5 e too high");
+            remove(bad_out);
+            snprintf(cmd, sizeof(cmd), "\"%s\" run --in-h5 \"%s\" --out-aimh5 \"%s\" --bie off --ints 0 --cpus %d -q", bin, bad,
+                     bad_out, (int)AIM_TEST_THREAD_COUNT);
+            CHECK(run_logged(cmd, so, se) == 0, "aim run on the fixture with the wrong count");
+            snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\"", bin, bad_out);
+            const int brc = run_logged(cmd, so, se);
+            out = slurp(so);
+            CHECK(out && brc == 1 && strstr(out, "route=periodic_scalar") != NULL && strstr(out, "unresolved=experimental_grid_route") != NULL &&
+                      strstr(out, "status=failed") != NULL && strstr(out, "status=partial") == NULL &&
+                      strstr(out, "status=passed") == NULL,
+                  "a mismatch of the count fails the audit, with the route named, exit 1 (exit %d):\n%s", brc, out ? out : "(none)");
+            free(out);
+            remove(bad);
+            remove(bad_out);
+        }
 
         /* the box, through the CLI: B19 only */
         snprintf(out_h5, sizeof(out_h5), "%s/grid_route_cli_box.aimh5", AIM_BINARY_DIR);
@@ -508,6 +592,16 @@ int main(void)
               "the box summary: B19 only, run_rc 0:\n%s\n%s", out ? out : "", err ? err : "");
         free(out);
         free(err);
+        /* its audit: the box has no reader of its electron count in the audit, which is unresolved and not a mismatch */
+        snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\"", bin, out_h5);
+        const int xrc = run_logged(cmd, so, se);
+        out = slurp(so);
+        CHECK(out && xrc == 0 && strstr(out, "route=uniform_grid_scalar") != NULL && strstr(out, "blockers=B19") != NULL &&
+                  strstr(out, "domain=uniform_grid") != NULL && strstr(out, "reason=experimental_grid_route") != NULL &&
+                  strstr(out, "unresolved=experimental_grid_route,reference_electron_count") != NULL &&
+                  strstr(out, "status=partial") != NULL && strstr(out, "status=passed") == NULL && strstr(out, "status=failed") == NULL,
+              "the box audit ends in partial with exit 0 (exit %d):\n%s", xrc, out ? out : "(none)");
+        free(out);
 
         /* a run without basins cannot collect its summary; the notice comes before it */
         snprintf(out_h5, sizeof(out_h5), "%s/grid_route_cli_pw.aimh5", AIM_BINARY_DIR);
