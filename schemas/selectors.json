@@ -31,7 +31,7 @@
     },
     {
       "id": "J0_space",
-      "field": "J^0 = psi^dagger psi = u_mu J^mu / c on a named slice (Dirac), at one instant or in a stationary state; default u = nuclear rest frame. Atoms are the basins of J^0 on the slice, boundary condition n . (h_u grad J^0) = 0",
+      "field": "J^0 = psi^dagger psi = u_mu J^mu on a named slice (Dirac), at one instant or in a stationary state; default u = nuclear rest frame. The basins of J^0 on the slice, boundary condition n . (h_u grad J^0) = 0; an atom is a basin that contains exactly one nucleus",
       "slice": "named u",
       "M1": "open",
       "M2": "yes",
@@ -53,7 +53,7 @@
     {
       "id": "J0_spacetime",
       "alias": "worldtube form of J0_space",
-      "field": "J^0 as a field on spacetime: the atoms are the worldtubes swept by the basins of J^0 on the slices of a foliation by the slice vector u, with the zero-flux condition on the timelike boundary, the moving-boundary balance dN/dt = -oint (j . n - J^0 v_n) dS, and the events of the full time-space Hessian",
+      "field": "J^0 as a field on spacetime: the subsystems are the worldtubes swept by the basins of J^0 on the slices of a foliation by the slice vector u (an atom is a basin that contains exactly one nucleus), with the zero-flux condition on the timelike boundary, the moving-boundary balance dN/dt = -oint (j . n - J^0 v_n) dS, and the events of the full time-space Hessian",
       "slice": "named u, foliation",
       "M1": "yes",
       "M2": "open",
@@ -111,7 +111,7 @@
     },
     {
       "id": "rho_prop",
-      "field": "sqrt(rho_S^2 + rho_P^2) = (1/c) sqrt(J.J), the Takabayasi-Eckart proper density",
+      "field": "sqrt(rho_S^2 + rho_P^2) = sqrt(J.J), the Takabayasi-Eckart proper density",
       "slice": "none",
       "M1": "open",
       "M2": "open",
