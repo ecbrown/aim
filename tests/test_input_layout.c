@@ -205,12 +205,14 @@ static int case_wfn_lines(void)
         }
 
         /* the file with a line repeated, or a line missing, anywhere before END DATA: inconsistent with its counts */
-        size_t n_lines = ok ? count_lines(text, len) : 0, end_line = 0;
+        size_t n_lines = ok ? count_lines(text, len) : 0, end_line = 0, mo_line = 0;
         for (size_t i = 0; ok && i < n_lines; ++i) {
             size_t b, e;
-            if (line_span(text, len, i, &b, &e) && strncmp(text + b, "END DATA", 8) == 0) { end_line = i; break; }
+            if (!line_span(text, len, i, &b, &e)) continue;
+            if (mo_line == 0 && strncmp(text + b, "MO", 2) == 0) mo_line = i;
+            if (strncmp(text + b, "END DATA", 8) == 0) { end_line = i; break; }
         }
-        ok = ok && expect(end_line > 4, "find END DATA");
+        ok = ok && expect(end_line > 4 && mo_line > 4, "find the first MO block and END DATA");
         int refused_all = 1;
         for (size_t i = 0; ok && i < end_line; ++i) {
             for (int dup = 1; dup >= 0; --dup) {
@@ -225,6 +227,21 @@ static int case_wfn_lines(void)
                                    w ? "loaded" : "no handle");
                     (void)expect(0, label);
                     refused_all = 0;
+                } else {
+                    /* The layout check names the first line that breaks the layout, "wfn line N: ...", and no line before
+                     * the edited one can break it (they are the original's). The atom lines, the assignments and all but
+                     * the last of the exponent lines are checked that way; the last exponent line and the MO blocks are
+                     * read by count, and a refusal there names no line. */
+                    const char *detail = aim_last_error_detail();
+                    const long named = strncmp(detail, "wfn line ", 9) == 0 ? strtol(detail + 9, NULL, 10) : 0;
+                    const int must_name = i >= 2u && i + 1u < mo_line;
+                    if ((must_name || named != 0) && !(named >= (long)i + 1 && named <= (long)count_lines(edited, n2) + 1)) {
+                        (void)snprintf(label, sizeof(label),
+                                       "%s with line %zu %s: the refusal names line %ld, not one from %zu on (\"%.100s\")",
+                                       fixtures[f], i + 1u, dup ? "repeated" : "removed", named, i + 1u, detail);
+                        (void)expect(0, label);
+                        refused_all = 0;
+                    }
                 }
                 aim_wfn_destroy(w);
                 free(edited);
@@ -309,6 +326,13 @@ static int case_wfn_charge(void)
                     (void)snprintf(label, sizeof(label), "%s, atom line %zu with %s is not refused (status %d, %s)",
                                    fixtures[f], i + 1u, broken[v].what, (int)st, w ? "loaded" : "no handle");
                     ok = expect(0, label) && ok;
+                } else {
+                    /* the refusal names the atom line and what is missing on it */
+                    char want[128];
+                    (void)snprintf(want, sizeof(want), "wfn line %zu: the atom line has no CHARGE = q", i + 1u);
+                    (void)snprintf(label, sizeof(label), "%s, atom line %zu with %s: the refusal says \"%.100s\", not \"%.60s\"",
+                                   fixtures[f], i + 1u, broken[v].what, aim_last_error_detail(), want);
+                    ok = expect(strcmp(aim_last_error_detail(), want) == 0, label) && ok;
                 }
                 aim_wfn_destroy(w);
                 free(edited);
@@ -447,6 +471,10 @@ static int case_rdm_axis(void)
                        "extents %s x %s are refused as out of range before any allocation (status %d)",
                        bad[i][0], bad[i][1], (int)status);
         ok = expect(written && w == NULL && status == AIM_ERR_RANGE, msg) && ok;
+        (void)snprintf(msg, sizeof(msg), "extents %s x %s: the refusal says \"%.100s\"", bad[i][0], bad[i][1],
+                       aim_last_error_detail());
+        ok = expect(strstr(aim_last_error_detail(), "AIM RDM Axis Dimension exceeds the values the tensor block can hold") != NULL,
+                    msg) && ok;
         aim_wfn_destroy(w);
     }
     (void)remove(path);
@@ -485,6 +513,10 @@ static int case_basis_map(void)
                        "basis map counts %s x %s are refused as out of range before any allocation (status %d)",
                        bad[i][0], bad[i][1], (int)status);
         ok = expect(written && w == NULL && status == AIM_ERR_RANGE, msg) && ok;
+        (void)snprintf(msg, sizeof(msg), "basis map counts %s x %s: the refusal says \"%.100s\"", bad[i][0], bad[i][1],
+                       aim_last_error_detail());
+        ok = expect(strstr(aim_last_error_detail(), "AIM RDM Basis Map counts exceed the values the block can hold") != NULL,
+                    msg) && ok;
         aim_wfn_destroy(w);
     }
     /* counts that do not fit in 64 bits were refused before and still are */

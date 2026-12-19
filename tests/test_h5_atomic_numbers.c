@@ -173,8 +173,11 @@ static int check_poison(const char *wfx, const char *h5, const char *back, int i
     if (!ok) return 0;
 
     int32_t rc = aim_h5_to_wfx(h5, back);
+    char detail_convert[512], detail_load[512];
+    (void)snprintf(detail_convert, sizeof(detail_convert), "%s", aim_last_error_detail());
     int32_t status = AIM_OK;
     aim_wfn *wfn = aim_wfn_load_file(h5, NULL, NULL, NULL, &status);
+    (void)snprintf(detail_load, sizeof(detail_load), "%s", aim_last_error_detail());
     if (accepted) {
         long got[8] = {0};
         int n = atomic_numbers_of(back, got, 8);
@@ -196,6 +199,20 @@ static int check_poison(const char *wfx, const char *h5, const char *back, int i
         (void)snprintf(msg, sizeof(msg), "atomic_numbers[%d] = %.17g is refused by aim_wfn_load_file with "
                        "AIM_ERR_PARSE (status %d)", index, value, (int)status);
         ok = expect(wfn == NULL && status == AIM_ERR_PARSE, msg) && ok;
+        /* both entries name the element of the dataset and its value, as "/geometry/atomic_numbers[1] = 2.5 is not an
+         * integer from -118 to 118" */
+        char want_head[64];
+        (void)snprintf(want_head, sizeof(want_head), "/geometry/atomic_numbers[%d] = ", index);
+        (void)snprintf(msg, sizeof(msg), "atomic_numbers[%d] = %.17g: aim_h5_to_wfx says \"%.100s\"", index, value,
+                       detail_convert);
+        ok = expect(strncmp(detail_convert, want_head, strlen(want_head)) == 0 &&
+                        strstr(detail_convert, " is not an integer from -118 to 118") != NULL,
+                    msg) && ok;
+        (void)snprintf(msg, sizeof(msg), "atomic_numbers[%d] = %.17g: aim_wfn_load_file says \"%.100s\"", index, value,
+                       detail_load);
+        ok = expect(strncmp(detail_load, want_head, strlen(want_head)) == 0 &&
+                        strstr(detail_load, " is not an integer from -118 to 118") != NULL,
+                    msg) && ok;
     }
     aim_wfn_destroy(wfn);
     (void)remove(h5);

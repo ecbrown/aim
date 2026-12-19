@@ -4888,8 +4888,8 @@ static char *aim_h5_read_as_wfx_buf_ex(
     }
     const int32_t bad_atn = (atn && n_atn == (size_t)n_atoms) ? aim_h5_bad_atomic_number(atn, n_atoms) : -1;
     if (bad_atn >= 0) {
-        /* aim_error_detail_set("/geometry/atomic_numbers[%d] = %.17g is not an integer from -118 to 118",
-         *                      (int)bad_atn, atn[bad_atn]) once aim_last_error_detail is merged */
+        aim_error_detail_set("/geometry/atomic_numbers[%d] = %.17g is not an integer from -118 to 118", (int)bad_atn,
+                             atn[bad_atn]);
         free(Z); free(xyz); free(atn);
         ok = 0;
         goto done_synth;

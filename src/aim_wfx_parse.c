@@ -1999,7 +1999,10 @@ static int32_t aim_wfx_parse_basis_maps(const char *buf, aim_rdm_archive *archiv
         /* A value takes two bytes of text at least, so the block cannot hold more than half its length in values; counts
          * beyond that are refused before a buffer is sized from them, as the extents of a tensor block are (and the
          * active-to-parent map, with one entry per function, is bounded by the same). */
-        if (n_values > (size_t)(close - begin) / 2u) return AIM_ERR_RANGE;
+        if (n_values > (size_t)(close - begin) / 2u) {
+            aim_error_detail_set("AIM RDM Basis Map counts exceed the values the block can hold");
+            return AIM_ERR_RANGE;
+        }
         double *real_values = (double *)malloc(n_values * sizeof(double));
         double *imag_values = NULL;
         uint64_t *active_map = NULL;
@@ -2164,6 +2167,10 @@ static int32_t aim_wfx_parse_rdm_tensor_blocks(const char *buf, aim_rdm_archive 
             for (size_t axis = 0u; axis < n_axes; ++axis) {
                 if (dimensions[axis] == 0u || dimensions[axis] > (uint64_t)max_values ||
                     value_count > max_values / (size_t)dimensions[axis]) {
+                    if (dimensions[axis] == 0u)
+                        aim_error_detail_set("AIM RDM Axis Dimension is 0: an extent of a tensor is 1 or more");
+                    else
+                        aim_error_detail_set("AIM RDM Axis Dimension exceeds the values the tensor block can hold");
                     free((void *)species); free((void *)basis); free((void *)spin);
                     free(species_text); free(basis_text); free(spin_text); free(dimensions);
                     return AIM_ERR_RANGE;
@@ -2962,11 +2969,17 @@ static long aim_wfn_atom_label(const char *line, const char *close)
 }
 
 /* The first line that breaks the layout is the one to report: an earlier mark stays, else `at` is marked, or the end of
- * the buffer when the line is missing altogether. Once aim_last_error_detail is merged the refusal sets it to
- * "wfn line N: ..." with N the line of the mark counted from buf; until then the status alone says AIM_ERR_PARSE. */
-static const char *aim_wfn_mark_bad(const char *bad, const char *at, const char *buf)
+ * the buffer when the line is missing altogether. The first mark sets aim_last_error_detail to "wfn line N: what", with
+ * N the line of the mark counted from buf, and the file is refused with AIM_ERR_PARSE, as it is for every mark. */
+static const char *aim_wfn_mark_bad(const char *bad, const char *at, const char *buf, const char *what)
 {
-    return bad ? bad : (at ? at : buf + strlen(buf));
+    if (bad) return bad;
+    const char *where = at ? at : buf + strlen(buf);
+    long line = 1;
+    for (const char *p = buf; p < where; ++p)
+        if (*p == '\n') ++line;
+    aim_error_detail_set("wfn line %ld: %s", line, what);
+    return where;
 }
 
 /* Parse classic fixed-column .wfn and arbitrary-width free-form Wide-WFN */
@@ -2977,6 +2990,7 @@ static aim_wfn *aim_parse_wfn_or_wide(
     int32_t *perm_repaired_out,
     int32_t *status_out)
 {
+    aim_error_detail_clear(); /* the detail of a refusal below is this file's, and a file that loads leaves none */
     int is_wide = (strncmp(buf, "WIDE WFN", 8) == 0 || strstr(buf, "WIDE_WFN") != NULL);
     const char *line2 = strchr(buf, '\n');
     if (!line2) {
@@ -3073,7 +3087,9 @@ static aim_wfn *aim_parse_wfn_or_wide(
             Z[a] = chg ? aim_strtod_fortran(chg + 1, &ep) : aim_strtod_fortran(ep, &ep);
         } else {
             /* "(CENTRE k)" is the position of the atom in the list: a repeated line repeats its k */
-            if (aim_wfn_atom_label(lbuf, lp) != (long)a + 1) layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
+            if (aim_wfn_atom_label(lbuf, lp) != (long)a + 1)
+                layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf,
+                                              "the atom line is not labelled (CENTRE k) with k its position in the list");
             char *ep = (char *)(lp + 1);
             xyz[3 * a + 0] = aim_strtod_fortran(ep, &ep);
             xyz[3 * a + 1] = aim_strtod_fortran(ep, &ep);
@@ -3084,14 +3100,15 @@ static aim_wfn *aim_parse_wfn_or_wide(
             Z[a] = chg ? aim_strtod_fortran(chg + 1, &ep) : 0.0;
             /* the charge is part of a classic atom line, "CHARGE = q": none is assumed when the "=" is missing or no
              * number follows it */
-            if (!chg || ep == value) layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
+            if (!chg || ep == value) layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf, "the atom line has no CHARGE = q");
         }
         cur = eol ? (eol + 1) : NULL;
     }
     /* exactly n_atoms atom lines: the next line opens the centre assignments (this also covers a free-form atom line,
      * which has no label to compare) */
     if (!aim_wfn_line_opens(cur, "CENTRE ASSIGNMENTS") && !aim_wfn_line_opens(cur, "CENTER ASSIGNMENTS"))
-        layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
+        layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf,
+                                      "CENTRE ASSIGNMENTS does not follow the atom lines (the header gives another number of atoms)");
 
     /* Read CENTRE ASSIGNMENTS (supports both 20I3 fixed-column and free-form Wide-WFN) */
     int32_t n_c_read = 0;
@@ -3126,14 +3143,17 @@ static aim_wfn *aim_parse_wfn_or_wide(
                 rest = ep;
             }
             /* the n_prims-th value ends the section: nothing may follow it on its line */
-            if (n_c_read == n_prims && !aim_wfn_rest_blank(rest, eol)) layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
+            if (n_c_read == n_prims && !aim_wfn_rest_blank(rest, eol))
+                layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf, "a value follows the last centre assignment");
         } else {
-            layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf); /* a line of another kind inside the section */
+            /* a line of another kind inside the section */
+            layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf,
+                                          "a line of another kind inside CENTRE ASSIGNMENTS (fewer values than primitives)");
         }
         cur = eol ? (eol + 1) : NULL;
     }
     if (n_c_read == n_prims && !aim_wfn_line_opens(cur, "TYPE ASSIGNMENTS"))
-        layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
+        layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf, "TYPE ASSIGNMENTS does not follow the centre assignments");
 
     /* Read TYPE ASSIGNMENTS */
     int32_t n_t_read = 0;
@@ -3166,13 +3186,16 @@ static aim_wfn *aim_parse_wfn_or_wide(
                 }
                 rest = ep;
             }
-            if (n_t_read == n_prims && !aim_wfn_rest_blank(rest, eol)) layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
+            if (n_t_read == n_prims && !aim_wfn_rest_blank(rest, eol))
+                layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf, "a value follows the last type assignment");
         } else {
-            layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
+            layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf,
+                                          "a line of another kind inside TYPE ASSIGNMENTS (fewer values than primitives)");
         }
         cur = eol ? (eol + 1) : NULL;
     }
-    if (n_t_read == n_prims && !aim_wfn_line_opens(cur, "EXPONENTS")) layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
+    if (n_t_read == n_prims && !aim_wfn_line_opens(cur, "EXPONENTS"))
+        layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf, "EXPONENTS does not follow the type assignments");
 
     /* Read EXPONENTS */
     int32_t n_e_read = 0;
@@ -3192,7 +3215,8 @@ static aim_wfn *aim_parse_wfn_or_wide(
         }
         /* a line that gives no value is not part of the section; the n_prims-th value ends it */
         if (n_e_read == n_before || (n_e_read == n_prims && !aim_wfn_rest_blank(ep, eol)))
-            layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
+            layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf,
+                                          "an EXPONENTS line that gives no value, or text after the last exponent");
         cur = eol ? (eol + 1) : NULL;
     }
 
