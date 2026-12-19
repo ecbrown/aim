@@ -1143,8 +1143,9 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
             }
             /* A basin that holds no electron holds no energy (K3): a nucleus without an attractor of its own
              * belongs to the basin that contains it. A nucleus on a zero-flux surface (host_basin < 0) keeps its
-             * own nuclear terms, reported as such, and is not counted. */
-            if (atoms[i].host_basin == 0 && sum->has_bie && fabs(atoms[i].N) <= 1e-6 &&
+             * own nuclear terms, reported as such, and is not counted. Without any electron there is no basin to
+             * speak of: the bare nuclei keep the nuclear repulsion, which is all the energy there is. */
+            if (atoms[i].host_basin == 0 && sum->has_bie && sum_n > 1e-6 && fabs(atoms[i].N) <= 1e-6 &&
                 isfinite(atoms[i].E_BIE) && fabs(atoms[i].E_BIE) > 1e-6) ++sum->n_empty_energy;
         }
         int32_t n_multi = 0;

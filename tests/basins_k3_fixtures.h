@@ -129,6 +129,24 @@ static inline int k3_write_shoulder_pair(const char *wfx_path)
     return ok;
 }
 
+/* Writes two bare protons (no electron) as a WFX file: no basin exists, and the nuclear repulsion stays on the nuclei.
+ * Returns 1 on success. */
+static inline int k3_write_bare_protons(const char *wfx_path)
+{
+    const double charges[2] = {1.0, 1.0};
+    const double xyz[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
+    const int32_t centers[2] = {0, 1}, types[2] = {1, 1};
+    const double alpha[2] = {1.1, 1.1};
+    const double mo[2] = {0.0, 0.0};
+    const double occupation[1] = {0.0};
+    int32_t status = AIM_ERR_ARG;
+    aim_wfn *wfn = aim_wfn_create_raw_prims(2, charges, xyz, 2, centers, types, NULL, alpha, 1, occupation, mo, NULL,
+                                            1, NULL, NULL, &status);
+    int ok = wfn && status == AIM_OK && aim_wfn_write_wfx3(wfn, wfx_path) == AIM_OK;
+    if (wfn) aim_wfn_destroy(wfn);
+    return ok;
+}
+
 /* Writes the surface-proton state as a WFX file. Returns 1 on success. */
 static inline int k3_write_surface_proton(const char *wfx_path)
 {

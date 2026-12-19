@@ -6,6 +6,7 @@
  *     basins (blocker B26).
  *   * A nucleus on the zero-flux surface between two basins: `aim run` reports it as unassigned on the terminal and in
  *     the JSON summary, and the run is a warning.
+ *   * `aim verify --audit` does not call a nucleus of a system without electrons an empty basin that carries energy.
  *   * `aim refine --basins` asks for the proton alone: the basin that holds it is refined too, and the table names the
  *     multi-nuclear basin, with the proton's row empty.
  *
@@ -142,6 +143,22 @@ int main(void)
         CHECK(strstr(file, "\"unassigned_nuclei\": [3]") != NULL && strstr(file, "\"multinuclear_basins\": []") != NULL &&
               strstr(file, "\"n_basins\": 2") != NULL, "the JSON summary lists the unassigned nucleus and two basins");
         (void)remove(wfx_s); (void)remove(h5_s); (void)remove(js_s);
+    }
+
+    /* no electron: no basin, and the nuclear repulsion on the nuclei is no finding */
+    {
+        char wfx_b[1024], h5_b[1024];
+        snprintf(wfx_b, sizeof(wfx_b), "%s/k3cli_%d_bare.wfx", AIM_BINARY_DIR, pid);
+        snprintf(h5_b, sizeof(h5_b), "%s/k3cli_%d_bare.aimh5", AIM_BINARY_DIR, pid);
+        CHECK(k3_write_bare_protons(wfx_b), "write the bare-proton fixture");
+        snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --ints 1 --cpus 2 -q 2>&1",
+                 bin, wfx_b, h5_b);
+        (void)run_capture(cmd, out, sizeof(out));
+        snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\" 2>&1", bin, h5_b);
+        (void)run_capture(cmd, out, sizeof(out));
+        CHECK(strstr(out, "electrons=0") != NULL && strstr(out, "empty_basin_energy") == NULL,
+              "bare nuclei are not empty basins that carry energy");
+        (void)remove(wfx_b); (void)remove(h5_b);
     }
 
     /* the refinement of selected basins */
