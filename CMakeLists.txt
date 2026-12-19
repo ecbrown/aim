@@ -1570,7 +1570,7 @@ aim_add_c_test_pair(c_hyperfine_layout hyperfine_layout)
 
 # Every AOM-derived output is labelled approximate in 0.0.2: the library and the file in both builds, the command line in the modular one
 if(AIM_HDF5_FOUND)
-  aim_add_c_test_pair(c_aom_status aom_status)
+  aim_add_c_test_pair(c_aom_status aom_status LOCK aom_status_scratch)
   target_compile_definitions(test_aom_status_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
   add_dependencies(test_aom_status_c aim_cli)
 endif()
