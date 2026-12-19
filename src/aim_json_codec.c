@@ -488,7 +488,7 @@ static int aim_json_read_f64_after(const char *p, double *val_out)
         return 1;
     }
     char *ep = NULL;
-    double v = strtod(p, &ep);
+    double v = aim_strtod_fortran(p, &ep);
     if (ep == p || !isfinite(v)) return 0;
     *val_out = v;
     return 1;
@@ -521,7 +521,7 @@ static int aim_json_read_flat_f64_array(const char *p, int32_t expected_n, doubl
             p += 4;
         } else {
             char *ep = NULL;
-            out[i] = strtod(p, &ep);
+            out[i] = aim_strtod_fortran(p, &ep);
             if (ep == p || !isfinite(out[i])) return 0;
             p = ep;
         }

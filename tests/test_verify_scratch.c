@@ -197,6 +197,22 @@ int main(void)
         (void)remove(plain);
     }
 
+    /* B35: --qc-energy takes decimal numbers; strtod read 0x1p0 as 1 */
+    {
+        snprintf(cmd, sizeof(cmd), "\"%s\" verify --qc-energy NATIVE 0x1p0 1e-6 1e-6 1e-6 \"%s/no_such.aimh5\" 2>&1", AIM_CLI_BIN_PATH, work);
+        rc = run_capture(cmd, out, sizeof(out));
+        CHECK(rc == 2 && strstr(out, "finite native energy and three positive tolerances") != NULL,
+              "a hexadecimal native energy is refused by the option parser: exit %d: %s", rc, out);
+        snprintf(cmd, sizeof(cmd), "\"%s\" verify --qc-energy NATIVE -1.0 1e-6 0x1p-20 1e-6 \"%s/no_such.aimh5\" 2>&1", AIM_CLI_BIN_PATH, work);
+        rc = run_capture(cmd, out, sizeof(out));
+        CHECK(rc == 2 && strstr(out, "finite native energy and three positive tolerances") != NULL,
+              "a hexadecimal tolerance is refused by the option parser: exit %d: %s", rc, out);
+        snprintf(cmd, sizeof(cmd), "\"%s\" verify --qc-energy NATIVE -1.0 1e-6 1e-6 1e-6 \"%s/no_such.aimh5\" 2>&1", AIM_CLI_BIN_PATH, work);
+        rc = run_capture(cmd, out, sizeof(out));
+        CHECK(strstr(out, "finite native energy and three positive tolerances") == NULL,
+              "decimal numbers pass the option parser: exit %d: %s", rc, out);
+    }
+
     (void)chmod(input, 0755);
     remove_tree_files(input);
     remove_tree_files(work);

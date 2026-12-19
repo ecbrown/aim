@@ -151,6 +151,9 @@ int main(void)
         {"a functional with the host's statement: the functional is named",
          "<AIM Exchange-Correlation Functional>\n PBE\n</AIM Exchange-Correlation Functional>\n"
          "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n", 1, "exchange_correlation_functional"},
+        /* a hexadecimal float is not a number a file writes: HF(0x1p0) is not the fraction 1 (B35) */
+        {"HF(0x1p0), a fraction that is not decimal", "<AIM Exchange-Correlation Functional>\n HF(0x1p0)\n</AIM Exchange-Correlation Functional>\n", 1,
+         "exchange_correlation_functional"},
     };
     char wfx[1024], h5[1024], wfx2[1024];
     snprintf(wfx, sizeof(wfx), "%s/test_one_electron_pair.wfx", AIM_BINARY_DIR);

@@ -1090,24 +1090,36 @@ AIM_INTERNAL int aim_h5_read_token_cur(const char **cur, const char *end, char *
     return 1;
 }
 
-AIM_INTERNAL int aim_h5_block_ints_span(
-    const char *buf, const char *end, const char *tag, size_t n, int32_t *out)
+/* n values of the block <tag> in [buf, end); a block that is there and cannot be read says why (aim_last_error_detail) */
+static int aim_h5_block_span(
+    const char *buf, const char *end, const char *tag, size_t n, int is_real, void *out)
 {
     const char *tag_end = NULL;
     const char *p = aim_h5_find_tag_span(buf, end, tag, &tag_end);
-    if (!p || !aim_h5_read_ints_cur(&p, tag_end, n, out)) return 0;
-    while (p < tag_end && isspace((unsigned char)*p)) ++p;
-    return p == tag_end;
+    if (!p) return 0;
+    const char *values = p;
+    const int read = is_real ? aim_h5_read_reals_cur(&p, tag_end, n, (double *)out)
+                             : aim_h5_read_ints_cur(&p, tag_end, n, (int32_t *)out);
+    if (read) {
+        while (p < tag_end && isspace((unsigned char)*p)) ++p;
+        if (p == tag_end) return 1;
+    }
+    char open[160];
+    (void)snprintf(open, sizeof(open), "<%.150s>", tag);
+    aim_wfx_block_fail_detail(open, values, tag_end, n, is_real);
+    return 0;
+}
+
+AIM_INTERNAL int aim_h5_block_ints_span(
+    const char *buf, const char *end, const char *tag, size_t n, int32_t *out)
+{
+    return aim_h5_block_span(buf, end, tag, n, 0, out);
 }
 
 AIM_INTERNAL int aim_h5_block_reals_span(
     const char *buf, const char *end, const char *tag, size_t n, double *out)
 {
-    const char *tag_end = NULL;
-    const char *p = aim_h5_find_tag_span(buf, end, tag, &tag_end);
-    if (!p || !aim_h5_read_reals_cur(&p, tag_end, n, out)) return 0;
-    while (p < tag_end && isspace((unsigned char)*p)) ++p;
-    return p == tag_end;
+    return aim_h5_block_span(buf, end, tag, n, 1, out);
 }
 
 /* -------------------------------------------------------------------------

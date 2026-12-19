@@ -9,6 +9,7 @@
  * refused, AIM_ERR_PARSE, and aim_last_error_detail names the block and what is wrong.
  *   B34  the host operator records (integral classes, small-small model and its energy, small-component charges) and
  *        the energy manifest, malformed or duplicated, were dropped and the file converted; STATE and IDENTITY were cut
+ *   B35  a hexadecimal float (0x10) in a numeric block is not a number: strtod read it as 16.0
  */
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
@@ -55,6 +56,26 @@ static int write_text(const char *path, const char *text)
     if (!fp) return 0;
     fputs(text, fp);
     return fclose(fp) == 0;
+}
+
+/* The text with the first token of the block <tag> replaced; the input is freed */
+static char *set_first_token(char *text, const char *tag, const char *token)
+{
+    char open[160];
+    snprintf(open, sizeof(open), "<%s>", tag);
+    char *a = text ? strstr(text, open) : NULL;
+    if (!a) { free(text); return NULL; }
+    a += strlen(open);
+    while (*a && (*a == ' ' || *a == '\n' || *a == '\t' || *a == '\r')) ++a;
+    char *b = a;
+    while (*b && *b != ' ' && *b != '\n' && *b != '\t' && *b != '\r' && *b != '<') ++b;
+    char *out = (char *)calloc(strlen(text) + strlen(token) + 1u, 1u);
+    if (!out) { free(text); return NULL; }
+    memcpy(out, text, (size_t)(a - text));
+    strcat(out, token);
+    strcat(out, b);
+    free(text);
+    return out;
 }
 
 /* Replace the whole inner text of a block; the input is freed */
@@ -167,6 +188,27 @@ static void expect_accepted(const char *what, char *text, int loader)
     remove(wfx);
 }
 
+static char *lih(void) { return read_text(AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx"); }
+
+/* B35: decimal numbers only */
+static void test_hex_floats(void)
+{
+    static const char *const hex[] = {"0x10", "+0x10", "-0X1p4", "0x1.8p1", "0x0"};
+    for (size_t i = 0; i < sizeof(hex) / sizeof(hex[0]); ++i) {
+        char what[96];
+        snprintf(what, sizeof(what), "coordinate %s", hex[i]);
+        expect_refused(what, set_first_token(lih(), "Nuclear Cartesian Coordinates", hex[i]), LOAD_SCALAR,
+                       "Nuclear Cartesian Coordinates", "decimal");
+    }
+    expect_refused("exponent 0x1p0", set_first_token(lih(), "Primitive Exponents", "0x1p0"), LOAD_SCALAR, "Primitive Exponents", "decimal");
+    expect_refused("occupation 0x1", set_first_token(lih(), "Molecular Orbital Occupation Numbers", "0x1"), LOAD_SCALAR,
+                   "Molecular Orbital Occupation Numbers", "decimal");
+    /* the decimal forms of Fortran and C are still numbers */
+    expect_accepted("0.0D+00", set_first_token(lih(), "Nuclear Cartesian Coordinates", "0.0D+00"), LOAD_SCALAR);
+    expect_accepted("+0.0e0", set_first_token(lih(), "Nuclear Cartesian Coordinates", "+0.0e0"), LOAD_SCALAR);
+    expect_accepted("0.", set_first_token(lih(), "Nuclear Cartesian Coordinates", "0."), LOAD_SCALAR);
+    expect_accepted("-.0", set_first_token(lih(), "Nuclear Cartesian Coordinates", "-.0"), LOAD_SCALAR);
+}
 
 #ifdef AIM_HAVE_HDF5
 /* /system/<name> of an AIM-H5 container: n doubles (or ints when is_int) into out; 1 when read */
@@ -312,6 +354,7 @@ static void test_manifest_labels(void)
 
 int main(void)
 {
+    test_hex_floats();
     test_operator_records();
     test_manifest_labels();
     if (g_fail) return 1;

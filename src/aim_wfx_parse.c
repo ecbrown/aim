@@ -177,28 +177,47 @@ int32_t aim_wfn_get_nuclear_gaussian_exponents(
     return AIM_OK;
 }
 
-/* Parse Fortran D/d exponent floats cleanly alongside standard C E/e floats */
+/* Length of the decimal real that starts s: [+-] digits [. digits] [(E|e|D|d) [+-] digits], with a digit in the mantissa;
+ * 0 when s does not start with one. A Fortran writer's D exponent is decimal; a C99 hexadecimal float (0x10), infinity
+ * and nan are not, and strtod reads them (0x10 is 16) where a number is expected (B35). */
+AIM_INTERNAL size_t aim_decimal_real_len(const char *s)
+{
+    const char *p = s;
+    if (*p == '+' || *p == '-') ++p;
+    size_t digits = 0;
+    while (*p >= '0' && *p <= '9') { ++p; ++digits; }
+    if (*p == '.') {
+        ++p;
+        while (*p >= '0' && *p <= '9') { ++p; ++digits; }
+    }
+    if (digits == 0) return 0;
+    if (*p == 'e' || *p == 'E' || *p == 'd' || *p == 'D') {
+        const char *q = p + 1;
+        if (*q == '+' || *q == '-') ++q;
+        if (*q >= '0' && *q <= '9') {
+            while (*q >= '0' && *q <= '9') ++q;
+            p = q;
+        }
+    }
+    return (size_t)(p - s);
+}
+
+/* A decimal real, Fortran D exponents included; *endptr is the end of the number, or s itself when none starts there.
+ * Never a hexadecimal float, infinity or nan. */
 AIM_INTERNAL double aim_strtod_fortran(const char *s, char **endptr)
 {
     while (*s && isspace((unsigned char)*s)) ++s;
+    const size_t n = aim_decimal_real_len(s);
     char tmp[64];
-    size_t k = 0;
-    while (s[k] && !isspace((unsigned char)s[k]) && s[k] != '<' && k < 62) {
-        char c = s[k];
-        if (c == 'D' || c == 'd') c = 'E';
-        tmp[k] = c;
-        ++k;
-    }
-    tmp[k] = '\0';
-    if (k == 0) {
+    if (n == 0 || n >= sizeof(tmp)) {
         if (endptr) *endptr = (char *)s;
         return 0.0;
     }
+    for (size_t k = 0; k < n; ++k) tmp[k] = (s[k] == 'D' || s[k] == 'd') ? 'E' : s[k];
+    tmp[n] = '\0';
     char *loc_end = NULL;
-    double val = strtod(tmp, &loc_end);
-    if (endptr) {
-        *endptr = (char *)(s + (loc_end - tmp));
-    }
+    const double val = strtod(tmp, &loc_end);
+    if (endptr) *endptr = (char *)(s + (loc_end - tmp));
     return val;
 }
 
@@ -296,17 +315,50 @@ static size_t aim_wfx_values_read(const char *p, const char *end, size_t n, int 
     return i;
 }
 
-/* <name> followed by exactly n values and </name> */
+/* Why the block open ("<name>") could not be read as n values, for aim_last_error_detail: the value that is not a decimal
+ * number (hexadecimal floats, nan and inf are not), too few values, or text where the block should end. p starts the
+ * values, end ends the block's text (NULL: the string's end). */
+AIM_INTERNAL void aim_wfx_block_fail_detail(const char *open, const char *p, const char *end, size_t n, int is_real)
+{
+    char tok[48];
+    const size_t got = aim_wfx_values_read(p, end, n, is_real, tok, sizeof(tok));
+    if (got < n && tok[0]) {
+        aim_error_detail_set("%s: value %zu of %zu is \"%s\", which is not %s", open, got + 1u, n, tok,
+                             is_real ? "a decimal real number" : "an integer");
+    } else if (got < n) {
+        aim_error_detail_set("%s: %zu values are expected, and the block holds %zu", open, n, got);
+    } else {
+        const char *q = p;
+        for (size_t i = 0; i < n; ++i) { /* the end of the n values */
+            double d = 0.0;
+            int32_t k = 0;
+            if (!(is_real ? aim_read_reals(&q, 1u, &d) : aim_read_ints(&q, 1u, &k))) break;
+        }
+        aim_wfx_token_excerpt(q, end, tok, sizeof(tok));
+        if (tok[0]) aim_error_detail_set("%s: %zu values are expected, and \"%s\" follows them", open, n, tok);
+        else aim_error_detail_set("%s: %zu values are expected, and the closing tag does not follow them", open, n);
+    }
+}
+
+/* <name> followed by exactly n values and </name>; a block that is there and cannot be read says why */
 AIM_INTERNAL int aim_block_reals(const char *buf, const char *open, const char *close, size_t n, double *out)
 {
     const char *p = aim_find_xml_tag(buf, open);
-    return p && aim_read_reals(&p, n, out) && aim_expect(&p, close);
+    if (!p) return 0;
+    const char *values = p;
+    if (aim_read_reals(&p, n, out) && aim_expect(&p, close)) return 1;
+    aim_wfx_block_fail_detail(open, values, NULL, n, 1);
+    return 0;
 }
 
 AIM_INTERNAL int aim_block_ints(const char *buf, const char *open, const char *close, size_t n, int32_t *out)
 {
     const char *p = aim_find_xml_tag(buf, open);
-    return p && aim_read_ints(&p, n, out) && aim_expect(&p, close);
+    if (!p) return 0;
+    const char *values = p;
+    if (aim_read_ints(&p, n, out) && aim_expect(&p, close)) return 1;
+    aim_wfx_block_fail_detail(open, values, NULL, n, 0);
+    return 0;
 }
 
 
@@ -775,15 +827,16 @@ AIM_INTERNAL void aim_wfx_hamiltonian(const char *buf, char *word, size_t cap)
     word[k] = '\0';
 }
 
-/* One finite real from a token (a Fortran exponent letter D is read as E); false for anything else, NaN and Inf included */
+/* One finite decimal real from a token (a Fortran exponent letter D is read as E); false for anything else, NaN, Inf and
+ * hexadecimal floats included */
 static int aim_wfx_real_token(const char *s, size_t n, double *out)
 {
     char tmp[64];
     if (n == 0 || n >= sizeof(tmp)) return 0;
-    for (size_t i = 0; i < n; ++i) tmp[i] = (s[i] == 'D' || s[i] == 'd') ? 'E' : s[i];
+    memcpy(tmp, s, n);
     tmp[n] = '\0';
     char *e = NULL;
-    const double v = strtod(tmp, &e);
+    const double v = aim_strtod_fortran(tmp, &e);
     if (e == tmp || *e != '\0' || !isfinite(v)) return 0;
     *out = v;
     return 1;
@@ -1174,7 +1227,7 @@ static int aim_xc_is_hartree_fock(const char *text)
     if (n > 3 && toupper((unsigned char)text[0]) == 'H' && toupper((unsigned char)text[1]) == 'F' && text[2] == '(' &&
         text[n - 1] == ')') {
         char *e = NULL;
-        const double f = strtod(text + 3, &e);
+        const double f = aim_strtod_fortran(text + 3, &e);
         return e != text + 3 && e == text + n - 1 && fabs(f - 1.0) <= 1e-6;
     }
     return 0;

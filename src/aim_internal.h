@@ -1478,6 +1478,9 @@ AIM_INTERNAL int32_t aim_quad_build_multicenter_grid(
 AIM_INTERNAL char *aim_wfx_read_file_buf(const char *path, size_t *len_out, int32_t *status_out);
 AIM_INTERNAL char *aim_wfx_read_raw_file_buf(const char *path, size_t *len_out, int32_t *status_out);
 AIM_INTERNAL double aim_wfx_strtod_fortran(const char *s, char **endptr);
+/* Why the block open ("<name>") could not be read as n values (a value that is not a decimal number, too few, text where
+ * the block should end), into aim_last_error_detail; p starts the values, end ends the block's text (NULL: the string's end). */
+AIM_INTERNAL void aim_wfx_block_fail_detail(const char *open, const char *p, const char *end, size_t n, int is_real);
 AIM_INTERNAL aim_wfn *aim_wfx_load_wfn_buffer_internal(
     const char *buf,
     size_t len,

@@ -822,6 +822,18 @@ int32_t aim_h5_read_periodic_electron_count(
     return rc;
 }
 
+/* Three decimal numbers, as the QE XML writes the lattice vectors and the atomic positions */
+static int aim_solid_read3(const char *p, double *v)
+{
+    for (int k = 0; k < 3; ++k) {
+        char *e = NULL;
+        v[k] = aim_wfx_strtod_fortran(p, &e);
+        if (e == p || !isfinite(v[k])) return 0;
+        p = e;
+    }
+    return 1;
+}
+
 static int aim_solid_geometry_ok(int32_t nat, const double *z, const double *charge, const double *xyz)
 {
     if (nat < 0 || (size_t)nat > SIZE_MAX / (3 * sizeof(double))) return 0;
@@ -1590,7 +1602,7 @@ static int aim_solid_parse_qe_xml(
         for (size_t r = 0; r < 3; ++r) {
             const char *pos = strstr(cell, tags[r]);
             double *v = lat_io + 3*r;
-            if (!pos || sscanf(pos+4, "%lf %lf %lf", v, v+1, v+2) != 3) goto done;
+            if (!pos || !aim_solid_read3(pos+4, v)) goto done;
         }
         if (nat) {
             Z = malloc((size_t)nat*sizeof(*Z));
@@ -1609,7 +1621,7 @@ static int aim_solid_parse_qe_xml(
             memcpy(sym, nm, (size_t)(end-nm)); sym[end-nm] = '\0';
             double *v = C + 3u*(size_t)count;
             Z[count] = (double)aim_solid_z_from_symbol(sym);
-            if (Z[count] == 0 || sscanf(gt+1, "%lf %lf %lf", v, v+1, v+2) != 3) goto done;
+            if (Z[count] == 0 || !aim_solid_read3(gt+1, v)) goto done;
             ++count;
             atom = gt+1;
         }

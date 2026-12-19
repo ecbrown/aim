@@ -186,11 +186,24 @@ static int ci_contains(const char *hay, const char *needle)
     return 0;
 }
 
+/* strtod reads 0x10 as 16 and 0x1p-3 as 0.125; an option takes a decimal number, as aim_params.c requires (B35) */
+static double cli_strtod_decimal(const char *s, char **end)
+{
+    const char *p = s;
+    while (isspace((unsigned char)*p)) ++p;
+    if (*p == '+' || *p == '-') ++p;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        *end = (char *)s;
+        return 0.0;
+    }
+    return strtod(s, end);
+}
+
 static int cli_parse_real(const char *arg, double *value)
 {
     char *end;
     errno = 0;
-    *value = strtod(arg, &end);
+    *value = cli_strtod_decimal(arg, &end);
     return end != arg && *end == '\0' && errno != ERANGE && isfinite(*value);
 }
 
@@ -226,7 +239,7 @@ static int cli_parse_vector(const char *arg, double value[3])
     for (int i = 0; i < 3; ++i) {
         char *end;
         errno = 0;
-        value[i] = strtod(p, &end);
+        value[i] = cli_strtod_decimal(p, &end);
         if (p == end || errno == ERANGE || !isfinite(value[i]) ||
             *end != (i < 2 ? ',' : '\0')) return 0;
         if (i < 2) p = end + 1;
@@ -3543,7 +3556,7 @@ static int cli_parse_real_list_alloc(const char *arg, int32_t *n_out, double **v
     for (int32_t k = 0; k < cnt; ++k) {
         char *end = NULL;
         errno = 0;
-        double v = strtod(p, &end);
+        double v = cli_strtod_decimal(p, &end);
         if (errno == ERANGE || end == p || !isfinite(v) || *end != (k + 1 < cnt ? ',' : '\0')) {
             free(arr);
             return 0;

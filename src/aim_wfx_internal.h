@@ -42,6 +42,7 @@ typedef struct aim_wfx_4c_prim_sort {
 } aim_wfx_4c_prim_sort;
 
 AIM_INTERNAL double aim_strtod_fortran(const char *s, char **endptr);
+AIM_INTERNAL size_t aim_decimal_real_len(const char *s);
 AIM_INTERNAL const char *aim_find_xml_tag(const char *buf, const char *tag);
 AIM_INTERNAL int aim_read_reals(const char **pp, size_t n, double *out);
 
