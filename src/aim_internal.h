@@ -1166,6 +1166,11 @@ AIM_INTERNAL int aim_flow_sector_spot_check(aim_ctx *ctx, const aim_wfn *wfn, co
 AIM_INTERNAL int32_t aim_flow_sector_build(
     const aim_sym_group *grp, const int32_t *stab, int32_t n_stab, const double center[3], const double prefer[3],
     const double *sing, int32_t n_sing, aim_flow_sector *out);
+/* A product rule on the wedge (Gauss-Legendre in z, midpoints in phi), exact for the polynomials of the given degree that the
+ * group of the wedge leaves invariant when its images are summed; variant 1 is a second rule with other nodes for the error
+ * estimate. Directions (3 n), weights (n, summing to the solid angle of the wedge): the caller frees them. */
+AIM_INTERNAL int32_t aim_flow_sector_rule(const aim_flow_sector *sec, int32_t degree, int32_t variant, int32_t *n_out,
+                                          double **dir3_out, double **wts_out);
 AIM_INTERNAL void aim_flow_sector_point(const aim_flow_sector *sec, int32_t k, const double p[3], double out[3]);
 AIM_INTERNAL void aim_flow_sector_project(const aim_flow_sector *sec, const double v[3], double out[3]);
 AIM_INTERNAL void aim_flow_sector_project_error(const aim_flow_sector *sec, const double e[3], double out[3]);

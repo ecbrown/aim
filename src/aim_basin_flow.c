@@ -2749,6 +2749,13 @@ typedef struct aim_flow_becke_ray_job {
     int32_t rotate;
     const double *ang_d3;
     const double *ang_w;
+    /* the directions of each representative's cell: the Lebedev rule of the sphere, or the rule of the wedge of its stabilizer;
+     * the rays of a representative are consecutive, from ray_start[rep] */
+    const int32_t *rep_ang_n;
+    const double * const *rep_ang_d3;
+    const double * const *rep_ang_w;
+    const uint8_t *rep_ang_rotate;           /* the fixed rotation of the second rule applies: the rule is the Lebedev rule */
+    const size_t *ray_start;
     double gl_x[AIM_BECKE_PANEL_NODES];
     double gl_w[AIM_BECKE_PANEL_NODES];
 } aim_flow_becke_ray_job;
@@ -3159,6 +3166,14 @@ typedef struct aim_flow_becke_sym_plan {
     int32_t *att_perm;
     int32_t *rep_off;
     int32_t *rep_coset_ops;
+    /* the cells that a ray job integrates on the wedge of the stabilizer of the representative's site: for each orbit the
+     * wedge, and the operations that take it onto the whole sphere of every site of the orbit (ray_mult[orbit] of them from
+     * ray_off[orbit] in ray_ops: the coset operation of each site times the operations of the wedge) */
+    aim_flow_sector *rep_sector;
+    int32_t *ray_off;
+    int32_t *ray_mult;
+    int32_t *ray_ops;
+    int32_t any_wedge;
 } aim_flow_becke_sym_plan;
 
 static void aim_flow_becke_sym_plan_free(aim_flow_becke_sym_plan *plan)
@@ -3169,6 +3184,10 @@ static void aim_flow_becke_sym_plan_free(aim_flow_becke_sym_plan *plan)
     free(plan->att_perm);
     free(plan->rep_off);
     free(plan->rep_coset_ops);
+    free(plan->rep_sector);
+    free(plan->ray_off);
+    free(plan->ray_mult);
+    free(plan->ray_ops);
     memset(plan, 0, sizeof(*plan));
 }
 
@@ -3195,6 +3214,86 @@ static int aim_flow_becke_site_perm(
         perm[c] = best;
     }
     return ok;
+}
+
+/* the index of the operation of grp whose matrix is R within tol (max element), or -1 */
+static int32_t aim_flow_becke_find_op(const aim_sym_group *grp, const double R[9], double tol)
+{
+    for (int32_t k = 0; k < grp->n_ops; ++k) {
+        double d = 0.0;
+        for (int c = 0; c < 9; ++c) d = fmax(d, fabs(grp->ops[k].R[c] - R[c]));
+        if (d < tol) return k;
+    }
+    return -1;
+}
+
+/* The wedge of the stabilizer of each representative site, and the operations that carry it onto the sphere of every site
+ * of its orbit: for the site s = c(rep), c being the coset operation of the plan, the operations c h of the wedge's own
+ * operations h, which fix the representative. A representative whose stabilizer has no wedge keeps its coset operations
+ * and the full sphere. Returns 0 if the operations are not closed (the plan is then unusable). */
+static int aim_flow_becke_plan_wedges(aim_flow_becke_sym_plan *plan, int32_t n_mc, const double *mc_xyz, double site_tol)
+{
+    const aim_sym_group *g = &plan->grp;
+    const int32_t n_orb = plan->mc_orb.n_orbits;
+    plan->rep_sector = (aim_flow_sector *)calloc((size_t)n_orb, sizeof(aim_flow_sector));
+    plan->ray_off = (int32_t *)calloc((size_t)(n_orb + 1), sizeof(int32_t));
+    plan->ray_mult = (int32_t *)calloc((size_t)n_orb, sizeof(int32_t));
+    if (!plan->rep_sector || !plan->ray_off || !plan->ray_mult) return 0;
+    const double match_tol = fmax(1e-6, 100.0 * (g->op_tol > 0.0 ? g->op_tol : 1e-5));
+    size_t total = 0;
+    for (int32_t oid = 0; oid < n_orb; ++oid) {
+        const int32_t rep = plan->mc_orb.rep_sites[oid];
+        const double *rp = &mc_xyz[3 * (size_t)rep];
+        int32_t stab[AIM_SYM_MAX_OPS];
+        int32_t n_stab = 0;
+        for (int32_t op = 0; op < g->n_ops && n_stab < AIM_SYM_MAX_OPS; ++op) {
+            double img[3];
+            aim_sym_apply_point(&g->ops[op], g->com, rp, img);
+            if (aim_flow_distance(img, rp) <= site_tol) stab[n_stab++] = op;
+        }
+        double prefer[3] = {0.0, 0.0, 0.0};
+        double dmin = DBL_MAX;
+        for (int32_t s = 0; s < n_mc; ++s) {
+            if (s == rep) continue;
+            const double d = aim_flow_distance(rp, &mc_xyz[3 * (size_t)s]);
+            if (d < dmin && d > 1e-9) {
+                dmin = d;
+                for (int k = 0; k < 3; ++k) prefer[k] = (mc_xyz[3 * (size_t)s + k] - rp[k]) / d;
+            }
+        }
+        aim_flow_sector *sec = &plan->rep_sector[oid];
+        aim_flow_sector_full(rp, dmin < DBL_MAX ? prefer : NULL, sec);
+        if (n_stab >= 2) (void)aim_flow_sector_build(g, stab, n_stab, rp, dmin < DBL_MAX ? prefer : NULL, NULL, 0, sec);
+        const int32_t mult = plan->mc_orb.orbit_mult[oid];
+        plan->ray_mult[oid] = sec->fold > 1 ? mult * sec->fold : mult;
+        if (sec->fold > 1) plan->any_wedge = 1;
+        total += (size_t)plan->ray_mult[oid];
+    }
+    plan->ray_ops = (int32_t *)malloc(total * sizeof(int32_t));
+    if (!plan->ray_ops) return 0;
+    int32_t pos = 0;
+    for (int32_t oid = 0; oid < n_orb; ++oid) {
+        const aim_flow_sector *sec = &plan->rep_sector[oid];
+        plan->ray_off[oid] = pos;
+        const int32_t mult = plan->mc_orb.orbit_mult[oid];
+        for (int32_t m = 0; m < mult; ++m) {
+            const int32_t c = plan->rep_coset_ops[plan->rep_off[oid] + m];
+            if (sec->fold <= 1) { plan->ray_ops[pos++] = c; continue; }
+            for (int32_t k = 0; k < sec->fold; ++k) {
+                const double *Rc = g->ops[c].R, *Rh = &sec->ops[9 * k];
+                double P[9];
+                for (int r = 0; r < 3; ++r) {
+                    for (int q = 0; q < 3; ++q) P[3 * r + q] = Rc[3 * r] * Rh[q] + Rc[3 * r + 1] * Rh[3 + q] + Rc[3 * r + 2] * Rh[6 + q];
+                }
+                const int32_t idx = aim_flow_becke_find_op(g, P, match_tol);
+                if (idx < 0) return 0;
+                plan->ray_ops[pos++] = idx;
+            }
+        }
+        if (pos - plan->ray_off[oid] != plan->ray_mult[oid]) return 0;
+    }
+    plan->ray_off[n_orb] = pos;
+    return (size_t)pos == total;
 }
 
 /* The plan folds the cells of the partition by the operations that take the partition's sites (the centres, the
@@ -3265,8 +3364,7 @@ static void aim_flow_becke_sym_plan_init(
     if (plan->grp.n_ops <= 1) { aim_flow_becke_sym_plan_free(plan); return; }
     const aim_sym_group *g = &plan->grp;
 
-    if (aim_sym_build_orbits(g, n_mc, mc_xyz, 0.0, &plan->mc_orb) != AIM_OK ||
-        plan->mc_orb.n_orbits < 1 || plan->mc_orb.n_orbits >= n_mc) {
+    if (aim_sym_build_orbits(g, n_mc, mc_xyz, 0.0, &plan->mc_orb) != AIM_OK || plan->mc_orb.n_orbits < 1) {
         aim_flow_becke_sym_plan_free(plan);
         return;
     }
@@ -3320,7 +3418,9 @@ static void aim_flow_becke_sym_plan_init(
         }
         free(ax); free(ap); free(au);
     }
-    if (!ok) {
+    if (ok) ok = aim_flow_becke_plan_wedges(plan, n_mc, mc_xyz, site_tol);
+    /* every site its own orbit and no wedge: nothing to project */
+    if (!ok || (n_orb >= n_mc && !plan->any_wedge)) {
         aim_flow_becke_sym_plan_free(plan);
         return;
     }
@@ -3391,24 +3491,33 @@ static void aim_flow_becke_ray_worker(aim_int begin, aim_int end, int32_t tid, v
     int64_t *steps_acc = &job->thr_steps[(size_t)utid * (size_t)nb];
     int64_t failed_local = 0;
     const double R_mk = 4.5;
-    const aim_int nang = (aim_int)rjob->nang;
 
     for (aim_int idx = begin; idx < end && job->thr_status[utid] == AIM_OK; ++idx) {
-        const int32_t rep_idx = (int32_t)(idx / nang);
+        int32_t rep_idx = 0;
+        {
+            int32_t lo = 0, hi = rjob->n_rep_mc;
+            while (hi - lo > 1) {
+                const int32_t mid = (lo + hi) / 2;
+                if ((size_t)idx >= rjob->ray_start[mid]) lo = mid;
+                else hi = mid;
+            }
+            rep_idx = lo;
+        }
         const int32_t a = (job->use_sym && rjob->rep_mc_sites) ? rjob->rep_mc_sites[rep_idx] : rep_idx;
-        const int32_t rem = (int32_t)(idx % nang);
-        const double ux = rjob->ang_d3[3 * rem + 0];
-        const double uy = rjob->ang_d3[3 * rem + 1];
-        const double uz = rjob->ang_d3[3 * rem + 2];
+        const int32_t rem = (int32_t)((size_t)idx - rjob->ray_start[rep_idx]);
+        const double *rep_d3 = rjob->rep_ang_d3[rep_idx];
+        const double ux = rep_d3[3 * rem + 0];
+        const double uy = rep_d3[3 * rem + 1];
+        const double uz = rep_d3[3 * rem + 2];
         double u[3];
-        if (rjob->rotate) {
+        if (rjob->rotate && rjob->rep_ang_rotate[rep_idx]) {
             u[0] = (3.0 * ux - 2.0 * uy + 6.0 * uz) / 7.0;
             u[1] = (6.0 * ux + 3.0 * uy - 2.0 * uz) / 7.0;
             u[2] = (-2.0 * ux + 6.0 * uy + 3.0 * uz) / 7.0;
         } else {
             u[0] = ux; u[1] = uy; u[2] = uz;
         }
-        const double wa = rjob->ang_w[rem];
+        const double wa = rjob->rep_ang_w[rep_idx][rem];
         const double *Ac = &rjob->mc_xyz[3 * (size_t)a];
         int32_t prev_end_basin = -1;
         int32_t prev_end_steps = 0;
@@ -3766,13 +3875,41 @@ static int32_t aim_flow_run_becke_rays(
         free(ang_d3); free(ang_w);
         return (s2_rc == AIM_OK) ? AIM_ERR_CONVERGE : s2_rc;
     }
-    if (nang_out) *nang_out = nang;
     const int32_t n_rep_mc = (sym_plan && sym_plan->enabled) ? sym_plan->n_rep_mc : n_mc;
     if (nang > 0 && (size_t)n_rep_mc > (size_t)INT32_MAX / (size_t)nang) {
         free(ang_d3); free(ang_w);
         return AIM_ERR_RANGE;
     }
-    const size_t n_rays = (size_t)n_rep_mc * (size_t)nang;
+    /* A representative whose site has a stabilizer is integrated on the wedge of it (its rule, the operations of the plan
+     * carry it onto the sphere of every site of the orbit); the others, on the Lebedev rule of the sphere. */
+    int32_t *rep_n = (int32_t *)calloc((size_t)n_rep_mc, sizeof(int32_t));
+    const double **rep_d3 = (const double **)calloc((size_t)n_rep_mc, sizeof(double *));
+    const double **rep_w = (const double **)calloc((size_t)n_rep_mc, sizeof(double *));
+    uint8_t *rep_rot = (uint8_t *)calloc((size_t)n_rep_mc, sizeof(uint8_t));
+    size_t *ray_start = (size_t *)calloc((size_t)n_rep_mc + 1u, sizeof(size_t));
+    double **own_d3 = (double **)calloc((size_t)n_rep_mc, sizeof(double *));
+    double **own_w = (double **)calloc((size_t)n_rep_mc, sizeof(double *));
+    int32_t rule_rc = (rep_n && rep_d3 && rep_w && rep_rot && ray_start && own_d3 && own_w) ? AIM_OK : AIM_ERR_NOMEM;
+    int32_t nang_max = nang;
+    for (int32_t r = 0; r < n_rep_mc && rule_rc == AIM_OK; ++r) {
+        rep_n[r] = nang; rep_d3[r] = ang_d3; rep_w[r] = ang_w; rep_rot[r] = 1;
+        if (sym_plan && sym_plan->enabled && sym_plan->rep_sector && sym_plan->rep_sector[r].fold > 1) {
+            int32_t nw = 0;
+            rule_rc = aim_flow_sector_rule(&sym_plan->rep_sector[r], ang_deg, rotate ? 1 : 0, &nw, &own_d3[r], &own_w[r]);
+            if (rule_rc != AIM_OK) break;
+            rep_n[r] = nw; rep_d3[r] = own_d3[r]; rep_w[r] = own_w[r]; rep_rot[r] = 0;
+            if (nw > nang_max) nang_max = nw;
+        }
+        ray_start[r + 1] = ray_start[r] + (size_t)rep_n[r];
+    }
+    if (rule_rc != AIM_OK) {
+        for (int32_t r = 0; own_d3 && own_w && r < n_rep_mc; ++r) { free(own_d3[r]); free(own_w[r]); }
+        free(rep_n); free(rep_d3); free(rep_w); free(rep_rot); free(ray_start); free(own_d3); free(own_w);
+        free(ang_d3); free(ang_w);
+        return rule_rc;
+    }
+    if (nang_out) *nang_out = nang_max;
+    const size_t n_rays = ray_start[n_rep_mc];
 
     double *thr_val = (double *)calloc(
         (size_t)n_threads * (size_t)n_attractors * (size_t)AIM_BECKE_PROPERTIES, sizeof(double));
@@ -3781,6 +3918,8 @@ static int32_t aim_flow_run_becke_rays(
     int64_t *thr_failed = (int64_t *)calloc((size_t)n_threads, sizeof(int64_t));
     int32_t *thr_status = (int32_t *)calloc((size_t)n_threads, sizeof(int32_t));
     if (!thr_val || !thr_pts || !thr_steps || !thr_failed || !thr_status) {
+        for (int32_t r = 0; r < n_rep_mc; ++r) { free(own_d3[r]); free(own_w[r]); }
+        free(rep_n); free(rep_d3); free(rep_w); free(rep_rot); free(ray_start); free(own_d3); free(own_w);
         free(ang_d3); free(ang_w);
         free(thr_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
         return AIM_ERR_NOMEM;
@@ -3813,6 +3952,16 @@ static int32_t aim_flow_run_becke_rays(
     rjob.base.thr_failed = thr_failed;
     rjob.base.thr_status = thr_status;
     aim_flow_becke_apply_sym_plan(&rjob.base, sym_plan);
+    if (sym_plan && sym_plan->enabled && sym_plan->ray_ops) {
+        rjob.base.rep_mult = sym_plan->ray_mult;
+        rjob.base.rep_off = sym_plan->ray_off;
+        rjob.base.rep_coset_ops = sym_plan->ray_ops;
+    }
+    rjob.rep_ang_n = rep_n;
+    rjob.rep_ang_d3 = rep_d3;
+    rjob.rep_ang_w = rep_w;
+    rjob.rep_ang_rotate = rep_rot;
+    rjob.ray_start = ray_start;
     rjob.n_mc = n_mc;
     rjob.n_rep_mc = n_rep_mc;
     rjob.rep_mc_sites = (sym_plan && sym_plan->enabled) ? sym_plan->mc_orb.rep_sites : NULL;
@@ -3851,6 +4000,8 @@ static int32_t aim_flow_run_becke_rays(
             }
         }
     }
+    for (int32_t r = 0; r < n_rep_mc; ++r) { free(own_d3[r]); free(own_w[r]); }
+    free(rep_n); free(rep_d3); free(rep_w); free(rep_rot); free(ray_start); free(own_d3); free(own_w);
     free(ang_d3); free(ang_w);
     free(thr_val); free(thr_pts); free(thr_steps); free(thr_failed); free(thr_status);
     return rc;

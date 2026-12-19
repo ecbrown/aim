@@ -11,6 +11,9 @@
  *      axes and rigidly rotated: the operations of the wedge tile the sphere, every direction has exactly one image in
  *      the wedge; the fold is that of the group and the same in both orientations; the projector is idempotent with
  *      the trace of the group average; the lines through the directions of the neighbours are cut.
+ *      The quadrature rule of the wedge (a product of Gauss-Legendre nodes in z and midpoints in phi, the Becke fallback's
+ *      angular rule in the cell of a site with a stabilizer) integrates every monomial of the laboratory frame up to its
+ *      degree exactly when its nodes are summed over the images, for both of the two rules that estimate its error.
  *   2. the proof at run time: streams launched along the images of a direction under the operations of a wedge carry the
  *      same radial integrals when the density has the symmetry and differ when it does not (water with one hydrogen
  *      moved in its plane under the symmetric frame); the operations that disagree are flagged and the subgroup that
@@ -19,6 +22,11 @@
  *      rigidly rotated: N, G, K, L and the dipole of every basin agree within twice the reported error estimates, the
  *      basins that are the image of another are copies, the dipole components the stabilizer forbids vanish, the wedge
  *      needs fewer streams than the sphere, and the rotated and the aligned molecule need the same number.
+ *
+ *   4. the Becke partition (the fallback of the flow, and its route for a density-fitted cartoon): the cell of each
+ *      representative site is integrated on the wedge of its stabilizer and carried onto the sphere of every site of its
+ *      orbit; the cartoon of N2, aligned and rigidly rotated, gives the populations and dipoles of --symmetry off within
+ *      twice the reported errors, from one cell and a wedge of 1/16 of its sphere.
  *
  * The test calls internal functions, so it links the static library and has no hosted twin.
  *
@@ -228,6 +236,54 @@ static int check_tiling(const aim_flow_sector *sec, int32_t *tested_out)
     return wrong;
 }
 
+/* the integral over the sphere of x^i y^j z^k */
+static double sphere_monomial(int i, int j, int k)
+{
+    if ((i | j | k) & 1) return 0.0;
+    double r = 4.0 * PI;
+    const int e[3] = {i, j, k};
+    for (int q = 0; q < 3; ++q) for (int m = e[q] - 1; m > 1; m -= 2) r *= (double)m;
+    for (int m = i + j + k + 1; m > 1; m -= 2) r /= (double)m;
+    return r;
+}
+
+/* the wedge's rule, with its nodes summed over the images, integrates every monomial of degree <= L exactly */
+static int check_wedge_rule(const aim_flow_sector *sec, const char *name, const char *orient)
+{
+    for (int variant = 0; variant < 2; ++variant) {
+        const int32_t L = 12;
+        int32_t n = 0;
+        double *d3 = NULL, *w = NULL;
+        CHECK(aim_flow_sector_rule(sec, L, variant, &n, &d3, &w) == AIM_OK && n > 0, "%s: wedge rule", name);
+        double wsum = 0.0;
+        for (int32_t q = 0; q < n; ++q) wsum += w[q];
+        CHECK(fabs(wsum * (double)sec->fold - 4.0 * PI) < 1e-10, "%s (%s): the weights of the rule sum to %.10f, 4 pi / fold is %.10f", name,
+              orient, wsum, 4.0 * PI / (double)sec->fold);
+        double worst = 0.0;
+        for (int i = 0; i <= L; ++i) {
+            for (int j = 0; i + j <= L; ++j) {
+                for (int k = 0; i + j + k <= L; ++k) {
+                    double sum = 0.0;
+                    for (int32_t q = 0; q < n; ++q) {
+                        for (int32_t h = 0; h < sec->n_ops; ++h) {
+                            const double *Q = &sec->ops[9 * h], *u = &d3[3 * q];
+                            const double v0 = Q[0] * u[0] + Q[1] * u[1] + Q[2] * u[2];
+                            const double v1 = Q[3] * u[0] + Q[4] * u[1] + Q[5] * u[2];
+                            const double v2 = Q[6] * u[0] + Q[7] * u[1] + Q[8] * u[2];
+                            sum += w[q] * pow(v0, i) * pow(v1, j) * pow(v2, k);
+                        }
+                    }
+                    worst = fmax(worst, fabs(sum - sphere_monomial(i, j, k)));
+                }
+            }
+        }
+        free(d3);
+        free(w);
+        CHECK(worst < 1e-9, "%s (%s), rule %d: a monomial of degree %d is integrated with error %.2e", name, orient, variant, (int)L, worst);
+    }
+    return 0;
+}
+
 static int geometry_zoo(void)
 {
     double R[9];
@@ -281,6 +337,7 @@ static int geometry_zoo(void)
             const int32_t wrong = check_tiling(&sec, &tested);
             CHECK(wrong == 0 && tested > 10000, "%s (%s): %d of %d directions without exactly one image in the wedge",
                   k_zoo[i].name, rot ? "rotated" : "aligned", (int)wrong, (int)tested);
+            if (check_wedge_rule(&sec, k_zoo[i].name, rot ? "rotated" : "aligned")) return 1;
             const double area = (sec.phi_hi - sec.phi_lo) * (sec.z_hi - sec.z_lo) * (double)sec.fold;
             CHECK(fabs(area / (4.0 * PI) - 1.0) < 1e-9, "%s: the wedge is %.9f of the sphere", k_zoo[i].name, area / (4.0 * PI));
             /* the operations of the wedge are operations of the group, the identity first, a closed set of the stabilizer */
@@ -366,7 +423,7 @@ static int geometry_zoo(void)
         }
         CHECK(fold[0] == fold[1], "%s: fold %d aligned, %d rotated", k_zoo[i].name, (int)fold[0], (int)fold[1]);
     }
-    printf("ok: 27 point groups aligned and rotated: fold, tiling, projector, cut lines\n");
+    printf("ok: 27 point groups aligned and rotated: fold, tiling, projector, cut lines, quadrature rule\n");
     fflush(stdout);
     return 0;
 }
@@ -734,12 +791,98 @@ static int lying_state(void)
     return 0;
 }
 
+/* --- 4. the Becke partition ---------------------------------------------------------------------------------------- */
+
+/* The partition integrates a density-fitted cartoon from the start (a cartoon has no orbitals, and the fallback of the flow
+ * is the same integral). N2 is the case where the wedge is the largest and the cells the simplest: both sites are one orbit
+ * with the stabilizer C-infinity-v (fold 16), and the plane that separates the basins is the mirror plane that exchanges
+ * them. The cartoon has no kinetic energy density to speak of, so N and the dipole are compared. */
+static int cartoon_flow(const molecule *m, const double R[9], int32_t c1, double tol, flow_run *out)
+{
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx != NULL, "context");
+    double xyz[48];
+    memcpy(xyz, m->xyz, 3u * (size_t)m->n * sizeof(double));
+    if (R) rotate_points(m->n, xyz, R);
+    double e = 0.0;
+    aim_wfn *w = aim_wfn_from_geometry(ctx, m->n, m->Z, xyz, 0, 1, &e);
+    CHECK(w != NULL, "native RHF of %s", m->name);
+    aim_gaussian_df_report dfr;
+    int32_t st = 0;
+    aim_gaussian_df *gdf = aim_gaussian_df_build_wfn(ctx, w, NULL, NULL, &dfr, &st);
+    CHECK(gdf != NULL && st == AIM_OK, "the density fit of %s", m->name);
+    const aim_wfn *cw = aim_gaussian_df_cartoon_wfn(gdf);
+    CHECK(cw != NULL, "the cartoon of %s", m->name);
+    aim_basin_flow_options fo;
+    memset(&fo, 0, sizeof(fo));
+    fo.density_cutoff = 1e-12;
+    fo.population_tolerance = tol;
+    fo.max_angular_patches = 256;
+    memset(out, 0, sizeof(*out));
+    out->n_unique = -1;
+    const double t0 = wall_s();
+    const int32_t rc = aim_integrate_density_basins_flow_sym(ctx, cw, NULL, &fo, c1 ? AIM_SYM_C1 : AIM_SYM_MAXIMAL, 16, out->res,
+                                                             &out->rep, &out->n_unique);
+    out->wall = wall_s() - t0;
+    CHECK((rc == AIM_OK || rc == AIM_ERR_CONVERGE) && out->rep.n_basins == m->n, "%s cartoon%s: rc %d, %d basins", m->name,
+          c1 ? " (C1)" : "", (int)rc, (int)out->rep.n_basins);
+    for (int32_t b = 0; b < m->n; ++b) out->streams += out->res[b].n_streams;
+    aim_gaussian_df_destroy(gdf);
+    aim_wfn_destroy(w);
+    aim_ctx_destroy(ctx);
+    return 0;
+}
+
+static int becke_against_c1(void)
+{
+    molecule m;
+    CHECK(build_molecule(&m, "n2"), "N2");
+    const double tol = 1e-3;
+    double R[9];
+    rotation(R);
+    flow_run c1, ali, rot;
+    CHECK(cartoon_flow(&m, NULL, 1, tol, &c1) == 0, "C1 cartoon");
+    CHECK(cartoon_flow(&m, NULL, 0, tol, &ali) == 0, "aligned cartoon");
+    CHECK(cartoon_flow(&m, R, 0, tol, &rot) == 0, "rotated cartoon");
+    CHECK(c1.n_unique == 2 && ali.n_unique == 1 && rot.n_unique == 1, "N2 cartoon: %d basins computed without symmetry, %d aligned, %d rotated",
+          (int)c1.n_unique, (int)ali.n_unique, (int)rot.n_unique);
+    for (int orient = 0; orient < 2; ++orient) {
+        const flow_run *run = orient ? &rot : &ali;
+        const char *label = orient ? "N2 cartoon, Becke (rotated)" : "N2 cartoon, Becke (aligned)";
+        for (int32_t b = 0; b < m.n; ++b) {
+            const aim_basin_flow_result *s = &run->res[b], *c = &c1.res[b];
+            if (agree(label, b, "N", s->N, c->N, s->estimated_error[0], c->estimated_error[0])) return 1;
+            double dc[3] = {c->dipole[0], c->dipole[1], c->dipole[2]}, ec[3] = {c->estimated_error[1], c->estimated_error[2], c->estimated_error[3]};
+            if (orient) {
+                const double d0[3] = {dc[0], dc[1], dc[2]}, e0[3] = {ec[0], ec[1], ec[2]};
+                for (int r = 0; r < 3; ++r) {
+                    dc[r] = R[3 * r] * d0[0] + R[3 * r + 1] * d0[1] + R[3 * r + 2] * d0[2];
+                    ec[r] = fabs(R[3 * r]) * e0[0] + fabs(R[3 * r + 1]) * e0[1] + fabs(R[3 * r + 2]) * e0[2];
+                }
+            }
+            for (int ax = 0; ax < 3; ++ax) {
+                if (agree(label, b, "dipole", s->dipole[ax], dc[ax], s->estimated_error[1 + ax], ec[ax])) return 1;
+            }
+        }
+        /* the second atom is the image of the first: the same population, the opposite dipole */
+        CHECK(run->res[1].N == run->res[0].N, "%s: the populations of the two atoms, %.12f and %.12f", label, run->res[0].N, run->res[1].N);
+        if (!orient) {
+            for (int ax = 0; ax < 2; ++ax) CHECK(fabs(run->res[0].dipole[ax]) < 1e-9, "%s: the forbidden dipole component %d is %.3e", label, ax, run->res[0].dipole[ax]);
+        }
+        printf("  %-30s %lld points / %lld (C1), %.1f s / %.1f s\n", label, (long long)run->streams, (long long)c1.streams, run->wall, c1.wall);
+        fflush(stdout);
+    }
+    printf("ok: the Becke partition of the cartoon of N2 on the wedge of its sites' stabilizer, aligned and rotated, against --symmetry off\n");
+    return 0;
+}
+
 int main(void)
 {
     if (geometry_zoo()) return 1;
     if (proof_on_streams()) return 1;
     if (lying_state()) return 1;
     if (flow_against_c1()) return 1;
+    if (becke_against_c1()) return 1;
     printf("PASS: the wedge of the site stabilizer\n");
     return 0;
 }
