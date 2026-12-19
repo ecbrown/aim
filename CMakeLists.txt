@@ -1570,6 +1570,14 @@ endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
 
+# blk/gate registrations. c_params_subsystems is the ETO, FCI and ion-precision runs of tests/test_params.c at the
+# tolerances its overrides ask for (quad.tol 1e-7 and 1e-8, ion.ias_tol 1e-8): 214 s at 3 threads on a loaded host
+# (14 + 32 s for the two ETO runs, 168 s for the HD+ benchmark), so it is slow; c_params keeps the registry, the context
+# and the HDF5 persistence checks.
+add_test(NAME c_params_subsystems COMMAND test_params_c subsystems)
+add_test(NAME c_params_subsystems_hosted COMMAND test_params_hosted_c subsystems)
+set_tests_properties(c_params_subsystems c_params_subsystems_hosted PROPERTIES RESOURCE_LOCK params_scratch TIMEOUT 3600)
+
 # Match each threaded verification executable to its CTest allocation.
 get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(tgt IN LISTS AIM_ALL_TARGETS)
@@ -1581,7 +1589,7 @@ endforeach()
 # 10. CTest labels (keep last): every test gets exactly one of quick or slow. The C tests that take more than 10 s
 # at the configured worker count are listed here, and get 3 hours unless they set a timeout; a hosted copy follows its pair,
 # and also gets the label hosted. Any other test is quick.
-set(AIM_SLOW_TESTS manual_series_verify manual_provenance_verify c_manual_provenance
+set(AIM_SLOW_TESTS manual_series_verify manual_provenance_verify c_manual_provenance c_params_subsystems
     c_fci_stark c_fci_joint_shielding c_ion_precision c_mc_aim c_example_annulene_aromaticity
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o
