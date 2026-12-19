@@ -28,11 +28,23 @@ int main(void)
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     if (!ctx) return EXIT_FAILURE;
 
-    /* Run both ions under CODATA14 (matching Korobov 2017/2018 tables) & CODATA18 (2021) */
-    const int32_t presets[2] = {AIM_ION_CONSTANTS_CODATA2014, AIM_ION_CONSTANTS_CODATA2018};
-    const char *pnames[2] = {"CODATA14", "CODATA18"};
+    /* Run both ions under CODATA14 (matching Korobov 2017/2018 tables), CODATA18 (2021) and CODATA22, aim's own set.
+     * Only the first two have published reference frequencies: they are compared with the constants they were
+     * computed with. The default preset is CODATA18, the set of the references, so that the default report always
+     * has one; CODATA22 has none (NaN, never borrowed from another set). */
+    const int32_t presets[3] = {AIM_ION_CONSTANTS_CODATA2014, AIM_ION_CONSTANTS_CODATA2018, AIM_ION_CONSTANTS_CODATA2022};
+    const char *pnames[3] = {"CODATA14", "CODATA18", "CODATA22"};
+    double total_mhz[3][2] = {{0.0}};
+    {
+        aim_ion_precision_config dflt;
+        aim_ion_precision_config_default(&dflt, 0);
+        if (dflt.constants_preset != AIM_ION_CONSTANTS_CODATA2018) {
+            fprintf(stderr, "FAIL default constants preset %d is not CODATA2018\n", (int)dflt.constants_preset);
+            ok = 0;
+        }
+    }
 
-    for (int32_t ip = 0; ip < 2; ++ip) {
+    for (int32_t ip = 0; ip < 3; ++ip) {
         for (int32_t is_hd = 0; is_hd < 2; ++is_hd) {
             aim_ion_precision_config cfg;
             aim_ion_precision_report rep;
@@ -46,6 +58,7 @@ int main(void)
                 continue;
             }
 
+            total_mhz[ip][is_hd] = rep.nu01_total_mhz;
             const aim_ion_level_report *l0 = &rep.levels[0], *l1 = &rep.levels[1];
             printf("[%s %s] E0=%.12f nu01_nr=%.4f nu01_tot=%.4f (diff_Kor=%.4f MHz) | "
                    "BL(0,1)=(%.6f, %.6f) Q_A=%.6f ball_diff=%.2e\n",
@@ -184,11 +197,36 @@ int main(void)
                     ok = 0;
                 }
             }
-            if (fabs(rep.nu01_diff_korobov_mhz) > 0.005) {
-                fprintf(stderr, "FAIL nu01 total vs Korobov diff=%.6f MHz (> 5 kHz)\n",
+            if (presets[ip] == AIM_ION_CONSTANTS_CODATA2022) {
+                /* no published reference for aim's own set: unavailable, not borrowed */
+                if (!isnan(rep.nu01_diff_korobov_mhz) || !isnan(rep.nu01_korobov_ref_mhz) ||
+                    !isnan(rep.nu01_nr_ref_mhz) || !isfinite(rep.nu01_total_mhz)) {
+                    fprintf(stderr, "FAIL CODATA22 must report no Korobov reference (diff=%g ref=%g nr_ref=%g)\n",
+                            rep.nu01_diff_korobov_mhz, rep.nu01_korobov_ref_mhz, rep.nu01_nr_ref_mhz);
+                    ok = 0;
+                }
+                if (fabs(rep.alpha_inv - AIM_ALPHA_INV) > 0.0 || fabs(rep.m_a_au - AIM_M_PROTON_AU) > 0.0 ||
+                    fabs(rep.m_b_au - (is_hd ? AIM_M_DEUTERON_AU : AIM_M_PROTON_AU)) > 0.0 ||
+                    fabs(rep.rydberg_mhz - AIM_RYDBERG_HZ * 1.0e-6) > 1e-6) {
+                    fprintf(stderr, "FAIL CODATA22 preset does not use aim/constants.h\n");
+                    ok = 0;
+                }
+            } else if (!isfinite(rep.nu01_diff_korobov_mhz) || fabs(rep.nu01_diff_korobov_mhz) > 0.005) {
+                /* a set that has published references must report a finite difference, and within 5 kHz */
+                fprintf(stderr, "FAIL nu01 total vs Korobov diff=%.6f MHz (not finite or > 5 kHz)\n",
                         rep.nu01_diff_korobov_mhz);
                 ok = 0;
             }
+        }
+    }
+    /* The constants of 2022 against those of 2018 move the frequency by a few kHz at most (alpha^2 and the nuclear
+     * radii, a relative change of 1e-9 and 1e-3 of terms of 810 MHz and 0.2 MHz) */
+    for (int32_t is_hd = 0; is_hd < 2; ++is_hd) {
+        double d = total_mhz[2][is_hd] - total_mhz[1][is_hd];
+        printf("[%s] nu01(CODATA22) - nu01(CODATA18) = %+.6f MHz\n", is_hd ? "HD+" : "H2+", d);
+        if (!(fabs(d) < 0.01)) {
+            fprintf(stderr, "FAIL CODATA22 - CODATA18 frequency %.6f MHz\n", d);
+            ok = 0;
         }
     }
 

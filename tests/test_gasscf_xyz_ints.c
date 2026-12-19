@@ -39,7 +39,7 @@ int main(void)
     aim_xyz_geometry g0, g1, g2, g4;
     if (!expect(aim_xyz_parse_buffer(xyz_0, strlen(xyz_0), 0, &g0) == AIM_OK && g0.n_atoms == 2 && !g0.units_were_bohr &&
                 g0.multiplicity == 0 &&
-                fabs(g0.atom_xyz_bohr[5] - 0.74 * 1.8897261246257702) < 1e-10,
+                fabs(g0.atom_xyz_bohr[5] - 0.74 * AIM_ANGSTROM_TO_BOHR) < 1e-10,
                 "0-header .xyz converts Angstroms to Bohr")) {
         return 1;
     }

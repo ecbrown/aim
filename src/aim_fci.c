@@ -21,13 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define AIM_FCI_M_PROTON 1836.15267343
-#define AIM_FCI_M_DEUT   3670.48296788
-#define AIM_FCI_C_AU     137.035999084
 #define AIM_FCI_PI       3.14159265358979323846
-#define AIM_FCI_FM_TO_AU (1.0 / 52917.7210903)
-#define AIM_FCI_R_PROTON (0.8414 * AIM_FCI_FM_TO_AU)
-#define AIM_FCI_R_DEUT   (2.12799 * AIM_FCI_FM_TO_AU)
 
 static int aim_fci_streq_ci(const char *a, const char *b)
 {
@@ -450,10 +444,10 @@ static void aim_fci_add_neo_shells(aim_fci_shell_list *sl, int32_t atom, const c
         static const double s_d[3] = {8.42532000, 26.64350000, 84.25320000};
         double tmp[3];
         const double *ex = s_h;
-        if (fabs(mass_me - AIM_FCI_M_DEUT) < 200.0) {
+        if (fabs(mass_me - AIM_M_DEUTERON_AU) < 200.0) {
             ex = s_d;
-        } else if (mass_me > 0.0 && fabs(mass_me - AIM_FCI_M_PROTON) > 50.0) {
-            double ratio = mass_me / AIM_FCI_M_PROTON;
+        } else if (mass_me > 0.0 && fabs(mass_me - AIM_M_PROTON_AU) > 50.0) {
+            double ratio = mass_me / AIM_M_PROTON_AU;
             for (int k = 0; k < 3; ++k) tmp[k] = s_h[k] * ratio;
             ex = tmp;
         }
@@ -463,7 +457,7 @@ static void aim_fci_add_neo_shells(aim_fci_shell_list *sl, int32_t atom, const c
         }
     } else {
         double scale = (aim_fci_streq_ci(neo_basis, "prot-sp-iso") && mass_me > 0.0)
-                     ? (mass_me / AIM_FCI_M_PROTON) : 1.0;
+                     ? (mass_me / AIM_M_PROTON_AU) : 1.0;
         double e = 4.0 * scale;
         aim_fci_sl_add(sl, atom, 0, 1, &e, NULL);
         aim_fci_sl_add(sl, atom, 1, 1, &e, NULL);
@@ -718,7 +712,7 @@ void aim_fci_config_default(aim_fci_config *cfg)
     cfg->net_charge = 0;
     cfg->multiplicity = 0;
     cfg->n_roots = 2;
-    cfg->c_au = 137.035999084;
+    cfg->c_au = AIM_C_AU;
     cfg->clamped_bo = 1;
     cfg->enable_neo_fci = 0;
     cfg->enable_relativistic = 0;
@@ -914,7 +908,7 @@ static int32_t aim_run_neo_fci_internal(
     double m_arr[16];
     double m_nuc_tot = 0.0;
     for (int32_t a = 0; a < n_atoms && a < 16; ++a) {
-        m_arr[a] = (masses && masses[a] > 0.0) ? masses[a] : (Z[a] == 1.0 ? AIM_FCI_M_PROTON : NAN);
+        m_arr[a] = (masses && masses[a] > 0.0) ? masses[a] : (Z[a] == 1.0 ? AIM_M_PROTON_AU : NAN);
         m_nuc_tot += m_arr[a];
         if (Z[a] == 1.0 && nq_nuc < 2) q_atoms[nq_nuc++] = a;
     }
@@ -1395,7 +1389,7 @@ static int32_t aim_run_neo_fci_internal(
                     for (int32_t iq = 0; iq < nq_nuc && rc == AIM_OK; ++iq) {
                         int32_t a_idx = q_atoms[iq];
                         int32_t na = q_nao[iq], kq = k_q[iq];
-                        const char *sym = (fabs(m_arr[a_idx] - AIM_FCI_M_DEUT) < 200.0) ? "D" : "H";
+                        const char *sym = (fabs(m_arr[a_idx] - AIM_M_DEUTERON_AU) < 200.0) ? "D" : "H";
                         const double *gq = (iq == 0) ? gamma_q0 : gamma_q1;
                         double *Cq_ao = (double *)calloc((size_t)kq * (size_t)na, sizeof(double));
                         double *oq = (double *)calloc((size_t)kq, sizeof(double));
@@ -1769,7 +1763,7 @@ static int32_t aim_run_fci_with_rspt(
         z_sum += nuclear_charges[a];
         m_nuc += (nuclear_masses_me && nuclear_masses_me[a] > 0.0)
                ? nuclear_masses_me[a]
-               : (nuclear_charges[a] == 1.0 ? AIM_FCI_M_PROTON : NAN);
+               : (nuclear_charges[a] == 1.0 ? AIM_M_PROTON_AU : NAN);
     }
     int32_t n_elec = (int32_t)lround(electrons);
     if (n_elec <= 0) { aim_wfn_destroy(seed); aim_fci_sl_free(&sl); return AIM_ERR_ARG; }
@@ -1882,7 +1876,7 @@ static int32_t aim_run_fci_with_rspt(
     for (int32_t a = 0; a < n_atoms; ++a) {
         double ma = (nuclear_masses_me && nuclear_masses_me[a] > 0.0)
                   ? nuclear_masses_me[a]
-                  : (nuclear_charges[a] == 1.0 ? AIM_FCI_M_PROTON : NAN);
+                  : (nuclear_charges[a] == 1.0 ? AIM_M_PROTON_AU : NAN);
         double qa_eff = cfg.clamped_bo ? nuclear_charges[a] : (nuclear_charges[a] - (ma / M_tot) * Q_tot);
         double rx = atom_xyz_bohr[3 * a + 0] - cfg.gauge_origin_bohr[0];
         double ry = atom_xyz_bohr[3 * a + 1] - cfg.gauge_origin_bohr[1];
@@ -4731,8 +4725,8 @@ static int32_t aim_fci_rkb_electric(const aim_wfn *geom, const aim_fci_rkb_basis
  * deuteron. Other mass models have no supplied charge radius. */
 static double aim_fci_hydrogen_radius(double mass)
 {
-    if (fabs(mass - AIM_FCI_M_PROTON) < 2.0) return AIM_FCI_R_PROTON;
-    if (fabs(mass - AIM_FCI_M_DEUT) < 2.0) return AIM_FCI_R_DEUT;
+    if (fabs(mass - AIM_M_PROTON_AU) < 2.0) return AIM_R_PROTON_BOHR;
+    if (fabs(mass - AIM_M_DEUTERON_AU) < 2.0) return AIM_R_DEUTERON_BOHR;
     return NAN;
 }
 
@@ -4900,7 +4894,7 @@ static int32_t aim_fci_dirac_coulomb_gaunt(const aim_wfn *geom, int nsp, const i
                             types[p] = aim_lxyz_to_keith_type(t->exp_xyz[0], t->exp_xyz[1], t->exp_xyz[2]);
                         }
                         rc = aim_mc_state_add_species_gto(
-                            out->mc_state, fabs(mass[i] - AIM_FCI_M_DEUT) < 200.0 ? "D" : "H", mass[i], charge[i],
+                            out->mc_state, fabs(mass[i] - AIM_M_DEUTERON_AU) < 200.0 ? "D" : "H", mass[i], charge[i],
                             0.5, AIM_MC_DISTINGUISHABLE, 1.0, w->nao, coords, types, ex, w->n_no, w->no_occ,
                             w->no_C, NULL);
                     }
@@ -5028,7 +5022,7 @@ static int32_t aim_run_qrel_neo_fci_internal(
     double m_nuc_tot = 0.0;
     for (int32_t a = 0; a < n_atoms; ++a) {
         m_arr[a] = (masses && isfinite(masses[a]) && masses[a] > 0.0)
-                 ? masses[a] : (Z[a] == 1.0 ? AIM_FCI_M_PROTON : NAN);
+                 ? masses[a] : (Z[a] == 1.0 ? AIM_M_PROTON_AU : NAN);
         if (!cfg->clamped_bo && !isfinite(m_arr[a])) return AIM_ERR_ARG;
         m_nuc_tot += m_arr[a];
         if (Z[a] == 1.0) {
@@ -5046,7 +5040,7 @@ static int32_t aim_run_qrel_neo_fci_internal(
     if (!is_nr && !full && (cfg->e_field_au[0] != 0 || cfg->e_field_au[1] != 0 || cfg->e_field_au[2] != 0))
         return AIM_ERR_UNSUPPORTED;
     if (full && nq_nuc != n_atoms) return AIM_ERR_UNSUPPORTED;
-    double c_au = is_nr ? 1e9 : ((cfg->c_au > 0.0) ? cfg->c_au : AIM_FCI_C_AU);
+    double c_au = is_nr ? 1e9 : ((cfg->c_au > 0.0) ? cfg->c_au : AIM_C_AU);
     int use_fns = (!is_nr && cfg->finite_nucleus != 0) ? 1 : 0;
     if (use_fns)
         for (int iq = 0; iq < nq_nuc; ++iq)
@@ -5650,7 +5644,7 @@ static int32_t aim_run_qrel_neo_fci_internal(
             for (int i = 0; i < k1; ++i) large_n += gamma_q1[(size_t)i * k1 + i];
         out->small_comp_elec = is_nr ? 0.0 : 1.0 - large_e;
         out->small_comp_nuc = is_nr ? 0.0 : nq_nuc - large_n;
-        double magnetic_c = is_nr ? AIM_FCI_C_AU : c_au;
+        double magnetic_c = is_nr ? AIM_C_AU : c_au;
         for (int iq = 0; iq < nq_nuc; ++iq)
             out->nmr_sigma_dia_ppm[iq] = 1e6 * inverse_radius[iq] / (3.0 * magnetic_c * magnetic_c);
 
@@ -5681,8 +5675,11 @@ static int32_t aim_run_qrel_neo_fci_internal(
             out->root_wfn[0] = aim_wfn_create_gto(
                 n_atoms, Z, xyz, e_sl->n_sh, e_sl->sh_a, e_sl->sh_l, e_sl->sh_n,
                 e_sl->exps, e_sl->cfs, 0, 1, n_mo_e, occ_s, C_mo_e);
-            if (out->root_wfn[0]) out->cusp_slope_ratio = aim_fci_measure_cusp_ratio(out->root_wfn[0], xyz, Z[0]);
-            else rc = AIM_ERR_NOMEM;
+            if (out->root_wfn[0]) {
+                /* the density of a finite-c calculation is a state of that speed of light */
+                if (!is_nr) out->root_wfn[0]->c_light = c_au;
+                out->cusp_slope_ratio = aim_fci_measure_cusp_ratio(out->root_wfn[0], xyz, Z[0]);
+            } else rc = AIM_ERR_NOMEM;
         }
         free(occ_s);
         free(no_ev); free(no_U); free(C_mo_e);
@@ -5870,8 +5867,8 @@ int32_t aim_eval_h2p_hd_series(
     double R_cl = R_bohr == 0.0 ? 2.0 : R_bohr;
     const char *eb = (e_basis_name && *e_basis_name) ? e_basis_name : "cc-pvdz";
     const char *nb = (neo_basis_name && *neo_basis_name) ? neo_basis_name : "prot-sp-iso";
-    double mA = AIM_FCI_M_PROTON;
-    double mB = is_hd_plus ? AIM_FCI_M_DEUT : AIM_FCI_M_PROTON;
+    double mA = AIM_M_PROTON_AU;
+    double mB = is_hd_plus ? AIM_M_DEUTERON_AU : AIM_M_PROTON_AU;
 
     out->is_hd_plus = is_hd_plus ? 1 : 0;
     out->R_bohr = R_cl;
@@ -5889,8 +5886,8 @@ int32_t aim_eval_h2p_hd_series(
      * Hijikata, Nakashima and Nakatsuji, JCP 130, 024102 (2009), Table V.
      * Experimental N=0 vibrational intervals: PRL 132, 073001 (2024)
      * and JCP 133, 111102 (2010), Table III. */
-    const double cm1_per_ha = 219474.63136320;
-    const double ev_per_ha = 27.211386245981;
+    const double cm1_per_ha = AIM_HARTREE_TO_CM1;
+    const double ev_per_ha = AIM_HARTREE_TO_EV;
     out->D0_exp_cm1 = is_hd_plus ? 21516.0 : 21379.36;
     const double atom_ie_ev = is_hd_plus ? 13.602134636569 : 13.598434599702;
     out->E_exp_ha = -atom_ie_ev / ev_per_ha - out->D0_exp_cm1 / cm1_per_ha;
@@ -5917,7 +5914,7 @@ int32_t aim_eval_h2p_hd_series(
         out->gto_neo_fci_nr_E0_ha = rn.energies_ha[0];
         aim_fci_result_free(&rn);
         fc.enable_relativistic = AIM_FCI_REL_DIRAC_COULOMB_GAUNT;
-        fc.c_au = AIM_FCI_C_AU;
+        fc.c_au = AIM_C_AU;
         fc.finite_nucleus = 1;
         rc = aim_run_fci(ctx, 2, Z, m_vec, xyz, &fc, &rn);
         if (rc != AIM_OK) return rc;
@@ -5936,7 +5933,7 @@ int32_t aim_eval_h2p_hd_series(
         rg->spacetime_event_rank4 = -1;
         rg->spacetime_event_sig4 = 0;
         int rel = (r == AIM_H2P_RUNG_AIM_ETO || r == AIM_H2P_RUNG_AIM_QUANTUM_REL);
-        double c = rel ? AIM_FCI_C_AU : 1e9;
+        double c = rel ? AIM_C_AU : 1e9;
         int32_t rc;
         if (r < AIM_H2P_RUNG_AIM_QUANTUM_NR) {
             aim_eto_dm_config cfg;

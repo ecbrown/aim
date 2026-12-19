@@ -22,18 +22,9 @@
 #include <string.h>
 
 /* -------------------------------------------------------------------------
- * 1. Physical Constants (CODATA-2018) & Nuclear Isotope Lookup
+ * 1. Nuclear Isotope Lookup (the physical constants are in aim/constants.h)
  * ------------------------------------------------------------------------- */
 
-#define AIM_SC_GE                  2.00231930436256
-#define AIM_SC_MP_ME               1836.15267343
-#define AIM_SC_MU_N_OVER_H_MHZ_T   7.6225932291
-#define AIM_SC_EH_OVER_H_MHZ       6.579683920502e9
-#define AIM_SC_EH_J                4.3597447222071e-18
-#define AIM_SC_MU_B_JT             9.2740100783e-24
-#define AIM_SC_MU_N_JT             5.0507837461e-27
-#define AIM_SC_H_JS                6.62607015e-34
-#define AIM_SC_A0_M                5.29177210903e-11
 #define AIM_SC_PI                  3.14159265358979323846
 #define AIM_SC_TWO_PI              6.28318530717958647692
 
@@ -49,10 +40,10 @@ typedef struct aim_sc_iso_entry {
 /* Default NMR/EPR-active isotope (is_default=1) appears for each element; explicit
  * spin-0 or alternative mass numbers can still be requested by mass_number_opt. */
 static const aim_sc_iso_entry aim_sc_isotopes[] = {
-    { 1,   1,  1, 1,  5.5856946893, "H"  },
-    { 1,   2,  2, 0,  0.8574382338, "D"  },
-    { 1,   3,  1, 0,  5.9579937,    "T"  },
-    { 2,   3,  1, 1, -4.255250615,  "He" },
+    { 1,   1,  1, 1,  AIM_G_PROTON,   "H"  },
+    { 1,   2,  2, 0,  AIM_G_DEUTERON, "D"  },
+    { 1,   3,  1, 0,  AIM_G_TRITON,   "T"  },
+    { 2,   3,  1, 1,  AIM_G_HELION,   "He" },
     { 2,   4,  0, 0,  0.0,          "He" },
     { 3,   6,  2, 0,  0.8220473,    "Li" },
     { 3,   7,  3, 1,  2.170951,     "Li" },
@@ -136,14 +127,14 @@ static const aim_sc_iso_entry aim_sc_isotopes[] = {
 
 static double aim_sc_lambda_si_1e19(void)
 {
-    double u = 1e-7 / (AIM_SC_A0_M * AIM_SC_A0_M * AIM_SC_A0_M);
-    double val = (u * u * AIM_SC_MU_B_JT * AIM_SC_MU_B_JT) / AIM_SC_EH_J;
+    double u = 1e-7 / (AIM_A0_M * AIM_A0_M * AIM_A0_M);
+    double val = (u * u * AIM_MU_B_JT * AIM_MU_B_JT) / AIM_EH_J;
     return val * 1e-19;
 }
 
 static double aim_sc_j_per_k19(double g_a, double g_b)
 {
-    double c = (AIM_SC_MU_N_JT * AIM_SC_MU_N_JT / AIM_SC_H_JS) * 1e19;
+    double c = (AIM_MU_N_JT * AIM_MU_N_JT / AIM_SI_H_JS) * 1e19;
     return c * g_a * g_b;
 }
 
@@ -178,7 +169,7 @@ int32_t aim_nuclear_isotope_lookup(
     info_out->two_spin_I = hit->two_spin_I;
     info_out->spin_I = 0.5 * (double)hit->two_spin_I;
     info_out->g_nuclear = hit->g_nuclear;
-    info_out->gamma_mhz_per_t = hit->g_nuclear * AIM_SC_MU_N_OVER_H_MHZ_T;
+    info_out->gamma_mhz_per_t = hit->g_nuclear * AIM_MU_N_OVER_H_MHZ_T;
     snprintf(info_out->symbol, sizeof(info_out->symbol), "%d%s",
              (int)hit->mass_number, hit->symbol);
     return AIM_OK;
@@ -1307,11 +1298,12 @@ int32_t aim_eval_epr_hyperfine(
     }
 
     const int sd_idx[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
-    const double base_dip = (AIM_SC_GE / (4.0 * AIM_C_AU * AIM_C_AU * AIM_SC_MP_ME))
-                          * AIM_SC_EH_OVER_H_MHZ / (double)two_S;
-    const double pref_pso_2nd = -(1.0 / (AIM_C_AU * AIM_C_AU * AIM_SC_MP_ME))
-                              * (1.0 / (4.0 * AIM_C_AU * AIM_C_AU))
-                              * AIM_SC_EH_OVER_H_MHZ / (double)two_S;
+    const double c_state = aim_wfn_c_au(wfn); /* the speed of light of the state, declared or aim's default */
+    const double base_dip = (AIM_G_ELECTRON / (4.0 * c_state * c_state * AIM_M_PROTON_AU))
+                          * AIM_HARTREE_TO_MHZ / (double)two_S;
+    const double pref_pso_2nd = -(1.0 / (c_state * c_state * AIM_M_PROTON_AU))
+                              * (1.0 / (4.0 * c_state * c_state))
+                              * AIM_HARTREE_TO_MHZ / (double)two_S;
 
     double max_closure = 0.0, max_hsf_err = 0.0;
     double *pso_mo = st ? (double *)malloc((size_t)st->n_mo * (size_t)st->n_mo * sizeof(double)) : NULL;
@@ -1548,7 +1540,7 @@ int32_t aim_eval_4c_epr_hyperfine(
         rc = aim_nuclear_isotope_lookup((int32_t)llround(d4->real_atomic_Z[N]), m_req, &iso);
         if (rc != AIM_OK) break;
 
-        double pref = (iso.g_nuclear / (2.0 * AIM_SC_MP_ME * c * c * effective_spin_S)) * AIM_SC_EH_OVER_H_MHZ;
+        double pref = (iso.g_nuclear / (2.0 * AIM_M_PROTON_AU * c * c * effective_spin_S)) * AIM_HARTREE_TO_MHZ;
         double sum_v[3] = {0.0, 0.0, 0.0};
         double intra_v = 0.0, flux_v = 0.0;
         for (int32_t b = 0; b < grid.n_basins; ++b) {
@@ -1880,8 +1872,8 @@ int32_t aim_eval_nmr_j_coupling(
     double *work_m = (double *)malloc((size_t)m_mo * (size_t)nao * sizeof(double));
     if (!M_mo_all || !D_mo_all || !M_ao_tmp || !work_m) rc = AIM_ERR_NOMEM;
 
-    const double sd_pref = 0.5 * AIM_SC_GE;
-    const double fc_pref = (4.0 * AIM_SC_PI / 3.0) * AIM_SC_GE;
+    const double sd_pref = 0.5 * AIM_G_ELECTRON;
+    const double fc_pref = (4.0 * AIM_SC_PI / 3.0) * AIM_G_ELECTRON;
     for (int32_t N = 0; N < nat && rc == AIM_OK; ++N) {
         double *fc = M_ao_tmp;
         double *sd6 = M_ao_tmp + nn;

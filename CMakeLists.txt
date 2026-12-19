@@ -1634,7 +1634,8 @@ foreach(_tweak 1 12)
   math(EXPR _aim_tweak_number
        "${_aim_header_MAJOR} * 1000000 + ${_aim_header_MINOR} * 10000 + ${_aim_header_PATCH} * 100 + ${_tweak}")
   add_executable(test_version_tweak_${_tweak}_c tests/test_version_tweak.c)
-  target_include_directories(test_version_tweak_${_tweak}_c PRIVATE "${_aim_tweak_dir}")
+  # the tweaked copy of export.h first; the headers it includes (aim/constants.h) come from the tree
+  target_include_directories(test_version_tweak_${_tweak}_c PRIVATE "${_aim_tweak_dir}" "${CMAKE_CURRENT_SOURCE_DIR}/include")
   target_compile_definitions(test_version_tweak_${_tweak}_c PRIVATE EXPECT_TWEAK=${_tweak}
     EXPECT_NUMBER=${_aim_tweak_number}
     "EXPECT_STRING=\"${_aim_header_MAJOR}.${_aim_header_MINOR}.${_aim_header_PATCH}.${_tweak}\"")
@@ -1747,6 +1748,12 @@ set_tests_properties(c_fci_joint_shielding c_fci_joint_shielding_hosted PROPERTI
 aim_add_c_test_pair(c_fci_dirac fci_dirac)
 aim_add_c_test_pair(c_fci_dirac_shielding fci_dirac_shielding)
 aim_add_c_test_pair(c_ion_precision ion_precision)
+# The table of physical constants (CODATA 2022), its copy in CONVENTIONS.md, the scan for second copies, and the speed of
+# light that a state declares
+aim_add_c_test_pair(c_constants constants)
+# the modular twin also runs the command-line notice for a relativistic file without a declared speed of light
+target_compile_definitions(test_constants_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_constants_c aim_cli)
 
 # MIT-friendly linter, clang-tidy, & Emacs etags / GNU GLOBAL integration
 # C17 has no directory iterator. Both tools use the same source inventory as

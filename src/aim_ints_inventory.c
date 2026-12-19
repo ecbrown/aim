@@ -264,7 +264,8 @@ int32_t aim_md_int1e_rel_scalar(
     int32_t nao = wfn->nao;
     if ((size_t)nao > SIZE_MAX / (size_t)nao / sizeof(double)) return AIM_ERR_RANGE;
     size_t n2 = (size_t)nao * (size_t)nao;
-    const double c2 = AIM_C_AU * AIM_C_AU;
+    const double c_state = aim_wfn_c_au(wfn);
+    const double c2 = c_state * c_state;
     const double pi = 3.14159265358979323846;
 
     if (mass_vel_out) {

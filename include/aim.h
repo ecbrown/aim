@@ -23,6 +23,7 @@
 #ifndef AIM_H
 #define AIM_H
 
+#include "aim/constants.h"
 #include "aim/export.h"
 #include "aim/types.h"
 #include "aim/ctx.h"

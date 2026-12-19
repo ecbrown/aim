@@ -218,7 +218,7 @@ static int32_t aim_sel_eval_current_jet2(
             double a_vec[3] = {0.0, 0.0, 0.0}, b_vec[3] = {0.0, 0.0, 0.0};
             if (aim_em_field_eval_point(&em, w->em_n_pulse_modes, w->em_pulse_modes,
                                         h->time_au, xyz, NULL, b_vec, a_vec) == AIM_OK) {
-                const double c_au = (w->c_light > 0.0) ? w->c_light : AIM_C_AU;
+                const double c_au = aim_wfn_c_au(w);
                 const double inv_c = 1.0 / c_au;
                 const double dA[3][3] = {
                     { 0.0,          -0.5 * b_vec[2],  0.5 * b_vec[1]},
@@ -358,7 +358,8 @@ static int32_t aim_selector_eval_callback(
         rc = aim_sel_eval_current_jet2(h, xyz, ord, scratch, &J0, gJ0, HJ0, j3, gj, Hj);
         if (rc != AIM_OK) return rc;
 
-        const double inv_c2 = 1.0 / (AIM_C_AU * AIM_C_AU);
+        const double c_state = aim_wfn_c_au(h->primary_wfn);
+        const double inv_c2 = 1.0 / (c_state * c_state);
         if (h->kind == AIM_SEL_KIND_J0_SPACE) {
             double vdotj = h->frame_vel[0] * j3[0] + h->frame_vel[1] * j3[1] + h->frame_vel[2] * j3[2];
             double ru = h->lorentz_lambda * (J0 - vdotj * inv_c2);
@@ -474,10 +475,11 @@ int32_t aim_selector_source_create(
     double v2 = h->frame_vel[0] * h->frame_vel[0] +
                 h->frame_vel[1] * h->frame_vel[1] +
                 h->frame_vel[2] * h->frame_vel[2];
-    double beta2 = v2 / (AIM_C_AU * AIM_C_AU);
+    const double c_state = aim_wfn_c_au(primary_wfn);
+    double beta2 = v2 / (c_state * c_state);
     double drift2 = 0.0;
     for (int d = 0; d < 3; ++d) drift2 += h->current_vel[d] * h->current_vel[d];
-    if (!(beta2 < 1.0) || !(drift2 < AIM_C_AU * AIM_C_AU) ||
+    if (!(beta2 < 1.0) || !(drift2 < c_state * c_state) ||
         !isfinite(h->time_au) || !isfinite(h->omega_drive_au) ||
         !(fabs(h->drive_amp_au) <= 1.0) || !isfinite(h->f_param)) {
         free(h);

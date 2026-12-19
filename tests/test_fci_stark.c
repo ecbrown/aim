@@ -115,7 +115,7 @@ int main(int argc, char **argv)
         CHECK(fabs(S_B - 6.75) < 0.15 && S_B > 0.0, "H(1s) Bader -T S_B == +6.75 wrong sign");
 
         cfg.e_field_au[2] = 0.0;
-        cfg.c_au = 137.035999084;
+        cfg.c_au = AIM_C_AU;
         cfg.finite_nucleus = 0;
         aim_eto_dm_result point;
         CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &point) == AIM_OK, "H atom point-nucleus Dirac");
@@ -146,7 +146,7 @@ int main(int argc, char **argv)
         cfg.R_bohr = 2.0;
         cfg.Z_A = 1.0;
         cfg.Z_B = 1.0;
-        cfg.c_au = 137.035999084;
+        cfg.c_au = AIM_C_AU;
         cfg.finite_nucleus = 1;
         cfg.m_max = 1;
         cfg.n_xi = 9;
@@ -215,9 +215,9 @@ int main(int argc, char **argv)
               "cation field energy changes by Q times F dot displacement of the origin");
 
         aim_eto_vib_result v_h2p, v_d2p, v_hdp;
-        CHECK(aim_eval_eto_vibrational_isotope(ctx, 1836.15267343, 1836.15267343, 137.035999084, 1, &v_h2p) == AIM_OK, "vib H2+");
-        CHECK(aim_eval_eto_vibrational_isotope(ctx, 3670.48296788, 3670.48296788, 137.035999084, 1, &v_d2p) == AIM_OK, "vib D2+");
-        CHECK(aim_eval_eto_vibrational_isotope(ctx, 1836.15267343, 3670.48296788, 137.035999084, 1, &v_hdp) == AIM_OK, "vib HD+");
+        CHECK(aim_eval_eto_vibrational_isotope(ctx, AIM_M_PROTON_AU, AIM_M_PROTON_AU, AIM_C_AU, 1, &v_h2p) == AIM_OK, "vib H2+");
+        CHECK(aim_eval_eto_vibrational_isotope(ctx, AIM_M_DEUTERON_AU, AIM_M_DEUTERON_AU, AIM_C_AU, 1, &v_d2p) == AIM_OK, "vib D2+");
+        CHECK(aim_eval_eto_vibrational_isotope(ctx, AIM_M_PROTON_AU, AIM_M_DEUTERON_AU, AIM_C_AU, 1, &v_hdp) == AIM_OK, "vib HD+");
         printf("Isotope ETO+vib: H2+(v=0 E=%.7f a_par=%.4f sig=%.4f) | D2+(E=%.7f a_par=%.4f sig=%.4f) | HD+(E=%.7f a_par=%.4f sigH=%.4f sigD=%.4f)\n",
                v_h2p.E_v0_ha, v_h2p.alpha_par_v0, v_h2p.sigma_A_v0_ppm,
                v_d2p.E_v0_ha, v_d2p.alpha_par_v0, v_d2p.sigma_A_v0_ppm,
@@ -307,9 +307,9 @@ int main(int argc, char **argv)
     /* 5. EPR-III & Multicomponent NEO-FCI Stark closure on H2+, D2+, HD+ */
     {
         const double Z_ion[2] = {1.0, 1.0};
-        const double m_h2p[2] = {1836.15267343, 1836.15267343};
-        const double m_d2p[2] = {3670.48296788, 3670.48296788};
-        const double m_hdp[2] = {1836.15267343, 3670.48296788};
+        const double m_h2p[2] = {AIM_M_PROTON_AU, AIM_M_PROTON_AU};
+        const double m_d2p[2] = {AIM_M_DEUTERON_AU, AIM_M_DEUTERON_AU};
+        const double m_hdp[2] = {AIM_M_PROTON_AU, AIM_M_DEUTERON_AU};
         const double xyz_ion[6] = {0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
 
         aim_stark_closure_report st_epriii, st_neo_h2p, st_neo_hdp;
@@ -377,14 +377,14 @@ int main(int argc, char **argv)
     {
         const double z[2] = {1, 1}, xyz[6] = {0, 0, -1, 0, 0, 1};
         const int32_t centers[2] = {0, 1};
-        const double masses[2] = {1836.15267343, 1836.15267343};
+        const double masses[2] = {AIM_M_PROTON_AU, AIM_M_PROTON_AU};
         aim_neo_hf_result r;
         CHECK(aim_run_neo_hf(ctx, 2, z, xyz, 1, 2, centers, masses, "cc-pvdz", "prot-sp-iso", &r) == AIM_OK &&
               fabs(r.energy_ha - (-0.512813250108)) < 1e-8, "H2+ NEO-HF agrees with openLOWDIN");
 
         const double z_water[3] = {8, 1, 1};
         double xyz_water[9] = {0, -0.076, 0,  0.867, 0.601, 0,  -0.867, 0.601, 0};
-        for (int i = 0; i < 9; i++) xyz_water[i] /= 0.529177210903; /* angstrom to bohr */
+        for (int i = 0; i < 9; i++) xyz_water[i] /= AIM_BOHR_TO_ANGSTROM; /* angstrom to bohr */
         const int32_t proton = 1;
         CHECK(aim_run_neo_hf(ctx, 3, z_water, xyz_water, 0, 1, &proton, masses, "sto-3g", "prot-sp", &r) == AIM_OK &&
               fabs(r.energy_ha - (-74.841249635630)) < 1e-7,
@@ -394,7 +394,7 @@ int main(int argc, char **argv)
     /* 6. Exact c -> inf 4c-NEO-FCI parity & 4-Rung H2+/HD+ Series (Convergence onto Experiment + Joint/Comparator/Spacetime CPs) */
     {
         const double Z_ion[2] = {1.0, 1.0};
-        const double m_hdp[2] = {1836.15267343, 3670.48296788};
+        const double m_hdp[2] = {AIM_M_PROTON_AU, AIM_M_DEUTERON_AU};
         const double xyz_ion[6] = {0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
         aim_fci_config c_nr, c_inf;
         aim_fci_config_default(&c_nr);
@@ -416,7 +416,7 @@ int main(int argc, char **argv)
         CHECK(nr_inf_diff < 1e-8, "4c NEO-FCI recovers NR NEO-FCI to < 1e-8 Ha as c -> inf");
 
         c_inf.enable_relativistic = AIM_FCI_REL_RKB_LL;
-        c_inf.c_au = 137.035999084;
+        c_inf.c_au = AIM_C_AU;
         c_inf.finite_nucleus = 1;
         CHECK(aim_run_fci(ctx, 2, Z_ion, m_hdp, xyz_ion, &c_inf, &r_4c) == AIM_OK, "HD+ GTO positive-energy RKB, large-component Coulomb");
         double rel_shift = r_4c.energies_ha[0] - r_nr.energies_ha[0];

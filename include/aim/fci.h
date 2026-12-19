@@ -46,7 +46,7 @@ typedef struct aim_fci_config {
     double  e_field_au[3];         /* uniform static electric field (Fx, Fy, Fz) */
     double  b_field_au[3];         /* uniform static magnetic induction (Bx, By, Bz) */
     double  gauge_origin_bohr[3];
-    double  c_au;                  /* <= 0 uses 137.035999084 when enable_relativistic == 1; >= 1e7 forces NR limit */
+    double  c_au;                  /* <= 0 uses AIM_C_AU when enable_relativistic == 1; >= 1e7 forces NR limit */
     int32_t clamped_bo;            /* 1 = lab-frame charges; 0 = CM-effective dipole charges. NEO basis sites stay lab-pinned */
     int32_t enable_neo_fci;        /* 1 = quantize Z == 1 nuclei in exact tensor-product NEO-FCI */
     int32_t enable_relativistic;   /* enum aim_fci_relativistic_model */
@@ -91,7 +91,7 @@ typedef struct aim_eto_dm_config {
     double  Z_B;                   /* set 0.0 for isolated one-center atom */
     double  mass_A_me;             /* <= 0 uses proton mass for Z=1 */
     double  mass_B_me;             /* <= 0 uses proton mass for Z=1 */
-    double  c_au;                  /* <= 0 uses 137.035999084; >= 1e7 uses c -> inf Pauli limit */
+    double  c_au;                  /* <= 0 uses AIM_C_AU; >= 1e7 uses c -> inf Pauli limit */
     int32_t finite_nucleus;        /* 0 = point nucleus, 1 = Visscher-Dyall Gaussian erf(sqrt(zeta) r)/r */
     int32_t clamped_bo;            /* 1 = clamped nuclei, 0 = CM-frame effective charges + reduced mass */
     int32_t m_max;                 /* <= 0 -> 1 when transverse fields/B nonzero, else 0 */
@@ -378,9 +378,15 @@ AIM_API int32_t aim_eval_h2p_hd_series(
     const char *neo_basis_name,
     aim_h2p_series_report *out);
 
+/* Constants set of the H2+/HD+ precision benchmark. CODATA2018 is the default: the set of the literature tables
+ * (Korobov et al.) whose frequencies are the benchmark's references, so the comparison with them is meaningful;
+ * CODATA2014 is the set of the earlier tables. CODATA2022 is aim's own set (aim/constants.h): no published reference
+ * frequency exists for it, so nu01_nr_ref_mhz, nu01_korobov_ref_mhz and nu01_diff_korobov_mhz are NaN there. The
+ * command line prints the shift of the fundamental frequency from the set in use to CODATA2022 on a line of its own. */
 typedef enum aim_ion_constants_preset {
     AIM_ION_CONSTANTS_CODATA2018 = 0,
-    AIM_ION_CONSTANTS_CODATA2014 = 1
+    AIM_ION_CONSTANTS_CODATA2014 = 1,
+    AIM_ION_CONSTANTS_CODATA2022 = 2
 } aim_ion_constants_preset;
 
 typedef struct aim_ion_precision_config {

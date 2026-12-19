@@ -41,15 +41,38 @@ static char *read_all(const char *path)
 }
 
 /* Copy of the file text with [from, to] replaced (to == NULL: only from) and tail appended; loads the copy */
-static aim_wfn *load_edit(const char *text, const char *from, const char *to, const char *repl, const char *tail,
+/* The text without its standalone <Speed of Light au> block. A WFX that aim writes always records the speed of light it
+ * used (CONVENTIONS.md Section 3.2), and a test that appends a Hamiltonian header with a speed of its own must not leave
+ * the recorded one beside it: two declarations of c have to agree. */
+static char *without_speed_tag(const char *text)
+{
+    const char *open_tag = "<Speed of Light au>", *close_tag = "</Speed of Light au>\n";
+    char *out = (char *)malloc(strlen(text) + 1u);
+    if (!out) return NULL;
+    const char *a = strstr(text, open_tag);
+    const char *b = a ? strstr(a, close_tag) : NULL;
+    if (a && b) {
+        size_t head = (size_t)(a - text);
+        memcpy(out, text, head);
+        strcpy(out + head, b + strlen(close_tag));
+    } else {
+        strcpy(out, text);
+    }
+    return out;
+}
+
+static aim_wfn *load_edit(const char *text_in, const char *from, const char *to, const char *repl, const char *tail,
                             int32_t *status)
 {
     const char *path = AIM_BINARY_DIR "/test_loader_edit.wfx";
     FILE *fp = fopen(path, "wb");
     if (!fp) return NULL;
+    char *own = (tail && strstr(tail, "<Relativistic Hamiltonian>")) ? without_speed_tag(text_in) : NULL;
+    const char *text = own ? own : text_in;
     const char *a = from ? strstr(text, from) : NULL;
     if (from && !a) {
         fclose(fp);
+        free(own);
         CHECK(0, "marker %s not in file", from);
         return NULL;
     }
@@ -64,6 +87,7 @@ static aim_wfn *load_edit(const char *text, const char *from, const char *to, co
     }
     if (tail) fputs(tail, fp);
     fclose(fp);
+    free(own);
     return aim_wfn_load_wfx(path, status);
 }
 
@@ -2417,9 +2441,14 @@ static void test_4c_bie_finite_nucleus_and_closure(aim_ctx *ctx)
         {"4C-DCB 10 extra</Relativistic Hamiltonian>", 0.0},
         {"4C-DCB</Relativistic Hamiltonian>\n<Speed of Light au>nan</Speed of Light au>", 0.0},
         {"4C-DCB</Relativistic Hamiltonian>\n<Speed of Light au>1e999</Speed of Light au>", 0.0},
-        {"4C-DCB</Relativistic Hamiltonian>\n<Speed of Light au>-10</Speed of Light au>", 0.0}
+        {"4C-DCB</Relativistic Hamiltonian>\n<Speed of Light au>-10</Speed of Light au>", 0.0},
+        /* the c of the host that wrote the state, CODATA 2018 as DIRAC records it, differs from aim's default by 7e-10
+         * in relative terms: the kinetic energy of the state must follow the declared value, not AIM_C_AU */
+        {"4C-DCB 137.035999084</Relativistic Hamiltonian>", 137.035999084}, /* host-declared */
+        {"4C-DCB</Relativistic Hamiltonian>\n<Speed of Light au>137.035999084</Speed of Light au>", 137.035999084} /* host-declared */
     };
     const char *speed_path = AIM_BINARY_DIR "/test_loader_4c_speed.wfx";
+    size_t speed_wfx_ok = 0, speed_h5_ok = 0;
     for (size_t i = 0; i < sizeof(speeds) / sizeof(speeds[0]); ++i) {
         char *file = replace_text_once(body, "4C-DCB 10.0\n</Relativistic Hamiltonian>", speeds[i].tags);
         CHECK(file && write_text_file(speed_path, file) == AIM_OK, "write speed fixture %zu", i);
@@ -2438,13 +2467,42 @@ static void test_4c_bie_finite_nucleus_and_closure(aim_ctx *ctx)
             CHECK(scratch && eval && eval(d, origin, scratch, &G, &K) == AIM_OK &&
                   fabs(G - exact) < 1e-11 && fabs(K - exact) < 1e-11,
                   "pointwise Dirac kinetic for speed fixture %zu, %.12f vs %.12f", i, G, exact);
+            if (scratch && fabs(G - exact) < 1e-11) ++speed_wfx_ok;
             free(scratch);
+            /* the same state through the aimh5 conversion carries the same speed of light */
+            if (aim_has_hdf5()) {
+                const char *speed_h5 = AIM_BINARY_DIR "/test_loader_4c_speed.aimh5";
+                remove(speed_h5);
+                int32_t h5rc = aim_wfx_to_h5(speed_path, speed_h5);
+                CHECK(h5rc == AIM_OK, "convert speed fixture %zu to aimh5, status %d", i, (int)h5rc);
+                aim_wfx_4c_density *dh = h5rc == AIM_OK ? aim_wfx_4c_density_load_state(speed_h5, 1, "DHF", &st) : NULL;
+                CHECK(dh != NULL, "load speed fixture %zu from aimh5, status %d", i, (int)st);
+                if (dh) {
+                    aim_kinetic_eval_fn eval_h = NULL;
+                    aim_int n_scratch_h = 0;
+                    double Gh = NAN, Kh = NAN;
+                    double *scratch_h = NULL;
+                    if (aim_wfx_4c_density_as_kinetic_source(dh, &eval_h, &n_scratch_h) == AIM_OK)
+                        scratch_h = n_scratch_h > 0 ? calloc((size_t)n_scratch_h, sizeof(*scratch_h)) : NULL;
+                    CHECK(scratch_h && eval_h && eval_h(dh, origin, scratch_h, &Gh, &Kh) == AIM_OK &&
+                          fabs(Gh - exact) < 1e-11 && fabs(Kh - exact) < 1e-11,
+                          "aimh5 route: pointwise Dirac kinetic for speed fixture %zu, %.12f vs %.12f", i, Gh, exact);
+                    if (scratch_h && fabs(Gh - exact) < 1e-11) ++speed_h5_ok;
+                    free(scratch_h);
+                    aim_wfx_4c_density_destroy(dh);
+                }
+                remove(speed_h5);
+            }
         } else {
             CHECK(!d && st == AIM_ERR_PARSE, "refuse invalid speed fixture %zu, status %d", i, (int)st);
         }
         aim_wfx_4c_density_destroy(d);
     }
     remove(speed_path);
+    printf("4c speed fixtures: %zu through the WFX reader, %zu through the aimh5 conversion, each with the kinetic "
+           "energy of the declared c\n", speed_wfx_ok, speed_h5_ok);
+    CHECK(speed_wfx_ok >= 6 && (!aim_has_hdf5() || speed_h5_ok == speed_wfx_ok),
+          "speed fixtures: %zu via WFX, %zu via aimh5", speed_wfx_ok, speed_h5_ok);
 
     char *bad_angular = replace_text_once(body, "</Primitive Types>", "</Primitive Types>\n"
         "<Primitive Exponents Lx Ly Lz>\n1000000000 1000000000 1000000000 1 0 0 0 1 0 0 0 1\n"
@@ -2489,7 +2547,7 @@ static void test_4c_em_and_multiframe(void)
     const char *path = AIM_BINARY_DIR "/test_4c_em_traj.wfx";
     const char *trunc_path = AIM_BINARY_DIR "/test_4c_em_traj_trunc.wfx";
     const char *scalar_path = AIM_SOURCE_DIR "/tests/data/tetrahedrane_rhf_def2tzvp.wfx";
-    double c = 137.035999084;
+    double c = 137.035999084; /* host-declared */
     double alpha = 0.5;
     double c0 = pow(2.0 * alpha / 3.14159265358979323846, 0.75) / sqrt(1.0 + 3.0 / (4.0 * c * c));
     double sc = c0 / (2.0 * c);

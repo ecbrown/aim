@@ -382,6 +382,11 @@ struct aim_wfn {
     aim_scf_sym_report scf_sym;      /* the point group of the native SCF that made this wavefunction (all zero otherwise) */
 };
 
+/* The speed of light, in atomic units, that a state is evaluated with: the value that the state declares (the second
+ * field of <Relativistic Hamiltonian>, <Speed of Light au>, or /system/c_au), AIM_C_AU for a state that declares none.
+ * Every quantity of a loaded state that contains c uses this and never AIM_C_AU directly (CONVENTIONS.md Section 3.2). */
+static inline double aim_wfn_c_au(const aim_wfn *w) { return (w && w->c_light > 0.0) ? w->c_light : AIM_C_AU; }
+
 /* Angular momentum bounds of a primitive, lx + ly + lz. The density code (Hermite expansion of aim_md_1d_gen,
  * the R^0_{tuv} tables and the fields built on them) holds pairs up to total 12, so a primitive that carries density
  * is limited to AIM_MAX_ANGULAR_MOMENTUM in total, not merely in each of lx, ly, lz. The integral engine goes to

@@ -28,12 +28,12 @@ static int test_isotopes(void)
 {
     aim_nuclear_isotope_info h1, h2, c13, n15, o17, f19, p31, bad;
     if (!expect(aim_nuclear_isotope_lookup(1, 1, &h1) == AIM_OK &&
-                h1.two_spin_I == 1 && fabs(h1.g_nuclear - 5.5856946893) < 1e-6 &&
+                h1.two_spin_I == 1 && fabs(h1.g_nuclear - AIM_G_PROTON) < 1e-6 &&
                 fabs(h1.gamma_mhz_per_t - 42.5774785) < 1e-3,
-                "CODATA-2018 1H isotope parameters")) return 0;
+                "CODATA-2022 1H isotope parameters")) return 0;
     if (!expect(aim_nuclear_isotope_lookup(1, 2, &h2) == AIM_OK &&
-                h2.two_spin_I == 2 && fabs(h2.g_nuclear - 0.8574382338) < 1e-6,
-                "CODATA-2018 2H (deuterium) isotope parameters")) return 0;
+                h2.two_spin_I == 2 && fabs(h2.g_nuclear - AIM_G_DEUTERON) < 1e-6,
+                "CODATA-2022 2H (deuterium) isotope parameters")) return 0;
     if (!expect(aim_nuclear_isotope_lookup(6, 0, &c13) == AIM_OK &&
                 c13.mass_number == 13 && c13.two_spin_I == 1,
                 "Default active Carbon isotope is 13C")) return 0;
@@ -212,7 +212,7 @@ static int test_nmr_j_h2_hd_h2o_and_abx_hook(aim_ctx *ctx)
                 p_rhf.J_iso_hz > 0.0 && p_gas.J_iso_hz > 0.0 &&
                 fabs(p_gas.J_fc_sd_cross_hz[0] + p_gas.J_fc_sd_cross_hz[4] + p_gas.J_fc_sd_cross_hz[8]) < 1e-10 &&
                 fabs(p_rhf.K_iso_si_1e19 - p_hd_rhf.K_iso_si_1e19) < 1e-6 &&
-                fabs((p_rhf.J_iso_hz / p_hd_rhf.J_iso_hz) - (5.5856946893 / 0.8574382338)) < 1e-5 &&
+                fabs((p_rhf.J_iso_hz / p_hd_rhf.J_iso_hz) - (AIM_G_PROTON / AIM_G_DEUTERON)) < 1e-5 &&
                 r_rhf.max_closure_error_hz < 1.0 && r_gas.max_closure_error_hz < 1.0;
     aim_wfn_destroy(h2_rhf);
     aim_wfn_destroy(h2_gas);
@@ -271,6 +271,6 @@ int main(void)
 
     aim_ctx_destroy(ctx);
     if (!ok) return 1;
-    printf("PASS: spin-pure GASSCF, CODATA-2018 isotopes, HSF EPR hyperfine, Ramsey J/K, and AB/ABX spectra verified.\n");
+    printf("PASS: spin-pure GASSCF, CODATA-2022 isotopes, HSF EPR hyperfine, Ramsey J/K, and AB/ABX spectra verified.\n");
     return 0;
 }

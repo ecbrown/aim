@@ -440,7 +440,7 @@ static void print_usage(FILE *fp)
             "  %s magnetic [--qc-current-moment <iso|zz> <native_field_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
             "  %s polarizability [--origin x,y,z] [--legacy <keith-response|all>] [--qc-polarizability <iso|zz> <native_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
             "  %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-bie] [--zero-ode] [--no-electric] [--origin-shift] [--bie-curvature]\n"
-            "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--rel] [--series] [--precision] [--codata 2018|2014] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
+            "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--rel] [--series] [--precision] [--codata 2018|2014|2022] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
             "  %s mcp | serve --port <PORT> [--once] [--file <path>]\n",
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
@@ -3373,6 +3373,24 @@ static int cli_verify_container(
     return failed;
 }
 
+/* A relativistic state that declares no speed of light is evaluated with aim's own c. Say so, once per command, with the
+ * value (CONVENTIONS.md Section 3.2); a state that declares c, a nonrelativistic one and an AIM-H5 (which records its
+ * c) need no notice. */
+static void cli_notice_assumed_c(const char *path)
+{
+    if (!path || (aim_has_hdf5() && aim_is_h5_file(path))) return;
+    int32_t relativistic = 0, declared = 1;
+    double c_au = 0.0;
+    if (aim_wfx_speed_of_light(path, &relativistic, &declared, &c_au) != AIM_OK || !relativistic || declared) return;
+    fprintf(stderr,
+            "NOTICE [SPEED OF LIGHT]: %s is a relativistic state that declares no speed of light; aim evaluates it\n"
+            "  with c = %.9f (1/alpha of CODATA %d). A calculation run with another c must declare it, in\n"
+            "  <Speed of Light au> or as the second field of <Relativistic Hamiltonian> (CONVENTIONS.md Section 3.2;\n"
+            "  version 0.0.1 assumed the CODATA 2018 value).\n",
+            path, c_au, (int)AIM_CODATA_EDITION);
+    fflush(stderr);
+}
+
 static int cmd_verify(int argc, char **argv)
 {
     int audit = 0;
@@ -3435,6 +3453,7 @@ static int cmd_verify(int argc, char **argv)
     const cli_qc_energy *qc = compare_energy ? &energy : NULL;
     int json = ends_with_ci(target, ".json");
     if (json || ends_with_ci(target, ".wfx") || ends_with_ci(target, ".wfn")) {
+        cli_notice_assumed_c(target);
         if (qc) {
             aim_ctx_destroy(vctx);
             fprintf(stderr, "ERROR: --qc-energy requires an AIM-H5 project with an integrated basin table\n");
@@ -4466,6 +4485,7 @@ static int cmd_inspect(int argc, char **argv)
         return 2;
     }
     const char *path = argv[2];
+    cli_notice_assumed_c(path);
     if (aim_has_hdf5() && aim_is_h5_file(path)) {
         aim_cli_summary sum;
         if (collect_summary(path, AIM_OK, &sum) == AIM_OK) {
@@ -4828,6 +4848,115 @@ static int cmd_transition(int argc, char **argv)
     return (rc == AIM_OK) ? 0 : 1;
 }
 
+static const char *cli_codata_name(int preset)
+{
+    return preset == AIM_ION_CONSTANTS_CODATA2014 ? "2014" : (preset == AIM_ION_CONSTANTS_CODATA2022 ? "2022" : "2018");
+}
+
+/* The text of a value lives in a ring of buffers so that one printf can take every value of a line; the command line
+ * is single threaded. */
+static char *cli_text_slot(size_t *cap)
+{
+    static char ring[16][48];
+    static unsigned next;
+    *cap = sizeof(ring[0]);
+    return ring[next++ % 16u];
+}
+
+/* An observable that a rung of a series does not compute is printed as n/a, never as nan. */
+static const char *cli_val(const char *fmt, double v)
+{
+    size_t cap;
+    char *out = cli_text_slot(&cap);
+    if (isnan(v)) (void)snprintf(out, cap, "n/a");
+    else (void)snprintf(out, cap, fmt, v);
+    return out;
+}
+
+/* value(u) in the notation of the CODATA listings: u, the standard uncertainty, to one significant digit rounded up,
+ * and the value to the decimal place of that digit, so that no digit is printed that the uncertainty does not
+ * support: +0.12(2) is 0.12 with a standard uncertainty of 0.02. No uncertainty (u <= 0) prints the value as it is. */
+static const char *cli_val_unc(double v, double u)
+{
+    size_t cap;
+    char *out = cli_text_slot(&cap);
+    if (isnan(v)) {
+        (void)snprintf(out, cap, "n/a");
+    } else if (!(u > 0.0) || !isfinite(u)) {
+        (void)snprintf(out, cap, "%+.4g", v);
+    } else {
+        int e = (int)floor(log10(u));
+        double unit = pow(10.0, (double)e);
+        double lead = ceil(u / unit - 1.0e-9);
+        if (lead > 9.5) { lead = 1.0; unit *= 10.0; ++e; }
+        int decimals = e < 0 ? (-e > 12 ? 12 : -e) : 0;
+        if (e > 0) v = round(v / unit) * unit; /* an uncertainty of tens or more leaves the units of the value open */
+        (void)snprintf(out, cap, "%+.*f(%.0f)", decimals, v, e < 0 ? lead : lead * unit);
+    }
+    return out;
+}
+
+/* A reference that does not exist for a constants set is not printed as nan */
+static void cli_ref_text(double v, const char *fmt, char *out, size_t cap)
+{
+    if (isnan(v)) (void)snprintf(out, cap, "none published for this set");
+    else (void)snprintf(out, cap, fmt, v);
+}
+
+/* The benchmark runs with the constants of its published references (CODATA 2018 by default); aim's own set is CODATA
+ * AIM_CODATA_EDITION. Its effect on the fundamental frequency is a second evaluation, printed on a line of its own.
+ *
+ * The shift is the difference of two evaluations, and a frequency is reproducible only to the rounding of the
+ * arithmetic: the energies near 0.6 Ha that the threaded BLAS and LAPACK return change in their last digits with the
+ * number of BLAS threads (by up to 4e-15 Ha), and nu01 = (E1 - E0) E_h/h with them by about 10 Hz of 6.6e13 Hz. An
+ * evaluation is bit-identical at fixed BLAS thread settings, so repeating it estimates nothing. The standard
+ * uncertainty of the shift is its standard deviation over BLAS thread settings, 0.013 kHz pooled over H2+ (6
+ * settings) and HD+ (3), rounded up to one digit (CONVENTIONS.md Section 3.1, exception 1). The convergence estimate
+ * of the runs, coarse against fine grid, is not a separate term: their shifts differ by 0.0205 kHz (H2+), as rounding
+ * alone would give. Only the nonrelativistic frequency carries the noise of the shift: the O(alpha^2) term of it does
+ * not change with the BLAS thread count and the O(alpha^3) term by 0.0004 kHz (standard deviation). */
+#define CLI_ION_SHIFT_UNC_KHZ 0.02
+
+typedef struct cli_codata_shift {
+    int32_t status;
+    double  total_khz, nr_khz, alpha2_khz;
+    double  unc_khz; /* standard uncertainty of total_khz and nr_khz */
+} cli_codata_shift;
+
+static void cli_codata_shift_eval(aim_ctx *ctx, int32_t is_hd, int preset, const aim_ion_precision_report *base,
+                                  cli_codata_shift *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->status = AIM_ERR_UNSUPPORTED; /* the set in use is aim's own: no shift to report */
+    if (preset == AIM_ION_CONSTANTS_CODATA2022) return;
+    aim_ion_precision_config cfg;
+    aim_ion_precision_report own;
+    aim_ion_precision_config_default(&cfg, is_hd);
+    cfg.constants_preset = AIM_ION_CONSTANTS_CODATA2022;
+    out->status = aim_eval_ion_precision_benchmark(ctx, &cfg, &own);
+    if (out->status != AIM_OK) return;
+    out->total_khz = (own.nu01_total_mhz - base->nu01_total_mhz) * 1.0e3;
+    out->nr_khz = (own.nu01_nr_mhz - base->nu01_nr_mhz) * 1.0e3;
+    out->alpha2_khz = (own.nu01_alpha2_total_mhz - base->nu01_alpha2_total_mhz) * 1.0e3;
+    out->unc_khz = CLI_ION_SHIFT_UNC_KHZ;
+}
+
+static void cli_codata_shift_print(int preset, const cli_codata_shift *s)
+{
+    if (s->status == AIM_ERR_UNSUPPORTED) return;
+    if (s->status != AIM_OK) {
+        printf("  Constants shift, CODATA %d minus CODATA %s: unavailable (benchmark status %d)\n",
+               (int)AIM_CODATA_EDITION, cli_codata_name(preset), (int)s->status);
+        return;
+    }
+    printf("  Constants shift, CODATA %d minus CODATA %s: nu01_total %s kHz (nu01_nr %s kHz, O(alpha^2) %+.3f kHz)\n"
+           "    (n) is the standard uncertainty of the difference of two evaluations: the rounding of the arithmetic,\n"
+           "    which changes with the BLAS thread count (set in the environment of the BLAS library;\n"
+           "    --threads does not change it)\n",
+           (int)AIM_CODATA_EDITION, cli_codata_name(preset), cli_val_unc(s->total_khz, s->unc_khz),
+           cli_val_unc(s->nr_khz, s->unc_khz), s->alpha2_khz);
+}
+
 static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
 {
     if (argc < 3) {
@@ -4839,8 +4968,8 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
     const char *neo_basis = "prot-sp-iso";
     const char *out_path = NULL;
     int use_eto = 0, use_neo = 0, use_rel = 0, do_series = 0, do_precision = 0, clamped = 1, clamped_set = 0;
-    int codata_preset = AIM_ION_CONSTANTS_CODATA2018;
-    double c_au = 137.035999084;
+    int codata_preset = AIM_ION_CONSTANTS_CODATA2018; /* the set of the published references (Korobov et al.) */
+    double c_au = AIM_C_AU;
     double ef[3] = {0.0, 0.0, 0.0}, bf[3] = {0.0, 0.0, 0.0};
     double R = 2.0;
     int r_set = 0, c_set = 0;
@@ -4857,10 +4986,11 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         else if (strcmp(argv[i], "--precision") == 0) do_precision = 1;
         else if (strcmp(argv[i], "--codata") == 0 && i + 1 < argc) {
             const char *yr = argv[++i];
-            if (strcmp(yr, "2018") == 0) codata_preset = AIM_ION_CONSTANTS_CODATA2018;
+            if (strcmp(yr, "2022") == 0) codata_preset = AIM_ION_CONSTANTS_CODATA2022;
+            else if (strcmp(yr, "2018") == 0) codata_preset = AIM_ION_CONSTANTS_CODATA2018;
             else if (strcmp(yr, "2014") == 0) codata_preset = AIM_ION_CONSTANTS_CODATA2014;
             else {
-                fprintf(stderr, "ERROR: --codata expects 2018 or 2014\n");
+                fprintf(stderr, "ERROR: --codata expects 2022, 2018 or 2014\n");
                 return 2;
             }
         }
@@ -4908,7 +5038,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
                    is_hd ? "HD+" : "H2+", rep.classical_R_bohr,
                    rep.classical_nuclei_z_bohr[0], rep.classical_nuclei_z_bohr[1],
                    rep.E_exp_ha, rep.R_exp_bohr, rep.nu01_exp_cm1);
-            printf("  Unavailable observables are printed as nan, unavailable CP counts and ranks as -1.\n");
+            printf("  Unavailable observables are printed as n/a, unavailable CP counts and ranks as -1.\n");
             printf("  Lab-Pinned GTO NEO-FCI (%s / %s): NR E0=%.8f Ha | positive-energy Dirac-Coulomb-Gaunt E0=%.8f Ha\n",
                    basis, neo_basis, rep.gto_neo_fci_nr_E0_ha, rep.gto_neo_fci_4c_E0_ha);
             printf("  Independent spin-averaged three-body Pauli benchmark, order alpha^2\n"
@@ -4922,22 +5052,26 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
                 const aim_h2p_series_rung *rg = &rep.rungs[r];
                 printf("  [%d] %-34s | Joint=%d | E0=%.8f Ha (|dE_exp|=%.2e Ha, %.3f cm^-1) | <R>=%.5f <1/R>=%.5f\n"
                        "      Expectation: %s\n"
-                       "      JointCP(R*=%.5f, ze*=%.5f, rank=%d, sig=%d) joint(NA=%.6f NB=%.6f dN=%.3e) | CompLine(NA=%.6f NB=%.6f zBCP=%.5f)\n"
-                       "      SpaceCP={%d,%d,%d,%d} | Spacetime(statRank=%d, evtRank=%d, evtSig=%d) | Stark c2_ex=%.4f c2_mod=%.4f shiftErr=%.2e | NMR(%.3f, %.3f) ppm\n",
+                       "      JointCP(R*=%s, ze*=%s, rank=%d, sig=%d) joint(NA=%s NB=%s dN=%s) | CompLine(NA=%s NB=%s zBCP=%s)\n"
+                       "      SpaceCP={%d,%d,%d,%d} | Spacetime(statRank=%d, evtRank=%d, evtSig=%d) | Stark c2_ex=%s c2_mod=%s shiftErr=%s | NMR(%s, %s) ppm\n",
                        r, rg->label, rg->is_joint_manifold, rg->E0_ha, rg->abs_err_vs_exp_ha, rg->abs_err_vs_exp_cm1,
                        rg->exp_R_bohr, rg->exp_inv_R_au, rg->expectation_definition,
-                       rg->joint_R_star_bohr, rg->joint_ze_rel_star_bohr, rg->joint_hess_rank, rg->joint_hess_sig,
-                       rg->joint_N_A, rg->joint_N_B, rg->joint_delta_N_BA,
-                       rg->comp_line_N_A, rg->comp_line_N_B, rg->comp_line_z_bcp_bohr,
+                       cli_val("%.5f", rg->joint_R_star_bohr), cli_val("%.5f", rg->joint_ze_rel_star_bohr),
+                       rg->joint_hess_rank, rg->joint_hess_sig,
+                       cli_val("%.6f", rg->joint_N_A), cli_val("%.6f", rg->joint_N_B), cli_val("%.3e", rg->joint_delta_N_BA),
+                       cli_val("%.6f", rg->comp_line_N_A), cli_val("%.6f", rg->comp_line_N_B),
+                       cli_val("%.5f", rg->comp_line_z_bcp_bohr),
                        rg->space_cp_nbrc[0], rg->space_cp_nbrc[1], rg->space_cp_nbrc[2], rg->space_cp_nbrc[3],
                        rg->spacetime_stationary_rank4, rg->spacetime_event_rank4, rg->spacetime_event_sig4,
-                       rg->stark_c2_exact_par, rg->stark_c2_model_par, rg->origin_shift_10bohr_err,
-                       rg->nmr_sigma_A_ppm, rg->nmr_sigma_B_ppm);
-                printf("      nu01=%.4f cm^-1 | coherent event time=%.8g au, midpoint z=%.8g bohr, gap=%.8g Ha\n"
-                       "      Shielding contributions (ppm): diamagnetic=(%.6f, %.6f), clamped electronic=(%.6f, %.6f)\n",
-                       rg->nu01_cm1, rg->spacetime_event_txyz[0], rg->spacetime_event_txyz[3], rg->spacetime_gap_ha,
-                       rg->nmr_sigma_dia_A_ppm, rg->nmr_sigma_dia_B_ppm, rg->nmr_sigma_clamped_A_ppm,
-                       rg->nmr_sigma_clamped_B_ppm);
+                       cli_val("%.4f", rg->stark_c2_exact_par), cli_val("%.4f", rg->stark_c2_model_par),
+                       cli_val("%.2e", rg->origin_shift_10bohr_err),
+                       cli_val("%.3f", rg->nmr_sigma_A_ppm), cli_val("%.3f", rg->nmr_sigma_B_ppm));
+                printf("      nu01=%s cm^-1 | coherent event time=%s au, midpoint z=%s bohr, gap=%s Ha\n"
+                       "      Shielding contributions (ppm): diamagnetic=(%s, %s), clamped electronic=(%s, %s)\n",
+                       cli_val("%.4f", rg->nu01_cm1), cli_val("%.8g", rg->spacetime_event_txyz[0]),
+                       cli_val("%.8g", rg->spacetime_event_txyz[3]), cli_val("%.8g", rg->spacetime_gap_ha),
+                       cli_val("%.6f", rg->nmr_sigma_dia_A_ppm), cli_val("%.6f", rg->nmr_sigma_dia_B_ppm),
+                       cli_val("%.6f", rg->nmr_sigma_clamped_A_ppm), cli_val("%.6f", rg->nmr_sigma_clamped_B_ppm));
             }
             {
                 aim_ion_precision_config pcfg;
@@ -4946,13 +5080,15 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
                 pcfg.constants_preset = codata_preset;
                 if (aim_eval_ion_precision_benchmark(sctx, &pcfg, &prep) == AIM_OK) {
                     const aim_ion_level_report *l0 = &prep.levels[0], *l1 = &prep.levels[1];
+                    char korobov_text[64];
+                    cli_ref_text(prep.nu01_diff_korobov_mhz, "%+.4f MHz", korobov_text, sizeof(korobov_text));
                     printf("  Three-body QED precision benchmark (Rows 1-3, CODATA %s)\n"
                            "    Row 1 NR (v=0,1): E0=%.12f Ha, E1=%.12f Ha | nu01_nr=%.4f MHz (%.6f cm^-1)\n"
                            "      Closures v=0: N=(%.6f, %.6f) sum=%.12f | L_tot(IAS)=%.3e Ha | 2T+V=%.3e Ha | <R>=%.6f <1/R>=%.6f (gap=%.6f)\n"
                            "    Row 2 O(alpha^2): delta(A,B)=(%.8f, %.8f) | <p_e^4>=%.6f | -E_a2=%+.7f cm^-1 | nu01_a2=%.4f MHz (FNS=%.4f MHz)\n"
                            "    Row 3 O(alpha^3+): dynamic 3-body beta(0,1)=(%.7f, %.7f) vs fixed-nuc %.7f | chi_pair sum-tot=%.2e\n"
-                           "      Araki-Sucher Q(IBP)=(%.6f, %.6f) | ball_diff=%.2e | nu01_tot=%.4f MHz (diff Korobov=%+.4f MHz, exp=%+.4f MHz)\n",
-                           codata_preset == AIM_ION_CONSTANTS_CODATA2014 ? "2014" : "2018",
+                           "      Araki-Sucher Q(IBP)=(%.6f, %.6f) | ball_diff=%.2e | nu01_tot[CODATA %s]=%.4f MHz (diff Korobov: %s, exp=%+.4f MHz)\n",
+                           cli_codata_name(codata_preset),
                            l0->energy_nr_au, l1->energy_nr_au, prep.nu01_nr_mhz,
                            (l1->energy_nr_au - l0->energy_nr_au) * prep.ha_to_cm1,
                            l0->electron_norm_omega[0], l0->electron_norm_omega[1], l0->electron_norm_sum,
@@ -4963,7 +5099,10 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
                            l0->bethe_lnk0_3body, l1->bethe_lnk0_3body, l0->bethe_lnk0_fixed_control,
                            l0->bethe_chi_pair_residual,
                            l0->araki_q_ea_ibp, l0->araki_q_eb_ibp, l0->araki_ball_regulator_diff,
-                           prep.nu01_total_mhz, prep.nu01_diff_korobov_mhz, prep.nu01_diff_exp_mhz);
+                           cli_codata_name(codata_preset), prep.nu01_total_mhz, korobov_text, prep.nu01_diff_exp_mhz);
+                    cli_codata_shift shift;
+                    cli_codata_shift_eval(sctx, is_hd, codata_preset, &prep, &shift);
+                    cli_codata_shift_print(codata_preset, &shift);
                 }
             }
         }
@@ -4990,14 +5129,15 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         aim_ion_precision_config_default(&pcfg, is_hd);
         pcfg.constants_preset = codata_preset;
         int32_t rc_p = aim_eval_ion_precision_benchmark(pctx, &pcfg, &prep);
+        cli_codata_shift shift;
+        if (rc_p == AIM_OK) cli_codata_shift_eval(pctx, is_hd, codata_preset, &prep, &shift);
         aim_ctx_destroy(pctx);
         if (rc_p != AIM_OK) {
             fprintf(stderr, "ERROR: %s precision benchmark failed (rc=%d)\n", spec, (int)rc_p);
             return 1;
         }
         printf("AIM Three-Body Precision QED Benchmark: %s (CODATA %s)\n",
-               is_hd ? "HD+" : "H2+",
-               codata_preset == AIM_ION_CONSTANTS_CODATA2014 ? "2014" : "2018");
+               is_hd ? "HD+" : "H2+", cli_codata_name(codata_preset));
         printf("  Masses (m_e=1): m_A=%.8f, m_B=%.8f | alpha^-1=%.9f | R_inf=%.4f MHz\n",
                prep.m_a_au, prep.m_b_au, prep.alpha_inv, prep.rydberg_mhz);
         printf("  Max IAS collocation mass-conormal flux residual: %.3e\n", prep.ias_max_flux_residual);
@@ -5039,8 +5179,13 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
                    l->topo_comp_clamped_e_au, l->topo_comp_r_cl_bohr);
         }
         printf("  Fundamental Transition (J=0, v=0 -> 1) Order-by-Order [MHz | kHz]:\n");
-        printf("    NR          : %15.4f MHz (ref %.4f, err %+.4f MHz)\n",
-               prep.nu01_nr_mhz, prep.nu01_nr_ref_mhz, prep.nu01_nr_mhz - prep.nu01_nr_ref_mhz);
+        char nr_ref_text[64], nr_err_text[64], tot_ref_text[64], tot_err_text[64];
+        cli_ref_text(prep.nu01_nr_ref_mhz, "%.4f", nr_ref_text, sizeof(nr_ref_text));
+        cli_ref_text(prep.nu01_nr_mhz - prep.nu01_nr_ref_mhz, "%+.4f MHz", nr_err_text, sizeof(nr_err_text));
+        cli_ref_text(prep.nu01_korobov_ref_mhz, "%.4f", tot_ref_text, sizeof(tot_ref_text));
+        cli_ref_text(prep.nu01_diff_korobov_mhz, "%+.4f MHz", tot_err_text, sizeof(tot_err_text));
+        printf("    NR [CODATA %s]: %15.4f MHz (ref %s, err %s)\n",
+               cli_codata_name(codata_preset), prep.nu01_nr_mhz, nr_ref_text, nr_err_text);
         printf("    O(alpha^2)  : %+15.4f MHz (pure=%.4f kHz, FNS=%.4f kHz)\n",
                prep.nu01_alpha2_total_mhz, prep.nu01_alpha2_mhz * 1.0e3, prep.nu01_alpha2_fns_mhz * 1.0e3);
         printf("    O(alpha^3)  : %+15.4f MHz (SE+VP=%.4f kHz, recoil=%.4f kHz; fixed-BL ctrl=%.4f kHz)\n",
@@ -5049,9 +5194,10 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
                prep.nu01_alpha3_bethe_fixed_ctrl_mhz * 1.0e3);
         printf("    O(alpha^4..6): a4=%+.4f kHz, a5=%+.4f kHz, a6=%+.4f kHz\n",
                prep.nu01_alpha4_mhz * 1.0e3, prep.nu01_alpha5_mhz * 1.0e3, prep.nu01_alpha6_mhz * 1.0e3);
-        printf("    TOTAL       : %15.4f MHz (Korobov=%.4f diff=%+.4f MHz | Exp=%.4f diff=%+.4f MHz)\n",
-               prep.nu01_total_mhz, prep.nu01_korobov_ref_mhz, prep.nu01_diff_korobov_mhz,
+        printf("    TOTAL [CODATA %s]: %15.4f MHz (Korobov=%s diff=%s | Exp=%.4f diff=%+.4f MHz)\n",
+               cli_codata_name(codata_preset), prep.nu01_total_mhz, tot_ref_text, tot_err_text,
                prep.nu01_exp_ref_mhz, prep.nu01_diff_exp_mhz);
+        cli_codata_shift_print(codata_preset, &shift);
         return 0;
     }
     int32_t nat = 2, net_chg = 0, mult = 2;
@@ -5063,7 +5209,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         return 1;
     }
     Z[0] = 1.0; Z[1] = 1.0;
-    mass[0] = 1836.15267343; mass[1] = 1836.15267343;
+    mass[0] = AIM_M_PROTON_AU; mass[1] = AIM_M_PROTON_AU;
     xyz[2] = -0.5 * R; xyz[5] = 0.5 * R;
     int preset = 0;
 
@@ -5074,11 +5220,11 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         preset = 1; nat = 2; Z[0] = 1.0; Z[1] = 1.0; net_chg = 1; mult = 2;
     } else if (strcmp(spec, "d2+") == 0 || strcmp(spec, "D2+") == 0) {
         preset = 1; nat = 2; Z[0] = 1.0; Z[1] = 1.0;
-        mass[0] = mass[1] = 3670.48296788; net_chg = 1; mult = 2;
+        mass[0] = mass[1] = AIM_M_DEUTERON_AU; net_chg = 1; mult = 2;
         if (!clamped_set) clamped = 0;
     } else if (strcmp(spec, "hd+") == 0 || strcmp(spec, "HD+") == 0) {
         preset = 1; nat = 2; Z[0] = 1.0; Z[1] = 1.0;
-        mass[0] = 1836.15267343; mass[1] = 3670.48296788; net_chg = 1; mult = 2;
+        mass[0] = AIM_M_PROTON_AU; mass[1] = AIM_M_DEUTERON_AU; net_chg = 1; mult = 2;
         if (!clamped_set) clamped = 0;
     } else if (strcmp(spec, "h2") == 0 || strcmp(spec, "H2") == 0) {
         preset = 1; nat = 2; Z[0] = 1.0; Z[1] = 1.0; net_chg = 0; mult = 1;
@@ -5331,7 +5477,8 @@ static int cmd_magnetic(int argc, char **argv)
             double regional = 0.0;
             for (int32_t a = 0; a < nat; ++a)
                 regional += zz ? ats[a].chi_zz_total_au : ats[a].chi_iso_total_au;
-            double c2 = AIM_C_AU * AIM_C_AU;
+            const double c_state = aim_wfn_speed_of_light(w); /* the c of the state the response was computed with */
+            double c2 = c_state * c_state;
             double molecular = c2 * (zz ? rep.chi_zz_mol_au : rep.chi_iso_mol_au);
             regional *= c2;
             double residuals[3];

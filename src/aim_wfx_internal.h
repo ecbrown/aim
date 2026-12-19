@@ -11,7 +11,6 @@
 #include "aim_internal.h"
 
 #define AIM_WFX_PI 3.14159265358979323846
-#define AIM_FS_PER_AU 0.024188843265857
 
 typedef struct aim_em_target {
     double *efield;

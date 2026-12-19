@@ -1409,8 +1409,9 @@ static void aim_wfx_apply_pair_rule(aim_wfn *wfn, const char *buf)
     aim_wfn_mark_pair_unavailable_reason(wfn, reason);
 }
 
-/* DIRAC can put c in the Hamiltonian header; structured HDF5 exports put it in its own tag. */
-AIM_INTERNAL int32_t aim_wfx_hamiltonian_c_light(const char *buf, double *c_out)
+/* DIRAC can put c in the Hamiltonian header; structured HDF5 exports put it in its own tag. declared_out (nullable)
+ * tells whether the text states c at all; when it does not, c is AIM_C_AU. */
+static int32_t aim_wfx_c_light_scan(const char *buf, double *c_out, int32_t *declared_out)
 {
     if (!buf || !c_out) return AIM_ERR_ARG;
     double c = 0.0;
@@ -1435,8 +1436,38 @@ AIM_INTERNAL int32_t aim_wfx_hamiltonian_c_light(const char *buf, double *c_out)
             (c > 0.0 && c != v)) return AIM_ERR_PARSE;
         c = v;
     }
+    if (declared_out) *declared_out = c > 0.0 ? 1 : 0;
     *c_out = c > 0.0 ? c : AIM_C_AU;
     return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_wfx_hamiltonian_c_light(const char *buf, double *c_out)
+{
+    return aim_wfx_c_light_scan(buf, c_out, NULL);
+}
+
+double aim_wfn_speed_of_light(const aim_wfn *wfn)
+{
+    return wfn ? aim_wfn_c_au(wfn) : 0.0;
+}
+
+int32_t aim_wfx_speed_of_light(const char *path, int32_t *relativistic_out, int32_t *declared_out, double *c_au_out)
+{
+    if (!path) return AIM_ERR_ARG;
+    size_t len = 0;
+    int32_t st = AIM_OK;
+    char *buf = aim_wfx_read_entire_file(path, &len, &st);
+    if (!buf) return st != AIM_OK ? st : AIM_ERR_IO;
+    double c = 0.0;
+    int32_t declared = 0;
+    int32_t rc = aim_wfx_c_light_scan(buf, &c, &declared);
+    if (rc == AIM_OK) {
+        if (relativistic_out) *relativistic_out = aim_wfx_is_spinor(buf) ? 1 : 0;
+        if (declared_out) *declared_out = declared;
+        if (c_au_out) *c_au_out = c;
+    }
+    free(buf);
+    return rc;
 }
 
 /* Four-component data, labelled or present. A 4C label without small-component functions still holds the large

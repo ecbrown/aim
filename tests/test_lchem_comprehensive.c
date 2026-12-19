@@ -102,7 +102,7 @@ static const char *LCHEM_MC_WFX =
     " H_prot\n"
     "</Species Symbol>\n"
     "<Species Mass Me>\n"
-    " 1836.15267343\n"
+    " 1836.15267343\n" /* host-declared */
     "</Species Mass Me>\n"
     "<Species Charge>\n"
     " 1.0\n"
@@ -143,7 +143,7 @@ static const char *LCHEM_MC_WFX =
     " D_deut\n"
     "</Species Symbol>\n"
     "<Species Mass Me>\n"
-    " 3670.48296788\n"
+    " 3670.48296788\n" /* host-declared */
     "</Species Mass Me>\n"
     "<Species Charge>\n"
     " 1.0\n"
@@ -219,7 +219,7 @@ static int build_4c_kitchen_wfx(const char *path)
         "<Field Gauge Origin>\n 0.1 -0.2 0.3\n</Field Gauge Origin>\n"
         "<London GIAO Flag>\n 1\n</London GIAO Flag>\n"
         "<Relativistic 4c and X2C Spinor Blocks>\n"
-        "<Relativistic Hamiltonian>\n 4C-DCB 137.035999084\n</Relativistic Hamiltonian>\n"
+        "<Relativistic Hamiltonian>\n 4C-DCB 137.035999084\n</Relativistic Hamiltonian>\n" /* host-declared */
         "<Nuclear Charge Distribution>\n GAUSSIAN\n</Nuclear Charge Distribution>\n"
         "<Nuclear Gaussian Exponents>\n 5.0E+08 2.0E+09\n</Nuclear Gaussian Exponents>\n"
         "<Kramers Symmetry Mode>\n KR\n</Kramers Symmetry Mode>\n"

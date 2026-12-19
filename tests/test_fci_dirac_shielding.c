@@ -118,7 +118,7 @@ static double exact_shielding(double charge, double c)
 
 int main(void)
 {
-    const double c = 137.035999084;
+    const double c = AIM_C_AU;
     const double charge[] = {1.0, 2.0, 10.0};
     const double tolerance_ppm[] = {5e-7, 4e-6, 3e-4};
     for (size_t j = 0; j < sizeof(charge) / sizeof(*charge); ++j) {

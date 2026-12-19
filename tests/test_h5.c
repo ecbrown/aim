@@ -921,7 +921,7 @@ int main(void)
             "<Coordinate Frame>\n body_frame\n</Coordinate Frame>\n"
             "<RDM Normalization>\n PARTICLE_COUNTING\n</RDM Normalization>\n"
             "<Quantum Species>\n<Species Symbol>\n p+\n</Species Symbol>\n"
-            "<Species Mass Me>\n 1836.15267343\n</Species Mass Me>\n"
+            "<Species Mass Me>\n 1836.15267343\n</Species Mass Me>\n" /* host-declared */
             "<Species Charge>\n 1.0\n</Species Charge>\n<Species Spin>\n 0.5\n</Species Spin>\n"
             "<Species Statistics>\n FERMION\n</Species Statistics>\n"
             "<Species Particle Count>\n 1.0\n</Species Particle Count>\n"
@@ -1505,7 +1505,7 @@ int main(void)
                 "<PGA Extended WFX Version>\n PGA-WFX-2.0  test\n</PGA Extended WFX Version>\n"
                 "<Relativistic 4c and X2C Spinor Blocks>\n"
                 "<Relativistic Hamiltonian>\n DIRAC-COULOMB\n</Relativistic Hamiltonian>\n"
-                "<Speed of Light au>\n 137.035999084\n</Speed of Light au>\n"
+                "<Speed of Light au>\n 137.035999084\n</Speed of Light au>\n" /* host-declared */
                 "<Small Component Primitive Count>\n 1\n</Small Component Primitive Count>\n"
                 "<Small Component Primitive Centers>\n 1\n</Small Component Primitive Centers>\n"
                 "<Small Component Primitive Types>\n 2\n</Small Component Primitive Types>\n"

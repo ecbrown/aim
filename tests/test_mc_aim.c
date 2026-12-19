@@ -92,9 +92,9 @@ static void build_h2p_electronic_wfx(const char *path)
     const double ae = 0.65;
     const double s12_e = exp(-0.5 * ae * R * R);
     const double ce = pow(2.0 * ae / 3.14159265358979323846, 0.75) / sqrt(2.0 * (1.0 + s12_e));
-    /* Nuclear protons H (mass 1836.15267343) and D (mass 3670.48296788) at x = +/- 1.0 bohr */
-    const double mH = 1836.15267343;
-    const double mD = 3670.48296788;
+    /* Nuclear protons H and D at x = +/- 1.0 bohr, with the masses the state declares below */
+    const double mH = 1836.15267343; /* host-declared */
+    const double mD = 3670.48296788; /* host-declared */
     const double aH = 8.0;
     const double aD = 12.0;
     const double cH = pow(2.0 * aH / 3.14159265358979323846, 0.75);
@@ -205,7 +205,7 @@ static int build_ea_pair_wfx(char *buf, size_t capacity, const double pair[16])
         "<RDM Normalization>\n PARTICLE_COUNTING\n</RDM Normalization>\n"
         "<Quantum Species>\n"
         "<Species Symbol>\n H\n</Species Symbol>\n"
-        "<Species Mass Me>\n 1836.15267343\n</Species Mass Me>\n"
+        "<Species Mass Me>\n 1836.15267343\n</Species Mass Me>\n" /* host-declared */
         "<Species Charge>\n 1.0\n</Species Charge>\n"
         "<Species Spin>\n 0.5\n</Species Spin>\n"
         "<Species Statistics>\n FERMION\n</Species Statistics>\n"
@@ -404,7 +404,7 @@ static void test_wfx_parse_eval_and_basins(aim_ctx *ctx)
     check_cond(info.has_electrons == 1 && info.n_quantum_species == 2 && info.total_species == 3,
                "total species count == 3 (e, H, D)");
     check_cond(fabs(info.n_electrons - 1.0) < 1e-12, "electronic N == 1");
-    double expected_gamma_tr = 1.0 + 1.0 / 1836.15267343 + 1.0 / 3670.48296788;
+    double expected_gamma_tr = 1.0 + 1.0 / 1836.15267343 + 1.0 / 3670.48296788; /* host-declared */
     check_cond(fabs(info.tr_gamma_mc - expected_gamma_tr) < 1e-13, "analytic Tr(Gamma_MC) exact");
 
     aim_mc_species_info spH, spD;
