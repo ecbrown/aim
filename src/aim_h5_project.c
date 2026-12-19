@@ -699,6 +699,7 @@ int32_t aim_h5_write_aom(
         }
     }
     if (gaom >= 0) H5Gclose(gaom);
+    if (ok) aim_h5_label_aom_outputs(-1, mol); /* integrals/atomic_overlap */
     aim_h5_close_mol_handles(fid, mol, close_mol, gint);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
@@ -1183,6 +1184,7 @@ static int32_t aim_h5_write_basins_with_energy_errors(
     if (ok && aim_h5_h5_link_exists(g_aim, "iqa"))
         ok = H5Ldelete(g_aim, "iqa", H5P_DEFAULT) >= 0; /* pre-0.0.2 name of the same group */
     if (gbas >= 0) H5Gclose(gbas);
+    if (ok) aim_h5_label_aom_outputs(g_aim, mol); /* lambda_loc where it is not NaN */
     aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
@@ -1459,6 +1461,7 @@ int32_t aim_h5_write_bie(const char *h5_path, const aim_h5_bie_data *bie)
     }
 
     if (gbie >= 0) H5Gclose(gbie);
+    if (ok) aim_h5_label_aom_outputs(g_aim, mol); /* 4c_lambda_loc where it is not NaN */
     aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
@@ -2800,6 +2803,7 @@ static int32_t aim_h5_write_4c_extra_bie(
             }
             H5Gclose(gbie);
         }
+        if (rc == AIM_OK) aim_h5_label_aom_outputs(g_aim, mol); /* 4c_delta_ab */
     }
     aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
     aim_h5_silence_h5_errors_end(old_func, old_client);

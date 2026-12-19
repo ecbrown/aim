@@ -1432,6 +1432,11 @@ done:
     return rc;
 }
 
+const char *aim_aom_status(void)
+{
+    return AIM_AOM_STATUS;
+}
+
 static int32_t aim_aom_integrate(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -2696,6 +2701,7 @@ int32_t aim_h5_write_localization_and_aromaticity(
         }
     }
 
+    if (ok) aim_h5_label_aom_outputs(g_aim, mol);
     aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();

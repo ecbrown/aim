@@ -65,7 +65,7 @@ typedef struct aim_atom_result {
     double  V_BIE;            /* local 3D punctured-Maxwell potential energy; NaN unless BIE was requested */
     double  E_BIE;            /* G(Omega_A) + V_BIE(Omega_A); NaN unless BIE was requested */
     double  dV_surf;          /* interatomic Maxwell surface flux across partial Omega_A */
-    double  lambda_loc;       /* AOM/2-RDM localization index lambda(A); NaN when unavailable */
+    double  lambda_loc;       /* AOM/2-RDM localization index lambda(A); NaN when unavailable; AIM_AOM_STATUS (observables.h) */
 } aim_atom_result;
 
 #ifdef __cplusplus

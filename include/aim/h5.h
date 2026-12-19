@@ -148,6 +148,27 @@ AIM_API int32_t aim_h5_read_aom(
     double *aom_re_out,
     double *aom_im_out);
 
+/* The status of the AOM-derived outputs that a result file holds (AIM_AOM_STATUS, include/aim/observables.h): one entry per
+ * quantity group present: "aom_matrices" (the AOM, /aim/localization/aom and /integrals/atomic_overlap), "localization"
+ * (lambda, percent_loc, variance, AOM quadrupoles), "delocalization" (delta, deloc_total), "xc_pairs" (V_xc(A,B)),
+ * "aromaticity" (the ring indices), "basin_lambda" (/aim/basins/lambda_loc where it is not NaN) and "four_component_aom"
+ * (/aim/bie/4c_lambda_loc and 4c_delta_ab). The status is the string attribute "status" of each dataset, written by whatever
+ * wrote the dataset; for a file that does not record it, recorded is 0 and status is that of the library that reads the file.
+ * groups_out may be NULL (only *n_groups_out is set); more groups than max_groups are counted, not stored. A file without
+ * AOM-derived outputs gives AIM_OK and no groups. AIM_ERR_UNSUPPORTED without HDF5. */
+#define AIM_H5_AOM_STATUS_MAX 16
+typedef struct aim_h5_aom_status_group {
+    char    name[32];       /* the quantity group */
+    char    status[96];     /* the status that the file records for it */
+    char    datasets[256];  /* the datasets it covers, comma separated, as paths below the molecule group */
+    int32_t recorded;       /* 1: the file carries the status attribute; 0: it does not */
+} aim_h5_aom_status_group;
+AIM_API int32_t aim_h5_read_aom_status(
+    const char *h5_path,
+    int32_t max_groups,
+    aim_h5_aom_status_group *groups_out,
+    int32_t *n_groups_out);
+
 /* Compute exact analytical McMurchie-Davidson 1e (S, T, V_ne, H_core = T + V_ne, V_nn) and optional 2e
  * integrals (screened at tau, stored as dense or 8-fold sparse_coo) from wfn into /integrals of h5_path. */
 AIM_API int32_t aim_h5_populate_md_integrals(

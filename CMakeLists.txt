@@ -1544,6 +1544,13 @@ add_dependencies(test_mcp_state_c aim_cli)
 # The Hermite tables of the spin-dipole and paramagnetic spin-orbit integrals are read as they were generated
 aim_add_c_test_pair(c_hyperfine_layout hyperfine_layout)
 
+# Every AOM-derived output is labelled approximate in 0.0.2: the library and the file in both builds, the command line in the modular one
+if(AIM_HDF5_FOUND)
+  aim_add_c_test_pair(c_aom_status aom_status)
+  target_compile_definitions(test_aom_status_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+  add_dependencies(test_aom_status_c aim_cli)
+endif()
+
 # Symmetry items H and D: the orbital-space representation of the point group, its certificate, and the AOM and the response from it
 add_executable(test_sym_orbital_c tests/test_sym_orbital.c)
 target_link_libraries(test_sym_orbital_c PRIVATE aim_static)

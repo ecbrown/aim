@@ -64,7 +64,26 @@ AIM_API int32_t aim_eval_observables_batch(
     int32_t include_esp,
     aim_point_observables *out);
 
-/* Per-basin Atomic Overlap Matrix (AOM) & Fermion Localization / Delocalization summary. */
+/* Status of every AOM-derived output in 0.0.2.
+ *
+ * What is built from the atomic overlap matrices (the AOM and its populations, lambda(A), delta(A,B), the AOM quadrupoles,
+ * V_xc(A,B), the ring indices, the four-component lambda and delta, the basin-resolved terms of the NMR couplings that are
+ * traced with the AOM, and the AOM weights of the GASSCF active-space plan) is an approximation: the quadrature of an integrand
+ * that is discontinuous at the zero-flux surfaces has no error estimate in this release. The adaptive quadrature with an error
+ * estimate is a 0.0.2.x item. Every such output is labelled with this string: in the summary lines of the command line, in the
+ * JSON ("approximation", one field per quantity group), and as the attribute "status" of the datasets of the .aimh5
+ * (aim_h5_read_aom_status lists them). Nothing is changed numerically.
+ *
+ * Measured scatter (native RHF, default settings), the only bound there is until there is an estimate:
+ *   - between the quadrature tolerance settings 1e-3, 1e-4 and 1e-5 of the same run (water, methane) a population changes by
+ *     up to 1.5e-2 (1.3e-2 on the symmetric grids), lambda(A) by up to 1.3e-2 and delta(A,B) by up to 1.7e-3;
+ *   - against --symmetry off, which tunes its own grid, the populations differ by 5.4e-4 (water), 1.5e-3 (ammonia) and
+ *     5.8e-3 (methane), lambda(A) by 5.8e-4, 1.6e-3 and 4.7e-3, and delta(A,B) by 3.6e-5 to 5.6e-4;
+ *   - on the same grid, with and without the symmetry reduction of the AOM, they agree to 1e-13. */
+#define AIM_AOM_STATUS "approximate: no error estimate in 0.0.2"
+AIM_API const char *aim_aom_status(void);
+
+/* Per-basin Atomic Overlap Matrix (AOM) & Fermion Localization / Delocalization summary. All of it carries AIM_AOM_STATUS. */
 typedef struct aim_aom_atom_result {
     int32_t atom_index;
     double  N;                     /* basin population N(Omega_A) from AOM trace */
