@@ -344,7 +344,9 @@ static void aim_wfx_write_freq_section(
 
 static void aim_wfx_write_em_and_meta(aim_wfx_output *out, const aim_wfn *wfn)
 {
-    if (wfn->c_light > 0.0 && wfn->c_light != AIM_C_AU) {
+    /* The speed of light the state was evaluated with is always written, equal to aim's default or not, so that the
+     * meaning of the file does not depend on the default of the program that reads it (CONVENTIONS.md Section 3.2) */
+    if (wfn->c_light > 0.0) {
         aim_wfx_output_printf(out, "<Speed of Light au>\n %.17g\n</Speed of Light au>\n", wfn->c_light);
     }
     int any_eb = 0;

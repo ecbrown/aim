@@ -4707,7 +4707,8 @@ static int cmd_magnetic(int argc, char **argv)
             double regional = 0.0;
             for (int32_t a = 0; a < nat; ++a)
                 regional += zz ? ats[a].chi_zz_total_au : ats[a].chi_iso_total_au;
-            double c2 = AIM_C_AU * AIM_C_AU;
+            const double c_state = aim_wfn_speed_of_light(w); /* the c of the state the response was computed with */
+            double c2 = c_state * c_state;
             double molecular = c2 * (zz ? rep.chi_zz_mol_au : rep.chi_iso_mol_au);
             regional *= c2;
             double residuals[3];

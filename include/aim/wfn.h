@@ -729,6 +729,12 @@ AIM_API int32_t aim_wfx_append_frame(
 
 AIM_API int32_t aim_wfn_nao(const aim_wfn *wfn);
 AIM_API int32_t aim_wfn_natoms(const aim_wfn *wfn);
+
+/* The speed of light, in atomic units, that the state is evaluated with: the value that the state declares (the second
+ * field of <Relativistic Hamiltonian>, <Speed of Light au>, /system/c_au of an aimh5, or a model c of aim's own
+ * calculation) and AIM_C_AU for one that declares none. 0.0 for a NULL handle. Never replaced by AIM_C_AU inside aim
+ * when the state declares another value (CONVENTIONS.md Section 3.2). */
+AIM_API double aim_wfn_speed_of_light(const aim_wfn *wfn);
 AIM_API double  aim_wfn_nelec(const aim_wfn *wfn);
 AIM_API void    aim_wfn_destroy(aim_wfn *wfn);
 

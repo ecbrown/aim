@@ -1300,10 +1300,11 @@ int32_t aim_eval_epr_hyperfine(
     }
 
     const int sd_idx[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
-    const double base_dip = (AIM_G_ELECTRON / (4.0 * AIM_C_AU * AIM_C_AU * AIM_M_PROTON_AU))
+    const double c_state = aim_wfn_c_au(wfn); /* the speed of light of the state, declared or aim's default */
+    const double base_dip = (AIM_G_ELECTRON / (4.0 * c_state * c_state * AIM_M_PROTON_AU))
                           * AIM_HARTREE_TO_MHZ / (double)two_S;
-    const double pref_pso_2nd = -(1.0 / (AIM_C_AU * AIM_C_AU * AIM_M_PROTON_AU))
-                              * (1.0 / (4.0 * AIM_C_AU * AIM_C_AU))
+    const double pref_pso_2nd = -(1.0 / (c_state * c_state * AIM_M_PROTON_AU))
+                              * (1.0 / (4.0 * c_state * c_state))
                               * AIM_HARTREE_TO_MHZ / (double)two_S;
 
     double max_closure = 0.0, max_hsf_err = 0.0;

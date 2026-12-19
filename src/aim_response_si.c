@@ -508,6 +508,10 @@ int32_t aim_eval_state_interaction(
     if (!isfinite(delta_E_au) || (tdm_ao_opt && delta_E_au <= 0.0)) return AIM_ERR_ARG;
     const aim_wfn *w1 = wfn_1 ? wfn_1 : wfn_0;
     if (w1->nao != wfn_0->nao || w1->n_atoms != wfn_0->n_atoms) return AIM_ERR_ARG;
+    /* the magnetic transition moment m = <0|L|1> / (2c) uses the speed of light of the states; two states that declare
+     * different values have no common transition operator */
+    const double c_au = aim_wfn_c_au(wfn_0);
+    if (aim_wfn_c_au(w1) != c_au) return AIM_ERR_ARG;
     if (w1 != wfn_0) {
         if (memcmp(wfn_0->atom_xyz,w1->atom_xyz,3u*(size_t)w1->n_atoms*sizeof(double)) ||
             memcmp(wfn_0->atomic_Z,w1->atomic_Z,(size_t)w1->n_atoms*sizeof(double)) ||
@@ -645,7 +649,7 @@ int32_t aim_eval_state_interaction(
         /* Transition dipole <0|-r|1> in atomic units; p velocity; m = <0|L|1> / (2c). */
         mu_ex[c] = -dipole;
         p_ex[c] = momentum;
-        m_ex[c] = angular / (2.0 * AIM_C_AU);
+        m_ex[c] = angular / (2.0 * c_au);
     }
     if (rc != AIM_OK) {
         free(S); free(gamma01); free(dip); free(lin); free(ang);
@@ -709,7 +713,7 @@ int32_t aim_eval_state_interaction(
         j_acc[3 * a + 1] += w * grad_j[1];
         j_acc[3 * a + 2] += w * grad_j[2];
 
-        double scale_m = w / (2.0 * AIM_C_AU);
+        double scale_m = w / (2.0 * c_au);
         m_loc[3 * a + 0] += scale_m * (dr[1] * grad_j[2] - dr[2] * grad_j[1]);
         m_loc[3 * a + 1] += scale_m * (dr[2] * grad_j[0] - dr[0] * grad_j[2]);
         m_loc[3 * a + 2] += scale_m * (dr[0] * grad_j[1] - dr[1] * grad_j[0]);
@@ -731,9 +735,9 @@ int32_t aim_eval_state_interaction(
         double df[3] = {ra[0] * qa, ra[1] * qa, ra[2] * qa};
 
         double mf[3] = {
-            (ra[1] * j_acc[3 * a + 2] - ra[2] * j_acc[3 * a + 1]) / (2.0 * AIM_C_AU),
-            (ra[2] * j_acc[3 * a + 0] - ra[0] * j_acc[3 * a + 2]) / (2.0 * AIM_C_AU),
-            (ra[0] * j_acc[3 * a + 1] - ra[1] * j_acc[3 * a + 0]) / (2.0 * AIM_C_AU)
+            (ra[1] * j_acc[3 * a + 2] - ra[2] * j_acc[3 * a + 1]) / (2.0 * c_au),
+            (ra[2] * j_acc[3 * a + 0] - ra[0] * j_acc[3 * a + 2]) / (2.0 * c_au),
+            (ra[0] * j_acc[3 * a + 1] - ra[1] * j_acc[3 * a + 0]) / (2.0 * c_au)
         };
         for (int c = 0; c < 3; ++c) {
             mu_sum_tot[c] += dl[c] + df[c];
@@ -922,6 +926,7 @@ static int32_t aim_rsp_london_cphf(aim_ctx *ctx, const aim_wfn *w, const aim_wfn
         (size_t)m > SIZE_MAX / (size_t)m / (3u*sizeof(double))) return AIM_ERR_RANGE;
     size_t nn = (size_t)n * n, mm = (size_t)m * m;
     if (nn > INT32_MAX || mm > INT32_MAX) return AIM_ERR_RANGE;
+    const double c_au = aim_wfn_c_au(w); /* the c of the state: the magnetic perturbation and the diamagnetic term */
     int single = fabs(w->nelec - 1.0) < 1e-6, no = 0;
     double occ = single ? 1.0 : 2.0;
     if (!w->dm1_ao || !w->no_occ || w->wfx_is_spinor || w->mo_C_im || w->n_edf ||
@@ -976,8 +981,8 @@ static int32_t aim_rsp_london_cphf(aim_ctx *ctx, const aim_wfn *w, const aim_wfn
         const double *r = w->terms[w->ao_term_off[mu]].center;
         for (int b = 0; b < 3; ++b) {
             int j = (b + 1) % 3, k = (b + 2) % 3;
-            g[((size_t)b * 3 + j) * n + mu] = -(r[k] - origin[k]) / (2 * AIM_C_AU);
-            g[((size_t)b * 3 + k) * n + mu] = (r[j] - origin[j]) / (2 * AIM_C_AU);
+            g[((size_t)b * 3 + j) * n + mu] = -(r[k] - origin[k]) / (2 * c_au);
+            g[((size_t)b * 3 + k) * n + mu] = (r[j] - origin[j]) / (2 * c_au);
         }
         memcpy(D + (size_t)mu * m, w->dm1_ao + (size_t)mu * n, (size_t)n * sizeof(double));
     }
@@ -1026,7 +1031,7 @@ static int32_t aim_rsp_london_cphf(aim_ctx *ctx, const aim_wfn *w, const aim_wfn
         for (int mu = 0; mu < n; ++mu)
             for (int nu = 0; nu < n; ++nu) {
                 size_t p = (size_t)mu * n + nu;
-                f1[p] = -ang[(size_t)b * mm + (size_t)mu * m + nu] / (2 * AIM_C_AU);
+                f1[p] = -ang[(size_t)b * mm + (size_t)mu * m + nu] / (2 * c_au);
                 s1[p] = 0.0;
                 for (int d = 0; d < 3; ++d) {
                     int u = (d + 1) * n + mu, v = (d + 1) * n + nu;
@@ -1137,10 +1142,10 @@ static int32_t aim_rsp_london_cphf(aim_ctx *ctx, const aim_wfn *w, const aim_wfn
             double v = 0.0;
             rc = aim_ddot((int32_t)mm, db, ang + (size_t)a * mm, &v);
             if (rc != AIM_OK) goto done;
-            v /= (2 * AIM_C_AU);
+            v /= (2 * c_au);
             double r2_expect = q_expect[0] + q_expect[3] + q_expect[5];
             double dia = -((a == b ? r2_expect : 0.0) - q_expect[qi[a][b]]) /
-                         (4 * AIM_C_AU * AIM_C_AU);
+                         (4 * c_au * c_au);
             v += dia;
             chi[3 * a + b] = v;
         }
@@ -1507,6 +1512,7 @@ AIM_INTERNAL int32_t aim_rsp_recontract_wfx_basis_ext(
         if (src_rc != AIM_OK) { status = src_rc; goto done; }
     }
     recontracted->pair_unavailable = source->pair_unavailable;
+    recontracted->c_light = source->c_light; /* the recontracted basis is the same state, with the same speed of light */
     *owned_out = recontracted;
     *basis_out = recontracted;
     recontracted = NULL;
@@ -1533,6 +1539,7 @@ int32_t aim_eval_magnetic_response(
     aim_magnetic_response_report *rep_out)
 {
     if (!wfn || wfn->n_atoms <= 0 || wfn->nao <= 0) return AIM_ERR_ARG;
+    const double c_au = aim_wfn_c_au(wfn); /* the c of the state, also for a basis recontracted below */
     aim_wfn *owned_response = NULL;
     const aim_wfn *response_wfn = wfn;
     int32_t rc = aim_rsp_recontract_wfx_response_basis(wfn, &owned_response, &response_wfn);
@@ -1605,7 +1612,7 @@ int32_t aim_eval_magnetic_response(
         }
         for (int b=0; b<3; ++b) {
             int j=(b+1)%3, l=(b+2)%3;
-            double coeff=weight*rho/(2*AIM_C_AU);
+            double coeff=weight*rho/(2*c_au);
             J[3*j+b]+=coeff*(pt[l]-coc[l]);
             J[3*l+b]-=coeff*(pt[j]-coc[j]);
         }
@@ -1614,7 +1621,7 @@ int32_t aim_eval_magnetic_response(
             pt[1] - response_wfn->atom_xyz[3*a+1],
             pt[2] - response_wfn->atom_xyz[3*a+2]
         };
-        double inv_2c = 1.0 / (2.0 * AIM_C_AU);
+        double inv_2c = 1.0 / (2.0 * c_au);
         for (int b = 0; b < 3; ++b) {
             F_flux[(size_t)a * 9u + 0u * 3u + (size_t)b] += J[0 * 3 + b];
             F_flux[(size_t)a * 9u + 1u * 3u + (size_t)b] += J[1 * 3 + b];
@@ -1643,13 +1650,13 @@ int32_t aim_eval_magnetic_response(
                 (drn[0] * J[1 * 3 + 2] - drn[1] * J[0 * 3 + 2]);
             /* Convert induced B_ind(N)/B_0 to ppm shielding tensor trace/3 (sign: opposing B_0 is +) */
             sig_mat[(size_t)nuc * (size_t)nat + (size_t)a] -=
-                (AIM_RSP_PPM / (3.0 * AIM_C_AU * r3)) * trace_bs;
+                (AIM_RSP_PPM / (3.0 * c_au * r3)) * trace_bs;
         }
     }
 
     double sum_chi_loc[9] = {0.0};
     double sum_chi_flx[9] = {0.0};
-    double inv_2c = 1.0 / (2.0 * AIM_C_AU);
+    double inv_2c = 1.0 / (2.0 * c_au);
     for (int32_t a = 0; a < nat; ++a) {
         double ra[3] = {
             response_wfn->atom_xyz[3 * a + 0] - coc[0],

@@ -732,6 +732,11 @@ AIM_INTERNAL int32_t aim_wfx_hamiltonian_c_light(const char *buf, double *c_out)
     return AIM_OK;
 }
 
+double aim_wfn_speed_of_light(const aim_wfn *wfn)
+{
+    return wfn ? aim_wfn_c_au(wfn) : 0.0;
+}
+
 /* Four-component data, labelled or present. A 4C label without small-component functions still holds the large
  * component only; the older <Relativistic4cSpinorBlocks> family is four-component throughout. */
 AIM_INTERNAL int aim_wfx_is_four_component(const char *buf)

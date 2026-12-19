@@ -1,5 +1,6 @@
 /*
- * test_constants.c -- the one table of physical constants (include/aim/constants.h, CODATA 2022)
+ * test_constants.c -- the one table of physical constants (include/aim/constants.h, CODATA 2022) and the constants
+ * that a state declares for itself.
  *
  *   1. Every row of AIM_CONSTANTS_TABLE is finite, its exact and derived rows are what they say, and the adjusted
  *      rows obey the physical relations that tie them together within their CODATA uncertainties (E_h = alpha^2
@@ -11,6 +12,10 @@
  *      digit string of the table, nor a digit string of the earlier CODATA 2018 values (a line that carries the
  *      marker "host-declared" is a fixture that declares its host's constants, and the 2014/2018 literature
  *      presets of src/aim_ion_precision.c are the one recorded exception).
+ *   4. The speed of light that a state declares is the one it is evaluated with: a scalar state that declares c
+ *      in <Speed of Light au> (through the WFX reader and through the aimh5 conversion) gives a Lorentz-boosted
+ *      selector that follows that c, for a value unrelated to aim's and for the former default; a state that
+ *      declares nothing uses AIM_C_AU; and the WFX that aim writes records the c that was used.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -74,6 +79,15 @@ static char *read_text(const char *path, size_t *len_out)
     buf[got] = '\0';
     if (len_out) *len_out = got;
     return buf;
+}
+
+static int write_text(const char *path, const char *text)
+{
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return 0;
+    size_t n = strlen(text);
+    int ok = fwrite(text, 1u, n, fp) == n;
+    return fclose(fp) == 0 && ok;
 }
 
 /* ------------------------------------------------------------------------------------------------------------- */
@@ -336,11 +350,177 @@ static void test_no_second_copy(void)
 #endif
 }
 
+/* ------------------------------------------------------------------------------------------------------------- */
+/* 4. The speed of light that a state declares                                                                    */
+/* ------------------------------------------------------------------------------------------------------------- */
+
+/* The Lorentz factor of the boosted selector J0_space at a point, divided by its value at rest. A scalar real
+ * state carries no current, so the selector is lambda(c) * rho with lambda = 1 / sqrt(1 - v^2 / c^2) and c the
+ * speed of light of the state. */
+static int boosted_ratio(const aim_wfn *w, double v, double *ratio)
+{
+    const double xyz[3] = {0.31, -0.22, 0.17};
+    double val[2] = {0.0, 0.0};
+    for (int k = 0; k < 2; ++k) {
+        aim_selector_eval_options opt;
+        memset(&opt, 0, sizeof(opt));
+        opt.selector_id = "J0_space";
+        opt.frame_velocity_au[2] = k ? v : 0.0;
+        aim_selector_eval_handle *h = NULL;
+        aim_density_source src;
+        memset(&src, 0, sizeof(src));
+        int32_t rc = aim_selector_source_create(w, &opt, &h, &src, NULL);
+        if (rc != AIM_OK) return rc;
+        double *scratch = (double *)calloc(src.n_scratch > 0 ? (size_t)src.n_scratch : 1u, sizeof(double));
+        rc = scratch ? src.eval(src.user, xyz, 0, scratch, &val[k], NULL, NULL) : AIM_ERR_NOMEM;
+        free(scratch);
+        aim_selector_source_destroy(h);
+        if (rc != AIM_OK) return rc;
+    }
+    *ratio = val[1] / val[0];
+    return AIM_OK;
+}
+
+static double lorentz(double v, double c)
+{
+    return 1.0 / sqrt(1.0 - v * v / (c * c));
+}
+
+/* Replace the first <Speed of Light au> block (or add one at the end) by the declared value; a NULL value removes it */
+static char *with_declared_c(const char *text, const double *c)
+{
+    const char *open = strstr(text, "<Speed of Light au>");
+    const char *close_tag = "</Speed of Light au>";
+    const char *close = open ? strstr(open, close_tag) : NULL;
+    size_t head = open ? (size_t)(open - text) : strlen(text);
+    const char *tail = close ? close + strlen(close_tag) : text + strlen(text);
+    if (!open) {
+        const char *eof = strstr(text, "<End of WFX File>");
+        if (eof) { head = (size_t)(eof - text); tail = eof; }
+    }
+    char block[128] = "";
+    if (c) snprintf(block, sizeof(block), "<Speed of Light au>\n %.17g\n</Speed of Light au>\n", *c);
+    size_t cap = head + strlen(block) + strlen(tail) + 8u;
+    char *out = (char *)malloc(cap);
+    if (!out) return NULL;
+    memcpy(out, text, head);
+    strcpy(out + head, block);
+    strcat(out, tail);
+    return out;
+}
+
+/* The value of <Speed of Light au> in a WFX text, or 0 when the tag is absent */
+static double declared_c_in(const char *text)
+{
+    const char *open = strstr(text, "<Speed of Light au>");
+    return open ? strtod(open + strlen("<Speed of Light au>"), NULL) : 0.0;
+}
+
+static void test_declared_speed_of_light(void)
+{
+    const double z[1] = {1.0};
+    const double xyz[3] = {0.0, 0.0, 0.0};
+    const int32_t sh_atom[1] = {0}, sh_l[1] = {0}, sh_n[1] = {1};
+    const double ex[1] = {1.0}, cf[1] = {1.0}, occ[1] = {1.0}, mo[1] = {1.0};
+    aim_wfn *base = aim_wfn_create_gto(1, z, xyz, 1, sh_atom, sh_l, sh_n, ex, cf, 0, 1, 1, occ, mo);
+    CHECK(base != NULL, "create the hydrogen 1s state");
+    if (!base) return;
+
+    char wfx0[1024], wfx1[1024], h5[1024], wfx2[1024];
+    snprintf(wfx0, sizeof(wfx0), "%s/test_constants_base.wfx", AIM_BINARY_DIR);
+    snprintf(wfx1, sizeof(wfx1), "%s/test_constants_declared.wfx", AIM_BINARY_DIR);
+    snprintf(wfx2, sizeof(wfx2), "%s/test_constants_rewritten.wfx", AIM_BINARY_DIR);
+    snprintf(h5, sizeof(h5), "%s/test_constants_declared.aimh5", AIM_BINARY_DIR);
+    CHECK(aim_wfn_write_wfx3(base, wfx0) == AIM_OK, "write the hydrogen state as WFX");
+    aim_wfn_destroy(base);
+    char *text0 = read_text(wfx0, NULL);
+    CHECK(text0 != NULL, "read back %s", wfx0);
+    if (!text0) return;
+    /* a clean file with no declaration, whatever the writer put there */
+    char *plain = with_declared_c(text0, NULL);
+    free(text0);
+    CHECK(plain && strstr(plain, "<Speed of Light au>") == NULL, "strip the speed of light declaration");
+    if (!plain) return;
+
+    struct { const char *label; int declare; double c; double v; } cases[] = {
+        {"declared, unrelated to aim's value", 1, 100.0, 80.0},
+        {"declared, the CODATA 2018 value of earlier aim and of DIRAC", 1, 137.035999084, 125.0},
+        {"declared, equal to aim's default", 1, AIM_C_AU, 125.0},
+        {"nothing declared: aim's default", 0, AIM_C_AU, 125.0},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const double expect = lorentz(cases[i].v, cases[i].c);
+        char *file = cases[i].declare ? with_declared_c(plain, &cases[i].c) : with_declared_c(plain, NULL);
+        CHECK(file && write_text(wfx1, file), "[%s] write the WFX", cases[i].label);
+        free(file);
+
+        int32_t st = AIM_OK;
+        aim_wfn *w = aim_wfn_load_file(wfx1, NULL, NULL, NULL, &st);
+        CHECK(w != NULL && st == AIM_OK, "[%s] load the WFX (status %d)", cases[i].label, (int)st);
+        if (w) {
+            double ratio = NAN;
+            CHECK(aim_wfn_speed_of_light(w) == cases[i].c, "[%s] aim_wfn_speed_of_light %.17g, expected %.17g",
+                  cases[i].label, aim_wfn_speed_of_light(w), cases[i].c);
+            int32_t rc = boosted_ratio(w, cases[i].v, &ratio);
+            CHECK(rc == AIM_OK, "[%s] boosted selector (status %d)", cases[i].label, (int)rc);
+            CHECK(rc == AIM_OK && fabs(ratio - expect) < 2e-14 * expect,
+                  "[%s] WFX: boost factor %.16g, expected %.16g for c = %.12g", cases[i].label, ratio, expect, cases[i].c);
+
+            /* the WFX that aim writes records the c that it used, equal to the default or not */
+            CHECK(aim_wfn_write_wfx3(w, wfx2) == AIM_OK, "[%s] rewrite the WFX", cases[i].label);
+            char *again = read_text(wfx2, NULL);
+            double written = again ? declared_c_in(again) : 0.0;
+            CHECK(written == cases[i].c, "[%s] rewritten WFX declares c = %.17g, expected %.17g", cases[i].label,
+                  written, cases[i].c);
+            free(again);
+            aim_wfn_destroy(w);
+        }
+
+        if (aim_has_hdf5()) {
+            remove(h5);
+            int32_t rc = aim_wfx_to_h5(wfx1, h5);
+            CHECK(rc == AIM_OK, "[%s] convert to aimh5 (status %d)", cases[i].label, (int)rc);
+            aim_wfn *wh = rc == AIM_OK ? aim_wfn_load_file(h5, NULL, NULL, NULL, &st) : NULL;
+            CHECK(wh != NULL, "[%s] load the aimh5 (status %d)", cases[i].label, (int)st);
+            if (wh) {
+                double ratio = NAN;
+                CHECK(aim_wfn_speed_of_light(wh) == cases[i].c, "[%s] aimh5: aim_wfn_speed_of_light %.17g, expected %.17g",
+                      cases[i].label, aim_wfn_speed_of_light(wh), cases[i].c);
+                rc = boosted_ratio(wh, cases[i].v, &ratio);
+                CHECK(rc == AIM_OK && fabs(ratio - expect) < 2e-14 * expect,
+                      "[%s] aimh5: boost factor %.16g, expected %.16g for c = %.12g", cases[i].label, ratio, expect,
+                      cases[i].c);
+                aim_wfn_destroy(wh);
+            }
+            remove(h5);
+        }
+    }
+    CHECK(aim_wfn_speed_of_light(NULL) == 0.0, "aim_wfn_speed_of_light(NULL)");
+    /* a boost faster than the declared c is refused, however slow it is against aim's own c */
+    {
+        double c = 100.0;
+        char *file = with_declared_c(plain, &c);
+        CHECK(file && write_text(wfx1, file), "write the WFX with c = 100");
+        free(file);
+        int32_t st = AIM_OK;
+        aim_wfn *w = aim_wfn_load_file(wfx1, NULL, NULL, NULL, &st);
+        double ratio = NAN;
+        CHECK(w != NULL && boosted_ratio(w, 120.0, &ratio) == AIM_ERR_RANGE,
+              "a frame velocity of 120 against a declared c of 100 must be refused");
+        aim_wfn_destroy(w);
+    }
+    free(plain);
+    remove(wfx0);
+    remove(wfx1);
+    remove(wfx2);
+}
+
 int main(void)
 {
     test_table();
     test_conventions_table();
     test_no_second_copy();
+    test_declared_speed_of_light();
     if (g_fails) {
         fprintf(stderr, "test_constants: %d FAILURES\n", g_fails);
         return EXIT_FAILURE;

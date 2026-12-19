@@ -5306,8 +5306,11 @@ static int32_t aim_run_qrel_neo_fci_internal(
             out->root_wfn[0] = aim_wfn_create_gto(
                 n_atoms, Z, xyz, e_sl->n_sh, e_sl->sh_a, e_sl->sh_l, e_sl->sh_n,
                 e_sl->exps, e_sl->cfs, 0, 1, n_mo_e, occ_s, C_mo_e);
-            if (out->root_wfn[0]) out->cusp_slope_ratio = aim_fci_measure_cusp_ratio(out->root_wfn[0], xyz, Z[0]);
-            else rc = AIM_ERR_NOMEM;
+            if (out->root_wfn[0]) {
+                /* the density of a finite-c calculation is a state of that speed of light */
+                if (!is_nr) out->root_wfn[0]->c_light = c_au;
+                out->cusp_slope_ratio = aim_fci_measure_cusp_ratio(out->root_wfn[0], xyz, Z[0]);
+            } else rc = AIM_ERR_NOMEM;
         }
         free(occ_s);
         free(no_ev); free(no_U); free(C_mo_e);
