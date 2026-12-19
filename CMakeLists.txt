@@ -1602,6 +1602,7 @@ aim_add_c_test_pair(c_hyperfine_4c hyperfine_4c)
 aim_add_c_test_pair(c_spin_1rdm spin_1rdm)
 aim_add_c_test_pair(c_basin_entries basin_entries)
 aim_add_c_test_pair(c_xyz_file xyz_file)
+aim_add_c_test_pair(c_spacetime_4c spacetime_4c)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
 

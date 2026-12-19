@@ -1,8 +1,8 @@
 /*
  * test_hyperfine_4c.c - aim_eval_4c_epr_hyperfine on a one-electron Dirac spinor with a known Fermi contact.
  *
- * The fixture is written here: a hydrogen nucleus at the origin and one Kramers pair of the hydrogenic spinor
- * psi = (phi chi, (sigma.p / 2c) phi chi) with phi = N exp(-a r^2), a kinetically balanced Gaussian (the large
+ * The fixture is written by aim_test_spinor.h: a hydrogen nucleus at the origin and one Kramers pair of the hydrogenic
+ * spinor psi = (phi chi, (sigma.p / 2c) phi chi) with phi = N exp(-a r^2), a kinetically balanced Gaussian (the large
  * component an s function, the small component the p functions x, y, z of the same exponent). Only the first
  * spinor of the pair is occupied (spin up); the second occupied instead gives the time-reversed state.
  *
@@ -16,6 +16,7 @@
  */
 
 #include "aim.h"
+#include "aim_test_spinor.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -37,63 +38,6 @@ static int expect(int cond, const char *msg)
     return cond;
 }
 
-/* The hydrogenic spinor pair of exponent a, with spinor `occupied` (1 or 2) occupied; returns 0 when the file cannot be
- * written. */
-static int write_spinor_wfx(const char *path, double a, int occupied)
-{
-    const double c = AIM_C_AU;
-    const double n = pow(2.0 * a / PI_, 0.75);
-    const double s = a * n / c; /* the small-component amplitude of sigma.p / (2c) on exp(-a r^2) */
-    FILE *f = fopen(path, "wb");
-    if (!f) return 0;
-    fprintf(f,
-            "<Title>\nhydrogenic Dirac spinor\n</Title>\n<Keywords>\nGTO\n</Keywords>\n"
-            "<Number of Nuclei>\n1\n</Number of Nuclei>\n<Number of Primitives>\n1\n</Number of Primitives>\n"
-            "<Number of Occupied Molecular Orbitals>\n1\n</Number of Occupied Molecular Orbitals>\n"
-            "<Model>\n4C-DHF\n</Model>\n<Net Charge>\n0\n</Net Charge>\n"
-            "<Number of Electrons>\n1\n</Number of Electrons>\n"
-            "<Nuclear Names>\nH1\n</Nuclear Names>\n<Atomic Numbers>\n1\n</Atomic Numbers>\n"
-            "<Nuclear Charges>\n1\n</Nuclear Charges>\n"
-            "<Nuclear Cartesian Coordinates>\n0 0 0\n</Nuclear Cartesian Coordinates>\n"
-            "<Primitive Centers>\n1\n</Primitive Centers>\n<Primitive Types>\n1\n</Primitive Types>\n"
-            "<Primitive Exponents>\n%.17g\n</Primitive Exponents>\n"
-            "<Molecular Orbital Occupation Numbers>\n1\n</Molecular Orbital Occupation Numbers>\n"
-            "<Molecular Orbital Energies>\n0\n</Molecular Orbital Energies>\n"
-            "<Molecular Orbital Spin Types>\nAlpha and Beta\n</Molecular Orbital Spin Types>\n"
-            "<Molecular Orbital Primitive Coefficients>\n<MO Number>\n1\n</MO Number>\n%.17g\n"
-            "</Molecular Orbital Primitive Coefficients>\n"
-            "<PGA Extended WFX Version>\nPGA-WFX-2.0  test\n</PGA Extended WFX Version>\n"
-            "<Relativistic 4c and X2C Spinor Blocks>\n<Relativistic Hamiltonian>\n4C-DC\n</Relativistic Hamiltonian>\n"
-            "<Speed of Light au>\n%.17g\n</Speed of Light au>\n"
-            "<Small Component Primitive Count>\n3\n</Small Component Primitive Count>\n"
-            "<Small Component Primitive Centers>\n1 1 1\n</Small Component Primitive Centers>\n"
-            "<Small Component Primitive Types>\n2 3 4\n</Small Component Primitive Types>\n"
-            "<Small Component Primitive Exponents>\n%.17g %.17g %.17g\n</Small Component Primitive Exponents>\n"
-            "<Kramers Spinor Count>\n2\n</Kramers Spinor Count>\n"
-            "<Kramers Pair Spinor Count>\n1\n</Kramers Pair Spinor Count>\n<Quaternion Kramers Spinor Basis>\n",
-            a, n, c, a, a, a);
-    /* spinor 1 = (phi, 0) with small (i s z, i s (x + i y)): px beta i s, py beta -s, pz alpha i s;
-     * spinor 2 = its time reverse (-beta*, alpha*) */
-    fprintf(f,
-            "<Spinor Number>\n1\n</Spinor Number>\n 1 1 -0.5 1.0 1\n"
-            "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n%.17g 0 0 0\n</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
-            "<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n0 0 0 %.17g\n0 0 %.17g 0\n0 %.17g 0 0\n"
-            "</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n",
-            n, s, -s, s);
-    fprintf(f,
-            "<Spinor Number>\n2\n</Spinor Number>\n 1 -1 -0.5 1.0 1\n"
-            "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n0 0 %.17g 0\n</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
-            "<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n0 %.17g 0 0\n%.17g 0 0 0\n0 0 0 %.17g\n"
-            "</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n",
-            n, s, s, -s);
-    fprintf(f,
-            "</Quaternion Kramers Spinor Basis>\n<Kramers State Specific Spinor 1-RDMs>\n<KRDM Block>\n"
-            "1 CI_UNRELAXED 2\n<Real Part>\n%s\n</Real Part>\n<Imag Part>\n0 0 0 0\n</Imag Part>\n</KRDM Block>\n"
-            "</Kramers State Specific Spinor 1-RDMs>\n</Relativistic 4c and X2C Spinor Blocks>\n<End of WFX File>\n",
-            occupied == 1 ? "1 0 0 0" : "0 0 0 1");
-    return fclose(f) == 0;
-}
-
 /* The Fermi contact of one electron of spin density rho0 at a proton: (4 pi / 3) g_N (m_e / m_p) rho0 / c^2, in
  * hartree, times E_h / h in MHz (g_e = 2). */
 static double fermi_contact_mhz(double g_nuclear, double rho0)
@@ -113,7 +57,7 @@ int main(void)
     char up[512], down[512];
     snprintf(up, sizeof(up), "%s/hyperfine_4c_up_%d.wfx", AIM_BINARY_DIR, AIM_TEST_PID());
     snprintf(down, sizeof(down), "%s/hyperfine_4c_down_%d.wfx", AIM_BINARY_DIR, AIM_TEST_PID());
-    if (!expect(write_spinor_wfx(up, a, 1) && write_spinor_wfx(down, a, 2), "write the two spinor fixtures")) return 1;
+    if (!expect(aim_test_write_hydrogenic_spinor(up, a, 1, 0.0) && aim_test_write_hydrogenic_spinor(down, a, 2, 0.0), "write the two spinor fixtures")) return 1;
 
     int rc_main = 1;
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
