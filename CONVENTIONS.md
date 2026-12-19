@@ -75,10 +75,32 @@ Automated engineering agents and verification workflows are first-class citizens
    - **Molecular scope:** the flow certifies with the shared state's sampling certificate (the coefficient-level signed
      permutations of `aim_wfn_detect_bk_reflections` feed the WASM export, the force diagnostic and the default sector
      centre only). It projects basin rows from the largest subgroup under which the searched attractors form complete orbits
-     and otherwise computes all listed basins in `C1`. A representative fixed by one or two *coordinate* mirror planes uses a
-     hemisphere or quarter-sphere angular sector; other stabilizers (rotated frames, $C_n$, $S_{2n}$, inversion, oblique
-     mirrors, cubic sites) are not yet reduced. The projection copies scalar basin integrals and transforms the Cartesian
-     dipole as a vector. The scalar BIE takes each basin's sector samples once, with the weight of their images, and copies the
+     and otherwise computes all listed basins in `C1`. A representative whose stabilizer contains a rotation, a mirror plane
+     in any orientation, the inversion or a rotoreflection integrates a *wedge* of its stabilizer: an exact fundamental
+     domain of the largest subgroup that keeps one axis as a line (the rotations about it, the mirror planes through it and the
+     operations that reverse it), which is a rectangle of the flow's chart (polar coordinate $z$ from $-1$ to $0$ or $1$,
+     azimuth from $0$ to $2\pi/n$) and counts $|H|$ times: $C_{2v}$ 4, $C_{3v}$ 6, $D_{2d}$, $D_{2h}$ and the carbon of
+     $T_d$ methane 8, $O_h$ 16, $D_{6h}$ 24, $D_\infty h$ 32. The wedge is built from the operations of the group, not from
+     the Cartesian axes, so a molecule rotated rigidly has the same wedge (fold, tiling and projector are checked on 27 point
+     groups in both orientations, `c_flow_wedge`); the cubic and icosahedral groups use their largest axial subgroup (the
+     fundamental domain of $T_d$ itself, a spherical triangle, is not a rectangle of the chart). The chart is $z = 2t^4 - 1$, which
+     resolves its pole $z = -1$ well, and a singular direction of the flow (the direction towards another attractor, where the
+     integrand diverges as a power of the angular distance, about $\theta^{-1.9}$ for the bonds of methane) is placed
+     there when the axis passes through one; the initial grid of patches is cut along the lines through the others, so that
+     the quadrature samples them at the distance of the end nodes, which shrinks with every bisection. A patch with such a
+     direction inside it can miss the peak with both of its rules, so that the estimate is small where the error is not
+     (methane's carbon at a tolerance of 1e-3 converged on a quarter sphere to a population 5e-3 low, claiming 8e-4); with the
+     cuts the claims bracket the errors, the carbon of methane does not converge below an estimate of about 1e-3
+     with or without the wedge, and the basins that do converge agree with the C1 run within twice the sum of the reported
+     errors. The scalar properties are those of the sphere; the dipole of the basin is projected on the subspace the whole
+     stabilizer leaves invariant (the error estimates are carried by the absolute values of the projector). The wedge is
+     proved at run time: streams launched along the images of eight directions of the wedge under every one of its operations
+     must carry the same integrals (relative disagreement below ten times the population tolerance, at least 1e-6); the
+     operations that disagree are dropped, the rest closed, the wedge rebuilt, down to the whole sphere, and the state notes
+     the stage `flow wedge` and says in its summary that streams along the images disagree and a subgroup is used. The saving
+     is that of the singular directions the wedge resolves, not of its area: water's oxygen needs 0.6, ammonia's nitrogen
+     0.6, methane's carbon 0.56 and ethylene's carbon 0.25 of the streams of the sphere, $N_2$ 0.08. The projection copies scalar
+     basin integrals and transforms the Cartesian dipole as a vector. The scalar BIE takes each basin's sector samples once, with the weight of their images, and copies the
      values of a basin that is the image of another from the flow's own map (`basin.bie_sector_fold`, default on;
      `/aim/basins/n_points` of an image is its representative's); the four-component BIE and the AOM use the points as sources or
      accumulate orbital-resolved matrices and always take the full image set. Currents and tensor fields require
@@ -400,7 +422,7 @@ $$
 4. **Universal Certified Symmetry Projection Policy (`src/aim_sym.c`, `AIM_SYM_MAXIMAL` Default):**
    - `AIM` eliminates duplicate symmetry-equivalent computation everywhere via one centralized projection engine (`src/aim_sym.c`) supporting arbitrary 3D finite point groups $O(3)$ in arbitrary Cartesian orientation, continuous axial groups ($C_{\infty v}, D_{\infty h}$), and 3D space-group cosets $(R \mid \mathbf{t})$.
    - **Geometry + Full Quantum-State Certification:** A candidate operation $g = (R, \mathbf{t})$ is accepted only after verifying BOTH nuclear-frame covariance (atomic coordinates, charges $Z_A$ to `1e-9`, optional isotope masses, and external $\mathbf{E}, \mathbf{B}$ fields within `sym.geom_tol` default `1e-7`) AND full state invariance across multi-scale nuclear/valence/midpoint probe stencils (with the site-local sentinel) within the state tolerance of the run (ten times the SCF density convergence that the state declares, `1e-8` when it declares none, `--sym-state-tol` overriding both; Principle 1) covering $\rho$, $\nabla\rho$, $\nabla^2\rho$, $G$, $K$, spin density $\rho_s$, paramagnetic/spinor probability current $\mathbf{j}$, 1-RDM pair densities $\rho_1(\mathbf{r}_1,\mathbf{r}_2)$, and correlated XC-hole / 2-RDM modes. Asymmetric core holes, localized electrons on one center, broken-symmetry SCF states, and external fields automatically prune invalid operations without false symmetry; each rejected operation is reported with its residual.
-   - **Four Projection Levels & Default:** (Level 1) unique nuclear/basin/CP/AutoAux orbit representatives (`n_orbits`) with covariant vector/axial-vector/rank-2 tensor unfolding; (Level 2) unique pairwise orbit representatives (`aim_sym_pair_orbits`), used where pair terms are formed (bond paths are traced by BCP orbits; the 6D $V_{\mathrm{xc}}(A,B)$ and the four-component $\delta(A,B)$ pair sums are not yet reduced by them); (Level 3) site-stabilizer fundamental angular wedges, so far the hemisphere and quarter-sphere sectors of the basin flow for one or two coordinate mirror planes (`aim_sym_site_wedge` and `aim_sym_reduce_sphere_rule` exist and are not yet used by the flow, the Becke fallback or the AOM grid); and (Level 4) the 0-iteration exact mirror disk in `aim_ias_gauss_maxwell_zero_ode`, taken whenever the shared state certifies a mirror that exchanges the two atoms (wavefunction or density source), and fundamental-domain seeding in critical-point searches. `AIM_SYM_MAXIMAL` is the default across the molecular `aim run` paths; `--symmetry report|off` (`--c1`) selects the independent `C1` calculation for parity cross-checks.
+   - **Four Projection Levels & Default:** (Level 1) unique nuclear/basin/CP/AutoAux orbit representatives (`n_orbits`) with covariant vector/axial-vector/rank-2 tensor unfolding; (Level 2) unique pairwise orbit representatives (`aim_sym_pair_orbits`), used where pair terms are formed (bond paths are traced by BCP orbits; the 6D $V_{\mathrm{xc}}(A,B)$ and the four-component $\delta(A,B)$ pair sums are not yet reduced by them); (Level 3) site-stabilizer fundamental angular wedges: in the basin flow the rectangle of the chart that is a fundamental domain of the rotations, mirror planes at any angle, inversion and rotoreflections of the attractor's stabilizer, built from the group operations (`aim_flow_sector_build`, from 0.0.2) and proved on streams at run time (`aim_sym_site_wedge` and `aim_sym_reduce_sphere_rule` exist and are not yet used by the Becke fallback or the AOM grid); and (Level 4) the 0-iteration exact mirror disk in `aim_ias_gauss_maxwell_zero_ode`, taken whenever the shared state certifies a mirror that exchanges the two atoms (wavefunction or density source), and fundamental-domain seeding in critical-point searches. `AIM_SYM_MAXIMAL` is the default across the molecular `aim run` paths; `--symmetry report|off` (`--c1`) selects the independent `C1` calculation for parity cross-checks.
 
 ---
 

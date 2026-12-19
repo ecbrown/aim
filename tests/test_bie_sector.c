@@ -6,14 +6,15 @@
  * with the points as targets only, so it takes the sector once, each sample with the weight of its images, and copies
  * the values of an image basin. The four-component route uses the points as sources and keeps the full set.
  *
- *   1. the flow, water / ammonia / methane, a sink that folds and one that does not: the folded sink gets 1/2^n of the
- *      points of every basin the flow integrated (water O 1/4, H 1/2; ammonia N 1/2; methane none: its mirrors are not
- *      coordinate planes) and none of an image basin; the contract carries the flow's own map and the images each
- *      sample stands for; the sum of w rho is the population N with and without folding (the run-time weight check).
+ *   1. the flow, water / ammonia / methane, a sink that folds and one that does not: the folded sink gets 1/fold of the
+ *      points of every basin the flow integrated, fold being the order of the stabilizer the basin's wedge is the
+ *      fundamental domain of (water O 1/4, H 1/2; ammonia N 1/6, H 1/2; methane C 1/8, H 1/6) and none of an image
+ *      basin; the contract carries the flow's own map and the images each sample stands for; the sum of w rho is the
+ *      population N with and without folding (the run-time weight check).
  *   2. the guard of the stage that consumes the map: a basin with a population, no samples and no representative is
  *      refused, never given zero potentials; a basin without electrons is not; an out-of-range or chained map is
  *      ignored; without a map every basin must have its own samples.
- *   3. the project runs, folded and not (basin.bie_sector_fold): n_points is that of the full set over 2^n; V_ne, V_H, V_xc
+ *   3. the project runs, folded and not (basin.bie_sector_fold): n_points is that of the full set over the fold; V_ne, V_H, V_xc
  *      and E_BIE of every basin agree (1e-8 relative for the direct and exact paths, the reported error estimate for the
  *      quadratic one); N and G are the same numbers; a C1 run has no fold and is identical in both modes.
  *
@@ -120,7 +121,7 @@ static int run_flow(const molecule *m, int32_t sym_off, int32_t folded, sink_sta
 int main(void)
 {
     /* --- 1. the flow --------------------------------------------------------------------------------------------- */
-    static const int expect_ratio[3][5] = {{4, 2, 2, 0, 0}, {2, 2, 0, 0, 0}, {1, 1, 0, 0, 0}};
+    static const int expect_ratio[3][5] = {{4, 2, 2, 0, 0}, {6, 2, 2, 2, 0}, {8, 6, 6, 6, 6}};
     for (int im = 0; im < 3; ++im) {
         const molecule *m = &k_mol[im];
         sink_state full, fold;
@@ -287,7 +288,7 @@ int main(void)
                 if (sym_off) {
                     CHECK(np0 == np1, "%s C1 basin %d: %lld vs %lld points", m->name, (int)b, (long long)np0, (long long)np1);
                 } else {
-                    CHECK(np1 > 0 && np0 % np1 == 0 && (np0 / np1 == 1 || np0 / np1 == 2 || np0 / np1 == 4),
+                    CHECK(np1 > 0 && np0 % np1 == 0 && np0 / np1 >= 1 && np0 / np1 <= 24,
                           "%s basin %d: %lld points before, %lld after", m->name, (int)b, (long long)np0, (long long)np1);
                     if (im == 0 && b < 3) {
                         CHECK(np0 / np1 == (b == 0 ? 4 : 2), "%s basin %d: points %lld -> %lld", m->name, (int)b, (long long)np0,

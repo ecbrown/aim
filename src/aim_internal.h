@@ -907,6 +907,8 @@ AIM_INTERNAL int32_t aim_sym_group_filter_sites(
 /* a stage that works with sites reports the subgroup it had to use (n_after < n_before) */
 AIM_INTERNAL void aim_sym_state_note_site_closure(
     const aim_ctx *ctx, const char *stage, int32_t n_before, int32_t n_after, double worst_dev, double site_tol);
+/* the flow's wedge of one basin was reduced because streams along the images of a direction disagreed (relative) */
+AIM_INTERNAL void aim_sym_state_note_wedge(const aim_ctx *ctx, int32_t n_before, int32_t n_after, double worst_rel);
 AIM_INTERNAL int32_t aim_sym_get_wfn(const aim_ctx *ctx, const aim_wfn *wfn, aim_sym_group *out);
 AIM_INTERNAL int32_t aim_sym_get_source(const aim_ctx *ctx, const aim_density_source *src, aim_sym_group *out);
 AIM_INTERNAL int32_t aim_sym_get_4c(const aim_ctx *ctx, const aim_wfx_4c_density *density, aim_sym_group *out);
@@ -1126,6 +1128,48 @@ AIM_INTERNAL int32_t aim_mad_search_source_retain(
     aim_multipole_approx_density_report *crep_out,
     aim_multipole_approx_density **retained_out);
 #endif
+
+/* The fundamental wedge of the stabilizer of a site in the angular chart of the basin flow (src/aim_flow_wedge.c): the
+ * directions z = cos(theta) in [z_lo, z_hi] about the pole e3 and phi in [phi_lo, phi_hi] from e1 (chart coordinate
+ * t = ((z + 1) / 2)^(1/4)), which the `fold` operations of the subgroup that the wedge stands for tile exactly once.
+ * fold 1 is the whole sphere. The projector of the whole stabilizer takes the vector quantities (the dipole) onto the
+ * vectors that it fixes. */
+enum { AIM_FLOW_WEDGE_MAX_OPS = 64 };
+typedef struct aim_flow_sector {
+    int32_t fold;
+    int32_t n_ops;                                /* the operations of the subgroup, the identity first */
+    double  ops[9 * AIM_FLOW_WEDGE_MAX_OPS];      /* row-major matrices that fix `center` */
+    double  frame[9];                             /* rows e1, e2, e3 */
+    double  z_lo, z_hi, t_lo, t_hi, phi_lo, phi_hi;
+    double  center[3];
+    double  proj[9], abs_proj[9];
+    int32_t stab_pos[AIM_FLOW_WEDGE_MAX_OPS];     /* position of each operation in the stabilizer list the wedge was built from */
+    char    label[16];
+} aim_flow_sector;
+AIM_INTERNAL void aim_flow_sector_full(const double center[3], const double prefer[3], aim_flow_sector *out);
+AIM_INTERNAL void aim_flow_sector_cuts(const aim_flow_sector *sec, const double *dirs, int32_t n_dirs, double *t_cuts,
+                                       int32_t *n_t, double *phi_cuts, int32_t *n_az, int32_t cap);
+/* The run-time proof of a wedge: streams launched along the images of eight directions of the wedge under every
+ * operation of it carry the same radial integrals; the operations whose images disagree by more than `tolerance`
+ * (relative) are marked in bad[position in the stabilizer list given to aim_flow_sector_build]. Returns 1 if all agree,
+ * 0 if some do not, -1 if the check could not run; *worst_out is the largest relative disagreement. */
+AIM_INTERNAL int aim_flow_sector_spot_check(aim_ctx *ctx, const aim_wfn *wfn, const aim_density_source *source,
+                                            const double center[3], const double origin[3], double beta, double cutoff,
+                                            double step_tolerance, double radial_tolerance, int32_t max_radial_panels,
+                                            double tolerance, const aim_flow_sector *sector, uint8_t *bad,
+                                            double *worst_out);
+/* The wedge of the stabilizer stab[0..n_stab) (positions in grp->ops) of the site `center`: the largest fundamental domain
+ * that is a rectangle of the chart, the whole sphere (fold 1) if there is none. prefer: the direction to the nearest
+ * attractor; sing: the unit directions towards the attractors near enough to share a surface with the site (n_sing of
+ * them, nearest first), at which the integrand of the flow is singular: of the wedges of the same size the one that has
+ * one at its pole is taken. */
+AIM_INTERNAL int32_t aim_flow_sector_build(
+    const aim_sym_group *grp, const int32_t *stab, int32_t n_stab, const double center[3], const double prefer[3],
+    const double *sing, int32_t n_sing, aim_flow_sector *out);
+AIM_INTERNAL void aim_flow_sector_point(const aim_flow_sector *sec, int32_t k, const double p[3], double out[3]);
+AIM_INTERNAL void aim_flow_sector_project(const aim_flow_sector *sec, const double v[3], double out[3]);
+AIM_INTERNAL void aim_flow_sector_project_error(const aim_flow_sector *sec, const double e[3], double out[3]);
+AIM_INTERNAL void aim_flow_sector_direction(const aim_flow_sector *sec, double t, double phi, double out[3]);
 
 /* Leaf quadrature sample emitter for Biegler-Koenig flow basins */
 typedef int32_t (*aim_flow_sample_sink_fn)(

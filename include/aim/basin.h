@@ -522,9 +522,12 @@ AIM_API int32_t aim_wfx_4c_density_eval_current_batch(
  * accepts at the run's tolerance (ten times the SCF convergence the state declares, 1e-8 if none, sym.state_tol /
  * --sym-state-tol overriding), and of those the ones that take the searched attractors onto attractors within
  * sym.site_tol, closed to a group. It projects only when the attractors then form matching orbits; otherwise it falls
- * back to the C1 calculation, and the state records the operations it left out. A representative fixed by one or two
- * coordinate mirror planes uses a hemisphere or quarter-sphere sector. Scalar outputs, including the dipole vector, are
- * unfolded to the full basin list; current and tensor fields are outside this certificate. The source basis and
+ * back to the C1 calculation, and the state records the operations it left out. A representative whose stabilizer holds
+ * rotations, mirror planes (in any orientation), the inversion or rotoreflections integrates a wedge of it, an exact
+ * fundamental domain that is a rectangle of the flow's chart, proved on streams at run time and reduced to the subgroup
+ * that holds (to the whole sphere if none does). Scalar outputs are those of the sphere; the dipole vector is projected on
+ * the subspace the stabilizer leaves invariant and unfolded to the full basin list; current and tensor fields are outside
+ * this certificate. The source basis and
  * wavefunction are not modified.
  * On projected partner rows, launch status, beta radius, maximum flow parameter, minimum launch value, and error
  * estimates are inherited from the representative; stream, step, patch, and failure counts are zero. These partner

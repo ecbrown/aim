@@ -512,6 +512,30 @@ AIM_INTERNAL void aim_sym_state_note_site_closure(
     sym_build_summary(st);
 }
 
+/* A basin's wedge was reduced: streams along the images of a direction under the operations of its stabilizer did not agree.
+ * Recorded as a site note with a negative tolerance, which the summary words as a relative disagreement. */
+AIM_INTERNAL void aim_sym_state_note_wedge(const aim_ctx *ctx, int32_t n_before, int32_t n_after, double worst_rel)
+{
+    aim_sym_state *st = ctx ? ctx->sym_state : NULL;
+    if (!st || n_after >= n_before) return;
+    for (int32_t i = 0; i < st->n_site_notes; ++i) {
+        aim_sym_site_note *nt = &st->site_notes[i];
+        if (nt->site_tol >= 0.0 || strcmp(nt->stage, "flow wedge") != 0) continue;
+        if (worst_rel > nt->worst_dev) nt->worst_dev = worst_rel;
+        if (n_after < nt->n_after) nt->n_after = n_after;
+        sym_build_summary(st);
+        return;
+    }
+    if (st->n_site_notes >= 4) return;
+    aim_sym_site_note *nt = &st->site_notes[st->n_site_notes++];
+    snprintf(nt->stage, sizeof(nt->stage), "flow wedge");
+    nt->n_before = n_before;
+    nt->n_after = n_after;
+    nt->worst_dev = worst_rel;
+    nt->site_tol = -1.0;
+    sym_build_summary(st);
+}
+
 /* The operations of grp that take the given sites onto the sites within grp->site_tol (every image of a site is a
  * site, and no two share one), closed to a group, replace grp. A stage that builds or merges its points with the
  * operations calls this on the sites that it starts from: an operation that the state certifies at the tolerance of
@@ -628,9 +652,15 @@ static void sym_build_summary(aim_sym_state *st)
     if (st->closure_repaired) n += (size_t)snprintf(b + n, cap - n, "; the certified set was reduced to a group");
     for (int32_t i = 0; i < st->n_site_notes && n + 1 < cap; ++i) {
         const aim_sym_site_note *nt = &st->site_notes[i];
-        n += (size_t)snprintf(b + n, cap - n, "; %s: %d of %d operations take the sites onto sites within %.1e bohr "
-                              "(the others miss by up to %.2g bohr) and only those are used",
-                              nt->stage, (int)nt->n_after, (int)nt->n_before, nt->site_tol, nt->worst_dev);
+        if (nt->site_tol < 0.0) {
+            n += (size_t)snprintf(b + n, cap - n, "; %s: streams along the images of a direction under %d of %d operations of a "
+                                  "site's stabilizer disagree (relative, up to %.2g) and a subgroup is used there",
+                                  nt->stage, (int)(nt->n_before - nt->n_after), (int)nt->n_before, nt->worst_dev);
+        } else {
+            n += (size_t)snprintf(b + n, cap - n, "; %s: %d of %d operations take the sites onto sites within %.1e bohr "
+                                  "(the others miss by up to %.2g bohr) and only those are used",
+                                  nt->stage, (int)nt->n_after, (int)nt->n_before, nt->site_tol, nt->worst_dev);
+        }
     }
     (void)n;
 }

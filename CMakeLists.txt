@@ -681,6 +681,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_basin_ray.c"
   "src/aim_basin.c"
   "src/aim_basin_flow.c"
+  "src/aim_flow_wedge.c"
   "src/aim_ints_md.c"
   "src/aim_wfx_parse.c"
   "src/aim_wfx_4c.c"
@@ -1509,6 +1510,12 @@ aim_apply_c_flags(test_sym_cli_c FALSE)
 add_test(NAME c_sym_cli COMMAND test_sym_cli_c)
 add_dependencies(test_sym_cli_c aim_cli)
 
+add_executable(test_flow_wedge_c tests/test_flow_wedge.c)
+target_link_libraries(test_flow_wedge_c PRIVATE aim_static)
+target_include_directories(test_flow_wedge_c PRIVATE src)
+aim_apply_c_flags(test_flow_wedge_c FALSE)
+add_test(NAME c_flow_wedge COMMAND test_flow_wedge_c)
+
 add_executable(test_cli_modes_c tests/test_cli_modes.c)
 target_link_libraries(test_cli_modes_c PRIVATE aim)
 target_compile_definitions(test_cli_modes_c PRIVATE
@@ -1630,6 +1637,8 @@ set(_aim_worker_tests c_angular_bounds c_auto_scf c_basin_flow_reflections c_bas
     c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
+list(APPEND AIM_SLOW_TESTS c_flow_wedge)
+list(APPEND _aim_worker_tests c_flow_wedge)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()
