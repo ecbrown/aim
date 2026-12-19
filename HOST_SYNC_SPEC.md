@@ -148,6 +148,49 @@ bridge written against 0.0.1 (changed argument lists, the IQA to BIE renames, st
 [docs/migration-0.0.1-to-0.0.2.md](docs/migration-0.0.1-to-0.0.2.md); a Fortran `interface` block is not checked by a compiler
 and needs the same edits.
 
+## Vendoring the hosted bundle
+
+Every host takes the hosted `aim.h` and `aim.c` the same way, from an aim build with `tools/vendor_hosted_aim.sh` (POSIX `sh`; it needs
+one of `sha256sum`, `shasum`, `cmake` or `openssl` for digests, and `git` only to record the commit):
+
+```sh
+cmake --build <aim build> --target aim_hosted_bundle
+sh tools/vendor_hosted_aim.sh --build-dir <aim build> <directory of the host source tree that holds aim>
+sh tools/vendor_hosted_aim.sh --verify <that directory>
+```
+
+It writes four files into the directory and nothing else:
+
+| File | Content |
+| --- | --- |
+| `aim.h`, `aim.c` | the bundle of the build, byte for byte |
+| `aim.LICENSE` | the MIT license text of aim, which travels with every copy of the bundle; it is not called `LICENSE`, which a host tree already has |
+| `aim.manifest` | `aim_version`, `aim_int_model` (`ILP64` or `LP64`), `aim_source_commit`, `aim_source_tree` (`clean`, `dirty` or `unknown`) and the sha256 of the three files above, in `sha256sum` format |
+
+The script refuses, with exit status 2 and nothing copied, when the bundle is stale. The generator (`tools/bundle_hosted_aim.cmake`) writes
+`hosted/aim_bundle_inputs.txt` beside the bundle: the sha256 of every file that it read (the public headers, the internal headers, every
+module, `LICENSE`, and the generator itself) and of the two files that it wrote. The bundle is stale when the digest of any input differs
+from the stamp, when an input is missing, when a public header exists that the stamp does not list, or when `aim.h` or `aim.c` is not what the
+generator wrote; the check reads files and does not trust modification times, so a touched source does not make a bundle stale and an
+edited one does. The message names the files and the cure, to rebuild the
+target `aim_hosted_bundle`. `--check` makes the check alone; `--verify` compares a vendored directory with its manifest and with the version
+macros of its `aim.h`, and exits 2 on any difference. `--build-dir` defaults to `AIM_BUILD_DIR`, then to `build-dev` or `build` below the
+tree that holds the script; `--source-dir` defaults to the tree that the build was configured from (its `CMakeCache.txt`).
+
+Rules for a host:
+
+- Vendor from the aim build of the tag that the qualification names, commit the four files as one commit of the host's `aim-<host>` branch, and put
+  the tag and the digests of the manifest in its message. A host that keeps its own banner or character set in the copy (OpenMolcas keeps ASCII
+  and a license banner) makes that edit in a later commit; `--verify` then reports the edit, and the qualification record states it.
+- Compile `aim.c` as the section "Floating-point requirement" says: no fast-math option, `-ffp-contract=off` on GCC and clang, `-fp-model=precise`
+  on icx. The same copy builds the host's in-process bridge and, for a Fortran host, the `ISO_C_BINDING` interfaces: after a re-vendoring, check them
+  against `docs/migration-0.0.1-to-0.0.2.md`, since no compiler checks an argument list across languages.
+- The staging script of the aim tooling (`tools/build_and_test_qc_host.sh`) vendors for PyBERTHA and BAGEL through the same script, so that a host that is
+  staged for a test gets the same four files and the same staleness check as one that is committed; the digests of the manifest go into the
+  qualification record.
+- The CMake target `sync_hosted_library` of the aim build calls this script for the five original sibling checkouts (DIRAC, Dalton, OpenMolcas, PySCF, CP2K);
+  it writes into those checkouts, so it runs only when the maintainer has asked for the sync. It replaces the copy step of the 2026-12-05 sync notes below.
+
 ## Floating-point requirement
 
 aim needs IEEE 754 floating point evaluated as written (CONVENTIONS.md 1.5): its `isfinite()` guards, the `NaN` that marks a value that was not computed,

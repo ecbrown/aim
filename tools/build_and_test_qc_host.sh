@@ -208,7 +208,7 @@ do_configure() {
             fi
             mkdir -p "${PYBERTHA_BRIDGE_SRC}/aim" "${BUILD_DIR}/scratch" || return 1
             cp "${SRC_DIR}/src/aim_direct_bridge.c" "${PYBERTHA_BRIDGE_SRC}/" || return 1
-            cp "${AIM_BUNDLE_DIR}/aim.c" "${AIM_BUNDLE_DIR}/aim.h" "${PYBERTHA_BRIDGE_SRC}/aim/" || return 1
+            sh "${SCRIPT_DIR}/vendor_hosted_aim.sh" --build-dir "${AIM_BUILD_DIR}" "${PYBERTHA_BRIDGE_SRC}/aim" || return 1
             (cd "${PYBERTHA_RUNTIME_DIR}" && cmake -E sha256sum ./*.so) > "${PYBERTHA_RUNTIME_MANIFEST}" || return 1
             cat > "${PYBERTHA_BRIDGE_SRC}/CMakeLists.txt" <<'PYBERTHA_CMAKE'
 cmake_minimum_required(VERSION 3.20)
@@ -300,7 +300,7 @@ PYBERTHA_CMAKE
                 set -- "$@" --disable-scalapack
             fi
             if [ -n "${AIM_BUNDLE_DIR}" ]; then
-                cp "${AIM_BUNDLE_DIR}/aim.c" "${AIM_BUNDLE_DIR}/aim.h" "${BAGEL_SRC}/src/prop/aim_direct/" || return 1
+                sh "${SCRIPT_DIR}/vendor_hosted_aim.sh" --build-dir "${AIM_BUILD_DIR}" "${BAGEL_SRC}/src/prop/aim_direct" || return 1
                 set -- "$@" --enable-aim-direct
             fi
             (cd "${BAGEL_SRC}" && autoreconf -fi) || return 1

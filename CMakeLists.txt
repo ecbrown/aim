@@ -831,13 +831,15 @@ string(REPLACE ";" "," AIM_MODS_CSV "${AIM_MODULE_RELPATHS}")
 
 file(GLOB AIM_PUBLIC_SUBHEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/*.h")
 
+set(AIM_HOSTED_STAMP "${AIM_HOSTED_DIR}/aim_bundle_inputs.txt")
 add_custom_command(
-  OUTPUT "${AIM_HOSTED_H}" "${AIM_HOSTED_C}"
+  OUTPUT "${AIM_HOSTED_H}" "${AIM_HOSTED_C}" "${AIM_HOSTED_STAMP}"
   COMMAND "${CMAKE_COMMAND}"
           "-DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
           "-DOUT_DIR=${AIM_HOSTED_DIR}"
           "-DMODULE_FILES=${AIM_MODS_CSV}"
           "-DHOSTED_LP64=${AIM_BUNDLE_LP64}"
+          "-DAIM_VERSION=${PROJECT_VERSION}"
           -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/bundle_hosted_aim.cmake"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
@@ -853,7 +855,7 @@ add_custom_command(
   COMMENT "Generating single-file ISO C17 hosted copy ${AIM_HOSTED_C}"
   VERBATIM
 )
-add_custom_target(aim_hosted_bundle ALL DEPENDS "${AIM_HOSTED_H}" "${AIM_HOSTED_C}")
+add_custom_target(aim_hosted_bundle ALL DEPENDS "${AIM_HOSTED_H}" "${AIM_HOSTED_C}" "${AIM_HOSTED_STAMP}")
 
 # 4. Standalone C17 Example & First-Class CLI Binary (build/bin/aim)
 add_executable(example_h2_bie_c examples/example_h2_bie.c)
@@ -1201,28 +1203,26 @@ add_test(NAME c_example_annulene_aromaticity COMMAND example_annulene_aromaticit
 add_test(NAME c_example_keith_bader_revisited COMMAND example_keith_bader_revisited_c)
 add_test(NAME c_example_atomless_basins_vs_mulliken COMMAND example_atomless_basins_vs_mulliken_c)
 
-# 6. Cross-Repo Hosted Synchronizer (DIRAC, Dalton, OpenMolcas, PySCF, CP2K)
+# 6. Cross-Repo Hosted Synchronizer (DIRAC, Dalton, OpenMolcas, PySCF, CP2K): the five sibling checkouts take the bundle the
+#    way every host does, through tools/vendor_hosted_aim.sh (HOST_SYNC_SPEC.md, "Vendoring the hosted bundle"), which
+#    copies aim.h, aim.c, the license text and a manifest, and refuses a stale bundle. It writes into those checkouts:
+#    run it only when the maintainer has asked for the sync.
 set(AIM_HOST_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
-add_custom_target(sync_hosted_library
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/dirac/src/aim"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/dirac/src/aim/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/dirac/src/aim/aim.c"
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/dalton/DALTON/aim"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/dalton/DALTON/aim/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/dalton/DALTON/aim/aim.c"
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/OpenMolcas/src/aim_util"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/OpenMolcas/src/aim_util/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/OpenMolcas/src/aim_util/aim.c"
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/pyscf/pyscf/lib/aim"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/pyscf/pyscf/lib/aim/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/pyscf/pyscf/lib/aim/aim.c"
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_HOST_ROOT}/cp2k/src/aim"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_H}" "${AIM_HOST_ROOT}/cp2k/src/aim/aim.h"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_HOSTED_C}" "${AIM_HOST_ROOT}/cp2k/src/aim/aim.c"
-  DEPENDS aim_hosted_bundle
-  COMMENT "Synchronizing hosted aim.h + aim.c into DIRAC, Dalton, OpenMolcas, PySCF, and CP2K"
-  VERBATIM
-)
+find_program(AIM_POSIX_SH sh)
+if(AIM_POSIX_SH)
+  set(_aim_vendor "${AIM_POSIX_SH}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/vendor_hosted_aim.sh"
+      --build-dir "${CMAKE_CURRENT_BINARY_DIR}" --source-dir "${CMAKE_CURRENT_SOURCE_DIR}")
+  add_custom_target(sync_hosted_library
+    COMMAND ${_aim_vendor} "${AIM_HOST_ROOT}/dirac/src/aim"
+    COMMAND ${_aim_vendor} "${AIM_HOST_ROOT}/dalton/DALTON/aim"
+    COMMAND ${_aim_vendor} "${AIM_HOST_ROOT}/OpenMolcas/src/aim_util"
+    COMMAND ${_aim_vendor} "${AIM_HOST_ROOT}/pyscf/pyscf/lib/aim"
+    COMMAND ${_aim_vendor} "${AIM_HOST_ROOT}/cp2k/src/aim"
+    DEPENDS aim_hosted_bundle
+    COMMENT "Vendoring the hosted bundle into DIRAC, Dalton, OpenMolcas, PySCF, and CP2K (tools/vendor_hosted_aim.sh)"
+    VERBATIM
+  )
+endif()
 
 # 8. Native integrals engine against stored libcint reference data
 add_executable(test_ints_c tests/test_ints.c)
@@ -1596,6 +1596,36 @@ target_compile_definitions(test_cli_contract_c PRIVATE
 aim_apply_c_flags(test_cli_contract_c FALSE)
 add_dependencies(test_cli_contract_c aim_cli)
 add_test(NAME c_cli_contract COMMAND test_cli_contract_c)
+# Vendoring: tools/vendor_hosted_aim.sh copies the bundle, the license text and a manifest, and refuses a stale or edited
+# bundle. The test copies out of the build directory into a scratch directory below it; nothing is written into a host
+# tree. It runs under the system sh and, where they exist, under bash --posix and zsh in sh emulation.
+if(UNIX)
+  add_test(NAME c_vendor_hosted_aim
+           COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vendor_hosted_aim.sh"
+                   "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+  find_program(AIM_TEST_BASH bash)
+  if(AIM_TEST_BASH)
+    add_test(NAME c_vendor_hosted_aim_bash_posix
+             COMMAND "${AIM_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vendor_hosted_aim.sh"
+                     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(c_vendor_hosted_aim_bash_posix PROPERTIES ENVIRONMENT "AIM_TEST_SH=${AIM_TEST_BASH} --posix")
+  endif()
+  find_program(AIM_TEST_ZSH zsh)
+  if(AIM_TEST_ZSH)
+    add_test(NAME c_vendor_hosted_aim_zsh_sh
+             COMMAND "${AIM_TEST_ZSH}" --emulate sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vendor_hosted_aim.sh"
+                     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(c_vendor_hosted_aim_zsh_sh PROPERTIES ENVIRONMENT "AIM_TEST_SH=${AIM_TEST_ZSH} --emulate sh")
+  endif()
+  # the three runs share one scratch name per process, but not the build tree: run them one at a time
+  set_tests_properties(c_vendor_hosted_aim PROPERTIES RESOURCE_LOCK vendor_hosted_aim_scratch)
+  if(AIM_TEST_BASH)
+    set_tests_properties(c_vendor_hosted_aim_bash_posix PROPERTIES RESOURCE_LOCK vendor_hosted_aim_scratch)
+  endif()
+  if(AIM_TEST_ZSH)
+    set_tests_properties(c_vendor_hosted_aim_zsh_sh PROPERTIES RESOURCE_LOCK vendor_hosted_aim_scratch)
+  endif()
+endif()
 # IEEE floating point: the header refuses a fast-math model, and the sources switch contraction off. The compile-fail
 # tests need the compiler to succeed on the control and to fail, with the diagnostic, under each flag.
 if(MSVC)

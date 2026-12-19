@@ -7,7 +7,7 @@ This note is for the author of a bridge that calls `libaim` or the hosted `aim.h
 
 Basis of the lists below: the difference of `include/` (and of the CLI, AIM-H5, WFX and JSON names) between the tag `v0.0.1`
 and the commit `d431550`, the base of `release-0.0.2`. Branches merged after that commit and before the tag change headers
-too; the final re-run of the commands in section 8 is part of the release (its result is recorded in the release notes).
+too; the final re-run of the commands in section 9 is part of the release (its result is recorded in the release notes).
 CONVENTIONS.md, section 9, ledger item 12, is the normative table of the IQA to BIE renames; sections 2.3, 3 and 6 of this note
 repeat it, so that one document is enough for a migration.
 
@@ -187,7 +187,14 @@ CLI writes are specified in HOST_SYNC_SPEC.md, section "The CLI and result contr
 
 A bridge written against a 0.0.2 development header, before the tag, has two edits: `aim_native_energy_terms` holds `char **names` and `double *values` (it had fixed arrays of 32 names of 32 characters), so it is released with `aim_native_energy_terms_free` after a successful read, and `AIM_NATIVE_ENERGY_TERMS_MAX` is gone.
 
-## 8. Checking this note against the tree
+## 8. Hosted bundle
+
+`hosted/aim.h` and `hosted/aim.c` are generated from the same sources; both carry the version macros and the floating-point guard. A host vendors them with
+`tools/vendor_hosted_aim.sh` (HOST_SYNC_SPEC.md, "Vendoring the hosted bundle"), which records their digests, the MIT license text and the aim version next
+to them and refuses a stale bundle. A bundle that was vendored before 0.0.2 must be replaced as a whole: a header from one release and a source from another
+do not link, and a copy that nobody can verify against a manifest is not a qualified copy.
+
+## 9. Checking this note against the tree
 
 ```sh
 git diff v0.0.1 v0.0.2 -- include/            # every signature, structure and macro
