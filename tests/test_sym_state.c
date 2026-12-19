@@ -383,6 +383,9 @@ int main(void)
               "certified at 1e-3: C3v with 6 operations, got %s with %d", g.schoenflies, (int)g.n_ops);
         aim_sym_group_free(&g);
         CHECK(aim_ctx_set_param_f64(ctx, "sym.site_tol", 1e-6) == AIM_OK, "site_tol");
+        /* the search of the critical points restricts itself to the group only when it is asked to (cp.seed_thinning, off by default in
+         * 0.0.2); without it the stage has no group, and records no site note */
+        CHECK(aim_ctx_set_param_i64(ctx, "cp.seed_thinning", 1) == AIM_OK, "cp.seed_thinning");
 #ifdef AIM_HAVE_HDF5
         aim_sym_state *st = NULL;
         CHECK(aim_sym_state_build_wfn(ctx, w, &st) == AIM_OK && st && st->n_used == 6, "state at 1e-3");

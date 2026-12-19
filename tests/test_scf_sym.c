@@ -471,7 +471,9 @@ int main(int argc, char **argv)
          * the density used to be C2h only to the convergence of the SCF (4e-7 under the inversion) */
         mol m = build_mol("alkane6");
         g_certify = 1;
-        g_e_ref = -228.732563154161198;
+        /* pinned at the CODATA 2022 angstrom factor of constants.h, which puts the geometry in bohr 6.8e-10 (relative) beyond the CODATA 2018 one:
+         * with 1 / 0.529177210903 the energy of this run is -228.732563154162, the value that this line held (5e-13 apart) */
+        g_e_ref = -228.732563146816;
         const int bad = run_case(&m, "C2h", 4, 1.8, 3.5, 1, 1);
         g_certify = 0;
         g_e_ref = 0.0;
