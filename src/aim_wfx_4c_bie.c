@@ -3488,7 +3488,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
     aim_4c_bie_engine_free(&eng_ll);
     aim_4c_bie_engine_free(&eng_ss);
 
-    const int32_t bk_topo_ok = bk_status == AIM_OK && bk_rep.n_unconverged_basins == 0;
+    int32_t bk_topo_ok = bk_status == AIM_OK && bk_rep.n_unconverged_basins == 0;
 
     uint8_t *nuc_seen = (uint8_t *)calloc((size_t)(n_atoms > 0 ? n_atoms : 1), sizeof(uint8_t));
     if (!nuc_seen) {
@@ -3671,9 +3671,11 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
             free(nuc_has_basin); free(basin_bie); free(basins);
             status = hrc; goto cleanup_ctx;
         }
+        int32_t n_unassigned = 0, n_held = 0;
         for (int32_t a = 0; a < n_atoms; ++a) {
             if (owns[a]) continue;
-            if (host[a] < 0) { atoms_out[a].host_basin = -1; continue; }
+            if (host[a] < 0) { atoms_out[a].host_basin = -1; ++n_unassigned; continue; }
+            ++n_held;
             aim_4c_atom_bie *h = &atoms_out[basin_slot[host[a]]];
             aim_4c_atom_bie *m = &atoms_out[a];
             h->nuclear_charge += density->atomic_Z[a];
@@ -3695,6 +3697,14 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors(
             m->E_dcg = 0.0;
             m->E_dcb = 0.0;
             m->host_basin = basin_slot[host[a]] + 1;
+            m->converged = h->converged;
+        }
+        /* A nucleus that a basin holds is a state to report, not a failure of the integration: the flow flags it, and
+         * nothing else is wrong when that is all it flags and every such nucleus has its basin. Anything else the flow
+         * flagged, and any nucleus left unassigned, still makes the result a warning. */
+        if (!bk_topo_ok && n_held > 0 && n_unassigned == 0 && bk_status == AIM_ERR_CONVERGE &&
+            bk_rep.n_unconverged_basins == 0 && (bk_rep.status_flags & ~AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR) == 0) {
+            bk_topo_ok = 1;
         }
         free(owns); free(att_xyz); free(host);
     }

@@ -6135,16 +6135,25 @@ static int32_t aim_h5_run_project_4c(
                         memcpy(att_xyz + 3u * (size_t)k, fb[k].attractor_xyz, 3u * sizeof(double));
                     if (aim_flow_nucleus_hosts(&active_src, frep.n_basins, att_xyz, nat, active_src.center_xyz,
                                                owns, host) == AIM_OK) {
+                        int32_t n_held = 0, n_unassigned = 0;
                         for (int32_t r = 0; r < nat; ++r) {
                             if (owns[r]) continue;
                             const int32_t a = d4->real_atom_map[r];
-                            if (host[r] < 0) { atoms[a].host_basin = -1; continue; }
+                            if (host[r] < 0) { atoms[a].host_basin = -1; ++n_unassigned; continue; }
                             const int32_t h = slot_of[host[r]];
                             atoms[h].nuclear_charge += d4->atomic_Z[a];
                             atoms[h].q = atoms[h].nuclear_charge - atoms[h].N;
                             atoms[a].nuclear_charge = 0.0;
                             atoms[a].q = 0.0;
                             atoms[a].host_basin = h + 1;
+                            ++n_held;
+                        }
+                        /* A nucleus that a basin holds is a state to report, not a failed run: the flow flags it, and
+                         * when that is all it flags and every such nucleus has its basin there is nothing to warn of. */
+                        if (rc_bas == AIM_ERR_CONVERGE && n_held > 0 && n_unassigned == 0 &&
+                            frep.n_unconverged_basins == 0 &&
+                            (frep.status_flags & ~AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR) == 0) {
+                            rc_bas = AIM_OK;
                         }
                     }
                     free(owns); free(host); free(att_xyz);

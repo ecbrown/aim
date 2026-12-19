@@ -1525,6 +1525,7 @@ endif()
 # CONVENTIONS.md K3 (blocker B26).
 if(AIM_HDF5_FOUND)
   aim_add_c_test_pair(c_basins_k3 basins_k3)
+  aim_add_c_test_pair(c_basins_k3_4c basins_k3_4c)
   add_executable(test_basins_k3_cli_c tests/test_basins_k3_cli.c)
   target_link_libraries(test_basins_k3_cli_c PRIVATE aim)
   target_compile_definitions(test_basins_k3_cli_c PRIVATE
