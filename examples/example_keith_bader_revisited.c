@@ -2,6 +2,10 @@
  * example_keith_bader_revisited.c — Finite-field basin dipoles and partitions of
  * the induced current in H2, LiH, HF, CO and H2O.
  *
+ * The molecules are in aim's built-in compact basis, a code-test basis (CONVENTIONS.md, Section 5, item 3, Molecular
+ * Auto Mode): it serves partitioning a density and exercising the code, not energies, states or response properties.
+ * Its HF and CO states are symmetry-broken, which the negative magnetic rotation curvatures of Part II show.
+ *
  * Copyright (C) 2026 Eric Brown
  * SPDX-License-Identifier: MIT
  */
@@ -134,6 +138,7 @@ int main(void)
     }
 
     printf("\n=== Part II: Magnetic response (local and interbasin moments) ===\n");
+    printf("Note: built-in compact basis, a code-test basis (CONVENTIONS.md, Section 5, item 3, Molecular Auto Mode): HF and CO are symmetry-broken in it, hence the negative rotation curvatures below; use a host-computed wavefunction for chemistry.\n");
     printf("%-5s  chi_iso(mol)  KeithLocal   FluxCorr    sum(L+F)     LocalFrac   Closure     Shift(+7,-5,+10)\n", "Mol");
     for (int m = 0; m < 5; ++m) {
         int32_t nat = mols[m].nat;

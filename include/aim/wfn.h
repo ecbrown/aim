@@ -144,7 +144,10 @@ AIM_API aim_wfn *aim_wfn_create_raw_prims_i64(
  * (with net_charge = 0 and multiplicity = 0 selecting neutral lowest spin automatically),
  * builds a tight-nucleus Spherical-Harmonic GTO basis, evaluates analytical McMurchie-Davidson
  * 1e/2e integrals, solves RHF/ROHF SCF with direct J/K (no nao^4 storage; exact 1e for N_e = 1), and returns
- * aim_wfn*, or NULL if the SCF did not converge. */
+ * aim_wfn*, or NULL if the SCF did not converge. The basis is a code-test basis (CONVENTIONS.md, Section 5, item 3,
+ * Molecular Auto Mode): use the result to partition a density and to exercise the code, not for energies, states or
+ * response properties; its lowest RHF state for HF, OH- and HCO+ is a symmetry-broken one. Use a host-computed
+ * wavefunction for chemistry. */
 AIM_API aim_wfn *aim_wfn_from_geometry(
     aim_ctx *ctx,
     int32_t n_atoms,
