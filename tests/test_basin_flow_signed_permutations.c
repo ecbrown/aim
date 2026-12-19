@@ -1,13 +1,21 @@
 /* Targeted WFX round-trip test for exact signed-axis permutation basin orbits.
  * The symmetric four-centre density admits x/y exchange; changing one occupied
  * channel weight is an asymmetric control that must fail that certificate.
- * Copyright (C) 2026 Eric Brown
+ *
+ * The planes that the shared certificate lists are checked as properties (each is a symmetry of the density, the dipole
+ * of a basin on a plane has no component along its normal, the coordinate planes are among them when the group has them),
+ * not as a count: the D4h fixture has the five planes of its group, and the exact coordinate reflections of the
+ * primitive/channel proof are the three of them that the flow's signed permutations use.
+ *
+ * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 
 #include "aim_internal.h"
+#include "aim_test_planes.h"
 
 #include <fenv.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -252,12 +260,25 @@ static int run_case(aim_ctx *ctx, const char *path, int asymmetric, int tetrahed
     } else if (tetrahedral) {
         CHECK(wfn->n_bk_mirror_planes == 0, "tetrahedral control unexpectedly has %d single coordinate mirrors",
               (int)wfn->n_bk_mirror_planes);
+        for (int axis = 0; axis < 3; ++axis) {
+            CHECK(!aim_test_has_coordinate_plane(wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, axis),
+                  "tetrahedral control certified the coordinate plane of axis %d, which is no symmetry of the tetrahedron", axis);
+        }
+        CHECK(wfn->n_mirror_planes >= 1, "tetrahedral control: no diagonal plane was certified");
+        if (aim_test_planes_are_symmetries(ctx, wfn, wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, "tetrahedral")) return 1;
         CHECK(wfn->n_bk_signed_permutations == 24,
               "tetrahedral fixture has %d certified signed permutations, expected 24",
               (int)wfn->n_bk_signed_permutations);
     } else {
         CHECK(wfn->n_bk_mirror_planes == 3, "symmetric fixture has %d certified coordinate mirrors",
               (int)wfn->n_bk_mirror_planes);
+        CHECK(wfn->n_mirror_planes >= 3 &&
+                  aim_test_has_coordinate_plane(wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, 0) &&
+                  aim_test_has_coordinate_plane(wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, 1) &&
+                  aim_test_has_coordinate_plane(wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, 2),
+              "symmetric fixture: the %d certified planes do not include the three coordinate planes", (int)wfn->n_mirror_planes);
+        if (aim_test_planes_are_symmetries(ctx, wfn, wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, "swapped-axis")) return 1;
+        if (aim_test_planes_are_symmetries(ctx, wfn, wfn->n_bk_mirror_planes, &wfn->bk_mirror_normals[0][0], wfn->bk_mirror_cbar, "coordinate")) return 1;
         CHECK(wfn->n_bk_signed_permutations == 16,
               "symmetric fixture has %d certified signed permutations, expected 16", (int)wfn->n_bk_signed_permutations);
         CHECK(has_xy_swap(wfn), "symmetric fixture did not certify x/y axis exchange");
@@ -296,18 +317,26 @@ static int run_case(aim_ctx *ctx, const char *path, int asymmetric, int tetrahed
                   projected[0].N == projected[3].N && projected[0].G == projected[2].G &&
                   projected[0].K == projected[2].K,
               "equivalent basin scalar results were not copied exactly");
-        CHECK(projected[0].dipole[1] == 0.0 && projected[0].dipole[2] == 0.0 &&
-                  projected[2].dipole[0] == 0.0 && projected[2].dipole[2] == 0.0,
-              "coordinate-mirror stabilizers did not zero the fixed-plane dipoles");
-        CHECK(projected[2].dipole[1] == projected[0].dipole[0],
-              "x/y exchange did not transform the basin dipole as a polar vector");
-        CHECK(projected[2].estimated_error[2] == projected[0].estimated_error[1] &&
-                  projected[2].estimated_angular_error[2] == projected[0].estimated_angular_error[1] &&
-                  projected[2].estimated_radial_error[2] == projected[0].estimated_radial_error[1],
+        /* the stabilizer of a nucleus keeps no component of its dipole along the normal of any certified plane through it: the
+         * basin of the representative has them zero by the projection, and the images of the C4 rotation carry the rounding of
+         * cos(pi/2) = 6e-17 (3e-18 of a dipole of 5e-2), which is not a plane that fails */
+        if (aim_test_fixed_plane_dipoles_vanish(wfn, projected, 4, "swapped-axis")) return 1;
+        CHECK(fabs(projected[0].dipole[1]) == 0.0 && fabs(projected[0].dipole[2]) == 0.0,
+              "the representative's dipole kept a component along its fixed planes: %.3e %.3e", projected[0].dipole[1], projected[0].dipole[2]);
+        CHECK(fabs(projected[2].dipole[1] - projected[0].dipole[0]) <= 4.0 * DBL_EPSILON * fabs(projected[0].dipole[0]),
+              "x/y exchange did not transform the basin dipole as a polar vector: %.17g and %.17g", projected[2].dipole[1],
+              projected[0].dipole[0]);
+        CHECK(fabs(projected[2].estimated_error[2] - projected[0].estimated_error[1]) <= 4.0 * DBL_EPSILON * projected[0].estimated_error[1] &&
+                  fabs(projected[2].estimated_angular_error[2] - projected[0].estimated_angular_error[1]) <=
+                      4.0 * DBL_EPSILON * projected[0].estimated_angular_error[1] &&
+                  fabs(projected[2].estimated_radial_error[2] - projected[0].estimated_radial_error[1]) <=
+                      4.0 * DBL_EPSILON * projected[0].estimated_radial_error[1],
               "x/y exchange did not permute dipole error estimates");
         CHECK(projected[0].n_streams < reference[0].n_streams + reference[1].n_streams +
                                             reference[2].n_streams + reference[3].n_streams,
               "certified signed permutations did not reduce basin integrations");
+        /* with the symmetry and without it the results agree within the error estimates that the two report */
+        if (aim_test_flows_agree(projected, reference, 4, "swapped-axis")) return 1;
         for (int32_t a = 0; a < 4; ++a) {
             CHECK(fabs(projected[a].N - reference[a].N) < 4e-2 &&
                       fabs(projected[a].G - reference[a].G) < 5e-2 &&
