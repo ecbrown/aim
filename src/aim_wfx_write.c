@@ -755,6 +755,10 @@ static int32_t aim_wfx_write(const aim_wfn *wfn, const char *path, char **buffer
 
     aim_wfx_output_printf(out, "<Title>\n AIM-WFX-3.0 Wavefunction\n</Title>\n");
     aim_wfx_output_printf(out, "<Keywords>\n GTO\n</Keywords>\n");
+    /* The model the producer declared. When no <Relativistic Hamiltonian> is declared, the model alone can name an operator
+     * that AIM does not evaluate (SF-X2C-RHF; CONVENTIONS.md 4.4), so a rewrite keeps it as it keeps the Hamiltonian: a
+     * file that was judged unevaluated must not be judged evaluated because it was written again. */
+    if (wfn->model[0]) aim_wfx_output_printf(out, "<Model>\n %s\n</Model>\n", wfn->model);
     aim_wfx_output_printf(out, "<Number of Nuclei>\n %d\n</Number of Nuclei>\n", wfn->n_atoms);
     aim_wfx_output_printf(out, "<Number of Primitives>\n %d\n</Number of Primitives>\n", n_raw);
     aim_wfx_output_printf(out, "<Number of Occupied Molecular Orbitals>\n %d\n</Number of Occupied Molecular Orbitals>\n", wfn->n_no);
