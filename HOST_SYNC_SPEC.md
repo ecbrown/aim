@@ -185,6 +185,10 @@ Rules for a host:
 - Compile `aim.c` as the section "Floating-point requirement" says: no fast-math option, `-ffp-contract=off` on GCC and clang, `-fp-model=precise`
   on icx. The same copy builds the host's in-process bridge and, for a Fortran host, the `ISO_C_BINDING` interfaces: after a re-vendoring, check them
   against `docs/migration-0.0.1-to-0.0.2.md`, since no compiler checks an argument list across languages.
+- A host that compiles `aim.c` where a part of the system layer is missing defines `AIM_DISABLE_PTHREADS` (no OS threads: every
+  context is serial, except one with the host's own executor), `AIM_DISABLE_DLOPEN` (no loading of shared objects) or
+  `AIM_DISABLE_POSIX` (no `<unistd.h>`, no `<sys/stat.h>`, no POSIX feature macros; it implies the other two) for that file.
+  CONVENTIONS.md, Section 1.6, says what each removes; the bundle is the same file in every case.
 - The staging script of the aim tooling (`tools/build_and_test_qc_host.sh`) vendors for PyBERTHA and BAGEL through the same script, so that a host that is
   staged for a test gets the same four files and the same staleness check as one that is committed; the digests of the manifest go into the
   qualification record.

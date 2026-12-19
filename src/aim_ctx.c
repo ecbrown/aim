@@ -69,7 +69,7 @@ static int32_t aim_available_processors(void)
     if (info.dwNumberOfProcessors > 0) {
         return (int32_t)info.dwNumberOfProcessors;
     }
-#elif defined(_SC_NPROCESSORS_ONLN)
+#elif defined(_SC_NPROCESSORS_ONLN) && !defined(AIM_DISABLE_POSIX)
     long n_sys = sysconf(_SC_NPROCESSORS_ONLN);
     if (n_sys > 0) {
         return (int32_t)(n_sys > INT32_MAX ? INT32_MAX : n_sys);

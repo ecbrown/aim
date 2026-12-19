@@ -15,7 +15,7 @@
 
 #include <float.h>
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(AIM_DISABLE_POSIX)
 #  include <sys/stat.h>
 #endif
 
@@ -727,7 +727,7 @@ static int aim_solid_read_qe_path_pair(const char *path, char **h5_out, char **x
     *xml_out = NULL;
     size_t plen = strlen(path);
     int is_dir = 0;
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(AIM_DISABLE_POSIX)
     struct stat st;
     if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) is_dir = 1;
 #endif
@@ -1782,14 +1782,14 @@ int32_t aim_h5_export_qeh5(
 
     char *h5_target = NULL, *xml_target = NULL;
     int is_dir = 0;
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(AIM_DISABLE_POSIX)
     struct stat st;
     if (stat(qe_out_path, &st) == 0 && S_ISDIR(st.st_mode)) is_dir = 1;
 #endif
     size_t qlen = strlen(qe_out_path);
     int save_dir = is_dir || (qlen >= 5 && strcmp(qe_out_path + qlen - 5, ".save") == 0);
     if (save_dir) {
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(AIM_DISABLE_POSIX)
         if (!is_dir) (void)mkdir(qe_out_path, 0777);
 #endif
         h5_target = (char *)malloc(qlen + 32u);

@@ -188,6 +188,7 @@ CLI writes are specified in HOST_SYNC_SPEC.md, section "The CLI and result contr
 - Declared approximations: `aim_h5_read_two_electron_approximation`, `aim_two_electron_approximation`, `AIM_TWO_ELECTRON_APPROX_MAX` (CONVENTIONS.md 4.11.4).
 - Centres and nuclear model: `aim_wfn_center_role` with `AIM_CENTER_NUCLEUS`, `AIM_CENTER_GHOST`, `AIM_CENTER_EXTERNAL_CHARGE`; `aim_wfn_external_charge_self_energy`, `aim_wfx_4c_density_external_charge_self_energy`, `aim_h5_read_external_charge_self_energy`; `aim_wfn_set_nuclear_gaussian_exponents` and `aim_wfn_get_nuclear_gaussian_exponents` (CONVENTIONS.md 4.11.5 and 4.11.6).
 - Environment: `AIM_SCRATCH_DIR` names the directory in which `aim verify` imports a WFX or JSON input (HOST_SYNC_SPEC.md, "The CLI and result contract").
+- Build switches: `AIM_DISABLE_POSIX` (new; no `<unistd.h>`, `<sys/stat.h>` or POSIX feature macros, and it implies the older `AIM_DISABLE_PTHREADS` and `AIM_DISABLE_DLOPEN`) and the CMake option `AIM_ISO_ONLY`, which builds and tests the library as strict ISO C17 (CONVENTIONS.md, Section 1.6).
 - Version macros and runtime version (section 1).
 
 A bridge written against a 0.0.2 development header, before the tag, has two edits: `aim_native_energy_terms` holds `char **names` and `double *values` (it had fixed arrays of 32 names of 32 characters), so it is released with `aim_native_energy_terms_free` after a successful read, and `AIM_NATIVE_ENERGY_TERMS_MAX` is gone.

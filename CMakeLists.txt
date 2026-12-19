@@ -189,6 +189,25 @@ if(AIM_ENABLE_SANITIZERS AND NOT MSVC)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
+# Strict ISO C17 configuration (CONVENTIONS.md Section 1.6): the library modules and the hosted copy are compiled with
+# AIM_DISABLE_POSIX (no OS threads, no dynamic loading, no unistd.h, sys/stat.h or _POSIX_C_SOURCE), with a directory of
+# stub headers in front of the system ones that stops the compile when a POSIX header is included, and with no OpenMP,
+# no HDF5 and no system BLAS. It is a conformance check: the CLI and most of the tests need the system layer and are not
+# built. CTest runs it from the normal build (c_iso_only_build, c_iso_only_smoke), and tools/run_forge_checks.sh from CI.
+option(AIM_ISO_ONLY "Compile the library as strict ISO C17, without the POSIX layer (CONVENTIONS.md Section 1.6)" OFF)
+if(AIM_ISO_ONLY)
+  foreach(_aim_iso_opt AIM_ENABLE_HDF5 AIM_ENABLE_OPENMP AIM_USE_SYSTEM_BLAS AIM_FETCH_LAPACK)
+    set(${_aim_iso_opt} OFF CACHE BOOL "Off in the strict ISO C17 configuration (AIM_ISO_ONLY)" FORCE)
+  endforeach()
+  message(STATUS "AIM_ISO_ONLY: strict ISO C17 library, without the POSIX layer (HDF5, OpenMP and system BLAS are off)")
+  set(AIM_ISO_STUB_DIR "${CMAKE_CURRENT_BINARY_DIR}/iso_only/posix_headers")
+  foreach(_aim_iso_header pthread.h dlfcn.h unistd.h strings.h fcntl.h dirent.h sched.h semaphore.h poll.h libgen.h
+                          sys/stat.h sys/time.h sys/resource.h sys/wait.h sys/socket.h sys/mman.h netinet/in.h arpa/inet.h)
+    file(WRITE "${AIM_ISO_STUB_DIR}/${_aim_iso_header}"
+         "#error \"POSIX header <${_aim_iso_header}> in the strict ISO C17 configuration (CONVENTIONS.md Section 1.6)\"\n")
+  endforeach()
+endif()
+
 find_package(Threads REQUIRED)
 if(AIM_ENABLE_OPENMP)
   find_package(OpenMP)
@@ -701,12 +720,23 @@ function(aim_apply_c_flags tgt use_ext_linalg)
       target_compile_options(${tgt} PRIVATE -fp-model=precise -ffp-contract=off)
     endif()
   endif()
-  target_link_libraries(${tgt} PRIVATE Threads::Threads)
-  if(APPLE)
-    target_compile_definitions(${tgt} PRIVATE AIM_HAVE_GCD=1)
+  if(AIM_ISO_ONLY)
+    # the library and the hosted copy: no system layer at all, and no POSIX header may be included (the tests keep theirs)
+    if(tgt MATCHES "^aim(_static|_hosted|_hosted_internal)?$")
+      target_compile_definitions(${tgt} PRIVATE AIM_DISABLE_POSIX=1)
+      target_include_directories(${tgt} BEFORE PRIVATE "${AIM_ISO_STUB_DIR}")
+    endif()
+  else()
+    target_link_libraries(${tgt} PRIVATE Threads::Threads)
+    if(APPLE)
+      target_compile_definitions(${tgt} PRIVATE AIM_HAVE_GCD=1)
+    endif()
   endif()
   if(UNIX)
-    target_link_libraries(${tgt} PRIVATE m ${CMAKE_DL_LIBS})
+    target_link_libraries(${tgt} PRIVATE m)
+    if(NOT AIM_ISO_ONLY)
+      target_link_libraries(${tgt} PRIVATE ${CMAKE_DL_LIBS})
+    endif()
   endif()
   if(AIM_ENABLE_OPENMP AND OpenMP_C_FOUND)
     target_link_libraries(${tgt} PRIVATE OpenMP::OpenMP_C)
@@ -1513,6 +1543,35 @@ if(AIM_HEADER_CXX_CMD)
            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_version_cxx17.h")
 endif()
 
+# The strict ISO C17 configuration (CONVENTIONS.md Section 1.6). In an AIM_ISO_ONLY tree the test below, built against
+# the library without the system layer, is registered as c_iso_only (and c_iso_only_hosted). In any other tree two cases
+# configure a second tree with AIM_ISO_ONLY=ON in the build directory and build the library, the hosted copy and the
+# smoke set there (c_iso_only_build: a POSIX header, a call outside its guard or a warning fails it), then run the smoke
+# set (c_iso_only_smoke). Slow, because the library and the hosted copy are compiled again; CI runs both through
+# tools/run_forge_checks.sh.
+if(AIM_ISO_ONLY)
+  aim_add_c_test_pair(c_iso_only iso_only)
+  foreach(_iso_test test_iso_only_c test_iso_only_hosted_c)
+    target_compile_definitions(${_iso_test} PRIVATE AIM_ISO_ONLY_BUILD=1)
+  endforeach()
+elseif(UNIX)
+  set(AIM_ISO_ONLY_TREE "${CMAKE_CURRENT_BINARY_DIR}/iso_only_tree")
+  set(AIM_ISO_ONLY_TARGETS test_version_c test_version_hosted_c test_linalg_c test_basis_c test_basis_hosted_c
+      test_auto_scf_c test_density_jet_c test_density_jet_hosted_c test_iso_only_c test_iso_only_hosted_c)
+  set(AIM_ISO_ONLY_TESTS "^(c_version|c_version_hosted|c_linalg|c_basis|c_basis_hosted|c_auto_scf|c_density_jet|c_density_jet_hosted|c_iso_only|c_iso_only_hosted)$")
+  set(_iso_only_args "-DSRC=${CMAKE_CURRENT_SOURCE_DIR}" "-DBIN=${AIM_ISO_ONLY_TREE}" "-DCC=${CMAKE_C_COMPILER}"
+      "-DGENERATOR=${CMAKE_GENERATOR}" "-DCTEST=${CMAKE_CTEST_COMMAND}" "-DJOBS=${AIM_TEST_THREAD_COUNT}"
+      "-DINT_MODEL=${AIM_INT_MODEL}" "-DBUILD_TYPE=${CMAKE_BUILD_TYPE}" "-DC_FLAGS=${CMAKE_C_FLAGS}")
+  add_test(NAME c_iso_only_build
+           COMMAND "${CMAKE_COMMAND}" -DMODE=build ${_iso_only_args} "-DTARGETS=${AIM_ISO_ONLY_TARGETS}"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_iso_only_run.cmake")
+  add_test(NAME c_iso_only_smoke
+           COMMAND "${CMAKE_COMMAND}" -DMODE=smoke ${_iso_only_args} "-DTESTS=${AIM_ISO_ONLY_TESTS}"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_iso_only_run.cmake")
+  set_tests_properties(c_iso_only_build PROPERTIES FIXTURES_SETUP aim_iso_only RESOURCE_LOCK aim_iso_only_tree)
+  set_tests_properties(c_iso_only_smoke PROPERTIES FIXTURES_REQUIRED aim_iso_only RESOURCE_LOCK aim_iso_only_tree)
+endif()
+
 # 21. Basin integrals of the explicit ray entries against exact and independently computed references, and listed
 #     points that are no maximum: models that reported converged while wrong. One test per case.
 aim_add_c_test_pair(c_basin_exact basin_exact CASES
@@ -1769,6 +1828,9 @@ set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xy
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()
+# the ISO-only tree compiles the library and the hosted copy a second time, on the workers of the build
+list(APPEND AIM_SLOW_TESTS c_iso_only_build c_iso_only_smoke)
+list(APPEND _aim_worker_tests c_iso_only_build)
 get_property(AIM_ALL_TESTS DIRECTORY PROPERTY TESTS)
 foreach(t IN LISTS AIM_ALL_TESTS)
   if(t MATCHES "^(vm_|bench_)") # VM targets and benchmarks keep their own labels and pools

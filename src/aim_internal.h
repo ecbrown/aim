@@ -28,11 +28,27 @@
 #  pragma GCC optimize ("fp-contract=off")
 #endif
 
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+/* The system layer (CONVENTIONS.md Section 1.6). The library is ISO C17 plus an optional layer of system facilities, each
+ * with a switch: AIM_DISABLE_PTHREADS (OS threads and the OpenMP backend), AIM_DISABLE_DLOPEN (loading a provider or a plugin
+ * from a shared object) and AIM_DISABLE_POSIX (the rest of the POSIX layer: <unistd.h>, <sys/stat.h>, _POSIX_C_SOURCE; it
+ * implies the other two). Defining AIM_DISABLE_POSIX leaves strict ISO C17. */
+#if defined(AIM_DISABLE_POSIX)
+#  if !defined(AIM_DISABLE_PTHREADS)
+#    define AIM_DISABLE_PTHREADS 1
+#  endif
+#  if !defined(AIM_DISABLE_DLOPEN)
+#    define AIM_DISABLE_DLOPEN 1
+#  endif
+#endif
+#if defined(AIM_DISABLE_PTHREADS) && defined(AIM_HAVE_GCD)
+#  undef AIM_HAVE_GCD /* Grand Central Dispatch is a thread backend as well */
+#endif
+
+#if !defined(_WIN32) && !defined(AIM_DISABLE_POSIX) && !defined(_POSIX_C_SOURCE)
 #  define _POSIX_C_SOURCE 200809L
 #endif
 /* macOS hides sysconf(_SC_NPROCESSORS_ONLN) under _POSIX_C_SOURCE alone */
-#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#if defined(__APPLE__) && !defined(AIM_DISABLE_POSIX) && !defined(_DARWIN_C_SOURCE)
 #  define _DARWIN_C_SOURCE 1
 #endif
 
@@ -59,7 +75,7 @@
 #  if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
 #    include <pthread.h>
 #  endif
-#  if !defined(__wasm__)
+#  if !defined(__wasm__) && !defined(AIM_DISABLE_POSIX)
 #    include <unistd.h>
 #  endif
 #  if !defined(AIM_DISABLE_DLOPEN)
