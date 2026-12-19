@@ -270,6 +270,15 @@ static int32_t aim_basin_trace_stiff_tau(
         double g_prev[3] = {g_io[0], g_io[1], g_io[2]};
         const double ln_prev = *ln_io;
         const double h_used = h_tau;
+        /* This leg is the stiff regime by construction: it is entered where the unit-speed rule cannot finish. Its steps are
+         * taken with Rodas5P, which is L-stable, from the first, and again after any step it failed. The explicit Tsit5 that
+         * the stepper starts with is stable only for h times the largest curvature of ln rho below 3.3, and ln rho curves
+         * by -0.8 across a path (a Gaussian density), so it crawls at about 4 units of natural time per step whatever the
+         * flow along the path asks: its rejections are single, each followed by an accepted smaller step, and the stepper,
+         * which turns to Rodas5P after two in a row, never did. In a region where |grad ln rho| is 1e-6 (the flat top of a
+         * maximum just after a pitchfork, whose axial curvature is 7e-4) the 3000 steps of the leg covered 15000 units, the
+         * time that a probe 1e-8 from the surface takes to leave the saddle there is 3e4, and 21624 ascents ended unfinished. */
+        rleft_tau = 1 << 20;
         const int32_t rc = aim_oden_advance_step(
             3, aim_basin_tau_rhs, aim_basin_tau_jac, (void *)ode_ctx,
             tol_tau, 1e-4, 1e-9, fmax(1e-8, h_max_tau), 2, 2.0, 4,
