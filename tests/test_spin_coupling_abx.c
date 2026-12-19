@@ -198,6 +198,7 @@ static int test_epr_h_ch3_and_oh(aim_ctx *ctx)
     };
     aim_gasscf_solve_report grep;
     aim_wfn *g_ch3 = aim_wfn_gasscf_from_geometry(ctx, 4, z_ch3, xyz_ch3, 0, 2, NULL, &grep);
+    if (!g_ch3) fprintf(stderr, "GASSCF of CH3 returned NULL (status %d): %s\n", (int)grep.status, grep.detail);
     aim_epr_nucleus_result ch3_nucs[4];
     double ch3_bmat[4 * 20];
     aim_epr_hyperfine_report ch3_rep;
@@ -232,6 +233,8 @@ static int test_epr_h_ch3_and_oh(aim_ctx *ctx)
     aim_gasscf_solve_report gr1, gr2;
     aim_wfn *oh1 = aim_wfn_gasscf_from_geometry(ctx, 2, z_oh, xyz_oh1, 0, 2, NULL, &gr1);
     aim_wfn *oh2 = aim_wfn_gasscf_from_geometry(ctx, 2, z_oh, xyz_oh2, 0, 2, NULL, &gr2);
+    if (!oh1) fprintf(stderr, "GASSCF of OH returned NULL (status %d): %s\n", (int)gr1.status, gr1.detail);
+    if (!oh2) fprintf(stderr, "GASSCF of the shifted OH returned NULL (status %d): %s\n", (int)gr2.status, gr2.detail);
     aim_epr_nucleus_result on1[2], on2[2];
     aim_epr_hyperfine_report or1, or2;
     int ok_oh = oh1 && oh2 &&
@@ -255,6 +258,7 @@ static int test_nmr_j_h2_hd_h2o_and_abx_hook(aim_ctx *ctx)
     aim_wfn *h2_rhf = aim_wfn_from_geometry(ctx, 2, z_h2, xyz_h2, 0, 1, NULL);
     aim_gasscf_solve_report gr_h2;
     aim_wfn *h2_gas = aim_wfn_gasscf_from_geometry(ctx, 2, z_h2, xyz_h2, 0, 1, NULL, &gr_h2);
+    if (!h2_gas) fprintf(stderr, "GASSCF of H2 returned NULL (status %d): %s\n", (int)gr_h2.status, gr_h2.detail);
 
     const int32_t m_h2[2] = {1, 1}, m_hd[2] = {1, 2};
     aim_nmr_j_pair_result p_rhf, p_hd_rhf, p_gas;
