@@ -267,15 +267,19 @@ static int32_t aim_sc_int1e_hyperfine_nucleus(
                     double p = pa->alpha + pb->alpha;
                     double mu_ab = (pa->alpha * pb->alpha) / p;
                     double P[3];
+                    /* aim_md_1d_gen_dyn lays each table out for the pair it is given (lb + 1 columns, la + lb + 2 powers
+                     * of t), not for the largest angular momentum of the basis: it is read back with the same dimensions */
+                    int lbg[3], ntg[3];
                     for (int d = 0; d < 3; ++d) {
                         P[d] = (pa->alpha * pa->center[d] + pb->alpha * pb->center[d]) / p;
                         double AB = pa->center[d] - pb->center[d];
                         double kab = exp(-mu_ab * AB * AB);
-                        aim_md_1d_gen_dyn(la[d], lb[d] + (pso_out3 ? 1 : 0), p,
+                        lbg[d] = lb[d] + (pso_out3 ? 1 : 0);
+                        ntg[d] = la[d] + lbg[d] + 2;
+                        aim_md_1d_gen_dyn(la[d], lbg[d], p,
                                           P[d] - pa->center[d], P[d] - pb->center[d], kab,
                                           E_buf + (size_t)d * e_stride);
                     }
-                    int lb_dim = lb_cap;
                     int l_need = lla + llb + 2;
                     aim_hermite_coulomb_R0(l_need, p, P[0] - C_pos[0], P[1] - C_pos[1], P[2] - C_pos[2], R0);
 
@@ -286,11 +290,11 @@ static int32_t aim_sc_int1e_hyperfine_nucleus(
                     if (sd_out6) {
                         int tx = la[0] + lb[0], uy = la[1] + lb[1], vz = la[2] + lb[2];
                         for (int t = 0; t <= tx; ++t) {
-                            double ex_t = w * aim_md_1d_val(Ex, lb_dim, nt, la[0], lb[0], t);
+                            double ex_t = w * aim_md_1d_val(Ex, lbg[0], ntg[0], la[0], lb[0], t);
                             for (int u = 0; u <= uy; ++u) {
-                                double exy = ex_t * aim_md_1d_val(Ey, lb_dim, nt, la[1], lb[1], u);
+                                double exy = ex_t * aim_md_1d_val(Ey, lbg[1], ntg[1], la[1], lb[1], u);
                                 for (int v = 0; v <= vz; ++v) {
-                                    double wt = exy * aim_md_1d_val(Ez, lb_dim, nt, la[2], lb[2], v);
+                                    double wt = exy * aim_md_1d_val(Ez, lbg[2], ntg[2], la[2], lb[2], v);
                                     double hxx = R0[aim_tuv_idx(t + 2, u, v)];
                                     double hxy = R0[aim_tuv_idx(t + 1, u + 1, v)];
                                     double hxz = R0[aim_tuv_idx(t + 1, u, v + 1)];
@@ -315,9 +319,9 @@ static int32_t aim_sc_int1e_hyperfine_nucleus(
                             double *dst = dE + (size_t)d * (size_t)(t_max + 1);
                             int mmax = la[d] + lb[d] + 1;
                             for (int m = 0; m <= mmax; ++m) {
-                                double vm = -2.0 * pb->alpha * aim_md_1d_val(Ed, lb_dim, nt, la[d], lb[d] + 1, m);
+                                double vm = -2.0 * pb->alpha * aim_md_1d_val(Ed, lbg[d], ntg[d], la[d], lb[d] + 1, m);
                                 if (lb[d] > 0 && m <= la[d] + lb[d] - 1) {
-                                    vm += (double)lb[d] * aim_md_1d_val(Ed, lb_dim, nt, la[d], lb[d] - 1, m);
+                                    vm += (double)lb[d] * aim_md_1d_val(Ed, lbg[d], ntg[d], la[d], lb[d] - 1, m);
                                 }
                                 dst[m] = vm;
                             }
@@ -329,14 +333,14 @@ static int32_t aim_sc_int1e_hyperfine_nucleus(
                             int ly = la[1] + lb[1] + (g == 1 ? 1 : 0);
                             int lz = la[2] + lb[2] + (g == 2 ? 1 : 0);
                             for (int t = 0; t <= lx; ++t) {
-                                double vx = (g == 0) ? dE[t] : aim_md_1d_val(Ex, lb_dim, nt, la[0], lb[0], t);
+                                double vx = (g == 0) ? dE[t] : aim_md_1d_val(Ex, lbg[0], ntg[0], la[0], lb[0], t);
                                 for (int u = 0; u <= ly; ++u) {
                                     double vy = (g == 1) ? dE[(size_t)(t_max + 1) + u]
-                                                         : aim_md_1d_val(Ey, lb_dim, nt, la[1], lb[1], u);
+                                                         : aim_md_1d_val(Ey, lbg[1], ntg[1], la[1], lb[1], u);
                                     double vxy = w * vx * vy;
                                     for (int v = 0; v <= lz; ++v) {
                                         double vz = (g == 2) ? dE[2u * (size_t)(t_max + 1) + v]
-                                                             : aim_md_1d_val(Ez, lb_dim, nt, la[2], lb[2], v);
+                                                             : aim_md_1d_val(Ez, lbg[2], ntg[2], la[2], lb[2], v);
                                         double c = vxy * vz;
                                         M_bg[0][g] -= c * R0[aim_tuv_idx(t + 1, u, v)];
                                         M_bg[1][g] -= c * R0[aim_tuv_idx(t, u + 1, v)];

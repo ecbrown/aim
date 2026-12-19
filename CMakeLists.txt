@@ -1540,6 +1540,9 @@ aim_apply_c_flags(test_mcp_state_c FALSE)
 add_test(NAME c_mcp_state COMMAND test_mcp_state_c)
 add_dependencies(test_mcp_state_c aim_cli)
 
+# The Hermite tables of the spin-dipole and paramagnetic spin-orbit integrals are read as they were generated
+aim_add_c_test_pair(c_hyperfine_layout hyperfine_layout)
+
 # Symmetry items H and D: the orbital-space representation of the point group, its certificate, and the AOM and the response from it
 add_executable(test_sym_orbital_c tests/test_sym_orbital.c)
 target_link_libraries(test_sym_orbital_c PRIVATE aim_static)
