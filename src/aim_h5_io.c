@@ -429,6 +429,15 @@ int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_t
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_audit_native_terms(
+    const char *h5_path, const double aim_terms[4], const char *one_electron_reason, aim_native_terms_audit *out)
+{
+    (void)aim_terms; (void)one_electron_reason;
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    return AIM_ERR_UNSUPPORTED;
+}
+
 int32_t aim_h5_read_external_charge_self_energy(
     const char *h5_path, double *energy_out, int32_t *n_external_out)
 {

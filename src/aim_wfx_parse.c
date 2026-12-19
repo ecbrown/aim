@@ -736,6 +736,98 @@ AIM_INTERNAL void aim_wfx_hamiltonian(const char *buf, char *word, size_t cap)
     word[k] = '\0';
 }
 
+/* Text of a tag, trimmed (the model name, the title); empty without the tag */
+static void aim_wfx_tag_text(const char *buf, const char *open_tag, char *out, size_t cap)
+{
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    const char *p = buf ? aim_find_xml_tag(buf, open_tag) : NULL;
+    while (p && *p && isspace((unsigned char)*p)) ++p;
+    size_t k = 0;
+    while (p && *p && *p != '<' && k + 1 < cap) out[k++] = *p++;
+    while (k > 0 && isspace((unsigned char)out[k - 1])) --k;
+    out[k] = '\0';
+}
+
+/* Declared one-electron Hamiltonian. The first word of the label or the model, upper case, with each run of other
+ * characters one '-', is searched for the families whose one-electron operator AIM does not evaluate. */
+static void aim_ham_normalize(const char *in, char *out, size_t cap)
+{
+    size_t k = 0;
+    int pending_dash = 0;
+    for (; in && *in && k + 1 < cap; ++in) {
+        if (isalnum((unsigned char)*in)) {
+            if (pending_dash && k > 0 && k + 1 < cap) out[k++] = '-';
+            pending_dash = 0;
+            if (k + 1 < cap) out[k++] = (char)toupper((unsigned char)*in);
+        } else {
+            pending_dash = 1;
+        }
+    }
+    out[k] = '\0';
+}
+
+/* Distinctive names are found anywhere in the label; the short ones (BSS, ECP, 4C) only as a word of it */
+static const char *aim_ham_family(const char *norm)
+{
+    if (strstr(norm, "X2C")) return "x2c";
+    if (strstr(norm, "DKH")) return "dkh";
+    if (strstr(norm, "ZORA")) return "zora";
+    if (strstr(norm, "DYALL")) return "4c";
+    for (const char *w = norm; *w; ) {
+        const char *e = strchr(w, '-');
+        size_t n = e ? (size_t)(e - w) : strlen(w);
+        if (n == 3 && memcmp(w, "BSS", 3) == 0) return "bss";
+        if (n == 3 && memcmp(w, "ECP", 3) == 0) return "ecp";
+        if (n >= 2 && memcmp(w, "4C", 2) == 0) return "4c";
+        w = e ? e + 1 : w + n;
+    }
+    return NULL;
+}
+
+int32_t aim_hamiltonian_one_electron_evaluated(
+    const char *label, const char *model, char *reason_out, size_t reason_cap)
+{
+    if (reason_out && reason_cap > 0) reason_out[0] = '\0';
+    if (reason_out && reason_cap == 0) return AIM_ERR_ARG;
+    char l[96], m[96];
+    aim_ham_normalize(label ? label : "", l, sizeof(l));
+    aim_ham_normalize(model ? model : "", m, sizeof(m));
+    const char *family = NULL;
+    char lower[96];
+    lower[0] = '\0';
+    if (l[0]) {
+        if (strcmp(l, "LEVY-LEBLOND") == 0) return 1;
+        family = aim_ham_family(l);
+        if (!family) {
+            size_t k = 0;
+            for (const char *c = l; *c && k + 1 < sizeof(lower); ++c) lower[k++] = (*c == '-') ? '_' : (char)tolower((unsigned char)*c);
+            lower[k] = '\0';
+            family = lower;
+        }
+    } else if (m[0]) {
+        family = aim_ham_family(m);
+    }
+    if (!family) return 1;
+    if (reason_out) (void)snprintf(reason_out, reason_cap, "host_one_electron_operator_%s_not_evaluated", family);
+    return 0;
+}
+
+int32_t aim_wfn_get_hamiltonian(
+    const aim_wfn *wfn, char *label_out, size_t label_cap, char *model_out, size_t model_cap)
+{
+    if (!wfn || (label_out && label_cap == 0) || (model_out && model_cap == 0)) return AIM_ERR_ARG;
+    if (label_out) (void)snprintf(label_out, label_cap, "%s", wfn->hamiltonian);
+    if (model_out) (void)snprintf(model_out, model_cap, "%s", wfn->model);
+    return AIM_OK;
+}
+
+int32_t aim_wfn_one_electron_operator_evaluated(const aim_wfn *wfn, char *reason_out, size_t reason_cap)
+{
+    if (!wfn) return AIM_ERR_ARG;
+    return aim_hamiltonian_one_electron_evaluated(wfn->hamiltonian, wfn->model, reason_out, reason_cap);
+}
+
 /* DIRAC can put c in the Hamiltonian header; structured HDF5 exports put it in its own tag. */
 AIM_INTERNAL int32_t aim_wfx_hamiltonian_c_light(const char *buf, double *c_out)
 {
@@ -2993,6 +3085,8 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
     if (wfn) {
         wfn->c_light = c_light;
         wfn->wfx_is_spinor = spinor;
+        aim_wfx_hamiltonian(buf, wfn->hamiltonian, sizeof(wfn->hamiltonian));
+        aim_wfx_tag_text(buf, "<Model>", wfn->model, sizeof(wfn->model));
         wfn->wfx_state = wfx_state;
         wfn->wfx_density_kind = density_kind;
         wfn->em_frame_index = has_frames ? frame_index : 0;

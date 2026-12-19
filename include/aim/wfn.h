@@ -190,6 +190,22 @@ AIM_API int32_t aim_wfn_set_nuclear_gaussian_exponents(aim_wfn *wfn, const doubl
 AIM_API int32_t aim_wfn_get_nuclear_gaussian_exponents(
     const aim_wfn *wfn, int32_t capacity, double *zeta_out, int32_t *n_out);
 
+/* The one-electron Hamiltonian a state file declares (AIM-WFX <Relativistic Hamiltonian>, first word in upper case,
+ * and <Model>); both empty for a handle that declares none (an API-built or plain scalar handle). AIM evaluates the
+ * nonrelativistic kinetic energy and nuclear attraction, so it evaluates the one-electron term of a host energy only
+ * when no Hamiltonian is declared or the declared one is the Levy-Leblond nonrelativistic limit (LEVY-LEBLOND or
+ * LEVY_LEBLOND). Any other declared Hamiltonian (SF-X2C, 2C-X2C, DKH, ZORA, 2C-ECP, ... or an unknown label), and a
+ * model naming one when no Hamiltonian is declared, has a one-electron operator AIM does not evaluate: the functions
+ * return 0 and write host_one_electron_operator_<family>_not_evaluated (family x2c, dkh, zora, bss, ecp, 4c, or the
+ * declared label in lower case) to reason_out (nullable); they return 1 when the operator is evaluated, a negative
+ * status for bad arguments. A comparison with a host term must not read a mismatch in a term AIM does not evaluate
+ * as a failure, nor a match as a pass (CONVENTIONS.md 4.4). */
+AIM_API int32_t aim_hamiltonian_one_electron_evaluated(
+    const char *label, const char *model, char *reason_out, size_t reason_cap);
+AIM_API int32_t aim_wfn_get_hamiltonian(
+    const aim_wfn *wfn, char *label_out, size_t label_cap, char *model_out, size_t model_cap);
+AIM_API int32_t aim_wfn_one_electron_operator_evaluated(const aim_wfn *wfn, char *reason_out, size_t reason_cap);
+
 /* Role of a centre in the energy accounting. A centre without charge is a ghost, whether or not it carries basis
  * functions. A centre with charge and no function centred on it (no basis function, large or small component, and
  * no <EDF> primitive) is an external point charge, as the centres DIRAC marks NOORBT (.NUCLEUS ... NOBASIS, the

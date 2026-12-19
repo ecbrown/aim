@@ -311,6 +311,62 @@ int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_t
     return rc;
 }
 
+int32_t aim_h5_audit_native_terms(
+    const char *h5_path, const double aim_terms[4], const char *one_electron_reason, aim_native_terms_audit *out)
+{
+    static const char *const names[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
+    if (!h5_path || !*h5_path || !aim_terms || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    out->manifest_total = NAN;
+    for (int q = 0; q < 4; ++q) out->residual[q] = NAN;
+    out->status = AIM_NATIVE_TERMS_UNRESOLVED;
+
+    aim_native_energy_terms man;
+    if (aim_h5_read_native_energy_terms(h5_path, &man) != AIM_OK || man.n_terms <= 0) {
+        /* without a host manifest the native total cannot be localized term by term */
+        (void)snprintf(out->reason, sizeof(out->reason), "host_energy_manifest_absent");
+        return AIM_OK;
+    }
+    double host[4] = {NAN, NAN, NAN, NAN}, total = NAN;
+    for (int32_t k = 0; k < man.n_terms; ++k) {
+        int audited = 0;
+        for (int q = 0; q < 4; ++q) if (strcmp(man.names[k], names[q]) == 0) { host[q] = man.values[k]; audited = 1; }
+        if (strcmp(man.names[k], "total") == 0) { total = man.values[k]; audited = 1; }
+        if (!audited && man.values[k] != 0.0) {
+            size_t used = strlen(out->unevaluated);
+            (void)snprintf(out->unevaluated + used, sizeof(out->unevaluated) - used, "%s%s", used ? "," : "",
+                           man.names[k]);
+        }
+    }
+    out->manifest_total = total;
+    double state_e = NAN;
+    if (aim_h5_read_source_energy(h5_path, &state_e) != AIM_OK || !isfinite(state_e) || !isfinite(total) ||
+        fabs(total - state_e) > 1e-8 * fmax(1.0, fabs(state_e))) {
+        (void)snprintf(out->reason, sizeof(out->reason), "manifest_state_%s",
+                       isfinite(total) ? "differs_from_exported_state" : "total_absent");
+        out->unevaluated[0] = '\0';
+        return AIM_OK;
+    }
+    int failed = 0, unresolved = out->unevaluated[0] != '\0';
+    for (int q = 0; q < 4; ++q) {
+        const double r = aim_terms[q] - host[q];
+        if (isfinite(r)) {
+            out->residual[q] = r;
+            if (fabs(r) > 1e-6) failed = 1;
+        } else if (isfinite(host[q]) && host[q] != 0.0) {
+            size_t used = strlen(out->aim_unavailable);
+            (void)snprintf(out->aim_unavailable + used, sizeof(out->aim_unavailable) - used, "%s%s", used ? "," : "",
+                           names[q]);
+            unresolved = 1;
+        }
+    }
+    if (one_electron_reason && strstr(out->aim_unavailable, "one_electron")) {
+        (void)snprintf(out->one_electron_reason, sizeof(out->one_electron_reason), "%s", one_electron_reason);
+    }
+    out->status = failed ? AIM_NATIVE_TERMS_FAILED : (unresolved ? AIM_NATIVE_TERMS_UNRESOLVED : AIM_NATIVE_TERMS_PASSED);
+    return AIM_OK;
+}
+
 int32_t aim_h5_read_int1e_matrix(
     const char *h5_path, const char *matrix_name,
     int32_t *n_comp_out, int32_t *n_row_out, int32_t *n_col_out, size_t capacity, double *out)

@@ -190,6 +190,8 @@ struct aim_wfn {
     int32_t  wfx_state;
     int32_t  wfx_density_kind;
     int32_t  wfx_is_spinor; /* source was tagged 2c spinor; scalar stress operators do not cover it */
+    char     hamiltonian[48]; /* first word of <Relativistic Hamiltonian>, upper case; empty when none is declared */
+    char     model[64];       /* <Model>, trimmed; empty when none is declared */
     aim_wfx_state_identity wfx_identity;
     aim_rdm_archive *rdm_archive;
     int32_t  n_atoms;

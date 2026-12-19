@@ -246,6 +246,30 @@ typedef struct aim_native_energy_terms {
 } aim_native_energy_terms;
 AIM_API int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_terms *out);
 
+/* Term-by-term comparison of AIM's analytic molecular terms with the host's manifest (CONVENTIONS.md 4.4). aim_terms
+ * are AIM's one_electron, nuclear_repulsion, two_electron and small_small_model in hartree; NaN marks a term AIM does
+ * not supply. one_electron_reason (nullable) names why the one-electron term is NaN when the declared Hamiltonian has
+ * an operator AIM does not evaluate (aim_hamiltonian_one_electron_evaluated); it is reported with the verdict. A
+ * residual above 1e-6 hartree fails. A manifest that is absent, or whose total is not the exported state's energy,
+ * a nonzero host term outside the four, and a nonzero host term AIM did not supply leave the verdict unresolved and
+ * name the term; a term that is compared and fails always fails the verdict. residual[] is AIM minus host, NaN where
+ * the term was not compared. Returns AIM_OK when a verdict was reached. */
+#define AIM_NATIVE_TERMS_PASSED 0
+#define AIM_NATIVE_TERMS_FAILED 1
+#define AIM_NATIVE_TERMS_UNRESOLVED 2
+typedef struct aim_native_terms_audit {
+    int32_t status;                /* AIM_NATIVE_TERMS_* */
+    char    reason[64];            /* nothing was compared: host_energy_manifest_absent, manifest_state_total_absent or
+                                      manifest_state_differs_from_exported_state; empty otherwise */
+    double  manifest_total;        /* the host's total (NaN when the manifest has none) */
+    double  residual[4];           /* AIM minus host; NaN where the term was not compared */
+    char    aim_unavailable[96];   /* nonzero host terms AIM did not supply, comma separated */
+    char    one_electron_reason[96]; /* copy of the argument when the one-electron term was not supplied */
+    char    unevaluated[160];      /* nonzero host terms outside the four AIM compares, comma separated */
+} aim_native_terms_audit;
+AIM_API int32_t aim_h5_audit_native_terms(
+    const char *h5_path, const double aim_terms[4], const char *one_electron_reason, aim_native_terms_audit *out);
+
 AIM_API int32_t aim_h5_write_bie(
     const char *h5_path,
     const aim_h5_bie_data *bie);

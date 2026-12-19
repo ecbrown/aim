@@ -1093,7 +1093,10 @@ aim_add_c_test_pair(c_h5_workflows h5_workflows LOCK h5_workflows_scratch)
 aim_add_c_test_pair(c_4c_native_operator 4c_native_operator)
 aim_add_c_test_pair(c_nuclear_model nuclear_model LOCK nuclear_model_scratch)
 aim_add_c_test_pair(c_external_charges external_charges LOCK external_charges_scratch)
-
+# the audit test also drives the CLI (aim run, aim verify --audit) in its modular build
+aim_add_c_test_pair(c_native_terms_audit native_terms_audit LOCK native_terms_audit_scratch)
+target_compile_definitions(test_native_terms_audit_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_native_terms_audit_c aim_cli)
 aim_add_c_test_pair(c_gaussian_df gaussian_df LOCK gaussian_df_scratch)
 aim_add_c_test_pair(c_auto_scf auto_scf)
 aim_add_c_test_pair(c_state_checks state_checks CASES accessor rdm spectral scf scf_gauge scf_ties scf_input)

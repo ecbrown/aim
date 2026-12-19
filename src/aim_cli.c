@@ -2504,54 +2504,36 @@ static int cli_energy_field_free(const aim_wfn *wfn, const aim_wfx_4c_density *d
 }
 
 /* Term-by-term comparison of AIM's molecular terms with the host energy manifest
- * (one_electron, nuclear_repulsion, two_electron, small_small_model). A residual above 1e-6
- * hartree fails; a nonzero host term AIM does not evaluate, or a term AIM cannot evaluate,
- * leaves the comparison unresolved and names the term. Returns 0 when a term fails. */
-static int cli_native_term_audit(const char *spec, const double aim_terms[4], const char *aim_source)
+ * (one_electron, nuclear_repulsion, two_electron, small_small_model), by aim_h5_audit_native_terms: a residual
+ * above 1e-6 hartree fails; a nonzero host term AIM does not evaluate, or a term AIM cannot evaluate, leaves the
+ * comparison unresolved and names the term. one_electron_reason is non-NULL when the declared Hamiltonian has a
+ * one-electron operator AIM does not evaluate (X2C, DKH, ZORA, ECP, ...): that term is then NaN in aim_terms, is not
+ * compared and its reason is printed, while the terms AIM does evaluate are compared as usual, so a mismatch there
+ * still fails. Returns 0 when a term fails. */
+static int cli_native_term_audit(const char *spec, const double aim_terms[4], const char *aim_source,
+                                 const char *one_electron_reason)
 {
     static const char *const names[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
-    aim_native_energy_terms man;
-    if (aim_h5_read_native_energy_terms(spec, &man) != AIM_OK || man.n_terms <= 0) {
-        /* Without a host manifest the native total cannot be localized term by term. */
+    aim_native_terms_audit audit;
+    if (aim_h5_audit_native_terms(spec, aim_terms, one_electron_reason, &audit) != AIM_OK) {
         printf(" native_terms=unresolved native_terms_reason=host_energy_manifest_absent");
         return 1;
     }
-    double host[4] = {NAN, NAN, NAN, NAN}, total = NAN;
-    char unevaluated[160] = "";
-    for (int32_t k = 0; k < man.n_terms; ++k) {
-        int audited = 0;
-        for (int q = 0; q < 4; ++q) if (strcmp(man.names[k], names[q]) == 0) { host[q] = man.values[k]; audited = 1; }
-        if (strcmp(man.names[k], "total") == 0) { total = man.values[k]; audited = 1; }
-        if (!audited && man.values[k] != 0.0) {
-            size_t used = strlen(unevaluated);
-            (void)snprintf(unevaluated + used, sizeof(unevaluated) - used, "%s%s", used ? "," : "", man.names[k]);
-        }
-    }
-    double state_e = NAN;
-    if (aim_h5_read_source_energy(spec, &state_e) != AIM_OK || !isfinite(state_e) || !isfinite(total) ||
-        fabs(total - state_e) > 1e-8 * fmax(1.0, fabs(state_e))) {
-        printf(" native_terms=unresolved native_terms_reason=manifest_state_%s E_manifest=%.12g",
-               isfinite(total) ? "differs_from_exported_state" : "total_absent", total);
+    if (audit.reason[0]) {
+        printf(" native_terms=unresolved native_terms_reason=%s", audit.reason);
+        if (strncmp(audit.reason, "manifest_state_", 15) == 0) printf(" E_manifest=%.12g", audit.manifest_total);
         return 1;
     }
-    int failed = 0, unresolved = unevaluated[0] != '\0';
-    char missing[96] = "";
     printf(" native_terms_source=%s", aim_source);
     for (int q = 0; q < 4; ++q) {
-        double r = aim_terms[q] - host[q];
-        if (isfinite(r)) {
-            printf(" dE_%s=%+.3e", names[q], r);
-            if (fabs(r) > 1e-6) failed = 1;
-        } else if (isfinite(host[q]) && host[q] != 0.0) {
-            size_t used = strlen(missing);
-            (void)snprintf(missing + used, sizeof(missing) - used, "%s%s", used ? "," : "", names[q]);
-            unresolved = 1;
-        }
+        if (isfinite(audit.residual[q])) printf(" dE_%s=%+.3e", names[q], audit.residual[q]);
     }
-    if (missing[0]) printf(" native_terms_aim_unavailable=%s", missing);
-    if (unevaluated[0]) printf(" native_terms_unevaluated=%s", unevaluated);
-    printf(" native_terms=%s", failed ? "failed" : (unresolved ? "unresolved" : "passed"));
-    return !failed;
+    if (audit.aim_unavailable[0]) printf(" native_terms_aim_unavailable=%s", audit.aim_unavailable);
+    if (audit.one_electron_reason[0]) printf(" native_terms_reason=%s", audit.one_electron_reason);
+    if (audit.unevaluated[0]) printf(" native_terms_unevaluated=%s", audit.unevaluated);
+    printf(" native_terms=%s", audit.status == AIM_NATIVE_TERMS_FAILED ? "failed"
+                              : (audit.status == AIM_NATIVE_TERMS_UNRESOLVED ? "unresolved" : "passed"));
+    return audit.status != AIM_NATIVE_TERMS_FAILED;
 }
 
 static const char *cli_qc_energy_state_error(const cli_qc_energy *qc, const aim_wfn *wfn,
@@ -2695,11 +2677,17 @@ static int cli_verify_one(
     }
     double molecular = NAN;
     const char *qc_issue = "molecular_energy_unavailable";
+    char one_electron_reason[96] = "";
+    int one_electron_evaluated = 1;
     if (!sum.has_bie) {
         printf(" energy_closure=unavailable");
         qc_issue = "regional_energy_unavailable";
     } else if (wfn) {
         aim_energy_breakdown energy;
+        /* a declared Hamiltonian whose one-electron operator is not the nonrelativistic T + V_ne (X2C, DKH, ZORA,
+         * ECP, ...) is not evaluated by AIM: the host's one-electron term is then not compared */
+        one_electron_evaluated = aim_wfn_one_electron_operator_evaluated(wfn, one_electron_reason,
+                                                                         sizeof(one_electron_reason)) != 0;
         if (aim_recompute_total_energy(NULL, wfn, NULL, &energy) == AIM_OK) {
             molecular = energy.e_total - energy.e_uniform_electric;
             if (!qc && !cli_audit_energy(vctx, sum.sum_E_BIE, molecular, sum.nat, "nonrelativistic_coulomb")) ok = 0;
@@ -2709,10 +2697,12 @@ static int cli_verify_one(
                        (int)energy.n_external_charges, energy.e_external_charge_self);
             }
             if (!qc) {
-                const double terms[4] = {energy.e_1e, energy.e_Vnn, energy.e_2e, 0.0};
-                if (!cli_native_term_audit(spec, terms, "analytic_nonrelativistic_coulomb")) ok = 0;
+                const double terms[4] = {one_electron_evaluated ? energy.e_1e : NAN, energy.e_Vnn, energy.e_2e, 0.0};
+                if (!cli_native_term_audit(spec, terms, "analytic_nonrelativistic_coulomb",
+                                           one_electron_evaluated ? NULL : one_electron_reason)) ok = 0;
             }
             qc_issue = qc && (qc->spinor_operator || qc->native) ? "operator_mismatch" : NULL;
+            if (qc && !qc_issue && !one_electron_evaluated) qc_issue = one_electron_reason;
         } else {
             printf(" energy_closure=unverified energy_reference=unavailable");
             ok = 0;
@@ -2743,7 +2733,7 @@ static int cli_verify_one(
                 if (!qc) {
                     printf(" native_operator=%s native_reference=%s", nat.op, source);
                     if (!cli_audit_energy(vctx, sum.sum_E_BIE, total, sum.nat, "NATIVE")) ok = 0;
-                    if (!cli_native_term_audit(spec, terms, source)) ok = 0;
+                    if (!cli_native_term_audit(spec, terms, source, NULL)) ok = 0;
                 }
                 qc_issue = NULL;
             } else {
@@ -2761,7 +2751,7 @@ static int cli_verify_one(
                 if (has_nat) printf(" native_energy=unresolved native_reason=%s", nat.reason[0] ? nat.reason : "unknown");
                 double terms[4] = {NAN, NAN, NAN, NAN};
                 (void)aim_4c_mol_ref_native_terms(NULL, d, terms);
-                if (!cli_native_term_audit(spec, terms, "analytic_partial")) ok = 0;
+                if (!cli_native_term_audit(spec, terms, "analytic_partial", NULL)) ok = 0;
             }
             qc_issue = NULL;
         } else if (op_rc == AIM_OK && name) {
