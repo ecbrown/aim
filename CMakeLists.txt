@@ -1828,19 +1828,24 @@ if(AIM_ENABLE_GTAGS)
   endif()
 endif()
 
-add_executable(test_bie_sector_c tests/test_bie_sector.c)
-target_link_libraries(test_bie_sector_c PRIVATE aim_static)
-target_include_directories(test_bie_sector_c PRIVATE src)
-target_compile_definitions(test_bie_sector_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
-aim_apply_c_flags(test_bie_sector_c FALSE)
-add_test(NAME c_bie_sector COMMAND test_bie_sector_c)
+if(AIM_HDF5_FOUND)
+  add_executable(test_bie_sector_c tests/test_bie_sector.c)
+  target_link_libraries(test_bie_sector_c PRIVATE aim_static)
+  target_include_directories(test_bie_sector_c PRIVATE src)
+  target_compile_definitions(test_bie_sector_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+  aim_apply_c_flags(test_bie_sector_c FALSE)
+  add_test(NAME c_bie_sector COMMAND test_bie_sector_c)
+endif()
 
 # Compile the platform-sensitive source and test set with the Windows compatibility macro `near` enabled. This is a
 # syntax guard on every host; Windows compilers additionally see the real SDK headers in their normal target builds.
-add_library(aim_windows_macro_guard OBJECT EXCLUDE_FROM_ALL
+set(_aim_windows_macro_guard_sources
   src/aim_basin_flow.c src/aim_sym.c src/aim_h5_symmetry.c
-  tests/test_bie_sector.c tests/test_cps.c tests/test_density_jet.c tests/test_mc_state_source.c
-  tests/test_multipole_approx_density.c)
+  tests/test_cps.c tests/test_density_jet.c tests/test_mc_state_source.c tests/test_multipole_approx_density.c)
+if(AIM_HDF5_FOUND)
+  list(APPEND _aim_windows_macro_guard_sources tests/test_bie_sector.c)
+endif()
+add_library(aim_windows_macro_guard OBJECT EXCLUDE_FROM_ALL ${_aim_windows_macro_guard_sources})
 target_include_directories(aim_windows_macro_guard PRIVATE include src)
 target_compile_definitions(aim_windows_macro_guard PRIVATE near=
   AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}" AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

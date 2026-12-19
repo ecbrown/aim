@@ -43,6 +43,7 @@
 #define CHECK(c, ...) \
     do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
 
+#ifdef AIM_HAVE_HDF5
 static int file_contains(const char *path, const char *needle)
 {
     FILE *f = fopen(path, "rb");
@@ -61,6 +62,7 @@ static int file_contains(const char *path, const char *needle)
     fclose(f);
     return found;
 }
+#endif
 
 static void ring(double *xyz, int32_t *n, double *Z, double z, int n_fold, double r)
 {
