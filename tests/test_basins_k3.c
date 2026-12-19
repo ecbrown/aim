@@ -6,6 +6,8 @@
  *      charge and no energy; its charge and its nuclear repulsion are the basin's, so that no empty basin carries
  *      energy and the sum over the basins still equals the energy of the molecule (blocker B26).
  *   2. The host of a nucleus survives the round trips through the WFX and JSON containers.
+ *   3. A nucleus on the zero-flux surface between two basins is held by neither: it is reported, not assigned, keeps its
+ *      own nuclear terms, and the run is a warning.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -124,6 +126,59 @@ static int multinuclear_basin(aim_ctx *ctx)
     return 0;
 }
 
+static int surface_nucleus(aim_ctx *ctx)
+{
+    char wfx[1024], h5[1024];
+    scratch(wfx, sizeof(wfx), "surface.wfx");
+    scratch(h5, sizeof(h5), "surface.aimh5");
+    (void)remove(h5);
+    CHECK(k3_write_surface_proton(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK, "write the surface-proton fixture");
+
+    int32_t n_cps = 0, n_rows = 0;
+    const int32_t rc = aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 1, &n_cps, &n_rows);
+    CHECK(rc == AIM_ERR_CONVERGE, "a nucleus on a zero-flux surface stays a warning of the run");
+    aim_cp cps[16];
+    aim_cp_search_report rep;
+    int32_t n_top = 0;
+    CHECK(aim_h5_read_topology(h5, &n_top, 16, cps, &rep) == AIM_OK && rep.counts_nbrc[0] == 2 &&
+          rep.counts_nbrc[1] == 1, "two maxima, and the saddle on the middle proton");
+    CHECK(n_rows == 3, "one row per nucleus");
+
+    aim_atom_result row[3];
+    memset(row, 0, sizeof(row));
+    int32_t n = 0, has_bie = 0;
+    CHECK(aim_h5_read_basins(h5, &n, &has_bie, 3, row, NULL) == AIM_OK && n == 3 && has_bie == 1, "read the basin rows");
+    CHECK(row[0].host_basin == 0 && row[1].host_basin == 0, "the two outer protons are basins");
+    CHECK(fabs(row[0].N - 1.0) < 1e-3 && fabs(row[1].N - 1.0) < 1e-3 && fabs(row[0].nuclear_charge - 1.0) < 1e-12 &&
+          fabs(row[1].nuclear_charge - 1.0) < 1e-12, "each basin keeps its own nucleus and one electron");
+    CHECK(row[2].host_basin < 0, "the middle proton is held by no basin");
+    CHECK(row[2].N == 0.0 && fabs(row[2].nuclear_charge - 1.0) < 1e-12,
+          "the unassigned nucleus keeps its own charge and has no population");
+    /* it keeps its own nuclear repulsion: half of 1 * 1 / 1.5 with each of the other two protons */
+    CHECK(fabs(row[2].V_BIE - 2.0 * 1.0 / 1.5 * 0.5) < 1e-12 && fabs(row[2].E_BIE - row[2].V_BIE) < 1e-12,
+          "the unassigned nucleus keeps its own nuclear terms");
+
+    aim_multinuclear_basin mn[2];
+    int32_t n_mn = -1;
+    CHECK(aim_h5_read_multinuclear_basins(h5, 2, mn, &n_mn) == AIM_OK && n_mn == 0, "no multi-nuclear basin is listed");
+
+    /* nothing is lost: the sum over the rows is the energy of the molecule up to the integration of the Coulomb cusp
+     * that sits on the surface between the two basins */
+    int32_t fmt = 0, st = AIM_OK;
+    aim_wfn *wfn = aim_wfn_load_file(h5, &fmt, NULL, NULL, &st);
+    aim_energy_breakdown e;
+    memset(&e, 0, sizeof(e));
+    CHECK(wfn && aim_recompute_total_energy(NULL, wfn, NULL, &e) == AIM_OK, "independent molecular energy");
+    if (wfn) aim_wfn_destroy(wfn);
+    printf("surface proton: sum_E_BIE=%.9f molecular=%.9f dE=%.2e\n", row[0].E_BIE + row[1].E_BIE + row[2].E_BIE, e.e_total,
+           row[0].E_BIE + row[1].E_BIE + row[2].E_BIE - e.e_total);
+    CHECK(fabs((row[0].E_BIE + row[1].E_BIE + row[2].E_BIE) - e.e_total) < 5e-3,
+          "the rows still add up to the molecular energy");
+
+    (void)remove(wfx); (void)remove(h5);
+    return 0;
+}
+
 int main(void)
 {
     if (!aim_has_hdf5()) {
@@ -136,6 +191,7 @@ int main(void)
         return 1;
     }
     multinuclear_basin(ctx);
+    surface_nucleus(ctx);
     aim_ctx_destroy(ctx);
     if (g_failures) {
         fprintf(stderr, "basins_k3: %d check(s) failed\n", g_failures);

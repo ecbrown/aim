@@ -4,6 +4,8 @@
  *   * A nucleus without an attractor of its own lies in another basin: `aim run` names the multi-nuclear basin on the
  *     terminal and in the JSON summary, and `aim verify --audit` finds the energy of the molecule in the sum over the
  *     basins (blocker B26).
+ *   * A nucleus on the zero-flux surface between two basins: `aim run` reports it as unassigned on the terminal and in
+ *     the JSON summary, and the run is a warning.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -113,6 +115,26 @@ int main(void)
               strstr(out, "status=failed") != NULL, "the audit fails when an empty basin carries energy");
     }
     (void)remove(wfx); (void)remove(h5); (void)remove(js);
+
+    /* a nucleus on a zero-flux surface */
+    {
+        char wfx_s[1024], h5_s[1024], js_s[1024];
+        snprintf(wfx_s, sizeof(wfx_s), "%s/k3cli_%d_surface.wfx", AIM_BINARY_DIR, pid);
+        snprintf(h5_s, sizeof(h5_s), "%s/k3cli_%d_surface.aimh5", AIM_BINARY_DIR, pid);
+        snprintf(js_s, sizeof(js_s), "%s/k3cli_%d_surface.json", AIM_BINARY_DIR, pid);
+        CHECK(k3_write_surface_proton(wfx_s), "write the surface-proton fixture");
+        snprintf(cmd, sizeof(cmd),
+                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --ints 1 --cpus 2 -q --json \"%s\" 2>&1",
+                 bin, wfx_s, h5_s, js_s);
+        (void)run_capture(cmd, out, sizeof(out));
+        CHECK(strstr(out, "UNASSIGNED nucleus 3 lies on a zero-flux surface") != NULL &&
+              strstr(out, "MULTINUCLEAR") == NULL, "the terminal reports the nucleus on the surface as unassigned");
+        CHECK(read_file(js_s, file, sizeof(file)) && strstr(file, "\"status\": \"completed_with_warning\"") != NULL,
+              "a nucleus on a zero-flux surface is a warning");
+        CHECK(strstr(file, "\"unassigned_nuclei\": [3]") != NULL && strstr(file, "\"multinuclear_basins\": []") != NULL &&
+              strstr(file, "\"n_basins\": 2") != NULL, "the JSON summary lists the unassigned nucleus and two basins");
+        (void)remove(wfx_s); (void)remove(h5_s); (void)remove(js_s);
+    }
 
     if (g_failures) {
         fprintf(stderr, "basins_k3_cli: %d check(s) failed\n", g_failures);

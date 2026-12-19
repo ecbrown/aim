@@ -6,6 +6,11 @@
  *                  lies on the slope of that maximum: along the axis the density keeps falling from He through H, so H
  *                  has no attractor of its own and lies inside the He basin, which is multi-nuclear (He1+H2).
  *
+ * surface proton Three protons on the axis at z = -1.5, +1.5 and 0, and one s Gaussian (exponent 1.0) on each of the outer
+ *                  two, mixed 1 : 1, two electrons. The density has a maximum on each outer proton; the middle proton
+ *                  sits on the saddle between them, on the zero-flux surface of the two basins, which hold it
+ *                  neither: it is reported, not assigned.
+ *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
@@ -37,6 +42,27 @@ static inline int k3_write_shoulder_proton(const char *wfx_path)
     const double occupation[1] = {2.0};
     int32_t status = AIM_ERR_ARG;
     aim_wfn *wfn = aim_wfn_create_raw_prims(2, charges, xyz, 2, centers, types, NULL, alpha, 1, occupation, mo, NULL,
+                                            1, NULL, NULL, &status);
+    int ok = wfn && status == AIM_OK && aim_wfn_set_rhf_exchange_cumulant(wfn) == AIM_OK &&
+             aim_wfn_write_wfx3(wfn, wfx_path) == AIM_OK;
+    if (wfn) aim_wfn_destroy(wfn);
+    return ok;
+}
+
+/* Writes the surface-proton state as a WFX file. Returns 1 on success. */
+static inline int k3_write_surface_proton(const char *wfx_path)
+{
+    const double charges[3] = {1.0, 1.0, 1.0};
+    const double xyz[9] = {0.0, 0.0, -1.5, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0};
+    const int32_t centers[2] = {0, 1}, types[2] = {1, 1};
+    const double alpha[2] = {1.0, 1.0};
+    const double norm = pow(2.0 * alpha[0] / M_PI, 0.75);
+    const double overlap = exp(-alpha[0] * 0.5 * 3.0 * 3.0); /* two equal s Gaussians 3 bohr apart */
+    const double scale = sqrt(2.0 + 2.0 * overlap);
+    const double mo[2] = {norm / scale, norm / scale};
+    const double occupation[1] = {2.0};
+    int32_t status = AIM_ERR_ARG;
+    aim_wfn *wfn = aim_wfn_create_raw_prims(3, charges, xyz, 2, centers, types, NULL, alpha, 1, occupation, mo, NULL,
                                             1, NULL, NULL, &status);
     int ok = wfn && status == AIM_OK && aim_wfn_set_rhf_exchange_cumulant(wfn) == AIM_OK &&
              aim_wfn_write_wfx3(wfn, wfx_path) == AIM_OK;
