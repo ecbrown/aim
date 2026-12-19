@@ -12,9 +12,13 @@
  *      representative with the results of the C1 flow within the error estimates the two report.
  *   2. an unequal channel coefficient and spin-labelled channels break the z reflection: it is not certified and the two
  *      basins are integrated separately.
- *   3. the same H-H with an unused zero-charge centre 10 A away: the centre is part of the declared geometry, so the
- *      group about the geometry is the axial group without the reflection through the midpoint; the planes it certifies
- *      are symmetries of the density, and the exact coordinate reflections are found as before.
+ *   3. the same H-H with a zero-charge centre 10 A away that nothing sees (no charge, no function, no velocity): the
+ *      certificate ignores it, so the planes, the group and the one representative are those of the fixture without it,
+ *      the plane through the midpoint included.
+ *   4. the same centre when it carries a basis function that has no coefficient in any orbital (a counterpoise ghost): the
+ *      density is the same and has the plane, but the centre is part of the declared geometry and no operation maps it
+ *      onto a listed centre, so the group is the lower one and the two basins are integrated separately; the exact
+ *      coordinate reflections of the primitive/channel proof see it too (the z plane is not among them).
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -35,18 +39,20 @@
         }                                                                                                          \
     } while (0)
 
-static aim_wfn *make_fixture(int asymmetric_channel, int split_spin, int with_ghost, int32_t *status)
+/* ghost: 0 none, 1 an unused zero-charge centre 10 A away, 2 the same centre carrying an s function that no orbital uses */
+static aim_wfn *make_fixture(int asymmetric_channel, int split_spin, int ghost, int32_t *status)
 {
     const double charges[3] = {1.0, 1.0, 0.0};
     const double xyz[9] = {0.0, 0.0, -2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 18.897261259};
-    const int32_t center[4] = {0, 0, 1, 1};
-    const int32_t powers[12] = {0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1};
-    const double exponent[4] = {0.8, 0.65, 0.8, 0.65};
+    const int32_t center[5] = {0, 0, 1, 1, 2};
+    const int32_t powers[15] = {0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0};
+    const double exponent[5] = {0.8, 0.65, 0.8, 0.65, 0.8};
     const double occupation[2] = {1.0, 1.0};
     const double p = asymmetric_channel ? -0.27 : -0.25;
-    const double coefficients[8] = {1.0, 0.25, 0.0, 0.0, 0.0, 0.0, 1.0, p};
-    aim_wfn *wfn = aim_wfn_create_raw_prims(with_ghost ? 3 : 2, charges, xyz, 4, center, NULL, powers, exponent, 2, occupation,
-                                               coefficients, NULL, 0, NULL, NULL, status);
+    const double coefficients4[8] = {1.0, 0.25, 0.0, 0.0, 0.0, 0.0, 1.0, p};
+    const double coefficients5[10] = {1.0, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, p, 0.0};
+    aim_wfn *wfn = aim_wfn_create_raw_prims(ghost ? 3 : 2, charges, xyz, ghost == 2 ? 5 : 4, center, NULL, powers, exponent, 2, occupation,
+                                               ghost == 2 ? coefficients5 : coefficients4, NULL, 0, NULL, NULL, status);
     if (!wfn) return NULL;
     free(wfn->no_spin);
     wfn->no_spin = (uint8_t *)calloc(2u, sizeof(*wfn->no_spin));
@@ -70,17 +76,26 @@ static int run_flow(aim_ctx *ctx, const aim_wfn *wfn, int c1, aim_basin_flow_res
     return 0;
 }
 
-static int load_fixture(const char *path, int asymmetric, int split_spin, int with_ghost, aim_wfn **out)
+static int load_fixture(const char *path, int asymmetric, int split_spin, int ghost, aim_wfn **out)
 {
     int32_t st = 0;
-    aim_wfn *source = make_fixture(asymmetric, split_spin, with_ghost, &st);
+    aim_wfn *source = make_fixture(asymmetric, split_spin, ghost, &st);
     CHECK(source != NULL && st == AIM_OK, "raw primitive fixture (%d)", (int)st);
-    CHECK(aim_wfn_natoms(source) == (with_ghost ? 3 : 2), "the fixture has %d atoms", (int)aim_wfn_natoms(source));
+    CHECK(aim_wfn_natoms(source) == (ghost ? 3 : 2), "the fixture has %d atoms", (int)aim_wfn_natoms(source));
     CHECK(aim_wfn_write_wfx3(source, path) == AIM_OK, "write the WFX fixture");
     aim_wfn_destroy(source);
     *out = aim_wfn_load_wfx(path, &st);
     CHECK(*out != NULL && st == AIM_OK, "reload the WFX fixture (%d)", (int)st);
-    CHECK(aim_wfn_natoms(*out) == (with_ghost ? 3 : 2), "the reload has %d atoms", (int)aim_wfn_natoms(*out));
+    CHECK(aim_wfn_natoms(*out) == (ghost ? 3 : 2), "the reload has %d atoms", (int)aim_wfn_natoms(*out));
+    if (ghost == 2) {
+        /* the function on the ghost must survive the file: it is what makes the centre part of the geometry */
+        int on_ghost = 0;
+        const int32_t n_terms = (*out)->ao_term_off[(*out)->nao];
+        for (int32_t t = 0; t < n_terms; ++t) {
+            if (fabs((*out)->terms[t].center[2] - 18.897261259) < 1e-9) ++on_ghost;
+        }
+        CHECK(on_ghost == 1, "the reload has %d primitives on the centre that carries a function", on_ghost);
+    }
     return 0;
 }
 
@@ -107,6 +122,7 @@ int main(void)
     if (aim_test_planes_are_symmetries(ctx, wfn, wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, "certified")) return 1;
     if (aim_test_planes_are_symmetries(ctx, wfn, wfn->n_bk_mirror_planes, &wfn->bk_mirror_normals[0][0], wfn->bk_mirror_cbar, "coordinate")) return 1;
     printf("H-H: %d certified planes and %d exact coordinate reflections\n", (int)wfn->n_mirror_planes, (int)wfn->n_bk_mirror_planes);
+    const int32_t free_planes = wfn->n_mirror_planes;
 
     if (run_flow(ctx, wfn, 0, projected, &projected_report, &n_unique, "H-H")) return 1;
     if (run_flow(ctx, wfn, 1, reference, &reference_report, NULL, "H-H")) return 1;
@@ -142,6 +158,8 @@ int main(void)
               "projected estimate %d does not include its angular and radial pieces", (int)m);
     }
     CHECK(projected[0].dipole[2] * projected[1].dipole[2] <= 0.0, "the z reflection did not transform the partner dipole");
+    aim_basin_flow_result free_flow[8];
+    memcpy(free_flow, projected, sizeof(free_flow));
     /* the populations are clean: the fixture is not normalized (its basins hold 5.68 electrons, not the 2 of the occupations), so the
      * reference is the C1 flow and the partner basin, within the error estimates of each */
     {
@@ -189,26 +207,56 @@ int main(void)
         aim_wfn_destroy(wfn);
     }
 
-    /* 3. an unused zero-charge centre 10 A away is part of the declared geometry */
+    /* 3. a zero-charge centre 10 A away that nothing sees: the certificate ignores it */
     if (load_fixture(path, 0, 0, 1, &wfn)) return 1;
-    CHECK(wfn->n_bk_mirror_planes == 3 && aim_test_has_coordinate_plane(wfn->n_bk_mirror_planes, &wfn->bk_mirror_normals[0][0], wfn->bk_mirror_cbar, 0) &&
-              aim_test_has_coordinate_plane(wfn->n_bk_mirror_planes, &wfn->bk_mirror_normals[0][0], wfn->bk_mirror_cbar, 1) &&
-              aim_test_has_coordinate_plane(wfn->n_bk_mirror_planes, &wfn->bk_mirror_normals[0][0], wfn->bk_mirror_cbar, 2),
-          "with an unused centre the exact coordinate reflections were not populated cleanly (%d)", (int)wfn->n_bk_mirror_planes);
-    CHECK(wfn->n_mirror_planes >= 2 && aim_test_has_coordinate_plane(wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, 0) &&
-              aim_test_has_coordinate_plane(wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, 1),
-          "with an unused centre the planes through the axis are not certified (%d)", (int)wfn->n_mirror_planes);
-    if (aim_test_planes_are_symmetries(ctx, wfn, wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, "ghost: certified")) return 1;
-    if (aim_test_planes_are_symmetries(ctx, wfn, wfn->n_bk_mirror_planes, &wfn->bk_mirror_normals[0][0], wfn->bk_mirror_cbar, "ghost: coordinate")) return 1;
-    printf("H-H with an unused centre: %d certified planes and %d exact coordinate reflections\n", (int)wfn->n_mirror_planes,
+    CHECK(wfn->n_bk_mirror_planes == 3, "with an inert centre the exact coordinate reflections are %d", (int)wfn->n_bk_mirror_planes);
+    CHECK(wfn->n_mirror_planes == free_planes && aim_test_has_coordinate_plane(wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, 0) &&
+              aim_test_has_coordinate_plane(wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, 1) &&
+              aim_test_has_coordinate_plane(wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, 2),
+          "with an inert centre the certified planes (%d) are not those of the fixture without it (%d) or lack a coordinate plane",
+          (int)wfn->n_mirror_planes, (int)free_planes);
+    if (aim_test_planes_are_symmetries(ctx, wfn, wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, "inert centre: certified")) return 1;
+    printf("H-H with an inert centre: %d certified planes, %d exact coordinate reflections\n", (int)wfn->n_mirror_planes,
            (int)wfn->n_bk_mirror_planes);
     n_unique = -1;
-    if (run_flow(ctx, wfn, 0, projected, &projected_report, &n_unique, "H-H with an unused centre")) return 1;
-    if (run_flow(ctx, wfn, 1, reference, &reference_report, NULL, "H-H with an unused centre")) return 1;
-    CHECK(projected_report.n_basins == 2 && reference_report.n_basins == 2 && (n_unique == 1 || n_unique == 2), "H-H with an unused centre: %d basins, %d unique",
-          (int)projected_report.n_basins, (int)n_unique);
-    if (aim_test_flows_agree(projected, reference, 2, "H-H with an unused centre")) return 1;
-    if (aim_test_fixed_plane_dipoles_vanish(wfn, projected, 2, "H-H with an unused centre")) return 1;
+    if (run_flow(ctx, wfn, 0, projected, &projected_report, &n_unique, "H-H with an inert centre")) return 1;
+    if (run_flow(ctx, wfn, 1, reference, &reference_report, NULL, "H-H with an inert centre")) return 1;
+    CHECK(projected_report.n_basins == 2 && reference_report.n_basins == 2 && n_unique == 1,
+          "H-H with an inert centre: %d basins and %d representatives, the fixture without it has one", (int)projected_report.n_basins, (int)n_unique);
+    if (aim_test_flows_agree(projected, reference, 2, "H-H with an inert centre")) return 1;
+    if (aim_test_flows_agree(projected, free_flow, 2, "H-H with an inert centre against the fixture without it")) return 1;
+    if (aim_test_fixed_plane_dipoles_vanish(wfn, projected, 2, "H-H with an inert centre")) return 1;
+    CHECK(projected[0].n_streams < reference[0].n_streams + reference[1].n_streams, "the inert centre cost the symmetric flow its saving");
+    aim_wfn_destroy(wfn);
+
+    /* 4. the same centre carrying a basis function that no orbital uses: it is part of the declared geometry */
+    if (load_fixture(path, 0, 0, 2, &wfn)) return 1;
+    CHECK(wfn->n_bk_mirror_planes == 2 && aim_test_has_coordinate_plane(wfn->n_bk_mirror_planes, &wfn->bk_mirror_normals[0][0], wfn->bk_mirror_cbar, 0) &&
+              aim_test_has_coordinate_plane(wfn->n_bk_mirror_planes, &wfn->bk_mirror_normals[0][0], wfn->bk_mirror_cbar, 1),
+          "with a centre that carries a function the exact coordinate reflections are %d, not the x and y planes", (int)wfn->n_bk_mirror_planes);
+    CHECK(wfn->n_mirror_planes >= 2 && aim_test_has_coordinate_plane(wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, 0) &&
+              aim_test_has_coordinate_plane(wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, 1) &&
+              !aim_test_has_coordinate_plane(wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, 2),
+          "with a centre that carries a function the certified planes (%d) must be the planes through the axis and not the plane through the midpoint",
+          (int)wfn->n_mirror_planes);
+    CHECK(wfn->n_mirror_planes < free_planes, "the lower group has %d planes, the fixture without the centre %d", (int)wfn->n_mirror_planes, (int)free_planes);
+    if (aim_test_planes_are_symmetries(ctx, wfn, wfn->n_mirror_planes, &wfn->mirror_normals[0][0], wfn->mirror_cbar, "centre with a function: certified")) return 1;
+    {
+        /* the density has the plane through the midpoint (the function is unused); the certificate does not list it because the
+         * centre is part of the declared geometry, not because it fails */
+        const double z_normal[3] = {0.0, 0.0, 1.0}, origin[3] = {0.0, 0.0, 0.0};
+        if (aim_test_planes_are_symmetries(ctx, wfn, 1, z_normal, origin, "centre with a function: the plane through the midpoint")) return 1;
+    }
+    printf("H-H with a centre that carries a function: %d certified planes, %d exact coordinate reflections\n", (int)wfn->n_mirror_planes,
+           (int)wfn->n_bk_mirror_planes);
+    n_unique = -1;
+    if (run_flow(ctx, wfn, 0, projected, &projected_report, &n_unique, "H-H with a centre that carries a function")) return 1;
+    if (run_flow(ctx, wfn, 1, reference, &reference_report, NULL, "H-H with a centre that carries a function")) return 1;
+    CHECK(projected_report.n_basins == 2 && reference_report.n_basins == 2 && n_unique == 2,
+          "H-H with a centre that carries a function: %d basins and %d representatives, the lower group has two", (int)projected_report.n_basins, (int)n_unique);
+    if (aim_test_flows_agree(projected, reference, 2, "H-H with a centre that carries a function")) return 1;
+    if (aim_test_flows_agree(projected, free_flow, 2, "H-H with a centre that carries a function against the fixture without it")) return 1;
+    if (aim_test_fixed_plane_dipoles_vanish(wfn, projected, 2, "H-H with a centre that carries a function")) return 1;
     aim_wfn_destroy(wfn);
 
     aim_ctx_destroy(ctx);

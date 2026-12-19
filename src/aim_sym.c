@@ -1395,6 +1395,65 @@ static void sym_op_name(const aim_sym_op *op, char *buf, size_t cap)
     snprintf(buf, cap, "S%d", phi > 1e-6 ? (int)floor(2.0 * M_PI / phi + 0.5) : 0);
 }
 
+/* A centre that nothing of the declared state can see: no nuclear charge (a point charge has one), no basis function and no
+ * <EDF> term on it, and no velocity. The certificate looks at the other centres only, so an unused ghost does not lower the group
+ * of the molecule; a ghost that carries basis functions (a counterpoise ghost) is part of the declared geometry and stays in it,
+ * and so does every centre when none of them would. live[a] = 1 for a centre that stays; the return value is how many. */
+static int32_t sym_wfn_live_centres(const aim_wfn *wfn, uint8_t *live)
+{
+    const int32_t nat = wfn->n_atoms;
+    int32_t n_live = nat;
+    for (int32_t a = 0; a < nat; ++a) live[a] = 1u;
+    if (!wfn->atomic_Z || !wfn->atom_xyz) return n_live;
+    const int32_t n_terms = wfn->ao_term_off ? wfn->ao_term_off[wfn->nao] : 0;
+    const double near = 1e-9;
+    for (int32_t a = 0; a < nat; ++a) {
+        if (wfn->atomic_Z[a] != 0.0) continue;
+        const double *c = wfn->atom_xyz + 3 * (size_t)a;
+        int carries = 0;
+        if (wfn->nuclear_vel) {
+            const double *v = wfn->nuclear_vel + 3 * (size_t)a;
+            carries = v[0] != 0.0 || v[1] != 0.0 || v[2] != 0.0;
+        }
+        for (int32_t t = 0; t < n_terms && !carries; ++t) {
+            const double *x = wfn->terms[t].center;
+            carries = fabs(x[0] - c[0]) <= near && fabs(x[1] - c[1]) <= near && fabs(x[2] - c[2]) <= near;
+        }
+        for (int32_t t = 0; t < wfn->n_edf && wfn->edf_terms && !carries; ++t) {
+            const double *x = wfn->edf_terms[t].center;
+            carries = fabs(x[0] - c[0]) <= near && fabs(x[1] - c[1]) <= near && fabs(x[2] - c[2]) <= near;
+        }
+        if (!carries) { live[a] = 0u; --n_live; }
+    }
+    if (n_live < 1) {
+        for (int32_t a = 0; a < nat; ++a) live[a] = 1u;
+        n_live = nat;
+    }
+    return n_live;
+}
+
+/* The operations were found for the live centres only: give each the permutation of all of them, with an inert centre mapped to
+ * itself, so that atom_perm is indexed by the atoms of the wavefunction as everywhere else. */
+static int32_t sym_expand_atom_perms(aim_sym_group *grp, int32_t n_atoms, const int32_t *live_index)
+{
+    const int32_t n_live = grp->n_atoms;
+    if (grp->n_ops < 1 || n_live < 1 || n_atoms < n_live) return AIM_ERR_ARG;
+    if ((size_t)grp->n_ops > SIZE_MAX / (size_t)n_atoms / sizeof(int32_t)) return AIM_ERR_RANGE;
+    int32_t *full = (int32_t *)malloc((size_t)grp->n_ops * (size_t)n_atoms * sizeof(int32_t));
+    if (!full) return AIM_ERR_NOMEM;
+    for (int32_t k = 0; k < grp->n_ops; ++k) {
+        int32_t *row = full + (size_t)k * (size_t)n_atoms;
+        for (int32_t a = 0; a < n_atoms; ++a) row[a] = a;
+        const int32_t *src = grp->ops[k].atom_perm;
+        for (int32_t i = 0; src && i < n_live; ++i) row[live_index[i]] = live_index[src[i]];
+    }
+    free(grp->atom_perm_buf);
+    grp->atom_perm_buf = full;
+    for (int32_t k = 0; k < grp->n_ops; ++k) grp->ops[k].atom_perm = full + (size_t)k * (size_t)n_atoms;
+    grp->n_atoms = n_atoms;
+    return AIM_OK;
+}
+
 AIM_INTERNAL int32_t aim_sym_certify_wfn(
     const aim_wfn *wfn,
     double geom_tol,
@@ -1407,10 +1466,42 @@ AIM_INTERNAL int32_t aim_sym_certify_wfn(
     memset(found_out, 0, sizeof(*found_out));
     if (!wfn) return AIM_ERR_ARG;
 
-    int32_t rc = aim_sym_detect_atoms(
-        wfn->atomic_Z, NULL, wfn->ext_efield, wfn->ext_bfield,
-        wfn->n_atoms, wfn->atom_xyz, geom_tol, field_tol, found_out);
-    if (rc != AIM_OK) return rc;
+    /* the geometry that the group is found for: the live centres, which are all of them unless some centre is inert */
+    int32_t n_geo = wfn->n_atoms;
+    const double *xyz_geo = wfn->atom_xyz;
+    double *xyz_live = NULL;
+    uint8_t *live = (uint8_t *)malloc((size_t)(wfn->n_atoms > 0 ? wfn->n_atoms : 1));
+    if (!live) return AIM_ERR_NOMEM;
+    const int32_t n_live = sym_wfn_live_centres(wfn, live);
+    int32_t rc = AIM_OK;
+    if (n_live < wfn->n_atoms) {
+        double *z_live = (double *)malloc((size_t)n_live * sizeof(double));
+        int32_t *live_index = (int32_t *)malloc((size_t)n_live * sizeof(int32_t));
+        xyz_live = (double *)malloc(3u * (size_t)n_live * sizeof(double));
+        if (!z_live || !live_index || !xyz_live) {
+            free(z_live); free(live_index); free(xyz_live); free(live);
+            return AIM_ERR_NOMEM;
+        }
+        int32_t i = 0;
+        for (int32_t a = 0; a < wfn->n_atoms; ++a) {
+            if (!live[a]) continue;
+            z_live[i] = wfn->atomic_Z[a];
+            memcpy(xyz_live + 3 * (size_t)i, wfn->atom_xyz + 3 * (size_t)a, 3u * sizeof(double));
+            live_index[i++] = a;
+        }
+        rc = aim_sym_detect_atoms(z_live, NULL, wfn->ext_efield, wfn->ext_bfield, n_live, xyz_live, geom_tol, field_tol, found_out);
+        if (rc == AIM_OK) rc = sym_expand_atom_perms(found_out, wfn->n_atoms, live_index);
+        if (rc != AIM_OK) aim_sym_group_free(found_out);
+        free(z_live);
+        free(live_index);
+        n_geo = n_live;
+        xyz_geo = xyz_live;
+    } else {
+        rc = aim_sym_detect_atoms(wfn->atomic_Z, NULL, wfn->ext_efield, wfn->ext_bfield, wfn->n_atoms, wfn->atom_xyz, geom_tol,
+                                  field_tol, found_out);
+    }
+    free(live);
+    if (rc != AIM_OK) { free(xyz_live); return rc; }
     const int32_t n_found = found_out->n_ops;
     if (reports) {
         for (int32_t k = 0; k < n_found; ++k) {
@@ -1421,7 +1512,7 @@ AIM_INTERNAL int32_t aim_sym_certify_wfn(
             sym_op_name(&found_out->ops[k], reports[k].name, sizeof(reports[k].name));
         }
     }
-    if (n_found <= 1) return AIM_OK;
+    if (n_found <= 1) { free(xyz_live); return AIM_OK; }
 #ifdef FE_TONEAREST
     if (fegetround() != FE_TONEAREST) {
         /* the certificate is not evaluated: nothing is certified but the identity */
@@ -1430,13 +1521,15 @@ AIM_INTERNAL int32_t aim_sym_certify_wfn(
         }
         found_out->is_linear = 0;
         found_out->is_axial_exact = 0;
+        free(xyz_live);
         return AIM_OK;
     }
 #endif
 
     double *pts = NULL;
     int32_t n_pts = 0;
-    sym_build_probe_stencil(found_out->com, wfn->n_atoms, wfn->atom_xyz, &pts, &n_pts);
+    sym_build_probe_stencil(found_out->com, n_geo, xyz_geo, &pts, &n_pts);
+    free(xyz_live);
     if (!pts || n_pts <= 0) { free(pts); aim_sym_group_free(found_out); return AIM_ERR_NOMEM; }
 
     const int32_t nao = wfn->nao;

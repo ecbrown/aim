@@ -63,11 +63,16 @@ Automated engineering agents and verification workflows are first-class citizens
    - **The group is chosen from the declared Hamiltonian first and verified on the state.** Parity-violating terms remove
      improper operations; a magnetic field keeps the field-preserving operations (time reversal is antiunitary and is
      reported as not evaluated); point charges, ghosts and embedding that are not listed as centres, and the spinor double
-     group, are not visible in the metadata and are reported as not evaluated, never silently. A centre that is listed is part
-     of the declared geometry, an unused zero-charge ghost included: an operation must take it onto a listed centre, so such a
-     centre lowers the group (H-H with an unused ghost 10 A away is $C_{\infty v}$, not $D_{\infty h}$), and the planes the
+     group, are not visible in the metadata and are reported as not evaluated, never silently. A listed centre is part of the
+     declared geometry that the group is found for, and an operation must take it onto a listed centre of the same charge,
+     unless nothing of the declared state sees it: zero nuclear charge (a point charge has one), no basis function and no
+     core-density term on it, and no velocity. Such an inert centre is left out of the geometry (the pivot and the matching), so
+     H-H with an unused ghost 10 A away is $D_{\infty h}$, as it is without the ghost; a ghost that carries a basis function
+     (a counterpoise ghost) is part of the geometry even when no orbital uses the function, and it lowers the group (to
+     $C_{\infty v}$ for that H-H). An inert centre maps to itself in the atom permutation of every operation. The planes the
      certificate lists are each a symmetry of the state, not a fixed set of three. The exact coordinate reflections of the
-     primitive/channel proof (`n_bk_mirror_planes`, used by the diagnostic force and the web build) do not see unused centres.
+     primitive/channel proof (`n_bk_mirror_planes`, used by the diagnostic force and the web build) leave a centre out by the
+     same two criteria, no charge and no function.
    - **Sites.** A stage that works with derived sites (attractors, critical points, partition centres) uses the operations
      that take its sites onto its sites within `sym.site_tol` (default: the larger of $10\,$`sym.geom_tol` and $100$ times
      the state tolerance in use), closed to a group, and records the operations it leaves out. One site off its image costs
