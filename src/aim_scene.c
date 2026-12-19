@@ -836,14 +836,16 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
             if (np < 4) np = 4;
             if (np > 1024) np = 1024;
             status = aim_ias_solve_patch_source(ctx, &src, bcp_a[bi], bcp_b[bi], rball, n_cheb, m_four, &geom);
-            if (status == AIM_OK && geom.nq_tot == nt * np && geom.Pq_ias) {
+            /* the exported mesh has np samples about the axis on each of its rows, ias.n_polar rows of them */
+            if (status == AIM_OK && geom.Pq_exp && geom.nq_exp >= 2 * np && geom.nq_exp % np == 0) {
+                nt = geom.nq_exp / np;
                 int32_t n_verts = 1 + nt * np;
                 int32_t n_tris = np + (nt - 1) * np * 2;
                 double *verts = (double *)calloc((size_t)n_verts * 3u, sizeof(double));
                 int32_t *tris = (int32_t *)calloc((size_t)n_tris * 3u, sizeof(int32_t));
                 if (verts && tris) {
                     memcpy(verts, geom.bcp_xyz, 3u * sizeof(double));
-                    memcpy(verts + 3, geom.Pq_ias, (size_t)(nt * np) * 3u * sizeof(double));
+                    memcpy(verts + 3, geom.Pq_exp, (size_t)(nt * np) * 3u * sizeof(double));
                     int32_t ti = 0;
                     /* Apex fan triangles around BCP (vertex 0 -> row 0) */
                     for (int32_t ip = 0; ip < np; ++ip) {

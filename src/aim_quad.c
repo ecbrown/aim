@@ -154,6 +154,46 @@ void aim_quad_g15k31_node(int32_t i, double *x_out, double *wk_out, double *wg_o
     if (wg_out) *wg_out = (m % 2) ? aim_quad_g15w[m / 2] : 0.0;
 }
 
+/* The n-point Gauss-Legendre rule on [-1, 1], nodes ascending, exact for polynomials of degree 2 n - 1. It is for the meshes
+ * whose size is the caller's by contract (the exported patch of an interatomic surface is ias.n_polar x ias.n_azimuth
+ * samples); it makes no decision about accuracy, which stays with the adaptive builders below. The arrays are allocated
+ * here and are the caller's to free. */
+int32_t aim_quad_sample_gauss_n(int32_t n, double **x_out, double **w_out)
+{
+    if (n < 1 || n > 4096 || !x_out || !w_out) return AIM_ERR_ARG;
+    double *x = (double *)malloc((size_t)n * sizeof(double));
+    double *w = (double *)malloc((size_t)n * sizeof(double));
+    if (!x || !w) {
+        free(x);
+        free(w);
+        return AIM_ERR_NOMEM;
+    }
+    const int32_t m = (n + 1) / 2;
+    for (int32_t i = 0; i < m; ++i) {
+        double z = cos(AIM_PI * ((double)i + 0.75) / ((double)n + 0.5)), pp = 1.0;
+        for (int it = 0; it < 100; ++it) {
+            double p1 = 1.0, p2 = 0.0;
+            for (int32_t j = 1; j <= n; ++j) {
+                const double p3 = p2;
+                p2 = p1;
+                p1 = ((2.0 * (double)j - 1.0) * z * p2 - ((double)j - 1.0) * p3) / (double)j;
+            }
+            pp = (double)n * (z * p1 - p2) / (z * z - 1.0);
+            const double dz = p1 / pp;
+            z -= dz;
+            if (fabs(dz) <= 4.0 * DBL_EPSILON) break;
+        }
+        const double wi = 2.0 / ((1.0 - z * z) * pp * pp);
+        x[i] = -z;
+        x[n - 1 - i] = z;
+        w[i] = wi;
+        w[n - 1 - i] = wi;
+    }
+    *x_out = x;
+    *w_out = w;
+    return AIM_OK;
+}
+
 #ifdef AIM_HAVE_HDF5
 void aim_quad_unit_gauss_node(int32_t order, int32_t idx, double *u_out, double *w_out)
 {
