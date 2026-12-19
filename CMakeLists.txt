@@ -1732,6 +1732,9 @@ list(APPEND _aim_worker_tests c_sym_4c_partner)
 list(APPEND _aim_worker_tests ${AIM_SCF_SYM_TESTS})
 list(APPEND AIM_SLOW_TESTS c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshell c_scf_sym_alkane c_grid_sym_tetragonal
      c_grid_sym_supercell c_grid_sym_perturbed c_grid_sym_uniform)
+# measured at 6 workers with the BLAS at one thread, on a machine at load 40 to 100 (seconds): c_sym_inversion 33-62,
+# c_symmetry_off 111-261, c_flow_wedge 760-1500, c_flow_determinism 1110 and its hosted copy 1520
+list(APPEND AIM_SLOW_TESTS c_sym_inversion c_symmetry_off)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
   set_tests_properties(manual_series_verify manual_provenance_verify PROPERTIES RESOURCE_LOCK manual_replay)
 endif()
