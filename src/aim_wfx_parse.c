@@ -2372,7 +2372,12 @@ static aim_wfn *aim_parse_wfn_or_wide(
             xyz[3 * a + 1] = aim_strtod_fortran(ep, &ep);
             xyz[3 * a + 2] = aim_strtod_fortran(ep, &ep);
             const char *chg = strstr(ep, "=");
-            Z[a] = chg ? aim_strtod_fortran(chg + 1, &ep) : 1.0;
+            const char *value = chg ? chg + 1 : NULL; /* the text after the "=", past its white space */
+            while (value && isspace((unsigned char)*value)) ++value;
+            Z[a] = chg ? aim_strtod_fortran(chg + 1, &ep) : 0.0;
+            /* the charge is part of a classic atom line, "CHARGE = q": none is assumed when the "=" is missing or no
+             * number follows it */
+            if (!chg || ep == value) layout_bad = aim_wfn_mark_bad(layout_bad, cur, buf);
         }
         cur = eol ? (eol + 1) : NULL;
     }

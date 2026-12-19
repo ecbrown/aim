@@ -8,6 +8,8 @@
  *              primitives) and the file loaded with AIM_OK. Every such file is refused with AIM_ERR_PARSE; the intact
  *              file, its CRLF form, its form without a final newline and the Wide-WFN that aim writes from it still
  *              load, with the same density.
+ *   wfn_charge A classic .wfn atom line without its "CHARGE = q" was given the charge 1.0, and one with no number after
+ *              the "=" the charge 0.0; both are refused with AIM_ERR_PARSE now.
  *   rdm_axis   <AIM RDM Axis Dimension> sized a buffer before anything compared it with the file: a few lines that
  *              declare a tensor of 2^31 values made the loader ask for 16 GiB, or for 2^62 bytes. An extent that the
  *              block cannot hold (two bytes of text per value at least) is refused with AIM_ERR_RANGE before any
@@ -238,6 +240,106 @@ static int case_wfn_lines(void)
 }
 
 /* ------------------------------------------------------------------------------------------------------------- */
+/* wfn_charge                                                                                                    */
+/* ------------------------------------------------------------------------------------------------------------- */
+
+static int span_has(const char *text, size_t b, size_t e, const char *needle)
+{
+    size_t n = strlen(needle);
+    for (size_t i = b; i + n <= e; ++i)
+        if (memcmp(text + i, needle, n) == 0) return 1;
+    return 0;
+}
+
+/* The text with line `line` (0-based) changed: its first `from` is replaced by `to`, and when `to_eol` is set everything
+ * from `from` to the end of the line goes with it. NULL when the line has no `from`. */
+static char *edit_in_line(const char *text, size_t len, size_t line, const char *from, const char *to, int to_eol,
+                          size_t *out_len)
+{
+    size_t b, e;
+    if (!line_span(text, len, line, &b, &e)) return NULL;
+    size_t nf = strlen(from), at = b;
+    while (at + nf <= e && memcmp(text + at, from, nf) != 0) ++at;
+    if (at + nf > e) return NULL;
+    size_t cut_end = to_eol ? (e > b && text[e - 1u] == '\n' ? e - 1u : e) : at + nf;
+    char *out = (char *)malloc(len + strlen(to) + 1u);
+    if (!out) return NULL;
+    memcpy(out, text, at);
+    memcpy(out + at, to, strlen(to));
+    memcpy(out + at + strlen(to), text + cut_end, len - cut_end);
+    *out_len = at + strlen(to) + (len - cut_end);
+    out[*out_len] = '\0';
+    return out;
+}
+
+/* Every classic atom line carries "CHARGE = q". A line without it used to get the charge 1.0 (a lithium atom became a
+ * proton), and one with no number after the "=" got 0.0 (a ghost centre). Both are refused now; the compact spelling
+ * "CHARGE=q", and a charge of 0.0 that is written, are still read. */
+static int case_wfn_charge(void)
+{
+    static const char *const fixtures[] = {"lih_rhf_631gs.wfn", "h2o_rhf_631gs.wfn"};
+    const char *path = AIM_BINARY_DIR "/input_layout_charge.wfn";
+    int all_ok = 1;
+    for (size_t f = 0; f < sizeof(fixtures) / sizeof(fixtures[0]); ++f) {
+        char src[1024], label[256];
+        (void)snprintf(src, sizeof(src), "%s/tests/data/%s", AIM_SOURCE_DIR, fixtures[f]);
+        size_t len = 0;
+        char *text = read_file(src, &len);
+        int32_t status = AIM_OK;
+        aim_wfn *ref = text ? aim_wfn_load_file(src, NULL, NULL, NULL, &status) : NULL;
+        (void)snprintf(label, sizeof(label), "%s loads", fixtures[f]);
+        int ok = expect(text != NULL && ref != NULL && status == AIM_OK, label);
+
+        const int loaded = ok; /* every atom line is checked, whether or not an earlier one failed */
+        size_t n_lines = loaded ? count_lines(text, len) : 0, last_atom = 0, n_atoms = 0;
+        for (size_t i = 0; loaded && i < n_lines; ++i) {
+            size_t b, e;
+            if (!line_span(text, len, i, &b, &e) || !span_has(text, b, e, "(CENTRE") || !span_has(text, b, e, "CHARGE"))
+                continue;
+            ++n_atoms;
+            last_atom = i;
+            static const struct { const char *to; const char *what; } broken[] = {
+                {"", "no CHARGE field"}, {"CHARGE =", "no number after the ="}, {"CHARGE = abc", "a charge that is not a number"}};
+            for (size_t v = 0; v < sizeof(broken) / sizeof(broken[0]); ++v) {
+                size_t n2 = 0;
+                char *edited = edit_in_line(text, len, i, "CHARGE", broken[v].to, 1, &n2);
+                int32_t st = AIM_OK;
+                aim_wfn *w = edited ? load_variant(path, edited, n2, &st) : NULL;
+                if (!(edited != NULL && w == NULL && st == AIM_ERR_PARSE)) {
+                    (void)snprintf(label, sizeof(label), "%s, atom line %zu with %s is not refused (status %d, %s)",
+                                   fixtures[f], i + 1u, broken[v].what, (int)st, w ? "loaded" : "no handle");
+                    ok = expect(0, label) && ok;
+                }
+                aim_wfn_destroy(w);
+                free(edited);
+            }
+            /* the compact spelling is the same file */
+            size_t n3 = 0;
+            char *compact = edit_in_line(text, len, i, "CHARGE = ", "CHARGE=", 0, &n3);
+            (void)snprintf(label, sizeof(label), "%s, atom line %zu written CHARGE=q", fixtures[f], i + 1u);
+            ok = expect(compact != NULL, label) && check_accepted(label, path, compact, n3, ref) && ok;
+            free(compact);
+        }
+        ok = expect(n_atoms >= 2u, "the fixture has atom lines") && ok;
+        if (loaded && n_atoms >= 2u) {
+            /* a charge of zero that is written is a ghost centre, not a missing charge */
+            size_t n4 = 0;
+            char *ghost = edit_in_line(text, len, last_atom, "CHARGE", "CHARGE = 0.0", 1, &n4);
+            aim_wfn *w = ghost ? load_variant(path, ghost, n4, &status) : NULL;
+            (void)snprintf(label, sizeof(label), "%s with a written charge of 0.0 loads (status %d)", fixtures[f], (int)status);
+            ok = expect(w != NULL && status == AIM_OK, label) && ok;
+            aim_wfn_destroy(w);
+            free(ghost);
+        }
+        aim_wfn_destroy(ref);
+        free(text);
+        (void)remove(path);
+        if (!ok) all_ok = 0;
+    }
+    return all_ok;
+}
+
+/* ------------------------------------------------------------------------------------------------------------- */
 /* rdm_axis                                                                                                      */
 /* ------------------------------------------------------------------------------------------------------------- */
 
@@ -408,8 +510,9 @@ int main(int argc, char **argv)
     if (strcmp(which, "wfn_lines") == 0) ok = case_wfn_lines();
     else if (strcmp(which, "rdm_axis") == 0) ok = case_rdm_axis();
     else if (strcmp(which, "basis_map") == 0) ok = case_basis_map();
+    else if (strcmp(which, "wfn_charge") == 0) ok = case_wfn_charge();
     else {
-        fprintf(stderr, "usage: test_input_layout wfn_lines|rdm_axis|basis_map\n");
+        fprintf(stderr, "usage: test_input_layout wfn_lines|rdm_axis|basis_map|wfn_charge\n");
         return 2;
     }
     if (!ok) return 1;
