@@ -257,6 +257,45 @@ AIM_INTERNAL int aim_expect(const char **pp, const char *text)
     return 1;
 }
 
+/* The text of a line for a message: trimmed, at most 80 characters */
+static void aim_wfx_line_excerpt(const char *a, const char *b, char *out, size_t cap)
+{
+    while (a < b && isspace((unsigned char)*a)) ++a;
+    while (b > a && isspace((unsigned char)b[-1])) --b;
+    size_t n = (size_t)(b - a);
+    if (n > 80u) n = 80u;
+    if (n >= cap) n = cap - 1u;
+    memcpy(out, a, n);
+    out[n] = '\0';
+}
+
+/* The text of the first token at or after p (not past end, or the string's end when end is NULL), for a message; "" at the
+ * end of a block */
+static void aim_wfx_token_excerpt(const char *p, const char *end, char *out, size_t cap)
+{
+    if (!end) end = p + strlen(p);
+    while (p < end && isspace((unsigned char)*p)) ++p;
+    const char *q = p;
+    while (q < end && !isspace((unsigned char)*q) && *q != '<' && (size_t)(q - p) < 40u) ++q;
+    aim_wfx_line_excerpt(p, q, out, cap);
+}
+
+/* How many of the first n values of a block read as numbers (reals, or integers), and the text of the first one that does
+ * not, or "" when the block ends: p starts the values and end ends the block's text (NULL for a string) */
+static size_t aim_wfx_values_read(const char *p, const char *end, size_t n, int is_real, char *tok, size_t cap)
+{
+    size_t i = 0;
+    for (; i < n; ++i) {
+        const char *q = p;
+        double d = 0.0;
+        int32_t k = 0;
+        if (!(is_real ? aim_read_reals(&q, 1u, &d) : aim_read_ints(&q, 1u, &k)) || (end && q > end)) break;
+        p = q;
+    }
+    aim_wfx_token_excerpt(p, end, tok, cap);
+    return i;
+}
+
 /* <name> followed by exactly n values and </name> */
 AIM_INTERNAL int aim_block_reals(const char *buf, const char *open, const char *close, size_t n, double *out)
 {
@@ -760,18 +799,6 @@ AIM_INTERNAL void aim_native_terms_text_free(aim_native_terms_text *t)
     memset(t, 0, sizeof(*t));
 }
 
-/* The text of a line for a message: trimmed, at most 80 characters */
-static void aim_wfx_line_excerpt(const char *a, const char *b, char *out, size_t cap)
-{
-    while (a < b && isspace((unsigned char)*a)) ++a;
-    while (b > a && isspace((unsigned char)b[-1])) --b;
-    size_t n = (size_t)(b - a);
-    if (n > 80u) n = 80u;
-    if (n >= cap) n = cap - 1u;
-    memcpy(out, a, n);
-    out[n] = '\0';
-}
-
 AIM_INTERNAL int32_t aim_wfx_parse_native_terms(const char *begin, const char *end, aim_native_terms_text *out)
 {
     if (!out) return AIM_ERR_ARG;
@@ -893,6 +920,145 @@ AIM_INTERNAL int32_t aim_wfx_parse_native_terms(const char *begin, const char *e
         aim_native_terms_text_free(out);
     }
     return rc;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------------
+ * Host operator records (CONVENTIONS 4.4): a block is given once, and a record is read whole or the file is refused.
+ * A malformed record used to be skipped, and a skipped record reads as an operator the host never described (B34).
+ * -------------------------------------------------------------------------------------------------------------------- */
+
+/* First occurrence of the text needle in [p, end), or NULL */
+static const char *aim_wfx_find_span(const char *p, const char *end, const char *needle)
+{
+    const size_t n = strlen(needle);
+    while (n > 0 && p && end && (size_t)(end - p) >= n) {
+        const char *q = (const char *)memchr(p, (unsigned char)needle[0], (size_t)(end - p) - n + 1u);
+        if (!q) return NULL;
+        if (memcmp(q, needle, n) == 0) return q;
+        p = q + 1;
+    }
+    return NULL;
+}
+
+AIM_INTERNAL int aim_wfx_unique_block(
+    const char *buf, const char *end, const char *name, const char **inner_out, const char **inner_end_out)
+{
+    if (inner_out) *inner_out = NULL;
+    if (inner_end_out) *inner_end_out = NULL;
+    if (!buf || !name) return 0;
+    char open[128], close[128];
+    if (snprintf(open, sizeof(open), "<%s>", name) >= (int)sizeof(open) ||
+        snprintf(close, sizeof(close), "</%s>", name) >= (int)sizeof(close)) {
+        aim_error_detail_set("<%.60s...>: the tag name is too long", name);
+        return -1;
+    }
+    if (!end) end = buf + strlen(buf);
+    const char *o = aim_wfx_find_span(buf, end, open);
+    if (!o) return 0;
+    const char *v = o + strlen(open);
+    const char *c = aim_wfx_find_span(v, end, close);
+    if (!c) {
+        aim_error_detail_set("<%s> is opened and never closed", name);
+        return -1;
+    }
+    if (aim_wfx_find_span(v, end, open)) {
+        aim_error_detail_set("<%s> appears twice: a block is given once, and neither is used", name);
+        return -1;
+    }
+    if (inner_out) *inner_out = v;
+    if (inner_end_out) *inner_end_out = c;
+    return 1;
+}
+
+AIM_INTERNAL int32_t aim_wfx_parse_integral_classes(const char *v, const char *e, int32_t cls[4])
+{
+    static const char tag[] = "AIM Two-Electron Integral Classes";
+    char tok[48];
+    const char *p = v;
+    for (int k = 0; k < 4; ++k) {
+        const char *at = p;
+        if (!aim_read_ints(&p, 1u, &cls[k]) || p > e) {
+            aim_wfx_token_excerpt(at, e, tok, sizeof(tok));
+            aim_error_detail_set("<%s>: four flags (0 or 1, for LL, SL, SS and Gaunt) are expected, flag %d is \"%s\"",
+                                 tag, k + 1, tok);
+            return AIM_ERR_PARSE;
+        }
+        if (cls[k] != 0 && cls[k] != 1) {
+            aim_error_detail_set("<%s>: flag %d is %d, and a flag is 0 or 1", tag, k + 1, (int)cls[k]);
+            return AIM_ERR_PARSE;
+        }
+    }
+    while (p < e && isspace((unsigned char)*p)) ++p;
+    if (p < e) {
+        aim_wfx_token_excerpt(p, e, tok, sizeof(tok));
+        aim_error_detail_set("<%s>: text after the four flags: \"%s\"", tag, tok);
+        return AIM_ERR_PARSE;
+    }
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_wfx_parse_ss_model(const char *v, const char *e, char out[32])
+{
+    static const char tag[] = "AIM Small-Small Model";
+    const char *p = v;
+    while (p < e && isspace((unsigned char)*p)) ++p;
+    const char *t = p;
+    while (p < e && !isspace((unsigned char)*p)) ++p;
+    const size_t n = (size_t)(p - t);
+    if (n == 0) {
+        aim_error_detail_set("<%s>: the model name is empty", tag);
+        return AIM_ERR_PARSE;
+    }
+    while (p < e && isspace((unsigned char)*p)) ++p;
+    if (p < e) {
+        char tok[48];
+        aim_wfx_token_excerpt(p, e, tok, sizeof(tok));
+        aim_error_detail_set("<%s>: one name is expected, and \"%s\" follows it", tag, tok);
+        return AIM_ERR_PARSE;
+    }
+    if (n > 31u) {
+        aim_error_detail_set("<%s>: the name has %zu characters and a model name has at most 31", tag, n);
+        return AIM_ERR_PARSE;
+    }
+    if (memchr(t, '<', n) || memchr(t, '>', n)) {
+        aim_error_detail_set("<%s>: the name contains a tag character", tag);
+        return AIM_ERR_PARSE;
+    }
+    memcpy(out, t, n);
+    out[n] = '\0';
+    return AIM_OK;
+}
+
+/* Exactly n finite reals and nothing after them; one is "a single finite number", the rest "n finite numbers" */
+static int32_t aim_wfx_real_record(const char *tag, const char *v, const char *e, size_t n, double *out)
+{
+    const char *p = v;
+    char what[48], tok[48];
+    if (n == 1u) (void)snprintf(what, sizeof(what), "a single finite number is");
+    else (void)snprintf(what, sizeof(what), "%zu finite numbers are", n);
+    if (!aim_read_reals(&p, n, out) || p > e) {
+        const size_t got = aim_wfx_values_read(v, e, n, 1, tok, sizeof(tok));
+        if (tok[0]) aim_error_detail_set("<%s>: %s expected, and value %zu is \"%s\"", tag, what, got + 1u, tok);
+        else aim_error_detail_set("<%s>: %s expected, and the block holds %zu", tag, what, got);
+        return AIM_ERR_PARSE;
+    }
+    while (p < e && isspace((unsigned char)*p)) ++p;
+    if (p < e) {
+        aim_wfx_token_excerpt(p, e, tok, sizeof(tok));
+        aim_error_detail_set("<%s>: %s expected, and \"%s\" follows", tag, what, tok);
+        return AIM_ERR_PARSE;
+    }
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_wfx_parse_single_real(const char *tag, const char *v, const char *e, double *out)
+{
+    return aim_wfx_real_record(tag, v, e, 1u, out);
+}
+
+AIM_INTERNAL int32_t aim_wfx_parse_real_list(const char *tag, const char *v, const char *e, size_t n, double *out)
+{
+    return aim_wfx_real_record(tag, v, e, n, out);
 }
 
 /* Text of a tag, trimmed (the model name, the title); empty without the tag */

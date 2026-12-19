@@ -1222,7 +1222,6 @@ struct aim_wfx_4c_density {
     double  native_ss_model_energy;     /* host value of the small-small model energy (hartree) */
     double *native_sc_charges;          /* [n_atoms] small-component atomic charges, or NULL */
     int32_t n_native_terms;
-    char    native_terms_state[32];
     char   *native_term_names;          /* n_native_terms rows of native_term_stride bytes, any length of name */
     size_t  native_term_stride;
     double *native_term_values;         /* [n_native_terms] */

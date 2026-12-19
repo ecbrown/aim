@@ -60,6 +60,19 @@ typedef struct aim_native_terms_text {
 } aim_native_terms_text;
 AIM_INTERNAL int32_t aim_wfx_parse_native_terms(const char *begin, const char *end, aim_native_terms_text *out);
 AIM_INTERNAL void aim_native_terms_text_free(aim_native_terms_text *t);
+
+/* The host operator records (<AIM Two-Electron Integral Classes>, <AIM Small-Small Model>, <AIM Small-Small Model Energy
+ * Hartree>, <AIM Small Component Atomic Charges>, <AIM Native Energy Terms>) are read whole or refused: a record that is
+ * skipped reads as an operator the host never described (B34). aim_wfx_unique_block finds <name>...</name> in [buf, end)
+ * (end NULL: buf is a string): 1 found, with the text between the tags in [*inner, *inner_end); 0 absent; -1 refused
+ * because it is given twice or never closed. The parsers return AIM_OK or AIM_ERR_PARSE, and aim_last_error_detail names
+ * the block and what is wrong. */
+AIM_INTERNAL int aim_wfx_unique_block(
+    const char *buf, const char *end, const char *name, const char **inner_out, const char **inner_end_out);
+AIM_INTERNAL int32_t aim_wfx_parse_integral_classes(const char *v, const char *e, int32_t cls[4]);
+AIM_INTERNAL int32_t aim_wfx_parse_ss_model(const char *v, const char *e, char out[32]);
+AIM_INTERNAL int32_t aim_wfx_parse_single_real(const char *tag, const char *v, const char *e, double *out);
+AIM_INTERNAL int32_t aim_wfx_parse_real_list(const char *tag, const char *v, const char *e, size_t n, double *out);
 AIM_INTERNAL int aim_read_ints(const char **pp, size_t n, int32_t *out);
 AIM_INTERNAL int aim_expect(const char **pp, const char *text);
 AIM_INTERNAL int aim_block_reals(const char *buf, const char *open, const char *close, size_t n, double *out);

@@ -237,11 +237,13 @@ AIM_API int32_t aim_h5_read_4c_native(const char *h5_path, aim_h5_4c_native_reco
 
 /* Host energy manifest (/system/native_energy_terms, AIM-WFX-3.0 <AIM Native Energy Terms>):
  * the host's complete decomposition of its total energy for the named state, any number of terms with names of any
- * length. names[k] and values[k] (k < n_terms) are owned by the struct: release them with aim_native_energy_terms_free
- * (after a successful read; a failed read leaves nothing to free). state is the STATE label, cut to 31 characters. */
+ * length. Everything in the struct is owned by it: release it with aim_native_energy_terms_free (after a successful
+ * read; a failed read leaves nothing to free). state and identity are the STATE and IDENTITY lines whole, "" when the
+ * manifest has none. */
 typedef struct aim_native_energy_terms {
     int32_t n_terms;
-    char    state[32];
+    char   *state;
+    char   *identity;
     char  **names;
     double *values;
 } aim_native_energy_terms;

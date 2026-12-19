@@ -304,12 +304,22 @@ int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_t
                         memcpy(ptrs[k], names + k * stride, len);
                         ptrs[k][len] = '\0';
                     }
-                    out->n_terms = (int32_t)nv;
-                    out->names = ptrs;
-                    out->values = vals;
-                    vals = NULL;
-                    (void)aim_h5_h5_get_str_scalar(group, "native_energy_terms/state", out->state, sizeof(out->state));
-                    rc = AIM_OK;
+                    char *state = aim_h5_h5_get_str_scalar_alloc(group, "native_energy_terms/state");
+                    char *identity = aim_h5_h5_get_str_scalar_alloc(group, "native_energy_terms/identity");
+                    if (!state) state = (char *)calloc(1u, 1u); /* a manifest without a STATE line */
+                    if (!identity) identity = (char *)calloc(1u, 1u);
+                    if (!state || !identity) {
+                        free(state); free(identity); free(ptrs);
+                        rc = AIM_ERR_NOMEM;
+                    } else {
+                        out->n_terms = (int32_t)nv;
+                        out->names = ptrs;
+                        out->values = vals;
+                        out->state = state;
+                        out->identity = identity;
+                        vals = NULL;
+                        rc = AIM_OK;
+                    }
                 }
             }
             free(vals); free(names);

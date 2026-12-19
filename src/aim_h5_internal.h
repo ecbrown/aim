@@ -119,6 +119,7 @@ AIM_INTERNAL int aim_h5_h5_get_i32_attr(hid_t loc, const char *name, int32_t *ou
 AIM_INTERNAL int aim_h5_h5_get_i64_attr(hid_t loc, const char *name, int64_t *out);
 AIM_INTERNAL int aim_h5_h5_get_f64_attr(hid_t loc, const char *name, double *out);
 AIM_INTERNAL int aim_h5_h5_get_str_scalar(hid_t loc, const char *name, char *out, size_t cap);
+AIM_INTERNAL char *aim_h5_h5_get_str_scalar_alloc(hid_t loc, const char *name);
 AIM_INTERNAL int aim_h5_h5_get_i32_scalar(hid_t loc, const char *name, int32_t *out);
 AIM_INTERNAL int aim_h5_h5_get_i64_scalar(hid_t loc, const char *name, int64_t *out);
 AIM_INTERNAL int aim_h5_h5_get_f64_scalar(hid_t loc, const char *name, double *out);

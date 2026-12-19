@@ -1594,6 +1594,10 @@ aim_add_c_test_pair(c_wfx_layout wfx_layout LOCK wfx_layout_scratch)
 # B33: the unit of an .xyz file is stated by a whole token in a header line, not by the letters inside a word.
 aim_add_c_test_pair(c_xyz_units xyz_units)
 
+# B34 to B37: an input file is read as the object it describes, or refused with the field named (host operator records,
+# hexadecimal floats, duplicated blocks, EDF arrays without their count).
+aim_add_c_test_pair(c_input_refusals input_refusals LOCK input_refusals_scratch)
+
 # B24: the pair channel of a one-electron state is exact only for Hartree-Fock with an all-electron potential.
 aim_add_c_test_pair(c_one_electron_pair one_electron_pair LOCK one_electron_pair_scratch)
 target_compile_definitions(test_one_electron_pair_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")

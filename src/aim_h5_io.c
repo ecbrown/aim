@@ -212,6 +212,8 @@ AIM_INTERNAL int aim_h5_file_has_magic(const char *path)
 void aim_native_energy_terms_free(aim_native_energy_terms *terms)
 {
     if (!terms) return;
+    free(terms->state);
+    free(terms->identity);
     free(terms->names);
     free(terms->values);
     memset(terms, 0, sizeof(*terms));
@@ -1592,6 +1594,23 @@ AIM_INTERNAL int aim_h5_h5_get_str_scalar(hid_t loc, const char *name, char *out
     int ok = aim_h5_h5_get_str_from_obj(did, 0, out, cap);
     H5Dclose(did);
     return ok;
+}
+
+/* The whole string of a scalar string dataset, in memory the caller frees; NULL when it is absent or unreadable. The
+ * buffer grows until the string no longer fills it, so no length is cut. */
+AIM_INTERNAL char *aim_h5_h5_get_str_scalar_alloc(hid_t loc, const char *name)
+{
+    for (size_t cap = 256u; cap <= ((size_t)1u << 28); cap *= 4u) {
+        char *s = (char *)malloc(cap);
+        if (!s) return NULL;
+        if (!aim_h5_h5_get_str_scalar(loc, name, s, cap)) {
+            free(s);
+            return NULL;
+        }
+        if (strlen(s) + 1u < cap) return s;
+        free(s);
+    }
+    return NULL;
 }
 
 AIM_INTERNAL int aim_h5_h5_get_i32_scalar(hid_t loc, const char *name, int32_t *out)

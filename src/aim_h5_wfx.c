@@ -1080,61 +1080,53 @@ static int aim_h5_store_two_electron_approximation(hid_t g_sys, const char *buf,
     return ok;
 }
 
-/* Host description of the native SCF operator and its energy manifest (CONVENTIONS.md 4.4, 4.8). A malformed energy
- * manifest fails the conversion and aim_last_error_detail names the line; the other malformed operator records are not
- * stored, and the consumer then treats the operator as unknown. */
+/* Host description of the native SCF operator and its energy manifest (CONVENTIONS.md 4.4, 4.8). Every record is stored
+ * whole or the conversion fails with aim_last_error_detail naming the block: a malformed or duplicated record that was
+ * skipped read afterwards as an operator the host never described (B34). */
 static int aim_h5_store_native_operator(hid_t g_sys, const char *buf, const char *end)
 {
-    const char *close = NULL;
-    const char *v = aim_h5_find_tag_span(buf, end, "AIM Two-Electron Integral Classes", &close);
-    if (v) {
+    const char *v = NULL, *close = NULL;
+    int found = aim_wfx_unique_block(buf, end, "AIM Two-Electron Integral Classes", &v, &close);
+    if (found < 0) return 0;
+    if (found) {
         int32_t cls[4];
-        const char *q = v;
-        int ok = 1;
-        for (int k = 0; k < 4 && ok; ++k) {
-            char *e = NULL;
-            while (q < close && isspace((unsigned char)*q)) ++q;
-            long x = strtol(q, &e, 10);
-            ok = e != q && e <= close && (x == 0 || x == 1);
-            cls[k] = (int32_t)x;
-            q = e;
-        }
+        if (aim_wfx_parse_integral_classes(v, close, cls) != AIM_OK) return 0;
         hsize_t d4[1] = {4};
-        if (ok && !aim_h5_h5_put_i32_arr(g_sys, "two_electron_integral_classes", 1, d4, cls)) return 0;
+        if (!aim_h5_h5_put_i32_arr(g_sys, "two_electron_integral_classes", 1, d4, cls)) return 0;
     }
-    v = aim_h5_find_tag_span(buf, end, "AIM Small-Small Model", &close);
-    if (v) {
+    found = aim_wfx_unique_block(buf, end, "AIM Small-Small Model", &v, &close);
+    if (found < 0) return 0;
+    if (found) {
         char model[32];
-        if (aim_h5_copy_trimmed_tag(buf, end, "AIM Small-Small Model", model, sizeof(model)) && model[0] &&
+        if (aim_wfx_parse_ss_model(v, close, model) != AIM_OK ||
             !aim_h5_h5_put_str_scalar(g_sys, "small_small_model", model)) return 0;
     }
-    v = aim_h5_find_tag_span(buf, end, "AIM Small-Small Model Energy Hartree", &close);
-    if (v) {
-        char *e = NULL;
-        double x = strtod(v, &e);
-        if (e != v && e <= close && isfinite(x) &&
+    found = aim_wfx_unique_block(buf, end, "AIM Small-Small Model Energy Hartree", &v, &close);
+    if (found < 0) return 0;
+    if (found) {
+        double x = NAN;
+        if (aim_wfx_parse_single_real("AIM Small-Small Model Energy Hartree", v, close, &x) != AIM_OK ||
             !aim_h5_h5_put_f64_scalar(g_sys, "small_small_model_energy_hartree", x)) return 0;
     }
-    v = aim_h5_find_tag_span(buf, end, "AIM Small Component Atomic Charges", &close);
-    int32_t nn = 0;
-    if (v && aim_h5_block_ints_span(buf, end, "Number of Nuclei", 1, &nn) && nn > 0) {
+    found = aim_wfx_unique_block(buf, end, "AIM Small Component Atomic Charges", &v, &close);
+    if (found < 0) return 0;
+    if (found) {
+        int32_t nn = 0;
+        if (!aim_h5_block_ints_span(buf, end, "Number of Nuclei", 1, &nn) || nn < 1) {
+            aim_error_detail_set("<AIM Small Component Atomic Charges>: <Number of Nuclei> is needed to read it");
+            return 0;
+        }
         double *qv = (double *)malloc((size_t)nn * sizeof(double));
         if (!qv) return 0;
-        const char *q = v;
-        int ok = 1;
-        for (int32_t k = 0; k < nn && ok; ++k) {
-            char *e = NULL;
-            qv[k] = strtod(q, &e);
-            ok = e != q && e <= close && isfinite(qv[k]);
-            q = e;
-        }
         hsize_t dn[1] = {(hsize_t)nn};
-        int wrote = !ok || aim_h5_h5_put_f64_arr(g_sys, "small_component_atomic_charges", 1, dn, qv);
+        const int ok = aim_wfx_parse_real_list("AIM Small Component Atomic Charges", v, close, (size_t)nn, qv) == AIM_OK &&
+                       aim_h5_h5_put_f64_arr(g_sys, "small_component_atomic_charges", 1, dn, qv);
         free(qv);
-        if (!wrote) return 0;
+        if (!ok) return 0;
     }
-    v = aim_h5_find_tag_span(buf, end, "AIM Native Energy Terms", &close);
-    if (v) {
+    found = aim_wfx_unique_block(buf, end, "AIM Native Energy Terms", &v, &close);
+    if (found < 0) return 0;
+    if (found) {
         /* the whole manifest or a refusal naming the line: a part of it, or none, would read as an absent one */
         aim_native_terms_text t;
         if (aim_wfx_parse_native_terms(v, close, &t) != AIM_OK) return 0; /* aim_last_error_detail has the line */
@@ -1180,12 +1172,14 @@ static int aim_h5_emit_native_terms(hid_t g_sys, aim_h5_sbuf *sb)
     char *names = aim_h5_h5_read_str_arr(g_sys, "native_energy_terms/names", &nn, &stride);
     int ok = vals && names && nn == nv && stride > 0;
     if (ok) {
-        char state[32] = "", identity[256] = "";
-        (void)aim_h5_h5_get_str_scalar(g_sys, "native_energy_terms/state", state, sizeof(state));
-        (void)aim_h5_h5_get_str_scalar(g_sys, "native_energy_terms/identity", identity, sizeof(identity));
+        /* STATE and IDENTITY whole: a label cut at an arbitrary length is a different label */
+        char *state = aim_h5_h5_get_str_scalar_alloc(g_sys, "native_energy_terms/state");
+        char *identity = aim_h5_h5_get_str_scalar_alloc(g_sys, "native_energy_terms/identity");
         aim_h5_sbuf_printf(sb, "<AIM Native Energy Terms>\n");
-        if (state[0]) aim_h5_sbuf_printf(sb, " STATE %s\n", state);
-        if (identity[0]) aim_h5_sbuf_printf(sb, " IDENTITY %s\n", identity);
+        if (state && state[0]) aim_h5_sbuf_printf(sb, " STATE %s\n", state);
+        if (identity && identity[0]) aim_h5_sbuf_printf(sb, " IDENTITY %s\n", identity);
+        free(state);
+        free(identity);
         for (size_t k = 0; k < nv; ++k) {
             size_t len = strnlen(names + k * stride, stride);
             while (len > 0 && names[k * stride + len - 1] == ' ') --len;
