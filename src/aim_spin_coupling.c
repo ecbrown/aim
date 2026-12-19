@@ -42,7 +42,7 @@ typedef struct aim_sc_iso_entry {
 static const aim_sc_iso_entry aim_sc_isotopes[] = {
     { 1,   1,  1, 1,  AIM_G_PROTON,   "H"  },
     { 1,   2,  2, 0,  AIM_G_DEUTERON, "D"  },
-    { 1,   3,  1, 0,  5.9579937,    "T"  },
+    { 1,   3,  1, 0,  AIM_G_TRITON,   "T"  },
     { 2,   3,  1, 1,  AIM_G_HELION,   "He" },
     { 2,   4,  0, 0,  0.0,          "He" },
     { 3,   6,  2, 0,  0.8220473,    "Li" },
