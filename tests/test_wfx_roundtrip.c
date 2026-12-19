@@ -432,7 +432,7 @@ static int model_survives(const char *water, const char *scratch, const char *re
     ok = expect(w0 != NULL && status == AIM_OK, msg) && ok;
     if (w0) {
         hamiltonian_of(w0, lab0, sizeof(lab0), mod0, sizeof(mod0), &ev0, why0, sizeof(why0));
-        (void)snprintf(msg, sizeof(msg), "the original declares no Hamiltonian, the model SF-X2C-RHF, and is not evaluated (\"%s\", \"%s\", %d, \"%.50s\")",
+        (void)snprintf(msg, sizeof(msg), "the original declares no Hamiltonian, the model SF-X2C-RHF, and is not evaluated (\"%.40s\", \"%.40s\", %d, \"%.50s\")",
                        lab0, mod0, (int)ev0, why0);
         ok = expect(lab0[0] == '\0' && strcmp(mod0, "SF-X2C-RHF") == 0 && ev0 == 0 && strstr(why0, "x2c") != NULL, msg) && ok;
         (void)remove(rewritten);

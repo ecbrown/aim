@@ -64,6 +64,22 @@ static int run_cmd_capture(const char *cmd, char *buf, size_t cap)
 #endif
 }
 
+#if !defined(_WIN32)
+/* The standard error of a command that the test redirected to a file, on the standard error of the test, up to 8 KiB: a
+ * step that fails would otherwise say only its name, and what a sanitizer or the command itself wrote (the report of a leak at
+ * exit changes the exit status of a command that printed its result) is in the file. */
+static void show_stderr_of(const char *what, int status, const char *path)
+{
+    char buf[8192];
+    FILE *f = fopen(path, "rb");
+    const size_t n = f ? fread(buf, 1u, sizeof(buf) - 1u, f) : 0u;
+    if (f) fclose(f);
+    buf[n] = '\0';
+    fprintf(stderr, "---- %s: exit status %d, standard error (%zu bytes shown):\n%s%s----\n", what, status, n, buf,
+            (n > 0 && buf[n - 1u] != '\n') ? "\n" : "");
+}
+#endif
+
 #if !defined(_WIN32) && !defined(AIM_ENABLE_LEGACY_LITERATURE)
 /* 1 when the first 4 KiB of the text file at path contain needle */
 static int file_contains(const char *path, const char *needle)
@@ -258,8 +274,9 @@ int main(void)
         snprintf(cmd, sizeof(cmd),
                  "\"%s\" refine \"%s\" --basins 1 --coarser --c1 --cpus 2 2>\"%s\"",
                  aim_bin, out_h5, err_log);
-        if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "REFINED") != NULL,
-                    "aim refine --basins 1 --coarser --c1")) {
+        const int refine_status = run_cmd_capture(cmd, out, sizeof(out));
+        if (!expect(refine_status == 0 && strstr(out, "REFINED") != NULL, "aim refine --basins 1 --coarser --c1")) {
+            show_stderr_of("aim refine --basins 1 --coarser --c1", refine_status, err_log);
             return 1;
         }
         {

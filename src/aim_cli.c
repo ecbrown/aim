@@ -4796,6 +4796,7 @@ static int cmd_refine(int argc, char **argv)
     const int had_before = aim_h5_read_bie_partition(argv[2], before, sizeof(before), &before_inferred) == AIM_OK;
     int32_t rc = aim_h5_run_project_ext(ctx, argv[2], &opt, &ncps, &nat);
     aim_ctx_destroy(ctx);
+    free(sel); /* the list of --basins is the command's: the run has read it and keeps nothing of it */
     if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
         fprintf(stderr, "ERROR: aim refine failed (rc=%d)\n", (int)rc);
         return 1;

@@ -78,8 +78,11 @@ int main(void)
     }
 
     /* a quantum proton at the position of the H nucleus: the callback is the sum of the species' kinetic densities, and
-     * Gamma_MC is the electron density plus m_e / m_p times the proton density */
-    const double *cH = dsrc.center_xyz + 3;
+     * Gamma_MC is the electron density plus m_e / m_p times the proton density. The centers of dsrc are the state's own
+     * array, which adding a species frees and builds again (as it changes the scratch size, which the test asks for again
+     * below): the position of the H nucleus is copied, and dsrc is not read after the species is added. Reading it through
+     * a pointer, as this test did, is a read of freed memory that only a sanitizer sees. */
+    const double cH[3] = {dsrc.center_xyz[3], dsrc.center_xyz[4], dsrc.center_xyz[5]};
     const double c_s = pow(2.0 * 50.0 / 3.14159265358979323846, 0.75);
     const int32_t prim_type[1] = {1};
     const double prim_exp[1] = {50.0}, occ[1] = {1.0}, mo[1] = {c_s}, cx[3] = {cH[0], cH[1], cH[2]};
