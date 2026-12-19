@@ -13,6 +13,131 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* aim_wfn_set_basis_shells: the contraction scheme a wavefunction retains is replaced by a validated deep copy of the
+ * caller's, an empty scheme clears it, and data that are not a scheme leave the wavefunction as it was. */
+static int shells_equal(const aim_wfn_basis_shells *a, const aim_wfn_basis_shells *b)
+{
+    if (a->n_shells != b->n_shells || a->n_primitives != b->n_primitives) return 0;
+    for (int i = 0; i < a->n_shells; ++i) {
+        if (a->center_index[i] != b->center_index[i] || a->angular_momentum[i] != b->angular_momentum[i] ||
+            a->is_cartesian[i] != b->is_cartesian[i] || a->group_index[i] != b->group_index[i] ||
+            a->coefficients_are_normalized[i] != b->coefficients_are_normalized[i]) return 0;
+    }
+    for (int i = 0; i <= a->n_shells; ++i) if (a->primitive_offsets[i] != b->primitive_offsets[i]) return 0;
+    for (int i = 0; i < a->n_primitives; ++i)
+        if (a->exponents[i] != b->exponents[i] || a->contraction_coefficients[i] != b->contraction_coefficients[i]) return 0;
+    return 1;
+}
+
+static int check_basis_shells(void)
+{
+    const double Z[2] = {1.0, 1.0}, xyz[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 2.0};
+    const int32_t at[2] = {0, 1}, ll[2] = {0, 0}, np[2] = {1, 1};
+    const double ex0[2] = {1.0, 1.0}, cf0[2] = {1.0, 1.0}, occ[1] = {1.0}, orb[2] = {0.7, 0.7};
+    aim_wfn *w = aim_wfn_create_gto(2, Z, xyz, 2, at, ll, np, ex0, cf0, 0, 1, 1, occ, orb);
+    aim_wfn_basis_shells orig, view;
+    int ok = 0;
+    if (!w || aim_wfn_get_basis_shells(w, &orig) != AIM_OK || orig.n_shells != 2 || orig.n_primitives != 2) {
+        fprintf(stderr, "FAIL: the constructor retains its two shells\n");
+        goto done;
+    }
+
+    /* a scheme of three shells on two atoms: contracted s and p on atom 0, a Cartesian s on atom 1 */
+    int32_t center[3] = {0, 0, 1}, lq[3] = {0, 1, 0}, cart[3] = {0, 0, 1}, group[3] = {0, 1, 2}, norm[3] = {1, 0, 1};
+    int32_t offsets[4] = {0, 2, 3, 4};
+    double expo[4] = {1.5, 0.4, 0.9, 0.7}, coef[4] = {0.6, 0.5, 1.0, 1.0};
+    aim_wfn_basis_shells b = {3, 4, center, lq, cart, group, norm, offsets, expo, coef};
+    const aim_wfn_basis_shells good = b;
+
+    if (aim_wfn_set_basis_shells(NULL, &b) != AIM_ERR_ARG || aim_wfn_set_basis_shells(w, NULL) != AIM_ERR_ARG ||
+        aim_wfn_get_basis_shells(NULL, &view) != AIM_ERR_ARG || aim_wfn_get_basis_shells(w, NULL) != AIM_ERR_ARG) {
+        fprintf(stderr, "FAIL: basis shells accepted a missing wavefunction, scheme or view\n");
+        goto done;
+    }
+
+    /* data that are not a scheme, one at a time, each leaving the retained scheme as it was */
+#define REFUSE(MUTATE, RESTORE, WANT, WHAT)                                                                      \
+    do {                                                                                                         \
+        MUTATE;                                                                                                  \
+        const int32_t rc_ = aim_wfn_set_basis_shells(w, &b);                                                     \
+        RESTORE;                                                                                                 \
+        if (rc_ != (WANT) || aim_wfn_get_basis_shells(w, &view) != AIM_OK || !shells_equal(&view, &orig)) {      \
+            fprintf(stderr, "FAIL: basis shells: %s (rc %d, wanted %d)\n", WHAT, (int)rc_, (int)(WANT));         \
+            goto done;                                                                                           \
+        }                                                                                                        \
+    } while (0)
+    REFUSE(b.n_shells = -1, b.n_shells = 3, AIM_ERR_ARG, "negative shell count");
+    REFUSE(b.n_shells = 0, b.n_shells = 3, AIM_ERR_ARG, "no shells with primitives");
+    REFUSE(b.n_primitives = 0, b.n_primitives = 4, AIM_ERR_ARG, "shells without primitives");
+    REFUSE(b.center_index = NULL, b.center_index = center, AIM_ERR_ARG, "missing center array");
+    REFUSE(b.exponents = NULL, b.exponents = expo, AIM_ERR_ARG, "missing exponents");
+    REFUSE(offsets[0] = 1, offsets[0] = 0, AIM_ERR_ARG, "first offset not 0");
+    REFUSE(offsets[3] = 5, offsets[3] = 4, AIM_ERR_ARG, "last offset not the primitive count");
+    REFUSE(offsets[2] = 2, offsets[2] = 3, AIM_ERR_ARG, "a shell without primitives");
+    REFUSE(expo[1] = NAN, expo[1] = 0.4, AIM_ERR_ARG, "NaN exponent");
+    REFUSE(expo[1] = 0.0, expo[1] = 0.4, AIM_ERR_ARG, "zero exponent");
+    REFUSE(expo[1] = 1e40, expo[1] = 0.4, AIM_ERR_ARG, "exponent past 1e30");
+    REFUSE(coef[2] = INFINITY, coef[2] = 1.0, AIM_ERR_ARG, "infinite coefficient");
+    REFUSE(center[2] = 2, center[2] = 1, AIM_ERR_ARG, "a center that is not an atom");
+    REFUSE(center[0] = -1, center[0] = 0, AIM_ERR_ARG, "a negative center");
+    REFUSE(lq[1] = AIM_MAX_ANGULAR_MOMENTUM + 1, lq[1] = 1, AIM_ERR_ARG, "angular momentum past 16");
+    REFUSE(lq[1] = -1, lq[1] = 1, AIM_ERR_ARG, "negative angular momentum");
+    REFUSE(cart[0] = 2, cart[0] = 0, AIM_ERR_ARG, "a Cartesian flag that is not 0 or 1");
+    REFUSE(norm[0] = 2, norm[0] = 1, AIM_ERR_ARG, "a normalization flag that is not 0 or 1");
+    REFUSE(group[0] = -1, group[0] = 0, AIM_ERR_ARG, "a negative group index");
+    /* shells of one group are the contractions of one native shell: the same centre, l, flags and exponents */
+    REFUSE(group[1] = 0, group[1] = 1, AIM_ERR_ARG, "one group of shells that differ in l and in the number of primitives");
+#undef REFUSE
+
+    /* the scheme is read back as given, in storage of the wavefunction's own */
+    if (aim_wfn_set_basis_shells(w, &b) != AIM_OK || aim_wfn_get_basis_shells(w, &view) != AIM_OK || !shells_equal(&view, &good) ||
+        view.center_index == center || view.exponents == expo || view.contraction_coefficients == coef ||
+        view.primitive_offsets == offsets) {
+        fprintf(stderr, "FAIL: basis shells: the scheme read back differs from the one set, or shares its storage\n");
+        goto done;
+    }
+    {
+        const aim_wfn_basis_shells kept = view;
+        double saved = expo[0];
+        expo[0] = 9.0;
+        center[0] = 1;
+        if (view.exponents[0] != saved || view.center_index[0] != 0 || kept.exponents != view.exponents) {
+            fprintf(stderr, "FAIL: basis shells: a change of the caller's arrays reached the wavefunction\n");
+            goto done;
+        }
+        expo[0] = saved;
+        center[0] = 0;
+    }
+
+    /* two shells of one group with the same centre, l, flags and exponents are the contractions of one native shell */
+    {
+        int32_t c2[2] = {0, 0}, l2[2] = {0, 0}, k2[2] = {0, 0}, g2[2] = {7, 7}, n2[2] = {1, 1}, o2[3] = {0, 2, 4};
+        double e2[4] = {1.5, 0.4, 1.5, 0.4}, f2[4] = {0.6, 0.5, -0.3, 0.9};
+        aim_wfn_basis_shells multi = {2, 4, c2, l2, k2, g2, n2, o2, e2, f2};
+        if (aim_wfn_set_basis_shells(w, &multi) != AIM_OK || aim_wfn_get_basis_shells(w, &view) != AIM_OK ||
+            !shells_equal(&view, &multi)) {
+            fprintf(stderr, "FAIL: basis shells: two contractions of one group\n");
+            goto done;
+        }
+    }
+
+    /* an empty scheme clears it: no shells, no primitives and no pointers; with primitives it is refused */
+    {
+        aim_wfn_basis_shells none = {0, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+        if (aim_wfn_set_basis_shells(w, &none) != AIM_OK || aim_wfn_get_basis_shells(w, &view) != AIM_OK || view.n_shells != 0 ||
+            view.n_primitives != 0 || view.center_index != NULL || view.angular_momentum != NULL || view.is_cartesian != NULL ||
+            view.group_index != NULL || view.coefficients_are_normalized != NULL || view.primitive_offsets != NULL ||
+            view.exponents != NULL || view.contraction_coefficients != NULL) {
+            fprintf(stderr, "FAIL: basis shells: the empty scheme does not clear\n");
+            goto done;
+        }
+    }
+    ok = 1;
+done:
+    aim_wfn_destroy(w);
+    return ok;
+}
+
 int main(void)
 {
     /* 3. Boys function accuracy across T in [0, 100] (verified against 4-pt Gauss-Legendre on 256 panels) */
@@ -137,6 +262,8 @@ int main(void)
         free(C);
     }
 
-    printf("PASS: Boys functions and analytic AO jets\n");
+    if (!check_basis_shells()) return 1;
+
+    printf("PASS: Boys functions and analytic AO jets, and the retained basis shells\n");
     return 0;
 }
