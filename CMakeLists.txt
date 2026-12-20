@@ -849,6 +849,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_selector_eval.c"
   "src/aim_xyz.c"
   "src/aim_gasscf.c"
+  "src/aim_gasscf_multiroot.c"
   "src/aim_gasscf_sym.c"
   "src/aim_ints_inventory.c"
   "src/aim_legacy.c"
@@ -1858,6 +1859,12 @@ aim_add_c_test_pair(c_response_si response_si)
 aim_add_c_test_pair(c_fci_stark fci_stark)
 add_test(NAME c_fci_joint_shielding COMMAND test_fci_stark_c --require-joint-shielding)
 add_test(NAME c_fci_joint_shielding_hosted COMMAND test_fci_stark_hosted_c --require-joint-shielding)
+
+add_executable(test_gasscf_multiroot_c tests/test_gasscf_multiroot.c)
+target_link_libraries(test_gasscf_multiroot_c PRIVATE aim_static)
+target_include_directories(test_gasscf_multiroot_c PRIVATE src)
+aim_apply_c_flags(test_gasscf_multiroot_c FALSE)
+add_test(NAME c_gasscf_multiroot COMMAND test_gasscf_multiroot_c)
 
 # Some OpenMP-built OpenBLAS providers ignore the ordinary BLAS environment
 # count. The FCI and parameter batches and the H2+ thread-parity test own the AIM pool, so
