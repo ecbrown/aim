@@ -188,6 +188,35 @@ typedef struct aim_4c_bie_worker_ctx {
     double *thread_aom_im;         /* [n_threads * n_act * n_act] */
 } aim_4c_bie_worker_ctx;
 
+/* One basis column in the real Hermitian transition representation A = U f. A diagonal
+ * transition has one term. A p < q real mode has U[pq] = U[qp] = 1; its imaginary mode has
+ * U[pq] = i and U[qp] = -i. `source_coefficient` is U^{-1} for evaluating f from transition
+ * bilinears: one-half on both real entries, and -i/2, +i/2 on the imaginary entries. There are
+ * exactly n_spinors^2 real modes. */
+typedef struct aim_4c_pair_mode_transition {
+    int32_t p[2];
+    int32_t q[2];
+    double coefficient_re[2];
+    double coefficient_im[2];
+    double source_coefficient_re[2];
+    double source_coefficient_im[2];
+    uint8_t n_terms;
+} aim_4c_pair_mode_transition;
+
+/* Full small-reference representation. `ordered_pair_weights` is W = Re(U^T Gamma U),
+ * row-major [n_modes * n_modes]. Primitive coefficients are copied once in the four-component
+ * order L-alpha, L-beta, S-alpha, S-beta, packed as [primitive][component][spinor]. This object
+ * is deliberately bounded by checked allocations; it is not the production large-basis path. */
+typedef struct aim_4c_pair_mode_basis {
+    int32_t n_spinors;
+    int32_t n_prims;
+    size_t n_modes;
+    aim_4c_pair_mode_transition *transitions;
+    double *ordered_pair_weights;
+    double *coef_re;
+    double *coef_im;
+} aim_4c_pair_mode_basis;
+
 /* One real source mode and its exact free-space Coulomb convolutions at a point. The electric
  * source is a signed charge density. The current source is s = j_charge / c = -psi^dagger alpha psi,
  * without a factor of c; the pair kernels use s twice. `retardation_potential` is ell = (H/2)*s,
@@ -239,6 +268,13 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_field_contract(
     const double *ordered_pair_weights,
     const aim_4c_pair_field_mode *modes,
     aim_4c_pair_field_result *out);
+/* `basis_out` must be zero-initialized and is unchanged on failure. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_mode_basis_build(
+    const aim_wfx_4c_density *density, aim_4c_pair_mode_basis *basis_out);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_mode_basis_free(aim_4c_pair_mode_basis *basis);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_mode_fields_at(
+    const aim_wfx_4c_density *density, const aim_4c_pair_mode_basis *basis,
+    const double xyz[3], aim_int mode_capacity, aim_4c_pair_field_mode *modes_out);
 
 /* ---- Partner basins of a four-component run (src/aim_wfx_4c_partner.c) -------------------------------------------
  * A basin that is the image of another under the certified group has the values of its representative: V_ne, V_ee and

@@ -851,6 +851,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_ints_inventory.c"
   "src/aim_legacy.c"
   "src/aim_wfx_4c_engine.c"
+  "src/aim_wfx_4c_pair_modes.c"
   "src/aim_wfx_4c_bie.c"
   "src/aim_mc.c"
   "src/aim_sym_crystal.c"
@@ -1270,6 +1271,14 @@ target_include_directories(test_4c_pair_field_c PRIVATE ${CMAKE_CURRENT_SOURCE_D
 target_link_libraries(test_4c_pair_field_c PRIVATE aim_static)
 aim_apply_c_flags(test_4c_pair_field_c FALSE)
 add_test(NAME c_4c_pair_field_internal COMMAND test_4c_pair_field_c)
+add_executable(test_4c_pair_modes_c tests/test_4c_pair_modes.c)
+target_include_directories(test_4c_pair_modes_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_4c_pair_modes_c PRIVATE aim_static)
+target_compile_definitions(test_4c_pair_modes_c PRIVATE
+  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_4c_pair_modes_c FALSE)
+add_test(NAME c_4c_pair_modes_internal COMMAND test_4c_pair_modes_c)
 aim_add_c_test_pair(c_nuclear_model nuclear_model LOCK nuclear_model_scratch)
 aim_add_c_test_pair(c_external_charges external_charges LOCK external_charges_scratch)
 # the audit test also drives the CLI (aim run, aim verify --audit) in its modular build
