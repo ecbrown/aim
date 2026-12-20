@@ -1021,21 +1021,18 @@ AIM_INTERNAL void aim_sym_spinor_destroy(aim_sym_spinor *sp)
 
 static int32_t sym_spinor_matrix(const aim_sym_spinor *sp, const double R[9], const double com[3], const double t[3],
                                  double match_tol, const double q[4], double det, double *Ure, double *Uim,
-                                 aim_sym_spinor_report *rep);
+                                 aim_sym_spinor_report *rep, const double *derivative_axis);
 
-AIM_INTERNAL int32_t aim_sym_spinor_create(const aim_wfx_4c_density *d, aim_sym_spinor **out, char *why, size_t why_cap)
+static int32_t sym_spinor_basis_create(const aim_wfx_4c_density *d, aim_sym_spinor **out, char *why, size_t why_cap)
 {
     if (!out) return AIM_ERR_ARG;
     *out = NULL;
     if (why && why_cap > 0) why[0] = '\0';
     if (!d) return AIM_ERR_ARG;
     if (d->n_prim_l <= 0 || d->n_prim_s < 0 || !d->terms || !d->prim_comp_base || !d->nz_c_off || !d->nz_c_ai || !d->nz_c_re ||
-        !d->nz_c_im || !d->d_re || !d->d_im || !d->active_spinors || d->n_active_spinors <= 0 || d->n_prims != d->n_prim_l + d->n_prim_s) {
-        sym_orb_why(why, why_cap, "the spinor coefficients or the 1-RDM are not available");
-        return AIM_ERR_UNSUPPORTED;
-    }
-    if (d->has_active_2rdm && !d->fixed_number_zero_pair) {
-        sym_orb_why(why, why_cap, "the correlated pair density of the four-component state");
+        !d->nz_c_im || d->n_active_spinors <= 0 || d->n_prims < d->n_prim_l ||
+        d->n_prims - d->n_prim_l != d->n_prim_s) {
+        sym_orb_why(why, why_cap, "the spinor coefficients are not available");
         return AIM_ERR_UNSUPPORTED;
     }
     if (d->n_prim_l > 6000 || d->n_prim_s > 6000 || d->n_active_spinors > 4000) {
@@ -1095,6 +1092,28 @@ AIM_INTERNAL int32_t aim_sym_spinor_create(const aim_wfx_4c_density *d, aim_sym_
     }
     free(off);
     if (rc != AIM_OK) { aim_sym_spinor_destroy(sp); return rc == AIM_ERR_NOMEM ? rc : AIM_ERR_UNSUPPORTED; }
+    *out = sp;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_sym_spinor_create(const aim_wfx_4c_density *d, aim_sym_spinor **out, char *why, size_t why_cap)
+{
+    if (!out) return AIM_ERR_ARG;
+    *out = NULL;
+    if (why && why_cap > 0) why[0] = '\0';
+    if (!d) return AIM_ERR_ARG;
+    if (!d->d_re || !d->d_im || !d->active_spinors) {
+        sym_orb_why(why, why_cap, "the spinor coefficients or the 1-RDM are not available");
+        return AIM_ERR_UNSUPPORTED;
+    }
+    if (d->has_active_2rdm && !d->fixed_number_zero_pair) {
+        sym_orb_why(why, why_cap, "the correlated pair density of the four-component state");
+        return AIM_ERR_UNSUPPORTED;
+    }
+    aim_sym_spinor *sp = NULL;
+    int32_t rc = sym_spinor_basis_create(d, &sp, why, why_cap);
+    if (rc != AIM_OK) return rc;
+    const size_t m = (size_t)sp->m;
     sp->Dre = (double *)malloc(m * m * sizeof(double));
     sp->Dim = (double *)malloc(m * m * sizeof(double));
     sp->scale = (double *)malloc(m * sizeof(double));
@@ -1122,7 +1141,7 @@ AIM_INTERNAL int32_t aim_sym_spinor_create(const aim_wfx_4c_density *d, aim_sym_
         aim_sym_spinor_report r;
         double *Ur = (double *)malloc(m * m * sizeof(double)), *Ui = (double *)malloc(m * m * sizeof(double));
         if (!Ur || !Ui) { free(Ur); free(Ui); aim_sym_spinor_destroy(sp); return AIM_ERR_NOMEM; }
-        rc = sym_spinor_matrix(sp, I3, zero, zero, 1e-6, q1, 1.0, Ur, Ui, &r);
+        rc = sym_spinor_matrix(sp, I3, zero, zero, 1e-6, q1, 1.0, Ur, Ui, &r, NULL);
         free(Ur); free(Ui);
         if (rc != AIM_OK) { aim_sym_spinor_destroy(sp); return rc; }
         sp->baseline = r.res_leak > r.res_occupation ? r.res_leak : r.res_occupation;
@@ -1133,11 +1152,7 @@ AIM_INTERNAL int32_t aim_sym_spinor_create(const aim_wfx_4c_density *d, aim_sym_
 
 static int32_t sym_spinor_matrix(const aim_sym_spinor *sp, const double R[9], const double com[3], const double t[3],
                                  double match_tol, const double q[4], double det, double *Ure, double *Uim,
-                                 aim_sym_spinor_report *rep);
-
-static int32_t sym_spinor_matrix(const aim_sym_spinor *sp, const double R[9], const double com[3], const double t[3],
-                                 double match_tol, const double q[4], double det, double *Ure, double *Uim,
-                                 aim_sym_spinor_report *rep)
+                                 aim_sym_spinor_report *rep, const double *derivative_axis)
 {
     memset(rep, 0, sizeof(*rep));
     const int32_t m = sp->m;
@@ -1154,7 +1169,7 @@ static int32_t sym_spinor_matrix(const aim_sym_spinor *sp, const double R[9], co
     for (int x = 0; x < 2 && rc == AIM_OK; ++x) {
         const size_t n = (size_t)sp->n[x];
         if (n == 0) continue;
-        rc = sym_orb_blocks_build(&sp->bas[x], R, com, t, match_tol, NULL, &Bl[x]);
+        rc = sym_orb_blocks_build(&sp->bas[x], R, com, t, match_tol, derivative_axis, &Bl[x]);
         if (Bl[x].closure > rep->res_closure) rep->res_closure = Bl[x].closure;
         if (rc != AIM_OK) break;
         TCre = (double *)malloc(2u * (size_t)m * n * sizeof(double));
@@ -1170,10 +1185,14 @@ static int32_t sym_spinor_matrix(const aim_sym_spinor *sp, const double R[9], co
             for (size_t a = 0; a < (size_t)m; ++a) {
                 const size_t row = (size_t)sp2 * (size_t)m + a;
                 for (size_t mu = 0; mu < n; ++mu) {
-                    double re = 0.0, im = 0.0;
+                    /* At theta=0 the derivative is T' C + u' C.
+                     * For a finite operation use the product u T C. */
+                    double re = derivative_axis ? TCre[row * n + mu] : 0.0;
+                    double im = derivative_axis ? TCim[row * n + mu] : 0.0;
                     for (int sg = 0; sg < 2; ++sg) {
                         const size_t src = ((size_t)sg * (size_t)m + a) * n + mu;
-                        const double cr = TCre[src], ci = TCim[src];
+                        const double cr = derivative_axis ? sp->Cre[x][src] : TCre[src];
+                        const double ci = derivative_axis ? sp->Cim[x][src] : TCim[src];
                         re += ur[2 * sp2 + sg] * cr - ui[2 * sp2 + sg] * ci;
                         im += ur[2 * sp2 + sg] * ci + ui[2 * sp2 + sg] * cr;
                     }
@@ -1241,7 +1260,7 @@ static int32_t sym_spinor_matrix(const aim_sym_spinor *sp, const double R[9], co
     if (rc == AIM_OK) {
         for (int32_t a = 0; a < m; ++a)
             for (int32_t b = 0; b < m; ++b) {
-                const double sc = sp->scale[a] * sp->scale[b];
+                const double sc = sp->scale ? sp->scale[a] * sp->scale[b] : 1.0;
                 Gre[(size_t)a * (size_t)m + (size_t)b] *= sc;
                 Gim[(size_t)a * (size_t)m + (size_t)b] *= sc;
             }
@@ -1257,7 +1276,7 @@ static int32_t sym_spinor_matrix(const aim_sym_spinor *sp, const double R[9], co
     }
     free(Gre); free(Gim);
     /* U^+ U - 1 (second order) and the commutator of U with the operator matrix of the 1-RDM */
-    if (rc == AIM_OK) {
+    if (rc == AIM_OK && sp->Dre && !derivative_axis) {
         double *Pr = (double *)malloc(mm * sizeof(double)), *Pi = (double *)malloc(mm * sizeof(double));
         double *Zr = (double *)malloc(mm * sizeof(double)), *Zi = (double *)malloc(mm * sizeof(double));
         if (!Pr || !Pi || !Zr || !Zi) rc = AIM_ERR_NOMEM;
@@ -1310,7 +1329,43 @@ AIM_INTERNAL int32_t aim_sym_spinor_op_matrix(const aim_sym_spinor *sp, const ai
     aim_sym_spinor_quaternion(&grp->ops[op], q);
     const double tol = grp->geom_tol > 0.0 ? 10.0 * grp->geom_tol : 1e-6;
     return sym_spinor_matrix(sp, grp->ops[op].R, grp->com, grp->ops[op].t, tol > 1e-9 ? tol : 1e-9, q,
-                             grp->ops[op].det < 0.0 ? -1.0 : 1.0, Ure, Uim, rep);
+                             grp->ops[op].det < 0.0 ? -1.0 : 1.0, Ure, Uim, rep, NULL);
+}
+
+AIM_INTERNAL int32_t aim_sym_axial_spinor_matrices(
+    const aim_wfx_4c_density *d, const aim_axial_frame *f, double *Gr, double *Gi,
+    double *Fr, double *Fi, double *Ir, double *Ii, double *defect)
+{
+    if (!d || !f || !Gr || !Gi || !Fr || !Fi || !Ir || !Ii || !defect) return AIM_ERR_ARG;
+    if (f->centrosymmetric != 0 && f->centrosymmetric != 1) return AIM_ERR_ARG;
+    aim_sym_spinor *sp = NULL;
+    int32_t rc = sym_spinor_basis_create(d, &sp, NULL, 0);
+    if (rc != AIM_OK) return rc;
+    const double id[9] = {1,0,0, 0,1,0, 0,0,1}, inv[9] = {-1,0,0, 0,-1,0, 0,0,-1};
+    const double zero[3] = {0,0,0};
+    const double q1[4] = {1,0,0,0};
+    const double dq[4] = {0,0.5*f->axis[0],0.5*f->axis[1],0.5*f->axis[2]};
+    const double qf[4] = {0,f->normal[0],f->normal[1],f->normal[2]};
+    const double *R[4] = {id,id,f->mirror,inv}, *q[4] = {q1,dq,qf,q1};
+    double *re[4] = {Gr,Gr,Fr,Ir}, *im[4] = {Gi,Gi,Fi,Ii};
+    const size_t m = (size_t)sp->m;
+    *defect = 0.0;
+    memset(Ir, 0, m*m*sizeof(double));
+    memset(Ii, 0, m*m*sizeof(double));
+    for (int k = 0; k < 3 + f->centrosymmetric && rc == AIM_OK; ++k) {
+        aim_sym_spinor_report rep;
+        rc = sym_spinor_matrix(sp, R[k], f->pivot, zero, f->match_tol, q[k], k < 2 ? 1.0 : -1.0,
+                               re[k], im[k], &rep, k == 1 ? f->axis : NULL);
+        if (rc != AIM_OK) break;
+        if (!isfinite(rep.res_closure) || !isfinite(rep.res_leak)) { rc = AIM_ERR_PRECISION; break; }
+        *defect = fmax(*defect, fmax(rep.res_closure, rep.res_leak));
+        for (size_t i = 0; i < m*m; ++i) {
+            if (!isfinite(re[k][i]) || !isfinite(im[k][i])) { rc = AIM_ERR_PRECISION; break; }
+            if (!k) *defect = fmax(*defect, hypot(Gr[i] - (i % (m+1u) == 0u ? 1.0 : 0.0), Gi[i]));
+        }
+    }
+    aim_sym_spinor_destroy(sp);
+    return rc;
 }
 
 AIM_INTERNAL int32_t aim_sym_spinor_count(const aim_sym_spinor *sp) { return sp ? sp->m : 0; }

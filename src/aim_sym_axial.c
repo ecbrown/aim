@@ -685,3 +685,232 @@ AIM_INTERNAL int32_t aim_axial_ci_partner(
 {
     return axial_ci_action((const aim_axial_ci *)sector, n_det, n_vec, in, out, 1);
 }
+
+/* Spinor orbitals. The continuous generator is G = -i J_axis. The
+ * vertical mirror is lifted by the pi spin rotation about its normal
+ * and the small-component sign. Thus F^2 = -1 and F G = -G F. */
+
+AIM_INTERNAL void aim_axial_spinors_destroy(aim_axial_spinors *p)
+{
+    if (!p) return;
+    free(p->space);
+    free(p->Qr);
+    free(p);
+}
+
+static int32_t axial_spinor_basis(
+    aim_axial_spinors *p, const int32_t *space, const double *Gr, const double *Gi,
+    const double *Fr, const double *Fi, const double *Ir, const double *Ii, double *work)
+{
+    const int32_t m = p->n;
+    const size_t mm = (size_t)m * (size_t)m;
+    double *Hr = work, *Hi = Hr+mm, *Vr = Hi+mm, *Vi = Vr+mm, *ev = Vi+mm;
+    int32_t *idx = (int32_t *)malloc((size_t)m * sizeof(int32_t));
+    if (!idx) return AIM_ERR_NOMEM;
+    int32_t rc = AIM_OK, used = 0;
+    for (int32_t first = 0; first < m && rc == AIM_OK; ++first) {
+        const int32_t label = space ? space[first] : 0;
+        int32_t seen = 0;
+        for (int32_t j = 0; j < used; ++j) if (p->space[j] == label) seen = 1;
+        if (seen) continue;
+        int32_t n = 0;
+        for (int32_t j = first; j < m; ++j) if (!space || space[j] == label) idx[n++] = j;
+        if (n % 2) { rc = AIM_ERR_UNSUPPORTED; break; }
+        /* The signed eigenvalue 4 Omega + parity uniquely distinguishes
+         * +/-1/2, +/-3/2, ... and g/u. Recheck G,F,I on all columns. */
+        for (int32_t i = 0; i < n; ++i)
+            for (int32_t j = 0; j < n; ++j) {
+                const size_t k = axial_at(idx[i],idx[j],m);
+                Hr[axial_at(i,j,n)] = -4.0 * Gi[k] + Ir[k];
+                Hi[axial_at(i,j,n)] =  4.0 * Gr[k] + Ii[k];
+            }
+        rc = aim_hermitian_eig(n,Hr,Hi,ev,Vr,Vi);
+        const int32_t start = used;
+        for (int32_t b = n/2; b < n && rc == AIM_OK; ++b) {
+            int32_t two = 0;
+            for (int32_t k = 1; k <= 2*AIM_MAX_ANGULAR_MOMENTUM+1; k += 2)
+                if (fabs(ev[b] - 2.0*k) < 1.5) two = k;
+            if (!two) { rc = AIM_ERR_UNSUPPORTED; break; }
+            const int32_t parity = p->frame.centrosymmetric ? (ev[b] > 2.0*two ? 1 : -1) : 0;
+            const int32_t a = used, c = used+1;
+            p->two_omega[a] = two;
+            p->two_omega[c] = -two;
+            p->parity[a] = p->parity[c] = parity;
+            p->space[a] = p->space[c] = label;
+            used += 2;
+            for (int32_t i = 0; i < n; ++i) {
+                const size_t row = axial_at(idx[i],a,m);
+                p->Qr[row] = Vr[axial_at(i,b,n)];
+                p->Qi[row] = Vi[axial_at(i,b,n)];
+                for (int32_t j = 0; j < n; ++j) {
+                    const size_t ij = axial_at(idx[i],idx[j],m), jb = axial_at(j,b,n);
+                    p->Qr[row+1u] += Fr[ij]*Vr[jb] - Fi[ij]*Vi[jb];
+                    p->Qi[row+1u] += Fr[ij]*Vi[jb] + Fi[ij]*Vr[jb];
+                }
+            }
+        }
+        if (rc == AIM_OK && used != start+n) rc = AIM_ERR_UNSUPPORTED;
+    }
+    free(idx);
+    if (rc != AIM_OK) return rc;
+    if (used != m) return AIM_ERR_PRECISION;
+    const double *op_r[4] = {p->Qr,Gr,Fr,Ir}, *op_i[4] = {p->Qi,Gi,Fi,Ii};
+    for (int op = 0; op < 4; ++op) {
+        rc = aim_zgemm(op ? 0 : 2,0,m,m,m,1.0,op_r[op],op_i[op],p->Qr,p->Qi,0.0,Hr,Hi);
+        if (rc != AIM_OK) return rc;
+        for (int32_t i = 0; i < m; ++i) {
+            for (int32_t j = 0; j < m; ++j) {
+                const size_t k = axial_at(i,j,m);
+                double re = i == j ? 1.0 : 0.0, im = 0.0;
+                if (op == 1) {
+                    re =  0.5*p->two_omega[j]*p->Qi[k];
+                    im = -0.5*p->two_omega[j]*p->Qr[k];
+                } else if (op == 2) {
+                    const size_t v = axial_at(i,j^1,m);
+                    const double sign = j % 2 ? -1.0 : 1.0;
+                    re = sign*p->Qr[v]; im = sign*p->Qi[v];
+                } else if (op == 3) {
+                    re = p->parity[j]*p->Qr[k]; im = p->parity[j]*p->Qi[k];
+                }
+                axial_residual(&p->defect, hypot(Hr[k]-re,Hi[k]-im));
+            }
+        }
+    }
+    return p->defect <= p->tolerance ? AIM_OK : AIM_ERR_UNSUPPORTED;
+}
+
+AIM_INTERNAL int32_t aim_axial_spinors_create(
+    const aim_wfx_4c_density *d, const int32_t *orb_space, double tol, aim_axial_spinors **out)
+{
+    if (!out) return AIM_ERR_ARG;
+    *out = NULL;
+    if (!d || !(tol > 0.0 && tol <= 1e-6)) return AIM_ERR_ARG;
+    const int32_t m = d->n_active_spinors;
+    if (m <= 0 || m % 2 || m > 4000 || d->em_london_giao ||
+        d->em_has_vec_potential || d->em_n_pulse_modes) return AIM_ERR_UNSUPPORTED;
+    if ((size_t)m > SIZE_MAX / (11u * sizeof(double)) / (size_t)m) return AIM_ERR_RANGE;
+    aim_axial_spinors *p = (aim_axial_spinors *)calloc(1u,sizeof(*p));
+    if (!p) return AIM_ERR_NOMEM;
+    int32_t rc = axial_frame_build(d->n_atoms, d->atom_xyz, d->atomic_Z, d->nuclear_zeta,
+                                   d->em_efield, d->em_bfield, d->n_prims, d->terms, &p->frame);
+    if (rc != AIM_OK) { free(p); return rc; }
+    p->n = m;
+    p->tolerance = tol;
+    const size_t mm = (size_t)m * (size_t)m;
+    double *w = (double *)malloc((10u*mm+(size_t)m)*sizeof(double));
+    p->space = (int32_t *)malloc(3u*(size_t)m*sizeof(int32_t));
+    p->Qr = (double *)calloc(2u*mm,sizeof(double));
+    if (!p->space || !p->Qr || !w) { free(w); aim_axial_spinors_destroy(p); return AIM_ERR_NOMEM; }
+    p->two_omega = p->space + m;
+    p->parity = p->two_omega + m;
+    p->Qi = p->Qr + mm;
+    double *Gr = w, *Gi = Gr+mm, *Fr = Gi+mm, *Fi = Fr+mm, *Ir = Fi+mm, *Ii = Ir+mm;
+    rc = aim_sym_axial_spinor_matrices(d,&p->frame,Gr,Gi,Fr,Fi,Ir,Ii,&p->defect);
+    if (rc == AIM_OK && p->defect > tol) rc = AIM_ERR_UNSUPPORTED;
+    if (rc == AIM_OK) rc = axial_spinor_basis(p,orb_space,Gr,Gi,Fr,Fi,Ir,Ii,Ii+mm);
+    free(w);
+    if (rc != AIM_OK) { aim_axial_spinors_destroy(p); return rc; }
+    *out = p;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_axial_spinors_rotate(const aim_axial_spinors *p, double theta, double *Ur, double *Ui)
+{
+    if (!p || !isfinite(theta) || !Ur || !Ui || Ur == Ui) return AIM_ERR_ARG;
+    const int32_t m = p->n;
+    const size_t mm = (size_t)m * (size_t)m;
+    double *Ar = (double *)malloc(2u*mm*sizeof(double));
+    if (!Ar) return AIM_ERR_NOMEM;
+    double *Ai = Ar+mm;
+    for (int32_t j = 0; j < m; ++j) {
+        const double angle = -0.5 * theta * p->two_omega[j];
+        if (!isfinite(angle)) { free(Ar); return AIM_ERR_RANGE; }
+        const double c = cos(angle), s = sin(angle);
+        for (int32_t i = 0; i < m; ++i) {
+            const size_t k = axial_at(i,j,m);
+            Ar[k] = c*p->Qr[k] - s*p->Qi[k];
+            Ai[k] = s*p->Qr[k] + c*p->Qi[k];
+        }
+    }
+    const int32_t rc = aim_zgemm(0,2,m,m,m,1.0,Ar,Ai,p->Qr,p->Qi,0.0,Ur,Ui);
+    free(Ar);
+    return rc;
+}
+
+static int32_t axial_mask_index(int32_t n, const uint64_t *det, uint64_t key)
+{
+    int32_t lo = 0, hi = n;
+    while (lo < hi) {
+        const int32_t mid = lo + (hi-lo)/2;
+        if (det[mid] < key) lo = mid+1;
+        else hi = mid;
+    }
+    return lo < n && det[lo] == key ? lo : -1;
+}
+
+AIM_INTERNAL int32_t aim_axial_spinor_ci_project(
+    const aim_axial_spinors *p, int32_t nd, const uint64_t *det, int32_t two_abs_omega,
+    int32_t parity, int32_t row, int32_t partner, const double *in_r, const double *in_i,
+    double *out_r, double *out_i, int32_t *rank)
+{
+    if (!p || nd < 1 || !det || !in_r || !in_i || !out_r || !out_i || !rank || out_r == out_i ||
+        two_abs_omega < 0 || row < -1 || row > 1 || (partner != 0 && partner != 1) ||
+        (!two_abs_omega && (!row || partner)) ||
+        (p->frame.centrosymmetric ? (parity != 1 && parity != -1) : parity != 0)) return AIM_ERR_ARG;
+    *rank = 0;
+    if (p->n > 64 || (size_t)nd > SIZE_MAX / (2u * sizeof(double))) return AIM_ERR_RANGE;
+    for (int32_t i = 0; i < nd; ++i)
+        if ((p->n < 64 && (det[i] >> p->n)) || (i && det[i] <= det[i-1]) ||
+            !isfinite(in_r[i]) || !isfinite(in_i[i])) return AIM_ERR_ARG;
+    double *zr = (double *)calloc(2u*(size_t)nd,sizeof(double));
+    if (!zr) return AIM_ERR_NOMEM;
+    double *zi = zr+nd;
+    int32_t ne = -1, dimension = 0, rc = AIM_OK;
+    for (int32_t i = 0; i < nd; ++i) {
+        uint64_t mirror = 0u;
+        int32_t two = 0, sign = 1, P = 1, count = 0;
+        for (int32_t j = 0; j < p->n; j += 2) {
+            const uint64_t occ = (det[i] >> j) & UINT64_C(3);
+            if (!occ) continue;
+            if (occ == 3u) {
+                /* F exchanges both orbitals and contributes one intrinsic
+                 * minus, hence det(F) = +1 for a filled pair. */
+                mirror |= occ << j;
+                count += 2;
+            } else {
+                ++count;
+                const int32_t slot = occ == 1u ? j : j+1;
+                mirror |= UINT64_C(1) << (slot^1);
+                two += p->two_omega[slot];
+                P *= p->parity[slot];
+                if (occ == 2u) sign = -sign;
+            }
+        }
+        if (ne < 0) ne = count;
+        if (count != ne) { rc = AIM_ERR_ARG; break; }
+        const int32_t j = axial_mask_index(nd,det,mirror);
+        if (j < 0) { rc = AIM_ERR_UNSUPPORTED; break; }
+        if ((parity && P != parity) || abs(two) != two_abs_omega) continue;
+        if (two_abs_omega) {
+            if ((row > 0 && two < 0) || (row < 0 && two > 0)) continue;
+            const int32_t k = partner ? j : i;
+            const int32_t phase = partner ? sign : 1;
+            zr[k] = phase*in_r[i];
+            zi[k] = phase*in_i[i];
+            ++dimension;
+        } else {
+            /* Omega=0 implies even electron count and F^2=+1. */
+            zr[i] = 0.5*(in_r[i]+row*sign*in_r[j]);
+            zi[i] = 0.5*(in_i[i]+row*sign*in_i[j]);
+            if (i < j || (i == j && row == sign)) ++dimension;
+        }
+    }
+    if (rc == AIM_OK && !dimension) rc = AIM_ERR_UNSUPPORTED;
+    if (rc == AIM_OK) {
+        memcpy(out_r,zr,(size_t)nd*sizeof(double));
+        memcpy(out_i,zi,(size_t)nd*sizeof(double));
+        *rank = dimension;
+    }
+    free(zr);
+    return rc;
+}

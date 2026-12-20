@@ -268,12 +268,78 @@ static int nonadjacent_pair(void)
     return 0;
 }
 
+/* A normalized four-component spinor span on the midpoint of two
+ * identical nuclei. The s pair has an imaginary small p_z component
+ * with opposite spin signs. The four large transverse p spinors are
+ * Cartesian, so J_z requires a genuinely complex orbital change. */
+static int spinors(void)
+{
+    double xyz[6] = {0,0,-1, 0,0,1}, Z[2] = {1,1};
+    const double a = 0.84, c = pow(2.0*a/AIM_PI,0.75);
+    aim_prim_term terms[4] = {0};
+    for (int i = 0; i < 4; ++i) {
+        terms[i].alpha = a;
+        terms[i].weight = i ? 2.0*sqrt(a)*c : c;
+        if (i) terms[i].exp_xyz[i-1] = 1;
+    }
+    size_t off[9] = {0,1,2,3,4,5,6,7,8};
+    uint8_t base[4] = {0,0,0,2};
+    int32_t ai[8] = {0,1,2,3,4,5,0,1};
+    double re[8] = {0.8,0.8,1,1,1,1,0,0}, im[8] = {0,0,0,0,0,0,0.6,-0.6};
+    aim_wfx_4c_density d = {0};
+    d.n_atoms = 2; d.atom_xyz = xyz; d.atomic_Z = Z;
+    d.terms = terms; d.n_prims = 4; d.n_prim_l = 3; d.n_prim_s = 1;
+    d.prim_comp_base = base; d.n_active_spinors = d.n_spinors = 6;
+    d.nz_c_off = off; d.nz_c_ai = ai; d.nz_c_re = re; d.nz_c_im = im;
+    const int32_t space[6] = {0,0,1,1,1,1}, split[6] = {0,0,1,1,2,2};
+    aim_axial_spinors *p = NULL;
+    REQUIRE(aim_axial_spinors_create(&d,split,1e-10,&p) == AIM_ERR_UNSUPPORTED && !p);
+    REQUIRE(aim_axial_spinors_create(&d,space,1e-10,&p) == AIM_OK);
+    REQUIRE(p->frame.centrosymmetric && p->n == 6 && p->defect < 1e-10);
+    const int32_t two[6] = {1,-1,1,-1,3,-3};
+    for (int i = 0; i < 6; ++i) {
+        REQUIRE(p->two_omega[i] == two[i] && p->space[i] == space[i]);
+        REQUIRE(p->parity[i] == (i < 2 ? 1 : -1));
+    }
+    const double angle[2] = {0.71835,2.0*AIM_PI};
+    for (int t = 0; t < 2; ++t) {
+        const double x = angle[t];
+        double Ur[36], Ui[36];
+        REQUIRE(aim_axial_spinors_rotate(p,x,Ur,Ui) == AIM_OK);
+        for (int i = 0; i < 6; ++i) {
+            for (int j = 0; j < 6; ++j) {
+                const double rot = i < 2 || j < 2 ? (i == j ? 1.0 : 0.0) :
+                                   i%2 != j%2 ? 0.0 : i == j ? cos(x) : i < j ? -sin(x) : sin(x);
+                REQUIRE(near(Ur[6*i+j],rot*cos(0.5*x)));
+                REQUIRE(near(Ui[6*i+j],rot*sin(0.5*x)*(j%2 ? 1 : -1)));
+            }
+        }
+    }
+    const uint64_t one[6] = {1,2,4,8,16,32}, pair[4] = {3,6,9,12};
+    double r[6] = {1,2,3,4,5,6}, z[6] = {0,0,0,0,-2,0};
+    int32_t rank = -1;
+    REQUIRE(aim_axial_spinor_ci_project(p,6,one,3,-1,1,1,r,z,r,z,&rank) == AIM_OK);
+    REQUIRE(rank == 1 && near(r[5],5) && near(z[5],-2) && near(r[4],0));
+    REQUIRE(aim_axial_spinor_ci_project(p,6,one,3,-1,-1,1,r,z,r,z,&rank) == AIM_OK);
+    REQUIRE(rank == 1 && near(r[4],-5) && near(z[4],2) && near(r[5],0));
+    REQUIRE(aim_axial_spinor_ci_project(p,5,one,3,-1,1,0,r,z,r,z,&rank) == AIM_ERR_UNSUPPORTED);
+    r[1] = 2; r[2] = 4;
+    REQUIRE(aim_axial_spinor_ci_project(p,4,pair,0,-1,1,0,r,z,r,z,&rank) == AIM_OK);
+    REQUIRE(rank == 1 && near(r[1],-1) && near(r[2],1));
+    REQUIRE(aim_axial_spinor_ci_project(p,4,pair,0,1,1,0,r,z,r,z,&rank) == AIM_OK && rank == 2);
+    aim_axial_spinors_destroy(p);
+    im[7] = im[6]; /* reversed relative parity under the vertical mirror */
+    REQUIRE(aim_axial_spinors_create(&d,space,1e-10,&p) == AIM_ERR_UNSUPPORTED && !p);
+    return 0;
+}
+
 int main(void)
 {
     REQUIRE(shells(0, 1) == 0);
     REQUIRE(shells(1, 0) == 0);
     REQUIRE(pi_squared() == 0);
     REQUIRE(nonadjacent_pair() == 0);
+    REQUIRE(spinors() == 0);
     puts("continuous Gaussian axial symmetry and spin-resolved CI projectors");
     return 0;
 }

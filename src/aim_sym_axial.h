@@ -81,4 +81,37 @@ AIM_INTERNAL int32_t aim_sym_axial_ao_matrix(
     const aim_wfn *wfn, const double R[9], const double pivot[3], const double *derivative_axis,
     double match_tol, double *T, double *closure);
 
+/* Complete 2c/4c Gaussian spinor subspaces. Columns of Q in the input
+ * spinors are ordered in adjacent +Omega,-Omega pairs, with F|+> = |->
+ * and F|-> = -|+>. The small Dirac components carry the extra improper
+ * sign. This is an orbital certificate, independent of state occupations. */
+typedef struct aim_axial_spinors {
+    aim_axial_frame frame;
+    int32_t n;
+    int32_t *space, *two_omega, *parity;
+    double *Qr, *Qi;
+    double tolerance, defect;
+} aim_axial_spinors;
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_axial_spinors_create(
+    const aim_wfx_4c_density *d, const int32_t *orb_space, double tolerance, aim_axial_spinors **out);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_axial_spinors_destroy(aim_axial_spinors *p);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_axial_spinors_rotate(
+    const aim_axial_spinors *p, double theta, double *Ur, double *Ui);
+
+/* Complex CI in the canonical Q basis, with bit 0 the first column.
+ * Inversion is +/-1 or 0 when absent. For two_abs_omega>0, row = +1,
+ * -1 or 0 chooses the signed member or the pair and partner applies F
+ * after projection. At zero use row = +/-1 for the two mirror characters.
+ * Input masks are strictly increasing and closed under the partner map. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_axial_spinor_ci_project(
+    const aim_axial_spinors *p, int32_t nd, const uint64_t *det, int32_t two_abs_omega,
+    int32_t parity, int32_t row, int32_t partner, const double *in_r, const double *in_i,
+    double *out_r, double *out_i, int32_t *rank);
+
+/* G = -i J_axis, vertical mirror F and inversion over actual spinor rows. */
+AIM_INTERNAL int32_t aim_sym_axial_spinor_matrices(
+    const aim_wfx_4c_density *d, const aim_axial_frame *frame, double *Gr, double *Gi,
+    double *Fr, double *Fi, double *Ir, double *Ii, double *defect);
+
 #endif /* AIM_SYM_AXIAL_H */
