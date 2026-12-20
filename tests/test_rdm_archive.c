@@ -120,7 +120,7 @@ static int write_archive_wfx(const char *path, int include_symmetry)
         "<AIM WFX State Ordinal>\n 1\n</AIM WFX State Ordinal>\n<AIM Density Kind>\n PRIMARY_ORBITALS\n</AIM Density Kind>\n"
         "<AIM RDM Storage>\n PRIMARY_ORBITALS\n</AIM RDM Storage>\n</AIM RDM Block Link>\n"
         "</AIM State Identity Record>\n</AIM RDM State Catalog>\n<End of WFX File>\n",
-        include_symmetry ? "<AIM State Symmetry>\n A1\n</AIM State Symmetry>\n" : "", coefficient, coefficient);
+        coefficient, coefficient, include_symmetry ? "<AIM State Symmetry>\n A1\n</AIM State Symmetry>\n" : "");
     if (n < 0 || (size_t)n >= sizeof(text)) return 0;
     FILE *fp = fopen(path, "wb");
     if (!fp) return 0;
