@@ -61,4 +61,8 @@ AIM_INTERNAL AIM_MAYBE_UNUSED aim_gasscf_ensemble_result *aim_gasscf_ensemble_re
     aim_wfn *aggregate_wfn,
     const aim_gasscf_ensemble_report *report);
 
+/* Transfer one owned state WFN out of a successful result. */
+AIM_INTERNAL aim_wfn *aim_gasscf_ensemble_result_take_state_wfn(
+    aim_gasscf_ensemble_result *result, size_t index);
+
 #endif /* AIM_GASSCF_ENSEMBLE_INTERNAL_H */

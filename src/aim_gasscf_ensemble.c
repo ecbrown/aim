@@ -639,6 +639,15 @@ const aim_wfn *aim_gasscf_ensemble_result_aggregate_wfn(const aim_gasscf_ensembl
     return result ? result->aggregate_wfn : NULL;
 }
 
+aim_wfn *aim_gasscf_ensemble_result_take_state_wfn(
+    aim_gasscf_ensemble_result *result, size_t index)
+{
+    if (!result || index >= result->n_states) return NULL;
+    aim_wfn *wfn = result->state_wfns[index];
+    result->state_wfns[index] = NULL;
+    return wfn;
+}
+
 int32_t aim_gasscf_ensemble_result_report(
     const aim_gasscf_ensemble_result *result,
     aim_gasscf_ensemble_report *report_out)
