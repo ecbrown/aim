@@ -885,6 +885,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_response_si.c"
   "src/aim_spin_coupling.c"
   "src/aim_fci_eto.c"
+  "src/aim_eto_mixed_jet.c"
   "src/aim_fci_eto_magnetic.c"
   "src/aim_ion_precision.c"
   "src/aim_fci.c"
@@ -1911,6 +1912,12 @@ aim_add_c_test_pair(c_fci_stark fci_stark LOCK fci_pair_archive_scratch)
 add_test(NAME c_fci_pair_archive COMMAND test_fci_stark_c --pair-archive)
 add_test(NAME c_fci_pair_archive_hosted COMMAND test_fci_stark_hosted_c --pair-archive)
 set_tests_properties(c_fci_pair_archive c_fci_pair_archive_hosted PROPERTIES RESOURCE_LOCK fci_pair_archive_scratch)
+add_executable(test_eto_mixed_jet_c tests/test_eto_mixed_jet.c)
+target_link_libraries(test_eto_mixed_jet_c PRIVATE aim_static)
+target_include_directories(test_eto_mixed_jet_c PRIVATE src)
+aim_apply_c_flags(test_eto_mixed_jet_c FALSE)
+add_test(NAME c_eto_mixed_jet COMMAND test_eto_mixed_jet_c)
+set_tests_properties(c_eto_mixed_jet PROPERTIES TIMEOUT 60)
 add_test(NAME c_fci_joint_shielding COMMAND test_fci_stark_c --require-joint-shielding)
 add_test(NAME c_fci_joint_shielding_hosted COMMAND test_fci_stark_hosted_c --require-joint-shielding)
 
