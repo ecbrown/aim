@@ -23,6 +23,7 @@ jq -e '
 ' "$metadata" >/dev/null
 host=$(jq -r '.host' "$metadata")
 case_id=$(jq -r '.case_id' "$metadata")
+thumbnail=$(jq -r '.thumbnail // ""' "$metadata")
 
 # Only copy ordinary, explicitly hashed files from the reviewed entry.
 set --
@@ -41,6 +42,13 @@ done < "$manifest"
 [ "$#" -gt 2 ]
 grep -Eq '  (\./)?publication[.]json$' "$manifest"
 grep -Eq '  (\./)?index[.]html$' "$manifest"
+if [ -n "$thumbnail" ]; then
+    case "$thumbnail" in /*|*[!a-zA-Z0-9._/-]*) exit 2 ;; esac
+    case "/$thumbnail/" in *'/../'*|*'/./'*|*'//'*) exit 2 ;; esac
+    awk -v thumbnail="$thumbnail" '{ path=substr($0,67); sub(/^\.\//,"",path); if (path==thumbnail) found=1 }
+                                  END { exit !found }' "$manifest"
+    jq -e '.thumbnail_alt | type == "string" and length > 0' "$metadata" >/dev/null
+fi
 [ -z "$(find "$source_root" -type l -print)" ] || exit 2
 (cd "$source_root" && sha256sum -c --strict SHA256SUMS >/dev/null)
 
@@ -79,10 +87,13 @@ else
     printf '%s\n' '{"schema":"aim.rolling-zoo.v1","entries":[]}' > "$lock/previous.json"
 fi
 jq --slurpfile entry "$destination/publication.json" \
-   --arg digest "$digest" --arg path "$relative/" '
-    .entries = ((.entries + [$entry[0] + {manifest_sha256: $digest, path: $path}])
-                | unique_by([.host, .case_id, .manifest_sha256])
-                | sort_by([.host, .case_id, .manifest_sha256]))
+   --arg digest "$digest" --arg path "$relative/" --arg published "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    if any(.entries[]; .host == $entry[0].host and .case_id == $entry[0].case_id and .manifest_sha256 == $digest)
+    then .
+    else (([.entries[] | .publication_sequence // 0] | max // 0) + 1) as $sequence |
+        .entries += [$entry[0] + {manifest_sha256: $digest, path: $path, published_utc: $published,
+                                publication_sequence: $sequence}]
+    end | .entries |= sort_by([.host, .case_id, (.publication_sequence // 0), .manifest_sha256])
 ' "$lock/previous.json" > "$lock/catalog.json"
 
 cat > "$lock/index.html" <<'HTML'
@@ -96,6 +107,7 @@ cat > "$lock/index.html" <<'HTML'
 body{max-width:55rem;margin:2.5rem auto;padding:0 1rem;color:#192d35;font:1rem/1.55 system-ui,sans-serif}
 h1{font:2.4rem Georgia,serif}a{color:#126055}article{border-top:1px solid #c9d7d5;padding:1rem 0}
 h2{font-size:1.18rem;margin:0 0 .45rem}p{margin:.4rem 0}code{overflow-wrap:anywhere;font-size:.85em}
+article img{display:block;width:min(100%,240px);height:auto;margin:.8rem 0;border:1px solid #e0e0db}
 </style>
 </head>
 <body>
@@ -103,10 +115,13 @@ h2{font-size:1.18rem;margin:0 0 .45rem}p{margin:.4rem 0}code{overflow-wrap:anywh
 <p>Individually verified molecular and atomic cases, published as their stated numerical checks complete. Each entry identifies the host and AIM revisions, scope, inputs, results and a SHA-256 manifest. Full program qualification follows its own release campaign.</p>
 <p><a href="catalog.json">Machine-readable catalog</a> · <a href="SHA256SUMS">Catalog checksums</a> · <a href="../../latest/zoo/aim/tests/">Release test Zoo</a> · <a href="../../">AIM downloads</a></p>
 HTML
-jq -r '.entries[] |
-    "<article><h2><a href=\"\(.path | @html)index.html\">\(.title | @html)</a></h2>" +
-    "<p>\(.scope | @html)</p><p>\(.summary | @html)</p>" +
-    "<p>Host <code>\(.host_commit | @html)</code> · AIM <code>\(.aim_commit | @html)</code> · <a href=\"\(.path | @html)SHA256SUMS\">Entry manifest</a></p></article>"
+jq -r '.entries | group_by([.host,.case_id])[] | sort_by([(.publication_sequence // 0),.manifest_sha256]) as $versions | $versions[-1] as $case |
+    "<article><h2><a href=\"\($case.path | @html)index.html\">\($case.title | @html)</a></h2>" +
+    (if ($case.thumbnail // "" | length) > 0 then "<a href=\"\($case.path | @html)index.html\"><img src=\"\(($case.path + $case.thumbnail) | @html)\" alt=\"\($case.thumbnail_alt | @html)\"></a>" else "" end) +
+    "<p>\($case.scope | @html)</p><p>\($case.summary | @html)</p>" +
+    "<p>Host <code>\($case.host_commit | @html)</code> · AIM <code>\($case.aim_commit | @html)</code> · <a href=\"\($case.path | @html)SHA256SUMS\">Entry manifest</a></p>" +
+    (if ($versions | length) > 1 then "<details><summary>Earlier revisions</summary><ul>" +
+         ($versions[0:-1] | reverse | map("<li><a href=\"\(.path | @html)index.html\">\(.manifest_sha256[0:12] | @html)</a></li>") | join("")) + "</ul></details>" else "" end) + "</article>"
 ' "$lock/catalog.json" >> "$lock/index.html"
 printf '%s\n' '</body>' '</html>' >> "$lock/index.html"
 (cd "$lock" && sha256sum catalog.json index.html > SHA256SUMS)
