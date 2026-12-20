@@ -159,11 +159,13 @@ image::figures/three-fields.{figure-format}[Matter field, selector current, and 
 
 [stem]
 ++++
+\begin{aligned}
 \mathcal{L}_{\mathrm{BO}} \;\longrightarrow\; \mathcal{L}_{\mathrm{chem}}
-= \underbrace{\bar{\psi}(i\hbar c\,\gamma^\mu D_\mu - m c^2)\psi}_{\text{IN: minimal-coupled matter sector}}
-+ \underbrace{\sum_\alpha \bar{\Psi}_\alpha(i\hbar c\,\gamma^\mu D_\mu - M_\alpha c^2)\Psi_\alpha}_{\text{IN: multicomponent nuclei}}
-- \underbrace{\tfrac{1}{16\pi} F_{\mu\nu}F^{\mu\nu}}_{\text{OUT (punctured): external } F^{\mu\nu}}
-+ \underbrace{\partial_\mu K^\mu_{\mathrm{virial}}}_{\text{FIXED by } K_2 \ge 0}
+ &= \underbrace{\bar{\psi}(i\hbar c\,\gamma^\mu D_\mu - m c^2)\psi}_{\text{IN: minimal-coupled matter sector}} \\
+ &\quad + \underbrace{\sum_\alpha \bar{\Psi}_\alpha(i\hbar c\,\gamma^\mu D_\mu - M_\alpha c^2)\Psi_\alpha}_{\text{IN: multicomponent nuclei}} \\
+ &\quad - \underbrace{\tfrac{1}{16\pi} F_{\mu\nu}F^{\mu\nu}}_{\text{OUT (punctured): external } F^{\mu\nu}} \\
+ &\quad + \underbrace{\partial_\mu K^\mu_{\mathrm{virial}}}_{\text{FIXED by } K_2 \ge 0}
+\end{aligned}
 ++++
 
 The registry records the current M1–M5 evidence for each field. Scalar and Pauli basin runs use latexmath:[\nabla\rho]. An increasing transform latexmath:[f(\rho)] preserves the orientation of those trajectories and supplies a descriptor of the same partition. Four-component runs use the spatial gradient of latexmath:[J^{0}] on the named source slice and report the provisional M1 mark alongside their result. The pointwise API also evaluates candidate quantities such as proper density and the mass-weighted multicomponent field. Testing a pointwise field or finding a spacetime event is a separate calculation from moving-boundary balance.
