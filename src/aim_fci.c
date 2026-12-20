@@ -3670,13 +3670,16 @@ static double aim_fci_ao_ov4_sum(const aim_wfn *wfn, int32_t p_ao, int32_t q_ao,
 
 /* Build auxiliary derivative aim_wfn holding (d_x, d_y, d_z) of each AO and evaluate exact <d_i a | V_Z | d_j b> */
 static int32_t aim_fci_eval_rkb_pVp(
-    int32_t n_atoms,
-    const double *Z_vec,
-    const double *xyz,
+    const aim_wfn *nuclear_model,
     const aim_wfn *sub_wfn,
     double *v_scal_out,
     double *mso_xyz_out)
 {
+    if (!nuclear_model || nuclear_model->n_atoms <= 0 || !nuclear_model->atomic_Z || !nuclear_model->atom_xyz || !sub_wfn)
+        return AIM_ERR_ARG;
+    const int32_t n_atoms = nuclear_model->n_atoms;
+    const double *Z_vec = nuclear_model->atomic_Z;
+    const double *xyz = nuclear_model->atom_xyz;
     int32_t nao = sub_wfn->nao;
     int32_t max_t = (nao > 0) ? sub_wfn->ao_term_off[nao] : 0;
     if (max_t <= 0) return AIM_ERR_ARG;
@@ -3779,6 +3782,14 @@ static int32_t aim_fci_eval_rkb_pVp(
         3 * nao, mocc, C_der, NULL, 0, NULL, NULL, NULL);
     free(pctr); free(plx); free(pex); free(mocc);
     if (!dw) { free(C_der); return AIM_ERR_NOMEM; }
+    if (nuclear_model->nuclear_zeta) {
+        int32_t zrc = aim_wfn_set_nuclear_gaussian_exponents(dw, nuclear_model->nuclear_zeta);
+        if (zrc != AIM_OK) {
+            aim_wfn_destroy(dw);
+            free(C_der);
+            return zrc;
+        }
+    }
 
     size_t np2 = (size_t)np * (size_t)np;
     size_t n2 = (size_t)nao * (size_t)nao;
@@ -3831,6 +3842,11 @@ static int32_t aim_fci_eval_rkb_pVp(
 typedef struct aim_fci_4c_spinors {
     int32_t k_sp, n2c;
     double *evals;
+    double negative_energy_max, positive_energy_min, spectral_gap;
+    double max_eigen_residual, max_eigen_orthogonality_defect;
+    int32_t n_kramers_pairs;
+    int32_t *time_reverse_partner;
+    double *time_reverse_phase_re, *time_reverse_phase_im;
     /* [2 p + spin, positive-energy orbital] in the canonical spatial basis. */
     double *u_re;
     double *u_im;
@@ -3848,6 +3864,9 @@ static void aim_fci_4c_spinors_free(aim_fci_4c_spinors *sp)
     free(sp->s_im);
     free(sp->kin_re);
     free(sp->kin_im);
+    free(sp->time_reverse_partner);
+    free(sp->time_reverse_phase_re);
+    free(sp->time_reverse_phase_im);
     memset(sp, 0, sizeof(*sp));
 }
 
@@ -3861,12 +3880,236 @@ static int32_t aim_fci_project_operator(int na, int k, const double *Y, const do
     return rc;
 }
 
+static void aim_fci_complex_dot(int n, const double *ar, const double *ai, const double *br, const double *bi,
+                                double *real_out, double *imag_out)
+{
+    double re = 0.0, im = 0.0;
+    for (int i = 0; i < n; ++i) {
+        re += ar[i] * br[i] + ai[i] * bi[i];
+        im += ar[i] * bi[i] - ai[i] * br[i];
+    }
+    *real_out = re;
+    *imag_out = im;
+}
+
+static void aim_fci_kramers_apply(int nl, const double *vr, const double *vi,
+                                  double *tr, double *ti)
+{
+    const int k = nl / 2;
+    for (int sector = 0; sector < 2; ++sector)
+        for (int p = 0; p < k; ++p) {
+            const int a = sector * nl + 2 * p, b = a + 1;
+            tr[a] = -vr[b]; ti[a] = vi[b];
+            tr[b] = vr[a]; ti[b] = -vi[a];
+        }
+}
+
+/* Replace arbitrary Hermitian-eigensolver gauges inside degenerate positive
+ * eigenspaces with deterministic symplectic pairs. The projected 4c basis is
+ * orthonormal and Θ = J K, so each positive eigenspace has even dimension. */
+static int32_t aim_fci_canonicalize_positive_kramers(
+    int n, int positive_first, int npositive, const double *hr, const double *hi,
+    double *energy, double *cr, double *ci, double eig_tol,
+    int32_t *partner, double *phase_re, double *phase_im,
+    double *residual_out, double *orthogonality_out)
+{
+    if (n <= 0 || positive_first < 0 || npositive <= 0 || (npositive & 1) != 0 || !hr || !hi || !energy ||
+        !cr || !ci || !partner || !phase_re || !phase_im || !(eig_tol > 0.0))
+        return AIM_ERR_ARG;
+    if ((size_t)n > SIZE_MAX / (size_t)npositive / sizeof(double)) return AIM_ERR_RANGE;
+    const size_t count = (size_t)n * (size_t)npositive;
+    double *qr = (double *)calloc(count, sizeof(double));
+    double *qi = (double *)calloc(count, sizeof(double));
+    double *vr = (double *)calloc((size_t)n, sizeof(double));
+    double *vi = (double *)calloc((size_t)n, sizeof(double));
+    double *br = (double *)calloc((size_t)n, sizeof(double));
+    double *bi = (double *)calloc((size_t)n, sizeof(double));
+    double *tr = (double *)calloc((size_t)n, sizeof(double));
+    double *ti = (double *)calloc((size_t)n, sizeof(double));
+    int32_t rc = AIM_ERR_NOMEM;
+    if (!qr || !qi || !vr || !vi || !br || !bi || !tr || !ti) goto done;
+    rc = AIM_OK;
+
+    double hscale = 1.0;
+    for (size_t ij = 0; ij < (size_t)n * (size_t)n; ++ij) {
+        const double x = hypot(hr[ij], hi[ij]);
+        if (x > hscale) hscale = x;
+    }
+    const double roundoff_tol = fmax(128.0 * DBL_EPSILON * sqrt((double)n) * hscale,
+                                     32.0 * DBL_EPSILON * hscale);
+    int out = 0;
+    int begin = positive_first;
+    while (begin < positive_first + npositive && rc == AIM_OK) {
+        int end = begin + 1;
+        const double cluster_tol = fmax(roundoff_tol, eig_tol * (1.0 + fabs(energy[begin])));
+        while (end < positive_first + npositive && fabs(energy[end] - energy[begin]) <= cluster_tol) ++end;
+        const int cluster_n = end - begin;
+        if (cluster_n & 1) { rc = AIM_ERR_CONVERGE; break; }
+        double cluster_energy = 0.0;
+        for (int col = begin; col < end; ++col) cluster_energy += energy[col] / (double)cluster_n;
+        const int cluster_out0 = out;
+        while (out - cluster_out0 < cluster_n) {
+            double best_norm = 0.0;
+            for (int col = begin; col < end; ++col) {
+                for (int row = 0; row < n; ++row) {
+                    vr[row] = cr[(size_t)row * (size_t)n + (size_t)col];
+                    vi[row] = ci[(size_t)row * (size_t)n + (size_t)col];
+                }
+                for (int pass = 0; pass < 2; ++pass)
+                    for (int j = cluster_out0; j < out; ++j) {
+                        const double *ur = qr + (size_t)j * (size_t)n;
+                        const double *ui = qi + (size_t)j * (size_t)n;
+                        double dr = 0.0, di = 0.0;
+                        aim_fci_complex_dot(n, ur, ui, vr, vi, &dr, &di);
+                        for (int row = 0; row < n; ++row) {
+                            vr[row] -= ur[row] * dr - ui[row] * di;
+                            vi[row] -= ur[row] * di + ui[row] * dr;
+                        }
+                    }
+                double norm2 = 0.0;
+                for (int row = 0; row < n; ++row) norm2 += vr[row] * vr[row] + vi[row] * vi[row];
+                if (norm2 > best_norm) {
+                    best_norm = norm2;
+                    memcpy(br, vr, (size_t)n * sizeof(double));
+                    memcpy(bi, vi, (size_t)n * sizeof(double));
+                }
+            }
+            if (!(best_norm > 1e-20)) { rc = AIM_ERR_CONVERGE; break; }
+            const double inv_norm = 1.0 / sqrt(best_norm);
+            for (int row = 0; row < n; ++row) { vr[row] = br[row] * inv_norm; vi[row] = bi[row] * inv_norm; }
+            int pivot = 0;
+            double pivot_abs = 0.0;
+            for (int row = 0; row < n; ++row) {
+                const double v = hypot(vr[row], vi[row]);
+                if (v > pivot_abs) { pivot_abs = v; pivot = row; }
+            }
+            if (!(pivot_abs > 0.0)) { rc = AIM_ERR_PRECISION; break; }
+            const double pc = vr[pivot] / pivot_abs, ps = vi[pivot] / pivot_abs;
+            for (int row = 0; row < n; ++row) {
+                const double r = vr[row], x = vi[row];
+                vr[row] = pc * r + ps * x;
+                vi[row] = pc * x - ps * r;
+            }
+            aim_fci_kramers_apply(positive_first, vr, vi, tr, ti);
+            double self_re = 0.0, self_im = 0.0, partner_norm2 = 0.0;
+            aim_fci_complex_dot(n, vr, vi, tr, ti, &self_re, &self_im);
+            for (int row = 0; row < n; ++row) partner_norm2 += tr[row] * tr[row] + ti[row] * ti[row];
+            if (fabs(self_re) > 1e-9 || fabs(self_im) > 1e-9 || fabs(partner_norm2 - 1.0) > 1e-9) {
+                rc = AIM_ERR_PRECISION;
+                break;
+            }
+            for (int row = 0; row < n; ++row) {
+                qr[(size_t)out * (size_t)n + (size_t)row] = vr[row];
+                qi[(size_t)out * (size_t)n + (size_t)row] = vi[row];
+                qr[(size_t)(out + 1) * (size_t)n + (size_t)row] = tr[row];
+                qi[(size_t)(out + 1) * (size_t)n + (size_t)row] = ti[row];
+            }
+            energy[positive_first + out] = cluster_energy;
+            energy[positive_first + out + 1] = cluster_energy;
+            partner[out] = out + 1;
+            partner[out + 1] = out;
+            phase_re[out] = 1.0; phase_im[out] = 0.0;
+            phase_re[out + 1] = -1.0; phase_im[out + 1] = 0.0;
+            out += 2;
+        }
+        if (rc != AIM_OK) break;
+        begin = end;
+    }
+    if (rc == AIM_OK && out != npositive) rc = AIM_ERR_CONVERGE;
+    if (rc == AIM_OK) {
+        double max_residual = 0.0, max_orth = 0.0;
+        for (int a = 0; a < npositive && rc == AIM_OK; ++a) {
+            const double *ar = qr + (size_t)a * (size_t)n, *ai = qi + (size_t)a * (size_t)n;
+            double norm2 = 0.0;
+            for (int row = 0; row < n; ++row) {
+                double sr = 0.0, si = 0.0;
+                for (int col = 0; col < n; ++col) {
+                    const size_t ij = (size_t)row * (size_t)n + (size_t)col;
+                    const double yr = qr[(size_t)a * (size_t)n + (size_t)col];
+                    const double yi = qi[(size_t)a * (size_t)n + (size_t)col];
+                    sr += hr[ij] * yr - hi[ij] * yi;
+                    si += hr[ij] * yi + hi[ij] * yr;
+                }
+                const double e = energy[positive_first + a];
+                const double dr = sr - e * ar[row], di = si - e * ai[row];
+                norm2 += dr * dr + di * di;
+            }
+            const double res = sqrt(norm2);
+            if (res > max_residual) max_residual = res;
+            if (res > eig_tol * (1.0 + fabs(energy[positive_first + a]))) rc = AIM_ERR_PRECISION;
+            for (int b = 0; b <= a; ++b) {
+                double dr = 0.0, di = 0.0;
+                aim_fci_complex_dot(n, ar, ai, qr + (size_t)b * (size_t)n, qi + (size_t)b * (size_t)n, &dr, &di);
+                const double target = (a == b) ? 1.0 : 0.0;
+                const double err = hypot(dr - target, di);
+                if (err > max_orth) max_orth = err;
+            }
+        }
+        if (residual_out) *residual_out = max_residual;
+        if (orthogonality_out) *orthogonality_out = max_orth;
+        if (max_orth > eig_tol) rc = AIM_ERR_PRECISION;
+        for (int row = 0; row < n && rc == AIM_OK; ++row)
+            for (int col = 0; col < npositive; ++col) {
+                cr[(size_t)row * (size_t)n + (size_t)(positive_first + col)] = qr[(size_t)col * (size_t)n + (size_t)row];
+                ci[(size_t)row * (size_t)n + (size_t)(positive_first + col)] = qi[(size_t)col * (size_t)n + (size_t)row];
+            }
+    }
+done:
+    free(qr); free(qi); free(vr); free(vi); free(br); free(bi); free(tr); free(ti);
+    return rc;
+}
+
+/* A residual and full orthogonality certificate for the returned finite
+ * Hermitian eigensystem, including both sides of the positive/negative gap. */
+static int32_t aim_fci_check_hermitian_eigensystem(int n, const double *hr, const double *hi,
+                                                    const double *energy, const double *cr, const double *ci,
+                                                    double eig_tol, double *residual_out,
+                                                    double *orthogonality_out)
+{
+    if (n <= 0 || !hr || !hi || !energy || !cr || !ci || !(eig_tol > 0.0) || !isfinite(eig_tol))
+        return AIM_ERR_ARG;
+    double max_residual = 0.0, max_orthogonality = 0.0;
+    for (int a = 0; a < n; ++a) {
+        double residual2 = 0.0;
+        for (int row = 0; row < n; ++row) {
+            double sr = 0.0, si = 0.0;
+            for (int col = 0; col < n; ++col) {
+                const size_t ij = (size_t)row * (size_t)n + (size_t)col;
+                const size_t vj = (size_t)col * (size_t)n + (size_t)a;
+                sr += hr[ij] * cr[vj] - hi[ij] * ci[vj];
+                si += hr[ij] * ci[vj] + hi[ij] * cr[vj];
+            }
+            const size_t va = (size_t)row * (size_t)n + (size_t)a;
+            const double dr = sr - energy[a] * cr[va], di = si - energy[a] * ci[va];
+            residual2 += dr * dr + di * di;
+        }
+        const double residual = sqrt(residual2);
+        if (residual > max_residual) max_residual = residual;
+        if (residual > eig_tol * (1.0 + fabs(energy[a]))) return AIM_ERR_PRECISION;
+        for (int b = 0; b <= a; ++b) {
+            double re = 0.0, im = 0.0;
+            for (int row = 0; row < n; ++row) {
+                const size_t va = (size_t)row * (size_t)n + (size_t)a;
+                const size_t vb = (size_t)row * (size_t)n + (size_t)b;
+                re += cr[va] * cr[vb] + ci[va] * ci[vb];
+                im += cr[va] * ci[vb] - ci[va] * cr[vb];
+            }
+            const double target = a == b ? 1.0 : 0.0;
+            const double defect = hypot(re - target, im);
+            if (defect > max_orthogonality) max_orthogonality = defect;
+        }
+    }
+    if (residual_out) *residual_out = max_residual;
+    if (orthogonality_out) *orthogonality_out = max_orthogonality;
+    return max_orthogonality <= eig_tol ? AIM_OK : AIM_ERR_PRECISION;
+}
+
 /* Field-free one-particle RKB problem in the eigenbasis of T=p²/(2m).
  * For spin-free species solve one spatial block and copy both spin sectors
  * explicitly. A general eigensolver may rotate degenerate spin states. */
 static int32_t aim_fci_solve_4c_species(int na, int k, const double *X, const double *T, const double *V,
                                         const double *pVp, const double *mso, double mass, double c, int is_nr,
-                                        aim_fci_4c_spinors *sp)
+                                        int canonical_kramers, double eig_tol, aim_fci_4c_spinors *sp)
 {
     if (!sp)
         return AIM_ERR_ARG;
@@ -3888,8 +4131,11 @@ static int32_t aim_fci_solve_4c_species(int na, int k, const double *X, const do
     int n_projected = 1 + (is_nr ? 0 : 1) + (spins == 2 ? 3 : 0);
     if ((size_t)n_projected > SIZE_MAX / k2 / sizeof(double))
         return AIM_ERR_RANGE;
+    if (canonical_kramers && (is_nr || spins != 2 || !(eig_tol > 0.0) || !isfinite(eig_tol)))
+        return AIM_ERR_UNSUPPORTED;
     sp->k_sp = k;
     sp->n2c = 2 * k;
+    sp->n_kramers_pairs = canonical_kramers ? k : 0;
     sp->evals = calloc(2u * k, sizeof(double));
     sp->u_re = calloc(4 * k2, sizeof(double));
     sp->u_im = calloc(4 * k2, sizeof(double));
@@ -3897,6 +4143,11 @@ static int32_t aim_fci_solve_4c_species(int na, int k, const double *X, const do
     sp->s_im = calloc(4 * k2, sizeof(double));
     sp->kin_re = calloc(4 * k2, sizeof(double));
     sp->kin_im = calloc(4 * k2, sizeof(double));
+    if (canonical_kramers) {
+        sp->time_reverse_partner = calloc((size_t)(2 * k), sizeof(int32_t));
+        sp->time_reverse_phase_re = calloc((size_t)(2 * k), sizeof(double));
+        sp->time_reverse_phase_im = calloc((size_t)(2 * k), sizeof(double));
+    }
     double *to = calloc(k2, sizeof(double)), *tau = calloc((size_t)k, sizeof(double));
     double *rotation = calloc(k2, sizeof(double)), *y = calloc(nak, sizeof(double));
     double *project_work = NULL, *projected = NULL;
@@ -3906,6 +4157,8 @@ static int32_t aim_fci_solve_4c_species(int na, int k, const double *X, const do
     int32_t rc = AIM_ERR_NOMEM;
     if (!sp->evals || !sp->u_re || !sp->u_im || !sp->s_re || !sp->s_im || !sp->kin_re || !sp->kin_im || !to ||
         !tau || !rotation || !y || !hr || !hi || !cr || !ci || !energy)
+        goto cleanup;
+    if (canonical_kramers && (!sp->time_reverse_partner || !sp->time_reverse_phase_re || !sp->time_reverse_phase_im))
         goto cleanup;
 
     if (!T) {
@@ -3949,6 +4202,12 @@ static int32_t aim_fci_solve_4c_species(int na, int k, const double *X, const do
                         sp->s_re[row] = sp->u_re[row] / (mass * c * (h + 1.0));
                 }
             }
+        }
+        if (!is_nr) {
+            const double h0 = sqrt(1.0 + 2.0 * tau[0] / mc2);
+            sp->positive_energy_min = 2.0 * tau[0] / (1.0 + h0);
+            sp->negative_energy_max = -mc2 * (1.0 + h0);
+            sp->spectral_gap = sp->positive_energy_min - sp->negative_energy_max;
         }
         goto cleanup;
     }
@@ -4013,6 +4272,30 @@ static int32_t aim_fci_solve_4c_species(int na, int k, const double *X, const do
     rc = spins == 1 ? aim_dsyev(n, hr, energy, cr) : aim_hermitian_eig(n, hr, hi, energy, cr, ci);
     if (rc != AIM_OK)
         goto cleanup;
+    if (!is_nr) {
+        sp->negative_energy_max = energy[nl - 1];
+        sp->positive_energy_min = energy[nl];
+        sp->spectral_gap = sp->positive_energy_min - sp->negative_energy_max;
+        if (!(sp->spectral_gap > 0.0) || !isfinite(sp->spectral_gap)) {
+            rc = AIM_ERR_CONVERGE;
+            goto cleanup;
+        }
+        if (canonical_kramers) {
+            rc = aim_fci_canonicalize_positive_kramers(n, nl, nl, hr, hi, energy, cr, ci, eig_tol,
+                                                        sp->time_reverse_partner, sp->time_reverse_phase_re,
+                                                        sp->time_reverse_phase_im, &sp->max_eigen_residual,
+                                                        &sp->max_eigen_orthogonality_defect);
+            if (rc != AIM_OK) goto cleanup;
+        }
+        rc = aim_fci_check_hermitian_eigensystem(n, hr, hi, energy, cr, ci, eig_tol,
+                                                  &sp->max_eigen_residual,
+                                                  &sp->max_eigen_orthogonality_defect);
+        if (rc != AIM_OK) goto cleanup;
+        if (!(sp->spectral_gap > 2.0 * sp->max_eigen_residual)) {
+            rc = AIM_ERR_PRECISION;
+            goto cleanup;
+        }
+    }
     for (int a = 0; a < nl; ++a) {
         int col = (is_nr ? 0 : nl) + a;
         for (int s = 0; s < 2; ++s) {
@@ -4878,6 +5161,472 @@ int32_t aim_4c_spinor_integrals_build(
     return AIM_OK;
 }
 
+/* Build the same sparse primitive representation consumed by the WFX
+ * symmetry helper, from a dense native span. Large and small components may
+ * share identical Gaussian terms, so those terms are duplicated by sector. */
+static int32_t aim_fci_native_sym_spinor_create(const aim_4c_native_span *native, aim_sym_spinor **out)
+{
+    if (!out) return AIM_ERR_ARG;
+    *out = NULL;
+    if (!native || !native->molecule || native->span.n_primitives <= 0 || native->span.n_spinors <= 0 ||
+        !native->span.terms || !native->span.coefficient_re || !native->span.coefficient_im)
+        return AIM_ERR_ARG;
+    const int32_t np = native->span.n_primitives, n = native->span.n_spinors;
+    if ((size_t)np > SIZE_MAX / (size_t)n / 4u / sizeof(double) ||
+        (size_t)np > SIZE_MAX / (2u * sizeof(int32_t))) return AIM_ERR_RANGE;
+    aim_wfx_4c_density d;
+    memset(&d, 0, sizeof(d));
+    d.n_atoms = native->molecule->n_atoms;
+    d.atomic_Z = native->molecule->atomic_Z;
+    d.nuclear_zeta = native->molecule->nuclear_zeta;
+    d.atom_xyz = native->molecule->atom_xyz;
+    d.n_spinors = n;
+    d.n_active_spinors = n;
+    d.n_prims = 0;
+    int32_t *map_l = (int32_t *)malloc((size_t)np * sizeof(int32_t));
+    int32_t *map_s = (int32_t *)malloc((size_t)np * sizeof(int32_t));
+    int32_t rc = AIM_ERR_NOMEM;
+    if (!map_l || !map_s) goto done;
+    for (int32_t p = 0; p < np; ++p) {
+        map_l[p] = -1;
+        map_s[p] = -1;
+        int has_l = 0, has_s = 0;
+        for (int32_t a = 0; a < n && (!has_l || !has_s); ++a) {
+            for (int32_t c = 0; c < 4; ++c) {
+                const size_t ix = (((size_t)p * 4u + (size_t)c) * (size_t)n) + (size_t)a;
+                const double re = native->span.coefficient_re[ix], im = native->span.coefficient_im[ix];
+                if (c < 2 && (re != 0.0 || im != 0.0)) has_l = 1;
+                if (c >= 2 && (re != 0.0 || im != 0.0)) has_s = 1;
+            }
+        }
+        if (has_l) ++d.n_prim_l;
+        if (has_s) ++d.n_prim_s;
+    }
+    d.n_prims = d.n_prim_l + d.n_prim_s;
+    if (d.n_prim_l <= 0 || d.n_prim_s <= 0 || d.n_prims <= 0 || d.n_prims > INT32_MAX / 2) {
+        rc = AIM_ERR_UNSUPPORTED;
+        goto done;
+    }
+    const size_t nprim = (size_t)d.n_prims, nspin = (size_t)n;
+    if (nprim > SIZE_MAX / sizeof(*d.terms) || 2u * nprim + 1u > SIZE_MAX / sizeof(*d.nz_c_off) ||
+        nspin > SIZE_MAX / nspin / sizeof(double)) { rc = AIM_ERR_RANGE; goto done; }
+    d.terms = (aim_prim_term *)malloc(nprim * sizeof(*d.terms));
+    d.prim_comp_base = (uint8_t *)calloc(nprim, sizeof(*d.prim_comp_base));
+    d.nz_c_off = (size_t *)calloc(2u * nprim + 1u, sizeof(*d.nz_c_off));
+    d.active_spinors = (int32_t *)malloc(nspin * sizeof(*d.active_spinors));
+    d.d_re = (double *)calloc(nspin * nspin, sizeof(*d.d_re));
+    d.d_im = (double *)calloc(nspin * nspin, sizeof(*d.d_im));
+    if (!d.terms || !d.prim_comp_base || !d.nz_c_off || !d.active_spinors || !d.d_re || !d.d_im) {
+        rc = AIM_ERR_NOMEM;
+        goto done;
+    }
+    int32_t il = 0, is = d.n_prim_l;
+    for (int32_t p = 0; p < np; ++p) {
+        int has_l = 0, has_s = 0;
+        for (int32_t a = 0; a < n && (!has_l || !has_s); ++a)
+            for (int32_t c = 0; c < 4; ++c) {
+                const size_t ix = (((size_t)p * 4u + (size_t)c) * (size_t)n) + (size_t)a;
+                const double re = native->span.coefficient_re[ix], im = native->span.coefficient_im[ix];
+                if (c < 2 && (re != 0.0 || im != 0.0)) has_l = 1;
+                if (c >= 2 && (re != 0.0 || im != 0.0)) has_s = 1;
+            }
+        if (has_l) {
+            map_l[p] = il;
+            d.terms[il] = native->span.terms[p];
+            d.prim_comp_base[il++] = 0;
+        }
+        if (has_s) {
+            map_s[p] = is;
+            d.terms[is] = native->span.terms[p];
+            d.prim_comp_base[is++] = 2;
+        }
+    }
+    size_t nnz = 0;
+    for (int32_t p = 0; p < np; ++p) {
+        for (int sector = 0; sector < 2; ++sector) {
+            const int32_t mu = sector == 0 ? map_l[p] : map_s[p];
+            if (mu < 0) continue;
+            const int component0 = sector == 0 ? 0 : 2;
+            for (int spin = 0; spin < 2; ++spin) {
+                for (int32_t a = 0; a < n; ++a) {
+                    const size_t ix = (((size_t)p * 4u + (size_t)(component0 + spin)) * nspin) + (size_t)a;
+                    if (native->span.coefficient_re[ix] != 0.0 || native->span.coefficient_im[ix] != 0.0) ++nnz;
+                }
+            }
+        }
+    }
+    if (nnz > SIZE_MAX / sizeof(int32_t) || nnz > SIZE_MAX / sizeof(double)) { rc = AIM_ERR_RANGE; goto done; }
+    d.nz_c_ai = (int32_t *)malloc(nnz * sizeof(*d.nz_c_ai));
+    d.nz_c_re = (double *)malloc(nnz * sizeof(*d.nz_c_re));
+    d.nz_c_im = (double *)malloc(nnz * sizeof(*d.nz_c_im));
+    if (nnz && (!d.nz_c_ai || !d.nz_c_re || !d.nz_c_im)) { rc = AIM_ERR_NOMEM; goto done; }
+    d.n_nz = nnz;
+    for (int32_t a = 0; a < n; ++a) {
+        d.active_spinors[a] = a;
+        d.d_re[(size_t)a * nspin + (size_t)a] = 1.0;
+    }
+    size_t cursor = 0;
+    for (int32_t mu = 0; mu < d.n_prims; ++mu) {
+        int32_t source = -1;
+        int component0 = 0;
+        for (int32_t p = 0; p < np; ++p) {
+            if (map_l[p] == mu) { source = p; component0 = 0; break; }
+            if (map_s[p] == mu) { source = p; component0 = 2; break; }
+        }
+        if (source < 0) { rc = AIM_ERR_PRECISION; goto done; }
+        for (int spin = 0; spin < 2; ++spin) {
+            const size_t ch = 2u * (size_t)mu + (size_t)spin;
+            d.nz_c_off[ch] = cursor;
+            for (int32_t a = 0; a < n; ++a) {
+                const size_t ix = (((size_t)source * 4u + (size_t)(component0 + spin)) * nspin) + (size_t)a;
+                const double re = native->span.coefficient_re[ix], im = native->span.coefficient_im[ix];
+                if (re == 0.0 && im == 0.0) continue;
+                d.nz_c_ai[cursor] = a;
+                d.nz_c_re[cursor] = re;
+                d.nz_c_im[cursor] = im;
+                ++cursor;
+            }
+            d.nz_c_off[ch + 1u] = cursor;
+        }
+    }
+    rc = aim_sym_spinor_create(&d, out, NULL, 0);
+done:
+    free(map_l); free(map_s);
+    free(d.terms); free(d.prim_comp_base); free(d.nz_c_off); free(d.nz_c_ai);
+    free(d.nz_c_re); free(d.nz_c_im); free(d.active_spinors); free(d.d_re); free(d.d_im);
+    return rc;
+}
+
+static int32_t aim_fci_native_span_symmetry(const aim_ctx *ctx, aim_4c_native_span *native)
+{
+    if (!native || !native->molecule) return AIM_ERR_ARG;
+    aim_sym_tols tols;
+    int32_t rc = aim_sym_tolerances(ctx, NAN, &tols);
+    if (rc != AIM_OK) return rc;
+    aim_sym_group group;
+    memset(&group, 0, sizeof(group));
+    rc = aim_sym_detect_atoms(native->molecule->atomic_Z, native->molecule->nuclear_zeta, NULL, NULL,
+                              native->molecule->n_atoms, native->molecule->atom_xyz,
+                              tols.geom_tol, tols.field_tol, &group);
+    if (rc != AIM_OK) {
+        aim_sym_group_free(&group);
+        rc = aim_sym_group_trivial(native->molecule->n_atoms, native->molecule->atom_xyz,
+                                   tols.geom_tol, tols.state_tol, tols.site_tol, &group);
+        if (rc != AIM_OK) return rc;
+    }
+    aim_sym_spinor *spinor = NULL;
+    rc = aim_fci_native_sym_spinor_create(native, &spinor);
+    if (rc == AIM_ERR_NOMEM) { aim_sym_group_free(&group); return rc; }
+    if (rc == AIM_OK && spinor && group.n_ops > 1) {
+        const size_t n2 = (size_t)native->span.n_spinors * (size_t)native->span.n_spinors;
+        if (n2 > SIZE_MAX / sizeof(double)) { aim_sym_spinor_destroy(spinor); aim_sym_group_free(&group); return AIM_ERR_RANGE; }
+        uint8_t *keep = (uint8_t *)calloc((size_t)group.n_ops, sizeof(*keep));
+        double *badness = (double *)calloc((size_t)group.n_ops, sizeof(*badness));
+        double *ur = (double *)calloc(n2, sizeof(double)), *ui = (double *)calloc(n2, sizeof(double));
+        if (!keep || !badness || !ur || !ui) {
+            free(keep); free(badness); free(ur); free(ui); aim_sym_spinor_destroy(spinor); aim_sym_group_free(&group);
+            return AIM_ERR_NOMEM;
+        }
+        for (int32_t op = 0; op < group.n_ops; ++op) {
+            aim_sym_spinor_report report;
+            const int32_t mrc = aim_sym_spinor_op_matrix(spinor, &group, op, ur, ui, &report);
+            if (mrc == AIM_OK) {
+                badness[op] = fmax(report.res_leak, fmax(report.res_unitary, report.res_closure));
+                keep[op] = (uint8_t)(report.closed && report.res_closure <= tols.geom_tol &&
+                                     report.res_leak <= tols.state_tol && report.res_unitary <= tols.state_tol);
+            } else {
+                if (mrc == AIM_ERR_NOMEM) {
+                    free(keep); free(badness); free(ur); free(ui);
+                    aim_sym_spinor_destroy(spinor); aim_sym_group_free(&group);
+                    return mrc;
+                }
+                badness[op] = INFINITY;
+                keep[op] = 0;
+            }
+        }
+        keep[0] = 1;
+        (void)aim_sym_keep_closure(&group, keep, badness);
+        aim_sym_group subset;
+        memset(&subset, 0, sizeof(subset));
+        rc = aim_sym_group_subset(&group, keep, &subset);
+        double worst = 0.0;
+        for (int32_t op = 0; op < group.n_ops; ++op) if (!keep[op]) {
+            if (!isfinite(badness[op])) { worst = INFINITY; break; }
+            if (badness[op] > worst) worst = badness[op];
+        }
+        if (rc == AIM_OK) {
+            aim_sym_group_free(&group);
+            group = subset;
+        } else {
+            aim_sym_group_free(&subset);
+        }
+        native->certificate.symmetry_leakage = worst;
+        free(keep); free(badness); free(ur); free(ui);
+        if (rc != AIM_OK) { aim_sym_spinor_destroy(spinor); aim_sym_group_free(&group); return rc; }
+    } else if (rc != AIM_OK) {
+        /* The basis did not close into complete spinor shells. C1 and its
+         * central double cover remain exact and are the applicable group. */
+        aim_sym_group_free(&group);
+        rc = aim_sym_group_trivial(native->molecule->n_atoms, native->molecule->atom_xyz,
+                                   tols.geom_tol, tols.state_tol, tols.site_tol, &group);
+        if (rc != AIM_OK) return rc;
+        native->certificate.symmetry_leakage = INFINITY;
+    }
+    if (spinor) aim_sym_spinor_destroy(spinor);
+    rc = aim_sym_double_group_build(&group, &native->double_group);
+    if (rc != AIM_OK) { aim_sym_group_free(&group); return rc; }
+    native->spatial_group = group;
+    native->certificate.n_spatial_operations = group.n_ops;
+    native->certificate.n_double_group_elements = native->double_group.n_elements;
+    return AIM_OK;
+}
+
+void aim_4c_native_span_free(aim_4c_native_span *native)
+{
+    if (!native) return;
+    aim_wfn_destroy(native->molecule);
+    free(native->terms);
+    free(native->coefficient_re); free(native->coefficient_im);
+    free(native->orbital_energies_ha);
+    free(native->time_reverse_partner);
+    free(native->time_reverse_phase_re); free(native->time_reverse_phase_im);
+    aim_sym_group_free(&native->spatial_group);
+    aim_sym_double_group_destroy(&native->double_group);
+    memset(native, 0, sizeof(*native));
+}
+
+int32_t aim_4c_native_span_build(
+    const aim_ctx *ctx, int32_t n_atoms, const double *nuclear_charges,
+    const double *atom_xyz_bohr, const aim_4c_native_span_options *options,
+    aim_4c_native_span *span_out)
+{
+    if (!span_out || !nuclear_charges || !atom_xyz_bohr || n_atoms <= 0 || n_atoms > INT32_MAX / 64)
+        return AIM_ERR_ARG;
+    if (span_out->molecule || span_out->terms || span_out->coefficient_re || span_out->coefficient_im ||
+        span_out->double_group.n_elements || span_out->spatial_group.n_ops)
+        return AIM_ERR_ARG;
+    const char *basis_name = options && options->basis_name && *options->basis_name ? options->basis_name : "cc-pvdz";
+    const double c = options && options->c_light > 0.0 ? options->c_light : AIM_C_AU;
+    const double overlap_rel = options && options->overlap_relative_cutoff > 0.0
+                             ? options->overlap_relative_cutoff : 1e-12;
+    const double eig_tol = options && options->eigensolver_tolerance > 0.0
+                         ? options->eigensolver_tolerance : 1e-8;
+    if (options && (!isfinite(options->c_light) || !isfinite(options->overlap_relative_cutoff) ||
+                    !isfinite(options->eigensolver_tolerance))) return AIM_ERR_ARG;
+    if (options && !isfinite(options->gap_minimum)) return AIM_ERR_ARG;
+    const double gap_min = options && options->gap_minimum > 0.0 ? options->gap_minimum : 0.0;
+    if (!isfinite(c) || !(c > 0.0) || !isfinite(overlap_rel) || !(overlap_rel > 0.0) ||
+        overlap_rel >= 1.0 || !isfinite(eig_tol) || !(eig_tol > 0.0) || !isfinite(gap_min))
+        return AIM_ERR_ARG;
+    if (strlen(basis_name) >= sizeof(span_out->certificate.basis_name)) return AIM_ERR_RANGE;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        if (!isfinite(nuclear_charges[a]) || !aim_fci_basis_find(basis_name, nuclear_charges[a]) ||
+            !isfinite(atom_xyz_bohr[3 * a]) || !isfinite(atom_xyz_bohr[3 * a + 1]) || !isfinite(atom_xyz_bohr[3 * a + 2]))
+            return AIM_ERR_UNSUPPORTED;
+        if (options && options->nuclear_zeta &&
+            (!isfinite(options->nuclear_zeta[a]) || options->nuclear_zeta[a] < 0.0)) return AIM_ERR_ARG;
+        for (int32_t b = 0; b < a; ++b)
+            if (atom_xyz_bohr[3 * a] == atom_xyz_bohr[3 * b] &&
+                atom_xyz_bohr[3 * a + 1] == atom_xyz_bohr[3 * b + 1] &&
+                atom_xyz_bohr[3 * a + 2] == atom_xyz_bohr[3 * b + 2]) return AIM_ERR_ARG;
+    }
+    aim_4c_native_span native;
+    memset(&native, 0, sizeof(native));
+    aim_fci_shell_list shell_list;
+    memset(&shell_list, 0, sizeof(shell_list));
+    native.molecule = aim_fci_build_basis_shells(n_atoms, nuclear_charges, atom_xyz_bohr, basis_name, NULL, &shell_list);
+    aim_fci_sl_free(&shell_list);
+    if (!native.molecule) return AIM_ERR_NOMEM;
+    if (options && options->nuclear_zeta) {
+        int32_t zrc = aim_wfn_set_nuclear_gaussian_exponents(native.molecule, options->nuclear_zeta);
+        if (zrc != AIM_OK) { aim_4c_native_span_free(&native); return zrc; }
+    }
+    const int32_t nao = native.molecule->nao;
+    if (nao <= 0 || nao > 400) { aim_4c_native_span_free(&native); return AIM_ERR_RANGE; }
+    const size_t nao2 = (size_t)nao * (size_t)nao;
+    double *S = (double *)calloc(nao2, sizeof(double));
+    double *T = (double *)calloc(nao2, sizeof(double));
+    double *V = (double *)calloc(nao2, sizeof(double));
+    double *pVp = (double *)calloc(nao2, sizeof(double));
+    double *mso = (double *)calloc(3u * nao2, sizeof(double));
+    double *se = (double *)calloc((size_t)nao, sizeof(double));
+    double *su = (double *)calloc(nao2, sizeof(double));
+    double *X = NULL;
+    aim_fci_4c_spinors spinors;
+    memset(&spinors, 0, sizeof(spinors));
+    aim_fci_rkb_basis rkb;
+    memset(&rkb, 0, sizeof(rkb));
+    int32_t rc = AIM_ERR_NOMEM;
+    if (!S || !T || !V || !pVp || !mso || !se || !su) goto cleanup;
+    rc = aim_md_int1e(native.molecule, S, T, V);
+    if (rc == AIM_OK) rc = aim_fci_eval_rkb_pVp(native.molecule, native.molecule, pVp, mso);
+    if (rc != AIM_OK) goto cleanup;
+    rc = aim_dsyev(nao, S, se, su);
+    if (rc != AIM_OK) goto cleanup;
+    const double smax = se[nao - 1];
+    if (!(smax > 0.0) || !isfinite(smax)) { rc = AIM_ERR_CONVERGE; goto cleanup; }
+    const double cutoff = overlap_rel * smax;
+    int32_t rank = 0;
+    for (int32_t i = 0; i < nao; ++i) {
+        if (!isfinite(se[i])) { rc = AIM_ERR_PRECISION; goto cleanup; }
+        if (se[i] > cutoff) ++rank;
+        else if (se[i] < -cutoff) { rc = AIM_ERR_PRECISION; goto cleanup; }
+    }
+    if (rank <= 0 || rank > 400 || (size_t)nao > SIZE_MAX / (size_t)rank / sizeof(double)) {
+        rc = AIM_ERR_CONVERGE;
+        goto cleanup;
+    }
+    X = (double *)calloc((size_t)nao * (size_t)rank, sizeof(double));
+    if (!X) { rc = AIM_ERR_NOMEM; goto cleanup; }
+    int32_t col = 0;
+    double min_retained = INFINITY;
+    for (int32_t i = 0; i < nao; ++i) if (se[i] > cutoff) {
+        if (se[i] < min_retained) min_retained = se[i];
+        const double inv = 1.0 / sqrt(se[i]);
+        for (int32_t mu = 0; mu < nao; ++mu)
+            X[(size_t)mu * (size_t)rank + (size_t)col] = su[(size_t)mu * (size_t)nao + (size_t)i] * inv;
+        ++col;
+    }
+    rc = aim_fci_solve_4c_species(nao, rank, X, T, V, pVp, mso, 1.0, c, 0, 1, eig_tol, &spinors);
+    if (rc != AIM_OK) goto cleanup;
+    if (spinors.n2c != 2 * rank || spinors.n_kramers_pairs != rank || !spinors.time_reverse_partner) {
+        rc = AIM_ERR_PRECISION;
+        goto cleanup;
+    }
+    rc = aim_fci_rkb_basis_init(native.molecule, 0, nao, X, &spinors, &rkb);
+    if (rc != AIM_OK) goto cleanup;
+    const size_t coeff_count = (size_t)rkb.nraw * 4u * (size_t)rkb.nspin;
+    if (rkb.nraw <= 0 || rkb.nspin != spinors.n2c || coeff_count > SIZE_MAX / sizeof(double)) {
+        rc = AIM_ERR_RANGE;
+        goto cleanup;
+    }
+    native.terms = (aim_prim_term *)malloc((size_t)rkb.nraw * sizeof(*native.terms));
+    native.coefficient_re = (double *)malloc(coeff_count * sizeof(double));
+    native.coefficient_im = (double *)malloc(coeff_count * sizeof(double));
+    native.orbital_energies_ha = (double *)malloc((size_t)spinors.n2c * sizeof(double));
+    native.time_reverse_partner = (int32_t *)malloc((size_t)spinors.n2c * sizeof(int32_t));
+    native.time_reverse_phase_re = (double *)malloc((size_t)spinors.n2c * sizeof(double));
+    native.time_reverse_phase_im = (double *)malloc((size_t)spinors.n2c * sizeof(double));
+    if (!native.terms || !native.coefficient_re || !native.coefficient_im || !native.orbital_energies_ha ||
+        !native.time_reverse_partner || !native.time_reverse_phase_re || !native.time_reverse_phase_im) {
+        rc = AIM_ERR_NOMEM;
+        goto cleanup;
+    }
+    memcpy(native.terms, rkb.terms, (size_t)rkb.nraw * sizeof(*native.terms));
+    memcpy(native.coefficient_re, rkb.re, coeff_count * sizeof(double));
+    memcpy(native.coefficient_im, rkb.im, coeff_count * sizeof(double));
+    memcpy(native.orbital_energies_ha, spinors.evals, (size_t)spinors.n2c * sizeof(double));
+    memcpy(native.time_reverse_partner, spinors.time_reverse_partner, (size_t)spinors.n2c * sizeof(int32_t));
+    memcpy(native.time_reverse_phase_re, spinors.time_reverse_phase_re, (size_t)spinors.n2c * sizeof(double));
+    memcpy(native.time_reverse_phase_im, spinors.time_reverse_phase_im, (size_t)spinors.n2c * sizeof(double));
+    native.span.n_primitives = rkb.nraw;
+    native.span.n_spinors = spinors.n2c;
+    native.span.terms = native.terms;
+    native.span.coefficient_re = native.coefficient_re;
+    native.span.coefficient_im = native.coefficient_im;
+    native.span.positive_energy = 1;
+    native.span.fixed_projector = 1;
+    native.span.kinetic_balance = AIM_4C_KB_RKB;
+    native.span.c_light = c;
+    native.span.orthonormal_tolerance = eig_tol;
+    native.span.n_kramers_pairs = rank;
+    native.span.time_reverse_partner = native.time_reverse_partner;
+    native.span.time_reverse_phase_re = native.time_reverse_phase_re;
+    native.span.time_reverse_phase_im = native.time_reverse_phase_im;
+    native.span.span_source = "AIM native Gaussian RKB positive-energy span";
+    double *h_re = (double *)calloc((size_t)spinors.n2c * (size_t)spinors.n2c, sizeof(double));
+    double *h_im = (double *)calloc((size_t)spinors.n2c * (size_t)spinors.n2c, sizeof(double));
+    if (!h_re || !h_im) { free(h_re); free(h_im); rc = AIM_ERR_NOMEM; goto cleanup; }
+    rc = aim_4c_spinor_one_electron(native.molecule, &native.span, h_re, h_im,
+                                    &native.certificate.spinor_overlap_defect);
+    if (rc == AIM_OK) {
+        double parity = 0.0, energy_scale = 1.0;
+        for (int32_t a = 0; a < spinors.n2c; ++a)
+            if (fabs(native.orbital_energies_ha[a]) > energy_scale)
+                energy_scale = fabs(native.orbital_energies_ha[a]);
+        for (int32_t a = 0; a < spinors.n2c; ++a)
+            for (int32_t b = 0; b < spinors.n2c; ++b) {
+                const size_t ab = (size_t)a * (size_t)spinors.n2c + (size_t)b;
+                const double target = a == b ? native.orbital_energies_ha[a] : 0.0;
+                const double d = hypot(h_re[ab] - target, h_im[ab]);
+                if (d > parity) parity = d;
+            }
+        native.certificate.one_body_parity_defect_ha = parity;
+        if (native.certificate.spinor_overlap_defect > eig_tol || parity > eig_tol * energy_scale) rc = AIM_ERR_PRECISION;
+    }
+    free(h_re); free(h_im);
+    if (rc != AIM_OK) goto cleanup;
+    native.certificate.n_atoms = n_atoms;
+    native.certificate.n_ao = nao;
+    native.certificate.overlap_rank = rank;
+    native.certificate.n_spinors = spinors.n2c;
+    native.certificate.n_kramers_pairs = rank;
+    native.certificate.fixed_projector_rank = spinors.n2c;
+    native.certificate.kinetic_balance = AIM_4C_KB_RKB;
+    native.certificate.normalization_verified = 1;
+    native.certificate.c_light = c;
+    native.certificate.overlap_cutoff = cutoff;
+    native.certificate.overlap_min_retained = min_retained;
+    native.certificate.overlap_max = smax;
+    native.certificate.negative_energy_max_ha = spinors.negative_energy_max;
+    native.certificate.positive_energy_min_ha = spinors.positive_energy_min;
+    native.certificate.spectral_gap_ha = spinors.spectral_gap;
+    native.certificate.maximum_eigen_residual_ha = spinors.max_eigen_residual;
+    native.certificate.maximum_eigen_orthogonality_defect = spinors.max_eigen_orthogonality_defect;
+    native.certificate.spectral_gap_lower_bound_ha = spinors.spectral_gap - 2.0 * spinors.max_eigen_residual;
+    if (!(native.certificate.spectral_gap_lower_bound_ha > gap_min)) { rc = AIM_ERR_PRECISION; goto cleanup; }
+    for (int32_t a = 0; a < n_atoms; ++a)
+        if (native.molecule->nuclear_zeta && native.molecule->nuclear_zeta[a] > 0.0)
+            native.certificate.finite_nucleus_mode = 1;
+    (void)snprintf(native.certificate.basis_name, sizeof(native.certificate.basis_name), "%s", basis_name);
+    (void)snprintf(native.certificate.nuclear_model, sizeof(native.certificate.nuclear_model), "%s",
+                   native.certificate.finite_nucleus_mode ? "Gaussian charge" : "point charge");
+    (void)snprintf(native.certificate.projector_convention, sizeof(native.certificate.projector_convention),
+                   "finite-basis spectral P+; fixed no-pair projector");
+    (void)snprintf(native.certificate.one_body_operator, sizeof(native.certificate.one_body_operator),
+                   "RKB Dirac h = c alpha.p + (beta-1)mc2 + Vne");
+    rc = aim_fci_native_span_symmetry(ctx, &native);
+cleanup:
+    free(S); free(T); free(V); free(pVp); free(mso); free(se); free(su); free(X);
+    aim_fci_rkb_basis_free(&rkb);
+    aim_fci_4c_spinors_free(&spinors);
+    if (rc != AIM_OK) { aim_4c_native_span_free(&native); return rc; }
+    *span_out = native;
+    return AIM_OK;
+}
+
+int32_t aim_4c_native_span_double_group_matrix(
+    const aim_4c_native_span *native, int32_t element, double *real_out,
+    double *imag_out, double *leakage_out)
+{
+    if (!native || !native->molecule || !real_out || !imag_out || element < 0 ||
+        element >= native->double_group.n_elements || !native->double_group.spatial_index ||
+        !native->double_group.central_sign || native->span.n_spinors <= 0)
+        return AIM_ERR_ARG;
+    const int32_t n = native->span.n_spinors;
+    const size_t n2 = (size_t)n * (size_t)n;
+    const int32_t spatial = native->double_group.spatial_index[element];
+    if (spatial < 0 || spatial >= native->spatial_group.n_ops) return AIM_ERR_PRECISION;
+    if (native->spatial_group.n_ops == 1 && spatial == 0) {
+        memset(real_out, 0, n2 * sizeof(double));
+        memset(imag_out, 0, n2 * sizeof(double));
+        const double sign = native->double_group.central_sign[element] < 0 ? -1.0 : 1.0;
+        for (int32_t a = 0; a < n; ++a) real_out[(size_t)a * (size_t)n + (size_t)a] = sign;
+        if (leakage_out) *leakage_out = 0.0;
+        return AIM_OK;
+    }
+    aim_sym_spinor *spinor = NULL;
+    int32_t rc = aim_fci_native_sym_spinor_create(native, &spinor);
+    if (rc != AIM_OK) return rc;
+    aim_sym_spinor_report report;
+    rc = aim_sym_spinor_op_matrix(spinor, &native->spatial_group, spatial, real_out, imag_out, &report);
+    if (rc == AIM_OK && native->double_group.central_sign[element] < 0)
+        for (size_t i = 0; i < n2; ++i) { real_out[i] = -real_out[i]; imag_out[i] = -imag_out[i]; }
+    if (leakage_out) *leakage_out = rc == AIM_OK ? report.res_leak : INFINITY;
+    aim_sym_spinor_destroy(spinor);
+    return rc;
+}
+
 /* Report only independent positive-energy CI roots from the real symmetric
  * embedding. Each complex eigenvector supplies two real eigenvectors. */
 static int32_t aim_fci_low_roots(int n, int nr, const double *hr, const double *hi, double *energy, double *cr,
@@ -5575,7 +6324,7 @@ static int32_t aim_run_qrel_neo_fci_internal(
     double *Z_cl = (double *)calloc((size_t)n_atoms, sizeof(double));
     if (rc == AIM_OK && V_e_ref && V_pvp_tot && M_so_tot && V_cl_ao && Z_cl) {
         rc = aim_md_int1e(e_seed, NULL, NULL, V_e_ref);
-        if (rc == AIM_OK) rc = aim_fci_eval_rkb_pVp(n_atoms, Z, xyz, e_seed, V_pvp_tot, M_so_tot);
+        if (rc == AIM_OK) rc = aim_fci_eval_rkb_pVp(e_seed, e_seed, V_pvp_tot, M_so_tot);
         for (int32_t a = 0; a < n_atoms; ++a) {
             int is_q = (a == q_atoms[0] || (nq_nuc == 2 && a == q_atoms[1]));
             Z_cl[a] = is_q ? 0.0 : Z[a];
@@ -5643,7 +6392,7 @@ static int32_t aim_run_qrel_neo_fci_internal(
 
     aim_fci_4c_spinors sp_e;
     rc = aim_fci_solve_4c_species(
-        nao_e, n_mo_e, X_e, Te_ao, Ve_ao, V_pvp_tot, M_so_tot, 1.0, c_au, is_nr, &sp_e);
+        nao_e, n_mo_e, X_e, Te_ao, Ve_ao, V_pvp_tot, M_so_tot, 1.0, c_au, is_nr, 0, 1e-8, &sp_e);
     free(Te_ao); free(Ve_ao);
 
     double *X_q[2] = {NULL, NULL}, *d_q[2] = {NULL, NULL};
@@ -5713,7 +6462,7 @@ static int32_t aim_run_qrel_neo_fci_internal(
             }
         }
         rc = aim_fci_solve_4c_species(
-            na, kcnt, X_q[iq], Tq_sub, Vq_sub, NULL, NULL, mq, c_au, is_nr, &sp_q[iq]);
+            na, kcnt, X_q[iq], Tq_sub, Vq_sub, NULL, NULL, mq, c_au, is_nr, 0, 1e-8, &sp_q[iq]);
         free(Sq); free(Tq_sub); free(Vq_sub); free(ev); free(U);
     }
 

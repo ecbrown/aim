@@ -9,6 +9,7 @@
 #define AIM_4C_INTERNAL_H
 
 #include "aim_internal.h"
+#include "aim_sym_double_group.h"
 
 #define AIM_4C_BIE_SCREEN_EXP 140.0
 #define AIM_4C_BIE_ASYM_T     50.0
@@ -444,6 +445,82 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_spinor_integrals_build(
     int32_t operator_kind,
     aim_4c_spinor_integrals *integrals_out);
 AIM_INTERNAL void aim_4c_spinor_integrals_free(aim_4c_spinor_integrals *integrals);
+
+/* Native, geometry-generated positive-energy Gaussian spinor space. The
+ * molecular Gaussian basis is assembled internally from the built-in basis
+ * library; no WFX or prior SCF orbitals are required. The spatial and finite
+ * double groups are geometry/basis symmetries only. They do not label atomic
+ * J multiplets, and time reversal is carried separately by `span`. */
+typedef struct aim_4c_native_span_options {
+    const char *basis_name;          /* built-in STO-3G, cc-pVDZ, aug-cc-pVDZ, 6-31G**, or EPR basis */
+    const double *nuclear_zeta;      /* [n_atoms] bohr^-2, NULL means point nuclei */
+    double c_light;                  /* atomic units; <= 0 selects AIM_C_AU */
+    double overlap_relative_cutoff;  /* <= 0 selects 1e-12 */
+    double gap_minimum;              /* Hartree; <= 0 requires a strictly positive computed gap */
+    double eigensolver_tolerance;    /* residual / orthonormality; <= 0 selects 1e-8 */
+} aim_4c_native_span_options;
+
+typedef struct aim_4c_native_span_certificate {
+    int32_t n_atoms;
+    int32_t n_ao;
+    int32_t overlap_rank;
+    int32_t n_spinors;
+    int32_t n_kramers_pairs;
+    int32_t fixed_projector_rank;
+    int32_t kinetic_balance;
+    int32_t normalization_verified;
+    int32_t finite_nucleus_mode;
+    int32_t n_spatial_operations;
+    int32_t n_double_group_elements;
+    double c_light;
+    double overlap_cutoff;
+    double overlap_min_retained;
+    double overlap_max;
+    double negative_energy_max_ha;
+    double positive_energy_min_ha;
+    double spectral_gap_ha;
+    double spectral_gap_lower_bound_ha;
+    double maximum_eigen_residual_ha;
+    double maximum_eigen_orthogonality_defect;
+    double spinor_overlap_defect;
+    double one_body_parity_defect_ha;
+    double symmetry_leakage;
+    char basis_name[32];
+    char nuclear_model[32];
+    char projector_convention[64];
+    char one_body_operator[64];
+} aim_4c_native_span_certificate;
+
+typedef struct aim_4c_native_span {
+    aim_wfn *molecule;               /* owned AO basis and nuclear model */
+    aim_4c_spinor_span span;         /* borrowed view into the following owned arrays */
+    aim_4c_native_span_certificate certificate;
+    aim_prim_term *terms;
+    double *coefficient_re, *coefficient_im;
+    double *orbital_energies_ha;
+    int32_t *time_reverse_partner;
+    double *time_reverse_phase_re, *time_reverse_phase_im;
+    aim_sym_group spatial_group;
+    aim_sym_double_group double_group;
+} aim_4c_native_span;
+
+/* Build the complete finite-basis positive-energy subspace of the field-free
+ * one-electron Dirac operator with restricted kinetic balance. The fixed
+ * no-pair projector is the spectral projector onto that complete positive
+ * branch. This is a one-electron span generator, not a relativistic Hartree-
+ * Fock/Kohn-Sham/GASSCF iteration or a coupled-perturbed response solver.
+ * Geometry, charges and positions are in atomic units and bohr. Output must
+ * be zeroed. */
+AIM_INTERNAL int32_t aim_4c_native_span_build(
+    const aim_ctx *ctx, int32_t n_atoms, const double *nuclear_charges,
+    const double *atom_xyz_bohr, const aim_4c_native_span_options *options,
+    aim_4c_native_span *span_out);
+AIM_INTERNAL void aim_4c_native_span_free(aim_4c_native_span *span);
+/* Full finite double-group action on the positive-energy spinor columns,
+ * returned one element at a time as split-complex U[p,q]. */
+AIM_INTERNAL int32_t aim_4c_native_span_double_group_matrix(
+    const aim_4c_native_span *span, int32_t element, double *real_out,
+    double *imag_out, double *leakage_out);
 /* Exact primitive quartet integrals of H_ij = d_i d_j |r_12|, returned as
  * {xx, xy, xz, yy, yz, zz}; the Breit operator contributes one half of this
  * tensor contracted with alpha_i(1) alpha_j(2). */
