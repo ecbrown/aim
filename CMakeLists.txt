@@ -929,6 +929,7 @@ set(AIM_HOSTED_C   "${AIM_HOSTED_DIR}/aim.c")
 string(REPLACE ";" "," AIM_MODS_CSV "${AIM_MODULE_RELPATHS}")
 
 file(GLOB AIM_PUBLIC_SUBHEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/*.h")
+file(GLOB AIM_PRIVATE_HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
 
 set(AIM_HOSTED_STAMP "${AIM_HOSTED_DIR}/aim_bundle_inputs.txt")
 add_custom_command(
@@ -944,12 +945,7 @@ add_custom_command(
           "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
           "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
           ${AIM_PUBLIC_SUBHEADERS}
-          "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_fci_basis.h"
-          "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_json_internal.h"
-          "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_internal.h"
-          "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_4c_internal.h"
-          "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_wfx_internal.h"
-          "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_h5_internal.h"
+          ${AIM_PRIVATE_HEADERS}
           "${CMAKE_CURRENT_SOURCE_DIR}/tools/bundle_hosted_aim.cmake"
           ${AIM_MODULE_RELPATHS}
   COMMENT "Generating single-file ISO C17 hosted copy ${AIM_HOSTED_C}"

@@ -32,16 +32,16 @@ typedef struct aim_sym_double_group {
 
 AIM_INTERNAL int32_t aim_sym_double_group_build(const aim_sym_group *spatial, aim_sym_double_group *out);
 AIM_INTERNAL void    aim_sym_double_group_destroy(aim_sym_double_group *group);
-AIM_INTERNAL int32_t aim_sym_double_group_matrix(const aim_sym_double_group *group, int32_t element,
-                                                 double real_out[16], double imag_out[16]);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_double_group_matrix(
+    const aim_sym_double_group *group, int32_t element, double real_out[16], double imag_out[16]);
 /* The exterior-power action of a complex one-electron matrix on a selected determinant. The occupied subspace must close
  * under U and remain orthonormal within tolerance; otherwise AIM_ERR_UNSUPPORTED is returned. No spin multiplicity is
  * inferred. `occupied` contains distinct zero-based column indices, and the returned phase is det(U_occ). */
-AIM_INTERNAL int32_t aim_sym_determinant_action(int32_t dimension, const double *matrix_re, const double *matrix_im,
-                                                int32_t n_occupied, const int32_t *occupied, double tolerance,
-                                                double *phase_re, double *phase_im, double *residual_out);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_determinant_action(
+    int32_t dimension, const double *matrix_re, const double *matrix_im, int32_t n_occupied,
+    const int32_t *occupied, double tolerance, double *phase_re, double *phase_im, double *residual_out);
 /* Return the unitary part J of time reversal T = J K, where K conjugates coefficients. J is block-diagonal in the
  * large and small components, has J^2 = -I, and is not a member of aim_sym_double_group. */
-AIM_INTERNAL int32_t aim_sym_time_reversal_spinor(double real_out[16], double imag_out[16]);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_time_reversal_spinor(double real_out[16], double imag_out[16]);
 
 #endif

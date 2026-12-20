@@ -990,8 +990,8 @@ static int32_t sym_rep_ci_action_impl(
     }
     memset(c_out, 0, (size_t)n_det * sizeof(double));
     for (int32_t jout = 0; jout < n_det; ++jout) {
-        const int32_t nja = sym_rep_mask_indices(det_a[jout], n_orb, aj);
-        const int32_t njb = sym_rep_mask_indices(det_b[jout], n_orb, bj);
+        (void)sym_rep_mask_indices(det_a[jout], n_orb, aj);
+        (void)sym_rep_mask_indices(det_b[jout], n_orb, bj);
         double sum = 0.0;
         for (int32_t iin = 0; iin < n_det; ++iin) {
             const int32_t nia = sym_rep_mask_indices(det_a[iin], n_orb, aidx);

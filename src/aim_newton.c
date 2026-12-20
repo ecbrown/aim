@@ -340,7 +340,7 @@ static int32_t aim_newton_root_apply(
 }
 
 static int32_t aim_newton_root_finish(
-    int32_t status, int32_t n, const double *step, const double *residual,
+    int32_t status, int32_t n, double *step, const double *residual,
     double initial_norm, int32_t iterations, int32_t hvp_applications,
     int32_t stationary_candidate, int32_t linear_converged, int32_t least_squares_stationary,
     int32_t radius_limited, int32_t rank_deficient, aim_newton_root_report *report_out)
