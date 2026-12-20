@@ -2971,7 +2971,7 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
          (owner_channels && fd->channels->phi_fold > 1 &&
           (fd->channels->phi_fold > AIM_FLOW_WEDGE_MAX_OPS || !fd->channels->symmetry_certified ||
            !aim_basin_channel_frame_ok(fd->channels))) ||
-         (!owner_channels && !aim_basin_channel_symmetry_ok(fd->channels)))) return AIM_ERR_ARG;
+         (!owner_channels && !aim_basin_channel_symmetry_ok(fd->channels))))) return AIM_ERR_ARG;
     if (fd->channels) {
         if (!(t->N > 0.0) || !isfinite(t->N)) return AIM_ERR_ARG;
         for (int32_t ch = 0; ch < t->n_channels; ++ch) {
