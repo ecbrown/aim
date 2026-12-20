@@ -882,6 +882,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_sym_orbital.c"
   "src/aim_sym_double_group.c"
   "src/aim_sym_pairs.c"
+  "src/aim_sym_det_action.c"
 )
 
 # 1. Shared library (linked by external QC codes)
@@ -2116,6 +2117,13 @@ target_include_directories(test_sym_orbital_c PRIVATE src)
 target_compile_definitions(test_sym_orbital_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 aim_apply_c_flags(test_sym_orbital_c FALSE)
 add_test(NAME c_sym_orbital COMMAND test_sym_orbital_c)
+
+# The finite-group operation on spin-resolved GASSCF determinants is applied as block-preserving Givens and diagonal factors.
+add_executable(test_sym_det_action_c tests/test_sym_det_action.c)
+target_link_libraries(test_sym_det_action_c PRIVATE aim_static)
+target_include_directories(test_sym_det_action_c PRIVATE src)
+aim_apply_c_flags(test_sym_det_action_c FALSE)
+add_test(NAME c_sym_det_action COMMAND test_sym_det_action_c)
 
 # Symmetry item H, spinors: the double group and the representation of the point group on the Kramers spinors
 add_executable(test_sym_spinor_c tests/test_sym_spinor.c)

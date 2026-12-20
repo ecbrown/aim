@@ -1,0 +1,379 @@
+/*
+ * aim_sym_det_action.c -- factored matrix-free induced action of a real orbital operation on CI determinants
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_sym_det_action.h"
+
+#include <stdint.h>
+
+typedef struct aim_sym_det_givens {
+    int32_t p;
+    int32_t q;
+    double c;
+    double s;
+} aim_sym_det_givens;
+
+struct aim_sym_det_action_plan {
+    int32_t n_orb;
+    int32_t n_det;
+    int32_t n_givens;
+    size_t hash_cap;
+    double tol;
+    aim_sym_det_givens *givens; /* elimination order; U = H_0^T ... H_(n-1)^T D */
+    double *diag;               /* final QR diagonal, each entry exactly +1 or -1 */
+    uint32_t *det_a;
+    uint32_t *det_b;
+    uint64_t *hash_key;
+    int32_t *hash_value;        /* -1 in a free slot, otherwise the caller's determinant index */
+};
+
+static uint32_t aim_sym_det_popcount(uint32_t x)
+{
+    uint32_t n = 0;
+    while (x != 0u) {
+        x &= x - 1u;
+        ++n;
+    }
+    return n;
+}
+
+static uint64_t aim_sym_det_hash(uint64_t x)
+{
+    x ^= x >> 30;
+    x *= UINT64_C(0xbf58476d1ce4e5b9);
+    x ^= x >> 27;
+    x *= UINT64_C(0x94d049bb133111eb);
+    x ^= x >> 31;
+    return x;
+}
+
+static uint64_t aim_sym_det_key(uint32_t det_a, uint32_t det_b)
+{
+    return ((uint64_t)det_a << 32) | (uint64_t)det_b;
+}
+
+static int32_t aim_sym_det_lookup(const aim_sym_det_action_plan *plan, uint32_t det_a, uint32_t det_b)
+{
+    const uint64_t key = aim_sym_det_key(det_a, det_b);
+    const size_t mask = plan->hash_cap - 1u;
+    size_t slot = (size_t)(aim_sym_det_hash(key) & (uint64_t)mask);
+    while (plan->hash_value[slot] >= 0) {
+        if (plan->hash_key[slot] == key) return plan->hash_value[slot];
+        slot = (slot + 1u) & mask;
+    }
+    return -1;
+}
+
+static int32_t aim_sym_det_hash_insert(aim_sym_det_action_plan *plan, uint32_t det_a, uint32_t det_b, int32_t index)
+{
+    const uint64_t key = aim_sym_det_key(det_a, det_b);
+    const size_t mask = plan->hash_cap - 1u;
+    size_t slot = (size_t)(aim_sym_det_hash(key) & (uint64_t)mask);
+    while (plan->hash_value[slot] >= 0) {
+        if (plan->hash_key[slot] == key) return AIM_ERR_PARSE;
+        slot = (slot + 1u) & mask;
+    }
+    plan->hash_key[slot] = key;
+    plan->hash_value[slot] = index;
+    return AIM_OK;
+}
+
+static int32_t aim_sym_det_make_hash(aim_sym_det_action_plan *plan)
+{
+    size_t cap = 1u;
+    if ((size_t)plan->n_det > SIZE_MAX / 2u) return AIM_ERR_RANGE;
+    const size_t needed = (size_t)plan->n_det * 2u;
+    while (cap < needed) {
+        if (cap > SIZE_MAX / 2u) return AIM_ERR_RANGE;
+        cap <<= 1;
+    }
+    if (cap > SIZE_MAX / sizeof(uint64_t) || cap > SIZE_MAX / sizeof(int32_t)) return AIM_ERR_RANGE;
+    plan->hash_key = (uint64_t *)malloc(cap * sizeof(uint64_t));
+    plan->hash_value = (int32_t *)malloc(cap * sizeof(int32_t));
+    if (!plan->hash_key || !plan->hash_value) return AIM_ERR_NOMEM;
+    plan->hash_cap = cap;
+    for (size_t k = 0; k < cap; ++k) plan->hash_value[k] = -1;
+    for (int32_t i = 0; i < plan->n_det; ++i) {
+        int32_t rc = aim_sym_det_hash_insert(plan, plan->det_a[i], plan->det_b[i], i);
+        if (rc != AIM_OK) return rc;
+    }
+    return AIM_OK;
+}
+
+static uint32_t aim_sym_det_valid_mask(int32_t n_orb)
+{
+    return (n_orb == 32) ? UINT32_MAX : ((UINT32_C(1) << (uint32_t)n_orb) - UINT32_C(1));
+}
+
+static int32_t aim_sym_det_validate_inputs(
+    int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
+    const int32_t *orb_space, const double *U, double tol)
+{
+    if (n_orb < 1 || n_det < 1 || !det_a || !det_b || !U || !isfinite(tol) || tol <= 0.0 || tol > 1e-6) {
+        return AIM_ERR_ARG;
+    }
+    if (n_orb > 32) return AIM_ERR_RANGE;
+    if ((size_t)n_det > SIZE_MAX / sizeof(uint32_t)) return AIM_ERR_RANGE;
+
+    const uint32_t valid = aim_sym_det_valid_mask(n_orb);
+    for (int32_t i = 0; i < n_det; ++i) {
+        if ((det_a[i] & ~valid) != 0u || (det_b[i] & ~valid) != 0u) return AIM_ERR_RANGE;
+    }
+
+    for (int32_t r = 0; r < n_orb; ++r) {
+        for (int32_t c = 0; c < n_orb; ++c) {
+            const double x = U[(size_t)r * (size_t)n_orb + (size_t)c];
+            if (!isfinite(x)) return AIM_ERR_ARG;
+            if (orb_space && orb_space[r] != orb_space[c] && fabs(x) > tol) return AIM_ERR_UNSUPPORTED;
+        }
+    }
+
+    for (int32_t r = 0; r < n_orb; ++r) {
+        for (int32_t c = 0; c < n_orb; ++c) {
+            double dot_col = 0.0;
+            double dot_row = 0.0;
+            for (int32_t k = 0; k < n_orb; ++k) {
+                dot_col += U[(size_t)k * (size_t)n_orb + (size_t)r] *
+                           U[(size_t)k * (size_t)n_orb + (size_t)c];
+                dot_row += U[(size_t)r * (size_t)n_orb + (size_t)k] *
+                           U[(size_t)c * (size_t)n_orb + (size_t)k];
+            }
+            const double want = (r == c) ? 1.0 : 0.0;
+            if (!isfinite(dot_col) || !isfinite(dot_row) || fabs(dot_col - want) > tol || fabs(dot_row - want) > tol) {
+                return AIM_ERR_UNSUPPORTED;
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_sym_det_factorize(aim_sym_det_action_plan *plan, const int32_t *orb_space, const double *U)
+{
+    const int32_t n = plan->n_orb;
+    const size_t nn = (size_t)n * (size_t)n;
+    double *work = (double *)malloc(nn * sizeof(double));
+    if (!work) return AIM_ERR_NOMEM;
+    memcpy(work, U, nn * sizeof(double));
+
+    const size_t cap = ((size_t)n * (size_t)(n - 1)) / 2u;
+    if (cap > 0u) {
+        if (cap > SIZE_MAX / sizeof(aim_sym_det_givens)) { free(work); return AIM_ERR_RANGE; }
+        plan->givens = (aim_sym_det_givens *)malloc(cap * sizeof(aim_sym_det_givens));
+        if (!plan->givens) { free(work); return AIM_ERR_NOMEM; }
+    }
+
+    for (int32_t col = 0; col < n; ++col) {
+        for (int32_t row = n - 1; row > col; --row) {
+            if (orb_space && orb_space[row] != orb_space[col]) continue;
+            const double x = work[(size_t)col * (size_t)n + (size_t)col];
+            const double y = work[(size_t)row * (size_t)n + (size_t)col];
+            if (fabs(y) <= plan->tol) continue;
+            const double r = hypot(x, y);
+            if (!isfinite(r) || r <= DBL_MIN) { free(work); return AIM_ERR_UNSUPPORTED; }
+            const double c = x / r;
+            const double s = y / r;
+            aim_sym_det_givens *g = &plan->givens[plan->n_givens++];
+            g->p = col;
+            g->q = row;
+            g->c = c;
+            g->s = s;
+            for (int32_t k = 0; k < n; ++k) {
+                const size_t a = (size_t)col * (size_t)n + (size_t)k;
+                const size_t b = (size_t)row * (size_t)n + (size_t)k;
+                const double v0 = work[a];
+                const double v1 = work[b];
+                work[a] = c * v0 + s * v1;
+                work[b] = -s * v0 + c * v1;
+            }
+        }
+    }
+
+    const double residual_limit = plan->tol * (double)(n + 2);
+    for (int32_t r = 0; r < n; ++r) {
+        for (int32_t c = 0; c < n; ++c) {
+            if (r != c && fabs(work[(size_t)r * (size_t)n + (size_t)c]) > residual_limit) {
+                free(work);
+                return AIM_ERR_UNSUPPORTED;
+            }
+        }
+    }
+
+    plan->diag = (double *)malloc((size_t)n * sizeof(double));
+    if (!plan->diag) { free(work); return AIM_ERR_NOMEM; }
+    for (int32_t p = 0; p < n; ++p) {
+        const double d = work[(size_t)p * (size_t)n + (size_t)p];
+        if (!isfinite(d) || fabs(fabs(d) - 1.0) > residual_limit) {
+            free(work);
+            return AIM_ERR_UNSUPPORTED;
+        }
+        plan->diag[p] = (d < 0.0) ? -1.0 : 1.0;
+    }
+    free(work);
+    return AIM_OK;
+}
+
+static int32_t aim_sym_det_validate_partners(const aim_sym_det_action_plan *plan)
+{
+    for (int32_t f = 0; f < plan->n_givens; ++f) {
+        const aim_sym_det_givens *g = &plan->givens[f];
+        const uint32_t bp = UINT32_C(1) << (uint32_t)g->p;
+        const uint32_t bq = UINT32_C(1) << (uint32_t)g->q;
+        for (int32_t i = 0; i < plan->n_det; ++i) {
+            const uint32_t a = plan->det_a[i];
+            const uint32_t b = plan->det_b[i];
+            if ((a & bp) != 0u && (a & bq) == 0u) {
+                if (aim_sym_det_lookup(plan, a ^ bp ^ bq, b) < 0) return AIM_ERR_UNSUPPORTED;
+            }
+            if ((b & bp) != 0u && (b & bq) == 0u) {
+                if (aim_sym_det_lookup(plan, a, b ^ bp ^ bq) < 0) return AIM_ERR_UNSUPPORTED;
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_sym_det_action_plan_create(
+    int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
+    const int32_t *orb_space, const double *U, double tol, aim_sym_det_action_plan **plan_out)
+{
+    if (!plan_out) return AIM_ERR_ARG;
+    *plan_out = NULL;
+    int32_t rc = aim_sym_det_validate_inputs(n_orb, n_det, det_a, det_b, orb_space, U, tol);
+    if (rc != AIM_OK) return rc;
+
+    aim_sym_det_action_plan *plan = (aim_sym_det_action_plan *)calloc(1u, sizeof(*plan));
+    if (!plan) return AIM_ERR_NOMEM;
+    plan->n_orb = n_orb;
+    plan->n_det = n_det;
+    plan->tol = tol;
+    plan->det_a = (uint32_t *)malloc((size_t)n_det * sizeof(uint32_t));
+    plan->det_b = (uint32_t *)malloc((size_t)n_det * sizeof(uint32_t));
+    if (!plan->det_a || !plan->det_b) {
+        aim_sym_det_action_plan_destroy(plan);
+        return AIM_ERR_NOMEM;
+    }
+    memcpy(plan->det_a, det_a, (size_t)n_det * sizeof(uint32_t));
+    memcpy(plan->det_b, det_b, (size_t)n_det * sizeof(uint32_t));
+
+    rc = aim_sym_det_make_hash(plan);
+    if (rc == AIM_OK) rc = aim_sym_det_factorize(plan, orb_space, U);
+    if (rc == AIM_OK) rc = aim_sym_det_validate_partners(plan);
+    if (rc != AIM_OK) {
+        aim_sym_det_action_plan_destroy(plan);
+        return rc;
+    }
+    *plan_out = plan;
+    return AIM_OK;
+}
+
+static uint32_t aim_sym_det_between_mask(int32_t p, int32_t q)
+{
+    if (q <= p + 1) return 0u;
+    const uint32_t high = (UINT32_C(1) << (uint32_t)q) - UINT32_C(1);
+    const uint32_t low = (UINT32_C(1) << (uint32_t)(p + 1)) - UINT32_C(1);
+    return high & ~low;
+}
+
+static void aim_sym_det_build_partner_map(
+    const aim_sym_det_action_plan *plan, const aim_sym_det_givens *g, int32_t spin, int32_t *partner)
+{
+    const uint32_t bp = UINT32_C(1) << (uint32_t)g->p;
+    const uint32_t bq = UINT32_C(1) << (uint32_t)g->q;
+    for (int32_t i = 0; i < plan->n_det; ++i) {
+        const uint32_t a = plan->det_a[i];
+        const uint32_t b = plan->det_b[i];
+        const uint32_t occ = (spin == 0) ? a : b;
+        if ((occ & bp) != 0u && (occ & bq) == 0u) {
+            const int32_t j = (spin == 0) ? aim_sym_det_lookup(plan, a ^ bp ^ bq, b)
+                                          : aim_sym_det_lookup(plan, a, b ^ bp ^ bq);
+            partner[i] = j;
+        } else {
+            partner[i] = -1;
+        }
+    }
+}
+
+static void aim_sym_det_apply_spin_givens(
+    const aim_sym_det_action_plan *plan, const aim_sym_det_givens *g, int32_t spin,
+    const int32_t *partner, int32_t n_vec, double *out)
+{
+    const uint32_t between = aim_sym_det_between_mask(g->p, g->q);
+    const double minus_s = -g->s;
+    for (int32_t i = 0; i < plan->n_det; ++i) {
+        const int32_t j = partner[i];
+        if (j < 0) continue;
+        const uint32_t occ = (spin == 0) ? plan->det_a[i] : plan->det_b[i];
+        const double phase = (aim_sym_det_popcount(occ & between) & 1u) ? -1.0 : 1.0;
+        for (int32_t root = 0; root < n_vec; ++root) {
+            const size_t base = (size_t)root * (size_t)plan->n_det;
+            const double x = out[base + (size_t)i]; /* p occupied, q empty */
+            const double y = out[base + (size_t)j]; /* p empty, q occupied */
+            out[base + (size_t)i] = g->c * x + minus_s * phase * y;
+            out[base + (size_t)j] = g->s * phase * x + g->c * y;
+        }
+    }
+}
+
+AIM_INTERNAL int32_t aim_sym_det_action_plan_apply(
+    const aim_sym_det_action_plan *plan, int32_t n_vec, const double *in_root_major, double *out_root_major)
+{
+    if (!plan || n_vec < 1 || !in_root_major || !out_root_major) return AIM_ERR_ARG;
+    const size_t n_det = (size_t)plan->n_det;
+    if ((size_t)n_vec > SIZE_MAX / n_det) return AIM_ERR_RANGE;
+    const size_t n_values = (size_t)n_vec * n_det;
+    if (n_values > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    if (n_det > SIZE_MAX / sizeof(int32_t)) return AIM_ERR_RANGE;
+    int32_t *partner = (int32_t *)malloc(n_det * sizeof(int32_t));
+    if (!partner) return AIM_ERR_NOMEM;
+    memmove(out_root_major, in_root_major, n_values * sizeof(double));
+
+    for (int32_t root = 0; root < n_vec; ++root) {
+        const size_t base = (size_t)root * n_det;
+        for (int32_t i = 0; i < plan->n_det; ++i) {
+            double phase = 1.0;
+            uint32_t a = plan->det_a[i];
+            uint32_t b = plan->det_b[i];
+            while (a != 0u) {
+                const uint32_t bit = a & (uint32_t)(0u - a);
+                const int32_t p = (int32_t)aim_sym_det_popcount(bit - 1u);
+                phase *= plan->diag[p];
+                a &= a - 1u;
+            }
+            while (b != 0u) {
+                const uint32_t bit = b & (uint32_t)(0u - b);
+                const int32_t p = (int32_t)aim_sym_det_popcount(bit - 1u);
+                phase *= plan->diag[p];
+                b &= b - 1u;
+            }
+            out_root_major[base + (size_t)i] *= phase;
+        }
+    }
+
+    /* The elimination list is stored in left-multiplication order. U = H_0^T ... H_(m-1)^T D, so a vector sees
+     * D first, then the transposed Givens factors in reverse elimination order. */
+    for (int32_t f = plan->n_givens - 1; f >= 0; --f) {
+        const aim_sym_det_givens *g = &plan->givens[f];
+        aim_sym_det_build_partner_map(plan, g, 0, partner);
+        aim_sym_det_apply_spin_givens(plan, g, 0, partner, n_vec, out_root_major);
+        aim_sym_det_build_partner_map(plan, g, 1, partner);
+        aim_sym_det_apply_spin_givens(plan, g, 1, partner, n_vec, out_root_major);
+    }
+
+    free(partner);
+    return AIM_OK;
+}
+
+AIM_INTERNAL void aim_sym_det_action_plan_destroy(aim_sym_det_action_plan *plan)
+{
+    if (!plan) return;
+    free(plan->givens);
+    free(plan->diag);
+    free(plan->det_a);
+    free(plan->det_b);
+    free(plan->hash_key);
+    free(plan->hash_value);
+    free(plan);
+}
