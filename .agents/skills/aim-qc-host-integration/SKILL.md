@@ -9,6 +9,8 @@ description: Build, maintain, and synchronize external quantum chemistry host in
 
 Each external quantum chemistry host integration lives on branch `aim` and exports state-specific densities/wavefunctions cleanly without modifying host physics defaults:
 
+- **Independent deliverables:** Maintain separately reviewable WFX interoperability, efficient AIM-H5 export, and optional in-process integration. Qualify each against the native state, with individual receipts and pinned AIM and host revisions. Update the host's own documentation for the exports and integration. Follow the independent-deliverable and licensing boundaries in [HOST_SYNC_SPEC.md](../../../HOST_SYNC_SPEC.md#independent-host-deliverables).
+
 - **Containers:** Prefer `.aimh5` (`aim_h5` v1.0 schema: `/wavefunction`, `/integrals`, optional `/spacetime`) or `.wfx` with state-specific 1-RDM, `<Active 2-RDMs>`, `<SA-GASSCF>` / state-averaged metadata, four-component quaternion/Kramers spinors, or multicomponent nuclear-electronic (`MC-AIM`) particle blocks.
 - **No extension collisions:** Never overwrite host `<job>.h5` checkpoint files; write `<job>.in.aimh5` and `<job>.out.aimh5`.
 - **Rank-1 vs active 2-RDM:** Inactive doubly occupied orbitals and state-specific MO 1-RDM eigenvectors with eigenvalues below machine noise are canonicalized inside `libaim`; active space 2-RDMs preserve exact determinant/cumulant structure.

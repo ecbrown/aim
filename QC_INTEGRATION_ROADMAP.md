@@ -24,17 +24,20 @@ AIM 0.0.1 is a standalone release. AIM 0.0.2 is the core release of the library 
 | [CP2K](https://www.cp2k.org/) | `QS/regtest-aim/h2p_asym.inp`, a molecular GAPW calculation of H₂⁺. | Compare WFX and AIM-H5 readback, verify the one-electron density and regional closure, and record the native energy and its functional. Use matched positions, velocities, and native fields for the later trajectory comparison. |
 | [Psi4](https://github.com/psi4/psi4) | Start with an H₂ FCI root in a small basis, then qualify a coupled-cluster density. | Export WFX from the chosen native 1-RDM or its natural orbitals and occupations. Preserve its relaxation convention, orbital ordering and metric. Check it against the solver's pointwise density. |
 
-## Two ways to run AIM
+## Three host integration deliverables
 
-- **Standalone and archival (`aim_h5`-first).** Write [`aim_h5 v1.0`](CONVENTIONS.md#48-aim-hdf5-format-aim_h5-v10-default-h5-aim_h5-permitted) (`.aimh5`) as the primary single-file binary project container alongside [AIM-WFX-3.0](CONVENTIONS.md) (`.wfx`) as its lossless text companion / non-HDF5 fallback. Store the solver input, native checkpoint, state identity, unfurled basis, `/integrals`, exported field, and `/aim` topology/basins/BIE results together.
+- **WFX export.** Support standard WFX interoperability with AIM and other AIM/QTAIM programs and document the optional [AIM-WFX-3.0](CONVENTIONS.md) extensions. Verify the representable native state and the exported density independently of any libaim integration.
+- **Standalone and archival (`aim_h5`-first).** Write [`aim_h5 v1.0`](CONVENTIONS.md#48-aim-hdf5-format-aim_h5-v10-default-h5-aim_h5-permitted) (`.aimh5`) as the efficient binary project container, with WFX as a text companion on its representable domain. Preserve the solver input, native checkpoint, state identity, unfurled basis, `/integrals`, exported field, and `/aim` topology/basins/BIE results. Use a distinct `.aimh5` path and retain the native checkpoint.
   For real-space and plane-wave solvers, preserve the native numerical field with its mesh, units and boundary
   conditions. Report any Gaussian WFX conversion separately with measured representation errors.
-- **In process.** Link the solver to the [C17 ABI](include/AIM.h) through shared or static libaim, or build the
+- **In-process integration and host documentation.** Link the solver to the [C17 ABI](include/AIM.h) through shared or static libaim, or build the
   generated C17 hosted copy in the host. Gaussian and spinor adapters can pass supported native data directly to
   `aim_wfn_create_gto` or `aim_wfn_create_raw_prims` and run the C analysis without file or Python I/O.
   `aim_wfn_write_wfx3` can serialize a compatible handle. A native numerical density can supply the
   `aim_density_source` callback for molecular critical-point search. Qualify periodic grids, basin integration
   and spacetime observables against their own boundary and field requirements.
+
+Review, qualify and document each deliverable separately in the relevant host repository under its terms. Preserve the host's own build and physics defaults, upstream license and notices. Publish installation, options, examples and supported methods in the host's documentation. Coordinate the revisions and acceptance evidence with AIM according to [HOST_SYNC_SPEC.md](HOST_SYNC_SPEC.md#independent-host-deliverables).
 
 ## State verification
 

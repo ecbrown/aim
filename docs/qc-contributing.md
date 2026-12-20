@@ -2,6 +2,8 @@
 
 These integration workflows are previews in the 0.0.2 core release; host qualification comes after the core releases: ChronusQ first, then LSDalton, the other hosts later.
 
+Contributions can independently improve the host's WFX interoperability, its AIM-H5 binary export, or its optional in-process AIM integration. Keep host changes and corresponding documentation in the host repository, and AIM core changes in the AIM repository. Preserve each project's license and notices and record the exact revisions and tests for each deliverable as specified in [HOST_SYNC_SPEC.md](../HOST_SYNC_SPEC.md#independent-host-deliverables).
+
 Pick a row, copy its two commands, and run them from a terminal. Use a fresh directory and a regular user account. Git, CMake, HDF5 development files, and a C compiler are needed. Each host may also need its usual compilers and libraries. Install those from the listed upstream instructions. The runner clones the corresponding `ecbrown` host fork with full Git history, checks out its `aim` branch, and records both Git revisions. You need a forge account only when sending back a patch.
 
 | Host | Copy these commands | Host prerequisites and native test entry point |
