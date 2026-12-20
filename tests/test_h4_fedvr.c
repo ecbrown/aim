@@ -625,7 +625,7 @@ static void check_compact_h4_physical_ladder(aim_ctx *ctx)
     }
 }
 
-static void check_tetrahedral_projection(aim_ctx *ctx)
+static void check_tetrahedral_projection(aim_ctx *ctx, int include_packet)
 {
     const double compact_scale_a = 2.0;
     const double s = 1.0 / (2.0 * sqrt(2.0));
@@ -722,7 +722,7 @@ static void check_tetrahedral_projection(aim_ctx *ctx)
            compact_scale_a, electronic, nuclear_repulsion, total, electronic_derivative,
            total_derivative, dilation_gram,
            sto3g_electronic_reference, sto3g_total_reference);
-    check_physical_scaled_packet(space);
+    if (include_packet) check_physical_scaled_packet(space);
     aim_h4_fedvr_space_destroy(space);
     double broken[12];
     memcpy(broken, centre, sizeof(broken));
@@ -737,19 +737,23 @@ int main(int argc, char **argv)
 {
     const int ladder = argc == 2 && strcmp(argv[1], "ladder") == 0;
     const int physical = argc == 2 && strcmp(argv[1], "physical") == 0;
-    if (argc > 2 || (argc == 2 && !ladder && !physical)) {
-        fprintf(stderr, "usage: %s [ladder|physical]\n", argv[0]);
+    const int packet = argc == 2 && strcmp(argv[1], "packet") == 0;
+    if (argc > 2 || (argc == 2 && !ladder && !physical && !packet)) {
+        fprintf(stderr, "usage: %s [ladder|physical|packet]\n", argv[0]);
         return 2;
     }
     if (aim_test_experimental_skipped("H4 adaptive Td spectral Galerkin channel; set AIM_RUN_EXPERIMENTAL=1 to run"))
         return aim_test_status(0);
-    if (ladder || physical) {
+    if (ladder || physical || packet) {
         const char *run_ladder = getenv("AIM_RUN_H4_LADDER");
         const char *run_physical = getenv("AIM_RUN_H4_PHYSICAL_LADDER");
-        const char *gate = physical ? run_physical : run_ladder;
+        const char *run_packet = getenv("AIM_RUN_H4_PACKET");
+        const char *gate = physical ? run_physical : (packet ? run_packet : run_ladder);
         if (!gate || strcmp(gate, "1") != 0) {
-            aim_test_skip(physical ? "compact H4 physical scale ladder requires AIM_RUN_H4_PHYSICAL_LADDER=1"
-                                   : "hydrogenic h/p Ritz ladder requires AIM_RUN_H4_LADDER=1");
+            const char *message = "hydrogenic h/p Ritz ladder requires AIM_RUN_H4_LADDER=1";
+            if (physical) message = "compact H4 physical scale ladder requires AIM_RUN_H4_PHYSICAL_LADDER=1";
+            else if (packet) message = "adaptive H4 physical packet requires AIM_RUN_H4_PACKET=1";
+            aim_test_skip(message);
             return aim_test_status(0);
         }
     }
@@ -761,9 +765,10 @@ int main(int argc, char **argv)
     }
     if (ladder) check_hydrogenic_ritz_ladder(ctx);
     else if (physical) check_compact_h4_physical_ladder(ctx);
+    else if (packet) check_tetrahedral_projection(ctx, 1);
     else {
         check_single_coulomb(ctx);
-        check_tetrahedral_projection(ctx);
+        check_tetrahedral_projection(ctx, 0);
     }
     aim_ctx_destroy(ctx);
     return aim_test_status(failed ? 1 : 0);
