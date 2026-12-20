@@ -6,13 +6,15 @@
  */
 
 #include "aim_h5_internal.h"
+#include "aim_4c_internal.h"
 
 #ifdef AIM_HAVE_HDF5
 
 enum {
     AIM_H5_BIE_PARTITION_SELECT_AUTO = 0,
     AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY = 1,
-    AIM_H5_BIE_PARTITION_SELECT_TOPOLOGICAL_COMPONENT_SUM = 2
+    AIM_H5_BIE_PARTITION_SELECT_TOPOLOGICAL_COMPONENT_SUM = 2,
+    AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_FIELD = 3
 };
 
 static int32_t aim_h5_bie_partition_selection(const aim_ctx *ctx)
@@ -222,9 +224,212 @@ int32_t aim_h5_read_4c_energy_operator(const char *h5_path, uint32_t *operator_o
             if (aim_h5_h5_get_str_scalar(group, field, label, sizeof(label)))
                 *operator_out = aim_h5_4c_operator_flag(label);
             rc = *operator_out ? AIM_OK : AIM_ERR_PARSE;
+        } else {
+            char cnb_bie[8];
+            hid_t gbie = aim_h5_h5_group_open_opt(
+                group, aim_h5_compat_name(group, "bie", cnb_bie, sizeof(cnb_bie)));
+            hid_t gfield = gbie >= 0 ? aim_h5_h5_group_open_opt(
+                gbie, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD) : -1;
+            if (gfield >= 0) {
+                char label[32];
+                if (aim_h5_h5_get_str_scalar(gfield, "operator", label, sizeof(label)))
+                    *operator_out = aim_h5_4c_operator_flag(label);
+                rc = *operator_out ? AIM_OK : AIM_ERR_PARSE;
+                H5Gclose(gfield);
+            }
+            if (gbie >= 0) H5Gclose(gbie);
         }
     }
     aim_h5_close_mol_handles(fid, mol, close_mol, group);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
+int32_t aim_h5_read_4c_field_record(const char *h5_path, aim_h5_4c_field_record *out)
+{
+    static const char *const value_names[AIM_H5_4C_FIELD_VALUE_COUNT] = {
+        "N", "T_dirac_signed", "V_ne_endpoint", "V_ne_field", "C_endpoint", "C_volume",
+        "G_endpoint", "G_volume", "R_endpoint", "R_volume", "Breit_endpoint", "Breit_volume"
+    };
+    static const char *const host_names[4] = {
+        "native_host_one_electron", "native_host_nuclear_repulsion",
+        "native_host_two_electron", "native_host_small_small_model"
+    };
+    static const char *const aim_names[4] = {
+        "native_aim_one_electron", "native_aim_nuclear_repulsion",
+        "native_aim_two_electron", "native_aim_small_small_model"
+    };
+    static const char *const residual_names[4] = {
+        "native_host_minus_aim_one_electron", "native_host_minus_aim_nuclear_repulsion",
+        "native_host_minus_aim_two_electron", "native_host_minus_aim_small_small_model"
+    };
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    for (int32_t k = 0; k < AIM_H5_4C_FIELD_VALUE_COUNT; ++k) {
+        out->value[k] = NAN;
+        out->error[k] = NAN;
+    }
+    for (int32_t k = 0; k < 4; ++k) {
+        out->native_host_terms[k] = NAN;
+        out->native_aim_terms[k] = NAN;
+        out->native_host_minus_aim[k] = NAN;
+    }
+    if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0; int32_t open_rc = AIM_ERR_IO;
+    hid_t g_aim = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &open_rc);
+    int32_t rc = open_rc;
+    if (g_aim >= 0) {
+        char cnb_bie[8];
+        hid_t g_bie = aim_h5_h5_group_open_opt(
+            g_aim, aim_h5_compat_name(g_aim, "bie", cnb_bie, sizeof(cnb_bie)));
+        hid_t g_field = g_bie >= 0
+            ? aim_h5_h5_group_open_opt(g_bie, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD) : -1;
+        hid_t g_selector = aim_h5_h5_group_open_opt(g_aim, "selector");
+        rc = g_field >= 0 ? AIM_ERR_PARSE : AIM_ERR_UNSUPPORTED;
+        if (g_field >= 0) {
+            int ok = g_selector >= 0;
+            ok = ok && aim_h5_h5_get_str_scalar(g_field, "operator", out->operator_name,
+                                                sizeof(out->operator_name));
+            out->operator_flag = aim_h5_4c_operator_flag(out->operator_name);
+            ok = ok && out->operator_flag != 0 &&
+                 aim_h5_h5_get_str_scalar(g_selector, "effective_id", out->selector_effective_id,
+                                          sizeof(out->selector_effective_id)) &&
+                 aim_h5_h5_get_str_scalar(g_selector, "representation_id", out->selector_representation_id,
+                                          sizeof(out->selector_representation_id)) &&
+                 aim_h5_h5_get_str_scalar(g_field, "kinetic", out->kinetic, sizeof(out->kinetic)) &&
+                 aim_h5_h5_get_str_scalar(g_field, "kinetic_convention", out->kinetic_convention,
+                                          sizeof(out->kinetic_convention)) &&
+                 aim_h5_h5_get_str_scalar(g_field, "state_density_kind", out->density_kind,
+                                          sizeof(out->density_kind)) &&
+                 aim_h5_h5_get_str_scalar(g_field, "method", out->method, sizeof(out->method)) &&
+                 aim_h5_h5_get_str_scalar(g_field, "error_estimate_method", out->error_estimate_method,
+                                          sizeof(out->error_estimate_method)) &&
+                 aim_h5_h5_get_str_scalar(g_field, "aom_status", out->aom_status, sizeof(out->aom_status)) &&
+                 aim_h5_h5_get_str_scalar(g_field, "aom_reason", out->aom_reason, sizeof(out->aom_reason)) &&
+                 aim_h5_h5_get_str_scalar(g_field, "regional_K2_status", out->regional_K2_status,
+                                          sizeof(out->regional_K2_status)) &&
+                 aim_h5_h5_get_str_scalar(g_field, "J0_selector_M1_status", out->J0_selector_M1_status,
+                                          sizeof(out->J0_selector_M1_status));
+            struct { const char *name; int32_t *value; } i32_fields[] = {
+                {"selected_wfx_state", &out->selected_wfx_state}, {"source_root", &out->source_root},
+                {"source_symmetry", &out->source_symmetry}, {"closure_verified", &out->closure_verified},
+                {"error_estimate_certified", &out->error_estimate_certified},
+                {"radial_order", &out->radial_order}, {"angular_points", &out->angular_points},
+                {"spherical_radial", &out->spherical_radial}, {"native_status", &out->native_status},
+                {"native_state_matches", &out->native_state_matches}
+            };
+            for (size_t k = 0; ok && k < sizeof(i32_fields) / sizeof(i32_fields[0]); ++k)
+                ok = aim_h5_h5_get_i32_scalar(g_field, i32_fields[k].name, i32_fields[k].value);
+            if (ok) {
+                ok = aim_h5_h5_get_i32_scalar(g_selector, "marks_met", &out->selector_marks_met);
+            }
+            if (ok) {
+                size_t n_marks = 0;
+                int32_t *marks = aim_h5_h5_read_i32_all(g_selector, "registry_marks", NULL, NULL, &n_marks);
+                if (!marks || n_marks != 5) ok = 0;
+                else memcpy(out->selector_registry_marks, marks, sizeof(out->selector_registry_marks));
+                free(marks);
+            }
+            struct { const char *name; double *value; } f64_fields[] = {
+                {"electron_count", &out->electron_count}, {"rdm_trace", &out->rdm_trace},
+                {"reference_N", &out->reference_N}, {"reference_T_dirac", &out->reference_T_dirac},
+                {"reference_V_ne", &out->reference_V_ne},
+                {"reference_E_coulomb", &out->reference_E_coulomb},
+                {"reference_E_dcg", &out->reference_E_dcg}, {"reference_E_dcb", &out->reference_E_dcb},
+                {"E_coulomb", &out->field_E_coulomb}, {"E_dcg", &out->field_E_dcg},
+                {"E_dcb", &out->field_E_dcb}
+            };
+            for (size_t k = 0; ok && k < sizeof(f64_fields) / sizeof(f64_fields[0]); ++k)
+                ok = aim_h5_h5_get_f64_scalar(g_field, f64_fields[k].name, f64_fields[k].value);
+            ok = ok && aim_h5_h5_get_i64_scalar(g_field, "n_points", &out->n_points);
+            /* reference_dipole is stored as one length-3 vector. */
+            if (ok) {
+                size_t n_dipole = 0;
+                double *dipole = aim_h5_h5_read_f64_all(g_field, "reference_dipole", NULL, NULL, &n_dipole);
+                if (!dipole || n_dipole != 3) ok = 0;
+                else memcpy(out->reference_dipole, dipole, sizeof(out->reference_dipole));
+                free(dipole);
+            }
+            for (int32_t k = 0; ok && k < AIM_H5_4C_FIELD_VALUE_COUNT; ++k) {
+                char error_name[64];
+                const int n = snprintf(error_name, sizeof(error_name), "successive_error_%s", value_names[k]);
+                ok = n > 0 && (size_t)n < sizeof(error_name) &&
+                     aim_h5_h5_get_f64_scalar(g_field, value_names[k], &out->value[k]) &&
+                     aim_h5_h5_get_f64_scalar(g_field, error_name, &out->error[k]);
+            }
+            for (int32_t k = 0; ok && k < 4; ++k) {
+                ok = aim_h5_h5_get_f64_scalar(g_field, host_names[k], &out->native_host_terms[k]) &&
+                     aim_h5_h5_get_f64_scalar(g_field, aim_names[k], &out->native_aim_terms[k]) &&
+                     aim_h5_h5_get_f64_scalar(g_field, residual_names[k], &out->native_host_minus_aim[k]);
+            }
+            if (!ok || !out->density_kind[0] || out->selected_wfx_state < 0 ||
+                !isfinite(out->electron_count) || !(out->electron_count > 0.0) ||
+                !isfinite(out->rdm_trace) || fabs(out->electron_count - out->rdm_trace) > 1e-6 ||
+                out->closure_verified != 1 || out->error_estimate_certified != 0 ||
+                out->radial_order <= 0 || out->angular_points < 0 || out->n_points <= 0 ||
+                out->selector_marks_met < 0 || out->selector_marks_met > 5 ||
+                (out->spherical_radial != 0 && out->spherical_radial != 1) ||
+                !isfinite(out->reference_N) || !isfinite(out->reference_T_dirac) ||
+                !isfinite(out->reference_V_ne) || !isfinite(out->reference_E_coulomb) ||
+                !isfinite(out->reference_E_dcg) || !isfinite(out->reference_E_dcb) ||
+                !isfinite(out->field_E_coulomb) || !isfinite(out->field_E_dcg) ||
+                !isfinite(out->field_E_dcb) ||
+                strcmp(out->kinetic, "signed_rest_subtracted_Dirac") != 0 ||
+                strcmp(out->selector_effective_id, "J0_space") != 0 ||
+                strcmp(out->selector_representation_id, "dirac_4c") != 0 ||
+                out->selector_registry_marks[0] != AIM_MARK_OPEN ||
+                strcmp(out->kinetic_convention, "signed_rest_subtracted_Dirac") != 0 ||
+                strcmp(out->method, "compactified_radial_positive_lebedev_successive_rule_v1") != 0 ||
+                strcmp(out->error_estimate_method, "absolute difference between successive radial/angular rules") != 0 ||
+                strcmp(out->aom_status, "omitted") != 0 || !out->aom_reason[0] ||
+                strcmp(out->regional_K2_status, "open") != 0 ||
+                strcmp(out->J0_selector_M1_status, "open") != 0) {
+                rc = AIM_ERR_PARSE;
+            } else {
+                rc = AIM_OK;
+                for (int32_t k = 0; k < 5; ++k) {
+                    if (out->selector_registry_marks[k] < AIM_MARK_NO ||
+                        out->selector_registry_marks[k] > AIM_MARK_OPEN) rc = AIM_ERR_PARSE;
+                }
+                for (int32_t k = 0; k < 3; ++k) {
+                    if (!isfinite(out->reference_dipole[k])) rc = AIM_ERR_PARSE;
+                }
+                for (int32_t k = 0; k < AIM_H5_4C_FIELD_VALUE_COUNT; ++k) {
+                    if (!isfinite(out->value[k]) || !isfinite(out->error[k]) || out->error[k] < 0.0) rc = AIM_ERR_PARSE;
+                }
+                if (out->native_status == 1) {
+                    if (out->native_state_matches != 1) rc = AIM_ERR_PARSE;
+                    for (int32_t k = 0; k < 4; ++k) {
+                        const double scale = fmax(1.0, fmax(fabs(out->native_host_terms[k]),
+                                                           fabs(out->native_aim_terms[k])));
+                        if (!isfinite(out->native_host_terms[k]) || !isfinite(out->native_aim_terms[k]) ||
+                            !isfinite(out->native_host_minus_aim[k]) ||
+                            fabs(out->native_host_minus_aim[k] -
+                                 (out->native_host_terms[k] - out->native_aim_terms[k])) >
+                                1e-12 + 64.0 * DBL_EPSILON * scale ||
+                            fabs(out->native_host_minus_aim[k]) > 1e-6) rc = AIM_ERR_PARSE;
+                    }
+                } else if (out->native_status == 0) {
+                    if (out->native_state_matches != -1) rc = AIM_ERR_PARSE;
+                    for (int32_t k = 0; k < 4; ++k) {
+                        if (!isnan(out->native_host_terms[k]) || !isnan(out->native_aim_terms[k]) ||
+                            !isnan(out->native_host_minus_aim[k])) rc = AIM_ERR_PARSE;
+                    }
+                } else {
+                    rc = AIM_ERR_PARSE;
+                }
+            }
+            H5Gclose(g_field);
+        }
+        if (g_selector >= 0) H5Gclose(g_selector);
+        if (g_bie >= 0) H5Gclose(g_bie);
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
     return rc;
@@ -3165,6 +3370,364 @@ static int32_t aim_h5_write_4c_native_bie(
     return rc;
 }
 
+typedef struct aim_h5_4c_field_diagnostics {
+    const char *operator_name;
+    int32_t selected_wfx_state;
+    char density_kind[64];
+    int32_t source_root;
+    int32_t source_symmetry;
+    double electron_count;
+    double rdm_trace;
+    double reference_N;
+    double reference_T_dirac;
+    double reference_V_ne;
+    double reference_dipole[3];
+    double reference_E_coulomb;
+    double reference_E_dcg;
+    double reference_E_dcb;
+    double field_E_coulomb;
+    double field_E_dcg;
+    double field_E_dcb;
+    int32_t native_status;
+    int32_t native_state_matches;
+    double native_host_terms[4];
+    double native_aim_terms[4];
+    double native_host_minus_aim[4];
+    double breit_decomposition_residual;
+    double field_minus_aim_one_electron;
+    double field_minus_aim_two_electron;
+    double field_minus_aim_total;
+    int32_t closure_verified;
+} aim_h5_4c_field_diagnostics;
+
+static int aim_h5_4c_field_value_matches(double got, double reference, double error)
+{
+    return isfinite(got) && isfinite(reference) && isfinite(error) && error >= 0.0 &&
+           fabs(got - reference) <= 5e-8 + 8.0 * error;
+}
+
+static int aim_h5_4c_field_native_manifest_matches_state(
+    const aim_wfx_4c_density *density, double host_terms_out[4])
+{
+    if (!density || !host_terms_out || density->n_native_terms <= 0 || !density->native_term_names ||
+        !density->native_term_values || density->native_term_stride <= 0) return 0;
+    double one = NAN, nuclear = NAN, two = NAN, model = 0.0, total = NAN;
+    int has_one = 0, has_nuclear = 0, has_two = 0, has_model = 0, has_total = 0;
+    for (int32_t k = 0; k < density->n_native_terms; ++k) {
+        const char *name = density->native_term_names + (size_t)k * density->native_term_stride;
+        const double value = density->native_term_values[k];
+        if (!isfinite(value)) return 0;
+        double *destination = NULL;
+        int *present = NULL;
+        if (strcmp(name, "one_electron") == 0) { destination = &one; present = &has_one; }
+        else if (strcmp(name, "nuclear_repulsion") == 0) { destination = &nuclear; present = &has_nuclear; }
+        else if (strcmp(name, "two_electron") == 0) { destination = &two; present = &has_two; }
+        else if (strcmp(name, "small_small_model") == 0) { destination = &model; present = &has_model; }
+        else if (strcmp(name, "total") == 0) { destination = &total; present = &has_total; }
+        else if (value != 0.0) return 0;
+        if (destination) {
+            if (*present) return 0;
+            *destination = value;
+            *present = 1;
+        }
+    }
+    if (!has_one || !has_nuclear || !has_two || !has_total || (has_model && model != 0.0)) return 0;
+    const double state_energy = isfinite(density->state_energy) ? density->state_energy : density->total_energy;
+    const double sum = one + nuclear + two + model;
+    if (!isfinite(state_energy) || fabs(total - state_energy) > 1e-8 * fmax(1.0, fabs(state_energy)) ||
+        fabs(sum - total) > 1e-6) return 0;
+    host_terms_out[0] = one;
+    host_terms_out[1] = nuclear;
+    host_terms_out[2] = two;
+    host_terms_out[3] = model;
+    return 1;
+}
+
+static int32_t aim_h5_4c_field_native_scope(
+    aim_ctx *ctx, const aim_wfx_4c_density *density, uint32_t source_op,
+    double native_host_terms_out[4], double native_aim_terms_out[4], double native_residual_out[4])
+{
+    if (!ctx || !density || !native_host_terms_out || !native_aim_terms_out || !native_residual_out)
+        return AIM_ERR_ARG;
+    for (int32_t k = 0; k < 4; ++k) {
+        native_host_terms_out[k] = NAN;
+        native_aim_terms_out[k] = NAN;
+        native_residual_out[k] = NAN;
+    }
+    if (density->rdm_trace <= 1.0 + 1e-8) return AIM_OK;
+    const int32_t expected_gaunt = source_op == AIM_4C_BIE_COULOMB ? 0 : 1;
+    if (!density->native_op_has_classes || density->native_op_classes[0] != 1 ||
+        density->native_op_classes[1] != 1 || density->native_op_classes[2] != 1 ||
+        density->native_op_classes[3] != expected_gaunt || strcmp(density->native_ss_model, "NONE") != 0 ||
+        density->native_two_electron_approximation_present)
+        return AIM_ERR_UNSUPPORTED;
+    if (!aim_h5_4c_field_native_manifest_matches_state(density, native_host_terms_out))
+        return AIM_ERR_UNSUPPORTED;
+    const int32_t rc = aim_4c_mol_ref_native_terms(ctx, density, native_aim_terms_out);
+    if (rc != AIM_OK) return rc;
+    for (int32_t k = 0; k < 4; ++k) {
+        if (!isfinite(native_host_terms_out[k]) || !isfinite(native_aim_terms_out[k])) return AIM_ERR_PARSE;
+        native_residual_out[k] = native_host_terms_out[k] - native_aim_terms_out[k];
+        if (fabs(native_residual_out[k]) > 1e-6) return AIM_ERR_CONVERGE;
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_h5_4c_field_prepare(
+    aim_ctx *ctx, const aim_wfx_4c_density *density, uint32_t source_op,
+    const aim_4c_allspace_field_result *field, const double native_host_terms[4],
+    const double native_aim_terms[4], const double native_host_minus_aim[4],
+    int32_t native_status, int32_t native_state_matches,
+    aim_h5_4c_field_diagnostics *diag, double *selected_energy_out)
+{
+    if (!ctx || !density || !field || !native_host_terms || !native_aim_terms || !native_host_minus_aim ||
+        !diag || !selected_energy_out) return AIM_ERR_ARG;
+    if (source_op != AIM_4C_BIE_COULOMB && source_op != AIM_4C_BIE_GAUNT && source_op != AIM_4C_BIE_BREIT)
+        return AIM_ERR_UNSUPPORTED;
+    const int has_pair_interaction = density->rdm_trace > 1.0 + 1e-8;
+    if (has_pair_interaction && (native_status != 1 || native_state_matches != 1)) return AIM_ERR_UNSUPPORTED;
+
+    double ref_n = NAN, ref_t = NAN, ref_vne = NAN, dipole[3] = {NAN, NAN, NAN};
+    int32_t rc = aim_4c_mol_ref_1e(ctx, density, &ref_n, &ref_t, &ref_vne, dipole);
+    if (rc != AIM_OK) return rc;
+    double ref_dc = NAN, ref_dcg = NAN, ref_dcb = NAN;
+    rc = aim_4c_mol_ref_energy(ctx, density, AIM_4C_BIE_COULOMB, &ref_dc);
+    if (rc != AIM_OK) return rc;
+    rc = aim_4c_mol_ref_energy(ctx, density, AIM_4C_BIE_GAUNT, &ref_dcg);
+    if (rc != AIM_OK) return rc;
+    rc = aim_4c_mol_ref_energy(ctx, density, AIM_4C_BIE_BREIT, &ref_dcb);
+    if (rc != AIM_OK) return rc;
+
+    const double ref_c = ref_dc - ref_t - ref_vne;
+    const double ref_g = ref_dcg - ref_dc;
+    const double ref_r = ref_dcb - ref_dcg;
+    const double ref_b = ref_dcb - ref_dc;
+    int closure =
+        aim_h5_4c_field_value_matches(field->value[AIM_4C_ALLSPACE_N], ref_n,
+                                      field->error[AIM_4C_ALLSPACE_N]) &&
+        aim_h5_4c_field_value_matches(field->value[AIM_4C_ALLSPACE_T_DIRAC_SIGNED], ref_t,
+                                      field->error[AIM_4C_ALLSPACE_T_DIRAC_SIGNED]) &&
+        aim_h5_4c_field_value_matches(field->value[AIM_4C_ALLSPACE_VNE_ENDPOINT], ref_vne,
+                                      field->error[AIM_4C_ALLSPACE_VNE_ENDPOINT]) &&
+        aim_h5_4c_field_value_matches(field->value[AIM_4C_ALLSPACE_VNE_FIELD], ref_vne,
+                                      field->error[AIM_4C_ALLSPACE_VNE_FIELD]) &&
+        aim_h5_4c_field_value_matches(field->value[AIM_4C_ALLSPACE_C_ENDPOINT], ref_c,
+                                      field->error[AIM_4C_ALLSPACE_C_ENDPOINT]) &&
+        aim_h5_4c_field_value_matches(field->value[AIM_4C_ALLSPACE_C_VOLUME], ref_c,
+                                      field->error[AIM_4C_ALLSPACE_C_VOLUME]) &&
+        aim_h5_4c_field_value_matches(field->value[AIM_4C_ALLSPACE_G_ENDPOINT], ref_g,
+                                      field->error[AIM_4C_ALLSPACE_G_ENDPOINT]) &&
+        aim_h5_4c_field_value_matches(field->value[AIM_4C_ALLSPACE_G_VOLUME], ref_g,
+                                      field->error[AIM_4C_ALLSPACE_G_VOLUME]) &&
+        aim_h5_4c_field_value_matches(field->value[AIM_4C_ALLSPACE_R_ENDPOINT], ref_r,
+                                      field->error[AIM_4C_ALLSPACE_R_ENDPOINT]) &&
+        aim_h5_4c_field_value_matches(field->value[AIM_4C_ALLSPACE_R_VOLUME], ref_r,
+                                      field->error[AIM_4C_ALLSPACE_R_VOLUME]) &&
+        aim_h5_4c_field_value_matches(field->value[AIM_4C_ALLSPACE_B_ENDPOINT], ref_b,
+                                      field->error[AIM_4C_ALLSPACE_B_ENDPOINT]) &&
+        aim_h5_4c_field_value_matches(field->value[AIM_4C_ALLSPACE_B_VOLUME], ref_b,
+                                      field->error[AIM_4C_ALLSPACE_B_VOLUME]);
+
+    const double energy_dc = field->value[AIM_4C_ALLSPACE_T_DIRAC_SIGNED] +
+                             field->value[AIM_4C_ALLSPACE_VNE_FIELD] +
+                             field->value[AIM_4C_ALLSPACE_C_VOLUME];
+    const double energy_dcg = energy_dc + field->value[AIM_4C_ALLSPACE_G_VOLUME];
+    const double energy_dcb = energy_dc + field->value[AIM_4C_ALLSPACE_B_VOLUME];
+    const double error_dc = field->error[AIM_4C_ALLSPACE_T_DIRAC_SIGNED] +
+                            field->error[AIM_4C_ALLSPACE_VNE_FIELD] +
+                            field->error[AIM_4C_ALLSPACE_C_VOLUME];
+    const double error_dcg = error_dc + field->error[AIM_4C_ALLSPACE_G_VOLUME];
+    const double error_dcb = error_dc + field->error[AIM_4C_ALLSPACE_B_VOLUME];
+    closure = closure && aim_h5_4c_field_value_matches(energy_dc, ref_dc, error_dc) &&
+              aim_h5_4c_field_value_matches(energy_dcg, ref_dcg, error_dcg) &&
+              aim_h5_4c_field_value_matches(energy_dcb, ref_dcb, error_dcb) &&
+              aim_h5_4c_field_value_matches(field->value[AIM_4C_ALLSPACE_B_VOLUME],
+                  field->value[AIM_4C_ALLSPACE_G_VOLUME] + field->value[AIM_4C_ALLSPACE_R_VOLUME],
+                  field->error[AIM_4C_ALLSPACE_B_VOLUME] + field->error[AIM_4C_ALLSPACE_G_VOLUME] +
+                      field->error[AIM_4C_ALLSPACE_R_VOLUME]);
+
+    if (has_pair_interaction) {
+        const double field_pair = field->value[AIM_4C_ALLSPACE_C_VOLUME] +
+            (source_op == AIM_4C_BIE_GAUNT ? field->value[AIM_4C_ALLSPACE_G_VOLUME] :
+             source_op == AIM_4C_BIE_BREIT ? field->value[AIM_4C_ALLSPACE_B_VOLUME] : 0.0);
+        const double pair_error = field->error[AIM_4C_ALLSPACE_C_VOLUME] +
+            (source_op == AIM_4C_BIE_GAUNT ? field->error[AIM_4C_ALLSPACE_G_VOLUME] :
+             source_op == AIM_4C_BIE_BREIT ? field->error[AIM_4C_ALLSPACE_B_VOLUME] : 0.0);
+        const double one_electron = field->value[AIM_4C_ALLSPACE_T_DIRAC_SIGNED] +
+                                    field->value[AIM_4C_ALLSPACE_VNE_FIELD];
+        const double one_error = field->error[AIM_4C_ALLSPACE_T_DIRAC_SIGNED] +
+                                 field->error[AIM_4C_ALLSPACE_VNE_FIELD];
+        closure = closure && aim_h5_4c_field_value_matches(native_aim_terms[0], one_electron, one_error) &&
+                  aim_h5_4c_field_value_matches(native_aim_terms[1], 0.0, 0.0) &&
+                  aim_h5_4c_field_value_matches(native_aim_terms[2], field_pair, pair_error) &&
+                  aim_h5_4c_field_value_matches(native_aim_terms[3], 0.0, 0.0);
+    }
+
+    memset(diag, 0, sizeof(*diag));
+    diag->field_minus_aim_one_electron = NAN;
+    diag->field_minus_aim_two_electron = NAN;
+    diag->field_minus_aim_total = NAN;
+    diag->operator_name = source_op == AIM_4C_BIE_COULOMB ? "4C-DC" :
+                          source_op == AIM_4C_BIE_GAUNT ? "4C-DCG" : "4C-DCB";
+    int32_t wfx_state = -1, source_root = -1, source_symmetry = -1;
+    char density_kind[64] = {0};
+    double electron_count = NAN, rdm_trace = NAN;
+    rc = aim_wfx_4c_density_get_state(density, &wfx_state, density_kind, (int32_t)sizeof(density_kind),
+                                      &source_root, &source_symmetry, &electron_count, &rdm_trace);
+    if (rc != AIM_OK || wfx_state < 0 || !density_kind[0] || !isfinite(electron_count) || !isfinite(rdm_trace))
+        return AIM_ERR_UNSUPPORTED;
+    diag->selected_wfx_state = wfx_state;
+    (void)snprintf(diag->density_kind, sizeof(diag->density_kind), "%s", density_kind);
+    diag->source_root = source_root;
+    diag->source_symmetry = source_symmetry;
+    diag->electron_count = electron_count;
+    diag->rdm_trace = rdm_trace;
+    diag->reference_N = ref_n;
+    diag->reference_T_dirac = ref_t;
+    diag->reference_V_ne = ref_vne;
+    memcpy(diag->reference_dipole, dipole, sizeof(diag->reference_dipole));
+    diag->reference_E_coulomb = ref_dc;
+    diag->reference_E_dcg = ref_dcg;
+    diag->reference_E_dcb = ref_dcb;
+    diag->field_E_coulomb = energy_dc;
+    diag->field_E_dcg = energy_dcg;
+    diag->field_E_dcb = energy_dcb;
+    diag->native_status = native_status;
+    diag->native_state_matches = native_state_matches;
+    memcpy(diag->native_host_terms, native_host_terms, sizeof(diag->native_host_terms));
+    memcpy(diag->native_aim_terms, native_aim_terms, sizeof(diag->native_aim_terms));
+    memcpy(diag->native_host_minus_aim, native_host_minus_aim, sizeof(diag->native_host_minus_aim));
+    diag->breit_decomposition_residual = field->value[AIM_4C_ALLSPACE_B_VOLUME] -
+        field->value[AIM_4C_ALLSPACE_G_VOLUME] - field->value[AIM_4C_ALLSPACE_R_VOLUME];
+    if (has_pair_interaction) {
+        const double field_pair = field->value[AIM_4C_ALLSPACE_C_VOLUME] +
+            (source_op == AIM_4C_BIE_GAUNT ? field->value[AIM_4C_ALLSPACE_G_VOLUME] :
+             source_op == AIM_4C_BIE_BREIT ? field->value[AIM_4C_ALLSPACE_B_VOLUME] : 0.0);
+        const double one_electron = field->value[AIM_4C_ALLSPACE_T_DIRAC_SIGNED] +
+                                    field->value[AIM_4C_ALLSPACE_VNE_FIELD];
+        const double selected_energy = source_op == AIM_4C_BIE_COULOMB ? energy_dc :
+                                       source_op == AIM_4C_BIE_GAUNT ? energy_dcg : energy_dcb;
+        diag->field_minus_aim_one_electron = one_electron - native_aim_terms[0];
+        diag->field_minus_aim_two_electron = field_pair - native_aim_terms[2];
+        diag->field_minus_aim_total = selected_energy -
+            (native_aim_terms[0] + native_aim_terms[1] + native_aim_terms[2] + native_aim_terms[3]);
+    }
+    diag->closure_verified = closure;
+    *selected_energy_out = source_op == AIM_4C_BIE_COULOMB ? energy_dc :
+                           source_op == AIM_4C_BIE_GAUNT ? energy_dcg : energy_dcb;
+    return closure ? AIM_OK : AIM_ERR_CONVERGE;
+}
+
+static int32_t aim_h5_write_4c_field_bie(
+    const char *h5_path, const aim_4c_allspace_field_result *field,
+    const aim_h5_4c_field_diagnostics *diag)
+{
+    static const char *const names[AIM_4C_ALLSPACE_N_VALUES] = {
+        "N", "T_dirac_signed", "V_ne_endpoint", "V_ne_field", "C_endpoint", "C_volume",
+        "G_endpoint", "G_volume", "R_endpoint", "R_volume", "Breit_endpoint", "Breit_volume"
+    };
+    if (!h5_path || !field || !diag || !diag->operator_name || !diag->density_kind[0])
+        return AIM_ERR_ARG;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1, g_aim = -1; int close_mol = 0; int32_t rc = AIM_OK;
+    g_aim = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    if (g_aim >= 0) {
+        char cnb_grp[8];
+        hid_t gbie = aim_h5_h5_group_open_opt(g_aim, aim_h5_compat_name(g_aim, "bie", cnb_grp, sizeof(cnb_grp)));
+        if (gbie < 0) {
+            rc = AIM_ERR_PARSE;
+        } else {
+            aim_h5_h5_delete_if_exists(gbie, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD);
+            hid_t gfield = aim_h5_h5_group_create(gbie, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD);
+            if (gfield < 0) {
+                rc = AIM_ERR_IO;
+            } else {
+                int ok = aim_h5_h5_replace_str_scalar(gfield, "method",
+                         "compactified_radial_positive_lebedev_successive_rule_v1") &&
+                         aim_h5_h5_replace_str_scalar(gfield, "operator", diag->operator_name) &&
+                         aim_h5_h5_replace_str_scalar(gfield, "kinetic_convention",
+                                                      "signed_rest_subtracted_Dirac") &&
+                         aim_h5_h5_replace_str_scalar(gfield, "kinetic",
+                                                      "signed_rest_subtracted_Dirac") &&
+                         aim_h5_h5_replace_str_scalar(gfield, "regional_K2_status", "open") &&
+                         aim_h5_h5_replace_str_scalar(gfield, "J0_selector_M1_status", "open") &&
+                         aim_h5_h5_replace_str_scalar(gfield, "state_density_kind", diag->density_kind) &&
+                         aim_h5_h5_replace_i32_scalar(gfield, "selected_wfx_state", diag->selected_wfx_state) &&
+                         aim_h5_h5_replace_i32_scalar(gfield, "source_root", diag->source_root) &&
+                         aim_h5_h5_replace_i32_scalar(gfield, "source_symmetry", diag->source_symmetry) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "electron_count", diag->electron_count) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "rdm_trace", diag->rdm_trace) &&
+                         aim_h5_h5_replace_i32_scalar(gfield, "radial_order", field->radial_order) &&
+                         aim_h5_h5_replace_i32_scalar(gfield, "angular_points", field->angular_points) &&
+                         aim_h5_h5_replace_i32_scalar(gfield, "spherical_radial", field->spherical_radial) &&
+                         aim_h5_h5_replace_i64_scalar(gfield, "n_points", field->n_points) &&
+                         aim_h5_h5_replace_i32_scalar(gfield, "error_estimate_certified", 0) &&
+                         aim_h5_h5_replace_str_scalar(gfield, "error_estimate_method",
+                                                      "absolute difference between successive radial/angular rules") &&
+                         aim_h5_h5_replace_i32_scalar(gfield, "closure_verified", diag->closure_verified) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "reference_N", diag->reference_N) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "reference_T_dirac", diag->reference_T_dirac) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "reference_V_ne", diag->reference_V_ne) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "reference_E_coulomb", diag->reference_E_coulomb) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "reference_E_dcg", diag->reference_E_dcg) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "reference_E_dcb", diag->reference_E_dcb) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "E_coulomb", diag->field_E_coulomb) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "E_dcg", diag->field_E_dcg) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "E_dcb", diag->field_E_dcb) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "Breit_volume_minus_G_plus_R",
+                                                      diag->breit_decomposition_residual) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "field_minus_aim_one_electron",
+                                                      diag->field_minus_aim_one_electron) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "field_minus_aim_two_electron",
+                                                      diag->field_minus_aim_two_electron) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, "field_minus_aim_total",
+                                                      diag->field_minus_aim_total) &&
+                         aim_h5_h5_replace_i32_scalar(gfield, "native_status", diag->native_status) &&
+                         aim_h5_h5_replace_i32_scalar(gfield, "native_state_matches", diag->native_state_matches) &&
+                         aim_h5_h5_replace_str_scalar(gfield, "aom_status", "omitted") &&
+                         aim_h5_h5_replace_str_scalar(gfield, "aom_reason",
+                             "the all-space field route does not compute atomic-overlap AOM quantities");
+                for (int32_t k = 0; ok && k < AIM_4C_ALLSPACE_N_VALUES; ++k) {
+                    char error_name[64];
+                    int n = snprintf(error_name, sizeof(error_name), "successive_error_%s", names[k]);
+                    ok = n > 0 && (size_t)n < sizeof(error_name) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, names[k], field->value[k]) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, error_name, field->error[k]);
+                }
+                const char *const host_names[4] = {
+                    "native_host_one_electron", "native_host_nuclear_repulsion",
+                    "native_host_two_electron", "native_host_small_small_model"
+                };
+                const char *const aim_names[4] = {
+                    "native_aim_one_electron", "native_aim_nuclear_repulsion",
+                    "native_aim_two_electron", "native_aim_small_small_model"
+                };
+                const char *const residual_names[4] = {
+                    "native_host_minus_aim_one_electron", "native_host_minus_aim_nuclear_repulsion",
+                    "native_host_minus_aim_two_electron", "native_host_minus_aim_small_small_model"
+                };
+                hsize_t dipole_dim[1] = {3};
+                if (ok) ok = aim_h5_h5_replace_f64_arr(gfield, "reference_dipole", 1, dipole_dim,
+                                                       diag->reference_dipole);
+                for (int32_t k = 0; ok && k < 4; ++k) {
+                    ok = aim_h5_h5_replace_f64_scalar(gfield, host_names[k], diag->native_host_terms[k]) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, aim_names[k], diag->native_aim_terms[k]) &&
+                         aim_h5_h5_replace_f64_scalar(gfield, residual_names[k], diag->native_host_minus_aim[k]);
+                }
+                if (!ok) rc = AIM_ERR_IO;
+                H5Gclose(gfield);
+            }
+            H5Gclose(gbie);
+        }
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
 static double aim_h5_elapsed_sec(const struct timespec *t0, const struct timespec *t1)
 {
     return (double)(t1->tv_sec - t0->tv_sec) + 1e-9 * (double)(t1->tv_nsec - t0->tv_nsec);
@@ -3934,7 +4497,8 @@ int32_t aim_h5_read_multinuclear_basins(
 static int aim_h5_bie_partition_known(const char *name)
 {
     return name && (strcmp(name, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY) == 0 ||
-                    strcmp(name, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM) == 0);
+                    strcmp(name, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM) == 0 ||
+                    strcmp(name, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD) == 0);
 }
 
 int32_t aim_h5_write_bie_partition(const char *h5_path, const char *partition)
@@ -4002,12 +4566,15 @@ int32_t aim_h5_read_bie_partition(
             } else if (gbie >= 0) {
                 /* written before the partition was recorded: the datasets imply it */
                 int32_t is4c = 0;
+                const int field = aim_h5_h5_link_exists(gbie, "punctured_maxwell_field");
                 const int topological = aim_h5_h5_link_exists(gbie, "V_ne_electron") ||
                                         aim_h5_h5_link_exists(gbie, "4c_E_coulomb") ||
                                         (aim_h5_h5_get_i32_scalar(gbie, "is_four_component", &is4c) && is4c);
-                if (topological || aim_h5_h5_link_exists(gbie, "e_intra")) {
-                    (void)snprintf(out, capacity, "%s", topological ? AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM
-                                                                    : AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY);
+                if (field || topological || aim_h5_h5_link_exists(gbie, "e_intra")) {
+                    const char *inferred = field ? AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD :
+                                           (topological ? AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM :
+                                                          AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY);
+                    (void)snprintf(out, capacity, "%s", inferred);
                     if (inferred_out) *inferred_out = 1;
                     rc = AIM_OK;
                 }
@@ -5960,6 +6527,36 @@ static int32_t aim_h5_refuse_without_attractor(
     return rc;
 }
 
+static int32_t aim_h5_refuse_partition(
+    aim_ctx *ctx, const char *h5_path, const char *code, const char *reason,
+    const struct timespec *start, const aim_h5_project_options *options, int32_t eff_df_mode,
+    double eff_density_cutoff, double eff_population_tolerance)
+{
+    if (!h5_path || !code || !reason || !start || !options) return AIM_ERR_ARG;
+    int32_t rc = aim_h5_write_project_status(ctx, h5_path, "refused", start, options, eff_df_mode,
+                                             eff_density_cutoff, eff_population_tolerance);
+    if (rc != AIM_OK) return rc;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0;
+    hid_t g = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    if (g >= 0) {
+        aim_h5_h5_delete_if_exists(g, "basins");
+        aim_h5_h5_delete_if_exists(g, "bie");
+        const int ok = aim_h5_h5_replace_i32_scalar(g, "has_basins", 0) &&
+                       aim_h5_h5_replace_i32_scalar(g, "has_bie", 0) &&
+                       aim_h5_h5_replace_str_scalar(g, "refusal_code", code) &&
+                       aim_h5_h5_replace_str_scalar(g, "refusal_reason", reason) &&
+                       aim_h5_h5_replace_i32_scalar(g, "refusal_degenerate_points", 0);
+        if (!ok) rc = AIM_ERR_IO;
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
 static int32_t aim_h5_selector_report_set(
     const char *requested_selector, const char *representation_id,
     aim_h5_selector_report *report)
@@ -6167,8 +6764,10 @@ static int32_t aim_h5_run_project_4c(
     aim_ctx *use_ctx, const char *h5_path, const aim_h5_project_options *opt,
     int32_t *n_cps_out, int32_t *n_atoms_out, const struct timespec *t0_total)
 {
-    if (!opt->graph_only &&
-        aim_h5_bie_partition_selection(use_ctx) == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY)
+    const int32_t bie_partition_selection = aim_h5_bie_partition_selection(use_ctx);
+    const int field_partition_requested = !opt->graph_only &&
+        bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_FIELD;
+    if (!opt->graph_only && bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY)
         return AIM_ERR_UNSUPPORTED;
     int32_t compute_bie = opt->compute_bie;
     if (!opt->graph_only && opt->n_selected_basins) return AIM_ERR_UNSUPPORTED;
@@ -6176,6 +6775,7 @@ static int32_t aim_h5_run_project_4c(
     aim_wfx_4c_density *d4 = aim_wfx_4c_density_load_project_state(h5_path, &st);
     if (!d4) return (st != AIM_OK) ? st : AIM_ERR_PARSE;
     int population_closure_ok = 0;
+    int field_closure_ok = 0;
 
     aim_density_source src;
     memset(&src, 0, sizeof(src));
@@ -6227,6 +6827,12 @@ static int32_t aim_h5_run_project_4c(
     double n_elec_4c = 0.0, rdm_tr_4c = 0.0;
     (void)aim_wfx_4c_density_get_state(
         d4, &st4_val, sk4_buf, (int32_t)sizeof(sk4_buf), &sr4_val, &ssym4_val, &n_elec_4c, &rdm_tr_4c);
+    const uint32_t source_op = d4->n_prim_s ? aim_wfx_4c_operator(d4->hamiltonian) : 0u;
+    double field_native_host_terms[4] = {NAN, NAN, NAN, NAN};
+    double field_native_aim_terms[4] = {NAN, NAN, NAN, NAN};
+    double field_native_residual[4] = {NAN, NAN, NAN, NAN};
+    int32_t field_native_status = 0;
+    int32_t field_native_state_matches = -1;
 
     struct timespec tc0, tc1, ta0, ta1, tp0, tp1, tb0, tb1, t1;
     memset(&tc0, 0, sizeof(tc0)); memset(&tc1, 0, sizeof(tc1));
@@ -6424,6 +7030,66 @@ static int32_t aim_h5_run_project_4c(
         }
     }
 
+    if (field_partition_requested) {
+        const int one_isolated_basin = rc_cp == AIM_OK && nat == 1 && full_nat == 1 && d4->real_n_atoms == 1 &&
+            cp_rep.n_written == 1 && cp_rep.n_found == 1 && cp_rep.euler == 1 && cp_rep.n_degenerate == 0 &&
+            cp_rep.counts_nbrc[0] == 1 && cp_rep.counts_nbrc[1] == 0 && cp_rep.counts_nbrc[2] == 0 &&
+            cp_rep.counts_nbrc[3] == 0 && cps[0].type == AIM_CP_ATTRACTOR;
+        const int has_supported_pair = eff_df_mode != AIM_DF_MODE_ONLY && d4->n_prim_s > 0 &&
+                                       !d4->has_active_2rdm && !d4->pair_unavailable &&
+                                       d4->xc_tier != AIM_XC_UNAVAILABLE;
+        const int state_source_valid = st4_val >= 0 && sk4_buf[0] != '\0' && isfinite(n_elec_4c) &&
+                                       isfinite(rdm_tr_4c) && fabs(n_elec_4c - rdm_tr_4c) <= 1e-6;
+        const int supported_operator = source_op == AIM_4C_BIE_COULOMB ||
+                                       source_op == AIM_4C_BIE_GAUNT || source_op == AIM_4C_BIE_BREIT;
+        const char *code = NULL;
+        const char *reason = NULL;
+        if (!one_isolated_basin) {
+            code = "field_requires_one_isolated_basin";
+            reason = "punctured_maxwell_field requires one real nucleus and exactly one isolated stationary J0 attractor";
+        } else if (opt_dc > 0.0) {
+            code = "field_density_cutoff_unsupported";
+            reason = "punctured_maxwell_field does not accept an explicit density cutoff";
+        } else if (!has_supported_pair) {
+            code = "field_pair_density_unsupported";
+            reason = "punctured_maxwell_field requires a full supported spinor determinant pair density without an active cumulant";
+        } else if (!state_source_valid) {
+            code = "field_selected_state_unresolved";
+            reason = "punctured_maxwell_field requires a selected WFX state ordinal, density kind, and matching finite RDM trace";
+        } else if (!supported_operator) {
+            code = "field_operator_unresolved";
+            reason = "punctured_maxwell_field requires a recognized 4C-DC, 4C-DCG, or fully supported 4C-DCB operator";
+        }
+        if (!reason && rdm_tr_4c > 1.0 + 1e-8) {
+            const int32_t native_rc = aim_h5_4c_field_native_scope(
+                use_ctx, d4, source_op, field_native_host_terms, field_native_aim_terms, field_native_residual);
+            if (native_rc != AIM_OK) {
+                code = native_rc == AIM_ERR_CONVERGE ? "field_native_terms_mismatch" :
+                       (source_op == AIM_4C_BIE_BREIT ? "field_dcb_operator_not_state_bound"
+                                                      : "field_operator_scope_or_state_unresolved");
+                reason = native_rc == AIM_ERR_CONVERGE
+                    ? "punctured_maxwell_field native host terms differ from the independently contracted AIM terms by more than 1e-6 Ha"
+                    : source_op == AIM_4C_BIE_BREIT
+                    ? "punctured_maxwell_field requires state-bound full LL+LS+SS DCB terms with no small-small model or approximation"
+                    : "punctured_maxwell_field requires state-bound full LL+LS+SS operator terms with no approximation";
+            } else {
+                field_native_status = 1;
+                field_native_state_matches = 1;
+            }
+        }
+        if (reason) {
+            aim_error_detail_set("%s", reason);
+            const int32_t refuse_rc = aim_h5_refuse_partition(
+                use_ctx, h5_path, code, reason, t0_total, opt, eff_df_mode,
+                eff_density_cutoff, eff_population_tolerance);
+            free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
+            if (ap) aim_multipole_approx_density_destroy(ap);
+            aim_gaussian_df_destroy(gdf4);
+            aim_wfx_4c_density_destroy(d4);
+            return refuse_rc == AIM_OK ? AIM_ERR_UNSUPPORTED : refuse_rc;
+        }
+    }
+
     aim_ctx_set_progress_phase(use_ctx, 4, 4);
     aim_report_progress(use_ctx, "basins", 0.0, 0, full_nat, "starting 4c basin/BIE integration");
     aim_now_ts(&tb0);
@@ -6437,8 +7103,12 @@ static int32_t aim_h5_run_project_4c(
 
     aim_4c_bie_report rep4c;
     memset(&rep4c, 0, sizeof(rep4c));
+    aim_4c_allspace_field_result field_result;
+    memset(&field_result, 0, sizeof(field_result));
+    aim_h5_4c_field_diagnostics field_diag;
+    memset(&field_diag, 0, sizeof(field_diag));
+    double field_energy_selected = NAN;
     int32_t rc_bas = AIM_OK;
-    uint32_t source_op = d4->n_prim_s ? aim_wfx_4c_operator(d4->hamiltonian) : 0u;
     if (eff_df_mode == AIM_DF_MODE_ONLY && compute_bie == AIM_H5_BIE_AUTO) {
         compute_bie = AIM_H5_BIE_OFF;
     }
@@ -6463,43 +7133,96 @@ static int32_t aim_h5_run_project_4c(
         uint32_t bie_flags = AIM_4C_BIE_COULOMB | AIM_4C_BIE_GAUNT | AIM_4C_BIE_BREIT | AIM_4C_BIE_AOM;
         int32_t sym_4c = (opt && opt->force_c1_symmetry) ? AIM_SYM_C1 : AIM_SYM_MAXIMAL;
         aim_4c_bie_options iopt = {bie_flags, 0, sym_4c, NULL, &cp_opt, &fo};
-        rc_bas = source_op ? aim_wfx_4c_bie_basin_errors(use_ctx, d4, &iopt, max_basins, a4c, delta_ab, &rep4c, errs) : AIM_ERR_UNSUPPORTED;
+        rc_bas = field_partition_requested ? AIM_OK :
+            (source_op ? aim_wfx_4c_bie_basin_errors(use_ctx, d4, &iopt, max_basins,
+                                                     a4c, delta_ab, &rep4c, errs)
+                       : AIM_ERR_UNSUPPORTED);
         use_ctx->has_guide = saved_has_guide4;
         use_ctx->guide = saved_guide4;
+        if (field_partition_requested) {
+            int32_t field_rc = aim_wfx_4c_bie_allspace_field(d4, &field_result);
+            if (field_rc == AIM_OK) {
+                field_rc = aim_h5_4c_field_prepare(use_ctx, d4, source_op, &field_result,
+                                                   field_native_host_terms, field_native_aim_terms,
+                                                   field_native_residual, field_native_status,
+                                                   field_native_state_matches, &field_diag,
+                                                   &field_energy_selected);
+            }
+            if (field_rc != AIM_OK) {
+                const int32_t result_rc = field_rc;
+                const char *code = result_rc == AIM_ERR_CONVERGE ? "field_reference_closure_failed" :
+                                   "field_integration_unavailable";
+                const char *reason = result_rc == AIM_ERR_CONVERGE
+                    ? "punctured_maxwell_field did not meet its independent molecular closure checks"
+                    : "punctured_maxwell_field could not evaluate the selected operator and state with its supported all-space kernel";
+                aim_error_detail_set("%s", reason);
+                const int32_t refuse_rc = aim_h5_refuse_partition(
+                    use_ctx, h5_path, code, reason, t0_total, opt, eff_df_mode,
+                    eff_density_cutoff, eff_population_tolerance);
+                if (refuse_rc != AIM_OK) rc = refuse_rc;
+                else rc = result_rc;
+                goto cleanup_4c;
+            }
+            field_closure_ok = field_diag.closure_verified != 0;
+            rc_bas = AIM_OK;
+        }
         aim_now_ts(&tb1);
-        if (rc_bas == AIM_OK || (rc_bas == AIM_ERR_CONVERGE && rep4c.n_atoms == full_nat)) {
-            int32_t n_out = full_nat;
-            for (int32_t k = full_nat; k < max_basins; ++k) {
-                if (a4c[k].atom_index == -1) ++n_out;
-                else break;
+        if (field_partition_requested || rc_bas == AIM_OK ||
+            (rc_bas == AIM_ERR_CONVERGE && rep4c.n_atoms == full_nat)) {
+            int32_t n_out = field_partition_requested ? 1 : full_nat;
+            if (!field_partition_requested) {
+                for (int32_t k = full_nat; k < max_basins; ++k) {
+                    if (a4c[k].atom_index == -1) ++n_out;
+                    else break;
+                }
             }
             double *e_intra = (double *)malloc((size_t)n_out * sizeof(double));
             if (!e_intra) { rc = AIM_ERR_NOMEM; goto cleanup_4c; }
             for (int32_t a = 0; a < n_out; ++a) {
-                atoms[a].atom_index = a4c[a].atom_index;
-                atoms[a].nuclear_charge = a4c[a].nuclear_charge;
-                memcpy(atoms[a].center, a4c[a].center, sizeof(atoms[a].center));
-                atoms[a].N = a4c[a].N;
-                atoms[a].q = a4c[a].q;
-                memcpy(atoms[a].dipole, a4c[a].dipole, sizeof(atoms[a].dipole));
-                atoms[a].volume = a4c[a].volume;
-                atoms[a].G = a4c[a].T_dirac;
-                atoms[a].K = a4c[a].T_dirac;
-                atoms[a].L = 0.0;
-                double energy = a4c[a].E_coulomb;
-                if (source_op == AIM_4C_BIE_GAUNT) energy = a4c[a].E_dcg;
-                if (source_op == AIM_4C_BIE_BREIT) energy = a4c[a].E_dcb;
-                /* The primary basin energy partitions the operator the host SCF used. */
-                if (rep4c.native_status == 1) energy = a4c[a].E_native;
-                atoms[a].V_BIE = energy - a4c[a].T_dirac;
+                double energy = field_energy_selected;
+                if (field_partition_requested) {
+                    atoms[a].atom_index = a;
+                    atoms[a].nuclear_charge = d4->atomic_Z[a];
+                    memcpy(atoms[a].center, &d4->atom_xyz[3 * (size_t)a], sizeof(atoms[a].center));
+                    atoms[a].N = field_result.value[AIM_4C_ALLSPACE_N];
+                    atoms[a].q = atoms[a].nuclear_charge - atoms[a].N;
+                    for (int32_t k = 0; k < 3; ++k) {
+                        atoms[a].dipole[k] = field_diag.reference_dipole[k] +
+                                             atoms[a].N * atoms[a].center[k];
+                    }
+                    atoms[a].volume = NAN;
+                    /* The signed Dirac channel is recorded only in the named field result. */
+                    atoms[a].G = NAN;
+                    atoms[a].K = NAN;
+                    atoms[a].L = NAN;
+                    atoms[a].lambda_loc = NAN;
+                } else {
+                    atoms[a].atom_index = a4c[a].atom_index;
+                    atoms[a].nuclear_charge = a4c[a].nuclear_charge;
+                    memcpy(atoms[a].center, a4c[a].center, sizeof(atoms[a].center));
+                    atoms[a].N = a4c[a].N;
+                    atoms[a].q = a4c[a].q;
+                    memcpy(atoms[a].dipole, a4c[a].dipole, sizeof(atoms[a].dipole));
+                    atoms[a].volume = a4c[a].volume;
+                    atoms[a].G = a4c[a].T_dirac;
+                    atoms[a].K = a4c[a].T_dirac;
+                    atoms[a].L = 0.0;
+                    energy = a4c[a].E_coulomb;
+                    if (source_op == AIM_4C_BIE_GAUNT) energy = a4c[a].E_dcg;
+                    if (source_op == AIM_4C_BIE_BREIT) energy = a4c[a].E_dcb;
+                    /* The primary basin energy partitions the operator the host SCF used. */
+                    if (rep4c.native_status == 1) energy = a4c[a].E_native;
+                    atoms[a].lambda_loc = a4c[a].lambda_loc;
+                }
+                atoms[a].V_BIE = energy - (field_partition_requested
+                    ? field_result.value[AIM_4C_ALLSPACE_T_DIRAC_SIGNED] : a4c[a].T_dirac);
                 atoms[a].reserved_energy = NAN;
                 atoms[a].E_BIE = energy;
                 atoms[a].dV_surf = 0.0;
-                atoms[a].lambda_loc = a4c[a].lambda_loc;
-                atoms[a].host_basin = a4c[a].host_basin;
+                if (!field_partition_requested) atoms[a].host_basin = a4c[a].host_basin;
                 e_intra[a] = energy;
             }
-            rc = aim_h5_write_basins(h5_path, n_out, atoms, errs, 1);
+            rc = aim_h5_write_basins(h5_path, n_out, atoms, field_partition_requested ? NULL : errs, 1);
             if (rc == AIM_OK && n_atoms_out) *n_atoms_out = n_out;
             if (rc == AIM_OK) {
                 aim_h5_bie_data bie4;
@@ -6507,18 +7230,21 @@ static int32_t aim_h5_run_project_4c(
                 bie4.n_atoms = n_out;
                 bie4.is_four_component = 1;
                 bie4.e_intra = e_intra;
-                bie4.atoms_4c = a4c;
-                bie4.report_4c = &rep4c;
+                bie4.atoms_4c = field_partition_requested ? NULL : a4c;
+                bie4.report_4c = field_partition_requested ? NULL : &rep4c;
                 rc = aim_h5_write_bie(h5_path, &bie4);
-                /* the four-component rows are the electron-centred component sum on the natural-flow basins */
-                if (rc == AIM_OK && aim_h5_write_bie_partition(h5_path, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM) == AIM_ERR_IO)
-                    rc = AIM_ERR_IO;
-                if (rc == AIM_OK) {
+                const char *partition = field_partition_requested ? AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD
+                                                                  : AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM;
+                if (rc == AIM_OK) rc = aim_h5_write_bie_partition(h5_path, partition);
+                if (rc == AIM_OK && field_partition_requested)
+                    rc = aim_h5_write_4c_field_bie(h5_path, &field_result, &field_diag);
+                if (rc == AIM_OK && !field_partition_requested) {
                     const char *operator_name = source_op == AIM_4C_BIE_COULOMB ? "4C-DC" :
                                                 source_op == AIM_4C_BIE_GAUNT ? "4C-DCG" : "4C-DCB";
                     rc = aim_h5_write_4c_extra_bie(h5_path, n_out, delta_ab, &rep4c, operator_name);
                 }
-                if (rc == AIM_OK) rc = aim_h5_write_4c_native_bie(h5_path, n_out, a4c, &rep4c, d4);
+                if (rc == AIM_OK && !field_partition_requested)
+                    rc = aim_h5_write_4c_native_bie(h5_path, n_out, a4c, &rep4c, d4);
                 if (rc == AIM_OK && d4) {
                     double e_ext = 0.0;
                     int32_t n_ext = 0;
@@ -6733,7 +7459,9 @@ static int32_t aim_h5_run_project_4c(
     /* Keep the density's analytic basin population tied to the independently
      * declared electron count.  A trace-normalized RDM does not prove that the
      * supplied spinor coefficients represent normalized orbitals. */
-    const double population_residual = rep4c.sum_N - n_elec_4c;
+    const double integrated_population = field_partition_requested
+        ? field_result.value[AIM_4C_ALLSPACE_N] : rep4c.sum_N;
+    const double population_residual = integrated_population - n_elec_4c;
     const double population_tolerance = fmax(
         eff_population_tolerance * (double)full_nat, fmax(5e-3, 2e-4 * fabs(n_elec_4c)));
     population_closure_ok = isfinite(population_residual) && isfinite(population_tolerance) &&
@@ -6748,11 +7476,13 @@ static int32_t aim_h5_run_project_4c(
     if (rc == AIM_OK) rc = aim_h5_write_debug_telemetry(
         h5_path, &cp_rep, &mad_rep, 1, aim_ctx_num_threads(use_ctx),
         aim_h5_elapsed_sec(&tc0, &tc1), aim_h5_elapsed_sec(&ta0, &ta1),
-        aim_h5_elapsed_sec(&tp0, &tp1), aim_h5_elapsed_sec(&tb0, &tb1), wall_s, &rep4c);
+        aim_h5_elapsed_sec(&tp0, &tp1), aim_h5_elapsed_sec(&tb0, &tb1), wall_s,
+        field_partition_requested ? NULL : &rep4c);
 
     if (rc == AIM_OK) {
-        int complete = rc_cp == AIM_OK && rc_bas == AIM_OK && ias_status == AIM_OK &&
-                       rep4c.n_unconverged_basins == 0 && population_closure_ok;
+        int complete = rc_cp == AIM_OK && ias_status == AIM_OK && population_closure_ok &&
+                       (field_partition_requested ? field_closure_ok
+                                                  : (rc_bas == AIM_OK && rep4c.n_unconverged_basins == 0));
         rc = aim_h5_write_project_status(
             use_ctx, h5_path, complete ? "completed" : "completed_with_warning",
             t0_total, opt, eff_df_mode, eff_density_cutoff, eff_population_tolerance);
@@ -6769,6 +7499,11 @@ cleanup_4c:
         if (rc_cp != AIM_OK && rc_cp != AIM_ERR_CONVERGE) return rc_cp;
         if (ias_status != AIM_OK && ias_status != AIM_ERR_CONVERGE) return ias_status;
         return AIM_OK;
+    }
+    if (field_partition_requested) {
+        if (!field_closure_ok || !population_closure_ok) return AIM_ERR_CONVERGE;
+        if (rc_cp != AIM_OK) return rc_cp;
+        return ias_status;
     }
     if (rc_bas != AIM_OK) return rc_bas;
     if (!population_closure_ok) return AIM_ERR_CONVERGE;
@@ -7396,6 +8131,11 @@ static int32_t aim_h5_run_project_selected_core_impl(
             return rc2c;
         }
     }
+    if (wfn && bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_FIELD) {
+        aim_wfn_destroy(wfn);
+        if (own_ctx) aim_ctx_destroy(own_ctx);
+        return AIM_ERR_UNSUPPORTED;
+    }
     if (!wfn) {
         if (aim_h5_periodic_grid_info(h5_path, NULL, NULL) == AIM_OK) {
             if (bie_partition_selection != AIM_H5_BIE_PARTITION_SELECT_AUTO) {
@@ -7469,6 +8209,10 @@ static int32_t aim_h5_run_project_selected_core_impl(
                 if (own_ctx) aim_ctx_destroy(own_ctx);
                 return rc4;
             }
+        }
+        if (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_FIELD) {
+            if (own_ctx) aim_ctx_destroy(own_ctx);
+            return AIM_ERR_UNSUPPORTED;
         }
         if (aim_h5_uniform_grid_info(h5_path, NULL, NULL, NULL) == AIM_OK) {
             if (bie_partition_selection != AIM_H5_BIE_PARTITION_SELECT_AUTO) {

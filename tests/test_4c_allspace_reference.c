@@ -1,3 +1,7 @@
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
+
 /*
  * test_4c_allspace_reference.c — One-center, all-space 4c field-energy reference
  *
@@ -15,27 +19,62 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if !defined(_WIN32)
+#  include <sys/wait.h>
+#else
+#  define popen _popen
+#  define pclose _pclose
+#endif
+
 #ifndef AIM_BINARY_DIR
 #define AIM_BINARY_DIR "."
 #endif
+#ifndef AIM_CLI_BIN_PATH
+#define AIM_CLI_BIN_PATH ""
+#endif
 
 enum {
-    REF_N = 0,
-    REF_T,
-    REF_VNE_ENDPOINT,
-    REF_VNE_FIELD,
-    REF_C_ENDPOINT,
-    REF_C_VOLUME,
-    REF_G_ENDPOINT,
-    REF_G_VOLUME,
-    REF_R_ENDPOINT,
-    REF_R_VOLUME,
-    REF_B_ENDPOINT,
-    REF_B_VOLUME,
-    REF_COUNT
+    REF_N = AIM_4C_ALLSPACE_N,
+    REF_T = AIM_4C_ALLSPACE_T_DIRAC_SIGNED,
+    REF_VNE_ENDPOINT = AIM_4C_ALLSPACE_VNE_ENDPOINT,
+    REF_VNE_FIELD = AIM_4C_ALLSPACE_VNE_FIELD,
+    REF_C_ENDPOINT = AIM_4C_ALLSPACE_C_ENDPOINT,
+    REF_C_VOLUME = AIM_4C_ALLSPACE_C_VOLUME,
+    REF_G_ENDPOINT = AIM_4C_ALLSPACE_G_ENDPOINT,
+    REF_G_VOLUME = AIM_4C_ALLSPACE_G_VOLUME,
+    REF_R_ENDPOINT = AIM_4C_ALLSPACE_R_ENDPOINT,
+    REF_R_VOLUME = AIM_4C_ALLSPACE_R_VOLUME,
+    REF_B_ENDPOINT = AIM_4C_ALLSPACE_B_ENDPOINT,
+    REF_B_VOLUME = AIM_4C_ALLSPACE_B_VOLUME,
+    REF_COUNT = AIM_4C_ALLSPACE_N_VALUES
 };
 
 static int g_fail;
+
+static int close_scaled(double got, double want, double abs_tol, double rel_tol)
+{
+    return isfinite(got) && isfinite(want) &&
+           fabs(got - want) <= abs_tol + rel_tol * fmax(fabs(got), fabs(want));
+}
+
+static int run_cli_capture(const char *cmd, char *buf, size_t cap)
+{
+    FILE *fp = popen(cmd, "r");
+    if (!fp) return -1;
+    size_t used = 0;
+    while (used + 1u < cap) {
+        const size_t got = fread(buf + used, 1u, cap - 1u - used, fp);
+        if (got == 0) break;
+        used += got;
+    }
+    buf[used] = '\0';
+    const int status = pclose(fp);
+#if !defined(_WIN32)
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#else
+    return status;
+#endif
+}
 
 #define CHECK(cond, ...)                                                        \
     do {                                                                        \
@@ -46,319 +85,6 @@ static int g_fail;
             g_fail = 1;                                                         \
         }                                                                       \
     } while (0)
-
-typedef struct allspace_state {
-    const aim_wfx_4c_density *density;
-    aim_density_source source;
-    aim_4c_bie_engine engine;
-    aim_4c_pair_transition_basis basis;
-    aim_4c_pair_transition_fields fields;
-    aim_kinetic_eval_fn kinetic_eval;
-    double *source_scratch;
-    double *kinetic_scratch;
-} allspace_state;
-
-static void kahan_add(double x, double *sum, double *correction)
-{
-    const double y = x - *correction;
-    const double t = *sum + y;
-    *correction = (t - *sum) - y;
-    *sum = t;
-}
-
-static int close_scaled(double got, double want, double abs_tol, double rel_tol)
-{
-    return isfinite(got) && isfinite(want) && fabs(got - want) <= abs_tol + rel_tol * fmax(fabs(got), fabs(want));
-}
-
-static int onebody_transition_expectation(const allspace_state *state,
-                                          const aim_4c_pair_complex *matrix,
-                                          double *value_out)
-{
-    if (!state || !state->density || !state->engine.d_dense_re || !state->engine.d_dense_im || !matrix || !value_out)
-        return AIM_ERR_ARG;
-    const size_t n = (size_t)state->density->n_active_spinors;
-    if (n == 0u || n > SIZE_MAX / n) return AIM_ERR_RANGE;
-    double re = 0.0, re_c = 0.0, im = 0.0, im_c = 0.0;
-    for (size_t pq = 0; pq < n * n; ++pq) {
-        const double dr = state->engine.d_dense_re[pq];
-        const double di = state->engine.d_dense_im[pq];
-        const double mr = matrix[pq].re;
-        const double mi = matrix[pq].im;
-        if (!isfinite(dr) || !isfinite(di) || !isfinite(mr) || !isfinite(mi)) return AIM_ERR_RANGE;
-        kahan_add(dr * mr - di * mi, &re, &re_c);
-        kahan_add(dr * mi + di * mr, &im, &im_c);
-    }
-    if (!isfinite(re) || !isfinite(im)) return AIM_ERR_RANGE;
-    if (fabs(im) > 512.0 * DBL_EPSILON * fmax(1.0, fabs(re))) return AIM_ERR_PARSE;
-    *value_out = re;
-    return AIM_OK;
-}
-
-static int32_t allspace_state_init(allspace_state *state, const aim_wfx_4c_density *density)
-{
-    if (!state || !density) return AIM_ERR_ARG;
-    memset(state, 0, sizeof(*state));
-    if (density->n_atoms != 1 || density->real_n_atoms != 1 || !density->atomic_Z || !density->atom_xyz ||
-        !density->center_role || density->center_role[0] != AIM_CENTER_NUCLEUS ||
-        !isfinite(density->atomic_Z[0]) || density->atomic_Z[0] <= 0.0 ||
-        (density->nuclear_zeta && (!isfinite(density->nuclear_zeta[0]) || density->nuclear_zeta[0] < 0.0)))
-        return AIM_ERR_UNSUPPORTED;
-    if (density->has_active_2rdm) return AIM_ERR_UNSUPPORTED;
-    if (density->pair_unavailable || density->xc_tier == AIM_XC_UNAVAILABLE) return AIM_ERR_UNSUPPORTED;
-    state->density = density;
-    int32_t rc = aim_wfx_4c_density_as_source(density, &state->source);
-    if (rc != AIM_OK) return rc;
-    if (state->source.n_scratch < 0 || (uint64_t)state->source.n_scratch > SIZE_MAX / sizeof(double))
-        return AIM_ERR_RANGE;
-    state->source_scratch = (double *)calloc((size_t)state->source.n_scratch, sizeof(double));
-    if (!state->source_scratch) return AIM_ERR_NOMEM;
-    aim_int kinetic_scratch = 0;
-    rc = aim_wfx_4c_density_as_kinetic_source(density, &state->kinetic_eval, &kinetic_scratch);
-    if (rc != AIM_OK) return rc;
-    if (kinetic_scratch <= 0 || (uint64_t)kinetic_scratch > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
-    state->kinetic_scratch = (double *)calloc((size_t)kinetic_scratch, sizeof(double));
-    if (!state->kinetic_scratch) return AIM_ERR_NOMEM;
-    rc = aim_4c_bie_engine_build(density,
-                                 AIM_4C_BIE_COULOMB | AIM_4C_BIE_GAUNT | AIM_4C_BIE_BREIT,
-                                 &state->engine);
-    if (rc != AIM_OK) return rc;
-    rc = aim_4c_pair_transition_basis_build(density, &state->basis);
-    if (rc != AIM_OK) return rc;
-    rc = aim_4c_pair_transition_fields_init(density->n_active_spinors, &state->fields);
-    return rc;
-}
-
-static void allspace_state_free(allspace_state *state)
-{
-    if (!state) return;
-    aim_4c_pair_transition_fields_free(&state->fields);
-    aim_4c_pair_transition_basis_free(&state->basis);
-    aim_4c_bie_engine_free(&state->engine);
-    free(state->source_scratch);
-    free(state->kinetic_scratch);
-    memset(state, 0, sizeof(*state));
-}
-
-static int32_t allspace_point_eval(allspace_state *state, const double xyz[3], double values[REF_COUNT])
-{
-    if (!state || !xyz || !values) return AIM_ERR_ARG;
-    const aim_wfx_4c_density *d = state->density;
-    double rho = NAN, kinetic = NAN, kinetic_unused = NAN;
-    int32_t rc = state->source.eval(state->source.user, xyz, 0, state->source_scratch, &rho, NULL, NULL);
-    if (rc != AIM_OK) return rc;
-    rc = state->kinetic_eval((void *)d, xyz, state->kinetic_scratch, &kinetic, &kinetic_unused);
-    if (rc != AIM_OK) return rc;
-    rc = aim_4c_pair_transition_fields_at(d, &state->basis, xyz, &state->fields);
-    if (rc != AIM_OK) return rc;
-    aim_4c_pair_field_result pair;
-    rc = aim_4c_pair_transition_field_contract(&state->engine, &state->fields, &pair);
-    if (rc != AIM_OK) return rc;
-
-    const size_t n = (size_t)d->n_active_spinors;
-    if (n > SIZE_MAX / n) return AIM_ERR_RANGE;
-    const size_t n2 = n * n;
-    const aim_4c_pair_complex *charge = state->fields.values +
-        (size_t)AIM_4C_PAIR_TRANSITION_CHARGE_SOURCE * n2;
-    const aim_4c_pair_complex *electric[3];
-    for (int32_t axis = 0; axis < 3; ++axis) {
-        electric[axis] = state->fields.values +
-            ((size_t)AIM_4C_PAIR_TRANSITION_ELECTRIC_X + (size_t)axis) * n2;
-    }
-    double electron_charge = NAN, electron_field[3] = {NAN, NAN, NAN};
-    rc = onebody_transition_expectation(state, charge, &electron_charge);
-    if (rc != AIM_OK) return rc;
-    for (int32_t axis = 0; axis < 3; ++axis) {
-        rc = onebody_transition_expectation(state, electric[axis], &electron_field[axis]);
-        if (rc != AIM_OK) return rc;
-    }
-    if (!isfinite(rho) || !isfinite(kinetic) || !close_scaled(-electron_charge, rho, 2e-12, 2e-11))
-        return AIM_ERR_PARSE;
-
-    const double dx = xyz[0] - d->atom_xyz[0];
-    const double dy = xyz[1] - d->atom_xyz[1];
-    const double dz = xyz[2] - d->atom_xyz[2];
-    const double r2 = dx * dx + dy * dy + dz * dz;
-    const double r = sqrt(r2);
-    if (!(r > 0.0) || !isfinite(r)) return AIM_ERR_RANGE;
-    const double z = d->atomic_Z[0];
-    const double zeta = d->nuclear_zeta ? d->nuclear_zeta[0] : 0.0;
-    const double nuclear_phi = zeta > 0.0 ? aim_nuclear_gaussian_potential(z, zeta, r) : z / r;
-    const double field_factor = zeta > 0.0 ? aim_nuclear_gaussian_field_factor(z, zeta, r) : z / (r2 * r);
-    double cross = 0.0;
-    cross += dx * field_factor * electron_field[0];
-    cross += dy * field_factor * electron_field[1];
-    cross += dz * field_factor * electron_field[2];
-    if (!isfinite(nuclear_phi) || !isfinite(cross)) return AIM_ERR_RANGE;
-
-    values[REF_N] = rho;
-    values[REF_T] = kinetic; /* Signed, rest-subtracted Dirac kinetic density; never clipped. */
-    values[REF_VNE_ENDPOINT] = -rho * nuclear_phi;
-    values[REF_VNE_FIELD] = cross / (4.0 * AIM_PI);
-    values[REF_C_ENDPOINT] = pair.coulomb.endpoint;
-    values[REF_C_VOLUME] = pair.coulomb.volume;
-    values[REF_G_ENDPOINT] = pair.gaunt.endpoint;
-    values[REF_G_VOLUME] = pair.gaunt.volume;
-    values[REF_R_ENDPOINT] = pair.retardation.endpoint;
-    values[REF_R_VOLUME] = pair.retardation.volume;
-    values[REF_B_ENDPOINT] = pair.breit.endpoint;
-    values[REF_B_VOLUME] = pair.breit.volume;
-    for (int32_t k = 0; k < REF_COUNT; ++k) if (!isfinite(values[k])) return AIM_ERR_RANGE;
-    return AIM_OK;
-}
-
-static int32_t integrate_panel(allspace_state *state, int32_t order, double lo, double hi,
-                               int32_t compactified, const double *directions, const double *angular_weights,
-                               int32_t n_ang, double integral[REF_COUNT])
-{
-    double *nodes = NULL, *weights = NULL;
-    int32_t rc = aim_quad_sample_gauss_n(order, &nodes, &weights);
-    if (rc != AIM_OK) return rc;
-    double sums[REF_COUNT] = {0.0}, corrections[REF_COUNT] = {0.0};
-    const double tail_scale = 1.0;
-    for (int32_t i = 0; i < order; ++i) {
-        const double t = 0.5 * (nodes[i] + 1.0);
-        const double wt = 0.5 * weights[i];
-        double r = 0.0, dr = 0.0;
-        if (compactified) {
-            const double rem = 1.0 - t;
-            r = lo + tail_scale * t / rem;
-            dr = tail_scale / (rem * rem);
-        } else {
-            r = lo + (hi - lo) * t;
-            dr = hi - lo;
-        }
-        const double radial_weight = r * r * wt * dr;
-        const double radial_direction[3] = {1.0, 0.0, 0.0};
-        const int32_t count = n_ang > 0 ? n_ang : 1;
-        for (int32_t a = 0; a < count; ++a) {
-            const double *u = n_ang > 0 ? directions + 3u * (size_t)a : radial_direction;
-            const double weight = radial_weight * (n_ang > 0 ? angular_weights[a] : 4.0 * AIM_PI);
-            const double xyz[3] = {state->density->atom_xyz[0] + r * u[0],
-                                   state->density->atom_xyz[1] + r * u[1],
-                                   state->density->atom_xyz[2] + r * u[2]};
-            double point[REF_COUNT];
-            rc = allspace_point_eval(state, xyz, point);
-            if (rc != AIM_OK) break;
-            for (int32_t k = 0; k < REF_COUNT; ++k) kahan_add(weight * point[k], &sums[k], &corrections[k]);
-        }
-        if (rc != AIM_OK) break;
-    }
-    free(nodes);
-    free(weights);
-    if (rc != AIM_OK) return rc;
-    for (int32_t k = 0; k < REF_COUNT; ++k) integral[k] = sums[k];
-    return AIM_OK;
-}
-
-static int32_t integrate_allspace_order(allspace_state *state, int32_t order, int32_t angular_order,
-                                        double integral[REF_COUNT], int32_t *angular_points_out)
-{
-    const aim_wfx_4c_density *d = state->density;
-    const double zeta = d->nuclear_zeta ? d->nuclear_zeta[0] : 0.0;
-    const double core = zeta > 0.0 ? fmin(0.02, 8.0 / sqrt(zeta)) : 0.02;
-    const double edges[] = {0.0, core, 0.1, 0.5, 2.0, 8.0, 24.0};
-    double sums[REF_COUNT] = {0.0}, corrections[REF_COUNT] = {0.0};
-    double *directions = NULL, *angular_weights = NULL;
-    int32_t n_ang = 0, rc = AIM_OK;
-    if (angular_order > 0) {
-        rc = aim_lebedev_sphere(angular_order, 1, &directions, &angular_weights, &n_ang);
-        if (rc != AIM_OK) return rc;
-    }
-    for (size_t panel = 0; panel + 1u < sizeof(edges) / sizeof(edges[0]); ++panel) {
-        double part[REF_COUNT];
-        rc = integrate_panel(state, order, edges[panel], edges[panel + 1u], 0,
-                             directions, angular_weights, n_ang, part);
-        if (rc != AIM_OK) goto done;
-        for (int32_t k = 0; k < REF_COUNT; ++k) kahan_add(part[k], &sums[k], &corrections[k]);
-    }
-    double tail[REF_COUNT];
-    rc = integrate_panel(state, order, edges[sizeof(edges) / sizeof(edges[0]) - 1u], 0.0, 1,
-                         directions, angular_weights, n_ang, tail);
-    if (rc != AIM_OK) goto done;
-    for (int32_t k = 0; k < REF_COUNT; ++k) integral[k] = sums[k] + tail[k];
-    *angular_points_out = n_ang > 0 ? n_ang : 1;
-done:
-    free(directions);
-    free(angular_weights);
-    return rc;
-}
-
-static int32_t integrate_allspace_adaptive(allspace_state *state, double integral[REF_COUNT],
-                                           double error[REF_COUNT], int32_t spherical,
-                                           int32_t *order_out, int32_t *angular_points_out)
-{
-    static const int32_t orders[] = {12, 24, 48, 96};
-    static const int32_t angular_orders[] = {14, 26, 50, 86};
-    double previous[REF_COUNT] = {0.0};
-    int have_previous = 0;
-    for (size_t level = 0; level < sizeof(orders) / sizeof(orders[0]); ++level) {
-        double current[REF_COUNT];
-        int32_t angular_points = 0;
-        int32_t rc = integrate_allspace_order(state, orders[level], spherical ? 0 : angular_orders[level],
-                                              current, &angular_points);
-        if (rc != AIM_OK) return rc;
-        if (have_previous) {
-            int converged = 1;
-            for (int32_t k = 0; k < REF_COUNT; ++k) {
-                error[k] = fabs(current[k] - previous[k]);
-                if (error[k] > 2e-9 + 2e-9 * fabs(current[k])) converged = 0;
-            }
-            if (converged) {
-                memcpy(integral, current, sizeof(current));
-                *order_out = orders[level];
-                *angular_points_out = angular_points;
-                return AIM_OK;
-            }
-        }
-        memcpy(previous, current, sizeof(current));
-        have_previous = 1;
-    }
-    return AIM_ERR_CONVERGE;
-}
-
-static int inspect_angular_state(allspace_state *state, int32_t *spherical_out)
-{
-    static const double radii[] = {0.03, 0.2, 1.0, 4.0};
-    double *directions = NULL, *weights = NULL;
-    int32_t n_ang = 0;
-    int32_t rc = aim_lebedev_sphere(86, 1, &directions, &weights, &n_ang);
-    CHECK(rc == AIM_OK && n_ang == 86, "construct positive Lebedev-86 angular control (%d, %d)", rc, (int)n_ang);
-    if (rc != AIM_OK) { free(directions); free(weights); return 0; }
-    int ok = 1;
-    int32_t spherical = 1;
-    for (size_t ir = 0; ir < sizeof(radii) / sizeof(radii[0]); ++ir) {
-        double reference[REF_COUNT];
-        const double *u0 = directions;
-        const double xyz0[3] = {state->density->atom_xyz[0] + radii[ir] * u0[0],
-                                state->density->atom_xyz[1] + radii[ir] * u0[1],
-                                state->density->atom_xyz[2] + radii[ir] * u0[2]};
-        rc = allspace_point_eval(state, xyz0, reference);
-        if (rc != AIM_OK) { ok = 0; break; }
-        double angular_weight_sum = 0.0;
-        for (int32_t a = 0; a < n_ang; ++a) {
-            const double *u = directions + 3u * (size_t)a;
-            const double xyz[3] = {state->density->atom_xyz[0] + radii[ir] * u[0],
-                                   state->density->atom_xyz[1] + radii[ir] * u[1],
-                                   state->density->atom_xyz[2] + radii[ir] * u[2]};
-            double point[REF_COUNT];
-            rc = allspace_point_eval(state, xyz, point);
-            if (rc != AIM_OK) { ok = 0; break; }
-            angular_weight_sum += weights[a];
-            for (int32_t k = 0; k < REF_COUNT; ++k) {
-                if (!close_scaled(point[k], reference[k], 2e-10, 2e-8)) spherical = 0;
-            }
-        }
-        CHECK(ok && close_scaled(angular_weight_sum, 4.0 * AIM_PI, 2e-13, 2e-13),
-              "radius %.6g samples finite J0, signed T, and pair fields on positive Lebedev-86", radii[ir]);
-        if (!ok) break;
-    }
-    free(directions);
-    free(weights);
-    *spherical_out = spherical;
-    printf("All-space angular control: %s\n", spherical ? "sampled scalar observables radial" : "angular integration required");
-    return ok;
-}
 
 static int verify_single_basin(aim_ctx *ctx, const aim_wfx_4c_density *density)
 {
@@ -381,11 +107,11 @@ static int verify_single_basin(aim_ctx *ctx, const aim_wfx_4c_density *density)
 static int compare_integrals(aim_ctx *ctx, const aim_wfx_4c_density *density, const char *label,
                              int check_native_manifest)
 {
-    allspace_state state;
-    memset(&state, 0, sizeof(state));
-    int32_t rc = allspace_state_init(&state, density);
-    CHECK(rc == AIM_OK, "%s all-space pair/kinetic evaluator is supported (%d)", label, rc);
-    if (rc != AIM_OK) { allspace_state_free(&state); return 0; }
+    aim_4c_allspace_field_result field;
+    memset(&field, 0, sizeof(field));
+    int32_t rc = aim_wfx_4c_bie_allspace_field(density, &field);
+    CHECK(rc == AIM_OK, "%s all-space pair/kinetic evaluator converges (%d)", label, rc);
+    if (rc != AIM_OK) return 0;
     int32_t wfx_state = -1, source_root = -1, source_symmetry = -1;
     char density_kind[64] = {0};
     double electron_count = NAN, rdm_trace = NAN;
@@ -394,21 +120,13 @@ static int compare_integrals(aim_ctx *ctx, const aim_wfx_4c_density *density, co
     CHECK(rc == AIM_OK && wfx_state > 0 && density_kind[0] != '\0' &&
           isfinite(electron_count) && isfinite(rdm_trace),
           "%s selected source identity and finite trace are reported (%d)", label, rc);
-    if (rc != AIM_OK) { allspace_state_free(&state); return 0; }
+    if (rc != AIM_OK) return 0;
     printf("%s selected_wfx_state=%d density_kind=%s electrons=%.12g rdm_trace=%.12g "
            "source_root=%d source_symmetry=%d\n",
            label, (int)wfx_state, density_kind, electron_count, rdm_trace, (int)source_root, (int)source_symmetry);
-    int32_t spherical = 0;
-    if (!verify_single_basin(ctx, density) || !inspect_angular_state(&state, &spherical)) {
-        allspace_state_free(&state);
-        return 0;
-    }
-
-    double values[REF_COUNT], errors[REF_COUNT];
-    int32_t order = 0, angular_points = 0;
-    rc = integrate_allspace_adaptive(&state, values, errors, spherical, &order, &angular_points);
-    CHECK(rc == AIM_OK, "%s compactified radial quadrature converges (rc=%d)", label, rc);
-    if (rc != AIM_OK) { allspace_state_free(&state); return 0; }
+    CHECK(verify_single_basin(ctx, density), "%s project domain is one isolated basin", label);
+    const double *values = field.value;
+    const double *errors = field.error;
 
     double ref_n = NAN, ref_t = NAN, ref_vne = NAN, dipole[3] = {NAN, NAN, NAN};
     rc = aim_4c_mol_ref_1e(ctx, density, &ref_n, &ref_t, &ref_vne, dipole);
@@ -497,10 +215,9 @@ static int compare_integrals(aim_ctx *ctx, const aim_wfx_4c_density *density, co
            label, density->has_active_2rdm ? "present" : "absent_determinant_pair_only");
     printf("%s compactified radial order=%d angular points=%d dN=%.3e dT=%.3e dVne=(%.3e,%.3e) "
            "dC=(%.3e,%.3e) dG=(%.3e,%.3e) dR=(%.3e,%.3e) dBreit=(%.3e,%.3e)\n",
-           label, (int)order, (int)angular_points, errors[REF_N], errors[REF_T], errors[REF_VNE_ENDPOINT], errors[REF_VNE_FIELD],
+           label, (int)field.radial_order, (int)field.angular_points, errors[REF_N], errors[REF_T], errors[REF_VNE_ENDPOINT], errors[REF_VNE_FIELD],
            errors[REF_C_ENDPOINT], errors[REF_C_VOLUME], errors[REF_G_ENDPOINT], errors[REF_G_VOLUME],
            errors[REF_R_ENDPOINT], errors[REF_R_VOLUME], errors[REF_B_ENDPOINT], errors[REF_B_VOLUME]);
-    allspace_state_free(&state);
     return !g_fail;
 }
 
@@ -518,6 +235,204 @@ static aim_wfx_4c_density *load_synthetic_state(const char *path, int two_electr
     return density;
 }
 
+static int project_field_route(aim_ctx *ctx, const char *source_wfx, double expected_energy)
+{
+    if (!aim_has_hdf5()) {
+        puts("4c project route skipped because HDF5 is unavailable");
+        return 1;
+    }
+    char field_h5[1024], component_h5[1024], roundtrip_wfx[1024], roundtrip_h5[1024], bie_off_h5[1024];
+    char json[1024], json_h5[1024];
+    char cli_cmd[4096], cli_out[65536];
+    (void)snprintf(field_h5, sizeof(field_h5), "%s/test_4c_field_project.aimh5", AIM_BINARY_DIR);
+    (void)snprintf(component_h5, sizeof(component_h5), "%s/test_4c_component_project.aimh5", AIM_BINARY_DIR);
+    (void)snprintf(roundtrip_wfx, sizeof(roundtrip_wfx), "%s/test_4c_field_project_rt.wfx", AIM_BINARY_DIR);
+    (void)snprintf(roundtrip_h5, sizeof(roundtrip_h5), "%s/test_4c_field_project_rt.aimh5", AIM_BINARY_DIR);
+    (void)snprintf(bie_off_h5, sizeof(bie_off_h5), "%s/test_4c_field_project_bie_off.aimh5", AIM_BINARY_DIR);
+    (void)snprintf(json, sizeof(json), "%s/test_4c_field_project.json", AIM_BINARY_DIR);
+    (void)snprintf(json_h5, sizeof(json_h5), "%s/test_4c_field_project_json.aimh5", AIM_BINARY_DIR);
+    (void)remove(field_h5); (void)remove(component_h5); (void)remove(roundtrip_wfx);
+    (void)remove(roundtrip_h5); (void)remove(bie_off_h5); (void)remove(json); (void)remove(json_h5);
+
+    int32_t rc = aim_wfx_to_h5(source_wfx, field_h5);
+    CHECK(rc == AIM_OK, "import one-electron 4c state for field project route (%d)", rc);
+    int32_t n_cps = 0, n_atoms = 0;
+    if (rc == AIM_OK) {
+        rc = aim_ctx_set_param_str(ctx, "basin.bie_partition", AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD, NULL, 0);
+        CHECK(rc == AIM_OK, "select the distinct four-component field partition (%d)", rc);
+    }
+    if (rc == AIM_OK) {
+        rc = aim_h5_run_project(ctx, field_h5, 1, 0, &n_cps, &n_atoms);
+        CHECK(rc == AIM_OK && n_cps >= 1 && n_atoms == 1,
+              "normal project entry writes the verified one-basin field route (rc=%d cps=%d atoms=%d)",
+              rc, n_cps, n_atoms);
+    }
+    char partition[64] = {0};
+    if (rc == AIM_OK) {
+        CHECK(aim_h5_read_bie_partition(field_h5, partition, sizeof(partition), NULL) == AIM_OK &&
+                  strcmp(partition, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD) == 0,
+              "project result records the distinct field partition token");
+        int32_t rows = 0, has_bie = 0;
+        aim_atom_result field_row;
+        aim_basin_error field_error;
+        memset(&field_row, 0, sizeof(field_row));
+        memset(&field_error, 0, sizeof(field_error));
+        CHECK(aim_h5_read_basins(field_h5, &rows, &has_bie, 1, &field_row, &field_error) == AIM_OK &&
+                  rows == 1 && has_bie == 1 && close_scaled(field_row.E_BIE, expected_energy, 2e-7, 0.0) &&
+                  isnan(field_row.G) && isnan(field_row.K) && isfinite(field_row.V_BIE),
+              "the field row matches the independent one-electron whole-space operator energy");
+        aim_h5_4c_field_record field_record;
+        const int32_t field_record_rc = aim_h5_read_4c_field_record(field_h5, &field_record);
+        CHECK(field_record_rc == AIM_OK && field_record.operator_flag == AIM_4C_BIE_COULOMB &&
+                  strcmp(field_record.kinetic, "signed_rest_subtracted_Dirac") == 0 &&
+                  strcmp(field_record.selector_effective_id, "J0_space") == 0 &&
+                  strcmp(field_record.selector_representation_id, "dirac_4c") == 0 &&
+                  field_record.selector_registry_marks[0] == AIM_MARK_OPEN &&
+                  field_record.selector_marks_met == 4 &&
+                  strcmp(field_record.density_kind, "CI_UNRELAXED") == 0 &&
+                  field_record.selected_wfx_state == 1 && field_record.native_status == 0,
+              "field record exposes the bound operator, source state and actual J0 selector marks (%d)",
+              field_record_rc);
+        if (field_record_rc == AIM_OK) {
+            CHECK(close_scaled(field_record.value[AIM_H5_4C_FIELD_N], field_record.reference_N, 2e-8, 0.0) &&
+                      close_scaled(field_record.value[AIM_H5_4C_FIELD_T_DIRAC_SIGNED],
+                                   field_record.reference_T_dirac, 2e-8, 2e-10) &&
+                      close_scaled(field_record.value[AIM_H5_4C_FIELD_VNE_FIELD],
+                                   field_record.reference_V_ne, 2e-8, 2e-10) &&
+                      close_scaled(field_record.field_E_coulomb, field_row.E_BIE, 2e-8, 2e-10),
+                  "field readback preserves raw channels and their independent molecular reference");
+            CHECK(isnan(field_record.native_host_terms[0]) && isnan(field_record.native_aim_terms[0]) &&
+                      isnan(field_record.native_host_minus_aim[0]),
+                  "a one-electron project without a native manifest does not fabricate native terms");
+        }
+        int32_t aom_groups = -1;
+        CHECK(aim_h5_read_aom_status(field_h5, 0, NULL, &aom_groups) == AIM_OK && aom_groups == 0,
+              "the field route does not report an AOM quantity that it did not compute");
+
+        (void)snprintf(cli_cmd, sizeof(cli_cmd), "\"%s\" verify --audit \"%s\" 2>&1",
+                       AIM_CLI_BIN_PATH, field_h5);
+        int cli_rc = run_cli_capture(cli_cmd, cli_out, sizeof(cli_out));
+        CHECK(cli_rc == 0 && strstr(cli_out, "field_energy_closure=passed") != NULL &&
+                  strstr(cli_out, "field_native_status=0") != NULL &&
+                  strstr(cli_out, "native_terms=unresolved") != NULL &&
+                  strstr(cli_out, "status=partial") != NULL,
+              "CLI field audit passes independent closure and reports unavailable native terms as partial (rc=%d): %s",
+              cli_rc, cli_out);
+
+        rc = aim_wfx_to_h5(source_wfx, bie_off_h5);
+        CHECK(rc == AIM_OK, "import a fresh source for the BIE-off field selector check (%d)", rc);
+        if (rc == AIM_OK) {
+            rc = aim_h5_run_project(ctx, bie_off_h5, 0, 0, &n_cps, &n_atoms);
+            CHECK(rc == AIM_ERR_ARG,
+                  "a named field partition cannot be selected when compute_bie is off (%d)", rc);
+            aim_h5_4c_field_record no_field_record;
+            CHECK(aim_h5_read_bie_partition(bie_off_h5, partition, sizeof(partition), NULL) == AIM_ERR_UNSUPPORTED &&
+                      aim_h5_read_4c_field_record(bie_off_h5, &no_field_record) == AIM_ERR_UNSUPPORTED,
+                  "the BIE-off refusal does not write an energy token or field diagnostics");
+        }
+
+        rc = aim_h5_to_wfx(field_h5, roundtrip_wfx);
+        CHECK(rc == AIM_OK, "write field partition through the WFX summary (%d)", rc);
+        if (rc == AIM_OK) rc = aim_wfx_to_h5(roundtrip_wfx, roundtrip_h5);
+        CHECK(rc == AIM_OK &&
+                  aim_h5_read_bie_partition(roundtrip_h5, partition, sizeof(partition), NULL) == AIM_OK &&
+                  strcmp(partition, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD) == 0,
+              "WFX roundtrip retains the field partition token (%d)", rc);
+        if (rc == AIM_OK) {
+            aim_h5_4c_field_record token_record;
+            CHECK(aim_h5_read_4c_field_record(roundtrip_h5, &token_record) == AIM_ERR_UNSUPPORTED,
+                  "WFX token roundtrip does not fabricate missing field diagnostics");
+        }
+        (void)snprintf(cli_cmd, sizeof(cli_cmd), "\"%s\" verify --audit \"%s\" 2>&1",
+                       AIM_CLI_BIN_PATH, roundtrip_wfx);
+        cli_rc = run_cli_capture(cli_cmd, cli_out, sizeof(cli_out));
+        CHECK(cli_rc == 0 && strstr(cli_out, "field_diagnostics=unavailable") != NULL &&
+                  strstr(cli_out, "field_diagnostics_unavailable") != NULL &&
+                  strstr(cli_out, "status=partial") != NULL,
+              "CLI WFX token-only audit remains partial without field diagnostics (rc=%d): %s", cli_rc, cli_out);
+
+        rc = aim_json_export_file(field_h5, json);
+        CHECK(rc == AIM_OK, "write field partition through the JSON summary (%d)", rc);
+        if (rc == AIM_OK) rc = aim_json_import_to_h5(json, json_h5);
+        CHECK(rc == AIM_OK &&
+                  aim_h5_read_bie_partition(json_h5, partition, sizeof(partition), NULL) == AIM_OK &&
+                  strcmp(partition, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD) == 0,
+              "JSON roundtrip retains the field partition token (%d)", rc);
+        if (rc == AIM_OK) {
+            aim_h5_4c_field_record token_record;
+            CHECK(aim_h5_read_4c_field_record(json_h5, &token_record) == AIM_OK &&
+                      token_record.operator_flag == field_record.operator_flag &&
+                      token_record.value[AIM_H5_4C_FIELD_T_DIRAC_SIGNED] ==
+                          field_record.value[AIM_H5_4C_FIELD_T_DIRAC_SIGNED] &&
+                      token_record.error[AIM_H5_4C_FIELD_VNE_FIELD] == field_record.error[AIM_H5_4C_FIELD_VNE_FIELD],
+                  "JSON native HDF5 image roundtrip preserves the field diagnostics");
+        }
+        (void)snprintf(cli_cmd, sizeof(cli_cmd), "\"%s\" verify --audit \"%s\" 2>&1",
+                       AIM_CLI_BIN_PATH, json);
+        cli_rc = run_cli_capture(cli_cmd, cli_out, sizeof(cli_out));
+        CHECK(cli_rc == 0 && strstr(cli_out, "field_energy_closure=passed") != NULL &&
+                  strstr(cli_out, "field_native_status=0") != NULL &&
+                  strstr(cli_out, "status=partial") != NULL,
+              "CLI JSON native-image import preserves field diagnostics and stays partial for unavailable native terms (rc=%d): %s",
+              cli_rc, cli_out);
+    }
+
+    int32_t component_rc = aim_wfx_to_h5(source_wfx, component_h5);
+    CHECK(component_rc == AIM_OK, "import a fresh one-electron 4c state for the component-sum route (%d)", component_rc);
+    if (component_rc == AIM_OK) {
+        component_rc = aim_ctx_set_param_str(ctx, "basin.bie_partition",
+                                             AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, NULL, 0);
+        CHECK(component_rc == AIM_OK, "select the explicit component-sum route (%d)", component_rc);
+    }
+    if (component_rc == AIM_OK) {
+        component_rc = aim_h5_run_project(ctx, component_h5, 1, 0, &n_cps, &n_atoms);
+        CHECK(component_rc == AIM_OK && n_cps >= 1 && n_atoms == 1,
+              "explicit component-sum project route remains available (rc=%d atoms=%d)", component_rc, n_atoms);
+    }
+    if (component_rc == AIM_OK) {
+        CHECK(aim_h5_read_bie_partition(component_h5, partition, sizeof(partition), NULL) == AIM_OK &&
+                  strcmp(partition, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM) == 0,
+              "component project records its own partition token");
+        int32_t rows = 0, has_bie = 0;
+        aim_atom_result component_row;
+        memset(&component_row, 0, sizeof(component_row));
+        CHECK(aim_h5_read_basins(component_h5, &rows, &has_bie, 1, &component_row, NULL) == AIM_OK &&
+                  rows == 1 && has_bie == 1 && close_scaled(component_row.E_BIE, expected_energy, 2e-7, 0.0),
+              "the explicit component-sum route agrees with the one-basin field energy");
+    }
+
+    (void)aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0);
+    (void)remove(field_h5); (void)remove(component_h5); (void)remove(roundtrip_wfx);
+    (void)remove(roundtrip_h5); (void)remove(bie_off_h5); (void)remove(json); (void)remove(json_h5);
+    return rc == AIM_OK && component_rc == AIM_OK && !g_fail;
+}
+
+static int project_dcb_refusal(aim_ctx *ctx, const char *source_wfx)
+{
+    if (!aim_has_hdf5()) return 1;
+    char h5[1024];
+    (void)snprintf(h5, sizeof(h5), "%s/test_4c_dcb_field_refusal.aimh5", AIM_BINARY_DIR);
+    (void)remove(h5);
+    int32_t rc = aim_wfx_to_h5(source_wfx, h5);
+    CHECK(rc == AIM_OK, "import DCB state for the unsupported native-manifest refusal (%d)", rc);
+    if (rc == AIM_OK) {
+        rc = aim_ctx_set_param_str(ctx, "basin.bie_partition", AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD, NULL, 0);
+        CHECK(rc == AIM_OK, "select the field route for the unsupported DCB fixture (%d)", rc);
+    }
+    int32_t n_cps = 0, n_atoms = 0;
+    if (rc == AIM_OK) {
+        rc = aim_h5_run_project(ctx, h5, 1, 0, &n_cps, &n_atoms);
+        CHECK(rc == AIM_ERR_UNSUPPORTED, "DCB field route refuses a state without a complete bound current manifest (%d)", rc);
+        char code[128] = {0}, reason[256] = {0};
+        CHECK(aim_h5_read_project_refusal(h5, code, sizeof(code), reason, sizeof(reason), NULL) == AIM_OK &&
+                  strcmp(code, "field_dcb_operator_not_state_bound") == 0,
+              "unsupported DCB field route records its precise refusal (%s: %s)", code, reason);
+    }
+    (void)aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0);
+    (void)remove(h5);
+    return !g_fail;
+}
+
 int main(void)
 {
     char path[1024];
@@ -531,6 +446,17 @@ int main(void)
     if (one) {
         (void)compare_integrals(ctx, one, "synthetic_1e_point_nucleus", 0);
         aim_wfx_4c_density_destroy(one);
+    }
+    double one_energy = NAN;
+    int32_t one_status = AIM_OK;
+    aim_wfx_4c_density *one_for_project = aim_wfx_4c_density_load_state(path, 1, "CI_UNRELAXED", &one_status);
+    if (one_for_project) {
+        CHECK(aim_4c_mol_ref_energy(ctx, one_for_project, AIM_4C_BIE_COULOMB, &one_energy) == AIM_OK,
+              "one-electron project independent operator energy");
+        (void)project_field_route(ctx, path, one_energy);
+        aim_wfx_4c_density_destroy(one_for_project);
+    } else {
+        CHECK(0, "load one-electron project state for integration route (%d)", one_status);
     }
     (void)remove(path);
 
@@ -552,6 +478,7 @@ int main(void)
                     (void)compare_integrals(ctx, two, "synthetic_2e_point_nucleus", 0);
                     aim_wfx_4c_density_destroy(two);
                 }
+                (void)project_dcb_refusal(ctx, path);
             }
         }
         (void)remove(path);

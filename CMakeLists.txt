@@ -853,6 +853,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_legacy.c"
   "src/aim_wfx_4c_engine.c"
   "src/aim_wfx_4c_pair_modes.c"
+  "src/aim_wfx_4c_allspace.c"
   "src/aim_wfx_4c_bie.c"
   "src/aim_mc.c"
   "src/aim_sym_crystal.c"
@@ -1284,12 +1285,15 @@ add_test(NAME c_4c_pair_modes_internal COMMAND test_4c_pair_modes_c)
 add_executable(test_4c_allspace_reference_c tests/test_4c_allspace_reference.c)
 target_include_directories(test_4c_allspace_reference_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_4c_allspace_reference_c PRIVATE aim_static)
-target_compile_definitions(test_4c_allspace_reference_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_definitions(test_4c_allspace_reference_c PRIVATE
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_4c_allspace_reference_c aim_cli)
 aim_apply_c_flags(test_4c_allspace_reference_c FALSE)
 add_test(NAME c_4c_allspace_reference_internal COMMAND test_4c_allspace_reference_c)
 set_tests_properties(c_4c_allspace_reference_internal PROPERTIES
   TIMEOUT 120
-  ENVIRONMENT "AIM_TEST_4C_HE_WFX=")
+  ENVIRONMENT "AIM_TEST_4C_HE_WFX=;AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(test_4c_h2_regional_c tests/test_4c_h2_regional.c)
 target_include_directories(test_4c_h2_regional_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_4c_h2_regional_c PRIVATE aim_static)

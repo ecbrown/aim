@@ -237,6 +237,56 @@ AIM_API int32_t aim_h5_read_basin_errors_present(const char *h5_path, int32_t *p
  * Returns exactly one of AIM_4C_BIE_COULOMB, AIM_4C_BIE_GAUNT, AIM_4C_BIE_BREIT.
  * AIM_ERR_UNSUPPORTED indicates that no operator was recorded. */
 AIM_API int32_t aim_h5_read_4c_energy_operator(const char *h5_path, uint32_t *operator_out);
+/* Stored readback for the separately named, one-basin `punctured_maxwell_field` result. Channel values and
+ * successive-rule differences follow the order below; differences are diagnostics, not certified error bounds.
+ * `native_status` is 1 when host and AIM term records are bound and compared, 0 when no host record is present.
+ * This record is unavailable when only the partition token was roundtripped without the HDF5 field subgroup. */
+enum aim_h5_4c_field_channel {
+    AIM_H5_4C_FIELD_N = 0,
+    AIM_H5_4C_FIELD_T_DIRAC_SIGNED,
+    AIM_H5_4C_FIELD_VNE_ENDPOINT,
+    AIM_H5_4C_FIELD_VNE_FIELD,
+    AIM_H5_4C_FIELD_C_ENDPOINT,
+    AIM_H5_4C_FIELD_C_VOLUME,
+    AIM_H5_4C_FIELD_G_ENDPOINT,
+    AIM_H5_4C_FIELD_G_VOLUME,
+    AIM_H5_4C_FIELD_R_ENDPOINT,
+    AIM_H5_4C_FIELD_R_VOLUME,
+    AIM_H5_4C_FIELD_B_ENDPOINT,
+    AIM_H5_4C_FIELD_B_VOLUME,
+    AIM_H5_4C_FIELD_VALUE_COUNT
+};
+typedef struct aim_h5_4c_field_record {
+    uint32_t operator_flag;
+    char operator_name[32];
+    char kinetic[64];
+    char kinetic_convention[64];
+    char density_kind[64];
+    char method[96];
+    char error_estimate_method[128];
+    char aom_status[32];
+    char aom_reason[128];
+    char regional_K2_status[32];
+    char J0_selector_M1_status[32];
+    char selector_effective_id[32];
+    char selector_representation_id[32];
+    int32_t selector_registry_marks[5];
+    int32_t selector_marks_met;
+    int32_t selected_wfx_state, source_root, source_symmetry;
+    int32_t closure_verified, error_estimate_certified;
+    int32_t radial_order, angular_points, spherical_radial;
+    int32_t native_status, native_state_matches;
+    int64_t n_points;
+    double electron_count, rdm_trace;
+    double reference_N, reference_T_dirac, reference_V_ne, reference_dipole[3];
+    double reference_E_coulomb, reference_E_dcg, reference_E_dcb;
+    double field_E_coulomb, field_E_dcg, field_E_dcb;
+    double value[AIM_H5_4C_FIELD_VALUE_COUNT];
+    double error[AIM_H5_4C_FIELD_VALUE_COUNT];
+    /* Term order: one-electron, nuclear repulsion, two-electron, small-small model. No-manifest records are NaN. */
+    double native_host_terms[4], native_aim_terms[4], native_host_minus_aim[4];
+} aim_h5_4c_field_record;
+AIM_API int32_t aim_h5_read_4c_field_record(const char *h5_path, aim_h5_4c_field_record *out);
 /* Native host operator record of a 4c BIE project (/aim/bie/4c_native_*, 4c_*_E_native). status 1:
  * AIM evaluated the operator the host SCF used; 0: the host gave no operator description; -1: its
  * model cannot be reproduced (reason names the cause). term_* follow aim_4c_bie_report.native_term_*.
@@ -522,21 +572,27 @@ AIM_API int32_t aim_h5_read_multinuclear_basins(
  *                                on the natural-flow basins (Biegler-Koenig) of the topological integrator: the default of
  *                                a molecule of more than two atoms, with a non-nuclear attractor or a multi-nuclear basin,
  *                                of a density cutoff, of a DF-only density, and of the four-component states.
+ *  "punctured_maxwell_field"     A bounded four-component all-space field reference for one real nucleus and one verified
+ *                                isolated J0 attractor. It integrates the signed rest-subtracted Dirac kinetic channel and
+ *                                operator-matched Coulomb/Gaunt/Breit field channels with compactified radial and adaptive
+ *                                positive-Lebedev quadrature. It does not use the ray integrator and does not cover a
+ *                                multi-basin four-component project.
  * Written by the project run (aim_h5_run_project, aim refine) as the attribute "partition" of the groups /aim/basins and
  * /aim/bie, and carried by the WFX <AIM Results Summary> (bie_partition) and the JSON preview. A project without energies
  * has none. */
 #define AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY    "punctured_maxwell_ray"
 #define AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM "topological_component_sum"
+#define AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD "punctured_maxwell_field"
 
 /* Sets the partition of a project file, or removes it when partition is NULL or empty (a file with no energies). Any other
- * name than the two above is AIM_ERR_ARG. AIM_ERR_PARSE when the file has no basin table to label. */
+ * name than the three above is AIM_ERR_ARG. AIM_ERR_PARSE when the file has no basin table to label. */
 AIM_API int32_t aim_h5_write_bie_partition(const char *h5_path, const char *partition);
 
 /* Reads it into out (capacity at least 32). AIM_OK, with *inferred_out 0, when the file records it. A file written before
- * the partition was recorded, which has energies, gets the one that its datasets imply and *inferred_out 1: the component
- * datasets V_ne_electron..., or the four-component ones, only the topological integrator writes; a table of e_intra
- * alone is the ray integrator's. AIM_ERR_UNSUPPORTED, with out empty, when the file has no energies. inferred_out may be
- * NULL. */
+ * the partition was recorded, which has energies, gets the one that its datasets imply and *inferred_out 1: component
+ * datasets identify topological_component_sum, a named punctured_maxwell_field group identifies that field route, and a
+ * table of e_intra alone identifies punctured_maxwell_ray. AIM_ERR_UNSUPPORTED, with out empty, when the file has no
+ * energies. inferred_out may be NULL. */
 AIM_API int32_t aim_h5_read_bie_partition(
     const char *h5_path, char *out, size_t capacity, int32_t *inferred_out);
 

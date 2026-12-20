@@ -435,6 +435,13 @@ int32_t aim_h5_read_4c_energy_operator(const char *h5_path, uint32_t *operator_o
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_read_4c_field_record(const char *h5_path, aim_h5_4c_field_record *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    return AIM_ERR_UNSUPPORTED;
+}
+
 int32_t aim_h5_read_4c_native(const char *h5_path, aim_h5_4c_native_record *out)
 {
     if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;

@@ -287,6 +287,34 @@ typedef struct aim_4c_pair_field_result {
     aim_4c_pair_field_channel breit;
 } aim_4c_pair_field_result;
 
+enum {
+    AIM_4C_ALLSPACE_N = 0,
+    AIM_4C_ALLSPACE_T_DIRAC_SIGNED,
+    AIM_4C_ALLSPACE_VNE_ENDPOINT,
+    AIM_4C_ALLSPACE_VNE_FIELD,
+    AIM_4C_ALLSPACE_C_ENDPOINT,
+    AIM_4C_ALLSPACE_C_VOLUME,
+    AIM_4C_ALLSPACE_G_ENDPOINT,
+    AIM_4C_ALLSPACE_G_VOLUME,
+    AIM_4C_ALLSPACE_R_ENDPOINT,
+    AIM_4C_ALLSPACE_R_VOLUME,
+    AIM_4C_ALLSPACE_B_ENDPOINT,
+    AIM_4C_ALLSPACE_B_VOLUME,
+    AIM_4C_ALLSPACE_N_VALUES
+};
+
+typedef struct aim_4c_allspace_field_result {
+    double value[AIM_4C_ALLSPACE_N_VALUES];
+    double error[AIM_4C_ALLSPACE_N_VALUES];
+    int32_t radial_order;
+    int32_t angular_points;
+    int32_t spherical_radial;
+    int64_t n_points;
+} aim_4c_allspace_field_result;
+
+AIM_INTERNAL int32_t aim_wfx_4c_bie_allspace_field(
+    const aim_wfx_4c_density *density, aim_4c_allspace_field_result *result_out);
+
 
 AIM_INTERNAL int32_t aim_4c_bie_sample_sink(
     int32_t basin_idx,
