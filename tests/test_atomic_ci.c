@@ -8,6 +8,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define REQUIRE(c) do { if (!(c)) { \
@@ -39,6 +40,67 @@ static int check_resolution(const aim_atomic_ci_result *r, int count)
     REQUIRE(nr == r->n_multiplets);
     return 0;
 }
+
+#define TRANSITION_REQUIRE(c) do { if (!(c)) { \
+    fprintf(stderr, "atomic transition RDM failed at %s:%d (%s)\n", \
+            __FILE__, __LINE__, #c); \
+    goto cleanup; \
+} } while (0)
+
+static int transition_pair_matches_archive(const aim_atomic_ci_result *r,
+                                           int64_t bra_id, int64_t ket_id)
+{
+    const size_t n = (size_t)r->n_spin_orbitals, n2 = n*n;
+    double *re = (double *)calloc(n2, sizeof(*re));
+    double *im = (double *)calloc(n2, sizeof(*im));
+    aim_rdm_archive *archive = NULL;
+    int status = 1;
+    TRANSITION_REQUIRE(re && im);
+    for (size_t i = 0; i < n2; ++i) {
+        re[i] = 0.25;
+        im[i] = -0.5;
+    }
+    aim_rdm_record view = {0};
+    TRANSITION_REQUIRE(aim_atomic_ci_transition_rdm(r, -1, ket_id, n2, re, im, &view) == AIM_ERR_ARG);
+    TRANSITION_REQUIRE(re[0] == 0.25 && re[n2-1] == 0.25 && im[0] == -0.5 && im[n2-1] == -0.5);
+    TRANSITION_REQUIRE(!view.real_values && !view.imag_values);
+    TRANSITION_REQUIRE(aim_atomic_ci_transition_rdm(r, bra_id, ket_id, n2-1, re, im, &view) == AIM_ERR_RANGE);
+    TRANSITION_REQUIRE(re[0] == 0.25 && re[n2-1] == 0.25 && im[0] == -0.5 && im[n2-1] == -0.5);
+    TRANSITION_REQUIRE(!view.real_values && !view.imag_values);
+    TRANSITION_REQUIRE(aim_atomic_ci_transition_rdm(r, bra_id, ket_id, n2, re, im, &view) == AIM_OK);
+    TRANSITION_REQUIRE(view.bra_state_id == bra_id && view.ket_state_id == ket_id);
+    TRANSITION_REQUIRE(view.rank == 1 && view.n_axes == 2 && view.value_count == n2);
+    TRANSITION_REQUIRE(view.real_values == re && view.imag_values == im &&
+                       view.dimensions[0] == n && view.dimensions[1] == n);
+    TRANSITION_REQUIRE(!strcmp(view.density_kind, "transition") &&
+                       !strcmp(view.normalization, "particle_number"));
+    TRANSITION_REQUIRE(!strcmp(view.basis_scope, "full") &&
+                       !strcmp(view.representation, "complex_spin_orbital"));
+    TRANSITION_REQUIRE(!strcmp(view.basis_by_axis[0], r->basis_id) &&
+                       !strcmp(view.basis_by_axis[1], r->basis_id));
+    TRANSITION_REQUIRE(view.trace_verified && view.has_expected_trace);
+    const int64_t ids[2] = {bra_id, ket_id};
+    TRANSITION_REQUIRE(aim_atomic_ci_archive(r, 2, ids, &archive) == AIM_OK);
+    TRANSITION_REQUIRE(aim_rdm_archive_record_count(archive) == 4);
+    aim_rdm_record archived;
+    TRANSITION_REQUIRE(aim_rdm_archive_record_info(archive, 1, &archived) == AIM_OK);
+    TRANSITION_REQUIRE(view.record_id == archived.record_id &&
+                       view.bra_state_id == archived.bra_state_id &&
+                       view.ket_state_id == archived.ket_state_id);
+    TRANSITION_REQUIRE(view.trace_real == archived.trace_real && view.trace_imag == archived.trace_imag &&
+                       view.expected_trace_real == archived.expected_trace_real &&
+                       view.expected_trace_imag == archived.expected_trace_imag);
+    for (size_t i = 0; i < n2; ++i)
+        TRANSITION_REQUIRE(re[i] == archived.real_values[i] && im[i] == archived.imag_values[i]);
+    status = 0;
+cleanup:
+    if (archive) aim_rdm_archive_destroy(archive);
+    free(im);
+    free(re);
+    return status;
+}
+
+#undef TRANSITION_REQUIRE
 
 static int analytic_pair(aim_ctx *ctx)
 {
@@ -123,6 +185,7 @@ static int dipoles(aim_ctx *ctx)
     REQUIRE(sub.bra_state_id == 5 && sub.ket_state_id == 1 && sub.record_id == 41);
     aim_rdm_archive_destroy(archive);
     archive = NULL;
+    REQUIRE(!transition_pair_matches_archive(&r, 5, 1));
     REQUIRE(aim_atomic_ci_archive(&r, 0, NULL, &archive) == AIM_OK);
     REQUIRE(aim_rdm_archive_state_count(archive) == 8 && aim_rdm_archive_record_count(archive) == 64);
     aim_rdm_basis_map map;
@@ -178,6 +241,8 @@ static int named_basis(aim_ctx *ctx, int z, const char *name, int dim, int ms0_d
     REQUIRE(r.basis.angular_momentum[2] == 1 && r.basis.n_primitives >= 3);
     REQUIRE(r.n_spin_orbitals == 10 && r.overlap_min_ratio < 1.0);
     const double ground = r.state[0].energy_hartree;
+    REQUIRE(!transition_pair_matches_archive(&r, r.state[0].state_id,
+                                              r.state[r.n_states-1].state_id));
     aim_fci_config ref;
     aim_fci_config_default(&ref);
     ref.basis_name = name;
@@ -210,6 +275,8 @@ static int named_basis(aim_ctx *ctx, int z, const char *name, int dim, int ms0_d
     REQUIRE(r.gas_restricted && r.full_dimension == (uint64_t)dim && r.n_gas == 2);
     REQUIRE(r.gas_norb[1] == 3 && r.cum_min[0] == bound[0] && r.cum_max[1] == z);
     REQUIRE(r.state[0].energy_hartree >= ground - 1e-11);
+    REQUIRE(!transition_pair_matches_archive(&r, r.state[0].state_id,
+                                              r.state[r.n_states-1].state_id));
     if (z == 6) REQUIRE(r.n_multiplets == 3 && r.state[0].l == 1 && r.state[0].two_s == 2);
     aim_atomic_ci_result_free(&r);
 

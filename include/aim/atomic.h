@@ -107,6 +107,20 @@ AIM_API int32_t aim_run_atomic_ci(
     aim_ctx *ctx, const aim_atomic_ci_config *config, aim_atomic_ci_result *out);
 AIM_API void aim_atomic_ci_result_free(aim_atomic_ci_result *result);
 
+/* Fill one ordered transition 1-RDM without constructing an archive. The
+ * matrices are row-major with values <bra|a^dagger_p a_q|ket> at p*n+q;
+ * imag_values stores the signed imaginary part in that convention. Each
+ * caller buffer must hold `value_capacity` doubles, and capacity must be at
+ * least n_spin_orbitals squared; the buffers must not overlap. On success,
+ * out has `transition`, `particle_number`, `full`, and `complex_spin_orbital`
+ * metadata and borrows these buffers plus result-owned/static metadata. The
+ * view remains valid until the result is freed or either buffer is reused. An
+ * unknown state ID returns AIM_ERR_ARG and insufficient capacity returns
+ * AIM_ERR_RANGE; these refusals leave buffers and out untouched. */
+AIM_API int32_t aim_atomic_ci_transition_rdm(
+    const aim_atomic_ci_result *result, int64_t bra_state_id, int64_t ket_state_id,
+    size_t value_capacity, double *real_values, double *imag_values, aim_rdm_record *out);
+
 /* Export all ordered pairs of the indicated state IDs, or all states for
  * n_ids=0 and ids=NULL. Every record is <bra|a^dagger_p a_q|ket>. The
  * archive owns a copy of the spin-AO to complex LS orbital map. A subset

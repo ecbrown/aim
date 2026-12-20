@@ -11,6 +11,10 @@ enum { AIM_ACI_N = AIM_ATOMIC_CI_MAX_SPATIAL, AIM_ACI_NS = 2 * AIM_ACI_N };
 #define AIM_ACI_BASIS "aim.atomic.ci.complex_ls.v1"
 #define AIM_ACI_AO "aim.atomic.ci.spherical_spin_ao.v1"
 
+static const char *const aim_aci_rdm_species[2] = {"electron", "electron"};
+static const char *const aim_aci_rdm_basis[2] = {AIM_ACI_BASIS, AIM_ACI_BASIS};
+static const char *const aim_aci_rdm_spin[2] = {NULL, NULL};
+
 typedef struct aim_aci_root {
     const aim_atomic_block *block;
     int32_t root;
@@ -19,6 +23,7 @@ typedef struct aim_aci_root {
 
 struct aim_atomic_ci_data {
     int32_t n, ne, nd;
+    uint64_t rdm_dimensions[2];
     aim_wfn *basis;
     int32_t gas_norb[AIM_ACI_N], cum_min[AIM_ACI_N], cum_max[AIM_ACI_N];
     uint64_t mask[AIM_ATOMIC_CI_MAX_DETERMINANTS];
@@ -117,6 +122,7 @@ static int32_t aim_aci_determinants(const aim_atomic_ci_config *cfg, const aim_w
     if (!nd) return AIM_ERR_ARG;
     if (nd > cap) return AIM_ERR_RANGE;
     d->n = w->nao;
+    d->rdm_dimensions[0] = d->rdm_dimensions[1] = (uint64_t)(2 * n);
     d->ne = ne;
     d->nd = nd;
     for (int a = 0; a < nd; ++a) {
@@ -472,15 +478,17 @@ static int32_t aim_aci_archive_state(aim_rdm_archive *archive, const aim_atomic_
     return aim_rdm_archive_add_state(archive, &a);
 }
 
-static int32_t aim_aci_archive_record(const aim_atomic_ci_data *d, int bra, int ket,
-                                     double *work, aim_rdm_archive *archive)
+static int32_t aim_aci_transition_values(const aim_atomic_ci_data *d, int bra, int ket,
+                                         double *re, double *im, double *trace_real,
+                                         double *trace_imag)
 {
     const aim_atomic_spectrum_state *a = d->state + bra, *b = d->state + ket;
     const aim_aci_root *ra = d->root + a->multiplet_id, *rb = d->root + b->multiplet_id;
     const int ma = ra->block->sector.n_member, mb = rb->block->sector.n_member;
     const int n = 2*d->n, nd = d->nd;
-    double *re = work, *im = work + n*n;
-    memset(work, 0, 2u * (size_t)n * (size_t)n * sizeof(*work));
+    const size_t n2 = (size_t)n * (size_t)n;
+    memset(re, 0, n2 * sizeof(*re));
+    memset(im, 0, n2 * sizeof(*im));
     for (int j = 0; j < nd; ++j) {
         const int jb = (rb->root*nd+j)*mb + b->member_index;
         const double x = rb->block->ci_re[jb], y = rb->block->ci_im[jb];
@@ -509,20 +517,75 @@ static int32_t aim_aci_archive_record(const aim_atomic_ci_data *d, int bra, int 
     }
     const double expected = bra == ket ? d->ne : 0.0;
     if (!(hypot(tr - expected, ti) <= 1e-9)) return AIM_ERR_CONVERGE;
-    const char *species[2] = {"electron", "electron"}, *basis[2] = {AIM_ACI_BASIS, AIM_ACI_BASIS};
-    const char *spin[2] = {NULL, NULL};
-    const uint64_t dims[2] = {(uint64_t)n, (uint64_t)n};
+    *trace_real = tr;
+    *trace_imag = ti;
+    return AIM_OK;
+}
+
+static int32_t aim_aci_archive_record(const aim_atomic_ci_data *d, int bra, int ket,
+                                      double *work, aim_rdm_archive *archive)
+{
+    const aim_atomic_spectrum_state *a = d->state + bra, *b = d->state + ket;
+    const int n = 2*d->n, nd = d->nd;
+    double *re = work, *im = work + (size_t)n * (size_t)n;
+    double tr = 0.0, ti = 0.0;
+    const int32_t rc = aim_aci_transition_values(d, bra, ket, re, im, &tr, &ti);
+    if (rc != AIM_OK) return rc;
+    const double expected = bra == ket ? d->ne : 0.0;
     const aim_rdm_record record = {
-        .record_id = (int64_t)bra*nd + ket, .bra_state_id = bra, .ket_state_id = ket,
-        .rank = 1, .n_axes = 2, .species_by_axis = species, .basis_by_axis = basis,
-        .spin_component_by_axis = spin, .dimensions = dims, .value_count = (size_t)n * (size_t)n,
+        .record_id = (int64_t)bra*nd + ket, .bra_state_id = a->state_id, .ket_state_id = b->state_id,
+        .rank = 1, .n_axes = 2, .species_by_axis = aim_aci_rdm_species,
+        .basis_by_axis = aim_aci_rdm_basis, .spin_component_by_axis = aim_aci_rdm_spin,
+        .dimensions = d->rdm_dimensions, .value_count = (size_t)n * (size_t)n,
         .real_values = re, .imag_values = im, .density_kind = "transition",
-        .normalization = "particle_counting", .basis_scope = "full", .representation = "complex_spin_orbital",
+        .normalization = "particle_number", .basis_scope = "full", .representation = "complex_spin_orbital",
         .index_convention = AIM_RDM_INDEX_CANONICAL_V1, .metric_convention = AIM_RDM_METRIC_ORTHONORMAL_DELTA,
         .has_trace = 1, .trace_real = tr, .trace_imag = ti, .trace_verified = 1,
         .has_expected_trace = 1, .expected_trace_real = expected, .trace_tolerance = 1e-9
     };
     return aim_rdm_archive_add_record(archive, &record);
+}
+
+static int aim_aci_state_index(const aim_atomic_ci_data *d, int64_t state_id)
+{
+    for (int i = 0; i < d->nd; ++i)
+        if (d->state[i].state_id == state_id) return i;
+    return -1;
+}
+
+int32_t aim_atomic_ci_transition_rdm(const aim_atomic_ci_result *result,
+                                     int64_t bra_state_id, int64_t ket_state_id,
+                                     size_t value_capacity, double *real_values,
+                                     double *imag_values, aim_rdm_record *out)
+{
+    if (!result || !result->data || !real_values || !imag_values || !out ||
+        real_values == imag_values) return AIM_ERR_ARG;
+    const aim_atomic_ci_data *d = result->data;
+    if (result->state != d->state || result->n_states != d->nd ||
+        result->n_spin_orbitals != 2*d->n) return AIM_ERR_ARG;
+    const int bra = aim_aci_state_index(d, bra_state_id);
+    const int ket = aim_aci_state_index(d, ket_state_id);
+    if (bra < 0 || ket < 0) return AIM_ERR_ARG;
+    const size_t n = (size_t)(2*d->n), n2 = n*n;
+    if (value_capacity < n2) return AIM_ERR_RANGE;
+    double tr = 0.0, ti = 0.0;
+    const int32_t rc = aim_aci_transition_values(d, bra, ket, real_values, imag_values, &tr, &ti);
+    if (rc != AIM_OK) return rc;
+    const double expected = bra == ket ? d->ne : 0.0;
+    const aim_rdm_record record = {
+        .record_id = (int64_t)bra*d->nd + ket,
+        .bra_state_id = d->state[bra].state_id, .ket_state_id = d->state[ket].state_id,
+        .rank = 1, .n_axes = 2, .species_by_axis = aim_aci_rdm_species,
+        .basis_by_axis = aim_aci_rdm_basis, .spin_component_by_axis = aim_aci_rdm_spin,
+        .dimensions = d->rdm_dimensions, .value_count = n2,
+        .real_values = real_values, .imag_values = imag_values, .density_kind = "transition",
+        .normalization = "particle_number", .basis_scope = "full", .representation = "complex_spin_orbital",
+        .index_convention = AIM_RDM_INDEX_CANONICAL_V1, .metric_convention = AIM_RDM_METRIC_ORTHONORMAL_DELTA,
+        .has_trace = 1, .trace_real = tr, .trace_imag = ti, .trace_verified = 1,
+        .has_expected_trace = 1, .expected_trace_real = expected, .trace_tolerance = 1e-9
+    };
+    *out = record;
+    return AIM_OK;
 }
 
 int32_t aim_atomic_ci_archive(const aim_atomic_ci_result *result, int32_t n_ids,
